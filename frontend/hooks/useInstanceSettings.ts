@@ -1,7 +1,7 @@
 import { notifications } from "@mantine/notifications";
 import { DEFAULT_BRAND_ICON_COLOR } from "@shared/branding";
 import { cloneDefaultContextThresholds } from "@shared/context-thresholds";
-import type { CustomDangerRule } from "@shared/custom-danger-rules";
+import { type CustomDangerRule, normalizeCustomDangerRule } from "@shared/custom-danger-rules";
 import {
 	DEFAULT_RECORDING_REQUEST_BYTES,
 	DEFAULT_RECORDING_RESPONSE_BYTES,
@@ -377,7 +377,7 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 					(settings.agent?.dangerReflectionLevel as DangerReflectionLevel | undefined) ??
 					(settings.agent?.dangerReflectionEnabled === false ? "off" : "standard"),
 				dangerReflectionRules: (settings.agent?.dangerReflectionRules ?? []).map(
-					(rule: CustomDangerRule) => ({ ...rule }),
+					(rule: CustomDangerRule) => normalizeCustomDangerRule({ ...rule }),
 				),
 				dangerReflectionEnabled: settings.agent?.dangerReflectionEnabled ?? true,
 				dangerSkipReadOnlyConfirmations: settings.agent?.dangerSkipReadOnlyConfirmations ?? false,

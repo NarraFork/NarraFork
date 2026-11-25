@@ -1,15 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import {
-	compileCustomDangerPattern,
 	type CustomDangerRule,
-	matchCustomDangerRule,
+	compileCustomDangerPattern,
+	MAX_CUSTOM_DANGER_NAME_CHARS,
 	MAX_CUSTOM_DANGER_PATTERN_CHARS,
+	matchCustomDangerRule,
+	normalizeCustomDangerRule,
 	sanitizeCustomDangerRules,
 } from "./custom-danger-rules";
 
 function rule(overrides: Partial<CustomDangerRule> = {}): CustomDangerRule {
 	return {
 		id: "rule-1",
+		name: "提交与推送",
 		pattern: "^git (commit|push).*$",
 		severity: "medium",
 		prompt: "反思当前分支是否合理",
@@ -71,5 +74,19 @@ describe("自定义危险反思规则", () => {
 		expect(sanitizeCustomDangerRules([rule({ pattern: "(" })])).toBeUndefined();
 		const kept = sanitizeCustomDangerRules([rule({ pattern: "(" }), rule({ id: "ok" })]);
 		expect(kept?.map((entry) => entry.id)).toEqual(["ok"]);
+	});
+
+	test("旧数据没有名称时用正则前缀兜底", () => {
+		const legacy = { ...rule(), name: undefined } as unknown as CustomDangerRule;
+		expect(normalizeCustomDangerRule(legacy).name).toBe("^git (commit|push).*$");
+		expect(normalizeCustomDangerRule(rule({ name: "  " })).name).toBe("^git (commit|push).*$");
+		expect(normalizeCustomDangerRule(rule()).name).toBe("提交与推送");
+	});
+
+	test("名称超长时截断到上限", () => {
+		const longName = "名".repeat(MAX_CUSTOM_DANGER_NAME_CHARS + 10);
+		expect(normalizeCustomDangerRule(rule({ name: longName })).name).toHaveLength(
+			MAX_CUSTOM_DANGER_NAME_CHARS,
+		);
 	});
 });

@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { BRAND_ICON_COLOR_PATTERN, BRAND_NAME_MAX_LENGTH } from "@shared/branding";
 import {
+	MAX_CUSTOM_DANGER_NAME_CHARS,
 	MAX_CUSTOM_DANGER_PATTERN_CHARS,
 	MAX_CUSTOM_DANGER_PROMPT_CHARS,
 	MAX_CUSTOM_DANGER_RULES,
@@ -509,6 +510,7 @@ export const updateSettingsSchema = z
 					.array(
 						z.object({
 							id: z.string().min(1).max(128),
+							name: z.string().max(MAX_CUSTOM_DANGER_NAME_CHARS).optional(),
 							pattern: z.string().min(1).max(MAX_CUSTOM_DANGER_PATTERN_CHARS),
 							severity: z.enum(["low", "medium", "high", "critical"]),
 							prompt: z.string().min(1).max(MAX_CUSTOM_DANGER_PROMPT_CHARS),

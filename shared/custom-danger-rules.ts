@@ -25,9 +25,12 @@ export const MAX_CUSTOM_DANGER_RULES = 50;
  */
 export const MAX_CUSTOM_DANGER_PATTERN_CHARS = 2048;
 export const MAX_CUSTOM_DANGER_PROMPT_CHARS = 500;
+export const MAX_CUSTOM_DANGER_NAME_CHARS = 80;
 
 export interface CustomDangerRule {
 	id: string;
+	/** 列表里唯一外显的字段；旧配置缺省时由正则前缀补出。 */
+	name: string;
 	/** 正则源码；非法或不合法长度时这条规则被忽略（UI 会同时提示）。 */
 	pattern: string;
 	severity: CustomDangerRuleSeverity;
@@ -101,6 +104,14 @@ export function matchCustomDangerRule(
 	return best;
 }
 
+/** 补齐缺省字段，让旧配置（没有 name）也能在列表里显示一个可读标题。 */
+export function normalizeCustomDangerRule(rule: CustomDangerRule): CustomDangerRule {
+	const pattern = typeof rule.pattern === "string" ? rule.pattern : "";
+	const name =
+		(typeof rule.name === "string" ? rule.name.trim() : "") || pattern.trim().slice(0, 40);
+	return { ...rule, name: name.slice(0, MAX_CUSTOM_DANGER_NAME_CHARS), pattern };
+}
+
 /** 设置里保存的规则：丢掉长度越界或正则非法的条目，避免坏数据长期留在配置里。 */
 export function sanitizeCustomDangerRules(
 	rules: readonly CustomDangerRule[] | undefined,
@@ -117,6 +128,7 @@ export function sanitizeCustomDangerRules(
 				rule.prompt.length <= MAX_CUSTOM_DANGER_PROMPT_CHARS &&
 				CUSTOM_DANGER_RULE_SEVERITIES.includes(rule.severity),
 		)
-		.slice(0, MAX_CUSTOM_DANGER_RULES);
+		.slice(0, MAX_CUSTOM_DANGER_RULES)
+		.map(normalizeCustomDangerRule);
 	return kept.length > 0 ? kept : undefined;
 }

@@ -1,43 +1,26 @@
 /**
- * 自定义危险反思规则的编辑弹窗（设置 → AI 代理 → 危险反思）。
+ * 自定义危险反思规则的列表弹窗（设置 → AI 代理 → 危险反思）。
  *
- * 每条规则是「正则 + 等级 + 反思提示」。改动直接写回设置草稿，由设置页底部的保存条统一
- * 提交，所以这里没有自己的保存按钮，关掉对话框不会丢东西。
+ * 列表只外显名称，其余字段与增删改都在编辑/详情弹窗里完成。改动直接写回设置草稿，
+ * 由设置页底部的保存条统一提交，所以这里没有自己的保存按钮，关掉对话框不会丢东西。
  */
 
-import {
-	ActionIcon,
-	Alert,
-	Button,
-	Code,
-	Group,
-	Modal,
-	Paper,
-	Select,
-	Stack,
-	Switch,
-	Text,
-	Textarea,
-	TextInput,
-} from "@mantine/core";
-import {
-	CUSTOM_DANGER_RULE_SEVERITIES,
-	type CustomDangerRule,
-	type CustomDangerRuleSeverity,
-	compileCustomDangerPattern,
-	MAX_CUSTOM_DANGER_PATTERN_CHARS,
-	MAX_CUSTOM_DANGER_PROMPT_CHARS,
-	MAX_CUSTOM_DANGER_RULES,
-} from "@shared/custom-danger-rules";
-import { IconPlus, IconTrash } from "@tabler/icons-react";
+import { ActionIcon, Alert, Button, Group, Modal, Stack, Switch, Text } from "@mantine/core";
+import { type CustomDangerRule, MAX_CUSTOM_DANGER_RULES } from "@shared/custom-danger-rules";
+import { IconEye, IconPencil, IconPlus, IconTrash } from "@tabler/icons-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import {
+	CustomDangerRuleEditorModal,
+	type CustomDangerRuleEditorMode,
+} from "./CustomDangerRuleEditorModal";
 
-function newRuleId(): string {
-	return (
-		globalThis.crypto?.randomUUID?.() ?? `rule-${Date.now()}-${Math.random().toString(36).slice(2)}`
-	);
-}
+type EditorState = {
+	mode: CustomDangerRuleEditorMode;
+	rule: CustomDangerRule | null;
+	/** 每次打开自增，用来重新挂载编辑器、拿到干净的初始值。 */
+	seq: number;
+};
 
 export function CustomDangerRulesModal({
 	opened,
@@ -51,30 +34,24 @@ export function CustomDangerRulesModal({
 	onChange: (rules: CustomDangerRule[]) => void;
 }) {
 	const { t } = useTranslation("settings");
-	const [pattern, setPattern] = useState("");
-	const [severity, setSeverity] = useState<CustomDangerRuleSeverity>("medium");
-	const [prompt, setPrompt] = useState("");
+	const [editor, setEditor] = useState<EditorState | null>(null);
+	const [editorOpened, setEditorOpened] = useState(false);
 
-	const trimmedPattern = pattern.trim();
-	const patternError =
-		trimmedPattern && !compileCustomDangerPattern(trimmedPattern)
-			? t("dangerReflectionRulePatternInvalid")
-			: null;
 	const atLimit = rules.length >= MAX_CUSTOM_DANGER_RULES;
-	const canAdd = !!trimmedPattern && !patternError && !!prompt.trim() && !atLimit;
 
-	const addRule = () => {
-		if (!canAdd) return;
-		onChange([
-			...rules,
-			{ id: newRuleId(), pattern: trimmedPattern, severity, prompt: prompt.trim(), enabled: true },
-		]);
-		setPattern("");
-		setPrompt("");
+	const openEditor = (mode: CustomDangerRuleEditorMode, rule: CustomDangerRule | null) => {
+		setEditor((prev) => ({ mode, rule, seq: (prev?.seq ?? 0) + 1 }));
+		setEditorOpened(true);
 	};
 
-	const updateRule = (id: string, patch: Partial<CustomDangerRule>) => {
-		onChange(rules.map((rule) => (rule.id === id ? { ...rule, ...patch } : rule)));
+	const saveRule = (next: CustomDangerRule) => {
+		const exists = rules.some((rule) => rule.id === next.id);
+		onChange(exists ? rules.map((rule) => (rule.id === next.id ? next : rule)) : [...rules, next]);
+		setEditorOpened(false);
+	};
+
+	const toggleRule = (id: string, enabled: boolean) => {
+		onChange(rules.map((rule) => (rule.id === id ? { ...rule, enabled } : rule)));
 	};
 
 	const removeRule = (id: string) => {
@@ -99,37 +76,55 @@ export function CustomDangerRulesModal({
 						{t("dangerReflectionRulesEmpty")}
 					</Text>
 				) : (
-					<Stack gap="xs">
+					<Stack gap={4}>
 						{rules.map((rule) => (
-							<Paper key={rule.id} withBorder p="xs">
-								<Group gap="xs" wrap="nowrap" align="flex-start">
-									<Switch
-										size="sm"
-										checked={rule.enabled}
-										onChange={(event) =>
-											updateRule(rule.id, { enabled: event.currentTarget.checked })
-										}
-										aria-label={t("dangerReflectionRuleEnabled")}
-									/>
-									<Stack gap={2} style={{ flex: 1, minWidth: 0 }}>
-										<Code style={{ whiteSpace: "pre-wrap", wordBreak: "break-all" }}>
-											{rule.pattern}
-										</Code>
-										<Text size="xs" c="dimmed">
-											{t(`dangerReflectionRuleSeverity_${rule.severity}`)} · {rule.prompt}
-										</Text>
-									</Stack>
+							<Group key={rule.id} gap="xs" wrap="nowrap">
+								<Switch
+									size="sm"
+									checked={rule.enabled}
+									onChange={(event) => toggleRule(rule.id, event.currentTarget.checked)}
+									aria-label={t("dangerReflectionRuleEnabled")}
+								/>
+								<Text
+									size="sm"
+									fw={500}
+									truncate
+									title={rule.name}
+									c={rule.enabled ? undefined : "dimmed"}
+									onClick={() => openEditor("view", rule)}
+									style={{ flex: 1, minWidth: 0, cursor: "pointer" }}
+								>
+									{rule.name}
+								</Text>
+								<Group gap={2} wrap="nowrap">
 									<ActionIcon
-										color="red"
 										variant="subtle"
 										size="sm"
+										color="gray"
+										onClick={() => openEditor("view", rule)}
+										aria-label={t("dangerReflectionRuleView")}
+									>
+										<IconEye size={14} />
+									</ActionIcon>
+									<ActionIcon
+										variant="subtle"
+										size="sm"
+										onClick={() => openEditor("edit", rule)}
+										aria-label={t("dangerReflectionRuleEdit")}
+									>
+										<IconPencil size={14} />
+									</ActionIcon>
+									<ActionIcon
+										variant="subtle"
+										size="sm"
+										color="red"
 										onClick={() => removeRule(rule.id)}
-										aria-label={t("dangerReflectionRuleDelete")}
+										aria-label={t("delete")}
 									>
 										<IconTrash size={14} />
 									</ActionIcon>
 								</Group>
-							</Paper>
+							</Group>
 						))}
 					</Stack>
 				)}
@@ -140,47 +135,12 @@ export function CustomDangerRulesModal({
 						: t("dangerReflectionRuleHint")}
 				</Alert>
 
-				<TextInput
-					label={t("dangerReflectionRulePattern")}
-					placeholder="^git (commit|push).*$"
-					description={t("dangerReflectionRulePatternDesc")}
-					value={pattern}
-					error={patternError}
-					maxLength={MAX_CUSTOM_DANGER_PATTERN_CHARS}
-					onChange={(event) => setPattern(event.currentTarget.value)}
-					disabled={atLimit}
-					styles={{ input: { fontFamily: "monospace" } }}
-				/>
-				<Select
-					label={t("dangerReflectionRuleSeverity")}
-					description={t("dangerReflectionRuleSeverityDesc")}
-					value={severity}
-					onChange={(value) => setSeverity((value ?? "medium") as CustomDangerRuleSeverity)}
-					data={CUSTOM_DANGER_RULE_SEVERITIES.map((value) => ({
-						value,
-						label: t(`dangerReflectionRuleSeverity_${value}`),
-					}))}
-					disabled={atLimit}
-					allowDeselect={false}
-				/>
-				<Textarea
-					label={t("dangerReflectionRulePrompt")}
-					description={t("dangerReflectionRulePromptDesc")}
-					placeholder={t("dangerReflectionRulePromptPlaceholder")}
-					value={prompt}
-					maxLength={MAX_CUSTOM_DANGER_PROMPT_CHARS}
-					autosize
-					minRows={2}
-					onChange={(event) => setPrompt(event.currentTarget.value)}
-					disabled={atLimit}
-				/>
-
 				<Group justify="space-between">
 					<Button
 						variant="light"
 						leftSection={<IconPlus size={14} />}
-						onClick={addRule}
-						disabled={!canAdd}
+						onClick={() => openEditor("create", null)}
+						disabled={atLimit}
 					>
 						{t("dangerReflectionRuleAdd")}
 					</Button>
@@ -189,6 +149,18 @@ export function CustomDangerRulesModal({
 					</Button>
 				</Group>
 			</Stack>
+
+			{editor && (
+				<CustomDangerRuleEditorModal
+					key={editor.seq}
+					opened={editorOpened}
+					mode={editor.mode}
+					rule={editor.rule}
+					onClose={() => setEditorOpened(false)}
+					onSave={saveRule}
+					onEdit={() => openEditor("edit", editor.rule)}
+				/>
+			)}
 		</Modal>
 	);
 }
