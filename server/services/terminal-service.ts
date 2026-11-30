@@ -1001,10 +1001,14 @@ export const terminalService = {
 			activeTerminals.delete(terminalId);
 		} else if (terminal.executorSessionId) {
 			await createBufferManager(terminalId).deleteFromDisk();
-		} else if (await dtachService.isAvailable()) {
-			// Terminal might be detached (no active entry) but dtach session alive
+		} else if (terminal.dtachSocket) {
+			// A detached legacy dtach session (startup may keep a live one running when it
+			// cannot attach). Stopping it needs only the process table, not the dtach
+			// binary; the row is marked exited only once the session is gone.
 			if (await dtachService.isSocketAlive(terminalId)) {
 				await dtachService.killSession(terminalId);
+				if (await dtachService.isSocketAlive(terminalId))
+					throw new AppError("The terminal's dtach session did not stop", 500);
 			}
 			// Clean up buffer file
 			const buf = createBufferManager(terminalId);
@@ -1070,7 +1074,7 @@ export const terminalService = {
 	async listOrphanSockets(
 		snapshot?: ProcessSnapshot,
 	): Promise<{ socketPath: string; terminalId: string }[]> {
-		if (!(await dtachService.isAvailable())) return [];
+		// Listing and stopping need only the socket files and the process table.
 		const orphans: { socketPath: string; terminalId: string }[] = [];
 		try {
 			const files = await readdir(dtachService.socketsDir);
@@ -1392,8 +1396,9 @@ export const terminalService = {
 			}
 			return localSessionPid(active) ?? active.runtime.pid ?? null;
 		}
-		// Detached dtach terminal (not in activeTerminals)
-		if ((await dtachService.isAvailable()) && (await dtachService.isSocketAlive(terminalId))) {
+		// Detached legacy dtach terminal (not in activeTerminals): found from the process
+		// table, whether or not this process has the dtach binary.
+		if (existing?.dtachSocket && (await dtachService.isSocketAlive(terminalId))) {
 			const socketPath = dtachService.getSocketPath(terminalId);
 			const dtachPids = await findProcessesByArg(socketPath);
 			for (const pid of dtachPids) {
@@ -1466,13 +1471,10 @@ export const terminalService = {
 			}
 			return localSessionPid(active) ?? active.runtime.pid ?? null;
 		}
-		if (await dtachService.isAvailable()) {
-			const socketPath = dtachService.getSocketPath(terminalId);
-			const dtachPids = snapshot.findByArg(socketPath);
-			for (const pid of dtachPids) {
-				const children = snapshot.getChildren(pid);
-				if (children.length > 0) return children[0];
-			}
+		// A detached legacy dtach session, if any: in-memory lookup in the snapshot.
+		for (const pid of snapshot.findByArg(dtachService.getSocketPath(terminalId))) {
+			const children = snapshot.getChildren(pid);
+			if (children.length > 0) return children[0];
 		}
 		return null;
 	},

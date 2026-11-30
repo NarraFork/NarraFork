@@ -383,6 +383,34 @@ describe.skipIf(process.platform === "win32")(
 			expect(terminalService.getAttachedSet()).toEqual(new Set(["live"]));
 		});
 
+		test("a live legacy session kept without the dtach binary is stopped before it is marked exited", async () => {
+			await row("kept");
+			await socket("kept");
+			daemons = ["kept"];
+			available.mockResolvedValue(false);
+			await terminalService.recoverOnStartup();
+			expect(await status("kept")).toBe("running");
+			const killSession = spyOn(dtachService, "killSession").mockResolvedValue();
+			try {
+				// The session survives the first stop: the row is not marked exited.
+				runtimeProbe.mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+				// Settled first: Bun's rejection matcher would block the Worker read's reply.
+				const failure = await terminalService.kill("kept").then(
+					() => null,
+					(error: unknown) => error,
+				);
+				expect(String(failure)).toContain("did not stop");
+				expect(await status("kept")).toBe("running");
+				// The second stop takes: only now is the row exited.
+				runtimeProbe.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+				await terminalService.kill("kept");
+				expect(killSession).toHaveBeenCalledTimes(2);
+				expect(await status("kept")).toBe("exited");
+			} finally {
+				killSession.mockRestore();
+			}
+		});
+
 		test("a stale regular file does not count as a socket even with matching process args", async () => {
 			await row("regular");
 			writeFileSync(join(dtachService.socketsDir, "terminal-regular.sock"), "not a socket");
