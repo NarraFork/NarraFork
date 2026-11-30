@@ -28,6 +28,7 @@ import {
 	open,
 	readFile,
 	rename,
+	rm,
 	stat,
 	truncate,
 	writeFile,
@@ -279,10 +280,17 @@ async function sha256File(path: string): Promise<string> {
 		.digest("hex");
 }
 
-async function writeProcessRecord(path: string, record: ProcessRecord): Promise<void> {
+/**
+ * Replaces the record atomically: it is how a later NarraFork knows to reconnect
+ * to a running executor, so an interrupted write must leave the previous one.
+ */
+export async function writeProcessRecord(path: string, record: ProcessRecord): Promise<void> {
+	const temporary = `${path}.${process.pid}.tmp`;
 	try {
-		await writeFile(path, `${JSON.stringify(record)}\n`, { mode: 0o600 });
+		await writeFile(temporary, `${JSON.stringify(record)}\n`, { mode: 0o600 });
+		await rename(temporary, path);
 	} catch (error) {
+		await rm(temporary, { force: true }).catch(() => {});
 		logger.warn("Could not record the local executor process", { error: String(error) });
 	}
 }

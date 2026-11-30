@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { LocalExecutorBinary } from "../binary";
 import { LOCAL_EXECUTOR_DEVICE_REF, LOCAL_EXECUTOR_ENDPOINT_ID } from "../endpoint";
@@ -12,6 +12,7 @@ import {
 	readProcessRecord,
 	type SocketProbe,
 	type SupervisorDeps,
+	writeProcessRecord,
 } from "../supervisor";
 
 const dirs: string[] = [];
@@ -315,5 +316,20 @@ describe("upgrading the running executor in place", () => {
 		);
 		expect((await h.supervisor.upgradeIfStale()).outcome).toBe("failed");
 		expect((await readProcessRecord(h.paths.processFile))?.programSha256).toBe("0".repeat(64));
+	});
+});
+
+describe("the process record", () => {
+	test("is replaced atomically, so a failed write keeps the previous one", async () => {
+		const dir = await tempDir();
+		const path = join(dir, "process.json");
+		const first = { pid: 7, digest: "a", source: "built" as const, startedAt: "x" };
+		await writeProcessRecord(path, first);
+		expect(await readProcessRecord(path)).toEqual(first);
+		// The temporary file cannot be created: the old record stays whole.
+		await mkdir(`${path}.${process.pid}.tmp`);
+		await writeProcessRecord(path, { ...first, pid: 8 });
+		expect(await readProcessRecord(path)).toEqual(first);
+		expect(await readdir(dir)).toEqual(["process.json", `process.json.${process.pid}.tmp`]);
 	});
 });
