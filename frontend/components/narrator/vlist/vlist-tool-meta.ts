@@ -277,7 +277,11 @@ export function deriveToolMeta(block: ContentBlock): VListToolMeta | null {
 	if (block.type !== "tool_use") return null;
 	const record = block as unknown as Record<string, unknown>;
 	const toolName = nonEmpty(block.name) ?? nonEmpty(record.toolName);
-	const input = record.inputJson ?? record.input;
+	// Same rule as the card's own input fallback: an EMPTY `inputJson` (a streaming
+	// placeholder, or a history block that carries only `input`) must not hide the
+	// block's real arguments — `??` would stop on `{}` and the menu would lose Copy
+	// path / Open in panel for a call the card itself can name (issue #743).
+	const input = firstPopulatedInput(record.inputJson, record.input);
 	const inputRecord = asRecord(input);
 	const metadata = readMetadata(block);
 	const activity = asRecord(record._subagentActivity);

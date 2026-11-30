@@ -1973,7 +1973,7 @@ export async function processEvent(
 				const selfExisting = selfSnap.toolChunks.get(event.toolUseId);
 				selfSnap.toolChunks.set(event.toolUseId, {
 					...selfExisting,
-					...(routing.toolCallId ? { toolCallId: routing.toolCallId } : {}),
+					toolCallId: routing.toolCallId ?? selfExisting?.toolCallId ?? null,
 					...(routing.executionAttempt !== undefined
 						? { executionAttempt: routing.executionAttempt }
 						: {}),
