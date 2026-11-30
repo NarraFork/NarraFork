@@ -263,12 +263,17 @@ async function shot(page: Page, name: string) {
 	await page.screenshot({ path: join(shots, `${name}.png`) as `${string}.png` });
 }
 
-async function seedItem(title: string, state: string, extra: Record<string, unknown> = {}) {
+async function seedItem(
+	title: string,
+	state: string,
+	extra: Record<string, unknown> = {},
+	team = teamId,
+) {
 	const id = generateId();
 	const at = tick();
 	await db.insert(teamWorkItems).values({
 		id,
-		teamId,
+		teamId: team,
 		projectId,
 		title,
 		state: state as "queued",
@@ -278,11 +283,11 @@ async function seedItem(title: string, state: string, extra: Record<string, unkn
 	});
 	await db.insert(teamWorkEvents).values({
 		id: generateId(),
-		teamId,
+		teamId: team,
 		workItemId: id,
 		kind: "work.created",
 		actorKind: "agent",
-		actorId: teamId,
+		actorId: team,
 		detailJson: { branch: extra.branchName ?? null },
 		createdAt: at,
 	});
@@ -1444,6 +1449,119 @@ test("the page fits the shell exactly: nothing scrolls the document, a long 等�
 					await page.close();
 				}
 			}
+	} finally {
+		await db
+			.update(narratorToolCalls)
+			.set({ status: "fail" })
+			.where(inArray(narratorToolCalls.id, seeded));
+		for (const id of seeded) pendingPermissions.delete(id);
+	}
+}, 180_000);
+
+test("short frames: the work list scrolls to its end and the composer stays on the page", async () => {
+	// A landscape phone with the browser's bars, a short laptop window: too short for the header,
+	// the tabs and the conversation's 180 px together. The columns take what is left instead of
+	// running past the page's bottom edge (where the page clips them), with or without 等你处理.
+	const owner = { userId: alice, isAdmin: false };
+	const shortTeam = await createTeam({ projectId, name: "Short crew" }, owner);
+	const shortWorker = await narratorService.create({ title: "Short worker", cwd: "/work" });
+	await db
+		.update(narrators)
+		.set({ type: "subagent", aclRootNarratorId: shortTeam.id, parentNarratorId: shortTeam.id })
+		.where(eq(narrators.id, shortWorker.id));
+	const items = 14;
+	for (let index = 0; index < items; index++)
+		await seedItem(`Short item ${index + 1}`, "in_progress", {}, shortTeam.id);
+	const seeded: string[] = [];
+	try {
+		for (const attention of [false, true]) {
+			if (attention)
+				for (const index of [1, 2])
+					seeded.push(
+						await seedApproval(
+							`bun run short:${index}`,
+							"Bash",
+							{ command: `bun run short:${index}` },
+							shortWorker.id,
+							shortTeam.id,
+						),
+					);
+			for (const wco of [false, true])
+				for (const viewport of [
+					{ width: 667, height: 270 },
+					{ width: 844, height: 300 },
+					{ width: 1280, height: 300 },
+				]) {
+					const where = `${viewport.width}x${viewport.height}${wco ? " WCO" : ""}${attention ? " 等你处理" : ""}`;
+					const { page, errors } = await openPage(alice, viewport);
+					try {
+						if (wco) await call(page, (f, g: typeof WCO) => f.setWco("right", g), WCO);
+						await call(
+							page,
+							(f, p: string, t: string) => f.openTeam(p, t),
+							projectId,
+							shortTeam.id,
+						);
+						await until(
+							page,
+							`layout ${where}`,
+							(f) => f.attr("[data-testid=team-workspace]", "data-layout") !== "measuring",
+						);
+						await until(
+							page,
+							`rows ${where}`,
+							(f, n: number) => f.count("[data-testid=team-work-row]") >= n,
+							10_000,
+							items,
+						);
+						if (attention)
+							await until(
+								page,
+								`band ${where}`,
+								(f) => f.count("[data-testid=team-attention]") === 1,
+							);
+						const tabs =
+							(await call(page, (f) => f.attr("[data-testid=team-workspace]", "data-layout"))) ===
+							"tabs";
+						await new Promise((resolve) => setTimeout(resolve, 100));
+						expect({ where, ...(await call(page, (f) => f.verticalFit())) }).toEqual({
+							where,
+							documentOverflow: 0,
+							mainOverflow: 0,
+							pageTop: 0,
+							pageBottom: viewport.height,
+							windowHeight: viewport.height,
+						});
+						// The conversation (the default tab): its composer is on the page, below the band.
+						const composer = await call(page, (f) => f.box("[data-testid=composer-stand-in]"));
+						const band = await call(page, (f) => f.box("[data-testid=team-attention]"));
+						expect({
+							where,
+							composer: !!composer && composer.bottom <= viewport.height && composer.top >= 0,
+							belowBand: !band || (!!composer && composer.top >= band.bottom),
+							tappable: await call(page, (f) => f.tappable("[data-testid=composer-stand-in]")),
+						}).toEqual({ where, composer: true, belowBand: true, tappable: true });
+						// The work list: scrolled to its end, its last row is inside the list and the window.
+						if (tabs)
+							await call(page, (f) => f.click("[data-testid=team-phone-tabs] input[value=work]"));
+						await until(page, `work ${where}`, (f) => f.height("[data-testid=team-side]") > 0);
+						const end = await call(page, (f) => f.scrollWorkToEnd());
+						expect(end).not.toBeNull();
+						if (end)
+							expect({
+								where,
+								rows: end.rows,
+								listInWindow: end.listBottom <= viewport.height,
+								lastInList: end.lastBottom <= end.listBottom,
+							}).toEqual({ where, rows: items, listInWindow: true, lastInList: true });
+						if (viewport.width === 667)
+							await shot(page, `short-667x270${wco ? "-wco" : ""}${attention ? "-band" : ""}`);
+						expect(errors).toEqual([]);
+					} finally {
+						await page.close();
+					}
+				}
+		}
 	} finally {
 		await db
 			.update(narratorToolCalls)

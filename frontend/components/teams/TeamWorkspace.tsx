@@ -75,6 +75,31 @@ function useAttentionFolds(
 	return held.current;
 }
 
+/**
+ * The height 「等你处理」's slot and the columns share (the frame below the header and the tabs),
+ * from their border boxes. The columns take what the slot leaves, so the sum stays the same when
+ * the slot's cap changes: capping it never feeds back into the measurement. 0 until measured.
+ */
+function useSharedHeight(
+	slot: RefObject<HTMLDivElement | null>,
+	columns: RefObject<HTMLDivElement | null>,
+): number {
+	const [height, setHeight] = useState(0);
+	useEffect(() => {
+		const a = slot.current;
+		const b = columns.current;
+		if (!a || !b || typeof ResizeObserver === "undefined") return;
+		const measure = () =>
+			setHeight(Math.floor(a.getBoundingClientRect().height + b.getBoundingClientRect().height));
+		const observer = new ResizeObserver(measure);
+		observer.observe(a);
+		observer.observe(b);
+		measure();
+		return () => observer.disconnect();
+	}, [slot, columns]);
+	return height;
+}
+
 export function TeamWorkspace({
 	header,
 	attention,
@@ -122,6 +147,15 @@ export function TeamWorkspace({
 	const [tab, setTab] = useState<TeamPhoneTab>(initialTab);
 	const [side, setSide] = useState<SideTab>("work");
 	const conversationRef = useRef<HTMLDivElement | null>(null);
+	const columnsRef = useRef<HTMLDivElement | null>(null);
+	const shared = useSharedHeight(attentionSlot, columnsRef);
+	// The columns get whatever the frame has left below the header (and the tabs): never a floor
+	// that would run them past the page's bottom edge, where the page clips them (a short frame's
+	// work list could not scroll to its end). The composer's room is kept by capping the band
+	// instead: with its cards showing it leaves the columns TEAM_CONVERSATION_MIN_HEIGHT when the
+	// frame has that much. Folded it is one line and stays whole; opened, the conversation yields.
+	const attentionCap =
+		shared > 0 && !short ? Math.max(0, shared - TEAM_CONVERSATION_MIN_HEIGHT) : undefined;
 
 	useEffect(() => {
 		if (measured) onLayout?.(layout);
@@ -182,8 +216,8 @@ export function TeamWorkspace({
 			{header(layout)}
 			{/*
 			 * 「等你处理」 is capped by the viewport (40vh of cards) and, on a frame too short for
-			 * that, shrinks further and scrolls inside itself: the columns below keep
-			 * TEAM_CONVERSATION_MIN_HEIGHT, so the composer stays on the page (a landscape phone).
+			 * that, shrinks further and scrolls inside itself (`attentionCap`): the columns below keep
+			 * TEAM_CONVERSATION_MIN_HEIGHT where the frame has it, so the composer stays on the page.
 			 */}
 			<Box
 				ref={attentionSlot}
@@ -192,6 +226,7 @@ export function TeamWorkspace({
 				style={{
 					flex: attentionShown ? "0 0 auto" : "0 1 auto",
 					minHeight: 0,
+					maxHeight: attentionCap,
 					display: "flex",
 					flexDirection: "column",
 				}}
@@ -217,9 +252,10 @@ export function TeamWorkspace({
 				</Box>
 			)}
 			<Box
+				ref={columnsRef}
 				style={{
 					flex: 1,
-					minHeight: attentionShown ? 0 : TEAM_CONVERSATION_MIN_HEIGHT,
+					minHeight: 0,
 					display: "flex",
 					alignItems: "stretch",
 					paddingTop: tabs ? undefined : "var(--mantine-spacing-xs)",

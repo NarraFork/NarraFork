@@ -168,6 +168,27 @@ export function verticalFit(): {
 	};
 }
 
+/**
+ * Scroll the work column's list to its end, as a reader would, and report where its last row and
+ * the list's own scrollport end (rounded), or null when the column is not drawn.
+ */
+export function scrollWorkToEnd(): { rows: number; lastBottom: number; listBottom: number } | null {
+	const side = document.querySelector<HTMLElement>("[data-testid=team-side]");
+	const viewport = side?.querySelector<HTMLElement>(".mantine-ScrollArea-viewport");
+	if (!side || !viewport || viewport.getBoundingClientRect().height === 0) return null;
+	viewport.scrollTop = viewport.scrollHeight;
+	const rows = [...side.querySelectorAll<HTMLElement>("[data-testid=team-work-row]")].filter(
+		(row) => row.getBoundingClientRect().height > 0,
+	);
+	const last = rows.at(-1);
+	if (!last) return null;
+	return {
+		rows: rows.length,
+		lastBottom: Math.round(last.getBoundingClientRect().bottom),
+		listBottom: Math.round(viewport.getBoundingClientRect().bottom),
+	};
+}
+
 /** The element's box (rounded), or null when it is missing or not drawn. */
 export function box(
 	selector: string,
