@@ -16,9 +16,10 @@
  * live session.
  */
 import { NarratorPanelVisibilityProvider } from "@frontend/components/narrator/narrator-panel-visibility";
+import { isVirtualKeyboardOpen } from "@frontend/lib/safe-area";
 import { Box, Group, ScrollArea, SegmentedControl, Stack, Text } from "@mantine/core";
 import { useElementSize } from "@mantine/hooks";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useEffect, useReducer, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
 	attentionFolds,
@@ -37,6 +38,41 @@ export type SideTab = "work" | "activity";
 export interface AttentionFold {
 	folded: boolean;
 	onToggle?: () => void;
+}
+
+/**
+ * Whether 「等你处理」 folds (`attentionFolds`), judged by the frame as it is without the virtual
+ * keyboard. The shell shrinks to the keyboard's top edge while it is up (`--app-viewport-bottom`),
+ * which on a portrait phone takes the frame below `TEAM_SHORT_FRAME_HEIGHT`: deciding by that
+ * height would fold the band the moment someone starts typing (in 「自己写…」, unmounting the field
+ * under their fingers, or in the composer, moving the page about 200px) and open it again when the
+ * keyboard closes. So while the keyboard is up the last height measured without it stands in (the
+ * frame's width unchanged: a rotation measures afresh). And while focus is inside the band, the
+ * fold never changes on its own: a frame that changes under a focused field (a keyboard the tracker
+ * does not report, a rotation) waits until focus leaves.
+ *
+ * Reads the document while rendering (the keyboard flag, the focused element): both are settled
+ * before the resize that renders this, and the band's blur renders again to release a held fold.
+ */
+function useAttentionFolds(
+	measured: boolean,
+	layout: "split" | "tabs",
+	width: number,
+	height: number,
+	slot: RefObject<HTMLDivElement | null>,
+): boolean {
+	const resting = useRef({ width: 0, height: 0 });
+	if (
+		height > 0 &&
+		(resting.current.height === 0 || resting.current.width !== width || !isVirtualKeyboardOpen())
+	)
+		resting.current = { width, height };
+	const wanted = measured && attentionFolds(layout, resting.current.height);
+	const held = useRef(wanted);
+	const focusInBand =
+		typeof document !== "undefined" && !!slot.current?.contains(document.activeElement);
+	if (!focusInBand) held.current = wanted;
+	return held.current;
 }
 
 export function TeamWorkspace({
@@ -75,7 +111,9 @@ export function TeamWorkspace({
 	const tabs = measured && layout === "tabs";
 	// A landscape phone: the band folds to one line, so the composer keeps its place; opened,
 	// the cards take their room and the conversation gives way until it is folded again.
-	const short = measured && attentionFolds(layout, height);
+	const attentionSlot = useRef<HTMLDivElement | null>(null);
+	const [, refreshFold] = useReducer((count: number) => count + 1, 0);
+	const short = useAttentionFolds(measured, layout, width, height, attentionSlot);
 	const [attentionOpen, setAttentionOpen] = useState(false);
 	const attentionFold: AttentionFold = short
 		? { folded: !attentionOpen, onToggle: () => setAttentionOpen((open) => !open) }
@@ -148,6 +186,9 @@ export function TeamWorkspace({
 			 * TEAM_CONVERSATION_MIN_HEIGHT, so the composer stays on the page (a landscape phone).
 			 */}
 			<Box
+				ref={attentionSlot}
+				// Focus leaving the band lets a fold it held back take effect.
+				onBlur={refreshFold}
 				style={{
 					flex: attentionShown ? "0 0 auto" : "0 1 auto",
 					minHeight: 0,

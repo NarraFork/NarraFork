@@ -249,7 +249,14 @@ export function TeamHeader({
 				{title}
 			</Text>
 			{archived && (
-				<Tooltip label={t("teams.top.archivedHint")} withinPortal multiline maw={280}>
+				<Tooltip
+					label={t("teams.top.archivedHint")}
+					withinPortal
+					multiline
+					maw={280}
+					// Keyboard focus shows the hint too (Mantine's default is hover only).
+					events={{ hover: true, focus: true, touch: false }}
+				>
 					<Badge
 						size="sm"
 						variant="light"

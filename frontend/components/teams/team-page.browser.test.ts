@@ -1006,6 +1006,33 @@ test("an archived team says so in the header and offers no pause all", async () 
 			expect(await call(page, (f) => f.count("[data-testid=team-members-button]"))).toBe(1);
 			const fit = await call(page, (f) => f.fitsWidth("[data-testid=team-archived]"));
 			expect(fit).toEqual({ found: true, inside: true, scrolls: false });
+			// Reached from the keyboard, the badge explains itself as hovering it does.
+			const hint = "This team is archived";
+			expect(await call(page, (_f, h: string) => document.body.innerText.includes(h), hint)).toBe(
+				false,
+			);
+			await page.focus("[data-testid=team-archived]");
+			await until(
+				page,
+				"hint on focus",
+				(_f, h: string) =>
+					[...document.querySelectorAll<HTMLElement>("[role=tooltip]")].some(
+						(tip) => tip.innerText.includes(h) && tip.getBoundingClientRect().width > 0,
+					),
+				10_000,
+				hint,
+			);
+			await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+			await until(
+				page,
+				"hint gone",
+				(_f, h: string) =>
+					![...document.querySelectorAll<HTMLElement>("[role=tooltip]")].some((tip) =>
+						tip.innerText.includes(h),
+					),
+				10_000,
+				hint,
+			);
 			// Under WCO the badge sits in the title bar's drag region: it opts out, or hovering it
 			// would move the window instead of showing why the team is archived.
 			await call(page, (f, g: typeof WCO) => f.setWco("right", g), WCO);
@@ -1392,7 +1419,9 @@ test("the page fits the shell exactly: nothing scrolls the document, a long 等�
 						await until(
 							page,
 							`opened ${where}`,
-							(f) => f.count("[data-testid=team-attention-card]") > 0,
+							(f) =>
+								f.attr("[data-testid=team-attention]", "data-folded") === null &&
+								f.height("[data-testid=team-attention-cards]") > 0,
 						);
 						expect(await call(page, (f) => f.verticalFit().mainOverflow)).toBe(0);
 						if (viewport.width === 667) await shot(page, `fit-667x375-open${wco ? "-wco" : ""}`);
@@ -1423,6 +1452,137 @@ test("the page fits the shell exactly: nothing scrolls the document, a long 等�
 		for (const id of seeded) pendingPermissions.delete(id);
 	}
 }, 180_000);
+
+test("the soft keyboard never folds 等你处理: a half-written answer and the composer keep their place", async () => {
+	const owner = { userId: alice, isAdmin: false };
+	const keyTeam = await createTeam({ projectId, name: "Keyboard crew" }, owner);
+	const keyWorker = await narratorService.create({ title: "Keyboard worker", cwd: "/work" });
+	await db
+		.update(narrators)
+		.set({ type: "subagent", aclRootNarratorId: keyTeam.id, parentNarratorId: keyTeam.id })
+		.where(eq(narrators.id, keyWorker.id));
+	const questionId = await seedApproval(
+		"",
+		"AskUserQuestion",
+		{
+			questions: [
+				{ question: "Which port?", header: "Port", options: [{ label: "80" }, { label: "443" }] },
+			],
+		},
+		keyWorker.id,
+		keyTeam.id,
+	);
+	const question = `[data-testid=team-attention-card][data-request-id="${questionId}"]`;
+	const input = `${question} [data-testid=team-question-input]`;
+	const viewport = { width: 390, height: 844 };
+	const { page, errors } = await openPage(alice, viewport);
+	/** What the tracker publishes while the keyboard is up: the shell ends at its top edge. */
+	const keyboard = (bottom: number | null) =>
+		page.evaluate((value) => {
+			const root = document.documentElement;
+			if (value === null) root.style.removeProperty("--app-viewport-bottom");
+			else root.style.setProperty("--app-viewport-bottom", `${value}px`);
+		}, bottom);
+	const frame = (what: string, fits: (height: number) => boolean) =>
+		page
+			.waitForFunction(
+				`(${fits.toString()})(document.querySelector("[data-testid=team-workspace]").getBoundingClientRect().height)`,
+				{ timeout: 10_000, polling: 50 },
+			)
+			.catch((error) => {
+				throw new Error(`frame ${what}: ${String(error)}`);
+			});
+	/** Two frames, so a fold the resize caused would have rendered. */
+	const settle = () =>
+		page.evaluate(
+			() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+		);
+	const state = () =>
+		call(
+			page,
+			(f, i: string) => ({
+				folded: f.attr("[data-testid=team-attention]", "data-folded"),
+				value: f.value(i),
+				focused: f.focused(),
+			}),
+			input,
+		);
+	try {
+		await call(page, (f, p: string, t: string) => f.openTeam(p, t), projectId, keyTeam.id);
+		await until(
+			page,
+			"tabs",
+			(f) => f.attr("[data-testid=team-workspace]", "data-layout") === "tabs",
+		);
+		await until(page, "question", (f, q: string) => f.count(q) === 1, 10_000, question);
+		expect(await call(page, (f) => f.attr("[data-testid=team-attention]", "data-folded"))).toBe(
+			null,
+		);
+
+		// 「自己写…」: the field takes focus (the keyboard opens), and the answer is typed.
+		await call(page, (f, q: string) => f.click(`${q} [data-testid=team-question-own]`), question);
+		await until(page, "field", (f) => f.focused() === "team-question-input");
+		await call(page, (f, i: string) => f.type(i, "hello"), input);
+		await until(page, "typed", (f, i: string) => f.value(i) === "hello", 10_000, input);
+		await keyboard(553);
+		await frame("under the keyboard", (height) => height < 560);
+		await settle();
+		expect(await state()).toEqual({ folded: null, value: "hello", focused: "team-question-input" });
+		await keyboard(null);
+		await frame("keyboard closed", (height) => height > 800);
+		await settle();
+		expect(await state()).toEqual({ folded: null, value: "hello", focused: "team-question-input" });
+
+		// The coordinator's composer: the keyboard opening and closing leaves the band where it is,
+		// and the composer above the keyboard.
+		await page.focus("[data-testid=composer-stand-in]");
+		const band = await call(page, (f) => f.box("[data-testid=team-attention]"));
+		await keyboard(553);
+		await frame("composer keyboard", (height) => height < 560);
+		await settle();
+		expect(await call(page, (f) => f.attr("[data-testid=team-attention]", "data-folded"))).toBe(
+			null,
+		);
+		expect((await call(page, (f) => f.box("[data-testid=team-attention]")))?.top).toBe(band?.top);
+		const composer = await call(page, (f) => f.box("[data-testid=composer-stand-in]"));
+		expect(composer?.bottom ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(553);
+		expect(await call(page, (f) => f.focused())).toBe("composer-stand-in");
+		await keyboard(null);
+		await frame("composer keyboard closed", (height) => height > 800);
+		await settle();
+		expect(await call(page, (f) => f.attr("[data-testid=team-attention]", "data-folded"))).toBe(
+			null,
+		);
+		expect(await call(page, (f) => f.box("[data-testid=team-attention]"))).toEqual(band);
+
+		// A frame that really is short (no keyboard) while focus is in the band: the fold waits
+		// until focus leaves; folded, the card stays mounted and its answer is there opened.
+		await page.focus(input);
+		await page.setViewport({ width: 390, height: 500 });
+		await frame("short window", (height) => height < 560);
+		await settle();
+		expect(await state()).toEqual({ folded: null, value: "hello", focused: "team-question-input" });
+		await page.focus("[data-testid=composer-stand-in]");
+		await until(
+			page,
+			"folded once focus leaves",
+			(f) => f.attr("[data-testid=team-attention]", "data-folded") === "true",
+		);
+		expect(await call(page, (f, i: string) => f.value(i), input)).toBe("hello");
+		expect(await call(page, (f, i: string) => f.gone(i), input)).toBe(true);
+		await call(page, (f) => f.click("[data-testid=team-attention-fold]"));
+		await until(page, "opened", (f, i: string) => !f.gone(i), 10_000, input);
+		expect(await call(page, (f, i: string) => f.value(i), input)).toBe("hello");
+		expect(errors).toEqual([]);
+	} finally {
+		await page.close();
+		await db
+			.update(narratorToolCalls)
+			.set({ status: "fail" })
+			.where(eq(narratorToolCalls.id, questionId));
+		pendingPermissions.delete(questionId);
+	}
+}, 60_000);
 
 test("under WCO the header is the window's title bar, clear of the window buttons", async () => {
 	for (const viewport of [

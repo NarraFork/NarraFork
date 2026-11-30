@@ -289,7 +289,7 @@ describe("等你处理", () => {
 			lng,
 		);
 
-	test("a short phone frame folds the band to its title line; opened, it can fold again", async () => {
+	test("a short phone frame folds the band to its title line, cards kept; opened, it folds again", async () => {
 		const entries = attentionEntries({
 			member: true,
 			approvals: [call(), call({ id: "c2" })],
@@ -315,8 +315,16 @@ describe("等你处理", () => {
 		expect(folded).toContain("Waiting on you");
 		expect(folded).toContain('data-testid="team-attention-fold"');
 		expect(folded).toContain(">Show<");
-		expect(folded).not.toContain('data-testid="team-attention-card"');
+		// The cards stay mounted, hidden: what someone started in one survives the fold.
+		expect(folded).not.toContain("Swipe");
+		expect(folded).toMatch(
+			/style="display:none;[^"]*" class="" data-testid="team-attention-cards"/,
+		);
+		expect(folded).toContain('data-testid="team-attention-card"');
 		const opened = await band(false);
+		expect(opened).toMatch(
+			/style="display:flex;[^"]*" class="" data-testid="team-attention-cards"/,
+		);
 		expect(opened).toContain('data-testid="team-attention-card"');
 		expect(opened).toContain("Show less");
 		expect(opened).not.toContain('data-folded="true"');

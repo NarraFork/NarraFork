@@ -799,7 +799,8 @@ export const TEAM_CONVERSATION_MIN_HEIGHT = 180;
 
 /**
  * A tabs frame lower than this (a landscape phone) cannot show 「等你处理」's cards and the
- * conversation's composer together: the band folds to its title line until it is opened.
+ * conversation's composer together: the band folds to its title line until it is opened. The
+ * height is the frame's without the soft keyboard (`TeamWorkspace`), so typing never folds it.
  */
 export const TEAM_SHORT_FRAME_HEIGHT = 560;
 
