@@ -45,6 +45,8 @@ function fakeExecutor(retain = 1 << 20) {
 		/** The next open starts the session but its answer misses the RPC deadline, after this long. */
 		timeOutNextOpen: false,
 		openTimeoutAfterMs: 0,
+		/** Lookups and repeated opens answer "still starting" this many more times. */
+		stillStarting: 0,
 	};
 	const pump = (a: Attacher) => {
 		if (a.pos < state.firstSeq) {
@@ -101,6 +103,10 @@ function fakeExecutor(retain = 1 << 20) {
 			if (!state.online) return Promise.reject(new DeviceOfflineError(DEVICE));
 			switch (method) {
 				case "session.open":
+					if (state.opened && state.stillStarting > 0) {
+						state.stillStarting--;
+						return Promise.reject(new Error("session is still starting"));
+					}
 					if (state.opened) return Promise.reject(new Error("session already exists"));
 					state.opened = true;
 					if (state.timeOutNextOpen) {
@@ -138,6 +144,10 @@ function fakeExecutor(retain = 1 << 20) {
 					});
 				}
 				case "session.info":
+					if (state.opened && state.stillStarting > 0) {
+						state.stillStarting--;
+						return Promise.reject(new Error("session is still starting"));
+					}
 					if (!state.opened) return Promise.reject(new Error("session not found"));
 					return Promise.resolve({ sessionId: params.sessionId, state: "running" });
 				case "session.write": {
@@ -484,6 +494,40 @@ describe("spawnRemoteSession", () => {
 		// The retry is bounded by the recovery window, not the default RPC timeout.
 		expect(seen[0]?.timeoutMs).toBeUndefined();
 		expect(seen[1]?.timeoutMs).toBeLessThanOrEqual(60);
+		runtime.detach();
+	});
+
+	test("a retried open waits while the executor is still starting the shell", async () => {
+		const exec = fakeExecutor();
+		exec.state.timeOutNextOpen = true;
+		exec.state.stillStarting = 2;
+		const runtime = spawnRemoteSession(
+			DEVICE,
+			"s1",
+			{ open: openOpts, since: 0, onData: () => {} },
+			{ ...exec, openTimeoutMs: 2_000 },
+		);
+		await runtime.ready;
+		// Two "still starting" answers, then "already exists": adopted only once it runs.
+		expect(exec.state.calls.filter((c) => c.method === "session.open")).toHaveLength(4);
+		expect(exec.state.stillStarting).toBe(0);
+		runtime.detach();
+	});
+
+	test("a command still starting when its open timed out is confirmed once it runs", async () => {
+		const exec = fakeExecutor();
+		exec.state.timeOutNextOpen = true;
+		exec.state.stillStarting = 2;
+		const runtime = spawnRemoteSession(
+			DEVICE,
+			"nf-bash-4",
+			{ open: { kind: "exec", command: "deploy", cwd: "/w" }, since: 0, onBytes: () => {} },
+			{ ...exec, openTimeoutMs: 2_000 },
+		);
+		await runtime.ready;
+		const methods = exec.state.calls.map((call) => call.method);
+		expect(methods.filter((method) => method === "session.open")).toHaveLength(1);
+		expect(methods.filter((method) => method === "session.info")).toHaveLength(3);
 		runtime.detach();
 	});
 

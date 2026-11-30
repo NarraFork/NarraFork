@@ -174,6 +174,17 @@ export function isUnansweredCall(error: unknown): boolean {
 	);
 }
 
+/** Asked again shortly while the executor reports the session still starting. */
+const STILL_STARTING_RETRY_MS = 200;
+
+/**
+ * The id is reserved by an open that is still starting its process (for example
+ * resolving its working directory): nothing runs yet, but it may in a moment.
+ */
+export function isStillStarting(error: unknown): boolean {
+	return error instanceof Error && error.message.includes("session is still starting");
+}
+
 /**
  * The executor received the call and refused it, or it was never sent (the
  * connection lacks a required feature): nothing was started.
@@ -474,6 +485,10 @@ export function spawnRemoteSession(
 				return;
 			} catch (error) {
 				reason = error instanceof Error ? error.message : String(error);
+				if (isStillStarting(error)) {
+					await Bun.sleep(Math.min(STILL_STARTING_RETRY_MS, Math.max(0, deadline - Date.now())));
+					continue;
+				}
 				if (!isConnectionLoss(error))
 					throw new RemoteSessionOpenUnknownError(
 						sessionId,
@@ -517,6 +532,14 @@ export function spawnRemoteSession(
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
 				if (deadline !== undefined && message.includes("already exists")) return;
+				// The earlier open is still starting the shell: ask again shortly, within the
+				// recovery window, rather than adopt a session that has no process yet.
+				if (deadline !== undefined && isStillStarting(error)) {
+					const remaining = deadline - Date.now();
+					if (remaining <= 0) throw new RemoteSessionOpenUnknownError(sessionId, message);
+					await Bun.sleep(Math.min(STILL_STARTING_RETRY_MS, remaining));
+					continue;
+				}
 				// A timeout is as ambiguous as a lost connection: the executor may have
 				// started the session and only the answer is missing.
 				if (!isUnansweredCall(error)) throw error;
