@@ -199,7 +199,7 @@ describe("local background Bash in sessions of the local executor", () => {
 	test("a session the executor refuses is unbound and the command runs here", async () => {
 		sendRpc.mockImplementation((endpoint, method, params, options) =>
 			method === "session.open"
-				? Promise.reject(new Error("too many sessions"))
+				? Promise.reject(new deviceConnections.DeviceRpcError("too many sessions"))
 				: defaultRpc(endpoint, method, params, options),
 		);
 		const log: string[] = [];
@@ -210,6 +210,57 @@ describe("local background Bash in sessions of the local executor", () => {
 		});
 		expect(log).toEqual([`bind:${LOCAL_EXECUTOR_ENDPOINT_ID}`, "unbind"]);
 		expect(await handle.exited).toBe(3);
+	});
+
+	test("a start whose answer timed out is reconciled: the running session is used, nothing runs here", async () => {
+		sendRpc.mockImplementation((endpoint, method, params, options) => {
+			if (method === "session.open") {
+				calls.push({ method, params, options, endpoint });
+				return Promise.reject(
+					new deviceConnections.DeviceRpcTimeoutError("RPC session.open timed out after 120000ms"),
+				);
+			}
+			return defaultRpc(endpoint, method, params, options);
+		});
+		const log: string[] = [];
+		const handle = await localBackend.execCommand({
+			command: "echo once >> build.log",
+			cwd: process.cwd(),
+			backgroundSession: background("bash_slow", log),
+		});
+		expect(log).toEqual([`bind:${LOCAL_EXECUTOR_ENDPOINT_ID}`]);
+		expect(calls.map((call) => call.method)).toEqual([
+			"session.open",
+			"session.info",
+			"session.attach",
+		]);
+		attach?.end({ exitCode: 0, endSeq: 0 });
+		expect(await handle.exited).toBe(0);
+		expect(handle.pid).toBeUndefined();
+	});
+
+	test("a timed-out start the executor does not report is unknown, not run here", async () => {
+		sendRpc.mockImplementation((endpoint, method, params, options) => {
+			if (method === "session.open")
+				return Promise.reject(
+					new deviceConnections.DeviceRpcTimeoutError("RPC session.open timed out after 120000ms"),
+				);
+			if (method === "session.info")
+				return Promise.reject(new deviceConnections.DeviceRpcError("session not found"));
+			return defaultRpc(endpoint, method, params, options);
+		});
+		const log: string[] = [];
+		await expect(
+			localBackend.execCommand({
+				command: "echo once >> build.log",
+				cwd: process.cwd(),
+				backgroundSession: background("bash_slow_unknown", log),
+			}),
+		).rejects.toThrow("start was not confirmed");
+		expect(log).toEqual([`bind:${LOCAL_EXECUTOR_ENDPOINT_ID}`]);
+		expect(cleanups()).toMatchObject([
+			{ deviceId: LOCAL_EXECUTOR_ENDPOINT_ID, sessionId: "nf-bash-bash_slow_unknown" },
+		]);
 	});
 
 	test("a session whose start is unknown keeps its stop intent and does not run here", async () => {

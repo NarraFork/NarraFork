@@ -163,6 +163,26 @@ export function isConnectionLoss(error: unknown): boolean {
 	return name === "DeviceOfflineError" || name === "DeviceConnectionChangedError";
 }
 
+/**
+ * The call reached (or may have reached) the executor and its outcome is not
+ * known: the connection went away, or no answer came in time. Unlike a refusal,
+ * the executor may have carried it out.
+ */
+export function isUnansweredCall(error: unknown): boolean {
+	return (
+		isConnectionLoss(error) || (error instanceof Error && error.name === "DeviceRpcTimeoutError")
+	);
+}
+
+/**
+ * The executor received the call and refused it, or it was never sent (the
+ * connection lacks a required feature): nothing was started.
+ */
+export function isDefiniteRefusal(error: unknown): boolean {
+	const name = error instanceof Error ? error.name : "";
+	return name === "DeviceRpcError" || name === "DeviceCapabilityError";
+}
+
 /** Bytes at the end of `bytes` that start an unfinished UTF-8 sequence. */
 export function utf8IncompleteTail(bytes: Uint8Array): number {
 	for (let back = 1; back <= Math.min(3, bytes.length); back++) {
@@ -493,7 +513,9 @@ export function spawnRemoteSession(
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
 				if (sent && message.includes("already exists")) return;
-				if (!isConnectionLoss(error)) throw error;
+				// A timeout is as ambiguous as a lost connection: the executor may have
+				// started the session and only the answer is missing.
+				if (!isUnansweredCall(error)) throw error;
 				if (open.kind === "exec") return confirmExecOpen(message);
 				sent = true;
 				const remaining = deadline - Date.now();

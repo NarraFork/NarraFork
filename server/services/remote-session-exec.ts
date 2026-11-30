@@ -15,6 +15,7 @@ import type {
 	ExecutorSessionBinding,
 } from "../lib/agent/execution/backend";
 import {
+	isDefiniteRefusal,
 	type RemoteExecOpen,
 	type RemoteSessionDependencies,
 	type RemoteSessionRuntime,
@@ -78,8 +79,9 @@ export async function startBackgroundExecSession(
 	try {
 		await handle.ready;
 	} catch (error) {
-		if (error instanceof Error && error.name === "RemoteSessionOpenUnknownError")
-			await recordExecutorCleanup(binding.deviceId, binding.sessionId);
+		// Unless the executor certainly did not start it, the command may be running:
+		// keep a durable stop for it.
+		if (!isDefiniteRefusal(error)) await recordExecutorCleanup(binding.deviceId, binding.sessionId);
 		throw error;
 	}
 	return handle;

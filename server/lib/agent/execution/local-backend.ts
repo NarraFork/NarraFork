@@ -454,7 +454,10 @@ async function startLocalBackgroundSession(
 		SESSION_EXEC_EXACT_FEATURE,
 	]);
 	if (!endpoint) return null;
-	const { startBackgroundExecSession } = await import("../../../services/remote-session-exec");
+	const [{ startBackgroundExecSession }, { isDefiniteRefusal }] = await Promise.all([
+		import("../../../services/remote-session-exec"),
+		import("../../../terminal/remote-session"),
+	]);
 	try {
 		return await startBackgroundExecSession({
 			endpoint,
@@ -466,8 +469,9 @@ async function startLocalBackgroundSession(
 			background,
 		});
 	} catch (error) {
-		const unknown = error instanceof Error && error.name === "RemoteSessionOpenUnknownError";
-		if (unknown || params.signal?.aborted || !background.unbind) throw error;
+		// Only a start known not to have happened runs here instead: anything else (a
+		// timeout, a lost answer) may have started the command in the executor already.
+		if (!isDefiniteRefusal(error) || params.signal?.aborted || !background.unbind) throw error;
 		await background.unbind();
 		const { logger } = await import("../../logger");
 		logger.warn("The local executor refused a background command; running it directly", {

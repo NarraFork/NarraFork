@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { eventBus } from "../lib/event-bus";
-import { DeviceOfflineError, type SendRpcOptions } from "../services/device-connection-service";
+import {
+	DeviceOfflineError,
+	DeviceRpcTimeoutError,
+	type SendRpcOptions,
+} from "../services/device-connection-service";
 import {
 	LOST_REASON,
 	RemoteSessionOpenUnknownError,
@@ -38,6 +42,8 @@ function fakeExecutor(retain = 1 << 20) {
 		loseNextWriteAck: false,
 		/** Start the session but lose the open's reply (connection drops). */
 		loseNextOpenAck: false,
+		/** The next open starts the session but its answer misses the RPC deadline. */
+		timeOutNextOpen: false,
 	};
 	const pump = (a: Attacher) => {
 		if (a.pos < state.firstSeq) {
@@ -96,6 +102,12 @@ function fakeExecutor(retain = 1 << 20) {
 				case "session.open":
 					if (state.opened) return Promise.reject(new Error("session already exists"));
 					state.opened = true;
+					if (state.timeOutNextOpen) {
+						state.timeOutNextOpen = false;
+						return Promise.reject(
+							new DeviceRpcTimeoutError("RPC session.open to device timed out after 120000ms"),
+						);
+					}
 					if (state.loseNextOpenAck) {
 						state.loseNextOpenAck = false;
 						exec.disconnect();
@@ -438,6 +450,36 @@ describe("spawnRemoteSession", () => {
 		);
 		await Bun.sleep(20);
 		exec.reconnect();
+		await runtime.ready;
+		const methods = exec.state.calls.map((call) => call.method);
+		expect(methods.filter((method) => method === "session.open")).toHaveLength(1);
+		expect(methods).toContain("session.info");
+		runtime.detach();
+	});
+
+	test("a timed-out open is adopted like a lost one, not reported as failed", async () => {
+		const exec = fakeExecutor();
+		exec.state.timeOutNextOpen = true;
+		const runtime = spawnRemoteSession(
+			DEVICE,
+			"s1",
+			{ open: openOpts, since: 0, onData: () => {} },
+			exec,
+		);
+		await runtime.ready;
+		expect(exec.state.calls.filter((c) => c.method === "session.open")).toHaveLength(2);
+		runtime.detach();
+	});
+
+	test("a command whose open timed out is confirmed, never sent twice", async () => {
+		const exec = fakeExecutor();
+		exec.state.timeOutNextOpen = true;
+		const runtime = spawnRemoteSession(
+			DEVICE,
+			"nf-bash-3",
+			{ open: { kind: "exec", command: "deploy", cwd: "/w" }, since: 0, onBytes: () => {} },
+			exec,
+		);
 		await runtime.ready;
 		const methods = exec.state.calls.map((call) => call.method);
 		expect(methods.filter((method) => method === "session.open")).toHaveLength(1);
