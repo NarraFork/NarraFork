@@ -665,13 +665,19 @@ async function recoverTerminalsOnStartup(): Promise<void> {
 				return;
 			}
 			// A legacy dtach terminal: re-attached while its session lives (none are
-			// created any more).
-			const state =
-				terminal.dtachSocket && (await isDtachAvailable())
-					? await (await getProbe()).check(dtachService.getSocketPath(terminal.id))
-					: "dead";
+			// created any more). Liveness comes from the socket and process probe, not
+			// from whether this process finds the dtach binary: a live session it cannot
+			// attach to now stays running, for a later start or subscriber to attach.
+			const state = terminal.dtachSocket
+				? await (await getProbe()).check(dtachService.getSocketPath(terminal.id))
+				: "dead";
 			if (state === "unknown") {
 				stats.unknown++;
+			} else if (state === "alive" && !(await isDtachAvailable())) {
+				stats.unknown++;
+				logger.warn("Legacy dtach terminal is alive but dtach is not on PATH; left running", {
+					terminalId: terminal.id,
+				});
 			} else if (state === "alive") {
 				await attach(terminal.id, terminal.narratorId);
 				stats.recovered++;

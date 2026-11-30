@@ -360,16 +360,27 @@ describe.skipIf(process.platform === "win32")(
 			});
 		}
 
-		test("without dtach only legacy running records are marked exited, no scan or buffer load", async () => {
+		test("without the dtach binary a dead legacy session is exited and a live one is left running", async () => {
 			await resource();
 			await row("resource", "running", true);
-			await row("legacy");
+			await row("dead");
+			await row("live");
+			await socket("live");
+			daemons = ["live"];
 			available.mockResolvedValue(false);
 			await terminalService.recoverOnStartup();
-			expect(await status("legacy")).toBe("exited");
+			expect(await status("dead")).toBe("exited");
+			// Alive, but nothing here can attach to it: kept for a later start.
+			expect(await status("live")).toBe("running");
 			expect(await status("resource")).toBe("running");
-			expect(scan).toHaveBeenCalledTimes(0);
+			expect(attach).toHaveBeenCalledTimes(0);
 			expect(load).toHaveBeenCalledTimes(0);
+
+			// The next start finds dtach again and attaches the session that stayed running.
+			available.mockResolvedValue(true);
+			await terminalService.recoverOnStartup();
+			expect(await status("live")).toBe("running");
+			expect(terminalService.getAttachedSet()).toEqual(new Set(["live"]));
 		});
 
 		test("a stale regular file does not count as a socket even with matching process args", async () => {
