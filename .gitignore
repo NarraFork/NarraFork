@@ -51,6 +51,8 @@ scripts/*
 !scripts/benchmark-token-recalculation.ts
 # Repository knowledge tree tool (knowledge/): find, affected, stale, coverage, check.
 !scripts/knowledge.ts
+# Generates the executor's Go protocol types from shared/executor-protocol.
+!scripts/generate-executor-protocol.ts
 !scripts/lib/
 scripts/lib/*
 !scripts/lib/latest-yml.ts
