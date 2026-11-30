@@ -214,7 +214,7 @@ NarraFork 侧对应展示：缺口在终端里显示为一行提示（"有 N 字
    - 以后：NarraFork 作为 systemd 单元运行时，单元停止会杀掉整个 cgroup（dtach 现在也一样）；届时用 `systemd-run --user --scope` 把执行器放进独立 scope。
 5. 原地 exec 升级。
    - 5a ✅ 执行器侧：`executor.reexec { program, sha256 }`（特性 `executor.reexec.v1`，仅本机 Unix socket、Linux/macOS）。冻结会话（拒绝新会话；收割闸门让冻结后退出的进程留给新程序收割；读者在两次读之间停下，未读字节留在内核），把 pid、描述符、截止时间写进 `handoff.json`，清掉这些描述符的 close-on-exec 后 execve；新程序从盘上读回输出、接管进程。会话进程改为按 pid 收割（`waitid(WNOWAIT)` + `wait4`）。
-   - 5b NarraFork 侧：程序变了就调 `executor.reexec`，并在重连后核对。
+   - 5b ✅ NarraFork 侧：复用已在运行的执行器时，若它跑的程序文件的 SHA-256（`process.json` 的 `programSha256`）不是本 NarraFork 的，且它声明 `executor.reexec.v1`，就在后台原地升级：调 `executor.reexec`、等断开、等新程序监听后立即重连，回来了才更新记录；不支持的旧执行器保持原程序直到退出。只在 exec 期间不把断线当成执行器退出。
 6. 本地终端走执行器会话。
 7. 本地后台 Bash 走 exec 会话。
 8. （以后）移除 dtach。

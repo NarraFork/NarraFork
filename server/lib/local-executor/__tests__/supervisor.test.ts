@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { LocalExecutorBinary } from "../binary";
 import { LOCAL_EXECUTOR_DEVICE_REF, LOCAL_EXECUTOR_ENDPOINT_ID } from "../endpoint";
@@ -12,6 +12,7 @@ import {
 	readProcessRecord,
 	type SocketProbe,
 	type SupervisorDeps,
+	writeProcessRecord,
 } from "../supervisor";
 
 const dirs: string[] = [];
@@ -43,12 +44,18 @@ async function harness(options: {
 	childExits?: boolean;
 	dir?: string;
 	waitOnline?: () => Promise<boolean>;
+	/** SHA-256 of the current program file. */
+	programSha?: string;
+	reexec?: boolean;
+	rpc?: (method: string, params: Record<string, unknown>) => Promise<unknown>;
+	waitOffline?: () => Promise<boolean>;
 }) {
 	const paths = localExecutorPaths(join(options.dir ?? (await tempDir()), "executor"));
 	let online = false;
 	let running = options.running ?? false;
 	const spawned: Array<{ program: string; args: string[] }> = [];
 	const dials: Array<{ url: string; tokenHash: string }> = [];
+	const rpcCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
 	let pid = 1000;
 	const deps: SupervisorDeps = {
 		paths,
@@ -69,6 +76,13 @@ async function harness(options: {
 		},
 		isOnline: () => online,
 		waitOnline: options.waitOnline ?? (async () => online),
+		waitOffline: options.waitOffline ?? (async () => true),
+		hasFeature: (feature) => options.reexec === true && feature === "executor.reexec.v1",
+		rpc: async (method, params) => {
+			rpcCalls.push({ method, params });
+			return options.rpc ? options.rpc(method, params) : {};
+		},
+		fileSha256: async () => options.programSha ?? "a".repeat(64),
 		platform: "linux",
 	};
 	const supervisor = new LocalExecutorSupervisor(deps);
@@ -78,6 +92,7 @@ async function harness(options: {
 		supervisor,
 		spawned,
 		dials,
+		rpcCalls,
 		goAway: () => {
 			running = false;
 			online = false;
@@ -215,5 +230,106 @@ describe("local executor token", () => {
 		await expect(ensureLocalExecutorToken(join(dir, "token"))).rejects.toThrow(
 			"not a regular file",
 		);
+	});
+});
+
+describe("upgrading the running executor in place", () => {
+	async function running(options: Parameters<typeof harness>[0], record?: object) {
+		const h = await harness({ running: true, ...options });
+		if (record) {
+			await mkdir(h.paths.dir, { recursive: true, mode: 0o700 });
+			await writeFile(h.paths.processFile, JSON.stringify(record));
+		}
+		// Connect (the reuse path starts an upgrade in the background; wait it out).
+		await h.supervisor.ensure();
+		await h.supervisor.upgradeIfStale();
+		h.rpcCalls.length = 0;
+		return h;
+	}
+	const startedRecord = {
+		pid: 4242,
+		digest: "old",
+		source: "embedded",
+		startedAt: "2026-01-01T00:00:00.000Z",
+		programSha256: "0".repeat(64),
+	};
+
+	test("leaves an executor already running this program alone", async () => {
+		const h = await running({ reexec: true, programSha: "0".repeat(64) }, startedRecord);
+		expect(await h.supervisor.upgradeIfStale()).toEqual({ outcome: "current" });
+		expect(h.rpcCalls).toEqual([]);
+	});
+
+	test("replaces an older program in place and records the new one", async () => {
+		const sha = "b".repeat(64);
+		const h = await harness({ running: true, reexec: true, programSha: sha });
+		await mkdir(h.paths.dir, { recursive: true, mode: 0o700 });
+		await writeFile(h.paths.processFile, JSON.stringify(startedRecord));
+		await h.supervisor.ensure();
+		expect(await h.supervisor.upgradeIfStale()).toEqual({ outcome: "upgraded" });
+		expect(h.rpcCalls).toEqual([
+			{ method: "executor.reexec", params: { program: "/opt/executor", sha256: sha } },
+		]);
+		const record = await readProcessRecord(h.paths.processFile);
+		expect(record).toMatchObject({
+			pid: 4242,
+			programSha256: sha,
+			digest: READY_BINARY.digest,
+			source: "built",
+		});
+		expect(record?.upgradedAt).toBeString();
+		expect(h.spawned).toEqual([]);
+		// Done: a later check finds it current.
+		expect(await h.supervisor.upgradeIfStale()).toEqual({ outcome: "current" });
+	});
+
+	test("an executor without in-place upgrades keeps its program", async () => {
+		const h = await running({ reexec: false, programSha: "b".repeat(64) }, startedRecord);
+		const result = await h.supervisor.upgradeIfStale();
+		expect(result.outcome).toBe("unsupported");
+		expect(h.rpcCalls).toEqual([]);
+	});
+
+	test("a declined upgrade changes nothing", async () => {
+		const h = await running(
+			{
+				reexec: true,
+				programSha: "b".repeat(64),
+				rpc: async () => {
+					throw new Error("session t: an input write is still in progress");
+				},
+			},
+			startedRecord,
+		);
+		const result = await h.supervisor.upgradeIfStale();
+		expect(result).toEqual({
+			outcome: "declined",
+			reason: "session t: an input write is still in progress",
+		});
+		expect(await readProcessRecord(h.paths.processFile)).toEqual(startedRecord as never);
+	});
+
+	test("an executor that accepted but never exec'd is reported, not recorded", async () => {
+		const h = await running(
+			{ reexec: true, programSha: "b".repeat(64), waitOffline: async () => false },
+			startedRecord,
+		);
+		expect((await h.supervisor.upgradeIfStale()).outcome).toBe("failed");
+		expect((await readProcessRecord(h.paths.processFile))?.programSha256).toBe("0".repeat(64));
+	});
+});
+
+describe("the process record", () => {
+	test("is replaced atomically, so a failed write keeps the previous one", async () => {
+		const dir = await tempDir();
+		const path = join(dir, "process.json");
+		const first = { pid: 7, digest: "a", source: "built" as const, startedAt: "x" };
+		await writeProcessRecord(path, first);
+		expect(await readProcessRecord(path)).toEqual(first);
+		// The temporary file cannot be created: the old record stays whole.
+		await mkdir(`${path}.${process.pid}.tmp`);
+		await writeProcessRecord(path, { ...first, pid: 8 });
+		expect(await readProcessRecord(path)).toEqual(first);
+		expect(await readdir(dir)).toEqual(["process.json", `process.json.${process.pid}.tmp`]);
 	});
 });
