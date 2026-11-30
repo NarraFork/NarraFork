@@ -73,10 +73,10 @@ func (h *Handlers) SessionOpen(params map[string]any) (any, error) {
 	if p.Kind != "" && p.Kind != "pty" && p.Kind != "exec" {
 		return nil, fmt.Errorf("unsupported session kind %q", p.Kind)
 	}
-	cwd, err := h.guardedExistingPath(map[string]any{"cwd": p.Cwd}, "cwd")
-	if err != nil {
-		return nil, err
-	}
+	// The working directory is resolved only once the id is reserved (in the start
+	// functions below): resolving it can block (a slow mount), and a stop that
+	// arrives meanwhile must find the session starting, not "not found", or the
+	// command would start after its owner gave it up.
 	if p.Kind == "exec" {
 		// The caller's own argv (the local NarraFork runs its shell exactly as it
 		// would itself), or the command through the login shell's -c.
@@ -93,6 +93,10 @@ func (h *Handlers) SessionOpen(params map[string]any) (any, error) {
 		// away; 0 means no deadline.
 		timeout := time.Duration(valueOr(p.TimeoutMs, 0)) * time.Millisecond
 		return m.Open(p.SessionID, "exec", func() (session.Process, error) {
+			cwd, err := resolveSessionCwd(h, p.Cwd)
+			if err != nil {
+				return nil, err
+			}
 			return startExecProcess(argv, cwd, env, timeout)
 		})
 	}
@@ -107,8 +111,18 @@ func (h *Handlers) SessionOpen(params map[string]any) (any, error) {
 	// own may have changed since it started this executor), not changes to ours.
 	env := commandEnvWith(p.FreshEnv, p.ExactEnv, p.Env)
 	return m.Open(p.SessionID, "pty", func() (session.Process, error) {
+		cwd, err := resolveSessionCwd(h, p.Cwd)
+		if err != nil {
+			return nil, err
+		}
 		return startPtyProcess(cmdArgs, cwd, env, cols, rows)
 	})
+}
+
+// resolveSessionCwd checks a session's working directory against the path guard;
+// a variable so tests can hold it.
+var resolveSessionCwd = func(h *Handlers, cwd string) (string, error) {
+	return h.guardedExistingPath(map[string]any{"cwd": cwd}, "cwd")
 }
 
 func valueOr(v *int64, def int64) int64 {

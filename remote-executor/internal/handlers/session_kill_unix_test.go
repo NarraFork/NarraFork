@@ -3,6 +3,7 @@
 package handlers
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/narrafork/remote-executor/internal/session"
 )
 
 // processGone: no such process, or a zombie nobody has reaped yet (PID 1 in a
@@ -122,5 +125,59 @@ func TestExecSessionWithExactEnvGetsNothingTheCallerLeftOut(t *testing.T) {
 		if text, result := attachUntilEnd(t, m, id); text != "ONLY=from-caller\n" || result.ExitCode != 0 {
 			t.Fatalf("exactEnv (freshEnv %v) = %+v %q", fresh, result, text)
 		}
+	}
+}
+
+// A stop that arrives while the open is still checking its working directory
+// (a slow mount) finds the session starting: the command is stopped as soon as
+// it runs, instead of starting after its owner gave it up.
+func TestStopWhileTheWorkingDirectoryResolvesIsKept(t *testing.T) {
+	root, dir := t.TempDir(), t.TempDir()
+	m := newStoredManager(t, dir)
+	t.Cleanup(m.Shutdown)
+	h := New(NewPathGuard([]string{root}), 1<<20)
+	h.SetSessionManager(m)
+	resolving, proceed := make(chan struct{}), make(chan struct{})
+	original := resolveSessionCwd
+	resolveSessionCwd = func(h *Handlers, cwd string) (string, error) {
+		close(resolving)
+		<-proceed
+		return original(h, cwd)
+	}
+	t.Cleanup(func() { resolveSessionCwd = original })
+	opened := make(chan error, 1)
+	go func() {
+		_, err := h.SessionOpen(map[string]any{
+			"sessionId": "slow", "kind": "exec", "cwd": root, "command": "sleep 30",
+		})
+		opened <- err
+	}()
+	<-resolving
+	if _, err := h.SessionKill(map[string]any{"sessionId": "slow", "release": true}); err != nil {
+		t.Fatalf("stop while resolving the working directory = %v", err)
+	}
+	close(proceed)
+	if err := <-opened; err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := m.Info("slow"); errors.Is(err, session.ErrNotFound) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the session was not stopped and released")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	resolveSessionCwd = original
+	// A refused working directory still fails the open and frees the id.
+	if _, err := h.SessionOpen(map[string]any{
+		"sessionId": "outside", "kind": "exec", "cwd": t.TempDir(), "command": "true",
+	}); err == nil {
+		t.Fatal("a working directory outside the guard must be refused")
+	}
+	if _, err := m.Info("outside"); !errors.Is(err, session.ErrNotFound) {
+		t.Fatalf("a refused open must not keep its id: %v", err)
 	}
 }
