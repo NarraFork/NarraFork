@@ -26,7 +26,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { Hono } from "hono";
 import puppeteer, { type Browser, type Page } from "puppeteer-core";
 import { db } from "../../../server/db";
@@ -1271,5 +1271,178 @@ test("dependencies: blocked rows say what they wait for; the drawer lists and li
 		expect(errors).toEqual([]);
 	} finally {
 		await page.close();
+	}
+}, 60_000);
+
+/** The fixture's emulated window buttons: as tall as Windows draws them, 138 px wide. */
+const WCO = { height: 33, inset: 138 };
+
+test("the page fits the shell exactly: nothing scrolls the document, a long 等你处理 included", async () => {
+	await db
+		.update(teamWorkItems)
+		.set({ workerNarratorId: workerId })
+		.where(eq(teamWorkItems.id, movingId));
+	const seeded: string[] = [];
+	for (let index = 0; index < 12; index++)
+		seeded.push(await seedApproval(`bun run check:${index + 1} --filter web`));
+	try {
+		for (const wco of [false, true])
+			for (const viewport of [
+				{ width: 1440, height: 900 },
+				{ width: 1280, height: 720 },
+				{ width: 1280, height: 600 },
+				{ width: 390, height: 844 },
+			]) {
+				const where = `${viewport.width}x${viewport.height}${wco ? " WCO" : ""}`;
+				const { page, errors } = await openPage(alice, viewport);
+				try {
+					if (wco) await call(page, (f, g: typeof WCO) => f.setWco("right", g), WCO);
+					await call(page, (f, p: string, t: string) => f.openTeam(p, t), projectId, teamId);
+					await until(
+						page,
+						`layout ${where}`,
+						(f) => f.attr("[data-testid=team-workspace]", "data-layout") !== "measuring",
+					);
+					await until(
+						page,
+						`cards ${where}`,
+						(f) => f.count("[data-testid=team-attention-card]") > 0,
+					);
+					const phone = viewport.width < 600;
+					for (const state of phone ? ["folded"] : ["folded", "expanded"]) {
+						if (state === "expanded") {
+							await call(page, (f) => f.click("[data-testid=team-attention-more]"));
+							await until(
+								page,
+								`expanded ${where}`,
+								(f) => f.count("[data-testid=team-attention-card]") > 3,
+							);
+						}
+						const fit = await call(page, (f) => f.verticalFit());
+						// The page box is the shell's content area, edge to edge: no document scroll and
+						// no scroll in AppShell.Main (the strip above Main under WCO used to add its height).
+						expect({ where, state, ...fit }).toEqual({
+							where,
+							state,
+							documentOverflow: 0,
+							mainOverflow: 0,
+							pageTop: 0,
+							pageBottom: viewport.height,
+							windowHeight: viewport.height,
+						});
+						// The conversation's composer stays on screen below the header and 等你处理.
+						const composer = await call(page, (f) => f.box("[data-testid=composer-stand-in]"));
+						const attention = await call(page, (f) => f.box("[data-testid=team-attention]"));
+						expect(composer).not.toBeNull();
+						expect(attention).not.toBeNull();
+						if (composer && attention) {
+							expect({ where, state, below: composer.top >= attention.bottom }).toEqual({
+								where,
+								state,
+								below: true,
+							});
+							expect({ where, state, inside: composer.bottom <= viewport.height }).toEqual({
+								where,
+								state,
+								inside: true,
+							});
+						}
+						// The band scrolls inside itself instead of pushing the columns off the page.
+						if (!phone && attention)
+							expect(attention.height).toBeLessThanOrEqual(Math.ceil(viewport.height * 0.4) + 120);
+					}
+					if (viewport.width === 1280 && viewport.height === 720)
+						await shot(page, `fit-1280x720${wco ? "-wco" : ""}`);
+					expect(errors).toEqual([]);
+				} finally {
+					await page.close();
+				}
+			}
+	} finally {
+		await db
+			.update(narratorToolCalls)
+			.set({ status: "fail" })
+			.where(inArray(narratorToolCalls.id, seeded));
+		for (const id of seeded) pendingPermissions.delete(id);
+	}
+}, 120_000);
+
+test("under WCO the header is the window's title bar, clear of the window buttons", async () => {
+	for (const viewport of [
+		{ width: 1440, height: 900 },
+		{ width: 390, height: 844 },
+	]) {
+		const phone = viewport.width < 600;
+		const { page, errors } = await openPage(alice, viewport);
+		try {
+			await call(page, (f, g: typeof WCO) => f.setWco("right", g), WCO);
+			await call(page, (f, p: string, t: string) => f.openTeam(p, t), projectId, teamId);
+			await until(page, "title", (f) => f.text("[data-testid=team-title]") === "Release crew");
+			// The row at the page's top edge: the whole header on a desktop, its first row on a phone.
+			const row = "[data-testid=team-top-bar] > [data-nf-titlebar-candidate]";
+			await until(
+				page,
+				"title bar marks",
+				(f, r: string) =>
+					f.attr(r, "data-nf-titlebar-row") !== null && f.attr(r, "data-nf-titlebar-end") !== null,
+				10_000,
+				row,
+			);
+			// The shell's empty strip gives way: the page itself is the title bar.
+			expect(
+				await call(page, () => document.documentElement.hasAttribute("data-nf-wco-titlebar-page")),
+			).toBe(true);
+			expect(await call(page, (f) => f.box("[data-testid=wco-main-strip]"))).toBeNull();
+			const bar = await call(page, (f, r: string) => f.box(r), row);
+			// As tall as the overlay plus its separator, at the window's top edge: no double gap.
+			expect(bar).toEqual(
+				expect.objectContaining({ top: 0, height: WCO.height + 1, right: viewport.width }),
+			);
+			expect(await call(page, (f, r: string) => f.appRegions(r), row)).toEqual(["drag"]);
+			const controls = await call(page, (f, r: string) => f.controlsIn(r), row);
+			// Menu, back and 「…」 at least (and the crumb, the people and 全部暂停 on a desktop).
+			expect(controls.length).toBeGreaterThanOrEqual(phone ? 3 : 5);
+			for (const control of controls)
+				expect({ ...control, clear: control.right <= viewport.width - WCO.inset }).toEqual({
+					...control,
+					clear: true,
+					region: "no-drag",
+				});
+			for (const control of controls) expect(control.bottom).toBeLessThanOrEqual(WCO.height + 1);
+			// Nothing below the header is part of the title bar: not the conversation (whose own
+			// header the page hides), 等你处理 or the work column.
+			for (const below of [
+				"[data-testid=team-conversation]",
+				"[data-testid=team-side]",
+				"[data-testid=team-attention]",
+			])
+				expect(
+					await call(page, (f, b: string) => f.countIn(b, "[data-nf-titlebar-row]"), below),
+				).toBe(0);
+			if (phone)
+				expect(
+					await call(page, (f) =>
+						f.count(
+							"[data-testid=team-top-bar] > :not([data-nf-titlebar-candidate])[data-nf-titlebar-row]",
+						),
+					),
+				).toBe(0);
+			expect(await call(page, (f) => f.verticalFit().mainOverflow)).toBe(0);
+			await shot(page, `wco-${phone ? "phone" : "desktop"}`);
+
+			// Without the overlay the header is an ordinary row again.
+			await call(page, (f) => f.setWco(null));
+			await until(
+				page,
+				"marks cleared",
+				(f, r: string) => f.attr(r, "data-nf-titlebar-row") === null,
+				10_000,
+				row,
+			);
+			expect(await call(page, (f, r: string) => f.appRegions(r), row)).toEqual(["none"]);
+			expect(errors).toEqual([]);
+		} finally {
+			await page.close();
+		}
 	}
 }, 60_000);

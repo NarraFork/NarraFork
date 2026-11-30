@@ -464,6 +464,12 @@ describe("settings page", () => {
 		expect(editable).toContain("data-commands-editor");
 		expect(editable).toContain("data-trait-layer");
 	});
+	test("under WCO the group nav sticks below the shell's title-bar strip, not under it", async () => {
+		// The strip (styles/wco.css) sticks over AppShell.Main's top edge while the page scrolls;
+		// outside WCO the variable is unset and the nav keeps its 16px.
+		const html = await render(<ProjectSettingsPage projectId="p" />);
+		expect(html).toContain("position:sticky;top:calc(16px + var(--nf-wco-strip-height, 0px))");
+	});
 });
 
 describe("settings page anchors", () => {

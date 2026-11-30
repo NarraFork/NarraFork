@@ -5,11 +5,15 @@
  * conversation is a stand-in whose composer takes the text the page asks to add (as the real
  * composer does): the narrator panel has its own browser suites. Live refresh rides the app's
  * own narrator socket. The shell carries the phone's menu buttons (inline and floating fallback)
- * as the app does.
+ * as the app does, and is laid out by the app's own shell CSS (`safe-area.css`: the root names the
+ * viewport height, AppShell.Main is the one vertical scroller; `wco.css` with the shell's WCO drag
+ * strips), so the page's fit and its Window Controls Overlay title bar are measured as in the app.
  */
 import "@mantine/core/styles.css";
 import "@mantine/notifications/styles.css";
 import "../../styles/nav-collapsed.css";
+import "../../styles/safe-area.css";
+import "../../styles/wco.css";
 import { AppShell, MantineProvider } from "@mantine/core";
 import { Notifications } from "@mantine/notifications";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -25,6 +29,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider, initReactI18next } from "react-i18next";
 import { listenComposerAppend } from "../../lib/composer-append-queue";
 import { narratorWSManager } from "../../lib/narrator-ws-manager";
+import {
+	APP_SHELL_CLASSNAME,
+	APP_SHELL_MAIN_CLASSNAME,
+	APP_SHELL_MAIN_ID,
+	installAuthenticatedAppShellRootLock,
+} from "../../lib/safe-area";
+import { WCO_ATTRIBUTE } from "../../lib/wco";
 import narratorEn from "../../locales/en/narrator.json";
 import navEn from "../../locales/en/nav.json";
 import projectsEn from "../../locales/en/projects.json";
@@ -59,6 +70,7 @@ const opened: string[] = [];
 /** The phone drawer's toggle, as the app shell hands it to the menu buttons. */
 const mobileNav = { opened: false, toggle: () => opened.push("menu") };
 // The team communication drawer uses real browser Back without replacing the fixture page.
+installAuthenticatedAppShellRootLock();
 const router = createRouter({ routeTree: createRootRoute(), history: createBrowserHistory() });
 
 function render(): void {
@@ -70,6 +82,7 @@ function render(): void {
 					<Notifications />
 					{/* The app's shell: alt layout, a sidebar from the small breakpoint up, md padding. */}
 					<AppShell
+						className={APP_SHELL_CLASSNAME}
 						layout="alt"
 						header={{ height: 0 }}
 						navbar={{ width: navWidth, breakpoint: "sm", collapsed: { mobile: true } }}
@@ -79,7 +92,14 @@ function render(): void {
 							<div style={{ padding: 12 }}>Sidebar</div>
 						</AppShell.Navbar>
 						<MobileNavContext.Provider value={mobileNav}>
-							<AppShell.Main data-testid="page-frame" style={{ height: "100dvh" }}>
+							<AppShell.Main
+								id={APP_SHELL_MAIN_ID}
+								className={APP_SHELL_MAIN_CLASSNAME}
+								data-testid="page-frame"
+							>
+								{/* The shell's WCO drag strips (AuthenticatedAppLayout), shown only under WCO. */}
+								<div className="nf-wco-top-gap" aria-hidden />
+								<div className="nf-wco-main-strip" aria-hidden data-testid="wco-main-strip" />
 								<RouterContextProvider router={router}>{mounted}</RouterContextProvider>
 							</AppShell.Main>
 							<MobileNavFallback />
@@ -101,6 +121,100 @@ function mount(node: React.ReactNode): void {
 
 export function ready(): boolean {
 	return true;
+}
+
+/**
+ * Emulate the installed PWA's Window Controls Overlay (what `installWcoTracking` publishes) with
+ * the window buttons on `side`, or turn it off. Headless Chromium has no `env(titlebar-area-*)`,
+ * so the overlay's height and the buttons' width are set the way the WCO browser suites set them.
+ */
+export function setWco(
+	side: "left" | "right" | null,
+	geometry: { height: number; inset: number } = { height: 33, inset: 138 },
+): void {
+	const html = document.documentElement;
+	if (!side) {
+		html.removeAttribute(WCO_ATTRIBUTE);
+		for (const name of ["--nf-wco-strip-height", "--nf-wco-inset-right", "--nf-wco-inset-left"])
+			html.style.removeProperty(name);
+		return;
+	}
+	html.style.setProperty("--nf-wco-strip-height", `${geometry.height}px`);
+	html.style.setProperty("--nf-wco-inset-right", side === "right" ? `${geometry.inset}px` : "0px");
+	html.style.setProperty("--nf-wco-inset-left", side === "left" ? `${geometry.inset}px` : "0px");
+	html.setAttribute(WCO_ATTRIBUTE, side);
+}
+
+/**
+ * How far the document and the shell's main area can scroll vertically (0: the page fits), and
+ * the page's box against the window.
+ */
+export function verticalFit(): {
+	documentOverflow: number;
+	mainOverflow: number;
+	pageTop: number;
+	pageBottom: number;
+	windowHeight: number;
+} {
+	const scroller = document.scrollingElement as HTMLElement;
+	const main = document.querySelector<HTMLElement>(".nf-app-shell-main");
+	const page = document.querySelector("[data-testid=team-page]")?.getBoundingClientRect();
+	return {
+		documentOverflow: scroller.scrollHeight - scroller.clientHeight,
+		mainOverflow: main ? main.scrollHeight - main.clientHeight : -1,
+		pageTop: Math.round(page?.top ?? -1),
+		pageBottom: Math.round(page?.bottom ?? -1),
+		windowHeight: window.innerHeight,
+	};
+}
+
+/** The element's box (rounded), or null when it is missing or not drawn. */
+export function box(
+	selector: string,
+): { top: number; bottom: number; left: number; right: number; height: number } | null {
+	const element = [...document.querySelectorAll<HTMLElement>(selector)].find(
+		(candidate) => candidate.getBoundingClientRect().height > 0,
+	);
+	if (!element) return null;
+	const rect = element.getBoundingClientRect();
+	return {
+		top: Math.round(rect.top),
+		bottom: Math.round(rect.bottom),
+		left: Math.round(rect.left),
+		right: Math.round(rect.right),
+		height: Math.round(rect.height),
+	};
+}
+
+/** The window-drag region every matching visible element declares (`drag`, `no-drag`, `none`). */
+export function appRegions(selector: string): string[] {
+	return [...document.querySelectorAll<HTMLElement>(selector)]
+		.filter((element) => element.getBoundingClientRect().width > 0)
+		.map((element) => getComputedStyle(element).getPropertyValue("-webkit-app-region"));
+}
+
+/**
+ * The interactive controls (buttons, links) inside an element: their right and bottom edges, so a
+ * test can tell none reaches under the window buttons.
+ */
+export function controlsIn(selector: string): { right: number; bottom: number; region: string }[] {
+	const root = document.querySelector(selector);
+	if (!root) return [];
+	return [...root.querySelectorAll<HTMLElement>("button, a, [role=button]")]
+		.filter((element) => element.getBoundingClientRect().width > 0)
+		.map((element) => {
+			const rect = element.getBoundingClientRect();
+			return {
+				right: Math.round(rect.right),
+				bottom: Math.round(rect.bottom),
+				region: getComputedStyle(element).getPropertyValue("-webkit-app-region"),
+			};
+		});
+}
+
+/** How many elements under `container` match `selector`. */
+export function countIn(container: string, selector: string): number {
+	return document.querySelector(container)?.querySelectorAll(selector).length ?? 0;
 }
 
 /** Whether the page's queries have all been asked and none is fetching. */

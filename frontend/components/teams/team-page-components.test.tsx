@@ -25,6 +25,7 @@ import {
 	RouterContextProvider,
 } from "@tanstack/react-router";
 import { createInstance } from "i18next";
+import { parseHTML } from "linkedom";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { I18nextProvider } from "react-i18next";
@@ -205,6 +206,27 @@ describe("header", () => {
 		expect(html).toContain("Archived");
 		expect(html).not.toContain("team-pause-all");
 		expect(await header({ ...archived, runningCount: 2 })).toContain("team-pause-all");
+	});
+
+	test("WCO: one full-width row is the title-bar candidate, never the header box", async () => {
+		// lib/wco-titlebar.ts marks candidates touching the page's top edge; a mark left on an
+		// element that stops being a candidate would stay, so the box itself never is one and the
+		// row carries its own padding (the end mark pads it clear of the window buttons).
+		for (const phone of [false, true]) {
+			const { document } = parseHTML(await header(summary({ runningCount: 1 }), phone));
+			const bar = document.querySelector('[data-testid="team-top-bar"]');
+			expect(bar?.hasAttribute("data-nf-titlebar-candidate")).toBe(false);
+			const rows = bar ? [...bar.children] : [];
+			expect(rows.map((row) => row.hasAttribute("data-nf-titlebar-candidate"))).toEqual(
+				phone ? [true, false] : [true],
+			);
+			// The title-bar row holds the back button and the 「…」 menu (and the phone's menu button).
+			expect(rows[0]?.querySelector('[data-testid="team-back"]')).not.toBeNull();
+			expect(rows[0]?.querySelector('[data-testid="team-more-menu"]')).not.toBeNull();
+			// The people sit on the phone's second row, below the title bar.
+			if (phone)
+				expect(rows[1]?.querySelector('[data-testid="team-members-button"]')).not.toBeNull();
+		}
 	});
 
 	test("pin reads the sidebar's pin", async () => {

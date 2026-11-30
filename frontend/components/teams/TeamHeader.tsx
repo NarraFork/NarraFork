@@ -9,6 +9,11 @@
  * On a phone the header takes two rows (name and actions, then the sentence and the people), its
  * own menu button stands first (so the shell's floating one never covers it), and 「全部暂停」
  * moves into the 「…」 menu.
+ *
+ * Window Controls Overlay: the page root is a title-bar page (`TeamPageView`), so the row at its
+ * top edge — the whole header on a desktop, the first row on a phone — is the window's title bar,
+ * exactly like a session page's header: as tall as the overlay, dragging the window from its blank
+ * area, its controls clickable, clear of the window buttons (lib/wco-titlebar.ts, styles/wco.css).
  */
 import { MobileNavButton } from "@frontend/components/nav/MobileNavButton";
 import { NarratorStatusIcon } from "@frontend/components/nav/NarratorStatusIcon";
@@ -358,15 +363,19 @@ export function TeamHeader({
 
 	return (
 		<Box
-			px={phone ? "sm" : "md"}
-			py={phone ? 8 : 10}
 			data-testid="team-top-bar"
 			data-phone={phone ? "true" : "false"}
 			style={{ borderBottom: "1px solid var(--mantine-color-default-border)", flexShrink: 0 }}
 		>
+			{/*
+			 * Under WCO the row at the page's top edge is the window's title bar (lib/wco-titlebar.ts,
+			 * styles/wco.css): the one row on a desktop, the first row on a phone. It is always a
+			 * full-width child carrying its own padding, never this box: the marks follow the row
+			 * that is a candidate, and one left on an element that stops being one would stay.
+			 */}
 			{phone ? (
-				<Stack gap={4}>
-					<Group gap={8} wrap="nowrap">
+				<>
+					<Group gap={8} wrap="nowrap" px="sm" pt={8} data-nf-titlebar-candidate>
 						{/* The page's own title row carries the phone menu button (no floating one). */}
 						<MobileNavButton />
 						{back}
@@ -375,13 +384,28 @@ export function TeamHeader({
 						{pin}
 						{menu}
 					</Group>
-					<Group gap={8} wrap="nowrap" justify="space-between" pl={4}>
+					<Group
+						gap={8}
+						wrap="nowrap"
+						justify="space-between"
+						pl="calc(var(--mantine-spacing-sm) + 4px)"
+						pr="sm"
+						pt={4}
+						pb={8}
+					>
 						{status && <StatusSentence {...status} />}
 						{people}
 					</Group>
-				</Stack>
+				</>
 			) : (
-				<Group gap="sm" wrap="nowrap" justify="space-between">
+				<Group
+					gap="sm"
+					wrap="nowrap"
+					justify="space-between"
+					px="md"
+					py={10}
+					data-nf-titlebar-candidate
+				>
 					<Group gap={8} wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
 						<MobileNavButton />
 						{back}

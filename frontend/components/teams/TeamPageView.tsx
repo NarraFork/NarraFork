@@ -23,6 +23,7 @@ import {
 	useTeamWorkStats,
 } from "@frontend/hooks/useTeams";
 import { APP_SHELL_FULL_BLEED_HEIGHT } from "@frontend/lib/safe-area";
+import { useWcoTitlebarRows } from "@frontend/lib/wco-titlebar";
 import { Alert, Box, Skeleton } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import type { TeamBoardItem } from "@shared/project-teams";
@@ -117,6 +118,8 @@ export function TeamPageView({
 	const [settingsOpen, setSettingsOpen] = useState(false);
 	const [phone, setPhone] = useState(false);
 	const onLayout = useCallback((layout: "split" | "tabs") => setPhone(layout === "tabs"), []);
+	// WCO: the header is the window's title bar, as on a session page (lib/wco-titlebar.ts).
+	const titlebarRootRef = useWcoTitlebarRows(true);
 
 	// The coordinator's conversation is already on this page: bring it forward, do not leave.
 	const openSession = useCallback(
@@ -162,8 +165,13 @@ export function TeamPageView({
 	const canDisband = member && !!onDisbanded;
 
 	return (
-		// Full bleed in the app shell's content box, like a session page.
+		// Full bleed in the app shell's content box, like a session page. Under WCO the page is the
+		// title bar itself (`data-nf-wco-titlebar`): the shell drops its empty drag strip above Main,
+		// which would otherwise push this full-height box down by the strip's height and make Main
+		// scroll, and the header row grows to the overlay's height, clear of the window buttons.
 		<Box
+			ref={titlebarRootRef}
+			data-nf-wco-titlebar
 			h={APP_SHELL_FULL_BLEED_HEIGHT}
 			mx="calc(var(--mantine-spacing-md) * -1)"
 			my="calc(var(--mantine-spacing-md) * -1)"
