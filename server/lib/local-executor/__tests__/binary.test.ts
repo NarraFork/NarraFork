@@ -83,24 +83,34 @@ describe.if(unixHost)("building the executor", () => {
 		expect((await stat(output)).mode & 0o111).not.toBe(0);
 	});
 
-	test("keeps the module cache it creates removable (GOFLAGS -modcacherw)", async () => {
+	test("keeps the module cache removable without overriding saved GOFLAGS", async () => {
 		const root = await sourceTree();
 		const script = join(root, "go");
+		// Record the arguments and whether GOFLAGS was set for the build.
 		await writeFile(
 			script,
-			'#!/bin/sh\nwhile [ "$1" != "-o" ]; do shift; done\nprintf "%s" "$GOFLAGS" > "$2"\n',
+			'#!/bin/sh\nargs="$*"\nflags=unset\nif env | grep -q "^GOFLAGS="; then flags="$GOFLAGS"; fi\nwhile [ "$1" != "-o" ]; do shift; done\nprintf "%s|%s" "$args" "$flags" > "$2"\n',
 		);
 		await chmod(script, 0o755);
 		const output = join(await tempDir(), "narrafork-executor");
-		await buildExecutor({
-			root,
-			platform: { goos: "linux", goarch: "amd64" },
-			output,
-			version: "0.9.9-local",
-			commit: "abc123",
-			go: script,
-		});
-		expect((await readFile(output, "utf8")).split(" ")).toContain("-modcacherw");
+		const saved = process.env.GOFLAGS;
+		delete process.env.GOFLAGS;
+		try {
+			await buildExecutor({
+				root,
+				platform: { goos: "linux", goarch: "amd64" },
+				output,
+				version: "0.9.9-local",
+				commit: "abc123",
+				go: script,
+			});
+		} finally {
+			if (saved !== undefined) process.env.GOFLAGS = saved;
+		}
+		const [args, goflags] = (await readFile(output, "utf8")).split("|");
+		expect(args?.split(" ")).toContain("-modcacherw");
+		// Unset, so Go still applies flags saved with `go env -w`.
+		expect(goflags).toBe("unset");
 	});
 
 	test("a failed build reports the compiler's output and leaves nothing behind", async () => {
