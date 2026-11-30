@@ -135,6 +135,7 @@ describe("local background Bash in sessions of the local executor", () => {
 	let ensure: ReturnType<typeof spyOn<typeof supervisor, "ensure">> | undefined;
 	beforeEach(() => {
 		settings.workspace.localExecutor = true;
+		features = ["session.durable.v1", "session.exec.v1", "session.exec.exact.v1"];
 		ensure = spyOn(supervisor, "ensure").mockResolvedValue({
 			status: "ready",
 			endpointId: LOCAL_EXECUTOR_ENDPOINT_ID,
@@ -181,12 +182,14 @@ describe("local background Bash in sessions of the local executor", () => {
 			command: "make build",
 			cmd: [detectShell().path, "-c", "make build"],
 			cwd: process.cwd(),
-			freshEnv: true,
+			exactEnv: true,
 			timeoutMs: 600_000,
 		});
 		const env = open?.params.env as Record<string, string>;
 		expect(env.CI).toBe("1");
 		expect(env.HOME).toBeString();
+		expect(open?.params.freshEnv).toBeUndefined();
+		expect(open?.options?.requiredFeatures).toContain("session.exec.exact.v1");
 		await until(() => attach !== undefined);
 		attach?.stream("session.data", encode("built\n"));
 		attach?.end({ exitCode: 0, endSeq: 6 });
@@ -231,6 +234,19 @@ describe("local background Bash in sessions of the local executor", () => {
 		expect(cleanups()).toMatchObject([
 			{ deviceId: LOCAL_EXECUTOR_ENDPOINT_ID, sessionId: "nf-bash-bash_unknown" },
 		]);
+	});
+
+	test("an executor that cannot run the exact argv and environment is not used", async () => {
+		features = ["session.durable.v1", "session.exec.v1"];
+		const log: string[] = [];
+		const handle = await localBackend.execCommand({
+			command: "exit 4",
+			cwd: process.cwd(),
+			backgroundSession: background("bash_older", log),
+		});
+		expect(await handle.exited).toBe(4);
+		expect(log).toEqual([]);
+		expect(calls).toEqual([]);
 	});
 
 	test("without a ready local executor nothing is bound", async () => {

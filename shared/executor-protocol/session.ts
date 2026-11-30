@@ -25,6 +25,13 @@ export const SESSION_DURABLE_FEATURE = "session.durable.v1";
  */
 export const SESSION_EXEC_FEATURE = "session.exec.v1";
 /**
+ * Exec sessions run exactly what the caller computed: `cmd` as the argv (not
+ * `command` through the executor's login shell) and, with `exactEnv`, exactly
+ * `env` as the environment. Executors without it ignore both fields, so a caller
+ * that needs them checks this first.
+ */
+export const SESSION_EXEC_EXACT_FEATURE = "session.exec.exact.v1";
+/**
  * Session output and exit facts are recorded on the device's disk. After the
  * executor restarts, its sessions are still attachable; one that was running
  * when it stopped has state "lost" and its attach result carries `lost: true`
@@ -35,6 +42,7 @@ export const SESSION_JOURNAL_DISK_FEATURE = "session.journal.disk.v1";
 export const SESSION_FEATURES = {
 	FeatureSessionDurableV1: SESSION_DURABLE_FEATURE,
 	FeatureSessionExecV1: SESSION_EXEC_FEATURE,
+	FeatureSessionExecExactV1: SESSION_EXEC_EXACT_FEATURE,
 	FeatureSessionJournalDiskV1: SESSION_JOURNAL_DISK_FEATURE,
 } as const;
 
@@ -61,7 +69,7 @@ export const SessionOpenParams = protocolType(
 				.array(z.string())
 				.optional()
 				.describe(
-					"pty: argv (default the login shell). exec: argv to run instead of command through the login shell's -c.",
+					"pty: argv (default the login shell). exec: argv to run instead of command through the login shell's -c (session.exec.exact.v1).",
 				),
 			command: z
 				.string()
@@ -76,6 +84,12 @@ export const SessionOpenParams = protocolType(
 				.optional()
 				.describe(
 					"A minimal environment instead of the executor's own, with env on top (the caller sends the whole environment).",
+				),
+			exactEnv: z
+				.boolean()
+				.optional()
+				.describe(
+					"Exactly env as the environment: nothing from the executor's own or a minimal base (session.exec.exact.v1).",
 				),
 			timeoutMs: z
 				.number()

@@ -20,6 +20,9 @@ const (
 	// FeatureSessionExecV1 advertises `session.open { kind: "exec" }`: a shell
 	// command without a terminal in the same durable session model.
 	FeatureSessionExecV1 = protocol.FeatureSessionExecV1
+	// FeatureSessionExecExactV1 advertises that exec sessions run `cmd` as the argv
+	// and honor `exactEnv`.
+	FeatureSessionExecExactV1 = protocol.FeatureSessionExecExactV1
 	// FeatureSessionJournalDiskV1 advertises that session output and exit facts
 	// are recorded on disk and survive an executor restart.
 	FeatureSessionJournalDiskV1 = protocol.FeatureSessionJournalDiskV1
@@ -85,7 +88,7 @@ func (h *Handlers) SessionOpen(params map[string]any) (any, error) {
 			shell, shellArgs := loginShell(p.Command)
 			argv = append([]string{shell}, shellArgs...)
 		}
-		env := commandEnvWith(p.FreshEnv, p.Env)
+		env := commandEnvWith(p.FreshEnv, p.ExactEnv, p.Env)
 		// The executor enforces the deadline itself, so it holds while NarraFork is
 		// away; 0 means no deadline.
 		timeout := time.Duration(valueOr(p.TimeoutMs, 0)) * time.Millisecond
@@ -102,7 +105,7 @@ func (h *Handlers) SessionOpen(params map[string]any) (any, error) {
 	rows := uint16(valueOr(p.Rows, 24))
 	// freshEnv: the caller sends the whole environment (the local NarraFork, whose
 	// own may have changed since it started this executor), not changes to ours.
-	env := commandEnvWith(p.FreshEnv, p.Env)
+	env := commandEnvWith(p.FreshEnv, p.ExactEnv, p.Env)
 	return m.Open(p.SessionID, "pty", func() (session.Process, error) {
 		return startPtyProcess(cmdArgs, cwd, env, cols, rows)
 	})

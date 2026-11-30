@@ -45,9 +45,13 @@ func commandEnv(freshEnv bool, params map[string]any) []string {
 	return env
 }
 
-// commandEnvWith is commandEnv for already-decoded params.
-func commandEnvWith(freshEnv bool, overrides map[string]string) []string {
-	env := commandEnv(freshEnv, nil)
+// commandEnvWith is commandEnv for already-decoded params. With exact, the
+// environment is only overrides: nothing the caller left out is filled in.
+func commandEnvWith(freshEnv, exact bool, overrides map[string]string) []string {
+	var env []string
+	if !exact {
+		env = commandEnv(freshEnv, nil)
+	}
 	for k, v := range overrides {
 		env = append(env, k+"="+v)
 	}

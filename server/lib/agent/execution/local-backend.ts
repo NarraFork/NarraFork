@@ -439,14 +439,19 @@ async function startLocalBackgroundSession(
 	env: Record<string, string | undefined>,
 	argv: string[],
 ): Promise<ExecHandle | null> {
-	const [{ localExecutorEndpointWithin }, { SESSION_DURABLE_FEATURE, SESSION_EXEC_FEATURE }] =
-		await Promise.all([
-			import("../../local-executor/availability"),
-			import("../../../../shared/executor-protocol"),
-		]);
+	const [
+		{ localExecutorEndpointWithin },
+		{ SESSION_DURABLE_FEATURE, SESSION_EXEC_FEATURE, SESSION_EXEC_EXACT_FEATURE },
+	] = await Promise.all([
+		import("../../local-executor/availability"),
+		import("../../../../shared/executor-protocol"),
+	]);
+	// An executor without the exact feature (one started by an older NarraFork, not
+	// yet upgraded) would run the command through its own login shell and environment.
 	const endpoint = await localExecutorEndpointWithin([
 		SESSION_DURABLE_FEATURE,
 		SESSION_EXEC_FEATURE,
+		SESSION_EXEC_EXACT_FEATURE,
 	]);
 	if (!endpoint) return null;
 	const { startBackgroundExecSession } = await import("../../../services/remote-session-exec");
@@ -454,10 +459,9 @@ async function startLocalBackgroundSession(
 		return await startBackgroundExecSession({
 			endpoint,
 			command: params.command,
-			cmd: argv,
+			exact: { cmd: argv },
 			cwd: params.cwd,
 			env,
-			freshEnv: true,
 			...(params.signal ? { signal: params.signal } : {}),
 			background,
 		});

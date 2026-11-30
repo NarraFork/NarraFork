@@ -33,6 +33,9 @@ export const SESSION_DURABLE_FEATURE: typeof RpcTypes.SESSION_DURABLE_FEATURE =
 	"session.durable.v1";
 /** `session.open { kind: "exec" }`: a command without a terminal (see rpc-types). */
 export const SESSION_EXEC_FEATURE: typeof RpcTypes.SESSION_EXEC_FEATURE = "session.exec.v1";
+/** Exec sessions honor `cmd` and `exactEnv` (see rpc-types). */
+export const SESSION_EXEC_EXACT_FEATURE: typeof RpcTypes.SESSION_EXEC_EXACT_FEATURE =
+	"session.exec.exact.v1";
 
 const DEFAULT_MAX_QUEUED_WRITE_BYTES = 1024 * 1024;
 /** Why a session restored by a restarted executor ended without an exit. */
@@ -85,11 +88,13 @@ export interface RemotePtyOpen {
 export interface RemoteExecOpen {
 	kind: "exec";
 	command: string;
-	/** argv to run instead of `command` through the executor's login shell. */
+	/** argv to run instead of `command` through the executor's login shell (`session.exec.exact.v1`). */
 	cmd?: string[];
 	cwd: string;
 	env?: Record<string, string>;
 	freshEnv?: boolean;
+	/** Exactly `env` as the environment (`session.exec.exact.v1`). */
+	exactEnv?: boolean;
 	timeoutMs?: number;
 }
 
@@ -473,7 +478,14 @@ export function spawnRemoteSession(
 					"session.open",
 					{ sessionId, ...open, kind: open.kind ?? "pty" },
 					open.kind === "exec"
-						? { requiredFeatures: [SESSION_DURABLE_FEATURE, SESSION_EXEC_FEATURE] }
+						? {
+								// An executor without the exact feature would ignore cmd/exactEnv and
+								// run something else: it must refuse instead.
+								requiredFeatures:
+									open.cmd || open.exactEnv
+										? [SESSION_DURABLE_FEATURE, SESSION_EXEC_FEATURE, SESSION_EXEC_EXACT_FEATURE]
+										: [SESSION_DURABLE_FEATURE, SESSION_EXEC_FEATURE],
+							}
 						: rpcOpts,
 				);
 				if (opts.trackPid) notePid(info);

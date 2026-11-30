@@ -98,12 +98,20 @@ async function start(taskId: string, command: string, env?: Record<string, strin
 test(
 	"a local background command runs in the executor with its environment and exit code",
 	async () => {
-		expect((await supervisor.ensure()).status).toBe("ready");
+		// Only the executor has LANG: the command gets exactly NarraFork's environment,
+		// which has none, not the executor's (nor a default filled in for it).
+		const lang = process.env.LANG;
+		process.env.LANG = "executor-lang";
+		try {
+			expect((await supervisor.ensure()).status).toBe("ready");
+		} finally {
+			delete process.env.LANG;
+		}
 		const executor = await readProcessRecord(localExecutorPaths().processFile);
 
 		const { handle, output } = await start(
 			"bash_e2e_run",
-			'echo "parent=$PPID"; echo "value=$NF_E2E_VALUE"; exit 7',
+			'echo "parent=$PPID"; echo "lang=$LANG."; echo "value=$NF_E2E_VALUE"; exit 7',
 			{ NF_E2E_VALUE: "from-narrafork" },
 		);
 		expect(row("bash_e2e_run")?.executorSessionJson).toMatchObject({
@@ -114,6 +122,8 @@ test(
 		await until("the output", () => output().includes("value="));
 		expect(output()).toContain(`parent=${executor?.pid}`);
 		expect(output()).toContain("value=from-narrafork");
+		expect(output()).toContain("lang=.");
+		if (lang !== undefined) process.env.LANG = lang;
 
 		await handle.afterTerminalCommitted?.();
 		await until("the session to be released", () => released("bash_e2e_run"));

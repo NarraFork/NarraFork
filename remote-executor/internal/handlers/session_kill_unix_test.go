@@ -102,3 +102,25 @@ func TestExecSessionRunsTheCallersArgv(t *testing.T) {
 		t.Fatal("an exec session without cmd or command must be refused")
 	}
 }
+
+func TestExecSessionWithExactEnvGetsNothingTheCallerLeftOut(t *testing.T) {
+	root, dir := t.TempDir(), t.TempDir()
+	m := newStoredManager(t, dir)
+	t.Cleanup(m.Shutdown)
+	h := New(NewPathGuard([]string{root}), 1<<20)
+	h.SetSessionManager(m)
+	t.Setenv("LANG", "executor-lang")
+	for id, fresh := range map[string]bool{"exact": false, "exact-fresh": true} {
+		if _, err := h.SessionOpen(map[string]any{
+			"sessionId": id, "kind": "exec", "cwd": root,
+			"cmd":      []any{"/usr/bin/env"},
+			"env":      map[string]any{"ONLY": "from-caller"},
+			"freshEnv": fresh, "exactEnv": true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if text, result := attachUntilEnd(t, m, id); text != "ONLY=from-caller\n" || result.ExitCode != 0 {
+			t.Fatalf("exactEnv (freshEnv %v) = %+v %q", fresh, result, text)
+		}
+	}
+}

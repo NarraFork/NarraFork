@@ -26,8 +26,11 @@ export interface BackgroundExecSessionStart {
 	/** The executor endpoint: a device id, or the local executor's. */
 	endpoint: string;
 	command: string;
-	/** argv to run instead of `command` through the executor's login shell. */
-	cmd?: string[];
+	/**
+	 * Exactly this argv and `env` (only for an executor declaring
+	 * `session.exec.exact.v1`), instead of `command` through its login shell.
+	 */
+	exact?: { cmd: string[] };
 	cwd: string;
 	env?: Record<string, string | undefined>;
 	freshEnv?: boolean;
@@ -64,7 +67,7 @@ export async function startBackgroundExecSession(
 		open: {
 			kind: "exec",
 			command: start.command,
-			...(start.cmd ? { cmd: start.cmd } : {}),
+			...(start.exact ? { cmd: start.exact.cmd, exactEnv: true } : {}),
 			cwd: start.cwd,
 			...(env ? { env } : {}),
 			...(start.freshEnv ? { freshEnv: true } : {}),
