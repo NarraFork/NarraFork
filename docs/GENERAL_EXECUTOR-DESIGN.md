@@ -210,7 +210,7 @@ NarraFork 侧对应展示：缺口在终端里显示为一行提示（"有 N 字
 4. ✅ 本地执行器的启停与复用，TS 侧 Unix socket 连接与"执行端点"，第一期会话代码原样复用（`server/lib/local-executor/supervisor.ts`、`endpoint.ts`）。
    - 执行端点：连接表以端点 ID 为键，设备用行 ID，本地执行器用保留 ID `local-executor`；`sendRpc`/在线状态/`device:status` 照常可用，但没有设备行、不进设备列表、agent 工具不能路由到它。握手沿用 direct 模式的 nonce/HMAC，凭据是 `<NARRAFORK_HOME>/executor/token`（0600）。
    - 启停：已有执行器应答就复用（NarraFork 重启后接着用，会话不断）；socket 确实无人监听（ENOENT/ECONNREFUSED）才拉起新的，用 setsid 脱离 NarraFork，与 dtach 相同；掉线后重拉，10 分钟最多 3 次。NarraFork 从不停止它。
-   - 执行器给会话状态目录加排他锁，同一目录只有一个进程，第二个不会把第一个的运行中会话标成 lost。
+   - 执行器给会话状态目录加排他锁，同一注册只有一个进程：第二个在监听之前退出，不会把第一个的运行中会话标成 lost，也不会趁它恢复记录时抢走监听。
    - 以后：NarraFork 作为 systemd 单元运行时，单元停止会杀掉整个 cgroup（dtach 现在也一样）；届时用 `systemd-run --user --scope` 把执行器放进独立 scope。
 5. 原地 exec 升级。
 6. 本地终端走执行器会话。
