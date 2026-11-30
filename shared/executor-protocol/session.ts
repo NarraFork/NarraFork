@@ -97,6 +97,12 @@ export const SessionOpenParams = protocolType(
 				.nonnegative()
 				.optional()
 				.describe("exec: stop the command after this long; 0 or absent means no deadline."),
+			reportStarting: z
+				.boolean()
+				.optional()
+				.describe(
+					'An id reserved by an open still starting its process fails with "session is still starting" instead of "session already exists" (callers that wait and ask again).',
+				),
 		})
 		.describe("Starts a session and returns as soon as it runs; it outlives the request."),
 );

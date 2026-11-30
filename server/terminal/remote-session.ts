@@ -512,7 +512,9 @@ export function spawnRemoteSession(
 				const info = await sendRpc(
 					deviceId,
 					"session.open",
-					{ sessionId, ...open, kind: open.kind ?? "pty" },
+					// reportStarting: a retry that finds the first open still starting is told
+					// so (and asks again) instead of adopting a session with no process yet.
+					{ sessionId, ...open, kind: open.kind ?? "pty", reportStarting: true },
 					open.kind === "exec"
 						? {
 								// An executor without the exact feature would ignore cmd/exactEnv and

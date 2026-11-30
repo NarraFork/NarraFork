@@ -284,8 +284,10 @@ func (m *Manager) Open(id, kind string, start func() (Process, error)) (Info, er
 	}
 	m.sweepLocked()
 	if existing, ok := m.sessions[id]; ok {
+		// Read under the lock: the starting Open publishes proc under it.
+		starting := existing.proc == nil
 		m.mu.Unlock()
-		if existing.proc == nil {
+		if starting {
 			return Info{}, ErrStarting
 		}
 		return Info{}, ErrExists

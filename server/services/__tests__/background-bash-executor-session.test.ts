@@ -384,6 +384,7 @@ describe("remote background Bash on durable executor sessions", () => {
 			cwd: "/work",
 			env: { CI: "1" },
 			timeoutMs: 600_000,
+			reportStarting: true,
 		});
 		expect(open?.options?.requiredFeatures).toEqual(["session.durable.v1", "session.exec.v1"]);
 

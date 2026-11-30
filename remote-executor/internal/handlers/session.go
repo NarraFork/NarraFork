@@ -92,13 +92,14 @@ func (h *Handlers) SessionOpen(params map[string]any) (any, error) {
 		// The executor enforces the deadline itself, so it holds while NarraFork is
 		// away; 0 means no deadline.
 		timeout := time.Duration(valueOr(p.TimeoutMs, 0)) * time.Millisecond
-		return m.Open(p.SessionID, "exec", func() (session.Process, error) {
+		info, err := m.Open(p.SessionID, "exec", func() (session.Process, error) {
 			cwd, err := resolveSessionCwd(h, p.Cwd)
 			if err != nil {
 				return nil, err
 			}
 			return startExecProcess(argv, cwd, env, timeout)
 		})
+		return openReporting(p, info, err)
 	}
 	cmdArgs := p.Cmd
 	if len(cmdArgs) == 0 {
@@ -110,13 +111,27 @@ func (h *Handlers) SessionOpen(params map[string]any) (any, error) {
 	// freshEnv: the caller sends the whole environment (the local NarraFork, whose
 	// own may have changed since it started this executor), not changes to ours.
 	env := commandEnvWith(p.FreshEnv, p.ExactEnv, p.Env)
-	return m.Open(p.SessionID, "pty", func() (session.Process, error) {
+	info, err := m.Open(p.SessionID, "pty", func() (session.Process, error) {
 		cwd, err := resolveSessionCwd(h, p.Cwd)
 		if err != nil {
 			return nil, err
 		}
 		return startPtyProcess(cmdArgs, cwd, env, cols, rows)
 	})
+	return openReporting(p, info, err)
+}
+
+// openReporting answers "still starting" only to callers that asked for it
+// (reportStarting); an older NarraFork knows only "already exists", which it
+// adopts and later cleans up like any session it owns.
+func openReporting(p *protocol.SessionOpenParams, info session.Info, err error) (any, error) {
+	if errors.Is(err, session.ErrStarting) && !p.ReportStarting {
+		return nil, session.ErrExists
+	}
+	if err != nil {
+		return nil, err
+	}
+	return info, nil
 }
 
 // resolveSessionCwd checks a session's working directory against the path guard;

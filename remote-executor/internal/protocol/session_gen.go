@@ -40,6 +40,8 @@ type SessionOpenParams struct {
 	ExactEnv bool `json:"exactEnv,omitempty"`
 	// exec: stop the command after this long; 0 or absent means no deadline.
 	TimeoutMs *int64 `json:"timeoutMs,omitempty"`
+	// An id reserved by an open still starting its process fails with "session is still starting" instead of "session already exists" (callers that wait and ask again).
+	ReportStarting bool `json:"reportStarting,omitempty"`
 }
 
 // SessionInfo: A session's externally visible state.

@@ -153,6 +153,16 @@ func TestStopWhileTheWorkingDirectoryResolvesIsKept(t *testing.T) {
 		opened <- err
 	}()
 	<-resolving
+	// A repeated open: "still starting" only for callers that asked for it, the old
+	// "already exists" for an older NarraFork.
+	again := map[string]any{"sessionId": "slow", "kind": "exec", "cwd": root, "command": "true"}
+	if _, err := h.SessionOpen(again); !errors.Is(err, session.ErrExists) {
+		t.Fatalf("repeated open without reportStarting = %v, want ErrExists", err)
+	}
+	again["reportStarting"] = true
+	if _, err := h.SessionOpen(again); !errors.Is(err, session.ErrStarting) {
+		t.Fatalf("repeated open with reportStarting = %v, want ErrStarting", err)
+	}
 	if _, err := h.SessionKill(map[string]any{"sessionId": "slow", "release": true}); err != nil {
 		t.Fatalf("stop while resolving the working directory = %v", err)
 	}

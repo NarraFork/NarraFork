@@ -432,6 +432,7 @@ describe("spawnRemoteSession", () => {
 				command: "make",
 				cwd: "/w",
 				timeoutMs: 5_000,
+				reportStarting: true,
 			},
 		});
 		// A split character is passed through untouched: bytes are not decoded here.
@@ -509,7 +510,9 @@ describe("spawnRemoteSession", () => {
 		);
 		await runtime.ready;
 		// Two "still starting" answers, then "already exists": adopted only once it runs.
-		expect(exec.state.calls.filter((c) => c.method === "session.open")).toHaveLength(4);
+		const opens = exec.state.calls.filter((c) => c.method === "session.open");
+		expect(opens).toHaveLength(4);
+		expect(opens.every((c) => c.params.reportStarting === true)).toBe(true);
 		expect(exec.state.stillStarting).toBe(0);
 		runtime.detach();
 	});
