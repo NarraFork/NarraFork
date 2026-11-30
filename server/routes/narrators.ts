@@ -2,6 +2,10 @@ import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
 import type { PendingAgentMessagesPage } from "@shared/agent-inbox";
+import {
+	type AskInPassingSession,
+	emptyAskInPassingSessions,
+} from "@shared/ask-in-passing-sessions";
 import { resolveBufferQueueMode } from "@shared/buffer-queue-mode";
 import { type ComposerDocument, composerQuoteBlock } from "@shared/composer-document";
 import { FILE_CHANGE_LIMITS, isFileHistoryEnabledForDevice } from "@shared/file-change-protocol";
@@ -38,6 +42,7 @@ import {
 	isNull,
 	lt,
 	ne,
+	notInArray,
 	or,
 	type SQLWrapper,
 	sql,
@@ -6999,6 +7004,162 @@ narratorRoutes.delete("/:id/ask-in-passing/:messageId", async (c) => {
 	});
 
 	return c.json({ ok: true });
+});
+
+/**
+ * Child rows of one ask-in-passing group.
+ *
+ * `limit + 1` rather than a count query: the panel only ever shows the newest
+ * 20 and needs to know whether anything was left out, which one extra row
+ * answers without a second scan.
+ */
+function rankedAskInPassingSessionRows(
+	hostId: string,
+	excludedIds: readonly string[],
+	principal: NarratorPrincipal,
+	archived: boolean,
+	signal: AbortSignal,
+) {
+	return readQuery(
+		db
+			.select({
+				id: narrators.id,
+				title: narrators.title,
+				status: narrators.status,
+				substatus: narrators.substatus,
+				parentNarratorId: narrators.parentNarratorId,
+				createdAt: narrators.createdAt,
+				updatedAt: narrators.updatedAt,
+				traits: narrators.traits,
+				permissionMode: narrators.permissionMode,
+			})
+			.from(narrators)
+			.where(
+				and(
+					eq(narrators.isAskInPassing, true),
+					askInPassingGroupMatches(narrators, hostId),
+					listableSessions(narrators, archived),
+					narratorReadableWhere(principal),
+					// The host is never a child of its own group, and neither is the
+					// session being viewed: a child asked FROM an aside lists its group,
+					// which would otherwise include itself.
+					notInArray(narrators.id, [...excludedIds]),
+				),
+			)
+			.orderBy(desc(narrators.updatedAt), desc(narrators.id))
+			.limit(ASK_IN_PASSING_CHILD_ROWS_PER_PARENT + 1),
+		{
+			signal,
+			diagnosticSource: "narrators.ask-in-passing.sessions",
+			maxRows: ASK_IN_PASSING_CHILD_ROWS_PER_PARENT * 2 + 2,
+		},
+	);
+}
+
+function askInPassingSessionResponse(
+	row: Awaited<ReturnType<typeof rankedAskInPassingSessionRows>>[number],
+): AskInPassingSession {
+	return {
+		id: row.id,
+		title: row.title,
+		status: row.status,
+		substatus: parseSubstatus(row.substatus),
+		parentNarratorId: row.parentNarratorId,
+		createdAt: row.createdAt,
+		updatedAt: row.updatedAt,
+		// Same redaction as the session list: internal bookkeeping (draft bodies,
+		// recovery watermarks) must not reach a client just because it asked here.
+		traits: redactInternalTraits(row.traits),
+		permissionMode: row.permissionMode,
+	};
+}
+
+function pageAskInPassingSessions(rows: Awaited<ReturnType<typeof rankedAskInPassingSessionRows>>) {
+	const truncated = rows.length > ASK_IN_PASSING_CHILD_ROWS_PER_PARENT;
+	return {
+		sessions: rows.slice(0, ASK_IN_PASSING_CHILD_ROWS_PER_PARENT).map(askInPassingSessionResponse),
+		truncated,
+	};
+}
+
+/**
+ * GET /api/narrators/:id/ask-in-passing
+ *
+ * The ask-in-passing sessions of this conversation, live and archived.
+ *
+ * They already existed as children in the session list, but that grouping is
+ * invisible from inside a conversation — the only way back to an aside was to
+ * scroll its transcript card, which is exactly what a reader asking "what did I
+ * ask about this?" cannot do. The background-tasks panel is where a session's
+ * side work lives, so it reads them from here.
+ *
+ * Both lists share the session list's 20-per-parent budget and report truncation
+ * instead of paging: a group that big is already unreadable as a list.
+ */
+narratorRoutes.get("/:id/ask-in-passing", async (c) => {
+	const narratorId = c.req.param("id");
+	const principal = narratorPrincipalOf(c);
+	const signal = c.req.raw.signal;
+
+	// A group is owned by the session the FIRST question was asked in. Asking in
+	// passing from an aside records that host in `askInPassingGroupId`, so a
+	// nested session must list its group rather than report an empty group of one.
+	const source = await readQueryFirst(
+		db
+			.select({
+				isAskInPassing: narrators.isAskInPassing,
+				askInPassingGroupId: narrators.askInPassingGroupId,
+				parentNarratorId: narrators.parentNarratorId,
+			})
+			.from(narrators)
+			.where(eq(narrators.id, narratorId))
+			.limit(1),
+		{
+			signal,
+			diagnosticSource: "narrators.ask-in-passing.host",
+			maxRows: 1,
+			shortRead: true,
+		},
+	);
+	const hostId = source?.isAskInPassing
+		? (source.askInPassingGroupId ?? source.parentNarratorId ?? narratorId)
+		: narratorId;
+
+	// Reading a child does not imply reading the conversation it was asked in.
+	// When the group root is out of reach the answer is an empty list, not its
+	// children: their titles restate questions from a session this caller cannot
+	// open. (For a top-level host the `/:id/*` gate already checked exactly this
+	// row, so the extra read is skipped.)
+	if (hostId !== narratorId) {
+		const hostReadable = await readQueryFirst(
+			db
+				.select({ id: narrators.id })
+				.from(narrators)
+				.where(and(eq(narrators.id, hostId), narratorReadableWhere(principal)))
+				.limit(1),
+			{
+				signal,
+				diagnosticSource: "narrators.ask-in-passing.host-access",
+				maxRows: 1,
+				shortRead: true,
+			},
+		);
+		if (!hostReadable) return c.json(emptyAskInPassingSessions());
+	}
+
+	const [activeRows, archivedRows] = await Promise.all([
+		rankedAskInPassingSessionRows(hostId, [hostId, narratorId], principal, false, signal),
+		rankedAskInPassingSessionRows(hostId, [hostId, narratorId], principal, true, signal),
+	]);
+	const active = pageAskInPassingSessions(activeRows);
+	const archived = pageAskInPassingSessions(archivedRows);
+
+	return c.json({
+		active: active.sessions,
+		archived: archived.sessions,
+		activeTruncated: active.truncated,
+		archivedTruncated: archived.truncated,
+	});
 });
 
 // === Promote ask-in-passing narrator ===

@@ -2369,7 +2369,16 @@
 		"watchStatusTargetEnded": "target finished",
 		"watchStatusTargetReplaced": "run replaced",
 		"watchStatusTargetStopped": "target stopped",
-		"watchCancel": "Stop watching (the target keeps running)"
+		"watchCancel": "Stop watching (the target keeps running)",
+		"askInPassingSection": "Questions in passing · {{count}}",
+		"askInPassingSectionMore": "Questions in passing · {{count}}+",
+		"askInPassingBadge": "In passing",
+		"askInPassingOpen": "Open question",
+		"askInPassingArchive": "Archive this question",
+		"askInPassingUnarchive": "Restore this question",
+		"askInPassingArchiveFailed": "Failed to archive",
+		"askInPassingUnarchiveFailed": "Failed to restore",
+		"askInPassingTruncated": "Showing the latest {{count}} only"
 	},
 	"sidecar": {
 		"contextViews": {

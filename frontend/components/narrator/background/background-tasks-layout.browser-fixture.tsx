@@ -1,5 +1,6 @@
 import "@mantine/core/styles.css";
 import { MantineProvider } from "@mantine/core";
+import type { AskInPassingSession } from "@shared/ask-in-passing-sessions";
 import type { BackgroundTaskListItem } from "@shared/background-task-list";
 import { formatWatchTarget, WATCH_COMMAND_PREFIX } from "@shared/watch-command";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -31,6 +32,13 @@ declare global {
 			pendingCreate: ((failure?: string) => void) | null;
 			browserReads: number;
 			activity: Record<string, ActivityToolRow[]>;
+			/** Mutated by the stubbed session hook so archive/restore re-renders. */
+			askActive: AskInPassingSession[];
+			askArchived: AskInPassingSession[];
+			askActiveTruncated: boolean;
+			askArchivedTruncated: boolean;
+			archivedAsk: string[];
+			restoredAsk: string[];
 		};
 	}
 }
@@ -125,6 +133,60 @@ function watchScenarioTasks(): BackgroundTaskListItem[] {
 	];
 }
 
+/** One ask-in-passing child, with the fields its row renders. */
+function askSession(id: string, overrides: Partial<AskInPassingSession> = {}): AskInPassingSession {
+	return {
+		id,
+		title: `Question ${id}`,
+		status: "idle",
+		substatus: [],
+		parentNarratorId: "parent",
+		createdAt: ago(300_000),
+		updatedAt: ago(120_000),
+		traits: ["ask-in-passing"],
+		permissionMode: "readOnly",
+		...overrides,
+	};
+}
+
+/**
+ * One running task, one finished task, two live asides (one title-less and
+ * unread) and one archived aside. Enough to prove the two lists stay separate
+ * and that finished work interleaves by end time: the archived aside stopped
+ * 60 s ago, the build 200 s ago.
+ */
+function askScenario() {
+	return {
+		tasks: [
+			task("running-agent", {
+				type: "agent",
+				command: null,
+				title: "Refactor the queue",
+				output: null,
+			}),
+			task("finished-build", {
+				command: "bun run build",
+				status: "completed",
+				effectiveStatus: "completed",
+				canCancelActiveWork: false,
+				exitCode: 0,
+				completedAt: ago(200_000),
+			}),
+		],
+		active: [
+			askSession("ask-live", { title: "Why does the queue retry?", status: "working" }),
+			askSession("ask-unread", { title: null, substatus: ["unread"], updatedAt: ago(140_000) }),
+		],
+		archived: [
+			askSession("ask-archived", {
+				title: "What did the migration order change?",
+				status: "archived",
+				updatedAt: ago(60_000),
+			}),
+		],
+	};
+}
+
 const root = createRoot(document.getElementById("root") as HTMLElement);
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 const instance = i18next.createInstance();
@@ -140,14 +202,16 @@ export async function start(
 	chromeless: boolean,
 	canCreate = false,
 	panel: "tasks" | "browser" = "tasks",
-	scenario: "layout" | "watch" = "layout",
+	scenario: "layout" | "watch" | "ask" = "layout",
 ) {
 	await instance.changeLanguage(language);
 	generation++;
 	queryClient.clear();
+	const ask = scenario === "ask" ? askScenario() : undefined;
 	window.backgroundTaskFixture = {
 		tasks:
-			scenario === "watch"
+			ask?.tasks ??
+			(scenario === "watch"
 				? watchScenarioTasks()
 				: [
 						task("command", {}),
@@ -169,7 +233,7 @@ export async function start(
 							canCancelActiveWork: false,
 						}),
 						task("service", { command: "bun run dev", backgroundKind: "service" }),
-					],
+					]),
 		cancelled: [],
 		opened: [],
 		copied: [],
@@ -179,6 +243,12 @@ export async function start(
 		creates: [],
 		pendingCreate: null,
 		browserReads: 0,
+		askActive: ask?.active ?? [],
+		askArchived: ask?.archived ?? [],
+		askActiveTruncated: false,
+		askArchivedTruncated: false,
+		archivedAsk: [],
+		restoredAsk: [],
 		activity: {
 			child: [
 				{
