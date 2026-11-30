@@ -29,7 +29,7 @@ keywords:
   - 讨论室
   - /messages
 status: draft
-verified_at: 3fbeb2c89e860709ef5aead024e133737967b3b8
+verified_at: d60b87797d4289ae96656b8984462697e20c7bcc
 ---
 # 聊天与站内消息
 
@@ -63,7 +63,7 @@ verified_at: 3fbeb2c89e860709ef5aead024e133737967b3b8
 - 测试：`server/services/__tests__/chat-service.test.ts`、`bot-chat.test.ts`、`chat-notify.test.ts`、`chat-public-discussion.test.ts`。
 
 ## 前端
-- `frontend/routes/messages.tsx`：`/messages` 页（`?room=` 记录当前房间），只列 dm 与 bot 会话；narrator 讨论室从叙述者工具栏进入（`NarratorUserChatPanel.tsx`），不在此页。页面全出血填满外壳，是 WCO 标题栏页：房间列表头与房间头（`titlebarCandidate`，默认关）是窗口标题栏，没开房间时右栏画一条同高的空头条；bot 页（`BotChatPage`）同样是标题栏页，头条就是标题栏。见[前端通用工具](../frontend/utils.md)的窗口控件覆盖。
+- `frontend/routes/messages.tsx`：`/messages` 页（`?room=` 记录当前房间），只列 dm 与 bot 会话；narrator 讨论室从叙述者工具栏进入（`NarratorUserChatPanel.tsx`），不在此页。页面全出血填满外壳，是 WCO 标题栏页：房间列表头与房间头（`titlebarCandidate`，默认关）是窗口标题栏，没开房间时右栏画一条同高的空头条；bot 页（`BotChatPage`）同样是标题栏页，头条就是标题栏。两页的根都带 `data-nf-wco-titlebar-fit`：某个头条的控件在窗口按钮旁放不下（例如 850px 窗口里 420px 侧栏旁的房间栏只剩 130px）时，头条整体退到标题栏下面一条拖动带之下。手机的菜单按钮（`MobileNavButton`）在领头的头条里：`/messages` 是房间列表头（`ChatRoomList` 的 `leading`，列表加载时头条照样显示），bot 页是头条开头，所以外壳的浮动按钮（它在标题栏行之外，WCO 下会被下面的拖动区吞掉点击）不会出现。见[前端通用工具](../frontend/utils.md)的窗口控件覆盖。
 - `frontend/hooks/useChat.ts`：订阅 `chat:message` / `chat:message_deleted` / `chat:read`（房间内），全局订阅 `chat:unread_changed` 更新角标；重连后补取。
 - 隐藏讨论室以 active/suspended 停止 resolver、房间 join、vlist 初读/分页/重验/fill-loop 和 markRead，AbortSignal 贯通；不卸载 `ChatRoomView`/coordinator，保留草稿、上传、回复与历史锚点，全局 unread 摘要独立。`ChatRoomSession` 作为唯一 join owner，以 requestId/active epoch 等 ACK，隐藏/换 room/重连退休旧 ACK 和 HTTP 结果。
 - 恢复固定旧窗 `[minSeq,maxSeq]`，只有在旧窗已跟随末尾且新增间隔 ≤400 时才有界补至本次 ACK tailSeq；历史中段或新增过多保留旧窗并提示有新消息。`recoverChatRange` 最多 100 页/32 MiB/10 秒，临时失败保留历史供重试，不换 tail；401/403 清无权内容。底层几何 retarget 与暂停协议见[消息列表](../frontend/narrator-ui/message-list.md)。

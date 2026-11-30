@@ -26,8 +26,9 @@ import {
 	SAFE_AREA_INSET_LEFT,
 	SAFE_AREA_INSET_RIGHT,
 } from "../../lib/safe-area";
-import { useWcoTitlebarRows } from "../../lib/wco-titlebar";
+import { useWcoTitlebarRows, WCO_TITLEBAR_TITLE_MIN_WIDTH } from "../../lib/wco-titlebar";
 import { NarratorAvatar } from "../narrator/header/NarratorAvatar";
+import { MobileNavButton } from "../nav/MobileNavButton";
 import { BotChatComposer } from "./BotChatComposer";
 import { botActivity } from "./bot-activity";
 import { ChatRoomView } from "./ChatRoomView";
@@ -111,7 +112,9 @@ export function BotChatPage({
 							: t("botWaitingReadOnly")
 						: null;
 	const statusColor = activity === "error" ? "red" : actionable ? "orange" : "dimmed";
-	// WCO: the header is the window's title bar, as on the session page (lib/wco-titlebar.ts).
+	// WCO: the header is the window's title bar, as on the session page (lib/wco-titlebar.ts),
+	// while its controls fit beside the window buttons (`data-nf-wco-titlebar-fit`: beside a wide
+	// sidebar the page can be narrower than they need); otherwise it sits below a drag band.
 	const titlebarRootRef = useWcoTitlebarRows(true);
 
 	return (
@@ -123,6 +126,7 @@ export function BotChatPage({
 		<Box
 			ref={titlebarRootRef}
 			data-nf-wco-titlebar
+			data-nf-wco-titlebar-fit
 			h={APP_SHELL_FULL_BLEED_HEIGHT}
 			mx="calc(var(--mantine-spacing-md) * -1)"
 			my="calc(var(--mantine-spacing-md) * -1)"
@@ -146,6 +150,9 @@ export function BotChatPage({
 				data-testid="bot-chat-header"
 				style={{ flexShrink: 0, borderBottom: "1px solid var(--mantine-color-default-border)" }}
 			>
+				{/* The phone's menu button sits in the title row: the shell's floating fallback would
+				    lie over this row's drag region under WCO and move the window instead. */}
+				<MobileNavButton />
 				{onBack ? (
 					<ActionIcon
 						size="sm"
@@ -164,7 +171,11 @@ export function BotChatPage({
 					size={28}
 					showTooltip={false}
 				/>
-				<Box style={{ flex: 1, minWidth: 0 }}>
+				<Box
+					style={{ flex: 1, minWidth: 0 }}
+					// The name gives way first beside the WCO window buttons (lib/wco-titlebar.ts).
+					data-nf-titlebar-shrink={WCO_TITLEBAR_TITLE_MIN_WIDTH}
+				>
 					<Group gap={6} wrap="nowrap">
 						<Text size="sm" fw={600} lh={1.2} truncate>
 							{name}

@@ -12,7 +12,7 @@
  * bot room already reaches its bot, and a DM has no narrator to send to.
  */
 
-import { Box, Button, Loader, Text } from "@mantine/core";
+import { Box, Button, Text } from "@mantine/core";
 import { IconRobot } from "@tabler/icons-react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useCallback, useState } from "react";
@@ -21,6 +21,7 @@ import { ChatRoomList } from "../components/chat/ChatRoomList";
 import { ChatRoomView } from "../components/chat/ChatRoomView";
 import { CHAT_HEADER_HEIGHT } from "../components/chat/chat-header";
 import { NewDmModal } from "../components/chat/NewDmModal";
+import { MobileNavButton } from "../components/nav/MobileNavButton";
 import { useBotChatRoom, useChatRooms, useOpenChatDm } from "../hooks/useChat";
 import { APP_SHELL_FULL_BLEED_HEIGHT } from "../lib/safe-area";
 import { useWcoTitlebarRows } from "../lib/wco-titlebar";
@@ -57,7 +58,10 @@ function MessagesPage() {
 	const activeBotId = activeRoom?.kind === "bot" ? (activeRoom.narratorId ?? undefined) : undefined;
 	const { data: botRoom, error: botRoomError } = useBotChatRoom(activeBotId);
 	const botReadOnly = !!activeBotId && (!!botRoomError || botRoom?.canPost === false);
-	// WCO: the two columns' header bars are the window's title bar (lib/wco-titlebar.ts).
+	// WCO: the two columns' header bars are the window's title bar (lib/wco-titlebar.ts) while
+	// their controls fit beside the window buttons (`data-nf-wco-titlebar-fit`). The room column
+	// is what is left beside the list and the app sidebar (up to 480 px), so in a narrow window it
+	// can be narrower than the buttons; then both bars sit below a drag band instead.
 	const titlebarRootRef = useWcoTitlebarRows(true);
 
 	return (
@@ -69,6 +73,7 @@ function MessagesPage() {
 		<Box
 			ref={titlebarRootRef}
 			data-nf-wco-titlebar
+			data-nf-wco-titlebar-fit
 			h={APP_SHELL_FULL_BLEED_HEIGHT}
 			mx="calc(var(--mantine-spacing-md) * -1)"
 			my="calc(var(--mantine-spacing-md) * -1)"
@@ -84,20 +89,18 @@ function MessagesPage() {
 						borderRight: "1px solid var(--mantine-color-default-border)",
 					}}
 				>
-					{isLoading ? (
-						<Box style={{ height: "100%", display: "grid", placeItems: "center" }}>
-							<Loader size="sm" />
-						</Box>
-					) : (
-						<ChatRoomList
-							rooms={rooms ?? []}
-							activeRoomId={activeRoomId ?? null}
-							onSelect={(room) => selectRoom(room.id)}
-							onNewConversation={() => setPickerOpen(true)}
-							isLoading={isLoading}
-							titlebarCandidate
-						/>
-					)}
+					{/* The header shows while the list loads: it carries the phone's menu button and is
+					    the leading title-bar row, so the shell's floating fallback (which a title-bar
+					    row's drag region would catch under WCO) never shows here. */}
+					<ChatRoomList
+						rooms={rooms ?? []}
+						activeRoomId={activeRoomId ?? null}
+						onSelect={(room) => selectRoom(room.id)}
+						onNewConversation={() => setPickerOpen(true)}
+						isLoading={isLoading}
+						titlebarCandidate
+						leading={<MobileNavButton />}
+					/>
 				</Box>
 				<Box style={{ flex: 1, minWidth: 0, height: "100%", minHeight: 0 }}>
 					{activeRoomId ? (

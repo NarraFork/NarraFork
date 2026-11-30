@@ -48,6 +48,7 @@ import {
 import type { ChatMessage, ChatMessagePage } from "../../lib/api/chat";
 import { ApiError } from "../../lib/api/client";
 import { copyTextToClipboard } from "../../lib/clipboard";
+import { WCO_TITLEBAR_TITLE_MIN_WIDTH } from "../../lib/wco-titlebar";
 import { useEditorPanelVisible } from "../narrator/narrator-panel-visibility";
 import { ChatComposerAttachments, type PendingChatAttachment } from "./ChatComposerAttachments";
 import { ChatMessageList } from "./ChatMessageList";
@@ -584,7 +585,14 @@ export function ChatRoomView({
 						borderBottom: "1px solid var(--mantine-color-default-border)",
 					}}
 				>
-					<Text size="sm" fw={600} truncate style={{ flex: 1 }}>
+					{/* The title gives way first beside the WCO window buttons (lib/wco-titlebar.ts). */}
+					<Text
+						size="sm"
+						fw={600}
+						truncate
+						style={{ flex: 1 }}
+						data-nf-titlebar-shrink={WCO_TITLEBAR_TITLE_MIN_WIDTH}
+					>
 						{title}
 					</Text>
 					{headerActions}
