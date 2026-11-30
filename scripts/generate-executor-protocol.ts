@@ -84,7 +84,9 @@ function goStruct(name: string, schema: JsonSchema): string {
 	for (const [field, property] of Object.entries(schema.properties)) {
 		const { type, scalar } = goType(property);
 		const optional = !required.has(field);
-		const enumNote = property.enum ? `One of ${property.enum.map((v) => JSON.stringify(v)).join(", ")}.` : "";
+		const enumNote = property.enum
+			? `One of ${property.enum.map((v) => JSON.stringify(v)).join(", ")}.`
+			: "";
 		lines.push(...comment([property.description, enumNote].filter(Boolean).join(" "), "\t"));
 		lines.push(
 			`\t${goFieldName(field)} ${optional && scalar ? "*" : ""}${type} \`json:"${field}${optional ? ",omitempty" : ""}"\``,
