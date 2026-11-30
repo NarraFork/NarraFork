@@ -36,6 +36,7 @@ anchors:
   - frontend/lib/narrator-panel-state.ts
   - shared/narrator-toolbar.ts
   - shared/identicon.ts
+  - shared/ask-in-passing-sessions.ts
 keywords:
   - NarratorDock
   - dockview
@@ -52,6 +53,7 @@ keywords:
   - 子代理模型池
   - 后台任务
   - background_task_list_delta
+  - 顺便提问
   - 上下文构成
   - 压缩摘要
   - Spec 面板
@@ -59,7 +61,7 @@ keywords:
   - 导入会话
   - 访问权限
 status: draft
-verified_at: fac3988333435e3fc3b5a4a6ace226c72ce14745
+verified_at: 83d2dba0455cc1eeab3e0cb6b1a73d9c32b1dc5a
 ---
 # 会话外框
 
@@ -84,6 +86,7 @@ verified_at: fac3988333435e3fc3b5a4a6ace226c72ce14745
 - 额度/余额指示器按提供商分别实现（`model/`：Codex、OpenCode、Sub2Api 订阅、NUG、Kimi、DeepSeek、CommandCode、TokenDance、自定义 API 用量）；`use-narrator-quota.ts` 读取持久化的 `payment_required` 信息，`resumeAction` 只有 `continue` 否则为 `retry`。
 - 子代理模型池编辑（`SubagentModelPoolEditor.tsx`）：只有用户的选择编辑会移除某类型的声明，未触碰的显式空数组保留（`subagent-model-pool-state.ts:selectPoolModels`）。
 - 后台任务列表（`background/useBackgroundTaskList.ts`）：游标分页 + `background_task_list_delta` WS 帧，`refetchInterval: false`，不轮询；仅监听列表增量与进度，不再为宽泛的 `subagent_status_changed` 建 5 秒 fallback。`continued/child_running` 等叙述者派生展示变化由服务端占用索引的列表语义通知覆盖。增量缺口/失效/epoch 变化、显式刷新与重连都先丢弃后续页再重读首页，防止拼接失效游标；按类型（agent/bash/watch）和文本筛选，运行中在上、已结束在分隔线下。
+- 顺便提问子会话（`background/useAskInPassingSessions.ts`、`AskInPassingSessionRow.tsx`，服务端 `GET /api/narrators/:id/ask-in-passing`）：会话页此前只能靠聊天记录里的卡片回到一条顺便提问，面板补上入口。数据是「组」的：主会话以自身为 host，子会话以 `askInPassingGroupId ?? parentNarratorId` 为 host 并排除自身；host 不可读时返回空列表而不是子行（子行标题会复述无权限会话的提问）。活跃/已归档各 20 条上限（与主列表同一预算）并用 `*Truncated` 报溢出，超出只提示不丢数据、不分页。查询 `["ask-in-passing-sessions", narratorId]`，30 秒 stale/60 秒 GC，不轮询：父与所有已加载子会话的 `status`/`title` 事件 + `ask-in-passing-events` 的 `resolved` 各自触发失效，因此别处归档也会让行在分区之间移动。活跃行单独一个「顺便提问」分区（在「运行中」之后、已结束分隔线之前，空则不渲染），已归档行按结束时间（`updatedAt || createdAt`）与已结束任务混排进「已结束」（`background-task-finish-order.ts`；同一时刻按类型排、类型内保持服务端顺序）。kind 图标过滤只作用于任务，搜索框两类共用；归档/恢复走现有 `PATCH /:id/archive|unarchive`，行内一键完成（可逆，不弹确认），归档会中断正在运行的子会话。
 - 执行设备（`hooks/useNarratorExecutionDevices.ts`）：面板、详情与路径规则共用 `["narratorExecutionDevices", narratorId]` 查询，按需/挂载读取，无在线 60 秒轮询（也不建离线设备轮询）；远程构建不启用。每个 QueryClient 引用计数共享一个监听器，设备空数据提示、连接建立与控制面恢复触发 100ms 合并失效；先取消旧请求，防止过时授权/设备快照覆盖。设备详情、默认设备与各设备目录仍从会话 HTTP 接口读取，不从全局提示推断授权。
 - 上下文构成菜单把占用分为 10 类：system、summary、toolDefinition、user、assistant、reasoning、toolCall、toolResult、attachment、other（`ContextCompositionMenu.tsx:CONTEXT_COLORS`）；阈值设置弹窗先夹取/取整再保存。
 - 压缩摘要弹窗的目标状态被提升到虚拟行之上（`compact/use-compact-summary-modal.ts`），消息追加或流式更新不会卸载行而关掉弹窗；切换叙述者时重置。
