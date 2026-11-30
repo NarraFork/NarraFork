@@ -82,6 +82,20 @@ func (s *Server) Run(ctx context.Context) error {
 		return err
 	}
 
+	if path, ok := s.cfg.ListenUnixPath(); ok {
+		listener, err := listenUnix(path)
+		if err != nil {
+			return err
+		}
+		log.Printf("listening for direct connections on unix socket %s", path)
+		// The listener removes the socket file when it is closed (on shutdown).
+		err = httpServer.Serve(listener)
+		if err == http.ErrServerClosed {
+			return nil
+		}
+		return err
+	}
+
 	log.Printf("listening for unencrypted loopback direct connections on %s", s.cfg.ListenAddr)
 	err := httpServer.ListenAndServe()
 	if err == http.ErrServerClosed {
