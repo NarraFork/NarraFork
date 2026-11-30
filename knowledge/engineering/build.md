@@ -8,7 +8,10 @@ anchors:
   - scripts/lib/build-profile.ts
   - scripts/build-runtime.ts
   - scripts/lib/runtime-compiler.ts
-  - server/lib/local-executor/
+  - server/lib/local-executor/build.ts
+  - server/lib/local-executor/binary.ts
+  - server/lib/local-executor/__tests__/binary.test.ts
+  - server/lib/local-executor/__tests__/embedded.compiled.test.ts
   - server/main.ts
   - scripts/generate-builtin-plugins.ts
   - scripts/build-remote-frontend.ts
@@ -43,7 +46,7 @@ keywords:
   - __NARRAFORK_BUILD_REPOSITORY__
   - BUILD_GITHUB_REPOSITORY
 status: draft
-verified_at: ab1e65faf7b8f2c8b5a385e340cfc303015ca70d
+verified_at: f25f06621e8425c5828c8a0657d941686cb742ee
 ---
 # 构建与打包
 
@@ -59,7 +62,7 @@ verified_at: ab1e65faf7b8f2c8b5a385e340cfc303015ca70d
 - `bun run build:runtime`（`scripts/build-runtime.ts`）只构建本地冻结运行时给 `bun run start` 用，不启动应用、不迁移数据库、不复用旧产物；`--frontend` 要求 `dist/frontend/index.html` 已存在。
 - 远程访问前端是另一套构建：`frontend/vite.remote.config.ts`（输出 `dist/frontend-remote`，不含原生配置、路由插件、PWA 和插件宿主），`bun run build:remote` 用 `scripts/build-remote-frontend.ts` 产出带清单的 artifact；`frontend/build/remote-boundaries.ts` 规定哪些模块在远程构建中被替换。
 
-- 本地执行器程序（通用执行器第二期，`server/lib/local-executor/`）：`binary.ts:resolveLocalExecutorBinary` 给出本机能用的执行器程序。编译后的二进制从 `@server/generated/embedded-executor` 取（按 SHA-256 校验后拷到 `~/.narrafork/cache/executor/embedded-<sha前16位>/`，副本被改过就重新拷），为 null 或平台不符就报不可用；源码运行时只为当前平台用 `go build` 构建（`build.ts:buildExecutor`，参数同发布的执行器：CGO 关、`-trimpath`、固定 BuildTime），缓存键是 `executorSourceDigest`（`go.mod`、`go.sum` 和非测试 `.go` 文件的路径与内容，加平台）再加链接进程序的版本号，源码和版本不变就直接复用；并发调用共用一次构建。没有 Go、没有源码、Windows 都返回带原因的 unavailable，调用方照旧走原来的终端与后台命令路径。`bun run start` 的本地运行时（`runtime-compiler.ts:localExecutorModule`）有 Go 时把宿主构建嵌进去，没有就嵌 null 并打警告。Bun 只打包应用 import 图里用到的生成模块，所以 `server/main.ts` 启动时动态 import `binary.ts` 并记一行 `describeLocalExecutorAvailability`（不拷贝、不构建），去掉它嵌进去的程序会被静默丢掉（`__tests__/embedded.compiled.test.ts` 编一个真二进制验证取出的字节，并守着这处 import）；内嵌文件在 `$bunfs` 里，只能读出来再写，`copyFile` 读不到；跨平台构建（`scripts/build-cross-platform.ts` Step 5b）为所选目标里每个 Linux/macOS Go 平台各构建一次执行器（`build-materials.ts:embeddedExecutorPlatform`：baseline 复用 amd64，Windows 返回 null），输出到 `server/generated/executor-binaries/<goos>-<goarch>/`，版本取执行器组件版本、commit 取 NarraFork 提交；编每个目标前把该目标自己的 `embedded-executor.ts` 写进去。没有 Go 或构建失败（如 Go 版本低于 `remote-executor/go.mod` 的要求）时 `--release-ci` 直接失败，本地构建打警告、该平台嵌 null；`release.yml` 的构建任务因此装 Go 1.24.13，与 `helpers-release.yml` 发布执行器用的一致（`release-ci-workflow.test.ts` 守着两边相同）。
+- 本地执行器程序（通用执行器第二期，`server/lib/local-executor/`）：`binary.ts:resolveLocalExecutorBinary` 给出本机能用的执行器程序。编译后的二进制从 `@server/generated/embedded-executor` 取（按 SHA-256 校验后拷到 `~/.narrafork/cache/executor/embedded-<sha前16位>/`，副本被改过就重新拷），为 null 或平台不符就报不可用；源码运行时只为当前平台用 `go build` 构建（`build.ts:buildExecutor`，参数同发布的执行器：CGO 关、`-trimpath`、固定 BuildTime），缓存键是 `executorSourceDigest`（`go.mod`、`go.sum` 和非测试 `.go` 文件的路径与内容，加平台）再加链接进程序的版本号，源码和版本不变就直接复用；并发调用共用一次构建。没有 Go、没有源码、Windows 都返回带原因的 unavailable，调用方照旧走原来的终端与后台命令路径。拉起与连接见[本地执行器](../remote/local-executor.md)。`bun run start` 的本地运行时（`runtime-compiler.ts:localExecutorModule`）有 Go 时把宿主构建嵌进去，没有就嵌 null 并打警告。Bun 只打包应用 import 图里用到的生成模块，所以 `server/main.ts` 启动时动态 import `binary.ts` 并记一行 `describeLocalExecutorAvailability`（不拷贝、不构建），去掉它嵌进去的程序会被静默丢掉（`__tests__/embedded.compiled.test.ts` 编一个真二进制验证取出的字节，并守着这处 import）；内嵌文件在 `$bunfs` 里，只能读出来再写，`copyFile` 读不到；跨平台构建（`scripts/build-cross-platform.ts` Step 5b）为所选目标里每个 Linux/macOS Go 平台各构建一次执行器（`build-materials.ts:embeddedExecutorPlatform`：baseline 复用 amd64，Windows 返回 null），输出到 `server/generated/executor-binaries/<goos>-<goarch>/`，版本取执行器组件版本、commit 取 NarraFork 提交；编每个目标前把该目标自己的 `embedded-executor.ts` 写进去。没有 Go 或构建失败（如 Go 版本低于 `remote-executor/go.mod` 的要求）时 `--release-ci` 直接失败，本地构建打警告、该平台嵌 null；`release.yml` 的构建任务因此装 Go 1.24.13，与 `helpers-release.yml` 发布执行器用的一致（`release-ci-workflow.test.ts` 守着两边相同）。
 
 ## 从哪读起
 - `package.json:scripts` 里 `build*` 条目。

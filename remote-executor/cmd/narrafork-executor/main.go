@@ -10,6 +10,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -143,15 +144,11 @@ func run(ctx context.Context, ready func()) error {
 	// running across reconnects and end only when killed or when we exit.
 	if caps.Pty {
 		sessions := session.NewManager(session.DefaultLimits())
-		// Records on disk let a restarted executor still serve what its sessions
-		// printed and how they ended. Without them sessions only live in memory.
-		if dir, err := sessionStateDir(cfg); err != nil {
-			log.Printf("WARNING: session records stay in memory only: %v", err)
-		} else if store, err := session.NewDiskStore(dir); err != nil {
-			log.Printf("WARNING: session records stay in memory only: %v", err)
-		} else if err := sessions.UseStore(store); err != nil {
-			log.Printf("WARNING: session records stay in memory only: %v", err)
-		} else {
+		journaled, err := useSessionStore(cfg, sessions)
+		if err != nil {
+			return err
+		}
+		if journaled {
 			caps.Features = append(caps.Features, handlers.FeatureSessionJournalDiskV1)
 		}
 		h.SetSessionManager(sessions)
@@ -220,6 +217,34 @@ func shellPath() string {
 		return s
 	}
 	return "/bin/sh"
+}
+
+// useSessionStore gives sessions their records on disk, so a restarted executor
+// still serves what its sessions printed and how they ended. When the disk is
+// unusable sessions only live in memory (journaled is false). A directory held
+// by another executor process is fatal instead: that process serves this
+// registration, and starting without its records could still take the listener
+// from it while it restores them, leaving a server that has none.
+func useSessionStore(cfg *config.Config, sessions *session.Manager) (journaled bool, err error) {
+	dir, err := sessionStateDir(cfg)
+	if err != nil {
+		log.Printf("WARNING: session records stay in memory only: %v", err)
+		return false, nil
+	}
+	store, err := session.NewDiskStore(dir)
+	if errors.Is(err, session.ErrStoreInUse) {
+		return false, fmt.Errorf("another executor process serves this registration: %w", err)
+	}
+	if err != nil {
+		log.Printf("WARNING: session records stay in memory only: %v", err)
+		return false, nil
+	}
+	if err := sessions.UseStore(store); err != nil {
+		_ = store.Close()
+		log.Printf("WARNING: session records stay in memory only: %v", err)
+		return false, nil
+	}
+	return true, nil
 }
 
 // sessionStateDir is where this executor keeps its session records: one
