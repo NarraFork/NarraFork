@@ -12,7 +12,7 @@
  * is available, not required).
  */
 import { createHash } from "node:crypto";
-import { chmod, copyFile, mkdir, readFile, rename, rm } from "node:fs/promises";
+import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import componentVersions from "../../../shared/component-versions.json";
 import { getNarraforkPath } from "../narrafork-home";
@@ -80,12 +80,14 @@ async function extractEmbedded(embedded: EmbeddedExecutor, cacheDir: string): Pr
 	);
 	if ((await isRegularFile(target)) && (await sha256File(target)) === embedded.sha256)
 		return target;
+	// Read through Bun's embedded filesystem ($bunfs); copyFile cannot read from it.
+	const bytes = await readFile(embedded.path);
+	if (createHash("sha256").update(bytes).digest("hex") !== embedded.sha256)
+		throw new Error("Embedded executor does not match its digest");
 	await mkdir(join(target, ".."), { recursive: true });
 	const temporary = `${target}.${process.pid}.tmp`;
 	try {
-		await copyFile(embedded.path, temporary);
-		if ((await sha256File(temporary)) !== embedded.sha256)
-			throw new Error("Embedded executor does not match its digest");
+		await writeFile(temporary, bytes, { mode: 0o700 });
 		await chmod(temporary, 0o755);
 		await rename(temporary, target);
 	} finally {
@@ -145,9 +147,11 @@ async function resolveOnce(deps: LocalExecutorDeps): Promise<LocalExecutorBinary
 		};
 	try {
 		const digest = await executorSourceDigest(root, platform);
+		const version = deps.version ?? `${componentVersions.executor.version}-local`;
+		// The version is linked into the program, so it is part of the cache key.
 		const path = join(
 			cacheDir,
-			`${digest.slice(0, 16)}-${platform.goos}-${platform.goarch}`,
+			`${digest.slice(0, 16)}-${platform.goos}-${platform.goarch}-${version}`,
 			executorFileName(platform),
 		);
 		if (!(await isRegularFile(path)))
@@ -155,7 +159,7 @@ async function resolveOnce(deps: LocalExecutorDeps): Promise<LocalExecutorBinary
 				root,
 				platform,
 				output: path,
-				version: deps.version ?? `${componentVersions.executor.version}-local`,
+				version,
 				commit: digest,
 				go,
 			});
@@ -166,4 +170,22 @@ async function resolveOnce(deps: LocalExecutorDeps): Promise<LocalExecutorBinary
 			reason: String(error instanceof Error ? error.message : error),
 		};
 	}
+}
+
+/**
+ * One line for the startup log: whether this process can run a local executor.
+ * Cheap and without side effects (no copy, no build). It is also what keeps
+ * the embedded program in a compiled build: Bun packages a generated module
+ * only when something in the application imports it.
+ */
+export async function describeLocalExecutorAvailability(
+	deps: Pick<LocalExecutorDeps, "compiled" | "loadEmbedded"> = {},
+): Promise<string> {
+	if (deps.compiled ?? isCompiledRuntime()) {
+		const embedded = await (deps.loadEmbedded ?? defaultLoadEmbedded)();
+		return embedded
+			? `embedded ${embedded.goos}/${embedded.goarch} ${embedded.version} (${embedded.sha256.slice(0, 12)})`
+			: "not included in this build";
+	}
+	return Bun.which("go") ? "built from source on first use" : "unavailable (Go is not installed)";
 }

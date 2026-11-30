@@ -131,6 +131,23 @@ describe.if(unixHost)("resolving the local executor", () => {
 		);
 	});
 
+	test("a version change alone builds again: the version is linked into the program", async () => {
+		const root = await sourceTree();
+		const cacheDir = await tempDir();
+		let builds = 0;
+		const go = await fakeGo(root);
+		const build: typeof buildExecutor = async (options) => {
+			builds++;
+			await buildExecutor(options);
+		};
+		const base = { compiled: false, root, cacheDir, go, build } as const;
+		await resolveLocalExecutorBinary({ ...base, version: "0.9.9-local" });
+		await resolveLocalExecutorBinary({ ...base, version: "0.9.9-local" });
+		const bumped = await resolveLocalExecutorBinary({ ...base, version: "0.9.10-local" });
+		expect(builds).toBe(2);
+		expect(bumped.status === "ready" && bumped.path).toContain("0.9.10-local");
+	});
+
 	test("from source without Go or without sources it is unavailable, with the reason", async () => {
 		const root = await sourceTree();
 		expect(
