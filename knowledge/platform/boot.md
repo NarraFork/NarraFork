@@ -47,7 +47,7 @@ keywords:
   - NIM_MODIFY
   - 托盘图标
 status: draft
-verified_at: 6872b95f88a7041272e3047f9c0a17b993d6d23a
+verified_at: 8b7316b4209ca57b02554337e7044e3b7393bfe9
 ---
 # 启动与进程
 
