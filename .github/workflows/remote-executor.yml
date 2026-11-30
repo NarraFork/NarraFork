@@ -185,7 +185,7 @@ jobs:
       # Windows tests also impersonate a restricted token: hosted Windows runners
       # run as administrators, which must not mask ordinary-user failures.
       - name: Run native filesystem and cancellation regressions
-        run: go test -count=1 -timeout=5m ./internal/handlers ./internal/rpc -run "Conditional|Metadata|FileMutation|Windows|Darwin"
+        run: go test -count=1 -timeout=5m ./internal/handlers ./internal/rpc -run "Conditional|Metadata|FileMutation|Windows|Darwin|Handoff"
       - name: Check native Go code
         run: go vet ./internal/handlers ./internal/rpc
       - name: Set up Bun for native Host persistence tests

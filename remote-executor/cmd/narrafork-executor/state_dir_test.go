@@ -72,13 +72,13 @@ func TestASecondProcessForTheSameRegistrationStops(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if journaled, err := useSessionStore(cfg, session.NewManager(session.DefaultLimits())); !errors.Is(err, session.ErrStoreInUse) || journaled {
+	if _, journaled, err := useSessionStore(cfg, session.NewManager(session.DefaultLimits()), nil); !errors.Is(err, session.ErrStoreInUse) || journaled {
 		t.Fatalf("second process on a held registration = %v, %v", journaled, err)
 	}
 	if err := holder.Close(); err != nil {
 		t.Fatal(err)
 	}
-	journaled, err := useSessionStore(cfg, session.NewManager(session.DefaultLimits()))
+	_, journaled, err := useSessionStore(cfg, session.NewManager(session.DefaultLimits()), nil)
 	if err != nil || !journaled {
 		t.Fatalf("after the holder exited = %v, %v", journaled, err)
 	}
@@ -91,7 +91,7 @@ func TestAnUnusableStateDirectoryKeepsSessionsInMemory(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &config.Config{StateDir: file, ServerURL: "wss://one.example/ws/device", DeviceRef: "laptop"}
-	if journaled, err := useSessionStore(cfg, session.NewManager(session.DefaultLimits())); err != nil || journaled {
+	if _, journaled, err := useSessionStore(cfg, session.NewManager(session.DefaultLimits()), nil); err != nil || journaled {
 		t.Fatalf("unusable directory = %v, %v", journaled, err)
 	}
 }
