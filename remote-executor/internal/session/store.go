@@ -25,17 +25,50 @@ import (
 type DiskStore struct {
 	dir          string
 	segmentBytes int64
+	// lock holds the directory's lock file open: one executor process per
+	// directory, released when the store is closed or the process exits.
+	lock *os.File
 }
+
+// ErrStoreInUse: another executor process holds the state directory. Loading it
+// would mark that process's running sessions lost, so the directory is refused.
+var ErrStoreInUse = errors.New("the session state directory is in use by another executor process")
+
+// lockFileName is the state directory's lock; session directories never match it.
+const lockFileName = ".lock"
 
 // DefaultSegmentBytes bounds one output segment file.
 const DefaultSegmentBytes = 1 << 20
 
 // NewDiskStore uses dir (created with owner-only permissions) for session state.
+// It holds an exclusive lock on the directory until Close or process exit, and
+// fails with ErrStoreInUse while another process holds it.
 func NewDiskStore(dir string) (*DiskStore, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	return &DiskStore{dir: dir, segmentBytes: DefaultSegmentBytes}, nil
+	lock, err := os.OpenFile(filepath.Join(dir, lockFileName), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockFile(lock); err != nil {
+		_ = lock.Close()
+		if errors.Is(err, ErrStoreInUse) {
+			return nil, fmt.Errorf("%s: %w", dir, ErrStoreInUse)
+		}
+		return nil, fmt.Errorf("lock %s: %w", dir, err)
+	}
+	return &DiskStore{dir: dir, segmentBytes: DefaultSegmentBytes, lock: lock}, nil
+}
+
+// Close releases the directory lock. The store must not be used afterwards.
+func (st *DiskStore) Close() error {
+	if st.lock == nil {
+		return nil
+	}
+	err := st.lock.Close()
+	st.lock = nil
+	return err
 }
 
 // storedMeta is a session's meta.json.

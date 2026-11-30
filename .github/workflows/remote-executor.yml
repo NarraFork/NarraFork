@@ -27,6 +27,7 @@ on:
       - "shared/remote-executor-manifest.ts"
       - "shared/executor-protocol/**"
       - "scripts/generate-executor-protocol.ts"
+      - "server/lib/local-executor/**"
       - "server/lib/executor-*.ts"
       - "server/routes/executor-bootstrap.ts"
       - "frontend/components/settings/ExecutorInstallModal.tsx"
@@ -60,6 +61,7 @@ on:
       - "shared/remote-executor-manifest.ts"
       - "shared/executor-protocol/**"
       - "scripts/generate-executor-protocol.ts"
+      - "server/lib/local-executor/**"
       - "server/lib/executor-*.ts"
       - "server/routes/executor-bootstrap.ts"
       - "frontend/components/settings/ExecutorInstallModal.tsx"
@@ -142,6 +144,12 @@ jobs:
 
       - name: Check generated executor protocol
         run: bun scripts/generate-executor-protocol.ts --check
+
+      # The local executor end to end with the program built from these sources:
+      # start, sessions, reuse by a restarted NarraFork, restart after it exits.
+      # Needs Go, so it is not part of the repository test run.
+      - name: Run the local executor end to end
+        run: bun test ./server/lib/local-executor/__tests__/supervisor.integration.ts
 
       - name: Upload executor binaries
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

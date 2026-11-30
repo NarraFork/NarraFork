@@ -33,7 +33,7 @@ keywords:
   - apikey-quota
   - 模型提供商插件
 status: draft
-verified_at: ddc6b6a25ee0907d09b3af062d68f5ce3ee7b31e
+verified_at: f25f06621e8425c5828c8a0657d941686cb742ee
 ---
 # 提供商插件
 
