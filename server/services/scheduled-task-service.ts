@@ -6,15 +6,17 @@ import { and, asc, desc, eq, gt, lt, lte } from "drizzle-orm";
 import { db } from "../db";
 import { narrators, projects, scheduledTaskRuns, scheduledTasks, users } from "../db/schema";
 import { readQuery } from "../db/worker-read";
+import { LOCAL_DEVICE_ID } from "../lib/agent/execution/backend";
 import { AsyncMutex } from "../lib/async-mutex";
 import { nextCronRun } from "../lib/cron";
 import { NotFoundError, ValidationError } from "../lib/errors";
 import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
 import { getHome } from "../lib/platform";
+import { resolveCreationDevice, resolveRemoteCreationCwd } from "./execution-device-target";
 import { canWriteNarrator, type NarratorPrincipal } from "./narrator-acl";
 import { narratorService } from "./narrator-service";
-import { isLoopRunning, sendMessage } from "./narrator-session";
+import { isLoopRunning, resolveSessionDevices, sendMessage } from "./narrator-session";
 import { canWriteProject } from "./project-acl";
 import { collectKeysetRows } from "./read/read-collect";
 import { cleanupScheduledTaskNarrators } from "./scheduled-task-cleanup";
@@ -52,6 +54,12 @@ export interface CreateScheduledTaskInput {
 	permissionMode?: string;
 	locale?: Locale;
 	runContext?: ScheduledRunContext;
+	/**
+	 * Where the run executes: an execution device id, or null/omitted for this server
+	 * (the same convention as `narrators.default_device_id`). A remote id makes `cwd` a
+	 * path on THAT machine, so it is required whenever the device is remote.
+	 */
+	deviceId?: string | null;
 	cwd?: string | null;
 	projectId?: string | null;
 	narratorMode?: "new" | "reuse";
@@ -82,6 +90,36 @@ const CIRCUIT_BREAKER_THRESHOLD = 5;
 
 function now(): string {
 	return new Date().toISOString();
+}
+
+/** `null`, `""` and `"local"` all mean this server — the same convention as narrators. */
+function normalizeTaskDeviceId(value: string | null | undefined): string | null {
+	const deviceId = value?.trim();
+	if (!deviceId || deviceId === LOCAL_DEVICE_ID) return null;
+	return deviceId;
+}
+
+/**
+ * Reject a task that could never run where it was pointed.
+ *
+ * Only a device the task's creator can already see is accepted: the run executes with
+ * that person's authority, so a device they cannot reach would produce a task that fails
+ * on its first tick. The device also has to be online for the directory check below it,
+ * which is the whole point of doing this at save time — a task whose directory is wrong
+ * skips every run, and the person is still looking at the form.
+ *
+ * A remote directory is mandatory rather than defaulted: this server's home and project
+ * paths do not exist on that machine, so there is nothing honest to fall back to.
+ */
+async function assertTaskRunTarget(input: {
+	deviceId: string | null;
+	cwd: string | null | undefined;
+	projectId: string | null;
+	userId: string;
+}): Promise<void> {
+	if (!input.deviceId) return;
+	await resolveCreationDevice(input.userId, input.projectId, input.deviceId);
+	await resolveRemoteCreationCwd(input.deviceId, input.cwd ?? undefined);
 }
 
 /**
@@ -154,6 +192,14 @@ export const scheduledTaskService = {
 		if (runContext === "project" && !input.projectId) {
 			throw new ValidationError("project runContext requires projectId");
 		}
+		const deviceId = normalizeTaskDeviceId(input.deviceId);
+		await assertTaskRunTarget({
+			deviceId,
+			cwd: input.cwd,
+			projectId: input.projectId ?? null,
+			// The run acts as the creator, so device visibility is theirs to prove.
+			userId: input.createdBy ?? "",
+		});
 		const nextRunAt = nextCronRun(input.cronExpr, input.timezone);
 		if (!nextRunAt) throw new ValidationError("Invalid cron expression");
 
@@ -170,6 +216,7 @@ export const scheduledTaskService = {
 			permissionMode: input.permissionMode ?? "bypassPermissions",
 			locale: input.locale ?? DEFAULT_LOCALE,
 			runContext,
+			deviceId,
 			cwd: input.cwd ?? null,
 			projectId: input.projectId ?? null,
 			narratorMode: input.narratorMode ?? "new",
@@ -196,6 +243,21 @@ export const scheduledTaskService = {
 		const projectId = input.projectId !== undefined ? input.projectId : existing.projectId;
 		if (runContext === "project" && !projectId) {
 			throw new ValidationError("project runContext requires projectId");
+		}
+
+		const existingDeviceId = normalizeTaskDeviceId(existing.deviceId);
+		const deviceId =
+			input.deviceId !== undefined ? normalizeTaskDeviceId(input.deviceId) : existingDeviceId;
+		// Only a save that touches the target is validated. A task parked on a device that
+		// has since gone offline must stay editable for everything else: refusing unrelated
+		// edits would leave no way to fix the task at all.
+		if (input.deviceId !== undefined || input.cwd !== undefined) {
+			await assertTaskRunTarget({
+				deviceId,
+				cwd: input.cwd !== undefined ? input.cwd : existing.cwd,
+				projectId,
+				userId: existing.createdBy ?? "",
+			});
 		}
 
 		const cronExpr = input.cronExpr ?? existing.cronExpr;
@@ -228,6 +290,9 @@ export const scheduledTaskService = {
 			...(input.permissionMode !== undefined && { permissionMode: input.permissionMode }),
 			...(input.locale !== undefined && { locale: input.locale }),
 			...((input.runContext !== undefined || existing.runContext !== runContext) && { runContext }),
+			...(input.deviceId !== undefined && { deviceId }),
+			// A remembered session on the previous device cannot serve the new target.
+			...(deviceId !== existingDeviceId && { reuseNarratorId: null }),
 			...(input.cwd !== undefined && { cwd: input.cwd }),
 			...(input.projectId !== undefined && { projectId: input.projectId }),
 			...(input.narratorMode !== undefined && { narratorMode: input.narratorMode }),
@@ -379,6 +444,7 @@ export const scheduledTaskService = {
 					status,
 					narratorId,
 					runContext: normalizeRunContext(task.runContext),
+					deviceId: normalizeTaskDeviceId(task.deviceId),
 					permissionMode: task.permissionMode,
 					createdBy: task.createdBy,
 					manual: opts.manual === true,
@@ -502,6 +568,8 @@ export const scheduledTaskService = {
 
 		let contextProjectId: string | null = null;
 		let cwd = task.cwd ?? null;
+		/** The device this run executes on; null means this server. */
+		let targetDeviceId = normalizeTaskDeviceId(task.deviceId);
 		if (normalizeRunContext(task.runContext) === "project") {
 			if (!task.projectId) {
 				return { status: "skipped", narratorId: null, error: "Missing projectId" };
@@ -526,7 +594,53 @@ export const scheduledTaskService = {
 				};
 			}
 			contextProjectId = project.id;
-			cwd ??= project.gitPath;
+			// The project directory is a path on THIS server; a remote run supplies its own.
+			if (!targetDeviceId) cwd ??= project.gitPath;
+		}
+
+		if (targetDeviceId) {
+			// Re-resolve the device instead of trusting the row: it can be revoked, renamed
+			// (slug change), or offline since the task was saved. A skip — not a failure —
+			// is the right answer for all three, because the circuit breaker disables a task
+			// after repeated failures and "that machine is switched off" is not a bad task.
+			const devices = await resolveSessionDevices(contextProjectId, task.createdBy ?? null);
+			const device = devices.find(
+				(entry) => entry.id === targetDeviceId || entry.slug === targetDeviceId,
+			);
+			if (!device) {
+				return {
+					status: "skipped",
+					narratorId: null,
+					error: "Execution device is no longer available",
+				};
+			}
+			if (!device.online) {
+				return {
+					status: "skipped",
+					narratorId: null,
+					error: `Execution device is offline: ${device.name}`,
+				};
+			}
+			targetDeviceId = device.id;
+			// There is nothing honest to fall back to here: this server's home and project
+			// directory do not exist on that machine, and starting somewhere the task did
+			// not configure is worse than not starting at all.
+			if (!cwd?.trim()) {
+				return {
+					status: "skipped",
+					narratorId: null,
+					error: "Choose a working directory on the selected execution device",
+				};
+			}
+			try {
+				cwd = await resolveRemoteCreationCwd(device.id, cwd);
+			} catch (err) {
+				return {
+					status: "skipped",
+					narratorId: null,
+					error: err instanceof Error ? err.message : String(err),
+				};
+			}
 		}
 
 		if (task.narratorMode === "reuse" && task.reuseNarratorId) {
@@ -536,9 +650,15 @@ export const scheduledTaskService = {
 			const existing = await narratorService.getById(task.reuseNarratorId).catch(() => null);
 			// The remembered narrator may since have been transferred or un-shared, and a
 			// task must not keep writing to a session its creator can no longer reach.
+			// A session on a different device cannot serve this run either — its tools
+			// execute where it was created, not where the task now points.
 			// Falls through to a fresh one.
+			const sameDevice =
+				(existing?.defaultDeviceId ?? LOCAL_DEVICE_ID) === (targetDeviceId ?? LOCAL_DEVICE_ID);
 			const mayReuse =
-				existing !== null && (await canWriteNarrator(existing, await principalForTask(task)));
+				existing !== null &&
+				sameDevice &&
+				(await canWriteNarrator(existing, await principalForTask(task)));
 			if (existing && mayReuse && existing.status !== "archived") {
 				narratorId = existing.id;
 			}
@@ -551,6 +671,9 @@ export const scheduledTaskService = {
 				permissionMode: task.permissionMode,
 				startInPlanMode: false,
 				cwd: cwd ?? getHome(),
+				// Null means this server; `narrator-service` turns this plus `cwd` into the
+				// session's per-device directory map.
+				defaultDeviceId: targetDeviceId,
 				title: task.name,
 				extraTraits: ["scheduled"],
 				scheduledTaskId: task.id,

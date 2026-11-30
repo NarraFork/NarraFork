@@ -4068,6 +4068,7 @@ export const scheduledTasks = pgTable(
 		permissionMode: text("permission_mode").notNull().default("bypassPermissions"),
 		locale: text("locale").notNull().default("en"),
 		runContext: text("run_context").notNull().default("standalone"),
+		deviceId: text("device_id"),
 		cwd: text("cwd"),
 		projectId: text("project_id").references((): PgColumn => projects.id, { onDelete: "set null" }),
 		narratorMode: text("narrator_mode").notNull().default("new"),
@@ -4722,7 +4723,7 @@ export const teamWorkEvents = pgTable(
 // biome-ignore format: coverage is parsed as strict JSON by parity tooling.
 export const POSTGRES_SCHEMA_COVERAGE = {
   "tableCount": 151,
-  "columnCount": 1985,
+  "columnCount": 1986,
   "tables": [
     {
       "exportName": "permissionRuleRequests",
@@ -28068,6 +28069,15 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false,
           "defaultValue": "\"standalone\"",
           "defaultExpression": "\"standalone\""
+        },
+        {
+          "property": "deviceId",
+          "name": "device_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false
         },
         {
           "property": "cwd",
