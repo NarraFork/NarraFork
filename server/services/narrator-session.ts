@@ -7344,6 +7344,10 @@ async function reExecuteDeniedToolCallUnlocked(
 					availableDevices: oauthRuntime
 						? filterOAuthSessionDevices(sessionDevices, oauthRuntime)
 						: sessionDevices,
+					// This path already holds the authorized set, not an injected subset.
+					authorizedDevices: oauthRuntime
+						? filterOAuthSessionDevices(sessionDevices, oauthRuntime)
+						: sessionDevices,
 					setDefaultDevice: (deviceId) => applySessionDefaultDevice(narratorId, active, deviceId),
 					disabledTools: active._disabledTools,
 					blockedSkills: {
