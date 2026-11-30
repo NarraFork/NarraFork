@@ -169,7 +169,12 @@ func run(ctx context.Context, ready func()) error {
 			}
 		}
 		h.SetSessionManager(sessions)
-		caps.Features = append(caps.Features, handlers.FeatureSessionDurableV1, handlers.FeatureSessionExecV1)
+		caps.Features = append(
+			caps.Features,
+			handlers.FeatureSessionDurableV1,
+			handlers.FeatureSessionExecV1,
+			handlers.FeatureSessionExecExactV1,
+		)
 		defer sessions.Shutdown()
 	} else if handoff != nil {
 		discardHandoff(handoff)

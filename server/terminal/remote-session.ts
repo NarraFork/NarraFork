@@ -33,6 +33,9 @@ export const SESSION_DURABLE_FEATURE: typeof RpcTypes.SESSION_DURABLE_FEATURE =
 	"session.durable.v1";
 /** `session.open { kind: "exec" }`: a command without a terminal (see rpc-types). */
 export const SESSION_EXEC_FEATURE: typeof RpcTypes.SESSION_EXEC_FEATURE = "session.exec.v1";
+/** Exec sessions honor `cmd` and `exactEnv` (see rpc-types). */
+export const SESSION_EXEC_EXACT_FEATURE: typeof RpcTypes.SESSION_EXEC_EXACT_FEATURE =
+	"session.exec.exact.v1";
 
 const DEFAULT_MAX_QUEUED_WRITE_BYTES = 1024 * 1024;
 /** Why a session restored by a restarted executor ended without an exit. */
@@ -85,9 +88,13 @@ export interface RemotePtyOpen {
 export interface RemoteExecOpen {
 	kind: "exec";
 	command: string;
+	/** argv to run instead of `command` through the executor's login shell (`session.exec.exact.v1`). */
+	cmd?: string[];
 	cwd: string;
 	env?: Record<string, string>;
 	freshEnv?: boolean;
+	/** Exactly `env` as the environment (`session.exec.exact.v1`). */
+	exactEnv?: boolean;
 	timeoutMs?: number;
 }
 
@@ -154,6 +161,37 @@ export function terminalSessionId(terminalId: string): string {
 export function isConnectionLoss(error: unknown): boolean {
 	const name = error instanceof Error ? error.name : "";
 	return name === "DeviceOfflineError" || name === "DeviceConnectionChangedError";
+}
+
+/**
+ * The call reached (or may have reached) the executor and its outcome is not
+ * known: the connection went away, or no answer came in time. Unlike a refusal,
+ * the executor may have carried it out.
+ */
+export function isUnansweredCall(error: unknown): boolean {
+	return (
+		isConnectionLoss(error) || (error instanceof Error && error.name === "DeviceRpcTimeoutError")
+	);
+}
+
+/** Asked again shortly while the executor reports the session still starting. */
+const STILL_STARTING_RETRY_MS = 200;
+
+/**
+ * The id is reserved by an open that is still starting its process (for example
+ * resolving its working directory): nothing runs yet, but it may in a moment.
+ */
+export function isStillStarting(error: unknown): boolean {
+	return error instanceof Error && error.message.includes("session is still starting");
+}
+
+/**
+ * The executor received the call and refused it, or it was never sent (the
+ * connection lacks a required feature): nothing was started.
+ */
+export function isDefiniteRefusal(error: unknown): boolean {
+	const name = error instanceof Error ? error.name : "";
+	return name === "DeviceRpcError" || name === "DeviceCapabilityError";
 }
 
 /** Bytes at the end of `bytes` that start an unfinished UTF-8 sequence. */
@@ -447,6 +485,10 @@ export function spawnRemoteSession(
 				return;
 			} catch (error) {
 				reason = error instanceof Error ? error.message : String(error);
+				if (isStillStarting(error)) {
+					await Bun.sleep(Math.min(STILL_STARTING_RETRY_MS, Math.max(0, deadline - Date.now())));
+					continue;
+				}
 				if (!isConnectionLoss(error))
 					throw new RemoteSessionOpenUnknownError(
 						sessionId,
@@ -462,26 +504,49 @@ export function spawnRemoteSession(
 	 * (A command without a terminal is reconciled instead, see confirmExecOpen.)
 	 */
 	async function openSession(open: NonNullable<RemoteSessionOptions["open"]>) {
-		const deadline = Date.now() + openTimeoutMs;
-		let sent = false;
+		// The recovery window starts at the first unanswered open, not before it: a
+		// first call that waited out its whole RPC timeout still gets a retry.
+		let deadline: number | undefined;
 		for (;;) {
 			try {
 				const info = await sendRpc(
 					deviceId,
 					"session.open",
-					{ sessionId, ...open, kind: open.kind ?? "pty" },
+					// reportStarting: a retry that finds the first open still starting is told
+					// so (and asks again) instead of adopting a session with no process yet.
+					{ sessionId, ...open, kind: open.kind ?? "pty", reportStarting: true },
 					open.kind === "exec"
-						? { requiredFeatures: [SESSION_DURABLE_FEATURE, SESSION_EXEC_FEATURE] }
-						: rpcOpts,
+						? {
+								// An executor without the exact feature would ignore cmd/exactEnv and
+								// run something else: it must refuse instead.
+								requiredFeatures:
+									open.cmd || open.exactEnv
+										? [SESSION_DURABLE_FEATURE, SESSION_EXEC_FEATURE, SESSION_EXEC_EXACT_FEATURE]
+										: [SESSION_DURABLE_FEATURE, SESSION_EXEC_FEATURE],
+							}
+						: deadline === undefined
+							? rpcOpts
+							: // A retry is bounded by what is left of the recovery window.
+								{ ...rpcOpts, timeoutMs: Math.max(1, deadline - Date.now()) },
 				);
 				if (opts.trackPid) notePid(info);
 				return;
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
-				if (sent && message.includes("already exists")) return;
-				if (!isConnectionLoss(error)) throw error;
+				if (deadline !== undefined && message.includes("already exists")) return;
+				// The earlier open is still starting the shell: ask again shortly, within the
+				// recovery window, rather than adopt a session that has no process yet.
+				if (deadline !== undefined && isStillStarting(error)) {
+					const remaining = deadline - Date.now();
+					if (remaining <= 0) throw new RemoteSessionOpenUnknownError(sessionId, message);
+					await Bun.sleep(Math.min(STILL_STARTING_RETRY_MS, remaining));
+					continue;
+				}
+				// A timeout is as ambiguous as a lost connection: the executor may have
+				// started the session and only the answer is missing.
+				if (!isUnansweredCall(error)) throw error;
 				if (open.kind === "exec") return confirmExecOpen(message);
-				sent = true;
+				deadline ??= Date.now() + openTimeoutMs;
 				const remaining = deadline - Date.now();
 				if (remaining <= 0 || !(await waitOnlineWithin(remaining)))
 					throw new RemoteSessionOpenUnknownError(sessionId, message);

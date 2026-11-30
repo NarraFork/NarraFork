@@ -29,6 +29,9 @@ on:
       - "scripts/generate-executor-protocol.ts"
       - "server/lib/local-executor/**"
       - "server/services/__tests__/terminal-local-executor.integration.ts"
+      - "server/services/__tests__/background-bash-local-executor.integration.ts"
+      - "server/services/remote-session-exec.ts"
+      - "server/services/background-task-service.ts"
       - "server/lib/executor-*.ts"
       - "server/routes/executor-bootstrap.ts"
       - "frontend/components/settings/ExecutorInstallModal.tsx"
@@ -64,6 +67,9 @@ on:
       - "scripts/generate-executor-protocol.ts"
       - "server/lib/local-executor/**"
       - "server/services/__tests__/terminal-local-executor.integration.ts"
+      - "server/services/__tests__/background-bash-local-executor.integration.ts"
+      - "server/services/remote-session-exec.ts"
+      - "server/services/background-task-service.ts"
       - "server/lib/executor-*.ts"
       - "server/routes/executor-bootstrap.ts"
       - "frontend/components/settings/ExecutorInstallModal.tsx"
@@ -155,6 +161,9 @@ jobs:
 
       - name: Run local terminals in the local executor end to end
         run: bun test ./server/services/__tests__/terminal-local-executor.integration.ts
+
+      - name: Run local background Bash in the local executor end to end
+        run: bun test ./server/services/__tests__/background-bash-local-executor.integration.ts
 
       - name: Upload executor binaries
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

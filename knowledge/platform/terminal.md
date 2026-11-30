@@ -39,7 +39,7 @@ keywords:
   - 孤儿终端
   - /api/admin/terminals
 status: draft
-verified_at: bbf79d59a057d0f0cfca3a148f35d4da612bcc6e
+verified_at: 860affce2f204af50529b264f0fb7ba598e06be1
 ---
 # 终端运行时
 
@@ -47,7 +47,7 @@ verified_at: bbf79d59a057d0f0cfca3a148f35d4da612bcc6e
 
 ## 关键规则
 - 统一接口 `TerminalRuntime`（`write/resize/close/kill/pid/exited/ready?`），`terminal-service` 不直接碰平台 PTY API（`server/terminal/runtime.ts`）。
-- 创建时的后端选择顺序（`services/terminal-service.ts` 创建函数）：带 `deviceId` 走远程设备（需设备支持 `pty.ready-stream.v1`，先完成全部授权/能力检查再产生副作用）——设备还声明 `session.durable.v1` 时走执行器会话（`remote-session.ts:spawnRemoteSession`），否则走旧的 `pty.open`（`runtime-remote.ts`）；本地终端先试本机执行器（设置 `workspace.localExecutor` 默认开、非 Windows：`localExecutorForTerminal` 动态加载 supervisor 并 `ensure()`，最多等 3 秒，就绪且声明 `session.durable.v1` 才用，否则这一个终端不用、后台继续启动供之后的终端用），会话在执行器里打开（登录 shell、本地 cwd、`envWithAmbientProxy` 的完整环境去掉未定义项，带 `freshEnv` 取代执行器自己的环境，后者可能是更早的 NarraFork 启动时的），打开失败就带 `avoidLocalExecutor` 重新走后面的路径；再否则本机装有 dtach 就走 dtach；否则直连——win32 用 `bun-pty`（`runtime-pty.ts:spawnPortablePty`），Unix 用 `Bun.Terminal`（`runtime-bun.ts`），`Bun.Terminal` 创建失败时回退到 `bun-pty`。
+- 创建时的后端选择顺序（`services/terminal-service.ts` 创建函数）：带 `deviceId` 走远程设备（需设备支持 `pty.ready-stream.v1`，先完成全部授权/能力检查再产生副作用）——设备还声明 `session.durable.v1` 时走执行器会话（`remote-session.ts:spawnRemoteSession`），否则走旧的 `pty.open`（`runtime-remote.ts`）；本地终端先试本机执行器（设置 `workspace.localExecutor` 默认开、非 Windows：`local-executor/availability.ts:localExecutorEndpointWithin` 动态加载 supervisor 并 `ensure()`，最多等 3 秒，就绪且声明 `session.durable.v1` 才用，否则这一个终端不用、后台继续启动供之后的终端用），会话在执行器里打开（登录 shell、本地 cwd、`envWithAmbientProxy` 的完整环境去掉未定义项，带 `freshEnv` 取代执行器自己的环境，后者可能是更早的 NarraFork 启动时的），打开失败就带 `avoidLocalExecutor` 重新走后面的路径；再否则本机装有 dtach 就走 dtach；否则直连——win32 用 `bun-pty`（`runtime-pty.ts:spawnPortablePty`），Unix 用 `Bun.Terminal`（`runtime-bun.ts`），`Bun.Terminal` 创建失败时回退到 `bun-pty`。
 - 执行器会话终端：会话 ID 固定为 `nf-term-<终端id>`（`remote-session.ts:terminalSessionId`），存进 `terminals.executor_session_id`（旧 `pty.open` 远程终端、dtach 和直连终端为 NULL）。本机执行器的终端 `device_id` 为 NULL：有会话 ID 没有设备即本机执行器（`executorEndpointOf`），清理记录里写它的端点 ID `local-executor`。只有本机执行器的终端才把执行器报告的会话 pid（`SessionInfo.pid`，`trackPid` 时取自 open 结果、每次重新附着前的 `session.info`，放在 `sessionPid`）当作 shell pid 给进程列表（`localSessionPid`）；设备上的 pid 在本机没有意义，远程会话不取。shell 属于执行器进程，不随连接或 NarraFork 进程结束：
   - 设备断线（`DeviceOfflineError` / `DeviceConnectionChangedError`）时运行时等 `device:status` 上线事件，再以已消费的字节数 `session.attach { since }` 续读；其他错误（会话不存在、执行器缺特性、序号越界）和 `device:revoked` 结束终端。
   - 输入按顺序逐条发送，每条带固定 `writeId`，断线重发由执行器去重；设备不在时排队，上限 1 MiB，超出的输入丢弃并记警告。
