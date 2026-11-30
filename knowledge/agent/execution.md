@@ -25,7 +25,7 @@ keywords:
   - executionTargetsJson
   - SwitchDevice
 status: draft
-verified_at: 15c8a4d1139538a675dfdb924044a1b4f95f636b
+verified_at: cfb83ac1485c31d5ef798626cd8c77a9e320c433
 ---
 # 执行后端
 
@@ -41,7 +41,8 @@ verified_at: 15c8a4d1139538a675dfdb924044a1b4f95f636b
 - 远程后端的默认工作目录：`toolBaseCwd` 取设备默认目录；`bindSessionWorkspaceCwd` 只在上下文属于同一设备且路径对该设备是绝对路径时，才把会话自己的目录绑到后端上，避免 Windows 上下文的路径变成 POSIX 设备的基准目录。
 - 设备认证：服务器与执行器用基于设备令牌 SHA-256 的 HMAC 互证，转写串含版本、deviceRef、双方 nonce 与角色，nonce 为 32 字节 base64url，比较用 `timingSafeEqual`（`device-auth.ts`）。
 - 独占创建（`exclusive-create.ts`）：路径 ≤32768 字节、目录深度 ≤128、内容 ≤2,000,000 字节、总期限 30s，校验先于任何文件系统访问。
-- 持久后台服务（`durable-service.ts`）：Unix 本机的 `background_kind: "service"` 把输出写到追加日志，包装 shell 记录退出码，清单记录 pid 与进程启动令牌，使计划内重启后新进程可核实并接管同一进程；落在 `<NARRAFORK_HOME>/background-services/<taskId>/`，终态后清理；Windows 不支持，回退普通管道执行。
+- 本地后台命令（`local-backend.ts:execCommand` 收到 `backgroundSession`，Linux/macOS、非 `loginWrap` shell）：先问 `local-executor/availability.ts:localExecutorEndpointWithin`（最多等 3 秒），本机执行器就绪就经 `remote-session-exec.ts:startBackgroundExecSession` 在它的 exec 会话里跑——argv 由这里算好（`shell -c`，`freshShellEnv` 时 `shell -l -c`），环境整份传过去（`freshEnv`），不继承执行器自己的环境。执行器明确拒绝就调 `unbind` 撤销绑定、往下走原路径；启动结果未知（`RemoteSessionOpenUnknownError`）或已中止就原样抛出，不换路径再跑一遍。
+- 持久后台服务（`durable-service.ts`）：Unix 本机的 `background_kind: "service"` 把输出写到追加日志，包装 shell 记录退出码，清单记录 pid 与进程启动令牌，使计划内重启后新进程可核实并接管同一进程；落在 `<NARRAFORK_HOME>/background-services/<taskId>/`，终态后清理；Windows 不支持，回退普通管道执行；本机执行器接下后台命令时不走这条。
 - Git 工作区的远程调用类型在 `git-workspace-rpc.ts`，设备 RPC 的消息类型在 `rpc-types.ts`（`session.*` 的类型从 `shared/executor-protocol/` 再导出，Go 侧由它生成，见 [设备与远程执行](../remote/devices.md)）。
 
 ## 从哪读起

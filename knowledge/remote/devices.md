@@ -87,7 +87,7 @@ keywords:
   - executor_session_json
   - session.attach
 status: draft
-verified_at: bbf79d59a057d0f0cfca3a148f35d4da612bcc6e
+verified_at: cfb83ac1485c31d5ef798626cd8c77a9e320c433
 ---
 # 设备与远程执行
 
@@ -111,9 +111,9 @@ verified_at: bbf79d59a057d0f0cfca3a148f35d4da612bcc6e
   - `session.write` 在每会话最近 256 个 `writeId` 内去重；会话总数上限 64，已退出的会话 24 小时后自动释放；进程退出后输出最多再排空 2 秒（`internal/session/manager.go:DefaultLimits`）。
   - Windows 不声明此特性（`session_windows.go` 只占位）。
   - 磁盘记录（特性 `session.journal.disk.v1`，`internal/session/store.go`）：每个会话在 `<stateDir>/<设备名>-<注册哈希>/sessions/<id>/` 下有 `meta.json`（原子替换）和按序号命名、每段 ≤1 MiB 的输出分段，只保留最近 4 MiB；分段在切换时 fsync，不逐次 fsync。执行器启动时 `Manager.UseStore` 读回：已退出的照常可读，仍在运行的恢复为 `lost`（attach 先回放已记录输出，结果带 `lost: true`；读者位置超过记录末尾时直接结束），发现时间写回 `meta.json`；释放/TTL/`kill { release }` 删除目录。写盘失败不影响会话：之后不再记输出，但退出事实照记，`meta.json` 标 `outputIncomplete`，`info.storageError` 报告，恢复后 attach 结果带 `outputIncomplete`（读者位置超过记录末尾时直接返回保存的退出），NarraFork 显示"部分输出缺失"；启动时单个记录写不回不影响其他会话恢复。目录默认按平台约定（`config.DefaultStateDir`），`--state-dir` / `NARRAFORK_EXECUTOR_STATE_DIR` / `stateDir` 覆盖；子目录按注册（服务器地址、监听地址、设备名的哈希）区分，同账户下不同服务器的同名设备也互不恢复（`main.go:sessionStateDir`）；系统级 systemd 单元用 `StateDirectory=`，未配置 `stateDir` 时执行器用 `$STATE_DIRECTORY`（`executor-install-script.ts`、`deploy/narrafork-executor.service`）；不可用时只记日志、退回内存。状态目录由 `NewDiskStore` 加排他锁（`.lock`，`store_lock_unix.go`/`store_lock_windows.go`），同一目录只给一个执行器进程；第二个拿不到锁得到 `ErrStoreInUse`，在监听之前退出（`main.go:useSessionStore`），不会把第一个还在运行的会话标成 lost，也不会抢走它的监听；其他存储失败仍退回内存。本机执行器还能原地换程序并接管会话（`executor.reexec`，见[本地执行器](local-executor.md)）；会话进程按 pid 收割（先 `waitid(WNOWAIT)` 再 `wait4`），不经 `exec.Cmd.Wait`。
-  - `session.open { kind: "exec" }`（特性 `session.exec.v1`，与上面同时声明）：不带终端的命令，用登录 shell 的 `-c` 运行，stdout 和 stderr 写进同一个只有命令持有写端的管道，stdin 是 `/dev/null`（`session.write` 报错）；命令是新会话首进程（setsid），`session.kill` 直接 SIGKILL（Linux 杀整个会话，含换了进程组的子孙；其他 Unix 杀命令的进程组；不先发可被捕获的 SIGHUP，`killExecSession`）；`timeoutMs` 由执行器自己计时并停止命令，不论有没有人附着，并在退出结果（attach 结果与 `session.info`）里带 `timedOut: true`（`session_unix.go:startExecProcess`、`manager.go:DeadlineReporter`）。
+  - `session.open { kind: "exec" }`（特性 `session.exec.v1`，与上面同时声明）：不带终端的命令：带 `cmd` 时照这个 argv 运行（本机执行器由 NarraFork 算好 shell 与参数），否则用登录 shell 的 `-c` 运行 `command`；stdout 和 stderr 写进同一个只有命令持有写端的管道，stdin 是 `/dev/null`（`session.write` 报错）；命令是新会话首进程（setsid），`session.kill` 直接 SIGKILL（Linux 杀整个会话，含换了进程组的子孙；其他 Unix 杀命令的进程组；不先发可被捕获的 SIGHUP，`killExecSession`）；`timeoutMs` 由执行器自己计时并停止命令，不论有没有人附着，并在退出结果（attach 结果与 `session.info`）里带 `timedOut: true`（`session_unix.go:startExecProcess`、`manager.go:DeadlineReporter`）。
   - `session.kill` 碰上还在启动（已占位、进程未起）的会话时不回 "session not found"，而是记下，进程一起来就停（带 `release` 时随后释放，`manager.go:Kill`/`Open`）。
-- 远端后台 Bash 走执行器会话（设备同时声明 `session.durable.v1` 和 `session.exec.v1` 时，`device-remote-backend.ts:startBackgroundSession`；否则仍走随请求结束的 `exec.start`，其超时是 RPC 超时，默认 120 秒）：
+- 远端后台 Bash 走执行器会话（设备同时声明 `session.durable.v1` 和 `session.exec.v1` 时，`device-remote-backend.ts:startBackgroundSession`；否则仍走随请求结束的 `exec.start`，其超时是 RPC 超时，默认 120 秒）。两边共用 `remote-session-exec.ts:startBackgroundExecSession`（绑定、打开、启动未知时写清理记录），本地后台命令在本机执行器上走同一条（端点 `local-executor`，见[执行后端](../agent/execution.md)）：
   - 会话 ID 固定为 `nf-bash-<taskId>`；打开前先把 `{deviceId, sessionId, timeoutMs, startedAt}` 写进 `background_tasks.executor_session_json`（`background-task-service.ts:bindExecutorSession`），打开的回复丢失时**不重发**（执行器若中途重启，重发会把命令再跑一遍）：等设备回来用 `session.info` 对账，存在就接管，不存在就写清理记录并报"启动未确认"（`remote-session.ts:confirmExecOpen`）。
   - 句柄 `remote-session-exec.ts:RemoteSessionExecHandle` 复用 `terminal/remote-session.ts` 的续读（`onBytes` 原样交出字节）；断线只脱离，上线后从已读位置续读；缺口或会话丢失时 `outputIncomplete()` 为真，并在输出里写一行提示。
   - 停止与释放都经共享的持久清理记录（`executor-session-cleanup.ts`，与远程终端共用 `executor_session_cleanups`）：`kill()` 先写记录再停止读取，不等设备确认，但 `session.kill` 要等 open 有了结果才发；自然结束时由 `monitorBackgroundBash` 在任务终态写入成功后调用 `afterTerminalCommitted()` 才释放。

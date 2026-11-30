@@ -75,16 +75,22 @@ func (h *Handlers) SessionOpen(params map[string]any) (any, error) {
 		return nil, err
 	}
 	if p.Kind == "exec" {
-		if p.Command == "" {
-			return nil, fmt.Errorf("missing command")
+		// The caller's own argv (the local NarraFork runs its shell exactly as it
+		// would itself), or the command through the login shell's -c.
+		argv := p.Cmd
+		if len(argv) == 0 {
+			if p.Command == "" {
+				return nil, fmt.Errorf("missing command")
+			}
+			shell, shellArgs := loginShell(p.Command)
+			argv = append([]string{shell}, shellArgs...)
 		}
-		shell, shellArgs := loginShell(p.Command)
 		env := commandEnvWith(p.FreshEnv, p.Env)
 		// The executor enforces the deadline itself, so it holds while NarraFork is
 		// away; 0 means no deadline.
 		timeout := time.Duration(valueOr(p.TimeoutMs, 0)) * time.Millisecond
 		return m.Open(p.SessionID, "exec", func() (session.Process, error) {
-			return startExecProcess(append([]string{shell}, shellArgs...), cwd, env, timeout)
+			return startExecProcess(argv, cwd, env, timeout)
 		})
 	}
 	cmdArgs := p.Cmd

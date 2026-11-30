@@ -25,9 +25,9 @@ type SessionOpenParams struct {
 	SessionID string `json:"sessionId"`
 	// Absent means "pty". One of "pty", "exec".
 	Kind string `json:"kind,omitempty"`
-	// pty: argv (default the login shell).
+	// pty: argv (default the login shell). exec: argv to run instead of command through the login shell's -c.
 	Cmd []string `json:"cmd,omitempty"`
-	// exec: run with the login shell's -c.
+	// exec: run with the login shell's -c (when cmd is absent).
 	Command string            `json:"command,omitempty"`
 	Cwd     string            `json:"cwd"`
 	Cols    *int64            `json:"cols,omitempty"`

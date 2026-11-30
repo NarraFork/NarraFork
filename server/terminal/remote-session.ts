@@ -85,6 +85,8 @@ export interface RemotePtyOpen {
 export interface RemoteExecOpen {
 	kind: "exec";
 	command: string;
+	/** argv to run instead of `command` through the executor's login shell. */
+	cmd?: string[];
 	cwd: string;
 	env?: Record<string, string>;
 	freshEnv?: boolean;

@@ -426,6 +426,54 @@ async function drainBytesWithLimit(
 	return { bytes, truncated };
 }
 
+/**
+ * Start a background command in a session of the local executor, running `argv`
+ * (the shell exactly as this process would run it) with the whole environment.
+ * Null when the executor cannot take it now, or definitely refused it (its binding
+ * is then undone): the caller runs the command its own way. A start whose outcome
+ * is unknown is not retried another way, since the command may be running.
+ */
+async function startLocalBackgroundSession(
+	params: ExecParams,
+	background: NonNullable<ExecParams["backgroundSession"]>,
+	env: Record<string, string | undefined>,
+	argv: string[],
+): Promise<ExecHandle | null> {
+	const [{ localExecutorEndpointWithin }, { SESSION_DURABLE_FEATURE, SESSION_EXEC_FEATURE }] =
+		await Promise.all([
+			import("../../local-executor/availability"),
+			import("../../../../shared/executor-protocol"),
+		]);
+	const endpoint = await localExecutorEndpointWithin([
+		SESSION_DURABLE_FEATURE,
+		SESSION_EXEC_FEATURE,
+	]);
+	if (!endpoint) return null;
+	const { startBackgroundExecSession } = await import("../../../services/remote-session-exec");
+	try {
+		return await startBackgroundExecSession({
+			endpoint,
+			command: params.command,
+			cmd: argv,
+			cwd: params.cwd,
+			env,
+			freshEnv: true,
+			...(params.signal ? { signal: params.signal } : {}),
+			background,
+		});
+	} catch (error) {
+		const unknown = error instanceof Error && error.name === "RemoteSessionOpenUnknownError";
+		if (unknown || params.signal?.aborted || !background.unbind) throw error;
+		await background.unbind();
+		const { logger } = await import("../../logger");
+		logger.warn("The local executor refused a background command; running it directly", {
+			taskId: background.taskId,
+			error: error instanceof Error ? error.message : String(error),
+		});
+		return null;
+	}
+}
+
 /** Wrap a node ChildProcess into the ExecHandle contract. */
 class LocalExecHandle implements ExecHandle {
 	readonly pid?: number;
@@ -794,6 +842,20 @@ export class LocalBackend implements ExecutionBackend {
 			}
 		}
 		if (params.env) env = { ...env, ...params.env };
+
+		// A background command prefers a session of the local executor: it outlives this
+		// process and is re-attached after a restart, whatever its kind.
+		if (params.backgroundSession && !isWin && !shellInfo.loginWrap) {
+			const session = await startLocalBackgroundSession(
+				params,
+				params.backgroundSession,
+				env,
+				freshEnv
+					? [shellInfo.path, "-l", "-c", params.command]
+					: [shellInfo.path, "-c", params.command],
+			);
+			if (session) return session;
+		}
 
 		if (params.durableService && !shellInfo.loginWrap && isDurableServiceSupported()) {
 			return spawnDurableService({

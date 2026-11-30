@@ -9,7 +9,11 @@
  * committed, so the executor keeps the output and exit until NarraFork no longer
  * needs them.
  */
-import type { ExecHandle, ExecutorSessionBinding } from "../lib/agent/execution/backend";
+import type {
+	ExecHandle,
+	ExecParams,
+	ExecutorSessionBinding,
+} from "../lib/agent/execution/backend";
 import {
 	type RemoteExecOpen,
 	type RemoteSessionDependencies,
@@ -17,6 +21,66 @@ import {
 	spawnRemoteSession,
 } from "../terminal/remote-session";
 import { recordExecutorCleanup, stopExecutorSession } from "./executor-session-cleanup";
+
+export interface BackgroundExecSessionStart {
+	/** The executor endpoint: a device id, or the local executor's. */
+	endpoint: string;
+	command: string;
+	/** argv to run instead of `command` through the executor's login shell. */
+	cmd?: string[];
+	cwd: string;
+	env?: Record<string, string | undefined>;
+	freshEnv?: boolean;
+	signal?: AbortSignal;
+	background: NonNullable<ExecParams["backgroundSession"]>;
+}
+
+/**
+ * Start a background command in a durable executor session. The session is bound to
+ * the task before it is opened; a start whose confirmation was lost leaves a durable
+ * stop intent, since the command may be running. Any other failure is definite: the
+ * executor refused it and nothing runs.
+ */
+export async function startBackgroundExecSession(
+	start: BackgroundExecSessionStart,
+): Promise<RemoteSessionExecHandle> {
+	start.signal?.throwIfAborted();
+	const { background } = start;
+	const binding: ExecutorSessionBinding = {
+		deviceId: start.endpoint,
+		sessionId: backgroundSessionId(background.taskId),
+		...(background.timeoutMs !== undefined ? { timeoutMs: background.timeoutMs } : {}),
+		startedAt: new Date().toISOString(),
+	};
+	await background.bind(binding);
+	const env = start.env
+		? Object.fromEntries(
+				Object.entries(start.env).filter(
+					(entry): entry is [string, string] => entry[1] !== undefined,
+				),
+			)
+		: undefined;
+	const handle = new RemoteSessionExecHandle(binding, {
+		open: {
+			kind: "exec",
+			command: start.command,
+			...(start.cmd ? { cmd: start.cmd } : {}),
+			cwd: start.cwd,
+			...(env ? { env } : {}),
+			...(start.freshEnv ? { freshEnv: true } : {}),
+			...(background.timeoutMs !== undefined ? { timeoutMs: background.timeoutMs } : {}),
+		},
+		...(start.signal ? { signal: start.signal } : {}),
+	});
+	try {
+		await handle.ready;
+	} catch (error) {
+		if (error instanceof Error && error.name === "RemoteSessionOpenUnknownError")
+			await recordExecutorCleanup(binding.deviceId, binding.sessionId);
+		throw error;
+	}
+	return handle;
+}
 
 /** Executor session id for a background task: deterministic, so a restart finds it. */
 export function backgroundSessionId(taskId: string): string {

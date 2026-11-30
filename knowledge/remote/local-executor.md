@@ -5,6 +5,8 @@ summary: 本机的 Go 执行器：怎么拉起、复用和重启，经 Unix sock
 anchors:
   - server/lib/local-executor/supervisor.ts
   - server/lib/local-executor/endpoint.ts
+  - server/lib/local-executor/availability.ts
+  - server/services/__tests__/background-bash-local-executor.integration.ts
   - server/lib/local-executor/__tests__/supervisor.test.ts
   - server/lib/local-executor/__tests__/supervisor.integration.ts
   - server/services/__tests__/device-connection-local.test.ts
@@ -38,11 +40,11 @@ keywords:
   - handoff
   - NARRAFORK_EXECUTOR_HANDOFF
 status: draft
-verified_at: 1b63af6846843d22bd07c95de834a28486c1b1c1
+verified_at: cfb83ac1485c31d5ef798626cd8c77a9e320c433
 ---
 # 本地执行器
 
-通用执行器第二期（`docs/GENERAL_EXECUTOR-DESIGN.md` §9）：NarraFork 在本机跑一个执行器进程，让本地终端和后台命令也用第一期的持久会话，取代 dtach。这里讲它怎么启停与连接；程序本身从哪来见[构建与打包](../engineering/build.md)。本地终端已经走它（见[终端运行时](../platform/terminal.md)），后台 Bash 在后续分片接入；启动时只重连以前拉起过的执行器，第一次需要时才拉起。
+通用执行器第二期（`docs/GENERAL_EXECUTOR-DESIGN.md` §9）：NarraFork 在本机跑一个执行器进程，让本地终端和后台命令也用第一期的持久会话，取代 dtach。这里讲它怎么启停与连接；程序本身从哪来见[构建与打包](../engineering/build.md)。本地终端（见[终端运行时](../platform/terminal.md)）和本地后台 Bash（见[执行后端](../agent/execution.md)）都走它；启动时只重连以前拉起过的执行器，第一次需要时才拉起。
 
 ## 关键规则
 - 它是一个执行端点，不是设备：连接表（`device-connection-service.ts`）以端点 ID 为键，设备用行 ID，本地执行器用保留 ID `local-executor`（`endpoint.ts:LOCAL_EXECUTOR_ENDPOINT_ID`，设备 ID 是 21 位 nanoid，不会撞）。`sendRpc`、`isDeviceOnline`、`device:status` 事件对它照常可用，第一期的会话代码（`terminal/remote-session.ts`、`executor-session-cleanup.ts`）不用改；但不写 `remote_devices`、不进设备列表，`setRemoteBackendResolver` 对它返回 null，所以 agent 工具不能指定它（`resolveBackend` 抛 `ExecutionTargetError`）。
@@ -52,6 +54,7 @@ verified_at: 1b63af6846843d22bd07c95de834a28486c1b1c1
 - 拉起：`--listen unix:<sock> --token-file <token> --device local --state-dir <state> --cwd <home>`，`detached`（setsid）、输出进日志、`unref`，比 NarraFork 活得久；等 socket 应答再拨号，上线后子进程仍在才写 `process.json`（找到 socket 被占而退出的那个不记）。NarraFork 从不停止它。
 - 掉线 3 秒仍未回来就重新 `ensure()`；10 分钟内最多拉起 3 次，超过报不可用并指向日志。`stop()` 只停止本侧的重连和看护，执行器照跑。
 - 原地升级（NarraFork 侧，`LocalExecutorSupervisor.upgradeIfStale`）：复用一个已在运行的执行器后在后台检查——`process.json` 记着它跑的程序文件的 SHA-256（`programSha256`，拉起时写），和本 NarraFork 的程序不同、且对方声明 `executor.reexec.v1` 就调 `executor.reexec`；等它断开（5 秒内没断开就算没执行），等新程序监听后立即重连（不等拨号退避），回来了才把新摘要、`upgradedAt` 写回记录。被拒（例如有会话暂停不了）就原样继续跑；对方不支持（升级功能之前的执行器）就保持原程序直到它退出。只在"已接受 reexec 到重连"这段时间不把断线当成执行器退出（`execInProgress`），检查程序期间的真实断线照常处理，升级没回来也按退出恢复。`ensure()` 只在本 supervisor 自己拨的连接在线时直接返回。
+- 用不用它由 `availability.ts:localExecutorEndpointWithin(features)` 统一判断：设置 `workspace.localExecutor`（默认开；测试预加载关掉，并在每个测试后恢复）、非 Windows、`ensure()` 在 3 秒内就绪、且声明调用方要的特性，才返回端点 ID；否则返回 null，调用方走原路径（终端 dtach/直连，后台命令本进程），更慢的启动在后台继续供以后用。不可用只记一次日志。
 - 启动时 `main.ts` 调 `resumeLocalExecutorIfStarted()`：有 `process.json` 才 `ensure()`，从没拉起过就什么也不做。
 - 执行器侧：会话状态目录由 `session.NewDiskStore` 加排他锁（`.lock`，Unix `flock`、Windows `LockFileEx`），进程退出或 `Close` 才释放；第二个进程拿不到锁得到 `ErrStoreInUse`，在监听之前就退出（`main.go:useSessionStore`），既不会读进第一个进程的记录、把它还在运行的会话标成 `lost`，也不会趁第一个还在恢复记录时抢走监听、变成一个没有记录的服务端；磁盘不可用等其他失败仍只记警告、会话留在内存。
 
@@ -69,7 +72,7 @@ verified_at: 1b63af6846843d22bd07c95de834a28486c1b1c1
 - `remote-executor/internal/session/store.go`：`NewDiskStore` 的锁。
 
 ## 改它时
-- 单元测试 `supervisor.test.ts`（注入假进程、假 socket）和 `device-connection-local.test.ts`（Unix socket 上的假执行器走真握手）在常规测试里跑；`supervisor.integration.ts` 用源码构建的真执行器跑拉起、会话、重启后复用、被杀后重拉，需要 Go，所以不叫 `*.test.ts`，由 remote-executor 工作流显式运行（`bun test ./server/lib/local-executor/__tests__/supervisor.integration.ts`）；其中原地升级用同一份源码链接两个版本号得到两个不同程序，检查 pid 不变、新版本应答、两个会话输出完整、退出码照常。
+- 单元测试 `supervisor.test.ts`（注入假进程、假 socket）和 `device-connection-local.test.ts`（Unix socket 上的假执行器走真握手）在常规测试里跑；`supervisor.integration.ts` 用源码构建的真执行器跑拉起、会话、重启后复用、被杀后重拉，需要 Go，所以不叫 `*.test.ts`，由 remote-executor 工作流显式运行（`bun test ./server/lib/local-executor/__tests__/supervisor.integration.ts`）；`background-bash-local-executor.integration.ts`（同一工作流）跑本地后台命令的环境与退出码、停止、重启后重新附着；其中原地升级用同一份源码链接两个版本号得到两个不同程序，检查 pid 不变、新版本应答、两个会话输出完整、退出码照常。
 - 测试里在同一进程重开同一个状态目录模拟重启，要先 `exitProcess`（关掉前一个 store 的锁），见 `store_test.go`。
 - 交接测试（`handoff_unix_test.go`：同进程里用第二个管理器接管同一批描述符和 pid；`handoff_exec_unix_test.go`：测试二进制真的 exec 成自己）检查每个字节恰好一次、退出码、冻结期间的退出、截止时间、放弃交接后恢复。测试名都以 `Handoff` 开头，remote-executor 工作流的 macOS 原生任务按这个名字跑它们。
 - 改交接内容的格式要升 `session.HandoffVersion`：旧程序会拒绝 exec 进格式不同的新程序。

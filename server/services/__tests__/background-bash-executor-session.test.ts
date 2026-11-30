@@ -3,7 +3,12 @@ import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
 import { db, sqlite } from "../../db";
 import { backgroundTasks, executorSessionCleanups, narrators } from "../../db/schema";
+import { localBackend } from "../../lib/agent/execution/registry";
+import { detectShell } from "../../lib/agent/shell";
 import { eventBus } from "../../lib/event-bus";
+import { LOCAL_EXECUTOR_ENDPOINT_ID } from "../../lib/local-executor/endpoint";
+import { localExecutorSupervisor } from "../../lib/local-executor/supervisor";
+import { settings } from "../../lib/settings";
 import { backgroundTaskService } from "../background-task-service";
 import type { SendRpcOptions } from "../device-connection-service";
 import * as deviceConnections from "../device-connection-service";
@@ -18,6 +23,7 @@ interface Call {
 	method: string;
 	params: Record<string, unknown>;
 	options?: SendRpcOptions;
+	endpoint?: string;
 }
 const calls: Call[] = [];
 const order: string[] = [];
@@ -32,8 +38,8 @@ let attachFailure: Error | undefined;
 let heldOpen: ((value: unknown) => void) | undefined;
 let holdOpen = false;
 
-const defaultRpc: typeof deviceConnections.sendRpc = (_deviceId, method, params, options) => {
-	calls.push({ method, params, options });
+const defaultRpc: typeof deviceConnections.sendRpc = (endpoint, method, params, options) => {
+	calls.push({ method, params, options, endpoint });
 	order.push(method);
 	if (method === "session.open" && holdOpen)
 		return new Promise((resolve) => {
@@ -122,6 +128,146 @@ afterAll(() => {
 	isOnline.mockRestore();
 	hasFeature.mockRestore();
 	generation.mockRestore();
+});
+
+describe("local background Bash in sessions of the local executor", () => {
+	const supervisor = localExecutorSupervisor();
+	let ensure: ReturnType<typeof spyOn<typeof supervisor, "ensure">> | undefined;
+	beforeEach(() => {
+		settings.workspace.localExecutor = true;
+		ensure = spyOn(supervisor, "ensure").mockResolvedValue({
+			status: "ready",
+			endpointId: LOCAL_EXECUTOR_ENDPOINT_ID,
+			started: false,
+		});
+	});
+	afterEach(() => {
+		settings.workspace.localExecutor = false;
+		ensure?.mockRestore();
+		eventBus.emit({
+			type: "device:status",
+			deviceId: LOCAL_EXECUTOR_ENDPOINT_ID,
+			status: "offline",
+		});
+	});
+
+	function background(taskId: string, log: string[]) {
+		return {
+			taskId,
+			timeoutMs: 600_000,
+			bind: async (binding: { deviceId: string }) => {
+				log.push(`bind:${binding.deviceId}`);
+			},
+			unbind: async () => {
+				log.push("unbind");
+			},
+		};
+	}
+
+	test("runs in the local executor with this process's shell argv and whole environment", async () => {
+		const log: string[] = [];
+		const handle = await localBackend.execCommand({
+			command: "make build",
+			cwd: process.cwd(),
+			env: { CI: "1" },
+			backgroundSession: background("bash_local", log),
+		});
+		expect(log).toEqual([`bind:${LOCAL_EXECUTOR_ENDPOINT_ID}`]);
+		const open = calls.find((call) => call.method === "session.open");
+		expect(open?.endpoint).toBe(LOCAL_EXECUTOR_ENDPOINT_ID);
+		expect(open?.params).toMatchObject({
+			sessionId: "nf-bash-bash_local",
+			kind: "exec",
+			command: "make build",
+			cmd: [detectShell().path, "-c", "make build"],
+			cwd: process.cwd(),
+			freshEnv: true,
+			timeoutMs: 600_000,
+		});
+		const env = open?.params.env as Record<string, string>;
+		expect(env.CI).toBe("1");
+		expect(env.HOME).toBeString();
+		await until(() => attach !== undefined);
+		attach?.stream("session.data", encode("built\n"));
+		attach?.end({ exitCode: 0, endSeq: 6 });
+		expect(await handle.exited).toBe(0);
+	});
+
+	test("a session the executor refuses is unbound and the command runs here", async () => {
+		sendRpc.mockImplementation((endpoint, method, params, options) =>
+			method === "session.open"
+				? Promise.reject(new Error("too many sessions"))
+				: defaultRpc(endpoint, method, params, options),
+		);
+		const log: string[] = [];
+		const handle = await localBackend.execCommand({
+			command: "exit 3",
+			cwd: process.cwd(),
+			backgroundSession: background("bash_refused", log),
+		});
+		expect(log).toEqual([`bind:${LOCAL_EXECUTOR_ENDPOINT_ID}`, "unbind"]);
+		expect(await handle.exited).toBe(3);
+	});
+
+	test("a session whose start is unknown keeps its stop intent and does not run here", async () => {
+		sendRpc.mockImplementation((endpoint, method, params, options) => {
+			if (method === "session.open") {
+				const lost = new Error("connection changed");
+				lost.name = "DeviceConnectionChangedError";
+				return Promise.reject(lost);
+			}
+			if (method === "session.info") return Promise.reject(new Error("internal error"));
+			return defaultRpc(endpoint, method, params, options);
+		});
+		const log: string[] = [];
+		await expect(
+			localBackend.execCommand({
+				command: "rm -rf build",
+				cwd: process.cwd(),
+				backgroundSession: background("bash_unknown", log),
+			}),
+		).rejects.toThrow("start was not confirmed");
+		expect(log).toEqual([`bind:${LOCAL_EXECUTOR_ENDPOINT_ID}`]);
+		expect(cleanups()).toMatchObject([
+			{ deviceId: LOCAL_EXECUTOR_ENDPOINT_ID, sessionId: "nf-bash-bash_unknown" },
+		]);
+	});
+
+	test("without a ready local executor nothing is bound", async () => {
+		ensure?.mockResolvedValue({ status: "unavailable", reason: "Go is not installed" });
+		const log: string[] = [];
+		const handle = await localBackend.execCommand({
+			command: "true",
+			cwd: process.cwd(),
+			backgroundSession: background("bash_plain", log),
+		});
+		expect(await handle.exited).toBe(0);
+		expect(log).toEqual([]);
+		expect(calls).toEqual([]);
+	});
+
+	test("after a restart a local command is re-attached through the local executor", async () => {
+		await backgroundTaskService.createBashTask({
+			id: "bash_local_live",
+			parentNarratorId: PARENT,
+			command: "make build",
+			backgroundKind: "task",
+		});
+		await backgroundTaskService.bindExecutorSession("bash_local_live", {
+			deviceId: LOCAL_EXECUTOR_ENDPOINT_ID,
+			sessionId: backgroundSessionId("bash_local_live"),
+			timeoutMs: 600_000,
+			startedAt: new Date().toISOString(),
+		});
+		expect(await backgroundTaskService.recoverStaleTasksAfterRestart()).toBe(1);
+		await until(() => attach !== undefined);
+		expect(calls.find((call) => call.method === "session.attach")?.endpoint).toBe(
+			LOCAL_EXECUTOR_ENDPOINT_ID,
+		);
+		attach?.stream("session.data", encode("done\n"));
+		attach?.end({ exitCode: 0, endSeq: 5 });
+		await until(() => row("bash_local_live")?.status === "completed");
+	});
 });
 
 describe("remote background Bash on durable executor sessions", () => {

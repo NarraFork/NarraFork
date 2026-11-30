@@ -57,8 +57,16 @@ export const SessionOpenParams = protocolType(
 				"Caller-chosen id, [A-Za-z0-9_-]{1,128}; rejected if already registered.",
 			),
 			kind: z.enum(["pty", "exec"]).optional().describe('Absent means "pty".'),
-			cmd: z.array(z.string()).optional().describe("pty: argv (default the login shell)."),
-			command: z.string().optional().describe("exec: run with the login shell's -c."),
+			cmd: z
+				.array(z.string())
+				.optional()
+				.describe(
+					"pty: argv (default the login shell). exec: argv to run instead of command through the login shell's -c.",
+				),
+			command: z
+				.string()
+				.optional()
+				.describe("exec: run with the login shell's -c (when cmd is absent)."),
 			cwd: z.string(),
 			cols: z.number().int().positive().optional(),
 			rows: z.number().int().positive().optional(),

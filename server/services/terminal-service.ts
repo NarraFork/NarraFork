@@ -9,11 +9,11 @@ import { resetCursorForTerminal } from "../lib/agent/tools/terminal";
 import { AppError, NotFoundError, ValidationError } from "../lib/errors";
 import { eventBus } from "../lib/event-bus";
 import { generateId } from "../lib/id";
+import { localExecutorEndpointWithin } from "../lib/local-executor/availability";
 import { LOCAL_EXECUTOR_ENDPOINT_ID } from "../lib/local-executor/endpoint";
 import { logger } from "../lib/logger";
 import { envWithAmbientProxy } from "../lib/net/proxy-env";
 import { getHome, IS_WINDOWS } from "../lib/platform";
-import { settings } from "../lib/settings";
 import { BufferManager, type BufferReadCursor } from "../terminal/buffer-manager";
 import {
 	dtachService,
@@ -436,32 +436,6 @@ function localSessionPid(active: ActiveTerminal): number | null {
 	return (active.runtime as Partial<RemoteSessionRuntime>).sessionPid ?? null;
 }
 
-/** How long a new terminal waits for the local executor before using dtach instead. */
-const LOCAL_EXECUTOR_WAIT_MS = 3_000;
-let localExecutorUnavailableLogged = false;
-
-/**
- * The local executor's endpoint when it can take a new terminal now: enabled,
- * on Linux/macOS, and connected (or started) within LOCAL_EXECUTOR_WAIT_MS. A
- * slower start continues in the background for later terminals.
- */
-async function localExecutorForTerminal(): Promise<string | null> {
-	if (IS_WINDOWS || settings.workspace?.localExecutor === false) return null;
-	// Loaded on first use: only a NarraFork that runs local executor terminals needs it.
-	const { localExecutorSupervisor } = await import("../lib/local-executor/supervisor");
-	const supervisor = localExecutorSupervisor();
-	const pending = supervisor.ensure();
-	const result = await Promise.race([pending, Bun.sleep(LOCAL_EXECUTOR_WAIT_MS).then(() => null)]);
-	if (result?.status === "unavailable" && !localExecutorUnavailableLogged) {
-		localExecutorUnavailableLogged = true;
-		logger.info("Local terminals use dtach: the local executor is unavailable", {
-			reason: result.reason,
-		});
-	}
-	if (result?.status !== "ready") return null;
-	return supervisor.hasFeature(SESSION_DURABLE_FEATURE) ? LOCAL_EXECUTOR_ENDPOINT_ID : null;
-}
-
 /**
  * Resume a terminal whose shell lives in a durable executor session.
  * The snapshot on disk records how much output it contains, so reading resumes
@@ -850,7 +824,9 @@ async function createTerminal(opts: CreateTerminalOptions) {
 	// Local ones prefer a session of the local executor, then dtach.
 	const useRemote = !!deviceId;
 	const localEndpoint =
-		useRemote || opts.avoidLocalExecutor ? null : await localExecutorForTerminal();
+		useRemote || opts.avoidLocalExecutor
+			? null
+			: await localExecutorEndpointWithin([SESSION_DURABLE_FEATURE]);
 	const sessionEndpoint = useRemote ? (durableRemote ? deviceId : null) : localEndpoint;
 	const useDtach = !useRemote && !localEndpoint && (await dtachService.isAvailable());
 

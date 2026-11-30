@@ -216,7 +216,7 @@ NarraFork 侧对应展示：缺口在终端里显示为一行提示（"有 N 字
    - 5a ✅ 执行器侧：`executor.reexec { program, sha256 }`（特性 `executor.reexec.v1`，仅本机 Unix socket、Linux/macOS）。冻结会话（拒绝新会话；收割闸门让冻结后退出的进程留给新程序收割；读者在两次读之间停下，未读字节留在内核），把 pid、描述符、截止时间写进 `handoff.json`，清掉这些描述符的 close-on-exec 后 execve；新程序从盘上读回输出、接管进程。会话进程改为按 pid 收割（`waitid(WNOWAIT)` + `wait4`）。
    - 5b ✅ NarraFork 侧：复用已在运行的执行器时，若它跑的程序文件的 SHA-256（`process.json` 的 `programSha256`）不是本 NarraFork 的，且它声明 `executor.reexec.v1`，就在后台原地升级：调 `executor.reexec`、等断开、等新程序监听后立即重连，回来了才更新记录；不支持的旧执行器保持原程序直到退出。只在 exec 期间不把断线当成执行器退出。
 6. ✅ 本地终端走执行器会话（设置 `workspace.localExecutor`，默认开）：新本地终端先等本机执行器最多 3 秒，就绪就在它的会话里开登录 shell，否则（或打开失败）照旧 dtach/直连；`terminals.device_id` 为空、`executor_session_id` 有值即本机执行器，重启恢复与关闭走第一期的执行器会话代码。执行器在 `SessionInfo` 里报告会话进程 pid，只有本机执行器的终端拿它做进程列表。
-7. 本地后台 Bash 走 exec 会话。
+7. ✅ 本地后台 Bash 走 exec 会话（同一设置）：后台命令（task 与 service）先等本机执行器最多 3 秒，就绪且声明 `session.durable.v1` + `session.exec.v1` 就在它的 exec 会话里跑，否则照旧本进程/持久服务启动。命令由 NarraFork 算好 argv（`shell -c` 或登录时 `shell -l -c`）和完整环境（`freshEnv`），执行器照这个 argv 跑，不再自己包登录 shell；任务行先绑定会话再打开，重启后经第一期代码重新附着。执行器明确拒绝（未启动）就撤销绑定、改在本进程跑；启动结果未知（可能已在跑）就保留停止意图并报错，不换路径再跑一遍。
 8. （以后）移除 dtach。
 
 **第三期：Windows ConPTY**——用 `golang.org/x/sys/windows` 薄封装 `CreatePseudoConsole`，进程与 Job 由执行器持有。

@@ -80,3 +80,25 @@ func TestPtySessionWithFreshEnvGetsOnlyTheCallersEnvironment(t *testing.T) {
 		}
 	}
 }
+
+// An exec session runs the caller's argv when given one, instead of the login
+// shell's -c with command.
+func TestExecSessionRunsTheCallersArgv(t *testing.T) {
+	root, dir := t.TempDir(), t.TempDir()
+	m := newStoredManager(t, dir)
+	t.Cleanup(m.Shutdown)
+	h := New(NewPathGuard([]string{root}), 1<<20)
+	h.SetSessionManager(m)
+	if _, err := h.SessionOpen(map[string]any{
+		"sessionId": "argv", "kind": "exec", "cwd": root,
+		"cmd": []any{"/bin/sh", "-c", `echo "argv:$0" "$1"`, "named", "second"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if text, result := attachUntilEnd(t, m, "argv"); text != "argv:named second\n" || result.ExitCode != 0 {
+		t.Fatalf("argv exec = %+v %q", result, text)
+	}
+	if _, err := h.SessionOpen(map[string]any{"sessionId": "none", "kind": "exec", "cwd": root}); err == nil {
+		t.Fatal("an exec session without cmd or command must be refused")
+	}
+}
