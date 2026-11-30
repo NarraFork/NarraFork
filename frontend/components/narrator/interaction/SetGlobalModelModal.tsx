@@ -1,21 +1,31 @@
 import {
 	Button,
 	type ComboboxData,
+	type ComboboxItemGroup,
 	Group,
 	Modal,
 	type OptionsFilter,
 	Select,
 	Stack,
-	Text,
 } from "@mantine/core";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useModelOptions } from "../../../hooks/useModelCatalog";
+import { useAllModels } from "../../../hooks/useModels";
 
-/** The selected reference is independent of the bounded directory page. */
+type ModelComboboxItem = string | { value: string; label: string };
+type ModelComboboxItemGroup = ComboboxItemGroup<ModelComboboxItem, string>;
+
+/**
+ * Modal with a searchable Select to change the global default or summary model.
+ * The grouped catalog is read only while the modal is open, unless the caller
+ * passes one. Excludes meta sentinels (follow-default / follow-summary) to avoid
+ * self/circular references.
+ */
 export function SetGlobalModelModal({
 	opened,
 	mode,
+	groupedModels,
+	modelOptionsFilter,
 	currentValue,
 	saving,
 	onClose,
@@ -26,8 +36,9 @@ export function SetGlobalModelModal({
 }: {
 	opened: boolean;
 	mode: "default" | "summary" | null;
-	/** Legacy caller compatibility; never read/download the full directory for this modal. */
+	/** Grouped options; empty reads the catalog through `useAllModels` while open. */
 	groupedModels: ComboboxData;
+	/** From `useAllModels()`; lets the search match provider display names. */
 	modelOptionsFilter?: OptionsFilter<string>;
 	currentValue: string | null | undefined;
 	saving: boolean;
@@ -38,44 +49,32 @@ export function SetGlobalModelModal({
 	children?: ReactNode;
 }) {
 	const { t } = useTranslation("narrator");
-	const { t: tc } = useTranslation("common");
 	const [selected, setSelected] = useState<string | null>(null);
-	const [dropdownOpened, setDropdownOpened] = useState(false);
-	const [search, setSearch] = useState("");
-	const [q, setQ] = useState("");
-	const [cursor, setCursor] = useState<string>();
-	const [composing, setComposing] = useState(false);
+	const ownCatalog = groupedModels.length === 0;
+	const catalog = useAllModels(opened && ownCatalog);
+	const sourceModels = ownCatalog ? catalog.groupedModels : groupedModels;
+	const filter = modelOptionsFilter ?? catalog.modelOptionsFilter;
+
+	// Reset the selection to the current value whenever the modal (re)opens.
 	useEffect(() => {
-		if (!opened) {
-			setDropdownOpened(false);
-			return;
-		}
-		setSelected(currentValue ?? null);
-		setSearch("");
-		setQ("");
-		setCursor(undefined);
+		if (opened) setSelected(currentValue ?? null);
 	}, [opened, currentValue]);
-	useEffect(() => {
-		if (composing || !opened) return;
-		const timer = setTimeout(() => {
-			setQ(search);
-			setCursor(undefined);
-		}, 180);
-		return () => clearTimeout(timer);
-	}, [search, composing, opened]);
-	const query = useModelOptions(
-		{ q, cursor },
-		opened && dropdownOpened && !composing && search === q,
-	);
-	const items = search === q ? (query.data?.items ?? []) : [];
-	const data = items.map(({ value, label, provider }) => ({
-		value,
-		label: provider ? `${provider}: ${label}` : label,
-	}));
-	if (selected && !data.some((row) => row.value === selected))
-		data.unshift({ value: selected, label: selected });
-	if (mode === "summary" && !data.some((row) => row.value === "__default__"))
-		data.unshift({ value: "__default__", label: t("followDefault", { model: "" }) });
+
+	// Default picker must exclude both sentinels (summary follows default →
+	// circular); summary picker only excludes the summary sentinel.
+	const data = useMemo<ComboboxData>(() => {
+		const exclude =
+			mode === "default"
+				? ["__default__", "__summary__"]
+				: mode === "summary"
+					? ["__summary__"]
+					: [];
+		if (exclude.length === 0) return sourceModels;
+		return (sourceModels as ModelComboboxItemGroup[]).filter(
+			(g) => !g.items?.some?.((i) => exclude.includes(typeof i === "string" ? i : i.value)),
+		);
+	}, [sourceModels, mode]);
+
 	return (
 		<Modal
 			opened={opened}
@@ -89,63 +88,14 @@ export function SetGlobalModelModal({
 				<Select
 					data={data}
 					searchable
-					filter={({ options }) => options}
+					filter={filter}
+					limit={100}
 					placeholder={t("modelFilterPlaceholder")}
 					value={selected}
 					onChange={setSelected}
-					searchValue={search}
-					onSearchChange={setSearch}
-					dropdownOpened={dropdownOpened}
-					onDropdownOpen={() => setDropdownOpened(true)}
-					onDropdownClose={() => setDropdownOpened(false)}
-					onCompositionStart={() => setComposing(true)}
-					onCompositionEnd={() => setComposing(false)}
 					comboboxProps={{ withinPortal: true }}
-					nothingFoundMessage={query.isFetching ? tc("loading") : t("noModelMatches")}
+					nothingFoundMessage={t("noModelMatches")}
 				/>
-				{query.error && (
-					<Text size="xs" c="red" role="alert">
-						{query.error.message}
-					</Text>
-				)}
-				<Group justify="space-between">
-					{cursor && (
-						<Button
-							variant="subtle"
-							size="xs"
-							onClick={() => {
-								setCursor(undefined);
-								setDropdownOpened(true);
-							}}
-						>
-							{tc("back")}
-						</Button>
-					)}
-					{query.data?.hasMore && (
-						<Button
-							variant="subtle"
-							size="xs"
-							onClick={() => {
-								setCursor(query.data?.nextCursor ?? undefined);
-								setDropdownOpened(true);
-							}}
-						>
-							{t("contextComposition.loadMore")}
-						</Button>
-					)}
-					{query.error && (
-						<Button
-							variant="subtle"
-							size="xs"
-							onClick={() => {
-								if (cursor) setCursor(undefined);
-								else void query.refetch();
-							}}
-						>
-							{tc("retry")}
-						</Button>
-					)}
-				</Group>
 				<Group justify="flex-end">
 					<Button variant="default" onClick={onClose} disabled={saving}>
 						{t("cancel")}
