@@ -205,6 +205,8 @@ NarraFork 侧对应展示：缺口在终端里显示为一行提示（"有 N 字
 1. ✅ 协议单一来源：`shared/executor-protocol/`（Zod）→ TS 类型 `z.infer`，Go 类型由 `scripts/generate-executor-protocol.ts` 生成到 `remote-executor/internal/protocol/`，CI 检查是否过期；先迁 `session.*`。
 2. ✅ 执行器支持 Unix socket：`--listen unix:/绝对路径`，目录须为本用户私有（0700），socket 0600；残留 socket 无人应答才替换，有人应答拒绝启动；之上仍是 direct 模式的 HTTP/WS 与 HMAC 握手。Bun 的 WebSocket 客户端用 `ws+unix://<socket>:/ws/device` 连接。
 3. 构建时交叉编译并嵌入主程序；运行时按摘要解压校验。
+   - 3a ✅ 程序来源：`server/lib/local-executor/`——编译后的二进制从生成模块 `embedded-executor` 取出并按 SHA-256 校验；源码运行只为当前平台 `go build`，按源码摘要缓存，源码不变直接复用（实测首次约 6 秒，之后约 6 毫秒）；`bun run start` 的本地运行时有 Go 时嵌入宿主构建。
+   - 3b 发布构建为各目标平台交叉编译并嵌入（6 份 Go 构建覆盖 8 个目标：baseline 复用 amd64），发布与 CI 安装 Go 1.24.13。
 4. 本地执行器的启停与复用（`systemd-run --user --scope` / setsid），TS 侧 Unix socket 客户端与"执行端点"抽象，第一期会话代码原样复用。
 5. 原地 exec 升级。
 6. 本地终端走执行器会话。

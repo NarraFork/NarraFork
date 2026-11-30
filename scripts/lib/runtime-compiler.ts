@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
 	closeSync,
 	constants,
@@ -16,12 +17,19 @@ import {
 	PLUGIN_UI_RUNTIME_JS_PATH,
 } from "../../frontend/plugin-runtime/paths";
 import { compiledWorkerBuildEntrypoints } from "../../server/lib/compiled-worker";
+import { resolveLocalExecutorBinary } from "../../server/lib/local-executor/binary";
+import { hostGoPlatform } from "../../server/lib/local-executor/build";
 import {
 	createHelperDistributionDependencies,
 	parseComponentVersions,
 } from "../../shared/helper-distribution";
 import { createRemotePeerDistribution } from "../../shared/remote-peer-distribution";
-import { assetsUnder, type BuildInfo, collectBuildModules } from "./build-materials";
+import {
+	assetsUnder,
+	type BuildInfo,
+	collectBuildModules,
+	renderEmbeddedExecutor,
+} from "./build-materials";
 import { resolveBuildGitHubRepository } from "./build-repository";
 import { nativeTarget, readNativeFile, validatePtyDependency } from "./ci-build-native";
 import { COMPILED_BUILD_OPTIONS, runtimeBuildDefines } from "./compiled-build";
@@ -167,6 +175,29 @@ export async function compileRuntimeBundle(options: {
 	if (!result.success) throw new Error(result.logs.slice(0, 30).map(String).join("\n"));
 }
 
+/**
+ * Embed this machine's executor, built from the checkout (reusing the cached
+ * build for unchanged sources). Without Go the runtime embeds none and local
+ * mode reports itself unavailable; the rest of the build is unaffected.
+ */
+async function localExecutorModule(root: string): Promise<string> {
+	const platform = hostGoPlatform();
+	const result = await resolveLocalExecutorBinary({ compiled: false, root });
+	if (!platform || result.status !== "ready") {
+		console.warn(
+			`[runtime] no local executor embedded: ${result.status === "unavailable" ? result.reason : "unsupported platform"}`,
+		);
+		return renderEmbeddedExecutor(null);
+	}
+	const sha256 = createHash("sha256").update(readFileSync(result.path)).digest("hex");
+	const version = (
+		JSON.parse(readFileSync(join(root, "shared/component-versions.json"), "utf8")) as {
+			executor: { version: string };
+		}
+	).executor.version;
+	return renderEmbeddedExecutor({ path: result.path, sha256, ...platform, version });
+}
+
 async function compileApplication(
 	root: string,
 	outfile: string,
@@ -195,6 +226,7 @@ async function compileApplication(
 		...runtimeComponentDistributions(root),
 	});
 	modules.set("parcel-native-loader.ts", localParcelLoader(root));
+	modules.set("embedded-executor.ts", await localExecutorModule(root));
 	await compileRuntimeBundle({
 		root,
 		entrypoints: ["./server/index.ts", ...compiledWorkerBuildEntrypoints()].map((path) =>
