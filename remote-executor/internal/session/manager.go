@@ -29,6 +29,11 @@ type Process interface {
 	Close() error
 }
 
+// PIDReporter is a Process that can name its operating-system process.
+type PIDReporter interface {
+	PID() int
+}
+
 // DeadlineReporter is implemented by a Process that enforces its own deadline;
 // TimedOut, read after Wait, reports whether the deadline stopped it.
 type DeadlineReporter interface {
@@ -125,6 +130,11 @@ func (s *Session) info() Info {
 		StartedAt: s.startedAt.UTC().Format(time.RFC3339Nano),
 		FirstSeq:  first,
 		EndSeq:    end,
+	}
+	if r, ok := s.proc.(PIDReporter); ok && !s.exited {
+		if pid := r.PID(); pid > 0 {
+			info.Pid = &pid
+		}
 	}
 	if s.exited {
 		code := s.exitCode

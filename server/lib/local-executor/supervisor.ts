@@ -470,6 +470,11 @@ export class LocalExecutorSupervisor {
 		};
 	}
 
+	/** Whether the connected local executor declares a protocol feature. */
+	hasFeature(feature: string): boolean {
+		return this.deps.isOnline() && this.deps.hasFeature(feature);
+	}
+
 	private upgradeInBackground(): void {
 		void this.upgradeIfStale().then((result) => {
 			if (result.outcome === "upgraded") logger.info("Local executor upgraded in place");

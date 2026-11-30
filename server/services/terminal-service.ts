@@ -9,9 +9,11 @@ import { resetCursorForTerminal } from "../lib/agent/tools/terminal";
 import { AppError, NotFoundError, ValidationError } from "../lib/errors";
 import { eventBus } from "../lib/event-bus";
 import { generateId } from "../lib/id";
+import { LOCAL_EXECUTOR_ENDPOINT_ID } from "../lib/local-executor/endpoint";
 import { logger } from "../lib/logger";
 import { envWithAmbientProxy } from "../lib/net/proxy-env";
 import { getHome, IS_WINDOWS } from "../lib/platform";
+import { settings } from "../lib/settings";
 import { BufferManager, type BufferReadCursor } from "../terminal/buffer-manager";
 import {
 	dtachService,
@@ -21,6 +23,7 @@ import {
 } from "../terminal/dtach-service";
 import {
 	RemoteSessionOpenUnknownError,
+	type RemoteSessionRuntime,
 	SESSION_DURABLE_FEATURE,
 	spawnRemoteSession,
 	terminalSessionId,
@@ -55,6 +58,13 @@ const WORKTREE_TERMINAL_SCAN_PAGE = 500;
 const WORKTREE_TERMINAL_SCAN_MAX_PAGES = 40;
 
 const DEFAULT_SHELL = detectShell().path;
+
+/** An environment without unset entries, as the executor protocol carries it. */
+function definedEnv(env: Record<string, string | undefined>): Record<string, string> {
+	return Object.fromEntries(
+		Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined),
+	);
+}
 
 /** Internal tool observation only; marker/buffer never enter the public scrollback DTO. */
 export type TerminalReadObserver = (
@@ -170,6 +180,7 @@ interface ActiveTerminal {
 	 * Backed by a durable executor session: like dtach, the shell outlives this
 	 * process, so shutdown detaches instead of killing.
 	 */
+	/** deviceId: the executor endpoint (a device id, or the local executor's). */
 	executorSession?: { deviceId: string; sessionId: string };
 	/** Serializes geometry changes so the emulator resizes before the PTY. */
 	resizeChain?: Promise<void>;
@@ -405,7 +416,54 @@ function monitorShellExit(terminalId: string, runtime: TerminalRuntime, narrator
 }
 
 /**
- * Resume a remote terminal whose shell lives in a durable executor session.
+ * Where a terminal's executor session lives: its device, or (no device) the
+ * local executor. Null for dtach and direct terminals.
+ */
+export function executorEndpointOf(terminal: {
+	deviceId: string | null;
+	executorSessionId: string | null;
+}): string | null {
+	if (!terminal.executorSessionId) return null;
+	return terminal.deviceId ?? LOCAL_EXECUTOR_ENDPOINT_ID;
+}
+
+/**
+ * The shell's pid when it runs in a local executor session (it is a process on
+ * this machine). A device's pid means nothing here, so remote sessions have none.
+ */
+function localSessionPid(active: ActiveTerminal): number | null {
+	if (active.executorSession?.deviceId !== LOCAL_EXECUTOR_ENDPOINT_ID) return null;
+	return (active.runtime as Partial<RemoteSessionRuntime>).sessionPid ?? null;
+}
+
+/** How long a new terminal waits for the local executor before using dtach instead. */
+const LOCAL_EXECUTOR_WAIT_MS = 3_000;
+let localExecutorUnavailableLogged = false;
+
+/**
+ * The local executor's endpoint when it can take a new terminal now: enabled,
+ * on Linux/macOS, and connected (or started) within LOCAL_EXECUTOR_WAIT_MS. A
+ * slower start continues in the background for later terminals.
+ */
+async function localExecutorForTerminal(): Promise<string | null> {
+	if (IS_WINDOWS || settings.workspace?.localExecutor === false) return null;
+	// Loaded on first use: only a NarraFork that runs local executor terminals needs it.
+	const { localExecutorSupervisor } = await import("../lib/local-executor/supervisor");
+	const supervisor = localExecutorSupervisor();
+	const pending = supervisor.ensure();
+	const result = await Promise.race([pending, Bun.sleep(LOCAL_EXECUTOR_WAIT_MS).then(() => null)]);
+	if (result?.status === "unavailable" && !localExecutorUnavailableLogged) {
+		localExecutorUnavailableLogged = true;
+		logger.info("Local terminals use dtach: the local executor is unavailable", {
+			reason: result.reason,
+		});
+	}
+	if (result?.status !== "ready") return null;
+	return supervisor.hasFeature(SESSION_DURABLE_FEATURE) ? LOCAL_EXECUTOR_ENDPOINT_ID : null;
+}
+
+/**
+ * Resume a terminal whose shell lives in a durable executor session.
  * The snapshot on disk records how much output it contains, so reading resumes
  * at exactly that byte; a snapshot without that record cannot be matched to the
  * stream and is replaced by replaying what the device retained. The device may
@@ -442,6 +500,7 @@ async function resumeExecutorSession(
 		onData: (data, streamSeq, bytes) => onData(terminalId, buffer, data, streamSeq, bytes),
 		onGap: (missing) => onGap(terminalId, buffer, missing),
 		onRestartInterrupted: (outcome) => onRestartInterrupted(terminalId, buffer, outcome),
+		trackPid: deviceId === LOCAL_EXECUTOR_ENDPOINT_ID,
 	});
 	runtime = resumed;
 	activeTerminals.set(terminalId, {
@@ -616,11 +675,13 @@ async function recoverTerminalsOnStartup(): Promise<void> {
 	await batches(running, (terminal) =>
 		isolated(terminal.id, async () => {
 			if (terminal.worktreeResourceId != null || activeTerminals.has(terminal.id)) return;
-			if (terminal.deviceId && terminal.executorSessionId) {
-				// The shell lives on the device; reattach (or wait for the device).
+			const endpoint = executorEndpointOf(terminal);
+			if (endpoint && terminal.executorSessionId) {
+				// The shell lives in an executor session (on the device, or in the local
+				// executor); reattach, or wait for the executor to come back.
 				await resumeExecutorSession(
 					terminal.id,
-					terminal.deviceId,
+					endpoint,
 					terminal.executorSessionId,
 					terminal.narratorId,
 				);
@@ -703,6 +764,8 @@ interface CreateTerminalOptions {
 	rows?: number;
 	/** Route this terminal to a remote executor device. */
 	deviceId?: string;
+	/** Internal: the local executor failed to start this terminal; use dtach. */
+	avoidLocalExecutor?: boolean;
 	worktreeResourceId?: string;
 }
 
@@ -784,25 +847,41 @@ async function createTerminal(opts: CreateTerminalOptions) {
 	const buffer = createBufferManager(id, cols, rows, () => runtime);
 	buffer.startPeriodicFlush();
 	// Remote terminals run on a device PTY; dtach (local detach) does not apply.
+	// Local ones prefer a session of the local executor, then dtach.
 	const useRemote = !!deviceId;
-	const useDtach = !useRemote && (await dtachService.isAvailable());
+	const localEndpoint =
+		useRemote || opts.avoidLocalExecutor ? null : await localExecutorForTerminal();
+	const sessionEndpoint = useRemote ? (durableRemote ? deviceId : null) : localEndpoint;
+	const useDtach = !useRemote && !localEndpoint && (await dtachService.isAvailable());
 
 	let dtachSocket: string | null = null;
-	const executorSessionId = useRemote && durableRemote ? terminalSessionId(id) : null;
+	const executorSessionId = sessionEndpoint ? terminalSessionId(id) : null;
 
-	if (useRemote && deviceId && remoteShell && executorSessionId) {
-		runtime = spawnRemoteSession(deviceId, executorSessionId, {
-			open: {
-				cmd: [remoteShell, "-l"],
-				cwd,
-				env: { HISTFILE: "/dev/null", TERM: "xterm-256color" },
-				cols,
-				rows,
-			},
+	if (sessionEndpoint && executorSessionId) {
+		runtime = spawnRemoteSession(sessionEndpoint, executorSessionId, {
+			open: useRemote
+				? {
+						cmd: [remoteShell ?? "/bin/sh", "-l"],
+						cwd,
+						env: { HISTFILE: "/dev/null", TERM: "xterm-256color" },
+						cols,
+						rows,
+					}
+				: {
+						cmd: [DEFAULT_SHELL, "-l"],
+						cwd,
+						// The same environment a local shell gets on the other paths, whole:
+						// the executor may predate this process and hold variables since removed.
+						env: definedEnv(envWithAmbientProxy({ HISTFILE: "", TERM: "xterm-256color" })),
+						freshEnv: true,
+						cols,
+						rows,
+					},
 			since: 0,
 			onData: (data, streamSeq, bytes) => onData(id, buffer, data, streamSeq, bytes),
 			onGap: (missing) => onGap(id, buffer, missing),
 			onRestartInterrupted: (outcome) => onRestartInterrupted(id, buffer, outcome),
+			trackPid: sessionEndpoint === LOCAL_EXECUTOR_ENDPOINT_ID,
 		});
 	} else if (useRemote && deviceId && remoteShell) {
 		runtime = spawnRemotePty(deviceId, {
@@ -866,9 +945,15 @@ async function createTerminal(opts: CreateTerminalOptions) {
 		} catch (error) {
 			runtime.kill();
 			await buffer.dispose();
-			// The shell may be running on the device without a confirmed start.
-			if (error instanceof RemoteSessionOpenUnknownError && deviceId && executorSessionId)
-				await stopExecutorSession(deviceId, executorSessionId);
+			// The shell may be running in the executor without a confirmed start.
+			if (error instanceof RemoteSessionOpenUnknownError && sessionEndpoint && executorSessionId)
+				await stopExecutorSession(sessionEndpoint, executorSessionId);
+			if (!useRemote && localEndpoint) {
+				logger.warn("Local executor terminal failed to start; using dtach", {
+					error: error instanceof Error ? error.message : String(error),
+				});
+				return createTerminal({ ...opts, avoidLocalExecutor: true });
+			}
 			throw new ValidationError(
 				`Remote terminal failed to start: ${error instanceof Error ? error.message : String(error)}`,
 			);
@@ -880,8 +965,8 @@ async function createTerminal(opts: CreateTerminalOptions) {
 		terminalId: id,
 		buffer,
 		useDtach,
-		...(executorSessionId && deviceId
-			? { executorSession: { deviceId, sessionId: executorSessionId } }
+		...(executorSessionId && sessionEndpoint
+			? { executorSession: { deviceId: sessionEndpoint, sessionId: executorSessionId } }
 			: {}),
 	});
 
@@ -907,7 +992,11 @@ async function createTerminal(opts: CreateTerminalOptions) {
 		})
 		.returning();
 
-	logger.info("Terminal created", { id, narratorId, useDtach });
+	logger.info("Terminal created", {
+		id,
+		narratorId,
+		mode: useRemote ? "remote" : localEndpoint ? "local-executor" : useDtach ? "dtach" : "direct",
+	});
 	eventBus.emit({
 		type: "terminal:created",
 		terminalId: id,
@@ -970,8 +1059,9 @@ export const terminalService = {
 		const terminal = await this.getById(terminalId);
 		// The stop intent is durable before anything is torn down or marked exited, so an
 		// interrupted close can never leave an exited row whose shell nobody will stop.
-		if (terminal.deviceId && terminal.executorSessionId)
-			await recordExecutorCleanup(terminal.deviceId, terminal.executorSessionId);
+		const endpoint = executorEndpointOf(terminal);
+		if (endpoint && terminal.executorSessionId)
+			await recordExecutorCleanup(endpoint, terminal.executorSessionId);
 		const active = activeTerminals.get(terminalId);
 		// The buffer is being deleted; output held behind a gap has nowhere to go.
 		heldOutput.get(terminalId)?.splice(0);
@@ -996,8 +1086,8 @@ export const terminalService = {
 		}
 
 		await markTerminalExited(terminalId, -1, terminal.narratorId);
-		if (terminal.deviceId && terminal.executorSessionId)
-			await stopExecutorSession(terminal.deviceId, terminal.executorSessionId);
+		if (endpoint && terminal.executorSessionId)
+			await stopExecutorSession(endpoint, terminal.executorSessionId);
 
 		sendToTerminal(terminalId, { type: "exit", terminalId, code: -1 });
 		logger.info("Terminal killed", { terminalId });
@@ -1279,6 +1369,26 @@ export const terminalService = {
 		return startupRecoverySettled;
 	},
 
+	/**
+	 * Terminals whose rows were deleted with their narrator: stop reading them and
+	 * drop their buffers. Their executor sessions are stopped by the caller from the
+	 * stops recorded with the delete; dtach and direct terminals are left as before.
+	 */
+	async releaseDeletedTerminals(terminalIds: readonly string[]) {
+		for (const terminalId of terminalIds) {
+			const active = activeTerminals.get(terminalId);
+			heldOutput.get(terminalId)?.splice(0);
+			if (active) {
+				activeTerminals.delete(terminalId);
+				await active.buffer.dispose(true);
+				active.runtime.kill();
+				active.runtime.close();
+			} else {
+				await createBufferManager(terminalId).deleteFromDisk();
+			}
+		}
+	},
+
 	async cleanupForNarrator(narratorId: string) {
 		const col = terminals.narratorId;
 		const value = narratorId;
@@ -1396,7 +1506,7 @@ export const terminalService = {
 				}
 				return null;
 			}
-			return active.runtime.pid ?? null;
+			return localSessionPid(active) ?? active.runtime.pid ?? null;
 		}
 		// Detached dtach terminal (not in activeTerminals)
 		if ((await dtachService.isAvailable()) && (await dtachService.isSocketAlive(terminalId))) {
@@ -1470,7 +1580,7 @@ export const terminalService = {
 				}
 				return null;
 			}
-			return active.runtime.pid ?? null;
+			return localSessionPid(active) ?? active.runtime.pid ?? null;
 		}
 		if (await dtachService.isAvailable()) {
 			const socketPath = dtachService.getSocketPath(terminalId);

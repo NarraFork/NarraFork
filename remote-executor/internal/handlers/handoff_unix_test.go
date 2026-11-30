@@ -261,3 +261,23 @@ func TestHandoffStopsAProcessItCannotAdopt(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+// A running session names its process (NarraFork lists a local terminal's
+// processes from it); an exited one does not.
+func TestHandoffSessionInfoNamesTheRunningProcess(t *testing.T) {
+	root, dir := t.TempDir(), t.TempDir()
+	m := newStoredManager(t, dir)
+	t.Cleanup(m.Shutdown)
+	openSession(t, m, root, "term", "pty", `read line`, 0)
+	info, err := m.Info("term")
+	if err != nil || info.Pid == nil || syscall.Kill(*info.Pid, 0) != nil {
+		t.Fatalf("running session info = %+v, %v", info, err)
+	}
+	if _, err := m.Write("term", []byte("\n"), ""); err != nil {
+		t.Fatal(err)
+	}
+	attachUntilEnd(t, m, "term")
+	if info, _ := m.Info("term"); info.Pid != nil {
+		t.Fatalf("exited session still names a process: %+v", info)
+	}
+}

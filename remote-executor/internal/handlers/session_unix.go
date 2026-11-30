@@ -42,6 +42,9 @@ func (c *child) wait() syscall.WaitStatus {
 	return ws
 }
 
+// PID implements session.PIDReporter.
+func (c *child) PID() int { return c.pid }
+
 // signal runs fn while the pid still names the child (unreaped).
 func (c *child) signal(fn func(pid int)) {
 	c.mu.Lock()
