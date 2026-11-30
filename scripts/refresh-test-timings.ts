@@ -7,7 +7,7 @@
  * hint and the shards drift apart. This merges the four shard artifacts of one CI
  * run into a fresh baseline.
  *
- *   bun scripts/refresh-test-timings.ts            # latest successful CI run on main
+ *   bun scripts/refresh-test-timings.ts            # latest successful CI run of a push to main
  *   bun scripts/refresh-test-timings.ts --run <id> # a specific run (all 4 shards needed)
  *
  * Needs `gh` (REST only) and `unzip`. Review and commit the result.
@@ -69,10 +69,14 @@ function run(command: string, args: string[]): string {
 	return result.stdout;
 }
 
+/**
+ * The latest successful CI run of a push to this repository's main. Only pushes:
+ * `branch=main` alone also matches pull requests from a fork's branch named main.
+ */
 function latestSuccessfulMainRun(): string {
 	const id = run("gh", [
 		"api",
-		"repos/{owner}/{repo}/actions/workflows/ci.yml/runs?branch=main&status=success&per_page=1",
+		"repos/{owner}/{repo}/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=1",
 		"--jq",
 		".workflow_runs[0].id",
 	]).trim();
