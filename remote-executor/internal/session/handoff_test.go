@@ -180,3 +180,58 @@ func TestHandoffHoldsWritesAndCarriesTheirIDs(t *testing.T) {
 	p.finish(0)
 	attachText(t, m, "w", 0)
 }
+
+// blockingWriteFake never finishes a write until released: a terminal program
+// that does not read its input once the kernel queue is full.
+type blockingWriteFake struct {
+	*pausableFake
+	release chan struct{}
+	writing chan struct{}
+}
+
+func (p *blockingWriteFake) Write(b []byte) (int, error) {
+	close(p.writing)
+	<-p.release
+	return len(b), nil
+}
+
+// A write stuck on a terminal declines the upgrade instead of stalling it, and
+// everything frozen meanwhile (exits, new sessions) is released.
+func TestHandoffDeclinesWhileAnInputWriteIsStuck(t *testing.T) {
+	saved := handoffPauseWait
+	handoffPauseWait = 50 * time.Millisecond
+	t.Cleanup(func() { handoffPauseWait = saved })
+	dir := t.TempDir()
+	m := newStoreManager(t, dir, testLimits())
+	other := openPausable(t, m, "other")
+	stuck := &blockingWriteFake{pausableFake: newPausableFake(), release: make(chan struct{}), writing: make(chan struct{})}
+	if _, err := m.Open("stuck", "pty", func() (Process, error) { return stuck, nil }); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = m.Write("stuck", []byte("paste"), "w1") }()
+	<-stuck.writing
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := m.PrepareHandoff()
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "input write") {
+			t.Fatalf("handoff during a stuck write = %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the handoff waited for the stuck write")
+	}
+	// Nothing stays frozen: an exit is recorded and new sessions open.
+	other.finish(2)
+	if _, result, _ := attachText(t, m, "other", 0); result.ExitCode != 2 {
+		t.Fatalf("exit after a declined handoff = %+v", result)
+	}
+	openPausable(t, m, "later").finish(0)
+	close(stuck.release)
+	stuck.finish(0)
+	attachText(t, m, "stuck", 0)
+	attachText(t, m, "later", 0)
+}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 )
 
@@ -169,7 +170,11 @@ func (m *Manager) PrepareHandoff() (*HandoffState, error) {
 		if !ok {
 			return fail(fmt.Errorf("session %s cannot be handed over", s.id))
 		}
-		s.writeMu.Lock()
+		// A write blocked on a terminal that does not read its input could hold
+		// the lock indefinitely; the upgrade is declined rather than waiting.
+		if !lockWithin(&s.writeMu, handoffPauseWait) {
+			return fail(fmt.Errorf("session %s: an input write is still in progress", s.id))
+		}
 		frozen = append(frozen, s)
 		if err := s.pauseReader(pauser); err != nil {
 			return fail(fmt.Errorf("session %s: %w", s.id, err))
@@ -230,6 +235,18 @@ func (m *Manager) endHandoff() {
 	m.handingOff = false
 	m.handoffPaused = nil
 	m.mu.Unlock()
+}
+
+// lockWithin takes mu if it becomes free within d.
+func lockWithin(mu *sync.Mutex, d time.Duration) bool {
+	deadline := time.Now().Add(d)
+	for !mu.TryLock() {
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return true
 }
 
 // thaw resumes the readers and writes of sessions frozen for a handoff.
