@@ -13,7 +13,7 @@ export interface SummaryModelPickerModalProps {
 	onSaved: () => void;
 }
 
-/** Shares the on-demand paginated directory, not the complete management settings. */
+/** Reads the grouped model catalog only while the modal is open. */
 export function SummaryModelPickerModal({
 	opened,
 	unavailableModel,
