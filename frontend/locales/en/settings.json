@@ -1976,7 +1976,6 @@
 	"depsAllGood": "All required dependencies are installed",
 	"depsGitDesc": "Version control (core)",
 	"depsRgDesc": "Fast code search for AI tools",
-	"depsDtachDesc": "Terminal session persistence",
 	"wizardTitle": "Setup Wizard",
 	"wizardWelcomeTitle": "Welcome to NarraFork",
 	"wizardWelcomeDesc": "Just a few steps to get started. First, add an AI provider.",

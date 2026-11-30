@@ -160,6 +160,8 @@ func (d *Dispatcher) Dispatch(
 		return d.h.SessionList(params)
 	case protocol.MethodSessionRelease:
 		return d.h.SessionRelease(params)
+	case protocol.MethodExecutorReexec:
+		return d.h.ExecutorReexec(params)
 	case "transfer.stat":
 		return d.h.TransferStat(params)
 	case "transfer.begin":

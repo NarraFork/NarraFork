@@ -5,6 +5,7 @@ package protocol
 const (
 	FeatureSessionDurableV1     = "session.durable.v1"
 	FeatureSessionExecV1        = "session.exec.v1"
+	FeatureSessionExecExactV1   = "session.exec.exact.v1"
 	FeatureSessionJournalDiskV1 = "session.journal.disk.v1"
 	ChannelData                 = "session.data"
 	ChannelGap                  = "session.gap"
@@ -25,18 +26,22 @@ type SessionOpenParams struct {
 	SessionID string `json:"sessionId"`
 	// Absent means "pty". One of "pty", "exec".
 	Kind string `json:"kind,omitempty"`
-	// pty: argv (default the login shell).
+	// pty: argv (default the login shell). exec: argv to run instead of command through the login shell's -c (session.exec.exact.v1).
 	Cmd []string `json:"cmd,omitempty"`
-	// exec: run with the login shell's -c.
+	// exec: run with the login shell's -c (when cmd is absent).
 	Command string            `json:"command,omitempty"`
 	Cwd     string            `json:"cwd"`
 	Cols    *int64            `json:"cols,omitempty"`
 	Rows    *int64            `json:"rows,omitempty"`
 	Env     map[string]string `json:"env,omitempty"`
-	// exec: minimal environment instead of the executor's own.
+	// A minimal environment instead of the executor's own, with env on top (the caller sends the whole environment).
 	FreshEnv bool `json:"freshEnv,omitempty"`
+	// Exactly env as the environment: nothing from the executor's own or a minimal base (session.exec.exact.v1).
+	ExactEnv bool `json:"exactEnv,omitempty"`
 	// exec: stop the command after this long; 0 or absent means no deadline.
 	TimeoutMs *int64 `json:"timeoutMs,omitempty"`
+	// An id reserved by an open still starting its process fails with "session is still starting" instead of "session already exists" (callers that wait and ask again).
+	ReportStarting bool `json:"reportStarting,omitempty"`
 }
 
 // SessionInfo: A session's externally visible state.
@@ -53,6 +58,8 @@ type SessionInfo struct {
 	TimedOut bool `json:"timedOut,omitempty"`
 	// Output stopped being recorded on disk (still served from memory).
 	StorageError string `json:"storageError,omitempty"`
+	// Process id of the session's process on the executor's machine, while it runs.
+	Pid *int `json:"pid,omitempty"`
 	// Oldest retained output byte.
 	FirstSeq int64 `json:"firstSeq"`
 	// Next output byte to be written.

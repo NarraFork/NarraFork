@@ -20,7 +20,6 @@ import {
 } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
 import {
-	IconPlugConnected,
 	IconPlugConnectedX,
 	IconRefresh,
 	IconTerminal2,
@@ -69,9 +68,6 @@ function SettingsTerminalsPage() {
 				}),
 			);
 		}
-		if (terminalCapability.dtachSupported && terminalCapability.dtachAvailable === false) {
-			notes.push(t("adminTerminalsDtachUnavailable"));
-		}
 		if (terminalCapability.detachedReattach === false) {
 			notes.push(t("adminTerminalsDetachedReattachUnsupported"));
 		}
@@ -95,8 +91,6 @@ function SettingsTerminalsPage() {
 	}, [
 		terminalCapability.multiClientResizeMode,
 		terminalCapability.scrollbackReplayMode,
-		terminalCapability.dtachSupported,
-		terminalCapability.dtachAvailable,
 		terminalCapability.detachedReattach,
 		terminalCapability.xtermSerializedReplay,
 		terminalCapability.xtermSerializedReplayReason,
@@ -106,7 +100,6 @@ function SettingsTerminalsPage() {
 		t,
 	]);
 	const terminalRuntimeNotesAreWarnings =
-		(terminalCapability.dtachSupported && terminalCapability.dtachAvailable === false) ||
 		terminalCapability.detachedReattach === false ||
 		terminalCapability.xtermSerializedReplay === false ||
 		terminalCapability.orphanRecovery === false ||
@@ -153,16 +146,6 @@ function SettingsTerminalsPage() {
 		onSuccess: (_, id) => {
 			qc.invalidateQueries({ queryKey: ["admin", "terminals"] });
 			setOpenTerminalId(id);
-		},
-	});
-
-	const reattachOrphan = useMutation({
-		mutationFn: api.reattachOrphan,
-		onSuccess: (result) => {
-			qc.invalidateQueries({ queryKey: ["admin", "terminals"] });
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON
-			const id = (result as any)?.id;
-			if (id) setOpenTerminalId(id);
 		},
 	});
 
@@ -273,7 +256,7 @@ function SettingsTerminalsPage() {
 				)}
 			</Collapse>
 
-			{/* Orphan dtach sockets */}
+			{/* Orphan dtach sockets left by terminals of older versions: stop only */}
 			{orphanSockets.length > 0 && (
 				<Paper withBorder p="md" style={{ borderColor: "var(--mantine-color-orange-7)" }}>
 					<Stack>
@@ -303,8 +286,6 @@ function SettingsTerminalsPage() {
 												<OrphanSocketActions
 													terminalId={s.terminalId}
 													t={t}
-													onReattach={(id) => reattachOrphan.mutate(id)}
-													reattachPending={reattachOrphan.isPending}
 													onKill={async (id) => {
 														if (await confirm({ message: t("confirmKillOrphan") })) {
 															killOrphan.mutate(id);
@@ -344,8 +325,6 @@ function SettingsTerminalsPage() {
 													<OrphanSocketActions
 														terminalId={s.terminalId}
 														t={t}
-														onReattach={(id) => reattachOrphan.mutate(id)}
-														reattachPending={reattachOrphan.isPending}
 														onKill={async (id) => {
 															if (await confirm({ message: t("confirmKillOrphan") })) {
 																killOrphan.mutate(id);
@@ -461,33 +440,17 @@ function TerminalStatusBadges({
 function OrphanSocketActions({
 	terminalId,
 	t,
-	onReattach,
-	reattachPending,
 	onKill,
 	killPending,
 }: {
 	terminalId: string;
 	t: (key: string, opts?: Record<string, unknown>) => string;
-	onReattach: (terminalId: string) => void;
-	reattachPending?: boolean;
 	onKill: (terminalId: string) => void | Promise<void>;
 	killPending?: boolean;
 }) {
-	const reattachLabel = t("reattachOrphan");
 	const killLabel = t("killOrphan");
 	return (
 		<Group gap="xs" wrap="nowrap">
-			<Tooltip label={reattachLabel} events={{ hover: true, focus: true, touch: true }}>
-				<ActionIcon
-					color="green"
-					variant="subtle"
-					aria-label={reattachLabel}
-					onClick={() => onReattach(terminalId)}
-					loading={reattachPending}
-				>
-					<IconPlugConnected size={16} />
-				</ActionIcon>
-			</Tooltip>
 			<Tooltip label={killLabel} events={{ hover: true, focus: true, touch: true }}>
 				<ActionIcon
 					color="red"

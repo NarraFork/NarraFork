@@ -176,6 +176,8 @@ type sessionLog struct {
 	f            *os.File
 	segFirst     int64
 	segLen       int64
+	// end is the sequence number after the last byte recorded.
+	end int64
 	// failed: output recording stopped after an error; the exit is still recorded.
 	failed bool
 }
@@ -217,6 +219,7 @@ func (l *sessionLog) append(seq int64, p []byte) error {
 	}
 	n, err := l.f.Write(p)
 	l.segLen += int64(n)
+	l.end = seq + int64(n)
 	return err
 }
 
@@ -288,6 +291,8 @@ type restoredSession struct {
 	data     []byte // bytes [firstSeq, firstSeq+len(data))
 	// storageErr: the record was read but could not be updated (it is restored anyway).
 	storageErr error
+	// adopted: a running session taken over from the previous image (handoff.go).
+	adopted *Session
 }
 
 // Load reads every recorded session. Running sessions recorded by an executor
@@ -295,6 +300,12 @@ type restoredSession struct {
 // found is kept across further restarts). At most retain bytes of output are
 // read per session. Unreadable records are removed.
 func (st *DiskStore) Load(retain int, now time.Time) ([]restoredSession, error) {
+	return st.load(retain, now, nil)
+}
+
+// load is Load, except that running sessions for which handedOver is true stay
+// running: their process was handed to this image.
+func (st *DiskStore) load(retain int, now time.Time, handedOver func(id string) bool) ([]restoredSession, error) {
 	entries, err := os.ReadDir(st.dir)
 	if err != nil {
 		return nil, err
@@ -310,7 +321,7 @@ func (st *DiskStore) Load(retain int, now time.Time) ([]restoredSession, error) 
 			_ = os.RemoveAll(dir)
 			continue
 		}
-		if !r.meta.Exited {
+		if !r.meta.Exited && (handedOver == nil || !handedOver(r.meta.SessionID)) {
 			r.meta.Exited, r.meta.Lost, r.meta.ExitCode, r.meta.ExitedAt = true, true, -1, now
 			// A store that can no longer be written (read-only, full) still serves what
 			// it holds; only the found time may then be renewed by a later restart.

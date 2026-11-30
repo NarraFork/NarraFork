@@ -111,7 +111,7 @@ server/
   lib/                — 认证、validators（Zod）、event-bus、settings、errors、id、上传/分享等
   lib/agent/          — 自定义 AI Agent 框架（loop、多提供商、工具注册）
   lib/mcp/            — MCP 集成
-  terminal/           — 终端运行时（PTY 抽象层、buffer、dtach）
+  terminal/           — 终端运行时（PTY 抽象层、buffer、执行器会话、遗留 dtach）
   routes/             — Hono 路由组，挂载于 /api/*
   services/           — 业务逻辑（叙述者、工作区、git、终端、容器、技能、例程、知识库、快照等）
   websocket/          — Bun WebSocket 处理器
@@ -128,7 +128,7 @@ server/
 - **Git worktrees**：会话 worktree 由 narrator worktree 资源管理；`<project.gitPath>/.worktrees/` 下叙事线时代留下的目录和分支没有任何记录，任何**自动**清理逻辑都不得删除它们；用户在删除弹窗里逐个确认删除某一个（含无记录的）是允许的，分支永不删除。
   删除（`POST /api/narrators/:id/git/worktrees/removal`）是用户显式操作，只能走受保护退役通道：先迁移依赖该目录的会话（请求者真实切换，归档会话与子代理静默修复）、关闭后台任务/浏览器/终端，再撤登记行，最后在 `withProtectionReservation` 内执行 `git worktree remove`（目录已不存在时用 `git worktree remove -- <path>` 只移除这一条 Git 登记，不跑会清掉全部失效登记的 `prune`）。依赖该目录的其他主会话必须已被用户归档；归档本身不释放保护 claim，必须迁移 cwd 才行。有未提交改动或只有游离 HEAD 才可达的提交时必须强制确认，且确认的数字须与锁内重新测得的完全一致；`git status` 失败、被杀或超时按阻塞处理，不当作干净。删除要求请求者自己的 checkout 健康：目录已被外部删掉的会话只能从同仓库的另一个会话发起删除。目标路径必须是 Git 登记的 worktree、有 NarraFork owner 行、或位于 `<主工作树>/.worktrees/` 下，否则拒绝——`rows` 退役仍会关终端、搬会话，不能对任意目录执行。`storage-service` 的自动维护仍然永不删除无记录目录，两者不冲突。
 - **容器**：Podman 只用于插件与基准测试；设置页“工作区与容器”提供检测与安装。
-- **终端管理**：Unix 用 `Bun.Terminal`，Windows 用 `bun-pty`，统一 `TerminalRuntime` 接口；可选 dtach；生命周期绑定服务器进程。
+- **终端管理**：Unix 用 `Bun.Terminal`，Windows 用 `bun-pty`，统一 `TerminalRuntime` 接口；本地终端在本机执行器可用时跑在它的会话里（跨重启存活），否则直连、生命周期绑定服务器进程；不再新建 dtach 终端，旧版建的仍能重新接上直到结束。
 - **项目页**：`/projects/$projectId` 列出目录与会话（按链接表过滤，任何角色的链接都算）。
 - **文件写入与回退**：受控文件 IO 使用 [server/services/file-write-queue.ts](server/services/file-write-queue.ts) 的进程内单文件队列；[server/services/file-change-runtime.ts](server/services/file-change-runtime.ts) 分别报告实际写入结果与历史可用性。文件恢复由 [server/services/revert-transaction-service.ts](server/services/revert-transaction-service.ts) 逐项执行，部分成功保留，消息 COW 在文件恢复完整成功后单独提交。旧持久屏障、管理员解锁及补偿链已退役。本地会话不保留文件历史，也不能恢复文件：`isFileHistoryEnabledForDevice`（`shared/file-change-protocol.ts`）只对远程设备为真，本地请求恢复返回 409 `FILE_HISTORY_DISABLED`。整树快照已不再抓取（本地被文件历史关闭挡住，远程设备未实现）；`workspace.treeSnapshotsEnabled` 是不起作用的兼容字段。
 - **叙述者服务拆分**：narrator-service / -session / -executor / -subagent / -context / -prompt / -title / -recovery / -event-handler。

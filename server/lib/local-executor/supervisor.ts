@@ -4,7 +4,7 @@
  * The executor listens on a Unix socket in a directory private to this user and
  * authenticates NarraFork with the direct-mode HMAC handshake, keyed by a token
  * only this user can read. It is started in its own session (setsid), so it
- * outlives the NarraFork process that started it, like a dtach socket: a
+ * outlives the NarraFork process that started it: a
  * restarted NarraFork reconnects to the same executor, whose sessions kept
  * running. NarraFork never stops it.
  *
@@ -28,6 +28,7 @@ import {
 	open,
 	readFile,
 	rename,
+	rm,
 	stat,
 	truncate,
 	writeFile,
@@ -35,10 +36,13 @@ import {
 import { connect } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { EXECUTOR_REEXEC_FEATURE } from "../../../shared/executor-protocol";
 import {
 	getLocalExecutorDialState,
+	hasDeviceProtocolFeature,
 	isDeviceOnline,
 	type LocalExecutorCredential,
+	sendRpc,
 	startLocalExecutorDial,
 	stopLocalExecutorDial,
 } from "../../services/device-connection-service";
@@ -80,6 +84,8 @@ const START_WAIT_MS = 15_000;
 /** Restart budget after unexpected exits: at most this many starts per window. */
 const MAX_STARTS_PER_WINDOW = 3;
 const START_WINDOW_MS = 10 * 60_000;
+/** How long an executor that accepted executor.reexec gets to exec (it replies first). */
+const UPGRADE_EXEC_WAIT_MS = 5_000;
 /** How long the connection may stay down before the executor is presumed gone. */
 const OFFLINE_GRACE_MS = 3_000;
 
@@ -92,7 +98,16 @@ export interface ProcessRecord {
 	digest: string;
 	source: "embedded" | "built";
 	startedAt: string;
+	/** SHA-256 of the program file it runs; absent in records written before upgrades. */
+	programSha256?: string;
+	/** When it last replaced its program in place. */
+	upgradedAt?: string;
 }
+
+/** What upgradeIfStale did. */
+export type LocalExecutorUpgrade =
+	| { outcome: "current" | "upgraded" | "offline" }
+	| { outcome: "unsupported" | "unavailable" | "declined" | "failed"; reason: string };
 
 /** An executor this side started. */
 export interface SpawnedExecutor {
@@ -117,6 +132,11 @@ export interface SupervisorDeps {
 	isOnline?: () => boolean;
 	/** Resolves true once the endpoint is online, false after `timeoutMs`. */
 	waitOnline?: (timeoutMs: number) => Promise<boolean>;
+	/** Resolves true once the endpoint is offline, false after `timeoutMs`. */
+	waitOffline?: (timeoutMs: number) => Promise<boolean>;
+	hasFeature?: (feature: string) => boolean;
+	rpc?: (method: "executor.reexec", params: Record<string, unknown>) => Promise<unknown>;
+	fileSha256?: (path: string) => Promise<string>;
 	now?: () => number;
 	platform?: NodeJS.Platform;
 }
@@ -234,20 +254,45 @@ function defaultSpawnExecutor(
 	return { pid: child.pid, hasExited: () => exited };
 }
 
-function defaultWaitOnline(timeoutMs: number): Promise<boolean> {
-	if (isDeviceOnline(LOCAL_EXECUTOR_ENDPOINT_ID)) return Promise.resolve(true);
+function waitForStatus(wanted: "online" | "offline", timeoutMs: number): Promise<boolean> {
+	const reached = () => isDeviceOnline(LOCAL_EXECUTOR_ENDPOINT_ID) === (wanted === "online");
+	if (reached()) return Promise.resolve(true);
 	return new Promise((resolve) => {
 		const onStatus = (event: { deviceId: string; status: string }) => {
-			if (event.deviceId === LOCAL_EXECUTOR_ENDPOINT_ID && event.status === "online") finish(true);
+			if (event.deviceId === LOCAL_EXECUTOR_ENDPOINT_ID && event.status === wanted) finish(true);
 		};
-		const timer = setTimeout(() => finish(isDeviceOnline(LOCAL_EXECUTOR_ENDPOINT_ID)), timeoutMs);
-		const finish = (online: boolean) => {
+		const timer = setTimeout(() => finish(reached()), timeoutMs);
+		const finish = (result: boolean) => {
 			clearTimeout(timer);
 			eventBus.off("device:status", onStatus);
-			resolve(online);
+			resolve(result);
 		};
 		eventBus.on("device:status", onStatus);
 	});
+}
+
+const defaultWaitOnline = (timeoutMs: number) => waitForStatus("online", timeoutMs);
+const defaultWaitOffline = (timeoutMs: number) => waitForStatus("offline", timeoutMs);
+
+async function sha256File(path: string): Promise<string> {
+	return createHash("sha256")
+		.update(await readFile(path))
+		.digest("hex");
+}
+
+/**
+ * Replaces the record atomically: it is how a later NarraFork knows to reconnect
+ * to a running executor, so an interrupted write must leave the previous one.
+ */
+export async function writeProcessRecord(path: string, record: ProcessRecord): Promise<void> {
+	const temporary = `${path}.${process.pid}.tmp`;
+	try {
+		await writeFile(temporary, `${JSON.stringify(record)}\n`, { mode: 0o600 });
+		await rename(temporary, path);
+	} catch (error) {
+		await rm(temporary, { force: true }).catch(() => {});
+		logger.warn("Could not record the local executor process", { error: String(error) });
+	}
 }
 
 async function trimLog(path: string): Promise<void> {
@@ -275,6 +320,10 @@ export class LocalExecutorSupervisor {
 	private offlineTimer: ReturnType<typeof setTimeout> | undefined;
 	private onStatus: ((event: { deviceId: string; status: string }) => void) | undefined;
 	private wanted = false;
+	private dial: { url: string; credential: LocalExecutorCredential } | undefined;
+	private upgrading: Promise<LocalExecutorUpgrade> | undefined;
+	/** Between an accepted executor.reexec and the reconnection: the drop is expected. */
+	private execInProgress = false;
 
 	constructor(deps: SupervisorDeps = {}) {
 		this.paths = deps.paths ?? localExecutorPaths();
@@ -286,6 +335,15 @@ export class LocalExecutorSupervisor {
 			stopDial: deps.stopDial ?? stopLocalExecutorDial,
 			isOnline: deps.isOnline ?? (() => isDeviceOnline(LOCAL_EXECUTOR_ENDPOINT_ID)),
 			waitOnline: deps.waitOnline ?? defaultWaitOnline,
+			waitOffline: deps.waitOffline ?? defaultWaitOffline,
+			hasFeature:
+				deps.hasFeature ??
+				((feature) => hasDeviceProtocolFeature(LOCAL_EXECUTOR_ENDPOINT_ID, feature)),
+			rpc:
+				deps.rpc ??
+				((method, params) =>
+					sendRpc(LOCAL_EXECUTOR_ENDPOINT_ID, method, params, { timeoutMs: 60_000 })),
+			fileSha256: deps.fileSha256 ?? sha256File,
 			now: deps.now ?? Date.now,
 			platform: deps.platform ?? process.platform,
 		};
@@ -297,7 +355,8 @@ export class LocalExecutorSupervisor {
 	 * an executor that goes away is started again (within a restart budget).
 	 */
 	ensure(): Promise<LocalExecutorStatus> {
-		if (this.deps.isOnline())
+		// Online through this supervisor's own dial (another's could be going away).
+		if (this.dial && this.deps.isOnline())
 			return Promise.resolve({
 				status: "ready",
 				endpointId: LOCAL_EXECUTOR_ENDPOINT_ID,
@@ -327,10 +386,14 @@ export class LocalExecutorSupervisor {
 		this.wanted = true;
 		this.watch();
 		const url = localExecutorSocketUrl(this.paths.socket);
-		// An executor started by an earlier NarraFork keeps running; prefer it.
+		this.dial = { url, credential };
+		// An executor started by an earlier NarraFork keeps running; prefer it,
+		// and bring its program up to date in place if this one is newer.
 		this.deps.startDial(url, credential);
-		if (await this.deps.waitOnline(REUSE_WAIT_MS))
+		if (await this.deps.waitOnline(REUSE_WAIT_MS)) {
+			this.upgradeInBackground();
 			return { status: "ready", endpointId: LOCAL_EXECUTOR_ENDPOINT_ID, started: false };
+		}
 		// Start one only when none can be running: a second executor must never
 		// share the first one's session records.
 		const probe = await this.deps.probeSocket(this.paths.socket);
@@ -390,17 +453,13 @@ export class LocalExecutorSupervisor {
 			// exits at once, and the one that answered is not ours to describe.
 			if (child.hasExited())
 				return { status: "ready", endpointId: LOCAL_EXECUTOR_ENDPOINT_ID, started: false };
-			const record: ProcessRecord = {
+			await writeProcessRecord(this.paths.processFile, {
 				pid: child.pid,
 				digest: binary.digest,
 				source: binary.source,
 				startedAt: new Date(now).toISOString(),
-			};
-			try {
-				await writeFile(this.paths.processFile, `${JSON.stringify(record)}\n`, { mode: 0o600 });
-			} catch (error) {
-				logger.warn("Could not record the local executor process", { error: String(error) });
-			}
+				programSha256: await this.deps.fileSha256(binary.path).catch(() => undefined),
+			});
 			logger.info("Local executor started", { pid: child.pid, source: binary.source });
 			return { status: "ready", endpointId: LOCAL_EXECUTOR_ENDPOINT_ID, started: true };
 		}
@@ -409,6 +468,103 @@ export class LocalExecutorSupervisor {
 			status: "unavailable",
 			reason: `the executor did not answer${lastError ? ` (${lastError})` : ""}; see ${this.paths.log}`,
 		};
+	}
+
+	/** Whether the connected local executor declares a protocol feature. */
+	hasFeature(feature: string): boolean {
+		return this.deps.isOnline() && this.deps.hasFeature(feature);
+	}
+
+	private upgradeInBackground(): void {
+		void this.upgradeIfStale().then((result) => {
+			if (result.outcome === "upgraded") logger.info("Local executor upgraded in place");
+			else if ("reason" in result)
+				logger.warn("Local executor not upgraded", {
+					outcome: result.outcome,
+					reason: result.reason,
+				});
+		});
+	}
+
+	/**
+	 * If the running executor's program is not this NarraFork's, replace it in
+	 * place (executor.reexec): same process, running sessions kept. Recorded in
+	 * process.json once the executor is back. An executor that predates in-place
+	 * upgrades keeps its program until it exits.
+	 */
+	upgradeIfStale(): Promise<LocalExecutorUpgrade> {
+		this.upgrading ??= this.upgrade().finally(() => {
+			this.upgrading = undefined;
+		});
+		return this.upgrading;
+	}
+
+	private async upgrade(): Promise<LocalExecutorUpgrade> {
+		const dial = this.dial;
+		if (!this.deps.isOnline() || !dial) return { outcome: "offline" };
+		const binary = await this.deps.resolveBinary();
+		if (binary.status !== "ready") return { outcome: "unavailable", reason: binary.reason };
+		let sha256: string;
+		try {
+			sha256 = await this.deps.fileSha256(binary.path);
+		} catch (error) {
+			return { outcome: "unavailable", reason: String(error) };
+		}
+		const record = await readProcessRecord(this.paths.processFile);
+		if (record?.programSha256 === sha256) return { outcome: "current" };
+		if (!this.deps.hasFeature(EXECUTOR_REEXEC_FEATURE))
+			return {
+				outcome: "unsupported",
+				reason: "the running executor cannot replace its program in place",
+			};
+		// Only from here is a dropped connection expected: an exit noticed while
+		// the program was being checked is handled as usual.
+		this.execInProgress = true;
+		try {
+			return await this.reexec(binary, sha256, record, dial);
+		} finally {
+			this.execInProgress = false;
+			// The drop was not the exec, or the new program did not come back:
+			// recover like after any exit.
+			if (this.wanted && !this.deps.isOnline()) this.scheduleOfflineCheck();
+		}
+	}
+
+	private async reexec(
+		binary: Extract<LocalExecutorBinary, { status: "ready" }>,
+		sha256: string,
+		record: ProcessRecord | null,
+		dial: { url: string; credential: LocalExecutorCredential },
+	): Promise<LocalExecutorUpgrade> {
+		try {
+			await this.deps.rpc("executor.reexec", { program: binary.path, sha256 });
+		} catch (error) {
+			// Declined (e.g. a session could not be paused): it keeps running as it was.
+			return {
+				outcome: "declined",
+				reason: error instanceof Error ? error.message : String(error),
+			};
+		}
+		if (!(await this.deps.waitOffline(UPGRADE_EXEC_WAIT_MS)))
+			return { outcome: "failed", reason: "the executor did not replace its program" };
+		// Reconnect as soon as the new program listens, not after the loop's backoff.
+		const listenDeadline = Date.now() + START_WAIT_MS;
+		while (Date.now() < listenDeadline) {
+			if ((await this.deps.probeSocket(this.paths.socket)) === "answers") break;
+			await Bun.sleep(25);
+		}
+		this.deps.startDial(dial.url, dial.credential);
+		if (!(await this.deps.waitOnline(START_WAIT_MS)))
+			return { outcome: "failed", reason: "the executor did not come back after the exec" };
+		if (record)
+			await writeProcessRecord(this.paths.processFile, {
+				...record,
+				digest: binary.digest,
+				source: binary.source,
+				programSha256: sha256,
+				upgradedAt: new Date(this.deps.now()).toISOString(),
+			});
+		return { outcome: "upgraded" };
 	}
 
 	/** Start a replacement when the connection stays down (the executor exited). */
@@ -421,18 +577,24 @@ export class LocalExecutorSupervisor {
 				this.offlineTimer = undefined;
 				return;
 			}
-			clearTimeout(this.offlineTimer);
-			this.offlineTimer = setTimeout(() => {
-				this.offlineTimer = undefined;
-				if (this.deps.isOnline()) return;
-				void this.ensure().then((result) => {
-					if (result.status === "unavailable")
-						logger.warn("Local executor unavailable", { reason: result.reason });
-				});
-			}, OFFLINE_GRACE_MS);
-			this.offlineTimer.unref?.();
+			// An upgrade in place drops the connection on purpose and reconnects itself.
+			if (!this.execInProgress) this.scheduleOfflineCheck();
 		};
 		eventBus.on("device:status", this.onStatus);
+	}
+
+	/** Once the connection has stayed down for a moment, recover (start one if needed). */
+	private scheduleOfflineCheck(): void {
+		clearTimeout(this.offlineTimer);
+		this.offlineTimer = setTimeout(() => {
+			this.offlineTimer = undefined;
+			if (!this.wanted || this.deps.isOnline()) return;
+			void this.ensure().then((result) => {
+				if (result.status === "unavailable")
+					logger.warn("Local executor unavailable", { reason: result.reason });
+			});
+		}, OFFLINE_GRACE_MS);
+		this.offlineTimer.unref?.();
 	}
 }
 

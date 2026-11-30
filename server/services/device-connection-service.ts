@@ -287,6 +287,25 @@ export class DeviceConnectionChangedError extends Error {
 	}
 }
 
+/** The device answered the call with an error: it was received and refused. */
+export class DeviceRpcError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "DeviceRpcError";
+	}
+}
+
+/**
+ * The call was sent but no answer came in time. The device may still carry it
+ * out: cancelling does not undo work it already started.
+ */
+export class DeviceRpcTimeoutError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "DeviceRpcTimeoutError";
+	}
+}
+
 export class DeviceCapabilityError extends Error {
 	constructor(deviceId: string, feature: string) {
 		super(`Remote device ${deviceId} connection lacks required feature ${feature}`);
@@ -447,7 +466,11 @@ export function sendRpc(
 			: setTimeout(() => {
 					cleanupPending(conn, id);
 					sendCancel(conn, id);
-					reject(new Error(`RPC ${method} to device ${deviceId} timed out after ${timeoutMs}ms`));
+					reject(
+						new DeviceRpcTimeoutError(
+							`RPC ${method} to device ${deviceId} timed out after ${timeoutMs}ms`,
+						),
+					);
 				}, timeoutMs);
 
 		const pending: PendingRpc = {
@@ -834,7 +857,7 @@ function handleRpcResult(conn: DeviceConnection, frame: RpcResultFrame): void {
 	if (frame.ok) {
 		pending.resolve(frame.result);
 	} else {
-		pending.reject(new Error(frame.error ?? "Remote RPC failed"));
+		pending.reject(new DeviceRpcError(frame.error ?? "Remote RPC failed"));
 	}
 }
 

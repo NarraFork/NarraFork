@@ -29,6 +29,11 @@ type Process interface {
 	Close() error
 }
 
+// PIDReporter is a Process that can name its operating-system process.
+type PIDReporter interface {
+	PID() int
+}
+
 // DeadlineReporter is implemented by a Process that enforces its own deadline;
 // TimedOut, read after Wait, reports whether the deadline stopped it.
 type DeadlineReporter interface {
@@ -60,8 +65,12 @@ func DefaultLimits() Limits {
 }
 
 var (
-	ErrNotFound      = errors.New("session not found")
-	ErrExists        = errors.New("session already exists")
+	ErrNotFound = errors.New("session not found")
+	ErrExists   = errors.New("session already exists")
+	// ErrStarting: the id is reserved by an Open still starting its process (for
+	// example resolving its working directory). Not "already exists": nothing runs
+	// yet, so a caller retrying a lost open waits and asks again.
+	ErrStarting      = errors.New("session is still starting")
 	ErrTooMany       = errors.New("too many sessions")
 	ErrExited        = errors.New("session has exited")
 	ErrInvalidID     = errors.New("invalid session id")
@@ -101,6 +110,14 @@ type Session struct {
 	log              *sessionLog
 	storageErr       error
 
+	// readDone is closed when the reader has stopped for good (output ended).
+	readDone chan struct{}
+	// Pausing the reader for a handoff (handoff.go).
+	readerMu     sync.Mutex
+	readerParked chan struct{}
+	readerResume chan struct{}
+	readerPauser Pauser
+
 	writeMu  sync.Mutex
 	seen     map[string]struct{}
 	seenList []string
@@ -117,6 +134,11 @@ func (s *Session) info() Info {
 		StartedAt: s.startedAt.UTC().Format(time.RFC3339Nano),
 		FirstSeq:  first,
 		EndSeq:    end,
+	}
+	if r, ok := s.proc.(PIDReporter); ok && !s.exited {
+		if pid := r.PID(); pid > 0 {
+			info.Pid = &pid
+		}
 	}
 	if s.exited {
 		code := s.exitCode
@@ -150,6 +172,12 @@ type Manager struct {
 	sessions map[string]*Session
 	closed   bool
 	store    *DiskStore
+	// handingOff: PrepareHandoff froze the manager for an in-place exec.
+	handingOff    bool
+	handoffPaused []*Session
+	// reapGate is held shared while an exit is reaped and recorded, and
+	// exclusively by a handoff, so no exit is reaped without being recorded.
+	reapGate sync.RWMutex
 }
 
 // NewManager returns an empty manager.
@@ -183,11 +211,21 @@ func (m *Manager) UseStore(st *DiskStore) error {
 	if err != nil {
 		return err
 	}
+	return m.useRestored(st, restored)
+}
+
+// useRestored installs st and registers the restored sessions; adopted ones
+// (handoff.go) are registered as they are.
+func (m *Manager) useRestored(st *DiskStore, restored []restoredSession) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.store = st
 	for _, r := range restored {
 		if _, ok := m.sessions[r.meta.SessionID]; ok {
+			continue
+		}
+		if r.adopted != nil {
+			m.sessions[r.meta.SessionID] = r.adopted
 			continue
 		}
 		m.sessions[r.meta.SessionID] = &Session{
@@ -240,9 +278,18 @@ func (m *Manager) Open(id, kind string, start func() (Process, error)) (Info, er
 		m.mu.Unlock()
 		return Info{}, errors.New("executor is shutting down")
 	}
-	m.sweepLocked()
-	if _, ok := m.sessions[id]; ok {
+	if m.handingOff {
 		m.mu.Unlock()
+		return Info{}, errors.New("executor is being upgraded; retry shortly")
+	}
+	m.sweepLocked()
+	if existing, ok := m.sessions[id]; ok {
+		// Read under the lock: the starting Open publishes proc under it.
+		starting := existing.proc == nil
+		m.mu.Unlock()
+		if starting {
+			return Info{}, ErrStarting
+		}
 		return Info{}, ErrExists
 	}
 	if len(m.sessions) >= m.limits.MaxSessions {
@@ -310,6 +357,7 @@ func (m *Manager) Open(id, kind string, start func() (Process, error)) (Info, er
 // a background descendant may hold the terminal open indefinitely).
 func (m *Manager) run(s *Session) {
 	readDone := make(chan struct{})
+	s.readDone = readDone
 	go func() {
 		defer close(readDone)
 		buf := make([]byte, 32<<10)
@@ -327,13 +375,29 @@ func (m *Manager) run(s *Session) {
 					}
 				}
 			}
+			if errors.Is(err, ErrPaused) {
+				// Everything read is recorded; a handoff may now take the output over.
+				<-s.park()
+				continue
+			}
 			if err != nil {
 				return
 			}
 		}
 	}()
 	go func() {
-		code := s.proc.Wait()
+		var code int
+		if w, ok := s.proc.(ExitWaiter); ok {
+			// Exited but not yet reaped: once a handoff holds the gate, the new image
+			// reaps it instead, so its exit is never reaped without being recorded.
+			w.WaitExited()
+			m.reapGate.RLock()
+			code = s.proc.Wait()
+		} else {
+			// Cannot wait without reaping (and cannot be handed over either).
+			code = s.proc.Wait()
+			m.reapGate.RLock()
+		}
 		select {
 		case <-readDone:
 		case <-time.After(m.limits.DrainAfter):
@@ -363,6 +427,7 @@ func (m *Manager) run(s *Session) {
 		s.mu.Unlock()
 		// Exit facts are visible before attachers observe end of output.
 		s.journal.Close()
+		m.reapGate.RUnlock()
 		if release {
 			m.forget(s)
 		}
@@ -381,6 +446,13 @@ func (m *Manager) get(id string) (*Session, error) {
 
 // Info returns one session's state.
 func (m *Manager) Info(id string) (Info, error) {
+	m.mu.Lock()
+	reserved, ok := m.sessions[id]
+	starting := ok && reserved.proc == nil
+	m.mu.Unlock()
+	if starting {
+		return Info{}, ErrStarting
+	}
 	s, err := m.get(id)
 	if err != nil {
 		return Info{}, err

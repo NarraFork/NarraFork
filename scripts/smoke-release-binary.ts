@@ -640,9 +640,7 @@ export async function smokePty(
 	token: string,
 	scope: SmokeProcessScope,
 ): Promise<void> {
-	// Exercise the direct native PTY; never leave a dtach daemon outside the owned process tree.
-	if (process.platform !== "win32" && Bun.which("dtach", { PATH: scope.env.PATH }))
-		throw new Error("Native release smoke requires dtach absent from runner PATH");
+	// Exercises the direct native PTY: the smoke's settings turn the local executor off.
 	const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
 	const terminal = JSON.parse(
 		(
@@ -873,6 +871,9 @@ export async function smokeReleaseBinary(
 			JSON.stringify({
 				// Startup reads this setting, not BROWSER; detached desktop browsers escape smoke ownership.
 				server: { openBrowser: "off" },
+				// Terminals use a direct PTY: a local executor would be a detached daemon
+				// outside the smoke's process tree.
+				workspace: { localExecutor: false },
 				vnet: { enabled: false, udp: { enabled: false, host: "127.0.0.1", port: 0 } },
 			}),
 			{ flag: "wx", mode: 0o600 },

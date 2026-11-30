@@ -23,7 +23,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "b
 import { eq, inArray } from "drizzle-orm";
 import { Hono } from "hono";
 import { db } from "../../db";
-import { aclGrants, narrators, terminals, users } from "../../db/schema";
+import { aclGrants, executorSessionCleanups, narrators, terminals, users } from "../../db/schema";
 import { browserTool } from "../../lib/agent/tools/browser";
 import { terminalTool } from "../../lib/agent/tools/terminal";
 import type { ToolContext } from "../../lib/agent/types";
@@ -32,6 +32,7 @@ import "../../lib/browser/session";
 import { AppError } from "../../lib/errors";
 import { eventBus } from "../../lib/event-bus";
 import { generateId } from "../../lib/id";
+import { LOCAL_EXECUTOR_ENDPOINT_ID } from "../../lib/local-executor/endpoint";
 import { withRuntimePolicyTrait } from "../../lib/runtime-policy-trait";
 import { terminalRoutes } from "../../routes/terminals";
 import { handleTerminalWS, settleTerminalAccessSweep } from "../../websocket/terminal-ws";
@@ -49,6 +50,7 @@ import {
 	resolveRuntimePolicy,
 	withDelegationDepth,
 } from "../agent-runtime/policy";
+import * as deviceConnections from "../device-connection-service";
 import { resolvePermissionDecision } from "../narrator-permission";
 import { narratorService } from "../narrator-service";
 import { interruptAndArchiveSubagent } from "../subagent-lifecycle";
@@ -559,6 +561,49 @@ describe("closing", () => {
 		expect(terminalService.getActiveBuffer(pty)).toBeUndefined();
 		expect(tab.closed).toBe(true);
 		expect(sessionCount(worker.id)).toBe(0);
+	});
+
+	test("deleting a narrator stops the shells of its executor-backed terminals", async () => {
+		const root = await primary();
+		const local = generateId();
+		await db.insert(terminals).values({
+			id: local,
+			narratorId: root,
+			name: "local-executor shell",
+			cwd: process.cwd(),
+			status: "running",
+			executorSessionId: `nf-term-${local}`,
+			createdAt: new Date().toISOString(),
+		});
+		const online = spyOn(deviceConnections, "isDeviceOnline").mockReturnValue(false);
+		const rpc = spyOn(deviceConnections, "sendRpc").mockResolvedValue({});
+		try {
+			await db.update(narrators).set({ status: "archived" }).where(eq(narrators.id, root));
+			await narratorService.remove(root);
+			// The executor is away: the stop is kept with the delete, not lost with the row.
+			const pending = await db
+				.select()
+				.from(executorSessionCleanups)
+				.where(eq(executorSessionCleanups.sessionId, `nf-term-${local}`));
+			expect(pending).toEqual([expect.objectContaining({ deviceId: LOCAL_EXECUTOR_ENDPOINT_ID })]);
+			// Delivered when it is back.
+			online.mockReturnValue(true);
+			eventBus.emit({
+				type: "device:status",
+				deviceId: LOCAL_EXECUTOR_ENDPOINT_ID,
+				status: "online",
+			});
+			for (let i = 0; i < 100 && !rpc.mock.calls.length; i++) await Bun.sleep(10);
+			expect(rpc.mock.calls[0]?.slice(0, 3)).toEqual([
+				LOCAL_EXECUTOR_ENDPOINT_ID,
+				"session.kill",
+				{ sessionId: `nf-term-${local}`, release: true },
+			]);
+		} finally {
+			online.mockRestore();
+			rpc.mockRestore();
+			await db.delete(executorSessionCleanups);
+		}
 	});
 
 	test("a primary's resources are never closed by the subagent paths", async () => {

@@ -80,11 +80,6 @@ export function getHome(): string {
 
 // ── Capability queries ──────────────────────────────────────────────────────
 
-/** Whether the platform can run dtach (Unix-socket based session persistence). */
-export function supportsDtach(): boolean {
-	return !IS_WINDOWS;
-}
-
 /** Human-readable reason for disabling local container management, if disabled. */
 export function getContainerUnsupportedReason(): string | undefined {
 	if (!IS_LINUX) return "Container management is only supported on Linux";

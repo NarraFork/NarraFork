@@ -20,6 +20,9 @@ const (
 	// FeatureSessionExecV1 advertises `session.open { kind: "exec" }`: a shell
 	// command without a terminal in the same durable session model.
 	FeatureSessionExecV1 = protocol.FeatureSessionExecV1
+	// FeatureSessionExecExactV1 advertises that exec sessions run `cmd` as the argv
+	// and honor `exactEnv`.
+	FeatureSessionExecExactV1 = protocol.FeatureSessionExecExactV1
 	// FeatureSessionJournalDiskV1 advertises that session output and exit facts
 	// are recorded on disk and survive an executor restart.
 	FeatureSessionJournalDiskV1 = protocol.FeatureSessionJournalDiskV1
@@ -70,22 +73,33 @@ func (h *Handlers) SessionOpen(params map[string]any) (any, error) {
 	if p.Kind != "" && p.Kind != "pty" && p.Kind != "exec" {
 		return nil, fmt.Errorf("unsupported session kind %q", p.Kind)
 	}
-	cwd, err := h.guardedExistingPath(map[string]any{"cwd": p.Cwd}, "cwd")
-	if err != nil {
-		return nil, err
-	}
+	// The working directory is resolved only once the id is reserved (in the start
+	// functions below): resolving it can block (a slow mount), and a stop that
+	// arrives meanwhile must find the session starting, not "not found", or the
+	// command would start after its owner gave it up.
 	if p.Kind == "exec" {
-		if p.Command == "" {
-			return nil, fmt.Errorf("missing command")
+		// The caller's own argv (the local NarraFork runs its shell exactly as it
+		// would itself), or the command through the login shell's -c.
+		argv := p.Cmd
+		if len(argv) == 0 {
+			if p.Command == "" {
+				return nil, fmt.Errorf("missing command")
+			}
+			shell, shellArgs := loginShell(p.Command)
+			argv = append([]string{shell}, shellArgs...)
 		}
-		shell, shellArgs := loginShell(p.Command)
-		env := commandEnvWith(p.FreshEnv, p.Env)
+		env := commandEnvWith(p.FreshEnv, p.ExactEnv, p.Env)
 		// The executor enforces the deadline itself, so it holds while NarraFork is
 		// away; 0 means no deadline.
 		timeout := time.Duration(valueOr(p.TimeoutMs, 0)) * time.Millisecond
-		return m.Open(p.SessionID, "exec", func() (session.Process, error) {
-			return startExecProcess(append([]string{shell}, shellArgs...), cwd, env, timeout)
+		info, err := m.Open(p.SessionID, "exec", func() (session.Process, error) {
+			cwd, err := resolveSessionCwd(h, p.Cwd)
+			if err != nil {
+				return nil, err
+			}
+			return startExecProcess(argv, cwd, env, timeout)
 		})
+		return openReporting(p, info, err)
 	}
 	cmdArgs := p.Cmd
 	if len(cmdArgs) == 0 {
@@ -94,10 +108,36 @@ func (h *Handlers) SessionOpen(params map[string]any) (any, error) {
 	}
 	cols := uint16(valueOr(p.Cols, 80))
 	rows := uint16(valueOr(p.Rows, 24))
-	env := commandEnvWith(false, p.Env)
-	return m.Open(p.SessionID, "pty", func() (session.Process, error) {
+	// freshEnv: the caller sends the whole environment (the local NarraFork, whose
+	// own may have changed since it started this executor), not changes to ours.
+	env := commandEnvWith(p.FreshEnv, p.ExactEnv, p.Env)
+	info, err := m.Open(p.SessionID, "pty", func() (session.Process, error) {
+		cwd, err := resolveSessionCwd(h, p.Cwd)
+		if err != nil {
+			return nil, err
+		}
 		return startPtyProcess(cmdArgs, cwd, env, cols, rows)
 	})
+	return openReporting(p, info, err)
+}
+
+// openReporting answers "still starting" only to callers that asked for it
+// (reportStarting); an older NarraFork knows only "already exists", which it
+// adopts and later cleans up like any session it owns.
+func openReporting(p *protocol.SessionOpenParams, info session.Info, err error) (any, error) {
+	if errors.Is(err, session.ErrStarting) && !p.ReportStarting {
+		return nil, session.ErrExists
+	}
+	if err != nil {
+		return nil, err
+	}
+	return info, nil
+}
+
+// resolveSessionCwd checks a session's working directory against the path guard;
+// a variable so tests can hold it.
+var resolveSessionCwd = func(h *Handlers, cwd string) (string, error) {
+	return h.guardedExistingPath(map[string]any{"cwd": cwd}, "cwd")
 }
 
 func valueOr(v *int64, def int64) int64 {

@@ -1034,6 +1034,12 @@ export interface NarraForkSettings {
 		 * `chapters.treeSnapshotsEnabled`; still migrated on load.
 		 */
 		treeSnapshotsEnabled: boolean;
+		/**
+		 * Local terminals and background commands run in sessions of the local
+		 * executor (they outlive NarraFork restarts and executor upgrades) when it is
+		 * available; otherwise in this process (they don't). Default true.
+		 */
+		localExecutor?: boolean;
 	};
 	/** Independent retention policies. A null horizon never expires historical content. */
 	storageRetention: StorageRetentionSettings;

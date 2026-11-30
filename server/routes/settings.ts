@@ -653,7 +653,10 @@ export const updateSettingsSchema = z
 			.partial()
 			.optional(),
 		storageRetention: storageRetentionPatchSchema.optional(),
-		workspace: z.object({ treeSnapshotsEnabled: z.boolean() }).partial().optional(),
+		workspace: z
+			.object({ treeSnapshotsEnabled: z.boolean(), localExecutor: z.boolean() })
+			.partial()
+			.optional(),
 		outline: z.object({ enabled: z.boolean() }).partial().optional(),
 		narratorBlocks: z
 			.object({

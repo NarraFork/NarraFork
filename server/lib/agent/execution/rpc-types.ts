@@ -169,6 +169,7 @@ export type RpcMethod =
 	| "session.info"
 	| "session.list"
 	| "session.release"
+	| "executor.reexec"
 	| "transfer.begin"
 	| "transfer.stat"
 	| "transfer.ack"
@@ -417,6 +418,7 @@ export interface GitDiffResult {
 // generated from the same schemas).
 export {
 	SESSION_DURABLE_FEATURE,
+	SESSION_EXEC_EXACT_FEATURE,
 	SESSION_EXEC_FEATURE,
 	SESSION_JOURNAL_DISK_FEATURE,
 	type SessionAttachParams,
