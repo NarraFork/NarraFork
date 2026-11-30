@@ -1690,7 +1690,7 @@ export async function prepareNarratorCreation(
 	}
 
 	// Setup Assistant: a specialized standalone narrator that installs the system
-	// dependencies NarraFork needs (git / rg / dtach). It preinstalls Terminal
+	// dependencies NarraFork needs (git / rg). It preinstalls Terminal
 	// because package managers often want a PTY. Its dependency briefing is
 	// rendered by the caller and passed in as `systemPrompt`; the fallback below
 	// only covers callers that supply none.

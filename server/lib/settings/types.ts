@@ -1035,9 +1035,9 @@ export interface NarraForkSettings {
 		 */
 		treeSnapshotsEnabled: boolean;
 		/**
-		 * Local terminals run in sessions of the local executor (they outlive
-		 * NarraFork restarts and executor upgrades) when it is available; dtach
-		 * otherwise. Default true; false keeps the dtach path.
+		 * Local terminals and background commands run in sessions of the local
+		 * executor (they outlive NarraFork restarts and executor upgrades) when it is
+		 * available; otherwise in this process (they don't). Default true.
 		 */
 		localExecutor?: boolean;
 	};

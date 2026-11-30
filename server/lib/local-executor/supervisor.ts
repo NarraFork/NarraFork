@@ -4,7 +4,7 @@
  * The executor listens on a Unix socket in a directory private to this user and
  * authenticates NarraFork with the direct-mode HMAC handshake, keyed by a token
  * only this user can read. It is started in its own session (setsid), so it
- * outlives the NarraFork process that started it, like a dtach socket: a
+ * outlives the NarraFork process that started it: a
  * restarted NarraFork reconnects to the same executor, whose sessions kept
  * running. NarraFork never stops it.
  *

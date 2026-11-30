@@ -1,7 +1,7 @@
 ---
 id: platform.terminal
 title: 终端运行时
-summary: PTY 抽象（Bun.Terminal / bun-pty）、dtach、终端生命周期。
+summary: PTY 抽象（Bun.Terminal / bun-pty）、本机执行器会话、遗留 dtach 终端、终端生命周期。
 anchors:
   - server/services/terminal-view-service.ts
   - server/terminal/
@@ -39,15 +39,15 @@ keywords:
   - 孤儿终端
   - /api/admin/terminals
 status: draft
-verified_at: 860affce2f204af50529b264f0fb7ba598e06be1
+verified_at: 543e7851886485d45cbccbbb6dde48d5bce4b628
 ---
 # 终端运行时
 
-交互式终端：服务端持有 PTY，经 `/ws/terminal` 与浏览器双向传输，滚动缓冲落盘，在本机执行器会话或 dtach 下可跨服务重启存活。
+交互式终端：服务端持有 PTY，经 `/ws/terminal` 与浏览器双向传输，滚动缓冲落盘，在执行器会话里（本机执行器或远程设备）可跨服务重启存活；更早版本建的 dtach 终端仍能重新接上直到结束，新终端不再用 dtach。
 
 ## 关键规则
 - 统一接口 `TerminalRuntime`（`write/resize/close/kill/pid/exited/ready?`），`terminal-service` 不直接碰平台 PTY API（`server/terminal/runtime.ts`）。
-- 创建时的后端选择顺序（`services/terminal-service.ts` 创建函数）：带 `deviceId` 走远程设备（需设备支持 `pty.ready-stream.v1`，先完成全部授权/能力检查再产生副作用）——设备还声明 `session.durable.v1` 时走执行器会话（`remote-session.ts:spawnRemoteSession`），否则走旧的 `pty.open`（`runtime-remote.ts`）；本地终端先试本机执行器（设置 `workspace.localExecutor` 默认开、非 Windows：`local-executor/availability.ts:localExecutorEndpointWithin` 动态加载 supervisor 并 `ensure()`，最多等 3 秒，就绪且声明 `session.durable.v1` 才用，否则这一个终端不用、后台继续启动供之后的终端用），会话在执行器里打开（登录 shell、本地 cwd、`envWithAmbientProxy` 的完整环境去掉未定义项，带 `freshEnv` 取代执行器自己的环境，后者可能是更早的 NarraFork 启动时的），打开失败就带 `avoidLocalExecutor` 重新走后面的路径；再否则本机装有 dtach 就走 dtach；否则直连——win32 用 `bun-pty`（`runtime-pty.ts:spawnPortablePty`），Unix 用 `Bun.Terminal`（`runtime-bun.ts`），`Bun.Terminal` 创建失败时回退到 `bun-pty`。
+- 创建时的后端选择顺序（`services/terminal-service.ts` 创建函数）：带 `deviceId` 走远程设备（需设备支持 `pty.ready-stream.v1`，先完成全部授权/能力检查再产生副作用）——设备还声明 `session.durable.v1` 时走执行器会话（`remote-session.ts:spawnRemoteSession`），否则走旧的 `pty.open`（`runtime-remote.ts`）；本地终端先试本机执行器（设置 `workspace.localExecutor` 默认开、非 Windows：`local-executor/availability.ts:localExecutorEndpointWithin` 动态加载 supervisor 并 `ensure()`，最多等 3 秒，就绪且声明 `session.durable.v1` 才用，否则这一个终端不用、后台继续启动供之后的终端用），会话在执行器里打开（登录 shell、本地 cwd、`envWithAmbientProxy` 的完整环境去掉未定义项，带 `freshEnv` 取代执行器自己的环境，后者可能是更早的 NarraFork 启动时的），打开失败就带 `avoidLocalExecutor` 重新走后面的路径；否则直连（不跨重启；不再新建 dtach 终端）——win32 用 `bun-pty`（`runtime-pty.ts:spawnPortablePty`），Unix 用 `Bun.Terminal`（`runtime-bun.ts`），`Bun.Terminal` 创建失败时回退到 `bun-pty`。
 - 执行器会话终端：会话 ID 固定为 `nf-term-<终端id>`（`remote-session.ts:terminalSessionId`），存进 `terminals.executor_session_id`（旧 `pty.open` 远程终端、dtach 和直连终端为 NULL）。本机执行器的终端 `device_id` 为 NULL：有会话 ID 没有设备即本机执行器（`executorEndpointOf`），清理记录里写它的端点 ID `local-executor`。只有本机执行器的终端才把执行器报告的会话 pid（`SessionInfo.pid`，`trackPid` 时取自 open 结果、每次重新附着前的 `session.info`，放在 `sessionPid`）当作 shell pid 给进程列表（`localSessionPid`）；设备上的 pid 在本机没有意义，远程会话不取。shell 属于执行器进程，不随连接或 NarraFork 进程结束：
   - 设备断线（`DeviceOfflineError` / `DeviceConnectionChangedError`）时运行时等 `device:status` 上线事件，再以已消费的字节数 `session.attach { since }` 续读；其他错误（会话不存在、执行器缺特性、序号越界）和 `device:revoked` 结束终端。
   - 输入按顺序逐条发送，每条带固定 `writeId`，断线重发由执行器去重；设备不在时排队，上限 1 MiB，超出的输入丢弃并记警告。
@@ -58,11 +58,11 @@ verified_at: 860affce2f204af50529b264f0fb7ba598e06be1
 - `BufferManager.append(data, streamSeq?)`：带编号的来源（执行器会话）在 xterm 解析完一批后记下位置，落盘快照写 `streamSeq`，`loadFromDisk` 读回为 `restoredStreamSeq`；不带编号的来源不写这个字段（`buffer-manager.ts`）。关机时立刻存（暂存里还没写回的输出留在续读里，由恢复后的 Watch 检查）。
 - 快照锚点（只在带编号的缓冲上）：`setDurableAnchor(id, cursor, data)` 让读取游标随每次快照存下来（`anchors`：起点行号与该行文本、观察末行、`prefixUnknown`、`data()` 在那次保存时返回的 JSON；起点行已滚出 scrollback 时存 `null`，恢复成"起点已丢失"）。游标还带着旧布局的帧、登记后改过布局、`data()` 返回 undefined 或超过 `MAX_DURABLE_ANCHOR_DATA_CHARS` 时不存；最多 `MAX_DURABLE_ANCHORS` 个。锚点是 normal 屏的行，全屏程序占着 alternate 屏时照样保存，并记下序列化里 normal 部分的长度（`anchorsAt`）。`loadFromDisk` 回放到 normal 部分结束（没有 `anchorsAt` 就是全部）、在新输出之前按行号重建游标，再回放 alternate 屏；行文本对不上就丢弃；`takeRestoredAnchors` 只交出一次，没人用的随缓冲释放。用途是终端文本 Watch 跨重启续接（见 [命令与终端工具](../agent/tools/shell.md)）。
 - 执行器会话终端恢复时如果快照带锚点，`resumeExecutorSession` 把续读的输出整个暂存，直到重启恢复挂接完对应的 Watch（`registerRestoredWatchAnchors` 返回的 promise）。
-- dtach 仅限非 Windows：`dtachService.isAvailable()` 在 win32 恒为 false，其余平台用 `which dtach` 检测并缓存（`terminal/dtach-service.ts`）。dtach 会话以 `terminal-<id>.sock` 存放；服务端只持有 attach 进程。
+- 遗留 dtach 终端（`terminals.dtach_socket` 非空，更早版本建的）：不再新建，也不再安装或检测 dtach 依赖；还活着的照常重新 attach、查 shell pid、关闭，直到结束（`legacyDtach`）。只有重新 attach 需要 dtach 可执行文件；关闭、查进程、列出与停止孤儿 socket 只看行上的 `dtach_socket`、socket 文件和进程表；关闭未 attach 的会话要确认它已停止才标记已退出，没停住就报错、行保持 `running`。`running` 的行不算孤儿：`listOrphanSockets` 不列，`killOrphanSocket` 拒绝（409 `TERMINAL_RUNNING`），所以运行时清理不会停掉启动时保留下来的会话；关闭任何未 attach 的终端都删除它保存的输出。不自动杀掉它们——里面可能跑着 NarraFork 自己（`bun run start:dev`）。`dtachService.isAvailable()` 只在遇到这种行时才查（win32 恒为 false），会话以 `terminal-<id>.sock` 存放，服务端只持有 attach 进程（`terminal/dtach-service.ts`）。管理页列出的孤儿 socket 只能停止，不能"恢复并连入"；启动时也不再按 socket 把已退出的行复活。
 - 关闭服务时（`shutdownAll`）：dtach 终端保存缓冲、关闭 attach 进程但不杀会话，数据库状态保持 `running`；执行器会话终端保存带 `streamSeq` 的缓冲、停止读取但不杀会话，状态同样保持 `running`；直连终端和旧 `pty.open` 远程终端被杀并标记已退出（退出码 -1）。启动时 `recoverOnStartup`：
   - 有 `deviceId` 且有 `executor_session_id` 的 `running` 行：从快照的 `restoredStreamSeq` 续读（`resumeExecutorSession`）；快照没有这个字段时丢弃快照、从 0 重放设备保留的输出；设备不在线也照样恢复为已附着，等设备上线。
-  - 其余行按 dtach 处理：探测 socket 并重新 attach，探测失败则保留状态而不是删除；没有 dtach socket 的（含旧 `pty.open` 远程终端）标记已退出（`terminal-service.ts`、`dtach-recovery-probe.ts`）。`terminalService.whenStartupRecoverySettled()` 在最近一次启动恢复结束（成败皆算，无恢复则立即）后 resolve；`watch-service.ts` 靠它在 dtach 恢复完成后再重新挂接终端 Watch。
-- 因此「生命周期绑定服务器进程」只对直连终端和旧 `pty.open` 远程终端成立；dtach 终端和执行器会话终端可存活于重启。
+  - 带 dtach socket 的遗留行：探测 socket 与进程判断死活（不看本进程找不找得到 dtach），活着就重新 attach；活着但本进程没有 dtach 可执行文件时保留 `running` 不 attach，留给以后的启动或订阅；探测失败也保留状态而不是删除；其余（直连终端、旧 `pty.open` 远程终端）标记已退出（`terminal-service.ts`、`dtach-recovery-probe.ts`）。`terminalService.whenStartupRecoverySettled()` 在最近一次启动恢复结束（成败皆算，无恢复则立即）后 resolve；`watch-service.ts` 靠它在终端恢复完成后再重新挂接终端 Watch。
+- 因此「生命周期绑定服务器进程」只对直连终端和旧 `pty.open` 远程终端成立；执行器会话终端（和遗留 dtach 终端）可存活于重启。
 - 滚动缓冲由 `BufferManager` 维护（默认 80x24、scrollback 5000 行），周期性落盘，订阅时以 `scrollback` 消息回放（回放链路失败——attach 被拒、终端消失、读取已关闭——只记 debug 日志、不回放，不成为未处理拒绝：`terminal-ws.ts:subscribeToTerminal`），并有读取游标/布局快照的数量与字节上限（`terminal/buffer-manager.ts` 顶部常量如 `MAX_BUFFER_READ_CURSORS`、`MAX_LAYOUT_SNAPSHOT_BYTES`）。
 - WebSocket 协议：客户端 `subscribe/unsubscribe/input/resize/create/kill/rename`，服务端 `output/exit/error/scrollback/bufferState/created/killed/renamed`，消息体经 `terminalWsMessageSchema` 校验，订阅和创建都要通过 `terminal-access` 的权限判断（`websocket/terminal-ws.ts`）。
 - 谁能使用某个终端（跟随叙述者 ACL、独立终端只属创建者与管理员）由 `terminal-access.ts` 判断，规则见 [访问控制](../security/acl.md)。
@@ -71,7 +71,7 @@ verified_at: 860affce2f204af50529b264f0fb7ba598e06be1
 - worktree 移除时 `cleanupForWorktree` 按 id 分页扫描全部无 owner 终端（每页 500、最多 40 页），扫不完报 409 `WORKTREE_REMOVAL_TERMINAL_SCAN_INCOMPLETE`，见 [会话 worktree](../git/worktrees.md)。
 - 用户终端的 shell 环境会恢复被 NarraFork 清空的环境代理变量（`envWithAmbientProxy`）。
 
-- 前端：`useCanOpenTerminals` 复用会话 ui-summary 的 `canWrite`，不为首屏额外读 `/access`；未知/失败不允许打开。`useNarratorTerminals` 只有真实可见、document 可见且写权限已知为 true 才拉实体，key 包含 narrator/user/token，AbortSignal 贯通（单次 512 KiB，30 秒 stale/60 秒 GC）；`useTreeTerminals` 仍为详情树按需读取。ui-summary 与 WS `terminal_count_changed`、普通终端实体列表统一排除 `worktreeResourceId` 非空的资源终端。管理员页 `/settings/terminals`（`routes/settings/terminals.tsx`）管理全部终端与孤儿 dtach socket（`/api/admin/terminals/*`：列表、终止、批量终止、`kill-orphan`、`reattach-orphan`），`/admin/terminals` 只是重定向到它。
+- 前端：`useCanOpenTerminals` 复用会话 ui-summary 的 `canWrite`，不为首屏额外读 `/access`；未知/失败不允许打开。`useNarratorTerminals` 只有真实可见、document 可见且写权限已知为 true 才拉实体，key 包含 narrator/user/token，AbortSignal 贯通（单次 512 KiB，30 秒 stale/60 秒 GC）；`useTreeTerminals` 仍为详情树按需读取。ui-summary 与 WS `terminal_count_changed`、普通终端实体列表统一排除 `worktreeResourceId` 非空的资源终端。管理员页 `/settings/terminals`（`routes/settings/terminals.tsx`）管理全部终端与孤儿 dtach socket（`/api/admin/terminals/*`：列表、终止、批量终止、`kill-orphan`），`/admin/terminals` 只是重定向到它。
 
 ## 从哪读起
 - `server/services/terminal-service.ts`：创建、恢复、关闭、清理。

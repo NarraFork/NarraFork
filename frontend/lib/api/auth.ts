@@ -486,9 +486,4 @@ export const authApi = {
 		}),
 	reattachTerminal: (id: string) =>
 		request<ApiEntity>(`/admin/terminals/${id}/reattach`, { method: "POST" }),
-	reattachOrphan: (terminalId: string) =>
-		request<ApiEntity>("/admin/terminals/reattach-orphan", {
-			method: "POST",
-			body: JSON.stringify({ terminalId }),
-		}),
 };

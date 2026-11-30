@@ -90,7 +90,7 @@ export function sendToTerminal(terminalId: string, message: TerminalServerMessag
 function subscribeToTerminal(ws: TerminalWS, terminalId: string) {
 	ws.data.subscribedTerminals.add(terminalId);
 
-	// If the terminal is a dtach session that's not currently attached,
+	// If the terminal is a legacy dtach session that's not currently attached,
 	// auto-reattach so new output flows through WebSocket.
 	terminalService
 		.ensureAttached(terminalId)
