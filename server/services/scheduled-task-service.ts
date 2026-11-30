@@ -119,11 +119,16 @@ function sameTaskCwd(
 /**
  * Validate a task's run target and return the canonical device id (null = this server).
  *
- * Only a device the person saving can already see is accepted: the run executes with
- * that person's authority, so a device they cannot reach would produce a task that fails
- * on its first tick. The device also has to be online for the directory check below it,
- * which is the whole point of doing this at save time — a task whose directory is wrong
- * skips every run, and the person is still looking at the form.
+ * Every identity in `userIds` must be able to see the device. There are two: whoever is
+ * saving the task right now (they must not be able to point a task at a machine they
+ * cannot reach) and the task's creator (the run executes with THAT person's authority,
+ * so a device only the editor can see would skip every run). For a task saved by its own
+ * creator both are the same person and the check runs once.
+ *
+ * The device also has to be online for the directory check below it, which is the point
+ * of doing this at save time — a task whose directory is wrong skips every run, and the
+ * person is still looking at the form. The directory is checked once, not once per
+ * identity: both identities resolve to the same device or the save already failed.
  *
  * The canonical id is returned rather than the request value because a request may carry
  * a slug: the directory check and every later run resolve devices by id.
@@ -135,11 +140,15 @@ async function resolveTaskRunTarget(input: {
 	deviceId: string | null;
 	cwd: string | null | undefined;
 	projectId: string | null;
-	userId: string;
+	userIds: readonly string[];
 }): Promise<string | null> {
 	if (!input.deviceId) return null;
-	const resolved = await resolveCreationDevice(input.userId, input.projectId, input.deviceId);
-	if (resolved === LOCAL_DEVICE_ID) return null;
+	let resolved: string | null = null;
+	for (const userId of new Set(input.userIds)) {
+		const deviceId = await resolveCreationDevice(userId, input.projectId, input.deviceId);
+		resolved = deviceId === LOCAL_DEVICE_ID ? null : deviceId;
+	}
+	if (!resolved) return null;
 	await resolveRemoteCreationCwd(resolved, input.cwd ?? undefined);
 	return resolved;
 }
@@ -254,7 +263,7 @@ export const scheduledTaskService = {
 			cwd: input.cwd,
 			projectId,
 			// The run acts as the creator, so device visibility is theirs to prove.
-			userId: creatorId,
+			userIds: [creatorId],
 		});
 		const nextRunAt = nextCronRun(input.cronExpr, input.timezone);
 		if (!nextRunAt) throw new ValidationError("Invalid cron expression");
@@ -328,11 +337,15 @@ export const scheduledTaskService = {
 		let deviceId = requestedDeviceId;
 		if (targetChanged) {
 			await assertTaskProjectWritable(projectId, await principalForUser(actorUserId));
+			// Both the editor and the creator have to be able to use the target: the editor
+			// must not point a task at something they cannot reach, and the run itself
+			// executes with the CREATOR's authority — a device only the editor can see would
+			// save fine and then skip every run.
 			deviceId = await resolveTaskRunTarget({
 				deviceId: requestedDeviceId,
 				cwd: nextCwd,
 				projectId,
-				userId: actorUserId,
+				userIds: [existing.createdBy ?? "", actorUserId],
 			});
 		}
 

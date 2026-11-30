@@ -95,6 +95,8 @@ type FakeDevice = {
 	online: boolean;
 	slug: string;
 	defaultCwd: string;
+	/** When set, only these users see the device — a privately registered machine. */
+	visibleTo?: string[];
 };
 let devices: FakeDevice[] = [];
 
@@ -115,7 +117,10 @@ mock.module("../narrator-service", () => ({
 
 mock.module("../narrator-session", () => ({
 	...realNarratorSession,
-	resolveSessionDevices: async () => devices as never,
+	resolveSessionDevices: async (_projectId: string | null, userId: string | null) =>
+		devices.filter(
+			(device) => !device.visibleTo || (userId !== null && device.visibleTo.includes(userId)),
+		) as never,
 	sendMessage: async (narratorId: string) => {
 		lastDispatched = narratorId;
 		throw new Error("sentinel: sendMessage reached");
@@ -373,6 +378,24 @@ describe("saving a device-targeted task", () => {
 		await expect(createTask(owner, { projectId, runContext: "project" })).rejects.toThrow(
 			"No write access to this project",
 		);
+	});
+
+	test("an editor cannot point another user's task at a device its creator cannot see", async () => {
+		const creator = await makeUser();
+		const editor = await makeUser();
+		const task = await createTask(creator);
+		// The editor may use this machine; the person the run executes as may not.
+		devices = devices.map((device) =>
+			device.id === ONLINE_DEVICE ? { ...device, visibleTo: [editor] } : device,
+		);
+
+		await expect(
+			scheduledTaskService.update(
+				task.id,
+				{ deviceId: ONLINE_DEVICE, cwd: "C:\\work" },
+				{ actorUserId: editor },
+			),
+		).rejects.toThrow("Unknown or unauthorized device");
 	});
 
 	test("validates a target change against the editor, not the creator", async () => {
