@@ -218,6 +218,27 @@ describe("顺便提问面板的会话列表", () => {
 		expect((await sessionsOf("shared-main")).active.map((row) => row.canWrite)).toEqual([true]);
 	});
 
+	test("a read-only collaborator still gets the whole section", async () => {
+		// Write capability is probed in bounded batches for rows the caller does not
+		// own; a full section of them must come back as data, not as a failed list.
+		await db.insert(narrators).values([
+			session("wide-main", { visibility: "public" }),
+			...Array.from({ length: 20 }, (_, i) =>
+				session(`wide-child-${i}`, {
+					isAskInPassing: true,
+					parentNarratorId: "wide-main",
+					visibility: "public",
+					writeAudience: "owner",
+					updatedAt: `2026-10-07T00:00:${String(i).padStart(2, "0")}.000Z`,
+				}),
+			),
+		]);
+		const body = await sessionsOf("wide-main", other);
+		expect(body.active).toHaveLength(20);
+		expect(body.active.every((row) => row.canWrite === false)).toBe(true);
+		expect(body.activeTruncated).toBe(false);
+	});
+
 	test("each list stops at 20 rows and reports the overflow", async () => {
 		await db.insert(narrators).values([
 			session("busy"),

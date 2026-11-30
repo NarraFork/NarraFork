@@ -7084,17 +7084,51 @@ function askInPassingSessionResponse(
 	};
 }
 
-function pageAskInPassingSessions(
-	rows: Awaited<ReturnType<typeof rankedAskInPassingSessionRows>>,
-	canWriteById: ReadonlyMap<string, boolean>,
-) {
-	const truncated = rows.length > ASK_IN_PASSING_CHILD_ROWS_PER_PARENT;
+/** One section: the rows the client will see, and whether anything was left out. */
+function askInPassingSessionPage(rows: Awaited<ReturnType<typeof rankedAskInPassingSessionRows>>) {
 	return {
-		sessions: rows
-			.slice(0, ASK_IN_PASSING_CHILD_ROWS_PER_PARENT)
-			.map((row) => askInPassingSessionResponse(row, canWriteById.get(row.id) === true)),
-		truncated,
+		// The extra row queried past the cap is a truncation signal, not a row.
+		rows: rows.slice(0, ASK_IN_PASSING_CHILD_ROWS_PER_PARENT),
+		truncated: rows.length > ASK_IN_PASSING_CHILD_ROWS_PER_PARENT,
 	};
+}
+
+/**
+ * How many write probes may be in flight at once.
+ *
+ * A probe for a row the caller does not own resolves the row's project through a
+ * worker read, and the pool keeps only a small window of ordinary reads. Probing
+ * the whole section at once could fill that window with one panel opening and get
+ * the list itself rejected, so the probes go out in bounded batches.
+ */
+const ASK_IN_PASSING_WRITE_PROBE_BATCH = 4;
+
+/**
+ * Which of these children the caller may archive or restore.
+ *
+ * Decided with `canWriteNarrator` — the rule the archive endpoint applies — so a
+ * row never offers an action the server would refuse. A probe that cannot finish
+ * (worker pressure, aborted request) answers "not writable": that hides a button
+ * instead of failing the whole list, and the endpoint still enforces write, so the
+ * fallback can only under-offer.
+ */
+async function askInPassingWritableIds(
+	rows: Awaited<ReturnType<typeof rankedAskInPassingSessionRows>>,
+	principal: NarratorPrincipal,
+	signal: AbortSignal,
+): Promise<Map<string, boolean>> {
+	const verdicts = new Map<string, boolean>();
+	for (let start = 0; start < rows.length; start += ASK_IN_PASSING_WRITE_PROBE_BATCH) {
+		signal.throwIfAborted();
+		const batch = rows.slice(start, start + ASK_IN_PASSING_WRITE_PROBE_BATCH);
+		const settled = await Promise.allSettled(
+			batch.map((row) => canWriteNarrator(row, principal, { signal })),
+		);
+		settled.forEach((result, index) => {
+			verdicts.set(batch[index].id, result.status === "fulfilled" && result.value);
+		});
+	}
+	return verdicts;
 }
 
 /**
@@ -7166,23 +7200,24 @@ narratorRoutes.get("/:id/ask-in-passing", async (c) => {
 		rankedAskInPassingSessionRows(hostId, [hostId, narratorId], principal, false, signal),
 		rankedAskInPassingSessionRows(hostId, [hostId, narratorId], principal, true, signal),
 	]);
+	const activePage = askInPassingSessionPage(activeRows);
+	const archivedPage = askInPassingSessionPage(archivedRows);
 	// Reading a child does not imply writing to it, and the archive endpoint gates on
 	// write — so each row carries its own answer instead of letting the panel offer a
-	// button that must fail. The standing rule is the one the endpoint uses.
-	const verdicts = new Map<string, boolean>();
-	await Promise.all(
-		[...activeRows, ...archivedRows].map(async (row) => {
-			verdicts.set(row.id, await canWriteNarrator(row, principal, { signal }));
-		}),
+	// button that must fail. Only the rows actually returned are probed.
+	const canWriteById = await askInPassingWritableIds(
+		[...activePage.rows, ...archivedPage.rows],
+		principal,
+		signal,
 	);
-	const active = pageAskInPassingSessions(activeRows, verdicts);
-	const archived = pageAskInPassingSessions(archivedRows, verdicts);
+	const sessions = (rows: typeof activePage.rows) =>
+		rows.map((row) => askInPassingSessionResponse(row, canWriteById.get(row.id) === true));
 
 	return c.json({
-		active: active.sessions,
-		archived: archived.sessions,
-		activeTruncated: active.truncated,
-		archivedTruncated: archived.truncated,
+		active: sessions(activePage.rows),
+		archived: sessions(archivedPage.rows),
+		activeTruncated: activePage.truncated,
+		archivedTruncated: archivedPage.truncated,
 	});
 });
 
