@@ -6,10 +6,15 @@
  * device must be one the caller can already see (and online), and a remote directory must
  * be checked in THAT machine's grammar by that machine's own filesystem call.
  */
-import { isAbsoluteForFlavor, normalizeWorkspacePathFlavor } from "@shared/workspace-directories";
+import {
+	inferWorkspacePathFlavor,
+	isAbsoluteForFlavor,
+	normalizeWorkspacePathFlavor,
+} from "@shared/workspace-directories";
 import { LOCAL_DEVICE_ID } from "../lib/agent/execution/backend";
 import { resolveBackend } from "../lib/agent/execution/registry";
 import { ValidationError } from "../lib/errors";
+import { normalizePathKey } from "./execution-policy/path";
 import { resolveNarratorDefaultDeviceRequest, resolveSessionDevices } from "./narrator-session";
 
 /**
@@ -68,4 +73,33 @@ export async function resolveRemoteCreationCwd(
 	if (!isDirectory)
 		throw new ValidationError("Working directory does not exist or is not accessible");
 	return resolvedPath ?? normalized;
+}
+
+/**
+ * Whether two directories name the same place on one device.
+ *
+ * Compared in that device's own grammar rather than as strings: `/srv/app` and
+ * `/srv/app/` are the same directory, and so are `C:\work` and `c:/work`, while a
+ * POSIX path never equals a Windows one. A remote device that cannot be reached
+ * falls back to the grammar the path itself implies.
+ */
+export function isSameDeviceDirectory(
+	deviceId: string,
+	left: string | null | undefined,
+	right: string | null | undefined,
+): boolean {
+	const a = left?.trim();
+	const b = right?.trim();
+	if (!a || !b) return false;
+	let flavor = inferWorkspacePathFlavor(a);
+	try {
+		flavor = normalizeWorkspacePathFlavor(resolveBackend({ requested: deviceId }).pathFlavor);
+	} catch {
+		// Offline: the recorded path grammar is still the best answer we have.
+	}
+	try {
+		return normalizePathKey(a, flavor) === normalizePathKey(b, flavor);
+	} catch {
+		return false;
+	}
 }

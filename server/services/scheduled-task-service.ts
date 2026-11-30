@@ -13,7 +13,11 @@ import { NotFoundError, ValidationError } from "../lib/errors";
 import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
 import { getHome } from "../lib/platform";
-import { resolveCreationDevice, resolveRemoteCreationCwd } from "./execution-device-target";
+import {
+	isSameDeviceDirectory,
+	resolveCreationDevice,
+	resolveRemoteCreationCwd,
+} from "./execution-device-target";
 import { canWriteNarrator, type NarratorPrincipal } from "./narrator-acl";
 import { narratorService } from "./narrator-service";
 import { isLoopRunning, resolveSessionDevices, sendMessage } from "./narrator-session";
@@ -99,27 +103,71 @@ function normalizeTaskDeviceId(value: string | null | undefined): string | null 
 	return deviceId;
 }
 
+/** Whether two configured directories describe the same place on one device. */
+function sameTaskCwd(
+	deviceId: string | null,
+	left: string | null | undefined,
+	right: string | null | undefined,
+): boolean {
+	const a = left?.trim() ?? "";
+	const b = right?.trim() ?? "";
+	if (!a && !b) return true;
+	if (!a || !b) return false;
+	return isSameDeviceDirectory(deviceId ?? LOCAL_DEVICE_ID, a, b);
+}
+
 /**
- * Reject a task that could never run where it was pointed.
+ * Validate a task's run target and return the canonical device id (null = this server).
  *
- * Only a device the task's creator can already see is accepted: the run executes with
+ * Only a device the person saving can already see is accepted: the run executes with
  * that person's authority, so a device they cannot reach would produce a task that fails
  * on its first tick. The device also has to be online for the directory check below it,
  * which is the whole point of doing this at save time — a task whose directory is wrong
  * skips every run, and the person is still looking at the form.
  *
+ * The canonical id is returned rather than the request value because a request may carry
+ * a slug: the directory check and every later run resolve devices by id.
+ *
  * A remote directory is mandatory rather than defaulted: this server's home and project
  * paths do not exist on that machine, so there is nothing honest to fall back to.
  */
-async function assertTaskRunTarget(input: {
+async function resolveTaskRunTarget(input: {
 	deviceId: string | null;
 	cwd: string | null | undefined;
 	projectId: string | null;
 	userId: string;
-}): Promise<void> {
-	if (!input.deviceId) return;
-	await resolveCreationDevice(input.userId, input.projectId, input.deviceId);
-	await resolveRemoteCreationCwd(input.deviceId, input.cwd ?? undefined);
+}): Promise<string | null> {
+	if (!input.deviceId) return null;
+	const resolved = await resolveCreationDevice(input.userId, input.projectId, input.deviceId);
+	if (resolved === LOCAL_DEVICE_ID) return null;
+	await resolveRemoteCreationCwd(resolved, input.cwd ?? undefined);
+	return resolved;
+}
+
+/**
+ * Saving a task that names a project requires write access to that project.
+ *
+ * Checked before the device and directory are touched, because the device list is keyed
+ * by project: an unverified project id would otherwise become the scope that decides
+ * device visibility, and the path check's answer would reveal whether a directory exists
+ * on someone else's executor.
+ */
+async function assertTaskProjectWritable(
+	projectId: string | null,
+	principal: NarratorPrincipal,
+): Promise<void> {
+	if (!projectId) return;
+	const project = await readQuery(
+		db.query.projects.findFirst({
+			where: eq(projects.id, projectId),
+			columns: { id: true, ownerUserId: true, visibility: true },
+		}),
+		{ executionPolicy: "worker-required" },
+	);
+	if (!project) throw new ValidationError("Project not found");
+	if (!(await canWriteProject(project, principal))) {
+		throw new ValidationError("No write access to this project");
+	}
 }
 
 /**
@@ -143,8 +191,8 @@ async function assertTaskRunTarget(input: {
  * matches no owner and no grant, so such a task can only reuse a session that is
  * genuinely open to everyone, and otherwise gets a fresh narrator of its own.
  */
-async function principalForTask(task: ScheduledTask): Promise<NarratorPrincipal> {
-	const userId = task.createdBy ?? "";
+/** The live ACL principal of one user; an absent id is the empty, fail-closed principal. */
+async function principalForUser(userId: string): Promise<NarratorPrincipal> {
 	if (!userId) return { userId: "", isAdmin: false };
 	const user = await readQuery(
 		db.query.users.findFirst({
@@ -154,6 +202,10 @@ async function principalForTask(task: ScheduledTask): Promise<NarratorPrincipal>
 		{ executionPolicy: "worker-required" },
 	);
 	return { userId, isAdmin: user?.role === "admin" };
+}
+
+async function principalForTask(task: ScheduledTask): Promise<NarratorPrincipal> {
+	return principalForUser(task.createdBy ?? "");
 }
 
 export const scheduledTaskService = {
@@ -193,12 +245,16 @@ export const scheduledTaskService = {
 			throw new ValidationError("project runContext requires projectId");
 		}
 		const deviceId = normalizeTaskDeviceId(input.deviceId);
-		await assertTaskRunTarget({
+		const projectId = input.projectId ?? null;
+		const creatorId = input.createdBy ?? "";
+		// Project access first: the device and directory checks below are scoped by it.
+		await assertTaskProjectWritable(projectId, await principalForUser(creatorId));
+		const resolvedDeviceId = await resolveTaskRunTarget({
 			deviceId,
 			cwd: input.cwd,
-			projectId: input.projectId ?? null,
+			projectId,
 			// The run acts as the creator, so device visibility is theirs to prove.
-			userId: input.createdBy ?? "",
+			userId: creatorId,
 		});
 		const nextRunAt = nextCronRun(input.cronExpr, input.timezone);
 		if (!nextRunAt) throw new ValidationError("Invalid cron expression");
@@ -216,9 +272,9 @@ export const scheduledTaskService = {
 			permissionMode: input.permissionMode ?? "bypassPermissions",
 			locale: input.locale ?? DEFAULT_LOCALE,
 			runContext,
-			deviceId,
+			deviceId: resolvedDeviceId,
 			cwd: input.cwd ?? null,
-			projectId: input.projectId ?? null,
+			projectId,
 			narratorMode: input.narratorMode ?? "new",
 			cleanupPolicy: input.cleanupPolicy ?? { mode: "none" },
 			reuseNarratorId: null,
@@ -235,7 +291,18 @@ export const scheduledTaskService = {
 		return row;
 	},
 
-	async update(id: string, input: UpdateScheduledTaskInput): Promise<ScheduledTask> {
+	/**
+	 * Update a task.
+	 *
+	 * `actorUserId` is whoever is saving, which is not always the creator: the target is
+	 * validated against the actor's own access, so an editor cannot point a task at a
+	 * device (or project) they cannot reach themselves.
+	 */
+	async update(
+		id: string,
+		input: UpdateScheduledTaskInput,
+		options: { actorUserId?: string } = {},
+	): Promise<ScheduledTask> {
 		const existing = await this.get(id);
 		if (!existing) throw new NotFoundError("ScheduledTask", id);
 
@@ -245,18 +312,27 @@ export const scheduledTaskService = {
 			throw new ValidationError("project runContext requires projectId");
 		}
 
+		const actorUserId = options.actorUserId ?? existing.createdBy ?? "";
 		const existingDeviceId = normalizeTaskDeviceId(existing.deviceId);
-		const deviceId =
+		const requestedDeviceId =
 			input.deviceId !== undefined ? normalizeTaskDeviceId(input.deviceId) : existingDeviceId;
-		// Only a save that touches the target is validated. A task parked on a device that
-		// has since gone offline must stay editable for everything else: refusing unrelated
-		// edits would leave no way to fix the task at all.
-		if (input.deviceId !== undefined || input.cwd !== undefined) {
-			await assertTaskRunTarget({
-				deviceId,
-				cwd: input.cwd !== undefined ? input.cwd : existing.cwd,
+		const nextCwd = input.cwd !== undefined ? input.cwd : existing.cwd;
+		const existingCwd = existing.cwd ?? null;
+		// Compare the effective target, not field presence: the editor sends the whole
+		// form on every save, and revalidating an unchanged target would make a task on an
+		// offline device impossible to edit at all.
+		const targetChanged =
+			requestedDeviceId !== existingDeviceId ||
+			!sameTaskCwd(existingDeviceId, existingCwd, nextCwd) ||
+			projectId !== existing.projectId;
+		let deviceId = requestedDeviceId;
+		if (targetChanged) {
+			await assertTaskProjectWritable(projectId, await principalForUser(actorUserId));
+			deviceId = await resolveTaskRunTarget({
+				deviceId: requestedDeviceId,
+				cwd: nextCwd,
 				projectId,
-				userId: existing.createdBy ?? "",
+				userId: actorUserId,
 			});
 		}
 
@@ -290,7 +366,8 @@ export const scheduledTaskService = {
 			...(input.permissionMode !== undefined && { permissionMode: input.permissionMode }),
 			...(input.locale !== undefined && { locale: input.locale }),
 			...((input.runContext !== undefined || existing.runContext !== runContext) && { runContext }),
-			...(input.deviceId !== undefined && { deviceId }),
+			// A slug is stored as the canonical id, so every later run resolves it directly.
+			...(deviceId !== existingDeviceId && { deviceId }),
 			// A remembered session on the previous device cannot serve the new target.
 			...(deviceId !== existingDeviceId && { reuseNarratorId: null }),
 			...(input.cwd !== undefined && { cwd: input.cwd }),
@@ -603,7 +680,7 @@ export const scheduledTaskService = {
 			// (slug change), or offline since the task was saved. A skip — not a failure —
 			// is the right answer for all three, because the circuit breaker disables a task
 			// after repeated failures and "that machine is switched off" is not a bad task.
-			const devices = await resolveSessionDevices(contextProjectId, task.createdBy ?? null);
+			const devices = (await resolveSessionDevices(contextProjectId, task.createdBy ?? null)) ?? [];
 			const device = devices.find(
 				(entry) => entry.id === targetDeviceId || entry.slug === targetDeviceId,
 			);
@@ -651,13 +728,28 @@ export const scheduledTaskService = {
 			// The remembered narrator may since have been transferred or un-shared, and a
 			// task must not keep writing to a session its creator can no longer reach.
 			// A session on a different device cannot serve this run either — its tools
-			// execute where it was created, not where the task now points.
+			// execute where it was created, not where the task now points — and the same
+			// holds for a session whose directory on that device is no longer the one the
+			// task names: the router binds relative paths to the SESSION's workspace, so
+			// reusing it would silently run the prompt in the old directory.
 			// Falls through to a fresh one.
 			const sameDevice =
 				(existing?.defaultDeviceId ?? LOCAL_DEVICE_ID) === (targetDeviceId ?? LOCAL_DEVICE_ID);
+			const sessionDirectory = existing
+				? (existing.workspaceDirectories?.[existing.defaultDeviceId ?? LOCAL_DEVICE_ID]?.cwd ??
+					existing.cwd ??
+					null)
+				: null;
+			// Only an explicitly configured directory is compared: a task that relies on the
+			// project directory keeps following it across runs, as it did before devices.
+			const configuredCwd = task.cwd?.trim() || null;
+			const sameDirectory =
+				!configuredCwd ||
+				isSameDeviceDirectory(targetDeviceId ?? LOCAL_DEVICE_ID, sessionDirectory, configuredCwd);
 			const mayReuse =
 				existing !== null &&
 				sameDevice &&
+				sameDirectory &&
 				(await canWriteNarrator(existing, await principalForTask(task)));
 			if (existing && mayReuse && existing.status !== "archived") {
 				narratorId = existing.id;

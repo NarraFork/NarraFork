@@ -22,6 +22,7 @@ import { eq, inArray } from "drizzle-orm";
 import { db } from "../../db";
 import {
 	narrators,
+	projects,
 	type scheduledTasks,
 	scheduledTasks as scheduledTasksTable,
 	users,
@@ -38,6 +39,30 @@ type ScheduledTaskRow = typeof scheduledTasks.$inferSelect;
 const realNarratorSession = { ...(await import("../narrator-session")) };
 const realRegistry = { ...(await import("../../lib/agent/execution/registry")) };
 const realNarratorServiceModule = { ...(await import("../narrator-service")) };
+const realWorkerRead = { ...(await import("../../db/worker-read")) };
+const realProjectAcl = { ...(await import("../project-acl")) };
+
+/**
+ * Reads run inline.
+ *
+ * The service now asks for the saving user's principal and the project row before it
+ * validates a target. Those are ordinary indexed reads, but going through the database
+ * Worker from this file costs a 30s read timeout (this file replaces modules the Worker's
+ * own boot sequence touches), so the test drives the same queries on the main thread.
+ */
+mock.module("../../db/worker-read", () => ({
+	...realWorkerRead,
+	readQuery: async (query: never) => await query,
+	readQueryFirst: async (query: never) => (await query)[0],
+}));
+
+/** Users the ACL layer refuses to write in a project. */
+const projectAcl = { deniedUserIds: new Set<string>() };
+mock.module("../project-acl", () => ({
+	...realProjectAcl,
+	canWriteProject: async (_row: unknown, principal: { userId: string }) =>
+		!projectAcl.deniedUserIds.has(principal.userId),
+}));
 
 /**
  * The remembered session the reuse test resolves, or null.
@@ -47,10 +72,22 @@ const realNarratorServiceModule = { ...(await import("../narrator-service")) };
  * costs a 30s read timeout in this process. The decision under test is the device
  * comparison, not the read.
  */
-let rememberedNarrator: { id: string; defaultDeviceId: string | null; status: string } | null =
-	null;
+type RememberedNarrator = {
+	id: string;
+	defaultDeviceId: string | null;
+	status: string;
+	ownerUserId?: string;
+	visibility?: string;
+	writeAudience?: string;
+	cwd?: string | null;
+	workspaceDirectories?: Record<string, { cwd: string; pathFlavor: "posix" | "windows" }>;
+};
+let rememberedNarrator: RememberedNarrator | null = null;
 
-const ONLINE_DEVICE = "win-box";
+/** The device id, which is what routing and storage use… */
+const ONLINE_DEVICE = "dev-123";
+/** …and its slug, which a request may carry but a connection is never opened by. */
+const ONLINE_DEVICE_SLUG = "build-box";
 const OFFLINE_DEVICE = "sleepy-box";
 type FakeDevice = {
 	id: string;
@@ -90,7 +127,8 @@ mock.module("../../lib/agent/execution/registry", () => ({
 	resolveBackend: (input: { requested?: string }) => {
 		const requested = input.requested ?? "local";
 		if (requested === "local") return realRegistry.localBackend;
-		if (!devices.some((device) => device.id === requested || device.slug === requested))
+		// Production resolves the live connection by device id; a slug is a storefront name.
+		if (!devices.some((device) => device.id === requested))
 			throw new Error(`no backend for ${requested}`);
 		return {
 			deviceId: requested,
@@ -112,6 +150,7 @@ const TAG = Date.now();
 const createdTasks: string[] = [];
 const createdNarrators: string[] = [];
 const createdUsers: string[] = [];
+const createdProjects: string[] = [];
 
 async function makeUser(): Promise<string> {
 	const id = generateId();
@@ -147,6 +186,20 @@ async function makeLocalNarrator(ownerId: string): Promise<string> {
 	return id;
 }
 
+/** A real project row: `scheduled_tasks.project_id` is a foreign key. */
+async function makeProject(): Promise<string> {
+	const id = generateId();
+	const now = new Date().toISOString();
+	await db.insert(projects).values({
+		id,
+		name: `device-project-${generateId(6)}`,
+		createdAt: now,
+		updatedAt: now,
+	});
+	createdProjects.push(id);
+	return id;
+}
+
 async function createTask(
 	createdBy: string,
 	fields: Partial<Parameters<typeof scheduledTaskService.create>[0]> = {},
@@ -174,11 +227,12 @@ async function narratorIdsForTask(taskId: string): Promise<string[]> {
 beforeEach(() => {
 	remoteFs.allowDirectory = true;
 	lastDispatched = null;
+	projectAcl.deniedUserIds.clear();
 	devices = [
 		{
 			id: ONLINE_DEVICE,
 			name: "Windows box",
-			slug: "win-box",
+			slug: ONLINE_DEVICE_SLUG,
 			online: true,
 			defaultCwd: "C:\\work",
 		},
@@ -205,6 +259,12 @@ afterEach(async () => {
 });
 
 afterAll(async () => {
+	if (createdProjects.length > 0) {
+		await db
+			.delete(scheduledTasksTable)
+			.where(inArray(scheduledTasksTable.projectId, createdProjects.slice()));
+		await db.delete(projects).where(inArray(projects.id, createdProjects.splice(0)));
+	}
 	if (createdUsers.length > 0) {
 		await db.delete(users).where(inArray(users.id, createdUsers.splice(0)));
 	}
@@ -268,6 +328,68 @@ describe("saving a device-targeted task", () => {
 		expect(updated.deviceId).toBe(ONLINE_DEVICE);
 		// The old session runs its tools here, not on the new device.
 		expect(updated.reuseNarratorId).toBeNull();
+	});
+
+	test("a slug is stored as the canonical device id", async () => {
+		const owner = await makeUser();
+		const task = await createTask(owner, { deviceId: ONLINE_DEVICE_SLUG, cwd: "C:\\work" });
+		// The connection registry opens devices by id; keeping the slug would make every
+		// later run — and the directory check — fail as if the device were offline.
+		expect(task.deviceId).toBe(ONLINE_DEVICE);
+	});
+
+	test("an offline device does not block editing unrelated fields", async () => {
+		const owner = await makeUser();
+		const task = await createTask(owner, { deviceId: ONLINE_DEVICE, cwd: "C:\\work" });
+		devices = devices.map((device) =>
+			device.id === ONLINE_DEVICE ? { ...device, online: false } : device,
+		);
+
+		// The editor sends the whole form, so the unchanged target arrives every time.
+		const updated = await scheduledTaskService.update(
+			task.id,
+			{ prompt: "a new prompt", name: task.name, cronExpr: task.cronExpr },
+			{ actorUserId: owner },
+		);
+		expect(updated.prompt).toBe("a new prompt");
+		expect(updated.deviceId).toBe(ONLINE_DEVICE);
+	});
+
+	test("a changed directory is validated again", async () => {
+		const owner = await makeUser();
+		const task = await createTask(owner, { deviceId: ONLINE_DEVICE, cwd: "C:\\work" });
+		remoteFs.allowDirectory = false;
+
+		await expect(
+			scheduledTaskService.update(task.id, { cwd: "C:\\missing" }, { actorUserId: owner }),
+		).rejects.toThrow("does not exist or is not accessible");
+	});
+
+	test("refuses a project the creator cannot write", async () => {
+		const owner = await makeUser();
+		const projectId = await makeProject();
+		projectAcl.deniedUserIds.add(owner);
+
+		await expect(createTask(owner, { projectId, runContext: "project" })).rejects.toThrow(
+			"No write access to this project",
+		);
+	});
+
+	test("validates a target change against the editor, not the creator", async () => {
+		const owner = await makeUser();
+		const editor = await makeUser();
+		const projectId = await makeProject();
+		const task = await createTask(owner, { projectId, runContext: "project" });
+		// The creator may still write; only the person doing this save may not.
+		projectAcl.deniedUserIds.add(editor);
+
+		await expect(
+			scheduledTaskService.update(
+				task.id,
+				{ deviceId: ONLINE_DEVICE, cwd: "C:\\work" },
+				{ actorUserId: editor },
+			),
+		).rejects.toThrow("No write access to this project");
 	});
 });
 
@@ -356,5 +478,64 @@ describe("running a device-targeted task", () => {
 		});
 		expect(rows[0]?.defaultDeviceId).toBeNull();
 		expect(rows[0]?.cwd).toBe("/tmp/work");
+	});
+
+	test("reuse follows a changed directory on the same device", async () => {
+		const owner = await makeUser();
+		const remembered = await makeLocalNarrator(owner);
+		const task = await createTask(owner, {
+			deviceId: ONLINE_DEVICE,
+			cwd: "C:\\new",
+			narratorMode: "reuse",
+		});
+		rememberedNarrator = {
+			id: remembered,
+			defaultDeviceId: ONLINE_DEVICE,
+			status: "idle",
+			ownerUserId: owner,
+			visibility: "private",
+			writeAudience: "owner",
+			cwd: "C:\\old",
+			workspaceDirectories: {
+				[ONLINE_DEVICE]: { cwd: "C:\\old", pathFlavor: "windows" },
+			},
+		};
+
+		const row: ScheduledTaskRow = { ...task, reuseNarratorId: remembered };
+		await expect(scheduledTaskService.launchNarrator(row)).rejects.toThrow("sentinel");
+
+		// The router binds relative paths to the session's workspace, so reusing a session
+		// parked in the old directory would silently run the prompt over there.
+		const created = await narratorIdsForTask(task.id);
+		expect(created).toHaveLength(1);
+		expect(created[0]).not.toBe(remembered);
+	});
+
+	test("reuse keeps a session already in the configured directory", async () => {
+		const owner = await makeUser();
+		const remembered = await makeLocalNarrator(owner);
+		const task = await createTask(owner, {
+			deviceId: ONLINE_DEVICE,
+			cwd: "C:\\work",
+			narratorMode: "reuse",
+		});
+		rememberedNarrator = {
+			id: remembered,
+			defaultDeviceId: ONLINE_DEVICE,
+			status: "idle",
+			ownerUserId: owner,
+			visibility: "private",
+			writeAudience: "owner",
+			cwd: "C:\\work",
+			workspaceDirectories: {
+				[ONLINE_DEVICE]: { cwd: "C:\\work", pathFlavor: "windows" },
+			},
+		};
+
+		const row: ScheduledTaskRow = { ...task, reuseNarratorId: remembered };
+		await expect(scheduledTaskService.launchNarrator(row)).rejects.toThrow("sentinel");
+
+		expect(await narratorIdsForTask(task.id)).toHaveLength(0);
+		expect(lastDispatched).toBe(remembered);
 	});
 });

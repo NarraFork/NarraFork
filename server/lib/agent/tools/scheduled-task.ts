@@ -355,7 +355,9 @@ export const scheduledTaskTool: ToolDefinition = {
 					);
 					if (contextError) return fail(contextError);
 
-					const updated = await service.update(id as string, fields);
+					const updated = await service.update(id as string, fields, {
+						actorUserId: ctx.userId ?? undefined,
+					});
 					return jsonOut(`Updated: ${updated.name}`, detailTask(updated));
 				}
 
