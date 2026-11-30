@@ -93,6 +93,7 @@
 	},
 	"historyCleared": "History cleared",
 	"toolDetailsCleared": "Tool-call details cleared",
+	"toolSummaryUnavailable": "no call details",
 	"modelTraceReturn": "Return",
 	"modelTraceSampling": "Sampling…",
 	"modelTraceRetry": "Retry",

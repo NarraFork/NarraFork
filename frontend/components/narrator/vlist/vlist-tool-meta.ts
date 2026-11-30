@@ -31,6 +31,7 @@ import { extractField, isTruncated, resolveDisplayText } from "@shared/pretext-l
 import type { ContentBlock, NarratorMsg } from "../narrator-panel-types";
 import { isRunningForegroundBash } from "../tool-call/tool-display";
 import { toolExecutionFallback, toolFileTarget } from "../tool-call/tool-file-target";
+import { firstPopulatedInput } from "../tool-call/tool-input";
 import { runningSendTargetNarratorId } from "../trace/trace-row-identity";
 
 /** Tools whose input carries a file path worth offering in the menu. */
@@ -366,8 +367,10 @@ export function buildToolMetaIndex(messages: readonly NarratorMsg[]): Map<string
 				...(call && (execution || liveNonFileCall)
 					? {
 							name: call.toolName,
-							input: call.inputJson ?? raw.input,
-							inputJson: call.inputJson ?? raw.inputJson,
+							// 与 message-segments 同一条规则：空对象不算「有值」，否则一份退化成
+							// `{}` 的调用会把 raw 块里真实的入参盖掉（issue #743）。
+							input: firstPopulatedInput(call.inputJson, raw.input),
+							inputJson: firstPopulatedInput(call.inputJson, raw.inputJson),
 							status: call.status,
 							...(call.toolName === "Ask"
 								? {
