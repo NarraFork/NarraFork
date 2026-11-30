@@ -203,7 +203,7 @@ NarraFork 侧对应展示：缺口在终端里显示为一行提示（"有 N 字
 分片：
 0. ✅ executor 组件 pin 升到 0.9.9（远端设备的持久会话随该组件发布）。
 1. ✅ 协议单一来源：`shared/executor-protocol/`（Zod）→ TS 类型 `z.infer`，Go 类型由 `scripts/generate-executor-protocol.ts` 生成到 `remote-executor/internal/protocol/`，CI 检查是否过期；先迁 `session.*`。
-2. 执行器支持 Unix socket（数据目录下 0700/0600，再校验本机令牌）。
+2. ✅ 执行器支持 Unix socket：`--listen unix:/绝对路径`，目录须为本用户私有（0700），socket 0600；残留 socket 无人应答才替换，有人应答拒绝启动；之上仍是 direct 模式的 HTTP/WS 与 HMAC 握手。Bun 的 WebSocket 客户端用 `ws+unix://<socket>:/ws/device` 连接。
 3. 构建时交叉编译并嵌入主程序；运行时按摘要解压校验。
 4. 本地执行器的启停与复用（`systemd-run --user --scope` / setsid），TS 侧 Unix socket 客户端与"执行端点"抽象，第一期会话代码原样复用。
 5. 原地 exec 升级。
