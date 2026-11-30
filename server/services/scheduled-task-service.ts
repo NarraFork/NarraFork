@@ -125,6 +125,11 @@ function sameTaskCwd(
  * so a device only the editor can see would skip every run). For a task saved by its own
  * creator both are the same person and the check runs once.
  *
+ * Order matters: callers pass the acting editor first. `resolveNarratorDefaultDeviceRequest`
+ * names an offline device in its error message, so checking the creator first could tell
+ * an editor that a device they cannot see exists — the editor's own visibility refuses the
+ * reference before the creator's set is ever consulted.
+ *
  * The device also has to be online for the directory check below it, which is the point
  * of doing this at save time — a task whose directory is wrong skips every run, and the
  * person is still looking at the form. The directory is checked once, not once per
@@ -340,12 +345,13 @@ export const scheduledTaskService = {
 			// Both the editor and the creator have to be able to use the target: the editor
 			// must not point a task at something they cannot reach, and the run itself
 			// executes with the CREATOR's authority — a device only the editor can see would
-			// save fine and then skip every run.
+			// save fine and then skip every run. The editor is checked first so a private
+			// device of the creator never gets named in an error shown to the editor.
 			deviceId = await resolveTaskRunTarget({
 				deviceId: requestedDeviceId,
 				cwd: nextCwd,
 				projectId,
-				userIds: [existing.createdBy ?? "", actorUserId],
+				userIds: [actorUserId, existing.createdBy ?? ""],
 			});
 		}
 
@@ -755,10 +761,14 @@ export const scheduledTaskService = {
 				: null;
 			// Only an explicitly configured directory is compared: a task that relies on the
 			// project directory keeps following it across runs, as it did before devices.
+			// The value compared is the RESOLVED one: a remote stat may have replaced the
+			// configured path with its canonical target (a symlink like `/srv/current`), and
+			// the session recorded that resolved path. Comparing the input string instead
+			// would mismatch on every run and open a new session each time.
 			const configuredCwd = task.cwd?.trim() || null;
 			const sameDirectory =
 				!configuredCwd ||
-				isSameDeviceDirectory(targetDeviceId ?? LOCAL_DEVICE_ID, sessionDirectory, configuredCwd);
+				isSameDeviceDirectory(targetDeviceId ?? LOCAL_DEVICE_ID, sessionDirectory, cwd);
 			const mayReuse =
 				existing !== null &&
 				sameDevice &&

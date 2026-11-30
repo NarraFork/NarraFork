@@ -100,8 +100,13 @@ type FakeDevice = {
 };
 let devices: FakeDevice[] = [];
 
-/** The remote filesystem the directory check sees. `allowDirectory` flips it. */
-const remoteFs = { allowDirectory: true };
+/**
+ * The remote filesystem the directory check sees.
+ *
+ * `allowDirectory` flips a missing directory; `resolvedPath` stands in for a symlink,
+ * whose canonical target the device returns from its own stat.
+ */
+const remoteFs: { allowDirectory: boolean; resolvedPath?: string } = { allowDirectory: true };
 let lastDispatched: string | null = null;
 
 mock.module("../narrator-service", () => ({
@@ -144,6 +149,7 @@ mock.module("../../lib/agent/execution/registry", () => ({
 			statFile: async (path: string) => ({
 				path,
 				isDirectory: remoteFs.allowDirectory,
+				...(remoteFs.resolvedPath ? { resolvedPath: remoteFs.resolvedPath } : {}),
 			}),
 		} as never;
 	},
@@ -231,6 +237,7 @@ async function narratorIdsForTask(taskId: string): Promise<string[]> {
 
 beforeEach(() => {
 	remoteFs.allowDirectory = true;
+	remoteFs.resolvedPath = undefined;
 	lastDispatched = null;
 	projectAcl.deniedUserIds.clear();
 	devices = [
@@ -398,6 +405,25 @@ describe("saving a device-targeted task", () => {
 		).rejects.toThrow("Unknown or unauthorized device");
 	});
 
+	test("an editor who cannot see the creator's offline device learns nothing about it", async () => {
+		const creator = await makeUser();
+		const editor = await makeUser();
+		const task = await createTask(creator);
+		// The creator can reach this machine, the editor cannot — and it is offline, so a
+		// check of the creator first would name it in the error.
+		devices = devices.map((device) =>
+			device.id === OFFLINE_DEVICE ? { ...device, visibleTo: [creator] } : device,
+		);
+
+		await expect(
+			scheduledTaskService.update(
+				task.id,
+				{ deviceId: OFFLINE_DEVICE, cwd: "C:\\work" },
+				{ actorUserId: editor },
+			),
+		).rejects.toThrow("Unknown or unauthorized device");
+	});
+
 	test("validates a target change against the editor, not the creator", async () => {
 		const owner = await makeUser();
 		const editor = await makeUser();
@@ -532,6 +558,39 @@ describe("running a device-targeted task", () => {
 		const created = await narratorIdsForTask(task.id);
 		expect(created).toHaveLength(1);
 		expect(created[0]).not.toBe(remembered);
+	});
+
+	test("reuse keeps a session when a symlink resolves to the session's directory", async () => {
+		const owner = await makeUser();
+		const remembered = await makeLocalNarrator(owner);
+		const task = await createTask(owner, {
+			deviceId: ONLINE_DEVICE,
+			cwd: "C:\\current",
+			narratorMode: "reuse",
+		});
+		// The device's own stat turns the configured symlink into its real target, which is
+		// what the first session recorded.
+		remoteFs.resolvedPath = "C:\\release";
+		rememberedNarrator = {
+			id: remembered,
+			defaultDeviceId: ONLINE_DEVICE,
+			status: "idle",
+			ownerUserId: owner,
+			visibility: "private",
+			writeAudience: "owner",
+			cwd: "C:\\release",
+			workspaceDirectories: {
+				[ONLINE_DEVICE]: { cwd: "C:\\release", pathFlavor: "windows" },
+			},
+		};
+
+		const row: ScheduledTaskRow = { ...task, reuseNarratorId: remembered };
+		await expect(scheduledTaskService.launchNarrator(row)).rejects.toThrow("sentinel");
+
+		// Comparing the configured string instead of the resolved one would open a new
+		// session on every run.
+		expect(await narratorIdsForTask(task.id)).toHaveLength(0);
+		expect(lastDispatched).toBe(remembered);
 	});
 
 	test("reuse keeps a session already in the configured directory", async () => {
