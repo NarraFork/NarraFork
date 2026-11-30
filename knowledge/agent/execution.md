@@ -27,7 +27,7 @@ keywords:
   - executionTargetsJson
   - SwitchDevice
 status: draft
-verified_at: 449b61452
+verified_at: 82c474316652cd4915c50b24b341dc22e45665b6
 ---
 # 执行后端
 
@@ -45,7 +45,7 @@ verified_at: 449b61452
 - 设备认证：服务器与执行器用基于设备令牌 SHA-256 的 HMAC 互证，转写串含版本、deviceRef、双方 nonce 与角色，nonce 为 32 字节 base64url，比较用 `timingSafeEqual`（`device-auth.ts`）。
 - 独占创建（`exclusive-create.ts`）：路径 ≤32768 字节、目录深度 ≤128、内容 ≤2,000,000 字节、总期限 30s，校验先于任何文件系统访问。
 - 持久后台服务（`durable-service.ts`）：Unix 本机的 `background_kind: "service"` 把输出写到追加日志，包装 shell 记录退出码，清单记录 pid 与进程启动令牌，使计划内重启后新进程可核实并接管同一进程；落在 `<NARRAFORK_HOME>/background-services/<taskId>/`，终态后清理；Windows 不支持，回退普通管道执行。
-- Git 工作区的远程调用类型在 `git-workspace-rpc.ts`，设备 RPC 的消息类型在 `rpc-types.ts`。
+- Git 工作区的远程调用类型在 `git-workspace-rpc.ts`，设备 RPC 的消息类型在 `rpc-types.ts`（`session.*` 的类型从 `shared/executor-protocol/` 再导出，Go 侧由它生成，见 [设备与远程执行](../remote/devices.md)）。
 
 ## 从哪读起
 - `server/lib/agent/execution/backend.ts`：接口。

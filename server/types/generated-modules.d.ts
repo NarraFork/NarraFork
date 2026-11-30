@@ -16,6 +16,15 @@ declare module "@server/generated/embedded-licenses" {
 	export const embeddedLicenseGeneratedAt: number;
 }
 
+// The local executor program built into this binary for its own platform, or
+// null when the build could not include one (no Go toolchain). Source checkouts
+// have no such module; the reader builds the executor from source instead.
+declare module "@server/generated/embedded-executor" {
+	export const embeddedExecutor:
+		| import("@server/lib/local-executor/binary").EmbeddedExecutor
+		| null;
+}
+
 declare module "@server/generated/parcel-native-loader" {
 	export function loadParcelNativeBinding(): Record<string, (...args: unknown[]) => unknown> | null;
 }

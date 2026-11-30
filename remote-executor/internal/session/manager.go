@@ -10,6 +10,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/narrafork/remote-executor/internal/protocol"
 )
 
 // Process is a running session process as the manager sees it: a byte stream
@@ -69,24 +71,9 @@ var (
 
 var validID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
-// Info is a session's externally visible state.
-type Info struct {
-	SessionID string `json:"sessionId"`
-	Kind      string `json:"kind"`
-	// "running" | "exited" | "lost" (a previous executor process stopped while
-	// it ran: its output up to then is served, its outcome is unknown)
-	State     string `json:"state"`
-	ExitCode  *int   `json:"exitCode,omitempty"`
-	StartedAt string `json:"startedAt"`
-	ExitedAt  string `json:"exitedAt,omitempty"`
-	// TimedOut: the process's own deadline stopped it (see DeadlineReporter).
-	TimedOut bool  `json:"timedOut,omitempty"`
-	FirstSeq int64 `json:"firstSeq"`
-	// StorageError: the output stopped being recorded on disk (it is still served
-	// from memory while this executor runs).
-	StorageError string `json:"storageError,omitempty"`
-	EndSeq       int64  `json:"endSeq"`
-}
+// Info is a session's externally visible state (generated from
+// shared/executor-protocol).
+type Info = protocol.SessionInfo
 
 // Session is one long-lived process with its output journal.
 type Session struct {
@@ -557,24 +544,17 @@ func (m *Manager) Shutdown() {
 
 // Stream channels sent to an attacher.
 const (
-	ChannelData = "session.data"
-	ChannelGap  = "session.gap"
-	ChannelExit = "session.exit"
+	ChannelData = protocol.ChannelData
+	ChannelGap  = protocol.ChannelGap
+	ChannelExit = protocol.ChannelExit
 )
 
-// AttachResult is returned when an attached session's output has ended.
-type AttachResult struct {
-	ExitCode int   `json:"exitCode"`
-	EndSeq   int64 `json:"endSeq"`
-	TimedOut bool  `json:"timedOut,omitempty"`
-	// Lost: the executor process that ran the session stopped while it was
-	// running; the output up to EndSeq is all that was recorded and ExitCode is
-	// meaningless.
-	Lost bool `json:"lost,omitempty"`
-	// OutputIncomplete: a restored session whose output could not all be
-	// recorded; bytes after EndSeq were printed but are gone. The exit is real.
-	OutputIncomplete bool `json:"outputIncomplete,omitempty"`
-}
+// AttachResult is returned when an attached session's output has ended; it is
+// also the payload of the session.exit frame. Lost: the executor process that
+// ran the session stopped while it was running, so the output up to EndSeq is
+// all that was recorded and ExitCode is meaningless. OutputIncomplete: a
+// restored session whose output could not all be recorded; the exit is real.
+type AttachResult = protocol.SessionAttachResult
 
 // Attach streams output from since until the session ends or ctx is done.
 // Data frames are contiguous: the receiver derives each byte's sequence number
@@ -615,7 +595,7 @@ func (m *Manager) Attach(
 			return AttachResult{}, err
 		}
 		if res.GapTo > pos {
-			gap, _ := json.Marshal(map[string]int64{"from": pos, "to": res.GapTo})
+			gap, _ := json.Marshal(protocol.SessionGapFrame{From: pos, To: res.GapTo})
 			send(ChannelGap, gap)
 			pos = res.GapTo
 			continue
