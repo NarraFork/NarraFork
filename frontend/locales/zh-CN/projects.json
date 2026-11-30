@@ -347,6 +347,7 @@
 				"position": "{{index}} / {{total}}",
 				"more": "还有 {{count}} 条",
 				"less": "收起",
+				"unfold": "展开",
 				"coordinator": "协调者",
 				"asksQuestion": "的工作者在问",
 				"coordinatorAsksQuestion": "在问",

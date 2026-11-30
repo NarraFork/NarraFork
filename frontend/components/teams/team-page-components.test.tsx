@@ -289,6 +289,39 @@ describe("等你处理", () => {
 			lng,
 		);
 
+	test("a short phone frame folds the band to its title line; opened, it can fold again", async () => {
+		const entries = attentionEntries({
+			member: true,
+			approvals: [call(), call({ id: "c2" })],
+			items,
+		});
+		const band = (folded: boolean) =>
+			render(
+				<TeamAttention
+					entries={entries}
+					phone
+					folded={folded}
+					onToggleFold={noop}
+					teamId="lead"
+					projectId="p"
+					base="main"
+					stats={undefined}
+					onOpenItem={noop}
+					onOpenSession={noop}
+				/>,
+			);
+		const folded = await band(true);
+		expect(folded).toContain('data-folded="true"');
+		expect(folded).toContain("Waiting on you");
+		expect(folded).toContain('data-testid="team-attention-fold"');
+		expect(folded).toContain(">Show<");
+		expect(folded).not.toContain('data-testid="team-attention-card"');
+		const opened = await band(false);
+		expect(opened).toContain('data-testid="team-attention-card"');
+		expect(opened).toContain("Show less");
+		expect(opened).not.toContain('data-folded="true"');
+	});
+
 	test("hidden when nothing waits", async () => {
 		const html = await render(
 			<TeamAttention

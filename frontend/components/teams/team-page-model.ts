@@ -797,6 +797,17 @@ export const TEAM_SPLIT_MIN_WIDTH = 860;
  */
 export const TEAM_CONVERSATION_MIN_HEIGHT = 180;
 
+/**
+ * A tabs frame lower than this (a landscape phone) cannot show 「等你处理」's cards and the
+ * conversation's composer together: the band folds to its title line until it is opened.
+ */
+export const TEAM_SHORT_FRAME_HEIGHT = 560;
+
+/** Whether 「等你处理」 folds to its title line: a short tabs frame (0: not measured yet). */
+export function attentionFolds(layout: "split" | "tabs", frameHeight: number): boolean {
+	return layout === "tabs" && frameHeight > 0 && frameHeight < TEAM_SHORT_FRAME_HEIGHT;
+}
+
 export function teamWorkspaceLayout(width: number): "split" | "tabs" {
 	return width >= TEAM_SPLIT_MIN_WIDTH ? "split" : "tabs";
 }

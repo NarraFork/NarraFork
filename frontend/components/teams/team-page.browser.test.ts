@@ -1331,14 +1331,23 @@ test("the page fits the shell exactly: nothing scrolls the document, a long ç­‰ä
 						`layout ${where}`,
 						(f) => f.attr("[data-testid=team-workspace]", "data-layout") !== "measuring",
 					);
-					await until(
-						page,
-						`cards ${where}`,
-						(f) => f.count("[data-testid=team-attention-card]") > 0,
-					);
+					await until(page, `band ${where}`, (f) => f.count("[data-testid=team-attention]") === 1);
 					const tabs =
 						(await call(page, (f) => f.attr("[data-testid=team-workspace]", "data-layout"))) ===
 						"tabs";
+					// A landscape phone folds the band to its title line: cards and composer do not fit
+					// together there.
+					const short = tabs && viewport.height < 560;
+					expect({
+						where,
+						folded: await call(page, (f) => f.attr("[data-testid=team-attention]", "data-folded")),
+					}).toEqual({ where, folded: short ? "true" : null });
+					if (!short)
+						await until(
+							page,
+							`cards ${where}`,
+							(f) => f.count("[data-testid=team-attention-card]") > 0,
+						);
 					for (const state of tabs ? ["folded"] : ["folded", "expanded"]) {
 						if (state === "expanded") {
 							await call(page, (f) => f.click("[data-testid=team-attention-more]"));
@@ -1376,6 +1385,27 @@ test("the page fits the shell exactly: nothing scrolls the document, a long ç­‰ä
 						// lines) and scrolls inside itself instead of pushing the columns off the page.
 						if (attention)
 							expect(attention.height).toBeLessThanOrEqual(Math.ceil(viewport.height * 0.4) + 120);
+					}
+					if (short) {
+						// Opened, the cards are there to act on; folded again, the composer is back.
+						await call(page, (f) => f.click("[data-testid=team-attention-fold]"));
+						await until(
+							page,
+							`opened ${where}`,
+							(f) => f.count("[data-testid=team-attention-card]") > 0,
+						);
+						expect(await call(page, (f) => f.verticalFit().mainOverflow)).toBe(0);
+						if (viewport.width === 667) await shot(page, `fit-667x375-open${wco ? "-wco" : ""}`);
+						await call(page, (f) => f.click("[data-testid=team-attention-fold]"));
+						await until(
+							page,
+							`folded again ${where}`,
+							(f) => f.attr("[data-testid=team-attention]", "data-folded") === "true",
+						);
+						const composer = await call(page, (f) => f.box("[data-testid=composer-stand-in]"));
+						expect(composer?.bottom ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(
+							viewport.height,
+						);
 					}
 					if (viewport.width === 1280 && viewport.height === 720)
 						await shot(page, `fit-1280x720${wco ? "-wco" : ""}`);

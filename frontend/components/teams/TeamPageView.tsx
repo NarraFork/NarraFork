@@ -199,10 +199,12 @@ export function TeamPageView({
 						onDisband={canDisband ? () => setDisbanding(true) : undefined}
 					/>
 				)}
-				attention={(layout) => (
+				attention={(layout, fold) => (
 					<TeamAttention
 						entries={entries}
 						phone={layout === "tabs"}
+						folded={fold.folded}
+						onToggleFold={fold.onToggle}
 						teamId={teamId}
 						projectId={projectId}
 						base={base}

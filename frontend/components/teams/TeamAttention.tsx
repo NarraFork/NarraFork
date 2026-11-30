@@ -877,6 +877,8 @@ export function TeamAttention({
 	onOpenCoordinatorSession,
 	flush = false,
 	inPage = false,
+	folded = false,
+	onToggleFold,
 	beyondKeys,
 	...actions
 }: AttentionActions & {
@@ -885,6 +887,10 @@ export function TeamAttention({
 	 * fold to 「还有 N 条」 keeps it short.
 	 */
 	inPage?: boolean;
+	/** Phone, short frame: only the title line, with 展开 (`onToggleFold`). */
+	folded?: boolean;
+	/** A short frame folds the band: 展开 / 收起 on its title line. */
+	onToggleFold?: () => void;
 	/** The wording of the "more than listed" line (default: open the coordinator's session). */
 	beyondKeys?: { more: string; unscanned: string };
 	entries: AttentionEntry[];
@@ -921,6 +927,23 @@ export function TeamAttention({
 				)}
 			</Group>
 		) : null;
+	const foldToggle = onToggleFold && (
+		<UnstyledButton
+			onClick={onToggleFold}
+			data-testid="team-attention-fold"
+			data-folded={folded ? "true" : "false"}
+			style={{ color: ATTENTION_TEXT, fontSize: "var(--mantine-font-size-sm)" }}
+		>
+			<Group gap={4} wrap="nowrap">
+				<IconChevronDown
+					size={14}
+					aria-hidden
+					style={{ transform: folded ? undefined : "rotate(180deg)" }}
+				/>
+				{folded ? t("teams.page.attention.unfold") : t("teams.page.attention.less")}
+			</Group>
+		</UnstyledButton>
+	);
 	const header = (
 		<Group gap={8} wrap="nowrap" justify="space-between">
 			<Group gap={8} wrap="nowrap">
@@ -942,14 +965,16 @@ export function TeamAttention({
 					</Text>
 				)}
 			</Group>
-			{phone && (
-				<Text size="xs" c="dimmed" style={TABULAR}>
-					{t("teams.page.attention.position", {
-						index: Math.min(position + 1, shown.length),
-						total: entries.length,
-					})}
-				</Text>
-			)}
+			{phone &&
+				// On a short frame the title line folds the band again (收起) in place of the position.
+				(foldToggle || (
+					<Text size="xs" c="dimmed" style={TABULAR}>
+						{t("teams.page.attention.position", {
+							index: Math.min(position + 1, shown.length),
+							total: entries.length,
+						})}
+					</Text>
+				))}
 		</Group>
 	);
 	const more =
@@ -972,6 +997,38 @@ export function TeamAttention({
 			</UnstyledButton>
 		) : null;
 
+	if (phone && folded)
+		return (
+			<Box
+				px={flush ? 0 : "sm"}
+				pt={flush ? 0 : "sm"}
+				data-testid="team-attention"
+				data-attention-layout="phone"
+				data-folded="true"
+			>
+				<Group gap={8} wrap="nowrap" justify="space-between">
+					<Group gap={8} wrap="nowrap">
+						<Text size="sm" fw={700} style={{ color: ATTENTION_TEXT }}>
+							{t("teams.page.attention.title")}
+						</Text>
+						<Badge
+							size="sm"
+							circle
+							variant="filled"
+							style={{
+								background: ATTENTION_COLOR,
+								color: "var(--mantine-color-dark-9)",
+								...TABULAR,
+							}}
+							data-testid="team-attention-count"
+						>
+							{moreCalls ? `${entries.length}+` : entries.length}
+						</Badge>
+					</Group>
+					{foldToggle}
+				</Group>
+			</Box>
+		);
 	if (phone)
 		return (
 			<Box

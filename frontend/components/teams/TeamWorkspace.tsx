@@ -21,6 +21,7 @@ import { useElementSize } from "@mantine/hooks";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+	attentionFolds,
 	TEAM_CONVERSATION_MIN_HEIGHT,
 	type TeamPhoneTab,
 	teamWorkspaceLayout,
@@ -28,6 +29,15 @@ import {
 import { TABULAR } from "./team-page-ui";
 
 export type SideTab = "work" | "activity";
+
+/**
+ * How 「等你处理」 is drawn: folded to its title line on a short tabs frame (`onToggle` is set
+ * there; it opens and folds the band again).
+ */
+export interface AttentionFold {
+	folded: boolean;
+	onToggle?: () => void;
+}
 
 export function TeamWorkspace({
 	header,
@@ -43,7 +53,7 @@ export function TeamWorkspace({
 	onLayout,
 }: {
 	header: (layout: "split" | "tabs") => ReactNode;
-	attention: (layout: "split" | "tabs") => ReactNode;
+	attention: (layout: "split" | "tabs", fold: AttentionFold) => ReactNode;
 	conversation: ReactNode;
 	/** Above the conversation: the coordinator's compact header. */
 	conversationHeader?: ReactNode;
@@ -59,10 +69,18 @@ export function TeamWorkspace({
 	onLayout?: (layout: "split" | "tabs") => void;
 }) {
 	const { t } = useTranslation("projects");
-	const { ref, width } = useElementSize();
+	const { ref, width, height } = useElementSize();
 	const measured = width > 0;
 	const layout = measured ? teamWorkspaceLayout(width) : "split";
 	const tabs = measured && layout === "tabs";
+	// A landscape phone: the band folds to one line, so the composer keeps its place; opened,
+	// the cards take their room and the conversation gives way until it is folded again.
+	const short = measured && attentionFolds(layout, height);
+	const [attentionOpen, setAttentionOpen] = useState(false);
+	const attentionFold: AttentionFold = short
+		? { folded: !attentionOpen, onToggle: () => setAttentionOpen((open) => !open) }
+		: { folded: false };
+	const attentionShown = short && attentionOpen;
 	const [tab, setTab] = useState<TeamPhoneTab>(initialTab);
 	const [side, setSide] = useState<SideTab>("work");
 	const conversationRef = useRef<HTMLDivElement | null>(null);
@@ -130,10 +148,15 @@ export function TeamWorkspace({
 			 * TEAM_CONVERSATION_MIN_HEIGHT, so the composer stays on the page (a landscape phone).
 			 */}
 			<Box
-				style={{ flex: "0 1 auto", minHeight: 0, display: "flex", flexDirection: "column" }}
+				style={{
+					flex: attentionShown ? "0 0 auto" : "0 1 auto",
+					minHeight: 0,
+					display: "flex",
+					flexDirection: "column",
+				}}
 				data-testid="team-attention-slot"
 			>
-				{attention(layout)}
+				{attention(layout, attentionFold)}
 			</Box>
 			{tabs && (
 				<Box px="sm" pt="sm">
@@ -155,7 +178,7 @@ export function TeamWorkspace({
 			<Box
 				style={{
 					flex: 1,
-					minHeight: TEAM_CONVERSATION_MIN_HEIGHT,
+					minHeight: attentionShown ? 0 : TEAM_CONVERSATION_MIN_HEIGHT,
 					display: "flex",
 					alignItems: "stretch",
 					paddingTop: tabs ? undefined : "var(--mantine-spacing-xs)",
