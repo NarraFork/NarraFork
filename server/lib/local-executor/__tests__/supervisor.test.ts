@@ -330,6 +330,10 @@ describe("the process record", () => {
 		await mkdir(`${path}.${process.pid}.tmp`);
 		await writeProcessRecord(path, { ...first, pid: 8 });
 		expect(await readProcessRecord(path)).toEqual(first);
-		expect(await readdir(dir)).toEqual(["process.json", `process.json.${process.pid}.tmp`]);
+		// readdir has no defined order.
+		expect((await readdir(dir)).sort()).toEqual([
+			"process.json",
+			`process.json.${process.pid}.tmp`,
+		]);
 	});
 });
