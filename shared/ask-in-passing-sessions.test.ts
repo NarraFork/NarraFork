@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
 	type AskInPassingSession,
-	askInPassingSessionEndedAt,
+	askInPassingSessionSortTime,
 	emptyAskInPassingSessions,
 	filterAskInPassingSessions,
 	matchesAskInPassingQuery,
@@ -17,6 +17,7 @@ const session = (overrides: Partial<AskInPassingSession> = {}): AskInPassingSess
 	updatedAt: "2026-01-02T00:00:00.000Z",
 	traits: ["ask-in-passing"],
 	permissionMode: "readOnly",
+	canWrite: true,
 	...overrides,
 });
 
@@ -52,17 +53,32 @@ describe("ask-in-passing session search", () => {
 	});
 });
 
-describe("ask-in-passing session end time", () => {
-	test("the last write is the end, falling back to createdAt", () => {
+describe("ask-in-passing session sort time", () => {
+	test("the last write wins, falling back to createdAt", () => {
 		expect(
-			askInPassingSessionEndedAt({
+			askInPassingSessionSortTime({
 				updatedAt: "2026-03-01T00:00:00.000Z",
 				createdAt: "2026-01-01T00:00:00.000Z",
 			}),
 		).toBe("2026-03-01T00:00:00.000Z");
 		expect(
-			askInPassingSessionEndedAt({ updatedAt: "", createdAt: "2026-01-01T00:00:00.000Z" }),
+			askInPassingSessionSortTime({ updatedAt: "", createdAt: "2026-01-01T00:00:00.000Z" }),
 		).toBe("2026-01-01T00:00:00.000Z");
+	});
+
+	test("an edit re-dates the row, which is the intended contract", () => {
+		// Archiving writes `updatedAt`, and so does renaming an archived question —
+		// there is no dedicated archive timestamp. The finished list therefore orders
+		// by recency of ACTIVITY, not by a reconstructed completion event, and the
+		// reader who just renamed a row finds it where their own action put it.
+		const archived = {
+			updatedAt: "2026-03-01T00:00:00.000Z",
+			createdAt: "2026-01-01T00:00:00.000Z",
+		};
+		expect(askInPassingSessionSortTime(archived)).toBe("2026-03-01T00:00:00.000Z");
+		expect(
+			askInPassingSessionSortTime({ ...archived, updatedAt: "2026-04-01T00:00:00.000Z" }),
+		).toBe("2026-04-01T00:00:00.000Z");
 	});
 });
 

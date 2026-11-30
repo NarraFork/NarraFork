@@ -77,6 +77,15 @@ beforeAll(async () => {
 			visibility: "public",
 			title: "A question only the owner may see",
 		}),
+		// Shared with everyone, writable only by its owner: `other` may list it but the
+		// archive endpoint would still refuse.
+		session("shared-main", { visibility: "public" }),
+		session("shared-child", {
+			isAskInPassing: true,
+			parentNarratorId: "shared-main",
+			visibility: "public",
+			writeAudience: "owner",
+		}),
 		// Unrelated sessions that must never show up in any of the above.
 		session("unrelated", { visibility: "public" }),
 		session("unrelated-child", {
@@ -129,6 +138,7 @@ interface SessionsBody {
 		parentNarratorId: string | null;
 		traits: string[];
 		permissionMode: string | null;
+		canWrite: boolean;
 	}>;
 	archived: Array<{ id: string }>;
 	activeTruncated: boolean;
@@ -192,6 +202,20 @@ describe("顺便提问面板的会话列表", () => {
 		expect((await sessionsOf("unrelated")).active.map((row) => row.id)).toEqual([
 			"unrelated-child",
 		]);
+	});
+
+	test("each row says whether this caller may archive it", async () => {
+		// The owner can act on their own questions…
+		expect((await sessionsOf("main")).active.map((row) => [row.id, row.canWrite])).toEqual([
+			["main-nested", true],
+			["main-second", true],
+			["main-first", true],
+		]);
+		// …a reader of a shared question cannot, and must not be offered the action.
+		const shared = await sessionsOf("shared-main", other);
+		expect(shared.active.map((row) => [row.id, row.canWrite])).toEqual([["shared-child", false]]);
+		// The owner sees the same row as writable.
+		expect((await sessionsOf("shared-main")).active.map((row) => row.canWrite)).toEqual([true]);
 	});
 
 	test("each list stops at 20 rows and reports the overflow", async () => {

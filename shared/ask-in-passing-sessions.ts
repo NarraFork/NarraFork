@@ -29,11 +29,20 @@ export interface AskInPassingSession {
 	substatus: string[];
 	parentNarratorId: string | null;
 	createdAt: string;
-	/** Bumped by any write, including the archive transition — see `endedAt`. */
+	/** Bumped by any write, including the archive transition — see `sortTime`. */
 	updatedAt: string;
 	/** Public traits only; internal bookkeeping never leaves the server. */
 	traits: string[];
 	permissionMode: string | null;
+	/**
+	 * Whether THIS caller may archive or restore the session.
+	 *
+	 * Reading a child does not imply writing to it: a collaborator can see a shared
+	 * question while `PATCH /:id/archive` still refuses. Decided server-side with the
+	 * same rule the archive endpoint uses, so the row never offers an action that
+	 * cannot succeed. Read-only viewers still get the row (and can open it).
+	 */
+	canWrite: boolean;
 }
 
 export interface AskInPassingSessionsResponse {
@@ -49,14 +58,20 @@ export function emptyAskInPassingSessions(): AskInPassingSessionsResponse {
 }
 
 /**
- * When a child session stopped working.
+ * The timestamp a finished session sorts by: its LAST write.
  *
- * `updatedAt` rather than a dedicated column: archiving IS the stop transition,
- * and it bumps `updatedAt` inside the same write that sets the status. So the
- * newest write of a finished child is exactly when it finished, and a session
- * that never had a `createdAt` still yields something sortable.
+ * There is no dedicated archive timestamp on `narrators`, and `updatedAt` is what
+ * the archive transition itself writes, so for a session that ran its course this
+ * is when it stopped. It is deliberately ORDER BY last activity rather than a
+ * reconstructed "archived at": renaming an archived question is the one other
+ * write such a row receives, and after a rename the reader who just did it
+ * expects to find the row where they left it.
+ *
+ * The name says `sortTime` and not `endedAt` because that is the whole truth: an
+ * edit moves the row, and callers sorting the finished list are ordering by
+ * recency of activity, not by a completion event.
  */
-export function askInPassingSessionEndedAt(
+export function askInPassingSessionSortTime(
 	session: Pick<AskInPassingSession, "updatedAt" | "createdAt">,
 ): string {
 	return session.updatedAt || session.createdAt;

@@ -127,41 +127,44 @@ export function AskInPassingSessionRow({
 							<IconExternalLink size={12} />
 						</ActionIcon>
 					</Tooltip>
-					{archived ? (
-						<Tooltip label={t("backgroundTasks.askInPassingUnarchive")}>
-							<ActionIcon
-								size="xs"
-								variant="subtle"
-								color="gray"
-								aria-label={t("backgroundTasks.askInPassingUnarchive")}
-								data-ask-in-passing-unarchive
-								loading={busy}
-								onClick={(event) => {
-									event.stopPropagation();
-									onUnarchive(session.id);
-								}}
-							>
-								<IconArchiveOff size={12} />
-							</ActionIcon>
-						</Tooltip>
-					) : (
-						<Tooltip label={t("backgroundTasks.askInPassingArchive")}>
-							<ActionIcon
-								size="xs"
-								variant="subtle"
-								color="gray"
-								aria-label={t("backgroundTasks.askInPassingArchive")}
-								data-ask-in-passing-archive
-								loading={busy}
-								onClick={(event) => {
-									event.stopPropagation();
-									onArchive(session.id);
-								}}
-							>
-								<IconArchive size={12} />
-							</ActionIcon>
-						</Tooltip>
-					)}
+					{/* Only when the caller may actually write: a shared read-only question
+					    is still listable and openable, but its archive endpoint refuses. */}
+					{session.canWrite &&
+						(archived ? (
+							<Tooltip label={t("backgroundTasks.askInPassingUnarchive")}>
+								<ActionIcon
+									size="xs"
+									variant="subtle"
+									color="gray"
+									aria-label={t("backgroundTasks.askInPassingUnarchive")}
+									data-ask-in-passing-unarchive
+									loading={busy}
+									onClick={(event) => {
+										event.stopPropagation();
+										onUnarchive(session.id);
+									}}
+								>
+									<IconArchiveOff size={12} />
+								</ActionIcon>
+							</Tooltip>
+						) : (
+							<Tooltip label={t("backgroundTasks.askInPassingArchive")}>
+								<ActionIcon
+									size="xs"
+									variant="subtle"
+									color="gray"
+									aria-label={t("backgroundTasks.askInPassingArchive")}
+									data-ask-in-passing-archive
+									loading={busy}
+									onClick={(event) => {
+										event.stopPropagation();
+										onArchive(session.id);
+									}}
+								>
+									<IconArchive size={12} />
+								</ActionIcon>
+							</Tooltip>
+						))}
 					{session.substatus.includes("unread") && (
 						<Badge size="xs" variant="light" color="green" data-ask-in-passing-unread>
 							{t("status_unread")}

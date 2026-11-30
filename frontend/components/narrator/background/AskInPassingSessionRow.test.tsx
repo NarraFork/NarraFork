@@ -63,6 +63,7 @@ const session = (overrides: Partial<AskInPassingSession> = {}): AskInPassingSess
 	updatedAt: "2026-01-02T00:00:00.000Z",
 	traits: ["ask-in-passing"],
 	permissionMode: "readOnly",
+	canWrite: true,
 	...overrides,
 });
 
@@ -159,6 +160,17 @@ describe("AskInPassingSessionRow", () => {
 		expect(calls).toEqual(["unarchive:0123456789abcdef"]);
 		expect(row()?.textContent).toContain("Archived");
 		expect(row()?.hasAttribute("data-ask-in-passing-archived")).toBe(true);
+	});
+
+	test("a read-only viewer gets no archive or restore action", async () => {
+		// Read access is not write access: a shared question can be listed and opened
+		// while its archive endpoint would refuse.
+		await render({ canWrite: false });
+		expect(button("[data-ask-in-passing-archive]")).toBeNull();
+		expect(button("[data-ask-in-passing-unarchive]")).toBeNull();
+		expect(button("[data-ask-in-passing-open]")).not.toBeNull();
+		await click("[data-ask-in-passing-open]");
+		expect(calls).toEqual(["open:0123456789abcdef"]);
 	});
 
 	test("the open action is separate from the header click", async () => {

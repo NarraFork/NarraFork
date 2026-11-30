@@ -15,14 +15,22 @@
  * the chat card) while this panel is open. Watching only the parent would leave
  * the row sitting in "live" with a stale status; watching each child's status
  * event is what moves it between sections without the user touching anything.
+ *
+ * ## Why archiving goes through the shared mutations
+ *
+ * `useArchiveNarrator` is where "an archived session leaves every list" lives:
+ * it invalidates the session list AND cascades the removal of a saved recent-tab
+ * entry. Archiving a short way here (a bare `api.archiveNarrator` call) left the
+ * sidebar shortcut behind for good, since the sidebar only checks readability.
  */
 
 import { REMOTE_BUILD } from "@frontend/lib/build-target";
 import { notifications } from "@mantine/notifications";
 import type { AskInPassingSession } from "@shared/ask-in-passing-sessions";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
+import { useArchiveNarrator, useUnarchiveNarrator } from "../../../hooks/useNarrator";
 import { useNarratorsListWS } from "../../../hooks/useNarratorWS";
 import { api } from "../../../lib/api";
 import { subscribeAskInPassingEvents } from "../../../lib/ask-in-passing-events";
@@ -30,9 +38,6 @@ import { subscribeAskInPassingEvents } from "../../../lib/ask-in-passing-events"
 export function askInPassingSessionsQueryKey(narratorId: string): readonly unknown[] {
 	return ["ask-in-passing-sessions", narratorId];
 }
-
-/** One shared empty list, so a loading panel does not re-create it every render. */
-const EMPTY_SESSIONS: AskInPassingSession[] = [];
 
 export interface AskInPassingSessionsResult {
 	active: AskInPassingSession[];
@@ -47,6 +52,9 @@ export interface AskInPassingSessionsResult {
 	archive: (sessionId: string) => void;
 	unarchive: (sessionId: string) => void;
 }
+
+/** One shared empty list, so a loading panel does not re-create it every render. */
+const EMPTY_SESSIONS: AskInPassingSession[] = [];
 
 export function useAskInPassingSessions(
 	narratorId: string,
@@ -95,52 +103,50 @@ export function useAskInPassingSessions(
 		});
 	}, [enabled, refresh]);
 
-	const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
-	const markBusy = useCallback((sessionId: string, busy: boolean) => {
-		setBusyIds((current) => {
-			const next = new Set(current);
-			if (busy) next.add(sessionId);
-			else next.delete(sessionId);
-			return next;
-		});
-	}, []);
+	// The shared mutations already invalidate the session list (and drop the recent
+	// tab on archive); this list is the only query they do not know about, so it is
+	// refreshed from the per-call callbacks.
+	const archiveMutation = useArchiveNarrator();
+	const unarchiveMutation = useUnarchiveNarrator();
 
-	const transition = useCallback(
-		async (sessionId: string, action: "archive" | "unarchive") => {
-			markBusy(sessionId, true);
-			try {
-				await (action === "archive"
-					? api.archiveNarrator(sessionId)
-					: api.unarchiveNarrator(sessionId));
-				// The WS status event would get there too, but the local action has to
-				// feel immediate, and the session list plus the recent-tabs strip read
-				// the narrator query this invalidates.
-				refresh();
-				void qc.invalidateQueries({ queryKey: ["narrators"] });
-			} catch {
-				notifications.show({
-					color: "red",
-					message: t(
-						action === "archive"
-							? "backgroundTasks.askInPassingArchiveFailed"
-							: "backgroundTasks.askInPassingUnarchiveFailed",
-					),
-				});
-			} finally {
-				markBusy(sessionId, false);
-			}
-		},
-		[markBusy, qc, refresh, t],
-	);
-
+	const { mutate: archiveSession } = archiveMutation;
 	const archive = useCallback(
-		(sessionId: string) => void transition(sessionId, "archive"),
-		[transition],
+		(sessionId: string) => {
+			archiveSession(sessionId, { onSuccess: () => refresh() });
+		},
+		[archiveSession, refresh],
 	);
+	const { mutate: unarchiveSession } = unarchiveMutation;
 	const unarchive = useCallback(
-		(sessionId: string) => void transition(sessionId, "unarchive"),
-		[transition],
+		(sessionId: string) => {
+			// `useUnarchiveNarrator` has no failure surface of its own, and a restore
+			// that silently did nothing looks like the button is broken. (Archiving
+			// keeps the shared mutation's own message, so it has no override here.)
+			unarchiveSession(sessionId, {
+				onSuccess: () => refresh(),
+				onError: () =>
+					notifications.show({
+						color: "red",
+						message: t("backgroundTasks.askInPassingUnarchiveFailed"),
+					}),
+			});
+		},
+		[unarchiveSession, refresh, t],
 	);
+
+	// Whichever transition is in flight; a row disables its own button, nothing else.
+	const busyIds = useMemo(() => {
+		const ids = new Set<string>();
+		if (archiveMutation.isPending && archiveMutation.variables) ids.add(archiveMutation.variables);
+		if (unarchiveMutation.isPending && unarchiveMutation.variables)
+			ids.add(unarchiveMutation.variables);
+		return ids;
+	}, [
+		archiveMutation.isPending,
+		archiveMutation.variables,
+		unarchiveMutation.isPending,
+		unarchiveMutation.variables,
+	]);
 
 	return {
 		active,

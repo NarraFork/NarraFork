@@ -2376,7 +2376,6 @@
 		"askInPassingOpen": "Open question",
 		"askInPassingArchive": "Archive this question",
 		"askInPassingUnarchive": "Restore this question",
-		"askInPassingArchiveFailed": "Failed to archive",
 		"askInPassingUnarchiveFailed": "Failed to restore",
 		"askInPassingTruncated": "Showing the latest {{count}} only"
 	},

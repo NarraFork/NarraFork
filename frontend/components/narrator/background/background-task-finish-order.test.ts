@@ -23,6 +23,7 @@ const session = (id: string, updatedAt: string): AskInPassingSession => ({
 	updatedAt,
 	traits: [],
 	permissionMode: "readOnly",
+	canWrite: true,
 });
 
 /**

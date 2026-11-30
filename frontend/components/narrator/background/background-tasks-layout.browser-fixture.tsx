@@ -145,6 +145,7 @@ function askSession(id: string, overrides: Partial<AskInPassingSession> = {}): A
 		updatedAt: ago(120_000),
 		traits: ["ask-in-passing"],
 		permissionMode: "readOnly",
+		canWrite: true,
 		...overrides,
 	};
 }

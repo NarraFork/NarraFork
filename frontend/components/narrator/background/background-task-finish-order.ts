@@ -10,7 +10,7 @@
 
 import {
 	type AskInPassingSession,
-	askInPassingSessionEndedAt,
+	askInPassingSessionSortTime,
 } from "@shared/ask-in-passing-sessions";
 import type { BackgroundTaskListItem } from "@shared/background-task-list";
 
@@ -71,7 +71,7 @@ export function mergeFinishedEntries<Task extends FinishedTaskDescriptor>(
 	}
 	for (const session of archivedSessions) {
 		ranked.push({
-			at: askInPassingSessionEndedAt(session),
+			at: askInPassingSessionSortTime(session),
 			sortKind: "ask-in-passing",
 			entry: { kind: "ask-in-passing", session },
 		});

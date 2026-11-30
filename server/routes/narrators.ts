@@ -7032,6 +7032,14 @@ function rankedAskInPassingSessionRows(
 				updatedAt: narrators.updatedAt,
 				traits: narrators.traits,
 				permissionMode: narrators.permissionMode,
+				// The ACL columns ride along so write capability can be decided for the
+				// row without reading it a second time.
+				ownerUserId: narrators.ownerUserId,
+				visibility: narrators.visibility,
+				writeAudience: narrators.writeAudience,
+				type: narrators.type,
+				aclRootNarratorId: narrators.aclRootNarratorId,
+				contextProjectId: narrators.contextProjectId,
 			})
 			.from(narrators)
 			.where(
@@ -7058,6 +7066,7 @@ function rankedAskInPassingSessionRows(
 
 function askInPassingSessionResponse(
 	row: Awaited<ReturnType<typeof rankedAskInPassingSessionRows>>[number],
+	canWrite: boolean,
 ): AskInPassingSession {
 	return {
 		id: row.id,
@@ -7071,13 +7080,19 @@ function askInPassingSessionResponse(
 		// recovery watermarks) must not reach a client just because it asked here.
 		traits: redactInternalTraits(row.traits),
 		permissionMode: row.permissionMode,
+		canWrite,
 	};
 }
 
-function pageAskInPassingSessions(rows: Awaited<ReturnType<typeof rankedAskInPassingSessionRows>>) {
+function pageAskInPassingSessions(
+	rows: Awaited<ReturnType<typeof rankedAskInPassingSessionRows>>,
+	canWriteById: ReadonlyMap<string, boolean>,
+) {
 	const truncated = rows.length > ASK_IN_PASSING_CHILD_ROWS_PER_PARENT;
 	return {
-		sessions: rows.slice(0, ASK_IN_PASSING_CHILD_ROWS_PER_PARENT).map(askInPassingSessionResponse),
+		sessions: rows
+			.slice(0, ASK_IN_PASSING_CHILD_ROWS_PER_PARENT)
+			.map((row) => askInPassingSessionResponse(row, canWriteById.get(row.id) === true)),
 		truncated,
 	};
 }
@@ -7151,8 +7166,17 @@ narratorRoutes.get("/:id/ask-in-passing", async (c) => {
 		rankedAskInPassingSessionRows(hostId, [hostId, narratorId], principal, false, signal),
 		rankedAskInPassingSessionRows(hostId, [hostId, narratorId], principal, true, signal),
 	]);
-	const active = pageAskInPassingSessions(activeRows);
-	const archived = pageAskInPassingSessions(archivedRows);
+	// Reading a child does not imply writing to it, and the archive endpoint gates on
+	// write — so each row carries its own answer instead of letting the panel offer a
+	// button that must fail. The standing rule is the one the endpoint uses.
+	const verdicts = new Map<string, boolean>();
+	await Promise.all(
+		[...activeRows, ...archivedRows].map(async (row) => {
+			verdicts.set(row.id, await canWriteNarrator(row, principal, { signal }));
+		}),
+	);
+	const active = pageAskInPassingSessions(activeRows, verdicts);
+	const archived = pageAskInPassingSessions(archivedRows, verdicts);
 
 	return c.json({
 		active: active.sessions,
