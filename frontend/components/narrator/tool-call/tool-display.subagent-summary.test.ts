@@ -14,7 +14,7 @@ describe("subagent recent-call rows", () => {
 		expect(subagentRecentCallSummary("Read", { file_path: "src/main.ts" })).toBe("main.ts");
 	});
 
-	test("an unrelated key still yields no label at all", () => {
-		expect(subagentRecentCallSummary("Grep", { glob: "**/*.ts" })).toBeNull();
+	test("a projected key that says nothing about this tool yields no label", () => {
+		expect(subagentRecentCallSummary("Grep", { url: "https://example.com" })).toBeNull();
 	});
 });
