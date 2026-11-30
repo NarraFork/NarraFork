@@ -1,20 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import type { AskInPassingSession } from "@shared/ask-in-passing-sessions";
 import {
+	type FinishedEntry,
 	type FinishedTaskDescriptor,
 	finishedTaskEndedAt,
 	mergeFinishedEntries,
 } from "./background-task-finish-order";
 
-const task = (
-	id: string,
-	finishedAt: string,
-	kind = "bash",
-): FinishedTaskDescriptor & { marker: string } => ({
+const task = (id: string, finishedAt: string, kind = "bash"): FinishedTaskDescriptor => ({
 	id,
 	kind,
 	finishedAt,
-	marker: `task:${id}`,
 });
 
 const session = (id: string, updatedAt: string): AskInPassingSession => ({
@@ -29,8 +25,17 @@ const session = (id: string, updatedAt: string): AskInPassingSession => ({
 	permissionMode: "readOnly",
 });
 
-const labels = (entries: ReturnType<typeof mergeFinishedEntries>) =>
-	entries.map((entry) => (entry.kind === "task" ? entry.task.marker : `ask:${entry.session.id}`));
+/**
+ * `task:<id>` / `ask:<id>` per entry.
+ *
+ * Typed against the descriptor rather than `ReturnType<typeof mergeFinishedEntries>`:
+ * the merge is generic, so its `ReturnType` is the UNSPECIALIZED instantiation and
+ * would not describe what the call actually produced.
+ */
+const labels = (entries: FinishedEntry<FinishedTaskDescriptor>[]) =>
+	entries.map((entry) =>
+		entry.kind === "task" ? `task:${entry.task.id}` : `ask:${entry.session.id}`,
+	);
 
 describe("finished task end time", () => {
 	test("prefers completion, then start, then creation", () => {
@@ -92,6 +97,11 @@ describe("mergeFinishedEntries", () => {
 		expect(merged).toHaveLength(2);
 		expect(tasks).toHaveLength(1);
 		expect(sessions).toHaveLength(1);
-		expect(Object.keys(tasks[0])).not.toContain("entry");
+		// The entries wrap the caller's own rows; nothing is copied or rewritten.
+		expect(merged[0].kind === "task" ? merged[0].task : merged[0].session).toBe(tasks[0]);
+		expect(merged[1].kind === "ask-in-passing" ? merged[1].session : merged[1].task).toBe(
+			sessions[0],
+		);
+		expect(Object.keys(tasks[0])).toEqual(["id", "kind", "finishedAt"]);
 	});
 });
