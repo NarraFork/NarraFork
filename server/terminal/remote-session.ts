@@ -489,8 +489,9 @@ export function spawnRemoteSession(
 	 * (A command without a terminal is reconciled instead, see confirmExecOpen.)
 	 */
 	async function openSession(open: NonNullable<RemoteSessionOptions["open"]>) {
-		const deadline = Date.now() + openTimeoutMs;
-		let sent = false;
+		// The recovery window starts at the first unanswered open, not before it: a
+		// first call that waited out its whole RPC timeout still gets a retry.
+		let deadline: number | undefined;
 		for (;;) {
 			try {
 				const info = await sendRpc(
@@ -506,18 +507,21 @@ export function spawnRemoteSession(
 										? [SESSION_DURABLE_FEATURE, SESSION_EXEC_FEATURE, SESSION_EXEC_EXACT_FEATURE]
 										: [SESSION_DURABLE_FEATURE, SESSION_EXEC_FEATURE],
 							}
-						: rpcOpts,
+						: deadline === undefined
+							? rpcOpts
+							: // A retry is bounded by what is left of the recovery window.
+								{ ...rpcOpts, timeoutMs: Math.max(1, deadline - Date.now()) },
 				);
 				if (opts.trackPid) notePid(info);
 				return;
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
-				if (sent && message.includes("already exists")) return;
+				if (deadline !== undefined && message.includes("already exists")) return;
 				// A timeout is as ambiguous as a lost connection: the executor may have
 				// started the session and only the answer is missing.
 				if (!isUnansweredCall(error)) throw error;
 				if (open.kind === "exec") return confirmExecOpen(message);
-				sent = true;
+				deadline ??= Date.now() + openTimeoutMs;
 				const remaining = deadline - Date.now();
 				if (remaining <= 0 || !(await waitOnlineWithin(remaining)))
 					throw new RemoteSessionOpenUnknownError(sessionId, message);

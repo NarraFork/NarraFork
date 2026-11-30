@@ -258,9 +258,18 @@ describe("local background Bash in sessions of the local executor", () => {
 			}),
 		).rejects.toThrow("start was not confirmed");
 		expect(log).toEqual([`bind:${LOCAL_EXECUTOR_ENDPOINT_ID}`]);
-		expect(cleanups()).toMatchObject([
-			{ deviceId: LOCAL_EXECUTOR_ENDPOINT_ID, sessionId: "nf-bash-bash_slow_unknown" },
-		]);
+		// The stop is delivered at once, not left for the next reconnect: an executor
+		// still starting the command stops it as soon as it runs.
+		await until(() =>
+			calls.some(
+				(call) =>
+					call.method === "session.kill" &&
+					call.endpoint === LOCAL_EXECUTOR_ENDPOINT_ID &&
+					call.params.sessionId === "nf-bash-bash_slow_unknown" &&
+					call.params.release === true,
+			),
+		);
+		await until(() => cleanups().length === 0);
 	});
 
 	test("a session whose start is unknown keeps its stop intent and does not run here", async () => {
@@ -282,9 +291,18 @@ describe("local background Bash in sessions of the local executor", () => {
 			}),
 		).rejects.toThrow("start was not confirmed");
 		expect(log).toEqual([`bind:${LOCAL_EXECUTOR_ENDPOINT_ID}`]);
-		expect(cleanups()).toMatchObject([
-			{ deviceId: LOCAL_EXECUTOR_ENDPOINT_ID, sessionId: "nf-bash-bash_unknown" },
-		]);
+		// The stop is delivered at once, not left for the next reconnect: an executor
+		// still starting the command stops it as soon as it runs.
+		await until(() =>
+			calls.some(
+				(call) =>
+					call.method === "session.kill" &&
+					call.endpoint === LOCAL_EXECUTOR_ENDPOINT_ID &&
+					call.params.sessionId === "nf-bash-bash_unknown" &&
+					call.params.release === true,
+			),
+		);
+		await until(() => cleanups().length === 0);
 	});
 
 	test("an executor that cannot run the exact argv and environment is not used", async () => {

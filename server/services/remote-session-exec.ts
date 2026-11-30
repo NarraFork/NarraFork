@@ -81,7 +81,9 @@ export async function startBackgroundExecSession(
 	} catch (error) {
 		// Unless the executor certainly did not start it, the command may be running:
 		// keep a durable stop for it.
-		if (!isDefiniteRefusal(error)) await recordExecutorCleanup(binding.deviceId, binding.sessionId);
+		// Delivered now, not only at the next reconnect: an executor still starting the
+		// command (its id reserved) stops it as soon as it runs.
+		if (!isDefiniteRefusal(error)) await stopExecutorSession(binding.deviceId, binding.sessionId);
 		throw error;
 	}
 	return handle;

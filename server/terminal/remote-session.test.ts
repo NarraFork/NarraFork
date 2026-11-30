@@ -42,8 +42,9 @@ function fakeExecutor(retain = 1 << 20) {
 		loseNextWriteAck: false,
 		/** Start the session but lose the open's reply (connection drops). */
 		loseNextOpenAck: false,
-		/** The next open starts the session but its answer misses the RPC deadline. */
+		/** The next open starts the session but its answer misses the RPC deadline, after this long. */
 		timeOutNextOpen: false,
+		openTimeoutAfterMs: 0,
 	};
 	const pump = (a: Attacher) => {
 		if (a.pos < state.firstSeq) {
@@ -104,8 +105,10 @@ function fakeExecutor(retain = 1 << 20) {
 					state.opened = true;
 					if (state.timeOutNextOpen) {
 						state.timeOutNextOpen = false;
-						return Promise.reject(
-							new DeviceRpcTimeoutError("RPC session.open to device timed out after 120000ms"),
+						return Bun.sleep(state.openTimeoutAfterMs).then(() =>
+							Promise.reject(
+								new DeviceRpcTimeoutError("RPC session.open to device timed out after 120000ms"),
+							),
 						);
 					}
 					if (state.loseNextOpenAck) {
@@ -457,17 +460,30 @@ describe("spawnRemoteSession", () => {
 		runtime.detach();
 	});
 
-	test("a timed-out open is adopted like a lost one, not reported as failed", async () => {
+	test("a timed-out open is adopted like a lost one, even after longer than the recovery window", async () => {
 		const exec = fakeExecutor();
 		exec.state.timeOutNextOpen = true;
+		// The first answer is missed only after the whole recovery window would have passed.
+		exec.state.openTimeoutAfterMs = 120;
+		const seen: Array<SendRpcOptions | undefined> = [];
 		const runtime = spawnRemoteSession(
 			DEVICE,
 			"s1",
 			{ open: openOpts, since: 0, onData: () => {} },
-			exec,
+			{
+				...exec,
+				openTimeoutMs: 60,
+				sendRpc: (deviceId, method, params, options) => {
+					if (method === "session.open") seen.push(options);
+					return exec.sendRpc(deviceId, method, params, options);
+				},
+			},
 		);
 		await runtime.ready;
 		expect(exec.state.calls.filter((c) => c.method === "session.open")).toHaveLength(2);
+		// The retry is bounded by the recovery window, not the default RPC timeout.
+		expect(seen[0]?.timeoutMs).toBeUndefined();
+		expect(seen[1]?.timeoutMs).toBeLessThanOrEqual(60);
 		runtime.detach();
 	});
 
