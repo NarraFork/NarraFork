@@ -40,11 +40,11 @@ keywords:
   - handoff
   - NARRAFORK_EXECUTOR_HANDOFF
 status: draft
-verified_at: 860affce2f204af50529b264f0fb7ba598e06be1
+verified_at: 543e7851886485d45cbccbbb6dde48d5bce4b628
 ---
 # 本地执行器
 
-通用执行器第二期（`docs/GENERAL_EXECUTOR-DESIGN.md` §9）：NarraFork 在本机跑一个执行器进程，让本地终端和后台命令也用第一期的持久会话，取代 dtach。这里讲它怎么启停与连接；程序本身从哪来见[构建与打包](../engineering/build.md)。本地终端（见[终端运行时](../platform/terminal.md)）和本地后台 Bash（见[执行后端](../agent/execution.md)）都走它；启动时只重连以前拉起过的执行器，第一次需要时才拉起。
+通用执行器第二期（`docs/GENERAL_EXECUTOR-DESIGN.md` §9）：NarraFork 在本机跑一个执行器进程，让本地终端和后台命令也用第一期的持久会话，取代了 dtach（新终端不再用 dtach，见[终端运行时](../platform/terminal.md)）。这里讲它怎么启停与连接；程序本身从哪来见[构建与打包](../engineering/build.md)。本地终端（见[终端运行时](../platform/terminal.md)）和本地后台 Bash（见[执行后端](../agent/execution.md)）都走它；启动时只重连以前拉起过的执行器，第一次需要时才拉起。
 
 ## 关键规则
 - 它是一个执行端点，不是设备：连接表（`device-connection-service.ts`）以端点 ID 为键，设备用行 ID，本地执行器用保留 ID `local-executor`（`endpoint.ts:LOCAL_EXECUTOR_ENDPOINT_ID`，设备 ID 是 21 位 nanoid，不会撞）。`sendRpc`、`isDeviceOnline`、`device:status` 事件对它照常可用，第一期的会话代码（`terminal/remote-session.ts`、`executor-session-cleanup.ts`）不用改；但不写 `remote_devices`、不进设备列表，`setRemoteBackendResolver` 对它返回 null，所以 agent 工具不能指定它（`resolveBackend` 抛 `ExecutionTargetError`）。

@@ -1976,7 +1976,6 @@
 	"depsAllGood": "所有必需依赖已安装",
 	"depsGitDesc": "版本控制（核心功能）",
 	"depsRgDesc": "AI 工具快速代码搜索",
-	"depsDtachDesc": "终端会话持久化",
 	"wizardTitle": "设置向导",
 	"wizardWelcomeTitle": "欢迎使用 NarraFork",
 	"wizardWelcomeDesc": "只需几步即可开始使用。先添加一个 AI 供应商。",

@@ -50,7 +50,7 @@ keywords:
   - releaseUserForeignKeys
   - 删除用户
 status: draft
-verified_at: 4606114a5848dc45cd5cea3ab355234d43e11ccd
+verified_at: 543e7851886485d45cbccbbb6dde48d5bce4b628
 ---
 # 登录与会话令牌
 

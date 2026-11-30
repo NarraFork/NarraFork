@@ -4468,7 +4468,7 @@ class BackgroundTaskService {
 		for (const watch of deferred)
 			if (watch.target.type !== "terminal" && (await resumeOne(watch))) resumed++;
 		if (resumed) logger.info("Re-attached lifecycle watches after restart", { resumed });
-		// Terminal watches wait for the dtach reattach that startup runs concurrently; keep
+		// Terminal watches wait for the terminal reattach that startup runs concurrently; keep
 		// that wait off narrator recovery so it never delays startup readiness.
 		const terminalWatches = deferred.filter((watch) => watch.target.type === "terminal");
 		if (terminalWatches.length)

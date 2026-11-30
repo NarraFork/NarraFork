@@ -29,7 +29,6 @@ const DependencyInstallTerminal = lazy(() =>
 const DESC_KEYS: Record<string, string> = {
 	git: "depsGitDesc",
 	rg: "depsRgDesc",
-	dtach: "depsDtachDesc",
 };
 
 interface DependencyStatusProps {
@@ -111,7 +110,7 @@ export function DependencyStatus({ onDelegated }: DependencyStatusProps = {}) {
 
 	const pm = data.packageManager;
 	// Only dependencies that are both missing and installable on this platform are
-	// actionable; a platform-unsupported optional (dtach on Windows) is not a gap.
+	// actionable; a platform-unsupported optional is not a gap.
 	const actionableMissing = data.dependencies.filter((d) => !d.installed && d.platformSupported);
 	const showDelegate = actionableMissing.length > 0 && canDelegate;
 

@@ -1,7 +1,7 @@
 /**
  * Dependency detection & installation service.
  *
- * Checks whether required / optional system tools (git, rg, dtach) are
+ * Checks whether required / optional system tools (git, rg) are
  * available, reports per-platform install commands, and can attempt
  * one-click installation via the detected package manager.
  */
@@ -69,16 +69,6 @@ const INSTALL_COMMANDS: Record<string, Record<string, string>> = {
 		winget: "winget install BurntSushi.ripgrep.MSVC",
 		scoop: "scoop install ripgrep",
 		choco: "choco install ripgrep -y",
-	},
-	dtach: {
-		termux: "pkg install dtach",
-		"apt-root": "apt-get update && apt-get install -y dtach",
-		apt: "sudo apt-get update && sudo apt-get install -y dtach",
-		dnf: "sudo dnf install -y dtach",
-		pacman: "sudo pacman -S --noconfirm dtach",
-		zypper: "sudo zypper install -y dtach",
-		apk: "sudo apk add dtach",
-		brew: "brew install dtach",
 	},
 };
 
@@ -177,26 +167,6 @@ function checkRg(): DependencyInfo {
 	};
 }
 
-function checkDtach(): DependencyInfo {
-	if (IS_WINDOWS) {
-		return {
-			name: "dtach",
-			required: false,
-			installed: false,
-			platformSupported: false,
-			installCommands: {},
-		};
-	}
-	const path = Bun.which("dtach");
-	return {
-		name: "dtach",
-		required: false,
-		installed: !!path,
-		platformSupported: true,
-		installCommands: INSTALL_COMMANDS.dtach,
-	};
-}
-
 // ── Public API ───────────────────────────────────────────────────────────────
 
 function getPlatform(): "windows" | "macos" | "linux" {
@@ -209,7 +179,6 @@ function checkByName(name: string): DependencyInfo {
 	const checkers: Record<string, () => DependencyInfo> = {
 		git: checkGit,
 		rg: checkRg,
-		dtach: checkDtach,
 	};
 	return (
 		checkers[name]?.() ?? {
@@ -223,7 +192,7 @@ function checkByName(name: string): DependencyInfo {
 }
 
 function checkAll(): DependencyCheckResult {
-	let deps = [checkGit(), checkRg(), checkDtach()];
+	let deps = [checkGit(), checkRg()];
 	let pm = detectPackageManager();
 	// On Windows the inherited PATH may be stale — if any tool or the package
 	// manager is missing, refresh PATH from the registry and re-detect.
@@ -383,7 +352,6 @@ async function install(
 	const checkers: Record<string, () => DependencyInfo> = {
 		git: checkGit,
 		rg: checkRg,
-		dtach: checkDtach,
 	};
 	const dep = checkers[name]?.();
 	return { ok: true, dependency: dep };
