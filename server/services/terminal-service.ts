@@ -870,9 +870,10 @@ async function createTerminal(opts: CreateTerminalOptions) {
 				: {
 						cmd: [DEFAULT_SHELL, "-l"],
 						cwd,
-						// The same environment a local shell gets on the other paths: the
-						// executor adds it over its own (it may predate this process).
+						// The same environment a local shell gets on the other paths, whole:
+						// the executor may predate this process and hold variables since removed.
 						env: definedEnv(envWithAmbientProxy({ HISTFILE: "", TERM: "xterm-256color" })),
+						freshEnv: true,
 						cols,
 						rows,
 					},
@@ -1366,6 +1367,26 @@ export const terminalService = {
 	/** Resolves once the latest startup recovery has settled (immediately if none ran). */
 	whenStartupRecoverySettled(): Promise<void> {
 		return startupRecoverySettled;
+	},
+
+	/**
+	 * Terminals whose rows were deleted with their narrator: stop reading them and
+	 * drop their buffers. Their executor sessions are stopped by the caller from the
+	 * stops recorded with the delete; dtach and direct terminals are left as before.
+	 */
+	async releaseDeletedTerminals(terminalIds: readonly string[]) {
+		for (const terminalId of terminalIds) {
+			const active = activeTerminals.get(terminalId);
+			heldOutput.get(terminalId)?.splice(0);
+			if (active) {
+				activeTerminals.delete(terminalId);
+				await active.buffer.dispose(true);
+				active.runtime.kill();
+				active.runtime.close();
+			} else {
+				await createBufferManager(terminalId).deleteFromDisk();
+			}
+		}
 	},
 
 	async cleanupForNarrator(narratorId: string) {

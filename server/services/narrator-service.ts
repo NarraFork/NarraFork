@@ -18,13 +18,14 @@ import {
 	type WorkspacePathFlavor,
 	withDeviceDirectory,
 } from "@shared/workspace-directories";
-import { and, desc, eq, gt, inArray, notInArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNotNull, notInArray, or, sql } from "drizzle-orm";
 import { db } from "../db";
 import {
 	aclGrants,
 	apiRequests,
 	backgroundTasks,
 	benchmarkTaskResults,
+	executorSessionCleanups,
 	gatewaySessionMappings,
 	integrationResourceBindings,
 	narratorBlacklistCmds,
@@ -71,6 +72,7 @@ import { eventBus } from "../lib/event-bus";
 import { fastModeOverrideFromLegacyInput, legacyFastModeMirror } from "../lib/fast-mode";
 import { hotSafe } from "../lib/hot-safe";
 import { generateId } from "../lib/id";
+import { LOCAL_EXECUTOR_ENDPOINT_ID } from "../lib/local-executor/endpoint";
 import { logger } from "../lib/logger";
 import { resolveNarratorAudiences } from "../lib/narrator-audiences";
 import {
@@ -225,6 +227,8 @@ export { narratorPersistence } from "./narrator-persistence";
  * (3000 variables) to stay well within the limit.
  */
 const REFS_INSERT_BATCH = 500;
+/** Bound on the executor-backed terminals one narrator delete stops (each is one shell). */
+const MAX_DELETED_EXECUTOR_TERMINALS = 1_000;
 const MAX_INHERITED_FULL_FORK_REFS = 500;
 
 /**
@@ -2766,6 +2770,9 @@ export const narratorService = {
 			existsSync(resolve(getUploadsDir(), narratorId, "media")) ||
 			(await hasSharedOwnedImageMessages(narratorId));
 
+		// Shells in executor sessions outlive the terminal rows deleted below: their stop is
+		// recorded in the same transaction and delivered after it (as a terminal close does).
+		let stoppedSessions: { terminalId: string; endpoint: string; sessionId: string }[] = [];
 		const bindingTransition = db.transaction((tx) => {
 			const currentChildren = tx.query.narrators
 				.findMany({
@@ -2797,6 +2804,27 @@ export const narratorService = {
 				narratorId,
 			);
 			tx.delete(terminalViewState).where(eq(terminalViewState.narratorId, narratorId)).run();
+			stoppedSessions = tx
+				.select({
+					terminalId: terminals.id,
+					deviceId: terminals.deviceId,
+					sessionId: terminals.executorSessionId,
+				})
+				.from(terminals)
+				.where(and(eq(terminals.narratorId, narratorId), isNotNull(terminals.executorSessionId)))
+				.limit(MAX_DELETED_EXECUTOR_TERMINALS)
+				.all()
+				.map((row) => ({
+					terminalId: row.terminalId,
+					endpoint: row.deviceId ?? LOCAL_EXECUTOR_ENDPOINT_ID,
+					sessionId: row.sessionId as string,
+				}));
+			const createdAt = new Date().toISOString();
+			for (const stop of stoppedSessions)
+				tx.insert(executorSessionCleanups)
+					.values({ deviceId: stop.endpoint, sessionId: stop.sessionId, createdAt })
+					.onConflictDoNothing()
+					.run();
 			tx.delete(terminals).where(eq(terminals.narratorId, narratorId)).run();
 			tx.delete(narratorBufferedMessages)
 				.where(eq(narratorBufferedMessages.narratorId, narratorId))
@@ -2931,6 +2959,12 @@ export const narratorService = {
 		// Rows that only name the narrator (no FK), such as outline task claims, are let go by
 		// their owners' listeners.
 		eventBus.emit({ type: "narrator:deleted", narratorId, title });
+		if (stoppedSessions.length) {
+			const { terminalService } = await import("./terminal-service");
+			const { stopExecutorSession } = await import("./executor-session-cleanup");
+			await terminalService.releaseDeletedTerminals(stoppedSessions.map((stop) => stop.terminalId));
+			for (const stop of stoppedSessions) await stopExecutorSession(stop.endpoint, stop.sessionId);
+		}
 		if (bindingTransition) {
 			await integrationResourceBindingService.recordTransitionAudit(
 				"resource_binding.delete",

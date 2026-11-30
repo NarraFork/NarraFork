@@ -66,7 +66,9 @@ export const SessionOpenParams = protocolType(
 			freshEnv: z
 				.boolean()
 				.optional()
-				.describe("exec: minimal environment instead of the executor's own."),
+				.describe(
+					"A minimal environment instead of the executor's own, with env on top (the caller sends the whole environment).",
+				),
 			timeoutMs: z
 				.number()
 				.int()

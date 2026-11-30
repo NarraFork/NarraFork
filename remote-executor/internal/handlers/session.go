@@ -94,7 +94,9 @@ func (h *Handlers) SessionOpen(params map[string]any) (any, error) {
 	}
 	cols := uint16(valueOr(p.Cols, 80))
 	rows := uint16(valueOr(p.Rows, 24))
-	env := commandEnvWith(false, p.Env)
+	// freshEnv: the caller sends the whole environment (the local NarraFork, whose
+	// own may have changed since it started this executor), not changes to ours.
+	env := commandEnvWith(p.FreshEnv, p.Env)
 	return m.Open(p.SessionID, "pty", func() (session.Process, error) {
 		return startPtyProcess(cmdArgs, cwd, env, cols, rows)
 	})

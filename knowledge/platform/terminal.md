@@ -39,7 +39,7 @@ keywords:
   - 孤儿终端
   - /api/admin/terminals
 status: draft
-verified_at: 1b63af6846843d22bd07c95de834a28486c1b1c1
+verified_at: bbf79d59a057d0f0cfca3a148f35d4da612bcc6e
 ---
 # 终端运行时
 
@@ -47,7 +47,7 @@ verified_at: 1b63af6846843d22bd07c95de834a28486c1b1c1
 
 ## 关键规则
 - 统一接口 `TerminalRuntime`（`write/resize/close/kill/pid/exited/ready?`），`terminal-service` 不直接碰平台 PTY API（`server/terminal/runtime.ts`）。
-- 创建时的后端选择顺序（`services/terminal-service.ts` 创建函数）：带 `deviceId` 走远程设备（需设备支持 `pty.ready-stream.v1`，先完成全部授权/能力检查再产生副作用）——设备还声明 `session.durable.v1` 时走执行器会话（`remote-session.ts:spawnRemoteSession`），否则走旧的 `pty.open`（`runtime-remote.ts`）；本地终端先试本机执行器（设置 `workspace.localExecutor` 默认开、非 Windows：`localExecutorForTerminal` 动态加载 supervisor 并 `ensure()`，最多等 3 秒，就绪且声明 `session.durable.v1` 才用，否则这一个终端不用、后台继续启动供之后的终端用），会话在执行器里打开（登录 shell、本地 cwd、`envWithAmbientProxy` 的完整环境去掉未定义项后由执行器叠加在自己的环境上），打开失败就带 `avoidLocalExecutor` 重新走后面的路径；再否则本机装有 dtach 就走 dtach；否则直连——win32 用 `bun-pty`（`runtime-pty.ts:spawnPortablePty`），Unix 用 `Bun.Terminal`（`runtime-bun.ts`），`Bun.Terminal` 创建失败时回退到 `bun-pty`。
+- 创建时的后端选择顺序（`services/terminal-service.ts` 创建函数）：带 `deviceId` 走远程设备（需设备支持 `pty.ready-stream.v1`，先完成全部授权/能力检查再产生副作用）——设备还声明 `session.durable.v1` 时走执行器会话（`remote-session.ts:spawnRemoteSession`），否则走旧的 `pty.open`（`runtime-remote.ts`）；本地终端先试本机执行器（设置 `workspace.localExecutor` 默认开、非 Windows：`localExecutorForTerminal` 动态加载 supervisor 并 `ensure()`，最多等 3 秒，就绪且声明 `session.durable.v1` 才用，否则这一个终端不用、后台继续启动供之后的终端用），会话在执行器里打开（登录 shell、本地 cwd、`envWithAmbientProxy` 的完整环境去掉未定义项，带 `freshEnv` 取代执行器自己的环境，后者可能是更早的 NarraFork 启动时的），打开失败就带 `avoidLocalExecutor` 重新走后面的路径；再否则本机装有 dtach 就走 dtach；否则直连——win32 用 `bun-pty`（`runtime-pty.ts:spawnPortablePty`），Unix 用 `Bun.Terminal`（`runtime-bun.ts`），`Bun.Terminal` 创建失败时回退到 `bun-pty`。
 - 执行器会话终端：会话 ID 固定为 `nf-term-<终端id>`（`remote-session.ts:terminalSessionId`），存进 `terminals.executor_session_id`（旧 `pty.open` 远程终端、dtach 和直连终端为 NULL）。本机执行器的终端 `device_id` 为 NULL：有会话 ID 没有设备即本机执行器（`executorEndpointOf`），清理记录里写它的端点 ID `local-executor`。只有本机执行器的终端才把执行器报告的会话 pid（`SessionInfo.pid`，`trackPid` 时取自 open 结果、每次重新附着前的 `session.info`，放在 `sessionPid`）当作 shell pid 给进程列表（`localSessionPid`）；设备上的 pid 在本机没有意义，远程会话不取。shell 属于执行器进程，不随连接或 NarraFork 进程结束：
   - 设备断线（`DeviceOfflineError` / `DeviceConnectionChangedError`）时运行时等 `device:status` 上线事件，再以已消费的字节数 `session.attach { since }` 续读；其他错误（会话不存在、执行器缺特性、序号越界）和 `device:revoked` 结束终端。
   - 输入按顺序逐条发送，每条带固定 `writeId`，断线重发由执行器去重；设备不在时排队，上限 1 MiB，超出的输入丢弃并记警告。
@@ -83,6 +83,7 @@ verified_at: 1b63af6846843d22bd07c95de834a28486c1b1c1
 - 新增 PTY 后端：实现 `TerminalRuntime`，并在 `terminal-service.ts` 的创建顺序里决定位置；远程设备要先过授权/能力检查再有副作用（`runtime-remote.test.ts`）。
 - 改 dtach 恢复或关闭语义：`dtach-recovery-probe.test.ts`、`services/__tests__/terminal-startup-recovery.test.ts`；不变量：dtach 终端关闭服务时不杀会话、DB 状态保持 `running`，恢复探测失败保留状态而不是删除。
 - 改缓冲：`buffer-manager.test.ts`（含 "durable read anchors"）；快照锚点的行号依赖快照按行原样恢复 normal 缓冲，改序列化方式要重新验证；订阅回放的读取游标和布局快照有数量/字节上限，别去掉。`streamSeq` 只能记 xterm 已解析的位置，否则重启续读会重复或漏掉输出。
+- 删除叙述者（`narrator-service.ts:remove`）在同一事务里给它带执行器会话的终端行写停止记录（`executor_session_cleanups`，端点为设备或 `local-executor`）再删行，提交后 `terminalService.releaseDeletedTerminals` 停止读取并删缓冲、逐个 `stopExecutorSession`；执行器不在线时记录保留到它回来。
 - 改本机执行器终端：`terminal-executor-session.test.ts` 的 local 分组（创建、恢复、不可用与打开失败时回退、设置关闭、pid）；用真执行器的端到端在 `terminal-local-executor.integration.ts`（需要 Go，由 remote-executor 工作流显式运行）。测试 preload 把 `workspace.localExecutor` 关掉，免得普通测试拉起真执行器进程。
 - 改执行器会话终端：`remote-session.test.ts`（断线续读、输入只执行一次、缺口先于提示、打开回复丢失后接管）、`terminal-executor-session.test.ts`（启动续读、关闭只脱离、离线停止的持久化与重试、退出先落盘再释放、缺口暂存输出在退出前写回、关闭先记停止再标记退出、创建分支）；不变量：执行器会话只在本地最终状态落盘后才释放，清理记录只在执行器确认后删除。协议两端要和 `remote-executor/internal/session/` 一致，见 [设备与远程执行](../remote/devices.md)。
 - 新增终端 REST 路由要经 `terminal-access.ts` 判断权限，不要只看登录。

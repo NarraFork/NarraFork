@@ -75,6 +75,8 @@ export interface RemotePtyOpen {
 	cmd: string[];
 	cwd: string;
 	env: Record<string, string>;
+	/** `env` is the whole environment, not changes to the executor's own. */
+	freshEnv?: boolean;
 	cols: number;
 	rows: number;
 }

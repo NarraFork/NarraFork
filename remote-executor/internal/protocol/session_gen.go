@@ -33,7 +33,7 @@ type SessionOpenParams struct {
 	Cols    *int64            `json:"cols,omitempty"`
 	Rows    *int64            `json:"rows,omitempty"`
 	Env     map[string]string `json:"env,omitempty"`
-	// exec: minimal environment instead of the executor's own.
+	// A minimal environment instead of the executor's own, with env on top (the caller sends the whole environment).
 	FreshEnv bool `json:"freshEnv,omitempty"`
 	// exec: stop the command after this long; 0 or absent means no deadline.
 	TimeoutMs *int64 `json:"timeoutMs,omitempty"`

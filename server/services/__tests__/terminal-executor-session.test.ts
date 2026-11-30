@@ -698,6 +698,8 @@ describe("local terminals backed by the local executor", () => {
 			cols: 80,
 			rows: 24,
 		});
+		// The whole environment, replacing the (possibly older) executor's own.
+		expect(open?.params.freshEnv).toBe(true);
 		const env = open?.params.env as Record<string, string>;
 		expect(env.TERM).toBe("xterm-256color");
 		expect(env.HISTFILE).toBe("");
