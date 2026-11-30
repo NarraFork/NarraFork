@@ -493,7 +493,7 @@ async function resumeTerminalWatch(
 		import("../db/schema"),
 		import("drizzle-orm"),
 	]);
-	// Startup reattaches dtach sessions concurrently with narrator recovery; observe the
+	// Startup reattaches terminal sessions concurrently with narrator recovery; observe the
 	// terminal only once that has settled, so a live session is not reported detached.
 	await terminalService.whenStartupRecoverySettled();
 	const readTerminal = () =>

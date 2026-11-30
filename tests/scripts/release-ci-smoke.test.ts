@@ -686,7 +686,7 @@ test("native fixture separates complete smoke, product failure and cleanup-only 
 		await writeFile(configuration, mode);
 		const output = join(root, mode, "smoke.json");
 		const originalPath = process.env.PATH;
-		// The protocol fixture needs no optional dtach daemon; keep real owned-process cleanup.
+		// The protocol fixture needs nothing from the runner's PATH; keep real owned-process cleanup.
 		if (process.platform !== "win32") process.env.PATH = fixturePath;
 		const run = smokeReleaseBinary({
 			...fixture.fixtureOptions,

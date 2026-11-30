@@ -845,7 +845,7 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 		valid: "true / false，默认 false",
 	},
 	"workspace.localExecutor": {
-		desc: "本地终端是否经本机执行器的持久会话运行（Linux/macOS）：NarraFork 重启、执行器原地升级都不中断终端。执行器不可用时自动回退 dtach。关闭后新终端照旧走 dtach，已有终端不受影响。默认 true。",
+		desc: "本地终端和本地后台命令是否经本机执行器的持久会话运行（Linux/macOS）：NarraFork 重启、执行器原地升级都不中断它们。执行器不可用或关闭本项时，新终端在 NarraFork 进程里直接开 PTY、后台命令由 NarraFork 直接启动，都不跨重启（不再使用 dtach）；已有终端不受影响。默认 true。",
 		type: "boolean",
 		valid: "true / false，默认 true",
 	},

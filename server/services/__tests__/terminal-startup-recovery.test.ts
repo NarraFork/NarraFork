@@ -273,7 +273,7 @@ describe.skipIf(process.platform === "win32")(
 			});
 		}
 
-		test("alive/dead sockets and exited revival share a scan without adopting resources or unknown rows", async () => {
+		test("alive/dead legacy sockets share a scan; exited rows and unknown sockets are never revived", async () => {
 			await resource();
 			for (const [id, state, owned] of [
 				["live", "running", false],
@@ -295,19 +295,19 @@ describe.skipIf(process.platform === "win32")(
 			expect(await status("dead")).toBe("exited");
 			expect(await status("missing")).toBe("exited");
 			expect(await status("direct")).toBe("exited");
-			expect(await status("revive")).toBe("running");
+			// No longer revived from a socket on disk: no new dtach terminals are adopted.
+			expect(await status("revive")).toBe("exited");
 			expect(await status("exited-dead")).toBe("exited");
 			expect(await status("resource-running")).toBe("running");
 			expect(await status("resource-exited")).toBe("exited");
 			expect(await status("untracked")).toBeUndefined();
-			expect(terminalService.getAttachedSet()).toEqual(new Set(["live", "revive"]));
+			expect(terminalService.getAttachedSet()).toEqual(new Set(["live"]));
 			expect(scan).toHaveBeenCalledTimes(1);
 			expect(runtimeProbe).toHaveBeenCalledTimes(0);
 			expect(summary()).toMatchObject({
 				recovered: 1,
 				marked: 3,
-				revivedFromExited: 1,
-				socketChecks: 5,
+				socketChecks: 3,
 			});
 		});
 
@@ -316,7 +316,7 @@ describe.skipIf(process.platform === "win32")(
 			["truncated", { stdoutTruncated: true }],
 			["timed out", { terminationReason: "timeout" }],
 		] as const) {
-			test(`${name} snapshot neither exits live terminals nor revives exited rows`, async () => {
+			test(`${name} snapshot neither exits live terminals nor adopts exited rows`, async () => {
 				await row("uncertain");
 				await socket("uncertain");
 				await row("exited", "exited");
@@ -330,7 +330,7 @@ describe.skipIf(process.platform === "win32")(
 				expect(attach).toHaveBeenCalledTimes(0);
 				expect(scan).toHaveBeenCalledTimes(1);
 				expect(summary()).toMatchObject({
-					unknown: 2,
+					unknown: 1,
 					marked: 0,
 					failed: 0,
 					snapshotComplete: false,
