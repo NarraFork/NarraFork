@@ -34,7 +34,7 @@ keywords:
   - 41221
   - static-checks
 status: draft
-verified_at: 9955fd5d5
+verified_at: 82c474316652cd4915c50b24b341dc22e45665b6
 ---
 # 开发命令与代码规范
 
@@ -46,6 +46,7 @@ verified_at: 9955fd5d5
 - 检查：`bunx @biomejs/biome check .`（也可 `bun run check`）、`bunx tsgo --noEmit`（`bun run typecheck`）、`bun run check:tokens`（颜色字面量）、`bun run i18n:check`。CI 的 static-checks 跑 SQLite 迁移资产检查 + biome + check:tokens + i18n:check + `bun scripts/knowledge.ts check`（知识树检查）；类型检查在 build 作业里、前端构建之后（要先生成 `routeTree.gen.ts`）。
 - Biome（`biome.json`）：recommended 规则，tab 缩进，行宽 100，开启 organizeImports；忽略 `server/generated`、`routeTree.gen.ts`、`drizzle` 与 `drizzle-postgres` 的 SQL/元数据 JSON。
 - 路径别名（`tsconfig.json`）：`@server/*`、`@frontend/*`、`@shared/*`；Vite 里 `@frontend`、`@shared` 同样配置。TS 为 strict + `isolatedModules`，tsconfig 覆盖 server、frontend、shared、tests、update-server。
+- 执行器协议生成：`executor:protocol`（`scripts/generate-executor-protocol.ts`，需要 gofmt）从 `shared/executor-protocol/` 生成 `remote-executor/internal/protocol/*_gen.go`，`--check` 只检查是否过期（remote-executor 工作流里跑）。
 - 数据库迁移命令：`db:generate`（`scripts/generate-sqlite-migrations.ts`）、`db:migrate`（`server/db/migrate.ts`），PG 侧 `db:generate:pg / db:check:pg / db:baseline:pg / db:resume:pg` 都走 `scripts/postgres-migrations.ts`；CI 里 `scripts/check-sqlite-migration-assets.ts` 校验迁移资产。
 - 仓库约定“用 `bunx` 不用 `npx`”：没有守卫测试，也没有脚本或 CI 检查强制，只是约定。
 

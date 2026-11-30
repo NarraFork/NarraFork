@@ -413,85 +413,24 @@ export interface GitDiffResult {
 // (raw bytes), and a final "session.exit" (JSON {exitCode,endSeq}) before the
 // rpc_result. See docs/GENERAL_EXECUTOR-DESIGN.md.
 
-export const SESSION_DURABLE_FEATURE = "session.durable.v1";
-/**
- * `kind: "exec"` sessions: a shell command without a terminal. stdout and
- * stderr share the journal, stdin is empty (session.write fails), and the
- * executor enforces `timeoutMs` itself, attached or not.
- */
-export const SESSION_EXEC_FEATURE = "session.exec.v1";
-/**
- * Session output and exit facts are recorded on the device's disk. After the
- * executor restarts, its sessions are still attachable; one that was running
- * when it stopped has state "lost" and its attach result carries `lost: true`
- * after the recorded output.
- */
-export const SESSION_JOURNAL_DISK_FEATURE = "session.journal.disk.v1";
-
-export interface SessionOpenParams {
-	/** Caller-chosen id, [A-Za-z0-9_-]{1,128}; rejected if already registered. */
-	sessionId: string;
-	kind?: "pty" | "exec";
-	/** pty: argv (default the login shell). */
-	cmd?: string[];
-	/** exec: run with the login shell's `-c`. */
-	command?: string;
-	cwd: string;
-	cols?: number;
-	rows?: number;
-	env?: Record<string, string>;
-	/** exec: minimal environment instead of the executor's own. */
-	freshEnv?: boolean;
-	/** exec: stop the command after this long; 0 or absent means no deadline. */
-	timeoutMs?: number;
-}
-
-export interface SessionInfo {
-	sessionId: string;
-	kind: string;
-	state: "running" | "exited" | "lost";
-	exitCode?: number;
-	startedAt: string;
-	exitedAt?: string;
-	/** exec sessions: the executor's own deadline stopped the command. */
-	timedOut?: boolean;
-	/** Output stopped being recorded on the device's disk (still served from memory). */
-	storageError?: string;
-	/** Oldest retained output byte. */
-	firstSeq: number;
-	/** Next output byte to be written. */
-	endSeq: number;
-}
-
-export interface SessionAttachParams {
-	sessionId: string;
-	/** First unseen byte; must not exceed the session's endSeq. */
-	since: number;
-}
-export interface SessionAttachResult {
-	exitCode: number;
-	endSeq: number;
-	/** exec sessions: the executor's own deadline stopped the command. */
-	timedOut?: boolean;
-	/** The executor restarted while the session ran; exitCode is meaningless. */
-	lost?: boolean;
-	/** Restored from disk with output that could not all be recorded; the exit is real. */
-	outputIncomplete?: boolean;
-}
-
-export interface SessionWriteParams {
-	sessionId: string;
-	dataB64: string;
-	/** Retrying with the same id is acknowledged without writing again. */
-	writeId?: string;
-}
-export interface SessionWriteResult {
-	duplicate: boolean;
-}
-
-export interface SessionListResult {
-	sessions: SessionInfo[];
-}
+// Defined once in shared/executor-protocol (the executor's Go types are
+// generated from the same schemas).
+export {
+	SESSION_DURABLE_FEATURE,
+	SESSION_EXEC_FEATURE,
+	SESSION_JOURNAL_DISK_FEATURE,
+	type SessionAttachParams,
+	type SessionAttachResult,
+	type SessionGapFrame,
+	type SessionIdParams,
+	type SessionInfo,
+	type SessionKillParams,
+	type SessionListResult,
+	type SessionOpenParams,
+	type SessionResizeParams,
+	type SessionWriteParams,
+	type SessionWriteResult,
+} from "../../../../shared/executor-protocol";
 
 // ── PTY (interactive terminal) ──────────────────────────────────────────────
 //

@@ -193,7 +193,23 @@ NarraFork 侧对应展示：缺口在终端里显示为一行提示（"有 N 字
 4. ✅ 日志落盘（§7）：执行器崩溃或重启后，会话输出与退出事实仍可读，运行中的会话报告 `lost`。
 5. ✅ 文本 Watch 跨 NarraFork 重启续接（§8 Watch）：起点随终端快照保存，重启后从起点重扫并继续匹配续读的输出。
 
-**第二期：本地模式**——拉起本地执行器，本地终端与后台 Bash 迁移，替代 dtach。
+**第二期：本地模式**——拉起本地执行器，本地终端与后台 Bash 迁移，替代 dtach。后端以后会有更多部分迁到 Go，本期按"NarraFork↔Go 的通用通道"来做，不只服务执行器。已确认：
+- 本地连接走新的 Unix socket 传输（不占 TCP 端口，不把本地执行器当成"设备"）。
+- 执行器从源码编译、嵌入 NarraFork 主二进制；开发模式只编当前平台，源码不变就用上次产物（Go 自带按包增量编译：冷编译约 10 秒，改一个文件约 0.4 秒）。
+- 可用时默认开启，不可用时回退 dtach。
+- 升级不打断会话：单进程 + 原地 exec——执行器停读、日志刷盘、写下会话状态，保留 PTY/管道的文件描述符 `execve` 成新二进制；PID 不变，shell 和命令仍是它的子进程，退出码照常可得。Windows 没有 exec，放到第三期。
+- TS 与 Go 的协议只定义一次。
+
+分片：
+0. ✅ executor 组件 pin 升到 0.9.9（远端设备的持久会话随该组件发布）。
+1. ✅ 协议单一来源：`shared/executor-protocol/`（Zod）→ TS 类型 `z.infer`，Go 类型由 `scripts/generate-executor-protocol.ts` 生成到 `remote-executor/internal/protocol/`，CI 检查是否过期；先迁 `session.*`。
+2. 执行器支持 Unix socket（数据目录下 0700/0600，再校验本机令牌）。
+3. 构建时交叉编译并嵌入主程序；运行时按摘要解压校验。
+4. 本地执行器的启停与复用（`systemd-run --user --scope` / setsid），TS 侧 Unix socket 客户端与"执行端点"抽象，第一期会话代码原样复用。
+5. 原地 exec 升级。
+6. 本地终端走执行器会话。
+7. 本地后台 Bash 走 exec 会话。
+8. （以后）移除 dtach。
 
 **第三期：Windows ConPTY**——用 `golang.org/x/sys/windows` 薄封装 `CreatePseudoConsole`，进程与 Job 由执行器持有。
 
