@@ -169,5 +169,18 @@ export async function collectBuildModules(
 		["embedded-changelog.ts", renderChangelogs(root)],
 		["embedded-licenses.ts", renderLicenses(root)],
 		["embedded-builtin-plugins.ts", await renderBuiltinPluginModule(root)],
+		// Builds that can include the local executor replace this (runtime-compiler).
+		["embedded-executor.ts", renderEmbeddedExecutor(null)],
 	]);
+}
+
+/** `@server/generated/embedded-executor`: the program file and its identity, or null. */
+export function renderEmbeddedExecutor(
+	executor: { path: string; sha256: string; goos: string; goarch: string; version: string } | null,
+): string {
+	if (!executor) return "export const embeddedExecutor = null;\n";
+	const { path, ...identity } = executor;
+	return `import program from ${JSON.stringify(path)} with { type: "file" };
+export const embeddedExecutor = { path: program, ...${JSON.stringify(identity)} };
+`;
 }

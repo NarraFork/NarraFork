@@ -29,7 +29,7 @@ keywords:
   - bun.txt
   - useLicenses
 status: draft
-verified_at: cf135939ebf92132d5a03bc18cf391d612c36614
+verified_at: dd2ced2a37f1b04f76a0131bc83a1e17463bb0ec
 ---
 # 第三方许可
 

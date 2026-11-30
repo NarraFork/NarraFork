@@ -7,6 +7,9 @@ anchors:
   - scripts/lib/build-materials.ts
   - scripts/lib/build-profile.ts
   - scripts/build-runtime.ts
+  - scripts/lib/runtime-compiler.ts
+  - server/lib/local-executor/
+  - server/main.ts
   - scripts/generate-builtin-plugins.ts
   - scripts/build-remote-frontend.ts
   - frontend/vite.config.ts
@@ -26,6 +29,8 @@ keywords:
   - embedded-changelog.ts
   - embedded-licenses.ts
   - embedded-builtin-plugins
+  - embedded-executor
+  - local executor
   - generate-builtin-plugins
   - PLATFORMS
   - --platform
@@ -38,7 +43,7 @@ keywords:
   - __NARRAFORK_BUILD_REPOSITORY__
   - BUILD_GITHUB_REPOSITORY
 status: draft
-verified_at: cf135939ebf92132d5a03bc18cf391d612c36614
+verified_at: dd2ced2a37f1b04f76a0131bc83a1e17463bb0ec
 ---
 # 构建与打包
 
@@ -46,13 +51,15 @@ verified_at: cf135939ebf92132d5a03bc18cf391d612c36614
 
 ## 关键规则
 - `bun run build`：删除旧的 `server/generated/embedded-frontend.ts`，用 `frontend/vite.config.ts` 构建前端到 `dist/frontend/`，再跑 `scripts/generate-builtin-plugins.ts`（把内置插件包文本嵌入生成模块；编译后的二进制没有源码目录，只能靠内联）。Vite 同时生成路由树（`routeTree.gen.ts`）并通过 `vite-plugin-pwa` 的 injectManifest 构建 `src-sw.ts`。
-- `scripts/lib/build-materials.ts:collectBuildModules` 在 `server/generated/` 下生成：`embedded-frontend.ts`、`embedded-migrations-data.ts`、`embedded-postgres-migrations-data.ts`、`build-info.ts`、`embedded-changelog.ts`、`embedded-licenses.ts`、`embedded-builtin-plugins.ts`。有上限：前端资产 ≤20000 个文件、单文件 ≤64MB、总计 ≤512MB。许可证清单有 error 级问题时直接抛错中断构建（见[第三方许可](licenses.md)）。
+- `scripts/lib/build-materials.ts:collectBuildModules` 在 `server/generated/` 下生成：`embedded-frontend.ts`、`embedded-migrations-data.ts`、`embedded-postgres-migrations-data.ts`、`build-info.ts`、`embedded-changelog.ts`、`embedded-licenses.ts`、`embedded-builtin-plugins.ts`、`embedded-executor.ts`（默认 `embeddedExecutor = null`，`renderEmbeddedExecutor`）。有上限：前端资产 ≤20000 个文件、单文件 ≤64MB、总计 ≤512MB。许可证清单有 error 级问题时直接抛错中断构建（见[第三方许可](licenses.md)）。
 - `scripts/build-cross-platform.ts`：先构建前端（`--skip-frontend` 跳过）、下载 `@parcel/watcher` 各平台原生件、生成上述模块，再对每个目标**串行**执行 `bun build ./server/index.ts --target <bun-target> --outfile dist/narrafork-<版本>-<平台>`（因为共享的 `build-info.ts` 要逐平台写入 `platform`）；编译后每个平台在独立 worker 线程里做后处理（`post-process-worker.ts`：签名、SHA-512、zstd 补丁、`latest.yml` 元数据）。worker 入口随 `compiledWorkerBuildEntrypoints()` 一起传给编译器。
 - 目标平台表（`PLATFORMS`）：darwin-arm64、darwin-x64、linux-x64、linux-x64-baseline、linux-arm64、win-x64、win-x64-baseline、win-arm64；`--platform=` 可选其一。`platformId` 须与 `update-service.ts:getPlatform()` 的返回值一致。macOS 目标在 `--release-ci` 下要求原生 macOS 运行器；Windows 目标加 `--windows-hide-console`。
 - 构建档位（`scripts/lib/build-profile.ts:resolveBuildProfile`）：默认 `release`（`--minify`）；只有版本号是 `x.y.z-alpha…` 预发布版本，且 `CI`、`GITHUB_ACTIONS`、`NF_BUILD_RELEASE_CONTEXT` 都未启用时才用 `diagnostic`（`--keep-names --sourcemap --minify-syntax --minify-whitespace`）。
 - `shared/build-repository.ts:BUILD_GITHUB_REPOSITORY` 是编译期注入的仓库标识（`--define=__NARRAFORK_BUILD_REPOSITORY__`），更新源默认值和 helper 分发都读它；来源优先级由 `scripts/lib/build-repository.ts` 决定（测试称：显式 > 受信 CI > 源码 origin > 官方归档兼容）。
 - `bun run build:runtime`（`scripts/build-runtime.ts`）只构建本地冻结运行时给 `bun run start` 用，不启动应用、不迁移数据库、不复用旧产物；`--frontend` 要求 `dist/frontend/index.html` 已存在。
 - 远程访问前端是另一套构建：`frontend/vite.remote.config.ts`（输出 `dist/frontend-remote`，不含原生配置、路由插件、PWA 和插件宿主），`bun run build:remote` 用 `scripts/build-remote-frontend.ts` 产出带清单的 artifact；`frontend/build/remote-boundaries.ts` 规定哪些模块在远程构建中被替换。
+
+- 本地执行器程序（通用执行器第二期，`server/lib/local-executor/`）：`binary.ts:resolveLocalExecutorBinary` 给出本机能用的执行器程序。编译后的二进制从 `@server/generated/embedded-executor` 取（按 SHA-256 校验后拷到 `~/.narrafork/cache/executor/embedded-<sha前16位>/`，副本被改过就重新拷），为 null 或平台不符就报不可用；源码运行时只为当前平台用 `go build` 构建（`build.ts:buildExecutor`，参数同发布的执行器：CGO 关、`-trimpath`、固定 BuildTime），缓存键是 `executorSourceDigest`（`go.mod`、`go.sum` 和非测试 `.go` 文件的路径与内容，加平台）再加链接进程序的版本号，源码和版本不变就直接复用；并发调用共用一次构建。没有 Go、没有源码、Windows 都返回带原因的 unavailable，调用方照旧走原来的终端与后台命令路径。`bun run start` 的本地运行时（`runtime-compiler.ts:localExecutorModule`）有 Go 时把宿主构建嵌进去，没有就嵌 null 并打警告。Bun 只打包应用 import 图里用到的生成模块，所以 `server/main.ts` 启动时动态 import `binary.ts` 并记一行 `describeLocalExecutorAvailability`（不拷贝、不构建），去掉它嵌进去的程序会被静默丢掉（`__tests__/embedded.compiled.test.ts` 编一个真二进制验证取出的字节，并守着这处 import）；内嵌文件在 `$bunfs` 里，只能读出来再写，`copyFile` 读不到；发布用的跨平台构建暂时嵌 null（第二期 2.3b 再嵌各平台执行器）。
 
 ## 从哪读起
 - `package.json:scripts` 里 `build*` 条目。
