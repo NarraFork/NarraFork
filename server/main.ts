@@ -1271,6 +1271,20 @@ async function initializeDatabaseStartup(): Promise<void> {
 		.then(({ moveAsideReservedTemplates }) => moveAsideReservedTemplates())
 		.catch((err) => logger.warn("Reserved subagent template check failed", { error: String(err) }));
 
+	// Whether a local executor can run here (general-executor phase 2); no side effects.
+	void import("./lib/local-executor/binary")
+		.then(({ describeLocalExecutorAvailability }) => describeLocalExecutorAvailability())
+		.then((availability) => logger.info("Local executor", { availability }))
+		.catch((err) => logger.warn("Local executor check failed", { error: String(err) }));
+	// Reconnect to a local executor an earlier run started: its sessions outlive restarts.
+	void import("./lib/local-executor/supervisor")
+		.then(({ resumeLocalExecutorIfStarted }) => resumeLocalExecutorIfStarted())
+		.then((result) => {
+			if (result?.status === "unavailable")
+				logger.warn("Local executor unavailable", { reason: result.reason });
+		})
+		.catch((err) => logger.warn("Local executor resume failed", { error: String(err) }));
+
 	// Mark any stale terminals from a previous run as exited
 	terminalService.recoverOnStartup().catch((err) => {
 		logger.error("Terminal recovery failed", { error: String(err) });
