@@ -91,7 +91,7 @@ describe("useModelMenuCatalog", () => {
 		expect(catalog.allModels.map((m) => m.value)).toContain("auto:gpt-5");
 		expect(catalog.aggregations).toHaveLength(1);
 		expect(catalog.providerLabels).toEqual({ a: "Provider A" });
-		expect(catalog.providerBadges.a?.text).toBe("50%");
+		expect(catalog.providerBadges?.a?.text).toBe("50%");
 		expect(badgeCalls[0]).toEqual({ settings: { agent: {} }, enabled: true });
 	});
 
