@@ -523,7 +523,7 @@ describe("real schema parity", () => {
 		expect(validateCoverage(source, target)).toEqual([]);
 	});
 
-	test("covers 151 tables and 1985 columns", () => {
+	test("covers 151 tables and 1986 columns", () => {
 		expect(target.tables.length).toBe(151);
 		// 1714 SQLite-derived columns include disk_outcome and the two editor recovery columns,
 		// plus the three PG-only insert_seq identity columns.
@@ -581,7 +581,8 @@ describe("real schema parity", () => {
 		// executor_session_cleanups (3).
 		// Work item dependencies (D) add team_work_item_dependencies (4).
 		// Background Bash on executor sessions adds background_tasks.executor_session_json (nullable).
-		expect(target.tables.reduce((count, table) => count + table.columns.length, 0)).toBe(1985);
+		// Scheduled-task execution devices add scheduled_tasks.device_id (nullable).
+		expect(target.tables.reduce((count, table) => count + table.columns.length, 0)).toBe(1986);
 		expect(
 			target.tables
 				.find((table) => table.name === "user_recent_tabs")
