@@ -101,6 +101,14 @@ type Session struct {
 	log              *sessionLog
 	storageErr       error
 
+	// readDone is closed when the reader has stopped for good (output ended).
+	readDone chan struct{}
+	// Pausing the reader for a handoff (handoff.go).
+	readerMu     sync.Mutex
+	readerParked chan struct{}
+	readerResume chan struct{}
+	readerPauser Pauser
+
 	writeMu  sync.Mutex
 	seen     map[string]struct{}
 	seenList []string
@@ -150,6 +158,12 @@ type Manager struct {
 	sessions map[string]*Session
 	closed   bool
 	store    *DiskStore
+	// handingOff: PrepareHandoff froze the manager for an in-place exec.
+	handingOff    bool
+	handoffPaused []*Session
+	// reapGate is held shared while an exit is reaped and recorded, and
+	// exclusively by a handoff, so no exit is reaped without being recorded.
+	reapGate sync.RWMutex
 }
 
 // NewManager returns an empty manager.
@@ -183,11 +197,21 @@ func (m *Manager) UseStore(st *DiskStore) error {
 	if err != nil {
 		return err
 	}
+	return m.useRestored(st, restored)
+}
+
+// useRestored installs st and registers the restored sessions; adopted ones
+// (handoff.go) are registered as they are.
+func (m *Manager) useRestored(st *DiskStore, restored []restoredSession) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.store = st
 	for _, r := range restored {
 		if _, ok := m.sessions[r.meta.SessionID]; ok {
+			continue
+		}
+		if r.adopted != nil {
+			m.sessions[r.meta.SessionID] = r.adopted
 			continue
 		}
 		m.sessions[r.meta.SessionID] = &Session{
@@ -239,6 +263,10 @@ func (m *Manager) Open(id, kind string, start func() (Process, error)) (Info, er
 	if m.closed {
 		m.mu.Unlock()
 		return Info{}, errors.New("executor is shutting down")
+	}
+	if m.handingOff {
+		m.mu.Unlock()
+		return Info{}, errors.New("executor is being upgraded; retry shortly")
 	}
 	m.sweepLocked()
 	if _, ok := m.sessions[id]; ok {
@@ -310,6 +338,7 @@ func (m *Manager) Open(id, kind string, start func() (Process, error)) (Info, er
 // a background descendant may hold the terminal open indefinitely).
 func (m *Manager) run(s *Session) {
 	readDone := make(chan struct{})
+	s.readDone = readDone
 	go func() {
 		defer close(readDone)
 		buf := make([]byte, 32<<10)
@@ -327,13 +356,29 @@ func (m *Manager) run(s *Session) {
 					}
 				}
 			}
+			if errors.Is(err, ErrPaused) {
+				// Everything read is recorded; a handoff may now take the output over.
+				<-s.park()
+				continue
+			}
 			if err != nil {
 				return
 			}
 		}
 	}()
 	go func() {
-		code := s.proc.Wait()
+		var code int
+		if w, ok := s.proc.(ExitWaiter); ok {
+			// Exited but not yet reaped: once a handoff holds the gate, the new image
+			// reaps it instead, so its exit is never reaped without being recorded.
+			w.WaitExited()
+			m.reapGate.RLock()
+			code = s.proc.Wait()
+		} else {
+			// Cannot wait without reaping (and cannot be handed over either).
+			code = s.proc.Wait()
+			m.reapGate.RLock()
+		}
 		select {
 		case <-readDone:
 		case <-time.After(m.limits.DrainAfter):
@@ -363,6 +408,7 @@ func (m *Manager) run(s *Session) {
 		s.mu.Unlock()
 		// Exit facts are visible before attachers observe end of output.
 		s.journal.Close()
+		m.reapGate.RUnlock()
 		if release {
 			m.forget(s)
 		}

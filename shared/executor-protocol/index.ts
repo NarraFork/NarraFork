@@ -3,8 +3,10 @@
  * listed here in the order their Go code is generated; new protocol areas (and
  * backend parts that move to Go) add a module beside `session`.
  */
+import * as executor from "./executor";
 import * as session from "./session";
 
+export * from "./executor";
 export { executorProtocolRegistry } from "./registry";
 export * from "./session";
 
@@ -32,5 +34,15 @@ export const executorProtocolModules = [
 			session.SessionKillParams,
 			session.SessionListResult,
 		],
+	},
+	{
+		name: "executor",
+		constants: {
+			...executor.EXECUTOR_FEATURES,
+			...Object.fromEntries(
+				Object.entries(executor.EXECUTOR_METHODS).map(([method, spec]) => [spec.goName, method]),
+			),
+		} as Record<string, string>,
+		types: [executor.ExecutorReexecParams],
 	},
 ] as const;

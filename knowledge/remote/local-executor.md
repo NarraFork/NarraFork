@@ -10,6 +10,19 @@ anchors:
   - server/services/__tests__/device-connection-local.test.ts
   - remote-executor/internal/session/store_lock_unix.go
   - remote-executor/internal/session/store_lock_windows.go
+  - remote-executor/internal/session/handoff.go
+  - remote-executor/internal/session/handoff_exec_unix.go
+  - remote-executor/internal/session/handoff_exec_other.go
+  - remote-executor/internal/handlers/fdreader_unix.go
+  - remote-executor/internal/handlers/readable_*.go
+  - remote-executor/internal/handlers/childwait_*.go
+  - remote-executor/internal/handlers/reexec.go
+  - remote-executor/internal/handlers/reexec_test.go
+  - remote-executor/internal/handlers/handoff_*_test.go
+  - remote-executor/internal/handlers/handoff_unix_test.go
+  - remote-executor/cmd/narrafork-executor/reexec.go
+  - remote-executor/cmd/narrafork-executor/reexec_test.go
+  - shared/executor-protocol/executor.ts
 keywords:
   - 本地执行器
   - local executor
@@ -19,8 +32,13 @@ keywords:
   - executor.sock
   - ws+unix
   - ErrStoreInUse
+  - executor.reexec
+  - executor.reexec.v1
+  - 原地升级
+  - handoff
+  - NARRAFORK_EXECUTOR_HANDOFF
 status: draft
-verified_at: f25f06621e8425c5828c8a0657d941686cb742ee
+verified_at: 15c8a4d1139538a675dfdb924044a1b4f95f636b
 ---
 # 本地执行器
 
@@ -36,6 +54,14 @@ verified_at: f25f06621e8425c5828c8a0657d941686cb742ee
 - 启动时 `main.ts` 调 `resumeLocalExecutorIfStarted()`：有 `process.json` 才 `ensure()`，从没拉起过就什么也不做。
 - 执行器侧：会话状态目录由 `session.NewDiskStore` 加排他锁（`.lock`，Unix `flock`、Windows `LockFileEx`），进程退出或 `Close` 才释放；第二个进程拿不到锁得到 `ErrStoreInUse`，在监听之前就退出（`main.go:useSessionStore`），既不会读进第一个进程的记录、把它还在运行的会话标成 `lost`，也不会趁第一个还在恢复记录时抢走监听、变成一个没有记录的服务端；磁盘不可用等其他失败仍只记警告、会话留在内存。
 
+## 原地升级（执行器侧）
+- `executor.reexec { program, sha256 }`（特性 `executor.reexec.v1`）：执行器把自己的程序原地换成 `program`（execve，pid 不变），运行中的会话交给新程序接着跑，进程仍是它的子进程、退出码照样拿得到。只在 Linux/macOS、监听 Unix socket（本机 NarraFork）且会话记录在盘上时声明（`main.go`）；远端设备由安装器升级，不提供。
+- 先检查程序：绝对路径、可执行的普通文件、SHA-256 相符，且 `program --handoff-version` 输出与本版相同的交接格式号（`reexec.go:checkReexecProgram`）；都过了才冻结会话，回复后 200ms 再 exec，exec 失败就恢复原状继续跑。
+- 冻结（`session/handoff.go:PrepareHandoff`）：拒绝新会话；拿住收割闸门（`reapGate`，正在记录的退出先写完，之后退出的进程不在这一代收割，留给新程序收割并记录退出码）；每个运行中会话的读者在两次读之间停下（`fdReader`：先等可读——Linux 用 poll，macOS 用 select（poll 不支持 PTY）——加唤醒管道，暂停时不再读，没读的字节留在内核里），已读的都已写进日志和磁盘。会话要能暂停（`Pauser`）、能不收割地等退出（`ExitWaiter`），输出没有完整记在盘上的会话不交接，任何一个不满足就整体不升级。
+- 交接内容（`HandoffState`，版本 1）：每个会话的 id、类型、pid、输出描述符号、exec 会话的截止时间，写到状态目录旁的 `handoff.json`（0600，fsync），经环境变量 `NARRAFORK_EXECUTOR_HANDOFF` 告诉新程序；exec 前清掉这些描述符的 close-on-exec（`ExecWithHandoff`）。状态目录的锁、监听 socket、连接在 exec 时由内核关掉，新程序重新加锁、重新监听（旧 socket 无人应答，会被替换），NarraFork 断线重连。
+- 新程序启动（`TakeHandoff` → `UseStoreAdopting`）：读完即删 `handoff.json`；交接名单里、盘上记录仍在运行的会话被接管——日志从盘上读回后继续写（新分段从当前末尾开始），描述符重新设 close-on-exec，进程按 pid 等待；冻结期间已经退出的由新程序收割，退出码照常；exec 前已记下退出的只按记录恢复并关掉描述符；接管失败的报 `lost`。没法接管时关掉描述符（终端和管道关闭，进程随之结束），不留看不见的进程。
+- 会话进程不再经 `exec.Cmd.Wait` 收割，而是按 pid：`waitid(WNOWAIT)` 等到退出（不收割，macOS 上直接调系统调用）→ 拿闸门 → `wait4` 收割（`session_unix.go:child`）。收割后不再发信号（pid 可能被复用）。
+
 ## 从哪读起
 - `server/lib/local-executor/supervisor.ts`：目录、令牌、探测、拉起、看护。
 - `server/services/device-connection-service.ts`：`startLocalExecutorDial`、`registerLocalConnection`、`publishConnection`。
@@ -44,6 +70,8 @@ verified_at: f25f06621e8425c5828c8a0657d941686cb742ee
 ## 改它时
 - 单元测试 `supervisor.test.ts`（注入假进程、假 socket）和 `device-connection-local.test.ts`（Unix socket 上的假执行器走真握手）在常规测试里跑；`supervisor.integration.ts` 用源码构建的真执行器跑拉起、会话、重启后复用、被杀后重拉，需要 Go，所以不叫 `*.test.ts`，由 remote-executor 工作流显式运行（`bun test ./server/lib/local-executor/__tests__/supervisor.integration.ts`）。
 - 测试里在同一进程重开同一个状态目录模拟重启，要先 `exitProcess`（关掉前一个 store 的锁），见 `store_test.go`。
+- 交接测试（`handoff_unix_test.go`：同进程里用第二个管理器接管同一批描述符和 pid；`handoff_exec_unix_test.go`：测试二进制真的 exec 成自己）检查每个字节恰好一次、退出码、冻结期间的退出、截止时间、放弃交接后恢复。测试名都以 `Handoff` 开头，remote-executor 工作流的 macOS 原生任务按这个名字跑它们。
+- 改交接内容的格式要升 `session.HandoffVersion`：旧程序会拒绝 exec 进格式不同的新程序。
 
 ## 相关
 - [设备与远程执行](devices.md)

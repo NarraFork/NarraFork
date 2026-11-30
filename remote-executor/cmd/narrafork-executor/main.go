@@ -37,6 +37,12 @@ func main() {
 		}
 		return
 	}
+	// Asked by a running executor before it execs into this program: the format
+	// of the handoff this program can take over (executor.reexec).
+	if len(os.Args) == 2 && os.Args[1] == "--handoff-version" {
+		fmt.Println(session.HandoffVersion)
+		return
+	}
 	if len(os.Args) == 2 && (os.Args[1] == "--version" || os.Args[1] == "version") {
 		fmt.Printf("narrafork-executor %s\n", buildinfo.String())
 		return
@@ -73,6 +79,11 @@ to the SCM promptly, which is what `ready` is for: it is closed once serving is
 under way. It is nil for a console run, where nobody is waiting for the signal.
 */
 func run(ctx context.Context, ready func()) error {
+	// Sessions a previous image of this process handed over (executor.reexec).
+	handoff, err := session.TakeHandoff()
+	if err != nil {
+		log.Printf("WARNING: %v; handed-over sessions are reported lost", err)
+	}
 	cfg, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("config error: %w", err)
@@ -144,16 +155,24 @@ func run(ctx context.Context, ready func()) error {
 	// running across reconnects and end only when killed or when we exit.
 	if caps.Pty {
 		sessions := session.NewManager(session.DefaultLimits())
-		journaled, err := useSessionStore(cfg, sessions)
+		stateDir, journaled, err := useSessionStore(cfg, sessions, handoff)
 		if err != nil {
 			return err
 		}
 		if journaled {
 			caps.Features = append(caps.Features, handlers.FeatureSessionJournalDiskV1)
+			// Upgrading in place is offered to the local NarraFork only: an executor
+			// on another machine is updated by its own installer.
+			if _, local := cfg.ListenUnixPath(); local && session.HandoffSupported {
+				h.SetReexec(newReexec(sessions, filepath.Join(filepath.Dir(stateDir), "handoff.json")))
+				caps.Features = append(caps.Features, handlers.FeatureExecutorReexecV1)
+			}
 		}
 		h.SetSessionManager(sessions)
 		caps.Features = append(caps.Features, handlers.FeatureSessionDurableV1, handlers.FeatureSessionExecV1)
 		defer sessions.Shutdown()
+	} else if handoff != nil {
+		discardHandoff(handoff)
 	}
 
 	// Signal handling belongs to the console path only. Under the SCM, shutdown
@@ -225,26 +244,50 @@ func shellPath() string {
 // by another executor process is fatal instead: that process serves this
 // registration, and starting without its records could still take the listener
 // from it while it restores them, leaving a server that has none.
-func useSessionStore(cfg *config.Config, sessions *session.Manager) (journaled bool, err error) {
-	dir, err := sessionStateDir(cfg)
+//
+// handoff (may be nil) holds the sessions a previous image of this process
+// handed over; they are adopted, or released when they cannot be.
+func useSessionStore(cfg *config.Config, sessions *session.Manager, handoff *session.HandoffState) (dir string, journaled bool, err error) {
+	defer func() {
+		if !journaled && handoff != nil {
+			discardHandoff(handoff)
+		}
+	}()
+	dir, err = sessionStateDir(cfg)
 	if err != nil {
 		log.Printf("WARNING: session records stay in memory only: %v", err)
-		return false, nil
+		return "", false, nil
 	}
 	store, err := session.NewDiskStore(dir)
 	if errors.Is(err, session.ErrStoreInUse) {
-		return false, fmt.Errorf("another executor process serves this registration: %w", err)
+		return "", false, fmt.Errorf("another executor process serves this registration: %w", err)
 	}
 	if err != nil {
 		log.Printf("WARNING: session records stay in memory only: %v", err)
-		return false, nil
+		return "", false, nil
 	}
-	if err := sessions.UseStore(store); err != nil {
+	if handoff != nil {
+		err = sessions.UseStoreAdopting(store, handoff, handlers.SessionAdopter())
+		handoff = nil // adopted or released by UseStoreAdopting
+	} else {
+		err = sessions.UseStore(store)
+	}
+	if err != nil {
 		_ = store.Close()
 		log.Printf("WARNING: session records stay in memory only: %v", err)
-		return false, nil
+		return "", false, nil
 	}
-	return true, nil
+	return dir, true, nil
+}
+
+// discardHandoff releases handed-over sessions that cannot be followed: closing
+// their terminals and pipes ends them, instead of leaving them invisible.
+func discardHandoff(handoff *session.HandoffState) {
+	adopter := handlers.SessionAdopter()
+	for _, e := range handoff.Sessions {
+		adopter.Discard(e.Process)
+	}
+	log.Printf("WARNING: %d handed-over sessions could not be adopted", len(handoff.Sessions))
 }
 
 // sessionStateDir is where this executor keeps its session records: one
