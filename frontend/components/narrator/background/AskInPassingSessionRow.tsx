@@ -9,6 +9,11 @@
  * The row has two states and the panel's "finished" section supplies the second:
  * live rows offer archive, archived rows offer restore. Both are one click and
  * reversible, so neither asks for confirmation.
+ *
+ * Those actions are gated on the session's own `canWrite`, which the server decides
+ * with the rule the archive endpoint applies: a question shared with this reader
+ * can be listed and opened, but there is no button for an action that would be
+ * refused.
  */
 
 import { ActionIcon, Badge, Box, Group, Text, Tooltip } from "@mantine/core";
