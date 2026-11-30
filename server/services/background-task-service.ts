@@ -2536,6 +2536,17 @@ class BackgroundTaskService {
 	}
 
 	/**
+	 * Forget a binding whose session the executor refused (nothing runs there), before
+	 * the command runs another way; restart recovery must not look for that session.
+	 */
+	async unbindExecutorSession(taskId: string): Promise<void> {
+		await db
+			.update(backgroundTasks)
+			.set({ executorSessionJson: null, updatedAt: new Date().toISOString() })
+			.where(eq(backgroundTasks.id, taskId));
+	}
+
+	/**
 	 * Persist an alias to the background_tasks table so it survives
 	 * in-memory registry cleanup across agent loop restarts.
 	 */

@@ -134,6 +134,7 @@ export const DEFAULTS: NarraForkSettings = {
 	},
 	workspace: {
 		treeSnapshotsEnabled: false,
+		localExecutor: true,
 	},
 	narratorBlocks: {
 		write: true,
@@ -842,6 +843,11 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 		desc: "历史兼容字段，默认 false。本地文件历史与整树快照已停用，此字段不改变本地捕获策略。",
 		type: "boolean",
 		valid: "true / false，默认 false",
+	},
+	"workspace.localExecutor": {
+		desc: "本地终端是否经本机执行器的持久会话运行（Linux/macOS）：NarraFork 重启、执行器原地升级都不中断终端。执行器不可用时自动回退 dtach。关闭后新终端照旧走 dtach，已有终端不受影响。默认 true。",
+		type: "boolean",
+		valid: "true / false，默认 true",
 	},
 
 	// ── narratorBlocks ──────────────────────────────────────────────────

@@ -29,6 +29,11 @@ type Process interface {
 	Close() error
 }
 
+// PIDReporter is a Process that can name its operating-system process.
+type PIDReporter interface {
+	PID() int
+}
+
 // DeadlineReporter is implemented by a Process that enforces its own deadline;
 // TimedOut, read after Wait, reports whether the deadline stopped it.
 type DeadlineReporter interface {
@@ -60,8 +65,12 @@ func DefaultLimits() Limits {
 }
 
 var (
-	ErrNotFound      = errors.New("session not found")
-	ErrExists        = errors.New("session already exists")
+	ErrNotFound = errors.New("session not found")
+	ErrExists   = errors.New("session already exists")
+	// ErrStarting: the id is reserved by an Open still starting its process (for
+	// example resolving its working directory). Not "already exists": nothing runs
+	// yet, so a caller retrying a lost open waits and asks again.
+	ErrStarting      = errors.New("session is still starting")
 	ErrTooMany       = errors.New("too many sessions")
 	ErrExited        = errors.New("session has exited")
 	ErrInvalidID     = errors.New("invalid session id")
@@ -125,6 +134,11 @@ func (s *Session) info() Info {
 		StartedAt: s.startedAt.UTC().Format(time.RFC3339Nano),
 		FirstSeq:  first,
 		EndSeq:    end,
+	}
+	if r, ok := s.proc.(PIDReporter); ok && !s.exited {
+		if pid := r.PID(); pid > 0 {
+			info.Pid = &pid
+		}
 	}
 	if s.exited {
 		code := s.exitCode
@@ -269,8 +283,13 @@ func (m *Manager) Open(id, kind string, start func() (Process, error)) (Info, er
 		return Info{}, errors.New("executor is being upgraded; retry shortly")
 	}
 	m.sweepLocked()
-	if _, ok := m.sessions[id]; ok {
+	if existing, ok := m.sessions[id]; ok {
+		// Read under the lock: the starting Open publishes proc under it.
+		starting := existing.proc == nil
 		m.mu.Unlock()
+		if starting {
+			return Info{}, ErrStarting
+		}
 		return Info{}, ErrExists
 	}
 	if len(m.sessions) >= m.limits.MaxSessions {
@@ -427,6 +446,13 @@ func (m *Manager) get(id string) (*Session, error) {
 
 // Info returns one session's state.
 func (m *Manager) Info(id string) (Info, error) {
+	m.mu.Lock()
+	reserved, ok := m.sessions[id]
+	starting := ok && reserved.proc == nil
+	m.mu.Unlock()
+	if starting {
+		return Info{}, ErrStarting
+	}
 	s, err := m.get(id)
 	if err != nil {
 		return Info{}, err

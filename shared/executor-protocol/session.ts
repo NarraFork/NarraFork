@@ -25,6 +25,13 @@ export const SESSION_DURABLE_FEATURE = "session.durable.v1";
  */
 export const SESSION_EXEC_FEATURE = "session.exec.v1";
 /**
+ * Exec sessions run exactly what the caller computed: `cmd` as the argv (not
+ * `command` through the executor's login shell) and, with `exactEnv`, exactly
+ * `env` as the environment. Executors without it ignore both fields, so a caller
+ * that needs them checks this first.
+ */
+export const SESSION_EXEC_EXACT_FEATURE = "session.exec.exact.v1";
+/**
  * Session output and exit facts are recorded on the device's disk. After the
  * executor restarts, its sessions are still attachable; one that was running
  * when it stopped has state "lost" and its attach result carries `lost: true`
@@ -35,6 +42,7 @@ export const SESSION_JOURNAL_DISK_FEATURE = "session.journal.disk.v1";
 export const SESSION_FEATURES = {
 	FeatureSessionDurableV1: SESSION_DURABLE_FEATURE,
 	FeatureSessionExecV1: SESSION_EXEC_FEATURE,
+	FeatureSessionExecExactV1: SESSION_EXEC_EXACT_FEATURE,
 	FeatureSessionJournalDiskV1: SESSION_JOURNAL_DISK_FEATURE,
 } as const;
 
@@ -57,8 +65,16 @@ export const SessionOpenParams = protocolType(
 				"Caller-chosen id, [A-Za-z0-9_-]{1,128}; rejected if already registered.",
 			),
 			kind: z.enum(["pty", "exec"]).optional().describe('Absent means "pty".'),
-			cmd: z.array(z.string()).optional().describe("pty: argv (default the login shell)."),
-			command: z.string().optional().describe("exec: run with the login shell's -c."),
+			cmd: z
+				.array(z.string())
+				.optional()
+				.describe(
+					"pty: argv (default the login shell). exec: argv to run instead of command through the login shell's -c (session.exec.exact.v1).",
+				),
+			command: z
+				.string()
+				.optional()
+				.describe("exec: run with the login shell's -c (when cmd is absent)."),
 			cwd: z.string(),
 			cols: z.number().int().positive().optional(),
 			rows: z.number().int().positive().optional(),
@@ -66,13 +82,27 @@ export const SessionOpenParams = protocolType(
 			freshEnv: z
 				.boolean()
 				.optional()
-				.describe("exec: minimal environment instead of the executor's own."),
+				.describe(
+					"A minimal environment instead of the executor's own, with env on top (the caller sends the whole environment).",
+				),
+			exactEnv: z
+				.boolean()
+				.optional()
+				.describe(
+					"Exactly env as the environment: nothing from the executor's own or a minimal base (session.exec.exact.v1).",
+				),
 			timeoutMs: z
 				.number()
 				.int()
 				.nonnegative()
 				.optional()
 				.describe("exec: stop the command after this long; 0 or absent means no deadline."),
+			reportStarting: z
+				.boolean()
+				.optional()
+				.describe(
+					'An id reserved by an open still starting its process fails with "session is still starting" instead of "session already exists" (callers that wait and ask again).',
+				),
 		})
 		.describe("Starts a session and returns as soon as it runs; it outlives the request."),
 );
@@ -99,6 +129,13 @@ export const SessionInfo = protocolType(
 				.string()
 				.optional()
 				.describe("Output stopped being recorded on disk (still served from memory)."),
+			pid: z
+				.number()
+				.int()
+				.positive()
+				.optional()
+				.meta({ goType: "int" })
+				.describe("Process id of the session's process on the executor's machine, while it runs."),
 			firstSeq: seq.describe("Oldest retained output byte."),
 			endSeq: seq.describe("Next output byte to be written."),
 		})

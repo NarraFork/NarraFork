@@ -1113,12 +1113,13 @@ async function startBackgroundBash(
 			const handle = await backgroundTaskService.runBashStartup(() =>
 				execution.start(bgAbort.signal, {
 					...(backgroundKind === "service" ? { durableService: { taskId, timeoutMs } } : {}),
-					// On a remote device with durable exec sessions, the command outlives a lost
-					// connection or a restart of this server either way.
+					// In a session of an executor (a remote device's, or the local one), the command
+					// outlives a lost connection or a restart of this server either way.
 					backgroundSession: {
 						taskId,
 						...(timeoutMs !== undefined ? { timeoutMs } : {}),
 						bind: (binding) => backgroundTaskService.bindExecutorSession(taskId, binding),
+						unbind: () => backgroundTaskService.unbindExecutorSession(taskId),
 					},
 				}),
 			);
