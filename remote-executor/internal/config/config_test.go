@@ -653,7 +653,9 @@ func TestUnixListenValidation(t *testing.T) {
 		want string
 	}{
 		{"accepted without TLS", Config{ListenAddr: "unix:/run/nf/executor.sock", DeviceRef: "d", Token: "rdev_t"}, ""},
-		{"relative path", Config{ListenAddr: "unix:nf.sock", DeviceRef: "d", Token: "rdev_t"}, "must be absolute"},
+		// Without a leading "/" it is a host named "unix" with a port, as before.
+		{"relative path is not a socket", Config{ListenAddr: "unix:nf.sock", DeviceRef: "d", Token: "rdev_t"}, "invalid direct listen port"},
+		{"host named unix keeps TCP", Config{ListenAddr: "unix:7900", DeviceRef: "d", Token: "rdev_t", TLSCert: "c", TLSKey: "k"}, ""},
 		{"unclean path", Config{ListenAddr: "unix:/run/../nf.sock", DeviceRef: "d", Token: "rdev_t"}, "must be absolute and clean"},
 		{"too long", Config{ListenAddr: "unix:" + long, DeviceRef: "d", Token: "rdev_t"}, "longer than 103 bytes"},
 		{"TLS does not apply", Config{ListenAddr: "unix:/run/nf.sock", DeviceRef: "d", Token: "rdev_t", TLSCert: "c", TLSKey: "k"}, "do not apply"},
@@ -676,5 +678,8 @@ func TestUnixListenValidation(t *testing.T) {
 	cfg := &Config{ListenAddr: "unix:/run/nf.sock"}
 	if path, ok := cfg.ListenUnixPath(); !ok || path != "/run/nf.sock" {
 		t.Fatalf("ListenUnixPath = %q, %v", path, ok)
+	}
+	if _, ok := (&Config{ListenAddr: "unix:7900"}).ListenUnixPath(); ok {
+		t.Fatal("unix:7900 must stay a TCP address")
 	}
 }

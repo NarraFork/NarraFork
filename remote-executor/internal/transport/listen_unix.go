@@ -68,9 +68,16 @@ func removeStaleSocket(path string) error {
 	if info.Mode()&os.ModeSocket == 0 {
 		return fmt.Errorf("%s exists and is not a socket; refusing to replace it", path)
 	}
-	if conn, err := net.DialTimeout("unix", path, time.Second); err == nil {
+	conn, err := net.DialTimeout("unix", path, time.Second)
+	if err == nil {
 		_ = conn.Close()
 		return fmt.Errorf("another process is already listening on %s", path)
+	}
+	// Only a refused connection shows nobody owns the socket. Anything else (a
+	// live datagram socket answers a stream connect with EPROTOTYPE; permission
+	// errors; a timeout) leaves the socket and its owner alone.
+	if !errors.Is(err, syscall.ECONNREFUSED) && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("cannot tell whether %s is still in use (%v); refusing to replace it", path, err)
 	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("remove stale unix socket: %w", err)

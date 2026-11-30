@@ -197,6 +197,37 @@ func TestUnixSocketRefusesLiveSocket(t *testing.T) {
 	}
 }
 
+func TestUnixSocketLeavesLiveDatagramSocket(t *testing.T) {
+	path := filepath.Join(shortSocketDir(t), "executor.sock")
+	// A stream connect to a live datagram socket fails, but not because it is stale.
+	live, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: path, Net: "unixgram"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
+	// Bounded: a server that wrongly takes the path over would serve until cancelled.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	err = unixServer(t, path, "rdev_x").Run(ctx)
+	if err == nil || !strings.Contains(err.Error(), "refusing to replace") {
+		t.Fatalf("err = %v", err)
+	}
+	// Its owner still receives datagrams at that path.
+	sender, err := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: path, Net: "unixgram"})
+	if err != nil {
+		t.Fatalf("datagram socket is gone: %v", err)
+	}
+	defer sender.Close()
+	if _, err := sender.Write([]byte("still here")); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 16)
+	_ = live.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if n, _, err := live.ReadFromUnix(buf); err != nil || string(buf[:n]) != "still here" {
+		t.Fatalf("read %q, %v", buf[:n], err)
+	}
+}
+
 func TestUnixSocketRefusesNonSocketPath(t *testing.T) {
 	path := filepath.Join(shortSocketDir(t), "executor.sock")
 	if err := os.WriteFile(path, []byte("keep me"), 0o600); err != nil {

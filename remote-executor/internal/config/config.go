@@ -478,10 +478,15 @@ func environmentBool(name string) (bool, bool, error) {
 // UnixListenPrefix marks a ListenAddr that is a Unix socket path.
 const UnixListenPrefix = "unix:"
 
-// ListenUnixPath returns the socket path when ListenAddr is "unix:<path>".
+// ListenUnixPath returns the socket path when ListenAddr is "unix:<absolute
+// path>". "unix:7900" stays a TCP address (a host named "unix"), as before
+// socket support existed.
 func (c *Config) ListenUnixPath() (string, bool) {
 	path, ok := strings.CutPrefix(strings.TrimSpace(c.ListenAddr), UnixListenPrefix)
-	return path, ok
+	if !ok || !strings.HasPrefix(path, "/") {
+		return "", false
+	}
+	return path, true
 }
 
 func validateUnixListen(path string, tls bool) error {

@@ -132,7 +132,7 @@ TLS; bind to `127.0.0.1` or `[::1]` only when NarraFork connects locally.
 | Flag | Description |
 |------|-------------|
 | `--server` | NarraFork device WebSocket URL (`wss://host/ws/device`) |
-| `--listen` | Direct-mode listen address. Non-loopback addresses require `--tls-cert` and `--tls-key`. `unix:/absolute/path` listens on a Unix socket instead (not on Windows): its directory must be owned by this user with no group/other access (created `0700` if missing), the socket is `0600`, a socket nobody answers on is replaced and a live one is refused; TLS does not apply, the token handshake still does. |
+| `--listen` | Direct-mode listen address. Non-loopback addresses require `--tls-cert` and `--tls-key`. `unix:/absolute/path` listens on a Unix socket instead (not on Windows): its directory must be owned by this user with no group/other access (created `0700` if missing), the socket is `0600`, a socket that refuses connections is replaced, anything else (a live listener, a datagram socket, a non-socket file) is refused; `unix:` followed by anything but an absolute path is still a TCP `host:port`; TLS does not apply, the token handshake still does. |
 | `--device` | Device slug or id from the registration |
 | `--token` | Registration token (`rdev_…`). Avoid for long-running services because process arguments and shell history may expose it. |
 | `--token-file` | Read the token from a permission-restricted regular file. `-` remains a compatibility alias for stdin. |
