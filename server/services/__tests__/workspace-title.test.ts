@@ -669,7 +669,10 @@ describe("title input invalidation broadcasts and outline commits", () => {
 				})),
 			)
 			.run();
-		await invalidateOutlineWorkspaceTitles("outline-space", ["root-page"]);
+		// The whole scan, not the bounded settle: settle gives up after 250 ms by design,
+		// and on a slow runner the second page (paged-100…105) comes later than that.
+		queueOutlineTitleInvalidation("outline-space", ["root-page"]);
+		await flushOutlineTitleInvalidations();
 		expect(readWorkspace("paged-000").titleRevision).toBe(0);
 		expect(readWorkspace("paged-105").titleRevision).toBe(1);
 		expect(broadcasts).toHaveLength(105);
