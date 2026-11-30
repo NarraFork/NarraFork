@@ -7,6 +7,7 @@ anchors:
   - server/services/workspace-context-service.ts
   - server/services/narrator-cwd.ts
   - server/services/standalone-narrator-cwd.ts
+  - server/services/execution-device-target.ts
   - server/routes/narrator-workspace-context.ts
   - shared/workspace-context.ts
   - shared/workspace-directories.ts
@@ -32,7 +33,7 @@ keywords:
   - resolveNarratorSessionCwd
   - defaultProjectDir
 status: draft
-verified_at: 776dbf07e
+verified_at: 449b61452
 ---
 # 执行工作区
 
@@ -45,6 +46,7 @@ verified_at: 776dbf07e
 - 数据形态：叙述者每台执行设备各记一个目录（`deviceId → {cwd, pathFlavor}`，路径语法按记录时的 flavor 判断，不按宿主 OS 推断），`narrators.cwd`/`defaultDeviceId` 仍表示当前生效值；这些类型前后端共用，不依赖 `node:path`（`shared/workspace-context.ts`、`shared/workspace-directories.ts`）。
 - 目录解析：`resolveNarratorSessionCwd` 取 `narrator.cwd`，缺则项目 git 路径，再缺则调用方给的兜底；无目录且无 `standalone` 特征的旧“章节会话”由 `isFormerChapterSessionWithoutDirectory` 识别，调用方须让用户选目录（`WORKSPACE_DIRECTORY_REQUIRED`），不得静默落到 home（`narrator-cwd.ts`）。
 - 独立会话：创建没传目录时，只在 `settings.paths.defaultProjectDir` 指向已存在目录时采用，否则返回 `required`，不创建目录（`standalone-narrator-cwd.ts`）。
+- 创建期目标：`execution-device-target.ts` 的 `resolveCreationDevice` 判定新会话可用的设备（可见、在线，`"local"` 视为本服务器）与 `resolveRemoteCreationCwd` 校验远端目录（按设备 flavor 判绝对路径并在该设备上 stat）。HTTP 创建会话与定时任务共用这两个函数，不要在调用方各写一份。
 - 切换流程 `transitionWorkspaceContext`（`workspace-context-transition.ts`）：先在锁外检查准入并读当前上下文、比对 `expectedRevision`（不符报 `WORKSPACE_CONTEXT_CONFLICT`，409）、`prepare`；再在 `admit` 内重查准入与修订，目标上下文与原来相同（`contextKey` 不变）则直接返回 `changed: false`；否则修订号加 1，CAS 提交（`commit`）后 `install`，最后 `publish`。`install` 失败不回滚 cwd，而是 `pause` 运行时并报 `WORKSPACE_CONTEXT_INSTALL_FAILED`（409）。
 
 ## 从哪读起
