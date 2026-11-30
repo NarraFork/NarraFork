@@ -122,6 +122,10 @@ export async function buildExecutor(options: ExecutorBuildOptions): Promise<void
 		[
 			options.go ?? "go",
 			"build",
+			// Go makes downloaded modules read-only; a cache it creates for us must stay
+			// removable by an unprivileged user. An argument rather than GOFLAGS, which
+			// would replace flags saved with `go env -w`. Cache permissions only.
+			"-modcacherw",
 			"-trimpath",
 			"-buildvcs=false",
 			"-ldflags",
@@ -140,9 +144,6 @@ export async function buildExecutor(options: ExecutorBuildOptions): Promise<void
 				GOAMD64: "v1",
 				GOARM64: "v8.0",
 				GOTOOLCHAIN: "local",
-				// Go makes downloaded modules read-only; a cache it creates for us must stay
-				// removable by an unprivileged user. Cache permissions only: same program.
-				GOFLAGS: [process.env.GOFLAGS, "-modcacherw"].filter(Boolean).join(" "),
 			},
 			stdin: "ignore",
 			stdout: "pipe",
