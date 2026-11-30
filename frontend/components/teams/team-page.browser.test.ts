@@ -294,6 +294,7 @@ async function seedApproval(
 	toolName = "Bash",
 	input: Record<string, unknown> = { command },
 	narratorId = workerId,
+	team = teamId,
 ) {
 	const requestId = generateId();
 	const messageId = generateId();
@@ -318,7 +319,7 @@ async function seedApproval(
 	});
 	pendingPermissions.set(requestId, {
 		narratorId,
-		broadcastTargetId: teamId,
+		broadcastTargetId: team,
 		toolName,
 		toolUseId: `use-${requestId}`,
 		input,
@@ -1005,6 +1006,18 @@ test("an archived team says so in the header and offers no pause all", async () 
 			expect(await call(page, (f) => f.count("[data-testid=team-members-button]"))).toBe(1);
 			const fit = await call(page, (f) => f.fitsWidth("[data-testid=team-archived]"));
 			expect(fit).toEqual({ found: true, inside: true, scrolls: false });
+			// Under WCO the badge sits in the title bar's drag region: it opts out, or hovering it
+			// would move the window instead of showing why the team is archived.
+			await call(page, (f, g: typeof WCO) => f.setWco("right", g), WCO);
+			await until(
+				page,
+				"title bar",
+				(f) => f.count("[data-testid=team-top-bar] [data-nf-titlebar-row]") === 1,
+			);
+			expect(await call(page, (f) => f.appRegions("[data-testid=team-archived]"))).toEqual([
+				"no-drag",
+			]);
+			await call(page, (f) => f.setWco(null));
 			await call(page, (f) => f.setLanguage("zh-CN"));
 			await until(page, "Chinese", (f) => f.text("[data-testid=team-archived]") === "已归档");
 			await shot(page, `archived-${viewport.width}`);
@@ -1278,13 +1291,25 @@ test("dependencies: blocked rows say what they wait for; the drawer lists and li
 const WCO = { height: 33, inset: 138 };
 
 test("the page fits the shell exactly: nothing scrolls the document, a long 等你处理 included", async () => {
+	// Its own team and worker, so the case runs alone (`-t`) as well as after the others.
+	const owner = { userId: alice, isAdmin: false };
+	const fitTeam = await createTeam({ projectId, name: "Fit crew" }, owner);
+	const fitWorker = await narratorService.create({ title: "Fit worker", cwd: "/work" });
 	await db
-		.update(teamWorkItems)
-		.set({ workerNarratorId: workerId })
-		.where(eq(teamWorkItems.id, movingId));
+		.update(narrators)
+		.set({ type: "subagent", aclRootNarratorId: fitTeam.id, parentNarratorId: fitTeam.id })
+		.where(eq(narrators.id, fitWorker.id));
 	const seeded: string[] = [];
 	for (let index = 0; index < 12; index++)
-		seeded.push(await seedApproval(`bun run check:${index + 1} --filter web`));
+		seeded.push(
+			await seedApproval(
+				`bun run check:${index + 1} --filter web`,
+				"Bash",
+				{ command: `bun run check:${index + 1} --filter web` },
+				fitWorker.id,
+				fitTeam.id,
+			),
+		);
 	try {
 		for (const wco of [false, true])
 			for (const viewport of [
@@ -1292,12 +1317,15 @@ test("the page fits the shell exactly: nothing scrolls the document, a long 等�
 				{ width: 1280, height: 720 },
 				{ width: 1280, height: 600 },
 				{ width: 390, height: 844 },
+				// Landscape phones: tabs, and too short for the band's natural height.
+				{ width: 667, height: 375 },
+				{ width: 844, height: 390 },
 			]) {
 				const where = `${viewport.width}x${viewport.height}${wco ? " WCO" : ""}`;
 				const { page, errors } = await openPage(alice, viewport);
 				try {
 					if (wco) await call(page, (f, g: typeof WCO) => f.setWco("right", g), WCO);
-					await call(page, (f, p: string, t: string) => f.openTeam(p, t), projectId, teamId);
+					await call(page, (f, p: string, t: string) => f.openTeam(p, t), projectId, fitTeam.id);
 					await until(
 						page,
 						`layout ${where}`,
@@ -1308,8 +1336,10 @@ test("the page fits the shell exactly: nothing scrolls the document, a long 等�
 						`cards ${where}`,
 						(f) => f.count("[data-testid=team-attention-card]") > 0,
 					);
-					const phone = viewport.width < 600;
-					for (const state of phone ? ["folded"] : ["folded", "expanded"]) {
+					const tabs =
+						(await call(page, (f) => f.attr("[data-testid=team-workspace]", "data-layout"))) ===
+						"tabs";
+					for (const state of tabs ? ["folded"] : ["folded", "expanded"]) {
 						if (state === "expanded") {
 							await call(page, (f) => f.click("[data-testid=team-attention-more]"));
 							await until(
@@ -1335,24 +1365,21 @@ test("the page fits the shell exactly: nothing scrolls the document, a long 等�
 						const attention = await call(page, (f) => f.box("[data-testid=team-attention]"));
 						expect(composer).not.toBeNull();
 						expect(attention).not.toBeNull();
-						if (composer && attention) {
-							expect({ where, state, below: composer.top >= attention.bottom }).toEqual({
+						if (composer && attention)
+							expect({
 								where,
 								state,
-								below: true,
-							});
-							expect({ where, state, inside: composer.bottom <= viewport.height }).toEqual({
-								where,
-								state,
-								inside: true,
-							});
-						}
-						// The band scrolls inside itself instead of pushing the columns off the page.
-						if (!phone && attention)
+								below: composer.top >= attention.bottom,
+								inside: composer.bottom <= viewport.height,
+							}).toEqual({ where, state, below: true, inside: true });
+						// The band is capped by the viewport (40vh of cards plus its header and footer
+						// lines) and scrolls inside itself instead of pushing the columns off the page.
+						if (attention)
 							expect(attention.height).toBeLessThanOrEqual(Math.ceil(viewport.height * 0.4) + 120);
 					}
 					if (viewport.width === 1280 && viewport.height === 720)
 						await shot(page, `fit-1280x720${wco ? "-wco" : ""}`);
+					if (viewport.width === 667) await shot(page, `fit-667x375${wco ? "-wco" : ""}`);
 					expect(errors).toEqual([]);
 				} finally {
 					await page.close();
@@ -1365,7 +1392,7 @@ test("the page fits the shell exactly: nothing scrolls the document, a long 等�
 			.where(inArray(narratorToolCalls.id, seeded));
 		for (const id of seeded) pendingPermissions.delete(id);
 	}
-}, 120_000);
+}, 180_000);
 
 test("under WCO the header is the window's title bar, clear of the window buttons", async () => {
 	for (const viewport of [
@@ -1398,6 +1425,11 @@ test("under WCO the header is the window's title bar, clear of the window button
 			expect(bar).toEqual(
 				expect.objectContaining({ top: 0, height: WCO.height + 1, right: viewport.width }),
 			);
+			// The separator is the row's own border: a desktop header is exactly that tall.
+			if (!phone)
+				expect(await call(page, (f) => f.box("[data-testid=team-top-bar]")?.height)).toBe(
+					WCO.height + 1,
+				);
 			expect(await call(page, (f, r: string) => f.appRegions(r), row)).toEqual(["drag"]);
 			const controls = await call(page, (f, r: string) => f.controlsIn(r), row);
 			// Menu, back and 「…」 at least (and the crumb, the people and 全部暂停 on a desktop).

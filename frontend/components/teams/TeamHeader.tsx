@@ -84,6 +84,8 @@ const COMMUNICATION_DRAWER_STYLES = {
 	},
 } as const;
 
+const HEADER_BORDER = "1px solid var(--mantine-color-default-border)";
+
 /** Avatars shown before +N. */
 const AVATARS_SHOWN = 3;
 
@@ -253,7 +255,11 @@ export function TeamHeader({
 						variant="light"
 						color="gray"
 						tt="none"
-						style={{ flexShrink: 0 }}
+						// Focusable, so the hint is reachable from the keyboard; and outside the WCO
+						// title bar's drag region (the header row), or hovering it would move the
+						// window instead of showing the hint.
+						tabIndex={0}
+						style={{ flexShrink: 0, WebkitAppRegion: "no-drag" }}
 						data-testid="team-archived"
 					>
 						{t("teams.archived")}
@@ -362,16 +368,14 @@ export function TeamHeader({
 	);
 
 	return (
-		<Box
-			data-testid="team-top-bar"
-			data-phone={phone ? "true" : "false"}
-			style={{ borderBottom: "1px solid var(--mantine-color-default-border)", flexShrink: 0 }}
-		>
+		<Box data-testid="team-top-bar" data-phone={phone ? "true" : "false"} style={{ flexShrink: 0 }}>
 			{/*
 			 * Under WCO the row at the page's top edge is the window's title bar (lib/wco-titlebar.ts,
 			 * styles/wco.css): the one row on a desktop, the first row on a phone. It is always a
 			 * full-width child carrying its own padding, never this box: the marks follow the row
 			 * that is a candidate, and one left on an element that stops being one would stay.
+			 * The bottom border is the last row's, as on a session header (NarratorHeaderLayout):
+			 * under WCO the title-bar row is exactly the overlay's height plus that 1px separator.
 			 */}
 			{phone ? (
 				<>
@@ -392,6 +396,7 @@ export function TeamHeader({
 						pr="sm"
 						pt={4}
 						pb={8}
+						style={{ borderBottom: HEADER_BORDER }}
 					>
 						{status && <StatusSentence {...status} />}
 						{people}
@@ -405,6 +410,7 @@ export function TeamHeader({
 					px="md"
 					py={10}
 					data-nf-titlebar-candidate
+					style={{ borderBottom: HEADER_BORDER }}
 				>
 					<Group gap={8} wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
 						<MobileNavButton />

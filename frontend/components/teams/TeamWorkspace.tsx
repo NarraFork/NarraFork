@@ -20,7 +20,11 @@ import { Box, Group, ScrollArea, SegmentedControl, Stack, Text } from "@mantine/
 import { useElementSize } from "@mantine/hooks";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { type TeamPhoneTab, teamWorkspaceLayout } from "./team-page-model";
+import {
+	TEAM_CONVERSATION_MIN_HEIGHT,
+	type TeamPhoneTab,
+	teamWorkspaceLayout,
+} from "./team-page-model";
 import { TABULAR } from "./team-page-ui";
 
 export type SideTab = "work" | "activity";
@@ -120,7 +124,17 @@ export function TeamWorkspace({
 			data-layout={measured ? layout : "measuring"}
 		>
 			{header(layout)}
-			{attention(layout)}
+			{/*
+			 * 「等你处理」 is capped by the viewport (40vh of cards) and, on a frame too short for
+			 * that, shrinks further and scrolls inside itself: the columns below keep
+			 * TEAM_CONVERSATION_MIN_HEIGHT, so the composer stays on the page (a landscape phone).
+			 */}
+			<Box
+				style={{ flex: "0 1 auto", minHeight: 0, display: "flex", flexDirection: "column" }}
+				data-testid="team-attention-slot"
+			>
+				{attention(layout)}
+			</Box>
 			{tabs && (
 				<Box px="sm" pt="sm">
 					<SegmentedControl
@@ -141,7 +155,7 @@ export function TeamWorkspace({
 			<Box
 				style={{
 					flex: 1,
-					minHeight: 0,
+					minHeight: TEAM_CONVERSATION_MIN_HEIGHT,
 					display: "flex",
 					alignItems: "stretch",
 					paddingTop: tabs ? undefined : "var(--mantine-spacing-xs)",

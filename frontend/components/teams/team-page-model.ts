@@ -790,6 +790,13 @@ export type TeamPhoneTab = (typeof TEAM_PHONE_TABS)[number];
 /** Below this frame width the page shows the conversation and the work as tabs. */
 export const TEAM_SPLIT_MIN_WIDTH = 860;
 
+/**
+ * The least height the conversation column keeps (its compact coordinator line, then the
+ * narrator panel's branch row, status row and composer): on a short frame 「等你处理」 gives way
+ * and scrolls inside itself instead, so the composer is never pushed below the page.
+ */
+export const TEAM_CONVERSATION_MIN_HEIGHT = 180;
+
 export function teamWorkspaceLayout(width: number): "split" | "tabs" {
 	return width >= TEAM_SPLIT_MIN_WIDTH ? "split" : "tabs";
 }

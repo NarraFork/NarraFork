@@ -864,6 +864,11 @@ const PHONE_CSS = `
 [data-attention-layout="phone"] .nf-attention-buttons > * { flex: 1; }
 `;
 
+/** The cards' share of the viewport, on a desktop and a phone alike. */
+const ATTENTION_MAX_HEIGHT = "40vh";
+/** A column that may shrink in the team page's frame (`TeamWorkspace`'s attention slot). */
+const SHRINKING_COLUMN = { display: "flex", flexDirection: "column", minHeight: 0 } as const;
+
 export function TeamAttention({
 	entries,
 	phone,
@@ -974,9 +979,10 @@ export function TeamAttention({
 				pt={flush ? 0 : "sm"}
 				data-testid="team-attention"
 				data-attention-layout="phone"
+				style={SHRINKING_COLUMN}
 			>
 				<style>{PHONE_CSS}</style>
-				<Stack gap={8}>
+				<Stack gap={8} style={{ minHeight: 0, flex: "0 1 auto" }}>
 					{header}
 					<ScrollArea
 						type="never"
@@ -986,6 +992,9 @@ export function TeamAttention({
 							setPosition(Math.round(x / Math.max(1, width * 0.86)));
 						}}
 						styles={{ viewport: { scrollSnapType: "x mandatory" } }}
+						// Capped like the desktop band, and shrinking below that on a short frame
+						// (a landscape phone): the cards then scroll down inside it as well.
+						style={{ flex: "0 1 auto", minHeight: 0, maxHeight: ATTENTION_MAX_HEIGHT }}
 					>
 						<Group gap={10} wrap="nowrap" align="stretch" pb={2}>
 							{shown.map((entry) => (
@@ -1054,6 +1063,7 @@ export function TeamAttention({
 			pt={flush ? 0 : "md"}
 			data-testid="team-attention"
 			data-attention-layout="desktop"
+			style={inPage ? undefined : SHRINKING_COLUMN}
 		>
 			<Box
 				style={{
@@ -1061,25 +1071,36 @@ export function TeamAttention({
 					border: `1px solid ${ATTENTION_BORDER}`,
 					borderRadius: "var(--mantine-radius-md)",
 					overflow: "hidden",
+					...(inPage ? {} : SHRINKING_COLUMN),
 				}}
 			>
-				<Box px="md" py={8} style={{ borderBottom: `1px solid ${ATTENTION_BORDER}` }}>
+				<Box
+					px="md"
+					py={8}
+					style={{ borderBottom: `1px solid ${ATTENTION_BORDER}`, flexShrink: 0 }}
+				>
 					{header}
 				</Box>
 				{inPage ? (
 					cards
 				) : (
-					<ScrollArea.Autosize mah="40vh" type="auto">
+					// At most 40vh of cards, and less on a frame too short for that (the page keeps
+					// the conversation's composer in view): the rest scrolls here.
+					<ScrollArea.Autosize
+						mah={ATTENTION_MAX_HEIGHT}
+						type="auto"
+						style={{ flex: "0 1 auto", minHeight: 0 }}
+					>
 						{cards}
 					</ScrollArea.Autosize>
 				)}
 				{more && (
-					<Box px="md" py={6} style={{ borderTop: `1px solid ${ATTENTION_BORDER}` }}>
+					<Box px="md" py={6} style={{ borderTop: `1px solid ${ATTENTION_BORDER}`, flexShrink: 0 }}>
 						{more}
 					</Box>
 				)}
 				{beyond && (
-					<Box px="md" py={6} style={{ borderTop: `1px solid ${ATTENTION_BORDER}` }}>
+					<Box px="md" py={6} style={{ borderTop: `1px solid ${ATTENTION_BORDER}`, flexShrink: 0 }}>
 						{beyond}
 					</Box>
 				)}
