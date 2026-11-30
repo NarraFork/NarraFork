@@ -16,6 +16,7 @@ import type {
 } from "@shared/project-overview";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createInstance } from "i18next";
+import { parseHTML } from "linkedom";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { I18nextProvider } from "react-i18next";
@@ -466,9 +467,26 @@ describe("settings page", () => {
 	});
 	test("under WCO the group nav sticks below the shell's title-bar strip, not under it", async () => {
 		// The strip (styles/wco.css) sticks over AppShell.Main's top edge while the page scrolls;
-		// outside WCO the variable is unset and the nav keeps its 16px.
+		// the nav must stop 16px below Main's padded edge plus the strip's height, and keep its
+		// 16px outside WCO, where the strip's variable is unset.
 		const html = await render(<ProjectSettingsPage projectId="p" />);
-		expect(html).toContain("position:sticky;top:calc(16px + var(--nf-wco-strip-height, 0px))");
+		const { document } = parseHTML(html);
+		const nav = document.querySelector('[data-testid="project-settings-nav"]')?.parentElement;
+		const style = nav?.getAttribute("style") ?? "";
+		expect(style).toContain("position:sticky");
+		const top = /(?:^|;)top:([^;]+)/.exec(style)?.[1] ?? "";
+		// Resolve the inset for a given strip height (unset: the var's fallback).
+		const resolve = (strip: number | null) => {
+			const value = top.replace(
+				/var\(--nf-wco-strip-height(?:,\s*([^)]+))?\)/g,
+				(_, fallback: string | undefined) => (strip === null ? (fallback ?? "") : `${strip}px`),
+			);
+			const terms = value.replace(/^calc\((.*)\)$/, "$1").split("+");
+			return terms.reduce((sum, term) => sum + Number.parseFloat(term.trim()), 0);
+		};
+		expect(resolve(null)).toBe(16);
+		expect(resolve(33)).toBe(49);
+		expect(resolve(40)).toBe(56);
 	});
 });
 

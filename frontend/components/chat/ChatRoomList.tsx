@@ -28,6 +28,8 @@ export interface ChatRoomListProps {
 	onSelect: (room: ChatRoomSummary) => void;
 	onNewConversation?: () => void;
 	isLoading?: boolean;
+	/** The header may be the window's title bar under WCO (see ChatRoomView's prop). */
+	titlebarCandidate?: boolean;
 }
 
 export function ChatRoomList({
@@ -36,6 +38,7 @@ export function ChatRoomList({
 	onSelect,
 	onNewConversation,
 	isLoading,
+	titlebarCandidate = false,
 }: ChatRoomListProps) {
 	const { t } = useTranslation("chat");
 
@@ -46,6 +49,8 @@ export function ChatRoomList({
 				px="md"
 				h={CHAT_HEADER_HEIGHT}
 				wrap="nowrap"
+				className="nf-chat-header"
+				data-nf-titlebar-candidate={titlebarCandidate || undefined}
 				style={{ flexShrink: 0, borderBottom: "1px solid var(--mantine-color-default-border)" }}
 			>
 				<Text size="sm" fw={600} style={{ flex: 1 }}>

@@ -37,6 +37,7 @@ anchors:
   - frontend/lib/url.ts
   - frontend/lib/use-match-media.ts
   - frontend/lib/wco-mobile-titlebar.browser-fixture.tsx
+  - frontend/lib/wco-pages.browser-fixture.tsx
   - frontend/lib/wco-overlay.browser-fixture.tsx
   - frontend/lib/wco-titlebar.ts
   - frontend/lib/wco.ts
@@ -76,7 +77,7 @@ keywords:
   - createSharedContext
   - createSharedInflight
 status: draft
-verified_at: b4530f1e831d47de677c3a96775abf803ac343d1
+verified_at: 3fbeb2c89e860709ef5aead024e133737967b3b8
 ---
 # 前端通用工具
 
@@ -88,7 +89,7 @@ verified_at: b4530f1e831d47de677c3a96775abf803ac343d1
 - 文件下载（`lib/file-download.ts`）：已有 Blob 用 `saveBlobAsFile`/`triggerBlobDownload`（合成 `<a download>`，页面不跳转）；需要凭据的大文件走“票据”：在点击回合内、任何 `await` 之前 `openDownloadTab`，拿到票据后 `navigateDownloadTab` 指向 `fsDownloadTicketUrl`，由服务端 `Content-Disposition: attachment` 触发保存，失败的票据停留为 HTML 而不是被存成同名文件。`lib/bounded-blob.ts:readBoundedBlob` 按字节流式读取，超过 `maxBytes`（默认 8 MiB，先看 `content-length`）抛 `RESOURCE_TOO_LARGE`，不先读完再判大小。
 - 安全区与视口（`lib/safe-area.ts`，约 700 行）：导出 `env(safe-area-inset-*)` 表达式、外壳高度/内边距常量和抽屉头体样式；`installAppViewportTracking` 把可见底边写到 `--app-viewport-bottom`（以 `100dvh` 为无 JS 回退），`installAuthenticatedAppShellRootLock` 按挂载计数在 `<html>` 上标 `data-nf-authenticated-app-shell` 并装 iOS 滚到顶部桥（`lib/ios-scroll-to-top.ts`）。键盘遮挡量变量 `--app-keyboard-occlusion` 只在 `styles/safe-area.css` 里被使用，没有 JS 消费者。
 - 响应式：`lib/responsive.ts` 把 Mantine `sm` 断点（48em）固化为 `MOBILE_VIEWPORT_MEDIA_QUERY`，`hooks/useMobileViewport.ts` 对每个 window 只建一个 `matchMedia` 监听并读实时值；`lib/use-match-media.ts` 是通用版，`TOUCH_POINTER_MEDIA_QUERY` 判触屏。`hooks/useMobileDrawerHistory.ts` 给手机抽屉压一条同 URL 历史记录，让系统返回键先关抽屉；`hooks/useSwipeMenu.ts` 是滑出菜单与多选手势（体量 640 行，有 `useSwipeMenu.*.test.ts` 三个守卫）。
-- Window Controls Overlay：`lib/wco.ts` 在 `<html>` 上维护 `data-nf-wco` 并判断窗口按钮在左或右（`getTitlebarAreaRect().x > 0` 为左），`visible !== true` 时不加属性；`lib/wco-titlebar.ts:useWcoTitlebarRows` 让页面自己的顶行当标题栏，给触及根节点上沿的头部打 `data-nf-titlebar-row/-end/-start` 标记，每帧至多重算一次。样式在 `styles/wco.css`。标题栏页（根带 `data-nf-wco-titlebar`）有会话页、工作区页和团队页（`TeamPageView`）；全出血填满 Main 的页面必须是标题栏页，否则 WCO 下 Main 上方的空拖动条会把它下推一个条高、让 Main 滚动。标记只在仍是候选的元素上重算，换掉候选元素时旧标记会留下，所以候选要固定在同一个元素上（团队页把候选放在页头里撑满宽度的行上）。普通滚动页里的吸顶元素要让开吸在 Main 上沿的标题栏条（如项目设置页的分组导航，`top` 加 `var(--nf-wco-strip-height, 0px)`）。
+- Window Controls Overlay：`lib/wco.ts` 在 `<html>` 上维护 `data-nf-wco` 并判断窗口按钮在左或右（`getTitlebarAreaRect().x > 0` 为左），`visible !== true` 时不加属性；`lib/wco-titlebar.ts:useWcoTitlebarRows` 让页面自己的顶行当标题栏，给触及根节点上沿的头部打 `data-nf-titlebar-row/-end/-start` 标记，每帧至多重算一次。样式在 `styles/wco.css`。标题栏页（根带 `data-nf-wco-titlebar`）有会话页、工作区页、团队页（`TeamPageView`）、`/messages`（两栏的聊天头条都是标题栏，没开房间时右栏画一条空头条让标题栏横贯窗口）与 bot 页（`BotChatPage`），以及会话页、bot 页、工作区页的加载态（与加载完的页面同位置、全出血、没有标题栏行：否则 WCO 下它们被空拖动条下推、Main 滚动，加载完还会上跳一个条高；代价是加载那一刻页面上方没有拖动面）；全出血填满 Main 的页面必须是标题栏页，否则 WCO 下 Main 上方的空拖动条会把它下推一个条高、让 Main 滚动（大纲停靠页 `routes/outline/$spaceId/$blockId.tsx` 仍是这样，加入标题栏会让它的 dockview 标签条成为标题栏行，留待单独决定）。标记只在仍是候选的元素上重算，换掉候选元素时旧标记会留下，所以候选要固定在同一个元素上（团队页把候选放在页头里撑满宽度的行上）。底边框画在行自己身上，标题栏行才是覆盖层高度加 1。行内写死高度的聊天头条（`CHAT_HEADER_HEIGHT`）带 `nf-chat-header` 类，`wco.css` 只对这类行用 `!important` 把高度改成标题栏高度——全局给标题栏行的高度加 `!important` 会压过 dock 里让开窗口按钮的标签条高度（`narrator-dock-wco.browser.test.ts` 会失败）。`ChatRoomView`/`ChatRoomList` 的 `titlebarCandidate` 默认关，会话面板里的聊天房间不会进标题栏。普通滚动页里的吸顶元素要让开吸在 Main 上沿的标题栏条：`top` 加 `var(--nf-wco-strip-height, 0px)`（`/settings` 侧栏从 0 改为条高，高度也减去条高；项目设置页的分组导航是 16px 加条高）。`wco-pages.browser.test.ts`（真实的 `/messages`、`/settings` 路由与 bot 页，挂在用外壳 CSS 的 AppShell 里）核对这些页在 WCO 下不滚动、头条贴顶且高度为覆盖层加 1、控件 no-drag 且在窗口按钮左边、`/settings` 侧栏停在条下。
 - 层级：全局浮层的 z-index 只能取 `lib/z-index.ts:Z` 的语义档位（`dropdown` 1000 … `modal` 5000、`toast` 6000、`imageViewer` 7000、`dragGhost` 8000、`criticalOverlay` 9000，后两档 `criticalModal` 9001 当前没有消费者）；组件内部用 `isolation: isolate` + 小数值，不使用这些档位。
 - 本机偏好：`hooks/useLocalPref.ts` 是布尔/数字偏好的统一入口（键集合在文件头 `Key`/`NumberKey` 联合里，取值经 `appearanceStore`，见[通用组件与主题](components-theme.md)）；`hooks/usePersistedState.ts` 是只存 `"true"/"false"` 的 `useState`，读写 `localStorage` 失败时静默用默认值；`hooks/useWakeLock.ts` 在 `enabled` 时申请屏幕常亮，页面重新可见时再申请，不支持则空操作。
 - 并发与上下文：`lib/shared-inflight.ts:createSharedInflight` 只合并仍在进行的读（`fresh: true` 不加入已有的读；所有读者都取消后才中止底层请求并移出表），不缓存已完成结果；真正微任务启动 reader 前再次检查 abort，StrictMode 已退出的读者不能启动 HTTP。`lib/shared-context.ts:createSharedContext` 按字符串键在全局 `Symbol.for("narrafork.shared-react-contexts")` 登记表里取 React Context，避免 Vite 热更新或 chunk 复制造成 Provider 与消费者拿到不同对象。

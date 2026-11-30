@@ -145,6 +145,18 @@ html[data-nf-wco] [data-nf-titlebar-row] {
 	padding-block: 0 !important;
 }
 
+/*
+ * The chat bars (the messages page's two columns, the bot page) fix their height inline
+ * (CHAT_HEADER_HEIGHT, so the bars beside each other line up); in the title bar they take the
+ * overlay's height like every other row.
+ */
+html[data-nf-wco] .nf-chat-header[data-nf-titlebar-row] {
+	/* biome-ignore lint/complexity/noImportantStyles: beats the bar's inline height, only while it is the WCO title bar */
+	min-height: var(--nf-wco-row-height) !important;
+	/* biome-ignore lint/complexity/noImportantStyles: beats the bar's inline height, only while it is the WCO title bar */
+	height: var(--nf-wco-row-height) !important;
+}
+
 html[data-nf-wco] .dv-tabs-and-actions-container[data-nf-titlebar-row] {
 	/* Dockview's tab content, actions and drop targets read this variable too. Changing
 	   only the outer strip's height leaves the tabs at the normal panel-header height. */

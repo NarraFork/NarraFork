@@ -102,6 +102,12 @@ export interface ChatRoomViewProps {
 	 * the reply strip, so the composer is handed the target and told when it is spent.
 	 */
 	renderComposer?: (reply: { replyTo: ChatMessage | null; onSent: () => void }) => React.ReactNode;
+	/**
+	 * The header may be the window's title bar under WCO (lib/wco-titlebar.ts): only on a page
+	 * that is a title-bar page and puts this view at its top edge (/messages). Off by default,
+	 * so a room inside a session's panel never joins its page's title bar.
+	 */
+	titlebarCandidate?: boolean;
 }
 
 export function ChatRoomView({
@@ -113,6 +119,7 @@ export function ChatRoomView({
 	headerActions,
 	readOnlyReason: providedReadOnlyReason,
 	renderComposer,
+	titlebarCandidate = false,
 }: ChatRoomViewProps) {
 	const { t } = useTranslation("chat");
 	const { data: currentUser } = useCurrentUser();
@@ -570,6 +577,8 @@ export function ChatRoomView({
 					// the two must align across the divider (see chat-header.ts).
 					h={CHAT_HEADER_HEIGHT}
 					wrap="nowrap"
+					className="nf-chat-header"
+					data-nf-titlebar-candidate={titlebarCandidate || undefined}
 					style={{
 						flexShrink: 0,
 						borderBottom: "1px solid var(--mantine-color-default-border)",

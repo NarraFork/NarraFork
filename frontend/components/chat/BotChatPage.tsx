@@ -26,6 +26,7 @@ import {
 	SAFE_AREA_INSET_LEFT,
 	SAFE_AREA_INSET_RIGHT,
 } from "../../lib/safe-area";
+import { useWcoTitlebarRows } from "../../lib/wco-titlebar";
 import { NarratorAvatar } from "../narrator/header/NarratorAvatar";
 import { BotChatComposer } from "./BotChatComposer";
 import { botActivity } from "./bot-activity";
@@ -110,12 +111,18 @@ export function BotChatPage({
 							: t("botWaitingReadOnly")
 						: null;
 	const statusColor = activity === "error" ? "red" : actionable ? "orange" : "dimmed";
+	// WCO: the header is the window's title bar, as on the session page (lib/wco-titlebar.ts).
+	const titlebarRootRef = useWcoTitlebarRows(true);
 
 	return (
 		// Full bleed like the messages page: Main's gutter is cancelled so the header
 		// border and the composer reach the edges of the content area. On a phone this
-		// page is the whole screen, so it also keeps clear of a landscape notch.
+		// page is the whole screen, so it also keeps clear of a landscape notch. Under WCO the
+		// page is the title bar itself (`data-nf-wco-titlebar`), like the session page it stands
+		// in for: no empty strip above it pushing it down, the header row is the title bar.
 		<Box
+			ref={titlebarRootRef}
+			data-nf-wco-titlebar
 			h={APP_SHELL_FULL_BLEED_HEIGHT}
 			mx="calc(var(--mantine-spacing-md) * -1)"
 			my="calc(var(--mantine-spacing-md) * -1)"
@@ -134,6 +141,9 @@ export function BotChatPage({
 				px="md"
 				h={CHAT_HEADER_HEIGHT}
 				wrap="nowrap"
+				className="nf-chat-header"
+				data-nf-titlebar-candidate
+				data-testid="bot-chat-header"
 				style={{ flexShrink: 0, borderBottom: "1px solid var(--mantine-color-default-border)" }}
 			>
 				{onBack ? (

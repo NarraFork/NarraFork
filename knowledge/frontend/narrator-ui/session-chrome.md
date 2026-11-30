@@ -59,7 +59,7 @@ keywords:
   - 导入会话
   - 访问权限
 status: draft
-verified_at: fac3988333435e3fc3b5a4a6ace226c72ce14745
+verified_at: 3fbeb2c89e860709ef5aead024e133737967b3b8
 ---
 # 会话外框
 
@@ -98,7 +98,7 @@ verified_at: fac3988333435e3fc3b5a4a6ace226c72ce14745
 ## 从哪读起
 - `dock/NarratorDockContext.tsx`：聊天面板与工具面板之间的发布/订阅与跨面板命令（页面级，无 Provider 时发布 hook 为空操作）。
 - `dock/FocusChatHost.tsx`：聊天面板在 dock 中的承载；`panels/panel-kind.ts`、`panels/tool-placement.ts`。
-- `workspace/WorkspacePage.tsx`、`dockview-layout.ts`、`DirectorLayout.tsx`（导演模式：一个主面板 + 缩略预览栏）。
+- `workspace/WorkspacePage.tsx`、`dockview-layout.ts`、`DirectorLayout.tsx`（导演模式：一个主面板 + 缩略预览栏）。工作区页与它的加载态都是 WCO 标题栏页（加载态没有标题栏行，只占住加载完页面的位置）；会话路由的加载态与 bot 页的加载态也一样。
 - `header/use-header-toolbar.tsx`、`narrator-toolbar-items.tsx`；`details/details-panel-sections.ts`（详情面板的折叠与过滤规则）。
 
 ## 改它时
