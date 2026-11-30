@@ -30,3 +30,5 @@ func (windowsAdopter) Adopt(string, json.RawMessage) (session.Process, error) {
 }
 
 func (windowsAdopter) Discard(json.RawMessage) {}
+
+func (windowsAdopter) Abandon(string, json.RawMessage) {}

@@ -17,6 +17,8 @@ import (
 //   - Exits are frozen: a process that exits from now on is not reaped by this
 //     image (the reap gate is held), so the new image reaps it and records its
 //     exit code. Exits already being recorded finish first.
+//   - Writes wait: an input applied from now on would be missing from the
+//     handed-over write ids, and a retry after the exec would apply it again.
 //   - Readers pause between reads, after everything they read is in the
 //     journal and its record on disk; unread output stays in the kernel.
 //
@@ -52,9 +54,13 @@ type ExitWaiter interface {
 // Adopter rebuilds processes described by HandoffProcess, in the new image.
 type Adopter interface {
 	Adopt(kind string, process json.RawMessage) (Process, error)
-	// Discard releases what a description holds (its descriptor) when the
-	// session is not adopted (it ended before the exec).
+	// Discard releases the descriptor of a session whose exit was already
+	// recorded (its process was reaped before the exec).
 	Discard(process json.RawMessage)
+	// Abandon stops a still-running process that cannot be adopted (its record
+	// is gone or unusable), closes its descriptor and reaps it, so nothing keeps
+	// running out of reach.
+	Abandon(kind string, process json.RawMessage)
 }
 
 // HandoffEntry is one running session handed to the new image.
@@ -63,7 +69,10 @@ type HandoffEntry struct {
 	Kind          string          `json:"kind"`
 	Process       json.RawMessage `json:"process"`
 	ReleaseOnExit bool            `json:"releaseOnExit,omitempty"`
-	fds           []int
+	// Writes are the recently applied write ids, so a retry of an input whose
+	// reply was lost across the exec is still recognised as a duplicate.
+	Writes []string `json:"writes,omitempty"`
+	fds    []int
 }
 
 // HandoffVersion is the HandoffState format; an image that does not know it
@@ -85,10 +94,10 @@ func (s *HandoffState) FDs() []int {
 	return fds
 }
 
-const (
-	handoffStartWait = 5 * time.Second
-	handoffPauseWait = 5 * time.Second
-)
+const handoffStartWait = 5 * time.Second
+
+// handoffPauseWait bounds how long a reader may take to pause (a variable for tests).
+var handoffPauseWait = 5 * time.Second
 
 // PrepareHandoff makes the sessions quiescent and describes them. On success
 // the manager stays frozen until the process image is replaced or
@@ -146,9 +155,11 @@ func (m *Manager) PrepareHandoff() (*HandoffState, error) {
 	m.mu.Unlock()
 
 	state := &HandoffState{Version: HandoffVersion}
-	var paused []*Session
+	// Every session touched is rolled back on failure, including one whose
+	// pause timed out: its reader may still park later and must find it undone.
+	var frozen []*Session
 	fail := func(err error) (*HandoffState, error) {
-		m.resumeReaders(paused)
+		m.thaw(frozen)
 		m.reapGate.Unlock()
 		m.endHandoff()
 		return nil, err
@@ -158,13 +169,15 @@ func (m *Manager) PrepareHandoff() (*HandoffState, error) {
 		if !ok {
 			return fail(fmt.Errorf("session %s cannot be handed over", s.id))
 		}
-		if s.log == nil || s.log.failed {
-			return fail(fmt.Errorf("session %s is not fully recorded on disk", s.id))
-		}
+		s.writeMu.Lock()
+		frozen = append(frozen, s)
 		if err := s.pauseReader(pauser); err != nil {
 			return fail(fmt.Errorf("session %s: %w", s.id, err))
 		}
-		paused = append(paused, s)
+		// Checked only now that the reader has stopped: its last write may have failed.
+		if !s.recordedUpToJournalEnd() {
+			return fail(fmt.Errorf("session %s is not fully recorded on disk", s.id))
+		}
 		process, fds, err := pauser.HandoffProcess()
 		if err != nil {
 			return fail(fmt.Errorf("session %s: %w", s.id, err))
@@ -177,13 +190,24 @@ func (m *Manager) PrepareHandoff() (*HandoffState, error) {
 			Kind:          s.kind,
 			Process:       process,
 			ReleaseOnExit: release,
+			Writes:        append([]string(nil), s.seenList...),
 			fds:           fds,
 		})
 	}
 	m.mu.Lock()
-	m.handoffPaused = paused
+	m.handoffPaused = frozen
 	m.mu.Unlock()
 	return state, nil
+}
+
+// recordedUpToJournalEnd: the record on disk holds every byte the journal
+// served, so the new image resumes at the same sequence number.
+func (s *Session) recordedUpToJournalEnd() bool {
+	if s.log == nil || s.log.failed {
+		return false
+	}
+	_, end, _ := s.journal.Bounds()
+	return s.log.end == end
 }
 
 // AbortHandoff resumes a manager frozen by a successful PrepareHandoff when
@@ -196,7 +220,7 @@ func (m *Manager) AbortHandoff() {
 	if !active {
 		return
 	}
-	m.resumeReaders(paused)
+	m.thaw(paused)
 	m.reapGate.Unlock()
 	m.endHandoff()
 }
@@ -208,9 +232,11 @@ func (m *Manager) endHandoff() {
 	m.mu.Unlock()
 }
 
-func (m *Manager) resumeReaders(sessions []*Session) {
+// thaw resumes the readers and writes of sessions frozen for a handoff.
+func (m *Manager) thaw(sessions []*Session) {
 	for _, s := range sessions {
 		s.resumeReader()
+		s.writeMu.Unlock()
 	}
 }
 
@@ -296,7 +322,7 @@ func (m *Manager) UseStoreAdopting(st *DiskStore, state *HandoffState, adopter A
 	})
 	if err != nil {
 		for _, e := range state.Sessions {
-			adopter.Discard(e.Process)
+			adopter.Abandon(e.Kind, e.Process)
 		}
 		return err
 	}
@@ -314,10 +340,15 @@ func (m *Manager) UseStoreAdopting(st *DiskStore, state *HandoffState, adopter A
 		}
 		proc, err := adopter.Adopt(entry.Kind, entry.Process)
 		if err != nil {
+			adopter.Abandon(entry.Kind, entry.Process)
 			// Its process cannot be followed here: report it lost, as after a crash.
 			r.meta.Exited, r.meta.Lost, r.meta.ExitCode, r.meta.ExitedAt = true, true, -1, m.now()
 			r.storageErr = errors.Join(fmt.Errorf("adopting the handed-over process: %w", err), writeMeta(st.sessionDir(r.meta.SessionID), r.meta))
 			continue
+		}
+		seen := make(map[string]struct{}, len(entry.Writes))
+		for _, id := range entry.Writes {
+			seen[id] = struct{}{}
 		}
 		s := &Session{
 			id:            r.meta.SessionID,
@@ -332,15 +363,17 @@ func (m *Manager) UseStoreAdopting(st *DiskStore, state *HandoffState, adopter A
 				segmentBytes: st.segmentBytes,
 				retain:       int64(m.limits.RetainBytes),
 				meta:         r.meta,
+				end:          r.firstSeq + int64(len(r.data)),
 			},
-			seen: make(map[string]struct{}),
+			seen:     seen,
+			seenList: append([]string(nil), entry.Writes...),
 		}
 		r.adopted = s
 		adopted = append(adopted, s)
 	}
-	// Handed sessions without a record cannot be served; release their descriptors.
+	// Handed sessions without a usable record cannot be served: stop them.
 	for _, e := range entries {
-		adopter.Discard(e.Process)
+		adopter.Abandon(e.Kind, e.Process)
 	}
 	if err := m.useRestored(st, restored); err != nil {
 		return err

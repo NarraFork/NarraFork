@@ -280,12 +280,12 @@ func useSessionStore(cfg *config.Config, sessions *session.Manager, handoff *ses
 	return dir, true, nil
 }
 
-// discardHandoff releases handed-over sessions that cannot be followed: closing
-// their terminals and pipes ends them, instead of leaving them invisible.
+// discardHandoff stops handed-over sessions that cannot be followed, instead
+// of leaving them running out of reach.
 func discardHandoff(handoff *session.HandoffState) {
 	adopter := handlers.SessionAdopter()
 	for _, e := range handoff.Sessions {
-		adopter.Discard(e.Process)
+		adopter.Abandon(e.Kind, e.Process)
 	}
 	log.Printf("WARNING: %d handed-over sessions could not be adopted", len(handoff.Sessions))
 }

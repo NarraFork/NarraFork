@@ -4,9 +4,13 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -194,5 +198,66 @@ func TestHandoffAbortedResumesTheSessions(t *testing.T) {
 	text, result := attachUntilEnd(t, m, "term")
 	if text != numbered("line", 100, "\r\n") || result.ExitCode != 4 {
 		t.Fatalf("after abort: %+v %q", result, text)
+	}
+}
+
+// An input applied before the exec, whose reply was lost, is retried with the
+// same write id; the new image recognises it and does not type it again.
+func TestHandoffKeepsInputRetriesFromRepeating(t *testing.T) {
+	root, dir := t.TempDir(), t.TempDir()
+	old := newStoredManager(t, dir)
+	openSession(t, old, root, "term", "pty", `read a; echo got:$a; read b; echo got:$b`, 0)
+	if _, err := old.Write("term", []byte("one\n"), "w1"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	next := handOver(t, old, dir)
+	if duplicate, err := next.Write("term", []byte("one\n"), "w1"); err != nil || !duplicate {
+		t.Fatalf("retry after the handoff = %v, %v", duplicate, err)
+	}
+	if _, err := next.Write("term", []byte("two\n"), "w2"); err != nil {
+		t.Fatal(err)
+	}
+	text, _ := attachUntilEnd(t, next, "term")
+	if strings.Count(text, "got:one") != 1 || !strings.Contains(text, "got:two") {
+		t.Fatalf("input after the handoff: %q", text)
+	}
+}
+
+// A handed-over process whose record cannot be read is stopped and reaped, not
+// left running out of reach.
+func TestHandoffStopsAProcessItCannotAdopt(t *testing.T) {
+	root, dir := t.TempDir(), t.TempDir()
+	old := newStoredManager(t, dir)
+	openSession(t, old, root, "orphan", "exec", `sleep 30`, 0)
+	state, err := old.PrepareHandoff()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var handed struct{ Pid int }
+	if err := json.Unmarshal(state.Sessions[0].Process, &handed); err != nil || handed.Pid <= 0 {
+		t.Fatalf("handed process %s: %v", state.Sessions[0].Process, err)
+	}
+	if err := os.RemoveAll(filepath.Join(dir, "orphan")); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.ReleaseStore(); err != nil {
+		t.Fatal(err)
+	}
+	st, err := session.NewDiskStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := session.NewManager(session.DefaultLimits())
+	if err := next.UseStoreAdopting(st, state, SessionAdopter()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(next.Shutdown)
+	deadline := time.Now().Add(5 * time.Second)
+	for syscall.Kill(handed.Pid, 0) == nil {
+		if time.Now().After(deadline) {
+			t.Fatalf("process %d is still running (or unreaped)", handed.Pid)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

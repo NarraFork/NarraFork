@@ -257,29 +257,28 @@ func (sessionAdopter) Adopt(kind string, raw json.RawMessage) (session.Process, 
 	if h.Pid <= 0 || h.FD < 0 {
 		return nil, errors.New("invalid handed-over process")
 	}
+	if kind != "pty" && kind != "exec" {
+		return nil, fmt.Errorf("unknown session kind %q", kind)
+	}
 	// Ours again: children started from now on must not inherit it.
 	syscall.CloseOnExec(h.FD)
 	file := os.NewFile(uintptr(h.FD), fmt.Sprintf("session-%s", kind))
 	if file == nil {
 		return nil, errors.New("invalid handed-over descriptor")
 	}
-	switch kind {
-	case "pty":
+	if kind == "pty" {
 		return &ptyProcess{child: child{pid: h.Pid}, ptmx: file, out: newFDReader(file)}, nil
-	case "exec":
-		p := &execProcess{child: child{pid: h.Pid}, out: newFDReader(file)}
-		if h.DeadlineUnixMs > 0 {
-			p.deadlineFired = h.DeadlineFired
-			if !h.DeadlineFired {
-				p.armDeadline(time.UnixMilli(h.DeadlineUnixMs))
-			} else {
-				p.deadlineAt = time.UnixMilli(h.DeadlineUnixMs)
-			}
-		}
-		return p, nil
 	}
-	_ = file.Close()
-	return nil, fmt.Errorf("unknown session kind %q", kind)
+	p := &execProcess{child: child{pid: h.Pid}, out: newFDReader(file)}
+	if h.DeadlineUnixMs > 0 {
+		p.deadlineFired = h.DeadlineFired
+		if !h.DeadlineFired {
+			p.armDeadline(time.UnixMilli(h.DeadlineUnixMs))
+		} else {
+			p.deadlineAt = time.UnixMilli(h.DeadlineUnixMs)
+		}
+	}
+	return p, nil
 }
 
 func (sessionAdopter) Discard(raw json.RawMessage) {
@@ -287,4 +286,27 @@ func (sessionAdopter) Discard(raw json.RawMessage) {
 	if json.Unmarshal(raw, &h) == nil && h.FD >= 0 {
 		_ = syscall.Close(h.FD)
 	}
+}
+
+// Abandon stops a handed-over process that cannot be adopted. It is still this
+// process's unreaped child (the previous image froze reaping), so its pid
+// cannot name anything else: its whole session is stopped, then it is reaped.
+func (sessionAdopter) Abandon(kind string, raw json.RawMessage) {
+	var h handedProcess
+	if json.Unmarshal(raw, &h) != nil {
+		return
+	}
+	if h.FD >= 0 {
+		_ = syscall.Close(h.FD)
+	}
+	if h.Pid <= 0 {
+		return
+	}
+	if kind == "pty" {
+		killPtySession(h.Pid)
+	} else {
+		killExecSession(h.Pid)
+	}
+	_ = syscall.Kill(h.Pid, syscall.SIGKILL)
+	go (&child{pid: h.Pid}).wait()
 }

@@ -176,6 +176,8 @@ type sessionLog struct {
 	f            *os.File
 	segFirst     int64
 	segLen       int64
+	// end is the sequence number after the last byte recorded.
+	end int64
 	// failed: output recording stopped after an error; the exit is still recorded.
 	failed bool
 }
@@ -217,6 +219,7 @@ func (l *sessionLog) append(seq int64, p []byte) error {
 	}
 	n, err := l.f.Write(p)
 	l.segLen += int64(n)
+	l.end = seq + int64(n)
 	return err
 }
 
