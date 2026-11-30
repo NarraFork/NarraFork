@@ -45,6 +45,15 @@ func commandEnv(freshEnv bool, params map[string]any) []string {
 	return env
 }
 
+// commandEnvWith is commandEnv for already-decoded params.
+func commandEnvWith(freshEnv bool, overrides map[string]string) []string {
+	env := commandEnv(freshEnv, nil)
+	for k, v := range overrides {
+		env = append(env, k+"="+v)
+	}
+	return env
+}
+
 func orDefault(v, def string) string {
 	if v == "" {
 		return def

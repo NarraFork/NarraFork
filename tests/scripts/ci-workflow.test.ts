@@ -411,6 +411,31 @@ describe("generic CI workflow", () => {
 		expect(releaseChecks[0]?.["continue-on-error"]).toBeUndefined();
 	});
 
+	test("the executor Go job fails when the generated protocol is stale", () => {
+		const auxiliary = Bun.YAML.parse(
+			readFileSync(join(repository, ".github/workflows/remote-executor.yml"), "utf8"),
+		) as Workflow;
+		const steps = auxiliary.jobs["executor-go"].steps;
+		const install = steps.findIndex(
+			(entry) => entry.run?.trim() === "bun install --frozen-lockfile",
+		);
+		const check = steps.findIndex(
+			(entry) => entry.run?.trim() === "bun scripts/generate-executor-protocol.ts --check",
+		);
+		const go = steps.findIndex((entry) => entry.name === "Set up Go");
+		expect(install).toBeGreaterThan(go);
+		expect(check).toBeGreaterThan(install);
+		expect(steps[check]?.if).toBeUndefined();
+		expect(steps[check]?.["continue-on-error"]).toBeUndefined();
+		for (const trigger of [auxiliary.on.push, auxiliary.on.pull_request])
+			expect(trigger?.paths).toEqual(
+				expect.arrayContaining([
+					"shared/executor-protocol/**",
+					"scripts/generate-executor-protocol.ts",
+				]),
+			);
+	});
+
 	test("every auxiliary root typecheck prepares generated routes and extension types first", () => {
 		const checked: string[] = [];
 		for (const name of [
