@@ -16,14 +16,89 @@
  * live session.
  */
 import { NarratorPanelVisibilityProvider } from "@frontend/components/narrator/narrator-panel-visibility";
+import { isVirtualKeyboardOpen } from "@frontend/lib/safe-area";
 import { Box, Group, ScrollArea, SegmentedControl, Stack, Text } from "@mantine/core";
 import { useElementSize } from "@mantine/hooks";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useEffect, useReducer, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { type TeamPhoneTab, teamWorkspaceLayout } from "./team-page-model";
+import {
+	attentionFolds,
+	TEAM_CONVERSATION_MIN_HEIGHT,
+	type TeamPhoneTab,
+	teamWorkspaceLayout,
+} from "./team-page-model";
 import { TABULAR } from "./team-page-ui";
 
 export type SideTab = "work" | "activity";
+
+/**
+ * How 「等你处理」 is drawn: folded to its title line on a short tabs frame (`onToggle` is set
+ * there; it opens and folds the band again).
+ */
+export interface AttentionFold {
+	folded: boolean;
+	onToggle?: () => void;
+}
+
+/**
+ * Whether 「等你处理」 folds (`attentionFolds`), judged by the frame as it is without the virtual
+ * keyboard. The shell shrinks to the keyboard's top edge while it is up (`--app-viewport-bottom`),
+ * which on a portrait phone takes the frame below `TEAM_SHORT_FRAME_HEIGHT`: deciding by that
+ * height would fold the band the moment someone starts typing (in 「自己写…」, unmounting the field
+ * under their fingers, or in the composer, moving the page about 200px) and open it again when the
+ * keyboard closes. So while the keyboard is up the last height measured without it stands in (the
+ * frame's width unchanged: a rotation measures afresh). And while focus is inside the band, the
+ * fold never changes on its own: a frame that changes under a focused field (a keyboard the tracker
+ * does not report, a rotation) waits until focus leaves.
+ *
+ * Reads the document while rendering (the keyboard flag, the focused element): both are settled
+ * before the resize that renders this, and the band's blur renders again to release a held fold.
+ */
+function useAttentionFolds(
+	measured: boolean,
+	layout: "split" | "tabs",
+	width: number,
+	height: number,
+	slot: RefObject<HTMLDivElement | null>,
+): boolean {
+	const resting = useRef({ width: 0, height: 0 });
+	if (
+		height > 0 &&
+		(resting.current.height === 0 || resting.current.width !== width || !isVirtualKeyboardOpen())
+	)
+		resting.current = { width, height };
+	const wanted = measured && attentionFolds(layout, resting.current.height);
+	const held = useRef(wanted);
+	const focusInBand =
+		typeof document !== "undefined" && !!slot.current?.contains(document.activeElement);
+	if (!focusInBand) held.current = wanted;
+	return held.current;
+}
+
+/**
+ * The height 「等你处理」's slot and the columns share (the frame below the header and the tabs),
+ * from their border boxes. The columns take what the slot leaves, so the sum stays the same when
+ * the slot's cap changes: capping it never feeds back into the measurement. 0 until measured.
+ */
+function useSharedHeight(
+	slot: RefObject<HTMLDivElement | null>,
+	columns: RefObject<HTMLDivElement | null>,
+): number {
+	const [height, setHeight] = useState(0);
+	useEffect(() => {
+		const a = slot.current;
+		const b = columns.current;
+		if (!a || !b || typeof ResizeObserver === "undefined") return;
+		const measure = () =>
+			setHeight(Math.floor(a.getBoundingClientRect().height + b.getBoundingClientRect().height));
+		const observer = new ResizeObserver(measure);
+		observer.observe(a);
+		observer.observe(b);
+		measure();
+		return () => observer.disconnect();
+	}, [slot, columns]);
+	return height;
+}
 
 export function TeamWorkspace({
 	header,
@@ -39,7 +114,7 @@ export function TeamWorkspace({
 	onLayout,
 }: {
 	header: (layout: "split" | "tabs") => ReactNode;
-	attention: (layout: "split" | "tabs") => ReactNode;
+	attention: (layout: "split" | "tabs", fold: AttentionFold) => ReactNode;
 	conversation: ReactNode;
 	/** Above the conversation: the coordinator's compact header. */
 	conversationHeader?: ReactNode;
@@ -55,13 +130,32 @@ export function TeamWorkspace({
 	onLayout?: (layout: "split" | "tabs") => void;
 }) {
 	const { t } = useTranslation("projects");
-	const { ref, width } = useElementSize();
+	const { ref, width, height } = useElementSize();
 	const measured = width > 0;
 	const layout = measured ? teamWorkspaceLayout(width) : "split";
 	const tabs = measured && layout === "tabs";
+	// A landscape phone: the band folds to one line, so the composer keeps its place; opened,
+	// the cards take their room and the conversation gives way until it is folded again.
+	const attentionSlot = useRef<HTMLDivElement | null>(null);
+	const [, refreshFold] = useReducer((count: number) => count + 1, 0);
+	const short = useAttentionFolds(measured, layout, width, height, attentionSlot);
+	const [attentionOpen, setAttentionOpen] = useState(false);
+	const attentionFold: AttentionFold = short
+		? { folded: !attentionOpen, onToggle: () => setAttentionOpen((open) => !open) }
+		: { folded: false };
+	const attentionShown = short && attentionOpen;
 	const [tab, setTab] = useState<TeamPhoneTab>(initialTab);
 	const [side, setSide] = useState<SideTab>("work");
 	const conversationRef = useRef<HTMLDivElement | null>(null);
+	const columnsRef = useRef<HTMLDivElement | null>(null);
+	const shared = useSharedHeight(attentionSlot, columnsRef);
+	// The columns get whatever the frame has left below the header (and the tabs): never a floor
+	// that would run them past the page's bottom edge, where the page clips them (a short frame's
+	// work list could not scroll to its end). The composer's room is kept by capping the band
+	// instead: with its cards showing it leaves the columns TEAM_CONVERSATION_MIN_HEIGHT when the
+	// frame has that much. Folded it is one line and stays whole; opened, the conversation yields.
+	const attentionCap =
+		shared > 0 && !short ? Math.max(0, shared - TEAM_CONVERSATION_MIN_HEIGHT) : undefined;
 
 	useEffect(() => {
 		if (measured) onLayout?.(layout);
@@ -120,7 +214,26 @@ export function TeamWorkspace({
 			data-layout={measured ? layout : "measuring"}
 		>
 			{header(layout)}
-			{attention(layout)}
+			{/*
+			 * 「等你处理」 is capped by the viewport (40vh of cards) and, on a frame too short for
+			 * that, shrinks further and scrolls inside itself (`attentionCap`): the columns below keep
+			 * TEAM_CONVERSATION_MIN_HEIGHT where the frame has it, so the composer stays on the page.
+			 */}
+			<Box
+				ref={attentionSlot}
+				// Focus leaving the band lets a fold it held back take effect.
+				onBlur={refreshFold}
+				style={{
+					flex: attentionShown ? "0 0 auto" : "0 1 auto",
+					minHeight: 0,
+					maxHeight: attentionCap,
+					display: "flex",
+					flexDirection: "column",
+				}}
+				data-testid="team-attention-slot"
+			>
+				{attention(layout, attentionFold)}
+			</Box>
 			{tabs && (
 				<Box px="sm" pt="sm">
 					<SegmentedControl
@@ -139,6 +252,7 @@ export function TeamWorkspace({
 				</Box>
 			)}
 			<Box
+				ref={columnsRef}
 				style={{
 					flex: 1,
 					minHeight: 0,

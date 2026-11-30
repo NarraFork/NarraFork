@@ -864,6 +864,11 @@ const PHONE_CSS = `
 [data-attention-layout="phone"] .nf-attention-buttons > * { flex: 1; }
 `;
 
+/** The cards' share of the viewport, on a desktop and a phone alike. */
+const ATTENTION_MAX_HEIGHT = "40vh";
+/** A column that may shrink in the team page's frame (`TeamWorkspace`'s attention slot). */
+const SHRINKING_COLUMN = { display: "flex", flexDirection: "column", minHeight: 0 } as const;
+
 export function TeamAttention({
 	entries,
 	phone,
@@ -872,6 +877,8 @@ export function TeamAttention({
 	onOpenCoordinatorSession,
 	flush = false,
 	inPage = false,
+	folded = false,
+	onToggleFold,
 	beyondKeys,
 	...actions
 }: AttentionActions & {
@@ -880,6 +887,10 @@ export function TeamAttention({
 	 * fold to 「还有 N 条」 keeps it short.
 	 */
 	inPage?: boolean;
+	/** Phone, short frame: only the title line, with 展开 (`onToggleFold`). */
+	folded?: boolean;
+	/** A short frame folds the band: 展开 / 收起 on its title line. */
+	onToggleFold?: () => void;
 	/** The wording of the "more than listed" line (default: open the coordinator's session). */
 	beyondKeys?: { more: string; unscanned: string };
 	entries: AttentionEntry[];
@@ -916,6 +927,23 @@ export function TeamAttention({
 				)}
 			</Group>
 		) : null;
+	const foldToggle = onToggleFold && (
+		<UnstyledButton
+			onClick={onToggleFold}
+			data-testid="team-attention-fold"
+			data-folded={folded ? "true" : "false"}
+			style={{ color: ATTENTION_TEXT, fontSize: "var(--mantine-font-size-sm)" }}
+		>
+			<Group gap={4} wrap="nowrap">
+				<IconChevronDown
+					size={14}
+					aria-hidden
+					style={{ transform: folded ? undefined : "rotate(180deg)" }}
+				/>
+				{folded ? t("teams.page.attention.unfold") : t("teams.page.attention.less")}
+			</Group>
+		</UnstyledButton>
+	);
 	const header = (
 		<Group gap={8} wrap="nowrap" justify="space-between">
 			<Group gap={8} wrap="nowrap">
@@ -931,20 +959,22 @@ export function TeamAttention({
 				>
 					{moreCalls ? `${entries.length}+` : entries.length}
 				</Badge>
-				{phone && (
+				{phone && !folded && (
 					<Text size="xs" c="dimmed">
 						{t("teams.page.attention.swipe")}
 					</Text>
 				)}
 			</Group>
-			{phone && (
-				<Text size="xs" c="dimmed" style={TABULAR}>
-					{t("teams.page.attention.position", {
-						index: Math.min(position + 1, shown.length),
-						total: entries.length,
-					})}
-				</Text>
-			)}
+			{phone &&
+				// On a short frame the title line folds the band again (收起) in place of the position.
+				(foldToggle || (
+					<Text size="xs" c="dimmed" style={TABULAR}>
+						{t("teams.page.attention.position", {
+							index: Math.min(position + 1, shown.length),
+							total: entries.length,
+						})}
+					</Text>
+				))}
 		</Group>
 	);
 	const more =
@@ -967,6 +997,8 @@ export function TeamAttention({
 			</UnstyledButton>
 		) : null;
 
+	// Folded (a short frame): only the title line shows, but the cards stay mounted, hidden, so
+	// what someone started in one (an answer half written in 「自己写…」) is still there opened.
 	if (phone)
 		return (
 			<Box
@@ -974,68 +1006,86 @@ export function TeamAttention({
 				pt={flush ? 0 : "sm"}
 				data-testid="team-attention"
 				data-attention-layout="phone"
+				data-folded={folded ? "true" : undefined}
+				style={SHRINKING_COLUMN}
 			>
 				<style>{PHONE_CSS}</style>
-				<Stack gap={8}>
+				<Stack gap={8} style={{ minHeight: 0, flex: "0 1 auto" }}>
 					{header}
-					<ScrollArea
-						type="never"
-						viewportRef={scroller}
-						onScrollPositionChange={({ x }) => {
-							const width = scroller.current?.clientWidth ?? 1;
-							setPosition(Math.round(x / Math.max(1, width * 0.86)));
+					<Box
+						data-testid="team-attention-cards"
+						style={{
+							display: folded ? "none" : "flex",
+							flexDirection: "column",
+							gap: 8,
+							minHeight: 0,
+							flex: "0 1 auto",
 						}}
-						styles={{ viewport: { scrollSnapType: "x mandatory" } }}
 					>
-						<Group gap={10} wrap="nowrap" align="stretch" pb={2}>
-							{shown.map((entry) => (
-								<Box
-									key={entry.id}
-									style={{
-										flex: "0 0 86%",
-										scrollSnapAlign: "start",
-										background: ATTENTION_BG,
-										border: `1px solid ${ATTENTION_BORDER}`,
-										borderRadius: "var(--mantine-radius-md)",
-									}}
-								>
-									<AttentionCard entry={entry} actions={actions} />
-								</Box>
-							))}
-							{hidden > 0 && (
-								<Box
-									style={{
-										flex: "0 0 40%",
-										scrollSnapAlign: "start",
-										display: "flex",
-										alignItems: "center",
-										justifyContent: "center",
-										border: `1px dashed ${ATTENTION_BORDER}`,
-										borderRadius: "var(--mantine-radius-md)",
-									}}
-								>
-									{more}
-								</Box>
-							)}
-						</Group>
-					</ScrollArea>
-					{shown.length > 1 && (
-						<Group gap={5} justify="center" aria-hidden>
-							{shown.map((entry, index) => (
-								<Box
-									key={entry.id}
-									style={{
-										width: 6,
-										height: 6,
-										borderRadius: "50%",
-										background:
-											index === position ? ATTENTION_COLOR : "var(--mantine-color-default-border)",
-									}}
-								/>
-							))}
-						</Group>
-					)}
-					{beyond}
+						<ScrollArea
+							type="never"
+							viewportRef={scroller}
+							onScrollPositionChange={({ x }) => {
+								const width = scroller.current?.clientWidth ?? 1;
+								setPosition(Math.round(x / Math.max(1, width * 0.86)));
+							}}
+							styles={{ viewport: { scrollSnapType: "x mandatory" } }}
+							// Capped like the desktop band, and shrinking below that on a short frame
+							// (a landscape phone): the cards then scroll down inside it as well.
+							style={{ flex: "0 1 auto", minHeight: 0, maxHeight: ATTENTION_MAX_HEIGHT }}
+						>
+							<Group gap={10} wrap="nowrap" align="stretch" pb={2}>
+								{shown.map((entry) => (
+									<Box
+										key={entry.id}
+										style={{
+											flex: "0 0 86%",
+											scrollSnapAlign: "start",
+											background: ATTENTION_BG,
+											border: `1px solid ${ATTENTION_BORDER}`,
+											borderRadius: "var(--mantine-radius-md)",
+										}}
+									>
+										<AttentionCard entry={entry} actions={actions} />
+									</Box>
+								))}
+								{hidden > 0 && (
+									<Box
+										style={{
+											flex: "0 0 40%",
+											scrollSnapAlign: "start",
+											display: "flex",
+											alignItems: "center",
+											justifyContent: "center",
+											border: `1px dashed ${ATTENTION_BORDER}`,
+											borderRadius: "var(--mantine-radius-md)",
+										}}
+									>
+										{more}
+									</Box>
+								)}
+							</Group>
+						</ScrollArea>
+						{shown.length > 1 && (
+							<Group gap={5} justify="center" aria-hidden>
+								{shown.map((entry, index) => (
+									<Box
+										key={entry.id}
+										style={{
+											width: 6,
+											height: 6,
+											borderRadius: "50%",
+											background:
+												index === position
+													? ATTENTION_COLOR
+													: "var(--mantine-color-default-border)",
+										}}
+									/>
+								))}
+							</Group>
+						)}
+						{beyond}
+					</Box>
 				</Stack>
 			</Box>
 		);
@@ -1054,6 +1104,7 @@ export function TeamAttention({
 			pt={flush ? 0 : "md"}
 			data-testid="team-attention"
 			data-attention-layout="desktop"
+			style={inPage ? undefined : SHRINKING_COLUMN}
 		>
 			<Box
 				style={{
@@ -1061,25 +1112,36 @@ export function TeamAttention({
 					border: `1px solid ${ATTENTION_BORDER}`,
 					borderRadius: "var(--mantine-radius-md)",
 					overflow: "hidden",
+					...(inPage ? {} : SHRINKING_COLUMN),
 				}}
 			>
-				<Box px="md" py={8} style={{ borderBottom: `1px solid ${ATTENTION_BORDER}` }}>
+				<Box
+					px="md"
+					py={8}
+					style={{ borderBottom: `1px solid ${ATTENTION_BORDER}`, flexShrink: 0 }}
+				>
 					{header}
 				</Box>
 				{inPage ? (
 					cards
 				) : (
-					<ScrollArea.Autosize mah="40vh" type="auto">
+					// At most 40vh of cards, and less on a frame too short for that (the page keeps
+					// the conversation's composer in view): the rest scrolls here.
+					<ScrollArea.Autosize
+						mah={ATTENTION_MAX_HEIGHT}
+						type="auto"
+						style={{ flex: "0 1 auto", minHeight: 0 }}
+					>
 						{cards}
 					</ScrollArea.Autosize>
 				)}
 				{more && (
-					<Box px="md" py={6} style={{ borderTop: `1px solid ${ATTENTION_BORDER}` }}>
+					<Box px="md" py={6} style={{ borderTop: `1px solid ${ATTENTION_BORDER}`, flexShrink: 0 }}>
 						{more}
 					</Box>
 				)}
 				{beyond && (
-					<Box px="md" py={6} style={{ borderTop: `1px solid ${ATTENTION_BORDER}` }}>
+					<Box px="md" py={6} style={{ borderTop: `1px solid ${ATTENTION_BORDER}`, flexShrink: 0 }}>
 						{beyond}
 					</Box>
 				)}

@@ -1,0 +1,366 @@
+/**
+ * Pages beside the session page under the Window Controls Overlay, in Chromium
+ * (`wco-pages.browser-fixture.tsx`: the real routes in the app's shell and shell CSS):
+ *
+ *   - `/messages` and the bot page fill AppShell.Main edge to edge, so they are title-bar pages
+ *     like the session page: nothing scrolls, the shell's empty strip gives way, and their header
+ *     bars are the title bar (the overlay's height, dragging the window, controls clickable and
+ *     clear of the window buttons);
+ *   - `/settings` scrolls in Main; its sticky sidebar stops below the shell's title-bar strip
+ *     instead of sliding under it, and still ends inside the window;
+ *   - where a column is too narrow for its controls beside the window buttons (a bot room beside
+ *     a wide sidebar), the bars sit below a drag band instead: no control under the buttons;
+ *   - in a narrow window the phone's menu button is in the leading title-bar row (no floating
+ *     button over a drag region).
+ *
+ * The test server answers the few API reads the pages make with fixed data.
+ */
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
+import { basename } from "node:path";
+import puppeteer, { type Browser, type Page } from "puppeteer-core";
+import type * as Fixture from "./wco-pages.browser-fixture";
+
+const executablePath =
+	process.env.NF_TEST_CHROMIUM_PATH ??
+	"/home/fulcrum/.cache/puppeteer/chrome/linux-146.0.7680.31/chrome-linux64/chrome";
+
+/** The emulated window buttons: as tall as Windows draws them, 138 px wide. */
+const WCO = { height: 33, inset: 138 };
+const VIEWPORT = { width: 1280, height: 720 };
+
+let browser: Browser;
+let server: ReturnType<typeof Bun.serve>;
+
+const peer = { id: "u2", username: "bob", avatarColor: null, avatarImageId: null };
+const room = (id: string, kind: "dm" | "bot", extra: Record<string, unknown> = {}) => ({
+	id,
+	kind,
+	narratorId: kind === "bot" ? "bot-1" : null,
+	lastMessageAt: null,
+	lastMessagePreview: null,
+	lastMessageSenderId: null,
+	peer,
+	unread: 0,
+	unreadCapped: false,
+	lastReadSeq: 0,
+	muted: false,
+	...extra,
+});
+
+function apiResponse(pathname: string): Response {
+	if (pathname === "/api/auth/me")
+		return Response.json({ id: "u1", username: "alice", role: "user", language: "en" });
+	if (pathname === "/api/chat/rooms")
+		return Response.json([room("room-1", "dm"), room("room-bot", "bot")]);
+	if (pathname === "/api/chat/rooms/bot/bot-1")
+		return Response.json(room("room-bot", "bot", { canPost: true }));
+	if (/^\/api\/chat\/rooms\/[^/]+\/messages$/.test(pathname))
+		return Response.json({ messages: [], hasMore: false, nextBeforeSeq: null });
+	return Response.json({ error: "not in this fixture" }, { status: 404 });
+}
+
+beforeAll(async () => {
+	if (!existsSync(executablePath)) throw new Error(`Chromium unavailable: ${executablePath}`);
+	const bundle = await Bun.build({
+		entrypoints: [new URL("./wco-pages.browser-fixture.tsx", import.meta.url).pathname],
+		target: "browser",
+		format: "esm",
+		splitting: true,
+		define: { "process.env.NODE_ENV": '"production"' },
+	});
+	if (!bundle.success) throw new Error(bundle.logs.join("\n"));
+	const assets = new Map(bundle.outputs.map((output) => [`/${basename(output.path)}`, output]));
+	const entry = bundle.outputs.find((output) => output.kind === "entry-point");
+	if (!entry) throw new Error("fixture bundle missing");
+	const script = `/${basename(entry.path)}`;
+	const styles = [...assets.keys()].filter((path) => path.endsWith(".css"));
+	server = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		fetch(request) {
+			const url = new URL(request.url);
+			if (url.pathname.startsWith("/api/")) return apiResponse(url.pathname);
+			if (url.pathname === "/")
+				return new Response(
+					`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${styles.map((s) => `<link rel="stylesheet" href="${s}">`).join("")}<style>html,body{margin:0}</style></head><body><div id="root"></div><script type="module">window.fixture=await import(${JSON.stringify(script)});</script></body></html>`,
+					{ headers: { "content-type": "text/html" } },
+				);
+			const asset = assets.get(url.pathname);
+			return asset ? new Response(asset) : new Response("Not found", { status: 404 });
+		},
+	});
+	browser = await puppeteer.launch({ executablePath, headless: true, args: ["--no-sandbox"] });
+}, 60_000);
+
+afterAll(async () => {
+	await browser?.close();
+	server?.stop(true);
+});
+
+function call<T>(page: Page, fn: (f: typeof Fixture, ...args: never[]) => T, ...args: unknown[]) {
+	return page.evaluate(
+		`(${fn.toString()})(window.fixture, ...${JSON.stringify(args)})`,
+	) as Promise<T>;
+}
+
+async function until(page: Page, what: string, fn: (f: typeof Fixture) => boolean) {
+	try {
+		await page.waitForFunction(`(${fn.toString()})(window.fixture)`, {
+			timeout: 10_000,
+			polling: 50,
+		});
+	} catch (error) {
+		const body = await page.evaluate(() => document.body.innerText.slice(0, 2000));
+		throw new Error(`until ${what}: ${body}: ${String(error)}`);
+	}
+}
+
+async function openAt(
+	path: string,
+	wco: boolean,
+	viewport: { width: number; height: number } = VIEWPORT,
+	sidebarWidth = 250,
+): Promise<{ page: Page; errors: string[] }> {
+	const context = await browser.createBrowserContext();
+	const page = await context.newPage();
+	await page.setViewport(viewport);
+	const errors: string[] = [];
+	page.on("pageerror", (error) => errors.push(String(error)));
+	await page.goto(server.url.origin);
+	await page.evaluate(() => localStorage.setItem("narrafork_token", "u1"));
+	await page.waitForFunction(() => (window as unknown as { fixture?: unknown }).fixture);
+	if (wco) await call(page, (f, g: typeof WCO) => f.setWco("right", g), WCO);
+	await call(page, (f, p: string, w: number) => f.open(p, w), path, sidebarWidth);
+	return { page, errors };
+}
+
+/** A full-bleed page: fits Main exactly, and under WCO its header bars are the title bar. */
+async function expectTitlebarPage(page: Page, where: string, wco: boolean, rows: number) {
+	expect({ where, ...(await call(page, (f) => f.overflow())) }).toEqual({
+		where,
+		main: 0,
+		document: 0,
+	});
+	if (!wco) {
+		expect(await call(page, (f) => f.titlebarRows())).toEqual([]);
+		return;
+	}
+	const bars = await call(page, (f) => f.titlebarRows());
+	expect(bars).toHaveLength(rows);
+	for (const bar of bars)
+		expect({ where, ...bar }).toEqual({
+			where,
+			top: 0,
+			height: WCO.height + 1,
+			right: bar.right,
+			end: bar.end,
+			region: "drag",
+		});
+	// The bar at the window's right edge is the one that pads itself clear of the buttons.
+	expect(bars.filter((bar) => bar.end).map((bar) => bar.right)).toEqual([VIEWPORT.width]);
+	const controls = await call(page, (f) => f.titlebarControls());
+	expect(controls.length).toBeGreaterThan(0);
+	for (const control of controls)
+		expect({ where, ...control }).toEqual({
+			where,
+			right: Math.min(control.right, VIEWPORT.width - WCO.inset),
+			region: "no-drag",
+		});
+}
+
+for (const wco of [false, true]) {
+	const mode = wco ? "under WCO" : "without WCO";
+
+	test(`/messages fills the shell and its two bars are the title bar (${mode})`, async () => {
+		for (const [path, rows] of [
+			// No room open: an empty bar beside the list's keeps the title bar across the window.
+			["/messages", 2],
+			["/messages?room=room-1", 2],
+		] as const) {
+			const { page, errors } = await openAt(path, wco);
+			try {
+				await until(page, "room list", () => document.body.innerText.includes("bob"));
+				await until(
+					page,
+					"marks",
+					(f) =>
+						f.count("[data-nf-titlebar-row]") ===
+						(document.documentElement.hasAttribute("data-nf-wco") ? 2 : 0),
+				);
+				await expectTitlebarPage(page, `${path} ${mode}`, wco, rows);
+				expect(errors).toEqual([]);
+			} finally {
+				await page.close();
+			}
+		}
+	}, 60_000);
+
+	test(`the bot page fills the shell and its header is the title bar (${mode})`, async () => {
+		const { page, errors } = await openAt("/bot", wco);
+		try {
+			await until(page, "header", () => document.body.innerText.includes("Helper"));
+			await until(
+				page,
+				"marks",
+				(f) =>
+					f.count("[data-nf-titlebar-row]") ===
+					(document.documentElement.hasAttribute("data-nf-wco") ? 1 : 0),
+			);
+			await expectTitlebarPage(page, `bot ${mode}`, wco, 1);
+			expect(errors).toEqual([]);
+		} finally {
+			await page.close();
+		}
+	}, 60_000);
+
+	test(`/settings: the sticky sidebar stays below the title-bar strip (${mode})`, async () => {
+		const { page, errors } = await openAt("/settings/appearance", wco);
+		try {
+			await until(page, "page", (f) => f.count("[data-testid=settings-tall]") === 1);
+			await until(page, "sidebar", (f) => f.count("[data-settings-desktop-sidebar]") === 1);
+			await call(page, (f) => f.scrollMain(800));
+			await new Promise((resolve) => setTimeout(resolve, 100));
+			const strip = wco ? WCO.height : 0;
+			const sidebar = await call(page, (f) => f.box("[data-settings-desktop-sidebar]"));
+			// Stuck 16px (Main's top padding) below the strip, as it is below the window's top
+			// edge without WCO, and still ending inside the window.
+			expect(sidebar?.top).toBe(16 + strip);
+			expect(sidebar?.bottom ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(VIEWPORT.height);
+			expect(errors).toEqual([]);
+		} finally {
+			await page.close();
+		}
+	}, 60_000);
+}
+
+/** Let the title-bar hook settle (it recomputes once per frame, plus a pass after a change). */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 150));
+
+test("a column too narrow beside the window buttons keeps every control below them (WCO)", async () => {
+	for (const { path, width, sidebar, ready } of [
+		// The example: an 850 px window, a 420 px sidebar. The room column starts at 720, the
+		// buttons at 712: its bar and 「Open bot」 would be under them in the title bar.
+		{ path: "/messages?room=room-bot", width: 850, sidebar: 420, ready: "Open bot" },
+		{ path: "/messages?room=room-bot", width: 900, sidebar: 480, ready: "Open bot" },
+		// The bot page beside the widest sidebar: 320 px for the avatar, name and monitor.
+		{ path: "/bot", width: 800, sidebar: 480, ready: "Helper" },
+	]) {
+		const where = `${path} ${width}/${sidebar}`;
+		const viewport = { width, height: 640 };
+		const { page, errors } = await openAt(path, true, viewport, sidebar);
+		try {
+			await until(
+				page,
+				`${where} ready`,
+				() =>
+					[...document.querySelectorAll("button")].some((b) =>
+						b.textContent?.includes("Open bot"),
+					) || document.body.innerText.includes("Helper"),
+			);
+			expect(await page.evaluate(() => document.body.innerText)).toContain(ready);
+			await settle();
+			// The bars stay below the overlay: a band as tall as a title-bar row drags the window.
+			expect({ where, band: await call(page, (f) => f.belowBand()) }).toEqual({
+				where,
+				band: { height: WCO.height + 1, region: "drag" },
+			});
+			expect({ where, ...(await call(page, (f) => f.overflow())) }).toEqual({
+				where,
+				main: 0,
+				document: 0,
+			});
+			const controls = await call(page, (f) => f.pageControls());
+			expect(controls.length).toBeGreaterThan(0);
+			const buttonsLeft = width - WCO.inset;
+			for (const control of controls)
+				expect({ where, ...control }).toEqual({
+					where,
+					...control,
+					// Nothing in the window buttons' span, every control reachable by a click.
+					top: Math.max(control.top, control.right > buttonsLeft ? WCO.height + 1 : 0),
+					reached: true,
+					region: control.region === "drag" ? "not drag" : control.region,
+				});
+			expect(errors).toEqual([]);
+		} finally {
+			await page.close();
+		}
+	}
+}, 60_000);
+
+test("wide enough beside the buttons, the same pages stay the title bar (WCO)", async () => {
+	for (const { path, width, sidebar } of [
+		{ path: "/messages?room=room-bot", width: 1280, sidebar: 250 },
+		{ path: "/bot", width: 1280, sidebar: 480 },
+	]) {
+		const { page, errors } = await openAt(path, true, { width, height: 640 }, sidebar);
+		try {
+			await until(
+				page,
+				`${path} ready`,
+				() =>
+					[...document.querySelectorAll("button")].some((b) =>
+						b.textContent?.includes("Open bot"),
+					) || document.body.innerText.includes("Helper"),
+			);
+			await settle();
+			expect(await call(page, (f) => f.belowBand())).toBeNull();
+			const controls = await call(page, (f) => f.pageControls());
+			const inBar = controls.filter((control) => control.inTitlebarRow);
+			expect(inBar.length).toBeGreaterThan(0);
+			for (const control of inBar)
+				expect({ path, ...control }).toEqual({
+					path,
+					...control,
+					right: Math.min(control.right, width - WCO.inset),
+					reached: true,
+					region: "no-drag",
+				});
+			expect(errors).toEqual([]);
+		} finally {
+			await page.close();
+		}
+	}
+}, 60_000);
+
+test("a narrow window: the menu button is in the leading title-bar row and opens the drawer (WCO)", async () => {
+	// Below Mantine's `sm` breakpoint the sidebar is a drawer, opened by the phone's menu button.
+	const viewport = { width: 700, height: 640 };
+	for (const path of ["/messages", "/messages?room=room-bot", "/bot"]) {
+		const { page, errors } = await openAt(path, true, viewport);
+		try {
+			await until(page, `${path} menu`, (f) => f.count("[data-mobile-nav-button]") === 1);
+			await until(page, `${path} marks`, (f) => f.count("[data-nf-titlebar-row]") > 0);
+			await settle();
+			// Inline in the page's title row, so the shell's floating fallback is not drawn over
+			// a drag region.
+			expect({
+				path,
+				fallback: await call(page, (f) => f.count("[data-mobile-nav-fallback]")),
+			}).toEqual({ path, fallback: 0 });
+			const menu = (await call(page, (f) => f.pageControls())).find(
+				(control) => control.label === "Open navigation",
+			);
+			expect({ path, menu }).toEqual({
+				path,
+				menu: {
+					label: "Open navigation",
+					left: menu?.left ?? 0,
+					right: Math.min(menu?.right ?? 0, viewport.width - WCO.inset),
+					top: menu?.top ?? 0,
+					bottom: Math.min(menu?.bottom ?? 0, WCO.height + 1),
+					reached: true,
+					region: "no-drag",
+					inTitlebarRow: true,
+				},
+			});
+			const before = await call(page, (f) => f.navToggleCount());
+			await page.click("[data-mobile-nav-button]");
+			expect(await call(page, (f) => f.navToggleCount())).toBe(before + 1);
+			expect(errors).toEqual([]);
+		} finally {
+			await page.close();
+		}
+	}
+}, 60_000);

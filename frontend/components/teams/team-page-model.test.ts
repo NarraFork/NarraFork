@@ -26,6 +26,7 @@ import {
 import {
 	ATTENTION_SHOWN,
 	attentionEntries,
+	attentionFolds,
 	attentionView,
 	audienceNotes,
 	boardSignature,
@@ -443,6 +444,15 @@ describe("drawer and layout rules", () => {
 		expect(teamWorkspaceLayout(1190)).toBe("split");
 		expect(cappedCount(51, 50)).toBe("50+");
 		expect(cappedCount(3, 50)).toBe("3");
+	});
+	test("等你处理 folds to its title line only on a short tabs frame (a landscape phone)", () => {
+		expect(attentionFolds("tabs", 300)).toBe(true);
+		expect(attentionFolds("tabs", 559)).toBe(true);
+		expect(attentionFolds("tabs", 560)).toBe(false);
+		expect(attentionFolds("tabs", 780)).toBe(false);
+		// Not measured yet, or two columns: never folded.
+		expect(attentionFolds("tabs", 0)).toBe(false);
+		expect(attentionFolds("split", 300)).toBe(false);
 	});
 });
 

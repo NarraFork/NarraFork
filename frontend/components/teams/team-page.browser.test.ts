@@ -26,7 +26,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { Hono } from "hono";
 import puppeteer, { type Browser, type Page } from "puppeteer-core";
 import { db } from "../../../server/db";
@@ -263,12 +263,17 @@ async function shot(page: Page, name: string) {
 	await page.screenshot({ path: join(shots, `${name}.png`) as `${string}.png` });
 }
 
-async function seedItem(title: string, state: string, extra: Record<string, unknown> = {}) {
+async function seedItem(
+	title: string,
+	state: string,
+	extra: Record<string, unknown> = {},
+	team = teamId,
+) {
 	const id = generateId();
 	const at = tick();
 	await db.insert(teamWorkItems).values({
 		id,
-		teamId,
+		teamId: team,
 		projectId,
 		title,
 		state: state as "queued",
@@ -278,11 +283,11 @@ async function seedItem(title: string, state: string, extra: Record<string, unkn
 	});
 	await db.insert(teamWorkEvents).values({
 		id: generateId(),
-		teamId,
+		teamId: team,
 		workItemId: id,
 		kind: "work.created",
 		actorKind: "agent",
-		actorId: teamId,
+		actorId: team,
 		detailJson: { branch: extra.branchName ?? null },
 		createdAt: at,
 	});
@@ -294,6 +299,7 @@ async function seedApproval(
 	toolName = "Bash",
 	input: Record<string, unknown> = { command },
 	narratorId = workerId,
+	team = teamId,
 ) {
 	const requestId = generateId();
 	const messageId = generateId();
@@ -318,7 +324,7 @@ async function seedApproval(
 	});
 	pendingPermissions.set(requestId, {
 		narratorId,
-		broadcastTargetId: teamId,
+		broadcastTargetId: team,
 		toolName,
 		toolUseId: `use-${requestId}`,
 		input,
@@ -1005,6 +1011,45 @@ test("an archived team says so in the header and offers no pause all", async () 
 			expect(await call(page, (f) => f.count("[data-testid=team-members-button]"))).toBe(1);
 			const fit = await call(page, (f) => f.fitsWidth("[data-testid=team-archived]"));
 			expect(fit).toEqual({ found: true, inside: true, scrolls: false });
+			// Reached from the keyboard, the badge explains itself as hovering it does.
+			const hint = "This team is archived";
+			expect(await call(page, (_f, h: string) => document.body.innerText.includes(h), hint)).toBe(
+				false,
+			);
+			await page.focus("[data-testid=team-archived]");
+			await until(
+				page,
+				"hint on focus",
+				(_f, h: string) =>
+					[...document.querySelectorAll<HTMLElement>("[role=tooltip]")].some(
+						(tip) => tip.innerText.includes(h) && tip.getBoundingClientRect().width > 0,
+					),
+				10_000,
+				hint,
+			);
+			await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+			await until(
+				page,
+				"hint gone",
+				(_f, h: string) =>
+					![...document.querySelectorAll<HTMLElement>("[role=tooltip]")].some((tip) =>
+						tip.innerText.includes(h),
+					),
+				10_000,
+				hint,
+			);
+			// Under WCO the badge sits in the title bar's drag region: it opts out, or hovering it
+			// would move the window instead of showing why the team is archived.
+			await call(page, (f, g: typeof WCO) => f.setWco("right", g), WCO);
+			await until(
+				page,
+				"title bar",
+				(f) => f.count("[data-testid=team-top-bar] [data-nf-titlebar-row]") === 1,
+			);
+			expect(await call(page, (f) => f.appRegions("[data-testid=team-archived]"))).toEqual([
+				"no-drag",
+			]);
+			await call(page, (f) => f.setWco(null));
 			await call(page, (f) => f.setLanguage("zh-CN"));
 			await until(page, "Chinese", (f) => f.text("[data-testid=team-archived]") === "已归档");
 			await shot(page, `archived-${viewport.width}`);
@@ -1271,5 +1316,473 @@ test("dependencies: blocked rows say what they wait for; the drawer lists and li
 		expect(errors).toEqual([]);
 	} finally {
 		await page.close();
+	}
+}, 60_000);
+
+/** The fixture's emulated window buttons: as tall as Windows draws them, 138 px wide. */
+const WCO = { height: 33, inset: 138 };
+
+test("the page fits the shell exactly: nothing scrolls the document, a long 等你处理 included", async () => {
+	// Its own team and worker, so the case runs alone (`-t`) as well as after the others.
+	const owner = { userId: alice, isAdmin: false };
+	const fitTeam = await createTeam({ projectId, name: "Fit crew" }, owner);
+	const fitWorker = await narratorService.create({ title: "Fit worker", cwd: "/work" });
+	await db
+		.update(narrators)
+		.set({ type: "subagent", aclRootNarratorId: fitTeam.id, parentNarratorId: fitTeam.id })
+		.where(eq(narrators.id, fitWorker.id));
+	const seeded: string[] = [];
+	for (let index = 0; index < 12; index++)
+		seeded.push(
+			await seedApproval(
+				`bun run check:${index + 1} --filter web`,
+				"Bash",
+				{ command: `bun run check:${index + 1} --filter web` },
+				fitWorker.id,
+				fitTeam.id,
+			),
+		);
+	try {
+		for (const wco of [false, true])
+			for (const viewport of [
+				{ width: 1440, height: 900 },
+				{ width: 1280, height: 720 },
+				{ width: 1280, height: 600 },
+				{ width: 390, height: 844 },
+				// Landscape phones: tabs, and too short for the band's natural height.
+				{ width: 667, height: 375 },
+				{ width: 844, height: 390 },
+			]) {
+				const where = `${viewport.width}x${viewport.height}${wco ? " WCO" : ""}`;
+				const { page, errors } = await openPage(alice, viewport);
+				try {
+					if (wco) await call(page, (f, g: typeof WCO) => f.setWco("right", g), WCO);
+					await call(page, (f, p: string, t: string) => f.openTeam(p, t), projectId, fitTeam.id);
+					await until(
+						page,
+						`layout ${where}`,
+						(f) => f.attr("[data-testid=team-workspace]", "data-layout") !== "measuring",
+					);
+					await until(page, `band ${where}`, (f) => f.count("[data-testid=team-attention]") === 1);
+					const tabs =
+						(await call(page, (f) => f.attr("[data-testid=team-workspace]", "data-layout"))) ===
+						"tabs";
+					// A landscape phone folds the band to its title line: cards and composer do not fit
+					// together there.
+					const short = tabs && viewport.height < 560;
+					expect({
+						where,
+						folded: await call(page, (f) => f.attr("[data-testid=team-attention]", "data-folded")),
+					}).toEqual({ where, folded: short ? "true" : null });
+					if (!short)
+						await until(
+							page,
+							`cards ${where}`,
+							(f) => f.count("[data-testid=team-attention-card]") > 0,
+						);
+					for (const state of tabs ? ["folded"] : ["folded", "expanded"]) {
+						if (state === "expanded") {
+							await call(page, (f) => f.click("[data-testid=team-attention-more]"));
+							await until(
+								page,
+								`expanded ${where}`,
+								(f) => f.count("[data-testid=team-attention-card]") > 3,
+							);
+						}
+						const fit = await call(page, (f) => f.verticalFit());
+						// The page box is the shell's content area, edge to edge: no document scroll and
+						// no scroll in AppShell.Main (the strip above Main under WCO used to add its height).
+						expect({ where, state, ...fit }).toEqual({
+							where,
+							state,
+							documentOverflow: 0,
+							mainOverflow: 0,
+							pageTop: 0,
+							pageBottom: viewport.height,
+							windowHeight: viewport.height,
+						});
+						// The conversation's composer stays on screen below the header and 等你处理.
+						const composer = await call(page, (f) => f.box("[data-testid=composer-stand-in]"));
+						const attention = await call(page, (f) => f.box("[data-testid=team-attention]"));
+						expect(composer).not.toBeNull();
+						expect(attention).not.toBeNull();
+						if (composer && attention)
+							expect({
+								where,
+								state,
+								below: composer.top >= attention.bottom,
+								inside: composer.bottom <= viewport.height,
+							}).toEqual({ where, state, below: true, inside: true });
+						// The band is capped by the viewport (40vh of cards plus its header and footer
+						// lines) and scrolls inside itself instead of pushing the columns off the page.
+						if (attention)
+							expect(attention.height).toBeLessThanOrEqual(Math.ceil(viewport.height * 0.4) + 120);
+					}
+					if (short) {
+						// Opened, the cards are there to act on; folded again, the composer is back.
+						await call(page, (f) => f.click("[data-testid=team-attention-fold]"));
+						await until(
+							page,
+							`opened ${where}`,
+							(f) =>
+								f.attr("[data-testid=team-attention]", "data-folded") === null &&
+								f.height("[data-testid=team-attention-cards]") > 0,
+						);
+						expect(await call(page, (f) => f.verticalFit().mainOverflow)).toBe(0);
+						if (viewport.width === 667) await shot(page, `fit-667x375-open${wco ? "-wco" : ""}`);
+						await call(page, (f) => f.click("[data-testid=team-attention-fold]"));
+						await until(
+							page,
+							`folded again ${where}`,
+							(f) => f.attr("[data-testid=team-attention]", "data-folded") === "true",
+						);
+						const composer = await call(page, (f) => f.box("[data-testid=composer-stand-in]"));
+						expect(composer?.bottom ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(
+							viewport.height,
+						);
+					}
+					if (viewport.width === 1280 && viewport.height === 720)
+						await shot(page, `fit-1280x720${wco ? "-wco" : ""}`);
+					if (viewport.width === 667) await shot(page, `fit-667x375${wco ? "-wco" : ""}`);
+					expect(errors).toEqual([]);
+				} finally {
+					await page.close();
+				}
+			}
+	} finally {
+		await db
+			.update(narratorToolCalls)
+			.set({ status: "fail" })
+			.where(inArray(narratorToolCalls.id, seeded));
+		for (const id of seeded) pendingPermissions.delete(id);
+	}
+}, 180_000);
+
+test("short frames: the work list scrolls to its end and the composer stays on the page", async () => {
+	// A landscape phone with the browser's bars, a short laptop window: too short for the header,
+	// the tabs and the conversation's 180 px together. The columns take what is left instead of
+	// running past the page's bottom edge (where the page clips them), with or without 等你处理.
+	const owner = { userId: alice, isAdmin: false };
+	const shortTeam = await createTeam({ projectId, name: "Short crew" }, owner);
+	const shortWorker = await narratorService.create({ title: "Short worker", cwd: "/work" });
+	await db
+		.update(narrators)
+		.set({ type: "subagent", aclRootNarratorId: shortTeam.id, parentNarratorId: shortTeam.id })
+		.where(eq(narrators.id, shortWorker.id));
+	const items = 14;
+	for (let index = 0; index < items; index++)
+		await seedItem(`Short item ${index + 1}`, "in_progress", {}, shortTeam.id);
+	const seeded: string[] = [];
+	try {
+		for (const attention of [false, true]) {
+			if (attention)
+				for (const index of [1, 2])
+					seeded.push(
+						await seedApproval(
+							`bun run short:${index}`,
+							"Bash",
+							{ command: `bun run short:${index}` },
+							shortWorker.id,
+							shortTeam.id,
+						),
+					);
+			for (const wco of [false, true])
+				for (const viewport of [
+					{ width: 667, height: 270 },
+					{ width: 844, height: 300 },
+					{ width: 1280, height: 300 },
+				]) {
+					const where = `${viewport.width}x${viewport.height}${wco ? " WCO" : ""}${attention ? " 等你处理" : ""}`;
+					const { page, errors } = await openPage(alice, viewport);
+					try {
+						if (wco) await call(page, (f, g: typeof WCO) => f.setWco("right", g), WCO);
+						await call(
+							page,
+							(f, p: string, t: string) => f.openTeam(p, t),
+							projectId,
+							shortTeam.id,
+						);
+						await until(
+							page,
+							`layout ${where}`,
+							(f) => f.attr("[data-testid=team-workspace]", "data-layout") !== "measuring",
+						);
+						await until(
+							page,
+							`rows ${where}`,
+							(f, n: number) => f.count("[data-testid=team-work-row]") >= n,
+							10_000,
+							items,
+						);
+						if (attention)
+							await until(
+								page,
+								`band ${where}`,
+								(f) => f.count("[data-testid=team-attention]") === 1,
+							);
+						const tabs =
+							(await call(page, (f) => f.attr("[data-testid=team-workspace]", "data-layout"))) ===
+							"tabs";
+						await new Promise((resolve) => setTimeout(resolve, 100));
+						expect({ where, ...(await call(page, (f) => f.verticalFit())) }).toEqual({
+							where,
+							documentOverflow: 0,
+							mainOverflow: 0,
+							pageTop: 0,
+							pageBottom: viewport.height,
+							windowHeight: viewport.height,
+						});
+						// The conversation (the default tab): its composer is on the page, below the band.
+						const composer = await call(page, (f) => f.box("[data-testid=composer-stand-in]"));
+						const band = await call(page, (f) => f.box("[data-testid=team-attention]"));
+						expect({
+							where,
+							composer: !!composer && composer.bottom <= viewport.height && composer.top >= 0,
+							belowBand: !band || (!!composer && composer.top >= band.bottom),
+							tappable: await call(page, (f) => f.tappable("[data-testid=composer-stand-in]")),
+						}).toEqual({ where, composer: true, belowBand: true, tappable: true });
+						// The work list: scrolled to its end, its last row is inside the list and the window.
+						if (tabs)
+							await call(page, (f) => f.click("[data-testid=team-phone-tabs] input[value=work]"));
+						await until(page, `work ${where}`, (f) => f.height("[data-testid=team-side]") > 0);
+						const end = await call(page, (f) => f.scrollWorkToEnd());
+						expect(end).not.toBeNull();
+						if (end)
+							expect({
+								where,
+								rows: end.rows,
+								listInWindow: end.listBottom <= viewport.height,
+								lastInList: end.lastBottom <= end.listBottom,
+							}).toEqual({ where, rows: items, listInWindow: true, lastInList: true });
+						if (viewport.width === 667)
+							await shot(page, `short-667x270${wco ? "-wco" : ""}${attention ? "-band" : ""}`);
+						expect(errors).toEqual([]);
+					} finally {
+						await page.close();
+					}
+				}
+		}
+	} finally {
+		await db
+			.update(narratorToolCalls)
+			.set({ status: "fail" })
+			.where(inArray(narratorToolCalls.id, seeded));
+		for (const id of seeded) pendingPermissions.delete(id);
+	}
+}, 180_000);
+
+test("the soft keyboard never folds 等你处理: a half-written answer and the composer keep their place", async () => {
+	const owner = { userId: alice, isAdmin: false };
+	const keyTeam = await createTeam({ projectId, name: "Keyboard crew" }, owner);
+	const keyWorker = await narratorService.create({ title: "Keyboard worker", cwd: "/work" });
+	await db
+		.update(narrators)
+		.set({ type: "subagent", aclRootNarratorId: keyTeam.id, parentNarratorId: keyTeam.id })
+		.where(eq(narrators.id, keyWorker.id));
+	const questionId = await seedApproval(
+		"",
+		"AskUserQuestion",
+		{
+			questions: [
+				{ question: "Which port?", header: "Port", options: [{ label: "80" }, { label: "443" }] },
+			],
+		},
+		keyWorker.id,
+		keyTeam.id,
+	);
+	const question = `[data-testid=team-attention-card][data-request-id="${questionId}"]`;
+	const input = `${question} [data-testid=team-question-input]`;
+	const viewport = { width: 390, height: 844 };
+	const { page, errors } = await openPage(alice, viewport);
+	/** What the tracker publishes while the keyboard is up: the shell ends at its top edge. */
+	const keyboard = (bottom: number | null) =>
+		page.evaluate((value) => {
+			const root = document.documentElement;
+			if (value === null) root.style.removeProperty("--app-viewport-bottom");
+			else root.style.setProperty("--app-viewport-bottom", `${value}px`);
+		}, bottom);
+	const frame = (what: string, fits: (height: number) => boolean) =>
+		page
+			.waitForFunction(
+				`(${fits.toString()})(document.querySelector("[data-testid=team-workspace]").getBoundingClientRect().height)`,
+				{ timeout: 10_000, polling: 50 },
+			)
+			.catch((error) => {
+				throw new Error(`frame ${what}: ${String(error)}`);
+			});
+	/** Two frames, so a fold the resize caused would have rendered. */
+	const settle = () =>
+		page.evaluate(
+			() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+		);
+	const state = () =>
+		call(
+			page,
+			(f, i: string) => ({
+				folded: f.attr("[data-testid=team-attention]", "data-folded"),
+				value: f.value(i),
+				focused: f.focused(),
+			}),
+			input,
+		);
+	try {
+		await call(page, (f, p: string, t: string) => f.openTeam(p, t), projectId, keyTeam.id);
+		await until(
+			page,
+			"tabs",
+			(f) => f.attr("[data-testid=team-workspace]", "data-layout") === "tabs",
+		);
+		await until(page, "question", (f, q: string) => f.count(q) === 1, 10_000, question);
+		expect(await call(page, (f) => f.attr("[data-testid=team-attention]", "data-folded"))).toBe(
+			null,
+		);
+
+		// 「自己写…」: the field takes focus (the keyboard opens), and the answer is typed.
+		await call(page, (f, q: string) => f.click(`${q} [data-testid=team-question-own]`), question);
+		await until(page, "field", (f) => f.focused() === "team-question-input");
+		await call(page, (f, i: string) => f.type(i, "hello"), input);
+		await until(page, "typed", (f, i: string) => f.value(i) === "hello", 10_000, input);
+		await keyboard(553);
+		await frame("under the keyboard", (height) => height < 560);
+		await settle();
+		expect(await state()).toEqual({ folded: null, value: "hello", focused: "team-question-input" });
+		await keyboard(null);
+		await frame("keyboard closed", (height) => height > 800);
+		await settle();
+		expect(await state()).toEqual({ folded: null, value: "hello", focused: "team-question-input" });
+
+		// The coordinator's composer: the keyboard opening and closing leaves the band where it is,
+		// and the composer above the keyboard.
+		await page.focus("[data-testid=composer-stand-in]");
+		const band = await call(page, (f) => f.box("[data-testid=team-attention]"));
+		await keyboard(553);
+		await frame("composer keyboard", (height) => height < 560);
+		await settle();
+		expect(await call(page, (f) => f.attr("[data-testid=team-attention]", "data-folded"))).toBe(
+			null,
+		);
+		expect((await call(page, (f) => f.box("[data-testid=team-attention]")))?.top).toBe(band?.top);
+		const composer = await call(page, (f) => f.box("[data-testid=composer-stand-in]"));
+		expect(composer?.bottom ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(553);
+		expect(await call(page, (f) => f.focused())).toBe("composer-stand-in");
+		await keyboard(null);
+		await frame("composer keyboard closed", (height) => height > 800);
+		await settle();
+		expect(await call(page, (f) => f.attr("[data-testid=team-attention]", "data-folded"))).toBe(
+			null,
+		);
+		expect(await call(page, (f) => f.box("[data-testid=team-attention]"))).toEqual(band);
+
+		// A frame that really is short (no keyboard) while focus is in the band: the fold waits
+		// until focus leaves; folded, the card stays mounted and its answer is there opened.
+		await page.focus(input);
+		await page.setViewport({ width: 390, height: 500 });
+		await frame("short window", (height) => height < 560);
+		await settle();
+		expect(await state()).toEqual({ folded: null, value: "hello", focused: "team-question-input" });
+		await page.focus("[data-testid=composer-stand-in]");
+		await until(
+			page,
+			"folded once focus leaves",
+			(f) => f.attr("[data-testid=team-attention]", "data-folded") === "true",
+		);
+		expect(await call(page, (f, i: string) => f.value(i), input)).toBe("hello");
+		expect(await call(page, (f, i: string) => f.gone(i), input)).toBe(true);
+		await call(page, (f) => f.click("[data-testid=team-attention-fold]"));
+		await until(page, "opened", (f, i: string) => !f.gone(i), 10_000, input);
+		expect(await call(page, (f, i: string) => f.value(i), input)).toBe("hello");
+		expect(errors).toEqual([]);
+	} finally {
+		await page.close();
+		await db
+			.update(narratorToolCalls)
+			.set({ status: "fail" })
+			.where(eq(narratorToolCalls.id, questionId));
+		pendingPermissions.delete(questionId);
+	}
+}, 60_000);
+
+test("under WCO the header is the window's title bar, clear of the window buttons", async () => {
+	for (const viewport of [
+		{ width: 1440, height: 900 },
+		{ width: 390, height: 844 },
+	]) {
+		const phone = viewport.width < 600;
+		const { page, errors } = await openPage(alice, viewport);
+		try {
+			await call(page, (f, g: typeof WCO) => f.setWco("right", g), WCO);
+			await call(page, (f, p: string, t: string) => f.openTeam(p, t), projectId, teamId);
+			await until(page, "title", (f) => f.text("[data-testid=team-title]") === "Release crew");
+			// The row at the page's top edge: the whole header on a desktop, its first row on a phone.
+			const row = "[data-testid=team-top-bar] > [data-nf-titlebar-candidate]";
+			await until(
+				page,
+				"title bar marks",
+				(f, r: string) =>
+					f.attr(r, "data-nf-titlebar-row") !== null && f.attr(r, "data-nf-titlebar-end") !== null,
+				10_000,
+				row,
+			);
+			// The shell's empty strip gives way: the page itself is the title bar.
+			expect(
+				await call(page, () => document.documentElement.hasAttribute("data-nf-wco-titlebar-page")),
+			).toBe(true);
+			expect(await call(page, (f) => f.box("[data-testid=wco-main-strip]"))).toBeNull();
+			const bar = await call(page, (f, r: string) => f.box(r), row);
+			// As tall as the overlay plus its separator, at the window's top edge: no double gap.
+			expect(bar).toEqual(
+				expect.objectContaining({ top: 0, height: WCO.height + 1, right: viewport.width }),
+			);
+			// The separator is the row's own border: a desktop header is exactly that tall.
+			if (!phone)
+				expect(await call(page, (f) => f.box("[data-testid=team-top-bar]")?.height)).toBe(
+					WCO.height + 1,
+				);
+			expect(await call(page, (f, r: string) => f.appRegions(r), row)).toEqual(["drag"]);
+			const controls = await call(page, (f, r: string) => f.controlsIn(r), row);
+			// Menu, back and 「…」 at least (and the crumb, the people and 全部暂停 on a desktop).
+			expect(controls.length).toBeGreaterThanOrEqual(phone ? 3 : 5);
+			for (const control of controls)
+				expect({ ...control, clear: control.right <= viewport.width - WCO.inset }).toEqual({
+					...control,
+					clear: true,
+					region: "no-drag",
+				});
+			for (const control of controls) expect(control.bottom).toBeLessThanOrEqual(WCO.height + 1);
+			// Nothing below the header is part of the title bar: not the conversation (whose own
+			// header the page hides), 等你处理 or the work column.
+			for (const below of [
+				"[data-testid=team-conversation]",
+				"[data-testid=team-side]",
+				"[data-testid=team-attention]",
+			])
+				expect(
+					await call(page, (f, b: string) => f.countIn(b, "[data-nf-titlebar-row]"), below),
+				).toBe(0);
+			if (phone)
+				expect(
+					await call(page, (f) =>
+						f.count(
+							"[data-testid=team-top-bar] > :not([data-nf-titlebar-candidate])[data-nf-titlebar-row]",
+						),
+					),
+				).toBe(0);
+			expect(await call(page, (f) => f.verticalFit().mainOverflow)).toBe(0);
+			await shot(page, `wco-${phone ? "phone" : "desktop"}`);
+
+			// Without the overlay the header is an ordinary row again.
+			await call(page, (f) => f.setWco(null));
+			await until(
+				page,
+				"marks cleared",
+				(f, r: string) => f.attr(r, "data-nf-titlebar-row") === null,
+				10_000,
+				row,
+			);
+			expect(await call(page, (f, r: string) => f.appRegions(r), row)).toEqual(["none"]);
+			expect(errors).toEqual([]);
+		} finally {
+			await page.close();
+		}
 	}
 }, 60_000);

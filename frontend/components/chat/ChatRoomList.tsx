@@ -6,10 +6,22 @@
  * how much history a conversation holds.
  */
 
-import { ActionIcon, Badge, Box, Group, ScrollArea, Stack, Text, Tooltip } from "@mantine/core";
+import {
+	ActionIcon,
+	Badge,
+	Box,
+	Group,
+	Loader,
+	ScrollArea,
+	Stack,
+	Text,
+	Tooltip,
+} from "@mantine/core";
 import { IconMessagePlus } from "@tabler/icons-react";
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { ChatRoomSummary } from "../../lib/api/chat";
+import { WCO_TITLEBAR_TITLE_MIN_WIDTH } from "../../lib/wco-titlebar";
 import { NarratorAvatar } from "../narrator/header/NarratorAvatar";
 import { UserAvatar } from "../UserAvatar";
 import { CHAT_HEADER_HEIGHT } from "./chat-header";
@@ -28,6 +40,10 @@ export interface ChatRoomListProps {
 	onSelect: (room: ChatRoomSummary) => void;
 	onNewConversation?: () => void;
 	isLoading?: boolean;
+	/** The header may be the window's title bar under WCO (see ChatRoomView's prop). */
+	titlebarCandidate?: boolean;
+	/** Before the header's title: the phone's menu button on /messages (`MobileNavButton`). */
+	leading?: ReactNode;
 }
 
 export function ChatRoomList({
@@ -36,6 +52,8 @@ export function ChatRoomList({
 	onSelect,
 	onNewConversation,
 	isLoading,
+	titlebarCandidate = false,
+	leading,
 }: ChatRoomListProps) {
 	const { t } = useTranslation("chat");
 
@@ -46,9 +64,19 @@ export function ChatRoomList({
 				px="md"
 				h={CHAT_HEADER_HEIGHT}
 				wrap="nowrap"
+				className="nf-chat-header"
+				data-nf-titlebar-candidate={titlebarCandidate || undefined}
 				style={{ flexShrink: 0, borderBottom: "1px solid var(--mantine-color-default-border)" }}
 			>
-				<Text size="sm" fw={600} style={{ flex: 1 }}>
+				{leading}
+				{/* The title gives way first beside the WCO window buttons (lib/wco-titlebar.ts). */}
+				<Text
+					size="sm"
+					fw={600}
+					truncate
+					style={{ flex: 1, minWidth: 0 }}
+					data-nf-titlebar-shrink={WCO_TITLEBAR_TITLE_MIN_WIDTH}
+				>
 					{t("conversations")}
 				</Text>
 				{onNewConversation ? (
@@ -61,6 +89,11 @@ export function ChatRoomList({
 			</Group>
 			<ScrollArea style={{ flex: 1, minHeight: 0 }}>
 				<Stack gap={0} p={4}>
+					{rooms.length === 0 && isLoading ? (
+						<Box py="md" style={{ display: "grid", placeItems: "center" }}>
+							<Loader size="sm" />
+						</Box>
+					) : null}
 					{rooms.length === 0 && !isLoading ? (
 						<Text size="xs" c="dimmed" p="sm">
 							{t("noConversations")}

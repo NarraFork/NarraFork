@@ -9,6 +9,11 @@
  * On a phone the header takes two rows (name and actions, then the sentence and the people), its
  * own menu button stands first (so the shell's floating one never covers it), and 「全部暂停」
  * moves into the 「…」 menu.
+ *
+ * Window Controls Overlay: the page root is a title-bar page (`TeamPageView`), so the row at its
+ * top edge — the whole header on a desktop, the first row on a phone — is the window's title bar,
+ * exactly like a session page's header: as tall as the overlay, dragging the window from its blank
+ * area, its controls clickable, clear of the window buttons (lib/wco-titlebar.ts, styles/wco.css).
  */
 import { MobileNavButton } from "@frontend/components/nav/MobileNavButton";
 import { NarratorStatusIcon } from "@frontend/components/nav/NarratorStatusIcon";
@@ -78,6 +83,8 @@ const COMMUNICATION_DRAWER_STYLES = {
 		...SAFE_AREA_DRAWER_BODY_STYLE,
 	},
 } as const;
+
+const HEADER_BORDER = "1px solid var(--mantine-color-default-border)";
 
 /** Avatars shown before +N. */
 const AVATARS_SHOWN = 3;
@@ -242,13 +249,24 @@ export function TeamHeader({
 				{title}
 			</Text>
 			{archived && (
-				<Tooltip label={t("teams.top.archivedHint")} withinPortal multiline maw={280}>
+				<Tooltip
+					label={t("teams.top.archivedHint")}
+					withinPortal
+					multiline
+					maw={280}
+					// Keyboard focus shows the hint too (Mantine's default is hover only).
+					events={{ hover: true, focus: true, touch: false }}
+				>
 					<Badge
 						size="sm"
 						variant="light"
 						color="gray"
 						tt="none"
-						style={{ flexShrink: 0 }}
+						// Focusable, so the hint is reachable from the keyboard; and outside the WCO
+						// title bar's drag region (the header row), or hovering it would move the
+						// window instead of showing the hint.
+						tabIndex={0}
+						style={{ flexShrink: 0, WebkitAppRegion: "no-drag" }}
 						data-testid="team-archived"
 					>
 						{t("teams.archived")}
@@ -357,16 +375,18 @@ export function TeamHeader({
 	);
 
 	return (
-		<Box
-			px={phone ? "sm" : "md"}
-			py={phone ? 8 : 10}
-			data-testid="team-top-bar"
-			data-phone={phone ? "true" : "false"}
-			style={{ borderBottom: "1px solid var(--mantine-color-default-border)", flexShrink: 0 }}
-		>
+		<Box data-testid="team-top-bar" data-phone={phone ? "true" : "false"} style={{ flexShrink: 0 }}>
+			{/*
+			 * Under WCO the row at the page's top edge is the window's title bar (lib/wco-titlebar.ts,
+			 * styles/wco.css): the one row on a desktop, the first row on a phone. It is always a
+			 * full-width child carrying its own padding, never this box: the marks follow the row
+			 * that is a candidate, and one left on an element that stops being one would stay.
+			 * The bottom border is the last row's, as on a session header (NarratorHeaderLayout):
+			 * under WCO the title-bar row is exactly the overlay's height plus that 1px separator.
+			 */}
 			{phone ? (
-				<Stack gap={4}>
-					<Group gap={8} wrap="nowrap">
+				<>
+					<Group gap={8} wrap="nowrap" px="sm" pt={8} data-nf-titlebar-candidate>
 						{/* The page's own title row carries the phone menu button (no floating one). */}
 						<MobileNavButton />
 						{back}
@@ -375,13 +395,30 @@ export function TeamHeader({
 						{pin}
 						{menu}
 					</Group>
-					<Group gap={8} wrap="nowrap" justify="space-between" pl={4}>
+					<Group
+						gap={8}
+						wrap="nowrap"
+						justify="space-between"
+						pl="calc(var(--mantine-spacing-sm) + 4px)"
+						pr="sm"
+						pt={4}
+						pb={8}
+						style={{ borderBottom: HEADER_BORDER }}
+					>
 						{status && <StatusSentence {...status} />}
 						{people}
 					</Group>
-				</Stack>
+				</>
 			) : (
-				<Group gap="sm" wrap="nowrap" justify="space-between">
+				<Group
+					gap="sm"
+					wrap="nowrap"
+					justify="space-between"
+					px="md"
+					py={10}
+					data-nf-titlebar-candidate
+					style={{ borderBottom: HEADER_BORDER }}
+				>
 					<Group gap={8} wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
 						<MobileNavButton />
 						{back}

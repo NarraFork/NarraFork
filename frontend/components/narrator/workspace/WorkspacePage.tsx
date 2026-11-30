@@ -236,7 +236,13 @@ export function WorkspacePage({
 
 	if (isLoading || !workspace) {
 		return (
-			<Box {...shellBoxProps}>
+			// The loaded page's place, a title-bar page with no rows yet: under WCO the shell's
+			// strip above Main would push it down (Main scrolls) and the page would jump on load.
+			<Box
+				ref={titlebarRootRef}
+				{...shellBoxProps}
+				data-nf-wco-titlebar={chrome !== "window" || undefined}
+			>
 				<Center h="100%">
 					<Loader size="sm" />
 				</Center>

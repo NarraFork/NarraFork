@@ -25,6 +25,7 @@ import {
 	RouterContextProvider,
 } from "@tanstack/react-router";
 import { createInstance } from "i18next";
+import { parseHTML } from "linkedom";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { I18nextProvider } from "react-i18next";
@@ -207,6 +208,27 @@ describe("header", () => {
 		expect(await header({ ...archived, runningCount: 2 })).toContain("team-pause-all");
 	});
 
+	test("WCO: one full-width row is the title-bar candidate, never the header box", async () => {
+		// lib/wco-titlebar.ts marks candidates touching the page's top edge; a mark left on an
+		// element that stops being a candidate would stay, so the box itself never is one and the
+		// row carries its own padding (the end mark pads it clear of the window buttons).
+		for (const phone of [false, true]) {
+			const { document } = parseHTML(await header(summary({ runningCount: 1 }), phone));
+			const bar = document.querySelector('[data-testid="team-top-bar"]');
+			expect(bar?.hasAttribute("data-nf-titlebar-candidate")).toBe(false);
+			const rows = bar ? [...bar.children] : [];
+			expect(rows.map((row) => row.hasAttribute("data-nf-titlebar-candidate"))).toEqual(
+				phone ? [true, false] : [true],
+			);
+			// The title-bar row holds the back button and the 「…」 menu (and the phone's menu button).
+			expect(rows[0]?.querySelector('[data-testid="team-back"]')).not.toBeNull();
+			expect(rows[0]?.querySelector('[data-testid="team-more-menu"]')).not.toBeNull();
+			// The people sit on the phone's second row, below the title bar.
+			if (phone)
+				expect(rows[1]?.querySelector('[data-testid="team-members-button"]')).not.toBeNull();
+		}
+	});
+
 	test("pin reads the sidebar's pin", async () => {
 		const pinned = new QueryClient();
 		pinned.setQueryData(recentTabsOwner.recentTabsFlatQueryKey(pinScope), [
@@ -266,6 +288,47 @@ describe("等你处理", () => {
 			new QueryClient(),
 			lng,
 		);
+
+	test("a short phone frame folds the band to its title line, cards kept; opened, it folds again", async () => {
+		const entries = attentionEntries({
+			member: true,
+			approvals: [call(), call({ id: "c2" })],
+			items,
+		});
+		const band = (folded: boolean) =>
+			render(
+				<TeamAttention
+					entries={entries}
+					phone
+					folded={folded}
+					onToggleFold={noop}
+					teamId="lead"
+					projectId="p"
+					base="main"
+					stats={undefined}
+					onOpenItem={noop}
+					onOpenSession={noop}
+				/>,
+			);
+		const folded = await band(true);
+		expect(folded).toContain('data-folded="true"');
+		expect(folded).toContain("Waiting on you");
+		expect(folded).toContain('data-testid="team-attention-fold"');
+		expect(folded).toContain(">Show<");
+		// The cards stay mounted, hidden: what someone started in one survives the fold.
+		expect(folded).not.toContain("Swipe");
+		expect(folded).toMatch(
+			/style="display:none;[^"]*" class="" data-testid="team-attention-cards"/,
+		);
+		expect(folded).toContain('data-testid="team-attention-card"');
+		const opened = await band(false);
+		expect(opened).toMatch(
+			/style="display:flex;[^"]*" class="" data-testid="team-attention-cards"/,
+		);
+		expect(opened).toContain('data-testid="team-attention-card"');
+		expect(opened).toContain("Show less");
+		expect(opened).not.toContain('data-folded="true"');
+	});
 
 	test("hidden when nothing waits", async () => {
 		const html = await render(

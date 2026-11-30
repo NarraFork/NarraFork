@@ -72,7 +72,6 @@ import {
 	registerPanelDropTarget,
 } from "../../lib/panel-drag";
 import {
-	APP_SHELL_CONTENT_HEIGHT,
 	APP_SHELL_FULL_BLEED_HEIGHT,
 	SAFE_AREA_DRAWER_BODY_STYLE,
 	safeAreaDrawerBodyHeight,
@@ -530,9 +529,20 @@ function NarratorDetailPage() {
 		[titlebarRootRef],
 	);
 
+	// Loading states take the loaded page's place exactly: full bleed and a title-bar page with no
+	// title-bar rows yet. Under WCO the shell's strip above Main would otherwise push them down by
+	// its height (Main scrolls for a moment) and the page would jump up when it loads.
+	const loadingRootProps = {
+		ref: titlebarRootRef,
+		"data-nf-wco-titlebar": true,
+		h: APP_SHELL_FULL_BLEED_HEIGHT,
+		mx: "calc(var(--mantine-spacing-md) * -1)",
+		my: "calc(var(--mantine-spacing-md) * -1)",
+	} as const;
+
 	if (narratorLoading)
 		return (
-			<Box h={APP_SHELL_CONTENT_HEIGHT}>
+			<Box {...loadingRootProps}>
 				<NarratorPanelSkeleton />
 			</Box>
 		);
@@ -547,7 +557,7 @@ function NarratorDetailPage() {
 		return (
 			<Suspense
 				fallback={
-					<Center h={APP_SHELL_CONTENT_HEIGHT}>
+					<Center {...loadingRootProps}>
 						<Loader size="sm" />
 					</Center>
 				}

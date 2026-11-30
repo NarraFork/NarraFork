@@ -347,6 +347,7 @@
 				"position": "{{index}} / {{total}}",
 				"more": "{{count}} more",
 				"less": "Show less",
+				"unfold": "Show",
 				"coordinator": "Coordinator",
 				"asksQuestion": "· the worker asks",
 				"coordinatorAsksQuestion": "asks",
