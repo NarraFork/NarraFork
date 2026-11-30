@@ -45,12 +45,13 @@ import type {
 	planNarratorWorkIndicator,
 } from "../header/narrator-status-bar";
 import { CodexQuotaIndicator } from "../model/CodexQuotaIndicator";
+import { ModelMenuItems } from "../model/ModelMenuItems";
 import { ModelPriceModal } from "../model/ModelPriceModal";
 import { modelInheritanceLabel } from "../model/model-inheritance-label";
 import { MODEL_MENU_POSITIONING } from "../model/model-menu-selection";
-import { PaginatedModelMenuItems as ModelMenuItems } from "../model/PaginatedModelMenuItems";
 import { QuotaSnapshotIndicator } from "../model/QuotaSnapshotIndicator";
-import { useModelMenuProviderBadges } from "../model/use-model-menu-provider-badges";
+import { useModelMenuCatalog } from "../model/use-model-menu-catalog";
+import type { useModelMenuProviderBadges } from "../model/use-model-menu-provider-badges";
 import type { ProviderHeaderActions } from "../model/use-model-menu-refresh-props";
 import { PERM_MODE_ICONS, PERM_MODES } from "../narrator-panel-types";
 import type { RetryInfo } from "../useNarratorPanelWS";
@@ -318,10 +319,12 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 	// (a click outside the menu) does not also close the model menu.
 	const [menuOpenDesktop, setMenuOpenDesktop] = useState(false);
 	const [menuOpenMobile, setMenuOpenMobile] = useState(false);
-	const { providerBadges: providerQuotaBadges, providerBalances } = useModelMenuProviderBadges(
-		model.settingsData,
-		menuOpenDesktop || menuOpenMobile,
-	);
+	const menuCatalog = useModelMenuCatalog(menuOpenDesktop || menuOpenMobile, {
+		allModels: model.allModels,
+		aggregations: model.aggregations,
+		providerLabels: model.providerLabels,
+		refreshProps: model.refreshProps,
+	});
 
 	// Quota-details popover open state + its delayed-close timer. Kept internal to
 	// the status bar since nothing else drives it; hovering the balance opens it and
@@ -656,8 +659,8 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 														>
 															<ModelMenuItems
 																opened={menuOpenDesktop}
-																aggregations={model.aggregations}
-																allModels={model.allModels}
+																aggregations={menuCatalog.aggregations}
+																allModels={menuCatalog.allModels}
 																currentModel={narrator.model}
 																canFollowParent={canFollowParent}
 																inheritance={narrator.modelInheritance}
@@ -666,16 +669,16 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 																	model.mutation.mutate({ id: narratorId, model: v })
 																}
 																onShowPrice={setPriceModel}
-																providerLabels={model.providerLabels}
-																providerBadges={providerQuotaBadges}
-																providerBalances={providerBalances}
+																providerLabels={menuCatalog.providerLabels}
+																providerBadges={menuCatalog.providerBadges}
+																providerBalances={menuCatalog.providerBalances}
 																onEditDefaultModel={model.onEditDefaultModel}
 																onEditSummaryModel={model.onEditSummaryModel}
 																onSetAsDefaultModel={model.onSetAsDefaultModel}
 																onSetAsSummaryModel={model.onSetAsSummaryModel}
 																defaultModelValue={model.defaultModelValue}
 																summaryModelValue={model.summaryModelValue}
-																{...model.refreshProps}
+																{...menuCatalog.refreshProps}
 															/>
 														</Menu.Dropdown>
 													</Menu>
@@ -950,24 +953,24 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 													>
 														<ModelMenuItems
 															opened={menuOpenMobile}
-															aggregations={model.aggregations}
-															allModels={model.allModels}
+															aggregations={menuCatalog.aggregations}
+															allModels={menuCatalog.allModels}
 															currentModel={narrator.model}
 															canFollowParent={canFollowParent}
 															inheritance={narrator.modelInheritance}
 															totalCostUsd={narrator.totalCostUsd}
 															onSelect={(v) => model.mutation.mutate({ id: narratorId, model: v })}
 															onShowPrice={setPriceModel}
-															providerLabels={model.providerLabels}
-															providerBadges={providerQuotaBadges}
-															providerBalances={providerBalances}
+															providerLabels={menuCatalog.providerLabels}
+															providerBadges={menuCatalog.providerBadges}
+															providerBalances={menuCatalog.providerBalances}
 															onEditDefaultModel={model.onEditDefaultModel}
 															onEditSummaryModel={model.onEditSummaryModel}
 															onSetAsDefaultModel={model.onSetAsDefaultModel}
 															onSetAsSummaryModel={model.onSetAsSummaryModel}
 															defaultModelValue={model.defaultModelValue}
 															summaryModelValue={model.summaryModelValue}
-															{...model.refreshProps}
+															{...menuCatalog.refreshProps}
 														/>
 													</Menu.Dropdown>
 												</Menu>

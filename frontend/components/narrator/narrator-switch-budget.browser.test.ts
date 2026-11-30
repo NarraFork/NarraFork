@@ -439,24 +439,32 @@ test("real Chromium full SPA cold A → sidebar B → warm A has bounded request
 		}
 		// Demand uses real UI gestures after the closed-panel matrix. No direct
 		// fetch is used to manufacture a supposedly lazy request.
+		// The full model selector reads the whole catalog once when its menu opens; a
+		// reopen inside the settings stale window reuses the cached catalog.
 		const beforeMenu = fixture.requests.length;
-		const optionsResponse = page.waitForResponse(
-			(response) => new URL(response.url()).pathname === "/api/model-catalog/options",
+		const catalogResponse = page.waitForResponse(
+			(response) => new URL(response.url()).pathname === "/api/settings",
 			{ timeout: 20_000 },
 		);
 		await page.click('select:has(option[value="budget:fixture-0000"])');
-		const options = await optionsResponse;
-		expect(options.status()).toBe(200);
-		const optionPage = await options.json();
-		expect(optionPage.items.length).toBeGreaterThan(0);
-		expect(optionPage.items.length).toBeLessThanOrEqual(40);
-		expect(optionPage.nextCursor).toBeTruthy();
+		const catalog = await catalogResponse;
+		expect(catalog.status()).toBe(200);
 		await page.waitForNetworkIdle({ idleTime: 200 });
-		const menuRequests = fixture.requests
-			.slice(beforeMenu)
-			.filter((row) => pathOf(row) === "/api/model-catalog/options");
-		expect(menuRequests).toHaveLength(1);
-		expect(menuRequests[0].bytes).toBeLessThanOrEqual(65536);
+		const menuRequests = fixture.requests.slice(beforeMenu);
+		expect(menuRequests.filter((row) => pathOf(row) === "/api/settings")).toHaveLength(1);
+		expect(
+			menuRequests.filter((row) => pathOf(row) === "/api/model-catalog/auto").length,
+		).toBeLessThanOrEqual(1);
+		expect(menuRequests.filter((row) => /\/model-catalog\/options$/.test(pathOf(row)))).toEqual([]);
+		await page.keyboard.press("Escape");
+		const beforeReopen = fixture.requests.length;
+		await page.click('select:has(option[value="budget:fixture-0000"])');
+		await page.waitForNetworkIdle({ idleTime: 200 });
+		expect(
+			fixture.requests
+				.slice(beforeReopen)
+				.filter((row) => ["/api/settings", "/api/model-catalog/auto"].includes(pathOf(row))),
+		).toEqual([]);
 		await page.keyboard.press("Escape");
 		const beforeMention = fixture.requests.length;
 		const candidatePath = `/api/narrators/${fixture.ids[0]}/communication/candidates`;
@@ -487,7 +495,9 @@ test("real Chromium full SPA cold A → sidebar B → warm A has bounded request
 		expect(searchParams.get("limit")).toBe(String(COMMUNICATION_LIMITS.searchMaxLimit));
 		expect(fixture.requests.filter((row) => pathOf(row) === "/api/narrators/named")).toEqual([]);
 		console.info("switch-budget gesture pages", {
-			options: { rows: optionPage.items.length, bytes: menuRequests[0].bytes },
+			catalog: {
+				bytes: menuRequests.find((row) => pathOf(row) === "/api/settings")?.bytes,
+			},
 			candidates: { rows: suggestions.items.length, bytes: candidateRequests[0].bytes },
 		});
 		expect(wsConnected).toHaveLength(1);
