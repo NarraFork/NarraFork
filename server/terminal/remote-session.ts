@@ -114,6 +114,11 @@ export interface RemoteSessionOptions {
 	 */
 	onRestartInterrupted?: (outcome: "lost" | "incomplete", streamSeq: number) => void;
 	/**
+	 * Keep `sessionPid` current (from the open, and a `session.info` before each
+	 * reattach). Only meaningful when the executor runs on this machine.
+	 */
+	trackPid?: boolean;
+	/**
 	 * The session ended without an exit from the executor (unknown session,
 	 * revoked device, failed open). Not called for detach or kill.
 	 */
@@ -131,6 +136,8 @@ export interface RemoteSessionRuntime extends TerminalRuntime {
 	detach(): void;
 	/** Output bytes consumed so far. */
 	readonly consumedSeq: number;
+	/** The session process's pid on the executor's machine, with `trackPid`; else null. */
+	readonly sessionPid: number | null;
 }
 
 /** Executor session id for a terminal: deterministic, so a restart can find it again. */
@@ -175,6 +182,11 @@ export function spawnRemoteSession(
 	const rpcOpts = { requiredFeatures: [SESSION_DURABLE_FEATURE] };
 
 	let consumed = opts.since;
+	let sessionPid: number | null = null;
+	const notePid = (info: unknown) => {
+		const pid = (info as { pid?: unknown } | undefined)?.pid;
+		sessionPid = typeof pid === "number" && pid > 0 ? pid : null;
+	};
 	let carry = new Uint8Array(0);
 	const decoder = new TextDecoder();
 	let stopped = false; // detached, killed or exited: no more reads
@@ -213,6 +225,7 @@ export function spawnRemoteSession(
 	function finish(code: number | null, reason?: string) {
 		if (exited) return;
 		exited = true;
+		sessionPid = null;
 		stopped = true;
 		attach?.abort();
 		stopListening();
@@ -287,6 +300,12 @@ export function spawnRemoteSession(
 		while (!stopped) {
 			await waitUntilOnline();
 			if (stopped) return;
+			if (opts.trackPid) {
+				// The process may have changed since the last reader (it never does in
+				// place, but a resumed terminal has not asked yet).
+				await sendRpc(deviceId, "session.info", { sessionId }, rpcOpts).then(notePid, () => {});
+				if (stopped) return;
+			}
 			attach = new AbortController();
 			try {
 				const result = (await sendRpc(
@@ -445,7 +464,7 @@ export function spawnRemoteSession(
 		let sent = false;
 		for (;;) {
 			try {
-				await sendRpc(
+				const info = await sendRpc(
 					deviceId,
 					"session.open",
 					{ sessionId, ...open, kind: open.kind ?? "pty" },
@@ -453,6 +472,7 @@ export function spawnRemoteSession(
 						? { requiredFeatures: [SESSION_DURABLE_FEATURE, SESSION_EXEC_FEATURE] }
 						: rpcOpts,
 				);
+				if (opts.trackPid) notePid(info);
 				return;
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
@@ -517,6 +537,9 @@ export function spawnRemoteSession(
 		},
 		get pid() {
 			return null;
+		},
+		get sessionPid() {
+			return sessionPid;
 		},
 		get exited() {
 			return exitedPromise;

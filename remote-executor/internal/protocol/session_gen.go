@@ -53,6 +53,8 @@ type SessionInfo struct {
 	TimedOut bool `json:"timedOut,omitempty"`
 	// Output stopped being recorded on disk (still served from memory).
 	StorageError string `json:"storageError,omitempty"`
+	// Process id of the session's process on the executor's machine, while it runs.
+	Pid *int `json:"pid,omitempty"`
 	// Oldest retained output byte.
 	FirstSeq int64 `json:"firstSeq"`
 	// Next output byte to be written.

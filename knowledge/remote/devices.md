@@ -85,7 +85,7 @@ keywords:
   - executor_session_json
   - session.attach
 status: draft
-verified_at: 15c8a4d1139538a675dfdb924044a1b4f95f636b
+verified_at: 1b63af6846843d22bd07c95de834a28486c1b1c1
 ---
 # 设备与远程执行
 
@@ -99,6 +99,7 @@ verified_at: 15c8a4d1139538a675dfdb924044a1b4f95f636b
 - direct 模式也可以监听 Unix socket：`--listen unix:/绝对路径`（`config.go:ListenUnixPath`/`validateUnixListen`，Windows 不支持，TLS 不适用，令牌和设备号照样必填）。`transport/listen_unix.go:listenUnix` 要求 socket 所在目录是本用户拥有、无组/他人权限的真目录（不存在就建成 0700，已存在但权限宽的拒绝，不替用户改），socket 设为 0600；路径上已有 socket 时先连一下：只有连接被拒（ECONNREFUSED，确实无人监听）才删掉重建；有人应答、或因其他原因连不上（比如活着的数据报 socket 回 EPROTOTYPE、权限、超时）都拒绝启动，不是 socket 的文件也拒绝。`unix:` 后面不是绝对路径时仍按 TCP 的 host:port 解析（如主机名叫 unix 的 `unix:7900`）。之上仍是同一个 HTTP/WS 服务和 HMAC 握手（`listen.go:Server.Run`）。供本机 NarraFork 连接本地执行器用（第二期，见[本地执行器](local-executor.md)）。连接表以端点 ID 为键：设备用行 ID，本地执行器用保留 ID `local-executor`，没有设备行，握手凭据由它的 supervisor 给出（`device-connection-service.ts:startLocalExecutorDial`）。
 - `session.*` 协议只定义一次：`shared/executor-protocol/`（Zod schema，按模块登记进 `executorProtocolRegistry`）。TS 类型用 `z.infer`，`rpc-types.ts` 只是再导出；执行器的 Go 结构体、特性/频道/方法常量由 `scripts/generate-executor-protocol.ts`（`bun run executor:protocol`）经 JSON Schema 生成到 `remote-executor/internal/protocol/*_gen.go` 并 gofmt。可选的整数生成为指针（区分"没给"和 0），`meta({ goType })` 指定 Go 类型（如退出码用 `int`）；Go 端 handler 用 `protocol.Decode` 把请求解进生成类型（未知字段忽略，类型不对报 `invalid params`），`session.Info`、`AttachResult` 就是生成类型的别名。CI 的 remote-executor 工作流跑 `--check`，生成文件过期就失败。以后迁到 Go 的部分也按模块加在这里。
 - RPC 方法集由 `rpc-types.ts:RpcMethod` 定义：`fs.*`、`glob`、`grep`、`exec.*`、`git.*`、`pty.*`、`session.*`、`editor.*`、`transfer.*`。执行器通过握手上报 features，服务端按 `deviceHasFeature` 判断某能力是否可用；只有 `pty.open` 和 `session.attach` 能以长连方式调用（`device-connection-service.ts:LONG_LIVED_RPC_METHODS`，不计超时和短 RPC 并发），单设备长连 RPC 上限 256。
+- `SessionInfo.pid`：会话进程运行时报告它在执行器所在机器上的 pid（`manager.go:PIDReporter`，退出后不报）。
 - 持久会话（特性 `session.durable.v1`，执行器在支持 PTY 且未 `--disable-shell` 时声明，`cmd/narrafork-executor/main.go`）：会话管理器在执行器进程里只有一份，所有连接共用（`handlers.go:ConnectionScoped` 传同一个指针），会话不随请求或连接结束，只在 `session.kill` 或执行器退出（`Manager.Shutdown`）时结束。
   - `session.kill` 停止整个 PTY 会话（shell 是会话首进程，会话 ID 即其 pid）：Linux 扫 `/proc/<pid>/stat` 杀掉同一会话里的所有进程，包括交互 shell 为 `cmd &` 作业建的独立进程组（`session_kill_linux.go`）；其他 Unix 先给 shell 进程组发 SIGHUP（交互 shell 会转发给作业），500ms 后 SIGKILL 进程组（`session_kill_other.go`）。自行 `setsid` 的进程已离开终端，不处理。
   - `session.kill { release: true }`：退出记录下来时就把会话从登记表删掉，已退出的会话立即删掉，不会和单独的 `session.release` 竞争（`manager.go:Kill`）。

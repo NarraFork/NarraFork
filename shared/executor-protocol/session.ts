@@ -99,6 +99,13 @@ export const SessionInfo = protocolType(
 				.string()
 				.optional()
 				.describe("Output stopped being recorded on disk (still served from memory)."),
+			pid: z
+				.number()
+				.int()
+				.positive()
+				.optional()
+				.meta({ goType: "int" })
+				.describe("Process id of the session's process on the executor's machine, while it runs."),
 			firstSeq: seq.describe("Oldest retained output byte."),
 			endSeq: seq.describe("Next output byte to be written."),
 		})

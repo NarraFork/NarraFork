@@ -4,7 +4,10 @@ import { cleanDb } from "../../../tests/setup";
 import { db, sqlite } from "../../db";
 import { executorSessionCleanups, terminals } from "../../db/schema";
 import { eventBus } from "../../lib/event-bus";
+import { LOCAL_EXECUTOR_ENDPOINT_ID } from "../../lib/local-executor/endpoint";
+import * as supervisorModule from "../../lib/local-executor/supervisor";
 import { logger } from "../../lib/logger";
+import { settings } from "../../lib/settings";
 import { BufferManager } from "../../terminal/buffer-manager";
 import type { SendRpcOptions } from "../device-connection-service";
 import * as deviceConnections from "../device-connection-service";
@@ -13,14 +16,19 @@ import { terminalService } from "../terminal-service";
 import * as terminalWatches from "../terminal-watch-service";
 
 const now = "2026-01-01T00:00:00.000Z";
-const calls: { method: string; params: Record<string, unknown>; options?: SendRpcOptions }[] = [];
+const calls: {
+	method: string;
+	params: Record<string, unknown>;
+	options?: SendRpcOptions;
+	endpoint?: string;
+}[] = [];
 
 let endAttach: ((result: unknown) => void) | undefined;
 let attachStream: SendRpcOptions["onStream"];
 /** Terminal row status at the moment each session.kill was sent. */
 const killSeenStatus: (string | undefined)[] = [];
-const defaultRpc: typeof deviceConnections.sendRpc = (_deviceId, method, params, options) => {
-	calls.push({ method, params, options });
+const defaultRpc: typeof deviceConnections.sendRpc = (endpoint, method, params, options) => {
+	calls.push({ method, params, options, endpoint });
 	// attach stays open like a live session; everything else succeeds.
 	if (method === "session.attach")
 		return new Promise((resolve) => {
@@ -655,6 +663,129 @@ describe("remote terminals backed by executor sessions", () => {
 		expect(terminal.status).toBe("running");
 		expect(opens).toBe(2);
 		expect(cleanups()).toEqual([]);
+		await terminalService.kill(terminal.id);
+		await new BufferManager(terminal.id).deleteFromDisk();
+	});
+});
+
+describe("local terminals backed by the local executor", () => {
+	const supervisor = supervisorModule.localExecutorSupervisor();
+	let ensure: ReturnType<typeof spyOn<typeof supervisor, "ensure">> | undefined;
+	let feature: ReturnType<typeof spyOn<typeof deviceConnections, "hasDeviceProtocolFeature">>;
+
+	beforeEach(() => {
+		settings.workspace.localExecutor = true;
+		ensure = spyOn(supervisor, "ensure").mockResolvedValue({
+			status: "ready",
+			endpointId: LOCAL_EXECUTOR_ENDPOINT_ID,
+			started: false,
+		});
+		feature = spyOn(deviceConnections, "hasDeviceProtocolFeature").mockReturnValue(true);
+	});
+	afterEach(() => {
+		settings.workspace.localExecutor = false;
+		ensure?.mockRestore();
+		feature.mockRestore();
+	});
+
+	test("a new local terminal runs its shell in a local executor session", async () => {
+		const terminal = await terminalService.create({ name: "local" });
+		const open = calls.find((call) => call.method === "session.open");
+		expect(open?.endpoint).toBe(LOCAL_EXECUTOR_ENDPOINT_ID);
+		expect(open?.params).toMatchObject({
+			sessionId: `nf-term-${terminal.id}`,
+			cmd: [expect.any(String), "-l"],
+			cols: 80,
+			rows: 24,
+		});
+		const env = open?.params.env as Record<string, string>;
+		expect(env.TERM).toBe("xterm-256color");
+		expect(env.HISTFILE).toBe("");
+		expect(Object.values(env).every((value) => typeof value === "string")).toBe(true);
+		// Not a device: no device id, but the session is recorded for recovery.
+		expect(row(terminal.id)).toMatchObject({
+			deviceId: null,
+			executorSessionId: `nf-term-${terminal.id}`,
+			dtachSocket: null,
+		});
+
+		await terminalService.kill(terminal.id);
+		await until(() => calls.some((call) => call.method === "session.kill"));
+		expect(calls.find((call) => call.method === "session.kill")?.endpoint).toBe(
+			LOCAL_EXECUTOR_ENDPOINT_ID,
+		);
+		await new BufferManager(terminal.id).deleteFromDisk();
+	});
+
+	test("startup recovery reattaches a local executor terminal", async () => {
+		insertTerminal("t-durable", { executorSessionId: "nf-term-t-durable" });
+		await saveSnapshot("t-durable", "hello", 5);
+
+		await terminalService.recoverOnStartup();
+
+		await until(() => calls.some((call) => call.method === "session.attach"));
+		const attach = calls.find((call) => call.method === "session.attach");
+		expect(attach?.endpoint).toBe(LOCAL_EXECUTOR_ENDPOINT_ID);
+		expect(attach?.params).toEqual({ sessionId: "nf-term-t-durable", since: 5 });
+		expect(row("t-durable")?.status).toBe("running");
+	});
+
+	test("without a ready local executor the terminal does not use it", async () => {
+		ensure?.mockResolvedValue({ status: "unavailable", reason: "Go is not installed" });
+		const terminal = await terminalService.create({ name: "fallback" });
+		expect(calls.some((call) => call.method === "session.open")).toBe(false);
+		expect(row(terminal.id)?.executorSessionId).toBeNull();
+		await terminalService.kill(terminal.id);
+		await new BufferManager(terminal.id).deleteFromDisk();
+	});
+
+	test("a local executor that cannot start the shell leaves the terminal to the other paths", async () => {
+		sendRpc.mockImplementation((endpoint, method, params, options) => {
+			if (method === "session.open") return Promise.reject(new Error("session limit reached"));
+			return defaultRpc(endpoint, method, params, options);
+		});
+		const terminal = await terminalService.create({ name: "retry" });
+		expect(row(terminal.id)?.executorSessionId).toBeNull();
+		expect(terminalService.isAttached(terminal.id)).toBe(true);
+		await terminalService.kill(terminal.id);
+		await new BufferManager(terminal.id).deleteFromDisk();
+	});
+
+	test("a local terminal reports its shell's pid; a device's session never does", async () => {
+		sendRpc.mockImplementation((endpoint, method, params, options) => {
+			if (method === "session.open" || method === "session.info")
+				return Promise.resolve({ sessionId: params.sessionId, pid: process.pid });
+			return defaultRpc(endpoint, method, params, options);
+		});
+		const terminal = await terminalService.create({ name: "pid" });
+		expect(await terminalService.getShellPid(terminal.id)).toBe(process.pid);
+		await terminalService.kill(terminal.id);
+		await new BufferManager(terminal.id).deleteFromDisk();
+
+		// Recovered: the pid comes from session.info before the reattach.
+		insertTerminal("t-durable", { executorSessionId: "nf-term-t-durable" });
+		await terminalService.recoverOnStartup();
+		await until(() => calls.some((call) => call.method === "session.attach"));
+		expect(await terminalService.getShellPid("t-durable")).toBe(process.pid);
+
+		insertTerminal("t-legacy", { deviceId: "dev-1", executorSessionId: "nf-term-t-legacy" });
+		await terminalService.recoverOnStartup();
+		await until(
+			() =>
+				calls.filter((call) => call.method === "session.attach" && call.endpoint === "dev-1")
+					.length > 0,
+		);
+		expect(await terminalService.getShellPid("t-legacy")).toBeNull();
+		expect(calls.some((call) => call.method === "session.info" && call.endpoint === "dev-1")).toBe(
+			false,
+		);
+	});
+
+	test("the setting turns it off", async () => {
+		settings.workspace.localExecutor = false;
+		const terminal = await terminalService.create({ name: "off" });
+		expect(ensure).not.toHaveBeenCalled();
+		expect(row(terminal.id)?.executorSessionId).toBeNull();
 		await terminalService.kill(terminal.id);
 		await new BufferManager(terminal.id).deleteFromDisk();
 	});
