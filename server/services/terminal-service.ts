@@ -1001,18 +1001,17 @@ export const terminalService = {
 			activeTerminals.delete(terminalId);
 		} else if (terminal.executorSessionId) {
 			await createBufferManager(terminalId).deleteFromDisk();
-		} else if (terminal.dtachSocket) {
+		} else {
 			// A detached legacy dtach session (startup may keep a live one running when it
 			// cannot attach). Stopping it needs only the process table, not the dtach
 			// binary; the row is marked exited only once the session is gone.
-			if (await dtachService.isSocketAlive(terminalId)) {
+			if (terminal.dtachSocket && (await dtachService.isSocketAlive(terminalId))) {
 				await dtachService.killSession(terminalId);
 				if (await dtachService.isSocketAlive(terminalId))
 					throw new AppError("The terminal's dtach session did not stop", 500);
 			}
-			// Clean up buffer file
-			const buf = createBufferManager(terminalId);
-			await buf.deleteFromDisk();
+			// Any inactive terminal's saved output goes with it.
+			await createBufferManager(terminalId).deleteFromDisk();
 		}
 
 		await markTerminalExited(terminalId, -1, terminal.narratorId);
@@ -1085,11 +1084,14 @@ export const terminalService = {
 				const tracked = await readQuery(
 					db.query.terminals.findFirst({
 						where: eq(terminals.id, terminalId),
-						columns: { worktreeResourceId: true },
+						columns: { worktreeResourceId: true, status: true },
 					}),
 					{ executionPolicy: "worker-required" },
 				);
 				if (tracked?.worktreeResourceId != null) continue;
+				// A running row is a terminal, not an orphan, even when nothing is attached
+				// (startup keeps a live legacy session it cannot attach to running).
+				if (tracked?.status === "running") continue;
 				const socketPath = dtachService.getSocketPath(terminalId);
 				// Check if the socket is alive but terminal is not in activeTerminals
 				const alive = snapshot
@@ -1112,6 +1114,9 @@ export const terminalService = {
 			{ executionPolicy: "worker-required" },
 		);
 		if (existing) assertLegacyRuntimeOwner(existing);
+		// A running row is a terminal: it is stopped through `kill`, not as an orphan.
+		if (existing?.status === "running")
+			throw new AppError("The terminal is running; stop it as a terminal", 409, "TERMINAL_RUNNING");
 		await dtachService.killSession(terminalId);
 		// Clean up buffer file if any
 		const buf = createBufferManager(terminalId);

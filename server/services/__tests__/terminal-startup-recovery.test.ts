@@ -392,6 +392,16 @@ describe.skipIf(process.platform === "win32")(
 			expect(await status("kept")).toBe("running");
 			const killSession = spyOn(dtachService, "killSession").mockResolvedValue();
 			try {
+				// A running row is a terminal, not an orphan: cleanup of orphan sockets
+				// neither lists nor stops it.
+				expect(await terminalService.listOrphanSockets()).toEqual([]);
+				const orphanKill = await terminalService.killOrphanSocket("kept").then(
+					() => null,
+					(error: unknown) => error,
+				);
+				expect(String(orphanKill)).toContain("stop it as a terminal");
+				expect(killSession).toHaveBeenCalledTimes(0);
+
 				// The session survives the first stop: the row is not marked exited.
 				runtimeProbe.mockResolvedValueOnce(true).mockResolvedValueOnce(true);
 				// Settled first: Bun's rejection matcher would block the Worker read's reply.
@@ -409,6 +419,13 @@ describe.skipIf(process.platform === "win32")(
 			} finally {
 				killSession.mockRestore();
 			}
+		});
+
+		test("stopping an exited direct terminal deletes its saved output", async () => {
+			await row("direct", "exited", false, false);
+			deleteBuffer.mockClear();
+			await terminalService.kill("direct");
+			expect(deleteBuffer).toHaveBeenCalledTimes(1);
 		});
 
 		test("a stale regular file does not count as a socket even with matching process args", async () => {
