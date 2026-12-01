@@ -139,7 +139,6 @@ export interface RecentTabFolderPatch {
 	title?: string;
 	icon?: RecentTabFolderIcon | null;
 	color?: RecentTabFolderColor | null;
-	previewCount?: number | null;
 }
 
 export type ModelTestNetworkErrorCategory =
@@ -660,9 +659,12 @@ export const settingsApi = {
 			method: "PATCH",
 			body: JSON.stringify({ key, pinned }),
 		}),
-	/** Create a folder by dropping `sourceKey` onto `targetKey`; the folder takes the target's slot. */
+	/**
+	 * Create a folder around `targetKey` (taking its slot), with `sourceKey` dropped onto it
+	 * as the second member when given.
+	 */
 	createRecentTabFolder: (
-		input: { targetKey: string; sourceKey: string; title: string },
+		input: { targetKey: string; sourceKey?: string; title: string },
 		signal?: AbortSignal,
 	) =>
 		request<RecentTabsMutationResponse & { folderId?: string }>(

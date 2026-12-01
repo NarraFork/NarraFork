@@ -139,14 +139,17 @@ function FileDiff({
 	teamId,
 	itemId,
 	path,
+	enabled,
 }: {
 	projectId: string;
 	teamId: string;
 	itemId: string;
 	path: string;
+	/** False while the host is hidden: an open file's diff is not read. */
+	enabled: boolean;
 }) {
 	const { t } = useTranslation("projects");
-	const diff = useTeamWorkDiff(projectId, teamId, itemId, path);
+	const diff = useTeamWorkDiff(projectId, teamId, itemId, path, enabled);
 	if (diff.isLoading) return <Loader size="xs" m="xs" />;
 	if (diff.isError || !diff.data)
 		return (
@@ -395,10 +398,12 @@ function DrawerBody({
 	detail,
 	onOpenSession,
 	onOpenItem,
+	enabled = true,
 }: {
 	projectId: string;
 	teamId: string;
 	detail: TeamWorkItemDetail;
+	enabled?: boolean;
 	onOpenSession?: (narratorId: string) => void;
 	onOpenItem?: (itemId: string) => void;
 }) {
@@ -512,6 +517,7 @@ function DrawerBody({
 										teamId={teamId}
 										itemId={item.id}
 										path={file.path}
+										enabled={enabled}
 									/>
 								)}
 							</FileRow>
@@ -774,35 +780,53 @@ function ReturnBar({
 	);
 }
 
-export function TeamWorkDrawer({
+/**
+ * A work item's detail: its badges and title, the scrolling body (branch, worker, dependencies,
+ * changed files, review rounds, timeline) and the fixed 退回 / 合并 bar. Hosted by the drawer
+ * (a phone) and by the coordinator session's `team-item` dock panel.
+ */
+export function TeamWorkItemView({
 	projectId,
 	teamId,
 	itemId,
 	startReturning,
-	phone,
+	returningRequestId,
+	enabled = true,
 	onClose,
 	onOpenSession,
 	onOpenItem,
+	onTitleChange,
 }: {
 	projectId: string;
 	teamId: string;
 	itemId: string | null;
 	/** Opened from a card's 退回: the reason is open at once. */
 	startReturning?: boolean;
-	phone: boolean;
-	onClose: () => void;
+	/** A new 退回 request on an already shown item (the dock panel's parameter). */
+	returningRequestId?: string;
+	/** False while hidden (a background dock tab): nothing is read or refreshed. */
+	enabled?: boolean;
+	/** Shows the close button (the drawer; a dock panel closes from its own header). */
+	onClose?: () => void;
 	onOpenSession?: (narratorId: string) => void;
-	/** D: open another item of the team in this drawer (a dependency's link). */
+	/** D: open another item of the team (a dependency's link). */
 	onOpenItem?: (itemId: string) => void;
+	/** The item's title once read (the dock panel names its tab with it). */
+	onTitleChange?: (title: string) => void;
 }) {
 	const { t } = useTranslation("projects");
-	const detail = useTeamWorkItem(projectId, teamId, itemId);
+	const detail = useTeamWorkItem(projectId, teamId, itemId, enabled);
 	const [returning, setReturning] = useState(false);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a new request reopens the reason
 	useEffect(() => {
 		setReturning(!!startReturning && !!itemId);
-	}, [itemId, startReturning]);
+	}, [itemId, startReturning, returningRequestId]);
 	const data = detail.data?.item.id === itemId ? detail.data : undefined;
 	const item = data?.item;
+	const title = item?.title;
+	useEffect(() => {
+		if (title) onTitleChange?.(title);
+	}, [title, onTitleChange]);
 	const showBar = !!data && data.canReturn;
 	// G: a member opening a ready item with a pull request reads it from GitHub (once per opening;
 	// the server keeps a read 20 s).
@@ -812,23 +836,15 @@ export function TeamWorkDrawer({
 	const refreshed = useRef<string | null>(null);
 	useEffect(() => {
 		if (!itemId) refreshed.current = null;
-		if (!itemId || !hasPr || refreshed.current === itemId) return;
+		if (!enabled || !itemId || !hasPr || refreshed.current === itemId) return;
 		refreshed.current = itemId;
 		refresh.mutate({ itemId });
-	}, [itemId, hasPr, refresh.mutate]);
+	}, [enabled, itemId, hasPr, refresh.mutate]);
 	return (
-		<Drawer
-			opened={!!itemId}
-			onClose={onClose}
-			position="right"
-			size={phone ? "100%" : 640}
-			withCloseButton={false}
-			padding={0}
-			styles={{
-				content: { display: "flex", flexDirection: "column" },
-				body: { flex: 1, minHeight: 0, display: "flex", flexDirection: "column", padding: 0 },
-			}}
-			data-testid="team-work-drawer"
+		<Box
+			data-testid="team-work-item"
+			data-item-id={itemId ?? undefined}
+			style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}
 		>
 			<Box px="lg" pt="md" pb="sm">
 				<Group justify="space-between" wrap="nowrap" align="flex-start">
@@ -878,15 +894,17 @@ export function TeamWorkDrawer({
 								</Badge>
 							))}
 					</Group>
-					<ActionIcon
-						variant="subtle"
-						color="gray"
-						onClick={onClose}
-						aria-label={t("teams.page.drawer.close")}
-						data-testid="team-drawer-close"
-					>
-						<IconX size={18} />
-					</ActionIcon>
+					{onClose && (
+						<ActionIcon
+							variant="subtle"
+							color="gray"
+							onClick={onClose}
+							aria-label={t("teams.page.drawer.close")}
+							data-testid="team-drawer-close"
+						>
+							<IconX size={18} />
+						</ActionIcon>
+					)}
 				</Group>
 				<Title
 					order={3}
@@ -906,6 +924,7 @@ export function TeamWorkDrawer({
 							projectId={projectId}
 							teamId={teamId}
 							detail={data}
+							enabled={enabled}
 							onOpenSession={onOpenSession}
 							onOpenItem={onOpenItem}
 						/>
@@ -932,6 +951,55 @@ export function TeamWorkDrawer({
 					/>
 				</Box>
 			)}
+		</Box>
+	);
+}
+
+/** The work item in a drawer on the right (on a phone, full width). */
+export function TeamWorkDrawer({
+	projectId,
+	teamId,
+	itemId,
+	startReturning,
+	phone,
+	onClose,
+	onOpenSession,
+	onOpenItem,
+}: {
+	projectId: string;
+	teamId: string;
+	itemId: string | null;
+	/** Opened from a card's 退回: the reason is open at once. */
+	startReturning?: boolean;
+	phone: boolean;
+	onClose: () => void;
+	onOpenSession?: (narratorId: string) => void;
+	/** D: open another item of the team in this drawer (a dependency's link). */
+	onOpenItem?: (itemId: string) => void;
+}) {
+	return (
+		<Drawer
+			opened={!!itemId}
+			onClose={onClose}
+			position="right"
+			size={phone ? "100%" : 640}
+			withCloseButton={false}
+			padding={0}
+			styles={{
+				content: { display: "flex", flexDirection: "column" },
+				body: { flex: 1, minHeight: 0, display: "flex", flexDirection: "column", padding: 0 },
+			}}
+			data-testid="team-work-drawer"
+		>
+			<TeamWorkItemView
+				projectId={projectId}
+				teamId={teamId}
+				itemId={itemId}
+				startReturning={startReturning}
+				onClose={onClose}
+				onOpenSession={onOpenSession}
+				onOpenItem={onOpenItem}
+			/>
 		</Drawer>
 	);
 }

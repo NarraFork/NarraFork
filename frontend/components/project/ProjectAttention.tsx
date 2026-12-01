@@ -9,6 +9,7 @@ import { useProjectAttention } from "@frontend/hooks/useProjectOverview";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useMemo } from "react";
+import { teamSessionLocation } from "../../lib/team-session-link";
 import { TeamAttention } from "../teams/TeamAttention";
 import { projectAttentionEntries, projectDecisionKeys, teamOfItem } from "./project-page-model";
 
@@ -28,8 +29,7 @@ export function ProjectAttention({
 	const raw = attention.data?.entries;
 	const entries = useMemo(() => projectAttentionEntries(raw ?? []), [raw]);
 	if (!enabled || !attention.data || entries.length === 0) return null;
-	const openTeam = (teamId: string) =>
-		void navigate({ to: "/projects/$projectId/teams/$teamId", params: { projectId, teamId } });
+	const openTeam = (teamId: string) => void navigate(teamSessionLocation(teamId, projectId));
 	return (
 		<TeamAttention
 			// Query keys of the detail reads and decisions: scoped to the project page.

@@ -864,9 +864,28 @@ const PHONE_CSS = `
 [data-attention-layout="phone"] .nf-attention-buttons > * { flex: 1; }
 `;
 
+/**
+ * A narrow host (a dock panel under {@link TEAM_ATTENTION_ROW_MIN_WIDTH}, a phone drawer): the
+ * card stacks like the phone's, its text full width and its buttons in a row below, instead
+ * of a narrow text column squeezed beside the buttons.
+ */
+const STACKED_CSS = `
+[data-card-layout="stacked"] .nf-attention-card { flex-direction: column; align-items: stretch; }
+[data-card-layout="stacked"] .nf-attention-card > .mantine-ThemeIcon-root { display: none; }
+[data-card-layout="stacked"] .nf-attention-buttons { max-width: none !important; justify-content: flex-start; }
+`;
+
+/** Narrowest host where a card keeps its buttons beside its text. */
+export const TEAM_ATTENTION_ROW_MIN_WIDTH = 640;
+
+/** The card layout for a host this wide (0 or less: not measured yet, the row layout). */
+export function attentionCardLayout(width: number): "row" | "stacked" {
+	return width > 0 && width < TEAM_ATTENTION_ROW_MIN_WIDTH ? "stacked" : "row";
+}
+
 /** The cards' share of the viewport, on a desktop and a phone alike. */
 const ATTENTION_MAX_HEIGHT = "40vh";
-/** A column that may shrink in the team page's frame (`TeamWorkspace`'s attention slot). */
+/** A column that may shrink in its host (a drawer, a dock panel). */
 const SHRINKING_COLUMN = { display: "flex", flexDirection: "column", minHeight: 0 } as const;
 
 export function TeamAttention({
@@ -877,20 +896,20 @@ export function TeamAttention({
 	onOpenCoordinatorSession,
 	flush = false,
 	inPage = false,
-	folded = false,
-	onToggleFold,
 	beyondKeys,
+	hideTitle = false,
+	cardLayout = "row",
 	...actions
 }: AttentionActions & {
+	/** The card layout of the vertical list (its host measures itself, see `attentionCardLayout`). */
+	cardLayout?: "row" | "stacked";
+	/** The host names the block (a dock panel's header, a drawer's title): no title line. */
+	hideTitle?: boolean;
 	/**
 	 * The block flows with its page (the project page): no inner scroll on a desktop, where the
 	 * fold to 「还有 N 条」 keeps it short.
 	 */
 	inPage?: boolean;
-	/** Phone, short frame: only the title line, with 展开 (`onToggleFold`). */
-	folded?: boolean;
-	/** A short frame folds the band: 展开 / 收起 on its title line. */
-	onToggleFold?: () => void;
 	/** The wording of the "more than listed" line (default: open the coordinator's session). */
 	beyondKeys?: { more: string; unscanned: string };
 	entries: AttentionEntry[];
@@ -927,23 +946,6 @@ export function TeamAttention({
 				)}
 			</Group>
 		) : null;
-	const foldToggle = onToggleFold && (
-		<UnstyledButton
-			onClick={onToggleFold}
-			data-testid="team-attention-fold"
-			data-folded={folded ? "true" : "false"}
-			style={{ color: ATTENTION_TEXT, fontSize: "var(--mantine-font-size-sm)" }}
-		>
-			<Group gap={4} wrap="nowrap">
-				<IconChevronDown
-					size={14}
-					aria-hidden
-					style={{ transform: folded ? undefined : "rotate(180deg)" }}
-				/>
-				{folded ? t("teams.page.attention.unfold") : t("teams.page.attention.less")}
-			</Group>
-		</UnstyledButton>
-	);
 	const header = (
 		<Group gap={8} wrap="nowrap" justify="space-between">
 			<Group gap={8} wrap="nowrap">
@@ -959,22 +961,20 @@ export function TeamAttention({
 				>
 					{moreCalls ? `${entries.length}+` : entries.length}
 				</Badge>
-				{phone && !folded && (
+				{phone && (
 					<Text size="xs" c="dimmed">
 						{t("teams.page.attention.swipe")}
 					</Text>
 				)}
 			</Group>
-			{phone &&
-				// On a short frame the title line folds the band again (收起) in place of the position.
-				(foldToggle || (
-					<Text size="xs" c="dimmed" style={TABULAR}>
-						{t("teams.page.attention.position", {
-							index: Math.min(position + 1, shown.length),
-							total: entries.length,
-						})}
-					</Text>
-				))}
+			{phone && (
+				<Text size="xs" c="dimmed" style={TABULAR}>
+					{t("teams.page.attention.position", {
+						index: Math.min(position + 1, shown.length),
+						total: entries.length,
+					})}
+				</Text>
+			)}
 		</Group>
 	);
 	const more =
@@ -997,8 +997,6 @@ export function TeamAttention({
 			</UnstyledButton>
 		) : null;
 
-	// Folded (a short frame): only the title line shows, but the cards stay mounted, hidden, so
-	// what someone started in one (an answer half written in 「自己写…」) is still there opened.
 	if (phone)
 		return (
 			<Box
@@ -1006,7 +1004,6 @@ export function TeamAttention({
 				pt={flush ? 0 : "sm"}
 				data-testid="team-attention"
 				data-attention-layout="phone"
-				data-folded={folded ? "true" : undefined}
 				style={SHRINKING_COLUMN}
 			>
 				<style>{PHONE_CSS}</style>
@@ -1015,7 +1012,7 @@ export function TeamAttention({
 					<Box
 						data-testid="team-attention-cards"
 						style={{
-							display: folded ? "none" : "flex",
+							display: "flex",
 							flexDirection: "column",
 							gap: 8,
 							minHeight: 0,
@@ -1104,8 +1101,10 @@ export function TeamAttention({
 			pt={flush ? 0 : "md"}
 			data-testid="team-attention"
 			data-attention-layout="desktop"
+			data-card-layout={cardLayout}
 			style={inPage ? undefined : SHRINKING_COLUMN}
 		>
+			{cardLayout === "stacked" && <style>{STACKED_CSS}</style>}
 			<Box
 				style={{
 					background: ATTENTION_BG,
@@ -1115,13 +1114,15 @@ export function TeamAttention({
 					...(inPage ? {} : SHRINKING_COLUMN),
 				}}
 			>
-				<Box
-					px="md"
-					py={8}
-					style={{ borderBottom: `1px solid ${ATTENTION_BORDER}`, flexShrink: 0 }}
-				>
-					{header}
-				</Box>
+				{!hideTitle && (
+					<Box
+						px="md"
+						py={8}
+						style={{ borderBottom: `1px solid ${ATTENTION_BORDER}`, flexShrink: 0 }}
+					>
+						{header}
+					</Box>
+				)}
 				{inPage ? (
 					cards
 				) : (

@@ -17,15 +17,8 @@ function folder(id: string, overrides: Partial<RecentTab> = {}): RecentTab {
 	return tab(id, { type: "folder", ...overrides });
 }
 
-function options(
-	displays: Record<string, FolderDisplay> = {},
-	forced: string[] = [],
-): FolderViewOptions {
-	return {
-		displayOf: (id) => displays[id],
-		defaultPreview: 2,
-		isForcedVisible: (member) => forced.includes(member.id),
-	};
+function options(displays: Record<string, FolderDisplay> = {}): FolderViewOptions {
+	return { displayOf: (id) => displays[id] };
 }
 
 const keys = (tabs: RecentTab[]) =>
@@ -44,23 +37,22 @@ const BASE = [
 ];
 
 describe("folder views", () => {
-	it("preview shows the first N members, collapsed none, expanded all", () => {
-		const preview = createRecentTabDragModel(BASE, options());
-		expect(preview.folderViews.get("F")?.visible.map((item) => item.id)).toEqual(["m1", "m2"]);
-		expect(preview.folderViews.get("F")?.hidden.map((item) => item.id)).toEqual(["m3"]);
-		// Hidden members are not rows, so they cannot be hit-tested.
-		expect(preview.entries.has("narrator:m3")).toBe(false);
+	it("an open folder shows every member, a collapsed one none", () => {
+		const open = createRecentTabDragModel(BASE, options());
+		expect(open.folderViews.get("F")?.visible.map((item) => item.id)).toEqual(["m1", "m2", "m3"]);
+		expect(open.entries.has("narrator:m3")).toBe(true);
 
 		const collapsed = createRecentTabDragModel(BASE, options({ F: "collapsed" }));
 		expect(collapsed.folderViews.get("F")?.visible).toEqual([]);
-		const expanded = createRecentTabDragModel(BASE, options({ F: "expanded" }));
-		expect(expanded.folderViews.get("F")?.visible).toHaveLength(3);
+		expect(collapsed.folderViews.get("F")?.hidden).toHaveLength(3);
+		// Hidden members are not rows, so they cannot be hit-tested.
+		expect(collapsed.entries.has("narrator:m1")).toBe(false);
 	});
 
-	it("honours the folder's own preview count and keeps the open page visible", () => {
+	it("ignores a legacy preview count on the folder", () => {
 		const tabs = BASE.map((item) => (item.id === "F" ? { ...item, folderPreviewCount: 0 } : item));
-		const model = createRecentTabDragModel(tabs, options({}, ["m3"]));
-		expect(model.folderViews.get("F")?.visible.map((item) => item.id)).toEqual(["m3"]);
+		const model = createRecentTabDragModel(tabs, options());
+		expect(model.folderViews.get("F")?.visible).toHaveLength(3);
 	});
 
 	it("measured rows carry their kind and folder", () => {

@@ -87,12 +87,7 @@ export function publicQuotaSnapshot(
 		...(snapshot.plan ? { plan: snapshot.plan } : {}),
 		...(snapshot.expiresAt !== undefined ? { expiresAt: snapshot.expiresAt } : {}),
 		hasError: !!snapshot.error,
-		...(snapshot.error
-			? {
-					error:
-						snapshot.error === "plugin_not_enabled" ? "plugin_not_enabled" : "quota_unavailable",
-				}
-			: {}),
+		...(snapshot.error ? { error: "quota_unavailable" } : {}),
 	};
 }
 

@@ -114,11 +114,21 @@ export const listProjectTeamsQuerySchema = z.object({
 
 const pageCursor = z.string().min(1).max(600).optional();
 
-export const teamBoardQuerySchema = z.object({
-	column: z.enum(TEAM_BOARD_COLUMNS),
-	limit: z.coerce.number().int().min(1).max(TEAM_BOARD_PAGE_LIMIT).default(TEAM_BOARD_PAGE_LIMIT),
-	cursor: pageCursor,
-});
+export const teamBoardQuerySchema = z
+	.object({
+		column: z.enum(TEAM_BOARD_COLUMNS),
+		limit: z.coerce.number().int().min(1).max(TEAM_BOARD_PAGE_LIMIT).default(TEAM_BOARD_PAGE_LIMIT),
+		cursor: pageCursor,
+		/**
+		 * One state of the column: `review` + `ready` reads the items to accept only (等你处理's
+		 * merge cards), which the review column's oldest-first pages may not reach.
+		 */
+		state: z.enum(["ready"]).optional(),
+	})
+	.refine((query) => !query.state || query.column === "review", {
+		message: "state=ready only narrows the review column",
+		path: ["state"],
+	});
 
 export const teamActivityQuerySchema = z.object({
 	limit: z.coerce.number().int().min(1).max(TEAM_EVENTS_PAGE_LIMIT).default(TEAM_EVENTS_PAGE_LIMIT),

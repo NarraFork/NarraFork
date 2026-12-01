@@ -1,6 +1,6 @@
 /**
  * Project teams on the client (docs/PROJECT_TEAMS-PLAN.md P1, P4): a project's team list, one
- * team, and the team page's live reads.
+ * team, and the team's live reads (the team panels on the coordinator's session).
  *
  * Live updates: the page subscribes to the coordinator on the narrator socket and refetches
  * the small summary on the frames listed in `SUMMARY_NUDGE_TYPES` (coalesced); underneath, the
@@ -52,6 +52,8 @@ export const teamKeys = {
 	summary: (teamId: string) => ["teams", "page", teamId, "summary"] as const,
 	board: (teamId: string, column: TeamBoardColumn) =>
 		["teams", "page", teamId, "board", column] as const,
+	/** The ready items alone (under the board prefix: refetched with the board). */
+	ready: (teamId: string) => ["teams", "page", teamId, "board", "ready"] as const,
 	activity: (teamId: string) => ["teams", "page", teamId, "activity"] as const,
 	approvals: (teamId: string) => ["teams", "page", teamId, "approvals"] as const,
 	members: (teamId: string) => ["teams", "page", teamId, "members"] as const,
@@ -102,14 +104,16 @@ export function useUpgradeToTeam(projectId: string) {
 		mutationFn: (payload: UpgradeToTeamPayload) => api.upgradeSessionToTeam(projectId, payload),
 		// The dialog shows the failure.
 		meta: { suppressErrorToast: true },
-		onSuccess: (team) => {
+		onSuccess: async (team) => {
 			void queryClient.invalidateQueries({ queryKey: teamKeys.list(projectId) });
-			void queryClient.invalidateQueries({ queryKey: ["narrators", team.id], exact: true });
+			// Awaited: the session page reads the `team` trait from it, so by the time the dialog
+			// moves on (`?team=open`) the page knows it is a team and lays the team column out.
+			await queryClient.invalidateQueries({ queryKey: ["narrators", team.id], exact: true });
 		},
 	});
 }
 
-/** Disband a team and keep its coordinator as an ordinary session (the team page's menu). */
+/** Disband a team and keep its coordinator as an ordinary session (the team badge's popover). */
 export function useDisbandTeam(projectId: string, teamId: string) {
 	const queryClient = useQueryClient();
 	return useMutation({
@@ -253,13 +257,31 @@ export function useTeamBoardColumn(
 	});
 }
 
-export function useTeamActivity(projectId: string, teamId: string) {
+/**
+ * The items ready to accept, oldest first, a page of 50 (members' 等你处理): the review column
+ * holds in-review items too, so its oldest-first pages may not reach a newer ready item.
+ */
+export function useTeamReadyItems(projectId: string, teamId: string, enabled: boolean) {
+	return useInfiniteQuery({
+		queryKey: teamKeys.ready(teamId),
+		queryFn: ({ pageParam }) =>
+			api.getTeamBoardColumn(projectId, teamId, "review", pageParam, "ready"),
+		initialPageParam: undefined as string | undefined,
+		getNextPageParam: (page) => page.nextCursor ?? undefined,
+		enabled: enabled && !!projectId && !!teamId,
+		gcTime: TEAM_GC_TIME_MS,
+		refetchOnWindowFocus: false,
+	});
+}
+
+/** The team's events, newest first; `enabled` false (a hidden panel) reads nothing. */
+export function useTeamActivity(projectId: string, teamId: string, enabled = true) {
 	return useInfiniteQuery({
 		queryKey: teamKeys.activity(teamId),
 		queryFn: ({ pageParam }) => api.getTeamActivity(projectId, teamId, pageParam),
 		initialPageParam: undefined as string | undefined,
 		getNextPageParam: (page) => page.nextCursor ?? undefined,
-		enabled: !!projectId && !!teamId,
+		enabled: enabled && !!projectId && !!teamId,
 		gcTime: TEAM_GC_TIME_MS,
 		refetchOnWindowFocus: false,
 	});
@@ -360,14 +382,20 @@ export function useTeamWorkStats(projectId: string, teamId: string, ids: readonl
 const MERGE_POLL_MS = 1_500;
 
 /**
- * The work item drawer's detail; read only while the drawer shows that item. While a merge job
- * runs it is read again every {@link MERGE_POLL_MS} until the job is done.
+ * The work item drawer's (or panel's) detail; read only while it shows that item (`enabled`
+ * false: a hidden panel). While a merge job runs it is read again every {@link MERGE_POLL_MS}
+ * until the job is done.
  */
-export function useTeamWorkItem(projectId: string, teamId: string, itemId: string | null) {
+export function useTeamWorkItem(
+	projectId: string,
+	teamId: string,
+	itemId: string | null,
+	enabled = true,
+) {
 	return useQuery({
 		queryKey: teamKeys.workItem(teamId, itemId ?? ""),
 		queryFn: () => api.getTeamWorkItem(projectId, teamId, itemId ?? ""),
-		enabled: !!projectId && !!teamId && !!itemId,
+		enabled: enabled && !!projectId && !!teamId && !!itemId,
 		gcTime: TEAM_GC_TIME_MS,
 		refetchOnWindowFocus: false,
 		// A merge job runs, or (G) the pull request is being read from GitHub.
@@ -451,11 +479,12 @@ export function useTeamWorkDiff(
 	teamId: string,
 	itemId: string,
 	path: string | null,
+	enabled = true,
 ) {
 	return useQuery({
 		queryKey: teamKeys.workDiff(teamId, itemId, path ?? ""),
 		queryFn: () => api.getTeamWorkDiff(projectId, teamId, itemId, path ?? ""),
-		enabled: !!projectId && !!teamId && !!itemId && !!path,
+		enabled: enabled && !!projectId && !!teamId && !!itemId && !!path,
 		gcTime: TEAM_GC_TIME_MS,
 		staleTime: 30_000,
 		refetchOnWindowFocus: false,

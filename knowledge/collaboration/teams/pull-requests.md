@@ -65,7 +65,7 @@ keywords:
   - currentPullRequest
   - resolveRemoteArgument
 status: draft
-verified_at: 7303089afdc233b6dbff4441b2f9f025813801a6
+verified_at: f9721f2d4d01d01efcc9daa5f9b25b3209600de5
 ---
 # GitHub PR 流程
 
@@ -92,7 +92,7 @@ origin 从原始配置读（`team-git-write.ts:originTarget`，见[合并](merge
 - `gh pr list -R … --head=<分支> --state=all --limit=5`，只认本仓库同名分支（`isCrossRepository` 为真的 fork 分支不算）：有 OPEN 的就复用（基线不同 `TEAM_PR_BASE_MISMATCH`）；没有 OPEN、但有在这个 head 上、合进这个基线的 MERGED 的，直接记合并（是发现的，actor 为 system）；否则 `gh pr create -R … --head=<分支> --base=<基线> --title=<标题> --body-file=-`（不是草稿），失败 `TEAM_PR_OPEN_FAILED`。PR 的基线是 `baseBranchOf(基线).branch`：团队基线写成 `origin/main` 时 PR 指向 `main`。
 - `work.pr_opened {pr, url, repository: host/owner/repo, base, head, created}` 只在新建、换了一个 PR、或找到的 OPEN PR 正是已被当作关闭的那个时记（「重新发起 PR」时 `reopened: true`，时间排在那条关闭之后）；PR 号与 URL 只存在这里（没有新列，`team-pr-state.ts:latestPullRequest`）。
 - PR 由仓库加号码一起确定（`PrRef`）：项的 PR 是现在 origin 解析到（也就是确认过）的仓库里最新的 `work.pr_opened`（`latestPullRequest(itemId, target)`，最多看最新 20 条）；管理员改确认到别的仓库后，旧仓库的 PR 不再是这一项的，摘要 `pr` 为 null、按钮回到「发起 PR」，「合并 PR」409 `TEAM_PR_NONE`。状态缓存、`work.pr_closed`/`work.pr_checks`/`work.pr_queued` 都按仓库加号码匹配（事件 detail 带 `repository`，旧事件从 `url` 的 host（含端口）推出），新仓库同号的 PR 继承不到旧的读取或关闭。摘要多了 `pr.repository`，`team-page-model.ts:currentPullRequest` 只认仓库与确认的（或 origin 的）一致的 PR。
-- 正文（`pullRequestBody`）：发起人（「由 NarraFork 用户 X 发起」/ `Opened by NarraFork user X`，按发起人语言）、大小（最近 `work.ready` 的 `diffStat`）、评审轮次（结论、评审者、发现数、意见原文）与退回理由；任何人或 agent 写的文字都放进代码块（多行的进围栏代码块，单行的进行内代码，`inlineCode`：分隔符比文字里最长的反引号串多一个，以反引号或空格开头结尾时两边各加一个空格），并把 `@`、`#` 换成全角、`GH-<数字>` 的连字符换掉、`://` 中间插入 U+2060，提及不到人、关不了 issue；栅栏比文字里最长的反引号串长；总长 ≤16KB，放不下时保留最新的轮次并说明。标题同样处理（`pullRequestTitle`）。
+- 正文（`pullRequestBody`）：发起人（「由 NarraFork 用户 X 发起」/ `Opened by NarraFork user X`，按发起人语言）、大小（最近 `work.ready` 的 `diffStat`）、评审轮次（结论、评审者、发现数、意见原文）与退回理由，末尾一行说明评审与合并在 NarraFork 协调者会话的团队面板中继续；任何人或 agent 写的文字都放进代码块（多行的进围栏代码块，单行的进行内代码，`inlineCode`：分隔符比文字里最长的反引号串多一个，以反引号或空格开头结尾时两边各加一个空格），并把 `@`、`#` 换成全角、`GH-<数字>` 的连字符换掉、`://` 中间插入 U+2060，提及不到人、关不了 issue；栅栏比文字里最长的反引号串长；总长 ≤16KB，放不下时保留最新的轮次并说明。标题同样处理（`pullRequestTitle`）。
 
 「合并 PR」（`runPrMerge`）：
 - 先读 PR（`gh pr view`）：已 MERGED → 按下面「合并落地」的规则判断（点之前就合并了，记为 system）；基线不是这一项的基线 → `TEAM_PR_BASE_MISMATCH`，不合并；CLOSED → `TEAM_PR_CLOSED`；PR 上的 head 不是 ready 的 head → `TEAM_PR_HEAD_STALE`（先「更新 PR」）；草稿 → `TEAM_PR_DRAFT`；`BLOCKED` → `TEAM_PR_BLOCKED`；`BEHIND` → `TEAM_PR_BEHIND`；`UNKNOWN` 或空 → `TEAM_PR_STATE_UNKNOWN`；`DIRTY` → 冲突（见下）；只有 `CLEAN`、`HAS_HOOKS`、`UNSTABLE` 才合并。消息都带 PR 链接。
@@ -139,6 +139,6 @@ gh 的隔离（`team-gh.ts`）：
 
 ## 相关
 - [合并工作项与基线配置](merge.md)：hosting 判定、任务表与守卫、本地合并。
-- [团队页与审批](page.md)：按钮、标签与抽屉。
+- [团队面板与审批](page.md)：按钮、标签与抽屉。
 - [外部进程加固](../../security/hardening.md)：推送的隔离、gh 的环境。
 - [工作项](work-items.md)：`markMerged` 与依赖解锁。

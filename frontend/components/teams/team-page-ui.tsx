@@ -6,11 +6,11 @@ import { Box, Text } from "@mantine/core";
 import type { TeamWorkDiffStat } from "@shared/project-teams";
 import type { CSSProperties } from "react";
 import { type RowTone, type StatusTone, showsStat } from "./team-page-model";
+import { TEAM_ATTENTION_COLOR, TEAM_ATTENTION_TEXT } from "./team-session-context";
 
 /** 「等你处理」's amber: the page's only saturated colour. */
-export const ATTENTION_COLOR = "var(--mantine-color-yellow-6)";
-export const ATTENTION_TEXT =
-	"light-dark(var(--mantine-color-yellow-9), var(--mantine-color-yellow-4))";
+export const ATTENTION_COLOR = TEAM_ATTENTION_COLOR;
+export const ATTENTION_TEXT = TEAM_ATTENTION_TEXT;
 export const ATTENTION_BG =
 	"light-dark(var(--mantine-color-yellow-0), color-mix(in srgb, var(--mantine-color-yellow-9) 14%, var(--mantine-color-body)))";
 export const ATTENTION_BORDER =

@@ -585,7 +585,7 @@ describe.skipIf(process.platform === "win32")("the pull request flow", () => {
 		expect(await git(["rev-parse", "main"])).toBe(localMain);
 		expect(await git(["status", "--porcelain"])).toBe(status);
 		const landedNote = notes.find((note) => note.includes("through pull request #7"));
-		expect(landedNote).toContain("alice merged it from the team page");
+		expect(landedNote).toContain("alice merged it from the team panels");
 		// Fetched, origin/main holds the squash: the queued item may start now.
 		expect(events(waiting, "work.unblocked")).toHaveLength(1);
 	});

@@ -119,7 +119,6 @@ export function start(options: { width: number; locale: "en" | "zh-CN"; title: s
 	const rootRoute = createRootRoute({ component: () => <Header title={options.title} /> });
 	const routeTree = rootRoute.addChildren([
 		createRoute({ getParentRoute: () => rootRoute, path: "narrators/$narratorId" }),
-		createRoute({ getParentRoute: () => rootRoute, path: "projects/$projectId/teams/$teamId" }),
 	]);
 	const router = createRouter({
 		routeTree,

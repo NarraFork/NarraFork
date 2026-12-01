@@ -2,7 +2,7 @@
  * Materialize the embedded builtin plugin packages onto disk for a compiled binary.
  *
  * Only compiled single-file binaries need this: their `import.meta.dir` is inside `$bunfs`,
- * so `join(import.meta.dir, "apikey-quota")` names a directory that does not exist. Running
+ * so `join(import.meta.dir, "<package>")` names a directory that does not exist. Running
  * from source uses the checked-out package directly and never reaches this module.
  *
  * Why write to disk at all instead of teaching the catalog to read from memory: a plugin
@@ -65,10 +65,7 @@ export function materializeBuiltinPlugins(): Promise<readonly string[]> {
 			| EmbeddedBuiltinPluginsModule
 			| undefined;
 		const packages = generated?.embeddedBuiltinPlugins;
-		if (!Array.isArray(packages) || packages.length === 0) {
-			logger.warn("no embedded builtin plugin packages in this build");
-			return [];
-		}
+		if (!Array.isArray(packages) || packages.length === 0) return [];
 		// Different frozen builds may ship different bytes under the same plugin version.
 		const root = getNarraforkPath(
 			BUILTIN_PLUGIN_MATERIALIZED_ROOT,

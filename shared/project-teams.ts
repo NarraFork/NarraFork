@@ -519,6 +519,12 @@ export interface TeamPageSummary {
 	runningCount: number;
 	/** Visible pending approvals counted up to the limit + 1; null for onlookers (members only). */
 	pendingApprovalCount: number | null;
+	/**
+	 * Items ready to accept, counted up to the limit + 1; null for onlookers (members only). With
+	 * `pendingApprovalCount` it is the coordinator session's amber team badge count, the same sum
+	 * as the sidebar's team tab. Optional: an older server does not send it.
+	 */
+	readyItemCount?: number | null;
 	/** Work items per board column. */
 	columnCounts: Record<TeamBoardColumn, number>;
 	/** The newest team event: the page refetches the board and activity when it changes. */

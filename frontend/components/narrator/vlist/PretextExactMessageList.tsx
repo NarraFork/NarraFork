@@ -2194,9 +2194,9 @@ export const PretextExactMessageList = memo(
 					dataSource?.onRefreshError,
 				],
 			);
-			// Team mode (the team page's coordinator column only; null on every other host).
+			// Team mode (the coordinator's own session page only; null on every other host).
 			// Only the coordinator's own top-level list: a subagent or nested list under the same
-			// provider builds exactly as on the session page.
+			// provider builds exactly as any other session's.
 			const providedTeamMode = useTeamConversationMode();
 			const teamMode =
 				providedTeamMode && !isSubagent && providedTeamMode.narratorId === narratorId

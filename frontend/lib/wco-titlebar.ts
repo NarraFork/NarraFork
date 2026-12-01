@@ -140,21 +140,23 @@ let insetProbe: HTMLElement | null = null;
 /**
  * The window buttons' side and width, resolved from the same variables wco.css pads rows with
  * (`env(titlebar-area-*)` in the app, set directly by the browser fixtures), through a hidden
- * probe outside every page root. Null without the overlay.
+ * probe outside every page root. Null without the overlay. Also read by the docks
+ * (`components/dockview/dock-wco.ts`).
  */
-function readControls(): TitlebarControls | null {
-	const side = document.documentElement.getAttribute(WCO_ATTRIBUTE);
-	if (side !== "left" && side !== "right") return null;
-	if (!insetProbe?.isConnected) {
-		insetProbe = document.createElement("div");
+export function readTitlebarControls(doc: Document = document): TitlebarControls | null {
+	const side = doc.documentElement.getAttribute(WCO_ATTRIBUTE);
+	const view = doc.defaultView;
+	if ((side !== "left" && side !== "right") || !view || !doc.body) return null;
+	if (!insetProbe?.isConnected || insetProbe.ownerDocument !== doc) {
+		insetProbe = doc.createElement("div");
 		insetProbe.setAttribute("aria-hidden", "true");
 		insetProbe.style.cssText =
 			"position:fixed;top:0;left:0;height:0;overflow:hidden;visibility:hidden;pointer-events:none;box-sizing:content-box;padding:0;padding-left:var(--nf-wco-inset-left, 0px);width:var(--nf-wco-inset-right, 0px)";
-		document.body.appendChild(insetProbe);
+		doc.body.appendChild(insetProbe);
 	}
-	const style = getComputedStyle(insetProbe);
+	const style = view.getComputedStyle(insetProbe);
 	const inset = Number.parseFloat(side === "right" ? style.width : style.paddingLeft) || 0;
-	return { side, inset, windowWidth: window.innerWidth };
+	return { side, inset, windowWidth: view.innerWidth };
 }
 
 /** Where a row's drawn children start and end, and what they need side by side. */
@@ -214,7 +216,7 @@ function apply(root: HTMLElement): boolean {
 	});
 	let below = false;
 	if (fit) {
-		const controls = readControls();
+		const controls = readTitlebarControls();
 		below =
 			!!controls &&
 			rows.some(

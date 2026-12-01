@@ -26,7 +26,7 @@ process.env.NARRAFORK_ALLOW_MULTIPLE = "1";
 const { projectTeamRoutes } = await import("../project-teams");
 const { narratorRoutes } = await import("../narrators");
 const { db } = await import("../../db");
-const { eq } = await import("drizzle-orm");
+const { eq, inArray } = await import("drizzle-orm");
 const {
 	aclGrants,
 	narratorMessages,
@@ -226,6 +226,8 @@ describe("access", () => {
 		const reader = await call(READER, teamPath("summary"));
 		expect(reader.body.access).toBe("read");
 		expect(reader.body.pendingApprovalCount).toBeNull();
+		// The items to accept are counted for members only, like the pending calls.
+		expect(reader.body.readyItemCount).toBeNull();
 	});
 
 	test("bad queries are refused", async () => {
@@ -298,6 +300,9 @@ describe("board", () => {
 			done: 1,
 			cancelled: 1,
 		});
+		// The coordinator session's team badge sums this with the pending calls (the sidebar's sum).
+		expect(summary.readyItemCount).toBe(1);
+		expect((await call(READER, teamPath("summary"))).body.readyItemCount).toBeNull();
 		expect(summary.runningAgents).toEqual([
 			// What the worker did last (none yet): the rows' "doing now" stays live from here.
 			{ id: workerId, title: "worker one", status: "working", activity: null },
@@ -327,6 +332,39 @@ describe("board", () => {
 		expect(queuedIds.slice(-2)).toEqual(queued);
 		const doneIds = await pages("done");
 		expect(doneIds.slice(0, 2)).toEqual([...done].reverse());
+	});
+
+	test("state=ready reads the items to accept that the review column's first page misses", async () => {
+		// 50 older in-review items fill the review column's first page (oldest first).
+		const reviewing: string[] = [];
+		for (let index = 0; index < 50; index++)
+			reviewing.push(await item(`Review ${index}`, "in_review"));
+		const ready = await item("Newer ready", "ready");
+		try {
+			const first = (await call(MEMBER, teamPath("board?column=review"))).body;
+			expect(first.items).toHaveLength(50);
+			expect(first.items.map((card: { id: string }) => card.id)).not.toContain(ready);
+			expect(first.nextCursor).not.toBeNull();
+			// The ready range alone (the `(team_id, state, id)` index): the newer item is there.
+			const readyPage = (await call(MEMBER, teamPath("board?column=review&state=ready"))).body;
+			expect(readyPage.column).toBe("review");
+			expect(readyPage.items.map((card: { id: string }) => card.id)).toContain(ready);
+			expect(readyPage.items.every((card: { state: string }) => card.state === "ready")).toBe(true);
+			expect(readyPage.items.length).toBeLessThanOrEqual(50);
+			// Paged like the column, by cursor.
+			const one = (await call(MEMBER, teamPath("board?column=review&state=ready&limit=1"))).body;
+			expect(one.items).toHaveLength(1);
+			// Same access as the board: an onlooker reads it, a stranger does not see the team.
+			expect((await call(READER, teamPath("board?column=review&state=ready"))).status).toBe(200);
+			expect((await call(OUTSIDER, teamPath("board?column=review&state=ready"))).status).toBe(404);
+			// Only `ready`, only of the review column.
+			expect((await call(MEMBER, teamPath("board?column=queued&state=ready"))).status).toBe(400);
+			expect((await call(MEMBER, teamPath("board?column=review&state=in_review"))).status).toBe(
+				400,
+			);
+		} finally {
+			await db.delete(teamWorkItems).where(inArray(teamWorkItems.id, [...reviewing, ready]));
+		}
 	});
 });
 

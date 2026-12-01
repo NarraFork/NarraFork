@@ -2,7 +2,7 @@ import { Menu, Portal } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconFolder, IconWindowMaximize } from "@tabler/icons-react";
 import { DockviewDefaultTab, type IDockviewPanelHeaderProps } from "dockview-react";
-import { type FunctionComponent, useState } from "react";
+import { createContext, type FunctionComponent, useContext, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { usePlatform } from "../../hooks/usePlatform";
 import { useUserPreferences } from "../../hooks/useUserPreferences";
@@ -15,7 +15,16 @@ import {
 	openPanelInWindow,
 	pluginPanelWindowHostContext,
 } from "../window/panel-window";
-import { closeSurfaceTabs, getTabCloseTargets, type TabCloseAction } from "./tab-close";
+import {
+	closeSurfaceTabs,
+	DEFAULT_CLOSE_PROTECTED,
+	getTabCloseTargets,
+	type TabCloseAction,
+} from "./tab-close";
+
+/** The enclosing surface's close-protected panel components (`DockviewSurface`'s prop). */
+export const DockviewCloseProtectedContext =
+	createContext<readonly string[]>(DEFAULT_CLOSE_PROTECTED);
 
 const actions: TabCloseAction[] = ["all", "left", "right", "auxiliary"];
 const wrappers = new WeakMap<
@@ -39,6 +48,7 @@ export function withSurfaceTabMenu(Tab: FunctionComponent<IDockviewPanelHeaderPr
 	if (existing) return existing;
 	function SurfaceTab(props: IDockviewPanelHeaderProps) {
 		const { t } = useTranslation("common");
+		const closeProtected = useContext(DockviewCloseProtectedContext);
 		const platform = usePlatform();
 		const { data: userPrefs } = useUserPreferences();
 		const revealDirectory = fileTabRevealDirectory(
@@ -148,11 +158,12 @@ export function withSurfaceTabMenu(Tab: FunctionComponent<IDockviewPanelHeaderPr
 								<Menu.Item
 									key={action}
 									disabled={
-										getTabCloseTargets(props.containerApi, props.api.id, action).length === 0
+										getTabCloseTargets(props.containerApi, props.api.id, action, closeProtected)
+											.length === 0
 									}
 									onClick={() => {
 										setPosition(null);
-										closeSurfaceTabs(props.containerApi, props.api.id, action);
+										closeSurfaceTabs(props.containerApi, props.api.id, action, closeProtected);
 									}}
 								>
 									{t(`dockTabs.${action}`)}

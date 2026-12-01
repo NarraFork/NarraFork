@@ -16,6 +16,10 @@ type FixtureWindow = Window & { fixture: typeof Fixture };
 const stubs: Record<string, string> = {
 	"react-i18next": "export const useTranslation=()=>({t:(k,o)=>window.fixtureT(k,o)});",
 	api: "export const api={};",
+	// The popover form's lazy chunk (the coordinator's own page): never opened in this link-form
+	// header, so not bundled into it.
+	TeamSessionPanels:
+		"export const TeamBadgePopoverContent=()=>null;export const TeamBadgeDialogs=()=>null;",
 };
 const LONG_TITLE = {
 	en: "Coordinate the release checklist, changelog review and the staged rollout for v2",
@@ -33,10 +37,13 @@ beforeAll(async () => {
 			{
 				name: "header-fixture-stubs",
 				setup(builder) {
-					builder.onResolve({ filter: /(?:^react-i18next|lib\/api)$/ }, (args) => ({
-						path: args.path,
-						namespace: "header-fixture",
-					}));
+					builder.onResolve(
+						{ filter: /(?:^react-i18next|lib\/api|TeamSessionPanels)$/ },
+						(args) => ({
+							path: args.path,
+							namespace: "header-fixture",
+						}),
+					);
 					builder.onLoad({ filter: /.*/, namespace: "header-fixture" }, (args) => ({
 						contents: stubs[args.path.split("/").pop() as string] ?? "",
 						loader: "js",
@@ -125,7 +132,7 @@ for (const locale of ["en", "zh-CN"] as const) {
 					expect(s.badge.right, where).toBeLessThanOrEqual(toolbar.left + 0.5);
 					// Painted at the budgeted width without ellipsizing its own label.
 					expect(s.badgeLabelClipped, where).toBe(false);
-					expect(s.badgeHref, where).toBe("/nf/projects/proj-1/teams/coord-1");
+					expect(s.badgeHref, where).toBe("/nf/narrators/coord-1?team=open&project=proj-1");
 					expect(s.badgeText, where).toBe(locale === "en" ? "Team" : "团队");
 				} else hiddenAt = width;
 			}

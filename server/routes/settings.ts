@@ -100,7 +100,6 @@ import { speechSettingsPatchSchema } from "../lib/validators/speech";
 import { subagentModelReasoningEffortsSchema } from "../lib/validators/subagent-models";
 import { startVNetUdpRendezvous } from "../lib/vnet/udp-rendezvous";
 import { requireAdmin } from "../middleware/auth";
-import { isApikeyQuotaCapabilityEnabled } from "../services/apikey-quota-plugin-engine";
 import {
 	CodexImageGenerationFixError,
 	disableCodexImageGenerationForPrefix,
@@ -994,9 +993,6 @@ async function buildSettingsResponse(
 		// Explicit override prevents backend credentials leaking through the spread.
 		tokendance: getTokenDanceConnection(),
 		providerBalanceGenerations: getProviderBalanceGenerations(),
-		// The capability itself is owned by the apikey-quota plugin, so the provider page needs to
-		// know whether it is on before rendering the site-quota inputs and the balance row.
-		providerBalanceCapability: { enabled: await isApikeyQuotaCapabilityEnabled() },
 		// Credentials that stopped the move to credentials.json; the providers page lists them.
 		// Labels can be account emails, so only admins see them.
 		...(admin ? { credentialMigrationConflicts: getCredentialMigrationConflicts() } : {}),

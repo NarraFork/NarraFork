@@ -342,33 +342,4 @@ describe("relay balance through the unified quota API", () => {
 		expect(response.status).toBe(400);
 		expect(outbound.outboundFetch).not.toHaveBeenCalled();
 	});
-	test("a disabled quota plugin remains an error, not a zero allowance", async () => {
-		const { createApikeyQuotaEngine } = await import("../../services/apikey-quota-plugin-engine");
-		const { setProviderBalanceEngine, resetProviderBalanceEngine } = await import(
-			"../../lib/provider-balance-engine"
-		);
-		const engine = createApikeyQuotaEngine({
-			commands: {
-				invoke: async () => {
-					throw Object.assign(new Error("Plugin disabled"), { code: "PLUGIN_DISABLED" });
-				},
-			},
-			activator: { activate: async () => undefined },
-		});
-		setProviderBalanceEngine(engine);
-		try {
-			await providerBalanceCache.request(config().id);
-			const body = await (await appForRole("user").request("/api/quota-snapshots")).json();
-			expect(findRelay(body)?.snapshot).toMatchObject({
-				error: "plugin_not_enabled",
-				hasError: true,
-				balances: [],
-			});
-			expect(outbound.outboundFetch).not.toHaveBeenCalled();
-		} finally {
-			await engine.dispose();
-			resetProviderBalanceEngine();
-			providerBalanceCache.sync();
-		}
-	});
 });

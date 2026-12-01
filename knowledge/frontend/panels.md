@@ -46,7 +46,7 @@ keywords:
   - 拖放分区
   - swapPanels
 status: draft
-verified_at: 3fbeb2c89e860709ef5aead024e133737967b3b8
+verified_at: f9721f2d4d01d01efcc9daa5f9b25b3209600de5
 ---
 # 面板与布局
 
@@ -55,8 +55,10 @@ verified_at: 3fbeb2c89e860709ef5aead024e133737967b3b8
 ## 关键规则
 - `dockview/DockviewSurface.tsx:DockviewSurface` 统一提供主题（`DOCKVIEW_THEME_CLASS`，显式传入自有 theme 以免 dockview 默认暗色主题的变量盖掉 `theme.css`）、拖放和标签菜单；面板组件表、外部拖入的落点处理（`onDropSubject`/`onDidDrop`）、布局存取都由调用方注入。
 - 拖放分三区（`dockview/drop-intent.ts`）：中心小方块 `swap`（`panel-swap.ts:swapPanels` 互换两个面板的网格位置），四周 `merge`（并入目标组标签），外缘带 `left/right/above/below` 分割；默认 `edge: 0.2`、`swapHalf: 0.14`，`allowedSplits` 可限制方向（移动端抽屉只允许上下，`NarratorDock` 的 `thresholds` 属性透传）。
-- 关闭标签的批量动作在 `dockview/tab-close.ts:getTabCloseTargets`：`chat` 面板永远不被关闭，`all`/`auxiliary` 还保留 `narrator` 面板，`auxiliary` 同时保留 `subagent`。
+- WCO：填满标题栏页的 dock（单会话 dock、大纲页 dock）顶上的标签条是窗口标题栏行；`dockview/dock-wco.ts:bindDockWcoControls(api, 主面板 id)` 把主面板组右侧碰到标题栏的组下移到窗口按钮之下（`data-nf-wco-below-controls`），主面板组的可见标签条在标题栏里放不下控件时（被压窄在右沿）它也下移；标签条的 `data-nf-titlebar-row` 一变（高度在覆盖层加 1 与普通面板头之间变），它还在下一帧重排那个组，否则 `defaultRenderer="always"` 的内容层停在旧位置，差 5px（盖住标签下沿或留缝）。详见[前端通用工具](utils.md)。只在桌面 dock 里绑定（`NarratorDock` 的 `device === "desktop"`，`OutlinePageDock` 只在桌面渲染）。
+- 关闭标签的批量动作在 `dockview/tab-close.ts:getTabCloseTargets`：表面的主角面板永远不被关闭（连左右批量也不含它）。哪些组件是主角由 `DockviewSurface` 的 `closeProtected` 决定，经 `SurfaceTab.tsx:DockviewCloseProtectedContext` 传给标签菜单；默认 `DEFAULT_CLOSE_PROTECTED` 只有 `chat`，大纲页传 `OUTLINE_PAGE_CLOSE_PROTECTED`（页面主面板 `outline-main`，否则「全部关闭」会关掉页面本身、存下的布局随之回到默认）。`all`/`auxiliary` 还保留 `narrator` 面板，`auxiliary` 同时保留 `subagent`。
 - 单会话 dock：`narrator/dock/NarratorDock.tsx` 防抖 400ms 保存；布局只存本机 localStorage，键 `narrafork_ndock_<narratorId>_<desktop|mobile>`，桌面与移动各一份（`narrator-dock-layout.ts:saveNarratorDockLayout`），信封带 `lastOpenedAt`；启动时 `cleanupStaleNarratorDockLayouts` 清除超过 30 天、或解析失败的条目，时间戳缺失的保留。
+- 团队面板（只在协调者自己的会话页，`TeamSessionProvider` 之下）：`team-attention`、`team-work`、`team-activity` 是单例（`ndock-team-*`，在 `NARRATOR_TOOL_PANEL_TYPES` 里，所以 `openToolPanel`/`toggleToolPanel`/`openToolTypes` 直接可用；不在 `NARRATOR_TOOLBAR_IDS` 里，入口是徽标弹层），`team-item` 多实例（`ndock-team-item-<itemId>`，`openTeamItemPanel`）。位置由纯函数 `panels/tool-placement.ts:resolveTeamPanelPlacement` 决定：工作/动态互为标签，有等你处理时放它下面（高度 60%）；等你处理放在工作（或动态、工作项）组上方、高度 40%，打开时带 `fitHeight` 的会在卡片读完后按内容高度收一次（`fitTeamAttentionHeight`，下限 96px，上限 40%），然后去掉参数；工作项：已有工作项面板时作为它的标签，表面宽 ≥1100 且有聊天时在聊天右侧开新列（宽 32%，夹在 360–640px），否则作为工作/动态组的标签；都没有时走一般规则。`openTeamPanels` 按工作 → 动态（不激活）→ 等你处理的顺序打开，得到默认列。`NarratorDock` 的 `team` 为真且没有保存的布局时铺默认列，`teamOpenRequest`（`?team=open`）时也铺，处理一次后回调路由去掉参数；`team` 变假时（解散）`closeTeamPanels`。恢复布局时非团队会话经 `layout-envelope.ts:removeTeamPanels` 去掉 `team-*` 面板（其余面板位置不变）；工作项的一次性 `returning`/`returningRequestId` 在保存前去掉，`itemId` 保留。测试 `panels/team-placement.test.ts`、`narrator-dock-layout.test.ts`、`teams/team-dock.browser.test.ts`。
 - 工作区 dock：布局信封 `WORKSPACE_LAYOUT_VERSION = 2`，含 dockview 序列化布局与 `director` 状态（`grid|director`、主面板、主比例，范围 0.55–0.85，默认 0.72，`director-constants.ts:normalizeDirectorPrimaryRatio`）。存储位置、版本号与 409 规则在服务端，见 [工作区布局](../narrator/workspaces.md)。客户端侧：`DockviewWorkspace.tsx` 防抖 500ms 调 `saveWorkspaceLayout(id, layout, expectedRevision)`；遇 409 取回 `currentRevision` 只重试一次，再冲突则放弃本次保存。
 - 成员与位置分离（服务端规则见 [工作区布局](../narrator/workspaces.md)）：客户端用 `workspace-panel-set.ts:reconcileLayoutWithPanels` 裁掉非成员条目、把布局没放置的成员追加进去。新增/关闭/拖入面板必须写成员行，`workspace-membership-wiring.guard.test.ts` 扫源码守这条。
 - 终端面板（`terminal/`）：`NarratorTerminal` 管一个叙述者的多个终端（标签 + `TerminalGrid` 的 single/split-h/split-v/triple/quad 布局，换布局时按需创建终端），视图状态经 `useTerminalViewState` 乐观更新后防抖写服务端；`WorkspaceTerminalPanel` 是工作区里带头部的包装；`TerminalPanel` 才是 xterm 实例。
@@ -65,9 +67,9 @@ verified_at: 3fbeb2c89e860709ef5aead024e133737967b3b8
 - 终端 WebSocket 是 `useTerminalWS.ts:TerminalWSManager` 单例，订阅/退订多个终端；重连指数退避 1s→30s，连续失败 3 次起标记断开，50 次后放弃；收到 1001 不再重连；60s 内没收到服务端 ping 就断开重连；页面隐藏 ≥30s 回来强制重连。
 
 - 拖拽状态：`lib/panel-drag.ts` 是与框架无关的指针拖拽单例（侧栏最近标签、面板头都经它拖到 dockview 表面上），拖拽对象分 `narrator`（只有它能新建工作区或实体化成叙述者面板）与 `tool`（只在表面内重排，永不新建工作区）；另有 @dnd-kit 路径 `startDragManual/moveDrag/endDrag`（此时指针归 @dnd-kit 管）。
-- 独立窗口：任一 dock 面板可经 `window/panel-window.ts` 把规范化后的参数序列化进 `/windows/panel` 的 `d` 查询参数，`StandalonePanelWindow` 直接渲染面板内容组件而不是 dockview 适配器；描述符丢弃面板行 ID、一次性高亮请求和未知字段，新旧版本互相降级到共同字段，调试用 `mock` 面板不可打开（`panel-window.ts` 里对 `mock` 直接返回 null）。窗口是独立的 JS 环境，自带叙述者 WS 连接（`StandaloneWindowLayout` 自己不连）；它在没有令牌或会话丢失时跳 `/login`，临时的鉴权查询失败不会清掉会话。依赖 dock 的跨面板桥（聊天↔终端推送、详情上下文、文件引用发布）在窗口里缺席。
+- 独立窗口：任一 dock 面板可经 `window/panel-window.ts` 把规范化后的参数序列化进 `/windows/panel` 的 `d` 查询参数，`StandalonePanelWindow` 直接渲染面板内容组件而不是 dockview 适配器；描述符丢弃面板行 ID、一次性高亮请求和未知字段，新旧版本互相降级到共同字段，调试用 `mock` 面板不可打开（`panel-window.ts` 里对 `mock` 直接返回 null）。侧栏标签的「在窗口中打开」（`recentTabWindowHref`）：会话与子代理开聊天面板窗口，工作区开整个表面，项目开完整应用的项目页，团队开完整应用的协调者会话页并铺开团队列（`team-session-link.ts:teamSessionHref`，聊天窗口没有团队面板）。窗口是独立的 JS 环境，自带叙述者 WS 连接（`StandaloneWindowLayout` 自己不连）；它在没有令牌或会话丢失时跳 `/login`，临时的鉴权查询失败不会清掉会话。依赖 dock 的跨面板桥（聊天↔终端推送、详情上下文、文件引用发布）在窗口里缺席。
 - 手机端终端抽屉：`useMobileTerminalDrawerOpen` 打开抽屉前，若终端受支持且没有运行中的终端，先建一个名为 `Terminal 1` 的终端。
-- 通讯拓扑面板在会话 dock、工作区、手机抽屉与团队页共用同一内容组件。背景框表达通讯组内互发，框外实线只连接两个具体会话；拖动可建联系、移出通讯子树或恢复原通讯父边，不改变委派控制、任务结果回传、ACL 或团队归属。图和详情均提供按钮/键盘替代，窄容器纵向排布而不是缩小文字。
+- 通讯拓扑面板在会话 dock、工作区与手机抽屉共用同一内容组件（协调者自己的会话上用 team scope）。背景框表达通讯组内互发，框外实线只连接两个具体会话；拖动可建联系、移出通讯子树或恢复原通讯父边，不改变委派控制、任务结果回传、ACL 或团队归属。图和详情均提供按钮/键盘替代，窄容器纵向排布而不是缩小文字。
 - 通讯卡片状态图标与 RecentTabs 共用 `nav/RecentTabIcon.tsx`：主会话使用状态气泡，子代理使用机器人，颜色和 reasoning 等标记沿用原规则，状态与 substatus 通过拓扑 WS 更新。背景框优先显示团队名称，无团队时回退根会话标题。卡片仅一行“状态图标 + 叙述者名称”，不显示团队名或协调者/工作者/评审/助手标签；节点高 48px，仍保留 44px 拖动/操作触点。连线依据实际节点中心定位，图、关系列表和详情的组名使用同一投影。
 - 通讯图使用共享 narrator socket 的 `communication_snapshot` / `communication_delta`，以 subscriptionId、epoch、连续 seq 防旧帧/缺口；首次、重连和明确 resync 重新快照，不轮询。节点/边/字节和订阅预算在共享协议中定义，断线或撤权会清掉敏感投影并停用管理动作。
 - 手动建连的候选搜索与精确校验显式使用 `purpose=manual-connect`，按签入用户对两端的写权限，与建连事务一致；不把源会话执行账号的私有权限当作协作者限制，也不把这条连接当作 Agent Send 的新增 ACL。默认 @ 的执行约束与候选缓存保持分离。
@@ -75,12 +77,13 @@ verified_at: 3fbeb2c89e860709ef5aead024e133737967b3b8
 
 ## 从哪读起
 - `frontend/components/dockview/DockviewSurface.tsx`、`useDockviewDnd.ts`：通用表面与拖放接线。
-- `frontend/components/narrator/dock/`：`panels.tsx` 是组件表（chat、terminal、git、file、knowledge、outline、plugin 等，见 `dock-panel-types.ts`），`NarratorDockContext.tsx` 管打开/关闭工具面板。
+- `frontend/components/narrator/dock/`：`panels.tsx` 是组件表（chat、terminal、git、file、knowledge、outline、团队面板、plugin 等，见 `dock-panel-types.ts`），`NarratorDockContext.tsx` 管打开/关闭工具面板。
 - `frontend/components/narrator/workspace/`：`DockviewWorkspace.tsx`（保存与成员同步）、`dockview-layout.ts`（信封解析）、`DirectorLayout.tsx`。
 - `frontend/components/terminal/TerminalPanel.tsx`。
 
 ## 改它时
 - 加一种 dock 面板：在 `narrator/dock/dock-panel-types.ts` 登记类型，`dock/panels.tsx`（单会话）与 `workspace/panels.tsx`（工作区）各补组件表；要能弹出独立窗口还要让 `window/panel-window.ts` 的描述符与 `StandalonePanelWindow` 认得它。工作区里新增、关闭、拖入面板必须写成员行，`workspace/workspace-membership-wiring.guard.test.ts` 扫源码，漏写会失败。
+- 改 dock 的 WCO 让位：`dockview/dock-wco.test.ts`（linkedom，不用浏览器）、`dock-wco.browser.test.ts`（真实 dockview）与 `lib/wco-pages.browser.test.ts`（真实大纲页路由），后两个跑在真实 Chromium 里（`NF_TEST_CHROMIUM_PATH`）；`wco.css` 里 `.dv-groupview[data-nf-wco-below-controls]` 的规则被 `dock-wco.test.ts` 读源码断言。
 - 改拖放分区或关闭规则：`dockview/drop-intent.test.ts`、`panel-swap.test.ts`、`tab-close.test.ts`、`useDockviewDnd.test.ts`；改布局信封：`narrator-dock-layout.test.ts`、`workspace/dockview-layout.test.ts`，并先读服务端的版本与 409 规则（[工作区布局](../narrator/workspaces.md)），`WORKSPACE_LAYOUT_VERSION` 变了要处理旧信封。
 - 终端 WS 的退避与超时常量写在 `useTerminalWS.ts` 里，对应终端输出缓冲上限在 `TerminalPanel.tsx`；这些是协议行为，改前对照服务端 `/ws/terminal`（[终端运行时](../platform/terminal.md)）。
 

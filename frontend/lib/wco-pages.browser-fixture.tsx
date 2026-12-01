@@ -1,6 +1,7 @@
 /**
  * Browser fixture of the full-bleed and sticky pages under the Window Controls Overlay: the real
- * `/messages` and `/settings` routes and the bot page (`BotChatPage`), inside the app's shell laid
+ * `/messages`, `/settings` and Outline (`/outline/$spaceId/$blockId`, its dock) routes and the bot
+ * page (`BotChatPage`), inside the app's shell laid
  * out by its own CSS (`safe-area.css`: AppShell.Main is the one vertical scroller; `wco.css` with
  * the shell's two WCO drag strips above Main). The test server answers the few API reads they
  * make (`wco-pages.browser.test.ts`); `/settings` gets a tall stand-in page so it scrolls. The
@@ -8,6 +9,8 @@
  * the app's does (`AuthenticatedAppLayout`), and its sidebar takes the width a test asks for.
  */
 import "@mantine/core/styles.css";
+import "dockview-react/dist/styles/dockview.css";
+import "../components/dockview/theme.css";
 import "../styles/nav-collapsed.css";
 import "../styles/safe-area.css";
 import "../styles/wco.css";
@@ -34,8 +37,10 @@ import chatEn from "../locales/en/chat.json";
 import commonEn from "../locales/en/common.json";
 import narratorEn from "../locales/en/narrator.json";
 import navEn from "../locales/en/nav.json";
+import outlineEn from "../locales/en/outline.json";
 import settingsEn from "../locales/en/settings.json";
 import { Route as MessagesRouteImport } from "../routes/messages";
+import { Route as OutlineBlockRouteImport } from "../routes/outline/$spaceId/$blockId";
 import { Route as SettingsRouteImport } from "../routes/settings";
 import {
 	APP_SHELL_CLASSNAME,
@@ -54,6 +59,7 @@ await instance.use(initReactI18next).init({
 			common: commonEn,
 			narrator: narratorEn,
 			nav: navEn,
+			outline: outlineEn,
 			settings: settingsEn,
 		},
 	},
@@ -107,6 +113,11 @@ const settingsRoute = SettingsRouteImport.update({
 	path: "/settings",
 	getParentRoute: () => rootRoute,
 } as never);
+const outlineRoute = OutlineBlockRouteImport.update({
+	id: "/outline/$spaceId/$blockId",
+	path: "/outline/$spaceId/$blockId",
+	getParentRoute: () => rootRoute,
+} as never);
 const settingsPageRoute = createRoute({
 	getParentRoute: () => settingsRoute as never,
 	path: "/appearance",
@@ -125,6 +136,7 @@ const routeTree: AnyRoute = rootRoute.addChildren([
 	messagesRoute as AnyRoute,
 	(settingsRoute as AnyRoute).addChildren([settingsPageRoute as unknown as AnyRoute]),
 	botRoute,
+	outlineRoute as AnyRoute,
 ]);
 
 let root: Root | null = null;
@@ -159,22 +171,40 @@ export function open(path: string, sidebarWidth = 250): void {
 	);
 }
 
-/** Emulate the overlay as the team page fixture does (`team-page.browser-fixture.tsx:setWco`). */
+/**
+ * The overlay's API as the browser exposes it, read by the docks (`dockview/dock-wco.ts`) for the
+ * title bar's height; the pages read the attribute and the variables below.
+ */
+const overlay = Object.assign(new EventTarget(), {
+	visible: false,
+	rect: { x: 0, y: 0, width: 0, height: 0 },
+	getTitlebarAreaRect() {
+		return this.rect;
+	},
+});
+Object.defineProperty(navigator, "windowControlsOverlay", { value: overlay, configurable: true });
+
+/** Emulate the overlay: the window buttons on `side`, the strip `geometry.height` tall. */
 export function setWco(
 	side: "right" | null,
 	geometry: { height: number; inset: number } = { height: 33, inset: 138 },
 ): void {
 	const html = document.documentElement;
+	overlay.visible = !!side;
+	overlay.rect = side
+		? { x: 0, y: 0, width: window.innerWidth - geometry.inset, height: geometry.height }
+		: { x: 0, y: 0, width: 0, height: 0 };
 	if (!side) {
 		html.removeAttribute(WCO_ATTRIBUTE);
 		for (const name of ["--nf-wco-strip-height", "--nf-wco-inset-right", "--nf-wco-inset-left"])
 			html.style.removeProperty(name);
-		return;
+	} else {
+		html.style.setProperty("--nf-wco-strip-height", `${geometry.height}px`);
+		html.style.setProperty("--nf-wco-inset-right", `${geometry.inset}px`);
+		html.style.setProperty("--nf-wco-inset-left", "0px");
+		html.setAttribute(WCO_ATTRIBUTE, side);
 	}
-	html.style.setProperty("--nf-wco-strip-height", `${geometry.height}px`);
-	html.style.setProperty("--nf-wco-inset-right", `${geometry.inset}px`);
-	html.style.setProperty("--nf-wco-inset-left", "0px");
-	html.setAttribute(WCO_ATTRIBUTE, side);
+	overlay.dispatchEvent(new Event("geometrychange"));
 }
 
 export function count(selector: string): number {
@@ -313,4 +343,144 @@ export function belowBand(): { height: number; region: string } | null {
 		height: Math.round(Number.parseFloat(style.height)),
 		region: style.getPropertyValue("-webkit-app-region").trim(),
 	};
+}
+
+/**
+ * The Outline dock's tab strips with the tabs and close buttons in them: their boxes, marks, the
+ * drag region deciding each point, and whether a click at a control's centre reaches it.
+ */
+export function dockStrips(): {
+	top: number;
+	left: number;
+	right: number;
+	height: number;
+	row: boolean;
+	end: boolean;
+	below: boolean;
+	voidRegion: string;
+	voidUserDrag: string;
+	tabs: {
+		label: string;
+		top: number;
+		right: number;
+		bottom: number;
+		region: string;
+		draggable: boolean;
+		reached: boolean;
+		active: boolean;
+	}[];
+}[] {
+	const reached = (element: Element) => {
+		const rect = element.getBoundingClientRect();
+		const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+		return !!hit && (element === hit || element.contains(hit));
+	};
+	return [...document.querySelectorAll<HTMLElement>(".dv-tabs-and-actions-container")]
+		.filter((strip) => strip.getBoundingClientRect().height > 0)
+		.map((strip) => {
+			const rect = strip.getBoundingClientRect();
+			const blank = strip.querySelector(".dv-void-container");
+			return {
+				top: Math.round(rect.top),
+				left: Math.round(rect.left),
+				right: Math.round(rect.right),
+				height: Math.round(rect.height),
+				row: strip.hasAttribute("data-nf-titlebar-row"),
+				end: strip.hasAttribute("data-nf-titlebar-end"),
+				below: !!strip.closest("[data-nf-wco-below-controls]"),
+				voidRegion: blank ? regionOf(blank) : "none",
+				voidUserDrag: blank
+					? getComputedStyle(blank).getPropertyValue("-webkit-user-drag").trim()
+					: "",
+				tabs: [...strip.querySelectorAll<HTMLElement>(".dv-tab")].map((tab) => {
+					const box = tab.getBoundingClientRect();
+					return {
+						label: (tab.textContent ?? "").trim(),
+						top: Math.round(box.top),
+						right: Math.round(box.right),
+						bottom: Math.round(box.bottom),
+						region: regionOf(tab),
+						draggable: tab.draggable,
+						reached: reached(tab),
+						active: tab.classList.contains("dv-active-tab"),
+					};
+				}),
+			};
+		});
+}
+
+/** The centre of the dock's `index`th tab (in document order), for a real mouse click there. */
+export function tabCenter(index: number): { x: number; y: number } | null {
+	const tab = document.querySelectorAll<HTMLElement>(".dv-tab")[index];
+	if (!tab) return null;
+	const rect = tab.getBoundingClientRect();
+	return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+}
+
+/** Whether the shell's own WCO drag strip above Main is drawn, and its height. */
+export function shellStrip(): number {
+	const strip = document.querySelector(".nf-wco-main-strip");
+	return strip ? Math.round(strip.getBoundingClientRect().height) : 0;
+}
+
+/**
+ * Each drawn dock panel's content layer (dockview renders it outside its group, positioned over
+ * the group's content area) against that area: how far its top is off, in px (0: in place).
+ */
+export function overlayGaps(): number[] {
+	const areas = [...document.querySelectorAll<HTMLElement>(".dv-content-container")]
+		.map((element) => element.getBoundingClientRect())
+		.filter((rect) => rect.height > 0);
+	return [...document.querySelectorAll<HTMLElement>(".dv-render-overlay")]
+		.filter(
+			(layer) =>
+				getComputedStyle(layer).visibility !== "hidden" && layer.getBoundingClientRect().height > 0,
+		)
+		.map((layer) => {
+			const rect = layer.getBoundingClientRect();
+			const area = areas.find(
+				(candidate) =>
+					Math.abs(candidate.left - rect.left) < 1 && Math.abs(candidate.width - rect.width) < 1,
+			);
+			return area ? Math.round(rect.top - area.top) : Number.NaN;
+		});
+}
+
+/** The dock's tab-overflow buttons: box, drag region, and whether a click at the centre lands. */
+export function overflowControls(): {
+	top: number;
+	right: number;
+	bottom: number;
+	region: string;
+	reached: boolean;
+}[] {
+	return [...document.querySelectorAll<HTMLElement>(".dv-tabs-overflow-dropdown-root")]
+		.filter((element) => element.getBoundingClientRect().width > 0)
+		.map((element) => {
+			const rect = element.getBoundingClientRect();
+			const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+			return {
+				top: Math.round(rect.top),
+				right: Math.round(rect.right),
+				bottom: Math.round(rect.bottom),
+				region: regionOf(element),
+				reached: !!hit && (element === hit || element.contains(hit)),
+			};
+		});
+}
+
+/** The centre of the dock's vertical sash nearest `x` (between two side-by-side groups). */
+export function sashNear(x: number): { x: number; y: number } | null {
+	const sashes = [...document.querySelectorAll<HTMLElement>(".dv-sash")]
+		.map((sash) => sash.getBoundingClientRect())
+		.filter((rect) => rect.width > 0 && rect.height > rect.width);
+	sashes.sort((a, b) => Math.abs(a.left - x) - Math.abs(b.left - x));
+	const sash = sashes[0];
+	return sash ? { x: sash.left + sash.width / 2, y: sash.top + sash.height / 2 } : null;
+}
+
+/** The dock tab a click at (`x`, `y`) lands on: whether it is the active one, and its region. */
+export function hitTab(x: number, y: number): { active: boolean; region: string } | null {
+	const tab = document.elementFromPoint(x, y)?.closest<HTMLElement>(".dv-tab");
+	return tab ? { active: tab.classList.contains("dv-active-tab"), region: regionOf(tab) } : null;
 }
