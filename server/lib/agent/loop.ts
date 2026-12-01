@@ -450,6 +450,8 @@ function emptyResponseEvidence(signals: EmptyResponseSignals): string {
 }
 
 /** Max retries specifically for empty responses (request succeeded but no content). */
+/** Rebuilds of a prepared request whose admission lost to a concurrent history write. */
+const MAX_ADMISSION_REPREPARES = 3;
 const MAX_EMPTY_RESPONSE_RETRIES = 3;
 
 /**
@@ -5141,7 +5143,17 @@ async function* agentLoopInMetadataSnapshot(
 				// Reflection and legacy configurations may have no prefix/history hook.
 				// Every attempt still needs durable identity before dispatch. Keep this
 				// outside transport retry handling: a failed admission is not an API error.
-				await config.beforeProviderRequest?.();
+				// A request prepared before a concurrent history/identity write is rebuilt
+				// from current history and admitted again, rather than ending the turn.
+				for (let reprepares = 0; ; reprepares++) {
+					const admission = await config.beforeProviderRequest?.();
+					if (!admission) break;
+					if (!config.rebuildRequestHistory || reprepares >= MAX_ADMISSION_REPREPARES)
+						throw admission.reprepare;
+					applyHistoryReplacement(await config.rebuildRequestHistory(), {
+						sameUpstreamSession: false,
+					});
+				}
 				const requestServiceTier = config.resolveServiceTier
 					? await config.resolveServiceTier({
 							provider: effectiveProvider,

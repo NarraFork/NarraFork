@@ -10,9 +10,11 @@ import {
 	sqliteContextQuery,
 } from "../context-composition-history";
 import {
+	adoptPersistedConversationIdentity,
 	claimConversationIdentity,
 	createConversationIdentityStore,
 	ensureConversationIdentityPersisted,
+	isConversationIdentityChanged,
 } from "../narrator-conversation-identity";
 import {
 	type ActiveNarrator,
@@ -209,6 +211,52 @@ test("production admission rejects a displaced or aborted session before touchin
 	} finally {
 		activeNarrators.delete("not-current");
 	}
+});
+
+test("a claim lost to an uncooperative identity clear is recovered by adopting, not repeated forever", async () => {
+	// A history writer cleared the durable identity without resetting this session's
+	// baseline (only compact/revert call resetActiveUpstreamSession).
+	await seed(sqliteContextQuery(sqlite), "cleared-elsewhere", null);
+	const active = {
+		alive: true,
+		conversationId: "live-key",
+		_persistedConversationId: "pre-edit-key",
+		abortController: new AbortController(),
+	} as ActiveNarrator;
+	activeNarrators.set("cleared-elsewhere", active);
+	try {
+		const lost = await ensureConversationIdentityPersisted("cleared-elsewhere", active).catch(
+			(error: unknown) => error,
+		);
+		expect(isConversationIdentityChanged(lost)).toBe(true);
+		// Without adoption every later claim would lose the same way.
+		await expect(ensureConversationIdentityPersisted("cleared-elsewhere", active)).rejects.toThrow(
+			"Conversation identity changed",
+		);
+		await adoptPersistedConversationIdentity("cleared-elsewhere", active);
+		expect(active._persistedConversationId).toBeNull();
+		// The cleared identity means the upstream session must not be continued.
+		expect(active._resetUpstreamSessionOnNextRequest).toBe(true);
+		expect(await ensureConversationIdentityPersisted("cleared-elsewhere", active)).toBe("live-key");
+		const store = createConversationIdentityStore(sqliteContextQuery(sqlite));
+		expect((await store.read("cleared-elsewhere")).conversationId).toBe("live-key");
+	} finally {
+		activeNarrators.delete("cleared-elsewhere");
+	}
+});
+
+test("adoption refuses a displaced session", async () => {
+	await seed(sqliteContextQuery(sqlite), "displaced-adopt", null);
+	const active = {
+		alive: true,
+		conversationId: "live-key",
+		_persistedConversationId: "stale",
+		abortController: new AbortController(),
+	} as ActiveNarrator;
+	await expect(adoptPersistedConversationIdentity("displaced-adopt", active)).rejects.toThrow(
+		"Conversation identity changed",
+	);
+	expect(active._persistedConversationId).toBe("stale");
 });
 
 test("PostgreSQL: first-send identity and revision CAS survive independent connections", async () => {

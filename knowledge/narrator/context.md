@@ -48,7 +48,7 @@ keywords:
   - api_conversation_id
   - model_history_revision
 status: draft
-verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
+verified_at: 337c9c0e01668d0abf170925f7a1f48be943f88f
 ---
 # 上下文与压缩
 
@@ -72,6 +72,7 @@ verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
 - 压缩状态消息：`status` 为 compacting / compacted / failed，`mode` 为 blocking / background，`trigger` 为 manual / background / context_overflow / reasoning_only / retry，最多保留 10 次尝试、错误文本 2000 字符（`shared/compact-message.ts`）。
 - 压缩详情实时流：`GET /api/narrators/:id/compact/:messageId/live`（SSE，带 `outputOffset` 等偏移参数），前端 `consumeCompactLiveStream` 只在压缩详情弹窗打开时消费，缓冲上限 64000 字符。
 - 对话身份：`narrators.api_conversation_id` 由 `claimConversationIdentity` 以 `model_history_revision` 做乐观比对后写入，比对失败报 409 `CONVERSATION_IDENTITY_CHANGED`；须在叙述者变更准入内、任何 provider 请求之前完成，不轮换前缀纪元（`narrator-conversation-identity.ts`）。
+  - 比对失败的含义是「这份请求是在一次历史/身份写入之前准备的」，处理是重新准备而不是让这一轮报错：`preparePrefixRequest` 捕获后调用 `adoptRequestIdentity`（`adoptPersistedConversationIdentity`：把库里当前的身份采纳为本会话的写回基线并置 `_resetUpstreamSessionOnNextRequest`，等同协作写入方调用的 `resetActiveUpstreamSession`），再重读历史并重新认领，最多 `CONVERSATION_IDENTITY_REPREPARE_ATTEMPTS`（3）次；每次请求前的 `beforeProviderRequest` 失败时返回 `{ reprepare }`，`loop.ts` 用 `rebuildRequestHistory` 在新的上游会话上重建请求再准入，最多 3 次，没有重建钩子（反思等）或仍失败才抛出。认领本身照旧拒绝发送写入前准备的请求；被替换掉的会话对象（`activeNarrators` 已非本对象）采纳也会拒绝。
 - 压缩后的占用估计：`estimateNarratorBuildHistoryTokens` 用与主循环相同的构建历史与系统提示路径估算下一次请求的 prompt 规模，仅作显示用的临时值，超时 10 秒（`narrator-history-token-estimate.ts`）。
 - 摘要模型不可用：轻量 runtime 设置接口的 `summaryModelAvailable === false` 且已配置摘要模型时，管理员会看到摘要模型选择弹窗；非管理员或向导未完成时不弹（`frontend/components/settings/SummaryModelPickerHost.tsx`、`SummaryModelPickerModal.tsx`）。
 - `ContextAsk` 工具：只读，`id` 指向可访问的子代理（主叙述者查子代理，子代理查同队兄弟），最多 8 个问题、每个 ≤ 2000 字符，不传问题则给状态摘要（`lib/agent/tools/context-ask.ts`）。查找是历史的：精确 id 能点到已归档成员；名字同时命中活着的和已归档的成员时报歧义，不猜。团队外的精确 id 与不存在的会话同一句回复，不带对方标题。

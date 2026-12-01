@@ -136,7 +136,11 @@ import {
 } from "../narrator-buffer";
 import { runCustomCompact, runPlanCompact } from "../narrator-compact";
 import { freezeNarratorContextComposition } from "../narrator-context-composition";
-import { ensureConversationIdentityPersisted } from "../narrator-conversation-identity";
+import {
+	adoptPersistedConversationIdentity,
+	ensureConversationIdentityPersisted,
+	isConversationIdentityChanged,
+} from "../narrator-conversation-identity";
 import { currentCompactMessageId } from "../narrator-epochs";
 import {
 	clearStreamingSnapshot,
@@ -1484,6 +1488,7 @@ export async function runAgentLoopUnlocked(
 				ensureRequestIdentity: async () => {
 					await ensureConversationIdentityPersisted(narratorId, active);
 				},
+				adoptRequestIdentity: () => adoptPersistedConversationIdentity(narratorId, active),
 				getModel: () => resolved.model,
 				getProvider: () => resolved.provider,
 				signal: active.abortController.signal,
@@ -1691,6 +1696,7 @@ export async function runAgentLoopUnlocked(
 				ensureRequestIdentity: async () => {
 					await ensureConversationIdentityPersisted(narratorId, active);
 				},
+				adoptRequestIdentity: () => adoptPersistedConversationIdentity(narratorId, active),
 				// UI changes update active first; only the loop's model-switch boundary
 				// updates config and the adapter that will send this prepared request.
 				getModel: () => config.model,
@@ -2001,7 +2007,14 @@ export async function runAgentLoopUnlocked(
 			let afterToolsInput: { history: unknown[]; content: string; mailbox: boolean } | undefined;
 			const config: import("../../lib/agent").AgentConfig = {
 				beforeProviderRequest: async () => {
-					await ensureConversationIdentityPersisted(narratorId, active);
+					try {
+						await ensureConversationIdentityPersisted(narratorId, active);
+					} catch (error) {
+						// The prepared request predates a history/identity write. Ask the loop to
+						// rebuild it from current history (which adopts and claims again).
+						if (isConversationIdentityChanged(error)) return { reprepare: true };
+						throw error;
+					}
 				},
 				// Freeze this logical run's segment across every retry/compact pass.
 				executionSegmentId: run?.executionSegmentId,

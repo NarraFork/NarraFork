@@ -17,12 +17,19 @@ export interface ConversationIdentitySnapshot {
 
 type LiveIdentity = Pick<ActiveNarrator, "conversationId" | "_persistedConversationId">;
 
+const IDENTITY_CHANGED = "CONVERSATION_IDENTITY_CHANGED";
+
 function moved(): AppError {
 	return new AppError(
 		"Conversation identity changed during request preparation; prepare again",
 		409,
-		"CONVERSATION_IDENTITY_CHANGED",
+		IDENTITY_CHANGED,
 	);
+}
+
+/** The claim lost to a concurrent history/identity write: re-prepare, do not fail the turn. */
+export function isConversationIdentityChanged(error: unknown): boolean {
+	return error instanceof AppError && error.code === IDENTITY_CHANGED;
 }
 
 /** Two indexed, one-row operations, using the existing cross-backend query adapter.
@@ -93,30 +100,60 @@ export async function claimConversationIdentity(
 	return next;
 }
 
+async function productionStore() {
+	const database = await import("../db");
+	let query: ContextQuery;
+	if (database.activeDatabaseBackend === "postgres") {
+		if (!database.postgresRuntime) throw new AppError("PostgreSQL runtime is not connected", 503);
+		query = postgresContextQuery(database.postgresRuntime.client.sql);
+	} else {
+		query = sqliteContextQuery(database.sqlite);
+	}
+	return createConversationIdentityStore(query);
+}
+
+function currentGuard(narratorId: string, active: ActiveNarrator) {
+	return () => {
+		active.abortController.signal.throwIfAborted();
+		if (!active.alive || activeNarrators.get(narratorId) !== active) throw moved();
+	};
+}
+
 /** Production entry: share the short admission used by history/ownership mutations. */
 export async function ensureConversationIdentityPersisted(
 	narratorId: string,
 	active: ActiveNarrator,
 ): Promise<string> {
 	return withNarratorMutationAdmission(narratorId, async () => {
-		const assertCurrent = () => {
-			active.abortController.signal.throwIfAborted();
-			if (!active.alive || activeNarrators.get(narratorId) !== active) throw moved();
-		};
+		const assertCurrent = currentGuard(narratorId, active);
 		assertCurrent();
-		const database = await import("../db");
-		let query: ContextQuery;
-		if (database.activeDatabaseBackend === "postgres") {
-			if (!database.postgresRuntime) throw new AppError("PostgreSQL runtime is not connected", 503);
-			query = postgresContextQuery(database.postgresRuntime.client.sql);
-		} else {
-			query = sqliteContextQuery(database.sqlite);
-		}
-		return claimConversationIdentity(
-			createConversationIdentityStore(query),
-			narratorId,
-			active,
-			assertCurrent,
-		);
+		return claimConversationIdentity(await productionStore(), narratorId, active, assertCurrent);
 	});
 }
+
+/**
+ * The step that makes "prepare again" possible after a lost claim. A history writer
+ * (compact, revert, message edit/delete) clears or replaces the durable identity to say
+ * "what was sent upstream no longer matches history". Writers that hold this session
+ * update its baseline themselves (`resetActiveUpstreamSession`); for any that did not,
+ * a claim against the stale baseline fails forever. Adopting the durable value as the
+ * baseline, with a fresh upstream session, is exactly that cooperative reset. The caller
+ * must then rebuild the request from current history before claiming again: the claim
+ * still refuses to send a request prepared before the write.
+ */
+export async function adoptPersistedConversationIdentity(
+	narratorId: string,
+	active: ActiveNarrator,
+): Promise<void> {
+	await withNarratorMutationAdmission(narratorId, async () => {
+		const assertCurrent = currentGuard(narratorId, active);
+		assertCurrent();
+		const durable = await (await productionStore()).read(narratorId);
+		assertCurrent();
+		active._persistedConversationId = durable.conversationId;
+		active._resetUpstreamSessionOnNextRequest = true;
+	});
+}
+
+/** Lost claims re-prepared before the conflict is reported; each one re-reads history. */
+export const CONVERSATION_IDENTITY_REPREPARE_ATTEMPTS = 3;

@@ -3,6 +3,7 @@ import { contextUpdateOf } from "@shared/prefix-context";
 import { z } from "zod/v4";
 import { db } from "../../db";
 import { narrators } from "../../db/schema";
+import { AppError } from "../../lib/errors";
 import { generateId } from "../../lib/id";
 import { logger } from "../../lib/logger";
 import {
@@ -410,5 +411,86 @@ describe("shared prefix request preparation", () => {
 			expect(source).not.toContain("await reconcileEpoch({");
 			expect(source).not.toContain("Model history preparation exceeded 10s budget");
 		}
+	});
+});
+
+describe("lost identity claims are prepared again", () => {
+	const lostClaim = () =>
+		new AppError(
+			"Conversation identity changed during request preparation; prepare again",
+			409,
+			"CONVERSATION_IDENTITY_CHANGED",
+		);
+	const base = (narratorId: string) => ({
+		narratorId,
+		locale: "en" as const,
+		getModel: () => "claude-sonnet-4",
+		getProvider: () => provider,
+	});
+
+	test("adopts, rereads history and claims again instead of failing the turn", async () => {
+		const narratorId = await narrator();
+		const order: string[] = [];
+		const read = spyOn(narratorService, "getModelHistorySinceLastCompact");
+		try {
+			let claims = 0;
+			const prepared = await preparation.preparePrefixRequest({
+				...base(narratorId),
+				ensureRequestIdentity: async () => {
+					order.push(`claim@${read.mock.calls.length}`);
+					if (++claims === 1) throw lostClaim();
+				},
+				adoptRequestIdentity: async () => {
+					order.push("adopt");
+				},
+			});
+			expect(prepared.sourceMessages).toEqual([]);
+			// The second claim follows a fresh history read: no pre-write request is sent.
+			expect(order).toEqual(["claim@1", "adopt", "claim@2"]);
+		} finally {
+			read.mockRestore();
+		}
+	});
+
+	test("still reports the conflict without an adopter or after repeated losses", async () => {
+		const narratorId = await narrator();
+		await expect(
+			preparation.preparePrefixRequest({
+				...base(narratorId),
+				ensureRequestIdentity: async () => {
+					throw lostClaim();
+				},
+			}),
+		).rejects.toThrow("Conversation identity changed");
+		let adopts = 0;
+		await expect(
+			preparation.preparePrefixRequest({
+				...base(narratorId),
+				ensureRequestIdentity: async () => {
+					throw lostClaim();
+				},
+				adoptRequestIdentity: async () => {
+					adopts++;
+				},
+			}),
+		).rejects.toThrow("Conversation identity changed");
+		expect(adopts).toBe(3);
+	});
+
+	test("other claim failures are not retried", async () => {
+		const narratorId = await narrator();
+		let adopts = 0;
+		await expect(
+			preparation.preparePrefixRequest({
+				...base(narratorId),
+				ensureRequestIdentity: async () => {
+					throw new Error("storage unavailable");
+				},
+				adoptRequestIdentity: async () => {
+					adopts++;
+				},
+			}),
+		).rejects.toThrow("storage unavailable");
+		expect(adopts).toBe(0);
 	});
 });

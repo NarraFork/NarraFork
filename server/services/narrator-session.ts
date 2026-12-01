@@ -3401,6 +3401,8 @@ export interface ContextManagementOptions {
 	locale: Locale;
 	getReplyContext?: () => ReplyContext;
 	ensureRequestIdentity?: () => Promise<void>;
+	/** Adopt the durable identity after a lost claim so preparation can start over. */
+	adoptRequestIdentity?: () => Promise<void>;
 	/** Dynamic getter for the current model (supports mid-loop model switching) */
 	getModel: () => string;
 	/** Dynamic getter for the current provider (supports mid-loop model switching) */
@@ -3505,6 +3507,7 @@ export function buildContextManagementHooks(opts: ContextManagementOptions): {
 				preparation,
 				getReplyContext: opts.getReplyContext,
 				ensureRequestIdentity: opts.ensureRequestIdentity,
+				adoptRequestIdentity: opts.adoptRequestIdentity,
 				getModel,
 				getProvider,
 				signal,

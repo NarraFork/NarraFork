@@ -238,6 +238,47 @@ describe("service tier snapshots at real provider request boundaries", () => {
 		expect(requests).toHaveLength(0);
 	});
 
+	test("a lost identity claim rebuilds the request on a fresh upstream session, then sends", async () => {
+		const order: string[] = [];
+		let admissions = 0;
+		await drain(
+			config({
+				beforeProviderRequest: async () => {
+					order.push("admission");
+					if (++admissions === 1) return { reprepare: new Error("identity moved") };
+				},
+				rebuildRequestHistory: async () => {
+					order.push("rebuild");
+					return { history: [], rows: [] };
+				},
+			}),
+		);
+		expect(order).toEqual(["admission", "rebuild", "admission"]);
+		expect(requests).toHaveLength(1);
+		expect(requests[0]?.params.resetUpstreamSession).toBe(true);
+	});
+
+	test("a lost identity claim without a rebuild hook, or repeatedly, sends nothing", async () => {
+		const lost = new Error("identity moved");
+		await expect(
+			drain(config({ beforeProviderRequest: async () => ({ reprepare: lost }) })),
+		).rejects.toBe(lost);
+		let rebuilds = 0;
+		await expect(
+			drain(
+				config({
+					beforeProviderRequest: async () => ({ reprepare: lost }),
+					rebuildRequestHistory: async () => {
+						rebuilds++;
+						return { history: [], rows: [] };
+					},
+				}),
+			),
+		).rejects.toBe(lost);
+		expect(rebuilds).toBe(3);
+		expect(requests).toHaveLength(0);
+	});
+
 	test("resolver failure fails closed outside provider retry handling", async () => {
 		const events: AgentEvent[] = [];
 		let resolutions = 0;
