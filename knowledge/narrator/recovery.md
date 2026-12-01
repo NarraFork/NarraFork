@@ -37,7 +37,7 @@ keywords:
   - rewindHistoryForRetry
   - keepMessageIds
 status: draft
-verified_at: 4ab684e28
+verified_at: 44602af43
 ---
 # 中断与恢复
 
@@ -60,6 +60,7 @@ verified_at: 4ab684e28
     - 当前输入的选取（`findCurrentSenderMessage`）也跳过通知，所以重试后被保留的通知不会让原提示被当成未持久化的输入再发一次（见[提示词与注入](prompts.md)）。
     - 重试删除目标之后的行时保留它们（`narrator-session.ts:retryKeptHostRowIds` 读目标之后最多 200 行 `sys`/`user`，`deleteMessagesAfter` 的 `keepMessageIds` 让范围删除跳过这些 ref），被丢弃的输出照删；团队变更和工具声明仍然成立，`rebaselineRequests` 仍能读到通知。
     - 测试：`shared/__tests__/continue-tail.test.ts`、`vlist-tail-meta.test.ts`、`project-teams-upgrade.test.ts`（`rewindHistoryForRetry` 是重试的历史步骤，导出给测试）。新增不唤醒的说明类注入，若不该让人点“继续”，把来源加进 `NON_TURN_INJECTION_SOURCES`。
+- 停驻中的运行点“继续”：被接管（`awaitRunHold`）或等待自己发起的后台工作唤醒（`awaitPendingWake`）的运行保留执行 owner 但处于挂起，状态为 idle、`isLoopRunning` 为假，所以 `/continue` 的运行中判定放行；此时路由不走子代理恢复或新循环，而是把本地化的“继续”经 `acceptUserMessage` 排队并唤醒同一个运行（`server/routes/narrators.ts` 的 `isExecutionSuspended` 分支），与直接发消息一致。测试：`server/services/__tests__/continue-parked-run.test.ts`。
 - 重试规则关键词：错误卡片显示的是带 `Error: ` / `[Error] ` 前缀的装饰串，而规则匹配用原始 provider 消息，所以“标记为可重试”预填的关键词先经 `stripErrorDisplayPrefix` 去前缀（`shared/retry-rule-keyword.ts`，设置路由、`RetryRuleModal`、`lib/agent/error-handling.ts` 共用）。
 - 权限闸恢复：重启后重新执行工具前先快照持久化的权限行（`PersistedRecoveryGate`），`isRecoveredHumanPermission` 判断这条是否还在等真人决定（已开始执行或已决定则否；有反思记录时只有 `plan_reflection` 且 `awaiting_user` 才算），快照经 `WeakMap` 绑定到权限选项，不进入工具输入或公开配置（`lib/agent/recovery-gate.ts`）。
 - 工具续接记录 `narrator_tool_continuations`：每个工具调用最多一条，`kind` 为 deferred_tool / pending_permission / foreground_agent / background_agent / await_agent / send_await，`state` 为 paused / waiting / resuming / completed / failed / cancelled；恢复阶段记在 `payloadJson.recoveryPhase`（result_written / owner_continuation_pending / owner_continuation_started）（`schema.ts`、`tool-continuation-service.ts`）。冷启动接管的维护权检查与整体重启恢复流程属于 [实例锁、完整性与重启恢复](../platform/instance-recovery.md)；`recovery-handoff.ts`（恢复源清单，≤64 个源、≤10000 个目标、≤4 MiB）与 `recovery-observation.ts`（恢复前后的状态比对）是它的数据通道，本节只引用，未逐行核对。

@@ -3586,6 +3586,28 @@ narratorRoutes.post("/:id/continue", async (c) => {
 	};
 	const replyInUserLanguage = await getUserReplyInLanguage(userId);
 	const humanReplyContext = { locale, replyInUserLanguage };
+
+	// A run parked between turns (held by the user, or a delivering run waiting for
+	// the work it started) keeps its execution owner while executing nothing, so the
+	// status is idle and the guard above admits the click. That owner is the one that
+	// must continue: a fresh loop or the subagent-recovery stage cannot claim it and
+	// would reject the click as "already running". Continue is therefore delivered as
+	// input to that same run — exactly what a typed message does — and wakes it.
+	if (isExecutionSuspended(id)) {
+		const accepted = await acceptUserMessage(id, getToolMessage("userContinue", locale), {
+			humanReplyContext,
+			locale,
+			replyInUserLanguage,
+			userId,
+		});
+		await dismissRecoveryMessage();
+		return c.json({
+			ok: true,
+			...(accepted.buffered ? { buffered: true } : {}),
+			deletedMessageIds: recoveryMessageId ? [recoveryMessageId] : [],
+		});
+	}
+
 	const { manuallyResumeRestartRecovery } = await import("../services/restart-recovery-service");
 	if (await manuallyResumeRestartRecovery(id, humanReplyContext)) {
 		await dismissRecoveryMessage();
