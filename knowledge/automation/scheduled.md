@@ -6,6 +6,7 @@ anchors:
   - server/services/scheduled-task-service.ts
   - server/services/scheduled-task-scheduler.ts
   - server/services/scheduled-task-cleanup.ts
+  - server/services/execution-device-target.ts
   - server/routes/scheduled-tasks.ts
   - server/db/schema.ts
   - frontend/hooks/useScheduledTasks.ts
@@ -29,16 +30,18 @@ keywords:
   - 断路器
   - ScheduledTask 工具
   - runContext
+  - deviceId
+  - 执行设备
   - 定时
 status: draft
-verified_at: b32cbeb47a03646544a39986dbca4282162d63e4
+verified_at: 449b61452
 ---
 # 定时任务
 
 按 cron 表达式周期性地启动（或复用）一个叙述者并注入提示词，无人值守运行。任务存在 `scheduled_tasks` 表，每次运行写一行 `scheduled_task_runs`。
 
 ## 关键规则
-- 存储：cron（5 或 6 段）、可选 IANA 时区（空则服务器本地时间）、`prompt`/`systemPrompt`/`model`、`permissionMode`（默认 `bypassPermissions`）、`runContext`（`standalone | project`）、`narratorMode`（`new | reuse`）、`cleanupPolicy`（默认 `{mode:"none"}`）、`lastStatus`（`success | failed | skipped`）（`schema.ts:scheduledTasks`）。
+- 存储：cron（5 或 6 段）、可选 IANA 时区（空则服务器本地时间）、`prompt`/`systemPrompt`/`model`、`permissionMode`（默认 `bypassPermissions`）、`runContext`（`standalone | project`）、`deviceId`（空 = 本服务器）、`narratorMode`（`new | reuse`）、`cleanupPolicy`（默认 `{mode:"none"}`）、`lastStatus`（`success | failed | skipped`）（`schema.ts:scheduledTasks`）。
 - 调度器每 30s 轮询一次到期任务（`enabled` 且 `nextRunAt <= now`），并发触发各任务；上一轮未结束、已停止或关机围栏生效时跳过本轮（`scheduled-task-scheduler.ts:tick`）。`stopScheduledTaskScheduler` 是 async：等启动恢复和进行中的 tick 结束。
 - 任务读取（`get`、`list`、`listRuns`、`principalForTask`、`launchNarrator` 查项目）走读 Worker（`readQuery`，`worker-required`，不回退主线程）；`listDue` 按 id keyset 分页（每页 100），`recoverOnStartup` 每页 200（`collectKeysetRows`）。
 - 启动时只重新计算下次触发时间，不补跑错过的任务（`recoverOnStartup`）。
@@ -48,6 +51,9 @@ verified_at: b32cbeb47a03646544a39986dbca4282162d63e4
 - “成功”仅表示已派发，不代表 loop 结束；目标叙述者已在运行则记 `skipped`；project 模式缺 projectId 或项目不存在也是 `skipped`（`launchNarrator`）。
 - 断路器：同一任务连续失败 5 次自动置 `enabled=false`；计数在内存中，重启清零（`CIRCUIT_BREAKER_THRESHOLD`）。
 - 运行身份是创建者，按其当前角色实时判定权限；无创建者则按最小权限（`principalForTask`）。reuse 模式只在叙述者对该身份可写且未归档时复用，否则新建。
+- 运行设备：`device_id` 为空表示本服务器（与 `narrators.default_device_id` 同约定，写入时 `"local"` 归一为 null）。保存时按“生效目标是否变化”校验，而不是按提交字段：编辑器每次提交整份表单，若按字段存在就校验，设备离线后连改 prompt 都存不下来。变化时先按保存者身份校验项目写权限（`assertTaskProjectWritable`），再由 `resolveTaskRunTarget` 校验设备对**保存者与创建者都**可见且在线（运行时以创建者身份解析设备，只对保存者可见的机器会让每次运行都被跳过），远端还要求 `cwd` 是该设备上的绝对目录并通过设备侧 stat（目录只 stat 一次）；校验逻辑与新建会话共用 `execution-device-target.ts`（`resolveCreationDevice`、`resolveRemoteCreationCwd`）。请求里的设备 slug 会归一成规范 id 再存储：连接注册表按 id 打开设备，存 slug 会让之后的每次运行都像“设备离线”。`update` 用实际操作者（`actorUserId`，来自路由或工具调用者）而不是创建者做这些校验，避免非 owner 编辑时借用创建者的设备/项目权限。
+- 运行时重新解析设备：不存在或离线一律记 `skipped`（不是 `failed`，否则连续失败会被断路器自动禁用任务）；远端缺目录、路径语法不符或目录已消失同样 `skipped`。远端不会回落到本服务器 home 或项目目录。reuse 记住的叙述者在“设备不同”或“同一设备上会话目录与任务目录不同”时都不复用（比较的是运行时解析后的目录，远端 stat 可能把符号链接换成真实目标；用配置原串比较会让每次运行都新建会话），新建并把 `reuseNarratorId` 换成新会话（工具路由按会话工作区解析相对路径，复用旧目录会跑错地方）；`update` 改设备也会直接清空 `reuseNarratorId`。
+- 前端：表单先选设备再选目录，目录控件复用新建会话的 `DeviceDirectoryModal`/`deviceSelectData`/`useWorkspaceDevices`（本地仍用 `DirectoryPicker`）；`REMOTE_BUILD` 下不提供设备选择。列表与详情页显示执行器名称。
 - 运行历史按 `createdAt` 游标分页（`LIMIT n+1`，不做 COUNT）；列表最多 500 条（`listRuns`、`LIST_MAX`）。
 - 清理策略是任务级、需显式开启的破坏性保留；每次运行结束后尝试清理，失败只告警；设置 `cleanupPolicy` 与手动 `POST /:id/cleanup` 仅限创建者或管理员（`routes/scheduled-tasks.ts`、`scheduled-task-cleanup.ts`，每次扫描根上限 `TASK_CLEANUP_ROOT_LIMIT=10`）。
 - 路由 `/api/scheduled-tasks`：列表、读取、创建、更新、`/toggle`、`/run`、`/runs`、`/cleanup`、删除。
@@ -60,10 +66,12 @@ verified_at: b32cbeb47a03646544a39986dbca4282162d63e4
 - `server/services/scheduled-task-service.ts`：`scheduledTaskService`（CRUD、`runTask`、`launchNarrator`）。
 - `server/services/scheduled-task-scheduler.ts`：轮询器。
 - `server/services/scheduled-task-cleanup.ts`：任务产出叙述者的保留与清理。
+- `server/services/execution-device-target.ts`：创建设备与远端目录校验，HTTP 创建路由与定时任务共用。
 
 ## 改它时
 - 加任务字段：`schema.ts:scheduledTasks` → `bun run db:generate`，`validators/scheduled-tasks.ts`、`routes/scheduled-tasks.ts`、前端 `lib/api/scheduled-tasks.ts` 与创建/详情页一起改；表要进数据导入导出时看 `data-portability.ts`（是否包含这两张表：未核实）。
 - 改调度节奏（30s 轮询）、断路器阈值（5 次）或启动恢复：`scheduled-task-scheduler.ts`、`scheduled-task-service.ts`；`scheduled-task-principal.test.ts`、`scheduled-task-cleanup.test.ts`、`scheduled-task-list-cap.test.ts` 会断言身份判定、清理和列表上限。
+- 改运行设备或目录语义：`scheduled-task-service.ts` 的 `resolveTaskRunTarget`/`launchNarrator` 与 `execution-device-target.ts` 一起改（HTTP 创建会话共用后者）；`scheduled-task-device.test.ts` 断言“设备离线/不存在/目录失效 → skipped 且不建会话”、slug 存规范 id、离线设备仍可改无关字段、按编辑者身份校验、reuse 跨设备或跨目录不复用。别把设备不可用改成 `failed`，也别把“按字段存在”改成校验条件。
 - 不变量：错过的任务启动时不补跑；`runTask` 按任务 id 加锁；自动运行必须靠认领写判定是否执行；“成功”只代表已派发；清理策略默认 `none`，只有创建者或管理员能设。
 
 ## 相关

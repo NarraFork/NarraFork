@@ -1727,6 +1727,59 @@ describe("executeTool execution target freeze", () => {
 		expect(persisted).toBe(false);
 	});
 
+	test("a project-scoped default device is authorized even when not injected", async () => {
+		setRemoteBackendResolver((deviceId) =>
+			deviceId === remoteBackend.deviceId ? remoteBackend : null,
+		);
+		let permissionCalled = false;
+		const result = await executeTool(
+			{ toolUseId: "tool-target-authorized-default", name: "Read", input: { file_path: "x" } },
+			{
+				...makeConfig(async () => {
+					permissionCalled = true;
+					return { behavior: "allow" };
+				}),
+				defaultDeviceId: remoteBackend.deviceId,
+				// Injection and authorization are separate questions: a project-scoped
+				// device is authorized for the project's sessions but is not named to the
+				// model by default, so it is absent from `availableDevices` while still
+				// being a legal execution target.
+				availableDevices: [],
+				authorizedDevices: [availableRemote],
+			},
+		);
+
+		expect(permissionCalled).toBe(true);
+		expect(result.output).not.toContain("not authorized for this narrator session");
+	});
+
+	test("an authorized set that omits the device still refuses the call", async () => {
+		setRemoteBackendResolver((deviceId) =>
+			deviceId === remoteBackend.deviceId ? remoteBackend : null,
+		);
+		let permissionCalled = false;
+		const result = await executeTool(
+			{
+				toolUseId: "tool-target-authorized-empty",
+				name: "Read",
+				input: { file_path: "x", device: remoteBackend.deviceId },
+			},
+			{
+				...makeConfig(async () => {
+					permissionCalled = true;
+					return { behavior: "allow" };
+				}),
+				// The wider injected list must never substitute for authorization.
+				availableDevices: [availableRemote],
+				authorizedDevices: [],
+			},
+		);
+
+		expect(result.isError).toBe(true);
+		expect(result.output).toContain("not authorized for this narrator session");
+		expect(permissionCalled).toBe(false);
+	});
+
 	test("rejects a stale session default even when its resolver is online", async () => {
 		setRemoteBackendResolver((deviceId) =>
 			deviceId === remoteBackend.deviceId ? remoteBackend : null,

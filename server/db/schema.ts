@@ -6610,6 +6610,10 @@ export const scheduledTasks = sqliteTable(
 		runContext: text("run_context", { enum: ["standalone", "project"] })
 			.notNull()
 			.default("standalone"),
+		// Execution device (null → this server, the same convention as
+		// `narrators.default_device_id`). A remote id makes `cwd` a path on THAT machine,
+		// which is why it is checked against the device's own grammar at run time.
+		deviceId: text("device_id"),
 		// Working directory (null → the project directory in project mode, else home).
 		cwd: text("cwd"),
 		// project mode: target project.
