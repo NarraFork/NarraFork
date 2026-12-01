@@ -112,7 +112,7 @@ export function getTestDb(filename = ":memory:") {
 	schemaTemplate ??= buildSchemaTemplate();
 	let sqlite: Database;
 	if (filename === ":memory:") {
-		sqlite = Database.deserialize(schemaTemplate, { readwrite: true });
+		sqlite = Database.deserialize(schemaTemplate);
 	} else {
 		writeFileSync(filename, schemaTemplate);
 		sqlite = new Database(filename);
