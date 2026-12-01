@@ -1602,7 +1602,10 @@ class BackgroundTaskService {
 			// that ended without delivering released that reservation, so nothing can ever commit
 			// this terminal: settle the row alone. Throwing here would roll the settlement back and
 			// pin the row at `running` with no way left to clear it.
-			if (!runtimePublication.store.hasReservedTerminalSlot(run, tx)) {
+			if (
+				!run.logicalRunId.startsWith("legacy:") &&
+				!runtimePublication.store.hasReservedTerminalSlot(run, tx)
+			) {
 				logger.warn("Background task settled without a publication reservation", {
 					taskId: task.id,
 					logicalRunId: run.logicalRunId,
@@ -5005,7 +5008,12 @@ class BackgroundTaskService {
 							.run();
 						// A run whose reservation is gone can never publish a terminal: settle the
 						// row alone instead of throwing, which would roll this repair back.
-						if (runtimePublication.store.hasReservedTerminalSlot(run, tx))
+						// Legacy runs mint their own intent when they are registered; a REAL run whose
+						// reservation is gone can never publish, so it settles alone.
+						if (
+							run.logicalRunId.startsWith("legacy:") ||
+							runtimePublication.store.hasReservedTerminalSlot(run, tx)
+						)
 							runtimePublication.commit(
 								{
 									...run,
