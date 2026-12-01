@@ -1,0 +1,604 @@
+/**
+ * The team on a coordinator's session page, rendered with React and the real Mantine:
+ *   - `teamSessionTarget` gates it (not remote, not a subagent, the `team` trait, a project);
+ *   - `TeamSessionProvider` reads nothing for an ordinary session, reads the summary exactly
+ *     once for a coordinator, publishes it, and provides the team mode without ever suspending
+ *     the page while the `projects` namespace loads;
+ *   - each team panel reads only while visible (the dock keeps hidden tabs mounted);
+ *   - the header badge's popover form: 「团队 · N」 in amber, the status, the panels, running
+ *     sessions, pin / pause all / settings / disband (members only) and the project page.
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import type {
+	TeamActivityPage,
+	TeamBoardColumnPage,
+	TeamDetail,
+	TeamPageSummary,
+} from "@shared/project-teams";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	createMemoryHistory,
+	createRootRoute,
+	createRoute,
+	createRouter,
+	RouterContextProvider,
+} from "@tanstack/react-router";
+import { createInstance, type i18n as I18n } from "i18next";
+import { parseHTML } from "linkedom";
+import { act, type PropsWithChildren, type ReactNode, useContext, useState } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { I18nextProvider, initReactI18next } from "react-i18next";
+
+mock.module("../../lib/narrator-ws-manager", () => ({
+	narratorWSManager: {
+		subscribe: () => ({}),
+		unsubscribe: () => {},
+		addListener: () => ({}),
+		removeListener: () => {},
+		onConnectionChange: () => () => {},
+	},
+}));
+// Linkedom has no layout engine: only the popover's floating shell is replaced.
+const originalMantine = { ...(await import("@mantine/core")) };
+const TestPopover = Object.assign(
+	({ children, opened }: PropsWithChildren<{ opened?: boolean }>) => (
+		<div data-popover-opened={opened ? "true" : "false"}>{children}</div>
+	),
+	{
+		Target: ({ children }: PropsWithChildren) => <>{children}</>,
+		Dropdown: ({ children }: PropsWithChildren) => <div data-popover-dropdown>{children}</div>,
+	},
+);
+mock.module("@mantine/core", () => ({ ...originalMantine, Popover: TestPopover }));
+const { MantineProvider } = await import("@mantine/core");
+const recentTabsOwner = await import("../../lib/recent-tabs-owner");
+const { api } = await import("../../lib/api");
+const { TeamConversationModeContext } = await import("../narrator/team-conversation-mode");
+const { NarratorTeamBadge, useNarratorTeamBadge } = await import(
+	"../narrator/header/NarratorTeamBadge"
+);
+const { TeamSessionProvider } = await import("./TeamSessionProvider");
+const {
+	TeamActivityPanelContent,
+	TeamAttentionPanelContent,
+	TeamItemPanelContent,
+	TeamWorkPanelContent,
+} = await import("./TeamSessionPanels");
+const {
+	createTeamHighlightStore,
+	TeamSessionContext,
+	TeamSessionStateContext,
+	teamSessionTarget,
+	teamWaitingCount,
+	teamWaitingText,
+	useTeamSession,
+	useTeamSessionState,
+} = await import("./team-session-context");
+const enNarrator = (await import("../../locales/en/narrator.json")).default;
+const enProjects = (await import("../../locales/en/projects.json")).default;
+const enNav = (await import("../../locales/en/nav.json")).default;
+
+const globals = [
+	"window",
+	"document",
+	"navigator",
+	"IS_REACT_ACT_ENVIRONMENT",
+	"localStorage",
+	"Element",
+	"HTMLElement",
+	"getComputedStyle",
+	"ResizeObserver",
+];
+const saved = globals.map(
+	(key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const,
+);
+const originalApi = { ...api };
+let scopeSpy: { mockRestore(): void } | undefined;
+
+beforeAll(() => {
+	const { window, document } = parseHTML("<!doctype html><html><body></body></html>");
+	Object.assign(window, {
+		matchMedia: () => ({
+			matches: false,
+			addEventListener() {},
+			removeEventListener() {},
+			addListener() {},
+			removeListener() {},
+		}),
+		requestAnimationFrame: (callback: () => void) => setTimeout(callback, 0),
+		cancelAnimationFrame: (id: number) => clearTimeout(id),
+		getComputedStyle: () => ({ getPropertyValue: () => "" }),
+	});
+	for (const [key, value] of [
+		["window", window],
+		["document", document],
+		["navigator", window.navigator],
+		["IS_REACT_ACT_ENVIRONMENT", true],
+		["localStorage", { getItem: () => null, setItem: () => {}, removeItem: () => {} }],
+		["Element", window.Element],
+		["HTMLElement", window.HTMLElement],
+		["getComputedStyle", window.getComputedStyle],
+		[
+			"ResizeObserver",
+			class {
+				observe() {}
+				unobserve() {}
+				disconnect() {}
+			},
+		],
+	] as const)
+		Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+	scopeSpy = spyOn(recentTabsOwner, "useRecentTabsScope").mockReturnValue({
+		userId: "u1",
+		authGeneration: 1,
+		accessGeneration: 0,
+	});
+});
+
+afterAll(() => {
+	Object.assign(api, originalApi);
+	scopeSpy?.mockRestore();
+	for (const [key, descriptor] of saved) {
+		if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+		else Reflect.deleteProperty(globalThis, key);
+	}
+});
+
+const summary = (patch: Partial<TeamPageSummary> = {}): TeamPageSummary => ({
+	teamId: "coord",
+	access: "write",
+	coordinatorStatus: "working",
+	runningAgents: [
+		{ id: "coord", title: "Release crew", status: "working" },
+		{ id: "w1", title: "Pay SDK worker", status: "waiting" },
+	] as TeamPageSummary["runningAgents"],
+	runningCount: 2,
+	pendingApprovalCount: 2,
+	readyItemCount: 1,
+	columnCounts: { queued: 1, in_progress: 2, review: 1, done: 3, cancelled: 0 },
+	lastEventId: "e1",
+	lastEventAt: "2026-11-30T00:00:00.000Z",
+	coordinatorMessageCount: 4,
+	coordinatorStopReason: null,
+	heldWorktreeCount: 0,
+	...patch,
+});
+const team = {
+	id: "coord",
+	projectId: "p1",
+	name: "Release crew",
+	baseBranch: "main",
+	status: "active",
+	coordinatorStatus: "working",
+	createdBy: "u1",
+	createdAt: "2026-11-01T00:00:00.000Z",
+	updatedAt: "2026-11-01T00:00:00.000Z",
+	access: "write",
+	briefBytes: 0,
+	brief: "",
+	settings: {},
+} as unknown as TeamDetail;
+
+/** Every team read of the client, counted by method. */
+const calls: Record<string, number> = {};
+function stubTeamApi(current: () => TeamPageSummary = () => summary()) {
+	for (const key of Object.keys(calls)) delete calls[key];
+	const count =
+		<T,>(name: string, value: () => T) =>
+		(..._args: unknown[]) => {
+			calls[name] = (calls[name] ?? 0) + 1;
+			return Promise.resolve(value());
+		};
+	Object.assign(api, {
+		getTeamSummary: count("summary", current),
+		getProjectTeam: count("team", () => team),
+		getTeamConversationEvents: count("events", () => ({ events: [], nextCursor: null })),
+		getTeamBoardColumn: count(
+			"board",
+			(): TeamBoardColumnPage =>
+				({ items: [], nextCursor: null }) as unknown as TeamBoardColumnPage,
+		),
+		getTeamApprovals: count("approvals", () => ({ approvals: [], more: false, unscanned: false })),
+		getTeamWorkStats: count("stats", () => ({ stats: {} })),
+		getTeamActivity: count("activity", (): TeamActivityPage => ({ events: [], nextCursor: null })),
+		getTeamWorkItem: count("item", () => {
+			throw new Error("not in this test");
+		}),
+		getTeamMembers: count("members", () => ({ members: [], more: false, canManage: false })),
+	});
+}
+
+function i18nWith(resources: Record<string, unknown>, backend?: object): I18n {
+	const instance = createInstance();
+	if (backend) instance.use(backend as never);
+	void instance.use(initReactI18next).init({
+		lng: "en",
+		fallbackLng: "en",
+		ns: Object.keys(resources),
+		defaultNS: "narrator",
+		...(backend ? { partialBundledLanguages: true } : {}),
+		resources: { en: resources as never },
+		interpolation: { escapeValue: false },
+		react: { useSuspense: true },
+	});
+	return instance;
+}
+const fullI18n = () => i18nWith({ narrator: enNarrator, projects: enProjects, nav: enNav });
+
+const roots: Root[] = [];
+const settle = (ms = 30) =>
+	act(async () => {
+		await new Promise((resolve) => setTimeout(resolve, ms));
+	});
+/** Settle until `ready` holds (lazy chunks and queries resolve on their own clock). */
+async function until(ready: () => boolean, what: string) {
+	for (let attempt = 0; attempt < 100 && !ready(); attempt++) await settle(20);
+	if (!ready()) throw new Error(`timed out: ${what}`);
+}
+
+async function mount(node: ReactNode, i18n: I18n = fullI18n()) {
+	const container = document.createElement("div");
+	document.body.appendChild(container);
+	const root = createRoot(container);
+	roots.push(root);
+	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+	const rootRoute = createRootRoute();
+	const router = createRouter({
+		routeTree: rootRoute.addChildren([
+			createRoute({ getParentRoute: () => rootRoute, path: "narrators/$narratorId" }),
+			createRoute({ getParentRoute: () => rootRoute, path: "projects/$projectId" }),
+			createRoute({ getParentRoute: () => rootRoute, path: "projects/$projectId/teams/$teamId" }),
+		]),
+		history: createMemoryHistory({ initialEntries: ["/narrators/coord"] }),
+	});
+	await act(async () => {
+		root.render(
+			<I18nextProvider i18n={i18n}>
+				<QueryClientProvider client={queryClient}>
+					<MantineProvider forceColorScheme="dark">
+						<RouterContextProvider router={router}>{node}</RouterContextProvider>
+					</MantineProvider>
+				</QueryClientProvider>
+			</I18nextProvider>,
+		);
+	});
+	return { container, root, router };
+}
+
+beforeEach(async () => {
+	for (const root of roots.splice(0)) await act(async () => root.unmount());
+	document.body.innerHTML = "";
+});
+
+describe("teamSessionTarget", () => {
+	const coordinator = { traits: ["named", "team"], contextProjectId: "p1", variant: "default" };
+	test("a primary coordinator with a project hosts its team", () => {
+		expect(teamSessionTarget(coordinator, "coord", { remote: false })).toEqual({
+			projectId: "p1",
+			teamId: "coord",
+		});
+	});
+	test("never in the remote build, for a subagent, without the trait or a project", () => {
+		expect(teamSessionTarget(coordinator, "coord", { remote: true })).toBeNull();
+		expect(
+			teamSessionTarget({ ...coordinator, variant: "subagent:general" }, "coord", {
+				remote: false,
+			}),
+		).toBeNull();
+		expect(
+			teamSessionTarget({ ...coordinator, traits: ["named"] }, "coord", { remote: false }),
+		).toBeNull();
+		expect(
+			teamSessionTarget({ ...coordinator, traits: "team" }, "coord", { remote: false }),
+		).toBeNull();
+		expect(
+			teamSessionTarget({ ...coordinator, contextProjectId: null }, "coord", { remote: false }),
+		).toBeNull();
+		expect(teamSessionTarget(undefined, "coord", { remote: false })).toBeNull();
+		expect(teamSessionTarget(coordinator, "", { remote: false })).toBeNull();
+	});
+});
+
+describe("the waiting count", () => {
+	test("pending calls plus items to accept, for members only (the sidebar tab's sum)", () => {
+		expect(teamWaitingCount(summary())).toBe(3);
+		expect(teamWaitingCount(summary({ readyItemCount: undefined }))).toBe(2);
+		expect(
+			teamWaitingCount(
+				summary({ access: "read", pendingApprovalCount: null, readyItemCount: null }),
+			),
+		).toBe(0);
+		expect(teamWaitingCount(undefined)).toBe(0);
+		expect(teamWaitingText(7)).toBe("7");
+		expect(teamWaitingText(120)).toBe("99+");
+	});
+	test("the highlight store notifies only on a change", () => {
+		const store = createTeamHighlightStore();
+		let seen = 0;
+		store.subscribe(() => seen++);
+		store.set("w1");
+		store.set("w1");
+		store.set(null);
+		expect(seen).toBe(2);
+		expect(store.get()).toBeNull();
+	});
+});
+
+function Probe({ onRender }: { onRender: (value: Record<string, unknown>) => void }) {
+	const session = useTeamSession();
+	const state = useTeamSessionState();
+	const mode = useContext(TeamConversationModeContext);
+	onRender({ session, state, mode });
+	return <span data-testid="conversation">conversation</span>;
+}
+
+describe("TeamSessionProvider", () => {
+	test("an ordinary session: children render, nothing is read, nothing is provided", async () => {
+		stubTeamApi();
+		let last: Record<string, unknown> = {};
+		const { container } = await mount(
+			<TeamSessionProvider target={null}>
+				<Probe onRender={(value) => (last = value)} />
+			</TeamSessionProvider>,
+		);
+		await settle();
+		expect(container.textContent).toContain("conversation");
+		expect(last).toEqual({ session: null, state: null, mode: null });
+		expect(calls).toEqual({});
+	});
+
+	test("a coordinator: the summary is read once and published with the team and mode", async () => {
+		stubTeamApi();
+		let last: Record<string, unknown> = {};
+		await mount(
+			<TeamSessionProvider target={{ projectId: "p1", teamId: "coord" }}>
+				<Probe onRender={(value) => (last = value)} />
+				<Probe onRender={() => {}} />
+			</TeamSessionProvider>,
+		);
+		await until(
+			() => !!(last.state as { summary?: unknown } | null)?.summary && !!last.mode,
+			"published",
+		);
+		await settle(60);
+		expect(calls.summary).toBe(1);
+		expect(calls.team).toBe(1);
+		// The dividers' read waits for the list to report its window.
+		expect(calls.events).toBeUndefined();
+		expect(calls.board ?? 0).toBe(0);
+		expect((last.session as { teamId: string }).teamId).toBe("coord");
+		expect((last.state as { summary?: TeamPageSummary }).summary?.readyItemCount).toBe(1);
+		expect((last.state as { team?: TeamDetail }).team?.name).toBe("Release crew");
+		expect((last.mode as { narratorId: string } | null)?.narratorId).toBe("coord");
+	});
+
+	test("never suspends the page while the projects namespace loads", async () => {
+		stubTeamApi();
+		let release: (() => void) | null = null;
+		const backend = {
+			type: "backend",
+			init() {},
+			read(_language: string, namespace: string, callback: (e: null, d: unknown) => void) {
+				if (namespace !== "projects") return callback(null, {});
+				release = () => callback(null, enProjects);
+			},
+		};
+		const i18n = i18nWith({ narrator: enNarrator, nav: enNav }, backend);
+		let last: Record<string, unknown> = {};
+		const { container } = await mount(
+			<TeamSessionProvider target={{ projectId: "p1", teamId: "coord" }}>
+				<Probe onRender={(value) => (last = value)} />
+			</TeamSessionProvider>,
+			i18n,
+		);
+		await until(() => !!(last.state as { summary?: unknown } | null)?.summary, "summary");
+		await settle(60);
+		// The conversation is on screen and the summary published; only the team mode waits.
+		expect(container.textContent).toContain("conversation");
+		expect((last.state as { summary?: unknown }).summary).toBeDefined();
+		expect(last.mode).toBeNull();
+		expect(release).not.toBeNull();
+		await act(async () => release?.());
+		await until(() => !!last.mode, "mode");
+		expect((last.mode as { narratorId: string } | null)?.narratorId).toBe("coord");
+	});
+});
+
+function TeamContext({
+	children,
+	state = summary(),
+}: PropsWithChildren<{ state?: TeamPageSummary }>) {
+	return (
+		<TeamSessionContext.Provider
+			value={{ projectId: "p1", teamId: "coord", highlight: createTeamHighlightStore() }}
+		>
+			<TeamSessionStateContext.Provider value={{ summary: state, team, failed: false }}>
+				{children}
+			</TeamSessionStateContext.Provider>
+		</TeamSessionContext.Provider>
+	);
+}
+
+describe("team panels read only while visible", () => {
+	const panels = (visible: boolean) => (
+		<TeamContext>
+			<TeamAttentionPanelContent visible={visible} onOpenItem={() => {}} />
+			<TeamWorkPanelContent visible={visible} onOpenItem={() => {}} />
+			<TeamActivityPanelContent visible={visible} />
+			<TeamItemPanelContent itemId="w1" visible={visible} onOpenItem={() => {}} />
+		</TeamContext>
+	);
+
+	test("hidden tabs read nothing; shown, each reads what it lists", async () => {
+		stubTeamApi();
+		let show: (visible: boolean) => void = () => {};
+		function Toggle() {
+			const [visible, setVisible] = useState(false);
+			show = setVisible;
+			return panels(visible);
+		}
+		await mount(<Toggle />);
+		await settle(60);
+		expect(calls).toEqual({});
+		await act(async () => show(true));
+		await until(() => (calls.item ?? 0) > 0 && (calls.activity ?? 0) > 0, "reads");
+		await settle(60);
+		// Three open columns shared by 等你处理 and 工作, the pending calls once (a member).
+		expect(calls.board).toBe(3);
+		expect(calls.approvals).toBe(1);
+		expect(calls.activity).toBe(1);
+		expect(calls.item).toBe(1);
+		// Never the summary: the provider owns it.
+		expect(calls.summary).toBeUndefined();
+	});
+
+	test("an onlooker's panels never ask for the pending calls", async () => {
+		stubTeamApi();
+		await mount(
+			<TeamContext
+				state={summary({ access: "read", pendingApprovalCount: null, readyItemCount: null })}
+			>
+				<TeamAttentionPanelContent visible onOpenItem={() => {}} />
+				<TeamWorkPanelContent visible onOpenItem={() => {}} />
+			</TeamContext>,
+		);
+		await until(() => (calls.board ?? 0) >= 3, "board");
+		await settle(60);
+		expect(calls.board).toBe(3);
+		expect(calls.approvals).toBeUndefined();
+		expect(document.body.textContent).toContain("Members approve and accept");
+	});
+});
+
+function BadgeHarness({ onOpenPanel }: { onOpenPanel: (kind: string) => void }) {
+	const target = useNarratorTeamBadge({
+		narratorId: "coord",
+		narrator: { traits: ["team"], title: "Release crew" },
+		projectId: "p1",
+	});
+	return target ? (
+		<NarratorTeamBadge
+			target={target}
+			actions={{ onOpenPanel, onOpenCommunication: () => onOpenPanel("communication") }}
+		/>
+	) : null;
+}
+
+describe("the coordinator's team badge popover", () => {
+	test("「Team · N」 in amber, then the status, the panels, the sessions and the actions", async () => {
+		stubTeamApi();
+		const opened: string[] = [];
+		await mount(
+			<TeamContext>
+				<BadgeHarness onOpenPanel={(kind) => opened.push(kind)} />
+			</TeamContext>,
+		);
+		await settle();
+		const badge = document.querySelector('[data-testid="narrator-team-badge"]');
+		expect(badge?.getAttribute("data-mode")).toBe("popover");
+		expect(badge?.getAttribute("data-waiting")).toBe("3");
+		expect(badge?.textContent).toBe("Team · 3");
+		expect(badge?.getAttribute("aria-label")).toContain("3 things wait for you");
+		// Members are read only once the popover is open.
+		expect(calls.members).toBeUndefined();
+		await act(async () => (badge as unknown as HTMLElement).click());
+		await until(() => !!document.querySelector('[data-testid="team-badge-popover"]'), "popover");
+		await settle(60);
+		const popover = document.querySelector('[data-testid="team-badge-popover"]');
+		expect(popover).not.toBeNull();
+		expect(calls.members).toBe(1);
+		const text = popover?.textContent ?? "";
+		expect(text).toContain("Release crew");
+		expect(document.querySelector('[data-testid="team-status"]')).not.toBeNull();
+		for (const id of [
+			"team-popover-open-attention",
+			"team-popover-open-work",
+			"team-popover-open-activity",
+			"team-popover-open-communication",
+			"team-pause-all",
+			"team-settings",
+			"team-disband",
+			"team-project-page",
+		])
+			expect(document.querySelector(`[data-testid="${id}"]`)).not.toBeNull();
+		expect(document.querySelectorAll('[data-testid="team-running-session"]')).toHaveLength(2);
+		expect(text).toContain("Coordinator");
+		expect(
+			document.querySelector('[data-testid="team-popover-open-attention"]')?.textContent,
+		).toContain("3");
+		await act(async () =>
+			(
+				document.querySelector('[data-testid="team-popover-open-work"]') as unknown as HTMLElement
+			).click(),
+		);
+		expect(opened).toEqual(["team-work"]);
+		expect(document.querySelector('[data-testid="team-badge-popover"]')).toBeNull();
+	});
+
+	test("an onlooker: no count, no pause, settings or disband", async () => {
+		stubTeamApi();
+		await mount(
+			<TeamContext
+				state={summary({ access: "read", pendingApprovalCount: null, readyItemCount: null })}
+			>
+				<BadgeHarness onOpenPanel={() => {}} />
+			</TeamContext>,
+		);
+		await settle();
+		const badge = document.querySelector('[data-testid="narrator-team-badge"]');
+		expect(badge?.getAttribute("data-waiting")).toBeNull();
+		expect(badge?.textContent).toBe("Team");
+		await act(async () => (badge as unknown as HTMLElement).click());
+		await until(() => !!document.querySelector('[data-testid="team-badge-popover"]'), "popover");
+		for (const id of ["team-pause-all", "team-settings", "team-disband"])
+			expect(document.querySelector(`[data-testid="${id}"]`)).toBeNull();
+		expect(document.querySelector('[data-testid="team-project-page"]')).not.toBeNull();
+	});
+
+	test("outside the coordinator's own page the badge stays a link", async () => {
+		stubTeamApi();
+		await mount(<BadgeHarness onOpenPanel={() => {}} />);
+		const badge = document.querySelector('[data-testid="narrator-team-badge"]');
+		expect(badge?.getAttribute("href")).toBe("/projects/p1/teams/coord");
+		expect(badge?.getAttribute("data-mode")).toBeNull();
+	});
+});
+
+describe("an ordinary session's cold path carries no team code", () => {
+	const read = (path: string) => readFileSync(join(import.meta.dir, "..", "..", path), "utf8");
+	const staticImports = (source: string) =>
+		[...source.matchAll(/^import\s+(?!type\b)[^;]*?from\s+"([^"]+)";/gms)].map((m) => m[1]);
+	test("the panels, popover and mobile drawers load the team UI lazily", () => {
+		for (const path of [
+			"components/narrator/dock/panels.tsx",
+			"components/narrator/header/NarratorTeamBadge.tsx",
+			"components/narrator/MobileToolPanelHost.tsx",
+			"routes/narrators/$narratorId.tsx",
+			"components/teams/TeamSessionProvider.tsx",
+		]) {
+			const imports = staticImports(read(path));
+			for (const heavy of ["TeamSessionPanels", "TeamSessionRuntime", "useTeams", "team-page-"])
+				expect(imports.filter((source) => source.includes(heavy))).toEqual([]);
+		}
+		expect(read("components/teams/TeamSessionProvider.tsx")).toContain(
+			'import("./TeamSessionRuntime")',
+		);
+	});
+	test("every team dock panel reads only while its tab is visible", () => {
+		const panels = read("components/narrator/dock/panels.tsx");
+		for (const name of [
+			"TeamAttentionDockPanel",
+			"TeamWorkDockPanel",
+			"TeamActivityDockPanel",
+			"TeamItemDockPanel",
+		]) {
+			const body = panels.slice(panels.indexOf(`export function ${name}(`));
+			const end = body.indexOf("\nexport function ", 10);
+			const own = end > 0 ? body.slice(0, end) : body;
+			expect(own).toContain("const visible = useDockviewPanelVisible(props.api);");
+			expect(own).toContain("visible={visible}");
+		}
+	});
+});

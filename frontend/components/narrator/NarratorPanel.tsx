@@ -163,7 +163,11 @@ import { showHeaderLeadingChrome } from "./header/header-leading-chrome";
 import { HEADER_LEADING_GAP_PX, headerTitleLayoutWidth } from "./header/header-title-width";
 import { NarratorHeaderLayout } from "./header/NarratorHeaderLayout";
 import { NarratorPanelHeaderTitle } from "./header/NarratorPanelHeaderTitle";
-import { NarratorTeamBadge, useNarratorTeamBadge } from "./header/NarratorTeamBadge";
+import {
+	NarratorTeamBadge,
+	type NarratorTeamBadgeActions,
+	useNarratorTeamBadge,
+} from "./header/NarratorTeamBadge";
 import { buildBottomToolbarActions } from "./header/NarratorToolbarItem";
 import {
 	getNarratorStatusBarDisplay,
@@ -1899,6 +1903,27 @@ function NarratorPanelBody({
 		projectId: compatibilityProjectId,
 		enabled: !REMOTE_BUILD && !isWorkspacePreview,
 	});
+	/**
+	 * On the coordinator's own session page the badge opens its team popover, whose entries open
+	 * the dock's team panels on a desktop and the team drawers on a phone.
+	 */
+	const teamBadgePopover = teamBadge?.mode === "popover";
+	const teamBadgeActions = useMemo<NarratorTeamBadgeActions | undefined>(() => {
+		if (!teamBadgePopover) return undefined;
+		if (dock)
+			return {
+				openKinds: dock.openToolTypes,
+				onOpenPanel: (kind) => dock.openToolPanel(kind),
+				onOpenCommunication: () => dock.openToolPanel("communication"),
+				onOpenSession: dock.openSubagentPanel,
+			};
+		return {
+			onOpenPanel: (kind) => setMobileToolPanel(kind),
+			onOpenCommunication: () => setMobileToolPanel("communication"),
+			onOpenSession: (id) =>
+				void navigate({ to: "/narrators/$narratorId", params: { narratorId: id } }),
+		};
+	}, [teamBadgePopover, dock, navigate]);
 	/** Stable identity so HeaderToolbar's memo is not busted every render. */
 	const openCompatibility = useCallback(() => setCompatibilityOpen(true), []);
 	/**
@@ -3105,7 +3130,7 @@ function NarratorPanelBody({
 											titleFullWidth={headerLayout.titleWidth}
 										/>
 										{teamBadge && headerLayout.showTitleBadge && (
-											<NarratorTeamBadge target={teamBadge} />
+											<NarratorTeamBadge target={teamBadge} actions={teamBadgeActions} />
 										)}
 										{disconnected && !isWorkspacePreview && (
 											<Badge
