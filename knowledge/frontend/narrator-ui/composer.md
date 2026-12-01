@@ -54,7 +54,7 @@ keywords:
   - QueuedMessagesPanel
   - PendingAgentMessagesPanel
 status: draft
-verified_at: f9721f2d4d01d01efcc9daa5f9b25b3209600de5
+verified_at: 55b79065d450250338de328b6cd703573def4a77
 ---
 # 输入框与交互
 
