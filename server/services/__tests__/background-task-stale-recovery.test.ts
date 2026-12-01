@@ -60,7 +60,7 @@ async function seedAgent(
 			parentNarratorId: PARENT,
 			aclRootNarratorId: PARENT,
 			policySourceNarratorId: PARENT,
-			runtimeRegistrationJson: JSON.stringify({
+			runtimeRegistrationJson: {
 				version: 1,
 				run: {
 					logicalRunId: RUN,
@@ -68,7 +68,7 @@ async function seedAgent(
 					principal: { userId: null },
 					historyStartSeq: 1,
 				},
-			}),
+			},
 			isBackground: true,
 			backgroundStatus: "running",
 			status: options.narratorStatus ?? "idle",

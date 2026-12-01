@@ -65,14 +65,14 @@ async function seed(options: { taskRunId?: string; withTask?: boolean } = {}): P
 			backgroundStatus: "running",
 			status: "working",
 			logicalRunId: RUN,
-			runtimeRegistrationJson: JSON.stringify({
+			runtimeRegistrationJson: {
 				version: 1,
 				run: {
 					logicalRunId: RUN,
 					deliverTo: { narratorId: PARENT, toolUseId: "tool-use-1", viaTask: true },
 					principal: { userId: null },
 				},
-			}),
+			},
 			createdAt: now,
 			updatedAt: now,
 		},

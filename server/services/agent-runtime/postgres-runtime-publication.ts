@@ -454,7 +454,7 @@ export interface PgStaleTaskRow {
 export interface PgRecoverStaleTaskInput {
 	readonly taskId: string;
 	readonly text: string;
-	readonly eventKind: "failed" | "cancelled";
+	readonly eventKind: "failed" | "cancelled" | "completed";
 	readonly now: string;
 	/**
 	 * The row as the restart scan saw it. When present, the terminal CAS also
@@ -1982,7 +1982,12 @@ export function createPostgresRuntimePublication(
 				const [task] = await tx
 					.update(backgroundTasks)
 					.set({
-						status: input.eventKind === "failed" ? "failed" : "cancelled",
+						status:
+							input.eventKind === "failed"
+								? "failed"
+								: input.eventKind === "completed"
+									? "completed"
+									: "cancelled",
 						output: input.text,
 						outputBytes: Buffer.byteLength(input.text),
 						outputTruncated: false,
