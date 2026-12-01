@@ -1056,7 +1056,8 @@ async function readPullRequest(
  * Read an item's pull request (not when read in the last 20 s unless `force`), store it, and act
  * on what changed: merged → recorded; closed → `work.pr_closed`; checks or review → `work.pr_checks`
  * (the coordinator told when it needs the worker); conflicts → recorded with the files. One read
- * per item at a time; nothing while a merge job holds the item. Never throws.
+ * per item at a time; nothing while a merge job holds the item. Never throws. A `poll` read (the
+ * background pass) does not mark the item refreshing (cards do not say 「检查中…」 for it).
  */
 export function refreshPullRequest(
 	itemId: string,
@@ -1117,8 +1118,13 @@ async function refreshNow(
 		});
 		return null;
 	}
-	markPrRefreshing(itemId, record, true);
-	eventBus.emit({ type: "team:communication_changed", teamId: facts.item.teamId });
+	// A read someone asked for (the drawer, 「刷新」) shows 「检查中…」 while it runs. The background
+	// pass reads quietly: its cards keep what they show, the team summary is not kept busy, and
+	// only what it finds (a changed state, an error) moves the board (the entry's revision).
+	if (!options.poll) {
+		markPrRefreshing(itemId, record, true);
+		eventBus.emit({ type: "team:communication_changed", teamId: facts.item.teamId });
+	}
 	let status: PrStatus;
 	try {
 		status = await readPullRequest(target, record, itemId, signal);
