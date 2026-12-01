@@ -562,7 +562,37 @@ test.each([
 		});
 	}
 	pending.release();
-	await expect(result).rejects.toMatchObject({ code: "COMMUNICATION_ACCESS_CHANGED" });
+	// The stale snapshot is discarded and the read is redone under the new access:
+	// the revoked contact is gone rather than leaked, and the caller is not failed.
+	expect((await result).map((target) => target.id)).not.toContain("target");
+});
+test("Send contacts survive an unrelated run start during the read", async () => {
+	seed("root");
+	seed("target", "root");
+	seed("elsewhere");
+	const pending = pausedReader((sql) => sql.startsWith("WITH RECURSIVE ancestors"));
+	const list = core.createCommunicationTargetReader(pending.read);
+	const result = list("root", { selector: { name: "target", activeAliasIds: [] } });
+	await pending.started;
+	// Every run start anywhere publishes this; it says nothing about root's contacts.
+	eventBus.emit({ type: "narrator:execution_principal_changed", narratorId: "elsewhere" });
+	pending.release();
+	expect((await result).map((target) => target.id)).toEqual(["target"]);
+});
+test("Send contacts still fail when access keeps changing under every read", async () => {
+	seed("root");
+	seed("target", "root");
+	let reads = 0;
+	const list = core.createCommunicationTargetReader(async (text, params) => {
+		const rows = await execute(text, params);
+		if (text.startsWith("WITH RECURSIVE ancestors")) {
+			reads++;
+			eventBus.emit({ type: "narrator:execution_principal_changed", narratorId: "root" });
+		}
+		return rows;
+	});
+	await expect(list("root")).rejects.toMatchObject({ code: "COMMUNICATION_ACCESS_CHANGED" });
+	expect(reads).toBe(3);
 });
 test("write ACL SQL matches real capability, role and domain-credential grants", async () => {
 	seed("root", null, { ownerUserId: "other" });

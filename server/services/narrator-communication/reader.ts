@@ -285,10 +285,15 @@ export function createCommunicationTargetReader(
 	execute: SearchQueryExecutor,
 	authorize = communicationCandidateSearchGuard,
 ) {
-	return async (
+	// The access epoch is process-wide: any run start, principal change or ACL event
+	// anywhere bumps it. A read that overlapped such an event is not known to be stale,
+	// only unverified, so it is discarded and read again against the current state.
+	// Failing it instead made an ordinary Send-by-name fail whenever any other session
+	// happened to start a turn. Only access that keeps changing under every attempt fails.
+	const readOnce = async (
 		source: string,
-		options: CommunicationTargetReadOptions = {},
-	): Promise<CommunicationTarget[]> => {
+		options: CommunicationTargetReadOptions,
+	): Promise<CommunicationTarget[] | "changed"> => {
 		const accessEpoch = getCommunicationAccessEpoch();
 		const [row] = await execute(
 			"SELECT owner_user_id, runtime_registration_json FROM narrators WHERE id = ? AND status <> 'archived' AND NOT hidden_from_lists LIMIT 1",
@@ -366,7 +371,7 @@ export function createCommunicationTargetReader(
 			accessEpoch !== getCommunicationAccessEpoch() ||
 			JSON.stringify(currentGuard) !== JSON.stringify(guard)
 		)
-			throw new AppError("Communication access changed", 403, "COMMUNICATION_ACCESS_CHANGED");
+			return "changed";
 		return rows.map((row) => ({
 			id: String(row.id),
 			title: row.title == null ? null : String(row.title),
@@ -377,5 +382,18 @@ export function createCommunicationTargetReader(
 			...(Number(row.bare_handle) === 1 ? { matchesBareHandle: true } : {}),
 		}));
 	};
+	return async (
+		source: string,
+		options: CommunicationTargetReadOptions = {},
+	): Promise<CommunicationTarget[]> => {
+		for (let attempt = 0; attempt < COMMUNICATION_TARGET_READ_ATTEMPTS; attempt++) {
+			options.signal?.throwIfAborted();
+			const result = await readOnce(source, options);
+			if (result !== "changed") return result;
+		}
+		throw new AppError("Communication access changed", 403, "COMMUNICATION_ACCESS_CHANGED");
+	};
 }
+/** Reads that overlapped an access change are redone this many times in total. */
+const COMMUNICATION_TARGET_READ_ATTEMPTS = 3;
 export const listCommunicationTargets = createCommunicationTargetReader(communicationRead);
