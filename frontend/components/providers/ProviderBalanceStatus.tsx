@@ -23,10 +23,7 @@ export function ProviderBalanceStatus({
 	});
 	const rawGeneration = settings?.providerBalanceGenerations?.[providerId];
 	const generation = typeof rawGeneration === "string" ? rawGeneration : undefined;
-	const capabilityEnabled =
-		(settings as { providerBalanceCapability?: { enabled?: unknown } } | undefined)
-			?.providerBalanceCapability?.enabled !== false;
-	const query = useQuotaSnapshots(capabilityEnabled && !!generation);
+	const query = useQuotaSnapshots(!!generation);
 	const entries = selectQuotaEntries(query.data?.entries ?? []).filter(
 		(item) => item.groupId === providerId,
 	);
@@ -34,7 +31,7 @@ export function ProviderBalanceStatus({
 	const canProbe =
 		user?.role === "admin" && !dirty && !!generation && !query.isPending && !query.isError;
 	const probe = useProbeProviderBalance(providerId, generation, canProbe);
-	if (!capabilityEnabled || !generation) return null;
+	if (!generation) return null;
 	const diagnostic = probe.data?.generation === generation ? probe.data : null;
 	const status =
 		diagnostic?.status ??

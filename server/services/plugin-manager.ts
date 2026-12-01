@@ -3,7 +3,11 @@ import { existsSync } from "node:fs";
 import { lstat, mkdir, readFile, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { BUILTIN_PLUGIN_ROOTS, resolveBuiltinPluginRoots } from "@server/builtin-plugins/registry";
+import {
+	BUILTIN_PLUGIN_ROOTS,
+	RETIRED_BUILTIN_PLUGIN_IDS,
+	resolveBuiltinPluginRoots,
+} from "@server/builtin-plugins/registry";
 import { db } from "@server/db";
 import { AsyncMutex } from "@server/lib/async-mutex";
 import { AppError, NotFoundError, ValidationError } from "@server/lib/errors";
@@ -1550,7 +1554,12 @@ export class PluginManager {
 		}
 		this.catalogSnapshot = await this.catalog.scan();
 
-		const stateById = new Map(snapshot.states.map((state) => [state.pluginId, state]));
+		// `replaceStates` below writes only the reconciled ids, which drops retired builtins.
+		const stateById = new Map(
+			snapshot.states
+				.filter((state) => !RETIRED_BUILTIN_PLUGIN_IDS.has(state.pluginId))
+				.map((state) => [state.pluginId, state]),
+		);
 		const pluginIds = new Set([
 			...stateById.keys(),
 			...this.catalogSnapshot.plugins.map((plugin) => plugin.pluginId),

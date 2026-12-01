@@ -2204,9 +2204,6 @@ async function performGracefulShutdown(
 			TOKEN_RECALCULATION_BATCH_TIMEOUT_MS + 5_000,
 		);
 		await step("terminalService.shutdownAll", () => terminalService.shutdownAll());
-		// The built-in apikey-quota plugin's process is owned by the shared plugin runtime
-		// supervisor, so `pluginManager.shutdown()` below stops it along with every other
-		// plugin. Keeping a dedicated teardown step here would imply a second owner.
 		if (!options.skipBashProcessKill) {
 			await step("killAllBashProcesses", () =>
 				killAllBashProcesses({ preserveAgents: preserveAgentRuns }),

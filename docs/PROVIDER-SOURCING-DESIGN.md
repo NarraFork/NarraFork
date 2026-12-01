@@ -648,7 +648,7 @@ interface QuotaSnapshot {
 - **未知不是零**：未探测、未知数值、失败、无支持端点都不伪造 `remaining: 0`；null / 缺失与真实零值不同。未知余额不阻挡路由；多币种、unlimited / uncapped、Codex credits 续用按原业务处理。未设限时不制造 `total: 0` 或 0 限额，只有上游给出有限上限才显示分母。
 - **有效期不是重置时间**：`expiresAt` 只表示额度失效时间；`windows[].resetsAt` 才表示窗口补充时间。通用视图保留周期绝对用量、未知、过期、无限额与刷新失败提示，不能把过期说成“到时自动补满”。
 - **owner 保留调度**：`probeQuota(group, credentialId)` 委托原源模块，队列、并发、TTL、手动节流与身份检查不搬到统一 API。持久化经带身份指纹的 `persisted-credential-cache`；旧格式兼容 / 损坏文件丢弃与源自身恢复规则保留。Codex `usage` / credits 的 canonical 状态仍由 CodexManager 管，统一接口只投影。
-- **公共边界**：`GET /api/quota-snapshots` 与 `POST /api/quota-snapshots/refresh` 返回公开投影；`detail`、原始上游错误、私密身份不得出服务端。仅保留 `plugin_not_enabled` / `quota_unavailable` 等宿主安全码，[通用组件](../frontend/components/narrator/model/quota-snapshot-view.ts) 本地化“插件已停用”，不显示原始 error。管理员可显式用 `POST /api/provider-balances/:id/probe` 重新诊断端点；统一刷新不取代这个能力。
+- **公共边界**：`GET /api/quota-snapshots` 与 `POST /api/quota-snapshots/refresh` 返回公开投影；`detail`、原始上游错误、私密身份不得出服务端。仅保留 `quota_unavailable` 宿主安全码，[通用组件](../frontend/components/narrator/model/quota-snapshot-view.ts) 不显示原始 error。管理员可显式用 `POST /api/provider-balances/:id/probe` 重新诊断端点；统一刷新不取代这个能力。
 - **Query 所有权**：React Query 管共享读取、取消、失效、重取与 GC；API 包装不另建 pending / Promise 表。普通读取和 CLI 临时刷新仍按原权限区分，视图取消不越权取消源 owner 的共享后台任务。NUG 轻量头部复用 `useQuotaSnapshots(enabled, { groupId, cachedOnly: true, expectedGeneration })`；scope / 会话 / generation 隔离、64 KiB / 15s、隐藏停发不变。
 - 池的“额度用完跳过”仍沿用逐 Key 的 `keyQuotaBlockedUntil` 与各模板既有策略；额度、短 429、403 / invalid、人工停用和归档不能混成一个状态。
 
@@ -745,7 +745,7 @@ resolveRoute({
 1. 模板注册表、共享 `identifyService` 与 `SourceGroupView`；S2 只做旧连接内存视图，不新增 `sourceGroups[]`。旧模板归类、连接 id、前缀与旧 `tokendance` precedence 保持。
 2. 预设由后端模板 / 识别数据下发，仍经 `GET /api/sourcing/templates`；模型列表一次返回完整 `SourceModel`，不加第二套模型目录或先转 ID 再回读。
 3. `QuotaSnapshot` 按凭据身份存储；`probeQuota(group, credentialId)` 委托原 owner 的队列、TTL、并发与身份核对，Codex 只投影。STREAM / probe 独立、未知非零、有效期非 reset、uncapped 不造 0 限额，原有 credits / 窗口 / 错误行为保留。
-4. 前端统一走 quota-snapshots；Query 缓存、取消、失效、GC 归 React Query，API 不再维护第二 pending 表。NUG 轻量头部也走同一 `groupId` / `cachedOnly` / `expectedGeneration` scoped Query，64 KiB / 15s 与隐藏停发不变。显式管理员 `:id/probe` 诊断仍保留，`plugin_not_enabled` 只以安全码本地化显示。
+4. 前端统一走 quota-snapshots；Query 缓存、取消、失效、GC 归 React Query，API 不再维护第二 pending 表。NUG 轻量头部也走同一 `groupId` / `cachedOnly` / `expectedGeneration` scoped Query，64 KiB / 15s 与隐藏停发不变。显式管理员 `:id/probe` 诊断仍保留。
 5. `autoSourceFacts` / `autoSourcePreview` 已模板化；TD / CC 有效来源进入 catalog 强匹配候选，健康 sticky 保留，池全禁用且有备用来源时切换。CC 模型 owner 冷启动 prime，settings / KeyStore 提交后刷新并在关闭时退订，不依赖 settings GET。CLI 热读在 auth / 模型 TTL 之后仍无 IO；显式刷新与真正请求的 CLI auth 读取保留。
 6. TD / CC / NUG 已按模板进池，`prepareForModel` 同步，无 Promise 弱表；切 Key 后的准备、记账、流式归属与逐 Key 网络保持。NUG relay 在启动及 settings / KeyStore 提交后以微任务 reconcile，关停退订并阻止排队工作；只有 `egressAllowDirectFallback === true` 才允许直连。
 7. 迁移 / 数据导出继续“旧数组非机密配置 + 密封统一凭据”，组 id / 前缀避让共享；迁移直接调用统一实现，不留单元素 `KINDS`。v1 / v2、插件与账号字段兼容留在边界，不因删分派而删除读取能力。

@@ -71,7 +71,6 @@
 		"errorAuth": "站点访问令牌或用户 ID 被拒绝（401/403），请检查额度查询配置",
 		"errorInvalidResponse": "站点返回的数据不是可识别的额度响应，请检查接口根地址",
 		"errorInvalidConfiguration": "额度查询配置不完整：请同时填写接口根地址、访问令牌和用户 ID",
-		"errorPluginNotEnabled": "额度查询插件（apikey-quota）已停用，请在插件页启用后再查询",
 		"group": "分组：{{name}}",
 		"stale": "数据可能已过期",
 		"source": "来源：{{source}}",
