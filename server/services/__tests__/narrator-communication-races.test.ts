@@ -16,6 +16,7 @@ const {
 	searchCommunicationCandidates,
 	createCommunicationCandidateSearcher,
 	getCommunicationAccessEpoch,
+	getCommunicationPrincipalEpoch,
 } = await import("../search/communication-candidates");
 const { shutdownDbWorkerPool } = await import("../../lib/db-worker/pool");
 const now = "2026-11-24T00:00:00.000Z";
@@ -458,7 +459,7 @@ test("ordinary active status changes do not invalidate pending exact lookups", a
 	expect((await pending.result).items.map(({ id }) => id)).toEqual(["target"]);
 });
 
-test("an archive epoch rejects a stale result even if the endpoint is active again at reread", async () => {
+test("an archive epoch discards the stale result and returns the endpoint live at reread", async () => {
 	seed("source");
 	seed("target");
 	const pending = pauseExactCandidateSearch();
@@ -468,7 +469,8 @@ test("an archive epoch rejects a stale result even if the endpoint is active aga
 		eventBus.emit({ type: "narrator:status_changed", narratorId: "target", status });
 	}
 	pending.release();
-	await expect(pending.result).rejects.toMatchObject({ code: "COMMUNICATION_ACCESS_CHANGED" });
+	// The overlapped snapshot is not trusted; the reread sees the restored endpoint.
+	expect((await pending.result).items.map(({ id }) => id)).toEqual(["target"]);
 });
 
 test.each([
@@ -537,7 +539,9 @@ test.each([
 		});
 	}
 	pending.release();
-	await expect(result).rejects.toMatchObject({ code: "COMMUNICATION_ACCESS_CHANGED" });
+	// The stale snapshot is discarded and reread under the new access: the revoked
+	// candidate is gone rather than leaked, and the search is not failed.
+	expect((await result).items.map(({ id }) => id)).not.toContain("target");
 });
 test.each([
 	"acl",
@@ -578,6 +582,26 @@ test("Send contacts survive an unrelated run start during the read", async () =>
 	eventBus.emit({ type: "narrator:execution_principal_changed", narratorId: "elsewhere" });
 	pending.release();
 	expect((await result).map((target) => target.id)).toEqual(["target"]);
+});
+test("a run start elsewhere does not invalidate a pending candidate search", async () => {
+	seed("source");
+	seed("target");
+	const pending = pauseExactCandidateSearch();
+	await pending.started;
+	const epoch = getCommunicationAccessEpoch();
+	eventBus.emit({ type: "narrator:execution_principal_changed", narratorId: "elsewhere" });
+	expect(getCommunicationAccessEpoch()).toBe(epoch);
+	pending.release();
+	expect((await pending.result).items.map(({ id }) => id)).toEqual(["target"]);
+});
+test("execution principal changes stamp only the narrator they name", () => {
+	const before = {
+		source: getCommunicationPrincipalEpoch("source"),
+		other: getCommunicationPrincipalEpoch("other"),
+	};
+	eventBus.emit({ type: "narrator:execution_principal_changed", narratorId: "source" });
+	expect(getCommunicationPrincipalEpoch("source")).not.toBe(before.source);
+	expect(getCommunicationPrincipalEpoch("other")).toBe(before.other);
 });
 test("Send contacts still fail when access keeps changing under every read", async () => {
 	seed("root");
@@ -661,7 +685,7 @@ test.each([
 		else process.env.NARRAFORK_DB_WORKER = previous;
 	}
 });
-test("pending topology is discarded when an ACL event invalidates its read snapshot", async () => {
+test("pending topology is reread when an ACL event invalidates its read snapshot", async () => {
 	seed("root");
 	seed("child", "root");
 	const pending = pausedReader((sql) => sql.includes("SELECT s.*, a.id AS root_id"));
@@ -674,5 +698,21 @@ test("pending topology is discarded when an ACL event invalidates its read snaps
 		reason: "members_changed",
 	});
 	pending.release();
-	await expect(result).rejects.toMatchObject({ code: "COMMUNICATION_ACCESS_CHANGED" });
+	expect((await result).nodes.map(({ id }) => id).sort()).toEqual(["child", "root"]);
+});
+test("pending topology still fails when access keeps changing under every read", async () => {
+	seed("root");
+	let reads = 0;
+	const read = core.createCommunicationReader(async (text, params) => {
+		const rows = await execute(text, params);
+		if (text.includes("SELECT s.*, a.id AS root_id")) {
+			reads++;
+			eventBus.emit({ type: "auth:changed", userId: "writer" });
+		}
+		return rows;
+	});
+	await expect(read({ kind: "narrator", narratorId: "root" }, actor)).rejects.toMatchObject({
+		code: "COMMUNICATION_ACCESS_CHANGED",
+	});
+	expect(reads).toBe(3);
 });

@@ -20,12 +20,38 @@ import {
 } from "./sqlite-worker-runner";
 
 const accessState = hotSafe("narrafork.communicationAccessEpoch", () => ({ generation: 0 }));
+/**
+ * Execution-principal changes are scoped to the narrator they name. Every run start
+ * anywhere publishes one, so folding them into the process-wide generation made each
+ * in-flight communication read look invalidated by unrelated sessions. A read depends
+ * on its source's execution principal only (candidate predicates are evaluated live in
+ * SQL), so it observes that narrator's stamp. Stamps come from one increasing sequence,
+ * so an evicted-then-restamped narrator can never repeat a value a reader captured.
+ */
+const principalState = hotSafe("narrafork.communicationPrincipalEpochs", () => ({
+	sequence: 0,
+	stamps: new Map<string, number>(),
+}));
+const MAX_PRINCIPAL_STAMPS = 4096;
+/** Communication reads that overlapped an access change are redone this many times in total. */
+export const COMMUNICATION_READ_ATTEMPTS = 3;
 export const getCommunicationAccessEpoch = () => accessState.generation;
+export const getCommunicationPrincipalEpoch = (narratorId: string) =>
+	principalState.stamps.get(narratorId) ?? 0;
 if (hotOnce("narrafork.communicationAccessEpoch.listener"))
 	eventBus.onAny((event) => {
+		if (event.type === "narrator:execution_principal_changed") {
+			if (principalState.stamps.size >= MAX_PRINCIPAL_STAMPS) {
+				// Dropping stamps would read as "unchanged" (0); bump the generation instead so
+				// every in-flight read re-verifies once rather than trusting a forgotten stamp.
+				principalState.stamps.clear();
+				accessState.generation++;
+			}
+			principalState.stamps.set(event.narratorId, ++principalState.sequence);
+			return;
+		}
 		if (
 			event.type === "auth:changed" ||
-			event.type === "narrator:execution_principal_changed" ||
 			event.type === "narrator:deleted" ||
 			(event.type === "narrator:status_changed" && event.status === "archived") ||
 			event.type.endsWith(":access_changed") ||
@@ -239,61 +265,69 @@ export function createCommunicationCandidateSearcher(dependencies: {
 		try {
 			return await Promise.race([
 				(async () => {
-					// Resolve the selected policy before SQL so unauthorized rows never consume LIMIT.
-					// Only manual connect uses the viewer alone; the default includes execution authority.
-					const accessEpoch = (dependencies.getAccessEpoch ?? getCommunicationAccessEpoch)();
-					const guard = await dependencies.authorize(sourceNarratorId, principal, {
-						signal: controller.signal,
-						deadlineAt: startedAt + timeoutMs,
-						backend: dependencies.backend ?? "sqlite",
-						purpose,
-					});
-					controller.signal.throwIfAborted();
-					if (!guard?.sql || !Array.isArray(guard.params)) throw unavailable();
-					const statement = buildQuery(
-						sourceNarratorId,
-						{ ...principal, isAdmin: guard.viewerIsAdmin ?? principal.isAdmin },
-						{ query, limit, targetId },
-						guard,
-						guard.backend ?? dependencies.backend ?? "sqlite",
-					);
-					const rows = await dependencies.execute(statement.sql, statement.params, {
-						signal: controller.signal,
-						operation: "communication-candidates",
-					});
-					controller.signal.throwIfAborted();
-					const currentGuard = await dependencies.authorize(sourceNarratorId, principal, {
-						signal: controller.signal,
-						deadlineAt: startedAt + timeoutMs,
-						backend: dependencies.backend ?? "sqlite",
-						purpose,
-						// A cascade can commit the target's archive before its status event is emitted.
-						liveTargetId: rows.length ? targetId : undefined,
-					});
-					controller.signal.throwIfAborted();
-					if (
-						accessEpoch !== (dependencies.getAccessEpoch ?? getCommunicationAccessEpoch)() ||
-						JSON.stringify(currentGuard) !== JSON.stringify(guard)
-					)
-						throw new AppError(
-							"Communication access changed; retry search",
-							403,
-							"COMMUNICATION_ACCESS_CHANGED",
+					// A read that overlapped an access event is unverified, not stale: it is redone
+					// against the current state, and only access that keeps changing fails.
+					for (let attempt = 1; ; attempt++) {
+						// Resolve the selected policy before SQL so unauthorized rows never consume LIMIT.
+						// Only manual connect uses the viewer alone; the default includes execution authority.
+						const accessEpoch = (dependencies.getAccessEpoch ?? getCommunicationAccessEpoch)();
+						const principalEpoch = getCommunicationPrincipalEpoch(sourceNarratorId);
+						const guard = await dependencies.authorize(sourceNarratorId, principal, {
+							signal: controller.signal,
+							deadlineAt: startedAt + timeoutMs,
+							backend: dependencies.backend ?? "sqlite",
+							purpose,
+						});
+						controller.signal.throwIfAborted();
+						if (!guard?.sql || !Array.isArray(guard.params)) throw unavailable();
+						const statement = buildQuery(
+							sourceNarratorId,
+							{ ...principal, isAdmin: guard.viewerIsAdmin ?? principal.isAdmin },
+							{ query, limit, targetId },
+							guard,
+							guard.backend ?? dependencies.backend ?? "sqlite",
 						);
-					const hasMore = rows.length > limit;
-					const items: CommunicationCandidate[] = rows.slice(0, limit).map((row) => ({
-						id: String(row.id),
-						title: row.title == null ? null : String(row.title),
-						handle: row.handle == null ? null : String(row.handle),
-						status: String(row.status),
-						lastActivityAt: row.last_activity_at ? String(row.last_activity_at) : null,
-						isRecent: Number(row.is_recent) === 1,
-						canConnect: true,
-						connected: Number(row.connected) === 1,
-						sameGroup: Number(row.same_group) === 1,
-						parentTitle: row.parent_title == null ? null : String(row.parent_title),
-					}));
-					return { items, hasMore };
+						const rows = await dependencies.execute(statement.sql, statement.params, {
+							signal: controller.signal,
+							operation: "communication-candidates",
+						});
+						controller.signal.throwIfAborted();
+						const currentGuard = await dependencies.authorize(sourceNarratorId, principal, {
+							signal: controller.signal,
+							deadlineAt: startedAt + timeoutMs,
+							backend: dependencies.backend ?? "sqlite",
+							purpose,
+							// A cascade can commit the target's archive before its status event is emitted.
+							liveTargetId: rows.length ? targetId : undefined,
+						});
+						controller.signal.throwIfAborted();
+						if (
+							accessEpoch !== (dependencies.getAccessEpoch ?? getCommunicationAccessEpoch)() ||
+							principalEpoch !== getCommunicationPrincipalEpoch(sourceNarratorId) ||
+							JSON.stringify(currentGuard) !== JSON.stringify(guard)
+						) {
+							if (attempt < COMMUNICATION_READ_ATTEMPTS) continue;
+							throw new AppError(
+								"Communication access changed; retry search",
+								403,
+								"COMMUNICATION_ACCESS_CHANGED",
+							);
+						}
+						const hasMore = rows.length > limit;
+						const items: CommunicationCandidate[] = rows.slice(0, limit).map((row) => ({
+							id: String(row.id),
+							title: row.title == null ? null : String(row.title),
+							handle: row.handle == null ? null : String(row.handle),
+							status: String(row.status),
+							lastActivityAt: row.last_activity_at ? String(row.last_activity_at) : null,
+							isRecent: Number(row.is_recent) === 1,
+							canConnect: true,
+							connected: Number(row.connected) === 1,
+							sameGroup: Number(row.same_group) === 1,
+							parentTitle: row.parent_title == null ? null : String(row.parent_title),
+						}));
+						return { items, hasMore };
+					}
 				})(),
 				cancelled,
 			]);

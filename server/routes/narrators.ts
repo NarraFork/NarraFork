@@ -3673,6 +3673,10 @@ narratorRoutes.post("/:id/subagent-recovery", async (c) => {
 	if (narrator.status === "working" || narrator.status === "waiting" || isLoopRunning(id)) {
 		throw new ValidationError("Cannot recover subagents while the narrator is already running");
 	}
+	// A run parked between turns keeps its execution owner, so neither a synthetic Watch
+	// turn nor a fresh user turn can be written for it. The restarted agents report to
+	// that same run through their completion notices; the run is told so as queued input.
+	const parked = isExecutionSuspended(id);
 
 	const body = subagentRecoverySchema.parse(await c.req.json());
 	const userId = c.get("user").sub;
@@ -3697,6 +3701,17 @@ narratorRoutes.post("/:id/subagent-recovery", async (c) => {
 	if (resumed.length === 0) {
 		if (conflict) throw conflict;
 		return c.json({ ok: true, mode: body.mode, resumed: 0, skipped });
+	}
+
+	if (parked) {
+		await acceptUserMessage(id, buildRecoveryNotifyPrompt(resumed.map((alias) => ({ alias }))), {
+			humanReplyContext: { locale, replyInUserLanguage },
+			locale,
+			replyInUserLanguage,
+			userId,
+		});
+		if (conflict) throw conflict;
+		return c.json({ ok: true, mode: "notify", resumed: resumed.length, skipped });
 	}
 
 	if (body.mode === "watch") {
