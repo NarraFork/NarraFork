@@ -32,8 +32,16 @@ function events(userId: string, count: number, time = now) {
 	const insert = sqlite.prepare(
 		"INSERT INTO notifications (id,user_id,kind,source_key,created_at,title,preview,link_json) VALUES (?,?,'chat_message',?,?,'','','{}')",
 	);
-	for (let i = 0; i < count; i++)
-		insert.run(`${userId}-${time}-${i.toString().padStart(4, "0")}`, userId, `${time}-${i}`, time);
+	// One transaction: a commit per row made seeding thousands of rows the slowest step.
+	sqlite.transaction(() => {
+		for (let i = 0; i < count; i++)
+			insert.run(
+				`${userId}-${time}-${i.toString().padStart(4, "0")}`,
+				userId,
+				`${time}-${i}`,
+				time,
+			);
+	})();
 }
 function count(userId: string) {
 	return (

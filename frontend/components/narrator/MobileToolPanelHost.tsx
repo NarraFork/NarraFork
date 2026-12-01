@@ -30,6 +30,12 @@ import {
 	safeAreaDrawerHeaderHeight,
 	safeAreaDrawerHeaderPaddingTop,
 } from "../../lib/safe-area";
+import {
+	type TeamPanelKind,
+	teamWaitingCount,
+	useTeamSession,
+	useTeamSessionState,
+} from "../teams/team-session-context";
 import type { ScrollToMessageFn } from "./message/message-list-handle";
 
 const GitPanel = lazy(() => import("../git/GitPanel").then((m) => ({ default: m.GitPanel })));
@@ -53,6 +59,10 @@ const CommunicationTopologyPanel = lazy(() =>
 		default: m.CommunicationTopologyPanel,
 	})),
 );
+// A coordinator's team drawers: the dock's team panel content (one lazy chunk).
+const TeamMobilePanel = lazy(() =>
+	import("../teams/TeamSessionPanels").then((m) => ({ default: m.TeamMobilePanel })),
+);
 
 /**
  * Tool panels this host can present. A subset of the dock's panel kinds on
@@ -66,7 +76,9 @@ export type MobileToolPanelKind =
 	| "userchat"
 	| "filetree"
 	| "timeline"
-	| "communication";
+	| "communication"
+	// A coordinator's team (its own session page, from the team badge's popover).
+	| TeamPanelKind;
 
 const MOBILE_DRAWER_HEADER_HEIGHT = 45;
 
@@ -113,10 +125,17 @@ function CommunicationMobilePanel({
 	onClose: () => void;
 }) {
 	const navigate = useNavigate();
+	// A coordinator's own session shows its whole team (as its dock panel does).
+	const session = useTeamSession();
+	const team = session?.teamId === narratorId ? session : null;
 	return (
 		<CommunicationTopologyPanel
-			key={narratorId}
-			scope={{ kind: "narrator", narratorId }}
+			key={team ? `team:${team.projectId}:${team.teamId}` : narratorId}
+			scope={
+				team
+					? { kind: "team", projectId: team.projectId, teamId: team.teamId }
+					: { kind: "narrator", narratorId }
+			}
 			onOpenNarrator={(id) => {
 				onClose();
 				void navigate({ to: "/narrators/$narratorId", params: { narratorId: id } });
@@ -163,6 +182,14 @@ export function MobileToolPanelHost({
 	const { t: tGit } = useTranslation("git");
 	const { t: tChat } = useTranslation("chat");
 	useMobileDrawerHistory(kind !== null, onClose);
+	const navigate = useNavigate();
+	const teamSummary = useTeamSessionState()?.summary;
+	const teamWaiting = teamWaitingCount(teamSummary);
+	const teamOpen = teamSummary
+		? teamSummary.columnCounts.queued +
+			teamSummary.columnCounts.in_progress +
+			teamSummary.columnCounts.review
+		: 0;
 
 	const title =
 		kind === "git"
@@ -179,7 +206,17 @@ export function MobileToolPanelHost({
 								? t("timeline.title")
 								: kind === "communication"
 									? t("communicationTitle")
-									: "";
+									: kind === "team-attention"
+										? teamWaiting > 0
+											? t("teamSession.attentionCount", { count: teamWaiting })
+											: t("teamSession.attention")
+										: kind === "team-work"
+											? teamOpen > 0
+												? t("teamSession.workCount", { count: teamOpen })
+												: t("teamSession.work")
+											: kind === "team-activity"
+												? t("teamSession.activity")
+												: "";
 
 	return (
 		<Drawer
@@ -251,6 +288,19 @@ export function MobileToolPanelHost({
 				<Box style={{ height: "100%", minHeight: 0 }}>
 					<PanelBoundary>
 						<CommunicationMobilePanel narratorId={narratorId} onClose={onClose} />
+					</PanelBoundary>
+				</Box>
+			) : null}
+			{kind === "team-attention" || kind === "team-work" || kind === "team-activity" ? (
+				<Box style={{ height: "100%", minHeight: 0 }}>
+					<PanelBoundary>
+						<TeamMobilePanel
+							kind={kind}
+							onOpenSession={(id) => {
+								onClose();
+								void navigate({ to: "/narrators/$narratorId", params: { narratorId: id } });
+							}}
+						/>
 					</PanelBoundary>
 				</Box>
 			) : null}

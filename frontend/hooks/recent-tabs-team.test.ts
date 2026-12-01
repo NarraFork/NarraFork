@@ -1,13 +1,13 @@
 /**
  * Project and team tabs on the client: they live in the sidebar's one list (`work`), lead to
- * their pages, show their own titles, and join the live window under their own key.
+ * their pages (a team: its coordinator's session with the team column), show their own titles, and join the live window under their own key.
  */
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { parseHTML } from "linkedom";
 import { navRowHref } from "../components/nav/recent-tab-keyboard-nav";
 import { loadedSidebarPin, resolvePagePin } from "../components/nav/recent-tab-page-pin";
-import { isTabActive } from "../components/nav/recent-tabs-logic";
+import { activeTabRemoved, isTabActive } from "../components/nav/recent-tabs-logic";
 import { recentTabWindowHref } from "../components/window/panel-window";
 import { api } from "../lib/api";
 import { clearToken, confirmAuthUser, setToken } from "../lib/api/client";
@@ -17,6 +17,7 @@ import {
 	type RecentTab,
 	recentTabHref,
 	recentTabLiveNarratorId,
+	recentTabNavigation,
 	selectProjectRuntimeTabs,
 	selectRecentTabsLiveWindow,
 } from "./recent-tabs-utils";
@@ -120,29 +121,52 @@ describe("sections", () => {
 });
 
 describe("links and labels", () => {
-	test("each tab leads to its page; a team page needs its project", () => {
-		expect(recentTabHref(team)).toBe("/projects/proj/teams/coord");
+	test("each tab leads to its page; a team to its coordinator's session with the team column", () => {
+		expect(recentTabHref(team)).toBe("/narrators/coord?team=open&project=proj");
 		expect(recentTabHref(project)).toBe("/projects/proj");
 		expect(recentTabHref(session)).toBe("/narrators/coord");
-		expect(recentTabHref({ type: "team", id: "coord" })).toBeNull();
+		// The project only names the fallback's way back; a team tab without one still opens.
+		expect(recentTabHref({ type: "team", id: "coord" })).toBe("/narrators/coord?team=open");
 		expect(recentTabHref({ type: "folder", id: "f" })).toBeNull();
 	});
 
-	test("the team tab is active on its team page, not on the coordinator's session page", () => {
-		expect(isTabActive(team, "/projects/proj/teams/coord")).toBe(true);
-		expect(isTabActive(team, "/narrators/coord")).toBe(false);
-		expect(isTabActive(session, "/projects/proj/teams/coord")).toBe(false);
-		expect(isTabActive(project, "/projects/proj")).toBe(true);
+	test("a row's href becomes the router's path and search", () => {
+		expect(recentTabNavigation("/narrators/coord?team=open&project=proj")).toEqual({
+			to: "/narrators/coord",
+			search: { team: "open", project: "proj" },
+		});
+		expect(recentTabNavigation("/projects/proj")).toEqual({ to: "/projects/proj" });
 	});
 
-	test("open in a window and keyboard Enter reach the team page", () => {
-		expect(recentTabWindowHref(team)).toEndWith("/projects/proj/teams/coord");
-		expect(recentTabWindowHref({ type: "team", id: "coord" })).toBeNull();
+	test("on the coordinator's session one row is active: its session tab, else its team tab", () => {
+		const both = [team, session, project];
+		expect(isTabActive(session, "/narrators/coord", both)).toBe(true);
+		expect(isTabActive(team, "/narrators/coord", both)).toBe(false);
+		// Arrived from the team tab with no session tab (`?team=open` records none).
+		expect(isTabActive(team, "/narrators/coord", [team, project])).toBe(true);
+		expect(isTabActive(team, "/narrators/other", [team])).toBe(false);
+		// The retired team page's URL only redirects; nothing is shown there.
+		expect(isTabActive(team, "/projects/proj/teams/coord", [team])).toBe(false);
+		expect(isTabActive(project, "/projects/proj", both)).toBe(true);
+	});
+
+	test("losing the team tab does not leave the coordinator's session; losing the session tab does", () => {
+		expect(activeTabRemoved([team, project], [project], "/narrators/coord")).toBe(false);
+		expect(activeTabRemoved([team, session], [team], "/narrators/coord")).toBe(false);
+		expect(activeTabRemoved([session], [], "/narrators/coord")).toBe(true);
+		expect(activeTabRemoved([project], [], "/projects/proj")).toBe(true);
+	});
+
+	test("open in a window and keyboard Enter reach the coordinator's session with the team column", () => {
+		expect(recentTabWindowHref(team)).toEndWith("/narrators/coord?team=open&project=proj");
+		expect(recentTabWindowHref({ type: "team", id: "coord" })).toEndWith(
+			"/narrators/coord?team=open",
+		);
 		const { document } = parseHTML(
-			'<div data-recent-tab-list><div data-tab-sort-id="team:coord" data-tab-href="/projects/proj/teams/coord"></div></div>',
+			'<div data-recent-tab-list><div data-tab-sort-id="team:coord" data-tab-href="/narrators/coord?team=open&amp;project=proj"></div></div>',
 		);
 		const list = document.querySelector("[data-recent-tab-list]");
-		expect(navRowHref(list, "team:coord")).toBe("/projects/proj/teams/coord");
+		expect(navRowHref(list, "team:coord")).toBe("/narrators/coord?team=open&project=proj");
 		expect(navRowHref(list, "project:proj")).toBe("/projects/proj");
 		expect(navRowHref(list, "team:missing")).toBeNull();
 	});

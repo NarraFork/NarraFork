@@ -7,9 +7,8 @@ import { getTestDb } from "../../../tests/setup";
 import { openSchemaCopyAt } from "../../../tests/sqlite-schema-image";
 import { readExecutionPolicySnapshot } from "./execution-policy-query";
 
-test.each([
-	0, 1, 2001,
-])("policy iteration releases its snapshot after reading %s rules", (count) => {
+// The empty case is covered by the post-DELETE assertion below.
+test.each([1, 2001])("policy iteration releases its snapshot after reading %s rules", (count) => {
 	const root = mkdtempSync(join(tmpdir(), "policy-reader-"));
 	const template = getTestDb();
 	const writer = openSchemaCopyAt(template.sqlite, join(root, "state.db"));

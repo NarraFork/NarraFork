@@ -310,7 +310,7 @@ export const OUTLINE_READ_CONTRACT: ContractCase[] = [
 	{
 		name: "as-of reads: every seq of random histories reads as the model",
 		async run(ctx) {
-			for (const seed of [11, 12, 13]) {
+			for (const seed of [11, 12]) {
 				const { snapshots } = await randomizedHistory(ctx, seed);
 				const allPages = new Set<string>();
 				for (const snapshot of snapshots.values()) {

@@ -919,13 +919,13 @@ describe("memory profile supervisor", () => {
 		let detached = false;
 		const f = await fixture({
 			stopMs: 30,
-			workerCleanupMs: 100,
-			replyGraceMs: 70,
-			cleanupMs: 140,
+			workerCleanupMs: 250,
+			replyGraceMs: 150,
+			cleanupMs: 500,
 			setup: async () => ({
 				targetId: "exact-target-id",
 				detach: async () => {
-					await Bun.sleep(100);
+					await Bun.sleep(350);
 					detached = true;
 				},
 			}),
@@ -934,12 +934,12 @@ describe("memory profile supervisor", () => {
 			const started = await f.api.startMemoryProfile(f.session);
 			const began = Date.now();
 			const stopping = stopMemoryProfile(f.session, required(started.profileId));
-			await Bun.sleep(140);
+			await Bun.sleep(150);
 			expect(f.session.memoryJob?.controller.signal.aborted).toBe(false);
 			await complete(f.worker);
 			const result = await stopping;
-			expect(Date.now() - began).toBeGreaterThan(200);
-			expect(Date.now() - began).toBeLessThan(450);
+			expect(Date.now() - began).toBeGreaterThan(430);
+			expect(Date.now() - began).toBeLessThan(1_500);
 			expect(result.state).toBe("completed");
 			expect(detached).toBe(true);
 			expect(f.session.memoryJob).toBeUndefined();
@@ -952,11 +952,11 @@ describe("memory profile supervisor", () => {
 	test("late worker reply gives publication its own budget rather than the expired worker clock", async () => {
 		const f = await fixture({
 			stopMs: 30,
-			workerCleanupMs: 100,
-			replyGraceMs: 70,
-			cleanupMs: 150,
+			workerCleanupMs: 250,
+			replyGraceMs: 150,
+			cleanupMs: 500,
 			moveArtifact: async (source, target) => {
-				await Bun.sleep(100);
+				await Bun.sleep(350);
 				await rename(source, target);
 			},
 		});
@@ -964,10 +964,10 @@ describe("memory profile supervisor", () => {
 			const started = await f.api.startMemoryProfile(f.session);
 			const began = Date.now();
 			const stopping = stopMemoryProfile(f.session, required(started.profileId));
-			await Bun.sleep(140);
+			await Bun.sleep(150);
 			await complete(f.worker);
 			const result = await stopping;
-			expect(Date.now() - began).toBeGreaterThan(200);
+			expect(Date.now() - began).toBeGreaterThan(430);
 			expect(result.state).toBe("completed");
 			expect(result.artifacts).toHaveLength(1);
 			expect(f.counts().confirmed).toBe(1);

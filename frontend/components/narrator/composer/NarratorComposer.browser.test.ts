@@ -64,6 +64,7 @@ beforeAll(async () => {
 		],
 		target: "browser",
 		format: "esm",
+		splitting: true,
 		define: {
 			"process.env.NODE_ENV": '"production"',
 			"import.meta.env": '{"DEV":false,"PROD":true}',
@@ -93,7 +94,8 @@ beforeAll(async () => {
 	});
 	if (!bundle.success) throw new Error(bundle.logs.join("\n"));
 	const assets = new Map(bundle.outputs.map((output) => [`/${basename(output.path)}`, output]));
-	const script = [...assets.keys()].find((path) => path.endsWith(".js"));
+	const script = bundle.outputs.find((output) => output.kind === "entry-point");
+	const scriptPath = script && `/${basename(script.path)}`;
 	const styles = [...assets.keys()].filter((path) => path.endsWith(".css"));
 	if (!script || !styles.length) throw new Error("Composer/CSS bundle missing");
 	server = Bun.serve({
@@ -230,11 +232,13 @@ beforeAll(async () => {
 			if (path.startsWith("/api/")) return Response.json([]);
 			if (path === "/")
 				return new Response(
-					`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">${styles.map((style) => `<link rel="stylesheet" href="${style}">`).join("")}<style>html,body{height:100%;margin:0}</style></head><body><div id="root"></div><script type="module">window.fixture=await import(${JSON.stringify(script)});</script></body></html>`,
+					`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">${styles.map((style) => `<link rel="stylesheet" href="${style}">`).join("")}<style>html,body{height:100%;margin:0}</style></head><body><div id="root"></div><script type="module">window.fixture=await import(${JSON.stringify(scriptPath)});</script></body></html>`,
 					{ headers: { "content-type": "text/html" } },
 				);
 			const asset = assets.get(path);
-			return asset ? new Response(asset) : new Response("Not found", { status: 404 });
+			return asset
+				? new Response(asset, { headers: { "cache-control": "max-age=3600" } })
+				: new Response("Not found", { status: 404 });
 		},
 	});
 	browser = await puppeteer.launch({

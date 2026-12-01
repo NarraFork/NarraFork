@@ -91,9 +91,18 @@ export function ActivityLine({
 	);
 }
 
-export function TeamActivity({ projectId, teamId }: { projectId: string; teamId: string }) {
+export function TeamActivity({
+	projectId,
+	teamId,
+	enabled = true,
+}: {
+	projectId: string;
+	teamId: string;
+	/** False while hidden (a background dock tab): nothing is read. */
+	enabled?: boolean;
+}) {
 	const { t } = useTranslation("projects");
-	const pages = useTeamActivity(projectId, teamId);
+	const pages = useTeamActivity(projectId, teamId, enabled);
 	const events = pages.data?.pages.flatMap((page) => page.events) ?? [];
 	return (
 		<Stack gap={0} data-testid="team-activity">

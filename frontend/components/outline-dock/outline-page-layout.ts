@@ -23,6 +23,8 @@ export const OUTLINE_PAGE_COMPONENTS = {
 	outline: "outline",
 	narrator: "narrator",
 } as const;
+/** The tab menu's close commands never close the page itself (`DockviewSurface.closeProtected`). */
+export const OUTLINE_PAGE_CLOSE_PROTECTED: readonly string[] = [OUTLINE_PAGE_COMPONENTS.main];
 
 interface Envelope {
 	version: typeof OUTLINE_PAGE_DOCK_VERSION;
@@ -106,4 +108,25 @@ export function applyOutlinePageDock(api: DockviewApi, userId: string | null): b
 		params: { panelType: OUTLINE_PAGE_COMPONENTS.main },
 	});
 	return false;
+}
+
+/**
+ * How the Outline route frames the page in the app shell (`routes/outline/$spaceId/$blockId.tsx`):
+ *
+ *   - `page`: a phone, the page as it is (no dock);
+ *   - `titlebar`: the dock, or its loading states in its place, filling Main edge to edge as a
+ *     title-bar page (`lib/wco-titlebar.ts`): under the Window Controls Overlay its top tab strips
+ *     are the window's title bar, and nothing sits below the shell's empty drag strip;
+ *   - `below-strip`: the outline off, a notice and no dock: edge to edge below the shell's strip,
+ *     short by the strip's height (0 without the overlay) so Main does not scroll.
+ */
+export type OutlinePageFrame = "page" | "titlebar" | "below-strip";
+
+export function outlinePageFrame(state: {
+	mobile: boolean;
+	enabled: boolean;
+	loading: boolean;
+}): OutlinePageFrame {
+	if (state.mobile) return "page";
+	return state.loading || state.enabled ? "titlebar" : "below-strip";
 }

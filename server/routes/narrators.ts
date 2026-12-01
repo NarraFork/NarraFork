@@ -3588,6 +3588,28 @@ narratorRoutes.post("/:id/continue", async (c) => {
 	};
 	const replyInUserLanguage = await getUserReplyInLanguage(userId);
 	const humanReplyContext = { locale, replyInUserLanguage };
+
+	// A run parked between turns (held by the user, or a delivering run waiting for
+	// the work it started) keeps its execution owner while executing nothing, so the
+	// status is idle and the guard above admits the click. That owner is the one that
+	// must continue: a fresh loop or the subagent-recovery stage cannot claim it and
+	// would reject the click as "already running". Continue is therefore delivered as
+	// input to that same run — exactly what a typed message does — and wakes it.
+	if (isExecutionSuspended(id)) {
+		const accepted = await acceptUserMessage(id, getToolMessage("userContinue", locale), {
+			humanReplyContext,
+			locale,
+			replyInUserLanguage,
+			userId,
+		});
+		await dismissRecoveryMessage();
+		return c.json({
+			ok: true,
+			...(accepted.buffered ? { buffered: true } : {}),
+			deletedMessageIds: recoveryMessageId ? [recoveryMessageId] : [],
+		});
+	}
+
 	const { manuallyResumeRestartRecovery } = await import("../services/restart-recovery-service");
 	if (await manuallyResumeRestartRecovery(id, humanReplyContext)) {
 		await dismissRecoveryMessage();
@@ -3653,6 +3675,10 @@ narratorRoutes.post("/:id/subagent-recovery", async (c) => {
 	if (narrator.status === "working" || narrator.status === "waiting" || isLoopRunning(id)) {
 		throw new ValidationError("Cannot recover subagents while the narrator is already running");
 	}
+	// A run parked between turns keeps its execution owner, so neither a synthetic Watch
+	// turn nor a fresh user turn can be written for it. The restarted agents report to
+	// that same run through their completion notices; the run is told so as queued input.
+	const parked = isExecutionSuspended(id);
 
 	const body = subagentRecoverySchema.parse(await c.req.json());
 	const userId = c.get("user").sub;
@@ -3677,6 +3703,17 @@ narratorRoutes.post("/:id/subagent-recovery", async (c) => {
 	if (resumed.length === 0) {
 		if (conflict) throw conflict;
 		return c.json({ ok: true, mode: body.mode, resumed: 0, skipped });
+	}
+
+	if (parked) {
+		await acceptUserMessage(id, buildRecoveryNotifyPrompt(resumed.map((alias) => ({ alias }))), {
+			humanReplyContext: { locale, replyInUserLanguage },
+			locale,
+			replyInUserLanguage,
+			userId,
+		});
+		if (conflict) throw conflict;
+		return c.json({ ok: true, mode: "notify", resumed: resumed.length, skipped });
 	}
 
 	if (body.mode === "watch") {
@@ -4472,7 +4509,13 @@ narratorRoutes.patch("/:id/buffer/:mid/mode", async (c) => {
 	const { withNarratorStartAdmission } = await import("../services/narrator-session-state");
 	let shouldWake = false;
 	let awaitDelivery = false;
+	let independentNew: (() => Promise<string>) | undefined;
 	await withNarratorStartAdmission(id, async () => {
+		if (parsed.data.mode !== "turn") {
+			const { prepareIndependentQueuedNewCommand } = await import("../services/narrator-session");
+			independentNew = await prepareIndependentQueuedNewCommand(id, mid);
+			if (independentNew) return;
+		}
 		if (!(await updateBufferedMessageMode(id, mid, parsed.data.mode))) {
 			if (parsed.data.mode === "interrupt") {
 				const { readBufferedMessageDeliveryReceipt } = await import("../services/narrator-buffer");
@@ -4489,6 +4532,9 @@ narratorRoutes.patch("/:id/buffer/:mid/mode", async (c) => {
 		awaitDelivery = shouldWake && parsed.data.mode === "interrupt";
 	});
 	try {
+		if (independentNew) {
+			return c.json({ ok: true, newNarratorId: await independentNew() });
+		}
 		if (awaitDelivery) {
 			const { waitForBufferedMessageDelivery } = await import("../services/narrator-buffer");
 			const delivered = await waitForBufferedMessageDelivery(id, mid, { signal: c.req.raw.signal });
@@ -4512,9 +4558,15 @@ narratorRoutes.post("/:id/buffer/:mid/retry", async (c) => {
 	const mid = c.req.param("mid");
 	const { withNarratorStartAdmission } = await import("../services/narrator-session-state");
 	let urgentRetry = false;
+	let independentNew: (() => Promise<string>) | undefined;
 	await withNarratorStartAdmission(id, async () => {
 		// Retain mode before the transition: the recovered row may be claimed immediately.
 		const previous = (await getBufferedMessagesAsync(id)).find((message) => message.id === mid);
+		if (!previous || previous.state === "failed") {
+			const { prepareIndependentQueuedNewCommand } = await import("../services/narrator-session");
+			independentNew = await prepareIndependentQueuedNewCommand(id, mid, { retry: true });
+			if (independentNew) return;
+		}
 		let retried: boolean;
 		try {
 			retried = await retryBufferedMessage(id, mid);
@@ -4546,6 +4598,9 @@ narratorRoutes.post("/:id/buffer/:mid/retry", async (c) => {
 		);
 	});
 	try {
+		if (independentNew) {
+			return c.json({ ok: true, resumed: false, newNarratorId: await independentNew() });
+		}
 		if (urgentRetry) {
 			const { waitForBufferedMessageDelivery } = await import("../services/narrator-buffer");
 			const delivered = await waitForBufferedMessageDelivery(id, mid, { signal: c.req.raw.signal });

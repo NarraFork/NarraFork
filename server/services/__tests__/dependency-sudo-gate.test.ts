@@ -79,7 +79,7 @@ describe("sudo detection in install commands", () => {
 	test("the shipped command matrix agrees about which package managers need sudo", () => {
 		// Guards the matrix itself: if a sudo were added to (or dropped from) a
 		// command, the gate's behaviour for that package manager changes silently.
-		for (const dep of ["git", "rg", "dtach"]) {
+		for (const dep of ["git", "rg"]) {
 			const commands = INSTALL_COMMANDS_FOR_TESTS[dep];
 			expect(commands).toBeDefined();
 			for (const pm of ["apt", "dnf", "pacman", "zypper"]) {

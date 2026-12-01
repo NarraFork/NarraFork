@@ -861,7 +861,8 @@ export async function decideOutlinePlanRequest(args: {
 }
 
 /** How long a request that went away is watched for its decision to be persisted. */
-const DECIDED_ELSEWHERE_WAIT = { attempts: 10, intervalMs: 50 };
+/** Mutable only so tests can shorten the interval; production never writes it. */
+export const DECIDED_ELSEWHERE_WAIT = { attempts: 10, intervalMs: 50 };
 
 /**
  * How a request that went away was decided, from its tool call (review round 2 N2): `allowed`

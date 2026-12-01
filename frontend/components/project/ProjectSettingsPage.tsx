@@ -222,7 +222,14 @@ export function ProjectSettingsPage({ projectId }: { projectId: string }) {
 						gap={2}
 						w={190}
 						visibleFrom="sm"
-						style={{ position: "sticky", top: 16, flexShrink: 0 }}
+						// Sticks 16px below Main's padded top edge, plus the height of the shell's WCO
+						// title-bar strip (styles/wco.css; 0 outside WCO), so under WCO it stays clear
+						// of the strip instead of sliding under it.
+						style={{
+							position: "sticky",
+							top: "calc(16px + var(--nf-wco-strip-height, 0px))",
+							flexShrink: 0,
+						}}
 					>
 						{nav(false)}
 					</Stack>

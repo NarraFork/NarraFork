@@ -50,7 +50,7 @@ keywords:
   - ThemeSwitcher
   - colorScheme
 status: draft
-verified_at: 4d59774711a51a9ac966794090c8b3a04d549048
+verified_at: 9768b0e0a14e90cc812b695787b543c1e7906868
 ---
 # 通用组件与主题
 
@@ -76,7 +76,7 @@ UI 基于 Mantine v9，颜色统一从设计令牌派生。`components/common/` 
 
 ## 从哪读起
 - `frontend/components/common/`：`DirectoryPicker`/`PathInput`（目录选择）、`ConfirmDialogProvider`、`ImageViewer`、`TruncatedText`、`CopyButton`、`error-toast.tsx`。
-- `frontend/styles/`：令牌、OLED、滚动条、安全区、窗口控件覆盖层（`wco.css`）、流式卡片 shimmer 等。
+- `frontend/styles/`：令牌、OLED、滚动条、安全区、窗口控件覆盖层（`wco.css`；规则见[前端通用工具](utils.md)）、流式卡片 shimmer 等。
 - `frontend/lib/palette-presets.ts`、`frontend/hooks/usePaletteChoice.ts`。
 
 ## 改它时

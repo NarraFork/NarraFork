@@ -16,7 +16,15 @@ import { createHelperDistributionDependencies } from "../shared/helper-distribut
 import { REMOTE_PEER_DISTRIBUTION } from "../shared/remote-peer-distribution";
 import { CURRENT_RECOVERY_MANIFEST_VERSIONS } from "../shared/update-identity";
 import type { BinaryMetadata } from "./lib/binary-metadata";
-import { assetsUnder, collectBuildModules, renderBuildInfo } from "./lib/build-materials";
+import { createHash } from "node:crypto";
+import { buildExecutor, executorFileName } from "../server/lib/local-executor/build";
+import {
+	assetsUnder,
+	collectBuildModules,
+	embeddedExecutorPlatform,
+	renderBuildInfo,
+	renderEmbeddedExecutor,
+} from "./lib/build-materials";
 import { ALPHA_BUILD_LOCK, frontendBuildDirectory, resolveBuildProfile } from "./lib/build-profile";
 import { resolveBuildGitHubRepository } from "./lib/build-repository";
 import { validatePtyDependency } from "./lib/ci-build-native";
@@ -226,6 +234,47 @@ for (const [name, source] of await collectBuildModules(
 	console.log(`Generated ${relative(ROOT, path)}`);
 }
 
+// Step 5b: Build the local executor each selected target embeds (one Go build per
+// platform; Windows targets embed none). A release cannot ship without it.
+const EXECUTOR_BUILD_DIR = join(generatedDir, "executor-binaries");
+const embeddedExecutorModules = new Map<string, string>();
+{
+	const goPlatforms = new Map<string, NonNullable<ReturnType<typeof embeddedExecutorPlatform>>>();
+	for (const platform of selectedPlatforms) {
+		const go = embeddedExecutorPlatform(platform.target);
+		if (go) goPlatforms.set(`${go.goos}-${go.goarch}`, go);
+	}
+	if (goPlatforms.size > 0 && !Bun.which("go")) {
+		if (releaseCi) throw new Error("Release builds need Go to embed the local executor");
+		console.warn("⚠ Go is not installed: builds embed no local executor");
+	} else {
+		const version = HELPER_DISTRIBUTION.executor.version;
+		for (const [key, go] of goPlatforms) {
+			console.log(`→ Building local executor for ${key}...`);
+			const output = join(EXECUTOR_BUILD_DIR, key, executorFileName(go));
+			try {
+				await buildExecutor({ root: ROOT, platform: go, output, version, commit: commitHash || "unknown" });
+			} catch (error) {
+				// A release must carry it; a local build without a usable Go (e.g. older
+				// than remote-executor/go.mod asks for) embeds none, as without Go at all.
+				if (releaseCi) throw error;
+				console.warn(`⚠ Local executor ${key} not built, embedding none: ${String(error)}`);
+				continue;
+			}
+			const sha256 = createHash("sha256").update(readFileSync(output)).digest("hex");
+			embeddedExecutorModules.set(
+				key,
+				renderEmbeddedExecutor({ path: output, sha256, ...go, version }),
+			);
+			console.log(`✓ Local executor ${key} (${sha256.slice(0, 12)})`);
+		}
+	}
+}
+function embeddedExecutorModule(target: string): string {
+	const go = embeddedExecutorPlatform(target);
+	return (go && embeddedExecutorModules.get(`${go.goos}-${go.goarch}`)) || renderEmbeddedExecutor(null);
+}
+
 // Step 6: Compile for each platform (serial — shared build-info.ts requires sequential writes)
 if (!existsSync(DIST_DIR)) {
 	mkdirSync(DIST_DIR, { recursive: true });
@@ -241,6 +290,8 @@ for (const platform of selectedPlatforms) {
 		GENERATED_BUILD_INFO_FILE,
 		renderBuildInfo({ ...buildInfo, platform: platform.platformId }),
 	);
+	// Each target embeds only its own platform's executor.
+	writeFileSync(join(generatedDir, "embedded-executor.ts"), embeddedExecutorModule(platform.target));
 
 	const outfile = join(DIST_DIR, platform.name);
 

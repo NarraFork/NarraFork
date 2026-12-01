@@ -276,6 +276,18 @@ describe("optional remote peer binary acquisition", () => {
 			new Promise((_resolve, reject) => {
 				init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
 			});
-		expect(await getRemotePeerManifest({ fetcher: f })).toBeNull();
-	}, 15_000);
+		// Shorten only the 10s manifest deadline timer; everything else keeps its real delay.
+		const realSetTimeout = globalThis.setTimeout;
+		const timers = spyOn(globalThis, "setTimeout").mockImplementation(((
+			handler: TimerHandler,
+			delay?: number,
+			...args: unknown[]
+		) => realSetTimeout(handler, delay === 10_000 ? 20 : delay, ...args)) as typeof setTimeout);
+		try {
+			expect(await getRemotePeerManifest({ fetcher: f })).toBeNull();
+			expect(timers.mock.calls.some(([, delay]) => delay === 10_000)).toBe(true);
+		} finally {
+			timers.mockRestore();
+		}
+	});
 });

@@ -65,7 +65,7 @@ keywords:
   - currentPullRequest
   - resolveRemoteArgument
 status: draft
-verified_at: 7303089afdc233b6dbff4441b2f9f025813801a6
+verified_at: f9721f2d4d01d01efcc9daa5f9b25b3209600de5
 ---
 # GitHub PR 流程
 
@@ -92,7 +92,7 @@ origin 从原始配置读（`team-git-write.ts:originTarget`，见[合并](merge
 - `gh pr list -R … --head=<分支> --state=all --limit=5`，只认本仓库同名分支（`isCrossRepository` 为真的 fork 分支不算）：有 OPEN 的就复用（基线不同 `TEAM_PR_BASE_MISMATCH`）；没有 OPEN、但有在这个 head 上、合进这个基线的 MERGED 的，直接记合并（是发现的，actor 为 system）；否则 `gh pr create -R … --head=<分支> --base=<基线> --title=<标题> --body-file=-`（不是草稿），失败 `TEAM_PR_OPEN_FAILED`。PR 的基线是 `baseBranchOf(基线).branch`：团队基线写成 `origin/main` 时 PR 指向 `main`。
 - `work.pr_opened {pr, url, repository: host/owner/repo, base, head, created}` 只在新建、换了一个 PR、或找到的 OPEN PR 正是已被当作关闭的那个时记（「重新发起 PR」时 `reopened: true`，时间排在那条关闭之后）；PR 号与 URL 只存在这里（没有新列，`team-pr-state.ts:latestPullRequest`）。
 - PR 由仓库加号码一起确定（`PrRef`）：项的 PR 是现在 origin 解析到（也就是确认过）的仓库里最新的 `work.pr_opened`（`latestPullRequest(itemId, target)`，最多看最新 20 条）；管理员改确认到别的仓库后，旧仓库的 PR 不再是这一项的，摘要 `pr` 为 null、按钮回到「发起 PR」，「合并 PR」409 `TEAM_PR_NONE`。状态缓存、`work.pr_closed`/`work.pr_checks`/`work.pr_queued` 都按仓库加号码匹配（事件 detail 带 `repository`，旧事件从 `url` 的 host（含端口）推出），新仓库同号的 PR 继承不到旧的读取或关闭。摘要多了 `pr.repository`，`team-page-model.ts:currentPullRequest` 只认仓库与确认的（或 origin 的）一致的 PR。
-- 正文（`pullRequestBody`）：发起人（「由 NarraFork 用户 X 发起」/ `Opened by NarraFork user X`，按发起人语言）、大小（最近 `work.ready` 的 `diffStat`）、评审轮次（结论、评审者、发现数、意见原文）与退回理由；任何人或 agent 写的文字都放进代码块（多行的进围栏代码块，单行的进行内代码，`inlineCode`：分隔符比文字里最长的反引号串多一个，以反引号或空格开头结尾时两边各加一个空格），并把 `@`、`#` 换成全角、`GH-<数字>` 的连字符换掉、`://` 中间插入 U+2060，提及不到人、关不了 issue；栅栏比文字里最长的反引号串长；总长 ≤16KB，放不下时保留最新的轮次并说明。标题同样处理（`pullRequestTitle`）。
+- 正文（`pullRequestBody`）：发起人（「由 NarraFork 用户 X 发起」/ `Opened by NarraFork user X`，按发起人语言）、大小（最近 `work.ready` 的 `diffStat`）、评审轮次（结论、评审者、发现数、意见原文）与退回理由，末尾一行说明评审与合并在 NarraFork 协调者会话的团队面板中继续；任何人或 agent 写的文字都放进代码块（多行的进围栏代码块，单行的进行内代码，`inlineCode`：分隔符比文字里最长的反引号串多一个，以反引号或空格开头结尾时两边各加一个空格），并把 `@`、`#` 换成全角、`GH-<数字>` 的连字符换掉、`://` 中间插入 U+2060，提及不到人、关不了 issue；栅栏比文字里最长的反引号串长；总长 ≤16KB，放不下时保留最新的轮次并说明。标题同样处理（`pullRequestTitle`）。
 
 「合并 PR」（`runPrMerge`）：
 - 先读 PR（`gh pr view`）：已 MERGED → 按下面「合并落地」的规则判断（点之前就合并了，记为 system）；基线不是这一项的基线 → `TEAM_PR_BASE_MISMATCH`，不合并；CLOSED → `TEAM_PR_CLOSED`；PR 上的 head 不是 ready 的 head → `TEAM_PR_HEAD_STALE`（先「更新 PR」）；草稿 → `TEAM_PR_DRAFT`；`BLOCKED` → `TEAM_PR_BLOCKED`；`BEHIND` → `TEAM_PR_BEHIND`；`UNKNOWN` 或空 → `TEAM_PR_STATE_UNKNOWN`；`DIRTY` → 冲突（见下）；只有 `CLEAN`、`HAS_HOOKS`、`UNSTABLE` 才合并。消息都带 PR 链接。
@@ -111,7 +111,7 @@ origin 从原始配置读（`team-git-write.ts:originTarget`，见[合并](merge
 - 只在这次真的记下时通知协调者（`pullRequestMergedNote`：成员合并写「X merged it from the team page」，否则「It was merged on GitHub」）。worktree 由已有的人批准清理处理。
 
 读取与转变（`refreshPullRequest`，不在任何 SQLite 事务里跑 gh）：
-- 每项一次只读一个，结果缓存 20 秒（`team-pr-state.ts`，内存，按仓库加号码，最多 500 项）；后台一轮对已当作关闭的 PR 每 5 分钟才读一次（`CLOSED_RECHECK_MS`，看它是否被重新打开或改回基线），在旧 head 上合并了的永不再读；全进程最多 2 个读同时跑（`withReadSlot`：放出的名额直接交给下一个等待者，计数不变，中间插不进新来的）。`gh pr view N --json …`（64KB）；OPEN 时再 `gh pr checks N --json name,bucket,state,link,workflow`（256KB，退出码 1、8 仍带 JSON，没有检查算空），汇总为各桶计数与最多 10 个失败（名字与 http(s) 链接，`summarizeChecks`）。
+- 每项一次只读一个，结果缓存 20 秒（`team-pr-state.ts`，内存，按仓库加号码，最多 500 项；每项存「卡片显示的内容」——PR、状态、错误、是否在读——的哈希 `revision`，团队摘要的 `mergeActivity` 用它让看板在读完、状态变化时重读，同样的结果再读一次不变，见[团队面板](page.md)）；只有有人要的读（抽屉/「刷新」的 `pr/refresh`）才标「在读」（`markPrRefreshing`，卡片显示「检查中…」，摘要 `busy`），后台一轮（`poll: true`）安静地读：不标在读、不让摘要保持 4 秒轮询，只有读出的状态或错误变了才经 `revision` 让看板重读；读完不管结果如何都 `endPrRefreshing`；后台一轮对已当作关闭的 PR 每 5 分钟才读一次（`CLOSED_RECHECK_MS`，看它是否被重新打开或改回基线），在旧 head 上合并了的永不再读；全进程最多 2 个读同时跑（`withReadSlot`：放出的名额直接交给下一个等待者，计数不变，中间插不进新来的）。`gh pr view N --json …`（64KB）；OPEN 时再 `gh pr checks N --json name,bucket,state,link,workflow`（256KB，退出码 1、8 仍带 JSON，没有检查算空），汇总为各桶计数与最多 10 个失败（名字与 http(s) 链接，`summarizeChecks`）。
 - 合并任务持有该项时不读、不写事件。只在转变时写：MERGED → 记合并；CLOSED → `work.pr_closed`（已当作关闭时不再记）；当作关闭后又 OPEN 在这一项的基线上 → 再记 `work.pr_opened {reopened: true}`；OPEN 且是 ready 的 head 时，`DIRTY` → 冲突（同上，只一次），检查变成 failing/passing 或评审变成 `CHANGES_REQUESTED`/`APPROVED` → `work.pr_checks {pr, url, repository, head, checks, review, failed, failures}`，其中变成 failing 或要求修改时通知协调者（`pullRequestBlockedNote`）。
 - 读、读出的冲突拉取与合并后的拉取都带后台一轮的 `AbortController`；停下时先 abort（gh 与 git 进程树被杀），再最多等 5 秒（`STOP_WAIT_MS`）。抽屉的读取同样只给有项目写权限的成员（`pr.canRefresh`），团队归档时 `pr/refresh` 409 `TEAM_ARCHIVED`。
 - 主机是 github.com 之外的、以及 gh 登录状态：`ghAuthStatus` 先用 `gh auth status --hostname=H --json hosts`；老版本 gh 没有这个 `--json`（`unknown flag: --json`，如 2.72）时改跑 `gh auth status --hostname=H`，从文本（新版写 stdout、旧版写 stderr，两个都读）里认：单独一行是主机名 → gh 认识它，`Logged in to H` → 登录了，`Failed to log in to H`/`Timeout trying to log in to H` → 认识但没登录；退出码 0 又认不出任何一行也算登录（主机没有能用的账号时 gh 退出 1）。真正的关卡仍是 `gh repo view` 的写权限（`readAuthStatusText`）。
@@ -139,6 +139,6 @@ gh 的隔离（`team-gh.ts`）：
 
 ## 相关
 - [合并工作项与基线配置](merge.md)：hosting 判定、任务表与守卫、本地合并。
-- [团队页与审批](page.md)：按钮、标签与抽屉。
+- [团队面板与审批](page.md)：按钮、标签与抽屉。
 - [外部进程加固](../../security/hardening.md)：推送的隔离、gh 的环境。
 - [工作项](work-items.md)：`markMerged` 与依赖解锁。

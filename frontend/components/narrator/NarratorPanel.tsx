@@ -2,6 +2,7 @@ import { useMobileViewport } from "@frontend/hooks/useMobileViewport";
 import { REMOTE_BUILD } from "@frontend/lib/build-target";
 import { formatCompactNumber } from "@frontend/lib/compact-number";
 import { narratorColumnPlaceholderStyle } from "@frontend/lib/narrator-content-column";
+import { teamUpgradeLocation } from "@frontend/lib/team-session-link";
 import {
 	ActionIcon,
 	Badge,
@@ -42,7 +43,7 @@ import {
 	IconX,
 } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { resolveSwipeAnchorOffScreen } from "../../hooks/scroll-parent";
@@ -163,7 +164,13 @@ import { showHeaderLeadingChrome } from "./header/header-leading-chrome";
 import { HEADER_LEADING_GAP_PX, headerTitleLayoutWidth } from "./header/header-title-width";
 import { NarratorHeaderLayout } from "./header/NarratorHeaderLayout";
 import { NarratorPanelHeaderTitle } from "./header/NarratorPanelHeaderTitle";
-import { NarratorTeamBadge, useNarratorTeamBadge } from "./header/NarratorTeamBadge";
+import {
+	NarratorTeamBadge,
+	type NarratorTeamBadgeActions,
+	NarratorTeamMenuLabel,
+	TeamOverviewDrawer,
+	useNarratorTeamBadge,
+} from "./header/NarratorTeamBadge";
 import { buildBottomToolbarActions } from "./header/NarratorToolbarItem";
 import {
 	getNarratorStatusBarDisplay,
@@ -213,7 +220,6 @@ import { NarratorPanelSkeleton } from "./NarratorPanelSkeleton";
 import type { NarratorPanelProps } from "./narrator-panel-types";
 import { useNarratorPanelVisible } from "./narrator-panel-visibility";
 import { OutlineDrawerHost } from "./OutlineDrawerHost";
-import { useReportPanelConnection } from "./panel-connection";
 import {
 	createResponsiveNarratorPanel,
 	NarratorPanelCompactContext,
@@ -316,11 +322,9 @@ function NarratorPanelBody({
 	onDetailsPropsChange,
 	specPanelOpen,
 	onToggleSpecPanel,
-	readOnlyNotice,
-	hideHeader = false,
-	onConnectionChange,
 }: Omit<NarratorPanelProps, "compact">) {
 	const navigate = useNavigate();
+	const router = useRouter();
 	const fileDrawerVisible = useNarratorPanelVisible();
 	const { data: fetchedNarrator } = useNarrator(narratorId);
 	const preloadStateRef = useRef({ narratorId, detailReady: !!fetchedNarrator });
@@ -1185,9 +1189,6 @@ function NarratorPanelBody({
 		viewers,
 	} = wsState;
 	setUnreadCountRef.current = setUnreadCount;
-	// A host that hides the header (the team page) shows the 「连接断开」 badge's state itself and
-	// reconnects through the panel: the same socket, no second connection logic.
-	useReportPanelConnection(onConnectionChange, disconnected && !isWorkspacePreview, reconnect);
 	// NUG recharge derivations (flags, dialog disclosure, and the
 	// payment-required reconstruction / auto-open effects) live in useNarratorQuota.
 	const {
@@ -1889,9 +1890,9 @@ function NarratorPanelBody({
 	 */
 	const compatibilityProjectId = workspaceContext?.contextProjectId ?? projectId;
 	/**
-	 * Coordinator → team page link after the title. Decided here (not inside the badge) because
-	 * the header budgets its fixed width. Not in the Remote Access build: its router has no
-	 * team page.
+	 * The coordinator's team badge after the title (a popover on its own page, else a link to
+	 * it with the team column). Decided here (not inside the badge) because the header budgets
+	 * its fixed width. Not in the Remote Access build: it has no team panels.
 	 */
 	const teamBadge = useNarratorTeamBadge({
 		narratorId,
@@ -1899,6 +1900,40 @@ function NarratorPanelBody({
 		projectId: compatibilityProjectId,
 		enabled: !REMOTE_BUILD && !isWorkspacePreview,
 	});
+	/**
+	 * On the coordinator's own session page the badge opens its team popover, whose entries open
+	 * the dock's team panels on a desktop and the team drawers on a phone.
+	 */
+	const teamBadgePopover = teamBadge?.mode === "popover";
+	const teamBadgeActions = useMemo<NarratorTeamBadgeActions | undefined>(() => {
+		if (!teamBadgePopover) return undefined;
+		if (dock)
+			return {
+				openKinds: dock.openToolTypes,
+				onOpenPanel: (kind) => dock.openToolPanel(kind),
+				onOpenCommunication: () => dock.openToolPanel("communication"),
+				onOpenSession: dock.openSubagentPanel,
+			};
+		return {
+			onOpenPanel: (kind) => setMobileToolPanel(kind),
+			onOpenCommunication: () => setMobileToolPanel("communication"),
+			onOpenSession: (id) =>
+				void navigate({ to: "/narrators/$narratorId", params: { narratorId: id } }),
+		};
+	}, [teamBadgePopover, dock, navigate]);
+	/**
+	 * No room for the badge (a 320 px phone): the overflow menu's team item opens the same
+	 * content in a drawer, so the team never loses its only header entry.
+	 */
+	const [teamOverviewOpen, setTeamOverviewOpen] = useState(false);
+	const closeTeamOverview = useCallback(() => setTeamOverviewOpen(false), []);
+	const teamMenu = useMemo(
+		() =>
+			teamBadgePopover
+				? { label: <NarratorTeamMenuLabel />, onOpen: () => setTeamOverviewOpen(true) }
+				: undefined,
+		[teamBadgePopover],
+	);
 	/** Stable identity so HeaderToolbar's memo is not busted every render. */
 	const openCompatibility = useCallback(() => setCompatibilityOpen(true), []);
 	/**
@@ -2092,7 +2127,7 @@ function NarratorPanelBody({
 			const queued = queuedMessages.find((item) => item.messageId === messageId);
 			if (!queued) return undefined;
 			return {
-				onEdit: () => queuedEditRef.current(queued.id),
+				onEdit: queued.retryOnly ? undefined : () => queuedEditRef.current(queued.id),
 				onCancel: () => queuedCancelRef.current(queued.id),
 				...(queued.state === "failed" ? { onRetry: () => queuedRetryRef.current(queued.id) } : {}),
 			};
@@ -3005,146 +3040,144 @@ function NarratorPanelBody({
 					{/* Drop overlay */}
 					<DropOverlay visible={isDragging} />
 					{/* Header — title-first arithmetic, single flex row, no flex fight:
-					    fixed title @ pretext W, then only tools that fit after it. Left out
-					    when the host draws its own (`hideHeader`, the team page). */}
-					{!hideHeader && (
-						<NarratorHeaderLayout
-							titleFullWidth={headerTitleFullWidth}
-							showBack={showLeadingChrome}
-							showMenu={showMobileNav}
-							showTitleActions={!hostOwnsTitle && !isWorkspacePreview}
-							titleBadgeWidth={teamBadge?.width ?? 0}
-							surfacedToolCount={toolbarController.toolbarSurfacedDefs.length}
-							showClose={!!onClose}
-							onHeaderPointerDown={onHeaderPointerDown}
-						>
-							{(headerLayout) => (
-								<>
-									{/* Leading: fixed chrome + title; does not flex-shrink the title away. */}
-									<div
-										style={{
-											display: "flex",
-											alignItems: "center",
-											gap: HEADER_LEADING_GAP_PX,
-											flexWrap: "nowrap",
-											flex: "0 0 auto",
-											minWidth: 0,
-											maxWidth: "100%",
-											overflow: "hidden",
-										}}
-									>
-										{/* Phones: this row is the top of the screen, so it opens the drawer. */}
-										{showMobileNav && <MobileNavButton />}
-										{showLeadingChrome &&
-											(onBack ? (
-												<ActionIcon size="sm" variant="subtle" color="gray" onClick={onBack}>
-													<IconArrowLeft size={16} />
+					    fixed title @ pretext W, then only tools that fit after it. */}
+					<NarratorHeaderLayout
+						titleFullWidth={headerTitleFullWidth}
+						showBack={showLeadingChrome}
+						showMenu={showMobileNav}
+						showTitleActions={!hostOwnsTitle && !isWorkspacePreview}
+						titleBadgeWidth={teamBadge?.width ?? 0}
+						surfacedToolCount={toolbarController.toolbarSurfacedDefs.length}
+						showClose={!!onClose}
+						onHeaderPointerDown={onHeaderPointerDown}
+					>
+						{(headerLayout) => (
+							<>
+								{/* Leading: fixed chrome + title; does not flex-shrink the title away. */}
+								<div
+									style={{
+										display: "flex",
+										alignItems: "center",
+										gap: HEADER_LEADING_GAP_PX,
+										flexWrap: "nowrap",
+										flex: "0 0 auto",
+										minWidth: 0,
+										maxWidth: "100%",
+										overflow: "hidden",
+									}}
+								>
+									{/* Phones: this row is the top of the screen, so it opens the drawer. */}
+									{showMobileNav && <MobileNavButton />}
+									{showLeadingChrome &&
+										(onBack ? (
+											<ActionIcon size="sm" variant="subtle" color="gray" onClick={onBack}>
+												<IconArrowLeft size={16} />
+											</ActionIcon>
+										) : onOpenStandalonePage ? (
+											<Tooltip label={t("openStandalonePage")} position="right">
+												<ActionIcon
+													size="sm"
+													variant="subtle"
+													color="gray"
+													onClick={onOpenStandalonePage}
+												>
+													<IconExternalLink size={16} />
 												</ActionIcon>
-											) : onOpenStandalonePage ? (
-												<Tooltip label={t("openStandalonePage")} position="right">
-													<ActionIcon
-														size="sm"
-														variant="subtle"
-														color="gray"
-														onClick={onOpenStandalonePage}
-													>
-														<IconExternalLink size={16} />
-													</ActionIcon>
-												</Tooltip>
-											) : (
-												<NarratorPanelCompactContext.Consumer>
-													{(compact) =>
-														compact || workspaceId ? (
-															<ActionIcon
-																size="sm"
-																variant="subtle"
-																color="gray"
-																onClick={() =>
-																	navigate({
-																		to: "/narrators/$narratorId",
-																		params: { narratorId },
-																		search: workspaceId
-																			? { from: "workspace", workspaceId }
-																			: undefined,
-																	})
-																}
-															>
-																<IconExternalLink size={16} />
-															</ActionIcon>
-														) : (
-															<ActionIcon
-																size="sm"
-																variant="subtle"
-																color="gray"
-																onClick={() => navigate({ to: ".." })}
-															>
-																<IconArrowLeft size={16} />
-															</ActionIcon>
-														)
-													}
-												</NarratorPanelCompactContext.Consumer>
-											))}
-										{/*
-										 * `flex: 1` even when the title is suppressed: it is what pushes the
-										 * tool row to the right edge, and it hands the freed width to those
-										 * buttons instead of leaving a gap where the title used to be.
-										 *
-										 * The floor that keeps the title readable is the capacity BUDGET
-										 * (`headerTitleSlotMinWidth`), not a CSS `min-width`. A min-width here
-										 * would win against the tool row's `flex-shrink: 0` only by overflowing
-										 * or wrapping a nowrap row — both worse than the truncation it would
-										 * prevent. `HEADER_TITLE_SLOT_ATTR` marks the slot so the measurement
-										 * budgets it by policy instead of reading a width this element derives
-										 * from whatever the tool row left over.
-										 */}
-										<NarratorPanelHeaderTitle
-											narratorId={narratorId}
-											narrator={narrator}
-											hostOwnsTitle={hostOwnsTitle}
-											isWorkspacePreview={isWorkspacePreview}
-											titleFullWidth={headerLayout.titleWidth}
-										/>
-										{teamBadge && headerLayout.showTitleBadge && (
-											<NarratorTeamBadge target={teamBadge} />
-										)}
-										{disconnected && !isWorkspacePreview && (
-											<Badge
-												size="xs"
-												variant="dot"
-												color="red"
-												style={{ cursor: "pointer", flex: "0 0 auto" }}
-												onClick={reconnect}
-												title={t("reconnect")}
-											>
-												{t("disconnected")}
-											</Badge>
-										)}
-									</div>
-									{!isWorkspacePreview && (
-										<HeaderToolbar
-											onOpenSavedRecordings={() => setSaveDumpOpened(true)}
-											narratorId={narratorId}
-											controller={toolbarController}
-											inlineControls={toolbarInlineControls}
-											toolbarBadgeCounts={toolbarBadgeCounts}
-											headerHostCapabilities={headerHostCapabilities}
-											openArchiveConfirm={openArchiveConfirm}
-											archiveMutation={archiveMutation}
-											dock={dock}
-											mockStreamEnabled={mockStreamEnabled}
-											onOpenCompatibility={compatibilityProjectId ? openCompatibility : undefined}
-											onOpenOutline={outlineEnabled ? openOutline : undefined}
-											onUpgradeToTeam={teamUpgradeOffered ? openUpgradeToTeam : undefined}
-											onClose={onClose}
-											visibleToolCount={headerLayout.visibleToolCount}
-											unmeasured={headerLayout.unmeasured}
-											t={t}
-										/>
+											</Tooltip>
+										) : (
+											<NarratorPanelCompactContext.Consumer>
+												{(compact) =>
+													compact || workspaceId ? (
+														<ActionIcon
+															size="sm"
+															variant="subtle"
+															color="gray"
+															onClick={() =>
+																navigate({
+																	to: "/narrators/$narratorId",
+																	params: { narratorId },
+																	search: workspaceId
+																		? { from: "workspace", workspaceId }
+																		: undefined,
+																})
+															}
+														>
+															<IconExternalLink size={16} />
+														</ActionIcon>
+													) : (
+														<ActionIcon
+															size="sm"
+															variant="subtle"
+															color="gray"
+															onClick={() => navigate({ to: ".." })}
+														>
+															<IconArrowLeft size={16} />
+														</ActionIcon>
+													)
+												}
+											</NarratorPanelCompactContext.Consumer>
+										))}
+									{/*
+									 * `flex: 1` even when the title is suppressed: it is what pushes the
+									 * tool row to the right edge, and it hands the freed width to those
+									 * buttons instead of leaving a gap where the title used to be.
+									 *
+									 * The floor that keeps the title readable is the capacity BUDGET
+									 * (`headerTitleSlotMinWidth`), not a CSS `min-width`. A min-width here
+									 * would win against the tool row's `flex-shrink: 0` only by overflowing
+									 * or wrapping a nowrap row — both worse than the truncation it would
+									 * prevent. `HEADER_TITLE_SLOT_ATTR` marks the slot so the measurement
+									 * budgets it by policy instead of reading a width this element derives
+									 * from whatever the tool row left over.
+									 */}
+									<NarratorPanelHeaderTitle
+										narratorId={narratorId}
+										narrator={narrator}
+										hostOwnsTitle={hostOwnsTitle}
+										isWorkspacePreview={isWorkspacePreview}
+										titleFullWidth={headerLayout.titleWidth}
+									/>
+									{teamBadge && headerLayout.showTitleBadge && (
+										<NarratorTeamBadge target={teamBadge} actions={teamBadgeActions} />
 									)}
-								</>
-							)}
-						</NarratorHeaderLayout>
-					)}
+									{disconnected && !isWorkspacePreview && (
+										<Badge
+											size="xs"
+											variant="dot"
+											color="red"
+											style={{ cursor: "pointer", flex: "0 0 auto" }}
+											onClick={reconnect}
+											title={t("reconnect")}
+										>
+											{t("disconnected")}
+										</Badge>
+									)}
+								</div>
+								{!isWorkspacePreview && (
+									<HeaderToolbar
+										onOpenSavedRecordings={() => setSaveDumpOpened(true)}
+										narratorId={narratorId}
+										controller={toolbarController}
+										inlineControls={toolbarInlineControls}
+										toolbarBadgeCounts={toolbarBadgeCounts}
+										headerHostCapabilities={headerHostCapabilities}
+										openArchiveConfirm={openArchiveConfirm}
+										archiveMutation={archiveMutation}
+										dock={dock}
+										mockStreamEnabled={mockStreamEnabled}
+										onOpenCompatibility={compatibilityProjectId ? openCompatibility : undefined}
+										onOpenOutline={outlineEnabled ? openOutline : undefined}
+										onUpgradeToTeam={teamUpgradeOffered ? openUpgradeToTeam : undefined}
+										team={headerLayout.showTitleBadge ? undefined : teamMenu}
+										onClose={onClose}
+										visibleToolCount={headerLayout.visibleToolCount}
+										unmeasured={headerLayout.unmeasured}
+										t={t}
+									/>
+								)}
+							</>
+						)}
+					</NarratorHeaderLayout>
 
 					<LeakedToolCallModal
 						narratorId={narratorId}
@@ -3208,6 +3241,13 @@ function NarratorPanelBody({
 						onClose={closeCompactSummaryModal}
 					/>
 
+					{teamBadgeActions && (
+						<TeamOverviewDrawer
+							opened={teamOverviewOpen}
+							onClose={closeTeamOverview}
+							actions={teamBadgeActions}
+						/>
+					)}
 					{upgradeToTeamOpen && teamUpgradeProjectId && (
 						<UpgradeToTeamModal
 							projectId={teamUpgradeProjectId}
@@ -3217,10 +3257,10 @@ function NarratorPanelBody({
 							onClose={() => setUpgradeToTeamOpen(false)}
 							onUpgraded={(team) => {
 								setUpgradeToTeamOpen(false);
-								void navigate({
-									to: "/projects/$projectId/teams/$teamId",
-									params: { projectId: team.projectId, teamId: team.id },
-								});
+								// Stays on the session: its team column opens (`?team=open`). On its own page
+								// in place (replace, keeping its search and hash), so Back leaves the session;
+								// from a workspace, a push.
+								void navigate(teamUpgradeLocation(team.id, team.projectId, router.state.location));
 							}}
 						/>
 					)}
@@ -3452,7 +3492,6 @@ function NarratorPanelBody({
 						onModelTraceReturn={isModelTrace ? handleModelTraceReturn : undefined}
 						// Write access to the narrator (the terminal access read answers exactly that).
 						readOnly={canOpenTerminals === false}
-						readOnlyNotice={readOnlyNotice}
 						common={{ narratorId, narrator, isWorkspacePreview, isMobileViewport }}
 						pendingPermissions={wsState.pendingPermissions}
 						attachedImages={attachedImages}

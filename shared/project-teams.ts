@@ -519,6 +519,12 @@ export interface TeamPageSummary {
 	runningCount: number;
 	/** Visible pending approvals counted up to the limit + 1; null for onlookers (members only). */
 	pendingApprovalCount: number | null;
+	/**
+	 * Items ready to accept, counted up to the limit + 1; null for onlookers (members only). With
+	 * `pendingApprovalCount` it is the coordinator session's amber team badge count, the same sum
+	 * as the sidebar's team tab. Optional: an older server does not send it.
+	 */
+	readyItemCount?: number | null;
 	/** Work items per board column. */
 	columnCounts: Record<TeamBoardColumn, number>;
 	/** The newest team event: the page refetches the board and activity when it changes. */
@@ -533,7 +539,29 @@ export interface TeamPageSummary {
 	 * {@link TEAM_HELD_WORKTREES_LIMIT} + 1: the team cannot be disbanded until they are cleaned.
 	 */
 	heldWorktreeCount?: number;
+	/**
+	 * Merge work that moves without an event (optional: an older server does not send it). See
+	 * {@link TeamMergeActivity}.
+	 */
+	mergeActivity?: TeamMergeActivity;
 }
+
+/**
+ * M/G: what the ready cards' merge state depends on beyond the team's events — a merge job
+ * starting, changing phase and ending (a job that succeeds writes nothing when it ends), a pull
+ * request read running and what it found (state, checks, review; no event unless it is a
+ * transition), and the project's hosting read (「检查中」 until it is). `revision` changes whenever
+ * any of them does: the page reads the board again. `busy` counts the jobs and the reads someone
+ * asked for running now (the background pass reads quietly): the summary keeps its quickest poll
+ * meanwhile (each is bounded: a job by its deadline, a read by gh's timeouts).
+ */
+export interface TeamMergeActivity {
+	busy: number;
+	revision: string;
+}
+
+/** Ready items of a team whose pull request reads the merge activity looks at. */
+export const TEAM_MERGE_ACTIVITY_ITEMS = 100;
 
 /** Finished items holding a worktree the summary counts (one more means "more"). */
 export const TEAM_HELD_WORKTREES_LIMIT = 50;

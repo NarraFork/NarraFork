@@ -6,11 +6,15 @@ import { useRuntimeModel } from "../../../hooks/useModelCatalog";
 import { useModelRuntimeSettings } from "../../../hooks/useModels";
 import { FOLLOW_DEFAULT_MODEL, type ModelOption } from "../../../lib/constants";
 import { followDefaultLabel } from "../../../lib/follow-model-label";
+import { ModelMenuItems } from "./ModelMenuItems";
 import { ModelPriceModal } from "./ModelPriceModal";
 import { MODEL_MENU_POSITIONING } from "./model-menu-selection";
-import { PaginatedModelMenuItems } from "./PaginatedModelMenuItems";
+import { useModelMenuCatalog } from "./use-model-menu-catalog";
 
-/** A draft picker: the header reads one summary, and the directory opens on demand. */
+/**
+ * A draft picker: the trigger reads one runtime summary, and the full
+ * {@link ModelMenuItems} catalog is read only while the menu is open.
+ */
 export function ModelPickerMenu({
 	value,
 	onChange,
@@ -30,6 +34,7 @@ export function ModelPickerMenu({
 		revision: settingsData?.revision == null ? undefined : String(settingsData.revision),
 		enabled: !!settingsData,
 	});
+	const catalog = useModelMenuCatalog(opened);
 	const label =
 		value === FOLLOW_DEFAULT_MODEL
 			? followDefaultLabel(t, defaultModelValue)
@@ -64,13 +69,20 @@ export function ModelPickerMenu({
 						/>
 					</Menu.Target>
 					<Menu.Dropdown data-model-menu-scroll style={{ maxHeight: "60vh", overflowY: "auto" }}>
-						<PaginatedModelMenuItems
+						<ModelMenuItems
 							opened={opened}
+							aggregations={catalog.aggregations}
+							allModels={catalog.allModels}
 							currentModel={value}
+							totalCostUsd={null}
 							onSelect={onChange}
 							onShowPrice={setPriceModel}
+							providerLabels={catalog.providerLabels}
+							providerBadges={catalog.providerBadges}
+							providerBalances={catalog.providerBalances}
 							defaultModelValue={defaultModelValue}
 							summaryModelValue={summaryModelValue}
+							{...catalog.refreshProps}
 						/>
 					</Menu.Dropdown>
 				</Menu>

@@ -200,8 +200,6 @@ export function useFsRevealCapability(): FileSystemFeatureCapability {
 const TERMINAL_CAPABILITY: {
 	supported: boolean;
 	reason?: string;
-	dtachSupported?: boolean;
-	dtachAvailable?: boolean;
 	detachedReattach?: boolean;
 	orphanRecovery?: boolean;
 	scrollbackReplay?: boolean;

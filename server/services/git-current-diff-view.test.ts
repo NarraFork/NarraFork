@@ -6,6 +6,7 @@ import {
 	describe,
 	expect,
 	mock,
+	setDefaultTimeout,
 	spyOn,
 	test,
 } from "bun:test";
@@ -52,6 +53,10 @@ import { type LocalFileChangeRuntime, withLocalFileChangeRuntime } from "./file-
 import { gitCurrentBaselineReader } from "./git-current-baseline";
 import { getGitCurrentDiffView } from "./git-current-diff-view";
 import { getWorkspaceModificationView } from "./workspace-modification-view";
+
+// Each test drives real git (commits, index writes, a 5 MiB file) and takes 2-3 s on an idle
+// machine; the 5 s default leaves no headroom on a loaded CI runner.
+setDefaultTimeout(20_000);
 
 let root: string;
 let workspace: string;

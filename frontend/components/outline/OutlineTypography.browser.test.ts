@@ -291,7 +291,13 @@ test("a hung Worker releases the UI hold without exact UI measuring, and recover
 	expect(await e.call((f) => f.mapTypographyPending())).toBe(true);
 	// The setting rests (300 ms), the page goes to the Worker, and no answer comes: the map
 	// stops waiting after PREWARM_HOLD_MS (1.5 s), keeping fixed/previous geometry.
-	await new Promise((r) => setTimeout(r, 300 + 1500 + 300));
+	await e.page.waitForFunction(
+		() =>
+			!(
+				window as unknown as { fixture: { mapTypographyPending(): boolean } }
+			).fixture.mapTypographyPending(),
+		{ timeout: 5_000, polling: 50 },
+	);
 	expect(await e.call((f) => f.mapTypographyPending())).toBe(false);
 	await e.call((f) => f.setView("map"));
 	await settled(e);
@@ -348,9 +354,11 @@ for (const fault of ["disabled", "construct", "send", "error", "partial"] as con
 	}, 60_000);
 }
 
-for (const scenario of ["healthy", "partial", "occupied"] as const) {
-	test(`budget-limited nodes continue after ${scenario} Worker replies without retrying failures`, async () => {
-		const { pageId } = await seedPage(h, `Budget ${scenario}`, []);
+/** Seeded once for the three scenarios: they only read the page (the map's measuring). */
+let budgetPage: Promise<{ pageId: string; ids: string[] }> | undefined;
+function seedBudgetPage(): Promise<{ pageId: string; ids: string[] }> {
+	budgetPage ??= (async () => {
+		const { pageId } = await seedPage(h, "Budget", []);
 		const ids: string[] = [];
 		// More than two Worker windows: the initial view prewarm cannot hide a missed layout slice.
 		// Stay within both the 16 KiB per-body and 128 KiB per-write limits.
@@ -367,6 +375,14 @@ for (const scenario of ["healthy", "partial", "occupied"] as const) {
 			});
 			ids.push(...result.results.map((row) => row.blockId));
 		}
+		return { pageId, ids };
+	})();
+	return budgetPage;
+}
+
+for (const scenario of ["healthy", "partial", "occupied"] as const) {
+	test(`budget-limited nodes continue after ${scenario} Worker replies without retrying failures`, async () => {
+		const { pageId, ids } = await seedBudgetPage();
 		const e = await openHost(h, "page", pageId, { noWorker: true, width: 960, height: 760 });
 		const misses = (await e.call((f) => f.mapStats())).measure.misses;
 		await e.call(

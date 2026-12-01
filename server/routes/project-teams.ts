@@ -213,6 +213,7 @@ projectTeamRoutes.get("/:projectId/teams/:teamId/board", async (c) => {
 		column: c.req.query("column") ?? undefined,
 		limit: c.req.query("limit") ?? undefined,
 		cursor: c.req.query("cursor") ?? undefined,
+		state: c.req.query("state") ?? undefined,
 	});
 	if (!parsed.success) throw new ValidationError(parsed.error.message);
 	c.header("Cache-Control", "no-store");

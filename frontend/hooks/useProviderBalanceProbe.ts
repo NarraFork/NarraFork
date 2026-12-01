@@ -1,5 +1,5 @@
 import { REMOTE_BUILD } from "@frontend/lib/build-target";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRef } from "react";
 import { api } from "../lib/api";
 import { quotaSnapshotsKey } from "./useQuotaSnapshots";
@@ -37,16 +37,4 @@ export function useProbeProviderBalance(
 			void client.invalidateQueries({ queryKey: quotaSnapshotsKey });
 		},
 	});
-}
-
-export function useProviderBalanceCapability(): boolean {
-	const { data } = useQuery({
-		queryKey: ["settings"],
-		queryFn: api.getSettings,
-		staleTime: 30_000,
-	});
-	return (
-		(data as { providerBalanceCapability?: { enabled?: unknown } } | undefined)
-			?.providerBalanceCapability?.enabled !== false
-	);
 }

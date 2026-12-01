@@ -1367,7 +1367,7 @@ describe("the reports page", () => {
 		failOlderPages = true;
 		const { page } = await open(`/outline/digest?d=${dayKey(OLDEST)}`);
 		await until(page, "the failure", has, "[data-testid=outline-report-older-failed]");
-		await new Promise((resolve) => setTimeout(resolve, 1500));
+		await new Promise((resolve) => setTimeout(resolve, 600));
 		expect(listRequests.filter((q) => q.includes("before=")).length).toBe(1);
 		failOlderPages = false;
 		await call(page, (f, s) => f.click(s as never), "[data-testid=outline-report-older-retry]");

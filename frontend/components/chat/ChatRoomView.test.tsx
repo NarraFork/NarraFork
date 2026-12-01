@@ -110,7 +110,11 @@ afterEach(() => {
 		else Reflect.deleteProperty(globalThis, key);
 	}
 });
-async function render(roomId: string | undefined, suspended = false) {
+async function render(
+	roomId: string | undefined,
+	suspended = false,
+	header: { title?: string; titlebarCandidate?: boolean } = {},
+) {
 	await act(async () =>
 		root.render(
 			<MantineProvider env="test">
@@ -121,6 +125,7 @@ async function render(roomId: string | undefined, suspended = false) {
 							suspended={suspended}
 							onForwardToNarrator={forward}
 							renderComposer={() => <div />}
+							{...header}
 						/>
 					</QueryClientProvider>
 				</I18nextProvider>
@@ -223,4 +228,13 @@ test("suspension stops both room listener and read admission without remounting 
 	} finally {
 		markRead.mockRestore();
 	}
+});
+
+test("the header joins a WCO title bar only when the page asks (/messages, not a session panel)", async () => {
+	await render("room", false, { title: "Room" });
+	const header = () => container.querySelector(".nf-chat-header");
+	expect(header()?.textContent).toContain("Room");
+	expect(header()?.hasAttribute("data-nf-titlebar-candidate")).toBe(false);
+	await render("room", false, { title: "Room", titlebarCandidate: true });
+	expect(header()?.hasAttribute("data-nf-titlebar-candidate")).toBe(true);
 });

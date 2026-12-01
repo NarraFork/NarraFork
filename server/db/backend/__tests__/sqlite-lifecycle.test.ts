@@ -33,9 +33,9 @@
  * state machine that decides whether it runs at all.
  */
 
-import type { Database } from "bun:sqlite";
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -92,6 +92,26 @@ async function newLifecycle(
 	const lifecycle = createSqliteLifecycle(options);
 	openLifecycles.push(lifecycle);
 	return lifecycle;
+}
+
+let migratedBytes: Uint8Array | undefined;
+
+/**
+ * Like `newLifecycle`, but the data directory first receives a database with the real journal
+ * already applied. A cold migration takes over a second; tests that are about something other
+ * than the cold migration itself start from this copy, and `start()` still runs its full sequence
+ * (hash check, column patching, FTS, clean marker) over it.
+ */
+async function newSeededLifecycle() {
+	if (!migratedBytes) {
+		const { runMigrations } = await import("../../run-migrations");
+		const template = new Database(":memory:");
+		await runMigrations(template);
+		migratedBytes = template.serialize();
+		template.close();
+	}
+	writeFileSync(join(home, "narrafork.db"), migratedBytes);
+	return newLifecycle();
 }
 
 /** Reset the globalThis-pinned lifecycle state so each test starts as a "first" startup. */
@@ -194,7 +214,7 @@ describe("SQLite lifecycle startup sequence", () => {
 		// Reproduces the real upgrade path: a database whose migration history is complete but whose
 		// table is missing a column, which is what `ensureColumns` exists for. Migrations alone do not
 		// fix it — Drizzle sees every migration as applied.
-		const first = await newLifecycle();
+		const first = await newSeededLifecycle();
 		await first.start();
 		const dbPath = join(home, "narrafork.db");
 		first.connection.run("ALTER TABLE narrators DROP COLUMN last_message_at");
@@ -220,7 +240,7 @@ describe("SQLite lifecycle startup sequence", () => {
 	}, 120_000);
 
 	test("startup on a legacy database reports nothing was flagged for repair", async () => {
-		const lifecycle = await newLifecycle();
+		const lifecycle = await newSeededLifecycle();
 		const report = await lifecycle.start();
 
 		expect(report.repair.supported).toBe(true);
@@ -237,7 +257,7 @@ describe("clean-shutdown marker", () => {
 	});
 
 	test("is consumed exactly once and never survives into the next startup", async () => {
-		const first = await newLifecycle();
+		const first = await newSeededLifecycle();
 		const firstReport = await first.start();
 		expect(firstReport.startup.supported).toBe(true);
 		if (!firstReport.startup.supported) return;
@@ -267,7 +287,7 @@ describe("clean-shutdown marker", () => {
 	}, 120_000);
 
 	test("finishCleanly is idempotent and stops the upkeep timer", async () => {
-		const lifecycle = await newLifecycle();
+		const lifecycle = await newSeededLifecycle();
 		await lifecycle.start();
 		const upkeep = lifecycle.startBackgroundUpkeep();
 		expect(upkeep.supported).toBe(true);
@@ -283,7 +303,7 @@ describe("clean-shutdown marker", () => {
 	}, 120_000);
 
 	test("abandonWithoutCleanMarker leaves the next startup unclean", async () => {
-		const first = await newLifecycle();
+		const first = await newSeededLifecycle();
 		await first.start();
 		first.startBackgroundUpkeep();
 		// The degraded path: release the lock so a replacement can start, but claim nothing about
@@ -307,7 +327,7 @@ describe("repeated initialisation (Bun --hot)", () => {
 	});
 
 	test("the second start reports a hot reload and adds no duplicate timer", async () => {
-		const lifecycle = await newLifecycle();
+		const lifecycle = await newSeededLifecycle();
 		const first = await lifecycle.start();
 		expect(first.startup.supported).toBe(true);
 		if (!first.startup.supported) return;
@@ -335,7 +355,7 @@ describe("repeated initialisation (Bun --hot)", () => {
 	}, 120_000);
 
 	test("a pending repair is skipped on a hot reload rather than run again", async () => {
-		const lifecycle = await newLifecycle();
+		const lifecycle = await newSeededLifecycle();
 		await lifecycle.start();
 
 		const { writePendingDatabaseRepair } = await import("../../integrity-state");
@@ -360,7 +380,7 @@ describe("repeated initialisation (Bun --hot)", () => {
 	}, 120_000);
 
 	test("a queued index repair runs on the next real startup, never on a hot reload", async () => {
-		const lifecycle = await newLifecycle();
+		const lifecycle = await newSeededLifecycle();
 		await lifecycle.start();
 		const { readPendingFtsRepair, recordFtsRepair } = await import("../../integrity-state");
 		expect(
@@ -398,7 +418,7 @@ describe("repeated initialisation (Bun --hot)", () => {
 			}).ok,
 		).toBe(true);
 
-		const lifecycle = await newLifecycle();
+		const lifecycle = await newSeededLifecycle();
 		const report = await lifecycle.start();
 
 		expect(report.repair.supported).toBe(true);
@@ -431,7 +451,7 @@ describe("connection access", () => {
 	});
 
 	test("the upkeep plan describes a real, bounded schedule", async () => {
-		const lifecycle = await newLifecycle();
+		const lifecycle = await newSeededLifecycle();
 		await lifecycle.start();
 		const plan = lifecycle.planBackgroundUpkeep();
 		expect(plan.supported).toBe(true);

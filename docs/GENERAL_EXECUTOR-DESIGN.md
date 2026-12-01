@@ -101,7 +101,7 @@ Go 执行器（远端设备上的常驻服务 / 本地脱离进程）
 
 | 方法 | 参数 | 结果 | 说明 |
 |---|---|---|---|
-| `session.open` | `sessionId, kind:"pty", cmd?, cwd, env?, cols?, rows?`；或 `kind:"exec", command, cwd, env?, freshEnv?, timeoutMs?` | `{sessionId, startedAt}` | 启动后立即返回，不再阻塞到退出；`exec` 的 `timeoutMs` 由执行器自己计时 |
+| `session.open` | `sessionId, kind:"pty", cmd?, cwd, env?, cols?, rows?`；或 `kind:"exec", command, cmd?, cwd, env?, freshEnv?, exactEnv?, timeoutMs?`（`cmd`/`exactEnv` 需 `session.exec.exact.v1`） | `{sessionId, startedAt}` | 启动后立即返回，不再阻塞到退出；`exec` 的 `timeoutMs` 由执行器自己计时 |
 | `session.attach` | `sessionId, since` | 流：`session.gap` / `session.data` / `session.exit`；结果 `{exitCode, endSeq}` | 见 §4.3 |
 | `session.write` | `sessionId, dataB64, writeId?` | `{duplicate: bool}` | `writeId` 在每会话最近 256 个内去重 |
 | `session.resize` | `sessionId, cols, rows` | `{}` | |
@@ -193,7 +193,31 @@ NarraFork 侧对应展示：缺口在终端里显示为一行提示（"有 N 字
 4. ✅ 日志落盘（§7）：执行器崩溃或重启后，会话输出与退出事实仍可读，运行中的会话报告 `lost`。
 5. ✅ 文本 Watch 跨 NarraFork 重启续接（§8 Watch）：起点随终端快照保存，重启后从起点重扫并继续匹配续读的输出。
 
-**第二期：本地模式**——拉起本地执行器，本地终端与后台 Bash 迁移，替代 dtach。
+**第二期：本地模式**——拉起本地执行器，本地终端与后台 Bash 迁移，替代 dtach。后端以后会有更多部分迁到 Go，本期按"NarraFork↔Go 的通用通道"来做，不只服务执行器。已确认：
+- 本地连接走新的 Unix socket 传输（不占 TCP 端口，不把本地执行器当成"设备"）。
+- 执行器从源码编译、嵌入 NarraFork 主二进制；开发模式只编当前平台，源码不变就用上次产物（Go 自带按包增量编译：冷编译约 10 秒，改一个文件约 0.4 秒）。
+- 可用时默认开启；不可用时最初回退 dtach，分片 8 起改为直连。
+- 升级不打断会话：单进程 + 原地 exec——执行器停读、日志刷盘、写下会话状态，保留 PTY/管道的文件描述符 `execve` 成新二进制；PID 不变，shell 和命令仍是它的子进程，退出码照常可得。Windows 没有 exec，放到第三期。
+- TS 与 Go 的协议只定义一次。
+
+分片：
+0. ✅ executor 组件 pin 升到 0.9.9（远端设备的持久会话随该组件发布）。
+1. ✅ 协议单一来源：`shared/executor-protocol/`（Zod）→ TS 类型 `z.infer`，Go 类型由 `scripts/generate-executor-protocol.ts` 生成到 `remote-executor/internal/protocol/`，CI 检查是否过期；先迁 `session.*`。
+2. ✅ 执行器支持 Unix socket：`--listen unix:/绝对路径`，目录须为本用户私有（0700），socket 0600；残留 socket 无人应答才替换，有人应答拒绝启动；之上仍是 direct 模式的 HTTP/WS 与 HMAC 握手。Bun 的 WebSocket 客户端用 `ws+unix://<socket>:/ws/device` 连接。
+3. 构建时交叉编译并嵌入主程序；运行时按摘要解压校验。
+   - 3a ✅ 程序来源：`server/lib/local-executor/`——编译后的二进制从生成模块 `embedded-executor` 取出并按 SHA-256 校验；源码运行只为当前平台 `go build`，按源码摘要缓存，源码不变直接复用（实测首次约 6 秒，之后约 6 毫秒）；`bun run start` 的本地运行时有 Go 时嵌入宿主构建。
+   - 3b ✅ 发布构建为各目标平台交叉编译并嵌入：Linux/macOS 的 4 份 Go 构建覆盖 5 个目标（baseline 复用 amd64），Windows 目标暂嵌 null；release 的构建任务安装与发布执行器相同的 Go 1.24.13，发布构建缺 Go 直接失败。
+4. ✅ 本地执行器的启停与复用，TS 侧 Unix socket 连接与"执行端点"，第一期会话代码原样复用（`server/lib/local-executor/supervisor.ts`、`endpoint.ts`）。
+   - 执行端点：连接表以端点 ID 为键，设备用行 ID，本地执行器用保留 ID `local-executor`；`sendRpc`/在线状态/`device:status` 照常可用，但没有设备行、不进设备列表、agent 工具不能路由到它。握手沿用 direct 模式的 nonce/HMAC，凭据是 `<NARRAFORK_HOME>/executor/token`（0600）。
+   - 启停：已有执行器应答就复用（NarraFork 重启后接着用，会话不断）；socket 确实无人监听（ENOENT/ECONNREFUSED）才拉起新的，用 setsid 脱离 NarraFork，与 dtach 相同；掉线后重拉，10 分钟最多 3 次。NarraFork 从不停止它。
+   - 执行器给会话状态目录加排他锁，同一注册只有一个进程：第二个在监听之前退出，不会把第一个的运行中会话标成 lost，也不会趁它恢复记录时抢走监听。
+   - 以后：NarraFork 作为 systemd 单元运行时，单元停止会杀掉整个 cgroup（dtach 现在也一样）；届时用 `systemd-run --user --scope` 把执行器放进独立 scope。
+5. 原地 exec 升级。
+   - 5a ✅ 执行器侧：`executor.reexec { program, sha256 }`（特性 `executor.reexec.v1`，仅本机 Unix socket、Linux/macOS）。冻结会话（拒绝新会话；收割闸门让冻结后退出的进程留给新程序收割；读者在两次读之间停下，未读字节留在内核），把 pid、描述符、截止时间写进 `handoff.json`，清掉这些描述符的 close-on-exec 后 execve；新程序从盘上读回输出、接管进程。会话进程改为按 pid 收割（`waitid(WNOWAIT)` + `wait4`）。
+   - 5b ✅ NarraFork 侧：复用已在运行的执行器时，若它跑的程序文件的 SHA-256（`process.json` 的 `programSha256`）不是本 NarraFork 的，且它声明 `executor.reexec.v1`，就在后台原地升级：调 `executor.reexec`、等断开、等新程序监听后立即重连，回来了才更新记录；不支持的旧执行器保持原程序直到退出。只在 exec 期间不把断线当成执行器退出。
+6. ✅ 本地终端走执行器会话（设置 `workspace.localExecutor`，默认开）：新本地终端先等本机执行器最多 3 秒，就绪就在它的会话里开登录 shell，否则（或打开失败）照旧 dtach/直连；`terminals.device_id` 为空、`executor_session_id` 有值即本机执行器，重启恢复与关闭走第一期的执行器会话代码。执行器在 `SessionInfo` 里报告会话进程 pid，只有本机执行器的终端拿它做进程列表。
+7. ✅ 本地后台 Bash 走 exec 会话（同一设置）：后台命令（task 与 service）先等本机执行器最多 3 秒，就绪且声明 `session.durable.v1` + `session.exec.v1` + `session.exec.exact.v1` 就在它的 exec 会话里跑，否则照旧本进程/持久服务启动。命令由 NarraFork 算好 argv（`shell -c` 或登录时 `shell -l -c`）和完整环境，执行器照这个 argv 跑、环境只用这一份（`cmd` + `exactEnv`，特性 `session.exec.exact.v1`；更早的执行器会忽略这两个字段，在它原地升级前不用它），不再自己包登录 shell、也不补自己的变量；任务行先绑定会话再打开，重启后经第一期代码重新附着。只有确定没启动（执行器回了错误，或连接缺特性没发出）才撤销绑定、改在本进程跑；超时、断线等结果未知（可能已在跑）时先按会话 ID 对账，对不上就保留停止意图并报错，不换路径再跑一遍。
+8. ✅ 移除 dtach：新本地终端只走本机执行器会话或直连 PTY（不跨重启），dtach 不再是依赖（检测、安装、设置向导都去掉），管理页不能再"恢复并连入"孤儿 socket，启动时不再按 socket 复活已退出的行。更早版本建的 dtach 终端不自动杀掉（里面可能跑着 NarraFork 自己），照常重新接上、查进程、关闭，直到结束；`terminals.dtach_socket` 列保留给它们。
 
 **第三期：Windows ConPTY**——用 `golang.org/x/sys/windows` 薄封装 `CreatePseudoConsole`，进程与 Job 由执行器持有。
 

@@ -85,7 +85,7 @@ for (const width of [1440, 390]) {
 			page.on("pageerror", (error) => errors.push(String(error)));
 			try {
 				await page.setViewport({ width, height: 844 });
-				await page.goto(server.url.origin, { waitUntil: "networkidle0" });
+				await page.goto(server.url.origin);
 				await page.waitForFunction(() => !!(window as unknown as FixtureWindow).fixture);
 				await page.evaluate(
 					(locale) => (window as unknown as FixtureWindow).fixture.start(locale),

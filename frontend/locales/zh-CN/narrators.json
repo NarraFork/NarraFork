@@ -4,6 +4,12 @@
 		"missing": "该会话已不存在。",
 		"error": "会话加载失败，请稍后重试。"
 	},
+	"teamRoute": {
+		"unavailable": "这个团队不存在，或你没有权限查看。",
+		"error": "团队加载失败，请稍后重试。",
+		"backToProject": "回到项目页",
+		"allProjects": "所有项目"
+	},
 	"resourceFloat": {
 		"pin": "固定为「{{target}}」的标签页",
 		"pinDirector": "固定到「{{target}}」并切换网格视图",

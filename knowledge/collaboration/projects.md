@@ -45,7 +45,7 @@ keywords:
   - X-Next-Cursor
   - 章节
 status: draft
-verified_at: 5678544eb0caeb73e44badf44ceea81dea96d21a
+verified_at: f9721f2d4d01d01efcc9daa5f9b25b3209600de5
 ---
 # 项目
 
@@ -83,7 +83,7 @@ verified_at: 5678544eb0caeb73e44badf44ceea81dea96d21a
 ## 前端
 - 侧栏「项目」入口（`nav-items.tsx` 的 `projects` → `/projects`）是进入项目页和团队的唯一导航入口，见[应用框架与路由](../frontend/shell-routing.md)。
 - 项目列表 `routes/projects/index.tsx`、项目页 `$projectId.tsx`、项目设置页 `$projectId_.settings.tsx` 与它们的读接口见[项目页、项目列表与项目设置页](project-pages.md)。成员与可见性的编辑器仍是 `ProjectAccessPanel`，技能 `ProjectSkillsManager`，都挂在设置页上。
-- `frontend/hooks/useProjects.ts` + `lib/api/projects.ts`：React Query 与客户端；团队页路由 `$projectId_.teams.$teamId.tsx` 属于[团队](teams/index.md)。
+- `frontend/hooks/useProjects.ts` + `lib/api/projects.ts`：React Query 与客户端；旧团队页 URL 的重定向路由 `$projectId_.teams.$teamId.tsx` 属于[团队](teams/index.md)。
 - 新建项目对话框（`routes/projects/index.tsx`）的项目目录建议向上展开（`dropdownPosition="top"`），不盖住紧挨在下面的「创建」按钮。会话菜单的项目设置弹窗（`ProjectSettingsPanel`）只是去设置页的入口，文案键在两种语言都要有，`ProjectSettingsPanel.test.tsx` 逐个核对。
 
 ## 从哪读起

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/narrafork/remote-executor/internal/protocol"
 	"github.com/narrafork/remote-executor/internal/session"
 )
 
@@ -83,7 +84,7 @@ func TestSessionPtyInputDedupeAndExit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return res.(map[string]any)["duplicate"].(bool)
+		return res.(protocol.SessionWriteResult).Duplicate
 	}
 	if write("first\n", "w1") {
 		t.Fatal("first write reported duplicate")
