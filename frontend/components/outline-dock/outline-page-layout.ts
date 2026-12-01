@@ -23,6 +23,8 @@ export const OUTLINE_PAGE_COMPONENTS = {
 	outline: "outline",
 	narrator: "narrator",
 } as const;
+/** The tab menu's close commands never close the page itself (`DockviewSurface.closeProtected`). */
+export const OUTLINE_PAGE_CLOSE_PROTECTED: readonly string[] = [OUTLINE_PAGE_COMPONENTS.main];
 
 interface Envelope {
 	version: typeof OUTLINE_PAGE_DOCK_VERSION;

@@ -653,31 +653,49 @@ test("a split Outline dock: the page's strip is the title bar, the group right o
 	}
 }, 60_000);
 
-test("turning WCO off restores the Outline dock's ordinary look", async () => {
+test("toggling WCO keeps the Outline dock's content under its tab strips", async () => {
 	const viewport = { width: 1280, height: 720 };
-	const { page, errors } = await openOutline(false, viewport, OUTLINE_SPLIT);
-	try {
-		await until(page, "dock", (f) => f.count(".dv-tab") === 3);
-		// The side panels' titles settle once their (unserved) pages have answered.
-		await until(page, "titles", () => !document.body.innerText.includes("Side "));
-		await settle();
-		const ordinary = await call(page, (f) => f.dockStrips());
-		await call(page, (f, g: typeof WCO) => f.setWco("right", g), WCO);
-		await until(page, "marks", (f) => f.count("[data-nf-titlebar-row]") === 1);
-		await until(page, "drop", (f) => f.count("[data-nf-wco-below-controls]") > 0);
-		await settle();
-		expect((await call(page, (f) => f.dockStrips())).map((strip) => strip.top)).toEqual([
-			0,
-			WCO.height + 1,
-		]);
-		await call(page, (f) => f.setWco(null));
-		await until(page, "unmarked", (f) => f.count("[data-nf-titlebar-row]") === 0);
-		await until(page, "restored", (f) => f.count("[data-nf-wco-below-controls]") === 0);
-		await settle();
-		expect(await call(page, (f) => f.dockStrips())).toEqual(ordinary);
-		expect(await call(page, (f) => f.overflow())).toEqual({ main: 0, document: 0 });
-		expect(errors).toEqual([]);
-	} finally {
-		await page.close();
+	for (const [name, layout, tabs] of [
+		["alone", null, 1],
+		["split", OUTLINE_SPLIT, 3],
+	] as const) {
+		const { page, errors } = await openOutline(false, viewport, layout);
+		try {
+			// The wait runs in the page: its function cannot close over `tabs`.
+			await until(page, `${name} dock`, (f) => f.count(".dv-tab") > 0);
+			await settle();
+			expect(await call(page, (f) => f.count(".dv-tab"))).toBe(tabs);
+			// The side panels' titles settle once their (unserved) pages have answered.
+			await until(page, `${name} titles`, () => !document.body.innerText.includes("Side "));
+			await settle();
+			const ordinary = await call(page, (f) => f.dockStrips());
+			const gaps = async (where: string) => {
+				const measured = await call(page, (f) => f.overlayGaps());
+				// Every drawn panel's content layer starts where its group's content area does: a strip
+				// that changed height without a relayout leaves it 5 px off (over the tabs, or a gap).
+				expect({ where, measured }).toEqual({ where, measured: measured.map(() => 0) });
+				expect(measured.length).toBeGreaterThan(0);
+			};
+			await gaps(`${name} ordinary`);
+			await call(page, (f, g: typeof WCO) => f.setWco("right", g), WCO);
+			await until(page, `${name} marks`, (f) => f.count("[data-nf-titlebar-row]") === 1);
+			if (layout) await until(page, "drop", (f) => f.count("[data-nf-wco-below-controls]") > 0);
+			await settle();
+			expect((await call(page, (f) => f.dockStrips())).map((strip) => strip.top)).toEqual(
+				layout ? [0, WCO.height + 1] : [0],
+			);
+			await gaps(`${name} WCO on`);
+			await call(page, (f) => f.setWco(null));
+			await until(page, `${name} unmarked`, (f) => f.count("[data-nf-titlebar-row]") === 0);
+			await until(page, `${name} restored`, (f) => f.count("[data-nf-wco-below-controls]") === 0);
+			await settle();
+			// The ordinary look again, the main tab clickable over its whole height.
+			expect(await call(page, (f) => f.dockStrips())).toEqual(ordinary);
+			await gaps(`${name} WCO off`);
+			expect(await call(page, (f) => f.overflow())).toEqual({ main: 0, document: 0 });
+			expect(errors).toEqual([]);
+		} finally {
+			await page.close();
+		}
 	}
 }, 60_000);

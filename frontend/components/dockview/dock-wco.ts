@@ -12,12 +12,19 @@
  * so no tab, close button or overflow menu sits under the window buttons. Groups left of the
  * primary or below the title bar are left as they are. Inert without the overlay, on narrow
  * windows and in fullscreen.
+ *
+ * A tab strip joining or leaving the title bar changes height (the overlay's height plus one, or
+ * the ordinary panel header's), which Dockview does not see: its group is laid out again next
+ * frame so the always-rendered content layers, positioned outside the group, follow the strip.
  */
 import type { DockviewApi, DockviewGroupPanel } from "dockview-react";
 import { WCO_ATTRIBUTE, type WcoControlsSide } from "../../lib/wco";
 import { WCO_BELOW_CONTROLS_ATTRIBUTE } from "../../lib/wco-titlebar";
 
 const INSET_PROPERTY = "--nf-dock-wco-inset";
+/** Set by `useWcoTitlebarRows` on a tab strip in the title bar (its height changes with it). */
+const TITLEBAR_ROW_ATTRIBUTE = "data-nf-titlebar-row";
+const TAB_STRIP_CLASS = "dv-tabs-and-actions-container";
 const EDGE_EPSILON_PX = 1;
 const measurements = new WeakMap<Window, { side: WcoControlsSide; bottom: number }>();
 
@@ -136,6 +143,36 @@ export function bindDockWcoControls(api: DockviewApi, primaryPanelId: string): {
 	const subscriptions = [api.onDidLayoutChange(schedule), api.onDidActivePanelChange(schedule)];
 	const mutations = new window.MutationObserver(schedule);
 	mutations.observe(html, { attributes: true, attributeFilter: [WCO_ATTRIBUTE] });
+	// Strips whose title-bar mark changed: their groups are laid out again on the next frame, after
+	// the mark's CSS has resized the strip.
+	const resized = new Set<DockviewGroupPanel>();
+	let relayoutFrame: number | null = null;
+	const relayout = () => {
+		relayoutFrame = null;
+		for (const group of resized) {
+			if (group.element.isConnected && api.groups.includes(group)) {
+				group.layout(group.api.width, group.api.height);
+			}
+		}
+		resized.clear();
+	};
+	const rows = new window.MutationObserver((records) => {
+		for (const record of records) {
+			const strip = record.target as HTMLElement;
+			if (!strip.classList?.contains(TAB_STRIP_CLASS)) continue;
+			const group = api.groups.find((candidate) => candidate.element.contains(strip));
+			if (group) resized.add(group);
+		}
+		if (resized.size > 0 && relayoutFrame === null && !disposed)
+			relayoutFrame = window.requestAnimationFrame(relayout);
+	});
+	const surface =
+		api.getPanel(primaryPanelId)?.group.element.closest(".dv-dockview") ?? document.body;
+	rows.observe(surface, {
+		attributes: true,
+		subtree: true,
+		attributeFilter: [TITLEBAR_ROW_ATTRIBUTE],
+	});
 	overlay?.addEventListener?.("geometrychange", schedule);
 	for (const media of [mode, desktop, fullscreen]) media.addEventListener("change", schedule);
 	window.addEventListener("resize", schedule);
@@ -147,8 +184,11 @@ export function bindDockWcoControls(api: DockviewApi, primaryPanelId: string): {
 			if (disposed) return;
 			disposed = true;
 			if (frame !== null) window.cancelAnimationFrame(frame);
+			if (relayoutFrame !== null) window.cancelAnimationFrame(relayoutFrame);
+			resized.clear();
 			for (const subscription of subscriptions) subscription.dispose();
 			mutations.disconnect();
+			rows.disconnect();
 			overlay?.removeEventListener?.("geometrychange", schedule);
 			for (const media of [mode, desktop, fullscreen])
 				media.removeEventListener("change", schedule);

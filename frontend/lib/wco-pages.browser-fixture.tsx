@@ -422,3 +422,26 @@ export function shellStrip(): number {
 	const strip = document.querySelector(".nf-wco-main-strip");
 	return strip ? Math.round(strip.getBoundingClientRect().height) : 0;
 }
+
+/**
+ * Each drawn dock panel's content layer (dockview renders it outside its group, positioned over
+ * the group's content area) against that area: how far its top is off, in px (0: in place).
+ */
+export function overlayGaps(): number[] {
+	const areas = [...document.querySelectorAll<HTMLElement>(".dv-content-container")]
+		.map((element) => element.getBoundingClientRect())
+		.filter((rect) => rect.height > 0);
+	return [...document.querySelectorAll<HTMLElement>(".dv-render-overlay")]
+		.filter(
+			(layer) =>
+				getComputedStyle(layer).visibility !== "hidden" && layer.getBoundingClientRect().height > 0,
+		)
+		.map((layer) => {
+			const rect = layer.getBoundingClientRect();
+			const area = areas.find(
+				(candidate) =>
+					Math.abs(candidate.left - rect.left) < 1 && Math.abs(candidate.width - rect.width) < 1,
+			);
+			return area ? Math.round(rect.top - area.top) : Number.NaN;
+		});
+}

@@ -80,6 +80,7 @@ import { OutlineHostProvider } from "../outline/outline-host";
 import type { OutlineLinkProps, OutlineTarget } from "../outline/outline-nav";
 import {
 	applyOutlinePageDock,
+	OUTLINE_PAGE_CLOSE_PROTECTED,
 	OUTLINE_PAGE_COMPONENTS,
 	OUTLINE_PAGE_MAIN_ID,
 	saveOutlinePageDock,
@@ -487,6 +488,7 @@ function OutlinePageDockSurface(route: OutlinePageRoute) {
 						tabComponents={tabComponents}
 						onReady={handleReady}
 						surfaceId="outline-page"
+						closeProtected={OUTLINE_PAGE_CLOSE_PROTECTED}
 						defaultRenderer="always"
 					/>
 				</OutlineHostProvider>

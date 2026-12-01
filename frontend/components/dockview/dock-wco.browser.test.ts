@@ -319,3 +319,32 @@ test("Dockview 层级隔离不改变面板内 fixed 元素的视口坐标", asyn
 		expect(position).toEqual({ left: 123, top: 77 });
 	});
 });
+
+test("标签条进出标题栏时内容层随之重新定位（主组标签条可见）", async () => {
+	await withFixture(async (page) => {
+		const gaps = () =>
+			page.evaluate(() => (window as unknown as FixtureWindow).fixture.overlayGaps());
+		const marked = () =>
+			page.evaluate(() => document.querySelectorAll("[data-nf-titlebar-row]").length);
+		await page.evaluate(() => {
+			const fixture = (window as unknown as FixtureWindow).fixture;
+			fixture.showPrimaryTabs(true);
+			fixture.activate("tool-0");
+		});
+		await settle(page);
+		// 主组标签条在标题栏里（覆盖层高度加 1），右侧工具组在避让带下。
+		expect((await state(page)).primary.tabs?.height).toBe(33);
+		expect(Object.values(await gaps())).toEqual([0, 0]);
+		for (const on of [false, true, false]) {
+			await page.evaluate(
+				(visible) =>
+					(window as unknown as FixtureWindow).fixture.configure({ visible, mode: visible }),
+				on,
+			);
+			await settle(page);
+			expect(await marked()).toBe(on ? 1 : 0);
+			// 标签条高度变化（33 与普通面板头之间）后，内容层顶边仍与内容区对齐。
+			expect({ on, gaps: Object.values(await gaps()) }).toEqual({ on, gaps: [0, 0] });
+		}
+	});
+});

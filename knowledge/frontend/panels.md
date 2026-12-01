@@ -46,7 +46,7 @@ keywords:
   - 拖放分区
   - swapPanels
 status: draft
-verified_at: 9768b0e0a14e90cc812b695787b543c1e7906868
+verified_at: 28d8e5b801cae8fa1f8f7af1e67ada7fe37e1391
 ---
 # 面板与布局
 
@@ -55,8 +55,8 @@ verified_at: 9768b0e0a14e90cc812b695787b543c1e7906868
 ## 关键规则
 - `dockview/DockviewSurface.tsx:DockviewSurface` 统一提供主题（`DOCKVIEW_THEME_CLASS`，显式传入自有 theme 以免 dockview 默认暗色主题的变量盖掉 `theme.css`）、拖放和标签菜单；面板组件表、外部拖入的落点处理（`onDropSubject`/`onDidDrop`）、布局存取都由调用方注入。
 - 拖放分三区（`dockview/drop-intent.ts`）：中心小方块 `swap`（`panel-swap.ts:swapPanels` 互换两个面板的网格位置），四周 `merge`（并入目标组标签），外缘带 `left/right/above/below` 分割；默认 `edge: 0.2`、`swapHalf: 0.14`，`allowedSplits` 可限制方向（移动端抽屉只允许上下，`NarratorDock` 的 `thresholds` 属性透传）。
-- WCO：填满标题栏页的 dock（单会话 dock、大纲页 dock）顶上的标签条是窗口标题栏行；`dockview/dock-wco.ts:bindDockWcoControls(api, 主面板 id)` 把主面板组右侧碰到标题栏的组下移到窗口按钮之下（`data-nf-wco-below-controls`），详见[前端通用工具](utils.md)。只在桌面 dock 里绑定（`NarratorDock` 的 `device === "desktop"`，`OutlinePageDock` 只在桌面渲染）。
-- 关闭标签的批量动作在 `dockview/tab-close.ts:getTabCloseTargets`：`chat` 面板永远不被关闭，`all`/`auxiliary` 还保留 `narrator` 面板，`auxiliary` 同时保留 `subagent`。
+- WCO：填满标题栏页的 dock（单会话 dock、大纲页 dock）顶上的标签条是窗口标题栏行；`dockview/dock-wco.ts:bindDockWcoControls(api, 主面板 id)` 把主面板组右侧碰到标题栏的组下移到窗口按钮之下（`data-nf-wco-below-controls`）；标签条的 `data-nf-titlebar-row` 一变（高度在覆盖层加 1 与普通面板头之间变），它还在下一帧重排那个组，否则 `defaultRenderer="always"` 的内容层停在旧位置，差 5px（盖住标签下沿或留缝）。详见[前端通用工具](utils.md)。只在桌面 dock 里绑定（`NarratorDock` 的 `device === "desktop"`，`OutlinePageDock` 只在桌面渲染）。
+- 关闭标签的批量动作在 `dockview/tab-close.ts:getTabCloseTargets`：表面的主角面板永远不被关闭（连左右批量也不含它）。哪些组件是主角由 `DockviewSurface` 的 `closeProtected` 决定，经 `SurfaceTab.tsx:DockviewCloseProtectedContext` 传给标签菜单；默认 `DEFAULT_CLOSE_PROTECTED` 只有 `chat`，大纲页传 `OUTLINE_PAGE_CLOSE_PROTECTED`（页面主面板 `outline-main`，否则「全部关闭」会关掉页面本身、存下的布局随之回到默认）。`all`/`auxiliary` 还保留 `narrator` 面板，`auxiliary` 同时保留 `subagent`。
 - 单会话 dock：`narrator/dock/NarratorDock.tsx` 防抖 400ms 保存；布局只存本机 localStorage，键 `narrafork_ndock_<narratorId>_<desktop|mobile>`，桌面与移动各一份（`narrator-dock-layout.ts:saveNarratorDockLayout`），信封带 `lastOpenedAt`；启动时 `cleanupStaleNarratorDockLayouts` 清除超过 30 天、或解析失败的条目，时间戳缺失的保留。
 - 工作区 dock：布局信封 `WORKSPACE_LAYOUT_VERSION = 2`，含 dockview 序列化布局与 `director` 状态（`grid|director`、主面板、主比例，范围 0.55–0.85，默认 0.72，`director-constants.ts:normalizeDirectorPrimaryRatio`）。存储位置、版本号与 409 规则在服务端，见 [工作区布局](../narrator/workspaces.md)。客户端侧：`DockviewWorkspace.tsx` 防抖 500ms 调 `saveWorkspaceLayout(id, layout, expectedRevision)`；遇 409 取回 `currentRevision` 只重试一次，再冲突则放弃本次保存。
 - 成员与位置分离（服务端规则见 [工作区布局](../narrator/workspaces.md)）：客户端用 `workspace-panel-set.ts:reconcileLayoutWithPanels` 裁掉非成员条目、把布局没放置的成员追加进去。新增/关闭/拖入面板必须写成员行，`workspace-membership-wiring.guard.test.ts` 扫源码守这条。

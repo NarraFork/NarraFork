@@ -219,6 +219,33 @@ export function setAvoidance(enabled: boolean) {
 	binding = enabled && api ? bindDockWcoControls(api, "primary") : undefined;
 }
 
+/** Show the primary group's tab strip (a tool merged into the chat's group shows it too). */
+export function showPrimaryTabs(show: boolean) {
+	const group = api?.getPanel("primary")?.group;
+	if (group) group.header.hidden = !show;
+	// Only the strip's display changes: nothing the title-bar hook observes. A real merge of a
+	// tool into the chat's group adds a tab (a DOM insertion it does observe).
+	window.dispatchEvent(new Event("resize"));
+}
+
+/**
+ * Each visible panel's always-rendered content layer against its group's content area: how far
+ * its top is off, in px (0: in place).
+ */
+export function overlayGaps(): Record<string, number> {
+	const gaps: Record<string, number> = {};
+	for (const panel of api?.panels ?? []) {
+		if (!panel.api.isVisible) continue;
+		const layer = panel.view.content.element.closest(".dv-render-overlay");
+		const area = panel.group.element.querySelector(".dv-content-container");
+		if (!layer || !area) continue;
+		gaps[panel.id] = Math.round(
+			layer.getBoundingClientRect().top - area.getBoundingClientRect().top,
+		);
+	}
+	return gaps;
+}
+
 export function activate(id: string) {
 	api?.getPanel(id)?.api.setActive();
 }
