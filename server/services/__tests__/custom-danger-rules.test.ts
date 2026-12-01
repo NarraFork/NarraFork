@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { BashAnalysis } from "../../lib/agent/bash-analyze";
 import { settings } from "../../lib/settings";
-import { classifyDanger } from "../narrator-permission";
+import { classifyBuiltinDanger, classifyDanger } from "../narrator-permission";
 
 const originalRules = settings.agent.dangerReflectionRules;
 
@@ -9,7 +9,7 @@ afterEach(() => {
 	settings.agent.dangerReflectionRules = originalRules;
 });
 
-/** 只填判定用得到的字段：自定义规则读 `commands[].text`，内置判定读其余字段。 */
+/** 只填判定用得到的字段：自定义规则读 `commands[].text`/`fullText`，内置判定读其余字段。 */
 function analysis(texts: string[], dangerousPatterns: string[] = []): BashAnalysis {
 	return {
 		commands: texts.map((text) => ({ tokens: text.split(" "), text, fullText: text })),
@@ -20,6 +20,14 @@ function analysis(texts: string[], dangerousPatterns: string[] = []): BashAnalys
 		hasEnvInjection: false,
 		hasWriteOperation: false,
 	} as unknown as BashAnalysis;
+}
+
+/** 命令节点与其含重定向的完整文本不同的那种分析结果（`echo hi > /tmp/x` 的真实形态）。 */
+function redirectedAnalysis(text: string, fullText: string): BashAnalysis {
+	return {
+		...analysis([text]),
+		commands: [{ tokens: text.split(" "), text, fullText }],
+	} as BashAnalysis;
 }
 
 function setRules(rules: Array<Record<string, unknown>>) {
@@ -115,5 +123,34 @@ describe("自定义危险反思规则接入 classifyDanger", () => {
 		expect(
 			classifyDanger("Bash", { command: "git status" }, "/tmp", analysis(["git status"])),
 		).toBeNull();
+	});
+
+	test("写重定向目标的规则按含重定向的文本匹配", () => {
+		setRules([
+			{
+				id: "redirect",
+				pattern: ">\\s*/tmp/report\\.txt",
+				severity: "high",
+				prompt: "确认重定向目标",
+				enabled: true,
+			},
+		]);
+
+		const danger = classifyDanger(
+			"Bash",
+			{ command: "echo hi > /tmp/report.txt" },
+			"/tmp",
+			redirectedAnalysis("echo hi", "echo hi > /tmp/report.txt"),
+		);
+
+		expect(danger?.severity).toBe("high");
+		expect(danger?.summary).toBe("确认重定向目标");
+	});
+
+	test("只做内置判定时自定义规则不参与", () => {
+		setRules([{ id: "r1", pattern: "^Read$", severity: "low", prompt: "确认读取", enabled: true }]);
+
+		expect(classifyBuiltinDanger("Read", { file_path: "/tmp/x" }, "/tmp")).toBeNull();
+		expect(classifyDanger("Read", { file_path: "/tmp/x" }, "/tmp")?.summary).toBe("确认读取");
 	});
 });

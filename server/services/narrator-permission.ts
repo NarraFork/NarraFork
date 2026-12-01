@@ -3319,7 +3319,7 @@ function classifyCustomDanger(toolName: string, bashAnalysis?: BashAnalysis): Da
 	if (!rules?.length) return null;
 	const hit = matchCustomDangerRule(
 		toolName,
-		isBashToolName(toolName) ? (bashAnalysis?.commands.map((command) => command.text) ?? []) : [],
+		isBashToolName(toolName) ? customDangerCommandTexts(bashAnalysis) : [],
 		rules,
 	);
 	if (!hit) return null;
@@ -3332,6 +3332,24 @@ function classifyCustomDanger(toolName: string, bashAnalysis?: BashAnalysis): Da
 	);
 }
 
+/**
+ * 交给自定义规则匹配的文本。
+ *
+ * 每条子命令都给出命令节点本身和含重定向的完整文本两份：`text` 是命令节点自己，
+ * `echo hi > /tmp/x` 在那里看不到重定向目标，写「重定向到某路径」的规则会永远落空；
+ * `fullText` 含重定向，但 PowerShell 下它是整条管道，只靠它会丢掉按管道段匹配的能力。
+ * 交给匹配器两份候选即可兼顾，匹配器本来就取「第一条命中的文本」。
+ */
+function customDangerCommandTexts(bashAnalysis?: BashAnalysis): string[] {
+	const texts: string[] = [];
+	for (const command of bashAnalysis?.commands ?? []) {
+		for (const text of [command.text, command.fullText]) {
+			if (text && !texts.includes(text)) texts.push(text);
+		}
+	}
+	return texts;
+}
+
 /** 两个判定都可能是 null；取严重度更高的那个，同级保留内置判定。 */
 function moreSevereDanger(a: DangerInfo | null, b: DangerInfo | null): DangerInfo | null {
 	if (!a) return b;
@@ -3339,7 +3357,13 @@ function moreSevereDanger(a: DangerInfo | null, b: DangerInfo | null): DangerInf
 	return dangerSeverityRank(b.severity) > dangerSeverityRank(a.severity) ? b : a;
 }
 
-export function classifyDanger(
+/**
+ * 只做内置判定。
+ *
+ * 自定义规则只服务危险反思（要按档位判断是否暂停），所以凡是不看档位就直接放行/否决的
+ * 路径都必须走这一份，否则一条「低等级、本意只做提醒」的规则会变成无条件拦截。
+ */
+export function classifyBuiltinDanger(
 	toolName: string,
 	input: Record<string, unknown>,
 	cwd: string,
@@ -3350,19 +3374,16 @@ export function classifyDanger(
 	compiledPolicy?: CompiledExecutionPolicy,
 	executionContext?: ExecutionTargetContext | null,
 ): DangerInfo | null {
-	const base = moreSevereDanger(
-		classifyToolDanger(
-			toolName,
-			input,
-			cwd,
-			bashAnalysis,
-			whitelistDirs,
-			commandWhitelist,
-			skipReadOnlyConfirmations,
-			compiledPolicy,
-			executionContext,
-		),
-		classifyCustomDanger(toolName, bashAnalysis),
+	const base = classifyToolDanger(
+		toolName,
+		input,
+		cwd,
+		bashAnalysis,
+		whitelistDirs,
+		commandWhitelist,
+		skipReadOnlyConfirmations,
+		compiledPolicy,
+		executionContext,
 	);
 	const gitReviewReason = resolveGitInternalReviewReason(
 		toolName,
@@ -3389,6 +3410,32 @@ export function classifyDanger(
 		[gitReviewReason, ...(base?.details ?? [])],
 		severity,
 	);
+}
+
+/** 内置判定与设置里的自定义规则取更严重的一条；自定义规则只能收紧判定。 */
+export function classifyDanger(
+	toolName: string,
+	input: Record<string, unknown>,
+	cwd: string,
+	bashAnalysis?: BashAnalysis,
+	whitelistDirs: WhitelistDir[] = [],
+	commandWhitelist: CommandWhitelistEntry[] = [],
+	skipReadOnlyConfirmations = false,
+	compiledPolicy?: CompiledExecutionPolicy,
+	executionContext?: ExecutionTargetContext | null,
+): DangerInfo | null {
+	const builtin = classifyBuiltinDanger(
+		toolName,
+		input,
+		cwd,
+		bashAnalysis,
+		whitelistDirs,
+		commandWhitelist,
+		skipReadOnlyConfirmations,
+		compiledPolicy,
+		executionContext,
+	);
+	return moreSevereDanger(builtin, classifyCustomDanger(toolName, bashAnalysis));
 }
 
 function classifyToolDanger(
@@ -6280,10 +6327,13 @@ export async function handlePermission(
 		decision === "allow" &&
 		oauthKnowledgeCapability !== "write"
 	) {
+		// 这里对任何非空判定都直接 deny，且不看反思档位。自定义规则按设计只参与反思，
+		// 把「低等级、本意只做提醒」的规则也算进来，会让只读 OAuth 会话连默认放行的
+		// Read 都被拒，所以只查内置判定。
 		const oauthDanger =
 			isBashToolName(toolName) && shellAnalysisError
 				? buildShellAnalysisFailureDanger(toolName, effectiveInput, shellAnalysisError)
-				: classifyDanger(
+				: classifyBuiltinDanger(
 						toolName,
 						effectiveInput,
 						cwd,
@@ -6478,27 +6528,30 @@ export async function handlePermission(
 		decision === "allow" || (decision === "ask" && !!permMeta.gitInternalReviewReason);
 	if (
 		(oauthDangerReflectionCandidate ||
-			(!runtimeConstraint &&
-				bypassReviewCandidate &&
-				effectiveMode === "bypassPermissions" &&
-				// The team's own worktree is no custom directory to reflect on (plan §二.3).
-				!teamWorktreeScoped)) &&
+			(!runtimeConstraint && bypassReviewCandidate && effectiveMode === "bypassPermissions")) &&
 		dangerReflectionLevel !== "off"
 	) {
-		const danger =
-			isBashToolName(toolName) && shellAnalysisError
-				? buildShellAnalysisFailureDanger(toolName, effectiveInput, shellAnalysisError)
-				: classifyDanger(
-						toolName,
-						effectiveInput,
-						cwd,
-						bashAnalysis,
-						[],
-						[],
-						settings.agent.dangerSkipReadOnlyConfirmations,
-						compiledPolicy,
-						executionContext,
-					);
+		// The team's own worktree is no custom directory to reflect on (plan §二.3): skip the
+		// built-in verdict there, but the operator's own rules still apply to those calls.
+		let danger: DangerInfo | null;
+		if (teamWorktreeScoped) {
+			danger = classifyCustomDanger(toolName, bashAnalysis);
+		} else {
+			danger =
+				isBashToolName(toolName) && shellAnalysisError
+					? buildShellAnalysisFailureDanger(toolName, effectiveInput, shellAnalysisError)
+					: classifyDanger(
+							toolName,
+							effectiveInput,
+							cwd,
+							bashAnalysis,
+							[],
+							[],
+							settings.agent.dangerSkipReadOnlyConfirmations,
+							compiledPolicy,
+							executionContext,
+						);
+		}
 		if (danger && shouldTriggerDangerReflection(danger, dangerReflectionLevel)) {
 			const fingerprint = createDangerFingerprint(
 				toolName,

@@ -501,7 +501,11 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 					questionReflectionEnabled: state.questionReflectionEnabled,
 					questionReflectionTimeoutMs: state.questionReflectionTimeoutMs,
 					dangerReflectionLevel: state.dangerReflectionLevel,
-					dangerReflectionRules: state.dangerReflectionRules,
+					// 服务端按整份替换这个数组，无条件发送会把别的标签页刚加的规则抹掉。
+					...(JSON.stringify(state.dangerReflectionRules) !==
+					JSON.stringify(serverSnapshot.current.dangerReflectionRules)
+						? { dangerReflectionRules: state.dangerReflectionRules }
+						: {}),
 					dangerReflectionEnabled: state.dangerReflectionLevel !== "off",
 					dangerSkipReadOnlyConfirmations: state.dangerSkipReadOnlyConfirmations,
 					autoContinuationMode: state.autoContinuationMode,
