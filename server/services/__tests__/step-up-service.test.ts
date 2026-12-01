@@ -31,6 +31,9 @@ afterAll(async () => {
 });
 
 const PASSWORD = "correct horse battery";
+// Verification reads the algorithm and cost from the stored hash; the cheapest bcrypt cost
+// keeps the seeded account from spending a production-strength hash on every test.
+const PASSWORD_HASH = await Bun.password.hash(PASSWORD, { algorithm: "bcrypt", cost: 4 });
 let userId: string;
 let totpSecret: string;
 
@@ -48,7 +51,7 @@ async function seedUser(withTotp: boolean): Promise<void> {
 	await db.insert(users).values({
 		id: userId,
 		username: `step-${userId.slice(0, 6)}`,
-		passwordHash: await Bun.password.hash(PASSWORD),
+		passwordHash: PASSWORD_HASH,
 		role: "admin",
 		createdAt: new Date().toISOString(),
 	});
@@ -119,7 +122,12 @@ describe("step-up verification", () => {
 		// its credentials.
 		await db
 			.update(users)
-			.set({ passwordHash: await Bun.password.hash(randomBytes(32).toString("hex")) })
+			.set({
+				passwordHash: await Bun.password.hash(randomBytes(32).toString("hex"), {
+					algorithm: "bcrypt",
+					cost: 4,
+				}),
+			})
 			.where(eq(users.id, userId));
 		await db.insert(userIdentities).values({
 			id: generateId(),
