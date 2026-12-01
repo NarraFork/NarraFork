@@ -496,7 +496,9 @@ export function buildPretextDocumentLayout(
 	 * 展开身份 —— 「点开 pill 能看到这一轮干了什么，并能逐张展开」才成立。
 	 * 代价只在**点开的那一刻**：折叠着的时候成本与以前完全一样（都是一行常量高度）。
 	 */
-	const roundFoldingActive = options.roundFold?.enabled === true;
+	// Team mode already compacts a coordinator's transcript into chips and dividers;
+	// folding whole rounds on top would hide them, so it stays off there.
+	const roundFoldingActive = options.roundFold?.enabled === true && !options.teamConversation;
 	const activityGroupingEnabled = options.lod <= 2 && !roundFoldingActive;
 	const renderUnits = groupRenderUnits(segments, activityGroupingEnabled, groupingOptions);
 	const groupedUnits: AdapterRenderUnit[] = renderUnits.map((unit, index) =>
@@ -616,7 +618,7 @@ export function buildPretextDocumentLayout(
 		// 显式覆盖，避免 ...options 把这个不兼容的形状带进去。
 		roundFold: options.roundFold
 			? {
-					enabled: options.roundFold.enabled,
+					enabled: roundFoldingActive,
 					isSubagent: options.roundFold.isSubagent,
 					expandedRoundKeys: options.roundFold.expandedRoundKeys,
 					previewRoundKeys: options.roundFold.previewRoundKeys,
