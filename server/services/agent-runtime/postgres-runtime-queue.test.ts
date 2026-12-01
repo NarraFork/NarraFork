@@ -10,7 +10,7 @@
  * `tests/server/services/agent-runtime/pg-runtime-queue-adapter.test.ts`; this file
  * pins everything that is true regardless of the engine answering.
  */
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { WriteConflictError } from "@server/db/backend/write-port";
 import type { SQL } from "drizzle-orm";
 import type { BunSQLDatabase } from "drizzle-orm/bun-sql";
@@ -65,6 +65,25 @@ function fakeDb(options: {
 		select: () => fakeSelect(options.selectRows ?? []),
 	} as unknown as BunSQLDatabase;
 }
+
+// `withPgRetry` waits 50/100/200 ms (with jitter) between whole-section retries. Those waits are
+// the only timers in this file; collapse them so the retry-count assertions do not sleep.
+let realSetTimeout: typeof setTimeout;
+let backoffSpy: ReturnType<typeof spyOn> | undefined;
+beforeAll(() => {
+	realSetTimeout = globalThis.setTimeout;
+	const fast = Object.assign(
+		(handler: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) =>
+			realSetTimeout(
+				handler,
+				delay !== undefined && delay >= 50 && delay < 400 ? 0 : delay,
+				...args,
+			),
+		{ __promisify__: realSetTimeout.__promisify__ },
+	);
+	backoffSpy = spyOn(globalThis, "setTimeout").mockImplementation(fast as typeof setTimeout);
+});
+afterAll(() => backoffSpy?.mockRestore());
 
 describe("postgres queue mode atomic mutations", () => {
 	test("delivery receipt reads only four bounded columns by indexed identity", async () => {

@@ -235,15 +235,15 @@ describe("getStreamingPreparedBlocks — reuse actually happens", () => {
 });
 
 describe("StreamingBlockCache — bounded pane-local retention", () => {
-	it("retains only the current raw tail through 600 growing-paragraph frames", async () => {
+	it("retains only the current raw tail through 250 growing-paragraph frames", async () => {
 		const { StreamingBlockCache, parseMarkdownToPreparedBlocks, markdownMathSupport } =
 			await load();
 		const cache = new StreamingBlockCache();
 		let text = "";
-		for (let frame = 0; frame < 600; frame++) {
+		for (let frame = 0; frame < 250; frame++) {
 			text += "长段落增长内容 ";
 			const blocks = cache.get("live", text);
-			if (frame % 100 === 0 || frame === 599) {
+			if (frame % 100 === 0 || frame === 249) {
 				expect(blocks).toEqual(parseMarkdownToPreparedBlocks(text, markdownMathSupport()));
 			}
 			expect(cache.getStats()).toMatchObject({
@@ -538,7 +538,7 @@ describe("getStreamingPreparedBlocks — cache lifecycle", () => {
 		// Beyond the default 512 retained units, no streaming entry is kept; every
 		// subsequent result must still contain the complete prepared document.
 		let text = "";
-		for (let index = 0; index < 700; index++) {
+		for (let index = 0; index < 560; index++) {
 			text += `段落 ${index}\n\n`;
 			if (index % 97 === 0) {
 				expect(

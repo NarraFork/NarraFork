@@ -44,22 +44,31 @@ test("real executor process -> authenticated WS RPC -> authorized raw service; n
 		bytes = Buffer.alloc(20 * 1024 * 1024, 65);
 	bytes.set(Buffer.from("\ufeff远端😀\r\n\ufeffmixed\rtext\n"));
 	await writeFile(source, bytes);
-	const binary = join(root, "executor");
-	const realHome = dirname(testEnvironment.realNarraforkHome);
-	const build = await safeSpawn({
-		cmd: ["go", "build", "-o", binary, "./cmd/narrafork-executor"],
-		cwd: resolve(import.meta.dir, "../../remote-executor"),
-		env: {
-			...process.env,
-			GOCACHE: join(realHome, ".cache/go-build"),
-			GOPATH: join(realHome, "go"),
-			GOPROXY: "off",
-			CGO_ENABLED: "0",
-		},
-		timeout: 60000,
-		maxOutputBytes: 65536,
-	});
-	if (build.exitCode) throw new Error(`Executor native build failed: ${build.stderr}`);
+	// CI prepares the controlled executor once (scripts/build-editor-test-helper.ts); reuse it
+	// instead of compiling the same Go program again, and only build when it is absent.
+	const prepared = resolve(
+		import.meta.dir,
+		`../../.narrafork/editor-phase8-executor${process.platform === "win32" ? ".exe" : ""}`,
+	);
+	let binary = prepared;
+	if (!(await Bun.file(prepared).exists())) {
+		binary = join(root, "executor");
+		const realHome = dirname(testEnvironment.realNarraforkHome);
+		const build = await safeSpawn({
+			cmd: ["go", "build", "-o", binary, "./cmd/narrafork-executor"],
+			cwd: resolve(import.meta.dir, "../../remote-executor"),
+			env: {
+				...process.env,
+				GOCACHE: join(realHome, ".cache/go-build"),
+				GOPATH: join(realHome, "go"),
+				GOPROXY: "off",
+				CGO_ENABLED: "0",
+			},
+			timeout: 60000,
+			maxOutputBytes: 65536,
+		});
+		if (build.exitCode) throw new Error(`Executor native build failed: ${build.stderr}`);
+	}
 	initDeviceConnectionService();
 	await new Promise((resolve) => setTimeout(resolve, 0));
 	const deviceId = generateId(),

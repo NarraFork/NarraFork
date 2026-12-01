@@ -100,7 +100,7 @@ async function settle(page: Page) {
 
 async function reportAt(page: Page, width: number, height: number): Promise<Report> {
 	await page.setViewport({ width, height });
-	await page.reload({ waitUntil: "networkidle0" });
+	await page.reload();
 	await page.waitForFunction(
 		() => document.querySelectorAll(".mantine-Slider-markLabel").length > 0,
 	);
@@ -119,7 +119,7 @@ test("the typography panel never gains a horizontal scrollbar", async () => {
 		if (url.origin !== server?.url.origin) unexpectedRequests.push(url.href);
 	});
 	try {
-		await page.goto(`${server.url.origin}/`, { waitUntil: "networkidle0" });
+		await page.goto(`${server.url.origin}/`);
 		await page.waitForSelector(".dv-dockview");
 		for (const width of [1200, 760, 480, 320, 240]) {
 			const report = await reportAt(page, width, 820);

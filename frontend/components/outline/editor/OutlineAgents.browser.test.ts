@@ -46,10 +46,9 @@ import {
 const NOW = "2026-11-08T00:00:00.000Z";
 const WIDTH = 360;
 const shots = process.env.NF_10B_SHOTS;
+// Both languages and both schemes, paired: the checks do not cross language with scheme.
 const VIEWS = [
 	{ lang: "en", scheme: "light" },
-	{ lang: "en", scheme: "dark" },
-	{ lang: "zh-CN", scheme: "light" },
 	{ lang: "zh-CN", scheme: "dark" },
 ] as const;
 

@@ -94,7 +94,7 @@ for (const locale of ["en", "zh-CN"] as const) {
 		page.on("pageerror", (error) => errors.push(String(error)));
 		try {
 			await page.setViewport({ width: 1000, height: 400 });
-			await page.goto(server.url.origin, { waitUntil: "networkidle0" });
+			await page.goto(server.url.origin);
 			await page.waitForFunction(() => !!(window as unknown as FixtureWindow).fixture);
 			let shownAt = 0;
 			let hiddenAt = 0;

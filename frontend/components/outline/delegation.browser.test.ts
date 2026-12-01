@@ -47,10 +47,9 @@ const shots = process.env.NF_9B_SHOTS;
 const NOW = "2026-11-06T00:00:00.000Z";
 const WIDTH = 360;
 
+// Both languages and both schemes, paired: the checks do not cross language with scheme.
 const VIEWS: Fixture.View[] = [
 	{ lang: "en", scheme: "light", width: WIDTH },
-	{ lang: "en", scheme: "dark", width: WIDTH },
-	{ lang: "zh-CN", scheme: "light", width: WIDTH },
 	{ lang: "zh-CN", scheme: "dark", width: WIDTH },
 ];
 

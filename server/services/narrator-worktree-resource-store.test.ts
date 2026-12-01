@@ -1,4 +1,4 @@
-import type { Database } from "bun:sqlite";
+import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -40,9 +40,11 @@ const registration = {
 	worktreePath: "/fixture/new",
 	createRequestId: "request",
 };
-function fixture(upgraded = true) {
-	const sqlite = openFileWorkerDatabase();
-	fixtures.push(sqlite);
+/** The database before the resource migration, migrated once and copied for every fixture. */
+let legacyImage: Uint8Array | undefined;
+function legacyDatabaseImage(): Uint8Array {
+	if (legacyImage) return legacyImage;
+	const builder = new Database(":memory:");
 	const folder = mkdtempSync(join(tmpdir(), "nf-resource-schema-fixture-"));
 	try {
 		mkdirSync(join(folder, "meta"));
@@ -53,10 +55,17 @@ function fixture(upgraded = true) {
 				join(folder, `${entry.tag}.sql`),
 				readFileSync(join(root, `drizzle/${entry.tag}.sql`)),
 			);
-		applyPendingMigrationsByHash(sqlite, folder);
+		applyPendingMigrationsByHash(builder, folder);
+		legacyImage = builder.serialize();
+		return legacyImage;
 	} finally {
+		builder.close();
 		rmSync(folder, { recursive: true, force: true });
 	}
+}
+function fixture(upgraded = true) {
+	const sqlite = openFileWorkerDatabase(legacyDatabaseImage());
+	fixtures.push(sqlite);
 	sqlite.exec("PRAGMA foreign_keys=ON");
 	sqlite.exec(`INSERT INTO users(id,username,password_hash,created_at) VALUES ('owner','fixture-owner','x','now'),('viewer','fixture-viewer','x','now');
 		INSERT INTO projects(id,name,owner_user_id,created_at,updated_at) VALUES ('p','fixture','owner','now','now');

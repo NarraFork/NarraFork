@@ -2064,10 +2064,10 @@ describe("action unavailable evidence, actual failure outcomes and bounded reque
 		let followingWrite: Promise<void> | undefined;
 		let followingEntered = false;
 		// The settling 409 is produced only after the cleanup budget elapses with IO still
-		// pending. Production's 30 s budget made this one case ~31 s of pure waiting; a 3 s
+		// pending. Production's 30 s budget made this one case ~31 s of pure waiting; a 0.5 s
 		// budget exercises the identical path. The route caches its service across tests, so
 		// the original budget is restored in `finally`.
-		const CLEANUP_BUDGET_MS = 3_000;
+		const CLEANUP_BUDGET_MS = 500;
 		let budgeted: { service: RevertTransactionService; original: unknown } | undefined;
 		const execute = RevertTransactionService.prototype.execute;
 		const executeObserver = spyOn(RevertTransactionService.prototype, "execute").mockImplementation(
