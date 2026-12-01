@@ -573,9 +573,8 @@ describe("generic CI workflow", () => {
 			"rg_sha256=4cf9f2741e6c465ffdb7c26f38056a59e2a2544b51f7cc128ef28337eeae4d8e",
 		);
 		expect(dependencies.run).toContain("sha256sum --check --strict");
-		expect(dependencies.run.indexOf("sha256sum --check")).toBeLessThan(
-			dependencies.run.indexOf("install -m 0755"),
-		);
+		const run = dependencies.run ?? "";
+		expect(run.indexOf("sha256sum --check")).toBeLessThan(run.indexOf("install -m 0755"));
 		for (const binary of ["zstd", "podman", "git", "rg"]) {
 			expect(dependencies.run).toContain(`command -v ${binary}`);
 			expect(dependencies.run).toContain(`${binary} --version`);
