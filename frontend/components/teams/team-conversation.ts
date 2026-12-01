@@ -1,7 +1,8 @@
 /**
- * Team mode of the coordinator conversation (the team page's left column): the rules that turn
- * team events into divider lines, and the hook that reads them for the loaded window and builds
- * the `TeamConversationModeContext` value the route provides around the narrator panel.
+ * Team mode of the coordinator conversation (the coordinator's session page, and the old team
+ * page's left column): the rules that turn team events into divider lines, and the hook that
+ * reads them for the loaded window and builds the `TeamConversationModeContext` value
+ * (`TeamSessionRuntime` on the session page; the team route around its narrator panel).
  *
  * Bounded: the events read is the ordinary `/events` with the fixed divider kinds and `since` =
  * the oldest loaded message while older history exists, newest first, at most
@@ -180,12 +181,16 @@ export function eventsRevision(events: readonly TeamConversationEvent[], languag
 /**
  * The team mode value for the coordinator's panel. Reads nothing until the list has reported
  * its loaded window.
+ *
+ * Never suspends: the session page does not preload the `projects` namespace, and a suspending
+ * translation hook here would suspend the whole session page around it. Until the namespaces
+ * are loaded the value is null (the list builds as an ordinary session for that moment).
  */
 export function useTeamConversationModeValue(
 	projectId: string,
 	teamId: string,
-): TeamConversationMode {
-	const { t, i18n } = useTranslation(["projects", "narrator"]);
+): TeamConversationMode | null {
+	const { t, i18n, ready } = useTranslation(["projects", "narrator"], { useSuspense: false });
 	// The reported window belongs to one team: a new team starts from nothing.
 	const [reported, setReported] = useState<{
 		teamId: string;
@@ -231,19 +236,22 @@ export function useTeamConversationModeValue(
 	const raw = query.data?.pages;
 	const today = useToday();
 	const events = useMemo(
-		() => conversationEvents(raw?.flatMap((page) => page.events) ?? [], t, today),
-		[raw, t, today],
+		() => (ready ? conversationEvents(raw?.flatMap((page) => page.events) ?? [], t, today) : []),
+		[ready, raw, t, today],
 	);
-	const labels = useMemo(() => chipLabels(t), [t]);
+	const labels = useMemo(() => (ready ? chipLabels(t) : null), [ready, t]);
 	const language = i18n.language;
 	return useMemo(
-		() => ({
-			narratorId: teamId,
-			events,
-			chipLabels: labels,
-			revision: eventsRevision(events, language),
-			onWindowChange,
-		}),
+		() =>
+			labels
+				? {
+						narratorId: teamId,
+						events,
+						chipLabels: labels,
+						revision: eventsRevision(events, language),
+						onWindowChange,
+					}
+				: null,
 		[teamId, events, labels, language, onWindowChange],
 	);
 }

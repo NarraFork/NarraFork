@@ -880,8 +880,11 @@ export function TeamAttention({
 	folded = false,
 	onToggleFold,
 	beyondKeys,
+	hideTitle = false,
 	...actions
 }: AttentionActions & {
+	/** The host names the block (a dock panel's header, a drawer's title): no title line. */
+	hideTitle?: boolean;
 	/**
 	 * The block flows with its page (the project page): no inner scroll on a desktop, where the
 	 * fold to 「还有 N 条」 keeps it short.
@@ -1115,13 +1118,15 @@ export function TeamAttention({
 					...(inPage ? {} : SHRINKING_COLUMN),
 				}}
 			>
-				<Box
-					px="md"
-					py={8}
-					style={{ borderBottom: `1px solid ${ATTENTION_BORDER}`, flexShrink: 0 }}
-				>
-					{header}
-				</Box>
+				{!hideTitle && (
+					<Box
+						px="md"
+						py={8}
+						style={{ borderBottom: `1px solid ${ATTENTION_BORDER}`, flexShrink: 0 }}
+					>
+						{header}
+					</Box>
+				)}
 				{inPage ? (
 					cards
 				) : (

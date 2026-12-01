@@ -12,23 +12,38 @@ import { IconRobot, IconSparkles } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
 import { TEAM_START_EXAMPLES } from "./team-page-model";
 
-export function TeamStart({ teamId, onPick }: { teamId: string; onPick?: () => void }) {
+/** Drawn over the empty conversation (the team page), or in the flow (the work panel). */
+const OVERLAY = {
+	position: "absolute",
+	left: 0,
+	right: 0,
+	top: 0,
+	bottom: 150,
+	background: "var(--mantine-color-body)",
+} as const;
+
+export function TeamStart({
+	teamId,
+	onPick,
+	inline = false,
+}: {
+	teamId: string;
+	onPick?: () => void;
+	/** In the flow of its host (the work panel's empty state), not over the conversation. */
+	inline?: boolean;
+}) {
 	const { t } = useTranslation("projects");
 	return (
 		<Box
 			data-testid="team-start"
+			data-inline={inline ? "true" : undefined}
 			style={{
-				position: "absolute",
-				left: 0,
-				right: 0,
-				top: 0,
-				bottom: 150,
+				...(inline ? {} : OVERLAY),
 				display: "flex",
 				alignItems: "center",
 				justifyContent: "center",
 				padding: "var(--mantine-spacing-md)",
-				background: "var(--mantine-color-body)",
-				overflowY: "auto",
+				overflowY: inline ? undefined : "auto",
 			}}
 		>
 			<Stack gap="sm" align="center" maw={560} w="100%">
@@ -78,22 +93,17 @@ export function TeamStart({ teamId, onPick }: { teamId: string; onPick?: () => v
 }
 
 /** The starting state for a read-only member: no prompts to pick, one plain line. */
-export function TeamReadOnlyStart() {
+export function TeamReadOnlyStart({ inline = false }: { inline?: boolean }) {
 	const { t } = useTranslation("projects");
 	return (
 		<Box
 			data-testid="team-start-read-only"
 			style={{
-				position: "absolute",
-				left: 0,
-				right: 0,
-				top: 0,
-				bottom: 150,
+				...(inline ? {} : OVERLAY),
 				display: "flex",
 				alignItems: "center",
 				justifyContent: "center",
 				padding: "var(--mantine-spacing-md)",
-				background: "var(--mantine-color-body)",
 				pointerEvents: "none",
 			}}
 		>

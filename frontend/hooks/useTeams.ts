@@ -253,13 +253,14 @@ export function useTeamBoardColumn(
 	});
 }
 
-export function useTeamActivity(projectId: string, teamId: string) {
+/** The team's events, newest first; `enabled` false (a hidden panel) reads nothing. */
+export function useTeamActivity(projectId: string, teamId: string, enabled = true) {
 	return useInfiniteQuery({
 		queryKey: teamKeys.activity(teamId),
 		queryFn: ({ pageParam }) => api.getTeamActivity(projectId, teamId, pageParam),
 		initialPageParam: undefined as string | undefined,
 		getNextPageParam: (page) => page.nextCursor ?? undefined,
-		enabled: !!projectId && !!teamId,
+		enabled: enabled && !!projectId && !!teamId,
 		gcTime: TEAM_GC_TIME_MS,
 		refetchOnWindowFocus: false,
 	});
@@ -360,14 +361,20 @@ export function useTeamWorkStats(projectId: string, teamId: string, ids: readonl
 const MERGE_POLL_MS = 1_500;
 
 /**
- * The work item drawer's detail; read only while the drawer shows that item. While a merge job
- * runs it is read again every {@link MERGE_POLL_MS} until the job is done.
+ * The work item drawer's (or panel's) detail; read only while it shows that item (`enabled`
+ * false: a hidden panel). While a merge job runs it is read again every {@link MERGE_POLL_MS}
+ * until the job is done.
  */
-export function useTeamWorkItem(projectId: string, teamId: string, itemId: string | null) {
+export function useTeamWorkItem(
+	projectId: string,
+	teamId: string,
+	itemId: string | null,
+	enabled = true,
+) {
 	return useQuery({
 		queryKey: teamKeys.workItem(teamId, itemId ?? ""),
 		queryFn: () => api.getTeamWorkItem(projectId, teamId, itemId ?? ""),
-		enabled: !!projectId && !!teamId && !!itemId,
+		enabled: enabled && !!projectId && !!teamId && !!itemId,
 		gcTime: TEAM_GC_TIME_MS,
 		refetchOnWindowFocus: false,
 		// A merge job runs, or (G) the pull request is being read from GitHub.
