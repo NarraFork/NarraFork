@@ -1768,7 +1768,7 @@ describe("the fetch of origin's base (review 5)", () => {
 				if (argv.includes("pxs3cr3t") || argv.includes("s3cr3t@")) leaks.push(argv);
 			}
 		};
-		const timer = setInterval(() => void scan(), 5);
+		let timer: ReturnType<typeof setInterval> | undefined;
 		try {
 			await commitFile("a.txt", "a\n", "base");
 			await git(["remote", "add", "origin", "http://alice:s3cr3t@127.0.0.1:1/o/r.git"]);
@@ -1777,6 +1777,9 @@ describe("the fetch of origin's base (review 5)", () => {
 				globalConfig,
 				`${HOST_USER}[remote "origin"]\n\tproxy = http://px:pxs3cr3t@127.0.0.1:${host.server.port}\n`,
 			);
+			// Scan only from here: the setup above puts the login on argv itself, and a scan that
+			// began while it ran would report it after it ended.
+			timer = setInterval(() => void scan(), 5);
 			const result = await teamRepoGit(repo).fetchBaseFromOrigin("main");
 			expect(result.ok).toBe(false);
 			expect(host.seen.length).toBeGreaterThan(0);
