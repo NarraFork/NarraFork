@@ -108,7 +108,7 @@ function shell(script: string, env: Record<string, string> = {}, cwd?: string) {
 	);
 }
 
-function aptMirrorScenario(mode: "update-first" | "install-first" | "all") {
+function aptMirrorScenario(mode: "update-first" | "install-first" | "all" | "none-missing") {
 	const dependencies = step("tests", (value) => value.name === "Install test system dependencies");
 	const script = dependencies.run ?? "";
 	const root = mkdtempSync(join(tmpdir(), "ci-apt-sources-"));
@@ -131,13 +131,18 @@ function aptMirrorScenario(mode: "update-first" | "install-first" | "all") {
 	].join("\n");
 	writeFileSync(path, sources);
 	const prepare = script
-		.slice(0, script.indexOf("command -v zstd"))
+		.slice(0, script.indexOf("# ripgrep:"))
 		.replaceAll("/etc/apt/sources.list.d/ubuntu.sources", path);
 	const result = shell(
 		`
 		sudo() {
 			if [[ "$1" == env ]]; then shift; export "$1"; shift; fi
 			"$@"
+		}
+		# The runner image's tools: all missing, or (none-missing) all present.
+		command() {
+			if [[ "$1" == -v ]]; then [[ "$MODE" == none-missing ]]; return; fi
+			builtin command "$@"
 		}
 		updates=0
 		installs=0
@@ -150,7 +155,7 @@ function aptMirrorScenario(mode: "update-first" | "install-first" | "all") {
 				printf 'update %s\\n' "$mirror" >> "$TRACE"
 				if [[ "$MODE" == all || ( "$MODE" == update-first && "$updates" == 1 ) ]]; then return 100; fi
 			else
-				[[ " $* " == *" install --yes zstd podman git ripgrep acl python3 "* ]] || return 45
+				[[ " $* " == *" install --yes zstd podman git acl python3 "* ]] || return 45
 				((installs+=1))
 				printf 'install %s\\n' "$mirror" >> "$TRACE"
 				if [[ "$MODE" == install-first && "$installs" == 1 ]]; then return 100; fi
@@ -534,6 +539,14 @@ describe("generic CI workflow", () => {
 		expect(script).not.toMatch(/allow-unauthenticated|trusted=yes|Check-Valid-Until=false/);
 	});
 
+	test("touches neither apt nor its mirrors when the runner image has every tool", () => {
+		const { result, sources, actual, trace } = aptMirrorScenario("none-missing");
+		expect(result.stderr).toBe("");
+		expect(result.status).toBe(0);
+		expect(actual).toBe(sources);
+		expect(trace).toEqual([]);
+	});
+
 	test("fails explicitly after all independent Ubuntu mirrors fail", () => {
 		const { result, trace } = aptMirrorScenario("all");
 		expect(result.status).toBe(1);
@@ -550,7 +563,19 @@ describe("generic CI workflow", () => {
 			"tests",
 			(value) => value.name === "Install test system dependencies",
 		);
-		expect(dependencies.run).toContain("install --yes zstd podman git ripgrep acl python3");
+		expect(dependencies.run).toMatch(/install --yes "\$\{missing\[@\]\}"/);
+		expect(dependencies.run).toContain(
+			"zstd:zstd podman:podman git:git setfacl:acl python3:python3",
+		);
+		// ripgrep is the pinned upstream release, checked against its SHA-256 before use.
+		expect(dependencies.run).toContain("rg_version=14.1.1");
+		expect(dependencies.run).toContain(
+			"rg_sha256=4cf9f2741e6c465ffdb7c26f38056a59e2a2544b51f7cc128ef28337eeae4d8e",
+		);
+		expect(dependencies.run).toContain("sha256sum --check --strict");
+		expect(dependencies.run.indexOf("sha256sum --check")).toBeLessThan(
+			dependencies.run.indexOf("install -m 0755"),
+		);
 		for (const binary of ["zstd", "podman", "git", "rg"]) {
 			expect(dependencies.run).toContain(`command -v ${binary}`);
 			expect(dependencies.run).toContain(`${binary} --version`);
