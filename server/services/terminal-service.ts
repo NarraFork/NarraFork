@@ -8,6 +8,7 @@ import { detectShell } from "../lib/agent/shell";
 import { resetCursorForTerminal } from "../lib/agent/tools/terminal";
 import { AppError, NotFoundError, ValidationError } from "../lib/errors";
 import { eventBus } from "../lib/event-bus";
+import { hotSafe } from "../lib/hot-safe";
 import { generateId } from "../lib/id";
 import { localExecutorEndpointWithin } from "../lib/local-executor/availability";
 import { LOCAL_EXECUTOR_ENDPOINT_ID } from "../lib/local-executor/endpoint";
@@ -190,9 +191,16 @@ interface ActiveTerminal {
 	resizeChain?: Promise<void>;
 }
 
-const activeTerminals = new Map<string, ActiveTerminal>();
-let startupRecovery: Promise<void> | undefined;
-let startupRecoverySettled: Promise<void> = Promise.resolve();
+// Keep the actual PTYs/buffers and any in-flight recovery owned across --hot evaluations.
+const terminalState = hotSafe<{
+	activeTerminals: Map<string, ActiveTerminal>;
+	startupRecovery?: Promise<void>;
+	startupRecoverySettled: Promise<void>;
+}>("narrafork.terminalService", () => ({
+	activeTerminals: new Map(),
+	startupRecoverySettled: Promise.resolve(),
+}));
+const activeTerminals = terminalState.activeTerminals;
 const RECOVERY_CONCURRENCY = 4;
 
 /**
@@ -236,9 +244,16 @@ async function markTerminalExited(
  * second gap) runs in stream order: after the output received before it.
  */
 type HeldItem = [string, number | undefined, Uint8Array | undefined] | (() => Promise<void>);
-const heldOutput = new Map<string, HeldItem[]>();
+// Pinned with the attachments they belong to: callbacks of a reused attachment run the old module's code.
+const heldOutput = hotSafe(
+	"narrafork.terminalService.heldOutput",
+	() => new Map<string, HeldItem[]>(),
+);
 /** Settles once a gap's held output has been written back to the buffer. */
-const gapDrains = new Map<string, Promise<void>>();
+const gapDrains = hotSafe(
+	"narrafork.terminalService.gapDrains",
+	() => new Map<string, Promise<void>>(),
+);
 
 function onGap(id: string, buffer: BufferManager, missingBytes: number) {
 	holdOutputWhile(id, buffer, () => interruptTextWatchesForGap(id, buffer, missingBytes));
@@ -1248,18 +1263,18 @@ export const terminalService = {
 
 	/** Concurrent startup callers share one scan and one attach per terminal. */
 	recoverOnStartup(): Promise<void> {
-		if (!startupRecovery) {
-			startupRecovery = recoverTerminalsOnStartup().finally(() => {
-				startupRecovery = undefined;
+		if (!terminalState.startupRecovery) {
+			terminalState.startupRecovery = recoverTerminalsOnStartup().finally(() => {
+				terminalState.startupRecovery = undefined;
 			});
-			startupRecoverySettled = startupRecovery.catch(() => {});
+			terminalState.startupRecoverySettled = terminalState.startupRecovery.catch(() => {});
 		}
-		return startupRecovery;
+		return terminalState.startupRecovery;
 	},
 
 	/** Resolves once the latest startup recovery has settled (immediately if none ran). */
 	whenStartupRecoverySettled(): Promise<void> {
-		return startupRecoverySettled;
+		return terminalState.startupRecoverySettled;
 	},
 
 	/**
