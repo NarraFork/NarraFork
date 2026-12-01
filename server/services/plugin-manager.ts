@@ -1554,10 +1554,15 @@ export class PluginManager {
 		}
 		this.catalogSnapshot = await this.catalog.scan();
 
-		// `replaceStates` below writes only the reconciled ids, which drops retired builtins.
+		// `replaceStates` below writes only the reconciled ids, which drops the state of a
+		// retired builtin unless a package with that id is still installed.
+		const catalogIds = new Set(this.catalogSnapshot.plugins.map((plugin) => plugin.pluginId));
 		const stateById = new Map(
 			snapshot.states
-				.filter((state) => !RETIRED_BUILTIN_PLUGIN_IDS.has(state.pluginId))
+				.filter(
+					(state) =>
+						!RETIRED_BUILTIN_PLUGIN_IDS.has(state.pluginId) || catalogIds.has(state.pluginId),
+				)
 				.map((state) => [state.pluginId, state]),
 		);
 		const pluginIds = new Set([
