@@ -236,6 +236,34 @@ export function dangerReflectionRulesAfterSave(
 	return saved ? normalizeDangerReflectionRules(saved) : submitted;
 }
 
+/**
+ * 把本标签页相对加载时基线的增删改，叠加到服务端最新规则上。
+ *
+ * 服务端整份替换这个数组；别的标签页在我们加载之后新增的规则不在本地列表里，直接提交本地
+ * 列表就会把它们抹掉。这里按 id 三方合并：本地删的删、改的改、加的加，其余以服务端为准。
+ */
+export function mergeDangerReflectionRules(
+	base: CustomDangerRule[],
+	local: CustomDangerRule[],
+	latest: CustomDangerRule[],
+): CustomDangerRule[] {
+	const baseById = new Map(base.map((rule) => [rule.id, rule]));
+	const localById = new Map(local.map((rule) => [rule.id, rule]));
+	const changed = (rule: CustomDangerRule) =>
+		JSON.stringify(rule) !== JSON.stringify(baseById.get(rule.id));
+	const merged = latest
+		.filter((rule) => !baseById.has(rule.id) || localById.has(rule.id))
+		.map((rule) => {
+			const mine = localById.get(rule.id);
+			return mine && changed(mine) ? mine : rule;
+		});
+	const mergedIds = new Set(merged.map((rule) => rule.id));
+	for (const rule of local) {
+		if (!mergedIds.has(rule.id) && changed(rule)) merged.push(rule);
+	}
+	return merged;
+}
+
 function makeDefaults(): InstanceSettingsState {
 	return {
 		port: 7778,
@@ -451,6 +479,30 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 
 	const save = () => {
 		if (!initialized) return;
+		const base = serverSnapshot.current.dangerReflectionRules;
+		const local = state.dangerReflectionRules;
+		// 服务端按整份替换这个数组：没改就不发；改了先取最新规则合并，免得抹掉别的标签页刚加的规则。
+		if (JSON.stringify(local) === JSON.stringify(base)) {
+			submit();
+			return;
+		}
+		void api.getSettings().then(
+			(latest) =>
+				submit(
+					mergeDangerReflectionRules(
+						base,
+						local,
+						normalizeDangerReflectionRules(
+							(latest as { agent?: { dangerReflectionRules?: CustomDangerRule[] } })?.agent
+								?.dangerReflectionRules,
+						),
+					),
+				),
+			() => submit(local),
+		);
+	};
+
+	const submit = (dangerReflectionRules?: CustomDangerRule[]) => {
 		const normalizedUpdateServerUrl = normalizeUrlProtocol(state.updateServerUrl) ?? "";
 		const normalizedState = {
 			...state,
@@ -515,11 +567,7 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 					questionReflectionEnabled: state.questionReflectionEnabled,
 					questionReflectionTimeoutMs: state.questionReflectionTimeoutMs,
 					dangerReflectionLevel: state.dangerReflectionLevel,
-					// 服务端按整份替换这个数组，无条件发送会把别的标签页刚加的规则抹掉。
-					...(JSON.stringify(state.dangerReflectionRules) !==
-					JSON.stringify(serverSnapshot.current.dangerReflectionRules)
-						? { dangerReflectionRules: state.dangerReflectionRules }
-						: {}),
+					...(dangerReflectionRules ? { dangerReflectionRules } : {}),
 					dangerReflectionEnabled: state.dangerReflectionLevel !== "off",
 					dangerSkipReadOnlyConfirmations: state.dangerSkipReadOnlyConfirmations,
 					autoContinuationMode: state.autoContinuationMode,
@@ -580,7 +628,7 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 						...normalizedState,
 						dangerReflectionRules: dangerReflectionRulesAfterSave(
 							data,
-							normalizedState.dangerReflectionRules,
+							dangerReflectionRules ?? normalizedState.dangerReflectionRules,
 						),
 					};
 					serverSnapshot.current = savedState;
