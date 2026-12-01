@@ -413,24 +413,26 @@ export function dropEmptyFolder<T extends LayoutTab>(tabs: T[], folderId: string
 }
 
 /**
- * Create a folder by dropping `sourceKey` onto `targetKey`, a top-level session tab.
+ * Create a folder around `targetKey`, a top-level session tab: by dropping `sourceKey`
+ * onto it, or from the menu with no source.
  *
  * The folder takes the target's slot and pinned state, so the list does not visibly
- * jump; its members are [target, source], both unpinned. The source may come out of
- * another folder. Returns null when the drop cannot make a folder.
+ * jump; its members are [target, source] (or just [target]), all unpinned. The source
+ * may come out of another folder. Returns null when this cannot make a folder.
  */
 export function applyRecentTabFolderCreate<T extends LayoutTab>(
 	tabs: T[],
 	targetKey: string,
-	sourceKey: string,
+	sourceKey: string | undefined,
 	folder: T,
 ): T[] | null {
 	if (targetKey === sourceKey) return null;
 	const target = tabs.find((tab) => recentTabKey(tab) === targetKey);
-	const source = tabs.find((tab) => recentTabKey(tab) === sourceKey);
-	if (!target || !source || target.folderId) return null;
-	if (!canJoinFolder(target) || !canJoinFolder(source)) return null;
-	const remaining = tabs.filter((tab) => tab !== source);
+	const source =
+		sourceKey === undefined ? undefined : tabs.find((tab) => recentTabKey(tab) === sourceKey);
+	if (!target || (sourceKey !== undefined && !source) || target.folderId) return null;
+	if (!canJoinFolder(target) || (source && !canJoinFolder(source))) return null;
+	const remaining = source ? tabs.filter((tab) => tab !== source) : [...tabs];
 	const header = { ...folder };
 	if (target.pinned) header.pinned = true;
 	else delete header.pinned;
@@ -439,6 +441,7 @@ export function applyRecentTabFolderCreate<T extends LayoutTab>(
 		delete next.pinned;
 		return next;
 	};
-	remaining.splice(remaining.indexOf(target), 1, header, member(target), member(source));
-	return dropEmptyFolder(remaining, source.folderId);
+	const members = source ? [member(target), member(source)] : [member(target)];
+	remaining.splice(remaining.indexOf(target), 1, header, ...members);
+	return source ? dropEmptyFolder(remaining, source.folderId) : remaining;
 }

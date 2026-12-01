@@ -115,7 +115,8 @@ verified_at: b32cbeb47a03646544a39986dbca4282162d63e4
 - 团队标签的图标：协调者的 `NarratorStatusIcon` 加团队角标（`RecentTabIcon.tsx:TeamTabIcon`，图标上不再带待批数）；成员有等待的事时，行尾是琥珀色数字 = 待批 + 可合并（`RecentTabs.tsx:TeamWaitingBadge`，与团队页「等你处理」同一口径）；悬停卡片显示状态、待批数与「N 项可以合并」（`RecentTabDetailCard.tsx`）。测试 `recent-tab-project-coordinator.test.tsx`、`recent-tab-teams.test.ts`。
 - 协调者的会话标签和团队标签可能并排、同名：会话标签保持原样（它的 `represented_narrator_id` 决定通知收件人，不能去掉或合并），行标题后加一个暗色「协调者」小字（`RecentTabs.tsx:RecentTabTitle`，判定 `recent-tabs-utils.ts:isCoordinatorSessionTab` = `narrator` 类型且运行时补丁的 `teamSession` 为真；团队里只有协调者是 primary），悬停卡片多一行说明。`teamSession` 列入 `RECENT_TAB_RUNTIME_KEYS`，列表重取时沿用，标签不闪。
 - `frontend/components/nav/RecentTabs.tsx` 是侧栏主体；拖拽模型 `recent-tab-drag-model.ts`/`recent-tab-drop-target.ts`/`useRecentTabsDrag.ts`，外部拖入 `useRecentTabExternalDrop.ts`，键盘导航 `recent-tab-keyboard-nav.ts`，触摸滑动 `useRowSwipe.tsx`（右滑关闭、左滑开菜单）。
-- 文件夹的折叠/预览/展开是每台设备的显示状态，存 localStorage，不上服务器（`useFolderDisplay.ts`）；预览条数才是文件夹行上的设置（`RECENT_TAB_FOLDER_DEFAULT_PREVIEW` = 3）。
+- 文件夹只有折叠/展开两种显示，是每台设备的状态，存 localStorage，不上服务器（`useFolderDisplay.ts`，缺省展开）。旧的「预览前 N 个」已去掉：`folderPreviewCount` 列和 PATCH 的 `previewCount` 只为兼容旧数据保留，前端不再读写。
+- 建文件夹有两条路：把会话拖到另一个松散会话上（合并），或会话菜单「移到文件夹…」（选已有文件夹，或 `POST /recent-tabs/folders` 不带 `sourceKey` 建单成员文件夹）。新建后弹出命名框，默认名取成员共同目录名（`defaultFolderTitle`）。关闭超过 3 个成员的文件夹先确认。
 - 侧栏在会话完成/等待时触发浏览器声音与 PWA 通知；服务器标记了 `backgroundWorkActive` 的 done 转换保持静默，权限等待始终通知（`recent-tabs-logic.ts:isBackgroundWorkSilencedStatus`，`recent-tabs-silence.test.ts`）。
 - `RecentTabIcon.tsx` 共用侧栏和通讯拓扑卡片的会话图标：主会话使用状态气泡，子代理用机器人，项目用文件夹；保留颜色及推理、草稿、计划等已有标记。状态气泡（`NarratorStatusIcon.tsx`、`narrator-status-icon-logic.ts`、`RecentTabBackgroundBubble.tsx`）也被叙述者列表卡片和团队页复用，视觉决策放在 logic 文件里避免各处漂移。
 - RecentTabs 缓存按已验证 userId、单调认证代际及访问代际分区；分页与兼容平铺数组共用作用域，异步请求/回滚/WS/拖动写回只接受起始作用域仍有效的结果。@ 补全只读当前作用域已加载的页，不为本地候选遍历全量分页；不再给每个 tab 盖 Symbol 或比较公开字段 JSON proof，本地改名/副标题/状态更新不会使候选失去归属。原始凭据不得进入 queryKey 或序列化快照。

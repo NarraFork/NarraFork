@@ -27,6 +27,7 @@ import {
 	IconFolder,
 	IconFolderOff,
 	IconFolderPlus,
+	IconFolderShare,
 	IconPencil,
 	IconPin,
 	IconPinnedOff,
@@ -122,6 +123,8 @@ export interface TabContextMenuProps {
 	} | null;
 	/** Folder member: take it out of its folder. */
 	onLeaveFolder: (() => void) | null;
+	/** Session tab: pick a folder for it (or a new one); null when it cannot join one. */
+	onMoveToFolder?: (() => void) | null;
 	/** The narrator this tab stands for, when the per-narrator git identity pick applies. */
 	gitIdentityNarratorId: string | null;
 	/** The folder this row is, when the per-folder git identity pick applies. */
@@ -242,6 +245,7 @@ export function TabContextMenu({
 	pinScope,
 	folder,
 	onLeaveFolder,
+	onMoveToFolder,
 	gitIdentityNarratorId,
 	gitIdentityFolderId,
 	detailsTab,
@@ -342,6 +346,14 @@ export function TabContextMenu({
 							</Text>
 						</Group>
 					</UnstyledButton>
+					{onMoveToFolder && (
+						<UnstyledButton px="xs" py={4} onClick={onMoveToFolder} style={{ borderRadius: 4 }}>
+							<Group gap={8} wrap="nowrap">
+								<IconFolderShare size={14} />
+								<Text size="sm">{t("moveToFolder")}</Text>
+							</Group>
+						</UnstyledButton>
+					)}
 					{onLeaveFolder && (
 						<UnstyledButton px="xs" py={4} onClick={onLeaveFolder} style={{ borderRadius: 4 }}>
 							<Group gap={8} wrap="nowrap">

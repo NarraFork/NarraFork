@@ -1,5 +1,5 @@
 import { DndContext, DragOverlay, useDraggable } from "@dnd-kit/core";
-import type { RecentTabRow } from "@frontend/hooks/recent-tab-folders";
+import { defaultFolderTitle, type RecentTabRow } from "@frontend/hooks/recent-tab-folders";
 import {
 	hasDirectorySubtitle,
 	isCoordinatorSessionTab,
@@ -24,8 +24,8 @@ import {
 	TextInput,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
+import { canJoinFolder } from "@shared/recent-tab-layout";
 import {
-	RECENT_TAB_FOLDER_DEFAULT_PREVIEW,
 	RECENT_TABS_LIVE_LIMIT,
 	type RecentTabsDelta as RecentTabsDeltaFrame,
 } from "@shared/recent-tabs";
@@ -89,11 +89,11 @@ import {
 	RecentTabFolderHeader,
 	type RecentTabFolderHeaderProps,
 	RecentTabFolderPinDivider,
-	RecentTabFolderStrip,
 	recentTabFolderCardStyle,
 } from "./RecentTabFolderRows";
 import { RecentTabIcon as TabIcon } from "./RecentTabIcon";
 import { RecentTabPinDivider, TabContextMenu } from "./RecentTabMenu";
+import { RecentTabMoveToFolderModal } from "./RecentTabMoveToFolderModal";
 import {
 	createRecentTabDragModel,
 	type FolderViewOptions,
@@ -111,7 +111,6 @@ import { createRecentTabHoverStore, type RecentTabHoverStore } from "./recent-ta
  * `invalidate … ("autoScrollAllowedForPointer" export is incompatible)` and a full page
  * reload. Importers must reach the logic module directly.
  */
-import { stripKey } from "./recent-tab-keyboard-nav";
 import { recentTabMenuKey, useRecentTabMenuTarget } from "./recent-tab-menu-target";
 import { newSessionTargetFor } from "./recent-tab-new-session";
 import { isBackgroundWorkSilencedStatus, isTabActive } from "./recent-tabs-logic";
@@ -137,6 +136,9 @@ const RecentTabsDragContext = React.createContext<
  * no hover and the details are shown at the top of the row menu instead.
  */
 const RecentTabHoverContext = React.createContext<RecentTabHoverStore | null>(null);
+
+/** Closing a folder with more members than this asks for confirmation first. */
+const CLOSE_FOLDER_CONFIRM_ABOVE = 3;
 
 function tabSortId(tab: RecentTab) {
 	return `${tab.type}:${tab.id}`;
@@ -580,7 +582,7 @@ interface RecentTabListProps {
  * `filter="project"` shows project tabs; `filter="narrator"` shows narrator tabs.
  *
  * The narrator section also renders folders: a folder header, its visible members
- * (collapsed = none, preview = first N, expanded = all) and a strip under an open folder.
+ * (none while collapsed, all of them otherwise).
  */
 export function RecentTabList(props: RecentTabListProps) {
 	const recentTabs = useRecentTabs();
@@ -606,7 +608,8 @@ function ScopedRecentTabList({
 	recentTabs: ReturnType<typeof useRecentTabs>;
 	scope: RecentTabsScope;
 }) {
-	const { removeTab, moveTab, pinTab, updateFolder, dissolveFolder, clearTabs } = recentTabs;
+	const { removeTab, moveTab, pinTab, updateFolder, createFolder, dissolveFolder, clearTabs } =
+		recentTabs;
 	const isTouch = useMatchMedia(TOUCH_POINTER_MEDIA_QUERY);
 	const [hoverStore] = useState(createRecentTabHoverStore);
 	const hoverEnabled = useRecentTabHoverEnabled(hoverStore, isTouch);
@@ -621,8 +624,6 @@ function ScopedRecentTabList({
 	const pendingKey = usePendingTabKey();
 	const { data: userPrefs } = useUserPreferences();
 	const { displays: folderDisplays, setDisplay: setFolderDisplay } = useFolderDisplay();
-	/** Live preview count while a folder's strip is being dragged. */
-	const [previewDrag, setPreviewDrag] = useState<{ folderId: string; count: number } | null>(null);
 
 	// Stable refs for values used in callbacks — avoids putting `tabs`/`pathname`
 	// in useCallback deps which would invalidate React.memo on every WS update.
@@ -663,6 +664,12 @@ function ScopedRecentTabList({
 	const [archiveConfirmTab, setArchiveConfirmTab] = useState<{ id: string } | null>(null);
 	const archiveNarrator = useArchiveNarrator();
 	const [editFolder, setEditFolder] = useState<RecentTab | null>(null);
+	/** The folder being edited was just made, so the dialog asks for its name. */
+	const [editFolderIsNew, setEditFolderIsNew] = useState(false);
+	/** A folder just made whose tab has not reached the list yet: name it once it does. */
+	const [pendingNameFolderId, setPendingNameFolderId] = useState<string | null>(null);
+	const [moveToFolderTab, setMoveToFolderTab] = useState<RecentTab | null>(null);
+	const [closeFolderConfirm, setCloseFolderConfirm] = useState<RecentTab | null>(null);
 
 	// Open the shell before resolving cwd; only a resolved target mounts the form body.
 	// 文件夹目标没有目录要解析，`folderId` 表示"建完把新会话放进去"。
@@ -680,47 +687,36 @@ function ScopedRecentTabList({
 		notifications.show({ color: "red", message: t("recentTabsReorderFailed") });
 	}, [t]);
 
-	/**
-	 * Which members each folder shows. In preview, the open page stays visible even past
-	 * the limit; a collapsed folder instead highlights its header. The keyboard walks only
-	 * what is shown (Enter opens a folder or its "N more" row), so it forces nothing. A
-	 * strip being dragged previews its new count live.
-	 */
+	/** Which members each folder shows: a collapsed folder highlights its header instead. */
 	const folderOptions = useMemo<FolderViewOptions>(
-		() => ({
-			displayOf: (folderId) => folderDisplays[folderId],
-			defaultPreview: RECENT_TAB_FOLDER_DEFAULT_PREVIEW,
-			isForcedVisible: (member) => isTabActive(member, pathname),
-		}),
-		[folderDisplays, pathname],
-	);
-	const effectiveFolderOptions = useMemo<FolderViewOptions>(
-		() =>
-			previewDrag
-				? {
-						...folderOptions,
-						displayOf: (folderId) =>
-							folderId === previewDrag.folderId ? "preview" : folderOptions.displayOf(folderId),
-						previewCountOf: (folderId) =>
-							folderId === previewDrag.folderId ? previewDrag.count : undefined,
-						// While resizing, the resized folder shows exactly N so the user sees what
-						// will be saved; other folders keep showing the open page.
-						isForcedVisible: (member) =>
-							member.folderId !== previewDrag.folderId && !!folderOptions.isForcedVisible?.(member),
-					}
-				: folderOptions,
-		[folderOptions, previewDrag],
+		() => ({ displayOf: (folderId) => folderDisplays[folderId] }),
+		[folderDisplays],
 	);
 	const newFolderTitle = t("newFolderName");
 	const drag = useRecentTabsDrag({
 		scope,
 		tabs,
-		folderOptions: effectiveFolderOptions,
+		folderOptions: folderOptions,
 		containerRef: listBoxRef,
 		qc,
 		onError: onReorderError,
 		newFolderTitle,
+		folderTitleFor: (targetKey, sourceKey) =>
+			defaultFolderTitle(
+				tabsRef.current.filter((tab) => [targetKey, sourceKey].includes(tabSortId(tab))),
+				newFolderTitle,
+			),
+		onFolderCreated: setPendingNameFolderId,
 	});
+
+	useEffect(() => {
+		if (!pendingNameFolderId) return;
+		const folder = tabs.find((tab) => tab.type === "folder" && tab.id === pendingNameFolderId);
+		if (!folder) return;
+		setPendingNameFolderId(null);
+		setEditFolderIsNew(true);
+		setEditFolder(folder);
+	}, [pendingNameFolderId, tabs]);
 	const dragInteraction = useMemo(
 		() => ({ pending: drag.pending, consumeClick: drag.consumeClick }),
 		[drag.pending, drag.consumeClick],
@@ -823,8 +819,35 @@ function ScopedRecentTabList({
 		);
 	}, [ctxMenu, ctxTab, moveTab, setCtxMenu]);
 
+	const handleMoveToFolder = useCallback(() => {
+		if (!ctxMenu || !ctxTab) return;
+		setMoveToFolderTab(ctxTab);
+		setCtxMenu(null);
+	}, [ctxMenu, ctxTab, setCtxMenu]);
+
+	const handleMoveToFolderPick = useCallback(
+		(tab: RecentTab, folderId: string) => {
+			setMoveToFolderTab(null);
+			moveTab(tabSortId(tab), { folderId });
+		},
+		[moveTab],
+	);
+
+	const handleMoveToNewFolder = useCallback(
+		(tab: RecentTab) => {
+			setMoveToFolderTab(null);
+			void createFolder(tabSortId(tab), defaultFolderTitle([tab], newFolderTitle))
+				.then((folderId) => {
+					if (folderId) setPendingNameFolderId(folderId);
+				})
+				.catch(() => {});
+		},
+		[createFolder, newFolderTitle],
+	);
+
 	const handleEditFolder = useCallback(() => {
 		if (!ctxMenu || !ctxTab) return;
+		setEditFolderIsNew(false);
 		setEditFolder(ctxTab);
 		setCtxMenu(null);
 	}, [ctxMenu, ctxTab, setCtxMenu]);
@@ -839,7 +862,7 @@ function ScopedRecentTabList({
 
 	const toggleFolderCollapsed = useCallback(
 		(folder: RecentTab) => {
-			const current = folderDisplays[folder.id] ?? "preview";
+			const current = folderDisplays[folder.id] ?? "expanded";
 			setFolderDisplay(folder.id, current === "collapsed" ? null : "collapsed");
 		},
 		[folderDisplays, setFolderDisplay],
@@ -858,7 +881,17 @@ function ScopedRecentTabList({
 	const handleCtxClose = useCallback(() => {
 		if (!ctxMenu || !ctxTab) return;
 		setCtxMenu(null);
-		closeTabRow(ctxTab);
+		const tab = ctxTab;
+		// Closing a folder closes every tab in it: past a few, ask first.
+		if (
+			tab.type === "folder" &&
+			tabsRef.current.filter((member) => member.folderId === tab.id).length >
+				CLOSE_FOLDER_CONFIRM_ABOVE
+		) {
+			setCloseFolderConfirm(tab);
+			return;
+		}
+		closeTabRow(tab);
 	}, [ctxMenu, ctxTab, closeTabRow, setCtxMenu]);
 
 	/**
@@ -1128,24 +1161,6 @@ function ScopedRecentTabList({
 	const isFolderHeaderActive = (folder: RecentTab, hidden: RecentTab[]) =>
 		pendingKey ? pendingKey === tabSortId(folder) : hidden.some(isRowActive);
 
-	/**
-	 * Save a strip-dragged preview count. The live preview stays until the save settles:
-	 * clearing it first would show the old count for a frame (the optimistic write waits
-	 * on query cancellation), and on failure the rollback restores the old count anyway.
-	 */
-	const commitPreviewCount = useCallback(
-		(folder: RecentTab, count: number) => {
-			if (count === (folder.folderPreviewCount ?? RECENT_TAB_FOLDER_DEFAULT_PREVIEW)) {
-				setPreviewDrag(null);
-				return;
-			}
-			void updateFolder(folder.id, { previewCount: count })
-				.catch(() => {})
-				.finally(() => setPreviewDrag(null));
-		},
-		[updateFolder],
-	);
-
 	const renderRows = (rows: RecentTabRow[]) =>
 		rows.map((row) => {
 			if (row.kind === "tab") {
@@ -1165,10 +1180,6 @@ function ScopedRecentTabList({
 			const folder = row.tab;
 			// The model builds a view for every folder row it returns.
 			const view = folderViews.get(folder.id) as NonNullable<ReturnType<typeof folderViews.get>>;
-			const previewCount =
-				previewDrag?.folderId === folder.id
-					? previewDrag.count
-					: (folder.folderPreviewCount ?? RECENT_TAB_FOLDER_DEFAULT_PREVIEW);
 			const firstUnpinned = view.visible.findIndex((member) => !member.pinned);
 			return (
 				<div
@@ -1201,24 +1212,6 @@ function ScopedRecentTabList({
 							/>
 						</React.Fragment>
 					))}
-					{view.display !== "collapsed" && row.members.length > 0 && (
-						<RecentTabFolderStrip
-							folder={folder}
-							members={row.members}
-							hidden={view.hidden}
-							display={view.display}
-							previewCount={previewCount}
-							onToggleExpanded={() =>
-								setFolderDisplay(folder.id, view.display === "expanded" ? null : "expanded")
-							}
-							onPreviewDrag={(count) =>
-								setPreviewDrag(count === null ? null : { folderId: folder.id, count })
-							}
-							onPreviewCommit={(count) => commitPreviewCount(folder, count)}
-							highlighted={pendingKey === stripKey(folder.id)}
-							t={t}
-						/>
-					)}
 				</div>
 			);
 		});
@@ -1294,12 +1287,12 @@ function ScopedRecentTabList({
 					qc.getQueryData<RecentTabsInfiniteData>(recentTabsSectionQueryKey(scope, "work"))
 						?.pages ?? []
 				).flatMap((page) => page.items as RecentTab[]);
-				const model = createRecentTabDragModel(latest, effectiveFolderOptions);
+				const model = createRecentTabDragModel(latest, folderOptions);
 				const plan = planRecentTabDrop(model, key, target, newFolderTitle);
 				if (plan) await drag.submitPlan(plan);
 			})().catch(fail);
 		},
-		[qc, t, scope, drag.model, drag.submitPlan, effectiveFolderOptions, newFolderTitle],
+		[qc, t, scope, drag.model, drag.submitPlan, folderOptions, newFolderTitle],
 	);
 
 	const externalDrop = useRecentTabExternalDrop({
@@ -1384,9 +1377,7 @@ function ScopedRecentTabList({
 						// Where Ctrl+Up / Ctrl+Down reads the rows it walks (useRecentTabKeyboardNav).
 						data-recent-tab-list={filter === "narrator" ? "" : undefined}
 						style={{
-							// `clip`, not `hidden`: `hidden` makes this box a scroll container, which
-							// would trap the folder strip's `position: sticky` inside it instead of
-							// letting it stick to the sidebar's real scroller.
+							// `clip`, not `hidden`: `hidden` would make this box a scroll container.
 							overflow: "clip",
 							position: "relative",
 							...(topLevelCount === 0 && filter === "narrator" ? { minHeight: 44 } : {}),
@@ -1397,6 +1388,13 @@ function ScopedRecentTabList({
 								rows={indicator.rows}
 								target={indicator.target}
 								containerTop={indicator.containerTop}
+								boxLabel={
+									indicator.target.kind === "merge"
+										? t("dropMergeHint")
+										: indicator.target.kind === "into-folder"
+											? t("dropJoinHint")
+											: undefined
+								}
 							/>
 						)}
 						{topLevelCount === 0 ? (
@@ -1473,7 +1471,7 @@ function ScopedRecentTabList({
 								folder={
 									ctxIsFolder
 										? {
-												collapsed: (folderDisplays[ctxTab.id] ?? "preview") === "collapsed",
+												collapsed: folderDisplays[ctxTab.id] === "collapsed",
 												onEdit: handleEditFolder,
 												onToggle: handleCtxFolderToggle,
 												onDissolve: handleDissolveFolder,
@@ -1481,6 +1479,9 @@ function ScopedRecentTabList({
 										: null
 								}
 								onLeaveFolder={ctxInFolder ? handleLeaveFolder : null}
+								onMoveToFolder={
+									filter === "narrator" && canJoinFolder(ctxTab) ? handleMoveToFolder : null
+								}
 								gitIdentityNarratorId={ctxTab.type === "narrator" ? ctxTab.id : null}
 								gitIdentityFolderId={ctxIsFolder ? ctxTab.id : null}
 								detailsTab={!hoverEnabled && !ctxIsFolder ? ctxTab : null}
@@ -1538,8 +1539,47 @@ function ScopedRecentTabList({
 							folder={editFolder}
 							onClose={() => setEditFolder(null)}
 							onSave={updateFolder}
+							title={editFolderIsNew ? t("nameFolder") : undefined}
 							t={t}
 						/>
+						<RecentTabMoveToFolderModal
+							tab={moveToFolderTab}
+							folders={tabs.filter((tab) => tab.type === "folder")}
+							onPick={handleMoveToFolderPick}
+							onCreate={moveToFolderTab?.folderId ? undefined : handleMoveToNewFolder}
+							onClose={() => setMoveToFolderTab(null)}
+							t={t}
+						/>
+						<Modal
+							opened={!!closeFolderConfirm}
+							onClose={() => setCloseFolderConfirm(null)}
+							title={t("closeFolderConfirmTitle")}
+							centered
+							size="sm"
+						>
+							<Text size="sm">
+								{t("closeFolderConfirmBody", {
+									name: closeFolderConfirm?.title ?? "",
+									count: tabs.filter((tab) => tab.folderId === closeFolderConfirm?.id).length,
+								})}
+							</Text>
+							<Group justify="flex-end" mt="md">
+								<Button variant="default" onClick={() => setCloseFolderConfirm(null)}>
+									{t("cancel")}
+								</Button>
+								<Button
+									color="red"
+									data-autofocus
+									onClick={() => {
+										const folder = closeFolderConfirm;
+										setCloseFolderConfirm(null);
+										if (folder) closeTabRow(folder);
+									}}
+								>
+									{t("closeFolderConfirm")}
+								</Button>
+							</Group>
+						</Modal>
 						<CreateNarratorLazyModal
 							opened={newNarratorTarget !== null}
 							// Busy only while a session target's directory is resolving; folders open directly.
