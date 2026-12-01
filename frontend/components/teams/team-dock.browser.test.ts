@@ -245,6 +245,38 @@ async function open(
 	return { page, requests, errors };
 }
 
+/**
+ * Tap an element once it has settled on screen: a drawer slides in (Mantine's transition), and
+ * on a loaded machine (CI runs two files at once) the element can exist before it has a box in
+ * the viewport, which puppeteer refuses to click.
+ */
+async function tap(page: Page, selector: string, timeout = 15_000) {
+	await page.waitForFunction(
+		(target) => {
+			const element = document.querySelector(target);
+			if (!element) return false;
+			const rect = element.getBoundingClientRect();
+			const key = `${Math.round(rect.left)},${Math.round(rect.top)}`;
+			const state = window as unknown as { __tapRect?: Record<string, string> };
+			state.__tapRect ??= {};
+			const stable = state.__tapRect[target] === key;
+			state.__tapRect[target] = key;
+			return (
+				stable &&
+				rect.width > 0 &&
+				rect.height > 0 &&
+				rect.left >= 0 &&
+				rect.right <= innerWidth + 1 &&
+				rect.top >= 0 &&
+				rect.bottom <= innerHeight + 1
+			);
+		},
+		{ timeout, polling: 100 },
+		selector,
+	);
+	await page.click(selector);
+}
+
 /** The dock's groups: their boxes and their tabs (titles, the active one first marked). */
 function groups(page: Page) {
 	return page.$$eval(".dv-groupview", (elements) =>
@@ -440,9 +472,9 @@ test("on a phone the badge's popover opens the team drawers", async () => {
 	});
 	// No dock and no permanent banner: only the badge.
 	expect(await page.$(".dv-groupview")).toBeNull();
-	await page.click("[data-testid=narrator-team-badge]");
+	await tap(page, "[data-testid=narrator-team-badge]");
 	await page.waitForSelector("[data-testid=team-badge-popover]", { timeout: 10_000 });
-	await page.click("[data-testid=team-popover-open-attention]");
+	await tap(page, "[data-testid=team-popover-open-attention]");
 	await page.waitForSelector("[data-testid=team-mobile-team-attention]", { timeout: 15_000 });
 	await page.waitForFunction(() => document.body.innerText.includes("Fix CSV export timezone"), {
 		timeout: 15_000,
@@ -458,13 +490,13 @@ test("on a phone the badge's popover opens the team drawers", async () => {
 	expect(new URL(page.url()).pathname).toBe(`/narrators/${teamId}`);
 	// The drawer's closing transition is over before the next tap.
 	await new Promise((resolve) => setTimeout(resolve, 500));
-	await page.click("[data-testid=narrator-team-badge]");
+	await tap(page, "[data-testid=narrator-team-badge]");
 	await page.waitForSelector("[data-testid=team-popover-open-work]", { timeout: 10_000 });
-	await page.click("[data-testid=team-popover-open-work]");
+	await tap(page, "[data-testid=team-popover-open-work]");
 	await page.waitForSelector("[data-testid=team-work-panel] [data-testid=team-work-row]", {
 		timeout: 15_000,
 	});
-	await page.click("[data-testid=team-work-panel] [data-testid=team-work-row]");
+	await tap(page, "[data-testid=team-work-panel] [data-testid=team-work-row]");
 	await page.waitForSelector("[data-testid=team-work-drawer] [data-testid=team-work-item]", {
 		timeout: 15_000,
 	});
@@ -605,7 +637,7 @@ test("at 320 px the team keeps a header entry: the badge, or the overflow menu's
 		expect(fits).toBe(true);
 	} else {
 		// Dropped for room (`showTitleBadge`): the overflow menu carries the team, with its count.
-		await page.click("[data-testid=narrator-toolbar-more]");
+		await tap(page, "[data-testid=narrator-toolbar-more]");
 		await page.waitForSelector("[data-testid=narrator-team-menu]", {
 			visible: true,
 			timeout: 10_000,
@@ -613,14 +645,14 @@ test("at 320 px the team keeps a header entry: the badge, or the overflow menu's
 		expect(
 			await page.$eval("[data-testid=narrator-team-menu]", (item) => item.textContent),
 		).toContain("Team · 1");
-		await page.click("[data-testid=narrator-team-menu]");
+		await tap(page, "[data-testid=narrator-team-menu]");
 		await page.waitForSelector(
 			"[data-testid=team-overview-drawer] [data-testid=team-badge-popover]",
 			{
 				timeout: 15_000,
 			},
 		);
-		await page.click("[data-testid=team-popover-open-attention]");
+		await tap(page, "[data-testid=team-popover-open-attention]");
 		await page.waitForSelector("[data-testid=team-mobile-team-attention]", { timeout: 15_000 });
 	}
 	expect(

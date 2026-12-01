@@ -8,7 +8,7 @@
  *   - the header badge's popover form: 「团队 · N」 in amber, the status, the panels, running
  *     sessions, pin / pause all / settings / disband (members only) and the project page.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, mock, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type {
@@ -168,7 +168,10 @@ beforeAll(() => {
 	});
 });
 
-afterAll(() => {
+afterAll(async () => {
+	// Everything React still has queued (passive effects, scheduler tasks, query results) runs
+	// while the DOM globals exist: unmount, drop the queries, drain, and only then restore.
+	await teardownRenders();
 	Object.assign(api, originalApi);
 	scopeSpy?.mockRestore();
 	for (const [key, descriptor] of saved) {
@@ -259,6 +262,29 @@ function i18nWith(resources: Record<string, unknown>, backend?: object): I18n {
 const fullI18n = () => i18nWith({ narrator: enNarrator, projects: enProjects, nav: enNav });
 
 const roots: Root[] = [];
+const queryClients: QueryClient[] = [];
+
+/** Let React's scheduler and pending microtasks run (inside act, so nothing warns). */
+async function drain() {
+	for (let round = 0; round < 3; round++)
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		});
+}
+
+/**
+ * Unmount every render of the test and stop its queries (a late answer would update an
+ * unmounted tree), then drain the scheduler so no task outlives the test.
+ */
+async function teardownRenders() {
+	for (const queryClient of queryClients.splice(0)) {
+		await queryClient.cancelQueries();
+		queryClient.clear();
+	}
+	for (const root of roots.splice(0)) await act(async () => root.unmount());
+	await drain();
+	document.body.innerHTML = "";
+}
 const settle = (ms = 30) =>
 	act(async () => {
 		await new Promise((resolve) => setTimeout(resolve, ms));
@@ -267,6 +293,8 @@ const settle = (ms = 30) =>
 async function until(ready: () => boolean, what: string) {
 	for (let attempt = 0; attempt < 100 && !ready(); attempt++) await settle(20);
 	if (!ready()) throw new Error(`timed out: ${what}`);
+	// What the new state started (a query it mounted, an effect) settles inside act too.
+	await drain();
 }
 
 async function mount(node: ReactNode, i18n: I18n = fullI18n()) {
@@ -275,6 +303,7 @@ async function mount(node: ReactNode, i18n: I18n = fullI18n()) {
 	const root = createRoot(container);
 	roots.push(root);
 	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+	queryClients.push(queryClient);
 	const rootRoute = createRootRoute();
 	const router = createRouter({
 		routeTree: rootRoute.addChildren([
@@ -298,9 +327,8 @@ async function mount(node: ReactNode, i18n: I18n = fullI18n()) {
 	return { container, root, router, queryClient };
 }
 
-beforeEach(async () => {
-	for (const root of roots.splice(0)) await act(async () => root.unmount());
-	document.body.innerHTML = "";
+afterEach(async () => {
+	await teardownRenders();
 });
 
 describe("teamSessionTarget", () => {

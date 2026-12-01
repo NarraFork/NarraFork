@@ -3,7 +3,7 @@
  * disbanded, or a stale layout) each says so in one line and closes from its button; inside one
  * there is no title row (the tab names and closes the panel), and the tab title carries the count.
  */
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { MantineProvider } from "@mantine/core";
 import type { TeamPageSummary } from "@shared/project-teams";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -57,9 +57,8 @@ beforeAll(() => {
 		Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
 });
 afterAll(async () => {
-	// Unmount (and let React's scheduler drain) before the DOM globals go.
-	await act(async () => root?.unmount());
-	await new Promise((resolve) => setTimeout(resolve, 50));
+	// Unmount, drop the queries and let React's scheduler drain before the DOM globals go.
+	await teardown();
 	for (const [key, descriptor] of saved) {
 		if (descriptor) Object.defineProperty(globalThis, key, descriptor);
 		else Reflect.deleteProperty(globalThis, key);
@@ -98,15 +97,32 @@ await i18n.use(initReactI18next).init({
 });
 
 let root: Root | null = null;
-async function render(node: ReactNode) {
+let queryClient: QueryClient | null = null;
+/** Unmount the last render, stop its queries and drain the scheduler inside act. */
+async function teardown() {
+	await queryClient?.cancelQueries();
+	queryClient?.clear();
+	queryClient = null;
 	await act(async () => root?.unmount());
+	root = null;
+	for (let round = 0; round < 3; round++)
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		});
+}
+afterEach(teardown);
+
+async function render(node: ReactNode) {
+	await teardown();
 	const container = document.createElement("div");
 	document.body.replaceChildren(container);
 	root = createRoot(container);
+	queryClient = new QueryClient();
+	const client = queryClient;
 	await act(async () =>
 		root?.render(
 			<I18nextProvider i18n={i18n}>
-				<QueryClientProvider client={new QueryClient()}>
+				<QueryClientProvider client={client}>
 					<MantineProvider>{node}</MantineProvider>
 				</QueryClientProvider>
 			</I18nextProvider>,
