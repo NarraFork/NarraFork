@@ -695,17 +695,18 @@ test("a coordinator with its team panels closed reads only its summary, team and
 		assertPayloadBudgets(arrivals);
 		expect(arrivals.filter((row) => row.status >= 400)).toEqual([]);
 		const team = arrivals.filter((row) => row.path.includes(`/teams/${teamId}`));
-		// The summary once (its poll backs off from 4 s), the team record once, the dividers'
+		// The summary's first read, one socket nudge and one poll (every 4 s, so a slow machine
+		// can reach the next one inside the measured window), the team record once, the dividers'
 		// events at most one page per window the list reported.
-		expect(team.filter((row) => pathOf(row).endsWith("/summary")).length).toBeLessThanOrEqual(2);
+		expect(team.filter((row) => pathOf(row).endsWith("/summary")).length).toBeLessThanOrEqual(3);
 		expect(team.filter((row) => pathOf(row).endsWith(`/teams/${teamId}`))).toHaveLength(1);
 		expect(team.filter((row) => pathOf(row).endsWith("/events")).length).toBeLessThanOrEqual(2);
-		expect(team.length).toBeLessThanOrEqual(5);
+		expect(team.length).toBeLessThanOrEqual(6);
 		// The ordinary cold budget (40; an ordinary session measures 40 in this unintercepted
 		// harness too) with a little slack for the coordinator's own refetches, plus the team reads
 		// bounded above.
 		const teamReads = browserRequests.filter((path) => path.startsWith("/api/projects/"));
-		expect(teamReads.length).toBeLessThanOrEqual(5);
+		expect(teamReads.length).toBeLessThanOrEqual(6);
 		expect(browserRequests.length - teamReads.length).toBeLessThanOrEqual(43);
 		expect(
 			arrivals

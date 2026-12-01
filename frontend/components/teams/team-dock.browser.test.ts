@@ -47,6 +47,8 @@ let fixture: Awaited<ReturnType<typeof createSwitchBudgetFixture>>;
 let browser: Browser;
 let teamId: string;
 let readyItem: string;
+/** A team with no work: the one the disband case disbands. */
+let emptyTeamId: string;
 
 const LAST_WORDS = "TEAM_DOCK_LAST_WORDS";
 
@@ -75,6 +77,12 @@ beforeAll(async () => {
 		{ userId: fixture.userId, isAdmin: true },
 	);
 	teamId = team.id;
+	emptyTeamId = (
+		await createTeam(
+			{ projectId, name: "Short-lived crew" },
+			{ userId: fixture.userId, isAdmin: true },
+		)
+	).id;
 
 	// The coordinator's conversation: a request, two Team calls, an answer, a review between.
 	let clock = Date.now() - 30 * 60_000;
@@ -173,13 +181,18 @@ interface Opened {
 
 async function open(
 	path: string,
-	options: { phone?: boolean; wco?: boolean; keepStorage?: Page } = {},
+	options: { phone?: boolean | number; wco?: boolean; keepStorage?: Page } = {},
 ): Promise<Opened> {
 	const page = options.keepStorage ?? (await (await browser.createBrowserContext()).newPage());
 	if (!options.keepStorage) {
 		await page.setViewport(
 			options.phone
-				? { width: 390, height: 844, isMobile: true, hasTouch: true }
+				? {
+						width: typeof options.phone === "number" ? options.phone : 390,
+						height: 844,
+						isMobile: true,
+						hasTouch: true,
+					}
 				: { width: 1440, height: 900 },
 		);
 		await page.evaluateOnNewDocument(
@@ -419,7 +432,9 @@ test("an ordinary session shows no team panel and makes no team request", async 
 }, 60_000);
 
 test("on a phone the badge's popover opens the team drawers", async () => {
-	const { page, errors } = await open(`/narrators/${teamId}`, { phone: true });
+	// `?team=open` has no column to lay out on a phone: it is dropped, nothing else happens.
+	const { page, errors } = await open(`/narrators/${teamId}?team=open`, { phone: true });
+	await page.waitForFunction(() => !location.search.includes("team="), { timeout: 15_000 });
 	await page.waitForSelector("[data-testid=narrator-team-badge][data-waiting='1']", {
 		timeout: 30_000,
 	});
@@ -457,6 +472,18 @@ test("on a phone the badge's popover opens the team drawers", async () => {
 		Math.round(element.getBoundingClientRect().width),
 	);
 	expect(width).toBe(390);
+	// Back closes the stacked drawers, never the page: the app's open overlays share one
+	// same-URL history entry (`lib/history-state.ts:pushHistorySentinel`), so one Back closes
+	// the work item and the work drawer under it together and lands on the conversation.
+	await page.goBack();
+	await page.waitForFunction(
+		() =>
+			!document.querySelector("[data-testid=team-work-drawer] [data-testid=team-work-item]") &&
+			!document.querySelector("[data-testid=team-mobile-team-work]"),
+		{ timeout: 5_000 },
+	);
+	expect(new URL(page.url()).pathname).toBe(`/narrators/${teamId}`);
+	expect(await page.$("[data-testid=narrator-team-badge]")).not.toBeNull();
 	expect(
 		await page.evaluate(
 			() => document.scrollingElement?.scrollWidth === document.scrollingElement?.clientWidth,
@@ -502,5 +529,104 @@ test("under WCO the team column's top group keeps its tabs below the window butt
 			),
 		{ timeout: 10_000 },
 	);
+	expect(errors).toEqual([]);
+}, 60_000);
+
+test("?team=open lays the team column out over a saved layout, then leaves the URL", async () => {
+	const { page, errors } = await open(`/narrators/${teamId}`);
+	await waitForTeamColumn(page);
+	// The reader closes every team panel; that layout is saved.
+	for (let guard = 0; guard < 6; guard++) {
+		const closed = await page.$$eval(".dv-tab", (tabs) => {
+			const tab = tabs.find((element) =>
+				/^(Needs you|Work|Activity)/.test(element.textContent?.trim() ?? ""),
+			);
+			const action = tab?.querySelector<HTMLElement>(".dv-default-tab-action");
+			action?.click();
+			return !!action;
+		});
+		if (!closed) break;
+		await new Promise((resolve) => setTimeout(resolve, 150));
+	}
+	await new Promise((resolve) => setTimeout(resolve, 700));
+	await page.reload({ waitUntil: "domcontentloaded" });
+	await page.waitForFunction((words) => document.body.innerText.includes(words), {}, LAST_WORDS);
+	await new Promise((resolve) => setTimeout(resolve, 1500));
+	expect(await page.$("[data-testid=team-work-panel]")).toBeNull();
+	// An old team link (`?team=open`): the column again, and the parameter is replaced away.
+	const before = await page.evaluate(() => history.length);
+	await page.goto(`${fixture.url}/narrators/${teamId}?team=open`, {
+		waitUntil: "domcontentloaded",
+	});
+	await waitForTeamColumn(page);
+	await page.waitForFunction(() => !location.search.includes("team="), { timeout: 10_000 });
+	expect(await page.evaluate(() => history.length)).toBe(before + 1);
+	// A reload keeps what was opened (the parameter is gone; the layout saved the panels).
+	await new Promise((resolve) => setTimeout(resolve, 700));
+	await page.reload({ waitUntil: "domcontentloaded" });
+	await waitForTeamColumn(page);
+	expect(errors).toEqual([]);
+}, 90_000);
+
+test("disbanding from the badge's popover keeps the session and closes its team panels", async () => {
+	const { page, errors } = await open(`/narrators/${emptyTeamId}`);
+	await page.waitForSelector("[data-testid=team-work-panel]", { timeout: 30_000 });
+	await page.click("[data-testid=narrator-team-badge]");
+	await page.waitForSelector("[data-testid=team-disband]", { timeout: 10_000 });
+	await page.click("[data-testid=team-disband]");
+	await page.waitForSelector("[data-testid=team-disband-confirm]", { timeout: 10_000 });
+	await page.click("[data-testid=team-disband-confirm]");
+	// The trait goes: the dock closes every team panel; the conversation stays on this page.
+	await page.waitForFunction(
+		() =>
+			!document.querySelector("[data-testid=narrator-team-badge]") &&
+			![...document.querySelectorAll(".dv-tab")].some((tab) =>
+				/^(Needs you|Work|Activity)/.test(tab.textContent?.trim() ?? ""),
+			),
+		{ timeout: 15_000 },
+	);
+	expect(new URL(page.url()).pathname).toBe(`/narrators/${emptyTeamId}`);
+	expect(await page.$("[data-testid=team-panel-gone]")).toBeNull();
+	expect(errors).toEqual([]);
+}, 60_000);
+
+test("at 320 px the team keeps a header entry: the badge, or the overflow menu's item", async () => {
+	const { page, errors } = await open(`/narrators/${teamId}`, { phone: 320 });
+	await page.waitForFunction((words) => document.body.innerText.includes(words), {}, LAST_WORDS);
+	await new Promise((resolve) => setTimeout(resolve, 1000));
+	const badge = await page.$("[data-testid=narrator-team-badge]");
+	console.info("team-dock 320px team entry:", badge ? "badge" : "overflow menu");
+	if (badge) {
+		// Painted: it must sit inside the row.
+		const fits = await badge.evaluate((element) => {
+			const rect = element.getBoundingClientRect();
+			return rect.width > 0 && rect.right <= innerWidth && rect.left >= 0;
+		});
+		expect(fits).toBe(true);
+	} else {
+		// Dropped for room (`showTitleBadge`): the overflow menu carries the team, with its count.
+		await page.click("[data-testid=narrator-toolbar-more]");
+		await page.waitForSelector("[data-testid=narrator-team-menu]", {
+			visible: true,
+			timeout: 10_000,
+		});
+		expect(
+			await page.$eval("[data-testid=narrator-team-menu]", (item) => item.textContent),
+		).toContain("Team · 1");
+		await page.click("[data-testid=narrator-team-menu]");
+		await page.waitForSelector(
+			"[data-testid=team-overview-drawer] [data-testid=team-badge-popover]",
+			{
+				timeout: 15_000,
+			},
+		);
+		await page.click("[data-testid=team-popover-open-attention]");
+		await page.waitForSelector("[data-testid=team-mobile-team-attention]", { timeout: 15_000 });
+	}
+	expect(
+		await page.evaluate(
+			() => document.scrollingElement?.scrollWidth === document.scrollingElement?.clientWidth,
+		),
+	).toBe(true);
 	expect(errors).toEqual([]);
 }, 60_000);

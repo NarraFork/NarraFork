@@ -14,6 +14,7 @@ import { join } from "node:path";
 import type {
 	TeamActivityPage,
 	TeamBoardColumnPage,
+	TeamBoardItem,
 	TeamDetail,
 	TeamPageSummary,
 } from "@shared/project-teams";
@@ -284,7 +285,7 @@ async function mount(node: ReactNode, i18n: I18n = fullI18n()) {
 			</I18nextProvider>,
 		);
 	});
-	return { container, root, router };
+	return { container, root, router, queryClient };
 }
 
 beforeEach(async () => {
@@ -429,12 +430,23 @@ describe("TeamSessionProvider", () => {
 function TeamContext({
 	children,
 	state = summary(),
-}: PropsWithChildren<{ state?: TeamPageSummary }>) {
+	load,
+}: PropsWithChildren<{
+	state?: TeamPageSummary;
+	/** A failed load (the summary and team never read). */
+	load?: { failed: true; unavailable?: boolean; retry?: () => void };
+}>) {
 	return (
 		<TeamSessionContext.Provider
 			value={{ projectId: "p1", teamId: "coord", highlight: createTeamHighlightStore() }}
 		>
-			<TeamSessionStateContext.Provider value={{ summary: state, team, failed: false }}>
+			<TeamSessionStateContext.Provider
+				value={
+					load
+						? { summary: undefined, team: undefined, ...load }
+						: { summary: state, team, failed: false }
+				}
+			>
 				{children}
 			</TeamSessionStateContext.Provider>
 		</TeamSessionContext.Provider>
@@ -672,5 +684,162 @@ describe("等你处理's cards follow the panel's own width", () => {
 		await act(async () => resizeAttentionPanel(820));
 		expect(layout()).toBe("row");
 		expect(document.querySelector("[data-testid=team-attention] style")).toBeNull();
+	});
+});
+
+const boardItem = (patch: Partial<TeamBoardItem> = {}): TeamBoardItem =>
+	({
+		id: "w1",
+		title: "Fix CSV export timezone",
+		kind: "change",
+		state: "ready",
+		branch: "team/csv-1a2b3c4d",
+		baseRef: "main",
+		headSha: "0123456789ab",
+		worker: null,
+		reviewRounds: 1,
+		lastReview: "clear",
+		hasWorktree: true,
+		exclusiveKey: null,
+		createdAt: "2026-11-18T00:00:00.000Z",
+		updatedAt: "2026-11-18T00:00:00.000Z",
+		dependsOn: [],
+		...patch,
+	}) as TeamBoardItem;
+
+describe("hidden tabs keep their finished columns and open diffs quiet", () => {
+	test("an opened 已完成 column reads only while the work tab is visible", async () => {
+		stubTeamApi();
+		const columns: string[] = [];
+		Object.assign(api, {
+			getTeamBoardColumn: (_p: string, _t: string, column: string) => {
+				columns.push(column);
+				return Promise.resolve({ items: [], nextCursor: null });
+			},
+		});
+		// Every item finished: the wrap-up opens 已完成 at once.
+		const wrapUp = summary({
+			columnCounts: { queued: 0, in_progress: 0, review: 0, done: 3, cancelled: 0 },
+		});
+		let show: (visible: boolean) => void = () => {};
+		function Toggle() {
+			const [visible, setVisible] = useState(false);
+			show = setVisible;
+			return (
+				<TeamContext state={wrapUp}>
+					<TeamWorkPanelContent visible={visible} onOpenItem={() => {}} />
+				</TeamContext>
+			);
+		}
+		await mount(<Toggle />);
+		await settle(80);
+		expect(
+			document.querySelector("[data-testid=team-finished-done]")?.getAttribute("data-open"),
+		).toBe("true");
+		expect(columns).toEqual([]);
+		await act(async () => show(true));
+		await until(() => columns.includes("done"), "done column");
+		expect(columns.filter((column) => column === "done")).toHaveLength(1);
+	});
+
+	test("an expanded file's diff is read again only once its panel is visible", async () => {
+		stubTeamApi();
+		let diffs = 0;
+		Object.assign(api, {
+			getTeamWorkItem: () =>
+				Promise.resolve({
+					item: boardItem(),
+					base: "main",
+					aheadBy: 1,
+					stat: null,
+					files: [{ path: "src/export.ts", added: 3, removed: 1 }],
+					filesMore: false,
+					diffAvailable: true,
+					reviews: [],
+					events: [],
+					eventsMore: false,
+					canReturn: false,
+					dependents: [],
+					dependentsMore: false,
+				}),
+			getTeamWorkDiff: () => {
+				diffs++;
+				return Promise.resolve({ text: "@@ -1 +1 @@\n-a\n+b\n", truncated: false });
+			},
+		});
+		let show: (visible: boolean) => void = () => {};
+		function Toggle() {
+			const [visible, setVisible] = useState(true);
+			show = setVisible;
+			return (
+				<TeamContext>
+					<TeamItemPanelContent itemId="w1" visible={visible} onOpenItem={() => {}} />
+				</TeamContext>
+			);
+		}
+		const { queryClient } = await mount(<Toggle />);
+		await until(() => !!document.querySelector("[data-testid=team-file] button"), "files");
+		await act(async () =>
+			(document.querySelector("[data-testid=team-file] button") as unknown as HTMLElement).click(),
+		);
+		await until(() => diffs === 1, "diff");
+		// Hidden: the item and its open diff go stale but are not read again.
+		await act(async () => show(false));
+		await act(async () => {
+			await queryClient.invalidateQueries({ queryKey: ["teams", "page", "coord", "work"] });
+		});
+		await settle(80);
+		expect(diffs).toBe(1);
+		await act(async () => show(true));
+		await until(() => diffs === 2, "diff again");
+	});
+});
+
+describe("a team that failed to load says so", () => {
+	test("every panel and the popover show one line with a retry", async () => {
+		stubTeamApi();
+		let retries = 0;
+		await mount(
+			<TeamContext load={{ failed: true, retry: () => retries++ }}>
+				<TeamAttentionPanelContent visible onOpenItem={() => {}} />
+				<TeamWorkPanelContent visible onOpenItem={() => {}} />
+				<TeamActivityPanelContent visible />
+				<TeamItemPanelContent itemId="w1" visible onOpenItem={() => {}} />
+				<BadgeHarness onOpenPanel={() => {}} />
+			</TeamContext>,
+		);
+		await settle(60);
+		expect(document.querySelectorAll("[data-testid=team-load-failed]")).toHaveLength(4);
+		expect(document.body.textContent).toContain("Couldn't load this team.");
+		// Nothing else is read for a team that could not be read.
+		expect(calls).toEqual({});
+		await act(async () =>
+			(document.querySelector("[data-testid=team-load-retry]") as unknown as HTMLElement).click(),
+		);
+		expect(retries).toBe(1);
+		await act(async () =>
+			(
+				document.querySelector("[data-testid=narrator-team-badge]") as unknown as HTMLElement
+			).click(),
+		);
+		await until(() => !!document.querySelector("[data-testid=team-badge-popover]"), "popover");
+		expect(
+			document.querySelectorAll("[data-testid=team-badge-popover] [data-testid=team-load-failed]"),
+		).toHaveLength(1);
+	});
+
+	test("teams unavailable on this deployment: the reason, and no retry", async () => {
+		stubTeamApi();
+		await mount(
+			<TeamContext load={{ failed: true, unavailable: true, retry: () => {} }}>
+				<TeamWorkPanelContent visible onOpenItem={() => {}} />
+			</TeamContext>,
+		);
+		await settle(40);
+		expect(
+			document.querySelector("[data-testid=team-load-failed]")?.getAttribute("data-unavailable"),
+		).toBe("true");
+		expect(document.body.textContent).toContain("Teams are not available on this server.");
+		expect(document.querySelector("[data-testid=team-load-retry]")).toBeNull();
 	});
 });
