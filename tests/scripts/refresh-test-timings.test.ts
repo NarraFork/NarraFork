@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { formatTimings, mergeShardTimings } from "../../scripts/refresh-test-timings";
+import {
+	averageRunTimings,
+	formatTimings,
+	mergeShardTimings,
+} from "../../scripts/refresh-test-timings";
 import { CI_TEST_TIMINGS_MAX_BYTES } from "../../scripts/run-ci-tests";
 
 const shard = (files: Record<string, number>) => ({ version: 1, files });
@@ -54,5 +58,24 @@ describe("mergeShardTimings", () => {
 		for (let i = 0; i < 2000; i++) huge[`${name}/${i}.test.ts`] = i;
 		expect(() => mergeShardTimings([shard(huge), ...ok])).toThrow(`exceed the size CI accepts`);
 		expect(CI_TEST_TIMINGS_MAX_BYTES).toBeGreaterThan(0);
+	});
+});
+
+describe("averageRunTimings", () => {
+	test("averages each file over the runs that ran it", () => {
+		const averaged = averageRunTimings([
+			{ version: 1, files: { "b.test.ts": 100, "a.test.ts": 10 } },
+			{ version: 1, files: { "b.test.ts": 201, "c.test.ts": 7 } },
+			{ version: 1, files: { "b.test.ts": 300 } },
+		]);
+		expect(averaged).toEqual({
+			version: 1,
+			files: { "a.test.ts": 10, "b.test.ts": 200, "c.test.ts": 7 },
+		});
+		expect(Object.keys(averaged.files)).toEqual(["a.test.ts", "b.test.ts", "c.test.ts"]);
+	});
+
+	test("needs at least one run", () => {
+		expect(() => averageRunTimings([])).toThrow("No CI runs to average");
 	});
 });

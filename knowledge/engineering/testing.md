@@ -44,7 +44,7 @@ keywords:
   - narrafork-test-
   - HTMLElement.prototype
 status: draft
-verified_at: b32b605a7abe50dae70b50a19ac80a2e426214b3
+verified_at: 44602af4383e505ce0752213ec3df926f6edafcd
 ---
 # 测试
 
@@ -53,7 +53,7 @@ verified_at: b32b605a7abe50dae70b50a19ac80a2e426214b3
 ## 关键规则
 - `bun run test` = `bun test --isolate`（`package.json`）；`test:fast` 不隔离。CI 一律带 `--isolate`。`bunfig.toml` 里只有 `[test].preload = ["./tests/preload.ts"]`，隔离只能走命令行。单文件通过、混跑失败时先加 `--isolate` 复跑（`docs/TESTING.md` 称原因是共享模块级原型被测试改写；这一因果未核实，仓库内确有多处测试改 `HTMLElement.prototype`）。
 - `tests/preload.ts` 在每个测试进程里：创建临时 HOME/`NARRAFORK_HOME`（`narrafork-test-*`），拒绝指向真实 `~/.narrafork`，设置 `NARRAFORK_TEST=1`，从预迁移的 SQLite 模板播种数据库（`tests/sqlite-template.ts`），并在 `beforeEach/afterEach` 里把 `settings` 单例恢复到预载快照；预载时关掉 `requestEvidence.ringEnabled` 和 `workspace.localExecutor`（后者免得建本地终端的测试拉起真的本机执行器进程），需要的测试自己打开。`tests/preload-isolation.test.ts` 校验这件事，CI 先单独跑它。
-- CI（`.github/workflows/ci.yml`）：static-checks（含知识树检查 `bun scripts/knowledge.ts check`）、build（前端构建 + tsgo + 远程前端构建，产物上传）、tests 四分片（`matrix.shard: [1..4]`）、最后 CI Gate。分片入口 `bun scripts/run-ci-tests.ts --isolate --only-failures --shard=N/4 --parallel=2 --timings=… --update-timings --reporter=junit`；`run-ci-tests.ts:buildNativeTestCommand` 只接受这组固定参数；计时文件 `.github/test-timings.json` 仅作调度提示，bun 仍自行发现全部测试文件；它不会自动更新，缺提示的新文件不按耗时均衡，积累多了某个分片会明显变慢（曾只覆盖 3324 个文件里的 1993 个，最慢分片比最快的多一倍）。刷新：`bun scripts/refresh-test-timings.ts [--run <id>]` 下载一次 CI 运行四个分片的 `ci-test-results-N` artifact（每片的 `ci-test-timings.json` 恰好是它跑过的文件），校验四片齐全、互不重叠、符合 runner 的校验和 512 KiB 上限后，按路径排序合并写回；默认取推送到 main 的最近一次成功 CI（`event=push`，fork 上名为 main 的 PR 分支不算）。
+- CI（`.github/workflows/ci.yml`）：static-checks（含知识树检查 `bun scripts/knowledge.ts check`）、build（前端构建 + tsgo + 远程前端构建，产物上传）、tests 四分片（`matrix.shard: [1..4]`）、最后 CI Gate。分片入口 `bun scripts/run-ci-tests.ts --isolate --only-failures --shard=N/4 --parallel=2 --timings=… --update-timings --reporter=junit`；`run-ci-tests.ts:buildNativeTestCommand` 只接受这组固定参数；计时文件 `.github/test-timings.json` 仅作调度提示，bun 仍自行发现全部测试文件；它不会自动更新，缺提示的新文件不按耗时均衡，积累多了某个分片会明显变慢（曾只覆盖 3324 个文件里的 1993 个，最慢分片比最快的多一倍）。刷新：`bun scripts/refresh-test-timings.ts [--run <id>…]` 下载每次 CI 运行四个分片的 `ci-test-results-N` artifact（每片的 `ci-test-timings.json` 恰好是它跑过的文件），校验四片齐全、互不重叠、符合 runner 的校验和 512 KiB 上限后合并（`mergeShardTimings`），再按文件对跑过它的各次运行取平均（`averageRunTimings`），按路径排序写回；默认取推送到 main 的最近三次成功 CI（`event=push`，fork 上名为 main 的 PR 分支不算）。单次运行不够：曾有一次提示四片均为约 1290s，实际第 4 片因 runner 慢跑了 1953s。
 - 测试作业的系统依赖：zstd/podman/git/acl/python3 是 runner 镜像自带的，只在缺了才走 apt（依次换三个签名镜像源），不跑 `apt update`；ripgrep 从上游固定版本（14.1.1 musl）下载，按写死的 SHA-256 校验后装到 `/usr/local/bin`（原来每片都 apt update，常态十几秒、镜像慢时上百秒）。之后拉 `postgres:17-alpine` 镜像，并安装固定版本 Chrome（146.0.7680.31）到 `NF_TEST_CHROMIUM_PATH`；`tests/scripts/ci-workflow.test.ts` 本身断言工作流的权限、动作 pin、各步骤顺序。
 - 浏览器测试：`*.browser.test.ts(x)` 用 `puppeteer-core` + `Bun.build` 打包 `*.browser-fixture.tsx`，在真实 Chrome 中跑（当前约 70 个，例如 `frontend/components/narrator/composer/NarratorComposer.browser.test.ts`）；Chrome 路径取 `NF_TEST_CHROMIUM_PATH`，不存在则 `beforeAll` 抛错。
 - 守卫测试：用 `readFileSync` 读源码文本或枚举目录来保证“某个结构不变量”，命名多为 `*.guard.test.ts`（当前约 30 个，如 `vlist-isolation.guard.test.ts`、`zero-dom-measure.guard.test.ts`、`server/lib/compiled-worker.guard.test.ts`）。它们以字符串引用文件路径，移动/重命名被引用的源文件后类型检查与构建都不会报错，必须全仓搜索旧路径。
