@@ -26,7 +26,6 @@ anchors:
   - server/lib/provider-key-quota.ts
   - server/lib/provider-quota-wait.ts
   - server/routes/provider-balances.ts
-  - server/services/apikey-quota-plugin-engine.ts
   - shared/provider-balance.ts
   - shared/quota-snapshot.ts
   - server/lib/sourcing/quota-store.ts
@@ -63,13 +62,11 @@ keywords:
   - sub2api
   - new-api
   - new-api-user
-  - apikey-quota
   - Kimi Code
   - OpenCode Go
   - DeepSeek 余额
   - wham/usage
   - PROVIDER_BALANCE_THROTTLED
-  - plugin_not_enabled
   - model_unavailable
   - quota_balance
   - codex-usage-queue
@@ -90,17 +87,17 @@ verified_at: 2c639f086aef21d60357f1e002e62767938833e8
 - 统一形状见 [shared/quota-snapshot.ts](../../shared/quota-snapshot.ts)：`scope` 为 key / account / wallet / subscription；`windows` 含周期、`usedRatio`、毫秒 `resetsAt` 及可选绝对用量；另有 `balances`、`plan`、额度有效期 `expiresAt` 和服务端私有 `detail`。未知不是零，uncapped 不制造 0 限额；有效期不是窗口补充时间。`quotaExhaustedUntil` 只取已用尽且重置时间在未来的窗口中的最晚时刻。
 - [QuotaStore](../../server/lib/sourcing/quota-store.ts) 按凭证 id 与来源名存放，读取必须匹配当前密钥、端点、网络等身份；换身份不继承旧数字。`quota-snapshots.json` 只存带盐 HMAC 身份指纹；[持久缓存](../../server/lib/persisted-credential-cache.ts) 限 1 MiB / 256 条、防抖 250ms 异步写，恢复值由来源校验。probe 与 `STREAM_QUOTA_SOURCE = "quota_balance"` 独立保存、失效和恢复，流内余额不能覆盖独立窗口；来源自己管 TTL / 退避，仓库不调度探测。
 - [NUG owner](../../server/lib/nug-quota-cache.ts) 的全局 `fetchedAt` 仍是最后尝试，carry 数字保留宿主真实观察时间；私有 `detail._remainingObservedAt` / `_totalObservedAt` 经[公开白名单](../../server/lib/sourcing/quota-snapshots.ts) 映射到 balance 的 `remainingObservedAt` / `totalObservedAt`。观察时间三态为 number（真实 epoch-ms）、null（从未观察）、undefined（按旧 snapshot 合同回退 `fetchedAt`）；非法观察时间省略、不造 null，不信任上游时间。legacy / Unified 仅比较同 CID、同单位单 wallet 的各字段时间，同毫秒 probe 优先，partial `total=111` 不遮较新 STREAM `remaining=0`，旧 STREAM total 不盖新 total。metadata-only 不等于显式 unknown / error / expiry；legacy 可比视图明细缺席才只读回退另一槽，非空 latest 优先、`extra: null` 不变，Unified 保留 probe 元数据，两个原槽不互写。
-- 普通入口是 [GET /api/quota-snapshots](../../server/routes/quota-snapshots.ts)：登录后返回按组 / 凭据 / source 区分的公开投影，不输出 `detail`、私密身份或原始上游错误；非管理员不拿凭据 id，Codex 只给匿名概览。`plugin_not_enabled` / `quota_unavailable` 是安全码，不是直接展示的错误全文。
+- 普通入口是 [GET /api/quota-snapshots](../../server/routes/quota-snapshots.ts)：登录后返回按组 / 凭据 / source 区分的公开投影，不输出 `detail`、私密身份或原始上游错误；非管理员不拿凭据 id，Codex 只给匿名概览。`quota_unavailable` 是安全码，不是直接展示的错误全文。
 - `POST /api/quota-snapshots/refresh` 接受 `{ groupId?, credentialId? }`，主动刷新通常要管理员；仅无配置 Key 的 Command Code CLI 单组临时读取保留普通会话权限，不缓存结果。TD 等待本次真实刷新有 15s / 取消预算；其它普通刷新提交源 owner 工作后返回当前快照。显式管理员 `POST /api/provider-balances/:id/probe` 端点诊断仍保留。
 - [refreshQuotaSnapshots](../../server/lib/sourcing/quota-snapshots.ts) 已在生产调用模板 `probeQuota(group, credentialId)`，跳过停用组 / Key；[模板](../../server/lib/sourcing/templates.ts) 委托原 owner，不另建 pending 表。TD 调 `refreshTokenDanceBalance(true, credentialId)`，CC 调 `refreshCommandCodeQuota(true, credentialId)`，NUG 调 `refreshNugQuota(group.id, credentialId)`；不是只有测试调用。Codex 只用 `projectQuota` 投影 canonical usage，不经统一入口重发探测。
 - root GET 沿用各 owner 的 SWR / 并发 / TTL 预算，不等上游；`cachedOnly` scoped 读只取已有快照。[useQuotaSnapshots](../../frontend/hooks/useQuotaSnapshots.ts) 用 React Query 管共享缓存、取消、失效与 GC：staleTime 30s，普通读取在 refreshing 时 3s、否则 30s 重取，后台不轮询，cachedOnly 不周期轮询；[API 包装](../../frontend/lib/api/quota-snapshots.ts) 不加第二请求缓存。
 - root / scoped Query 都按认证 `authGeneration` 隔离并在异步返回前复核，旧会话响应不能写入新会话；scoped 读取还以 `expectedGeneration` 核对模型运行时设置代际。
-- [QuotaSnapshotIndicator](../../frontend/components/narrator/model/QuotaSnapshotIndicator.tsx) 与 [quota-snapshot-view](../../frontend/components/narrator/model/quota-snapshot-view.ts) 统一徽标、窗口绝对用量、未知 / 过期 / 无限额和本地化错误展示；[quota-panel-view](../../frontend/components/narrator/model/quota-panel-view.ts) 负责额度条与文本格式。`plugin_not_enabled` 显示本地化停用提示，不显示原始 error。
+- [QuotaSnapshotIndicator](../../frontend/components/narrator/model/QuotaSnapshotIndicator.tsx) 与 [quota-snapshot-view](../../frontend/components/narrator/model/quota-snapshot-view.ts) 统一徽标、窗口绝对用量、未知 / 过期 / 无限额和错误展示；[quota-panel-view](../../frontend/components/narrator/model/quota-panel-view.ts) 负责额度条与文本格式。不显示原始 error。
 - 中转站 [ProviderBalanceCache](../../server/lib/provider-balance-cache.ts) 只处理启用、有 Key / baseUrl 且非 Kimi / OpenCode / DeepSeek 的来源；查询源 owner 实际选中的凭据。适配器顺序为 sub2api（`/v1/usage`）、new-api（`/api/usage/token/`）、new-api-user（`/api/user/self`，500000 单位折 1 美元）；站点账号任一字段已配置就走 new-api-user，失败不回退推理 Key 端点。
 - 中转 owner 预算保留：新鲜期 60s、手动间隔 10s（`PROVIDER_BALANCE_THROTTLED` / `Retry-After`）、单轮 20s、并发 4、排队 ≤128；[传输层](../../server/lib/provider-balance-transport.ts) 单次 8s / 64 KiB，保留代理、UA、额外头，不把上游文本或异常原文放进公开快照。
 - 中转 `request_failed` 是瞬时失败，最近成功值可保留 10 分钟，之后撤回。
-- 中转 `invalid_configuration` / `auth_failed` / `invalid_response` / `plugin_not_enabled` 是确定性错误，立即暴露并撤回旧值。
-- [插件引擎](../../server/services/apikey-quota-plugin-engine.ts) 的 ok / unsupported 为权威结果；failed 按瞬时 / 不支持分类；管理员停用返回 `plugin_not_enabled` 且不回退。只有缺失、崩溃或输出非法才回退内置适配器，授权、启停契约不变。
+- 中转 `invalid_configuration` / `auth_failed` / `invalid_response` 是确定性错误，立即暴露并撤回旧值。
+- 中转额度由宿主内置引擎（[provider-balance-engine](../../server/lib/provider-balance-engine.ts)）直接查询，不再经插件进程。
 - 专用来源仍保留自己的 owner / 预算，普通展示不再调用各家旧 GET / hooks：
   - [Kimi Code](../../server/lib/kimi-usage-cache.ts)：上游 `/coding/v1/usages`，新鲜期 60s、请求超时 15s，按 kimi-code 模板识别，按 Key 探测。
   - [OpenCode Go](../../server/lib/opencode-usage-cache.ts)：新鲜期 60s，失败退避 60s 起翻倍至 10 分钟，请求后刷新最短 20s，15s / 64 KiB；家族端点映射到 `/inference/go/v1/usage`。
@@ -116,14 +113,14 @@ verified_at: 2c639f086aef21d60357f1e002e62767938833e8
 ## 从哪读起
 - 服务端：[quota-snapshots 路由](../../server/routes/quota-snapshots.ts) → [sourcing owner 汇总](../../server/lib/sourcing/quota-snapshots.ts) → [模板](../../server/lib/sourcing/templates.ts) / 各来源 owner；[QuotaStore](../../server/lib/sourcing/quota-store.ts) 与 [共享 DTO](../../shared/quota-snapshot.ts) 定义存取边界。
 - 前端：[useQuotaSnapshots](../../frontend/hooks/useQuotaSnapshots.ts) / [API](../../frontend/lib/api/quota-snapshots.ts) → [QuotaSnapshotIndicator](../../frontend/components/narrator/model/QuotaSnapshotIndicator.tsx) / [统一 formatter](../../frontend/components/narrator/model/quota-snapshot-view.ts)；[useNugQuota](../../frontend/components/narrator/model/use-nug-quota.ts) 是轻量头部，[useNarratorQuota](../../frontend/components/narrator/model/use-narrator-quota.ts) 负责充值提示派生。
-- 中转站：[缓存](../../server/lib/provider-balance-cache.ts)、[适配器](../../server/lib/provider-balance-adapters.ts)、[插件引擎](../../server/services/apikey-quota-plugin-engine.ts)。
+- 中转站：[缓存](../../server/lib/provider-balance-cache.ts)、[适配器](../../server/lib/provider-balance-adapters.ts)、[引擎](../../server/lib/provider-balance-engine.ts)。
 - 额度墙：[provider-quota-wait](../../server/lib/provider-quota-wait.ts)、[kimi-quota-wait](../../server/lib/kimi-quota-wait.ts)、[opencode-quota-wait](../../server/lib/opencode-quota-wait.ts)。
 - Codex 专属展示仍在 `CodexQuotaOverview.tsx`、`CodexQuotaTrendChart.tsx`、`CodexUsageDisplay.tsx`、`codex-usage-windows.ts`、`codex-tiers.ts`、`codex-credits.ts`，不以通用快照替换其档位 / credits / 重置业务。
 - 回归入口：[统一 API 测试](../../server/routes/__tests__/quota-snapshots.test.ts)，另有 quota-store、provider-balance、额度墙与 Codex usage / 持久缓存测试。
 
 ## 改它时
 - 新额度来源产出 `QuotaSnapshot`，按 CID / 身份写源 owner 和 quotaStore，接模板 `probeQuota`；TTL、退避及晚到响应校验仍归 owner，不能加第二份探测队列或把未知当零。
-- 新中转适配器同步 `shared/provider-balance.ts`、`provider-balance-adapters.ts`、`shared/apikey-quota-plugin.ts`；确定性错误不能当瞬时失败，停用插件不能回退绕过授权。
+- 新中转适配器同步 `shared/provider-balance.ts`、`provider-balance-adapters.ts`；确定性错误不能当瞬时失败。
 - 改身份串必须覆盖密钥、端点、代理及实际生效的网络 / 站点凭据；指纹改变后旧快照读不回是预期，不能为了恢复数字跨身份复用。
 - 改接口同步共享 DTO、`frontend/lib/api/quota-snapshots.ts`、`useQuotaSnapshots.ts` 与 `quota-snapshot-view.ts`；保留 root / scoped 的认证代际屏障、NUG scoped 预算和付款原 CID 绑定例外。
 - 新增额度墙供应商同步 `provider-quota-wait.ts` / `QuotaProviderKind`，不能改变已有等待预算与次数上限。

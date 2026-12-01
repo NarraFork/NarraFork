@@ -3,7 +3,6 @@ import type { QuotaSnapshot } from "@shared/quota-snapshot";
 import { clearKeyCooldown, reportKeyFault } from "../agent/pooled-provider";
 import { ApiError } from "../agent/types";
 import type { outboundFetch } from "../net/outbound-fetch";
-import { BalanceProbeRequestError } from "../provider-balance-adapters";
 import { isProviderBalanceCandidate, ProviderBalanceCache } from "../provider-balance-cache";
 import { getProviderKeyStore } from "../provider-keys";
 import type { CustomApiProviderConfig } from "../settings";
@@ -629,111 +628,6 @@ describe("site-account credit failures", () => {
 		const after = f.cache.peek("relay-test");
 		expect(after?.generation).not.toBe(before?.generation);
 		expect(after?.balance).toBeNull();
-	});
-});
-
-describe("capability plugin gating", () => {
-	/**
-	 * The plugin owns quota querying, so a disabled plugin has to be observable: the snapshot
-	 * reports `plugin_not_enabled` and the previously cached allowance is dropped, exactly like
-	 * any other deterministic failure.
-	 */
-	function gatedFixture() {
-		let enabled = false;
-		let now = 100_000;
-		let engineCalls = 0;
-		const persistence = {
-			restore: mock(() => undefined as never),
-			save: mock(() => {}),
-			remove: mock(() => {}),
-			flush: mock(async () => {}),
-		};
-		const cache = new ProviderBalanceCache({
-			providers: () => [provider()],
-			globalProxy: () => undefined,
-			now: () => now,
-			store: new QuotaStore(persistence),
-			engine: () => ({
-				id: "test-connector",
-				probe: async () => {
-					engineCalls++;
-					if (!enabled) throw new BalanceProbeRequestError("plugin_disabled");
-					return {
-						adapter: "sub2api",
-						root: "https://relay.example",
-						balance: {
-							scope: "wallet",
-							unlimited: false,
-							amounts: [{ unit: "USD", remaining: 7 }],
-						},
-					};
-				},
-				refresh: async () => {
-					engineCalls++;
-					if (!enabled) throw new BalanceProbeRequestError("plugin_disabled");
-					return { scope: "wallet", unlimited: false, amounts: [{ unit: "USD", remaining: 7 }] };
-				},
-			}),
-		});
-		return {
-			cache,
-			persistence,
-			engineCalls: () => engineCalls,
-			setEnabled: (value: boolean) => {
-				enabled = value;
-			},
-			advance: (delta: number) => {
-				now += delta;
-			},
-		};
-	}
-
-	test("a disabled plugin is reported instead of being answered by the bundled adapters", async () => {
-		const f = gatedFixture();
-
-		const snapshot = await f.cache.request("relay-test");
-
-		expect(snapshot).toMatchObject({ status: "error", error: "plugin_not_enabled", balance: null });
-		// Deterministic: no value may survive behind the disabled state.
-		expect(f.persistence.remove).toHaveBeenCalledWith("relay-test");
-	});
-
-	test("a value cached while enabled is withdrawn once the plugin is disabled", async () => {
-		const f = gatedFixture();
-		f.setEnabled(true);
-		await f.cache.request("relay-test");
-		expect(f.cache.peek("relay-test")).toMatchObject({ status: "supported" });
-
-		f.setEnabled(false);
-		f.advance(60_000);
-		await f.cache.request("relay-test", "refresh");
-
-		expect(f.cache.peek("relay-test")).toMatchObject({
-			status: "error",
-			error: "plugin_not_enabled",
-			balance: null,
-		});
-	});
-
-	test("re-enabling the plugin restores the value on the next read", async () => {
-		const f = gatedFixture();
-		await f.cache.request("relay-test");
-		expect(f.cache.peek("relay-test")?.error).toBe("plugin_not_enabled");
-
-		f.setEnabled(true);
-		// Inside the stale window reads are served from the snapshot without touching the
-		// engine; the recovery attempt happens on the first read past it.
-		f.cache.read("relay-test");
-		expect(f.engineCalls()).toBe(1);
-		f.advance(60_000);
-		f.cache.read("relay-test");
-		await new Promise<void>((resolve) => setTimeout(resolve, 10));
-
-		expect(f.cache.peek("relay-test")).toMatchObject({
-			status: "supported",
-			error: null,
-		});
-		expect(f.cache.peek("relay-test")?.balance?.amounts[0]?.remaining).toBe(7);
 	});
 });
 

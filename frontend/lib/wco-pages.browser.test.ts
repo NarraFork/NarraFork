@@ -11,7 +11,10 @@
  *   - where a column is too narrow for its controls beside the window buttons (a bot room beside
  *     a wide sidebar), the bars sit below a drag band instead: no control under the buttons;
  *   - in a narrow window the phone's menu button is in the leading title-bar row (no floating
- *     button over a drag region).
+ *     button over a drag region);
+ *   - the Outline page (`/outline/$spaceId/$blockId`) is a dock filling Main: its top tab strips are
+ *     the title bar (blank area drags, tabs stay clickable and draggable), a group right of the
+ *     page's own drops below the window buttons, and its loading state takes the page's place.
  *
  * The test server answers the few API reads the pages make with fixed data.
  */
@@ -48,7 +51,32 @@ const room = (id: string, kind: "dm" | "bot", extra: Record<string, unknown> = {
 	...extra,
 });
 
-function apiResponse(pathname: string): Response {
+/** The Outline page's space; its pages are not served (the surfaces say so). */
+const outlineSpace = {
+	id: "space-1",
+	key: "personal-u1",
+	kind: "personal",
+	projectId: null,
+	narratorId: null,
+	label: null,
+	mine: true,
+	canWrite: true,
+};
+/** How `/api/settings/runtime` answers: the outline on, off, or not yet (the page loading). */
+let runtime: "on" | "off" | "hold" = "on";
+
+async function apiResponse(pathname: string): Promise<Response> {
+	if (pathname === "/api/settings/runtime") {
+		if (runtime === "hold") await new Promise(() => {});
+		return Response.json({
+			revision: 1,
+			agent: { defaultModel: "", summaryModel: "" },
+			outline: { enabled: runtime === "on" },
+			requestEvidence: { autoPin: "off" },
+			summaryModelAvailable: null,
+		});
+	}
+	if (pathname === "/api/outline/spaces/space-1") return Response.json({ space: outlineSpace });
 	if (pathname === "/api/auth/me")
 		return Response.json({ id: "u1", username: "alice", role: "user", language: "en" });
 	if (pathname === "/api/chat/rooms")
@@ -362,5 +390,432 @@ test("a narrow window: the menu button is in the leading title-bar row and opens
 		} finally {
 			await page.close();
 		}
+	}
+}, 60_000);
+
+const OUTLINE_PAGE = "/outline/space-1/page-1";
+/** A remembered Outline dock layout: the page, and right of it a group of two outline panels. */
+const OUTLINE_SPLIT = {
+	version: 1,
+	layout: {
+		grid: {
+			root: {
+				type: "branch",
+				data: [
+					{
+						type: "leaf",
+						data: { id: "g1", views: ["outline-main"], activeView: "outline-main" },
+						size: 700,
+					},
+					{
+						type: "leaf",
+						data: { id: "g2", views: ["odock-a", "odock-b"], activeView: "odock-a" },
+						size: 330,
+					},
+				],
+				size: 720,
+			},
+			width: 1030,
+			height: 720,
+			orientation: "HORIZONTAL",
+		},
+		panels: {
+			"outline-main": {
+				id: "outline-main",
+				contentComponent: "outline-main",
+				tabComponent: "outline-main",
+				params: { panelType: "outline-main" },
+			},
+			"odock-a": {
+				id: "odock-a",
+				contentComponent: "outline",
+				params: { panelType: "outline", spaceId: "space-1", blockId: "side-a" },
+				title: "Side A",
+			},
+			"odock-b": {
+				id: "odock-b",
+				contentComponent: "outline",
+				params: { panelType: "outline", spaceId: "space-1", blockId: "side-b" },
+				title: "Side B",
+			},
+		},
+		activeGroup: "g1",
+	},
+};
+
+/** Open the Outline page, its dock laid out as remembered (`layout`) or the page alone. */
+async function openOutline(
+	wco: boolean,
+	viewport: { width: number; height: number },
+	layout: unknown = null,
+) {
+	const context = await browser.createBrowserContext();
+	const page = await context.newPage();
+	await page.setViewport(viewport);
+	const errors: string[] = [];
+	page.on("pageerror", (error) => errors.push(String(error)));
+	await page.goto(server.url.origin);
+	await page.evaluate(
+		(text: string | null) => {
+			localStorage.setItem("narrafork_token", "u1");
+			if (text) localStorage.setItem("narrafork_outline_dock_v1:u1", text);
+		},
+		layout ? JSON.stringify(layout) : null,
+	);
+	await page.waitForFunction(() => (window as unknown as { fixture?: unknown }).fixture);
+	if (wco) await call(page, (f, g: typeof WCO) => f.setWco("right", g), WCO);
+	await call(page, (f, p: string) => f.open(p), OUTLINE_PAGE);
+	return { page, errors };
+}
+
+const OUTLINE_SIZES = [
+	{ width: 1280, height: 720 },
+	{ width: 1440, height: 900 },
+];
+
+for (const wco of [false, true]) {
+	const mode = wco ? "under WCO" : "without WCO";
+
+	test(`the Outline page fills the shell; its tab strip is the title bar (${mode})`, async () => {
+		for (const viewport of OUTLINE_SIZES) {
+			const where = `${viewport.width}x${viewport.height} ${mode}`;
+			const { page, errors } = await openOutline(wco, viewport);
+			try {
+				await until(page, "dock", (f) => f.count(".dv-tab") === 1);
+				await until(
+					page,
+					"marks",
+					(f) =>
+						f.count("[data-nf-titlebar-row]") ===
+						(document.documentElement.hasAttribute("data-nf-wco") ? 1 : 0),
+				);
+				await settle();
+				expect({ where, ...(await call(page, (f) => f.overflow())) }).toEqual({
+					where,
+					main: 0,
+					document: 0,
+				});
+				expect({ where, strip: await call(page, (f) => f.shellStrip()) }).toEqual({
+					where,
+					strip: 0,
+				});
+				expect(errors).toEqual([]);
+				const [strip, ...others] = await call(page, (f) => f.dockStrips());
+				expect(others).toEqual([]);
+				if (!wco) {
+					// The ordinary dock: a strip at the top, nothing in a title bar.
+					expect({ where, ...strip }).toEqual({
+						where,
+						...(strip as NonNullable<typeof strip>),
+						top: 0,
+						row: false,
+						end: false,
+						below: false,
+						voidRegion: "none",
+					});
+					continue;
+				}
+				expect({ where, ...strip }).toEqual({
+					where,
+					...(strip as NonNullable<typeof strip>),
+					top: 0,
+					height: WCO.height + 1,
+					right: viewport.width,
+					row: true,
+					end: true,
+					below: false,
+					// The blank strip moves the window instead of dragging the group.
+					voidRegion: "drag",
+					voidUserDrag: "none",
+				});
+				for (const tab of strip?.tabs ?? [])
+					expect({ where, ...tab }).toEqual({
+						where,
+						...tab,
+						region: "no-drag",
+						draggable: true,
+						reached: true,
+						right: Math.min(tab.right, viewport.width - WCO.inset),
+					});
+			} finally {
+				await page.close();
+			}
+		}
+	}, 60_000);
+
+	test(`the Outline page's loading and outline-off states fit the shell (${mode})`, async () => {
+		const viewport = { width: 1280, height: 720 };
+		try {
+			for (const state of ["hold", "off"] as const) {
+				runtime = state;
+				const where = `${state} ${mode}`;
+				const { page, errors } = await openOutline(wco, viewport);
+				try {
+					if (state === "off")
+						await until(page, "notice", () =>
+							document.body.innerText.includes("The outline is not turned on"),
+						);
+					else await until(page, "loader", (f) => f.count(".mantine-Loader-root") > 0);
+					await settle();
+					expect({ where, ...(await call(page, (f) => f.overflow())) }).toEqual({
+						where,
+						main: 0,
+						document: 0,
+					});
+					// Loading takes the dock's place (a title-bar page with no rows yet); the notice
+					// stays below the shell's drag strip.
+					expect({
+						where,
+						strip: await call(page, (f) => f.shellStrip()),
+						rows: await call(page, (f) => f.count("[data-nf-titlebar-row]")),
+					}).toEqual({ where, strip: wco && state === "off" ? WCO.height : 0, rows: 0 });
+					expect(errors).toEqual([]);
+				} finally {
+					await page.close();
+				}
+			}
+		} finally {
+			runtime = "on";
+		}
+	}, 60_000);
+}
+
+test("a split Outline dock: the page's strip is the title bar, the group right of it drops below (WCO)", async () => {
+	for (const viewport of OUTLINE_SIZES) {
+		const where = `${viewport.width}x${viewport.height}`;
+		const { page, errors } = await openOutline(true, viewport, OUTLINE_SPLIT);
+		try {
+			await until(page, "dock", (f) => f.count(".dv-tab") === 3);
+			await until(page, "drop", (f) => f.count("[data-nf-wco-below-controls]") > 0);
+			await settle();
+			expect({ where, ...(await call(page, (f) => f.overflow())) }).toEqual({
+				where,
+				main: 0,
+				document: 0,
+			});
+			const strips = await call(page, (f) => f.dockStrips());
+			expect(strips).toHaveLength(2);
+			const [main, side] = strips as [(typeof strips)[0], (typeof strips)[0]];
+			// The page's group: a title-bar row left of the side group, not at the window's edge.
+			expect({ where, ...main }).toEqual({
+				where,
+				...main,
+				top: 0,
+				height: WCO.height + 1,
+				row: true,
+				end: false,
+				below: false,
+				voidRegion: "drag",
+			});
+			// The group under the window buttons: an ordinary strip below a title-bar-high band.
+			expect({ where, ...side }).toEqual({
+				where,
+				...side,
+				top: WCO.height + 1,
+				right: viewport.width,
+				row: false,
+				end: false,
+				below: true,
+				voidRegion: "no-drag",
+			});
+			expect(side.left).toBe(main.right);
+			// Only the top strips joined the title bar: nothing deeper in the page is marked.
+			expect(await call(page, (f) => f.count("[data-nf-titlebar-row]"))).toBe(1);
+			for (const tab of [...main.tabs, ...side.tabs])
+				expect({ where, ...tab }).toEqual({
+					where,
+					...tab,
+					region: "no-drag",
+					draggable: true,
+					reached: true,
+				});
+			// Nothing clickable under the window buttons.
+			const buttonsLeft = viewport.width - WCO.inset;
+			for (const control of await call(page, (f) => f.pageControls()))
+				if (control.right > buttonsLeft)
+					expect({ where, ...control }).toEqual({
+						where,
+						...control,
+						top: Math.max(control.top, WCO.height + 1),
+					});
+			// The side group's tabs switch panels when clicked.
+			expect(side.tabs.map((tab) => tab.active)).toEqual([true, false]);
+			const target = await call(page, (f) => f.tabCenter(2));
+			if (!target) throw new Error("no second side tab");
+			await page.mouse.click(target.x, target.y);
+			await settle();
+			const after = (await call(page, (f) => f.dockStrips()))[1];
+			expect(after?.tabs.map((tab) => tab.active)).toEqual([false, true]);
+			expect(errors).toEqual([]);
+		} finally {
+			await page.close();
+		}
+	}
+}, 60_000);
+
+test("toggling WCO keeps the Outline dock's content under its tab strips", async () => {
+	const viewport = { width: 1280, height: 720 };
+	for (const [name, layout, tabs] of [
+		["alone", null, 1],
+		["split", OUTLINE_SPLIT, 3],
+	] as const) {
+		const { page, errors } = await openOutline(false, viewport, layout);
+		try {
+			// The wait runs in the page: its function cannot close over `tabs`.
+			await until(page, `${name} dock`, (f) => f.count(".dv-tab") > 0);
+			await settle();
+			expect(await call(page, (f) => f.count(".dv-tab"))).toBe(tabs);
+			// The side panels' titles settle once their (unserved) pages have answered.
+			await until(page, `${name} titles`, () => !document.body.innerText.includes("Side "));
+			await settle();
+			const ordinary = await call(page, (f) => f.dockStrips());
+			const gaps = async (where: string) => {
+				const measured = await call(page, (f) => f.overlayGaps());
+				// Every drawn panel's content layer starts where its group's content area does: a strip
+				// that changed height without a relayout leaves it 5 px off (over the tabs, or a gap).
+				expect({ where, measured }).toEqual({ where, measured: measured.map(() => 0) });
+				expect(measured.length).toBeGreaterThan(0);
+			};
+			await gaps(`${name} ordinary`);
+			await call(page, (f, g: typeof WCO) => f.setWco("right", g), WCO);
+			await until(page, `${name} marks`, (f) => f.count("[data-nf-titlebar-row]") === 1);
+			if (layout) await until(page, "drop", (f) => f.count("[data-nf-wco-below-controls]") > 0);
+			await settle();
+			expect((await call(page, (f) => f.dockStrips())).map((strip) => strip.top)).toEqual(
+				layout ? [0, WCO.height + 1] : [0],
+			);
+			await gaps(`${name} WCO on`);
+			await call(page, (f) => f.setWco(null));
+			await until(page, `${name} unmarked`, (f) => f.count("[data-nf-titlebar-row]") === 0);
+			await until(page, `${name} restored`, (f) => f.count("[data-nf-wco-below-controls]") === 0);
+			await settle();
+			// The ordinary look again, the main tab clickable over its whole height.
+			expect(await call(page, (f) => f.dockStrips())).toEqual(ordinary);
+			await gaps(`${name} WCO off`);
+			expect(await call(page, (f) => f.overflow())).toEqual({ main: 0, document: 0 });
+			expect(errors).toEqual([]);
+		} finally {
+			await page.close();
+		}
+	}
+}, 60_000);
+
+/**
+ * A remembered layout with the page's group squeezed to the right edge (dockview's 100 px minimum)
+ * beside an outline panel on its left, two tabs in it so its strip overflows.
+ */
+const OUTLINE_NARROW_RIGHT = {
+	version: 1,
+	layout: {
+		grid: {
+			root: {
+				type: "branch",
+				data: [
+					{
+						type: "leaf",
+						data: { id: "g2", views: ["odock-a"], activeView: "odock-a" },
+						size: 930,
+					},
+					{
+						type: "leaf",
+						data: { id: "g1", views: ["outline-main", "odock-b"], activeView: "outline-main" },
+						size: 100,
+					},
+				],
+				size: 720,
+			},
+			width: 1030,
+			height: 720,
+			orientation: "HORIZONTAL",
+		},
+		panels: {
+			"outline-main": OUTLINE_SPLIT.layout.panels["outline-main"],
+			"odock-a": OUTLINE_SPLIT.layout.panels["odock-a"],
+			"odock-b": OUTLINE_SPLIT.layout.panels["odock-b"],
+		},
+		activeGroup: "g1",
+	},
+};
+
+test("the page's group squeezed under the window buttons drops below them, and returns when widened (WCO)", async () => {
+	const viewport = { width: 1280, height: 720 };
+	const buttonsLeft = viewport.width - WCO.inset;
+	const { page, errors } = await openOutline(true, viewport, OUTLINE_NARROW_RIGHT);
+	try {
+		await until(page, "dock", (f) => f.count(".dv-tab") === 3);
+		await until(page, "drop", (f) => f.count("[data-nf-wco-below-controls]") > 0);
+		await settle();
+		const strips = await call(page, (f) => f.dockStrips());
+		const [side, main] = strips as [(typeof strips)[0], (typeof strips)[0]];
+		expect(main.right - main.left).toBeLessThan(WCO.inset);
+		// The page's group is below a title-bar-high band, its tabs and overflow menu clickable.
+		expect(main).toEqual({
+			...main,
+			top: WCO.height + 1,
+			right: viewport.width,
+			row: false,
+			end: false,
+			below: true,
+			voidRegion: "no-drag",
+		});
+		for (const tab of main.tabs.filter((tab) => tab.right > main.left && tab.bottom > tab.top))
+			expect(tab).toEqual({ ...tab, region: "no-drag", reached: tab.reached, draggable: true });
+		// The active tab is wider than the 100 px group (Dockview clips it); its visible start takes
+		// a click, below the band and clear of the window buttons' rows.
+		const hit = await call(
+			page,
+			(f, x: number, y: number) => f.hitTab(x, y),
+			main.left + 12,
+			WCO.height + 1 + Math.round(main.height / 2),
+		);
+		expect(hit).toEqual({ active: true, region: "no-drag" });
+		const overflow = await call(page, (f) => f.overflowControls());
+		expect(overflow.length).toBeGreaterThan(0);
+		for (const control of overflow)
+			expect(control).toEqual({
+				...control,
+				top: Math.max(control.top, WCO.height + 1),
+				region: "no-drag",
+				reached: true,
+			});
+		// Nothing clickable left under the window buttons.
+		for (const control of await call(page, (f) => f.pageControls()))
+			if (control.right > buttonsLeft)
+				expect(control).toEqual({ ...control, top: Math.max(control.top, WCO.height + 1) });
+		// The group on the left stays in the title bar.
+		expect(side).toEqual({ ...side, top: 0, row: true, below: false });
+		expect(overflow[0]?.bottom ?? 0).toBeLessThanOrEqual(viewport.height);
+
+		// Widened by its sash, the page's group joins the title bar again.
+		const sash = await call(page, (f, x: number) => f.sashNear(x), main.left);
+		if (!sash) throw new Error("no sash");
+		await page.mouse.move(sash.x, sash.y);
+		await page.mouse.down();
+		await page.mouse.move(sash.x - 250, sash.y, { steps: 8 });
+		await page.mouse.move(sash.x - 500, sash.y, { steps: 8 });
+		await page.mouse.up();
+		await until(page, "back", (f) => f.count("[data-nf-wco-below-controls]") === 0);
+		await settle();
+		const widened = (await call(page, (f) => f.dockStrips()))[1];
+		expect(widened).toEqual({
+			...(widened as NonNullable<typeof widened>),
+			top: 0,
+			height: WCO.height + 1,
+			right: viewport.width,
+			row: true,
+			end: true,
+			below: false,
+		});
+		for (const tab of widened?.tabs ?? [])
+			expect(tab).toEqual({
+				...tab,
+				reached: true,
+				right: Math.min(tab.right, buttonsLeft),
+			});
+		expect(await call(page, (f) => f.overlayGaps())).toEqual([0, 0]);
+		expect(await call(page, (f) => f.overflow())).toEqual({ main: 0, document: 0 });
+		expect(errors).toEqual([]);
+	} finally {
+		await page.close();
 	}
 }, 60_000);

@@ -264,7 +264,11 @@ html[data-nf-wco="left"] [data-nf-titlebar-start] {
 	}
 }
 
-/* 仅右侧工具组向下避让；主会话和其他 Dockview 界面保持原布局。 */
+/*
+ * A title-bar dock's groups right of its primary group (the session page's chat, the Outline
+ * page's main panel) drop below the window buttons (components/dockview/dock-wco.ts); the primary
+ * group and every other Dockview surface keep their layout.
+ */
 @media (min-width: 48em) {
 	:root .dv-groupview[data-nf-wco-below-controls] {
 		position: relative;

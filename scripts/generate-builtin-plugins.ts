@@ -35,7 +35,7 @@ interface EmbeddedFile {
 }
 
 interface EmbeddedPackage {
-	/** Directory name under `BUILTIN_PLUGIN_ROOTS`, e.g. "apikey-quota". */
+	/** Directory name under `BUILTIN_PLUGIN_ROOTS`, e.g. "my-plugin". */
 	dir: string;
 	pluginId: string;
 	version: string;

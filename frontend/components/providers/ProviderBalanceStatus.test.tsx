@@ -32,16 +32,12 @@ function render(
 	generation: string | null = "A",
 	status: ProviderBalanceSnapshot["status"] = "supported",
 	queryState: "cached" | "loading" | "error" = "cached",
-	capabilityEnabled?: boolean,
 	entries?: QuotaSnapshotEntry[],
 ) {
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 	client.setQueryData(["auth", "me"], { role });
 	client.setQueryData(["settings"], {
 		providerBalanceGenerations: generation ? { p: generation } : {},
-		...(capabilityEnabled === undefined
-			? {}
-			: { providerBalanceCapability: { enabled: capabilityEnabled } }),
 	});
 	client.setQueryData(quotaSnapshotsReadKey(), {
 		entries: entries ?? [
@@ -129,7 +125,7 @@ test("the group summary follows the selected key, not the disabled first key or 
 		null,
 		{ scope: "key" as const, fetchedAt: 1, windows: [], balances: [{ unit: "USD", remaining: 7 }] },
 	]) {
-		const html = render("admin", false, "A", "supported", "cached", true, [
+		const html = render("admin", false, "A", "supported", "cached", [
 			{ ...selected, credentialId: "A", primary: false, snapshot },
 			selected,
 		]);
@@ -137,15 +133,4 @@ test("the group summary follows the selected key, not the disabled first key or 
 		expect(html).not.toContain("7 USD");
 		expect(html).not.toContain("Quota unknown");
 	}
-});
-
-test("a disabled capability plugin removes the row and its rediscover action", () => {
-	const html = render("admin", false, "A", "error", "cached", false);
-	// Mantine still emits its style tags around a null render, so assert on the content.
-	expect(html).not.toContain("Rediscover balance");
-	expect(html).not.toContain("Balance discovery failed");
-	expect(html).not.toContain("plugin");
-	// Enabled, and an unknown answer (older server), both keep the row.
-	expect(render("admin", false, "A", "supported", "cached", true)).toContain("Rediscover balance");
-	expect(render("admin", false, "A", "supported")).toContain("Rediscover balance");
 });

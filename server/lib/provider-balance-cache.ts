@@ -19,7 +19,7 @@ import {
 	balanceRootCandidates,
 } from "./provider-balance-adapters";
 import {
-	getProviderBalanceEngine,
+	builtinProviderBalanceEngine,
 	type ProviderBalanceQueryEngine,
 } from "./provider-balance-engine";
 import type { UsageSubject } from "./provider-key-subjects";
@@ -307,12 +307,12 @@ function restoreSnapshot(snapshot: QuotaSnapshot): QuotaSnapshot | null {
 	);
 }
 
-/** One discovery round with the active engine, in the shared snapshot shape. */
+/** One discovery round, in the shared snapshot shape. */
 export async function probeRelayQuota(
 	credential: UsageSubject,
 	signal: AbortSignal,
 ): Promise<QuotaSnapshot> {
-	const found = await getProviderBalanceEngine().probe({ config: credential.config, signal });
+	const found = await builtinProviderBalanceEngine.probe({ config: credential.config, signal });
 	const now = Date.now();
 	return relaySnapshot(
 		{
@@ -340,7 +340,7 @@ interface CacheOptions {
 	requestTimeoutMs?: number;
 	roundTimeoutMs?: number;
 	maxQueued?: number;
-	/** Resolved per round so a plugin engine can be installed or dropped at runtime. */
+	/** Test seam; production uses the built-in engine. */
 	engine?: () => ProviderBalanceQueryEngine;
 	/**
 	 * Which credential each provider is probed with. Defaults to the pool's choice for a new
@@ -626,15 +626,6 @@ export class ProviderBalanceCache {
 				this.now() - snapshot.attemptedAt >= PROVIDER_BALANCE_STALE_MS
 			) {
 				void this.schedule(entry, "refresh");
-			} else if (
-				// A disabled capability plugin is re-discovered rather than retried: the
-				// answer is a configuration state that only an administrator can change, and
-				// re-enabling it has to bring the value back without a manual probe. Active
-				// discovery is cheap here — it is refused before any process is spawned.
-				snapshot.error === "plugin_not_enabled" &&
-				this.now() - snapshot.attemptedAt >= PROVIDER_BALANCE_STALE_MS
-			) {
-				void this.schedule(entry, "probe");
 			}
 		}
 		return Object.fromEntries(
@@ -715,7 +706,7 @@ export class ProviderBalanceCache {
 				status: mode === "probe" ? "probing" : "supported",
 				attemptedAt: this.now(),
 			});
-			const engine = this.options.engine?.() ?? getProviderBalanceEngine();
+			const engine = this.options.engine?.() ?? builtinProviderBalanceEngine;
 			if (mode === "probe") {
 				const found = await engine.probe({
 					config: entry.config,

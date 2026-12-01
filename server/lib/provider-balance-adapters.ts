@@ -11,8 +11,6 @@ import type {
  *
  * `unsupported` and `transient` are the original two; `auth`, `invalid_response` and
  * `invalid_configuration` are the deterministic outcomes the site-account credit query needs.
- * `plugin_disabled` is the deterministic outcome of an administrator disabling the
- * `apikey-quota` plugin that owns this capability.
  * A deterministic kind must never be folded into `transient`: that would let a rejected token
  * be retried and hidden behind the last good value.
  */
@@ -21,8 +19,7 @@ export type BalanceFailureKind =
 	| "transient"
 	| "auth"
 	| "invalid_response"
-	| "invalid_configuration"
-	| "plugin_disabled";
+	| "invalid_configuration";
 
 const FAILURE_MESSAGES: Record<BalanceFailureKind, string> = {
 	unsupported: "Balance protocol unsupported",
@@ -30,7 +27,6 @@ const FAILURE_MESSAGES: Record<BalanceFailureKind, string> = {
 	auth: "Balance credentials rejected",
 	invalid_response: "Balance response was not recognised",
 	invalid_configuration: "Balance configuration is incomplete",
-	plugin_disabled: "Balance query plugin is not enabled",
 };
 
 export class BalanceProbeRequestError extends Error {
@@ -54,8 +50,6 @@ export function balanceErrorCode(kind: BalanceFailureKind): ProviderBalanceError
 			return "auth_failed";
 		case "invalid_configuration":
 			return "invalid_configuration";
-		case "plugin_disabled":
-			return "plugin_not_enabled";
 		default:
 			return "invalid_response";
 	}

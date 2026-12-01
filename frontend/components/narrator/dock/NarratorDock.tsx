@@ -10,11 +10,11 @@
 import type { DockviewApi } from "dockview-react";
 import { useCallback, useEffect, useRef } from "react";
 import { DockviewSurface, type DropZoneThresholds } from "../../dockview";
+import { bindDockWcoControls } from "../../dockview/dock-wco";
 import { dockPanelId } from "./dock-panel-types";
 import { useNarratorDockContext } from "./NarratorDockContext";
 import type { DockDevice } from "./narrator-dock-layout";
 import { applyNarratorDockLayout, saveNarratorDockLayout } from "./narrator-dock-layout";
-import { bindNarratorDockWco } from "./narrator-dock-wco";
 import { narratorDockComponents, narratorDockTabComponents } from "./panels";
 
 const SAVE_DEBOUNCE_MS = 400;
@@ -119,7 +119,7 @@ export function NarratorDock({
 			syncChatGroupHeader(api);
 			refreshOpenToolTypes();
 			disposablesRef.current = [
-				...(device === "desktop" ? [bindNarratorDockWco(api, dockPanelId("chat"))] : []),
+				...(device === "desktop" ? [bindDockWcoControls(api, dockPanelId("chat"))] : []),
 				api.onDidLayoutChange(() => {
 					persist();
 					syncChatGroupHeader(api);
