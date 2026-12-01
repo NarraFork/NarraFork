@@ -1,9 +1,89 @@
+/**
+ * Window Controls Overlay for a dock whose top tab strips are the window's title bar: the page
+ * root is a title-bar page (`lib/wco-titlebar.ts:useWcoTitlebarRows`), so the strips that touch
+ * its top edge become title-bar rows. Shared by every dock that fills a title-bar page: the
+ * session page (`narrator/dock/NarratorDock.tsx`, the chat panel primary) and the Outline page
+ * (`outline-dock/OutlinePageDock.tsx`, the page's main panel primary).
+ *
+ * The primary panel's group stays in the title bar: its strip (or header) is a title-bar row, and
+ * at the window's right edge it pads itself clear of the window buttons (wco.css). The groups to
+ * its right that reach the title bar's height drop below it instead (`data-nf-wco-below-controls`,
+ * a drag band as tall as the title bar above their own tabs): their strips are not title-bar rows,
+ * so no tab, close button or overflow menu sits under the window buttons. Groups left of the
+ * primary or below the title bar are left as they are. Inert without the overlay, on narrow
+ * windows and in fullscreen.
+ *
+ * The primary group drops below too when its tab strip cannot hold its controls beside the
+ * window buttons (`primaryStripFits`): squeezed against the right edge (a side panel dragged to
+ * its left, the group narrowed to Dockview's minimum and remembered so), the strip's end padding
+ * would leave its tab and overflow menu under the buttons. Widened again, it rejoins the title
+ * bar. A primary whose strip is hidden (the session's chat alone in its group) keeps its own
+ * header in the title bar.
+ *
+ * A tab strip joining or leaving the title bar changes height (the overlay's height plus one, or
+ * the ordinary panel header's), which Dockview does not see: its group is laid out again next
+ * frame so the always-rendered content layers, positioned outside the group, follow the strip.
+ */
 import type { DockviewApi, DockviewGroupPanel } from "dockview-react";
-import { WCO_ATTRIBUTE, type WcoControlsSide } from "../../../lib/wco";
-import { WCO_BELOW_CONTROLS_ATTRIBUTE } from "../../../lib/wco-titlebar";
+import { WCO_ATTRIBUTE, type WcoControlsSide } from "../../lib/wco";
+import {
+	readTitlebarControls,
+	titlebarRowFits,
+	WCO_BELOW_CONTROLS_ATTRIBUTE,
+} from "../../lib/wco-titlebar";
 
 const INSET_PROPERTY = "--nf-dock-wco-inset";
+/** Set by `useWcoTitlebarRows` on a tab strip in the title bar (its height changes with it). */
+const TITLEBAR_ROW_ATTRIBUTE = "data-nf-titlebar-row";
+const TAB_STRIP_CLASS = "dv-tabs-and-actions-container";
 const EDGE_EPSILON_PX = 1;
+/**
+ * Room kept for the tab-overflow button in a strip with more than one tab, measured or not: it only
+ * appears once the tabs overflow, so counting it only then would flip the decision with it.
+ */
+export const DOCK_OVERFLOW_RESERVE_PX = 40;
+
+/**
+ * Whether a group's visible tab strip holds its controls in the title bar beside the window
+ * buttons: the active tab at its full width, the overflow button's reserve when there are other
+ * tabs, and the strip's own actions (`titlebarRowFits`, the rule title-bar pages use). Measured
+ * from the group's box, which dropping below does not change, so the decision does not flip with
+ * it. A hidden strip, or no overlay, fits.
+ */
+export function primaryStripFits(group: DockviewGroupPanel, rect: DOMRect): boolean {
+	const document = group.element.ownerDocument;
+	const strip = group.element.querySelector<HTMLElement>(`.${TAB_STRIP_CLASS}`);
+	const view = document.defaultView;
+	if (!strip || !view || strip.getBoundingClientRect().height <= 0) return true;
+	const controls = readTitlebarControls(document);
+	if (!controls) return true;
+	const active = strip.querySelector<HTMLElement>(".dv-tab.dv-active-tab");
+	let needed = active ? Math.max(active.offsetWidth, active.scrollWidth) : 0;
+	if (group.panels.length > 1) needed += DOCK_OVERFLOW_RESERVE_PX;
+	for (const actions of strip.querySelectorAll<HTMLElement>(
+		":scope > .dv-pre-actions-container, :scope > .dv-left-actions-container, :scope > .dv-right-actions-container",
+	)) {
+		for (const child of actions.children) {
+			if (child.classList.contains("dv-tabs-overflow-dropdown-root")) continue;
+			needed += child.getBoundingClientRect().width;
+		}
+	}
+	const style = view.getComputedStyle(strip);
+	const padStart = Number.parseFloat(style.paddingLeft) || 0;
+	return titlebarRowFits(
+		{
+			left: rect.left,
+			right: rect.right,
+			contentLeft: rect.left + padStart,
+			contentRight: rect.left + padStart + needed,
+			padStart,
+			padEnd: 0,
+			needed,
+		},
+		{ end: rect.right >= controls.windowWidth - EDGE_EPSILON_PX, start: false },
+		controls,
+	);
+}
 const measurements = new WeakMap<Window, { side: WcoControlsSide; bottom: number }>();
 
 interface OverlayGeometry {
@@ -13,8 +93,8 @@ interface OverlayGeometry {
 	removeEventListener?(type: string, listener: () => void): void;
 }
 
-/** 只给主会话右侧碰到窗口按钮行的工具组留出顶部空间。 */
-export function bindNarratorDockWco(api: DockviewApi, primaryPanelId: string): { dispose(): void } {
+/** Drop the groups right of `primaryPanelId`'s group below the title bar; returns the unbinding. */
+export function bindDockWcoControls(api: DockviewApi, primaryPanelId: string): { dispose(): void } {
 	const document = api.getPanel(primaryPanelId)?.group.element.ownerDocument;
 	const window = document?.defaultView;
 	if (!document || !window) return { dispose() {} };
@@ -74,6 +154,16 @@ export function bindNarratorDockWco(api: DockviewApi, primaryPanelId: string): {
 					insets.set(group, titlebarBottom + 1 - rect.top);
 				}
 			}
+			if (
+				primary &&
+				primary.api.location.type === "grid" &&
+				primaryRect.width > 0 &&
+				primaryRect.top < titlebarBottom + 1 &&
+				primaryRect.bottom > titlebarBottom &&
+				!primaryStripFits(primary, primaryRect)
+			) {
+				insets.set(primary, titlebarBottom + 1 - primaryRect.top);
+			}
 		}
 
 		const changed = new Set<DockviewGroupPanel>();
@@ -121,6 +211,36 @@ export function bindNarratorDockWco(api: DockviewApi, primaryPanelId: string): {
 	const subscriptions = [api.onDidLayoutChange(schedule), api.onDidActivePanelChange(schedule)];
 	const mutations = new window.MutationObserver(schedule);
 	mutations.observe(html, { attributes: true, attributeFilter: [WCO_ATTRIBUTE] });
+	// Strips whose title-bar mark changed: their groups are laid out again on the next frame, after
+	// the mark's CSS has resized the strip.
+	const resized = new Set<DockviewGroupPanel>();
+	let relayoutFrame: number | null = null;
+	const relayout = () => {
+		relayoutFrame = null;
+		for (const group of resized) {
+			if (group.element.isConnected && api.groups.includes(group)) {
+				group.layout(group.api.width, group.api.height);
+			}
+		}
+		resized.clear();
+	};
+	const rows = new window.MutationObserver((records) => {
+		for (const record of records) {
+			const strip = record.target as HTMLElement;
+			if (!strip.classList?.contains(TAB_STRIP_CLASS)) continue;
+			const group = api.groups.find((candidate) => candidate.element.contains(strip));
+			if (group) resized.add(group);
+		}
+		if (resized.size > 0 && relayoutFrame === null && !disposed)
+			relayoutFrame = window.requestAnimationFrame(relayout);
+	});
+	const surface =
+		api.getPanel(primaryPanelId)?.group.element.closest(".dv-dockview") ?? document.body;
+	rows.observe(surface, {
+		attributes: true,
+		subtree: true,
+		attributeFilter: [TITLEBAR_ROW_ATTRIBUTE],
+	});
 	overlay?.addEventListener?.("geometrychange", schedule);
 	for (const media of [mode, desktop, fullscreen]) media.addEventListener("change", schedule);
 	window.addEventListener("resize", schedule);
@@ -132,8 +252,11 @@ export function bindNarratorDockWco(api: DockviewApi, primaryPanelId: string): {
 			if (disposed) return;
 			disposed = true;
 			if (frame !== null) window.cancelAnimationFrame(frame);
+			if (relayoutFrame !== null) window.cancelAnimationFrame(relayoutFrame);
+			resized.clear();
 			for (const subscription of subscriptions) subscription.dispose();
 			mutations.disconnect();
+			rows.disconnect();
 			overlay?.removeEventListener?.("geometrychange", schedule);
 			for (const media of [mode, desktop, fullscreen])
 				media.removeEventListener("change", schedule);

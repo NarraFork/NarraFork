@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import puppeteer, { type Browser, type Page } from "puppeteer-core";
-import type * as Fixture from "./narrator-dock-wco.browser-fixture";
+import type * as Fixture from "./dock-wco.browser-fixture";
 
 type FixtureWindow = Window & { fixture: typeof Fixture };
 type Snapshot = ReturnType<typeof Fixture.snapshot>;
@@ -13,9 +13,7 @@ beforeAll(async () => {
 	const executablePath = process.env.NF_TEST_CHROMIUM_PATH;
 	if (!executablePath) throw new Error("需要通过 NF_TEST_CHROMIUM_PATH 指定可启动的 Chromium");
 	const bundle = await Bun.build({
-		entrypoints: [
-			fileURLToPath(new URL("./narrator-dock-wco.browser-fixture.tsx", import.meta.url)),
-		],
+		entrypoints: [fileURLToPath(new URL("./dock-wco.browser-fixture.tsx", import.meta.url))],
 		target: "browser",
 		format: "esm",
 		define: { "process.env.NODE_ENV": '"production"' },
@@ -319,5 +317,58 @@ test("Dockview 层级隔离不改变面板内 fixed 元素的视口坐标", asyn
 			return { left, top };
 		});
 		expect(position).toEqual({ left: 123, top: 77 });
+	});
+});
+
+test("标签条进出标题栏时内容层随之重新定位（主组标签条可见）", async () => {
+	await withFixture(async (page) => {
+		const gaps = () =>
+			page.evaluate(() => (window as unknown as FixtureWindow).fixture.overlayGaps());
+		const marked = () =>
+			page.evaluate(() => document.querySelectorAll("[data-nf-titlebar-row]").length);
+		await page.evaluate(() => {
+			const fixture = (window as unknown as FixtureWindow).fixture;
+			fixture.showPrimaryTabs(true);
+			fixture.activate("tool-0");
+		});
+		await settle(page);
+		// 主组标签条在标题栏里（覆盖层高度加 1），右侧工具组在避让带下。
+		expect((await state(page)).primary.tabs?.height).toBe(33);
+		expect(Object.values(await gaps())).toEqual([0, 0]);
+		for (const on of [false, true, false]) {
+			await page.evaluate(
+				(visible) =>
+					(window as unknown as FixtureWindow).fixture.configure({ visible, mode: visible }),
+				on,
+			);
+			await settle(page);
+			expect(await marked()).toBe(on ? 1 : 0);
+			// 标签条高度变化（33 与普通面板头之间）后，内容层顶边仍与内容区对齐。
+			expect({ on, gaps: Object.values(await gaps()) }).toEqual({ on, gaps: [0, 0] });
+		}
+	});
+});
+
+test("会话组被挤到右沿、标签放不下时也退到窗口按钮下，加宽后回到标题栏", async () => {
+	await withFixture(async (page) => {
+		const primary = () =>
+			page.evaluate(() => (window as unknown as FixtureWindow).fixture.primaryState());
+		await page.evaluate(() => (window as unknown as FixtureWindow).fixture.primaryAtRightEdge(100));
+		await settle(page);
+		await settle(page);
+		const narrow = await primary();
+		expect(narrow.right).toBe(1400);
+		expect(narrow.right - narrow.left).toBeLessThan(140);
+		// 标签条在避让带下（标题栏高度 32 + 1），不是标题栏行。
+		expect(narrow).toEqual({ ...narrow, dropped: true, row: false, tabsTop: 33 });
+		await page.evaluate(() => (window as unknown as FixtureWindow).fixture.primaryAtRightEdge(600));
+		await settle(page);
+		await settle(page);
+		const wide = await primary();
+		expect(wide).toEqual({ ...wide, dropped: false, row: true, tabsTop: 0 });
+		const gaps = await page.evaluate(() =>
+			(window as unknown as FixtureWindow).fixture.overlayGaps(),
+		);
+		expect([...new Set(Object.values(gaps))]).toEqual([0]);
 	});
 });

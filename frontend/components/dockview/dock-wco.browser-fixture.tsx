@@ -9,13 +9,13 @@ import {
 } from "dockview-react";
 import { useState } from "react";
 import "dockview-react/dist/styles/dockview.css";
-import "../../dockview/theme.css";
-import "../../../styles/wco.css";
-import "../../../styles/safe-area.css";
+import "./theme.css";
+import "../../styles/wco.css";
+import "../../styles/safe-area.css";
 import { createRoot } from "react-dom/client";
-import { installWcoTracking } from "../../../lib/wco";
-import { useWcoTitlebarRows } from "../../../lib/wco-titlebar";
-import { bindNarratorDockWco } from "./narrator-dock-wco";
+import { installWcoTracking } from "../../lib/wco";
+import { useWcoTitlebarRows } from "../../lib/wco-titlebar";
+import { bindDockWcoControls } from "./dock-wco";
 
 const nativeMatchMedia = window.matchMedia.bind(window);
 let overlayMode = true;
@@ -176,7 +176,7 @@ function Fixture() {
 						});
 					}
 					api.getPanel("tool-0")?.group.api.setSize({ width: 360 });
-					if (avoid) binding = bindNarratorDockWco(api, "primary");
+					if (avoid) binding = bindDockWcoControls(api, "primary");
 				}}
 			/>
 		</div>
@@ -216,7 +216,62 @@ export function configure(options: {
 export function setAvoidance(enabled: boolean) {
 	avoid = enabled;
 	binding?.dispose();
-	binding = enabled && api ? bindNarratorDockWco(api, "primary") : undefined;
+	binding = enabled && api ? bindDockWcoControls(api, "primary") : undefined;
+}
+
+/** Show the primary group's tab strip (a tool merged into the chat's group shows it too). */
+export function showPrimaryTabs(show: boolean) {
+	const group = api?.getPanel("primary")?.group;
+	if (group) group.header.hidden = !show;
+	// Only the strip's display changes: nothing the title-bar hook observes. A real merge of a
+	// tool into the chat's group adds a tab (a DOM insertion it does observe).
+	window.dispatchEvent(new Event("resize"));
+}
+
+/**
+ * Each visible panel's always-rendered content layer against its group's content area: how far
+ * its top is off, in px (0: in place).
+ */
+export function overlayGaps(): Record<string, number> {
+	const gaps: Record<string, number> = {};
+	for (const panel of api?.panels ?? []) {
+		if (!panel.api.isVisible) continue;
+		const layer = panel.view.content.element.closest(".dv-render-overlay");
+		const area = panel.group.element.querySelector(".dv-content-container");
+		if (!layer || !area) continue;
+		gaps[panel.id] = Math.round(
+			layer.getBoundingClientRect().top - area.getBoundingClientRect().top,
+		);
+	}
+	return gaps;
+}
+
+/** Move the chat to a group of its own at the right edge, `width` px wide, its strip shown. */
+export function primaryAtRightEdge(width: number) {
+	const primary = api?.getPanel("primary");
+	const tool = api?.getPanel("tool-0");
+	if (!primary || !tool) throw new Error("缺少面板");
+	if (primary.group.api.location.type === "grid" && primary.group !== tool.group) {
+		primary.api.moveTo({ group: tool.group, position: "right" });
+	}
+	primary.group.header.hidden = false;
+	primary.group.api.setSize({ width });
+	window.dispatchEvent(new Event("resize"));
+}
+
+/** The chat group's box, strip marks and whether it was dropped below the window buttons. */
+export function primaryState() {
+	const group = api?.getPanel("primary")?.group.element;
+	const strip = group?.querySelector<HTMLElement>(".dv-tabs-and-actions-container");
+	const box = group?.getBoundingClientRect();
+	const tabs = strip?.getBoundingClientRect();
+	return {
+		left: Math.round(box?.left ?? 0),
+		right: Math.round(box?.right ?? 0),
+		dropped: !!group?.hasAttribute("data-nf-wco-below-controls"),
+		row: !!strip?.hasAttribute("data-nf-titlebar-row"),
+		tabsTop: Math.round(tabs?.top ?? -1),
+	};
 }
 
 export function activate(id: string) {
