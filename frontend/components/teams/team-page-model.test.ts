@@ -69,6 +69,7 @@ import {
 	teamPageMode,
 	teamPinTitle,
 	workGroups,
+	workItemsSignature,
 } from "./team-page-model";
 
 const item = (patch: Partial<TeamBoardItem> = {}): TeamBoardItem => ({
@@ -565,6 +566,11 @@ describe("live updates", () => {
 		expect(boardSignature(done)).toBe(
 			boardSignature({ ...done, mergeActivity: { busy: 0, revision: "job-done-pr-read" } }),
 		);
+		// No work item changed: sizes and diffs (git on the server) are not read again...
+		expect(workItemsSignature(running)).toBe(workItemsSignature(done));
+		// ...a work item change is one for them.
+		expect(workItemsSignature(done)).not.toBe(workItemsSignature({ ...done, lastEventId: "e2" }));
+		expect(workItemsSignature(undefined)).toBe("");
 		// While a job or a read runs the summary keeps its quickest poll, whatever the backoff...
 		expect(summaryPollDelay(SUMMARY_POLL_MAX_MS, false, running)).toBe(SUMMARY_POLL_MIN_MS);
 		// ...and backs off as before once nothing runs (or from an older server that does not say).

@@ -7,8 +7,9 @@
  * summary is polled with a backoff (4 s after a change, doubling to 60 s while nothing changes,
  * paused while the tab is hidden; 4 s throughout while a merge job or pull request read runs).
  * The board refetches only when work items changed (new event or column counts) or the merge
- * activity did (a job's phase or end, a pull request read: no event), the activity on a new
- * event, the approvals when their count changed.
+ * activity did (a job's phase or end, a pull request read: no event; this refetches the drawer
+ * but not work item sizes or diffs), the activity on a new event, the approvals when their count
+ * changed.
  */
 import type { CreateTeamPayload, UpgradeToTeamPayload } from "@frontend/lib/api/teams";
 import {
@@ -35,6 +36,7 @@ import {
 	SUMMARY_POLL_MIN_MS,
 	summaryPollDelay,
 	summarySignature,
+	workItemsSignature,
 } from "../components/teams/team-page-model";
 import { api } from "../lib/api";
 import { narratorWSManager } from "../lib/narrator-ws-manager";
@@ -63,6 +65,8 @@ export const teamKeys = {
 	work: (teamId: string) => ["teams", "page", teamId, "work"] as const,
 	workStats: (teamId: string, ids: readonly string[]) =>
 		["teams", "page", teamId, "work", "stats", ids.join(",")] as const,
+	/** Every drawer (each work item's detail), without the sizes and diffs. */
+	workItems: (teamId: string) => ["teams", "page", teamId, "work", "item"] as const,
 	workItem: (teamId: string, itemId: string) =>
 		["teams", "page", teamId, "work", "item", itemId] as const,
 	workDiff: (teamId: string, itemId: string, path: string) =>
@@ -210,17 +214,24 @@ export function useTeamSummary(projectId: string, teamId: string) {
 	}, [teamId, queryClient]);
 
 	// Only work item changes and merge activity refetch the board (worker statuses are overlaid
-	// from the summary) and only a new event refetches the activity.
+	// from the summary) and only a new event refetches the activity. Work item sizes and the
+	// drawer's diffs (git on the server) follow work item changes only; merge activity alone
+	// refetches the drawer itself (its merge state), not them.
 	const board = boardSignature(summary.data);
+	const items = workItemsSignature(summary.data);
 	const seenBoard = useRef("");
+	const seenItems = useRef("");
 	useEffect(() => {
 		if (!board) return;
 		if (seenBoard.current && seenBoard.current !== board) {
 			void queryClient.invalidateQueries({ queryKey: [...teamKeys.page(teamId), "board"] });
-			void queryClient.invalidateQueries({ queryKey: teamKeys.work(teamId) });
+			void queryClient.invalidateQueries({
+				queryKey: seenItems.current !== items ? teamKeys.work(teamId) : teamKeys.workItems(teamId),
+			});
 		}
 		seenBoard.current = board;
-	}, [board, teamId, queryClient]);
+		seenItems.current = items;
+	}, [board, items, teamId, queryClient]);
 	const lastEvent = summary.data?.lastEventId ?? null;
 	const seenEvent = useRef<string | null | undefined>(undefined);
 	useEffect(() => {

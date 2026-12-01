@@ -178,6 +178,8 @@ export function teamMergeActivity(teamId: string, projectId: string): TeamMergeA
 		.select({ id: teamWorkItems.id })
 		.from(teamWorkItems)
 		.where(and(eq(teamWorkItems.teamId, teamId), eq(teamWorkItems.state, "ready")))
+		// The index order, stated: the same 100 in the same order on every poll.
+		.orderBy(asc(teamWorkItems.id))
 		.limit(TEAM_MERGE_ACTIVITY_ITEMS)
 		.all();
 	for (const { id } of ready) {

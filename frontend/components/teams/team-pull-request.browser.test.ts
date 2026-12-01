@@ -246,6 +246,34 @@ test.skipIf(process.platform === "win32")(
 		}, fixture.token);
 		const errors: string[] = [];
 		page.on("pageerror", (error) => errors.push(String(error)));
+		// Each summary answer (numbered as it arrives, before the page can act on it) and, for each
+		// work item size read, how many summaries had arrived when it was asked for: a size read
+		// follows the summary that caused it.
+		const summaries: { items: string; revision: string | null }[] = [];
+		const statsAfter: number[] = [];
+		page.on("response", (response) => {
+			if (!/\/teams\/[^/]+\/summary(\?|$)/.test(new URL(response.url()).pathname)) return;
+			const index = summaries.push({ items: "", revision: null }) - 1;
+			void response
+				.json()
+				.then(
+					(body: {
+						lastEventId: string | null;
+						columnCounts: unknown;
+						mergeActivity?: { revision: string };
+					}) => {
+						summaries[index] = {
+							items: JSON.stringify([body.lastEventId, body.columnCounts]),
+							revision: body.mergeActivity?.revision ?? null,
+						};
+					},
+				)
+				.catch(() => {});
+		});
+		page.on("request", (request) => {
+			if (new URL(request.url()).pathname.endsWith("/work-stats"))
+				statsAfter.push(summaries.length);
+		});
 		await page.goto(`${fixture.url}/narrators/${teamId}`, {
 			waitUntil: "domcontentloaded",
 			timeout: 30_000,
@@ -305,6 +333,20 @@ test.skipIf(process.platform === "win32")(
 			view: true,
 			mergePr: true,
 		});
+		// The summaries that moved only the merge activity (the job's phase and end, the read
+		// landing) read the cards again, but not the work item sizes (git on the server).
+		const activityOnly = summaries.flatMap((answer, index) => {
+			const before = summaries[index - 1];
+			return index > 0 &&
+				before?.items &&
+				answer.items === before.items &&
+				answer.revision !== before.revision
+				? [index + 1]
+				: [];
+		});
+		expect(activityOnly.length).toBeGreaterThan(0);
+		expect(statsAfter.length).toBeGreaterThan(0);
+		expect(statsAfter.filter((count) => activityOnly.includes(count))).toEqual([]);
 		expect(errors).toEqual([]);
 		await page.close();
 	},

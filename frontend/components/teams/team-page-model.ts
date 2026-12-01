@@ -270,11 +270,18 @@ export function summaryPollDelay(
  */
 export function boardSignature(summary: TeamPageSummary | undefined): string {
 	if (!summary) return "";
-	return JSON.stringify([
-		summary.lastEventId,
-		summary.columnCounts,
-		summary.mergeActivity?.revision ?? null,
-	]);
+	return JSON.stringify([workItemsSignature(summary), summary.mergeActivity?.revision ?? null]);
+}
+
+/**
+ * The work item changes alone (a new event, column counts), without the merge activity: what
+ * work item sizes and the drawer's diffs depend on (both run git on the server). Merge activity
+ * alone (a job's phase or end, a pull request read, the hosting read) moves only the cards and
+ * the drawer's merge state, so it refetches those and leaves sizes and diffs be.
+ */
+export function workItemsSignature(summary: TeamPageSummary | undefined): string {
+	if (!summary) return "";
+	return JSON.stringify([summary.lastEventId, summary.columnCounts]);
 }
 
 /** Everything the top bar shows: a change resets the poll backoff. */
