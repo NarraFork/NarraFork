@@ -24,7 +24,7 @@ const { headerBadgeLayoutWidth } = await import("./header-title-width");
 /** A router mounted under `basepath`, currently showing `path` (router space, no prefix). */
 function routerAt(path: string, basepath = ""): AnyRouter {
 	const root = router.createRootRoute();
-	const routes = ["projects/$projectId/teams/$teamId", "narrators/$narratorId"].map((p) =>
+	const routes = ["projects/$projectId", "narrators/$narratorId"].map((p) =>
 		router.createRoute({ getParentRoute: () => root, path: p }),
 	);
 	return router.createRouter({
@@ -59,7 +59,8 @@ describe("coordinator session team badge", () => {
 	test("renders a labelled, fixed-width link for a coordinator and nothing otherwise", () => {
 		const html = render(coordinator);
 		expect(html).toContain('data-testid="narrator-team-badge"');
-		expect(html).toContain('href="/projects/proj-1/teams/coord-1"');
+		// The coordinator's session with its team column, the project for the fallback.
+		expect(html).toContain('href="/narrators/coord-1?team=open&amp;project=proj-1"');
 		expect(html).toContain(">Team<");
 		expect(html).toContain('aria-label="teamBadgeOpen:发布小组"');
 		// Painted at exactly the width the header budgets.
@@ -74,34 +75,20 @@ describe("coordinator session team badge", () => {
 			expect(render(props)).not.toContain("narrator-team-badge");
 	});
 
-	test("path segments are encoded in the href", () => {
+	test("the id is encoded in the path, the project in the search", () => {
 		const html = render({ ...coordinator, narratorId: "a/b", projectId: "p q" });
-		expect(html).toContain('href="/projects/p%20q/teams/a%2Fb"');
+		expect(html).toContain('href="/narrators/a%2Fb?team=open&amp;project=p+q"');
 	});
 
 	test("outside a router there is nowhere to go, so no badge", () => {
 		expect(render(coordinator, null)).not.toContain("narrator-team-badge");
 	});
 
-	test("hidden on the team page itself, compared in router-path space", () => {
-		const hidden = "narrator-team-badge";
-		expect(render(coordinator, routerAt("/projects/proj-1/teams/coord-1"))).not.toContain(hidden);
-		expect(render(coordinator, routerAt("/projects/proj-1/teams/coord-1/"))).not.toContain(hidden);
-		// Another team's page still links to this one.
-		expect(render(coordinator, routerAt("/projects/proj-1/teams/other"))).toContain(
-			'href="/projects/proj-1/teams/coord-1"',
-		);
-	});
-
-	test("under a reverse-proxy subpath the href carries the prefix and the page check holds", () => {
-		const html = render(coordinator, routerAt("/narrators/coord-1", "/nf"));
-		expect(html).toContain('href="/nf/projects/proj-1/teams/coord-1"');
-		// On the prefixed team page (`/nf/projects/…`) the router path is unprefixed: hidden.
-		expect(render(coordinator, routerAt("/projects/proj-1/teams/coord-1", "/nf"))).not.toContain(
-			"narrator-team-badge",
-		);
+	test("under a reverse-proxy subpath the href carries the prefix", () => {
+		const html = render(coordinator, routerAt("/projects/proj-1", "/nf"));
+		expect(html).toContain('href="/nf/narrators/coord-1?team=open&amp;project=proj-1"');
 		const deep = render(coordinator, routerAt("/narrators/coord-1", "/proxy/7778"));
-		expect(deep).toContain('href="/proxy/7778/projects/proj-1/teams/coord-1"');
+		expect(deep).toContain('href="/proxy/7778/narrators/coord-1?team=open&amp;project=proj-1"');
 	});
 
 	test("the session header budgets and mounts the badge with the session's project", async () => {

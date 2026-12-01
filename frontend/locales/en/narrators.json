@@ -4,6 +4,12 @@
 		"missing": "This session no longer exists.",
 		"error": "Could not load this session. Please try again later."
 	},
+	"teamRoute": {
+		"unavailable": "This team does not exist, or you do not have access to it.",
+		"error": "Could not load this team. Please try again later.",
+		"backToProject": "Back to the project",
+		"allProjects": "All projects"
+	},
 	"resourceFloat": {
 		"pin": "Pin as a tab in {{target}}",
 		"pinDirector": "Pin in {{target}} and switch to grid",

@@ -1,5 +1,5 @@
 import { useMobileViewport } from "@frontend/hooks/useMobileViewport";
-import { Alert, Box, Center, Drawer, Group, Loader, Text } from "@mantine/core";
+import { Alert, Box, Button, Center, Drawer, Group, Loader, Stack, Text } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import {
 	createFileRoute,
@@ -81,6 +81,7 @@ import {
 	safeAreaDrawerHeaderHeight,
 	safeAreaDrawerHeaderPaddingTop,
 } from "../../lib/safe-area";
+import { isTeamArrival, teamArrivalState } from "../../lib/team-session-link";
 import { useWcoTitlebarRows } from "../../lib/wco-titlebar";
 
 export const Route = createFileRoute("/narrators/$narratorId")({
@@ -185,6 +186,13 @@ function NarratorDetailPage() {
 		? // biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
 			((narrator as any).traits as string[]).includes("modeltrace")
 		: false;
+	// Still a coordinator: a team visit is the team's only while the session is one. Unknown (false)
+	// until the session is read, when nothing is registered anyway.
+	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	const isTeamCoordinator = Array.isArray((narrator as any)?.traits)
+		? // biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+			((narrator as any).traits as string[]).includes("team")
+		: false;
 	const monitoring = search?.view === "monitor" || !!highlightMessageId;
 	// A coordinator's own page hosts its team: the dock's team panels, the badge's popover, and
 	// the conversation's team mode (Team calls as chips, team events as dividers).
@@ -197,8 +205,20 @@ function NarratorDetailPage() {
 		() => (teamTargetProjectId ? { projectId: teamTargetProjectId, teamId: narratorId } : null),
 		[teamTargetProjectId, narratorId],
 	);
-	// `?team=open` (an old team link, an upgrade): open the team column once, then drop it.
+	// `?team=open` (a team link: the sidebar's team tab, the project page, the retired team page's
+	// redirect, an upgrade): open the team column once, then drop it. `project` (the team's
+	// project) is read only by the fallback for a coordinator that cannot be read.
 	const teamOpenRequest = search?.team === "open";
+	const teamProjectId = teamOpenRequest && search?.project != null ? String(search.project) : null;
+	// Arriving at a team is visiting the team, not the coordinator's session: no session tab is
+	// recorded (the team tab is the bookmark; a session tab would also make its holder a recipient
+	// of the coordinator's alerts). Decided once per session opened, as the parameter is dropped;
+	// the entry it is dropped from keeps the visit in its history state, so a reload of it (or Back
+	// to it) is still the team visit, while a separate navigation to the session is not.
+	const teamArrivalNow = isTeamArrival(narratorId, search, location.state);
+	const [teamArrival, setTeamArrival] = useState({ narratorId, team: teamArrivalNow });
+	if (teamArrival.narratorId !== narratorId) setTeamArrival({ narratorId, team: teamArrivalNow });
+	const arrivedAtTeam = teamArrival.narratorId === narratorId ? teamArrival.team : teamArrivalNow;
 	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
 	const legacyParentNarratorId = (narrator as any)?.parentNarratorId as string | null | undefined;
 	// Authorized navigation-only metadata never triggers parent detail/Git discovery.
@@ -252,6 +272,10 @@ function NarratorDetailPage() {
 		// the archive just removed. Interacting auto-unarchives it, which re-registers.
 		if (narratorStatus === "archived") return;
 		if (isModelTrace) return;
+		// A team visit registers no session tab while the session is the team's coordinator; once
+		// the team is disbanded (the trait goes, live or before a reload) the visit is to the
+		// session that stays, and it is registered like any other.
+		if (arrivedAtTeam && isTeamCoordinator) return;
 		if (isSubagent) {
 			if (
 				!shouldAddSubagentRecentTab({
@@ -295,6 +319,8 @@ function NarratorDetailPage() {
 		narratorStatus,
 		isSubagent,
 		isModelTrace,
+		arrivedAtTeam,
+		isTeamCoordinator,
 		isScheduled,
 		parentNarratorId,
 		userPrefs?.addSubagentToRecentTabs,
@@ -433,17 +459,22 @@ function NarratorDetailPage() {
 			params: { narratorId },
 			// biome-ignore lint/suspicious/noExplicitAny: loose search params
 			search: (previous: any) => {
-				const { team: _team, ...rest } = previous ?? {};
+				const { team: _team, project: _project, ...rest } = previous ?? {};
 				return rest;
 			},
 			hash: location.hash || undefined,
+			// The entry stays the team visit across a reload (see `teamArrival` above).
+			state: (previous) => teamArrivalState(previous, narratorId),
 			replace: true,
 		});
 	}, [navigate, narratorId, location.hash]);
 	// A phone has no dock to lay the column out in: the badge opens the team drawers instead.
+	// Dropped only once the session has been read: a coordinator that cannot be read keeps the
+	// parameters for the fallback (its wording and the way back to `project`).
+	const narratorRead = !!narrator && !narratorError;
 	useEffect(() => {
-		if (teamOpenRequest && isMobile) dropTeamOpenRequest();
-	}, [teamOpenRequest, isMobile, dropTeamOpenRequest]);
+		if (teamOpenRequest && isMobile && narratorRead) dropTeamOpenRequest();
+	}, [teamOpenRequest, isMobile, narratorRead, dropTeamOpenRequest]);
 
 	// Mobile drawer: auto-close when the last terminal exits
 	const handleTerminalExit = useCallback(() => {
@@ -579,12 +610,35 @@ function NarratorDetailPage() {
 				<NarratorPanelSkeleton />
 			</Box>
 		);
-	if (narratorError || !narrator)
-		return (
-			<Alert color="red">
-				{tns(`legacyRoute.${narratorError ? routeErrorKey(narratorError) : "missing"}`)}
-			</Alert>
-		);
+	if (narratorError || !narrator) {
+		const errorKey = narratorError ? routeErrorKey(narratorError) : "missing";
+		// A team link to a coordinator that is gone or unreadable: the team's own words, and the
+		// way back to its project (the redirect of the retired team page names it).
+		if (teamOpenRequest)
+			return (
+				<Alert color="red" data-testid="team-session-unavailable">
+					<Stack gap="sm" align="flex-start">
+						<Text size="sm">
+							{tns(errorKey === "error" ? "teamRoute.error" : "teamRoute.unavailable")}
+						</Text>
+						<Button
+							size="xs"
+							variant="light"
+							onClick={() =>
+								void navigate(
+									teamProjectId
+										? { to: "/projects/$projectId", params: { projectId: teamProjectId } }
+										: { to: "/projects" },
+								)
+							}
+						>
+							{tns(teamProjectId ? "teamRoute.backToProject" : "teamRoute.allProjects")}
+						</Button>
+					</Stack>
+				</Alert>
+			);
+		return <Alert color="red">{tns(`legacyRoute.${errorKey}`)}</Alert>;
+	}
 
 	if (isBot && !monitoring)
 		return (

@@ -132,7 +132,7 @@ for (const locale of ["en", "zh-CN"] as const) {
 					expect(s.badge.right, where).toBeLessThanOrEqual(toolbar.left + 0.5);
 					// Painted at the budgeted width without ellipsizing its own label.
 					expect(s.badgeLabelClipped, where).toBe(false);
-					expect(s.badgeHref, where).toBe("/nf/projects/proj-1/teams/coord-1");
+					expect(s.badgeHref, where).toBe("/nf/narrators/coord-1?team=open&project=proj-1");
 					expect(s.badgeText, where).toBe(locale === "en" ? "Team" : "团队");
 				} else hiddenAt = width;
 			}

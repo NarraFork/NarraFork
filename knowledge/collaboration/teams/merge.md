@@ -1,7 +1,7 @@
 ---
 id: collaboration.teams.merge
 title: 合并工作项与基线配置
-summary: 成员在团队页把可合并的工作项合回基线（本地合并：对象库里算合并、不碰任何工作区，基线被检出时准备好等人快进；origin 在 GitHub 上时走 PR）；origin 在哪（含 gh 探测）；新工作项从 origin/<基线> 还是本地基线开始。
+summary: 成员在团队面板上把可合并的工作项合回基线（本地合并：对象库里算合并、不碰任何工作区，基线被检出时准备好等人快进；origin 在 GitHub 上时走 PR）；origin 在哪（含 gh 探测）；新工作项从 origin/<基线> 还是本地基线开始。
 anchors:
   - server/services/teams/team-merge.ts
   - server/services/teams/team-merge-guard.ts
@@ -55,11 +55,11 @@ keywords:
   - assertTipStill
   - GIT_TOO_OLD_FOR_PARTIAL_CLONE
 status: draft
-verified_at: 7303089afdc233b6dbff4441b2f9f025813801a6
+verified_at: f9721f2d4d01d01efcc9daa5f9b25b3209600de5
 ---
 # 合并工作项与基线配置
 
-可合并（`ready`）的工作项由成员在团队页点「合并到 {{base}}」合回基线。硬约束：不妨碍任何人的工作——不切分支、不碰任何工作区和 index、不在任何检出里留下合并或冲突状态、不对被检出的基线 `update-ref`、不拿任何锁挡别的会话。origin 在 GitHub 上时同一个按钮走 PR 流程（推送分支、发起并在 GitHub 上合并 PR），见 [GitHub PR 流程](pull-requests.md)；gh 不可用时禁用并说明原因，绝不退回本地合并。
+可合并（`ready`）的工作项由成员在团队面板上点「合并到 {{base}}」合回基线。硬约束：不妨碍任何人的工作——不切分支、不碰任何工作区和 index、不在任何检出里留下合并或冲突状态、不对被检出的基线 `update-ref`、不拿任何锁挡别的会话。origin 在 GitHub 上时同一个按钮走 PR 流程（推送分支、发起并在 GitHub 上合并 PR），见 [GitHub PR 流程](pull-requests.md)；gh 不可用时禁用并说明原因，绝不退回本地合并。
 
 ## 关键规则
 请求（`server/routes/project-teams.ts`，`team-work-view.ts:requestMergeAsPerson`/`requestFastForwardAsPerson`，`team-merge.ts`）：
@@ -121,6 +121,6 @@ verified_at: 7303089afdc233b6dbff4441b2f9f025813801a6
 ## 相关
 - [GitHub PR 流程](pull-requests.md)：origin 在 GitHub 上时。
 - [工作项](work-items.md)：状态机、`markMerged` 唯一写入者、守卫的各入口。
-- [团队页与审批](page.md)：抽屉与「等你处理」。
+- [团队面板与审批](page.md)：抽屉与「等你处理」。
 - [外部进程加固](../../security/hardening.md)：合并驱动、hook 与签名程序的覆盖。
 - 历史可信：合并、快进与每次祖先判断（`isAncestor`：`runMerge` 的“已在基线”、`mergeIfLanded`、依赖可达）前先 `assertTrueHistory`——浅克隆或有 `info/grafts` 就拒绝，`TEAM_GIT_HISTORY_ALTERED`（依赖可达把它当“不在”，`mergeIfLanded` 不记已合并）；检出检查对此给 `altered_history`。替换引用由团队 git 的 `GIT_NO_REPLACE_OBJECTS=1`（`TRUE_HISTORY_ENV`）忽略，复制的命令也带 `--no-replace-objects`；但团队不在被替换的历史上建东西：`assertNoReplacedHistory`（`team-git.ts`）在合并（基线与工作项头）、快进（合并提交）、检出检查（给 `altered_history`）和新建工作项（起点，`assertStartNotReplaced`）前，若某个 `refs/replace/<oid>` 替换了这些提交历史里的提交、或它们文件里的树/blob，就拒绝 `TEAM_GIT_REPLACED_HISTORY`；与之无关的替换不影响。合并在 `commit-tree` 之后、设私有 ref / 动基线 / 记 prepared 之前，再对生成的合并提交查一次（干净合并可能恰好造出一个被替换的旧树或 blob），失败记 `work.merge_failed`；快进前仍会再查（准备后才加的替换）。没有替换引用时只是一次 `for-each-ref`；超过 20 个或文件列表超上限则直接拒绝。

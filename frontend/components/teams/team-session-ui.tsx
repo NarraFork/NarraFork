@@ -1,7 +1,6 @@
 /**
- * Pieces of a team's top bar shared by the old team page's header (`TeamHeader`) and the
- * coordinator session's team badge popover (`TeamBadgePopover`): the status sentence, the
- * members' avatars and "pause all" with its confirmation.
+ * Pieces of the coordinator session's team badge popover (`TeamBadgePopover`): the status
+ * sentence, the members' avatars and "pause all" with its confirmation.
  */
 import { usePauseTeam, useTeamMembers } from "@frontend/hooks/useTeams";
 import {

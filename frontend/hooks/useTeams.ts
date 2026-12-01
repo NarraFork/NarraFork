@@ -1,6 +1,6 @@
 /**
  * Project teams on the client (docs/PROJECT_TEAMS-PLAN.md P1, P4): a project's team list, one
- * team, and the team page's live reads.
+ * team, and the team's live reads (the team panels on the coordinator's session).
  *
  * Live updates: the page subscribes to the coordinator on the narrator socket and refetches
  * the small summary on the frames listed in `SUMMARY_NUDGE_TYPES` (coalesced); underneath, the
@@ -104,14 +104,16 @@ export function useUpgradeToTeam(projectId: string) {
 		mutationFn: (payload: UpgradeToTeamPayload) => api.upgradeSessionToTeam(projectId, payload),
 		// The dialog shows the failure.
 		meta: { suppressErrorToast: true },
-		onSuccess: (team) => {
+		onSuccess: async (team) => {
 			void queryClient.invalidateQueries({ queryKey: teamKeys.list(projectId) });
-			void queryClient.invalidateQueries({ queryKey: ["narrators", team.id], exact: true });
+			// Awaited: the session page reads the `team` trait from it, so by the time the dialog
+			// moves on (`?team=open`) the page knows it is a team and lays the team column out.
+			await queryClient.invalidateQueries({ queryKey: ["narrators", team.id], exact: true });
 		},
 	});
 }
 
-/** Disband a team and keep its coordinator as an ordinary session (the team page's menu). */
+/** Disband a team and keep its coordinator as an ordinary session (the team badge's popover). */
 export function useDisbandTeam(projectId: string, teamId: string) {
 	const queryClient = useQueryClient();
 	return useMutation({

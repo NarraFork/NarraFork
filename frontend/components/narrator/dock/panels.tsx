@@ -855,7 +855,7 @@ export function CommunicationDockPanel(props: IDockviewPanelProps<NarratorBoundP
 	const { t } = useTranslation("narrator");
 	const dock = useNarratorDockContext();
 	const narratorId = dock?.narratorId ?? props.params.narratorId;
-	// A coordinator's own session shows its whole team (the old team page's topology).
+	// A coordinator's own session shows its whole team (team scope).
 	const teamSession = useTeamSession();
 	const team = teamSession?.teamId === narratorId ? teamSession : null;
 	const navigate = useNavigate();

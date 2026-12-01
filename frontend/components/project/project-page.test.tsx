@@ -284,14 +284,26 @@ test("新会话 starts in the project's directory, refreshes its sessions and op
 	});
 });
 
-test("新团队 opens the create-team dialog; the new team's page opens after", async () => {
+test("新团队 opens the create-team dialog; the new team's coordinator session opens after", async () => {
 	await act(async () => root.render(<Page />));
 	await click(byTestId("project-new-team"));
 	await settle("[data-team-project]");
 	await click(container.querySelector('[data-team-project="original-project"]'));
 	expect(navigate).toHaveBeenCalledWith({
-		to: "/projects/$projectId/teams/$teamId",
-		params: { projectId: "original-project", teamId: "t1" },
+		to: "/narrators/$narratorId",
+		params: { narratorId: "t1" },
+		search: { team: "open", project: "original-project" },
+	});
+});
+
+test("a team card opens its coordinator's session with the team column", async () => {
+	await act(async () => root.render(<Page />));
+	const onOpenTeam = lastProps("teams")?.onOpenTeam as (teamId: string) => void;
+	await act(async () => onOpenTeam("t2"));
+	expect(navigate).toHaveBeenLastCalledWith({
+		to: "/narrators/$narratorId",
+		params: { narratorId: "t2" },
+		search: { team: "open", project: "original-project" },
 	});
 });
 

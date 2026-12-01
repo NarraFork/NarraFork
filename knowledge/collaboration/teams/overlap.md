@@ -18,7 +18,7 @@ keywords:
   - chapterSettings
   - work.exclusive_released
 status: draft
-verified_at: 3588311eac166b9c044478105016c59ebd95688b
+verified_at: f9721f2d4d01d01efcc9daa5f9b25b3209600de5
 ---
 # 重叠与独占路径
 
@@ -49,7 +49,7 @@ verified_at: 3588311eac166b9c044478105016c59ebd95688b
 
 ## 改它时
 - 改独占路径的数量/长度上限或 glob 规则：同步项目设置的校验与前端设置界面，`team-overlap.test.ts` 会拦。
-- 改改动路径的上限或退化规则：注意 `team_status` 与团队页显示的是退化后的路径。
+- 改改动路径的上限或退化规则：注意 `team_status` 与团队面板显示的是退化后的路径。
 - 释放锁的逻辑在 `work-items.ts` 的终态转换里，也在强制释放路由里，两处要一致（见 [工作项](work-items.md)）。
 - 刷新必须保持分批与跳过卡住项，不能在主线程做长同步 git 工作。
 

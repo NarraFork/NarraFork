@@ -131,9 +131,7 @@
 		"loadFailed": "无法加载团队。",
 		"loadMore": "加载更多",
 		"onlooker": "只读",
-		"archived": "已归档",
 		"pageTitle": "团队",
-		"notFound": "这个团队不存在，或你无权查看。",
 		"create": {
 			"title": "新建团队",
 			"name": "团队名称",
@@ -183,9 +181,6 @@
 				"NARRATOR_EXECUTION_BUSY": "协调者正在运行或等待中，等它空闲后再试。",
 				"TEAM_ARCHIVED": "请先取消归档这个团队。"
 			}
-		},
-		"tabs": {
-			"conversation": "对话"
 		},
 		"activity": {
 			"empty": "还没有动态。",
@@ -292,7 +287,6 @@
 			"pausedSomeIdle": "已停止 {{stopped}} 个；{{idle}} 个本来已经停了",
 			"archivedHint": "团队已归档：工作项不能再改动，它启动的工作者可能仍在运行。恢复协调者会话即可继续。"
 		},
-		"unavailable": "这个部署不支持团队。",
 		"members": {
 			"title": "团队成员",
 			"explain": "成员对协调者有写权限：可以和它对话、审批调用、回答它的提问。旁观者只能看。",
@@ -321,7 +315,6 @@
 			"onlyOwnerManages": "只有协调者的所有者或管理员可以调整团队里的人。"
 		},
 		"page": {
-			"back": "返回项目",
 			"status": {
 				"archived": "已归档",
 				"paused": "已暂停",
@@ -335,9 +328,7 @@
 			},
 			"header": {
 				"pauseAll": "全部暂停",
-				"more": "更多",
 				"settings": "团队设置",
-				"fullSession": "协调者完整会话",
 				"members": "成员",
 				"moreMembers": "+{{count}}"
 			},
@@ -347,7 +338,6 @@
 				"position": "{{index}} / {{total}}",
 				"more": "还有 {{count}} 条",
 				"less": "收起",
-				"unfold": "展开",
 				"coordinator": "协调者",
 				"asksQuestion": "的工作者在问",
 				"coordinatorAsksQuestion": "在问",
@@ -392,10 +382,6 @@
 				"workerAsksAction": "的工作者{{action}}"
 			},
 			"work": {
-				"work": "工作",
-				"activity": "动态",
-				"openCount": "{{count}} 项未完成",
-				"phoneWork": "工作 ({{count}})",
 				"groups": {
 					"needsYou": "需要你",
 					"needsMembers": "等成员处理",
@@ -473,7 +459,6 @@
 					"tests": "给 server/ 下没有测试的模块补单元测试，覆盖率提到 80%。"
 				}
 			},
-			"readOnly": "你是只读成员",
 			"drawer": {
 				"close": "关闭",
 				"loadFailed": "读不到这一项。",
@@ -566,21 +551,6 @@
 			"running": {
 				"title": "运行中的会话",
 				"none": "没有运行中的会话"
-			},
-			"coordinatorHeader": {
-				"title": "协调者",
-				"running_one": "{{count}} 个会话在运行",
-				"running_other": "{{count}} 个会话在运行",
-				"runningMore": "{{count}}+ 个会话在运行",
-				"disconnected": "连接断开",
-				"reconnect": "点击重新连接",
-				"status": {
-					"working": "工作中",
-					"waiting": "在等人处理",
-					"idle": "空闲",
-					"archived": "已归档"
-				},
-				"fullSession": "完整会话"
 			},
 			"readOnlyStart": "还没有人给协调者布置任务。",
 			"coordinator": "协调者",

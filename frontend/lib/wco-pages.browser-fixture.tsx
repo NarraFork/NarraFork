@@ -184,7 +184,7 @@ const overlay = Object.assign(new EventTarget(), {
 });
 Object.defineProperty(navigator, "windowControlsOverlay", { value: overlay, configurable: true });
 
-/** Emulate the overlay as the team page fixture does (`team-page.browser-fixture.tsx:setWco`). */
+/** Emulate the overlay: the window buttons on `side`, the strip `geometry.height` tall. */
 export function setWco(
 	side: "right" | null,
 	geometry: { height: number; inset: number } = { height: 33, inset: 138 },

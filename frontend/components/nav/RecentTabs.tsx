@@ -6,6 +6,7 @@ import {
 	isTeamOnlookerTab,
 	recentTabHref,
 	recentTabLiveNarratorId,
+	recentTabNavigation,
 	selectProjectRuntimeTabs,
 	statusAttention,
 } from "@frontend/hooks/recent-tabs-utils";
@@ -113,7 +114,7 @@ import { createRecentTabHoverStore, type RecentTabHoverStore } from "./recent-ta
  */
 import { recentTabMenuKey, useRecentTabMenuTarget } from "./recent-tab-menu-target";
 import { newSessionTargetFor } from "./recent-tab-new-session";
-import { isBackgroundWorkSilencedStatus, isTabActive } from "./recent-tabs-logic";
+import { activeTabRemoved, isBackgroundWorkSilencedStatus, isTabActive } from "./recent-tabs-logic";
 import { useRecentTabExternalDrop } from "./useRecentTabExternalDrop";
 import { useRecentTabsDrag } from "./useRecentTabsDrag";
 import { SwipeMenuHint, useRowSwipe } from "./useRowSwipe";
@@ -529,11 +530,7 @@ function RecentTabsLiveWindow({ scope, tabs }: { scope: RecentTabsScope; tabs: R
 				void applyRecentTabsDeltaAndFollowUp(qc, delta, scope).catch(() => {});
 				const nextTabs =
 					qc.getQueryData<RecentTab[]>(recentTabsFlatQueryKey(scope)) ?? previousTabs;
-				const currentPath = pathnameRef.current;
-				if (
-					previousTabs.some((tab) => isTabActive(tab, currentPath)) &&
-					!nextTabs.some((tab) => isTabActive(tab, currentPath))
-				) {
+				if (activeTabRemoved(previousTabs, nextTabs, pathnameRef.current)) {
 					navigate({ to: "/" });
 				}
 				if (
@@ -738,7 +735,7 @@ function ScopedRecentTabList({
 			!tab.substatus?.includes("unread"),
 	);
 	const activeTabKey = useMemo(() => {
-		const active = tabs.find((tab) => isTabActive(tab, pathname));
+		const active = tabs.find((tab) => isTabActive(tab, pathname, tabs));
 		return active ? tabSortId(active) : undefined;
 	}, [tabs, pathname]);
 
@@ -761,7 +758,7 @@ function ScopedRecentTabList({
 			const closesActive = tabsRef.current.some(
 				(t) =>
 					((t.type === type && t.id === id) || (type === "folder" && t.folderId === id)) &&
-					isTabActive(t, pathnameRef.current),
+					isTabActive(t, pathnameRef.current, tabsRef.current),
 			);
 			if (closesActive) navigate({ to: "/" });
 			removeTab(type, id);
@@ -1154,7 +1151,7 @@ function ScopedRecentTabList({
 		const tabKey = `${tab.type}:${tab.id}`;
 		return pendingKey
 			? pendingKey === tabKey
-			: isTabActive(tab, pathname) &&
+			: isTabActive(tab, pathname, tabs) &&
 					!(excludeActiveNarratorId && tab.id === excludeActiveNarratorId);
 	};
 	/** A folder header: its own highlight, else a hidden member open (or highlighted). */
@@ -1324,7 +1321,7 @@ function ScopedRecentTabList({
 					t={t}
 				/>
 			) : (
-				<DragOverlayTabItem tab={tab} active={isTabActive(tab, pathname)} />
+				<DragOverlayTabItem tab={tab} active={isTabActive(tab, pathname, tabs)} />
 			);
 	}
 	const indicator = drag.indicator ?? externalDrop;
@@ -1759,7 +1756,6 @@ function TabItemBody({
 	const drag = useContext(RecentTabsDragContext);
 	const hover = useContext(RecentTabHoverContext);
 	const { t } = useTranslation("common");
-	// A team tab without a project yet (never the case for a stored one) stays put.
 	const href = recentTabHref(tab);
 	const iconColor = getNarratorStatusIconColor(tab);
 	const rowKey = tabSortId(tab);
@@ -1772,7 +1768,7 @@ function TabItemBody({
 		hover?.hide();
 		if (!href) return;
 		handlePrefetch();
-		navigate({ to: href });
+		navigate(recentTabNavigation(href));
 		onNavigate?.();
 	}, [drag.consumeClick, hover, handlePrefetch, navigate, href, onNavigate]);
 
@@ -1851,7 +1847,7 @@ function TabItemBody({
 				position: "relative",
 			}}
 			data-tab-sort-id={tabSortId(tab)}
-			// Where Enter leads from the keyboard: a team page's path needs its project.
+			// Where Enter leads from the keyboard: a team tab's href carries its search.
 			data-tab-href={href ?? undefined}
 		>
 			<SwipeMenuHint swipeX={swipe.swipeX} label={t("swipeMenu")} />

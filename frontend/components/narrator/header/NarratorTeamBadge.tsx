@@ -6,8 +6,8 @@
  *   drawers on a phone), the running sessions, pin / pause all / settings / disband and the
  *   project page. It reads 「团队 · N」 in amber while N things wait for this member (pending
  *   calls plus items to accept, the sidebar team tab's count).
- * - everywhere else (a workspace, a window) it leads to the team page
- *   `/projects/$projectId/teams/$teamId` (the team id is the coordinator's narrator id).
+ * - everywhere else (a workspace, a window) it leads to the coordinator's session page with its
+ *   team column, `/narrators/$teamId?team=open` (the team id is the coordinator's narrator id).
  *
  * Split in two so the header can budget the badge before it paints:
  * - {@link useNarratorTeamBadge} decides whether the badge shows and returns its fixed width;
@@ -15,16 +15,13 @@
  *   overflow menu instead of the badge pushing overflow / close past the row edge.
  * - {@link NarratorTeamBadge} paints exactly that box.
  *
- * Everything route-shaped goes through the router, so a reverse-proxy subpath works:
- * the native anchor's href (Ctrl / middle click, open in new tab) is the router's public,
- * basepath-prefixed href, and "am I on the team page" compares router paths, never the
- * prefixed `window.location.pathname`.
+ * Everything route-shaped goes through the router, so a reverse-proxy subpath works: the native
+ * anchor's href (Ctrl / middle click, open in new tab) is the router's public, basepath-prefixed
+ * href.
  *
  * Not shown:
- * - in the Remote Access build, whose router has no team page (the click would land on its
- *   unsupported-page screen);
- * - outside a router (nowhere to navigate to);
- * - on the team page itself, where the panel is that team's conversation.
+ * - in the Remote Access build, which has no team panels;
+ * - outside a router (nowhere to navigate to).
  */
 
 import { useMobileDrawerHistory } from "@frontend/hooks/useMobileDrawerHistory";
@@ -33,16 +30,10 @@ import { lazyWithRetry } from "@frontend/lib/lazy-with-retry";
 import { Badge, Center, Drawer, Loader, Popover, Tooltip, UnstyledButton } from "@mantine/core";
 import { hasTeamTrait } from "@shared/team-trait";
 import { IconUsersGroup } from "@tabler/icons-react";
-import { type AnyRouter, useRouter } from "@tanstack/react-router";
-import {
-	type MouseEvent,
-	Suspense,
-	useCallback,
-	useMemo,
-	useState,
-	useSyncExternalStore,
-} from "react";
+import { useRouter } from "@tanstack/react-router";
+import { type MouseEvent, Suspense, useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { teamSessionLocation } from "../../../lib/team-session-link";
 import type { TeamBadgeDialog } from "../../teams/TeamSessionPanels";
 import {
 	TEAM_ATTENTION_COLOR,
@@ -62,7 +53,6 @@ const TeamBadgeDialogs = lazyWithRetry(() =>
 	loadTeamPanels().then((m) => ({ default: m.TeamBadgeDialogs })),
 );
 
-const TEAM_ROUTE = "/projects/$projectId/teams/$teamId";
 /** `IconUsersGroup size={12}` in the badge's left section. */
 const TEAM_BADGE_ICON_PX = 12;
 
@@ -83,30 +73,6 @@ export interface NarratorTeamBadgeTarget {
 	width: number;
 }
 
-function stripTrailingSlash(path: string): string {
-	return path.length > 1 ? path.replace(/\/+$/, "") : path;
-}
-
-/** The router's current path (basepath already removed), or null outside a router. */
-function useRouterPathname(router: AnyRouter | null | undefined): string | null {
-	const subscribe = useCallback(
-		(onChange: () => void) => {
-			if (!router) return () => {};
-			// `onBeforeLoad` fires once `state.location` points at the new path; `onResolved`
-			// covers navigations that settle without a fresh load.
-			const offLoad = router.subscribe("onBeforeLoad", onChange);
-			const offResolved = router.subscribe("onResolved", onChange);
-			return () => {
-				offLoad();
-				offResolved();
-			};
-		},
-		[router],
-	);
-	const read = () => router?.state.location.pathname ?? null;
-	return useSyncExternalStore(subscribe, read, read);
-}
-
 /** Whether (and how) the session header shows the team badge. */
 export function useNarratorTeamBadge({
 	narratorId,
@@ -123,16 +89,12 @@ export function useNarratorTeamBadge({
 	const { t } = useTranslation("narrator");
 	// No warning outside a router: such hosts simply get no badge.
 	const router = useRouter({ warn: false });
-	const pathname = useRouterPathname(router);
 	const isTeam = hasTeamTrait(narrator?.traits);
 	const session = useTeamSession();
 	const popover = !!session && session.teamId === narratorId;
 	const location = useMemo(() => {
 		if (REMOTE_BUILD || !enabled || !router || !projectId || !isTeam) return null;
-		return router.buildLocation({
-			to: TEAM_ROUTE,
-			params: { projectId, teamId: narratorId },
-		});
+		return router.buildLocation(teamSessionLocation(narratorId, projectId));
 	}, [enabled, router, projectId, isTeam, narratorId]);
 	const text = t("teamBadge");
 	// The popover form reserves its widest count (「团队 · 99+」) so a count never moves the header.
@@ -155,8 +117,6 @@ export function useNarratorTeamBadge({
 			label: t("teamBadgeMenu", { name: narrator?.title || t("untitled") }),
 			width,
 		};
-	if (pathname !== null && stripTrailingSlash(pathname) === stripTrailingSlash(location.pathname))
-		return null;
 	return {
 		projectId,
 		teamId: narratorId,
@@ -301,10 +261,7 @@ function NarratorTeamBadgeLink({ target }: { target: NarratorTeamBadgeTarget }) 
 			return;
 		if (!router) return;
 		event.preventDefault();
-		void router.navigate({
-			to: TEAM_ROUTE,
-			params: { projectId: target.projectId, teamId: target.teamId },
-		});
+		void router.navigate(teamSessionLocation(target.teamId, target.projectId));
 	};
 	return (
 		<Tooltip label={target.label} openDelay={300}>

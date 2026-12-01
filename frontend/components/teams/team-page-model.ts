@@ -1,9 +1,10 @@
 /**
- * The team page's pure rules (docs/PROJECT_TEAMS-PLAN.md §二.11; the redesign R): what waits for
- * the person (「等你处理」) and how many cards show, how the work list groups the items (需要你,
- * 进行中, 评审 · 就绪, then the finished ones as counts), the header's status sentence, the starting
- * and wrap-up states, each row's one line, how an activity entry is worded, how the page polls,
- * and in which order "pause all" stops the tree.
+ * The team's pure rules, shared by the team panels on the coordinator's session and the project
+ * page (docs/PROJECT_TEAMS-PLAN.md §二.11; the redesign R): what waits for the person (「等你处理」)
+ * and how many cards show, how the work list groups the items (需要你, 进行中, 评审 · 就绪, then the
+ * finished ones as counts), the status sentence, the starting and wrap-up states, each row's one
+ * line, how an activity entry is worded, how the summary polls, and in which order "pause all"
+ * stops the tree.
  *
  * Pure: no DOM, no React.
  */
@@ -53,29 +54,6 @@ export function liveWorkerStatus(
 	const complete = summary.runningCount <= summary.runningAgents.length;
 	if (complete && (worker.status === "working" || worker.status === "waiting")) return "idle";
 	return worker.status;
-}
-
-/**
- * The coordinator column's header line: how many other sessions of the tree are running, and the
- * coordinator's own state when nothing else runs. The summary's running list does not say which
- * sessions are work-item workers (reviewers and nested subagents run in the same tree), so the
- * line counts sessions, not workers. When the list was cut (`more`) the count is a lower bound,
- * shown as 「N+」: the listed others plus at least one unlisted, so it is never 「0+」.
- */
-export function coordinatorLine(
-	summary: Pick<TeamPageSummary, "teamId" | "coordinatorStatus" | "runningAgents" | "runningCount">,
-):
-	| { kind: "running"; count: number; more: boolean }
-	| { kind: "status"; status: "working" | "waiting" | "idle" | "archived" } {
-	const others = summary.runningAgents.filter((agent) => agent.id !== summary.teamId).length;
-	const more = summary.runningCount > summary.runningAgents.length;
-	if (more) return { kind: "running", count: others + 1, more };
-	if (others > 0) return { kind: "running", count: others, more };
-	const status = summary.coordinatorStatus;
-	return {
-		kind: "status",
-		status: status === "working" || status === "waiting" || status === "archived" ? status : "idle",
-	};
 }
 
 /** "50+" past a capped count (the server counts one past its limit). */
@@ -796,36 +774,6 @@ export function diffLineKind(line: string): DiffLineKind {
 	if (line.startsWith("+")) return "add";
 	if (line.startsWith("-")) return "del";
 	return "context";
-}
-
-/** The page's phone tabs: the conversation and the work (its switch holds the activity). */
-export const TEAM_PHONE_TABS = ["conversation", "work"] as const;
-export type TeamPhoneTab = (typeof TEAM_PHONE_TABS)[number];
-
-/** Below this frame width the page shows the conversation and the work as tabs. */
-export const TEAM_SPLIT_MIN_WIDTH = 860;
-
-/**
- * The least height the conversation column keeps (its compact coordinator line, then the
- * narrator panel's branch row, status row and composer): on a short frame 「等你处理」 gives way
- * and scrolls inside itself instead, so the composer is never pushed below the page.
- */
-export const TEAM_CONVERSATION_MIN_HEIGHT = 180;
-
-/**
- * A tabs frame lower than this (a landscape phone) cannot show 「等你处理」's cards and the
- * conversation's composer together: the band folds to its title line until it is opened. The
- * height is the frame's without the soft keyboard (`TeamWorkspace`), so typing never folds it.
- */
-export const TEAM_SHORT_FRAME_HEIGHT = 560;
-
-/** Whether 「等你处理」 folds to its title line: a short tabs frame (0: not measured yet). */
-export function attentionFolds(layout: "split" | "tabs", frameHeight: number): boolean {
-	return layout === "tabs" && frameHeight > 0 && frameHeight < TEAM_SHORT_FRAME_HEIGHT;
-}
-
-export function teamWorkspaceLayout(width: number): "split" | "tabs" {
-	return width >= TEAM_SPLIT_MIN_WIDTH ? "split" : "tabs";
 }
 
 /** Example goals the starting state offers (keys under `teams.page.start.examples.`). */

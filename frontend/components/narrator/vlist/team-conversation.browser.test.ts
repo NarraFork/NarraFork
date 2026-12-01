@@ -1,5 +1,5 @@
 /**
- * Real Chromium acceptance of team mode in the coordinator conversation (the team page only):
+ * Real Chromium acceptance of team mode in the coordinator conversation (its own session only):
  * the fixture runs `buildPretextDocumentLayout` with the team transform, the real measure
  * registry and renderElement, with the chip and divider text from the team page's own rules and
  * the real zh-CN locale.

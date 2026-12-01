@@ -364,9 +364,9 @@ export function TeamWorkPanelContent({
 			)}
 			{mode.starting ? (
 				member ? (
-					<TeamStart teamId={teamId} inline />
+					<TeamStart teamId={teamId} />
 				) : (
-					<TeamReadOnlyStart inline />
+					<TeamReadOnlyStart />
 				)
 			) : (
 				<Box p={6}>
