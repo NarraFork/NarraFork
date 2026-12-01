@@ -160,6 +160,7 @@ export async function agentGenerateWithMetaResolved(
 	systemInstruction?: string,
 	options?: GenerateOptions,
 	tracking?: Omit<TrackApiRequestOptions, "provider" | "model">,
+	retryOnReasoningRejection = true,
 ): Promise<import("./provider").GenerateMetaResult> {
 	const generate = () =>
 		withReasoningMandatoryFallback(
@@ -172,6 +173,7 @@ export async function agentGenerateWithMetaResolved(
 					systemInstruction,
 					effectiveOptions,
 				),
+			retryOnReasoningRejection,
 		);
 	if (!tracking) return generate();
 	return trackApiRequest(
@@ -331,6 +333,17 @@ async function broadcastSummaryError(model: string, error: string): Promise<void
 }
 
 /**
+ * Surface a summary-model failure that a caller handled its own retries for
+ * (compaction passes `reportSummaryModelErrors=false`), once those retries are spent.
+ */
+export function reportSummaryModelFailure(model: string, err: unknown): void {
+	if (isAbortError(err)) return;
+	const errMsg = err instanceof Error ? err.message : String(err);
+	if (isSummaryProviderError(err)) void broadcastSummaryUnavailable(model, errMsg);
+	else void broadcastSummaryError(model, errMsg);
+}
+
+/**
  * Information about a scheduled summary-model retry. Delivered via
  * `onRetryScheduled` ONLY when a failed attempt is about to be retried — the
  * first attempt, a success and the final failure never fire it, so a UI can
@@ -361,8 +374,8 @@ async function withSummaryRetry<T>(
 	reportSummaryModelErrors = true,
 	onRetryProgress?: () => void,
 	onRetryScheduled?: (info: SummaryRetryInfo) => void,
+	maxRetries = getAuxiliaryMaxRetries(),
 ): Promise<T> {
-	const maxRetries = getAuxiliaryMaxRetries();
 	let lastErr: unknown;
 	for (let attempt = 0; attempt <= maxRetries; attempt++) {
 		if (signal?.aborted) {
@@ -491,11 +504,15 @@ export async function summaryGenerate(
 	 * delta callbacks keep their dedicated slots so retries and progress stay
 	 * connected to the caller's request.
 	 */
-	extraOptions?: Partial<Pick<GenerateOptions, "responseFormat" | "onGenerationProgress">>,
+	extraOptions?: Partial<Pick<GenerateOptions, "responseFormat" | "onGenerationProgress">> & {
+		/** An explicit zero leaves transient and reasoning-mandatory retries to the caller. */
+		maxRetries?: number;
+	},
 ): Promise<import("./provider").GenerateMetaResult> {
 	const model = modelOverride?.trim() || settings.agent.summaryModel;
 	// Retries belong to the original invocation, even if the caller reuses its options.
 	const requestTracking = tracking ? { ...tracking, userId: tracking.userId ?? null } : undefined;
+	const { maxRetries, ...generationOverrides } = extraOptions ?? {};
 	const generateOptions: GenerateOptions = {
 		...SUMMARY_GENERATE_OPTIONS,
 		...(signal ? { signal } : {}),
@@ -504,15 +521,24 @@ export async function summaryGenerate(
 		...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
 		// Last, so an explicit per-call constraint is never shadowed by the
 		// fixed auxiliary defaults above.
-		...extraOptions,
+		...generationOverrides,
 	};
 	return withSummaryRetry(
-		() => agentGenerateWithMeta(text, model, systemInstruction, generateOptions, requestTracking),
+		() =>
+			agentGenerateWithMetaResolved(
+				text,
+				resolveProviderAndModel(model),
+				systemInstruction,
+				generateOptions,
+				requestTracking,
+				maxRetries !== 0,
+			),
 		signal,
 		model,
 		reportSummaryModelErrors,
 		onRetryProgress,
 		onRetryScheduled,
+		maxRetries,
 	);
 }
 
