@@ -26,9 +26,11 @@
  * - outside a router (nowhere to navigate to);
  * - on the team page itself, where the panel is that team's conversation.
  */
+
+import { useMobileDrawerHistory } from "@frontend/hooks/useMobileDrawerHistory";
 import { REMOTE_BUILD } from "@frontend/lib/build-target";
 import { lazyWithRetry } from "@frontend/lib/lazy-with-retry";
-import { Badge, Center, Loader, Popover, Tooltip, UnstyledButton } from "@mantine/core";
+import { Badge, Center, Drawer, Loader, Popover, Tooltip, UnstyledButton } from "@mantine/core";
 import { hasTeamTrait } from "@shared/team-trait";
 import { IconUsersGroup } from "@tabler/icons-react";
 import { type AnyRouter, useRouter } from "@tanstack/react-router";
@@ -316,5 +318,74 @@ function NarratorTeamBadgeLink({ target }: { target: NarratorTeamBadgeTarget }) 
 				{target.text}
 			</Badge>
 		</Tooltip>
+	);
+}
+
+/** The overflow menu's team item: 「团队 · N」 while N things wait for this member. */
+export function NarratorTeamMenuLabel() {
+	const { t } = useTranslation("narrator");
+	const waiting = teamWaitingCount(useTeamSessionState()?.summary);
+	const text = t("teamBadge");
+	return waiting > 0 ? (
+		<span style={{ color: "var(--mantine-color-yellow-6)", fontWeight: 600 }}>
+			{t("teamBadgeWaiting", { team: text, count: teamWaitingText(waiting) })}
+		</span>
+	) : (
+		<>{text}</>
+	);
+}
+
+/**
+ * The badge popover's content in a drawer, for a header too narrow for the badge (a 320 px
+ * phone drops it: `showTitleBadge`). Opened from the overflow menu's team item, so the team always
+ * keeps an entry in the header. Its dialogs sit beside it, as the popover's do.
+ */
+export function TeamOverviewDrawer({
+	opened,
+	onClose,
+	actions,
+}: {
+	opened: boolean;
+	onClose: () => void;
+	actions: NarratorTeamBadgeActions;
+}) {
+	const { t } = useTranslation("narrator");
+	const [dialog, setDialog] = useState<TeamBadgeDialog | null>(null);
+	useMobileDrawerHistory(opened, onClose);
+	return (
+		<>
+			<Drawer
+				opened={opened}
+				onClose={onClose}
+				position="right"
+				size="min(360px, 100%)"
+				title={t("teamBadge")}
+				data-testid="team-overview-drawer"
+			>
+				{opened && (
+					<Suspense
+						fallback={
+							<Center h={120}>
+								<Loader size="sm" />
+							</Center>
+						}
+					>
+						<TeamBadgePopoverContent
+							openKinds={actions.openKinds}
+							onOpenPanel={actions.onOpenPanel}
+							onOpenCommunication={actions.onOpenCommunication}
+							onOpenSession={actions.onOpenSession}
+							onOpenDialog={setDialog}
+							onClose={onClose}
+						/>
+					</Suspense>
+				)}
+			</Drawer>
+			{dialog && (
+				<Suspense fallback={null}>
+					<TeamBadgeDialogs dialog={dialog} onClose={() => setDialog(null)} />
+				</Suspense>
+			)}
+		</>
 	);
 }

@@ -300,6 +300,11 @@ export interface NarratorToolbarOverflowMenuProps {
 	 * Absent when the session cannot become a team.
 	 */
 	onUpgradeToTeam?: () => void;
+	/**
+	 * The coordinator's team when its header badge has no room (a phone at 320 px): the item opens
+	 * the team overview the badge's popover shows, so the team keeps an entry in the header.
+	 */
+	team?: { label: ReactNode; onOpen: () => void };
 }
 
 export function NarratorToolbarOverflowMenu({
@@ -317,6 +322,7 @@ export function NarratorToolbarOverflowMenu({
 	onOpenSavedRecordings,
 	onOpenOutline,
 	onUpgradeToTeam,
+	team,
 }: NarratorToolbarOverflowMenuProps) {
 	const { t } = useTranslation("narrator");
 	const { t: tp } = useTranslation("projects");
@@ -517,6 +523,21 @@ export function NarratorToolbarOverflowMenu({
 						})}
 					</SortableContext>
 				</DndContext>
+				{team && (
+					<>
+						<Menu.Divider />
+						<Menu.Item
+							leftSection={<IconUsersGroup size={14} />}
+							onClick={() => {
+								closeMenu();
+								team.onOpen();
+							}}
+							data-testid="narrator-team-menu"
+						>
+							{team.label}
+						</Menu.Item>
+					</>
+				)}
 				{onOpenCompatibility && (
 					<>
 						<Menu.Divider />

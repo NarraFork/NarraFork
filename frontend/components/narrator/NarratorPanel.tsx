@@ -166,6 +166,8 @@ import { NarratorPanelHeaderTitle } from "./header/NarratorPanelHeaderTitle";
 import {
 	NarratorTeamBadge,
 	type NarratorTeamBadgeActions,
+	NarratorTeamMenuLabel,
+	TeamOverviewDrawer,
 	useNarratorTeamBadge,
 } from "./header/NarratorTeamBadge";
 import { buildBottomToolbarActions } from "./header/NarratorToolbarItem";
@@ -1924,6 +1926,19 @@ function NarratorPanelBody({
 				void navigate({ to: "/narrators/$narratorId", params: { narratorId: id } }),
 		};
 	}, [teamBadgePopover, dock, navigate]);
+	/**
+	 * No room for the badge (a 320 px phone): the overflow menu's team item opens the same
+	 * content in a drawer, so the team never loses its only header entry.
+	 */
+	const [teamOverviewOpen, setTeamOverviewOpen] = useState(false);
+	const closeTeamOverview = useCallback(() => setTeamOverviewOpen(false), []);
+	const teamMenu = useMemo(
+		() =>
+			teamBadgePopover
+				? { label: <NarratorTeamMenuLabel />, onOpen: () => setTeamOverviewOpen(true) }
+				: undefined,
+		[teamBadgePopover],
+	);
 	/** Stable identity so HeaderToolbar's memo is not busted every render. */
 	const openCompatibility = useCallback(() => setCompatibilityOpen(true), []);
 	/**
@@ -3160,6 +3175,7 @@ function NarratorPanelBody({
 											onOpenCompatibility={compatibilityProjectId ? openCompatibility : undefined}
 											onOpenOutline={outlineEnabled ? openOutline : undefined}
 											onUpgradeToTeam={teamUpgradeOffered ? openUpgradeToTeam : undefined}
+											team={headerLayout.showTitleBadge ? undefined : teamMenu}
 											onClose={onClose}
 											visibleToolCount={headerLayout.visibleToolCount}
 											unmeasured={headerLayout.unmeasured}
@@ -3233,6 +3249,13 @@ function NarratorPanelBody({
 						onClose={closeCompactSummaryModal}
 					/>
 
+					{teamBadgeActions && (
+						<TeamOverviewDrawer
+							opened={teamOverviewOpen}
+							onClose={closeTeamOverview}
+							actions={teamBadgeActions}
+						/>
+					)}
 					{upgradeToTeamOpen && teamUpgradeProjectId && (
 						<UpgradeToTeamModal
 							projectId={teamUpgradeProjectId}
