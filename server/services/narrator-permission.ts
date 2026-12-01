@@ -3446,10 +3446,16 @@ export function classifyDanger(
 		compiledPolicy,
 		executionContext,
 	);
-	const custom = classifyCustomDanger(toolName, input, bashAnalysis);
+	return withCustomDanger(builtin, classifyCustomDanger(toolName, input, bashAnalysis));
+}
+
+/** 取更严重的一条；规则胜出时保留内置判定给出的原因与更安全的替代做法（如 Git 内部状态写入的说明）。 */
+function withCustomDanger(
+	builtin: DangerInfo | null,
+	custom: DangerInfo | null,
+): DangerInfo | null {
 	const winner = moreSevereDanger(builtin, custom);
 	if (!builtin || !custom || winner !== custom) return winner;
-	// 规则胜出时保留内置判定给出的原因与更安全的替代做法（如 Git 内部状态写入的说明）。
 	return {
 		...custom,
 		consequences: [...custom.consequences, builtin.summary, ...builtin.consequences],
@@ -6640,7 +6646,7 @@ export async function handlePermission(
 		const baseDanger =
 			isBashToolName(toolName) && shellAnalysisError
 				? buildShellAnalysisFailureDanger(toolName, effectiveInput, shellAnalysisError)
-				: classifyDanger(
+				: classifyBuiltinDanger(
 						toolName,
 						effectiveInput,
 						cwd,
@@ -6651,13 +6657,11 @@ export async function handlePermission(
 						compiledPolicy,
 						executionContext,
 					);
-		const danger = buildPlanModeSoftDenyDanger(
-			toolName,
-			effectiveInput,
-			cwd,
-			baseDanger,
-			executionContext,
-		);
+		// 自定义规则叠加在放宽计划模式的判定之上，低等级规则不能把默认的 medium 拉低。
+		const danger = withCustomDanger(
+			buildPlanModeSoftDenyDanger(toolName, effectiveInput, cwd, baseDanger, executionContext),
+			classifyCustomDanger(toolName, effectiveInput, bashAnalysis),
+		) as DangerInfo;
 		const fingerprint = `plan_mode_soft_deny:${createDangerFingerprint(
 			toolName,
 			effectiveInput,
