@@ -226,6 +226,8 @@ describe("access", () => {
 		const reader = await call(READER, teamPath("summary"));
 		expect(reader.body.access).toBe("read");
 		expect(reader.body.pendingApprovalCount).toBeNull();
+		// The items to accept are counted for members only, like the pending calls.
+		expect(reader.body.readyItemCount).toBeNull();
 	});
 
 	test("bad queries are refused", async () => {
@@ -298,6 +300,9 @@ describe("board", () => {
 			done: 1,
 			cancelled: 1,
 		});
+		// The coordinator session's team badge sums this with the pending calls (the sidebar's sum).
+		expect(summary.readyItemCount).toBe(1);
+		expect((await call(READER, teamPath("summary"))).body.readyItemCount).toBeNull();
 		expect(summary.runningAgents).toEqual([
 			// What the worker did last (none yet): the rows' "doing now" stays live from here.
 			{ id: workerId, title: "worker one", status: "working", activity: null },

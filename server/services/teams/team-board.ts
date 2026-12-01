@@ -379,6 +379,7 @@ export async function readTeamPageSummary(
 		runningAgents,
 		runningCount: running.agents.length + (running.more ? 1 : 0),
 		pendingApprovalCount: access === "write" ? pendingCount(teamId) : null,
+		readyItemCount: access === "write" ? teamReadyItemCount(teamId) : null,
 		columnCounts: columnCounts(teamId),
 		lastEventId: lastEvent?.id ?? null,
 		lastEventAt: lastEvent?.createdAt ?? null,
