@@ -1,5 +1,5 @@
 import { afterAll, expect, spyOn, test } from "bun:test";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import {
 	historyStrings,
 	modelInputCount,
@@ -881,3 +881,343 @@ test("scheduled provenance survives an exact tool retry and a queued recovery, b
 		unregister();
 	}
 }, 45_000);
+
+test("guidance retry keeps scheduled scope, co-writer guidance questions wake cleanly, and full forks adopt inherited answers once", async () => {
+	const owner = "review-fixes-owner";
+	const cowriter = "review-fixes-cowriter";
+	await db
+		.insert(users)
+		.values(
+			[owner, cowriter].map((id) => ({ id, username: id, passwordHash: "test", createdAt: stamp })),
+		);
+	settings.agent.autoContinuationMode = "off";
+	settings.routines = {
+		enabledRoutines: [],
+		disabledRoutines: [],
+		toolModes: { recall: "resident" },
+	};
+	const model = "reviewfixes:test";
+	const shared = await narratorService.create({
+		ownerUserId: owner,
+		visibility: "public",
+		permissionMode: "bypassPermissions",
+		title: "Shared scheduled session",
+		cwd: testEnvironment.narraforkHome,
+		model,
+	});
+	const otherSession = await narratorService.create({
+		ownerUserId: owner,
+		visibility: "public",
+		permissionMode: "bypassPermissions",
+		title: "Other searchable session",
+		cwd: testEnvironment.narraforkHome,
+		model,
+	});
+	const task = await scheduledTaskService.create({
+		name: "Shared schedule",
+		createdBy: owner,
+		cronExpr: "0 4 * * *",
+		model,
+		prompt: "Scheduled shared run",
+		cwd: testEnvironment.narraforkHome,
+		narratorMode: "reuse",
+	});
+
+	type Mode =
+		| "guidance-fail"
+		| "guidance-retry"
+		| "cowriter-ask"
+		| "cowriter-answer"
+		| "fork-turn-1"
+		| "fork-turn-2";
+	let mode: Mode = "guidance-fail";
+	let enteredRun = Promise.withResolvers<void>();
+	let releaseRun = Promise.withResolvers<void>();
+	let step = 0;
+
+	const provider: ProviderAdapter = {
+		formatTools: (tools) => tools.map(({ name }) => ({ name })),
+		buildHistory: (messages) => rowsAsHistory(messages),
+		injectSystemPrompt(history, systemPrompt) {
+			history.unshift({ role: "system", content: systemPrompt });
+		},
+		async *chat() {
+			step++;
+			if (mode === "guidance-fail") {
+				if (step === 1) {
+					enteredRun.resolve();
+					await releaseRun.promise;
+					yield {
+						toolUses: [
+							{
+								toolUseId: "guidance-fail-noop",
+								name: "Recall",
+								input: { action: "search", query: "noop", narrator_id: shared.id },
+							},
+						],
+					};
+				} else {
+					throw new Error("provider failure after inline guidance");
+				}
+			} else if (mode === "guidance-retry") {
+				if (step === 1) {
+					yield {
+						toolUses: [
+							{
+								toolUseId: "guidance-retry-recall",
+								name: "Recall",
+								input: { action: "search", query: "word", all_narrators: true },
+							},
+						],
+					};
+				} else {
+					yield { text: "finished guidance-retry" };
+				}
+			} else if (mode === "cowriter-ask") {
+				if (step === 1) {
+					enteredRun.resolve();
+					await releaseRun.promise;
+					yield {
+						toolUses: [
+							{
+								toolUseId: "cowriter-before-ask",
+								name: "Recall",
+								input: { action: "search", query: "noop", narrator_id: shared.id },
+							},
+						],
+					};
+				} else if (step === 2) {
+					yield {
+						toolUses: [
+							{
+								toolUseId: "cowriter-async-question",
+								name: "AskUserQuestion",
+								input: {
+									async: true,
+									context: "Confirm after co-writer guidance",
+									questions: [{ header: "Proceed", options: [] }],
+								},
+							},
+						],
+					};
+				} else {
+					yield { text: "finished cowriter-ask" };
+				}
+			} else if (mode === "cowriter-answer") {
+				if (step === 1) {
+					yield {
+						toolUses: [
+							{
+								toolUseId: "cowriter-answer-recall",
+								name: "Recall",
+								input: { action: "search", query: "word", all_narrators: true },
+							},
+						],
+					};
+				} else {
+					yield { text: "finished cowriter-answer" };
+				}
+			} else if (mode === "fork-turn-1" || mode === "fork-turn-2") {
+				if (step === 1) {
+					yield {
+						toolUses: [
+							{
+								toolUseId: `${mode}-recall`,
+								name: "Recall",
+								input: {
+									action: "search",
+									query: "word",
+									narrator_id: otherSession.id,
+									all_narrators: true,
+								},
+							},
+						],
+					};
+				} else {
+					yield { text: `finished ${mode}` };
+				}
+			}
+		},
+		generate: async () => "",
+		generateWithMeta: async () => ({ text: "" }),
+		generateWithHistory: async () => "",
+	};
+	const unregister = registerExternalProviderResolver({
+		resolve: (name) => (name === "reviewfixes" ? provider : null),
+		listReadiness: () => [],
+	});
+	const originalStart = runService.startNarratorRun;
+	const handles: Array<ReturnType<typeof originalStart>> = [];
+	const capture = spyOn(runService, "startNarratorRun").mockImplementation((args) => {
+		const handle = originalStart(args);
+		handles.push(handle);
+		return handle;
+	});
+	let settledCount = 0;
+	const finishExpected = async () => {
+		const deadline = Date.now() + 10_000;
+		while (handles.length <= settledCount && Date.now() < deadline) await Bun.sleep(10);
+		expect(handles.length).toBeGreaterThan(settledCount);
+		const handle = await handles[settledCount++];
+		if (!handle) throw new Error("Expected a narrator run handle");
+		return handle.terminal;
+	};
+	const questions = await import("../narrator-question-service");
+	const { drainCommunicationWork } = await import("../agent-runtime/async-work");
+	const { waitForNarratorAdmissionWork } = await import("../narrator-session-state");
+
+	try {
+		// 1. Retrying inline tool-mode guidance after a failed scheduled run must retain scheduledTaskId.
+		mode = "guidance-fail";
+		step = 0;
+		enteredRun = Promise.withResolvers<void>();
+		releaseRun = Promise.withResolvers<void>();
+		await scheduledTaskService.launchNarrator({ ...task, reuseNarratorId: shared.id });
+		await enteredRun.promise;
+		await session.acceptUserMessage(shared.id, "Inline guidance during scheduled run", {
+			userId: owner,
+			queueMode: "tool",
+		});
+		releaseRun.resolve();
+		const failedRun = await finishExpected();
+		expect(failedRun.hasError).toBe(true);
+
+		mode = "guidance-retry";
+		step = 0;
+		expect(await session.retryLastMessage(shared.id, "en", false, owner)).toEqual({ ok: true });
+		const retriedRun = await finishExpected();
+		expect(retriedRun).toMatchObject({ hasError: false, finalText: "finished guidance-retry" });
+		const retryRecall = await db.query.narratorToolCalls.findFirst({
+			where: eq(narratorToolCalls.toolUseId, "guidance-retry-recall"),
+		});
+		expect(historyStrings(retryRecall?.outputJson)).toContain(
+			"Scheduled Recall requires a narrator_id",
+		);
+
+		// 2. Co-writer tool-mode guidance changes execution principal mid-turn; answering an async
+		// question asked afterward in that scheduled turn must still wake the idle session.
+		mode = "cowriter-ask";
+		step = 0;
+		enteredRun = Promise.withResolvers<void>();
+		releaseRun = Promise.withResolvers<void>();
+		await scheduledTaskService.launchNarrator({ ...task, reuseNarratorId: shared.id });
+		await enteredRun.promise;
+		await session.acceptUserMessage(shared.id, "Co-writer tool-mode guidance", {
+			userId: cowriter,
+			queueMode: "tool",
+		});
+		releaseRun.resolve();
+		const askRun = await finishExpected();
+		expect(askRun).toMatchObject({ hasError: false, finalText: "finished cowriter-ask" });
+
+		const askCall = await db.query.narratorToolCalls.findFirst({
+			where: eq(narratorToolCalls.toolUseId, "cowriter-async-question"),
+		});
+		expect(askCall).toBeDefined();
+		const question = await db.query.narratorQuestions.findFirst({
+			where: eq(narratorQuestions.toolCallId, askCall?.id ?? ""),
+		});
+		expect(question).toBeDefined();
+		const qPrincipal = await questions.getAsyncQuestionExecutionPrincipal(
+			question?.id ?? "",
+			shared.id,
+		);
+		expect(qPrincipal).toMatchObject({ userId: cowriter, scheduledTaskId: task.id });
+		const qDef = (question?.questionsJson as Array<{ id: string }>)[0];
+
+		mode = "cowriter-answer";
+		step = 0;
+		const answered = await questions.answerAsyncQuestion(question?.id ?? "", {
+			answers: { [qDef.id]: "Yes, proceed" },
+			userId: cowriter,
+		});
+		expect(answered.ok).toBe(true);
+		const answerMessageId = answered.ok ? answered.record.answerMessageId : null;
+		expect(answerMessageId).toBeString();
+		const wokeRun = await finishExpected();
+		expect(wokeRun).toMatchObject({ hasError: false, finalText: "finished cowriter-answer" });
+		const answerRecall = await db.query.narratorToolCalls.findFirst({
+			where: eq(narratorToolCalls.toolUseId, "cowriter-answer-recall"),
+		});
+		expect(historyStrings(answerRecall?.outputJson)).toContain(
+			"Scheduled Recall requires a narrator_id",
+		);
+		await drainCommunicationWork({ deadlineAt: Date.now() + 5_000 });
+		await waitForNarratorAdmissionWork(shared.id, AbortSignal.timeout(5_000));
+
+		// 3. A full fork inheriting the adopted async answer stays fail-closed on first supply,
+		// records adoption on the fork's exact ref, and allows cross-conversation Recall on turn 2.
+		const latestMsgUuid = await narratorService.getLatestMessageUuid(shared.id);
+		const forked = await narratorService.forkNarrator(shared.id, latestMsgUuid, {
+			inheritMode: "full",
+			userId: owner,
+		});
+		const forkRef = () =>
+			db.query.narratorMessageRefs.findFirst({
+				where: and(
+					eq(narratorMessageRefs.narratorId, forked.id),
+					eq(narratorMessageRefs.messageId, answerMessageId ?? ""),
+				),
+			});
+		const parentMailboxBefore = await db.query.narratorBufferedMessages.findFirst({
+			where: and(
+				eq(narratorBufferedMessages.narratorId, shared.id),
+				eq(narratorBufferedMessages.sourceKey, `question-answer:${answerMessageId}`),
+			),
+		});
+		expect((await forkRef())?.injectionConsumedAt).toBeNull();
+
+		mode = "fork-turn-1";
+		step = 0;
+		await session.sendHumanMessage(
+			forked.id,
+			"First fork turn",
+			undefined,
+			"en",
+			false,
+			null,
+			owner,
+		);
+		const forkRun1 = await finishExpected();
+		expect(forkRun1).toMatchObject({ hasError: false, finalText: "finished fork-turn-1" });
+		const forkRecall1 = await db.query.narratorToolCalls.findFirst({
+			where: eq(narratorToolCalls.toolUseId, "fork-turn-1-recall"),
+		});
+		expect(historyStrings(forkRecall1?.outputJson)).toContain(
+			"Cross-conversation Recall is unavailable for mixed or unverified question answers",
+		);
+		expect((await forkRef())?.injectionConsumedAt).toBeInstanceOf(Date);
+		const parentMailboxAfter = await db.query.narratorBufferedMessages.findFirst({
+			where: and(
+				eq(narratorBufferedMessages.narratorId, shared.id),
+				eq(narratorBufferedMessages.sourceKey, `question-answer:${answerMessageId}`),
+			),
+		});
+		expect(parentMailboxAfter?.updatedAt).toBe(parentMailboxBefore?.updatedAt);
+
+		mode = "fork-turn-2";
+		step = 0;
+		await session.sendHumanMessage(
+			forked.id,
+			"Second independent fork turn",
+			undefined,
+			"en",
+			false,
+			null,
+			owner,
+		);
+		const forkRun2 = await finishExpected();
+		expect(forkRun2).toMatchObject({ hasError: false, finalText: "finished fork-turn-2" });
+		const forkRecall2 = await db.query.narratorToolCalls.findFirst({
+			where: eq(narratorToolCalls.toolUseId, "fork-turn-2-recall"),
+		});
+		expect(historyStrings(forkRecall2?.outputJson)).not.toContain(
+			"Cross-conversation Recall is unavailable for mixed or unverified question answers",
+		);
+		await drainCommunicationWork({ deadlineAt: Date.now() + 5_000 });
+		await waitForNarratorAdmissionWork(forked.id, AbortSignal.timeout(5_000));
+	} finally {
+		capture.mockRestore();
+		unregister();
+	}
+}, 30_000);

@@ -5977,6 +5977,7 @@ function readQuestionReceiptState(
 				questionId: narratorQuestions.id,
 			})
 			.from(narratorMessageRefs)
+			.innerJoin(narratorMessages, eq(narratorMessages.id, narratorMessageRefs.messageId))
 			.leftJoin(
 				narratorBufferedMessages,
 				and(
@@ -5988,7 +5989,7 @@ function readQuestionReceiptState(
 			.leftJoin(
 				narratorQuestions,
 				and(
-					eq(narratorQuestions.narratorId, narratorId),
+					eq(narratorQuestions.narratorId, narratorMessages.narratorId),
 					eq(narratorQuestions.answerMessageId, messageId),
 				),
 			)
@@ -6723,13 +6724,16 @@ export async function rewindHistoryForRetry(narratorId: string) {
 	const answerScope = scheduledInput
 		? undefined
 		: await readQuestionAnswerScope(narratorId, lastMsg.id);
-	const scheduledAnswer = answerScope?.origin;
-	const crossRecallRestricted =
-		answerScope?.restricted || (await readRecallTurnScope(narratorId, lastMsg.id)).restricted;
+	const turnScope = await readRecallTurnScope(narratorId, lastMsg.id);
+	const scheduledOrigin = answerScope?.origin ?? turnScope.scheduled;
+	const crossRecallRestricted = answerScope?.restricted || turnScope.restricted;
 	const scheduled =
 		scheduledInput ??
-		(scheduledAnswer
-			? { scheduledTaskId: scheduledAnswer.taskId, userId: scheduledAnswer.userId }
+		(scheduledOrigin
+			? {
+					scheduledTaskId: scheduledOrigin.taskId,
+					userId: answerScope?.principal?.userId ?? scheduledOrigin.userId,
+				}
 			: undefined);
 
 	const prompt = projectFileReferenceText(
@@ -6864,7 +6868,7 @@ async function readQuestionAnswerScope(
 				principal.scheduledTaskId !== wakePrincipal.scheduledTaskId ||
 				principal.crossRecallRestricted !== wakePrincipal.crossRecallRestricted)) ||
 		(principal?.scheduledTaskId && origin?.taskId !== principal.scheduledTaskId) ||
-		(origin && (!principal || origin.userId !== principal.userId))
+		(origin && (!principal || origin.taskId !== principal.scheduledTaskId))
 	)
 		throw new ValidationError(
 			"Cannot continue the question answer: its scheduled tool origin could not be verified.",
@@ -7099,7 +7103,8 @@ async function continueNarratorUnlocked(
 			const scheduledTaskId = scheduledInput?.scheduledTaskId ?? origin?.taskId;
 			if (scheduledTaskId) {
 				run = { ...run, scheduledTaskId };
-				if (userId === undefined) userId = scheduledInput?.userId ?? origin?.userId ?? null;
+				if (userId === undefined)
+					userId = scheduledInput?.userId ?? answer?.principal?.userId ?? origin?.userId ?? null;
 			} else if (!answer) {
 				assertKnownReplayScope(narrator, turn);
 			}
