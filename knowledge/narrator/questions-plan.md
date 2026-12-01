@@ -57,6 +57,7 @@ Agent 向人提问有两档：同步（阻塞等待）和异步（不停工，�
 - 一次 1–4 个问题，每题选项 0–4 个（0 为自由输入），“Other” 由界面自动提供；单选题才支持 `preview`（schema 描述）。
 - 异步提问：`async: true` 且必须带非空 `context`（上限 2KiB，`QUESTION_CONTEXT_MAX_BYTES`）；先落一行 `narrator_questions`（状态 open / answered / dismissed / withdrawn，来源 `agent_async` 或 `user_deferred`），`tool_call_id` 唯一索引保证重放不产生第二行（`narrator-question-service.ts:createAsyncQuestion`）。
 - 答案回流：答案/驳回在一个同步事务内完成“条件更新状态 + 写消息 + 写历史引用”，失败则问题仍保持 open 可重试；撤回同样以 `status='open'` 为条件，先到者生效（返回 `stale`）。答案作为 `role: "user"` 的消息行经 `deliverInjection` 投递，因为模型每次请求都重放完整历史，改旧工具输出不会让正在运行的循环看到（见 [提示词与注入](prompts.md)）。
+- 定时运行发起异步提问时，私有执行主体快照同时记录宿主任务 ID。空闲时无论直接答复还是恢复收件箱，唤醒都按答案消息查原 `AskUserQuestion` 调用及其持久回合，复核任务和执行用户；不能从答复者或最新运行推断。定时来源缺损时仍保存答复，但不自动续跑。模型实际收到的未采用回执若与当前运行主体或任务不一致（或无法验证），只禁止跨会话 Recall，不丢回执、不改变其他工具权限。
 - 运行时采纳答案：`narrator-session.ts:deliverPendingInjectionsInOrder` 采纳已落库的答案回执、不另建消息；回执的历史引用先在读 Worker 上查到，再在收件箱 `materialize` 的事务里按同一 ref id 复核，引用已不存在则抛 `RuntimeReadConflictError`，不把回执绑到失效引用上。
 - 数量与大小：每个叙述者未答问题软上限 `ASYNC_QUESTION_SOFT_LIMIT = 20`（超出仍创建，只是提示 Agent 别再延后）；快照 64KiB、答案 16KiB、回执 80KiB、备注 2KiB（`shared/question-protocol.ts`）。`Question` 工具的 get/list/resolve/withdraw 用于压缩之后找回历史问题。
 - 限制：outline 任务后端的根会话不允许 `async: true`（改用 `Ask`，子代理仍可用 async）；bot 等运行时上限拒绝提问（`assertRuntimeCanAskQuestion`，见 [Bot](bot.md)）。

@@ -10,14 +10,48 @@
  * run without a lookup.
  */
 
+import { and, desc, eq, isNull } from "drizzle-orm";
 // Read through the namespace: the handle is a live binding, and importers that mock
 // `server/db` without it can still load this module.
 import * as database from "../db";
+import {
+	narratorMessageRefs as pgMessageRefs,
+	narratorMessages as pgMessages,
+	narratorTurns as pgTurns,
+} from "../db/postgres-schema";
+import { narratorMessages, narratorTurns } from "../db/schema";
+import { readQueryFirst } from "../db/worker-read";
+import { DbReadError } from "../lib/db-worker/errors";
 import { hotSafe } from "../lib/hot-safe";
 import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
 
 export type TurnStatus = "completed" | "interrupted" | "failed";
+
+/** Server-written turn provenance, stored beside the optional usage counters. */
+export interface ScheduledTurnOrigin {
+	taskId: string;
+	logicalRunId: string;
+	userId: string | null;
+}
+
+export function scheduledTurnOrigin(value: unknown): ScheduledTurnOrigin | undefined {
+	if (!value || typeof value !== "object" || !("$scheduledRun" in value)) return;
+	const origin = value.$scheduledRun;
+	if (!origin || typeof origin !== "object") throw new Error("Invalid scheduled turn origin");
+	const { taskId, logicalRunId, userId } = origin as Partial<ScheduledTurnOrigin>;
+	if (
+		typeof taskId !== "string" ||
+		!taskId ||
+		taskId.length > 128 ||
+		typeof logicalRunId !== "string" ||
+		!logicalRunId ||
+		logicalRunId.length > 128 ||
+		(userId !== null && (typeof userId !== "string" || !userId || userId.length > 64))
+	)
+		throw new Error("Invalid scheduled turn origin");
+	return { taskId, logicalRunId, userId };
+}
 
 interface ModelUsage {
 	requests: number;
@@ -33,10 +67,36 @@ interface ActiveTurn {
 	steps: number;
 	toolCalls: number;
 	usage: Map<string, ModelUsage>;
+	scheduledOrigin?: ScheduledTurnOrigin;
+	crossRecallRestricted?: true;
 }
 
 /** The running turn of each narrator, by narrator id. */
 const activeTurns = hotSafe("narrator-turns:active", () => new Map<string, ActiveTurn>());
+
+type TurnOutcome = { status: TurnStatus; stopReason: string };
+
+function rememberTurn(narratorId: string, id: string, scheduledOrigin?: ScheduledTurnOrigin) {
+	activeTurns.set(narratorId, { id, steps: 0, toolCalls: 0, usage: new Map(), scheduledOrigin });
+	return id;
+}
+
+function finalTurnUsage(turn: ActiveTurn) {
+	return turn.usage.size || turn.scheduledOrigin || turn.crossRecallRestricted
+		? {
+				...Object.fromEntries(turn.usage),
+				...(turn.scheduledOrigin ? { $scheduledRun: turn.scheduledOrigin } : {}),
+				...(turn.crossRecallRestricted ? { $crossRecallRestricted: true } : {}),
+			}
+		: null;
+}
+
+function postgresTurnDb() {
+	const runtime = database.postgresRuntime;
+	if (!runtime || runtime.closed)
+		throw new DbReadError("DB_READ_UNAVAILABLE", "PostgreSQL runtime is not connected");
+	return runtime.client.db;
+}
 
 let turnSchema: boolean | undefined;
 
@@ -58,7 +118,10 @@ export function activeTurnId(narratorId: string): string | null {
  * its history when that is a user input not yet claimed by an earlier run, which then
  * joins this run. Returns the turn id, or null without the turns table.
  */
-export function startTurn(narratorId: string): string | null {
+export function startTurn(
+	narratorId: string,
+	scheduledOrigin?: ScheduledTurnOrigin,
+): string | null {
 	if (!hasTurnSchema()) return null;
 	const previous = activeTurns.get(narratorId);
 	if (previous) endTurn(narratorId, previous.id, { status: "interrupted", stopReason: "replaced" });
@@ -67,18 +130,27 @@ export function startTurn(narratorId: string): string | null {
 		database.sqlite.transaction(() => {
 			const latest = database.sqlite
 				.prepare(
-					`SELECT m.id, m.role, m.turn_id AS turnId FROM narrator_message_refs r
-					 JOIN narrator_messages m ON m.id = r.message_id
+					`SELECT m.id, m.narrator_id AS narratorId, m.role, m.turn_id AS turnId
+					 FROM narrator_message_refs r JOIN narrator_messages m ON m.id = r.message_id
 					 WHERE r.narrator_id = ? ORDER BY r.seq DESC LIMIT 1`,
 				)
-				.get(narratorId) as { id: string; role: string; turnId: string | null } | null;
-			const trigger = latest?.role === "user" && latest.turnId === null ? latest.id : null;
+				.get(narratorId) as Pick<
+				typeof narratorMessages.$inferSelect,
+				"id" | "narratorId" | "role" | "turnId"
+			> | null;
+			const trigger = turnTrigger(narratorId, latest);
 			database.sqlite
 				.prepare(
-					`INSERT INTO narrator_turns (id, narrator_id, status, trigger_message_id, started_at)
-					 VALUES (?, ?, 'running', ?, ?)`,
+					`INSERT INTO narrator_turns (id, narrator_id, status, trigger_message_id, started_at, usage_json)
+					 VALUES (?, ?, 'running', ?, ?, ?)`,
 				)
-				.run(id, narratorId, trigger, new Date().toISOString());
+				.run(
+					id,
+					narratorId,
+					trigger,
+					new Date().toISOString(),
+					scheduledOrigin ? JSON.stringify({ $scheduledRun: scheduledOrigin }) : null,
+				);
 			if (trigger)
 				database.sqlite
 					.prepare("UPDATE narrator_messages SET turn_id = ? WHERE id = ? AND turn_id IS NULL")
@@ -89,8 +161,158 @@ export function startTurn(narratorId: string): string | null {
 		logger.warn("Failed to record turn start", { narratorId, error: String(error) });
 		return null;
 	}
-	activeTurns.set(narratorId, { id, steps: 0, toolCalls: 0, usage: new Map() });
-	return id;
+	return rememberTurn(narratorId, id, scheduledOrigin);
+}
+
+function turnTrigger(
+	narratorId: string,
+	latest?: { id: string; narratorId: string; role: string; turnId: string | null } | null,
+): string | null {
+	// A fork can share history refs, but it cannot reassign another narrator's message.
+	return latest?.narratorId === narratorId && latest.role === "user" && latest.turnId === null
+		? latest.id
+		: null;
+}
+
+/** Persist the runtime turn and claim its input before writing any of its output envelopes. */
+export async function startTurnForRuntime(
+	narratorId: string,
+	scheduledOrigin?: ScheduledTurnOrigin,
+): Promise<string | null> {
+	if (database.activeDatabaseBackend !== "postgres") return startTurn(narratorId, scheduledOrigin);
+	const previous = activeTurns.get(narratorId);
+	if (previous)
+		await endTurnForRuntime(narratorId, previous.id, {
+			status: "interrupted",
+			stopReason: "replaced",
+		});
+	const id = generateId();
+	try {
+		await postgresTurnDb().transaction(async (tx) => {
+			const [latest] = await tx
+				.select({
+					id: pgMessages.id,
+					narratorId: pgMessages.narratorId,
+					role: pgMessages.role,
+					turnId: pgMessages.turnId,
+				})
+				.from(pgMessageRefs)
+				.innerJoin(pgMessages, eq(pgMessages.id, pgMessageRefs.messageId))
+				.where(eq(pgMessageRefs.narratorId, narratorId))
+				.orderBy(desc(pgMessageRefs.seq))
+				.limit(1)
+				.for("update", { of: pgMessages });
+			const trigger = turnTrigger(narratorId, latest);
+			await tx.insert(pgTurns).values({
+				id,
+				narratorId,
+				status: "running",
+				triggerMessageId: trigger,
+				startedAt: new Date().toISOString(),
+				usageJson: scheduledOrigin ? { $scheduledRun: scheduledOrigin } : null,
+			});
+			if (trigger)
+				await tx
+					.update(pgMessages)
+					.set({ turnId: id })
+					.where(and(eq(pgMessages.id, trigger), isNull(pgMessages.turnId)));
+		});
+	} catch (error) {
+		logger.warn("Failed to record turn start", { narratorId, error: String(error) });
+		return null;
+	}
+	return rememberTurn(narratorId, id, scheduledOrigin);
+}
+
+/** Record the restriction before a mixed request can emit a replayable tool call. */
+export async function restrictCrossRecallForTurn(
+	narratorId: string,
+	turnId: string | null,
+): Promise<void> {
+	const turn = activeTurns.get(narratorId);
+	if (!turn || turn.id !== turnId) throw new Error("Recall scope has no persisted current turn");
+	if (turn.crossRecallRestricted) return;
+	const usage = finalTurnUsage({ ...turn, crossRecallRestricted: true });
+	const changed =
+		database.activeDatabaseBackend === "postgres"
+			? (
+					await postgresTurnDb()
+						.update(pgTurns)
+						.set({ usageJson: usage })
+						.where(
+							and(
+								eq(pgTurns.id, turn.id),
+								eq(pgTurns.narratorId, narratorId),
+								eq(pgTurns.status, "running"),
+							),
+						)
+						.returning({ id: pgTurns.id })
+				).length
+			: database.db
+					.update(narratorTurns)
+					.set({ usageJson: usage })
+					.where(
+						and(
+							eq(narratorTurns.id, turn.id),
+							eq(narratorTurns.narratorId, narratorId),
+							eq(narratorTurns.status, "running"),
+						),
+					)
+					.returning({ id: narratorTurns.id })
+					.all().length;
+	if (changed !== 1) throw new Error("Recall scope lost its persisted current turn");
+	turn.crossRecallRestricted = true;
+}
+
+/** Read the exact persisted message → turn association, rather than inferring it from history. */
+export async function readRecallTurnScope(narratorId: string, messageId: string) {
+	const options = {
+		executionPolicy: "worker-required" as const,
+		maxRows: 1,
+		timeoutMs: 5000,
+		diagnosticSource: "narrator.turn-origin",
+	};
+	const row =
+		database.activeDatabaseBackend === "postgres"
+			? await readQueryFirst(
+					postgresTurnDb()
+						.select({ usage: pgTurns.usageJson })
+						.from(pgMessages)
+						.innerJoin(pgTurns, eq(pgTurns.id, pgMessages.turnId))
+						.where(
+							and(
+								eq(pgMessages.id, messageId),
+								eq(pgMessages.narratorId, narratorId),
+								eq(pgTurns.narratorId, narratorId),
+							),
+						)
+						.limit(1),
+					options,
+				)
+			: await readQueryFirst(
+					database.db
+						.select({ usage: narratorTurns.usageJson })
+						.from(narratorMessages)
+						.innerJoin(narratorTurns, eq(narratorTurns.id, narratorMessages.turnId))
+						.where(
+							and(
+								eq(narratorMessages.id, messageId),
+								eq(narratorMessages.narratorId, narratorId),
+								eq(narratorTurns.narratorId, narratorId),
+							),
+						)
+						.limit(1),
+					options,
+				);
+	const usage = row?.usage as Record<string, unknown> | null | undefined;
+	return {
+		scheduled: scheduledTurnOrigin(usage),
+		restricted: usage?.$crossRecallRestricted === true,
+	};
+}
+
+export async function readScheduledTurnOrigin(narratorId: string, messageId: string) {
+	return (await readRecallTurnScope(narratorId, messageId)).scheduled;
 }
 
 /** Count one provider request of the narrator's running turn, with its usage. */
@@ -111,7 +333,11 @@ export function recordTurnStep(
 	const turn = activeTurns.get(narratorId);
 	if (!turn) return;
 	turn.steps++;
-	const key = model ?? "unknown";
+	// This name is reserved for server provenance, not a model's usage entry.
+	const key =
+		model === "$scheduledRun" || model === "$crossRecallRestricted"
+			? "unknown"
+			: (model ?? "unknown");
 	const total = turn.usage.get(key) ?? {
 		requests: 0,
 		inputTokens: 0,
@@ -135,16 +361,19 @@ export function recordTurnToolCall(narratorId: string): void {
 	if (turn) turn.toolCalls++;
 }
 
-/** Close a run with its outcome; a no-op unless `turnId` is the narrator's running turn. */
-export function endTurn(
-	narratorId: string,
-	turnId: string | null,
-	outcome: { status: TurnStatus; stopReason: string },
-): void {
+function takeTurn(narratorId: string, turnId: string | null): ActiveTurn | undefined {
 	const turn = activeTurns.get(narratorId);
 	if (!turn || turn.id !== turnId) return;
 	activeTurns.delete(narratorId);
+	return turn;
+}
+
+/** Close a run with its outcome; a no-op unless `turnId` is the narrator's running turn. */
+export function endTurn(narratorId: string, turnId: string | null, outcome: TurnOutcome): void {
+	const turn = takeTurn(narratorId, turnId);
+	if (!turn) return;
 	try {
+		const usage = finalTurnUsage(turn);
 		database.sqlite
 			.prepare(
 				`UPDATE narrator_turns SET status = ?, stop_reason = ?, ended_at = ?, step_count = ?,
@@ -157,8 +386,40 @@ export function endTurn(
 				new Date().toISOString(),
 				turn.steps,
 				turn.toolCalls,
-				turn.usage.size ? JSON.stringify(Object.fromEntries(turn.usage)) : null,
+				usage ? JSON.stringify(usage) : null,
 				turn.id,
+			);
+	} catch (error) {
+		logger.warn("Failed to record turn end", { narratorId, error: String(error) });
+	}
+}
+
+/** Close a runtime turn on its active backend, retaining provenance beside the usage counters. */
+export async function endTurnForRuntime(
+	narratorId: string,
+	turnId: string | null,
+	outcome: TurnOutcome,
+): Promise<void> {
+	if (database.activeDatabaseBackend !== "postgres") return endTurn(narratorId, turnId, outcome);
+	const turn = takeTurn(narratorId, turnId);
+	if (!turn) return;
+	try {
+		await postgresTurnDb()
+			.update(pgTurns)
+			.set({
+				status: outcome.status,
+				stopReason: outcome.stopReason,
+				endedAt: new Date().toISOString(),
+				stepCount: turn.steps,
+				toolCallCount: turn.toolCalls,
+				usageJson: finalTurnUsage(turn),
+			})
+			.where(
+				and(
+					eq(pgTurns.id, turn.id),
+					eq(pgTurns.narratorId, narratorId),
+					eq(pgTurns.status, "running"),
+				),
 			);
 	} catch (error) {
 		logger.warn("Failed to record turn end", { narratorId, error: String(error) });

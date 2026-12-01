@@ -5385,16 +5385,21 @@ async function* agentLoopInMetadataSnapshot(
 							);
 						}
 					}
+					const questionReceipts = config.getQuestionModelReceipts?.() ?? [];
 					const questionInput = projectQuestionModelInput(
 						hostHistory ?? (await projectRows(requestRows())),
 						requestContent,
 						[],
-						config.getQuestionModelReceipts?.() ?? [],
+						questionReceipts,
 					);
 					// This is adoption by the recipient loop, not persistence, wake admission,
 					// or upstream response success. An interrupted/preparation-failed pass never
 					// reaches it. Receipt failures cannot retract input or cause redelivery.
 					if (!attemptAbort.signal.aborted) {
+						// Authority checks are not acknowledgement callbacks: a failed check
+						// must prevent this provider request rather than be logged and ignored.
+						await config.beforeQuestionModelInput?.(questionInput.answerEventIds);
+						attemptAbort.signal.throwIfAborted();
 						const callbacks = pendingInputConsumptions.splice(0);
 						callbacks.unshift(() =>
 							config.onModelInputConsumed?.(

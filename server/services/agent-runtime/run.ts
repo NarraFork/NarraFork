@@ -88,6 +88,14 @@ export interface StartNarratorRunRequest {
 	 * related session.
 	 */
 	principal?: string | null;
+	/** Host-only origin supplied by the scheduled task dispatch. */
+	scheduledTaskId?: string;
+	/** Restored from the exact mixed-answer turn on host-controlled replay. */
+	crossRecallRestricted?: boolean;
+	/** Host-driven wake of the same session, not a new human turn. */
+	preserveScheduledOrigin?: boolean;
+	/** Host-owned classification of genuinely new human input, never a replay. */
+	freshHumanInput?: boolean;
 	/**
 	 * Register a NEW logical run with these relationships. Omitted: a run that delivers
 	 * somewhere (the session's last registered destination) continues to owe its result
@@ -236,9 +244,26 @@ async function prepareLogicalRun(
 	principal: string | null,
 ): Promise<{ binding: RuntimeRunBinding; publicationRun?: PublicationRun }> {
 	const deliverTo = req.binding ? req.binding.deliverTo : runDeliverToOf(row);
+	// Recovery and automatic wake keep the run's origin. Later runs on a scheduled
+	// worker still deliver into that delegation, not into an independent human session.
+	const scheduledTaskId =
+		req.scheduledTaskId ??
+		req.binding?.scheduledTaskId ??
+		(!req.freshHumanInput &&
+		(req.recovered || req.preserveScheduledOrigin || row.type === "subagent")
+			? readRuntimeRegistrationColumn(row.runtimeRegistrationJson)?.run?.scheduledTaskId
+			: undefined);
+	const crossRecallRestricted =
+		req.crossRecallRestricted ||
+		req.binding?.crossRecallRestricted ||
+		(!req.freshHumanInput &&
+			row.type === "subagent" &&
+			readRuntimeRegistrationColumn(row.runtimeRegistrationJson)?.run?.crossRecallRestricted);
 	// A result destination is optional; every run registers the same durable facts.
 	const binding: RunBindingInput = {
 		...req.binding,
+		...(scheduledTaskId ? { scheduledTaskId } : {}),
+		...(crossRecallRestricted ? { crossRecallRestricted: true } : {}),
 		...(deliverTo ? { deliverTo } : {}),
 		principal: { userId: principal },
 	};
@@ -817,6 +842,7 @@ async function executeRun(
 			// Arbitrate again before claiming terminal delivery, without an intervening await.
 			while (
 				!outcome.freshInput &&
+				!outcome.separateHumanInput &&
 				getRunHold(id) &&
 				!getRunHold(id)?.released &&
 				!run.cancel.signal.aborted
@@ -831,6 +857,7 @@ async function executeRun(
 			// produced its result yet: it waits for that work to wake it and continues.
 			if (
 				!outcome.freshInput &&
+				!outcome.separateHumanInput &&
 				deliverTo &&
 				req.deliver !== false &&
 				outcome.allowInboxWake === true &&
@@ -860,6 +887,10 @@ async function executeRun(
 			active._currentUserId = run.principal ?? null;
 			const input = await sessionModule.prepareQueuedRunInput(active, owner, run);
 			outcome.freshInput = false;
+			if (input && "separateHumanInput" in input) {
+				outcome.separateHumanInput = true;
+				break;
+			}
 			// Withdrawn input and terminal control commands do not execute a model pass.
 			if (input)
 				outcome = await runAgentLoopUnlocked(
@@ -872,6 +903,7 @@ async function executeRun(
 					input.media,
 				);
 		}
+		if (outcome.separateHumanInput) active._resumeBufferedAfterLoop = true;
 		allowInboxWake = outcome.allowInboxWake === true;
 		finished = true;
 		return await finishRun(id, run, deliverTo, publicationRun, { ...outcome, delegated }, req);
@@ -1032,6 +1064,7 @@ interface RunOutcome {
 	allowInboxWake?: boolean;
 	/** The mailbox head needs the normal fresh-session input preparation. */
 	freshInput?: boolean;
+	separateHumanInput?: boolean;
 	/** Immutable classification when recovery observes an already committed terminal. */
 	committedEvent?: "completed" | "failed" | "timed_out" | "cancelled";
 	/** The outline task the session was sent to do (outline P2 PR 9a): see `delegatedDelivery`. */

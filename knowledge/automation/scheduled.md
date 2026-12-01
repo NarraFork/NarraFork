@@ -6,6 +6,8 @@ anchors:
   - server/services/scheduled-task-service.ts
   - server/services/scheduled-task-scheduler.ts
   - server/services/scheduled-task-cleanup.ts
+  - server/services/__tests__/scheduled-recall.test.ts
+  - server/services/__tests__/scheduled-recall-provenance.test.ts
   - server/routes/scheduled-tasks.ts
   - server/db/schema.ts
   - frontend/hooks/useScheduledTasks.ts
@@ -31,7 +33,7 @@ keywords:
   - runContext
   - 定时
 status: draft
-verified_at: b32cbeb47a03646544a39986dbca4282162d63e4
+verified_at: bfb98e4e0f19a78da8783b49c444eae13e857448
 ---
 # 定时任务
 
@@ -47,7 +49,9 @@ verified_at: b32cbeb47a03646544a39986dbca4282162d63e4
 - `update` 只在 cron、时区或 `enabled` 变了时才写 `nextRunAt`，否则不写，避免拿 Worker 读到的旧值盖掉运行的认领（`update`）。
 - “成功”仅表示已派发，不代表 loop 结束；目标叙述者已在运行则记 `skipped`；project 模式缺 projectId 或项目不存在也是 `skipped`（`launchNarrator`）。
 - 断路器：同一任务连续失败 5 次自动置 `enabled=false`；计数在内存中，重启清零（`CIRCUIT_BREAKER_THRESHOLD`）。
-- 运行身份是创建者，按其当前角色实时判定权限；无创建者则按最小权限（`principalForTask`）。reuse 模式只在叙述者对该身份可写且未归档时复用，否则新建。
+- 运行身份是创建者，按其当前角色实时判定权限；无创建者则按最小权限（`principalForTask`）。reuse 模式只在叙述者对该身份可写且未归档时复用，否则新建。派发通过[持久收件箱](../narrator/runtime/mailbox.md)携带宿主任务 ID，由新运行登记为受信绑定，随 Agent 委派与恢复传递，不把提示词或会话标签当作数据授权。异步提问的空闲唤醒从原提问工具调用复核任务和主体（见[提问与计划模式](../narrator/questions-plan.md)），不借答复者或最新运行的身份。
+- 无人值守回顾：在项目或全局的可选工具设置把 Recall 配为 `auto`（首轮经 `ToolSearch` 加载）或 `resident`（直接调用），不改变默认 `manual` 或覆盖禁用、能力上限及审批。任务配置确保目标是创建者持有且未分享的私有会话；能写共享会话不等于能在其中保存跨会话证据。用 `Recall.list_conversations` 按标题和创建时间查找并逐页续读，再按返回的 `narrator_id` 读取；内置子代理权限不变，未配置 Recall 的子代理由私有父会话提供必要证据。
+- PostgreSQL 的队列回执、精确回合来源和 Recall 权限/发现查询有独立支持；这不代表 PostgreSQL 上已支持完整调度运行，调度服务与编排器仍有 SQLite 同步写入路径。
 - 运行历史按 `createdAt` 游标分页（`LIMIT n+1`，不做 COUNT）；列表最多 500 条（`listRuns`、`LIST_MAX`）。
 - 清理策略是任务级、需显式开启的破坏性保留；每次运行结束后尝试清理，失败只告警；设置 `cleanupPolicy` 与手动 `POST /:id/cleanup` 仅限创建者或管理员（`routes/scheduled-tasks.ts`、`scheduled-task-cleanup.ts`，每次扫描根上限 `TASK_CLEANUP_ROOT_LIMIT=10`）。
 - 路由 `/api/scheduled-tasks`：列表、读取、创建、更新、`/toggle`、`/run`、`/runs`、`/cleanup`、删除。

@@ -1414,6 +1414,8 @@ async function executeToolUntraced(
 			runtimePolicy: config.runtimePolicy,
 			bot: config.bot,
 			userId: config.userId,
+			scheduledTaskId: config.scheduledTaskId,
+			crossRecallRestricted: config.isCrossRecallRestricted?.(),
 			projectId: config.projectId,
 			requestPermission: (toolName, input, toolUseId) =>
 				config.permissionHandler(toolName, input, toolUseId, {

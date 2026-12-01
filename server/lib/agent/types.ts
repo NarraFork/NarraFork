@@ -175,6 +175,10 @@ export interface ToolContext {
 	 * NarraFork narrators have no fixed owner, so authority is per-trigger, not per-narrator.
 	 */
 	userId?: string | null;
+	/** Scheduled origin captured by the host run binding, not by model input. */
+	scheduledTaskId?: string;
+	/** Host-enforced, scoped to Recall rather than changing other tool authority. */
+	crossRecallRestricted?: boolean;
 	/**
 	 * Project the narrator belongs to. Scopes knowledge search/read to this
 	 * project's collections + global ones (cross-project isolation).
@@ -1123,6 +1127,10 @@ export interface AgentConfig {
 	skillScopeKey?: string;
 	/** User who triggered this loop turn — flows into ToolContext.userId for knowledge ACL. */
 	userId?: string | null;
+	/** Scheduled origin captured by the host run binding, not by model input. */
+	scheduledTaskId?: string;
+	/** Evaluated after the model request's exact answer receipts have been adopted. */
+	isCrossRecallRestricted?: () => boolean;
 	/** Project this narrator belongs to — scopes knowledge injection to this project + global. */
 	projectId?: string | null;
 	/**
@@ -1351,8 +1359,10 @@ export interface AgentConfig {
 		content: string,
 		questionAnswerEventIds?: ReadonlySet<string>,
 	) => void;
+	/** Fail-closed host check of the answer receipts actually supplied to this request. */
+	beforeQuestionModelInput?: (answerEventIds: ReadonlySet<string>) => Promise<void>;
 	/** Authenticated receipt candidates, checked against the actual supplied model input. */
-	getQuestionModelReceipts?: () => readonly { id: string; text: string }[];
+	getQuestionModelReceipts?: () => readonly import("./question-model-input").QuestionModelReceipt[];
 	/**
 	 * Persist a reminder the LOOP itself produced as its own message row.
 	 *

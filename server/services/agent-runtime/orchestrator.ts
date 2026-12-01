@@ -129,6 +129,7 @@ import {
 	cleanupBufferedTextFilesAsync,
 	getBufferedMessagesAsync,
 	mailboxInputRequiresFreshTurn,
+	mailboxStartsHumanTurn,
 	projectMailboxUserMessage,
 	restoreBufferedMessage,
 	takeBufferedMessageForIndependentCommand,
@@ -196,6 +197,7 @@ import {
 	parseQueuedGoalCommand,
 	parseQueuedNewCommand,
 	prepareOutlineRun,
+	questionAnswersMatchRecallScope,
 	rearmCutInSoftStopBeforeContinuing,
 	resolveRuntimeReasoningEffort,
 	resolveSessionDevices,
@@ -228,7 +230,11 @@ import {
 import { clearAliasRegistry, clearTeamFileChanges } from "../narrator-subagent";
 import { generateAndSetTitle } from "../narrator-title";
 import { abandonSessionTreeSnapshots } from "../narrator-tree-snapshot-hooks";
-import { endTurn, startTurn } from "../narrator-turns";
+import {
+	endTurnForRuntime,
+	restrictCrossRecallForTurn,
+	startTurnForRuntime,
+} from "../narrator-turns";
 import { assertOAuthNarratorRuntimeActive } from "../oauth-narrator-runtime-policy";
 import {
 	keepOutlineTaskLeases,
@@ -431,6 +437,7 @@ export async function runAgentLoopUnlocked(
 	let continuationStopNote: string | null = null;
 	let abortedBeforeCleanup: boolean | undefined;
 	let freshInput = false;
+	let separateHumanInput = false;
 	// A person's message started this run or joined it (outline: such a run keeps the session's
 	// unfinished team tasks for a while; one the system started gives them back when it ends).
 	// Said by the run's entry point, never read off the input (a Retry or a Continue carries no
@@ -531,6 +538,20 @@ export async function runAgentLoopUnlocked(
 	let deliverTo: RunDeliverTo | undefined;
 	let placement: { parentNarratorId: string; parentToolUseId: string } | undefined;
 	let messageWriters = createRuntimeMessageWriters();
+	let turnId: string | null;
+	const restrictRecall = async () => {
+		const logicalRunId = run?.binding?.logicalRunId;
+		if (!run || !logicalRunId || !owner.isCurrent())
+			throw new Error("Recall scope lost its current logical run");
+		if (!run.binding?.crossRecallRestricted) {
+			const { restrictCrossRecallForLogicalRun } = await import("../narrator-runtime-registration");
+			await restrictCrossRecallForLogicalRun(narratorId, logicalRunId);
+			if (!owner.isCurrent() || run.binding?.logicalRunId !== logicalRunId)
+				throw new Error("Recall scope changed before model input");
+			run.binding = { ...run.binding, crossRecallRestricted: true };
+		}
+		await restrictCrossRecallForTurn(narratorId, turnId);
+	};
 	const checkpointParentId = () => (run?.waiter ? run.deliverTo?.narratorId : undefined);
 	try {
 		unregisterUpdateLoop = registerNarratorLoop(narratorId, locale, {
@@ -560,6 +581,17 @@ export async function runAgentLoopUnlocked(
 			? { parentNarratorId: deliverTo.narratorId, parentToolUseId: deliverTo.toolUseId }
 			: undefined;
 		messageWriters = createRuntimeMessageWriters(placement?.parentToolUseId);
+		// Envelopes link to their exact host-recorded turn, including scheduler scope on replay.
+		const scheduledTaskId = run?.binding?.scheduledTaskId;
+		if (scheduledTaskId && !run?.logicalRunId) throw new Error("Scheduled turn has no logical run");
+		turnId = await startTurnForRuntime(
+			narratorId,
+			scheduledTaskId && run?.logicalRunId
+				? { taskId: scheduledTaskId, logicalRunId: run.logicalRunId, userId: run.principal ?? null }
+				: undefined,
+		);
+		if (scheduledTaskId && !turnId) throw new Error("Scheduled turn origin could not be persisted");
+		if (run?.binding?.crossRecallRestricted) await restrictRecall();
 	} catch (error) {
 		if (owner.isCurrent()) {
 			active._loopRunning = false;
@@ -568,9 +600,6 @@ export async function runAgentLoopUnlocked(
 		unregisterUpdateLoop();
 		throw error;
 	}
-	// One run, one `narrator_turns` row; envelopes written from here carry its id.
-	const turnId = startTurn(narratorId);
-
 	// One continuation decision for every session. Placement affects only the saved
 	// transcript and the explanation attached to the delivered result, never its budget.
 	const continueForSpec = async (cause: "spec" | "maxTurns", suppressed: boolean) => {
@@ -695,12 +724,18 @@ export async function runAgentLoopUnlocked(
 					(active._bufferSoftStopTaken && bufferedRowMode(candidate) === "turn")
 				)
 					return false;
+				if (run?.binding?.scheduledTaskId && mailboxStartsHumanTurn(candidate)) {
+					separateHumanInput = true;
+					return false;
+				}
 				// A blocked ordinary next step must not end unfinished recovery
 				// merely because its later execution needs a fresh owner/model.
 				requiresFreshTurn = mailboxInputRequiresFreshTurn(candidate);
 				return !requiresFreshTurn;
 			});
 		});
+		// A new human turn cannot run inside the scheduler's registered identity.
+		if (separateHumanInput) return "break";
 		// Let the finalizer restore the previous model and release its epoch first.
 		if (requiresFreshTurn) {
 			if (run && getRunHold(narratorId) && !getRunHold(narratorId)?.released) freshInput = true;
@@ -1391,6 +1426,31 @@ export async function runAgentLoopUnlocked(
 				const outlinePlan = outlinePlanView
 					? { root: outlinePlanView.root, relaxed: relaxedPlan }
 					: undefined;
+				let scheduledRecallHint: string | undefined;
+				if (run?.binding?.scheduledTaskId) {
+					// The prefix builder runs after the current request's tool refresh. Use
+					// the same visibility filter and live loading, not stale epoch declarations.
+					const canDeclare = (name: string) =>
+						toolCandidates.some((tool) => tool.name === name && requestToolAllowed(tool, model));
+					try {
+						const { getScheduledRecallHint } = await import("../tool-loading-service");
+						scheduledRecallHint = await getScheduledRecallHint({
+							projectId: active._projectId ?? null,
+							locale,
+							canDeclare,
+							canCall: (name) =>
+								canDeclare(name) &&
+								(!managedOptionalTools.has(name) || active._enabledOptionalTools.has(name)),
+							signal: active.abortController.signal,
+						});
+					} catch (error) {
+						active.abortController.signal.throwIfAborted();
+						logger.warn("Failed to prepare scheduled Recall guidance", {
+							narratorId,
+							error: String(error),
+						});
+					}
+				}
 				const built = await buildSystemPrompt(
 					{
 						systemPrompt: currentOAuth
@@ -1463,6 +1523,7 @@ export async function runAgentLoopUnlocked(
 							shouldUseNativeSearch(model.provider, model.model)
 								? "Use the provider-native web_search capability for web searches."
 								: `Function WebSearch channel available: ${hasUsableFunctionSearchChannelFor(model.provider)}.`,
+							scheduledRecallHint,
 							pendingQuestionHint,
 						]
 							.filter(Boolean)
@@ -1590,7 +1651,9 @@ export async function runAgentLoopUnlocked(
 
 			historyPreparation.finish();
 			const receipts = questionModelReceipts(preparedHistory.modelMessages);
-			active._questionAnswerModelReceipts = new Map(receipts.map(({ id, text }) => [id, text]));
+			active._questionAnswerModelReceipts = new Map(
+				receipts.map((receipt) => [receipt.id, receipt]),
+			);
 			runState.firstPass = false;
 
 			const storeRuntimeCharacters = async (values: {
@@ -2099,6 +2162,8 @@ export async function runAgentLoopUnlocked(
 				projectGitPath: active._projectGitPath ?? undefined,
 				skillScopeKey: active._skillScopeKey ?? undefined,
 				userId: active._currentUserId ?? null,
+				scheduledTaskId: run?.binding?.scheduledTaskId,
+				isCrossRecallRestricted: () => run?.binding?.crossRecallRestricted === true,
 				projectId: oauthRuntime?.projectId ?? active._projectId ?? null,
 				// A pass owns its device identity; selection changes only affect the next pass.
 				defaultDeviceId: active._defaultDeviceId ?? null,
@@ -2223,7 +2288,17 @@ export async function runAgentLoopUnlocked(
 					clearBehaviorFenceEditGrant(narratorId);
 				},
 				getQuestionModelReceipts: () =>
-					Array.from(active._questionAnswerModelReceipts ?? [], ([id, text]) => ({ id, text })),
+					Array.from(active._questionAnswerModelReceipts?.values() ?? []),
+				beforeQuestionModelInput: async (answerEventIds) => {
+					if (run?.binding?.crossRecallRestricted) return;
+					const matches = await questionAnswersMatchRecallScope(
+						narratorId,
+						answerEventIds,
+						active._currentUserId ?? null,
+						run?.binding?.scheduledTaskId,
+					).catch(() => false);
+					if (!matches) await restrictRecall();
+				},
 				onModelInputConsumed: async (history, content, answerEventIds) => {
 					adoptedInput = { history, content };
 					lastModelInputWasMailbox =
@@ -2234,12 +2309,12 @@ export async function runAgentLoopUnlocked(
 					// DB presence and Await completion are only candidates. The loop
 					// confirms the IDs actually supplied after projection/compaction.
 					active._questionAnswerAdoptedMessageIds = new Set(answerEventIds);
-					for (const id of answerEventIds ?? [])
-						active._questionAnswerFallbackMessageIds?.delete(id);
 					await consumeQuestionAnswerModelReceipts(
 						narratorId,
 						active._questionAnswerAdoptedMessageIds,
 					);
+					for (const id of answerEventIds ?? [])
+						active._questionAnswerFallbackMessageIds?.delete(id);
 				},
 				getAfterToolsInjections: async () => {
 					const input = await drainInjectionsIntoHistory(active, locale, placement);
@@ -4013,7 +4088,7 @@ export async function runAgentLoopUnlocked(
 
 	const aborted =
 		runState.wasInterrupted || (abortedBeforeCleanup ?? active.abortController.signal.aborted);
-	endTurn(narratorId, turnId, {
+	await endTurnForRuntime(narratorId, turnId, {
 		status: aborted ? "interrupted" : runState.hadError ? "failed" : "completed",
 		stopReason: aborted
 			? "user_interrupt"
@@ -4052,6 +4127,7 @@ export async function runAgentLoopUnlocked(
 		started: true,
 		allowInboxWake: !runState.hadError && !aborted,
 		freshInput,
+		separateHumanInput,
 		terminalStatus,
 		finalText,
 		hasError: runState.hadError,

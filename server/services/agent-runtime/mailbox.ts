@@ -15,6 +15,7 @@ import {
 	boundedError,
 	boundedJson,
 	mailboxDedupeKey,
+	mailboxInputSourceKey,
 	pointer,
 	recipientDeletedReceiptPatch,
 	semanticEditReceiptPatch,
@@ -274,7 +275,7 @@ export function createMailboxStore(db: RuntimeDb) {
 				sourceNarratorId: input.kind === "agent_message" ? input.sourceNarratorId : null,
 				sourceToolCallId: input.kind === "agent_message" ? input.sourceToolCallId : null,
 				sourceAttempt: input.kind === "agent_message" ? input.sourceAttempt : null,
-				sourceKey: input.kind !== "user_input" ? input.sourceKey : input.requestKey,
+				sourceKey: mailboxInputSourceKey(input),
 				...sizes,
 				projectedByteSize: input.projectedByteSize,
 				arrivalSeq,
@@ -688,6 +689,52 @@ export function createMailboxStore(db: RuntimeDb) {
 					if (bytes >= Math.min(budget.bytes ?? L.batchBytes, L.batchBytes)) break;
 				}
 				return claimed;
+			});
+		},
+		/** The model already received an answer from its canonical history row. The
+		 * notice is only a wake signal, so acknowledge it without claiming unrelated work. */
+		adoptPersistedQuestionAnswer(narratorId: string, messageId: string, refId: string) {
+			return runAtomicWrite(db, "mailbox.adoptPersistedQuestionAnswer", (tx) => {
+				const at = now();
+				const ref = tx
+					.update(narratorMessageRefs)
+					.set({ injectionConsumedAt: new Date(at) })
+					.where(
+						and(
+							eq(narratorMessageRefs.id, refId),
+							eq(narratorMessageRefs.narratorId, narratorId),
+							eq(narratorMessageRefs.messageId, messageId),
+							isNull(narratorMessageRefs.injectionConsumedAt),
+						),
+					)
+					.returning({ id: narratorMessageRefs.id })
+					.get();
+				if (!ref) return;
+				tx.update(mailbox)
+					.set({
+						...releasedPayload,
+						state: "materialized",
+						recipientRefId: ref.id,
+						currentMessageId: messageId,
+						adoptedAt: at,
+						adoptedRevision: sql`${mailbox.contentRevision}`,
+						currentAdoptedAt: at,
+						currentAdoptedRevision: sql`${mailbox.contentRevision}`,
+						currentRevision: sql`${mailbox.contentRevision}`,
+						updatedAt: at,
+					})
+					.where(
+						and(
+							eq(mailbox.narratorId, narratorId),
+							eq(mailbox.sourceKey, `question-answer:${messageId}`),
+							eq(mailbox.recipientMessageId, messageId),
+							eq(mailbox.kind, "task_notice"),
+							eq(mailbox.state, "queued"),
+							eq(mailbox.receiptDisposition, "active"),
+							isNull(mailbox.currentAdoptedAt),
+						),
+					)
+					.run();
 			});
 		},
 		materialize(claim: MailboxClaim, materializer: Materializer) {

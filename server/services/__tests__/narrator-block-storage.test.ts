@@ -300,6 +300,29 @@ describe("narrator turns", () => {
 		expect(envelope(idle.id).turnId).toBeNull();
 	});
 
+	test("runtime turns resolve only the exact durable scheduled origin through the SQLite worker", async () => {
+		const older = await narratorStore.appendInput("n1", "older input");
+		const input = await narratorStore.appendInput("n1", "scheduled input");
+		const origin = { taskId: "task-1", logicalRunId: "run-1", userId: null };
+		const id = await turns.startTurnForRuntime("n1", origin);
+		expect(id).toBeString();
+		expect(envelope(input.id).turnId).toBe(id);
+		expect(await turns.readScheduledTurnOrigin("n1", input.id)).toEqual(origin);
+		expect(await turns.readScheduledTurnOrigin("n1", older.id)).toBeUndefined();
+		expect(await turns.readScheduledTurnOrigin("n2", input.id)).toBeUndefined();
+		const step = await narratorStore.openStep("n1", { uuid: "origin-step", session_id: "s" });
+		turns.recordTurnStep("n1", "model", { inputTokens: 1 });
+		await turns.endTurnForRuntime("n1", id, { status: "completed", stopReason: "end_turn" });
+		expect(await turns.readScheduledTurnOrigin("n1", step.id)).toEqual(origin);
+
+		const human = await narratorStore.appendInput("n1", "human input");
+		const ordinary = await turns.startTurnForRuntime("n1");
+		expect(ordinary).toBeString();
+		await turns.endTurnForRuntime("n1", ordinary, { status: "completed", stopReason: "end_turn" });
+		expect(await turns.readScheduledTurnOrigin("n1", human.id)).toBeUndefined();
+		expect(await turns.readScheduledTurnOrigin("n1", step.id)).toEqual(origin);
+	});
+
 	test("a run cut off by a restart ends interrupted", async () => {
 		const turnId = turns.startTurn("n1");
 		expect(turns.recoverInterruptedTurns()).toBe(1);
