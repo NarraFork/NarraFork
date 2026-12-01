@@ -81,6 +81,7 @@ import {
 	safeAreaDrawerHeaderHeight,
 	safeAreaDrawerHeaderPaddingTop,
 } from "../../lib/safe-area";
+import { isTeamArrival, teamArrivalState } from "../../lib/team-session-link";
 import { useWcoTitlebarRows } from "../../lib/wco-titlebar";
 
 export const Route = createFileRoute("/narrators/$narratorId")({
@@ -204,10 +205,13 @@ function NarratorDetailPage() {
 	const teamProjectId = teamOpenRequest && search?.project != null ? String(search.project) : null;
 	// Arriving at a team is visiting the team, not the coordinator's session: no session tab is
 	// recorded (the team tab is the bookmark; a session tab would also make its holder a recipient
-	// of the coordinator's alerts). Decided once per session opened, as the parameter is dropped.
-	const [teamArrival, setTeamArrival] = useState({ narratorId, team: teamOpenRequest });
-	if (teamArrival.narratorId !== narratorId) setTeamArrival({ narratorId, team: teamOpenRequest });
-	const arrivedAtTeam = teamArrival.narratorId === narratorId ? teamArrival.team : teamOpenRequest;
+	// of the coordinator's alerts). Decided once per session opened, as the parameter is dropped;
+	// the entry it is dropped from keeps the visit in its history state, so a reload of it (or Back
+	// to it) is still the team visit, while a separate navigation to the session is not.
+	const teamArrivalNow = isTeamArrival(narratorId, search, location.state);
+	const [teamArrival, setTeamArrival] = useState({ narratorId, team: teamArrivalNow });
+	if (teamArrival.narratorId !== narratorId) setTeamArrival({ narratorId, team: teamArrivalNow });
+	const arrivedAtTeam = teamArrival.narratorId === narratorId ? teamArrival.team : teamArrivalNow;
 	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
 	const legacyParentNarratorId = (narrator as any)?.parentNarratorId as string | null | undefined;
 	// Authorized navigation-only metadata never triggers parent detail/Git discovery.
@@ -448,6 +452,8 @@ function NarratorDetailPage() {
 				return rest;
 			},
 			hash: location.hash || undefined,
+			// The entry stays the team visit across a reload (see `teamArrival` above).
+			state: (previous) => teamArrivalState(previous, narratorId),
 			replace: true,
 		});
 	}, [navigate, narratorId, location.hash]);

@@ -2,7 +2,7 @@ import { useMobileViewport } from "@frontend/hooks/useMobileViewport";
 import { REMOTE_BUILD } from "@frontend/lib/build-target";
 import { formatCompactNumber } from "@frontend/lib/compact-number";
 import { narratorColumnPlaceholderStyle } from "@frontend/lib/narrator-content-column";
-import { teamSessionLocation } from "@frontend/lib/team-session-link";
+import { teamUpgradeLocation } from "@frontend/lib/team-session-link";
 import {
 	ActionIcon,
 	Badge,
@@ -43,7 +43,7 @@ import {
 	IconX,
 } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { resolveSwipeAnchorOffScreen } from "../../hooks/scroll-parent";
@@ -324,6 +324,7 @@ function NarratorPanelBody({
 	onToggleSpecPanel,
 }: Omit<NarratorPanelProps, "compact">) {
 	const navigate = useNavigate();
+	const router = useRouter();
 	const fileDrawerVisible = useNarratorPanelVisible();
 	const { data: fetchedNarrator } = useNarrator(narratorId);
 	const preloadStateRef = useRef({ narratorId, detailReady: !!fetchedNarrator });
@@ -3256,8 +3257,11 @@ function NarratorPanelBody({
 							onClose={() => setUpgradeToTeamOpen(false)}
 							onUpgraded={(team) => {
 								setUpgradeToTeamOpen(false);
-								// Stays on the session: its team column opens (`?team=open`).
-								void navigate(teamSessionLocation(team.id, team.projectId));
+								// Stays on the session: its team column opens (`?team=open`). On its own page
+								// in place (replace), so Back leaves the session; from a workspace, a push.
+								void navigate(
+									teamUpgradeLocation(team.id, team.projectId, router.state.location.pathname),
+								);
 							}}
 						/>
 					)}

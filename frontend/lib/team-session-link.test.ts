@@ -9,10 +9,13 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import {
+	isTeamArrival,
+	teamArrivalState,
 	teamSessionHref,
 	teamSessionLocation,
 	teamSessionPath,
 	teamSessionSearch,
+	teamUpgradeLocation,
 } from "./team-session-link";
 
 const frontend = join(import.meta.dir, "..");
@@ -29,6 +32,50 @@ describe("the link to a team", () => {
 		expect(teamSessionHref("coord", "proj")).toBe("/narrators/coord?team=open&project=proj");
 		expect(teamSessionHref("coord")).toBe("/narrators/coord?team=open");
 		expect(teamSessionPath("coord")).toBe("/narrators/coord");
+	});
+});
+
+describe("a team visit", () => {
+	test("is `?team=open`, or the entry it was replaced into, for that coordinator only", () => {
+		expect(isTeamArrival("coord", { team: "open" }, {})).toBe(true);
+		// The request consumed: the entry's state remembers it (a reload, Back to it).
+		const state = teamArrivalState({ key: "k", __TSR_index: 2 }, "coord");
+		expect(state).toEqual({ key: "k", __TSR_index: 2, teamArrival: "coord" });
+		expect(isTeamArrival("coord", {}, state)).toBe(true);
+		// A separate navigation to the session starts an entry without it; another session's mark
+		// is not this one's.
+		expect(isTeamArrival("coord", {}, {})).toBe(false);
+		expect(isTeamArrival("coord", undefined, undefined)).toBe(false);
+		expect(isTeamArrival("other", {}, state)).toBe(false);
+	});
+
+	test("the session page reads it and marks the entry when it drops `?team=open`", () => {
+		const route = read("routes/narrators/$narratorId.tsx");
+		expect(route).toContain("isTeamArrival(narratorId, search, location.state)");
+		expect(route).toMatch(
+			/const dropTeamOpenRequest = useCallback\(\(\) => \{[\s\S]*?state: \(previous\) => teamArrivalState\(previous, narratorId\),[\s\S]*?replace: true,/,
+		);
+	});
+});
+
+describe("after an upgrade to a team", () => {
+	test("on the session's own page the entry is replaced; from elsewhere it is a push", () => {
+		expect(teamUpgradeLocation("coord", "proj", "/narrators/coord")).toEqual({
+			...teamSessionLocation("coord", "proj"),
+			replace: true,
+		});
+		expect(teamUpgradeLocation("coord", "proj", "/workspaces/w1")).toEqual({
+			...teamSessionLocation("coord", "proj"),
+			replace: false,
+		});
+		expect(teamUpgradeLocation("coord", "proj", "/narrators/other").replace).toBe(false);
+	});
+
+	test("the session's upgrade dialog navigates with it, from the current path", () => {
+		const panel = read("components/narrator/NarratorPanel.tsx");
+		expect(panel).toMatch(
+			/onUpgraded=\{\(team\) => \{[\s\S]*?teamUpgradeLocation\(\s*team\.id,\s*team\.projectId,\s*router\.state\.location\.pathname,?\s*\)/,
+		);
 	});
 });
 

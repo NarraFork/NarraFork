@@ -16,7 +16,10 @@
  *     buttons, and the groups under it are left alone;
  *   - the retired team page URL redirects here (Back does not return to it); a coordinator that
  *     is gone or unreadable gets the team fallback with the way back to its project;
- *   - the sidebar's team tab opens this page with the team column and is the highlighted row.
+ *   - the sidebar's team tab opens this page with the team column and is the highlighted row; a
+ *     reload of that entry is still the team visit (no session tab is registered);
+ *   - upgrading a session on its own page opens the team column in place: one history entry, so
+ *     Back leaves the session.
  */
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync, mkdtempSync } from "node:fs";
@@ -34,7 +37,8 @@ import {
 	teamWorkItems,
 } from "../../../server/db/schema";
 import { generateId } from "../../../server/lib/id";
-import { upsertRecentTab } from "../../../server/services/recent-tabs-service";
+import { narratorService } from "../../../server/services/narrator-service";
+import { listAllRecentTabs, upsertRecentTab } from "../../../server/services/recent-tabs-service";
 import { initTeamRepo } from "../../../server/services/teams/__tests__/team-repo.fixture";
 import { createTeam } from "../../../server/services/teams/team-service";
 import { testEnvironment } from "../../../tests/preload";
@@ -56,8 +60,11 @@ let emptyTeamId: string;
 /** A team only the sidebar case opens (no other case records a session tab for it). */
 let tabTeamId: string;
 let projectId: string;
+/** An ordinary session of the project: the upgrade case makes it a team. */
+let soloSessionId: string;
 
 const LAST_WORDS = "TEAM_DOCK_LAST_WORDS";
+const SOLO_WORDS = "TEAM_DOCK_SOLO_WORDS";
 
 beforeAll(async () => {
 	if (!existsSync(executablePath)) throw new Error(`Chromium required: ${executablePath}`);
@@ -93,6 +100,18 @@ beforeAll(async () => {
 	tabTeamId = (
 		await createTeam({ projectId, name: "Pinned crew" }, { userId: fixture.userId, isAdmin: true })
 	).id;
+
+	soloSessionId = (
+		await narratorService.create({
+			title: "Solo fixer",
+			cwd: repo,
+			contextProjectId: projectId,
+			ownerUserId: fixture.userId,
+			visibility: "private",
+			writeAudience: "owner",
+		})
+	).id;
+	await narratorService.persistDisplayMessage(soloSessionId, `Working alone. ${SOLO_WORDS}`);
 
 	// The coordinator's conversation: a request, two Team calls, an answer, a review between.
 	let clock = Date.now() - 30 * 60_000;
@@ -735,8 +754,54 @@ test("the sidebar's team tab opens the coordinator's session with the team colum
 	);
 	await new Promise((resolve) => setTimeout(resolve, 1000));
 	expect(await page.$(`[data-tab-sort-id="narrator:${tabTeamId}"]`)).toBeNull();
+
+	// A reload of that entry (its URL is the plain session URL now) is still the team visit: the
+	// entry remembers it, so no session tab appears now either.
+	await new Promise((resolve) => setTimeout(resolve, 700));
+	await page.reload({ waitUntil: "domcontentloaded" });
+	await page.waitForSelector("[data-testid=team-work-panel]", { timeout: 30_000 });
+	await page.waitForSelector(row, { visible: true, timeout: 30_000 });
+	await new Promise((resolve) => setTimeout(resolve, 1500));
+	expect(await page.$(`[data-tab-sort-id="narrator:${tabTeamId}"]`)).toBeNull();
+	expect(
+		(await listAllRecentTabs(fixture.userId)).some(
+			(tab) => tab.type === "narrator" && tab.id === tabTeamId,
+		),
+	).toBe(false);
 	expect(errors).toEqual([]);
-}, 60_000);
+}, 90_000);
+
+test("upgrading a session on its own page opens the team column in place; Back leaves it", async () => {
+	const { page, errors } = await open(`/projects/${projectId}`);
+	await page.waitForSelector("[data-testid=project-page]", { timeout: 30_000 });
+	await page.goto(`${fixture.url}/narrators/${soloSessionId}`, { waitUntil: "domcontentloaded" });
+	await page.waitForFunction(
+		(words) => document.body.innerText.includes(words),
+		{
+			timeout: 30_000,
+		},
+		SOLO_WORDS,
+	);
+	const entries = await page.evaluate(() => history.length);
+	await tap(page, "[data-testid=narrator-toolbar-more]");
+	await tap(page, "[data-testid=narrator-upgrade-to-team]");
+	await tap(page, "[data-testid=upgrade-team-submit]");
+	await waitForTeamColumn(page, SOLO_WORDS);
+	await page.waitForFunction(
+		(id) => location.pathname === `/narrators/${id}` && location.search === "",
+		{ timeout: 10_000 },
+		soloSessionId,
+	);
+	// The session's entry became the team's: no second entry for the same session.
+	expect(await page.evaluate(() => history.length)).toBe(entries);
+	await page.goBack({ waitUntil: "domcontentloaded" });
+	await page.waitForFunction(
+		(id) => location.pathname === `/projects/${id}`,
+		{ timeout: 10_000 },
+		projectId,
+	);
+	expect(errors).toEqual([]);
+}, 90_000);
 
 test("disbanding from the badge's popover keeps the session and closes its team panels", async () => {
 	const { page, errors } = await open(`/narrators/${emptyTeamId}`);

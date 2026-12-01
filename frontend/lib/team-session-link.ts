@@ -9,6 +9,11 @@
  * the coordinator's page, and the redirect of the retired team page URL
  * `/projects/$projectId/teams/$teamId`.
  *
+ * Arriving at a team is visiting the team, not the coordinator's session (the session page
+ * registers no session tab for it). Once the page has consumed `?team=open` it marks the entry it
+ * replaced it with (`teamArrival` in the history state), so a reload of that entry, or Back to it,
+ * is still the team visit; a separate navigation to the session starts a fresh entry without it.
+ *
  * Dependency-free on purpose: the recent-tabs utilities and the window helpers import it.
  */
 
@@ -46,4 +51,41 @@ export function teamSessionHref(teamId: string, projectId?: string | null): stri
 /** The coordinator's session path: what the page shows, for matching the current location. */
 export function teamSessionPath(teamId: string): string {
 	return `/narrators/${encodeURIComponent(teamId)}`;
+}
+
+/**
+ * Whether the session page's current entry is a visit to the team `narratorId`: it asks for the
+ * team column (`?team=open`), or it is the entry that request was replaced into (its history
+ * state names this coordinator; see `teamArrivalState`).
+ */
+export function isTeamArrival(
+	narratorId: string,
+	search: { team?: unknown } | null | undefined,
+	state: { teamArrival?: unknown } | null | undefined,
+): boolean {
+	return search?.team === TEAM_OPEN_SEARCH_VALUE || state?.teamArrival === narratorId;
+}
+
+/** The history state for the entry `?team=open` is replaced into: it stays a team visit. */
+export function teamArrivalState<S extends object>(
+	state: S,
+	narratorId: string,
+): S & { teamArrival: string } {
+	return { ...state, teamArrival: narratorId };
+}
+
+/**
+ * Where an upgrade to a team goes: the session's team column. On the session's own page that is
+ * the same page, so the entry is replaced (Back then leaves the session, as before the upgrade);
+ * from another host (a workspace) the session page is a step forward that Back returns from.
+ */
+export function teamUpgradeLocation(
+	teamId: string,
+	projectId: string | null | undefined,
+	currentPathname: string,
+) {
+	return {
+		...teamSessionLocation(teamId, projectId),
+		replace: currentPathname === teamSessionPath(teamId),
+	};
 }
