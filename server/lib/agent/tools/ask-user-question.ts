@@ -429,7 +429,12 @@ async function submitAsyncQuestions(
 			questions: coerceAskQuestions(input.questions) as AsyncQuestionDefinition[],
 			context: typeof input.context === "string" ? input.context : null,
 			// ToolContext.userId is server-owned; the answerer's identity must never replace it.
-			executionPrincipal: { version: 1, userId: ctx.userId ?? null },
+			executionPrincipal: {
+				version: 1,
+				userId: ctx.userId ?? null,
+				...(ctx.scheduledTaskId ? { scheduledTaskId: ctx.scheduledTaskId } : {}),
+				...(ctx.crossRecallRestricted ? { crossRecallRestricted: true } : {}),
+			},
 			// `deferredByUser` is set by the permission gate when the user pressed "answer
 			// later" on a BLOCKING prompt. Recording that distinction matters for reading
 			// the history back: the agent did not choose to defer, the user did.

@@ -827,6 +827,11 @@ export const scheduledTaskService = {
 			undefined,
 			null,
 			{ origin: "system", originLabel: formatOriginLabel("scheduledTask", task.name) },
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			task.id,
 		);
 
 		return { status: "success", narratorId, reuseNarratorId: newReuseId };

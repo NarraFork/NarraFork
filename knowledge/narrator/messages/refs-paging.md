@@ -10,6 +10,7 @@ anchors:
   - server/services/narrator-status-version.ts
   - server/services/__tests__/narrator-persistence-background-attention.test.ts
   - server/services/narrator-turns.ts
+  - server/services/__tests__/narrator-block-storage.test.ts
   - server/services/narrator-turn-timing.ts
   - server/services/narrator-timeline.ts
   - server/services/narrator-export.ts
@@ -48,7 +49,7 @@ keywords:
   - partitionTimeline
   - resolveLazyLineage
 status: draft
-verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
+verified_at: bfb98e4e0f19a78da8783b49c444eae13e857448
 ---
 # 消息与引用
 
@@ -67,6 +68,9 @@ verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
 - 消息数：展示值来自精确引用数，详情数单个叙述者，列表只数当前页的 id（一条分组查询）；`narrators.message_count` 只是只增不减的上界，仅供 `sortBy=messageCount` 排序，不回填，更不能冒充 UI 精确计数（`narrator-message-count.ts`）。`readNarratorMessageRefCountSnapshot` 用 worker-required 的单 SQL 同时观察 `{version,count}`；精确版本缓存最多 256 个会话，旧的 number 返回 API 仍保留。
 - 状态帧计数（`narrator-status-version.ts:committedNarratorStatusPatch`）：提交投影内部取 `messageVersion`，不取上界 `messageCount` 列；按会话 id + 提交版本合并在途精确计数，settled 即删除在途项。只有 worker 快照版本与提交版本相等才附可选 `messageCount`；缺行、版本错配或读取失败省略字段，保留客户端原值，禁止回退主线程计数或上界列。完整 status/substatus 与 panel 快照共用此发布路径，list 快照不新增计数；内部 `messageVersion` 不进入状态帧。
 - 回合行：每次 run 一行 `narrator_turns`，开始时插入 `running`，结束时更新为 completed / interrupted / failed；步数、工具调用、用量只在内存累积，运行期间写入的信封带 `turn_id`（`narrator-turns.ts`）。回合暂停时长以 `turn_paused_ms:` / `turn_pause_started_ms:` 前缀的 substatus 标签记录（`narrator-turn-timing.ts`）。
+- 定时回合的来源不同于模型用量：`startTurnForRuntime` 写 `narrator_turns.usage_json.$scheduledRun`（任务 ID、逻辑运行 ID、执行用户），并在同一事务内关联本会话尚未归属的触发输入；`endTurnForRuntime` 写入用量时保留来源。SQLite 用本地同步短写事务；PostgreSQL 通过类型明确的 PG 连接委托命名异步事务段。精确来源读取在 SQLite 走读 Worker、在 PostgreSQL 走异步查询。
+- 模型采用混合或未验证的异步答复时，回合另记服务端 `$crossRecallRestricted`，保留回执与会话内 Recall；跨会话 Recall 限制随原回合重放，不能通过委派绕过。
+- 精确回放经原助手消息的 `turn_id` 查同会话回合，不从序号窗口或最新注册运行借身份。`narrator-block-storage.test.ts` 覆盖 SQLite Worker 路径及相邻消息、其他会话不能命中；见[中断与恢复](../recovery.md)。
 - 时间线（只读）：`GET /api/narrators/:id/timeline/turns`（最新在前，`before` 为 startedAt 游标，单页最多 50 回合）与 `GET /:id/timeline?turnId=`（缺省取最新回合）；每个 agent 每回合一条连续泳道，分段数上限 2000，每源行数 2000，泳道 16，每泳道子代理 20，深度 2；工具/模型耗时行走 worker 池，按 `(narrator_id, created_at)` 键集分页；大输入（> 16 KiB）不解析摘要。读权限在路由自带的闸门里检查（`narrator-timeline.ts`、`routes/narrator-timeline.ts`、`shared/narrator-timeline.ts:partitionTimeline`）。
 - 导出：`GET /api/narrators/:id/export`（Markdown 或 JSON，可选回合范围）流式分页输出，每页一条带索引的范围查询，字节预算由 SQL 强制；懒分叉的祖先历史用 `resolveLazyLineage` 联合读取，不触发回填写；每处截断都在输出里标注，JSON 以 `"complete": true` 收尾，没有它就是不完整（`narrator-export.ts`、`narrators.ts` 的 `/export`、`/export-turns`）。
 - 消息来源：`MessageOrigin` 为 user / system / assistant，`originLabel` 存 `sourceKey` 或 `sourceKey:detail` 的稳定机器标记（如 `autoContinuation`、`forkNarrator`、`agentMessage`），前端渲染时再走 i18n（`shared/message-origin.ts`）。

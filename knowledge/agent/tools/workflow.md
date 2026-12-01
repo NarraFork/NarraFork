@@ -13,6 +13,7 @@ anchors:
   - server/lib/agent/tools/switch-device.ts
   - server/lib/agent/tools/recall.ts
   - server/lib/agent/tools/recall-schema.ts
+  - server/lib/agent/tools/__tests__/recall-schema.test.ts
   - server/lib/recall-contract.ts
   - server/services/search/recall-store.ts
   - server/lib/db-worker/recall-reader.ts
@@ -70,8 +71,9 @@ verified_at: f9721f2d4d01d01efcc9daa5f9b25b3209600de5
 - `Team`：仅团队协调者会话可见（`agent-runtime/orchestrator.ts` 过滤）。actions 为 work.list/create/update/review/ready/sync/cancel、brief、checkin、cleanup、decision（`work.update` 只替换 queued 项的 `dependsOn`）。权限逐动作判定，位于绕过与 dontAsk 快捷路径之上：读动作放行；`cleanup` 删除目录，永远要人批准，readOnly、dontAsk、计划模式下直接拒绝；其余写动作在 readOnly 下拒绝，其他模式放行（审查只读会话另有拦截，未逐项核实）。出错时结果是 `{ error: { code, message }, details? }`，`details` 照搬 `AppError.details`（例如 `work.ready` 被知识检查拒绝时列出的节点与文件），见 [工作项](../../collaboration/teams/work-items.md)。
 - worktree：当前面向模型的是 `ListWorktrees`、`CreateWorktree`（新分支）、`AttachWorktree`（已有分支）、`GetWorktreeOperation`；旧的 `Worktree` 工具 `isAvailable` 恒为 false，只保留历史执行与恢复。创建返回 operationId，结果未知时只能用 `GetWorktreeOperation` 对账，不可重建或清理；`switchToWorktree` 可顺带切换工作目录，成功切换会结束当前这一轮。
 - `SwitchDevice`：改变文件与命令工具的默认执行设备，未知设备或离线设备报错；运行策略禁止本机执行时拒绝切到 `local`；设备还没有工作目录时拒绝，并指向 `SwitchWorkingDirectory`。
-- `Recall`：`search` 定位、`read_conversation` 浏览预览、`read_message` 读取消息原文、`read_tool_call` 查看工具证据。schema 保持 provider 兼容的根 object，同时在执行前检查 action 必填项、不适用字段、整数预算和互斥参数；description 提供四种最小调用示例。
-- Recall 默认只读当前会话及其 fork 继承历史；`narrator_id` 可精确限定各动作，访问其他会话仍须 `all_narrators:true` 并按既有权限审批，ID 本身不授权。search 与工具查找只有在此标记为真且未给目标时才全局；会话/消息正文读取仍默认当前会话。
+- `Recall`：`list_conversations` 按标题字面子串和会话创建时间发现会话；`search` 在消息中定位；`read_conversation` 浏览预览；`read_message` 读取消息原文；`read_tool_call` 查看工具证据。schema 保持 provider 兼容的根 object，同时在执行前检查 action 必填项、不适用字段、整数预算和互斥参数。
+- 默认只读当前会话及其 fork 继承历史。跨会话仍须 `all_narrators:true`，且遵守原工具准入、审批和审计；ID、游标和 `bypassPermissions` 本身不授予数据权限。定时任务及其委派必须先查询会话或使用已知的明确 `narrator_id`，不能做无目标的消息搜索或工具 ID 查找；每次查询以调度创建者当下的权限复核，且结果只能写进该用户持有且无其他分享受众的私有会话。非定时任务的旧有广域消息搜索与工具查找不变。
+- `list_conversations` 也要求已验证用户和未分享的私有会话；按 `(createdAt,narratorId)` 倒序返回有权读取的会话（含归档，排除隐藏、ModelTrace 和子代理），会话元数据只有 ID、标题、时间。续页原样传 `conversation_cursor` 和同一标题、绝对时间边界。列表的时间条件作用于会话；其他读取中的时间条件仍作用于消息。
 - 回查明确记录的真人输入用 `roles:["user"],origins:["user"]`；role 与来源相互独立，unknown 明确表示 NULL 的旧记录，不自动认作真人。搜索过滤在 SQL LIMIT 前执行，支持时间排序；关键词数组是替代查询，合并去重后共享总 limit（默认 20，上限 50；最多 10 个关键词查询）。
 - 会话浏览支持 older/newer/around，cursor 为排他的 `{seq,messageId}` 边界，所有排序、锚点和前后页探测都以同一复合键定位，避免相同 seq 跳项；旧数字 cursor 仍兼容为排除整个 seq，续读应复制返回的复合对象；默认最近页，newer 从最早页开始，around 使用 message_id，页内按时间顺序展示且严格 limit。无 lazy 祖先时直接按 refs 的 seq/message_id 使用已有有序索引取小页，保留同快照 guard，避免为 20 条预览全量扫描/排序整个历史。预览明确标截断，并附继续读页/原文的参数；默认不加载工具执行摘要，调查工具时显式 include_tool_calls:true。消息与工具字段使用从 0 开始的 Unicode 码点 offset/max_chars（默认 8000，上限 20000）及 nextOffset 续读，不把预览或半段 JSON 称完整原文。成功结果在自有 512KiB 输出预算内使用既有 bounded-result 标记（顶层 truncated:true），避免通用执行器再次按 2000 行/50KiB 截尾而跳过已计入 nextOffset 的正文；实际页是否还有内容由 hasMore/nextOffset 表示，超自有预算明确失败。
 - Recall 的读取端口在对应 action 执行时才加载，不把数据库读取依赖提前带入工具注册和无关路由初始化。

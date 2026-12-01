@@ -60,6 +60,8 @@ export interface RuntimeRunOutcome {
 	started: boolean;
 	allowInboxWake?: boolean;
 	freshInput?: boolean;
+	/** A newly queued human turn must start a different logical run, not a fresh pass. */
+	separateHumanInput?: boolean;
 	finalText?: string;
 	hasError?: boolean;
 	aborted?: boolean;

@@ -8,9 +8,21 @@ const query = z.string().trim().min(1).max(RECALL_LIMITS.queryChars);
 export const recallParameters = z
 	.object({
 		action: z
-			.enum(["search", "read_conversation", "read_message", "read_tool_call"])
+			.enum(["list_conversations", "search", "read_conversation", "read_message", "read_tool_call"])
 			.describe(
-				"search locates messages; read_conversation browses previews; read_message reads one original body; read_tool_call reads saved tool evidence.",
+				"list_conversations finds conversations by title and creation time; search locates messages; read_conversation browses previews; read_message reads one original body; read_tool_call reads saved tool evidence.",
+			),
+		title: query
+			.optional()
+			.describe(
+				"list_conversations only. Literal title substring, ASCII case-insensitive; non-ASCII characters match exactly. Omit to match any title.",
+			),
+		conversation_cursor: z
+			.object({ createdAt: z.iso.datetime({ precision: 3 }), narratorId: reference })
+			.strict()
+			.optional()
+			.describe(
+				"list_conversations only. Copy the complete nextCursor, retaining title/from/to filters. Newest first, with narratorId breaking creation-time ties.",
 			),
 		query: z
 			.union([query, z.array(query).min(1).max(RECALL_LIMITS.queries)])
@@ -21,13 +33,13 @@ export const recallParameters = z
 		narrator_id: reference
 			.optional()
 			.describe(
-				"Target conversation for any action. Defaults to this conversation, except search/read_tool_call with all_narrators:true and no ID search all conversations. A different ID still requires all_narrators:true.",
+				"Target conversation for actions other than list_conversations. Defaults to this conversation. A different ID still requires all_narrators:true. Scheduled cross-conversation search/read_tool_call require this ID.",
 			),
 		all_narrators: z
 			.boolean()
 			.optional()
 			.describe(
-				"Explicit permission to access other conversations (may require approval). This flag is not granted automatically by a narrator_id, message_id, or tool_call_id. Omit for this conversation, including its inherited fork history.",
+				"Explicitly request cross-conversation scope (may require approval). Required for list_conversations. This flag and all IDs/cursors are not data authorization. Omit for this conversation, including inherited fork history.",
 			),
 		roles: z
 			.array(z.enum(RECALL_ROLES))
@@ -52,7 +64,7 @@ export const recallParameters = z
 			.max(RECALL_LIMITS.maxResults)
 			.optional()
 			.describe(
-				"Maximum messages returned, default 20, max 50. For search this is the TOTAL across all alternative queries, not per query. For read_conversation this is a strict page size.",
+				"Maximum items returned, default 20, max 50. For search this is the TOTAL across alternative queries, not per query. For list_conversations/read_conversation this is a strict page size.",
 			),
 		sort: z
 			.enum(["relevance", "newest", "oldest"])
@@ -127,7 +139,7 @@ export const recallParameters = z
 			.max(64)
 			.optional()
 			.describe(
-				"search/read_conversation only. Inclusive creation-time lower bound: ISO timestamp or YYYY-MM-DD. Date-only bounds are UTC.",
+				"list_conversations/search/read_conversation only. Inclusive creation-time lower bound: ISO timestamp or YYYY-MM-DD. Date-only bounds are UTC.",
 			),
 		to: z
 			.string()
@@ -136,7 +148,7 @@ export const recallParameters = z
 			.max(64)
 			.optional()
 			.describe(
-				"search/read_conversation only. Inclusive creation-time upper bound: ISO timestamp or YYYY-MM-DD (through end of that UTC date).",
+				"list_conversations/search/read_conversation only. Inclusive creation-time upper bound: ISO timestamp or YYYY-MM-DD (through end of that UTC date).",
 			),
 		time_range: z
 			.string()
@@ -145,7 +157,7 @@ export const recallParameters = z
 			.max(32)
 			.optional()
 			.describe(
-				"search/read_conversation only. Relative creation-time window such as 24h, 7d, 2w, 1mo. Use this OR from/to, not both.",
+				"list_conversations/search/read_conversation only. Relative creation-time window such as 24h, 7d, 2w, 1mo. Use this OR from/to, not both.",
 			),
 	})
 	.strict()
@@ -153,6 +165,14 @@ export const recallParameters = z
 		const fail = (key: string, message: string) =>
 			context.addIssue({ code: "custom", path: [key], message });
 		const allowed: Record<typeof args.action, ReadonlySet<string>> = {
+			list_conversations: new Set([
+				"title",
+				"limit",
+				"conversation_cursor",
+				"from",
+				"to",
+				"time_range",
+			]),
 			search: new Set(["query", "roles", "origins", "limit", "sort", "from", "to", "time_range"]),
 			read_conversation: new Set([
 				"roles",
@@ -176,6 +196,14 @@ export const recallParameters = z
 				!allowed[args.action].has(key)
 			)
 				fail(key, `${key} is not used by ${args.action}; remove it.`);
+		}
+		if (args.action === "list_conversations") {
+			if (args.narrator_id) fail("narrator_id", "list_conversations does not accept narrator_id.");
+			if (args.all_narrators !== true)
+				fail(
+					"all_narrators",
+					"list_conversations requires all_narrators:true (may require approval).",
+				);
 		}
 		if (args.action === "search" && args.query === undefined)
 			fail("query", "search requires query. To browse without keywords, use read_conversation.");

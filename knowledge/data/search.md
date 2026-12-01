@@ -36,7 +36,7 @@ keywords:
   - SEARCH_INCLUDES
   - Recall
 status: draft
-verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
+verified_at: bfb98e4e0f19a78da8783b49c444eae13e857448
 ---
 # 全文搜索
 
@@ -58,7 +58,8 @@ verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
   - worker 其他故障：503 `SEARCH_QUERY_UNAVAILABLE`。
 - 后端按主数据库选择；没有注册实现会抛错而不是回退 SQLite（`search/backend.ts`）。PG 的影子表与触发器由 `pg-fts.ts:ensurePgFts` 幂等创建，漂移可用 `probePgFtsDrift` / `repairPgFts` 检测修复。
 - 系统内部叙述者（`hidden_from_lists`、modeltrace）不参与搜索（`search/scope.ts`）。
-- 同一个端口还服务 Agent 的 Recall 工具（`port.ts:searchRecallMessages`，不做查看者闸门，因为范围由工具自己的审批决定）；`narratorId` 非空通过该会话的有效 refs 检索继承历史（包括尚未物化的有界 lazy lineage，own ref 优先去重），空值是显式全局能力、每条消息只返回一次。全局结果优先使用 owner 仍存在的 ref，否则选择稳定的实际可搜索历史会话作为 narratorId/title，ownerNarratorId 另保留为来源；无有效 ref 不返回不可续读的命中，原有 owner 隐藏/trace 门禁不放宽。Recall 的 roles/origins/时间过滤在 LIMIT 前覆盖 SQLite index/substring/block-only/legacy 与 PG；origin=user 不含 NULL，unknown 才表示 NULL。排序可选 relevance/newest/oldest，同值按消息 ID 稳定排序；无相关性信号时 relevance 回退最新优先。批量关键词在工具层合为一个去重列表并共享总 limit，不为每个词重复返回整份配额。`search/recall-store.ts` / `recall-reader.ts` 是有界原文与工具证据的读实现，不属于全局搜索页。
+- 同一个端口还服务 Agent 的 Recall 工具（`port.ts:searchRecallMessages`，存储端口不决定工具准入；定时任务在工具边界按实时会话 ACL 校验明确范围）；`narratorId` 非空通过该会话的有效 refs 检索继承历史（包括尚未物化的有界 lazy lineage，own ref 优先去重），空值是显式全局能力、每条消息只返回一次。全局结果优先使用 owner 仍存在的 ref，否则选择稳定的实际可搜索历史会话作为 narratorId/title，ownerNarratorId 另保留为来源；无有效 ref 不返回不可续读的命中，原有 owner 隐藏/trace 门禁不放宽。Recall 的 roles/origins/时间过滤在 LIMIT 前覆盖 SQLite index/substring/block-only/legacy 与 PG；origin=user 不含 NULL，unknown 才表示 NULL。排序可选 relevance/newest/oldest，同值按消息 ID 稳定排序；无相关性信号时 relevance 回退最新优先。批量关键词在工具层合为一个去重列表并共享总 limit，不为每个词重复返回整份配额。`search/recall-store.ts` / `recall-reader.ts` 是有界原文与工具证据的读实现，不属于全局搜索页。
+- `search/recall-conversations.ts` 的会话发现独立于消息全文索引：按标题字面子串（ASCII 忽略大小写，其余精确匹配）和会话创建时间过滤，使用同一会话 ACL 谓词在 `LIMIT n+1` 前过滤；SQLite Worker／异步 PG 用 `(createdAt,narratorId)` 稳定翻页。列表标题最多返回 512 字符，标题筛选仍针对原值。PG 用命名异步事务段将 5 秒 SQL 超时限制在本次查询内，不改连接池的默认值。`search/recall-authority.ts` 在定时跨会话读取的前后检查创建者、来源和承载会话受众；无论是否定时，列表出结果前也会复核有限的本页与前瞻项，有一项失权就整页重试，不返回旧结果。
 - 前端：全局搜索页 `/search`（`frontend/routes/search.tsx`）有 `all` 与分段标签，概览每段 5 条、分段页每页 20 条（`hooks/useSearch.ts`）；`include` 可选 `subagents/system/tools/archived`，排序 `relevance`（默认）或 `time`（`lib/search-utils.tsx`）；⌘K / Ctrl+K 与侧栏入口经 `lib/search-page-focus.ts` 聚焦搜索框。
 - 单个会话内搜索走 `GET /api/narrators/:id/search`（`hooks/useNarratorMessageSearch.ts`，300ms 防抖，至少 2 字符才发请求）。
 
