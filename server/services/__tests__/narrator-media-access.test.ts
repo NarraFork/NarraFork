@@ -435,9 +435,26 @@ test("reference lookup reaches the 8193rd authorized reference", async () => {
 	const source = addNarrator(sourceOwner);
 	const context = addNarrator(forkOwner);
 	const media = await saveUploadedMedia(source, wavFile());
+	// Same rows addMessage writes, inserted in multi-row batches: 16k single inserts took seconds.
 	db.transaction(() => {
-		for (let seq = 0; seq < 8192; seq++) addMessage(context, seq, []);
-		addMessage(context, 8192, [mediaRefToContentBlock(media)]);
+		for (let start = 0; start <= 8192; start += 400) {
+			const messages: Array<typeof narratorMessages.$inferInsert> = [];
+			const refs: Array<typeof narratorMessageRefs.$inferInsert> = [];
+			for (let seq = start; seq < Math.min(start + 400, 8193); seq++) {
+				const id = generateId();
+				messages.push({
+					id,
+					narratorId: context,
+					role: "user",
+					contentJson: seq === 8192 ? [mediaRefToContentBlock(media)] : [],
+					contentText: "media",
+					createdAt: now,
+				});
+				refs.push({ id: generateId(), narratorId: context, messageId: id, seq });
+			}
+			db.insert(narratorMessages).values(messages).run();
+			db.insert(narratorMessageRefs).values(refs).run();
+		}
 	});
 	expect(await narratorReferencesMedia(context, source, media.mediaId)).toBe(true);
 }, 60_000);

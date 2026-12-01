@@ -199,10 +199,13 @@ export function cleanDb(sqlite: Database) {
 	const isShadowTable = (name: string) =>
 		virtualNames.some((virtualName) => name.startsWith(`${virtualName}_`));
 
-	for (const { name, isVirtual } of allTables) {
-		if (isVirtual || isShadowTable(name)) continue;
-		sqlite.run(`DELETE FROM "${name}"`);
-	}
+	// One transaction: a commit per table made every reset cost one WAL write per table.
+	sqlite.transaction(() => {
+		for (const { name, isVirtual } of allTables) {
+			if (isVirtual || isShadowTable(name)) continue;
+			sqlite.run(`DELETE FROM "${name}"`);
+		}
+	})();
 	sqlite.run("PRAGMA foreign_keys = ON");
 	installResourceProtectionTriggers(sqlite);
 	initializeAbsentReceiptProtectionSource(sqlite, getNarraforkPath("worktree-requests"));
