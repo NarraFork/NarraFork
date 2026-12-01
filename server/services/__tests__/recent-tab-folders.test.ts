@@ -119,6 +119,14 @@ describe("creating a folder", () => {
 		expect(await layout()).toEqual([`*[${folder}:F]`, `a>${folder}`, `b>${folder}`]);
 	});
 
+	it("wraps a single tab when there is no source", async () => {
+		await addNarratorTabs("a", "b", "c");
+		const result = await createRecentTabFolder(USER, { targetKey: "narrator:b", title: "Solo" });
+		const folder = result.folderId;
+		expect(folder).toBeString();
+		expect(await layout()).toEqual(["a", `[${folder}:Solo]`, `b>${folder}`, "c"]);
+	});
+
 	it("refuses a target that is already in a folder", async () => {
 		await addNarratorTabs("a", "b", "c");
 		await makeFolder("a", "b");

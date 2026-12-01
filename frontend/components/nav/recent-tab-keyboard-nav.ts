@@ -1,23 +1,17 @@
 /**
- * Ctrl+Up / Ctrl+Down walks the sidebar's rows as they are on screen: sessions, folder
- * headers, and a folder's "N more" / "show fewer" row. No DOM or React here.
+ * Ctrl+Up / Ctrl+Down walks the sidebar's rows as they are on screen: sessions and folder
+ * headers. No DOM or React here.
  *
  * The rows come from the rendered list (`readNavRows`), not from the tab model, so a
- * collapsed folder is one stop (its header) and a preview-limited folder ends with its
- * "N more" row: Enter on those opens them, and the next press walks into what appeared.
- * Walking down past the last row wraps to the first, and back up.
+ * collapsed folder is one stop (its header): Enter on it opens it, and the next press
+ * walks into what appeared. Walking down past the last row wraps to the first, and back up.
  */
 
 /** A stop for Ctrl+Up / Ctrl+Down. */
 export interface NavRowStop {
-	/** `narrator:id`, `project:id`, `folder:id` or `strip:folderId` (the "N more" row). */
+	/** `narrator:id`, `project:id` or `folder:id`. */
 	key: string;
-	kind: "tab" | "folder" | "strip";
-}
-
-/** The key of the "N more" row of folder `folderId`. */
-export function stripKey(folderId: string): string {
-	return `strip:${folderId}`;
+	kind: "tab" | "folder";
 }
 
 /**
@@ -37,20 +31,12 @@ export function nextNavRow(
 }
 
 /** Attribute on every row the keys can stop on (sessions and folder headers carry it). */
-const ROW_SELECTOR = "[data-tab-sort-id], [data-folder-strip]";
+const ROW_SELECTOR = "[data-tab-sort-id]";
 
-/**
- * The stops in `list`, top to bottom as rendered. Sessions and folder headers carry
- * `data-tab-sort-id`; the "N more" row carries `data-folder-strip`.
- */
+/** The stops in `list`, top to bottom as rendered (sessions and folder headers). */
 export function readNavRows(list: ParentNode): NavRowStop[] {
 	const rows: NavRowStop[] = [];
 	for (const el of list.querySelectorAll(ROW_SELECTOR)) {
-		const strip = el.getAttribute("data-folder-strip");
-		if (strip !== null) {
-			rows.push({ key: stripKey(strip), kind: "strip" });
-			continue;
-		}
 		const key = el.getAttribute("data-tab-sort-id");
 		if (key) rows.push({ key, kind: key.startsWith("folder:") ? "folder" : "tab" });
 	}
@@ -64,13 +50,12 @@ export function readNavRows(list: ParentNode): NavRowStop[] {
 export function activeNavRowKey(list: ParentNode): string | null {
 	for (const el of list.querySelectorAll(ROW_SELECTOR)) {
 		if (!el.hasAttribute("data-active") && !el.querySelector("[data-active]")) continue;
-		const strip = el.getAttribute("data-folder-strip");
-		return strip !== null ? stripKey(strip) : el.getAttribute("data-tab-sort-id");
+		return el.getAttribute("data-tab-sort-id");
 	}
 	return null;
 }
 
-/** Where a session or project stop leads; null for a folder or its "N more" row. */
+/** Where a session or project stop leads; null for a folder. */
 export function navRowUrl(key: string): string | null {
 	const colon = key.indexOf(":");
 	const id = key.slice(colon + 1);
@@ -94,10 +79,7 @@ export function navRowHref(list: ParentNode | null, key: string): string | null 
 /** The element of stop `key` in `list`, null when it is not rendered. */
 export function navRowElement(list: ParentNode, key: string): Element | null {
 	for (const el of list.querySelectorAll(ROW_SELECTOR)) {
-		const strip = el.getAttribute("data-folder-strip");
-		if (strip !== null ? stripKey(strip) === key : el.getAttribute("data-tab-sort-id") === key) {
-			return el;
-		}
+		if (el.getAttribute("data-tab-sort-id") === key) return el;
 	}
 	return null;
 }

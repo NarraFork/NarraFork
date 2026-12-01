@@ -503,3 +503,21 @@ describe("new session entry", () => {
 		expect(text).not.toContain("newNarratorHere");
 	});
 });
+
+describe("move to folder entry", () => {
+	test("a session tab offers moving it into a folder from the menu", async () => {
+		let opened = 0;
+		await render(<TabContextMenu {...menuProps({ onMoveToFolder: () => opened++ })} />);
+		const button = [...(container?.ownerDocument.querySelectorAll("button") ?? [])].find((el) =>
+			el.textContent?.includes("moveToFolder"),
+		);
+		expect(button).toBeDefined();
+		await act(async () => button?.click());
+		expect(opened).toBe(1);
+	});
+
+	test("a row that cannot join a folder has no entry", async () => {
+		await render(<TabContextMenu {...menuProps({ onMoveToFolder: null })} />);
+		expect(container?.ownerDocument.body.textContent ?? "").not.toContain("moveToFolder");
+	});
+});
