@@ -1004,16 +1004,20 @@ export function buildDangerReflectionPrompt(
 ): string {
 	const reflectionLevel = pause.reflectionLevel ?? "standard";
 	const basePrompt = getPrompt("dangerReflection", locale)
-		.replaceAll("{requestId}", pause.requestId)
-		.replaceAll("{toolName}", toolName)
-		.replaceAll("{inputJson}", JSON.stringify(input, null, 2))
-		.replaceAll("{severity}", pause.danger.severity)
-		.replaceAll("{reflectionLevel}", formatDangerReflectionLevelForPrompt(reflectionLevel, locale))
-		.replaceAll("{levelGuidance}", buildDangerReflectionLevelGuidance(reflectionLevel, locale))
-		.replaceAll("{summary}", pause.danger.summary)
-		.replaceAll("{detailsSection}", formatDangerDetails(pause.danger.details, locale))
-		.replaceAll("{consequencesList}", bulletList(pause.danger.consequences))
-		.replaceAll("{alternativesList}", bulletList(pause.danger.saferAlternatives));
+		.replaceAll("{requestId}", () => pause.requestId)
+		.replaceAll("{toolName}", () => toolName)
+		.replaceAll("{inputJson}", () => JSON.stringify(input, null, 2))
+		.replaceAll("{severity}", () => pause.danger.severity)
+		.replaceAll("{reflectionLevel}", () =>
+			formatDangerReflectionLevelForPrompt(reflectionLevel, locale),
+		)
+		.replaceAll("{levelGuidance}", () =>
+			buildDangerReflectionLevelGuidance(reflectionLevel, locale),
+		)
+		.replaceAll("{summary}", () => pause.danger.summary)
+		.replaceAll("{detailsSection}", () => formatDangerDetails(pause.danger.details, locale))
+		.replaceAll("{consequencesList}", () => bulletList(pause.danger.consequences))
+		.replaceAll("{alternativesList}", () => bulletList(pause.danger.saferAlternatives));
 	const appendPrompt = pause.appendPrompt?.trim();
 	if (!appendPrompt) return basePrompt;
 	// Appended last, after the level guidance and the mandatory tool-call contract, so caller

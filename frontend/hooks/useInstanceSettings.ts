@@ -2,6 +2,7 @@ import { notifications } from "@mantine/notifications";
 import { DEFAULT_BRAND_ICON_COLOR } from "@shared/branding";
 import { DEFAULT_COMPACT_RETRY_LIMIT, normalizeCompactRetryLimit } from "@shared/compact-settings";
 import { cloneDefaultContextThresholds } from "@shared/context-thresholds";
+import { type CustomDangerRule, normalizeCustomDangerRule } from "@shared/custom-danger-rules";
 import {
 	DEFAULT_RECORDING_REQUEST_BYTES,
 	DEFAULT_RECORDING_RESPONSE_BYTES,
@@ -90,6 +91,7 @@ export interface InstanceSettingsState {
 	questionReflectionEnabled: boolean;
 	questionReflectionTimeoutMs: number;
 	dangerReflectionLevel: DangerReflectionLevel;
+	dangerReflectionRules: CustomDangerRule[];
 	dangerReflectionEnabled: boolean;
 	dangerSkipReadOnlyConfirmations: boolean;
 	autoContinuationMode: AutoContinuationMode;
@@ -222,6 +224,48 @@ export function readInstanceModelRefs(agent?: AgentModelRefSettings) {
 	};
 }
 
+function normalizeDangerReflectionRules(rules: CustomDangerRule[] | undefined): CustomDangerRule[] {
+	return (rules ?? []).map((rule) => normalizeCustomDangerRule({ ...rule }));
+}
+
+/** 未改动规则时服务端保留现有规则（可能来自别的标签页），保存后以响应里的规则为准。 */
+export function dangerReflectionRulesAfterSave(
+	response: unknown,
+	submitted: CustomDangerRule[],
+): CustomDangerRule[] {
+	const saved = (response as { agent?: { dangerReflectionRules?: CustomDangerRule[] } } | null)
+		?.agent?.dangerReflectionRules;
+	return saved ? normalizeDangerReflectionRules(saved) : submitted;
+}
+
+/**
+ * 把本标签页相对加载时基线的增删改，叠加到服务端最新规则上。
+ *
+ * 服务端整份替换这个数组；别的标签页在我们加载之后新增的规则不在本地列表里，直接提交本地
+ * 列表就会把它们抹掉。这里按 id 三方合并：本地删的删、改的改、加的加，其余以服务端为准。
+ */
+export function mergeDangerReflectionRules(
+	base: CustomDangerRule[],
+	local: CustomDangerRule[],
+	latest: CustomDangerRule[],
+): CustomDangerRule[] {
+	const baseById = new Map(base.map((rule) => [rule.id, rule]));
+	const localById = new Map(local.map((rule) => [rule.id, rule]));
+	const changed = (rule: CustomDangerRule) =>
+		JSON.stringify(rule) !== JSON.stringify(baseById.get(rule.id));
+	const merged = latest
+		.filter((rule) => !baseById.has(rule.id) || localById.has(rule.id))
+		.map((rule) => {
+			const mine = localById.get(rule.id);
+			return mine && changed(mine) ? mine : rule;
+		});
+	const mergedIds = new Set(merged.map((rule) => rule.id));
+	for (const rule of local) {
+		if (!mergedIds.has(rule.id) && changed(rule)) merged.push(rule);
+	}
+	return merged;
+}
+
 function makeDefaults(): InstanceSettingsState {
 	return {
 		port: 7778,
@@ -273,6 +317,7 @@ function makeDefaults(): InstanceSettingsState {
 		questionReflectionEnabled: false,
 		questionReflectionTimeoutMs: 300000,
 		dangerReflectionLevel: "standard",
+		dangerReflectionRules: [],
 		dangerReflectionEnabled: true,
 		dangerSkipReadOnlyConfirmations: false,
 		autoContinuationMode: "protectedOnly",
@@ -376,6 +421,9 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 				dangerReflectionLevel:
 					(settings.agent?.dangerReflectionLevel as DangerReflectionLevel | undefined) ??
 					(settings.agent?.dangerReflectionEnabled === false ? "off" : "standard"),
+				dangerReflectionRules: normalizeDangerReflectionRules(
+					settings.agent?.dangerReflectionRules,
+				),
 				dangerReflectionEnabled: settings.agent?.dangerReflectionEnabled ?? true,
 				dangerSkipReadOnlyConfirmations: settings.agent?.dangerSkipReadOnlyConfirmations ?? false,
 				autoContinuationMode:
@@ -435,6 +483,30 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 
 	const save = () => {
 		if (!initialized) return;
+		const base = serverSnapshot.current.dangerReflectionRules;
+		const local = state.dangerReflectionRules;
+		// 服务端按整份替换这个数组：没改就不发；改了先取最新规则合并，免得抹掉别的标签页刚加的规则。
+		if (JSON.stringify(local) === JSON.stringify(base)) {
+			submit();
+			return;
+		}
+		void api.getSettings().then(
+			(latest) =>
+				submit(
+					mergeDangerReflectionRules(
+						base,
+						local,
+						normalizeDangerReflectionRules(
+							(latest as { agent?: { dangerReflectionRules?: CustomDangerRule[] } })?.agent
+								?.dangerReflectionRules,
+						),
+					),
+				),
+			() => submit(local),
+		);
+	};
+
+	const submit = (dangerReflectionRules?: CustomDangerRule[]) => {
 		const normalizedUpdateServerUrl = normalizeUrlProtocol(state.updateServerUrl) ?? "";
 		const normalizedState = {
 			...state,
@@ -499,6 +571,7 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 					questionReflectionEnabled: state.questionReflectionEnabled,
 					questionReflectionTimeoutMs: state.questionReflectionTimeoutMs,
 					dangerReflectionLevel: state.dangerReflectionLevel,
+					...(dangerReflectionRules ? { dangerReflectionRules } : {}),
 					dangerReflectionEnabled: state.dangerReflectionLevel !== "off",
 					dangerSkipReadOnlyConfirmations: state.dangerSkipReadOnlyConfirmations,
 					autoContinuationMode: state.autoContinuationMode,
@@ -556,8 +629,15 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 			},
 			{
 				onSuccess: (data) => {
-					serverSnapshot.current = normalizedState;
-					setState(normalizedState);
+					const savedState = {
+						...normalizedState,
+						dangerReflectionRules: dangerReflectionRulesAfterSave(
+							data,
+							dangerReflectionRules ?? normalizedState.dangerReflectionRules,
+						),
+					};
+					serverSnapshot.current = savedState;
+					setState(savedState);
 					// Branding is served by its own public endpoint with a long staleTime,
 					// so the tab title / favicon / header would keep the previous values
 					// until the next full page load without an explicit invalidation.
