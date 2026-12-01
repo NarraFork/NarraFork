@@ -320,8 +320,9 @@ export function RoundRail({
 		setOpen(false);
 		onJumpToRound(round);
 		// 从弹层选中某一轮后，原焦点按钮会被卸载；把焦点无滚动地归还给导航轨，避免键盘焦点落空。
+		// 弹层打开时导航轨是 visibility:hidden，同步 focus 会落空；等下一帧它重新可见再给。
 		if (shouldRestore) {
-			railRef.current?.focus({ preventScroll: true });
+			window.requestAnimationFrame(() => railRef.current?.focus({ preventScroll: true }));
 		}
 	};
 
