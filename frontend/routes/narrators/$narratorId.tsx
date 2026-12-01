@@ -1,5 +1,5 @@
 import { useMobileViewport } from "@frontend/hooks/useMobileViewport";
-import { Alert, Box, Center, Drawer, Group, Loader, Text } from "@mantine/core";
+import { Alert, Box, Button, Center, Drawer, Group, Loader, Stack, Text } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import {
 	createFileRoute,
@@ -197,8 +197,17 @@ function NarratorDetailPage() {
 		() => (teamTargetProjectId ? { projectId: teamTargetProjectId, teamId: narratorId } : null),
 		[teamTargetProjectId, narratorId],
 	);
-	// `?team=open` (an old team link, an upgrade): open the team column once, then drop it.
+	// `?team=open` (a team link: the sidebar's team tab, the project page, the retired team page's
+	// redirect, an upgrade): open the team column once, then drop it. `project` (the team's
+	// project) is read only by the fallback for a coordinator that cannot be read.
 	const teamOpenRequest = search?.team === "open";
+	const teamProjectId = teamOpenRequest && search?.project != null ? String(search.project) : null;
+	// Arriving at a team is visiting the team, not the coordinator's session: no session tab is
+	// recorded (the team tab is the bookmark; a session tab would also make its holder a recipient
+	// of the coordinator's alerts). Decided once per session opened, as the parameter is dropped.
+	const [teamArrival, setTeamArrival] = useState({ narratorId, team: teamOpenRequest });
+	if (teamArrival.narratorId !== narratorId) setTeamArrival({ narratorId, team: teamOpenRequest });
+	const arrivedAtTeam = teamArrival.narratorId === narratorId ? teamArrival.team : teamOpenRequest;
 	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
 	const legacyParentNarratorId = (narrator as any)?.parentNarratorId as string | null | undefined;
 	// Authorized navigation-only metadata never triggers parent detail/Git discovery.
@@ -252,6 +261,7 @@ function NarratorDetailPage() {
 		// the archive just removed. Interacting auto-unarchives it, which re-registers.
 		if (narratorStatus === "archived") return;
 		if (isModelTrace) return;
+		if (arrivedAtTeam) return;
 		if (isSubagent) {
 			if (
 				!shouldAddSubagentRecentTab({
@@ -295,6 +305,7 @@ function NarratorDetailPage() {
 		narratorStatus,
 		isSubagent,
 		isModelTrace,
+		arrivedAtTeam,
 		isScheduled,
 		parentNarratorId,
 		userPrefs?.addSubagentToRecentTabs,
@@ -433,7 +444,7 @@ function NarratorDetailPage() {
 			params: { narratorId },
 			// biome-ignore lint/suspicious/noExplicitAny: loose search params
 			search: (previous: any) => {
-				const { team: _team, ...rest } = previous ?? {};
+				const { team: _team, project: _project, ...rest } = previous ?? {};
 				return rest;
 			},
 			hash: location.hash || undefined,
@@ -579,12 +590,35 @@ function NarratorDetailPage() {
 				<NarratorPanelSkeleton />
 			</Box>
 		);
-	if (narratorError || !narrator)
-		return (
-			<Alert color="red">
-				{tns(`legacyRoute.${narratorError ? routeErrorKey(narratorError) : "missing"}`)}
-			</Alert>
-		);
+	if (narratorError || !narrator) {
+		const errorKey = narratorError ? routeErrorKey(narratorError) : "missing";
+		// A team link to a coordinator that is gone or unreadable: the team's own words, and the
+		// way back to its project (the redirect of the retired team page names it).
+		if (teamOpenRequest)
+			return (
+				<Alert color="red" data-testid="team-session-unavailable">
+					<Stack gap="sm" align="flex-start">
+						<Text size="sm">
+							{tns(errorKey === "error" ? "teamRoute.error" : "teamRoute.unavailable")}
+						</Text>
+						<Button
+							size="xs"
+							variant="light"
+							onClick={() =>
+								void navigate(
+									teamProjectId
+										? { to: "/projects/$projectId", params: { projectId: teamProjectId } }
+										: { to: "/projects" },
+								)
+							}
+						>
+							{tns(teamProjectId ? "teamRoute.backToProject" : "teamRoute.allProjects")}
+						</Button>
+					</Stack>
+				</Alert>
+			);
+		return <Alert color="red">{tns(`legacyRoute.${errorKey}`)}</Alert>;
+	}
 
 	if (isBot && !monitoring)
 		return (
