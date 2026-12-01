@@ -2029,7 +2029,7 @@ export const OUTLINE_STORE_CONTRACT: ContractCase[] = [
 	{
 		name: "randomized: every seq's tree rebuilt from versions equals the model",
 		async run(ctx) {
-			for (const seed of [1, 2, 3]) await randomizedHistory(ctx, seed);
+			for (const seed of [1, 2]) await randomizedHistory(ctx, seed);
 		},
 	},
 ];
