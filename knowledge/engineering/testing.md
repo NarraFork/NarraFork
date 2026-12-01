@@ -7,6 +7,8 @@ anchors:
   - bunfig.toml
   - tests/preload.ts
   - scripts/run-ci-tests.ts
+  - scripts/refresh-test-timings.ts
+  - tests/scripts/refresh-test-timings.test.ts
   - .github/workflows/ci.yml
   - tests/scripts/ci-workflow.test.ts
   - scripts/ci-native-diagnostics.ts
@@ -15,6 +17,8 @@ anchors:
   - tests/scripts/ci-summary.test.ts
   - server/services/__tests__/run-registration-identity.test.ts
   - server/db/sqlite-dialect-inventory.guard.test.ts
+  - server/services/__tests__/file-worker-database.ts
+  - server/services/__tests__/narrator-worker-fixture.ts
   - frontend/components/narrator/spec/SpecImportBanner.test.tsx
   - frontend/components/plugins/plugin-overlay.browser.test.ts
 keywords:
@@ -40,7 +44,7 @@ keywords:
   - narrafork-test-
   - HTMLElement.prototype
 status: draft
-verified_at: 9bba5f6cdfe1f1a3602e12806eb8129c34d61716
+verified_at: 44602af4383e505ce0752213ec3df926f6edafcd
 ---
 # 测试
 
@@ -48,13 +52,15 @@ verified_at: 9bba5f6cdfe1f1a3602e12806eb8129c34d61716
 
 ## 关键规则
 - `bun run test` = `bun test --isolate`（`package.json`）；`test:fast` 不隔离。CI 一律带 `--isolate`。`bunfig.toml` 里只有 `[test].preload = ["./tests/preload.ts"]`，隔离只能走命令行。单文件通过、混跑失败时先加 `--isolate` 复跑（`docs/TESTING.md` 称原因是共享模块级原型被测试改写；这一因果未核实，仓库内确有多处测试改 `HTMLElement.prototype`）。
-- `tests/preload.ts` 在每个测试进程里：创建临时 HOME/`NARRAFORK_HOME`（`narrafork-test-*`），拒绝指向真实 `~/.narrafork`，设置 `NARRAFORK_TEST=1`，从预迁移的 SQLite 模板播种数据库（`tests/sqlite-template.ts`），并在 `beforeEach/afterEach` 里把 `settings` 单例恢复到预载快照。`tests/preload-isolation.test.ts` 校验这件事，CI 先单独跑它。
-- CI（`.github/workflows/ci.yml`）：static-checks（含知识树检查 `bun scripts/knowledge.ts check`）、build（前端构建 + tsgo + 远程前端构建，产物上传）、tests 四分片（`matrix.shard: [1..4]`）、最后 CI Gate。分片入口 `bun scripts/run-ci-tests.ts --isolate --only-failures --shard=N/4 --parallel=2 --timings=… --update-timings --reporter=junit`；`run-ci-tests.ts:buildNativeTestCommand` 只接受这组固定参数；计时文件 `.github/test-timings.json` 仅作调度提示，bun 仍自行发现全部测试文件。
-- 测试作业会装 zstd/podman/git/ripgrep，拉 `postgres:17-alpine` 镜像，并安装固定版本 Chrome（146.0.7680.31）到 `NF_TEST_CHROMIUM_PATH`；`tests/scripts/ci-workflow.test.ts` 本身断言工作流的权限、动作 pin、各步骤顺序。
+- `tests/preload.ts` 在每个测试进程里：创建临时 HOME/`NARRAFORK_HOME`（`narrafork-test-*`），拒绝指向真实 `~/.narrafork`，设置 `NARRAFORK_TEST=1`，从预迁移的 SQLite 模板播种数据库（`tests/sqlite-template.ts`），并在 `beforeEach/afterEach` 里把 `settings` 单例恢复到预载快照；预载时关掉 `requestEvidence.ringEnabled` 和 `workspace.localExecutor`（后者免得建本地终端的测试拉起真的本机执行器进程），需要的测试自己打开。`tests/preload-isolation.test.ts` 校验这件事，CI 先单独跑它。
+- CI（`.github/workflows/ci.yml`）：static-checks（含知识树检查 `bun scripts/knowledge.ts check`）、build（前端构建 + tsgo + 远程前端构建，产物上传）、tests 四分片（`matrix.shard: [1..4]`）、最后 CI Gate。分片入口 `bun scripts/run-ci-tests.ts --isolate --only-failures --shard=N/4 --parallel=2 --timings=… --update-timings --reporter=junit`；`run-ci-tests.ts:buildNativeTestCommand` 只接受这组固定参数；计时文件 `.github/test-timings.json` 仅作调度提示，bun 仍自行发现全部测试文件；它不会自动更新，缺提示的新文件不按耗时均衡，积累多了某个分片会明显变慢（曾只覆盖 3324 个文件里的 1993 个，最慢分片比最快的多一倍）。刷新：`bun scripts/refresh-test-timings.ts [--run <id>…]` 下载每次 CI 运行四个分片的 `ci-test-results-N` artifact（每片的 `ci-test-timings.json` 恰好是它跑过的文件），校验四片齐全、互不重叠、符合 runner 的校验和 512 KiB 上限后合并（`mergeShardTimings`），再按文件对跑过它的各次运行取平均（`averageRunTimings`），按路径排序写回；默认取推送到 main 的最近三次成功 CI（`event=push`，fork 上名为 main 的 PR 分支不算）。单次运行不够：曾有一次提示四片均为约 1290s，实际第 4 片因 runner 慢跑了 1953s。
+- 测试作业的系统依赖：zstd/podman/git/acl/python3 是 runner 镜像自带的，只在缺了才走 apt（依次换三个签名镜像源），不跑 `apt update`；ripgrep 从上游固定版本（14.1.1 musl）下载，按写死的 SHA-256 校验后装到 `/usr/local/bin`（原来每片都 apt update，常态十几秒、镜像慢时上百秒）。之后拉 `postgres:17-alpine` 镜像，并安装固定版本 Chrome（146.0.7680.31）到 `NF_TEST_CHROMIUM_PATH`；`tests/scripts/ci-workflow.test.ts` 本身断言工作流的权限、动作 pin、各步骤顺序。
 - 浏览器测试：`*.browser.test.ts(x)` 用 `puppeteer-core` + `Bun.build` 打包 `*.browser-fixture.tsx`，在真实 Chrome 中跑（当前约 70 个，例如 `frontend/components/narrator/composer/NarratorComposer.browser.test.ts`）；Chrome 路径取 `NF_TEST_CHROMIUM_PATH`，不存在则 `beforeAll` 抛错。
 - 守卫测试：用 `readFileSync` 读源码文本或枚举目录来保证“某个结构不变量”，命名多为 `*.guard.test.ts`（当前约 30 个，如 `vlist-isolation.guard.test.ts`、`zero-dom-measure.guard.test.ts`、`server/lib/compiled-worker.guard.test.ts`）。它们以字符串引用文件路径，移动/重命名被引用的源文件后类型检查与构建都不会报错，必须全仓搜索旧路径。
-- 轻量 UI 的夹具要 mock 实际新出口：runtime 读取用 `api.getRuntimeSettings` 或播种 `runtimeSettingsQueryOptions().queryKey`（含当前 token 的 `settings-runtime` key），不是旧 `[settings]`；UI prefs 用 `/user-preferences/ui`/`getUIPreferences` 与 `[user-preferences, ui, userId, token]`。先建立测试 token 与 auth/me 身份再播种，typed RuntimeSettings 包括 revision、outline、requestEvidence 和三态 readiness；不要靠旧完整缓存或匿名身份让开关/授权测试假绿（Spec/outline/插件浮层夹具共用该契约）。
+- 轻量 UI 的夹具要 mock 实际新出口：runtime 读取用 `api.getRuntimeSettings` 或播种 `runtimeSettingsQueryOptions().queryKey`（含当前非秘密认证代际的 `settings-runtime` key），不是旧 `[settings]`；UI prefs 用 `/user-preferences/ui`/`getUIPreferences` 与 `[user-preferences, ui, userId, authGeneration]`。先建立测试凭据并通过当前代际的 auth/me 或登录结果确认身份，再播种对应缓存；不得把原始令牌写进 queryKey 或测试快照。typed RuntimeSettings 包括 revision、outline、requestEvidence 和三态 readiness；不要靠旧完整缓存或匿名身份让开关/授权测试假绿（Spec/outline/插件浮层夹具共用该契约）。
 - absolute deadline 测试不能等一个合法地不会出现的 model pass：`run-registration-identity.test.ts` 的 200ms deadline 可能在 Worker 准备阶段已到期，deadline 分支等 terminal 后断言持久 binding 与 timedOut；只有 caller cancellation 分支才等 fake executor 开始。fake executor 等 abort 前先检查 `signal.aborted`，已发生的事件不会向迟注册 listener 重放。保持原 200ms 与测试 5 秒上限，不以延长 deadline/超时掩盖竞态。
+- 读 Worker 测试要用文件库：`worker-required` 读在 `:memory:` 库或事务内直接抛 `DB_READ_UNSUPPORTED`（`server/db/worker-read.ts:inlineReason`），所以夹具用临时目录下的 WAL 文件库（`__tests__/file-worker-database.ts:openFileWorkerDatabase`、`narrator-worker-fixture.ts:getNarratorWorkerTestDb`）。
+- 断言 Worker 读失败时先把 promise 结算完再交给 `expect`：Bun 的 `.rejects` 匹配器可能卡住复用的读 Worker，故用 `settleWorkerRead(...).result()`（`file-worker-database.ts`）或 `captureWorkerRejection` / `captureWorkerRejectionThrower`（`narrator-worker-fixture.ts`）。等待 Worker 读之后才发生的事件时，轮询必须让出宏任务（如 `setTimeout`），只 `await Promise.resolve()` 的循环会永远空转（`workspace-title.test.ts:modelCalled`）。
 - SQLite 方言守卫按具体源登记，而非放宽整个模块：单会话 Spec 的 JSON1 `json_extract/json_set` 已在 `sqlite-dialect-inventory.guard.test.ts` 为 `server/routes/user-preferences.ts` 精确登记 `handle/json1`。PG 的等价 JSON 点读/原位写仍待 port，不能为过测试退回拉取全部历史 layout map。
 - 数据库相关测试默认走 SQLite；PG 迁移基线有专门测试（`tests/db/pg-*.test.ts`）。
 

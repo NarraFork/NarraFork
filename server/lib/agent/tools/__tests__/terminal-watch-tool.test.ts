@@ -23,9 +23,9 @@ const pendingTools = new Set<Promise<ToolResult>>();
 const observationReleases = new Set<() => void>();
 
 const realTerminalService = { ...(await import("@server/services/terminal-service")) };
-const { notifyTerminalOutput, activeWatchIds, endWatchesForBuffer } = await import(
-	"@server/services/terminal-watch-service"
-);
+const { notifyTerminalOutput, activeWatchIds, endWatchesForBuffer, setCheckIntervalForTests } =
+	await import("@server/services/terminal-watch-service");
+setCheckIntervalForTests(30);
 function emit(data: string) {
 	buffer.append(data);
 	notifyTerminalOutput(TERMINAL);
@@ -51,8 +51,14 @@ mock.module("@server/services/terminal-service", () => ({
 		},
 	},
 }));
-const { terminalTool, extractPlainText, resetCursorForTerminal, MAX_TERMINAL_READ_CURSORS } =
-	await import("../terminal");
+const {
+	terminalTool,
+	extractPlainText,
+	resetCursorForTerminal,
+	MAX_TERMINAL_READ_CURSORS,
+	setWriteSettleForTests,
+} = await import("../terminal");
+setWriteSettleForTests(20, 60);
 const { watchTool } = await import("../watch");
 const { backgroundTaskService } = await import("@server/services/background-task-service");
 const { runtimePublication } = await import("@server/services/agent-runtime/publication");
@@ -61,6 +67,8 @@ runtimePublication.setWake(() => {});
 backgroundTaskService.setBroadcastFnForTests(() => {});
 
 afterAll(() => {
+	setCheckIntervalForTests();
+	setWriteSettleForTests();
 	mock.module("@server/services/terminal-service", () => realTerminalService);
 	mock.restore();
 });
@@ -256,7 +264,7 @@ describe("Terminal tool watches", () => {
 		emit("old READY line\r\nuser@host:~$ ");
 		const result = await runWatch({ pattern: "READY" });
 		expect(result.isError).toBeFalsy();
-		await Bun.sleep(600);
+		await Bun.sleep(150);
 		expect((await watchRows())[0]?.status).toBe("running");
 		emit("\r\nnew READY\r\n");
 		const deadline = Date.now() + 3_000;
@@ -282,7 +290,7 @@ describe("Terminal tool watches", () => {
 		emit("working READY");
 		await runWatch({ pattern: "READY" });
 		emit("\rUser@host:~$ Working");
-		await Bun.sleep(600);
+		await Bun.sleep(150);
 		expect((await watchRows())[0]?.status).toBe("running");
 		emit("\r\nnew READY\r\n");
 		expect((await waitForWatchStatus())?.status).toBe("completed");
@@ -292,7 +300,7 @@ describe("Terminal tool watches", () => {
 		emit("waiting for a long running deployment");
 		await runWatch({ pattern: "[release-and-quick] total" });
 		emit("\r\x1b[2K[release-and-");
-		await Bun.sleep(600);
+		await Bun.sleep(150);
 		expect((await watchRows())[0]?.status).toBe("running");
 		emit("quick] total 625.114s\r\n");
 		expect((await waitForWatchStatus())?.status).toBe("completed");
@@ -318,7 +326,7 @@ describe("Terminal tool watches", () => {
 		await run({ action: "read" });
 		emit("READY from the registration gap\r\nuser@host:~$ ");
 		await runWatch({ pattern: "READY", start_at: "now" });
-		await Bun.sleep(300);
+		await Bun.sleep(100);
 		expect((await watchRows())[0]?.status).toBe("running");
 		emit("\r\nREADY next occurrence\r\n");
 		expect((await waitForWatchStatus())?.status).toBe("completed");
@@ -329,7 +337,7 @@ describe("Terminal tool watches", () => {
 		await run({ action: "read", last_n_lines: 1 });
 		emit("new command still working\r\n");
 		await runWatch({ pattern: "READY" });
-		await Bun.sleep(300);
+		await Bun.sleep(100);
 		expect((await watchRows())[0]?.status).toBe("running");
 		emit("READY new command\r\n");
 		expect((await waitForWatchStatus())?.status).toBe("completed");
@@ -520,7 +528,7 @@ describe("Terminal tool watches", () => {
 		expect(result.output).toContain(
 			"Matching scope: since the last successful read/write snapshot",
 		);
-		await Bun.sleep(300);
+		await Bun.sleep(100);
 		expect((await watchRows())[0]?.status).toBe("running");
 		emit("\r\nREADY after reflow\r\n");
 		expect((await waitForWatchStatus())?.status).toBe("completed");
@@ -536,7 +544,7 @@ describe("Terminal tool watches", () => {
 		expect(result.output).toContain(
 			"Matching scope: since the last successful read/write snapshot",
 		);
-		await Bun.sleep(300);
+		await Bun.sleep(100);
 		expect((await watchRows())[0]?.status).toBe("running");
 		emit("\r\nREADY after resize round trip\r\n");
 		expect((await waitForWatchStatus())?.status).toBe("completed");
@@ -551,7 +559,7 @@ describe("Terminal tool watches", () => {
 		await runWatch({ pattern: "READY" });
 		await buffer.resize(40, 24);
 		notifyTerminalOutput(TERMINAL);
-		await Bun.sleep(600);
+		await Bun.sleep(150);
 		expect((await watchRows())[0]?.status).toBe("running");
 		expect(activeWatchIds(TERMINAL)).toHaveLength(1);
 		emit("\r\nREADY after narrowing\r\n");
@@ -565,7 +573,7 @@ describe("Terminal tool watches", () => {
 		await buffer.resize(40, 24);
 		await buffer.resize(80, 24);
 		notifyTerminalOutput(TERMINAL);
-		await Bun.sleep(600);
+		await Bun.sleep(150);
 		expect((await watchRows())[0]?.status).toBe("running");
 		emit("\r\nREADY after layout ABA\r\n");
 		expect((await waitForWatchStatus())?.status).toBe("completed");
@@ -583,7 +591,7 @@ describe("Terminal tool watches", () => {
 		);
 		try {
 			expect((await runWatch({ pattern: "READY" })).isError).toBeFalsy();
-			await Bun.sleep(600);
+			await Bun.sleep(150);
 			expect((await watchRows())[0]?.status).toBe("running");
 			emit("\r\nREADY after registration\r\n");
 			expect((await waitForWatchStatus())?.status).toBe("completed");
@@ -642,7 +650,7 @@ describe("Terminal tool watches", () => {
 		emit("\r\x1b[2K");
 		await runWatch({ pattern: "READY" });
 		emit("RE");
-		await Bun.sleep(600);
+		await Bun.sleep(150);
 		expect((await watchRows())[0]?.status).toBe("running");
 		await buffer.resize(40, 24);
 		emit("ADY\r\n");
@@ -657,7 +665,7 @@ describe("Terminal tool watches", () => {
 		const result = await runWatch({ pattern: "READY", start_at: "now" });
 		expect(result.isError).toBeFalsy();
 		expect(result.output).toContain("Matching scope: new output from now");
-		await Bun.sleep(600);
+		await Bun.sleep(150);
 		expect((await watchRows())[0]?.status).toBe("running");
 		emit("\r\nREADY genuinely new\r\n");
 		expect((await waitForWatchStatus())?.status).toBe("completed");
@@ -673,7 +681,7 @@ describe("Terminal tool watches", () => {
 			const result = await pending;
 			expect(result.isError).toBeFalsy();
 			expect(result.output).toContain("Watching terminal");
-			await Bun.sleep(600);
+			await Bun.sleep(150);
 			expect((await watchRows())[0]?.status).toBe("running");
 			emit("\r\nREADY\r\n");
 			expect((await waitForWatchStatus())?.status).toBe("completed");

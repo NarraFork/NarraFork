@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/narrafork/remote-executor/internal/handlers"
+	"github.com/narrafork/remote-executor/internal/protocol"
 )
 
 // Dispatcher routes an RPC method to the matching handler. Streaming methods
@@ -143,6 +144,24 @@ func (d *Dispatcher) Dispatch(
 		return d.h.PtyResize(params)
 	case "pty.kill":
 		return d.h.PtyKill(params)
+	case protocol.MethodSessionOpen:
+		return d.h.SessionOpen(params)
+	case protocol.MethodSessionAttach:
+		return d.h.SessionAttach(ctx, params, stream)
+	case protocol.MethodSessionWrite:
+		return d.h.SessionWrite(params)
+	case protocol.MethodSessionResize:
+		return d.h.SessionResize(params)
+	case protocol.MethodSessionKill:
+		return d.h.SessionKill(params)
+	case protocol.MethodSessionInfo:
+		return d.h.SessionInfo(params)
+	case protocol.MethodSessionList:
+		return d.h.SessionList(params)
+	case protocol.MethodSessionRelease:
+		return d.h.SessionRelease(params)
+	case protocol.MethodExecutorReexec:
+		return d.h.ExecutorReexec(params)
 	case "transfer.stat":
 		return d.h.TransferStat(params)
 	case "transfer.begin":

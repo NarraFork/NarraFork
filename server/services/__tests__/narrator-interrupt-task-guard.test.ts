@@ -152,6 +152,14 @@ async function guardNoteCount(narratorId: string): Promise<number> {
 	).length;
 }
 
+/**
+ * The guard note is persisted after the narrator reports idle (the interrupt sets
+ * the status first, then delivers the note), so a test must wait for it.
+ */
+async function waitForGuardNotes(narratorId: string, count: number): Promise<void> {
+	await waitFor(async () => (await guardNoteCount(narratorId)) >= count, 15_000);
+}
+
 async function specContinuationCount(narratorId: string): Promise<number> {
 	const messages = await storedMessages(narratorId);
 	return messages.filter((message) =>
@@ -374,9 +382,12 @@ describe("interrupt task guard", () => {
 			releaseChat?.();
 			await sendPromise;
 			await waitFor(async () => (await narratorStatus(narratorId)) === "idle");
+			// The first interrupt's note ends its cleanup; only then can the next message run.
+			if (round === 0) await waitForGuardNotes(narratorId, 1);
 		}
 
 		// The spec never changed between interrupts, so the second one stayed quiet.
+		await waitForGuardNotes(narratorId, 1);
 		expect(await guardNoteCount(narratorId)).toBe(1);
 		closeNarrator(narratorId);
 	});
@@ -398,6 +409,7 @@ describe("interrupt task guard", () => {
 		releaseChat?.();
 		await sendPromise;
 		await waitFor(async () => (await narratorStatus(narratorId)) === "idle");
+		await waitForGuardNotes(narratorId, 1);
 
 		const messages = await storedMessages(narratorId);
 		const block = messages

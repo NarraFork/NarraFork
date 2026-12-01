@@ -56,7 +56,7 @@ keywords:
   - 原生媒体
   - 快速模式
 status: draft
-verified_at: 2c639f086aef21d60357f1e002e62767938833e8
+verified_at: 96749df7295d2c36556034e42b1a4eb5c338be1e
 ---
 # 适配器与历史构造
 
@@ -67,6 +67,7 @@ verified_at: 2c639f086aef21d60357f1e002e62767938833e8
 - 逐模型协议覆盖：`resolveModelProtocol` 与连接本身协议不符时换一族适配器并沿用代理等连接字段；构造失败则记录警告并回退到提供商默认适配器。
 - 历史构造差异：共享的模型侧投影在 `projection/`（存储行解码、图片字节预取、可见块与顺序，另见 `history-build.ts`）；各适配器的 `buildHistory` 再做自己的线格式。
 - 工具结果里的图片：OpenAI Chat Completions 按 `toolResultImages` 配置 `off`（默认）/ `inline` / `separate` 三种形状（`shared/tool-result-images.ts`，`openai-provider.ts` 的 `expandChatToolResults`）。
+- Responses 工具结果统一经 `expandResponsesToolResults` 展开：先连续输出本批全部 `function_call_output`，再追加图片和原生媒体 user 项；并行图片附带来源 `call_id`，避免兼容上游把被 user 图片消息打断的调用判为缺失输出（`openai-provider.ts`）。
 - 原生媒体（音视频等）：适配器不支持时，`projectUnsupportedNativeMediaForModel` 在历史里降级并产生警告；`rejectNativeMedia` 对不支持的协议直接抛错，提示选择 Gemini 等（`native-media.ts`）。
 - 工具加载策略依赖适配器报告的线协议（`toolLoadingTarget`），见 [工具体系](../tools/index.md)。
 - 逐模型协议切换：可选协议集合由 `switchable-protocols.ts:switchableModelProtocols` 给出，每个分支一行：
@@ -82,7 +83,7 @@ verified_at: 2c639f086aef21d60357f1e002e62767938833e8
   - 顶层联合类型的工具 schema 在提供商边界处展平，嵌套组合保持；展平会丢失属性间关联，不支持的约束只留诊断不猜测（`tool-schema-compat.ts`）；Gemini 另有 schema 清洗（`gemini-tool-schema.ts`）。
 - 响应体：非 JSON 响应（如 2xx 下的 HTML 挑战页）抛 `NonJsonResponseError`，JSON 上限 2MB、预览 4000 字符（`response-body.ts`）；用户内容里图片占位符 `[image #N: name]` 之后紧跟对应图片（`user-content-order.ts`）。
 - Anthropic 请求的 3 字符归因指纹在 `server/lib/fingerprint.ts`，UA 与 originator 在 `user-agent.ts`。
-- 快速模式（priority service tier）：`narrators.fastModeOverride` 为准，`inherit` 时请求时刻再取用户默认，`on`/`off` 钉死；旧布尔列只是镜像（`server/lib/fast-mode.ts`）。
+- 快速模式（priority service tier）：`narrators.fastModeOverride` 为准，`inherit` 时请求时刻再取用户默认（`getUserFastModeDefault` 在读 Worker 上读 `user_preferences`，`worker-required`），`on`/`off` 钉死；旧布尔列只是镜像（`server/lib/fast-mode.ts`）。
 - 引用模型却解析不出提供商时（PROVIDER_NOT_FOUND / PROVIDER_UNAVAILABLE / PROVIDER_CONFIG_INVALID）是不可重试的注册表错误，与瞬时上游失败区分（`provider-availability-error.ts`）。
 
 ## 从哪读起
@@ -97,6 +98,7 @@ verified_at: 2c639f086aef21d60357f1e002e62767938833e8
 - 改可切换协议集合：同步 `switchable-protocols.ts` 与 `protocol-override.ts`，由 `protocol-override.test.ts` 守着；前端选择器 `ModelProtocolSelect` 见 [模型目录与来源](../model-catalog/sourcing.md)。
 - 改工具 schema 展平或结构化输出降级：`tool-schema-compat.test.ts`、`structured-output-fallback.test.ts`、`response-format-providers.test.ts`、`provider-tool-schema.test.ts`。
 - 改原生媒体降级：`native-media-provider.test.ts`、`loop-native-media.test.ts`。
+- 改 Responses 工具结果与图片的顺序：当前请求、历史重放和 Codex WebSocket 共用 `native-media-provider.test.ts` 与 `codex-provider.test.ts` 的并行图片用例。
 - `shared/agent-protocol/` 不得引入 `server/` 依赖，插件会复用它。
 
 ## 相关

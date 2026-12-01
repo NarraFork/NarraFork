@@ -1,0 +1,82 @@
+---
+id: remote.local-executor
+title: 本地执行器
+summary: 本机的 Go 执行器：怎么拉起、复用和重启，经 Unix socket 连接，作为执行端点供会话代码使用。
+anchors:
+  - server/lib/local-executor/supervisor.ts
+  - server/lib/local-executor/endpoint.ts
+  - server/lib/local-executor/availability.ts
+  - server/services/__tests__/background-bash-local-executor.integration.ts
+  - server/lib/local-executor/__tests__/supervisor.test.ts
+  - server/lib/local-executor/__tests__/supervisor.integration.ts
+  - server/services/__tests__/device-connection-local.test.ts
+  - remote-executor/internal/session/store_lock_unix.go
+  - remote-executor/internal/session/store_lock_windows.go
+  - remote-executor/internal/session/handoff.go
+  - remote-executor/internal/session/handoff_exec_unix.go
+  - remote-executor/internal/session/handoff_exec_other.go
+  - remote-executor/internal/handlers/fdreader_unix.go
+  - remote-executor/internal/handlers/readable_*.go
+  - remote-executor/internal/handlers/childwait_*.go
+  - remote-executor/internal/handlers/reexec.go
+  - remote-executor/internal/handlers/reexec_test.go
+  - remote-executor/internal/handlers/handoff_*_test.go
+  - remote-executor/internal/handlers/handoff_unix_test.go
+  - remote-executor/cmd/narrafork-executor/reexec.go
+  - remote-executor/cmd/narrafork-executor/reexec_test.go
+  - shared/executor-protocol/executor.ts
+keywords:
+  - 本地执行器
+  - local executor
+  - local-executor
+  - LOCAL_EXECUTOR_ENDPOINT_ID
+  - 执行端点
+  - executor.sock
+  - ws+unix
+  - ErrStoreInUse
+  - executor.reexec
+  - executor.reexec.v1
+  - 原地升级
+  - handoff
+  - NARRAFORK_EXECUTOR_HANDOFF
+status: draft
+verified_at: 543e7851886485d45cbccbbb6dde48d5bce4b628
+---
+# 本地执行器
+
+通用执行器第二期（`docs/GENERAL_EXECUTOR-DESIGN.md` §9）：NarraFork 在本机跑一个执行器进程，让本地终端和后台命令也用第一期的持久会话，取代了 dtach（新终端不再用 dtach，见[终端运行时](../platform/terminal.md)）。这里讲它怎么启停与连接；程序本身从哪来见[构建与打包](../engineering/build.md)。本地终端（见[终端运行时](../platform/terminal.md)）和本地后台 Bash（见[执行后端](../agent/execution.md)）都走它；启动时只重连以前拉起过的执行器，第一次需要时才拉起。
+
+## 关键规则
+- 它是一个执行端点，不是设备：连接表（`device-connection-service.ts`）以端点 ID 为键，设备用行 ID，本地执行器用保留 ID `local-executor`（`endpoint.ts:LOCAL_EXECUTOR_ENDPOINT_ID`，设备 ID 是 21 位 nanoid，不会撞）。`sendRpc`、`isDeviceOnline`、`device:status` 事件对它照常可用，第一期的会话代码（`terminal/remote-session.ts`、`executor-session-cleanup.ts`）不用改；但不写 `remote_devices`、不进设备列表，`setRemoteBackendResolver` 对它返回 null，所以 agent 工具不能指定它（`resolveBackend` 抛 `ExecutionTargetError`）。
+- 连接复用 direct 模式的拨号与 nonce/HMAC 握手（`startLocalExecutorDial`，地址 `ws+unix://<socket>:/ws/device`）：凭据来自 supervisor（`LocalExecutorCredential`：deviceRef `local` 与令牌的 SHA-256），不查设备行、不过 OAuth 策略；`reconcileDirectDials` 不停它的拨号，`startDirectDial` 拒绝这个 ID。
+- 目录 `<NARRAFORK_HOME>/executor/`（0700，必须属于本用户，`ensurePrivateDir`）：`executor.sock`、`token`（`nfl_` 开头、0600，建一次后保留，格式不对就换，`ensureLocalExecutorToken`）、`state/`（执行器的会话记录）、`executor.log`（启动新进程时超过 8 MiB 就清空）、`process.json`（本侧拉起的 pid 与程序摘要）。socket 路径超过 103 字节（sun_path）或在 Windows 上直接报不可用。
+- `LocalExecutorSupervisor.ensure()`：先拨号等 1.5 秒，以前的 NarraFork 拉起的执行器还活着就复用；连不上时**只有** socket 探测结果是不存在或被拒（ENOENT / ECONNREFUSED）才拉起新的，有东西应答却认证不过、或探测报别的错，都报不可用，不再拉第二个（`probeLocalExecutorSocket`）。并发调用共用一次尝试。
+- 拉起：`--listen unix:<sock> --token-file <token> --device local --state-dir <state> --cwd <home>`，`detached`（setsid）、输出进日志、`unref`，比 NarraFork 活得久；等 socket 应答再拨号，上线后子进程仍在才写 `process.json`（找到 socket 被占而退出的那个不记）。NarraFork 从不停止它。
+- 掉线 3 秒仍未回来就重新 `ensure()`；10 分钟内最多拉起 3 次，超过报不可用并指向日志。`stop()` 只停止本侧的重连和看护，执行器照跑。
+- 原地升级（NarraFork 侧，`LocalExecutorSupervisor.upgradeIfStale`）：复用一个已在运行的执行器后在后台检查——`process.json` 记着它跑的程序文件的 SHA-256（`programSha256`，拉起时写），和本 NarraFork 的程序不同、且对方声明 `executor.reexec.v1` 就调 `executor.reexec`；等它断开（5 秒内没断开就算没执行），等新程序监听后立即重连（不等拨号退避），回来了才把新摘要、`upgradedAt` 写回记录。被拒（例如有会话暂停不了）就原样继续跑；对方不支持（升级功能之前的执行器）就保持原程序直到它退出。只在"已接受 reexec 到重连"这段时间不把断线当成执行器退出（`execInProgress`），检查程序期间的真实断线照常处理，升级没回来也按退出恢复。`ensure()` 只在本 supervisor 自己拨的连接在线时直接返回。
+- 用不用它由 `availability.ts:localExecutorEndpointWithin(features)` 统一判断：设置 `workspace.localExecutor`（默认开；测试预加载关掉，并在每个测试后恢复）、非 Windows、`ensure()` 在 3 秒内就绪、且声明调用方要的特性，才返回端点 ID；否则返回 null，调用方走原路径（终端 dtach/直连，后台命令本进程），更慢的启动在后台继续供以后用。不可用只记一次日志。
+- 启动时 `main.ts` 调 `resumeLocalExecutorIfStarted()`：有 `process.json` 才 `ensure()`，从没拉起过就什么也不做。
+- 执行器侧：会话状态目录由 `session.NewDiskStore` 加排他锁（`.lock`，Unix `flock`、Windows `LockFileEx`），进程退出或 `Close` 才释放；第二个进程拿不到锁得到 `ErrStoreInUse`，在监听之前就退出（`main.go:useSessionStore`），既不会读进第一个进程的记录、把它还在运行的会话标成 `lost`，也不会趁第一个还在恢复记录时抢走监听、变成一个没有记录的服务端；磁盘不可用等其他失败仍只记警告、会话留在内存。
+
+## 原地升级（执行器侧）
+- `executor.reexec { program, sha256 }`（特性 `executor.reexec.v1`）：执行器把自己的程序原地换成 `program`（execve，pid 不变），运行中的会话交给新程序接着跑，进程仍是它的子进程、退出码照样拿得到。只在 Linux/macOS、监听 Unix socket（本机 NarraFork）且会话记录在盘上时声明（`main.go`）；远端设备由安装器升级，不提供。
+- 先检查程序：绝对路径、可执行的普通文件、SHA-256 相符，且 `program --handoff-version` 输出与本版相同的交接格式号（`reexec.go:checkReexecProgram`）；都过了才冻结会话，回复后 200ms 再 exec，exec 失败就恢复原状继续跑。
+- 冻结（`session/handoff.go:PrepareHandoff`）：拒绝新会话；每个运行中会话的写入先挂住（持有 `writeMu` 到 exec 或放弃交接，否则之后才应用的输入不在交出去的 writeId 名单里，重试时会被再打一遍；拿锁最多等 5 秒，终端程序不读输入、写入卡在内核队列时就放弃升级而不是一直等）；拿住收割闸门（`reapGate`，正在记录的退出先写完，之后退出的进程不在这一代收割，留给新程序收割并记录退出码）；每个运行中会话的读者在两次读之间停下（`fdReader`：先等可读——Linux 用 poll，macOS 用 select（poll 不支持 PTY）——加唤醒管道，暂停时不再读，没读的字节留在内核里），已读的都已写进日志和磁盘。会话要能暂停（`Pauser`）、能不收割地等退出（`ExitWaiter`）；读者停下之后再核对盘上记录到了日志末尾（`recordedUpToJournalEnd`：没写失败、记录末尾等于 journal 末尾，最后一块写失败只有这时才看得到），任何一个不满足就整体不升级。失败时所有碰过的会话都回滚，包括暂停超时（5 秒）的那个：它的读者之后才停下时发现已恢复，接着读。
+- 交接内容（`HandoffState`，版本 1）：每个会话的 id、类型、pid、输出描述符号、exec 会话的截止时间、最近应用的 writeId（新程序据此继续去重），写到状态目录旁的 `handoff.json`（0600，fsync），经环境变量 `NARRAFORK_EXECUTOR_HANDOFF` 告诉新程序；exec 前清掉这些描述符的 close-on-exec（`ExecWithHandoff`）。状态目录的锁、监听 socket、连接在 exec 时由内核关掉，新程序重新加锁、重新监听（旧 socket 无人应答，会被替换），NarraFork 断线重连。
+- 新程序启动（`TakeHandoff` → `UseStoreAdopting`）：读完即删 `handoff.json`；交接名单里、盘上记录仍在运行的会话被接管——日志从盘上读回后继续写（新分段从当前末尾开始），描述符重新设 close-on-exec，进程按 pid 等待；冻结期间已经退出的由新程序收割，退出码照常；exec 前已记下退出的只按记录恢复并关掉描述符（`Discard`）；记录没了或读不出、接管失败、整个状态目录不可用时，`Abandon` 停掉它整个会话（它仍是本进程没收割的子进程，pid 不会指向别的进程）、关描述符、收割，不留跑在外面、没法取消的进程；接管失败的记录报 `lost`。
+- 会话进程不再经 `exec.Cmd.Wait` 收割，而是按 pid：`waitid(WNOWAIT)` 等到退出（不收割，macOS 上直接调系统调用）→ 拿闸门 → `wait4` 收割（`session_unix.go:child`）。收割后不再发信号（pid 可能被复用）。
+
+## 从哪读起
+- `server/lib/local-executor/supervisor.ts`：目录、令牌、探测、拉起、看护。
+- `server/services/device-connection-service.ts`：`startLocalExecutorDial`、`registerLocalConnection`、`publishConnection`。
+- `remote-executor/internal/session/store.go`：`NewDiskStore` 的锁。
+
+## 改它时
+- 单元测试 `supervisor.test.ts`（注入假进程、假 socket）和 `device-connection-local.test.ts`（Unix socket 上的假执行器走真握手）在常规测试里跑；`supervisor.integration.ts` 用源码构建的真执行器跑拉起、会话、重启后复用、被杀后重拉，需要 Go，所以不叫 `*.test.ts`，由 remote-executor 工作流显式运行（`bun test ./server/lib/local-executor/__tests__/supervisor.integration.ts`）；`background-bash-local-executor.integration.ts`（同一工作流）跑本地后台命令的环境与退出码、停止、重启后重新附着；其中原地升级用同一份源码链接两个版本号得到两个不同程序，检查 pid 不变、新版本应答、两个会话输出完整、退出码照常。
+- 测试里在同一进程重开同一个状态目录模拟重启，要先 `exitProcess`（关掉前一个 store 的锁），见 `store_test.go`。
+- 交接测试（`handoff_unix_test.go`：同进程里用第二个管理器接管同一批描述符和 pid；`handoff_exec_unix_test.go`：测试二进制真的 exec 成自己）检查每个字节恰好一次、退出码、冻结期间的退出、截止时间、放弃交接后恢复。测试名都以 `Handoff` 开头，remote-executor 工作流的 macOS 原生任务按这个名字跑它们。
+- 改交接内容的格式要升 `session.HandoffVersion`：旧程序会拒绝 exec 进格式不同的新程序。
+
+## 相关
+- [设备与远程执行](devices.md)
+- [构建与打包](../engineering/build.md)

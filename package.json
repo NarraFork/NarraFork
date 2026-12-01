@@ -142,6 +142,7 @@
 		"plugins:validate-release": "bun scripts/validate-plugin-release.ts",
 		"check": "bunx @biomejs/biome check .",
 		"db:generate": "bun scripts/generate-sqlite-migrations.ts",
+		"executor:protocol": "bun scripts/generate-executor-protocol.ts",
 		"db:generate:pg": "bun scripts/postgres-migrations.ts generate",
 		"db:check:pg": "bun scripts/postgres-migrations.ts check",
 		"db:baseline:pg": "bun scripts/postgres-migrations.ts baseline",

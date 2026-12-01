@@ -389,8 +389,11 @@ describe("isolated coordinator control plane", () => {
 
 	test("unknown instances, invalid capability and expired discovery never expose directory", async () => {
 		const a = await coordinator();
+		// Whole seconds, at least one full second ahead: `now + 1` floored can lapse within
+		// milliseconds, before the registration that carries it is accepted.
+		const expiresAt = Math.floor(Date.now() / 1000) + 2;
 		const b = await register(a, undefined, [
-			await discovery("expired-soon", "invite-1", "invite", Math.floor(Date.now() / 1000) + 1),
+			await discovery("expired-soon", "invite-1", "invite", expiresAt),
 		]);
 		for (const [id, cap] of [
 			[String(b.registered.instanceId), "bad_cap"],
@@ -400,7 +403,7 @@ describe("isolated coordinator control plane", () => {
 			c.client.send(c.message);
 			expect((await c.client.next("error")).code).toBe("NOT_AVAILABLE");
 		}
-		await Bun.sleep(1100);
+		await Bun.sleep(Math.max(0, expiresAt * 1000 - Date.now()) + 100);
 		const c = await offer(a, String(b.registered.instanceId), "expired-soon");
 		c.client.send(c.message);
 		expect((await c.client.next("error")).code).toBe("NOT_AVAILABLE");

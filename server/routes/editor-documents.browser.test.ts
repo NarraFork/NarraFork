@@ -2,9 +2,9 @@
 // Real browser -> standalone production bundle + real Hono routes/service -> durable disk IO.
 // This is the editor fixture bundle, NOT the full application/PWA build.
 // Identity injection is synthetic, like editor-documents.test.ts: NOT production JWT coverage.
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -62,6 +62,65 @@ function sourceBytes() {
 	]);
 }
 
+type FixtureBundle = Omit<Awaited<ReturnType<typeof buildFixtureBundle>>, "assets"> & {
+	assets: [string, FixtureAsset][];
+};
+const bundles = new Map<string, { root: string; ready: Promise<FixtureBundle> }>();
+/** Production bundle of one editor fixture entry, built once per file in a killable subprocess. */
+function sharedBundle(project: string, entry: "cache" | "real-io") {
+	let built = bundles.get(entry);
+	if (!built) {
+		// Keep the HTML entry INSIDE Vite root: an entry in preload's /tmp HOME would
+		// emit ../ paths. This unique, gitignored directory belongs only to this test file.
+		const root = mkdtempSync(join(project, ".tmp-narrafork-home.editor-browser-bundle-"));
+		const manifestPath = join(root, "manifest.json");
+		const htmlEntry = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Isolated real IO</title><link rel="icon" href="data:,"></head><body style="margin:0"><div id="root" style="height:100vh"></div><script type="module" src="/scripts/${entry === "cache" ? "smoke-editor-cache-fixture" : "smoke-editor-real-io-fixture"}.tsx"></script></body></html>`;
+		const ready = (async () => {
+			const builder = Bun.spawn(
+				[
+					process.execPath,
+					"--eval",
+					`import { buildFixtureBundle } from ${JSON.stringify(join(project, "scripts/smoke-monaco-large-file-bundle.ts"))};
+const bundle = await buildFixtureBundle(${JSON.stringify(project)}, ${JSON.stringify(root)}, "/", ${JSON.stringify(htmlEntry)});
+const manifest = JSON.stringify({ ...bundle, assets: [...bundle.assets] });
+if (Buffer.byteLength(manifest) > 1024 * 1024) throw new Error("Fixture manifest exceeded 1 MiB");
+await Bun.write(${JSON.stringify(manifestPath)}, manifest);`,
+				],
+				{
+					cwd: project,
+					stdin: "ignore",
+					stdout: "pipe",
+					stderr: "pipe",
+					timeout: 60_000,
+					killSignal: "SIGKILL",
+					maxBuffer: 64 * 1024,
+				},
+			);
+			const [exitCode, stdout, stderr] = await Promise.all([
+				builder.exited,
+				new Response(builder.stdout).text(),
+				new Response(builder.stderr).text(),
+			]);
+			if (exitCode !== 0)
+				throw new Error(`Fixture production build failed (${exitCode}): ${stderr || stdout}`);
+			const manifest = Bun.file(manifestPath);
+			if (manifest.size > MiB) throw new Error("Fixture manifest exceeded 1 MiB");
+			return (await manifest.json()) as FixtureBundle;
+		})();
+		ready.catch(() => {});
+		built = { root, ready };
+		bundles.set(entry, built);
+	}
+	return built.ready;
+}
+afterAll(async () => {
+	for (const { root, ready } of bundles.values()) {
+		// The build subprocess is bounded by its own timeout; wait for it before removing its output.
+		await ready.catch(() => {});
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
 // Browser availability is a prerequisite failure, never a skipped acceptance.
 const browserTest = test;
 browserTest.each([false, true, "cache", "draft", "remote"] as const)(
@@ -84,9 +143,6 @@ browserTest.each([false, true, "cache", "draft", "remote"] as const)(
 		const retiredCommitPersisted = deferred();
 		const releaseRetiredResponse = deferred();
 		let root: string | undefined;
-		let bundleRoot: string | undefined;
-		let builder: Bun.Subprocess<"ignore", "pipe", "pipe"> | undefined;
-		let builderStopped = true;
 		let service: EditorDocumentService | undefined;
 		let backend: ReturnType<typeof Bun.serve> | undefined;
 		let browser: Browser | undefined;
@@ -297,52 +353,14 @@ browserTest.each([false, true, "cache", "draft", "remote"] as const)(
 					const project = resolve(import.meta.dir, "../..");
 					// Keep the HTML entry INSIDE Vite root: an entry in preload's /tmp HOME would
 					// emit ../ paths. This unique, gitignored directory belongs only to this test.
-					bundleRoot = await mkdtemp(join(project, ".tmp-narrafork-home.editor-browser-bundle-"));
-					const manifestPath = join(bundleRoot, "manifest.json");
-					const htmlEntry = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Isolated real IO</title><link rel="icon" href="data:,"></head><body style="margin:0"><div id="root" style="height:100vh"></div><script type="module" src="/scripts/${hostGate === "cache" || hostGate === "draft" ? "smoke-editor-cache-fixture" : "smoke-editor-real-io-fixture"}.tsx"></script></body></html>`;
 					deadline.signal.throwIfAborted();
-					// A subprocess makes the production build cancellable. Promise.race around
-					// in-process Vite would keep writing after the deadline/finally cleanup.
-					builder = Bun.spawn(
-						[
-							process.execPath,
-							"--eval",
-							`import { buildFixtureBundle } from ${JSON.stringify(join(project, "scripts/smoke-monaco-large-file-bundle.ts"))};
-const bundle = await buildFixtureBundle(${JSON.stringify(project)}, ${JSON.stringify(bundleRoot)}, "/", ${JSON.stringify(htmlEntry)});
-const manifest = JSON.stringify({ ...bundle, assets: [...bundle.assets] });
-if (Buffer.byteLength(manifest) > 1024 * 1024) throw new Error("Fixture manifest exceeded 1 MiB");
-await Bun.write(${JSON.stringify(manifestPath)}, manifest);`,
-						],
-						{
-							cwd: project,
-							stdin: "ignore",
-							stdout: "pipe",
-							stderr: "pipe",
-							signal: deadline.signal,
-							timeout: 60_000,
-							killSignal: "SIGKILL",
-							maxBuffer: 64 * 1024,
-						},
+					// The bundle only depends on the fixture entry: build it once per file and entry.
+					const bundle = await bounded(
+						sharedBundle(
+							project,
+							hostGate === "cache" || hostGate === "draft" ? "cache" : "real-io",
+						),
 					);
-					builderStopped = false;
-					const [exitCode, stdout, stderr] = await bounded(
-						Promise.all([
-							builder.exited.then((code) => {
-								builderStopped = true;
-								return code;
-							}),
-							new Response(builder.stdout).text(),
-							new Response(builder.stderr).text(),
-						]),
-					);
-					if (exitCode !== 0)
-						throw new Error(`Fixture production build failed (${exitCode}): ${stderr || stdout}`);
-					deadline.signal.throwIfAborted();
-					const manifest = Bun.file(manifestPath);
-					if (manifest.size > MiB) throw new Error("Fixture manifest exceeded 1 MiB");
-					const bundle: Omit<Awaited<ReturnType<typeof buildFixtureBundle>>, "assets"> & {
-						assets: [string, FixtureAsset][];
-					} = await manifest.json();
 					deadline.signal.throwIfAborted();
 					const assets = new Map(bundle.assets);
 					backend = Bun.serve({
@@ -1030,14 +1048,6 @@ await Bun.write(${JSON.stringify(manifestPath)}, manifest);`,
 						clearTimeout(kill);
 					}
 				}),
-				cleanup("production builder", async () => {
-					if (builder && !builderStopped) {
-						// Only this fixture's child process; never touch running application/matrix jobs.
-						builder.kill("SIGKILL");
-						await builder.exited;
-						builderStopped = true;
-					}
-				}),
 				cleanup("Bun server and streams", async () => backend?.stop(true)),
 			]);
 			remote?.restore();
@@ -1045,11 +1055,6 @@ await Bun.write(${JSON.stringify(manifestPath)}, manifest);`,
 			await Promise.all([
 				cleanup("temporary fixture", async () => {
 					if (root) await rm(root, { recursive: true, force: true });
-				}),
-				cleanup("temporary bundle", async () => {
-					// If child shutdown failed, leave evidence rather than race an active writer.
-					if (!builderStopped) throw new Error("Builder still running; bundle directory retained");
-					if (bundleRoot) await rm(bundleRoot, { recursive: true, force: true });
 				}),
 			]);
 			expect(cleanupErrors).toEqual([]);

@@ -16,7 +16,6 @@ import { generateId } from "./lib/id";
 import { logger } from "./lib/logger";
 import { narratorPrincipalOf } from "./lib/narrator-access";
 import { getRuntimeEnvironment } from "./lib/platform";
-import { setProviderBalanceEngine } from "./lib/provider-balance-engine";
 import { readFanoutHttpMiddleware } from "./lib/read-fanout-diagnostics";
 import { claimRevealToken, REVEAL_CLAIM_PATH } from "./lib/reveal-protocol";
 import { handleGracefullyShutdownRequest } from "./lib/server-restart";
@@ -37,7 +36,6 @@ import { containerRoutes } from "./routes/containers";
 import { credentialTransferRoutes } from "./routes/credential-transfer";
 import { customSubagentRoutes } from "./routes/custom-subagents";
 import { dashboardRoutes } from "./routes/dashboard";
-import { deepseekRoutes } from "./routes/deepseek";
 import { dependencyRoutes } from "./routes/dependencies";
 import { deviceRoutes } from "./routes/devices";
 import { diagnosticsRoutes } from "./routes/diagnostics";
@@ -54,7 +52,6 @@ import { narratorGitRoutes } from "./routes/git";
 import { grammarRoutes } from "./routes/grammars";
 import { hookRoutes } from "./routes/hooks";
 import { integrationRoutes } from "./routes/integrations";
-import { kimiRoutes } from "./routes/kimi";
 import { knowledgeRoutes } from "./routes/knowledge";
 import { knowledgePackRoutes } from "./routes/knowledge-packs";
 import { learningRoutes } from "./routes/learning";
@@ -73,7 +70,6 @@ import { oauthRoutes } from "./routes/oauth";
 import { oauthAppRoutes } from "./routes/oauth-apps";
 import { oauthGrantRoutes } from "./routes/oauth-grants";
 import { openaiRoutes } from "./routes/openai";
-import { opencodeRoutes } from "./routes/opencode";
 import { outlineRoutes } from "./routes/outline";
 import { pluginUiRoutes } from "./routes/plugin-ui";
 import { pluginRoutes } from "./routes/plugins";
@@ -88,6 +84,7 @@ import {
 	publicNarratorShareManagementRoutes,
 	publicNarratorShareRoutes,
 } from "./routes/public-narrator-shares";
+import { quotaSnapshotRoutes } from "./routes/quota-snapshots";
 import { remoteAccessRoutes } from "./routes/remote-access";
 import { routineRoutes } from "./routes/routines";
 import { runtimeRoutes } from "./routes/runtime";
@@ -116,12 +113,7 @@ import usageHistoryRoutes from "./routes/usage-history";
 import { userPreferencesRoutes } from "./routes/user-preferences";
 import { vnetRoutes } from "./routes/vnet";
 import { workspaceRoutes } from "./routes/workspaces";
-import {
-	builtinApikeyQuotaEngine,
-	setApikeyQuotaActivation,
-} from "./services/apikey-quota-plugin-engine";
 import { narratorWorktreeService } from "./services/narrator-worktree-runtime";
-import { pluginManager } from "./services/plugin-manager";
 
 export interface AppEnv {
 	Bindings: {
@@ -435,15 +427,6 @@ app.route("/api/auth/sso", ssoRoutes);
 // endpoints inside pluginUiRoutes still apply session-only authentication explicitly.
 app.route("/api/plugins", pluginUiRoutes);
 
-// Provider balance (API-key quota) querying is answered by the built-in `apikey-quota`
-// plugin, which ships with the app and is enabled by default. It is a normal plugin: the tool
-// goes through `pluginToolRegistry`, so its process lifecycle, capabilities and health are the
-// shared ones. The plugin owns the capability, so disabling it in the plugin list turns quota
-// querying off: the snapshot then reports `plugin_not_enabled` instead of quietly answering
-// from the bundled adapters, and re-enabling it restores the value on the next discovery.
-setApikeyQuotaActivation(pluginManager);
-setProviderBalanceEngine(builtinApikeyQuotaEngine);
-
 // Public: OAuth 2.0 provider endpoints. NarraFork is the authorization server
 // here — external apps fetch metadata, exchange codes and revoke tokens without
 // a NarraFork session. Consent explicitly requires a first-party session.
@@ -569,12 +552,10 @@ app.route("/api/user-preferences", userPreferencesRoutes);
 app.route("/api/notification-sounds", notificationSoundRoutes);
 app.route("/api/speech", speechRoutes);
 app.route("/api/notifications", notificationRoutes);
-app.route("/api/kimi", kimiRoutes);
-app.route("/api/deepseek", deepseekRoutes);
+app.route("/api/quota-snapshots", quotaSnapshotRoutes);
 app.route("/api/provider-balances", providerBalanceRoutes);
 app.route("/api/provider-import", providerImportRoutes);
 app.route("/api/openai", openaiRoutes);
-app.route("/api/opencode", opencodeRoutes);
 app.route("/api/codex", codexRoutes);
 app.route("/api/credential-transfer", credentialTransferRoutes);
 app.route("/api/provider-keys", providerKeyRoutes);

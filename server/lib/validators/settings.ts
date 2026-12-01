@@ -395,8 +395,8 @@ export const createRecentTabFolderSchema = z
 	.object({
 		/** The tab dropped onto; the folder takes its position. */
 		targetKey: z.string().min(1).max(100),
-		/** The tab being dragged; may come from another folder. */
-		sourceKey: z.string().min(1).max(100),
+		/** The tab being dragged; may come from another folder. Absent: a one-member folder. */
+		sourceKey: z.string().min(1).max(100).optional(),
 		title: z.string().trim().min(1).max(RECENT_TAB_FOLDER_TITLE_MAX_CHARS),
 	})
 	.refine((value) => value.sourceKey !== value.targetKey, {

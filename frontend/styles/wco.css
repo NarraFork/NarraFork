@@ -145,6 +145,43 @@ html[data-nf-wco] [data-nf-titlebar-row] {
 	padding-block: 0 !important;
 }
 
+/*
+ * The chat bars (the messages page's two columns, the bot page) fix their height inline
+ * (CHAT_HEADER_HEIGHT, so the bars beside each other line up); in the title bar they take the
+ * overlay's height like every other row.
+ */
+html[data-nf-wco] .nf-chat-header[data-nf-titlebar-row] {
+	/* biome-ignore lint/complexity/noImportantStyles: beats the bar's inline height, only while it is the WCO title bar */
+	min-height: var(--nf-wco-row-height) !important;
+	/* biome-ignore lint/complexity/noImportantStyles: beats the bar's inline height, only while it is the WCO title bar */
+	height: var(--nf-wco-row-height) !important;
+}
+
+/*
+ * A title-bar page whose rows must fit beside the window buttons (`data-nf-wco-titlebar-fit`:
+ * /messages, the bot page) when one does not (a narrow column under the buttons): the hook marks
+ * the root `data-nf-wco-titlebar-below` and leaves its rows ordinary headers, below a band as
+ * tall as a title-bar row. The band drags the window like the shell's strip; nothing clickable
+ * sits in it, so no control is under the buttons or in a drag region.
+ */
+html[data-nf-wco] [data-nf-wco-titlebar-below] {
+	position: relative;
+	box-sizing: border-box;
+	padding-top: var(--nf-wco-row-height);
+}
+
+html[data-nf-wco] [data-nf-wco-titlebar-below]::before {
+	content: "";
+	position: absolute;
+	top: 0;
+	inset-inline: 0;
+	height: var(--nf-wco-row-height);
+	box-sizing: border-box;
+	border-bottom: 1px solid var(--mantine-color-default-border);
+	background: var(--mantine-color-body);
+	-webkit-app-region: drag;
+}
+
 html[data-nf-wco] .dv-tabs-and-actions-container[data-nf-titlebar-row] {
 	/* Dockview's tab content, actions and drop targets read this variable too. Changing
 	   only the outer strip's height leaves the tabs at the normal panel-header height. */
@@ -227,7 +264,11 @@ html[data-nf-wco="left"] [data-nf-titlebar-start] {
 	}
 }
 
-/* 仅右侧工具组向下避让；主会话和其他 Dockview 界面保持原布局。 */
+/*
+ * A title-bar dock's groups right of its primary group (the session page's chat, the Outline
+ * page's main panel) drop below the window buttons (components/dockview/dock-wco.ts); the primary
+ * group and every other Dockview surface keep their layout.
+ */
 @media (min-width: 48em) {
 	:root .dv-groupview[data-nf-wco-below-controls] {
 		position: relative;

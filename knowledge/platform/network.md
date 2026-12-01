@@ -35,7 +35,7 @@ keywords:
   - 局域网地址
   - redactDiagnosticUrl
 status: draft
-verified_at: 2c639f086aef21d60357f1e002e62767938833e8
+verified_at: 543e7851886485d45cbccbbb6dde48d5bce4b628
 ---
 
 # 出站网络与代理
@@ -44,7 +44,7 @@ verified_at: 2c639f086aef21d60357f1e002e62767938833e8
 
 ## 关键规则
 - 启动最先中和环境代理：`server/index.ts` 在其他逻辑之前调用 `neutralizeAmbientProxyEnv`，把 `HTTP(S)_PROXY`/`ALL_PROXY`/`NO_PROXY`（大小写两套）快照后写成空串；用赋值不用 `delete`，因为只有赋值能到达 Bun 原生环境（`proxy-env.ts`）。幂等，二次调用不覆盖快照。
-- 「系统」模式读快照而非实时环境（`ambientSystemProxy`：HTTPS → HTTP → ALL）；用户驱动的子进程（终端、dtach、容器、更新）用 `envWithAmbientProxy` 恢复原值，NarraFork 自己的出站请求不得用它。
+- 「系统」模式读快照而非实时环境（`ambientSystemProxy`：HTTPS → HTTP → ALL）；用户驱动的子进程（终端、容器、更新）用 `envWithAmbientProxy` 恢复原值，NarraFork 自己的出站请求不得用它。
 - 全局策略 `getOutboundProxy`：`system` 读快照；`custom` 取 `settings.proxy.url`；其余（含无配置）直连。逐处覆盖 `resolveOverride`：`default` 回落全局，`direct`/`system`/`custom` 各自处理（`proxy.ts`）。
 - 豁免只会让目标直连，不会强制走代理；`explainProxyBypass` 按顺序判断：回环/本机地址 → 环境 `NO_PROXY` 快照（支持 `*`、后缀、前导点）→ `settings.proxy.noProxyRules`；入口是 `resolveProxyForUrl`/`applyProxyExemptions`，所有渠道经此继承豁免（`proxy.ts`）。
 - 规则匹配（`no-proxy.ts:matchNoProxyRules`）：

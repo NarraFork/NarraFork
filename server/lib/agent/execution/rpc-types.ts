@@ -161,6 +161,15 @@ export type RpcMethod =
 	| "pty.write"
 	| "pty.resize"
 	| "pty.kill"
+	| "session.open"
+	| "session.attach"
+	| "session.write"
+	| "session.resize"
+	| "session.kill"
+	| "session.info"
+	| "session.list"
+	| "session.release"
+	| "executor.reexec"
 	| "transfer.begin"
 	| "transfer.stat"
 	| "transfer.ack"
@@ -393,6 +402,37 @@ export interface GitDiffResult {
 	stdout: string;
 	truncated: boolean;
 }
+
+// ── Durable sessions (feature "session.durable.v1") ────────────────────────
+//
+// Unlike pty.open, a session belongs to the executor process, not to an RPC or
+// connection: session.open returns once the process runs, and losing the
+// connection only detaches. Output is a journal whose sequence number is the
+// byte offset since the session started; session.attach resumes from `since`.
+// Its stream frames are, in order: optional "session.gap" (JSON
+// {from,to}: those bytes are no longer retained), contiguous "session.data"
+// (raw bytes), and a final "session.exit" (JSON {exitCode,endSeq}) before the
+// rpc_result. See docs/GENERAL_EXECUTOR-DESIGN.md.
+
+// Defined once in shared/executor-protocol (the executor's Go types are
+// generated from the same schemas).
+export {
+	SESSION_DURABLE_FEATURE,
+	SESSION_EXEC_EXACT_FEATURE,
+	SESSION_EXEC_FEATURE,
+	SESSION_JOURNAL_DISK_FEATURE,
+	type SessionAttachParams,
+	type SessionAttachResult,
+	type SessionGapFrame,
+	type SessionIdParams,
+	type SessionInfo,
+	type SessionKillParams,
+	type SessionListResult,
+	type SessionOpenParams,
+	type SessionResizeParams,
+	type SessionWriteParams,
+	type SessionWriteResult,
+} from "../../../../shared/executor-protocol";
 
 // ── PTY (interactive terminal) ──────────────────────────────────────────────
 //

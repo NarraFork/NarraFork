@@ -29,6 +29,8 @@ export interface RecentTabFolderEditModalProps {
 	folder: RecentTab | null;
 	onClose: () => void;
 	onSave: (folderId: string, patch: RecentTabFolderPatch) => Promise<void>;
+	/** Dialog title; the edit wording by default (a just-made folder asks for a name). */
+	title?: string;
 	t: (key: string, opts?: Record<string, unknown>) => string;
 }
 
@@ -37,7 +39,7 @@ export function RecentTabFolderEditModal(props: RecentTabFolderEditModalProps) {
 		<Modal
 			opened={!!props.folder}
 			onClose={props.onClose}
-			title={props.t("editFolder")}
+			title={props.title ?? props.t("editFolder")}
 			centered
 			size="sm"
 		>
@@ -88,6 +90,8 @@ function FolderForm({
 				value={title}
 				maxLength={RECENT_TAB_FOLDER_TITLE_MAX_CHARS}
 				onChange={(e) => setTitle(e.currentTarget.value)}
+				// Selected on open, so typing replaces the suggested name.
+				onFocus={(e) => e.currentTarget.select()}
 				onKeyDown={(e) => {
 					// Enter while an IME candidate is open commits the word, not the dialog.
 					if (e.key === "Enter" && !e.nativeEvent.isComposing) void submit();

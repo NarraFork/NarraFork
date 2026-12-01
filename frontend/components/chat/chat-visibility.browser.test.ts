@@ -213,7 +213,7 @@ async function open() {
 		if (request.url().includes("/messages"))
 			aborted.push(`${request.url()} ${request.failure()?.errorText}`);
 	});
-	await page.goto(server.url.origin, { waitUntil: "networkidle0", timeout: 30_000 });
+	await page.goto(server.url.origin, { timeout: 30_000 });
 	await page.waitForFunction(() => !!(window as unknown as FixtureWindow).fixture);
 	await page.evaluate(() => (window as unknown as FixtureWindow).fixture.start());
 	return { page, errors, aborted };

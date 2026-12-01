@@ -88,6 +88,9 @@ const NO_LABELS_KINDS: Record<string, string> = {
 	// RenderRoundGroup receives its composed title via data and localizes button
 	// chrome directly with useTranslation("narrator").
 	"round-group": "composed title in data + renderer localizes chrome with useTranslation",
+	// Team page rows: the team mode provider words the chip and the divider (projects i18n).
+	"team-chip": "chip text composed by the team mode provider",
+	"team-event": "divider text composed by the team mode provider",
 };
 
 describe("renderLabelsForKind — every chrome-painting kind is localizable", () => {

@@ -33,6 +33,7 @@ mock.module("../../websocket/narrator-ws", () => ({
 }));
 mock.module("../../lib/agent", () => ({ ...realAgent, summaryGenerateWithHistory: model }));
 const titleService = await import("../workspace-title");
+titleService.workspaceTitleTiming.debounceMs = 50;
 const {
 	queueOutlineTitleInvalidation,
 	flushOutlineTitleInvalidations,
@@ -91,6 +92,16 @@ function request(path: string, method: string, body: unknown) {
 async function invalidateOutlineWorkspaceTitles(spaceId: string, pageIds: readonly string[]) {
 	queueOutlineTitleInvalidation(spaceId, pageIds);
 	await settleOutlineTitleInvalidations();
+}
+/**
+ * Wait for the title model to be called. Generation first reads through a Worker, whose reply
+ * arrives as a macrotask, so this must yield to the event loop: a microtask-only loop would
+ * spin forever.
+ */
+async function modelCalled() {
+	for (let i = 0; i < 1000 && !model.mock.calls.length; i++)
+		await new Promise((done) => setTimeout(done, 5));
+	if (!model.mock.calls.length) throw new Error("Title model was never called");
 }
 function deferred() {
 	let resolve!: (value: string) => void;
@@ -423,7 +434,7 @@ describe("title input invalidation broadcasts and outline commits", () => {
 			actorKind: "human",
 			actorId: "owner",
 		});
-		await Bun.sleep(titleService.WORKSPACE_TITLE_DEBOUNCE_MS + 250);
+		await Bun.sleep(titleService.workspaceTitleTiming.debounceMs + 250);
 		expect(readWorkspace().titleSource).toBe("auto");
 		expect(readWorkspace().title).toBe("Shared purpose");
 		expect(model.mock.calls[0][1]).toContain("Authentication roadmap");
@@ -659,7 +670,10 @@ describe("title input invalidation broadcasts and outline commits", () => {
 				})),
 			)
 			.run();
-		await invalidateOutlineWorkspaceTitles("outline-space", ["root-page"]);
+		// The whole scan, not the bounded settle: settle gives up after 250 ms by design,
+		// and on a slow runner the second page (paged-100…105) comes later than that.
+		queueOutlineTitleInvalidation("outline-space", ["root-page"]);
+		await flushOutlineTitleInvalidations();
 		expect(readWorkspace("paged-000").titleRevision).toBe(0);
 		expect(readWorkspace("paged-105").titleRevision).toBe(1);
 		expect(broadcasts).toHaveLength(105);
@@ -711,7 +725,7 @@ describe("concurrency and automatic generation", () => {
 		generate = () => pending.promise;
 		const first = titleService.generateWorkspaceTitle("owner", workspaceId);
 		expect(titleService.generateWorkspaceTitle("owner", workspaceId)).toBe(first);
-		while (!model.mock.calls.length) await Promise.resolve();
+		await modelCalled();
 		await updateWorkspacePanelConfig("owner", workspaceId, panel.id, { title: "Changed" });
 		pending.resolve("Old candidate");
 		await expect(await captureWorkerRejectionThrower(first)).toThrow("changed");
@@ -746,7 +760,7 @@ describe("concurrency and automatic generation", () => {
 			kind: "webview",
 			config: { title: "Authentication docs" },
 		});
-		await Bun.sleep(titleService.WORKSPACE_TITLE_DEBOUNCE_MS + 100);
+		await Bun.sleep(titleService.workspaceTitleTiming.debounceMs + 200);
 		expect(readWorkspace().title).toBe("Shared purpose");
 		expect(readWorkspace().titleSource).toBe("auto");
 		expect(model).toHaveBeenCalledTimes(1);
@@ -754,7 +768,7 @@ describe("concurrency and automatic generation", () => {
 			kind: "webview",
 			config: { title: "More docs" },
 		});
-		await Bun.sleep(titleService.WORKSPACE_TITLE_DEBOUNCE_MS + 100);
+		await Bun.sleep(titleService.workspaceTitleTiming.debounceMs + 200);
 		expect(model).toHaveBeenCalledTimes(1);
 	});
 	it("title_updated wakes a default workspace and protects manually accepted names", async () => {
@@ -763,12 +777,12 @@ describe("concurrency and automatic generation", () => {
 		await addWorkspacePanel("owner", workspaceId, { kind: "narrator", narratorId: "n" });
 		db.update(narrators).set({ title: "Actual work" }).where(eq(narrators.id, "n")).run();
 		eventBus.emit({ type: "narrator:title_updated", narratorId: "n", title: "Actual work" });
-		await Bun.sleep(titleService.WORKSPACE_TITLE_DEBOUNCE_MS + 100);
+		await Bun.sleep(titleService.workspaceTitleTiming.debounceMs + 200);
 		expect(readWorkspace().titleSource).toBe("auto");
 		expect(readWorkspace().title).toBe("Actual work");
 		await titleService.updateWorkspaceTitle("owner", workspaceId, "Chosen by me");
 		eventBus.emit({ type: "narrator:title_updated", narratorId: "n", title: "Later" });
-		await Bun.sleep(titleService.WORKSPACE_TITLE_DEBOUNCE_MS + 100);
+		await Bun.sleep(titleService.workspaceTitleTiming.debounceMs + 200);
 		expect(readWorkspace().title).toBe("Chosen by me");
 		expect(readWorkspace().titleSource).toBe("manual");
 	});
@@ -778,7 +792,7 @@ describe("concurrency and automatic generation", () => {
 		const pending = deferred();
 		generate = () => pending.promise;
 		const first = titleService.generateWorkspaceTitle("owner", workspaceId);
-		while (!model.mock.calls.length) await Promise.resolve();
+		await modelCalled();
 		await titleService.updateWorkspaceTitle("owner", workspaceId, "My name");
 		pending.resolve("Generated");
 		await expect(await captureWorkerRejectionThrower(first)).toThrow("changed");

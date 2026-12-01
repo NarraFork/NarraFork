@@ -8,7 +8,7 @@ import { narratorMessageRefs, narratorMessages } from "../../db/schema";
 export const switchBudgetMessageCount = 60;
 
 /** Server-side message writer; the browser still reads real production block DTOs. */
-export function seedSwitchBudgetMessages(narratorId: string, label: "A" | "B", now: string) {
+export function seedSwitchBudgetMessages(narratorId: string, label: "A" | "B" | "C", now: string) {
 	const home = realpathSync(testEnvironment.narraforkHome);
 	if (process.env.NARRAFORK_TEST !== "1" || !resolve(getDbPath()).startsWith(`${home}${sep}`))
 		throw new Error("Budget message seeding requires the preload-owned isolated test DB");

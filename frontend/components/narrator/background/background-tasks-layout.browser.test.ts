@@ -144,7 +144,7 @@ for (const language of ["en", "zh-CN"]) {
 		page.on("pageerror", (error) => errors.push(String(error)));
 		try {
 			await page.setViewport({ width: 1200, height: 844 });
-			await page.goto(server.url.origin, { waitUntil: "networkidle0" });
+			await page.goto(server.url.origin);
 			await page.waitForFunction(() => !!(window as unknown as FixtureWindow).fixture);
 			await start(page, language, 900, true);
 			const baseline = await page.evaluate(() =>
@@ -191,7 +191,7 @@ test("narrow headers retain expand, inspect, cancel, output interaction and suba
 	const page = await browser.newPage();
 	try {
 		await page.setViewport({ width: 320, height: 844 });
-		await page.goto(server.url.origin, { waitUntil: "networkidle0" });
+		await page.goto(server.url.origin);
 		await page.waitForFunction(() => !!(window as unknown as FixtureWindow).fixture);
 		await start(page, "en", 320, false);
 		const selectors = await page.evaluate(
@@ -252,7 +252,7 @@ test("running and finished sections, icon kind filters, search, remembered colla
 	page.on("pageerror", (error) => errors.push(String(error)));
 	try {
 		await page.setViewport({ width: 420, height: 844 });
-		await page.goto(server.url.origin, { waitUntil: "networkidle0" });
+		await page.goto(server.url.origin);
 		await page.waitForFunction(() => !!(window as unknown as FixtureWindow).fixture);
 		await page.evaluate(() => localStorage.clear());
 		const open = async () => {
@@ -411,7 +411,7 @@ test("manual task and service creation keeps a failed draft, prevents double POS
 	const page = await browser.newPage();
 	try {
 		await page.setViewport({ width: 320, height: 844 });
-		await page.goto(server.url.origin, { waitUntil: "networkidle0" });
+		await page.goto(server.url.origin);
 		await page.waitForFunction(() => !!(window as unknown as FixtureWindow).fixture);
 		await start(page, "en", 320, false);
 		expect(await page.$("#surface button:has(.tabler-icon-plus)")).toBeNull();
@@ -474,7 +474,7 @@ test("manual browser creation is write-only, validates URL and TTL, and reloads 
 	const page = await browser.newPage();
 	try {
 		await page.setViewport({ width: 320, height: 844 });
-		await page.goto(server.url.origin, { waitUntil: "networkidle0" });
+		await page.goto(server.url.origin);
 		await page.waitForFunction(() => !!(window as unknown as FixtureWindow).fixture);
 		await page.evaluate(() =>
 			(window as unknown as FixtureWindow).fixture.start("zh-CN", 320, true, false, "browser"),

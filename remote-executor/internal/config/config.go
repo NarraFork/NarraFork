@@ -81,7 +81,9 @@ type Config struct {
 	ReconnectMaxSeconds int `json:"reconnectMaxSeconds"`
 	// ListenAddr enables direct mode: the executor listens on this address
 	// (e.g. "127.0.0.1:7900") for the NarraFork server to connect, instead of
-	// dialing out. When set, ServerURL is not required.
+	// dialing out. When set, ServerURL is not required. "unix:/abs/path" listens
+	// on a Unix socket instead (a NarraFork on the same machine): its directory
+	// must be private to this user, and TLS does not apply.
 	ListenAddr string `json:"listenAddr"`
 	// TLSCert is the path to the TLS certificate file (PEM). Required when
 	// ListenAddr does not use a loopback IP literal.
@@ -92,6 +94,36 @@ type Config struct {
 	// DisableShell blocks the general exec.start and pty.open command surfaces.
 	// Git and filesystem capabilities remain available; this is not an OS sandbox.
 	DisableShell bool `json:"disableShell"`
+	// StateDir holds durable session records (output and exit facts), so a
+	// restarted executor can still serve them. Empty selects DefaultStateDir.
+	StateDir string `json:"stateDir"`
+}
+
+// DefaultStateDir is the per-user state location for session records:
+// $XDG_STATE_HOME (or ~/.local/state) on Linux and other Unix, Application
+// Support on macOS, %LOCALAPPDATA% on Windows.
+func DefaultStateDir() (string, error) {
+	switch runtime.GOOS {
+	case "windows":
+		if dir := os.Getenv("LOCALAPPDATA"); dir != "" {
+			return filepath.Join(dir, "narrafork-executor"), nil
+		}
+	case "darwin":
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(home, "Library", "Application Support", "narrafork-executor"), nil
+	default:
+		if dir := os.Getenv("XDG_STATE_HOME"); dir != "" && filepath.IsAbs(dir) {
+			return filepath.Join(dir, "narrafork-executor"), nil
+		}
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".local", "state", "narrafork-executor"), nil
 }
 
 func Load() (*Config, error) {
@@ -111,10 +143,11 @@ func Load() (*Config, error) {
 	defaultCwd := fs.String("cwd", "", "Default working directory reported to the server")
 	insecure := fs.Bool("insecure", false, "Skip reverse-dial TLS certificate verification")
 	caFile := fs.String("ca-file", "", "Additional trusted CA certificate PEM file for reverse wss (incompatible with --insecure)")
-	listenAddr := fs.String("listen", "", "Direct mode: listen on this address (e.g. 127.0.0.1:7900) instead of dialing out")
+	listenAddr := fs.String("listen", "", "Direct mode: listen on this address (e.g. 127.0.0.1:7900, or unix:/path/to/socket) instead of dialing out")
 	tlsCert := fs.String("tls-cert", "", "Path to TLS certificate PEM file (required unless listen uses a loopback IP literal)")
 	tlsKey := fs.String("tls-key", "", "Path to TLS private key PEM file (required unless listen uses a loopback IP literal)")
 	disableShell := fs.Bool("disable-shell", false, "Disable exec.start and pty.open (git/fs remain; not an OS sandbox)")
+	stateDir := fs.String("state-dir", "", "Directory for durable session records (default: per-user state directory)")
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		return nil, err
 	}
@@ -183,6 +216,9 @@ func Load() (*Config, error) {
 	if v := os.Getenv("NARRAFORK_EXECUTOR_TLS_KEY"); v != "" {
 		cfg.TLSKey = v
 	}
+	if v := os.Getenv("NARRAFORK_EXECUTOR_STATE_DIR"); v != "" {
+		cfg.StateDir = v
+	}
 	if value, set, boolErr := environmentBool("NARRAFORK_EXECUTOR_DISABLE_SHELL"); boolErr != nil {
 		return nil, boolErr
 	} else if set {
@@ -248,6 +284,9 @@ func Load() (*Config, error) {
 	}
 	if explicitFlags["disable-shell"] {
 		cfg.DisableShell = *disableShell
+	}
+	if *stateDir != "" {
+		cfg.StateDir = *stateDir
 	}
 	flagChoice, flagChoiceSet, err := selectTokenSource(
 		"command line",
@@ -436,6 +475,40 @@ func environmentBool(name string) (bool, bool, error) {
 	return value, true, nil
 }
 
+// UnixListenPrefix marks a ListenAddr that is a Unix socket path.
+const UnixListenPrefix = "unix:"
+
+// ListenUnixPath returns the socket path when ListenAddr is "unix:<absolute
+// path>". "unix:7900" stays a TCP address (a host named "unix"), as before
+// socket support existed.
+func (c *Config) ListenUnixPath() (string, bool) {
+	path, ok := strings.CutPrefix(strings.TrimSpace(c.ListenAddr), UnixListenPrefix)
+	if !ok || !strings.HasPrefix(path, "/") {
+		return "", false
+	}
+	return path, true
+}
+
+func validateUnixListen(path string, tls bool) error {
+	if runtime.GOOS == "windows" {
+		return fmt.Errorf("unix socket listening is not supported on Windows")
+	}
+	if path == "" || !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return fmt.Errorf("unix socket path %q must be absolute and clean", path)
+	}
+	if strings.ContainsRune(path, 0) {
+		return fmt.Errorf("unix socket path contains a NUL byte")
+	}
+	// sun_path is 104 bytes on macOS and 108 on Linux, including the terminator.
+	if len(path) > 103 {
+		return fmt.Errorf("unix socket path %q is longer than 103 bytes", path)
+	}
+	if tls {
+		return fmt.Errorf("--tls-cert and --tls-key do not apply to a unix socket listener")
+	}
+	return nil
+}
+
 func splitListenAddress(address string) (host string, port int, err error) {
 	value := strings.TrimSpace(address)
 	host, rawPort, err := net.SplitHostPort(value)
@@ -530,7 +603,12 @@ func (c *Config) Validate() error {
 		if c.CAFile != "" {
 			return fmt.Errorf("caFile (--ca-file) applies only to reverse wss clients, not direct listeners")
 		}
-		if _, _, err := splitListenAddress(c.ListenAddr); err != nil {
+		unixPath, isUnix := c.ListenUnixPath()
+		if isUnix {
+			if err := validateUnixListen(unixPath, c.TLSCert != "" || c.TLSKey != ""); err != nil {
+				return err
+			}
+		} else if _, _, err := splitListenAddress(c.ListenAddr); err != nil {
 			return err
 		}
 		if c.DeviceRef == "" {
@@ -545,7 +623,7 @@ func (c *Config) Validate() error {
 		if (c.TLSCert == "") != (c.TLSKey == "") {
 			return fmt.Errorf("--tls-cert and --tls-key must be supplied together")
 		}
-		if !c.IsListenLoopback() && c.TLSCert == "" {
+		if !isUnix && !c.IsListenLoopback() && c.TLSCert == "" {
 			return fmt.Errorf(
 				"direct listener on %q is not a loopback IP literal: --tls-cert and --tls-key are required "+
 					"(use 127.0.0.1 or [::1] for loopback-only plaintext listening)",

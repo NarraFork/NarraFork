@@ -1,17 +1,18 @@
 /**
- * dtach service — manages detached terminal sessions that survive server restarts.
- * Falls back gracefully when dtach is not installed.
+ * dtach service — terminals an older NarraFork started in dtach sessions. None are
+ * created any more (local terminals run in the local executor, or in a direct PTY);
+ * existing ones are re-attached, inspected and stopped until they end.
  *
  * All process queries use async Bun.spawn() to avoid blocking the main thread.
  */
 
-import { existsSync, mkdirSync, statSync, unlinkSync } from "node:fs";
+import { existsSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { detectShell } from "../lib/agent/shell";
 import { logger } from "../lib/logger";
 import { getNarraforkPath } from "../lib/narrafork-home";
 import { envWithAmbientProxy } from "../lib/net/proxy-env";
-import { DEV_NULL, IS_WINDOWS } from "../lib/platform";
+import { IS_WINDOWS } from "../lib/platform";
 import { createDtachRecoveryProbe } from "./dtach-recovery-probe";
 import type { TerminalRuntime } from "./runtime";
 import { spawnBunTerminal } from "./runtime-bun";
@@ -388,12 +389,6 @@ let _available: boolean | null = null;
 export const dtachService = {
 	socketsDir: getNarraforkPath("sockets"),
 
-	init() {
-		if (!existsSync(this.socketsDir)) {
-			mkdirSync(this.socketsDir, { recursive: true });
-		}
-	},
-
 	async isAvailable(): Promise<boolean> {
 		if (_available === null) {
 			if (IS_WINDOWS) {
@@ -409,32 +404,6 @@ export const dtachService = {
 
 	getSocketPath(terminalId: string): string {
 		return join(this.socketsDir, `terminal-${terminalId}.sock`);
-	},
-
-	async createSession(opts: {
-		terminalId: string;
-		cwd: string;
-		env?: Record<string, string>;
-	}): Promise<{ proc: import("bun").Subprocess }> {
-		this.init();
-		const socketPath = this.getSocketPath(opts.terminalId);
-		const shell = detectShell().path;
-
-		const proc = Bun.spawn(["dtach", "-n", socketPath, "-z", shell, "-li"], {
-			cwd: opts.cwd,
-			// User-facing shell: keep the user's ambient proxy configuration.
-			env: envWithAmbientProxy({
-				...opts.env,
-				HISTFILE: DEV_NULL,
-				TERM: "xterm-256color",
-			}),
-			stdio: ["ignore", "ignore", "ignore"],
-		});
-
-		await this.waitForSocket(socketPath, 3000);
-
-		logger.info("dtach session created", { terminalId: opts.terminalId, socketPath });
-		return { proc };
 	},
 
 	attachSession(opts: {
@@ -482,15 +451,5 @@ export const dtachService = {
 		} catch {
 			// ignore
 		}
-	},
-
-	async waitForSocket(socketPath: string, timeoutMs: number): Promise<void> {
-		const start = Date.now();
-		const interval = 50;
-		while (Date.now() - start < timeoutMs) {
-			if (existsSync(socketPath)) return;
-			await new Promise((r) => setTimeout(r, interval));
-		}
-		logger.warn("dtach socket did not appear in time", { socketPath, timeoutMs });
 	},
 };

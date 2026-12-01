@@ -32,7 +32,9 @@ export const Route = createFileRoute("/settings")({
 });
 
 /** Viewport minus the header offset and Main's own vertical gutters. */
-const SETTINGS_SIDEBAR_HEIGHT = `calc(${APP_VIEWPORT_BOTTOM} - 92px)`;
+// Under WCO the shell's title-bar strip sticks over Main's top edge (styles/wco.css): the
+// sidebar sticks below it and is that much shorter (the variable is unset outside WCO).
+const SETTINGS_SIDEBAR_HEIGHT = `calc(${APP_VIEWPORT_BOTTOM} - 92px - var(--nf-wco-strip-height, 0px))`;
 
 function SettingsLayout() {
 	const { data: user } = useCurrentUser();
@@ -90,9 +92,10 @@ function SettingsLayout() {
 						borderRight: "1px solid var(--mantine-color-default-border)",
 						position: "sticky",
 						// AppShell.Main owns the 60px header + md gutter as scroll-container padding.
-						// A sticky inset is measured from that padded edge, so any non-zero value would
-						// add the same header offset again once Main becomes scrollable.
-						top: 0,
+						// A sticky inset is measured from that padded edge, so any value beyond the WCO
+						// title-bar strip's height would add the same header offset again once Main
+						// becomes scrollable; under WCO the nav sticks just below that strip.
+						top: "var(--nf-wco-strip-height, 0px)",
 						maxHeight: SETTINGS_SIDEBAR_HEIGHT,
 					}}
 					visibleFrom="sm"

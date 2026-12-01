@@ -139,7 +139,6 @@ export interface RecentTabFolderPatch {
 	title?: string;
 	icon?: RecentTabFolderIcon | null;
 	color?: RecentTabFolderColor | null;
-	previewCount?: number | null;
 }
 
 export type ModelTestNetworkErrorCategory =
@@ -602,16 +601,11 @@ export const settingsApi = {
 	): Promise<RecentTabsPageResponse> => {
 		const search = new URLSearchParams({ section, limit: String(params.limit ?? 50) });
 		if (params.cursor) search.set("cursor", params.cursor);
-		const result = await request<RecentTabsPageResult>(
+		const { nextCursor, ...page } = await request<RecentTabsPageResult>(
 			`/user-preferences/recent-tabs?${search.toString()}`,
 			params.signal ? { signal: params.signal } : undefined,
 		);
-		return {
-			items: result.items,
-			hasMore: result.hasMore,
-			revision: result.revision,
-			...(result.nextCursor ? { nextCursor: result.nextCursor } : {}),
-		};
+		return nextCursor ? { ...page, nextCursor } : page;
 	},
 	getRecentTabsRuntime: (keys: string[], signal?: AbortSignal) =>
 		request<RecentTabsRuntimeResult>("/user-preferences/recent-tabs/runtime", {
@@ -665,9 +659,12 @@ export const settingsApi = {
 			method: "PATCH",
 			body: JSON.stringify({ key, pinned }),
 		}),
-	/** Create a folder by dropping `sourceKey` onto `targetKey`; the folder takes the target's slot. */
+	/**
+	 * Create a folder around `targetKey` (taking its slot), with `sourceKey` dropped onto it
+	 * as the second member when given.
+	 */
 	createRecentTabFolder: (
-		input: { targetKey: string; sourceKey: string; title: string },
+		input: { targetKey: string; sourceKey?: string; title: string },
 		signal?: AbortSignal,
 	) =>
 		request<RecentTabsMutationResponse & { folderId?: string }>(

@@ -103,7 +103,7 @@ async function open(
 	const errors: string[] = [];
 	page.on("pageerror", (error) => errors.push(String(error)));
 	await page.setViewport({ width: 1440, height: 900 });
-	await page.goto(server.url.origin, { waitUntil: "networkidle0" });
+	await page.goto(server.url.origin);
 	await page.waitForFunction(() => !!(window as unknown as FixtureWindow).fixture);
 	await page.evaluate(
 		(where, value, ms) => {

@@ -16,9 +16,13 @@ import {
 	switchBudgetMessageCount,
 } from "../../../server/services/__tests__/narrator-switch-budget-seed.fixture";
 import { backgroundOccupancyStore } from "../../../server/services/background-occupancy-store";
+import { ensureCommunicationNodeTx } from "../../../server/services/narrator-communication/store";
 import { type WSData, wsHandlers } from "../../../server/websocket/ws-handler";
 import { testEnvironment } from "../../../tests/preload";
 import { cleanDb } from "../../../tests/setup";
+
+const FIXTURE_PROVIDER_ORIGIN = "http://127.0.0.1:9";
+const FIXTURE_PROVIDER_BASE_PATH = "/never-model-network";
 
 // No test router/auth middleware, mocked projections, component substitutes, or API
 // interception: the shipped SPA talks to the real application/ACL/DB workers.
@@ -33,6 +37,8 @@ export interface RestArrival {
 	status: number;
 	bytes: number;
 	body?: string;
+	/** The browser cancelled the request before the response finished; nobody received it. */
+	clientAborted: boolean;
 }
 
 export async function createSwitchBudgetFixture() {
@@ -62,7 +68,7 @@ export async function createSwitchBudgetFixture() {
 			name: "Budget isolated provider",
 			prefix: "budget",
 			apiKey: "dummy-test-only-never-transmitted",
-			baseUrl: "http://127.0.0.1:9/never-model-network",
+			baseUrl: `${FIXTURE_PROVIDER_ORIGIN}${FIXTURE_PROVIDER_BASE_PATH}`,
 			defaultModel: "fixture-0000",
 			protocol: "completions-compatible",
 		},
@@ -125,6 +131,7 @@ export async function createSwitchBudgetFixture() {
 				handle: `budget-${suffix}-${index}`,
 				handleFold: `budget-${suffix}-${index}`,
 				traits: ["named"],
+				// An idle primary without a registered run executes as its persisted owner.
 				ownerUserId: userId,
 				visibility: "private",
 				writeAudience: "owner",
@@ -138,6 +145,8 @@ export async function createSwitchBudgetFixture() {
 				updatedAt: now,
 			} satisfies typeof schema.narrators.$inferInsert)
 			.run();
+		// Direct fixture inserts bypass narrator creation; materialize its normal root node.
+		ensureCommunicationNodeTx(db, id, null);
 		db.insert(schema.userRecentTabs)
 			.values({
 				id: `tab-${id}`,
@@ -173,6 +182,13 @@ export async function createSwitchBudgetFixture() {
 	});
 	const requests: RestArrival[] = [];
 	const blockedOutbound: string[] = [];
+	// Relay balance discovery for the fixture provider runs in-process now; it is still refused,
+	// but kept apart from unexpected egress (model calls, updater) that `blockedOutbound` guards.
+	const balanceProbes: string[] = [];
+	const balanceProbePaths = new Set([
+		`${FIXTURE_PROVIDER_BASE_PATH}/v1/usage`,
+		`${FIXTURE_PROVIDER_BASE_PATH}/api/usage/token/`,
+	]);
 	const originalFetch = globalThis.fetch;
 	// Fail closed before any accidental provider/updater egress. This is not an API
 	// response mock: browser REST and all tested production projections remain real.
@@ -181,7 +197,9 @@ export async function createSwitchBudgetFixture() {
 			typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
 		);
 		if (target.origin !== server.url.origin) {
-			blockedOutbound.push(target.origin + target.pathname);
+			const probe =
+				target.origin === FIXTURE_PROVIDER_ORIGIN && balanceProbePaths.has(target.pathname);
+			(probe ? balanceProbes : blockedOutbound).push(target.origin + target.pathname);
 			return Promise.reject(new Error("External network forbidden in switch budget fixture"));
 		}
 		return originalFetch(input, init);
@@ -218,6 +236,7 @@ export async function createSwitchBudgetFixture() {
 				endedAt: 0,
 				status: 0,
 				bytes: 0,
+				clientAborted: false,
 			};
 			requests.push(record);
 			// The update subsystem is outside the measured business contract and
@@ -230,6 +249,7 @@ export async function createSwitchBudgetFixture() {
 			const body = await response.clone().text();
 			record.endedAt = performance.now();
 			record.status = response.status;
+			record.clientAborted = request.signal.aborted;
 			record.bytes = new TextEncoder().encode(body).byteLength;
 			if (
 				/settings\/runtime|user-preferences\/ui|model-catalog\/(runtime|options)|\/ui-summary|\/api\/narrators\/[^/]+$/.test(
@@ -247,6 +267,7 @@ export async function createSwitchBudgetFixture() {
 		repo,
 		requests,
 		blockedOutbound,
+		balanceProbes,
 		url: server.url.origin,
 		async close() {
 			globalThis.fetch = originalFetch;

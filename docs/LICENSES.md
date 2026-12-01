@@ -30,7 +30,7 @@ Linux GCC 构建另保守披露运行库与启动代码；`gcc-runtime.txt` 由�
 
 页面覆盖**所有随发布产物分发的第三方组件**（当前约 1280 条），而非仅 `package.json` 里的直接依赖。分组依据是"是否随产物分发"，不是 `dependencies` / `devDependencies` 的位置：
 
-- **`bundled`** — 不在 `node_modules` 里、但被编译进发布产物的组件。**由人工在 `licenses/extra/entries.json` 声明**，协议全文放同目录 `.txt`。完整清单以该文件为准；主要包括：Bun 运行时（含其静态链接的 JavaScriptCore，**LGPL-2**，附带 relink 说明）、`vendor/zstd` 静态二进制（**BSD-3-Clause OR GPL-2.0，已选定 BSD-3**）、静态链接的 musl libc、Go 标准库 + `remote-executor/go.mod` 的模块、`@parcel/watcher` 的 8 个平台原生 `.node`（由 `scripts/download-parcel-watcher.ts` 直接从 npm 下载，**绕过 node_modules，扫描器看不到**），以及 ripgrep、PCRE2、LLVM compiler-rt、MinGW-w64 runtime、purego 等。
+- **`bundled`** — 不在 `node_modules` 里、但被编译进发布产物的组件。**由人工在 `licenses/extra/entries.json` 声明**，协议全文放同目录 `.txt`。完整清单以该文件为准；主要包括：Bun 运行时（含其静态链接的 JavaScriptCore，**LGPL-2**，附带 relink 说明）、`vendor/zstd` 静态二进制（**BSD-3-Clause OR GPL-2.0，已选定 BSD-3**）、静态链接的 musl libc、Go 标准库 + `remote-executor/go.mod` 的模块（远程执行器，以及 Linux/macOS 主程序内嵌的本地执行器）、`@parcel/watcher` 的 8 个平台原生 `.node`（由 `scripts/download-parcel-watcher.ts` 直接从 npm 下载，**绕过 node_modules，扫描器看不到**），以及 ripgrep、PCRE2、LLVM compiler-rt、MinGW-w64 runtime、purego 等。
 - **`runtime`** — 从 `dependencies` 递归可达的包（含 `optionalDependencies`），全部随二进制分发。
 - **`development`** — 仅 `devDependencies` 可达，不分发，列出以求完整。
 

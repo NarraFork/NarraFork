@@ -1,6 +1,7 @@
 import type { PersistedRecentTab, RecentTabRuntimePatch } from "@shared/recent-tabs";
 import { RECENT_TABS_LIVE_LIMIT } from "@shared/recent-tabs";
 import { getEffectiveNarratorDisplay } from "../lib/status-registry";
+import { teamSessionHref, teamSessionPath } from "../lib/team-session-link";
 
 export interface RecentTabViewer {
 	userId: string;
@@ -33,6 +34,8 @@ export interface RecentTab extends PersistedRecentTab {
 	 * (null for an onlooker, who cannot decide them).
 	 */
 	pendingApprovalCount?: number | null;
+	/** Team tabs only, runtime-enriched for members: work items ready to accept (R2). */
+	readyItemCount?: number | null;
 	/**
 	 * Project tabs only, runtime-enriched for the hover card (`recent-tab-projects.ts`): the
 	 * repository directory, this user's readable sessions running or waiting now, and readable
@@ -59,55 +62,11 @@ export function isTeamOnlookerTab(tabs: readonly RecentTab[], narratorId: string
 }
 
 /**
- * A session tab of a team coordinator: a `narrator` tab of a team session (a coordinator is the
- * only primary session of a team tree; its subagents are `subagent` tabs). The sidebar can hold
- * it next to the team's own tab, with the same title: the row labels it "coordinator" so the two
- * are told apart. The session tab stays a session tab (it drives notification recipients).
- * Known once the runtime patch has said `teamSession`.
+ * A coordinator's session can sit beside a team tab with the same title. Only a session tab
+ * drives notification recipients, and this label distinguishes it from the team tab.
  */
 export function isCoordinatorSessionTab(tab: Pick<RecentTab, "type" | "teamSession">): boolean {
 	return tab.type === "narrator" && tab.teamSession === true;
-}
-
-/**
- * A subagent tab whose team membership is not known yet: the runtime patch (which says whether
- * it is a team session) has not been read. A subagent's root is not known on the client.
- */
-function subagentOfUnknownTeam(tab: RecentTab): boolean {
-	return tab.type === "subagent" && tab.teamSession === undefined;
-}
-
-/**
- * Whether an access change of `narratorId` may have changed `teamOnlooker` on these tabs, so
- * their runtime patches must be read again (M1): a tab of that narrator, an onlooker tab, or a
- * subagent tab of a team session (or of a team not known yet: its root may be that narrator).
- */
-export function accessChangeNeedsRuntimeRefresh(
-	tabs: readonly RecentTab[],
-	narratorId: string,
-): boolean {
-	return tabs.some(
-		(tab) =>
-			tab.teamOnlooker === true ||
-			(tab.type === "subagent" && tab.teamSession === true) ||
-			subagentOfUnknownTeam(tab) ||
-			((tab.type === "narrator" || tab.type === "team") && tab.id === narratorId),
-	);
-}
-
-/**
- * Whether a project access change may have changed `teamOnlooker` (M1): project grants and
- * visibility decide who passes a team coordinator's project-wide audiences. Any team session tab
- * qualifies, and a subagent tab whose team is not known yet.
- */
-export function projectAccessChangeNeedsRuntimeRefresh(tabs: readonly RecentTab[]): boolean {
-	return tabs.some(
-		(tab) =>
-			tab.type === "team" ||
-			tab.teamSession === true ||
-			tab.teamOnlooker === true ||
-			subagentOfUnknownTeam(tab),
-	);
 }
 
 /**
@@ -226,6 +185,8 @@ const RECENT_TAB_RUNTIME_KEYS = [
 	"viewerCount",
 	"hasDraft",
 	"pendingApprovalCount",
+	"readyItemCount",
+	"teamOnlooker",
 	"teamSession",
 	"projectPath",
 	"activeSessionCount",
@@ -316,21 +277,47 @@ export function mergeRecentTabRuntime(tab: PersistedRecentTab, previous?: Recent
  * Attention (sounds, favicon, PWA notifications) stays with session tabs: a pinned team is not
  * a subscription to its coordinator's alerts.
  */
-export function recentTabLiveNarratorId(tab: Pick<RecentTab, "type" | "id">): string | null {
-	if (tab.type === "narrator" || tab.type === "subagent" || tab.type === "team") return tab.id;
+export function recentTabLiveNarratorId(
+	tab: Pick<RecentTab, "type" | "id" | "narratorId">,
+): string | null {
+	if (tab.type === "subagent") return tab.narratorId ?? tab.id;
+	if (tab.type === "narrator" || tab.type === "team") return tab.id;
 	return null;
 }
 
 /**
- * Where a tab leads: a session page, a project page or a team page. Null for a folder (not a
- * page), and for a team tab whose project is not known yet.
+ * Where a tab leads: a session page or a project page. A team tab leads to its coordinator's
+ * session page with the team column (`?team=open`, the project for its fallback). Null for a
+ * folder (not a page).
  */
 export function recentTabHref(tab: Pick<RecentTab, "type" | "id" | "projectId">): string | null {
 	if (tab.type === "narrator" || tab.type === "subagent") return `/narrators/${tab.id}`;
 	if (tab.type === "project") return `/projects/${tab.id}`;
-	if (tab.type === "team") {
-		return tab.projectId ? `/projects/${tab.projectId}/teams/${tab.id}` : null;
-	}
+	if (tab.type === "team") return teamSessionHref(tab.id, tab.projectId);
+	return null;
+}
+
+/**
+ * Router navigation options for a tab's href (`recentTabHref`, a row's `data-tab-href`): the path,
+ * and the search a team tab carries. The router adds the deployment's base path.
+ */
+export function recentTabNavigation(href: string): { to: string; search?: Record<string, string> } {
+	const query = href.indexOf("?");
+	if (query === -1) return { to: href };
+	return {
+		to: href.slice(0, query),
+		search: Object.fromEntries(new URLSearchParams(href.slice(query + 1))),
+	};
+}
+
+/**
+ * The page a tab shows, as a path to compare with the current one (no search). A team tab shows
+ * its coordinator's session page. Null for a folder.
+ */
+export function recentTabPath(tab: Pick<RecentTab, "type" | "id">): string | null {
+	if (tab.type === "narrator" || tab.type === "subagent") return `/narrators/${tab.id}`;
+	if (tab.type === "project") return `/projects/${tab.id}`;
+	if (tab.type === "team") return teamSessionPath(tab.id);
 	return null;
 }
 
@@ -410,8 +397,8 @@ export function reconcileRecentTabsRuntimePatches(
 }
 
 function recentTabMatchesPath(tab: RecentTab, pathname: string): boolean {
-	const href = recentTabHref(tab);
-	return href !== null && pathname === href;
+	const path = recentTabPath(tab);
+	return path !== null && pathname === path;
 }
 
 /**

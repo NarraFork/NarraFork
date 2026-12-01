@@ -607,7 +607,22 @@ describe("listTeamMembers", () => {
 		// boundary falls inside a tie that only the `id` tiebreaker can resolve.
 		const createdAt = "2026-01-01T00:00:00.000Z";
 		const ids = Array.from({ length: 1203 }, (_, i) => `m-${String(i).padStart(4, "0")}`);
-		for (const id of ids) await seedSubagent({ id, createdAt });
+		for (let start = 0; start < ids.length; start += 400) {
+			await db.insert(narrators).values(
+				ids.slice(start, start + 400).map((id) => ({
+					id,
+					type: "subagent" as const,
+					variant: "subagent:general",
+					parentNarratorId: PARENT,
+					...MEMBER,
+					status: "idle" as const,
+					title: `sub ${id}`,
+					traits: [],
+					createdAt,
+					updatedAt: createdAt,
+				})),
+			);
+		}
 		await seedSubagent({ id: "a-newest", createdAt: "2026-01-02T00:00:00.000Z" });
 
 		const members = await narratorService.listTeamMembers(PARENT);

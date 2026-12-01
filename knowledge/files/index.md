@@ -18,7 +18,7 @@ anchors:
   - server/services/editor-document-service.ts
   - server/services/workspace-panel-service.ts
 status: draft
-verified_at: cf135939ebf92132d5a03bc18cf391d612c36614
+verified_at: b32b605a7abe50dae70b50a19ac80a2e426214b3
 ---
 # 文件与编辑
 

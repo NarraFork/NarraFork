@@ -1,3 +1,5 @@
+import { userPreferencesQueryKey } from "../../hooks/useUserPreferences";
+import { confirmAuthUser, getAuthSnapshot } from "../../lib/api/client";
 /**
  * Rows are one line and their details are a hover card, which touch cannot reach. These
  * tests hold the touch fallbacks: the row menu (left swipe) starts with the details, and
@@ -33,7 +35,7 @@ import { createRecentTabHoverStore, RECENT_TAB_HOVER_SHOW_DELAY_MS } from "./rec
 
 const fixtureUser = "recent-tab-menu-fixture-user";
 const fixtureToken = "recent-tab-menu-fixture-token";
-const preferencesKey = ["user-preferences", "ui", fixtureUser, fixtureToken] as const;
+const preferencesKey = () => userPreferencesQueryKey("ui");
 const i18n = createInstance();
 await i18n.init({
 	lng: "en",
@@ -150,8 +152,9 @@ beforeEach(() => {
 		notificationTimers.set(timer, callback);
 	});
 	client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+	confirmAuthUser(getAuthSnapshot().generation, fixtureUser);
 	client.setQueryData(["auth", "me"], { id: fixtureUser });
-	client.setQueryData(preferencesKey, {});
+	client.setQueryData(preferencesKey(), {});
 	container = window.document.createElement("div");
 	window.document.body.append(container);
 	root = createRoot(container);
@@ -498,5 +501,23 @@ describe("new session entry", () => {
 		const text = container?.ownerDocument.body.textContent ?? "";
 		expect(text).toContain("newNarratorInFolder");
 		expect(text).not.toContain("newNarratorHere");
+	});
+});
+
+describe("move to folder entry", () => {
+	test("a session tab offers moving it into a folder from the menu", async () => {
+		let opened = 0;
+		await render(<TabContextMenu {...menuProps({ onMoveToFolder: () => opened++ })} />);
+		const button = [...(container?.ownerDocument.querySelectorAll("button") ?? [])].find((el) =>
+			el.textContent?.includes("moveToFolder"),
+		);
+		expect(button).toBeDefined();
+		await act(async () => button?.click());
+		expect(opened).toBe(1);
+	});
+
+	test("a row that cannot join a folder has no entry", async () => {
+		await render(<TabContextMenu {...menuProps({ onMoveToFolder: null })} />);
+		expect(container?.ownerDocument.body.textContent ?? "").not.toContain("moveToFolder");
 	});
 });

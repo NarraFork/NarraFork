@@ -9,8 +9,10 @@
  *     detail read (per card, with the caller's access to that session);
  *   - a plan: its title, 看计划 (the plan text in a dialog) and 批准;
  *   - a rule request: answered in its session (open it);
- *   - a ready item: +/-, files, the review verdict, branch → base, 查看改动 / 退回 / 合并. The
- *     server never merges, so 合并 is shown disabled and says how the item becomes merged.
+ *   - a ready item: +/-, files, the review verdict, branch → base, 查看改动 / 退回 / 合并 (M:
+ *     `TeamMerge.tsx`'s button — 正在合并…, disabled with its reason — and the newest outcome as a
+ *     badge: conflicts (退回 opens the reason prefilled), or a prepared merge (去快进 opens the
+ *     drawer, where the fast-forward and the command are)).
  *
  * More than {@link ATTENTION_SHOWN}: the rest folds into 「还有 N 条」. Hovering a card highlights
  * its work item in the list. On a phone the cards scroll sideways.
@@ -31,7 +33,6 @@ import {
 	Text,
 	TextInput,
 	ThemeIcon,
-	Tooltip,
 	UnstyledButton,
 } from "@mantine/core";
 import type {
@@ -43,7 +44,6 @@ import {
 	IconCheck,
 	IconChevronDown,
 	IconGitBranch,
-	IconGitMerge,
 	IconHelpCircle,
 	IconListCheck,
 	IconShieldQuestion,
@@ -52,7 +52,13 @@ import {
 import { lazy, type ReactNode, Suspense, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AskUserQuestionBanner, coerceQuestions } from "../narrator/question/AskUserQuestionBanner";
-import { type AttentionEntry, attentionView } from "./team-page-model";
+import { MergeButton } from "./TeamMerge";
+import {
+	type AttentionEntry,
+	type AttentionSource,
+	attentionView,
+	toolVerb,
+} from "./team-page-model";
 import {
 	ATTENTION_BG,
 	ATTENTION_BORDER,
@@ -93,12 +99,18 @@ const INLINE_OPTIONS = 4;
 
 export interface AttentionActions {
 	teamId: string;
+	/** The project the cards belong to (the merge button's API path). */
+	projectId?: string;
 	/** The base the team's branches merge into (for the merge card). */
 	base: string;
 	stats: Record<string, TeamWorkDiffStat | null> | undefined;
 	onHover?: (itemId: string | null) => void;
 	onOpenItem: (itemId: string, options?: { returning?: boolean }) => void;
 	onOpenSession?: (narratorId: string) => void;
+	/** R2 (the project page): open the team a card comes from. */
+	onOpenTeam?: (teamId: string) => void;
+	/** Called after a decision is sent (the project page refetches what the card fed). */
+	onDecided?: (entry: AttentionEntry) => void;
 }
 
 const KIND_ICON = {
@@ -109,29 +121,80 @@ const KIND_ICON = {
 	merge: IconGitBranch,
 } as const;
 
-/** Who asks: the work item's title (its worker asks), or the coordinator, or the session. */
+/** The team a card comes from on the project page: its name, which opens the team. */
+function SourceTeam({
+	source,
+	onOpenTeam,
+}: {
+	source: Extract<AttentionSource, { kind: "team" }>;
+	onOpenTeam?: (teamId: string) => void;
+}) {
+	return (
+		<>
+			<UnstyledButton
+				onClick={() => onOpenTeam?.(source.teamId)}
+				disabled={!onOpenTeam}
+				data-testid="attention-source-team"
+				style={{ fontWeight: 700 }}
+			>
+				{source.name}
+			</UnstyledButton>
+			<Text component="span" inherit c="dimmed">
+				{" · "}
+			</Text>
+		</>
+	);
+}
+
+/**
+ * Who asks: the work item's title (its worker asks), or the coordinator, or the session. On the
+ * project page a team's card starts with the team's name, a session's ends with whose it is.
+ */
 function Asker({
 	entry,
 	onOpenSession,
+	onOpenTeam,
 }: {
 	entry: Exclude<AttentionEntry, { kind: "merge" }>;
 	onOpenSession?: (narratorId: string) => void;
+	onOpenTeam?: (teamId: string) => void;
 }) {
 	const { t } = useTranslation("projects");
+	const source = entry.source;
+	// An ordinary session asks for itself (or its helper does): no coordinator, no worker.
+	const plain = source?.kind === "session";
 	const coordinator = entry.approval.depth === 0;
-	const who = coordinator
-		? t("teams.page.attention.coordinator")
-		: (entry.item?.title ?? entry.approval.agent.title ?? entry.approval.agent.id);
-	const verb = {
-		tool: coordinator ? "coordinatorAsksTool" : "asksTool",
-		question: coordinator ? "coordinatorAsksQuestion" : "asksQuestion",
-		plan: coordinator ? "coordinatorAsksPlan" : "asksPlan",
-		rule: coordinator ? "coordinatorAsksRule" : "asksRule",
-	}[entry.kind];
+	const who = plain
+		? coordinator
+			? (source.title ?? entry.approval.agent.title ?? entry.approval.agent.id)
+			: (entry.approval.agent.title ?? entry.approval.agent.id)
+		: coordinator
+			? t("teams.page.attention.coordinator")
+			: (entry.item?.title ?? entry.approval.agent.title ?? entry.approval.agent.id);
+	const generic = plain || coordinator;
+	// A tool call says what it asks for (「请求编辑文件」, 「请求运行命令」), not the tool's name.
+	const action = t(`teams.page.attention.toolVerbs.${toolVerb(entry.approval.toolName)}`, {
+		tool: entry.approval.toolName,
+	});
+	const asks =
+		entry.kind === "tool"
+			? generic
+				? action
+				: t("teams.page.attention.workerAsksAction", { action })
+			: t(
+					`teams.page.attention.${
+						{
+							question: generic ? "coordinatorAsksQuestion" : "asksQuestion",
+							plan: generic ? "coordinatorAsksPlan" : "asksPlan",
+							rule: generic ? "coordinatorAsksRule" : "asksRule",
+						}[entry.kind]
+					}`,
+				);
 	const reason = entry.approval.decisionReason;
 	return (
 		<>
 			<Text size="sm" style={{ overflowWrap: "anywhere" }}>
+				{source?.kind === "team" && <SourceTeam source={source} onOpenTeam={onOpenTeam} />}
 				{/* The name opens the asking session (the coordinator's is this page's conversation). */}
 				<UnstyledButton
 					onClick={() => onOpenSession?.(entry.approval.agent.id)}
@@ -145,9 +208,12 @@ function Asker({
 				>
 					{who}
 				</UnstyledButton>{" "}
-				{t(`teams.page.attention.${verb}`, { tool: entry.approval.toolName })}{" "}
+				{asks}{" "}
 				<Text component="span" size="xs" c="dimmed" title={entry.approval.createdAt}>
 					{formatSmartTime(entry.approval.createdAt)}
+					{plain &&
+						source.ownerName &&
+						` · ${t("page.attention.ownersSession", { name: source.ownerName })}`}
 				</Text>
 			</Text>
 			{reason && entry.kind === "tool" && (
@@ -164,7 +230,11 @@ function Asker({
 	);
 }
 
-function useDecision(teamId: string, approval: TeamPendingApproval) {
+function useDecision(
+	teamId: string,
+	approval: TeamPendingApproval,
+	onDecided: (() => void) | undefined,
+) {
 	const { t } = useTranslation("projects");
 	const decide = useDecideApproval(teamId);
 	const [sent, setSent] = useState(false);
@@ -176,6 +246,7 @@ function useDecision(teamId: string, approval: TeamPendingApproval) {
 				onSuccess: () => {
 					setSent(true);
 					setFailed(false);
+					onDecided?.();
 				},
 				onError: () => setFailed(true),
 			},
@@ -200,14 +271,18 @@ function ToolCard({
 	actions: AttentionActions;
 }) {
 	const { t } = useTranslation("projects");
-	const decision = useDecision(actions.teamId, entry.approval);
+	const decision = useDecision(actions.teamId, entry.approval, () => actions.onDecided?.(entry));
 	return (
 		<CardFrame
 			entry={entry}
 			actions={actions}
 			body={
 				<>
-					<Asker entry={entry} onOpenSession={actions.onOpenSession} />
+					<Asker
+						entry={entry}
+						onOpenSession={actions.onOpenSession}
+						onOpenTeam={actions.onOpenTeam}
+					/>
 					{entry.approval.preview && (
 						<Code
 							block
@@ -255,7 +330,7 @@ function QuestionCard({
 	actions: AttentionActions;
 }) {
 	const { t } = useTranslation("projects");
-	const decision = useDecision(actions.teamId, entry.approval);
+	const decision = useDecision(actions.teamId, entry.approval, () => actions.onDecided?.(entry));
 	const [writing, setWriting] = useState(false);
 	const [own, setOwn] = useState("");
 	const [formOpen, setFormOpen] = useState(false);
@@ -395,7 +470,11 @@ function QuestionCard({
 				actions={actions}
 				body={
 					<>
-						<Asker entry={entry} onOpenSession={actions.onOpenSession} />
+						<Asker
+							entry={entry}
+							onOpenSession={actions.onOpenSession}
+							onOpenTeam={actions.onOpenTeam}
+						/>
 						{context ??
 							(asked && (
 								<Text
@@ -465,7 +544,7 @@ function PlanCard({
 	actions: AttentionActions;
 }) {
 	const { t } = useTranslation("projects");
-	const decision = useDecision(actions.teamId, entry.approval);
+	const decision = useDecision(actions.teamId, entry.approval, () => actions.onDecided?.(entry));
 	const [open, setOpen] = useState(false);
 	const detail = useApprovalDetail(actions.teamId, entry.approval.id, open);
 	const plan = detail.data?.permission?.inputJson?.plan;
@@ -476,7 +555,11 @@ function PlanCard({
 				actions={actions}
 				body={
 					<>
-						<Asker entry={entry} onOpenSession={actions.onOpenSession} />
+						<Asker
+							entry={entry}
+							onOpenSession={actions.onOpenSession}
+							onOpenTeam={actions.onOpenTeam}
+						/>
 						{entry.approval.preview && (
 							<Text
 								size="sm"
@@ -560,7 +643,13 @@ function RuleCard({
 		<CardFrame
 			entry={entry}
 			actions={actions}
-			body={<Asker entry={entry} onOpenSession={actions.onOpenSession} />}
+			body={
+				<Asker
+					entry={entry}
+					onOpenSession={actions.onOpenSession}
+					onOpenTeam={actions.onOpenTeam}
+				/>
+			}
 			buttons={
 				<Button
 					size="xs"
@@ -586,7 +675,9 @@ function MergeCard({
 	const { t } = useTranslation("projects");
 	const { item } = entry;
 	const stat = actions.stats?.[item.id];
-	const base = item.baseRef ?? actions.base;
+	const base = item.baseRef ?? entry.base ?? actions.base;
+	const mergeTeamId = entry.source?.kind === "team" ? entry.source.teamId : actions.teamId;
+	const outcome = item.merge?.phase ? null : (item.merge?.outcome ?? null);
 	return (
 		<CardFrame
 			entry={entry}
@@ -594,6 +685,9 @@ function MergeCard({
 			body={
 				<>
 					<Text size="sm" style={{ overflowWrap: "anywhere" }}>
+						{entry.source?.kind === "team" && (
+							<SourceTeam source={entry.source} onOpenTeam={actions.onOpenTeam} />
+						)}
 						<Text component="span" inherit fw={700}>
 							{item.title}
 						</Text>{" "}
@@ -633,6 +727,18 @@ function MergeCard({
 								</Text>
 							</Group>
 						)}
+						{outcome && (
+							<Badge
+								size="sm"
+								variant="light"
+								color={outcome === "prepared" ? "blue" : "red"}
+								tt="none"
+								data-testid="team-merge-outcome"
+								data-outcome={outcome}
+							>
+								{t(`teams.page.merge.outcome.${outcome}`, { base })}
+							</Badge>
+						)}
 					</Group>
 				</>
 			}
@@ -655,23 +761,26 @@ function MergeCard({
 					>
 						{t("teams.page.attention.return")}
 					</Button>
-					<Tooltip
-						label={t("teams.page.attention.mergeDisabled", { base })}
-						withinPortal
-						multiline
-						maw={300}
-					>
-						<span>
-							<Button
-								size="xs"
-								disabled
-								leftSection={<IconGitMerge size={14} aria-hidden />}
-								data-testid="team-merge"
-							>
-								{t("teams.page.attention.merge")}
-							</Button>
-						</span>
-					</Tooltip>
+					{outcome === "prepared" && (
+						<Button
+							size="xs"
+							variant="light"
+							onClick={() => actions.onOpenItem(item.id)}
+							data-testid="team-merge-open-prepared"
+						>
+							{t("teams.page.merge.openPrepared")}
+						</Button>
+					)}
+					{actions.projectId && (
+						<MergeButton
+							projectId={actions.projectId}
+							teamId={mergeTeamId}
+							itemId={item.id}
+							merge={item.merge}
+							base={base}
+							size="xs"
+						/>
+					)}
 				</>
 			}
 		/>
@@ -755,16 +864,58 @@ const PHONE_CSS = `
 [data-attention-layout="phone"] .nf-attention-buttons > * { flex: 1; }
 `;
 
+/**
+ * A narrow host (a dock panel under {@link TEAM_ATTENTION_ROW_MIN_WIDTH}, a phone drawer): the
+ * card stacks like the phone's, its text full width and its buttons in a row below, instead
+ * of a narrow text column squeezed beside the buttons.
+ */
+const STACKED_CSS = `
+[data-card-layout="stacked"] .nf-attention-card { flex-direction: column; align-items: stretch; }
+[data-card-layout="stacked"] .nf-attention-card > .mantine-ThemeIcon-root { display: none; }
+[data-card-layout="stacked"] .nf-attention-buttons { max-width: none !important; justify-content: flex-start; }
+`;
+
+/** Narrowest host where a card keeps its buttons beside its text. */
+export const TEAM_ATTENTION_ROW_MIN_WIDTH = 640;
+
+/** The card layout for a host this wide (0 or less: not measured yet, the row layout). */
+export function attentionCardLayout(width: number): "row" | "stacked" {
+	return width > 0 && width < TEAM_ATTENTION_ROW_MIN_WIDTH ? "stacked" : "row";
+}
+
+/** The cards' share of the viewport, on a desktop and a phone alike. */
+const ATTENTION_MAX_HEIGHT = "40vh";
+/** A column that may shrink in its host (a drawer, a dock panel). */
+const SHRINKING_COLUMN = { display: "flex", flexDirection: "column", minHeight: 0 } as const;
+
 export function TeamAttention({
 	entries,
 	phone,
 	more: moreCalls = false,
 	unscanned = false,
 	onOpenCoordinatorSession,
+	flush = false,
+	inPage = false,
+	beyondKeys,
+	hideTitle = false,
+	cardLayout = "row",
 	...actions
 }: AttentionActions & {
+	/** The card layout of the vertical list (its host measures itself, see `attentionCardLayout`). */
+	cardLayout?: "row" | "stacked";
+	/** The host names the block (a dock panel's header, a drawer's title): no title line. */
+	hideTitle?: boolean;
+	/**
+	 * The block flows with its page (the project page): no inner scroll on a desktop, where the
+	 * fold to 「还有 N 条」 keeps it short.
+	 */
+	inPage?: boolean;
+	/** The wording of the "more than listed" line (default: open the coordinator's session). */
+	beyondKeys?: { more: string; unscanned: string };
 	entries: AttentionEntry[];
 	phone: boolean;
+	/** No outer padding: the host page lays the block out (the project page). */
+	flush?: boolean;
 	/** More calls wait than the list holds (50). */
 	more?: boolean;
 	/** The scan stopped before reading every pending call. */
@@ -782,7 +933,11 @@ export function TeamAttention({
 		moreCalls || unscanned ? (
 			<Group gap="xs" wrap="nowrap" justify="space-between" data-testid="team-attention-beyond">
 				<Text size="xs" c="dimmed">
-					{t(moreCalls ? "teams.page.attention.moreInSession" : "teams.page.attention.unscanned")}
+					{t(
+						moreCalls
+							? (beyondKeys?.more ?? "teams.page.attention.moreInSession")
+							: (beyondKeys?.unscanned ?? "teams.page.attention.unscanned"),
+					)}
 				</Text>
 				{onOpenCoordinatorSession && (
 					<Button size="compact-xs" variant="subtle" onClick={onOpenCoordinatorSession}>
@@ -844,102 +999,150 @@ export function TeamAttention({
 
 	if (phone)
 		return (
-			<Box px="sm" pt="sm" data-testid="team-attention" data-attention-layout="phone">
+			<Box
+				px={flush ? 0 : "sm"}
+				pt={flush ? 0 : "sm"}
+				data-testid="team-attention"
+				data-attention-layout="phone"
+				style={SHRINKING_COLUMN}
+			>
 				<style>{PHONE_CSS}</style>
-				<Stack gap={8}>
+				<Stack gap={8} style={{ minHeight: 0, flex: "0 1 auto" }}>
 					{header}
-					<ScrollArea
-						type="never"
-						viewportRef={scroller}
-						onScrollPositionChange={({ x }) => {
-							const width = scroller.current?.clientWidth ?? 1;
-							setPosition(Math.round(x / Math.max(1, width * 0.86)));
+					<Box
+						data-testid="team-attention-cards"
+						style={{
+							display: "flex",
+							flexDirection: "column",
+							gap: 8,
+							minHeight: 0,
+							flex: "0 1 auto",
 						}}
-						styles={{ viewport: { scrollSnapType: "x mandatory" } }}
 					>
-						<Group gap={10} wrap="nowrap" align="stretch" pb={2}>
-							{shown.map((entry) => (
-								<Box
-									key={entry.id}
-									style={{
-										flex: "0 0 86%",
-										scrollSnapAlign: "start",
-										background: ATTENTION_BG,
-										border: `1px solid ${ATTENTION_BORDER}`,
-										borderRadius: "var(--mantine-radius-md)",
-									}}
-								>
-									<AttentionCard entry={entry} actions={actions} />
-								</Box>
-							))}
-							{hidden > 0 && (
-								<Box
-									style={{
-										flex: "0 0 40%",
-										scrollSnapAlign: "start",
-										display: "flex",
-										alignItems: "center",
-										justifyContent: "center",
-										border: `1px dashed ${ATTENTION_BORDER}`,
-										borderRadius: "var(--mantine-radius-md)",
-									}}
-								>
-									{more}
-								</Box>
-							)}
-						</Group>
-					</ScrollArea>
-					{shown.length > 1 && (
-						<Group gap={5} justify="center" aria-hidden>
-							{shown.map((entry, index) => (
-								<Box
-									key={entry.id}
-									style={{
-										width: 6,
-										height: 6,
-										borderRadius: "50%",
-										background:
-											index === position ? ATTENTION_COLOR : "var(--mantine-color-default-border)",
-									}}
-								/>
-							))}
-						</Group>
-					)}
-					{beyond}
+						<ScrollArea
+							type="never"
+							viewportRef={scroller}
+							onScrollPositionChange={({ x }) => {
+								const width = scroller.current?.clientWidth ?? 1;
+								setPosition(Math.round(x / Math.max(1, width * 0.86)));
+							}}
+							styles={{ viewport: { scrollSnapType: "x mandatory" } }}
+							// Capped like the desktop band, and shrinking below that on a short frame
+							// (a landscape phone): the cards then scroll down inside it as well.
+							style={{ flex: "0 1 auto", minHeight: 0, maxHeight: ATTENTION_MAX_HEIGHT }}
+						>
+							<Group gap={10} wrap="nowrap" align="stretch" pb={2}>
+								{shown.map((entry) => (
+									<Box
+										key={entry.id}
+										style={{
+											flex: "0 0 86%",
+											scrollSnapAlign: "start",
+											background: ATTENTION_BG,
+											border: `1px solid ${ATTENTION_BORDER}`,
+											borderRadius: "var(--mantine-radius-md)",
+										}}
+									>
+										<AttentionCard entry={entry} actions={actions} />
+									</Box>
+								))}
+								{hidden > 0 && (
+									<Box
+										style={{
+											flex: "0 0 40%",
+											scrollSnapAlign: "start",
+											display: "flex",
+											alignItems: "center",
+											justifyContent: "center",
+											border: `1px dashed ${ATTENTION_BORDER}`,
+											borderRadius: "var(--mantine-radius-md)",
+										}}
+									>
+										{more}
+									</Box>
+								)}
+							</Group>
+						</ScrollArea>
+						{shown.length > 1 && (
+							<Group gap={5} justify="center" aria-hidden>
+								{shown.map((entry, index) => (
+									<Box
+										key={entry.id}
+										style={{
+											width: 6,
+											height: 6,
+											borderRadius: "50%",
+											background:
+												index === position
+													? ATTENTION_COLOR
+													: "var(--mantine-color-default-border)",
+										}}
+									/>
+								))}
+							</Group>
+						)}
+						{beyond}
+					</Box>
 				</Stack>
 			</Box>
 		);
 
+	const cards = shown.map((entry, index) => (
+		<Box
+			key={entry.id}
+			style={index > 0 ? { borderTop: `1px solid ${ATTENTION_BORDER}` } : undefined}
+		>
+			<AttentionCard entry={entry} actions={actions} />
+		</Box>
+	));
 	return (
-		<Box px="md" pt="md" data-testid="team-attention" data-attention-layout="desktop">
+		<Box
+			px={flush ? 0 : "md"}
+			pt={flush ? 0 : "md"}
+			data-testid="team-attention"
+			data-attention-layout="desktop"
+			data-card-layout={cardLayout}
+			style={inPage ? undefined : SHRINKING_COLUMN}
+		>
+			{cardLayout === "stacked" && <style>{STACKED_CSS}</style>}
 			<Box
 				style={{
 					background: ATTENTION_BG,
 					border: `1px solid ${ATTENTION_BORDER}`,
 					borderRadius: "var(--mantine-radius-md)",
 					overflow: "hidden",
+					...(inPage ? {} : SHRINKING_COLUMN),
 				}}
 			>
-				<Box px="md" py={8} style={{ borderBottom: `1px solid ${ATTENTION_BORDER}` }}>
-					{header}
-				</Box>
-				<ScrollArea.Autosize mah="40vh" type="auto">
-					{shown.map((entry, index) => (
-						<Box
-							key={entry.id}
-							style={index > 0 ? { borderTop: `1px solid ${ATTENTION_BORDER}` } : undefined}
-						>
-							<AttentionCard entry={entry} actions={actions} />
-						</Box>
-					))}
-				</ScrollArea.Autosize>
+				{!hideTitle && (
+					<Box
+						px="md"
+						py={8}
+						style={{ borderBottom: `1px solid ${ATTENTION_BORDER}`, flexShrink: 0 }}
+					>
+						{header}
+					</Box>
+				)}
+				{inPage ? (
+					cards
+				) : (
+					// At most 40vh of cards, and less on a frame too short for that (the page keeps
+					// the conversation's composer in view): the rest scrolls here.
+					<ScrollArea.Autosize
+						mah={ATTENTION_MAX_HEIGHT}
+						type="auto"
+						style={{ flex: "0 1 auto", minHeight: 0 }}
+					>
+						{cards}
+					</ScrollArea.Autosize>
+				)}
 				{more && (
-					<Box px="md" py={6} style={{ borderTop: `1px solid ${ATTENTION_BORDER}` }}>
+					<Box px="md" py={6} style={{ borderTop: `1px solid ${ATTENTION_BORDER}`, flexShrink: 0 }}>
 						{more}
 					</Box>
 				)}
 				{beyond && (
-					<Box px="md" py={6} style={{ borderTop: `1px solid ${ATTENTION_BORDER}` }}>
+					<Box px="md" py={6} style={{ borderTop: `1px solid ${ATTENTION_BORDER}`, flexShrink: 0 }}>
 						{beyond}
 					</Box>
 				)}

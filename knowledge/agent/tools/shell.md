@@ -50,7 +50,7 @@ keywords:
   - terminal watch
   - [watch]
 status: draft
-verified_at: 2c639f086aef21d60357f1e002e62767938833e8
+verified_at: 55b79065d450250338de328b6cd703573def4a77
 ---
 # 命令与终端工具
 
@@ -60,7 +60,8 @@ verified_at: 2c639f086aef21d60357f1e002e62767938833e8
 - Bash 在所有平台都叫 `Bash`（`tool-name.ts`）。前台默认超时 120000ms，上限 86,400,000ms；后台默认 5 小时，传 0 表示无墙钟限制（`bash.ts:resolveBashTimeoutMs`）。内存中输出上限 10MB，实时输出推送限 100000 字符、约每 250ms 一次（`bash.ts` 顶部常量）。工具描述里写的“最多 600000ms”与 `resolveBashTimeoutMs` 的实际上限不一致，以代码为准。
 - 并行：同一轮里 Bash 默认串行，仅 `parallel: true` 且未设 `strict_serial` 才能与同组并发（`shared/tool-parallel-groups.ts:isBashParallelOptIn`）。
 - 后台：`run_in_background: true`；`background_kind` 为 `task`（默认，构建/测试）或 `service`（dev/preview/watch 服务，必须配合后台运行；service 不关闭超时，非请求的退出——即使退出码 0——算失败）。取消用 `Stop({type:"bash", id})`，Bash 只负责启动。运行中可更新超时（`updateBashTimeout`，钳到 1000ms 以上）。
-- `BackgroundBashLifecycle` 管后台 Bash 的收集器与终态写入：`stop()` 后拒绝新准入；`preserveProcesses` 时已启动进程被保留，尚在准备阶段的任务仍需把任务行结算（`services/background-bash-lifecycle.ts`）。
+- 后台 Bash 在远程设备上：执行器支持 `session.exec.v1` 时命令跑在执行器的持久会话里，断线和 NarraFork 重启都不会停止它，重启后按 `background_tasks.executor_session_json` 重新附着（task 和 service 都是）；细节见 [设备与远程执行](../../remote/devices.md)。本地在本机执行器可用时（`workspace.localExecutor`，Linux/macOS）也一样：task 和 service 都跑在它的 exec 会话里、按同一列重新附着（端点 `local-executor`，见[本地执行器](../../remote/local-executor.md)）；执行器不可用时只有 `service` 能跨重启（`durable-service.ts`）。工具给后端的 `backgroundSession` 带 `bind`（打开前先把会话写进任务行）和 `unbind`（执行器明确拒绝、改走别的路径时撤销绑定，`background-task-service.ts:unbindExecutorSession`）。
+- `BackgroundBashLifecycle` 管后台 Bash 的收集器与终态写入：`stop()` 后拒绝新准入；`preserveProcesses` 时已启动进程被保留，尚在准备阶段的任务仍需把任务行结算；`preserveTask` 让单个任务（执行器会话里的远端命令）不论关机方式都只脱离、不写终态（`services/background-bash-lifecycle.ts`）。
 - Await：工具已退役，执行器（`tool-executor.ts`）与 `tools/await.ts` 都只返回「Await is retired」错误，提示改用 Watch；它不在 `tools/index.ts` 的注册清单中，`listRunningAwaits` 恒返回空。`services/await-agent-resolution.ts` 仍被 `narrator-messages.ts` 引用，用于解析历史里仍在运行的 `Await({type:"agent"})` 调用的目标（只服务旧数据，不要给新功能用）。解析时跳过已归档叙述者，其别名不再链到那次调用。
 - Watch：对 terminal / 后台 bash / agent 注册非阻塞观察，立即返回句柄；匹配文本、完成或超时通过邮箱送达。默认超时 600000ms，最大 86,400,000ms（`watch-observation.ts`）。超时只结束观察，不停止目标；已结束的目标立即返回保存的结果；agent 观察不支持 `pattern`；`start_at` 只用于 terminal。
 - Stop：只取消本叙述者拥有的后台 bash 或 agent，不能停服务器或任意 PID；取消前重新校验 OAuth 工具能力。
@@ -72,7 +73,7 @@ verified_at: 2c639f086aef21d60357f1e002e62767938833e8
 - Stop 的授权以被跟踪的任务为准，而不是入参里的 `device` 或会话目录：先解别名，任务必须存在、属于本叙述者、类型相符（`stop-task-policy.ts:resolveOwnedStopTask`）。
 - Watch 的实现：`watch-service.ts:watchTask` 注册观察，终端观察是一条后台 `bash` 任务（复用任务行、TeamStatus 列表、Stop 取消、完成通知），匹配渲染后的终端文本而不是原始 PTY 字节，起点是 xterm marker，输出只把观察标脏、最多每 250ms 读一次文本；终态为 `completed` / `timeout` / `failed` / `cancelled`（`terminal-watch-service.ts`）；同一被观察条件只有一个等待者，多个观察共享（`watch-source.ts`）；Watch 行的命令前缀 `[watch]`、`[terminal watch]` 让服务端拒绝把它们当 Watch 目标、任务面板默认过滤（`shared/watch-command.ts`、`terminal-watch-constants.ts`）。
 - Watch 的重启恢复：重启时遗留的 running Watch 行，只有同时满足以下条件才保留并重新挂接，否则以重启通知结束（`watch-restart.ts:restartResumableWatch`）：
-  - 无 `pattern`（只观察生命周期；文本观察看不到停机期间的输出，仍结束为 interrupted）。
+  - 无 `pattern`（只观察生命周期），或者是 terminal 文本观察；bash 文本观察看不到停机期间的输出，仍结束为 interrupted。terminal 文本观察能否真的挂接，还要看终端快照里有没有存下它的起点（见下）。
   - 命令里有 `timeoutMs`。
   - bash / agent 目标有 `runId` 绑定；terminal 目标自带绑定（重启不复用终端 id）。
   - 原始截止时间（`createdAt + timeoutMs`）尚未过。
@@ -82,9 +83,10 @@ verified_at: 2c639f086aef21d60357f1e002e62767938833e8
   - bash：目标任务必须仍 running、属于同一叙述者、`logicalRunId` 与 runId 一致。
   - agent：叙述者 `logicalRunId` 一致、仍是团队成员、快照状态为 running。
   - terminal：先等 `terminalService.whenStartupRecoverySettled()`，在后台挂接，不拖慢叙述者恢复；终端已退出或已脱离，由 Watch 自己报告。
+  - terminal 文本观察：只在执行器会话终端上能续接。登记时 `saveDurableAnchor` 把起点（读取游标）交给缓冲（`BufferManager.setDurableAnchor`）并立刻落盘一次；之后每次快照都带上它，关停时 `release` 保留它。存的是匹配器在那次快照时的检查点（`WatchFrameMatcher.checkpoint`：起点在起点行文本里的偏移 `skip`，以及仍当作旧输出的出现次数 `excluded`），不存输入：echo 起点在回显被找到之前没有检查点，这段时间不落盘，所以不回显的输入（密码）不会进快照。重启后 `resumeExecutorSession` 取回快照里的起点（`takeRestoredAnchors` → `registerRestoredWatchAnchors`），在 Watch 挂接前把续读的输出整个暂存（`holdOutputWhile`）；`resumeTerminalWatch` 用 `claimRestoredWatchAnchor` 取到同一行、同一模式的起点，用检查点续上匹配器（`createWatchFrameMatcher(pattern, start, checkpoint)`），从起点那一行重扫——停机前打印但还没检查过的输出也算，起点前的旧文本和已消失又重现之外的旧出现不算——然后 `finishRestoredWatchAnchor` 放行暂存输出。暂存输出写回前先检查一次文本 Watch，之后每写回约 1000 行（`HELD_OUTPUT_CHECK_ROWS`）再检查一次，所以超过 scrollback 的续读也不会把匹配挤掉；续读里的缺口、执行器重启和退出照常由活着的 Watch 处理。没人认领的起点在全部终端 Watch 挂接完后由 `closeRestoredWatchAnchors` 丢弃（之后恢复的终端不再保留），最晚 `RESTORED_WATCH_CLAIM_TIMEOUT_MS`（60 秒）也会放行。没有存下起点（dtach 终端、登记后还没来得及落盘、登记后终端改过布局）时按 interrupted 结束。
   - 挂接复用原行 id 与精确句柄（`restoreTaskAlias`）；重复遗留行并入先挂接的观察时，只有持有活观察的那一行算挂接成功。
   - 挂接失败：行被标为失败并带 `TERMINAL_WATCH_RESTART_NOTICE`（只声称 Watch 没有停止目标，重启本身可能已停止）。
-- Terminal（可选工具）：动作 `create` / `rename` / `read` / `write` / `list`。`read` 默认增量，只给上次读/写之后的新输出，`last_n_lines` 覆盖增量；`write` 的 `notify_on` 在发送前先建立 Watch 并排除输入回显。终端是不受逐行检查的 shell，是否可用由会话权限模式整体决定。Terminal 不做一次性命令。
+- Terminal（可选工具）：动作 `create` / `rename` / `read` / `write` / `list`。`read` 默认增量，只给上次读/写之后的新输出，`last_n_lines` 覆盖增量；`write` 的 `notify_on` 在发送前先建立 Watch 并排除输入回显。终端是不受逐行检查的 shell，是否可用由会话权限模式整体决定。Terminal 不做一次性命令。终端行的查找（按 id、再按名字先 running 后 exited）、访问检查、`list` 与 Watch 的状态读取都在读 Worker 上（`terminal.ts:resolveTerminalId`/`assertTerminalAccess`/`listTerminals`，`worker-required`、30s 超时），Worker 不可用时该动作失败。
 - Terminal 的输入转义：模型把回车写成字面 `\n`、控制键写成 `\x03`，`terminal-escapes.ts:processTerminalEscapes` 转成发给 PTY 的字节。
 - `tools/pipeline.ts` 的 `StartPipeline` / `ExtractPipeline`（可选工具）：开启后，后续可能很长的工具输出按短别名（p1、p2…）捕获，模型只收到 ≤100 字符预览；`ExtractPipeline` 用受限的类 shell 规则（`from`、`cat`、`grep`、`head`、`tail`、`sort`、`uniq`、`cut`）反复查询同一批捕获，连续若干次未使用的工具调用后捕获自动清除。规则引擎见 [Agent Loop](../loop.md) 的流水线一条。
 - Bash 命令的自动放行判断由 `bash-analyze.ts` 完成：用 tree-sitter bash 语法解析出子命令与文件路径，再按白名单加危险模式检测决定。杀进程树见 `shell.ts:killTree`（Unix 先对进程组发 SIGTERM，稍后升级 SIGKILL；Windows 用 taskkill 兜底）。
@@ -100,7 +102,7 @@ verified_at: 2c639f086aef21d60357f1e002e62767938833e8
 - 改 Bash 并行规则：单一来源是 `shared/tool-parallel-groups.ts`（`tool-execution-groups.test.ts`）。
 - 改自动放行（`bash-analyze.ts`）会影响权限判定，跑 `agent/__tests__/bash-analyze.test.ts`，并看 [工具调用审批](../../security/tool-permissions/index.md)。
 - 新增后台任务种类要同步任务列表分页与占用索引（`shared/background-task-list.ts`、`background-occupancy-*.ts`），列表读取不得带出消息或输出大字段。
-- 改重启恢复：`watch-restart.ts` 的资格判断、`background-task-service.ts` 的扫描与 `resumeDeferredWatches`、`watch-service.ts:resumeWatchAfterRestart` 要一起看；登记者新增写入点要传 `principal`（`background_tasks.principal_json`）。`terminalLifecycleReader`（`terminal-watch-service.ts`）由 Terminal 工具和重启挂接共用。
+- 改重启恢复：`watch-restart.ts` 的资格判断、`background-task-service.ts` 的扫描与 `resumeDeferredWatches`、`watch-service.ts:resumeWatchAfterRestart` 要一起看；终端文本观察还牵涉 `terminal-watch-service.ts` 的起点登记/认领、`buffer-manager.ts` 的快照锚点和 `terminal-service.ts:resumeExecutorSession` 的暂存，测试在 `terminal-watch.test.ts`（"continue after a restart"）；`closeRestoredWatchAnchors` 必须在后台终端挂接全部结束后才调，早调会丢掉还没认领的起点；登记者新增写入点要传 `principal`（`background_tasks.principal_json`）。`terminalLifecycleReader`（`terminal-watch-service.ts`）由 Terminal 工具和重启挂接共用。
 - Watch/Stop 新增目标类型要同时改 `watch-observation.ts` 的校验、`stop-task-policy.ts` 的授权与 `shared/watch-command.ts` 的前缀过滤；Watch 观察超时只结束观察，不停止目标。
 - 测试：`tools/__tests__/bash-stop-teamstatus.test.ts`、`bash-workspace-activity.test.ts`、`terminal-watch-tool.test.ts`、`pipeline*.test.ts`，`agent/__tests__/execution-timeout.test.ts`。
 

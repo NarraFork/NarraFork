@@ -249,6 +249,9 @@ export interface AdapterMessage extends MessageWithBody<AdapterContentBlock> {
 	id?: string;
 	role: string;
 	createdAt?: string;
+	/** Bounded composer detail is fetched only for mounted, explicitly flagged user rows. */
+	hasComposerDocument?: boolean;
+	stateRevision?: number;
 	/**
 	 * Slash command the user typed, when this user message was produced by one.
 	 *
@@ -877,7 +880,12 @@ export type AdapterRenderUnit =
 			key: string;
 			items: AdapterActivityInput[];
 			sourceMessages: AdapterMessage[];
-	  };
+	  }
+	/**
+	 * A ready-made element supplied by an opt-in host transform (the team page's chips and
+	 * dividers). Passed through as its own top-level unit; the default build never emits one.
+	 */
+	| { kind: "element"; spec: ElementSpec };
 
 /** One element to measure/render: which registry kind + its measure input. */
 export interface ElementSpec {
@@ -2173,6 +2181,9 @@ function adaptMessageSpecs(
 				data: {
 					role: "user",
 					text,
+					...(msg.hasComposerDocument && msg.id
+						? { composerDocumentSource: { messageId: msg.id, revision: msg.stateRevision ?? 0 } }
+						: {}),
 					// Chat-style surfaces fold a follow-up's header (grouping) and may
 					// carry a reply quote strip or a tombstone; the narrator defaults
 					// remain byte-identical when none of these are set.
@@ -2766,6 +2777,8 @@ const SYSTEM_LABEL_FALLBACKS: Record<string, string> = {
 	sidecarSourceTeamUpgrade: "Became a team coordinator",
 	sidecarSourceTeamDisband: "Team disbanded",
 	sidecarSourceTeamReturn: "Work item returned",
+	sidecarSourceTeamUnblocked: "Work item can start",
+	sidecarSourceTeamMerge: "Work item merge",
 	// An update of an outline session's views (`context_update` row of `outline.*` parts).
 	contextViewsUpdated: "Context updated: {parts}",
 	contextViewOutlineTasks: "Current tasks",
@@ -2903,6 +2916,10 @@ const INJECTION_SOURCE_LABEL_KEYS: Record<string, string> = {
 	team_disband: "sidecarSourceTeamDisband",
 	// A person returned a work item from the team page, with the reason to relay (R).
 	team_return: "sidecarSourceTeamReturn",
+	// The last dependency of a queued work item merged: it can start now (D).
+	team_unblocked: "sidecarSourceTeamUnblocked",
+	// A member's merge of a work item landed, or conflicted with the base (M).
+	team_merge: "sidecarSourceTeamMerge",
 	// Loop-control notices: written as rows so a rebuilt request says what the live one did.
 	turn_nudge: "sidecarSourceTurnNudge",
 	broken_call: "sidecarSourceBrokenCall",
@@ -6304,6 +6321,9 @@ export function adaptRenderUnits(
 		const unitFirstIndex = out.length;
 		if (unit.kind === "activity") {
 			out.push(adaptActivityUnit(unit.items, unit.key, ctx));
+			previousCard = undefined;
+		} else if (unit.kind === "element") {
+			out.push(unit.spec);
 			previousCard = undefined;
 		} else if (isAssistantCardSegment(unit.seg)) {
 			previousCard = appendCardSpecs(out, adaptSegment(unit.seg, ctx), previousCard);

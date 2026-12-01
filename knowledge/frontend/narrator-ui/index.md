@@ -26,9 +26,10 @@ anchors:
   - frontend/components/narrator/knowledge/
   - frontend/components/narrator/mock/
 status: draft
-verified_at: 8317fdc31e1cf1e7e737fc18aed423ba6c2565e7
+verified_at: 44602af4383e505ce0752213ec3df926f6edafcd
 keywords:
   - NarratorPanel
+  - onConnectionChange
   - useNarratorPanelWS
   - narrator-ws-manager
   - REMOTE_BUILD
@@ -53,7 +54,7 @@ keywords:
   - 权限与提问：内联在消息列表里的 `permission/`、`question/`（见[工具卡片](tool-cards.md)）。
   - 侧面板：详情、Spec、文件面板等同样 `lazy()` 加载；`REMOTE_BUILD` 下被替换为 `RemoteUnsupported`（`remote-ui-panels.tsx`、`remote-ui-contexts.tsx` 提供构建别名），不加载这些模块（见[文件面板](file-panels.md)、[会话外框](session-chrome.md)）。
 - 同一个叙述者可以出现在 dock（桌面）、工作区预览、抽屉（手机/分离窗口）等不同宿主，面板通过 `NarratorDockContext` 等上下文与兄弟面板协作，无 Provider 时回退为旧的 prop 回调。
-- 头部标题后：团队协调者会话显示「团队」标记（`header/NarratorTeamBadge.tsx`，见[会话外框](session-chrome.md)）。是否显示由 `NarratorPanel` 用 `useNarratorTeamBadge` 决定（远程访问构建与工作区预览里不显示），宽度经 `titleBadgeWidth` 计入头部布局，窄到放不下时由 `headerLayout.showTitleBadge` 隐藏；底部输入区按叙述者写权限变成只读提示（文字可由 `readOnlyNotice` 换掉，见[输入框与交互](composer.md)）。列表卡片 `list/NarratorListCard.tsx` 的「跟随默认（模型）」经 `followDefaultLabel`。
+- 头部标题后：团队协调者会话显示「团队」标记（`header/NarratorTeamBadge.tsx`，见[会话外框](session-chrome.md)）。是否显示由 `NarratorPanel` 用 `useNarratorTeamBadge` 决定（远程访问构建与工作区预览里不显示），宽度经 `titleBadgeWidth` 计入头部布局，窄到放不下时由 `headerLayout.showTitleBadge` 隐藏；底部输入区按叙述者写权限变成只读提示（见[输入框与交互](composer.md)）。头部总是由面板自己画，没有让宿主藏掉它的开关。列表卡片 `list/NarratorListCard.tsx` 的「跟随默认（模型）」经 `followDefaultLabel`。
 
 ## 本节点直接覆盖的部分
 - `narrator-panel-types.ts`：面板对外属性与快照类型；`narrator-panel-overrides.ts`：每叙述者设置的三态（跟随默认 `inherit` / 开 / 关）归一化，未知的存储值回落为“跟随默认”而不是当成显式覆盖；`narrator-panel-visibility.tsx`：嵌套的面板可见性上下文（父级与自身都可见才算可见）。
@@ -71,7 +72,7 @@ keywords:
 
 ## 改它时
 - 挂载共享快照与草稿：`useNarratorPanelWS.panel-state.hook.test.tsx`、`composer/NarratorComposer.test.tsx`、`permission/PermissionRulePolicySync.test.tsx` 覆盖首读/真实重连、StrictMode、权限回执与 hydration meta；`api/client.test.ts` 覆盖旧 token 迟到 401。
-- `narrator-switch-budget.browser.test.ts` 使用工作树已构建 SPA 与隔离 HOME/DB 的真实路由/ACL/Worker，在随机端口记录 cold A→首次 B→warm A 的 1/3 秒请求、字节及浏览器/服务器/实际传输峰；B/A 在线切换断言 runtime settings/UI prefs/model runtime 三类全局投影零重读。测量只约束当前构建回归，不是原运行版的同数据性能同比，也不表示 7778 已部署本分支。
+- `narrator-switch-budget.browser.test.ts` 使用工作树已构建 SPA 与隔离 HOME/DB 的真实路由/ACL/Worker，在随机端口记录 cold A→首次 B→warm A 的 1/3 秒请求、字节及浏览器/服务器/实际传输峰；B/A 在线切换断言 runtime settings/UI prefs/model runtime 三类全局投影零重读；关闭面板契约（`assertClosedPanelContract`）还禁止普通会话读任何 `/api/projects/*/teams`。另一例冷开团队面板全关的协调者：团队请求只许摘要（≤3：首次读取、一次 socket 推送、慢机器上窗口内可能赶上的一次 4 秒轮询）、团队记录、分隔线事件（`events?kinds=`），共 ≤6，其余请求 ≤43（这例不拦截请求，普通会话同样方式量到 40）。两例都断言没有错误响应，但不算浏览器已取消的请求（`clientAborted`：socket 推送触发同一查询重取时 React Query 会取消在途请求，服务端对这种中止的读取按约定仍回 500 `DB_READ_ABORTED`，没人收到）。测量只约束当前构建回归，不是原运行版的同数据性能同比，也不表示 7778 已部署本分支。
 - cold UI prefs 正常一次；只有恰好两次且证明首读早于唯一真实 WS 握手边缘、第二读在边缘后、期间没有 prefs PATCH 时，预算测试才接受 HTTP→WS safety gap 的一次补偿（`useFastModeUpdates` 首连调用 `schedule(true)`）。这不是泛泛放宽重复读取，cold panel-state 的两次也须证明相同首读/首连 fresh 边界。当前 fixture 的首次 B 14 次、warm A 5 次观测不是恒定 API 契约，不得与不同数据/部署的旧 33 次当作同比。
 
 ## 子节点
