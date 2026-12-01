@@ -12,7 +12,7 @@
  */
 
 import { Database } from "bun:sqlite";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { drizzle } from "drizzle-orm/bun-sqlite";
@@ -88,11 +88,44 @@ export function applyMigrations(sqlite: Database): void {
 	})();
 }
 
+/**
+ * Schema-only template (migrations + ensureColumns + fixture tables), built once per process and
+ * cloned by byte copy: replaying hundreds of migration statements dominated per-test setup time.
+ * Environment-dependent steps (protection triggers, receipt source) still run per database.
+ */
+let schemaTemplate: Uint8Array | undefined;
+
+function buildSchemaTemplate(): Uint8Array {
+	const sqlite = new Database(":memory:");
+	try {
+		sqlite.run("PRAGMA foreign_keys = OFF");
+		applyMigrations(sqlite);
+		ensureColumns(sqlite);
+		addFixtureTables(sqlite);
+		return new Uint8Array(sqlite.serialize());
+	} finally {
+		sqlite.close();
+	}
+}
+
 export function getTestDb(filename = ":memory:") {
-	const sqlite = new Database(filename);
-	sqlite.run("PRAGMA foreign_keys = OFF");
-	applyMigrations(sqlite);
-	ensureColumns(sqlite);
+	schemaTemplate ??= buildSchemaTemplate();
+	let sqlite: Database;
+	if (filename === ":memory:") {
+		sqlite = Database.deserialize(schemaTemplate, { readwrite: true });
+	} else {
+		writeFileSync(filename, schemaTemplate);
+		sqlite = new Database(filename);
+	}
+	sqlite.run("PRAGMA foreign_keys = ON");
+	// Match runtime tracking even when a filesystem/service test replaces ../server/db.
+	installResourceProtectionTriggers(sqlite);
+	initializeAbsentReceiptProtectionSource(sqlite, getNarraforkPath("worktree-requests"));
+	const db = drizzle({ client: sqlite, schema: { ...schema, ...relations } });
+	return { db, sqlite };
+}
+
+function addFixtureTables(sqlite: Database) {
 	// PR6's identity tables have no generated migration yet. Only add in-memory
 	// fixtures here; production databases and migration files are never changed.
 	sqlite.run(`
@@ -111,12 +144,6 @@ export function getTestDb(filename = ":memory:") {
 		CREATE UNIQUE INDEX IF NOT EXISTS idx_narrator_git_identity_unique ON narrator_git_identity_bindings(narrator_id, user_id);
 		CREATE INDEX IF NOT EXISTS idx_narrator_git_identity_user ON narrator_git_identity_bindings(user_id);
 	`);
-	sqlite.run("PRAGMA foreign_keys = ON");
-	// Match runtime tracking even when a filesystem/service test replaces ../server/db.
-	installResourceProtectionTriggers(sqlite);
-	initializeAbsentReceiptProtectionSource(sqlite, getNarraforkPath("worktree-requests"));
-	const db = drizzle({ client: sqlite, schema: { ...schema, ...relations } });
-	return { db, sqlite };
 }
 
 export function getFileTestDb() {
