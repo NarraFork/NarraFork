@@ -3162,6 +3162,16 @@ describe("adaptSegment — prefer-open AskUserQuestion", () => {
 		expect((bashSpec?.opts as { collapsesByLod?: boolean })?.collapsesByLod).toBe(true);
 	});
 
+	it("keepToolCards at L1/L2: completed cards collapse by LOD so the click writes the override", () => {
+		for (const lod of [1, 2] as const) {
+			const specs = adaptSegment(askSeg, { lod, keepToolCards: true });
+			const bashSpec = specs.find((s) => s.key === "tool-tu-bash");
+			const askSpec = specs.find((s) => s.key === "tool-tu-ask");
+			expect((bashSpec?.opts as { collapsesByLod?: boolean })?.collapsesByLod).toBe(true);
+			expect((askSpec?.opts as { collapsesByLod?: boolean })?.collapsesByLod).toBe(false);
+		}
+	});
+
 	it("does not forceExpanded (chevron must stay able to fold)", () => {
 		const specs = adaptSegment(askSeg, { lod: 4 });
 		const askSpec = specs.find((s) => s.key === "tool-tu-ask");

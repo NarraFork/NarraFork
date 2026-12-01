@@ -4520,7 +4520,9 @@ function adaptToolItemFull(
 			!isActiveToolItem(item) &&
 			(item.isSubagent
 				? ctx.lod === 1
-				: ctx.lod === 3 || (ctx.lod === 4 && !isRecentToolItem(item, ctx))),
+				: // L1/L2 cards only reach here under `keepToolCards` (round folding); like L3,
+					// the measure layer ignores `opened` there, so the click must write the override.
+					ctx.lod <= 3 || (ctx.lod === 4 && !isRecentToolItem(item, ctx))),
 	};
 	if (item.isSubagent && !isCommunication) {
 		const data = buildSubagentCardData(item, ctx);
