@@ -1129,6 +1129,7 @@ export const PretextExactMessageList = memo(
 					expandedRoundKeys: roundPinnedOpen,
 					previewRoundKeys: roundPreviewOpen,
 					isLiveSpec: (spec: {
+						kind?: string;
 						key?: string;
 						opts?: { streamingContent?: unknown };
 						data?: unknown;
@@ -1137,9 +1138,15 @@ export const PretextExactMessageList = memo(
 						// 或合成流式行 key 上；必须先检查这两者，否则工具跑完刚出正文就被折起。
 						if (spec.opts?.streamingContent === true) return true;
 						if (typeof spec.key === "string" && isStreamingKey(spec.key)) return true;
-						const data = spec.data as { isStreaming?: unknown; status?: unknown } | null;
+						const data = spec.data as {
+							isStreaming?: unknown;
+							status?: unknown;
+							kind?: unknown;
+						} | null;
 						if (!data || typeof data !== "object") return false;
 						if (data.isStreaming === true) return true;
+						// 待回答的顺路提问（ask-in-passing）把状态记在 `data.kind`；折起来读者就填不了表单。
+						if (spec.kind === "ask-in-passing" && data.kind === "pending") return true;
 						const status = data.status;
 						return (
 							status === "running" ||
