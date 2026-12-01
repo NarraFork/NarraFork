@@ -98,3 +98,135 @@ export function fitWidePanelHeight(
 		Math.min(wanted, Math.max(cap, WIDE_TOOL_PANEL_MIN_HEIGHT)),
 	);
 }
+
+// ── Team panels (a coordinator's session) ──
+
+/** Share of the surface 「等你处理」 may take above the work list. */
+export const TEAM_ATTENTION_MAX_SHARE = 0.4;
+/** Smallest height 「等你处理」 is fitted to (its title line and one short line). */
+export const TEAM_ATTENTION_MIN_HEIGHT = 96;
+/** Narrowest surface where a work item opens in its own column beside the list. */
+export const TEAM_ITEM_SPLIT_MIN_SURFACE = 1100;
+/** Width of a work item's own column: about the old drawer's 640 px, never under 360 px. */
+export const TEAM_ITEM_MIN_WIDTH = 360;
+export const TEAM_ITEM_MAX_WIDTH = 640;
+
+export type TeamPanelPlacementKind = "team-attention" | "team-work" | "team-activity" | "team-item";
+
+export interface TeamPanelPlacementInputs {
+	kind: TeamPanelPlacementKind;
+	/** The panels of the surface: id, kind and group (live or from a layout). */
+	panels: readonly { id: string; panelType: string | undefined; groupId: string }[];
+	/** Current surface size in px (0 when unknown). */
+	surfaceWidth: number;
+	surfaceHeight: number;
+}
+
+export type TeamPanelPlacement =
+	/** A tab in the group of `referencePanelId`. */
+	| { mode: "within"; referencePanelId: string }
+	/** A new group beside the group of `referencePanelId`. */
+	| {
+			mode: "split";
+			referencePanelId: string;
+			direction: "above" | "below" | "right";
+			initialWidth?: number;
+			initialHeight?: number;
+	  }
+	/** No team panel to join: the ordinary tool panel rule (`resolveToolPlacement`). */
+	| { mode: "general" };
+
+/**
+ * Where a team panel opens, so the default column of a coordinator's session (「等你处理」 on top,
+ * 「工作 | 动态」 below as tabs) also comes out of opening the panels one by one, in any order:
+ *   - 工作 / 动态: a tab beside the other one; else below 「等你处理」; else a tab beside an open
+ *     work item; else the ordinary rule (a column right of the chat, ~1/3 wide).
+ *   - 等你处理: above the work list (or the activity, or a work item), at most
+ *     {@link TEAM_ATTENTION_MAX_SHARE} of the height (the panel then fits it to its content);
+ *     else the ordinary rule.
+ *   - 工作项: a tab beside another open work item; else, when the surface is wide enough, its own
+ *     column right of the chat, which in the default layout is between the chat and the team
+ *     column (as the old drawer: the list stays in view; splitting the narrow team column itself
+ *     would leave neither readable); else a tab beside the list or the activity; else the
+ *     ordinary rule.
+ */
+export function resolveTeamPanelPlacement(inputs: TeamPanelPlacementInputs): TeamPanelPlacement {
+	const first = (...kinds: TeamPanelPlacementKind[]) => {
+		for (const kind of kinds) {
+			const panel = inputs.panels.find((candidate) => candidate.panelType === kind);
+			if (panel) return panel;
+		}
+		return undefined;
+	};
+	const height = inputs.surfaceHeight;
+	switch (inputs.kind) {
+		case "team-work":
+		case "team-activity": {
+			const mate = first(inputs.kind === "team-work" ? "team-activity" : "team-work");
+			if (mate) return { mode: "within", referencePanelId: mate.id };
+			const attention = first("team-attention");
+			if (attention)
+				return {
+					mode: "split",
+					referencePanelId: attention.id,
+					direction: "below",
+					initialHeight:
+						height > 0 ? Math.round(height * (1 - TEAM_ATTENTION_MAX_SHARE)) : undefined,
+				};
+			const item = first("team-item");
+			if (item) return { mode: "within", referencePanelId: item.id };
+			return { mode: "general" };
+		}
+		case "team-attention": {
+			const below = first("team-work", "team-activity", "team-item");
+			if (!below) return { mode: "general" };
+			return {
+				mode: "split",
+				referencePanelId: below.id,
+				direction: "above",
+				initialHeight: height > 0 ? Math.round(height * TEAM_ATTENTION_MAX_SHARE) : undefined,
+			};
+		}
+		case "team-item": {
+			const item = first("team-item");
+			if (item) return { mode: "within", referencePanelId: item.id };
+			const list = first("team-work", "team-activity");
+			const column = list ?? first("team-attention");
+			if (!column) return { mode: "general" };
+			const chat = inputs.panels.find((panel) => panel.panelType === "chat");
+			if (chat && inputs.surfaceWidth >= TEAM_ITEM_SPLIT_MIN_SURFACE)
+				return {
+					mode: "split",
+					referencePanelId: chat.id,
+					direction: "right",
+					initialWidth: Math.min(
+						TEAM_ITEM_MAX_WIDTH,
+						Math.max(TEAM_ITEM_MIN_WIDTH, Math.round(inputs.surfaceWidth * 0.32)),
+					),
+				};
+			// Too narrow for another column: a tab (the attention group is too short for one).
+			return list ? { mode: "within", referencePanelId: list.id } : { mode: "general" };
+		}
+	}
+}
+
+/**
+ * Height 「等你处理」's group is fitted to: its content under the `chromeHeight` header (tab strip
+ * and panel header), at least {@link TEAM_ATTENTION_MIN_HEIGHT}, at most
+ * {@link TEAM_ATTENTION_MAX_SHARE} of the surface.
+ */
+export function fitTeamAttentionHeight(
+	contentHeight: number,
+	chromeHeight: number,
+	surfaceHeight: number,
+): number {
+	const wanted = Math.ceil(contentHeight + chromeHeight);
+	const cap =
+		surfaceHeight > 0
+			? Math.round(surfaceHeight * TEAM_ATTENTION_MAX_SHARE)
+			: Number.POSITIVE_INFINITY;
+	return Math.max(
+		TEAM_ATTENTION_MIN_HEIGHT,
+		Math.min(wanted, Math.max(cap, TEAM_ATTENTION_MIN_HEIGHT)),
+	);
+}

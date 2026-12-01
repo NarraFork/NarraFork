@@ -23,18 +23,50 @@ export interface NarratorDockProps {
 	device: DockDevice;
 	/** Restrict split directions (mobile drawer → vertical only). */
 	thresholds?: DropZoneThresholds;
+	/**
+	 * The narrator is its team's coordinator, on its own session page (`TeamSessionProvider`):
+	 * a restored layout keeps its team panels, and a first open (no saved layout) lays out the
+	 * default team column. When it turns false while mounted (the team was disbanded), the team
+	 * panels close; a restored layout of a session that is not a team drops them.
+	 */
+	team?: boolean;
+	/**
+	 * Arrived with `?team=open`: open (or focus) the team column even over a saved layout, then
+	 * `onTeamOpenHandled` (the route drops the parameter, so a reload keeps what was closed).
+	 */
+	teamOpenRequest?: boolean;
+	onTeamOpenHandled?: () => void;
 }
 
 /**
  * Bind the dock context's api ref to a DockviewSurface, restore/persist the
  * per-narrator layout, and keep the context's open-tool set in sync.
  */
-export function NarratorDock({ device, thresholds }: NarratorDockProps) {
+export function NarratorDock({
+	device,
+	thresholds,
+	team = false,
+	teamOpenRequest = false,
+	onTeamOpenHandled,
+}: NarratorDockProps) {
 	const dock = useNarratorDockContext();
 	if (!dock) {
 		throw new Error("NarratorDock must be rendered inside a NarratorDockProvider");
 	}
-	const { narratorId, apiRef, refreshOpenToolTypes } = dock;
+	const { narratorId, apiRef, refreshOpenToolTypes, openTeamPanels, closeTeamPanels } = dock;
+	// Read once when the surface is ready (onReady runs once per surface).
+	const teamRef = useRef(team);
+	teamRef.current = team;
+	const teamOpenRef = useRef({ request: teamOpenRequest, handled: onTeamOpenHandled });
+	teamOpenRef.current = { request: teamOpenRequest, handled: onTeamOpenHandled };
+	// One `?team=open` is handled once, whether the surface or the effect gets to it first.
+	const teamRequestDone = useRef(false);
+	const handleTeamOpenRequest = useCallback(() => {
+		if (!teamOpenRef.current.request || teamRequestDone.current || !apiRef.current) return;
+		teamRequestDone.current = true;
+		if (teamRef.current) openTeamPanels?.();
+		teamOpenRef.current.handled?.();
+	}, [apiRef, openTeamPanels]);
 	const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const disposablesRef = useRef<Array<{ dispose(): void }>>([]);
 
@@ -79,7 +111,11 @@ export function NarratorDock({ device, thresholds }: NarratorDockProps) {
 	const handleReady = useCallback(
 		(api: import("dockview-react").DockviewApi) => {
 			apiRef.current = api;
-			applyNarratorDockLayout(api, narratorId, device);
+			const restored = applyNarratorDockLayout(api, narratorId, device, {
+				team: teamRef.current,
+			});
+			if (teamRef.current && !restored) openTeamPanels?.();
+			handleTeamOpenRequest();
 			syncChatGroupHeader(api);
 			refreshOpenToolTypes();
 			disposablesRef.current = [
@@ -99,8 +135,30 @@ export function NarratorDock({ device, thresholds }: NarratorDockProps) {
 				}),
 			];
 		},
-		[apiRef, narratorId, device, persist, refreshOpenToolTypes, syncChatGroupHeader],
+		[
+			apiRef,
+			narratorId,
+			device,
+			persist,
+			refreshOpenToolTypes,
+			syncChatGroupHeader,
+			openTeamPanels,
+			handleTeamOpenRequest,
+		],
 	);
+
+	// A `?team=open` on the mounted surface (the same session opened again with it).
+	useEffect(() => {
+		if (!teamOpenRequest) teamRequestDone.current = false;
+		else handleTeamOpenRequest();
+	}, [teamOpenRequest, handleTeamOpenRequest]);
+
+	// The session stopped being a team (disbanded) while open: its team panels go.
+	const wasTeam = useRef(team);
+	useEffect(() => {
+		if (wasTeam.current && !team) closeTeamPanels?.();
+		wasTeam.current = team;
+	}, [team, closeTeamPanels]);
 
 	useEffect(() => {
 		return () => {
