@@ -152,7 +152,7 @@ function installSlowDisplayFixture(): void {
 	writer.run("ALTER TABLE narrator_messages RENAME TO display_messages_source");
 	const selection = DISPLAY_MESSAGE_COLUMNS.map(({ column, field }) =>
 		field === "contentJson"
-			? `(WITH RECURSIVE scan(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM scan WHERE n < 20000000) SELECT json_array(json_object('type', 'text', 'text', sum(n))) FROM scan) AS "${column}"`
+			? `(WITH RECURSIVE scan(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM scan WHERE n < 3000000) SELECT json_array(json_object('type', 'text', 'text', sum(n))) FROM scan) AS "${column}"`
 			: `m."${column}"`,
 	).join(", ");
 	writer.run(`CREATE VIEW narrator_messages AS SELECT ${selection} FROM display_messages_source m`);
@@ -1083,7 +1083,7 @@ describe("real readonly display page worker", () => {
 				{
 					kind: "selectRows",
 					sql: "WITH RECURSIVE scan(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM scan WHERE n < ?) SELECT sum(n) FROM scan",
-					params: [20_000_000],
+					params: [3_000_000],
 					maxRows: 1,
 				},
 				{ signal: blockerController.signal },
