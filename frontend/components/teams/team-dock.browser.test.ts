@@ -288,6 +288,23 @@ test("a coordinator's first open lays out the team column, which survives reload
 	// 工作 and 动态 are tabs of one group, 工作 in front.
 	expect(work.tabs.map((tab) => tab.title.replace(/ \(\d+\)$/, ""))).toEqual(["Work", "Activity"]);
 	expect(work.tabs[0].active).toBe(true);
+	// No title row inside the team panels: the tab names them and closes them.
+	expect(
+		await page.$$eval(
+			"[data-testid=team-panel-frame]",
+			(frames) =>
+				frames.length > 0 && frames.every((frame) => !frame.querySelector(".nf-panel-header")),
+		),
+	).toBe(true);
+	// The ~400 px column stacks 等你处理's cards (its own width, not the 1440 px viewport).
+	const cards = await page.$eval("[data-testid=team-attention]", (element) => ({
+		layout: element.getAttribute("data-card-layout"),
+		direction: getComputedStyle(element.querySelector(".nf-attention-card") as Element)
+			.flexDirection,
+		width: Math.round(element.getBoundingClientRect().width),
+	}));
+	expect(cards).toMatchObject({ layout: "stacked", direction: "column" });
+	expect(cards.width).toBeLessThan(640);
 	// The badge counts what waits (the ready item): 「Team · 1」.
 	const badge = await page.$eval("[data-testid=narrator-team-badge]", (element) => ({
 		mode: element.getAttribute("data-mode"),

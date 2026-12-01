@@ -29,14 +29,11 @@ import {
 import { notifications } from "@mantine/notifications";
 import type { FileReferenceEditorSelection, FileTarget } from "@shared/file-reference";
 import {
-	IconActivity,
-	IconBellRinging,
 	IconFileText,
 	IconFlask,
 	IconFolder,
 	IconGitBranch,
 	IconInfoCircle,
-	IconListCheck,
 	IconMessages,
 	IconNotebook,
 	IconRobot,
@@ -70,7 +67,6 @@ import { lazyWithRetry } from "../../../lib/lazy-with-retry";
 import { useRecentTabsScope } from "../../../lib/recent-tabs-owner";
 import type { PluginDockPanelProps } from "../../plugins/types";
 import {
-	TEAM_ATTENTION_TEXT,
 	teamWaitingCount,
 	useTeamSession,
 	useTeamSessionState,
@@ -1371,6 +1367,34 @@ function useTeamPanelActions() {
 	};
 }
 
+/**
+ * A team panel's frame: no title row of its own. The dock tab already names the panel (with its
+ * count) and closes it, and a team panel has nothing to put in a header (it is never detached
+ * to another surface), so a ToolPanelShell header would only repeat the tab. `scroll`: the
+ * content scrolls in the frame (a work item scrolls its own body and keeps its bar fixed).
+ */
+function TeamPanelFrame({
+	scroll = true,
+	children,
+}: {
+	scroll?: boolean;
+	children: React.ReactNode;
+}) {
+	return (
+		<Box
+			data-testid="team-panel-frame"
+			style={{ height: "100%", display: "flex", flexDirection: "column", overflow: "hidden" }}
+		>
+			<Box
+				data-team-panel-scroller={scroll ? "" : undefined}
+				style={{ flex: 1, minHeight: 0, overflow: scroll ? "auto" : "hidden" }}
+			>
+				{children}
+			</Box>
+		</Box>
+	);
+}
+
 export function TeamAttentionDockPanel(props: IDockviewPanelProps<TeamPanelParams>) {
 	const { t } = useTranslation("narrator");
 	const visible = useDockviewPanelVisible(props.api);
@@ -1390,6 +1414,7 @@ export function TeamAttentionDockPanel(props: IDockviewPanelProps<TeamPanelParam
 			const content = contentRef.current;
 			const scroller = content?.parentElement;
 			if (!content || !scroller || !api.group) return;
+			// The chrome is the tab strip: the group's height less the scrolling box.
 			const chrome = api.group.height - scroller.clientHeight;
 			const height = fitTeamAttentionHeight(
 				content.scrollHeight,
@@ -1401,17 +1426,7 @@ export function TeamAttentionDockPanel(props: IDockviewPanelProps<TeamPanelParam
 		});
 	}, [fit, api, dock]);
 	return (
-		<ToolPanelShell
-			title={title}
-			icon={
-				<IconBellRinging
-					size={16}
-					color={count > 0 ? TEAM_ATTENTION_TEXT : "var(--mantine-color-dimmed)"}
-				/>
-			}
-			props={props}
-			subjectId="__team-attention__"
-		>
+		<TeamPanelFrame>
 			{session ? (
 				<div ref={contentRef}>
 					<LazyPanelBoundary>
@@ -1421,7 +1436,7 @@ export function TeamAttentionDockPanel(props: IDockviewPanelProps<TeamPanelParam
 			) : (
 				<TeamPanelGone props={props} />
 			)}
-		</ToolPanelShell>
+		</TeamPanelFrame>
 	);
 }
 
@@ -1437,12 +1452,7 @@ export function TeamWorkDockPanel(props: IDockviewPanelProps<TeamPanelParams>) {
 	useTabTitle(props.api, title);
 	const { onOpenItem } = useTeamPanelActions();
 	return (
-		<ToolPanelShell
-			title={title}
-			icon={<IconListCheck size={16} color="var(--mantine-color-dimmed)" />}
-			props={props}
-			subjectId="__team-work__"
-		>
+		<TeamPanelFrame>
 			{session ? (
 				<LazyPanelBoundary>
 					<TeamWorkPanelContent visible={visible} onOpenItem={onOpenItem} />
@@ -1450,7 +1460,7 @@ export function TeamWorkDockPanel(props: IDockviewPanelProps<TeamPanelParams>) {
 			) : (
 				<TeamPanelGone props={props} />
 			)}
-		</ToolPanelShell>
+		</TeamPanelFrame>
 	);
 }
 
@@ -1458,15 +1468,9 @@ export function TeamActivityDockPanel(props: IDockviewPanelProps<TeamPanelParams
 	const { t } = useTranslation("narrator");
 	const visible = useDockviewPanelVisible(props.api);
 	const session = useTeamSession();
-	const title = t("teamSession.activity");
-	useTabTitle(props.api, title);
+	useTabTitle(props.api, t("teamSession.activity"));
 	return (
-		<ToolPanelShell
-			title={title}
-			icon={<IconActivity size={16} color="var(--mantine-color-dimmed)" />}
-			props={props}
-			subjectId="__team-activity__"
-		>
+		<TeamPanelFrame>
 			{session ? (
 				<LazyPanelBoundary>
 					<TeamActivityPanelContent visible={visible} />
@@ -1474,7 +1478,7 @@ export function TeamActivityDockPanel(props: IDockviewPanelProps<TeamPanelParams
 			) : (
 				<TeamPanelGone props={props} />
 			)}
-		</ToolPanelShell>
+		</TeamPanelFrame>
 	);
 }
 
@@ -1487,12 +1491,7 @@ export function TeamItemDockPanel(props: IDockviewPanelProps<TeamItemPanelParams
 	useTabTitle(props.api, title || t("teamSession.item"));
 	const actions = useTeamPanelActions();
 	return (
-		<ToolPanelShell
-			title={title || t("teamSession.item")}
-			icon={<IconGitBranch size={16} color="var(--mantine-color-dimmed)" />}
-			props={props}
-			subjectId={`__team-item__:${itemId}`}
-		>
+		<TeamPanelFrame scroll={false}>
 			{session && itemId ? (
 				<LazyPanelBoundary>
 					<TeamItemPanelContent
@@ -1508,7 +1507,7 @@ export function TeamItemDockPanel(props: IDockviewPanelProps<TeamItemPanelParams
 			) : (
 				<TeamPanelGone props={props} />
 			)}
-		</ToolPanelShell>
+		</TeamPanelFrame>
 	);
 }
 

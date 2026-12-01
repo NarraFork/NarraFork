@@ -33,10 +33,10 @@ import {
 	IconUsersMinus,
 } from "@tabler/icons-react";
 import { useNavigate } from "@tanstack/react-router";
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { TeamActivity } from "./TeamActivity";
-import { TeamAttention } from "./TeamAttention";
+import { attentionCardLayout, TeamAttention } from "./TeamAttention";
 import { TeamDisbandDialog } from "./TeamDisbandDialog";
 import { TeamMembersPanel } from "./TeamMembers";
 import { TeamSettingsModal } from "./TeamSettingsModal";
@@ -161,6 +161,27 @@ function Empty({ children }: { children: ReactNode }) {
 	);
 }
 
+/**
+ * The width of the element the returned ref is put on: read before paint, then on every
+ * resize. Its own width, never the viewport's: a dock column is narrow on a wide screen.
+ */
+function useOwnWidth() {
+	const [element, ref] = useState<HTMLDivElement | null>(null);
+	const [width, setWidth] = useState(0);
+	useLayoutEffect(() => {
+		if (!element) return;
+		setWidth(element.getBoundingClientRect().width);
+		if (typeof ResizeObserver === "undefined") return;
+		const observer = new ResizeObserver((records) => {
+			const next = records[records.length - 1]?.contentRect.width;
+			if (typeof next === "number") setWidth(next);
+		});
+		observer.observe(element);
+		return () => observer.disconnect();
+	}, [element]);
+	return { ref, width };
+}
+
 /** 「等你处理」: the pending calls and the items to accept, acted on in place. */
 export function TeamAttentionPanelContent({
 	visible,
@@ -188,6 +209,7 @@ export function TeamAttentionPanelContent({
 	useEffect(() => {
 		if (settled) onSettled?.();
 	}, [settled, onSettled]);
+	const { ref, width } = useOwnWidth();
 	if (!session) return null;
 	if (entries.length === 0) {
 		if (!settled) return null;
@@ -197,9 +219,11 @@ export function TeamAttentionPanelContent({
 	}
 	const base = state?.team?.baseBranch ?? "main";
 	return (
-		<Box p="sm">
+		// Measured itself: the cards stack under 640 px of panel, whatever the viewport.
+		<Box p="sm" ref={ref} data-testid="team-attention-panel">
 			<TeamAttention
 				entries={entries}
+				cardLayout={attentionCardLayout(width)}
 				phone={false}
 				inPage
 				flush

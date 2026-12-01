@@ -60,6 +60,7 @@ const { NarratorTeamBadge, useNarratorTeamBadge } = await import(
 	"../narrator/header/NarratorTeamBadge"
 );
 const { TeamSessionProvider } = await import("./TeamSessionProvider");
+const { attentionCardLayout, TEAM_ATTENTION_ROW_MIN_WIDTH } = await import("./TeamAttention");
 const {
 	TeamActivityPanelContent,
 	TeamAttentionPanelContent,
@@ -95,6 +96,16 @@ const saved = globals.map(
 	(key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const,
 );
 const originalApi = { ...api };
+/** Observed elements (the stub reports a width only to the attention panel's own observer). */
+const observed: { callback: ResizeObserverCallback; element: Element }[] = [];
+function resizeAttentionPanel(width: number) {
+	for (const { callback, element } of [...observed])
+		if (element.getAttribute("data-testid") === "team-attention-panel")
+			callback(
+				[{ target: element, contentRect: { width } } as unknown as ResizeObserverEntry],
+				{} as ResizeObserver,
+			);
+}
 let scopeSpy: { mockRestore(): void } | undefined;
 
 beforeAll(() => {
@@ -123,9 +134,18 @@ beforeAll(() => {
 		[
 			"ResizeObserver",
 			class {
-				observe() {}
+				callback: ResizeObserverCallback;
+				constructor(callback: ResizeObserverCallback) {
+					this.callback = callback;
+				}
+				observe(element: Element) {
+					observed.push({ callback: this.callback, element });
+				}
 				unobserve() {}
-				disconnect() {}
+				disconnect() {
+					for (let index = observed.length - 1; index >= 0; index--)
+						if (observed[index].callback === this.callback) observed.splice(index, 1);
+				}
 			},
 		],
 	] as const)
@@ -600,5 +620,57 @@ describe("an ordinary session's cold path carries no team code", () => {
 			expect(own).toContain("const visible = useDockviewPanelVisible(props.api);");
 			expect(own).toContain("visible={visible}");
 		}
+	});
+});
+
+describe("等你处理's cards follow the panel's own width", () => {
+	test("stacked under 640 px of panel, beside their buttons from there on", () => {
+		expect(TEAM_ATTENTION_ROW_MIN_WIDTH).toBe(640);
+		expect(attentionCardLayout(0)).toBe("row");
+		expect(attentionCardLayout(397)).toBe("stacked");
+		expect(attentionCardLayout(639)).toBe("stacked");
+		expect(attentionCardLayout(640)).toBe("row");
+		expect(attentionCardLayout(1100)).toBe("row");
+	});
+
+	test("the panel re-lays its cards out when it is resized, not the viewport", async () => {
+		stubTeamApi();
+		Object.assign(api, {
+			getTeamApprovals: () =>
+				Promise.resolve({
+					approvals: [
+						{
+							id: "call-1",
+							agent: { id: "w1", title: "Pay SDK worker", status: "waiting" },
+							depth: 1,
+							parentId: "coord",
+							toolName: "Bash",
+							kind: "tool",
+							preview: "pnpm --filter web add @acme/pay-sdk@3.2.0",
+							questions: [],
+							decisionReason: null,
+							createdAt: "2026-11-30T00:00:00.000Z",
+						},
+					],
+					more: false,
+					unscanned: false,
+				}),
+		});
+		await mount(
+			<TeamContext>
+				<TeamAttentionPanelContent visible onOpenItem={() => {}} />
+			</TeamContext>,
+		);
+		const layout = () =>
+			document.querySelector("[data-testid=team-attention]")?.getAttribute("data-card-layout");
+		await until(() => !!layout(), "cards");
+		await act(async () => resizeAttentionPanel(397));
+		expect(layout()).toBe("stacked");
+		expect(document.querySelector("[data-testid=team-attention] style")?.textContent).toContain(
+			"flex-direction: column",
+		);
+		await act(async () => resizeAttentionPanel(820));
+		expect(layout()).toBe("row");
+		expect(document.querySelector("[data-testid=team-attention] style")).toBeNull();
 	});
 });
