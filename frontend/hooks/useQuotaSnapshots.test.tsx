@@ -447,7 +447,6 @@ test("stream data cannot revive observed unknown, unsupported observations, or t
 		{ balances: [{ unit: "", remaining: null }] },
 		{ balances: [], windows: [{ kind: "weekly", usedRatio: null, resetsAt: null }] },
 		{ balances: [], error: "quota_unavailable", hasError: true },
-		{ error: "plugin_not_enabled", hasError: true },
 	];
 	for (const templateId of ["nug", "openai-compatible"]) {
 		for (const overrides of unknowns) {

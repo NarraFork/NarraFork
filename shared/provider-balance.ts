@@ -46,13 +46,7 @@ export type ProviderBalanceError =
 	/** 401/403: the site access token or user id was rejected. */
 	| "auth_failed"
 	/** The endpoint answered, but not with the allowance shape this adapter requires. */
-	| "invalid_response"
-	/**
-	 * The `apikey-quota` plugin owns this capability and an administrator disabled it. Being a
-	 * configuration state rather than a transport failure, it is deterministic: no retry can
-	 * change the answer, and re-enabling the plugin is the only fix.
-	 */
-	| "plugin_not_enabled";
+	| "invalid_response";
 
 export interface ProviderBalanceSnapshot {
 	generation: string;
