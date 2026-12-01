@@ -1598,14 +1598,12 @@ class BackgroundTaskService {
 				task.logicalRunId = run.logicalRunId;
 			}
 			const run = taskPublicationRun(task);
-			// A run can only publish a terminal while its reserved slot still exists. A recovered run
-			// that ended without delivering released that reservation, so nothing can ever commit
-			// this terminal: settle the row alone. Throwing here would roll the settlement back and
-			// pin the row at `running` with no way left to clear it.
-			if (
-				!run.logicalRunId.startsWith("legacy:") &&
-				!runtimePublication.store.hasReservedTerminalSlot(run, tx)
-			) {
+			const eventKind = publicationEvent(task.status);
+			// A run can only publish the outcome it still holds a slot for. A run that ended without
+			// delivering (or a legacy id whose slots were released) has none, so nothing can ever
+			// commit this terminal: settle the row alone. Throwing here would roll the settlement
+			// back and pin the row at `running` with no way left to clear it.
+			if (!runtimePublication.store.hasReservedSlotFor(run, eventKind, tx)) {
 				logger.warn("Background task settled without a publication reservation", {
 					taskId: task.id,
 					logicalRunId: run.logicalRunId,
@@ -1630,7 +1628,7 @@ class BackgroundTaskService {
 			runtimePublication.commit(
 				{
 					...run,
-					eventKind: publicationEvent(task.status),
+					eventKind,
 					resultRef,
 					summary: `[System] Background ${task.type} "${task.title ?? task.alias ?? task.id}" (ID: ${task.alias ?? task.id}) ${task.status}. Use TeamStatus({ action: "get_task", target_id: "${task.alias ?? task.id}" }) to read the stored result.`,
 				},
@@ -4607,34 +4605,11 @@ class BackgroundTaskService {
 				return checkpoint.status === "idle";
 			});
 		if (!candidates.length) return repairs;
-		const narratorIds = [...new Set(candidates.map(({ narratorId }) => narratorId))];
-		const turns = new Map(
-			(
-				await readQuery(
-					db
-						.select({
-							narratorId: narratorTurns.narratorId,
-							status: narratorTurns.status,
-							stopReason: narratorTurns.stopReason,
-							endedAt: narratorTurns.endedAt,
-						})
-						.from(narratorTurns)
-						.where(inArray(narratorTurns.narratorId, narratorIds))
-						.orderBy(desc(narratorTurns.endedAt))
-						.limit(100),
-					taskReadOptions(options, 100),
-				)
-			).reduce(
-				(latest, row) => (latest.has(row.narratorId) ? latest : latest.set(row.narratorId, row)),
-				new Map<
-					string,
-					{ narratorId: string; status: string; stopReason: string | null; endedAt: string | null }
-				>(),
-			),
-		);
 		for (const { task, narratorId } of candidates) {
 			const checkpoint = checkpoints.get(narratorId);
-			const turn = turns.get(narratorId);
+			// The session's NEWEST turn, by start order: a later follow-up that never closed its turn
+			// outranks the previous answer, so it can never be reported as that answer.
+			const turn = await this.readLatestTurn(narratorId, options);
 			if (
 				!checkpoint ||
 				!turn ||
@@ -4657,6 +4632,29 @@ class BackgroundTaskService {
 			});
 		}
 		return repairs;
+	}
+
+	/**
+	 * One narrator's newest turn, by start order and never by end time: an open turn has no end,
+	 * so ordering by end would let an older, finished turn answer for a run that was cut off.
+	 */
+	private async readLatestTurn(
+		narratorId: string,
+		options: RecoveryReadOptions,
+	): Promise<{ status: string; stopReason: string | null; endedAt: string | null } | undefined> {
+		return readQueryFirst(
+			db
+				.select({
+					status: narratorTurns.status,
+					stopReason: narratorTurns.stopReason,
+					endedAt: narratorTurns.endedAt,
+				})
+				.from(narratorTurns)
+				.where(eq(narratorTurns.narratorId, narratorId))
+				.orderBy(desc(narratorTurns.startedAt))
+				.limit(1),
+			taskReadOptions(options, 1),
+		);
 	}
 
 	/** Where this session's current run starts in its own history, for scoping its last answer. */
@@ -5008,12 +5006,9 @@ class BackgroundTaskService {
 							.run();
 						// A run whose reservation is gone can never publish a terminal: settle the
 						// row alone instead of throwing, which would roll this repair back.
-						// Legacy runs mint their own intent when they are registered; a REAL run whose
-						// reservation is gone can never publish, so it settles alone.
-						if (
-							run.logicalRunId.startsWith("legacy:") ||
-							runtimePublication.store.hasReservedTerminalSlot(run, tx)
-						)
+						// Publish only what this run still holds a slot for: an already-assigned id whose
+						// reservation was released can never commit, so it settles alone.
+						if (runtimePublication.store.hasReservedSlotFor(run, eventKind, tx))
 							runtimePublication.commit(
 								{
 									...run,

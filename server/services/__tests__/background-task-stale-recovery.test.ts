@@ -231,3 +231,94 @@ describe("terminal settlement without a publication reservation", () => {
 		expect(task.output).toBe(ANSWER);
 	});
 });
+
+describe("stale repair evidence", () => {
+	test("a newer open turn outranks the previous answer", async () => {
+		await seedAgent();
+		await seedFinishedRun();
+		// The follow-up run started its turn and the process died before it could close it.
+		await db.insert(narratorTurns).values({
+			id: "turn-open",
+			narratorId: CHILD,
+			status: "running",
+			startedAt: "2026-12-01T00:11:00.000Z",
+			endedAt: null,
+			stopReason: null,
+		});
+
+		await backgroundTaskService.recoverStaleTasksAfterRestart(new Set());
+
+		const task = await readTask();
+		expect(task.status).toBe("cancelled");
+		expect(task.output).toContain("interrupted by a server restart");
+		expect(task.output).not.toBe(ANSWER);
+	});
+
+	test("one narrator's long turn history never hides another candidate", async () => {
+		await seedAgent();
+		await seedFinishedRun();
+		const now = new Date().toISOString();
+		// The same session ran many turns; the page limit must not starve the other candidate.
+		const history = Array.from({ length: 120 }, (_, index) => ({
+			id: `history-${index}`,
+			narratorId: CHILD,
+			status: "completed" as const,
+			startedAt: `2026-11-01T00:${String(Math.floor(index / 60)).padStart(2, "0")}:${String(index % 60).padStart(2, "0")}.000Z`,
+			endedAt: `2026-11-01T00:${String(Math.floor(index / 60)).padStart(2, "0")}:${String(index % 60).padStart(2, "0")}.500Z`,
+			stopReason: "end_turn",
+		}));
+		await db.insert(narratorTurns).values(history);
+		await db.insert(narrators).values({
+			id: "other-child",
+			type: "subagent",
+			variant: "subagent:general",
+			parentNarratorId: PARENT,
+			policySourceNarratorId: PARENT,
+			isBackground: true,
+			backgroundStatus: "running",
+			status: "idle",
+			substatus: '["unread"]',
+			logicalRunId: "other-run",
+			lastMessageAt: ENDED_AT,
+			createdAt: now,
+			updatedAt: now,
+		});
+		await db.insert(backgroundTasks).values({
+			id: "other-child",
+			parentNarratorId: PARENT,
+			type: "agent",
+			subagentNarratorId: "other-child",
+			logicalRunId: "other-run",
+			status: "running",
+			startedAt: now,
+			createdAt: now,
+			updatedAt: now,
+		});
+
+		await backgroundTaskService.recoverStaleTasksAfterRestart(new Set());
+
+		expect((await readTask()).status).toBe("completed");
+		const other = (
+			await db
+				.select()
+				.from(backgroundTasks)
+				.where(eq(backgroundTasks.id, "other-child"))
+				.limit(1)
+		)[0];
+		expect(other.status).toBe("cancelled");
+	});
+
+	test("an already-assigned legacy run without a reservation settles instead of throwing", async () => {
+		await seedAgent({ taskRunId: "legacy:released" });
+		await db
+			.update(narrators)
+			.set({ logicalRunId: "legacy:released" })
+			.where(eq(narrators.id, CHILD));
+
+		await expect(backgroundTaskService.recoverStaleTasksAfterRestart(new Set())).resolves
+			.toBeDefined();
+
+		const task = await readTask();
+		expect(task.status).toBe("cancelled");
+	});
+});

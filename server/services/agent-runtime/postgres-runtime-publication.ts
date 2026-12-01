@@ -476,7 +476,11 @@ export interface PgRecoverStaleTaskInput {
  * afterwards: the caller must settle the row alone instead of throwing inside the transaction,
  * which would roll the settlement back and pin the row at `running`.
  */
-async function hasReservedTerminalSlot(tx: PgRuntimeTx, run: PublicationRun): Promise<boolean> {
+async function hasReservedSlotFor(
+	tx: PgRuntimeTx,
+	run: PublicationRun,
+	eventKind: string,
+): Promise<boolean> {
 	const [slot] = await tx
 		.select({ id: outbox.id })
 		.from(outbox)
@@ -486,7 +490,9 @@ async function hasReservedTerminalSlot(tx: PgRuntimeTx, run: PublicationRun): Pr
 				eq(outbox.taskId, run.taskId),
 				eq(outbox.logicalRunId, run.logicalRunId),
 				eq(outbox.recipientId, run.recipientId),
-				eq(outbox.eventKind, "terminal"),
+				// A generic terminal slot, or one minted for exactly this outcome (an unbound legacy
+				// Bash failure is registered as `failed`).
+				inArray(outbox.eventKind, ["terminal", eventKind]),
 				eq(outbox.state, "reserved"),
 			),
 		)
@@ -2068,7 +2074,7 @@ export function createPostgresRuntimePublication(
 								{ kind: "persisted_task" },
 								{},
 							);
-				if (!(await hasReservedTerminalSlot(tx, run))) return task;
+				if (!(await hasReservedSlotFor(tx, run, input.eventKind))) return task;
 				const section = await persistResultSection(tx, run, input.text);
 				if (section.needsSeqFloorMark) {
 					raisedFloorNarratorIds.add(run.producerKind === "agent" ? run.taskId : run.recipientId);
@@ -2431,12 +2437,17 @@ export function createPostgresRuntimePublication(
 				// would roll the cancellation back and leave the row `running` forever.
 				if (
 					updated.logicalRunId &&
-					!(await hasReservedTerminalSlot(tx, {
-						producerKind: updated.type === "transfer" ? "bash" : (updated.type as "agent" | "bash"),
-						taskId: updated.id,
-						logicalRunId: updated.logicalRunId,
-						recipientId: updated.parentNarratorId,
-					}))
+					!(await hasReservedSlotFor(
+						tx,
+						{
+							producerKind:
+								updated.type === "transfer" ? "bash" : (updated.type as "agent" | "bash"),
+							taskId: updated.id,
+							logicalRunId: updated.logicalRunId,
+							recipientId: updated.parentNarratorId,
+						},
+						"cancelled",
+					))
 				)
 					return updated;
 
