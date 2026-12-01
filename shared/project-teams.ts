@@ -551,9 +551,9 @@ export interface TeamPageSummary {
  * starting, changing phase and ending (a job that succeeds writes nothing when it ends), a pull
  * request read running and what it found (state, checks, review; no event unless it is a
  * transition), and the project's hosting read (「检查中」 until it is). `revision` changes whenever
- * any of them does: the page reads the board again. `busy` counts the jobs and reads running now:
- * the summary keeps its quickest poll meanwhile (each is bounded: a job by its deadline, a read by
- * gh's timeouts).
+ * any of them does: the page reads the board again. `busy` counts the jobs and the reads someone
+ * asked for running now (the background pass reads quietly): the summary keeps its quickest poll
+ * meanwhile (each is bounded: a job by its deadline, a read by gh's timeouts).
  */
 export interface TeamMergeActivity {
 	busy: number;

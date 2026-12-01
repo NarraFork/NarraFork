@@ -45,7 +45,7 @@ const executablePath =
 const GITHUB_URL = "https://github.com/acme/app.git";
 const PR_URL = "https://github.com/acme/app/pull/775";
 /** How long the pull request's first read takes: longer than the summary's 4 s poll. */
-const SLOW_READ_MS = 6_000;
+const SLOW_READ_MS = 8_000;
 
 let fixture: Awaited<ReturnType<typeof createSwitchBudgetFixture>>;
 let browser: Browser;

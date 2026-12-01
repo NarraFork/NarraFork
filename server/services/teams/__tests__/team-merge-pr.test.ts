@@ -13,16 +13,25 @@
  * neutralised and capped, and gh never run inside the repository or with the server's stray
  * variables.
  */
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import {
+	afterAll,
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	setSystemTime,
+	test,
+} from "bun:test";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import type { TeamPageSummary } from "@shared/project-teams";
 import { and, eq, sql } from "drizzle-orm";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
 import { gfm } from "micromark-extension-gfm";
-import { boardSignature } from "../../../../frontend/components/teams/team-page-model";
 import { db, sqlite } from "../../../db";
 import { narratorWorktreeResources, teamWorkEvents, teamWorkItems } from "../../../db/schema";
 import { generateId } from "../../../lib/id";
@@ -255,6 +264,13 @@ async function summary(itemId: string) {
 		member: true,
 	});
 }
+
+/** What the page's board signature is made of: work item changes and the merge activity. */
+const cards = (page: TeamPageSummary) => [
+	page.lastEventId,
+	page.columnCounts,
+	page.mergeActivity?.revision,
+];
 
 beforeAll(async () => {
 	temporary = await realpath(await mkdtemp(join(tmpdir(), "nf-team-merge-pr-")));
@@ -803,13 +819,13 @@ describe.skipIf(process.platform === "win32")("the pull request flow", () => {
 		expect(await summary(a.id)).toMatchObject({ phase: null, job: null, pr: { state: "OPEN" } });
 		// ...but the summary moved, so the board (and 「等你处理」) are read again.
 		expect(done.mergeActivity?.busy).toBe(0);
-		expect(boardSignature(done)).not.toBe(boardSignature(opened));
+		expect(cards(done)).not.toEqual(cards(opened));
 		expect(done.mergeActivity).toEqual(teamMergeActivity(LEAD, PROJECT));
 
 		// Reading the same state again moves nothing (the background pass every minute)...
 		await fake.setPlan(plan(a.head));
 		await refreshPullRequest(a.id, { force: true });
-		expect(boardSignature(await read())).toBe(boardSignature(done));
+		expect(cards(await read())).toEqual(cards(done));
 		// ...a read running is busy, and what it finds moves the board.
 		markPrRefreshing(a.id, PR_7, true);
 		expect((await read()).mergeActivity?.busy).toBe(1);
@@ -822,8 +838,59 @@ describe.skipIf(process.platform === "win32")("the pull request flow", () => {
 		const checked = await read();
 		expect(checked.mergeActivity?.busy).toBe(0);
 		expect(checked.lastEventId).toBe(done.lastEventId);
-		expect(boardSignature(checked)).not.toBe(boardSignature(done));
+		expect(cards(checked)).not.toEqual(cards(done));
 		expect((await summary(a.id)).pr?.checks?.state).toBe("pending");
+	});
+
+	test("the background pass reads quietly: nothing moves while it reads; what it finds does", async () => {
+		const a = await readyItem("quiet");
+		await github(a.head);
+		open(a.id);
+		await settle();
+		const admin = { userId: USER, isAdmin: true };
+		const read = () => readTeamPageSummary(LEAD, admin, PROJECT);
+		const before = await read();
+		expect(before.mergeActivity?.busy).toBe(0);
+		/** One pass a minute later, its read slow; what the summary says while gh reads. */
+		const slowPass = async (extra: FakeGhPlan) => {
+			await fake.setPlan(
+				plan(a.head, { "pr view": { stdout: prView(a.head), sleepMs: 400 }, ...extra }),
+			);
+			const viewsBefore = (await ghCalls("pr view")).length;
+			setSystemTime(new Date(Date.now() + 61_000));
+			const pass = runPrPollPass();
+			const deadline = performance.now() + 10_000;
+			while ((await ghCalls("pr view")).length === viewsBefore && performance.now() < deadline)
+				await Bun.sleep(20);
+			const during = await read();
+			const card = (await summary(a.id)).pr;
+			expect(await pass).toBe(1);
+			await settle();
+			return { during, card };
+		};
+		try {
+			// The same state again: not 「检查中」, nothing busy (the summary backs off), the board
+			// not read again — neither while gh reads nor after.
+			const same = await slowPass({});
+			expect(same.during.mergeActivity).toEqual(before.mergeActivity);
+			expect(same.card?.refreshing).toBe(false);
+			expect((await read()).mergeActivity).toEqual(before.mergeActivity);
+			// Checks now pending: quiet while gh reads, then the cards are read again.
+			const pending = await slowPass({
+				"pr checks": { stdout: JSON.stringify([{ name: "test", bucket: "pending" }]) },
+			});
+			expect(pending.during.mergeActivity).toEqual(before.mergeActivity);
+			const after = await read();
+			expect(after.mergeActivity?.busy).toBe(0);
+			expect(after.lastEventId).toBe(before.lastEventId);
+			expect(cards(after)).not.toEqual(cards(before));
+			expect((await summary(a.id)).pr).toMatchObject({
+				refreshing: false,
+				checks: { state: "pending" },
+			});
+		} finally {
+			setSystemTime();
+		}
 	});
 
 	test("the hosting read landing moves the merge activity (cards leave 「检查中」); the same read again does not", async () => {
