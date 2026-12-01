@@ -19,7 +19,9 @@
  *   - the sidebar's team tab opens this page with the team column and is the highlighted row; a
  *     reload of that entry is still the team visit (no session tab is registered);
  *   - upgrading a session on its own page opens the team column in place: one history entry, so
- *     Back leaves the session.
+ *     Back leaves the session, and the URL keeps its search hit (`find`) and message hash;
+ *   - a team visit that ends with the team disbanded is a visit to the session that stays: its
+ *     session tab appears, and a reload registers it too.
  */
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync, mkdtempSync } from "node:fs";
@@ -38,7 +40,11 @@ import {
 } from "../../../server/db/schema";
 import { generateId } from "../../../server/lib/id";
 import { narratorService } from "../../../server/services/narrator-service";
-import { listAllRecentTabs, upsertRecentTab } from "../../../server/services/recent-tabs-service";
+import {
+	listAllRecentTabs,
+	removeTabFromAllUsers,
+	upsertRecentTab,
+} from "../../../server/services/recent-tabs-service";
 import { initTeamRepo } from "../../../server/services/teams/__tests__/team-repo.fixture";
 import { createTeam } from "../../../server/services/teams/team-service";
 import { testEnvironment } from "../../../tests/preload";
@@ -62,9 +68,15 @@ let tabTeamId: string;
 let projectId: string;
 /** An ordinary session of the project: the upgrade case makes it a team. */
 let soloSessionId: string;
+/** Another ordinary session: upgraded in place from a search hit's URL. */
+let hitSessionId: string;
+let hitMessageId: string;
+/** A team only opened through a team link and then disbanded. */
+let visitTeamId: string;
 
 const LAST_WORDS = "TEAM_DOCK_LAST_WORDS";
 const SOLO_WORDS = "TEAM_DOCK_SOLO_WORDS";
+const HIT_WORDS = "TEAM_DOCK_HIT_WORDS";
 
 beforeAll(async () => {
 	if (!existsSync(executablePath)) throw new Error(`Chromium required: ${executablePath}`);
@@ -112,6 +124,27 @@ beforeAll(async () => {
 		})
 	).id;
 	await narratorService.persistDisplayMessage(soloSessionId, `Working alone. ${SOLO_WORDS}`);
+	hitSessionId = (
+		await narratorService.create({
+			title: "Search hit",
+			cwd: repo,
+			contextProjectId: projectId,
+			ownerUserId: fixture.userId,
+			visibility: "private",
+			writeAudience: "owner",
+		})
+	).id;
+	await narratorService.persistDisplayMessage(hitSessionId, `Found here. ${HIT_WORDS}`);
+	const hit = db
+		.select({ id: narratorMessages.id })
+		.from(narratorMessages)
+		.where(eq(narratorMessages.narratorId, hitSessionId))
+		.get();
+	if (!hit) throw new Error("the search hit's message is missing");
+	hitMessageId = hit.id;
+	visitTeamId = (
+		await createTeam({ projectId, name: "Visited crew" }, { userId: fixture.userId, isAdmin: true })
+	).id;
 
 	// The coordinator's conversation: a request, two Team calls, an answer, a review between.
 	let clock = Date.now() - 30 * 60_000;
@@ -800,6 +833,80 @@ test("upgrading a session on its own page opens the team column in place; Back l
 		{ timeout: 10_000 },
 		projectId,
 	);
+	expect(errors).toEqual([]);
+}, 90_000);
+
+test("upgrading in place keeps the search hit and message the URL pointed at", async () => {
+	const { page, errors } = await open(`/projects/${projectId}`);
+	await page.waitForSelector("[data-testid=project-page]", { timeout: 30_000 });
+	const hitPath = `/narrators/${hitSessionId}?find=Found#msg-${hitMessageId}`;
+	await page.goto(`${fixture.url}${hitPath}`, { waitUntil: "domcontentloaded" });
+	await page.waitForFunction(
+		(words) => document.body.innerText.includes(words),
+		{
+			timeout: 30_000,
+		},
+		HIT_WORDS,
+	);
+	const entries = await page.evaluate(() => history.length);
+	await tap(page, "[data-testid=narrator-toolbar-more]");
+	await tap(page, "[data-testid=narrator-upgrade-to-team]");
+	await tap(page, "[data-testid=upgrade-team-submit]");
+	await waitForTeamColumn(page, HIT_WORDS);
+	// The team parameters are dropped again; what the URL pointed at stays.
+	const kept = (expected: string) =>
+		page.waitForFunction(
+			(path) => location.pathname + location.search + location.hash === path,
+			{ timeout: 10_000 },
+			expected,
+		);
+	await kept(hitPath);
+	expect(await page.evaluate(() => history.length)).toBe(entries);
+	await page.goBack({ waitUntil: "domcontentloaded" });
+	await page.waitForFunction(
+		(id) => location.pathname === `/projects/${id}`,
+		{ timeout: 10_000 },
+		projectId,
+	);
+	await page.goForward({ waitUntil: "domcontentloaded" });
+	await kept(hitPath);
+	expect(errors).toEqual([]);
+}, 90_000);
+
+test("a team visit that ends in disbanding is a visit to the session that stays", async () => {
+	const hasSessionTab = async () =>
+		(await listAllRecentTabs(fixture.userId)).some(
+			(tab) => tab.type === "narrator" && tab.id === visitTeamId,
+		);
+	const registered = async () => {
+		for (let guard = 0; guard < 50 && !(await hasSessionTab()); guard++)
+			await new Promise((resolve) => setTimeout(resolve, 100));
+		expect(await hasSessionTab()).toBe(true);
+	};
+	const sessionRow = `[data-tab-sort-id="narrator:${visitTeamId}"]`;
+	const { page, errors } = await open(`/narrators/${visitTeamId}?team=open&project=${projectId}`);
+	await page.waitForSelector("[data-testid=team-work-panel]", { timeout: 30_000 });
+	await page.waitForFunction(() => location.search === "", { timeout: 10_000 });
+	await new Promise((resolve) => setTimeout(resolve, 1000));
+	// While it is a team, the visit is the team's.
+	expect(await page.$(sessionRow)).toBeNull();
+	expect(await hasSessionTab()).toBe(false);
+
+	await page.click("[data-testid=narrator-team-badge]");
+	await page.waitForSelector("[data-testid=team-disband]", { timeout: 10_000 });
+	await page.click("[data-testid=team-disband]");
+	await page.waitForSelector("[data-testid=team-disband-confirm]", { timeout: 10_000 });
+	await page.click("[data-testid=team-disband-confirm]");
+	// The trait goes while the page is open: the session is what is being visited now.
+	await page.waitForSelector(sessionRow, { visible: true, timeout: 15_000 });
+	await registered();
+
+	// A reload of the same entry (it still carries the team visit's mark) registers it as well.
+	await removeTabFromAllUsers("narrator", visitTeamId);
+	expect(await hasSessionTab()).toBe(false);
+	await page.reload({ waitUntil: "domcontentloaded" });
+	await page.waitForSelector(sessionRow, { visible: true, timeout: 30_000 });
+	await registered();
 	expect(errors).toEqual([]);
 }, 90_000);
 

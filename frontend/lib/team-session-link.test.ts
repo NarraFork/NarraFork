@@ -52,6 +52,12 @@ describe("a team visit", () => {
 	test("the session page reads it and marks the entry when it drops `?team=open`", () => {
 		const route = read("routes/narrators/$narratorId.tsx");
 		expect(route).toContain("isTeamArrival(narratorId, search, location.state)");
+		// Only while the session is still the team's coordinator: once disbanded, the visit is to
+		// the session that stays (and before the session is read nothing is registered at all).
+		expect(route).toContain("if (arrivedAtTeam && isTeamCoordinator) return;");
+		expect(route).toMatch(
+			/if \(\s*!narrator \|\|[\s\S]*?\) return;[\s\S]*?if \(arrivedAtTeam && isTeamCoordinator\) return;/,
+		);
 		expect(route).toMatch(
 			/const dropTeamOpenRequest = useCallback\(\(\) => \{[\s\S]*?state: \(previous\) => teamArrivalState\(previous, narratorId\),[\s\S]*?replace: true,/,
 		);
@@ -60,21 +66,56 @@ describe("a team visit", () => {
 
 describe("after an upgrade to a team", () => {
 	test("on the session's own page the entry is replaced; from elsewhere it is a push", () => {
-		expect(teamUpgradeLocation("coord", "proj", "/narrators/coord")).toEqual({
+		expect(teamUpgradeLocation("coord", "proj", { pathname: "/narrators/coord" })).toEqual({
 			...teamSessionLocation("coord", "proj"),
 			replace: true,
 		});
-		expect(teamUpgradeLocation("coord", "proj", "/workspaces/w1")).toEqual({
-			...teamSessionLocation("coord", "proj"),
-			replace: false,
-		});
-		expect(teamUpgradeLocation("coord", "proj", "/narrators/other").replace).toBe(false);
+		// From another host: the team link as it is, whatever that host's URL carried.
+		expect(
+			teamUpgradeLocation("coord", "proj", {
+				pathname: "/workspaces/w1",
+				search: { layout: "a" },
+				hash: "x",
+			}),
+		).toEqual({ ...teamSessionLocation("coord", "proj"), replace: false });
+		expect(teamUpgradeLocation("coord", "proj", { pathname: "/narrators/other" }).replace).toBe(
+			false,
+		);
 	});
 
-	test("the session's upgrade dialog navigates with it, from the current path", () => {
+	test("in place, the URL keeps what it pointed at: its search and its message hash", () => {
+		expect(
+			teamUpgradeLocation("coord", "proj", {
+				pathname: "/narrators/coord",
+				search: { find: "export", scrollTo: "m1" },
+				hash: "msg-m2",
+			}),
+		).toEqual({
+			to: "/narrators/$narratorId",
+			params: { narratorId: "coord" },
+			search: { find: "export", scrollTo: "m1", team: "open", project: "proj" },
+			hash: "msg-m2",
+			replace: true,
+		});
+		// A stale team parameter is the new team's; no project, none kept.
+		expect(
+			teamUpgradeLocation("coord", null, {
+				pathname: "/narrators/coord",
+				search: { find: "x", team: "closed", project: "old" },
+				hash: "",
+			}),
+		).toEqual({
+			to: "/narrators/$narratorId",
+			params: { narratorId: "coord" },
+			search: { find: "x", team: "open" },
+			replace: true,
+		});
+	});
+
+	test("the session's upgrade dialog navigates with it, from the current location", () => {
 		const panel = read("components/narrator/NarratorPanel.tsx");
 		expect(panel).toMatch(
-			/onUpgraded=\{\(team\) => \{[\s\S]*?teamUpgradeLocation\(\s*team\.id,\s*team\.projectId,\s*router\.state\.location\.pathname,?\s*\)/,
+			/onUpgraded=\{\(team\) => \{[\s\S]*?teamUpgradeLocation\(\s*team\.id,\s*team\.projectId,\s*router\.state\.location,?\s*\)/,
 		);
 	});
 });

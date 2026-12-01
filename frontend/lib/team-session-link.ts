@@ -23,10 +23,11 @@ export const TEAM_OPEN_SEARCH_VALUE = "open";
 /** The search parameter naming the team's project, read only by the not-found fallback. */
 export const TEAM_PROJECT_SEARCH_KEY = "project";
 
-export interface TeamSessionSearch {
+// A type (not an interface) so it is assignable to a plain search record.
+export type TeamSessionSearch = {
 	team: "open";
 	project?: string;
-}
+};
 
 export function teamSessionSearch(projectId?: string | null): TeamSessionSearch {
 	return projectId ? { team: "open", project: projectId } : { team: "open" };
@@ -74,18 +75,42 @@ export function teamArrivalState<S extends object>(
 	return { ...state, teamArrival: narratorId };
 }
 
+/** The location an upgrade starts from (the router's current location). */
+export interface TeamUpgradeOrigin {
+	pathname: string;
+	search?: Record<string, unknown> | null;
+	/** Without the `#`, as the router keeps it. */
+	hash?: string | null;
+}
+
+export interface TeamUpgradeLocation {
+	to: "/narrators/$narratorId";
+	params: { narratorId: string };
+	/** The team parameters, after whatever the session's own URL carried (in place). */
+	search: Record<string, unknown> & TeamSessionSearch;
+	hash?: string;
+	replace: boolean;
+}
+
 /**
  * Where an upgrade to a team goes: the session's team column. On the session's own page that is
- * the same page, so the entry is replaced (Back then leaves the session, as before the upgrade);
- * from another host (a workspace) the session page is a step forward that Back returns from.
+ * the same page, so the entry is replaced (Back then leaves the session, as before the upgrade)
+ * and what its URL pointed at stays: the team parameters join its search (a search hit's `find`)
+ * and its hash (`#msg-…`) is kept, so once the page drops them again the entry is the one it was.
+ * From another host (a workspace) the session page is a step forward that Back returns from.
  */
 export function teamUpgradeLocation(
 	teamId: string,
 	projectId: string | null | undefined,
-	currentPathname: string,
-) {
+	origin: TeamUpgradeOrigin,
+): TeamUpgradeLocation {
+	const target = teamSessionLocation(teamId, projectId);
+	if (origin.pathname !== teamSessionPath(teamId)) return { ...target, replace: false };
+	const { team: _team, project: _project, ...search } = origin.search ?? {};
 	return {
-		...teamSessionLocation(teamId, projectId),
-		replace: currentPathname === teamSessionPath(teamId),
+		...target,
+		search: { ...search, ...target.search },
+		...(origin.hash ? { hash: origin.hash } : {}),
+		replace: true,
 	};
 }

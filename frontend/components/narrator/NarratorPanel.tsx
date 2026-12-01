@@ -3258,10 +3258,9 @@ function NarratorPanelBody({
 							onUpgraded={(team) => {
 								setUpgradeToTeamOpen(false);
 								// Stays on the session: its team column opens (`?team=open`). On its own page
-								// in place (replace), so Back leaves the session; from a workspace, a push.
-								void navigate(
-									teamUpgradeLocation(team.id, team.projectId, router.state.location.pathname),
-								);
+								// in place (replace, keeping its search and hash), so Back leaves the session;
+								// from a workspace, a push.
+								void navigate(teamUpgradeLocation(team.id, team.projectId, router.state.location));
 							}}
 						/>
 					)}

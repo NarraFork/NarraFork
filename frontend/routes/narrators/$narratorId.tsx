@@ -186,6 +186,13 @@ function NarratorDetailPage() {
 		? // biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
 			((narrator as any).traits as string[]).includes("modeltrace")
 		: false;
+	// Still a coordinator: a team visit is the team's only while the session is one. Unknown (false)
+	// until the session is read, when nothing is registered anyway.
+	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	const isTeamCoordinator = Array.isArray((narrator as any)?.traits)
+		? // biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+			((narrator as any).traits as string[]).includes("team")
+		: false;
 	const monitoring = search?.view === "monitor" || !!highlightMessageId;
 	// A coordinator's own page hosts its team: the dock's team panels, the badge's popover, and
 	// the conversation's team mode (Team calls as chips, team events as dividers).
@@ -265,7 +272,10 @@ function NarratorDetailPage() {
 		// the archive just removed. Interacting auto-unarchives it, which re-registers.
 		if (narratorStatus === "archived") return;
 		if (isModelTrace) return;
-		if (arrivedAtTeam) return;
+		// A team visit registers no session tab while the session is the team's coordinator; once
+		// the team is disbanded (the trait goes, live or before a reload) the visit is to the
+		// session that stays, and it is registered like any other.
+		if (arrivedAtTeam && isTeamCoordinator) return;
 		if (isSubagent) {
 			if (
 				!shouldAddSubagentRecentTab({
@@ -310,6 +320,7 @@ function NarratorDetailPage() {
 		isSubagent,
 		isModelTrace,
 		arrivedAtTeam,
+		isTeamCoordinator,
 		isScheduled,
 		parentNarratorId,
 		userPrefs?.addSubagentToRecentTabs,
