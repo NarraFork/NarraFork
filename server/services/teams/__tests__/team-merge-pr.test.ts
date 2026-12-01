@@ -22,10 +22,12 @@ import { and, eq, sql } from "drizzle-orm";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
 import { gfm } from "micromark-extension-gfm";
+import { boardSignature } from "../../../../frontend/components/teams/team-page-model";
 import { db, sqlite } from "../../../db";
 import { narratorWorktreeResources, teamWorkEvents, teamWorkItems } from "../../../db/schema";
 import { generateId } from "../../../lib/id";
 import { safeSpawn } from "../../../lib/spawn";
+import { readTeamPageSummary } from "../team-board";
 import { ghWorkDir } from "../team-gh";
 import { setPinnedGithubTarget } from "../team-github-pin";
 import { hostingOf, setHostingSourceForTests } from "../team-hosting";
@@ -36,6 +38,7 @@ import {
 	requestPrMerge,
 	resetMergeJobsForTests,
 	settleMergeJobs,
+	teamMergeActivity,
 } from "../team-merge";
 import { resetMergingForTests } from "../team-merge-guard";
 import {
@@ -54,7 +57,12 @@ import {
 	startTeamPrPoller,
 	withReadSlotForTests,
 } from "../team-merge-pr";
-import { aboutPullRequest, peekPrStatus, resetPrStatusForTests } from "../team-pr-state";
+import {
+	aboutPullRequest,
+	markPrRefreshing,
+	peekPrStatus,
+	resetPrStatusForTests,
+} from "../team-pr-state";
 import { setUnblockDeliveryForTests } from "../work-item-dependencies";
 import { setMergeNoteDeliveryForTests } from "../work-items";
 import { type FakeGh, type FakeGhPlan, installFakeGh, usableGh } from "./fake-gh.fixture";
@@ -766,6 +774,71 @@ describe.skipIf(process.platform === "win32")("the pull request flow", () => {
 		requestPrRefresh({ teamId: LEAD, itemId: a.id });
 		await settle();
 		expect(peekPrStatus(a.id, PR_7)?.refreshing).toBe(false);
+	});
+
+	test("the summary says when merge work ends without an event, so the cards are read again", async () => {
+		const a = await readyItem("activity");
+		// The read after opening takes a moment: the board is read while the job still runs.
+		await github(a.head, { "pr view": { stdout: prView(a.head), sleepMs: 400 } });
+		const admin = { userId: USER, isAdmin: true };
+		const read = () => readTeamPageSummary(LEAD, admin, PROJECT);
+		const idle = await read();
+		expect(idle.mergeActivity).toMatchObject({ busy: 0 });
+		open(a.id);
+		expect((await read()).mergeActivity?.busy).toBe(1);
+		// 「已发起 PR」 recorded: the page reads the board now (a new event), the job still running —
+		// phase opening, the pull request's state not read yet (「检查中…」).
+		const deadline = Date.now() + 10_000;
+		while (events(a.id, "work.pr_opened").length === 0 && Date.now() < deadline)
+			await Bun.sleep(20);
+		const opened = await read();
+		expect(opened.mergeActivity?.busy).toBe(1);
+		expect((await summary(a.id)).phase).toBe("opening");
+		expect((await summary(a.id)).pr?.state).toBeNull();
+		await settle();
+		// The job ended and the pull request was read: no new event...
+		const done = await read();
+		expect(done.lastEventId).toBe(opened.lastEventId);
+		expect(done.columnCounts).toEqual(opened.columnCounts);
+		expect(await summary(a.id)).toMatchObject({ phase: null, job: null, pr: { state: "OPEN" } });
+		// ...but the summary moved, so the board (and 「等你处理」) are read again.
+		expect(done.mergeActivity?.busy).toBe(0);
+		expect(boardSignature(done)).not.toBe(boardSignature(opened));
+		expect(done.mergeActivity).toEqual(teamMergeActivity(LEAD, PROJECT));
+
+		// Reading the same state again moves nothing (the background pass every minute)...
+		await fake.setPlan(plan(a.head));
+		await refreshPullRequest(a.id, { force: true });
+		expect(boardSignature(await read())).toBe(boardSignature(done));
+		// ...a read running is busy, and what it finds moves the board.
+		markPrRefreshing(a.id, PR_7, true);
+		expect((await read()).mergeActivity?.busy).toBe(1);
+		await fake.setPlan(
+			plan(a.head, {
+				"pr checks": { stdout: JSON.stringify([{ name: "test", bucket: "pending" }]) },
+			}),
+		);
+		await refreshPullRequest(a.id, { force: true });
+		const checked = await read();
+		expect(checked.mergeActivity?.busy).toBe(0);
+		expect(checked.lastEventId).toBe(done.lastEventId);
+		expect(boardSignature(checked)).not.toBe(boardSignature(done));
+		expect((await summary(a.id)).pr?.checks?.state).toBe("pending");
+	});
+
+	test("the hosting read landing moves the merge activity (cards leave 「检查中」); the same read again does not", async () => {
+		const a = await readyItem("hosting");
+		await fake.setPlan(plan(a.head));
+		// Nothing read yet: the cards say checking.
+		const before = teamMergeActivity(LEAD, PROJECT);
+		expect((await summary(a.id)).mode).toBe("checking");
+		await hostingOf(repo);
+		const read = teamMergeActivity(LEAD, PROJECT);
+		expect(read.revision).not.toBe(before.revision);
+		expect((await summary(a.id)).mode).toBe("github");
+		setHostingSourceForTests(async () => pushUrl);
+		await hostingOf(repo);
+		expect(teamMergeActivity(LEAD, PROJECT)).toEqual(read);
 	});
 
 	test("closed on GitHub: recorded once; the next action is 「重新发起 PR」", async () => {

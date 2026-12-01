@@ -250,12 +250,31 @@ export function nextPollDelay(previous: number, changed: boolean): number {
 }
 
 /**
+ * The summary's next poll: the quickest while a merge job or a pull request read runs (its end
+ * writes no event, yet the card's spinner and 「检查中…」 depend on it; each is bounded), else
+ * {@link nextPollDelay}.
+ */
+export function summaryPollDelay(
+	previous: number,
+	changed: boolean,
+	summary: TeamPageSummary,
+): number {
+	if ((summary.mergeActivity?.busy ?? 0) > 0) return SUMMARY_POLL_MIN_MS;
+	return nextPollDelay(previous, changed);
+}
+
+/**
  * What the board's cards depend on: work item changes (every one writes an event; counts move
- * with states). Agent statuses are not in it: cards take those from the summary.
+ * with states) and the merge activity that writes none (a job's phase and end, pull request
+ * reads, the hosting read). Agent statuses are not in it: cards take those from the summary.
  */
 export function boardSignature(summary: TeamPageSummary | undefined): string {
 	if (!summary) return "";
-	return JSON.stringify([summary.lastEventId, summary.columnCounts]);
+	return JSON.stringify([
+		summary.lastEventId,
+		summary.columnCounts,
+		summary.mergeActivity?.revision ?? null,
+	]);
 }
 
 /** Everything the top bar shows: a change resets the poll backoff. */

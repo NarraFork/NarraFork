@@ -64,6 +64,7 @@ import {
 	safeHref,
 	showsStat,
 	statusSentence,
+	summaryPollDelay,
 	summarySignature,
 	teamPageMode,
 	teamPinTitle,
@@ -551,6 +552,25 @@ describe("live updates", () => {
 		// ...but it is a change for the top bar.
 		expect(summarySignature(base)).not.toBe(summarySignature(flipped));
 		expect(boardSignature(undefined)).toBe("");
+	});
+
+	test("merge work that ends without an event refetches the board; polled quickly while it runs", () => {
+		// 「发起 PR」: pr_opened refetched the board while the job still ran (opening, the pull
+		// request not read yet); the job ending and the read landing write no event.
+		const running = summary({ mergeActivity: { busy: 1, revision: "job-opening" } });
+		const done = { ...running, mergeActivity: { busy: 0, revision: "job-done-pr-read" } };
+		expect(boardSignature(running)).not.toBe(boardSignature(done));
+		expect(summarySignature(running)).not.toBe(summarySignature(done));
+		// The same activity is no change.
+		expect(boardSignature(done)).toBe(
+			boardSignature({ ...done, mergeActivity: { busy: 0, revision: "job-done-pr-read" } }),
+		);
+		// While a job or a read runs the summary keeps its quickest poll, whatever the backoff...
+		expect(summaryPollDelay(SUMMARY_POLL_MAX_MS, false, running)).toBe(SUMMARY_POLL_MIN_MS);
+		// ...and backs off as before once nothing runs (or from an older server that does not say).
+		expect(summaryPollDelay(16_000, false, done)).toBe(32_000);
+		expect(summaryPollDelay(16_000, false, summary())).toBe(32_000);
+		expect(summaryPollDelay(16_000, true, done)).toBe(SUMMARY_POLL_MIN_MS);
 	});
 
 	test("pause all stops the coordinator first, and says paused only when all stopped", () => {

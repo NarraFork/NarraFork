@@ -77,7 +77,12 @@ import { ValidationError } from "../../lib/errors";
 import { canManageNarratorAcl, type NarratorPrincipal } from "../narrator-acl";
 import { shouldHidePendingPermission } from "../pending-permission-visibility";
 import { readTeamMembers } from "./team-members";
-import { canManageProjectOf, canMergeInProject, mergeSummaryOf } from "./team-merge";
+import {
+	canManageProjectOf,
+	canMergeInProject,
+	mergeSummaryOf,
+	teamMergeActivity,
+} from "./team-merge";
 import { loadTeamForAccess } from "./team-service";
 import { readDependencies } from "./work-item-dependencies";
 
@@ -334,7 +339,10 @@ export function teamReadyItemCount(teamId: string): number {
 		.all().length;
 }
 
-/** The top bar: running agents, pending approvals (members only), column counts, last event. */
+/**
+ * The top bar: running agents, pending approvals (members only), column counts, last event, and
+ * the merge activity that moves without an event.
+ */
 export async function readTeamPageSummary(
 	teamId: string,
 	principal: NarratorPrincipal,
@@ -386,6 +394,8 @@ export async function readTeamPageSummary(
 		coordinatorMessageCount: conversation?.messageCount ?? 0,
 		coordinatorStopReason: conversation?.stopReason ?? null,
 		heldWorktreeCount: held,
+		// A merge job ending, a pull request read: no event, yet the cards change (bounded, no gh).
+		mergeActivity: teamMergeActivity(teamId, projectId),
 	};
 }
 

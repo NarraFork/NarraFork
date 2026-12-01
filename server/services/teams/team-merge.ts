@@ -40,11 +40,13 @@
  * reason; it is never replaced by a local merge.
  */
 import {
+	TEAM_MERGE_ACTIVITY_ITEMS,
 	TEAM_MERGE_CONFLICTS_MAX,
 	TEAM_MERGE_REF_PREFIX,
 	TEAM_WORK_FILES_LIMIT,
 	type TeamFastForwardBlocker,
 	type TeamGithubTarget,
+	type TeamMergeActivity,
 	type TeamMergeDisabledReason,
 	type TeamMergeJobKind,
 	type TeamMergeMode,
@@ -88,9 +90,15 @@ import {
 	teamRepoGit,
 } from "./team-git-write";
 import { githubTargetName, pinnedGithubTarget, sameGithubTarget } from "./team-github-pin";
-import { type GhAccess, hostingOf, type ProjectHosting, peekHosting } from "./team-hosting";
+import {
+	type GhAccess,
+	hostingOf,
+	hostingRevision,
+	type ProjectHosting,
+	peekHosting,
+} from "./team-hosting";
 import { claimMerging, isMerging, releaseMerging } from "./team-merge-guard";
-import { pullRequestSummary } from "./team-pr-state";
+import { prStatusRevision, pullRequestSummary } from "./team-pr-state";
 import { deliverMergeNote, markMergedByLocalMerge, recordWorkEvent } from "./work-items";
 
 type WorkItemRow = typeof teamWorkItems.$inferSelect;
@@ -149,6 +157,38 @@ const projectLocks = hotSafe("narrafork.teams.mergeLocks", () => new AsyncMutex(
 /** The job running for an item, if any. */
 export function mergeJobOf(itemId: string): Readonly<MergeJob> | null {
 	return state.jobs.get(itemId) ?? null;
+}
+
+/**
+ * The team summary's merge activity ({@link TeamMergeActivity}): the team's running jobs (a scan
+ * of the job table, which holds only running jobs), the cached pull request reads of its first
+ * {@link TEAM_MERGE_ACTIVITY_ITEMS} ready items (one `(team_id, state, id)` range, a map lookup
+ * each) and the project's cached hosting (one primary-key read; never starts a read). No gh, no
+ * git, no large column.
+ */
+export function teamMergeActivity(teamId: string, projectId: string): TeamMergeActivity {
+	const parts: unknown[] = [];
+	let busy = 0;
+	for (const job of state.jobs.values()) {
+		if (job.teamId !== teamId) continue;
+		busy++;
+		parts.push([job.itemId, job.job, job.phase]);
+	}
+	const ready = db
+		.select({ id: teamWorkItems.id })
+		.from(teamWorkItems)
+		.where(and(eq(teamWorkItems.teamId, teamId), eq(teamWorkItems.state, "ready")))
+		.limit(TEAM_MERGE_ACTIVITY_ITEMS)
+		.all();
+	for (const { id } of ready) {
+		const read = prStatusRevision(id);
+		if (!read) continue;
+		if (read.refreshing) busy++;
+		parts.push([id, read.revision, read.refreshing]);
+	}
+	const repo = repositoryOf(projectId);
+	parts.push(repo ? hostingRevision(repo) : null);
+	return { busy, revision: Bun.hash(JSON.stringify(parts)).toString(36) };
 }
 
 /** Wait for every running job (tests and shutdown). */
