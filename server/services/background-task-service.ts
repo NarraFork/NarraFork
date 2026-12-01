@@ -148,6 +148,12 @@ type RestartTaskObservation = Omit<
 	command?: string | null;
 };
 
+/** The publication event a settled task publishes; `started` is never a settlement. */
+function settledPublicationEvent(status: string): Exclude<PublicationEvent, "started"> {
+	const eventKind = publicationEvent(status);
+	return eventKind === "started" ? "failed" : eventKind;
+}
+
 /** The narrator facts restart recovery needs beside one scanned background task row. */
 interface StaleNarratorCheckpoint {
 	id: string;
@@ -1598,7 +1604,7 @@ class BackgroundTaskService {
 				task.logicalRunId = run.logicalRunId;
 			}
 			const run = taskPublicationRun(task);
-			const eventKind = publicationEvent(task.status);
+			const eventKind = settledPublicationEvent(task.status);
 			// A run can only publish the outcome it still holds a slot for. A run that ended without
 			// delivering (or a legacy id whose slots were released) has none, so nothing can ever
 			// commit this terminal: settle the row alone. Throwing here would roll the settlement

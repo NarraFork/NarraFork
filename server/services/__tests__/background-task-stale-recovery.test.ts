@@ -299,11 +299,7 @@ describe("stale repair evidence", () => {
 
 		expect((await readTask()).status).toBe("completed");
 		const other = (
-			await db
-				.select()
-				.from(backgroundTasks)
-				.where(eq(backgroundTasks.id, "other-child"))
-				.limit(1)
+			await db.select().from(backgroundTasks).where(eq(backgroundTasks.id, "other-child")).limit(1)
 		)[0];
 		expect(other.status).toBe("cancelled");
 	});
@@ -315,8 +311,9 @@ describe("stale repair evidence", () => {
 			.set({ logicalRunId: "legacy:released" })
 			.where(eq(narrators.id, CHILD));
 
-		await expect(backgroundTaskService.recoverStaleTasksAfterRestart(new Set())).resolves
-			.toBeDefined();
+		await expect(
+			backgroundTaskService.recoverStaleTasksAfterRestart(new Set()),
+		).resolves.toBeDefined();
 
 		const task = await readTask();
 		expect(task.status).toBe("cancelled");
