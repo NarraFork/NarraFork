@@ -481,6 +481,11 @@ test("under WCO the team column's top group keeps its tabs below the window butt
 	const work = holding(all, "Work") as Group;
 	expect(attention.wco).toBe(true);
 	expect(work.wco).toBe(false);
+	// The chat (the primary, its strip hidden while it is alone) stays in the title bar: the
+	// team column beside it never pushes it below the window buttons.
+	const chat = all.find((group) => group.left < attention.left && group.top === 0) as Group;
+	expect(chat).toBeDefined();
+	expect(chat.wco).toBe(false);
 	const tabsTop = await page.$$eval(".dv-groupview[data-nf-wco-below-controls] .dv-tab", (tabs) =>
 		Math.min(...tabs.map((tab) => tab.getBoundingClientRect().top)),
 	);
