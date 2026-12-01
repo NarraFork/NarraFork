@@ -31,9 +31,9 @@ export type { FolderDisplay } from "../../hooks/recent-tab-folders";
 
 export interface FolderView {
 	display: FolderDisplay;
-	/** Members rendered under the header (pinned first, then the preview window). */
+	/** Members rendered under the header: all of them unless collapsed. */
 	visible: RecentTab[];
-	/** Members hidden by the preview limit. */
+	/** Members a collapsed folder hides. */
 	hidden: RecentTab[];
 }
 
@@ -57,14 +57,8 @@ export interface RecentTabDragModel {
 }
 
 export interface FolderViewOptions {
-	/** Explicit per-folder display chosen by the user (absent = default). */
+	/** Explicit per-folder display chosen by the user (absent = expanded). */
 	displayOf: (folderId: string) => FolderDisplay | undefined;
-	/** Preview count when the folder has none of its own. */
-	defaultPreview: number;
-	/** A member that must stay visible even when the preview would hide it (the open page). */
-	isForcedVisible?: (tab: RecentTab) => boolean;
-	/** Overrides the stored preview count (a strip being dragged previews its new count). */
-	previewCountOf?: (folderId: string) => number | undefined;
 }
 
 export function folderView(
@@ -72,20 +66,9 @@ export function folderView(
 	members: RecentTab[],
 	options: FolderViewOptions,
 ): FolderView {
-	const display = options.displayOf(folder.id) ?? "preview";
+	const display = options.displayOf(folder.id) ?? "expanded";
 	if (display === "collapsed") return { display, visible: [], hidden: members };
-	if (display === "expanded") return { display, visible: members, hidden: [] };
-	const count = Math.max(
-		0,
-		options.previewCountOf?.(folder.id) ?? folder.folderPreviewCount ?? options.defaultPreview,
-	);
-	const visible: RecentTab[] = [];
-	const hidden: RecentTab[] = [];
-	members.forEach((member, index) => {
-		if (index < count || options.isForcedVisible?.(member)) visible.push(member);
-		else hidden.push(member);
-	});
-	return { display, visible, hidden };
+	return { display, visible: members, hidden: [] };
 }
 
 export function createRecentTabDragModel(

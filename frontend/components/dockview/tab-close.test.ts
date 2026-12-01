@@ -1,5 +1,10 @@
 import { describe, expect, it } from "bun:test";
 import type { DockviewApi, IDockviewPanel } from "dockview-react";
+import {
+	OUTLINE_PAGE_CLOSE_PROTECTED,
+	OUTLINE_PAGE_COMPONENTS,
+	OUTLINE_PAGE_MAIN_ID,
+} from "../outline-dock/outline-page-layout";
 import { closeSurfaceTabs, getTabCloseTargets } from "./tab-close";
 
 function fixture() {
@@ -66,6 +71,47 @@ describe("surface tab closing", () => {
 		closeSurfaceTabs(api, "chat", "auxiliary");
 		expect(closed).toEqual(["a", "current", "b"]);
 		expect(ids(api.panels)).toEqual(["chat", "n1", "s1", "n2", "s2"]);
+	});
+	it("protects the components a surface names instead of chat (the Outline page)", () => {
+		const closed: string[] = [];
+		const group = { panels: [] as IDockviewPanel[] };
+		for (const [id, component] of [
+			[OUTLINE_PAGE_MAIN_ID, OUTLINE_PAGE_COMPONENTS.main],
+			["o1", OUTLINE_PAGE_COMPONENTS.outline],
+			["n1", OUTLINE_PAGE_COMPONENTS.narrator],
+		]) {
+			const panel = {
+				id,
+				group,
+				api: {
+					component,
+					close: () => {
+						closed.push(id);
+						group.panels.splice(group.panels.indexOf(panel), 1);
+					},
+				},
+			} as unknown as IDockviewPanel;
+			group.panels.push(panel);
+		}
+		const api = {
+			get panels() {
+				return group.panels;
+			},
+			getPanel: (id: string) => group.panels.find((p) => p.id === id),
+		} as unknown as DockviewApi;
+		// The default protects only a session's chat: the page itself would close.
+		expect(ids(getTabCloseTargets(api, "o1", "all"))).toEqual([OUTLINE_PAGE_MAIN_ID, "o1"]);
+		expect(ids(getTabCloseTargets(api, "o1", "left"))).toEqual([OUTLINE_PAGE_MAIN_ID]);
+		for (const action of ["all", "left", "auxiliary"] as const)
+			expect(
+				ids(getTabCloseTargets(api, "o1", action, OUTLINE_PAGE_CLOSE_PROTECTED)),
+			).not.toContain(OUTLINE_PAGE_MAIN_ID);
+		expect(
+			getTabCloseTargets(api, OUTLINE_PAGE_MAIN_ID, "all", OUTLINE_PAGE_CLOSE_PROTECTED),
+		).toEqual([group.panels[1]]);
+		closeSurfaceTabs(api, "o1", "all", OUTLINE_PAGE_CLOSE_PROTECTED);
+		expect(closed).toEqual(["o1"]);
+		expect(ids(group.panels)).toEqual([OUTLINE_PAGE_MAIN_ID, "n1"]);
 	});
 	it("ignores a tab that disappeared while its menu was open", () => {
 		const { api, closed } = fixture();

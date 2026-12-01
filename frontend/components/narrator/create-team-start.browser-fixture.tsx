@@ -2,7 +2,7 @@
  * Browser fixture of the new-session dialog's "start as a team" option: the real
  * `CreateNarratorModal` against the test server's project, team and narrator routes
  * (`create-team-start.browser.test.ts`). There is no router here, so the created team is
- * observed through `onTeamCreated` instead of the team page opening.
+ * observed through `onTeamCreated` instead of the coordinator's session opening.
  */
 import "@mantine/core/styles.css";
 import "@mantine/notifications/styles.css";

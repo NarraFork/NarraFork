@@ -2,3 +2,6 @@
 # (Windows git with core.autocrlf) hashes the same migration differently. Keep them LF everywhere.
 drizzle/** text eol=lf
 drizzle-postgres/** text eol=lf
+
+# Generated Go is compared byte for byte by `generate-executor-protocol.ts --check` and gofmt -l.
+remote-executor/internal/protocol/*_gen.go text eol=lf

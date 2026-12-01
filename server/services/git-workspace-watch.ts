@@ -448,7 +448,11 @@ export class GitWorkspaceWatchPool {
 					| "retainPages"
 				>
 			> = snapshotReads,
-		private timing: { boundedIntervalMs?: number; revalidateIntervalMs?: number } = {},
+		private timing: {
+			boundedIntervalMs?: number;
+			revalidateIntervalMs?: number;
+			refreshIntervalMs?: number;
+		} = {},
 	) {}
 
 	subscribe(
@@ -680,7 +684,11 @@ export class GitWorkspaceWatchPool {
 		if (![...entry.listeners].some((listener) => listener.snapshot)) return;
 		const delay = immediate
 			? 0
-			: Math.max(0, REFRESH_INTERVAL_MS - (Date.now() - entry.lastRefreshAt));
+			: Math.max(
+					0,
+					(this.timing.refreshIntervalMs ?? REFRESH_INTERVAL_MS) -
+						(Date.now() - entry.lastRefreshAt),
+				);
 		entry.refreshTimer = setTimeout(() => {
 			entry.refreshTimer = undefined;
 			void this.refreshFacts(entry);

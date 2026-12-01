@@ -1648,20 +1648,24 @@ describe("parallel Responses tool image identity", () => {
 			"function_call",
 			"function_call",
 			"function_call_output",
-			"user",
 			"function_call_output",
 			"user",
+			"user",
 		]);
-		expect([items[2].call_id, items[4].call_id]).toEqual(ids);
+		expect([items[2].call_id, items[3].call_id]).toEqual(ids);
 		for (const [index, image] of images.entries()) {
-			expect(items[3 + index * 2].content).toEqual([
+			expect(items[4 + index].content).toEqual([
+				{
+					type: "input_text",
+					text: `Tool result image source: ${JSON.stringify({ toolCallId: ids[index] })}`,
+				},
 				{ type: "input_image", image_url: `data:image/png;base64,${image.base64}` },
 			]);
 		}
 		expect(JSON.stringify(input)).not.toContain("_images");
 	}
 
-	test("current and historical results retain original per-result image ordering", async () => {
+	test("current and historical results answer all parallel calls before images", async () => {
 		const provider = await createResponsesProvider();
 		const requests = capture("responses");
 		await drain(provider, { history: calls, toolResults: results });
@@ -1734,7 +1738,7 @@ describe("parallel Responses tool image identity", () => {
 		}
 	});
 
-	test("Codex WebSocket request retains original per-result image ordering", async () => {
+	test("Codex WebSocket request answers all parallel calls before images", async () => {
 		const provider = await createResponsesProvider({ apiMode: "codex" });
 		const builder = provider as unknown as {
 			buildCodexWebSocketRequest(params: ChatParams): { input: unknown[] };

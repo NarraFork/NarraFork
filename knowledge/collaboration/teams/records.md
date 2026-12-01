@@ -66,7 +66,7 @@ keywords:
   - team_upgrade
   - team_disband
 status: draft
-verified_at: 29a63ae6cf12cd6b8ac56e38da9fa769d9bc7b23
+verified_at: f9721f2d4d01d01efcc9daa5f9b25b3209600de5
 ---
 # 团队与成员
 
@@ -85,10 +85,10 @@ verified_at: 29a63ae6cf12cd6b8ac56e38da9fa769d9bc7b23
   - 测试：`projects-resolve-directory.test.ts`（拒绝后叙述者与团队行数不变）；其他团队测试用 `__tests__/team-repo.fixture.ts:initTeamRepo` 给项目目录建真实仓库。
 - 协调者的 cwd 永远是项目的 `gitPath`，不是用户选的子目录（`createTeam`）。
 - 团队列表 `GET /api/projects/:projectId/teams`（`listProjectTeamsQuerySchema`：`status`、`limit` ≤100、`cursor`）；带 `counts=true` 时每页最多 24 个团队，每个团队多一个 `card`（项目页团队卡片的数字，`team-board.ts:readTeamCards`，见[项目页](../project-pages.md)）。
-- 改基线分支（`PATCH …/teams/:teamId`，`updateTeam`）同样先过 `assertTeamProjectUsable`（事务外的异步 git，`team-git` 的超时），解析不到 → 409 `TEAM_BASE_BRANCH_UNRESOLVED`，原基线不变；事务内项目 `gitPath` 变了 → 409 `TEAM_PROJECT_CHANGED`。只改简报或设置不跑 git。团队页设置对话框把拒绝写在基线分支字段上（`TeamSettingsModal.tsx:settingsErrorKey`，中英文）。
+- 改基线分支（`PATCH …/teams/:teamId`，`updateTeam`）同样先过 `assertTeamProjectUsable`（事务外的异步 git，`team-git` 的超时），解析不到 → 409 `TEAM_BASE_BRANCH_UNRESOLVED`，原基线不变；事务内项目 `gitPath` 变了 → 409 `TEAM_PROJECT_CHANGED`。只改简报或设置不跑 git。团队设置对话框（徽标弹层打开）把拒绝写在基线分支字段上（`TeamSettingsModal.tsx:settingsErrorKey`，中英文）。
 - 设置（`TeamSettings`，`validators/project-teams.ts:teamSettingsSchema`，严格、≤16KB）可带 `workStart`（`remote` / `local`）：新工作项从 `origin/<基线>` 还是本地基线开始。创建时整份给；`PATCH` 只给要改的键（`teamSettingsPatchSchema`，`null` 删掉一个键），事务里与已存的合并（`team-service.ts:applySettingsPatch`），两个人同时改不同的键不会互相覆盖；设置对话框只发 `workStart`（`workStartPatch`）。团队详情另带 `workStartDefault`（团队不设时的值：项目默认，否则按 origin 是否在 GitHub；还没读出时 null），见[合并工作项与基线配置](merge.md)。
 
-两个创建入口，都调同一条 `POST /api/projects/:projectId/teams`，字段都来自 `components/teams/TeamCreateFields.tsx`（名称、基线分支、说明；「升级为团队」的对话框也用它，见[团队页](page.md)）：
+两个创建入口，都调同一条 `POST /api/projects/:projectId/teams`，字段都来自 `components/teams/TeamCreateFields.tsx`（名称、基线分支、说明；「升级为团队」的对话框也用它，见[团队面板](page.md)）：
 - 名称、基线分支、说明的 Zod 规则只有一份，在 `shared/project-team-draft.ts`（`teamNameSchema`、`teamBaseBranchSchema`、`teamBriefSchema`，`gitBranchName` 也在这里，`validators/common.ts` 转出）；路由校验器 `validators/project-teams.ts` 与前端 `teams/team-draft.ts:checkTeamDraft` 都用它。`useTeamDraft().submit()` 在草稿不合规时返回 null 并在对应字段显示错误，两个入口都因此不发请求。
 - 项目页的「新团队」弹窗（`frontend/components/teams/CreateTeamModal.tsx`，页头按钮和团队卡片末尾的虚线卡都打开它，见[项目页](../project-pages.md)）。
 - 新建会话弹窗的「会话 / 以团队开始」切换（`narrator/CreateNarratorModal.tsx`）：
@@ -103,7 +103,7 @@ verified_at: 29a63ae6cf12cd6b8ac56e38da9fa769d9bc7b23
     - 项目已归档 → `archived`；
     - 项目 `gitWorkTree` 不为 true → `projectNotGit`；
     - 只读 → `readOnly`。
-  - 选中后右侧换成懒加载的 `CreateTeamFromDirectory.tsx`：提交时先在客户端按共享规则校验草稿（不合规就不发任何请求，也就不会为它建项目），再 `resolve-directory`（`create: true`，没有项目的仓库此时才建项目），再按结果复判一次，然后建团队，关闭弹窗并打开团队页 `/projects/$projectId/teams/$teamId`（调用方给了 `onTeamCreated` 时改为回调，浏览器测试夹具用它）。
+  - 选中后右侧换成懒加载的 `CreateTeamFromDirectory.tsx`：提交时先在客户端按共享规则校验草稿（不合规就不发任何请求，也就不会为它建项目），再 `resolve-directory`（`create: true`，没有项目的仓库此时才建项目），再按结果复判一次，然后建团队，关闭弹窗并打开协调者的会话页 `/narrators/$teamId?team=open`（`team-session-link.ts:teamSessionLocation`）（调用方给了 `onTeamCreated` 时改为回调，浏览器测试夹具用它）。
   - 客户端校验之后团队路由仍可能失败（如 `TEAM_BASE_BRANCH_UNRESOLVED`）；这时已建的项目留下，与在该目录开一个会话的结果相同。
 - 协调者叙述者与团队行在同一事务内创建，基线分支默认取项目 `defaultBranch`，再缺省 `main`（`createTeam`）；自动建的项目 `defaultBranch` 取仓库检出的分支（见[项目](../projects.md)）。
 - 没有独立的团队成员表。成员列表由四路拼出：协调者 owner、协调者上的显式授权、协调者最近 500 条消息里的发言者、以及（协调者属于项目且受众为 project/public 时）项目 owner 与授权。
@@ -168,4 +168,4 @@ verified_at: 29a63ae6cf12cd6b8ac56e38da9fa769d9bc7b23
 
 ## 相关
 - [工作项](work-items.md)：删除前检查依据的「未收尾」定义。
-- [团队页与审批](page.md)：成员列表的前端展示。
+- [团队面板与审批](page.md)：成员列表的前端展示。

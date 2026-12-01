@@ -268,25 +268,44 @@ describe("where work starts", () => {
 		await rm(temporary, { recursive: true, force: true });
 	});
 
+	// The repository, its origin and the upstream commit are the same for every case: build them
+	// once and copy them, instead of running a dozen external commands per case.
+	let template: string;
+	beforeAll(async () => {
+		template = join(temporary, "template");
+		const tRepo = join(template, "repo");
+		const tOrigin = join(template, "origin.git");
+		await mkdir(tRepo, { recursive: true });
+		await git(["init", "-q", "-b", "main"], tRepo);
+		await writeFile(join(tRepo, ".gitignore"), ".worktrees/\n");
+		await git(["add", ".gitignore"], tRepo);
+		await commitFile(tRepo, "a.txt", "a\n", "initial");
+		await mkdir(join(tRepo, ".worktrees"));
+		await git(["init", "-q", "--bare", "-b", "main", tOrigin], template);
+		await git(["remote", "add", "origin", tOrigin], tRepo);
+		await git(["push", "-q", "origin", "main"], tRepo);
+		// Someone else pushed to origin: origin/main is ahead of the local main.
+		const other = join(template, "other");
+		await git(["clone", "-q", tOrigin, other], template);
+		upstream = await commitFile(other, "b.txt", "b\n", "upstream work");
+		await git(["push", "-q", "origin", "main"], other);
+		await rm(other, { recursive: true, force: true });
+	});
+
 	beforeEach(async () => {
 		setHostingSourceForTests(async () => null);
 		const root = await mkdtemp(join(temporary, "case-"));
 		repo = join(root, "repo");
 		origin = join(root, "origin.git");
-		await mkdir(repo);
-		await git(["init", "-q", "-b", "main"]);
-		await writeFile(join(repo, ".gitignore"), ".worktrees/\n");
-		await git(["add", ".gitignore"]);
-		await commitFile(repo, "a.txt", "a\n", "initial");
-		await mkdir(join(repo, ".worktrees"));
-		await git(["init", "-q", "--bare", "-b", "main", origin], root);
-		await git(["remote", "add", "origin", origin]);
-		await git(["push", "-q", "origin", "main"]);
-		// Someone else pushed to origin: origin/main is ahead of the local main.
-		const other = join(root, "other");
-		await git(["clone", "-q", origin, other], root);
-		upstream = await commitFile(other, "b.txt", "b\n", "upstream work");
-		await git(["push", "-q", "origin", "main"], other);
+		for (const name of ["repo", "origin.git"]) {
+			const copied = await safeSpawn({
+				cmd: ["cp", "-a", join(template, name), join(root, name)],
+				timeout: 20_000,
+				maxOutputBytes: 64 * 1024,
+			});
+			if (copied.exitCode !== 0) throw new Error(`cp ${name}: ${copied.stderr}`);
+		}
+		await git(["remote", "set-url", "origin", origin]);
 		sqlite.run(
 			"INSERT INTO users (id, username, password_hash, role, created_at) VALUES (?, 'u', 'x', 'user', ?)",
 			[USER, NOW],

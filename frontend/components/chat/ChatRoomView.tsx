@@ -48,6 +48,7 @@ import {
 import type { ChatMessage, ChatMessagePage } from "../../lib/api/chat";
 import { ApiError } from "../../lib/api/client";
 import { copyTextToClipboard } from "../../lib/clipboard";
+import { WCO_TITLEBAR_TITLE_MIN_WIDTH } from "../../lib/wco-titlebar";
 import { useEditorPanelVisible } from "../narrator/narrator-panel-visibility";
 import { ChatComposerAttachments, type PendingChatAttachment } from "./ChatComposerAttachments";
 import { ChatMessageList } from "./ChatMessageList";
@@ -102,6 +103,12 @@ export interface ChatRoomViewProps {
 	 * the reply strip, so the composer is handed the target and told when it is spent.
 	 */
 	renderComposer?: (reply: { replyTo: ChatMessage | null; onSent: () => void }) => React.ReactNode;
+	/**
+	 * The header may be the window's title bar under WCO (lib/wco-titlebar.ts): only on a page
+	 * that is a title-bar page and puts this view at its top edge (/messages). Off by default,
+	 * so a room inside a session's panel never joins its page's title bar.
+	 */
+	titlebarCandidate?: boolean;
 }
 
 export function ChatRoomView({
@@ -113,6 +120,7 @@ export function ChatRoomView({
 	headerActions,
 	readOnlyReason: providedReadOnlyReason,
 	renderComposer,
+	titlebarCandidate = false,
 }: ChatRoomViewProps) {
 	const { t } = useTranslation("chat");
 	const { data: currentUser } = useCurrentUser();
@@ -570,12 +578,21 @@ export function ChatRoomView({
 					// the two must align across the divider (see chat-header.ts).
 					h={CHAT_HEADER_HEIGHT}
 					wrap="nowrap"
+					className="nf-chat-header"
+					data-nf-titlebar-candidate={titlebarCandidate || undefined}
 					style={{
 						flexShrink: 0,
 						borderBottom: "1px solid var(--mantine-color-default-border)",
 					}}
 				>
-					<Text size="sm" fw={600} truncate style={{ flex: 1 }}>
+					{/* The title gives way first beside the WCO window buttons (lib/wco-titlebar.ts). */}
+					<Text
+						size="sm"
+						fw={600}
+						truncate
+						style={{ flex: 1 }}
+						data-nf-titlebar-shrink={WCO_TITLEBAR_TITLE_MIN_WIDTH}
+					>
 						{title}
 					</Text>
 					{headerActions}

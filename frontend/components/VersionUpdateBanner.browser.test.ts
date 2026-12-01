@@ -98,7 +98,7 @@ for (const width of [320, 390, 1440]) {
 			const page = await browser.newPage();
 			try {
 				await page.setViewport({ width, height: 844 });
-				await page.goto(`${server.url.origin}?lang=${language}`, { waitUntil: "networkidle0" });
+				await page.goto(`${server.url.origin}?lang=${language}`);
 				await page.waitForSelector(".nf-top-banner button");
 				const geometry = await page.evaluate(() => {
 					const banner = document.querySelector<HTMLElement>(".nf-top-banner");

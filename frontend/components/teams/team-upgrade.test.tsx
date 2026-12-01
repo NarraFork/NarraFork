@@ -5,7 +5,7 @@
  */
 import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import type { TeamDetail } from "@shared/project-teams";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { createInstance } from "i18next";
 import { parseHTML } from "linkedom";
 import { act } from "react";
@@ -140,6 +140,14 @@ describe("the upgrade request", () => {
 	});
 });
 
+async function until(check: () => boolean, ms = 2000) {
+	const start = Date.now();
+	while (!check()) {
+		if (Date.now() - start > ms) throw new Error("timed out");
+		await Bun.sleep(5);
+	}
+}
+
 function mountHook<T>(useHook: () => T, client: QueryClient): { current: T; unmount: () => void } {
 	const { window } = parseHTML("<!doctype html><html><body><div id='root'></div></body></html>");
 	Object.assign(globalThis, {
@@ -186,6 +194,49 @@ describe("the mutations", () => {
 			expect(invalidated).toContainEqual(["narrators", "n1"]);
 			ref.unmount();
 		} finally {
+			spy.mockRestore();
+		}
+	});
+
+	test("the dialog moves on only once the session reads as a team (`?team=open` finds its column)", async () => {
+		const team = { id: "n1", projectId: "p1", name: "Crew" } as TeamDetail;
+		const spy = spyOn(api, "upgradeSessionToTeam").mockResolvedValue(team);
+		const client = new QueryClient();
+		let traits = ["standalone"];
+		let release: () => void = () => {};
+		const observer = new QueryObserver(client, {
+			queryKey: ["narrators", "n1"],
+			queryFn: async () => {
+				const read = { id: "n1", traits };
+				if (traits.includes("team")) await new Promise<void>((resolve) => (release = resolve));
+				return read;
+			},
+		});
+		const stop = observer.subscribe(() => {});
+		try {
+			await until(() => client.getQueryData(["narrators", "n1"]) !== undefined);
+			traits = ["standalone", "team"];
+			const ref = mountHook(() => useUpgradeToTeam("p1"), client);
+			let moved = false;
+			let upgraded: Promise<void> = Promise.resolve();
+			await act(async () => {
+				upgraded = ref.current.mutateAsync({ fromNarratorId: "n1" }).then(() => {
+					moved = true;
+				});
+			});
+			await until(() => spy.mock.calls.length > 0);
+			await Bun.sleep(10);
+			// The refetch that carries the `team` trait is still on its way.
+			expect(moved).toBe(false);
+			release();
+			await act(async () => upgraded);
+			expect(moved).toBe(true);
+			expect(client.getQueryData<{ traits: string[] }>(["narrators", "n1"])?.traits).toContain(
+				"team",
+			);
+			ref.unmount();
+		} finally {
+			stop();
 			spy.mockRestore();
 		}
 	});

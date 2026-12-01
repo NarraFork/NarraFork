@@ -136,6 +136,19 @@ describe("buildPanelWindowHref + parsePanelWindowDescriptor", () => {
 		}
 	});
 
+	test("team panels never open as a window (they need the coordinator's session page)", () => {
+		for (const params of [
+			{ panelType: "team-attention", narratorId: "n1" },
+			{ panelType: "team-work", narratorId: "n1" },
+			{ panelType: "team-activity", narratorId: "n1" },
+			{ panelType: "team-item", itemId: "w1" },
+			{ panelType: "narrator-tool", toolType: "team-work", narratorId: "n1" },
+		]) {
+			expect(normalizePanelWindowDescriptor(params)).toBeNull();
+			expect(parsePanelWindowDescriptor(JSON.stringify(params))).toBeNull();
+		}
+	});
+
 	test("rejects mock, unknown panel types, and missing identity", () => {
 		expect(normalizePanelWindowDescriptor({ panelType: "mock", narratorId: "n1" })).toBe(null);
 		expect(normalizePanelWindowDescriptor({ panelType: "nope", narratorId: "n1" })).toBe(null);

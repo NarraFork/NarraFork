@@ -175,6 +175,11 @@ interface CacheEntry {
 	error: string | null;
 	at: number;
 	refreshing: boolean;
+	/**
+	 * A hash of what a card shows of this entry: the pull request, its state, the error, whether a
+	 * read runs. A read that finds the same state again leaves it as it was.
+	 */
+	revision: string;
 }
 
 const cache = hotSafe("narrafork.teams.prStatus", () => new Map<string, CacheEntry>());
@@ -198,7 +203,12 @@ export function prStatusFresh(
 	return !!entry && entry.at > 0 && now - entry.at < ttl;
 }
 
-function put(itemId: string, entry: CacheEntry): void {
+/** What a card shows of an entry, hashed (its read time aside: cards do not show it). */
+const shownRevision = (entry: Omit<CacheEntry, "at" | "revision">) =>
+	Bun.hash(JSON.stringify([entry.key, entry.status, entry.error, entry.refreshing])).toString(36);
+
+function put(itemId: string, next: Omit<CacheEntry, "revision">): void {
+	const entry: CacheEntry = { ...next, revision: shownRevision(next) };
 	cache.delete(itemId);
 	cache.set(itemId, entry);
 	while (cache.size > CACHE_MAX) {
@@ -240,6 +250,15 @@ export function markPrRefreshing(itemId: string, ref: PrRef, refreshing: boolean
 export function endPrRefreshing(itemId: string): void {
 	const entry = cache.get(itemId);
 	if (entry?.refreshing) put(itemId, { ...entry, refreshing: false });
+}
+
+/**
+ * The revision of an item's cached read and whether a read runs, or null when nothing is cached
+ * (the team summary's merge activity: a map lookup, no gh).
+ */
+export function prStatusRevision(itemId: string): { revision: string; refreshing: boolean } | null {
+	const entry = cache.get(itemId);
+	return entry ? { revision: entry.revision, refreshing: entry.refreshing } : null;
 }
 
 /** Forget an item's read state (it was merged, returned or a new pull request opened). */

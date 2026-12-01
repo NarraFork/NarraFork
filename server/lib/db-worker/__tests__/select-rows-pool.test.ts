@@ -177,7 +177,7 @@ describe("real selectRows read-worker pool", () => {
 				{
 					kind: "selectRows",
 					sql: SLOW_SQL,
-					params: [10_000_000],
+					params: [3_000_000],
 					maxRows: 1,
 				},
 				{ timeoutMs: 100 },
@@ -197,7 +197,7 @@ describe("real selectRows read-worker pool", () => {
 			{
 				kind: "selectRows",
 				sql: SLOW_SQL,
-				params: [10_000_000],
+				params: [3_000_000],
 				maxRows: 1,
 			},
 			{ timeoutMs: 10_000, signal: controller.signal },

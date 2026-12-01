@@ -321,9 +321,9 @@ describe("repeated terminal watches", () => {
 	});
 
 	test("a repeated lifecycle watch extends the shared deadline and times out once", async () => {
-		const first = await startLifecycle(undefined, 1_000);
-		expect(await startLifecycle(undefined, 1_500)).toBe(first);
-		await Bun.sleep(1_200);
+		const first = await startLifecycle(undefined, 300);
+		expect(await startLifecycle(undefined, 700)).toBe(first);
+		await Bun.sleep(500);
 		expect((await row(first))?.status).toBe("running");
 		const done = await waitForStatus(first);
 		expect(done?.output).toContain("observation reached its deadline");

@@ -131,9 +131,7 @@
 		"loadFailed": "Could not load the teams.",
 		"loadMore": "Load more",
 		"onlooker": "Read only",
-		"archived": "Archived",
 		"pageTitle": "Team",
-		"notFound": "This team does not exist or you cannot see it.",
 		"create": {
 			"title": "New team",
 			"name": "Team name",
@@ -183,9 +181,6 @@
 				"NARRATOR_EXECUTION_BUSY": "The coordinator is running or waiting. Try again once it is idle.",
 				"TEAM_ARCHIVED": "Unarchive the team first."
 			}
-		},
-		"tabs": {
-			"conversation": "Conversation"
 		},
 		"activity": {
 			"empty": "No activity yet.",
@@ -292,7 +287,6 @@
 			"pausedSomeIdle": "Stopped {{stopped}}; {{idle}} had already stopped",
 			"archivedHint": "This team is archived: its work items cannot change. Workers it started may still be running. Restore the coordinator's session to continue."
 		},
-		"unavailable": "Teams are not available on this deployment.",
 		"members": {
 			"title": "Team members",
 			"explain": "Members can write to the coordinator: they talk to it, approve calls and answer its questions. Onlookers can only read.",
@@ -321,7 +315,6 @@
 			"onlyOwnerManages": "Only the coordinator's owner or an administrator can change who is in the team."
 		},
 		"page": {
-			"back": "Back to the project",
 			"status": {
 				"archived": "Archived",
 				"paused": "Paused",
@@ -335,9 +328,7 @@
 			},
 			"header": {
 				"pauseAll": "Pause all",
-				"more": "More",
 				"settings": "Team settings",
-				"fullSession": "Coordinator's full session",
 				"members": "People",
 				"moreMembers": "+{{count}}"
 			},
@@ -391,10 +382,6 @@
 				"workerAsksAction": "· the worker {{action}}"
 			},
 			"work": {
-				"work": "Work",
-				"activity": "Activity",
-				"openCount": "{{count}} open",
-				"phoneWork": "Work ({{count}})",
 				"groups": {
 					"needsYou": "Needs you",
 					"needsMembers": "Waiting on members",
@@ -472,7 +459,6 @@
 					"tests": "Add unit tests to the modules under server/ that have none, up to 80% coverage."
 				}
 			},
-			"readOnly": "You are a read-only member",
 			"drawer": {
 				"close": "Close",
 				"loadFailed": "Could not load this work item.",
@@ -565,21 +551,6 @@
 			"running": {
 				"title": "Running sessions",
 				"none": "Nothing running"
-			},
-			"coordinatorHeader": {
-				"title": "Coordinator",
-				"running_one": "{{count}} session running",
-				"running_other": "{{count}} sessions running",
-				"runningMore": "{{count}}+ sessions running",
-				"disconnected": "Disconnected",
-				"reconnect": "Click to reconnect",
-				"status": {
-					"working": "working",
-					"waiting": "waiting on someone",
-					"idle": "idle",
-					"archived": "archived"
-				},
-				"fullSession": "Full session"
 			},
 			"readOnlyStart": "Nobody has given the coordinator a goal yet.",
 			"coordinator": "Coordinator",

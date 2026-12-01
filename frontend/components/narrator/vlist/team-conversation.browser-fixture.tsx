@@ -1,5 +1,5 @@
 /**
- * Chromium acceptance of team mode (the team page's coordinator column) through the real
+ * Chromium acceptance of team mode (the coordinator's own session) through the real
  * segmentation → adapter → team transform → registry measurement → renderElement pipeline, with
  * the chip and divider wording built by the team page's own provider rules from the real
  * locales. Only ExactRow's query/WS host is replaced: the chip's fold uses its production spec

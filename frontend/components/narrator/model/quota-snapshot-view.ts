@@ -131,9 +131,8 @@ export function quotaSnapshotView(
 		rows,
 		expired,
 		failed: !!(snapshot?.error || snapshot?.hasError),
-		// Only host-defined reasons are localized; arbitrary error text is never a UI detail.
-		failureDetail:
-			snapshot?.error === "plugin_not_enabled" ? t("quotaSnapshot.pluginDisabled") : null,
+		// Arbitrary error text is never a UI detail.
+		failureDetail: null,
 		fetchedAt: snapshot?.fetchedAt ?? 0,
 	};
 }

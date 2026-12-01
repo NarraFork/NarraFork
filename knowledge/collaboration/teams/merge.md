@@ -1,7 +1,7 @@
 ---
 id: collaboration.teams.merge
 title: 合并工作项与基线配置
-summary: 成员在团队页把可合并的工作项合回基线（本地合并：对象库里算合并、不碰任何工作区，基线被检出时准备好等人快进；origin 在 GitHub 上时走 PR）；origin 在哪（含 gh 探测）；新工作项从 origin/<基线> 还是本地基线开始。
+summary: 成员在团队面板上把可合并的工作项合回基线（本地合并：对象库里算合并、不碰任何工作区，基线被检出时准备好等人快进；origin 在 GitHub 上时走 PR）；origin 在哪（含 gh 探测）；新工作项从 origin/<基线> 还是本地基线开始。
 anchors:
   - server/services/teams/team-merge.ts
   - server/services/teams/team-merge-guard.ts
@@ -55,11 +55,11 @@ keywords:
   - assertTipStill
   - GIT_TOO_OLD_FOR_PARTIAL_CLONE
 status: draft
-verified_at: 7303089afdc233b6dbff4441b2f9f025813801a6
+verified_at: 44602af4383e505ce0752213ec3df926f6edafcd
 ---
 # 合并工作项与基线配置
 
-可合并（`ready`）的工作项由成员在团队页点「合并到 {{base}}」合回基线。硬约束：不妨碍任何人的工作——不切分支、不碰任何工作区和 index、不在任何检出里留下合并或冲突状态、不对被检出的基线 `update-ref`、不拿任何锁挡别的会话。origin 在 GitHub 上时同一个按钮走 PR 流程（推送分支、发起并在 GitHub 上合并 PR），见 [GitHub PR 流程](pull-requests.md)；gh 不可用时禁用并说明原因，绝不退回本地合并。
+可合并（`ready`）的工作项由成员在团队面板上点「合并到 {{base}}」合回基线。硬约束：不妨碍任何人的工作——不切分支、不碰任何工作区和 index、不在任何检出里留下合并或冲突状态、不对被检出的基线 `update-ref`、不拿任何锁挡别的会话。origin 在 GitHub 上时同一个按钮走 PR 流程（推送分支、发起并在 GitHub 上合并 PR），见 [GitHub PR 流程](pull-requests.md)；gh 不可用时禁用并说明原因，绝不退回本地合并。
 
 ## 关键规则
 请求（`server/routes/project-teams.ts`，`team-work-view.ts:requestMergeAsPerson`/`requestFastForwardAsPerson`，`team-merge.ts`）：
@@ -92,7 +92,7 @@ verified_at: 7303089afdc233b6dbff4441b2f9f025813801a6
 - 私有 ref：每个任务结束后清本项目的、启动 30 秒后清所有有团队的项目的（`pruneStaleMergeRefs`，最多 200 个项目，`main.ts` 的 `startTeamDatabaseMaintenance("merge")`）：项不存在或不再 ready、且不在合并中的就按读到的值删。列出是流式读、一页 1000 个（`listPrivateRefs`，不因字节上限失败），一次最多 20 页；删除每批 200 个走一次 `update-ref --stdin -z` 事务，整批被拒时逐个删。
 
 读模型（`mergeSummaryOf`、`mergeViewOf`）：
-- 看板卡片（`team-board.ts:withMerge`，含项目页的 `readReadyItems`）的 ready 项带 `merge: {mode, phase, job, outcome, canMerge, disabledReason}`：不跑 git，读任务表、一条最新结果事件、缓存的 hosting 与 git 版本。
+- 看板卡片（`team-board.ts:withMerge`，含项目页的 `readReadyItems`）的 ready 项带 `merge: {mode, phase, job, outcome, canMerge, disabledReason}`：不跑 git，读任务表、一条最新结果事件、缓存的 hosting 与 git 版本。任务表（内存，只有在跑的任务）的开始、换阶段、结束，以及 hosting 读完，都不写事件：团队摘要的 `mergeActivity`（`teamMergeActivity`，见[团队面板](page.md)）把它们算进看板签名，前端据此重读卡片，任务在跑时摘要保持 4 秒一轮。
 - 抽屉 `work/:itemId` 的 ready 项带 `merge`（再加 `detail` 与 prepared 时的 `fastForward: {available, blocker, runningSessions, terminals, command, files, filesMore}`，检出检查缓存 15 秒）。`files` 是快进会写进那个检出的文件（prepared 的 `baseSha` → M，`numstat`，最多 300，含上游改动，不是评审 diff），确认框列的就是它。`command` 只在检出在基线上时给，有两种写法（`fastForwardCommand`）：sh/Git Bash 的 `[ "$(git --no-replace-objects -C <目录> symbolic-ref --quiet HEAD)" = refs/heads/<基线> ] && git --no-replace-objects -C <目录> merge --ff-only --no-autostash --no-overwrite-ignore <M>`，和 PowerShell 的 `if ((git --no-replace-objects -C '<目录>' symbolic-ref --quiet HEAD) -ceq 'refs/heads/<基线>') { … } else { Write-Error … }`；都比较完整 ref（同名 tag 不会让它跳过），路径各按自己的规则加引号（sh 单引号、`'\''`；PowerShell 单引号串里 `'` 和 U+2018–U+201B 四个排印引号都会结束字符串，所以每个都双写）；路径含换行、NUL 等控制字符或 U+2028/2029 时不给命令，`inspectCheckout` 返回 `unsafe_path`，也不在这里快进；`preferred` 按服务端平台（Windows 先给 PowerShell），抽屉里可以切换；`not_on_base`、`other_repository`、`altered_history`、`stale`、`unreadable`、`unsafe_path` 时为 null，只显示原因。
 - 禁用原因按序：`not_ready`、`team_archived`、`merging`、`worker_running`、`checking`（hosting 还在读，或读失败为 `unknown`）；GitHub 模式再看 gh（`ghDisabledReason`：`gh_missing`、`gh_logged_out`、`gh_no_permission`、`gh_repo_archived`、`gh_unavailable`，还没探测为 `checking`），本地模式再看 `base_remote`、`git_too_old`；`canMerge` 还要求调用者是成员且有项目写权限。GitHub 模式的摘要另带 `pr`（`team-pr-state.ts:pullRequestSummary`，只读事件与缓存，不跑 gh）。
 
@@ -121,6 +121,6 @@ verified_at: 7303089afdc233b6dbff4441b2f9f025813801a6
 ## 相关
 - [GitHub PR 流程](pull-requests.md)：origin 在 GitHub 上时。
 - [工作项](work-items.md)：状态机、`markMerged` 唯一写入者、守卫的各入口。
-- [团队页与审批](page.md)：抽屉与「等你处理」。
+- [团队面板与审批](page.md)：抽屉与「等你处理」。
 - [外部进程加固](../../security/hardening.md)：合并驱动、hook 与签名程序的覆盖。
 - 历史可信：合并、快进与每次祖先判断（`isAncestor`：`runMerge` 的“已在基线”、`mergeIfLanded`、依赖可达）前先 `assertTrueHistory`——浅克隆或有 `info/grafts` 就拒绝，`TEAM_GIT_HISTORY_ALTERED`（依赖可达把它当“不在”，`mergeIfLanded` 不记已合并）；检出检查对此给 `altered_history`。替换引用由团队 git 的 `GIT_NO_REPLACE_OBJECTS=1`（`TRUE_HISTORY_ENV`）忽略，复制的命令也带 `--no-replace-objects`；但团队不在被替换的历史上建东西：`assertNoReplacedHistory`（`team-git.ts`）在合并（基线与工作项头）、快进（合并提交）、检出检查（给 `altered_history`）和新建工作项（起点，`assertStartNotReplaced`）前，若某个 `refs/replace/<oid>` 替换了这些提交历史里的提交、或它们文件里的树/blob，就拒绝 `TEAM_GIT_REPLACED_HISTORY`；与之无关的替换不影响。合并在 `commit-tree` 之后、设私有 ref / 动基线 / 记 prepared 之前，再对生成的合并提交查一次（干净合并可能恰好造出一个被替换的旧树或 blob），失败记 `work.merge_failed`；快进前仍会再查（准备后才加的替换）。没有替换引用时只是一次 `for-each-ref`；超过 20 个或文件列表超上限则直接拒绝。

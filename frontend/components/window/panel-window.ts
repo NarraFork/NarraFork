@@ -11,12 +11,15 @@
  * Normalization drops surface bookkeeping (`panelRowId`), transient jump
  * requests (`highlightMessageId`/`highlightRequestId`) and anything unknown, so
  * a descriptor written by a newer/older build degrades to the fields both sides
- * understand. `mock` (the debug streaming harness) and `communication` (dock,
- * mobile and team hosts only) are deliberately not openable.
+ * understand. `mock` (the debug streaming harness), `communication` (dock,
+ * mobile and team hosts only) and the team panels (`team-*`: they read the team
+ * the coordinator's session page provides, which a window does not) are
+ * deliberately not openable.
  */
 
 import { assetUrl } from "@frontend/lib/base-path";
 import { normalizeOutlinePanelState, type OutlinePanelState } from "@frontend/lib/outline-panel";
+import { teamSessionHref } from "@frontend/lib/team-session-link";
 import { z } from "zod";
 import type { NarratorToolPanelType } from "../narrator/dock/dock-panel-types";
 import { isNarratorToolPanelType } from "../narrator/dock/dock-panel-types";
@@ -119,12 +122,23 @@ function str(value: unknown): string | undefined {
 	return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
+/** Team panels live only on the coordinator's session page (`TeamSessionProvider`). */
+function isTeamPanelType(panelType: string | undefined): boolean {
+	return !!panelType?.startsWith("team-");
+}
+
 function narratorBound(
 	panelType: NarratorToolPanelType,
 	value: Record<string, unknown>,
 ): PanelWindowDescriptor | null {
 	const narratorId = str(value.narratorId);
-	if (!narratorId || panelType === "mock" || panelType === "communication") return null;
+	if (
+		!narratorId ||
+		panelType === "mock" ||
+		panelType === "communication" ||
+		isTeamPanelType(panelType)
+	)
+		return null;
 	// The split return is for TS narrowing: "terminal" and the rest are distinct
 	// union members even though their shapes are identical here.
 	if (panelType === "terminal") return { panelType, narratorId };
@@ -146,7 +160,7 @@ export function normalizePanelWindowDescriptor(value: unknown): PanelWindowDescr
 function normalizeDescriptor(value: unknown): PanelWindowDescriptor | null {
 	if (!isRecord(value)) return null;
 	const panelType = str(value.panelType);
-	if (!panelType || panelType === "mock") return null;
+	if (!panelType || panelType === "mock" || isTeamPanelType(panelType)) return null;
 
 	// The focus dock's chat and the workspace's narrator cell are the same window.
 	if (panelType === "chat" || panelType === "narrator") {
@@ -223,6 +237,7 @@ function normalizeDescriptor(value: unknown): PanelWindowDescriptor | null {
 				!isNarratorToolPanelType(toolType) ||
 				toolType === "mock" ||
 				toolType === "communication" ||
+				isTeamPanelType(toolType) ||
 				!narratorId
 			)
 				return null;
@@ -363,7 +378,7 @@ export function panelWindowTitle(descriptor: PanelWindowDescriptor): string {
  *
  * Narrator-like tabs map to the chat panel window; a workspace opens its whole
  * surface; a project opens the full app at its route (the flow graph is not a
- * panel). Structurally typed on purpose so this module stays clear of the
+ * panel), a team the full app at its coordinator's session with the team column. Structurally typed on purpose so this module stays clear of the
  * recent-tabs hooks.
  */
 export function recentTabWindowHref(tab: {
@@ -383,11 +398,9 @@ export function recentTabWindowHref(tab: {
 		case "project":
 			return assetUrl(`/projects/${encodeURIComponent(tab.id)}`);
 		case "team":
-			return tab.projectId
-				? assetUrl(
-						`/projects/${encodeURIComponent(tab.projectId)}/teams/${encodeURIComponent(tab.id)}`,
-					)
-				: null;
+			// The full app at the coordinator's session with its team column: the chat window has
+			// no team panels.
+			return assetUrl(teamSessionHref(tab.id, tab.projectId));
 		default:
 			return null;
 	}

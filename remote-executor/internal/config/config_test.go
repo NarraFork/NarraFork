@@ -635,3 +635,51 @@ func TestDefaultStateDirFollowsThePlatformConvention(t *testing.T) {
 		}
 	}
 }
+
+// ── unix socket listener ─────────────────────────────────────────────────────
+
+func TestUnixListenValidation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		cfg := &Config{ListenAddr: "unix:C:\\nf.sock", DeviceRef: "d", Token: "rdev_t"}
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "not supported on Windows") {
+			t.Fatalf("err = %v", err)
+		}
+		return
+	}
+	long := "/" + strings.Repeat("a", 110)
+	cases := []struct {
+		name string
+		cfg  Config
+		want string
+	}{
+		{"accepted without TLS", Config{ListenAddr: "unix:/run/nf/executor.sock", DeviceRef: "d", Token: "rdev_t"}, ""},
+		// Without a leading "/" it is a host named "unix" with a port, as before.
+		{"relative path is not a socket", Config{ListenAddr: "unix:nf.sock", DeviceRef: "d", Token: "rdev_t"}, "invalid direct listen port"},
+		{"host named unix keeps TCP", Config{ListenAddr: "unix:7900", DeviceRef: "d", Token: "rdev_t", TLSCert: "c", TLSKey: "k"}, ""},
+		{"unclean path", Config{ListenAddr: "unix:/run/../nf.sock", DeviceRef: "d", Token: "rdev_t"}, "must be absolute and clean"},
+		{"too long", Config{ListenAddr: "unix:" + long, DeviceRef: "d", Token: "rdev_t"}, "longer than 103 bytes"},
+		{"TLS does not apply", Config{ListenAddr: "unix:/run/nf.sock", DeviceRef: "d", Token: "rdev_t", TLSCert: "c", TLSKey: "k"}, "do not apply"},
+		{"still needs a token", Config{ListenAddr: "unix:/run/nf.sock", DeviceRef: "d"}, "token is required"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.cfg.Validate()
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+	cfg := &Config{ListenAddr: "unix:/run/nf.sock"}
+	if path, ok := cfg.ListenUnixPath(); !ok || path != "/run/nf.sock" {
+		t.Fatalf("ListenUnixPath = %q, %v", path, ok)
+	}
+	if _, ok := (&Config{ListenAddr: "unix:7900"}).ListenUnixPath(); ok {
+		t.Fatal("unix:7900 must stay a TCP address")
+	}
+}

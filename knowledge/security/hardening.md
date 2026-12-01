@@ -31,7 +31,7 @@ keywords:
   - 子进程超时
   - 输出上限
 status: draft
-verified_at: 7303089afdc233b6dbff4441b2f9f025813801a6
+verified_at: f9721f2d4d01d01efcc9daa5f9b25b3209600de5
 ---
 # 外部进程加固
 
@@ -51,7 +51,7 @@ verified_at: 7303089afdc233b6dbff4441b2f9f025813801a6
 - 推到哪里不由 git 的 `get-url --push` 决定（它会套仓库自己的 `pushurl`、`pushInsteadOf`、`insteadOf`）：`originTarget` 从原始配置读 origin 的 URL，只套主机的改写，仓库自己的 push URL 或改写 origin 的 `insteadOf`/`pushInsteadOf` 一律拒绝；主机改写由 NarraFork 自己做一次（`resolveRemoteArgument`），交给 git 的参数若还会被主机规则再改写就拒绝，所以 git 连的、代理设置针对的、确认比对的都是同一个 URL；推送与 gh 都只针对项目管理员确认过的 `host/owner/repo`（[GitHub PR 流程](../collaboration/teams/pull-requests.md)）。
 - GitHub CLI（`gh`，`teams/team-gh.ts`）是团队唯一会跑的另一个外部程序：从 NarraFork 的空目录 `<home>/run/gh` 运行（里面有 `.git` 或 `no-repository` 就拒绝），总带 `-R host/owner/repo`，`GIT_DIR` 指向不存在的路径、`GIT_CEILING_DIRECTORIES` 为该目录（gh 会自己跑 `git remote -v`）；环境从 `cleanGitEnv` 起，`GH_*`/`GITHUB_*` 只留令牌、`GH_HOST`、`GH_CONFIG_DIR`，去掉编辑器、浏览器、分页器、调试、`GIT_SSH*`，关提示、更新提醒、颜色与分页；不用会推送或碰本地仓库的子命令与参数（`pr create` 总带 `--head`，`pr merge` 不带 `--delete-branch`/`--admin`，不用 `pr checkout`）；参数按严格模式校验，正文经 stdin；每次都有超时、输出上限、中止时杀进程树，JSON 经 Zod。测试用 PATH 上的假 gh 记录 argv、目录与环境（`fake-gh.fixture.ts`）。
 - `worktree add` 不加固，保留仓库自己的检出 hook 与 filter（`hardenedConfig` 开头），也不带 `GIT_NO_LAZY_FETCH`：新 git 上从部分克隆建 worktree 照常按仓库配置懒拉取缺的 blob（和人自己跑一样，否则无 blob 克隆根本建不出）；只有老 git 上它先过部分克隆闸门。
-- git 低于 2.31 会静默忽略 `GIT_CONFIG_COUNT`，所以每进程探测一次哨兵配置，不通过就拒绝并报 `GIT_TOO_OLD_FOR_HARDENING`（409，失败不缓存）（`ensureConfigOverridesHonored`）。团队 worktree 的 git 同样套用（`services/teams/team-git.ts`，含建团队前对项目目录的 `isGitWorkTree` 与基线分支解析；它读 blob 用 `cat-file blob`，不走 filter 与 textconv，经 `safeSpawn` 的 `stdoutStream` 按 blob 大小 +1 字节限额；团队页读单个文件的 diff 同样用 `stdoutStream` 读到 64KB+1 字节即停，`diff --numstat` 输出上限 512KB）。
+- git 低于 2.31 会静默忽略 `GIT_CONFIG_COUNT`，所以每进程探测一次哨兵配置，不通过就拒绝并报 `GIT_TOO_OLD_FOR_HARDENING`（409，失败不缓存）（`ensureConfigOverridesHonored`）。团队 worktree 的 git 同样套用（`services/teams/team-git.ts`，含建团队前对项目目录的 `isGitWorkTree` 与基线分支解析；它读 blob 用 `cat-file blob`，不走 filter 与 textconv，经 `safeSpawn` 的 `stdoutStream` 按 blob 大小 +1 字节限额；团队工作项读单个文件的 diff 同样用 `stdoutStream` 读到 64KB+1 字节即停，`diff --numstat` 输出上限 512KB）。
 - `diff` 用 `noExternalDiffArgs` 加 `--no-ext-diff --no-textconv`。
 - `safeSpawn` 在每次启动子进程和 `killWindowsProcessTree` 前调用 `win-handle-guard.ts:clearInheritableHandlesBeforeSpawn`（仅 Windows）：清掉可继承句柄，免得子进程带走服务端的句柄；非 Windows 为空操作。
 - 子进程统一走 `lib/spawn.ts:safeSpawn`：可选硬超时、`maxOutputBytes`（默认 10 MB，stderr 可单独限额）、中止信号、watchdog，终止原因记录为 timeout/abort/watchdog/output-limit。调用方应显式给超时与输出上限（如上面探测的 10 秒、4096 字节）。

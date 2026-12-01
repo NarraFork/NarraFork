@@ -1068,7 +1068,7 @@ userPreferencesRoutes.patch("/recent-tabs/pin", async (c) => {
 	return c.json(await pinRecentTab(userId, parsed.data.key, parsed.data.pinned));
 });
 
-/** Create a folder from two top-level tabs (drag one onto the other). */
+/** Create a folder around a top-level tab, optionally with a second one dropped onto it. */
 userPreferencesRoutes.post("/recent-tabs/folders", async (c) => {
 	const userId = c.get("user").sub;
 	const parsed = createRecentTabFolderSchema.safeParse(await c.req.json());

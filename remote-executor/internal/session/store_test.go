@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +22,37 @@ func newStoreManager(t *testing.T, dir string, limits Limits) *Manager {
 		t.Fatal(err)
 	}
 	return m
+}
+
+// exitProcess stands for the executor process holding m ending: the operating
+// system releases its state directory lock (nothing else is written by this test).
+func exitProcess(t *testing.T, m *Manager) {
+	t.Helper()
+	if err := m.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A second executor process is refused the directory while the first holds it,
+// so it cannot mark the first one's running sessions lost.
+func TestStateDirectoryServesOneProcess(t *testing.T) {
+	dir := t.TempDir()
+	first := newStoreManager(t, dir, testLimits())
+	running := open(t, first, "running")
+	running.emit("still going\n")
+	waitForDisk(t, dir, "running", 12)
+	if _, err := NewDiskStore(dir); !errors.Is(err, ErrStoreInUse) {
+		t.Fatalf("second store on a held directory: %v", err)
+	}
+	if info := mustInfo(t, first, "running"); info.State != "running" {
+		t.Fatalf("held session after a refused second store = %+v", info)
+	}
+	exitProcess(t, first)
+	second, err := NewDiskStore(dir)
+	if err != nil {
+		t.Fatalf("store after the holder exited: %v", err)
+	}
+	_ = second.Close()
 }
 
 func attachText(t *testing.T, m *Manager, id string, since int64) (string, AttachResult, []map[string]int64) {
@@ -53,6 +85,7 @@ func TestRestoredSessionsKeepOutputAndExitOrReportLost(t *testing.T) {
 	waitForDisk(t, dir, "running", 8)
 	// The executor process dies here: nothing else is written.
 
+	exitProcess(t, before)
 	after := newStoreManager(t, dir, testLimits())
 	text, result, _ := attachText(t, after, "done", 0)
 	if text != "build ok\n" || result.ExitCode != 3 || result.Lost {
@@ -77,6 +110,7 @@ func TestRestoredSessionsKeepOutputAndExitOrReportLost(t *testing.T) {
 
 	// The time a lost session was found survives further restarts (its TTL runs
 	// from then), and releasing it deletes its record.
+	exitProcess(t, after)
 	again := newStoreManager(t, dir, testLimits())
 	if a, b := mustInfo(t, after, "running").ExitedAt, mustInfo(t, again, "running").ExitedAt; a != b {
 		t.Fatalf("lost time changed across restarts: %s -> %s", a, b)
@@ -141,6 +175,7 @@ func TestStoreKeepsOnlyTheRetentionWindow(t *testing.T) {
 		t.Fatalf("%d bytes on disk in %d segments for a 16-byte window", onDisk, len(segs))
 	}
 
+	exitProcess(t, before)
 	after := newStoreManager(t, dir, limits)
 	text, result, gaps := attachText(t, after, "s1", 0)
 	if result.EndSeq != 100 || text != strings.Repeat("0123456789", 10)[84:] {
@@ -205,6 +240,7 @@ func TestOutputFailureStillRecordsTheExit(t *testing.T) {
 	p.finish(0)
 	waitFor(t, func() bool { return mustInfo(t, before, "s1").State == "exited" })
 
+	exitProcess(t, before)
 	after := newStoreManager(t, dir, testLimits())
 	info := mustInfo(t, after, "s1")
 	if info.State != "exited" || info.ExitCode == nil || *info.ExitCode != 0 || info.StorageError == "" {
@@ -239,6 +275,7 @@ func TestRestoreSurvivesARecordThatCannotBeUpdated(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	exitProcess(t, before)
 	after := newStoreManager(t, dir, testLimits())
 	if info := mustInfo(t, after, "done"); info.State != "exited" || *info.ExitCode != 0 {
 		t.Fatalf("exited session = %+v", info)

@@ -864,6 +864,30 @@ const PHONE_CSS = `
 [data-attention-layout="phone"] .nf-attention-buttons > * { flex: 1; }
 `;
 
+/**
+ * A narrow host (a dock panel under {@link TEAM_ATTENTION_ROW_MIN_WIDTH}, a phone drawer): the
+ * card stacks like the phone's, its text full width and its buttons in a row below, instead
+ * of a narrow text column squeezed beside the buttons.
+ */
+const STACKED_CSS = `
+[data-card-layout="stacked"] .nf-attention-card { flex-direction: column; align-items: stretch; }
+[data-card-layout="stacked"] .nf-attention-card > .mantine-ThemeIcon-root { display: none; }
+[data-card-layout="stacked"] .nf-attention-buttons { max-width: none !important; justify-content: flex-start; }
+`;
+
+/** Narrowest host where a card keeps its buttons beside its text. */
+export const TEAM_ATTENTION_ROW_MIN_WIDTH = 640;
+
+/** The card layout for a host this wide (0 or less: not measured yet, the row layout). */
+export function attentionCardLayout(width: number): "row" | "stacked" {
+	return width > 0 && width < TEAM_ATTENTION_ROW_MIN_WIDTH ? "stacked" : "row";
+}
+
+/** The cards' share of the viewport, on a desktop and a phone alike. */
+const ATTENTION_MAX_HEIGHT = "40vh";
+/** A column that may shrink in its host (a drawer, a dock panel). */
+const SHRINKING_COLUMN = { display: "flex", flexDirection: "column", minHeight: 0 } as const;
+
 export function TeamAttention({
 	entries,
 	phone,
@@ -873,8 +897,14 @@ export function TeamAttention({
 	flush = false,
 	inPage = false,
 	beyondKeys,
+	hideTitle = false,
+	cardLayout = "row",
 	...actions
 }: AttentionActions & {
+	/** The card layout of the vertical list (its host measures itself, see `attentionCardLayout`). */
+	cardLayout?: "row" | "stacked";
+	/** The host names the block (a dock panel's header, a drawer's title): no title line. */
+	hideTitle?: boolean;
 	/**
 	 * The block flows with its page (the project page): no inner scroll on a desktop, where the
 	 * fold to 「还有 N 条」 keeps it short.
@@ -974,68 +1004,85 @@ export function TeamAttention({
 				pt={flush ? 0 : "sm"}
 				data-testid="team-attention"
 				data-attention-layout="phone"
+				style={SHRINKING_COLUMN}
 			>
 				<style>{PHONE_CSS}</style>
-				<Stack gap={8}>
+				<Stack gap={8} style={{ minHeight: 0, flex: "0 1 auto" }}>
 					{header}
-					<ScrollArea
-						type="never"
-						viewportRef={scroller}
-						onScrollPositionChange={({ x }) => {
-							const width = scroller.current?.clientWidth ?? 1;
-							setPosition(Math.round(x / Math.max(1, width * 0.86)));
+					<Box
+						data-testid="team-attention-cards"
+						style={{
+							display: "flex",
+							flexDirection: "column",
+							gap: 8,
+							minHeight: 0,
+							flex: "0 1 auto",
 						}}
-						styles={{ viewport: { scrollSnapType: "x mandatory" } }}
 					>
-						<Group gap={10} wrap="nowrap" align="stretch" pb={2}>
-							{shown.map((entry) => (
-								<Box
-									key={entry.id}
-									style={{
-										flex: "0 0 86%",
-										scrollSnapAlign: "start",
-										background: ATTENTION_BG,
-										border: `1px solid ${ATTENTION_BORDER}`,
-										borderRadius: "var(--mantine-radius-md)",
-									}}
-								>
-									<AttentionCard entry={entry} actions={actions} />
-								</Box>
-							))}
-							{hidden > 0 && (
-								<Box
-									style={{
-										flex: "0 0 40%",
-										scrollSnapAlign: "start",
-										display: "flex",
-										alignItems: "center",
-										justifyContent: "center",
-										border: `1px dashed ${ATTENTION_BORDER}`,
-										borderRadius: "var(--mantine-radius-md)",
-									}}
-								>
-									{more}
-								</Box>
-							)}
-						</Group>
-					</ScrollArea>
-					{shown.length > 1 && (
-						<Group gap={5} justify="center" aria-hidden>
-							{shown.map((entry, index) => (
-								<Box
-									key={entry.id}
-									style={{
-										width: 6,
-										height: 6,
-										borderRadius: "50%",
-										background:
-											index === position ? ATTENTION_COLOR : "var(--mantine-color-default-border)",
-									}}
-								/>
-							))}
-						</Group>
-					)}
-					{beyond}
+						<ScrollArea
+							type="never"
+							viewportRef={scroller}
+							onScrollPositionChange={({ x }) => {
+								const width = scroller.current?.clientWidth ?? 1;
+								setPosition(Math.round(x / Math.max(1, width * 0.86)));
+							}}
+							styles={{ viewport: { scrollSnapType: "x mandatory" } }}
+							// Capped like the desktop band, and shrinking below that on a short frame
+							// (a landscape phone): the cards then scroll down inside it as well.
+							style={{ flex: "0 1 auto", minHeight: 0, maxHeight: ATTENTION_MAX_HEIGHT }}
+						>
+							<Group gap={10} wrap="nowrap" align="stretch" pb={2}>
+								{shown.map((entry) => (
+									<Box
+										key={entry.id}
+										style={{
+											flex: "0 0 86%",
+											scrollSnapAlign: "start",
+											background: ATTENTION_BG,
+											border: `1px solid ${ATTENTION_BORDER}`,
+											borderRadius: "var(--mantine-radius-md)",
+										}}
+									>
+										<AttentionCard entry={entry} actions={actions} />
+									</Box>
+								))}
+								{hidden > 0 && (
+									<Box
+										style={{
+											flex: "0 0 40%",
+											scrollSnapAlign: "start",
+											display: "flex",
+											alignItems: "center",
+											justifyContent: "center",
+											border: `1px dashed ${ATTENTION_BORDER}`,
+											borderRadius: "var(--mantine-radius-md)",
+										}}
+									>
+										{more}
+									</Box>
+								)}
+							</Group>
+						</ScrollArea>
+						{shown.length > 1 && (
+							<Group gap={5} justify="center" aria-hidden>
+								{shown.map((entry, index) => (
+									<Box
+										key={entry.id}
+										style={{
+											width: 6,
+											height: 6,
+											borderRadius: "50%",
+											background:
+												index === position
+													? ATTENTION_COLOR
+													: "var(--mantine-color-default-border)",
+										}}
+									/>
+								))}
+							</Group>
+						)}
+						{beyond}
+					</Box>
 				</Stack>
 			</Box>
 		);
@@ -1054,32 +1101,48 @@ export function TeamAttention({
 			pt={flush ? 0 : "md"}
 			data-testid="team-attention"
 			data-attention-layout="desktop"
+			data-card-layout={cardLayout}
+			style={inPage ? undefined : SHRINKING_COLUMN}
 		>
+			{cardLayout === "stacked" && <style>{STACKED_CSS}</style>}
 			<Box
 				style={{
 					background: ATTENTION_BG,
 					border: `1px solid ${ATTENTION_BORDER}`,
 					borderRadius: "var(--mantine-radius-md)",
 					overflow: "hidden",
+					...(inPage ? {} : SHRINKING_COLUMN),
 				}}
 			>
-				<Box px="md" py={8} style={{ borderBottom: `1px solid ${ATTENTION_BORDER}` }}>
-					{header}
-				</Box>
+				{!hideTitle && (
+					<Box
+						px="md"
+						py={8}
+						style={{ borderBottom: `1px solid ${ATTENTION_BORDER}`, flexShrink: 0 }}
+					>
+						{header}
+					</Box>
+				)}
 				{inPage ? (
 					cards
 				) : (
-					<ScrollArea.Autosize mah="40vh" type="auto">
+					// At most 40vh of cards, and less on a frame too short for that (the page keeps
+					// the conversation's composer in view): the rest scrolls here.
+					<ScrollArea.Autosize
+						mah={ATTENTION_MAX_HEIGHT}
+						type="auto"
+						style={{ flex: "0 1 auto", minHeight: 0 }}
+					>
 						{cards}
 					</ScrollArea.Autosize>
 				)}
 				{more && (
-					<Box px="md" py={6} style={{ borderTop: `1px solid ${ATTENTION_BORDER}` }}>
+					<Box px="md" py={6} style={{ borderTop: `1px solid ${ATTENTION_BORDER}`, flexShrink: 0 }}>
 						{more}
 					</Box>
 				)}
 				{beyond && (
-					<Box px="md" py={6} style={{ borderTop: `1px solid ${ATTENTION_BORDER}` }}>
+					<Box px="md" py={6} style={{ borderTop: `1px solid ${ATTENTION_BORDER}`, flexShrink: 0 }}>
 						{beyond}
 					</Box>
 				)}

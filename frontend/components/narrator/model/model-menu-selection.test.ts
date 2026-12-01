@@ -204,7 +204,7 @@ test("both statusbar variants wire aggregation controls inside the model dropdow
 	expect(statusBar.match(/data-model-menu-scroll/g)).toHaveLength(2);
 	expect(
 		statusBar.match(
-			/<ModelMenuItems\s+opened=\{menuOpen(?:Desktop|Mobile)\}\s+aggregations=\{model\.aggregations\}/g,
+			/<ModelMenuItems\s+opened=\{menuOpen(?:Desktop|Mobile)\}\s+aggregations=\{menuCatalog\.aggregations\}/g,
 		),
 	).toHaveLength(2);
 });

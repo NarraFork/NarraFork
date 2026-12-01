@@ -236,6 +236,11 @@ const remoteAttempts = hotSafe(
 );
 const MAX_ATTEMPTS = 8192;
 const HISTORY_BUDGET_MS = 1500;
+let historyBudgetMs = HISTORY_BUDGET_MS;
+/** Test-only: shorten (or with no argument restore) the per-step file history budget. */
+export function setFileHistoryBudgetForTests(ms: number = HISTORY_BUDGET_MS): void {
+	historyBudgetMs = ms;
+}
 
 export class LocalFileChangeRuntime {
 	readonly evidence: FileChangeEvidenceService;
@@ -1285,7 +1290,7 @@ export async function boundedFileHistory<T>(body: (signal: AbortSignal) => Promi
 					attachFileHistoryBudgetDiagnostic(error);
 					controller.abort(error);
 					reject(error);
-				}, HISTORY_BUDGET_MS);
+				}, historyBudgetMs);
 			}),
 		]);
 	} finally {

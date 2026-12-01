@@ -1,9 +1,9 @@
 /**
- * Team mode of the coordinator conversation (the team page's left column): an opt-in context
- * the team route provides around its `NarratorPanel`. The message list reads it and, only when
- * it is present, folds the coordinator's `Team` calls into one-line chips and shows team events
- * as dividers at their time (`vlist/team-conversation-transform.ts`). The session page provides
- * nothing, so its list builds exactly as before.
+ * Team mode of the coordinator conversation: an opt-in context `TeamSessionProvider` provides on
+ * the coordinator's own session page. The message list reads it and, only when it is present,
+ * folds the coordinator's `Team` calls into one-line chips and shows team events as dividers at
+ * their time (`vlist/team-conversation-transform.ts`). Every other session provides nothing, so
+ * its list builds exactly as before.
  *
  * Zero-dependency on purpose: the team components import this, never the lazily loaded vlist.
  */

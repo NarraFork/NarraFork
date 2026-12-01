@@ -444,6 +444,20 @@ describe("release workflow safety", () => {
 		expect(
 			release.jobs.build?.steps?.find((step) => step.name === "Strict target build")?.run,
 		).toContain("--release-ci");
+		// The embedded local executor is built with the published executor's toolchain.
+		const helpers = Bun.YAML.parse(
+			readFileSync(join(root, ".github/workflows/helpers-release.yml"), "utf8"),
+		) as Workflow;
+		const goSetup = (job: Job | undefined) =>
+			job?.steps?.find((step) => step.uses?.startsWith("actions/setup-go@"));
+		const releaseGo = goSetup(release.jobs.build);
+		const buildSteps = release.jobs.build?.steps ?? [];
+		expect(releaseGo?.uses).toBe(goSetup(helpers.jobs.build)?.uses);
+		expect(releaseGo?.with).toEqual(goSetup(helpers.jobs.build)?.with);
+		expect(releaseGo?.with).toMatchObject({ "check-latest": false, cache: false });
+		expect(buildSteps.indexOf(releaseGo as Step)).toBeLessThan(
+			buildSteps.findIndex((step) => step.name === "Strict target build"),
+		);
 		const smoke = release.jobs.smoke?.steps?.find(
 			(step) => step.name === "Run the downloaded binary on its native platform",
 		);

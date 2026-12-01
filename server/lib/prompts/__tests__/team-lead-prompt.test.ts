@@ -72,7 +72,7 @@ describe("team lead prompt", () => {
 			url: "https://github.com/acme/app/pull/7",
 		};
 		expect(pullRequestMergedNote("en", { ...base, by: "alice", method: "squash" })).toBe(
-			'"Parse the CSV" was merged into main through pull request #7\nalice merged it from the team page: work item w1 (team/csv), https://github.com/acme/app/pull/7. Its worktree can be cleaned up with Team cleanup (a person approves it).',
+			'"Parse the CSV" was merged into main through pull request #7\nalice merged it from the team panels: work item w1 (team/csv), https://github.com/acme/app/pull/7. Its worktree can be cleaned up with Team cleanup (a person approves it).',
 		);
 		expect(pullRequestMergedNote("zh-CN", { ...base, by: null, method: null })).toContain(
 			"有人在 GitHub 上合并了工作项 w1",

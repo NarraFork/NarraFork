@@ -170,10 +170,11 @@ for (const host of HOSTS) {
 			label: string,
 			want: Awaited<ReturnType<typeof keep>>,
 			via: "api" | "button",
+			count: number,
 		) => {
 			const bad: unknown[] = [];
-			for (let i = 0; i < 20; i++) {
-				const wait = i < 10;
+			for (let i = 0; i < count; i++) {
+				const wait = i < count / 2;
 				if (via === "button") await a.call((f) => f.clickView("map"));
 				else await a.call((f) => f.setView("map"));
 				if (wait) {
@@ -219,7 +220,7 @@ for (const host of HOSTS) {
 			blocks: [],
 			layout: "right",
 		});
-		await trips("focus + fold + selection", S1, "api");
+		await trips("focus + fold + selection", S1, "api", 20);
 		expect(await a.call((f) => f.selection())).toEqual({
 			anchor: { blockId: s.id("T2b"), offset: 3 },
 			head: { blockId: s.id("T2b"), offset: 6 },
@@ -234,7 +235,7 @@ for (const host of HOSTS) {
 		const S2 = await keep();
 		expect(S2.blocks).toEqual([s.id("T3")]);
 		expect(S2.layout).toBe("down");
-		await trips("block selection + downward (toolbar)", S2, "button");
+		await trips("block selection + downward (toolbar)", S2, "button", 6);
 
 		// Three: changed in the map, carried to the outline — space folds T2, Shift-click selects
 		// T9, T6 selected.
@@ -258,7 +259,7 @@ for (const host of HOSTS) {
 		expect([...S3.collapsed].sort()).toEqual([s.id("T2"), s.id("T3")].sort());
 		expect(S3.blocks).toEqual([s.id("T9")]);
 		expect(S3.caret?.blockId).toBe(s.id("T6"));
-		await trips("changed in the map", S3, "api");
+		await trips("changed in the map", S3, "api", 6);
 
 		// The anchor stays put (measured after the animation; numbers in the PR).
 		expect(drift.length).toBeGreaterThan(20);

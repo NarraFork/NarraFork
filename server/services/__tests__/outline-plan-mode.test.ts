@@ -31,6 +31,7 @@ import { outlineStore } from "../outline/store";
 import { type OutlineOp, writeOutline } from "../outline/write";
 import {
 	cancelOutlinePlanMode,
+	DECIDED_ELSEWHERE_WAIT,
 	decideOutlinePlanRequest,
 	enterOutlinePlanMode,
 	outlinePlanCycle,
@@ -43,6 +44,9 @@ import { taskSourceForNarrator } from "../task-source";
 import { captureWorkerRejection } from "./narrator-worker-fixture";
 
 const NOW = "2026-11-04T00:00:00.000Z";
+// A request that left the waiting set is polled for its persisted decision; a short interval
+// keeps the "nothing was persisted" cases from waiting out the production 500ms window.
+DECIDED_ELSEWHERE_WAIT.intervalMs = 5;
 
 beforeEach(() => {
 	settings.outline.enabled = true;

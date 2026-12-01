@@ -643,7 +643,6 @@ function applyFolderPatch(
 	if (patch.title !== undefined) next.title = patch.title.trim();
 	if (patch.icon !== undefined) next.folderIcon = patch.icon ?? undefined;
 	if (patch.color !== undefined) next.folderColor = patch.color ?? undefined;
-	if (patch.previewCount !== undefined) next.folderPreviewCount = patch.previewCount ?? undefined;
 	return next;
 }
 
@@ -1401,6 +1400,16 @@ export function useRecentTabs() {
 					() => api.updateRecentTabFolder(folderId, patch),
 					(current) => current.map((tab) => applyFolderPatch(tab, folderId, patch)),
 				).then(() => undefined),
+			[runFolderMutation],
+		),
+		/** Wrap one loose session tab in a new folder; resolves to the folder's id. */
+		createFolder: useCallback(
+			async (targetKey: string, title: string): Promise<string | undefined> => {
+				const result = await runFolderMutation(() =>
+					api.createRecentTabFolder({ targetKey, title }),
+				);
+				return (result as { folderId?: string }).folderId;
+			},
 			[runFolderMutation],
 		),
 		dissolveFolder: useCallback(

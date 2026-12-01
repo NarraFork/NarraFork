@@ -96,9 +96,11 @@ export const teamsApi = {
 		teamId: string,
 		column: TeamBoardColumn,
 		cursor?: string,
+		/** `ready` of `review` only: the items to accept (等你处理). */
+		state?: "ready",
 	) =>
 		request<TeamBoardColumnPage>(
-			`${teamBase(projectId, teamId)}/board${query({ column, cursor })}`,
+			`${teamBase(projectId, teamId)}/board${query({ column, cursor, state })}`,
 		),
 	getTeamActivity: (projectId: string, teamId: string, cursor?: string) =>
 		request<TeamActivityPage>(`${teamBase(projectId, teamId)}/events${query({ cursor })}`),
