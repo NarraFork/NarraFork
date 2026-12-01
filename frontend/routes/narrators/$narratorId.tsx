@@ -452,9 +452,12 @@ function NarratorDetailPage() {
 		});
 	}, [navigate, narratorId, location.hash]);
 	// A phone has no dock to lay the column out in: the badge opens the team drawers instead.
+	// Dropped only once the session has been read: a coordinator that cannot be read keeps the
+	// parameters for the fallback (its wording and the way back to `project`).
+	const narratorRead = !!narrator && !narratorError;
 	useEffect(() => {
-		if (teamOpenRequest && isMobile) dropTeamOpenRequest();
-	}, [teamOpenRequest, isMobile, dropTeamOpenRequest]);
+		if (teamOpenRequest && isMobile && narratorRead) dropTeamOpenRequest();
+	}, [teamOpenRequest, isMobile, narratorRead, dropTeamOpenRequest]);
 
 	// Mobile drawer: auto-close when the last terminal exits
 	const handleTerminalExit = useCallback(() => {

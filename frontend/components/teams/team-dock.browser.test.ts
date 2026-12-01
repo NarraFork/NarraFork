@@ -651,6 +651,18 @@ test("a team link to a coordinator that is gone or unreadable leads back to its 
 	await gone.page.waitForSelector("[data-testid=project-page]", { timeout: 30_000 });
 	expect(gone.errors).toEqual([]);
 
+	// On a phone too: the page drops `?team=open` only once the session has been read, so the
+	// fallback still has its wording and its project.
+	const phone = await open(`/projects/${projectId}/teams/gone-team-${generateId(8)}`, {
+		phone: true,
+	});
+	await phone.page.waitForSelector(fallback, { timeout: 30_000 });
+	expect(await phone.page.$eval(fallback, (element) => element.textContent)).toContain(
+		"Back to the project",
+	);
+	expect(new URL(phone.page.url()).searchParams.get("project")).toBe(projectId);
+	expect(phone.errors).toEqual([]);
+
 	// Unreadable: the session read is refused (the fixture's user is an admin, so the refusal is
 	// the server's answer as it reaches the page).
 	const page = await (await browser.createBrowserContext()).newPage();
