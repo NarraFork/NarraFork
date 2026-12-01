@@ -79,9 +79,7 @@ test("the row fits at 360 px in light and dark, read-only and openable", async (
 		await page.setViewport({ width: 360, height: 640 });
 		for (const scheme of ["light", "dark"])
 			for (const canOpen of [false, true]) {
-				await page.goto(`${server.url.origin}/?scheme=${scheme}&canOpen=${canOpen ? 1 : 0}`, {
-					waitUntil: "networkidle0",
-				});
+				await page.goto(`${server.url.origin}/?scheme=${scheme}&canOpen=${canOpen ? 1 : 0}`);
 				await page.waitForSelector('[data-testid="subagent-terminal-row"]');
 				const report = await page.evaluate(() =>
 					(window as unknown as FixtureWindow).fixture.overflowReport(),
