@@ -471,6 +471,54 @@ describe("request attribution", () => {
 	});
 });
 
+describe("subagent tool_started snapshot ownership", () => {
+	test("the child's own snapshot carries the full input so a mid-turn window can rebuild the card", async () => {
+		clearStreamingSnapshot(SUBAGENT_NARRATOR_ID);
+		clearStreamingSnapshot(PARENT_NARRATOR_ID);
+		const ctx = makeSubagentContext();
+		await processEvent(
+			{
+				type: "tool_call",
+				toolUseId: "read-args",
+				toolName: "Read",
+				input: { file_path: "stage_amount.go", offset: 1, limit: 210 },
+			},
+			ctx,
+		);
+		// issue #743: a window opened after this frame has gone by can only recover the
+		// arguments from the child's own snapshot.
+		const self = getStreamingSnapshot(SUBAGENT_NARRATOR_ID)?.toolChunks.get("read-args");
+		expect(self?.input).toEqual({ file_path: "stage_amount.go", offset: 1, limit: 210 });
+		expect(self?.started).toBe(true);
+		// The child's copy is a TOP-LEVEL row for its own page, so it must not inherit
+		// the parent routing fields.
+		expect(self).not.toHaveProperty("parentToolUseId");
+		expect(self).not.toHaveProperty("subagentNarratorId");
+		// The parent's copy stays a one-line activity row: no input payload there.
+		const parent = getStreamingSnapshot(PARENT_NARRATOR_ID)?.toolChunks.get("read-args");
+		expect(parent).toBeDefined();
+		expect(parent).not.toHaveProperty("input");
+	});
+
+	test("a main-narrator call keeps exactly one snapshot entry", async () => {
+		clearStreamingSnapshot(PARENT_NARRATOR_ID);
+		const ctx = makeMainContext();
+		await processEvent(
+			{
+				type: "tool_call",
+				toolUseId: "main-read",
+				toolName: "Read",
+				input: { file_path: "component.tsx" },
+			},
+			ctx,
+		);
+		expect(getStreamingSnapshot(PARENT_NARRATOR_ID)?.toolChunks.get("main-read")?.input).toEqual({
+			file_path: "component.tsx",
+		});
+		expect(getStreamingSnapshot(SUBAGENT_NARRATOR_ID)).toBeUndefined();
+	});
+});
+
 function makeSubagentContext(): EventHandlerContext {
 	return {
 		narratorId: SUBAGENT_NARRATOR_ID,

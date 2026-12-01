@@ -93,6 +93,7 @@
 	},
 	"historyCleared": "历史已清理",
 	"toolDetailsCleared": "工具调用详情已清理",
+	"toolSummaryUnavailable": "未获取到调用参数",
 	"modelTraceReturn": "返回",
 	"modelTraceSampling": "采样中…",
 	"modelTraceRetry": "重试",
