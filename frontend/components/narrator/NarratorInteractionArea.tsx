@@ -54,8 +54,6 @@ export interface NarratorInteractionAreaProps {
 	 * an editable box and send button would only invite a failed send.
 	 */
 	readOnly?: boolean;
-	/** Replaces the read-only notice's text (the team page's 「你是只读成员」). */
-	readOnlyNotice?: string;
 
 	// ── Attachments ──
 	// imagePreviewUrls, formatFileSize and openImageViewer are no longer passed in:
@@ -184,7 +182,7 @@ function ModelTraceInteraction({
 }
 
 /** Stands where the composer would be for a viewer without write access to the session. */
-function ReadOnlyComposerNotice({ text }: { text?: string }) {
+function ReadOnlyComposerNotice() {
 	const { t } = useTranslation("narrator");
 	return (
 		<Box
@@ -202,7 +200,7 @@ function ReadOnlyComposerNotice({ text }: { text?: string }) {
 			<Group gap={6} wrap="nowrap">
 				<IconLock size={14} aria-hidden style={{ flexShrink: 0 }} />
 				<Text size="sm" c="dimmed">
-					{text ?? t("composerReadOnly")}
+					{t("composerReadOnly")}
 				</Text>
 			</Group>
 		</Box>
@@ -332,7 +330,7 @@ function NarratorEditableInteractionArea(props: NarratorInteractionAreaProps) {
 			<UploadProgressBar sendingState={props.sendingState} cancelSending={props.cancelSending} />
 			{/* Input */}
 			{props.common.isWorkspacePreview ? null : props.readOnly ? (
-				<ReadOnlyComposerNotice text={props.readOnlyNotice} />
+				<ReadOnlyComposerNotice />
 			) : (
 				<NarratorComposerRow
 					{...props.composerRowProps}

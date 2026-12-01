@@ -1,7 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { MantineProvider } from "@mantine/core";
 import type { CommunicationScope } from "@shared/narrator-communication";
-import type { TeamPageSummary } from "@shared/project-teams";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as router from "@tanstack/react-router";
 import type { IDockviewPanelProps } from "dockview-react";
@@ -10,7 +9,6 @@ import { parseHTML } from "linkedom";
 import { act, type ReactNode, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
-import { teamKeys } from "../../hooks/useTeams";
 import enNarrator from "../../locales/en/narrator.json";
 import enProjects from "../../locales/en/projects.json";
 import zhNarrator from "../../locales/zh-CN/narrator.json";
@@ -56,7 +54,9 @@ const { workspacePanelComponents } = await import("./workspace/panels");
 const { createWorkspaceDockStore, WorkspaceDockProvider } = await import(
 	"./workspace/workspace-dock"
 );
-const { TeamHeader } = await import("../teams/TeamHeader");
+const { createTeamHighlightStore, TeamSessionContext } = await import(
+	"../teams/team-session-context"
+);
 
 let root: Root;
 let client: QueryClient;
@@ -282,52 +282,54 @@ describe("communication topology hosts", () => {
 		expect(subscriptions).toBe(0);
 	});
 
-	for (const [access, phone, locale, title] of [
-		["write", false, "en", enNarrator.communicationTitle],
-		["read", true, "zh-CN", zhNarrator.communicationTitle],
-	] as const) {
-		test(`team ${access} opens team scope from the menu and releases it on session navigation`, async () => {
+	// The team scope (the retired team page's topology) lives on the coordinator's own session:
+	// its dock panel and its phone drawer show the whole team.
+	const coordinatorTeam = {
+		projectId: "project",
+		teamId: "team",
+		highlight: createTeamHighlightStore(),
+	};
+
+	test("the coordinator's dock panel opens team scope; its sessions open beside it", async () => {
+		const Adapter = narratorDockComponents.communication;
+		await render(
+			<NarratorDockProvider narratorId="team">
+				<TeamSessionContext.Provider value={coordinatorTeam}>
+					<Adapter {...dockProps({ panelType: "communication", narratorId: "team" })} />
+				</TeamSessionContext.Provider>
+			</NarratorDockProvider>,
+		);
+		expect(scopes.at(-1)).toEqual({ kind: "team", projectId: "project", teamId: "team" });
+		expect(subscriptions).toBe(1);
+		// A session opens in the dock (`openSubagentPanel`), the page stays.
+		const before = navigate.mock.calls.length;
+		await click("[data-topology]");
+		expect(navigate.mock.calls.length).toBe(before);
+	});
+
+	for (const locale of ["en", "zh-CN"] as const) {
+		test(`${locale}: the coordinator's phone drawer opens team scope and releases it on navigation`, async () => {
 			await i18n.changeLanguage(locale);
-			const openSession = mock(() => {});
-			client.setQueryData(teamKeys.members("team"), { members: [] });
-			const summary: TeamPageSummary = {
-				teamId: "team",
-				access,
-				coordinatorStatus: "idle",
-				coordinatorMessageCount: 0,
-				coordinatorStopReason: null,
-				runningAgents: [],
-				runningCount: 0,
-				pendingApprovalCount: access === "write" ? 0 : null,
-				columnCounts: { queued: 0, in_progress: 0, review: 0, done: 0, cancelled: 0 },
-				lastEventId: null,
-				lastEventAt: null,
-			};
+			const close = mock(() => {});
 			await render(
-				<TeamHeader
-					projectId="project"
-					teamId="team"
-					projectName="Project"
-					title="Team"
-					summary={summary}
-					status={null}
-					phone={phone}
-					onBack={() => {}}
-					onOpenSession={openSession}
-				/>,
+				<TeamSessionContext.Provider value={coordinatorTeam}>
+					<MobileToolPanelHost kind="communication" narratorId="team" onClose={close} />
+				</TeamSessionContext.Provider>,
 			);
-			expect(subscriptions).toBe(0);
-			await click('[data-testid="team-more-menu"]');
-			const entry = '[role="menuitem"][data-testid="team-communication-button"]';
-			expect(document.querySelector(entry)?.textContent).toBe(title);
-			expect(subscriptions).toBe(0);
-			await click(entry);
 			expect(scopes.at(-1)).toEqual({ kind: "team", projectId: "project", teamId: "team" });
 			expect(subscriptions).toBe(1);
 			await click("[data-topology]");
-			expect(openSession).toHaveBeenCalledWith("target");
+			expect(close).toHaveBeenCalledTimes(1);
+			expect(navigate).toHaveBeenCalledWith({
+				to: "/narrators/$narratorId",
+				params: { narratorId: "target" },
+			});
+			await render(
+				<TeamSessionContext.Provider value={coordinatorTeam}>
+					<MobileToolPanelHost kind={null} narratorId="team" onClose={close} />
+				</TeamSessionContext.Provider>,
+			);
 			expect(subscriptions).toBe(0);
-			expect(document.querySelector("[data-topology]")).toBeNull();
 		});
 	}
 });

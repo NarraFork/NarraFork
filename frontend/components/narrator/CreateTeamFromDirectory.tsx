@@ -4,7 +4,8 @@
  *
  * Submitting resolves the directory to its project with `create: true` (the project of a git
  * repository that has none is made, as a session started there would make it), then calls the
- * team route (`POST /api/projects/:projectId/teams`) and opens the team page. Loaded only once
+ * team route (`POST /api/projects/:projectId/teams`) and opens the coordinator's session with
+ * its team column (`teamSessionLocation`). Loaded only once
  * the user switches to the team option, so the dialog's session path never pulls in the router.
  */
 import { Alert, Button, Group, Stack, Text } from "@mantine/core";
@@ -35,9 +36,9 @@ export interface CreateTeamFromDirectoryProps {
 	cwd: string;
 	eligibility: TeamStartEligibility;
 	onCancel: () => void;
-	/** Called after the team exists, before the team page opens (the dialog closes itself). */
+	/** Called after the team exists, before its session opens (the dialog closes itself). */
 	onDone: () => void;
-	/** Replaces opening the team page, e.g. in a fixture without a router. */
+	/** Replaces opening the team's session, e.g. in a fixture without a router. */
 	onTeamCreated?: (team: TeamDetail) => void;
 }
 

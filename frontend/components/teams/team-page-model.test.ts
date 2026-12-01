@@ -26,14 +26,12 @@ import {
 import {
 	ATTENTION_SHOWN,
 	attentionEntries,
-	attentionFolds,
 	attentionView,
 	audienceNotes,
 	boardSignature,
 	cappedCount,
 	chunkIds,
 	conflictReasonFiles,
-	coordinatorLine,
 	currentPullRequest,
 	diffLineKind,
 	eventLabelKey,
@@ -69,7 +67,6 @@ import {
 	summarySignature,
 	teamPageMode,
 	teamPinTitle,
-	teamWorkspaceLayout,
 	workGroups,
 } from "./team-page-model";
 
@@ -425,7 +422,7 @@ describe("starting and wrap-up", () => {
 	});
 });
 
-describe("drawer and layout rules", () => {
+describe("drawer rules", () => {
 	test("a return needs a reason of at most 2000 characters", () => {
 		expect(returnReason("  fix the time zone  ")).toBe("fix the time zone");
 		expect(returnReason("   ")).toBeNull();
@@ -438,21 +435,9 @@ describe("drawer and layout rules", () => {
 		expect(diffLineKind("-removed")).toBe("del");
 		expect(diffLineKind(" same")).toBe("context");
 	});
-	test("two columns when the frame has room, tabs otherwise; capped counts", () => {
-		expect(teamWorkspaceLayout(390)).toBe("tabs");
-		expect(teamWorkspaceLayout(800)).toBe("tabs");
-		expect(teamWorkspaceLayout(1190)).toBe("split");
+	test("capped counts", () => {
 		expect(cappedCount(51, 50)).toBe("50+");
 		expect(cappedCount(3, 50)).toBe("3");
-	});
-	test("等你处理 folds to its title line only on a short tabs frame (a landscape phone)", () => {
-		expect(attentionFolds("tabs", 300)).toBe(true);
-		expect(attentionFolds("tabs", 559)).toBe(true);
-		expect(attentionFolds("tabs", 560)).toBe(false);
-		expect(attentionFolds("tabs", 780)).toBe(false);
-		// Not measured yet, or two columns: never folded.
-		expect(attentionFolds("tabs", 0)).toBe(false);
-		expect(attentionFolds("split", 300)).toBe(false);
 	});
 });
 
@@ -825,60 +810,6 @@ describe("review findings", () => {
 		expect(findingsNeedToggle("a\nb\nc")).toBe(false);
 		expect(findingsNeedToggle("a\nb\nc\nd")).toBe(true);
 		expect(findingsNeedToggle("x".repeat(141))).toBe(true);
-	});
-});
-
-describe("the coordinator's line", () => {
-	const base = {
-		teamId: "lead",
-		coordinatorStatus: "working",
-		runningAgents: [] as { id: string; title: string | null; status: string }[],
-		runningCount: 0,
-	};
-	const agent = (id: string) => ({ id, title: null, status: "working" });
-	test("the other running sessions; a lower bound when the list was cut", () => {
-		expect(
-			coordinatorLine({
-				...base,
-				runningAgents: [agent("lead"), agent("w1"), agent("w2")],
-				runningCount: 3,
-			}),
-		).toEqual({ kind: "running", count: 2, more: false });
-		// One listed, more beyond it: at least two.
-		expect(coordinatorLine({ ...base, runningAgents: [agent("w1")], runningCount: 2 })).toEqual({
-			kind: "running",
-			count: 2,
-			more: true,
-		});
-		// The full list (the coordinator and 19 others) and one past it: 20+.
-		const full = [agent("lead"), ...Array.from({ length: 19 }, (_, i) => agent(`w${i}`))];
-		expect(coordinatorLine({ ...base, runningAgents: full, runningCount: 21 })).toEqual({
-			kind: "running",
-			count: 20,
-			more: true,
-		});
-	});
-	test("a list cut down to the coordinator: 1+, never 0+", () => {
-		expect(coordinatorLine({ ...base, runningAgents: [agent("lead")], runningCount: 2 })).toEqual({
-			kind: "running",
-			count: 1,
-			more: true,
-		});
-	});
-	test("nothing else running: the coordinator's own state", () => {
-		expect(coordinatorLine({ ...base, runningAgents: [agent("lead")], runningCount: 1 })).toEqual({
-			kind: "status",
-			status: "working",
-		});
-		expect(coordinatorLine({ ...base, coordinatorStatus: "waiting" })).toEqual({
-			kind: "status",
-			status: "waiting",
-		});
-		expect(coordinatorLine({ ...base, coordinatorStatus: "archived" }).kind).toBe("status");
-		expect(coordinatorLine({ ...base, coordinatorStatus: "something" })).toEqual({
-			kind: "status",
-			status: "idle",
-		});
 	});
 });
 

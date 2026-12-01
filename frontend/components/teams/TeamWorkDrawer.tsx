@@ -783,7 +783,7 @@ function ReturnBar({
 /**
  * A work item's detail: its badges and title, the scrolling body (branch, worker, dependencies,
  * changed files, review rounds, timeline) and the fixed 退回 / 合并 bar. Hosted by the drawer
- * (the team page, a phone) and by the coordinator session's `team-item` dock panel.
+ * (a phone) and by the coordinator session's `team-item` dock panel.
  */
 export function TeamWorkItemView({
 	projectId,
@@ -955,7 +955,7 @@ export function TeamWorkItemView({
 	);
 }
 
-/** The work item in a drawer on the right (the team page; on a phone, full width). */
+/** The work item in a drawer on the right (on a phone, full width). */
 export function TeamWorkDrawer({
 	projectId,
 	teamId,
