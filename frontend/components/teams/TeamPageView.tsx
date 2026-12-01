@@ -19,6 +19,7 @@ import {
 	useTeam,
 	useTeamApprovals,
 	useTeamBoardColumn,
+	useTeamReadyItems,
 	useTeamSummary,
 	useTeamWorkStats,
 } from "@frontend/hooks/useTeams";
@@ -46,6 +47,7 @@ import {
 	teamPageMode,
 	teamPinTitle,
 	unfinishedCount,
+	withReadyItems,
 	workGroups,
 } from "./team-page-model";
 
@@ -84,6 +86,8 @@ export function TeamPageView({
 	const inProgress = useTeamBoardColumn(projectId, teamId, "in_progress");
 	const review = useTeamBoardColumn(projectId, teamId, "review");
 	const columns = [queued, inProgress, review];
+	// The ready items on their own (members): the review column's first page may not reach them.
+	const ready = useTeamReadyItems(projectId, teamId, member);
 	const items: TeamBoardItem[] = useMemo(
 		() =>
 			[queued.data, inProgress.data, review.data].flatMap(
@@ -143,7 +147,12 @@ export function TeamPageView({
 		);
 
 	const pendingCalls = member ? (approvals.data?.approvals ?? []) : [];
-	const entries = attentionEntries({ member, approvals: pendingCalls, items });
+	const readyItems = ready.data?.pages.flatMap((page) => page.items) ?? [];
+	const entries = attentionEntries({
+		member,
+		approvals: pendingCalls,
+		items: withReadyItems(items, readyItems),
+	});
 	const groups = workGroups(
 		items,
 		pendingCalls,
@@ -209,7 +218,7 @@ export function TeamPageView({
 						projectId={projectId}
 						base={base}
 						stats={stats.stats}
-						more={approvals.data?.more ?? false}
+						more={(approvals.data?.more ?? false) || !!ready.hasNextPage}
 						unscanned={approvals.data?.unscanned ?? false}
 						onOpenCoordinatorSession={onOpenCoordinatorSession}
 						onHover={setHighlightId}

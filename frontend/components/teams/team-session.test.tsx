@@ -49,7 +49,16 @@ const TestPopover = Object.assign(
 	),
 	{
 		Target: ({ children }: PropsWithChildren) => <>{children}</>,
-		Dropdown: ({ children }: PropsWithChildren) => <div data-popover-dropdown>{children}</div>,
+		Dropdown: ({
+			children,
+			mah,
+			style,
+			"data-testid": testId,
+		}: PropsWithChildren<{ mah?: string; style?: object; "data-testid"?: string }>) => (
+			<div data-popover-dropdown data-testid={testId} data-mah={mah} style={style}>
+				{children}
+			</div>
+		),
 	},
 );
 mock.module("@mantine/core", () => ({ ...originalMantine, Popover: TestPopover }));
@@ -62,6 +71,7 @@ const { NarratorTeamBadge, useNarratorTeamBadge } = await import(
 );
 const { TeamSessionProvider } = await import("./TeamSessionProvider");
 const { attentionCardLayout, TEAM_ATTENTION_ROW_MIN_WIDTH } = await import("./TeamAttention");
+const { withReadyItems } = await import("./team-page-model");
 const {
 	TeamActivityPanelContent,
 	TeamAttentionPanelContent,
@@ -477,8 +487,9 @@ describe("team panels read only while visible", () => {
 		await act(async () => show(true));
 		await until(() => (calls.item ?? 0) > 0 && (calls.activity ?? 0) > 0, "reads");
 		await settle(60);
-		// Three open columns shared by 等你处理 and 工作, the pending calls once (a member).
-		expect(calls.board).toBe(3);
+		// Three open columns shared by 等你处理 and 工作, plus 等你处理's ready-only read (a member),
+		// and the pending calls once.
+		expect(calls.board).toBe(4);
 		expect(calls.approvals).toBe(1);
 		expect(calls.activity).toBe(1);
 		expect(calls.item).toBe(1);
@@ -841,5 +852,94 @@ describe("a team that failed to load says so", () => {
 		).toBe("true");
 		expect(document.body.textContent).toContain("Teams are not available on this server.");
 		expect(document.querySelector("[data-testid=team-load-retry]")).toBeNull();
+	});
+});
+
+describe("等你处理 counts every ready item the badge counts", () => {
+	test("withReadyItems adds the ready rows the board pages did not reach, once", () => {
+		const a = boardItem({ id: "a", state: "in_review" });
+		const b = boardItem({ id: "b" });
+		const c = boardItem({ id: "c" });
+		expect(withReadyItems([a, b], [b, c]).map((item) => item.id)).toEqual(["a", "b", "c"]);
+		expect(withReadyItems([a], []).map((item) => item.id)).toEqual(["a"]);
+	});
+
+	test("50 older in-review items and 1 newer ready one: a merge card, not the empty line", async () => {
+		stubTeamApi();
+		const states: string[] = [];
+		const reviewing = Array.from({ length: 50 }, (_, index) =>
+			boardItem({ id: `r${index}`, title: `Review ${index}`, state: "in_review" }),
+		);
+		Object.assign(api, {
+			getTeamBoardColumn: (
+				_p: string,
+				_t: string,
+				column: string,
+				_cursor?: string,
+				state?: string,
+			) => {
+				states.push(`${column}:${state ?? "*"}`);
+				if (column === "review" && state === "ready")
+					return Promise.resolve({
+						column,
+						items: [boardItem({ id: "ready-1" })],
+						nextCursor: null,
+					});
+				if (column === "review")
+					return Promise.resolve({ column, items: reviewing, nextCursor: "more" });
+				return Promise.resolve({ column, items: [], nextCursor: null });
+			},
+		});
+		await mount(
+			<TeamContext state={summary({ pendingApprovalCount: 0, readyItemCount: 1 })}>
+				<TeamAttentionPanelContent visible onOpenItem={() => {}} />
+			</TeamContext>,
+		);
+		await until(
+			() => !!document.querySelector("[data-testid=team-attention-card][data-kind=merge]"),
+			"merge card",
+		);
+		expect(document.querySelector("[data-testid=team-panel-empty]")).toBeNull();
+		expect(
+			document
+				.querySelector("[data-testid=team-attention-card][data-kind=merge]")
+				?.getAttribute("data-item-id"),
+		).toBe("ready-1");
+		expect(states).toContain("review:ready");
+	});
+});
+
+describe("the popover with many running sessions", () => {
+	test("the session list scrolls in its own box; the actions stay outside it", async () => {
+		const agents = Array.from({ length: 20 }, (_, index) => ({
+			id: `w${index}`,
+			title: `Worker ${index}`,
+			status: "working",
+		})) as TeamPageSummary["runningAgents"];
+		stubTeamApi();
+		await mount(
+			<TeamContext state={summary({ runningAgents: agents, runningCount: 30 })}>
+				<BadgeHarness onOpenPanel={() => {}} />
+			</TeamContext>,
+		);
+		await act(async () =>
+			(
+				document.querySelector("[data-testid=narrator-team-badge]") as unknown as HTMLElement
+			).click(),
+		);
+		await until(() => !!document.querySelector("[data-testid=team-running-list]"), "list");
+		const list = document.querySelector("[data-testid=team-running-list]") as Element;
+		expect(list.querySelectorAll("[data-testid=team-running-session]")).toHaveLength(20);
+		expect(list.outerHTML).toContain("25dvh");
+		for (const id of ["team-pause-all", "team-settings", "team-disband", "team-project-page"]) {
+			const action = document.querySelector(`[data-testid=${id}]`);
+			expect(action).not.toBeNull();
+			expect(list.contains(action)).toBe(false);
+		}
+		// The dropdown itself never grows past the viewport: capped, and it scrolls past the cap.
+		const dropdown = document.querySelector("[data-testid=team-badge-dropdown]");
+		expect(dropdown?.getAttribute("data-mah")).toBe("70dvh");
+		expect(dropdown?.getAttribute("style")).toContain("overflow-y");
+		expect(document.body.textContent).toContain("+10");
 	});
 });

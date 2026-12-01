@@ -421,6 +421,21 @@ export function attentionEntries(input: {
 	return entries;
 }
 
+/**
+ * The items 等你处理 works from: the open board rows read, plus the ready items read on their
+ * own (`?column=review&state=ready`) that the review column's oldest-first pages did not reach
+ * yet. Without them a newer ready item behind 50 older in-review ones would make 等你处理 say
+ * nothing waits while the badge counts it.
+ */
+export function withReadyItems(
+	items: readonly TeamBoardItem[],
+	ready: readonly TeamBoardItem[],
+): TeamBoardItem[] {
+	if (ready.length === 0) return [...items];
+	const seen = new Set(items.map((item) => item.id));
+	return [...items, ...ready.filter((item) => !seen.has(item.id))];
+}
+
 /** Cards 「等你处理」 shows before 「还有 N 条」. */
 export const ATTENTION_SHOWN = 3;
 

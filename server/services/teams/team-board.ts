@@ -709,7 +709,13 @@ export async function readTeamBoardColumn(
 	teamId: string,
 	principal: NarratorPrincipal,
 	projectId: string,
-	options: { column: TeamBoardColumn; limit: number; cursor?: string },
+	options: {
+		column: TeamBoardColumn;
+		limit: number;
+		cursor?: string;
+		/** One state of the column (`ready` of `review`): the same `(team_id, state, id)` range. */
+		state?: TeamBoardItem["state"];
+	},
 ): Promise<TeamBoardColumnPage> {
 	const { team, coordinator, access } = await loadTeamForAccess(
 		teamId,
@@ -717,7 +723,10 @@ export async function readTeamBoardColumn(
 		"read",
 		projectId,
 	);
-	const states = [...TEAM_BOARD_COLUMN_STATES[options.column]];
+	const columnStates = TEAM_BOARD_COLUMN_STATES[options.column];
+	if (options.state && !columnStates.includes(options.state))
+		throw new ValidationError(`${options.state} is not a state of the ${options.column} column`);
+	const states = options.state ? [options.state] : [...columnStates];
 	const finished = boardColumnIsFinished(options.column);
 	const sortColumn = finished ? teamWorkItems.updatedAt : teamWorkItems.createdAt;
 	const after = decodeCursor(options.cursor);

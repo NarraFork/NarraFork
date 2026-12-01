@@ -243,7 +243,14 @@ function TeamBadgePopover({
 						</Badge>
 					</UnstyledButton>
 				</Popover.Target>
-				<Popover.Dropdown p="sm">
+				{/* Never past the viewport: the running list scrolls on its own, and should the
+				    rest still not fit (a very short window) the dropdown scrolls as a whole. */}
+				<Popover.Dropdown
+					p="sm"
+					mah="70dvh"
+					style={{ overflowY: "auto" }}
+					data-testid="team-badge-dropdown"
+				>
 					{opened && (
 						<Suspense
 							fallback={

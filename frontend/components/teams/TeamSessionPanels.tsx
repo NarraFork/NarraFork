@@ -17,9 +17,20 @@ import {
 	useArchiveTeam,
 	useTeamApprovals,
 	useTeamBoardColumn,
+	useTeamReadyItems,
 	useTeamWorkStats,
 } from "@frontend/hooks/useTeams";
-import { Box, Button, Divider, Drawer, Group, Stack, Text, UnstyledButton } from "@mantine/core";
+import {
+	Box,
+	Button,
+	Divider,
+	Drawer,
+	Group,
+	ScrollArea,
+	Stack,
+	Text,
+	UnstyledButton,
+} from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import type { TeamBoardItem, TeamPageSummary, TeamPendingApproval } from "@shared/project-teams";
 import {
@@ -50,6 +61,7 @@ import {
 	teamPageMode,
 	teamPinTitle,
 	unfinishedCount,
+	withReadyItems,
 	workGroups,
 } from "./team-page-model";
 import { ATTENTION_TEXT, TABULAR } from "./team-page-ui";
@@ -237,10 +249,28 @@ export function TeamAttentionPanelContent({
 	const member = summary?.access === "write";
 	const board = useOpenBoard(projectId, teamId, visible && !!summary);
 	const pending = usePendingCalls(projectId, teamId, member, visible);
+	// The ready items on their own (members): the review column's first page may not reach them.
+	const ready = useTeamReadyItems(projectId, teamId, member && visible);
+	const readyItems = useMemo(
+		() => ready.data?.pages.flatMap((page) => page.items) ?? [],
+		[ready.data],
+	);
+	const items = useMemo(() => withReadyItems(board.items, readyItems), [board.items, readyItems]);
+	// Open rows' sizes share the work panel's read (same ids); the extra ready rows read apart.
 	const openIds = useMemo(() => board.items.map((item) => item.id), [board.items]);
-	const stats = useTeamWorkStats(projectId, teamId, visible ? openIds : NO_IDS);
-	const entries = attentionEntries({ member, approvals: pending.calls, items: board.items });
-	const settled = !!summary && !board.loading && !pending.loading;
+	const extraIds = useMemo(
+		() => items.slice(board.items.length).map((item) => item.id),
+		[items, board.items.length],
+	);
+	const openStats = useTeamWorkStats(projectId, teamId, visible ? openIds : NO_IDS);
+	const extraStats = useTeamWorkStats(projectId, teamId, visible ? extraIds : NO_IDS);
+	const stats = useMemo(
+		() => ({ ...extraStats.stats, ...openStats.stats }),
+		[openStats.stats, extraStats.stats],
+	);
+	const entries = attentionEntries({ member, approvals: pending.calls, items });
+	const settled =
+		!!summary && !board.loading && !pending.loading && !(member && visible && ready.isLoading);
 	useEffect(() => {
 		if (settled) onSettled?.();
 	}, [settled, onSettled]);
@@ -267,8 +297,8 @@ export function TeamAttentionPanelContent({
 				teamId={teamId}
 				projectId={projectId}
 				base={base}
-				stats={stats.stats}
-				more={pending.more}
+				stats={stats}
+				more={pending.more || !!ready.hasNextPage}
 				unscanned={pending.unscanned}
 				onHover={session.highlight.set}
 				onOpenItem={onOpenItem}
@@ -482,6 +512,8 @@ export function TeamMobilePanel({
 
 /** Running sessions the popover names before +N (the summary names at most 20). */
 const POPOVER_RUNNING_SHOWN = 20;
+/** The running list's own height: about six rows, less on a short screen. */
+export const RUNNING_LIST_MAX_HEIGHT = "min(200px, 25dvh)";
 
 function PanelButton({
 	icon,
@@ -659,25 +691,34 @@ export function TeamBadgePopoverContent({
 						{t("teams.page.running.none")}
 					</Text>
 				) : (
-					agents.map((agent) => (
-						<UnstyledButton
-							key={agent.id}
-							px={8}
-							py={4}
-							disabled={!onOpenSession}
-							onClick={() => {
-								onOpenSession?.(agent.id);
-								onClose();
-							}}
-							data-testid="team-running-session"
-							style={{ display: "flex", alignItems: "center", gap: 8, minHeight: 30 }}
-						>
-							<NarratorStatusIcon size={14} status={agent.status} />
-							<Text size="sm" truncate style={{ flex: 1, minWidth: 0 }}>
-								{agent.id === teamId ? t("teams.page.coordinator") : agent.title || agent.id}
-							</Text>
-						</UnstyledButton>
-					))
+					// Up to 20 sessions: the list scrolls in its own box so the actions under it (pause
+					// all, settings, disband) stay in view however many run.
+					<ScrollArea.Autosize
+						mah={RUNNING_LIST_MAX_HEIGHT}
+						type="auto"
+						offsetScrollbars
+						data-testid="team-running-list"
+					>
+						{agents.map((agent) => (
+							<UnstyledButton
+								key={agent.id}
+								px={8}
+								py={4}
+								disabled={!onOpenSession}
+								onClick={() => {
+									onOpenSession?.(agent.id);
+									onClose();
+								}}
+								data-testid="team-running-session"
+								style={{ display: "flex", alignItems: "center", gap: 8, minHeight: 30 }}
+							>
+								<NarratorStatusIcon size={14} status={agent.status} />
+								<Text size="sm" truncate style={{ flex: 1, minWidth: 0 }}>
+									{agent.id === teamId ? t("teams.page.coordinator") : agent.title || agent.id}
+								</Text>
+							</UnstyledButton>
+						))}
+					</ScrollArea.Autosize>
 				)}
 				{running > agents.length && (
 					<Text size="sm" c="dimmed" px={8} style={TABULAR}>

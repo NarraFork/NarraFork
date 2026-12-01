@@ -52,6 +52,8 @@ export const teamKeys = {
 	summary: (teamId: string) => ["teams", "page", teamId, "summary"] as const,
 	board: (teamId: string, column: TeamBoardColumn) =>
 		["teams", "page", teamId, "board", column] as const,
+	/** The ready items alone (under the board prefix: refetched with the board). */
+	ready: (teamId: string) => ["teams", "page", teamId, "board", "ready"] as const,
 	activity: (teamId: string) => ["teams", "page", teamId, "activity"] as const,
 	approvals: (teamId: string) => ["teams", "page", teamId, "approvals"] as const,
 	members: (teamId: string) => ["teams", "page", teamId, "members"] as const,
@@ -248,6 +250,23 @@ export function useTeamBoardColumn(
 		initialPageParam: undefined as string | undefined,
 		getNextPageParam: (page) => page.nextCursor ?? undefined,
 		enabled: open && !!projectId && !!teamId,
+		gcTime: TEAM_GC_TIME_MS,
+		refetchOnWindowFocus: false,
+	});
+}
+
+/**
+ * The items ready to accept, oldest first, a page of 50 (members' 等你处理): the review column
+ * holds in-review items too, so its oldest-first pages may not reach a newer ready item.
+ */
+export function useTeamReadyItems(projectId: string, teamId: string, enabled: boolean) {
+	return useInfiniteQuery({
+		queryKey: teamKeys.ready(teamId),
+		queryFn: ({ pageParam }) =>
+			api.getTeamBoardColumn(projectId, teamId, "review", pageParam, "ready"),
+		initialPageParam: undefined as string | undefined,
+		getNextPageParam: (page) => page.nextCursor ?? undefined,
+		enabled: enabled && !!projectId && !!teamId,
 		gcTime: TEAM_GC_TIME_MS,
 		refetchOnWindowFocus: false,
 	});
