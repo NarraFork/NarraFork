@@ -293,7 +293,9 @@ function isAbortError(err: unknown): boolean {
 const isSummaryProviderError = isProviderUnavailableError;
 
 /**
- * Broadcast a `summary_model_unavailable` event to all WS clients (debounced).
+ * Broadcast a `summary_model_unavailable` event to admin WS clients (debounced).
+ * Only admins can act on it (the picker sets the instance-wide summary model), and
+ * the raw provider error may echo another user's conversation input.
  * Lazy-imports narrator-ws to avoid circular dependency.
  */
 async function broadcastSummaryUnavailable(model: string, error?: string): Promise<void> {
@@ -301,8 +303,8 @@ async function broadcastSummaryUnavailable(model: string, error?: string): Promi
 	if (now - lastSummaryUnavailableBroadcast < SUMMARY_UNAVAILABLE_DEBOUNCE_MS) return;
 	lastSummaryUnavailableBroadcast = now;
 	try {
-		const { broadcastToAll } = await import("../../websocket/narrator-ws");
-		broadcastToAll({
+		const { broadcastToAdmins } = await import("../../websocket/narrator-ws");
+		broadcastToAdmins({
 			type: "summary_model_unavailable",
 			model,
 			error: error ?? "Provider not available",
@@ -313,7 +315,7 @@ async function broadcastSummaryUnavailable(model: string, error?: string): Promi
 }
 
 /**
- * Broadcast a `summary_model_error` event to all WS clients (debounced).
+ * Broadcast a `summary_model_error` event to admin WS clients (debounced).
  * Used for non-provider errors (API failures, auth errors, etc.) after retries are exhausted.
  */
 async function broadcastSummaryError(model: string, error: string): Promise<void> {
@@ -321,8 +323,8 @@ async function broadcastSummaryError(model: string, error: string): Promise<void
 	if (now - lastSummaryErrorBroadcast < SUMMARY_UNAVAILABLE_DEBOUNCE_MS) return;
 	lastSummaryErrorBroadcast = now;
 	try {
-		const { broadcastToAll } = await import("../../websocket/narrator-ws");
-		broadcastToAll({
+		const { broadcastToAdmins } = await import("../../websocket/narrator-ws");
+		broadcastToAdmins({
 			type: "summary_model_error",
 			model,
 			error,
