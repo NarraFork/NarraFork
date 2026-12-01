@@ -333,6 +333,17 @@ async function broadcastSummaryError(model: string, error: string): Promise<void
 }
 
 /**
+ * Surface a summary-model failure that a caller handled its own retries for
+ * (compaction passes `reportSummaryModelErrors=false`), once those retries are spent.
+ */
+export function reportSummaryModelFailure(model: string, err: unknown): void {
+	if (isAbortError(err)) return;
+	const errMsg = err instanceof Error ? err.message : String(err);
+	if (isSummaryProviderError(err)) void broadcastSummaryUnavailable(model, errMsg);
+	else void broadcastSummaryError(model, errMsg);
+}
+
+/**
  * Information about a scheduled summary-model retry. Delivered via
  * `onRetryScheduled` ONLY when a failed attempt is about to be retried — the
  * first attempt, a success and the final failure never fire it, so a UI can

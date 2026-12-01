@@ -8,6 +8,7 @@ import { and, eq } from "drizzle-orm";
 import { db } from "../db";
 import { narratorMessages } from "../db/schema";
 import { readQuery } from "../db/worker-read";
+import { reportSummaryModelFailure } from "../lib/agent";
 import { AppError } from "../lib/errors";
 import { logger } from "../lib/logger";
 import { parseSubstatus } from "../lib/narrator-utils";
@@ -588,6 +589,7 @@ async function generateLiveCompactSummary(options: {
 			const pending = progress.consumePendingModel();
 			if (!pending) {
 				if (attempt.signal.aborted) throw new CompactTimeoutError(attempt.signal.reason.message);
+				reportSummaryModelFailure(model || configuredSummaryModel(), error);
 				throw error;
 			}
 			model = pending;
