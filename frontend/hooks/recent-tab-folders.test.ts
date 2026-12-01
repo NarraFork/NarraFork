@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { RECENT_TAB_FOLDER_TITLE_MAX_CHARS } from "@shared/recent-tabs";
 import { defaultFolderTitle } from "./recent-tab-folders";
 import type { RecentTab } from "./recent-tabs-utils";
 
@@ -16,6 +17,10 @@ describe("defaultFolderTitle", () => {
 			defaultFolderTitle([tab("a", "/home/me/repoA"), tab("b", "/home/me/repoA/")], "New"),
 		).toBe("repoA");
 		expect(defaultFolderTitle([tab("a", "C:\\work\\repoB")], "New")).toBe("repoB");
+		const long = "d".repeat(RECENT_TAB_FOLDER_TITLE_MAX_CHARS + 20);
+		expect(defaultFolderTitle([tab("a", `/x/${long}`)], "New")).toHaveLength(
+			RECENT_TAB_FOLDER_TITLE_MAX_CHARS,
+		);
 	});
 
 	test("falls back when the directories differ or are unknown", () => {

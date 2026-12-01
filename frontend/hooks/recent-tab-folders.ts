@@ -5,6 +5,7 @@
  */
 
 import { isFolderTab } from "@shared/recent-tab-layout";
+import { RECENT_TAB_FOLDER_TITLE_MAX_CHARS } from "@shared/recent-tabs";
 import type { RecentTab } from "./recent-tabs-utils";
 
 /** How a sidebar folder is shown: header only, or header and every member. */
@@ -63,11 +64,11 @@ function directoryName(path: string): string | null {
 
 /**
  * Name for a new folder: the directory its sessions share (their path subtitle's last
- * segment), else `fallback`.
+ * segment, cut to the title limit), else `fallback`.
  */
 export function defaultFolderTitle(members: RecentTab[], fallback: string): string {
 	const names = new Set(members.map((member) => directoryName(member.subtitle ?? "")));
 	if (names.size !== 1) return fallback;
 	const [name] = names;
-	return name ?? fallback;
+	return name ? name.slice(0, RECENT_TAB_FOLDER_TITLE_MAX_CHARS) : fallback;
 }
