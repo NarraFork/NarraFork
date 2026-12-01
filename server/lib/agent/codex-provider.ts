@@ -34,9 +34,11 @@ import {
 	applyOpenAIModelMetadata,
 	buildResponsesInput,
 	diagnosticTransportIdentity,
+	expandResponsesToolResults,
 	type OAIContentPart,
 	type OAIMessage,
 	OpenAIProvider,
+	type ResponsesFunctionCallOutputMessage,
 	resolveCodexRequestReasoningEffort,
 	stampReasoningSource,
 	withCodexNativeTools,
@@ -852,27 +854,9 @@ export class CodexProvider implements ProviderAdapter {
 	): CodexResponsesRequestBody {
 		const model = parseModelId(params.model).model;
 		const messages: OAIMessage[] = [...(params.history as OAIMessage[])];
-		for (const tr of params.toolResults as Array<{
-			type: string;
-			call_id: string;
-			output: string;
-			_images?: Array<{ format: string; base64: string }>;
-		}>) {
-			messages.push({
-				type: "function_call_output",
-				call_id: tr.call_id,
-				output: tr.output,
-			} as unknown as OAIMessage);
-			if (tr._images?.length) {
-				messages.push({
-					role: "user",
-					content: tr._images.map((img) => ({
-						type: "input_image",
-						image_url: `data:image/${img.format};base64,${img.base64}`,
-					})),
-				} as unknown as OAIMessage);
-			}
-		}
+		messages.push(
+			...expandResponsesToolResults(params.toolResults as ResponsesFunctionCallOutputMessage[]),
+		);
 		if ((params.content && params.content !== ".") || params.images?.length) {
 			if (params.images?.length) {
 				const text = params.content && params.content !== "." ? params.content : "";
