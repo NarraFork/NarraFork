@@ -13,7 +13,10 @@
  *   - an ordinary session shows no team panel and makes no team request;
  *   - on a phone the badge's popover opens the team drawers, and a work item's drawer on top;
  *   - under Window Controls Overlay the team column's top group keeps its tabs below the window
- *     buttons, and the groups under it are left alone.
+ *     buttons, and the groups under it are left alone;
+ *   - the retired team page URL redirects here (Back does not return to it); a coordinator that
+ *     is gone or unreadable gets the team fallback with the way back to its project;
+ *   - the sidebar's team tab opens this page with the team column and is the highlighted row.
  */
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync, mkdtempSync } from "node:fs";
@@ -31,6 +34,7 @@ import {
 	teamWorkItems,
 } from "../../../server/db/schema";
 import { generateId } from "../../../server/lib/id";
+import { upsertRecentTab } from "../../../server/services/recent-tabs-service";
 import { initTeamRepo } from "../../../server/services/teams/__tests__/team-repo.fixture";
 import { createTeam } from "../../../server/services/teams/team-service";
 import { testEnvironment } from "../../../tests/preload";
@@ -49,6 +53,9 @@ let teamId: string;
 let readyItem: string;
 /** A team with no work: the one the disband case disbands. */
 let emptyTeamId: string;
+/** A team only the sidebar case opens (no other case records a session tab for it). */
+let tabTeamId: string;
+let projectId: string;
 
 const LAST_WORDS = "TEAM_DOCK_LAST_WORDS";
 
@@ -58,7 +65,7 @@ beforeAll(async () => {
 		throw new Error("Run bun run build in this worktree first");
 	fixture = await createSwitchBudgetFixture();
 	const repo = initTeamRepo(mkdtempSync(join(testEnvironment.isolatedHome, "team-dock-repo-")));
-	const projectId = generateId();
+	projectId = generateId();
 	const now = new Date().toISOString();
 	db.insert(projects)
 		.values({
@@ -82,6 +89,9 @@ beforeAll(async () => {
 			{ projectId, name: "Short-lived crew" },
 			{ userId: fixture.userId, isAdmin: true },
 		)
+	).id;
+	tabTeamId = (
+		await createTeam({ projectId, name: "Pinned crew" }, { userId: fixture.userId, isAdmin: true })
 	).id;
 
 	// The coordinator's conversation: a request, two Team calls, an answer, a review between.
@@ -301,7 +311,7 @@ type Group = Awaited<ReturnType<typeof groups>>[number];
 const holding = (all: Group[], title: string) =>
 	all.find((group) => group.tabs.some((tab) => tab.title.startsWith(title)));
 
-async function waitForTeamColumn(page: Page) {
+async function waitForTeamColumn(page: Page, words: string = LAST_WORDS) {
 	await page.waitForFunction(
 		(words) =>
 			document.body.innerText.includes(words) &&
@@ -310,7 +320,7 @@ async function waitForTeamColumn(page: Page) {
 				tab.textContent?.includes("Needs you"),
 			),
 		{ timeout: 30_000 },
-		LAST_WORDS,
+		words,
 	);
 	// The attention panel fits its height to its cards once they are read.
 	await new Promise((resolve) => setTimeout(resolve, 800));
@@ -599,6 +609,122 @@ test("?team=open lays the team column out over a saved layout, then leaves the U
 	await waitForTeamColumn(page);
 	expect(errors).toEqual([]);
 }, 90_000);
+
+test("the retired team page URL lands on the session with the team column; Back skips it", async () => {
+	const { page, requests, errors } = await open(`/projects/${projectId}`);
+	await page.waitForSelector("[data-testid=project-page]", { timeout: 30_000 });
+	await page.goto(`${fixture.url}/projects/${projectId}/teams/${teamId}`, {
+		waitUntil: "domcontentloaded",
+	});
+	await waitForTeamColumn(page);
+	// Both parameters are replaced away once the column is laid out.
+	await page.waitForFunction(
+		(id) => location.pathname === `/narrators/${id}` && location.search === "",
+		{ timeout: 10_000 },
+		teamId,
+	);
+	// The redirect asked nothing of its own: the session page's reads are the only ones.
+	expect(requests.filter((path) => path.includes(`/teams/${teamId}/page`))).toEqual([]);
+	await page.goBack({ waitUntil: "domcontentloaded" });
+	await page.waitForFunction(
+		(id) => location.pathname === `/projects/${id}`,
+		{ timeout: 10_000 },
+		projectId,
+	);
+	expect(errors).toEqual([]);
+}, 60_000);
+
+test("a team link to a coordinator that is gone or unreadable leads back to its project", async () => {
+	// Gone: an id no session has.
+	const gone = await open(`/projects/${projectId}/teams/gone-team-${generateId(8)}`);
+	const fallback = "[data-testid=team-session-unavailable]";
+	await gone.page.waitForSelector(fallback, { timeout: 30_000 });
+	expect(await gone.page.$eval(fallback, (element) => element.textContent)).toContain(
+		"This team does not exist, or you do not have access to it.",
+	);
+	await gone.page.click(`${fallback} button`);
+	await gone.page.waitForFunction(
+		(id) => location.pathname === `/projects/${id}`,
+		{ timeout: 10_000 },
+		projectId,
+	);
+	await gone.page.waitForSelector("[data-testid=project-page]", { timeout: 30_000 });
+	expect(gone.errors).toEqual([]);
+
+	// Unreadable: the session read is refused (the fixture's user is an admin, so the refusal is
+	// the server's answer as it reaches the page).
+	const page = await (await browser.createBrowserContext()).newPage();
+	await page.setViewport({ width: 1440, height: 900 });
+	await page.evaluateOnNewDocument((token) => {
+		localStorage.setItem("narrafork_token", token);
+		localStorage.setItem("i18nextLng", "en");
+		localStorage.setItem("narrafork_lang", "en");
+	}, fixture.token);
+	await page.setRequestInterception(true);
+	page.on("request", (request) => {
+		if (new URL(request.url()).pathname === `/api/narrators/${tabTeamId}`)
+			void request.respond({
+				status: 403,
+				contentType: "application/json",
+				body: JSON.stringify({ error: "Forbidden", code: "FORBIDDEN" }),
+			});
+		else void request.continue();
+	});
+	await page.goto(`${fixture.url}/projects/${projectId}/teams/${tabTeamId}`, {
+		waitUntil: "domcontentloaded",
+	});
+	await page.waitForSelector(fallback, { timeout: 30_000 });
+	expect(await page.$eval(fallback, (element) => element.textContent)).toContain(
+		"Back to the project",
+	);
+	// No team column for a session the page could not read.
+	expect(await page.$("[data-testid=team-work-panel]")).toBeNull();
+	await page.close();
+}, 90_000);
+
+test("the sidebar's team tab opens the coordinator's session with the team column", async () => {
+	await upsertRecentTab(
+		fixture.userId,
+		{ type: "team", id: tabTeamId, title: "Pinned crew", lastVisitedAt: Date.now() },
+		{ pin: true },
+	);
+	const { page, errors } = await open(`/projects/${projectId}`);
+	const row = `[data-tab-sort-id="team:${tabTeamId}"]`;
+	await page.waitForSelector(row, { visible: true, timeout: 30_000 });
+	expect(await page.$eval(row, (element) => element.getAttribute("data-tab-href"))).toBe(
+		`/narrators/${tabTeamId}?team=open&project=${projectId}`,
+	);
+	await page.click(row);
+	await page.waitForFunction(
+		() =>
+			!!document.querySelector("[data-testid=team-work-panel]") &&
+			[...document.querySelectorAll(".dv-tab")].some((tab) =>
+				tab.textContent?.includes("Needs you"),
+			),
+		{ timeout: 30_000 },
+	);
+	await page.waitForFunction(
+		(id) => location.pathname === `/narrators/${id}` && location.search === "",
+		{ timeout: 10_000 },
+		tabTeamId,
+	);
+	// The team's row is the highlighted one; visiting the team recorded no session tab (that would
+	// make the visitor a recipient of the coordinator's alerts).
+	await page.waitForFunction(
+		(selector) => {
+			const element = document.querySelector(selector);
+			return (
+				!!element &&
+				(element.hasAttribute("data-active") || !!element.querySelector("[data-active]"))
+			);
+		},
+		{ timeout: 10_000 },
+		row,
+	);
+	await new Promise((resolve) => setTimeout(resolve, 1000));
+	expect(await page.$(`[data-tab-sort-id="narrator:${tabTeamId}"]`)).toBeNull();
+	expect(errors).toEqual([]);
+}, 60_000);
 
 test("disbanding from the badge's popover keeps the session and closes its team panels", async () => {
 	const { page, errors } = await open(`/narrators/${emptyTeamId}`);

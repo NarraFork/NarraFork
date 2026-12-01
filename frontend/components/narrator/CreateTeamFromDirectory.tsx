@@ -15,6 +15,7 @@ import { useTranslation } from "react-i18next";
 import { api } from "../../lib/api";
 import type { CreateTeamPayload } from "../../lib/api/teams";
 import { describeApiError } from "../../lib/api-error";
+import { teamSessionLocation } from "../../lib/team-session-link";
 import { TeamCreateFields, useTeamDraft } from "../teams/TeamCreateFields";
 import {
 	resolveDirectoryQueryKey,
@@ -79,11 +80,7 @@ export function CreateTeamFromDirectory({
 			draft.reset();
 			onDone();
 			if (onTeamCreated) onTeamCreated(team);
-			else
-				void router?.navigate({
-					to: "/projects/$projectId/teams/$teamId",
-					params: { projectId: team.projectId, teamId: team.id },
-				});
+			else void router?.navigate(teamSessionLocation(team.id, team.projectId));
 		},
 	});
 

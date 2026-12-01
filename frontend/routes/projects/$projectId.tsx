@@ -30,6 +30,7 @@ import { useProject } from "../../hooks/useProjects";
 import { teamsUnavailable } from "../../hooks/useTeams";
 import { describeApiError } from "../../lib/api-error";
 import { useOpenOutlinePage } from "../../lib/outline-router";
+import { teamSessionLocation } from "../../lib/team-session-link";
 
 const CreateNarratorModal = lazy(() =>
 	import("../../components/narrator/CreateNarratorModal").then((m) => ({
@@ -91,8 +92,7 @@ function ProjectPage() {
 		return <Alert color="red">{t("compatibility.unavailable")}</Alert>;
 	const data = project.data;
 	const tasks = outline.enabled && showTasks;
-	const openTeam = (teamId: string) =>
-		void navigate({ to: "/projects/$projectId/teams/$teamId", params: { projectId, teamId } });
+	const openTeam = (teamId: string) => void navigate(teamSessionLocation(teamId, projectId));
 	return (
 		<Stack gap={phone ? "lg" : 28} pb="xl" data-testid="project-page">
 			<ProjectHeader

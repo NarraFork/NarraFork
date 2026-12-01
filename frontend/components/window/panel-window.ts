@@ -19,6 +19,7 @@
 
 import { assetUrl } from "@frontend/lib/base-path";
 import { normalizeOutlinePanelState, type OutlinePanelState } from "@frontend/lib/outline-panel";
+import { teamSessionHref } from "@frontend/lib/team-session-link";
 import { z } from "zod";
 import type { NarratorToolPanelType } from "../narrator/dock/dock-panel-types";
 import { isNarratorToolPanelType } from "../narrator/dock/dock-panel-types";
@@ -377,7 +378,7 @@ export function panelWindowTitle(descriptor: PanelWindowDescriptor): string {
  *
  * Narrator-like tabs map to the chat panel window; a workspace opens its whole
  * surface; a project opens the full app at its route (the flow graph is not a
- * panel). Structurally typed on purpose so this module stays clear of the
+ * panel), a team the full app at its coordinator's session with the team column. Structurally typed on purpose so this module stays clear of the
  * recent-tabs hooks.
  */
 export function recentTabWindowHref(tab: {
@@ -397,11 +398,9 @@ export function recentTabWindowHref(tab: {
 		case "project":
 			return assetUrl(`/projects/${encodeURIComponent(tab.id)}`);
 		case "team":
-			return tab.projectId
-				? assetUrl(
-						`/projects/${encodeURIComponent(tab.projectId)}/teams/${encodeURIComponent(tab.id)}`,
-					)
-				: null;
+			// The full app at the coordinator's session with its team column: the chat window has
+			// no team panels.
+			return assetUrl(teamSessionHref(tab.id, tab.projectId));
 		default:
 			return null;
 	}

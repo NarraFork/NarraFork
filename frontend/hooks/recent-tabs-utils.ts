@@ -1,6 +1,7 @@
 import type { PersistedRecentTab, RecentTabRuntimePatch } from "@shared/recent-tabs";
 import { RECENT_TABS_LIVE_LIMIT } from "@shared/recent-tabs";
 import { getEffectiveNarratorDisplay } from "../lib/status-registry";
+import { teamSessionHref, teamSessionPath } from "../lib/team-session-link";
 
 export interface RecentTabViewer {
 	userId: string;
@@ -285,15 +286,38 @@ export function recentTabLiveNarratorId(
 }
 
 /**
- * Where a tab leads: a session page, a project page or a team page. Null for a folder (not a
- * page), and for a team tab whose project is not known yet.
+ * Where a tab leads: a session page or a project page. A team tab leads to its coordinator's
+ * session page with the team column (`?team=open`, the project for its fallback). Null for a
+ * folder (not a page).
  */
 export function recentTabHref(tab: Pick<RecentTab, "type" | "id" | "projectId">): string | null {
 	if (tab.type === "narrator" || tab.type === "subagent") return `/narrators/${tab.id}`;
 	if (tab.type === "project") return `/projects/${tab.id}`;
-	if (tab.type === "team") {
-		return tab.projectId ? `/projects/${tab.projectId}/teams/${tab.id}` : null;
-	}
+	if (tab.type === "team") return teamSessionHref(tab.id, tab.projectId);
+	return null;
+}
+
+/**
+ * Router navigation options for a tab's href (`recentTabHref`, a row's `data-tab-href`): the path,
+ * and the search a team tab carries. The router adds the deployment's base path.
+ */
+export function recentTabNavigation(href: string): { to: string; search?: Record<string, string> } {
+	const query = href.indexOf("?");
+	if (query === -1) return { to: href };
+	return {
+		to: href.slice(0, query),
+		search: Object.fromEntries(new URLSearchParams(href.slice(query + 1))),
+	};
+}
+
+/**
+ * The page a tab shows, as a path to compare with the current one (no search). A team tab shows
+ * its coordinator's session page. Null for a folder.
+ */
+export function recentTabPath(tab: Pick<RecentTab, "type" | "id">): string | null {
+	if (tab.type === "narrator" || tab.type === "subagent") return `/narrators/${tab.id}`;
+	if (tab.type === "project") return `/projects/${tab.id}`;
+	if (tab.type === "team") return teamSessionPath(tab.id);
 	return null;
 }
 
@@ -373,8 +397,8 @@ export function reconcileRecentTabsRuntimePatches(
 }
 
 function recentTabMatchesPath(tab: RecentTab, pathname: string): boolean {
-	const href = recentTabHref(tab);
-	return href !== null && pathname === href;
+	const path = recentTabPath(tab);
+	return path !== null && pathname === path;
 }
 
 /**

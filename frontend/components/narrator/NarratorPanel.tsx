@@ -2,6 +2,7 @@ import { useMobileViewport } from "@frontend/hooks/useMobileViewport";
 import { REMOTE_BUILD } from "@frontend/lib/build-target";
 import { formatCompactNumber } from "@frontend/lib/compact-number";
 import { narratorColumnPlaceholderStyle } from "@frontend/lib/narrator-content-column";
+import { teamSessionLocation } from "@frontend/lib/team-session-link";
 import {
 	ActionIcon,
 	Badge,
@@ -3265,10 +3266,8 @@ function NarratorPanelBody({
 							onClose={() => setUpgradeToTeamOpen(false)}
 							onUpgraded={(team) => {
 								setUpgradeToTeamOpen(false);
-								void navigate({
-									to: "/projects/$projectId/teams/$teamId",
-									params: { projectId: team.projectId, teamId: team.id },
-								});
+								// Stays on the session: its team column opens (`?team=open`).
+								void navigate(teamSessionLocation(team.id, team.projectId));
 							}}
 						/>
 					)}

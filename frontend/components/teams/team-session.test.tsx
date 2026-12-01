@@ -309,7 +309,6 @@ async function mount(node: ReactNode, i18n: I18n = fullI18n()) {
 		routeTree: rootRoute.addChildren([
 			createRoute({ getParentRoute: () => rootRoute, path: "narrators/$narratorId" }),
 			createRoute({ getParentRoute: () => rootRoute, path: "projects/$projectId" }),
-			createRoute({ getParentRoute: () => rootRoute, path: "projects/$projectId/teams/$teamId" }),
 		]),
 		history: createMemoryHistory({ initialEntries: ["/narrators/coord"] }),
 	});
@@ -632,7 +631,8 @@ describe("the coordinator's team badge popover", () => {
 		stubTeamApi();
 		await mount(<BadgeHarness onOpenPanel={() => {}} />);
 		const badge = document.querySelector('[data-testid="narrator-team-badge"]');
-		expect(badge?.getAttribute("href")).toBe("/projects/p1/teams/coord");
+		// The coordinator's own session with its team column.
+		expect(badge?.getAttribute("href")).toBe("/narrators/coord?team=open&project=p1");
 		expect(badge?.getAttribute("data-mode")).toBeNull();
 	});
 });

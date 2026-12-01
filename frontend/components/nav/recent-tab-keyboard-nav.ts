@@ -67,8 +67,9 @@ export function navRowUrl(key: string): string | null {
 }
 
 /**
- * Where stop `key` leads, reading the row when the key alone cannot say: a team page's path
- * needs the team's project, which the row carries as `data-tab-href`.
+ * Where stop `key` leads, reading the row when the key alone cannot say: a team tab's href (its
+ * coordinator's session with `?team=open` and the team's project), which the row carries as
+ * `data-tab-href`.
  */
 export function navRowHref(list: ParentNode | null, key: string): string | null {
 	const url = navRowUrl(key);

@@ -104,9 +104,11 @@ export function useUpgradeToTeam(projectId: string) {
 		mutationFn: (payload: UpgradeToTeamPayload) => api.upgradeSessionToTeam(projectId, payload),
 		// The dialog shows the failure.
 		meta: { suppressErrorToast: true },
-		onSuccess: (team) => {
+		onSuccess: async (team) => {
 			void queryClient.invalidateQueries({ queryKey: teamKeys.list(projectId) });
-			void queryClient.invalidateQueries({ queryKey: ["narrators", team.id], exact: true });
+			// Awaited: the session page reads the `team` trait from it, so by the time the dialog
+			// moves on (`?team=open`) the page knows it is a team and lays the team column out.
+			await queryClient.invalidateQueries({ queryKey: ["narrators", team.id], exact: true });
 		},
 	});
 }
