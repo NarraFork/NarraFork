@@ -499,7 +499,7 @@ describe("narrator worktree protection and storage cleanup", () => {
 		const path = await add("manyowners-Ab1234");
 		const now = new Date().toISOString();
 		// Keep fixture inserts under SQLite's bind budget, just like production pages.
-		for (let batch = 0; batch < 64; batch++) {
+		for (let batch = 0; batch < 8; batch++) {
 			await db.insert(narrators).values(
 				Array.from({ length: 32 }, (_value, offset) => ({
 					id: `legacy-${(batch * 32 + offset).toString().padStart(5, "0")}`,

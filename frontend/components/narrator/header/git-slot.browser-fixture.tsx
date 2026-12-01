@@ -16,6 +16,8 @@ const qc = new QueryClient();
 let generation = 0;
 let completed = false;
 let gitOpenCount = 0;
+// Simulated slow discovery; long enough that "before" snapshots are taken while it is pending.
+const DISCOVERY_DELAY_MS = 600;
 let timer: ReturnType<typeof setTimeout> | undefined;
 function workspace(state: GitWorkspace["state"], branch?: string): GitWorkspace {
 	return {
@@ -74,7 +76,7 @@ export function start(scenario: string) {
 		};
 		completed = true;
 		render();
-	}, 2000);
+	}, DISCOVERY_DELAY_MS);
 }
 export function initializeGit() {
 	clearTimeout(timer);
@@ -94,7 +96,7 @@ export function initializeGit() {
 		};
 		completed = true;
 		render();
-	}, 2000);
+	}, DISCOVERY_DELAY_MS);
 }
 export function revise() {
 	clearTimeout(timer);
@@ -114,7 +116,7 @@ export function revise() {
 		};
 		completed = true;
 		render();
-	}, 2000);
+	}, DISCOVERY_DELAY_MS);
 }
 export function snapshot() {
 	const viewport = document.getElementById("messages");

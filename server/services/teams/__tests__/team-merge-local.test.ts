@@ -196,16 +196,34 @@ afterAll(async () => {
 	await rm(temporary, { recursive: true, force: true });
 });
 
+/** The initial repository, built once and copied into every case. */
+let templatePath: Promise<string> | undefined;
+function repoTemplate() {
+	templatePath ??= (async () => {
+		const dir = await realpath(await mkdtemp(join(temporary, "template-")));
+		await git(["init", "-q", "-b", "main"], dir);
+		await writeFile(join(dir, ".gitignore"), ".worktrees/\n");
+		await writeFile(join(dir, "tracked.txt"), "base\n");
+		await git(["add", "."], dir);
+		await git(["commit", "-qm", "initial"], dir);
+		await mkdir(join(dir, ".worktrees"));
+		return dir;
+	})();
+	return templatePath;
+}
+
 beforeEach(async () => {
 	notes.length = 0;
 	setHostingSourceForTests(async () => null);
 	repo = await realpath(await mkdtemp(join(temporary, "repo-")));
-	await git(["init", "-q", "-b", "main"]);
-	await writeFile(join(repo, ".gitignore"), ".worktrees/\n");
-	await writeFile(join(repo, "tracked.txt"), "base\n");
-	await git(["add", "."]);
-	await git(["commit", "-qm", "initial"]);
-	await mkdir(join(repo, ".worktrees"));
+	const copied = await safeSpawn({
+		cmd: ["cp", "-a", `${await repoTemplate()}/.`, repo],
+		timeout: 20_000,
+		maxOutputBytes: 64 * 1024,
+	});
+	if (copied.exitCode !== 0) throw new Error(`cp template: ${copied.stderr}`);
+	// The copy changed every file's inode; settle the index once so a case can fingerprint it.
+	await git(["update-index", "-q", "--refresh"]);
 	sqlite.run(
 		"INSERT INTO users (id, username, password_hash, role, created_at) VALUES (?, 'alice', 'x', 'user', ?)",
 		[USER, NOW],

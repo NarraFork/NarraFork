@@ -154,20 +154,6 @@ for (const host of HOSTS) {
 		await settled(a);
 		expect((await a.call((f) => f.mapState())).active).toBe(true);
 		expect((await a.call((f) => f.mapState())).nodesInDom).toBeLessThan(400);
-		for (const step of SEQUENCE) {
-			await new Promise((r) => setTimeout(r, 150));
-			await a.call((f, op) => f.switchToPaint(op as never), step.op);
-			await settled(a);
-		}
-		await new Promise((r) => setTimeout(r, 100));
-		const frames = await a.call((f) => f.recordFrames(false));
-		const log = await a.call((f) => f.log());
-		const windows = frameWindows(log, frames);
-		metrics.frames = {
-			all: summary(windows.all),
-			over50: windows.all.filter((d) => d > 50).length,
-			per: windows.per,
-		};
 		// Anchor drift: after each switch, where the anchor block's body is vs. before.
 		const drift: Array<{ kind: string; dx: number; dy: number }> = [];
 		for (const step of SEQUENCE) {
@@ -186,6 +172,15 @@ for (const host of HOSTS) {
 				dy: +Math.abs(p.y - anchor.y).toFixed(2),
 			});
 		}
+		await new Promise((r) => setTimeout(r, 100));
+		const frames = await a.call((f) => f.recordFrames(false));
+		const log = await a.call((f) => f.log());
+		const windows = frameWindows(log, frames);
+		metrics.frames = {
+			all: summary(windows.all),
+			over50: windows.all.filter((d) => d > 50).length,
+			per: windows.per,
+		};
 		expect(drift.length).toBe(SEQUENCE.length);
 		metrics.anchorDriftPx = {
 			worst: Math.max(...drift.map((d) => (d.kind === "toOutline" ? d.dy : Math.max(d.dx, d.dy)))),

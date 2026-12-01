@@ -235,57 +235,59 @@ describe("the plans of this test", () => {
 });
 
 describe("the default view, in the plan format", () => {
-	for (const lang of ["zh-CN", "en"] as const) {
-		for (const scheme of ["dark", "light"] as const) {
-			for (const width of [720, 360]) {
-				test(`${lang}, ${scheme}, ${width}px`, async () => {
-					const card = await render({ scene: "format", lang, scheme, width });
-					await shot(`format-${lang}-${scheme}-${width}`);
-					expectExact(card);
-					const words = WORDS[lang];
-					expect(keys(card)).toEqual(DEFAULT_KEYS);
-					// The title, then the background: whole, no arrow, no marker.
-					expect(row(card, "r").ellipsis).toBe(false);
-					const bg = row(card, "r.0");
-					expect([bg.role, bg.arrow, bg.marker, bg.ellipsis, bg.subtree]).toEqual([
-						"background",
-						false,
-						false,
-						false,
-						null,
-					]);
-					expect(bg.lines).toBeGreaterThan(width === 360 ? 4 : 1);
-					// The big points, the notable points last.
-					expect(
-						card.rows.filter((r) => r.depth === 1 && r.role !== "background").map((r) => r.text),
-					).toEqual([...words.big]);
-					// Each small point with details: one preview line, an ellipsis and how many more.
-					const p = row(card, "r.1.0").preview;
-					expect(p?.label).toBe(words.more(4));
-					expect(p?.ellipsis).toBe(true);
-					expect(p?.text.startsWith(words.first.slice(0, 6))).toBe(true);
-					expect(row(card, "r.1.1").preview?.label).toBe(words.more(2));
-					expect(row(card, "r.2.0").preview?.label).toBe(words.more(1));
-					expect(row(card, "r.1.2").preview?.label ?? null).toBe(
-						// A lone short detail shows whole when it fits on the line.
-						row(card, "r.1.2").preview?.ellipsis ? (lang === "en" ? "Expand ▸" : "展开 ▸") : null,
-					);
-					expect(row(card, "r.2.1").preview).toBeNull();
-					// The small points carry their quick control; leaves and the title do not.
-					expect(row(card, "r.1").subtree).toBe("expand");
-					expect(row(card, "r.1.0").subtree).toBe("expand");
-					expect(row(card, "r.2.1").subtree).toBeNull();
-					expect(row(card, "r").subtree).toBeNull();
-					// The notable points: their items whole.
-					const notable = card.rows.filter((r) => r.key.startsWith("r.4."));
-					expect(notable.every((r) => r.role === "notableItem" && !r.ellipsis)).toBe(true);
-					expect(Math.max(...card.rows.map((r) => r.depth))).toBe(2);
-					expect(card.toolbar).toBe(words.toolbar);
-					expect(card.allLabel).toBe(words.expandAll);
-					expect(card.markdownBlocks).toBe(0);
-				});
-			}
-		}
+	// Each language and scheme at each width, paired (the scheme does not change the layout).
+	for (const [lang, scheme, width] of [
+		["zh-CN", "dark", 720],
+		["en", "light", 720],
+		["zh-CN", "light", 360],
+		["en", "dark", 360],
+	] as const) {
+		test(`${lang}, ${scheme}, ${width}px`, async () => {
+			const card = await render({ scene: "format", lang, scheme, width });
+			await shot(`format-${lang}-${scheme}-${width}`);
+			expectExact(card);
+			const words = WORDS[lang];
+			expect(keys(card)).toEqual(DEFAULT_KEYS);
+			// The title, then the background: whole, no arrow, no marker.
+			expect(row(card, "r").ellipsis).toBe(false);
+			const bg = row(card, "r.0");
+			expect([bg.role, bg.arrow, bg.marker, bg.ellipsis, bg.subtree]).toEqual([
+				"background",
+				false,
+				false,
+				false,
+				null,
+			]);
+			expect(bg.lines).toBeGreaterThan(width === 360 ? 4 : 1);
+			// The big points, the notable points last.
+			expect(
+				card.rows.filter((r) => r.depth === 1 && r.role !== "background").map((r) => r.text),
+			).toEqual([...words.big]);
+			// Each small point with details: one preview line, an ellipsis and how many more.
+			const p = row(card, "r.1.0").preview;
+			expect(p?.label).toBe(words.more(4));
+			expect(p?.ellipsis).toBe(true);
+			expect(p?.text.startsWith(words.first.slice(0, 6))).toBe(true);
+			expect(row(card, "r.1.1").preview?.label).toBe(words.more(2));
+			expect(row(card, "r.2.0").preview?.label).toBe(words.more(1));
+			expect(row(card, "r.1.2").preview?.label ?? null).toBe(
+				// A lone short detail shows whole when it fits on the line.
+				row(card, "r.1.2").preview?.ellipsis ? (lang === "en" ? "Expand ▸" : "展开 ▸") : null,
+			);
+			expect(row(card, "r.2.1").preview).toBeNull();
+			// The small points carry their quick control; leaves and the title do not.
+			expect(row(card, "r.1").subtree).toBe("expand");
+			expect(row(card, "r.1.0").subtree).toBe("expand");
+			expect(row(card, "r.2.1").subtree).toBeNull();
+			expect(row(card, "r").subtree).toBeNull();
+			// The notable points: their items whole.
+			const notable = card.rows.filter((r) => r.key.startsWith("r.4."));
+			expect(notable.every((r) => r.role === "notableItem" && !r.ellipsis)).toBe(true);
+			expect(Math.max(...card.rows.map((r) => r.depth))).toBe(2);
+			expect(card.toolbar).toBe(words.toolbar);
+			expect(card.allLabel).toBe(words.expandAll);
+			expect(card.markdownBlocks).toBe(0);
+		});
 	}
 
 	test("enlarged type, a phone's width: still exact, still no sideways scroll", async () => {

@@ -7,7 +7,7 @@
 import "@mantine/core/styles.css";
 import "@mantine/notifications/styles.css";
 import { Box, MantineProvider } from "@mantine/core";
-import { Notifications } from "@mantine/notifications";
+import { Notifications, notifications } from "@mantine/notifications";
 import type {
 	OutlineSpecLossFinding,
 	OutlineSpecLossScanStatus,
@@ -275,6 +275,11 @@ api.getNarrator = async () => ({ id: panelNarrator }) as never;
 
 export function ready(): boolean {
 	return true;
+}
+
+/** Close every toast now instead of waiting for Mantine's 4 s auto-close. */
+export function cleanToasts(): void {
+	notifications.clean();
 }
 
 /** Mount the admin section or a session's Spec panel, in a language and a color scheme. */
