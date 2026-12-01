@@ -246,6 +246,34 @@ export function overlayGaps(): Record<string, number> {
 	return gaps;
 }
 
+/** Move the chat to a group of its own at the right edge, `width` px wide, its strip shown. */
+export function primaryAtRightEdge(width: number) {
+	const primary = api?.getPanel("primary");
+	const tool = api?.getPanel("tool-0");
+	if (!primary || !tool) throw new Error("缺少面板");
+	if (primary.group.api.location.type === "grid" && primary.group !== tool.group) {
+		primary.api.moveTo({ group: tool.group, position: "right" });
+	}
+	primary.group.header.hidden = false;
+	primary.group.api.setSize({ width });
+	window.dispatchEvent(new Event("resize"));
+}
+
+/** The chat group's box, strip marks and whether it was dropped below the window buttons. */
+export function primaryState() {
+	const group = api?.getPanel("primary")?.group.element;
+	const strip = group?.querySelector<HTMLElement>(".dv-tabs-and-actions-container");
+	const box = group?.getBoundingClientRect();
+	const tabs = strip?.getBoundingClientRect();
+	return {
+		left: Math.round(box?.left ?? 0),
+		right: Math.round(box?.right ?? 0),
+		dropped: !!group?.hasAttribute("data-nf-wco-below-controls"),
+		row: !!strip?.hasAttribute("data-nf-titlebar-row"),
+		tabsTop: Math.round(tabs?.top ?? -1),
+	};
+}
+
 export function activate(id: string) {
 	api?.getPanel(id)?.api.setActive();
 }

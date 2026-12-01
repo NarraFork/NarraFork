@@ -348,3 +348,27 @@ test("标签条进出标题栏时内容层随之重新定位（主组标签条�
 		}
 	});
 });
+
+test("会话组被挤到右沿、标签放不下时也退到窗口按钮下，加宽后回到标题栏", async () => {
+	await withFixture(async (page) => {
+		const primary = () =>
+			page.evaluate(() => (window as unknown as FixtureWindow).fixture.primaryState());
+		await page.evaluate(() => (window as unknown as FixtureWindow).fixture.primaryAtRightEdge(100));
+		await settle(page);
+		await settle(page);
+		const narrow = await primary();
+		expect(narrow.right).toBe(1400);
+		expect(narrow.right - narrow.left).toBeLessThan(140);
+		// 标签条在避让带下（标题栏高度 32 + 1），不是标题栏行。
+		expect(narrow).toEqual({ ...narrow, dropped: true, row: false, tabsTop: 33 });
+		await page.evaluate(() => (window as unknown as FixtureWindow).fixture.primaryAtRightEdge(600));
+		await settle(page);
+		await settle(page);
+		const wide = await primary();
+		expect(wide).toEqual({ ...wide, dropped: false, row: true, tabsTop: 0 });
+		const gaps = await page.evaluate(() =>
+			(window as unknown as FixtureWindow).fixture.overlayGaps(),
+		);
+		expect([...new Set(Object.values(gaps))]).toEqual([0]);
+	});
+});

@@ -13,19 +13,77 @@
  * primary or below the title bar are left as they are. Inert without the overlay, on narrow
  * windows and in fullscreen.
  *
+ * The primary group drops below too when its tab strip cannot hold its controls beside the
+ * window buttons (`primaryStripFits`): squeezed against the right edge (a side panel dragged to
+ * its left, the group narrowed to Dockview's minimum and remembered so), the strip's end padding
+ * would leave its tab and overflow menu under the buttons. Widened again, it rejoins the title
+ * bar. A primary whose strip is hidden (the session's chat alone in its group) keeps its own
+ * header in the title bar.
+ *
  * A tab strip joining or leaving the title bar changes height (the overlay's height plus one, or
  * the ordinary panel header's), which Dockview does not see: its group is laid out again next
  * frame so the always-rendered content layers, positioned outside the group, follow the strip.
  */
 import type { DockviewApi, DockviewGroupPanel } from "dockview-react";
 import { WCO_ATTRIBUTE, type WcoControlsSide } from "../../lib/wco";
-import { WCO_BELOW_CONTROLS_ATTRIBUTE } from "../../lib/wco-titlebar";
+import {
+	readTitlebarControls,
+	titlebarRowFits,
+	WCO_BELOW_CONTROLS_ATTRIBUTE,
+} from "../../lib/wco-titlebar";
 
 const INSET_PROPERTY = "--nf-dock-wco-inset";
 /** Set by `useWcoTitlebarRows` on a tab strip in the title bar (its height changes with it). */
 const TITLEBAR_ROW_ATTRIBUTE = "data-nf-titlebar-row";
 const TAB_STRIP_CLASS = "dv-tabs-and-actions-container";
 const EDGE_EPSILON_PX = 1;
+/**
+ * Room kept for the tab-overflow button in a strip with more than one tab, measured or not: it only
+ * appears once the tabs overflow, so counting it only then would flip the decision with it.
+ */
+export const DOCK_OVERFLOW_RESERVE_PX = 40;
+
+/**
+ * Whether a group's visible tab strip holds its controls in the title bar beside the window
+ * buttons: the active tab at its full width, the overflow button's reserve when there are other
+ * tabs, and the strip's own actions (`titlebarRowFits`, the rule title-bar pages use). Measured
+ * from the group's box, which dropping below does not change, so the decision does not flip with
+ * it. A hidden strip, or no overlay, fits.
+ */
+export function primaryStripFits(group: DockviewGroupPanel, rect: DOMRect): boolean {
+	const document = group.element.ownerDocument;
+	const strip = group.element.querySelector<HTMLElement>(`.${TAB_STRIP_CLASS}`);
+	const view = document.defaultView;
+	if (!strip || !view || strip.getBoundingClientRect().height <= 0) return true;
+	const controls = readTitlebarControls(document);
+	if (!controls) return true;
+	const active = strip.querySelector<HTMLElement>(".dv-tab.dv-active-tab");
+	let needed = active ? Math.max(active.offsetWidth, active.scrollWidth) : 0;
+	if (group.panels.length > 1) needed += DOCK_OVERFLOW_RESERVE_PX;
+	for (const actions of strip.querySelectorAll<HTMLElement>(
+		":scope > .dv-pre-actions-container, :scope > .dv-left-actions-container, :scope > .dv-right-actions-container",
+	)) {
+		for (const child of actions.children) {
+			if (child.classList.contains("dv-tabs-overflow-dropdown-root")) continue;
+			needed += child.getBoundingClientRect().width;
+		}
+	}
+	const style = view.getComputedStyle(strip);
+	const padStart = Number.parseFloat(style.paddingLeft) || 0;
+	return titlebarRowFits(
+		{
+			left: rect.left,
+			right: rect.right,
+			contentLeft: rect.left + padStart,
+			contentRight: rect.left + padStart + needed,
+			padStart,
+			padEnd: 0,
+			needed,
+		},
+		{ end: rect.right >= controls.windowWidth - EDGE_EPSILON_PX, start: false },
+		controls,
+	);
+}
 const measurements = new WeakMap<Window, { side: WcoControlsSide; bottom: number }>();
 
 interface OverlayGeometry {
@@ -95,6 +153,16 @@ export function bindDockWcoControls(api: DockviewApi, primaryPanelId: string): {
 					// 以视口坐标计算，不能假定组的 top 为零。
 					insets.set(group, titlebarBottom + 1 - rect.top);
 				}
+			}
+			if (
+				primary &&
+				primary.api.location.type === "grid" &&
+				primaryRect.width > 0 &&
+				primaryRect.top < titlebarBottom + 1 &&
+				primaryRect.bottom > titlebarBottom &&
+				!primaryStripFits(primary, primaryRect)
+			) {
+				insets.set(primary, titlebarBottom + 1 - primaryRect.top);
 			}
 		}
 

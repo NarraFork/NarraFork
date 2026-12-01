@@ -445,3 +445,42 @@ export function overlayGaps(): number[] {
 			return area ? Math.round(rect.top - area.top) : Number.NaN;
 		});
 }
+
+/** The dock's tab-overflow buttons: box, drag region, and whether a click at the centre lands. */
+export function overflowControls(): {
+	top: number;
+	right: number;
+	bottom: number;
+	region: string;
+	reached: boolean;
+}[] {
+	return [...document.querySelectorAll<HTMLElement>(".dv-tabs-overflow-dropdown-root")]
+		.filter((element) => element.getBoundingClientRect().width > 0)
+		.map((element) => {
+			const rect = element.getBoundingClientRect();
+			const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+			return {
+				top: Math.round(rect.top),
+				right: Math.round(rect.right),
+				bottom: Math.round(rect.bottom),
+				region: regionOf(element),
+				reached: !!hit && (element === hit || element.contains(hit)),
+			};
+		});
+}
+
+/** The centre of the dock's vertical sash nearest `x` (between two side-by-side groups). */
+export function sashNear(x: number): { x: number; y: number } | null {
+	const sashes = [...document.querySelectorAll<HTMLElement>(".dv-sash")]
+		.map((sash) => sash.getBoundingClientRect())
+		.filter((rect) => rect.width > 0 && rect.height > rect.width);
+	sashes.sort((a, b) => Math.abs(a.left - x) - Math.abs(b.left - x));
+	const sash = sashes[0];
+	return sash ? { x: sash.left + sash.width / 2, y: sash.top + sash.height / 2 } : null;
+}
+
+/** The dock tab a click at (`x`, `y`) lands on: whether it is the active one, and its region. */
+export function hitTab(x: number, y: number): { active: boolean; region: string } | null {
+	const tab = document.elementFromPoint(x, y)?.closest<HTMLElement>(".dv-tab");
+	return tab ? { active: tab.classList.contains("dv-active-tab"), region: regionOf(tab) } : null;
+}

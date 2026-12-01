@@ -699,3 +699,123 @@ test("toggling WCO keeps the Outline dock's content under its tab strips", async
 		}
 	}
 }, 60_000);
+
+/**
+ * A remembered layout with the page's group squeezed to the right edge (dockview's 100 px minimum)
+ * beside an outline panel on its left, two tabs in it so its strip overflows.
+ */
+const OUTLINE_NARROW_RIGHT = {
+	version: 1,
+	layout: {
+		grid: {
+			root: {
+				type: "branch",
+				data: [
+					{
+						type: "leaf",
+						data: { id: "g2", views: ["odock-a"], activeView: "odock-a" },
+						size: 930,
+					},
+					{
+						type: "leaf",
+						data: { id: "g1", views: ["outline-main", "odock-b"], activeView: "outline-main" },
+						size: 100,
+					},
+				],
+				size: 720,
+			},
+			width: 1030,
+			height: 720,
+			orientation: "HORIZONTAL",
+		},
+		panels: {
+			"outline-main": OUTLINE_SPLIT.layout.panels["outline-main"],
+			"odock-a": OUTLINE_SPLIT.layout.panels["odock-a"],
+			"odock-b": OUTLINE_SPLIT.layout.panels["odock-b"],
+		},
+		activeGroup: "g1",
+	},
+};
+
+test("the page's group squeezed under the window buttons drops below them, and returns when widened (WCO)", async () => {
+	const viewport = { width: 1280, height: 720 };
+	const buttonsLeft = viewport.width - WCO.inset;
+	const { page, errors } = await openOutline(true, viewport, OUTLINE_NARROW_RIGHT);
+	try {
+		await until(page, "dock", (f) => f.count(".dv-tab") === 3);
+		await until(page, "drop", (f) => f.count("[data-nf-wco-below-controls]") > 0);
+		await settle();
+		const strips = await call(page, (f) => f.dockStrips());
+		const [side, main] = strips as [(typeof strips)[0], (typeof strips)[0]];
+		expect(main.right - main.left).toBeLessThan(WCO.inset);
+		// The page's group is below a title-bar-high band, its tabs and overflow menu clickable.
+		expect(main).toEqual({
+			...main,
+			top: WCO.height + 1,
+			right: viewport.width,
+			row: false,
+			end: false,
+			below: true,
+			voidRegion: "no-drag",
+		});
+		for (const tab of main.tabs.filter((tab) => tab.right > main.left && tab.bottom > tab.top))
+			expect(tab).toEqual({ ...tab, region: "no-drag", reached: tab.reached, draggable: true });
+		// The active tab is wider than the 100 px group (Dockview clips it); its visible start takes
+		// a click, below the band and clear of the window buttons' rows.
+		const hit = await call(
+			page,
+			(f, x: number, y: number) => f.hitTab(x, y),
+			main.left + 12,
+			WCO.height + 1 + Math.round(main.height / 2),
+		);
+		expect(hit).toEqual({ active: true, region: "no-drag" });
+		const overflow = await call(page, (f) => f.overflowControls());
+		expect(overflow.length).toBeGreaterThan(0);
+		for (const control of overflow)
+			expect(control).toEqual({
+				...control,
+				top: Math.max(control.top, WCO.height + 1),
+				region: "no-drag",
+				reached: true,
+			});
+		// Nothing clickable left under the window buttons.
+		for (const control of await call(page, (f) => f.pageControls()))
+			if (control.right > buttonsLeft)
+				expect(control).toEqual({ ...control, top: Math.max(control.top, WCO.height + 1) });
+		// The group on the left stays in the title bar.
+		expect(side).toEqual({ ...side, top: 0, row: true, below: false });
+		expect(overflow[0]?.bottom ?? 0).toBeLessThanOrEqual(viewport.height);
+
+		// Widened by its sash, the page's group joins the title bar again.
+		const sash = await call(page, (f, x: number) => f.sashNear(x), main.left);
+		if (!sash) throw new Error("no sash");
+		await page.mouse.move(sash.x, sash.y);
+		await page.mouse.down();
+		await page.mouse.move(sash.x - 250, sash.y, { steps: 8 });
+		await page.mouse.move(sash.x - 500, sash.y, { steps: 8 });
+		await page.mouse.up();
+		await until(page, "back", (f) => f.count("[data-nf-wco-below-controls]") === 0);
+		await settle();
+		const widened = (await call(page, (f) => f.dockStrips()))[1];
+		expect(widened).toEqual({
+			...(widened as NonNullable<typeof widened>),
+			top: 0,
+			height: WCO.height + 1,
+			right: viewport.width,
+			row: true,
+			end: true,
+			below: false,
+		});
+		for (const tab of widened?.tabs ?? [])
+			expect(tab).toEqual({
+				...tab,
+				reached: true,
+				right: Math.min(tab.right, buttonsLeft),
+			});
+		expect(await call(page, (f) => f.overlayGaps())).toEqual([0, 0]);
+		expect(await call(page, (f) => f.overflow())).toEqual({ main: 0, document: 0 });
+		expect(errors).toEqual([]);
+	} finally {
+		await page.close();
+	}
+}, 60_000);
