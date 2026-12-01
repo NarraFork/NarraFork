@@ -12,6 +12,10 @@ import { logger } from "../lib/logger";
 import { getNarraforkPath } from "../lib/narrafork-home";
 import { parseSubstatus } from "../lib/narrator-utils";
 import type { Locale } from "../lib/prompt-i18n";
+import {
+	restartResumable,
+	restartEligible as sharedRestartEligible,
+} from "../lib/restart-eligibility";
 import { runDeliverToOf } from "../lib/runtime-source";
 import type { RunDeliverTo } from "../lib/validators/runtime-registration";
 import { RuntimeReadConflictError } from "./agent-runtime/read-conflict";
@@ -192,11 +196,7 @@ export function automaticResumeEnabled(args: readonly string[] = process.argv): 
 }
 
 export function restartEligible(row: { status: string; substatus: string | null }): boolean {
-	const tags = parseSubstatus(row.substatus);
-	return (
-		(row.status === "working" || row.status === "waiting") &&
-		!tags.some((tag) => ["taken_over", "manual_override", "cancelled", "error"].includes(tag))
-	);
+	return sharedRestartEligible(row);
 }
 
 export function restartToolDisposition(row: {
@@ -982,6 +982,50 @@ export async function removeCarriedOrdinaryManifest(epoch: string): Promise<void
 	await removeManifest(epoch);
 }
 
+/**
+ * Narrators whose current run is projected as a live background task row (same logical run).
+ * Those runs already own a delivery destination — the task row — and only a delivered terminal
+ * settles it, so their recovery must keep delivery enabled.
+ */
+async function readProjectedBackgroundRuns(
+	runs: ReadonlyMap<string, string | null>,
+	options: RecoveryReadOptions = {},
+): Promise<Set<string>> {
+	const projected = new Set<string>();
+	const ids = [...runs.keys()];
+	if (!ids.length) return projected;
+	const wanted = new Set(ids);
+	for (let offset = 0; offset < ids.length; offset += 100) {
+		const page = ids.slice(offset, offset + 100);
+		const rows = await readQuery(
+			db
+				.select({
+					id: backgroundTasks.id,
+					subagentNarratorId: backgroundTasks.subagentNarratorId,
+					logicalRunId: backgroundTasks.logicalRunId,
+				})
+				.from(backgroundTasks)
+				.where(
+					and(
+						eq(backgroundTasks.status, "running"),
+						or(
+							inArray(backgroundTasks.id, page),
+							inArray(backgroundTasks.subagentNarratorId, page),
+						),
+					),
+				)
+				.limit(100),
+			{ ...options, executionPolicy: "worker-required", maxRows: 100 },
+		);
+		for (const row of rows) {
+			const narratorId = row.subagentNarratorId ?? row.id;
+			if (!wanted.has(narratorId) || runs.get(narratorId) !== row.logicalRunId) continue;
+			projected.add(narratorId);
+		}
+	}
+	return projected;
+}
+
 export async function restoreCarriedOrdinaryTargets(
 	source: RecoverySource,
 	driven: ReadonlySet<string>,
@@ -1014,6 +1058,14 @@ export async function restoreCarriedOrdinaryTargets(
 		);
 		for (const row of rows) observations.set(row.id, row);
 	}
+	// A run projected as a running background task delivers to its own task row: suppressing
+	// delivery would leave that row (and the narrator's background status) `running` forever,
+	// with no reservation left to ever commit a terminal for it. Such a run keeps delivering;
+	// the publication dedupe key makes a repeated terminal a no-op.
+	const projected = await readProjectedBackgroundRuns(
+		new Map(ids.map((id) => [id, observations.get(id)?.logicalRunId ?? null])),
+		options,
+	);
 	for (const target of targets) {
 		try {
 			await withRecoveryAdvance(source.updateEpoch, async () => {
@@ -1026,15 +1078,11 @@ export async function restoreCarriedOrdinaryTargets(
 					row &&
 					row.logicalRunId === target.logicalRunId &&
 					(!!runDeliverToOf(row) || (!!target.logicalRunId && !!saved)) &&
-					(restartEligible(row) ||
-						(row.status === "idle" &&
-							parseSubstatus(row.substatus).includes("interrupted") &&
-							!parseSubstatus(row.substatus).some((tag) =>
-								["error", "taken_over", "manual_override", "cancelled"].includes(tag),
-							)));
+					restartResumable(row);
 				if (valid) {
 					// Keep the persisted run/deadline and original reply options. A delegated
-					// run's task/tool call already owns delivery; recovery must not deliver twice.
+					// run's task/tool call already owns delivery; recovery must not deliver twice —
+					// unless this run IS a live background task, whose row only settles through delivery.
 					const resumed = await continueNarrator(
 						row.id,
 						(saved?.locale ?? "en") as Locale,
@@ -1043,7 +1091,7 @@ export async function restoreCarriedOrdinaryTargets(
 						{
 							resumeRunId: row.logicalRunId ?? undefined,
 							recovered: true,
-							deliver: false,
+							deliver: projected.has(row.id),
 							recoveryObservation: row,
 							cancelSignal: options.signal,
 						},

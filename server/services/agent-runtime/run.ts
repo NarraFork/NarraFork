@@ -1192,6 +1192,17 @@ async function finishRun(
 				if (hold) await deliver();
 				else await withDbRetry(deliver, { label: "run.commitBackgroundTerminal", maxRetries: 3 });
 			}
+		} else if (deliverTo && publicationRun) {
+			// Delivery is disabled (a restart-recovery resume whose destination already owns the
+			// result), so no notice may be published. This run's OWN background task projection is
+			// still this run's state: leaving it `running` is a lie nothing can repair later — the
+			// stale-task sweep hands a protected row back to its continuation, and once the
+			// reservation is released no terminal can be committed for it at all. Settle the
+			// projection, publish nothing.
+			await withDbRetry(
+				() => settleUndeliveredProjection(id, publicationRun, eventKind, delivered),
+				{ label: "run.settleUndeliveredProjection", maxRetries: 3 },
+			);
 		}
 	} catch (error) {
 		// A held result remains retryable. An unheld failed foreground call already
@@ -1562,6 +1573,31 @@ async function deliverDetachedResult(
 		}
 		throw error;
 	}
+}
+
+/**
+ * Settle this run's own background-task projection without publishing anything.
+ *
+ * Only called when delivery is disabled, so the caller's tool card already owns the result and
+ * nothing may be emitted on its behalf — no notice, no event, no broadcast. The projection is a
+ * different fact: it describes THIS run, and a run that ends while its task row still says
+ * `running` can never be repaired afterwards (the restart sweep hands a protected row back to its
+ * continuation, and the released reservation leaves no terminal to commit). Status and result text
+ * come from the run that just finished, so the row cannot disagree with the session.
+ */
+async function settleUndeliveredProjection(
+	id: string,
+	publicationRun: PublicationRun,
+	eventKind: TerminalEvent,
+	finalText: string,
+): Promise<void> {
+	const { backgroundTaskService } = await import("../background-task-service");
+	await backgroundTaskService.settleProjectionSilently(
+		id,
+		publicationRun,
+		backgroundStatusOf(eventKind),
+		finalText,
+	);
 }
 
 // === Control ===

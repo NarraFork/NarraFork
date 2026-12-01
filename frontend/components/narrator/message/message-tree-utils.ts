@@ -18,6 +18,7 @@ import {
 	SUBAGENT_SUMMARY_INPUT_KEYS,
 } from "@shared/subagent-tool-summary";
 import { mergeToolLifecycleRecord, type ToolLifecycleRecord } from "@shared/tool-row-status";
+import { hasToolInputFields } from "../tool-call/tool-input";
 
 interface ToolCall {
 	toolUseId: string;
@@ -381,12 +382,19 @@ function mergeToolFields<T extends { inputJson?: unknown; outputJson?: unknown; 
 	) {
 		merged.inputJson = copyStreamingEditInput(existing.inputJson, incomingInput);
 	} else if (incomingInput !== undefined) {
-		const identity = existing as T & { toolUseId?: string; id?: string };
-		merged.inputJson = preserveStreamingEditLocation(
-			existing.inputJson,
-			incomingInput,
-			identity.toolUseId ?? identity.id ?? "",
-		);
+		// 空对象只说明「这一帧没带入参」，不说明「入参变成了空」。已经持久化的
+		// file_path / pattern 被一次 `{}` 覆盖后，后续真实入参也换不回来（`{}` 不是
+		// nullish），卡片就永久只剩工具名了（issue #743）。
+		if (!hasToolInputFields(incomingInput) && hasToolInputFields(existing.inputJson)) {
+			merged.inputJson = existing.inputJson;
+		} else {
+			const identity = existing as T & { toolUseId?: string; id?: string };
+			merged.inputJson = preserveStreamingEditLocation(
+				existing.inputJson,
+				incomingInput,
+				identity.toolUseId ?? identity.id ?? "",
+			);
+		}
 	}
 	if (fields.outputJson === undefined && existing.outputJson !== undefined) {
 		merged.outputJson = existing.outputJson;
@@ -595,7 +603,15 @@ export function upsertStreamingToolBlock(
 	}
 	const tcIdx = toolCalls.findIndex((tc: ToolCallRecord) => tc.toolUseId === toolUseId);
 	if (tcIdx !== -1) {
-		toolCalls[tcIdx] = { ...toolCalls[tcIdx], inputJson: streamingInput };
+		const current = toolCalls[tcIdx];
+		// 同 mergeToolFields：一次没有入参的流式帧不该把已有的完整入参冲成 `{}`。
+		toolCalls[tcIdx] = {
+			...current,
+			inputJson:
+				hasToolInputFields(streamingInput) || !hasToolInputFields(current.inputJson)
+					? streamingInput
+					: current.inputJson,
+		};
 	}
 	return { blocks, toolCalls };
 }

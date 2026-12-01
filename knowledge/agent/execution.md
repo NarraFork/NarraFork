@@ -11,6 +11,8 @@ keywords:
   - ExecutionBackend
   - executionBackend
   - 远程设备
+  - authorizedDevices
+  - 设备注入
   - 设备执行
   - device 参数
   - withDeviceParam
@@ -34,6 +36,7 @@ verified_at: bfb98e4e0f19a78da8783b49c444eae13e857448
 ## 关键规则
 - 两种后端：`localBackend`（服务器本机，id 为 `"local"`）和远程设备后端（`kind: "remote"`，带 `deviceId`、`defaultCwd`、平台信息）。远程后端由 `device-connection-service.ts` 通过 `setRemoteBackendResolver` 注入。
 - 选择顺序：调用显式 `device` > 会话默认设备（SwitchDevice 或全局默认）> local（`registry.ts:resolveBackend`）。**远程目标未知或离线时抛 `ExecutionTargetError`（`REMOTE_DEVICE_UNAVAILABLE`），绝不回退到本机执行**；不在叙述者授权设备列表内抛 `ExecutionTargetAuthorizationError`（`REMOTE_DEVICE_UNAUTHORIZED`）。本地执行器的端点 `local-executor` 不是设备：设备连接层的解析器对它返回 null，工具不能把它当执行目标（见[本地执行器](../remote/local-executor.md)）。
+- 授权与注入是两件事：`assertAuthorizedExecutionDevice` 用 `config.authorizedDevices`（授权全集）判定，缺省回退 `availableDevices`；`availableDevices` 只是注入给模型看的窄集合（默认只有 global 设备，见 `device-injection-trait.ts`）。项目设备可以是一个会话的默认执行目标而不在注入集里，路由检查必须用授权集，否则第一次工具调用就会被拒（`orchestrator.ts` 同时传两者；恢复路径同理）。
 - 工具通过 `tool-backend.ts:getToolBackend(ctx, device)` 拿后端。执行器注入的 `ctx.resolveBackend` 优先；否则若上下文有冻结的执行目标，则调用不得改成别的设备，试图改写直接报错。
 - 执行目标冻结：权限审批前，`tool-executor.ts` 解析并持久化 `ToolExecutionTarget`（设备、后端类型、cwd、路径风格、词法/规范路径、运行时代次等）；重放时若这些字段与已批准的不一致，会给出漂移说明（`describeExecutionTargetDrift`），`selectionSource` 仅用于审计，不算安全属性。
 - 所有文件/命令工具的 schema 经 `withDeviceParam` 增加可选 `device` 字段；可选设备列表与会话默认放在提示词上下文里，不写进 schema（`device-schema.ts`）。
@@ -56,6 +59,7 @@ verified_at: bfb98e4e0f19a78da8783b49c444eae13e857448
 ## 改它时
 - 加一个文件/命令类工具：参数 schema 用 `withDeviceParam` 加 `device`，经 `getToolBackend(ctx, device)` 取后端，路径一律走 `backend.paths` 或 `path-resolve.ts`，不要直接 `fs` 或用宿主路径函数；后端新增原语要在 `backend.ts` 接口、`local-backend.ts` 与远程后端（`device-connection-service.ts` 与设备 RPC 类型 `rpc-types.ts`）同时实现。
 - 远程目标未知或离线必须抛 `ExecutionTargetError`，不得回退本机（`execution/__tests__/registry.test.ts` 守着选择顺序）；路径语义改动跑 `path-semantics.test.ts`，设备认证改动跑 `device-auth.test.ts`，持久服务改动跑 `durable-service.test.ts`。
+- 改执行授权：`tool-executor.ts:assertAuthorizedExecutionDevice` 与 `loop.ts` 的冻结目标恢复都走 `authorizedDevices`；`availableDevices` 是注入集，不能当成授权来源。`__tests__/tool-executor.test.ts` 覆盖“项目默认设备未注入仍可执行”和“授权集缺设备即拒绝”。
 - 执行目标冻结发生在权限审批之前（`tool-executor.ts`）：新增会影响执行位置的字段要纳入 `ToolExecutionTarget` 与 `describeExecutionTargetDrift`，否则重放时发现不了漂移。
 - `selectionSource` 只用于审计，不能当安全属性使用。
 

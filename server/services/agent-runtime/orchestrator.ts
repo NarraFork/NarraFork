@@ -1168,10 +1168,11 @@ export async function runAgentLoopUnlocked(
 			active._disabledTools = getDisabledToolSet(turnTraits.traits);
 			const turnBlocked = getBlockedSkills(turnTraits.traits);
 			active._blockedSkills = { all: turnBlocked.all, names: turnBlocked.names };
+			let turnAuthorizedDevices = oauthRuntime
+				? filterOAuthSessionDevices(resolvedTurnSessionDevices, oauthRuntime)
+				: resolvedTurnSessionDevices;
 			let turnSessionDevices = resolveInjectedDevices(
-				oauthRuntime
-					? filterOAuthSessionDevices(resolvedTurnSessionDevices, oauthRuntime)
-					: resolvedTurnSessionDevices,
+				turnAuthorizedDevices,
 				turnTraits.deviceInjection,
 			);
 
@@ -1394,8 +1395,11 @@ export async function runAgentLoopUnlocked(
 				);
 				const devices =
 					(await resolveSessionDevices(active._projectId ?? null, actingUserId)) ?? [];
+				turnAuthorizedDevices = currentOAuth
+					? filterOAuthSessionDevices(devices, currentOAuth)
+					: devices;
 				turnSessionDevices = resolveInjectedDevices(
-					currentOAuth ? filterOAuthSessionDevices(devices, currentOAuth) : devices,
+					turnAuthorizedDevices,
 					turnTraits.deviceInjection,
 				);
 				await ensureSkillCacheFreshForActiveNarrator(active);
@@ -2168,6 +2172,9 @@ export async function runAgentLoopUnlocked(
 				// A pass owns its device identity; selection changes only affect the next pass.
 				defaultDeviceId: active._defaultDeviceId ?? null,
 				availableDevices,
+				// Execution authorization uses the full authorized set: a project-scoped
+				// device can be this session's default without being injected.
+				authorizedDevices: turnAuthorizedDevices,
 				setDefaultDevice: oauthRuntime
 					? async (deviceId) => {
 							await setNarratorDefaultDevice(narratorId, deviceId);

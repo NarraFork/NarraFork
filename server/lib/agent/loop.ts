@@ -2753,9 +2753,12 @@ export async function executePersistedToolAfterReflections(
 	}
 	if (options.preFrozenTarget) {
 		const deviceId = options.preFrozenTarget.deviceId;
+		// Same split as execution authorization: a frozen target was authorized before
+		// injection narrowed the list the model sees.
+		const recoverableDevices = config.authorizedDevices ?? config.availableDevices;
 		if (
 			(deviceId === "local" && config.allowLocalExecution === false) ||
-			(deviceId !== "local" && !config.availableDevices?.some((device) => device.id === deviceId))
+			(deviceId !== "local" && !recoverableDevices?.some((device) => device.id === deviceId))
 		) {
 			return {
 				output: "Recovery refused: frozen device is no longer authorized",

@@ -1144,6 +1144,17 @@ export interface AgentConfig {
 	 * only local, and tools hide the `device` parameter + SwitchDevice entirely.
 	 */
 	availableDevices?: import("./execution/backend").DeviceSummary[];
+	/**
+	 * Every device this session is authorized to execute on, before the narrower
+	 * "which devices do we name to the model" injection preference is applied.
+	 *
+	 * Execution authorization and prompt injection are two different questions:
+	 * a project-scoped device is authorized for the project's sessions but is not
+	 * injected by default (`device-injection-trait.ts`). Routing checks must use
+	 * this set, or a session whose default device is merely un-injected is refused
+	 * at its first tool call. Absent → falls back to `availableDevices`.
+	 */
+	authorizedDevices?: import("./execution/backend").DeviceSummary[];
 	/** Frozen backend/target supplied to preflight gates such as ExitPlanMode reflection. */
 	executionBackend?: import("./execution/backend").ExecutionBackend;
 	executionTarget?: ToolExecutionTarget;

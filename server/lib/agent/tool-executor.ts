@@ -174,7 +174,11 @@ function assertAuthorizedExecutionDevice(requested: string | undefined, config: 
 		}
 		return;
 	}
-	const authorized = config.availableDevices?.some((device) => device.id === deviceId) ?? false;
+	// Authorization, not injection: `availableDevices` is the narrower list the model is
+	// told about, and a session's default device may legitimately be outside it (a
+	// project-scoped device is authorized but not injected by default).
+	const devices = config.authorizedDevices ?? config.availableDevices;
+	const authorized = devices?.some((device) => device.id === deviceId) ?? false;
 	if (!authorized) throw new ExecutionTargetAuthorizationError(deviceId, source);
 }
 

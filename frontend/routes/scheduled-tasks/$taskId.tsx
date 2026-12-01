@@ -19,7 +19,9 @@ import {
 	useScheduledTask,
 	useScheduledTaskRuns,
 } from "../../hooks/useScheduledTasks";
+import { useWorkspaceDevices } from "../../hooks/useWorkspaceContext";
 import type { ScheduledTaskLastStatus, ScheduledTaskRun } from "../../lib/api";
+import { REMOTE_BUILD } from "../../lib/build-target";
 import { formatDurationText } from "../../lib/format";
 import { formatLocaleDateTime } from "../../lib/intl-format";
 
@@ -37,6 +39,12 @@ function ScheduledTaskDetailPage() {
 	const navigate = useNavigate();
 
 	const { data: task, isLoading } = useScheduledTask(taskId);
+	// Device names come from the same list the editor's picker uses; a device that has
+	// since been deleted still shows its id rather than an empty row.
+	const { data: devicesData } = useWorkspaceDevices(
+		task?.projectId ?? null,
+		!!task && !REMOTE_BUILD,
+	);
 	const {
 		data: runsData,
 		isLoading: runsLoading,
@@ -78,6 +86,9 @@ function ScheduledTaskDetailPage() {
 
 	const nextRun = task.nextRunAt ? formatLocaleDateTime(task.nextRunAt) : "—";
 	const lastRun = task.lastRunAt ? formatLocaleDateTime(task.lastRunAt) : "—";
+	const deviceName = task.deviceId
+		? (devicesData?.devices.find((device) => device.id === task.deviceId)?.name ?? task.deviceId)
+		: t("executionDeviceLocal");
 
 	return (
 		<Container size="lg" py="lg">
@@ -125,6 +136,14 @@ function ScheduledTaskDetailPage() {
 						<Badge size="sm" variant="outline" color="indigo">
 							{task.runContext === "standalone" ? t("ctxStandalone") : t("ctxProject")}
 						</Badge>
+					</SummaryRow>
+					<SummaryRow label={t("executionDevice")}>
+						<Text size="sm">{deviceName}</Text>
+					</SummaryRow>
+					<SummaryRow label={t("cwd")}>
+						<Text size="sm" style={{ wordBreak: "break-word" }}>
+							{task.cwd || t("cwdDefault")}
+						</Text>
 					</SummaryRow>
 					<SummaryRow label={t("model")}>
 						<Text size="sm">{task.model || t("modelFollowDefault")}</Text>
