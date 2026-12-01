@@ -561,7 +561,7 @@ async function generateLiveCompactSummary(options: {
 		};
 		retryPolicy.onRequestFinish = () => progress.setStallHandler(requestNotStarted);
 		try {
-			const resolvedModel = model ? resolveEffectiveModel(model) : model;
+			const resolvedModel = model ? resolveEffectiveModel(model) : configuredSummaryModel();
 			const contextWindowSource = getSummaryModelContextWindowDetail(resolvedModel).source;
 			options.onModelChange(resolvedModel, contextWindowSource);
 			progress.setModel(resolvedModel, contextWindowSource);
@@ -599,6 +599,15 @@ async function generateLiveCompactSummary(options: {
 		} finally {
 			progress.setStallHandler();
 		}
+	}
+}
+
+/** The model an unset summary model generates with, or "" when none is usable yet. */
+function configuredSummaryModel(): string {
+	try {
+		return resolveEffectiveModel(FOLLOW_SUMMARY_MODEL);
+	} catch {
+		return "";
 	}
 }
 
