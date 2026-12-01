@@ -14,7 +14,18 @@
  * by the chat panel), so they can live as dockview siblings of chat.
  */
 
-import { ActionIcon, Badge, Box, Center, Group, Loader, Text, Tooltip } from "@mantine/core";
+import {
+	ActionIcon,
+	Badge,
+	Box,
+	Button,
+	Center,
+	Group,
+	Loader,
+	Stack,
+	Text,
+	Tooltip,
+} from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import type { FileReferenceEditorSelection, FileTarget } from "@shared/file-reference";
 import {
@@ -55,6 +66,11 @@ import { NARRATOR_STATUS_COLORS } from "../../../lib/constants";
 import { lazyWithRetry } from "../../../lib/lazy-with-retry";
 import { useRecentTabsScope } from "../../../lib/recent-tabs-owner";
 import type { PluginDockPanelProps } from "../../plugins/types";
+import {
+	teamWaitingCount,
+	useTeamSession,
+	useTeamSessionState,
+} from "../../teams/team-session-context";
 import { FileReferenceScopeProvider } from "../composer/FileReferenceScope";
 import {
 	FilePanelNavigationProvider,
@@ -73,9 +89,11 @@ import {
 	type KnowledgePanelParams,
 	type NarratorBoundPanelParams,
 	type SubagentPanelParams,
+	type TeamItemPanelParams,
+	type TeamPanelParams,
 } from "../panels/panel-kind";
 import { usePanelCompact, usePanelGeometryReady, usePanelHeaderDrag } from "../panels/shared";
-import { fitWidePanelHeight } from "../panels/tool-placement";
+import { fitTeamAttentionHeight, fitWidePanelHeight } from "../panels/tool-placement";
 import { toolEditReferenceKey } from "../tool-call/tool-edit-reference";
 import type { NarratorDockPanelType } from "./dock-panel-types";
 import { FocusChatSlot } from "./FocusChatHost";
@@ -130,6 +148,20 @@ const KnowledgeEntryPanelContent = lazy(() =>
 	import("../knowledge/KnowledgeEntryPanelContent").then((m) => ({
 		default: m.KnowledgeEntryPanelContent,
 	})),
+);
+// A coordinator's team panels: one lazy chunk, never fetched for an ordinary session.
+const loadTeamPanels = () => import("../../teams/TeamSessionPanels");
+const TeamAttentionPanelContent = lazy(() =>
+	loadTeamPanels().then((m) => ({ default: m.TeamAttentionPanelContent })),
+);
+const TeamWorkPanelContent = lazy(() =>
+	loadTeamPanels().then((m) => ({ default: m.TeamWorkPanelContent })),
+);
+const TeamActivityPanelContent = lazy(() =>
+	loadTeamPanels().then((m) => ({ default: m.TeamActivityPanelContent })),
+);
+const TeamItemPanelContent = lazy(() =>
+	loadTeamPanels().then((m) => ({ default: m.TeamItemPanelContent })),
 );
 const LazyPluginDockPanel = lazy(() =>
 	import("../../plugins/PluginDockPanel").then((m) => ({ default: m.PluginDockPanel })),
@@ -823,6 +855,9 @@ export function CommunicationDockPanel(props: IDockviewPanelProps<NarratorBoundP
 	const { t } = useTranslation("narrator");
 	const dock = useNarratorDockContext();
 	const narratorId = dock?.narratorId ?? props.params.narratorId;
+	// A coordinator's own session shows its whole team (the old team page's topology).
+	const teamSession = useTeamSession();
+	const team = teamSession?.teamId === narratorId ? teamSession : null;
 	const navigate = useNavigate();
 	const openNarrator = useCallback(
 		(id: string) => void navigate({ to: "/narrators/$narratorId", params: { narratorId: id } }),
@@ -844,9 +879,13 @@ export function CommunicationDockPanel(props: IDockviewPanelProps<NarratorBoundP
 			<LazyPanelBoundary>
 				<DockviewNarratorPanelVisibilityProvider api={props.api}>
 					<CommunicationTopologyPanel
-						key={narratorId}
-						scope={{ kind: "narrator", narratorId }}
-						onOpenNarrator={openNarrator}
+						key={team ? `team:${team.projectId}:${team.teamId}` : narratorId}
+						scope={
+							team
+								? { kind: "team", projectId: team.projectId, teamId: team.teamId }
+								: { kind: "narrator", narratorId }
+						}
+						onOpenNarrator={team ? dock?.openSubagentPanel : openNarrator}
 					/>
 				</DockviewNarratorPanelVisibilityProvider>
 			</LazyPanelBoundary>
@@ -1289,6 +1328,189 @@ export function KnowledgeDockPanel(props: IDockviewPanelProps<KnowledgePanelPara
 	);
 }
 
+// ── Team panels (a coordinator's own session page, under `TeamSessionProvider`) ──
+
+/** Rendered outside a team (it was disbanded, or a stale layout): one line and a close button. */
+function TeamPanelGone({ props }: { props: IDockviewPanelProps }) {
+	const { t } = useTranslation("narrator");
+	return (
+		<Center h="100%" p="md">
+			<Stack gap="xs" align="center">
+				<Text size="sm" c="dimmed" ta="center" data-testid="team-panel-gone">
+					{t("teamSession.notTeam")}
+				</Text>
+				<Button size="xs" variant="default" onClick={() => props.api.close()}>
+					{t("teamSession.close")}
+				</Button>
+			</Stack>
+		</Center>
+	);
+}
+
+/** Keep a dockview tab's title in step with a translated, counted title. */
+function useTabTitle(api: IDockviewPanelProps["api"], title: string) {
+	useLayoutEffect(() => {
+		if (title && title !== api.title) api.setTitle(title);
+	}, [api, title]);
+}
+
+/** Open a work item or a session from a team panel: both stay on this page, in the dock. */
+function useTeamPanelActions() {
+	const dock = useNarratorDockContext();
+	return {
+		onOpenItem: useCallback(
+			(itemId: string, options?: { returning?: boolean }) =>
+				dock?.openTeamItemPanel?.(itemId, options),
+			[dock],
+		),
+		onOpenSession: dock?.openSubagentPanel,
+	};
+}
+
+/**
+ * A team panel's frame: no title row of its own. The dock tab already names the panel (with its
+ * count) and closes it, and a team panel has nothing to put in a header (it is never detached
+ * to another surface), so a ToolPanelShell header would only repeat the tab. `scroll`: the
+ * content scrolls in the frame (a work item scrolls its own body and keeps its bar fixed).
+ */
+function TeamPanelFrame({
+	scroll = true,
+	children,
+}: {
+	scroll?: boolean;
+	children: React.ReactNode;
+}) {
+	return (
+		<Box
+			data-testid="team-panel-frame"
+			style={{ height: "100%", display: "flex", flexDirection: "column", overflow: "hidden" }}
+		>
+			<Box
+				data-team-panel-scroller={scroll ? "" : undefined}
+				style={{ flex: 1, minHeight: 0, overflow: scroll ? "auto" : "hidden" }}
+			>
+				{children}
+			</Box>
+		</Box>
+	);
+}
+
+export function TeamAttentionDockPanel(props: IDockviewPanelProps<TeamPanelParams>) {
+	const { t } = useTranslation("narrator");
+	const visible = useDockviewPanelVisible(props.api);
+	const session = useTeamSession();
+	const count = teamWaitingCount(useTeamSessionState()?.summary);
+	const title = count > 0 ? t("teamSession.attentionCount", { count }) : t("teamSession.attention");
+	useTabTitle(props.api, title);
+	const actions = useTeamPanelActions();
+	const contentRef = useRef<HTMLDivElement>(null);
+	// Opened above the list: fit the group to the cards once, at most 40% of the surface.
+	const { api, params } = props;
+	const fit = params.fitHeight === true;
+	const dock = useNarratorDockContext();
+	const onSettled = useCallback(() => {
+		if (!fit) return;
+		requestAnimationFrame(() => {
+			const content = contentRef.current;
+			const scroller = content?.parentElement;
+			if (!content || !scroller || !api.group) return;
+			// The chrome is the tab strip: the group's height less the scrolling box.
+			const chrome = api.group.height - scroller.clientHeight;
+			const height = fitTeamAttentionHeight(
+				content.scrollHeight,
+				chrome,
+				dock?.apiRef.current?.height ?? 0,
+			);
+			api.group.api.setSize({ height });
+			api.updateParameters({ fitHeight: undefined });
+		});
+	}, [fit, api, dock]);
+	return (
+		<TeamPanelFrame>
+			{session ? (
+				<div ref={contentRef}>
+					<LazyPanelBoundary>
+						<TeamAttentionPanelContent visible={visible} onSettled={onSettled} {...actions} />
+					</LazyPanelBoundary>
+				</div>
+			) : (
+				<TeamPanelGone props={props} />
+			)}
+		</TeamPanelFrame>
+	);
+}
+
+export function TeamWorkDockPanel(props: IDockviewPanelProps<TeamPanelParams>) {
+	const { t } = useTranslation("narrator");
+	const visible = useDockviewPanelVisible(props.api);
+	const session = useTeamSession();
+	const summary = useTeamSessionState()?.summary;
+	const open = summary
+		? summary.columnCounts.queued + summary.columnCounts.in_progress + summary.columnCounts.review
+		: 0;
+	const title = open > 0 ? t("teamSession.workCount", { count: open }) : t("teamSession.work");
+	useTabTitle(props.api, title);
+	const { onOpenItem } = useTeamPanelActions();
+	return (
+		<TeamPanelFrame>
+			{session ? (
+				<LazyPanelBoundary>
+					<TeamWorkPanelContent visible={visible} onOpenItem={onOpenItem} />
+				</LazyPanelBoundary>
+			) : (
+				<TeamPanelGone props={props} />
+			)}
+		</TeamPanelFrame>
+	);
+}
+
+export function TeamActivityDockPanel(props: IDockviewPanelProps<TeamPanelParams>) {
+	const { t } = useTranslation("narrator");
+	const visible = useDockviewPanelVisible(props.api);
+	const session = useTeamSession();
+	useTabTitle(props.api, t("teamSession.activity"));
+	return (
+		<TeamPanelFrame>
+			{session ? (
+				<LazyPanelBoundary>
+					<TeamActivityPanelContent visible={visible} />
+				</LazyPanelBoundary>
+			) : (
+				<TeamPanelGone props={props} />
+			)}
+		</TeamPanelFrame>
+	);
+}
+
+export function TeamItemDockPanel(props: IDockviewPanelProps<TeamItemPanelParams>) {
+	const { t } = useTranslation("narrator");
+	const visible = useDockviewPanelVisible(props.api);
+	const session = useTeamSession();
+	const { itemId, returning, returningRequestId } = props.params;
+	const [title, setTitle] = useState("");
+	useTabTitle(props.api, title || t("teamSession.item"));
+	const actions = useTeamPanelActions();
+	return (
+		<TeamPanelFrame scroll={false}>
+			{session && itemId ? (
+				<LazyPanelBoundary>
+					<TeamItemPanelContent
+						key={itemId}
+						itemId={itemId}
+						returning={returning}
+						returningRequestId={returningRequestId}
+						visible={visible}
+						onTitleChange={setTitle}
+						{...actions}
+					/>
+				</LazyPanelBoundary>
+			) : (
+				<TeamPanelGone props={props} />
+			)}
+		</TeamPanelFrame>
+	);
+}
+
 /** Component registry passed to <DockviewSurface components={...} />. */
 export const narratorDockComponents: Record<
 	NarratorDockPanelType,
@@ -1312,6 +1534,10 @@ export const narratorDockComponents: Record<
 	file: FileDockPanel,
 	knowledge: KnowledgeDockPanel,
 	outline: OutlineDockPanel,
+	"team-attention": TeamAttentionDockPanel,
+	"team-work": TeamWorkDockPanel,
+	"team-activity": TeamActivityDockPanel,
+	"team-item": TeamItemDockPanel,
 	plugin: PluginDockPanel,
 	// TEMPORARY (see ../mock/README-REMOVAL.md).
 	mock: MockDockPanel,

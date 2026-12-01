@@ -42,6 +42,9 @@ import { isToolEditReference, type ToolEditReference } from "../tool-call/tool-e
  * - `webview`  — a standalone webview (workspace only).
  * - `outline`  — a multi-instance outline page (or a space's pages, or the outline home):
  *   the router-free outline view, navigated inside the panel.
+ * - `team-attention` / `team-work` / `team-activity` — singleton team panels of a coordinator's
+ *   session (「等你处理」, the work list, the activity); only under `TeamSessionProvider`.
+ * - `team-item` — a multi-instance work item of the coordinator's team (one panel per item).
  * - `mock`     — TEMPORARY streaming harness (see `../mock/README-REMOVAL.md`).
  */
 export type PanelKind =
@@ -62,6 +65,10 @@ export type PanelKind =
 	| "file"
 	| "knowledge"
 	| "outline"
+	| "team-attention"
+	| "team-work"
+	| "team-activity"
+	| "team-item"
 	| "webview"
 	| "plugin"
 	| "mock";
@@ -75,7 +82,7 @@ export type PanelKind =
  */
 export type ResourcePanelKind = Exclude<
 	PanelKind,
-	"chat" | "subagent" | "file" | "knowledge" | "outline" | "webview" | "plugin"
+	"chat" | "subagent" | "file" | "knowledge" | "outline" | "team-item" | "webview" | "plugin"
 >;
 
 /**
@@ -259,6 +266,31 @@ export interface OutlinePanelParams extends OutlinePanelState {
 	hostNarratorId?: string;
 }
 
+/**
+ * Params carried by a team work item panel (multi-instance: one panel per item of the
+ * coordinator's team). `itemId` is resource identity and survives serialization; the team is
+ * the page's (`TeamSessionProvider`), never stored. `returning` is a one-shot request (opened
+ * from a card's 退回: the reason opens at once), stripped before a layout is persisted.
+ */
+export interface TeamItemPanelParams {
+	panelType: "team-item";
+	itemId: string;
+	returning?: boolean;
+	/** Distinguishes one 退回 request from the next on an already open panel. */
+	returningRequestId?: string;
+}
+
+/**
+ * Params carried by a singleton team panel. `fitHeight` asks 「等你处理」 to size its group to its
+ * content once (capped at {@link TEAM_ATTENTION_MAX_SHARE} of the surface): set when the panel
+ * is opened above the work list, cleared after the fit, so a size the reader chose is kept.
+ */
+export interface TeamPanelParams {
+	panelType: "team-attention" | "team-work" | "team-activity";
+	narratorId: string;
+	fitHeight?: boolean;
+}
+
 /** Params carried by a standalone terminal panel (workspace). */
 export interface StandaloneTerminalPanelParams {
 	panelType: "terminal";
@@ -283,6 +315,7 @@ export type AnyPanelParams =
 	| FilePanelParams
 	| KnowledgePanelParams
 	| OutlinePanelParams
+	| TeamItemPanelParams
 	| StandaloneTerminalPanelParams
 	| StandaloneWebviewPanelParams
 	| PluginDockPanelParams;
@@ -313,6 +346,10 @@ export const PANEL_COMPONENT: Record<PanelKind, string> = {
 	file: "file",
 	knowledge: "knowledge",
 	outline: "outline",
+	"team-attention": "team-attention",
+	"team-work": "team-work",
+	"team-activity": "team-activity",
+	"team-item": "team-item",
 	webview: "webview",
 	plugin: "plugin",
 	mock: "mock",
@@ -343,6 +380,10 @@ export const PANEL_DEFAULT_TITLE: Record<PanelKind, string> = {
 	file: "File",
 	knowledge: "Knowledge",
 	outline: "Outline",
+	"team-attention": "Needs you",
+	"team-work": "Work",
+	"team-activity": "Activity",
+	"team-item": "Work item",
 	webview: "Webview",
 	plugin: "Plugin",
 	mock: "Mock stream",

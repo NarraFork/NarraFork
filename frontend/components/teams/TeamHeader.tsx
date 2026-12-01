@@ -19,7 +19,6 @@ import { MobileNavButton } from "@frontend/components/nav/MobileNavButton";
 import { NarratorStatusIcon } from "@frontend/components/nav/NarratorStatusIcon";
 import { PinToSidebarButton } from "@frontend/components/nav/PinToSidebarButton";
 import { useMobileDrawerHistory } from "@frontend/hooks/useMobileDrawerHistory";
-import { usePauseTeam, useTeamMembers } from "@frontend/hooks/useTeams";
 import {
 	SAFE_AREA_DRAWER_BODY_STYLE,
 	safeAreaDrawerBodyHeight,
@@ -28,7 +27,6 @@ import {
 } from "@frontend/lib/safe-area";
 import {
 	ActionIcon,
-	Avatar,
 	Badge,
 	Box,
 	Button,
@@ -37,13 +35,10 @@ import {
 	Group,
 	Loader,
 	Menu,
-	Modal,
-	Stack,
 	Text,
 	Tooltip,
 	UnstyledButton,
 } from "@mantine/core";
-import { notifications } from "@mantine/notifications";
 import type { TeamPageSummary } from "@shared/project-teams";
 import {
 	IconArrowLeft,
@@ -52,16 +47,15 @@ import {
 	IconPlayerPause,
 	IconSettings,
 	IconSitemap,
-	IconUsers,
 	IconUsersGroup,
 	IconUsersMinus,
 } from "@tabler/icons-react";
-import { Fragment, lazy, type ReactNode, Suspense, useCallback, useState } from "react";
+import { lazy, type ReactNode, Suspense, useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { UserAvatar } from "../UserAvatar";
 import { TeamMembersPanel } from "./TeamMembers";
-import { pauseNotice, type StatusPart, type StatusTone } from "./team-page-model";
-import { ATTENTION_TEXT, StatusDot, statusTone, TABULAR } from "./team-page-ui";
+import type { StatusPart, StatusTone } from "./team-page-model";
+import { TABULAR } from "./team-page-ui";
+import { MemberAvatars, PauseAllConfirm, StatusSentence } from "./team-session-ui";
 
 const CommunicationTopologyPanel = lazy(() =>
 	import("../narrator/communication/CommunicationTopologyPanel").then((m) => ({
@@ -85,85 +79,6 @@ const COMMUNICATION_DRAWER_STYLES = {
 } as const;
 
 const HEADER_BORDER = "1px solid var(--mantine-color-default-border)";
-
-/** Avatars shown before +N. */
-const AVATARS_SHOWN = 3;
-
-function StatusSentence({ tone, parts }: { tone: StatusTone; parts: StatusPart[] }) {
-	const { t } = useTranslation("projects");
-	return (
-		<Group gap={6} wrap="nowrap" style={{ minWidth: 0 }} data-testid="team-status" data-tone={tone}>
-			<StatusDot tone={statusTone(tone)} />
-			<Text size="sm" c="dimmed" truncate style={TABULAR}>
-				{parts.map((part, index) => (
-					<Fragment key={part.key}>
-						{index > 0 && " · "}
-						<Text
-							component="span"
-							inherit
-							fw={part.key === "waitingYou" ? 600 : undefined}
-							style={part.key === "waitingYou" ? { color: ATTENTION_TEXT } : undefined}
-							data-part={part.key}
-						>
-							{t(`teams.page.status.${part.key}`, { count: part.count ?? 0 })}
-						</Text>
-					</Fragment>
-				))}
-			</Text>
-		</Group>
-	);
-}
-
-function MemberAvatars({
-	projectId,
-	teamId,
-	onOpen,
-}: {
-	projectId: string;
-	teamId: string;
-	onOpen: () => void;
-}) {
-	const { t } = useTranslation("projects");
-	const members = useTeamMembers(projectId, teamId, true);
-	const people = members.data?.members ?? [];
-	const shown = people.slice(0, AVATARS_SHOWN);
-	const extra = people.length - shown.length + (members.data?.more ? 1 : 0);
-	return (
-		<Tooltip label={t("teams.page.header.members")} withinPortal>
-			<UnstyledButton
-				onClick={onOpen}
-				aria-label={t("teams.page.header.members")}
-				data-testid="team-members-button"
-				style={{ display: "inline-flex", flexShrink: 0 }}
-			>
-				{shown.length === 0 ? (
-					<ActionIcon component="span" size={28} variant="subtle" color="gray">
-						<IconUsers size={16} aria-hidden />
-					</ActionIcon>
-				) : (
-					<Avatar.Group spacing={8}>
-						{shown.map((member) => (
-							<UserAvatar
-								key={member.userId}
-								username={member.username}
-								avatarColor={member.avatarColor}
-								avatarImageId={member.avatarImageId}
-								userId={member.userId}
-								size={26}
-								showTooltip={false}
-							/>
-						))}
-						{extra > 0 && (
-							<Avatar size={26} style={TABULAR}>
-								{t("teams.page.header.moreMembers", { count: extra })}
-							</Avatar>
-						)}
-					</Avatar.Group>
-				)}
-			</UnstyledButton>
-		</Tooltip>
-	);
-}
 
 export function TeamHeader({
 	projectId,
@@ -204,32 +119,12 @@ export function TeamHeader({
 	useMobileDrawerHistory(communicationOpen, closeCommunication);
 	const [membersOpen, setMembersOpen] = useState(false);
 	const [confirmPause, setConfirmPause] = useState(false);
-	const pause = usePauseTeam(projectId, teamId);
 	const member = summary?.access === "write";
 	const archived = summary?.coordinatorStatus === "archived";
 	const running = summary?.runningCount ?? 0;
 	// An archived coordinator does not stop the workers it started: pause stays while any runs.
 	const canPause = member && (!archived || running > 0);
 	const canEdit = member && !archived;
-	const pauseAll = () => {
-		pause.mutate(undefined, {
-			onSuccess: (outcome) => {
-				setConfirmPause(false);
-				const notice = pauseNotice(outcome);
-				notifications.show({
-					color: notice.color,
-					message: t(`teams.top.${notice.key}`, {
-						count: outcome.stopped,
-						stopped: outcome.stopped,
-						failed: outcome.failed,
-						idle: outcome.alreadyIdle,
-					}),
-				});
-			},
-			onError: () => notifications.show({ color: "red", message: t("teams.top.pauseError") }),
-		});
-	};
-
 	const back = (
 		<ActionIcon
 			variant="subtle"
@@ -499,24 +394,12 @@ export function TeamHeader({
 			>
 				{membersOpen && <TeamMembersPanel projectId={projectId} teamId={teamId} />}
 			</Drawer>
-			<Modal
+			<PauseAllConfirm
+				projectId={projectId}
+				teamId={teamId}
 				opened={confirmPause}
 				onClose={() => setConfirmPause(false)}
-				title={t("teams.top.pauseConfirmTitle")}
-				size="sm"
-			>
-				<Stack>
-					<Text size="sm">{t("teams.top.pauseConfirm")}</Text>
-					<Group justify="flex-end" gap="xs">
-						<Button variant="default" onClick={() => setConfirmPause(false)}>
-							{t("teams.create.cancel")}
-						</Button>
-						<Button loading={pause.isPending} onClick={pauseAll} data-testid="team-pause-confirm">
-							{t("teams.top.pauseConfirmButton")}
-						</Button>
-					</Group>
-				</Stack>
-			</Modal>
+			/>
 		</Box>
 	);
 }

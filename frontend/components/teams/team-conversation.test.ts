@@ -249,8 +249,8 @@ describe("Team call summaries (tool cards and trace rows on every page)", () => 
 	});
 });
 
-describe("only the team page turns team mode on", () => {
-	test("the context is provided by the team route alone; the session page never sees it", () => {
+describe("only a coordinator's own conversation turns team mode on", () => {
+	test("the context is provided by TeamSessionProvider (and, until it goes, the team route)", () => {
 		const root = join(import.meta.dir, "..", "..");
 		const providers: string[] = [];
 		const walk = (dir: string) => {
@@ -265,7 +265,21 @@ describe("only the team page turns team mode on", () => {
 			}
 		};
 		walk(root);
-		expect(providers).toEqual(["routes/projects/$projectId_.teams.$teamId.tsx"]);
+		// The old team page keeps its provider until phase 3 deletes the page.
+		expect(providers.sort()).toEqual([
+			"components/teams/TeamSessionProvider.tsx",
+			"routes/projects/$projectId_.teams.$teamId.tsx",
+		]);
+		// The session route mounts the provider for every session, the target null unless the
+		// session is a coordinator (the shape never changes, so the chat is never remounted).
+		const session = readFileSync(join(root, "routes/narrators/$narratorId.tsx"), "utf8");
+		expect(session).toContain("<TeamSessionProvider target={teamTarget}>");
+		expect(session).toMatch(
+			/teamSessionTarget\(narratorTeamFields, narratorId, \{\s+remote: REMOTE_BUILD/,
+		);
+		// The provider never translates (it would suspend the whole session page).
+		const provider = readFileSync(join(root, "components/teams/TeamSessionProvider.tsx"), "utf8");
+		expect(provider).not.toContain("useTranslation(");
 		// A new team is a new conversation (no window, no dividers carried over).
 		const route = readFileSync(join(root, "routes/projects/$projectId_.teams.$teamId.tsx"), "utf8");
 		expect(route).toMatch(/<CoordinatorConversation\s+\/\/[^\n]*\n\s+key=\{teamId\}/);

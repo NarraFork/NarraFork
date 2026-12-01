@@ -46,7 +46,7 @@ keywords:
   - 拖放分区
   - swapPanels
 status: draft
-verified_at: 95193bda44b77cb1711703a3b7e02544c6d91b58
+verified_at: 967f2de1aefd40b604df8b3558322d69439baba0
 ---
 # 面板与布局
 
@@ -58,6 +58,7 @@ verified_at: 95193bda44b77cb1711703a3b7e02544c6d91b58
 - WCO：填满标题栏页的 dock（单会话 dock、大纲页 dock）顶上的标签条是窗口标题栏行；`dockview/dock-wco.ts:bindDockWcoControls(api, 主面板 id)` 把主面板组右侧碰到标题栏的组下移到窗口按钮之下（`data-nf-wco-below-controls`），主面板组的可见标签条在标题栏里放不下控件时（被压窄在右沿）它也下移；标签条的 `data-nf-titlebar-row` 一变（高度在覆盖层加 1 与普通面板头之间变），它还在下一帧重排那个组，否则 `defaultRenderer="always"` 的内容层停在旧位置，差 5px（盖住标签下沿或留缝）。详见[前端通用工具](utils.md)。只在桌面 dock 里绑定（`NarratorDock` 的 `device === "desktop"`，`OutlinePageDock` 只在桌面渲染）。
 - 关闭标签的批量动作在 `dockview/tab-close.ts:getTabCloseTargets`：表面的主角面板永远不被关闭（连左右批量也不含它）。哪些组件是主角由 `DockviewSurface` 的 `closeProtected` 决定，经 `SurfaceTab.tsx:DockviewCloseProtectedContext` 传给标签菜单；默认 `DEFAULT_CLOSE_PROTECTED` 只有 `chat`，大纲页传 `OUTLINE_PAGE_CLOSE_PROTECTED`（页面主面板 `outline-main`，否则「全部关闭」会关掉页面本身、存下的布局随之回到默认）。`all`/`auxiliary` 还保留 `narrator` 面板，`auxiliary` 同时保留 `subagent`。
 - 单会话 dock：`narrator/dock/NarratorDock.tsx` 防抖 400ms 保存；布局只存本机 localStorage，键 `narrafork_ndock_<narratorId>_<desktop|mobile>`，桌面与移动各一份（`narrator-dock-layout.ts:saveNarratorDockLayout`），信封带 `lastOpenedAt`；启动时 `cleanupStaleNarratorDockLayouts` 清除超过 30 天、或解析失败的条目，时间戳缺失的保留。
+- 团队面板（只在协调者自己的会话页，`TeamSessionProvider` 之下）：`team-attention`、`team-work`、`team-activity` 是单例（`ndock-team-*`，在 `NARRATOR_TOOL_PANEL_TYPES` 里，所以 `openToolPanel`/`toggleToolPanel`/`openToolTypes` 直接可用；不在 `NARRATOR_TOOLBAR_IDS` 里，入口是徽标弹层），`team-item` 多实例（`ndock-team-item-<itemId>`，`openTeamItemPanel`）。位置由纯函数 `panels/tool-placement.ts:resolveTeamPanelPlacement` 决定：工作/动态互为标签，有等你处理时放它下面（高度 60%）；等你处理放在工作（或动态、工作项）组上方、高度 40%，打开时带 `fitHeight` 的会在卡片读完后按内容高度收一次（`fitTeamAttentionHeight`，下限 96px，上限 40%），然后去掉参数；工作项：已有工作项面板时作为它的标签，表面宽 ≥1100 且有聊天时在聊天右侧开新列（宽 32%，夹在 360–640px），否则作为工作/动态组的标签；都没有时走一般规则。`openTeamPanels` 按工作 → 动态（不激活）→ 等你处理的顺序打开，得到默认列。`NarratorDock` 的 `team` 为真且没有保存的布局时铺默认列，`teamOpenRequest`（`?team=open`）时也铺，处理一次后回调路由去掉参数；`team` 变假时（解散）`closeTeamPanels`。恢复布局时非团队会话经 `layout-envelope.ts:removeTeamPanels` 去掉 `team-*` 面板（其余面板位置不变）；工作项的一次性 `returning`/`returningRequestId` 在保存前去掉，`itemId` 保留。测试 `panels/team-placement.test.ts`、`narrator-dock-layout.test.ts`、`teams/team-dock.browser.test.ts`。
 - 工作区 dock：布局信封 `WORKSPACE_LAYOUT_VERSION = 2`，含 dockview 序列化布局与 `director` 状态（`grid|director`、主面板、主比例，范围 0.55–0.85，默认 0.72，`director-constants.ts:normalizeDirectorPrimaryRatio`）。存储位置、版本号与 409 规则在服务端，见 [工作区布局](../narrator/workspaces.md)。客户端侧：`DockviewWorkspace.tsx` 防抖 500ms 调 `saveWorkspaceLayout(id, layout, expectedRevision)`；遇 409 取回 `currentRevision` 只重试一次，再冲突则放弃本次保存。
 - 成员与位置分离（服务端规则见 [工作区布局](../narrator/workspaces.md)）：客户端用 `workspace-panel-set.ts:reconcileLayoutWithPanels` 裁掉非成员条目、把布局没放置的成员追加进去。新增/关闭/拖入面板必须写成员行，`workspace-membership-wiring.guard.test.ts` 扫源码守这条。
 - 终端面板（`terminal/`）：`NarratorTerminal` 管一个叙述者的多个终端（标签 + `TerminalGrid` 的 single/split-h/split-v/triple/quad 布局，换布局时按需创建终端），视图状态经 `useTerminalViewState` 乐观更新后防抖写服务端；`WorkspaceTerminalPanel` 是工作区里带头部的包装；`TerminalPanel` 才是 xterm 实例。
@@ -76,7 +77,7 @@ verified_at: 95193bda44b77cb1711703a3b7e02544c6d91b58
 
 ## 从哪读起
 - `frontend/components/dockview/DockviewSurface.tsx`、`useDockviewDnd.ts`：通用表面与拖放接线。
-- `frontend/components/narrator/dock/`：`panels.tsx` 是组件表（chat、terminal、git、file、knowledge、outline、plugin 等，见 `dock-panel-types.ts`），`NarratorDockContext.tsx` 管打开/关闭工具面板。
+- `frontend/components/narrator/dock/`：`panels.tsx` 是组件表（chat、terminal、git、file、knowledge、outline、团队面板、plugin 等，见 `dock-panel-types.ts`），`NarratorDockContext.tsx` 管打开/关闭工具面板。
 - `frontend/components/narrator/workspace/`：`DockviewWorkspace.tsx`（保存与成员同步）、`dockview-layout.ts`（信封解析）、`DirectorLayout.tsx`。
 - `frontend/components/terminal/TerminalPanel.tsx`。
 

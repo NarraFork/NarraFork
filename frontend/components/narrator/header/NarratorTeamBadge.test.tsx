@@ -111,7 +111,7 @@ describe("coordinator session team badge", () => {
 		);
 		expect(panel).toContain("titleBadgeWidth={teamBadge?.width ?? 0}");
 		expect(panel).toMatch(
-			/\{teamBadge && headerLayout\.showTitleBadge && \(\s*<NarratorTeamBadge target=\{teamBadge\} \/>\s*\)\}/,
+			/\{teamBadge && headerLayout\.showTitleBadge && \(\s*<NarratorTeamBadge target=\{teamBadge\} actions=\{teamBadgeActions\} \/>\s*\)\}/,
 		);
 		for (const locale of ["en", "zh-CN"]) {
 			const resources = await Bun.file(

@@ -54,10 +54,13 @@ import {
 	type KnowledgePanelParams,
 	nextHighlightRequestId,
 	type SubagentPanelParams,
+	type TeamItemPanelParams,
 } from "../panels/panel-kind";
 import {
 	resolveFileBrowserPosition,
+	resolveTeamPanelPlacement,
 	resolveToolPlacement,
+	type TeamPanelPlacementKind,
 	WIDE_TOOL_PANEL_TYPES,
 } from "../panels/tool-placement";
 import {
@@ -71,6 +74,7 @@ import {
 	OUTLINE_DOCK_PANEL_PREFIX,
 	resolveFilePanel,
 	subagentDockPanelId,
+	teamItemDockPanelId,
 } from "./dock-panel-types";
 import { findOutlinePanel, navigateOutlinePanel } from "./outline-dock";
 
@@ -165,8 +169,14 @@ export interface NarratorDockContextValue {
 	openToolTypes: ReadonlySet<NarratorToolPanelType>;
 	/** Recompute `openToolTypes` from the live layout (called on layout change). */
 	refreshOpenToolTypes: () => void;
-	/** Open (or focus) a tool panel next to chat. */
-	openToolPanel: (type: NarratorToolPanelType) => void;
+	/**
+	 * Open (or focus) a tool panel next to chat. `inactive`: open it without bringing it to the
+	 * front; `fitHeight` (「等你处理」 stacked above the list): fit its group to its content once.
+	 */
+	openToolPanel: (
+		type: NarratorToolPanelType,
+		options?: { inactive?: boolean; fitHeight?: boolean },
+	) => void;
 	/**
 	 * Open (or focus) a child narrator session in the shared secondary area.
 	 *
@@ -200,6 +210,19 @@ export interface NarratorDockContextValue {
 	 * has no secondary area, so absence means "disable the control".
 	 */
 	openKnowledgePanel?: (entryId: string, scope?: KnowledgeEntryScope) => void;
+	/**
+	 * Open (or focus) a work item of the coordinator's team (multi-instance, keyed by item id).
+	 * `returning`: opened from a card's 退回, the reason opens at once. Optional: only the
+	 * session page's own dock has team panels (a detached or workspace host disables it).
+	 */
+	openTeamItemPanel?: (itemId: string, options?: { returning?: boolean }) => void;
+	/**
+	 * The coordinator's default team column: 「等你处理」 on top (fitted to its content, at most
+	 * 40%), 「工作」 and 「动态」 below as tabs, 工作 in front. Open panels are kept and focused.
+	 */
+	openTeamPanels?: () => void;
+	/** Close every team panel (the session stopped being a team). */
+	closeTeamPanels?: () => void;
 	/** Close a tool panel if present. */
 	closeToolPanel: (type: NarratorToolPanelType) => void;
 	/**
@@ -287,13 +310,17 @@ export function NarratorDockProvider({
 	}, []);
 
 	const openToolPanel = useCallback(
-		(type: NarratorToolPanelType) => {
+		(type: NarratorToolPanelType, options: { inactive?: boolean; fitHeight?: boolean } = {}) => {
 			const api = apiRef.current;
 			if (!api) return;
 			const id = dockPanelId(type);
 			const existing = api.getPanel(id);
 			if (existing) {
-				existing.api.setActive();
+				if (!options.inactive) existing.api.setActive();
+				return;
+			}
+			if (type === "team-attention" || type === "team-work" || type === "team-activity") {
+				addTeamPanel(api, type, id, { panelType: type, narratorId }, options);
 				return;
 			}
 
@@ -686,6 +713,45 @@ export function NarratorDockProvider({
 		apiRef.current?.getPanel(dockPanelId(type))?.api.close();
 	}, []);
 
+	const openTeamItemPanel = useCallback((itemId: string, options: { returning?: boolean } = {}) => {
+		const api = apiRef.current;
+		if (!api || !itemId) return;
+		const id = teamItemDockPanelId(itemId);
+		const request: TeamItemPanelParams = {
+			panelType: "team-item",
+			itemId,
+			...(options.returning
+				? { returning: true, returningRequestId: nextHighlightRequestId() }
+				: {}),
+		};
+		const existing = api.getPanel(id);
+		if (existing) {
+			if (options.returning) existing.api.updateParameters(request);
+			existing.api.setActive();
+			return;
+		}
+		addTeamPanel(api, "team-item", id, request);
+	}, []);
+
+	const openTeamPanels = useCallback(() => {
+		const api = apiRef.current;
+		if (!api) return;
+		// In this order every placement lands as in the default column, whatever is open already.
+		openToolPanel("team-work");
+		openToolPanel("team-activity", { inactive: true });
+		openToolPanel("team-attention", { fitHeight: true });
+		api.getPanel(dockPanelId("team-work"))?.api.setActive();
+	}, [openToolPanel]);
+
+	const closeTeamPanels = useCallback(() => {
+		const api = apiRef.current;
+		if (!api) return;
+		for (const panel of [...api.panels]) {
+			const type = (panel.params as { panelType?: unknown } | undefined)?.panelType;
+			if (typeof type === "string" && type.startsWith("team-")) panel.api.close();
+		}
+	}, []);
+
 	const toggleToolPanel = useCallback(
 		(type: NarratorToolPanelType) => {
 			const existing = apiRef.current?.getPanel(dockPanelId(type));
@@ -783,6 +849,9 @@ export function NarratorDockProvider({
 			openSubagentPanel,
 			openFilePanel,
 			openKnowledgePanel,
+			openTeamItemPanel,
+			openTeamPanels,
+			closeTeamPanels,
 			closeToolPanel,
 			toggleToolPanel,
 		};
@@ -804,6 +873,9 @@ export function NarratorDockProvider({
 		openSubagentPanel,
 		openFilePanel,
 		openKnowledgePanel,
+		openTeamItemPanel,
+		openTeamPanels,
+		closeTeamPanels,
 		closeToolPanel,
 		toggleToolPanel,
 	]);
@@ -819,6 +891,88 @@ export function NarratorDockProvider({
 			</NarratorDockContext.Provider>
 		</PluginUiSurfaceProvider>
 	);
+}
+
+/**
+ * Add a team panel where `resolveTeamPanelPlacement` puts it; with no team panel to join, by the
+ * ordinary tool rule (a column right of the chat, or a tab in the open tool column).
+ */
+function addTeamPanel(
+	api: DockviewApi,
+	kind: TeamPanelPlacementKind,
+	id: string,
+	params: NarratorDockPanelParams,
+	options: { inactive?: boolean; fitHeight?: boolean } = {},
+) {
+	const placement = resolveTeamPanelPlacement({
+		kind,
+		panels: api.panels.map((panel) => ({
+			id: panel.id,
+			panelType: (panel.params as { panelType?: string } | undefined)?.panelType,
+			groupId: panel.group.id,
+		})),
+		surfaceWidth: api.width,
+		surfaceHeight: api.height,
+	});
+	const base = {
+		id,
+		component: NARRATOR_DOCK_COMPONENT[kind],
+		inactive: options.inactive,
+	};
+	if (placement.mode === "within") {
+		api.addPanel<NarratorDockPanelParams>({
+			...base,
+			params,
+			position: { referencePanel: placement.referencePanelId, direction: "within" },
+		});
+		return;
+	}
+	if (placement.mode === "split") {
+		api.addPanel<NarratorDockPanelParams>({
+			...base,
+			// Stacked above the list, 「等你处理」 fits its group to its content once.
+			params:
+				kind === "team-attention" && options.fitHeight
+					? ({ ...params, fitHeight: true } as NarratorDockPanelParams)
+					: params,
+			initialWidth: placement.initialWidth,
+			initialHeight: placement.initialHeight,
+			position: { referencePanel: placement.referencePanelId, direction: placement.direction },
+		});
+		return;
+	}
+	const existingTool = api.panels.find((panel) => {
+		const panelParams = panel.params as NarratorDockPanelParams | undefined;
+		return (
+			panelParams &&
+			panelParams.panelType !== "chat" &&
+			!WIDE_TOOL_PANEL_TYPES.has(panelParams.panelType)
+		);
+	});
+	const chatPanel = api.getPanel(dockPanelId("chat"));
+	const general = resolveToolPlacement({
+		hasSecondaryGroup: !!existingTool?.group,
+		hasChatPanel: !!chatPanel,
+		surfaceWidth: api.width,
+	});
+	if (general.mode === "within-secondary" && existingTool?.group) {
+		api.addPanel<NarratorDockPanelParams>({
+			...base,
+			params,
+			position: { referenceGroup: existingTool.group },
+		});
+		return;
+	}
+	if (general.mode === "split-right" && chatPanel) {
+		api.addPanel<NarratorDockPanelParams>({
+			...base,
+			params,
+			initialWidth: general.initialWidth,
+			position: { referencePanel: chatPanel.id, direction: "right" },
+		});
+		return;
+	}
+	api.addPanel<NarratorDockPanelParams>({ ...base, params });
 }
 
 /** Access the dock context, or null when rendered outside a provider. */

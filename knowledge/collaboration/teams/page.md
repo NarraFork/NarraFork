@@ -1,7 +1,7 @@
 ---
 id: collaboration.teams.page
 title: 团队页与审批
-summary: 团队页（页头、等你处理、对话与工作列表、工作项抽屉、起步与收尾）、就地审批与退回、谁批的记录、暂停全部。
+summary: 团队页（页头、等你处理、对话与工作列表、工作项抽屉、起步与收尾）与协调者会话页上的团队面板（dock 面板、手机抽屉、徽标弹层）、就地审批与退回、谁批的记录、暂停全部。
 anchors:
   - server/services/teams/team-board.ts
   - server/services/teams/team-decisions.ts
@@ -13,7 +13,26 @@ anchors:
   - frontend/hooks/useTeams.ts
   - frontend/lib/api/teams.ts
   - frontend/routes/projects/$projectId_.teams.$teamId.tsx
+  - frontend/components/narrator/header/NarratorTeamBadge.tsx
+  - frontend/components/narrator/panels/tool-placement.ts
 keywords:
+  - TeamSessionProvider
+  - TeamSessionRuntime
+  - TeamSessionPanels
+  - teamSessionTarget
+  - team-attention
+  - team-work
+  - team-activity
+  - team-item
+  - ndock-team-
+  - resolveTeamPanelPlacement
+  - removeTeamPanels
+  - openTeamPanels
+  - readyItemCount
+  - team=open
+  - TeamBadgePopoverContent
+  - TeamWorkItemView
+  - 团队面板
   - TeamPageView
   - TeamWorkspace
   - TeamHeader
@@ -59,17 +78,18 @@ keywords:
   - MergeButton
   - MergeOutcome
 status: draft
-verified_at: d60b87797d4289ae96656b8984462697e20c7bcc
+verified_at: 967f2de1aefd40b604df8b3558322d69439baba0
 ---
 # 团队页与审批
 
-团队页把一个团队放在一页里：页头一句状态，顶部「等你处理」（人要做的决定，就地操作），下面左边是和协调者的对话，右边是按「对人有意义的顺序」排的工作列表或动态；点工作项打开右侧抽屉。
+团队页把一个团队放在一页里：页头一句状态，顶部「等你处理」（人要做的决定，就地操作），下面左边是和协调者的对话，右边是按「对人有意义的顺序」排的工作列表或动态；点工作项打开右侧抽屉。同样的内容组件也作为 dock 面板（桌面）和抽屉（手机）出现在协调者自己的会话页 `/narrators/$narratorId` 上（见下面「协调者会话页上的团队」）；团队页目前仍在，入口仍指向它。
 
 ## 关键规则
 读模型与路由（`teams/team-board.ts`、`teams/team-work-view.ts`、`server/routes/project-teams.ts`）：
 - 路由挂在 `/api/projects/:projectId/teams...`：列表/创建/详情/修改/归档/取消归档、`summary`、`board`（每列每页 50）、`events`、`approvals`、`members`、`running`，以及重设计（R）加的 `work-stats`、`work/:itemId`、`work/:itemId/diff`、`work/:itemId/return`，以及合并（M）的 `work/:itemId/merge` 与 `work/:itemId/merge/fast-forward`（见[合并工作项与基线配置](merge.md)），和 PR（G）的 `work/:itemId/pr/merge` 与 `work/:itemId/pr/refresh`（见 [GitHub PR 流程](pull-requests.md)）。
-- 每条读都是带 LIMIT 的主键/索引读。看板项多一个 `activity`：工作者在 working/waiting 时它最近一次工具调用（`(narrator_id, created_at)` 索引一行，输入取 4KB 前缀，预览 ≤120 字）。摘要多 `coordinatorMessageCount`（判起步状态）、`coordinatorStopReason`（判「已暂停」）、运行中会话（最多 20 个）各自的 `activity`（每个一次索引探测，行的「在做什么」随摘要刷新而不必重读看板）和 `heldWorktreeCount`（已结束但仍记录 worktree 的项，数到 51 为止）。
+- 每条读都是带 LIMIT 的主键/索引读。看板项多一个 `activity`：工作者在 working/waiting 时它最近一次工具调用（`(narrator_id, created_at)` 索引一行，输入取 4KB 前缀，预览 ≤120 字）。摘要多 `readyItemCount`（只给成员，旁观者 null；`teamReadyItemCount`，与侧栏团队标签同一函数；会话页徽标的计数）、`coordinatorMessageCount`（判起步状态）、`coordinatorStopReason`（判「已暂停」）、运行中会话（最多 20 个）各自的 `activity`（每个一次索引探测，行的「在做什么」随摘要刷新而不必重读看板）和 `heldWorktreeCount`（已结束但仍记录 worktree 的项，数到 51 为止）。
 - 待批列表每项多 `parentId`（子代理的上级，用来把助手的调用挂到工作者的工作项上）、计划的 `preview` 是计划首行标题（`planTitle`），提问在输入前缀能完整解析、只有一个问题且选项 1–6 个时带 `answerForm`（答案键 = 规范化后的 header，同时是标题；`description` 是完整提问；选项是完整标题，即发给模型的答案值，从不截断，页面只截显示；`optionDescriptions` 是每个选项的说明；同 `shared/ask-user-question-shape.ts`，与会话里的 `AskUserQuestionBanner` 一致），供就地回答。`questions` 预览也按规范化形状取（`description`，没有就标题；旧形状的 `question` 正文同样读得到）。审批接口不再算「最近的决定」（`recent`）：谁批的在动态里。
+- `board?column=review&state=ready`：只读 review 列里的 ready 项（同一 `(team_id, state, id)` 索引、同样 LIMIT 与游标、同样的读者权限；`state` 只接受 `ready`、只能配 `review`，否则 400，`teamBoardQuerySchema`）。review 列按创建时间从旧到新，评审中的项也在里面，一页 50 条可能读不到较新的 ready 项；「等你处理」（会话页面板和团队页）对成员另读这一段（`useTeamReadyItems`，键在 board 前缀下，随看板一起失效），与看板行合并（`team-page-model.ts:withReadyItems`），否则徽标按 `readyItemCount` 算进去的项在面板里会缺。
 - D：看板卡片（`readTeamBoardColumn`、`readBoardItem`、`readReadyItems`）多 `dependsOn: { id, title, state }[]`，整页一次 `IN` 读（`team-board.ts:withDependencies`），没有依赖时是空数组。
 - M：`readTeamBoardColumn` 与 `readReadyItems` 的 ready 卡片多 `merge`（模式、任务阶段、最新结果、能否合并与禁用原因；GitHub 模式另带 `pr`：PR 号、链接、状态、CI、评审、能否「合并 PR」与原因；`team-board.ts:withMerge`，不跑 git 也不跑 gh，见[合并](merge.md)）。
 - `work-stats?ids=`（读者可读，最多 50 个，逗号分隔）：每项 `+/-`、文件数、二进制数、`truncated`。活的项在其 worktree 里按 HEAD 与基线的合并基 `diff --numstat` 读；已结束或 worktree 没了的项用最近一次 `work.ready` 事件记下的 `head` 与 `mergeBase`，在项目仓库（协调者 cwd）里读；都没有就是 null。结果按项缓存 20 秒、项的 `updated_at` 一变就重读，最多 200 条，每条只留总数和前 300 个文件，同一请求并发 4 个。前端按 50 个一组分批请求，每一行都有大小；没有改动（+0 −0 且 0 个文件）时不显示。
@@ -98,7 +118,7 @@ verified_at: d60b87797d4289ae96656b8984462697e20c7bcc
 - 拓扑不复用团队摘要的轮询：团队记录/工作项/worker 绑定在外层事务提交后发 ids-only dirty，图经单 narrator socket 的 snapshot/delta 更新。图框显示真实团队名，节点只显示图标和会话名；拓扑注释仅携带团队 ID/名称与详情所需工作项标题，不再推导角色标签。外部团队详情仍单独鉴权，只读旁观者不能拖动改关系。跨团队精确 peer 不授予成员、控制或 worktree 权限。
 
 前端（`frontend/components/teams/`）：
-- 路由 `frontend/routes/projects/$projectId_.teams.$teamId.tsx`（不嵌在项目页下，占满外壳内容区）→ `TeamPageView.tsx`。对话是普通叙述者面板，只读成员的输入区换成「你是只读成员」（`NarratorPanel` 的 `readOnlyNotice`）；面板以 `hideHeader` 挂载，不画它自己的标题行与工具栏，对话上方是 `TeamCoordinatorHeader.tsx` 的一行「协调者 · N 个会话在运行 · 完整会话 ↗」（`team-page-model.ts:coordinatorLine`：摘要里协调者之外运行中的会话数；摘要分不出工作项工作者与评审者、嵌套子代理，所以说「会话」不说「工作者」；名单被截断时写下界 N+，即列出的其他会话数加一，不会出现 0+；没有别的在跑时写协调者自己的状态 工作中/在等人处理/空闲/已归档；圆点是协调者的运行状态）。`hideHeader` 也藏掉了面板的「连接断开」徽标，所以面板经 `onConnectionChange`（`narrator/panel-connection.ts:useReportPanelConnection`）报告自己的连接状态，路由转给 `TeamPageView` 的 `conversationConnection`，这一行在断开时显示「连接断开」，点击调用面板自己的 `reconnect`（不另写连接逻辑；`team-coordinator-connection.test.tsx`）。完整工具栏只在协调者自己的会话页上（「完整会话」与「…」菜单的协调者完整会话都走 `onOpenCoordinatorSession`）。消息区开团队模式（只在这一页）：路由用 `team-conversation.ts:useTeamConversationModeValue` 提供 `TeamConversationModeContext`（`CoordinatorConversation` 以 `key={teamId}` 挂载，换团队即新对话；占位数据只沿用同一团队的上一页 `sameTeamPlaceholder`，已报告的窗口也按团队区分，别的团队的分隔线不会闪进来；上下文带 `narratorId`，列表只在协调者自己的顶层列表上启用），协调者连续的同一动作 `Team` 调用折成一行芯片「建立工作项 ×7」（动作名与动态的事件文案同一张表，`@shared/team-tool-actions`；点开是普通工具卡片；运行中、等权限的调用照常是卡片；失败或超时的带红色标记，取消/拒绝/中止的带灰色标记），几种团队事件作为细分隔线插在对话里它们的时间处：「10:31 · 「修复导出 CSV 时区错误」评审通过」（`dividerOf`：`work.review` 通过/要求修改、`work.returned`、`work.merged`（经 PR 时写 PR 号）、`work.pr_opened`（`reopened` 时写「重新打开」）、`work.merge_failed`；时间是本地 `HH:mm`，不是今天时带 `MM-DD`，跨午夜时由定时器重算）。分组与高度见[消息列表](../../frontend/narrator-ui/message-list.md)。会话页没有这个上下文，消息区与以前一致（`team-conversation.test.ts` 核对只有团队路由提供它）。
+- 路由 `frontend/routes/projects/$projectId_.teams.$teamId.tsx`（不嵌在项目页下，占满外壳内容区）→ `TeamPageView.tsx`。对话是普通叙述者面板，只读成员的输入区换成「你是只读成员」（`NarratorPanel` 的 `readOnlyNotice`）；面板以 `hideHeader` 挂载，不画它自己的标题行与工具栏，对话上方是 `TeamCoordinatorHeader.tsx` 的一行「协调者 · N 个会话在运行 · 完整会话 ↗」（`team-page-model.ts:coordinatorLine`：摘要里协调者之外运行中的会话数；摘要分不出工作项工作者与评审者、嵌套子代理，所以说「会话」不说「工作者」；名单被截断时写下界 N+，即列出的其他会话数加一，不会出现 0+；没有别的在跑时写协调者自己的状态 工作中/在等人处理/空闲/已归档；圆点是协调者的运行状态）。`hideHeader` 也藏掉了面板的「连接断开」徽标，所以面板经 `onConnectionChange`（`narrator/panel-connection.ts:useReportPanelConnection`）报告自己的连接状态，路由转给 `TeamPageView` 的 `conversationConnection`，这一行在断开时显示「连接断开」，点击调用面板自己的 `reconnect`（不另写连接逻辑；`team-coordinator-connection.test.tsx`）。完整工具栏只在协调者自己的会话页上（「完整会话」与「…」菜单的协调者完整会话都走 `onOpenCoordinatorSession`）。消息区开团队模式（只在这一页）：路由用 `team-conversation.ts:useTeamConversationModeValue` 提供 `TeamConversationModeContext`（`CoordinatorConversation` 以 `key={teamId}` 挂载，换团队即新对话；占位数据只沿用同一团队的上一页 `sameTeamPlaceholder`，已报告的窗口也按团队区分，别的团队的分隔线不会闪进来；上下文带 `narratorId`，列表只在协调者自己的顶层列表上启用），协调者连续的同一动作 `Team` 调用折成一行芯片「建立工作项 ×7」（动作名与动态的事件文案同一张表，`@shared/team-tool-actions`；点开是普通工具卡片；运行中、等权限的调用照常是卡片；失败或超时的带红色标记，取消/拒绝/中止的带灰色标记），几种团队事件作为细分隔线插在对话里它们的时间处：「10:31 · 「修复导出 CSV 时区错误」评审通过」（`dividerOf`：`work.review` 通过/要求修改、`work.returned`、`work.merged`（经 PR 时写 PR 号）、`work.pr_opened`（`reopened` 时写「重新打开」）、`work.merge_failed`；时间是本地 `HH:mm`，不是今天时带 `MM-DD`，跨午夜时由定时器重算）。分组与高度见[消息列表](../../frontend/narrator-ui/message-list.md)。协调者自己的会话页也提供这个上下文（`TeamSessionProvider`，见下）；其他会话页、工作区和窗口都不提供，消息区与以前一致（`team-conversation.test.ts` 核对只有这两处提供它）。
 - 团队页只讲一个团队：没有项目团队列表、没有「新建团队」、没有左侧团队切换。切换走侧栏固定的团队标签和项目页的团队卡片；新建走项目页或新建会话弹窗的「以团队开始」。
 - `TeamWorkspace.tsx`：页头、等你处理、两栏（对话约 60%，右栏约 40%，最小 320、最大 560，右栏顶部「工作 | 动态」切换与「N 项未完成」）；按自身宽度（不是视口）在 `split` 与 `tabs`（帧宽 < `TEAM_SPLIT_MIN_WIDTH` 860）之间选，`tabs` 是「对话 | 工作 (N)」，工作页里仍有同一个切换。对话在各布局里挂在 React 树的同一位置，换布局不重挂；从别处要求聚焦对话时先切到对话标签，渲染后再聚焦输入框。
 - 占满与 WCO：`TeamPageView` 的根全出血填满 AppShell.Main 的内容区（`APP_SHELL_FULL_BLEED_HEIGHT`，负外边距抵掉 Main 的 md 内边距），自身 `overflow: hidden`；等你处理的卡片在桌面和手机都封顶 40vh 自带滚动（桌面超过 3 条折成「还有 N 条」），帧再矮时它继续收缩、在自身里滚动：卡片展开（非折叠）时等你处理的槽位封顶为「槽位与两栏共用的高度 − `TEAM_CONVERSATION_MIN_HEIGHT`（180）」（`TeamWorkspace.tsx:useSharedHeight` 量两者边框盒之和，封顶不改变这个和，不会反馈），两栏本身没有最小高度、只取帧剩下的高度——以前 180 的下限加在两栏共用的外框上，667×270 这种矮帧上页头加标签就超过 90px，外框越过页底被 `TeamPageView` 裁掉，工作列表末尾滚不到；折叠成一行或手动展开时不封顶；矮的 tabs 帧（高度 < `TEAM_SHORT_FRAME_HEIGHT` 560，即横屏手机，`attentionFolds`）默认把等你处理折成标题一行（计数与「展开」），展开后卡片占位（仍封顶 40vh）、对话让出空间，「收起」恢复。折叠只藏起卡片（`team-attention-cards` 设 `display: none`），卡片不卸载，写了一半的「自己写…」回答还在。折不折按不含软键盘的帧高判断（`TeamWorkspace.tsx:useAttentionFolds`）：键盘弹出时外壳缩到键盘上沿（`--app-viewport-bottom`），竖屏手机的帧会矮过 560，若按此时的高度判断，一聚焦「自己写…」输入框就折叠并卸载它、聚焦对话输入框也会让页面上下跳约 200px；所以键盘在时（`isVirtualKeyboardOpen`）沿用宽度不变时最后一次无键盘的高度。焦点在等你处理里时折叠状态不自己变（例如键盘没被跟踪器报告、或旋转），焦点离开（带的 `onBlur` 触发重算）后才按当前帧生效。对话与右栏各自滚动，文档与 Main 都不滚动，折叠时输入框始终在视口内。根带 `data-nf-wco-titlebar` 并调 `useWcoTitlebarRows`，和会话页一样是标题栏页：WCO 下外壳不再画 Main 上方的空拖动条（以前它把整页下推一个条高，Main 因此出现竖向滚动条、输入框被挤出视口底部，页头也停在空条下面），页头贴着窗口上沿当标题栏：与覆盖层同高，空白处拖窗口，按钮 no-drag，右端让开窗口按钮。候选行（`data-nf-titlebar-candidate`）总是页头里撑满宽度、自带内边距的那一行：桌面是唯一的一行，手机是第一行（菜单、返回、团队名、固定、「…」；第二行状态句与成员在标题栏下面）。底边框画在最后一行上（桌面那一行、手机第二行），和会话头一样，所以 WCO 下标题栏正好是覆盖层高度加 1px 分隔线（34px）。「已归档」徽标可聚焦并 `no-drag`，悬停或键盘聚焦都能看到说明（Tooltip `events` 打开 focus）。页头盒子本身从不当候选：`wco-titlebar.ts` 只给仍是候选的元素重算标记，宽窄布局切换时留在不再是候选的元素上的标记不会被清掉（`team-page-components.test.tsx` 核对）。协调者对话以 `hideHeader` 挂载，没有自己的标题栏处理，标记也不会落到对话、等你处理或右栏里。
@@ -115,9 +135,21 @@ verified_at: d60b87797d4289ae96656b8984462697e20c7bcc
 - `team-page-model.ts` 是纯规则：等你处理与折叠、分组、状态句、起步/收尾、行文案、退回理由、diff 行分类、布局、轮询退避、套接字推送合并（400ms 去抖、最长 2s）、暂停顺序。
 - `hooks/useTeams.ts`：摘要在叙述者 socket 的相关帧上合并重取，同时带退避轮询（变化后 4s，翻倍到 60s，标签页隐藏时暂停）；看板（`lastEventId` 与各列计数变了才重取，连同 `work-stats`、抽屉、diff 一起失效）、动态、审批各自按变化重取。`useDecideApproval` 批准时可带 `answers`；`useApprovalDetail` 读 `permission:<id>` 的 human-attention 详情。`lib/api/teams.ts` 是客户端。
 
+协调者会话页上的团队（`frontend/components/teams/TeamSessionProvider.tsx` 等；团队页仍在）：
+- 门控 `team-session-context.ts:teamSessionTarget`：不是 Remote Access 构建、不是子代理（`variant` 以 `subagent:` 开头）、有 `team` trait、有 `contextProjectId`（建团和升级都把它钉成团队的项目），团队 id 就是会话 id。会话路由（`routes/narrators/$narratorId.tsx`）对每个会话都挂 `TeamSessionProvider`，非协调者 `target` 为 null，所以升级/解散时树形不变、对话不重挂；没有 target 时不读任何东西、不加载任何团队代码。
+- 读取在懒加载的兄弟组件 `TeamSessionRuntime.tsx` 里：只此一处调 `useTeamSummary`（socket 订阅、退避轮询和失效都只一份，分隔线靠它的 `lastEventId` 保持实时）、`useTeam`、`useTeamConversationModeValue`，结果发布给 provider，provider 提供 `TeamSessionContext`（项目、团队 id、悬停高亮的外部 store，整页稳定）、`TeamSessionStateContext`（摘要与团队记录）和团队模式。provider 不调用 `useTranslation`：会话页不预载 `projects` 命名空间，挂起会挂起整页；`useTeamConversationModeValue` 用 `useSuspense: false`，命名空间加载完之前返回 null（`team-session.test.tsx` 核对页面不挂起、摘要只读一次）。
+- 面板（`dock/panels.tsx` 里的 `Team*DockPanel` 外壳，内容是懒加载的 `TeamSessionPanels.tsx`）：外壳是 `TeamPanelFrame`，不用 `ToolPanelShell`，没有自己的标题行——标签已经给出标题、计数和关闭（团队面板不拆到别的表面，标题行只会重复标签）。`team-attention`「等你处理 (N)」（`TeamAttention` 的 `inPage` + `hideTitle`，没有时一行「没有等你处理的事」，旁观者另一行说明；卡片按面板自己的宽度排：`TeamSessionPanels.tsx:useOwnWidth` 用 `ResizeObserver` 量，`TeamAttention.tsx:attentionCardLayout` 在 < 640px（`TEAM_ATTENTION_ROW_MIN_WIDTH`）时给 `stacked`——正文占满宽度、按钮在下面一行、不显示图标，和手机的叠放一样；≥ 640px 时按钮在正文旁边；量宽在绘制前完成，所以按内容收高看到的是叠放后的高度）、`team-work`「工作 (N)」（状态句 + `TeamWorkList`；起步状态时成员看到内联的 `TeamStart`，旁观者 `TeamReadOnlyStart`；收尾卡片的归档/解散照旧）、`team-activity`「动态」、`team-item`（`TeamWorkDrawer.tsx:TeamWorkItemView`，标签名是工作项标题）。每个外壳用 `useDockviewPanelVisible` 把 `visible` 传给内容，看不见的标签不读：三列看板（等你处理与工作共用查询键）、待批（成员且可见）、可见行的大小（开放项与已结束项分两次读，开放项的键与等你处理相同）、动态、工作项与它的 PR 刷新。悬停卡片经外部 store 高亮工作行，不重渲染对话。会话已不是团队时面板只显示一行「这个会话不再是团队」和关闭按钮。
+- 布局见[面板与布局](../../frontend/panels.md)：首次打开（没有保存的布局）或带 `?team=open` 时铺默认列——右侧一列，上「等你处理」（按内容高度，最多 40%），下「工作 | 动态」两个标签、工作在前；之后用户随意排布，按会话保存。`?team=open` 处理后用 `replace` 去掉；手机上直接去掉。
+- 徽标（`header/NarratorTeamBadge.tsx`）：`TeamSessionContext` 的团队就是这个会话时是弹层触发器，`data-mode="popover"`；成员有等待项时写「团队 · N」并标成琥珀色，N = `pendingApprovalCount + readyItemCount`（摘要的两个字段都只给成员，与侧栏团队标签同一口径，`teamWaitingCount`），宽度按「团队 · 99+」预留。弹层（懒加载）：团队名、状态句（工作/等你处理面板读过看板和待批时用同一算法，否则只按摘要算）、成员头像（打开时才读成员）、打开或聚焦等你处理/工作/动态/通讯拓扑（桌面 `dock.openToolPanel`，手机 `setMobileToolPanel`）、运行中的会话（最多 20 个，超出 +N；列表在自己的框里滚动，`RUNNING_LIST_MAX_HEIGHT`，下面的操作行始终可见；弹层封顶 70dvh、超出时整体滚动；桌面 `openSubagentPanel`，手机跳会话页）、固定到侧栏、全部暂停（成员；已归档时只在还有在跑的会话时）、团队设置（成员且未归档）、解散团队（成员）、项目页。弹层里的对话框（成员、暂停确认、设置、解散）挂在弹层外（`TeamBadgeDialogs`），否则点对话框算点在弹层外，会连对话框一起关掉。解散成功后会话保留，trait 消失，`NarratorDock` 关掉所有团队面板。其他宿主（工作区等）徽标仍是指向团队页的链接。
+- 手机：`MobileToolPanelHost` 多三种抽屉（`team-attention`/`team-work`/`team-activity`，`TeamSessionPanels.tsx:TeamMobilePanel`），只在打开时挂载；等你处理用竖排卡片；工作项仍是全宽 `TeamWorkDrawer`，叠在团队抽屉上；Back 一次关掉叠着的抽屉、留在会话页（应用里打开的遮罩共用一个同 URL 历史项，`lib/history-state.ts:pushHistorySentinel`，`useMobileDrawerHistory`）。头部放不下徽标时（320px 手机上 `showTitleBadge` 为 false），溢出菜单多一项「团队 · N」（`NarratorTeamMenuLabel`），打开 `TeamOverviewDrawer`：同一份弹层内容放在抽屉里。读取团队失败（摘要和团队记录都没读到过：已不存在、无权、项目对不上、暂时出错，或 503 团队不可用）时，四种面板和弹层都只显示一行（`TeamLoadFailed`，503 说明服务器不支持团队，其余带「重试」，重读摘要和团队记录），`NarratorDock` 也不铺默认列：默认列和 `?team=open` 都等摘要读到才铺（`TeamLoadWatcher` 只报告两个布尔值，不随每次轮询重渲染 dock）。
+- 协调者的通讯面板（dock 和手机抽屉）在团队就是这个会话时用 team scope。
+- 已完成/已取消列展开后、工作项里展开的文件 diff 也按可见性读（`TeamWorkList` 的 `enabled`，`useTeamWorkDiff` 的 `enabled`）。工作项标签的标题是内容，保存布局前去掉（和大纲面板一样），面板读到工作项后重新命名。团队面板不能弹成独立窗口（`window/panel-window.ts` 拒绝 `team-*`）。
+- 普通会话零成本：`team-session.test.tsx` 核对路由、面板注册表、徽标、手机宿主和 provider 都不静态导入团队界面与 `useTeams`；`narrator-switch-budget.browser.test.ts` 禁止普通会话读 `/api/projects/*/teams`，并有面板全关时的协调者用例（只许摘要、团队记录、分隔线事件）。
+
 ## 从哪读起
 - `team-board.ts`：看板、动态、审批的读模型；`team-work-view.ts`：大小、抽屉、diff、退回入口；`team-decisions.ts`：决定记录。
 - `frontend/components/teams/TeamPageView.tsx`，再到 `TeamWorkspace.tsx`、`TeamHeader.tsx`、`TeamAttention.tsx`、`TeamWorkList.tsx`、`TeamWorkDrawer.tsx`。
+- 会话页：`TeamSessionProvider.tsx` → `TeamSessionRuntime.tsx`、`team-session-context.ts`；内容 `TeamSessionPanels.tsx`；dock 外壳在 `narrator/dock/panels.tsx`；共享的状态句、头像、暂停确认在 `team-session-ui.tsx`。测试 `team-session.test.tsx`、`narrator/panels/team-placement.test.ts`、`team-dock.browser.test.ts`（Chromium + 生产构建 `dist/frontend`，先 `bun run build`）。
 - 测试：`team-page-model.test.ts`、`team-page-components.test.tsx`（含依赖行文案、`DependencySections`、动态）、`team-page.browser.test.ts`（Chromium，`NF_TEST_CHROMIUM_PATH`；已归档一例还核对键盘聚焦徽标会出现说明；依赖一例用单独的团队，不影响前面按数量断言的用例；最后三例量页面占满——六种视口（含横屏 667×375、844×390 的折叠、展开与再折叠）、开关 WCO、等你处理折叠与展开时文档与 Main 都不滚动、输入框在视口内；用自己的团队和工作者，可以用 `-t` 单独跑——、软键盘一例（390×844 在「自己写…」里输入后设 `--app-viewport-bottom: 553px`，回答与焦点都保留、不折叠；聚焦对话输入框时开合键盘等你处理不动；焦点在等你处理里时窗口变矮不折，焦点离开才折，展开后回答还在）和 WCO 标题栏——页头那一行贴顶、高度是覆盖层加 1、控件都在窗口按钮左边且 no-drag、页头以下没有标记——它们自己清理播下的待批调用；fixture 用外壳自己的 `safe-area.css`/`wco.css` 和 Main 上方的两条 WCO 拖动条，`setWco` 像其他 WCO 浏览器测试那样设覆盖层高度与按钮宽度）、`server/routes/__tests__/project-teams-work.test.ts`。
 
 ## 改它时
@@ -128,7 +160,9 @@ verified_at: d60b87797d4289ae96656b8984462697e20c7bcc
 - 改合并的按钮与结果：`TeamMerge.tsx` 与 `team-page-model.ts:mergeControl` 同时用于抽屉和卡片；规则见[合并](merge.md)。
 - 确认 GitHub 仓库（G）：摘要的 `github {target, pinned, canConfirm}`；没确认时管理员点「发起 PR」先弹确认框（`githubConfirmation`，「将推送到 … 并在那里开 PR」），确认（`useSetTeamGithub`，`PUT …/team-github`）后接着发起；非管理员禁用（`github_unconfirmed`）；origin 指向别处时禁用（`github_target_changed`）并给项目设置的链接。按钮写着 `owner/repo`（`pullRequestRepo`）。抽屉只在 `pr.canRefresh` 时读 PR。看板与卡片的 head 是缩写的，PR 的 head 按前缀比较（`team-pr-state.ts:sameHead`）。
 - PR 的按钮与标签（G）：只认仓库（`pr.repository`）与确认的（没确认时 origin 的）一致的 PR（`currentPullRequest`），换了仓库后旧仓库的 PR 不算，按钮回到「发起 PR」，抽屉也不为它读取。`team-page-model.ts:mergeControl` 在 GitHub 模式下给「发起 PR」（无 PR、或已合并）/「更新 PR」（PR 上不是 ready 的 head）/「重新发起 PR」（已关闭），PR 正好是 ready 的 head 时返回 null，由 `pullRequestControl` 给「查看 PR #N」（只用 http(s) 链接，`safeHref`）、标签（CI：通过 / N 项失败 / N 项进行中 / 无检查；评审：需要评审 / 已批准 / 要求修改；有冲突 / 落后于基线 / 被阻止 / 草稿；已加入合并队列；检查中）与「合并 PR」（只在 `canMergePr`，即 CLEAN、HAS_HOOKS、UNSTABLE；仓库允许多种方式时旁边一个菜单，默认的排第一；禁用时 tooltip 说 `prBlocker` 或整项的禁用原因）。抽屉打开、有 PR 且是成员时调一次 `pr/refresh`（`useRefreshPullRequest`），`pr.refreshing` 时与任务在跑时一样每 1.5 秒重读；失败的检查列在 `MergeOutcome` 上方（带链接）；底栏说明在 GitHub 模式换成 `barNotePr`。
-- 改待批计数的规则：页头状态句、侧栏团队标签、项目页团队卡片共用 `pendingCount`；项目页 `ProjectTeamCards` 的 `data-testid="project-team-card"` 是每个团队一张（浏览器测试 `team-page.browser.test.ts` 按它数）。
+- 加一种团队面板：`panel-kind.ts`（`PanelKind`、`PANEL_COMPONENT`、`PANEL_DEFAULT_TITLE`）、`dock-panel-types.ts`（组件/标题表，单例还要进 `NARRATOR_TOOL_PANEL_TYPES`）、`dock/panels.tsx` 的注册表、`tool-placement.ts:resolveTeamPanelPlacement`、`TEAM_PANEL_KINDS`（手机抽屉）；不要加进 `NARRATOR_TOOLBAR_IDS`，入口是徽标弹层。面板内容必须按可见性读，`team-session.test.tsx` 按源码核对每个 dock 外壳都把 `visible` 传下去。
+- 会话页的团队界面只能懒加载：`team-session.test.tsx` 拦住路由、面板注册表、徽标、手机宿主和 provider 静态导入 `TeamSessionPanels`、`TeamSessionRuntime`、`useTeams`、`team-page-*`。
+- 改待批计数的规则：页头状态句、侧栏团队标签、项目页团队卡片共用 `pendingCount`；会话页徽标是 `pendingApprovalCount + readyItemCount`；项目页 `ProjectTeamCards` 的 `data-testid="project-team-card"` 是每个团队一张（浏览器测试 `team-page.browser.test.ts` 按它数）。
 
 ## 相关
 - [团队与成员](records.md)：成员列表的来源。

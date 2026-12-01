@@ -49,6 +49,8 @@ const BotChatPage = lazy(() =>
 import { FocusChatHost } from "../../components/narrator/dock/FocusChatHost";
 import { NarratorDock } from "../../components/narrator/dock/NarratorDock";
 import { NarratorDockProvider } from "../../components/narrator/dock/NarratorDockContext";
+import { TeamSessionProvider } from "../../components/teams/TeamSessionProvider";
+import { teamSessionTarget } from "../../components/teams/team-session-context";
 import { useMobileDrawerHistory } from "../../hooks/useMobileDrawerHistory";
 import { useMobileTerminalDrawerOpen } from "../../hooks/useMobileTerminalDrawerOpen";
 import { useNarrator } from "../../hooks/useNarrator";
@@ -62,6 +64,7 @@ import {
 import { useCanOpenTerminals, useCreateNarratorTerminal } from "../../hooks/useTerminals";
 import { useUserPreferences } from "../../hooks/useUserPreferences";
 import { api } from "../../lib/api";
+import { REMOTE_BUILD } from "../../lib/build-target";
 import { APP_HISTORY_SENTINEL, pushHistorySentinel } from "../../lib/history-state";
 import {
 	isNarratorSubject,
@@ -183,6 +186,19 @@ function NarratorDetailPage() {
 			((narrator as any).traits as string[]).includes("modeltrace")
 		: false;
 	const monitoring = search?.view === "monitor" || !!highlightMessageId;
+	// A coordinator's own page hosts its team: the dock's team panels, the badge's popover, and
+	// the conversation's team mode (Team calls as chips, team events as dividers).
+	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	const narratorTeamFields = narrator as any;
+	const teamTargetProjectId = teamSessionTarget(narratorTeamFields, narratorId, {
+		remote: REMOTE_BUILD,
+	})?.projectId;
+	const teamTarget = useMemo(
+		() => (teamTargetProjectId ? { projectId: teamTargetProjectId, teamId: narratorId } : null),
+		[teamTargetProjectId, narratorId],
+	);
+	// `?team=open` (an old team link, an upgrade): open the team column once, then drop it.
+	const teamOpenRequest = search?.team === "open";
 	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
 	const legacyParentNarratorId = (narrator as any)?.parentNarratorId as string | null | undefined;
 	// Authorized navigation-only metadata never triggers parent detail/Git discovery.
@@ -411,6 +427,23 @@ function NarratorDetailPage() {
 		navigate,
 	]);
 	const hasBack = isSubagent || fromWorkspace || (isBot && monitoring);
+	const dropTeamOpenRequest = useCallback(() => {
+		navigate({
+			to: "/narrators/$narratorId",
+			params: { narratorId },
+			// biome-ignore lint/suspicious/noExplicitAny: loose search params
+			search: (previous: any) => {
+				const { team: _team, ...rest } = previous ?? {};
+				return rest;
+			},
+			hash: location.hash || undefined,
+			replace: true,
+		});
+	}, [navigate, narratorId, location.hash]);
+	// A phone has no dock to lay the column out in: the badge opens the team drawers instead.
+	useEffect(() => {
+		if (teamOpenRequest && isMobile) dropTeamOpenRequest();
+	}, [teamOpenRequest, isMobile, dropTeamOpenRequest]);
 
 	// Mobile drawer: auto-close when the last terminal exits
 	const handleTerminalExit = useCallback(() => {
@@ -601,103 +634,112 @@ function NarratorDetailPage() {
 					isolation: "isolate",
 				}}
 			>
-				<FocusChatHost
-					narratorId={narratorId}
-					isMobile={isMobile}
-					renderChat={({ compact, onHeaderPointerDown, onViewSubagentSession }) => (
-						<Suspense fallback={<NarratorPanelSkeleton />}>
-							<NarratorPanel
-								narratorId={narratorId}
-								narrator={narrator}
-								ownsHorizontalSafeArea={isMobile}
-								compact={compact}
-								onHeaderPointerDown={isMobile ? undefined : onHeaderPointerDown}
-								onViewSubagentSession={onViewSubagentSession}
-								highlightMessageId={highlightMessageId}
-								highlightNeedle={highlightNeedle}
-								appendInputRef={isMobile && !isSubagent ? appendInputRef : undefined}
-								terminalOpen={isMobile && !isSubagent ? drawerOpened : undefined}
-								onToggleTerminal={
-									isMobile && !isSubagent
-										? drawerOpened
-											? closeDrawer
-											: openDrawerWithTerminal
-										: undefined
-								}
-								onBack={hasBack ? onBack : undefined}
-								specPanelOpen={isMobile ? specDrawerOpened : undefined}
-								onToggleSpecPanel={
-									isMobile ? (specDrawerOpened ? closeSpecDrawer : openSpecDrawer) : undefined
-								}
+				<TeamSessionProvider target={teamTarget}>
+					<FocusChatHost
+						narratorId={narratorId}
+						isMobile={isMobile}
+						renderChat={({ compact, onHeaderPointerDown, onViewSubagentSession }) => (
+							<Suspense fallback={<NarratorPanelSkeleton />}>
+								<NarratorPanel
+									narratorId={narratorId}
+									narrator={narrator}
+									ownsHorizontalSafeArea={isMobile}
+									compact={compact}
+									onHeaderPointerDown={isMobile ? undefined : onHeaderPointerDown}
+									onViewSubagentSession={onViewSubagentSession}
+									highlightMessageId={highlightMessageId}
+									highlightNeedle={highlightNeedle}
+									appendInputRef={isMobile && !isSubagent ? appendInputRef : undefined}
+									terminalOpen={isMobile && !isSubagent ? drawerOpened : undefined}
+									onToggleTerminal={
+										isMobile && !isSubagent
+											? drawerOpened
+												? closeDrawer
+												: openDrawerWithTerminal
+											: undefined
+									}
+									onBack={hasBack ? onBack : undefined}
+									specPanelOpen={isMobile ? specDrawerOpened : undefined}
+									onToggleSpecPanel={
+										isMobile ? (specDrawerOpened ? closeSpecDrawer : openSpecDrawer) : undefined
+									}
+								/>
+							</Suspense>
+						)}
+					>
+						{!isMobile && (
+							<NarratorDock
+								device="desktop"
+								team={!!teamTarget}
+								teamOpenRequest={teamOpenRequest}
+								onTeamOpenHandled={dropTeamOpenRequest}
 							/>
-						</Suspense>
-					)}
-				>
-					{!isMobile && <NarratorDock device="desktop" />}
-					{isMobile && (
-						<>
-							{/* Mobile terminal drawer */}
-							<Drawer
-								opened={drawerOpened}
-								onClose={closeDrawer}
-								position="right"
-								size="100%"
-								title={
-									<Text size="sm" fw={600} truncate>
-										{tt("terminal")}
-									</Text>
-								}
-								closeButtonProps={{ size: "sm" }}
-								styles={MOBILE_DRAWER_STYLES}
-							>
-								<Suspense
-									fallback={
-										<Center h="100%">
-											<Loader size="sm" />
-										</Center>
-									}
-								>
-									<NarratorTerminal
-										visible={drawerOpened}
-										narratorId={narratorId}
-										onSendToChat={handleSendToChat}
-										onExit={handleTerminalExit}
-									/>
-								</Suspense>
-							</Drawer>
-
-							{/* Mobile spec drawer — chromeless panel; title + save/reload live in
-				    the drawer header (mirrors the desktop dock). */}
-							<Drawer
-								opened={specDrawerOpened}
-								onClose={() => {
-									closeSpecDrawer();
-								}}
-								position="right"
-								size="100%"
-								title={
-									<Group gap="xs" wrap="nowrap" style={{ flex: 1 }}>
-										<Text size="sm" fw={600} truncate style={{ flex: 1 }}>
-											{tn("spec.title")}
+						)}
+						{isMobile && (
+							<>
+								{/* Mobile terminal drawer */}
+								<Drawer
+									opened={drawerOpened}
+									onClose={closeDrawer}
+									position="right"
+									size="100%"
+									title={
+										<Text size="sm" fw={600} truncate>
+											{tt("terminal")}
 										</Text>
-									</Group>
-								}
-								closeButtonProps={{ size: "sm" }}
-								styles={MOBILE_DRAWER_STYLES}
-							>
-								<Suspense
-									fallback={
-										<Center h="100%">
-											<Loader size="sm" />
-										</Center>
 									}
+									closeButtonProps={{ size: "sm" }}
+									styles={MOBILE_DRAWER_STYLES}
 								>
-									<SpecPanel narratorId={narratorId} onClose={closeSpecDrawer} chromeless />
-								</Suspense>
-							</Drawer>
-						</>
-					)}
-				</FocusChatHost>
+									<Suspense
+										fallback={
+											<Center h="100%">
+												<Loader size="sm" />
+											</Center>
+										}
+									>
+										<NarratorTerminal
+											visible={drawerOpened}
+											narratorId={narratorId}
+											onSendToChat={handleSendToChat}
+											onExit={handleTerminalExit}
+										/>
+									</Suspense>
+								</Drawer>
+
+								{/* Mobile spec drawer — chromeless panel; title + save/reload live in
+				    the drawer header (mirrors the desktop dock). */}
+								<Drawer
+									opened={specDrawerOpened}
+									onClose={() => {
+										closeSpecDrawer();
+									}}
+									position="right"
+									size="100%"
+									title={
+										<Group gap="xs" wrap="nowrap" style={{ flex: 1 }}>
+											<Text size="sm" fw={600} truncate style={{ flex: 1 }}>
+												{tn("spec.title")}
+											</Text>
+										</Group>
+									}
+									closeButtonProps={{ size: "sm" }}
+									styles={MOBILE_DRAWER_STYLES}
+								>
+									<Suspense
+										fallback={
+											<Center h="100%">
+												<Loader size="sm" />
+											</Center>
+										}
+									>
+										<SpecPanel narratorId={narratorId} onClose={closeSpecDrawer} chromeless />
+									</Suspense>
+								</Drawer>
+							</>
+						)}
+					</FocusChatHost>
+				</TeamSessionProvider>
 
 				{/* Drop zone overlay for drag-to-split (drag another narrator here) */}
 				{dropSide && (

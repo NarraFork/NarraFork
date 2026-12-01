@@ -864,6 +864,25 @@ const PHONE_CSS = `
 [data-attention-layout="phone"] .nf-attention-buttons > * { flex: 1; }
 `;
 
+/**
+ * A narrow host (a dock panel under {@link TEAM_ATTENTION_ROW_MIN_WIDTH}, a phone drawer): the
+ * card stacks like the phone's, its text full width and its buttons in a row below, instead
+ * of a narrow text column squeezed beside the buttons.
+ */
+const STACKED_CSS = `
+[data-card-layout="stacked"] .nf-attention-card { flex-direction: column; align-items: stretch; }
+[data-card-layout="stacked"] .nf-attention-card > .mantine-ThemeIcon-root { display: none; }
+[data-card-layout="stacked"] .nf-attention-buttons { max-width: none !important; justify-content: flex-start; }
+`;
+
+/** Narrowest host where a card keeps its buttons beside its text. */
+export const TEAM_ATTENTION_ROW_MIN_WIDTH = 640;
+
+/** The card layout for a host this wide (0 or less: not measured yet, the row layout). */
+export function attentionCardLayout(width: number): "row" | "stacked" {
+	return width > 0 && width < TEAM_ATTENTION_ROW_MIN_WIDTH ? "stacked" : "row";
+}
+
 /** The cards' share of the viewport, on a desktop and a phone alike. */
 const ATTENTION_MAX_HEIGHT = "40vh";
 /** A column that may shrink in the team page's frame (`TeamWorkspace`'s attention slot). */
@@ -880,8 +899,14 @@ export function TeamAttention({
 	folded = false,
 	onToggleFold,
 	beyondKeys,
+	hideTitle = false,
+	cardLayout = "row",
 	...actions
 }: AttentionActions & {
+	/** The card layout of the vertical list (its host measures itself, see `attentionCardLayout`). */
+	cardLayout?: "row" | "stacked";
+	/** The host names the block (a dock panel's header, a drawer's title): no title line. */
+	hideTitle?: boolean;
 	/**
 	 * The block flows with its page (the project page): no inner scroll on a desktop, where the
 	 * fold to 「还有 N 条」 keeps it short.
@@ -1104,8 +1129,10 @@ export function TeamAttention({
 			pt={flush ? 0 : "md"}
 			data-testid="team-attention"
 			data-attention-layout="desktop"
+			data-card-layout={cardLayout}
 			style={inPage ? undefined : SHRINKING_COLUMN}
 		>
+			{cardLayout === "stacked" && <style>{STACKED_CSS}</style>}
 			<Box
 				style={{
 					background: ATTENTION_BG,
@@ -1115,13 +1142,15 @@ export function TeamAttention({
 					...(inPage ? {} : SHRINKING_COLUMN),
 				}}
 			>
-				<Box
-					px="md"
-					py={8}
-					style={{ borderBottom: `1px solid ${ATTENTION_BORDER}`, flexShrink: 0 }}
-				>
-					{header}
-				</Box>
+				{!hideTitle && (
+					<Box
+						px="md"
+						py={8}
+						style={{ borderBottom: `1px solid ${ATTENTION_BORDER}`, flexShrink: 0 }}
+					>
+						{header}
+					</Box>
+				)}
 				{inPage ? (
 					cards
 				) : (

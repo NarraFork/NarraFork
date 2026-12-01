@@ -37,6 +37,28 @@ test("loading a legacy filemod layout keeps chat and filetree and repairs group 
 	]);
 });
 
+test("team panels are kept only for the team's coordinator on its own page", () => {
+	const layout = fakeLayout(["ndock-chat", "ndock-team-work", "ndock-team-item-w1", "ndock-git"], {
+		"ndock-chat": { panelType: "chat" },
+		"ndock-team-work": { panelType: "team-work" },
+		"ndock-team-item-w1": { panelType: "team-item", itemId: "w1" },
+		"ndock-git": { panelType: "git" },
+	});
+	layout.grid.root = {
+		type: "branch",
+		data: [{ type: "leaf", data: { id: "main", views: Object.keys(layout.panels) } }],
+	};
+	mem.setItem("narrafork_ndock_n1_desktop", JSON.stringify({ version: 1, layout }));
+	expect(
+		Object.keys(loadNarratorDockLayout("n1", "desktop", { team: true })?.panels ?? {}),
+	).toEqual(["ndock-chat", "ndock-team-work", "ndock-team-item-w1", "ndock-git"]);
+	// Disbanded (or never a team): the team panels go, the rest keeps its place.
+	expect(Object.keys(loadNarratorDockLayout("n1", "desktop")?.panels ?? {})).toEqual([
+		"ndock-chat",
+		"ndock-git",
+	]);
+});
+
 test("loading a retired-only layout falls back to defaults", () => {
 	const layout = fakeLayout(["ndock-filemod"], { "ndock-filemod": { panelType: "filemod" } });
 	mem.setItem("narrafork_ndock_n1_desktop", JSON.stringify({ version: 1, layout }));

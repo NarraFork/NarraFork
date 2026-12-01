@@ -1,7 +1,7 @@
 ---
 id: collaboration.teams
 title: 团队
-summary: 协调者 + 子代理树、工作项、跨团队重叠、团队页、多人使用。
+summary: 协调者 + 子代理树、工作项、跨团队重叠、团队页与协调者会话页上的团队面板、多人使用。
 anchors:
   - server/routes/project-teams.ts
   - shared/project-teams.ts
@@ -16,7 +16,7 @@ keywords:
   - requireSqliteProjectMutation
   - TeamStatus
 status: draft
-verified_at: 29d55c316f16e6318f2f09e77f4f8b573466c236
+verified_at: 967f2de1aefd40b604df8b3558322d69439baba0
 ---
 # 团队
 
@@ -31,7 +31,7 @@ verified_at: 29d55c316f16e6318f2f09e77f4f8b573466c236
 2. 协调者用 `Team` 工具建工作项；工作项有自己的分支与 worktree（从 `origin/<基线>` 或本地基线开出，按团队与项目的起点设置），子代理（工作者）在里面干活，经评审、`ready` 走到可合并；成员在团队页把它合回基线（本地合并不碰任何工作区，基线被检出时准备好等人快进；origin 在 GitHub 上时推送分支、发起 PR，并在 GitHub 上合并，都用主机上 gh 的账号），或分支落进基线后被祖先检测认出（工作项、合并）。工作项可以依赖同团队的其他工作项（`dependsOn`，最多 `TEAM_WORK_DEPENDENCIES_MAX`=20，只有 `merged` 算满足，`shared/project-teams.ts:dependencySatisfied`）：依赖未合并时不能开工，最后一个依赖合并时协调者收到 `team_unblocked` 说明（工作项）。
 3. 活动工作项的改动路径被后台定期刷新，跨团队比较重叠；项目设了独占路径时，`ready` 要抢独占锁（重叠与独占路径）。
 4. 协调者被软限制约束，超大输出落盘，`team_status` 行把团队全貌注入它的历史（协调者）。
-5. 团队页（页头状态句、「等你处理」就地批准/回答/验收、对话旁的工作列表与动态、工作项抽屉与退回、成员、「全部暂停」）由团队页读模型和前端提供；任何成员可批团队树里的待决调用（团队页与审批）。
+5. 团队页（页头状态句、「等你处理」就地批准/回答/验收、对话旁的工作列表与动态、工作项抽屉与退回、成员、「全部暂停」）由团队页读模型和前端提供；同样的内容也是协调者自己会话页上的 dock 面板（手机上是抽屉，入口是头部团队徽标的弹层）；任何成员可批团队树里的待决调用（团队页与审批）。
 6. 团队可以固定到侧栏（`team:<id>` 标签，显示协调者状态与待批数）；归档、删除或失去读权限时标签被移除（团队与成员、[最近标签页](../recent-tabs.md)）。
 
 ## 读哪个子节点
@@ -41,7 +41,7 @@ verified_at: 29d55c316f16e6318f2f09e77f4f8b573466c236
 - 发起 PR、合并 PR、gh、`work.pr_*` 事件 → [GitHub PR 流程](pull-requests.md)。
 - 改动路径、重叠提醒、`exclusive_key`、`TEAM_EXCLUSIVE_LOCK_HELD`、强制释放 → [重叠与独占路径](overlap.md)。
 - 协调者超限提醒、`coordinator-outputs/`、`team_status` 行 → [协调者](coordinator.md)。
-- 团队页布局、等你处理、工作列表、抽屉与退回、动态、审批、谁批的、暂停全部、前端组件与轮询 → [团队页与审批](page.md)。
+- 团队页布局、会话页上的团队面板与徽标弹层、等你处理、工作列表、抽屉与退回、动态、审批、谁批的、暂停全部、前端组件与轮询 → [团队页与审批](page.md)。
 
 ## 从哪读起
 - `server/routes/project-teams.ts`：所有团队路由，每条都先过 SQLite 守卫；读模型在 `teams/team-board.ts`。
@@ -70,4 +70,4 @@ verified_at: 29d55c316f16e6318f2f09e77f4f8b573466c236
 - [GitHub PR 流程](pull-requests.md)：origin 在 GitHub 上时推送、发起与合并 PR，gh 的隔离，状态读取与转变事件。
 - [重叠与独占路径](overlap.md)：工作项的改动路径、跨团队重叠提醒、独占路径锁与强制释放。
 - [协调者](coordinator.md)：协调者的软限制、保存的输出、团队状态行与提示词。
-- [团队页与审批](page.md)：团队页（页头、等你处理、对话与工作列表、工作项抽屉、起步与收尾）、就地审批与退回、谁批的记录、暂停全部。
+- [团队页与审批](page.md)：团队页（页头、等你处理、对话与工作列表、工作项抽屉、起步与收尾）与协调者会话页上的团队面板（dock 面板、手机抽屉、徽标弹层）、就地审批与退回、谁批的记录、暂停全部。
