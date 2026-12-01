@@ -55,6 +55,7 @@ import {
 	hashLocalFileChangeRequest,
 	LocalFileChangeRuntime,
 	type LocalFileChangeRuntimeOptions,
+	setFileHistoryBudgetForTests,
 	withFileHistoryNotice,
 	withLocalFileChangeRuntime,
 } from "./file-change-runtime";
@@ -726,6 +727,7 @@ describe("single-file writes with independent history", () => {
 				return resolvePath(value, options);
 			},
 		);
+		setFileHistoryBudgetForTests(100);
 		try {
 			const first = await write(path, "first");
 			expect(first.metadata).toMatchObject({
@@ -740,6 +742,7 @@ describe("single-file writes with independent history", () => {
 			expect(metadataCalls).toBe(2);
 			expect(await readFile(path, "utf8")).toBe("second");
 		} finally {
+			setFileHistoryBudgetForTests();
 			resolver.mockRestore();
 		}
 	}, 10000);
@@ -1097,6 +1100,7 @@ describe("single-file writes with independent history", () => {
 		const blocked = spyOn(runtime, "initialize").mockImplementation(() => new Promise(() => {}));
 		const warn = spyOn(logger, "warn").mockImplementation(() => {});
 		const path = join(workspace, "initialization-budget.txt");
+		setFileHistoryBudgetForTests(100);
 		try {
 			const result = await write(path, "saved");
 			expect(result.metadata).toMatchObject({
@@ -1119,6 +1123,7 @@ describe("single-file writes with independent history", () => {
 			});
 			expect(JSON.stringify(result.metadata)).not.toContain("history_budget_exceeded");
 		} finally {
+			setFileHistoryBudgetForTests();
 			blocked.mockRestore();
 			warn.mockRestore();
 		}

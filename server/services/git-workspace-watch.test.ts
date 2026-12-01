@@ -23,6 +23,15 @@ import {
 	WATCH_MAX_BYTES,
 } from "./git-workspace-watch";
 
+/** Same pool with the facts-refresh throttle (1 s in production) shortened for tests. */
+class WatchPool extends GitWorkspaceWatchPool {
+	constructor(
+		...[probe, interval, reads, timing]: ConstructorParameters<typeof GitWorkspaceWatchPool>
+	) {
+		super(probe, interval, reads, { refreshIntervalMs: 25, ...timing });
+	}
+}
+
 const target = (device = "local"): GitWorkspaceTarget =>
 	({
 		workspace: {
@@ -53,7 +62,7 @@ test("published SQLite generations refresh groups without refreshing ordinary Gi
 	const events: Array<Parameters<typeof eventBus.emit>[0]> = [];
 	const onChange = (event: Parameters<typeof eventBus.emit>[0]) => events.push(event);
 	eventBus.on("git:staging_lists_changed", onChange);
-	const pool = new GitWorkspaceWatchPool(
+	const pool = new WatchPool(
 		async () => {
 			probes++;
 			return {
@@ -138,7 +147,7 @@ test("failed native Git facts retain the published SQLite observation", async ()
 	const events: unknown[] = [];
 	const changed = (event: unknown) => events.push(event);
 	eventBus.on("git:staging_lists_changed", changed);
-	const pool = new GitWorkspaceWatchPool(
+	const pool = new WatchPool(
 		async () => {
 			probes++;
 			throw new GitWatchFactsError(state.fingerprint, new Error("native index unavailable"), state);
@@ -212,7 +221,7 @@ test("a hundred observed edits coalesce into one in-flight scan and one trailing
 			}),
 	);
 	const fixture = snapshotFixture();
-	const pool = new GitWorkspaceWatchPool(
+	const pool = new WatchPool(
 		async () => {
 			probes++;
 			return { fingerprints: { worktree: String(identity) }, uncertain: [] };
@@ -308,7 +317,7 @@ function snapshotFixture() {
 		},
 	};
 	let fingerprint = "baseline";
-	const pool = new GitWorkspaceWatchPool(
+	const pool = new WatchPool(
 		async () => {
 			counts.probes++;
 			return { fingerprints: { worktree: fingerprint }, uncertain: [] };
@@ -406,7 +415,7 @@ describe("panel-only Git watch pool", () => {
 	test("deduplicates workspace+device and releases the last subscription", async () => {
 		let probes = 0;
 		let notifications = 0;
-		const pool = new GitWorkspaceWatchPool(
+		const pool = new WatchPool(
 			async () => ({ fingerprints: { worktree: String(++probes) }, uncertain: [] }),
 			5,
 		);
@@ -425,7 +434,7 @@ describe("panel-only Git watch pool", () => {
 		let calls = 0;
 		let aborted = false;
 		let notify = 0;
-		const pool = new GitWorkspaceWatchPool(async (_target, signal) => {
+		const pool = new WatchPool(async (_target, signal) => {
 			calls++;
 			await new Promise<void>((resolve) =>
 				signal.addEventListener("abort", () => {
@@ -451,7 +460,7 @@ describe("panel-only Git watch pool", () => {
 		const pending = new Promise<void>((resolve) => {
 			finishOld = resolve;
 		});
-		const pool = new GitWorkspaceWatchPool(async (current, signal) => {
+		const pool = new WatchPool(async (current, signal) => {
 			const generation = current.backend?.runtimeGeneration ?? 0;
 			generations.push(generation);
 			signals.push(signal);
@@ -494,7 +503,7 @@ describe("panel-only Git watch pool", () => {
 	});
 	test("generation replacement retains one capacity slot and ignores old teardown after recreation", async () => {
 		const generations: number[] = [];
-		const pool = new GitWorkspaceWatchPool(async (current) => {
+		const pool = new WatchPool(async (current) => {
 			generations.push(current.backend?.runtimeGeneration ?? 0);
 			return { fingerprints: {}, uncertain: [] };
 		}, 5);
@@ -523,10 +532,7 @@ describe("panel-only Git watch pool", () => {
 	test("unchanged samples still authorize but do not invalidate; uncertainty invalidates", async () => {
 		let uncertain: GitWorkspaceCategory[] = [];
 		const events: string[][] = [];
-		const pool = new GitWorkspaceWatchPool(
-			async () => ({ fingerprints: { worktree: "same" }, uncertain }),
-			5,
-		);
+		const pool = new WatchPool(async () => ({ fingerprints: { worktree: "same" }, uncertain }), 5);
 		const stop = pool.subscribe(target(), (categories) => events.push(categories));
 		await pause();
 		expect(events[0]).toEqual([]);
@@ -538,7 +544,7 @@ describe("panel-only Git watch pool", () => {
 	});
 	test("different devices do not share probes", async () => {
 		let calls = 0;
-		const pool = new GitWorkspaceWatchPool(
+		const pool = new WatchPool(
 			async () => ({ fingerprints: { worktree: String(++calls) }, uncertain: [] }),
 			1000,
 		);
@@ -657,7 +663,7 @@ describe("directory-owned Git snapshots", () => {
 			expect(counts.status).toBe(1);
 			expect(counts.lineStats).toBe(1);
 			requestedTtls.length = 0;
-			const pool = new GitWorkspaceWatchPool(fixture.probe, 5, reads);
+			const pool = new WatchPool(fixture.probe, 5, reads);
 			const snapshots: GitWorkspaceSnapshot[] = [];
 			for (let i = 0; i < 10; i++)
 				stops.push(
@@ -709,7 +715,7 @@ describe("directory-owned Git snapshots", () => {
 		try {
 			await waitFor(() => fixture.counts.status === 1 && fixture.counts.lineStats === 1);
 			fixture.setPath("edited-after-http-started");
-			const pool = new GitWorkspaceWatchPool(fixture.probe, 5, fixture.reads);
+			const pool = new WatchPool(fixture.probe, 5, fixture.reads);
 			stop = pool.subscribe(
 				remoteTarget(1),
 				() => {},
@@ -751,7 +757,7 @@ describe("directory-owned Git snapshots", () => {
 		const recoveredProbe = deferred<Awaited<ReturnType<typeof fixture.probe>>>();
 		const snapshots: GitWorkspaceSnapshot[] = [];
 		let probes = 0;
-		const pool = new GitWorkspaceWatchPool(
+		const pool = new WatchPool(
 			async () => {
 				probes++;
 				if (probes === 1) throw new Error("Initial probe failed");
@@ -802,7 +808,7 @@ describe("directory-owned Git snapshots", () => {
 		const initialProbe = deferred<Awaited<ReturnType<typeof fixture.probe>>>();
 		const current = remoteTarget(1);
 		let probes = 0;
-		const pool = new GitWorkspaceWatchPool(
+		const pool = new WatchPool(
 			async () => {
 				probes++;
 				return probes === 1 ? initialProbe.promise : fixture.probe();
@@ -858,7 +864,7 @@ describe("directory-owned Git snapshots", () => {
 		const recoveredProbe = deferred<Awaited<ReturnType<typeof fixture.probe>>>();
 		const current = remoteTarget(1);
 		let probes = 0;
-		const pool = new GitWorkspaceWatchPool(
+		const pool = new WatchPool(
 			async () => {
 				probes++;
 				if (probes === 1) throw new Error("Initial monitor unavailable");
@@ -1251,7 +1257,7 @@ describe("watch-owned paging cache production", () => {
 		const fixture = snapshotFixture();
 		const probe = deferred<{ fingerprints: { worktree: string }; uncertain: [] }>();
 		let productions = 0;
-		const pool = new GitWorkspaceWatchPool(async () => probe.promise, 5, {
+		const pool = new WatchPool(async () => probe.promise, 5, {
 			...fixture.reads,
 			observePages: async () => {
 				productions++;
@@ -1311,7 +1317,7 @@ describe("watch-owned paging cache production", () => {
 				released++;
 			},
 		};
-		const pool = new GitWorkspaceWatchPool(
+		const pool = new WatchPool(
 			async () => ({ fingerprints: { worktree: "same" }, uncertain: [] }),
 			5,
 			reads,
@@ -1359,7 +1365,7 @@ describe("watch-owned paging cache production", () => {
 		let fingerprint = "a";
 		let productions = 0;
 		let validations = 0;
-		const pool = new GitWorkspaceWatchPool(
+		const pool = new WatchPool(
 			async () => ({ fingerprints: { worktree: fingerprint }, uncertain: [] }),
 			5,
 			{
@@ -1418,7 +1424,7 @@ describe("watch-owned paging cache production", () => {
 				? cache(1, 1)
 				: { ...cache(0, 0), status: "error", updating: false, errorCode: "GIT_STATUS_PAGE_BUSY" };
 		let capacityReleased = false;
-		const pool = new GitWorkspaceWatchPool(
+		const pool = new WatchPool(
 			async () => ({ fingerprints: { worktree: "same" }, uncertain: [] }),
 			5,
 			{
@@ -1463,7 +1469,7 @@ describe("watch-owned paging cache production", () => {
 		let productions = 0;
 		let lost = false;
 		let currentCache = cache(1, 1);
-		const pool = new GitWorkspaceWatchPool(
+		const pool = new WatchPool(
 			async () => ({ fingerprints: { worktree: "same" }, uncertain: [] }),
 			5,
 			{
