@@ -513,21 +513,6 @@ export function installAuthenticatedAppShellRootLock(
 }
 
 /**
- * Whether the virtual keyboard is up, as the tracker publishes it: `--app-viewport-bottom` (and
- * `data-virtual-keyboard-open`) are set on the root only while the keyboard occludes the bottom
- * edge. A layout that decides by its frame height reads this to tell "the keyboard shrank the
- * shell" from "the window is short", so typing never rearranges the page around the field.
- */
-export function isVirtualKeyboardOpen(targetDocument: Document | undefined = globalThis.document) {
-	if (!targetDocument) return false;
-	const root = targetDocument.documentElement;
-	return (
-		root.hasAttribute("data-virtual-keyboard-open") ||
-		root.style.getPropertyValue("--app-viewport-bottom") !== ""
-	);
-}
-
-/**
  * Own the root-level mobile layout variables for the whole AppShell.
  * Consumers read SAFE_AREA_INSET_BOTTOM / APP_VIEWPORT_BOTTOM (and the CSS
  * gating rule reads the keyboard occlusion); no child panel should separately
