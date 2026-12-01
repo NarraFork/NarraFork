@@ -128,7 +128,7 @@ async function captureQuestionRequests(
 				permissionHandler: async () => ({ behavior: "allow" }),
 				getQuestionModelReceipts: () => [
 					...receipts,
-					...Array.from(running._questionAnswerModelReceipts ?? [], ([id, text]) => ({ id, text })),
+					...(running._questionAnswerModelReceipts?.values() ?? []),
 				],
 				getAfterToolsInjections: async () => {
 					const input = await drainInjectionsIntoHistory(running, "en");
@@ -619,6 +619,10 @@ describe("async question receipt runtime adoption", () => {
 		expect(answerParts[0]?.text).toContain("Memory");
 		expect(answerParts[0]?.text).toContain("Redis");
 		expect(running._runPersonActed).toBe(true);
+		// Draining/acknowledging ordinary notices is not evidence this answer reached
+		// the provider. Only the model-input loop supplies the exact event ID.
+		expect(delivery()[0]).toMatchObject({ state: "materialized", currentAdoptedAt: null });
+		await consumeQuestionAnswerModelReceipts(narratorId, new Set([answerId]));
 		expect(await waitForAnswerAdoption(answerId)).toMatchObject({
 			deliveryId: accepted[0]?.deliveryId,
 			state: "materialized",

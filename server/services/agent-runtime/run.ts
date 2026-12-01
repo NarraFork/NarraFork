@@ -88,6 +88,14 @@ export interface StartNarratorRunRequest {
 	 * related session.
 	 */
 	principal?: string | null;
+	/** Host-only origin supplied by the scheduled task dispatch. */
+	scheduledTaskId?: string;
+	/** Restored from the exact mixed-answer turn on host-controlled replay. */
+	crossRecallRestricted?: boolean;
+	/** Host-driven wake of the same session, not a new human turn. */
+	preserveScheduledOrigin?: boolean;
+	/** Host-owned classification of genuinely new human input, never a replay. */
+	freshHumanInput?: boolean;
 	/**
 	 * Register a NEW logical run with these relationships. Omitted: a run that delivers
 	 * somewhere (the session's last registered destination) continues to owe its result
@@ -236,9 +244,26 @@ async function prepareLogicalRun(
 	principal: string | null,
 ): Promise<{ binding: RuntimeRunBinding; publicationRun?: PublicationRun }> {
 	const deliverTo = req.binding ? req.binding.deliverTo : runDeliverToOf(row);
+	// Recovery and automatic wake keep the run's origin. Later runs on a scheduled
+	// worker still deliver into that delegation, not into an independent human session.
+	const scheduledTaskId =
+		req.scheduledTaskId ??
+		req.binding?.scheduledTaskId ??
+		(!req.freshHumanInput &&
+		(req.recovered || req.preserveScheduledOrigin || row.type === "subagent")
+			? readRuntimeRegistrationColumn(row.runtimeRegistrationJson)?.run?.scheduledTaskId
+			: undefined);
+	const crossRecallRestricted =
+		req.crossRecallRestricted ||
+		req.binding?.crossRecallRestricted ||
+		(!req.freshHumanInput &&
+			row.type === "subagent" &&
+			readRuntimeRegistrationColumn(row.runtimeRegistrationJson)?.run?.crossRecallRestricted);
 	// A result destination is optional; every run registers the same durable facts.
 	const binding: RunBindingInput = {
 		...req.binding,
+		...(scheduledTaskId ? { scheduledTaskId } : {}),
+		...(crossRecallRestricted ? { crossRecallRestricted: true } : {}),
 		...(deliverTo ? { deliverTo } : {}),
 		principal: { userId: principal },
 	};
@@ -817,6 +842,7 @@ async function executeRun(
 			// Arbitrate again before claiming terminal delivery, without an intervening await.
 			while (
 				!outcome.freshInput &&
+				!outcome.separateHumanInput &&
 				getRunHold(id) &&
 				!getRunHold(id)?.released &&
 				!run.cancel.signal.aborted
@@ -831,6 +857,7 @@ async function executeRun(
 			// produced its result yet: it waits for that work to wake it and continues.
 			if (
 				!outcome.freshInput &&
+				!outcome.separateHumanInput &&
 				deliverTo &&
 				req.deliver !== false &&
 				outcome.allowInboxWake === true &&
@@ -860,6 +887,10 @@ async function executeRun(
 			active._currentUserId = run.principal ?? null;
 			const input = await sessionModule.prepareQueuedRunInput(active, owner, run);
 			outcome.freshInput = false;
+			if (input && "separateHumanInput" in input) {
+				outcome.separateHumanInput = true;
+				break;
+			}
 			// Withdrawn input and terminal control commands do not execute a model pass.
 			if (input)
 				outcome = await runAgentLoopUnlocked(
@@ -872,6 +903,7 @@ async function executeRun(
 					input.media,
 				);
 		}
+		if (outcome.separateHumanInput) active._resumeBufferedAfterLoop = true;
 		allowInboxWake = outcome.allowInboxWake === true;
 		finished = true;
 		return await finishRun(id, run, deliverTo, publicationRun, { ...outcome, delegated }, req);
@@ -1032,6 +1064,7 @@ interface RunOutcome {
 	allowInboxWake?: boolean;
 	/** The mailbox head needs the normal fresh-session input preparation. */
 	freshInput?: boolean;
+	separateHumanInput?: boolean;
 	/** Immutable classification when recovery observes an already committed terminal. */
 	committedEvent?: "completed" | "failed" | "timed_out" | "cancelled";
 	/** The outline task the session was sent to do (outline P2 PR 9a): see `delegatedDelivery`. */
@@ -1159,6 +1192,17 @@ async function finishRun(
 				if (hold) await deliver();
 				else await withDbRetry(deliver, { label: "run.commitBackgroundTerminal", maxRetries: 3 });
 			}
+		} else if (deliverTo && publicationRun) {
+			// Delivery is disabled (a restart-recovery resume whose destination already owns the
+			// result), so no notice may be published. This run's OWN background task projection is
+			// still this run's state: leaving it `running` is a lie nothing can repair later — the
+			// stale-task sweep hands a protected row back to its continuation, and once the
+			// reservation is released no terminal can be committed for it at all. Settle the
+			// projection, publish nothing.
+			await withDbRetry(
+				() => settleUndeliveredProjection(id, publicationRun, eventKind, delivered),
+				{ label: "run.settleUndeliveredProjection", maxRetries: 3 },
+			);
 		}
 	} catch (error) {
 		// A held result remains retryable. An unheld failed foreground call already
@@ -1529,6 +1573,31 @@ async function deliverDetachedResult(
 		}
 		throw error;
 	}
+}
+
+/**
+ * Settle this run's own background-task projection without publishing anything.
+ *
+ * Only called when delivery is disabled, so the caller's tool card already owns the result and
+ * nothing may be emitted on its behalf — no notice, no event, no broadcast. The projection is a
+ * different fact: it describes THIS run, and a run that ends while its task row still says
+ * `running` can never be repaired afterwards (the restart sweep hands a protected row back to its
+ * continuation, and the released reservation leaves no terminal to commit). Status and result text
+ * come from the run that just finished, so the row cannot disagree with the session.
+ */
+async function settleUndeliveredProjection(
+	id: string,
+	publicationRun: PublicationRun,
+	eventKind: TerminalEvent,
+	finalText: string,
+): Promise<void> {
+	const { backgroundTaskService } = await import("../background-task-service");
+	await backgroundTaskService.settleProjectionSilently(
+		id,
+		publicationRun,
+		backgroundStatusOf(eventKind),
+		finalText,
+	);
 }
 
 // === Control ===

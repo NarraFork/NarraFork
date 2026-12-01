@@ -58,7 +58,7 @@ keywords:
   - 首 token 超时
   - tool-output 截断
 status: draft
-verified_at: 878917e97
+verified_at: bfb98e4e0f19a78da8783b49c444eae13e857448
 ---
 # Agent Loop
 
@@ -69,6 +69,8 @@ verified_at: 878917e97
 - 每个请求的历史都由 `history-build.ts:buildAdapterHistory` 构造：先对行做仅供模型的投影（AskUserQuestion、计划正文替换为路径引用、剥离引用标记、文件引用展开、原生媒体投影、发送者标注、tool_use id 去重、工具加载投影），都在内存副本上，数据库行不变；再交给适配器的 `buildHistory`。投影之间会按约 8ms 让出事件循环。
 - 没有宿主的循环（反思、搜索探测）用 `loop-transcript.ts:LoopTranscript` 在内存里维护同样形状的行，请求同样走 `buildAdapterHistory`，没有第二套构造方式。
 - 工具调用分组：同一轮内的 tool_use 按提供商顺序分组，连续的并行安全工具并发，其余各自成组形成串行屏障（`shared/tool-parallel-groups.ts:groupToolExecutions`）。Bash 默认串行，仅 `parallel: true` 且无 `strict_serial` 才可并行；Agent 之后的 Watch/Send、Send 之后的 Watch 开新组。流式过程中可以提前启动已成形的调用（`tool-execution-groups.ts:selectStreamingToolExecutions`），参数流没有形成合法输入的调用不会被执行（`loop.ts:shouldEagerExecuteTool`）。
+- 模型请求边界先由 `beforeQuestionModelInput` 对投影后的异步答复执行权限检查（失败阻止请求），再调用尽力而为的采用回调；不能用写入历史或已物化回执代替实际供给。
+- 工具执行器把宿主配置中的 `scheduledTaskId` 传给 `ToolContext`；定时来源不来自模型参数，也不替代权限判断（`tool-executor.ts:executeToolUntraced`）。
 - 权限请求在循环内串行化（`permissionTail`），避免并发的权限弹窗和危险反思互相竞争；返回 `dangerReflection` 的结果会进入 `resolveDangerReflectionDecision`。
 - 反思循环（危险操作、ExitPlanMode、任务状态变更）由 `runReflectionLoop` 以嵌套的 `agentLoop` 运行，`maxTurns` 被钳在 1–2，复用父请求的行以保持缓存前缀。
 - 重试（`loop.ts` 的 `chatRetryCount` 循环）：仅无状态提供商在循环内重试同一次 `provider.chat()`；有状态模型（`usesStatefulModel`）或本轮已有图片生成时 `getMaxChatRetries()` 为 0，由外层运行时重放。重试次数来自 `config.maxTransientRetries`（-1 表示无限），退避上限默认 20s。是否可重试由 `error-handling.ts:isRetryableError` 判定：策略违规（policy violation）与 TokenDance 恢复动作一律不重试，排在自定义重试规则之前。

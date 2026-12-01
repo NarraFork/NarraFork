@@ -2,7 +2,7 @@ import { searchStore } from "../../../services/search/backend";
 import { globalStrategy, sanitizeQuery } from "../../../services/search/query";
 import type { RecallMessageRow } from "../../../services/search/types";
 import { RECALL_LIMITS } from "../../recall-contract";
-import type { ToolDefinition, ToolResult } from "../types";
+import type { ToolContext, ToolDefinition, ToolResult } from "../types";
 import { type RecallArguments, recallParameters } from "./recall-schema";
 
 export const recallTool: ToolDefinition = {
@@ -10,18 +10,20 @@ export const recallTool: ToolDefinition = {
 	description: `Find saved conversation evidence, then read the original source. Do not mistake a search snippet, a preview, an assistant paraphrase, or an automatic approval for the user's own words.
 
 Choose the smallest action:
+- list_conversations: find saved sessions by literal title and conversation creation time (from/to or time_range). Set all_narrators:true. Use the returned narratorId for follow-up. Copy the complete nextCursor as conversation_cursor and retain the returned absolute time bounds and title to page older sessions.
 - search: locate messages with plain keywords. Filters are applied before limit. Query arrays are alternatives, merged into ONE deduplicated result list; limit is the total, default 20/max 50. Use sort:oldest for early requirements, newest for recent statements.
 - read_conversation: browse chronological previews without keywords. By default reads the latest page without tool logs. direction:newer starts at the earliest page. Copy the complete returned {seq,messageId} cursor with direction:older/newer; the ID avoids skipping messages tied on sequence. message_id reads around a known anchor; do not combine anchors with cursors.
 - read_message: read one saved message body by message_id, including block-backed bodies. Previews are not complete bodies. offset/max_chars and nextOffset use Unicode code points, not bytes or UTF-16 units. Attachments and tool outputs are not fabricated as message text.
 - read_tool_call: inspect saved input/output by toolUseId (tool_call_id). Use part:input for questions/arguments and part:output for results; continue each field with its own nextOffset. Question answers retain their decision provenance; reflection/auto is not a human decision.
 
 Recipes (omit placeholder IDs until you have real results):
+Find readable sessions by title in the last week: {action:"list_conversations",all_narrators:true,title:"Release",time_range:"7d"}.
 Find explicit human requirements: {action:"search",query:"requirements",roles:["user"],origins:["user"],sort:"oldest"}.
 Browse the user's original statements: {action:"read_conversation",direction:"newer",roles:["user"],origins:["user"]}.
 Read a located source: {action:"read_message",message_id:"<returned message ID>"}.
 Find tool evidence: {action:"read_conversation",message_id:"<returned message ID>",include_tool_calls:true}, then read_tool_call using its returned toolUseId.
 
-Scope: defaults to this conversation, including inherited fork history. narrator_id can narrow any action to one conversation. Access to another conversation ALWAYS requires all_narrators:true and may need approval. With that flag and no narrator_id, search and tool lookup span all conversations; transcript/message reads still default to this conversation. A hit's narratorId is a real history/ref scope for follow-up; ownerNarratorId is provenance and may no longer have that message in its own history.
+Scope: defaults to this conversation, including inherited fork history. Access to another conversation ALWAYS requires all_narrators:true and may need approval. In scheduled runs and their delegated agents, cross-conversation reads use the task creator's live access and require an unshared private destination. Use list_conversations, then pass a specific narrator_id for search and reads. Outside scheduled runs, legacy search/tool lookup with all_narrators:true and no narrator_id still spans conversations; transcript/message reads default to this conversation. A hit's narratorId is a real history/ref scope for follow-up; ownerNarratorId is provenance and may no longer have that message in its own history.
 
 roles are protocol roles, not authorship. origins are stored provenance: user/assistant/system/unknown. unknown means legacy NULL, not verified human; include it explicitly if investigating older records. Agent reports can be sys/system. Use roles:["user"] AND origins:["user"] for explicitly recorded human input. Search does not promise exhaustive tool-output indexing; read_tool_call is the evidence source. Copy IDs and continuation parameters from results; do not invent them.`,
 	parameters: recallParameters,
@@ -36,7 +38,7 @@ roles are protocol roles, not authorship. origins are stored provenance: user/as
 					.map((issue) => `- ${issue.path.join(".") || "arguments"}: ${issue.message}`)
 					.join(
 						"\n",
-					)}\nChoose search, read_conversation, read_message, or read_tool_call; only supply fields for that action.`,
+					)}\nChoose list_conversations, search, read_conversation, read_message, or read_tool_call; only supply fields for that action.`,
 			};
 		}
 		const input = parsed.data;
@@ -46,19 +48,145 @@ roles are protocol roles, not authorship. origins are stored provenance: user/as
 				output: `Recall is scoped to the current narrator (${ctx.narratorId}). To access narrator ${input.narrator_id}, explicitly pass all_narrators:true (may require approval). An ID alone never grants access.`,
 			};
 		}
-		if (input.action === "read_tool_call")
-			return boundedResult(await handleReadToolCall(input, ctx.narratorId, ctx.signal));
-		if (input.action === "read_message")
-			return boundedResult(await handleReadMessage(input, ctx.narratorId, ctx.signal));
+		const listing = input.action === "list_conversations";
+		if (
+			ctx.crossRecallRestricted &&
+			input.all_narrators === true &&
+			(listing || input.narrator_id !== ctx.narratorId)
+		)
+			return {
+				isError: true,
+				output:
+					"Cross-conversation Recall is unavailable for mixed or unverified question answers. Start a separate turn for the intended conversation.",
+			};
+		const wideLookup =
+			input.all_narrators === true &&
+			!input.narrator_id &&
+			(input.action === "search" || input.action === "read_tool_call");
+		if (ctx.scheduledTaskId && wideLookup)
+			return {
+				isError: true,
+				output:
+					"Scheduled Recall requires a narrator_id for cross-conversation search or tool lookup. Use list_conversations first, then pass the returned narratorId and all_narrators:true.",
+			};
+		const source = input.narrator_id !== ctx.narratorId ? input.narrator_id : undefined;
 		const times = buildTimeFilter({ from: input.from, to: input.to, timeRange: input.time_range });
 		if (times.isError) return times;
-		return boundedResult(
-			await (input.action === "search"
-				? handleSearch(input, ctx.narratorId, times.filter, ctx.signal)
-				: handleReadConversation(input, ctx.narratorId, times.filter, ctx.signal)),
+		if (!listing && !(ctx.scheduledTaskId && source))
+			return boundedResult(await readHistory(input, ctx, times.filter));
+
+		const { resolveRecallAuthority } = await import("../../../services/search/recall-authority");
+		const scope = {
+			narratorId: ctx.narratorId,
+			parentNarratorId: ctx.parentNarratorId,
+			userId: ctx.userId,
+			scheduledTaskId: ctx.scheduledTaskId,
+			sourceNarratorId: source,
+		};
+		await ctx.recheckAuthorization?.();
+		const authority = await resolveRecallAuthority(scope, ctx.signal);
+		if ("denied" in authority) return deniedRecall(authority.denied);
+		const page = listing
+			? await handleListConversations(input, ctx, times.filter, authority.principal)
+			: undefined;
+		const result = page?.result ?? (await readHistory(input, ctx, times.filter));
+		// The listing queries ACL before LIMIT. Recheck the finite page and its lookahead
+		// before publishing it; a revocation invalidates the whole page, not just one row.
+		await ctx.recheckAuthorization?.();
+		const current = await resolveRecallAuthority(
+			{ ...scope, pageNarratorIds: page?.ids },
+			ctx.signal,
 		);
+		if ("denied" in current) {
+			if (listing && current.denied === "source")
+				return {
+					isError: true,
+					output: "Conversation access changed while listing. Retry the same page.",
+				};
+			return deniedRecall(current.denied);
+		}
+		if (current.principal.isAdmin !== authority.principal.isAdmin) return deniedRecall("identity");
+		ctx.signal.throwIfAborted();
+		return boundedResult(result);
 	},
 };
+
+function deniedRecall(reason: "identity" | "destination" | "source"): ToolResult {
+	return {
+		isError: true,
+		output: {
+			identity:
+				"Cross-conversation Recall requires a current, verified execution user. Scheduled runs must act as the current task creator.",
+			destination:
+				"Cross-conversation Recall requires an unshared private session owned by the execution user. Results are saved in the session history.",
+			source: "The requested conversation is unavailable or not readable by the execution user.",
+		}[reason],
+	};
+}
+
+function readHistory(input: RecallArguments, ctx: ToolContext, filter?: TimeFilter) {
+	const { narratorId, signal } = ctx;
+	switch (input.action) {
+		case "read_tool_call":
+			return handleReadToolCall(input, narratorId, signal);
+		case "read_message":
+			return handleReadMessage(input, narratorId, signal);
+		case "search":
+			return handleSearch(input, narratorId, filter, signal);
+		case "read_conversation":
+			return handleReadConversation(input, narratorId, filter, signal);
+		default:
+			throw new Error("Unexpected Recall history action");
+	}
+}
+
+async function handleListConversations(
+	input: RecallArguments,
+	ctx: ToolContext,
+	filter: TimeFilter | undefined,
+	principal: import("../../../services/narrator-acl").NarratorPrincipal,
+): Promise<{ ids: string[]; result: ToolResult }> {
+	const { listRecallConversations } = await import("../../../services/search/recall-conversations");
+	const limit = input.limit ?? RECALL_LIMITS.defaultResults;
+	const filters = { title: input.title, from: filter?.from, to: filter?.to };
+	const rows = await listRecallConversations(
+		{ ...filters, cursor: input.conversation_cursor, limit },
+		principal,
+		ctx.signal,
+	);
+	const results = rows.slice(0, limit);
+	const last = results.at(-1);
+	const nextCursor =
+		rows.length > limit && last ? { createdAt: last.createdAt, narratorId: last.narratorId } : null;
+	const args = { action: "list_conversations", all_narrators: true, ...filters, limit };
+	const lines = [
+		`Showing ${results.length} readable conversation(s)${describeTimeFilter(filter)}, newest first.`,
+		...results.map(
+			(row) => `- ${row.createdAt}  narrator=${row.narratorId}  ${JSON.stringify(row.title)}`,
+		),
+	];
+	if (nextCursor)
+		lines.push(`Older page: ${JSON.stringify({ ...args, conversation_cursor: nextCursor })}`);
+	if (results[0])
+		lines.push(
+			`Read history: ${JSON.stringify({ action: "read_conversation", ...continuationScope(results[0].narratorId, ctx.narratorId) })}`,
+		);
+	return {
+		ids: rows.map((row) => row.narratorId),
+		result: {
+			output: lines.join("\n"),
+			title: "Recall: conversations",
+			metadata: {
+				...filters,
+				action: "list_conversations",
+				results,
+				limit,
+				hasMore: nextCursor !== null,
+				nextCursor,
+			},
+		},
+	};
+}
 
 // ---------------------------------------------------------------------------
 // Types for structured metadata

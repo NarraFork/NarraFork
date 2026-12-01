@@ -93,6 +93,7 @@
 	},
 	"historyCleared": "历史已清理",
 	"toolDetailsCleared": "工具调用详情已清理",
+	"toolSummaryUnavailable": "未获取到调用参数",
 	"modelTraceReturn": "返回",
 	"modelTraceSampling": "采样中…",
 	"modelTraceRetry": "重试",
@@ -2372,7 +2373,15 @@
 		"watchStatusTargetEnded": "目标已结束",
 		"watchStatusTargetReplaced": "运行已被替换",
 		"watchStatusTargetStopped": "目标已中止",
-		"watchCancel": "停止观察（不影响目标）"
+		"watchCancel": "停止观察（不影响目标）",
+		"askInPassingSection": "顺便提问 · {{count}}",
+		"askInPassingSectionMore": "顺便提问 · {{count}}+",
+		"askInPassingBadge": "顺便提问",
+		"askInPassingOpen": "打开顺便提问",
+		"askInPassingArchive": "归档这个顺便提问",
+		"askInPassingUnarchive": "恢复这个顺便提问",
+		"askInPassingUnarchiveFailed": "恢复失败",
+		"askInPassingTruncated": "只显示最近 {{count}} 条"
 	},
 	"sidecar": {
 		"contextViews": {

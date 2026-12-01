@@ -174,7 +174,11 @@ export function questionModelReceipts(messages: readonly RuntimeHistoryMessage[]
 		const projected = projectMessageSenderForModel(message);
 		const text =
 			modelTextFromContentBlocks(projected.contentJson as unknown[]) || projected.contentText || "";
-		return text ? [{ id: message.id, text }] : [];
+		const plainText =
+			message.contentText || modelTextFromContentBlocks(message.contentJson as unknown[]);
+		return text
+			? [{ id: message.id, text, ...(plainText && plainText !== text ? { plainText } : {}) }]
+			: [];
 	});
 }
 

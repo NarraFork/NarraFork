@@ -2557,6 +2557,7 @@ const SYSTEM_LABEL_FALLBACKS: Record<string, string> = {
 	// the reader would see the literal "empty" in the bubble.
 	empty: "(empty)",
 	toolDetailsCleared: "Tool-call details cleared",
+	toolSummaryUnavailable: "no call details",
 	specProtectedBadge: "Protected",
 	specGoalAddedBadge: "Goal added",
 	specGoalExistsBadge: "Already tracked",
@@ -5553,10 +5554,16 @@ function toolTraceItem(
 	const cleared = item.tc.payloadCleared === true;
 	const summary = toolSummary(item.tc, ctx);
 	const name = item.tc.toolName === "Task" ? "Agent" : item.tc.toolName;
+	// 一条已经结束、却拿不到入参的调用，不该只留一个工具名——那让「成功」和
+	// 「读到了什么」彻底脱钩（issue #743 里的 `Read` / `Grep · Grep`）。只在终态
+	// 说这句，流式阶段仍显示工具名，免得每一帧都闪一次提示。
+	const unlabelledTerminal =
+		(!summary || summary === item.tc.toolName) && isTerminalStatus(item.tc.status);
+	const titleDetail = unlabelledTerminal ? sysLabel(ctx, "toolSummaryUnavailable") : summary;
 	const compactTitle =
 		ctx.compactAuxiliaryContent &&
 		(isCommunicationTool(item.tc) || name === "AskUserQuestion" || name === "ExitPlanMode");
-	const fallbackTitle = summary ? `${name} · ${summary}` : name;
+	const fallbackTitle = titleDetail ? `${name} · ${titleDetail}` : name;
 	const rawTitle = cleared
 		? fallbackTitle
 		: ((!compactTitle ? ctx.resolveToolTitle?.(item.tc) : undefined) ?? fallbackTitle);

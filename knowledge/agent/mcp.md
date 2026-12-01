@@ -30,7 +30,7 @@ keywords:
   - toolPermissions
   - defaultBehavior
 status: draft
-verified_at: 9400a828b
+verified_at: bfb98e4e0f19a78da8783b49c444eae13e857448
 ---
 # MCP 集成
 

@@ -86,6 +86,8 @@ export function projectAskUserQuestionMessagesForModel<T extends QuestionHistory
 export interface QuestionModelReceipt {
 	id: string;
 	text: string;
+	/** Canonical full receipt for adapters retaining the original user text. */
+	plainText?: string;
 }
 
 /** Inspect only actual provider input, never the DB snapshot or tool audit output. */
@@ -118,7 +120,11 @@ export function projectQuestionModelInput(
 ): { history: unknown[]; toolResults: unknown[]; answerEventIds: Set<string> } {
 	const answerEventIds = new Set<string>();
 	for (const receipt of receipts) {
-		if (modelInputContainsText(history, receipt.text) || content.includes(receipt.text))
+		if (
+			[receipt.text, receipt.plainText].some(
+				(text) => text && (modelInputContainsText(history, text) || content.includes(text)),
+			)
+		)
 			answerEventIds.add(receipt.id);
 	}
 	// User receipts win regardless of tool-result ordering. Otherwise retain the

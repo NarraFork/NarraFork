@@ -154,6 +154,10 @@ export interface RunSubagentInput {
 	 * own principal; the delegated session never borrows the caller's at runtime.
 	 */
 	userId?: string | null;
+	/** Host-attested origin of a scheduler-driven call, carried across delegation. */
+	scheduledTaskId?: string;
+	/** Recall-only restriction inherited from the exact caller request. */
+	crossRecallRestricted?: boolean;
 	/** Existing tool/coordinator lease; tool leases are transferred into the run lifecycle. */
 	updateExecutionLease?: SubagentUpdateExecutionLease;
 	/**
@@ -367,6 +371,8 @@ async function runSubagentUnlocked(input: RunSubagentInput): Promise<string> {
 			deliverTo: { narratorId: parentNarratorId, toolUseId, ...exact },
 			...(exact && !background ? { cancelWith: { narratorId: parentNarratorId, ...exact } } : {}),
 			principal: { userId: userId ?? null },
+			...(input.scheduledTaskId ? { scheduledTaskId: input.scheduledTaskId } : {}),
+			...(input.crossRecallRestricted ? { crossRecallRestricted: true } : {}),
 			deadlineAt: runDeadlineAt(timeoutMs),
 		} satisfies RunBindingInput;
 

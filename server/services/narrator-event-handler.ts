@@ -1961,6 +1961,33 @@ export async function processEvent(
 					streamCompletedAt: event.streamCompletedAt,
 				});
 			}
+			// The child's OWN snapshot needs this chunk too, WITH the complete input.
+			// A window opened or reconnected after `tool_started` has gone by (issue
+			// #743) has no other way back to the arguments: the frame is past, and the
+			// parent's copy above carries no input by design. `clearAuthorStreamingSnapshot`
+			// and the discard paths already treat `ctx.narratorId` as this owner, so
+			// leaving it empty here is what made a finished card read as its bare tool
+			// name until a structural reload took over.
+			if (ctx.parentToolUseId && ctx.narratorId !== broadcastTargetId) {
+				const selfSnap = getOrCreateSnapshot(ctx.narratorId);
+				const selfExisting = selfSnap.toolChunks.get(event.toolUseId);
+				selfSnap.toolChunks.set(event.toolUseId, {
+					...selfExisting,
+					toolCallId: routing.toolCallId ?? selfExisting?.toolCallId ?? null,
+					...(routing.executionAttempt !== undefined
+						? { executionAttempt: routing.executionAttempt }
+						: {}),
+					toolUseId: event.toolUseId,
+					toolName: event.toolName,
+					inputCharsTotal: selfExisting?.inputCharsTotal ?? 0,
+					started: true,
+					input: boundedWriteInput(event.input, inputDocument),
+					streamingEditOrigin: event.streamingEditOrigin,
+					...(inputDocument ? { inputDocument } : {}),
+					streamStartedAt: event.streamStartedAt,
+					streamCompletedAt: event.streamCompletedAt,
+				});
+			}
 			const selfMessage: NarratorServerMessage = {
 				type: "tool_started",
 				narratorId: broadcastTargetId,

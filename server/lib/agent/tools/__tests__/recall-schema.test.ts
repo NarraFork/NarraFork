@@ -3,6 +3,14 @@ import { z } from "zod/v4";
 import { recallParameters } from "../recall-schema";
 
 const valid = [
+	{
+		action: "list_conversations",
+		all_narrators: true,
+		title: "发布 %_",
+		from: "2026-09-01",
+		to: "2026-09-30",
+		conversation_cursor: { createdAt: "2026-09-15T12:00:00.000Z", narratorId: "last-session" },
+	},
 	{ action: "search", query: "requirements", roles: ["user"], origins: ["user"], sort: "oldest" },
 	{
 		action: "search",
@@ -34,6 +42,16 @@ for (const example of valid) {
 }
 
 const invalid = [
+	{ action: "list_conversations" },
+	{ action: "list_conversations", all_narrators: true, scheduledTaskId: "forged-task" },
+	{ action: "list_conversations", all_narrators: true, narrator_id: "not-accepted" },
+	{ action: "list_conversations", all_narrators: true, cursor: 0 },
+	{
+		action: "list_conversations",
+		all_narrators: true,
+		conversation_cursor: { createdAt: "2026-01-01", narratorId: "n" },
+	},
+	{ action: "search", query: "keyword", title: "not-accepted" },
 	{ action: "guess" },
 	{ action: "search" },
 	{ action: "search", query: "" },

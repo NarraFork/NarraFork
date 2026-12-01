@@ -20,6 +20,10 @@ import {
 	UnstyledButton,
 } from "@mantine/core";
 import { useDisclosure, useLocalStorage } from "@mantine/hooks";
+import {
+	type AskInPassingSession,
+	filterAskInPassingSessions,
+} from "@shared/ask-in-passing-sessions";
 import type { BackgroundTaskListItem, BackgroundTaskType } from "@shared/background-task-list";
 import { isBackgroundTaskActiveStatus } from "@shared/background-task-list";
 import { toolBodyId } from "@shared/pretext-layout/tool-detail";
@@ -58,7 +62,9 @@ import { useNarratorActivity } from "../../dashboard/useNarratorActivity";
 import { ContentViewer } from "../content/ContentViewer";
 import { useNarratorDockContext } from "../dock/NarratorDockContext";
 import { CreateBackgroundTaskForm } from "../ManualResourceForms";
+import { useOpenAskInPassingNarrator } from "../question/AskInPassingCard";
 import { ToolCallInspector } from "../tool-call/ToolCallInspector";
+import { AskInPassingSessionRow } from "./AskInPassingSessionRow";
 import classes from "./BackgroundTasksDrawer.module.css";
 import {
 	activeWatchesByTarget,
@@ -70,6 +76,8 @@ import {
 	splitBackgroundTasks,
 	watchTargetKey,
 } from "./background-task-filter";
+import { finishedTaskEndedAt, mergeFinishedEntries } from "./background-task-finish-order";
+import { useAskInPassingSessions } from "./useAskInPassingSessions";
 import { useBackgroundTaskList } from "./useBackgroundTaskList";
 import { WatchAttachment, WatchTaskRow, type WatchTaskRowTask } from "./WatchTaskRow";
 
@@ -113,6 +121,8 @@ interface UnifiedTask {
 	activeChildTaskCount: number;
 	canCancelActiveWork: boolean;
 	startedAt: string;
+	/** When the row stopped working; the merged "finished" list orders by this. */
+	finishedAt: string;
 	isWatch: boolean;
 	/** `transfer` rows only: live byte progress, rendered as a real bar. */
 	progress?: ToolProgressPayload;
@@ -138,6 +148,7 @@ function toUnifiedTask(task: BackgroundTaskListItem): UnifiedTask {
 		activeChildTaskCount: task.activeChildTaskCount,
 		canCancelActiveWork: task.canCancelActiveWork,
 		startedAt: task.startedAt,
+		finishedAt: finishedTaskEndedAt(task),
 		isWatch: isWatchTask(task),
 		...(task.progress ? { progress: task.progress } : {}),
 	};
@@ -426,6 +437,12 @@ export function BackgroundTasksPanel({
 
 	const { tasks, isLoading, hasNextPage, isFetchingNextPage, fetchNextPage, refresh } =
 		useBackgroundTaskList(narratorId, backgroundTasksSupported);
+	// Ask-in-passing sessions share this panel with tasks but not its kind filters:
+	// the toggles answer "which kinds of TASK", and a session is neither. Hiding a
+	// session when the user hides bash rows would make the list flicker for no
+	// reason they could predict.
+	const askInPassing = useAskInPassingSessions(narratorId, backgroundTasksSupported);
+	const openAskInPassing = useOpenAskInPassingNarrator();
 
 	// Kind toggles and the finished section's collapse are remembered per device.
 	const [storedKinds, setStoredKinds] = useLocalStorage<Partial<BackgroundTaskKinds>>({
@@ -447,6 +464,27 @@ export function BackgroundTasksPanel({
 		const { running, finished } = splitBackgroundTasks(tasks, { kinds, query });
 		return { running: running.map(toUnifiedTask), finished: finished.map(toUnifiedTask) };
 	}, [tasks, kinds, query]);
+	// The search box is shared; the kind toggles are not (see `askInPassing` above).
+	const activeAskInPassing = useMemo(
+		() => filterAskInPassingSessions(askInPassing.active, query),
+		[askInPassing.active, query],
+	);
+	const archivedAskInPassing = useMemo(
+		() => filterAskInPassingSessions(askInPassing.archived, query),
+		[askInPassing.archived, query],
+	);
+	// Finished work of both kinds is one list: an archived aside and a completed
+	// bash row are both just "something this conversation did, and stopped doing".
+	const finishedEntries = useMemo(
+		() => mergeFinishedEntries(sections.finished, archivedAskInPassing),
+		[sections.finished, archivedAskInPassing],
+	);
+	const finishedTruncated = hasNextPage || askInPassing.archivedTruncated;
+	const nothingAtAll =
+		tasks.length === 0 &&
+		!hasNextPage &&
+		askInPassing.active.length === 0 &&
+		askInPassing.archived.length === 0;
 	const allTasks = useMemo(() => [...sections.running, ...sections.finished], [sections]);
 	// Watches show on the row they observe even while the Watch filter hides their own rows.
 	const watchesByTarget = useMemo(
@@ -484,6 +522,20 @@ export function BackgroundTasksPanel({
 			}
 		},
 		[canOpenSubagentSessions, navigate, onOpenSubagent, dock],
+	);
+
+	/**
+	 * Open an ask-in-passing session without leaving the conversation it was asked
+	 * in. Same precedence as its transcript card (dock panel, route on mobile);
+	 * the drawer closes first so the panel lands beside the chat rather than under
+	 * an open drawer.
+	 */
+	const handleOpenAskInPassing = useCallback(
+		(sessionId: string) => {
+			onOpenSubagent?.();
+			openAskInPassing(sessionId);
+		},
+		[onOpenSubagent, openAskInPassing],
 	);
 
 	const handleToggleExpanded = useCallback((taskId: string) => {
@@ -525,6 +577,18 @@ export function BackgroundTasksPanel({
 		}
 		return null;
 	}
+
+	const renderAskInPassing = (session: AskInPassingSession, archived: boolean) => (
+		<AskInPassingSessionRow
+			key={session.id}
+			session={session}
+			archived={archived}
+			busy={askInPassing.busyIds.has(session.id)}
+			onOpen={handleOpenAskInPassing}
+			onArchive={askInPassing.archive}
+			onUnarchive={askInPassing.unarchive}
+		/>
+	);
 
 	const renderTask = (task: UnifiedTask) => {
 		if (task.isWatch) {
@@ -768,7 +832,7 @@ export function BackgroundTasksPanel({
 					</Group>
 				</Group>
 
-				{!isLoading && tasks.length === 0 && !hasNextPage ? (
+				{!isLoading && !askInPassing.isLoading && nothingAtAll ? (
 					<Text size="sm" c="dimmed" ta="center" py="md">
 						{t("backgroundTasks.empty")}
 					</Text>
@@ -782,6 +846,30 @@ export function BackgroundTasksPanel({
 							<Text size="xs" c="dimmed" ta="center">
 								{t("backgroundTasks.runningEmpty")}
 							</Text>
+						)}
+						{/* Registered after running work and before the finished divider: an
+						    aside is live work of this conversation. The whole section is
+						    omitted when there is nothing to list, so an empty session list
+						    adds no heading (and no placeholder) to the panel. */}
+						{activeAskInPassing.length > 0 && (
+							<>
+								<Text size="xs" c="dimmed" fw={600} data-ask-in-passing-section>
+									{t(
+										askInPassing.activeTruncated
+											? "backgroundTasks.askInPassingSectionMore"
+											: "backgroundTasks.askInPassingSection",
+										{ count: activeAskInPassing.length },
+									)}
+								</Text>
+								{activeAskInPassing.map((session) => renderAskInPassing(session, false))}
+								{askInPassing.activeTruncated && (
+									<Text size="xs" c="dimmed" ta="center">
+										{t("backgroundTasks.askInPassingTruncated", {
+											count: activeAskInPassing.length,
+										})}
+									</Text>
+								)}
+							</>
 						)}
 						<Divider
 							labelPosition="left"
@@ -800,10 +888,10 @@ export function BackgroundTasksPanel({
 										)}
 										<Text size="xs" c="dimmed" fw={600}>
 											{t(
-												hasNextPage
+												finishedTruncated
 													? "backgroundTasks.sectionFinishedMore"
 													: "backgroundTasks.sectionFinished",
-												{ count: sections.finished.length },
+												{ count: finishedEntries.length },
 											)}
 										</Text>
 									</Group>
@@ -812,10 +900,21 @@ export function BackgroundTasksPanel({
 						/>
 						{!finishedCollapsed && (
 							<>
-								{sections.finished.map(renderTask)}
-								{!isLoading && sections.finished.length === 0 && !hasNextPage && (
+								{finishedEntries.map((entry) =>
+									entry.kind === "task"
+										? renderTask(entry.task)
+										: renderAskInPassing(entry.session, true),
+								)}
+								{!isLoading && finishedEntries.length === 0 && !finishedTruncated && (
 									<Text size="xs" c="dimmed" ta="center">
 										{t("backgroundTasks.finishedEmpty")}
+									</Text>
+								)}
+								{askInPassing.archivedTruncated && (
+									<Text size="xs" c="dimmed" ta="center">
+										{t("backgroundTasks.askInPassingTruncated", {
+											count: archivedAskInPassing.length,
+										})}
 									</Text>
 								)}
 								{/* Explicit control rather than scroll-driven auto-paging: older

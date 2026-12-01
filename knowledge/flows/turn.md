@@ -25,7 +25,7 @@ keywords:
   - POST /api/narrators/:id/messages
   - 流式输出
 status: draft
-verified_at: baa90b20842e4d5280efcd8b80cfcbd72a49596b
+verified_at: bfb98e4e0f19a78da8783b49c444eae13e857448
 ---
 # 一轮对话
 
@@ -39,10 +39,11 @@ verified_at: baa90b20842e4d5280efcd8b80cfcbd72a49596b
    - `queueMode = tool` → `requestBufferedMessageSoftStop`；
    - `queueMode = turn`（默认）→ 只排队；
    - 三者都广播 `buffer_set`，HTTP 返回 202 `{ buffered: true }`；正常收尾后由 `run.ts:afterRunRelease` → `wakeInboxIfEligible` 唤醒消费；错误收尾保留队列，不自动重试。
+   - 定时运行之后，真实的新人工 `turn` / `interrupt` 另起逻辑运行，不沿用旧任务来源；`tool` 指导及异步问题答案仍沿原续跑路径。
 4. 分支，空闲且未被 `queueOnly` 压住：`tryClaimExecution` → `ensureNarrator` → `claimInboxHead` 认领刚入队的那条 → `feedMessageUnlocked`；HTTP 返回 201 带用户消息。
 5. 落库用户消息：`feedMessageUnlocked` 经 `persistClaimedUserInput` 写 `narrator_messages` 与引用行，广播 `user_message`，把状态置 `working`，首轮设临时标题。见 [消息存储](../narrator/messages/index.md)。
 6. 起运行：`runAgentLoop` → `agent-runtime/run.ts:startNarratorRun` 取得执行所有权（`tryClaimExecution(id, "run")`，已有所有者则 `started: false`），建 `RunControl`，进入 `executeRun`。见 [调度与执行](../narrator/runtime/orchestrator.md)。
-7. 登记运行：`executeRun` 读取运行来源、确定执行主体、`prepareLogicalRun` 登记逻辑运行与交付目标（子代理才有交付目标，见 [子代理委派](subagent.md)）。
+7. 登记运行：`executeRun` 读取运行来源、确定执行主体，`prepareLogicalRun` 登记逻辑运行与交付目标（子代理才有交付目标，见 [子代理委派](subagent.md)）。[定时任务](../automation/scheduled.md) 经内部 `sendMessage` 提交任务 ID；该 ID 先进入收件箱的宿主执行意图；有旧运行时留在队首，待它释放后才创建新绑定，不从普通消息正文或来源标签推导。
 8. 进入编排：`orchestrator.ts:runAgentLoopUnlocked` 每个 pass 先 `buildSystemPrompt`（契约 + 动态段 + 压缩摘要）再 `history.ts:buildRuntimeHistory` 取模型历史（最近压缩点之后）；有真实用户文本时先做知识库被动注入并持久化为 sys 行再重建历史。见 [提示词与注入](../narrator/prompts.md)、[模型历史](../narrator/runtime/model-history.md)。
 9. 请求模型：`narrator-executor.ts:executeAgentLoop` 调 `agentLoop`，循环里构造请求历史、流式解析、重试。见 [Agent Loop](../agent/loop.md)、[模型提供商](../agent/providers/index.md)。
 10. 消费事件：`executeAgentLoop` 对每个事件调 `narrator-event-handler.ts:processEvent`：`stream_text` 等只广播；`block_complete`、`assistant_message`、`tool_result` 落库后再广播。落库失败：`block_complete` / `assistant_message` 抛 `CriticalEventPersistenceError` 中止，`tool_result` 则广播 `warning` 继续。
