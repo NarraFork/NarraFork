@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import puppeteer, { type Browser, type Page } from "puppeteer-core";
-import type * as Fixture from "./narrator-dock-wco.browser-fixture";
+import type * as Fixture from "./dock-wco.browser-fixture";
 
 type FixtureWindow = Window & { fixture: typeof Fixture };
 type Snapshot = ReturnType<typeof Fixture.snapshot>;
@@ -13,9 +13,7 @@ beforeAll(async () => {
 	const executablePath = process.env.NF_TEST_CHROMIUM_PATH;
 	if (!executablePath) throw new Error("需要通过 NF_TEST_CHROMIUM_PATH 指定可启动的 Chromium");
 	const bundle = await Bun.build({
-		entrypoints: [
-			fileURLToPath(new URL("./narrator-dock-wco.browser-fixture.tsx", import.meta.url)),
-		],
+		entrypoints: [fileURLToPath(new URL("./dock-wco.browser-fixture.tsx", import.meta.url))],
 		target: "browser",
 		format: "esm",
 		define: { "process.env.NODE_ENV": '"production"' },

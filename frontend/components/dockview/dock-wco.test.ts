@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { DockviewApi } from "dockview-react";
 import { parseHTML } from "linkedom";
-import { WCO_BELOW_CONTROLS_ATTRIBUTE } from "../../../lib/wco-titlebar";
-import { bindNarratorDockWco } from "./narrator-dock-wco";
+import { WCO_BELOW_CONTROLS_ATTRIBUTE } from "../../lib/wco-titlebar";
+import { bindDockWcoControls } from "./dock-wco";
 
 function realm(top = 0) {
 	const { document, window: domWindow } = parseHTML("<html><body></body></html>");
@@ -84,7 +84,7 @@ function realm(top = 0) {
 		}
 		expect(frames.size).toBe(0);
 	};
-	const binding = bindNarratorDockWco(api, "primary");
+	const binding = bindDockWcoControls(api, "primary");
 	return {
 		api,
 		binding,
@@ -155,7 +155,7 @@ describe("右侧工具组 WCO 向下避让", () => {
 		r.flush();
 		expect(inset(r.right.element)).toBe("65px");
 		r.binding.dispose();
-		const next = bindNarratorDockWco(r.api, "primary");
+		const next = bindDockWcoControls(r.api, "primary");
 		try {
 			expect(inset(r.right.element)).toBe("65px");
 		} finally {
@@ -274,7 +274,7 @@ describe("右侧工具组 WCO 向下避让", () => {
 
 describe("局部避让样式", () => {
 	test("只给被标记的工具组留出顶部空间，并保留页签的滚动留白", async () => {
-		const css = await Bun.file(new URL("../../../styles/wco.css", import.meta.url)).text();
+		const css = await Bun.file(new URL("../../styles/wco.css", import.meta.url)).text();
 		const rule = (selector: string) => css.match(new RegExp(`${selector} \\{[^}]*\\}`))?.[0] ?? "";
 		// 溢出菜单的 scrollIntoView() 会滚动父页面，没有这行会把中间标题顶出窗口。
 		expect(

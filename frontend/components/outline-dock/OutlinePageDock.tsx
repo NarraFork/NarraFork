@@ -13,6 +13,11 @@
  * own tools open in its drawers, as in a detached session window. The layout is remembered per
  * person in this browser (`outline-page-layout.ts`).
  *
+ * Under the Window Controls Overlay the route's root is a title-bar page and the dock's top tab
+ * strips are the window's title bar, as on the session page: the main panel's group stays in it
+ * (blank strip area drags the window, tabs stay clickable and draggable) and the groups to its
+ * right drop below the window buttons (`dockview/dock-wco.ts`).
+ *
  * On a phone there is no dock: the page is the page, and opening a session goes to the session
  * (Back returns here); the two cannot share a phone's width.
  */
@@ -59,6 +64,7 @@ import {
 } from "../../lib/outline-panel";
 import { outlineRouterLink } from "../../lib/outline-router";
 import { DockviewSurface } from "../dockview";
+import { bindDockWcoControls } from "../dockview/dock-wco";
 import { NarratorDockContext } from "../narrator/dock/NarratorDockContext";
 import { OutlineDockPanel } from "../narrator/dock/OutlineDockPanel";
 import { findOutlinePanel, navigateOutlinePanel } from "../narrator/dock/outline-dock";
@@ -431,7 +437,10 @@ function OutlinePageDockSurface(route: OutlinePageRoute) {
 		(api: DockviewApi) => {
 			apiRef.current = api;
 			applyOutlinePageDock(api, userId);
-			disposables.current = [api.onDidLayoutChange(persist)];
+			disposables.current = [
+				bindDockWcoControls(api, OUTLINE_PAGE_MAIN_ID),
+				api.onDidLayoutChange(persist),
+			];
 		},
 		[userId, persist],
 	);

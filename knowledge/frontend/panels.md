@@ -46,7 +46,7 @@ keywords:
   - 拖放分区
   - swapPanels
 status: draft
-verified_at: 3fbeb2c89e860709ef5aead024e133737967b3b8
+verified_at: 9768b0e0a14e90cc812b695787b543c1e7906868
 ---
 # 面板与布局
 
@@ -55,6 +55,7 @@ verified_at: 3fbeb2c89e860709ef5aead024e133737967b3b8
 ## 关键规则
 - `dockview/DockviewSurface.tsx:DockviewSurface` 统一提供主题（`DOCKVIEW_THEME_CLASS`，显式传入自有 theme 以免 dockview 默认暗色主题的变量盖掉 `theme.css`）、拖放和标签菜单；面板组件表、外部拖入的落点处理（`onDropSubject`/`onDidDrop`）、布局存取都由调用方注入。
 - 拖放分三区（`dockview/drop-intent.ts`）：中心小方块 `swap`（`panel-swap.ts:swapPanels` 互换两个面板的网格位置），四周 `merge`（并入目标组标签），外缘带 `left/right/above/below` 分割；默认 `edge: 0.2`、`swapHalf: 0.14`，`allowedSplits` 可限制方向（移动端抽屉只允许上下，`NarratorDock` 的 `thresholds` 属性透传）。
+- WCO：填满标题栏页的 dock（单会话 dock、大纲页 dock）顶上的标签条是窗口标题栏行；`dockview/dock-wco.ts:bindDockWcoControls(api, 主面板 id)` 把主面板组右侧碰到标题栏的组下移到窗口按钮之下（`data-nf-wco-below-controls`），详见[前端通用工具](utils.md)。只在桌面 dock 里绑定（`NarratorDock` 的 `device === "desktop"`，`OutlinePageDock` 只在桌面渲染）。
 - 关闭标签的批量动作在 `dockview/tab-close.ts:getTabCloseTargets`：`chat` 面板永远不被关闭，`all`/`auxiliary` 还保留 `narrator` 面板，`auxiliary` 同时保留 `subagent`。
 - 单会话 dock：`narrator/dock/NarratorDock.tsx` 防抖 400ms 保存；布局只存本机 localStorage，键 `narrafork_ndock_<narratorId>_<desktop|mobile>`，桌面与移动各一份（`narrator-dock-layout.ts:saveNarratorDockLayout`），信封带 `lastOpenedAt`；启动时 `cleanupStaleNarratorDockLayouts` 清除超过 30 天、或解析失败的条目，时间戳缺失的保留。
 - 工作区 dock：布局信封 `WORKSPACE_LAYOUT_VERSION = 2`，含 dockview 序列化布局与 `director` 状态（`grid|director`、主面板、主比例，范围 0.55–0.85，默认 0.72，`director-constants.ts:normalizeDirectorPrimaryRatio`）。存储位置、版本号与 409 规则在服务端，见 [工作区布局](../narrator/workspaces.md)。客户端侧：`DockviewWorkspace.tsx` 防抖 500ms 调 `saveWorkspaceLayout(id, layout, expectedRevision)`；遇 409 取回 `currentRevision` 只重试一次，再冲突则放弃本次保存。
@@ -81,6 +82,7 @@ verified_at: 3fbeb2c89e860709ef5aead024e133737967b3b8
 
 ## 改它时
 - 加一种 dock 面板：在 `narrator/dock/dock-panel-types.ts` 登记类型，`dock/panels.tsx`（单会话）与 `workspace/panels.tsx`（工作区）各补组件表；要能弹出独立窗口还要让 `window/panel-window.ts` 的描述符与 `StandalonePanelWindow` 认得它。工作区里新增、关闭、拖入面板必须写成员行，`workspace/workspace-membership-wiring.guard.test.ts` 扫源码，漏写会失败。
+- 改 dock 的 WCO 让位：`dockview/dock-wco.test.ts`（linkedom，不用浏览器）、`dock-wco.browser.test.ts`（真实 dockview）与 `lib/wco-pages.browser.test.ts`（真实大纲页路由），后两个跑在真实 Chromium 里（`NF_TEST_CHROMIUM_PATH`）；`wco.css` 里 `.dv-groupview[data-nf-wco-below-controls]` 的规则被 `dock-wco.test.ts` 读源码断言。
 - 改拖放分区或关闭规则：`dockview/drop-intent.test.ts`、`panel-swap.test.ts`、`tab-close.test.ts`、`useDockviewDnd.test.ts`；改布局信封：`narrator-dock-layout.test.ts`、`workspace/dockview-layout.test.ts`，并先读服务端的版本与 409 规则（[工作区布局](../narrator/workspaces.md)），`WORKSPACE_LAYOUT_VERSION` 变了要处理旧信封。
 - 终端 WS 的退避与超时常量写在 `useTerminalWS.ts` 里，对应终端输出缓冲上限在 `TerminalPanel.tsx`；这些是协议行为，改前对照服务端 `/ws/terminal`（[终端运行时](../platform/terminal.md)）。
 

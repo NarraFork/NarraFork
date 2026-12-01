@@ -1,6 +1,21 @@
+/**
+ * Window Controls Overlay for a dock whose top tab strips are the window's title bar: the page
+ * root is a title-bar page (`lib/wco-titlebar.ts:useWcoTitlebarRows`), so the strips that touch
+ * its top edge become title-bar rows. Shared by every dock that fills a title-bar page: the
+ * session page (`narrator/dock/NarratorDock.tsx`, the chat panel primary) and the Outline page
+ * (`outline-dock/OutlinePageDock.tsx`, the page's main panel primary).
+ *
+ * The primary panel's group stays in the title bar: its strip (or header) is a title-bar row, and
+ * at the window's right edge it pads itself clear of the window buttons (wco.css). The groups to
+ * its right that reach the title bar's height drop below it instead (`data-nf-wco-below-controls`,
+ * a drag band as tall as the title bar above their own tabs): their strips are not title-bar rows,
+ * so no tab, close button or overflow menu sits under the window buttons. Groups left of the
+ * primary or below the title bar are left as they are. Inert without the overlay, on narrow
+ * windows and in fullscreen.
+ */
 import type { DockviewApi, DockviewGroupPanel } from "dockview-react";
-import { WCO_ATTRIBUTE, type WcoControlsSide } from "../../../lib/wco";
-import { WCO_BELOW_CONTROLS_ATTRIBUTE } from "../../../lib/wco-titlebar";
+import { WCO_ATTRIBUTE, type WcoControlsSide } from "../../lib/wco";
+import { WCO_BELOW_CONTROLS_ATTRIBUTE } from "../../lib/wco-titlebar";
 
 const INSET_PROPERTY = "--nf-dock-wco-inset";
 const EDGE_EPSILON_PX = 1;
@@ -13,8 +28,8 @@ interface OverlayGeometry {
 	removeEventListener?(type: string, listener: () => void): void;
 }
 
-/** 只给主会话右侧碰到窗口按钮行的工具组留出顶部空间。 */
-export function bindNarratorDockWco(api: DockviewApi, primaryPanelId: string): { dispose(): void } {
+/** Drop the groups right of `primaryPanelId`'s group below the title bar; returns the unbinding. */
+export function bindDockWcoControls(api: DockviewApi, primaryPanelId: string): { dispose(): void } {
 	const document = api.getPanel(primaryPanelId)?.group.element.ownerDocument;
 	const window = document?.defaultView;
 	if (!document || !window) return { dispose() {} };

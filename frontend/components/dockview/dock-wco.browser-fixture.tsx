@@ -9,13 +9,13 @@ import {
 } from "dockview-react";
 import { useState } from "react";
 import "dockview-react/dist/styles/dockview.css";
-import "../../dockview/theme.css";
-import "../../../styles/wco.css";
-import "../../../styles/safe-area.css";
+import "./theme.css";
+import "../../styles/wco.css";
+import "../../styles/safe-area.css";
 import { createRoot } from "react-dom/client";
-import { installWcoTracking } from "../../../lib/wco";
-import { useWcoTitlebarRows } from "../../../lib/wco-titlebar";
-import { bindNarratorDockWco } from "./narrator-dock-wco";
+import { installWcoTracking } from "../../lib/wco";
+import { useWcoTitlebarRows } from "../../lib/wco-titlebar";
+import { bindDockWcoControls } from "./dock-wco";
 
 const nativeMatchMedia = window.matchMedia.bind(window);
 let overlayMode = true;
@@ -176,7 +176,7 @@ function Fixture() {
 						});
 					}
 					api.getPanel("tool-0")?.group.api.setSize({ width: 360 });
-					if (avoid) binding = bindNarratorDockWco(api, "primary");
+					if (avoid) binding = bindDockWcoControls(api, "primary");
 				}}
 			/>
 		</div>
@@ -216,7 +216,7 @@ export function configure(options: {
 export function setAvoidance(enabled: boolean) {
 	avoid = enabled;
 	binding?.dispose();
-	binding = enabled && api ? bindNarratorDockWco(api, "primary") : undefined;
+	binding = enabled && api ? bindDockWcoControls(api, "primary") : undefined;
 }
 
 export function activate(id: string) {
