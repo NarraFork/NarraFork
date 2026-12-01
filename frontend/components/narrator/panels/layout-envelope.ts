@@ -79,6 +79,8 @@ export function stripNavigationFromLayout(layout: SerializedDockview): Serialize
 		if (panel.params.panelType === "team-item") {
 			delete panel.params.returning;
 			delete panel.params.returningRequestId;
+			// The tab names the item by its title, which is content: the panel reads it again.
+			delete panel.title;
 		}
 		if (panel.params.panelType === "outline") {
 			delete panel.params.title;

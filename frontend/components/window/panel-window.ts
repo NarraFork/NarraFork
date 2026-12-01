@@ -11,8 +11,10 @@
  * Normalization drops surface bookkeeping (`panelRowId`), transient jump
  * requests (`highlightMessageId`/`highlightRequestId`) and anything unknown, so
  * a descriptor written by a newer/older build degrades to the fields both sides
- * understand. `mock` (the debug streaming harness) and `communication` (dock,
- * mobile and team hosts only) are deliberately not openable.
+ * understand. `mock` (the debug streaming harness), `communication` (dock,
+ * mobile and team hosts only) and the team panels (`team-*`: they read the team
+ * the coordinator's session page provides, which a window does not) are
+ * deliberately not openable.
  */
 
 import { assetUrl } from "@frontend/lib/base-path";
@@ -119,12 +121,23 @@ function str(value: unknown): string | undefined {
 	return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
+/** Team panels live only on the coordinator's session page (`TeamSessionProvider`). */
+function isTeamPanelType(panelType: string | undefined): boolean {
+	return !!panelType?.startsWith("team-");
+}
+
 function narratorBound(
 	panelType: NarratorToolPanelType,
 	value: Record<string, unknown>,
 ): PanelWindowDescriptor | null {
 	const narratorId = str(value.narratorId);
-	if (!narratorId || panelType === "mock" || panelType === "communication") return null;
+	if (
+		!narratorId ||
+		panelType === "mock" ||
+		panelType === "communication" ||
+		isTeamPanelType(panelType)
+	)
+		return null;
 	// The split return is for TS narrowing: "terminal" and the rest are distinct
 	// union members even though their shapes are identical here.
 	if (panelType === "terminal") return { panelType, narratorId };
@@ -146,7 +159,7 @@ export function normalizePanelWindowDescriptor(value: unknown): PanelWindowDescr
 function normalizeDescriptor(value: unknown): PanelWindowDescriptor | null {
 	if (!isRecord(value)) return null;
 	const panelType = str(value.panelType);
-	if (!panelType || panelType === "mock") return null;
+	if (!panelType || panelType === "mock" || isTeamPanelType(panelType)) return null;
 
 	// The focus dock's chat and the workspace's narrator cell are the same window.
 	if (panelType === "chat" || panelType === "narrator") {
@@ -223,6 +236,7 @@ function normalizeDescriptor(value: unknown): PanelWindowDescriptor | null {
 				!isNarratorToolPanelType(toolType) ||
 				toolType === "mock" ||
 				toolType === "communication" ||
+				isTeamPanelType(toolType) ||
 				!narratorId
 			)
 				return null;
