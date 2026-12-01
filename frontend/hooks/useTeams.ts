@@ -458,11 +458,12 @@ export function useTeamWorkDiff(
 	teamId: string,
 	itemId: string,
 	path: string | null,
+	enabled = true,
 ) {
 	return useQuery({
 		queryKey: teamKeys.workDiff(teamId, itemId, path ?? ""),
 		queryFn: () => api.getTeamWorkDiff(projectId, teamId, itemId, path ?? ""),
-		enabled: !!projectId && !!teamId && !!itemId && !!path,
+		enabled: enabled && !!projectId && !!teamId && !!itemId && !!path,
 		gcTime: TEAM_GC_TIME_MS,
 		staleTime: 30_000,
 		refetchOnWindowFocus: false,

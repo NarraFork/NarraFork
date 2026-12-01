@@ -173,9 +173,12 @@ function FinishedGroup({
 	base,
 	stats,
 	initiallyOpen = false,
+	enabled = true,
 	onOpenItem,
 	onVisibleIds,
 }: {
+	/** False while the host is hidden (a background dock tab): an open column reads nothing. */
+	enabled?: boolean;
 	projectId: string;
 	teamId: string;
 	column: "done" | "cancelled";
@@ -190,7 +193,7 @@ function FinishedGroup({
 	// Follows `initiallyOpen` (the wrap-up opens 已完成) until the person toggles it.
 	const [toggled, setOpen] = useState<boolean | null>(null);
 	const open = toggled ?? initiallyOpen;
-	const pages = useTeamBoardColumn(projectId, teamId, column, open && count > 0);
+	const pages = useTeamBoardColumn(projectId, teamId, column, enabled && open && count > 0);
 	const items = pages.data?.pages.flatMap((page) => page.items) ?? [];
 	const label = t(`teams.page.work.groups.${column}`);
 	// The page reads the sizes of the finished items shown, with the open ones.
@@ -423,7 +426,10 @@ export function TeamWorkList({
 	onDisband,
 	onOpenItem,
 	onVisibleFinishedIds,
+	enabled = true,
 }: {
+	/** False while the host is hidden (a background dock tab): the finished columns read nothing. */
+	enabled?: boolean;
 	projectId: string;
 	teamId: string;
 	summary: TeamPageSummary | undefined;
@@ -506,6 +512,7 @@ export function TeamWorkList({
 					base={base}
 					stats={stats}
 					initiallyOpen={mode.wrapUp}
+					enabled={enabled}
 					onOpenItem={onOpenItem}
 					onVisibleIds={onVisibleFinishedIds}
 				/>
@@ -516,6 +523,7 @@ export function TeamWorkList({
 					count={counts?.cancelled ?? 0}
 					base={base}
 					stats={stats}
+					enabled={enabled}
 					onOpenItem={onOpenItem}
 					onVisibleIds={onVisibleFinishedIds}
 				/>

@@ -66,8 +66,16 @@ export interface TeamSessionState {
 	/** The live summary (polled with backoff, nudged by the coordinator's socket). */
 	summary: TeamPageSummary | undefined;
 	team: TeamDetail | undefined;
-	/** The team could not be read (gone, no access, or teams unavailable on this deployment). */
+	/**
+	 * The team could not be read and nothing was read before (gone, no access, a project
+	 * mismatch, a transient error, or teams unavailable on this deployment): the panels and the
+	 * popover say so with a retry, and the default column is not laid out.
+	 */
 	failed: boolean;
+	/** The failure is the deployment's (teams are not available on PostgreSQL: 503). */
+	unavailable?: boolean;
+	/** Read the summary and the team again. */
+	retry?: () => void;
 }
 
 export const TeamSessionContext = createContext<TeamSession | null>(null);

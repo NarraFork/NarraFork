@@ -11,6 +11,7 @@ import type { DockviewApi } from "dockview-react";
 import { useCallback, useEffect, useRef } from "react";
 import { DockviewSurface, type DropZoneThresholds } from "../../dockview";
 import { bindDockWcoControls } from "../../dockview/dock-wco";
+import { useTeamSessionState } from "../../teams/team-session-context";
 import { dockPanelId } from "./dock-panel-types";
 import { useNarratorDockContext } from "./NarratorDockContext";
 import type { DockDevice } from "./narrator-dock-layout";
@@ -59,14 +60,36 @@ export function NarratorDock({
 	teamRef.current = team;
 	const teamOpenRef = useRef({ request: teamOpenRequest, handled: onTeamOpenHandled });
 	teamOpenRef.current = { request: teamOpenRequest, handled: onTeamOpenHandled };
+	// The team column waits for the team to be read: a team that failed to load (gone, no
+	// access, teams unavailable) gets no column, only the panels' own error line if restored.
+	const teamLoad = useRef<TeamLoad>({ loaded: false, failed: false });
+	const pendingTeamColumn = useRef(false);
+	const flushTeamColumn = useCallback(() => {
+		if (!pendingTeamColumn.current || !apiRef.current) return;
+		if (!teamRef.current || teamLoad.current.failed) {
+			pendingTeamColumn.current = false;
+			return;
+		}
+		if (!teamLoad.current.loaded) return;
+		pendingTeamColumn.current = false;
+		openTeamPanels?.();
+	}, [apiRef, openTeamPanels]);
+	const onTeamLoad = useCallback(
+		(load: TeamLoad) => {
+			teamLoad.current = load;
+			flushTeamColumn();
+		},
+		[flushTeamColumn],
+	);
 	// One `?team=open` is handled once, whether the surface or the effect gets to it first.
 	const teamRequestDone = useRef(false);
 	const handleTeamOpenRequest = useCallback(() => {
 		if (!teamOpenRef.current.request || teamRequestDone.current || !apiRef.current) return;
 		teamRequestDone.current = true;
-		if (teamRef.current) openTeamPanels?.();
+		if (teamRef.current) pendingTeamColumn.current = true;
+		flushTeamColumn();
 		teamOpenRef.current.handled?.();
-	}, [apiRef, openTeamPanels]);
+	}, [apiRef, flushTeamColumn]);
 	const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const disposablesRef = useRef<Array<{ dispose(): void }>>([]);
 
@@ -114,7 +137,8 @@ export function NarratorDock({
 			const restored = applyNarratorDockLayout(api, narratorId, device, {
 				team: teamRef.current,
 			});
-			if (teamRef.current && !restored) openTeamPanels?.();
+			if (teamRef.current && !restored) pendingTeamColumn.current = true;
+			flushTeamColumn();
 			handleTeamOpenRequest();
 			syncChatGroupHeader(api);
 			refreshOpenToolTypes();
@@ -142,7 +166,7 @@ export function NarratorDock({
 			persist,
 			refreshOpenToolTypes,
 			syncChatGroupHeader,
-			openTeamPanels,
+			flushTeamColumn,
 			handleTeamOpenRequest,
 		],
 	);
@@ -171,22 +195,44 @@ export function NarratorDock({
 	}, [apiRef, narratorId, device]);
 
 	return (
-		<DockviewSurface
-			apiRef={apiRef}
-			components={narratorDockComponents}
-			tabComponents={narratorDockTabComponents}
-			onReady={handleReady}
-			thresholds={thresholds}
-			// One surface per narrator page. Stamped onto panel drags so a drop is only
-			// treated as an in-surface rearrangement by the surface it started on —
-			// panel ids are global, so a graph node's dock must not resolve this page's
-			// `ndock-terminal` against its own api (and vice versa).
-			surfaceId={`focus:${narratorId}`}
-			// Keep every panel's DOM + component instance alive when moved between
-			// groups (split / swap / merge), so the chat's live WebSocket session,
-			// the terminal (xterm), the spec editor and scroll positions survive a
-			// drag-rearrange instead of being torn down and rebuilt.
-			defaultRenderer="always"
-		/>
+		<>
+			{team && <TeamLoadWatcher onChange={onTeamLoad} />}
+			<DockviewSurface
+				apiRef={apiRef}
+				components={narratorDockComponents}
+				tabComponents={narratorDockTabComponents}
+				onReady={handleReady}
+				thresholds={thresholds}
+				// One surface per narrator page. Stamped onto panel drags so a drop is only
+				// treated as an in-surface rearrangement by the surface it started on —
+				// panel ids are global, so a graph node's dock must not resolve this page's
+				// `ndock-terminal` against its own api (and vice versa).
+				surfaceId={`focus:${narratorId}`}
+				// Keep every panel's DOM + component instance alive when moved between
+				// groups (split / swap / merge), so the chat's live WebSocket session,
+				// the terminal (xterm), the spec editor and scroll positions survive a
+				// drag-rearrange instead of being torn down and rebuilt.
+				defaultRenderer="always"
+			/>
+		</>
 	);
+}
+
+interface TeamLoad {
+	/** The summary has been read. */
+	loaded: boolean;
+	/** The team could not be read (nothing read before). */
+	failed: boolean;
+}
+
+/**
+ * Reports whether the team has been read, without re-rendering the surface on every summary
+ * poll (the state context changes with each; only these two booleans matter here).
+ */
+function TeamLoadWatcher({ onChange }: { onChange: (load: TeamLoad) => void }) {
+	const state = useTeamSessionState();
+	const loaded = !!state?.summary;
+	const failed = !!state?.failed;
+	useEffect(() => onChange({ loaded, failed }), [loaded, failed, onChange]);
+	return null;
 }

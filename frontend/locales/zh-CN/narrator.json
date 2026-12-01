@@ -3461,6 +3461,8 @@
 		"activity": "动态",
 		"item": "工作项",
 		"notTeam": "这个会话不再是团队。",
+		"loadFailed": "没能读取这个团队。",
+		"unavailable": "这台服务器不支持团队。",
 		"close": "关闭",
 		"projectPage": "项目页"
 	},

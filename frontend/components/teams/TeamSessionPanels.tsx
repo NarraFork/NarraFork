@@ -153,6 +153,41 @@ export function teamStatus(
 	});
 }
 
+/**
+ * The team could not be read (nothing read before): one line saying so, and a retry. Every team
+ * panel and the popover show it instead of an empty list or a blank card area.
+ */
+export function TeamLoadFailed({ compact = false }: { compact?: boolean }) {
+	const { t } = useTranslation("narrator");
+	const state = useTeamSessionState();
+	if (!state?.failed) return null;
+	return (
+		<Group
+			gap="xs"
+			wrap="nowrap"
+			justify="space-between"
+			p={compact ? 0 : "md"}
+			data-testid="team-load-failed"
+			data-unavailable={state.unavailable ? "true" : undefined}
+		>
+			<Text size="sm" c="dimmed" style={{ minWidth: 0 }}>
+				{t(state.unavailable ? "teamSession.unavailable" : "teamSession.loadFailed")}
+			</Text>
+			{!state.unavailable && state.retry && (
+				<Button
+					size="compact-xs"
+					variant="default"
+					onClick={state.retry}
+					data-testid="team-load-retry"
+					style={{ flexShrink: 0 }}
+				>
+					{t("retry", { ns: "common" })}
+				</Button>
+			)}
+		</Group>
+	);
+}
+
 function Empty({ children }: { children: ReactNode }) {
 	return (
 		<Text size="sm" c="dimmed" p="md" data-testid="team-panel-empty">
@@ -211,6 +246,7 @@ export function TeamAttentionPanelContent({
 	}, [settled, onSettled]);
 	const { ref, width } = useOwnWidth();
 	if (!session) return null;
+	if (state?.failed) return <TeamLoadFailed />;
 	if (entries.length === 0) {
 		if (!settled) return null;
 		return (
@@ -280,6 +316,7 @@ export function TeamWorkPanelContent({
 	const archive = useArchiveTeam(projectId, teamId);
 	const [disbanding, setDisbanding] = useState(false);
 	if (!session) return null;
+	if (state?.failed) return <TeamLoadFailed />;
 	const { status } = workStatus(summary, board.items, pending.calls, pending.more);
 	const mode = teamPageMode(summary);
 	const archived = summary?.coordinatorStatus === "archived";
@@ -338,6 +375,7 @@ export function TeamWorkPanelContent({
 						onDisband={member ? () => setDisbanding(true) : undefined}
 						onOpenItem={(itemId) => onOpenItem(itemId)}
 						onVisibleFinishedIds={onVisibleFinishedIds}
+						enabled={visible}
 					/>
 				</Box>
 			)}
@@ -358,7 +396,9 @@ export function TeamWorkPanelContent({
 /** 「动态」: the team's events, newest first. */
 export function TeamActivityPanelContent({ visible }: { visible: boolean }) {
 	const session = useTeamSession();
+	const failed = useTeamSessionState()?.failed;
 	if (!session) return null;
+	if (failed) return <TeamLoadFailed />;
 	return <TeamActivity projectId={session.projectId} teamId={session.teamId} enabled={visible} />;
 }
 
@@ -379,7 +419,9 @@ export function TeamItemPanelContent({
 	onTitleChange?: (title: string) => void;
 }) {
 	const session = useTeamSession();
+	const failed = useTeamSessionState()?.failed;
 	if (!session) return null;
+	if (failed) return <TeamLoadFailed />;
 	return (
 		<TeamWorkItemView
 			projectId={session.projectId}
@@ -397,7 +439,8 @@ export function TeamItemPanelContent({
 
 /**
  * A team panel in the phone's drawer (`MobileToolPanelHost`): the same content, always visible
- * while mounted. A work item opens in its own full-width drawer on top, which Back closes first.
+ * while mounted. A work item opens in its own full-width drawer on top. Back closes the stacked
+ * drawers together (the app's overlays share one same-URL history entry) and stays on the page.
  */
 export function TeamMobilePanel({
 	kind,
@@ -557,6 +600,7 @@ export function TeamBadgePopoverContent({
 	};
 	return (
 		<Stack gap={8} w={300} maw="calc(100vw - 32px)" data-testid="team-badge-popover">
+			<TeamLoadFailed compact />
 			<Stack gap={6}>
 				<Text fw={700} size="sm" truncate data-testid="team-popover-name">
 					{team?.name ?? ""}

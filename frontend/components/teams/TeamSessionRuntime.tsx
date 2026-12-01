@@ -3,8 +3,8 @@
  * summary (once: see the provider), the team record and the conversation's team mode. Renders
  * nothing; publishes to the provider, which provides them to the page.
  */
-import { useTeam, useTeamSummary } from "@frontend/hooks/useTeams";
-import { useEffect, useMemo } from "react";
+import { teamsUnavailable, useTeam, useTeamSummary } from "@frontend/hooks/useTeams";
+import { useCallback, useEffect, useMemo } from "react";
 import type { TeamConversationMode } from "../narrator/team-conversation-mode";
 import { useTeamConversationModeValue } from "./team-conversation";
 import type { TeamSessionState } from "./team-session-context";
@@ -23,10 +23,18 @@ export function TeamSessionRuntime({
 	const summary = useTeamSummary(projectId, teamId);
 	const team = useTeam(projectId, teamId);
 	const mode = useTeamConversationModeValue(projectId, teamId);
-	const failed = team.isError || summary.isError;
+	// Failed only while nothing was read: a failed refetch keeps showing what was read before.
+	const failed = (team.isError && !team.data) || (summary.isError && !summary.data);
+	const unavailable = failed && (teamsUnavailable(team.error) || teamsUnavailable(summary.error));
+	const { refetch: refetchSummary } = summary;
+	const { refetch: refetchTeam } = team;
+	const retry = useCallback(() => {
+		void refetchSummary();
+		void refetchTeam();
+	}, [refetchSummary, refetchTeam]);
 	const state = useMemo<TeamSessionState>(
-		() => ({ summary: summary.data, team: team.data, failed }),
-		[summary.data, team.data, failed],
+		() => ({ summary: summary.data, team: team.data, failed, unavailable, retry }),
+		[summary.data, team.data, failed, unavailable, retry],
 	);
 	useEffect(() => onState(teamId, state), [onState, teamId, state]);
 	useEffect(() => onMode(mode), [onMode, mode]);

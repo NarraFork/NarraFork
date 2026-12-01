@@ -139,14 +139,17 @@ function FileDiff({
 	teamId,
 	itemId,
 	path,
+	enabled,
 }: {
 	projectId: string;
 	teamId: string;
 	itemId: string;
 	path: string;
+	/** False while the host is hidden: an open file's diff is not read. */
+	enabled: boolean;
 }) {
 	const { t } = useTranslation("projects");
-	const diff = useTeamWorkDiff(projectId, teamId, itemId, path);
+	const diff = useTeamWorkDiff(projectId, teamId, itemId, path, enabled);
 	if (diff.isLoading) return <Loader size="xs" m="xs" />;
 	if (diff.isError || !diff.data)
 		return (
@@ -395,10 +398,12 @@ function DrawerBody({
 	detail,
 	onOpenSession,
 	onOpenItem,
+	enabled = true,
 }: {
 	projectId: string;
 	teamId: string;
 	detail: TeamWorkItemDetail;
+	enabled?: boolean;
 	onOpenSession?: (narratorId: string) => void;
 	onOpenItem?: (itemId: string) => void;
 }) {
@@ -512,6 +517,7 @@ function DrawerBody({
 										teamId={teamId}
 										itemId={item.id}
 										path={file.path}
+										enabled={enabled}
 									/>
 								)}
 							</FileRow>
@@ -918,6 +924,7 @@ export function TeamWorkItemView({
 							projectId={projectId}
 							teamId={teamId}
 							detail={data}
+							enabled={enabled}
 							onOpenSession={onOpenSession}
 							onOpenItem={onOpenItem}
 						/>
