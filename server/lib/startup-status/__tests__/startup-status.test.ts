@@ -519,7 +519,7 @@ describe("startup status ownership", () => {
 			// Exercise production timeout paths without waiting five seconds per fault.
 			const schedule = globalThis.setTimeout;
 			const timers = timeoutSpy((callback, ms, ...args) =>
-				schedule(callback, Math.min(ms ?? 0, 1_000), ...args),
+				schedule(callback, Math.min(ms ?? 0, 100), ...args),
 			);
 			try {
 				expect(await startStartupStatus(target, branding)).toBe(false);
