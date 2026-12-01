@@ -263,6 +263,33 @@ describe.skipIf(process.platform === "win32")(
 			}
 		});
 
+		test("a reused attachment streams live output to sockets opened after a module reload", async () => {
+			await row("hot-output");
+			await socket("hot-output");
+			daemons = ["hot-output"];
+			await terminalService.recoverOnStartup();
+			const [{ onData }] = attach.mock.calls[0];
+			const reloaded: typeof import("../../websocket/terminal-ws") = await import(
+				`../../websocket/terminal-ws.ts?hot-reload=output-${Date.now()}`
+			);
+			const sent: string[] = [];
+			const ws = {
+				data: { subscribedTerminals: new Set(["hot-output"]) },
+				send: (payload: string) => sent.push(payload),
+			} as unknown as Parameters<typeof reloaded.handleTerminalWS.open>[0];
+			reloaded.handleTerminalWS.open(ws);
+			try {
+				onData("after reload");
+				expect(sent.map((payload) => JSON.parse(payload))).toContainEqual({
+					type: "output",
+					terminalId: "hot-output",
+					data: "after reload",
+				});
+			} finally {
+				reloaded.getTerminalConnections().delete(ws);
+			}
+		});
+
 		test("a module reload during recovery shares its pending scan and settlement", async () => {
 			await row("reload-pending");
 			await socket("reload-pending");

@@ -244,9 +244,16 @@ async function markTerminalExited(
  * second gap) runs in stream order: after the output received before it.
  */
 type HeldItem = [string, number | undefined, Uint8Array | undefined] | (() => Promise<void>);
-const heldOutput = new Map<string, HeldItem[]>();
+// Pinned with the attachments they belong to: callbacks of a reused attachment run the old module's code.
+const heldOutput = hotSafe(
+	"narrafork.terminalService.heldOutput",
+	() => new Map<string, HeldItem[]>(),
+);
 /** Settles once a gap's held output has been written back to the buffer. */
-const gapDrains = new Map<string, Promise<void>>();
+const gapDrains = hotSafe(
+	"narrafork.terminalService.gapDrains",
+	() => new Map<string, Promise<void>>(),
+);
 
 function onGap(id: string, buffer: BufferManager, missingBytes: number) {
 	holdOutputWhile(id, buffer, () => interruptTextWatchesForGap(id, buffer, missingBytes));
