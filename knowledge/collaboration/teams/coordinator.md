@@ -26,7 +26,7 @@ keywords:
   - brief
   - sweepOrphanCoordinatorOutputs
 status: draft
-verified_at: 3586b5dd803f5035f610fc36d2c7d0245a2cd8e9
+verified_at: f9721f2d4d01d01efcc9daa5f9b25b3209600de5
 ---
 # 协调者
 
@@ -62,4 +62,4 @@ verified_at: 3586b5dd803f5035f610fc36d2c7d0245a2cd8e9
 
 ## 相关
 - [工作项](work-items.md)、[重叠与独占路径](overlap.md)：状态行里的数据来源。
-- [团队页与审批](page.md)：超限事件在活动里的展示。
+- [团队面板与审批](page.md)：超限事件在活动里的展示。
