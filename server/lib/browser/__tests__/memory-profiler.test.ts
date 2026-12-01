@@ -85,6 +85,8 @@ async function fixture(
 		shareMaxBytes?: () => number;
 		moveArtifact?: typeof rename;
 		cleanupMs?: number;
+		/** Only the startup-timeout test races the startup budget; others must not hinge on it. */
+		startMs?: number;
 		stopMs?: number;
 		workerCleanupMs?: number;
 		replyGraceMs?: number;
@@ -168,7 +170,7 @@ async function fixture(
 			return null;
 		},
 		limits: {
-			startTimeoutMs: 50,
+			startTimeoutMs: options.startMs ?? 2_000,
 			stopTimeoutMs: options.stopMs ?? 50,
 			workerCleanupTimeoutMs: options.workerCleanupMs ?? 30,
 			replyGraceMs: options.replyGraceMs ?? 20,
@@ -186,8 +188,15 @@ async function fixture(
 		revoked,
 		counts: () => ({ detached, confirmed, uncertain, leases }),
 		async dispose() {
-			if (session.memoryJob)
-				await cancelMemoryProfile(session, session.memoryProfile?.view.profileId as string);
+			const job = session.memoryJob;
+			if (job) {
+				// Cancel's reply is bounded and rejects at once if this job's response budget already
+				// expired. Wait for done instead, so the next test never meets this job's global slot.
+				await cancelMemoryProfile(session, session.memoryProfile?.view.profileId as string).catch(
+					() => {},
+				);
+				await job.done;
+			}
 			await rm(root, { recursive: true, force: true });
 			thread.mockRestore();
 		},
@@ -294,11 +303,14 @@ describe("memory profile supervisor", () => {
 	test("startup timeout cancels worker and keeps endpoint out of thrown errors", async () => {
 		const worker = new FakeWorker();
 		worker.record = false;
-		const f = await fixture({ worker });
+		const f = await fixture({ worker, startMs: 50 });
 		try {
-			await expect(f.api.startMemoryProfile(f.session)).rejects.toThrow(
-				"Memory profile failed (timeout)",
-			);
+			const pending = f.api.startMemoryProfile(f.session);
+			const done = required(f.session.memoryJob).done;
+			await expect(pending).rejects.toThrow("Memory profile failed (timeout)");
+			// The rejection is bounded by the 30ms response budget, not by cleanup: on a busy runner
+			// it arrives while worker teardown still owns the job and the global diagnostic slot.
+			await done;
 			expect(statusMemoryProfile(f.session).state).toBe("failed");
 			expect(f.session.memoryJob).toBeUndefined();
 			expect(f.counts().confirmed).toBe(1);
@@ -907,13 +919,13 @@ describe("memory profile supervisor", () => {
 		let detached = false;
 		const f = await fixture({
 			stopMs: 30,
-			workerCleanupMs: 100,
-			replyGraceMs: 70,
-			cleanupMs: 140,
+			workerCleanupMs: 250,
+			replyGraceMs: 150,
+			cleanupMs: 500,
 			setup: async () => ({
 				targetId: "exact-target-id",
 				detach: async () => {
-					await Bun.sleep(100);
+					await Bun.sleep(350);
 					detached = true;
 				},
 			}),
@@ -922,12 +934,12 @@ describe("memory profile supervisor", () => {
 			const started = await f.api.startMemoryProfile(f.session);
 			const began = Date.now();
 			const stopping = stopMemoryProfile(f.session, required(started.profileId));
-			await Bun.sleep(140);
+			await Bun.sleep(150);
 			expect(f.session.memoryJob?.controller.signal.aborted).toBe(false);
 			await complete(f.worker);
 			const result = await stopping;
-			expect(Date.now() - began).toBeGreaterThan(200);
-			expect(Date.now() - began).toBeLessThan(450);
+			expect(Date.now() - began).toBeGreaterThan(430);
+			expect(Date.now() - began).toBeLessThan(1_500);
 			expect(result.state).toBe("completed");
 			expect(detached).toBe(true);
 			expect(f.session.memoryJob).toBeUndefined();
@@ -940,11 +952,11 @@ describe("memory profile supervisor", () => {
 	test("late worker reply gives publication its own budget rather than the expired worker clock", async () => {
 		const f = await fixture({
 			stopMs: 30,
-			workerCleanupMs: 100,
-			replyGraceMs: 70,
-			cleanupMs: 150,
+			workerCleanupMs: 250,
+			replyGraceMs: 150,
+			cleanupMs: 500,
 			moveArtifact: async (source, target) => {
-				await Bun.sleep(100);
+				await Bun.sleep(350);
 				await rename(source, target);
 			},
 		});
@@ -952,10 +964,10 @@ describe("memory profile supervisor", () => {
 			const started = await f.api.startMemoryProfile(f.session);
 			const began = Date.now();
 			const stopping = stopMemoryProfile(f.session, required(started.profileId));
-			await Bun.sleep(140);
+			await Bun.sleep(150);
 			await complete(f.worker);
 			const result = await stopping;
-			expect(Date.now() - began).toBeGreaterThan(200);
+			expect(Date.now() - began).toBeGreaterThan(430);
 			expect(result.state).toBe("completed");
 			expect(result.artifacts).toHaveLength(1);
 			expect(f.counts().confirmed).toBe(1);
@@ -1003,12 +1015,15 @@ describe("memory profile supervisor", () => {
 		const f = await fixture();
 		try {
 			const started = await f.api.startMemoryProfile(f.session);
+			const done = required(f.session.memoryJob).done;
 			required(f.session.memoryProfile).done = new Promise<void>(() => {});
 			const began = Date.now();
 			await expect(stopMemoryProfile(f.session, required(started.profileId))).rejects.toThrow(
 				"Memory profile failed (timeout)",
 			);
 			expect(Date.now() - began).toBeLessThan(300);
+			// The stop reply has its own deadline; the job's cleanup may still be finishing after it.
+			await done;
 			expect(f.session.memoryJob).toBeUndefined();
 			expect(statusMemoryProfile(f.session).state).toBe("failed");
 		} finally {

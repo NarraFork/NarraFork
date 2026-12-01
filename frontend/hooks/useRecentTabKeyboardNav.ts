@@ -6,10 +6,11 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import {
 	activeNavRowKey,
 	navRowElement,
-	navRowUrl,
+	navRowHref,
 	nextNavRow,
 	readNavRows,
 } from "../components/nav/recent-tab-keyboard-nav";
+import { recentTabNavigation } from "./recent-tabs-utils";
 
 const DEBOUNCE_MS = 400;
 /** The sidebar's session list (`RecentTabList`); the rows the keys walk live in it. */
@@ -101,8 +102,8 @@ export function useRecentTabKeyboardNav() {
 		const open = (key: string) => {
 			cancelDebounce();
 			setPendingKey(null);
-			const url = navRowUrl(key);
-			if (url) navigateRef.current({ to: url });
+			const url = navRowHref(list(), key);
+			if (url) navigateRef.current(recentTabNavigation(url));
 		};
 
 		const onKeyDown = (e: KeyboardEvent) => {
@@ -132,7 +133,7 @@ export function useRecentTabKeyboardNav() {
 					e.preventDefault();
 					const key = pendingKey;
 					const el = list() && navRowElement(list() as Element, key);
-					if (navRowUrl(key)) open(key);
+					if (navRowHref(list(), key)) open(key);
 					// A folder header or "N more": the row's own click toggles it.
 					else if (el instanceof HTMLElement) {
 						cancelDebounce();

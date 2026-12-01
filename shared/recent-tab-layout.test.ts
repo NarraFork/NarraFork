@@ -91,6 +91,21 @@ describe("folder operations", () => {
 		expect(applyRecentTabFolderCreate(tabs, "folder:old", "narrator:t", folder("x"))).toBeNull();
 	});
 
+	test("create without a source wraps the target alone", () => {
+		const tabs = [
+			tab("a"),
+			tab("t", { pinned: true }),
+			folder("old"),
+			tab("s", { folderId: "old" }),
+		];
+		const next = applyRecentTabFolderCreate(tabs, "narrator:t", undefined, folder("new"));
+		expect(next && shape(next)).toEqual(["a", "*[new]", "t>new", "[old]", "s>old"]);
+		expect(applyRecentTabFolderCreate(tabs, "narrator:s", undefined, folder("x"))).toBeNull();
+		expect(
+			applyRecentTabFolderCreate(tabs, "narrator:t", "narrator:ghost", folder("x")),
+		).toBeNull();
+	});
+
 	test("pinning a member moves it inside its folder only", () => {
 		expect(shape(applyRecentTabPin(base(), "narrator:m2", true))).toEqual([
 			"*[f]",

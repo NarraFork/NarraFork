@@ -749,6 +749,34 @@ describe("PluginManager", () => {
 		);
 	});
 
+	test("drops the state of a retired builtin only while no package with its id is installed", async () => {
+		const retired = "com.narrafork.apikey-quota";
+		const root = await makeTempRoot();
+		const storeRoot = join(root, "plugins");
+		const stateStore = new PluginStateStore(storeRoot);
+		await stateStore.upsert(createPluginStateRecord(retired));
+		await stateStore.upsert(createPluginStateRecord("com.example.kept"));
+		const manager = new PluginManager({
+			root: storeRoot,
+			stateStore,
+			disabled: false,
+			runtimeSupervisor: new FakeSupervisor(),
+		});
+		await manager.initialize();
+		expect(await manager.getStatus(retired)).toBeUndefined();
+		expect(await manager.getStatus("com.example.kept")).toBeDefined();
+
+		const installed = await manager.install(await makePackage(root, retired));
+		await manager.enable(installed.pluginId);
+		const restarted = new PluginManager({
+			root: storeRoot,
+			disabled: false,
+			runtimeSupervisor: new FakeSupervisor(),
+		});
+		await restarted.initialize();
+		expect((await restarted.getStatus(retired))?.desiredState).toBe("enabled");
+	});
+
 	test("installs without executing entry and supports idempotent lifecycle operations", async () => {
 		const root = await makeTempRoot();
 		const storeRoot = join(root, "plugins");

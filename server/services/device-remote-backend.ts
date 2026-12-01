@@ -78,6 +78,7 @@ import {
 import { AppError } from "../lib/errors";
 import { pathsEqualForOS } from "../lib/platform-path";
 import { settings } from "../lib/settings";
+import { SESSION_DURABLE_FEATURE, SESSION_EXEC_FEATURE } from "../terminal/remote-session";
 import {
 	getDeviceConnectionGeneration,
 	hasDeviceProtocolFeature,
@@ -685,6 +686,8 @@ export class RemoteBackend implements ExecutionBackend {
 	}
 
 	async execCommand(params: ExecParams): Promise<ExecHandle> {
+		if (params.backgroundSession && this.supportsDurableExecSessions)
+			return this.startBackgroundSession(params, params.backgroundSession);
 		const timeoutMs = settings.devices?.rpcTimeoutMs ?? 120_000;
 		return new RemoteExecHandle(
 			this.deviceId,
@@ -693,6 +696,33 @@ export class RemoteBackend implements ExecutionBackend {
 			timeoutMs,
 			this.maxBytes,
 		);
+	}
+
+	/** Whether background commands can run in durable executor sessions on this connection. */
+	get supportsDurableExecSessions(): boolean {
+		return (
+			getDeviceConnectionGeneration(this.deviceId) === this.connectionGeneration &&
+			hasDeviceProtocolFeature(this.deviceId, SESSION_DURABLE_FEATURE) &&
+			hasDeviceProtocolFeature(this.deviceId, SESSION_EXEC_FEATURE)
+		);
+	}
+
+	/** Start a background command in a durable executor session on this device. */
+	private async startBackgroundSession(
+		params: ExecParams,
+		background: NonNullable<ExecParams["backgroundSession"]>,
+	): Promise<ExecHandle> {
+		// Loaded on demand: it reaches the database, which plain RPC users of this module never do.
+		const { startBackgroundExecSession } = await import("./remote-session-exec");
+		return startBackgroundExecSession({
+			endpoint: this.deviceId,
+			command: params.command,
+			cwd: params.cwd,
+			...(params.env ? { env: params.env } : {}),
+			...(params.freshEnv ? { freshEnv: true } : {}),
+			...(params.signal ? { signal: params.signal } : {}),
+			background,
+		});
 	}
 
 	get supportsGitWorkspace(): boolean {

@@ -1,8 +1,13 @@
 import { DndContext, DragOverlay, useDraggable } from "@dnd-kit/core";
-import type { RecentTabRow } from "@frontend/hooks/recent-tab-folders";
+import { defaultFolderTitle, type RecentTabRow } from "@frontend/hooks/recent-tab-folders";
 import {
 	hasDirectorySubtitle,
+	isCoordinatorSessionTab,
 	isTeamOnlookerTab,
+	recentTabHref,
+	recentTabLiveNarratorId,
+	recentTabNavigation,
+	selectProjectRuntimeTabs,
 	statusAttention,
 } from "@frontend/hooks/recent-tabs-utils";
 import { canRevealFromBrowser } from "@frontend/lib/local-origin";
@@ -20,21 +25,19 @@ import {
 	TextInput,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
+import { canJoinFolder } from "@shared/recent-tab-layout";
 import {
-	RECENT_TAB_FOLDER_DEFAULT_PREVIEW,
+	RECENT_TABS_LIVE_LIMIT,
 	type RecentTabsDelta as RecentTabsDeltaFrame,
 } from "@shared/recent-tabs";
-import { IconBrain, IconClock, IconFolder, IconPencil, IconRobot } from "@tabler/icons-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { installTeamOnlookerRefresh } from "../../hooks/team-onlooker-refresh";
 import { useFolderDisplay } from "../../hooks/useFolderDisplay";
 import { useArchiveNarrator } from "../../hooks/useNarrator";
 import type { NarratorListWSEvent } from "../../hooks/useNarratorWS";
 import { useFsRevealCapability } from "../../hooks/usePlatform";
-import { useNarratorIsOptimizingPrompt } from "../../hooks/usePromptOptimizeTask";
 import { usePendingTabKey } from "../../hooks/useRecentTabKeyboardNav";
 import {
 	addRecentTab,
@@ -49,6 +52,7 @@ import {
 	type RecentTab,
 	type RecentTabRuntimeVersions,
 	type RecentTabsInfiniteData,
+	recentTabsFlatQueryKey,
 	recentTabsSectionQueryKey,
 	reconcileRecentTabsRuntimePatches,
 	refreshRecentTabsAfterReconnect,
@@ -64,17 +68,16 @@ import { useUserPreferences } from "../../hooks/useUserPreferences";
 import { api } from "../../lib/api";
 import { copyTextToClipboard } from "../../lib/clipboard";
 import { clearFaviconAlert, setFaviconAlert } from "../../lib/favicon";
-import { narratorWSManager } from "../../lib/narrator-ws-manager";
 import {
 	clearNotifiedAttention,
 	triggerNotification,
 	updateAsyncQuestionAttention,
 } from "../../lib/notification";
+import { isRecentTabsScopeCurrent, type RecentTabsScope } from "../../lib/recent-tabs-owner";
 import { LeftTruncatedPathText } from "../common/TruncatedPath";
 import { CreateNarratorLazyModal } from "../narrator/CreateNarratorLazyModal";
 import type { CreateNarratorResult } from "../narrator/CreateNarratorModal";
 import { PANEL_WINDOW_FEATURES, recentTabWindowHref } from "../window/panel-window";
-import { NarratorStatusIcon } from "./NarratorStatusIcon";
 import { getNarratorStatusIconColor } from "./narrator-status-icon-logic";
 import {
 	type RecentTabCardActions,
@@ -87,10 +90,11 @@ import {
 	RecentTabFolderHeader,
 	type RecentTabFolderHeaderProps,
 	RecentTabFolderPinDivider,
-	RecentTabFolderStrip,
 	recentTabFolderCardStyle,
 } from "./RecentTabFolderRows";
+import { RecentTabIcon as TabIcon } from "./RecentTabIcon";
 import { RecentTabPinDivider, TabContextMenu } from "./RecentTabMenu";
+import { RecentTabMoveToFolderModal } from "./RecentTabMoveToFolderModal";
 import {
 	createRecentTabDragModel,
 	type FolderViewOptions,
@@ -108,21 +112,19 @@ import { createRecentTabHoverStore, type RecentTabHoverStore } from "./recent-ta
  * `invalidate … ("autoScrollAllowedForPointer" export is incompatible)` and a full page
  * reload. Importers must reach the logic module directly.
  */
-import { stripKey } from "./recent-tab-keyboard-nav";
+import { recentTabMenuKey, useRecentTabMenuTarget } from "./recent-tab-menu-target";
 import { newSessionTargetFor } from "./recent-tab-new-session";
-import { isBackgroundWorkSilencedStatus, isTabActive } from "./recent-tabs-logic";
+import { activeTabRemoved, isBackgroundWorkSilencedStatus, isTabActive } from "./recent-tabs-logic";
 import { useRecentTabExternalDrop } from "./useRecentTabExternalDrop";
 import { useRecentTabsDrag } from "./useRecentTabsDrag";
 import { SwipeMenuHint, useRowSwipe } from "./useRowSwipe";
 
-const QUERY_KEY = ["user-preferences", "recent-tabs"];
-
 const PREFETCH_QUERY_GC_TIME_MS = 5 * 60_000;
+const TEAM_RUNTIME_REFRESH_DELAY_MS = 2_000;
 
 function getRecentTabNarratorId(tab: RecentTab): string | null {
-	if (tab.type === "narrator" || tab.type === "subagent") return tab.id;
-	// group tabs have no single narrator (multi-party)
-	return null;
+	// Team rows may reference their coordinator, but only session rows receive session attention.
+	return tab.type === "team" ? null : recentTabLiveNarratorId(tab);
 }
 
 // Each list owns its click guard and pending submission state.
@@ -136,6 +138,9 @@ const RecentTabsDragContext = React.createContext<
  */
 const RecentTabHoverContext = React.createContext<RecentTabHoverStore | null>(null);
 
+/** Closing a folder with more members than this asks for confirmation first. */
+const CLOSE_FOLDER_CONFIRM_ABOVE = 3;
+
 function tabSortId(tab: RecentTab) {
 	return `${tab.type}:${tab.id}`;
 }
@@ -146,9 +151,29 @@ interface RecentTabsWSProviderProps {
 	onNavigate?: () => void;
 }
 
+/** The part of a coordinator's socket patch a team tab shows. */
+function teamTabPatch(patch: Partial<RecentTab>): Partial<RecentTab> {
+	const picked: Partial<RecentTab> = {};
+	if (patch.title !== undefined) picked.title = patch.title;
+	if (patch.status !== undefined) picked.status = patch.status;
+	if (patch.substatus !== undefined) picked.substatus = patch.substatus;
+	return picked;
+}
+
 /** Invisible root component that maintains the bounded RecentTabs live window. */
 export function RecentTabsWSProvider(_props: RecentTabsWSProviderProps) {
-	const { tabs } = useRecentTabs();
+	const { scope, tabs } = useRecentTabs();
+	if (!scope) return null;
+	return (
+		<RecentTabsLiveWindow
+			key={`${scope.authGeneration}:${scope.accessGeneration}`}
+			scope={scope}
+			tabs={tabs}
+		/>
+	);
+}
+
+function RecentTabsLiveWindow({ scope, tabs }: { scope: RecentTabsScope; tabs: RecentTab[] }) {
 	const qc = useQueryClient();
 	const navigate = useNavigate();
 	const { t } = useTranslation("nav");
@@ -162,18 +187,35 @@ export function RecentTabsWSProvider(_props: RecentTabsWSProviderProps) {
 	userPrefsRef.current = userPrefs;
 	const deltaBatchesRef = useRef<Parameters<typeof collectRecentTabsDeltaFrame>[0]>(new Map());
 
-	const liveTabs = useMemo(() => selectRecentTabsLiveWindow(tabs, pathname), [tabs, pathname]);
+	// Project tabs have no narrator socket; their hover-card details still come with the
+	// runtime patches, within the same per-request key budget.
+	const projectRuntimeTabs = useMemo(
+		() => selectProjectRuntimeTabs(tabs, pathname),
+		[tabs, pathname],
+	);
+	const liveTabs = useMemo(
+		() =>
+			selectRecentTabsLiveWindow(
+				tabs,
+				pathname,
+				RECENT_TABS_LIVE_LIMIT - projectRuntimeTabs.length,
+			),
+		[tabs, pathname, projectRuntimeTabs.length],
+	);
+	// A team tab follows its coordinator, so the socket subscribes to it as well.
 	const narratorIds = useMemo(
-		() => liveTabs.map(getRecentTabNarratorId).filter((id): id is string => !!id),
+		() => [...new Set(liveTabs.map(recentTabLiveNarratorId).filter((id): id is string => !!id))],
 		[liveTabs],
 	);
 	// Snapshot membership is independent of display and subscription order.
 	const runtimeTargetsKey = useMemo(
 		() =>
 			JSON.stringify(
-				liveTabs.map((tab) => [tabSortId(tab), getRecentTabNarratorId(tab)] as const).sort(),
+				[...liveTabs, ...projectRuntimeTabs]
+					.map((tab) => [tabSortId(tab), recentTabLiveNarratorId(tab)] as const)
+					.sort(),
 			),
-		[liveTabs],
+		[liveTabs, projectRuntimeTabs],
 	);
 	const runtimeTargets = useMemo(
 		() => JSON.parse(runtimeTargetsKey) as Array<[string, string | null]>,
@@ -202,7 +244,7 @@ export function RecentTabsWSProvider(_props: RecentTabsWSProviderProps) {
 	} | null>(null);
 
 	const refreshRuntime = useCallback((): Promise<void> => {
-		if (runtimeKeys.length === 0) return Promise.resolve();
+		if (!isRecentTabsScopeCurrent(scope) || runtimeKeys.length === 0) return Promise.resolve();
 		const active = runtimeRequestRef.current;
 		if (active) {
 			active.refreshAgain = true;
@@ -215,7 +257,7 @@ export function RecentTabsWSProvider(_props: RecentTabsWSProviderProps) {
 			refreshAgain: false,
 			promise: Promise.resolve().then(async () => {
 				try {
-					while (!signal.aborted) {
+					while (!signal.aborted && isRecentTabsScopeCurrent(scope)) {
 						request.refreshAgain = false;
 						const versions = snapshotRecentTabRuntimeVersions(
 							runtimeVersionsRef.current,
@@ -232,6 +274,7 @@ export function RecentTabsWSProvider(_props: RecentTabsWSProviderProps) {
 										versions,
 										runtimeVersionsRef.current,
 									),
+									scope,
 								);
 							}
 						} catch (error) {
@@ -246,28 +289,29 @@ export function RecentTabsWSProvider(_props: RecentTabsWSProviderProps) {
 		};
 		runtimeRequestRef.current = request;
 		return request.promise;
-	}, [qc, runtimeKeys, runtimeNarratorIds, runtimeNarratorIdsByKey]);
+	}, [qc, runtimeKeys, runtimeNarratorIds, runtimeNarratorIdsByKey, scope]);
 
+	const teamRuntimeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	useEffect(() => {
 		pruneRecentTabsRuntimeVersions(runtimeVersionsRef.current, runtimeNarratorIds);
 		void refreshRuntime().catch(() => {});
 		return () => {
 			runtimeRequestRef.current?.controller.abort();
 			runtimeRequestRef.current = null;
+			if (teamRuntimeTimerRef.current) clearTimeout(teamRuntimeTimerRef.current);
+			teamRuntimeTimerRef.current = null;
 		};
 	}, [refreshRuntime, runtimeNarratorIds]);
 
-	// A sharing change can turn a team onlooker into a member (or back): read the runtime patches
-	// again so `teamOnlooker` (which silences "waiting" alerts) follows it without a reload. M1.
-	useEffect(
-		() =>
-			installTeamOnlookerRefresh(
-				narratorWSManager,
-				() => tabsRef.current,
-				() => void refreshRuntime().catch(() => {}),
-			),
-		[refreshRuntime],
-	);
+	// Access changes remount this window. Coordinator status frames also coalesce a one-shot
+	// refresh: the team's pending-approval count has no socket frame of its own.
+	const scheduleTeamRuntimeRefresh = useCallback(() => {
+		if (teamRuntimeTimerRef.current) return;
+		teamRuntimeTimerRef.current = setTimeout(() => {
+			teamRuntimeTimerRef.current = null;
+			void refreshRuntime().catch(() => {});
+		}, TEAM_RUNTIME_REFRESH_DELAY_MS);
+	}, [refreshRuntime]);
 
 	const pendingTabPatchesRef = useRef(new Map<string, Partial<RecentTab>>());
 	const tabPatchRafRef = useRef(0);
@@ -286,12 +330,15 @@ export function RecentTabsWSProvider(_props: RecentTabsWSProviderProps) {
 		if (pending.size === 0) return;
 		pendingTabPatchesRef.current = new Map();
 		const patches = tabsRef.current.flatMap((tab) => {
-			const narratorId = getRecentTabNarratorId(tab);
+			const narratorId = recentTabLiveNarratorId(tab);
 			const patch = narratorId ? pending.get(narratorId) : undefined;
-			return patch ? [{ key: tabSortId(tab), patch }] : [];
+			if (!patch) return [];
+			// A team tab shows its coordinator's name and state, not the session's own terminals,
+			// viewers or draft.
+			return [{ key: tabSortId(tab), patch: tab.type === "team" ? teamTabPatch(patch) : patch }];
 		});
-		applyRecentTabsRuntimePatches(qc, patches);
-	}, [qc]);
+		applyRecentTabsRuntimePatches(qc, patches, scope);
+	}, [qc, scope]);
 
 	const scheduleTabPatchFlush = useCallback(() => {
 		if (!tabPatchTimerRef.current) tabPatchTimerRef.current = setTimeout(flushTabPatches, 0);
@@ -309,6 +356,26 @@ export function RecentTabsWSProvider(_props: RecentTabsWSProviderProps) {
 
 	const handleWSUpdate = useCallback(
 		(narratorId: string, event: NarratorListWSEvent) => {
+			// A late done carries notification intent only: never touch cache, favicon or runtime fences.
+			if (event.type === "status" && event.notificationOnly) {
+				if (
+					event.status === "idle" &&
+					event.substatus?.includes("unread") &&
+					!isBackgroundWorkSilencedStatus(event) &&
+					userPrefsRef.current
+				) {
+					const tab = tabsRef.current.find((item) => getRecentTabNarratorId(item) === narratorId);
+					if (tab)
+						triggerNotification(
+							narratorId,
+							tab.title,
+							"unread",
+							userPrefsRef.current,
+							event.turnStartedAt,
+						);
+				}
+				return;
+			}
 			const patch: Partial<RecentTab> = {};
 			if (event.type === "title" && event.title) patch.title = clampRecentTabText(event.title);
 			else if (event.type === "status") {
@@ -333,6 +400,8 @@ export function RecentTabsWSProvider(_props: RecentTabsWSProviderProps) {
 				// The subscription reconciles caches for ALL changes before this callback.
 				// Attention is separate: no synthetic status patch or urgency-gated refetch.
 				const tab = tabsRef.current.find((item) => getRecentTabNarratorId(item) === narratorId);
+				// Only a session tab alerts; a pinned team's coordinator does not (see below).
+				if (!tab) return;
 				updateAsyncQuestionAttention(
 					narratorId,
 					event.questionId,
@@ -348,7 +417,21 @@ export function RecentTabsWSProvider(_props: RecentTabsWSProviderProps) {
 			// response must not roll them back (icon colour / filled state lag).
 			bumpRecentTabRuntimeVersions(runtimeVersionsRef.current, narratorId, Object.keys(patch));
 
-			if (event.type === "status") {
+			// The socket also follows the coordinators of pinned teams. Their status reaches the
+			// team tab below, but alerts belong to session tabs: pinning a team is not a request
+			// to be told each time its coordinator waits.
+			const hasSessionTab = tabsRef.current.some(
+				(tab) => getRecentTabNarratorId(tab) === narratorId,
+			);
+			if (
+				event.type === "status" &&
+				tabsRef.current.some((tab) => tab.type === "team" && tab.id === narratorId)
+			) {
+				// The tree's pending approvals may have moved with it; read them again.
+				scheduleTeamRuntimeRefresh();
+			}
+
+			if (event.type === "status" && hasSessionTab) {
 				const isReflecting = event.substatus?.includes("reflecting");
 				/*
 				 * A narrator parked until an unavailable model recovers is also
@@ -380,7 +463,7 @@ export function RecentTabsWSProvider(_props: RecentTabsWSProviderProps) {
 					// in-app unread + favicon state, but stay silent (no sound, no PWA
 					// browser notification). The wake-up turn after the last background
 					// task completes emits a fresh, unflagged done which notifies normally.
-					if (!isBackgroundWorkSilencedStatus(event) && userPrefsRef.current) {
+					if (!event.stateOnly && !isBackgroundWorkSilencedStatus(event) && userPrefsRef.current) {
 						const tab = tabsRef.current.find((item) => getRecentTabNarratorId(item) === narratorId);
 						if (tab) {
 							triggerNotification(
@@ -401,14 +484,14 @@ export function RecentTabsWSProvider(_props: RecentTabsWSProviderProps) {
 			const existing = pendingTabPatchesRef.current.get(narratorId);
 			if (event.type === "status" && event.status === "working") {
 				// The pending patch wins before the flush; the cache wins before React commits.
-				const tabs = qc.getQueryData<RecentTab[]>(QUERY_KEY) ?? tabsRef.current;
+				const tabs = qc.getQueryData<RecentTab[]>(recentTabsFlatQueryKey(scope)) ?? tabsRef.current;
 				const tab = tabs.find((item) => getRecentTabNarratorId(item) === narratorId);
 				if (tab && (existing?.status ?? tab.status) !== "working") {
 					// A folder member is promoted inside its folder and the folder moves with it;
 					// the server resolves that from the member key.
 					api
 						.moveRecentTab(tabSortId(tab), { position: "above_idle" })
-						.then((result) => applyRecentTabsDeltaAndFollowUp(qc, result))
+						.then((result) => applyRecentTabsDeltaAndFollowUp(qc, result, scope))
 						.catch(() => {});
 				}
 			}
@@ -416,7 +499,7 @@ export function RecentTabsWSProvider(_props: RecentTabsWSProviderProps) {
 			pendingTabPatchesRef.current.set(narratorId, existing ? { ...existing, ...patch } : patch);
 			scheduleTabPatchFlush();
 		},
-		[qc, scheduleTabPatchFlush],
+		[qc, scheduleTabPatchFlush, scheduleTeamRuntimeRefresh, scope],
 	);
 
 	const handleGlobalEvent = useCallback(
@@ -438,19 +521,16 @@ export function RecentTabsWSProvider(_props: RecentTabsWSProviderProps) {
 				const collected = collectRecentTabsDeltaFrame(deltaBatchesRef.current, frame);
 				if (collected.status === "pending") return;
 				if (collected.status === "gap") {
-					void refreshRecentTabsLoadedWindow(qc, { reset: true }).catch(() => {});
+					void refreshRecentTabsLoadedWindow(qc, { reset: true }, scope).catch(() => {});
 					return;
 				}
 				const { delta } = collected;
 				flushTabPatches();
 				const previousTabs = tabsRef.current;
-				void applyRecentTabsDeltaAndFollowUp(qc, delta).catch(() => {});
-				const nextTabs = qc.getQueryData<RecentTab[]>(QUERY_KEY) ?? previousTabs;
-				const currentPath = pathnameRef.current;
-				if (
-					previousTabs.some((tab) => isTabActive(tab, currentPath)) &&
-					!nextTabs.some((tab) => isTabActive(tab, currentPath))
-				) {
+				void applyRecentTabsDeltaAndFollowUp(qc, delta, scope).catch(() => {});
+				const nextTabs =
+					qc.getQueryData<RecentTab[]>(recentTabsFlatQueryKey(scope)) ?? previousTabs;
+				if (activeTabRemoved(previousTabs, nextTabs, pathnameRef.current)) {
 					navigate({ to: "/" });
 				}
 				if (
@@ -464,10 +544,10 @@ export function RecentTabsWSProvider(_props: RecentTabsWSProviderProps) {
 			}
 			// Legacy compatibility during rolling upgrades: rebuild loaded windows from revision zero.
 			if (event.type === "user:recent_tabs_snapshot") {
-				void refreshRecentTabsLoadedWindow(qc, { reset: true }).catch(() => {});
+				void refreshRecentTabsLoadedWindow(qc, { reset: true }, scope).catch(() => {});
 			}
 		},
-		[flushTabPatches, navigate, qc],
+		[flushTabPatches, navigate, qc, scope],
 	);
 
 	const lastReconnectRefreshRef = useRef(0);
@@ -475,12 +555,13 @@ export function RecentTabsWSProvider(_props: RecentTabsWSProviderProps) {
 		const now = Date.now();
 		if (now - lastReconnectRefreshRef.current < 5000) return;
 		lastReconnectRefreshRef.current = now;
-		void Promise.all([refreshRecentTabsAfterReconnect(qc), refreshRuntime()]).catch(() => {
-			notifications.show({ color: "red", message: t("recentTabsSyncError") });
+		void Promise.all([refreshRecentTabsAfterReconnect(qc, scope), refreshRuntime()]).catch(() => {
+			if (isRecentTabsScopeCurrent(scope))
+				notifications.show({ color: "red", message: t("recentTabsSyncError") });
 		});
-	}, [qc, refreshRuntime, t]);
+	}, [qc, refreshRuntime, scope, t]);
 
-	useRecentTabsWS(narratorIds, handleWSUpdate, handleGlobalEvent, handleReconnect);
+	useRecentTabsWS(scope, narratorIds, handleWSUpdate, handleGlobalEvent, handleReconnect);
 	return null;
 }
 
@@ -498,11 +579,34 @@ interface RecentTabListProps {
  * `filter="project"` shows project tabs; `filter="narrator"` shows narrator tabs.
  *
  * The narrator section also renders folders: a folder header, its visible members
- * (collapsed = none, preview = first N, expanded = all) and a strip under an open folder.
+ * (none while collapsed, all of them otherwise).
  */
-export function RecentTabList({ filter, onNavigate, excludeActiveNarratorId }: RecentTabListProps) {
+export function RecentTabList(props: RecentTabListProps) {
 	const recentTabs = useRecentTabs();
-	const { removeTab, moveTab, pinTab, updateFolder, dissolveFolder, clearTabs } = recentTabs;
+	const { scope } = recentTabs;
+	if (!scope) return null;
+	return (
+		<ScopedRecentTabList
+			key={`${scope.authGeneration}:${scope.accessGeneration}`}
+			{...props}
+			recentTabs={recentTabs}
+			scope={scope}
+		/>
+	);
+}
+
+function ScopedRecentTabList({
+	filter,
+	onNavigate,
+	excludeActiveNarratorId,
+	recentTabs,
+	scope,
+}: RecentTabListProps & {
+	recentTabs: ReturnType<typeof useRecentTabs>;
+	scope: RecentTabsScope;
+}) {
+	const { removeTab, moveTab, pinTab, updateFolder, createFolder, dissolveFolder, clearTabs } =
+		recentTabs;
 	const isTouch = useMatchMedia(TOUCH_POINTER_MEDIA_QUERY);
 	const [hoverStore] = useState(createRecentTabHoverStore);
 	const hoverEnabled = useRecentTabHoverEnabled(hoverStore, isTouch);
@@ -517,8 +621,6 @@ export function RecentTabList({ filter, onNavigate, excludeActiveNarratorId }: R
 	const pendingKey = usePendingTabKey();
 	const { data: userPrefs } = useUserPreferences();
 	const { displays: folderDisplays, setDisplay: setFolderDisplay } = useFolderDisplay();
-	/** Live preview count while a folder's strip is being dragged. */
-	const [previewDrag, setPreviewDrag] = useState<{ folderId: string; count: number } | null>(null);
 
 	// Stable refs for values used in callbacks — avoids putting `tabs`/`pathname`
 	// in useCallback deps which would invalidate React.memo on every WS update.
@@ -548,11 +650,9 @@ export function RecentTabList({ filter, onNavigate, excludeActiveNarratorId }: R
 		[qc],
 	);
 
-	const [ctxMenu, setCtxMenu] = useState<{
-		x: number;
-		y: number;
-		tab: RecentTab;
-	} | null>(null);
+	// The menu holds the row's key; the tab is read from the live list on each render, so its
+	// details follow runtime patches and a row that leaves the list closes it.
+	const [ctxMenu, ctxTab, setCtxMenu] = useRecentTabMenuTarget(tabs);
 
 	// Rename / archive-from-context-menu modal state
 	const [renameTab, setRenameTab] = useState<{ id: string; title: string } | null>(null);
@@ -561,6 +661,12 @@ export function RecentTabList({ filter, onNavigate, excludeActiveNarratorId }: R
 	const [archiveConfirmTab, setArchiveConfirmTab] = useState<{ id: string } | null>(null);
 	const archiveNarrator = useArchiveNarrator();
 	const [editFolder, setEditFolder] = useState<RecentTab | null>(null);
+	/** The folder being edited was just made, so the dialog asks for its name. */
+	const [editFolderIsNew, setEditFolderIsNew] = useState(false);
+	/** A folder just made whose tab has not reached the list yet: name it once it does. */
+	const [pendingNameFolderId, setPendingNameFolderId] = useState<string | null>(null);
+	const [moveToFolderTab, setMoveToFolderTab] = useState<RecentTab | null>(null);
+	const [closeFolderConfirm, setCloseFolderConfirm] = useState<RecentTab | null>(null);
 
 	// Open the shell before resolving cwd; only a resolved target mounts the form body.
 	// 文件夹目标没有目录要解析，`folderId` 表示"建完把新会话放进去"。
@@ -578,46 +684,36 @@ export function RecentTabList({ filter, onNavigate, excludeActiveNarratorId }: R
 		notifications.show({ color: "red", message: t("recentTabsReorderFailed") });
 	}, [t]);
 
-	/**
-	 * Which members each folder shows. In preview, the open page stays visible even past
-	 * the limit; a collapsed folder instead highlights its header. The keyboard walks only
-	 * what is shown (Enter opens a folder or its "N more" row), so it forces nothing. A
-	 * strip being dragged previews its new count live.
-	 */
+	/** Which members each folder shows: a collapsed folder highlights its header instead. */
 	const folderOptions = useMemo<FolderViewOptions>(
-		() => ({
-			displayOf: (folderId) => folderDisplays[folderId],
-			defaultPreview: RECENT_TAB_FOLDER_DEFAULT_PREVIEW,
-			isForcedVisible: (member) => isTabActive(member, pathname),
-		}),
-		[folderDisplays, pathname],
-	);
-	const effectiveFolderOptions = useMemo<FolderViewOptions>(
-		() =>
-			previewDrag
-				? {
-						...folderOptions,
-						displayOf: (folderId) =>
-							folderId === previewDrag.folderId ? "preview" : folderOptions.displayOf(folderId),
-						previewCountOf: (folderId) =>
-							folderId === previewDrag.folderId ? previewDrag.count : undefined,
-						// While resizing, the resized folder shows exactly N so the user sees what
-						// will be saved; other folders keep showing the open page.
-						isForcedVisible: (member) =>
-							member.folderId !== previewDrag.folderId && !!folderOptions.isForcedVisible?.(member),
-					}
-				: folderOptions,
-		[folderOptions, previewDrag],
+		() => ({ displayOf: (folderId) => folderDisplays[folderId] }),
+		[folderDisplays],
 	);
 	const newFolderTitle = t("newFolderName");
 	const drag = useRecentTabsDrag({
+		scope,
 		tabs,
-		folderOptions: effectiveFolderOptions,
+		folderOptions: folderOptions,
 		containerRef: listBoxRef,
 		qc,
 		onError: onReorderError,
 		newFolderTitle,
+		folderTitleFor: (targetKey, sourceKey) =>
+			defaultFolderTitle(
+				tabsRef.current.filter((tab) => [targetKey, sourceKey].includes(tabSortId(tab))),
+				newFolderTitle,
+			),
+		onFolderCreated: setPendingNameFolderId,
 	});
+
+	useEffect(() => {
+		if (!pendingNameFolderId) return;
+		const folder = tabs.find((tab) => tab.type === "folder" && tab.id === pendingNameFolderId);
+		if (!folder) return;
+		setPendingNameFolderId(null);
+		setEditFolderIsNew(true);
+		setEditFolder(folder);
+	}, [pendingNameFolderId, tabs]);
 	const dragInteraction = useMemo(
 		() => ({ pending: drag.pending, consumeClick: drag.consumeClick }),
 		[drag.pending, drag.consumeClick],
@@ -631,6 +727,7 @@ export function RecentTabList({ filter, onNavigate, excludeActiveNarratorId }: R
 	const hasClearableTabs = tabs.some(
 		(tab) =>
 			tab.type !== "project" &&
+			tab.type !== "team" &&
 			tab.type !== "folder" &&
 			!tab.folderId &&
 			!tab.pinned &&
@@ -638,7 +735,7 @@ export function RecentTabList({ filter, onNavigate, excludeActiveNarratorId }: R
 			!tab.substatus?.includes("unread"),
 	);
 	const activeTabKey = useMemo(() => {
-		const active = tabs.find((tab) => isTabActive(tab, pathname));
+		const active = tabs.find((tab) => isTabActive(tab, pathname, tabs));
 		return active ? tabSortId(active) : undefined;
 	}, [tabs, pathname]);
 
@@ -661,7 +758,7 @@ export function RecentTabList({ filter, onNavigate, excludeActiveNarratorId }: R
 			const closesActive = tabsRef.current.some(
 				(t) =>
 					((t.type === type && t.id === id) || (type === "folder" && t.folderId === id)) &&
-					isTabActive(t, pathnameRef.current),
+					isTabActive(t, pathnameRef.current, tabsRef.current),
 			);
 			if (closesActive) navigate({ to: "/" });
 			removeTab(type, id);
@@ -669,36 +766,42 @@ export function RecentTabList({ filter, onNavigate, excludeActiveNarratorId }: R
 		[removeTab, navigate],
 	);
 
-	const handleContextMenu = useCallback((e: React.MouseEvent, tab: RecentTab) => {
-		e.preventDefault();
-		e.stopPropagation();
-		setCtxMenu({ x: e.clientX, y: e.clientY, tab });
-	}, []);
+	const handleContextMenu = useCallback(
+		(e: React.MouseEvent, tab: RecentTab) => {
+			e.preventDefault();
+			e.stopPropagation();
+			setCtxMenu({ x: e.clientX, y: e.clientY, key: recentTabMenuKey(tab) });
+		},
+		[setCtxMenu],
+	);
 
 	/** Touch: a left swipe opens the same menu at the release point. */
-	const handleSwipeMenu = useCallback((tab: RecentTab, x: number, y: number) => {
-		setCtxMenu({ x, y, tab });
-	}, []);
+	const handleSwipeMenu = useCallback(
+		(tab: RecentTab, x: number, y: number) => {
+			setCtxMenu({ x, y, key: recentTabMenuKey(tab) });
+		},
+		[setCtxMenu],
+	);
 
 	const handleMoveToTop = useCallback(() => {
-		if (!ctxMenu) return;
-		moveTab(tabSortId(ctxMenu.tab), { position: "top" });
+		if (!ctxMenu || !ctxTab) return;
+		moveTab(tabSortId(ctxTab), { position: "top" });
 		setCtxMenu(null);
-	}, [ctxMenu, moveTab]);
+	}, [ctxMenu, ctxTab, moveTab, setCtxMenu]);
 
 	const pinTabToggle = useCallback(
 		(tab: RecentTab) => pinTab(tabSortId(tab), !tab.pinned),
 		[pinTab],
 	);
 	const handlePin = useCallback(() => {
-		if (!ctxMenu) return;
+		if (!ctxMenu || !ctxTab) return;
 		setCtxMenu(null);
-		pinTabToggle(ctxMenu.tab);
-	}, [ctxMenu, pinTabToggle]);
+		pinTabToggle(ctxTab);
+	}, [ctxMenu, ctxTab, pinTabToggle, setCtxMenu]);
 
 	const handleLeaveFolder = useCallback(() => {
-		if (!ctxMenu) return;
-		const { tab } = ctxMenu;
+		if (!ctxMenu || !ctxTab) return;
+		const tab = ctxTab;
 		setCtxMenu(null);
 		if (!tab.folderId) return;
 		const folder = tabsRef.current.find(
@@ -711,45 +814,82 @@ export function RecentTabList({ filter, onNavigate, excludeActiveNarratorId }: R
 			tabSortId(tab),
 			folder?.pinned ? { folderId: null } : { afterKey: `folder:${tab.folderId}`, folderId: null },
 		);
-	}, [ctxMenu, moveTab]);
+	}, [ctxMenu, ctxTab, moveTab, setCtxMenu]);
+
+	const handleMoveToFolder = useCallback(() => {
+		if (!ctxMenu || !ctxTab) return;
+		setMoveToFolderTab(ctxTab);
+		setCtxMenu(null);
+	}, [ctxMenu, ctxTab, setCtxMenu]);
+
+	const handleMoveToFolderPick = useCallback(
+		(tab: RecentTab, folderId: string) => {
+			setMoveToFolderTab(null);
+			moveTab(tabSortId(tab), { folderId });
+		},
+		[moveTab],
+	);
+
+	const handleMoveToNewFolder = useCallback(
+		(tab: RecentTab) => {
+			setMoveToFolderTab(null);
+			void createFolder(tabSortId(tab), defaultFolderTitle([tab], newFolderTitle))
+				.then((folderId) => {
+					if (folderId) setPendingNameFolderId(folderId);
+				})
+				.catch(() => {});
+		},
+		[createFolder, newFolderTitle],
+	);
 
 	const handleEditFolder = useCallback(() => {
-		if (!ctxMenu) return;
-		setEditFolder(ctxMenu.tab);
+		if (!ctxMenu || !ctxTab) return;
+		setEditFolderIsNew(false);
+		setEditFolder(ctxTab);
 		setCtxMenu(null);
-	}, [ctxMenu]);
+	}, [ctxMenu, ctxTab, setCtxMenu]);
 
 	const handleDissolveFolder = useCallback(() => {
-		if (!ctxMenu) return;
-		const { tab } = ctxMenu;
+		if (!ctxMenu || !ctxTab) return;
+		const tab = ctxTab;
 		setCtxMenu(null);
 		setFolderDisplay(tab.id, null);
 		void dissolveFolder(tab.id).catch(() => {});
-	}, [ctxMenu, dissolveFolder, setFolderDisplay]);
+	}, [ctxMenu, ctxTab, dissolveFolder, setFolderDisplay, setCtxMenu]);
 
 	const toggleFolderCollapsed = useCallback(
 		(folder: RecentTab) => {
-			const current = folderDisplays[folder.id] ?? "preview";
+			const current = folderDisplays[folder.id] ?? "expanded";
 			setFolderDisplay(folder.id, current === "collapsed" ? null : "collapsed");
 		},
 		[folderDisplays, setFolderDisplay],
 	);
 
 	const handleCtxFolderToggle = useCallback(() => {
-		if (!ctxMenu) return;
-		toggleFolderCollapsed(ctxMenu.tab);
+		if (!ctxMenu || !ctxTab) return;
+		toggleFolderCollapsed(ctxTab);
 		setCtxMenu(null);
-	}, [ctxMenu, toggleFolderCollapsed]);
+	}, [ctxMenu, ctxTab, toggleFolderCollapsed, setCtxMenu]);
 
 	const closeTabRow = useCallback(
 		(tab: RecentTab) => handleRemove(tab.type, tab.id),
 		[handleRemove],
 	);
 	const handleCtxClose = useCallback(() => {
-		if (!ctxMenu) return;
+		if (!ctxMenu || !ctxTab) return;
 		setCtxMenu(null);
-		closeTabRow(ctxMenu.tab);
-	}, [ctxMenu, closeTabRow]);
+		const tab = ctxTab;
+		// Closing a folder closes every tab in it: past a few, ask first.
+		if (
+			tab.type === "folder" &&
+			tabsRef.current.filter((member) => member.folderId === tab.id).length >
+				CLOSE_FOLDER_CONFIRM_ABOVE
+		) {
+			setCloseFolderConfirm(tab);
+			return;
+		}
+		closeTabRow(tab);
+	}, [ctxMenu, ctxTab, closeTabRow, setCtxMenu]);
 
 	/**
 	 * Resolve the on-disk directory a tab points at: its narrator's cwd. Returns null
@@ -820,24 +960,28 @@ export function RecentTabList({ filter, onNavigate, excludeActiveNarratorId }: R
 		[requireSetup, resolveTabDirectory, closeNewNarratorHere, t],
 	);
 	const handleNewNarratorHere = useCallback(() => {
-		if (!ctxMenu) return;
+		if (!ctxMenu || !ctxTab) return;
 		setCtxMenu(null);
-		void newNarratorHereFor(ctxMenu.tab);
-	}, [ctxMenu, newNarratorHereFor]);
+		void newNarratorHereFor(ctxTab);
+	}, [ctxMenu, ctxTab, newNarratorHereFor, setCtxMenu]);
 
 	const handleNewNarratorHereCreated = useCallback(
 		// The modal closes (clearing `newNarratorTarget`) before it reports creation, so the
 		// folder comes from the call site's closure rather than from state.
 		(data: CreateNarratorResult, folderId?: string) => {
+			if (!isRecentTabsScopeCurrent(scope)) return;
 			closeNewNarratorHere();
-			void addRecentTab({
-				type: "narrator",
-				id: data.id,
-				title: data.title,
-				subtitle: data.cwd,
-				status: data.status,
-			}).then(() => {
-				if (!folderId) return;
+			void addRecentTab(
+				{
+					type: "narrator",
+					id: data.id,
+					title: data.title,
+					subtitle: data.cwd,
+					status: data.status,
+				},
+				scope,
+			).then(() => {
+				if (!folderId || !isRecentTabsScopeCurrent(scope)) return;
 				// The upsert strips `folderId`, so membership is a separate move. Going through the
 				// tab mutation keeps the row from flashing at top level until the WS delta lands.
 				moveTab(
@@ -854,7 +998,7 @@ export function RecentTabList({ filter, onNavigate, excludeActiveNarratorId }: R
 			navigate({ to: `/narrators/${data.id}` });
 			onNavigate?.();
 		},
-		[navigate, onNavigate, closeNewNarratorHere, moveTab, t],
+		[navigate, onNavigate, closeNewNarratorHere, moveTab, scope, t],
 	);
 
 	const fsRevealCapability = useFsRevealCapability();
@@ -864,8 +1008,8 @@ export function RecentTabList({ filter, onNavigate, excludeActiveNarratorId }: R
 	const revealAvailable = fsRevealCapability.supported && canRevealFromThisBrowser;
 
 	const handleReveal = useCallback(async () => {
-		if (!ctxMenu) return;
-		const { tab } = ctxMenu;
+		if (!ctxMenu || !ctxTab) return;
+		const tab = ctxTab;
 		setCtxMenu(null);
 		if (!revealAvailable) return;
 		try {
@@ -879,7 +1023,7 @@ export function RecentTabList({ filter, onNavigate, excludeActiveNarratorId }: R
 		} catch {
 			// ignore
 		}
-	}, [ctxMenu, revealAvailable]);
+	}, [ctxMenu, ctxTab, revealAvailable, setCtxMenu]);
 
 	/** 复制工作目录到剪贴板（narrator/subagent） */
 	const copyTabCwd = useCallback(
@@ -901,10 +1045,10 @@ export function RecentTabList({ filter, onNavigate, excludeActiveNarratorId }: R
 		[resolveTabDirectory, t],
 	);
 	const handleCopyCwd = useCallback(() => {
-		if (!ctxMenu) return;
+		if (!ctxMenu || !ctxTab) return;
 		setCtxMenu(null);
-		void copyTabCwd(ctxMenu.tab);
-	}, [ctxMenu, copyTabCwd]);
+		void copyTabCwd(ctxTab);
+	}, [ctxMenu, ctxTab, copyTabCwd, setCtxMenu]);
 
 	/** 在外部窗口打开该标签（叙述者 → chat 面板窗口；project → 主应用窗口） */
 	const openTabInWindow = useCallback((tab: RecentTab) => {
@@ -912,10 +1056,10 @@ export function RecentTabList({ filter, onNavigate, excludeActiveNarratorId }: R
 		if (href) window.open(href, "_blank", PANEL_WINDOW_FEATURES);
 	}, []);
 	const handleOpenInWindow = useCallback(() => {
-		if (!ctxMenu) return;
+		if (!ctxMenu || !ctxTab) return;
 		setCtxMenu(null);
-		openTabInWindow(ctxMenu.tab);
-	}, [ctxMenu, openTabInWindow]);
+		openTabInWindow(ctxTab);
+	}, [ctxMenu, ctxTab, openTabInWindow, setCtxMenu]);
 
 	/** 打开重命名对话框 */
 	const renameTabRow = useCallback((tab: RecentTab) => {
@@ -924,14 +1068,14 @@ export function RecentTabList({ filter, onNavigate, excludeActiveNarratorId }: R
 		setRenameTab({ id: tab.id, title: tab.title || "" });
 	}, []);
 	const handleRename = useCallback(() => {
-		if (!ctxMenu) return;
+		if (!ctxMenu || !ctxTab) return;
 		setCtxMenu(null);
-		renameTabRow(ctxMenu.tab);
-	}, [ctxMenu, renameTabRow]);
+		renameTabRow(ctxTab);
+	}, [ctxMenu, ctxTab, renameTabRow, setCtxMenu]);
 
 	/** 提交重命名 */
 	const handleRenameSubmit = useCallback(async () => {
-		if (!renameTab) return;
+		if (!renameTab || !isRecentTabsScopeCurrent(scope)) return;
 		const trimmed = renameValue.trim();
 		if (!trimmed || trimmed === renameTab.title) {
 			setRenameTab(null);
@@ -940,10 +1084,12 @@ export function RecentTabList({ filter, onNavigate, excludeActiveNarratorId }: R
 		setRenaming(true);
 		try {
 			await api.updateNarratorTitle(renameTab.id, trimmed);
-			updateRecentTabLocal("narrator", renameTab.id, { title: trimmed });
+			if (!isRecentTabsScopeCurrent(scope)) return;
+			updateRecentTabLocal("narrator", renameTab.id, { title: trimmed }, scope);
 			qc.invalidateQueries({ queryKey: ["narrators"] });
 			setRenameTab(null);
 		} catch {
+			if (!isRecentTabsScopeCurrent(scope)) return;
 			// Keep the dialog open. Closing it on failure was indistinguishable from
 			// success, so a rename that never happened looked like one the server had
 			// accepted and then ignored.
@@ -951,7 +1097,7 @@ export function RecentTabList({ filter, onNavigate, excludeActiveNarratorId }: R
 		} finally {
 			setRenaming(false);
 		}
-	}, [renameTab, renameValue, qc, tn]);
+	}, [renameTab, renameValue, qc, scope, tn]);
 
 	/** 打开归档确认 */
 	const archiveTabRow = useCallback((tab: RecentTab) => {
@@ -959,10 +1105,10 @@ export function RecentTabList({ filter, onNavigate, excludeActiveNarratorId }: R
 		setArchiveConfirmTab({ id: tab.id });
 	}, []);
 	const handleArchive = useCallback(() => {
-		if (!ctxMenu) return;
+		if (!ctxMenu || !ctxTab) return;
 		setCtxMenu(null);
-		archiveTabRow(ctxMenu.tab);
-	}, [ctxMenu, archiveTabRow]);
+		archiveTabRow(ctxTab);
+	}, [ctxMenu, ctxTab, archiveTabRow, setCtxMenu]);
 
 	/** 执行归档 */
 	const handleArchiveConfirm = useCallback(() => {
@@ -1005,30 +1151,12 @@ export function RecentTabList({ filter, onNavigate, excludeActiveNarratorId }: R
 		const tabKey = `${tab.type}:${tab.id}`;
 		return pendingKey
 			? pendingKey === tabKey
-			: isTabActive(tab, pathname) &&
+			: isTabActive(tab, pathname, tabs) &&
 					!(excludeActiveNarratorId && tab.id === excludeActiveNarratorId);
 	};
 	/** A folder header: its own highlight, else a hidden member open (or highlighted). */
 	const isFolderHeaderActive = (folder: RecentTab, hidden: RecentTab[]) =>
 		pendingKey ? pendingKey === tabSortId(folder) : hidden.some(isRowActive);
-
-	/**
-	 * Save a strip-dragged preview count. The live preview stays until the save settles:
-	 * clearing it first would show the old count for a frame (the optimistic write waits
-	 * on query cancellation), and on failure the rollback restores the old count anyway.
-	 */
-	const commitPreviewCount = useCallback(
-		(folder: RecentTab, count: number) => {
-			if (count === (folder.folderPreviewCount ?? RECENT_TAB_FOLDER_DEFAULT_PREVIEW)) {
-				setPreviewDrag(null);
-				return;
-			}
-			void updateFolder(folder.id, { previewCount: count })
-				.catch(() => {})
-				.finally(() => setPreviewDrag(null));
-		},
-		[updateFolder],
-	);
 
 	const renderRows = (rows: RecentTabRow[]) =>
 		rows.map((row) => {
@@ -1049,10 +1177,6 @@ export function RecentTabList({ filter, onNavigate, excludeActiveNarratorId }: R
 			const folder = row.tab;
 			// The model builds a view for every folder row it returns.
 			const view = folderViews.get(folder.id) as NonNullable<ReturnType<typeof folderViews.get>>;
-			const previewCount =
-				previewDrag?.folderId === folder.id
-					? previewDrag.count
-					: (folder.folderPreviewCount ?? RECENT_TAB_FOLDER_DEFAULT_PREVIEW);
 			const firstUnpinned = view.visible.findIndex((member) => !member.pinned);
 			return (
 				<div
@@ -1085,24 +1209,6 @@ export function RecentTabList({ filter, onNavigate, excludeActiveNarratorId }: R
 							/>
 						</React.Fragment>
 					))}
-					{view.display !== "collapsed" && row.members.length > 0 && (
-						<RecentTabFolderStrip
-							folder={folder}
-							members={row.members}
-							hidden={view.hidden}
-							display={view.display}
-							previewCount={previewCount}
-							onToggleExpanded={() =>
-								setFolderDisplay(folder.id, view.display === "expanded" ? null : "expanded")
-							}
-							onPreviewDrag={(count) =>
-								setPreviewDrag(count === null ? null : { folderId: folder.id, count })
-							}
-							onPreviewCommit={(count) => commitPreviewCount(folder, count)}
-							highlighted={pendingKey === stripKey(folder.id)}
-							t={t}
-						/>
-					)}
 				</div>
 			);
 		});
@@ -1139,6 +1245,7 @@ export function RecentTabList({ filter, onNavigate, excludeActiveNarratorId }: R
 			title: string;
 			target: RecentTabDropTarget;
 		}) => {
+			if (!isRecentTabsScopeCurrent(scope)) return;
 			const key = `narrator:${narratorId}`;
 			const cached = findCachedNarratorSummary(qc, narratorId);
 			const tab = {
@@ -1150,8 +1257,10 @@ export function RecentTabList({ filter, onNavigate, excludeActiveNarratorId }: R
 				...(cached?.cwd ? { subtitle: cached.cwd } : {}),
 				...(cached?.status ? { status: cached.status } : {}),
 			};
-			const fail = () =>
-				notifications.show({ color: "red", message: t("recentTabsReorderFailed") });
+			const fail = () => {
+				if (isRecentTabsScopeCurrent(scope))
+					notifications.show({ color: "red", message: t("recentTabsReorderFailed") });
+			};
 			const existing = drag.model.tabs.some((candidate) => tabSortId(candidate) === key);
 			const anchor =
 				target.kind === "before" || target.kind === "member-before"
@@ -1162,23 +1271,25 @@ export function RecentTabList({ filter, onNavigate, excludeActiveNarratorId }: R
 
 			// Plain top-level placement of a narrator: one anchored upsert (creates or moves).
 			if (target.kind === "empty" || target.kind === "before" || target.kind === "after") {
-				void addRecentTabOrThrow(tab, anchor).catch(fail);
+				void addRecentTabOrThrow(tab, anchor, scope).catch(fail);
 				return;
 			}
 			// Everything else needs the tab to exist first, then the drag plan does the rest.
 			// The plan is computed from the cache, which the upsert's delta has already updated
 			// (the rendered `tabs` may not have caught up yet).
 			void (async () => {
-				if (!existing) await addRecentTabOrThrow(tab);
+				if (!existing) await addRecentTabOrThrow(tab, undefined, scope);
+				if (!isRecentTabsScopeCurrent(scope)) return;
 				const latest = (
-					qc.getQueryData<RecentTabsInfiniteData>(recentTabsSectionQueryKey("work"))?.pages ?? []
+					qc.getQueryData<RecentTabsInfiniteData>(recentTabsSectionQueryKey(scope, "work"))
+						?.pages ?? []
 				).flatMap((page) => page.items as RecentTab[]);
-				const model = createRecentTabDragModel(latest, effectiveFolderOptions);
+				const model = createRecentTabDragModel(latest, folderOptions);
 				const plan = planRecentTabDrop(model, key, target, newFolderTitle);
 				if (plan) await drag.submitPlan(plan);
 			})().catch(fail);
 		},
-		[qc, t, drag.model, drag.submitPlan, effectiveFolderOptions, newFolderTitle],
+		[qc, t, scope, drag.model, drag.submitPlan, folderOptions, newFolderTitle],
 	);
 
 	const externalDrop = useRecentTabExternalDrop({
@@ -1210,7 +1321,7 @@ export function RecentTabList({ filter, onNavigate, excludeActiveNarratorId }: R
 					t={t}
 				/>
 			) : (
-				<DragOverlayTabItem tab={tab} active={isTabActive(tab, pathname)} />
+				<DragOverlayTabItem tab={tab} active={isTabActive(tab, pathname, tabs)} />
 			);
 	}
 	const indicator = drag.indicator ?? externalDrop;
@@ -1237,7 +1348,6 @@ export function RecentTabList({ filter, onNavigate, excludeActiveNarratorId }: R
 		],
 	);
 
-	const ctxTab = ctxMenu?.tab;
 	const ctxIsFolder = ctxTab?.type === "folder";
 	const ctxInFolder = !!ctxTab?.folderId;
 	const ctxUnitKey = ctxTab ? (ctxInFolder ? `folder:${ctxTab.folderId}` : tabSortId(ctxTab)) : "";
@@ -1264,9 +1374,7 @@ export function RecentTabList({ filter, onNavigate, excludeActiveNarratorId }: R
 						// Where Ctrl+Up / Ctrl+Down reads the rows it walks (useRecentTabKeyboardNav).
 						data-recent-tab-list={filter === "narrator" ? "" : undefined}
 						style={{
-							// `clip`, not `hidden`: `hidden` makes this box a scroll container, which
-							// would trap the folder strip's `position: sticky` inside it instead of
-							// letting it stick to the sidebar's real scroller.
+							// `clip`, not `hidden`: `hidden` would make this box a scroll container.
 							overflow: "clip",
 							position: "relative",
 							...(topLevelCount === 0 && filter === "narrator" ? { minHeight: 44 } : {}),
@@ -1277,6 +1385,13 @@ export function RecentTabList({ filter, onNavigate, excludeActiveNarratorId }: R
 								rows={indicator.rows}
 								target={indicator.target}
 								containerTop={indicator.containerTop}
+								boxLabel={
+									indicator.target.kind === "merge"
+										? t("dropMergeHint")
+										: indicator.target.kind === "into-folder"
+											? t("dropJoinHint")
+											: undefined
+								}
 							/>
 						)}
 						{topLevelCount === 0 ? (
@@ -1332,7 +1447,12 @@ export function RecentTabList({ filter, onNavigate, excludeActiveNarratorId }: R
 								pinScope={ctxInFolder ? "folder" : "list"}
 								onRemove={handleCtxClose}
 								onReveal={handleReveal}
-								canReveal={revealAvailable && ctxTab.type !== "project" && !ctxIsFolder}
+								canReveal={
+									revealAvailable &&
+									ctxTab.type !== "project" &&
+									ctxTab.type !== "team" &&
+									!ctxIsFolder
+								}
 								onNewNarratorHere={handleNewNarratorHere}
 								canNewNarratorHere={newSessionTargetFor(ctxTab) !== null}
 								newNarratorHereLabel={ctxIsFolder ? t("newNarratorInFolder") : t("newNarratorHere")}
@@ -1348,7 +1468,7 @@ export function RecentTabList({ filter, onNavigate, excludeActiveNarratorId }: R
 								folder={
 									ctxIsFolder
 										? {
-												collapsed: (folderDisplays[ctxTab.id] ?? "preview") === "collapsed",
+												collapsed: folderDisplays[ctxTab.id] === "collapsed",
 												onEdit: handleEditFolder,
 												onToggle: handleCtxFolderToggle,
 												onDissolve: handleDissolveFolder,
@@ -1356,6 +1476,9 @@ export function RecentTabList({ filter, onNavigate, excludeActiveNarratorId }: R
 										: null
 								}
 								onLeaveFolder={ctxInFolder ? handleLeaveFolder : null}
+								onMoveToFolder={
+									filter === "narrator" && canJoinFolder(ctxTab) ? handleMoveToFolder : null
+								}
 								gitIdentityNarratorId={ctxTab.type === "narrator" ? ctxTab.id : null}
 								gitIdentityFolderId={ctxIsFolder ? ctxTab.id : null}
 								detailsTab={!hoverEnabled && !ctxIsFolder ? ctxTab : null}
@@ -1413,8 +1536,47 @@ export function RecentTabList({ filter, onNavigate, excludeActiveNarratorId }: R
 							folder={editFolder}
 							onClose={() => setEditFolder(null)}
 							onSave={updateFolder}
+							title={editFolderIsNew ? t("nameFolder") : undefined}
 							t={t}
 						/>
+						<RecentTabMoveToFolderModal
+							tab={moveToFolderTab}
+							folders={tabs.filter((tab) => tab.type === "folder")}
+							onPick={handleMoveToFolderPick}
+							onCreate={moveToFolderTab?.folderId ? undefined : handleMoveToNewFolder}
+							onClose={() => setMoveToFolderTab(null)}
+							t={t}
+						/>
+						<Modal
+							opened={!!closeFolderConfirm}
+							onClose={() => setCloseFolderConfirm(null)}
+							title={t("closeFolderConfirmTitle")}
+							centered
+							size="sm"
+						>
+							<Text size="sm">
+								{t("closeFolderConfirmBody", {
+									name: closeFolderConfirm?.title ?? "",
+									count: tabs.filter((tab) => tab.folderId === closeFolderConfirm?.id).length,
+								})}
+							</Text>
+							<Group justify="flex-end" mt="md">
+								<Button variant="default" onClick={() => setCloseFolderConfirm(null)}>
+									{t("cancel")}
+								</Button>
+								<Button
+									color="red"
+									data-autofocus
+									onClick={() => {
+										const folder = closeFolderConfirm;
+										setCloseFolderConfirm(null);
+										if (folder) closeTabRow(folder);
+									}}
+								>
+									{t("closeFolderConfirm")}
+								</Button>
+							</Group>
+						</Modal>
 						<CreateNarratorLazyModal
 							opened={newNarratorTarget !== null}
 							// Busy only while a session target's directory is resolving; folders open directly.
@@ -1440,119 +1602,6 @@ export function RecentTabList({ filter, onNavigate, excludeActiveNarratorId }: R
 	);
 }
 
-/** Shared icon component for recent tabs — avoids duplicating icon logic across 4 components. */
-function TabIcon({ tab, size, iconColor }: { tab: RecentTab; size: number; iconColor?: string }) {
-	// Read from the optimize registry, not from tab props: the request outlives the
-	// composer that started it, so the sidebar has to learn about it from the same
-	// place the request lives. `TabIcon` is a component (not a render helper) so a
-	// hook is legal here even though it is called per row.
-	const narratorId = tab.type === "narrator" ? getRecentTabNarratorId(tab) : null;
-	const isOptimizingPrompt = useNarratorIsOptimizingPrompt(narratorId);
-
-	// The narrator bubble is shared verbatim with the narrator list page — see
-	// `NarratorStatusIcon`. It owns its corner markers and the centre shape overlay.
-	if (tab.type === "narrator") {
-		return (
-			<NarratorStatusIcon
-				size={size}
-				status={tab.status}
-				substatus={tab.substatus}
-				activeBackgroundWorkCount={tab.activeBackgroundWorkCount}
-				activeBackgroundTaskCount={tab.activeBackgroundTaskCount}
-				hasDraft={tab.hasDraft}
-				isScheduled={tab.isScheduled}
-				isOptimizingPrompt={isOptimizingPrompt}
-			/>
-		);
-	}
-
-	let icon: React.ReactNode;
-	if (tab.type === "project") icon = <IconFolder size={size} />;
-	else icon = <IconRobot size={size} color={iconColor} />;
-
-	// Corner markers remain for subagent rows. The centre state SHAPE (tick / shield /
-	// alert) does not: it is knocked out in white and needs the narrator bubble's solid
-	// body behind it — the robot glyph is a Tabler OUTLINE icon (stroke only, no closed
-	// shape), so a white glyph there would land on the page background and disappear.
-	const canShowMarker = tab.type === "subagent";
-	const showDraft = !!tab.hasDraft && canShowMarker;
-	const showReasoning = !!tab.substatus?.includes("reasoning") && canShowMarker;
-	const showScheduled = !!tab.isScheduled && canShowMarker;
-	if (!showDraft && !showReasoning && !showScheduled) return icon;
-
-	return (
-		<Box component="span" pos="relative" style={{ display: "inline-flex", lineHeight: 0 }}>
-			{icon}
-			{showScheduled && (
-				<Box
-					component="span"
-					style={{
-						position: "absolute",
-						right: -4,
-						bottom: -4,
-						width: 11,
-						height: 11,
-						borderRadius: "50%",
-						background: "var(--mantine-color-indigo-6)",
-						border: "1px solid var(--mantine-color-body)",
-						display: "inline-flex",
-						alignItems: "center",
-						justifyContent: "center",
-						color: "var(--mantine-color-white)",
-						pointerEvents: "none",
-					}}
-				>
-					<IconClock size={7} stroke={2.5} />
-				</Box>
-			)}
-			{showReasoning && (
-				<Box
-					component="span"
-					style={{
-						position: "absolute",
-						left: -4,
-						top: -4,
-						width: 11,
-						height: 11,
-						borderRadius: "50%",
-						background: "var(--mantine-color-grape-light)",
-						border: "1px solid var(--mantine-color-body)",
-						display: "inline-flex",
-						alignItems: "center",
-						justifyContent: "center",
-						color: "var(--mantine-color-grape-light-color)",
-						pointerEvents: "none",
-					}}
-				>
-					<IconBrain size={7} stroke={2.5} />
-				</Box>
-			)}
-			{showDraft && (
-				<Box
-					component="span"
-					style={{
-						position: "absolute",
-						right: -4,
-						top: -4,
-						width: 11,
-						height: 11,
-						borderRadius: "50%",
-						background: "var(--mantine-color-yellow-6)",
-						border: "1px solid var(--mantine-color-body)",
-						display: "inline-flex",
-						alignItems: "center",
-						justifyContent: "center",
-						color: "var(--mantine-color-dark-9)",
-						pointerEvents: "none",
-					}}
-				>
-					<IconPencil size={7} stroke={2.5} />
-				</Box>
-			)}
-		</Box>
-	);
-}
-
 /** Rendered in DragOverlay while a tab is being dragged. */
 function DragOverlayTabItem({ tab, active }: { tab: RecentTab; active: boolean }) {
 	const iconColor = getNarratorStatusIconColor(tab);
@@ -1573,14 +1622,77 @@ function DragOverlayTabItem({ tab, active }: { tab: RecentTab; active: boolean }
 }
 
 /** Shared by normal rows and the drag overlay so the optional cwd stays consistent. */
-function RecentTabTitle({ tab }: { tab: RecentTab }) {
+/**
+ * A team tab's amber count at the row's end (R2): what waits for this member in the team — the
+ * tree's pending calls and the items ready to accept, as the team page's 「等你处理」 lists them.
+ */
+function TeamWaitingBadge({ tab }: { tab: RecentTab }) {
+	const { t } = useTranslation("nav");
+	const waiting = (tab.pendingApprovalCount ?? 0) + (tab.readyItemCount ?? 0);
+	if (tab.type !== "team" || waiting <= 0) return null;
+	return (
+		<Box
+			component="span"
+			role="img"
+			aria-label={t("teamTabWaiting", { count: waiting })}
+			data-testid="team-tab-pending"
+			style={{
+				flexShrink: 0,
+				minWidth: 18,
+				height: 18,
+				padding: "0 5px",
+				borderRadius: 9,
+				background: "var(--mantine-color-yellow-6)",
+				color: "var(--mantine-color-dark-9)",
+				fontSize: 11,
+				fontWeight: 700,
+				lineHeight: "18px",
+				textAlign: "center",
+				fontVariantNumeric: "tabular-nums",
+			}}
+		>
+			{waiting > 99 ? "99+" : waiting}
+		</Box>
+	);
+}
+
+export function RecentTabTitle({ tab }: { tab: RecentTab }) {
+	const { t } = useTranslation("nav");
 	const { data: userPrefs } = useUserPreferences();
 	const showDirectory = userPrefs?.recentTabsShowDirectory ?? false;
+	// A coordinator's session sits next to its team's tab with the same title: label it.
+	const coordinator = isCoordinatorSessionTab(tab);
+	const waiting = (tab.pendingApprovalCount ?? 0) + (tab.readyItemCount ?? 0);
+	if (tab.type === "team" && waiting > 0)
+		return (
+			<Group gap={6} wrap="nowrap" justify="space-between" style={{ minWidth: 0 }}>
+				<Text size="sm" truncate style={{ minWidth: 0 }}>
+					{tab.title}
+				</Text>
+				<TeamWaitingBadge tab={tab} />
+			</Group>
+		);
 	return (
 		<Stack gap={0} style={{ minWidth: 0 }}>
-			<Text size="sm" truncate>
-				{tab.title}
-			</Text>
+			{coordinator ? (
+				<Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
+					<Text size="sm" truncate style={{ minWidth: 0 }}>
+						{tab.title}
+					</Text>
+					<Text
+						size="xs"
+						c="dimmed"
+						style={{ flexShrink: 0, whiteSpace: "nowrap" }}
+						data-testid="recent-tab-coordinator-label"
+					>
+						{t("recentTabCoordinatorLabel")}
+					</Text>
+				</Group>
+			) : (
+				<Text size="sm" truncate>
+					{tab.title}
+				</Text>
+			)}
 			{showDirectory && hasDirectorySubtitle(tab) && tab.subtitle && (
 				<LeftTruncatedPathText path={tab.subtitle} size="xs" c="dimmed" />
 			)}
@@ -1644,7 +1756,7 @@ function TabItemBody({
 	const drag = useContext(RecentTabsDragContext);
 	const hover = useContext(RecentTabHoverContext);
 	const { t } = useTranslation("common");
-	const to = tab.type === "project" ? `/projects/${tab.id}` : `/narrators/${tab.id}`;
+	const href = recentTabHref(tab);
 	const iconColor = getNarratorStatusIconColor(tab);
 	const rowKey = tabSortId(tab);
 
@@ -1654,10 +1766,11 @@ function TabItemBody({
 	const handleClick = useCallback(() => {
 		if (drag.consumeClick()) return;
 		hover?.hide();
+		if (!href) return;
 		handlePrefetch();
-		navigate({ to });
+		navigate(recentTabNavigation(href));
 		onNavigate?.();
-	}, [drag.consumeClick, hover, handlePrefetch, navigate, to, onNavigate]);
+	}, [drag.consumeClick, hover, handlePrefetch, navigate, href, onNavigate]);
 
 	// Mouse only: touch has no hover, its details live at the top of the row menu.
 	const handlePointerEnter = useCallback(
@@ -1721,7 +1834,7 @@ function TabItemBody({
 	);
 
 	// Icon and body use the same sensors and cross-surface drag bridge.
-	const dragNarratorId = getRecentTabNarratorId(tab);
+	const dragNarratorId = recentTabLiveNarratorId(tab);
 	return (
 		<div
 			ref={outerRef}
@@ -1734,6 +1847,8 @@ function TabItemBody({
 				position: "relative",
 			}}
 			data-tab-sort-id={tabSortId(tab)}
+			// Where Enter leads from the keyboard: a team tab's href carries its search.
+			data-tab-href={href ?? undefined}
 		>
 			<SwipeMenuHint swipeX={swipe.swipeX} label={t("swipeMenu")} />
 			<div style={swipe.style}>

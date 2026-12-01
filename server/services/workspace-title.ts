@@ -30,6 +30,8 @@ export const WORKSPACE_TITLE_PANEL_LIMIT = 32;
 export const WORKSPACE_TITLE_INPUT_BYTES = 8 * 1024;
 export const WORKSPACE_TITLE_TIMEOUT_MS = 30_000;
 export const WORKSPACE_TITLE_DEBOUNCE_MS = 750;
+/** Read when each timer is armed. Only tests write it, to avoid sleeping the full debounce. */
+export const workspaceTitleTiming = { debounceMs: WORKSPACE_TITLE_DEBOUNCE_MS };
 const flights = new Map<string, Promise<{ title: string; expectedTitleRevision: number }>>();
 const scheduled = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -373,7 +375,7 @@ export function scheduleWorkspaceTitle(userId: string, workspaceId: string): voi
 			else if (!(error instanceof ValidationError) && !(error instanceof NotFoundError))
 				logger.warn("workspace automatic title generation failed", { workspaceId, error });
 		});
-	}, WORKSPACE_TITLE_DEBOUNCE_MS);
+	}, workspaceTitleTiming.debounceMs);
 	timer.unref();
 	scheduled.set(workspaceId, timer);
 }

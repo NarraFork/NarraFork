@@ -1,48 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import {
-	builtinProviderBalanceEngine,
-	getProviderBalanceEngine,
-	resetProviderBalanceEngine,
-	setProviderBalanceEngine,
-} from "@server/lib/provider-balance-engine";
+import { builtinProviderBalanceEngine } from "@server/lib/provider-balance-engine";
 import type { ProviderBalanceData } from "@shared/provider-balance";
 
-describe("provider balance engine registry", () => {
-	test("defaults to the bundled engine", () => {
-		resetProviderBalanceEngine();
-		expect(getProviderBalanceEngine()).toBe(builtinProviderBalanceEngine);
-		expect(getProviderBalanceEngine().id).toBe("builtin");
-	});
-
-	test("can be replaced and restored", () => {
-		const fake = {
-			id: "test",
-			probe: async () => null,
-			refresh: async () => ({ scope: "key" as const, unlimited: true, amounts: [] }),
-		};
-		try {
-			setProviderBalanceEngine(fake);
-			expect(getProviderBalanceEngine().id).toBe("test");
-		} finally {
-			resetProviderBalanceEngine();
-		}
-		expect(getProviderBalanceEngine()).toBe(builtinProviderBalanceEngine);
-	});
-
-	test("treats a null engine as 'restore builtin' rather than 'no engine'", () => {
-		try {
-			setProviderBalanceEngine({
-				id: "test",
-				probe: async () => null,
-				refresh: async () => ({ scope: "key" as const, unlimited: true, amounts: [] }),
-			});
-			setProviderBalanceEngine(null);
-			expect(getProviderBalanceEngine()).toBe(builtinProviderBalanceEngine);
-		} finally {
-			resetProviderBalanceEngine();
-		}
-	});
-
+describe("provider balance engine", () => {
 	test("the bundled engine still reports an unusable base URL instead of throwing raw", async () => {
 		const balance: ProviderBalanceData = { scope: "key", unlimited: true, amounts: [] };
 		expect(balance.unlimited).toBe(true);

@@ -23,7 +23,7 @@
 // Imported from where the type is DEFINED, not through `hooks/useRecentTabs` which
 // re-exports it: that module pulls in React Query, and a type-only import there would
 // still be a real module edge for the HMR graph this split exists to keep small.
-import type { RecentTab } from "@frontend/hooks/recent-tabs-utils";
+import { type RecentTab, recentTabPath } from "@frontend/hooks/recent-tabs-utils";
 
 /** Horizontal travel, in px, at which a released swipe commits instead of springing back. */
 export const SWIPE_THRESHOLD = 80;
@@ -82,15 +82,36 @@ export function autoScrollAllowedForPointer(
 	return pointerX >= rect.left && pointerX <= rect.right;
 }
 
-/** Whether `tab` is the one the current `pathname` is showing. */
-export function isTabActive(tab: RecentTab, pathname: string): boolean {
-	if (tab.type === "project") {
-		return pathname === `/projects/${tab.id}`;
-	}
-	// A folder is not a page.
-	if (tab.type === "folder") return false;
-	// narrator and subagent both route to /narrators/:id
-	return pathname === `/narrators/${tab.id}`;
+/**
+ * Whether `tab` is the one the current `pathname` is showing. A folder is not a page; narrator and
+ * subagent both route to /narrators/:id. A team tab opens its coordinator's session page, which
+ * the coordinator's session tab shows too: one row is highlighted, the session tab when `tabs`
+ * holds one, else the team tab.
+ */
+export function isTabActive(
+	tab: RecentTab,
+	pathname: string,
+	tabs: readonly Pick<RecentTab, "type" | "id">[],
+): boolean {
+	const path = recentTabPath(tab);
+	if (path === null || pathname !== path) return false;
+	if (tab.type !== "team") return true;
+	return !tabs.some((other) => other.type === "narrator" && other.id === tab.id);
+}
+
+/**
+ * Whether the current page leaves the list when `previous` becomes `next` (a delta removed the
+ * row showing it), so the sidebar steps off it. A team tab's page is its coordinator's session,
+ * which stays readable when the team goes (disbanded, archived): losing only that row keeps it.
+ */
+export function activeTabRemoved(
+	previous: readonly RecentTab[],
+	next: readonly RecentTab[],
+	pathname: string,
+): boolean {
+	const active = previous.find((tab) => isTabActive(tab, pathname, previous));
+	if (!active || active.type === "team") return false;
+	return !next.some((tab) => isTabActive(tab, pathname, next));
 }
 
 /**

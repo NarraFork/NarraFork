@@ -5,10 +5,11 @@
  */
 
 import { isFolderTab } from "@shared/recent-tab-layout";
+import { RECENT_TAB_FOLDER_TITLE_MAX_CHARS } from "@shared/recent-tabs";
 import type { RecentTab } from "./recent-tabs-utils";
 
-/** How a sidebar folder is shown: header only, header + first N members, or everything. */
-export type FolderDisplay = "collapsed" | "preview" | "expanded";
+/** How a sidebar folder is shown: header only, or header and every member. */
+export type FolderDisplay = "collapsed" | "expanded";
 
 // ── Rendering units ──────────────────────────────────────────────────────────
 
@@ -36,7 +37,7 @@ export function groupRecentTabRows(tabs: RecentTab[]): RecentTabRow[] {
 	return rows;
 }
 
-/** Status summary shown for members a collapsed (or preview-limited) folder hides. */
+/** Status summary shown for the members a collapsed folder hides. */
 export interface FolderStatusSummary {
 	working: number;
 	waiting: number;
@@ -53,4 +54,23 @@ export function summarizeFolderMembers(members: RecentTab[]): FolderStatusSummar
 		else if (member.substatus?.includes("unread")) summary.unread++;
 	}
 	return summary;
+}
+
+/** Last segment of a directory path (either separator), or null for an empty path. */
+function directoryName(path: string): string | null {
+	const parts = path.split(/[\\/]+/).filter(Boolean);
+	return parts.length > 0 ? parts[parts.length - 1] : null;
+}
+
+/**
+ * Name for a new folder: the directory its sessions share (their path subtitle's last
+ * segment, cut to the title limit), else `fallback`.
+ */
+export function defaultFolderTitle(members: RecentTab[], fallback: string): string {
+	const names = new Set(members.map((member) => directoryName(member.subtitle ?? "")));
+	if (names.size !== 1) return fallback;
+	const [name] = names;
+	// The server trims titles, so trim before cutting: a cut that is all spaces is no name.
+	const title = (name ?? "").trim().slice(0, RECENT_TAB_FOLDER_TITLE_MAX_CHARS).trim();
+	return title || fallback;
 }

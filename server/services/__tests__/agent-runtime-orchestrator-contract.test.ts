@@ -63,6 +63,7 @@ const { settings } = await import("../../lib/settings");
 const { createPublicationOutbox } = await import("../agent-runtime/publication-outbox");
 const { acceptUserMessage } = await import("../narrator-session");
 const { enqueueInboxAgent } = await import("../agent-runtime/inbox");
+const { drainCommunicationWork } = await import("../agent-runtime/async-work");
 const MODEL = "orchestratorfixture:model";
 const adapter: ProviderAdapter = {
 	formatTools: () => [],
@@ -1144,7 +1145,8 @@ describe("native media input transitions follow the unified run control", () => 
 				undefined,
 				undefined,
 				undefined,
-				undefined,
+				// An edited control command may retain this intent; /new must win.
+				rich ? { controlCommand: true } : undefined,
 				undefined,
 				document,
 				rich ? undefined : media,
@@ -1162,9 +1164,22 @@ describe("native media input transitions follow the unified run control", () => 
 				completed.resolve(options.config.narratorId as string);
 				return finished;
 			});
+			const sourceHistory = db
+				.select()
+				.from(narratorMessageRefs)
+				.where(eq(narratorMessageRefs.narratorId, "contract-primary"))
+				.all();
 			await resumeNextBufferedMessage(source, "en");
 			const id = await completed.promise;
 			await getRunControl(id)?.terminal;
+			await drainCommunicationWork();
+			expect(
+				db
+					.select()
+					.from(narratorMessageRefs)
+					.where(eq(narratorMessageRefs.narratorId, "contract-primary"))
+					.all(),
+			).toEqual(sourceHistory);
 			expect(await getBufferedMessages("contract-primary")).toHaveLength(0);
 			expect(await getBufferedMessages(id)).toHaveLength(0);
 			activeNarrators.delete(id);
@@ -1172,6 +1187,294 @@ describe("native media input transitions follow the unified run control", () => 
 			setUploadsDirForTests(null);
 			rmSync(directory, { recursive: true, force: true });
 		});
+	for (const initialMessage of ["", "independent task"]) {
+		test(`promoted /new ${initialMessage || "(empty)"} creates independently while the source request stays in flight`, async () => {
+			const { enqueueBufferedMessage, getBufferedMessagesAsync } = await import(
+				"../narrator-buffer"
+			);
+			const { prepareIndependentQueuedNewCommand } = await import("../narrator-session");
+			const { withNarratorStartAdmission } = await import("../narrator-session-state");
+			const source = active("contract-primary");
+			activeNarrators.set(source.narratorId, source);
+			const started = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const calls: string[] = [];
+			spyOn(executor, "executeAgentLoop").mockImplementation(async (options) => {
+				const id = options.config.narratorId as string;
+				calls.push(id);
+				if (id === source.narratorId) {
+					started.resolve();
+					await release.promise;
+					expect(source.abortController.signal.aborted).toBe(false);
+				} else {
+					expect(modelInputText(options)).toContain(initialMessage);
+					expect(modelInputText(options)).not.toContain("/new");
+				}
+				return finished;
+			});
+			const handle = await startNarratorRun({
+				narratorId: source.narratorId,
+				active: source,
+				locale: "en",
+				text: "original task",
+				principal: "principal-a",
+				deliver: false,
+			});
+			await started.promise;
+			// The low-level pass is scripted; reproduce the executor's working status.
+			db.update(narrators)
+				.set({ status: "working" })
+				.where(eq(narrators.id, source.narratorId))
+				.run();
+			const owner = getExecutionOwner(source.narratorId);
+			const control = getRunControl(source.narratorId);
+			const history = db
+				.select()
+				.from(narratorMessageRefs)
+				.where(eq(narratorMessageRefs.narratorId, source.narratorId))
+				.all();
+			try {
+				const buffered = await enqueueBufferedMessage(
+					source.narratorId,
+					`/new ${initialMessage}`,
+					undefined,
+					undefined,
+					"principal-b",
+				);
+				expect(buffered.ok).toBe(true);
+				const dispatch = await withNarratorStartAdmission(source.narratorId, () =>
+					prepareIndependentQueuedNewCommand(source.narratorId, buffered.id as string),
+				);
+				expect(dispatch).toBeDefined();
+				const newId = await dispatch?.();
+				expect(newId).toBeDefined();
+				await getRunControl(newId as string)?.terminal;
+				expect(calls).toEqual(
+					initialMessage ? [source.narratorId, newId as string] : [source.narratorId],
+				);
+				expect(getExecutionOwner(source.narratorId)).toBe(owner);
+				expect(getRunControl(source.narratorId)).toBe(control);
+				expect(source.abortController.signal.aborted).toBe(false);
+				expect(source._bufferSoftStop).not.toBe(true);
+				expect(source._bufferGuidancePending).not.toBe(true);
+				expect(source._currentUserId).toBe("principal-a");
+				expect((await narratorService.getById(source.narratorId)).status).toBe("working");
+				expect(
+					db
+						.select()
+						.from(narratorMessageRefs)
+						.where(eq(narratorMessageRefs.narratorId, source.narratorId))
+						.all(),
+				).toEqual(history);
+				expect(await getBufferedMessagesAsync(source.narratorId)).toHaveLength(0);
+				activeNarrators.delete(newId as string);
+			} finally {
+				release.resolve();
+				await handle.terminal;
+			}
+		});
+	}
+	test("independent /new retries preserve attachments and reuse a created target and accepted first input", async () => {
+		const buffer = await import("../narrator-buffer");
+		const { prepareIndependentQueuedNewCommand } = await import("../narrator-session");
+		const source = active("contract-primary");
+		activeNarrators.set(source.narratorId, source);
+		const started = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const calls: string[] = [];
+		spyOn(executor, "executeAgentLoop").mockImplementation(async (options) => {
+			calls.push(options.config.narratorId as string);
+			if (options.config.narratorId === source.narratorId) {
+				started.resolve();
+				await release.promise;
+			} else {
+				expect(modelInputText(options)).toContain("recover these notes");
+			}
+			return finished;
+		});
+		const handle = await startNarratorRun({
+			narratorId: source.narratorId,
+			active: source,
+			locale: "en",
+			text: "original task",
+			principal: "principal-a",
+			deliver: false,
+		});
+		await started.promise;
+		const owner = getExecutionOwner(source.narratorId);
+		const create = spyOn(narratorService, "create").mockRejectedValueOnce(
+			new Error("model unavailable before creation"),
+		);
+		try {
+			const queued = await buffer.enqueueBufferedMessage(
+				source.narratorId,
+				"/new recover these notes",
+				undefined,
+				undefined,
+				"principal-b",
+				undefined,
+				[new File(["durable notes"], "retry-notes.txt")],
+			);
+			const initial = await prepareIndependentQueuedNewCommand(source.narratorId, queued.id);
+			if (!initial) throw new Error("Missing independent dispatch");
+			// Settle worker-backed rejection before matching; pending .rejects can
+			// prevent Bun's test harness from pumping the worker response.
+			const initialError = await initial().then(
+				() => undefined,
+				(error: unknown) => error,
+			);
+			expect(String(initialError)).toContain("model unavailable before creation");
+			const [failed] = await buffer.getBufferedMessagesAsync(source.narratorId);
+			expect(failed).toMatchObject({ state: "failed", text: "/new recover these notes" });
+			expect(await failed.textFiles?.[0].text()).toBe("durable notes");
+			const targetId = failed._independentNewNarratorId;
+			if (!targetId) throw new Error("Missing reserved target");
+			const run = buffer.runIndependentBufferedCommand;
+			spyOn(buffer, "runIndependentBufferedCommand").mockImplementationOnce(
+				(id, mid, target, dispatch) =>
+					run(id, mid, target, async (message) => {
+						await dispatch(message);
+						throw new Error("result lost after target input acceptance");
+					}),
+			);
+			const retry = await prepareIndependentQueuedNewCommand(source.narratorId, queued.id, {
+				retry: true,
+			});
+			if (!retry) throw new Error("Missing retry");
+			const retryError = await retry().then(
+				() => undefined,
+				(error: unknown) => error,
+			);
+			expect(String(retryError)).toContain("result lost after target input acceptance");
+			await getRunControl(targetId)?.terminal;
+			const [retained] = await buffer.getBufferedMessagesAsync(source.narratorId);
+			expect(retained._independentNewNarratorId).toBe(targetId);
+			expect(await retained.textFiles?.[0].text()).toBe("durable notes");
+			const finish = await prepareIndependentQueuedNewCommand(source.narratorId, queued.id, {
+				retry: true,
+			});
+			if (!finish) throw new Error("Missing recovery dispatch");
+			expect(await finish()).toBe(targetId);
+			expect(create).toHaveBeenCalledTimes(2); // one definite failure, one actual creation
+			expect(calls).toEqual([source.narratorId, targetId]);
+			const inputs = db
+				.select({ id: narratorMessages.id })
+				.from(narratorMessageRefs)
+				.innerJoin(narratorMessages, eq(narratorMessages.id, narratorMessageRefs.messageId))
+				.where(eq(narratorMessageRefs.narratorId, targetId))
+				.all()
+				.filter(({ id }) =>
+					JSON.stringify(readTestMessageContent(sqlite, id)).includes("recover these notes"),
+				);
+			expect(inputs).toHaveLength(1);
+			expect(JSON.stringify(readTestMessageContent(sqlite, inputs[0].id))).toContain(
+				"retry-notes.txt",
+			);
+			expect(await buffer.getBufferedMessagesAsync(source.narratorId)).toHaveLength(0);
+			expect(getExecutionOwner(source.narratorId)).toBe(owner);
+			expect(source.abortController.signal.aborted).toBe(false);
+			expect(source._currentUserId).toBe("principal-a");
+			activeNarrators.delete(targetId);
+		} finally {
+			release.resolve();
+			await handle.terminal;
+		}
+	});
+	test("queued /new creation cannot delay the source's next queued input", async () => {
+		const { enqueueBufferedMessage } = await import("../narrator-buffer");
+		const release = Promise.withResolvers<void>();
+		let timedOut = false;
+		const create = narratorService.create;
+		spyOn(narratorService, "create").mockImplementation(async (...args) => {
+			await release.promise;
+			return create(...args);
+		});
+		const h = fixture(profiles[0], [
+			async () => {
+				await enqueueBufferedMessage(
+					"contract-primary",
+					"/new",
+					undefined,
+					undefined,
+					"principal-a",
+				);
+				await enqueueBufferedMessage(
+					"contract-primary",
+					"source followup",
+					undefined,
+					undefined,
+					"principal-a",
+				);
+				return finished;
+			},
+			async (options) => {
+				expect(modelInputText(options)).toContain("source followup");
+				return finished;
+			},
+		]);
+		// A guard releases a broken implementation so a failed assertion cannot strand the fixture.
+		const guard = setTimeout(() => {
+			timedOut = true;
+			release.resolve();
+		}, 3000);
+		try {
+			expect((await h.run()).hasError).toBe(false);
+			expect(h.calls).toHaveLength(2);
+			expect(timedOut).toBe(false);
+		} finally {
+			clearTimeout(guard);
+			release.resolve();
+			await drainCommunicationWork();
+		}
+	});
+	for (const fault of ["notification", "create"] as const) {
+		test(`queued /new ${fault} failure cannot fail or restart the source loop`, async () => {
+			const buffer = await import("../narrator-buffer");
+			const ws = await import("../../websocket/narrator-ws");
+			let sourceHistory: (typeof narratorMessageRefs.$inferSelect)[] = [];
+			const h = fixture(profiles[0], [
+				async () => {
+					sourceHistory = db
+						.select()
+						.from(narratorMessageRefs)
+						.where(eq(narratorMessageRefs.narratorId, "contract-primary"))
+						.all();
+					const queued = await buffer.enqueueBufferedMessage("contract-primary", "/new");
+					expect(queued.ok).toBe(true);
+					return finished;
+				},
+			]);
+			if (fault === "create") {
+				spyOn(narratorService, "create").mockImplementation(async () => {
+					expect(h.session.abortController.signal.aborted).toBe(false);
+					throw new Error("scripted creation failure");
+				});
+			} else {
+				const broadcast = ws.broadcastToNarrator;
+				spyOn(ws, "broadcastToNarrator").mockImplementation((id, event) => {
+					if (event.type === "queued_new_narrator_created") {
+						expect(h.session.abortController.signal.aborted).toBe(false);
+						throw new Error("scripted notification failure");
+					}
+					return broadcast(id, event);
+				});
+			}
+			expect((await h.run()).hasError).toBe(false);
+			await drainCommunicationWork();
+			expect(h.calls).toHaveLength(1);
+			expect((await narratorService.getById("contract-primary")).substatus).not.toContain("error");
+			const remaining = await buffer.getBufferedMessagesAsync("contract-primary");
+			expect(remaining).toHaveLength(fault === "create" ? 1 : 0);
+			if (fault === "create") expect(remaining[0]).toMatchObject({ state: "failed", text: "/new" });
+			expect(
+				db
+					.select()
+					.from(narratorMessageRefs)
+					.where(eq(narratorMessageRefs.narratorId, "contract-primary"))
+					.all(),
+			).toEqual(sourceHistory);
+		});
+	}
 	for (const transition of ["permission-feedback", "workspace-replay"] as const) {
 		test(`${transition}: committed input does not inherit current native refs`, async () => {
 			const { pendingFeedback } = await import("../narrator-session-state");
@@ -1554,6 +1857,136 @@ describe("real shared orchestrator profile contract", () => {
 			});
 		});
 
+		for (const recoveredText of ["recovered", ""]) {
+			test(`${profile.kind}: admitted replay clears an earlier pass failure${recoveredText ? "" : " even without new text"}`, async () => {
+				const diagnostics = {
+					schema: "narrafork.error-diagnostics.v1" as const,
+					apiRequestId: "failed-before-workspace-replay",
+				};
+				const h = fixture(profile, [
+					async (options) => {
+						await options.hooks?.onErrorCleanup?.("upstream request body timed out", diagnostics);
+						// The existing workspace boundary authorizes a fresh pass, not a new run.
+						h.session._workspacePassInvalidated = true;
+						return { ...finished, hasError: true, finalText: "upstream request body timed out" };
+					},
+					{ ...finished, finalText: recoveredText },
+				]);
+				const result = await h.run();
+				expect(h.calls).toHaveLength(2);
+				expect(result).toMatchObject({ started: true, hasError: false, allowInboxWake: true });
+				expect(result.terminalStatus).toBeUndefined();
+				expect(result.finalText).not.toContain("timed out");
+				const row = db.select().from(narrators).where(eq(narrators.id, h.session.narratorId)).get();
+				expect(row?.lastStopReason).toBe("normal");
+				expect(row?.errorMessage).toBeNull();
+				expect(JSON.parse(row?.substatus ?? "[]")).not.toContain("error");
+			});
+		}
+
+		test(`${profile.kind}: recovery cannot overwrite an archive admitted before its status write`, async () => {
+			let failed = false;
+			let archived = false;
+			const updateStatus = narratorService.updateStatus.bind(narratorService);
+			const h = fixture(profile, [
+				async (options) => {
+					await options.hooks?.onErrorCleanup?.("failure before archive");
+					failed = true;
+					h.session._workspacePassInvalidated = true;
+					return { ...finished, hasError: true, finalText: "failure before archive" };
+				},
+				finished,
+			]);
+			spyOn(narratorService, "updateStatus").mockImplementation(async (id, status, options) => {
+				if (id === h.session.narratorId && failed && status === "working" && !options?.substatus) {
+					archived = true;
+					// Land the archive immediately before the real guarded write. The check
+					// outside updateStatus cannot prevent this race on its own.
+					db.update(narrators)
+						.set({ status: "archived", archivedWithNarratorId: "contract-parent" })
+						.where(eq(narrators.id, id))
+						.run();
+					h.session.alive = false;
+					h.session.abortController.abort("archived");
+				}
+				return updateStatus(id, status, options);
+			});
+			const result = await h.run();
+			expect(archived).toBe(true);
+			expect(h.calls).toHaveLength(1);
+			expect(result).toMatchObject({ aborted: true, allowInboxWake: false });
+			expect(
+				db.select().from(narrators).where(eq(narrators.id, h.session.narratorId)).get(),
+			).toMatchObject({ status: "archived", archivedWithNarratorId: "contract-parent" });
+		});
+
+		test(`${profile.kind}: a failed replay retains only its own failure and stops`, async () => {
+			const diagnostics = {
+				schema: "narrafork.error-diagnostics.v1" as const,
+				apiRequestId: "latest-failure-request",
+			};
+			const h = fixture(profile, [
+				async (options) => {
+					await options.hooks?.onErrorCleanup?.("earlier failure", {
+						...diagnostics,
+						apiRequestId: "earlier-failure-request",
+					});
+					h.session._workspacePassInvalidated = true;
+					return { ...finished, hasError: true, finalText: "earlier failure" };
+				},
+				// Not all executor failures emit an error event. The returned failure must
+				// still be classified, rather than hidden behind the earlier cleanup latch.
+				{
+					...finished,
+					hasError: true,
+					completedNaturally: false,
+					finalText: "latest failure",
+					errorCode: "LATEST_FAILURE",
+					errorDiagnostics: diagnostics,
+				},
+			]);
+			const result = await h.run();
+			expect(h.calls).toHaveLength(2);
+			expect(result).toMatchObject({
+				hasError: true,
+				allowInboxWake: false,
+				finalText: "latest failure",
+				terminalStatus: {
+					substatus: ["error"],
+					errorMessage: "latest failure",
+					errorCode: "LATEST_FAILURE",
+					diagnostics,
+				},
+			});
+			expect(
+				db.select().from(narrators).where(eq(narrators.id, h.session.narratorId)).get(),
+			).toMatchObject({ lastStopReason: "error", errorMessage: "latest failure" });
+		});
+
+		test(`${profile.kind}: a terminal cleanup error without an admitted replay remains stopped`, async () => {
+			const h = fixture(profile, [
+				async (options) => {
+					await options.hooks?.onErrorCleanup?.("unrecoverable provider failure");
+					return {
+						...finished,
+						hasError: true,
+						completedNaturally: false,
+						finalText: "unrecoverable provider failure",
+					};
+				},
+			]);
+			const result = await h.run();
+			expect(h.calls).toHaveLength(1);
+			expect(result).toMatchObject({
+				hasError: true,
+				allowInboxWake: false,
+				terminalStatus: { substatus: ["error"], errorMessage: "unrecoverable provider failure" },
+			});
+			expect(
+				db.select().from(narrators).where(eq(narrators.id, h.session.narratorId)).get(),
+			).toMatchObject({ lastStopReason: "error", errorMessage: "unrecoverable provider failure" });
+		});
+
 		test(`${profile.kind}: payment-required result fails the run without another model pass`, async () => {
 			const ws = await import("../../websocket/narrator-ws");
 			const broadcast = spyOn(ws, "broadcastToNarrator").mockImplementation(() => {});
@@ -1865,6 +2298,19 @@ describe("real shared orchestrator profile contract", () => {
 		const ws = await import("../../websocket/narrator-ws");
 		const broadcast = spyOn(ws, "broadcastToNarrator").mockImplementation(() => {});
 		const text = "same principal after-tools input";
+		const { ensureCommunicationNodeTx } = await import("./runtime-communication-fixtures");
+		db.transaction((tx) => {
+			ensureCommunicationNodeTx(tx, "contract-parent", null);
+			ensureCommunicationNodeTx(tx, "contract-child", "contract-parent");
+			tx.update(narrators)
+				.set({ ownerUserId: "principal-a" })
+				.where(eq(narrators.id, "contract-parent"))
+				.run();
+			tx.update(narrators)
+				.set({ aclRootNarratorId: "contract-parent" })
+				.where(eq(narrators.id, "contract-child"))
+				.run();
+		});
 		const h = fixture(profiles[1], [
 			async (options) => {
 				// Direct human input has an explicit queue mode and restarts a pass.
@@ -2119,6 +2565,35 @@ describe("real shared orchestrator profile contract", () => {
 			}
 		});
 
+		test(`${profile.kind}: explicit input after a held failure clears its terminal diagnostics`, async () => {
+			const h = fixture(profile, [
+				async () => {
+					throw new Error("held pass failed");
+				},
+				finished,
+			]);
+			const parked = heldRun(h);
+			const run = h.run();
+			try {
+				await parked();
+				// Parking intentionally replaces the visible error with taken_over;
+				// the local terminal diagnostics must also disappear after explicit recovery.
+				expect(h.calls).toHaveLength(1);
+				expect(isExecutionSuspended(h.session.narratorId)).toBe(true);
+				await queueUserInput(h.session.narratorId, "recover held failure");
+				setRunHold(h.session.narratorId, { released: true });
+				h.runControl.wake?.("input");
+				const result = await run;
+				expect(result).toMatchObject({ hasError: false, allowInboxWake: true });
+				expect(result.terminalStatus).toBeUndefined();
+				expect(result.finalText).toBe("finished");
+				expect(h.calls).toHaveLength(2);
+				expect(modelInputText(h.calls[1])).toContain("recover held failure");
+			} finally {
+				await endRun(h, run);
+			}
+		});
+
 		test(`${profile.kind}: Stop of a held turn parks the run instead of ending it`, async () => {
 			/*
 			 * A local Stop aborts the session's turn controller. For a held run that ends
@@ -2352,6 +2827,58 @@ for (const profile of profiles) {
 		}
 	});
 }
+
+describe("run release inbox reconciliation", () => {
+	for (const reason of ["normal", "error", "user_interrupt"] as const) {
+		test(`${reason} notifies only after the real loop finalizer and successful owner release`, async () => {
+			const inbox = await import("../agent-runtime/inbox");
+			const id = "contract-primary";
+			const session = active(id);
+			activeNarrators.set(id, session);
+			const observed: Array<{
+				id: string;
+				owner: boolean;
+				loopRunning: boolean;
+				lastStopReason: string | null | undefined;
+			}> = [];
+			spyOn(inbox, "notifyAgentInboxChanged").mockImplementation((notifiedId) => {
+				observed.push({
+					id: notifiedId,
+					owner: !!getExecutionOwner(notifiedId),
+					loopRunning: session._loopRunning === true,
+					lastStopReason: db
+						.select({ reason: narrators.lastStopReason })
+						.from(narrators)
+						.where(eq(narrators.id, notifiedId))
+						.get()?.reason,
+				});
+			});
+			const wake = spyOn(inbox, "wakeInboxIfEligible").mockResolvedValue(false);
+			spyOn(executor, "executeAgentLoop").mockImplementation(async () => {
+				if (reason === "user_interrupt") {
+					const { interruptNarrator } = await import("../narrator-session");
+					expect(interruptNarrator(id)).toBe(true);
+				}
+				return {
+					...finished,
+					hasError: reason === "error",
+					aborted: reason === "user_interrupt",
+					completedNaturally: reason === "normal",
+				};
+			});
+			const handle = await startNarratorRun({
+				narratorId: id,
+				locale: "en",
+				text: "finish and reconcile inbox",
+				principal: null,
+				active: session,
+			});
+			await handle.completion;
+			expect(observed).toEqual([{ id, owner: false, loopRunning: false, lastStopReason: reason }]);
+			if (reason !== "normal") expect(wake).not.toHaveBeenCalled();
+		});
+	}
+});
 
 describe("foreground run failure status", () => {
 	function tags(id: string): string[] {

@@ -9,6 +9,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -16,12 +18,14 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 
 	"github.com/narrafork/remote-executor/internal/buildinfo"
 	"github.com/narrafork/remote-executor/internal/config"
 	"github.com/narrafork/remote-executor/internal/handlers"
 	"github.com/narrafork/remote-executor/internal/rpc"
+	"github.com/narrafork/remote-executor/internal/session"
 	"github.com/narrafork/remote-executor/internal/transport"
 )
 
@@ -31,6 +35,12 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+		return
+	}
+	// Asked by a running executor before it execs into this program: the format
+	// of the handoff this program can take over (executor.reexec).
+	if len(os.Args) == 2 && os.Args[1] == "--handoff-version" {
+		fmt.Println(session.HandoffVersion)
 		return
 	}
 	if len(os.Args) == 2 && (os.Args[1] == "--version" || os.Args[1] == "version") {
@@ -69,6 +79,11 @@ to the SCM promptly, which is what `ready` is for: it is closed once serving is
 under way. It is nil for a console run, where nobody is waiting for the signal.
 */
 func run(ctx context.Context, ready func()) error {
+	// Sessions a previous image of this process handed over (executor.reexec).
+	handoff, err := session.TakeHandoff()
+	if err != nil {
+		log.Printf("WARNING: %v; handed-over sessions are reported lost", err)
+	}
 	cfg, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("config error: %w", err)
@@ -136,6 +151,35 @@ func run(ctx context.Context, ready func()) error {
 		caps.Features = append(caps.Features, handlers.FeatureEditorDurableWriteV1, handlers.FeatureEditorTargetQueueV1)
 	}
 
+	// Durable sessions belong to this process, not to a connection: they keep
+	// running across reconnects and end only when killed or when we exit.
+	if caps.Pty {
+		sessions := session.NewManager(session.DefaultLimits())
+		stateDir, journaled, err := useSessionStore(cfg, sessions, handoff)
+		if err != nil {
+			return err
+		}
+		if journaled {
+			caps.Features = append(caps.Features, handlers.FeatureSessionJournalDiskV1)
+			// Upgrading in place is offered to the local NarraFork only: an executor
+			// on another machine is updated by its own installer.
+			if _, local := cfg.ListenUnixPath(); local && session.HandoffSupported {
+				h.SetReexec(newReexec(sessions, filepath.Join(filepath.Dir(stateDir), "handoff.json")))
+				caps.Features = append(caps.Features, handlers.FeatureExecutorReexecV1)
+			}
+		}
+		h.SetSessionManager(sessions)
+		caps.Features = append(
+			caps.Features,
+			handlers.FeatureSessionDurableV1,
+			handlers.FeatureSessionExecV1,
+			handlers.FeatureSessionExecExactV1,
+		)
+		defer sessions.Shutdown()
+	} else if handoff != nil {
+		discardHandoff(handoff)
+	}
+
 	// Signal handling belongs to the console path only. Under the SCM, shutdown
 	// arrives as a service control request and the caller cancels ctx instead;
 	// installing handlers there would be harmless but meaningless.
@@ -197,4 +241,93 @@ func shellPath() string {
 		return s
 	}
 	return "/bin/sh"
+}
+
+// useSessionStore gives sessions their records on disk, so a restarted executor
+// still serves what its sessions printed and how they ended. When the disk is
+// unusable sessions only live in memory (journaled is false). A directory held
+// by another executor process is fatal instead: that process serves this
+// registration, and starting without its records could still take the listener
+// from it while it restores them, leaving a server that has none.
+//
+// handoff (may be nil) holds the sessions a previous image of this process
+// handed over; they are adopted, or released when they cannot be.
+func useSessionStore(cfg *config.Config, sessions *session.Manager, handoff *session.HandoffState) (dir string, journaled bool, err error) {
+	defer func() {
+		if !journaled && handoff != nil {
+			discardHandoff(handoff)
+		}
+	}()
+	dir, err = sessionStateDir(cfg)
+	if err != nil {
+		log.Printf("WARNING: session records stay in memory only: %v", err)
+		return "", false, nil
+	}
+	store, err := session.NewDiskStore(dir)
+	if errors.Is(err, session.ErrStoreInUse) {
+		return "", false, fmt.Errorf("another executor process serves this registration: %w", err)
+	}
+	if err != nil {
+		log.Printf("WARNING: session records stay in memory only: %v", err)
+		return "", false, nil
+	}
+	if handoff != nil {
+		err = sessions.UseStoreAdopting(store, handoff, handlers.SessionAdopter())
+		handoff = nil // adopted or released by UseStoreAdopting
+	} else {
+		err = sessions.UseStore(store)
+	}
+	if err != nil {
+		_ = store.Close()
+		log.Printf("WARNING: session records stay in memory only: %v", err)
+		return "", false, nil
+	}
+	return dir, true, nil
+}
+
+// discardHandoff stops handed-over sessions that cannot be followed, instead
+// of leaving them running out of reach.
+func discardHandoff(handoff *session.HandoffState) {
+	adopter := handlers.SessionAdopter()
+	for _, e := range handoff.Sessions {
+		adopter.Abandon(e.Kind, e.Process)
+	}
+	log.Printf("WARNING: %d handed-over sessions could not be adopted", len(handoff.Sessions))
+}
+
+// sessionStateDir is where this executor keeps its session records: one
+// directory per registration (server and device), so executors that share an
+// account and a state directory never restore, and so never serve, each
+// other's sessions — not even for two servers that both call the device by the
+// same name. The readable device prefix only helps an operator find it.
+func sessionStateDir(cfg *config.Config) (string, error) {
+	base := cfg.StateDir
+	if base == "" {
+		// A systemd unit with StateDirectory= sets STATE_DIRECTORY; it is a default
+		// only, so an explicit stateDir in the config still wins.
+		if dirs := os.Getenv("STATE_DIRECTORY"); dirs != "" {
+			base = strings.Split(dirs, ":")[0]
+		}
+	}
+	if base == "" {
+		dir, err := config.DefaultStateDir()
+		if err != nil {
+			return "", err
+		}
+		base = dir
+	}
+	device := strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			return r
+		}
+		return '_'
+	}, cfg.DeviceRef)
+	if len(device) > 64 {
+		device = device[:64]
+	}
+	if device == "" {
+		device = "default"
+	}
+	registration := sha256.Sum256([]byte(strings.Join([]string{cfg.ServerURL, cfg.ListenAddr, cfg.DeviceRef}, "\n")))
+	return filepath.Join(base, fmt.Sprintf("%s-%x", device, registration[:8]), "sessions"), nil
 }

@@ -4,7 +4,10 @@ import { memo, useMemo } from "react";
 import type { NarratorDockContextValue } from "../dock/NarratorDockContext";
 import { usePanelHeaderControls } from "../panels/panel-header-controls";
 import { NarratorToolbarItem, type NarratorToolbarItemProps } from "./NarratorToolbarItem";
-import { NarratorToolbarOverflowMenu } from "./NarratorToolbarOverflowMenu";
+import {
+	NarratorToolbarOverflowMenu,
+	type NarratorToolbarOverflowMenuProps,
+} from "./NarratorToolbarOverflowMenu";
 import {
 	HEADER_TOOLBAR_FIXED_ATTR,
 	selectHeaderToolbarEntries,
@@ -22,6 +25,10 @@ export interface HeaderToolbarProps extends Omit<NarratorToolbarItemProps, "def"
 	onOpenSavedRecordings?: () => void;
 	/** Opens the session's outline space; absent while the outline is switched off. */
 	onOpenOutline?: () => void;
+	/** Opens the "upgrade to a team" dialog; absent when the session cannot become a team. */
+	onUpgradeToTeam?: () => void;
+	/** The team entry when the header's team badge has no room (see the overflow menu). */
+	team?: NarratorToolbarOverflowMenuProps["team"];
 	onClose?: () => void;
 	/**
 	 * How many surfaced tools fit AFTER the full pretext-measured title reserved
@@ -109,6 +116,8 @@ export const HeaderToolbar = memo(function HeaderToolbar(props: HeaderToolbarPro
 				onOpenCompatibility={props.onOpenCompatibility}
 				onOpenSavedRecordings={props.onOpenSavedRecordings}
 				onOpenOutline={props.onOpenOutline}
+				onUpgradeToTeam={props.onUpgradeToTeam}
+				team={props.team}
 			/>
 			{onClose && controls?.pinAction && (
 				<Box

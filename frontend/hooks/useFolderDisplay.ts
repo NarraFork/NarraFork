@@ -1,13 +1,12 @@
 /**
- * Per-device display state of sidebar folders: collapsed, preview (first N members) or
- * expanded (all members).
+ * Per-device display state of sidebar folders: collapsed or expanded.
  *
  * Stored in localStorage rather than on the server on purpose: it changes on every click,
  * and syncing that across devices would be a request per click for something the user
- * re-adjusts in a second. The preview COUNT is a real setting and lives on the folder row.
+ * re-adjusts in a second.
  *
- * Only explicit choices are stored; a folder absent from the map uses the default
- * ("preview"), so the default can change later without rewriting anyone's state.
+ * Only explicit choices are stored; a folder absent from the map is expanded. Values from
+ * the retired "preview" mode are not valid any more and read as that default.
  */
 
 import { useSyncExternalStore } from "react";
@@ -20,7 +19,7 @@ const MAX_ENTRIES = 500;
 export type FolderDisplayMap = Readonly<Record<string, FolderDisplay>>;
 
 const EMPTY: FolderDisplayMap = Object.freeze({});
-const VALID = new Set<FolderDisplay>(["collapsed", "preview", "expanded"]);
+const VALID = new Set<FolderDisplay>(["collapsed", "expanded"]);
 const listeners = new Set<() => void>();
 
 // `useSyncExternalStore` compares snapshots by identity, so the parse is cached by the

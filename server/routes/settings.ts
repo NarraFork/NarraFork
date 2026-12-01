@@ -26,32 +26,20 @@ import { isValidTrustedProxyCidr } from "../lib/client-ip";
 import { getCodexManager } from "../lib/codex-manager";
 import { peekCommandCodeModels } from "../lib/commandcode-models";
 import { getCredentialMigrationConflicts } from "../lib/credential-migration";
+import { purgeCustomApiQuotaCache } from "../lib/custom-api-quota-cache";
 import {
-	getAllCustomApiCachedQuotas,
-	purgeCustomApiQuotaCache,
-} from "../lib/custom-api-quota-cache";
-import {
-	getDeepSeekBalanceGenerations,
 	refreshAllDeepSeekBalances,
 	syncDeepSeekBalanceCache,
 } from "../lib/deepseek-balance-cache";
 import { ValidationError } from "../lib/errors";
 import { generateShortId } from "../lib/id";
-import {
-	getAllKimiCachedUsages,
-	purgeKimiUsageCache,
-	refreshAllKimiUsages,
-} from "../lib/kimi-usage-cache";
+import { purgeKimiUsageCache, refreshAllKimiUsages } from "../lib/kimi-usage-cache";
 import { logger } from "../lib/logger";
 import { redactDiagnosticText } from "../lib/net/diagnostic-redaction";
 import { getLanAddresses } from "../lib/net/lan-addresses";
 import { getNugCachedModelsGrouped } from "../lib/nug-model-cache";
 import { reconcileNugRelayClients } from "../lib/nug-relay/manager";
-import {
-	getOpencodeUsageGenerations,
-	refreshAllOpencodeUsages,
-	syncOpencodeUsageCache,
-} from "../lib/opencode-usage-cache";
+import { refreshAllOpencodeUsages, syncOpencodeUsageCache } from "../lib/opencode-usage-cache";
 import { legacyPermissionModeSchema } from "../lib/permission-modes";
 import { getHome } from "../lib/platform";
 import {
@@ -90,6 +78,7 @@ import {
 	stripLegacyRequestDumpKeys,
 	stripObsoleteSettingsKeys,
 } from "../lib/settings";
+import { buildRuntimeSettings } from "../lib/settings/runtime";
 import { isSensitiveHeaderName } from "../lib/settings/search-header-secrets";
 import { isLegacyTokenDancePrefixAllowed } from "../lib/settings/tokendance-prefix";
 import { updateSourceSettingsSchema } from "../lib/settings/update-source";
@@ -111,7 +100,6 @@ import { speechSettingsPatchSchema } from "../lib/validators/speech";
 import { subagentModelReasoningEffortsSchema } from "../lib/validators/subagent-models";
 import { startVNetUdpRendezvous } from "../lib/vnet/udp-rendezvous";
 import { requireAdmin } from "../middleware/auth";
-import { isApikeyQuotaCapabilityEnabled } from "../services/apikey-quota-plugin-engine";
 import {
 	CodexImageGenerationFixError,
 	disableCodexImageGenerationForPrefix,
@@ -664,7 +652,10 @@ export const updateSettingsSchema = z
 			.partial()
 			.optional(),
 		storageRetention: storageRetentionPatchSchema.optional(),
-		workspace: z.object({ treeSnapshotsEnabled: z.boolean() }).partial().optional(),
+		workspace: z
+			.object({ treeSnapshotsEnabled: z.boolean(), localExecutor: z.boolean() })
+			.partial()
+			.optional(),
 		outline: z.object({ enabled: z.boolean() }).partial().optional(),
 		narratorBlocks: z
 			.object({
@@ -1001,11 +992,7 @@ async function buildSettingsResponse(
 		providerReadiness: await listProviderReadiness(),
 		// Explicit override prevents backend credentials leaking through the spread.
 		tokendance: getTokenDanceConnection(),
-		deepseekBalanceGenerations: getDeepSeekBalanceGenerations(),
 		providerBalanceGenerations: getProviderBalanceGenerations(),
-		// The capability itself is owned by the apikey-quota plugin, so the provider page needs to
-		// know whether it is on before rendering the site-quota inputs and the balance row.
-		providerBalanceCapability: { enabled: await isApikeyQuotaCapabilityEnabled() },
 		// Credentials that stopped the move to credentials.json; the providers page lists them.
 		// Labels can be account emails, so only admins see them.
 		...(admin ? { credentialMigrationConflicts: getCredentialMigrationConflicts() } : {}),
@@ -1067,12 +1054,6 @@ async function buildSettingsResponse(
 		anthropicModelsGrouped: getAnthropicCachedModelsGrouped(),
 		nugModelsGrouped: getNugCachedModelsGrouped(source.nugProviders ?? []),
 		geminiModelsGrouped: getGeminiCachedModelsGrouped(),
-		customApiQuotas: getAllCustomApiCachedQuotas(),
-		kimiUsages: getAllKimiCachedUsages(),
-		// Opaque runtime tokens for the OpenCode Go usage cache. The panel compares
-		// them so an allowance fetched for a replaced account is never rendered
-		// under the new one.
-		opencodeUsageGenerations: getOpencodeUsageGenerations(),
 		codexAvailable: codexManager.hasAvailableCredentials,
 		codexModels: getBuiltinCodexModels(),
 		commandcodeAvailable: hasConfiguredCommandCodeProvider(),
@@ -1311,6 +1292,10 @@ function purgeRemovedProviderCaches(prev: NarraForkSettings, next: NarraForkSett
 settingsRoutes.get("/", async (c) => {
 	return c.json(await buildSettingsResponse(settings, { admin: c.get("user").role === "admin" }));
 });
+
+settingsRoutes.get("/runtime", (c) =>
+	c.json(buildRuntimeSettings(settings, c.get("user").role === "admin")),
+);
 
 settingsRoutes.get("/context-thresholds", (c) => {
 	const model = c.req.query("model") ?? "";
@@ -1983,13 +1968,16 @@ settingsRoutes.patch("/", requireAdmin, async (c) => {
 		}
 
 		const responseStartedAt = performance.now();
-		const response = c.json(
-			await buildSettingsResponse(merged, {
-				serverRestarting: needsRestart,
-				newUrl,
-				admin: true,
-			}),
-		);
+		const response =
+			c.req.query("view") === "runtime"
+				? c.json(buildRuntimeSettings(merged, true))
+				: c.json(
+						await buildSettingsResponse(merged, {
+							serverRestarting: needsRestart,
+							newUrl,
+							admin: true,
+						}),
+					);
 		const finishedAt = performance.now();
 		if (finishedAt - requestStartedAt >= 500) {
 			// Timings only: never log settings contents or provider credentials.

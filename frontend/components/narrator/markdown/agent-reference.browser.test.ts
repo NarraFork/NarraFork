@@ -15,11 +15,13 @@ beforeAll(async () => {
 		entrypoints: [fileURLToPath(new URL("./agent-reference.browser-fixture.tsx", import.meta.url))],
 		target: "browser",
 		format: "esm",
+		splitting: true,
 		define: { "process.env.NODE_ENV": '"production"' },
 	});
 	if (!bundle.success) throw new Error(bundle.logs.join("\n"));
 	const assets = new Map(bundle.outputs.map((output) => [`/${basename(output.path)}`, output]));
-	const script = [...assets.keys()].find((path) => path.endsWith(".js"));
+	const script = bundle.outputs.find((output) => output.kind === "entry-point");
+	const scriptPath = script && `/${basename(script.path)}`;
 	const styles = [...assets.keys()].filter((path) => path.endsWith(".css"));
 	if (!script || !styles.length) throw new Error("夹具没有生成脚本或生产 CSS");
 	server = Bun.serve({
@@ -34,7 +36,7 @@ beforeAll(async () => {
 					<meta name="viewport" content="width=device-width, initial-scale=1">
 					${styles.map((style) => `<link rel="stylesheet" href="${style}">`).join("")}
 					</head><body><div id="root"></div><script type="module">
-					import * as fixture from ${JSON.stringify(script)}; window.fixture = fixture;
+					import * as fixture from ${JSON.stringify(scriptPath)}; window.fixture = fixture;
 					</script></body></html>`,
 					{ headers: { "Content-Type": "text/html" } },
 				);

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -70,6 +70,45 @@ async function fixtureBytes(
 	return bytes;
 }
 
+// Both device variants serve the identical fixture bundle: build it once per file.
+let bundlePromise:
+	| Promise<{
+			bundleRoot: string;
+			manifestPath: string;
+			data: { html: string; assets: [string, FixtureAsset][] };
+	  }>
+	| undefined;
+function sharedBundle(project: string) {
+	bundlePromise ??= (async () => {
+		const bundleRoot = await mkdtemp(join(project, ".tmp-narrafork-home.native-browser-"));
+		const manifestPath = join(bundleRoot, "manifest.json"),
+			html =
+				'<!doctype html><html><head><meta charset="utf-8"></head><body><div id="root"></div><script type="module" src="/scripts/smoke-editor-raw-fixture.tsx"></script></body></html>';
+		const built = await safeSpawn({
+			cmd: [
+				process.execPath,
+				"--eval",
+				`import { buildFixtureBundle } from ${JSON.stringify(join(project, "scripts/smoke-monaco-large-file-bundle.ts"))}; const bundle = await buildFixtureBundle(${JSON.stringify(project)}, ${JSON.stringify(bundleRoot)}, "/", ${JSON.stringify(html)}); await Bun.write(${JSON.stringify(manifestPath)}, JSON.stringify({ ...bundle, assets: [...bundle.assets] }));`,
+			],
+			cwd: project,
+			timeout: 60_000,
+			maxOutputBytes: 65536,
+		});
+		if (built.exitCode) throw new Error(`Native Chrome bundle failed: ${built.stderr}`);
+		if (Bun.file(manifestPath).size > 1024 * 1024) throw new Error("Fixture manifest budget");
+		const data = (await Bun.file(manifestPath).json()) as {
+			html: string;
+			assets: [string, FixtureAsset][];
+		};
+		return { bundleRoot, manifestPath, data };
+	})();
+	return bundlePromise;
+}
+afterAll(async () => {
+	const bundle = await bundlePromise?.catch(() => undefined);
+	if (bundle) await rm(bundle.bundleRoot, { recursive: true, force: true });
+});
+
 test.each([
 	"local",
 	"remote",
@@ -83,7 +122,6 @@ test.each([
 	});
 	const project = resolve(import.meta.dir, "../.."),
 		root = await mkdtemp(join(testEnvironment.isolatedHome, "native-browser-"));
-	const bundleRoot = await mkdtemp(join(project, ".tmp-narrafork-home.native-browser-"));
 	const workspace = join(root, "workspace");
 	await mkdir(workspace);
 	const target = join(workspace, "twenty.txt");
@@ -128,6 +166,9 @@ test.each([
 		pageReads = 0;
 	let legacyHost: "missing" | "text-v1" | undefined;
 	let failDraftAnchors = false;
+	// Shorten the shared Host poll (15 s) so the same-size rewrite check does not wait a full tick.
+	// The timer is created on the first subscription, after this point.
+	editorFileSubscriptions.intervalMs = 250;
 	const documentSessions = new Set<string>();
 	let activeDocumentRequests = 0;
 	let stopSampling = false;
@@ -166,25 +207,7 @@ test.each([
 			createEditorDocumentRoutes(() => service),
 		);
 		app.route("/api/narrators/:id/file-references", createFileReferenceRoutes());
-		const manifestPath = join(bundleRoot, "manifest.json"),
-			html =
-				'<!doctype html><html><head><meta charset="utf-8"></head><body><div id="root"></div><script type="module" src="/scripts/smoke-editor-raw-fixture.tsx"></script></body></html>';
-		const built = await safeSpawn({
-			cmd: [
-				process.execPath,
-				"--eval",
-				`import { buildFixtureBundle } from ${JSON.stringify(join(project, "scripts/smoke-monaco-large-file-bundle.ts"))}; const bundle = await buildFixtureBundle(${JSON.stringify(project)}, ${JSON.stringify(bundleRoot)}, "/", ${JSON.stringify(html)}); await Bun.write(${JSON.stringify(manifestPath)}, JSON.stringify({ ...bundle, assets: [...bundle.assets] }));`,
-			],
-			cwd: project,
-			timeout: 60_000,
-			maxOutputBytes: 65536,
-		});
-		if (built.exitCode) throw new Error(`Native Chrome bundle failed: ${built.stderr}`);
-		if (Bun.file(manifestPath).size > 1024 * 1024) throw new Error("Fixture manifest budget");
-		const data = (await Bun.file(manifestPath).json()) as {
-			html: string;
-			assets: [string, FixtureAsset][];
-		};
+		const { manifestPath, data } = await sharedBundle(project);
 		const assets = new Map(data.assets);
 		server = Bun.serve<WSData>({
 			hostname: "127.0.0.1",
@@ -899,6 +922,7 @@ test.each([
 			});
 	} finally {
 		clearInterval(heartbeat);
+		editorFileSubscriptions.intervalMs = 15_000;
 		stopSampling = true;
 		await sampler;
 		await browser?.close();
@@ -911,7 +935,6 @@ test.each([
 			await fixture.dispose();
 			processGuard.restore();
 			await rm(root, { recursive: true, force: true });
-			await rm(bundleRoot, { recursive: true, force: true });
 		}
 	}
 }, 240_000);

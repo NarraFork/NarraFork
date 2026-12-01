@@ -53,6 +53,7 @@ import {
 	IconDotsVertical,
 	IconGripVertical,
 	IconListTree,
+	IconUsersGroup,
 } from "@tabler/icons-react";
 import { Fragment, type ReactNode, useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -294,6 +295,16 @@ export interface NarratorToolbarOverflowMenuProps {
 	onOpenSavedRecordings?: () => void;
 	/** Opens the session's outline space; absent while the outline is switched off. */
 	onOpenOutline?: () => void;
+	/**
+	 * Opens the "upgrade to a team" dialog, which the caller renders outside this dropdown.
+	 * Absent when the session cannot become a team.
+	 */
+	onUpgradeToTeam?: () => void;
+	/**
+	 * The coordinator's team when its header badge has no room (a phone at 320 px): the item opens
+	 * the team overview the badge's popover shows, so the team keeps an entry in the header.
+	 */
+	team?: { label: ReactNode; onOpen: () => void };
 }
 
 export function NarratorToolbarOverflowMenu({
@@ -310,6 +321,8 @@ export function NarratorToolbarOverflowMenu({
 	onOpenCompatibility,
 	onOpenSavedRecordings,
 	onOpenOutline,
+	onUpgradeToTeam,
+	team,
 }: NarratorToolbarOverflowMenuProps) {
 	const { t } = useTranslation("narrator");
 	const { t: tp } = useTranslation("projects");
@@ -510,6 +523,21 @@ export function NarratorToolbarOverflowMenu({
 						})}
 					</SortableContext>
 				</DndContext>
+				{team && (
+					<>
+						<Menu.Divider />
+						<Menu.Item
+							leftSection={<IconUsersGroup size={14} />}
+							onClick={() => {
+								closeMenu();
+								team.onOpen();
+							}}
+							data-testid="narrator-team-menu"
+						>
+							{team.label}
+						</Menu.Item>
+					</>
+				)}
 				{onOpenCompatibility && (
 					<>
 						<Menu.Divider />
@@ -542,6 +570,18 @@ export function NarratorToolbarOverflowMenu({
 						}}
 					>
 						{t("saveDump.history")}
+					</Menu.Item>
+				)}
+				{onUpgradeToTeam && (
+					<Menu.Item
+						leftSection={<IconUsersGroup size={14} />}
+						onClick={() => {
+							closeMenu();
+							onUpgradeToTeam();
+						}}
+						data-testid="narrator-upgrade-to-team"
+					>
+						{tp("teams.upgrade.menu")}
 					</Menu.Item>
 				)}
 				{onArchive ? (

@@ -33,6 +33,7 @@ const { localBackend } = await import("../../lib/agent/execution/local-backend")
 const { handlePermission, recheckFinalToolExecutionPermission, resolvePermissionDecision } =
 	await import("../narrator-permission");
 const { narratorPersistence: persistence } = await import("../narrator-persistence");
+const { pendingPermissions } = await import("../narrator-session-state");
 
 const NOW = "2026-11-17T00:00:00.000Z";
 let cwd: string;
@@ -141,9 +142,24 @@ async function decide(
 }
 /** A decision that would wait for a person shows as "pending" instead of hanging the test. */
 async function settle(promise: Promise<{ behavior: string }>) {
-	const pending = new Promise<"pending">((done) => setTimeout(() => done("pending"), 1500));
-	const result = await Promise.race([promise, pending]);
-	return result === "pending" ? result : result.behavior;
+	// "pending" as soon as the call registers a request for a person; the timer is only the
+	// upper bound for a decision that neither resolves nor registers one.
+	const baseline = pendingPermissions.size;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let poller: ReturnType<typeof setInterval> | undefined;
+	const pending = new Promise<"pending">((done) => {
+		timer = setTimeout(() => done("pending"), 1500);
+		poller = setInterval(() => {
+			if (pendingPermissions.size > baseline) done("pending");
+		}, 5);
+	});
+	try {
+		const result = await Promise.race([promise, pending]);
+		return result === "pending" ? result : result.behavior;
+	} finally {
+		clearTimeout(timer);
+		clearInterval(poller);
+	}
 }
 
 beforeEach(async () => {

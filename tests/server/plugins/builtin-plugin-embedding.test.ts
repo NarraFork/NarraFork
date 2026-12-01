@@ -141,11 +141,11 @@ describe("materializing the embedded packages produces a package the catalog acc
 		// And the real catalog reads the materialized copy exactly like the checked-out one.
 		const catalog = new PluginCatalog({ builtinRoots: dirs });
 		const snapshot = await catalog.scan();
-		const plugin = snapshot.plugins.find(
-			(entry) => entry.pluginId === "com.narrafork.apikey-quota",
-		);
-		expect(plugin?.builtin).toBe(true);
-		expect(plugin?.status).toBe("compatible");
-		expect(plugin?.diagnostics).toEqual([]);
+		expect(snapshot.plugins.length).toBe(dirs.length);
+		for (const plugin of snapshot.plugins) {
+			expect(plugin.builtin).toBe(true);
+			expect(plugin.status).toBe("compatible");
+			expect(plugin.diagnostics).toEqual([]);
+		}
 	});
 });

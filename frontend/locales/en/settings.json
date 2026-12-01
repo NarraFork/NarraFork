@@ -1,5 +1,7 @@
 {
 	"title": "Settings",
+	"dataImportCommunication": "Communication: restored {{restored}} links, skipped {{skipped}}, preserved {{preserved}} existing nodes.",
+	"dataImportCommunicationDetached": "{{count}} communication parent links were safely detached because endpoints or permissions were missing.",
 	"remoteAccessSection": "WebRTC remote access",
 	"remoteAccess": {
 		"description": "Connect a paired browser directly to this instance using the matching hosted remote frontend. Pairing does not replace administrator login. No business traffic is relayed through the signaling server.",
@@ -69,7 +71,6 @@
 		"errorAuth": "Site access token or user id was rejected (401/403); check the quota query settings",
 		"errorInvalidResponse": "The site returned no recognisable allowance; check the site interface root",
 		"errorInvalidConfiguration": "Quota query is incomplete: fill in the site root, access token and user id",
-		"errorPluginNotEnabled": "The quota query plugin (apikey-quota) is disabled; enable it on the plugins page to query",
 		"group": "Group: {{name}}",
 		"stale": "Data may be outdated",
 		"source": "Source: {{source}}",
@@ -106,6 +107,11 @@
 		"enabled": "Enabled",
 		"refresh": "Refresh models",
 		"reauthorize": "Reauthorize",
+		"loginChoice": "Which existing key should authorization replace?",
+		"loginChoiceDescription": "These keys have no recorded login identity. Choose the old login key to replace only after authorization succeeds, or keep every existing key and its priority.",
+		"loginChoicePlaceholder": "Choose explicitly before authorizing",
+		"loginKeepKeys": "Keep existing keys and priorities; add a login",
+		"loginReplaceKey": "Replace old login key: {{key}}",
 		"delete": "Remove TokenDance",
 		"deleteDescription": "Remove this installation's TokenDance connection only? This does not revoke the upstream API key or delete conversation history.",
 		"top_up_balance": "Top up your TokenDance balance",
@@ -141,7 +147,7 @@
 			"context": "Context",
 			"output": "Max output",
 			"reasoning": "Reasoning",
-			"price": "Price in / out ($/M)"
+			"price": "Reference prices"
 		},
 		"edit": "Edit model parameters",
 		"editParameters": "Edit model parameters",
@@ -200,6 +206,8 @@
 		"details": "Model metadata and prices",
 		"actualPricing": "NUG actual channel quote",
 		"reference": "Reference $/M in / out",
+		"timeOfUseNote": "Catalog reference only. The applicable hours and actual charges depend on the provider.",
+		"aboveTokens": "Above {{count}} tokens",
 		"free": "0 (free)",
 		"unknown": "Unknown",
 		"unreported": "Not reported / inherited",
@@ -258,7 +266,9 @@
 			"standard": "Standard",
 			"batch": "Batch",
 			"flex": "Flex",
-			"priority": "Priority"
+			"priority": "Priority",
+			"peak": "Peak reference prices",
+			"off_peak": "Off-peak reference prices"
 		},
 		"basis": {
 			"full": "Above the threshold the whole request is charged at this tier",
@@ -277,6 +287,7 @@
 			"audio": "Audio",
 			"video": "Video",
 			"media": "Media",
+			"reasoning": "Reasoning",
 			"search_context_size_low": "Low search context",
 			"search_context_size_medium": "Medium search context",
 			"search_context_size_high": "High search context"
@@ -1964,7 +1975,6 @@
 	"depsAllGood": "All required dependencies are installed",
 	"depsGitDesc": "Version control (core)",
 	"depsRgDesc": "Fast code search for AI tools",
-	"depsDtachDesc": "Terminal session persistence",
 	"wizardTitle": "Setup Wizard",
 	"wizardWelcomeTitle": "Welcome to NarraFork",
 	"wizardWelcomeDesc": "Just a few steps to get started. First, add an AI provider.",

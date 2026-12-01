@@ -79,7 +79,7 @@ keywords:
   - /changelog
   - embedded-changelog.ts
 status: draft
-verified_at: cbee4b47b5594056cb1d92a41d222b876789c0a6
+verified_at: ab1e65faf7b8f2c8b5a385e340cfc303015ca70d
 ---
 # 发布与更新
 
@@ -87,14 +87,15 @@ GitHub Release 是发布的权威来源；更新服务器（`update-server/`）�
 
 ## 关键规则
 - 发布入口是 `bun scripts/release.ts <version> [--target=github|update-server]`，版本须通过 `shared/release-version.ts:isValidReleaseVersion`（`x.y.z` 或带预发布段）。默认目标是 `update-server`：只调用 `mirror-update-server.ts:mirrorPublishedGitHubRelease` 镜像已公开的 Release（默认只传补丁与元数据，`--include-full` 才含完整二进制；`--preview` 只读核对；`--dry-run` 完全离线）。镜像模式不构建、不打 tag、不需要 `dist/`，镜像时不会自己生成补丁。
-- `--target=github` 才发布：先读 `changelogs/v<version>.json`（字段 `version`、`date`、`en`、`zh-CN`），升 `package.json` 版本，提交 `release: v<version>`（提交只允许含 `package.json` 和该 changelog，工作区有别的改动直接拒绝），再 tag `v<version>`。已声明 remote-peer 的版本（`releaseSourceDeclaresRemotePeer`）不在本机构建：要求 HEAD 干净、打 tag 后用 `scripts/lib/main-release-dispatch.ts:dispatchMainRelease` 触发并等待 `.github/workflows/release.yml`；其它情形走本机 `build-cross-platform.ts` 构建后上传。已发布的 Release 身份不可变，`--overwrite-release` 已被拒绝，只能发新版本。
-- `release.yml` 只能 `workflow_dispatch`（输入 `tag`、`publish`、`index_only` 等），`publish` 默认 false；作业链为 preflight → 各平台 peer 构建/冒烟/组装 → verify（调用 ci.yml 全量检查）→ 各目标 Build 与原生 Smoke → assemble → publish verified release → Release Gate；并发组 `main-program-release` 串行，不取消进行中的发布。另有一组 `restore-*` 作业用于不重建地恢复原始产物。
+- `--target=github` 才发布：先读 `changelogs/v<version>.json`（字段 `version`、`date`、`en`、`zh-CN`），升 `package.json` 版本，提交 `release: v<version>`（提交只允许含 `package.json` 和该 changelog，工作区有别的改动直接拒绝），再 tag `v<version>`。已声明 remote-peer 的版本（`releaseSourceDeclaresRemotePeer`）不在本机构建：要求 HEAD 干净、打 tag 后用 `scripts/lib/main-release-dispatch.ts:dispatchMainRelease` 触发并等待 `.github/workflows/release.yml`；其它情形走本机 `build-cross-platform.ts` 构建后上传（本机没有 Go 时只打警告，产物不含本地执行器）。已发布的 Release 身份不可变，`--overwrite-release` 已被拒绝，只能发新版本。
+- `release.yml` 只能 `workflow_dispatch`（输入 `tag`、`publish`、`index_only` 等），`publish` 默认 false；作业链为 preflight → 各平台 peer 构建/冒烟/组装 → verify（调用 ci.yml 全量检查）→ 各目标 Build（装 Go 1.24.13，构建 Linux/macOS 目标内嵌的本地执行器，见[构建与打包](build.md)）与原生 Smoke → assemble → publish verified release → Release Gate；并发组 `main-program-release` 串行，不取消进行中的发布。另有一组 `restore-*` 作业用于不重建地恢复原始产物。
 - changelog 在构建时被嵌入（`scripts/lib/build-materials.ts:renderChangelogs` 生成 `server/generated/embedded-changelog.ts`，缺 `version`/`date`/`en` 或解析失败的文件被静默跳过，按版本倒序）；`/changelog` 页展示它。
 - 补丁：更新用 zstd 差分补丁（`server/lib/zstd-patch.ts`，`vendor/zstd`）。`scripts/lib/stable-baseline-patch.ts` 为某版本成为稳定版时，额外生成以“上一个稳定版”为基线的补丁，免得稳定通道用户重放整条 beta 链。`release.ts` 明确声明补丁只由 GitHub Release CI 生成，镜像不生成。
 - 客户端更新源：`settings.update.source` 为 `github`（默认）或 `update-server`，`channel` 默认 `stable`；`update-service.ts:getCurrentUpdateSourceIdentity` 把当前来源固化成身份，下载/应用前用 `isUpdateSourceCurrent` 核对，来源中途变了就报 `UPDATE_SOURCE_CHANGED`。
 - 客户端 API `/api/update/*`（`server/routes/update.ts`）：`check`、`download`、`apply` 需管理员或本机 manager 令牌（`localPeerUpdateRoutes`）；`notes`、`version`、`cleanup`、`directory`、`status`、`cancel`、`shutdown` 需登录并管理员（`version` 仅需登录）。`apply` 会先排空运行中的 Bash/子代理再重启；`shutdown` 是不等排空的对应入口。
 - GitHub 源的数据面：客户端读仓库 `narrafork-updates` 分支上的 `update-index-v1.json`（上限 256KB、最多 32 个 Release，`shared/update-index-types.ts`），`github-release-patch-planner.ts` 规划补丁链（最多 16 步，`MAX_RELEASE_PATCH_STEPS`），`github-release-patch-apply.ts` 应用（总时限 15 分钟）；镜像源走 `update-mirror-client.ts`、`shared/independent-update-mirror.ts`、`mirror-relay.ts`、`webdav-transport.ts`。
 - 前端：`UpdateBadge` / `UpdateModal` / `VersionUpdateBanner` 展示更新；`useUpdateSchedule` 轮询已准备更新的状态；`lib/version-match.ts` 比较前后端构建版本（前端用短哈希、发布服务端二进制用完整 40 位提交，所以基础版本相同且提交哈希互为前缀就算匹配，一方缺提交哈希时只与同样缺的匹配）；`lib/version-refresh.ts` 对同一对版本每个标签页只自动刷新一次，避免陈旧代理造成刷新循环；设置页 `routes/settings/about.tsx` 与 `useUpdateSourcePrompt` 处理更新源。
+- 更新检查/下载与更新源弹窗读取小型 runtime settings 的管理员更新源投影，保留 `updateSettingsKey` 的前后比较和 `expectedUpdateSettingsKey` 写前置条件；强制重读再换源，瘦响应不填充完整 `[settings]` 缓存（`useUpdateCheck.ts`、`useUpdateSourcePrompt.ts`）。
 - 更新服务器（`update-server/index.ts`，Hono + Bun.serve，默认端口参数 `--port=7780`）：公开路由 `GET /api/v2/products/:product/releases/latest?channel=&platform=&version=`（`routes/check.ts`）、下载与补丁下载、`/api/v3/products` 镜像写入（`routes/mirror.ts`，需 `requireAuth` 令牌）、`/api/v2/tokens`、`/health`；存储是本地文件系统（`storage/local.ts`）。契约测试在 `tests/update-server-*.test.ts`。
 
 - WebDAV 服务端拉取（`update-server/services/mirror-relay-pull.ts`）：作业保持单并发，作业内资产通过 `shared/mirror-transfer-pool.ts:MirrorTransferPool` 有界并发，`mirrorRelay.downloadConcurrency` 默认 8、严格接受数字整数 1–8；未启用 relay 时不解析。相同 SHA256/size 的对象只传一次，冲突大小在资产派发前拒绝；失败取消同批传输并等待清理，全部成功才提交 main/tools。runner 上传仍独立使用 `NF_MIRROR_UPLOAD_CONCURRENCY`（direct 默认 2、WebDAV 默认 3，可显式设为 8），`scripts/lib/mirror-upload-pool.ts` 保留共享池的兼容导出。

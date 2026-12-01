@@ -131,6 +131,7 @@ import {
 	mailboxInputRequiresFreshTurn,
 	projectMailboxUserMessage,
 	restoreBufferedMessage,
+	takeBufferedMessageForIndependentCommand,
 	toBufferSummary,
 } from "../narrator-buffer";
 import { runCustomCompact, runPlanCompact } from "../narrator-compact";
@@ -187,7 +188,6 @@ import {
 	drainInjectionsIntoHistory,
 	ensureSkillCacheFreshForActiveNarrator,
 	executeQueuedGoalCommand,
-	executeQueuedNewCommand,
 	filterOAuthSessionDevices,
 	finalizeInterruptedRun,
 	finalizeOrCleanupPartialMessage,
@@ -201,6 +201,7 @@ import {
 	resolveSessionDevices,
 	setNarratorDefaultDevice,
 	settleNarratorRuntimeModel,
+	startIndependentQueuedNewCommand,
 	updateNarratorModel,
 	urgentActivitySignal,
 } from "../narrator-session";
@@ -713,46 +714,47 @@ export async function runAgentLoopUnlocked(
 			throw error;
 		}
 		if (buffered) {
-			personSpoke = true;
 			const bufferedClaim = buffered._mailboxClaim;
 			if (!bufferedClaim) throw new Error("Claimed buffered input missing mailbox claim");
+			const newCommand = parseQueuedNewCommand(
+				buffered.text,
+				buffered.commandText,
+				buffered.composerDocument,
+				buffered.executionIntent,
+			);
+			if (newCommand) {
+				// Transfer to a durable failed/independent row, never to source history.
+				let independent: BufferedMessage | undefined;
+				try {
+					independent = await takeBufferedMessageForIndependentCommand(
+						narratorId,
+						buffered.id,
+						() => true,
+						{
+							claimed: bufferedClaim,
+						},
+					);
+					if (!independent) throw new Error("Buffered /new claim is no longer current");
+					startIndependentQueuedNewCommand(active, independent, newCommand.initialMessage);
+				} catch (error) {
+					logger.error("Independent queued /new failed", { narratorId, error: String(error) });
+					if (!independent && bufferedRow) {
+						await releaseInboxClaim(bufferedRow, error).catch((releaseError) => {
+							logger.warn("Independent /new claim release failed", {
+								narratorId,
+								error: String(releaseError),
+							});
+						});
+					}
+				}
+				// Failure stays explicitly retryable, not queued for this run to adopt.
+				return independent ? consumeNextInput(options) : "none";
+			}
+			personSpoke = true;
 			active._bufferSoftStopTaken = false;
 			// Keep accepted snapshots and uploaded files recoverable until the
 			// ordinary user message commits, just like the interrupt drain path.
-			const terminalCommand =
-				parseQueuedNewCommand(
-					buffered.text,
-					buffered.commandText,
-					buffered.composerDocument,
-					buffered.executionIntent,
-				) ||
-				parseQueuedGoalCommand(
-					buffered.text,
-					buffered.commandText,
-					buffered.composerDocument,
-					buffered.executionIntent,
-				);
 			pendingBufferedDelivery = buffered;
-			if (
-				terminalCommand &&
-				parseQueuedNewCommand(
-					buffered.text,
-					buffered.commandText,
-					buffered.composerDocument,
-					buffered.executionIntent,
-				)
-			) {
-				await persistClaimedUserInput({
-					claim: bufferedClaim,
-					reservedMessageId: bufferedRow?.recipientMessageId,
-					narratorId,
-					text: buffered.text,
-					contentBlocks: [{ type: "text", text: buffered.text }],
-					commandText: buffered.commandText,
-					createdBy: buffered.createdBy,
-				});
-				pendingBufferedDelivery = undefined;
-			}
 			// Broadcast which message was consumed + remaining queue snapshot
 			const remaining = toBufferSummary(await getBufferedMessagesAsync(narratorId));
 			active._bufferGuidancePending = remaining.some(
@@ -775,38 +777,6 @@ export async function runAgentLoopUnlocked(
 				remaining,
 			});
 			// [continuation-source: queued-command]
-			const newCommand = parseQueuedNewCommand(
-				buffered.text,
-				buffered.commandText,
-				buffered.composerDocument,
-				buffered.executionIntent,
-			);
-			if (newCommand) {
-				const newNarratorId = await executeQueuedNewCommand(
-					active,
-					buffered,
-					newCommand.initialMessage,
-				);
-				broadcastToNarrator(narratorId, {
-					type: "queued_new_narrator_created",
-					narratorId,
-					messageId: buffered.id,
-					newNarratorId,
-				});
-				if ((await getBufferedMessagesAsync(narratorId)).length > 0) {
-					runState.wasInterrupted = true;
-				} else {
-					await narratorService.compareAndSetStatus(
-						narratorId,
-						["working", "waiting"],
-						restingStatus(),
-						{
-							substatus: ["unread"],
-						},
-					);
-				}
-				return "break";
-			}
 			// A queued /goal appends its protected task, then continues this same
 			// loop with an explicit Spec instruction. Later queued messages retain
 			// their order and are consumed after this goal turn.
@@ -1339,6 +1309,8 @@ export async function runAgentLoopUnlocked(
 				active._modelSelectionRef ?? active._modelRef ?? FOLLOW_DEFAULT_MODEL,
 				resolved.provider,
 				resolved.model,
+				turnEffectiveModel,
+				getSettingsRevision(),
 			);
 
 			// Resolve behavior-fence injection settings for this turn (narrator override → global default).
@@ -1445,6 +1417,8 @@ export async function runAgentLoopUnlocked(
 					// Legacy resumed plan paths cannot be reconstructed from the identity.
 					active._planFilePath,
 					{
+						communicationSourceNarratorId: narratorId,
+						communicationSignal: active.abortController.signal,
 						taskSection: taskSectionFor(taskBackend, current.type),
 						...(contextParts ? { contextParts } : {}),
 						...(outlinePlan ? { outlinePlan } : {}),
@@ -2707,6 +2681,31 @@ export async function runAgentLoopUnlocked(
 					eventContext,
 					hooks,
 				);
+			// Only an already-admitted continuation can reach another model pass. Its
+			// outcome supersedes the failed pass, including cleanup's eager error latch
+			// and diagnostics. Otherwise a later success would still stop inbox wakes
+			// at finalization. Keep genuine terminal failures latched when no pass follows.
+			if (
+				(runState.hadError || terminalStatus) &&
+				active.alive &&
+				owner.isCurrent() &&
+				!config.signal.aborted
+			) {
+				const resumed = await narratorService.updateStatus(narratorId, "working", {
+					unlessArchived: true,
+				});
+				if (resumed === false) {
+					runState.wasInterrupted = true;
+					break;
+				}
+				// Cancellation may have landed while the status write was pending. Leave
+				// its abort handling (including a held turn) to the executor as before.
+				if (active.alive && owner.isCurrent() && !config.signal.aborted) {
+					runState.hadError = false;
+					terminalStatus = undefined;
+					runState.finalText = "";
+				}
+			}
 			let result: ExecuteLoopResult;
 			if (checkpointIdentity) bindCheckpointGateActor(config.signal, checkpointIdentity);
 			try {
@@ -2922,6 +2921,7 @@ export async function runAgentLoopUnlocked(
 							providerPrefix: payment.providerPrefix,
 							balance: payment.balance,
 							required: payment.required,
+							...(payment.paymentContext ? { paymentContext: payment.paymentContext } : {}),
 							resumeAction: payment.resumeAction,
 							...(isParentCopy && { isSubagent: true }),
 						});
@@ -3530,20 +3530,23 @@ export async function runAgentLoopUnlocked(
 				}
 			}
 
-			// Anything queued during this turn (completions AND inbound messages) keeps the
-			// loop running instead of going idle. Previously only completions were checked
-			// here, so a message that arrived at this exact moment waited for the next wake.
+			// Queued completions and inbound messages keep a successful turn running.
+			// They are not recovery authorization: preserve them if this pass failed,
+			// just as the buffered-input path below does, rather than retrying a terminal
+			// error merely to acknowledge a notice that arrived before the failure.
 			// [continuation-source: injection-drain]
-			const bgCompletionPrompt = await drainAndPersistPendingInjections(active, placement);
-			if (bgCompletionPrompt) {
-				await narratorService.updateStatus(narratorId, "working");
-				runState.input.media = undefined;
-				runState.input.text = "";
-				runState.input.images = undefined;
-				// This drain starts a fresh pass before the buffer consumer below is
-				// reached, which would strand a cut-in message for the rest of the loop.
-				await rearmCutInSoftStopBeforeContinuing(active);
-				continue;
+			if (!runState.hadError) {
+				const bgCompletionPrompt = await drainAndPersistPendingInjections(active, placement);
+				if (bgCompletionPrompt) {
+					await narratorService.updateStatus(narratorId, "working");
+					runState.input.media = undefined;
+					runState.input.text = "";
+					runState.input.images = undefined;
+					// This drain starts a fresh pass before the buffer consumer below is
+					// reached, which would strand a cut-in message for the rest of the loop.
+					await rearmCutInSoftStopBeforeContinuing(active);
+					continue;
+				}
 			}
 
 			// Queued input BEFORE transitioning to idle/unread — this prevents spurious
@@ -3952,13 +3955,17 @@ export async function runAgentLoopUnlocked(
 				);
 			} else {
 				try {
-					const substatus =
-						await createRuntimeFinalizationReads(db).clearTransientSubstatus(narratorId);
-					if (substatus) {
+					const statusPatch =
+						await createRuntimeFinalizationReads(db).clearTransientStatusPatch(narratorId);
+					if (statusPatch) {
 						(
 							await import("../background-occupancy-store")
 						).backgroundOccupancyStore.refreshNarrator(narratorId);
-						broadcastToNarrator(narratorId, { type: "substatus_change", narratorId, substatus });
+						broadcastToNarrator(narratorId, {
+							type: "substatus_change",
+							narratorId,
+							...statusPatch,
+						});
 					}
 				} catch (err) {
 					logger.warn("Failed to clear stale transient substatus after narrator loop", {

@@ -1,28 +1,46 @@
 /**
  * Project teams on the client (docs/PROJECT_TEAMS-PLAN.md P1, P4): a project's team list, one
- * team, and the team page's live reads.
+ * team, and the team's live reads (the team panels on the coordinator's session).
  *
  * Live updates: the page subscribes to the coordinator on the narrator socket and refetches
  * the small summary on the frames listed in `SUMMARY_NUDGE_TYPES` (coalesced); underneath, the
  * summary is polled with a backoff (4 s after a change, doubling to 60 s while nothing changes,
- * paused while the tab is hidden). The board refetches only when work items changed (new event
- * or column counts), the activity on a new event, the approvals when their count changed.
+ * paused while the tab is hidden; 4 s throughout while a merge job or pull request read runs).
+ * The board refetches only when work items changed (new event or column counts) or the merge
+ * activity did (a job's phase or end, a pull request read: no event; this refetches the drawer
+ * but not work item sizes or diffs), the activity on a new event, the approvals when their count
+ * changed.
  */
-import type { CreateTeamPayload } from "@frontend/lib/api/teams";
-import type { TeamBoardColumn } from "@shared/project-teams";
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { CreateTeamPayload, UpgradeToTeamPayload } from "@frontend/lib/api/teams";
+import {
+	TEAM_WORK_STATS_IDS_MAX,
+	type TeamBoardColumn,
+	type TeamPrMergeMethod,
+	type TeamSettingsPatch,
+	type TeamWorkStatsResponse,
+} from "@shared/project-teams";
+import {
+	useInfiniteQuery,
+	useMutation,
+	useQueries,
+	useQuery,
+	useQueryClient,
+} from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import {
 	boardSignature,
-	nextPollDelay,
+	chunkIds,
 	nudgeDelay,
 	type PauseOutcome,
 	pauseOrder,
 	SUMMARY_POLL_MIN_MS,
+	summaryPollDelay,
 	summarySignature,
+	workItemsSignature,
 } from "../components/teams/team-page-model";
 import { api } from "../lib/api";
 import { narratorWSManager } from "../lib/narrator-ws-manager";
+import { projectOverviewKeys } from "./useProjectOverview";
 
 const TEAM_GC_TIME_MS = 60_000;
 
@@ -38,9 +56,23 @@ export const teamKeys = {
 	summary: (teamId: string) => ["teams", "page", teamId, "summary"] as const,
 	board: (teamId: string, column: TeamBoardColumn) =>
 		["teams", "page", teamId, "board", column] as const,
+	/** The ready items alone (under the board prefix: refetched with the board). */
+	ready: (teamId: string) => ["teams", "page", teamId, "board", "ready"] as const,
 	activity: (teamId: string) => ["teams", "page", teamId, "activity"] as const,
 	approvals: (teamId: string) => ["teams", "page", teamId, "approvals"] as const,
 	members: (teamId: string) => ["teams", "page", teamId, "members"] as const,
+	/** Work item sizes, the drawer and its diffs: refetched with the board. */
+	work: (teamId: string) => ["teams", "page", teamId, "work"] as const,
+	workStats: (teamId: string, ids: readonly string[]) =>
+		["teams", "page", teamId, "work", "stats", ids.join(",")] as const,
+	/** Every drawer (each work item's detail), without the sizes and diffs. */
+	workItems: (teamId: string) => ["teams", "page", teamId, "work", "item"] as const,
+	workItem: (teamId: string, itemId: string) =>
+		["teams", "page", teamId, "work", "item", itemId] as const,
+	workDiff: (teamId: string, itemId: string, path: string) =>
+		["teams", "page", teamId, "work", "diff", itemId, path] as const,
+	approvalDetail: (teamId: string, requestId: string) =>
+		["teams", "page", teamId, "approval-detail", requestId] as const,
 };
 
 /** A project's active teams, a page at a time. */
@@ -67,6 +99,38 @@ export function useCreateTeam(projectId: string) {
 		onSuccess: () => {
 			void queryClient.invalidateQueries({ queryKey: teamKeys.list(projectId) });
 			void queryClient.invalidateQueries({ queryKey: ["narrators", "project", projectId] });
+		},
+	});
+}
+
+/** Turn an existing session into a team's coordinator (the session overflow menu). */
+export function useUpgradeToTeam(projectId: string) {
+	const queryClient = useQueryClient();
+	return useMutation({
+		mutationFn: (payload: UpgradeToTeamPayload) => api.upgradeSessionToTeam(projectId, payload),
+		// The dialog shows the failure.
+		meta: { suppressErrorToast: true },
+		onSuccess: async (team) => {
+			void queryClient.invalidateQueries({ queryKey: teamKeys.list(projectId) });
+			// Awaited: the session page reads the `team` trait from it, so by the time the dialog
+			// moves on (`?team=open`) the page knows it is a team and lays the team column out.
+			await queryClient.invalidateQueries({ queryKey: ["narrators", team.id], exact: true });
+		},
+	});
+}
+
+/** Disband a team and keep its coordinator as an ordinary session (the team badge's popover). */
+export function useDisbandTeam(projectId: string, teamId: string) {
+	const queryClient = useQueryClient();
+	return useMutation({
+		mutationFn: () => api.disbandTeam(projectId, teamId),
+		// The dialog shows the failure.
+		meta: { suppressErrorToast: true },
+		onSuccess: () => {
+			void queryClient.invalidateQueries({ queryKey: teamKeys.list(projectId) });
+			queryClient.removeQueries({ queryKey: teamKeys.team(teamId) });
+			queryClient.removeQueries({ queryKey: teamKeys.page(teamId) });
+			void queryClient.invalidateQueries({ queryKey: ["narrators", teamId], exact: true });
 		},
 	});
 }
@@ -111,7 +175,7 @@ export function useTeamSummary(projectId: string, teamId: string) {
 		queryFn: async () => {
 			const next = await api.getTeamSummary(projectId, teamId);
 			const signature = summarySignature(next);
-			delay.current = nextPollDelay(delay.current, signature !== lastSignature.current);
+			delay.current = summaryPollDelay(delay.current, signature !== lastSignature.current, next);
 			lastSignature.current = signature;
 			return next;
 		},
@@ -149,16 +213,25 @@ export function useTeamSummary(projectId: string, teamId: string) {
 		};
 	}, [teamId, queryClient]);
 
-	// Only work item changes refetch the board (worker statuses are overlaid from the summary)
-	// and only a new event refetches the activity.
+	// Only work item changes and merge activity refetch the board (worker statuses are overlaid
+	// from the summary) and only a new event refetches the activity. Work item sizes and the
+	// drawer's diffs (git on the server) follow work item changes only; merge activity alone
+	// refetches the drawer itself (its merge state), not them.
 	const board = boardSignature(summary.data);
+	const items = workItemsSignature(summary.data);
 	const seenBoard = useRef("");
+	const seenItems = useRef("");
 	useEffect(() => {
 		if (!board) return;
-		if (seenBoard.current && seenBoard.current !== board)
+		if (seenBoard.current && seenBoard.current !== board) {
 			void queryClient.invalidateQueries({ queryKey: [...teamKeys.page(teamId), "board"] });
+			void queryClient.invalidateQueries({
+				queryKey: seenItems.current !== items ? teamKeys.work(teamId) : teamKeys.workItems(teamId),
+			});
+		}
 		seenBoard.current = board;
-	}, [board, teamId, queryClient]);
+		seenItems.current = items;
+	}, [board, items, teamId, queryClient]);
 	const lastEvent = summary.data?.lastEventId ?? null;
 	const seenEvent = useRef<string | null | undefined>(undefined);
 	useEffect(() => {
@@ -197,13 +270,31 @@ export function useTeamBoardColumn(
 	});
 }
 
-export function useTeamActivity(projectId: string, teamId: string) {
+/**
+ * The items ready to accept, oldest first, a page of 50 (members' 等你处理): the review column
+ * holds in-review items too, so its oldest-first pages may not reach a newer ready item.
+ */
+export function useTeamReadyItems(projectId: string, teamId: string, enabled: boolean) {
+	return useInfiniteQuery({
+		queryKey: teamKeys.ready(teamId),
+		queryFn: ({ pageParam }) =>
+			api.getTeamBoardColumn(projectId, teamId, "review", pageParam, "ready"),
+		initialPageParam: undefined as string | undefined,
+		getNextPageParam: (page) => page.nextCursor ?? undefined,
+		enabled: enabled && !!projectId && !!teamId,
+		gcTime: TEAM_GC_TIME_MS,
+		refetchOnWindowFocus: false,
+	});
+}
+
+/** The team's events, newest first; `enabled` false (a hidden panel) reads nothing. */
+export function useTeamActivity(projectId: string, teamId: string, enabled = true) {
 	return useInfiniteQuery({
 		queryKey: teamKeys.activity(teamId),
 		queryFn: ({ pageParam }) => api.getTeamActivity(projectId, teamId, pageParam),
 		initialPageParam: undefined as string | undefined,
 		getNextPageParam: (page) => page.nextCursor ?? undefined,
-		enabled: !!projectId && !!teamId,
+		enabled: enabled && !!projectId && !!teamId,
 		gcTime: TEAM_GC_TIME_MS,
 		refetchOnWindowFocus: false,
 	});
@@ -232,18 +323,230 @@ export function useTeamMembers(projectId: string, teamId: string, enabled: boole
 	});
 }
 
-/** Approve or deny one pending tool call through the ordinary permission routes. */
+/**
+ * Approve or deny one pending call through the ordinary permission routes: a tool call, a plan,
+ * or a question with its answers (keyed by question header, as the session's own form sends).
+ */
 export function useDecideApproval(teamId: string) {
 	const queryClient = useQueryClient();
 	return useMutation({
-		mutationFn: ({ requestId, decision }: { requestId: string; decision: "allow" | "deny" }) =>
-			decision === "allow" ? api.approvePermission(requestId) : api.denyPermission(requestId),
-		// The row says it failed itself.
+		mutationFn: ({
+			requestId,
+			decision,
+			answers,
+		}: {
+			requestId: string;
+			decision: "allow" | "deny";
+			answers?: Record<string, string>;
+		}) =>
+			decision === "allow"
+				? api.approvePermission(requestId, answers ? { answers } : undefined)
+				: api.denyPermission(requestId),
+		// The card says it failed itself.
 		meta: { suppressErrorToast: true },
 		onSettled: () => {
 			void queryClient.invalidateQueries({ queryKey: teamKeys.approvals(teamId) });
 			void queryClient.invalidateQueries({ queryKey: teamKeys.summary(teamId) });
 			void queryClient.invalidateQueries({ queryKey: teamKeys.activity(teamId) });
+		},
+	});
+}
+
+/**
+ * A pending call's full input (a question's options, a plan's text) through the attention
+ * inbox's detail read, which checks the caller's access to that session. Read per card shown.
+ */
+export function useApprovalDetail(teamId: string, requestId: string, enabled: boolean) {
+	return useQuery({
+		queryKey: teamKeys.approvalDetail(teamId, requestId),
+		queryFn: ({ signal }) => api.getHumanAttentionDetail(`permission:${requestId}`, signal),
+		enabled: enabled && !!requestId,
+		gcTime: TEAM_GC_TIME_MS,
+		staleTime: 60_000,
+		retry: false,
+	});
+}
+
+/**
+ * Lines added / removed and files of the listed work items: one request per 50 ids (the
+ * endpoint's limit), merged; none listed, no request.
+ */
+export function useTeamWorkStats(projectId: string, teamId: string, ids: readonly string[]) {
+	const chunks = chunkIds(ids, TEAM_WORK_STATS_IDS_MAX);
+	return useQueries({
+		queries: chunks.map((chunk) => ({
+			queryKey: teamKeys.workStats(teamId, chunk),
+			queryFn: () => api.getTeamWorkStats(projectId, teamId, chunk),
+			enabled: !!projectId && !!teamId,
+			gcTime: TEAM_GC_TIME_MS,
+			staleTime: 15_000,
+			placeholderData: (previous: TeamWorkStatsResponse | undefined) => previous,
+			refetchOnWindowFocus: false,
+		})),
+		combine: (results) => {
+			const stats: TeamWorkStatsResponse["stats"] = {};
+			for (const result of results) Object.assign(stats, result.data?.stats);
+			return { stats, isLoading: results.some((result) => result.isLoading) };
+		},
+	});
+}
+
+/** How often the drawer reads again while a merge job runs. */
+const MERGE_POLL_MS = 1_500;
+
+/**
+ * The work item drawer's (or panel's) detail; read only while it shows that item (`enabled`
+ * false: a hidden panel). While a merge job runs it is read again every {@link MERGE_POLL_MS}
+ * until the job is done.
+ */
+export function useTeamWorkItem(
+	projectId: string,
+	teamId: string,
+	itemId: string | null,
+	enabled = true,
+) {
+	return useQuery({
+		queryKey: teamKeys.workItem(teamId, itemId ?? ""),
+		queryFn: () => api.getTeamWorkItem(projectId, teamId, itemId ?? ""),
+		enabled: enabled && !!projectId && !!teamId && !!itemId,
+		gcTime: TEAM_GC_TIME_MS,
+		refetchOnWindowFocus: false,
+		// A merge job runs, or (G) the pull request is being read from GitHub.
+		refetchInterval: (query) =>
+			query.state.data?.merge?.phase || query.state.data?.merge?.pr?.refreshing
+				? MERGE_POLL_MS
+				: false,
+	});
+}
+
+/**
+ * Merge a ready item, or fast-forward its prepared merge (members). Both answer at once (202);
+ * the drawer and the board follow the job.
+ */
+export function useMergeWorkItem(projectId: string, teamId: string) {
+	const queryClient = useQueryClient();
+	return useMutation({
+		mutationFn: ({
+			itemId,
+			fastForward,
+			pullRequest,
+		}: {
+			itemId: string;
+			fastForward?: boolean;
+			/** G: 「合并 PR」 with this method (absent: the repository's default). */
+			pullRequest?: { method?: TeamPrMergeMethod };
+		}) =>
+			pullRequest
+				? api.mergeTeamPullRequest(projectId, teamId, itemId, pullRequest.method)
+				: fastForward
+					? api.fastForwardTeamWorkItem(projectId, teamId, itemId)
+					: api.mergeTeamWorkItem(projectId, teamId, itemId),
+		meta: { suppressErrorToast: true },
+		onSettled: () => {
+			void queryClient.invalidateQueries({ queryKey: teamKeys.summary(teamId) });
+			void queryClient.invalidateQueries({ queryKey: [...teamKeys.page(teamId), "board"] });
+			void queryClient.invalidateQueries({ queryKey: teamKeys.work(teamId) });
+			void queryClient.invalidateQueries({ queryKey: teamKeys.activity(teamId) });
+			// The project page's 等你处理 carries ready items of every team.
+			void queryClient.invalidateQueries({ queryKey: projectOverviewKeys.attention(projectId) });
+		},
+	});
+}
+
+/**
+ * G: confirm (or clear) where a project's pull requests go (project managers). Every team page
+ * of the project reads its merge state again.
+ */
+export function useSetTeamGithub(projectId: string) {
+	const queryClient = useQueryClient();
+	return useMutation({
+		mutationFn: ({ target }: { target: string | null }) => api.setTeamGithub(projectId, target),
+		meta: { suppressErrorToast: true },
+		onSettled: () => {
+			void queryClient.invalidateQueries({ queryKey: ["projects", projectId, "team-github"] });
+			void queryClient.invalidateQueries({ queryKey: ["teams"] });
+			void queryClient.invalidateQueries({ queryKey: projectOverviewKeys.attention(projectId) });
+		},
+	});
+}
+
+/**
+ * G: read a ready item's pull request from GitHub when the drawer opens (members; at most once
+ * per 20 s on the server). The drawer polls while the read runs.
+ */
+export function useRefreshPullRequest(projectId: string, teamId: string) {
+	const queryClient = useQueryClient();
+	return useMutation({
+		mutationFn: ({ itemId }: { itemId: string }) =>
+			api.refreshTeamPullRequest(projectId, teamId, itemId),
+		meta: { suppressErrorToast: true },
+		onSuccess: (_result, { itemId }) => {
+			void queryClient.invalidateQueries({ queryKey: teamKeys.workItem(teamId, itemId) });
+		},
+	});
+}
+
+/** One changed file's diff; read only when that file is opened in the drawer. */
+export function useTeamWorkDiff(
+	projectId: string,
+	teamId: string,
+	itemId: string,
+	path: string | null,
+	enabled = true,
+) {
+	return useQuery({
+		queryKey: teamKeys.workDiff(teamId, itemId, path ?? ""),
+		queryFn: () => api.getTeamWorkDiff(projectId, teamId, itemId, path ?? ""),
+		enabled: enabled && !!projectId && !!teamId && !!itemId && !!path,
+		gcTime: TEAM_GC_TIME_MS,
+		staleTime: 30_000,
+		refetchOnWindowFocus: false,
+	});
+}
+
+/** Send a work item back to work with a reason (members; the drawer shows the failure). */
+export function useReturnWorkItem(projectId: string, teamId: string) {
+	const queryClient = useQueryClient();
+	return useMutation({
+		mutationFn: ({ itemId, reason }: { itemId: string; reason: string }) =>
+			api.returnTeamWorkItem(projectId, teamId, itemId, reason),
+		meta: { suppressErrorToast: true },
+		onSettled: () => {
+			void queryClient.invalidateQueries({ queryKey: teamKeys.summary(teamId) });
+			void queryClient.invalidateQueries({ queryKey: [...teamKeys.page(teamId), "board"] });
+			void queryClient.invalidateQueries({ queryKey: teamKeys.work(teamId) });
+			void queryClient.invalidateQueries({ queryKey: teamKeys.activity(teamId) });
+		},
+	});
+}
+
+/** Archive the team (the wrap-up's suggestion): its records stay, read-only. */
+export function useArchiveTeam(projectId: string, teamId: string) {
+	const queryClient = useQueryClient();
+	return useMutation({
+		mutationFn: () => api.archiveProjectTeam(projectId, teamId),
+		meta: { suppressErrorToast: true },
+		onSettled: () => {
+			void queryClient.invalidateQueries({ queryKey: teamKeys.team(teamId) });
+			void queryClient.invalidateQueries({ queryKey: teamKeys.summary(teamId) });
+			void queryClient.invalidateQueries({ queryKey: teamKeys.list(projectId) });
+			// The drawer's 退回 depends on the team being active.
+			void queryClient.invalidateQueries({ queryKey: teamKeys.work(teamId) });
+		},
+	});
+}
+
+/** Change the team's base branch or brief (the settings dialog). */
+export function useUpdateTeam(projectId: string, teamId: string) {
+	const queryClient = useQueryClient();
+	return useMutation({
+		mutationFn: (patch: { baseBranch?: string; brief?: string; settings?: TeamSettingsPatch }) =>
+			api.updateProjectTeam(projectId, teamId, patch),
+		meta: { suppressErrorToast: true },
+		onSuccess: (team) => {
+			queryClient.setQueryData(teamKeys.team(teamId), team);
+			// A new base branch changes every item's merge base, sizes and diffs.
+			void queryClient.invalidateQueries({ queryKey: teamKeys.work(teamId) });
 		},
 	});
 }

@@ -175,11 +175,18 @@ jobs:
         run: test -f dist/frontend/index.html
       - name: Install test system dependencies
         run: |
-          # Try independent mirrors without weakening signed metadata/package verification.
-          apt_options=(-o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15)
-          installed=false
-          for mirror in https://archive.ubuntu.com/ubuntu/ https://azure.archive.ubuntu.com/ubuntu/ https://mirrors.edge.kernel.org/ubuntu/; do
-            sudo env UBUNTU_MIRROR="$mirror" python3 - <<'PY'
+          # The runner image already ships zstd, podman, git, acl and python3: apt (and its
+          # mirrors, which are sometimes slow) runs only for what is missing.
+          missing=()
+          for tool in zstd:zstd podman:podman git:git setfacl:acl python3:python3; do
+            command -v "${tool%%:*}" >/dev/null || missing+=("${tool#*:}")
+          done
+          if ((${#missing[@]})); then
+            # Try independent mirrors without weakening signed metadata/package verification.
+            apt_options=(-o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15)
+            installed=false
+            for mirror in https://archive.ubuntu.com/ubuntu/ https://azure.archive.ubuntu.com/ubuntu/ https://mirrors.edge.kernel.org/ubuntu/; do
+              sudo env UBUNTU_MIRROR="$mirror" python3 - <<'PY'
           import os
           import re
           from pathlib import Path
@@ -187,16 +194,31 @@ jobs:
           sources = path.read_text()
           path.write_text(re.sub(r"(?m)^URIs:.*$", "URIs: " + os.environ["UBUNTU_MIRROR"], sources))
           PY
-            if sudo apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update &&
-              sudo apt-get "${apt_options[@]}" install --yes zstd podman git ripgrep acl python3; then
-              installed=true
-              break
+              if sudo apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update &&
+                sudo apt-get "${apt_options[@]}" install --yes "${missing[@]}"; then
+                installed=true
+                break
+              fi
+            done
+            if [[ "$installed" != true ]]; then
+              printf 'Unable to install test dependencies from any configured Ubuntu mirror\n' >&2
+              exit 1
             fi
-          done
-          if [[ "$installed" != true ]]; then
-            printf 'Unable to install test dependencies from any configured Ubuntu mirror\n' >&2
-            exit 1
           fi
+          # ripgrep: the pinned upstream release, verified against its published SHA-256.
+          rg_version=14.1.1
+          rg_archive="ripgrep-${rg_version}-x86_64-unknown-linux-musl"
+          rg_sha256=4cf9f2741e6c465ffdb7c26f38056a59e2a2544b51f7cc128ef28337eeae4d8e
+          for attempt in 1 2 3; do
+            curl --fail --silent --show-error --location --output "$RUNNER_TEMP/rg.tar.gz" \
+              "https://github.com/BurntSushi/ripgrep/releases/download/${rg_version}/${rg_archive}.tar.gz" &&
+              break
+            [[ "$attempt" != 3 ]] || exit 1
+            sleep 5
+          done
+          printf '%s  %s\n' "$rg_sha256" "$RUNNER_TEMP/rg.tar.gz" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/rg.tar.gz" -C "$RUNNER_TEMP" "${rg_archive}/rg"
+          sudo install -m 0755 "$RUNNER_TEMP/${rg_archive}/rg" /usr/local/bin/rg
           command -v zstd
           zstd --version
           command -v podman
@@ -213,31 +235,7 @@ jobs:
           podman pull docker.io/library/postgres:17-alpine
           podman image inspect docker.io/library/postgres:17-alpine
       - name: Install and verify pinned Chrome
-        run: |
-          bun --eval '
-            import { Browser, install } from "@puppeteer/browsers";
-            import { spawnSync } from "node:child_process";
-            import { appendFileSync } from "node:fs";
-            import { join } from "node:path";
-            const buildId = "146.0.7680.31";
-            const temp = process.env.RUNNER_TEMP;
-            const environmentFile = process.env.GITHUB_ENV;
-            if (!temp || !environmentFile) throw new Error("Chrome installation requires runner paths");
-            const { executablePath } = await install({
-              browser: Browser.CHROME,
-              buildId,
-              cacheDir: join(temp, "narrafork-ci-chrome"),
-              baseUrl: "https://storage.googleapis.com/chrome-for-testing-public",
-            });
-            const version = spawnSync(executablePath, ["--version"], {
-              encoding: "utf8", timeout: 15000, maxBuffer: 4096,
-            });
-            if (version.error || version.status !== 0) throw new Error("Chrome version command failed", { cause: version.error });
-            const expectedVersion = `Google Chrome for Testing ${buildId}`;
-            if (version.stdout.trim() !== expectedVersion) throw new Error(`Expected ${expectedVersion}; received ${version.stdout.trim()}`);
-            console.log(version.stdout.trim());
-            appendFileSync(environmentFile, `NF_TEST_CHROMIUM_PATH=${executablePath}\nPUPPETEER_EXECUTABLE_PATH=${executablePath}\n`);
-          '
+        run: bun scripts/install-ci-chrome.ts
       - name: Probe headless Chrome
         run: |
           bun --eval '
@@ -245,6 +243,7 @@ jobs:
             const browser = await puppeteer.launch({
               executablePath: process.env.PUPPETEER_EXECUTABLE_PATH,
               headless: true,
+              dumpio: true,
               args: ["--no-sandbox", "--disable-setuid-sandbox"],
               timeout: 15000,
             });
@@ -276,12 +275,19 @@ jobs:
       - name: Run repository tests
         env:
           NF_REMOTE_PRODUCTION_TEST: '1'
+          NF_CI_STAGE_DIR: ${{ github.workspace }}/artifacts
         run: >-
           bun scripts/run-ci-tests.ts --isolate --only-failures --shard=${{ matrix.shard }}/4
           --parallel=2 --timings=artifacts/ci-test-timings.json --update-timings
           --reporter=junit --reporter-outfile=artifacts/ci-tests.xml
       - name: Verify test report
         run: test -s artifacts/ci-tests.xml
+      - name: Summarize test shard failure
+        if: ${{ failure() || cancelled() }}
+        run: |
+          if ! python3 -I scripts/summarize-ci-tests.py --artifacts artifacts --shard '${{ matrix.shard }}/4' >> "$GITHUB_STEP_SUMMARY"; then
+            printf '\nTest diagnostics summary unavailable; check the shard logs and artifacts.\n' >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Upload test report
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -291,6 +297,8 @@ jobs:
             artifacts/ci-tests.xml
             artifacts/ci-test-timings.json
             artifacts/native-tests*.log
+            artifacts/native-tests*-diagnostics.jsonl
+            artifacts/ci-stage*.jsonl
           if-no-files-found: error
           retention-days: 7
 

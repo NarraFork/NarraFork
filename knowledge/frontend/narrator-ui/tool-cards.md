@@ -17,6 +17,7 @@ anchors:
   - frontend/components/narrator/subagent-output-count-store.ts
   - shared/prefer-open-tool.ts
   - shared/tool-display-duration.ts
+  - shared/team-tool-actions.ts
   - shared/tool-edit-preview.ts
   - shared/tool-parallel-groups.ts
   - shared/tool-progress.ts
@@ -40,14 +41,14 @@ keywords:
   - LeakedToolCallModal
   - DiffView
 status: draft
-verified_at: 878917e97
+verified_at: f9721f2d4d01d01efcc9daa5f9b25b3209600de5
 ---
 # 工具卡片
 
 一次工具调用在界面上的呈现：折叠行/卡片的分类与摘要、详情查看器、编辑差异、权限审批表单、提问表单，以及出错时的请求转储入口。卡片本身在消息列表里由 `vlist/measure/measure-tool-call.ts`（零 DOM 高度）和 `vlist/render/RenderToolCall.tsx`（绘制）实现，见[消息列表](message-list.md)；本节点是它们依赖的展示逻辑与对话框。
 
 ## 关键规则
-- 分类（`tool-call/tool-display.ts:getCategory`）把工具名/输入映射到 `ToolCategory`（read、file、bash、search、structure、structureEdit、webSearch、webFetch、tasks、agent、await、watch、send、ask、plan、pipeline、terminal、share、transfer、recall、skill、browser、knowledge、outline、schedule、contextAsk、workspace、generic 等）；`Shell`/`Execute` 是 `Bash` 的旧别名；`getSummary` 产出折叠行摘要。
+- 分类（`tool-call/tool-display.ts:getCategory`）把工具名/输入映射到 `ToolCategory`（read、file、bash、search、structure、structureEdit、webSearch、webFetch、tasks、agent、await、watch、send、ask、plan、pipeline、terminal、share、transfer、recall、skill、browser、knowledge、outline、schedule、contextAsk、workspace、generic 等）；`Shell`/`Execute` 是 `Bash` 的旧别名；`getSummary` 产出折叠行摘要。协调者的 `Team` 调用在 `getSummary` 里单独处理（`teamToolSummary`）：动作名取 `@shared/team-tool-actions` 的表（`narrator:teamTool.*`，经 `useVListLabels` 的 `teamTool_*` 注入，与团队模式的芯片同一张表，且必须等于动态里同一动作的事件文案，`team-conversation.test.ts` 核对两种语言），后接所指：`work.create` 的标题、按项动作的 item id、评审结论、自检的分钟数、决定的正文；被截断的输入从 `preview` 读动作。不再显示 `Team · Team`。
 - 默认展开（`measure-tool-call.ts:computeDefaultOpen`）：
   - 有待决权限、或状态 `pending`：展开。
   - 流式中：只有 `file` 类展开。
@@ -67,6 +68,7 @@ verified_at: 878917e97
   - 表单交互性强，vlist 不做零 DOM 副本，而是经 `vlist-permission-bridge` 挂真实组件。
 - 按钮条键盘规则（`PermButtonBar.tsx`）：⏎ 高亮与浏览器焦点保持在同一个按钮上；Enter 在活动条上执行高亮决策；焦点在别处自己拥有 Enter 的控件或有模态框时隐藏提示。
 - 权限规则回执只认输出里 `status` 为 `applied`/`alreadyExists`、`scope` 为 `narrator` 且带 requestId/ruleId/deviceId 的结果，字符串输出超 32000 字符直接忽略（`PermissionRuleResultNotice.tsx:readPermissionRuleReceipt`）；规则请求视图只做展示，权限以服务端冻结的提案为准（`permission-rule-request-view.ts`）。
+- `PermissionRulePolicySync` 直接消费 PanelWS 的 `pendingPermissions`，不为规则回执再调 `usePermissions`；已见 RequestPermissionRule 的 toolUseId 保留到完成回执处理，不能因 `permission_resolved` 先移除待审批行就丢失关联。仍按 receipt/requestId、实际子代理 owner 和策略变更事件失效相关规则列表（`PermissionRuleResultNotice.tsx`、`PermissionRulePolicySync.test.tsx`）。
 - 待决权限集合更新用结构共享的深比较（`pending-permissions-reconcile.ts`），整份 JSON 都参与比较，不用字段白名单。
 - 提问：`AskUserQuestionBanner`（同步提问）、`AsyncQuestionDetail`/`GlobalQuestionInbox`（异步提问与统一人工决策中心；列表只带摘要，展开行才持有表单）、`AskInPassingCard`（顺便提问）；历史回执只读（`AsyncQuestionHistoricalSnapshot`）。
 - 顺便提问的答案是独立的只读子叙述者：有 dock 时在聊天旁开面板，没有 dock（移动页、工作区预览）才导航（`ask-in-passing-open-target.ts`）。

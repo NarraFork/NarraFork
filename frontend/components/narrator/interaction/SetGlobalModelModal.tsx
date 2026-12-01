@@ -8,31 +8,35 @@ import {
 	Select,
 	Stack,
 } from "@mantine/core";
-import { useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { defaultModelOptionsFilter } from "../../../lib/model-search";
+import { useAllModels } from "../../../hooks/useModels";
 
 type ModelComboboxItem = string | { value: string; label: string };
 type ModelComboboxItemGroup = ComboboxItemGroup<ModelComboboxItem, string>;
 
 /**
  * Modal with a searchable Select to change the global default or summary model.
- * Used from the per-narrator model menu so users with many models can filter by
- * typing instead of scrolling. Excludes meta sentinels (follow-default /
- * follow-summary) to avoid self/circular references.
+ * The grouped catalog is read only while the modal is open, unless the caller
+ * passes one. Excludes meta sentinels (follow-default / follow-summary) to avoid
+ * self/circular references.
  */
 export function SetGlobalModelModal({
 	opened,
 	mode,
 	groupedModels,
-	modelOptionsFilter = defaultModelOptionsFilter,
+	modelOptionsFilter,
 	currentValue,
 	saving,
 	onClose,
 	onConfirm,
+	title,
+	confirmLabel,
+	children,
 }: {
 	opened: boolean;
 	mode: "default" | "summary" | null;
+	/** Grouped options; empty reads the catalog through `useAllModels` while open. */
 	groupedModels: ComboboxData;
 	/** From `useAllModels()`; lets the search match provider display names. */
 	modelOptionsFilter?: OptionsFilter<string>;
@@ -40,9 +44,16 @@ export function SetGlobalModelModal({
 	saving: boolean;
 	onClose: () => void;
 	onConfirm: (model: string) => void;
+	title?: ReactNode;
+	confirmLabel?: ReactNode;
+	children?: ReactNode;
 }) {
 	const { t } = useTranslation("narrator");
 	const [selected, setSelected] = useState<string | null>(null);
+	const ownCatalog = groupedModels.length === 0;
+	const catalog = useAllModels(opened && ownCatalog);
+	const sourceModels = ownCatalog ? catalog.groupedModels : groupedModels;
+	const filter = modelOptionsFilter ?? catalog.modelOptionsFilter;
 
 	// Reset the selection to the current value whenever the modal (re)opens.
 	useEffect(() => {
@@ -58,21 +69,26 @@ export function SetGlobalModelModal({
 				: mode === "summary"
 					? ["__summary__"]
 					: [];
-		if (exclude.length === 0) return groupedModels;
-		return (groupedModels as ModelComboboxItemGroup[]).filter(
+		if (exclude.length === 0) return sourceModels;
+		return (sourceModels as ModelComboboxItemGroup[]).filter(
 			(g) => !g.items?.some?.((i) => exclude.includes(typeof i === "string" ? i : i.value)),
 		);
-	}, [groupedModels, mode]);
-
-	const title = mode === "summary" ? t("editSummaryModel") : t("editDefaultModel");
+	}, [sourceModels, mode]);
 
 	return (
-		<Modal opened={opened} onClose={onClose} title={title} centered size="md">
+		<Modal
+			opened={opened}
+			onClose={onClose}
+			title={title ?? (mode === "summary" ? t("editSummaryModel") : t("editDefaultModel"))}
+			centered
+			size="md"
+		>
 			<Stack gap="md">
+				{children}
 				<Select
 					data={data}
 					searchable
-					filter={modelOptionsFilter}
+					filter={filter}
 					limit={100}
 					placeholder={t("modelFilterPlaceholder")}
 					value={selected}
@@ -89,7 +105,7 @@ export function SetGlobalModelModal({
 						disabled={!selected || saving}
 						loading={saving}
 					>
-						{t("confirm")}
+						{confirmLabel ?? t("confirm")}
 					</Button>
 				</Group>
 			</Stack>

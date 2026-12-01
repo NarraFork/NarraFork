@@ -75,6 +75,13 @@ export function stripNavigationFromLayout(layout: SerializedDockview): Serialize
 		delete panel.params.highlightMessageId;
 		delete panel.params.highlightRequestId;
 		if (panel.params.panelType === "file") delete panel.params.selection;
+		// A team work item opened from a card's 退回 asks for the reason once, not on every restore.
+		if (panel.params.panelType === "team-item") {
+			delete panel.params.returning;
+			delete panel.params.returningRequestId;
+			// The tab names the item by its title, which is content: the panel reads it again.
+			delete panel.title;
+		}
 		if (panel.params.panelType === "outline") {
 			delete panel.params.title;
 			delete panel.title;
@@ -114,6 +121,30 @@ export function removeRetiredFilemodPanels(layout: SerializedDockview): Serializ
 	const dropped = new Set(
 		Object.entries(layout.panels ?? {})
 			.filter(([, panel]) => isRetiredFilemodPanel(panel))
+			.map(([id]) => id),
+	);
+	if (dropped.size === 0) return isRestorableLayout(layout) ? layout : null;
+	const pruned = pruneDockviewLayout(layout, dropped, { allowEmptyGrid: true });
+	return isRestorableLayout(pruned) ? pruned : null;
+}
+
+/** A coordinator's team panel (`team-attention`, `team-work`, `team-activity`, `team-item`). */
+export function isTeamPanel(value: unknown): boolean {
+	if (!value || typeof value !== "object") return false;
+	const panel = value as { params?: Record<string, unknown> };
+	const type = panel.params?.panelType;
+	return typeof type === "string" && type.startsWith("team-");
+}
+
+/**
+ * A layout without its team panels, for a session that is no longer a team's coordinator (it was
+ * disbanded, or the layout is from before): the other panels keep their arrangement. Null when
+ * nothing restorable is left.
+ */
+export function removeTeamPanels(layout: SerializedDockview): SerializedDockview | null {
+	const dropped = new Set(
+		Object.entries(layout.panels ?? {})
+			.filter(([, panel]) => isTeamPanel(panel))
 			.map(([id]) => id),
 	);
 	if (dropped.size === 0) return isRestorableLayout(layout) ? layout : null;

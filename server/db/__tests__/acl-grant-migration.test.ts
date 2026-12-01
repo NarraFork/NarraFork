@@ -56,7 +56,11 @@ function aclRows(db: Database, principalId: string): AclRow[] {
  * A database migrated to just before 0127: the unified tables and the new columns
  * absent, and legacy grant rows present exactly as a live instance would hold them.
  */
+let beforeUnificationBytes: Uint8Array | undefined;
+
 async function databaseBeforeUnification(): Promise<Database> {
+	// The full replay plus fixture rows is built once; every test gets its own copy.
+	if (beforeUnificationBytes) return Database.deserialize(beforeUnificationBytes);
 	const db = new Database(":memory:");
 	await runMigrations(db);
 
@@ -131,7 +135,9 @@ async function databaseBeforeUnification(): Promise<Database> {
 		 VALUES (?,?,?,?,?,?)`,
 		["ng-write", "n-1", "user", "u-editor", "write", now],
 	);
-	return db;
+	beforeUnificationBytes = db.serialize();
+	db.close();
+	return Database.deserialize(beforeUnificationBytes);
 }
 
 describe("knowledge grants → acl_grants", () => {

@@ -26,7 +26,7 @@ keywords:
   - 浏览器授权
   - codex-websocket
 status: draft
-verified_at: 776dbf07e
+verified_at: 96749df7295d2c36556034e42b1a4eb5c338be1e
 ---
 # Codex
 
@@ -35,6 +35,7 @@ Codex 是内置来源之一（`provider.ts` 的 codex 来源），适配器为 `
 ## 关键规则
 - 配置：`useWebSocket` 缺省 true，`useWebSearch`、`useImageGeneration` 缺省 true，取自 `settings.codex`（`provider.ts` 的 codex 来源）。
 - 传输：WebSocket 传输在 `codex-websocket.ts`；`useWebSocket` 关闭时走 HTTP。
+- WebSocket 工具结果与 OpenAI Responses 共用 `expandResponsesToolResults`：先连续回答本批全部 `function_call`，再发送图片及来源标记，不维护另一套图片交错顺序（`codex-provider.ts`）。
 - 请求身份：稳定请求身份，`x-codex-window-id` 由会话 id 确定性派生，另带 `x-codex-installation-id`，不发 `turn_id`（`codex-request.ts`）。
 - 错误归类与额度故障转移的外层重试错误 `CodexRebuildHistoryRetryError` 在 `codex-errors.ts`；换账号的选择在 [凭证池与存储](../credentials.md)。
 - 图片生成失败：错误形状在 `shared/codex-image-generation-error.ts`，服务端修复动作在 `services/codex-image-generation-fix.ts`。
@@ -48,6 +49,7 @@ Codex 是内置来源之一（`provider.ts` 的 codex 来源），适配器为 `
 
 ## 改它时
 - 改 Codex WebSocket：看 `codex-websocket.test.ts`、`codex-websocket-handshake.test.ts`、`codex-websocket-recovery.test.ts`。
+- 改工具结果与图片的顺序：`codex-provider.test.ts` 与 `native-media-provider.test.ts` 守着并行输出连续和图片归因。
 - 改请求身份头：`codex-request.test.ts` 守着窗口 id 的确定性与不发 `turn_id`。
 - 改错误归类或换号重试：`codex-provider.test.ts`、`codex-provider-policy-violation.test.ts`；换账号逻辑在凭证池节点。
 - 改图片生成开关或错误：同步 `shared/codex-image-generation-error.ts` 与服务端修复，再看 `image-generation*.test.ts`。

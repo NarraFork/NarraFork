@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
+import type { QuotaSnapshot } from "@shared/quota-snapshot";
 import { clearKeyCooldown, reportKeyFault } from "../agent/pooled-provider";
 import { ApiError } from "../agent/types";
 import type { outboundFetch } from "../net/outbound-fetch";
-import { BalanceProbeRequestError } from "../provider-balance-adapters";
 import { isProviderBalanceCandidate, ProviderBalanceCache } from "../provider-balance-cache";
 import { getProviderKeyStore } from "../provider-keys";
 import type { CustomApiProviderConfig } from "../settings";
@@ -27,7 +27,7 @@ function deferred<T>() {
 	});
 	return { promise, resolve };
 }
-function fixture() {
+function fixture(store?: QuotaStore) {
 	let providers = [provider()];
 	let globalProxy: unknown = { mode: "direct" };
 	let now = 100_000;
@@ -37,6 +37,7 @@ function fixture() {
 		providers: () => providers,
 		globalProxy: () => globalProxy,
 		fetch,
+		store,
 		now: () => now,
 	});
 	return {
@@ -159,6 +160,151 @@ describe("provider balance discovery lifecycle", () => {
 		expect(next).not.toHaveProperty("expiresAt");
 	});
 
+	test("subscription periods become labelled windows and plan expiry survives snapshot restoration", async () => {
+		let stored: QuotaSnapshot | undefined;
+		const persistence = {
+			restore: () => stored,
+			save: (_id: string, _identity: string, snapshot: QuotaSnapshot) => {
+				stored = structuredClone(snapshot);
+			},
+			remove: () => {},
+			flush: async () => {},
+		};
+		const f = fixture(new QuotaStore(persistence));
+		f.respond(async () =>
+			Response.json({
+				mode: "unrestricted",
+				isValid: true,
+				unit: "USD",
+				planName: "Period plan",
+				subscription: {
+					daily_limit_usd: 10,
+					daily_usage_usd: 2,
+					weekly_limit_usd: 50,
+					weekly_usage_usd: 50,
+					monthly_limit_usd: 0,
+					monthly_usage_usd: 0,
+					weekly_window_start: "2026-10-19T00:00:00Z",
+					expires_at: "2026-11-19T00:00:00Z",
+				},
+			}),
+		);
+		await f.cache.request("relay-test");
+		const expected = {
+			plan: "Period plan",
+			expiresAt: Date.parse("2026-11-19T00:00:00Z"),
+			balances: [],
+			windows: [
+				{
+					kind: "other",
+					label: "daily",
+					usedRatio: 0.2,
+					resetsAt: null,
+					used: 2,
+					total: 10,
+					remaining: 8,
+					unit: "USD",
+				},
+				{
+					kind: "weekly",
+					label: "weekly",
+					usedRatio: 1,
+					resetsAt: null,
+					used: 50,
+					total: 50,
+					remaining: 0,
+					unit: "USD",
+				},
+			],
+		};
+		expect(f.cache.quotaSnapshot("relay-test")?.snapshot).toMatchObject(expected);
+		// Older cache/plugin versions retained unconfigured periods in raw detail.
+		const detail = stored?.detail as { balance: { amounts: unknown[] } };
+		detail.balance.amounts.push({
+			unit: "USD",
+			remaining: 0,
+			total: 0,
+			used: 0,
+			window: "monthly",
+		});
+		const restarted = fixture(new QuotaStore(persistence));
+		expect(restarted.cache.quotaSnapshot("relay-test")?.snapshot).toMatchObject(expected);
+		const restoredDetail = restarted.cache.quotaSnapshot("relay-test")?.snapshot?.detail as {
+			balance: { amounts: unknown[] };
+		};
+		expect(restoredDetail.balance.amounts.at(-1)).toEqual({
+			unit: "USD",
+			remaining: 0,
+			total: 0,
+			used: 0,
+			window: "monthly",
+		});
+		expect(restarted.cache.peek("relay-test")?.balance?.expiresAt).toBe("2026-11-19T00:00:00.000Z");
+		expect(restarted.fetch).not.toHaveBeenCalled();
+	});
+	test("period ratios fall back to remaining/total without fabricating missing limits", async () => {
+		const f = new ProviderBalanceCache({
+			providers: () => [provider()],
+			globalProxy: () => undefined,
+			engine: () => ({
+				id: "period-test",
+				probe: async () => ({
+					adapter: "sub2api",
+					root: "https://relay.example",
+					balance: {
+						scope: "subscription",
+						unlimited: false,
+						amounts: [
+							{ unit: "USD", remaining: 6, total: 10, window: "weekly" },
+							{ unit: "USD", remaining: 6, window: "monthly" },
+						],
+					},
+				}),
+				refresh: async () => {
+					throw new Error("not used");
+				},
+			}),
+		});
+		await f.request("relay-test");
+		expect(f.quotaSnapshot("relay-test")?.snapshot?.windows).toEqual([
+			{
+				kind: "weekly",
+				label: "weekly",
+				usedRatio: 0.4,
+				resetsAt: null,
+				total: 10,
+				remaining: 6,
+				unit: "USD",
+			},
+			{
+				kind: "monthly",
+				label: "monthly",
+				usedRatio: null,
+				resetsAt: null,
+				remaining: 6,
+				unit: "USD",
+			},
+		]);
+		expect(f.quotaSnapshot("relay-test")?.snapshot).not.toHaveProperty("expiresAt");
+		expect(f.quotaSnapshot("relay-test")?.snapshot?.balances).toEqual([]);
+	});
+	test("unlimited plans without finite periods retain their unlimited balance", async () => {
+		const f = fixture();
+		f.respond(async () =>
+			Response.json({
+				mode: "unrestricted",
+				isValid: true,
+				unit: "USD",
+				planName: "Unlimited",
+				remaining: -1,
+			}),
+		);
+		await f.cache.request("relay-test");
+		expect(f.cache.quotaSnapshot("relay-test")?.snapshot).toMatchObject({
+			windows: [],
+			balances: [{ unit: "", remaining: null, unlimited: true }],
+		});
+	});
 	test("transient discovery failures are safe and do not poll automatically", async () => {
 		const f = fixture();
 		f.respond(async () => {
@@ -482,111 +628,6 @@ describe("site-account credit failures", () => {
 		const after = f.cache.peek("relay-test");
 		expect(after?.generation).not.toBe(before?.generation);
 		expect(after?.balance).toBeNull();
-	});
-});
-
-describe("capability plugin gating", () => {
-	/**
-	 * The plugin owns quota querying, so a disabled plugin has to be observable: the snapshot
-	 * reports `plugin_not_enabled` and the previously cached allowance is dropped, exactly like
-	 * any other deterministic failure.
-	 */
-	function gatedFixture() {
-		let enabled = false;
-		let now = 100_000;
-		let engineCalls = 0;
-		const persistence = {
-			restore: mock(() => undefined as never),
-			save: mock(() => {}),
-			remove: mock(() => {}),
-			flush: mock(async () => {}),
-		};
-		const cache = new ProviderBalanceCache({
-			providers: () => [provider()],
-			globalProxy: () => undefined,
-			now: () => now,
-			store: new QuotaStore(persistence),
-			engine: () => ({
-				id: "test-connector",
-				probe: async () => {
-					engineCalls++;
-					if (!enabled) throw new BalanceProbeRequestError("plugin_disabled");
-					return {
-						adapter: "sub2api",
-						root: "https://relay.example",
-						balance: {
-							scope: "wallet",
-							unlimited: false,
-							amounts: [{ unit: "USD", remaining: 7 }],
-						},
-					};
-				},
-				refresh: async () => {
-					engineCalls++;
-					if (!enabled) throw new BalanceProbeRequestError("plugin_disabled");
-					return { scope: "wallet", unlimited: false, amounts: [{ unit: "USD", remaining: 7 }] };
-				},
-			}),
-		});
-		return {
-			cache,
-			persistence,
-			engineCalls: () => engineCalls,
-			setEnabled: (value: boolean) => {
-				enabled = value;
-			},
-			advance: (delta: number) => {
-				now += delta;
-			},
-		};
-	}
-
-	test("a disabled plugin is reported instead of being answered by the bundled adapters", async () => {
-		const f = gatedFixture();
-
-		const snapshot = await f.cache.request("relay-test");
-
-		expect(snapshot).toMatchObject({ status: "error", error: "plugin_not_enabled", balance: null });
-		// Deterministic: no value may survive behind the disabled state.
-		expect(f.persistence.remove).toHaveBeenCalledWith("relay-test");
-	});
-
-	test("a value cached while enabled is withdrawn once the plugin is disabled", async () => {
-		const f = gatedFixture();
-		f.setEnabled(true);
-		await f.cache.request("relay-test");
-		expect(f.cache.peek("relay-test")).toMatchObject({ status: "supported" });
-
-		f.setEnabled(false);
-		f.advance(60_000);
-		await f.cache.request("relay-test", "refresh");
-
-		expect(f.cache.peek("relay-test")).toMatchObject({
-			status: "error",
-			error: "plugin_not_enabled",
-			balance: null,
-		});
-	});
-
-	test("re-enabling the plugin restores the value on the next read", async () => {
-		const f = gatedFixture();
-		await f.cache.request("relay-test");
-		expect(f.cache.peek("relay-test")?.error).toBe("plugin_not_enabled");
-
-		f.setEnabled(true);
-		// Inside the stale window reads are served from the snapshot without touching the
-		// engine; the recovery attempt happens on the first read past it.
-		f.cache.read("relay-test");
-		expect(f.engineCalls()).toBe(1);
-		f.advance(60_000);
-		f.cache.read("relay-test");
-		await new Promise<void>((resolve) => setTimeout(resolve, 10));
-
-		expect(f.cache.peek("relay-test")).toMatchObject({
-			status: "supported",
-			error: null,
-		});
-		expect(f.cache.peek("relay-test")?.balance?.amounts[0]?.remaining).toBe(7);
 	});
 });
 

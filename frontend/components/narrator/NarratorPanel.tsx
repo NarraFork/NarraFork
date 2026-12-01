@@ -2,6 +2,7 @@ import { useMobileViewport } from "@frontend/hooks/useMobileViewport";
 import { REMOTE_BUILD } from "@frontend/lib/build-target";
 import { formatCompactNumber } from "@frontend/lib/compact-number";
 import { narratorColumnPlaceholderStyle } from "@frontend/lib/narrator-content-column";
+import { teamUpgradeLocation } from "@frontend/lib/team-session-link";
 import {
 	ActionIcon,
 	Badge,
@@ -42,20 +43,17 @@ import {
 	IconX,
 } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { resolveSwipeAnchorOffScreen } from "../../hooks/scroll-parent";
 import { useCurrentUser } from "../../hooks/useAuth";
-import { useChatUnread, useNarratorChatRoom } from "../../hooks/useChat";
-import { useDeepSeekBalance } from "../../hooks/useDeepSeekBalance";
 import { useFirstScreenActivity } from "../../hooks/useFirstScreenActivity";
 import { useGitWorkspace } from "../../hooks/useGit";
 import { useLocalPref } from "../../hooks/useLocalPref";
 import { useLodIndicatorTrigger } from "../../hooks/useLodIndicatorTrigger";
 import { useMobileDrawerHistory } from "../../hooks/useMobileDrawerHistory";
-import { useActualResolvedModelCard } from "../../hooks/useModelCatalog";
-import { useAllModels } from "../../hooks/useModels";
+import { useRuntimeModel } from "../../hooks/useModelCatalog";
 import {
 	useArchiveNarrator,
 	useCreateNarrator,
@@ -74,8 +72,9 @@ import {
 	useUpdateRelaxedPlan,
 	useUpdateSubagentConclusion,
 } from "../../hooks/useNarrator";
+import { useNarratorExecutionDevices } from "../../hooks/useNarratorExecutionDevices";
 import { readOpeningLod, useNarratorLod } from "../../hooks/useNarratorLod";
-import { useOpencodeUsage } from "../../hooks/useOpencodeUsage";
+import { useNarratorUiSummary } from "../../hooks/useNarratorUiSummary";
 import { useOpenOutlineSpace, useOutlineEnabled } from "../../hooks/useOutline";
 import {
 	useNarratorBrowserSessionsCapability,
@@ -86,10 +85,13 @@ import {
 	useNarratorRollbackEditRegenerateCapability,
 	useNarratorSubagentsCapability,
 } from "../../hooks/usePlatform";
-import { useProviderBalance } from "../../hooks/useProviderBalance";
+import {
+	selectQuotaEntries,
+	useCommandCodeCliQuota,
+	useQuotaSnapshots,
+} from "../../hooks/useQuotaSnapshots";
+import { RUNTIME_SETTINGS_QUERY_KEY, useRuntimeSettings } from "../../hooks/useRuntimeSettings";
 import { useNarratorCurrentTask } from "../../hooks/useTaskBoard";
-import { useCanOpenTerminals, useNarratorTerminals } from "../../hooks/useTerminals";
-import { useTokenDanceBalance } from "../../hooks/useTokenDanceBalance";
 import { useUpdateUserPreferences, useUserPreferences } from "../../hooks/useUserPreferences";
 import {
 	currentWorkspaceContext,
@@ -116,7 +118,6 @@ import {
 	useOutlineOpener,
 } from "../../lib/outline-opener";
 import type { OutlinePanelState } from "../../lib/outline-panel";
-import { formatProviderBalance } from "../../lib/provider-balance-format";
 import {
 	formatRevertFailure,
 	formatRevertSuccessWarning,
@@ -138,6 +139,8 @@ import { MobileNavButton } from "../nav/MobileNavButton";
 import { buildPluginDockPanelOpenRequest } from "../plugins/PluginContributionPicker";
 import { usePluginUiSurface } from "../plugins/PluginUiSurfaceContext";
 import { NarratorProjectSettingsModal } from "../project/NarratorProjectSettings";
+import { canOfferTeamUpgrade } from "../teams/team-upgrade-eligibility";
+import { UpgradeToTeamModal } from "../teams/UpgradeToTeamModal";
 import {
 	BackgroundTasksDrawerHost,
 	useBackgroundTasksButton,
@@ -161,6 +164,13 @@ import { showHeaderLeadingChrome } from "./header/header-leading-chrome";
 import { HEADER_LEADING_GAP_PX, headerTitleLayoutWidth } from "./header/header-title-width";
 import { NarratorHeaderLayout } from "./header/NarratorHeaderLayout";
 import { NarratorPanelHeaderTitle } from "./header/NarratorPanelHeaderTitle";
+import {
+	NarratorTeamBadge,
+	type NarratorTeamBadgeActions,
+	NarratorTeamMenuLabel,
+	TeamOverviewDrawer,
+	useNarratorTeamBadge,
+} from "./header/NarratorTeamBadge";
 import { buildBottomToolbarActions } from "./header/NarratorToolbarItem";
 import {
 	getNarratorStatusBarDisplay,
@@ -187,7 +197,7 @@ import { useMessageRevertConfirm } from "./interaction/use-message-revert-confir
 import { useNarratorForkActions } from "./interaction/use-narrator-fork-actions";
 import { useNarratorSend } from "./interaction/use-narrator-send";
 import { usePermissionFocusNav } from "./interaction/use-permission-focus-nav";
-import { capabilityModelReference, useResolvedModel } from "./interaction/use-resolved-model";
+import { runtimeSummaryToResolvedModel } from "./interaction/use-resolved-model";
 import { useSubagentSessionOpener } from "./interaction/use-subagent-session-opener";
 import { LodSwitchToast } from "./lod/LodSwitchToast";
 import { type RenderLod, RenderLodCtx } from "./lod/RenderLodCtx";
@@ -200,13 +210,7 @@ import type { MessageListHandle, MessageListTailMeta } from "./message/message-l
 // TEMPORARY: streaming harness activity flag (see ./mock/README-REMOVAL.md).
 // Store-only import — the panel component itself is lazy-loaded by the dock.
 import { useMockStreamActive } from "./mock/mock-stream-store";
-import { commandCodeQuotaView } from "./model/commandcode-quota-format";
-import { customApiBalanceDisplayFor, usageSourceFor } from "./model/custom-api-usage-source";
-import { formatDeepSeekBalance, isDeepSeekProviderBaseUrl } from "./model/deepseek-balance-format";
-import { buildKimiQuotaView, isKimiProviderBaseUrl } from "./model/kimi-usage-format";
 import { NugRechargeDialog } from "./model/NugRechargeDialog";
-import { isOpencodeProviderBaseUrl } from "./model/opencode-usage-format";
-import { tokenDanceQuotaView } from "./model/tokendance-quota-format";
 import { useModelMenuRefreshProps } from "./model/use-model-menu-refresh-props";
 import { useNarratorQuota } from "./model/use-narrator-quota";
 import { useNugQuota } from "./model/use-nug-quota";
@@ -320,6 +324,7 @@ function NarratorPanelBody({
 	onToggleSpecPanel,
 }: Omit<NarratorPanelProps, "compact">) {
 	const navigate = useNavigate();
+	const router = useRouter();
 	const fileDrawerVisible = useNarratorPanelVisible();
 	const { data: fetchedNarrator } = useNarrator(narratorId);
 	const preloadStateRef = useRef({ narratorId, detailReady: !!fetchedNarrator });
@@ -416,17 +421,34 @@ function NarratorPanelBody({
 	const relaxedPlanMutation = useUpdateRelaxedPlan();
 	const reflectionOverridesMutation = useUpdateReflectionOverrides();
 	const modelMutation = useUpdateModel();
-	const {
-		visibleWithDefault: allModels,
-		groupedModels,
-		modelOptionsFilter,
-		defaultModelValue,
-		summaryModelValue,
-		settingsData,
-		aggregations,
-		providerLabels,
-		nugProviderIdByPrefix,
-	} = useAllModels();
+	const { data: settingsData } = useRuntimeSettings();
+	const defaultModelValue = settingsData?.agent.defaultModel ?? "";
+	const summaryModelValue = settingsData?.agent.summaryModel;
+	const { data: modelSummary } = useRuntimeModel({
+		model: narrator ? narrator.model?.trim() || "__default__" : undefined,
+		narratorId,
+		summary: narrator?.modelSummary,
+		revision: settingsData ? String(settingsData.revision) : undefined,
+	});
+	const { resolvedModel, resolvedProvider, resolvedBareModel, resolvedModelOption } =
+		runtimeSummaryToResolvedModel(modelSummary);
+	const allModels = useMemo(
+		() => (resolvedModelOption ? [resolvedModelOption] : []),
+		[resolvedModelOption],
+	);
+	const aggregations = useMemo(() => [], []);
+	const providerLabels = useMemo(
+		() =>
+			modelSummary?.provider ? { [modelSummary.provider.prefix]: modelSummary.provider.name } : {},
+		[modelSummary?.provider],
+	);
+	const nugProviderIdByPrefix = useMemo(
+		() =>
+			modelSummary?.provider?.quotaKind === "nug"
+				? { [modelSummary.provider.prefix]: modelSummary.provider.id }
+				: {},
+		[modelSummary?.provider],
+	);
 	const { data: currentUser } = useCurrentUser();
 	const { data: workspaceContext } = useWorkspaceContext(narratorId);
 	const currentUserId = currentUser?.id ? String(currentUser.id) : null;
@@ -455,7 +477,6 @@ function NarratorPanelBody({
 	);
 	const { t, i18n } = useTranslation("narrator");
 	const { t: tc } = useTranslation("common");
-	const { t: balanceT } = useTranslation("settings");
 	const narratorPermissionsCapability = useNarratorPermissionsCapability();
 	const availablePermissionModes = narratorPermissionsCapability.supported
 		? narratorPermissionsCapability.modes
@@ -493,34 +514,14 @@ function NarratorPanelBody({
 	const browserSessionsCapability = useNarratorBrowserSessionsCapability();
 	const confirm = useConfirmDialog();
 	const { t: tt } = useTranslation("terminal");
-	/*
-	 * Unread count for the discussion-room toolbar entry.
-	 *
-	 * Deliberately NOT gated on `dock` any more. It used to be, on the premise that
-	 * a dock surface is "the only surface with a panel to open" — that premise is no
-	 * longer true (MobileToolPanelHost opens the room in a Drawer), and leaving the
-	 * gate would have made the mobile badge silently read zero: the room would never
-	 * resolve, so `byRoom[...]` would have nothing to look up and the entry would
-	 * claim there was nothing to read.
-	 *
-	 * Still skipped for workspace previews, which stay lightweight and offer no
-	 * tool entries at all.
-	 */
-	const userChatRoomQuery = useNarratorChatRoom(
+	// The badge never resolves/creates a room or reads every room's unread count.
+	const uiSummaryQuery = useNarratorUiSummary(
 		narratorId,
 		!isWorkspacePreview && firstScreenActivity,
 	);
-	const chatUnreadQuery = useChatUnread(firstScreenActivity);
-	const userChatRoomId = userChatRoomQuery.data?.id;
-	const userChatUnread = userChatRoomId ? (chatUnreadQuery.data?.byRoom[userChatRoomId] ?? 0) : 0;
+	const userChatUnread = uiSummaryQuery.data?.discussion.unread ?? 0;
 	const qc = useQueryClient();
-	const executionDevicesQuery = useQuery({
-		queryKey: ["narratorExecutionDevices", narratorId],
-		queryFn: () => api.getNarratorExecutionDevices(narratorId),
-		enabled: !REMOTE_BUILD && !isWorkspacePreview,
-		// 设备列表变化缓慢, 60s 轮询足够
-		refetchInterval: 60_000,
-	});
+	const executionDevicesQuery = useNarratorExecutionDevices(narratorId, !isWorkspacePreview);
 	// A device with no recorded directory refuses the switch; that is a prompt, not a
 	// failure, so it opens the directory dialog instead of a red toast. The dialog is
 	// mounted here (outside the header and overflow menus) so both entry points share it.
@@ -538,9 +539,12 @@ function NarratorPanelBody({
 		notifications.show({ color: "red", message: error.message });
 	});
 	const updateSettingsMutation = useMutation({
-		mutationFn: api.updateSettings,
-		onSuccess: (data) => {
-			qc.setQueryData(["settings"], data);
+		mutationFn: api.updateRuntimeSettings,
+		onSuccess: () => {
+			void qc.invalidateQueries({ queryKey: ["settings"] });
+			void qc.invalidateQueries({ queryKey: RUNTIME_SETTINGS_QUERY_KEY });
+			void qc.invalidateQueries({ queryKey: ["model-catalog", "runtime"] });
+			void qc.invalidateQueries({ queryKey: ["model-catalog", "options"] });
 			// Only invalidate contextThresholds — settings cache is already
 			// updated via setQueryData above, no need to trigger a refetch.
 			qc.invalidateQueries({ queryKey: ["contextThresholds"] });
@@ -657,179 +661,56 @@ function NarratorPanelBody({
 	// menu button: phones have no header row of their own.
 	const showMobileNav = !REMOTE_BUILD && ownsHorizontalSafeArea && isMobileViewport;
 
-	// Resolve the effective model: when following default, use the actual default
-	// model value; when using a model aggregation, resolve to a representative
-	// concrete member so capability/context-window lookups work (the backend
-	// resolves the actual member at request time). A follow-parent subagent
-	// resolves through its server-reported inheritance instead of the raw
-	// `__parent__` sentinel, which no capability lookup can parse.
-	// Only the model *resolution* stays in the panel: resolvedModel feeds the NUG
-	// quota, Kimi usage and context-threshold queries and the WS state below. The
-	// reasoning/codex/fast-mode/permission control derivations moved down into the
-	// status bar (see useStatusBarProps), which is where they are consumed.
-	const { resolvedModel, resolvedProvider, resolvedBareModel, resolvedModelOption } =
-		useResolvedModel(
-			capabilityModelReference(
-				narrator?.model,
-				narrator?.modelInheritance?.model,
-				narrator?.runtimeModel,
-			),
-			defaultModelValue,
-			aggregations,
-			allModels,
-		);
-	// The catalog card a request for this model resolves to; feeds the reasoning tiers.
-	const { data: modelCard } = useActualResolvedModelCard(resolvedModel || undefined);
+	// The authorized runtime summary above owns the concrete provider and capabilities.
 
 	// Fetch context thresholds for the current model (used as fallback when WS hasn't pushed yet)
 	const { data: modelThresholds } = useQuery({
 		queryKey: ["contextThresholds", resolvedBareModel, resolvedProvider],
 		queryFn: () => api.getContextThresholds(resolvedBareModel, resolvedProvider),
+		enabled: !!narrator && !!modelSummary?.concreteValue && !!resolvedProvider,
 		staleTime: 5 * 60 * 1000,
 		placeholderData: DEFAULT_CONTEXT_THRESHOLDS.standard,
 	});
 
-	// NUG quota data layer (provider config + quota queries + cache writeback +
-	// derived provider info). Kept lifted here because the derived info feeds the
-	// shared `useNarratorPanelWS` below and the payment-required recharge logic.
-	const nugProviderInfo = useNugQuota(
-		resolvedModel,
-		settingsData?.nugProviders,
-		firstScreenActivity,
+	// NUG uses one cached-only group read tied to the authorized runtime generation.
+	const currentRuntimeProvider = modelSummary?.provider;
+	const nugProviderSettings = useMemo(
+		() => (currentRuntimeProvider?.quotaKind === "nug" ? [currentRuntimeProvider] : undefined),
+		[currentRuntimeProvider],
 	);
-	const tokenDanceConnection = settingsData?.tokendance;
-	const tokenDanceGeneration =
-		resolvedModel?.startsWith("tokendance:") &&
-		tokenDanceConnection?.connected &&
-		!tokenDanceConnection.disabled &&
-		Number.isSafeInteger(tokenDanceConnection.generation)
-			? (tokenDanceConnection.generation as number)
-			: undefined;
-	const tokenDanceBalanceQuery = useTokenDanceBalance(tokenDanceGeneration);
-	const tokenDanceQuota = tokenDanceQuotaView(
-		tokenDanceBalanceQuery.data,
-		tokenDanceGeneration,
-		currentUser?.role === "admin",
-		t,
+	const nugProviderInfo = useNugQuota(resolvedModel, nugProviderSettings, firstScreenActivity);
+	const { data: quotaSnapshots } = useQuotaSnapshots(
+		firstScreenActivity &&
+			!!modelSummary?.concreteValue &&
+			currentRuntimeProvider?.quotaKind !== "nug",
 	);
-
-	// Command Code 额度：仅在当前模型走 commandcode 前缀时启用，避免无谓的接口调用。
-	const commandCodeEnabled = !!resolvedModel?.startsWith("CommandCode:");
-	const commandCodeUsageQuery = useQuery({
-		queryKey: ["commandcode", "usage"],
-		queryFn: () => api.commandCodeUsage(),
-		enabled: !REMOTE_BUILD && commandCodeEnabled,
-		refetchInterval: commandCodeEnabled ? 60_000 : false,
-	});
-	const commandCodeQuota = commandCodeQuotaView(commandCodeUsageQuery.data, commandCodeEnabled, t);
-
-	// Kimi (kimi.com / kimi.ai) usage quotas — server keeps one global cache per
-	// provider; GET triggers a stale-while-revalidate refresh upstream. The query
-	// stays disabled unless the current narrator's provider is a Kimi provider,
-	// so nothing polls while Kimi is not in use.
-	const currentKimiProviderId = useMemo(() => {
+	// CLI-only accounts have no reusable server cache. Only this active consumer may
+	// request the one-shot read; ordinary snapshot readers never start CLI work.
+	useCommandCodeCliQuota(firstScreenActivity && resolvedModel?.split(":")[0] === "CommandCode");
+	const currentQuotaEntries = useMemo(() => {
+		if (currentRuntimeProvider?.quotaKind === "nug") return nugProviderInfo?.entries ?? [];
 		const prefix = resolvedModel?.split(":")[0];
-		if (!prefix) return null;
-		const cfg = (
-			(settingsData?.customApiProviders ?? []) as Array<{
-				id: string;
-				prefix?: string;
-				baseUrl?: string;
-				disabled?: boolean;
-			}>
-		).find((p) => p.prefix === prefix);
-		return cfg && !cfg.disabled && isKimiProviderBaseUrl(cfg.baseUrl) ? cfg.id : null;
-	}, [resolvedModel, settingsData?.customApiProviders]);
-	const { data: kimiUsagesData } = useQuery({
-		queryKey: ["kimi", "usages"],
-		queryFn: api.kimiGetUsages,
-		enabled: !REMOTE_BUILD && currentKimiProviderId != null && firstScreenActivity,
-		staleTime: 30_000,
-		refetchInterval: 60_000,
-	});
-
-	// OpenCode Go plan allowance — same per-provider server cache, but keyed by a
-	// generation token so an allowance fetched for a replaced account is never shown.
-	// The current window lives in the status bar; weekly/monthly are in the popover.
-	const currentOpencodeProviderId = useMemo(() => {
-		const prefix = resolvedModel?.split(":")[0];
-		if (!prefix) return null;
-		const cfg = (
-			(settingsData?.customApiProviders ?? []) as Array<{
-				id: string;
-				prefix?: string;
-				baseUrl?: string;
-				disabled?: boolean;
-			}>
-		).find((p) => p.prefix === prefix);
-		return cfg && !cfg.disabled && isOpencodeProviderBaseUrl(cfg.baseUrl) ? cfg.id : null;
-	}, [resolvedModel, settingsData?.customApiProviders]);
-	const opencodeGeneration = currentOpencodeProviderId
-		? settingsData?.opencodeUsageGenerations?.[currentOpencodeProviderId]
-		: undefined;
-	const opencodeUsageQuery = useOpencodeUsage(
-		currentOpencodeProviderId,
-		typeof opencodeGeneration === "string" ? opencodeGeneration : undefined,
-		firstScreenActivity,
-	);
-
-	// DeepSeek platform balance — the same per-provider cache shape, keyed by its own
-	// generation so a balance fetched for a replaced account is never shown.
-	const currentDeepSeekProviderId = useMemo(() => {
-		const prefix = resolvedModel?.split(":")[0];
-		if (!prefix) return null;
-		const cfg = (
-			(settingsData?.customApiProviders ?? []) as Array<{
-				id: string;
-				prefix?: string;
-				baseUrl?: string;
-				disabled?: boolean;
-			}>
-		).find((p) => p.prefix === prefix);
-		return cfg && !cfg.disabled && isDeepSeekProviderBaseUrl(cfg.baseUrl) ? cfg.id : null;
-	}, [resolvedModel, settingsData?.customApiProviders]);
-	const deepseekGeneration = currentDeepSeekProviderId
-		? settingsData?.deepseekBalanceGenerations?.[currentDeepSeekProviderId]
-		: undefined;
-	const deepseekBalancesQuery = useDeepSeekBalance(
-		currentDeepSeekProviderId,
-		typeof deepseekGeneration === "string" ? deepseekGeneration : undefined,
-		firstScreenActivity,
-	);
-
-	const currentBalanceProviderId = useMemo(() => {
-		const prefix = resolvedModel?.split(":")[0];
-		if (!prefix) return null;
-		const cfg = (settingsData?.customApiProviders ?? []).find(
-			(p: { id: string; prefix?: string; disabled?: boolean }) =>
-				p.prefix === prefix && !p.disabled,
+		if (!prefix) return [];
+		return selectQuotaEntries(quotaSnapshots?.entries ?? []).filter(
+			(entry) => entry.prefix === prefix && entry.supported !== false,
 		);
-		return cfg && typeof settingsData?.providerBalanceGenerations?.[cfg.id] === "string"
-			? (cfg.id as string)
-			: null;
-	}, [resolvedModel, settingsData?.customApiProviders, settingsData?.providerBalanceGenerations]);
-	const balanceGeneration = currentBalanceProviderId
-		? settingsData?.providerBalanceGenerations?.[currentBalanceProviderId]
-		: undefined;
-	const providerBalanceQuery = useProviderBalance(
-		currentBalanceProviderId,
-		typeof balanceGeneration === "string" ? balanceGeneration : undefined,
-		firstScreenActivity,
+	}, [resolvedModel, quotaSnapshots, currentRuntimeProvider, nugProviderInfo]);
+	const nugQuotaSnapshot = currentQuotaEntries.find(
+		(entry) => entry.groupId === nugProviderInfo?.providerId,
+	)?.snapshot;
+	const tokenDanceRechargeEnabled = Boolean(
+		!REMOTE_BUILD &&
+			currentRuntimeProvider?.quotaKind === "tokendance" &&
+			typeof currentRuntimeProvider.generation === "number" &&
+			currentUser?.role === "admin",
 	);
-	const { pushedQuota, subscriptionSnapshot: sub2ApiSubscriptionSnapshot } =
-		customApiBalanceDisplayFor({
-			providerId: currentBalanceProviderId,
-			pushedQuotas: settingsData?.customApiQuotas,
-			snapshot: providerBalanceQuery.data,
-		});
+	const tokenDanceRemaining = currentQuotaEntries[0]?.snapshot?.balances[0]?.remaining;
+	const tokenDanceBalanceKnown =
+		typeof tokenDanceRemaining === "number" && Number.isFinite(tokenDanceRemaining);
 
-	// Active terminal count for badge indicator
-	const { data: narratorTerminals } = useNarratorTerminals(narratorId);
-	const canOpenTerminals = useCanOpenTerminals(narratorId);
-	const activeTerminalCount = useMemo(
-		() => narratorTerminals?.filter((t) => t.status === "running").length ?? 0,
-		[narratorTerminals],
-	);
+	// Shared with the route and terminal access gate.
+	const canOpenTerminals = uiSummaryQuery.isError ? undefined : uiSummaryQuery.data?.canWrite;
+	const activeTerminalCount = uiSummaryQuery.data?.activeTerminalCount ?? 0;
 
 	// --- Message operations ---
 	const setUnreadCountRef = useRef<React.Dispatch<React.SetStateAction<number>>>(undefined);
@@ -1237,81 +1118,6 @@ function NarratorPanelBody({
 		// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
 	}, [(narrator as any)?.substatus]);
 
-	// Resolve custom API provider info for initial generic quota balance
-	const customApiProviderInfo = useMemo(() => {
-		const prefix = resolvedModel?.split(":")[0];
-		if (!prefix) return null;
-		const customApiProviders: Array<{ id: string; prefix?: string }> =
-			settingsData?.customApiProviders ?? [];
-		const cfg = customApiProviders.find((p) => p.prefix === prefix);
-		if (!cfg) return null;
-		if (cfg.id === currentDeepSeekProviderId) {
-			return {
-				providerId: cfg.id,
-				...formatDeepSeekBalance(deepseekBalancesQuery.data, t, deepseekBalancesQuery.isError),
-			};
-		}
-		// Each cached source is gated on the id it is CURRENTLY configured for: React Query
-		// keeps a disabled query's last data, so a provider edited from a Kimi endpoint to a
-		// Go one would otherwise fall through to the previous account's Kimi allowance.
-		const usageSource = usageSourceFor({
-			providerId: cfg.id,
-			opencodeProviderId: currentOpencodeProviderId,
-			kimiProviderId: currentKimiProviderId,
-		});
-		// OpenCode Go has its own structured indicator (`OpencodeQuotaIndicator`,
-		// fed from `opencodeUsageQuery` below), so it contributes nothing to the
-		// generic text-balance slot — showing both would duplicate the 5h figure.
-		if (usageSource === "opencode") {
-			return { providerId: cfg.id, quotaBalance: null, detailedQuotaBalance: null };
-		}
-		// Kimi likewise has its own progress-bar indicator (`kimiQuotaView` below).
-		if (usageSource === "kimi") {
-			return { providerId: cfg.id, quotaBalance: null, detailedQuotaBalance: null };
-		}
-		if (cfg.id === currentBalanceProviderId && pushedQuota) {
-			return { providerId: cfg.id, ...pushedQuota };
-		}
-		if (cfg.id === currentBalanceProviderId && sub2ApiSubscriptionSnapshot) {
-			// The shared window panel owns subscription amounts, including unknown/stale
-			// placeholders. Do not duplicate them in the generic balance text slot.
-			return { providerId: cfg.id, quotaBalance: null, detailedQuotaBalance: null };
-		}
-		if (cfg.id === currentBalanceProviderId && providerBalanceQuery.data?.balance) {
-			return {
-				providerId: cfg.id,
-				...formatProviderBalance(providerBalanceQuery.data, balanceT, providerBalanceQuery.isError),
-			};
-		}
-		const quotas = settingsData?.customApiQuotas as
-			| Record<string, { quotaBalance: string | null; detailedQuotaBalance?: string | null }>
-			| undefined;
-		const quota = quotas?.[cfg.id];
-		const rawDetailedQuotaBalance = quota?.detailedQuotaBalance;
-		const detailedQuotaBalance = rawDetailedQuotaBalance?.trim() ? rawDetailedQuotaBalance : null;
-		return {
-			providerId: cfg.id,
-			quotaBalance: quota?.quotaBalance ?? null,
-			detailedQuotaBalance,
-		};
-	}, [
-		resolvedModel,
-		settingsData?.customApiProviders,
-		settingsData?.customApiQuotas,
-		currentKimiProviderId,
-		currentOpencodeProviderId,
-		currentDeepSeekProviderId,
-		deepseekBalancesQuery.data,
-		deepseekBalancesQuery.isError,
-		currentBalanceProviderId,
-		pushedQuota,
-		sub2ApiSubscriptionSnapshot,
-		providerBalanceQuery.data,
-		providerBalanceQuery.isError,
-		balanceT,
-		t,
-	]);
-
 	const wsState = useNarratorPanelWS({
 		narratorId,
 		narratorStatus: narrator?.status,
@@ -1320,12 +1126,21 @@ function NarratorPanelBody({
 		isAtBottomRef,
 		isSubagent,
 		narratorSubstatus,
-		initialQuotaBalance: customApiProviderInfo?.quotaBalance ?? nugProviderInfo?.quotaBalance,
-		initialDetailedQuotaBalance:
-			customApiProviderInfo?.detailedQuotaBalance ?? nugProviderInfo?.detailedQuotaBalance,
-		customApiProviderId: customApiProviderInfo?.providerId,
-		nugProviderId: nugProviderInfo?.providerId,
-		quotaProviderKey: customApiProviderInfo?.providerId ?? nugProviderInfo?.providerId,
+		quotaReadScope:
+			currentRuntimeProvider?.quotaKind === "nug"
+				? {
+						groupId: currentRuntimeProvider.id,
+						cachedOnly: true,
+						expectedGeneration: currentRuntimeProvider.generation,
+					}
+				: undefined,
+		quotaProviderKey: currentRuntimeProvider
+			? JSON.stringify([
+					currentRuntimeProvider.id,
+					currentRuntimeProvider.quotaKind,
+					currentRuntimeProvider.generation ?? null,
+				])
+			: undefined,
 		onDraftChanged: forwardDraftChanged,
 		onDraftMeta: forwardDraftMeta,
 		onQueuedNewNarratorCreated: (newNarratorId) => {
@@ -1363,8 +1178,6 @@ function NarratorPanelBody({
 		activeCompactStart,
 		compactProgress,
 		compactFailure,
-		quotaBalance,
-		detailedQuotaBalance,
 		retryInfo,
 		quotaWaitInfo,
 		paymentRequired,
@@ -1376,11 +1189,9 @@ function NarratorPanelBody({
 		viewers,
 	} = wsState;
 	setUnreadCountRef.current = setUnreadCount;
-	// Quota display + NUG recharge derivations (flags, dialog disclosure, and the
+	// NUG recharge derivations (flags, dialog disclosure, and the
 	// payment-required reconstruction / auto-open effects) live in useNarratorQuota.
 	const {
-		quotaDetailsText,
-		hasQuotaDetailsPopover,
 		shouldShowNugRechargeButton,
 		shouldShowNugRechargeInQuotaDetails,
 		nugRechargeOpened,
@@ -1388,8 +1199,7 @@ function NarratorPanelBody({
 		closeNugRecharge,
 	} = useNarratorQuota({
 		nugProviderInfo,
-		quotaBalance,
-		detailedQuotaBalance,
+		snapshot: nugQuotaSnapshot,
 		paymentRequired,
 		setPaymentRequired,
 		narratorSubstatus,
@@ -1611,7 +1421,7 @@ function NarratorPanelBody({
 	// Terminal toggle: dock context takes precedence over onToggleTerminal.
 	// Hidden from read-only viewers: opening a terminal needs write access.
 	const terminalToolAvailable =
-		!REMOTE_BUILD && (!!dock || !!onToggleTerminal) && canOpenTerminals !== false;
+		!REMOTE_BUILD && (!!dock || !!onToggleTerminal) && canOpenTerminals === true;
 	const terminalToolOpened = dock ? dock.openToolTypes.has("terminal") : (terminalOpen ?? false);
 	const toggleTerminalTool = useCallback(() => {
 		if (dock) dock.toggleToolPanel("terminal");
@@ -2079,8 +1889,66 @@ function NarratorPanelBody({
 	 * is just a directory of links, which is noise in the toolbar menu.
 	 */
 	const compatibilityProjectId = workspaceContext?.contextProjectId ?? projectId;
+	/**
+	 * The coordinator's team badge after the title (a popover on its own page, else a link to
+	 * it with the team column). Decided here (not inside the badge) because the header budgets
+	 * its fixed width. Not in the Remote Access build: it has no team panels.
+	 */
+	const teamBadge = useNarratorTeamBadge({
+		narratorId,
+		narrator,
+		projectId: compatibilityProjectId,
+		enabled: !REMOTE_BUILD && !isWorkspacePreview,
+	});
+	/**
+	 * On the coordinator's own session page the badge opens its team popover, whose entries open
+	 * the dock's team panels on a desktop and the team drawers on a phone.
+	 */
+	const teamBadgePopover = teamBadge?.mode === "popover";
+	const teamBadgeActions = useMemo<NarratorTeamBadgeActions | undefined>(() => {
+		if (!teamBadgePopover) return undefined;
+		if (dock)
+			return {
+				openKinds: dock.openToolTypes,
+				onOpenPanel: (kind) => dock.openToolPanel(kind),
+				onOpenCommunication: () => dock.openToolPanel("communication"),
+				onOpenSession: dock.openSubagentPanel,
+			};
+		return {
+			onOpenPanel: (kind) => setMobileToolPanel(kind),
+			onOpenCommunication: () => setMobileToolPanel("communication"),
+			onOpenSession: (id) =>
+				void navigate({ to: "/narrators/$narratorId", params: { narratorId: id } }),
+		};
+	}, [teamBadgePopover, dock, navigate]);
+	/**
+	 * No room for the badge (a 320 px phone): the overflow menu's team item opens the same
+	 * content in a drawer, so the team never loses its only header entry.
+	 */
+	const [teamOverviewOpen, setTeamOverviewOpen] = useState(false);
+	const closeTeamOverview = useCallback(() => setTeamOverviewOpen(false), []);
+	const teamMenu = useMemo(
+		() =>
+			teamBadgePopover
+				? { label: <NarratorTeamMenuLabel />, onOpen: () => setTeamOverviewOpen(true) }
+				: undefined,
+		[teamBadgePopover],
+	);
 	/** Stable identity so HeaderToolbar's memo is not busted every render. */
 	const openCompatibility = useCallback(() => setCompatibilityOpen(true), []);
+	/**
+	 * "Upgrade to a team" (the overflow menu): offered for an ordinary session of a known project
+	 * (its resolved primary project, from the detail read). The dialog lives here, outside the
+	 * menu's dropdown, for the same reason as the project settings modal above.
+	 */
+	const [upgradeToTeamOpen, setUpgradeToTeamOpen] = useState(false);
+	const teamUpgradeProjectId =
+		(fetchedNarrator?.navigationSummary?.projectId as string | null | undefined) ??
+		compatibilityProjectId ??
+		null;
+	const teamUpgradeOffered =
+		!isWorkspacePreview && canOfferTeamUpgrade(narrator, teamUpgradeProjectId);
+	const openUpgradeToTeam = useCallback(() => setUpgradeToTeamOpen(true), []);
 	/**
 	 * Outline places this session opens (its menu, its tool cards' addresses and commits, links in
 	 * its messages): in the surrounding dock when there is one (the session page's side dock, the
@@ -2259,7 +2127,7 @@ function NarratorPanelBody({
 			const queued = queuedMessages.find((item) => item.messageId === messageId);
 			if (!queued) return undefined;
 			return {
-				onEdit: () => queuedEditRef.current(queued.id),
+				onEdit: queued.retryOnly ? undefined : () => queuedEditRef.current(queued.id),
 				onCancel: () => queuedCancelRef.current(queued.id),
 				...(queued.state === "failed" ? { onRetry: () => queuedRetryRef.current(queued.id) } : {}),
 			};
@@ -2967,65 +2835,6 @@ function NarratorPanelBody({
 		return `${label} · ${formatFullLocaleDateTime(new Date(resumeAt), i18n.language)}`;
 	})();
 
-	/**
-	 * Which plan the narrator is parked on, so only that provider's allowance
-	 * indicator turns red: the live event names the plan, and after a reload the
-	 * persisted waiting payload does (`errorMessage` carries `quotaProvider` while
-	 * parked). A Kimi wait never turns the OpenCode badge red, and vice versa.
-	 */
-	const quotaWaitProvider = (() => {
-		if (!isWaitingForQuota) return undefined;
-		if (quotaWaitInfo?.quotaProvider) return quotaWaitInfo.quotaProvider;
-		if (!narrator?.errorMessage) return undefined;
-		try {
-			const parsed = JSON.parse(narrator.errorMessage) as { quotaProvider?: unknown };
-			if (parsed.quotaProvider === "opencode" || parsed.quotaProvider === "kimi") {
-				return parsed.quotaProvider;
-			}
-		} catch {
-			// Not a waiting payload; leave the provider unknown.
-		}
-		return undefined;
-	})();
-
-	/**
-	 * Props for the OpenCode Go allowance indicator, or undefined when the current
-	 * model is not on a Go endpoint.
-	 */
-	const opencodeQuotaProps = (() => {
-		if (!currentOpencodeProviderId) return undefined;
-		const waitingForQuota = quotaWaitProvider === "opencode";
-		return {
-			usage: opencodeUsageQuery.data,
-			waitingForQuota,
-			waitingText: waitingForQuota ? quotaWaitText : null,
-		};
-	})();
-
-	/**
-	 * Kimi or Command Code allowance, drawn with the same progress-bar indicator
-	 * as OpenCode Go. Kimi is gated on the provider id it is CURRENTLY configured
-	 * for, like the generic quota slot above, so a disabled query's stale entry
-	 * for a re-pointed provider is never shown.
-	 */
-	const kimiQuotaView = currentKimiProviderId
-		? buildKimiQuotaView(kimiUsagesData?.[currentKimiProviderId], t)
-		: null;
-	const quotaPanelProps = (() => {
-		if (currentKimiProviderId) {
-			const waitingForQuota = quotaWaitProvider === "kimi";
-			return {
-				view: kimiQuotaView,
-				waitingForQuota,
-				waitingText: waitingForQuota ? quotaWaitText : null,
-			};
-		}
-		if (commandCodeEnabled) {
-			return { view: commandCodeQuota, waitingForQuota: false, waitingText: null };
-		}
-		return undefined;
-	})();
-
 	const hasContextData = contextPercent != null;
 	const contextIndicatorPercent = hasContextData ? Math.min(contextPercent, 100) : 0;
 	const contextIndicatorRadius = 9;
@@ -3221,8 +3030,8 @@ function NarratorPanelBody({
 						<NugRechargeDialog
 							opened={nugRechargeOpened}
 							narratorId={narratorId}
-							providerId={nugProviderInfo?.providerId ?? paymentRequired?.providerId ?? null}
-							providerName={nugProviderInfo?.name ?? paymentRequired?.providerPrefix ?? null}
+							providerId={paymentRequired?.providerId ?? nugProviderInfo?.providerId ?? null}
+							providerName={paymentRequired?.providerPrefix ?? nugProviderInfo?.name ?? null}
 							paymentRequired={paymentRequired}
 							onClose={closeNugRecharge}
 							onPaymentRequiredChange={setPaymentRequired}
@@ -3237,6 +3046,7 @@ function NarratorPanelBody({
 						showBack={showLeadingChrome}
 						showMenu={showMobileNav}
 						showTitleActions={!hostOwnsTitle && !isWorkspacePreview}
+						titleBadgeWidth={teamBadge?.width ?? 0}
 						surfacedToolCount={toolbarController.toolbarSurfacedDefs.length}
 						showClose={!!onClose}
 						onHeaderPointerDown={onHeaderPointerDown}
@@ -3327,6 +3137,9 @@ function NarratorPanelBody({
 										isWorkspacePreview={isWorkspacePreview}
 										titleFullWidth={headerLayout.titleWidth}
 									/>
+									{teamBadge && headerLayout.showTitleBadge && (
+										<NarratorTeamBadge target={teamBadge} actions={teamBadgeActions} />
+									)}
 									{disconnected && !isWorkspacePreview && (
 										<Badge
 											size="xs"
@@ -3354,6 +3167,8 @@ function NarratorPanelBody({
 										mockStreamEnabled={mockStreamEnabled}
 										onOpenCompatibility={compatibilityProjectId ? openCompatibility : undefined}
 										onOpenOutline={outlineEnabled ? openOutline : undefined}
+										onUpgradeToTeam={teamUpgradeOffered ? openUpgradeToTeam : undefined}
+										team={headerLayout.showTitleBadge ? undefined : teamMenu}
 										onClose={onClose}
 										visibleToolCount={headerLayout.visibleToolCount}
 										unmeasured={headerLayout.unmeasured}
@@ -3425,6 +3240,30 @@ function NarratorPanelBody({
 						target={compactSummaryModalTarget}
 						onClose={closeCompactSummaryModal}
 					/>
+
+					{teamBadgeActions && (
+						<TeamOverviewDrawer
+							opened={teamOverviewOpen}
+							onClose={closeTeamOverview}
+							actions={teamBadgeActions}
+						/>
+					)}
+					{upgradeToTeamOpen && teamUpgradeProjectId && (
+						<UpgradeToTeamModal
+							projectId={teamUpgradeProjectId}
+							narratorId={narratorId}
+							title={typeof narrator?.title === "string" ? narrator.title : null}
+							opened={upgradeToTeamOpen}
+							onClose={() => setUpgradeToTeamOpen(false)}
+							onUpgraded={(team) => {
+								setUpgradeToTeamOpen(false);
+								// Stays on the session: its team column opens (`?team=open`). On its own page
+								// in place (replace, keeping its search and hash), so Back leaves the session;
+								// from a workspace, a push.
+								void navigate(teamUpgradeLocation(team.id, team.projectId, router.state.location));
+							}}
+						/>
+					)}
 
 					{!REMOTE_BUILD && (
 						<NarratorProjectSettingsModal
@@ -3651,7 +3490,10 @@ function NarratorPanelBody({
 					{/* ═══════════════════ Bottom Interaction Area ═══════════════════ */}
 					<NarratorInteractionArea
 						onModelTraceReturn={isModelTrace ? handleModelTraceReturn : undefined}
+						// Write access to the narrator (the terminal access read answers exactly that).
+						readOnly={canOpenTerminals === false}
 						common={{ narratorId, narrator, isWorkspacePreview, isMobileViewport }}
+						pendingPermissions={wsState.pendingPermissions}
 						attachedImages={attachedImages}
 						attachedTextFiles={attachedTextFiles}
 						attachedMedia={attachedMedia}
@@ -3738,10 +3580,11 @@ function NarratorPanelBody({
 								},
 							},
 							model: {
+								summary: modelSummary ?? undefined,
 								allModels,
 								aggregations,
 								providerLabels,
-								settingsData,
+								settingsData: undefined,
 								defaultModelValue,
 								summaryModelValue,
 								refreshProps: modelMenuRefreshProps,
@@ -3752,26 +3595,17 @@ function NarratorPanelBody({
 								onSetAsSummaryModel: handleSetSummaryModel,
 							},
 							quota: {
-								// Structured subscription quotas are rendered by the status bar, not this text slot.
-								balance: commandCodeEnabled ? null : (tokenDanceQuota?.balance ?? quotaBalance),
-								detailsText: tokenDanceQuota?.detailsText ?? quotaDetailsText,
-								hasDetailsPopover: tokenDanceQuota?.hasDetailsPopover ?? hasQuotaDetailsPopover,
-								sub2api: sub2ApiSubscriptionSnapshot
-									? {
-											snapshot: sub2ApiSubscriptionSnapshot,
-											queryFailed: providerBalanceQuery.isError,
-										}
-									: undefined,
-								opencode: opencodeQuotaProps,
-								panel: quotaPanelProps,
+								entries: currentQuotaEntries,
+								waitingForQuota: isWaitingForQuota,
+								waitingText: isWaitingForQuota ? quotaWaitText : null,
 								shouldShowNugRechargeButton,
 								shouldShowNugRechargeInQuotaDetails,
 								onOpenNugRecharge: openNugRecharge,
-								...(tokenDanceQuota
+								...(tokenDanceRechargeEnabled
 									? {
 											recharge: {
-												showButton: tokenDanceQuota.showRechargeButton,
-												showInDetails: tokenDanceQuota.showRechargeInDetails,
+												showButton: !tokenDanceBalanceKnown || tokenDanceRemaining <= 0,
+												showInDetails: tokenDanceBalanceKnown && tokenDanceRemaining > 0,
 												onOpen: openTokenDanceRecharge,
 											},
 										}
@@ -3805,7 +3639,7 @@ function NarratorPanelBody({
 							resolvedModelOption,
 							narratorReasoningEffort: narrator.reasoningEffort,
 							settingsData,
-							modelCard,
+							modelSummary: modelSummary ?? undefined,
 							reasoningEffortMutation,
 							updateSettingsMutation,
 							narratorFastModeOverride: narrator.fastModeOverride,
@@ -3841,6 +3675,7 @@ function NarratorPanelBody({
 							reflectionSettingsDisabled,
 						}}
 						composerRowProps={{
+							readScope: wsState.readScope,
 							onAskSelection: askSelectionInPassing,
 							fileInputRef,
 							composerRef,
@@ -4052,8 +3887,7 @@ function NarratorPanelBody({
 			<SetGlobalModelModal
 				opened={globalModelEditTarget != null}
 				mode={globalModelEditTarget}
-				groupedModels={groupedModels}
-				modelOptionsFilter={modelOptionsFilter}
+				groupedModels={[]}
 				currentValue={globalModelEditTarget === "summary" ? summaryModelValue : defaultModelValue}
 				saving={updateSettingsMutation.isPending}
 				onClose={closeGlobalModelModal}

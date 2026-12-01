@@ -17,7 +17,6 @@ anchors:
   - server/lib/agent/remote-provider-adapter.ts
   - server/services/plugin-provider-model-source.ts
   - server/services/plugin-provider-rpc.ts
-  - shared/apikey-quota-plugin.ts
 keywords:
   - executable-plugin
   - provider.describe
@@ -30,10 +29,9 @@ keywords:
   - hostHints
   - network.egress.allowlist
   - configWrites
-  - apikey-quota
   - 模型提供商插件
 status: draft
-verified_at: 2e6441ad0
+verified_at: f25f06621e8425c5828c8a0657d941686cb742ee
 ---
 # 提供商插件
 
@@ -45,13 +43,14 @@ verified_at: 2e6441ad0
 - 接入模型解析：`main.ts` 用 `registerExternalProviderResolver` 把 `pluginProviderRegistry.resolveExternalProvider` 挂到解析链上。
 - 适配器懒激活：解析时同步造出 `RemoteProviderAdapter`，首次 `chat/generate` 才激活运行时并做一次 `provider.describe` 握手，客户端池由适配器工厂与目录刷新器共用，同一插件只激活一次（`plugin-provider-adapter-factory.ts`、`plugin-provider-client.ts`）。
 - 模型目录：清单只给粗目录，真正的目录靠 `provider.listModels` 拉取，最多翻 10 页、每页 ≤200；失败只把目录标成 stale，保留旧目录；插件成功激活后宿主会顺带刷新仍 stale 的目录，失败仅记日志（`plugin-provider-catalog-refresh.ts`、`plugin-manager.ts:refreshProviderCatalogs`）。
+- 选择菜单的 source-group 发现仅用 registry 的 `listModelOptionsOwners` 小投影，不克隆 configSchema/完整模型描述。每次目录发布替换冻结的 `modelOptionsArray` 并推进 listingRevision，capture 固定该数组、先 slice 再投影；不为读取菜单激活插件或调用 provider RPC（`plugin-provider-registry.ts`，预算见[模型列表](../../agent/model-catalog/sourcing.md)）。
 - 配置与凭证：普通字段进注册表和 `state.json`，schema 里标 `format: "password"`、`writeOnly` 或 `x-narrafork-secret` 的字段是密钥，存到密钥库，读接口只返回占位符 `__narrafork_secret_set__` 和“已设置”列表。每次请求由 `PluginProviderCredentialResolver.resolve` 把该提供商自己声明的密钥字段合并进 `config` 发给插件：不缓存，未设置的字段整个省略而不是空串，不记日志，读密钥失败退化为“无凭证”。
 - 出站代理是宿主策略，不属于插件 config：解析后的代理 URL 通过 `hostHints` 下发；目标为私网/回环地址时需要插件持有 `network.egress.allowlist` 授权才下发（`plugin-provider-proxy-policy.ts`）。
 - 就绪检查 `listPluginProviderReadiness`：只看注册状态、是否有适配器工厂、配置是否齐备，不拉模型、不激活插件；并发 4、总预算 1.5s（超时保留已得结果）、最多 1000 个。
 - 管理接口（均要求管理员）：`GET/PUT /:pluginId/providers/config`、`POST .../catalog/refresh`（校验提供商确属该插件）、`PUT .../proxy`、`PUT .../prefix`（`routes/plugins.ts`）。
 
 - 命令返回的 `configWrites`（`plugin-command-config-writes.ts`）：键同为 `provider.<贡献id>.<字段>` 且属本插件；字段必须在该贡献的 `configSchema` 里声明，**声明为密钥的字段被拒绝**（两条通道必须不相交，否则凭证会进明文配置并经 `config.get` 回显）；单值序列化后 ≤16KiB（`MAX_COMMAND_CONFIG_VALUE_BYTES`）；写入是合并到已存配置之上再整体走同一套 schema 校验，不是替换。
-- 模型来源与 RPC：`plugin-provider-model-source.ts` 让模型目录能枚举插件提供商而不让通用代码依赖插件平台；`plugin-provider-rpc.ts` 是调用 `provider.*` 的传输封装；`lib/agent/remote-provider-adapter.ts` 是宿主侧的聊天适配器，`shared/apikey-quota-plugin.ts` 是内置 `apikey-quota` 插件与前端共享的类型。
+- 模型来源与 RPC：`plugin-provider-model-source.ts` 让模型目录能枚举插件提供商而不让通用代码依赖插件平台；`plugin-provider-rpc.ts` 是调用 `provider.*` 的传输封装；`lib/agent/remote-provider-adapter.ts` 是宿主侧的聊天适配器。
 - 就绪检查的实现在 `plugin-provider-readiness.ts`；凭证合并在 `plugin-provider-credential-resolver.ts`（每次请求现解，不缓存）。
 
 ## 从哪读起
