@@ -70,5 +70,7 @@ export function defaultFolderTitle(members: RecentTab[], fallback: string): stri
 	const names = new Set(members.map((member) => directoryName(member.subtitle ?? "")));
 	if (names.size !== 1) return fallback;
 	const [name] = names;
-	return name ? name.slice(0, RECENT_TAB_FOLDER_TITLE_MAX_CHARS) : fallback;
+	// The server trims titles, so trim before cutting: a cut that is all spaces is no name.
+	const title = (name ?? "").trim().slice(0, RECENT_TAB_FOLDER_TITLE_MAX_CHARS).trim();
+	return title || fallback;
 }

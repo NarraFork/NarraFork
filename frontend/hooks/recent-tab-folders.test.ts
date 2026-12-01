@@ -21,6 +21,9 @@ describe("defaultFolderTitle", () => {
 		expect(defaultFolderTitle([tab("a", `/x/${long}`)], "New")).toHaveLength(
 			RECENT_TAB_FOLDER_TITLE_MAX_CHARS,
 		);
+		const padded = `${" ".repeat(RECENT_TAB_FOLDER_TITLE_MAX_CHARS)}repoC`;
+		expect(defaultFolderTitle([tab("a", `/x/${padded}`)], "New")).toBe("repoC");
+		expect(defaultFolderTitle([tab("a", "/x/   ")], "New")).toBe("New");
 	});
 
 	test("falls back when the directories differ or are unknown", () => {
