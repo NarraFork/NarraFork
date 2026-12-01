@@ -153,4 +153,43 @@ describe("自定义危险反思规则接入 classifyDanger", () => {
 		expect(classifyBuiltinDanger("Read", { file_path: "/tmp/x" }, "/tmp")).toBeNull();
 		expect(classifyDanger("Read", { file_path: "/tmp/x" }, "/tmp")?.summary).toBe("确认读取");
 	});
+	test("作用在命令组上的重定向按完整命令匹配", () => {
+		setRules([
+			{
+				id: "group-redirect",
+				pattern: ">\\s*report\\.txt",
+				severity: "high",
+				prompt: "确认重定向目标",
+				enabled: true,
+			},
+		]);
+
+		const danger = classifyDanger(
+			"Bash",
+			{ command: "{ echo hello; } > report.txt" },
+			"/tmp",
+			analysis(["echo hello"]),
+		);
+
+		expect(danger?.severity).toBe("high");
+		expect(danger?.summary).toBe("确认重定向目标");
+	});
+
+	test("规则胜出时保留内置的 Git 内部写入说明", () => {
+		setRules([
+			{ id: "r1", pattern: "^Write$", severity: "critical", prompt: "确认写入目标", enabled: true },
+		]);
+		const input = { file_path: "/tmp/repo/.git/refs/heads/main", content: "0".repeat(40) };
+
+		const builtin = classifyBuiltinDanger("Write", input, "/tmp/repo");
+		const danger = classifyDanger("Write", input, "/tmp/repo");
+
+		expect(builtin?.severity).toBe("high");
+		expect(danger?.severity).toBe("critical");
+		expect(danger?.summary).toBe("确认写入目标");
+		for (const line of builtin?.consequences ?? []) expect(danger?.consequences).toContain(line);
+		for (const line of builtin?.saferAlternatives ?? [])
+			expect(danger?.saferAlternatives).toContain(line);
+		for (const line of builtin?.details ?? []) expect(danger?.details).toContain(line);
+	});
 });

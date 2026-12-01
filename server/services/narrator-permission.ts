@@ -3314,12 +3314,16 @@ function classifyShellDanger(
  * 与内置判定并列、不替代它：命中后由 `moreSevereDanger` 取更严重的一条，所以自定义规则
  * 只能让判定更严。匹配文本对 Bash 是每条子命令，其余工具是工具名。
  */
-function classifyCustomDanger(toolName: string, bashAnalysis?: BashAnalysis): DangerInfo | null {
+function classifyCustomDanger(
+	toolName: string,
+	input: Record<string, unknown>,
+	bashAnalysis?: BashAnalysis,
+): DangerInfo | null {
 	const rules = settings.agent.dangerReflectionRules;
 	if (!rules?.length) return null;
 	const hit = matchCustomDangerRule(
 		toolName,
-		isBashToolName(toolName) ? customDangerCommandTexts(bashAnalysis) : [],
+		isBashToolName(toolName) ? customDangerCommandTexts(input, bashAnalysis) : [],
 		rules,
 	);
 	if (!hit) return null;
@@ -3339,14 +3343,21 @@ function classifyCustomDanger(toolName: string, bashAnalysis?: BashAnalysis): Da
  * `echo hi > /tmp/x` 在那里看不到重定向目标，写「重定向到某路径」的规则会永远落空；
  * `fullText` 含重定向，但 PowerShell 下它是整条管道，只靠它会丢掉按管道段匹配的能力。
  * 交给匹配器两份候选即可兼顾，匹配器本来就取「第一条命中的文本」。
+ * 最后再补上完整原始命令：`{ echo hi; } > x` 这类作用在命令组上的重定向不属于任何一条子命令。
  */
-function customDangerCommandTexts(bashAnalysis?: BashAnalysis): string[] {
+function customDangerCommandTexts(
+	input: Record<string, unknown>,
+	bashAnalysis?: BashAnalysis,
+): string[] {
 	const texts: string[] = [];
+	const push = (text: string | undefined) => {
+		if (text && !texts.includes(text)) texts.push(text);
+	};
 	for (const command of bashAnalysis?.commands ?? []) {
-		for (const text of [command.text, command.fullText]) {
-			if (text && !texts.includes(text)) texts.push(text);
-		}
+		push(command.text);
+		push(command.fullText);
 	}
+	if (typeof input.command === "string") push(input.command);
 	return texts;
 }
 
@@ -3435,7 +3446,16 @@ export function classifyDanger(
 		compiledPolicy,
 		executionContext,
 	);
-	return moreSevereDanger(builtin, classifyCustomDanger(toolName, bashAnalysis));
+	const custom = classifyCustomDanger(toolName, input, bashAnalysis);
+	const winner = moreSevereDanger(builtin, custom);
+	if (!builtin || !custom || winner !== custom) return winner;
+	// 规则胜出时保留内置判定给出的原因与更安全的替代做法（如 Git 内部状态写入的说明）。
+	return {
+		...custom,
+		consequences: [...custom.consequences, builtin.summary, ...builtin.consequences],
+		saferAlternatives: [...custom.saferAlternatives, ...builtin.saferAlternatives],
+		details: [...(custom.details ?? []), ...(builtin.details ?? [])],
+	};
 }
 
 function classifyToolDanger(
@@ -6535,7 +6555,7 @@ export async function handlePermission(
 		// built-in verdict there, but the operator's own rules still apply to those calls.
 		let danger: DangerInfo | null;
 		if (teamWorktreeScoped) {
-			danger = classifyCustomDanger(toolName, bashAnalysis);
+			danger = classifyCustomDanger(toolName, effectiveInput, bashAnalysis);
 		} else {
 			danger =
 				isBashToolName(toolName) && shellAnalysisError

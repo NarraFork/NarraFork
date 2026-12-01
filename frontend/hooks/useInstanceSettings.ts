@@ -222,6 +222,20 @@ export function readInstanceModelRefs(agent?: AgentModelRefSettings) {
 	};
 }
 
+function normalizeDangerReflectionRules(rules: CustomDangerRule[] | undefined): CustomDangerRule[] {
+	return (rules ?? []).map((rule) => normalizeCustomDangerRule({ ...rule }));
+}
+
+/** 未改动规则时服务端保留现有规则（可能来自别的标签页），保存后以响应里的规则为准。 */
+export function dangerReflectionRulesAfterSave(
+	response: unknown,
+	submitted: CustomDangerRule[],
+): CustomDangerRule[] {
+	const saved = (response as { agent?: { dangerReflectionRules?: CustomDangerRule[] } } | null)
+		?.agent?.dangerReflectionRules;
+	return saved ? normalizeDangerReflectionRules(saved) : submitted;
+}
+
 function makeDefaults(): InstanceSettingsState {
 	return {
 		port: 7778,
@@ -376,8 +390,8 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 				dangerReflectionLevel:
 					(settings.agent?.dangerReflectionLevel as DangerReflectionLevel | undefined) ??
 					(settings.agent?.dangerReflectionEnabled === false ? "off" : "standard"),
-				dangerReflectionRules: (settings.agent?.dangerReflectionRules ?? []).map(
-					(rule: CustomDangerRule) => normalizeCustomDangerRule({ ...rule }),
+				dangerReflectionRules: normalizeDangerReflectionRules(
+					settings.agent?.dangerReflectionRules,
 				),
 				dangerReflectionEnabled: settings.agent?.dangerReflectionEnabled ?? true,
 				dangerSkipReadOnlyConfirmations: settings.agent?.dangerSkipReadOnlyConfirmations ?? false,
@@ -562,8 +576,15 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 			},
 			{
 				onSuccess: (data) => {
-					serverSnapshot.current = normalizedState;
-					setState(normalizedState);
+					const savedState = {
+						...normalizedState,
+						dangerReflectionRules: dangerReflectionRulesAfterSave(
+							data,
+							normalizedState.dangerReflectionRules,
+						),
+					};
+					serverSnapshot.current = savedState;
+					setState(savedState);
 					// Branding is served by its own public endpoint with a long staleTime,
 					// so the tab title / favicon / header would keep the previous values
 					// until the next full page load without an explicit invalidation.
