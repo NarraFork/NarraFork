@@ -54,6 +54,10 @@ export interface UseRecentTabsDragOptions {
 	onError: () => void;
 	/** Title for a folder created by dropping one tab onto another. */
 	newFolderTitle: string;
+	/** Title the server gets for that folder; defaults to `newFolderTitle`. */
+	folderTitleFor?: (targetKey: string, sourceKey: string) => string;
+	/** A drop made a folder: the caller asks for its name. */
+	onFolderCreated?: (folderId: string) => void;
 }
 
 /** A drag is cancelled when its source changes shape under it (moved into a folder elsewhere, …). */
@@ -400,7 +404,7 @@ export function useRecentTabsDrag(options: UseRecentTabsDragOptions) {
 			pendingRef.current = true;
 			setPending(true);
 			setOptimistic(plan.finalTabs);
-			const { qc, onError, newFolderTitle } = optionsRef.current;
+			const { qc, onError, newFolderTitle, folderTitleFor, onFolderCreated } = optionsRef.current;
 			const controller = new AbortController();
 			submissionRef.current = controller;
 			const timeout = setTimeout(
@@ -412,7 +416,11 @@ export function useRecentTabsDrag(options: UseRecentTabsDragOptions) {
 				const result = await awaitSubmission(
 					plan.kind === "merge"
 						? api.createRecentTabFolder(
-								{ targetKey: plan.targetKey, sourceKey: plan.sourceKey, title: newFolderTitle },
+								{
+									targetKey: plan.targetKey,
+									sourceKey: plan.sourceKey,
+									title: folderTitleFor?.(plan.targetKey, plan.sourceKey) ?? newFolderTitle,
+								},
 								signal,
 							)
 						: api.moveRecentTab(plan.key, plan.target, signal),
@@ -423,6 +431,8 @@ export function useRecentTabsDrag(options: UseRecentTabsDragOptions) {
 				// Folder membership may have changed, and with it the git identity a session follows.
 				void invalidateNarratorGitIdentities(qc);
 				await awaitSubmission(followUp, signal);
+				const folderId = (result as { folderId?: string }).folderId;
+				if (plan.kind === "merge" && folderId && mountedRef.current) onFolderCreated?.(folderId);
 			} catch {
 				if (!isRecentTabsScopeCurrent(scope)) return;
 				try {

@@ -1017,6 +1017,8 @@ export interface NarraForkSettings {
 		};
 		/** Number of recent user/assistant turns kept after automatic history compact. */
 		autoCompactKeepPairs?: number;
+		/** Automatic retries per compaction, excluding initial requests. -1 = unlimited, 0 = none. */
+		compactMaxRetries: number;
 		/**
 		 * When a narrator has an in-progress context compaction, whether a newly-sent
 		 * user message is QUEUED until the compaction finishes instead of starting a
@@ -1037,6 +1039,12 @@ export interface NarraForkSettings {
 		 * `chapters.treeSnapshotsEnabled`; still migrated on load.
 		 */
 		treeSnapshotsEnabled: boolean;
+		/**
+		 * Local terminals and background commands run in sessions of the local
+		 * executor (they outlive NarraFork restarts and executor upgrades) when it is
+		 * available; otherwise in this process (they don't). Default true.
+		 */
+		localExecutor?: boolean;
 	};
 	/** Independent retention policies. A null horizon never expires historical content. */
 	storageRetention: StorageRetentionSettings;

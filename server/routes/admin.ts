@@ -603,15 +603,6 @@ adminRoutes.post("/terminals/:id/reattach", async (c) => {
 	return c.json({ ok: true });
 });
 
-adminRoutes.post("/terminals/reattach-orphan", async (c) => {
-	const { terminalId } = await c.req.json();
-	if (!terminalId || typeof terminalId !== "string") {
-		throw new AppError("terminalId is required", 400, "VALIDATION_ERROR");
-	}
-	const terminal = await terminalService.reattachOrphan(terminalId);
-	return c.json(terminal);
-});
-
 // === Diagnostics ===
 
 adminRoutes.get("/diagnostics", async (c) => {

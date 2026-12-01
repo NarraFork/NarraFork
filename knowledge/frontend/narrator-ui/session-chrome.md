@@ -36,6 +36,7 @@ anchors:
   - frontend/lib/narrator-panel-state.ts
   - shared/narrator-toolbar.ts
   - shared/identicon.ts
+  - shared/ask-in-passing-sessions.ts
 keywords:
   - NarratorDock
   - dockview
@@ -52,6 +53,7 @@ keywords:
   - 子代理模型池
   - 后台任务
   - background_task_list_delta
+  - 顺便提问
   - 上下文构成
   - 压缩摘要
   - Spec 面板
@@ -59,7 +61,7 @@ keywords:
   - 导入会话
   - 访问权限
 status: draft
-verified_at: fac3988333435e3fc3b5a4a6ace226c72ce14745
+verified_at: b32b605a7abe50dae70b50a19ac80a2e426214b3
 ---
 # 会话外框
 
@@ -76,14 +78,15 @@ verified_at: fac3988333435e3fc3b5a4a6ace226c72ce14745
   - 无次级组但有 chat：在 chat 右侧分栏，约占 1/3 宽。
   - 宽面板（目前只有 `timeline`）且有 chat：在 chat 上方分栏，初始高度 380，最多占表面高度 55%。
   - 无 chat：独立添加。
-- 没有 dock 的宿主（手机页、分离窗口）：`MobileToolPanelHost` 用抽屉承载工具面板，`OutlineDrawerHost` 用抽屉承载大纲；`REMOTE_BUILD` 下详情/Spec/文件面板/保存转储等替换为 `RemoteUnsupported`（`remote-ui-panels.tsx` 别名）。
-- `communication` 工具栏项同时声明 dock/drawer 宿主，旧自定义布局会追加新入口而不移动已有区位；团队页也打开同一通讯组件。dock/workspace 隐藏标签经现有可见性 Provider 释放图订阅、取消拖动；重新显示取新快照，不卸载旁侧会话或草稿。
-- 头部工具栏容量（`header/narrator-header-toolbar-capacity.ts`）：预算来自头部整行宽度而非工具栏自身宽度（避免级联收缩）；条目宽度是常量 22px、间距 10px；标题至少保留 140px；折叠的条目要多出 12px 才恢复（迟滞）；溢出的进入 `NarratorToolbarOverflowMenu`。该菜单在可拖动列表下面还有固定项（兼容性、大纲、保存的录制、「升级为团队」，最后是归档）；「升级为团队」只在 `onUpgradeToTeam` 传入时出现，对话框由 `NarratorPanel` 在菜单外渲染（见[团队页与审批](../../collaboration/teams/page.md)）。条目注册表 `narrator-toolbar-items.tsx` 用 `hosts` 声明哪些宿主能呈现，手机走抽屉。
+- 没有 dock 的宿主（手机页、分离窗口）：`MobileToolPanelHost` 用抽屉承载工具面板（协调者自己的会话页另有 `team-attention`/`team-work`/`team-activity` 三种团队抽屉，从徽标弹层打开，内容懒加载），`OutlineDrawerHost` 用抽屉承载大纲；`REMOTE_BUILD` 下详情/Spec/文件面板/保存转储等替换为 `RemoteUnsupported`（`remote-ui-panels.tsx` 别名）。
+- `communication` 工具栏项同时声明 dock/drawer 宿主，旧自定义布局会追加新入口而不移动已有区位；协调者自己的会话页上 dock 面板与手机抽屉用 team scope（整个团队）。dock/workspace 隐藏标签经现有可见性 Provider 释放图订阅、取消拖动；重新显示取新快照，不卸载旁侧会话或草稿。
+- 头部工具栏容量（`header/narrator-header-toolbar-capacity.ts`）：预算来自头部整行宽度而非工具栏自身宽度（避免级联收缩）；条目宽度是常量 22px、间距 10px；标题至少保留 140px；折叠的条目要多出 12px 才恢复（迟滞）；溢出的进入 `NarratorToolbarOverflowMenu`。该菜单在可拖动列表下面还有固定项（兼容性、大纲、保存的录制、「升级为团队」，最后是归档）；「升级为团队」只在 `onUpgradeToTeam` 传入时出现，对话框由 `NarratorPanel` 在菜单外渲染（见[团队面板与审批](../../collaboration/teams/page.md)）。条目注册表 `narrator-toolbar-items.tsx` 用 `hosts` 声明哪些宿主能呈现，手机走抽屉。
 - 创建 worktree 是步骤机（`header/worktree-flow.ts`：idle→prepare→create→reconcile→switch→done），失败结果未知时保留冻结的原请求供对账，不改写 requestId；失败带服务端错误码时记在 `errorCode`（`error` 换成不带码的值时自动清掉），`NarratorWorktreeControls` 优先显示 `errors:<code>` 的译文（如 `GIT_TOO_OLD_FOR_PARTIAL_CLONE`），没有译文才显示服务端原句；删除对话框的 `translated` 先查 `worktree.removeBlocker_<code>`，再回落到 `errors` 命名空间；移除流程 `worktree-removal-flow.ts` 的确认项必须是用户真正勾选的，不从计划推断。
 - 工作树列表只在面板真实可见、菜单打开、权限允许且搜索防抖完成时读；稳定 key 包含 principal、opaque credential identity、narrator/device/repository/workspace 与搜索排序，不用随机 generation。30 秒 stale/60 秒 GC；关闭、换条件或卸载先取消再只保留首页，保留原 `dataUpdatedAt/isInvalidated`，新鲜重开不读、过期只读首页，不复活旧 cursor 链；另一个可见 observer 仍拥有列表时不裁它。关闭不恢复过期游标；创建未知结果/成功对账只标 stale，删除后先裁页再失效。创建能力来自 GitBar 已有权威 workspace probe，不能为未打开列表预读（`header/worktree-query-cache.ts`、`NarratorWorktreeControls.tsx`）。
 - 额度/余额指示器按提供商分别实现（`model/`：Codex、OpenCode、Sub2Api 订阅、NUG、Kimi、DeepSeek、CommandCode、TokenDance、自定义 API 用量）；`use-narrator-quota.ts` 读取持久化的 `payment_required` 信息，`resumeAction` 只有 `continue` 否则为 `retry`。
 - 子代理模型池编辑（`SubagentModelPoolEditor.tsx`）：只有用户的选择编辑会移除某类型的声明，未触碰的显式空数组保留（`subagent-model-pool-state.ts:selectPoolModels`）。
 - 后台任务列表（`background/useBackgroundTaskList.ts`）：游标分页 + `background_task_list_delta` WS 帧，`refetchInterval: false`，不轮询；仅监听列表增量与进度，不再为宽泛的 `subagent_status_changed` 建 5 秒 fallback。`continued/child_running` 等叙述者派生展示变化由服务端占用索引的列表语义通知覆盖。增量缺口/失效/epoch 变化、显式刷新与重连都先丢弃后续页再重读首页，防止拼接失效游标；按类型（agent/bash/watch）和文本筛选，运行中在上、已结束在分隔线下。
+- 顺便提问子会话（`background/useAskInPassingSessions.ts`、`AskInPassingSessionRow.tsx`，服务端 `GET /api/narrators/:id/ask-in-passing`）：会话页此前只能靠聊天记录里的卡片回到一条顺便提问，面板补上入口。数据是「组」的：主会话以自身为 host，子会话以 `askInPassingGroupId ?? parentNarratorId` 为 host 并排除自身；host 不可读时返回空列表而不是子行（子行标题会复述无权限会话的提问）。活跃/已归档各 20 条上限（与主列表同一预算）并用 `*Truncated` 报溢出，超出只提示不丢数据、不分页。查询 `["ask-in-passing-sessions", narratorId]`，30 秒 stale/60 秒 GC，不轮询：父与所有已加载子会话的 `status`/`title` 事件 + `ask-in-passing-events` 的 `resolved` 各自触发失效，因此别处归档也会让行在分区之间移动。活跃行单独一个「顺便提问」分区（在「运行中」之后、已结束分隔线之前，空则不渲染），已归档行按**最后活动时间**（`askInPassingSessionSortTime` = `updatedAt || createdAt`）与已结束任务混排进「已结束」（`background-task-finish-order.ts`；同一时刻按类型排、类型内保持服务端顺序）。排序刻意是「最近动过」而不是重建的归档时刻：`narrators` 没有归档时间列，归档写 `updatedAt`，重命名也会写，所以改名会让已归档行回到最前——这是「按最近活动排序」的定义，不是把它当成完成事件。kind 图标过滤只作用于任务，搜索框两类共用；归档/恢复走现有 `PATCH /:id/archive|unarchive`，行内一键完成（可逆，不弹确认），归档会中断正在运行的子会话。每行带服务端算好的 `canWrite`（与归档端点同一条写规则），只读协作者能列出、能打开，但看不到归档/恢复按钮；归档复用 `useArchiveNarrator` 而不是裸调 api，否则已归档会话的侧栏最近标签会残留（侧栏只校验可读性）。
 - 执行设备（`hooks/useNarratorExecutionDevices.ts`）：面板、详情与路径规则共用 `["narratorExecutionDevices", narratorId]` 查询，按需/挂载读取，无在线 60 秒轮询（也不建离线设备轮询）；远程构建不启用。每个 QueryClient 引用计数共享一个监听器，设备空数据提示、连接建立与控制面恢复触发 100ms 合并失效；先取消旧请求，防止过时授权/设备快照覆盖。设备详情、默认设备与各设备目录仍从会话 HTTP 接口读取，不从全局提示推断授权。
 - 上下文构成菜单把占用分为 10 类：system、summary、toolDefinition、user、assistant、reasoning、toolCall、toolResult、attachment、other（`ContextCompositionMenu.tsx:CONTEXT_COLORS`）；阈值设置弹窗先夹取/取整再保存。
 - 压缩摘要弹窗的目标状态被提升到虚拟行之上（`compact/use-compact-summary-modal.ts`），消息追加或流式更新不会卸载行而关掉弹窗；切换叙述者时重置。
@@ -93,12 +96,12 @@ verified_at: fac3988333435e3fc3b5a4a6ace226c72ce14745
 - 普通会话的模型状态栏/测试/思考强度只用 runtime 设置与当前 `modelSummary`，不为一个模型读取 `useAllModels`/完整 card。模型菜单只在打开时取 options 有界页，当前选中值独立来自 runtime 摘要，不要求在第一页；不会自动抓完分页。NUG 额度只请求实际显示的 provider；未观察 auto 不虚构 provider 额度，选项协议见[来源组与模型列表](../../agent/model-catalog/sourcing.md)。
 - Spec 标签布局按当前 narrator 单独 GET，不随 UI prefs 下载全部历史 map；独立 token/user/narrator key，30 秒 stale/60 秒 GC，写入前取消旧读。串行 saver 只持有已加载布局，写中读取或旧 epoch 不盖过新手势；PATCH 用服务端 json_set 合并（`spec/useSpecTabLayout.ts`、`useSpecTabLayout.test.tsx`）。
 - 访问面板（`details/NarratorAccessPanel.tsx`）：可见范围（private/project/everyone）与可写范围（始终是可见范围的子集）两级，被限制的选项置灰而不是隐藏，另有逐人读/写授权。
-- 团队标记（`header/NarratorTeamBadge.tsx`）：带 `team` trait 且有项目（`NarratorPanel` 的 `compatibilityProjectId`）的会话在标题后显示「团队」徽标，点开 `/projects/$projectId/teams/$teamId`（团队 id 就是协调者的叙述者 id）。`useNarratorTeamBadge` 决定显示与否并给出固定宽度：Remote Access 构建（`REMOTE_BUILD`，其路由没有团队页）、工作区预览、没有路由上下文时不显示；是否在团队页本身按路由状态的 pathname（已去掉 basepath）比较；原生 `href` 用 `router.buildLocation` + `history.createHref`，反代子路径下带前缀。宽度由 `header-title-width.ts:headerBadgeLayoutWidth`（canvas 量完整文字 + sm 徽标固定外框）给出，徽标按该 px 宽度绘制，并作为 `titleBadgeWidth` 计入 `resolveHeaderLayoutAfterTitle` 预算：工具先收进溢出菜单，标题再缩；连最小标题宽度旁都放不下时 `showTitleBadge` 为 false，不显示徽标，溢出与关闭按钮不会被挤出标题行（`header-team-badge.browser.test.ts` 在 en / zh-CN 窄宽度下验证）。模型菜单触发器（`model/ModelPickerMenu.tsx`）的「默认（模型）」经 `followDefaultLabel`。
+- 团队标记（`header/NarratorTeamBadge.tsx`）：带 `team` trait 且有项目（`NarratorPanel` 的 `compatibilityProjectId`）的会话在标题后显示「团队」徽标，两种形式：在协调者自己的会话页（`TeamSessionProvider` 的团队就是这个会话）是弹层触发器（`mode: "popover"`，成员有等待项时写「团队 · N」并标琥珀色，宽度按「团队 · 99+」预留；弹层与其对话框懒加载，`NarratorPanel` 传 `teamBadgeActions`：有 dock 时 `dock.openToolPanel`/`openSubagentPanel`，手机上 `setMobileToolPanel` 与跳会话页，见[团队面板与审批](../../collaboration/teams/page.md)）；其他宿主（工作区等）是链接，点开协调者的会话页并铺开团队列 `/narrators/$teamId?team=open&project=…`（`team-session-link.ts:teamSessionLocation`，团队 id 就是协调者的叙述者 id）。`useNarratorTeamBadge` 决定显示与否并给出固定宽度：Remote Access 构建（`REMOTE_BUILD`，没有团队面板）、工作区预览、没有路由上下文时不显示；原生 `href` 用 `router.buildLocation` + `history.createHref`，反代子路径下带前缀。宽度由 `header-title-width.ts:headerBadgeLayoutWidth`（canvas 量完整文字 + sm 徽标固定外框）给出，徽标按该 px 宽度绘制，并作为 `titleBadgeWidth` 计入 `resolveHeaderLayoutAfterTitle` 预算：工具先收进溢出菜单，标题再缩；连最小标题宽度旁都放不下时 `showTitleBadge` 为 false，不显示徽标，溢出与关闭按钮不会被挤出标题行（`header-team-badge.browser.test.ts` 在 en / zh-CN 窄宽度下验证）。模型菜单触发器（`model/ModelPickerMenu.tsx`）的「默认（模型）」经 `followDefaultLabel`。
 
 ## 从哪读起
 - `dock/NarratorDockContext.tsx`：聊天面板与工具面板之间的发布/订阅与跨面板命令（页面级，无 Provider 时发布 hook 为空操作）。
 - `dock/FocusChatHost.tsx`：聊天面板在 dock 中的承载；`panels/panel-kind.ts`、`panels/tool-placement.ts`。
-- `workspace/WorkspacePage.tsx`、`dockview-layout.ts`、`DirectorLayout.tsx`（导演模式：一个主面板 + 缩略预览栏）。
+- `workspace/WorkspacePage.tsx`、`dockview-layout.ts`、`DirectorLayout.tsx`（导演模式：一个主面板 + 缩略预览栏）。工作区页与它的加载态都是 WCO 标题栏页（加载态没有标题栏行，只占住加载完页面的位置）；会话路由的加载态与 bot 页的加载态也一样。
 - `header/use-header-toolbar.tsx`、`narrator-toolbar-items.tsx`；`details/details-panel-sections.ts`（详情面板的折叠与过滤规则）。
 
 ## 改它时

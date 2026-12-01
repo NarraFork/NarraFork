@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { readFileSync, watch } from "node:fs";
-import { mkdtemp, readdir, rm, rmdir, writeFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
+import { mkdtemp, readdir, readFile, rm, rmdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 const ROOT = resolve(import.meta.dir, "../..");
@@ -34,16 +34,20 @@ for (const flag of ["--isolate", "--parallel=2"]) {
 				beforeAll(() => withCiStage("webrtc-connect", () => new Promise(() => {})), 1000);
 				test("hang", () => {});`,
 			);
-			const seen = Promise.withResolvers<string>();
-			const watcher = watch(directory, (_event, filename) => {
-				if (!filename || !diagnosticFile.test(filename)) return;
-				try {
-					const text = readFileSync(join(directory, filename), "utf8");
-					if (text.includes(hungMarker)) seen.resolve(filename);
-				} catch {
-					// Watch events may arrive before the append completes.
+			// Poll rather than watch: a watch event can arrive before the append lands and the next
+			// one can be coalesced away, leaving the hung stage unseen until the worker times out.
+			let polling = true;
+			const seen = (async () => {
+				while (polling) {
+					for (const name of await readdir(directory)) {
+						if (!diagnosticFile.test(name)) continue;
+						const text = await readFile(join(directory, name), "utf8").catch(() => "");
+						if (text.includes(hungMarker)) return name;
+					}
+					await Bun.sleep(10);
 				}
-			});
+				return null;
+			})();
 			try {
 				const child = Bun.spawn(
 					[process.execPath, "test", "--only-failures", "--no-orphans", flag, pass, hang],
@@ -56,7 +60,7 @@ for (const flag of ["--isolate", "--parallel=2"]) {
 				);
 				const stderr = new Response(child.stderr).text();
 				try {
-					const filename = await Promise.race([seen.promise, child.exited.then(() => null)]);
+					const filename = await Promise.race([seen, child.exited.then(() => null)]);
 					expect(filename).not.toBeNull();
 					expect(child.exitCode).toBeNull();
 					expect(await child.exited).not.toBe(0);
@@ -92,7 +96,8 @@ for (const flag of ["--isolate", "--parallel=2"]) {
 					await child.exited;
 				}
 			} finally {
-				watcher.close();
+				polling = false;
+				await seen;
 			}
 		} finally {
 			for (const name of await readdir(directory)) await rm(join(directory, name), { force: true });

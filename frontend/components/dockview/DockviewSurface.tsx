@@ -36,7 +36,8 @@ import {
 } from "react";
 import type { PanelDragState } from "../../lib/panel-drag";
 import type { DropIndicator, DropZoneThresholds } from "./drop-intent";
-import { DefaultSurfaceTab, withSurfaceTabMenu } from "./SurfaceTab";
+import { DefaultSurfaceTab, DockviewCloseProtectedContext, withSurfaceTabMenu } from "./SurfaceTab";
+import { DEFAULT_CLOSE_PROTECTED } from "./tab-close";
 import {
 	bindNativeDropPreview,
 	DOCKVIEW_SURFACE_ATTR,
@@ -125,6 +126,12 @@ export interface DockviewSurfaceProps {
 	 * keep the previous behaviour.
 	 */
 	surfaceId?: string;
+	/**
+	 * Panel components the tab menu's close commands never close (the surface's protagonist).
+	 * Defaults to the session's chat (`DEFAULT_CLOSE_PROTECTED`); the Outline page protects its
+	 * main panel.
+	 */
+	closeProtected?: readonly string[];
 }
 
 /**
@@ -155,6 +162,7 @@ export function DockviewSurface({
 	floatingGroupBounds,
 	tabComponents,
 	surfaceId,
+	closeProtected = DEFAULT_CLOSE_PROTECTED,
 }: DockviewSurfaceProps) {
 	const wrappedTabs = useMemo(
 		() =>
@@ -227,74 +235,76 @@ export function DockviewSurface({
 
 	return (
 		<DockviewSurfaceIdContext.Provider value={surfaceId}>
-			<Box
-				ref={rootRef}
-				// Lets a drop identify the topmost SURFACE under the pointer while
-				// ignoring unrelated layers such as a drag ghost (see isTopmostSurface).
-				{...{ [DOCKVIEW_SURFACE_ATTR]: surfaceId ?? "" }}
-				style={{ height: "100%", width: "100%", position: "relative" }}
-			>
-				<DockviewReact
-					className={surfaceClass || undefined}
-					// Supply our own theme so dockview stamps OUR class on the internal
-					// shell instead of defaulting to the dark `abyss` theme (which would
-					// shadow our CSS variables from inside the wrapper). Skipped when the
-					// caller opts out of theming.
-					theme={themeless ? undefined : NARRAFORK_DOCKVIEW_THEME}
-					components={components}
-					tabComponents={wrappedTabs}
-					// dockview-core's vanilla default tab only closes on the close-button
-					// click; dockview-react's DockviewDefaultTab additionally closes on a
-					// middle-click (mouse button 1) and honours `hideClose`. Registering it
-					// as the default gives every ordinary panel middle-click-to-close, while
-					// panels that opt into a custom `tabComponent` (e.g. the close-less chat
-					// protagonist on the single-narrator page) retain their own interactions.
-					// Both paths share the context menu through stable renderer wrappers.
-					defaultTabComponent={DefaultSurfaceTab}
-					onReady={handleReady}
-					onDidDrop={handleDidDrop}
-					onWillDrop={handleWillDrop}
-					defaultRenderer={defaultRenderer}
-					floatingGroupBounds={floatingGroupBounds}
-				/>
-				{dropIndicator && (
-					<Box
-						data-dockview-drop-intent={dropIndicator.variant}
-						style={{
-							position: "absolute",
-							left: dropIndicator.left,
-							top: dropIndicator.top,
-							width: dropIndicator.width,
-							height: dropIndicator.height,
-							backgroundColor:
-								dropIndicator.variant === "swap"
-									? "color-mix(in srgb, var(--mantine-color-teal-8) 35%, transparent)"
-									: "color-mix(in srgb, var(--mantine-color-indigo-9) 25%, transparent)",
-							display: "flex",
-							alignItems: "center",
-							justifyContent: "center",
-							border:
-								dropIndicator.variant === "swap"
-									? "2px dashed var(--mantine-color-teal-4)"
-									: undefined,
-							borderRadius: 4,
-							pointerEvents: "none",
-							transition: "all 80ms ease",
-							zIndex: 5,
-						}}
-					>
-						{dropIndicator.variant === "swap" && (
-							<IconSwitchHorizontal
-								size={28}
-								stroke={2}
-								color="var(--mantine-color-teal-2)"
-								style={{ maxWidth: "60%", maxHeight: "60%" }}
-								aria-hidden="true"
-							/>
-						)}
-					</Box>
-				)}
-			</Box>
+			<DockviewCloseProtectedContext.Provider value={closeProtected}>
+				<Box
+					ref={rootRef}
+					// Lets a drop identify the topmost SURFACE under the pointer while
+					// ignoring unrelated layers such as a drag ghost (see isTopmostSurface).
+					{...{ [DOCKVIEW_SURFACE_ATTR]: surfaceId ?? "" }}
+					style={{ height: "100%", width: "100%", position: "relative" }}
+				>
+					<DockviewReact
+						className={surfaceClass || undefined}
+						// Supply our own theme so dockview stamps OUR class on the internal
+						// shell instead of defaulting to the dark `abyss` theme (which would
+						// shadow our CSS variables from inside the wrapper). Skipped when the
+						// caller opts out of theming.
+						theme={themeless ? undefined : NARRAFORK_DOCKVIEW_THEME}
+						components={components}
+						tabComponents={wrappedTabs}
+						// dockview-core's vanilla default tab only closes on the close-button
+						// click; dockview-react's DockviewDefaultTab additionally closes on a
+						// middle-click (mouse button 1) and honours `hideClose`. Registering it
+						// as the default gives every ordinary panel middle-click-to-close, while
+						// panels that opt into a custom `tabComponent` (e.g. the close-less chat
+						// protagonist on the single-narrator page) retain their own interactions.
+						// Both paths share the context menu through stable renderer wrappers.
+						defaultTabComponent={DefaultSurfaceTab}
+						onReady={handleReady}
+						onDidDrop={handleDidDrop}
+						onWillDrop={handleWillDrop}
+						defaultRenderer={defaultRenderer}
+						floatingGroupBounds={floatingGroupBounds}
+					/>
+					{dropIndicator && (
+						<Box
+							data-dockview-drop-intent={dropIndicator.variant}
+							style={{
+								position: "absolute",
+								left: dropIndicator.left,
+								top: dropIndicator.top,
+								width: dropIndicator.width,
+								height: dropIndicator.height,
+								backgroundColor:
+									dropIndicator.variant === "swap"
+										? "color-mix(in srgb, var(--mantine-color-teal-8) 35%, transparent)"
+										: "color-mix(in srgb, var(--mantine-color-indigo-9) 25%, transparent)",
+								display: "flex",
+								alignItems: "center",
+								justifyContent: "center",
+								border:
+									dropIndicator.variant === "swap"
+										? "2px dashed var(--mantine-color-teal-4)"
+										: undefined,
+								borderRadius: 4,
+								pointerEvents: "none",
+								transition: "all 80ms ease",
+								zIndex: 5,
+							}}
+						>
+							{dropIndicator.variant === "swap" && (
+								<IconSwitchHorizontal
+									size={28}
+									stroke={2}
+									color="var(--mantine-color-teal-2)"
+									style={{ maxWidth: "60%", maxHeight: "60%" }}
+									aria-hidden="true"
+								/>
+							)}
+						</Box>
+					)}
+				</Box>
+			</DockviewCloseProtectedContext.Provider>
 		</DockviewSurfaceIdContext.Provider>
 	);
 }

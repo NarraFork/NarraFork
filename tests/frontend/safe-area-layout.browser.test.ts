@@ -247,7 +247,8 @@ test.skipIf(!executablePath)(
 					}
 				};
 				const settleTransition = async () => {
-					await new Promise<void>((resolve) => setTimeout(resolve, 550));
+					// Production waits SETTLE_MS (350) before re-arming; its timer is set first, so it fires first.
+					await new Promise<void>((resolve) => setTimeout(resolve, 420));
 					await frames();
 				};
 				const armed = async () => {

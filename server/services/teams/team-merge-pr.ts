@@ -252,8 +252,8 @@ export function pullRequestBody(input: {
 				: `**Size:** +${stat.added} −${stat.removed} in ${stat.files} file(s)${stat.binaryFiles ? ` (${stat.binaryFiles} binary)` : ""}${stat.truncated ? " (partial count)" : ""}`,
 		);
 	const footer = zh
-		? "_这个 PR 由 NarraFork 推送并创建；评审与合并请在 NarraFork 团队页继续。_"
-		: "_Pushed and opened by NarraFork; review and merge continue on the NarraFork team page._";
+		? "_这个 PR 由 NarraFork 推送并创建；评审与合并请在 NarraFork 协调者会话的团队面板中继续。_"
+		: "_Pushed and opened by NarraFork; review and merge continue in the team panels of the coordinator's session in NarraFork._";
 	const blocks = input.rounds.map((round) => {
 		const label =
 			round.kind === "returned"
@@ -907,7 +907,7 @@ async function landed(input: {
 	mergeCommit: string | null;
 	headMatches: boolean;
 	method: TeamPrMergeMethod | null;
-	/** The member who merged it from the team page; null when found merged by a read. */
+	/** The member who merged it from the team panels; null when found merged by a read. */
 	userId: string | null;
 }): Promise<boolean> {
 	const { item } = input;
@@ -1056,7 +1056,8 @@ async function readPullRequest(
  * Read an item's pull request (not when read in the last 20 s unless `force`), store it, and act
  * on what changed: merged → recorded; closed → `work.pr_closed`; checks or review → `work.pr_checks`
  * (the coordinator told when it needs the worker); conflicts → recorded with the files. One read
- * per item at a time; nothing while a merge job holds the item. Never throws.
+ * per item at a time; nothing while a merge job holds the item. Never throws. A `poll` read (the
+ * background pass) does not mark the item refreshing (cards do not say 「检查中…」 for it).
  */
 export function refreshPullRequest(
 	itemId: string,
@@ -1117,8 +1118,13 @@ async function refreshNow(
 		});
 		return null;
 	}
-	markPrRefreshing(itemId, record, true);
-	eventBus.emit({ type: "team:communication_changed", teamId: facts.item.teamId });
+	// A read someone asked for (the drawer, 「刷新」) shows 「检查中…」 while it runs. The background
+	// pass reads quietly: its cards keep what they show, the team summary is not kept busy, and
+	// only what it finds (a changed state, an error) moves the board (the entry's revision).
+	if (!options.poll) {
+		markPrRefreshing(itemId, record, true);
+		eventBus.emit({ type: "team:communication_changed", teamId: facts.item.teamId });
+	}
 	let status: PrStatus;
 	try {
 		status = await readPullRequest(target, record, itemId, signal);

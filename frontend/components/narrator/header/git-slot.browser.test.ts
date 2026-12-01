@@ -81,14 +81,14 @@ afterAll(async () => {
 });
 for (const width of [1200, 390]) {
 	for (const scenario of ["git", "notgit", "cached-notgit"]) {
-		test(`${width}px ${scenario}: 2s discovery never shifts message viewport/slot`, async () => {
+		test(`${width}px ${scenario}: slow discovery never shifts message viewport/slot`, async () => {
 			if (!browser || !server) throw new Error("Fixture not initialized");
 			const page = await browser.newPage();
 			const errors: string[] = [];
 			page.on("pageerror", (error) => errors.push(String(error)));
 			try {
 				await page.setViewport({ width, height: 844 });
-				await page.goto(server.url.origin, { waitUntil: "networkidle0" });
+				await page.goto(server.url.origin);
 				await page.waitForFunction(() => !!(window as unknown as FixtureWindow).fixture);
 				await page.evaluate(
 					(mode) => (window as unknown as FixtureWindow).fixture.start(mode),

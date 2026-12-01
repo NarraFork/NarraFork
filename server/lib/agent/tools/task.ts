@@ -632,6 +632,8 @@ export const agentTool: ToolDefinition = {
 				// The subagent acts on behalf of whoever triggered this parent turn:
 				// knowledge ACL and fast-mode "inherit" both resolve against them.
 				userId: ctx.userId ?? null,
+				scheduledTaskId: ctx.scheduledTaskId,
+				crossRecallRestricted: ctx.crossRecallRestricted,
 				...(workItem && workItemsModule
 					? {
 							onCreated: (subagentId: string) => {

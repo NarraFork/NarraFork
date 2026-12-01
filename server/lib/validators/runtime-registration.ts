@@ -53,6 +53,10 @@ const runBindingSchema = z.strictObject({
 	deliverTo: deliverToSchema.optional(),
 	/** Execution principal. `userId: null` is an explicit anonymous principal. */
 	principal: z.strictObject({ userId: z.string().min(1).max(64).nullable() }).optional(),
+	/** Host-attested scheduler origin; inherited only across this run and its delegations. */
+	scheduledTaskId: recordId.optional(),
+	/** A delegated or resumed run cannot shed a mixed-answer Recall restriction. */
+	crossRecallRestricted: z.literal(true).optional(),
 	/** Absolute deadline; resume/detach never restart it. */
 	deadlineAt: z.iso.datetime().optional(),
 	/** First history seq that belongs to this run. */
@@ -165,6 +169,7 @@ export function registerRun(
 			...previous,
 			...binding,
 			logicalRunId,
+			crossRecallRestricted: previous?.crossRecallRestricted ?? binding.crossRecallRestricted,
 			deadlineAt: previous ? previous.deadlineAt : binding.deadlineAt,
 			historyStartSeq: previous ? previous.historyStartSeq : historyStartSeq,
 		}),

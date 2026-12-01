@@ -26,7 +26,7 @@ import {
 } from "../../../frontend/lib/recent-tabs-owner";
 
 const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-const folderOptions: FolderViewOptions = { displayOf: () => "expanded", defaultPreview: 3 };
+const folderOptions: FolderViewOptions = { displayOf: () => "expanded" };
 confirmAuthUser(setToken("fixture-auth"), "fixture-user");
 const scope = (() => {
 	const current = getRecentTabsScope();
@@ -89,7 +89,9 @@ api.moveRecentTab = async (source, target) => {
 	};
 };
 api.createRecentTabFolder = async (input) => {
-	calls.push({ method: "folder", keys: [input.targetKey, input.sourceKey] });
+	const { sourceKey } = input;
+	if (!sourceKey) throw new Error("The drag fixture only creates folders by dropping");
+	calls.push({ method: "folder", keys: [input.targetKey, sourceKey] });
 	await waitIfHeld();
 	const baseRevision = revision++;
 	const items = qc.getQueryData<RecentTabsInfiniteData>(key)?.pages[0].items ?? [];
@@ -99,7 +101,7 @@ api.createRecentTabFolder = async (input) => {
 		return current;
 	};
 	const target = find(input.targetKey);
-	const sourceTab = find(input.sourceKey);
+	const sourceTab = find(sourceKey);
 	const targetIndex = items.indexOf(target);
 	const before = targetIndex > 0 ? items[targetIndex - 1] : undefined;
 	const beforeKey = before ? `${before.type}:${before.id}` : null;
@@ -120,12 +122,12 @@ api.createRecentTabFolder = async (input) => {
 				type: "upsert",
 				key: input.targetKey,
 				tab: { ...target, folderId: "nf" },
-				beforeKey: input.sourceKey,
+				beforeKey: sourceKey,
 				afterKey: "folder:nf",
 			},
 			{
 				type: "upsert",
-				key: input.sourceKey,
+				key: sourceKey,
 				tab: { ...sourceTab, folderId: "nf" },
 				beforeKey: null,
 				afterKey: input.targetKey,

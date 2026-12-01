@@ -115,6 +115,7 @@ import {
 	boundedError,
 	boundedJson,
 	mailboxDedupeKey,
+	mailboxInputSourceKey,
 	pointer,
 	recipientDeletedReceiptPatch,
 	semanticEditReceiptPatch,
@@ -751,7 +752,7 @@ export function createPostgresRuntimeQueue(
 				sourceNarratorId: input.kind === "agent_message" ? input.sourceNarratorId : null,
 				sourceToolCallId: input.kind === "agent_message" ? input.sourceToolCallId : null,
 				sourceAttempt: input.kind === "agent_message" ? input.sourceAttempt : null,
-				sourceKey: input.kind !== "user_input" ? input.sourceKey : input.requestKey,
+				sourceKey: mailboxInputSourceKey(input),
 				...sizes,
 				projectedByteSize: input.projectedByteSize,
 				arrivalSeq,
@@ -945,6 +946,8 @@ export function createPostgresRuntimeQueue(
 	): Promise<PgDeliveryConsumptionResult> {
 		const row = await getByDelivery(input.deliveryId, tx);
 		if (!row) return { status: "missing" };
+		if (row.kind === "task_notice" && row.sourceKey === `question-answer:${row.recipientMessageId}`)
+			return { status: "stale" }; // Requires the question service's exact provider-input acknowledgement.
 		if (input.currentRevisionOnly) {
 			if (
 				row.narratorId !== input.recipientNarratorId ||
@@ -1654,7 +1657,9 @@ export function createPostgresRuntimeQueue(
 		const rows = await tx
 			.select({ logicalRunId: narrators.logicalRunId })
 			.from(narrators)
-			.where(eq(narrators.id, narratorId));
+			.where(eq(narrators.id, narratorId))
+			// Serialize even a bare resume with updates to the existing run binding.
+			.for("update");
 		const row = rows[0];
 		if (!row) throw new Error("Runtime narrator does not exist");
 		if (options.resumeRunId) {
@@ -2181,6 +2186,7 @@ export function createPostgresRuntimeQueue(
 						eq(narratorMessageRefs.narratorId, narratorId),
 						inArray(narratorMessageRefs.messageId, ids),
 						eq(mailbox.state, "materialized"),
+						sql`COALESCE(${mailbox.sourceKey}, '') <> ('question-answer:' || COALESCE(${mailbox.recipientMessageId}, ''))`,
 						inArray(mailbox.receiptDisposition, ["active", "superseded"]),
 					),
 				)

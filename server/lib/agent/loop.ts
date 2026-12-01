@@ -2757,9 +2757,12 @@ export async function executePersistedToolAfterReflections(
 	}
 	if (options.preFrozenTarget) {
 		const deviceId = options.preFrozenTarget.deviceId;
+		// Same split as execution authorization: a frozen target was authorized before
+		// injection narrowed the list the model sees.
+		const recoverableDevices = config.authorizedDevices ?? config.availableDevices;
 		if (
 			(deviceId === "local" && config.allowLocalExecution === false) ||
-			(deviceId !== "local" && !config.availableDevices?.some((device) => device.id === deviceId))
+			(deviceId !== "local" && !recoverableDevices?.some((device) => device.id === deviceId))
 		) {
 			return {
 				output: "Recovery refused: frozen device is no longer authorized",
@@ -5389,16 +5392,21 @@ async function* agentLoopInMetadataSnapshot(
 							);
 						}
 					}
+					const questionReceipts = config.getQuestionModelReceipts?.() ?? [];
 					const questionInput = projectQuestionModelInput(
 						hostHistory ?? (await projectRows(requestRows())),
 						requestContent,
 						[],
-						config.getQuestionModelReceipts?.() ?? [],
+						questionReceipts,
 					);
 					// This is adoption by the recipient loop, not persistence, wake admission,
 					// or upstream response success. An interrupted/preparation-failed pass never
 					// reaches it. Receipt failures cannot retract input or cause redelivery.
 					if (!attemptAbort.signal.aborted) {
+						// Authority checks are not acknowledgement callbacks: a failed check
+						// must prevent this provider request rather than be logged and ignored.
+						await config.beforeQuestionModelInput?.(questionInput.answerEventIds);
+						attemptAbort.signal.throwIfAborted();
 						const callbacks = pendingInputConsumptions.splice(0);
 						callbacks.unshift(() =>
 							config.onModelInputConsumed?.(

@@ -268,6 +268,70 @@ async function settle(condition: () => boolean) {
 	expect(condition()).toBe(true);
 }
 
+describe("H. a recovered run that ends without delivery", () => {
+	/**
+	 * A restart-recovery resume suppresses delivery so the caller's tool card is never written
+	 * twice. The run's own background task projection is not a notice: leaving it `running` is the
+	 * state nothing repairs later, because the released reservation leaves no terminal to commit.
+	 */
+	test("settles its background task projection without publishing a notice", async () => {
+		seed();
+		const logicalRunId = "run-undelivered";
+		db.update(narrators)
+			.set({
+				status: "working",
+				isBackground: true,
+				backgroundStatus: "running",
+				logicalRunId,
+				runtimeRegistrationJson: {
+					version: 1,
+					run: {
+						logicalRunId,
+						deliverTo: { ...backgroundBinding().deliverTo },
+						principal: { userId: null },
+					},
+				},
+			})
+			.where(eq(narrators.id, RUN))
+			.run();
+		db.insert(backgroundTasks)
+			.values({
+				id: RUN,
+				parentNarratorId: CALLER,
+				type: "agent",
+				subagentNarratorId: RUN,
+				subagentType: "general",
+				logicalRunId,
+				status: "running",
+				startedAt: NOW,
+				createdAt: NOW,
+				updatedAt: NOW,
+			})
+			.run();
+		scriptPasses([async () => ({ finalText: "recovered answer" })]);
+
+		const handle = await startNarratorRun({
+			narratorId: RUN,
+			locale: "en",
+			text: "continue",
+			recovered: true,
+			deliver: false,
+			resumeRunId: logicalRunId,
+		});
+		await handle.completion;
+		// The projection settles inside the finalizer; the task row is the durable half.
+		await settle(() => taskRow()?.status === "completed");
+
+		expect(taskRow()?.status).toBe("completed");
+		expect(taskRow()?.output).toBe("recovered answer");
+		expect(sessionRow()?.backgroundStatus).toBe("completed");
+		expect(sessionRow()?.backgroundResult).toBe("recovered answer");
+		// Nothing may be published: the caller's tool card already owns this run.
+		expect(delivered(logicalRunId)).toHaveLength(0);
+		expect(notices()).toHaveLength(0);
+	});
+});
+
 describe("A. detach and the finalizer", () => {
 	test("finalizer first: a later detach is refused and the caller gets the terminal", async () => {
 		seed();

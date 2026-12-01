@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, onTestFinished, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -536,6 +536,12 @@ describe("isolated memory profile recorder", () => {
 	});
 
 	test("failed end cannot claim stop confirmation; allocation survives as partial", async () => {
+		const limits = PROFILE_LIMITS as { cleanupTimeoutMs: number };
+		const original = limits.cleanupTimeoutMs;
+		limits.cleanupTimeoutMs = 500;
+		onTestFinished(() => {
+			limits.cleanupTimeoutMs = original;
+		});
 		const f = await fixture();
 		f.session.fail.add("Tracing.end");
 		const task = f.recorder.command({ kind: "start", request: f.request });
@@ -604,10 +610,17 @@ describe("isolated memory profile recorder", () => {
 		expect(JSON.stringify(f.replies)).not.toContain("private-route");
 	});
 
-	test("heap commands have a 1s protocol timeout, never overlap, progress is <=1/s", async () => {
+	test("heap commands have a one-interval protocol timeout, never overlap, progress is <=1 per interval", async () => {
+		// Timing scaled down (1s interval -> 300ms) to keep the same ratios as production.
+		const limits = PROFILE_LIMITS as { heapIntervalMs: number };
+		const original = limits.heapIntervalMs;
+		limits.heapIntervalMs = 300;
+		onTestFinished(() => {
+			limits.heapIntervalMs = original;
+		});
 		const f = await fixture("allocation");
-		f.request.config.durationMs = 3200;
-		f.session.heapDelay = 1500;
+		f.request.config.durationMs = 1000;
+		f.session.heapDelay = 450;
 		const task = f.recorder.command({ kind: "start", request: f.request });
 		await task;
 		const calls = f.session.calls.filter((call) => call.method === "Runtime.getHeapUsage");
@@ -617,7 +630,13 @@ describe("isolated memory profile recorder", () => {
 		expect(f.replies.filter((reply) => reply.kind === "progress").length).toBe(1);
 	}, 7000);
 
-	test("hanging detach cannot delay disconnect or exceed the total 5s cleanup budget", async () => {
+	test("hanging detach cannot delay disconnect or exceed the total cleanup budget", async () => {
+		const limits = PROFILE_LIMITS as { cleanupTimeoutMs: number };
+		const original = limits.cleanupTimeoutMs;
+		limits.cleanupTimeoutMs = 500;
+		onTestFinished(() => {
+			limits.cleanupTimeoutMs = original;
+		});
 		const f = await fixture("allocation");
 		f.session.detach = () => new Promise<void>(() => {});
 		const task = f.recorder.command({ kind: "start", request: f.request });

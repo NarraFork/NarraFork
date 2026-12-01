@@ -223,6 +223,113 @@ describe.skipIf(process.platform === "win32")(
 			expect(attach).toHaveBeenCalledTimes(85);
 		});
 
+		test("25 module reloads reuse the attached runtime, buffer and flush timer", async () => {
+			await row("hot-reload");
+			await socket("hot-reload");
+			daemons = ["hot-reload"];
+			await terminalService.recoverOnStartup();
+			const buffer = terminalService.getActiveBuffer("hot-reload");
+			if (!buffer) throw new Error("Expected startup recovery to attach the fixture terminal");
+			const runtime = attach.mock.results[0].value as ReturnType<typeof dtachService.attachSession>;
+			const close = spyOn(runtime, "close");
+			const stopFlush = spyOn(buffer, "stopPeriodicFlush");
+			let latest = terminalService;
+			try {
+				for (let generation = 0; generation < 25; generation++) {
+					const reloaded: typeof import("../terminal-service") = await import(
+						`../terminal-service.ts?hot-reload=${generation}`
+					);
+					expect(reloaded.terminalService).not.toBe(latest);
+					latest = reloaded.terminalService;
+					expect(latest.getActiveBuffer("hot-reload") === buffer).toBe(true);
+					await latest.recoverOnStartup();
+					expect(latest.getAttachedSet()).toEqual(new Set(["hot-reload"]));
+					expect(attach).toHaveBeenCalledTimes(1);
+					expect(load).toHaveBeenCalledTimes(1);
+					expect(flush).toHaveBeenCalledTimes(1);
+				}
+				expect(close).not.toHaveBeenCalled();
+				expect(stopFlush).not.toHaveBeenCalled();
+				await latest.shutdownAll();
+				expect(close).toHaveBeenCalledTimes(1);
+				expect(stopFlush).toHaveBeenCalledTimes(1);
+				expect(save).toHaveBeenCalledTimes(1);
+				expect(terminalService.getAttachedSet().size).toBe(0);
+				expect(await status("hot-reload")).toBe("running");
+			} finally {
+				await latest.shutdownAll();
+				close.mockRestore();
+				stopFlush.mockRestore();
+			}
+		});
+
+		test("a reused attachment streams live output to sockets opened after a module reload", async () => {
+			await row("hot-output");
+			await socket("hot-output");
+			daemons = ["hot-output"];
+			await terminalService.recoverOnStartup();
+			const [{ onData }] = attach.mock.calls[0];
+			const reloaded: typeof import("../../websocket/terminal-ws") = await import(
+				`../../websocket/terminal-ws.ts?hot-reload=output-${Date.now()}`
+			);
+			const sent: string[] = [];
+			const ws = {
+				data: { subscribedTerminals: new Set(["hot-output"]) },
+				send: (payload: string) => sent.push(payload),
+			} as unknown as Parameters<typeof reloaded.handleTerminalWS.open>[0];
+			reloaded.handleTerminalWS.open(ws);
+			try {
+				onData("after reload");
+				expect(sent.map((payload) => JSON.parse(payload))).toContainEqual({
+					type: "output",
+					terminalId: "hot-output",
+					data: "after reload",
+				});
+			} finally {
+				reloaded.getTerminalConnections().delete(ws);
+			}
+		});
+
+		test("a module reload during recovery shares its pending scan and settlement", async () => {
+			await row("reload-pending");
+			await socket("reload-pending");
+			daemons = ["reload-pending"];
+			const entered = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			load.mockImplementation(async function (this: BufferManager) {
+				buffers.add(this);
+				entered.resolve();
+				await release.promise;
+				return true;
+			});
+			const first = terminalService.recoverOnStartup();
+			await entered.promise;
+			const reloaded: typeof import("../terminal-service") = await import(
+				`../terminal-service.ts?hot-reload=pending-${Date.now()}`
+			);
+			const second = reloaded.terminalService.recoverOnStartup();
+			try {
+				expect(reloaded.terminalService).not.toBe(terminalService);
+				expect(second).toBe(first);
+				expect(reloaded.terminalService.whenStartupRecoverySettled()).toBe(
+					terminalService.whenStartupRecoverySettled(),
+				);
+				release.resolve();
+				await reloaded.terminalService.whenStartupRecoverySettled();
+				expect(scan).toHaveBeenCalledTimes(1);
+				expect(load).toHaveBeenCalledTimes(1);
+				expect(attach).toHaveBeenCalledTimes(1);
+				expect(flush).toHaveBeenCalledTimes(1);
+				expect(reloaded.terminalService.getActiveBuffer("reload-pending")).toBe(
+					terminalService.getActiveBuffer("reload-pending"),
+				);
+			} finally {
+				release.resolve();
+				await Promise.allSettled([first, second]);
+				await reloaded.terminalService.shutdownAll();
+			}
+		});
+
 		for (const winner of ["startup", "on-demand"] as const) {
 			test(`${winner} winning a startup/on-demand load race owns the only runtime and flush timer`, async () => {
 				await row("racing");
@@ -273,7 +380,7 @@ describe.skipIf(process.platform === "win32")(
 			});
 		}
 
-		test("alive/dead sockets and exited revival share a scan without adopting resources or unknown rows", async () => {
+		test("alive/dead legacy sockets share a scan; exited rows and unknown sockets are never revived", async () => {
 			await resource();
 			for (const [id, state, owned] of [
 				["live", "running", false],
@@ -295,19 +402,19 @@ describe.skipIf(process.platform === "win32")(
 			expect(await status("dead")).toBe("exited");
 			expect(await status("missing")).toBe("exited");
 			expect(await status("direct")).toBe("exited");
-			expect(await status("revive")).toBe("running");
+			// No longer revived from a socket on disk: no new dtach terminals are adopted.
+			expect(await status("revive")).toBe("exited");
 			expect(await status("exited-dead")).toBe("exited");
 			expect(await status("resource-running")).toBe("running");
 			expect(await status("resource-exited")).toBe("exited");
 			expect(await status("untracked")).toBeUndefined();
-			expect(terminalService.getAttachedSet()).toEqual(new Set(["live", "revive"]));
+			expect(terminalService.getAttachedSet()).toEqual(new Set(["live"]));
 			expect(scan).toHaveBeenCalledTimes(1);
 			expect(runtimeProbe).toHaveBeenCalledTimes(0);
 			expect(summary()).toMatchObject({
 				recovered: 1,
 				marked: 3,
-				revivedFromExited: 1,
-				socketChecks: 5,
+				socketChecks: 3,
 			});
 		});
 
@@ -316,7 +423,7 @@ describe.skipIf(process.platform === "win32")(
 			["truncated", { stdoutTruncated: true }],
 			["timed out", { terminationReason: "timeout" }],
 		] as const) {
-			test(`${name} snapshot neither exits live terminals nor revives exited rows`, async () => {
+			test(`${name} snapshot neither exits live terminals nor adopts exited rows`, async () => {
 				await row("uncertain");
 				await socket("uncertain");
 				await row("exited", "exited");
@@ -330,7 +437,7 @@ describe.skipIf(process.platform === "win32")(
 				expect(attach).toHaveBeenCalledTimes(0);
 				expect(scan).toHaveBeenCalledTimes(1);
 				expect(summary()).toMatchObject({
-					unknown: 2,
+					unknown: 1,
 					marked: 0,
 					failed: 0,
 					snapshotComplete: false,
@@ -360,16 +467,72 @@ describe.skipIf(process.platform === "win32")(
 			});
 		}
 
-		test("without dtach only legacy running records are marked exited, no scan or buffer load", async () => {
+		test("without the dtach binary a dead legacy session is exited and a live one is left running", async () => {
 			await resource();
 			await row("resource", "running", true);
-			await row("legacy");
+			await row("dead");
+			await row("live");
+			await socket("live");
+			daemons = ["live"];
 			available.mockResolvedValue(false);
 			await terminalService.recoverOnStartup();
-			expect(await status("legacy")).toBe("exited");
+			expect(await status("dead")).toBe("exited");
+			// Alive, but nothing here can attach to it: kept for a later start.
+			expect(await status("live")).toBe("running");
 			expect(await status("resource")).toBe("running");
-			expect(scan).toHaveBeenCalledTimes(0);
+			expect(attach).toHaveBeenCalledTimes(0);
 			expect(load).toHaveBeenCalledTimes(0);
+
+			// The next start finds dtach again and attaches the session that stayed running.
+			available.mockResolvedValue(true);
+			await terminalService.recoverOnStartup();
+			expect(await status("live")).toBe("running");
+			expect(terminalService.getAttachedSet()).toEqual(new Set(["live"]));
+		});
+
+		test("a live legacy session kept without the dtach binary is stopped before it is marked exited", async () => {
+			await row("kept");
+			await socket("kept");
+			daemons = ["kept"];
+			available.mockResolvedValue(false);
+			await terminalService.recoverOnStartup();
+			expect(await status("kept")).toBe("running");
+			const killSession = spyOn(dtachService, "killSession").mockResolvedValue();
+			try {
+				// A running row is a terminal, not an orphan: cleanup of orphan sockets
+				// neither lists nor stops it.
+				expect(await terminalService.listOrphanSockets()).toEqual([]);
+				const orphanKill = await terminalService.killOrphanSocket("kept").then(
+					() => null,
+					(error: unknown) => error,
+				);
+				expect(String(orphanKill)).toContain("stop it as a terminal");
+				expect(killSession).toHaveBeenCalledTimes(0);
+
+				// The session survives the first stop: the row is not marked exited.
+				runtimeProbe.mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+				// Settled first: Bun's rejection matcher would block the Worker read's reply.
+				const failure = await terminalService.kill("kept").then(
+					() => null,
+					(error: unknown) => error,
+				);
+				expect(String(failure)).toContain("did not stop");
+				expect(await status("kept")).toBe("running");
+				// The second stop takes: only now is the row exited.
+				runtimeProbe.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+				await terminalService.kill("kept");
+				expect(killSession).toHaveBeenCalledTimes(2);
+				expect(await status("kept")).toBe("exited");
+			} finally {
+				killSession.mockRestore();
+			}
+		});
+
+		test("stopping an exited direct terminal deletes its saved output", async () => {
+			await row("direct", "exited", false, false);
+			deleteBuffer.mockClear();
+			await terminalService.kill("direct");
+			expect(deleteBuffer).toHaveBeenCalledTimes(1);
 		});
 
 		test("a stale regular file does not count as a socket even with matching process args", async () => {

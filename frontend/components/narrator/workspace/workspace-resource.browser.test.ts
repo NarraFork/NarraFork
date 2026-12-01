@@ -118,7 +118,7 @@ async function withFixture(
 	try {
 		await page.setViewport({ width, height });
 		await page.goto(`${origin}/?slots=${slots}${messages ? "&messages=1" : ""}`, {
-			waitUntil: "networkidle0",
+			waitUntil: "load",
 		});
 		await page.waitForFunction(
 			() => (window as unknown as FixtureWindow).fixture?.snapshot().ready,

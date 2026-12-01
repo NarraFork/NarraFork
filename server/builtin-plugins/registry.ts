@@ -1,4 +1,3 @@
-import { join } from "node:path";
 import { isCompiledRuntime } from "../lib/runtime-target";
 import { materializeBuiltinPlugins } from "./materialize";
 
@@ -16,7 +15,15 @@ import { materializeBuiltinPlugins } from "./materialize";
  * reader it uses for installed packages, so a malformed builtin manifest fails exactly like a
  * malformed installed one instead of silently degrading.
  */
-export const BUILTIN_PLUGIN_ROOTS: readonly string[] = [join(import.meta.dir, "apikey-quota")];
+export const BUILTIN_PLUGIN_ROOTS: readonly string[] = [];
+
+/**
+ * Builtin plugins that moved back into the host. Their implicit state records are dropped at
+ * startup so the plugin page does not list a package that no longer ships.
+ */
+export const RETIRED_BUILTIN_PLUGIN_IDS: ReadonlySet<string> = new Set([
+	"com.narrafork.apikey-quota",
+]);
 
 /**
  * The roots to read in *this* process.

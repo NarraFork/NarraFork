@@ -24,6 +24,8 @@ export interface RecentTabDropIndicatorProps {
 	target: RecentTabDropTarget;
 	/** Viewport-space top of the positioning container, captured with `rows`. */
 	containerTop: number;
+	/** Text inside the box saying what the drop does (make a folder / join one). */
+	boxLabel?: string;
 }
 
 const ACCENT = "var(--mantine-color-indigo-5)";
@@ -32,6 +34,7 @@ export function RecentTabDropIndicator({
 	rows,
 	target,
 	containerTop,
+	boxLabel,
 }: RecentTabDropIndicatorProps) {
 	const highlight = recentTabDropHighlight(rows, target);
 	if (highlight) {
@@ -50,8 +53,30 @@ export function RecentTabDropIndicator({
 					background: "var(--mantine-color-indigo-light)",
 					pointerEvents: "none",
 					zIndex: Z.raised,
+					display: "flex",
+					alignItems: "center",
+					justifyContent: "flex-end",
+					paddingRight: 8,
 				}}
-			/>
+			>
+				{boxLabel && (
+					<span
+						data-drop-indicator-label
+						style={{
+							fontSize: "var(--mantine-font-size-xs)",
+							fontWeight: 600,
+							color: "var(--mantine-color-indigo-light-color)",
+							background: "var(--mantine-color-body)",
+							borderRadius: "var(--mantine-radius-xs)",
+							padding: "0 6px",
+							lineHeight: "18px",
+							whiteSpace: "nowrap",
+						}}
+					>
+						{boxLabel}
+					</span>
+				)}
+			</div>
 		);
 	}
 

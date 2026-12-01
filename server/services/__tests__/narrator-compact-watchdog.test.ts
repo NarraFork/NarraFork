@@ -53,7 +53,7 @@ afterAll(() => {
 });
 
 describe("compact watchdog", () => {
-	test("fires with a stall reason when no progress arrives", async () => {
+	test.concurrent("fires with a stall reason when no progress arrives", async () => {
 		const reasons: string[] = [];
 		const watchdog = createCompactWatchdog({
 			narratorId: "n-watchdog",
@@ -71,7 +71,7 @@ describe("compact watchdog", () => {
 		expect(reasons[0]).toContain("no progress");
 	});
 
-	test("a slow but advancing compact is never aborted", async () => {
+	test.concurrent("a slow but advancing compact is never aborted", async () => {
 		// This is the healthy multi-chunk cascade the old total-duration budget killed:
 		// total runtime far exceeds the stall window, but each beat proves liveness.
 		let fired = 0;
@@ -94,7 +94,7 @@ describe("compact watchdog", () => {
 		expect(watchdog.firedReason()).toBeNull();
 	});
 
-	test("the total ceiling still bounds a compact that only trickles", async () => {
+	test.concurrent("the total ceiling still bounds a compact that only trickles", async () => {
 		const reasons: string[] = [];
 		const watchdog = createCompactWatchdog({
 			narratorId: "n-watchdog",
@@ -113,7 +113,7 @@ describe("compact watchdog", () => {
 		expect(reasons[0]).toContain("ceiling");
 	});
 
-	test("stop() prevents any later firing", async () => {
+	test.concurrent("stop() prevents any later firing", async () => {
 		let fired = 0;
 		const watchdog = createCompactWatchdog({
 			narratorId: "n-watchdog",
@@ -130,7 +130,7 @@ describe("compact watchdog", () => {
 		expect(fired).toBe(0);
 	});
 
-	test("fires at most once", async () => {
+	test.concurrent("fires at most once", async () => {
 		let fired = 0;
 		const watchdog = createCompactWatchdog({
 			narratorId: "n-watchdog",
@@ -145,7 +145,7 @@ describe("compact watchdog", () => {
 		expect(fired).toBe(1);
 	});
 
-	test("stream deltas beat the watchdog before the broadcast throttle would", async () => {
+	test.concurrent("stream deltas beat the watchdog before the broadcast throttle would", async () => {
 		// Liveness must not be tied to the throttled WS broadcast: a compact that
 		// streams slower than the throttle window is still making progress.
 		let beats = 0;
@@ -164,7 +164,7 @@ describe("compact watchdog", () => {
 		expect(beats).toBe(2);
 	});
 
-	test("reports a run that never settles after the abort, since the lock stays held", async () => {
+	test.concurrent("reports a run that never settles after the abort, since the lock stays held", async () => {
 		// The provider ignored the AbortSignal, so the compact promise never settles
 		// and `stop()` is never reached. Nothing can free the lock here, but the
 		// narrator must not lose compaction silently.
@@ -186,7 +186,7 @@ describe("compact watchdog", () => {
 		expect(stuck[0].reason).toContain("no progress");
 	});
 
-	test("a run that settles promptly after the abort is not reported as stuck", async () => {
+	test.concurrent("a run that settles promptly after the abort is not reported as stuck", async () => {
 		const stuck: string[] = [];
 		const watchdog = createCompactWatchdog({
 			narratorId: "n-watchdog",

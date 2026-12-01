@@ -63,11 +63,18 @@ func (j *Journal) Append(p []byte) int64 {
 // restoredJournal is a closed journal holding output read back from disk:
 // data are the bytes [first, first+len(data)).
 func restoredJournal(retain int, first int64, data []byte) *Journal {
+	j := resumedJournal(retain, first, data)
+	j.closed = true
+	return j
+}
+
+// resumedJournal holds output read back from disk and continues after it: the
+// journal of a session handed over by a previous image.
+func resumedJournal(retain int, first int64, data []byte) *Journal {
 	j := NewJournal(retain)
 	j.buf = data
 	j.firstSeq = first
 	j.endSeq = first + int64(len(data))
-	j.closed = true
 	return j
 }
 

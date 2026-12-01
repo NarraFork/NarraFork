@@ -10,6 +10,7 @@ import {
 	nextNavRow,
 	readNavRows,
 } from "../components/nav/recent-tab-keyboard-nav";
+import { recentTabNavigation } from "./recent-tabs-utils";
 
 const DEBOUNCE_MS = 400;
 /** The sidebar's session list (`RecentTabList`); the rows the keys walk live in it. */
@@ -102,7 +103,7 @@ export function useRecentTabKeyboardNav() {
 			cancelDebounce();
 			setPendingKey(null);
 			const url = navRowHref(list(), key);
-			if (url) navigateRef.current({ to: url });
+			if (url) navigateRef.current(recentTabNavigation(url));
 		};
 
 		const onKeyDown = (e: KeyboardEvent) => {

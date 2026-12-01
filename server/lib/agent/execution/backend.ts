@@ -275,6 +275,11 @@ export interface ExecParams {
 		/** Wall-clock budget; absent means none. */
 		timeoutMs?: number;
 		bind(binding: ExecutorSessionBinding): Promise<void>;
+		/**
+		 * Undo `bind` after the executor definitely refused the session (nothing runs),
+		 * so the backend may run the command another way.
+		 */
+		unbind?(): Promise<void>;
 	};
 }
 

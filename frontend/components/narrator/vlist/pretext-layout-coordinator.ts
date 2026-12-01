@@ -1476,7 +1476,7 @@ export class PretextLayoutCoordinator {
 		const messages = this.layoutMessages(input, buildOptions);
 		return buildPretextDocumentLayout(messages as unknown as NarratorMsg[], {
 			...buildOptions,
-			// Team mode (team page only) places dividers against the loaded window: events
+			// Team mode (the coordinator's own session only) places dividers against the loaded window: events
 			// older than its first message wait for the page that holds them.
 			...(buildOptions.teamConversation
 				? { teamConversation: { ...buildOptions.teamConversation, hasPrev: input.hasPrev } }

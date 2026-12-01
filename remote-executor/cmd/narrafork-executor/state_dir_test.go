@@ -1,11 +1,14 @@
 package main
 
 import (
+	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/narrafork/remote-executor/internal/config"
+	"github.com/narrafork/remote-executor/internal/session"
 )
 
 // Two registrations never share a session directory, even with the same device
@@ -54,5 +57,41 @@ func TestSessionStateDirUsesSystemdStateDirectoryOnlyAsDefault(t *testing.T) {
 	got, err = sessionStateDir(&config.Config{StateDir: explicit, DeviceRef: "laptop"})
 	if err != nil || !strings.HasPrefix(got, filepath.Join(explicit, "laptop-")) {
 		t.Fatalf("explicit stateDir replaced: %q, %v", got, err)
+	}
+}
+
+// A registration's records belong to the one process serving it: a second
+// process fails before it could listen, instead of serving without them.
+func TestASecondProcessForTheSameRegistrationStops(t *testing.T) {
+	cfg := &config.Config{StateDir: t.TempDir(), ListenAddr: "unix:/tmp/x.sock", DeviceRef: "local"}
+	dir, err := sessionStateDir(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder, err := session.NewDiskStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, journaled, err := useSessionStore(cfg, session.NewManager(session.DefaultLimits()), nil); !errors.Is(err, session.ErrStoreInUse) || journaled {
+		t.Fatalf("second process on a held registration = %v, %v", journaled, err)
+	}
+	if err := holder.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, journaled, err := useSessionStore(cfg, session.NewManager(session.DefaultLimits()), nil)
+	if err != nil || !journaled {
+		t.Fatalf("after the holder exited = %v, %v", journaled, err)
+	}
+}
+
+// An unusable disk is not fatal: sessions then live in memory only.
+func TestAnUnusableStateDirectoryKeepsSessionsInMemory(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{StateDir: file, ServerURL: "wss://one.example/ws/device", DeviceRef: "laptop"}
+	if _, journaled, err := useSessionStore(cfg, session.NewManager(session.DefaultLimits()), nil); err != nil || journaled {
+		t.Fatalf("unusable directory = %v, %v", journaled, err)
 	}
 }

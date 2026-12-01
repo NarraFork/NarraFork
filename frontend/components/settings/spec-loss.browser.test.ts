@@ -110,7 +110,7 @@ async function open(
 		if (url.origin !== server?.url.origin) errors.push(`unexpected request: ${url.href}`);
 	});
 	await page.setViewport({ width, height: 800 });
-	await page.goto(server.url.href, { waitUntil: "networkidle0" });
+	await page.goto(server.url.href, { waitUntil: "load" });
 	await page.waitForFunction(() => (window as unknown as FixtureWindow).fixture?.ready());
 	await page.evaluate(
 		(opts) => (window as unknown as FixtureWindow).fixture.mount(opts),
@@ -146,8 +146,9 @@ async function dialogGone(page: Page): Promise<void> {
 	);
 }
 
-/** Toasts close by themselves; one may lie over a button at a phone's width. */
+/** A toast may lie over a button at a phone's width: close them instead of waiting 4 s. */
 async function toastsGone(page: Page): Promise<void> {
+	await page.evaluate(() => (window as unknown as FixtureWindow).fixture.cleanToasts());
 	await page.waitForFunction(() => !document.querySelector(".mantine-Notification-root"));
 }
 

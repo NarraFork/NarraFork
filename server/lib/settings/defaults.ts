@@ -2,6 +2,7 @@
  * Default settings values and per-field documentation.
  * Extracted from the monolithic settings/index.ts.
  */
+import { DEFAULT_COMPACT_RETRY_LIMIT } from "@shared/compact-settings";
 import { cloneDefaultContextThresholds } from "@shared/context-thresholds";
 import {
 	DEFAULT_RECORDING_REQUEST_BYTES,
@@ -130,11 +131,13 @@ export const DEFAULTS: NarraForkSettings = {
 		retryBackoffCeilMs: 20_000,
 		firstTokenTimeoutMs: 300_000,
 		autoCompactKeepPairs: 2,
+		compactMaxRetries: DEFAULT_COMPACT_RETRY_LIMIT,
 		queueDuringCompaction: true,
 		contextThresholds: cloneDefaultContextThresholds(),
 	},
 	workspace: {
 		treeSnapshotsEnabled: false,
+		localExecutor: true,
 	},
 	narratorBlocks: {
 		write: true,
@@ -836,6 +839,11 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 		desc: "自动压缩时在压缩摘要之后保留的最近 user/assistant 对话轮数。",
 		type: "number",
 	},
+	"agent.compactMaxRetries": {
+		desc: "每次上下文压缩的自动重试次数。-1 表示不限次数，0 表示关闭；手动选定的替换模型仍可在当前请求失败后使用。",
+		type: "number",
+		valid: `-1 或非负整数，默认 ${DEFAULT_COMPACT_RETRY_LIMIT}`,
+	},
 	"agent.queueDuringCompaction": {
 		desc: "叙述者正在进行上下文压缩时，新发送的用户消息是否排队等压缩完成后再执行。开启时消息进入队列（可编辑、可取消），压缩结束后自动开始该轮次；关闭时立即发送，与压缩并发。无论开关如何，用户都可以在发送菜单中选择插队立即执行。",
 		type: "boolean",
@@ -847,6 +855,11 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 		desc: "历史兼容字段，默认 false。本地文件历史与整树快照已停用，此字段不改变本地捕获策略。",
 		type: "boolean",
 		valid: "true / false，默认 false",
+	},
+	"workspace.localExecutor": {
+		desc: "本地终端和本地后台命令是否经本机执行器的持久会话运行（Linux/macOS）：NarraFork 重启、执行器原地升级都不中断它们。执行器不可用或关闭本项时，新终端在 NarraFork 进程里直接开 PTY、后台命令由 NarraFork 直接启动，都不跨重启（不再使用 dtach）；已有终端不受影响。默认 true。",
+		type: "boolean",
+		valid: "true / false，默认 true",
 	},
 
 	// ── narratorBlocks ──────────────────────────────────────────────────

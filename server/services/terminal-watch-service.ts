@@ -44,6 +44,11 @@ import {
 
 /** Minimum gap between two checks of the same watch while output keeps arriving. */
 export const CHECK_INTERVAL_MS = 250;
+let checkIntervalMs = CHECK_INTERVAL_MS;
+/** Test-only: shorten the per-watch text check throttle; pass no value to restore. */
+export function setCheckIntervalForTests(ms: number = CHECK_INTERVAL_MS): void {
+	checkIntervalMs = ms;
+}
 export { DEFAULT_WATCH_TIMEOUT_MS } from "./watch-observation";
 export const MIN_WATCH_TIMEOUT_MS = 1_000;
 export { MAX_WATCH_TIMEOUT_MS, MAX_WATCHES_PER_NARRATOR } from "./watch-observation";
@@ -725,7 +730,7 @@ function scheduleCheck(watch: Watch): void {
 	if (!watch.pattern || watch.settled || watch.result) return;
 	watch.dirty = true;
 	if (watch.checkTimer || watch.checking || watch.settled) return;
-	const wait = Math.max(0, watch.lastCheck + CHECK_INTERVAL_MS - Date.now());
+	const wait = Math.max(0, watch.lastCheck + checkIntervalMs - Date.now());
 	watch.checkTimer = setTimeout(() => {
 		watch.checkTimer = undefined;
 		void check(watch);

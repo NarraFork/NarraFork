@@ -197,7 +197,7 @@ keywords:
   - task_backend
   - outline:committed
 status: draft
-verified_at: cbf0722e0
+verified_at: 0ab5c6a961e531a1555f23b6f7173e264779a672
 ---
 # 大纲
 
@@ -231,7 +231,7 @@ verified_at: cbf0722e0
 - 导入：`spec-import/`（导入器、触发器、管理端、被吞内容排查 `loss-*`）。
 - 其他：`workspace-title-outline.ts` 在大纲提交后让受影响工作区的自动标题失效（只扫按 kind 索引的成员、分页让出）。
 
-前端：`frontend/components/outline/`（页面 `OutlineView`/`OutlineSurface`、`tree/`、`editor/`（Yjs 编辑器与 `live-*`）、`mindmap/`、`plan/`、`task-board/`、`digest/`、`QuickSwitcher`）、`outline-dock/`（会话旁的页面坞）、`routes/outline/`（`/outline`、`/outline/$spaceId[/$blockId]`、`digest`、`ref`）、设置页 `settings/outline-import`（`SpecImportAdminSection`/`SpecLossAdminSection`，仅管理员）与 `OutlineDigestSettingsSection`、`hooks/useOutline*.ts`、`lib/outline-*.ts`。共享类型在 `shared/outline*.ts` 与 `shared/outline/`（后者须保持纯净，守卫测试 `shared/outline/__tests__/purity.guard.test.ts`）。
+前端：`frontend/components/outline/`（页面 `OutlineView`/`OutlineSurface`、`tree/`、`editor/`（Yjs 编辑器与 `live-*`）、`mindmap/`、`plan/`、`task-board/`、`digest/`、`QuickSwitcher`）、`outline-dock/`（会话旁的页面坞；桌面上大纲页本身也是一个 dock，填满外壳，WCO 下是标题栏页：页面主面板组的标签条是窗口标题栏，右侧的组下移到窗口按钮之下，见[前端通用工具](../frontend/utils.md)；标签菜单的关闭命令不关页面主面板，见[面板与布局](../frontend/panels.md)）、`routes/outline/`（`/outline`、`/outline/$spaceId[/$blockId]`、`digest`、`ref`）、设置页 `settings/outline-import`（`SpecImportAdminSection`/`SpecLossAdminSection`，仅管理员）与 `OutlineDigestSettingsSection`、`hooks/useOutline*.ts`、`lib/outline-*.ts`。共享类型在 `shared/outline*.ts` 与 `shared/outline/`（后者须保持纯净，守卫测试 `shared/outline/__tests__/purity.guard.test.ts`）。
 
 ## 从哪读起
 - `server/services/outline/model.ts`：词汇与写入不变量。

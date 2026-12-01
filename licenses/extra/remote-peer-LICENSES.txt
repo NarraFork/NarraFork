@@ -365,7 +365,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 === Source 19 ===
 Module: github.com/pion/webrtc/v4
-Version: v4.2.27
+Version: v4.2.29
 Upstream: https://github.com/pion/webrtc
 Source file: LICENSE
 License / notice: MIT

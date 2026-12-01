@@ -32,7 +32,6 @@ import {
 	cappedCount,
 	chunkIds,
 	conflictReasonFiles,
-	coordinatorLine,
 	currentPullRequest,
 	diffLineKind,
 	eventLabelKey,
@@ -65,11 +64,12 @@ import {
 	safeHref,
 	showsStat,
 	statusSentence,
+	summaryPollDelay,
 	summarySignature,
 	teamPageMode,
 	teamPinTitle,
-	teamWorkspaceLayout,
 	workGroups,
+	workItemsSignature,
 } from "./team-page-model";
 
 const item = (patch: Partial<TeamBoardItem> = {}): TeamBoardItem => ({
@@ -424,7 +424,7 @@ describe("starting and wrap-up", () => {
 	});
 });
 
-describe("drawer and layout rules", () => {
+describe("drawer rules", () => {
 	test("a return needs a reason of at most 2000 characters", () => {
 		expect(returnReason("  fix the time zone  ")).toBe("fix the time zone");
 		expect(returnReason("   ")).toBeNull();
@@ -437,10 +437,7 @@ describe("drawer and layout rules", () => {
 		expect(diffLineKind("-removed")).toBe("del");
 		expect(diffLineKind(" same")).toBe("context");
 	});
-	test("two columns when the frame has room, tabs otherwise; capped counts", () => {
-		expect(teamWorkspaceLayout(390)).toBe("tabs");
-		expect(teamWorkspaceLayout(800)).toBe("tabs");
-		expect(teamWorkspaceLayout(1190)).toBe("split");
+	test("capped counts", () => {
 		expect(cappedCount(51, 50)).toBe("50+");
 		expect(cappedCount(3, 50)).toBe("3");
 	});
@@ -556,6 +553,30 @@ describe("live updates", () => {
 		// ...but it is a change for the top bar.
 		expect(summarySignature(base)).not.toBe(summarySignature(flipped));
 		expect(boardSignature(undefined)).toBe("");
+	});
+
+	test("merge work that ends without an event refetches the board; polled quickly while it runs", () => {
+		// 「发起 PR」: pr_opened refetched the board while the job still ran (opening, the pull
+		// request not read yet); the job ending and the read landing write no event.
+		const running = summary({ mergeActivity: { busy: 1, revision: "job-opening" } });
+		const done = { ...running, mergeActivity: { busy: 0, revision: "job-done-pr-read" } };
+		expect(boardSignature(running)).not.toBe(boardSignature(done));
+		expect(summarySignature(running)).not.toBe(summarySignature(done));
+		// The same activity is no change.
+		expect(boardSignature(done)).toBe(
+			boardSignature({ ...done, mergeActivity: { busy: 0, revision: "job-done-pr-read" } }),
+		);
+		// No work item changed: sizes and diffs (git on the server) are not read again...
+		expect(workItemsSignature(running)).toBe(workItemsSignature(done));
+		// ...a work item change is one for them.
+		expect(workItemsSignature(done)).not.toBe(workItemsSignature({ ...done, lastEventId: "e2" }));
+		expect(workItemsSignature(undefined)).toBe("");
+		// While a job or a read runs the summary keeps its quickest poll, whatever the backoff...
+		expect(summaryPollDelay(SUMMARY_POLL_MAX_MS, false, running)).toBe(SUMMARY_POLL_MIN_MS);
+		// ...and backs off as before once nothing runs (or from an older server that does not say).
+		expect(summaryPollDelay(16_000, false, done)).toBe(32_000);
+		expect(summaryPollDelay(16_000, false, summary())).toBe(32_000);
+		expect(summaryPollDelay(16_000, true, done)).toBe(SUMMARY_POLL_MIN_MS);
 	});
 
 	test("pause all stops the coordinator first, and says paused only when all stopped", () => {
@@ -815,60 +836,6 @@ describe("review findings", () => {
 		expect(findingsNeedToggle("a\nb\nc")).toBe(false);
 		expect(findingsNeedToggle("a\nb\nc\nd")).toBe(true);
 		expect(findingsNeedToggle("x".repeat(141))).toBe(true);
-	});
-});
-
-describe("the coordinator's line", () => {
-	const base = {
-		teamId: "lead",
-		coordinatorStatus: "working",
-		runningAgents: [] as { id: string; title: string | null; status: string }[],
-		runningCount: 0,
-	};
-	const agent = (id: string) => ({ id, title: null, status: "working" });
-	test("the other running sessions; a lower bound when the list was cut", () => {
-		expect(
-			coordinatorLine({
-				...base,
-				runningAgents: [agent("lead"), agent("w1"), agent("w2")],
-				runningCount: 3,
-			}),
-		).toEqual({ kind: "running", count: 2, more: false });
-		// One listed, more beyond it: at least two.
-		expect(coordinatorLine({ ...base, runningAgents: [agent("w1")], runningCount: 2 })).toEqual({
-			kind: "running",
-			count: 2,
-			more: true,
-		});
-		// The full list (the coordinator and 19 others) and one past it: 20+.
-		const full = [agent("lead"), ...Array.from({ length: 19 }, (_, i) => agent(`w${i}`))];
-		expect(coordinatorLine({ ...base, runningAgents: full, runningCount: 21 })).toEqual({
-			kind: "running",
-			count: 20,
-			more: true,
-		});
-	});
-	test("a list cut down to the coordinator: 1+, never 0+", () => {
-		expect(coordinatorLine({ ...base, runningAgents: [agent("lead")], runningCount: 2 })).toEqual({
-			kind: "running",
-			count: 1,
-			more: true,
-		});
-	});
-	test("nothing else running: the coordinator's own state", () => {
-		expect(coordinatorLine({ ...base, runningAgents: [agent("lead")], runningCount: 1 })).toEqual({
-			kind: "status",
-			status: "working",
-		});
-		expect(coordinatorLine({ ...base, coordinatorStatus: "waiting" })).toEqual({
-			kind: "status",
-			status: "waiting",
-		});
-		expect(coordinatorLine({ ...base, coordinatorStatus: "archived" }).kind).toBe("status");
-		expect(coordinatorLine({ ...base, coordinatorStatus: "something" })).toEqual({
-			kind: "status",
-			status: "idle",
-		});
 	});
 });
 

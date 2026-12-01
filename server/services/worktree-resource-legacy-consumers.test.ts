@@ -5,7 +5,11 @@ import { join } from "node:path";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { Hono } from "hono";
 import * as schema from "../db/schema";
-import { closeFileWorkerDatabase, openFileWorkerDatabase } from "./__tests__/file-worker-database";
+import {
+	closeFileWorkerDatabase,
+	openFileWorkerDatabase,
+	settleWorkerRead,
+} from "./__tests__/file-worker-database";
 import { fixtureDatabase } from "./__tests__/worktree-resource-fixture";
 
 let fixture: ReturnType<typeof fixtureDatabase>;
@@ -186,9 +190,6 @@ describe("legacy compatibility routes resource rows away from runtime", () => {
 		await expect(terminalService.reattach("rt")).rejects.toThrow(
 			"WORKTREE_RESOURCE_RUNTIME_DISABLED",
 		);
-		await expect(terminalService.reattachOrphan("rt")).rejects.toThrow(
-			"WORKTREE_RESOURCE_RUNTIME_DISABLED",
-		);
 		await expect(terminalService.killOrphanSocket("rt")).rejects.toThrow(
 			"WORKTREE_RESOURCE_RUNTIME_DISABLED",
 		);
@@ -230,7 +231,7 @@ describe("legacy compatibility routes resource rows away from runtime", () => {
 		expect(loadBuffer).toHaveBeenCalledTimes(1);
 		expect(readBuffer).toHaveBeenCalledTimes(1);
 	});
-	test("tracked resource IDs in orphan socket files are never inspected or revived", async () => {
+	test("tracked resource IDs in orphan socket files are never inspected", async () => {
 		resourceTerminal();
 		writeFileSync(join(directory, "terminal-rt.sock"), "fixture-not-a-real-socket");
 		dtach.socketsDir = directory;
@@ -239,9 +240,9 @@ describe("legacy compatibility routes resource rows away from runtime", () => {
 		try {
 			expect(await terminalService.listOrphanSockets()).toEqual([]);
 			await terminalService.recoverOnStartup();
-			await expect(terminalService.getShellPid("rt")).rejects.toThrow(
-				"WORKTREE_RESOURCE_RUNTIME_DISABLED",
-			);
+			// Settle the Worker read first: Bun's rejection matcher would block its reply.
+			const shellPid = await settleWorkerRead(terminalService.getShellPid("rt"));
+			await expect(shellPid.result()).rejects.toThrow("WORKTREE_RESOURCE_RUNTIME_DISABLED");
 			expect(dtach.isSocketAlive).toHaveBeenCalledTimes(0);
 			expect(pty).toHaveBeenCalledTimes(0);
 			expect(restore).toHaveBeenCalledTimes(0);

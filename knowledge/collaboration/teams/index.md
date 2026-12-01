@@ -1,7 +1,7 @@
 ---
 id: collaboration.teams
 title: 团队
-summary: 协调者 + 子代理树、工作项、跨团队重叠、团队页、多人使用。
+summary: 协调者 + 子代理树、工作项、跨团队重叠、协调者会话页上的团队面板、多人使用。
 anchors:
   - server/routes/project-teams.ts
   - shared/project-teams.ts
@@ -16,11 +16,11 @@ keywords:
   - requireSqliteProjectMutation
   - TeamStatus
 status: draft
-verified_at: 29d55c316f16e6318f2f09e77f4f8b573466c236
+verified_at: f9721f2d4d01d01efcc9daa5f9b25b3209600de5
 ---
 # 团队
 
-项目团队 = 一个带 `team` trait（`TEAM_TRAIT`，与 `hasTeamTrait` 一起在无依赖叶子 `shared/team-trait.ts`，`shared/project-teams.ts` 转出；DB 读 worker 只能引这个叶子）的协调者叙述者 + 它在 `project_teams` 表里的一行。协调者自己只做统筹，具体工作由它派出的子代理完成；每个工作项对应一条分支和一个 worktree，由评审、同步、合并判定推进到收尾。团队页把这一切放在一个页面里给多人看和批。
+项目团队 = 一个带 `team` trait（`TEAM_TRAIT`，与 `hasTeamTrait` 一起在无依赖叶子 `shared/team-trait.ts`，`shared/project-teams.ts` 转出；DB 读 worker 只能引这个叶子）的协调者叙述者 + 它在 `project_teams` 表里的一行。协调者自己只做统筹，具体工作由它派出的子代理完成；每个工作项对应一条分支和一个 worktree，由评审、同步、合并判定推进到收尾。协调者的会话页把这一切放在团队面板里给多人看和批（没有单独的团队页，旧 URL 只重定向到会话页）。
 
 仅 SQLite：`/api/projects/:projectId/teams*`、`team-overlaps`、`team-locks/*` 在 PostgreSQL 上经 `requireSqliteProjectMutation` 返回 503 `POSTGRES_UNSUPPORTED`（`server/routes/project-teams.ts` 文件顶部的四个 `use`）。
 
@@ -28,10 +28,10 @@ verified_at: 29d55c316f16e6318f2f09e77f4f8b573466c236
 
 ## 几部分怎么配合
 1. 先有团队：创建时同事务建协调者叙述者和 `project_teams` 行；也可以把已有的空闲会话升级为团队（同事务加 `team` trait 和团队行），或解散团队、保留会话（同事务删团队行和 trait）；成员不另存，全部取自协调者的叙述者 ACL（团队与成员）。
-2. 协调者用 `Team` 工具建工作项；工作项有自己的分支与 worktree（从 `origin/<基线>` 或本地基线开出，按团队与项目的起点设置），子代理（工作者）在里面干活，经评审、`ready` 走到可合并；成员在团队页把它合回基线（本地合并不碰任何工作区，基线被检出时准备好等人快进；origin 在 GitHub 上时推送分支、发起 PR，并在 GitHub 上合并，都用主机上 gh 的账号），或分支落进基线后被祖先检测认出（工作项、合并）。工作项可以依赖同团队的其他工作项（`dependsOn`，最多 `TEAM_WORK_DEPENDENCIES_MAX`=20，只有 `merged` 算满足，`shared/project-teams.ts:dependencySatisfied`）：依赖未合并时不能开工，最后一个依赖合并时协调者收到 `team_unblocked` 说明（工作项）。
+2. 协调者用 `Team` 工具建工作项；工作项有自己的分支与 worktree（从 `origin/<基线>` 或本地基线开出，按团队与项目的起点设置），子代理（工作者）在里面干活，经评审、`ready` 走到可合并；成员在团队面板上把它合回基线（本地合并不碰任何工作区，基线被检出时准备好等人快进；origin 在 GitHub 上时推送分支、发起 PR，并在 GitHub 上合并，都用主机上 gh 的账号），或分支落进基线后被祖先检测认出（工作项、合并）。工作项可以依赖同团队的其他工作项（`dependsOn`，最多 `TEAM_WORK_DEPENDENCIES_MAX`=20，只有 `merged` 算满足，`shared/project-teams.ts:dependencySatisfied`）：依赖未合并时不能开工，最后一个依赖合并时协调者收到 `team_unblocked` 说明（工作项）。
 3. 活动工作项的改动路径被后台定期刷新，跨团队比较重叠；项目设了独占路径时，`ready` 要抢独占锁（重叠与独占路径）。
 4. 协调者被软限制约束，超大输出落盘，`team_status` 行把团队全貌注入它的历史（协调者）。
-5. 团队页（页头状态句、「等你处理」就地批准/回答/验收、对话旁的工作列表与动态、工作项抽屉与退回、成员、「全部暂停」）由团队页读模型和前端提供；任何成员可批团队树里的待决调用（团队页与审批）。
+5. 团队面板（「等你处理」就地批准/回答/验收、工作列表与动态、工作项面板与退回；徽标弹层里的状态句、成员、「全部暂停」）由团队读模型和前端提供，是协调者自己会话页上的 dock 面板（手机上是抽屉，入口是头部团队徽标的弹层）；所有通往团队的入口都打开这个会话页（`?team=open`）；任何成员可批团队树里的待决调用（团队面板与审批）。
 6. 团队可以固定到侧栏（`team:<id>` 标签，显示协调者状态与待批数）；归档、删除或失去读权限时标签被移除（团队与成员、[最近标签页](../recent-tabs.md)）。
 
 ## 读哪个子节点
@@ -41,14 +41,14 @@ verified_at: 29d55c316f16e6318f2f09e77f4f8b573466c236
 - 发起 PR、合并 PR、gh、`work.pr_*` 事件 → [GitHub PR 流程](pull-requests.md)。
 - 改动路径、重叠提醒、`exclusive_key`、`TEAM_EXCLUSIVE_LOCK_HELD`、强制释放 → [重叠与独占路径](overlap.md)。
 - 协调者超限提醒、`coordinator-outputs/`、`team_status` 行 → [协调者](coordinator.md)。
-- 团队页布局、等你处理、工作列表、抽屉与退回、动态、审批、谁批的、暂停全部、前端组件与轮询 → [团队页与审批](page.md)。
+- 入口与旧 URL 的重定向、会话页上的团队面板与徽标弹层、等你处理、工作列表、抽屉与退回、动态、审批、谁批的、暂停全部、前端组件与轮询 → [团队面板与审批](page.md)。
 
 ## 从哪读起
 - `server/routes/project-teams.ts`：所有团队路由，每条都先过 SQLite 守卫；读模型在 `teams/team-board.ts`。
 - `server/services/teams/team-service.ts`：团队创建与读取，`loadTeamForAccess` 是访问判定入口。
 - `shared/project-teams.ts`：状态、上限、事件种类、`Team` 动作表，前后端共用。
 - 测试目录 `server/services/teams/__tests__/`，其中 `team-tables-contract.test.ts` 在 SQLite 与 PG 上对同一组约束。
-- `shared/project-teams.ts` 也定义 `TEAM_TRAIT` 与 `hasTeamTrait`（服务端 `narrator-utils.ts` 原样转出，前端会话头部的团队标记靠它），以及事件种类的运行时列表 `TEAM_LEVEL_EVENT_KINDS`、`TEAM_WORK_EVENT_KINDS`、`TEAM_OVERLAP_EVENT_KINDS`、`TEAM_PERSON_DECISION_EVENT_KINDS`（对应类型由它们推出），团队页活动据此给每种事件配文案。
+- `shared/project-teams.ts` 也定义 `TEAM_TRAIT` 与 `hasTeamTrait`（服务端 `narrator-utils.ts` 原样转出，前端会话头部的团队标记靠它），以及事件种类的运行时列表 `TEAM_LEVEL_EVENT_KINDS`、`TEAM_WORK_EVENT_KINDS`、`TEAM_OVERLAP_EVENT_KINDS`、`TEAM_PERSON_DECISION_EVENT_KINDS`（对应类型由它们推出），动态面板据此给每种事件配文案。
 
 ## 改它时
 - 团队四张表（`project_teams`、`team_work_items`、`team_work_item_dependencies`、`team_work_events`）改动要同步 SQLite 与 PG schema，细节见团队与成员、工作项。
@@ -70,4 +70,4 @@ verified_at: 29d55c316f16e6318f2f09e77f4f8b573466c236
 - [GitHub PR 流程](pull-requests.md)：origin 在 GitHub 上时推送、发起与合并 PR，gh 的隔离，状态读取与转变事件。
 - [重叠与独占路径](overlap.md)：工作项的改动路径、跨团队重叠提醒、独占路径锁与强制释放。
 - [协调者](coordinator.md)：协调者的软限制、保存的输出、团队状态行与提示词。
-- [团队页与审批](page.md)：团队页（页头、等你处理、对话与工作列表、工作项抽屉、起步与收尾）、就地审批与退回、谁批的记录、暂停全部。
+- [团队面板与审批](page.md)：协调者会话页上的团队（dock 面板、手机抽屉、徽标弹层、团队模式）、所有入口与旧团队页 URL 的重定向、就地审批与退回、谁批的记录、暂停全部。

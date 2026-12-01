@@ -16,7 +16,9 @@ await fixture.ready;
 const { db, sqlite } = fixture;
 const realDb = { ...(await import("../../db")) };
 mock.module("../../db", () => ({ ...realDb, db, sqlite }));
-const { recoverPendingQuestionAnswerDeliveries } = await import("../narrator-session");
+const { consumeQuestionAnswerModelReceipts, recoverPendingQuestionAnswerDeliveries } = await import(
+	"../narrator-session"
+);
 const { activeNarrators } = await import("../narrator-session-state");
 const time = "2026-10-05T00:00:00.000Z";
 const activeIds = new Set<string>();
@@ -167,12 +169,30 @@ describe("pending question startup recovery", () => {
 		).toEqual(["normal"]);
 	});
 
-	test("does not redeliver an answer a later assistant reply already followed", async () => {
+	test("does not redeliver an answer with exact history adoption, even without a mailbox row", async () => {
 		seedRecipient("continued");
 		seedReply("continued", "continued-reply");
-		seedAssistant("continued", "continued-reply", { text: "Sampling choice A is recorded." });
+		await consumeQuestionAnswerModelReceipts("continued", new Set(["answer-continued-reply"]));
+		expect(db.select().from(narratorMessageRefs).get()?.injectionConsumedAt).toBeInstanceOf(Date);
 		expect(await recoverPendingQuestionAnswerDeliveries()).toBe(0);
 		expect(db.select().from(narratorBufferedMessages).all()).toHaveLength(0);
+	});
+
+	test("keeps the exact adopted delivery without scheduling it again", async () => {
+		seedRecipient("delivered");
+		seedReply("delivered", "delivered-reply");
+		expect(await recoverPendingQuestionAnswerDeliveries()).toBe(1);
+		await consumeQuestionAnswerModelReceipts("delivered", new Set(["answer-delivered-reply"]));
+		const rows = db.select().from(narratorBufferedMessages).all();
+		expect(rows).toEqual([
+			expect.objectContaining({
+				recipientMessageId: "answer-delivered-reply",
+				state: "materialized",
+				currentAdoptedAt: expect.any(String),
+			}),
+		]);
+		expect(await recoverPendingQuestionAnswerDeliveries()).toBe(0);
+		expect(db.select().from(narratorBufferedMessages).all()).toEqual(rows);
 	});
 
 	test("still redelivers when the only later assistant row is an empty shell or reasoning", async () => {
@@ -195,7 +215,10 @@ describe("pending question startup recovery", () => {
 		).toEqual(["shell", "thinking"]);
 	});
 
-	test("treats a later tool call with no text as a reply", async () => {
+	test("later assistant text or tool calls do not prove adoption; repeated recovery is idempotent", async () => {
+		seedRecipient("text");
+		seedReply("text", "text-reply");
+		seedAssistant("text", "text-reply", { text: "Sampling choice A is recorded." });
 		seedRecipient("tool");
 		seedReply("tool", "tool-reply");
 		const messageId = seedAssistant("tool", "tool-reply");
@@ -211,8 +234,15 @@ describe("pending question startup recovery", () => {
 				createdAt: time,
 			})
 			.run();
-		expect(await recoverPendingQuestionAnswerDeliveries()).toBe(0);
-		expect(db.select().from(narratorBufferedMessages).all()).toHaveLength(0);
+		expect(await recoverPendingQuestionAnswerDeliveries()).toBe(2);
+		const rows = db.select().from(narratorBufferedMessages).all();
+		expect(rows.map((row) => row.recipientMessageId).sort()).toEqual([
+			"answer-text-reply",
+			"answer-tool-reply",
+		]);
+		expect(rows.every((row) => row.state === "queued" && row.currentAdoptedAt === null)).toBe(true);
+		await recoverPendingQuestionAnswerDeliveries();
+		expect(db.select().from(narratorBufferedMessages).all()).toEqual(rows);
 	});
 
 	test("background traversal accepts cancellation", async () => {

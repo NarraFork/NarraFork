@@ -11,6 +11,8 @@ keywords:
   - ExecutionBackend
   - executionBackend
   - 远程设备
+  - authorizedDevices
+  - 设备注入
   - 设备执行
   - device 参数
   - withDeviceParam
@@ -25,7 +27,7 @@ keywords:
   - executionTargetsJson
   - SwitchDevice
 status: draft
-verified_at: cf135939ebf92132d5a03bc18cf391d612c36614
+verified_at: bfb98e4e0f19a78da8783b49c444eae13e857448
 ---
 # 执行后端
 
@@ -33,7 +35,8 @@ verified_at: cf135939ebf92132d5a03bc18cf391d612c36614
 
 ## 关键规则
 - 两种后端：`localBackend`（服务器本机，id 为 `"local"`）和远程设备后端（`kind: "remote"`，带 `deviceId`、`defaultCwd`、平台信息）。远程后端由 `device-connection-service.ts` 通过 `setRemoteBackendResolver` 注入。
-- 选择顺序：调用显式 `device` > 会话默认设备（SwitchDevice 或全局默认）> local（`registry.ts:resolveBackend`）。**远程目标未知或离线时抛 `ExecutionTargetError`（`REMOTE_DEVICE_UNAVAILABLE`），绝不回退到本机执行**；不在叙述者授权设备列表内抛 `ExecutionTargetAuthorizationError`（`REMOTE_DEVICE_UNAUTHORIZED`）。
+- 选择顺序：调用显式 `device` > 会话默认设备（SwitchDevice 或全局默认）> local（`registry.ts:resolveBackend`）。**远程目标未知或离线时抛 `ExecutionTargetError`（`REMOTE_DEVICE_UNAVAILABLE`），绝不回退到本机执行**；不在叙述者授权设备列表内抛 `ExecutionTargetAuthorizationError`（`REMOTE_DEVICE_UNAUTHORIZED`）。本地执行器的端点 `local-executor` 不是设备：设备连接层的解析器对它返回 null，工具不能把它当执行目标（见[本地执行器](../remote/local-executor.md)）。
+- 授权与注入是两件事：`assertAuthorizedExecutionDevice` 用 `config.authorizedDevices`（授权全集）判定，缺省回退 `availableDevices`；`availableDevices` 只是注入给模型看的窄集合（默认只有 global 设备，见 `device-injection-trait.ts`）。项目设备可以是一个会话的默认执行目标而不在注入集里，路由检查必须用授权集，否则第一次工具调用就会被拒（`orchestrator.ts` 同时传两者；恢复路径同理）。
 - 工具通过 `tool-backend.ts:getToolBackend(ctx, device)` 拿后端。执行器注入的 `ctx.resolveBackend` 优先；否则若上下文有冻结的执行目标，则调用不得改成别的设备，试图改写直接报错。
 - 执行目标冻结：权限审批前，`tool-executor.ts` 解析并持久化 `ToolExecutionTarget`（设备、后端类型、cwd、路径风格、词法/规范路径、运行时代次等）；重放时若这些字段与已批准的不一致，会给出漂移说明（`describeExecutionTargetDrift`），`selectionSource` 仅用于审计，不算安全属性。
 - 所有文件/命令工具的 schema 经 `withDeviceParam` 增加可选 `device` 字段；可选设备列表与会话默认放在提示词上下文里，不写进 schema（`device-schema.ts`）。
@@ -41,8 +44,9 @@ verified_at: cf135939ebf92132d5a03bc18cf391d612c36614
 - 远程后端的默认工作目录：`toolBaseCwd` 取设备默认目录；`bindSessionWorkspaceCwd` 只在上下文属于同一设备且路径对该设备是绝对路径时，才把会话自己的目录绑到后端上，避免 Windows 上下文的路径变成 POSIX 设备的基准目录。
 - 设备认证：服务器与执行器用基于设备令牌 SHA-256 的 HMAC 互证，转写串含版本、deviceRef、双方 nonce 与角色，nonce 为 32 字节 base64url，比较用 `timingSafeEqual`（`device-auth.ts`）。
 - 独占创建（`exclusive-create.ts`）：路径 ≤32768 字节、目录深度 ≤128、内容 ≤2,000,000 字节、总期限 30s，校验先于任何文件系统访问。
-- 持久后台服务（`durable-service.ts`）：Unix 本机的 `background_kind: "service"` 把输出写到追加日志，包装 shell 记录退出码，清单记录 pid 与进程启动令牌，使计划内重启后新进程可核实并接管同一进程；落在 `<NARRAFORK_HOME>/background-services/<taskId>/`，终态后清理；Windows 不支持，回退普通管道执行。
-- Git 工作区的远程调用类型在 `git-workspace-rpc.ts`，设备 RPC 的消息类型在 `rpc-types.ts`。
+- 本地后台命令（`local-backend.ts:execCommand` 收到 `backgroundSession`，Linux/macOS、非 `loginWrap` shell）：先问 `local-executor/availability.ts:localExecutorEndpointWithin`（最多等 3 秒），本机执行器就绪且声明 `session.exec.exact.v1` 就经 `remote-session-exec.ts:startBackgroundExecSession` 在它的 exec 会话里跑——argv 由这里算好（`shell -c`，`freshShellEnv` 时 `shell -l -c`），环境整份传过去（`exactEnv`：只用这一份，执行器不补自己的变量，也不补 `LANG`/`TERM` 等默认值，与本进程直接启动时一样）。还没声明这个特性的执行器（更早的 NarraFork 拉起、尚未原地升级）会忽略这两个字段，所以不用它，`openSession` 也把这个特性列为必需。只有确定没启动（`remote-session.ts:isDefiniteRefusal`：执行器回了错误 `DeviceRpcError`，或连接缺必需特性、根本没发出 `DeviceCapabilityError`）才调 `unbind` 撤销绑定、往下走原路径；其他失败（超时、断线后对账不上的 `RemoteSessionOpenUnknownError` 等）或已中止都原样抛出，保留绑定和停止意图，不换路径再跑一遍。
+- 持久后台服务（`durable-service.ts`）：Unix 本机的 `background_kind: "service"` 把输出写到追加日志，包装 shell 记录退出码，清单记录 pid 与进程启动令牌，使计划内重启后新进程可核实并接管同一进程；落在 `<NARRAFORK_HOME>/background-services/<taskId>/`，终态后清理；Windows 不支持，回退普通管道执行；本机执行器接下后台命令时不走这条。
+- Git 工作区的远程调用类型在 `git-workspace-rpc.ts`，设备 RPC 的消息类型在 `rpc-types.ts`（`session.*` 的类型从 `shared/executor-protocol/` 再导出，Go 侧由它生成，见 [设备与远程执行](../remote/devices.md)）。
 
 ## 从哪读起
 - `server/lib/agent/execution/backend.ts`：接口。
@@ -55,6 +59,7 @@ verified_at: cf135939ebf92132d5a03bc18cf391d612c36614
 ## 改它时
 - 加一个文件/命令类工具：参数 schema 用 `withDeviceParam` 加 `device`，经 `getToolBackend(ctx, device)` 取后端，路径一律走 `backend.paths` 或 `path-resolve.ts`，不要直接 `fs` 或用宿主路径函数；后端新增原语要在 `backend.ts` 接口、`local-backend.ts` 与远程后端（`device-connection-service.ts` 与设备 RPC 类型 `rpc-types.ts`）同时实现。
 - 远程目标未知或离线必须抛 `ExecutionTargetError`，不得回退本机（`execution/__tests__/registry.test.ts` 守着选择顺序）；路径语义改动跑 `path-semantics.test.ts`，设备认证改动跑 `device-auth.test.ts`，持久服务改动跑 `durable-service.test.ts`。
+- 改执行授权：`tool-executor.ts:assertAuthorizedExecutionDevice` 与 `loop.ts` 的冻结目标恢复都走 `authorizedDevices`；`availableDevices` 是注入集，不能当成授权来源。`__tests__/tool-executor.test.ts` 覆盖“项目默认设备未注入仍可执行”和“授权集缺设备即拒绝”。
 - 执行目标冻结发生在权限审批之前（`tool-executor.ts`）：新增会影响执行位置的字段要纳入 `ToolExecutionTarget` 与 `describeExecutionTargetDrift`，否则重放时发现不了漂移。
 - `selectionSource` 只用于审计，不能当安全属性使用。
 

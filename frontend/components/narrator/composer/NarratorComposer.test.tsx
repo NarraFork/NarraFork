@@ -144,7 +144,41 @@ function Harness({ readScope }: { readScope?: NarratorPanelReadScope }) {
 	);
 }
 
+// The composer debounces draft sync by 800ms (INPUT_DRAFT_SYNC_DEBOUNCE_MS). Tests that used to
+// sleep 820ms now fire the pending 800ms timers on demand: same callbacks, no real waiting, and
+// every other test still sees the real 800ms deadline.
+const DRAFT_DEBOUNCE_MS = 800;
+const originalSetTimeout = globalThis.setTimeout;
+const originalClearTimeout = globalThis.clearTimeout;
+const pendingDebounces = new Map<unknown, () => void>();
+
+async function elapseDraftDebounce() {
+	await act(async () => {
+		for (const [handle, run] of [...pendingDebounces]) {
+			pendingDebounces.delete(handle);
+			originalClearTimeout(handle as ReturnType<typeof setTimeout>);
+			run();
+		}
+		await new Promise((resolve) => originalSetTimeout(resolve, 5));
+	});
+}
+
 beforeEach(async () => {
+	globalThis.setTimeout = ((callback: TimerHandler, delay?: number, ...args: unknown[]) => {
+		if (delay !== DRAFT_DEBOUNCE_MS || typeof callback !== "function")
+			return originalSetTimeout(callback, delay, ...args);
+		const run = () => callback(...args);
+		const handle = originalSetTimeout(() => {
+			pendingDebounces.delete(handle);
+			run();
+		}, delay);
+		pendingDebounces.set(handle, run);
+		return handle;
+	}) as typeof setTimeout;
+	globalThis.clearTimeout = ((handle?: Parameters<typeof clearTimeout>[0]) => {
+		pendingDebounces.delete(handle);
+		return originalClearTimeout(handle);
+	}) as typeof clearTimeout;
 	const { window } = parseHTML("<!doctype html><html><head></head><body></body></html>");
 	Object.defineProperty(window.document, "fonts", {
 		configurable: true,
@@ -305,6 +339,9 @@ afterEach(async () => {
 		await new Promise((resolve) => setTimeout(resolve, 1));
 	});
 	host.remove();
+	globalThis.setTimeout = originalSetTimeout;
+	globalThis.clearTimeout = originalClearTimeout;
+	pendingDebounces.clear();
 	qc.clear();
 	clearToken();
 	notifyManager.setScheduler((callback) => setTimeout(callback, 0));
@@ -1158,9 +1195,7 @@ describe("composer revision-only initial reconciliation", () => {
 			expect(handle.current?.getText()).toBe(edited.text);
 			expect(handle.current?.getFileReferences()).toEqual(edited.fileReferences ?? []);
 			expect(host.textContent).not.toContain("stale local set aside");
-			await act(async () => {
-				await new Promise((resolve) => setTimeout(resolve, 820));
-			});
+			await elapseDraftDebounce();
 			expect(updateSpy.mock.calls.at(-1)?.[1]).toBe(edited.text);
 		});
 	}
@@ -1328,16 +1363,12 @@ describe("composer revision-only initial reconciliation", () => {
 		expect(host.textContent).toContain("stale local set aside");
 		expect(handle.current?.getText()).toBe("other");
 		expect(handle.current?.getFileReferences()).toEqual([{ ...reference, deviceId: "other" }]);
-		await act(async () => {
-			await new Promise((resolve) => setTimeout(resolve, 820));
-		});
+		await elapseDraftDebounce();
 		expect(updateSpy).not.toHaveBeenCalled();
 		await clickButton("use stale local");
 		expect(handle.current?.getText()).toBe("dirty");
 		expect(handle.current?.getFileReferences()).toEqual([reference]);
-		await act(async () => {
-			await new Promise((resolve) => setTimeout(resolve, 820));
-		});
+		await elapseDraftDebounce();
 		expect(updateSpy.mock.calls.at(-1)?.[1]).toBe("dirty");
 	});
 
@@ -1653,9 +1684,7 @@ describe("composer rich document contract", () => {
 			fileReferences: edited.fileReferences,
 		});
 		expect(readNarratorInputDraft("u1", "n1").composerDocument).toBeUndefined();
-		await act(async () => {
-			await new Promise((resolve) => setTimeout(resolve, 820));
-		});
+		await elapseDraftDebounce();
 		expect(updateSpy).toHaveBeenCalledTimes(1);
 		expect(updateSpy.mock.calls[0]?.[1]).toBe(edited.text);
 		expect(updateSpy.mock.calls[0]?.[3]).toEqual(edited.fileReferences);
@@ -1957,9 +1986,7 @@ describe("composer rich document contract", () => {
 		const save = deferred<Awaited<ReturnType<typeof api.updateNarratorDraft>>>();
 		updateSpy.mockReturnValueOnce(save.promise);
 		await act(async () => handle.current?.restoreInput(input.text, input.fileReferences, doc));
-		await act(async () => {
-			await new Promise((resolve) => setTimeout(resolve, 820));
-		});
+		await elapseDraftDebounce();
 		expect(updateSpy).toHaveBeenCalledTimes(1);
 		const sourceId = updateSpy.mock.calls[0][2] ?? null;
 		const read = deferred<void>();
@@ -2429,9 +2456,7 @@ describe("composer atomic reference contract", () => {
 		expect(handle.current?.isTextEmpty()).toBe(true);
 		expect(handle.current?.getFileReferences()).toEqual([]);
 		await act(async () => handle.current?.restoreInput("same", [reference]));
-		await act(async () => {
-			await new Promise((resolve) => setTimeout(resolve, 820));
-		});
+		await elapseDraftDebounce();
 		const sourceId = updateSpy.mock.calls.at(-1)?.[2];
 		expect(sourceId).toBeDefined();
 		await act(async () => handle.current?.setFileReferences([{ ...reference, id: "newer-local" }]));
@@ -2466,9 +2491,7 @@ describe("composer atomic reference contract", () => {
 		expect(handle.current?.getText()).toBe("original");
 		expect(handle.current?.getFileReferences()).toEqual([reference]);
 		expect(host.textContent).not.toContain("replaced by remote");
-		await act(async () => {
-			await new Promise((resolve) => setTimeout(resolve, 820));
-		});
+		await elapseDraftDebounce();
 		expect(updateSpy.mock.calls.at(-1)?.[1]).toBe("original");
 	});
 	test("a remote write that swaps content also offers the replaced version back", async () => {

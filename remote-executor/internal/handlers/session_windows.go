@@ -3,6 +3,7 @@
 package handlers
 
 import (
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -18,3 +19,16 @@ func startPtyProcess(_ []string, _ string, _ []string, _, _ uint16) (session.Pro
 func startExecProcess(_ []string, _ string, _ []string, _ time.Duration) (session.Process, error) {
 	return nil, fmt.Errorf("durable exec sessions are not supported on this executor platform (windows)")
 }
+
+// SessionAdopter is never used on Windows: there is no in-place exec there.
+func SessionAdopter() session.Adopter { return windowsAdopter{} }
+
+type windowsAdopter struct{}
+
+func (windowsAdopter) Adopt(string, json.RawMessage) (session.Process, error) {
+	return nil, fmt.Errorf("sessions cannot be handed over on windows")
+}
+
+func (windowsAdopter) Discard(json.RawMessage) {}
+
+func (windowsAdopter) Abandon(string, json.RawMessage) {}

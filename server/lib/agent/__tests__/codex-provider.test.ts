@@ -323,6 +323,61 @@ describe("CodexProvider Responses WebSocket handling", () => {
 		expect(toolsJson).toContain('"type":"image_generation"');
 		expect(toolsJson).toContain(`"partial_images":${CODEX_IMAGE_GENERATION_PARTIAL_IMAGES}`);
 	});
+
+	test("buildResponsesWebSocketRequest answers all parallel calls before images", () => {
+		const provider = new CodexProvider({ useWebSocket: true });
+		const ids = ["image-one", "image-two"];
+		const images = [
+			{ format: "png", base64: "AQID" },
+			{ format: "png", base64: "BAUG" },
+		];
+		const request = (
+			provider as unknown as {
+				buildResponsesWebSocketRequest(params: ChatParams): {
+					input: Array<{ type?: string; role?: string; call_id?: string; content?: unknown }>;
+				};
+			}
+		).buildResponsesWebSocketRequest({
+			conversationId: "conv-parallel-images",
+			content: "",
+			model: "codex:gpt-5.5",
+			cwd: "/tmp",
+			history: ids.map((call_id) => ({
+				type: "function_call",
+				call_id,
+				name: "Read",
+				arguments: "{}",
+			})),
+			tools: [],
+			toolResults: ids.map((call_id, index) => ({
+				type: "function_call_output",
+				call_id,
+				output: "image result",
+				_images: [images[index]],
+			})),
+			signal: new AbortController().signal,
+		});
+
+		expect(request.input.map((item) => item.type ?? item.role)).toEqual([
+			"developer",
+			"function_call",
+			"function_call",
+			"function_call_output",
+			"function_call_output",
+			"user",
+			"user",
+		]);
+		expect([request.input[3].call_id, request.input[4].call_id]).toEqual(ids);
+		for (const [index, image] of images.entries()) {
+			expect(request.input[5 + index].content).toEqual([
+				{
+					type: "input_text",
+					text: `Tool result image source: ${JSON.stringify({ toolCallId: ids[index] })}`,
+				},
+				{ type: "input_image", image_url: `data:image/png;base64,${image.base64}` },
+			]);
+		}
+	});
 });
 
 describe("CodexProvider credential reporting", () => {

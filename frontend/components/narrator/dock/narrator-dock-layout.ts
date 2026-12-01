@@ -9,7 +9,11 @@
  */
 
 import type { DockviewApi, SerializedDockview } from "dockview-react";
-import { removeRetiredFilemodPanels, stripIdentityFromLayout } from "../panels/layout-envelope";
+import {
+	removeRetiredFilemodPanels,
+	removeTeamPanels,
+	stripIdentityFromLayout,
+} from "../panels/layout-envelope";
 import { dockPanelId, NARRATOR_DOCK_COMPONENT } from "./dock-panel-types";
 
 /** Device class — desktop and mobile keep independent layouts. */
@@ -73,16 +77,29 @@ function isEnvelope(value: unknown): value is NarratorDockEnvelope {
 	return !!v.layout && typeof v.layout === "object";
 }
 
+/** Options of restoring a narrator's layout. */
+export interface NarratorDockRestoreOptions {
+	/**
+	 * The narrator is its team's coordinator (on its own session page): its team panels are kept.
+	 * Otherwise they are dropped from the layout (`removeTeamPanels`).
+	 */
+	team?: boolean;
+}
+
 /** Read a persisted layout, or null when none / invalid. */
 export function loadNarratorDockLayout(
 	narratorId: string,
 	device: DockDevice,
+	options: NarratorDockRestoreOptions = {},
 ): SerializedDockview | null {
 	try {
 		const raw = localStorage.getItem(storageKey(narratorId, device));
 		if (!raw) return null;
 		const parsed = JSON.parse(raw);
-		if (isEnvelope(parsed)) return removeRetiredFilemodPanels(parsed.layout);
+		if (isEnvelope(parsed)) {
+			const layout = removeRetiredFilemodPanels(parsed.layout);
+			return layout && !options.team ? removeTeamPanels(layout) : layout;
+		}
 	} catch {
 		// fall through
 	}
@@ -100,8 +117,9 @@ export function applyNarratorDockLayout(
 	api: DockviewApi,
 	narratorId: string,
 	device: DockDevice,
+	options: NarratorDockRestoreOptions = {},
 ): boolean {
-	const layout = loadNarratorDockLayout(narratorId, device);
+	const layout = loadNarratorDockLayout(narratorId, device, options);
 	if (layout) {
 		try {
 			api.fromJSON(layout);

@@ -323,6 +323,7 @@ export function useVListLabels(): VListLabels {
 		() => ({
 			historyCleared: t("historyCleared"),
 			toolDetailsCleared: t("toolDetailsCleared"),
+			toolSummaryUnavailable: t("toolSummaryUnavailable"),
 			status_fail: t("traceRowMark.failed"),
 			// ── compact / segment-compact indicator lines ───────────────────────────
 			compacting: t("compacting"),

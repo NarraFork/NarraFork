@@ -17,6 +17,36 @@ let server: ReturnType<typeof Bun.serve> | undefined;
 type FixtureWindow = Window & { fixture: typeof Fixture };
 const stubs: Record<string, string> = {
 	useBackgroundTaskList: `export const useBackgroundTaskList=()=>({tasks:window.backgroundTaskFixture.tasks,isLoading:false,hasNextPage:false,isFetchingNextPage:false,refresh:()=>window.backgroundTaskFixture.refreshes++});`,
+	// The real hook's data source is a server read plus WS wiring; the panel's use
+	// of it (sections, mixing, actions) is what this suite owns. Archive/restore
+	// therefore move rows in the fixture, which re-renders the panel exactly as the
+	// invalidated query would.
+	useAskInPassingSessions: `
+		import { useCallback, useState } from "react";
+		const fixture = () => window.backgroundTaskFixture;
+		export const useAskInPassingSessions = () => {
+			const [, bump] = useState(0);
+			const move = useCallback((from, to, id, patch) => {
+				const f = fixture();
+				const index = f[from].findIndex((session) => session.id === id);
+				if (index < 0) return;
+				const [session] = f[from].splice(index, 1);
+				f[to].push({ ...session, ...patch });
+				bump((version) => version + 1);
+			}, []);
+			const f = fixture();
+			return {
+				active: f.askActive.slice(),
+				archived: f.askArchived.slice(),
+				activeTruncated: f.askActiveTruncated,
+				archivedTruncated: f.askArchivedTruncated,
+				isLoading: false,
+				refresh: () => {},
+				busyIds: new Set(),
+				archive: (id) => { fixture().archivedAsk.push(id); move("askActive", "askArchived", id, { status: "archived" }); },
+				unarchive: (id) => { fixture().restoredAsk.push(id); move("askArchived", "askActive", id, { status: "idle", substatus: [] }); },
+			};
+		};`,
 	usePlatform: `export const useNarratorSubagentsCapability=()=>({supported:true,background:true,detachAttach:true,reattachBlocksParent:true}); export const useNarratorBrowserSessionsCapability=()=>({supported:true});`,
 	useTerminals: `export const useCanOpenTerminals=id=>id && window.backgroundTaskFixture.canCreate;`,
 	useMobileDrawerHistory: `export const useMobileDrawerHistory=()=>{};`,
@@ -65,7 +95,7 @@ beforeAll(async () => {
 					builder.onResolve(
 						{
 							filter:
-								/(?:useBackgroundTaskList|useNarratorActivity|usePlatform|useTerminals|useMobileDrawerHistory|NarratorDockContext|ToolCallInspector|ContentViewer|lib\/api|@tanstack\/react-router)$/,
+								/(?:useBackgroundTaskList|useAskInPassingSessions|useNarratorActivity|usePlatform|useTerminals|useMobileDrawerHistory|NarratorDockContext|ToolCallInspector|ContentViewer|lib\/api|@tanstack\/react-router)$/,
 						},
 						(args) => ({ path: args.path, namespace: "task-fixture" }),
 					);
@@ -144,7 +174,7 @@ for (const language of ["en", "zh-CN"]) {
 		page.on("pageerror", (error) => errors.push(String(error)));
 		try {
 			await page.setViewport({ width: 1200, height: 844 });
-			await page.goto(server.url.origin, { waitUntil: "networkidle0" });
+			await page.goto(server.url.origin);
 			await page.waitForFunction(() => !!(window as unknown as FixtureWindow).fixture);
 			await start(page, language, 900, true);
 			const baseline = await page.evaluate(() =>
@@ -191,7 +221,7 @@ test("narrow headers retain expand, inspect, cancel, output interaction and suba
 	const page = await browser.newPage();
 	try {
 		await page.setViewport({ width: 320, height: 844 });
-		await page.goto(server.url.origin, { waitUntil: "networkidle0" });
+		await page.goto(server.url.origin);
 		await page.waitForFunction(() => !!(window as unknown as FixtureWindow).fixture);
 		await start(page, "en", 320, false);
 		const selectors = await page.evaluate(
@@ -252,7 +282,7 @@ test("running and finished sections, icon kind filters, search, remembered colla
 	page.on("pageerror", (error) => errors.push(String(error)));
 	try {
 		await page.setViewport({ width: 420, height: 844 });
-		await page.goto(server.url.origin, { waitUntil: "networkidle0" });
+		await page.goto(server.url.origin);
 		await page.waitForFunction(() => !!(window as unknown as FixtureWindow).fixture);
 		await page.evaluate(() => localStorage.clear());
 		const open = async () => {
@@ -390,6 +420,137 @@ function surfaceTextOf(page: Page) {
 	return page.$eval("#surface", (surface) => surface.textContent ?? "");
 }
 
+/** Rows and section headings in DOM order, each row tagged with its section. */
+function orderedRows(page: Page) {
+	return page.$$eval(
+		"#surface [data-background-task], #surface [data-watch-task], #surface [data-task-section], #surface [data-ask-in-passing-section], #surface [data-ask-in-passing]",
+		(nodes) => {
+			let section = "";
+			const out: string[] = [];
+			for (const node of nodes) {
+				const named = node.getAttribute("data-task-section");
+				if (named) {
+					section = named;
+					continue;
+				}
+				if (node.hasAttribute("data-ask-in-passing-section")) {
+					section = "ask";
+					continue;
+				}
+				const ask = node.getAttribute("data-ask-in-passing");
+				if (ask) {
+					out.push(`${section}:${ask}`);
+					continue;
+				}
+				out.push(
+					`${section}:${node.getAttribute("data-background-task") ?? node.getAttribute("data-watch-task")}`,
+				);
+			}
+			return out;
+		},
+	);
+}
+
+test("ask-in-passing sessions keep their own section, open beside the chat, archive into the finished mix and restore back", async () => {
+	if (!browser || !server) throw new Error("Fixture unavailable");
+	const page = await browser.newPage();
+	const errors: string[] = [];
+	page.on("pageerror", (error) => errors.push(String(error)));
+	try {
+		await page.setViewport({ width: 420, height: 844 });
+		await page.goto(server.url.origin, { waitUntil: "networkidle0" });
+		await page.waitForFunction(() => !!(window as unknown as FixtureWindow).fixture);
+		await page.evaluate(() => localStorage.clear());
+		const open = async () => {
+			await page.evaluate(() =>
+				(window as unknown as FixtureWindow).fixture.start("en", 420, true, false, "tasks", "ask"),
+			);
+			await settle(page);
+		};
+		await open();
+
+		// Live asides sit above the divider, archived ones below it, and the
+		// archived aside is newer than the finished build so it must come first.
+		expect(await orderedRows(page)).toEqual([
+			"running:running-agent",
+			"ask:ask-live",
+			"ask:ask-unread",
+			"finished:ask-archived",
+			"finished:finished-build",
+		]);
+		const sectionText = () =>
+			page.$$eval("[data-task-section], [data-ask-in-passing-section]", (nodes) =>
+				nodes.map((node) => node.textContent),
+			);
+		expect(await sectionText()).toEqual([
+			"Running · 1",
+			"Questions in passing · 2",
+			"Finished · 2",
+		]);
+		const askRow = (id: string) => `[data-ask-in-passing="${id}"]`;
+		expect(await page.$eval(askRow("ask-unread"), (node) => node.textContent)).toContain(
+			"#ask-unre",
+		);
+		expect(await page.$eval(askRow("ask-unread"), (node) => node.textContent)).toContain("Done");
+
+		// Opening never leaves the conversation: the dock panel is the host.
+		await page.click(`${askRow("ask-live")} [data-ask-in-passing-summary]`);
+		await settle(page);
+		expect(await page.evaluate(() => window.backgroundTaskFixture.opened)).toEqual(["ask-live"]);
+		expect(await page.evaluate(() => window.backgroundTaskFixture.beforeOpen)).toBe(1);
+
+		// Archiving moves the row across the divider without opening it.
+		await page.click(`${askRow("ask-live")} [data-ask-in-passing-archive]`);
+		await settle(page);
+		expect(await page.evaluate(() => window.backgroundTaskFixture.archivedAsk)).toEqual([
+			"ask-live",
+		]);
+		expect(await page.evaluate(() => window.backgroundTaskFixture.opened)).toEqual(["ask-live"]);
+		expect(await orderedRows(page)).toEqual([
+			"running:running-agent",
+			"ask:ask-unread",
+			"finished:ask-archived",
+			"finished:ask-live",
+			"finished:finished-build",
+		]);
+
+		// Restoring puts it back above the divider.
+		await page.click(`${askRow("ask-archived")} [data-ask-in-passing-unarchive]`);
+		await settle(page);
+		expect(await page.evaluate(() => window.backgroundTaskFixture.restoredAsk)).toEqual([
+			"ask-archived",
+		]);
+		expect(await orderedRows(page)).toEqual([
+			"running:running-agent",
+			"ask:ask-unread",
+			"ask:ask-archived",
+			"finished:ask-live",
+			"finished:finished-build",
+		]);
+		expect(await sectionText()).toEqual([
+			"Running · 1",
+			"Questions in passing · 2",
+			"Finished · 2",
+		]);
+
+		// A truncated archived list keeps counting in "+" form and says so.
+		await page.evaluate(() => {
+			window.backgroundTaskFixture.askArchivedTruncated = true;
+		});
+		await page.click(`${askRow("ask-unread")} [data-ask-in-passing-archive]`);
+		await settle(page);
+		expect(await sectionText()).toEqual([
+			"Running · 1",
+			"Questions in passing · 1",
+			"Finished · 3+",
+		]);
+		expect(await surfaceTextOf(page)).toContain("Showing the latest 2 only");
+		expect(errors).toEqual([]);
+	} finally {
+		await page.evaluate(() => localStorage.clear());
+		await page.close();
+	}
+}, 20_000);
 async function openCreationForm(page: Page) {
 	await page.click("#surface button:has(.tabler-icon-plus)");
 	await page.waitForSelector("#surface form");
@@ -411,7 +572,7 @@ test("manual task and service creation keeps a failed draft, prevents double POS
 	const page = await browser.newPage();
 	try {
 		await page.setViewport({ width: 320, height: 844 });
-		await page.goto(server.url.origin, { waitUntil: "networkidle0" });
+		await page.goto(server.url.origin);
 		await page.waitForFunction(() => !!(window as unknown as FixtureWindow).fixture);
 		await start(page, "en", 320, false);
 		expect(await page.$("#surface button:has(.tabler-icon-plus)")).toBeNull();
@@ -474,7 +635,7 @@ test("manual browser creation is write-only, validates URL and TTL, and reloads 
 	const page = await browser.newPage();
 	try {
 		await page.setViewport({ width: 320, height: 844 });
-		await page.goto(server.url.origin, { waitUntil: "networkidle0" });
+		await page.goto(server.url.origin);
 		await page.waitForFunction(() => !!(window as unknown as FixtureWindow).fixture);
 		await page.evaluate(() =>
 			(window as unknown as FixtureWindow).fixture.start("zh-CN", 320, true, false, "browser"),

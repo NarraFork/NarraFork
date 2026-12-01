@@ -37,6 +37,8 @@ type Handlers struct {
 	// sessions is process-wide and shared by every connection (unlike
 	// ptySessions above, which belongs to one connection).
 	sessions *session.Manager
+	// reexec replaces the program in place (executor.reexec); nil when not offered.
+	reexec ReexecFunc
 }
 
 func New(guard *PathGuard, maxRpcBytes int64) *Handlers {
@@ -63,6 +65,7 @@ func (h *Handlers) ConnectionScoped() *Handlers {
 	scoped := NewWithOptions(h.guard, h.maxRpcBytes, h.disableShell)
 	scoped.editor = h.editor
 	scoped.sessions = h.sessions
+	scoped.reexec = h.reexec
 	return scoped
 }
 

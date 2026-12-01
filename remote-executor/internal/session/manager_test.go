@@ -545,3 +545,39 @@ func TestExitReportsTheProcessDeadline(t *testing.T) {
 		t.Fatalf("info = %+v", info)
 	}
 }
+
+// While an Open is still starting its process, its id is neither absent nor a
+// running session: a retried open and a lookup both answer "still starting".
+func TestAStartingSessionIsReportedAsStarting(t *testing.T) {
+	m := NewManager(testLimits())
+	defer m.Shutdown()
+	p := newFake()
+	starting := make(chan struct{})
+	proceed := make(chan struct{})
+	opened := make(chan error, 1)
+	go func() {
+		_, err := m.Open("s1", "exec", func() (Process, error) {
+			close(starting)
+			<-proceed
+			return p, nil
+		})
+		opened <- err
+	}()
+	<-starting
+	if _, err := m.Open("s1", "exec", func() (Process, error) { return newFake(), nil }); !errors.Is(err, ErrStarting) {
+		t.Fatalf("open while starting = %v, want ErrStarting", err)
+	}
+	if _, err := m.Info("s1"); !errors.Is(err, ErrStarting) {
+		t.Fatalf("info while starting = %v, want ErrStarting", err)
+	}
+	close(proceed)
+	if err := <-opened; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Open("s1", "exec", func() (Process, error) { return newFake(), nil }); !errors.Is(err, ErrExists) {
+		t.Fatalf("open once running = %v, want ErrExists", err)
+	}
+	if _, err := m.Info("s1"); err != nil {
+		t.Fatalf("info once running = %v", err)
+	}
+}

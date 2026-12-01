@@ -25,6 +25,13 @@ on:
       - "frontend/locales/*/settings.json"
       - "shared/remote-executor.ts"
       - "shared/remote-executor-manifest.ts"
+      - "shared/executor-protocol/**"
+      - "scripts/generate-executor-protocol.ts"
+      - "server/lib/local-executor/**"
+      - "server/services/__tests__/terminal-local-executor.integration.ts"
+      - "server/services/__tests__/background-bash-local-executor.integration.ts"
+      - "server/services/remote-session-exec.ts"
+      - "server/services/background-task-service.ts"
       - "server/lib/executor-*.ts"
       - "server/routes/executor-bootstrap.ts"
       - "frontend/components/settings/ExecutorInstallModal.tsx"
@@ -56,6 +63,13 @@ on:
       - "frontend/locales/*/settings.json"
       - "shared/remote-executor.ts"
       - "shared/remote-executor-manifest.ts"
+      - "shared/executor-protocol/**"
+      - "scripts/generate-executor-protocol.ts"
+      - "server/lib/local-executor/**"
+      - "server/services/__tests__/terminal-local-executor.integration.ts"
+      - "server/services/__tests__/background-bash-local-executor.integration.ts"
+      - "server/services/remote-session-exec.ts"
+      - "server/services/background-task-service.ts"
       - "server/lib/executor-*.ts"
       - "server/routes/executor-bootstrap.ts"
       - "frontend/components/settings/ExecutorInstallModal.tsx"
@@ -131,6 +145,26 @@ jobs:
       - name: Verify executor release pipeline
         run: bun scripts/release-executor.ts --dry-run
 
+      # The Go protocol types are generated from shared/executor-protocol; a schema
+      # change without regenerating (or a hand edit of *_gen.go) fails here.
+      - name: Install protocol generator dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Check generated executor protocol
+        run: bun scripts/generate-executor-protocol.ts --check
+
+      # The local executor end to end with the program built from these sources:
+      # start, sessions, reuse by a restarted NarraFork, restart after it exits.
+      # Needs Go, so it is not part of the repository test run.
+      - name: Run the local executor end to end
+        run: bun test ./server/lib/local-executor/__tests__/supervisor.integration.ts
+
+      - name: Run local terminals in the local executor end to end
+        run: bun test ./server/services/__tests__/terminal-local-executor.integration.ts
+
+      - name: Run local background Bash in the local executor end to end
+        run: bun test ./server/services/__tests__/background-bash-local-executor.integration.ts
+
       - name: Upload executor binaries
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -165,7 +199,7 @@ jobs:
       # Windows tests also impersonate a restricted token: hosted Windows runners
       # run as administrators, which must not mask ordinary-user failures.
       - name: Run native filesystem and cancellation regressions
-        run: go test -count=1 -timeout=5m ./internal/handlers ./internal/rpc -run "Conditional|Metadata|FileMutation|Windows|Darwin"
+        run: go test -count=1 -timeout=5m ./internal/handlers ./internal/rpc -run "Conditional|Metadata|FileMutation|Windows|Darwin|Handoff"
       - name: Check native Go code
         run: go vet ./internal/handlers ./internal/rpc
       - name: Set up Bun for native Host persistence tests

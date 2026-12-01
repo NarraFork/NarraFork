@@ -1480,8 +1480,8 @@ export async function pinRecentTab(
 export interface CreateRecentTabFolderInput {
 	/** The tab dropped ONTO: the folder takes its position and pinned state. */
 	targetKey: string;
-	/** The tab being dragged; becomes the second member. */
-	sourceKey: string;
+	/** The tab being dragged; becomes the second member. Absent: the target is the only one. */
+	sourceKey?: string;
 	title: string;
 }
 
@@ -1509,9 +1509,8 @@ export async function createRecentTabFolder(
 			lastVisitedAt: Date.now(),
 		});
 		if (!next) {
-			const bothExist = [input.targetKey, input.sourceKey].every((key) =>
-				tabs.some((tab) => tabKey(tab) === key),
-			);
+			const keys = input.sourceKey ? [input.targetKey, input.sourceKey] : [input.targetKey];
+			const bothExist = keys.every((key) => tabs.some((tab) => tabKey(tab) === key));
 			throw new ValidationError(
 				bothExist
 					? "A folder is made by dropping a session onto a loose session"

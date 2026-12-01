@@ -1497,7 +1497,7 @@ export function wakeInboxIfEligible(
 					executionPrincipal?: import("../narrator-question-service").QuestionExecutionPrincipal;
 				};
 			}>(pendingHead).questionAnswer;
-			if (!answer.executionPrincipal) return false;
+			if (!answer.executionPrincipal || !pendingHead.recipientMessageId) return false;
 			const { startInjectionContinuationIfPossible } = await import("../narrator-session");
 			if (!canProbe()) return false;
 			return (
@@ -1506,6 +1506,7 @@ export function wakeInboxIfEligible(
 					locale,
 					false,
 					answer.executionPrincipal,
+					pendingHead.recipientMessageId,
 				)
 			).started;
 		}

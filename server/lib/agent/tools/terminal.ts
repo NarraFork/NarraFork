@@ -707,9 +707,14 @@ export async function watchTerminal(
 /** How long to wait for new terminal output after writing (ms) */
 const WRITE_SETTLE_TIMEOUT_MS = 5_000;
 /** Polling interval when waiting for buffer changes (ms) */
-const WRITE_POLL_INTERVAL_MS = 200;
+let writePollIntervalMs = 200;
 /** How long the buffer must be stable before we consider it settled (ms) */
-const WRITE_SETTLE_QUIET_MS = 500;
+let writeSettleQuietMs = 500;
+/** Test-only: shorten the write settle polling and quiet window; call with no arguments to restore. */
+export function setWriteSettleForTests(pollMs = 200, quietMs = 500): void {
+	writePollIntervalMs = pollMs;
+	writeSettleQuietMs = quietMs;
+}
 /** Max lines to return from the buffer tail after a write */
 const WRITE_TAIL_LINES = 80;
 /** Max characters to return from the buffer tail after a write */
@@ -787,7 +792,7 @@ async function writeInput(
 		let lastLen = beforeLen;
 		let settled = false;
 		while (Date.now() < deadline) {
-			if (!(await abortableSleep(WRITE_POLL_INTERVAL_MS, signal))) {
+			if (!(await abortableSleep(writePollIntervalMs, signal))) {
 				return makeAbortedResult(terminal.name ?? terminalId);
 			}
 			const snap = await terminalService.getScrollback(terminalId);
@@ -796,7 +801,7 @@ async function writeInput(
 			if (curLen !== lastLen) {
 				lastLen = curLen;
 				lastChangeTime = Date.now();
-			} else if (curLen > beforeLen && Date.now() - lastChangeTime >= WRITE_SETTLE_QUIET_MS) {
+			} else if (curLen > beforeLen && Date.now() - lastChangeTime >= writeSettleQuietMs) {
 				settled = true;
 				break;
 			}

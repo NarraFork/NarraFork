@@ -8,7 +8,10 @@ import { detectShell } from "../lib/agent/shell";
 import { resetCursorForTerminal } from "../lib/agent/tools/terminal";
 import { AppError, NotFoundError, ValidationError } from "../lib/errors";
 import { eventBus } from "../lib/event-bus";
+import { hotSafe } from "../lib/hot-safe";
 import { generateId } from "../lib/id";
+import { localExecutorEndpointWithin } from "../lib/local-executor/availability";
+import { LOCAL_EXECUTOR_ENDPOINT_ID } from "../lib/local-executor/endpoint";
 import { logger } from "../lib/logger";
 import { envWithAmbientProxy } from "../lib/net/proxy-env";
 import { getHome, IS_WINDOWS } from "../lib/platform";
@@ -21,6 +24,7 @@ import {
 } from "../terminal/dtach-service";
 import {
 	RemoteSessionOpenUnknownError,
+	type RemoteSessionRuntime,
 	SESSION_DURABLE_FEATURE,
 	spawnRemoteSession,
 	terminalSessionId,
@@ -55,6 +59,13 @@ const WORKTREE_TERMINAL_SCAN_PAGE = 500;
 const WORKTREE_TERMINAL_SCAN_MAX_PAGES = 40;
 
 const DEFAULT_SHELL = detectShell().path;
+
+/** An environment without unset entries, as the executor protocol carries it. */
+function definedEnv(env: Record<string, string | undefined>): Record<string, string> {
+	return Object.fromEntries(
+		Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined),
+	);
+}
 
 /** Internal tool observation only; marker/buffer never enter the public scrollback DTO. */
 export type TerminalReadObserver = (
@@ -165,19 +176,31 @@ interface ActiveTerminal {
 	runtime: TerminalRuntime;
 	terminalId: string;
 	buffer: BufferManager;
-	useDtach: boolean;
 	/**
-	 * Backed by a durable executor session: like dtach, the shell outlives this
-	 * process, so shutdown detaches instead of killing.
+	 * A terminal an older NarraFork started in a dtach session. None are created any
+	 * more; existing ones are still re-attached and stopped until they end.
 	 */
+	legacyDtach: boolean;
+	/**
+	 * Backed by a durable executor session: the shell outlives this process, so
+	 * shutdown detaches instead of killing.
+	 */
+	/** deviceId: the executor endpoint (a device id, or the local executor's). */
 	executorSession?: { deviceId: string; sessionId: string };
 	/** Serializes geometry changes so the emulator resizes before the PTY. */
 	resizeChain?: Promise<void>;
 }
 
-const activeTerminals = new Map<string, ActiveTerminal>();
-let startupRecovery: Promise<void> | undefined;
-let startupRecoverySettled: Promise<void> = Promise.resolve();
+// Keep the actual PTYs/buffers and any in-flight recovery owned across --hot evaluations.
+const terminalState = hotSafe<{
+	activeTerminals: Map<string, ActiveTerminal>;
+	startupRecovery?: Promise<void>;
+	startupRecoverySettled: Promise<void>;
+}>("narrafork.terminalService", () => ({
+	activeTerminals: new Map(),
+	startupRecoverySettled: Promise.resolve(),
+}));
+const activeTerminals = terminalState.activeTerminals;
 const RECOVERY_CONCURRENCY = 4;
 
 /**
@@ -221,9 +244,16 @@ async function markTerminalExited(
  * second gap) runs in stream order: after the output received before it.
  */
 type HeldItem = [string, number | undefined, Uint8Array | undefined] | (() => Promise<void>);
-const heldOutput = new Map<string, HeldItem[]>();
+// Pinned with the attachments they belong to: callbacks of a reused attachment run the old module's code.
+const heldOutput = hotSafe(
+	"narrafork.terminalService.heldOutput",
+	() => new Map<string, HeldItem[]>(),
+);
 /** Settles once a gap's held output has been written back to the buffer. */
-const gapDrains = new Map<string, Promise<void>>();
+const gapDrains = hotSafe(
+	"narrafork.terminalService.gapDrains",
+	() => new Map<string, Promise<void>>(),
+);
 
 function onGap(id: string, buffer: BufferManager, missingBytes: number) {
 	holdOutputWhile(id, buffer, () => interruptTextWatchesForGap(id, buffer, missingBytes));
@@ -405,7 +435,28 @@ function monitorShellExit(terminalId: string, runtime: TerminalRuntime, narrator
 }
 
 /**
- * Resume a remote terminal whose shell lives in a durable executor session.
+ * Where a terminal's executor session lives: its device, or (no device) the
+ * local executor. Null for dtach and direct terminals.
+ */
+export function executorEndpointOf(terminal: {
+	deviceId: string | null;
+	executorSessionId: string | null;
+}): string | null {
+	if (!terminal.executorSessionId) return null;
+	return terminal.deviceId ?? LOCAL_EXECUTOR_ENDPOINT_ID;
+}
+
+/**
+ * The shell's pid when it runs in a local executor session (it is a process on
+ * this machine). A device's pid means nothing here, so remote sessions have none.
+ */
+function localSessionPid(active: ActiveTerminal): number | null {
+	if (active.executorSession?.deviceId !== LOCAL_EXECUTOR_ENDPOINT_ID) return null;
+	return (active.runtime as Partial<RemoteSessionRuntime>).sessionPid ?? null;
+}
+
+/**
+ * Resume a terminal whose shell lives in a durable executor session.
  * The snapshot on disk records how much output it contains, so reading resumes
  * at exactly that byte; a snapshot without that record cannot be matched to the
  * stream and is replaced by replaying what the device retained. The device may
@@ -442,13 +493,14 @@ async function resumeExecutorSession(
 		onData: (data, streamSeq, bytes) => onData(terminalId, buffer, data, streamSeq, bytes),
 		onGap: (missing) => onGap(terminalId, buffer, missing),
 		onRestartInterrupted: (outcome) => onRestartInterrupted(terminalId, buffer, outcome),
+		trackPid: deviceId === LOCAL_EXECUTOR_ENDPOINT_ID,
 	});
 	runtime = resumed;
 	activeTerminals.set(terminalId, {
 		runtime: resumed,
 		terminalId,
 		buffer,
-		useDtach: false,
+		legacyDtach: false,
 		executorSession: { deviceId, sessionId },
 	});
 	resetCursorForTerminal(terminalId);
@@ -534,7 +586,6 @@ async function recoverTerminalsOnStartup(): Promise<void> {
 		tracked: 0,
 		recovered: 0,
 		marked: 0,
-		revivedFromExited: 0,
 		unknown: 0,
 		failed: 0,
 		yieldedBatches: 0,
@@ -542,7 +593,6 @@ async function recoverTerminalsOnStartup(): Promise<void> {
 		loadMs: 0,
 		attachMs: 0,
 		phase1Ms: 0,
-		phase2Ms: 0,
 	};
 	async function batches<T>(items: T[], work: (item: T) => Promise<void>) {
 		for (let offset = 0; offset < items.length; offset += RECOVERY_CONCURRENCY) {
@@ -578,7 +628,7 @@ async function recoverTerminalsOnStartup(): Promise<void> {
 				rows: 24,
 				onData: (text) => onData(terminalId, buffer, text),
 			});
-			activeTerminals.set(terminalId, { runtime, terminalId, buffer, useDtach: true });
+			activeTerminals.set(terminalId, { runtime, terminalId, buffer, legacyDtach: true });
 			buffer.startPeriodicFlush();
 			resetCursorForTerminal(terminalId);
 			monitorAttachProcess(terminalId, runtime, narratorId);
@@ -590,8 +640,9 @@ async function recoverTerminalsOnStartup(): Promise<void> {
 		}
 	}
 
-	const available = await dtachService.isAvailable();
-	const availabilityMs = Math.round(performance.now() - started);
+	// Only terminals an older NarraFork started in dtach need it; ask once, when one is found.
+	let dtachAvailable: Promise<boolean> | undefined;
+	const isDtachAvailable = () => (dtachAvailable ??= dtachService.isAvailable());
 	const queryStarted = performance.now();
 	const running = await readQuery(
 		db.query.terminals.findMany({
@@ -612,27 +663,36 @@ async function recoverTerminalsOnStartup(): Promise<void> {
 	let probeTask: ReturnType<typeof dtachService.createRecoveryProbe> | undefined;
 	const getProbe = () => (probeTask ??= dtachService.createRecoveryProbe());
 	const phase1Started = performance.now();
-	const attempted = new Set(running.map((terminal) => terminal.id));
 	await batches(running, (terminal) =>
 		isolated(terminal.id, async () => {
 			if (terminal.worktreeResourceId != null || activeTerminals.has(terminal.id)) return;
-			if (terminal.deviceId && terminal.executorSessionId) {
-				// The shell lives on the device; reattach (or wait for the device).
+			const endpoint = executorEndpointOf(terminal);
+			if (endpoint && terminal.executorSessionId) {
+				// The shell lives in an executor session (on the device, or in the local
+				// executor); reattach, or wait for the executor to come back.
 				await resumeExecutorSession(
 					terminal.id,
-					terminal.deviceId,
+					endpoint,
 					terminal.executorSessionId,
 					terminal.narratorId,
 				);
 				stats.recovered++;
 				return;
 			}
-			const state =
-				terminal.dtachSocket && available
-					? await (await getProbe()).check(dtachService.getSocketPath(terminal.id))
-					: "dead";
+			// A legacy dtach terminal: re-attached while its session lives (none are
+			// created any more). Liveness comes from the socket and process probe, not
+			// from whether this process finds the dtach binary: a live session it cannot
+			// attach to now stays running, for a later start or subscriber to attach.
+			const state = terminal.dtachSocket
+				? await (await getProbe()).check(dtachService.getSocketPath(terminal.id))
+				: "dead";
 			if (state === "unknown") {
 				stats.unknown++;
+			} else if (state === "alive" && !(await isDtachAvailable())) {
+				stats.unknown++;
+				logger.warn("Legacy dtach terminal is alive but dtach is not on PATH; left running", {
+					terminalId: terminal.id,
+				});
 			} else if (state === "alive") {
 				await attach(terminal.id, terminal.narratorId);
 				stats.recovered++;
@@ -644,53 +704,11 @@ async function recoverTerminalsOnStartup(): Promise<void> {
 	);
 	stats.phase1Ms = Math.round(performance.now() - phase1Started);
 
-	// Only revive exited legacy rows. Never adopt resource-owned or untracked sockets.
-	// Phase 1 failures/unknowns are not retried again within the same recovery run.
-	const phase2Started = performance.now();
-	if (available) {
-		let files: string[] = [];
-		try {
-			files = await readdir(dtachService.socketsDir);
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-				stats.failed++;
-				logger.warn("Terminal recovery socket listing failed", { error });
-			}
-		}
-		await batches(files, async (file) => {
-			const match = file.match(/^terminal-(.+)\.sock$/);
-			if (!match) return;
-			const terminalId = match[1];
-			if (attempted.has(terminalId) || activeTerminals.has(terminalId)) return;
-			await isolated(terminalId, async () => {
-				const existing = await readQuery(
-					db.query.terminals.findFirst({
-						where: eq(terminals.id, terminalId),
-						columns: { status: true, worktreeResourceId: true, narratorId: true },
-					}),
-					{ executionPolicy: "worker-required", maxRows: 1 },
-				);
-				if (!existing || existing.worktreeResourceId != null || existing.status !== "exited")
-					return;
-				const state = await (await getProbe()).check(dtachService.getSocketPath(terminalId));
-				if (state === "unknown") stats.unknown++;
-				if (state !== "alive") return;
-				await attach(terminalId, existing.narratorId);
-				await db
-					.update(terminals)
-					.set({ status: "running", dtachSocket: dtachService.getSocketPath(terminalId) })
-					.where(eq(terminals.id, terminalId));
-				stats.revivedFromExited++;
-			});
-		});
-	}
-	stats.phase2Ms = Math.round(performance.now() - phase2Started);
 	stats.loadMs = Math.round(stats.loadMs);
 	stats.attachMs = Math.round(stats.attachMs);
 	logger.info("Terminal startup recovery completed", {
 		...stats,
 		...((await probeTask)?.stats ?? { processProbes: 0, socketChecks: 0 }),
-		availabilityMs,
 		queryMs,
 		durationMs: Math.round(performance.now() - started),
 	});
@@ -703,6 +721,8 @@ interface CreateTerminalOptions {
 	rows?: number;
 	/** Route this terminal to a remote executor device. */
 	deviceId?: string;
+	/** Internal: the local executor failed to start this terminal; use a direct PTY. */
+	avoidLocalExecutor?: boolean;
 	worktreeResourceId?: string;
 }
 
@@ -783,26 +803,41 @@ async function createTerminal(opts: CreateTerminalOptions) {
 	let runtime: TerminalRuntime | undefined;
 	const buffer = createBufferManager(id, cols, rows, () => runtime);
 	buffer.startPeriodicFlush();
-	// Remote terminals run on a device PTY; dtach (local detach) does not apply.
+	// Remote terminals run on a device PTY. Local ones run in a session of the local
+	// executor (they outlive this process); without it, in a direct PTY (they don't).
 	const useRemote = !!deviceId;
-	const useDtach = !useRemote && (await dtachService.isAvailable());
+	const localEndpoint =
+		useRemote || opts.avoidLocalExecutor
+			? null
+			: await localExecutorEndpointWithin([SESSION_DURABLE_FEATURE]);
+	const sessionEndpoint = useRemote ? (durableRemote ? deviceId : null) : localEndpoint;
+	const executorSessionId = sessionEndpoint ? terminalSessionId(id) : null;
 
-	let dtachSocket: string | null = null;
-	const executorSessionId = useRemote && durableRemote ? terminalSessionId(id) : null;
-
-	if (useRemote && deviceId && remoteShell && executorSessionId) {
-		runtime = spawnRemoteSession(deviceId, executorSessionId, {
-			open: {
-				cmd: [remoteShell, "-l"],
-				cwd,
-				env: { HISTFILE: "/dev/null", TERM: "xterm-256color" },
-				cols,
-				rows,
-			},
+	if (sessionEndpoint && executorSessionId) {
+		runtime = spawnRemoteSession(sessionEndpoint, executorSessionId, {
+			open: useRemote
+				? {
+						cmd: [remoteShell ?? "/bin/sh", "-l"],
+						cwd,
+						env: { HISTFILE: "/dev/null", TERM: "xterm-256color" },
+						cols,
+						rows,
+					}
+				: {
+						cmd: [DEFAULT_SHELL, "-l"],
+						cwd,
+						// The same environment a local shell gets on the other paths, whole:
+						// the executor may predate this process and hold variables since removed.
+						env: definedEnv(envWithAmbientProxy({ HISTFILE: "", TERM: "xterm-256color" })),
+						freshEnv: true,
+						cols,
+						rows,
+					},
 			since: 0,
 			onData: (data, streamSeq, bytes) => onData(id, buffer, data, streamSeq, bytes),
 			onGap: (missing) => onGap(id, buffer, missing),
 			onRestartInterrupted: (outcome) => onRestartInterrupted(id, buffer, outcome),
+			trackPid: sessionEndpoint === LOCAL_EXECUTOR_ENDPOINT_ID,
 		});
 	} else if (useRemote && deviceId && remoteShell) {
 		runtime = spawnRemotePty(deviceId, {
@@ -815,16 +850,6 @@ async function createTerminal(opts: CreateTerminalOptions) {
 			cols,
 			rows,
 			onData: (data) => onData(id, buffer, data),
-		});
-	} else if (useDtach) {
-		// dtach mode: create detached session, then attach via PTY
-		await dtachService.createSession({ terminalId: id, cwd });
-		dtachSocket = dtachService.getSocketPath(id);
-		runtime = dtachService.attachSession({
-			terminalId: id,
-			cols,
-			rows,
-			onData: (text) => onData(id, buffer, text),
 		});
 	} else {
 		// Direct mode: platform-appropriate PTY. On some Linux-like runtimes
@@ -866,9 +891,15 @@ async function createTerminal(opts: CreateTerminalOptions) {
 		} catch (error) {
 			runtime.kill();
 			await buffer.dispose();
-			// The shell may be running on the device without a confirmed start.
-			if (error instanceof RemoteSessionOpenUnknownError && deviceId && executorSessionId)
-				await stopExecutorSession(deviceId, executorSessionId);
+			// The shell may be running in the executor without a confirmed start.
+			if (error instanceof RemoteSessionOpenUnknownError && sessionEndpoint && executorSessionId)
+				await stopExecutorSession(sessionEndpoint, executorSessionId);
+			if (!useRemote && localEndpoint) {
+				logger.warn("Local executor terminal failed to start; using a direct PTY", {
+					error: error instanceof Error ? error.message : String(error),
+				});
+				return createTerminal({ ...opts, avoidLocalExecutor: true });
+			}
 			throw new ValidationError(
 				`Remote terminal failed to start: ${error instanceof Error ? error.message : String(error)}`,
 			);
@@ -879,18 +910,14 @@ async function createTerminal(opts: CreateTerminalOptions) {
 		runtime,
 		terminalId: id,
 		buffer,
-		useDtach,
-		...(executorSessionId && deviceId
-			? { executorSession: { deviceId, sessionId: executorSessionId } }
+		legacyDtach: false,
+		...(executorSessionId && sessionEndpoint
+			? { executorSession: { deviceId: sessionEndpoint, sessionId: executorSessionId } }
 			: {}),
 	});
 
-	if (useDtach) {
-		monitorAttachProcess(id, runtime, narratorId ?? null);
-	} else {
-		// Direct, remote and executor-session modes: runtime exit means the shell exited.
-		monitorShellExit(id, runtime, narratorId ?? null);
-	}
+	// Direct, remote and executor-session modes: runtime exit means the shell exited.
+	monitorShellExit(id, runtime, narratorId ?? null);
 
 	const [terminal] = await db
 		.insert(terminals)
@@ -899,7 +926,6 @@ async function createTerminal(opts: CreateTerminalOptions) {
 			narratorId: narratorId ?? null,
 			name: opts.name ?? "Terminal",
 			cwd,
-			dtachSocket,
 			deviceId: deviceId ?? null,
 			executorSessionId,
 			status: "running",
@@ -907,7 +933,11 @@ async function createTerminal(opts: CreateTerminalOptions) {
 		})
 		.returning();
 
-	logger.info("Terminal created", { id, narratorId, useDtach });
+	logger.info("Terminal created", {
+		id,
+		narratorId,
+		mode: useRemote ? "remote" : localEndpoint ? "local-executor" : "direct",
+	});
 	eventBus.emit({
 		type: "terminal:created",
 		terminalId: id,
@@ -956,7 +986,7 @@ export const terminalService = {
 				active.runtime.resize(cols, rows);
 				// Bun.Terminal.resize() does not send SIGWINCH to the child.
 				// dtach relies on SIGWINCH to forward the new size. Only on Unix.
-				if (active.useDtach && !IS_WINDOWS && active.runtime.pid) {
+				if (active.legacyDtach && !IS_WINDOWS && active.runtime.pid) {
 					try {
 						process.kill(active.runtime.pid, "SIGWINCH");
 					} catch {
@@ -970,14 +1000,15 @@ export const terminalService = {
 		const terminal = await this.getById(terminalId);
 		// The stop intent is durable before anything is torn down or marked exited, so an
 		// interrupted close can never leave an exited row whose shell nobody will stop.
-		if (terminal.deviceId && terminal.executorSessionId)
-			await recordExecutorCleanup(terminal.deviceId, terminal.executorSessionId);
+		const endpoint = executorEndpointOf(terminal);
+		if (endpoint && terminal.executorSessionId)
+			await recordExecutorCleanup(endpoint, terminal.executorSessionId);
 		const active = activeTerminals.get(terminalId);
 		// The buffer is being deleted; output held behind a gap has nowhere to go.
 		heldOutput.get(terminalId)?.splice(0);
 		if (active) {
 			await active.buffer.dispose(true);
-			if (active.useDtach) {
+			if (active.legacyDtach) {
 				await dtachService.killSession(terminalId);
 			}
 			active.runtime.kill();
@@ -985,19 +1016,22 @@ export const terminalService = {
 			activeTerminals.delete(terminalId);
 		} else if (terminal.executorSessionId) {
 			await createBufferManager(terminalId).deleteFromDisk();
-		} else if (await dtachService.isAvailable()) {
-			// Terminal might be detached (no active entry) but dtach session alive
-			if (await dtachService.isSocketAlive(terminalId)) {
+		} else {
+			// A detached legacy dtach session (startup may keep a live one running when it
+			// cannot attach). Stopping it needs only the process table, not the dtach
+			// binary; the row is marked exited only once the session is gone.
+			if (terminal.dtachSocket && (await dtachService.isSocketAlive(terminalId))) {
 				await dtachService.killSession(terminalId);
+				if (await dtachService.isSocketAlive(terminalId))
+					throw new AppError("The terminal's dtach session did not stop", 500);
 			}
-			// Clean up buffer file
-			const buf = createBufferManager(terminalId);
-			await buf.deleteFromDisk();
+			// Any inactive terminal's saved output goes with it.
+			await createBufferManager(terminalId).deleteFromDisk();
 		}
 
 		await markTerminalExited(terminalId, -1, terminal.narratorId);
-		if (terminal.deviceId && terminal.executorSessionId)
-			await stopExecutorSession(terminal.deviceId, terminal.executorSessionId);
+		if (endpoint && terminal.executorSessionId)
+			await stopExecutorSession(endpoint, terminal.executorSessionId);
 
 		sendToTerminal(terminalId, { type: "exit", terminalId, code: -1 });
 		logger.info("Terminal killed", { terminalId });
@@ -1047,11 +1081,14 @@ export const terminalService = {
 		);
 	},
 
-	/** Find orphan dtach sockets — sockets on disk with no matching running terminal in DB */
+	/**
+	 * Find orphan dtach sockets — sockets on disk with no matching running terminal in
+	 * DB — left by terminals an older NarraFork started in dtach, so they can be stopped.
+	 */
 	async listOrphanSockets(
 		snapshot?: ProcessSnapshot,
 	): Promise<{ socketPath: string; terminalId: string }[]> {
-		if (!(await dtachService.isAvailable())) return [];
+		// Listing and stopping need only the socket files and the process table.
 		const orphans: { socketPath: string; terminalId: string }[] = [];
 		try {
 			const files = await readdir(dtachService.socketsDir);
@@ -1062,11 +1099,14 @@ export const terminalService = {
 				const tracked = await readQuery(
 					db.query.terminals.findFirst({
 						where: eq(terminals.id, terminalId),
-						columns: { worktreeResourceId: true },
+						columns: { worktreeResourceId: true, status: true },
 					}),
 					{ executionPolicy: "worker-required" },
 				);
 				if (tracked?.worktreeResourceId != null) continue;
+				// A running row is a terminal, not an orphan, even when nothing is attached
+				// (startup keeps a live legacy session it cannot attach to running).
+				if (tracked?.status === "running") continue;
 				const socketPath = dtachService.getSocketPath(terminalId);
 				// Check if the socket is alive but terminal is not in activeTerminals
 				const alive = snapshot
@@ -1089,6 +1129,9 @@ export const terminalService = {
 			{ executionPolicy: "worker-required" },
 		);
 		if (existing) assertLegacyRuntimeOwner(existing);
+		// A running row is a terminal: it is stopped through `kill`, not as an orphan.
+		if (existing?.status === "running")
+			throw new AppError("The terminal is running; stop it as a terminal", 409, "TERMINAL_RUNNING");
 		await dtachService.killSession(terminalId);
 		// Clean up buffer file if any
 		const buf = createBufferManager(terminalId);
@@ -1101,14 +1144,13 @@ export const terminalService = {
 	},
 
 	/**
-	 * Ensure a dtach terminal is attached. If it's a running dtach terminal
+	 * Ensure a legacy dtach terminal is attached. If it's a running dtach terminal
 	 * that's not in activeTerminals (e.g. after server restart or detach),
 	 * automatically re-attach so new output flows through WebSocket.
-	 * No-op for non-dtach terminals or already-attached terminals.
+	 * No-op for other terminals or already-attached terminals.
 	 */
 	async ensureAttached(terminalId: string): Promise<void> {
 		if (activeTerminals.has(terminalId)) return;
-		if (!(await dtachService.isAvailable())) return;
 
 		const terminal = await readQuery(
 			db.query.terminals.findFirst({
@@ -1119,6 +1161,7 @@ export const terminalService = {
 		);
 		if (!terminal || terminal.status !== "running" || !terminal.dtachSocket) return;
 		if (terminal.worktreeResourceId != null) return;
+		if (!(await dtachService.isAvailable())) return;
 
 		await this.reattach(terminalId);
 	},
@@ -1129,7 +1172,7 @@ export const terminalService = {
 	},
 
 	/**
-	 * Re-attach to a dtach terminal that exists in DB but is not in activeTerminals.
+	 * Re-attach to a legacy dtach terminal that exists in DB but is not in activeTerminals.
 	 * Returns true if successfully re-attached.
 	 */
 	async reattach(terminalId: string): Promise<boolean> {
@@ -1166,7 +1209,7 @@ export const terminalService = {
 			runtime,
 			terminalId,
 			buffer,
-			useDtach: true,
+			legacyDtach: true,
 		});
 
 		// Ensure DB status is running
@@ -1179,51 +1222,6 @@ export const terminalService = {
 
 		logger.info("Terminal re-attached", { terminalId });
 		return true;
-	},
-
-	/**
-	 * Re-attach to an orphan dtach socket (no DB record).
-	 * Creates a DB record and attaches. Returns the new terminal record.
-	 */
-	async reattachOrphan(terminalId: string): Promise<unknown> {
-		const existing = await readQuery(
-			db.query.terminals.findFirst({ where: eq(terminals.id, terminalId) }),
-			{ executionPolicy: "worker-required" },
-		);
-		if (existing) assertLegacyRuntimeOwner(existing);
-		if (!(await dtachService.isAvailable()) || !(await dtachService.isSocketAlive(terminalId))) {
-			throw new AppError("dtach socket not alive", 500);
-		}
-
-		const id = terminalId;
-		const now = new Date().toISOString();
-		const dtachSocket = dtachService.getSocketPath(terminalId);
-
-		if (!existing) {
-			// Create DB record for the orphan
-			await db.insert(terminals).values({
-				id,
-				narratorId: null,
-				name: `Recovered ${id.slice(0, 8)}`,
-				cwd: getHome(),
-				dtachSocket,
-				status: "running",
-				createdAt: now,
-			});
-		} else {
-			await db
-				.update(terminals)
-				.set({ status: "running", dtachSocket })
-				.where(eq(terminals.id, id));
-		}
-
-		// Now reattach
-		const success = await this.reattach(id);
-		if (!success) throw new AppError("Failed to reattach", 500);
-
-		return readQuery(db.query.terminals.findFirst({ where: eq(terminals.id, id) }), {
-			executionPolicy: "worker-required",
-		});
 	},
 
 	async getScrollback(
@@ -1265,18 +1263,38 @@ export const terminalService = {
 
 	/** Concurrent startup callers share one scan and one attach per terminal. */
 	recoverOnStartup(): Promise<void> {
-		if (!startupRecovery) {
-			startupRecovery = recoverTerminalsOnStartup().finally(() => {
-				startupRecovery = undefined;
+		if (!terminalState.startupRecovery) {
+			terminalState.startupRecovery = recoverTerminalsOnStartup().finally(() => {
+				terminalState.startupRecovery = undefined;
 			});
-			startupRecoverySettled = startupRecovery.catch(() => {});
+			terminalState.startupRecoverySettled = terminalState.startupRecovery.catch(() => {});
 		}
-		return startupRecovery;
+		return terminalState.startupRecovery;
 	},
 
 	/** Resolves once the latest startup recovery has settled (immediately if none ran). */
 	whenStartupRecoverySettled(): Promise<void> {
-		return startupRecoverySettled;
+		return terminalState.startupRecoverySettled;
+	},
+
+	/**
+	 * Terminals whose rows were deleted with their narrator: stop reading them and
+	 * drop their buffers. Their executor sessions are stopped by the caller from the
+	 * stops recorded with the delete; dtach and direct terminals are left as before.
+	 */
+	async releaseDeletedTerminals(terminalIds: readonly string[]) {
+		for (const terminalId of terminalIds) {
+			const active = activeTerminals.get(terminalId);
+			heldOutput.get(terminalId)?.splice(0);
+			if (active) {
+				activeTerminals.delete(terminalId);
+				await active.buffer.dispose(true);
+				active.runtime.kill();
+				active.runtime.close();
+			} else {
+				await createBufferManager(terminalId).deleteFromDisk();
+			}
+		}
 	},
 
 	async cleanupForNarrator(narratorId: string) {
@@ -1385,7 +1403,7 @@ export const terminalService = {
 		if (existing) assertLegacyRuntimeOwner(existing);
 		const active = activeTerminals.get(terminalId);
 		if (active) {
-			if (active.useDtach) {
+			if (active.legacyDtach) {
 				// In dtach mode, active.process is the "dtach -a" attach process, not the shell.
 				// The actual shell is a child of the "dtach -n" server process.
 				const socketPath = dtachService.getSocketPath(terminalId);
@@ -1396,10 +1414,11 @@ export const terminalService = {
 				}
 				return null;
 			}
-			return active.runtime.pid ?? null;
+			return localSessionPid(active) ?? active.runtime.pid ?? null;
 		}
-		// Detached dtach terminal (not in activeTerminals)
-		if ((await dtachService.isAvailable()) && (await dtachService.isSocketAlive(terminalId))) {
+		// Detached legacy dtach terminal (not in activeTerminals): found from the process
+		// table, whether or not this process has the dtach binary.
+		if (existing?.dtachSocket && (await dtachService.isSocketAlive(terminalId))) {
 			const socketPath = dtachService.getSocketPath(terminalId);
 			const dtachPids = await findProcessesByArg(socketPath);
 			for (const pid of dtachPids) {
@@ -1461,7 +1480,7 @@ export const terminalService = {
 	): Promise<number | null> {
 		const active = activeTerminals.get(terminalId);
 		if (active) {
-			if (active.useDtach) {
+			if (active.legacyDtach) {
 				const socketPath = dtachService.getSocketPath(terminalId);
 				const dtachPids = snapshot.findByArg(socketPath);
 				for (const pid of dtachPids) {
@@ -1470,15 +1489,12 @@ export const terminalService = {
 				}
 				return null;
 			}
-			return active.runtime.pid ?? null;
+			return localSessionPid(active) ?? active.runtime.pid ?? null;
 		}
-		if (await dtachService.isAvailable()) {
-			const socketPath = dtachService.getSocketPath(terminalId);
-			const dtachPids = snapshot.findByArg(socketPath);
-			for (const pid of dtachPids) {
-				const children = snapshot.getChildren(pid);
-				if (children.length > 0) return children[0];
-			}
+		// A detached legacy dtach session, if any: in-memory lookup in the snapshot.
+		for (const pid of snapshot.findByArg(dtachService.getSocketPath(terminalId))) {
+			const children = snapshot.getChildren(pid);
+			if (children.length > 0) return children[0];
 		}
 		return null;
 	},
@@ -1502,7 +1518,7 @@ export const terminalService = {
 						await active.buffer.saveToDisk();
 						active.buffer.stopPeriodicFlush();
 						active.runtime.close();
-					} else if (active.useDtach) {
+					} else if (active.legacyDtach) {
 						// dtach mode: save buffer and close the attach process,
 						// but do NOT kill the dtach session — it should survive restart.
 						// DB status stays "running" so recoverOnStartup can find it.

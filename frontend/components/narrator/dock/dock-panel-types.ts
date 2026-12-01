@@ -19,6 +19,8 @@ import {
 	type ResourcePanelKind,
 	type SubagentPanelParams,
 	dockPanelId as sharedDockPanelId,
+	type TeamItemPanelParams,
+	type TeamPanelParams,
 } from "../panels/panel-kind";
 import { type ToolEditReference, toolEditReferenceKey } from "../tool-call/tool-edit-reference";
 
@@ -35,6 +37,8 @@ export type NarratorDockPanelParams =
 	| FilePanelParams
 	| KnowledgePanelParams
 	| OutlinePanelParams
+	| TeamPanelParams
+	| TeamItemPanelParams
 	| PluginDockPanelParams;
 
 /** Dockview component registry name for each panel type (kept === the type). */
@@ -56,13 +60,17 @@ export const NARRATOR_DOCK_COMPONENT: Record<NarratorDockPanelType, string> = {
 	file: PANEL_COMPONENT.file,
 	knowledge: PANEL_COMPONENT.knowledge,
 	outline: PANEL_COMPONENT.outline,
+	"team-attention": PANEL_COMPONENT["team-attention"],
+	"team-work": PANEL_COMPONENT["team-work"],
+	"team-activity": PANEL_COMPONENT["team-activity"],
+	"team-item": PANEL_COMPONENT["team-item"],
 	plugin: PANEL_COMPONENT.plugin,
 	mock: PANEL_COMPONENT.mock,
 };
 
 /** Stable dockview panel id for a singleton panel type within one narrator surface. */
 export function dockPanelId(
-	type: Exclude<NarratorDockPanelType, "subagent" | "file" | "knowledge" | "outline">,
+	type: Exclude<NarratorDockPanelType, "subagent" | "file" | "knowledge" | "outline" | "team-item">,
 ): string {
 	return sharedDockPanelId(type);
 }
@@ -175,6 +183,17 @@ export function knowledgeDockPanelId(entryId: string): string {
 	return `ndock-knowledge-${entryId}`;
 }
 
+/** Prefix of team work item panel ids in the focus dock. */
+export const TEAM_ITEM_DOCK_PANEL_PREFIX = "ndock-team-item-";
+
+/**
+ * Stable multi-instance panel id for one work item of the coordinator's team. The item id is a
+ * nanoid (safe characters, bounded length), so it is embedded directly, like a knowledge entry.
+ */
+export function teamItemDockPanelId(itemId: string): string {
+	return `${TEAM_ITEM_DOCK_PANEL_PREFIX}${itemId}`;
+}
+
 /**
  * Prefix of outline panel ids in the focus dock. Outline panels are multi-instance and several
  * may show one page (Ctrl/Cmd-click), so each id is fresh (`nextOutlinePanelId`); which panel a
@@ -201,6 +220,10 @@ export const NARRATOR_DOCK_DEFAULT_TITLE: Record<NarratorDockPanelType, string> 
 	file: PANEL_DEFAULT_TITLE.file,
 	knowledge: PANEL_DEFAULT_TITLE.knowledge,
 	outline: PANEL_DEFAULT_TITLE.outline,
+	"team-attention": PANEL_DEFAULT_TITLE["team-attention"],
+	"team-work": PANEL_DEFAULT_TITLE["team-work"],
+	"team-activity": PANEL_DEFAULT_TITLE["team-activity"],
+	"team-item": PANEL_DEFAULT_TITLE["team-item"],
 	plugin: PANEL_DEFAULT_TITLE.plugin,
 	mock: PANEL_DEFAULT_TITLE.mock,
 };
@@ -218,6 +241,11 @@ const NARRATOR_TOOL_PANEL_TYPES: ReadonlySet<string> = new Set([
 	"timeline",
 	"communication",
 	"filetree",
+	// A coordinator's team panels (only on its own session page, under `TeamSessionProvider`).
+	// Not toolbar ids (`shared/narrator-toolbar.ts`): their entry is the header's team badge.
+	"team-attention",
+	"team-work",
+	"team-activity",
 	// TEMPORARY: the streaming harness participates in the toolbar's
 	// open/close/toggle vocabulary so its button can show active state.
 	// Removed together with `../mock/` (see its README-REMOVAL.md).

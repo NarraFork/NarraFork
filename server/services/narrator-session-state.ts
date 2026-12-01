@@ -84,7 +84,10 @@ export interface ActiveNarrator {
 	/** Complete receipt bodies already staged in Await tool results for the next request. */
 	_questionAnswerFallbackMessageIds?: Set<string>;
 	/** Exact authenticated user projections available to this pass; not adoption evidence. */
-	_questionAnswerModelReceipts?: Map<string, string>;
+	_questionAnswerModelReceipts?: Map<
+		string,
+		import("../lib/agent/question-model-input").QuestionModelReceipt
+	>;
 	/** Whether to append language instruction to system prompt */
 	_replyInUserLanguage?: boolean;
 	/** Set when ExitPlanMode completes — the loop should restart with a user message.
@@ -378,6 +381,8 @@ export interface BufferedExecutionIntent {
 	modelOverride?: { model: string; mode: "temporary" | "permanent" };
 	/** Built-in control command; execute only after the previous owner has finalized. */
 	controlCommand?: boolean;
+	/** Host-only scheduler identity, retained until a queued input starts its own run. */
+	scheduledTaskId?: string;
 	/** Text a person said (a bot's chat): never parsed as a queued `/new` or `/goal`. */
 	literal?: boolean;
 }
@@ -1354,6 +1359,8 @@ export interface CompactLockResult {
 }
 
 export interface CompactLock {
+	/** Durable marker owned by this run, once persisted. */
+	messageId?: string;
 	kind: CompactLockKind;
 	promise: Promise<CompactLockResult>;
 	/** Whether this compact blocks the active turn or runs alongside it. */

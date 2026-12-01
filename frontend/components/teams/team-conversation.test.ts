@@ -1,7 +1,7 @@
 /**
  * Team mode of the coordinator conversation, the page side: which events make dividers and how
  * they read (both locales), the `since` bound that pages them with the messages, the chip
- * wording, and that only the team page turns the mode on.
+ * wording, and that only the coordinator's own session (`TeamSessionProvider`) turns it on.
  */
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -249,8 +249,8 @@ describe("Team call summaries (tool cards and trace rows on every page)", () => 
 	});
 });
 
-describe("only the team page turns team mode on", () => {
-	test("the context is provided by the team route alone; the session page never sees it", () => {
+describe("only a coordinator's own conversation turns team mode on", () => {
+	test("the context is provided by TeamSessionProvider alone", () => {
 		const root = join(import.meta.dir, "..", "..");
 		const providers: string[] = [];
 		const walk = (dir: string) => {
@@ -265,10 +265,23 @@ describe("only the team page turns team mode on", () => {
 			}
 		};
 		walk(root);
-		expect(providers).toEqual(["routes/projects/$projectId_.teams.$teamId.tsx"]);
-		// A new team is a new conversation (no window, no dividers carried over).
-		const route = readFileSync(join(root, "routes/projects/$projectId_.teams.$teamId.tsx"), "utf8");
-		expect(route).toMatch(/<CoordinatorConversation\s+\/\/[^\n]*\n\s+key=\{teamId\}/);
+		expect(providers.sort()).toEqual(["components/teams/TeamSessionProvider.tsx"]);
+		// The session route mounts the provider for every session, the target null unless the
+		// session is a coordinator (the shape never changes, so the chat is never remounted).
+		const session = readFileSync(join(root, "routes/narrators/$narratorId.tsx"), "utf8");
+		expect(session).toContain("<TeamSessionProvider target={teamTarget}>");
+		expect(session).toMatch(
+			/teamSessionTarget\(narratorTeamFields, narratorId, \{\s+remote: REMOTE_BUILD/,
+		);
+		// The provider never translates (it would suspend the whole session page).
+		const provider = readFileSync(join(root, "components/teams/TeamSessionProvider.tsx"), "utf8");
+		expect(provider).not.toContain("useTranslation(");
+		// A new team is a new conversation (no window, no dividers carried over): the session's
+		// providers, the team's among them, are keyed by the session.
+		expect(session).toMatch(/<NarratorDockProvider\s+key=\{narratorId\}/);
+		expect(session.indexOf("<NarratorDockProvider")).toBeLessThan(
+			session.indexOf("<TeamSessionProvider"),
+		);
 		// Only the coordinator's own top-level list takes the mode, never a subagent's.
 		const list = readFileSync(
 			join(root, "components/narrator/vlist/PretextExactMessageList.tsx"),

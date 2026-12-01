@@ -529,7 +529,7 @@ interface ResponsesToolImage {
 	base64: string;
 }
 
-interface ResponsesFunctionCallOutputMessage {
+export interface ResponsesFunctionCallOutputMessage {
 	type: "function_call_output";
 	call_id: string;
 	output: string;
@@ -4065,7 +4065,9 @@ function buildResponsesToolResultMessage(
 	};
 }
 
-function expandResponsesToolResults(messages: ResponsesFunctionCallOutputMessage[]): OAIMessage[] {
+export function expandResponsesToolResults(
+	messages: ResponsesFunctionCallOutputMessage[],
+): OAIMessage[] {
 	const output = (message: ResponsesFunctionCallOutputMessage) =>
 		({
 			type: "function_call_output",
@@ -4094,10 +4096,8 @@ function expandResponsesToolResults(messages: ResponsesFunctionCallOutputMessage
 					} as unknown as OAIMessage,
 				]
 			: [];
-	if (!messages.some((message) => message._nativeMedia?.length))
-		return messages.flatMap((message) => [output(message), ...images(message)]);
-
-	// Native media follows all parallel outputs; retain image provenance when separated.
+	// Every parallel call must be answered before a media user turn. Some Responses
+	// providers otherwise report the still-pending calls as missing their tool output.
 	const items = messages.map(output);
 	for (const message of messages) items.push(...images(message, messages.length > 1));
 	const content = messages.flatMap((message) =>

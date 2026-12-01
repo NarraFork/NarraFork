@@ -77,7 +77,12 @@ import { ValidationError } from "../../lib/errors";
 import { canManageNarratorAcl, type NarratorPrincipal } from "../narrator-acl";
 import { shouldHidePendingPermission } from "../pending-permission-visibility";
 import { readTeamMembers } from "./team-members";
-import { canManageProjectOf, canMergeInProject, mergeSummaryOf } from "./team-merge";
+import {
+	canManageProjectOf,
+	canMergeInProject,
+	mergeSummaryOf,
+	teamMergeActivity,
+} from "./team-merge";
 import { loadTeamForAccess } from "./team-service";
 import { readDependencies } from "./work-item-dependencies";
 
@@ -334,7 +339,10 @@ export function teamReadyItemCount(teamId: string): number {
 		.all().length;
 }
 
-/** The top bar: running agents, pending approvals (members only), column counts, last event. */
+/**
+ * The top bar: running agents, pending approvals (members only), column counts, last event, and
+ * the merge activity that moves without an event.
+ */
 export async function readTeamPageSummary(
 	teamId: string,
 	principal: NarratorPrincipal,
@@ -379,12 +387,15 @@ export async function readTeamPageSummary(
 		runningAgents,
 		runningCount: running.agents.length + (running.more ? 1 : 0),
 		pendingApprovalCount: access === "write" ? pendingCount(teamId) : null,
+		readyItemCount: access === "write" ? teamReadyItemCount(teamId) : null,
 		columnCounts: columnCounts(teamId),
 		lastEventId: lastEvent?.id ?? null,
 		lastEventAt: lastEvent?.createdAt ?? null,
 		coordinatorMessageCount: conversation?.messageCount ?? 0,
 		coordinatorStopReason: conversation?.stopReason ?? null,
 		heldWorktreeCount: held,
+		// A merge job ending, a pull request read: no event, yet the cards change (bounded, no gh).
+		mergeActivity: teamMergeActivity(teamId, projectId),
 	};
 }
 
@@ -708,7 +719,13 @@ export async function readTeamBoardColumn(
 	teamId: string,
 	principal: NarratorPrincipal,
 	projectId: string,
-	options: { column: TeamBoardColumn; limit: number; cursor?: string },
+	options: {
+		column: TeamBoardColumn;
+		limit: number;
+		cursor?: string;
+		/** One state of the column (`ready` of `review`): the same `(team_id, state, id)` range. */
+		state?: TeamBoardItem["state"];
+	},
 ): Promise<TeamBoardColumnPage> {
 	const { team, coordinator, access } = await loadTeamForAccess(
 		teamId,
@@ -716,7 +733,10 @@ export async function readTeamBoardColumn(
 		"read",
 		projectId,
 	);
-	const states = [...TEAM_BOARD_COLUMN_STATES[options.column]];
+	const columnStates = TEAM_BOARD_COLUMN_STATES[options.column];
+	if (options.state && !columnStates.includes(options.state))
+		throw new ValidationError(`${options.state} is not a state of the ${options.column} column`);
+	const states = options.state ? [options.state] : [...columnStates];
 	const finished = boardColumnIsFinished(options.column);
 	const sortColumn = finished ? teamWorkItems.updatedAt : teamWorkItems.createdAt;
 	const after = decodeCursor(options.cursor);

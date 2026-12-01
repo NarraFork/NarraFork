@@ -432,7 +432,7 @@ describe("unified quota API", () => {
 		}
 		quotaStore.remove(id);
 	});
-	test("both roles receive the fixed plugin-disabled code without private quota detail", async () => {
+	test("both roles receive the fixed unavailable code without private quota detail", async () => {
 		saveSettings({ ...settings, customApiProviders: [config("quota-plugin-code")] });
 		const key = getProviderKeyStore().list("quota-plugin-code")[0];
 		const provider = settings.customApiProviders?.find((entry) => entry.id === "quota-plugin-code");
@@ -441,7 +441,7 @@ describe("unified quota API", () => {
 		quotaStore.set(
 			id,
 			kimiQuotaIdentity(withProviderKey(provider, key)),
-			{ ...snap(), error: "plugin_not_enabled" },
+			{ ...snap(), error: "private-account upstream failure" },
 			false,
 		);
 		try {
@@ -453,7 +453,7 @@ describe("unified quota API", () => {
 				const text = await response.text();
 				expect(byGroup(JSON.parse(text), "quota-plugin-code")[0].snapshot).toMatchObject({
 					hasError: true,
-					error: "plugin_not_enabled",
+					error: "quota_unavailable",
 				});
 				expect(text).not.toMatch(/quota-secret|private-account|headers|detail/);
 			}

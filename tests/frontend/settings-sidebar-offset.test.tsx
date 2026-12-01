@@ -36,6 +36,10 @@ import { I18nextProvider, initReactI18next } from "react-i18next";
  * which is why short pages looked fine and `/settings/models` did not.
  *
  * `top: 0` is the fix: Main owns the header gutter, the sidebar owns a zero inset.
+ * Under Window Controls Overlay the shell's title-bar strip sticks over Main's top
+ * edge (`styles/wco.css`), so the inset is `var(--nf-wco-strip-height, 0px)`: still
+ * zero outside WCO (the variable is unset), exactly the strip's height inside it, and
+ * never the header gutter on top of either.
  *
  * This file lives under `tests/frontend/` rather than next to the route on
  * purpose: `frontend/routes/` is TanStack's `routesDirectory`, and the generator
@@ -43,7 +47,38 @@ import { I18nextProvider, initReactI18next } from "react-i18next";
  * would be emitted as a real `/settings/sidebar-offset/test` route.
  */
 
-const SETTINGS_SIDEBAR_HEIGHT = `calc(${APP_VIEWPORT_BOTTOM} - 92px)`;
+const SETTINGS_SIDEBAR_HEIGHT = `calc(${APP_VIEWPORT_BOTTOM} - 92px - var(--nf-wco-strip-height, 0px))`;
+
+/**
+ * Resolve a sticky inset to pixels the way the browser would for a given WCO strip
+ * height: `null` leaves `--nf-wco-strip-height` unset (no WCO), so `var()` takes its
+ * fallback. Only `px` terms joined by `+`/`-` are understood; anything else is NaN, so
+ * an unexpected unit or keyword fails the assertion instead of reading as zero.
+ */
+function resolveStickyInset(value: string | undefined, strip: number | null): number {
+	if (!value) return Number.NaN;
+	const substituted = value.replace(
+		/var\(--nf-wco-strip-height(?:,\s*([^)]+))?\)/g,
+		(_, fallback: string | undefined) => (strip === null ? (fallback ?? "") : `${strip}px`),
+	);
+	const expression = substituted.replace(/^calc\((.*)\)$/, "$1").trim();
+	const terms = expression.match(/[+-]?\s*[^+-]+/g) ?? [];
+	let total = 0;
+	for (const raw of terms) {
+		const term = raw.replace(/\s+/g, "");
+		if (!/^[+-]?\d+(?:\.\d+)?(?:px)?$/.test(term)) return Number.NaN;
+		total += Number.parseFloat(term);
+	}
+	return terms.length > 0 ? total : Number.NaN;
+}
+
+/** The inset with and without WCO: zero without, the strip with it, never the gutter. */
+function expectStripOnlyInset(sidebar: HTMLElement | null | undefined) {
+	const top = sidebar?.style.top;
+	expect(resolveStickyInset(top, null)).toBe(0);
+	expect(resolveStickyInset(top, 32)).toBe(32);
+	expect(resolveStickyInset(top, 40)).toBe(40);
+}
 
 /** Keys this file publishes on `globalThis`, and their pre-existing descriptors. */
 const savedGlobals = new Map<string, PropertyDescriptor | undefined>();
@@ -232,8 +267,9 @@ describe("desktop settings sidebar layout contract", () => {
 			expect(main?.classList.contains(APP_SHELL_MAIN_CLASSNAME)).toBe(true);
 			expect(sidebar).not.toBeNull();
 			expect(sidebar?.style.position).toBe("sticky");
-			// The core contract: 0, never 76 or any other repeat of the header offset.
-			expect(Number.parseFloat(sidebar?.style.top ?? "NaN")).toBe(0);
+			// The core contract: 0 (the WCO strip's height under WCO), never 76 or any other
+			// repeat of the header offset.
+			expectStripOnlyInset(sidebar);
 			expect(sidebar?.style.maxHeight).toBe(SETTINGS_SIDEBAR_HEIGHT);
 			expect(harness.document.querySelector('[data-route="profile"]')).not.toBeNull();
 		} finally {
@@ -245,7 +281,7 @@ describe("desktop settings sidebar layout contract", () => {
 		const harness = await renderSettingsRoute();
 		try {
 			const sidebarBefore = harness.sidebar();
-			expect(Number.parseFloat(sidebarBefore?.style.top ?? "NaN")).toBe(0);
+			expectStripOnlyInset(sidebarBefore);
 
 			for (const route of ["models", "providers", "oauth-apps", "usage"] as const) {
 				await act(async () => harness.router.navigate({ to: `/settings/${route}` }));
@@ -254,7 +290,7 @@ describe("desktop settings sidebar layout contract", () => {
 				expect(harness.document.querySelector(`[data-route="${route}"]`)).not.toBeNull();
 				// Same element across navigations: no remount could reset the inset either.
 				expect(sidebarAfter).toBe(sidebarBefore);
-				expect(Number.parseFloat(sidebarAfter?.style.top ?? "NaN")).toBe(0);
+				expectStripOnlyInset(sidebarAfter);
 			}
 		} finally {
 			await harness.dispose();
