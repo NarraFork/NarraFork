@@ -67,6 +67,14 @@ function assertClosedPanelContract(requests: Array<{ path: string }>, coordinato
 	});
 	expect(forbidden).toEqual([]);
 }
+/**
+ * Error responses the browser actually waited for. React Query cancels an in-flight read when a
+ * socket nudge refetches the same query; the server then answers the abandoned request with its
+ * aborted-read error (`DB_READ_ABORTED` deliberately stays a 500), which nobody receives.
+ */
+function serverFailures(requests: RestArrival[]) {
+	return requests.filter((row) => row.status >= 400 && !row.clientAborted);
+}
 function assertPayloadBudgets(requests: RestArrival[]) {
 	for (const request of requests) {
 		const pathname = pathOf(request);
@@ -388,7 +396,7 @@ test("real Chromium full SPA cold A → sidebar B → warm A has bounded request
 			try {
 				assertClosedPanelContract(arrivals);
 				assertPayloadBudgets(arrivals);
-				expect(arrivals.filter((row) => row.status >= 400)).toEqual([]);
+				expect(serverFailures(arrivals)).toEqual([]);
 				if (index === 0) {
 					expect(arrivals.filter((row) => pathOf(row) === "/api/settings/runtime")).toHaveLength(1);
 					const preferences = arrivals.filter((row) => pathOf(row) === "/api/user-preferences/ui");
@@ -693,7 +701,7 @@ test("a coordinator with its team panels closed reads only its summary, team and
 		expect(await page.$("[data-testid=team-work-panel]")).toBeNull();
 		assertClosedPanelContract(arrivals, teamId);
 		assertPayloadBudgets(arrivals);
-		expect(arrivals.filter((row) => row.status >= 400)).toEqual([]);
+		expect(serverFailures(arrivals)).toEqual([]);
 		const team = arrivals.filter((row) => row.path.includes(`/teams/${teamId}`));
 		// The summary's first read, one socket nudge and one poll (every 4 s, so a slow machine
 		// can reach the next one inside the measured window), the team record once, the dividers'

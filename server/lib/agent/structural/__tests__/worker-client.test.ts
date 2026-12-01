@@ -85,9 +85,11 @@ const connector: Connector = async (_specifiers, options) => {
 	return transport.connection();
 };
 async function until(predicate: () => boolean): Promise<void> {
-	for (let i = 0; i < 100; i++) {
+	// Bounded by wall-clock time, not by event-loop turns, so a loaded machine cannot exhaust it.
+	const deadline = Date.now() + 4_000;
+	while (Date.now() < deadline) {
 		if (predicate()) return;
-		await new Promise<void>((resolve) => setImmediate(resolve));
+		await new Promise<void>((resolve) => setTimeout(resolve, 1));
 	}
 	throw new Error("Expected lifecycle transition was not observed");
 }
@@ -241,7 +243,9 @@ describe("structural worker ownership", () => {
 	});
 
 	test("a queued task expires on its original deadline without reaching the worker", async () => {
-		await __resetStructuralWorkersForTest({ connect: connector, timeoutMs: 25 });
+		// The budget must outlast worker startup on a loaded machine: the first task has to be
+		// dispatched before its own deadline, or it never posts and the scenario is not reached.
+		await __resetStructuralWorkersForTest({ connect: connector, timeoutMs: 300 });
 		nextMode = "hang";
 		deferExit = true;
 		const first = failure(runStructuralTask("supports", doc));
@@ -250,6 +254,11 @@ describe("structural worker ownership", () => {
 		expect(second.code).toBe("STRUCTURAL_WORKER_TIMEOUT");
 		expect(transports).toHaveLength(1);
 		expect(transports[0]?.posted).toHaveLength(1);
+		// Both deadline timers are independent and may fire in either order within the same
+		// millisecond. The worker is only stopped once the active task's own deadline has expired,
+		// so wait for that before letting the deferred exit land; otherwise a slow machine can
+		// deliver the exit first and the active task reports EXITED instead of TIMEOUT.
+		await until(() => transports[0]?.stopCalls === 1);
 		transports[0]?.finishExit();
 		expect((await first).code).toBe("STRUCTURAL_WORKER_TIMEOUT");
 	});

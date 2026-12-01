@@ -633,14 +633,32 @@ describe("真实工具行执行绑定", () => {
 		expect(await Bun.file(writePath).exists()).toBe(false);
 		expect(executed).toHaveLength(0);
 		sqlite.run("DROP TRIGGER reject_start_update");
-		const results = await Promise.allSettled(
+		// The durable claim is the exactly-once gate: concurrent claims of one attempt admit one.
+		// Whole concurrent executeTool calls are deliberately not asserted: the duplicate's
+		// permission step rewrites the approval row while the winner waits at its final fence,
+		// so the winner may fail closed with nothing executed. That is safe but not deterministic.
+		const raced = await seedRow("older", "n", "other-message", "call_1");
+		const claims = await Promise.allSettled(
 			[1, 2].map(() =>
-				executeTool({ toolUseId: "call_0", name: "TestBoundAsk", input: {} }, config(), {
-					toolCallBinding: binding,
-				}),
+				narratorPersistence.claimToolCallExecution("n", "call_1", raced, Date.now()),
 			),
 		);
-		expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+		expect(claims.filter((claim) => claim.status === "fulfilled")).toHaveLength(1);
+		expect(claims.filter((claim) => claim.status === "rejected")).toHaveLength(1);
+		// The row whose first claim failed is still recoverable, and executes exactly once.
+		const retry = await executeTool(
+			{ toolUseId: "call_0", name: "TestBoundAsk", input: {} },
+			config(),
+			{ toolCallBinding: binding },
+		);
+		expect(retry.isError).toBeFalsy();
+		expect(executed).toHaveLength(1);
+		const again = await Promise.allSettled([
+			executeTool({ toolUseId: "call_0", name: "TestBoundAsk", input: {} }, config(), {
+				toolCallBinding: binding,
+			}),
+		]);
+		expect(again[0].status === "rejected" || again[0].value.isError === true).toBe(true);
 		expect(executed).toHaveLength(1);
 	});
 

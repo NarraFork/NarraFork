@@ -63,6 +63,8 @@ verified_at: bfb98e4e0f19a78da8783b49c444eae13e857448
 - 前端：全局搜索页 `/search`（`frontend/routes/search.tsx`）有 `all` 与分段标签，概览每段 5 条、分段页每页 20 条（`hooks/useSearch.ts`）；`include` 可选 `subagents/system/tools/archived`，排序 `relevance`（默认）或 `time`（`lib/search-utils.tsx`）；⌘K / Ctrl+K 与侧栏入口经 `lib/search-page-focus.ts` 聚焦搜索框。
 - 单个会话内搜索走 `GET /api/narrators/:id/search`（`hooks/useNarratorMessageSearch.ts`，300ms 防抖，至少 2 字符才发请求）。
 
+- 通讯候选搜索（`search/communication-candidates.ts`）不是全文搜索：它是通讯组/Send 目标的授权查询，并持有通讯访问代数（进程级 + 按会话的执行身份戳）。重叠访问变化的读取丢弃重读，规则见[子代理](../agent/subagents.md)。
+
 ## 从哪读起
 - `server/routes/search.ts`：`GET /api/search`（分段 sessions/knowledge，分页或 cursor）与 `/sessions/:narratorId/hits`；`limit` 上限分别 100 / 50（`validators/search.ts`）。
 - `server/services/search-service.ts`：产品层搜索逻辑与排序。

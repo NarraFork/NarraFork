@@ -37,6 +37,8 @@ export interface RestArrival {
 	status: number;
 	bytes: number;
 	body?: string;
+	/** The browser cancelled the request before the response finished; nobody received it. */
+	clientAborted: boolean;
 }
 
 export async function createSwitchBudgetFixture() {
@@ -234,6 +236,7 @@ export async function createSwitchBudgetFixture() {
 				endedAt: 0,
 				status: 0,
 				bytes: 0,
+				clientAborted: false,
 			};
 			requests.push(record);
 			// The update subsystem is outside the measured business contract and
@@ -246,6 +249,7 @@ export async function createSwitchBudgetFixture() {
 			const body = await response.clone().text();
 			record.endedAt = performance.now();
 			record.status = response.status;
+			record.clientAborted = request.signal.aborted;
 			record.bytes = new TextEncoder().encode(body).byteLength;
 			if (
 				/settings\/runtime|user-preferences\/ui|model-catalog\/(runtime|options)|\/ui-summary|\/api\/narrators\/[^/]+$/.test(

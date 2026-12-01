@@ -76,7 +76,7 @@ async function openPage(width: number, height: number) {
 			unexpectedRequests.push(url.href);
 	});
 	await page.setViewport({ width, height });
-	await page.goto(server.url.origin, { waitUntil: "networkidle0", timeout: 30_000 });
+	await page.goto(server.url.origin, { timeout: 30_000 });
 	await page.waitForSelector('[data-dir-index="179"]', { timeout: 10_000 });
 	return { page, errors, unexpectedRequests };
 }

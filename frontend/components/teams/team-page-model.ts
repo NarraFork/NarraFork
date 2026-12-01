@@ -250,10 +250,36 @@ export function nextPollDelay(previous: number, changed: boolean): number {
 }
 
 /**
+ * The summary's next poll: the quickest while a merge job or a pull request read runs (its end
+ * writes no event, yet the card's spinner and 「检查中…」 depend on it; each is bounded), else
+ * {@link nextPollDelay}.
+ */
+export function summaryPollDelay(
+	previous: number,
+	changed: boolean,
+	summary: TeamPageSummary,
+): number {
+	if ((summary.mergeActivity?.busy ?? 0) > 0) return SUMMARY_POLL_MIN_MS;
+	return nextPollDelay(previous, changed);
+}
+
+/**
  * What the board's cards depend on: work item changes (every one writes an event; counts move
- * with states). Agent statuses are not in it: cards take those from the summary.
+ * with states) and the merge activity that writes none (a job's phase and end, pull request
+ * reads, the hosting read). Agent statuses are not in it: cards take those from the summary.
  */
 export function boardSignature(summary: TeamPageSummary | undefined): string {
+	if (!summary) return "";
+	return JSON.stringify([workItemsSignature(summary), summary.mergeActivity?.revision ?? null]);
+}
+
+/**
+ * The work item changes alone (a new event, column counts), without the merge activity: what
+ * work item sizes and the drawer's diffs depend on (both run git on the server). Merge activity
+ * alone (a job's phase or end, a pull request read, the hosting read) moves only the cards and
+ * the drawer's merge state, so it refetches those and leaves sizes and diffs be.
+ */
+export function workItemsSignature(summary: TeamPageSummary | undefined): string {
 	if (!summary) return "";
 	return JSON.stringify([summary.lastEventId, summary.columnCounts]);
 }

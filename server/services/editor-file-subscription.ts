@@ -26,7 +26,8 @@ export class EditorFileSubscriptions {
 	private groups = new Map<string, Set<Observer>>();
 	private timer?: ReturnType<typeof setInterval>;
 	private running = 0;
-	constructor(private readonly intervalMs = 15_000) {}
+	/** Poll period; tests shorten it before the first subscription creates the timer. */
+	constructor(public intervalMs = 15_000) {}
 
 	subscribe(options: {
 		id: string;

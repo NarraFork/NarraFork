@@ -7,8 +7,11 @@
  * hint and the shards drift apart. This merges the four shard artifacts of one CI
  * run into a fresh baseline.
  *
- *   bun scripts/refresh-test-timings.ts            # latest successful CI run of a push to main
- *   bun scripts/refresh-test-timings.ts --run <id> # a specific run (all 4 shards needed)
+ *   bun scripts/refresh-test-timings.ts                       # last 3 successful CI runs of pushes to main
+ *   bun scripts/refresh-test-timings.ts --run <id> [--run <id>…] # specific runs (all 4 shards each)
+ *
+ * A single run's durations swing by half or more when one runner is slow, so a file's hint is
+ * the mean over every given run that ran it.
  *
  * Needs `gh` (REST only) and `unzip`. Review and commit the result.
  */
@@ -24,6 +27,7 @@ import {
 } from "./run-ci-tests";
 
 export const CI_TEST_SHARDS = 4;
+export const DEFAULT_REFRESH_RUNS = 3;
 const ARTIFACT_PREFIX = "ci-test-results-";
 const MAX_COMMAND_OUTPUT_BYTES = 64 * 1024 * 1024;
 
@@ -53,6 +57,32 @@ export function mergeShardTimings(shards: readonly unknown[]): NativeTestTimings
 	return result;
 }
 
+/**
+ * Average several runs' merged baselines: each file's hint is the mean of the runs that ran it,
+ * so a file added between the runs still gets one. Paths stay sorted.
+ */
+export function averageRunTimings(runs: readonly NativeTestTimings[]): NativeTestTimings {
+	if (runs.length === 0) throw new Error("No CI runs to average");
+	const totals = new Map<string, { sum: number; count: number }>();
+	for (const { files } of runs) {
+		for (const [path, ms] of Object.entries(files)) {
+			const entry = totals.get(path) ?? { sum: 0, count: 0 };
+			entry.sum += ms as number;
+			entry.count++;
+			totals.set(path, entry);
+		}
+	}
+	const files: Record<string, number> = {};
+	for (const path of [...totals.keys()].sort()) {
+		const { sum, count } = totals.get(path) as { sum: number; count: number };
+		files[path] = Math.round(sum / count);
+	}
+	const result = validateNativeTestTimings({ version: 1, files });
+	if (Buffer.byteLength(formatTimings(result)) > CI_TEST_TIMINGS_MAX_BYTES)
+		throw new Error("Averaged test timings exceed the size CI accepts");
+	return result;
+}
+
 export function formatTimings(timings: NativeTestTimings): string {
 	return `${JSON.stringify(timings, null, "\t")}\n`;
 }
@@ -70,18 +100,22 @@ function run(command: string, args: string[]): string {
 }
 
 /**
- * The latest successful CI run of a push to this repository's main. Only pushes:
+ * The latest successful CI runs of pushes to this repository's main. Only pushes:
  * `branch=main` alone also matches pull requests from a fork's branch named main.
  */
-function latestSuccessfulMainRun(): string {
-	const id = run("gh", [
+function latestSuccessfulMainRuns(count: number): string[] {
+	const ids = run("gh", [
 		"api",
-		"repos/{owner}/{repo}/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=1",
+		`repos/{owner}/{repo}/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=${count}`,
 		"--jq",
-		".workflow_runs[0].id",
-	]).trim();
-	if (!/^\d+$/.test(id)) throw new Error("No successful CI run on main found");
-	return id;
+		".workflow_runs[].id",
+	])
+		.split("\n")
+		.map((line) => line.trim())
+		.filter(Boolean);
+	if (ids.length === 0 || !ids.every((id) => /^\d+$/.test(id)))
+		throw new Error("No successful CI run on main found");
+	return ids;
 }
 
 function shardTimings(runId: string, directory: string): unknown[] {
@@ -113,16 +147,23 @@ function shardTimings(runId: string, directory: string): unknown[] {
 }
 
 if (import.meta.main) {
-	const runFlag = process.argv.indexOf("--run");
-	const runId = runFlag === -1 ? latestSuccessfulMainRun() : process.argv[runFlag + 1];
-	if (!runId || !/^\d+$/.test(runId)) throw new Error("Usage: --run <numeric run id>");
+	const runIds: string[] = [];
+	for (const [index, arg] of process.argv.entries()) {
+		if (arg !== "--run") continue;
+		const id = process.argv[index + 1];
+		if (!id || !/^\d+$/.test(id)) throw new Error("Usage: --run <numeric run id> [--run <id>…]");
+		runIds.push(id);
+	}
+	if (runIds.length === 0) runIds.push(...latestSuccessfulMainRuns(DEFAULT_REFRESH_RUNS));
 	const directory = mkdtempSync(join(tmpdir(), "test-timings-"));
 	try {
-		const timings = mergeShardTimings(shardTimings(runId, directory));
+		const timings = averageRunTimings(
+			runIds.map((runId) => mergeShardTimings(shardTimings(runId, directory))),
+		);
 		writeFileSync(CI_TEST_TIMINGS_SOURCE, formatTimings(timings));
 		const total = Object.values(timings.files).reduce((sum, ms) => sum + ms, 0);
 		console.log(
-			`Wrote ${CI_TEST_TIMINGS_SOURCE} from run ${runId}: ${Object.keys(timings.files).length} files, ${Math.round(total / 1000)}s in total`,
+			`Wrote ${CI_TEST_TIMINGS_SOURCE} from runs ${runIds.join(", ")}: ${Object.keys(timings.files).length} files, ${Math.round(total / 1000)}s in total`,
 		);
 	} finally {
 		rmSync(directory, { recursive: true, force: true });

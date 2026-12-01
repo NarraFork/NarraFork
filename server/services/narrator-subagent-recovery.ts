@@ -568,8 +568,10 @@ async function prepareAndStartRecovery(input: {
 	timeoutMs?: number;
 }): Promise<ResumeIncompleteAgentWorkResult> {
 	const { narratorId } = input;
+	// This stage only runs on behalf of a Continue click, so a conflict is reported as
+	// the Continue it is (a parked run never reaches here: the route hands it the input).
 	if (getExecutionOwner(narratorId) || isNarratorRuntimeBusy(narratorId)) {
-		throw new ValidationError("Cannot recover subagents while the narrator is already running");
+		throw new ValidationError("Cannot continue while narrator is already running");
 	}
 	const observation = new SubagentRecoveryObservation(input);
 	const latest = await findLatestTopLevelMessage(narratorId, observation);

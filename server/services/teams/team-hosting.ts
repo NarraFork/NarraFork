@@ -222,6 +222,8 @@ interface Entry {
 	at: number;
 	ttl: number;
 	pending: Promise<ProjectHosting> | null;
+	/** A hash of the value read (the same value read again: the same revision). */
+	revision: string;
 }
 
 /** How origin is read: its URL as configured, and as the host's rewrites leave it. */
@@ -321,7 +323,8 @@ function refresh(repo: string): Promise<ProjectHosting> {
 	return pending;
 }
 
-function store(repo: string, entry: Entry): void {
+function store(repo: string, next: Omit<Entry, "revision">): void {
+	const entry: Entry = { ...next, revision: Bun.hash(JSON.stringify(next.value)).toString(36) };
 	state.entries.delete(repo);
 	state.entries.set(repo, entry);
 	while (state.entries.size > CACHE_MAX) {
@@ -340,6 +343,14 @@ export function peekHosting(repo: string): ProjectHosting | null {
 	const fresh = entry?.value && state.now() - entry.at < entry.ttl;
 	if (!fresh) void refresh(repo);
 	return entry?.value ?? null;
+}
+
+/**
+ * What a repository's cached hosting is, hashed (null: nothing cached). Never starts a read: the
+ * team summary asks it on every poll.
+ */
+export function hostingRevision(repo: string): string | null {
+	return state.entries.get(repo)?.revision ?? null;
 }
 
 /** The hosting of a repository, read now when not cached (background jobs only). */

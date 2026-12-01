@@ -58,8 +58,46 @@ function insertRef(database: Database, narratorId: string, seq: number): void {
 	);
 }
 
+let legacyBytes: Uint8Array | undefined;
+let upgradedLegacyBytes: Uint8Array | undefined;
+let upgradedFreshBytes: Uint8Array | undefined;
+
+function openCopy(bytes: Uint8Array): Database {
+	const database = Database.deserialize(bytes);
+	databases.push(database);
+	return database;
+}
+
+/** The legacy database, replayed once per file and copied for each test. */
+function legacyDatabaseBeforeNextSeq(): Database {
+	if (!legacyBytes) {
+		const template = buildLegacyDatabaseBeforeNextSeq();
+		legacyBytes = template.serialize();
+	}
+	return openCopy(legacyBytes);
+}
+
+/** The legacy database after the full upgrade, copied for each test that starts from there. */
+async function upgradedLegacyDatabase(): Promise<Database> {
+	if (!upgradedLegacyBytes) {
+		const template = legacyDatabaseBeforeNextSeq();
+		await upgrade(template);
+		upgradedLegacyBytes = template.serialize();
+	}
+	return openCopy(upgradedLegacyBytes);
+}
+
+async function upgradedFreshDatabase(): Promise<Database> {
+	if (!upgradedFreshBytes) {
+		const template = openDatabase();
+		await upgrade(template);
+		upgradedFreshBytes = template.serialize();
+	}
+	return openCopy(upgradedFreshBytes);
+}
+
 /** Replay the actual prefix, excluding only the narrator counter migration and later entries. */
-function legacyDatabaseBeforeNextSeq(path?: string): Database {
+function buildLegacyDatabaseBeforeNextSeq(path?: string): Database {
 	const database = openDatabase(path);
 	const journal = JSON.parse(
 		readFileSync(new URL("meta/_journal.json", MIGRATIONS_SOURCE), "utf8"),
@@ -139,8 +177,7 @@ describe("narrators.next_seq column (fresh migration replay)", () => {
 	});
 
 	test("a narrator created after migration defaults to 0 without naming the column", async () => {
-		const database = openDatabase();
-		await upgrade(database);
+		const database = await upgradedFreshDatabase();
 		insertNarrator(database, "narrator-new");
 		expect(nextSeqOf(database, "narrator-new")).toBe(0);
 	});
@@ -159,8 +196,7 @@ describe("narrators.next_seq is NOT repaired at startup", () => {
 	});
 
 	test("first write repairs that narrator only: MAX(refs)+1 then claim", async () => {
-		const database = legacyDatabaseBeforeNextSeq();
-		await upgrade(database);
+		const database = await upgradedLegacyDatabase();
 
 		const seqRefs = firstClaimRepairingFloor(database, "narrator-refs");
 		expect(seqRefs).toBe(5);
@@ -178,8 +214,7 @@ describe("narrators.next_seq is NOT repaired at startup", () => {
 	});
 
 	test("already-raised counters are not lowered by a later first-write repair", async () => {
-		const database = legacyDatabaseBeforeNextSeq();
-		await upgrade(database);
+		const database = await upgradedLegacyDatabase();
 		database.run("UPDATE narrators SET next_seq = 41 WHERE id = 'narrator-refs'");
 		const seq = firstClaimRepairingFloor(database, "narrator-refs");
 		expect(seq).toBe(41);
@@ -187,8 +222,7 @@ describe("narrators.next_seq is NOT repaired at startup", () => {
 	});
 
 	test("failed first-write transaction rolls back the floor raise (no false repair)", async () => {
-		const database = legacyDatabaseBeforeNextSeq();
-		await upgrade(database);
+		const database = await upgradedLegacyDatabase();
 		expect(() =>
 			database.transaction(() => {
 				database.run(
@@ -207,8 +241,7 @@ describe("narrators.next_seq is NOT repaired at startup", () => {
 
 describe("other startup data backfills still run", () => {
 	test("legacy status values migrate without touching next_seq", async () => {
-		const database = openDatabase();
-		await runMigrations(database);
+		const database = await upgradedFreshDatabase();
 		insertNarrator(database, "n-status");
 		database.run("UPDATE narrators SET status = 'done' WHERE id = 'n-status'");
 		await applySqliteDataBackfills(database);
