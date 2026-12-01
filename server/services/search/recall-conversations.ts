@@ -1,8 +1,9 @@
 import { and, desc, eq, gte, lte, notLike, type SQLWrapper, sql } from "drizzle-orm";
+import type { BunSQLDatabase } from "drizzle-orm/bun-sql";
 import { activeDatabaseBackend, db, postgresRuntime } from "../../db";
 import { narrators as pgNarrators } from "../../db/postgres-schema";
 import { narrators } from "../../db/schema";
-import { readQuery } from "../../db/worker-read";
+import { type ReadQueryOptions, readQuery } from "../../db/worker-read";
 import { DbReadError } from "../../lib/db-worker/errors";
 import { logger } from "../../lib/logger";
 import { RECALL_LIMITS } from "../../lib/recall-contract";
@@ -61,6 +62,35 @@ function conversationPage(
 	};
 }
 
+type PgTransaction = Parameters<Parameters<BunSQLDatabase["transaction"]>[0]>[0];
+
+function listPostgresPage(
+	pgDb: BunSQLDatabase,
+	input: RecallConversationListInput,
+	principal: NarratorPrincipal,
+	limit: number,
+	options: ReadQueryOptions & { signal: AbortSignal },
+) {
+	const page = conversationPage(pgNarrators, input, principal, true);
+	const { signal } = options;
+	async function readPageSection(tx: PgTransaction) {
+		signal.throwIfAborted();
+		// Scope the statement deadline to this PG transaction, not the pooled connection.
+		await tx.execute(sql`SET LOCAL statement_timeout = '5s'`);
+		signal.throwIfAborted();
+		return readQuery(
+			tx
+				.select(page.columns)
+				.from(pgNarrators)
+				.where(page.where)
+				.orderBy(...page.order)
+				.limit(limit),
+			options,
+		);
+	}
+	return pgDb.transaction((tx) => readPageSection(tx));
+}
+
 export async function listRecallConversations(
 	input: RecallConversationListInput,
 	principal: NarratorPrincipal,
@@ -84,24 +114,15 @@ export async function listRecallConversations(
 		if (!postgresRuntime || postgresRuntime.closed) {
 			throw new DbReadError("DB_READ_UNAVAILABLE", "Recall database unavailable");
 		}
-		const page = conversationPage(pgNarrators, input, principal, true);
 		const started = performance.now();
 		try {
-			const rows = await postgresRuntime.client.db.transaction(async (tx) => {
-				signal.throwIfAborted();
-				// The async PostgreSQL read adapter does not enforce SQLite worker timeouts.
-				await tx.execute(sql`SET LOCAL statement_timeout = '5s'`);
-				signal.throwIfAborted();
-				return await readQuery(
-					tx
-						.select(page.columns)
-						.from(pgNarrators)
-						.where(page.where)
-						.orderBy(...page.order)
-						.limit(limit),
-					options,
-				);
-			});
+			const rows = await listPostgresPage(
+				postgresRuntime.client.db,
+				input,
+				principal,
+				limit,
+				options,
+			);
 			signal.throwIfAborted();
 			return rows;
 		} finally {

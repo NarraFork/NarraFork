@@ -11,6 +11,7 @@
  */
 
 import { and, desc, eq, isNull } from "drizzle-orm";
+import type { BunSQLDatabase } from "drizzle-orm/bun-sql";
 // Read through the namespace: the handle is a live binding, and importers that mock
 // `server/db` without it can still load this module.
 import * as database from "../db";
@@ -174,6 +175,46 @@ function turnTrigger(
 		: null;
 }
 
+type PgTurnTransaction = Parameters<Parameters<BunSQLDatabase["transaction"]>[0]>[0];
+
+function startPostgresTurn(
+	pgDb: BunSQLDatabase,
+	narratorId: string,
+	id: string,
+	scheduledOrigin?: ScheduledTurnOrigin,
+): Promise<void> {
+	async function startTurnSection(tx: PgTurnTransaction) {
+		const [latest] = await tx
+			.select({
+				id: pgMessages.id,
+				narratorId: pgMessages.narratorId,
+				role: pgMessages.role,
+				turnId: pgMessages.turnId,
+			})
+			.from(pgMessageRefs)
+			.innerJoin(pgMessages, eq(pgMessages.id, pgMessageRefs.messageId))
+			.where(eq(pgMessageRefs.narratorId, narratorId))
+			.orderBy(desc(pgMessageRefs.seq))
+			.limit(1)
+			.for("update", { of: pgMessages });
+		const trigger = turnTrigger(narratorId, latest);
+		await tx.insert(pgTurns).values({
+			id,
+			narratorId,
+			status: "running",
+			triggerMessageId: trigger,
+			startedAt: new Date().toISOString(),
+			usageJson: scheduledOrigin ? { $scheduledRun: scheduledOrigin } : null,
+		});
+		if (trigger)
+			await tx
+				.update(pgMessages)
+				.set({ turnId: id })
+				.where(and(eq(pgMessages.id, trigger), isNull(pgMessages.turnId)));
+	}
+	return pgDb.transaction((tx) => startTurnSection(tx));
+}
+
 /** Persist the runtime turn and claim its input before writing any of its output envelopes. */
 export async function startTurnForRuntime(
 	narratorId: string,
@@ -188,35 +229,7 @@ export async function startTurnForRuntime(
 		});
 	const id = generateId();
 	try {
-		await postgresTurnDb().transaction(async (tx) => {
-			const [latest] = await tx
-				.select({
-					id: pgMessages.id,
-					narratorId: pgMessages.narratorId,
-					role: pgMessages.role,
-					turnId: pgMessages.turnId,
-				})
-				.from(pgMessageRefs)
-				.innerJoin(pgMessages, eq(pgMessages.id, pgMessageRefs.messageId))
-				.where(eq(pgMessageRefs.narratorId, narratorId))
-				.orderBy(desc(pgMessageRefs.seq))
-				.limit(1)
-				.for("update", { of: pgMessages });
-			const trigger = turnTrigger(narratorId, latest);
-			await tx.insert(pgTurns).values({
-				id,
-				narratorId,
-				status: "running",
-				triggerMessageId: trigger,
-				startedAt: new Date().toISOString(),
-				usageJson: scheduledOrigin ? { $scheduledRun: scheduledOrigin } : null,
-			});
-			if (trigger)
-				await tx
-					.update(pgMessages)
-					.set({ turnId: id })
-					.where(and(eq(pgMessages.id, trigger), isNull(pgMessages.turnId)));
-		});
+		await startPostgresTurn(postgresTurnDb(), narratorId, id, scheduledOrigin);
 	} catch (error) {
 		logger.warn("Failed to record turn start", { narratorId, error: String(error) });
 		return null;
