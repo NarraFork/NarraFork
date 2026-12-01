@@ -534,6 +534,7 @@ async function generateLiveCompactSummary(options: {
 	let retryCount = 0;
 	let model = options.model;
 	while (true) {
+		let resolvedModel: string | undefined;
 		const attempt = new AbortController();
 		const attemptSignal = signal ? AbortSignal.any([signal, attempt.signal]) : attempt.signal;
 		const requestNotStarted = (reason: string) => {
@@ -562,7 +563,7 @@ async function generateLiveCompactSummary(options: {
 		};
 		retryPolicy.onRequestFinish = () => progress.setStallHandler(requestNotStarted);
 		try {
-			const resolvedModel = model ? resolveEffectiveModel(model) : configuredSummaryModel();
+			resolvedModel = model ? resolveEffectiveModel(model) : configuredSummaryModel();
 			const contextWindowSource = getSummaryModelContextWindowDetail(resolvedModel).source;
 			options.onModelChange(resolvedModel, contextWindowSource);
 			progress.setModel(resolvedModel, contextWindowSource);
@@ -589,7 +590,7 @@ async function generateLiveCompactSummary(options: {
 			const pending = progress.consumePendingModel();
 			if (!pending) {
 				if (attempt.signal.aborted) throw new CompactTimeoutError(attempt.signal.reason.message);
-				reportSummaryModelFailure(model || configuredSummaryModel(), error);
+				reportSummaryModelFailure(resolvedModel ?? model ?? "", error);
 				throw error;
 			}
 			model = pending;
