@@ -2,6 +2,10 @@ import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
 import type { PendingAgentMessagesPage } from "@shared/agent-inbox";
+import {
+	type AskInPassingSession,
+	emptyAskInPassingSessions,
+} from "@shared/ask-in-passing-sessions";
 import { resolveBufferQueueMode } from "@shared/buffer-queue-mode";
 import { type ComposerDocument, composerQuoteBlock } from "@shared/composer-document";
 import { FILE_CHANGE_LIMITS, isFileHistoryEnabledForDevice } from "@shared/file-change-protocol";
@@ -38,6 +42,7 @@ import {
 	isNull,
 	lt,
 	ne,
+	notInArray,
 	or,
 	type SQLWrapper,
 	sql,
@@ -6981,6 +6986,221 @@ narratorRoutes.delete("/:id/ask-in-passing/:messageId", async (c) => {
 	});
 
 	return c.json({ ok: true });
+});
+
+/**
+ * Child rows of one ask-in-passing group.
+ *
+ * `limit + 1` rather than a count query: the panel only ever shows the newest
+ * 20 and needs to know whether anything was left out, which one extra row
+ * answers without a second scan.
+ */
+function rankedAskInPassingSessionRows(
+	hostId: string,
+	excludedIds: readonly string[],
+	principal: NarratorPrincipal,
+	archived: boolean,
+	signal: AbortSignal,
+) {
+	return readQuery(
+		db
+			.select({
+				id: narrators.id,
+				title: narrators.title,
+				status: narrators.status,
+				substatus: narrators.substatus,
+				parentNarratorId: narrators.parentNarratorId,
+				createdAt: narrators.createdAt,
+				updatedAt: narrators.updatedAt,
+				traits: narrators.traits,
+				permissionMode: narrators.permissionMode,
+				// The ACL columns ride along so write capability can be decided for the
+				// row without reading it a second time.
+				ownerUserId: narrators.ownerUserId,
+				visibility: narrators.visibility,
+				writeAudience: narrators.writeAudience,
+				type: narrators.type,
+				aclRootNarratorId: narrators.aclRootNarratorId,
+				contextProjectId: narrators.contextProjectId,
+			})
+			.from(narrators)
+			.where(
+				and(
+					eq(narrators.isAskInPassing, true),
+					askInPassingGroupMatches(narrators, hostId),
+					listableSessions(narrators, archived),
+					narratorReadableWhere(principal),
+					// The host is never a child of its own group, and neither is the
+					// session being viewed: a child asked FROM an aside lists its group,
+					// which would otherwise include itself.
+					notInArray(narrators.id, [...excludedIds]),
+				),
+			)
+			.orderBy(desc(narrators.updatedAt), desc(narrators.id))
+			.limit(ASK_IN_PASSING_CHILD_ROWS_PER_PARENT + 1),
+		{
+			signal,
+			diagnosticSource: "narrators.ask-in-passing.sessions",
+			maxRows: ASK_IN_PASSING_CHILD_ROWS_PER_PARENT * 2 + 2,
+		},
+	);
+}
+
+function askInPassingSessionResponse(
+	row: Awaited<ReturnType<typeof rankedAskInPassingSessionRows>>[number],
+	canWrite: boolean,
+): AskInPassingSession {
+	return {
+		id: row.id,
+		title: row.title,
+		status: row.status,
+		substatus: parseSubstatus(row.substatus),
+		parentNarratorId: row.parentNarratorId,
+		createdAt: row.createdAt,
+		updatedAt: row.updatedAt,
+		// Same redaction as the session list: internal bookkeeping (draft bodies,
+		// recovery watermarks) must not reach a client just because it asked here.
+		traits: redactInternalTraits(row.traits),
+		permissionMode: row.permissionMode,
+		canWrite,
+	};
+}
+
+/** One section: the rows the client will see, and whether anything was left out. */
+function askInPassingSessionPage(rows: Awaited<ReturnType<typeof rankedAskInPassingSessionRows>>) {
+	return {
+		// The extra row queried past the cap is a truncation signal, not a row.
+		rows: rows.slice(0, ASK_IN_PASSING_CHILD_ROWS_PER_PARENT),
+		truncated: rows.length > ASK_IN_PASSING_CHILD_ROWS_PER_PARENT,
+	};
+}
+
+/**
+ * How many write probes may be in flight at once.
+ *
+ * A probe for a row the caller does not own resolves the row's project through a
+ * worker read, and the pool keeps only a small window of ordinary reads. Probing
+ * the whole section at once could fill that window with one panel opening and get
+ * the list itself rejected, so the probes go out in bounded batches.
+ */
+const ASK_IN_PASSING_WRITE_PROBE_BATCH = 4;
+
+/**
+ * Which of these children the caller may archive or restore.
+ *
+ * Decided with `canWriteNarrator` — the rule the archive endpoint applies — so a
+ * row never offers an action the server would refuse. A probe that cannot finish
+ * (worker pressure, aborted request) answers "not writable": that hides a button
+ * instead of failing the whole list, and the endpoint still enforces write, so the
+ * fallback can only under-offer.
+ */
+async function askInPassingWritableIds(
+	rows: Awaited<ReturnType<typeof rankedAskInPassingSessionRows>>,
+	principal: NarratorPrincipal,
+	signal: AbortSignal,
+): Promise<Map<string, boolean>> {
+	const verdicts = new Map<string, boolean>();
+	for (let start = 0; start < rows.length; start += ASK_IN_PASSING_WRITE_PROBE_BATCH) {
+		signal.throwIfAborted();
+		const batch = rows.slice(start, start + ASK_IN_PASSING_WRITE_PROBE_BATCH);
+		const settled = await Promise.allSettled(
+			batch.map((row) => canWriteNarrator(row, principal, { signal })),
+		);
+		settled.forEach((result, index) => {
+			verdicts.set(batch[index].id, result.status === "fulfilled" && result.value);
+		});
+	}
+	return verdicts;
+}
+
+/**
+ * GET /api/narrators/:id/ask-in-passing
+ *
+ * The ask-in-passing sessions of this conversation, live and archived.
+ *
+ * They already existed as children in the session list, but that grouping is
+ * invisible from inside a conversation — the only way back to an aside was to
+ * scroll its transcript card, which is exactly what a reader asking "what did I
+ * ask about this?" cannot do. The background-tasks panel is where a session's
+ * side work lives, so it reads them from here.
+ *
+ * Both lists share the session list's 20-per-parent budget and report truncation
+ * instead of paging: a group that big is already unreadable as a list.
+ */
+narratorRoutes.get("/:id/ask-in-passing", async (c) => {
+	const narratorId = c.req.param("id");
+	const principal = narratorPrincipalOf(c);
+	const signal = c.req.raw.signal;
+
+	// A group is owned by the session the FIRST question was asked in. Asking in
+	// passing from an aside records that host in `askInPassingGroupId`, so a
+	// nested session must list its group rather than report an empty group of one.
+	const source = await readQueryFirst(
+		db
+			.select({
+				isAskInPassing: narrators.isAskInPassing,
+				askInPassingGroupId: narrators.askInPassingGroupId,
+				parentNarratorId: narrators.parentNarratorId,
+			})
+			.from(narrators)
+			.where(eq(narrators.id, narratorId))
+			.limit(1),
+		{
+			signal,
+			diagnosticSource: "narrators.ask-in-passing.host",
+			maxRows: 1,
+			shortRead: true,
+		},
+	);
+	const hostId = source?.isAskInPassing
+		? (source.askInPassingGroupId ?? source.parentNarratorId ?? narratorId)
+		: narratorId;
+
+	// Reading a child does not imply reading the conversation it was asked in.
+	// When the group root is out of reach the answer is an empty list, not its
+	// children: their titles restate questions from a session this caller cannot
+	// open. (For a top-level host the `/:id/*` gate already checked exactly this
+	// row, so the extra read is skipped.)
+	if (hostId !== narratorId) {
+		const hostReadable = await readQueryFirst(
+			db
+				.select({ id: narrators.id })
+				.from(narrators)
+				.where(and(eq(narrators.id, hostId), narratorReadableWhere(principal)))
+				.limit(1),
+			{
+				signal,
+				diagnosticSource: "narrators.ask-in-passing.host-access",
+				maxRows: 1,
+				shortRead: true,
+			},
+		);
+		if (!hostReadable) return c.json(emptyAskInPassingSessions());
+	}
+
+	const [activeRows, archivedRows] = await Promise.all([
+		rankedAskInPassingSessionRows(hostId, [hostId, narratorId], principal, false, signal),
+		rankedAskInPassingSessionRows(hostId, [hostId, narratorId], principal, true, signal),
+	]);
+	const activePage = askInPassingSessionPage(activeRows);
+	const archivedPage = askInPassingSessionPage(archivedRows);
+	// Reading a child does not imply writing to it, and the archive endpoint gates on
+	// write — so each row carries its own answer instead of letting the panel offer a
+	// button that must fail. Only the rows actually returned are probed.
+	const canWriteById = await askInPassingWritableIds(
+		[...activePage.rows, ...archivedPage.rows],
+		principal,
+		signal,
+	);
+	const sessions = (rows: typeof activePage.rows) =>
+		rows.map((row) => askInPassingSessionResponse(row, canWriteById.get(row.id) === true));
+
+	return c.json({
+		active: sessions(activePage.rows),
+		archived: sessions(archivedPage.rows),
+		activeTruncated: activePage.truncated,
+		archivedTruncated: archivedPage.truncated,
+	});
 });
 
 // === Promote ask-in-passing narrator ===

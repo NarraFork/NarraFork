@@ -5,6 +5,7 @@ import type {
 } from "@frontend/types/narrator";
 import type { UsageHistoryStats } from "@frontend/types/usage-history";
 import type { PendingAgentMessagesPage } from "@shared/agent-inbox";
+import type { AskInPassingSessionsResponse } from "@shared/ask-in-passing-sessions";
 import type { BackgroundTaskListPage } from "@shared/background-task-list";
 import type { ComposerDocument } from "@shared/composer-document";
 import type {
@@ -1378,6 +1379,15 @@ export const narratorsApi = {
 		const query = params.size > 0 ? `?${params.toString()}` : "";
 		return request<BackgroundTaskListPage>(`/narrators/${narratorId}/background-tasks${query}`);
 	},
+	/**
+	 * Every ask-in-passing session of this conversation, live and archived.
+	 *
+	 * Bounded server-side (20 per list, with a truncation flag), so this is a
+	 * one-shot read rather than a page: the panel shows these beside the tasks and
+	 * freshness comes from narrator WS events, not from polling.
+	 */
+	listAskInPassingSessions: (narratorId: string) =>
+		request<AskInPassingSessionsResponse>(`/narrators/${narratorId}/ask-in-passing`),
 	/** Resolve an Await/Send target to its subagent narrator id (one-shot; never polled). */
 	resolveBackgroundTaskTarget: (narratorId: string, target: string) =>
 		request<{ subagentNarratorId: string | null }>(
