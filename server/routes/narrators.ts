@@ -283,6 +283,7 @@ import {
 } from "../services/agent-runtime/user-submission";
 import { coerceAskQuestions } from "../services/ask-user-question-coerce";
 import { generateAskUserQuestionAnswers } from "../services/ask-user-question-reflection";
+import { lastServedProvider } from "../services/auto-sticky-source";
 import {
 	hasBrokenModelMigrationUndo,
 	migrateBrokenModelNarrators,
@@ -5169,7 +5170,11 @@ narratorRoutes.post("/:id/compact/:messageId/retry", async (c) => {
 	const active = activeNarrators.get(narratorId);
 	const model = body.useSessionModel
 		? (active?.model ??
-			(await resolveSubagentModelForRun(narrator, userId, undefined, { signal })).model)
+			(
+				await resolveSubagentModelForRun(narrator, userId, await lastServedProvider(narratorId), {
+					signal,
+				})
+			).model)
 		: body.model
 			? resolveEffectiveModel(body.model)
 			: undefined;
