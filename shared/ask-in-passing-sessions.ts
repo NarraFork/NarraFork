@@ -83,8 +83,8 @@ export function askInPassingSessionSortTime(
  * Same shape as `matchesBackgroundTaskQuery` (every whitespace-separated term,
  * case-insensitive), so one search field over two kinds of row behaves alike.
  * The id is matched as a PREFIX because that is what a row without a title
- * displays (`#` + first 8 characters) — searching for what you can see has to
- * work.
+ * displays (`#` + first 8 characters), with or without the `#` — searching for
+ * what you can see has to work.
  */
 export function matchesAskInPassingQuery(
 	session: Pick<AskInPassingSession, "id" | "title">,
@@ -92,7 +92,9 @@ export function matchesAskInPassingQuery(
 ): boolean {
 	const title = (session.title ?? "").toLowerCase();
 	const id = session.id.toLowerCase();
-	return terms.every((term) => title.includes(term) || id.startsWith(term));
+	return terms.every(
+		(term) => title.includes(term) || id.startsWith(term.startsWith("#") ? term.slice(1) : term),
+	);
 }
 
 /** The visible rows for a search query, keeping server order. */

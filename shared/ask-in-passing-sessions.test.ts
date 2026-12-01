@@ -41,6 +41,7 @@ describe("ask-in-passing session search", () => {
 
 	test("a titled-less row is findable by the id prefix it displays", () => {
 		expect(filterAskInPassingSessions(sessions, "cccc")).toEqual([sessions[2]]);
+		expect(filterAskInPassingSessions(sessions, "#cccc3333")).toEqual([sessions[2]]);
 		// A prefix, not a substring: a search should not surface rows whose id merely
 		// happens to contain the text.
 		expect(filterAskInPassingSessions(sessions, "3333")).toEqual([]);
