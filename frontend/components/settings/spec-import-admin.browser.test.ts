@@ -104,7 +104,7 @@ async function open(
 		if (url.origin !== server?.url.origin) errors.push(`unexpected request: ${url.href}`);
 	});
 	await page.setViewport({ width, height: 800 });
-	await page.goto(server.url.href, { waitUntil: "networkidle0" });
+	await page.goto(server.url.href, { waitUntil: "load" });
 	await page.waitForFunction(() => (window as unknown as FixtureWindow).fixture?.ready());
 	await page.evaluate(
 		(opts) => (window as unknown as FixtureWindow).fixture.mount(opts),
