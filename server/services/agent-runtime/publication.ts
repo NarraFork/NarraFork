@@ -1211,10 +1211,13 @@ export interface AsyncRuntimePublicationService {
 	recoverStaleTask(input: {
 		taskId: string;
 		text: string;
-		eventKind: "failed" | "cancelled";
+		/** `completed` settles a run whose own turn already finished before the restart. */
+		eventKind: "failed" | "cancelled" | "completed";
 		now: string;
 		/** Scanned row; the CAS skips a row whose identity changed after the scan. */
 		expected?: PgStaleTaskRow;
+		/** The projection's own outcome, when it differs from the publication event kind. */
+		narratorBackgroundStatus?: "completed" | "cancelled";
 	}): Promise<unknown>;
 	/** PG-native paused transfer recovery. */
 	pauseStaleTransfer(input: { taskId: string; now: string; notice: string }): Promise<unknown>;
