@@ -214,7 +214,7 @@ describe("RoundRail 键盘无障碍与 DOM 结构（Devin #6）", () => {
 			{ seq: 5, messageId: "m5", userText: "第三轮提问", startedAt: 5000, repliedAt: 6000 },
 		];
 		const jumped: string[] = [];
-		const toggledFav: number[] = [];
+		const toggledFav: string[] = [];
 
 		const container = dom.document.getElementById("root")!;
 		const root = createRoot(container);
@@ -225,7 +225,7 @@ describe("RoundRail 键盘无障碍与 DOM 结构（Devin #6）", () => {
 					activeIndex={1}
 					onJumpToRound={(round) => jumped.push(round.messageId)}
 					favorites={new Set()}
-					onToggleFavorite={(seq) => toggledFav.push(seq)}
+					onToggleFavorite={(messageId) => toggledFav.push(messageId)}
 				/>,
 			);
 		});
@@ -265,7 +265,7 @@ describe("RoundRail 键盘无障碍与 DOM 结构（Devin #6）", () => {
 		act(() => {
 			favBtn!.click();
 		});
-		expect(toggledFav).toEqual([1]);
+		expect(toggledFav).toEqual(["m1"]);
 		expect(jumped).toEqual([]);
 
 		// 按 Escape 关闭选择器并把焦点无滚动地还给轨道按钮

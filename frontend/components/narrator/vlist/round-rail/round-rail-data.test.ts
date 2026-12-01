@@ -86,9 +86,9 @@ describe("收藏持久化", () => {
 		expect(roundFavoritesKey(undefined)).toBe("");
 	});
 
-	it("收敛非法值（只认非负整数）", () => {
-		const set = normalizeRoundFavorites([1, 2, 2, -3, 1.5, "x", null]);
-		expect([...set].sort((a, b) => a - b)).toEqual([1, 2]);
+	it("收敛非法值（只认非空 messageId；旧版数字 seq 丢弃）", () => {
+		const set = normalizeRoundFavorites(["m2", "m1", "m1", "", 3, null]);
+		expect([...set].sort()).toEqual(["m1", "m2"]);
 	});
 
 	it("非数组 → 空集合", () => {
@@ -97,15 +97,15 @@ describe("收藏持久化", () => {
 	});
 
 	it("切换是幂等可逆的", () => {
-		const once = toggleRoundFavorite(new Set(), 5);
-		expect(once.has(5)).toBe(true);
-		expect(toggleRoundFavorite(once, 5).has(5)).toBe(false);
+		const once = toggleRoundFavorite(new Set(), "m5");
+		expect(once.has("m5")).toBe(true);
+		expect(toggleRoundFavorite(once, "m5").has("m5")).toBe(false);
 	});
 
 	it("切换不改入参（避免共享状态被意外修改）", () => {
-		const original = new Set([1]);
-		toggleRoundFavorite(original, 2);
-		expect([...original]).toEqual([1]);
+		const original = new Set(["m1"]);
+		toggleRoundFavorite(original, "m2");
+		expect([...original]).toEqual(["m1"]);
 	});
 });
 

@@ -674,7 +674,7 @@ export const PretextExactMessageList = memo(
 				[indexedRounds],
 			);
 			// 收藏：按 narratorId 隔离，读一次即可（同一标签页里只有这条轨道会写）。
-			const [roundFavorites, setRoundFavorites] = useState<Set<number>>(() =>
+			const [roundFavorites, setRoundFavorites] = useState<Set<string>>(() =>
 				readRoundFavorites(narratorId),
 			);
 			// 换会话要换一整套收藏 —— 上一条会话的收藏绝不能漏到新的上。
@@ -684,9 +684,9 @@ export const PretextExactMessageList = memo(
 				setJumpedRoundSeq(null);
 			}, [narratorId]);
 			const toggleRoundFavorite = useCallback(
-				(seq: number) => {
+				(messageId: string) => {
 					setRoundFavorites((current) => {
-						const next = toggleRoundFavoriteSeq(current, seq);
+						const next = toggleRoundFavoriteSeq(current, messageId);
 						writeRoundFavorites(narratorId, next);
 						return next;
 					});

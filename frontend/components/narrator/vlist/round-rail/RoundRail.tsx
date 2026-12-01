@@ -169,8 +169,8 @@ export function RoundRail({
 	activeIndex: number;
 	onJumpToRound: (round: NarratorRound) => void;
 	/** 已收藏轮的 seq 集合（收藏横条右侧多一个点）。 */
-	favorites: ReadonlySet<number>;
-	onToggleFavorite?: (seq: number) => void;
+	favorites: ReadonlySet<string>;
+	onToggleFavorite?: (messageId: string) => void;
 	labels?: Partial<RoundRailLabels>;
 	className?: string;
 	/** 触屏 / 窄屏：点轨道任何位置都弹滚动列表（细横条指头点不准，触摸也没有 hover）。 */
@@ -415,7 +415,7 @@ export function RoundRail({
 						{rounds.map((round, index) => {
 							const active = index === activeIndex;
 							const pointed = round.seq === hoverSeq;
-							const favorited = favorites.has(round.seq);
+							const favorited = favorites.has(round.messageId);
 							return (
 								<span
 									key={round.seq}
@@ -485,7 +485,7 @@ export function RoundRail({
 						active={hoverIndex === activeIndex}
 						ordinal={hoverIndex + 1}
 						total={rounds.length}
-						favorited={favorites.has(shownHover.seq)}
+						favorited={favorites.has(shownHover.messageId)}
 						onSelect={() => jumpTo(shownHover)}
 						onToggleFavorite={onToggleFavorite}
 						labels={labels}
@@ -533,7 +533,7 @@ export function RoundRail({
 								active={index === activeIndex}
 								ordinal={index + 1}
 								total={rounds.length}
-								favorited={favorites.has(round.seq)}
+								favorited={favorites.has(round.messageId)}
 								onSelect={() => jumpTo(round, true)}
 								onToggleFavorite={onToggleFavorite}
 								labels={labels}
@@ -563,7 +563,7 @@ export function RoundCard({
 	total: number;
 	favorited: boolean;
 	onSelect?: () => void;
-	onToggleFavorite?: (seq: number) => void;
+	onToggleFavorite?: (messageId: string) => void;
 	labels: RoundRailLabels;
 }) {
 	const summary = formatRoundMeta(round, labels.pendingReply);
@@ -694,7 +694,7 @@ export function RoundCard({
 						// 行本身是跳转，收藏不能顺带触发它。
 						event.stopPropagation();
 						event.preventDefault();
-						onToggleFavorite(round.seq);
+						onToggleFavorite(round.messageId);
 					}}
 					onPointerDown={(event) => event.stopPropagation()}
 					style={{
