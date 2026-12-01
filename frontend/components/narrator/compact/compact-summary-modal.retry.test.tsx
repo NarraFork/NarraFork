@@ -72,6 +72,7 @@ const originalApi = {
 	getSegmentCompactSummary: api.getSegmentCompactSummary,
 	retryFailedCompact: api.retryFailedCompact,
 	streamCompactSummary: api.streamCompactSummary,
+	updateRuntimeSettings: api.updateRuntimeSettings,
 };
 
 function installDom() {
@@ -358,6 +359,7 @@ beforeEach(() => {
 	api.getSegmentCompactSummary = unexpectedRequest;
 	api.retryFailedCompact = unexpectedRequest;
 	api.streamCompactSummary = async () => new Response(null, { status: 409 });
+	api.updateRuntimeSettings = unexpectedRequest;
 });
 
 afterEach(async () => {
@@ -966,6 +968,23 @@ describe("CompactSummaryModal live output and retry", () => {
 		await act(async () => choices[1].click());
 		await settle();
 		expect(retryCalls).toEqual([["narrator-1", "compact-old", { model: "other:model" }]]);
+	});
+
+	test("saves the shown retry model as the permanent summary model", async () => {
+		const saveCalls: unknown[] = [];
+		api.updateRuntimeSettings = async (body) => {
+			saveCalls.push(body);
+			return {} as Awaited<ReturnType<typeof api.updateRuntimeSettings>>;
+		};
+
+		await renderModal({});
+		const button = Array.from(document.body.querySelectorAll("button")).find(
+			(candidate) => candidate.textContent === narratorLocale.saveSummaryModel,
+		);
+		if (!(button instanceof HTMLButtonElement)) throw new Error("save summary model not found");
+		await act(async () => button.click());
+		await settle();
+		expect(saveCalls).toEqual([{ agent: { summaryModel: "provider:model" } }]);
 	});
 
 	test("resolves COW, ordinary, and legacy retry targets", () => {

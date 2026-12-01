@@ -749,6 +749,8 @@
 	"compactRetryModelHint": "Choose a model to retry this compaction now.",
 	"compactQueuedModel": "If this request fails, retry with {{model}}.",
 	"compactQueueModelFailed": "Failed to change the compaction model",
+	"saveSummaryModel": "Use as permanent summary model",
+	"saveSummaryModelFailed": "Failed to save summary model",
 	"compactElapsed": "Elapsed {{elapsed}}",
 	"compactModelMeta": "Model: {{model}} · Thinking: {{effort}}",
 	"compactLifecycleMeta": "Mode: {{mode}} · Trigger: {{trigger}} · Context: {{before}}% → {{after}}%",

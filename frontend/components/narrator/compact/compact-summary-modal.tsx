@@ -307,6 +307,7 @@ export function CompactSummaryModal({
 	const [editText, setEditText] = useState("");
 	const [saving, setSaving] = useState(false);
 	const [retrying, setRetrying] = useState(false);
+	const [savingSummaryModel, setSavingSummaryModel] = useState(false);
 	const retryRequestId = useRef(0);
 	const compactModelRevision = useRef(0);
 	const [now, setNow] = useState(() => Date.now());
@@ -755,6 +756,28 @@ export function CompactSummaryModal({
 			? `${providerLabels?.[selectedRetryModel.provider] ?? selectedRetryModel.provider} · ${selectedRetryModel.label}`
 			: selectedRetryModel.label
 		: (selectedModelValue ?? t("compactRetryModel"));
+
+	const handleSaveSummaryModel = async () => {
+		if (!selectedModelValue) return;
+		setSavingSummaryModel(true);
+		try {
+			await api.updateRuntimeSettings({ agent: { summaryModel: selectedModelValue } });
+			await Promise.all([
+				queryClient.invalidateQueries({ queryKey: ["settings"] }),
+				queryClient.invalidateQueries({ queryKey: ["settings-runtime"] }),
+				queryClient.invalidateQueries({ queryKey: ["model-catalog", "runtime"] }),
+			]);
+			notifications.show({ title: t("summaryModelUpdated"), message: t("summaryModelUpdated") });
+		} catch (err) {
+			notifications.show({
+				title: t("saveSummaryModelFailed"),
+				message: err instanceof Error ? err.message : t("saveSummaryModelFailed"),
+				color: "red",
+			});
+		} finally {
+			setSavingSummaryModel(false);
+		}
+	};
 	const previousSourceTargetKeyRef = useRef(sourceTargetKey);
 
 	useEffect(() => {
@@ -1195,6 +1218,17 @@ export function CompactSummaryModal({
 										/>
 									</Menu.Dropdown>
 								</Menu>
+							)}
+							{(canQueueModel || canRetry) && (
+								<Button
+									size="xs"
+									variant="subtle"
+									loading={savingSummaryModel}
+									disabled={!selectedModelValue}
+									onClick={() => void handleSaveSummaryModel()}
+								>
+									{t("saveSummaryModel")}
+								</Button>
 							)}
 							{canRetry ? (
 								<Button

@@ -749,6 +749,8 @@
 	"compactRetryModelHint": "选择模型后，立即重试本次压缩。",
 	"compactQueuedModel": "当前请求失败时，将用 {{model}} 重试。",
 	"compactQueueModelFailed": "更换压缩模型失败",
+	"saveSummaryModel": "永久使用此摘要模型",
+	"saveSummaryModelFailed": "保存摘要模型失败",
 	"compactElapsed": "已用时 {{elapsed}}",
 	"compactModelMeta": "模型：{{model}} · 思考强度：{{effort}}",
 	"compactLifecycleMeta": "模式：{{mode}} · 触发：{{trigger}} · 上下文：{{before}}% → {{after}}%",
