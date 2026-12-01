@@ -463,6 +463,35 @@ export interface PgRecoverStaleTaskInput {
 	 * synthetic restart terminal (the SQLite path's `assertRestartTask`).
 	 */
 	readonly expected?: PgStaleTaskRow;
+	/**
+	 * The projection's own outcome. A run whose turn already finished settles as
+	 * `completed`; only a run actually cut off by the restart settles `cancelled`.
+	 */
+	readonly narratorBackgroundStatus?: "completed" | "cancelled";
+}
+
+/**
+ * A run can publish a terminal only while its reserved slot still exists. A resumed run that
+ * ended without delivering releases that reservation, so nothing can commit its terminal
+ * afterwards: the caller must settle the row alone instead of throwing inside the transaction,
+ * which would roll the settlement back and pin the row at `running`.
+ */
+async function hasReservedTerminalSlot(tx: PgRuntimeTx, run: PublicationRun): Promise<boolean> {
+	const [slot] = await tx
+		.select({ id: outbox.id })
+		.from(outbox)
+		.where(
+			and(
+				eq(outbox.producerKind, run.producerKind),
+				eq(outbox.taskId, run.taskId),
+				eq(outbox.logicalRunId, run.logicalRunId),
+				eq(outbox.recipientId, run.recipientId),
+				eq(outbox.eventKind, "terminal"),
+				eq(outbox.state, "reserved"),
+			),
+		)
+		.limit(1);
+	return !!slot;
 }
 
 /** Identity columns the restart CAS compares against the scanned row. */
@@ -1979,11 +2008,14 @@ export function createPostgresRuntimePublication(
 					});
 				if (!task) return undefined;
 				if (task.type === "agent") {
+					const narratorStatus = input.narratorBackgroundStatus ?? "cancelled";
 					await tx
 						.update(narrators)
 						.set({
-							isBackground: false,
-							backgroundStatus: "cancelled",
+							// A settled background projection is no longer background work; a run whose
+							// turn actually finished keeps the flag the delivered path leaves behind.
+							...(narratorStatus === "cancelled" ? { isBackground: false } : {}),
+							backgroundStatus: narratorStatus,
 							backgroundResult: input.text,
 							backgroundCompletedAt: input.now,
 							updatedAt: input.now,
@@ -2031,6 +2063,7 @@ export function createPostgresRuntimePublication(
 								{ kind: "persisted_task" },
 								{},
 							);
+				if (!(await hasReservedTerminalSlot(tx, run))) return task;
 				const section = await persistResultSection(tx, run, input.text);
 				if (section.needsSeqFloorMark) {
 					raisedFloorNarratorIds.add(run.producerKind === "agent" ? run.taskId : run.recipientId);
@@ -2388,6 +2421,19 @@ export function createPostgresRuntimePublication(
 						output: backgroundTasks.output,
 					});
 				if (!updated) return null;
+				// Nothing can commit this run's terminal any more (its reservation was released by
+				// the run that ended without delivering). Settle the row instead of throwing, which
+				// would roll the cancellation back and leave the row `running` forever.
+				if (
+					updated.logicalRunId &&
+					!(await hasReservedTerminalSlot(tx, {
+						producerKind: updated.type === "transfer" ? "bash" : (updated.type as "agent" | "bash"),
+						taskId: updated.id,
+						logicalRunId: updated.logicalRunId,
+						recipientId: updated.parentNarratorId,
+					}))
+				)
+					return updated;
 
 				// Transfer terminal notices reuse the existing bash publication channel.
 				if (updated.type === "transfer" && !updated.logicalRunId) {
