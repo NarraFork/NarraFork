@@ -1,0 +1,484 @@
+/**
+ * The team on a coordinator's session page, in real Chromium against the shipped SPA
+ * (`dist/frontend`, run `bun run build` first) and the real application server on the isolated
+ * test database (`narrator-switch-budget.browser-fixture.ts`):
+ *
+ *   - a first open lays out the default team column: 「等你处理」 on top (at most 40%), 「工作 |
+ *     动态」 below as tabs, right of the chat; the layout survives a reload;
+ *   - the panels drag like any dock panel, and the new arrangement survives a reload;
+ *   - the conversation folds the coordinator's `Team` calls into chips and shows team events
+ *     as dividers (team mode, provided on the session page now);
+ *   - the header badge reads 「Team · N」 and its popover opens the panels; a work item opens in
+ *     its own panel beside the list;
+ *   - an ordinary session shows no team panel and makes no team request;
+ *   - on a phone the badge's popover opens the team drawers, and a work item's drawer on top;
+ *   - under Window Controls Overlay the team column's top group keeps its tabs below the window
+ *     buttons, and the groups under it are left alone.
+ */
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { existsSync, mkdtempSync } from "node:fs";
+import { join } from "node:path";
+import { eq } from "drizzle-orm";
+import puppeteer, { type Browser, type Page } from "puppeteer-core";
+import { db } from "../../../server/db";
+import {
+	narratorMessageRefs,
+	narratorMessages,
+	narrators,
+	narratorToolCalls,
+	projects,
+	teamWorkEvents,
+	teamWorkItems,
+} from "../../../server/db/schema";
+import { generateId } from "../../../server/lib/id";
+import { initTeamRepo } from "../../../server/services/teams/__tests__/team-repo.fixture";
+import { createTeam } from "../../../server/services/teams/team-service";
+import { testEnvironment } from "../../../tests/preload";
+import {
+	createSwitchBudgetFixture,
+	frontendDist,
+} from "../narrator/narrator-switch-budget.browser-fixture";
+
+const executablePath =
+	process.env.NF_TEST_CHROMIUM_PATH ??
+	"/home/fulcrum/.cache/puppeteer/chrome/linux-146.0.7680.31/chrome-linux64/chrome";
+
+let fixture: Awaited<ReturnType<typeof createSwitchBudgetFixture>>;
+let browser: Browser;
+let teamId: string;
+let readyItem: string;
+
+const LAST_WORDS = "TEAM_DOCK_LAST_WORDS";
+
+beforeAll(async () => {
+	if (!existsSync(executablePath)) throw new Error(`Chromium required: ${executablePath}`);
+	if (!existsSync(join(frontendDist, "index.html")))
+		throw new Error("Run bun run build in this worktree first");
+	fixture = await createSwitchBudgetFixture();
+	const repo = initTeamRepo(mkdtempSync(join(testEnvironment.isolatedHome, "team-dock-repo-")));
+	const projectId = generateId();
+	const now = new Date().toISOString();
+	db.insert(projects)
+		.values({
+			id: projectId,
+			name: "Team dock project",
+			gitPath: repo,
+			defaultBranch: "main",
+			ownerUserId: fixture.userId,
+			visibility: "private",
+			createdAt: now,
+			updatedAt: now,
+		})
+		.run();
+	const team = await createTeam(
+		{ projectId, name: "Release crew" },
+		{ userId: fixture.userId, isAdmin: true },
+	);
+	teamId = team.id;
+
+	// The coordinator's conversation: a request, two Team calls, an answer, a review between.
+	let clock = Date.now() - 30 * 60_000;
+	const at = () => {
+		clock += 60_000;
+		return new Date(clock).toISOString();
+	};
+	let seq = 0;
+	const message = (role: "user" | "assistant", content: unknown[], text?: string) => {
+		const id = generateId();
+		db.insert(narratorMessages)
+			.values({
+				id,
+				narratorId: teamId,
+				role,
+				contentJson: content,
+				...(text ? { contentText: text } : {}),
+				createdAt: at(),
+			} as typeof narratorMessages.$inferInsert)
+			.run();
+		db.insert(narratorMessageRefs)
+			.values({ id: generateId(), narratorId: teamId, messageId: id, seq: ++seq })
+			.run();
+		return id;
+	};
+	const teamCall = (input: Record<string, unknown>) => {
+		const toolUseId = `toolu_${generateId(8)}`;
+		const messageId = message("assistant", [
+			{ type: "tool_use", id: toolUseId, name: "Team", input },
+		]);
+		db.insert(narratorToolCalls)
+			.values({
+				id: generateId(),
+				narratorId: teamId,
+				messageId,
+				toolUseId,
+				toolName: "Team",
+				inputJson: input,
+				outputJson: { ok: true },
+				status: "success",
+				createdAt: new Date(clock).toISOString(),
+				completedAt: new Date(clock).toISOString(),
+			} as typeof narratorToolCalls.$inferInsert)
+			.run();
+	};
+	message("user", [{ type: "text", text: "Ship the export fix." }], "Ship the export fix.");
+	teamCall({ action: "work.create", title: "Fix CSV export timezone" });
+	teamCall({ action: "work.create", title: "Rate-limit login" });
+	const created = at();
+	readyItem = generateId();
+	const doing = generateId();
+	for (const [id, title, state] of [
+		[readyItem, "Fix CSV export timezone", "ready"],
+		[doing, "Rate-limit login", "in_progress"],
+	] as const)
+		db.insert(teamWorkItems)
+			.values({ id, teamId, projectId, title, state, createdAt: created, updatedAt: created })
+			.run();
+	db.insert(teamWorkEvents)
+		.values({
+			id: generateId(),
+			teamId,
+			workItemId: readyItem,
+			kind: "work.review",
+			actorKind: "agent",
+			actorId: teamId,
+			detailJson: { verdict: "clear" },
+			createdAt: at(),
+		})
+		.run();
+	const words = `The export fix is ready for you. ${LAST_WORDS}`;
+	message("assistant", [{ type: "text", text: words }], words);
+	db.update(narrators)
+		.set({ messageCount: seq, lastMessageAt: new Date(clock).toISOString() })
+		.where(eq(narrators.id, teamId))
+		.run();
+
+	browser = await puppeteer.launch({
+		executablePath,
+		headless: true,
+		args: ["--no-sandbox", "--disable-dev-shm-usage"],
+		timeout: 15_000,
+	});
+}, 90_000);
+
+afterAll(async () => {
+	await browser?.close();
+	await fixture?.close();
+});
+
+interface Opened {
+	page: Page;
+	requests: string[];
+	errors: string[];
+}
+
+async function open(
+	path: string,
+	options: { phone?: boolean; wco?: boolean; keepStorage?: Page } = {},
+): Promise<Opened> {
+	const page = options.keepStorage ?? (await (await browser.createBrowserContext()).newPage());
+	if (!options.keepStorage) {
+		await page.setViewport(
+			options.phone
+				? { width: 390, height: 844, isMobile: true, hasTouch: true }
+				: { width: 1440, height: 900 },
+		);
+		await page.evaluateOnNewDocument(
+			(token, wco) => {
+				localStorage.setItem("narrafork_token", token);
+				localStorage.setItem("i18nextLng", "en");
+				localStorage.setItem("narrafork_lang", "en");
+				if (!wco) return;
+				// The installed PWA's overlay: the window buttons on the right, 33 px tall.
+				Object.defineProperty(navigator, "windowControlsOverlay", {
+					configurable: true,
+					value: Object.assign(new EventTarget(), {
+						visible: true,
+						getTitlebarAreaRect: () => ({ x: 0, y: 0, width: innerWidth - 138, height: 33 }),
+					}),
+				});
+				const media = window.matchMedia.bind(window);
+				window.matchMedia = (query: string) =>
+					query.includes("window-controls-overlay")
+						? ({
+								matches: true,
+								media: query,
+								addEventListener() {},
+								removeEventListener() {},
+								addListener() {},
+								removeListener() {},
+								onchange: null,
+								dispatchEvent: () => false,
+							} as MediaQueryList)
+						: media(query);
+				const vars = () => {
+					document.documentElement.style.setProperty("--nf-wco-strip-height", "33px");
+					document.documentElement.style.setProperty("--nf-wco-inset-right", "138px");
+				};
+				if (document.documentElement) vars();
+				else document.addEventListener("DOMContentLoaded", vars);
+			},
+			fixture.token,
+			options.wco === true,
+		);
+	}
+	const requests: string[] = [];
+	const errors: string[] = [];
+	page.on("request", (request) => {
+		const url = new URL(request.url());
+		if (url.pathname.startsWith("/api/")) requests.push(url.pathname + url.search);
+	});
+	page.on("pageerror", (error) => errors.push(String(error)));
+	await page.goto(`${fixture.url}${path}`, { waitUntil: "domcontentloaded", timeout: 30_000 });
+	return { page, requests, errors };
+}
+
+/** The dock's groups: their boxes and their tabs (titles, the active one first marked). */
+function groups(page: Page) {
+	return page.$$eval(".dv-groupview", (elements) =>
+		elements.map((group) => {
+			const rect = group.getBoundingClientRect();
+			const tabs = [...group.querySelectorAll(".dv-tab")].map((tab) => ({
+				title: tab.textContent?.trim() ?? "",
+				active: tab.classList.contains("dv-active-tab"),
+			}));
+			return {
+				left: Math.round(rect.left),
+				top: Math.round(rect.top),
+				width: Math.round(rect.width),
+				height: Math.round(rect.height),
+				tabs,
+				wco: group.hasAttribute("data-nf-wco-below-controls"),
+			};
+		}),
+	);
+}
+type Group = Awaited<ReturnType<typeof groups>>[number];
+const holding = (all: Group[], title: string) =>
+	all.find((group) => group.tabs.some((tab) => tab.title.startsWith(title)));
+
+async function waitForTeamColumn(page: Page) {
+	await page.waitForFunction(
+		(words) =>
+			document.body.innerText.includes(words) &&
+			!!document.querySelector("[data-testid=team-work-panel]") &&
+			[...document.querySelectorAll(".dv-tab")].some((tab) =>
+				tab.textContent?.includes("Needs you"),
+			),
+		{ timeout: 30_000 },
+		LAST_WORDS,
+	);
+	// The attention panel fits its height to its cards once they are read.
+	await new Promise((resolve) => setTimeout(resolve, 800));
+}
+
+test("a coordinator's first open lays out the team column, which survives reload and drags", async () => {
+	const { page, requests, errors } = await open(`/narrators/${teamId}`);
+	await waitForTeamColumn(page);
+	const first = await groups(page);
+	const chat = first.find((group) => group.tabs.length <= 1 && group.left < 400) as Group;
+	const attention = holding(first, "Needs you") as Group;
+	const work = holding(first, "Work") as Group;
+	expect(attention).toBeDefined();
+	expect(work).toBeDefined();
+	// One column right of the chat: 等你处理 on top, at most 40% of the dock's height.
+	expect(attention.left).toBe(work.left);
+	expect(attention.left).toBeGreaterThanOrEqual(chat.left + chat.width - 1);
+	expect(attention.top).toBeLessThan(work.top);
+	expect(attention.height).toBeLessThanOrEqual(Math.ceil(900 * 0.4) + 2);
+	// 工作 and 动态 are tabs of one group, 工作 in front.
+	expect(work.tabs.map((tab) => tab.title.replace(/ \(\d+\)$/, ""))).toEqual(["Work", "Activity"]);
+	expect(work.tabs[0].active).toBe(true);
+	// The badge counts what waits (the ready item): 「Team · 1」.
+	const badge = await page.$eval("[data-testid=narrator-team-badge]", (element) => ({
+		mode: element.getAttribute("data-mode"),
+		waiting: element.getAttribute("data-waiting"),
+		text: element.textContent,
+	}));
+	expect(badge).toEqual({ mode: "popover", waiting: "1", text: "Team · 1" });
+	// Team mode on the session page: Team calls as chips, team events as dividers.
+	await page.waitForSelector("[data-focus-chat-container] [data-testid=team-chip]", {
+		timeout: 15_000,
+	});
+	await page.waitForSelector("[data-focus-chat-container] [data-testid=team-event]", {
+		timeout: 15_000,
+	});
+	// The hidden 动态 tab read nothing; the summary was read once.
+	expect(
+		requests.filter((path) => /\/teams\/[^/]+\/events(\?|$)/.test(path) && !/kinds=/.test(path)),
+	).toEqual([]);
+	// One summary reader (its first read, then at most one nudge from the coordinator's socket).
+	const summaries = requests.filter((path) => /\/teams\/[^/]+\/summary$/.test(path.split("?")[0]));
+	expect(summaries.length).toBeGreaterThanOrEqual(1);
+	expect(summaries.length).toBeLessThanOrEqual(2);
+
+	// Reload: the same column, no team panel opened twice.
+	await page.reload({ waitUntil: "domcontentloaded" });
+	await waitForTeamColumn(page);
+	const reloaded = await groups(page);
+	expect(holding(reloaded, "Needs you")).toMatchObject({
+		left: attention.left,
+		top: attention.top,
+		height: attention.height,
+	});
+	expect(holding(reloaded, "Work")?.tabs.map((tab) => tab.title.split(" (")[0])).toEqual([
+		"Work",
+		"Activity",
+	]);
+
+	// Drag 动态 onto the lower half of the chat: its own group under the chat.
+	const tab = await page.$$eval(".dv-tab", (tabs) => {
+		const target = tabs.find((element) => element.textContent?.trim() === "Activity");
+		const rect = target?.getBoundingClientRect();
+		return rect ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 } : null;
+	});
+	const chatBox = await page.$eval("[data-focus-chat-slot]", (element) => {
+		const rect = element.getBoundingClientRect();
+		return { x: rect.left + rect.width / 2, y: rect.bottom - 60 };
+	});
+	expect(tab).not.toBeNull();
+	await page.setDragInterception(true);
+	await page.mouse.dragAndDrop(tab as { x: number; y: number }, chatBox, { delay: 120 });
+	await page.setDragInterception(false);
+	await page.waitForFunction(
+		() =>
+			[...document.querySelectorAll(".dv-groupview")].some(
+				(group) =>
+					group.querySelectorAll(".dv-tab").length === 1 &&
+					group.querySelector(".dv-tab")?.textContent?.trim() === "Activity",
+			),
+		{ timeout: 10_000 },
+	);
+	const dragged = await groups(page);
+	const activity = holding(dragged, "Activity") as Group;
+	expect(activity.left).toBeLessThan(attention.left);
+	// Persisted (debounced 400 ms): the reload keeps it.
+	await new Promise((resolve) => setTimeout(resolve, 700));
+	await page.reload({ waitUntil: "domcontentloaded" });
+	await waitForTeamColumn(page);
+	const after = await groups(page);
+	expect(holding(after, "Activity")).toMatchObject({ left: activity.left, top: activity.top });
+	expect(holding(after, "Work")?.tabs).toHaveLength(1);
+
+	// The badge's popover opens a panel; a work item opens in its own panel beside the list.
+	await page.click("[data-testid=narrator-team-badge]");
+	await page.waitForSelector("[data-testid=team-badge-popover]", { timeout: 10_000 });
+	await page.click("[data-testid=team-popover-open-attention]");
+	await page.waitForFunction(() => !document.querySelector("[data-testid=team-badge-popover]"), {
+		timeout: 5_000,
+	});
+	await page.click("[data-testid=team-work-panel] [data-testid=team-work-row]");
+	await page.waitForSelector("[data-testid=team-work-item]", { timeout: 15_000 });
+	const withItem = await groups(page);
+	const item = withItem.find((group) =>
+		group.tabs.some((tab) => ["Fix CSV export timezone", "Rate-limit login"].includes(tab.title)),
+	) as Group;
+	expect(item).toBeDefined();
+	expect(item.tabs).toHaveLength(1);
+	// The list stays in view.
+	expect(holding(withItem, "Work")?.width ?? 0).toBeGreaterThan(200);
+	expect(errors).toEqual([]);
+}, 120_000);
+
+test("an ordinary session shows no team panel and makes no team request", async () => {
+	const { page, requests, errors } = await open(`/narrators/${fixture.ids[0]}`);
+	await page.waitForFunction(() => document.body.innerText.includes("BUDGET_BODY_A_TAIL"), {
+		timeout: 30_000,
+	});
+	await new Promise((resolve) => setTimeout(resolve, 1500));
+	expect(requests.filter((path) => path.startsWith("/api/projects/"))).toEqual([]);
+	expect(await page.$("[data-testid=narrator-team-badge]")).toBeNull();
+	expect((await groups(page)).flatMap((group) => group.tabs.map((tab) => tab.title))).not.toContain(
+		"Work",
+	);
+	// The team panel code is never fetched.
+	const scripts = await page.evaluate(() =>
+		performance
+			.getEntriesByType("resource")
+			.map((entry) => entry.name)
+			.filter((name) => /TeamSession(Panels|Runtime)/.test(name)),
+	);
+	expect(scripts).toEqual([]);
+	expect(errors).toEqual([]);
+}, 60_000);
+
+test("on a phone the badge's popover opens the team drawers", async () => {
+	const { page, errors } = await open(`/narrators/${teamId}`, { phone: true });
+	await page.waitForSelector("[data-testid=narrator-team-badge][data-waiting='1']", {
+		timeout: 30_000,
+	});
+	// No dock and no permanent banner: only the badge.
+	expect(await page.$(".dv-groupview")).toBeNull();
+	await page.click("[data-testid=narrator-team-badge]");
+	await page.waitForSelector("[data-testid=team-badge-popover]", { timeout: 10_000 });
+	await page.click("[data-testid=team-popover-open-attention]");
+	await page.waitForSelector("[data-testid=team-mobile-team-attention]", { timeout: 15_000 });
+	await page.waitForFunction(() => document.body.innerText.includes("Fix CSV export timezone"), {
+		timeout: 15_000,
+	});
+	// Back closes the drawer, not the page.
+	await page.goBack();
+	await page.waitForFunction(
+		() => !document.querySelector("[data-testid=team-mobile-team-attention]"),
+		{
+			timeout: 5_000,
+		},
+	);
+	expect(new URL(page.url()).pathname).toBe(`/narrators/${teamId}`);
+	// The drawer's closing transition is over before the next tap.
+	await new Promise((resolve) => setTimeout(resolve, 500));
+	await page.click("[data-testid=narrator-team-badge]");
+	await page.waitForSelector("[data-testid=team-popover-open-work]", { timeout: 10_000 });
+	await page.click("[data-testid=team-popover-open-work]");
+	await page.waitForSelector("[data-testid=team-work-panel] [data-testid=team-work-row]", {
+		timeout: 15_000,
+	});
+	await page.click("[data-testid=team-work-panel] [data-testid=team-work-row]");
+	await page.waitForSelector("[data-testid=team-work-drawer] [data-testid=team-work-item]", {
+		timeout: 15_000,
+	});
+	const width = await page.$eval("[data-testid=team-work-item]", (element) =>
+		Math.round(element.getBoundingClientRect().width),
+	);
+	expect(width).toBe(390);
+	expect(
+		await page.evaluate(
+			() => document.scrollingElement?.scrollWidth === document.scrollingElement?.clientWidth,
+		),
+	).toBe(true);
+	expect(errors).toEqual([]);
+}, 60_000);
+
+test("under WCO the team column's top group keeps its tabs below the window buttons", async () => {
+	const { page, errors } = await open(`/narrators/${teamId}`, { wco: true });
+	await page.waitForSelector("[data-testid=team-work-panel]", { timeout: 30_000 });
+	// This browser context has no saved layout: the default column again.
+	await page.waitForFunction(
+		() =>
+			[...document.querySelectorAll(".dv-groupview")].some((group) =>
+				group.hasAttribute("data-nf-wco-below-controls"),
+			),
+		{ timeout: 10_000 },
+	);
+	const all = await groups(page);
+	const attention = holding(all, "Needs you") as Group;
+	const work = holding(all, "Work") as Group;
+	expect(attention.wco).toBe(true);
+	expect(work.wco).toBe(false);
+	const tabsTop = await page.$$eval(".dv-groupview[data-nf-wco-below-controls] .dv-tab", (tabs) =>
+		Math.min(...tabs.map((tab) => tab.getBoundingClientRect().top)),
+	);
+	expect(tabsTop).toBeGreaterThanOrEqual(33);
+	// Bring 工作 to the top (close 等你处理): the mark follows the group at the top edge.
+	await page.$$eval(".dv-tab", (tabs) => {
+		const tab = tabs.find((element) => element.textContent?.startsWith("Needs you"));
+		(tab?.querySelector(".dv-default-tab-action") as HTMLElement | null)?.click();
+	});
+	await page.waitForFunction(
+		() =>
+			[...document.querySelectorAll(".dv-groupview[data-nf-wco-below-controls] .dv-tab")].some(
+				(tab) => tab.textContent?.startsWith("Work"),
+			),
+		{ timeout: 10_000 },
+	);
+	expect(errors).toEqual([]);
+}, 60_000);

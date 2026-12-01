@@ -1,9 +1,16 @@
 import { expect, test } from "bun:test";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { COMMUNICATION_LIMITS, type CommunicationCandidates } from "@shared/narrator-communication";
 import puppeteer, { type HTTPRequest, type Page } from "puppeteer-core";
+import { db } from "../../../server/db";
+import { projects, userRecentTabs } from "../../../server/db/schema";
+import { generateId } from "../../../server/lib/id";
 import { APP_VERSION, GIT_COMMIT } from "../../../server/lib/version";
+import { seedSwitchBudgetMessages } from "../../../server/services/__tests__/narrator-switch-budget-seed.fixture";
+import { initTeamRepo } from "../../../server/services/teams/__tests__/team-repo.fixture";
+import { createTeam } from "../../../server/services/teams/team-service";
+import { testEnvironment } from "../../../tests/preload";
 import { appVersionsMatch } from "../../lib/version-match";
 import {
 	bulkySentinel,
@@ -26,10 +33,25 @@ const globalProjection = (request: { path: string }) =>
 	["/api/settings/runtime", "/api/user-preferences/ui", "/api/model-catalog/runtime"].includes(
 		pathOf(request),
 	);
-function assertClosedPanelContract(requests: Array<{ path: string }>) {
+/**
+ * What a coordinator's session may read for its team with every team panel closed: the summary
+ * (the badge), the team record, and the conversation dividers' events (`?kinds=`, once the list
+ * has reported its window). Never the board, the pending calls, the activity or the members.
+ */
+function coordinatorTeamRead(path: string, teamId: string): boolean {
+	const [pathname, query = ""] = path.split("?");
+	const base = new RegExp(`^/api/projects/[^/]+/teams/${teamId}`);
+	if (!base.test(pathname)) return false;
+	const rest = pathname.replace(base, "");
+	return rest === "" || rest === "/summary" || (rest === "/events" && query.includes("kinds="));
+}
+function assertClosedPanelContract(requests: Array<{ path: string }>, coordinatorOf?: string) {
 	const forbidden = requests.filter(({ path }) => {
 		const pathname = path.split("?")[0];
+		if (coordinatorOf && coordinatorTeamRead(path, coordinatorOf)) return false;
 		return (
+			// An ordinary session reads nothing of any team; a coordinator only the above.
+			/^\/api\/projects\/[^/]+\/teams/.test(pathname) ||
 			pathname === "/api/settings" ||
 			pathname === "/api/model-catalog/auto" ||
 			pathname === "/api/narrators/named" ||
@@ -539,6 +561,158 @@ test("real Chromium full SPA cold A → sidebar B → warm A has bounded request
 			),
 		});
 		throw error;
+	} finally {
+		await browser.close();
+		await fixture.close();
+	}
+}, 120_000);
+
+test("a coordinator with its team panels closed reads only its summary, team and dividers", async () => {
+	if (!existsSync(executablePath)) throw new Error(`Chromium required: ${executablePath}`);
+	if (!existsSync(join(frontendDist, "index.html")))
+		throw new Error("Run bun run build in this worktree first");
+	await assertMatchingFrontendBuild();
+	const fixture = await createSwitchBudgetFixture();
+	const browser = await puppeteer.launch({
+		executablePath,
+		headless: true,
+		args: ["--no-sandbox"],
+		timeout: 15_000,
+	});
+	try {
+		const repo = initTeamRepo(mkdtempSync(join(testEnvironment.isolatedHome, "budget-team-")));
+		const projectId = generateId();
+		const now = new Date().toISOString();
+		db.insert(projects)
+			.values({
+				id: projectId,
+				name: "Budget team project",
+				gitPath: repo,
+				defaultBranch: "main",
+				ownerUserId: fixture.userId,
+				visibility: "private",
+				createdAt: now,
+				updatedAt: now,
+			})
+			.run();
+		const { id: teamId } = await createTeam(
+			{ projectId, name: "Budget crew" },
+			{ userId: fixture.userId, isAdmin: true },
+		);
+		seedSwitchBudgetMessages(teamId, "C", now);
+		// In the sidebar like A and B, so the cold baseline is the ordinary session's.
+		db.insert(userRecentTabs)
+			.values({
+				id: `tab-${teamId}`,
+				userId: fixture.userId,
+				tabKey: `narrator:${teamId}`,
+				section: "work",
+				type: "narrator",
+				entityId: teamId,
+				narratorId: teamId,
+				representedNarratorId: teamId,
+				title: "Budget crew",
+				sortOrder: 2,
+				lastVisitedAt: Date.now() - 2,
+				createdAt: now,
+				updatedAt: now,
+			})
+			.run();
+		const page = await browser.newPage();
+		await page.setViewport({ width: 1440, height: 1000 });
+		const errors: string[] = [];
+		page.on("pageerror", (error) => errors.push(String(error)));
+		// A saved layout with the chat alone: the team panels were closed by the reader.
+		const closed = {
+			version: 1,
+			layout: {
+				grid: {
+					root: {
+						type: "branch",
+						data: [
+							{
+								type: "leaf",
+								data: { views: ["ndock-chat"], activeView: "ndock-chat", id: "1" },
+								size: 1440,
+							},
+						],
+						size: 1000,
+					},
+					width: 1440,
+					height: 1000,
+					orientation: "HORIZONTAL",
+				},
+				panels: {
+					"ndock-chat": {
+						id: "ndock-chat",
+						contentComponent: "chat",
+						tabComponent: "chat",
+						params: { panelType: "chat" },
+						title: "Budget crew",
+					},
+				},
+				activeGroup: "1",
+			},
+			lastOpenedAt: Date.now(),
+		};
+		await page.evaluateOnNewDocument(
+			(token, key, layout) => {
+				localStorage.setItem("narrafork_token", token);
+				localStorage.setItem("i18nextLng", "en");
+				localStorage.setItem(key, layout);
+			},
+			fixture.token,
+			`narrafork_ndock_${teamId}_desktop`,
+			JSON.stringify(closed),
+		);
+		const startedAt = performance.now();
+		const before = fixture.requests.length;
+		const browserRequests: string[] = [];
+		page.on("request", (request) => {
+			const url = new URL(request.url());
+			if (url.pathname.startsWith("/api/")) browserRequests.push(url.pathname + url.search);
+		});
+		await page.goto(`${fixture.url}/narrators/${teamId}`, {
+			waitUntil: "domcontentloaded",
+			timeout: 30_000,
+		});
+		await waitForPanel(page, "BUDGET_BODY_C_TAIL");
+		// The badge is the popover form: the team was provided, its panels stayed closed.
+		await page.waitForSelector("[data-testid=narrator-team-badge][data-mode=popover]", {
+			timeout: 15_000,
+		});
+		const elapsed = performance.now() - startedAt;
+		if (elapsed < 3100) await new Promise((resolve) => setTimeout(resolve, 3100 - elapsed));
+		await page.waitForNetworkIdle({ idleTime: 100, timeout: 10_000 });
+		const arrivals = fixture.requests.slice(before);
+		console.info(
+			"switch-budget coordinator endpoints",
+			arrivals.map(({ method, path, status, bytes }) => ({ method, path, status, bytes })),
+			{ browserRequests: browserRequests.length },
+		);
+		expect(await page.$("[data-testid=team-work-panel]")).toBeNull();
+		assertClosedPanelContract(arrivals, teamId);
+		assertPayloadBudgets(arrivals);
+		expect(arrivals.filter((row) => row.status >= 400)).toEqual([]);
+		const team = arrivals.filter((row) => row.path.includes(`/teams/${teamId}`));
+		// The summary once (its poll backs off from 4 s), the team record once, the dividers'
+		// events at most one page per window the list reported.
+		expect(team.filter((row) => pathOf(row).endsWith("/summary")).length).toBeLessThanOrEqual(2);
+		expect(team.filter((row) => pathOf(row).endsWith(`/teams/${teamId}`))).toHaveLength(1);
+		expect(team.filter((row) => pathOf(row).endsWith("/events")).length).toBeLessThanOrEqual(2);
+		expect(team.length).toBeLessThanOrEqual(5);
+		// The ordinary cold budget (40; an ordinary session measures 40 in this unintercepted
+		// harness too) with a little slack for the coordinator's own refetches, plus the team reads
+		// bounded above.
+		const teamReads = browserRequests.filter((path) => path.startsWith("/api/projects/"));
+		expect(teamReads.length).toBeLessThanOrEqual(5);
+		expect(browserRequests.length - teamReads.length).toBeLessThanOrEqual(43);
+		expect(
+			arrivals
+				.filter((row) => !/\/(?:pretext-document|messages)(?:[/?]|$)/.test(row.path))
+				.reduce((sum, row) => sum + row.bytes, 0),
+		).toBeLessThanOrEqual(128 * 1024);
+		expect(errors).toEqual([]);
 	} finally {
 		await browser.close();
 		await fixture.close();
