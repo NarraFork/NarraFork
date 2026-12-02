@@ -298,8 +298,8 @@ export class DiskSpaceError extends AppError {
 				? ""
 				: `; ${Math.ceil(this.requiredBytes / MB)} MiB required including reserve`;
 		if (locale.startsWith("zh"))
-			return `磁盘空间不足：${location}${free}${required}。${this.occurred ? "操作遇到 ENOSPC/配额不足/SQLITE_FULL，可能已部分写入；请先核对文件。" : this.fatal ? "数据目录已达到危险阈值；为保护数据库 WAL，普通工具执行已停止（包括只读工具的历史写入）。" : "为保护文件、快照及数据库 WAL，本次写入已拒绝。"} 请释放空间后重试；管理员可在 diskSafety.mode 中临时选择 warn/off（有风险）。`;
-		return `Disk space insufficient: ${location}${free}${required}. ${this.occurred ? "ENOSPC/quota/SQLITE_FULL occurred; partial writes are possible, verify affected files first." : this.fatal ? "The data directory is critically low; this tool turn is stopped to protect database WAL (read tools also persist history)." : "Write refused to protect files, snapshots and database WAL."} Free space and retry. Administrators can temporarily override diskSafety.mode to warn/off (unsafe).`;
+			return `磁盘空间不足：${location}${free}${required}。${this.occurred ? "操作遇到 ENOSPC/配额不足/SQLITE_FULL，可能已部分写入；请先核对文件。" : this.fatal ? "NarraFork 主机的数据目录已达到危险阈值；为保护数据库 WAL，普通工具执行已停止（包括只读工具的历史写入）。" : "为保护文件、快照及数据库 WAL，本次写入已拒绝。"} 请释放空间后重试；管理员可在 diskSafety.mode 中临时选择 warn/off（有风险）。`;
+		return `Disk space insufficient: ${location}${free}${required}. ${this.occurred ? "ENOSPC/quota/SQLITE_FULL occurred; partial writes are possible, verify affected files first." : this.fatal ? "The NarraFork host data directory is critically low; this tool turn is stopped to protect database WAL (read tools also persist history)." : "Write refused to protect files, snapshots and database WAL."} Free space and retry. Administrators can temporarily override diskSafety.mode to warn/off (unsafe).`;
 	}
 }
 
