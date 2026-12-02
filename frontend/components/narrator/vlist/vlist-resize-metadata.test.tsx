@@ -368,11 +368,7 @@ describe("width previews retain production semantic metadata", () => {
 		if (!message) throw new Error("Expected first message");
 		const text = "Fresh complete modal bytes after the payload landed.";
 		expect(
-			coordinator.upsertMessage(
-				rowWithElements({ ...message }, [{ type: "text", text }]),
-				false,
-				view,
-			),
+			coordinator.upsertMessage(rowWithElements({ ...message }, [{ type: "text", text }]), view),
 		).toBe(true);
 		const committed = complete(coordinator);
 		expect(committed.semanticItems).not.toBe(baseline.semanticItems);

@@ -510,7 +510,6 @@ describe("live patches vs the structural reload", () => {
 					},
 					[{ type: "text", text: "下一步" }],
 				) as unknown as Msg,
-				false,
 			),
 		).toBe(true);
 		expect(projectStreamingMessage(live, coordinator.getSnapshot().input?.messages ?? [])).toBe(

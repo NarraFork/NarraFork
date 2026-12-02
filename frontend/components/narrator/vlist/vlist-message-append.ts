@@ -35,7 +35,7 @@ import {
 	withoutBody,
 } from "@shared/narrator-blocks/message-blocks";
 import { mergeToolRecordWithSubagentActivity } from "../message/message-tree-utils";
-import { endOfNestedRows, isNestedRow } from "../message/nested-rows";
+import { endOfNestedRows, isForeignSubagentRow, isNestedRow } from "../message/nested-rows";
 import { contentBlockIdentity } from "../streaming/streaming-block-supersede";
 
 /** The subset of a message this module reads. */
@@ -110,8 +110,6 @@ export interface ResolveAppendInput {
 	message: AppendCandidate;
 	/** PERSISTED messages of the loaded window, ascending by seq. */
 	loaded: readonly AppendCandidate[];
-	/** A subagent page treats its own (parent-pointing) messages as top-level. */
-	isSubagent: boolean;
 }
 
 /**
@@ -123,14 +121,15 @@ export interface ResolveAppendInput {
  * "cannot append" (reload).
  */
 export function resolveMessageAppend(input: ResolveAppendInput): AppendDecision {
-	const { message, loaded, isSubagent } = input;
+	const { message, loaded } = input;
 	if (typeof message.id !== "string" || message.id.length === 0) {
 		return { append: false, reason: "no-id" };
 	}
-	// A child message belongs to the subagent's own page; on a parent page only the
-	// activity summary reflects it (maintained by the live patch channel). A nested row
-	// goes under its parent, never at the tail.
-	if ((!isSubagent && message.parentToolUseId) || isNestedRow(message)) {
+	// A child message belongs to the subagent's own page; on its parent's page — a
+	// subagent's included, for the subagents it launched — only the activity summary
+	// reflects it (maintained by the live patch channel). A nested row goes under its
+	// parent, never at the tail.
+	if (isForeignSubagentRow(message) || isNestedRow(message)) {
 		return { append: false, reason: "child-message" };
 	}
 	if (hasStructuralBlock(message)) return { append: false, reason: "structural" };
@@ -161,9 +160,8 @@ export function resolveMessageAppend(input: ResolveAppendInput): AppendDecision 
 export function appendLoadedMessage<T extends AppendCandidate>(
 	loaded: readonly T[],
 	message: T,
-	isSubagent: boolean,
 ): { messages: readonly T[]; appended: boolean; reason?: AppendRejection } {
-	const decision = resolveMessageAppend({ message, loaded, isSubagent });
+	const decision = resolveMessageAppend({ message, loaded });
 	if (!decision.append) return { messages: loaded, appended: false, reason: decision.reason };
 	return { messages: [...loaded, message], appended: true };
 }
@@ -178,7 +176,6 @@ export function appendLoadedMessage<T extends AppendCandidate>(
 export function upsertLoadedMessage<T extends AppendCandidate>(
 	loaded: readonly T[],
 	message: T,
-	isSubagent: boolean,
 ): { messages: readonly T[]; changed: boolean; appended: boolean; reason?: AppendRejection } {
 	if (typeof message.id !== "string" || message.id.length === 0)
 		return { messages: loaded, changed: false, appended: false, reason: "no-id" };
@@ -268,7 +265,7 @@ export function upsertLoadedMessage<T extends AppendCandidate>(
 			return { messages: loaded, changed: false, appended: false, reason: "duplicate" };
 		}
 	}
-	const appended = appendLoadedMessage(loaded, message, isSubagent);
+	const appended = appendLoadedMessage(loaded, message);
 	return {
 		messages: appended.messages,
 		changed: appended.appended,

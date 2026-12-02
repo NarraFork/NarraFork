@@ -30,9 +30,8 @@ import {
 export function applyExactStreamDelta(
 	blocks: StreamingBlock[],
 	event: StreamDeltaEvent | undefined,
-	isSubagent: boolean,
 ): StreamDeltaResult {
-	return applyStreamingDelta(blocks, event, isSubagent);
+	return applyStreamingDelta(blocks, event);
 }
 
 /** Merge a reconnect snapshot into `blocks`; returns true when anything changed. */
