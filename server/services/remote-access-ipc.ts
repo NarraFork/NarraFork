@@ -43,7 +43,12 @@ export class RemotePeerProcess {
 		private readonly onEvent: (message: RemoteIpcEnvelope) => void,
 		private readonly onFailure: (code: string) => void,
 	) {
-		this.child = Bun.spawn([path], { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+		this.child = Bun.spawn([path], {
+			stdin: "pipe",
+			stdout: "pipe",
+			stderr: "pipe",
+			windowsHide: true,
+		});
 		this.readyTimer = setTimeout(
 			() => this.fail("REMOTE_PEER_START_TIMEOUT"),
 			REMOTE_IPC_COMMAND_TIMEOUT_MS,
