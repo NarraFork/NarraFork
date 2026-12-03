@@ -49,6 +49,7 @@ async function harness(options: {
 	reexec?: boolean;
 	rpc?: (method: string, params: Record<string, unknown>) => Promise<unknown>;
 	waitOffline?: () => Promise<boolean>;
+	launchPrefix?: string[];
 }) {
 	const paths = localExecutorPaths(join(options.dir ?? (await tempDir()), "executor"));
 	let online = false;
@@ -60,6 +61,7 @@ async function harness(options: {
 	const deps: SupervisorDeps = {
 		paths,
 		resolveBinary: async () => options.binary ?? READY_BINARY,
+		launchPrefix: async () => options.launchPrefix ?? [],
 		spawnExecutor: (program, args) => {
 			spawned.push({ program, args });
 			running = !options.childExits;
@@ -135,6 +137,20 @@ describe("local executor supervisor", () => {
 		// The dial and the executor share the token's hash.
 		const token = (await readFile(h.paths.token, "utf8")).trim();
 		expect(h.dials.at(-1)?.tokenHash).toBe(localExecutorCredential(token).tokenHash);
+	});
+
+	test("starts it through the launch prefix, keeping the executor's own command line", async () => {
+		const prefix = ["/usr/bin/systemd-run", "--user", "--scope", "--quiet", "--"];
+		const h = await harness({ launchPrefix: prefix });
+		expect((await h.supervisor.ensure()).status).toBe("ready");
+		expect(h.spawned).toEqual([
+			{
+				program: "/usr/bin/systemd-run",
+				args: [...prefix.slice(1), "/opt/executor", ...localExecutorArgs(h.paths)],
+			},
+		]);
+		// systemd-run execs the executor: the pid spawned is the executor's.
+		expect(await readProcessRecord(h.paths.processFile)).toMatchObject({ pid: 1001 });
 	});
 
 	test("never starts a second executor while something holds the socket", async () => {
