@@ -220,7 +220,7 @@ NarraFork 侧对应展示：缺口在终端里显示为一行提示（"有 N 字
 8. ✅ 移除 dtach：新本地终端只走本机执行器会话或直连 PTY（不跨重启），dtach 不再是依赖（检测、安装、设置向导都去掉），管理页不能再"恢复并连入"孤儿 socket，启动时不再按 socket 复活已退出的行。更早版本建的 dtach 终端不自动杀掉（里面可能跑着 NarraFork 自己），照常重新接上、查进程、关闭，直到结束；`terminals.dtach_socket` 列保留给它们。
 
 **第三期：Windows ConPTY**——用 `golang.org/x/sys/windows` 薄封装 `CreatePseudoConsole`，进程与 Job 由执行器持有。
-1. ✅ 执行器侧（`remote-executor/internal/winproc/`）：PTY 会话跑在 ConPTY 上，exec 会话 stdin 为 NUL、stdout/stderr 共用一个管道；进程挂起创建、放进自己的 Job 再恢复，kill 与超时停整个 Job，自然退出不杀剩下的后代；Windows 执行器因此声明 `pty`、`session.durable.v1`、`session.exec.v1`、`session.exec.exact.v1`（与磁盘记录）。旧 `pty.open` 也改走 ConPTY。NarraFork 侧仍拒绝 Windows 设备的交互终端。
+1. ✅ 执行器侧（`remote-executor/internal/winproc/`）：PTY 会话跑在 ConPTY 上，exec 会话 stdin 为 NUL、stdout/stderr 共用一个管道；进程挂起创建、放进自己的 Job 再恢复，kill 与超时停整个 Job，执行器异常退出时 Job 随最后一个句柄结束（kill-on-close，自然退出后清掉），自然退出不杀剩下的后代；Windows 执行器因此声明 `pty`、`session.durable.v1`、`session.exec.v1`、`session.exec.exact.v1`（与磁盘记录）。旧 `pty.open` 也改走 ConPTY。NarraFork 侧仍拒绝 Windows 设备的交互终端。
 2. 本机执行器在 Windows 上的连接与脱离（Unix socket 之外的本地传输、不随 NarraFork 退出）。
 3. 启用：嵌入 Windows 执行器，去掉 `supervisor.ts`/`binary.ts` 的 Windows 闸门。
 

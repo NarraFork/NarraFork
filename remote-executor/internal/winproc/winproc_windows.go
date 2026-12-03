@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf16"
 	"unsafe"
 
@@ -83,6 +84,13 @@ func Start(opts Options) (_ *Process, err error) {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("create job object: %w", err)
+	}
+	// While the process runs, the job ends with its last handle: if this executor
+	// ends abruptly, what it started stops too instead of running on unreachable
+	// (a restarted executor reports the session lost and cannot stop it).
+	if err := setKillOnClose(job, true); err != nil {
+		_ = windows.CloseHandle(job)
+		return nil, fmt.Errorf("configure job object: %w", err)
 	}
 	// Everything opened below is released on failure; on success only the
 	// handles the Process keeps stay open.
@@ -199,8 +207,23 @@ func Start(opts Options) (_ *Process, err error) {
 	p.pid = int(pi.ProcessId)
 	p.process = pi.Process
 	p.job = job
-	p.output = newChunkReader(os.NewFile(uintptr(outputRead), "session-output"))
+	p.output = newChunkReader(outputRead)
 	return p, nil
+}
+
+// setKillOnClose sets whether closing the job's last handle stops its processes.
+func setKillOnClose(job windows.Handle, kill bool) error {
+	var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	if kill {
+		info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	}
+	_, err := windows.SetInformationJobObject(
+		job,
+		windows.JobObjectExtendedLimitInformation,
+		uintptr(unsafe.Pointer(&info)),
+		uint32(unsafe.Sizeof(info)),
+	)
+	return err
 }
 
 // discard releases what a failed Start had already opened for the Process.
@@ -337,7 +360,9 @@ func (p *Process) Wait() int {
 	if !p.exited {
 		p.exited = true
 		p.exitCode = int(code)
-		// Descendants stay as they are: the job only lets Kill reach them.
+		// Descendants stay as they are: the job only let Kill reach them. (Should
+		// clearing fail, closing the job stops them instead.)
+		_ = setKillOnClose(p.job, false)
 		_ = windows.CloseHandle(p.job)
 		p.job = 0
 		_ = windows.CloseHandle(p.process)
@@ -377,24 +402,50 @@ func (p *Process) Close() error {
 }
 
 // chunkReader reads a pipe on its own goroutine, so Close can end a Read that
-// is blocked on it: a synchronous pipe read cannot be interrupted, and a
-// descendant holding the write end may keep it open indefinitely.
+// is blocked on it even while a descendant holds the write end open: Close
+// cancels the pending pipe read, so the goroutine and the handle are released
+// too, without stopping the descendant.
 type chunkReader struct {
+	handle windows.Handle
 	chunks chan []byte
 	done   chan struct{}
 	once   sync.Mutex
 	closed bool
 	err    error // the pipe's own end, set before chunks is closed
 	rest   []byte
+
+	// stopMu orders cancellation with the handle being closed: once stopped,
+	// the handle may be closed (and its value reused) and is not touched again.
+	stopMu  sync.Mutex
+	stopped bool
+	// finished is closed once the goroutine has closed the handle.
+	finished chan struct{}
 }
 
-func newChunkReader(f *os.File) *chunkReader {
-	r := &chunkReader{chunks: make(chan []byte), done: make(chan struct{})}
+func newChunkReader(handle windows.Handle) *chunkReader {
+	r := &chunkReader{
+		handle:   handle,
+		chunks:   make(chan []byte),
+		done:     make(chan struct{}),
+		finished: make(chan struct{}),
+	}
+	f := os.NewFile(uintptr(handle), "session-output")
 	go func() {
-		defer f.Close()
+		defer close(r.finished)
+		defer func() {
+			r.stopMu.Lock()
+			r.stopped = true
+			r.stopMu.Unlock()
+			_ = f.Close()
+		}()
 		defer close(r.chunks)
 		buf := make([]byte, 32<<10)
 		for {
+			select {
+			case <-r.done:
+				return
+			default:
+			}
 			n, err := f.Read(buf)
 			if n > 0 {
 				chunk := append([]byte(nil), buf[:n]...)
@@ -433,12 +484,33 @@ func (r *chunkReader) Read(b []byte) (int, error) {
 	return n, nil
 }
 
-// Close ends Read; the pipe itself is closed once its own read returns.
+// Close ends Read at once and cancels the pipe read, so the reading goroutine
+// closes the pipe instead of waiting for a writer that may never write.
 func (r *chunkReader) Close() {
 	r.once.Lock()
 	defer r.once.Unlock()
 	if !r.closed {
 		r.closed = true
 		close(r.done)
+		go r.cancelRead()
+	}
+}
+
+// cancelRead cancels the goroutine's pending read until it has stopped: a read
+// issued just after one cancellation is caught by the next.
+func (r *chunkReader) cancelRead() {
+	for {
+		r.stopMu.Lock()
+		if r.stopped {
+			r.stopMu.Unlock()
+			return
+		}
+		_ = windows.CancelIoEx(r.handle, nil)
+		r.stopMu.Unlock()
+		select {
+		case <-r.finished:
+			return
+		case <-time.After(20 * time.Millisecond):
+		}
 	}
 }
