@@ -689,7 +689,7 @@ describe("upgrading a running executor in place", () => {
 		const harness = [
 			"set -u",
 			fn,
-			'DIR=$(mktemp -d)',
+			"DIR=$(mktemp -d)",
 			'BINARY="$DIR/narrafork-executor"',
 			'cp "$(readlink -f /bin/sh)" "$BINARY"',
 			'replace() { cp "$BINARY" "$BINARY.new" && mv -f "$BINARY.new" "$BINARY"; }',
