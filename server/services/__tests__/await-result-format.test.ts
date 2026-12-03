@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
-import { narrators } from "../../db/schema";
+import { backgroundTasks, narrators } from "../../db/schema";
 import { closeRuntimeTestDb, getRuntimeTestDb } from "./agent-runtime-test-database";
 
 // Use a functional test db rather than empty stubs. Bun's mock.module
@@ -13,7 +13,7 @@ await ready;
 const realDbModule = { ...(await import("../../db")) };
 mock.module("../../db", () => ({ db, sqlite }));
 
-const { formatAgentAwaitResult } = await import("../agent-communication");
+const { awaitAgentResultDetailed, waitForSubagentResult } = await import("../agent-communication");
 const { formatRecentSubagentActivity, summarizeSubagentToolCall } = await import(
 	"../subagent-activity"
 );
@@ -23,14 +23,11 @@ const {
 	getBackgroundTaskTerminalVersion,
 	resolveBackgroundTaskEffectiveStatus,
 } = await import("../background-task-service");
-const { claimSubagentUpdateExecutionLease } = await import("../subagent-runner");
-const { listDeliveringRuns } = await import("../agent-runtime/run");
-const { setRunControl, tryClaimExecution } = await import("../agent-runtime/ownership");
-const { registerRun, runDeadlineAt } = await import("../../lib/validators/runtime-registration");
-const updateCoordinator = await import("../update-coordinator");
-const { getRuntimePublicationService, runtimePublication } = await import(
-	"../agent-runtime/publication"
+const { getRunControl, setRunControl, tryClaimExecution } = await import(
+	"../agent-runtime/ownership"
 );
+const { registerRun, runDeadlineAt } = await import("../../lib/validators/runtime-registration");
+const { runtimePublication } = await import("../agent-runtime/publication");
 const { wakeInboxIfEligible } = await import("../agent-runtime/inbox");
 const { backgroundOccupancyStore } = await import("../background-occupancy-store");
 
@@ -60,89 +57,31 @@ afterEach(async () => {
 	await backgroundOccupancyStore.flush();
 	backgroundOccupancyStore.resetForTests();
 	cleanDb(sqlite);
-	updateCoordinator.resetUpdateCoordinationForTests();
 });
 
-const AGENT_ID = "-tLSXSnYCPV_Z9m6gyRgX";
-/** What the model actually sees: the readable alias, not the nanoid. */
-const AGENT_LABEL = "map-the-providers";
 const TASK_ID = "bg-task-123";
 
-describe("Await agent result wording", () => {
-	test("aborted wait makes clear the subagent is still running and can be awaited again", () => {
-		const text = formatAgentAwaitResult(AGENT_LABEL, "aborted", null);
-		// Must not look like the subagent itself was killed.
-		expect(text).not.toMatch(/status: aborted/);
-		expect(text).not.toMatch(/\(no output\)/);
-		expect(text.toLowerCase()).toContain("still running");
-		expect(text.toLowerCase()).toContain("watch");
-		// The tag carries the label: it is the selector the model is told to reuse.
-		expect(text).toContain(`<subagent_id>${AGENT_LABEL}</subagent_id>`);
-	});
-
-	// The whole point of the alias plumbing: a raw nanoid must never reach the
-	// model, because whatever it reads here is what it passes back to Await/Send.
-	test("no status prints the raw narrator id anywhere", () => {
-		for (const status of [
-			"aborted",
-			"timeout",
-			"running",
-			"timed_out",
-			"taken_over",
-			"completed",
-		]) {
-			const text = formatAgentAwaitResult(AGENT_LABEL, status, "some output");
-			expect(text).not.toContain(AGENT_ID);
-			expect(text).toContain(AGENT_LABEL);
+describe("retired agent observations", () => {
+	test("neither an old snapshot nor a live waiter can resolve a session or read its output", async () => {
+		const input = {
+			callerNarratorId: "legacy-observer",
+			id: "unresolvable-child",
+			signal: new AbortController().signal,
+			onTargetResolved: mock(() => {}),
+		};
+		for (const snapshotOnly of [true, false]) {
+			await expect(awaitAgentResultDetailed({ ...input, snapshotOnly })).rejects.toThrow(
+				"Agent observation is no longer available",
+			);
 		}
+		await expect(
+			waitForSubagentResult({ subagentId: input.id, recipientId: input.callerNarratorId }),
+		).rejects.toThrow("Agent observation is no longer available");
+		expect(input.onTargetResolved).not.toHaveBeenCalled();
 	});
+});
 
-	test("timeout/running wait reminds the caller to await again rather than implying failure", () => {
-		for (const status of ["timeout", "running"]) {
-			const text = formatAgentAwaitResult(AGENT_LABEL, status, null);
-			expect(text.toLowerCase()).toContain("still running");
-			expect(text.toLowerCase()).toContain("watch");
-			expect(text).not.toMatch(/\(no output\)/);
-		}
-	});
-
-	test("aborted wait surfaces real partial output but drops empty placeholders", () => {
-		const withPartial = formatAgentAwaitResult(AGENT_LABEL, "aborted", "halfway through the task");
-		expect(withPartial).toContain("Partial output so far:");
-		expect(withPartial).toContain("halfway through the task");
-
-		// Placeholder stand-ins must not be shown as if they were real output.
-		const withPlaceholder = formatAgentAwaitResult(AGENT_LABEL, "aborted", "Await aborted.");
-		expect(withPlaceholder).not.toContain("Partial output so far:");
-	});
-
-	test("timeout includes recent timestamped activity and discourages status polling", () => {
-		const activity = formatRecentSubagentActivity(
-			[
-				{
-					at: "2026-04-23T12:34:48.000Z",
-					toolName: "Bash",
-					status: "running",
-					summary: "Run targeted tests",
-				},
-				{
-					at: "2026-04-23T12:34:32.000Z",
-					toolName: "Edit",
-					status: "success",
-					summary: "agent-communication.ts",
-				},
-			],
-			Date.parse("2026-04-23T12:35:00.000Z"),
-		);
-		const text = formatAgentAwaitResult(AGENT_LABEL, "timeout", null, activity);
-
-		expect(text).toContain("Recent subagent activity (UTC):");
-		expect(text).toContain("2026-04-23T12:34:48.000Z (12s ago)");
-		expect(text).toContain("Bash [running]: Run targeted tests");
-		expect(text).toContain("Edit [completed]: agent-communication.ts");
-		expect(text).toContain("Do not send a progress check or interrupt it");
-	});
-
+describe("subagent activity summaries", () => {
 	test("empty recent activity explains that the subagent may still be reasoning", () => {
 		const activity = formatRecentSubagentActivity([]);
 		expect(activity).toContain("no tool calls have been recorded yet");
@@ -160,23 +99,6 @@ describe("Await agent result wording", () => {
 		expect(summary?.length).toBeLessThanOrEqual(96);
 		expect(summary).not.toContain(secretCommand);
 		expect(summary).not.toContain("very-long-secret-argument");
-	});
-
-	test("terminal statuses keep the explicit result wording", () => {
-		const completed = formatAgentAwaitResult(AGENT_LABEL, "completed", "done");
-		expect(completed).toContain(`Agent ${AGENT_LABEL} status: completed`);
-		expect(completed).toContain("done");
-
-		const failed = formatAgentAwaitResult(AGENT_LABEL, "failed", "boom");
-		expect(failed).toContain(`Agent ${AGENT_LABEL} status: failed`);
-	});
-
-	test("execution timeout is terminal and does not suggest awaiting again", () => {
-		const text = formatAgentAwaitResult(AGENT_LABEL, "timed_out", "30 minute limit reached");
-		expect(text).toContain("execution time limit");
-		expect(text).toContain("was stopped");
-		expect(text).not.toContain("Await again");
-		expect(text).not.toContain("still running");
 	});
 });
 
@@ -307,49 +229,8 @@ describe("recovered run execution deadline", () => {
 	});
 });
 
-describe("subagent update execution lease", () => {
-	test("reuses a transferred tool lease after final admission closes", () => {
-		const coordinatorLease = updateCoordinator.tryAcquireFinalUpdateExecution(
-			"resumable",
-			"parent-agent",
-		);
-		expect(coordinatorLease).not.toBeNull();
-		updateCoordinator.scheduleUpdate("9.9.9");
-		updateCoordinator.beginQuiescingTools();
-		expect(updateCoordinator.tryAcquireFinalUpdateExecution("resumable", "late-agent")).toBeNull();
-
-		let transferCount = 0;
-		let reboundNarratorId: string | undefined;
-		const claimed = claimSubagentUpdateExecutionLease(
-			{
-				kind: "resumable",
-				setNarratorId: (narratorId) => {
-					reboundNarratorId = narratorId;
-					coordinatorLease?.setNarratorId(narratorId);
-				},
-				transfer: () => {
-					transferCount++;
-					return true;
-				},
-				release: () => coordinatorLease?.release(),
-			},
-			"resumable",
-			"resumed-agent",
-		);
-
-		expect(claimed).not.toBeNull();
-		expect(transferCount).toBe(1);
-		expect(reboundNarratorId).toBe("resumed-agent");
-		claimed?.release();
-	});
-
-	test("self-admits only when no existing lease is supplied", () => {
-		const claimed = claimSubagentUpdateExecutionLease(undefined, "ordinary", "manual-resume");
-		expect(claimed?.kind).toBe("ordinary");
-		claimed?.release();
-	});
-
-	test("exposes a running delivering run to planned-update checkpoint inventory", () => {
+describe("independent run metadata", () => {
+	test("keeps the deadline on its own run without a parent delivery binding", () => {
 		const id = "background-checkpoint-agent";
 		const owner = tryClaimExecution(id, "run");
 		if (!owner) throw new Error("expected a free execution slot");
@@ -360,22 +241,18 @@ describe("subagent update execution lease", () => {
 				timedOut: false,
 				terminal: new Promise(() => {}),
 				logicalRunId: "checkpoint-run",
-				deliverTo: { narratorId: "parent-agent", toolUseId: "background-checkpoint-tool" },
 				deadlineAt: "2026-07-20T12:05:00.000Z",
 			});
-			expect(listDeliveringRuns()).toContainEqual({
-				narratorId: id,
-				recipientId: "parent-agent",
-				toolUseId: "background-checkpoint-tool",
-				startedAt: expect.any(Number),
+			expect(getRunControl(id)).toMatchObject({
 				deadlineAt: "2026-07-20T12:05:00.000Z",
 				logicalRunId: "checkpoint-run",
 			});
+			expect(getRunControl(id)).not.toHaveProperty("deliverTo");
 		} finally {
 			owner.release();
 		}
 		// The run record is gone with its owner.
-		expect(listDeliveringRuns().some((entry) => entry.narratorId === id)).toBe(false);
+		expect(getRunControl(id)).toBeUndefined();
 	});
 });
 
@@ -597,23 +474,27 @@ describe("background agent task lifecycle", () => {
 
 	test("does not clean a terminal task while its subagent continues in foreground", async () => {
 		const { parentNarratorId, subagentNarratorId } = await seedAgentTaskEntities("cleanup-guard");
-		await backgroundTaskService.createAgentTask({
+		// A historical row does not need a retired parent-publication reservation.
+		const completedAt = "2026-01-01T00:00:00.000Z";
+		await db.insert(backgroundTasks).values({
 			id: subagentNarratorId,
+			parentNarratorId,
+			type: "agent",
+			status: "timeout",
 			subagentNarratorId,
 			subagentType: "general",
-			binding: { deliverTo: { narratorId: parentNarratorId, toolUseId: "test-tool-use" } },
+			startedAt: completedAt,
+			completedAt,
+			createdAt: completedAt,
+			updatedAt: completedAt,
 		});
-		await backgroundTaskService.markTimedOut(subagentNarratorId, "old timeout");
 		backgroundTaskService.beginAgentContinuation(subagentNarratorId);
-		expect(await backgroundTaskService.cleanupCompleted(-1)).toBe(0);
-		expect(await backgroundTaskService.getById(subagentNarratorId)).not.toBeNull();
-		backgroundTaskService.endAgentContinuation(subagentNarratorId);
-		// Publication retention is independent of the foreground-continuation guard.
-		expect(await backgroundTaskService.cleanupCompleted(-1)).toBe(0);
-		const terminal = await backgroundTaskService.waitForCompletion(subagentNarratorId, 100);
-		expect(terminal.terminalResultReceived).toBe(true);
-		if (!terminal.publicationRun) throw new Error("Missing exact terminal run");
-		await getRuntimePublicationService().consumeAwaitedTerminal(terminal.publicationRun);
+		try {
+			expect(await backgroundTaskService.cleanupCompleted(-1)).toBe(0);
+			expect(await backgroundTaskService.getById(subagentNarratorId)).not.toBeNull();
+		} finally {
+			backgroundTaskService.endAgentContinuation(subagentNarratorId);
+		}
 		expect(await backgroundTaskService.cleanupCompleted(-1)).toBe(1);
 	});
 
@@ -823,6 +704,8 @@ describe("background agent task lifecycle", () => {
 		expect(await backgroundTaskService.recoverStaleAgentTasksAfterRestart()).toBe(1);
 		expect(await backgroundTaskService.getById(subagentNarratorId)).toMatchObject({
 			status: "cancelled",
+			output: null,
+			outputBytes: 0,
 		});
 		const recoveredNarrator = await db.query.narrators.findFirst({
 			where: eq(narrators.id, subagentNarratorId),

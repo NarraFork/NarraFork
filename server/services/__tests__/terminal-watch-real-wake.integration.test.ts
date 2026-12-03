@@ -73,14 +73,11 @@ const { activeNarrators, compactLocks } = await import("../narrator-session-stat
 const { closePrefixSnapshotStore } = await import("../narrator-prefix-snapshots");
 const { narratorService } = await import("../narrator-service");
 const executor = await import("../narrator-executor");
-const { runSubagent } = await import("../subagent-runner");
 const { activeWatchIds, notifyTerminalOutput } = await import("../terminal-watch-service");
 
 let narratorId: string;
 let terminalId: string;
 let payload: string;
-let childPrompt: string | undefined;
-const spawnedChildren = new Set<string>();
 const releaseGates: Array<() => void> = [];
 
 async function until(predicate: () => boolean, description: string): Promise<void> {
@@ -266,8 +263,6 @@ beforeEach(async () => {
 	backgroundOccupancyStore.resetForTests();
 	await backgroundOccupancyStore.start();
 	requests.length = 0;
-	childPrompt = undefined;
-	spawnedChildren.clear();
 	resetUnsupportedParameterMemory();
 	// The preload restores this in-memory branch between cases; never save or
 	// reload settings, which could touch a real configuration file.
@@ -295,8 +290,7 @@ beforeEach(async () => {
 		expect(init?.signal?.aborted).toBe(false);
 		if (typeof init?.body !== "string") throw new Error("Expected a serialized Responses body");
 		requests.push({ raw: init.body, body: JSON.parse(init.body) });
-		const text =
-			childPrompt && init.body.includes(childPrompt) ? payload : "watch notification received";
+		const text = "watch notification received";
 		return new Response(
 			`data: ${JSON.stringify({ type: "response.output_text.delta", delta: text })}\n\n` +
 				'data: {"type":"response.completed","response":{"status":"completed","output":[]}}\n\n',
@@ -340,7 +334,7 @@ afterEach(async () => {
 	compactLocks.delete(narratorId);
 	resetCursorForTerminal(terminalId);
 	for (const id of activeWatchIds(terminalId)) await backgroundTaskService.cancel(id);
-	for (const id of [narratorId, ...spawnedChildren]) {
+	for (const id of [narratorId]) {
 		const active = activeNarrators.get(id);
 		if (active) {
 			active.alive = false;
@@ -350,11 +344,8 @@ afterEach(async () => {
 	}
 	// Never close the worker or clear history underneath an unfinished run, even
 	// on a failing assertion. Releasing gates and aborting precede this barrier.
-	await until(
-		() => [narratorId, ...spawnedChildren].every((id) => !getExecutionOwner(id)),
-		"test runs shut down",
-	);
-	for (const id of [narratorId, ...spawnedChildren]) activeNarrators.delete(id);
+	await until(() => [narratorId].every((id) => !getExecutionOwner(id)), "test runs shut down");
+	for (const id of [narratorId]) activeNarrators.delete(id);
 	// Keep the HTTP seam and transparent spy installed until the real run stops.
 	setOutboundFetchOverrideForTest(null);
 	mock.restore();
@@ -476,33 +467,14 @@ function injectCleanupFailure(
 	return () => cleanedUp;
 }
 
-async function completeSource(source: "watch" | "agent"): Promise<void> {
-	if (source === "watch") {
-		await watch();
-		emit(`READY ${payload}\r\n$ `);
-		return;
-	}
-	childPrompt = `finish-background-work-${generateId()}`;
-	const cwd = process.env.HOME;
-	if (!cwd) throw new Error("The test preload must provide an isolated HOME");
-	await runSubagent({
-		parentNarratorId: narratorId,
-		toolUseId: `agent-call-${terminalId}`,
-		subagentType: "general",
-		prompt: childPrompt,
-		cwd,
-		title: "real wake child",
-		model: "watch-wire:gpt-5.5",
-		background: true,
-		signal: new AbortController().signal,
-		locale: "en",
-		onCreated: (id) => spawnedChildren.add(id),
-	});
+async function completeWatch(): Promise<void> {
+	await watch();
+	emit(`READY ${payload}\r\n$ `);
 }
 
-for (const source of ["watch", "agent"] as const) {
+{
 	for (const arrival of ["idle", "owner-release"] as const) {
-		test(`${source} completion after HTTP408 cleanup and a legal successful pass automatically wakes at ${arrival}`, async () => {
+		test(`watch completion after HTTP408 cleanup and a legal successful pass automatically wakes at ${arrival}`, async () => {
 			const cleanedUp = injectCleanupFailure("workspace-restart");
 			let injected = false;
 			const gate = Promise.withResolvers<void>();
@@ -514,7 +486,7 @@ for (const source of ["watch", "agent"] as const) {
 					if (args[0] === narratorId && args[1] === "idle" && requests.length === 1 && !injected) {
 						injected = true;
 						expect(getExecutionOwner(narratorId)).toBeDefined();
-						await completeSource(source);
+						await completeWatch();
 						await until(() => notices().length === 1, "completion published before owner release");
 						expect(notices()[0].state).toBe("queued");
 						expect(notices()[0].adoptedAt).toBeNull();
@@ -533,7 +505,7 @@ for (const source of ["watch", "agent"] as const) {
 				expect(recovered.status).toBe("idle");
 				expect(recovered.substatus).not.toContain("error");
 				expect(recovered.errorMessage).toBeNull();
-				await completeSource(source);
+				await completeWatch();
 			} else {
 				await until(
 					() => injected && notices().length === 1,
@@ -544,8 +516,8 @@ for (const source of ["watch", "agent"] as const) {
 			}
 			// No wakeInboxIfEligible rescue: publication and owner-release must
 			// drive the same genuine unified inbox through a fresh model run.
-			await waitForAdoption(source === "watch" ? 2 : 3);
-			await assertAdoptedOnce(source === "watch" ? "bash" : "agent");
+			await waitForAdoption(2);
+			await assertAdoptedOnce("bash");
 			const final = await narratorService.getById(narratorId);
 			expect(final.lastStopReason).toBe("normal");
 			expect(final.errorMessage).toBeNull();
@@ -553,10 +525,10 @@ for (const source of ["watch", "agent"] as const) {
 	}
 }
 
-for (const source of ["watch", "agent"] as const) {
-	test(`${source} completion already queued before failure cannot authorize a recovery pass`, async () => {
+{
+	test(`watch completion already queued before failure cannot authorize a recovery pass`, async () => {
 		const cleanedUp = injectCleanupFailure("error", async () => {
-			await completeSource(source);
+			await completeWatch();
 			await until(() => notices().length === 1, "completion is queued before the provider fails");
 			expect(getExecutionOwner(narratorId)).toBeDefined();
 			expect(notices()[0].state).toBe("queued");
@@ -579,14 +551,13 @@ for (const source of ["watch", "agent"] as const) {
 		expect(notices()).toHaveLength(1);
 		expect(notices()[0].state).toBe("queued");
 		expect(notices()[0].adoptedAt).toBeNull();
-		// The only HTTP request allowed here is the background child's request.
-		expect(requests).toHaveLength(source === "watch" ? 0 : 1);
+		expect(requests).toHaveLength(0);
 	}, 15_000);
 }
 
 for (const outcome of ["error", "user-interrupt"] as const) {
-	for (const source of ["watch", "agent"] as const) {
-		test(`${source} completion cannot automatically retry a genuine ${outcome} ending`, async () => {
+	{
+		test(`watch completion cannot automatically retry a genuine ${outcome} ending`, async () => {
 			const cleanedUp = injectCleanupFailure(outcome);
 			await acceptUserMessage(narratorId, "finish without an authorized continuation");
 			await until(
@@ -605,7 +576,7 @@ for (const outcome of ["error", "user-interrupt"] as const) {
 				}
 				return started;
 			});
-			await completeSource(source);
+			await completeWatch();
 			// Observe the genuine publication-triggered eligibility check finishing;
 			// do not call the wake ourselves or rely on a sleep to infer rejection.
 			await until(() => checkedNotice, "automatic inbox wake rejects the terminal failure");
@@ -614,7 +585,7 @@ for (const outcome of ["error", "user-interrupt"] as const) {
 			expect(notices()[0].state).toBe("queued");
 			expect(notices()[0].adoptedAt).toBeNull();
 			expect(getExecutionOwner(narratorId)).toBeUndefined();
-			expect(requests).toHaveLength(source === "watch" ? 0 : 1);
+			expect(requests).toHaveLength(0);
 			const stillStopped = await narratorService.getById(narratorId);
 			expect(stillStopped.substatus).toEqual(stopped.substatus);
 			expect(stillStopped.errorMessage).toBe(stopped.errorMessage);

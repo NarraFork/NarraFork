@@ -107,12 +107,6 @@ export interface TraceRowInteractionProps {
 	 * absent → item hidden.
 	 */
 	onViewSubagentSession?: (narratorId: string) => void;
-	/**
-	 * Detach a running subagent to a background task. Supplied by the panel (which
-	 * owns the capability gating and the api call, exactly as it does for the vlist
-	 * path); absent → item hidden.
-	 */
-	onDetachSubagent?: (narratorId: string) => void;
 	/** Detach a running foreground Bash tool call; absent → item hidden. */
 	onDetachBash?: (toolUseId: string) => void;
 	/** Cancel a background subagent task; absent → item hidden. */
@@ -133,7 +127,6 @@ export function TraceRowInteraction({
 	narratorId,
 	toolDetailRef,
 	onViewSubagentSession,
-	onDetachSubagent,
 	onDetachBash,
 	onCancelBackgroundTask,
 	children,
@@ -247,12 +240,6 @@ export function TraceRowInteraction({
 	// ⚠️ Deliberately NOT `sessionNarratorId`: a Send target may be a sibling or
 	// the parent, whose lifecycle this row does not own.
 	const childNarratorId = tool?.subagentNarratorId;
-	const canDetach = !!(
-		childNarratorId &&
-		onDetachSubagent &&
-		!tool?.isBackground &&
-		!tool?.isTerminal
-	);
 	const canDetachBash = !!(
 		tool?.toolName === "Bash" &&
 		tool.isRunningBash &&
@@ -270,7 +257,6 @@ export function TraceRowInteraction({
 	const canOpenFilePanel = !!editNavigation.open || !!(tool?.isFileTool && openToolFile);
 	const hasToolActions = !!(
 		canViewSession ||
-		canDetach ||
 		canDetachBash ||
 		canCancelBackground ||
 		canInspect ||
@@ -291,12 +277,11 @@ export function TraceRowInteraction({
 					{tNarrator("viewSubagentSession")}
 				</Menu.Item>
 			)}
-			{(canDetach || canDetachBash) && (
+			{canDetachBash && (
 				<Menu.Item
 					leftSection={<IconCloudOff size={14} />}
 					onClick={() => {
-						if (canDetachBash && tool?.toolUseId) onDetachBash?.(tool.toolUseId);
-						else if (childNarratorId) onDetachSubagent?.(childNarratorId);
+						if (tool?.toolUseId) onDetachBash?.(tool.toolUseId);
 						swipe.closeSwipe();
 					}}
 				>

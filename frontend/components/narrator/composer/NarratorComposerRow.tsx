@@ -1,10 +1,9 @@
 import type { NarratorPanelReadScope } from "@frontend/lib/api/narrators";
-import { ActionIcon, Box, Button, Group, Tooltip } from "@mantine/core";
+import { ActionIcon, Box, Button, Tooltip } from "@mantine/core";
 import { IconPaperclip } from "@tabler/icons-react";
 import type { RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import type { AskSelectionInput } from "../interaction/use-ask-selection-in-passing";
-import { resolveComposerActionSlot } from "./composer-action-slot";
 import { NarratorComposer, type NarratorComposerHandle } from "./NarratorComposer";
 import { type QueueMode, SendOptionsSplitButton } from "./SendOptionsSplitButton";
 import { StableActionLabel } from "./StableActionLabel";
@@ -52,18 +51,12 @@ export interface NarratorComposerRowProps {
 	onSend: () => void | Promise<void>;
 	onRetry: () => void;
 	onContinue: () => void;
-	onTakeover: () => void;
-	onStopTakeover: () => void;
 
 	// Queue state
 	queuedMessagesCount: number;
 	showCompactQueueChoice: boolean;
 	canCutInLine: boolean;
 	hasCutInMessage: boolean;
-
-	// Takeover state
-	canTakeover: boolean;
-	isTakenOver: boolean;
 
 	// Retry/continue state
 	canRetryLastUserMessage: boolean;
@@ -79,8 +72,6 @@ export interface NarratorComposerRowProps {
 
 	// Loading states
 	isSending: boolean;
-	takeoverMutationPending: boolean;
-	stopTakeoverMutationPending: boolean;
 	interruptMutationPending: boolean;
 
 	// Hold gesture states
@@ -296,52 +287,6 @@ export function NarratorComposerRow(props: NarratorComposerRowProps) {
 		);
 	};
 
-	/**
-	 * Action cluster only — NEVER the whole row.
-	 *
-	 * A running subagent that is not yet taken over must keep the textarea so
-	 * the user can still queue/cut-in a message (docs + `use-narrator-send`).
-	 * Only the right-hand button swaps to「接管」while the composer is empty;
-	 * typing flips the slot back to `primary`.
-	 */
-	const actionSlot = resolveComposerActionSlot({
-		canTakeover: props.canTakeover,
-		isTakenOver: props.isTakenOver,
-		hasInput,
-		hasAttachments,
-		editing: !!props.editingMessageState,
-	});
-
-	const actions =
-		actionSlot === "taken-over" ? (
-			<Group gap="xs" align="end" wrap="wrap" justify="flex-end">
-				{renderPrimaryActionButton()}
-				<Tooltip label={t("stopTakeoverHint")} position="top">
-					<Button
-						key="stop-takeover"
-						color="grape"
-						variant="outline"
-						onClick={props.onStopTakeover}
-						loading={props.stopTakeoverMutationPending}
-					>
-						{t("stopTakeover")}
-					</Button>
-				</Tooltip>
-			</Group>
-		) : actionSlot === "takeover" ? (
-			<Button
-				key="takeover"
-				color="grape"
-				variant="light"
-				onClick={props.onTakeover}
-				loading={props.takeoverMutationPending}
-			>
-				{t("takeover")}
-			</Button>
-		) : (
-			renderPrimaryActionButton()
-		);
-
 	return (
 		<Box px="md" style={{ paddingBottom: "var(--mantine-spacing-xs)", flexShrink: 0 }}>
 			<input
@@ -393,7 +338,7 @@ export function NarratorComposerRow(props: NarratorComposerRowProps) {
 						</ActionIcon>
 					</Tooltip>
 				}
-				actions={actions}
+				actions={renderPrimaryActionButton()}
 			/>
 		</Box>
 	);

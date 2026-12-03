@@ -881,11 +881,6 @@ interface NarratorWorkAdmission {
 	narratorId: string;
 	rootId: string;
 	live: boolean;
-	/**
-	 * Background-subagent work. A revert of the admission root does not abort it
-	 * and does not wait for it; a revert of the subagent itself still does.
-	 */
-	survivesRootRevert: boolean;
 	settled: Promise<void>;
 	release: () => void;
 }
@@ -915,9 +910,7 @@ const revertAdmissions = hotSafe<Map<string, { phase: "waiting" | "held"; rootId
 );
 
 /**
- * Work that holds a narrator: everything claimed under it as an admission root
- * (a primary's whole team) plus work claimed by it as a non-root member (a
- * subagent's own runner, delivery or finalization).
+ * Admissions grouped by the shared history root for team diagnostics only.
  */
 function admissionWorkFor(narratorId: string): NarratorWorkAdmission[] {
 	const result = new Set(admissionWork.get(narratorId) ?? []);
@@ -969,63 +962,7 @@ export async function resolveNarratorAdmissionRoot(narratorId: string): Promise<
 	);
 }
 
-const BACKGROUND_ID_CHUNK = 100;
-
-/**
- * Which of `ids` are background subagents (`narrators.is_background`).
- * Bounded by the caller's in-memory id list; each query is one chunk.
- */
-export async function loadBackgroundSubagentIds(ids: readonly string[]): Promise<Set<string>> {
-	const unique = [...new Set(ids)];
-	const found = new Set<string>();
-	if (unique.length === 0) return found;
-	const [database, { narrators }, drizzle] = await Promise.all([
-		import("../db"),
-		import("../db/schema"),
-		import("drizzle-orm"),
-	]);
-	const { and, eq, inArray } = drizzle;
-	const { db } = database;
-	let postgresQuery: import("./context-composition-history").ContextQuery | undefined;
-	if (database.activeDatabaseBackend === "postgres") {
-		if (!database.postgresRuntime) throw new AppError("PostgreSQL runtime is not connected", 503);
-		const { postgresContextQuery } = await import("./context-composition-history");
-		postgresQuery = postgresContextQuery(database.postgresRuntime.client.sql);
-	}
-	for (let offset = 0; offset < unique.length; offset += BACKGROUND_ID_CHUNK) {
-		const chunk = unique.slice(offset, offset + BACKGROUND_ID_CHUNK);
-		if (postgresQuery) {
-			const rows = await postgresQuery.all<{ id: string }>(
-				`SELECT id FROM narrators WHERE is_background AND id IN (${chunk.map(() => "?").join(",")})`,
-				chunk,
-			);
-			for (const row of rows) found.add(row.id);
-			continue;
-		}
-		const rows = await db.query.narrators.findMany({
-			where: and(inArray(narrators.id, chunk), eq(narrators.isBackground, true)),
-			columns: { id: true },
-		});
-		for (const row of rows) found.add(row.id);
-	}
-	return found;
-}
-
-async function narratorIsBackground(narratorId: string): Promise<boolean> {
-	return (await loadBackgroundSubagentIds([narratorId])).has(narratorId);
-}
-
 export function isNarratorRevertAdmissionBlocked(narratorId: string): boolean {
-	const inherited = admissionContext.getStore()?.work.get(narratorId);
-	if (inherited?.live && revertAdmissions.has(inherited.rootId)) {
-		// The child's lease is also stored under its root. Only that child is exempt;
-		// checking the root from inside the child still sees the root's revert.
-		const spared =
-			inherited.survivesRootRevert &&
-			inherited.narratorId === narratorId &&
-			inherited.rootId !== narratorId;
-		if (!spared) return true;
-	}
 	return revertAdmissions.has(narratorId);
 }
 
@@ -1039,11 +976,7 @@ export function assertNarratorNotReverting(narratorId: string): void {
 	}
 }
 
-function claimAdmissionWork(
-	narratorId: string,
-	rootId: string,
-	survivesRootRevert = false,
-): NarratorWorkAdmission {
+function claimAdmissionWork(narratorId: string, rootId: string): NarratorWorkAdmission {
 	let settle!: () => void;
 	const settled = new Promise<void>((resolve) => {
 		settle = resolve;
@@ -1052,7 +985,6 @@ function claimAdmissionWork(
 		narratorId,
 		rootId,
 		live: true,
-		survivesRootRevert,
 		settled,
 		release: () => {
 			if (!work.live) return;
@@ -1073,8 +1005,7 @@ function claimAdmissionWork(
  * A shared work lease, NOT a mutex held while a loop runs. Nested work gets its own
  * lease so detached compacts/runners cannot outlive admission. An inherited lease
  * only allows existing work to drain while an interrupting revert waits; it never
- * permits writes after the exclusive lease has been granted. A background subagent's
- * lease is the exception: it keeps running through a revert of its admission root.
+ * permits writes after the session’s exclusive lease has been granted.
  */
 export function withNarratorWorkAdmission<T>(
 	narratorId: string,
@@ -1082,10 +1013,8 @@ export function withNarratorWorkAdmission<T>(
 	until?: (result: T) => Promise<unknown> | undefined,
 ): Promise<T> {
 	const inherited = admissionContext.getStore()?.work.get(narratorId);
-	const enter = (rootId: string, survivesRootRevert: boolean): Promise<T> => {
-		// Publishing into the root uses the child's lease object (stored under both
-		// ids) but must not inherit the child's exemption.
-		const survives = survivesRootRevert && narratorId !== rootId;
+	const enter = (rootId: string): Promise<T> => {
+		const ownLease = inherited?.live && inherited.narratorId === narratorId;
 		const live = [...(admissionContext.getStore()?.work.values() ?? [])].filter(
 			(work) => work.live,
 		);
@@ -1094,16 +1023,12 @@ export function withNarratorWorkAdmission<T>(
 				new AppError("Server is checking shutdown readiness", 503, "SERVER_SHUTTING_DOWN"),
 			);
 		}
-		// A root gate covers the whole team; a subagent gate covers only that subagent,
-		// so its parent and siblings keep running while it is reverted.
+		// A reserved root blocks new child work, but cannot abort already-admitted child sessions.
 		for (const key of new Set([rootId, narratorId])) {
 			const gate = revertAdmissions.get(key);
 			if (!gate) continue;
-			if (survives && key === rootId) continue;
-			const draining = live.some((work) =>
-				key === rootId ? work.rootId === rootId : work.narratorId === key,
-			);
-			if (!(gate.phase === "waiting" && draining)) {
+			if (key !== narratorId && ownLease) continue;
+			if (!(gate.phase === "waiting" && ownLease)) {
 				return Promise.reject(
 					new AppError(
 						"Narrator history is reserved for a file revert",
@@ -1113,13 +1038,13 @@ export function withNarratorWorkAdmission<T>(
 				);
 			}
 		}
-		const lease = claimAdmissionWork(narratorId, rootId, survives);
+		const lease = claimAdmissionWork(narratorId, rootId);
 		const parent = admissionContext.getStore();
-		const work = new Map(parent?.work);
-		work.set(narratorId, lease);
-		// The root is also covered when a child publishes a conclusion to its parent.
-		work.set(rootId, lease);
-		return admissionContext.run({ work, starts: new Map(parent?.starts) }, async () => {
+		const work = new Map([[narratorId, lease]]);
+		// Keep reentrant start mutex tokens, not another narrator's work lease. Reentry
+		// still checks the target's own gate before touching its history.
+		const starts = new Map(parent?.starts);
+		return admissionContext.run({ work, starts }, async () => {
 			try {
 				const result = await fn();
 				const terminal = until?.(result);
@@ -1132,18 +1057,9 @@ export function withNarratorWorkAdmission<T>(
 			}
 		});
 	};
-	// Preserve the synchronous handoff from a start transaction into a background loop.
-	// The background flag is read only when a root revert is already reserved; the
-	// common path stays a single root lookup.
-	return inherited?.live
-		? enter(inherited.rootId, inherited.survivesRootRevert)
-		: resolveNarratorAdmissionRoot(narratorId).then(async (rootId) => {
-				const survives =
-					narratorId !== rootId &&
-					revertAdmissions.has(rootId) &&
-					(await narratorIsBackground(narratorId));
-				return enter(rootId, survives);
-			});
+	return inherited?.live && inherited.narratorId === narratorId
+		? enter(inherited.rootId)
+		: resolveNarratorAdmissionRoot(narratorId).then(enter);
 }
 
 /** Short start transaction: a pending revert also prevents NEW automatic turns. */
@@ -1154,6 +1070,8 @@ export function withNarratorStartAdmission<T>(
 	assertNarratorNotReverting(narratorId);
 	return withNarratorMutationAdmission(narratorId, async () => {
 		assertNarratorNotReverting(narratorId);
+		const rootId = admissionContext.getStore()?.work.get(narratorId)?.rootId;
+		if (rootId && rootId !== narratorId) assertNarratorNotReverting(rootId);
 		return fn();
 	});
 }
@@ -1213,7 +1131,7 @@ export async function withIdleNarratorCleanupAdmission<T>(
 	fn: () => Promise<T>,
 ): Promise<T | null> {
 	const ids = [...new Set(narratorIds)];
-	if (ids.some((id) => hasNarratorAdmissionWork(id) || revertAdmissions.has(id))) return null;
+	if (ids.some((id) => admissionWorkFor(id).length || revertAdmissions.has(id))) return null;
 	const gates = ids.map((id) => {
 		const gate = { phase: "held" as const };
 		revertAdmissions.set(id, gate);
@@ -1228,40 +1146,16 @@ export async function withIdleNarratorCleanupAdmission<T>(
 	}
 }
 
-/**
- * Includes startup and COMPLETE finalization, but does not make a background child's
- * parent busy. For a primary this is its whole team; for a subagent, only its own work.
- */
+/** Whether this session itself still owns startup, execution, or finalization. */
 export function hasNarratorAdmissionWork(narratorId: string): boolean {
-	return admissionWorkFor(narratorId).length > 0;
-}
-
-/**
- * Work a revert must drain before it can hold the narrator. Background-subagent
- * leases are marked and stay out of this set so the root revert does not wait
- * for them or cancel them.
- */
-export function hasRevertBlockingAdmissionWork(narratorId: string): boolean {
-	return admissionWorkFor(narratorId).some((work) => !work.survivesRootRevert);
-}
-
-/** Mark live background-subagent leases so a revert of `revertedNarratorId` leaves them running. */
-export function retainBackgroundSubagentWork(
-	revertedNarratorId: string,
-	backgroundNarratorIds: ReadonlySet<string>,
-): void {
-	if (backgroundNarratorIds.size === 0) return;
-	for (const work of admissionWorkFor(revertedNarratorId)) {
-		if (work.narratorId !== revertedNarratorId && backgroundNarratorIds.has(work.narratorId))
-			work.survivesRootRevert = true;
-	}
+	return admissionWorkFor(narratorId).some((work) => work.narratorId === narratorId);
 }
 
 /** Diagnostics only: a preview must not report its own request as unfinished work. */
 export function hasOtherNarratorAdmissionWork(narratorId: string): boolean {
 	const current = admissionContext.getStore()?.work.get(narratorId);
 	return admissionWorkFor(narratorId).some(
-		(work) => work !== current || current?.narratorId !== narratorId,
+		(work) => work.narratorId === narratorId && work !== current,
 	);
 }
 
@@ -1281,7 +1175,11 @@ export async function waitForNarratorAdmissionWork(
 				reject(signal.reason);
 			};
 			signal.addEventListener("abort", onAbort, { once: true });
-			void Promise.all(admissionWorkFor(narratorId).map((work) => work.settled))
+			void Promise.all(
+				admissionWorkFor(narratorId)
+					.filter((work) => work.narratorId === narratorId)
+					.map((work) => work.settled),
+			)
 				.then(() => resolve())
 				.finally(() => signal.removeEventListener("abort", onAbort));
 		});
@@ -1301,11 +1199,7 @@ export function reserveNarratorRevertAdmission(
 	narratorId: string,
 	rootId: string = narratorId,
 ): {
-	acquire: (
-		signal: AbortSignal,
-		busy: () => boolean,
-		options?: { retainBackgroundSubagents?: boolean },
-	) => Promise<() => void>;
+	acquire: (signal: AbortSignal, busy: () => boolean) => Promise<() => void>;
 	release: () => void;
 } {
 	assertNarratorNotReverting(narratorId);
@@ -1330,13 +1224,10 @@ export function reserveNarratorRevertAdmission(
 	};
 	return {
 		release,
-		acquire: (signal, busy, options) =>
+		acquire: (signal, busy) =>
 			admissionStartLock.acquire(narratorId, async () => {
 				signal.throwIfAborted();
-				const pending = options?.retainBackgroundSubagents
-					? hasRevertBlockingAdmissionWork(narratorId)
-					: hasNarratorAdmissionWork(narratorId);
-				if (pending || busy()) {
+				if (hasNarratorAdmissionWork(narratorId) || busy()) {
 					throw new AppError("Narrator execution has not settled", 409, "NARRATOR_REVERT_BUSY");
 				}
 				gate.phase = "held";

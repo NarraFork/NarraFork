@@ -1,12 +1,8 @@
-import { afterAll, afterEach, describe, expect, mock, setSystemTime, spyOn, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { closeRuntimeTestDb, getRuntimeTestDb } from "./agent-runtime-test-database";
 
-/*
- * Interrupt, queue and control semantics of a run that delivers to a tool call (a
- * delegated session). Every behaviour here is the generic one: the queue is the one
- * mailbox, control is `controlRun`/`cancelRunsBoundTo` on the run's owner record.
- */
+/** Interrupt, queue and whole-run controls for independent delegated sessions. */
 // Bun module mocks cannot replace a DB already captured by the mailbox singleton.
 // Isolate this fixture from preceding suites that loaded the runtime against another DB.
 if (process.env.NARRAFORK_SUBAGENT_INTERRUPT_FIXTURE !== "1") {
@@ -44,17 +40,12 @@ if (process.env.NARRAFORK_SUBAGENT_INTERRUPT_FIXTURE !== "1") {
 		updateBufferedMessage,
 		updateBufferedMessageMode,
 	} = await import("../narrator-buffer");
-	const {
-		getExecutionOwner,
-		getRunControl,
-		getRunHold,
-		setRunControl,
-		setRunHold,
-		tryClaimExecution,
-	} = await import("../agent-runtime/ownership");
+	const { getExecutionOwner, getRunControl, setRunControl, tryClaimExecution } = await import(
+		"../agent-runtime/ownership"
+	);
 	type RunControl = import("../agent-runtime/ownership").RunControl;
 	type ExecutionOwner = import("../agent-runtime/ownership").ExecutionOwner;
-	const { awaitRunHold, cancelRunsBoundTo, controlRun } = await import("../agent-runtime/run");
+	const { controlRun } = await import("../agent-runtime/run");
 	const { claimInboxHead, peekInbox } = await import("../agent-runtime/inbox");
 	const session = await import("../narrator-session");
 	const {
@@ -135,10 +126,7 @@ if (process.env.NARRAFORK_SUBAGENT_INTERRUPT_FIXTURE !== "1") {
 	}
 
 	/** A run in flight on the owner record, the way `startNarratorRun` mounts it. */
-	function mountRun(
-		id: string,
-		relations: Partial<Pick<RunControl, "cancelWith" | "deliverTo" | "waiter">> = {},
-	): { owner: ExecutionOwner; run: RunControl } {
+	function mountRun(id: string): { owner: ExecutionOwner; run: RunControl } {
 		const owner = tryClaimExecution(id, "run");
 		if (!owner) throw new Error(`expected a free execution slot for ${id}`);
 		const run: RunControl = {
@@ -146,8 +134,6 @@ if (process.env.NARRAFORK_SUBAGENT_INTERRUPT_FIXTURE !== "1") {
 			cancel: new AbortController(),
 			timedOut: false,
 			terminal: new Promise(() => {}),
-			deliverTo: { narratorId: PARENT_ID, toolUseId: `tool-${id}` },
-			...relations,
 		};
 		setRunControl(owner, run);
 		return { owner, run };
@@ -170,7 +156,6 @@ if (process.env.NARRAFORK_SUBAGENT_INTERRUPT_FIXTURE !== "1") {
 		for (const id of [SUBAGENT_ID]) {
 			getExecutionOwner(id)?.release();
 			activeNarrators.delete(id);
-			setRunHold(id, undefined);
 		}
 		await clearBufferedMessages(SUBAGENT_ID);
 	});
@@ -303,9 +288,7 @@ if (process.env.NARRAFORK_SUBAGENT_INTERRUPT_FIXTURE !== "1") {
 
 		test("interrupt input cancels the current IO but never ends the turn's run or its caller", async () => {
 			const active = liveTurn();
-			const { run, owner } = mountRun(SUBAGENT_ID, {
-				cancelWith: { narratorId: PARENT_ID, toolCallId: "agent-call", attempt: 1 },
-			});
+			const { run, owner } = mountRun(SUBAGENT_ID);
 			await sendInput("urgent", "interrupt");
 			// Provider request and tool IO are cancelled through the urgent guidance signal…
 			expect(active._urgentGuidanceAbortController?.signal.aborted).toBe(true);
@@ -322,7 +305,6 @@ if (process.env.NARRAFORK_SUBAGENT_INTERRUPT_FIXTURE !== "1") {
 					}
 				).last_stop_reason,
 			).not.toBe("user_interrupt");
-			expect(getRunControl(SUBAGENT_ID)?.cancelWith?.narratorId).toBe(PARENT_ID);
 		});
 
 		test("a boundary claim waits for the interrupt; the replacement pass's guidance is never aborted", async () => {
@@ -546,171 +528,28 @@ if (process.env.NARRAFORK_SUBAGENT_INTERRUPT_FIXTURE !== "1") {
 	});
 
 	describe("run control on the owner record", () => {
-		test("Stop of a plain run ends the run; Stop of a held run ends only the turn", async () => {
+		test.each([
+			"stop",
+			"cancel",
+		] as const)("%s reaches the run and active turn without consuming the queued next input", async (kind) => {
 			const active = liveTurn();
 			const { run } = mountRun(SUBAGENT_ID);
-			setRunHold(SUBAGENT_ID, { released: false });
-			expect(await controlRun(SUBAGENT_ID, { kind: "stop" })).toBe(true);
-			expect(active.abortController.signal.aborted).toBe(true);
-			expect(run.cancel.signal.aborted).toBe(false);
-			expect(getRunHold(SUBAGENT_ID)).toBeDefined();
-
-			setRunHold(SUBAGENT_ID, undefined);
-			const next = liveTurn();
-			expect(await controlRun(SUBAGENT_ID, { kind: "stop" })).toBe(true);
-			expect(next.abortController.signal.aborted).toBe(true);
+			const queued = await pushRow("next input");
+			expect(await controlRun(SUBAGENT_ID, { kind })).toBe(true);
 			expect(run.cancel.signal.aborted).toBe(true);
+			expect(active.abortController.signal.aborted).toBe(true);
+			expect(await peekInbox(SUBAGENT_ID)).toMatchObject({
+				id: queued.id,
+				state: "queued",
+				claimToken: null,
+			});
 		});
-
-		test("Stop has nothing to stop while a held run is parked", async () => {
+		test("a stop after the finalizer claimed a run cannot turn its result into a cancellation", async () => {
 			const { run } = mountRun(SUBAGENT_ID);
-			run.wake = () => {};
-			setRunHold(SUBAGENT_ID, { released: false });
+			run.finalizing = true;
 			expect(await controlRun(SUBAGENT_ID, { kind: "stop" })).toBe(false);
 			expect(run.cancel.signal.aborted).toBe(false);
 		});
-
-		test("cancel ends the run, wakes a parked hold and reaches the turn in flight", async () => {
-			const active = liveTurn();
-			const { run } = mountRun(SUBAGENT_ID);
-			const woke: string[] = [];
-			run.wake = (reason) => woke.push(reason);
-			expect(await controlRun(SUBAGENT_ID, { kind: "cancel", reason: "test" })).toBe(true);
-			expect(run.cancel.signal.aborted).toBe(true);
-			expect(woke).toEqual(["cancel"]);
-			expect(active.abortController.signal.aborted).toBe(true);
-		});
-
-		test("a held run parks on the same owner and resumes for input, a release or its cancellation", async () => {
-			const { owner, run } = mountRun(SUBAGENT_ID);
-			const { isExecutionSuspended } = await import("../agent-runtime/ownership");
-			const updateStatus = (await import("../narrator-service")).narratorService;
-			const realUpdate = updateStatus.updateStatus.bind(updateStatus);
-			updateStatus.updateStatus = async () => ({}) as never;
-			try {
-				setRunHold(SUBAGENT_ID, { released: false });
-				for (const reason of ["input", "release", "cancel"] as const) {
-					const parked = awaitRunHold(owner, run, async () => false);
-					const deadline = Date.now() + 4_000;
-					while (!isExecutionSuspended(SUBAGENT_ID) && Date.now() < deadline) await Bun.sleep(1);
-					expect(isExecutionSuspended(SUBAGENT_ID)).toBe(true);
-					expect(getExecutionOwner(SUBAGENT_ID)).toBe(owner);
-					run.wake?.(reason);
-					expect(await parked).toBe(reason);
-					expect(isExecutionSuspended(SUBAGENT_ID)).toBe(false);
-					expect(run.wake).toBeUndefined();
-				}
-			} finally {
-				updateStatus.updateStatus = realUpdate;
-			}
-		});
-
-		test("cancelling a held run keeps its queued input: nothing is dropped or consumed", async () => {
-			const { owner, run } = mountRun(SUBAGENT_ID);
-			const service = (await import("../narrator-service")).narratorService;
-			const realUpdate = service.updateStatus.bind(service);
-			service.updateStatus = async () => ({}) as never;
-			try {
-				setRunHold(SUBAGENT_ID, { released: false });
-				const parked = awaitRunHold(owner, run, async () => false);
-				await new Promise((resolve) => setImmediate(resolve));
-				const queued = await pushRow("queued while held");
-				expect(await controlRun(SUBAGENT_ID, { kind: "cancel", reason: "user cancel" })).toBe(true);
-				expect(await parked).toBe("cancel");
-				expect(run.cancel.signal.aborted).toBe(true);
-				// The input stays queued for the session's next run, unclaimed.
-				const remaining = await getBufferedMessages(SUBAGENT_ID);
-				expect(remaining.map((message) => message.id)).toEqual([queued.id]);
-				expect(remaining[0]?.text).toBe("queued while held");
-				const head = await peekInbox(SUBAGENT_ID);
-				expect(head).toMatchObject({ id: queued.id, state: "queued" });
-				expect(head?.claimToken ?? null).toBeNull();
-			} finally {
-				service.updateStatus = realUpdate;
-			}
-		});
-
-		test("a parked hold has no time limit of its own", async () => {
-			const { owner, run } = mountRun(SUBAGENT_ID);
-			const service = (await import("../narrator-service")).narratorService;
-			const realUpdate = service.updateStatus.bind(service);
-			service.updateStatus = async () => ({}) as never;
-			try {
-				setRunHold(SUBAGENT_ID, { released: false });
-				let settled = false;
-				const parked = awaitRunHold(owner, run, async () => false).then((reason) => {
-					settled = true;
-					return reason;
-				});
-				// Hours of wall time never end a hold: only input, release or cancellation.
-				setSystemTime(Date.now() + 3 * 60 * 60 * 1000);
-				await new Promise((resolve) => setTimeout(resolve, 20));
-				expect(settled).toBe(false);
-				expect(getExecutionOwner(SUBAGENT_ID)).toBe(owner);
-				run.wake?.("release");
-				expect(await parked).toBe("release");
-			} finally {
-				setSystemTime();
-				service.updateStatus = realUpdate;
-			}
-		});
-
-		test("a run already cancelled does not park", async () => {
-			const { owner, run } = mountRun(SUBAGENT_ID);
-			const service = (await import("../narrator-service")).narratorService;
-			const realUpdate = service.updateStatus.bind(service);
-			service.updateStatus = async () => ({}) as never;
-			try {
-				run.cancel.abort("caller interrupted");
-				expect(await awaitRunHold(owner, run, async () => true)).toBe("cancel");
-			} finally {
-				service.updateStatus = realUpdate;
-			}
-		});
-
-		test("an already released hold resumes immediately and clears after terminal settlement", async () => {
-			const { owner, run } = mountRun(SUBAGENT_ID);
-			const service = (await import("../narrator-service")).narratorService;
-			const realUpdate = service.updateStatus.bind(service);
-			service.updateStatus = async () => ({}) as never;
-			const orchestrator = await import("../agent-runtime/orchestrator");
-			const pass = spyOn(orchestrator, "runAgentLoopUnlocked").mockResolvedValue({
-				started: true,
-				finalText: "released answer",
-			});
-			try {
-				const hold = { released: true };
-				setRunHold(SUBAGENT_ID, hold);
-				expect(await awaitRunHold(owner, run, async () => true)).toBe("release");
-				// Returning from the wait is not terminal persistence. Keep the hold
-				// until the common finalizer, which still guarantees eventual cleanup.
-				expect(getRunHold(SUBAGENT_ID)).toBe(hold);
-				owner.release();
-				const { startNarratorRun } = await import("../agent-runtime/run");
-				const handle = await startNarratorRun({
-					narratorId: SUBAGENT_ID,
-					locale: "en",
-					text: "",
-					principal: null,
-					binding: { principal: { userId: null } },
-					active: { narratorId: SUBAGENT_ID, locale: "en", _currentUserId: null } as ActiveNarrator,
-				});
-				expect((await handle.completion).finalText).toBe("released answer");
-				expect(getRunHold(SUBAGENT_ID)).toBeUndefined();
-			} finally {
-				pass.mockRestore();
-				service.updateStatus = realUpdate;
-			}
-		});
-
-		test("release of a running held turn is deferred to that run's terminal", async () => {
-			mountRun(SUBAGENT_ID);
-			setRunHold(SUBAGENT_ID, { released: false });
-			expect(await controlRun(SUBAGENT_ID, { kind: "release" })).toBe(true);
-			// The hold stays so the run delivers exactly once at its own end.
-			expect(getRunHold(SUBAGENT_ID)).toEqual({ released: true });
-		});
-
 		test("an old owner's release cannot clear a replacement run", () => {
 			const first = mountRun(SUBAGENT_ID);
 			expect(first.owner.release()).toBe(true);
@@ -721,77 +560,15 @@ if (process.env.NARRAFORK_SUBAGENT_INTERRUPT_FIXTURE !== "1") {
 		});
 	});
 
-	/**
-	 * Regression: stopping a caller used to interrupt every foreground subagent that
-	 * shared its `parentNarratorId`, which swept up children the user was driving
-	 * themselves from a side panel. Cancellation is now an exact registered relation:
-	 * a run is cancelled with its caller only when it registered that caller's attempt.
-	 */
-	describe("scope of caller cancellation", () => {
-		const extra = ["fanout-turn-a", "fanout-turn-b", "fanout-independent", "fanout-fork"];
-		afterEach(() => {
-			for (const id of extra) getExecutionOwner(id)?.release();
-		});
-
-		test("cancels every run registered with the caller, and only those", () => {
-			const a = mountRun("fanout-turn-a", {
-				cancelWith: { narratorId: PARENT_ID, toolCallId: "call-a", attempt: 1 },
-			});
-			const b = mountRun("fanout-turn-b", {
-				cancelWith: { narratorId: PARENT_ID, toolCallId: "call-b", attempt: 1 },
-			});
-			// Driven from its own page / detached: it registered no caller cancellation.
-			const independent = mountRun("fanout-independent");
-			// Same parent link, a primary fork: no relation either.
-			const fork = mountRun("fanout-fork", { deliverTo: undefined });
-
-			expect(cancelRunsBoundTo(PARENT_ID, "Caller interrupted")).toBe(2);
-
-			expect(a.run.cancel.signal.aborted).toBe(true);
-			expect(b.run.cancel.signal.aborted).toBe(true);
-			expect(independent.run.cancel.signal.aborted).toBe(false);
-			expect(fork.run.cancel.signal.aborted).toBe(false);
-		});
-
-		test("another caller's cancellation reaches none of them", () => {
-			const a = mountRun("fanout-turn-a", {
-				cancelWith: { narratorId: PARENT_ID, toolCallId: "call-a", attempt: 1 },
-			});
-			expect(cancelRunsBoundTo("fanout-foreign-parent", "Caller interrupted")).toBe(0);
-			expect(a.run.cancel.signal.aborted).toBe(false);
-		});
-
-		test("a caller with no running bound attempts cancels nothing", () => {
-			mountRun("fanout-independent");
-			expect(cancelRunsBoundTo(PARENT_ID, "Caller interrupted")).toBe(0);
-		});
-
-		test("cancelling a parked, held bound run wakes it to end", () => {
-			const a = mountRun("fanout-turn-a", {
-				cancelWith: { narratorId: PARENT_ID, toolCallId: "call-a", attempt: 1 },
-			});
-			const woke: string[] = [];
-			a.run.wake = (reason) => woke.push(reason);
-			expect(cancelRunsBoundTo(PARENT_ID, "Caller interrupted")).toBe(1);
-			expect(woke).toEqual(["cancel"]);
-		});
-
-		test("interrupting the caller session cancels exactly its bound runs", async () => {
-			liveTurn(PARENT_ID);
-			const a = mountRun("fanout-turn-a", {
-				cancelWith: { narratorId: PARENT_ID, toolCallId: "call-a", attempt: 1 },
-			});
-			const independent = mountRun("fanout-independent");
-			try {
-				expect(session.interruptNarrator(PARENT_ID)).toBe(true);
-				const deadline = Date.now() + 2_000;
-				while (!a.run.cancel.signal.aborted && Date.now() < deadline)
-					await new Promise((resolve) => setTimeout(resolve, 2));
-				expect(a.run.cancel.signal.aborted).toBe(true);
-				expect(independent.run.cancel.signal.aborted).toBe(false);
-			} finally {
-				activeNarrators.delete(PARENT_ID);
-			}
-		});
+	test("stopping the primary parent does not abort an independent child run", async () => {
+		const parent = liveTurn(PARENT_ID);
+		const { run } = mountRun(SUBAGENT_ID);
+		try {
+			expect(session.interruptNarrator(PARENT_ID)).toBe(true);
+			expect(parent.abortController.signal.aborted).toBe(true);
+			expect(run.cancel.signal.aborted).toBe(false);
+		} finally {
+			activeNarrators.delete(PARENT_ID);
+		}
 	});
 }

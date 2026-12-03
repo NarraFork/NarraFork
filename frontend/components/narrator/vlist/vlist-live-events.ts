@@ -35,7 +35,6 @@ import {
 	type LivePatch,
 	patchReflection,
 	patchSendDeliveryTargets,
-	patchSubagentTakeover,
 	patchToolCallFields,
 	type SubagentActivityUpdate,
 } from "./vlist-live-patch";
@@ -189,32 +188,6 @@ export function awaitAgentResolvedPatch(opts: {
 }
 
 /**
- * `subagent_takeover_changed` → the card says the user is driving its child.
- *
- * HEIGHT-NEUTRAL (the badge joins the card's fixed header/badge row) but,
- * unlike `awaitAgentResolvedPatch` above, the value is PAINTED — so it needs a
- * component in `extractDataRevision` / `subagentRevision`. That is not optional
- * insurance here: nothing else in the cache key can move, because the whole
- * point is that the call is STILL `running` while a person drives the child by
- * hand. Without the revision the rebuild would serve the pre-takeover payload
- * and the header would stay silent about why the session stopped.
- *
- * Written on the block (never into `_metadata`): `classifyAwait` turns metadata
- * into extra detail rows, which would grow every Await card.
- *
- * ⚠️ Delegates to `patchSubagentTakeover` rather than writing `_takenOver` alone.
- * The badge is an OR over the block flag AND `_subagentActivity.takenOver`, and
- * only the block flag is in this frame — see that function for why a
- * single-field write cannot turn the badge OFF.
- *
- * `status` is deliberately absent: a takeover says nothing about the tool's
- * lifecycle, and writing one would let a replayed frame regress a finished card.
- */
-export function subagentTakeoverPatch(opts: { toolUseId: string; takenOver: boolean }): LivePatch {
-	return (messages) => patchSubagentTakeover(messages, opts.toolUseId, opts.takenOver);
-}
-
-/**
  * `permission_request` → the card is waiting on the user.
  * Mirrors useNarratorChunksWS.ts:1608-1616.
  */
@@ -275,51 +248,26 @@ export function backgroundTaskPatch(opts: {
 	status: "success" | "fail" | "cancelled";
 	text: string;
 }): LivePatch {
-	return (messages) =>
-		patchToolCallFields(messages, opts.toolUseId, {
-			status: opts.status,
-			outputJson: [{ type: "text", text: opts.text }],
-			...(opts.status === "fail" ? { errorMessage: opts.text } : {}),
-		});
-}
-
-/**
- * `subagent_conclusion_updated` → the parent Agent/Task card's own result.
- * Mirrors useNarratorChunksWS.ts:1591-1605.
- */
-export function subagentConclusionPatch(opts: {
-	toolUseId: string;
-	subagentNarratorId?: string;
-	output: unknown;
-	hasError: boolean;
-	completedAt?: string | number;
-	durationMs?: number;
-}): LivePatch {
 	return (messages) => {
-		let changed = false;
-		const next = messages.map((message) => {
-			if (opts.subagentNarratorId) {
-				const block = messageBody(message).find(
-					(entry) => entry.type === "tool_use" && entry.id === opts.toolUseId,
-				);
-				const call = message.toolCalls?.find((entry) => entry.toolUseId === opts.toolUseId);
-				const owner =
-					block?._subagentActivity?.subagentNarratorId ??
-					call?._subagentActivity?.subagentNarratorId;
-				// Unknown ownership waits for the identity/checkpoint channel; a result
-				// from an older child must never finish its replacement's card.
-				if (owner !== opts.subagentNarratorId) return message;
-			}
-			const result = patchToolCallFields([message], opts.toolUseId, {
-				outputJson: opts.output,
-				status: opts.hasError ? "fail" : "success",
-				...(opts.completedAt != null ? { completedAt: opts.completedAt } : {}),
-				...(opts.durationMs != null ? { durationMs: opts.durationMs } : {}),
+		// Legacy background-agent notifications can still be replayed. They are
+		// not the result of the launch tool and must not overwrite its receipt.
+		let updated: (typeof messages)[number][] | undefined;
+		for (const [index, row] of messages.entries()) {
+			const block = messageBody(row).find((b) => b.type === "tool_use" && b.id === opts.toolUseId);
+			const name =
+				block?.name ?? row.toolCalls?.find((c) => c.toolUseId === opts.toolUseId)?.toolName;
+			if (!name || name === "Agent" || name === "Task") continue;
+			const result = patchToolCallFields([row], opts.toolUseId, {
+				status: opts.status,
+				outputJson: [{ type: "text", text: opts.text }],
+				...(opts.status === "fail" ? { errorMessage: opts.text } : {}),
 			});
-			changed ||= result.changed;
-			return result.messages[0];
-		});
-		return { messages: changed ? next : messages, changed };
+			if (result.changed && result.messages[0]) {
+				updated ??= [...messages];
+				updated[index] = result.messages[0];
+			}
+		}
+		return { messages: updated ?? messages, changed: !!updated };
 	};
 }
 

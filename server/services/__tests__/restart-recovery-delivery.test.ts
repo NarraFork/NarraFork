@@ -1,13 +1,4 @@
-/**
- * Standalone restart recovery of a delegated run must keep delivering when that run is the
- * session's live background task.
- *
- * Recovery suppresses delivery so a caller's tool card is never written twice. A background task
- * projection is different: its row IS the destination, and only a delivered terminal settles it —
- * the narrator's background status, the task row and the parent's notice. Suppressing delivery
- * there left the row `running` forever with no reservation left to commit a terminal.
- */
-
+/** Restart admission belongs to the saved session/run, never its historic result destination. */
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { cleanDb } from "../../../tests/setup";
 import { backgroundTasks, narrators } from "../../db/schema";
@@ -20,28 +11,15 @@ afterAll(() => fixture.close());
 const realDbModule = { ...(await import("../../db")) };
 mock.module("../../db", () => ({ ...realDbModule, db, sqlite }));
 
-const resumed: Array<{ narratorId: string; deliver: unknown }> = [];
 const realNarratorSession = { ...(await import("../narrator-session")) };
-mock.module("../narrator-session", () => ({
-	...realNarratorSession,
-	continueNarrator: async (
-		narratorId: string,
-		_locale: unknown,
-		_reply: unknown,
-		_user: unknown,
-		run?: { deliver?: boolean },
-	) => {
-		resumed.push({ narratorId, deliver: run?.deliver });
-		return { ok: true };
-	},
+const resumed = mock(async (..._args: Parameters<typeof realNarratorSession.continueNarrator>) => ({
+	ok: true,
 }));
-// The fixture's worker returns the raw registration column as text, which the real accessor
-// rejects; this test only needs the destination, so supply it directly.
-const realRuntimeSource = { ...(await import("../../lib/runtime-source")) };
-mock.module("../../lib/runtime-source", () => ({
-	...realRuntimeSource,
-	runDeliverToOf: () => ({ narratorId: PARENT, toolUseId: "tool-use-1", viaTask: true }),
-}));
+mock.module("../narrator-session", () => ({ ...realNarratorSession, continueNarrator: resumed }));
+afterAll(() => {
+	mock.module("../narrator-session", () => realNarratorSession);
+	mock.module("../../db", () => realDbModule);
+});
 
 const PARENT = "recovery-parent";
 const CHILD = "recovery-child";
@@ -100,41 +78,44 @@ async function recover(): Promise<void> {
 		pendingNarratorIds: [CHILD],
 		logicalRuns: [{ narratorId: CHILD, logicalRunId: RUN }],
 	};
-	registerRecoverySource(source);
-	await restoreCarriedOrdinaryTargets(source, new Set());
+	const recovery = registerRecoverySource(source);
+	try {
+		await restoreCarriedOrdinaryTargets(source, new Set());
+	} finally {
+		recovery.retire();
+	}
 }
 
 beforeEach(() => {
 	cleanDb(sqlite);
-	resumed.length = 0;
+	resumed.mockClear();
 });
 
 afterEach(() => {
 	cleanDb(sqlite);
 });
 
-describe("recovery of a run projected as a background task", () => {
-	test("keeps delivery so the projection can settle", async () => {
-		await seed();
-
+describe("ordinary restart of an independent session", () => {
+	test.each([
+		["a legacy task for this run", { taskRunId: RUN }],
+		["no task", { withTask: false }],
+		["a task for a different run", { taskRunId: "another-run" }],
+	] as const)("%s never redirects the resumed run to its caller", async (_label, options) => {
+		await seed(options);
 		await recover();
-
-		expect(resumed).toEqual([{ narratorId: CHILD, deliver: true }]);
-	});
-
-	test("suppresses delivery for a run that owns no background task", async () => {
-		await seed({ withTask: false });
-
-		await recover();
-
-		expect(resumed).toEqual([{ narratorId: CHILD, deliver: false }]);
-	});
-
-	test("suppresses delivery when the running task belongs to another run", async () => {
-		await seed({ taskRunId: "another-run" });
-
-		await recover();
-
-		expect(resumed).toEqual([{ narratorId: CHILD, deliver: false }]);
+		expect(resumed.mock.calls).toEqual([
+			[
+				CHILD,
+				"en",
+				false,
+				undefined,
+				{
+					resumeRunId: RUN,
+					recovered: true,
+					recoveryObservation: expect.objectContaining({ id: CHILD, logicalRunId: RUN }),
+				},
+				undefined,
+			],
+		]);
 	});
 });

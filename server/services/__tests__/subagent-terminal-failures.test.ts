@@ -62,6 +62,7 @@ async function runPayment(
 		variant: "primary",
 		traits: ["standalone"],
 		model: "paymenttest:claude-sonnet-4",
+		cwd: process.env.HOME,
 		autoContinuationOverride: "off",
 		createdAt: now,
 		updatedAt: now,
@@ -84,7 +85,6 @@ async function runPayment(
 			locale: "en",
 			text: "finish work",
 			principal: null,
-			foreground: true,
 		});
 		const result = await run.terminal;
 		expect(provider).toHaveBeenCalledTimes(
@@ -126,7 +126,7 @@ describe("common payment-required recovery", () => {
 	});
 });
 
-test("ordinary run without deliverTo keeps the quota recovery JSON after terminal settlement", async () => {
+test("ordinary run keeps its quota recovery JSON after terminal settlement", async () => {
 	const quotaResetAt = Date.now() + 86_400_000;
 	const { row, result } = await runPayment({
 		hasError: true,

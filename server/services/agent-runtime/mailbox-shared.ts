@@ -15,7 +15,20 @@ import { generateId } from "../../lib/id";
 import { MAILBOX_LIMITS as L } from "./limits";
 import type { MailboxInput } from "./mailbox-types";
 
+/** Rolls back any speculative mailbox insert and returns the original receipt to Send. */
+export class TaskAlreadyResolved extends Error {
+	constructor(readonly receiptMessageId: string) {
+		super(`Task already resolved; original receipt: ${receiptMessageId}`);
+	}
+}
+
+export function assertOpenMessageTask(row: { receiptInboxId: string | null } | undefined): void {
+	if (!row) throw new Error("Task not found for this recipient and sender");
+	if (row.receiptInboxId) throw new TaskAlreadyResolved(row.receiptInboxId);
+}
+
 /** Durable cancellation disposition shared by both adapters and the history consumer. */
+export const RETIRED_AGENT_NOTICE_REASON = "Agent results stay in the child session";
 export const AWAITED_TERMINAL_CONSUMED_REASON = "Terminal result consumed by Await";
 
 /** Only Await's revoked task notice is a benign projection skip; ordinary claim errors

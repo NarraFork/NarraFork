@@ -1,7 +1,10 @@
 import { ERROR_CATALOG } from "@shared/error-catalog";
 import { HUMAN_ATTENTION_CHANGED_WS_TYPE } from "@shared/human-attention";
 import type { CatchUpCursor } from "@shared/narrator-catch-up";
-import { NOTIFICATION_CENTER_CHANGED_WS_TYPE } from "@shared/notification-center";
+import {
+	NOTIFICATION_CENTER_CHANGED_WS_TYPE,
+	type NotificationKind,
+} from "@shared/notification-center";
 import {
 	TEXT_DOCUMENT_PACKET_BYTES,
 	TEXT_DOCUMENT_PAGE_CHARS,
@@ -52,7 +55,7 @@ import type {
 import { resolveCommand } from "../services/command-service";
 import { editorFileSubscriptions } from "../services/editor-file-subscription";
 import { canReadNarrator, canWriteNarrator, NARRATOR_ACL_COLUMNS } from "../services/narrator-acl";
-import { getStreamingSnapshot, getSubagentOutputCounts } from "../services/narrator-event-handler";
+import { getStreamingSnapshot } from "../services/narrator-event-handler";
 import {
 	handleBlockAllSkillsCommand,
 	handleBlockSkillCommand,
@@ -1458,7 +1461,6 @@ function sendStreamingSnapshot(ws: NarratorWS, narratorIds: string[], requestId?
 						provider: snap?.provider,
 						streamingBlocks: snap?.streamingBlocks ?? [],
 						toolChunks: [...(snap?.toolChunks.values() ?? [])],
-						subagentOutputCounts: getSubagentOutputCounts(id),
 					},
 					requestId,
 				),
@@ -1828,7 +1830,7 @@ const notificationCenterPending = hotSafe(
 		new Map<
 			string,
 			{
-				kinds?: Set<"chat_message" | "permission_request">;
+				kinds?: Set<NotificationKind>;
 				timer?: ReturnType<typeof setTimeout>;
 			}
 		>(),
@@ -1851,10 +1853,7 @@ function flushNotificationCenterBroadcast(userId: string): void {
 	broadcastToUser(userId, frame);
 }
 
-function scheduleNotificationCenterBroadcast(
-	userId: string,
-	kinds?: Array<"chat_message" | "permission_request">,
-): void {
+function scheduleNotificationCenterBroadcast(userId: string, kinds?: NotificationKind[]): void {
 	if (!userId) return;
 	let pending = notificationCenterPending.get(userId);
 	if (!pending) {

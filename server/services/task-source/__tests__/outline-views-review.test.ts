@@ -571,7 +571,7 @@ describe("N3: a fork copy cut at the commit limit says so (probe L)", () => {
 });
 
 describe("N5: the turn-end note is written where the run goes idle", () => {
-	test("decided after the continuation, compact restart and hold; written after the drain", () => {
+	test("decided after continuation and compact restart; written after the final drain", () => {
 		const source = readFileSync(
 			join(import.meta.dir, "../../agent-runtime/orchestrator.ts"),
 			"utf8",
@@ -579,20 +579,25 @@ describe("N5: the turn-end note is written where the run goes idle", () => {
 		const decide = source.indexOf("await decideOutlineTurnEndNote(active, {");
 		expect(decide).toBeGreaterThan(0);
 		expect(source.indexOf("await decideOutlineTurnEndNote(active, {", decide + 1)).toBe(-1);
+		let previous = 0;
 		for (const before of [
 			'const continuationPrompt = await continueForSpec("spec", runState.hadError);',
 			"shouldResumeAfterCompact(",
-			"const next = await holdAtBoundary();",
 		]) {
 			const at = source.lastIndexOf(before, decide);
-			expect(at).toBeGreaterThan(0);
+			expect(at).toBeGreaterThan(previous);
+			expect(at).toBeLessThan(decide);
+			// Either continuation resumes the run before a turn-end note is decided.
+			expect(source.slice(at, decide)).toContain("continue;");
+			previous = at;
 		}
-		// The rest of this ordering (the drain and the arbitration back to back, the note written
-		// after them) is the second round's N-R2-5, `outline-views-review-r2.test.ts`.
+		// N-R2-5 in outline-views-review-r2.test.ts also checks the drain's continue branch.
+		const drain = source.indexOf("const bgCompletionAfterIdle = await", decide);
+		const idle = source.indexOf("await narratorService.compareAndSetStatus(", drain);
 		const deliver = source.indexOf("await deliverOutlineTurnEndNote(active, turnEndNote)");
-		expect(source.lastIndexOf("const bgCompletionAfterIdle = await", deliver)).toBeGreaterThan(
-			decide,
-		);
+		expect(drain).toBeGreaterThan(decide);
+		expect(idle).toBeGreaterThan(drain);
+		expect(deliver).toBeGreaterThan(idle);
 	});
 });
 

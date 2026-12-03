@@ -437,6 +437,32 @@ describe("new center integration", () => {
 		expect(document.querySelector('[data-testid="notification-mark-all-read"]')).toBeNull();
 	});
 
+	test("subagent notices show their full addressed text before opening the linked session", async () => {
+		const body = `One explicit message\n${"A long line. ".repeat(24)}End of message.`;
+		listPayload = {
+			items: [
+				sampleItem({
+					kind: "subagent_message",
+					preview: body,
+					link: { type: "narrator", narratorId: "child" },
+				}),
+			],
+			nextCursor: null,
+			asOf: 1234,
+		};
+		unreadPayload = { ...unreadPayload, unreadActivities: 1, hasUnreadSubagentMessages: true };
+		await renderWithProviders(<NotificationBell />);
+		expect(
+			document.querySelector('[data-testid="notification-bell"]')?.getAttribute("aria-label"),
+		).toBe(navEn.notificationSubagentUnread);
+		await clickElement('[data-testid="notification-bell"]');
+		await clickElement('[data-filter="subagents"]');
+		expect(textOf('[data-testid="notification-list-item"]')).toContain(body);
+		expect(navigations).toHaveLength(0);
+		await clickElement('[data-testid="notification-list-item"]');
+		expect(JSON.stringify(navigations)).toContain("child");
+	});
+
 	test("activity empty candidate page keeps load more and requests the cursor", async () => {
 		const cursors: unknown[] = [];
 		api.listNotifications = async (params) => {

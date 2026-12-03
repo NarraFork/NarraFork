@@ -1,7 +1,9 @@
 import {
+	RUNTIME_WATCH_TARGETS,
 	runtimePolicyForContext,
 	runtimeWatchTargets,
 } from "@server/services/agent-runtime/policy";
+import { SUBAGENT_AGENT_AWAIT_FORBIDDEN_ERROR } from "@server/services/subagent-communication-policy";
 import { MAX_WATCH_PATTERN_CHARS } from "@server/services/terminal-watch-service";
 import { DEFAULT_WATCH_TIMEOUT_MS, MAX_WATCH_TIMEOUT_MS } from "@server/services/watch-observation";
 import { watchTask } from "@server/services/watch-service";
@@ -11,12 +13,8 @@ import { looseNumber, normalizeNumber } from "./number-param";
 import { watchTerminal } from "./terminal";
 
 const parameters = z.object({
-	type: z.enum(["terminal", "bash", "agent"]).describe("The kind of target to observe."),
-	id: z
-		.string()
-		.trim()
-		.min(1)
-		.describe("Terminal ID/name, owned Bash task ID/alias, or accessible agent selector."),
+	type: z.enum(RUNTIME_WATCH_TARGETS).describe("The kind of target to observe."),
+	id: z.string().trim().min(1).describe("Terminal ID/name or owned Bash task ID/alias."),
 	pattern: z
 		.string()
 		.min(1)
@@ -39,7 +37,7 @@ const parameters = z.object({
 export const watchTool: ToolDefinition = {
 	name: "Watch",
 	description:
-		"Observe a terminal, background Bash task, or agent without blocking. " +
+		"Observe a terminal or an owned background Bash task without blocking. " +
 		"Returns an observation handle immediately; end your turn or do independent work. " +
 		"A text match, completion, or deadline delivers its result through the mailbox. " +
 		"A target's ordinary completion notice fulfils all watches of that recipient/run; it is not repeated. " +
@@ -47,10 +45,12 @@ export const watchTool: ToolDefinition = {
 		"Observation handles are not watch targets: use the original target ID; inspect a handle with TeamStatus action get_task. " +
 		"Timeout ends only the observation, never the target. Stop({ type: 'bash', id: watchHandle }) cancels only the watch. " +
 		"Terminal matching uses rendered output, not command exit status; use Terminal.write.notify_on to atomically send and observe without matching the input echo. " +
-		"Agent observations follow one run; takeover or a replaced run is reported, not mistaken for a completed result. " +
 		"Timeout is in milliseconds (Terminal.write.timeout remains in seconds).",
 	parameters,
 	async execute(args, ctx): Promise<ToolResult> {
+		// Frozen tool declarations can still send the historical agent variant.
+		if (args.type === "agent")
+			return { output: SUBAGENT_AGENT_AWAIT_FORBIDDEN_ERROR, isError: true };
 		const parsed = parameters.safeParse(args);
 		if (!parsed.success)
 			return { output: `Invalid Watch parameters: ${parsed.error.message}`, isError: true };
@@ -58,12 +58,6 @@ export const watchTool: ToolDefinition = {
 		if (!runtimeWatchTargets(runtimePolicyForContext(ctx)).includes(input.type)) {
 			return {
 				output: `Watch does not permit ${input.type} observations in this session.`,
-				isError: true,
-			};
-		}
-		if (input.type === "agent" && input.pattern !== undefined) {
-			return {
-				output: "Agent watches observe completion or deadline, not output patterns.",
 				isError: true,
 			};
 		}

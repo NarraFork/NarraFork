@@ -1356,7 +1356,7 @@ async function initializeDatabaseStartup(): Promise<void> {
 				plannedUpdate.protection,
 				ordinaryRestart.protection,
 			);
-			await recoverNarrators(protection, { heldRunIds: ordinaryRestart.heldRunIds });
+			await recoverNarrators(protection);
 			return { plannedUpdate, ordinaryRestart };
 		},
 		activeDatabaseBackend === "sqlite" ? backgroundOccupancyInitializer : undefined,

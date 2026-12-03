@@ -119,8 +119,6 @@ export interface VListRenderLabels {
 		input: string;
 		output: string;
 		remote: string;
-		/** Header badge for a call blocked by a user takeover of its subagent. */
-		takenOver: string;
 		/** Header button opening the session an Await-agent call waits on. */
 		openSession: string;
 		/** `_planFile` provenance template carrying a literal `{file}` placeholder. */
@@ -193,11 +191,10 @@ export interface VListRenderLabels {
 		openSession: string;
 		prompt: string;
 		pendingTitle: string;
-		resolveOverride: string;
 		waitingBadge: string;
 		backgroundBadge: string;
-		/** "Taken over by user" badge on a card whose child the user is driving. */
-		takenOverBadge: string;
+		launchStarted: string;
+		launchFailed: string;
 		/** The row naming the outline task the agent was sent with (P2 PR 9b): `{title}`. */
 		delegatedTask: string;
 		/** A late result's badge, and its tooltip by reason. */
@@ -206,8 +203,6 @@ export interface VListRenderLabels {
 			"taken_over" | "redelegated" | "reclaimed" | "ended" | "reopened" | "gone" | "late",
 			string
 		>;
-		/** Live output counter badge: `{count}` chars written so far. */
-		liveOutputChars: string;
 		followParent: string;
 		followTooltip: string;
 		/** `{parentModel}` / `{pool}` are substituted by the card. */
@@ -503,25 +498,9 @@ export function useVListLabels(): VListLabels {
 			toolGeneric: t("toolGeneric"),
 			// ── post-error subagent recovery card ───────────────────────────────────
 			subagentRecoveryTitle: t("subagentRecoveryTitle"),
-			subagentRecoveryDescription: t("subagentRecoveryDescription", {
+			subagentRecoveryHistoryResumed: t("subagentRecoveryHistoryResumed", {
 				count: COUNT_PLACEHOLDER,
 			}),
-			subagentRecoveryToBackground: t("subagentRecoveryToBackground"),
-			subagentRecoveryResumeAndNotify: t("subagentRecoveryResumeAndNotify"),
-			subagentRecoveryResumeAndWait: t("subagentRecoveryResumeAndWait"),
-			subagentRecoveryResumeAndWatch: t("subagentRecoveryResumeAndWatch"),
-			subagentRecoveryResolvedWatch: t("subagentRecoveryResolvedWatch", {
-				count: COUNT_PLACEHOLDER,
-			}),
-			subagentRecoveryResolvedNotify: t("subagentRecoveryResolvedNotify", {
-				count: COUNT_PLACEHOLDER,
-			}),
-			subagentRecoveryResolvedWait: t("subagentRecoveryResolvedWait", {
-				count: COUNT_PLACEHOLDER,
-			}),
-			// The close button's aria-label + tooltip. Not measured, but it travels
-			// with the card payload so the render layer stays i18n-free.
-			subagentRecoveryDismiss: t("subagentRecoveryDismiss"),
 			// ── reflection notice titles (MEASURED, so they belong here) ─────────────
 			// Keys are `${kind}Reflection${Status}`, built by the adapter from
 			// reflectionTitleKeyPrefix/Suffix. The title wraps at narrow widths and
@@ -871,9 +850,6 @@ export function useVListLabels(): VListLabels {
 				input: tCommon("input"),
 				output: tCommon("output"),
 				remote: t("toolCallRemoteBadge"),
-				// The SAME key the narrator status chip uses for `taken_over`, so the
-				// blocked card and the child's own status read identically.
-				takenOver: t("subagentTakenOver"),
 				// The SAME wording the subagent card's own button uses — opening the
 				// awaited child is the same action from a different card.
 				openSession: t("openFullSubagentSession"),
@@ -974,12 +950,12 @@ export function useVListLabels(): VListLabels {
 				openSession: t("openFullSubagentSession"),
 				prompt: t("subagentPrompt"),
 				pendingTitle: t("subagentWaitingPermissionTitle"),
-				resolveOverride: t("resolveOverride"),
 				// `waitingBadge` is declared by RenderSubagent but never painted; it is
 				// filled from the same title so the bundle stays type-complete.
 				waitingBadge: t("subagentWaitingPermissionTitle"),
 				backgroundBadge: t("backgroundBadge"),
-				takenOverBadge: t("subagentTakenOver"),
+				launchStarted: t("subagentLaunchStarted"),
+				launchFailed: t("subagentLaunchFailed"),
 				delegatedTask: t("subagentDelegatedTask", { title: "{title}" }),
 				lateBadge: t("subagentLateBadge"),
 				lateReasons: {
@@ -991,9 +967,6 @@ export function useVListLabels(): VListLabels {
 					gone: t("subagentLateReason.gone"),
 					late: t("subagentLateReason.late"),
 				},
-				// Same wording as the adapter-level live counter; one locale key serves
-				// both the header badge and the folded-row summary.
-				liveOutputChars: t("liveOutputChars", { count: "{count}" }),
 				followParent: t("followParent"),
 				followTooltip: t("inheritance.followTooltip"),
 				// Placeholders stay literal so the card can substitute per-badge values.

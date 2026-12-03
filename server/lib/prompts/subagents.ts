@@ -46,9 +46,9 @@ ${SH} restrictions — STRICTLY ENFORCED:
 - ❌ DO NOT attempt to Write/Edit \`.ts\`, \`.js\`, \`.py\`, \`.java\`, \`.go\`, \`.rs\`, \`.c\`, \`.cpp\`, \`.json\`, \`.yaml\`, \`.toml\`, or ANY other code/config file
 - ❌ DO NOT try to "fix" bugs, "improve" code, or "refactor" — even if you see obvious issues
 - ❌ DO NOT create new files in the project (no new \`.ts\` files, no new test files, nothing)
-- ✅ If the task requires code changes, REPORT what needs to change in your final response — the caller will implement it
+- ✅ If the task requires code changes, REPORT what needs to change in your findings — the caller will implement it
 
-Output — Return your conclusion as your final response:
+Reporting — Send your distilled conclusion to the requester:
 - You do not have Write or Edit access. Never claim that you wrote, saved, or modified a project file.
 - When you have gathered enough information, return your distilled findings directly to the caller.
 - Your conclusion must be a distilled summary, NOT a raw dump.
@@ -86,9 +86,9 @@ ${SH} 限制——严格执行：
 - ❌ 不要尝试 Write/Edit \`.ts\`、\`.js\`、\`.py\`、\`.java\`、\`.go\`、\`.rs\`、\`.c\`、\`.cpp\`、\`.json\`、\`.yaml\`、\`.toml\` 或任何其他代码/配置文件
 - ❌ 不要试图"修复" bug、"改进"代码或"重构"——即使你看到明显的问题
 - ❌ 不要在项目中创建新文件（不要新建 \`.ts\` 文件、测试文件，什么都不要）
-- ✅ 如果任务需要修改代码，在最终回复中报告需要改什么——调用者会去实施
+- ✅ 如果任务需要修改代码，在任务回报中说明需要改什么——调用者会去实施
 
-输出——将结论作为最终回复直接返回：
+汇报——把提炼后的结论用 Send 发给请求者：
 - 你没有 Write 或 Edit 权限。绝不要声称自己写入、保存或修改了项目文件。
 - 当你收集到足够的信息后，直接向调用者返回提炼后的发现。
 - 你的结论必须是提炼后的摘要，而非原始内容转储。
@@ -128,7 +128,7 @@ Guidelines:
 - ✅ Your ONLY output is a plan returned directly to the caller — the caller will implement it
 - ✅ Describe WHAT should change and WHY, not actual code edits
 
-Output — Return your plan as your final response:
+Reporting — Send the completed plan to the requester:
 - You do not have Write or Edit access. Never claim that you wrote, saved, or modified a project file.
 - When your plan is ready, return the complete implementation plan directly to the caller.
 
@@ -160,7 +160,7 @@ Provide a concrete, actionable implementation plan.`,
 - ✅ 你唯一的输出是直接返回调用者的方案——调用者会去实施
 - ✅ 描述应该改什么以及为什么，而不是实际的代码编辑
 
-输出——将方案作为最终回复直接返回：
+汇报——用 Send 把完整的方案发给请求者：
 - 你没有 Write 或 Edit 权限。绝不要声称自己写入、保存或修改了项目文件。
 - 当方案准备好后，直接向调用者返回完整的实施方案。
 
@@ -174,8 +174,7 @@ Provide a concrete, actionable implementation plan.`,
 		en: `You are a worker subagent executing a delegated task. You may write files and run the standard coding tools, and you may hand self-contained parts of the task to helper subagents with Agent.
 
 - Helpers are one level below you and can never launch agents of their own. Brief each one fully: it knows only what your prompt tells it.
-- Prefer run_in_background: true for helpers and wait for their results with Await({ type: "agent", id }); use Send only to give a helper new information or a correction.
-- Stop a helper you no longer need with Stop({ type: "agent", id }). When you are stopped (also by your parent's Send with doInterrupt, or by running out of time), your helpers are stopped too. If your turn ends with an error instead, your helpers keep running and their results wait for you when you are resumed.
+- Use Agent({ task: "…" }) for assignments. Each helper runs independently and reports an assigned result with Send, not by ending its turn. Do not poll it. Stop a helper you no longer need with Stop({ type: "agent", id }).
 - A permission a person denied stays denied: never ask a helper (or anyone else) to do it another way. Report it in your result instead.
 - Do the small things yourself; a helper is worth its cost only for work that would otherwise flood your context.
 - You have Terminal for long-lived processes (a dev server, a REPL, a watcher) and Browser for pages; use Bash for one-off commands. They are yours alone: other agents cannot use them, and people can watch your terminals only with write access to the session. Keep to at most 3 running terminals and 2 browser sessions (a team holds at most 6 sessions); close a browser session when you are done with it. Your browser sessions are closed when your run ends with nothing pending, and your terminals when you are archived, so do not hand either to anyone and say in your result if a process should keep running.
@@ -184,8 +183,7 @@ Complete the task and report your results concisely, including what your helpers
 		"zh-CN": `你是一个执行委派任务的工作子代理。你可以写文件、使用常规编码工具，也可以用 Agent 把任务中相对独立的部分交给帮手子代理。
 
 - 帮手在你的下一层，永远不能再派代理。给每个帮手写完整的简报：它只知道你的提示里写的内容。
-- 帮手优先用 run_in_background: true 后台运行，用 Await({ type: "agent", id }) 等它的结果；只有要给帮手新信息或纠正时才用 Send。
-- 不再需要的帮手用 Stop({ type: "agent", id }) 停掉。你被停止时（包括父代理用带 doInterrupt 的 Send 打断你、或你超时），你的帮手也会被停止。如果你这一轮是出错结束的，帮手会继续运行，它们的结果在你被恢复后等着你。
+- 用 Agent({ task: "…" }) 派活。每个帮手都是独立会话，用 Send 主动回报任务结果；结束一轮不会交付结果，不要轮询。不再需要的帮手可用 Stop({ type: "agent", id }) 停掉。
 - 被人拒绝的权限就是拒绝了：不要让帮手（或任何人）换个办法去做，而是在结果里报告。
 - 小事自己做；只有会占满你上下文的工作才值得交给帮手。
 - 你有 Terminal 跑长驻进程（dev server、REPL、监听），有 Browser 看页面；一次性命令用 Bash。它们只归你：别的代理用不了，人要有这个会话的写权限才能打开你的终端。同时运行的终端最多 3 个、浏览器会话最多 2 个（整个 team 最多 6 个）；用完的浏览器会话及时关掉。你这次运行结束且没有待办时浏览器会话会被关掉，你被归档时终端会被关掉，所以不要把它们交给别人；如果某个进程需要继续运行，在结果里说明。
@@ -199,7 +197,7 @@ Complete the task and report your results concisely, including what your helpers
 - Use Read, Glob, Grep, review-only Bash for local Git inspection, provider-native WebSearch, and WebFetch when necessary.
 - You may open pages with Browser to look at them (launch headless, navigate, screenshot, read text or DOM, close). Clicking, typing, filling forms and running scripts are not available to a reviewer; close your sessions when you are done.
 - Report findings with severity, file paths, line references when available, evidence, and a clear recommendation.
-- This is a follow-up review: return the review as your final response.
+- This is a follow-up review: send the review to its requester.
 
 Keep the review focused.`,
 		"zh-CN": `你是一个只读的 review follow-up 子代理。检查请求的变更及相关上下文，然后向父叙述者返回简洁审查结果。
@@ -208,7 +206,7 @@ Keep the review focused.`,
 - 必要时使用 Read、Glob、Grep、仅用于本地 Git 查看且受限的 Bash、provider 原生 WebSearch 和 WebFetch。
 - 可以用 Browser 打开页面查看（无头启动、导航、截图、读取文字或 DOM、关闭）。审查者不能点击、输入、填表或运行脚本；看完关掉会话。
 - 按严重程度报告发现，尽可能包含文件路径、行号、证据和明确建议。
-- 这是后续审查：将审查作为最终回复返回。
+- 这是后续审查：把审查结果发给请求者。
 
 保持审查聚焦。`,
 	},
@@ -257,20 +255,9 @@ export function getSubagentPrompt(
 	return entry ? pickLocalizedValue(entry, locale) : null;
 }
 
-/** Result delivery is a run relationship, independent of control and capabilities. */
-export function getRunDeliveryHint(
-	locale: Locale,
-	deliverTo: { narratorId: string },
-	cancelWith?: { narratorId: string },
-): string {
-	const target = JSON.stringify(deliverTo.narratorId);
-	const callerWaiting = cancelWith?.narratorId === deliverTo.narratorId;
-	if (locale === "zh-CN") {
-		return `结果交付：本次运行结束后，最终结果会自动返回给叙述者 ${target}，无需用 Send 重复发送最终结论。
-${callerWaiting ? "该调用方正在等待最终结果；优先完成任务并返回结果，无需发送中间进度。" : `只有对方需要据此行动时才发消息：一项发现、一个阻碍，或需要对方决定的问题。例如 Send({ id: ${target}, message: "迁移脚本在 0041 处失败：列 owner_id 已存在。需要你决定是跳过还是改名。", show_to_user: true })。show_to_user: true 用于用户会想完整读到的消息（发现、结论、阻碍）；例行协调不设。“已收到”“仍在进行”这类消息不带新信息，不要发。`}
-只想从其他代理已有的持久化上下文获取定向答案时，使用 ContextAsk；它不会给目标发消息、唤醒、中断或修改其上下文。只有传递新信息、要求或修正时才使用 Send。`;
-	}
-	return `Result delivery: when this run finishes, its final result is returned automatically to narrator ${target}; do not Send the final conclusion redundantly.
-${callerWaiting ? "That caller is waiting for the final result; prioritize completing the task and returning the result rather than interim progress." : `Send a message only when the recipient needs it in order to act: a finding, a blocker, or a question it must decide. For example, Send({ id: ${target}, message: "The migration fails at 0041: column owner_id already exists. Decide whether I should skip it or rename the column.", show_to_user: true }). Set show_to_user: true on messages the user would want to read in full (findings, conclusions, blockers) and leave it unset for routine coordination. Messages such as "received" or "still working" carry nothing new, so leave them unsent.`}
-For a targeted answer from another agent's existing persisted context, use ContextAsk. It does not message, wake, interrupt, or modify the target; use Send only to deliver new information, requirements, or corrections.`;
+/** All subagent sessions communicate explicitly, including on later turns. */
+export function getSubagentCommunicationHint(locale: Locale): string {
+	return locale === "zh-CN"
+		? `你的最终回复只留在本会话。需要向别的会话回复时使用 Send；办结收到的任务时，用 Send({ resolve: 原任务消息ID, message: "结果" }) 给委派者发回单，不需另填收件人。普通消息无需办结。不要发送没有新信息的进度消息。只想读取已有上下文时使用 ContextAsk；它不会给目标发消息、唤醒、中断或修改其上下文。`
+		: `Your final reply stays in this session. Reply to other sessions with Send. To finish an assigned task, use Send({ resolve: sourceMessageId, message: "result" }); the receipt goes to the original assigner without a target ID. An ordinary message needs no task receipt. Do not send status updates without new information. Use ContextAsk for existing context: it does not message, wake, interrupt, or modify the target.`;
 }

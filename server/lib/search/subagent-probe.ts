@@ -1,10 +1,19 @@
 import { randomUUID } from "node:crypto";
-import { compileDelegationPolicy, resolveRuntimePolicy } from "../../services/agent-runtime/policy";
+import {
+	compileDelegationPolicy,
+	isRuntimeToolAllowed,
+	resolveRuntimePolicy,
+} from "../../services/agent-runtime/policy";
+import {
+	getDisabledToolSet,
+	resolveEffectiveSubagentModelPolicy,
+	resolveSubagentModelSelectionFromPolicy,
+} from "../narrator-custom-traits";
 import type { SearchChannelConfig } from "../settings/types";
 import type { SearchRequest } from "./types";
 
-/** A settings probe has no parent transcript, tool-call row, or business narrator. */
-export async function runSearchProbe(
+/** One bounded native-search loop, not a narrator: nothing is registered, streamed or delivered. */
+export async function runScopedSearch(
 	channel: SearchChannelConfig,
 	request: SearchRequest,
 	prompt: string,
@@ -12,8 +21,33 @@ export async function runSearchProbe(
 	const { agentLoop } = await import("../agent/loop");
 	const { resolveProviderAndModel } = await import("../agent/provider");
 	const resolved = resolveProviderAndModel(channel.model);
-	const id = `search-probe-${randomUUID()}`;
-	const allowedTools = new Set(["WebSearch", "WebFetch"]);
+	const id = `search-${randomUUID()}`;
+	// An admitted WebSearch call grants native search, not a separate WebFetch call.
+	// Only the server's authenticated settings probe has its own fetch permission.
+	const allowedTools = new Set(request.testMode ? ["WebSearch", "WebFetch"] : ["WebSearch"]);
+	let reasoningEffort = channel.reasoningEffort;
+	if (!request.testMode) {
+		if (!request.parentNarratorId) throw new Error("Search requires narrator context");
+		const { resolveNarratorCapabilities } = await import("../../services/trait-layer-service");
+		const { traits, policy } = await resolveNarratorCapabilities(
+			request.parentNarratorId,
+			request.userId ?? null,
+		);
+		if (
+			!isRuntimeToolAllowed(policy, "WebSearch") ||
+			getDisabledToolSet(traits.traits).has("WebSearch")
+		) {
+			throw new Error("WebSearch is not allowed in this session");
+		}
+		const choice = resolveSubagentModelSelectionFromPolicy({
+			policy: resolveEffectiveSubagentModelPolicy(traits.traits, "search"),
+			explicitModel: channel.model,
+			candidates: [],
+		});
+		if (!choice) throw new Error("Search model is not allowed in this session");
+		reasoningEffort = choice.poolEntry?.reasoningEffort ?? reasoningEffort;
+	}
+	request.signal?.throwIfAborted();
 	let text = "";
 	let completed = false;
 	let searched = false;
@@ -31,7 +65,7 @@ export async function runSearchProbe(
 			userId: request.userId ?? null,
 			runtimePolicy: resolveRuntimePolicy([compileDelegationPolicy({ template: "search" })]),
 			maxTurns: channel.maxTurns ?? 4,
-			reasoningEffort: channel.reasoningEffort,
+			reasoningEffort,
 			maxTransientRetries: 0,
 			allowedTools,
 			toolFilter: (tool) => allowedTools.has(tool.name),
@@ -40,7 +74,7 @@ export async function runSearchProbe(
 					? { behavior: "allow", input }
 					: {
 							behavior: "deny",
-							message: "Only web search and fetch are allowed in a search probe",
+							message: "Tool is not allowed in this search call",
 						},
 		},
 		prompt,
@@ -71,7 +105,7 @@ export async function runSearchProbe(
 			event.type === "silent_disconnect" ||
 			event.type === "output_truncated"
 		) {
-			throw new Error(`Search probe failed: ${event.type}`);
+			throw new Error(`Search failed: ${event.type}`);
 		}
 	}
 	if (request.signal?.aborted) throw request.signal.reason ?? new Error("Aborted");

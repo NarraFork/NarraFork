@@ -623,7 +623,6 @@ describe("an outline session end to end", () => {
 			text: "Write a parser",
 			locale: "en",
 			principal: owner,
-			foreground: true,
 		});
 		expect((await run.terminal).hasError).toBe(false);
 		expect(passes).toBe(2);

@@ -69,6 +69,119 @@ function renderCard(opts: { onOpenSession?: () => void; hasButton?: boolean }): 
 	);
 }
 
+it.each([
+	{
+		outputJson: {
+			_metadata: { subagentLaunch: true, subagentNarratorId: "real-child" },
+			_text: "<subagent_id>alias</subagent_id>\n\n[Child](nf-agent://open?id=real-child)",
+		},
+	},
+	{ outputJson: "<subagent_id>alias</subagent_id>\n\n[Child](nf-agent://open?id=real-child)" },
+	{ _metadata: { subagentNarratorId: "real-child" } },
+])("renders an open-session button from the launch receipt with no recent calls or conclusion", (receipt) => {
+	const [spec] = adaptSegments(
+		[
+			{
+				kind: "tool-run",
+				sourceMessages: [],
+				items: [
+					{
+						blockIndex: 0,
+						isSubagent: true,
+						tc: { toolUseId: "launch", toolName: "Agent", status: "success", ...receipt },
+					},
+				],
+			},
+		],
+		{ lod: 5 },
+	);
+	if (!spec) throw new Error("missing launch card");
+	const data = spec.data as SubagentCardData;
+	expect(data.resultBody).toBeUndefined();
+	const measured = measureSubagentCard(data, WIDTH, 5);
+	const root = parse(
+		renderToStaticMarkup(
+			<MantineProvider>
+				<RenderSubagent description="Inspect" measured={measured} onOpenSession={() => {}} />
+			</MantineProvider>,
+		),
+	);
+	expect(root.textContent).toContain("Open full session");
+	expect(root.querySelector("[data-subagent-launch-status=started]")?.textContent).toBe("Started");
+	expect(root.textContent).not.toMatch(/completed|finished/i);
+	expect(root.querySelector("button:not([disabled])")).not.toBeNull();
+	expect(root.textContent).not.toContain("nf-agent://");
+});
+
+it.each([
+	{
+		status: "fail",
+		outputJson: { _text: "Launch denied", _metadata: { subagentLaunch: true } },
+		launch: "failed",
+		body: "Launch denied",
+	},
+	{
+		status: "fail",
+		outputJson: { _text: "Recorded error", _metadata: { subagentNarratorId: "legacy" } },
+		launch: null,
+		body: "Recorded error",
+	},
+	{
+		status: "success",
+		outputJson: [{ type: "text", text: "Recorded result" }],
+		launch: null,
+		body: "Recorded result",
+	},
+])("keeps launch failure distinct from a historical terminal result ($body)", ({
+	status,
+	outputJson,
+	launch,
+	body,
+}) => {
+	const [spec] = adaptSegments(
+		[
+			{
+				kind: "tool-run",
+				sourceMessages: [],
+				items: [
+					{
+						blockIndex: 0,
+						isSubagent: true,
+						tc: { toolUseId: "agent", toolName: "Agent", status, outputJson },
+					},
+				],
+			},
+		],
+		{ lod: 5 },
+	);
+	if (!spec) throw new Error("missing agent card");
+	const data = spec.data as SubagentCardData;
+	expect(data.resultBody?.text).toBe(body);
+	const measured = measureSubagentCard(data, WIDTH, 5);
+	const root = parse(
+		renderToStaticMarkup(
+			<MantineProvider>
+				<RenderSubagent description="Inspect" status={status} measured={measured} />
+			</MantineProvider>,
+		),
+	);
+	expect(
+		root
+			.querySelector("[data-subagent-launch-status]")
+			?.getAttribute("data-subagent-launch-status") ?? null,
+	).toBe(launch);
+	if (launch) {
+		expect(root.textContent).toContain("Launch failed");
+		expect(root.textContent).not.toContain("Open full session");
+	} else {
+		expect(
+			root.querySelector(
+				status === "success" ? ".tabler-icon-circle-check" : ".tabler-icon-circle-x",
+			),
+		).not.toBeNull();
+	}
+});
+
 it("hides background protocol output without a notice row", () => {
 	const measured = measureSubagentCard(
 		{

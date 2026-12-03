@@ -1,6 +1,5 @@
 import {
 	ActionIcon,
-	Alert,
 	Badge,
 	Box,
 	Button,
@@ -77,6 +76,7 @@ import {
 	watchTargetKey,
 } from "./background-task-filter";
 import { finishedTaskEndedAt, mergeFinishedEntries } from "./background-task-finish-order";
+import { MessageTasksSection } from "./MessageTasksSection";
 import { useAskInPassingSessions } from "./useAskInPassingSessions";
 import { useBackgroundTaskList } from "./useBackgroundTaskList";
 import { WatchAttachment, WatchTaskRow, type WatchTaskRowTask } from "./WatchTaskRow";
@@ -209,7 +209,6 @@ function statusColor(status: string): string {
 		// Yellow, not the failure red: a paused transfer is intact and resumable, and
 		// colouring it like an error would push users to discard recoverable work.
 		case "paused":
-		case "taken_over":
 			return "yellow";
 		case "cancelled":
 			return "orange";
@@ -234,8 +233,6 @@ function statusLabel(
 			return t("backgroundTasks.statusCompleted");
 		case "paused":
 			return t("backgroundTasks.statusPaused");
-		case "taken_over":
-			return t("subagentTakenOver");
 		case "cancelled":
 			return t("backgroundTasks.statusCancelled");
 		case "failed":
@@ -430,10 +427,7 @@ export function BackgroundTasksPanel({
 	const subagentsCapability = useNarratorSubagentsCapability();
 	const backgroundTasksSupported = subagentsCapability.supported && subagentsCapability.background;
 	const canCreate = useNarratorWriteAccess(backgroundTasksSupported ? narratorId : "") === true;
-	const canOpenSubagentSessions = subagentsCapability.supported && subagentsCapability.detachAttach;
-	const showReattachFallback = canOpenSubagentSessions && !subagentsCapability.reattachBlocksParent;
-	const reattachFallbackReason =
-		subagentsCapability.reattachReason ?? t("backgroundTasks.reattachPartial");
+	const canOpenSubagentSessions = subagentsCapability.supported;
 
 	const { tasks, isLoading, hasNextPage, isFetchingNextPage, fetchNextPage, refresh } =
 		useBackgroundTaskList(narratorId, backgroundTasksSupported);
@@ -783,11 +777,7 @@ export function BackgroundTasksPanel({
 						}}
 					/>
 				)}
-				{showReattachFallback && (
-					<Alert color="yellow" variant="light">
-						{reattachFallbackReason}
-					</Alert>
-				)}
+				<MessageTasksSection key={narratorId} narratorId={narratorId} />
 				<Group gap={6} wrap="nowrap" data-background-task-filters>
 					<TextInput
 						size="xs"

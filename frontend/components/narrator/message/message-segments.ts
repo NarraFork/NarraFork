@@ -228,10 +228,6 @@ export function resolveAllToolCallsFromMsg(msg: NarratorMsg): ToolCallData[] {
 			// card can headline it before the tool's metadata exists.
 			// biome-ignore lint/suspicious/noExplicitAny: runtime-only fields
 			_awaitAgentTitle: block._awaitAgentTitle ?? (tc as any)?._awaitAgentTitle,
-			// Same contract: an explicit field list, so a missing entry here silently
-			// drops the takeover badge and the card goes back to looking merely busy.
-			// biome-ignore lint/suspicious/noExplicitAny: runtime-only fields
-			_takenOver: block._takenOver ?? (tc as any)?._takenOver,
 		});
 	}
 	return results;

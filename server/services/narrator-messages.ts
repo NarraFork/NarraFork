@@ -103,14 +103,11 @@ import {
 	type LoadModelHistoryOptions,
 	loadModelHistorySource,
 } from "./agent-runtime/model-history-source";
-import { isRunHeldForDisplay, listRunHolds } from "./agent-runtime/ownership";
 import {
 	AWAIT_AGENT_RESOLVED_FIELD,
 	type AwaitAgentResolution,
 	attachAwaitAgentNarratorIds,
-	attachTakenOverFlags,
 	resolveAwaitAgentIdsForToolCalls,
-	TAKEN_OVER_FIELD,
 } from "./await-agent-resolution";
 import { liveCompactProgress } from "./compact-live-state";
 import { resolveNarratorMessageOnlyRevert } from "./file-history-policy";
@@ -2523,17 +2520,6 @@ export interface SubagentActivity {
 	 */
 	fileChanges?: SubagentFileChanges;
 	/**
-	 * The child is currently TAKEN OVER by the user, so the parent's tool call is
-	 * blocked until the user stops it (the run hold in `agent-runtime/ownership.ts`).
-	 *
-	 * Carried on the activity snapshot because that snapshot is the reconnect
-	 * catch-up channel: without it a client that reconnects mid-takeover would keep
-	 * showing a plain "running" card, which is exactly the stalled-and-silent state
-	 * the flag exists to surface. Absent (rather than `false`) in the normal case so
-	 * the payload does not grow for every card.
-	 */
-	takenOver?: boolean;
-	/**
 	 * The helpers this subagent launched itself (its one nested level), so the card on the
 	 * primary's page shows them and which one waits for a person. Absent when it has none.
 	 * Height-AFFECTING on the client: the card lists these rows.
@@ -2687,14 +2673,6 @@ async function buildSubagentActivities(
 			...(fileChangesByNarrator.has(owner.subagentNarratorId)
 				? { fileChanges: fileChangesByNarrator.get(owner.subagentNarratorId) }
 				: {}),
-			// Synchronous in-memory read (no query); omitted when false so the common
-			// snapshot stays the same size it was.
-			//
-			// `…ForDisplay`, not `isTakenOver`: after the user stops a takeover on a
-			// still-working subagent the release is DEFERRED to its loop end, and the
-			// takeover set stays populated on purpose. Reading the raw set here re-lit
-			// the badge on every page load in that window.
-			...(isRunHeldForDisplay(owner.subagentNarratorId) ? { takenOver: true } : {}),
 			...(nestedByNarrator.has(owner.subagentNarratorId)
 				? { nested: nestedByNarrator.get(owner.subagentNarratorId) }
 				: {}),
@@ -3269,9 +3247,8 @@ async function buildTreeFromTopLevelRefs(
 	// A still-waiting Await knows its target only as a selector; resolve it so the
 	// row can open the child's session before the wait returns.
 	const awaitAgentIds = await resolveAwaitAgentIdsForMessages([...topMessages, ...childMessages]);
-	const result = attachTakenOverFlags(
-		await attachSendTargetDetails(attachAwaitAgentNarratorIds(enriched, awaitAgentIds)),
-		collectTakenOverToolUseIds(activities, awaitAgentIds),
+	const result = await attachSendTargetDetails(
+		attachAwaitAgentNarratorIds(enriched, awaitAgentIds),
 	);
 	assertDisplayReadActive(signal, deadlineAt);
 	const elapsedMs = Math.round(performance.now() - started);
@@ -3288,37 +3265,6 @@ async function buildTreeFromTopLevelRefs(
 			projectionMs: Math.round(performance.now() - summarizedAt),
 		});
 	return result;
-}
-
-/**
- * The tool calls on this page whose target subagent is currently taken over.
- *
- * Reuses facts ALREADY in hand — no extra query:
- *   - `activities`   → an Agent/Task/Send card's child narrator id
- *   - `awaitAgentIds`→ a running `Await({type:"agent"})`'s resolved child id
- *
- * Takeover authority is the in-memory Set (the run hold in `agent-runtime/ownership.ts`), so the
- * membership test is synchronous. A finished Await needs no flag: its output
- * already states `taken_over` in words.
- *
- * Uses the DISPLAY list, which excludes subagents whose release is merely
- * deferred to their loop end — see `isTakeoverReleasePending`.
- */
-function collectTakenOverToolUseIds(
-	activities: ReadonlyMap<string, SubagentActivity>,
-	awaitAgentIds: ReadonlyMap<string, AwaitAgentResolution>,
-): Set<string> {
-	const flagged = new Set<string>();
-	const takenOver = new Set(listRunHolds().filter(isRunHeldForDisplay));
-	if (takenOver.size === 0) return flagged;
-	for (const [toolUseId, activity] of activities) {
-		const child = activity.subagentNarratorId;
-		if (child && takenOver.has(child)) flagged.add(toolUseId);
-	}
-	for (const [toolUseId, child] of awaitAgentIds) {
-		if (takenOver.has(child.id)) flagged.add(toolUseId);
-	}
-	return flagged;
 }
 
 /**
@@ -3362,12 +3308,7 @@ async function resolveAwaitAgentIdsForMessages(
  * import cycle with `narrator-service` (importing it from a test would evaluate
  * that cycle and fail at module init).
  */
-export {
-	AWAIT_AGENT_RESOLVED_FIELD,
-	attachAwaitAgentNarratorIds,
-	attachTakenOverFlags,
-	TAKEN_OVER_FIELD,
-};
+export { AWAIT_AGENT_RESOLVED_FIELD, attachAwaitAgentNarratorIds };
 
 function toolMessageRefExists(narratorId: string | AnyColumn): SQL<boolean> {
 	// Keep the outer table qualification literal. Drizzle strips Column qualifiers
@@ -4790,17 +4731,13 @@ const narratorMessageQueriesUnlocked = {
 		]);
 		attachSubagentActivities(topMsgs, topActivities);
 		const awaitAgentIds = await resolveAwaitAgentIdsForMessages([...topMsgs, ...childMsgs]);
-		const takenOverToolUseIds = collectTakenOverToolUseIds(topActivities, awaitAgentIds);
-		const tree = attachTakenOverFlags(
-			attachAwaitAgentNarratorIds(
-				enrichToolUseBlocks(
-					filterExitPlanBeforePlanCompact(
-						truncateToolIO(buildMessageTree([...topMsgs, ...childMsgs])),
-					),
+		const tree = attachAwaitAgentNarratorIds(
+			enrichToolUseBlocks(
+				filterExitPlanBeforePlanCompact(
+					truncateToolIO(buildMessageTree([...topMsgs, ...childMsgs])),
 				),
-				awaitAgentIds,
 			),
-			takenOverToolUseIds,
+			awaitAgentIds,
 		);
 
 		const newTopToolUseIdSet = new Set(newTopToolUseIds);
@@ -4822,12 +4759,9 @@ const narratorMessageQueriesUnlocked = {
 		return {
 			topLevel: await attachSendTargetDetails(tree),
 			orphanChildren: await attachSendTargetDetails(
-				attachTakenOverFlags(
-					attachAwaitAgentNarratorIds(
-						enrichToolUseBlocks(truncateToolIO(orphanChildren)),
-						awaitAgentIds,
-					),
-					takenOverToolUseIds,
+				attachAwaitAgentNarratorIds(
+					enrichToolUseBlocks(truncateToolIO(orphanChildren)),
+					awaitAgentIds,
 				),
 			),
 			subagentActivities,

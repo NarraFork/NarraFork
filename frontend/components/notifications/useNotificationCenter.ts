@@ -120,5 +120,5 @@ export function useDeleteNotification() {
 }
 
 export function notificationFilterFromValue(value: string): NotificationCenterFilter {
-	return value === "messages" || value === "permissions" ? value : "all";
+	return value === "messages" || value === "subagents" || value === "permissions" ? value : "all";
 }

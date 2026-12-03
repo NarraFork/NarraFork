@@ -48,15 +48,9 @@ const provider = await import("../../lib/agent/provider");
 const executor = await import("../narrator-executor");
 const orchestrator = await import("../agent-runtime/orchestrator");
 const { isGitCommandToolResult, runAgentLoopUnlocked } = orchestrator;
-const {
-	tryClaimExecution,
-	getExecutionOwner,
-	getRunControl,
-	getRunHold,
-	isExecutionSuspended,
-	setRunControl,
-	setRunHold,
-} = await import("../agent-runtime/ownership");
+const { tryClaimExecution, getExecutionOwner, getRunControl, setRunControl } = await import(
+	"../agent-runtime/ownership"
+);
 type RunControl = import("../agent-runtime/ownership").RunControl;
 const { controlRun, startNarratorRun } = await import("../agent-runtime/run");
 const { activeNarrators } = await import("../narrator-session-state");
@@ -120,15 +114,13 @@ beforeEach(async () => {
 				type: id === "contract-child" ? "subagent" : "primary",
 				variant: id === "contract-child" ? "subagent:general" : "primary",
 				parentNarratorId: id === "contract-child" ? "contract-parent" : null,
-				// The delegated run delivers to its Agent call: registered, as startRun does.
+				// Old transcripts can remain mounted without granting a live delivery relationship.
 				runtimeRegistrationJson:
 					id === "contract-child"
 						? {
 								version: 1,
-								run: {
-									logicalRunId: "contract-run",
-									deliverTo: { narratorId: "contract-parent", toolUseId: "origin-agent" },
-								},
+								historyPlacement: { toolUseId: "origin-agent" },
+								controller: { narratorId: "contract-parent", actions: ["steer"] },
 							}
 						: null,
 				traits: id === "contract-child" ? childCeiling : [],
@@ -183,14 +175,11 @@ function active(id: string): ActiveNarrator {
 	};
 }
 /**
- * Two shapes, one runtime: an ordinary session, and the same kind of session whose run
- * delivers its result to a tool call (the registration seeded above). Nothing else
- * distinguishes them; `kind` only names the fixture row.
+ * Primary and subagent runs share execution semantics. Only historical rows may carry placement.
  */
 type Shape = {
 	kind: "primary" | "subagent";
 	executionSegmentId?: string;
-	parentNarratorId?: string;
 	parentToolUseId?: string;
 };
 const profiles: Shape[] = [
@@ -198,7 +187,6 @@ const profiles: Shape[] = [
 	{
 		kind: "subagent",
 		executionSegmentId: "profile-child-run-segment",
-		parentNarratorId: "contract-parent",
 		parentToolUseId: "origin-agent",
 	},
 ];
@@ -217,14 +205,6 @@ function fixture(
 		cancel: new AbortController(),
 		timedOut: false,
 		terminal: new Promise(() => {}),
-		...(profile.parentNarratorId && profile.parentToolUseId
-			? {
-					deliverTo: {
-						narratorId: profile.parentNarratorId,
-						toolUseId: profile.parentToolUseId,
-					},
-				}
-			: {}),
 		executionSegmentId: profile.executionSegmentId,
 	};
 	setRunControl(owner, runControl);
@@ -831,18 +811,10 @@ describe("outline task leases", () => {
 			const end = await endOf([finished, finished], {
 				by: "system",
 				during: async (h) => {
-					setRunHold(h.session.narratorId, { released: false });
-					const deadline = Date.now() + 3_000;
-					while (!h.runControl.wake) {
-						if (Date.now() > deadline) throw new Error("Held run never parked");
-						await new Promise((resolve) => setTimeout(resolve, 2));
-					}
 					const { enqueueBufferedMessage } = await import("../narrator-buffer");
 					expect((await enqueueBufferedMessage(h.session.narratorId, "one more thing")).ok).toBe(
 						true,
 					);
-					setRunHold(h.session.narratorId, { released: true });
-					h.runControl.wake?.("input");
 				},
 			});
 			expect(end).toMatchObject({ natural: false, person: true });
@@ -1018,48 +990,6 @@ describe("outline task leases", () => {
 				activeNarrators.delete(asking.narratorId);
 				activeNarrators.delete(parent.narratorId);
 			}
-		});
-
-		test("the next pass of a run that waited (`prepareQueuedRunInput`): a wake delivered is the system's, a person's queued message theirs", async () => {
-			const session = await import("../narrator-session");
-			const h = fixture(profiles[0], []);
-			// Read afresh each time (a set value would narrow the property's type).
-			const initiatedBy = (): string | undefined => h.session._runInitiatedBy;
-			// A pass before left its own word behind: the next pass never inherits it.
-			h.session._runInitiatedBy = "person";
-			h.session._runForTaskId = "task-1";
-			expect(await session.prepareQueuedRunInput(h.session, h.owner, h.runControl)).toBe(undefined);
-			expect(h.session._runInitiatedBy).toBeUndefined();
-			expect(h.session._runForTaskId).toBeUndefined();
-
-			const drain = spyOn(session, "drainAndPersistPendingInjections").mockResolvedValue(
-				"an agent's message",
-			);
-			try {
-				expect(await session.prepareQueuedRunInput(h.session, h.owner, h.runControl)).toEqual({
-					text: "",
-				});
-				expect(initiatedBy()).toBe("system");
-				// A person's answer among what was delivered (the drain marks it): the person's.
-				drain.mockImplementation(async (target) => {
-					target._runPersonActed = true;
-					return "a person's answer";
-				});
-				expect(await session.prepareQueuedRunInput(h.session, h.owner, h.runControl)).toEqual({
-					text: "",
-				});
-				expect(initiatedBy()).toBe("person");
-			} finally {
-				drain.mockRestore();
-			}
-
-			const { enqueueBufferedMessage } = await import("../narrator-buffer");
-			expect((await enqueueBufferedMessage(h.session.narratorId, "one more thing")).ok).toBe(true);
-			h.session._runInitiatedBy = "system";
-			const input = await session.prepareQueuedRunInput(h.session, h.owner, h.runControl);
-			expect(input).toMatchObject({ text: expect.stringContaining("one more thing") });
-			expect(initiatedBy()).toBe("person");
-			h.session._runInitiatedBy = undefined;
 		});
 	});
 });
@@ -1327,7 +1257,6 @@ describe("native media input transitions follow the unified run control", () => 
 				locale: "en",
 				text: "original task",
 				principal: "principal-a",
-				deliver: false,
 			});
 			await started.promise;
 			// The low-level pass is scripted; reproduce the executor's working status.
@@ -1407,7 +1336,6 @@ describe("native media input transitions follow the unified run control", () => 
 			locale: "en",
 			text: "original task",
 			principal: "principal-a",
-			deliver: false,
 		});
 		await started.promise;
 		const owner = getExecutionOwner(source.narratorId);
@@ -1629,7 +1557,6 @@ describe("native media input transitions follow the unified run control", () => 
 				principal: "principal-a",
 				media: refs,
 				active: session,
-				deliver: false,
 			});
 			expect(handle.started).toBe(true);
 			expect((await handle.completion).hasError).toBe(false);
@@ -1811,7 +1738,7 @@ describe("real shared orchestrator profile contract", () => {
 		const pass = spyOn(executor, "executeAgentLoop").mockImplementation(async (options) => {
 			systemPrompt = options.config.systemPrompt ?? "";
 			expect(systemPrompt).toContain(summary);
-			// A run that delivers to a call gets a file-change segment of its own.
+			// A child with a controller and historical origin keeps its file-change segment.
 			expect(options.config.executionSegmentId).toBeString();
 			await options.config.onToolsCharacters?.(456);
 			return finished;
@@ -1821,7 +1748,6 @@ describe("real shared orchestrator profile contract", () => {
 			locale: "en",
 			text: "entry input",
 			principal: null,
-			deliver: false,
 		});
 		const result = await handle.terminal;
 		expect(result.hasError).toBe(false);
@@ -1961,8 +1887,7 @@ describe("real shared orchestrator profile contract", () => {
 			expect(h.calls[0].config.model).toBe(MODEL);
 			expect(h.calls[0].eventContext).toMatchObject({
 				narratorId: h.session.narratorId,
-				broadcastTargetId: profile.kind === "primary" ? h.session.narratorId : "contract-parent",
-				parentToolUseId: profile.kind === "primary" ? undefined : "origin-agent",
+				broadcastTargetId: h.session.narratorId,
 			});
 		});
 
@@ -2106,26 +2031,22 @@ describe("real shared orchestrator profile contract", () => {
 					paymentRequired: { message: "fixture balance exhausted", resumeAction: "retry" },
 				},
 			]);
+			const localEvents: unknown[] = [];
+			h.session.events.on("event", (event) => localEvents.push(event));
 			const result = await h.run();
 			expect(result).toMatchObject({ started: true, hasError: true });
 			expect(h.calls).toHaveLength(1);
 			expect(result.lastPass?.paymentRequired?.message).toBe("fixture balance exhausted");
-			// Both producers must agree: the orchestrator's own dual broadcast (this
-			// branch) and the event-handler projection. A child's shortfall reaches the
-			// parent page only as a tagged frame, so the parent never opens its own dialog.
-			const frames = broadcast.mock.calls
-				.filter(([, event]) => (event as { type?: string }).type === "payment_required")
-				.map(([target, event]) => [target, event as { isSubagent?: boolean }] as const);
-			if (profile.kind === "subagent") {
-				const toParent = frames.filter(([target]) => target === "contract-parent");
-				expect(toParent.length).toBeGreaterThan(0);
-				expect(toParent.every(([, frame]) => frame.isSubagent === true)).toBe(true);
-				const toSelf = frames.filter(([target]) => target === h.session.narratorId);
-				expect(toSelf.length).toBeGreaterThan(0);
-				expect(toSelf.every(([, frame]) => !("isSubagent" in frame))).toBe(true);
-			} else {
-				expect(frames.every(([, frame]) => !("isSubagent" in frame))).toBe(true);
-			}
+			// Payment errors belong to this session, never its controller.
+			expect(localEvents).toContainEqual({
+				type: "payment_required",
+				data: result.lastPass?.paymentRequired,
+			});
+			expect(
+				broadcast.mock.calls.filter(
+					([id, event]) => id !== h.session.narratorId && event.type === "payment_required",
+				),
+			).toHaveLength(0);
 			broadcast.mockRestore();
 		});
 
@@ -2300,7 +2221,7 @@ describe("real shared orchestrator profile contract", () => {
 			});
 		});
 
-		test(`${profile.kind}: actual after-tools materialization remains unadopted until its request callback`, async () => {
+		test(`${profile.kind}: an old automatic agent result never enters the model at a tool boundary`, async () => {
 			const h = fixture(profile, [
 				async (options) => {
 					const store = createPublicationOutbox(db);
@@ -2334,13 +2255,10 @@ describe("real shared orchestrator profile contract", () => {
 					expect(typeof injection).toBe("object");
 					if (!injection || typeof injection === "string")
 						throw new Error("Missing adoption packet");
-					expect(injection.text).toContain("after-tools ready");
-					const before = db.select().from(narratorBufferedMessages).get();
-					expect(before).toMatchObject({ state: "materialized", adoptedAt: null });
-					expect(injection.onConsumed).toBeFunction();
-					await injection.onConsumed?.();
-					await new Promise<void>((resolve) => setImmediate(resolve));
-					expect(db.select().from(narratorBufferedMessages).get()?.adoptedAt).toBeString();
+					expect(injection.text).not.toContain("after-tools ready");
+					expect(db.select().from(narratorBufferedMessages).all()).toEqual([
+						expect.objectContaining({ state: "cancelled", text: "" }),
+					]);
 					return finished;
 				},
 			]);
@@ -2391,7 +2309,7 @@ describe("real shared orchestrator profile contract", () => {
 						.get();
 					expect(message).toMatchObject({
 						createdBy: scenario.recipient,
-						parentToolUseId: "origin-agent",
+						parentToolUseId: null,
 					});
 					return finished;
 				},
@@ -2403,7 +2321,7 @@ describe("real shared orchestrator profile contract", () => {
 		});
 	}
 
-	test("same-principal child Send input can adopt after tools with real dual placement and no new pass", async () => {
+	test("same-principal child Send input can adopt after tools in its own transcript and no new pass", async () => {
 		const ws = await import("../../websocket/narrator-ws");
 		const broadcast = spyOn(ws, "broadcastToNarrator").mockImplementation(() => {});
 		const text = "same principal after-tools input";
@@ -2477,11 +2395,9 @@ describe("real shared orchestrator profile contract", () => {
 					.from(narratorMessages)
 					.where(eq(narratorMessages.id, row?.recipientMessageId ?? ""))
 					.get();
-				// The Send author is the message's attribution; placement follows the run.
+				// Send preserves its author and creates a row only in the recipient’s transcript.
 				expect(message?.contentText).toContain(text);
-				expect(message).toMatchObject({ parentToolUseId: "origin-agent" });
-				// One adopted agent message, projected to both audiences (the session's own
-				// page and the destination's tool card) by the one injection writer.
+				expect(message?.parentToolUseId).toBeNull();
 				const projected = broadcast.mock.calls.filter(
 					([, event]) =>
 						(event.type === "message" || event.type === "user_message") &&
@@ -2490,7 +2406,7 @@ describe("real shared orchestrator profile contract", () => {
 						"id" in event.message &&
 						event.message.id === message?.id,
 				);
-				expect(projected.map(([id]) => id)).toEqual(["contract-parent", "contract-child"]);
+				expect(projected.map(([id]) => id)).toEqual(["contract-child"]);
 				await packet.onConsumed?.();
 				await new Promise<void>((resolve) => setImmediate(resolve));
 				expect(
@@ -2559,7 +2475,7 @@ describe("real shared orchestrator profile contract", () => {
 		}
 	});
 
-	test("child stream reaches both audiences through the real event handler with different origin projection", async () => {
+	test("child stream reaches only its own audience even with a historical mount", async () => {
 		const ws = await import("../../websocket/narrator-ws");
 		const { processEvent } = await import("../narrator-event-handler");
 		const broadcast = spyOn(ws, "broadcastToNarrator").mockImplementation(() => {});
@@ -2581,19 +2497,10 @@ describe("real shared orchestrator profile contract", () => {
 		]);
 		expect((await h.run()).hasError).toBe(false);
 		const stream = broadcast.mock.calls.filter(([, message]) => message.type === "stream_event");
-		expect(stream).toHaveLength(2);
-		expect(stream[0]).toEqual([
-			"contract-parent",
-			expect.objectContaining({
-				event: expect.objectContaining({
-					subagentToolUseId: "origin-agent",
-					subagentNarratorId: "contract-child",
-				}),
-			}),
-		]);
-		expect(stream[1][0]).toBe("contract-child");
-		expect(stream[1][1]).toMatchObject({ event: { delta: { text: "child output" } } });
-		expect(JSON.stringify(stream[1][1])).not.toContain("subagentToolUseId");
+		expect(stream).toHaveLength(1);
+		expect(stream[0][0]).toBe("contract-child");
+		expect(stream[0][1]).toMatchObject({ event: { delta: { text: "child output" } } });
+		expect(JSON.stringify(stream[0][1])).not.toContain("subagentToolUseId");
 	});
 
 	test("child doing Spec work exhausts the real per-run continuation budget without changing task status", async () => {
@@ -2622,159 +2529,14 @@ describe("real shared orchestrator profile contract", () => {
 		const result = await h.run();
 		expect(result.hasError).toBe(false);
 		expect(h.calls).toHaveLength(MAX_SUBAGENT_CONTINUATION_PASSES + 1);
-		expect(result.finalText).toContain("budget");
+		expect(result.finalText).toBe("finished");
 		expect((await readSpecFile("contract-child", "spec://tasks.json"))?.content).toContain(
 			'"doing"',
 		);
 	});
 
-	/** Hold the fixture run; the returned function waits until it parks at the hold. */
-	function heldRun(h: ReturnType<typeof fixture>) {
-		setRunHold(h.session.narratorId, { released: false });
-		return async () => {
-			const deadline = Date.now() + 3_000;
-			while (!h.runControl.wake) {
-				if (Date.now() > deadline) throw new Error("Held run never parked");
-				await new Promise((resolve) => setTimeout(resolve, 2));
-			}
-		};
-	}
-	async function queueUserInput(id: string, text: string) {
-		const { enqueueBufferedMessage } = await import("../narrator-buffer");
-		const accepted = await enqueueBufferedMessage(id, text);
-		expect(accepted.ok).toBe(true);
-	}
-	/** End a parked/running fixture run so the test can await it. */
-	async function endRun(h: ReturnType<typeof fixture>, run: Promise<unknown>) {
-		h.runControl.cancel.abort("cleanup");
-		h.runControl.wake?.("cancel");
-		setRunHold(h.session.narratorId, undefined);
-		await run;
-	}
-
 	for (const profile of profiles) {
-		test(`${profile.kind}: a held run parks on the same owner and resumes for queued input`, async () => {
-			const h = fixture(profile, [finished, finished]);
-			const parked = heldRun(h);
-			const run = h.run();
-			try {
-				await parked();
-				expect(isExecutionSuspended(h.session.narratorId)).toBe(true);
-				expect(tryClaimExecution(h.session.narratorId, "run")).toBeNull();
-				await queueUserInput(h.session.narratorId, "manual resume");
-				// Released first, so the next natural completion ends the run.
-				setRunHold(h.session.narratorId, { released: true });
-				h.runControl.wake?.("input");
-				expect((await run).hasError).toBe(false);
-				expect(h.calls).toHaveLength(2);
-				expect(modelInputText(h.calls[1])).toContain("manual resume");
-				expect(getExecutionOwner(h.session.narratorId)).toBe(h.owner);
-			} finally {
-				await endRun(h, run);
-			}
-		});
-
-		test(`${profile.kind}: explicit input after a held failure clears its terminal diagnostics`, async () => {
-			const h = fixture(profile, [
-				async () => {
-					throw new Error("held pass failed");
-				},
-				finished,
-			]);
-			const parked = heldRun(h);
-			const run = h.run();
-			try {
-				await parked();
-				// Parking intentionally replaces the visible error with taken_over;
-				// the local terminal diagnostics must also disappear after explicit recovery.
-				expect(h.calls).toHaveLength(1);
-				expect(isExecutionSuspended(h.session.narratorId)).toBe(true);
-				await queueUserInput(h.session.narratorId, "recover held failure");
-				setRunHold(h.session.narratorId, { released: true });
-				h.runControl.wake?.("input");
-				const result = await run;
-				expect(result).toMatchObject({ hasError: false, allowInboxWake: true });
-				expect(result.terminalStatus).toBeUndefined();
-				expect(result.finalText).toBe("finished");
-				expect(h.calls).toHaveLength(2);
-				expect(modelInputText(h.calls[1])).toContain("recover held failure");
-			} finally {
-				await endRun(h, run);
-			}
-		});
-
-		test(`${profile.kind}: Stop of a held turn parks the run instead of ending it`, async () => {
-			/*
-			 * A local Stop aborts the session's turn controller. For a held run that ends
-			 * the current turn only: the run parks at its hold (same owner, same run, no
-			 * delivery) and the user's next input continues it.
-			 */
-			const h = fixture(profile, [
-				async () => {
-					expect(await controlRun(h.session.narratorId, { kind: "stop" })).toBe(true);
-					expect(h.runControl.cancel.signal.aborted).toBe(false);
-					return { ...finished, aborted: true, completedNaturally: false };
-				},
-				finished,
-			]);
-			const parked = heldRun(h);
-			const run = h.run();
-			try {
-				await parked();
-				expect(getRunHold(h.session.narratorId)).toBeDefined();
-				expect(isExecutionSuspended(h.session.narratorId)).toBe(true);
-				expect(getExecutionOwner(h.session.narratorId)).toBe(h.owner);
-				await queueUserInput(h.session.narratorId, "after stop");
-				setRunHold(h.session.narratorId, { released: true });
-				h.runControl.wake?.("input");
-				const result = await run;
-				expect(result.hasError).toBe(false);
-				expect(h.calls).toHaveLength(2);
-				expect(modelInputText(h.calls[1])).toContain("after stop");
-			} finally {
-				await endRun(h, run);
-			}
-		});
-
-		test(`${profile.kind}: a stop during a transient-retry backoff also parks a held run`, async () => {
-			/*
-			 * A stop can land at any await of a pass. One during the retry backoff must
-			 * reach the same hold transition, not the retry's own abort exit.
-			 */
-			const recovery = await import("../narrator-recovery");
-			let h: ReturnType<typeof fixture> | undefined;
-			spyOn(recovery, "handleTransientError").mockImplementation(async () => {
-				if (h) await controlRun(h.session.narratorId, { kind: "stop" });
-				return { shouldRetry: false, delayMs: 0 };
-			});
-			h = fixture(profile, [
-				// A silent disconnect takes the backoff path even on a stateless provider.
-				{
-					...finished,
-					completedNaturally: false,
-					completedAssistantTurn: false,
-					silentDisconnect: true,
-				},
-				finished,
-			]);
-			const fixtureRun = h;
-			const parked = heldRun(fixtureRun);
-			const run = fixtureRun.run();
-			try {
-				await parked();
-				expect(getRunHold(fixtureRun.session.narratorId)).toBeDefined();
-				expect(fixtureRun.runControl.cancel.signal.aborted).toBe(false);
-				await queueUserInput(fixtureRun.session.narratorId, "after backoff stop");
-				setRunHold(fixtureRun.session.narratorId, { released: true });
-				fixtureRun.runControl.wake?.("input");
-				expect((await run).hasError).toBe(false);
-				expect(modelInputText(fixtureRun.calls.at(-1))).toContain("after backoff stop");
-			} finally {
-				await endRun(fixtureRun, run);
-			}
-		});
-
-		test(`${profile.kind}: a Stop of a run that is NOT held ends the run`, async () => {
+		test(`${profile.kind}: Stop ends the current run`, async () => {
 			const h = fixture(profile, [
 				async () => {
 					expect(await controlRun(h.session.narratorId, { kind: "stop" })).toBe(true);
@@ -2784,7 +2546,6 @@ describe("real shared orchestrator profile contract", () => {
 			const result = await h.run();
 			expect(result.aborted).toBe(true);
 			expect(h.calls).toHaveLength(1);
-			expect(h.runControl.wake).toBeUndefined();
 			expect(h.runControl.cancel.signal.aborted).toBe(true);
 		});
 
@@ -2822,32 +2583,6 @@ describe("real shared orchestrator profile contract", () => {
 					.where(eq(narrators.id, h.session.narratorId))
 					.get()?.reason,
 			).not.toBe("user_interrupt");
-		});
-
-		test(`${profile.kind}: interrupt input to a held run is adopted in the same run, hold kept`, async () => {
-			const h = fixture(profile, [
-				async (options) => {
-					const { acceptUserMessage } = await import("../narrator-session");
-					await acceptUserMessage(h.session.narratorId, "held urgent", { queueMode: "interrupt" });
-					expect(options.config.urgentGuidanceSignal?.aborted).toBe(true);
-					expect(options.config.signal.aborted).toBe(false);
-					return { ...finished, completedNaturally: false, hadToolUses: true };
-				},
-				async (options) => {
-					expect(options.userText).toContain("held urgent");
-					return finished;
-				},
-			]);
-			const parked = heldRun(h);
-			const run = h.run();
-			try {
-				await parked();
-				expect(h.calls).toHaveLength(2);
-				expect(getRunHold(h.session.narratorId)).toEqual({ released: false });
-				expect(h.runControl.cancel.signal.aborted).toBe(false);
-			} finally {
-				await endRun(h, run);
-			}
 		});
 	}
 
@@ -2989,7 +2724,7 @@ describe("run release inbox reconciliation", () => {
 	}
 });
 
-describe("foreground run failure status", () => {
+describe("run failure status", () => {
 	function tags(id: string): string[] {
 		const row = db.select().from(narrators).where(eq(narrators.id, id)).get();
 		return row?.substatus ? (JSON.parse(row.substatus) as string[]) : [];
@@ -3018,7 +2753,7 @@ describe("foreground run failure status", () => {
 		expect(tags("contract-primary")).not.toContain("interrupted");
 	});
 
-	test("a throw before registration does not settle a delivering session", async () => {
+	test("a throw before registration does not settle a child session", async () => {
 		db.update(narrators).set({ status: "working" }).where(eq(narrators.id, "contract-child")).run();
 		const { getRuntimePublicationService } = await import("../agent-runtime/publication");
 		spyOn(getRuntimePublicationService(), "startRun").mockRejectedValue(

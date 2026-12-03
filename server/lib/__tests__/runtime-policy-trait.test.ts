@@ -262,7 +262,7 @@ describe("retired capabilities", () => {
 		expect(trait?.deny).toEqual(["spawnAgent", "planApproval"]);
 		const policy = resolveRuntimePolicy([trait]);
 		expect(policy.capabilities.spawnAgent).toBe(false);
-		expect(policy.capabilities.watchAgent).toBe(true);
+		expect(policy.capabilities.watchAgent).toBe(false);
 		// Re-encoding the parsed ceiling writes only current capabilities.
 		const [reparsed] = parseRuntimePolicyTraits(withRuntimePolicyTrait([], trait));
 		expect(reparsed?.deny).toEqual(["spawnAgent", "planApproval"]);

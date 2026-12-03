@@ -30,7 +30,6 @@
 
 import { useNarratorWS } from "@frontend/hooks/useNarratorWS";
 import type { SubagentActivityCatchUp, TreeMessage } from "@frontend/lib/api";
-import { messageBody } from "@shared/narrator-blocks/message-blocks";
 import { MAX_SUBAGENT_RESULT_TEXT_CHARS } from "@shared/subagent-result-text";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import {
@@ -44,8 +43,6 @@ import {
 	reflectionStoppedPatch,
 	sendDeliveryResolvedPatch,
 	subagentActivityUpdate,
-	subagentConclusionPatch,
-	subagentTakeoverPatch,
 	timeoutUpdatedPatch,
 	toolCompletedPatch,
 	toolExecutingPatch,
@@ -58,7 +55,6 @@ import {
 	patchSubagentActivitySnapshots,
 	patchSubagentIdentity,
 	patchSubagentNested,
-	patchSubagentTakeoverByNarrator,
 	SubagentActivityPatchStore,
 } from "./vlist-live-patch";
 
@@ -125,12 +121,7 @@ export function useVListLivePatches(
 	 * structural reload — the "status lags by one tool call" symptom. Replay them
 	 * when a message event indicates the document may now own the tool.
 	 */
-	const pendingCompletionsRef = useRef(
-		new Map<
-			string,
-			{ patch: LivePatch; chars: number; canRetain?: (messages: readonly TreeMessage[]) => boolean }
-		>(),
-	);
+	const pendingCompletionsRef = useRef(new Map<string, { patch: LivePatch; chars: number }>());
 	const pendingCompletionCharsRef = useRef(0);
 	const childActivityRef = useRef(new SubagentActivityPatchStore());
 	const childActivityQueuedRef = useRef(false);
@@ -206,12 +197,7 @@ export function useVListLivePatches(
 
 	/** Enqueue a completion, remembering bounded payloads until their row lands. */
 	const enqueueCompletion = useCallback(
-		(
-			key: string,
-			patch: LivePatch,
-			chars: number | null = 0,
-			canRetain?: (messages: readonly TreeMessage[]) => boolean,
-		) => {
+		(key: string, patch: LivePatch, chars: number | null = 0) => {
 			enqueue((messages) => {
 				const result = patch(messages);
 				forgetPendingCompletion(key);
@@ -220,10 +206,9 @@ export function useVListLivePatches(
 					chars != null &&
 					chars <= MAX_SUBAGENT_RESULT_TEXT_CHARS &&
 					pendingCompletionsRef.current.size < 128 &&
-					pendingCompletionCharsRef.current + chars <= 512_000 &&
-					(canRetain?.(messages) ?? true)
+					pendingCompletionCharsRef.current + chars <= 512_000
 				) {
-					pendingCompletionsRef.current.set(key, { patch, chars, canRetain });
+					pendingCompletionsRef.current.set(key, { patch, chars });
 					pendingCompletionCharsRef.current += chars;
 				}
 				// Rich/oversized misses use the existing structural reconciliation;
@@ -237,21 +222,12 @@ export function useVListLivePatches(
 	/** Replay completions that missed while their tool_use was still unloaded. */
 	const replayPendingCompletions = useCallback(() => {
 		if (pendingCompletionsRef.current.size === 0) return;
-		// A launch completion can race the child's final conclusion. Restore tool
-		// lifecycle first, then the final result, independent of arrival order.
-		for (const conclusions of [false, true]) {
-			for (const [toolUseId, entry] of pendingCompletionsRef.current) {
-				if (toolUseId.startsWith("conclusion:") !== conclusions) continue;
-				enqueue((messages) => {
-					if (entry.canRetain && !entry.canRetain(messages)) {
-						forgetPendingCompletion(toolUseId);
-						return { messages, changed: false };
-					}
-					const result = entry.patch(messages);
-					if (result.changed) forgetPendingCompletion(toolUseId);
-					return result;
-				});
-			}
+		for (const [toolUseId, entry] of pendingCompletionsRef.current) {
+			enqueue((messages) => {
+				const result = entry.patch(messages);
+				if (result.changed) forgetPendingCompletion(toolUseId);
+				return result;
+			});
 		}
 	}, [enqueue, forgetPendingCompletion]);
 
@@ -491,7 +467,7 @@ export function useVListLivePatches(
 					return;
 				}
 				enqueueCompletion(
-					`tool:${toolUseId}`,
+					toolUseId,
 					toolCompletedPatch({
 						toolUseId,
 						...(meta?.blockId ? { blockId: meta.blockId } : {}),
@@ -541,31 +517,6 @@ export function useVListLivePatches(
 			onAwaitAgentResolved: (toolUseId, subagentNarratorId, _parentToolUseId, subagentTitle) => {
 				if (!toolUseId || !subagentNarratorId) return;
 				enqueue(awaitAgentResolvedPatch({ toolUseId, subagentNarratorId, subagentTitle }));
-			},
-
-			// The user took over a subagent, so this card's call is now blocked on a
-			// PERSON. Without the badge a suspended Agent card and an in-flight Await
-			// look exactly like ordinary running work, and a forgotten takeover stalls
-			// the session with nothing on screen explaining why.
-			//
-			// BOTH addressing routes run, they are not fallbacks for each other. The
-			// frame's `toolUseId` is the call that SPAWNED the child (resolved from its
-			// first user message), while a separate in-flight `Await({type:"agent"})`
-			// waiting on the same child is a DIFFERENT card that only carries the child's
-			// narrator id (`_awaitAgentNarratorId`, server-resolved). Treating the id as
-			// exclusive left the Await card lit forever after the user stopped the
-			// takeover, because the message-load path (`collectTakenOverToolUseIds`) does
-			// flag it while no live frame ever cleared it.
-			//
-			// Running both is safe: each patch reports `changed: false` when it matches
-			// nothing, and they write the same fields with the same value, so the card
-			// cannot end up in a mixed state.
-			onSubagentTakeoverChanged: ({ subagentNarratorId, toolUseId, takenOver }) => {
-				if (toolUseId) enqueue(subagentTakeoverPatch({ toolUseId, takenOver }));
-				if (!subagentNarratorId) return;
-				enqueue((messages) =>
-					patchSubagentTakeoverByNarrator(messages, subagentNarratorId, takenOver),
-				);
 			},
 
 			// The helpers of a first-level subagent changed (this page is the tree's root):
@@ -636,40 +587,6 @@ export function useVListLivePatches(
 					}),
 				);
 			},
-			onSubagentConclusionUpdated: (
-				subagentNarratorId,
-				toolUseId,
-				output,
-				hasError,
-				completedAt,
-				durationMs,
-			) => {
-				if (!toolUseId) return;
-				enqueueCompletion(
-					`conclusion:${subagentNarratorId}:${toolUseId}`,
-					subagentConclusionPatch({
-						toolUseId,
-						subagentNarratorId,
-						output,
-						hasError,
-						...(completedAt != null ? { completedAt } : {}),
-						...(durationMs != null ? { durationMs } : {}),
-					}),
-					typeof output === "string" ? output.length : null,
-					(messages) =>
-						messages.every((message) => {
-							const block = messageBody(message).find(
-								(entry) => entry.type === "tool_use" && entry.id === toolUseId,
-							);
-							const call = message.toolCalls?.find((entry) => entry.toolUseId === toolUseId);
-							const owner =
-								block?._subagentActivity?.subagentNarratorId ??
-								call?._subagentActivity?.subagentNarratorId;
-							return !owner || owner === subagentNarratorId;
-						}),
-				);
-			},
-
 			// ── Background tasks ────────────────────────────────────────────────
 			onBackgroundTaskCompleted: (_taskNarratorId, toolUseId, resultPreview) => {
 				if (!toolUseId) return;

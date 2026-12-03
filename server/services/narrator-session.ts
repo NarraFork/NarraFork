@@ -116,7 +116,6 @@ import {
 	ownTurnSql,
 	policySourceIdOf,
 	RUNTIME_SOURCE_COLUMNS,
-	runDeliverToOf,
 } from "../lib/runtime-source";
 import {
 	FOLLOW_DEFAULT_MODEL,
@@ -158,9 +157,11 @@ import { trackCommunicationWork } from "./agent-runtime/async-work";
 import { isCheckpointStop } from "./agent-runtime/checkpoint-stop";
 import { buildRuntimeHistory } from "./agent-runtime/history";
 import {
+	cancelDeferredSendWake,
 	claimInboxHead,
 	deliverInboxInjection,
 	flushInboxPublicationBarrier,
+	hasWakeEligibleInboxWork,
 	type InboxWakeOptions,
 	inboxClaim,
 	inboxConsumption,
@@ -168,6 +169,7 @@ import {
 	materializeClaimedInboxUserMessage,
 	peekInbox,
 	persistClaimedUserInput,
+	releaseDeferredSendWake,
 	releaseInboxClaim,
 	runtimeInbox,
 	wakeInboxIfEligible,
@@ -181,7 +183,6 @@ import {
 	type ExecutionOwner,
 	getExecutionOwner,
 	getRunControl,
-	isExecutionSuspended,
 	tryClaimExecution,
 } from "./agent-runtime/ownership";
 import type { RuntimePolicy } from "./agent-runtime/policy";
@@ -209,10 +210,8 @@ import {
 	clearStreamingSnapshot,
 	type EventHooks,
 	persistDetachedToolResult,
-	retireSubagentOutputCharCount,
 	type TokenUsageSnapshot,
 } from "./narrator-event-handler";
-import type { InjectionRecipientPlacement } from "./narrator-injection";
 import { deliverInjection } from "./narrator-injection";
 import { isFirstUserTurn } from "./narrator-message-count";
 import { resolveNarratorProjectId as resolveSharedNarratorProjectId } from "./narrator-project";
@@ -241,9 +240,6 @@ import { syncNarratorProjectLinksSafely } from "./project-index";
 import { broadcastSpecChanged } from "./spec-broadcast";
 import { drainSpecUpdatesForNarrator } from "./spec-update-queue";
 import { specVfsService } from "./spec-vfs-service";
-import { readSubagentExecutionBoundary } from "./subagent-execution-boundary";
-import { appendSubagentFileChanges } from "./subagent-file-changes";
-import { agentResultTag, resolveAgentLabel } from "./subagent-label";
 import { resolveSubagentModelForRun, subagentRunReasoningEffort } from "./subagent-model";
 import {
 	type ContinuationTarget,
@@ -278,11 +274,9 @@ import {
 	consumePlanModePromptRebuild,
 	hasNarratorAdmissionWork,
 	hasPendingHistoryCompact,
-	hasRevertBlockingAdmissionWork,
 	isNarratorRevertAdmissionBlocked,
 	isNarratorRuntimeBusy,
 	listNarratorAdmissionOwners,
-	loadBackgroundSubagentIds,
 	narratorCreationLocks,
 	narratorLoopAdmissions,
 	pendingFeedback,
@@ -294,7 +288,6 @@ import {
 	planModeAskedOnce,
 	reserveNarratorRevertAdmission,
 	resolveNarratorAdmissionRoot,
-	retainBackgroundSubagentWork,
 	waitForNarratorAdmissionWork,
 	withNarratorMutationAdmission,
 	withNarratorStartAdmission,
@@ -312,17 +305,6 @@ interface PlannedUpdateRecoveryControl {
 	onInterrupt?: (token: string) => void | Promise<void>;
 	interruptFinalizer: Promise<void> | null;
 	releaseRuntimeClaim: () => void;
-	/**
-	 * Subagents this recovery owner is waiting on, if any.
-	 *
-	 * A list rather than a flag because the recovery path re-drives a foreground
-	 * Agent through `resumeSubagent`, whose run signal is deliberately independent
-	 * of the parent — so nothing else can identify which subagents belong to it.
-	 * Empty means "this owner holds no subagent", which is the correct answer for
-	 * the Await batch: those awaits own only the parent-side wait, and the agents
-	 * they watch must keep running.
-	 */
-	foregroundSubagentIds: readonly string[];
 }
 
 export interface PlannedUpdateRecoveryRegistration {
@@ -336,12 +318,12 @@ const plannedUpdateRecoveryControls = hotSafe<Map<string, PlannedUpdateRecoveryC
 	() => new Map(),
 );
 
-/** Register a parent-scoped planned-update recovery controller with stale-owner-safe cleanup. */
+/** Register a session-scoped planned-update recovery controller with stale-owner-safe cleanup. */
 export function registerPlannedUpdateRecoveryController(
 	narratorId: string,
 	controller: AbortController,
 	onInterrupt?: (token: string) => void | Promise<void>,
-	options: { foregroundSubagentIds?: readonly string[]; token?: string } = {},
+	options: { token?: string } = {},
 ): PlannedUpdateRecoveryRegistration {
 	const token = options.token ?? randomUUID();
 	const releaseRuntimeClaim = claimNarratorRuntime(narratorId, token);
@@ -351,7 +333,6 @@ export function registerPlannedUpdateRecoveryController(
 		onInterrupt,
 		interruptFinalizer: null,
 		releaseRuntimeClaim,
-		foregroundSubagentIds: options.foregroundSubagentIds ?? [],
 	};
 	plannedUpdateRecoveryControls.set(narratorId, control);
 	// These recovery stages drive a narrator with NO activeNarrators entry, yet they
@@ -377,12 +358,9 @@ export function registerPlannedUpdateRecoveryController(
 	};
 }
 
-function interruptPlannedUpdateRecovery(narratorId: string): {
-	interrupted: boolean;
-	foregroundSubagentIds: readonly string[];
-} {
+function interruptPlannedUpdateRecovery(narratorId: string): boolean {
 	const control = plannedUpdateRecoveryControls.get(narratorId);
-	if (!control) return { interrupted: false, foregroundSubagentIds: [] };
+	if (!control) return false;
 	control.controller.abort(new Error("Narrator interrupted by user"));
 	if (!control.interruptFinalizer) {
 		control.interruptFinalizer = Promise.resolve().then(() => control.onInterrupt?.(control.token));
@@ -393,10 +371,7 @@ function interruptPlannedUpdateRecovery(narratorId: string): {
 			error: error instanceof Error ? error.message : String(error),
 		});
 	});
-	return {
-		interrupted: true,
-		foregroundSubagentIds: control.foregroundSubagentIds,
-	};
+	return true;
 }
 
 // === Imported from extracted modules ===
@@ -1988,32 +1963,6 @@ async function broadcastInterruptedPartialMessage(
 
 		const processed = enrichToolUseBlocks(truncateToolIO([{ ...fullMessage, seq: ref?.seq }]))[0];
 
-		// Display adapter: a message placed under the tool call the session delivers to
-		// is also shown on that tool call's card.
-		if (fullMessage.parentToolUseId) {
-			const deliverTo = getRunControl(narratorId)?.deliverTo;
-			const recipientId =
-				deliverTo?.toolUseId === fullMessage.parentToolUseId
-					? deliverTo.narratorId
-					: (
-							await readQueryFirst(
-								db.query.narrators.findMany({
-									where: eq(narrators.id, narratorId),
-									columns: { parentNarratorId: true },
-									limit: 1,
-								}),
-								sessionReadOptions(),
-							)
-						)?.parentNarratorId;
-			if (recipientId && recipientId !== narratorId) {
-				broadcastToNarrator(recipientId, {
-					type: "message",
-					narratorId: recipientId,
-					message: fileReferenceMessageForDisplay(processed),
-				});
-			}
-		}
-
 		// Primary broadcast to this narrator's own subscribers. Strip
 		// parentToolUseId so the subagent page treats it as a top-level message.
 		broadcastToNarrator(narratorId, {
@@ -2261,11 +2210,7 @@ export async function prepareOutlineRun(active: ActiveNarrator): Promise<void> {
  * is. Persisted as a plain row the next turn reads; it starts no turn. At most once per run.
  * Best-effort: failures are logged.
  *
- * Two steps, so the orchestrator keeps the pre-idle drain and its takeover-vs-terminal arbitration
- * back to back: this one (reads only) runs before that drain, after the continuation, compact
- * restart and hold decisions; {@link deliverOutlineTurnEndNote} (one row) runs once the run has
- * settled terminal. A note decided for a run the drain or a hold continues is dropped, and the
- * run's start stays, so its real end decides again.
+ * Decide before draining queued input. Write the note only if the drain does not continue the run.
  *
  * "Unchanged" compares the revision of the open tasks read (at most the candidate read's limits):
  * a task created and finished within the run, or one beyond those limits, leaves it unchanged.
@@ -2417,8 +2362,6 @@ export interface SpecContinuationOptions {
 	explicitStart?: boolean;
 	cause?: SpecContinuationCause;
 	state?: SpecContinuationState;
-	/** Delivery/transcript placement changes only persistence, never continuation decisions. */
-	placement?: InjectionRecipientPlacement;
 	/**
 	 * The task a person asked the session to start (outline P2 PR 5: "Add and start", "Reopen and
 	 * start"): started for the session and named by the continuation; nothing else when it cannot
@@ -2545,7 +2488,6 @@ async function maybeStartSpecContinuation(
 			schedule: "none",
 			locale: active.locale,
 			originSource: "autoContinuation",
-			subagent: options?.placement,
 		});
 		active._continuationTurn = plan.grantedKind;
 		return content;
@@ -2558,18 +2500,6 @@ async function maybeStartSpecContinuation(
 			task: blocked,
 			locale: active.locale,
 		});
-		if (options?.placement) {
-			await deliverInjection(active.narratorId, {
-				content: prompt,
-				source: "spec_blocked_continuation",
-				schedule: "none",
-				locale: active.locale,
-				originSource: "autoContinuation",
-				subagent: options.placement,
-			});
-			active._continuationTurn = "blocked";
-			return prompt;
-		}
 		const msg = await narratorService.persistSystemMessage(active.narratorId, prompt, [
 			{
 				type: "spec_blocked_continuation",
@@ -2600,18 +2530,6 @@ async function maybeStartSpecContinuation(
 		task: current,
 		locale: active.locale,
 	});
-	if (options?.placement) {
-		await deliverInjection(active.narratorId, {
-			content: prompt,
-			source: "spec_continuation",
-			schedule: "none",
-			locale: active.locale,
-			originSource: "autoContinuation",
-			subagent: options.placement,
-		});
-		active._continuationTurn = "task";
-		return prompt;
-	}
 	const msg = await narratorService.persistSystemMessage(active.narratorId, prompt, [
 		{
 			type: "spec_continuation",
@@ -2658,19 +2576,13 @@ export async function maybeStartContinuation(
 	);
 	// Preserve the ordinary suppression guard before consuming flags or promoting queued tasks.
 	if (active._continuationSuppressed && policy.continuation.maxPasses === null) return null;
-	const deliverTo = runDeliverToOf(latestNarrator);
-	const placement =
-		options?.placement ??
-		(deliverTo
-			? {
-					parentNarratorId: deliverTo.narratorId,
-					parentToolUseId: deliverTo.toolUseId,
-				}
-			: undefined);
-	const prompt = await maybeStartSpecContinuation(active, latestNarrator, loopHadError, policy, {
-		...options,
-		placement,
-	});
+	const prompt = await maybeStartSpecContinuation(
+		active,
+		latestNarrator,
+		loopHadError,
+		policy,
+		options,
+	);
 	// A continuation turn is not the user's turn — never let it write the behavior fence,
 	// even if the preceding user turn ran zero tools and left the grant open.
 	if (prompt) clearBehaviorFenceEditGrant(active.narratorId);
@@ -2747,7 +2659,6 @@ async function deliverPendingInjectionsInOrder(
 	mode: "busy" | "idle",
 	adoptedDeliveries?: AgentMessageDelivery[],
 	adoptedMailbox?: MailboxDeliveryConsumption[],
-	subagent?: { parentNarratorId: string; parentToolUseId: string },
 	active?: ActiveNarrator,
 	inputParts?: AgentInputPart[],
 ): Promise<string | null> {
@@ -2855,7 +2766,6 @@ async function deliverPendingInjectionsInOrder(
 					mode,
 					schedule,
 					entry,
-					subagent,
 					(part) => parts.push(part),
 				);
 				if (text) {
@@ -2905,7 +2815,6 @@ export async function deliverPendingInjection(
 	mode: "busy" | "idle",
 	schedule: "onNextTurn" | "none",
 	entry: PendingInjection,
-	subagent?: { parentNarratorId: string; parentToolUseId: string },
 	onDelivered?: (part: AgentInputPart) => void,
 ): Promise<string | null> {
 	const deliverInjection = async (
@@ -2937,7 +2846,6 @@ export async function deliverPendingInjection(
 	const pgClaim = claim && getNarratorMessageRefsPort() ? claim : undefined;
 	const placement = {
 		messageId: entry.recipientMessageId,
-		subagent,
 		onPersist:
 			claim && !pgClaim
 				? (
@@ -3105,7 +3013,6 @@ export async function deliverPendingInjection(
  */
 export async function drainAndPersistPendingInjections(
 	active: ActiveNarrator,
-	subagent?: { parentNarratorId: string; parentToolUseId: string },
 ): Promise<string | null> {
 	return deliverPendingInjectionsInOrder(
 		active.narratorId,
@@ -3113,7 +3020,6 @@ export async function drainAndPersistPendingInjections(
 		"idle",
 		undefined,
 		undefined,
-		subagent,
 		active,
 	);
 }
@@ -3138,7 +3044,7 @@ export async function drainAndPersistPendingInjections(
 export async function drainInjectionsIntoHistory(
 	active: ActiveNarrator,
 	locale: Locale,
-	subagent?: { parentNarratorId: string; parentToolUseId: string },
+	isSubagent = false,
 ): Promise<{
 	text: string;
 	parts: AgentInputPart[];
@@ -3201,7 +3107,6 @@ export async function drainInjectionsIntoHistory(
 		}
 		const { body, content } = sideCarBodyWithText("living_work_spec", tasksBody, locale);
 		const { messageId, turnText } = await deliverInjection(narratorId, {
-			subagent,
 			content,
 			body,
 			source: "living_work_spec",
@@ -3218,7 +3123,6 @@ export async function drainInjectionsIntoHistory(
 		if (fenceBody) {
 			const { body, content } = sideCarBodyWithText("behavior_fence", fenceBody, locale);
 			const { messageId, turnText } = await deliverInjection(narratorId, {
-				subagent,
 				content,
 				body,
 				source: "behavior_fence",
@@ -3237,7 +3141,6 @@ export async function drainInjectionsIntoHistory(
 		"busy",
 		adoptedDeliveries,
 		adoptedMailbox,
-		subagent,
 		active,
 		parts,
 	);
@@ -3265,7 +3168,6 @@ export async function drainInjectionsIntoHistory(
 			locale,
 		);
 		const { messageId, turnText } = await deliverInjection(narratorId, {
-			subagent,
 			content,
 			body,
 			source: "spec_update",
@@ -3278,7 +3180,7 @@ export async function drainInjectionsIntoHistory(
 	// Outline tasks people changed while this session worked: a system notice naming who
 	// changed what, never a person's message (outline-task-edits.ts). Sessions only; a
 	// subagent's tasks are its session's.
-	if (!subagent) {
+	if (!isSubagent) {
 		const { takeOutlineTaskEditNotice } = await import("./outline-task-edits");
 		const notice = await takeOutlineTaskEditNotice(narratorId, locale).catch(() => null);
 		if (notice) {
@@ -3684,7 +3586,7 @@ export function buildContextManagementHooks(opts: ContextManagementOptions): {
 }
 
 /**
- * Session catch for a thrown run. `executeRun` already settles a foreground failure
+ * Session catch for a thrown run. `executeRun` already settles a run failure
  * (idle, and error / interrupted / timeout). Writing again would replace that
  * classification and broadcast a second `narrator_error`. Throws that never reached
  * the finalizer — registration rejected, or the run still working/waiting — still
@@ -3721,8 +3623,7 @@ async function reportUnsettledRunLoopErrorUntracked(
  * Start a run of this prepared session through the single run service.
  *
  * Returns `{ started: false }` when another execution owns the narrator. Every
- * session — however it was created — runs here; relations (result destination,
- * caller cancellation, deadline, principal) come from the run registration.
+ * session runs independently under its registered principal, deadline and recall scope.
  */
 export function runAgentLoop(
 	...args: Parameters<typeof runAgentLoopUntracked>
@@ -3784,6 +3685,7 @@ async function runAgentLoopUntracked(
 		});
 		if (!handle.started) {
 			forget();
+			if (handle.notStartedReason === "cancelled") await reconcileRunningStatus(narratorId);
 			return { started: false };
 		}
 		await handle.completion;
@@ -3886,21 +3788,6 @@ export async function drainNarratorSessionTails(options: {
 
 // === Message feeding ===
 
-/** Where a session's current (or last) run delivers its result, if anywhere. */
-export async function readSessionDeliverTo(
-	narratorId: string,
-): Promise<import("../lib/validators/runtime-registration").RunDeliverTo | undefined> {
-	const row = await readQueryFirst(
-		db.query.narrators.findMany({
-			where: eq(narrators.id, narratorId),
-			columns: { runtimeRegistrationJson: true },
-			limit: 1,
-		}),
-		sessionReadOptions(),
-	);
-	return row ? runDeliverToOf(row) : undefined;
-}
-
 /** Historical transcript ownership is independent of whether any run still delivers there. */
 export async function readSessionOwnTurnPlacement(narratorId: string): Promise<OwnTurnPlacement> {
 	return narratorService.ownTurnPlacement(narratorId);
@@ -3935,21 +3822,17 @@ async function feedMessageUnlocked(
 		bufferedId?: string;
 		bufferedRow?: RuntimeMailboxRow;
 		bufferedOwner?: ExecutionOwner;
-		/** Prepare a fresh pass of the already-owned run without starting another run. */
-		prepareOnly?: boolean;
 		/** Run relations for a recovered/continued run (see StartNarratorRunRequest). */
 		run?: Pick<
 			import("./agent-runtime/run").StartNarratorRunRequest,
 			| "resumeRunId"
 			| "recovered"
-			| "deliver"
 			| "cancelSignal"
 			| "principal"
 			| "scheduledTaskId"
 			| "crossRecallRestricted"
 			| "binding"
 			| "recoveryObservation"
-			| "parentRecoveryTurn"
 			| "onRegistered"
 		>;
 		recoveryStart?: RecoveryContinuationStart;
@@ -3964,13 +3847,6 @@ async function feedMessageUnlocked(
 	userBroadcasted?: boolean;
 	/** Settles when the started run reaches its terminal. */
 	terminal?: Promise<unknown>;
-	/** Input for a fresh pass; ownership and terminal promises remain with run.ts. */
-	preparedInput?: {
-		text: string;
-		images?: ImageRef[];
-		media?: MediaRef[];
-		prePromptBashCommand?: string;
-	};
 	/** The message is durable, but a later dispatch step failed and was reported. */
 	postCommitError?: unknown;
 }> {
@@ -4146,12 +4022,10 @@ async function feedMessageUnlocked(
 		// Build the effective prompt with attached file hints
 		effectivePrompt = effectiveText + buildAttachedFilesHint(savedTextFiles);
 
-		const deliverTo = await readSessionDeliverTo(narratorId);
 		recoveryStart?.check();
 		userMsg = (await persistClaimedUserInput({
 			recoveryGuard: {
 				narrator: internalOptions?.run?.recoveryObservation,
-				parentTurn: internalOptions?.run?.parentRecoveryTurn,
 			},
 			claim: inboxClaim(claimedInput),
 			reservedMessageId: claimedInput.recipientMessageId,
@@ -4161,24 +4035,10 @@ async function feedMessageUnlocked(
 			commandText,
 			createdBy: userId,
 			origin,
-			// Placed under the tool call the session delivers to (display adapter only).
-			parentToolUseId: deliverTo?.toolUseId,
 			composerDocument: accepted.composerDocument,
 		})) as unknown as typeof narratorMessages.$inferSelect;
-		// Display adapter: the destination's tool card shows the placed turn, exactly as
-		// the in-pass consumer does. The session's own frame is sent by the caller.
-		if (deliverTo)
-			broadcastToNarrator(deliverTo.narratorId, {
-				type: "user_message",
-				narratorId: deliverTo.narratorId,
-				message: fileReferenceMessageForDisplay(userMsg),
-			});
 		if (accepted.executionIntent?.modelOverride) {
-			await applyAcceptedModelOverride(
-				narratorId,
-				accepted.executionIntent.modelOverride,
-				!internalOptions?.prepareOnly,
-			);
+			await applyAcceptedModelOverride(narratorId, accepted.executionIntent.modelOverride, true);
 		}
 	} catch (error) {
 		if (claimedInput) await releaseInboxClaim(claimedInput, error);
@@ -4191,7 +4051,7 @@ async function feedMessageUnlocked(
 			await removeBufferedMessage(narratorId, acceptedInputId);
 		throw error;
 	} finally {
-		if (!internalOptions?.prepareOnly) inputOwner.release();
+		inputOwner.release();
 	}
 	if (stagingId) {
 		// The mailbox row is durable at this point. Await backend-neutral cleanup, but do not
@@ -4218,7 +4078,6 @@ async function feedMessageUnlocked(
 		recoveryStart?.check();
 		await narratorService.updateStatus(narratorId, "working", {
 			recoveryObservation: internalOptions?.run?.recoveryObservation,
-			parentRecoveryTurn: internalOptions?.run?.parentRecoveryTurn,
 			...(internalOptions?.preserveTurnStart
 				? {
 						turnStartedAt: active._turnStartedAt,
@@ -4250,7 +4109,6 @@ async function feedMessageUnlocked(
 			media: preBashCommand ? undefined : media,
 			...(preBashCommand ? { prePromptBashCommand: preBashCommand } : {}),
 		};
-		if (internalOptions?.prepareOnly) return { active, userMsg, preparedInput: input };
 		if (preBashCommand) {
 			// Broadcast the persisted user message before Bash starts. In chunk mode the
 			// frontend renders directly from WS events (not the query optimistic cache),
@@ -4268,7 +4126,7 @@ async function feedMessageUnlocked(
 			freshHumanInput && requestedRun
 				? {
 						recoveryObservation: requestedRun.recoveryObservation,
-						parentRecoveryTurn: requestedRun.parentRecoveryTurn,
+						cancelSignal: requestedRun.cancelSignal,
 						onRegistered: requestedRun.onRegistered,
 					}
 				: requestedRun;
@@ -4315,120 +4173,6 @@ async function feedMessageUnlocked(
 	}
 }
 
-/** Adopt queued input after the previous session finalized, without replacing its run. */
-export async function prepareQueuedRunInput(
-	active: ActiveNarrator,
-	owner: ExecutionOwner,
-	run: import("./agent-runtime/ownership").RunControl,
-): Promise<
-	| { text: string; images?: ImageRef[]; media?: MediaRef[]; prePromptBashCommand?: string }
-	| { separateHumanInput: true }
-	| undefined
-> {
-	const id = active.narratorId;
-	if (!owner.isCurrent()) throw new Error("Fresh input owner is stale");
-	// Who starts the pass about to run (`ActiveNarrator._runInitiatedBy`, taken by the pass): a
-	// wake delivered here (an agent's message, a notice, a background result) is the system's,
-	// unless it carries a person's answer to a question; a person's queued message is theirs.
-	active._runInitiatedBy = undefined;
-	active._runForTaskId = undefined;
-	active._runPersonActed = false;
-	const delivered = await drainAndPersistPendingInjections(active);
-	if (delivered) {
-		// A person's answer among what was delivered makes the pass theirs.
-		active._runInitiatedBy = active._runPersonActed ? "person" : "system";
-		return { text: "" };
-	}
-	// A scheduled input owns a new runtime binding. Leave it at the head for idle
-	// dispatch rather than adopting it into this already-registered run (e.g. a hold).
-	let separateHumanInput = false;
-	const row = await claimInboxHead(id, (candidate) => {
-		if (candidate.kind !== "user_input" || mailboxScheduledTaskId(candidate)) return false;
-		if (run.binding?.scheduledTaskId && mailboxStartsHumanTurn(candidate)) {
-			separateHumanInput = true;
-			return false;
-		}
-		return true;
-	});
-	if (!row) return separateHumanInput ? { separateHumanInput: true } : undefined;
-	active._runInitiatedBy = "person";
-	const first = projectMailboxUserMessage(row);
-	try {
-		if (first.executionIntent?.controlCommand) {
-			const message = await persistClaimedUserInput({
-				claim: inboxClaim(row),
-				reservedMessageId: row.recipientMessageId,
-				narratorId: id,
-				text: first.text,
-				contentBlocks: [{ type: "text", text: first.text }],
-				commandText: first.commandText,
-				createdBy: first.createdBy,
-				parentToolUseId: run.binding?.deliverTo?.toolUseId,
-			});
-			broadcastToNarrator(id, {
-				type: "user_message",
-				narratorId: id,
-				message: fileReferenceMessageForDisplay(message),
-			});
-			if (first.createdBy && run.logicalRunId) {
-				const { registerRunPrincipal } = await import("./narrator-runtime-registration");
-				await registerRunPrincipal(id, run.logicalRunId, first.createdBy);
-				run.principal = first.createdBy;
-				if (run.binding) run.binding.principal = { userId: first.createdBy };
-			}
-			await executeQueuedControlCommand(id, first, active.locale, run.cancel.signal);
-			await cleanupBufferedTextFilesAsync(first.id);
-			return;
-		}
-		const result = await feedMessageUnlocked(
-			id,
-			first.text,
-			first.images,
-			active.locale,
-			active._replyInUserLanguage ?? false,
-			first.commandText,
-			first.createdBy ?? undefined,
-			first.textFiles,
-			first.bashCommand,
-			{
-				bufferedDelivery: true,
-				bufferedId: first.id,
-				bufferedRow: row,
-				bufferedOwner: owner,
-				prepareOnly: true,
-			},
-			undefined,
-			first.fileReferences,
-			first.composerDocument,
-			first.media,
-		);
-		if (result.postCommitError) throw result.postCommitError;
-		if (first.createdBy != null) {
-			if (run.logicalRunId) {
-				const { registerRunPrincipal } = await import("./narrator-runtime-registration");
-				await registerRunPrincipal(id, run.logicalRunId, first.createdBy);
-			}
-			run.principal = first.createdBy;
-			if (run.binding) run.binding = { ...run.binding, principal: { userId: first.createdBy } };
-		}
-		broadcastToNarrator(id, {
-			type: "user_message",
-			narratorId: id,
-			message: fileReferenceMessageForDisplay(result.userMsg),
-		});
-		await cleanupBufferedTextFilesAsync(first.id);
-		return result.preparedInput;
-	} finally {
-		await releaseInboxClaim(row, "Fresh input did not commit");
-		broadcastToNarrator(id, {
-			type: "buffer_consumed",
-			narratorId: id,
-			messageId: first.id,
-			remaining: toBufferSummary(await getBufferedMessagesAsync(id)),
-		});
-	}
-}
-
 // === Subagent conclusion helpers ===
 
 /**
@@ -4472,201 +4216,6 @@ export async function getSubagentResultMessageId(narratorId: string): Promise<st
 		.getLatestSuccessfulCompactSummary(narratorId)
 		.catch(() => null);
 	return compactSummary?.id;
-}
-
-function parsePersistedToolTime(value: string | number | Date | null | undefined): number | null {
-	if (value == null) return null;
-	const time =
-		value instanceof Date ? value.getTime() : typeof value === "number" ? value : Date.parse(value);
-	return Number.isFinite(time) ? time : null;
-}
-
-interface ToolCallConclusionTimingSource {
-	streamStartedAt?: string | number | Date | null;
-	createdAt?: string | number | Date | null;
-	permissionStartedAt?: string | number | Date | null;
-	executionStartedAt?: string | number | Date | null;
-}
-
-/** Calculate final timing when an automatic conclusion handoff completes. */
-export function resolveToolCallConclusionTiming(
-	existingToolCall: ToolCallConclusionTimingSource | null | undefined,
-	now = Date.now(),
-): { completedAt: number; durationMs: number } {
-	const startedAt =
-		parsePersistedToolTime(existingToolCall?.streamStartedAt) ??
-		parsePersistedToolTime(existingToolCall?.createdAt) ??
-		parsePersistedToolTime(existingToolCall?.permissionStartedAt) ??
-		parsePersistedToolTime(existingToolCall?.executionStartedAt);
-	return {
-		completedAt: now,
-		durationMs: startedAt != null ? Math.max(0, now - startedAt) : 0,
-	};
-}
-
-/** Resolve the live parent slot and isolate shared history before a conclusion write. */
-export async function prepareSubagentConclusionReference(
-	...args: Parameters<typeof prepareSubagentConclusionReferenceUnlocked>
-): ReturnType<typeof prepareSubagentConclusionReferenceUnlocked> {
-	return withNarratorWorkAdmission(args[0], () =>
-		prepareSubagentConclusionReferenceUnlocked(...args),
-	);
-}
-
-async function prepareSubagentConclusionReferenceUnlocked(
-	subagentId: string,
-	parentNarratorId: string,
-	toolUseId: string,
-	expectedOriginToolCallId?: string,
-) {
-	const reference = await narratorPersistence.resolveSubagentConclusionReference(
-		subagentId,
-		parentNarratorId,
-		toolUseId,
-		expectedOriginToolCallId,
-	);
-	if (await narratorService.isMessageSharedByMultipleNarrators(reference.messageId)) {
-		await narratorService.copyOnWriteToolCallMessage(
-			parentNarratorId,
-			reference.messageId,
-			toolUseId,
-		);
-	}
-	// Re-resolve even on subsequent writes: the origin stays immutable but COW
-	// replaces both the visible message and tool-call primary keys.
-	return narratorPersistence.resolveSubagentConclusionReference(
-		subagentId,
-		parentNarratorId,
-		toolUseId,
-		reference.originToolCallId,
-	);
-}
-
-/**
- * Update the parent narrator's tool_call outputJson with a new conclusion.
- * Used for scenario 2 (conclusion watcher) and the update-conclusion API.
- */
-export async function updateToolCallConclusion(
-	opts: Parameters<typeof updateToolCallConclusionUnlocked>[0],
-): ReturnType<typeof updateToolCallConclusionUnlocked> {
-	return withNarratorWorkAdmission(opts.subagentId, () => updateToolCallConclusionUnlocked(opts));
-}
-
-async function updateToolCallConclusionUnlocked(opts: {
-	subagentId: string;
-	parentNarratorId: string;
-	toolUseId: string;
-	finalText: string;
-	hasError: boolean;
-	/** Exact parent call when retained by the execution driver. */
-	toolCallId?: string;
-	/** Pass after copy-on-write to scope the update to the private message copy. */
-	messageId?: string;
-	/** The subagent assistant message that produced this result. */
-	resultMessageId?: string;
-	/**
-	 * Re-finalize execution timing at this conclusion handoff. Defaults to false so
-	 * manual/third-party conclusion text updates preserve the original execution timing.
-	 */
-	refreshTiming?: boolean;
-	/** Recovery explanations may update only an active row, never a terminal result. */
-	onlyIfActive?: boolean;
-	onPersist?: (tx: import("./agent-runtime/mailbox-types").RuntimeTx) => void;
-}): Promise<void> {
-	const {
-		subagentId,
-		parentNarratorId,
-		toolUseId,
-		finalText,
-		hasError,
-		messageId,
-		resultMessageId,
-		refreshTiming = false,
-	} = opts;
-	// Scope metadata only: do not load the child's transcript or file-tool payloads.
-	// An unreadable scope must fail the conclusion, not widen attribution to "since ever".
-	const attributionTurn = await readQueryFirst(
-		db.query.narrators.findMany({
-			where: eq(narrators.id, subagentId),
-			columns: { turnStartedAt: true, title: true },
-			limit: 1,
-		}),
-		sessionReadOptions(),
-	);
-	const resultPrefix = agentResultTag(
-		await resolveAgentLabel(parentNarratorId, subagentId),
-		subagentId,
-		attributionTurn?.title,
-	);
-	const output = await appendSubagentFileChanges(
-		{
-			parentNarratorId,
-			childNarratorId: subagentId,
-			executionBoundary: await readSubagentExecutionBoundary(subagentId),
-			scope: {
-				sourceToolUseId: toolUseId,
-				startedAt: attributionTurn?.turnStartedAt ?? null,
-				completedAt: new Date().toISOString(),
-			},
-		},
-		resultPrefix + (finalText || "(no output)"),
-	);
-	// Status is re-checked by settleTool's own onlyIfActive guard inside its write.
-	const resultRows = await readQuery(
-		db.query.narratorToolCalls.findMany({
-			where: and(
-				eq(narratorToolCalls.narratorId, parentNarratorId),
-				eq(narratorToolCalls.toolUseId, toolUseId),
-				messageId ? eq(narratorToolCalls.messageId, messageId) : undefined,
-				opts.toolCallId ? eq(narratorToolCalls.id, opts.toolCallId) : undefined,
-			),
-			columns: {
-				id: true,
-				createdAt: true,
-				streamStartedAt: true,
-				permissionStartedAt: true,
-				executionStartedAt: true,
-				status: true,
-			},
-			limit: 2,
-		}),
-		sessionReadOptions(undefined, 2),
-	);
-	if (resultRows.length !== 1) {
-		if (opts.onlyIfActive) return;
-		throw new ValidationError("Subagent conclusion requires an exact parent tool-call row");
-	}
-	const resultRow = resultRows[0];
-	if (opts.onlyIfActive && (resultRow.status === "success" || resultRow.status === "fail")) return;
-	const timing = refreshTiming ? resolveToolCallConclusionTiming(resultRow) : undefined;
-
-	const settled = await narratorStore.settleTool(
-		toolUseId,
-		{
-			output,
-			status: hasError ? "fail" : "success",
-			errorMessage: hasError ? finalText : undefined,
-			resultMessageId,
-			onPersist: opts.onPersist,
-			onlyIfActive: opts.onlyIfActive,
-			...(timing ?? { preserveTiming: true }),
-		},
-		messageId,
-		resultRow.id,
-	);
-	// A competing writer settled the row between our read and the active-only CAS.
-	// Do not broadcast a conclusion that was never actually written.
-	if (opts.onlyIfActive && !settled) return;
-	// Broadcast to parent narrator so the frontend can update the SubagentCard
-	broadcastToNarrator(parentNarratorId, {
-		type: "subagent_conclusion_updated",
-		narratorId: parentNarratorId,
-		subagentNarratorId: subagentId,
-		toolUseId,
-		output,
-		hasError,
-		...timing,
-	});
 }
 
 // === Public API ===
@@ -4989,12 +4538,11 @@ export interface SendSubagentMessageResult {
 	messageId?: string;
 	bufferedAt?: string;
 	started?: boolean;
-	resumedSuspendedRunner?: boolean;
 }
 
 /**
  * Deliver a user/plugin message to a delegated session through the same admission as
- * any session: queued while it runs, starting a run when idle, waking a held run.
+ * any session: queued while it runs, starting its own run when idle.
  */
 export async function sendSubagentMessage(
 	input: SendSubagentMessageInput,
@@ -5010,13 +4558,10 @@ export async function sendSubagentMessage(
 		queueMode: input.priority ? "tool" : "turn",
 	});
 	if (accepted.buffered) {
-		const { wakeHeldRun } = await import("./agent-runtime/run");
-		const resumedSuspendedRunner = wakeHeldRun(input.subagentId);
 		return {
 			delivered: "buffered",
 			messageId: accepted.id,
 			bufferedAt: accepted.bufferedAt,
-			...(resumedSuspendedRunner ? { resumedSuspendedRunner } : {}),
 		};
 	}
 	return { delivered: "started", started: true, messageId: accepted.userMsg.id };
@@ -5657,47 +5202,7 @@ export async function startBackgroundCompletionContinuationIfPossible(
 	return startParentInboundContinuationIfPossible(narratorId, locale, replyInUserLanguage);
 }
 
-/**
- * Start a turn for content that has ALREADY been persisted as a message row.
- *
- * The wake half of `deliverInjection`'s `schedule: "wakeIfIdle"`. It exists so that
- * module never holds its own copy of the gating rules, which the three older
- * continuation entries above each spell out again:
- *
- *   - the continuation lock, so two producers cannot race a narrator into two loops
- *   - idle in BOTH senses: no live in-memory loop and a persisted `idle` status
- *   - not in plan mode
- *
- * That last check is the one `startBackgroundCompletionContinuationIfPossible` is
- * missing while the other two have it. Fixing it there is a behaviour change and
- * belongs with the background-completion migration, so this function simply starts out
- * with the stricter rule that the majority already follow.
- *
- * `runAgentLoop(active, "")` is the established spelling for "the turn's content is
- * already in the database, let buildHistory find it" — the same call the goal and
- * inbound continuations make.
- *
- * ## A subagent is routed to `resumeSubagent`, not run here
- *
- * `runAgentLoop` on a subagent is not merely a different code path, it bypasses the
- * things that make a subagent run legitimate: the resume lock (so two resumes cannot
- * race), the origin `tool_use` id resolution, and the conclusion publication that
- * writes the run's result back into the parent's still-open Agent tool call. That is
- * why `sendMessage`, `continueNarrator` and `retryLastMessage` all refuse a subagent
- * outright and demand `resumeSubagent`.
- *
- * This function did NOT have that guard, so every `wakeIfIdle` producer was one
- * subagent recipient away from starting an unsupervised loop — `async_question`
- * already reaches this with `wakeIfIdle` whenever the target is idle. Rather than
- * refusing (which would leave the row sitting with nobody to read it) the wake is
- * DELEGATED: `intent: "continue_tool_results"` is the resume that means "the content
- * is already in history", the exact semantics of `runAgentLoop(active, "")`.
- *
- * The dispatch is here rather than in `narrator-injection` on purpose: that module
- * imports this one lazily to avoid a cycle, and duplicating the "is this a subagent"
- * decision there would leave `routes/narrators.ts` — the other caller — still able to
- * run a subagent through the primary path.
- */
+/** An idle session can adopt a saved question answer without a user retry. */
 export function isQuestionAnswerWakeEligible(recipient: {
 	status: string;
 	lastStopReason: string | null;
@@ -6295,9 +5800,6 @@ export async function startInjectionContinuationIfPossible(
 	executionPrincipal?: QuestionExecutionPrincipal,
 	answerMessageId?: string,
 ): Promise<{ started: boolean }> {
-	// Read BEFORE taking `continuationStartLock`: the subagent path takes its own
-	// resume lock, and nesting the two in an order nobody else uses invites a deadlock
-	// with a concurrent primary-narrator continuation.
 	const recipient = await narratorService.getById(narratorId);
 	if (executionPrincipal && !(await canWakeQuestionAnswer(recipient))) return { started: false };
 	return continuationStartLock.acquire(narratorId, async () => {
@@ -6361,29 +5863,6 @@ export async function startInjectionContinuationIfPossible(
 	});
 }
 
-/**
- * The subagent half of {@link startInjectionContinuationIfPossible}.
- *
- * `intent: "continue_tool_results"` is the resume that carries no new prompt: it
- * rebuilds history from the rows (through `loadSubagentHistory`, which clears
- * `parentToolUseId` so the subagent's own rows become its history) and replays any
- * trailing tool results. That is precisely what `runAgentLoop(active, "")` means on the
- * primary path, so the injected row is read as the freshest content either way — with
- * the resume lock, origin tool_use resolution and conclusion publication that only
- * `resumeSubagent` provides.
- *
- * Refuses rather than throws in the cases a resume cannot legitimately happen. The row
- * is already durable at this point, so "not started" costs immediacy, not content:
- *
- *   - a RUNNING subagent rebuilds history at its next pass and reads the row itself,
- *     exactly like a busy primary narrator (`wakeIfIdle` degrading to `none`).
- *   - an active resume run is already going to consume it.
- *   - plan mode mirrors the primary rule above.
- *   - a subagent with no parent is not resumable at all.
- *
- * `started` therefore keeps its documented meaning for the caller: a turn is now
- * running because of this row.
- */
 /**
  * Drain a narrator's queued messages once no runtime owner is left to consume them.
  *
@@ -6450,6 +5929,7 @@ export async function startParentInboundContinuationIfPossible(
 		// Recheck inside start admission: publication may have observed an idle
 		// recipient before an approval, compaction, or another owner took over.
 		if (
+			options.signal?.aborted ||
 			isNarratorRuntimeBusy(narratorId) ||
 			compactLocks.has(narratorId) ||
 			isNarratorRevertAdmissionBlocked(narratorId)
@@ -6474,12 +5954,13 @@ export async function startParentInboundContinuationIfPossible(
 			});
 			return { started: false };
 		}
+		// Probe only: the admitted loop materializes these receipts when building its first request.
+		// A Stop during preparation must leave unread guidance queued for an explicit resume.
+		if (!(await hasWakeEligibleInboxWork(narratorId)) || options.signal?.aborted)
+			return { started: false };
 		const active = await ensureNarrator(narratorId, locale, replyInUserLanguage);
-		if (active._loopRunning) return { started: false };
+		if (active._loopRunning || options.signal?.aborted) return { started: false };
 		active._currentUserId = principal.userId;
-
-		const delivered = await drainAndPersistPendingInjections(active);
-		if (!delivered) return { started: false };
 
 		active._continuationSuppressed = false;
 		active._continuationStallCount = 0;
@@ -6492,13 +5973,17 @@ export async function startParentInboundContinuationIfPossible(
 		runAgentLoop(active, "", undefined, {
 			principal: principal.userId,
 			initiatedBy: "system",
-		}).catch(async (err) => {
-			logger.error("runAgentLoop unhandled error (subagent message)", {
-				narratorId,
-				error: String(err),
-			});
-			await reportUnsettledRunLoopError(narratorId, err);
-		});
+			inboxWake: true,
+			admissionSignal: options.signal,
+		})
+			.catch(async (err) => {
+				logger.error("runAgentLoop unhandled error (subagent message)", {
+					narratorId,
+					error: String(err),
+				});
+				await reportUnsettledRunLoopError(narratorId, err);
+			})
+			.finally(() => releaseDeferredSendWake(narratorId, options.signal));
 		return { started: true };
 	});
 }
@@ -7048,13 +6533,11 @@ async function continueNarratorUnlocked(
 			import("./agent-runtime/run").StartNarratorRunRequest,
 			| "resumeRunId"
 			| "recovered"
-			| "deliver"
 			| "cancelSignal"
 			| "scheduledTaskId"
 			| "crossRecallRestricted"
 			| "binding"
 			| "recoveryObservation"
-			| "parentRecoveryTurn"
 			| "onRegistered"
 		>;
 		recoveryStart?: RecoveryContinuationStart;
@@ -7201,7 +6684,6 @@ async function continueNarratorUnlocked(
 		: new Date().toISOString();
 	await narratorService.updateStatus(narratorId, "working", {
 		recoveryObservation: run?.recoveryObservation,
-		parentRecoveryTurn: run?.parentRecoveryTurn,
 		...(continueTiming.preserveTurnStart
 			? { turnStartedAt: active._turnStartedAt, resumeTurn: true }
 			: { setTurnStart: true }),
@@ -7436,7 +6918,6 @@ async function reExecuteDeniedToolCallUnlocked(
 	// The tool call must belong to the latest top-level assistant message so
 	// re-running it does not reorder history relative to later turns. Top level is
 	// the session's own turns, including those placed under its run's destination.
-	const deliverTo = runDeliverToOf(narrator);
 	const ownTurnPlacement = await readSessionOwnTurnPlacement(narratorId);
 	const lastRef = await db
 		.select({ messageId: narratorMessageRefs.messageId })
@@ -7571,15 +7052,6 @@ async function reExecuteDeniedToolCallUnlocked(
 					active._currentUserId,
 				);
 				const sessionDevices = (await resolveSessionDevices(active._projectId ?? null)) ?? [];
-				const rerunMessage = await db.query.narratorMessages.findFirst({
-					where: eq(narratorMessages.id, toolCall.messageId),
-					columns: { parentToolUseId: true },
-				});
-				// Placement of the replayed transcript: the run's registered destination, when the
-				// call being replayed is one of the session's own turns placed under it.
-				const placed = !!deliverTo && rerunMessage?.parentToolUseId === deliverTo.toolUseId;
-				const parentNarratorId = placed ? deliverTo.narratorId : undefined;
-				const parentToolUseId = placed ? deliverTo.toolUseId : undefined;
 				const { resolveEffectiveRelaxedPlan } = await import("../lib/permission-modes");
 				const { resolveNarratorRuntimePolicy } = await import("./trait-layer-service");
 				const runtimePolicy = await resolveNarratorRuntimePolicy(
@@ -7614,8 +7086,6 @@ async function reExecuteDeniedToolCallUnlocked(
 					cwd: active.cwd,
 					locale,
 					signal: active.abortController.signal,
-					parentNarratorId,
-					parentToolUseId,
 					reviewReadOnlyBash: runtimePolicy.readOnlyGitShell,
 					allowedTools: oauthRuntime ? new Set(oauthRuntime.allowedTools) : undefined,
 					allowLocalExecution: oauthRuntime?.allowLocalExecution ?? true,
@@ -7700,9 +7170,9 @@ async function reExecuteDeniedToolCallUnlocked(
 							tUseId,
 							active.cwd,
 							locale,
-							parentNarratorId,
+							undefined,
 							options,
-							parentToolUseId,
+							undefined,
 							oauthRuntime
 								? {
 										permissionMode: oauthRuntime.permissionMode,
@@ -7759,6 +7229,7 @@ async function reExecuteDeniedToolCallUnlocked(
 				// fall back to normal resolution.
 				const preFrozenTarget = reconstructToolExecutionTarget(sourceToolCall);
 
+				const agentReceipt = toolName === "Agent" ? Promise.withResolvers<void>() : undefined;
 				try {
 					const result = await executePersistedToolAfterReflections(
 						{ name: toolName, input: toolInput, toolUseId },
@@ -7766,6 +7237,7 @@ async function reExecuteDeniedToolCallUnlocked(
 						reflectionHistory.modelMessages,
 						{
 							toolCallBinding,
+							agentReceiptSettlement: agentReceipt?.promise,
 							recoveryGate: restoringPersistedCall ? sourceToolCall : undefined,
 							...(options?.permissionMode === "normal" ||
 							preparedAttempt.requiresFreshPermission ||
@@ -7893,6 +7365,8 @@ async function reExecuteDeniedToolCallUnlocked(
 					await narratorService.updateStatus(narratorId, "idle", { substatus: ["error"] });
 					disposeInactiveNarratorSession(narratorId, active);
 					return { ok: true, shouldContinue: false, errorMessage: message };
+				} finally {
+					agentReceipt?.resolve();
 				}
 
 				if (options?.autoContinue === false) {
@@ -9751,35 +9225,21 @@ export function abortActiveNarratorLoopForPlannedUpdateRecovery(
 }
 
 export function interruptNarrator(narratorId: string): boolean {
+	cancelDeferredSendWake(narratorId);
 	invalidateRecoveryTarget(narratorId);
 	// Persist before aborting: the finalizer and answer wake may race this call.
 	db.update(narrators)
 		.set({ lastStopReason: "user_interrupt" })
 		.where(eq(narrators.id, narratorId))
 		.run();
-	// A stopped subagent's helpers stop with it, even when it is between turns while they
-	// still run in the background. A no-op for primaries and helper-less subagents.
-	void import("./agent-runtime/run")
-		.then(({ stopSubagentHelpers }) => stopSubagentHelpers(narratorId, "Parent subagent stopped"))
-		.catch(() => {});
+	// The run may own execution before its loop/cancellation listener has been mounted.
+	const run = getRunControl(narratorId);
+	run?.cancel.abort("Stopped by user");
 	if (cancelModelTrace(narratorId)) return true;
 	const active = activeNarrators.get(narratorId);
 	const recovery = interruptPlannedUpdateRecovery(narratorId);
-	if (!active && !recovery.interrupted) return false;
+	if (!active && !recovery && !run) return false;
 	active?.abortController.abort();
-	// Stopping this narrator cancels the tool attempts of its current turn; exactly the
-	// runs registered to be cancelled with this narrator's attempts end with them.
-	// Nothing is found by walking a parent tree: a session driven from its own page,
-	// a detached run and a mere subscriber registered no such relation.
-	if (active || recovery.interrupted)
-		void import("./agent-runtime/run")
-			.then(({ cancelRunsBoundTo }) => cancelRunsBoundTo(narratorId, "Caller interrupted"))
-			.catch((err) =>
-				logger.warn("Failed to cancel runs bound to the interrupted narrator", {
-					narratorId,
-					error: err instanceof Error ? err.message : String(err),
-				}),
-			);
 	// Cleanup is handled by the agent loop's onErrorCleanup callback
 	// when it detects the "Aborted" error — no need to duplicate here.
 	logger.info("Narrator interrupted", { narratorId });
@@ -9788,7 +9248,6 @@ export function interruptNarrator(narratorId: string): boolean {
 
 /** Gracefully close a narrator. */
 export function closeNarrator(narratorId: string): void {
-	const logicalRunId = getRunControl(narratorId)?.logicalRunId;
 	cancelModelTrace(narratorId);
 	forgetModelTraceRequest(narratorId);
 	const active = activeNarrators.get(narratorId);
@@ -9797,7 +9256,6 @@ export function closeNarrator(narratorId: string): void {
 	if (active._gitTrackTimer) clearTimeout(active._gitTrackTimer);
 	active.abortController.abort();
 	clearStreamingSnapshot(narratorId);
-	if (logicalRunId) retireSubagentOutputCharCount(narratorId, logicalRunId);
 	cleanupOrphanedToolCalls(narratorId, active.locale).catch((err) => {
 		logger.error("Failed to clean up orphaned tool calls on close", {
 			narratorId,
@@ -9831,7 +9289,6 @@ export function isNarratorActive(narratorId: string): boolean {
  * cannot let a second concurrent loop start.
  */
 export function isLoopRunning(narratorId: string): boolean {
-	if (isExecutionSuspended(narratorId)) return false;
 	// Tool reexecution occupies the same exclusive foreground slot as a loop.
 	if (narratorLoopAdmissions.has(narratorId) || narratorToolExecutionAdmissions.has(narratorId)) {
 		return true;
@@ -9891,39 +9348,22 @@ export async function acquireNarratorRevertAdmission(
 	};
 	try {
 		if (interrupt) {
-			const { getRunControl } = await import("./agent-runtime/ownership");
 			const interrupted = new Set<AbortController>();
 			interruptPlannedUpdateRecovery(narratorId);
 			// No start mutex is held here. Starting work may not have mounted its abort
 			// controller yet, so rescan until the reverted session's own work exits.
-			// Background subagents share this admission root but are not part of the
-			// turn: cancelling them here is what stopped agents launched with
-			// run_in_background. Foreground runs on this root are still cancelled,
-			// including a held run, and so is the session being reverted.
+			// Child sessions run independently. A revert interrupts only its own session.
 			for (;;) {
 				signal.throwIfAborted();
-				const owners = listNarratorAdmissionOwners(narratorId);
-				const background = await loadBackgroundSubagentIds(
-					owners.filter((id) => id !== narratorId),
-				);
-				retainBackgroundSubagentWork(narratorId, background);
-				if (!busy() && !hasRevertBlockingAdmissionWork(narratorId)) break;
-				for (const owner of new Set([narratorId, ...owners])) {
-					if (background.has(owner)) continue;
-					// A revert needs the real terminal boundary, including a held run: cancel
-					// the run itself, not only its current turn.
-					const run = getRunControl(owner);
-					run?.wake?.("cancel");
-					const controllers = [
-						activeNarrators.get(owner)?.abortController,
-						run?.cancel,
-						compactLocks.get(owner)?.abortController,
-					];
-					for (const controller of controllers) {
-						if (!controller || interrupted.has(controller)) continue;
-						interrupted.add(controller);
-						controller.abort(new Error("Narrator interrupted for file revert"));
-					}
+				if (!busy() && !hasNarratorAdmissionWork(narratorId)) break;
+				for (const controller of [
+					activeNarrators.get(narratorId)?.abortController,
+					getRunControl(narratorId)?.cancel,
+					compactLocks.get(narratorId)?.abortController,
+				]) {
+					if (!controller || interrupted.has(controller)) continue;
+					interrupted.add(controller);
+					controller.abort(new Error("Narrator interrupted for file revert"));
 				}
 				await new Promise<void>((resolve, reject) => {
 					const onAbort = () => {
@@ -9939,11 +9379,7 @@ export async function acquireNarratorRevertAdmission(
 				});
 			}
 		}
-		await reservation.acquire(
-			signal,
-			busy,
-			interrupt ? { retainBackgroundSubagents: true } : undefined,
-		);
+		await reservation.acquire(signal, busy);
 		return releaseAndResume;
 	} catch (error) {
 		releaseAndResume();
@@ -9979,11 +9415,7 @@ export async function interruptAndWaitForIdle(
 	narratorId: string,
 	opts?: { timeoutMs?: number },
 ): Promise<boolean> {
-	// A manual-override suspension retains the runner but executes no turn. Local
-	// abort cannot wake that wait; the next resumed turn rebuilds history from DB.
-	const busy = () =>
-		!isExecutionSuspended(narratorId) &&
-		(isLoopRunning(narratorId) || isNarratorRuntimeBusy(narratorId));
+	const busy = () => isLoopRunning(narratorId) || isNarratorRuntimeBusy(narratorId);
 	if (!busy()) return true;
 
 	// A suspended permission request is not something an abort can reach: the loop is
@@ -10111,12 +9543,7 @@ export async function failUnownedStartupRecovery(
 	let visited = 0;
 	for (const narratorId of new Set(narratorIds)) {
 		try {
-			// Root admission is team-wide: a live background child's work must not keep an
-			// unowned parent working. Only this narrator's own start/finalization protects it.
-			if (
-				!listNarratorAdmissionOwners(narratorId).includes(narratorId) &&
-				!isNarratorRuntimeBusy(narratorId)
-			) {
+			if (!hasNarratorAdmissionWork(narratorId) && !isNarratorRuntimeBusy(narratorId)) {
 				await withNarratorStartAdmission(narratorId, async () => {
 					if (isLoopRunning(narratorId) || isNarratorRuntimeBusy(narratorId)) return;
 					if (
@@ -10241,7 +9668,7 @@ export function requestUrgentBufferedGuidance(narratorId: string): boolean {
 	const active = activeNarrators.get(narratorId);
 	if (!active?.alive) {
 		// No live turn: an in-flight planned-update recovery is the current activity.
-		return interruptPlannedUpdateRecovery(narratorId).interrupted;
+		return interruptPlannedUpdateRecovery(narratorId);
 	}
 	requestBufferedMessageSoftStop(narratorId);
 	// Every current activity — a model pass, its tool IO, or a pre-command/queued
@@ -10876,7 +10303,6 @@ export async function recoverStaleToolCallsOnStartup(
 
 export async function recoverOnStartup(
 	protection: NarratorStartupProtectionSets = {},
-	options: { heldRunIds?: ReadonlySet<string> } = {},
 ): Promise<void> {
 	// biome-ignore lint/suspicious/noExplicitAny: globalThis symbol key
 	if ((globalThis as any)[HOT_RELOAD_GUARD]) {
@@ -10950,21 +10376,6 @@ export async function recoverOnStartup(
 		});
 	}
 
-	// A user's hold on a run survives the restart: it is restored from its durable
-	// `taken_over` mirror before any status is rewritten, and the mirror is kept.
-	const { protectHeldRunFacts } = await import("./restart-recovery-service");
-	const protectedFacts = {
-		narratorIds: new Set(protection.narratorIds),
-		toolCallIds: new Set(protection.toolCallIds),
-		backgroundTaskIds: new Set(protection.backgroundTaskIds),
-	};
-	const held = await protectHeldRunFacts(protectedFacts, options.heldRunIds);
-	protection = protectedFacts;
-	for (const id of held)
-		await db
-			.update(narrators)
-			.set({ status: "idle", updatedAt: now })
-			.where(and(eq(narrators.id, id), inArray(narrators.status, ["working", "waiting"])));
 	// Active narrators interrupted by an ordinary restart are marked interrupted. Narrators
 	// covered by the planned-update manifest stay active until their continuations reattach.
 	for (const activeStatus of ["working", "waiting"] as const) {
@@ -10983,22 +10394,13 @@ export async function recoverOnStartup(
 			const interruptedIds = activeRows
 				.map((row) => row.id)
 				.filter((id) => !protection.narratorIds?.has(id));
-			const heldIds = interruptedIds.filter((id) => held.has(id));
-			const plainIds = interruptedIds.filter((id) => !held.has(id));
 			// The status predicate keeps a row that already moved on untouched.
 			const changedIds: string[] = [];
-			if (heldIds.length > 0)
-				for (const row of await db
-					.update(narrators)
-					.set({ status: "idle", substatus: '["interrupted","taken_over"]', updatedAt: now })
-					.where(and(inArray(narrators.id, heldIds), eq(narrators.status, activeStatus)))
-					.returning({ id: narrators.id }))
-					changedIds.push(row.id);
-			if (plainIds.length > 0)
+			if (interruptedIds.length > 0)
 				for (const row of await db
 					.update(narrators)
 					.set({ status: "idle", substatus: '["interrupted"]', updatedAt: now })
-					.where(and(inArray(narrators.id, plainIds), eq(narrators.status, activeStatus)))
+					.where(and(inArray(narrators.id, interruptedIds), eq(narrators.status, activeStatus)))
 					.returning({ id: narrators.id }))
 					changedIds.push(row.id);
 			if (changedIds.length > 0) backgroundOccupancyStore.refreshNarrators(changedIds);
@@ -11032,13 +10434,15 @@ export async function recoverOnStartup(
 	for (;;) {
 		const rows = await readNativeRows<{ id: string; substatus: string | null }>(
 			sqlite,
-			`SELECT id, substatus FROM narrators WHERE id > ? AND (substatus LIKE '%reflecting%' OR substatus LIKE '%reasoning%') ORDER BY id LIMIT ${STARTUP_RECOVERY_PAGE}`,
+			`SELECT id, substatus FROM narrators WHERE id > ? AND (substatus LIKE '%reflecting%' OR substatus LIKE '%reasoning%' OR substatus LIKE '%taken_over%') ORDER BY id LIMIT ${STARTUP_RECOVERY_PAGE}`,
 			[transientCursor],
 			sessionReadOptions(undefined, STARTUP_RECOVERY_PAGE),
 		);
 		for (const row of rows) {
 			const tags = parseSubstatus(row.substatus);
-			const kept = tags.filter((t) => t !== "reflecting" && t !== "reasoning");
+			const kept = tags.filter(
+				(t) => t !== "reflecting" && t !== "reasoning" && t !== "taken_over",
+			);
 			if (kept.length === tags.length) continue;
 			clearedTransient += clearTransientStmt.run(
 				JSON.stringify(kept),

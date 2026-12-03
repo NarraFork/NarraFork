@@ -1,9 +1,7 @@
 /**
- * Display/statistics adapters follow the run registration, not how a session was
- * created: a session whose run delivers to a tool call (with or without a parent)
- * gets its retry warning shown on that call's card, and its own turns placed under
- * that call count as top level in the history token estimate. A session with a
- * delegated shape but no destination gets neither.
+ * Retry warnings belong to the session, never a historic delivery destination.
+ * History adapters still understand legacy placement under a registered tool call,
+ * independent of session type. Compatibility for reading history is not live routing.
  */
 import { afterAll, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { cleanDb } from "../../../tests/setup";
@@ -95,7 +93,7 @@ function seed(shape: (typeof shapes)[number]): void {
 }
 
 describe.each(shapes)("$name", (shape) => {
-	test("retry warning goes to the run's destination session only when it has one", async () => {
+	test("retry warning stays on this session even when a legacy destination exists", async () => {
 		seed(shape);
 		const broadcast = spyOn(ws, "broadcastToNarrator").mockImplementation(() => {});
 		try {
@@ -106,9 +104,16 @@ describe.each(shapes)("$name", (shape) => {
 				maxRetries: 3,
 				signal: AbortSignal.abort(),
 			});
-			const toCaller = broadcast.mock.calls.filter(([target]) => target === CALLER);
-			expect(toCaller.map(([, event]) => (event as { type: string }).type)).toEqual(
-				shape.delivers ? ["subagent_warning"] : [],
+			expect(broadcast.mock.calls.filter(([target]) => target === CALLER)).toEqual([]);
+			expect(broadcast).toHaveBeenCalledWith(
+				ID,
+				expect.objectContaining({
+					type: "warning",
+					narratorId: ID,
+					message: "overloaded",
+					retryCount: 1,
+					maxRetries: 3,
+				}),
 			);
 		} finally {
 			broadcast.mockRestore();

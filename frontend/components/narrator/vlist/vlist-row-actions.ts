@@ -92,8 +92,6 @@ export interface VListRowHandlers {
 	onOpenKnowledgeEntry?: (entryId: string, scope: "global" | "personal") => void;
 	/** Open the Dynamic Spec panel with one `spec://` file selected. */
 	onOpenSpecFile?: (uri: string) => void;
-	/** Detach a running subagent to a background task; absent → item hidden. */
-	onDetachSubagent?: (narratorId: string) => void;
 	/** Detach this running foreground Bash tool call, not a child narrator. */
 	onDetachBash?: (toolUseId: string) => void;
 	/** Cancel a background subagent task; absent → item hidden. */
@@ -131,7 +129,6 @@ export function rowActionHandlerDependencies(
 		handlers?.onRollbackToBlock,
 		handlers?.onEditMessage,
 		handlers?.onViewSubagentSession,
-		handlers?.onDetachSubagent,
 		handlers?.onDetachBash,
 		handlers?.onCancelBackgroundTask,
 		handlers?.onOpenFilePanel,
@@ -153,8 +150,6 @@ export interface VListRowToolActions {
 	onViewSubagentSession?: () => void;
 	/** Open one of the child's own helpers (a subagent card's nested row). */
 	onViewNestedSession?: (narratorId: string) => void;
-	/** "Detach to background". */
-	onDetachSubagent?: () => void;
 	/** "Detach to background" for a Bash tool call. */
 	onDetachBash?: () => void;
 	/** "Cancel background task". */
@@ -169,7 +164,6 @@ export interface VListRowToolActions {
  * Gating mirrors the chunked path:
  *  - view session: a resolved child narrator id (subagent activity, or an
  *    Await({type:"agent"}) whose target resolved) + the panel handler.
- *  - detach: handler + child narrator + not already background + not terminal.
  *  - cancel: handler + child narrator + currently background.
  *  - open in panel: handler + a file-oriented tool that carries a path.
  */
@@ -208,16 +202,11 @@ export function buildRowToolActions(
 	// Background lifecycle actions only ever apply to a real child narrator.
 	// ⚠️ Deliberately NOT `sessionNarratorId`: a Send target is not this call's
 	// child (it may be a sibling, or the parent), and its lifecycle belongs to the
-	// Agent call that created it. Detaching or cancelling from here would act on a
+	// Agent call that created it. Cancelling from here would act on a
 	// narrator this row never owned.
 	const childNarratorId = meta.subagentNarratorId;
-	if (childNarratorId) {
-		if (handlers.onDetachSubagent && !meta.isBackground && !meta.isTerminal) {
-			actions.onDetachSubagent = () => handlers.onDetachSubagent?.(childNarratorId);
-		}
-		if (handlers.onCancelBackgroundTask && meta.isBackground && !meta.isTerminal) {
-			actions.onCancelBackgroundTask = () => handlers.onCancelBackgroundTask?.(childNarratorId);
-		}
+	if (childNarratorId && handlers.onCancelBackgroundTask && meta.isBackground && !meta.isTerminal) {
+		actions.onCancelBackgroundTask = () => handlers.onCancelBackgroundTask?.(childNarratorId);
 	}
 
 	return actions;

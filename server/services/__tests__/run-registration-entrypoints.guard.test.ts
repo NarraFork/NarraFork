@@ -11,7 +11,6 @@ const entryNames = new Set([
 ]);
 const recoveryFiles = new Set([
 	"server/services/restart-recovery-service.ts",
-	"server/services/narrator-subagent-recovery.ts",
 	"server/services/update-recovery-service.ts",
 ]);
 function enclosingFunction(node: ts.Node): string {

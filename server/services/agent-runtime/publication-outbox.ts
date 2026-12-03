@@ -20,7 +20,7 @@ import {
 	initializeLegacyMailbox,
 	mailboxHasCapacity,
 } from "./mailbox";
-import { AWAITED_TERMINAL_CONSUMED_REASON } from "./mailbox-shared";
+import { AWAITED_TERMINAL_CONSUMED_REASON, RETIRED_AGENT_NOTICE_REASON } from "./mailbox-shared";
 import type { NoticeKind, RuntimeDb, RuntimeStoreDb, RuntimeTx } from "./mailbox-types";
 import { publicationDedupeKey } from "./publication-key";
 import { type AwaitedTerminalConsumeOptions, agentSourceResultRef } from "./publication-result";
@@ -1154,6 +1154,9 @@ export function createPublicationOutbox(db: RuntimeDb, options: PublicationOutbo
 			.limit(1)
 			.get();
 		if (!row) return { status: "empty" };
+		// Move a retired Agent event to a negative mailbox receipt: no model/UI body,
+		// no wake, and no permanent reservation against Bash/transfer capacity.
+		const retired = producerKind === "agent";
 		const recipient = tx
 			.select({ id: narrators.id })
 			.from(narrators)
@@ -1176,26 +1179,31 @@ export function createPublicationOutbox(db: RuntimeDb, options: PublicationOutbo
 			.where(and(eq(mailbox.narratorId, recipientId), eq(mailbox.dedupeKey, row.dedupeKey)))
 			.get();
 		if (!duplicate) {
-			if (!mailboxHasCapacity(tx, recipientId, "task_notice", producerKind))
+			if (!retired && !mailboxHasCapacity(tx, recipientId, "task_notice", producerKind))
 				return { status: "full" };
 			if (row.arrivalSeq == null) throw new Error("Pending event has no arrival sequence");
-			const metadataJson = boundedJson(
-				{
-					producerKind,
-					taskId: row.taskId,
-					logicalRunId: row.logicalRunId,
-					eventKind: row.eventKind,
-					resultRef: row.resultRef,
-				},
-				L.publicationBytes,
-			);
+			const metadataJson = retired
+				? null
+				: boundedJson(
+						{
+							producerKind,
+							taskId: row.taskId,
+							logicalRunId: row.logicalRunId,
+							eventKind: row.eventKind,
+							resultRef: row.resultRef,
+						},
+						L.publicationBytes,
+					);
 			tx.insert(mailbox)
 				.values({
 					id: generateId(),
 					narratorId: recipientId,
 					kind: "task_notice",
 					noticeKind: producerKind,
-					text: row.summary ?? "",
+					text: retired ? "" : (row.summary ?? ""),
+					...(retired
+						? { state: "cancelled" as const, lastError: RETIRED_AGENT_NOTICE_REASON }
+						: {}),
 					metadataJson,
 					sourceKey: row.dedupeKey,
 					dedupeKey: row.dedupeKey,
@@ -1203,8 +1211,10 @@ export function createPublicationOutbox(db: RuntimeDb, options: PublicationOutbo
 					recipientMessageId: generateId(),
 					arrivalSeq: row.arrivalSeq,
 					seq: row.arrivalSeq,
-					byteSize: Buffer.byteLength(row.summary ?? ""),
-					projectedByteSize: Buffer.byteLength(row.summary ?? "") + Buffer.byteLength(metadataJson),
+					byteSize: retired ? 0 : Buffer.byteLength(row.summary ?? ""),
+					projectedByteSize: retired
+						? 0
+						: Buffer.byteLength(row.summary ?? "") + Buffer.byteLength(metadataJson ?? ""),
 					bufferedAt: row.createdAt,
 					updatedAt: new Date().toISOString(),
 				})
@@ -1212,7 +1222,7 @@ export function createPublicationOutbox(db: RuntimeDb, options: PublicationOutbo
 		}
 		// Dedupe authority moves to mailbox, including cancelled/deleted negative receipts.
 		tx.delete(outbox).where(eq(outbox.id, row.id)).run();
-		return { status: "transferred", deliveryId: row.deliveryId };
+		return { status: "transferred", ...(retired ? {} : { deliveryId: row.deliveryId }) };
 	}
 	/** Invoke in the same start-admission transaction as reserveRunSlots. */
 	function persistLogicalRun(

@@ -16,7 +16,7 @@ const aliases = await import("../subagent-alias");
 const labels = await import("../subagent-label");
 const { resolveSubagentModelInheritance } = await import("../subagent-model");
 const { getRecentSubagentToolActivity } = await import("../subagent-activity");
-const { resolveSpawningToolUseId } = await import("../subagent-takeover-broadcast");
+const { resolveSpawningToolUseId } = await import("../subagent-nested");
 const {
 	clearTeamFileChanges,
 	getPersistedTeamFileChanges,
@@ -178,7 +178,7 @@ for (const failure of ["creation failure", "crash", "timeout", "disabled"])
 		expect(await labels.resolveAgentLabel("parent", "child")).toBe("recovered");
 	});
 
-test("takeover hints resolve the spawning tool without loading message payloads", async () => {
+test("nested summaries resolve the spawning tool without loading message payloads", async () => {
 	expect(await resolveSpawningToolUseId("child")).toBeUndefined();
 	db.insert(narratorMessages)
 		.values({

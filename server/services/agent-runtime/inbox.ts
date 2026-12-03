@@ -4,6 +4,7 @@ import { formatOriginLabel, type MessageOriginOptions } from "@shared/message-or
 import { and, asc, desc, eq, gt, inArray, sql } from "drizzle-orm";
 import { db } from "../../db";
 import {
+	agentMessageTasks,
 	narratorBufferedMessages as mailbox,
 	narrators,
 	narratorToolCalls,
@@ -30,7 +31,7 @@ import { ensureReplyContext, syncActiveReplyContext } from "../narrator-reply-co
 import { trackCommunicationWork } from "./async-work";
 import { MAILBOX_LIMITS } from "./limits";
 import { createMailboxStore, mailboxDedupeKey } from "./mailbox";
-import { isAwaitedTerminalConsumption } from "./mailbox-shared";
+import { assertOpenMessageTask, isAwaitedTerminalConsumption } from "./mailbox-shared";
 import type { MailboxClaim, MailboxInput, MailboxKind } from "./mailbox-types";
 import { getExecutionOwner, tryClaimExecution } from "./ownership";
 import {
@@ -174,16 +175,19 @@ export type InboxEnqueueResult = {
  * (`mailbox.admitAgentMessage`), so there is no "check SQLite, then enqueue" split
  * window on the PG path.
  */
+export interface InboxAgentOptions {
+	channel?: InboxAgentMetadata["channel"];
+	createdBy?: string | null;
+	userId?: string | null;
+	isBroadcast?: boolean;
+	fromMessageId?: string | null;
+	messageTask?: import("./mailbox-types").MessageTaskAction;
+}
+
 export async function enqueueInboxAgent(
 	delivery: AgentMessageDelivery,
 	modelText: string,
-	options: {
-		channel?: InboxAgentMetadata["channel"];
-		createdBy?: string | null;
-		userId?: string | null;
-		isBroadcast?: boolean;
-		fromMessageId?: string | null;
-	} = {},
+	options: InboxAgentOptions = {},
 ): Promise<InboxEnqueueResult> {
 	const binding = delivery.senderToolCallBinding;
 	if (!binding) throw new Error("Agent message requires exact tool execution receipt");
@@ -191,7 +195,10 @@ export async function enqueueInboxAgent(
 	const result = port
 		? await enqueueInboxAgentPg(port, delivery, modelText, options)
 		: enqueueInboxAgentSqlite(delivery, modelText, options);
-	if (result.status === "accepted") notifyAgentInboxChanged(delivery.recipientNarratorId);
+	if (result.status === "accepted") {
+		notifyAgentInboxChanged(delivery.recipientNarratorId);
+		if (options.messageTask) notifyAgentInboxChanged(delivery.sender.id);
+	}
 	return result;
 }
 
@@ -209,13 +216,7 @@ export function notifyAgentInboxChanged(narratorId: string): void {
 function enqueueInboxAgentSqlite(
 	delivery: AgentMessageDelivery,
 	modelText: string,
-	options: {
-		channel?: InboxAgentMetadata["channel"];
-		createdBy?: string | null;
-		userId?: string | null;
-		isBroadcast?: boolean;
-		fromMessageId?: string | null;
-	},
+	options: InboxAgentOptions,
 ): InboxEnqueueResult {
 	const binding = delivery.senderToolCallBinding;
 	if (!binding) throw new Error("Agent message requires exact tool execution receipt");
@@ -261,6 +262,22 @@ function enqueueInboxAgentSqlite(
 			throw new Error("Agent message execution receipt is stale or missing");
 		// Last authority check shares the insert transaction, including parent/TeamStatus paths.
 		assertCommunicationSendAuthorizedTx(tx, delivery.sender.id, delivery.recipientNarratorId);
+		const task = options.messageTask;
+		if (task?.kind === "resolve") {
+			assertOpenMessageTask(
+				tx
+					.select({ receiptInboxId: agentMessageTasks.receiptInboxId })
+					.from(agentMessageTasks)
+					.where(
+						and(
+							eq(agentMessageTasks.sourceInboxId, task.sourceMessageId),
+							eq(agentMessageTasks.recipientId, delivery.sender.id),
+							eq(agentMessageTasks.senderId, delivery.recipientNarratorId),
+						),
+					)
+					.get(),
+			);
+		}
 		const index = modelText.indexOf(delivery.text);
 		if (index < 0) throw new Error("Agent model projection must contain its reader-facing body");
 		const { text, ...coordinates } = delivery;
@@ -291,6 +308,26 @@ function enqueueInboxAgentSqlite(
 			tx,
 		);
 		if (!("delivery" in result)) throw new Error("Target message queue is full");
+		if (task && result.status === "accepted") {
+			const id = result.delivery.recipientMessageId;
+			if (!id) throw new Error("Missing reserved recipient message ID");
+			if (task.kind === "assign") {
+				tx.insert(agentMessageTasks)
+					.values({
+						sourceInboxId: id,
+						senderId: delivery.sender.id,
+						recipientId: delivery.recipientNarratorId,
+						text: task.text,
+						createdAt: result.delivery.bufferedAt,
+					})
+					.run();
+			} else {
+				tx.update(agentMessageTasks)
+					.set({ receiptInboxId: id })
+					.where(eq(agentMessageTasks.sourceInboxId, task.sourceMessageId))
+					.run();
+			}
+		}
 		return result;
 	});
 	// Retries navigate to the original delivery, including its negative tombstone.
@@ -308,13 +345,7 @@ async function enqueueInboxAgentPg(
 	port: NonNullable<ReturnType<typeof getRuntimeQueuePort>>,
 	delivery: AgentMessageDelivery,
 	modelText: string,
-	options: {
-		channel?: InboxAgentMetadata["channel"];
-		createdBy?: string | null;
-		userId?: string | null;
-		isBroadcast?: boolean;
-		fromMessageId?: string | null;
-	},
+	options: InboxAgentOptions,
 ): Promise<InboxEnqueueResult> {
 	const binding = delivery.senderToolCallBinding;
 	if (!binding) throw new Error("Agent message requires exact tool execution receipt");
@@ -347,6 +378,7 @@ async function enqueueInboxAgentPg(
 		},
 	};
 	const result = await port.mailbox.admitAgentMessage(input, {
+		messageTask: options.messageTask,
 		toolCallId: binding.toolCallId,
 		attempt: binding.attempt,
 		narratorId: delivery.sender.id,
@@ -487,12 +519,11 @@ export async function discardPendingAgentMessage(
 		!row.deliveryId
 	)
 		return false;
+	const expected = { state: "queued" as const, revision: row.contentRevision };
+	const options = { discardPendingAgentMessage: true };
 	return port
-		? port.mailbox.cancel(row.deliveryId, reason)
-		: runtimeInbox.cancel(row.deliveryId, reason, {
-				state: row.state,
-				revision: row.contentRevision,
-			});
+		? port.mailbox.cancel(row.deliveryId, reason, expected, options)
+		: runtimeInbox.cancel(row.deliveryId, reason, expected, options);
 }
 
 type InboxReadOptions = RuntimeReadOptions;
@@ -601,6 +632,102 @@ export async function hasWakeEligibleInboxInput(
 		{ ...options, executionPolicy: "worker-required", maxRows: 1 },
 	));
 }
+/** Read-only wake authority; never claims or materializes a receipt before run admission. */
+export async function hasWakeEligibleInboxWork(
+	narratorId: string,
+	options: InboxReadOptions = {},
+): Promise<boolean> {
+	if (await hasWakeEligibleInboxInput(narratorId, options)) return true;
+	options.signal?.throwIfAborted();
+	const port = getRuntimeQueuePort();
+	if (port) return port.mailbox.hasActionableTaskNotice(narratorId);
+	return !!(await readQueryFirst(
+		db
+			.select({ id: mailbox.id })
+			.from(mailbox)
+			.where(
+				and(
+					eq(mailbox.narratorId, narratorId),
+					eq(mailbox.state, "queued"),
+					eq(mailbox.kind, "task_notice"),
+					// Answers use their exact question/tool provenance, never generic notice wake authority.
+					sql`json_extract(${mailbox.metadataJson}, '$.eventKind') NOT IN ('started', 'cancelled', 'question_answer')`,
+				),
+			)
+			.limit(1),
+		{ ...options, executionPolicy: "worker-required", maxRows: 1 },
+	));
+}
+
+type QuestionAnswerWake = {
+	messageId: string | null;
+	executionPrincipal?: import("../narrator-question-service").QuestionExecutionPrincipal;
+};
+
+/** Passive entries cannot wake, but must not hide a later provenance-checked answer. */
+async function findQuestionAnswerWake(
+	narratorId: string,
+	head: RuntimeMailboxRow | undefined,
+	options: InboxReadOptions,
+): Promise<QuestionAnswerWake | undefined> {
+	if (!head) return;
+	const metadata = inboxMetadata<{
+		questionAnswer?: { executionPrincipal?: QuestionAnswerWake["executionPrincipal"] };
+		isBroadcast?: boolean | number;
+		eventKind?: string;
+	}>(head);
+	if (metadata.questionAnswer)
+		return {
+			messageId: head.recipientMessageId,
+			executionPrincipal: metadata.questionAnswer.executionPrincipal,
+		};
+	const passive =
+		(head.kind === "agent_message" &&
+			(metadata.isBroadcast === true || metadata.isBroadcast === 1)) ||
+		(head.kind === "task_notice" &&
+			(metadata.eventKind === "started" || metadata.eventKind === "cancelled"));
+	if (!passive) return;
+	const limit = MAILBOX_LIMITS.agentPending + MAILBOX_LIMITS.noticePending + 1;
+	const port = getRuntimeQueuePort();
+	const prefix = port
+		? await port.mailbox.readWakePrefix(narratorId)
+		: await readQuery(
+				db
+					.select({
+						kind: mailbox.kind,
+						recipientMessageId: mailbox.recipientMessageId,
+						questionAnswerJson: sql<
+							string | null
+						>`CASE WHEN ${mailbox.kind} = 'task_notice' THEN json_extract(${mailbox.metadataJson}, '$.questionAnswer') ELSE NULL END`,
+						passive:
+							sql<boolean>`((${mailbox.kind} = 'agent_message' AND COALESCE(json_extract(${mailbox.metadataJson}, '$.isBroadcast'), 0) = 1) OR (${mailbox.kind} = 'task_notice' AND json_extract(${mailbox.metadataJson}, '$.eventKind') IN ('started', 'cancelled')))`.mapWith(
+								Boolean,
+							),
+					})
+					.from(mailbox)
+					.where(and(eq(mailbox.narratorId, narratorId), eq(mailbox.state, "queued")))
+					.orderBy(
+						desc(mailbox.priority),
+						sql`CASE WHEN ${mailbox.kind} = 'user_input' THEN ${mailbox.seq} ELSE ${mailbox.arrivalSeq} END`,
+						asc(mailbox.arrivalSeq),
+					)
+					.limit(limit),
+				{ ...options, executionPolicy: "worker-required", maxRows: limit },
+			);
+	for (const row of prefix) {
+		// This is selection only. The ordinary consumer will still claim the same global head.
+		if (row.kind === "user_input") return;
+		if (row.questionAnswerJson) {
+			const answer = JSON.parse(row.questionAnswerJson) as {
+				executionPrincipal?: QuestionAnswerWake["executionPrincipal"];
+			} | null;
+			if (answer)
+				return { messageId: row.recipientMessageId, executionPrincipal: answer.executionPrincipal };
+		}
+		if (!row.passive) return;
+	}
+}
+
 /**
  * The eligible-head projection the claim predicate sees, widened to the dialect-neutral
  * row. The SQLite `EligibleMailboxHead` narrows `kind` to an enum union; both adapters'
@@ -1390,12 +1517,57 @@ export function blockingStopReason(
 }
 
 export interface InboxWakeOptions {
+	/** A later explicit Stop can cancel a deferred Send before continuation admission. */
+	signal?: AbortSignal;
 	/**
-	 * Stop reasons an explicit resume may override. Without it, queued agent/notice
-	 * traffic never restarts a session whose last turn failed or was stopped by the user,
-	 * so an upstream failure cannot be re-triggered in a loop by agent messages.
+	 * A fresh Send to a stopped subagent or an explicit user resume may override these
+	 * stop reasons. Replaying a receipt, noticing pending work or probing at startup
+	 * must not mint another wake intent.
 	 */
 	resumeStopped?: readonly ResumableStopReason[];
+}
+
+const deferredSendWakes = hotSafe(
+	"narrafork.deferred-send-wakes",
+	() => new Map<string, AbortController>(),
+);
+
+export function cancelDeferredSendWake(narratorId: string): void {
+	deferredSendWakes.get(narratorId)?.abort();
+	deferredSendWakes.delete(narratorId);
+}
+
+export function releaseDeferredSendWake(narratorId: string, signal?: AbortSignal): void {
+	if (signal && deferredSendWakes.get(narratorId)?.signal === signal)
+		deferredSendWakes.delete(narratorId);
+}
+
+export function wakeInboxAfterInterruptedRun(
+	narratorId: string,
+	terminal: Promise<unknown>,
+	locale: Locale,
+	options: InboxWakeOptions,
+): void {
+	cancelDeferredSendWake(narratorId);
+	const controller = new AbortController();
+	deferredSendWakes.set(narratorId, controller);
+	void terminal
+		.then(
+			async () => {
+				if (controller.signal.aborted) return;
+				const started = await wakeInboxIfEligible(narratorId, locale, {
+					...options,
+					signal: controller.signal,
+				});
+				// A started continuation owns the signal until its loop ends.
+				if (!started) releaseDeferredSendWake(narratorId, controller.signal);
+			},
+			() => releaseDeferredSendWake(narratorId, controller.signal),
+		)
+		.catch((error) => {
+			releaseDeferredSendWake(narratorId, controller.signal);
+			logger.warn("Interrupted Send wake deferred", { narratorId, error: String(error) });
+		});
 }
 
 const wakeControl = hotSafe("narrafork.runtime-inbox-wake-control", () => ({
@@ -1413,7 +1585,7 @@ export function wakeInboxIfEligible(
 	locale?: Locale,
 	options: InboxWakeOptions = {},
 ): Promise<boolean> {
-	if (wakeControl.stopped) return Promise.resolve(false);
+	if (wakeControl.stopped || options.signal?.aborted) return Promise.resolve(false);
 	const pending = pendingWakes.get(narratorId);
 	if (wakeControl.stopped) return pending ?? Promise.resolve(false);
 	wakeControl.generation.set(narratorId, (wakeControl.generation.get(narratorId) ?? 0) + 1);
@@ -1426,7 +1598,8 @@ export function wakeInboxIfEligible(
 	}
 	const deadlineAt = Date.now() + 30_000;
 	const signal = AbortSignal.timeout(Math.max(1, deadlineAt - Date.now()));
-	const canProbe = () => !wakeControl.stopped && !signal.aborted && Date.now() < deadlineAt;
+	const canProbe = () =>
+		!wakeControl.stopped && !signal.aborted && !options.signal?.aborted && Date.now() < deadlineAt;
 	const readOptions = (): InboxReadOptions => ({
 		signal,
 		timeoutMs: Math.max(1, deadlineAt - Date.now()),
@@ -1442,10 +1615,6 @@ export function wakeInboxIfEligible(
 		if (!canProbe()) return false;
 		if (isBufferConsumptionHeld(narratorId) && !(await peekInbox(narratorId, readOptions())))
 			return false;
-		// A held run keeps its owner while parked: queued input wakes that same run.
-		const { wakeHeldRun } = await import("./run");
-		if (!canProbe()) return false;
-		if (wakeHeldRun(narratorId)) return true;
 		if (getExecutionOwner(narratorId)) return false;
 		const { isNarratorRuntimeBusy, compactLocks, isNarratorRevertAdmissionBlocked } = await import(
 			"../narrator-session-state"
@@ -1483,55 +1652,24 @@ export function wakeInboxIfEligible(
 		const stopped =
 			"lastStopReason" in row ? blockingStopReason(row.lastStopReason as string | null) : null;
 		if (!hasExplicitUserInput && stopped && !options.resumeStopped?.includes(stopped)) return false;
-		if (
-			!hasExplicitUserInput &&
-			pendingHead &&
-			inboxMetadata<{
-				questionAnswer?: {
-					executionPrincipal?: import("../narrator-question-service").QuestionExecutionPrincipal;
-				};
-			}>(pendingHead).questionAnswer
-		) {
-			const answer = inboxMetadata<{
-				questionAnswer: {
-					executionPrincipal?: import("../narrator-question-service").QuestionExecutionPrincipal;
-				};
-			}>(pendingHead).questionAnswer;
-			if (!answer.executionPrincipal || !pendingHead.recipientMessageId) return false;
+		const answer = !hasExplicitUserInput
+			? await findQuestionAnswerWake(narratorId, pendingHead, readOptions())
+			: undefined;
+		if (!canProbe()) return false;
+		if (answer) {
+			if (!answer.executionPrincipal || !answer.messageId) return false;
 			const { startInjectionContinuationIfPossible } = await import("../narrator-session");
 			if (!canProbe()) return false;
-			return (
-				await startInjectionContinuationIfPossible(
-					narratorId,
-					locale,
-					false,
-					answer.executionPrincipal,
-					pendingHead.recipientMessageId,
-				)
-			).started;
+			const { started } = await startInjectionContinuationIfPossible(
+				narratorId,
+				locale,
+				false,
+				answer.executionPrincipal,
+				answer.messageId,
+			);
+			if (started) return true;
 		}
-		const hasWakeInput = await hasWakeEligibleInboxInput(narratorId, readOptions());
-		if (!canProbe()) return false;
-		if (!hasWakeInput) {
-			const notice = port
-				? await port.mailbox.hasActionableTaskNotice(narratorId)
-				: !!(await readQueryFirst(
-						db
-							.select({ id: mailbox.id })
-							.from(mailbox)
-							.where(
-								and(
-									eq(mailbox.narratorId, narratorId),
-									eq(mailbox.state, "queued"),
-									eq(mailbox.kind, "task_notice"),
-									sql`json_extract(${mailbox.metadataJson}, '$.eventKind') NOT IN ('started', 'cancelled')`,
-								),
-							)
-							.limit(1),
-						{ ...readOptions(), executionPolicy: "worker-required", maxRows: 1 },
-					));
-			if (!canProbe() || !notice) return false;
-		}
+		if (!(await hasWakeEligibleInboxWork(narratorId, readOptions())) || !canProbe()) return false;
 		const { startParentInboundContinuationIfPossible, resumeBufferedMessagesIfIdle } = await import(
 			"../narrator-session"
 		);
@@ -1546,11 +1684,8 @@ export function wakeInboxIfEligible(
 			(await hasInboxKind(narratorId, ["user_input"], readOptions()));
 		if (!canProbe()) return false;
 		if (hasUserInput) return (await resumeBufferedMessagesIfIdle(narratorId, locale)).resumed;
-		return (
-			await startParentInboundContinuationIfPossible(narratorId, locale, false, {
-				resumeStopped: options.resumeStopped,
-			})
-		).started;
+		return (await startParentInboundContinuationIfPossible(narratorId, locale, false, options))
+			.started;
 	};
 	const wake: Promise<boolean> = Promise.resolve()
 		.then(async () => {

@@ -617,6 +617,13 @@
 			"when": 1796011682814,
 			"tag": "0087_scheduled_task_device",
 			"breakpoints": true
+		},
+		{
+			"idx": 88,
+			"version": "7",
+			"when": 1796266891562,
+			"tag": "0088_agent_message_tasks",
+			"breakpoints": true
 		}
   ]
 }

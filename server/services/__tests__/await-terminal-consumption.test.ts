@@ -3,7 +3,6 @@ import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
 import { backgroundTasks, narrators } from "../../db/schema";
 import type { ToolContext } from "../../lib/agent/types";
-import { delegationRegistration } from "../../lib/validators/runtime-registration";
 import { getNarratorWorkerTestDb } from "./narrator-worker-fixture";
 
 const fixture = getNarratorWorkerTestDb();
@@ -14,17 +13,11 @@ const realDbModule = { ...(await import("../../db")) };
 mock.module("../../db", () => ({ db, sqlite }));
 const { eventBus } = await import("../../lib/event-bus");
 const { backgroundTaskService } = await import("../background-task-service");
-const { narratorService } = await import("../narrator-service");
-const { awaitAgentResultDetailed, waitForSubagentResult } = await import("../agent-communication");
 const { getRuntimePublicationService, runtimePublication } = await import(
 	"../agent-runtime/publication"
 );
 const { awaitTool, listRunningAwaits } = await import("../../lib/agent/tools/await");
-const { setRunHold } = await import("../agent-runtime/ownership");
-const markTakenOver = (id: string) => setRunHold(id, { released: false });
-const clearTakenOver = (id: string) => setRunHold(id, undefined);
 const parent = "await-receipt-parent";
-const child = "await-receipt-child";
 const taskId = "await-receipt-bash";
 const run = {
 	producerKind: "bash" as const,
@@ -32,31 +25,11 @@ const run = {
 	recipientId: parent,
 	logicalRunId: "bash-run-1",
 };
-const agentRun = {
-	producerKind: "agent" as const,
-	taskId: child,
-	recipientId: parent,
-	logicalRunId: "agent-run-1",
-};
-
 beforeEach(async () => {
 	const now = new Date().toISOString();
-	await db.insert(narrators).values([
-		{ id: parent, variant: "primary", type: "primary", createdAt: now, updatedAt: now },
-		{
-			id: child,
-			variant: "subagent:general",
-			type: "subagent",
-			parentNarratorId: parent,
-			policySourceNarratorId: parent,
-			runtimeRegistrationJson: delegationRegistration(parent, "general"),
-			title: "Receipt child",
-			status: "idle",
-			logicalRunId: agentRun.logicalRunId,
-			createdAt: now,
-			updatedAt: now,
-		},
-	]);
+	await db
+		.insert(narrators)
+		.values([{ id: parent, variant: "primary", type: "primary", createdAt: now, updatedAt: now }]);
 	await db.insert(backgroundTasks).values({
 		id: taskId,
 		type: "bash",
@@ -71,7 +44,6 @@ beforeEach(async () => {
 });
 afterEach(() => {
 	mock.restore();
-	clearTakenOver(child);
 	cleanDb(sqlite);
 });
 afterAll(() => {
@@ -87,21 +59,6 @@ function waitForSubscription(eventType: Parameters<typeof eventBus.on>[0]): Prom
 		if (type === eventType) subscribed.resolve();
 	});
 	return subscribed.promise;
-}
-
-function commitAgentResult(source = agentRun, output = "current final") {
-	db.transaction((tx) => {
-		runtimePublication.reserve(source, tx);
-		runtimePublication.commit(
-			{
-				...source,
-				eventKind: "completed",
-				resultRef: runtimePublication.persistResult(source, output, tx),
-				summary: "completed",
-			},
-			tx,
-		);
-	});
 }
 
 for (const type of ["agent", "bash", "question", "transfer"] as const) {
@@ -182,56 +139,6 @@ for (const method of ["completion", "text"] as const) {
 	});
 }
 
-for (const cause of ["timeout", "parent"] as const) {
-	test(`agent completed→restart fast path obeys ${cause} signal without leaking waiter`, async () => {
-		const now = new Date().toISOString();
-		await db.update(narrators).set({ isBackground: true }).where(eq(narrators.id, child));
-		await db.insert(backgroundTasks).values({
-			id: child,
-			type: "agent",
-			subagentNarratorId: child,
-			parentNarratorId: parent,
-			status: "completed",
-			output: "OLD RESULT",
-			logicalRunId: agentRun.logicalRunId,
-			startedAt: now,
-			createdAt: now,
-			updatedAt: now,
-		});
-		const entered = Promise.withResolvers<void>();
-		const realWait = backgroundTaskService.waitForCompletion.bind(backgroundTaskService);
-		spyOn(backgroundTaskService, "waitForCompletion").mockImplementation(async (...args) => {
-			await db
-				.update(backgroundTasks)
-				.set({ status: "running", logicalRunId: "restarted-run", output: null })
-				.where(eq(backgroundTasks.id, child));
-			entered.resolve();
-			return realWait(...args);
-		});
-		const parentAbort = new AbortController(),
-			deadline = new AbortController();
-		const subscribe = spyOn(eventBus, "on");
-		const unsubscribe = spyOn(eventBus, "off");
-		const started = Date.now();
-		const pending = awaitAgentResultDetailed({
-			callerNarratorId: parent,
-			id: child,
-			timeoutMs: 1500,
-			signal: parentAbort.signal,
-			timeoutSignal: deadline.signal,
-		});
-		await entered.promise;
-		(cause === "timeout" ? deadline : parentAbort).abort();
-		const result = await pending;
-		expect(result.status).toBe(cause === "timeout" ? "timeout" : "aborted");
-		expect(Date.now() - started).toBeLessThan(500);
-		expect(result.publicationRun).toBeUndefined();
-		expect(result.terminalResultReceived).toBeUndefined();
-		for (const [type, listener] of subscribe.mock.calls)
-			expect(unsubscribe).toHaveBeenCalledWith(type, listener);
-	});
-}
-
 test("running text match and aborted/deadline waits have no terminal receipt", async () => {
 	await db.update(backgroundTasks).set({ status: "running" }).where(eq(backgroundTasks.id, taskId));
 	spyOn(backgroundTaskService, "getOutputBuffer").mockReturnValue("needle");
@@ -246,50 +153,6 @@ test("running text match and aborted/deadline waits have no terminal receipt", a
 			.terminalResultReceived,
 	).toBeUndefined();
 });
-
-test("foreground output read racing a continuation never guesses the later run", async () => {
-	spyOn(getRuntimePublicationService(), "readAgentTerminalResult").mockImplementation(async () => {
-		await db
-			.update(narrators)
-			.set({ logicalRunId: "agent-run-2", status: "working" })
-			.where(eq(narrators.id, child));
-		return { output: "old output", source: "terminal" as const };
-	});
-	const result = await waitForSubagentResult({ subagentId: child, recipientId: parent });
-	expect(result.status).toBe("superseded");
-	expect(result.output).not.toContain("old output");
-	expect(result.publicationRun).toBeUndefined();
-});
-
-for (const event of ["completion", "status"] as const) {
-	test(`foreground ${event} wakeup carries the completed continuation run`, async () => {
-		await db
-			.update(narrators)
-			.set({ status: "working", logicalRunId: "agent-run-2" })
-			.where(eq(narrators.id, child));
-		const subscribed = waitForSubscription("narrator:status_changed");
-		const waiting = waitForSubagentResult({
-			subagentId: child,
-			recipientId: parent,
-			timeoutMs: 1000,
-		});
-		await subscribed;
-		commitAgentResult({ ...agentRun, logicalRunId: "agent-run-2" });
-		await db.update(narrators).set({ status: "idle" }).where(eq(narrators.id, child));
-		if (event === "completion")
-			eventBus.emit({
-				type: "narrator:subagent_completed",
-				narratorId: child,
-				parentNarratorId: parent,
-				toolUseId: "tool",
-			});
-		else eventBus.emit({ type: "narrator:status_changed", narratorId: child, status: "idle" });
-		expect(await waiting).toMatchObject({
-			terminalResultReceived: true,
-			publicationRun: { ...agentRun, logicalRunId: "agent-run-2" },
-		});
-	});
-}
 
 for (const outcome of ["failed", "timeout", "cancelled"] as const) {
 	test(`bash ${outcome} producer event binds the committed run`, async () => {
@@ -312,78 +175,3 @@ for (const outcome of ["failed", "timeout", "cancelled"] as const) {
 		});
 	});
 }
-
-test("background agent fast result uses its terminal task row, not current run lookup", async () => {
-	const now = new Date().toISOString();
-	await db
-		.update(narrators)
-		.set({
-			isBackground: true,
-			backgroundStatus: "completed",
-			backgroundResult: "narrator projection",
-		})
-		.where(eq(narrators.id, child));
-	await db.insert(backgroundTasks).values({
-		id: child,
-		type: "agent",
-		subagentNarratorId: child,
-		parentNarratorId: parent,
-		status: "completed",
-		logicalRunId: agentRun.logicalRunId,
-		output: "task final",
-		startedAt: now,
-		createdAt: now,
-		updatedAt: now,
-	});
-	const result = await awaitAgentResultDetailed({
-		callerNarratorId: parent,
-		id: child,
-		signal: new AbortController().signal,
-	});
-	expect(result).toMatchObject({
-		output: "task final",
-		publicationRun: agentRun,
-		terminalResultReceived: true,
-	});
-});
-
-test("foreground subscribe recheck binds the terminal continuation", async () => {
-	commitAgentResult();
-	const current = await narratorService.getById(child);
-	spyOn(narratorService, "getById").mockResolvedValueOnce({ ...current, status: "working" });
-	expect(
-		await waitForSubagentResult({ subagentId: child, recipientId: parent, timeoutMs: 1000 }),
-	).toMatchObject({ terminalResultReceived: true, publicationRun: agentRun });
-});
-
-test("interrupt during foreground result read wins without consumption", async () => {
-	await db.update(narrators).set({ status: "working" }).where(eq(narrators.id, child));
-	const controller = new AbortController();
-	const read = spyOn(getRuntimePublicationService(), "readAgentTerminalResult").mockImplementation(
-		async () => {
-			controller.abort();
-			return { output: "finished text", source: "terminal" as const };
-		},
-	);
-	const subscribed = waitForSubscription("narrator:status_changed");
-	const waiting = waitForSubagentResult({
-		subagentId: child,
-		recipientId: parent,
-		signal: controller.signal,
-		timeoutMs: 1000,
-	});
-	await subscribed;
-	await db.update(narrators).set({ status: "idle" }).where(eq(narrators.id, child));
-	eventBus.emit({ type: "narrator:status_changed", narratorId: child, status: "idle" });
-	const result = await waiting;
-	expect(read).toHaveBeenCalledTimes(1);
-	expect(result.status).toBe("aborted");
-	expect(result.publicationRun).toBeUndefined();
-});
-
-test("taken-over foreground result is not final", async () => {
-	markTakenOver(child);
-	const result = await waitForSubagentResult({ subagentId: child, recipientId: parent });
-	expect(result.status).toBe("taken_over");
-	expect(result.publicationRun).toBeUndefined();
-});

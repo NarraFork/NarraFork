@@ -20,7 +20,6 @@ mock.module("../../db", () => ({ ...realDb, db, sqlite }));
 const liveSessions = new Set<string>();
 const closed: string[] = [];
 const resourcesClosed: string[] = [];
-const helpersStopped: string[] = [];
 const runControls: Array<{ id: string; kind: string }> = [];
 const statusUpdates: Array<{ id: string; status: string }> = [];
 const frames: Array<Record<string, unknown>> = [];
@@ -40,10 +39,6 @@ mock.module("../agent-runtime/run", () => ({
 	controlRun: async (id: string, command: Parameters<typeof realRun.controlRun>[1]) => {
 		runControls.push({ id, kind: command.kind });
 		return realRun.controlRun(id, command);
-	},
-	stopSubagentHelpers: async (id: string) => {
-		helpersStopped.push(id);
-		return 0;
 	},
 }));
 const realResources = { ...(await import("../subagent-resources")) };
@@ -72,7 +67,7 @@ const { backgroundTaskService } = await import("../background-task-service");
 const { getRuntimePublicationService, runtimePublication } = await import(
 	"../agent-runtime/publication"
 );
-const { tryClaimExecution, setRunHold, setRunControl } = await import("../agent-runtime/ownership");
+const { tryClaimExecution, setRunControl } = await import("../agent-runtime/ownership");
 const { interruptAndArchiveSubagent, archiveRetiredSubagents } = await import(
 	"../subagent-lifecycle"
 );
@@ -191,7 +186,6 @@ beforeEach(() => {
 	liveSessions.clear();
 	closed.length = 0;
 	resourcesClosed.length = 0;
-	helpersStopped.length = 0;
 	runControls.length = 0;
 	statusUpdates.length = 0;
 	frames.length = 0;
@@ -203,7 +197,6 @@ beforeEach(() => {
 });
 afterEach(async () => {
 	for (const owner of owners.splice(0)) owner.release();
-	for (const id of ["sub-1", "sub-2", "primary"]) setRunHold(id, undefined);
 	await flush();
 });
 afterAll(async () => {
@@ -220,13 +213,38 @@ afterAll(async () => {
 });
 
 describe("interruptAndArchiveSubagent", () => {
-	test("interrupts running work, stops helpers, closes resources and archives a subagent", async () => {
+	test("archives only this subagent's run and resources, leaving its independent helper running", async () => {
 		await seed();
+		await db.insert(narrators).values({
+			id: "archive-helper",
+			type: "subagent",
+			variant: "subagent:general",
+			parentNarratorId: "sub-1",
+			status: "working",
+			createdAt: NOW,
+			updatedAt: NOW,
+			runtimeRegistrationJson: {
+				version: 1,
+				controller: { narratorId: "sub-1", actions: ["stop"] },
+			},
+		});
+		const helperOwner = tryClaimExecution("archive-helper", "run");
+		if (!helperOwner) throw new Error("Expected independent helper owner");
+		owners.push(helperOwner);
+		const helperCancel = new AbortController();
+		setRunControl(helperOwner, {
+			cancel: helperCancel,
+			startedAt: Date.now(),
+			timedOut: false,
+			terminal: new Promise(() => {}),
+		});
 		const result = await interruptAndArchiveSubagent("sub-1");
 		expect(result).toMatchObject({ ok: true, archived: true, interrupted: true });
 		expect(closed).toEqual(["sub-1"]);
 		expect(runControls).toEqual([{ id: "sub-1", kind: "cancel" }]);
-		expect(helpersStopped).toEqual(["sub-1"]);
+		expect(helperCancel.signal.aborted).toBe(false);
+		expect(helperOwner.isCurrent()).toBe(true);
+		expect(row("archive-helper")?.status).toBe("working");
 		expect(resourcesClosed).toEqual(["sub-1"]);
 		expect(statusUpdates).toEqual([{ id: "sub-1", status: "archived" }]);
 		expect(row("sub-1")?.status).toBe("archived");
@@ -298,9 +316,6 @@ describe("interruptAndArchiveSubagent", () => {
 	for (const protection of [
 		"owner",
 		"run-control",
-		"hold",
-		"held-result",
-		"taken-over",
 		"registration",
 		"logical-run",
 		"terminal-checkpoint",
@@ -320,24 +335,6 @@ describe("interruptAndArchiveSubagent", () => {
 						terminal: new Promise(() => {}),
 					});
 			}
-			if (protection === "hold") setRunHold("sub-1", { released: false });
-			if (protection === "held-result")
-				setRunHold("sub-1", {
-					released: true,
-					result: {
-						started: true,
-						output: "result",
-						finalText: "result",
-						hasError: false,
-						interrupted: false,
-						timedOut: false,
-					},
-				});
-			if (protection === "taken-over")
-				await db
-					.update(narrators)
-					.set({ substatus: '["taken_over"]' })
-					.where(eq(narrators.id, "sub-1"));
 			if (protection === "registration")
 				await db
 					.update(narrators)
@@ -653,9 +650,12 @@ describe("interruptAndArchiveSubagent", () => {
 			spy.mockRestore();
 		}
 	});
-	test("a released hold without a retained result does not own the abandoned claim", async () => {
+	test("a retired takeover marker does not protect an abandoned claim", async () => {
 		await seedOrphan();
-		setRunHold("sub-1", { released: true });
+		await db
+			.update(narrators)
+			.set({ substatus: JSON.stringify(["taken_over"]) })
+			.where(eq(narrators.id, "sub-1"));
 		expect((await interruptAndArchiveSubagent("sub-1")).ok).toBe(true);
 		expect(row("sub-1")?.backgroundStatus).toBe("cancelled");
 	});

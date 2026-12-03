@@ -101,6 +101,133 @@ afterAll(() => {
 	rmSync(testHome, { recursive: true, force: true });
 });
 
+describe("explicit message tasks", () => {
+	function task(source: string, from: string, to: string, receipt: string | null = null) {
+		sqlite.run(
+			`INSERT INTO agent_message_tasks (source_inbox_id,sender_id,recipient_id,text,created_at,receipt_inbox_id)
+			 VALUES (?,?,?,?,?,?)`,
+			[source, from, to, `task ${source}`, NOW, receipt],
+		);
+	}
+	const receipts = () =>
+		sqlite
+			.query<{ source_inbox_id: string; receipt_inbox_id: string | null }, []>(
+				"SELECT source_inbox_id, receipt_inbox_id FROM agent_message_tasks ORDER BY source_inbox_id",
+			)
+			.all()
+			.map((row) => [row.source_inbox_id, row.receipt_inbox_id] as const);
+
+	test("message GC retains task/receipt identity; deleting a participating session removes it", () => {
+		narrator("a");
+		narrator("b");
+		for (const [message, recipient] of [
+			["source", "b"],
+			["receipt", "a"],
+		] as const) {
+			sqlite.run(
+				`INSERT INTO narrator_buffered_messages (id,narrator_id,text,seq,buffered_at,recipient_message_id)
+				 VALUES (?,?,'body',1,?,?)`,
+				[`mailbox-${message}`, recipient, NOW, message],
+			);
+			sqlite.run(
+				"INSERT INTO narrator_messages (id,narrator_id,role,content_json,created_at) VALUES (?,?,'user','[]',?)",
+				[message, recipient, NOW],
+			);
+		}
+		task("source", "a", "b", "receipt");
+		task("open-1", "b", "a");
+		task("open-2", "a", "b");
+		expect(() => task("source", "a", "b")).toThrow();
+		expect(() => task("reused", "a", "b", "receipt")).toThrow();
+		sqlite.run(
+			"DELETE FROM narrator_buffered_messages WHERE id IN ('mailbox-source','mailbox-receipt')",
+		);
+		sqlite.run("DELETE FROM narrator_messages WHERE id IN ('source','receipt')");
+		expect(receipts()).toEqual([
+			["open-1", null],
+			["open-2", null],
+			["source", "receipt"],
+		]);
+		sqlite.run("DELETE FROM narrators WHERE id = 'a'");
+		expect(receipts()).toEqual([]);
+	});
+
+	test("round-trip open and closed tasks without replaying the mailbox; keep receipts monotonic on merge", async () => {
+		narrator("a");
+		narrator("b");
+		task("closed", "a", "b", "ack");
+		task("open", "b", "a");
+		const preview = await archive();
+		const repeated = await archive();
+		await clearData("requests");
+		expect(count("agent_message_tasks")).toBe(2);
+		await clearData("sessions");
+		expect(count("agent_message_tasks")).toBe(0);
+		await applyImport(preview.token, { include, importingUserId: "importer" });
+		expect(receipts()).toEqual([
+			["closed", "ack"],
+			["open", null],
+		]);
+		expect(count("narrator_buffered_messages")).toBe(0);
+		sqlite.run(
+			"UPDATE agent_message_tasks SET receipt_inbox_id = CASE source_inbox_id WHEN 'open' THEN 'local-ack' END",
+		);
+		await applyImport(repeated.token, {
+			include,
+			importingUserId: "importer",
+			conflictDefault: "overwrite",
+		});
+		expect(receipts()).toEqual([
+			["closed", "ack"],
+			["open", "local-ack"],
+		]);
+	});
+
+	test("both endpoint sessions must actually be imported and writable", async () => {
+		narrator("a");
+		narrator("b");
+		task("a-to-b", "a", "b");
+		task("b-to-a", "b", "a", "ack");
+		const skipped = await archive();
+		const missing = await archive();
+		const noIdentity = await archive();
+		alterSnapshot(missing.snapshotPath, (snapshot) =>
+			snapshot.run("DELETE FROM narrators WHERE id = 'a'"),
+		);
+		sqlite.run("DELETE FROM agent_message_tasks");
+		await applyImport(skipped.token, {
+			include,
+			importingUserId: "importer",
+			conflictById: { a: "skip", b: "overwrite" },
+		});
+		expect(receipts()).toEqual([]);
+		await applyImport(missing.token, {
+			include,
+			importingUserId: "importer",
+			conflictDefault: "overwrite",
+		});
+		expect(receipts()).toEqual([]);
+		await applyImport(noIdentity.token, { include, conflictDefault: "overwrite" });
+		expect(receipts()).toEqual([]);
+	});
+
+	test("a pre-task archive leaves local tasks intact", async () => {
+		narrator("a");
+		narrator("b");
+		task("source", "a", "b", "receipt");
+		const preview = await archive();
+		alterSnapshot(preview.snapshotPath, (snapshot) =>
+			snapshot.run("DROP TABLE agent_message_tasks"),
+		);
+		await applyImport(preview.token, {
+			include,
+			importingUserId: "importer",
+			conflictDefault: "overwrite",
+		});
+		expect(receipts()).toEqual([["source", "receipt"]]);
+	});
+});
+
 describe("data portability · communication forest", () => {
 	test.each([
 		"current",

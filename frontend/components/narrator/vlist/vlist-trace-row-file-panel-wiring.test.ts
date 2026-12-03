@@ -74,12 +74,7 @@ describe("folded trace row: file-panel handler wiring", () => {
 		// One shared slot serves all trace rows, so a handler missing here is missing
 		// for the whole document.
 		const slot = rowInteractionSlotBody();
-		for (const handler of [
-			"onViewSubagentSession",
-			"onDetachSubagent",
-			"onCancelBackgroundTask",
-			"onOpenFilePanel",
-		]) {
+		for (const handler of ["onViewSubagentSession", "onCancelBackgroundTask", "onOpenFilePanel"]) {
 			expect(slot).toContain(`${handler}={handlers.${handler}}`);
 		}
 	});

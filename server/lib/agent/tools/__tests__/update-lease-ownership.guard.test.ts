@@ -25,8 +25,6 @@ const TOOLS_DIR = join(import.meta.dir, "..");
 const OWNERS: Record<string, string> = {
 	// Releases in its own fire-and-forget `finally` once the background shell exits.
 	"bash.ts": "ctx.updateExecutionLease?.release()",
-	// Hands the lease object itself to `runSubagent`, which claims it.
-	"task.ts": "updateExecutionLease,",
 };
 
 function toolSources(): { file: string; src: string }[] {

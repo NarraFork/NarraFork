@@ -123,7 +123,6 @@ export function VListRowInteractionControls({
 		: "";
 	const hasToolActions = !!(
 		toolActions?.onViewSubagentSession ||
-		toolActions?.onDetachSubagent ||
 		toolActions?.onDetachBash ||
 		toolActions?.onCancelBackgroundTask ||
 		toolActions?.onOpenFilePanel ||
@@ -149,11 +148,11 @@ export function VListRowInteractionControls({
 					{tNarrator("viewSubagentSession")}
 				</Menu.Item>
 			)}
-			{(toolActions?.onDetachSubagent || toolActions?.onDetachBash) && (
+			{toolActions?.onDetachBash && (
 				<Menu.Item
 					leftSection={<IconCloudOff size={14} />}
 					onClick={() => {
-						(toolActions.onDetachBash ?? toolActions.onDetachSubagent)?.();
+						toolActions.onDetachBash?.();
 						swipe.closeSwipe();
 					}}
 				>
