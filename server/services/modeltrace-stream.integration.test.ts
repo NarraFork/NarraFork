@@ -230,7 +230,7 @@ test("native prefix and reconnect snapshot are visible before completion; final 
 	).toBe(answer);
 	const folded: StreamingBlock[] = [];
 	for (const { message } of deltas()) {
-		expect(applyStreamingDelta(folded, message.event, false).applied).toBe(true);
+		expect(applyStreamingDelta(folded, message.event).applied).toBe(true);
 	}
 	expect(folded).toMatchObject([{ type: "text", id: blockId, text: answer, textOffset: 0 }]);
 	expect(getStreamingSnapshot(id)).toBeUndefined();

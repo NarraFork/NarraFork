@@ -2795,7 +2795,7 @@ export const PretextExactMessageList = memo(
 					// yet the revision bump below still counted it, so every subagent message
 					// inflated the "new messages" badge of a parent panel that nothing was
 					// arriving in. Its card is maintained by the live-patch channel instead.
-					if (isForeignSubagentRow(message, !!isSubagent)) return;
+					if (isForeignSubagentRow(message)) return;
 					// 轮次索引随消息追加、编辑、删除而变：索引查询是 staleTime: Infinity
 					// 的缓存快照，由 append / delete / update 三条路径统一显式失效。
 					invalidateNarratorRounds();
@@ -2813,7 +2813,7 @@ export const PretextExactMessageList = memo(
 					}
 					bumpMessageRevision();
 				},
-				[bumpMessageRevision, refreshAskInPassingWindow, isSubagent, invalidateNarratorRounds],
+				[bumpMessageRevision, refreshAskInPassingWindow, invalidateNarratorRounds],
 			);
 
 			// A deletion is applied to the loaded window IN PLACE for the same reason an
@@ -2863,7 +2863,7 @@ export const PretextExactMessageList = memo(
 					// Same reasoning as `upsertOrReload`: a subagent row's update is not this
 					// document's business, and every one of them used to leave the applied
 					// revision behind the structural one.
-					if (isForeignSubagentRow(message, !!isSubagent)) return;
+					if (isForeignSubagentRow(message)) return;
 					invalidateNarratorRounds();
 					// Same-id updates (including queued → claimed/materialized/failed and
 					// canonical user edits) use the id+seq upsert path. Alias-bearing COW
@@ -2890,7 +2890,7 @@ export const PretextExactMessageList = memo(
 					}
 					bumpMessageRevision();
 				},
-				[bumpMessageRevision, refreshAskInPassingWindow, isSubagent, invalidateNarratorRounds],
+				[bumpMessageRevision, refreshAskInPassingWindow, invalidateNarratorRounds],
 			);
 
 			// The exact shell is stable-state only. Subscribe to the existing message
@@ -3067,7 +3067,6 @@ export const PretextExactMessageList = memo(
 			useVListLivePatches(revisionSubscriptionId, {
 				enabled: !!revisionSubscriptionId,
 				messages: pretextDocument.messages,
-				isSubagent: !!isSubagent,
 				applyLivePatch: pretextDocument.applyLivePatch,
 				// A terminal event can race the initial exact-document load: the synthetic
 				// streaming row has the completed output, but the persisted message is not
@@ -4430,7 +4429,6 @@ export const PretextExactMessageList = memo(
 			);
 			const streamingMsg = useVListStreamingMessage(narratorId, {
 				enabled: isActive,
-				isSubagent,
 				committedMessages: pretextDocument.messages,
 				fetchTextDocumentRange: textDocumentRangeReader,
 				onPersistedToolLive,

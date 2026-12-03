@@ -37,15 +37,16 @@ export function isNestedRow(row: { parentMessageId?: unknown }): boolean {
  * A page must therefore read the tag as "not a message of this conversation": the
  * parent still learns about its subagents from the live channels (tool
  * started/chunk/completed, activity summaries) and from its own card's
- * `parentToolUseId`, never by treating a subagent row as one of its own. A
- * subagent's own page receives the same row with the pointer stripped, so it keeps
- * working unchanged.
+ * `parentToolUseId`, never by treating a subagent row as one of its own.
+ *
+ * This holds on a SUBAGENT's page too. Its own rows reach it with the pointer
+ * stripped — the self copy of the dual broadcast, and the HTTP loaders null an own
+ * turn's placement (`isTopLevelMessage`) — so a tagged row there can only come from a
+ * subagent it launched itself (a nested subagent), which is foreign to it exactly as
+ * it is foreign to a primary page. Exempting subagent pages is what let a nested
+ * subagent's reasoning and tool calls render as the subagent's own.
  */
-export function isForeignSubagentRow(
-	message: { parentToolUseId?: unknown } | undefined,
-	isSubagent: boolean,
-): boolean {
-	if (isSubagent) return false;
+export function isForeignSubagentRow(message: { parentToolUseId?: unknown } | undefined): boolean {
 	const parentToolUseId = message?.parentToolUseId;
 	return typeof parentToolUseId === "string" && parentToolUseId.length > 0;
 }
