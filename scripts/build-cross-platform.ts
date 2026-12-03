@@ -235,7 +235,7 @@ for (const [name, source] of await collectBuildModules(
 }
 
 // Step 5b: Build the local executor each selected target embeds (one Go build per
-// platform; Windows targets embed none). A release cannot ship without it.
+// platform). A release cannot ship without it.
 const EXECUTOR_BUILD_DIR = join(generatedDir, "executor-binaries");
 const embeddedExecutorModules = new Map<string, string>();
 {

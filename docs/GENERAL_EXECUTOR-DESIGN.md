@@ -221,8 +221,8 @@ NarraFork 侧对应展示：缺口在终端里显示为一行提示（"有 N 字
 
 **第三期：Windows ConPTY**——用 `golang.org/x/sys/windows` 薄封装 `CreatePseudoConsole`，进程与 Job 由执行器持有。
 1. ✅ 执行器侧（`remote-executor/internal/winproc/`）：PTY 会话跑在 ConPTY 上，exec 会话 stdin 为 NUL、stdout/stderr 共用一个管道；进程挂起创建、放进自己的 Job 再恢复，kill 与超时停整个 Job，执行器异常退出时 Job 随最后一个句柄结束（kill-on-close，自然退出后清掉），自然退出不杀剩下的后代；Windows 执行器因此声明 `pty`、`session.durable.v1`、`session.exec.v1`、`session.exec.exact.v1`（与磁盘记录）。旧 `pty.open` 也改走 ConPTY。NarraFork 侧仍拒绝 Windows 设备的交互终端。
-2. ✅ 本机执行器在 Windows 上的连接与脱离：执行器监听自己挑的回环端口（`--listen 127.0.0.1:0`），把地址和 pid 写进 `listen.json`（`--listen-file`），NarraFork 读它拨号，仍用 HMAC 握手；经执行器的 `detach` 子命令拉起（无控制台、独立进程组、`CREATE_BREAKAWAY_FROM_JOB` 离开 NarraFork 的 Job，Job 不许脱离时退回不脱离并警告）。supervisor 与程序构建在 Windows 上可用，集成测试在 Windows 原生任务里跑；生产使用仍由 `LOCAL_EXECUTOR_ON_WINDOWS` 关着。
-3. 启用：把 `LOCAL_EXECUTOR_ON_WINDOWS` 打开（新工作走它、启动时重连、本地运行时嵌入），发布构建嵌入 Windows 执行器。
+2. ✅ 本机执行器在 Windows 上的连接与脱离：执行器监听自己挑的回环端口（`--listen 127.0.0.1:0`），把地址和 pid 写进 `listen.json`（`--listen-file`），NarraFork 读它拨号，仍用 HMAC 握手；经执行器的 `detach` 子命令拉起（无控制台、独立进程组、`CREATE_BREAKAWAY_FROM_JOB` 离开 NarraFork 的 Job，Job 不许脱离时退回不脱离并警告）。supervisor 与程序构建在 Windows 上可用，集成测试在 Windows 原生任务里跑。
+3. ✅ 启用：去掉按平台的开关，Windows 上新的本地终端与后台命令走本机执行器、启动时重连、本地运行时与发布构建都嵌入 Windows 执行器。原地升级 Windows 不支持，执行器保持原程序直到退出（第四期）。
 
 **第四期：升级不中断**——Unix 通过 Unix socket 传递 PTY 主端句柄；Windows 旧版本跑完存量会话后退出。
 
