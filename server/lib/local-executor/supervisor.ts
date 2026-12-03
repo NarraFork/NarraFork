@@ -60,7 +60,11 @@ import { hotSafe } from "../hot-safe";
 import { logger } from "../logger";
 import { getNarraforkPath } from "../narrafork-home";
 import { type LocalExecutorBinary, resolveLocalExecutorBinary } from "./binary";
-import { LOCAL_EXECUTOR_DEVICE_REF, LOCAL_EXECUTOR_ENDPOINT_ID } from "./endpoint";
+import {
+	LOCAL_EXECUTOR_DEVICE_REF,
+	LOCAL_EXECUTOR_ENDPOINT_ID,
+	localExecutorEnabledOnPlatform,
+} from "./endpoint";
 import { executorLaunchPrefix } from "./systemd-scope";
 
 export interface LocalExecutorPaths {
@@ -767,6 +771,7 @@ export function localExecutorSupervisor(): LocalExecutorSupervisor {
  * sessions may still be running), without starting one when none ever was.
  */
 export async function resumeLocalExecutorIfStarted(): Promise<LocalExecutorStatus | null> {
+	if (!localExecutorEnabledOnPlatform()) return null;
 	const paths = localExecutorPaths();
 	if (!(await readProcessRecord(paths.processFile))) return null;
 	return localExecutorSupervisor().ensure();
