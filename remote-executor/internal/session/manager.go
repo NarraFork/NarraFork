@@ -76,6 +76,19 @@ var (
 	ErrInvalidID     = errors.New("invalid session id")
 	ErrSeqOutOfRange = errors.New("sequence is beyond the end of output")
 	ErrWriteTooLarge = errors.New("write exceeds the size limit")
+	// ErrStopped: a kill for this id arrived before any open had reserved it (the
+	// open was still in flight, e.g. on a connection that then dropped). The
+	// caller gave the session up, so the late open must not start it.
+	ErrStopped = errors.New("session was stopped before it started")
+)
+
+// A kill for an unknown id leaves a tombstone so an open still in flight for it
+// is refused instead of starting a command nobody owns. Ids are never reused by
+// their owner, so a tombstone only ever stops that late open; it lasts long
+// enough to outlive any request in flight, and the count is bounded.
+const (
+	stoppedTTL = 10 * time.Minute
+	maxStopped = 1024
 )
 
 var validID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
@@ -170,8 +183,10 @@ type Manager struct {
 
 	mu       sync.Mutex
 	sessions map[string]*Session
-	closed   bool
-	store    *DiskStore
+	// stopped: tombstones of ids killed while unknown, with when (see ErrStopped).
+	stopped map[string]time.Time
+	closed  bool
+	store   *DiskStore
 	// handingOff: PrepareHandoff froze the manager for an in-place exec.
 	handingOff    bool
 	handoffPaused []*Session
@@ -182,7 +197,46 @@ type Manager struct {
 
 // NewManager returns an empty manager.
 func NewManager(limits Limits) *Manager {
-	return &Manager{limits: limits, now: time.Now, sessions: make(map[string]*Session)}
+	return &Manager{
+		limits:   limits,
+		now:      time.Now,
+		sessions: make(map[string]*Session),
+		stopped:  make(map[string]time.Time),
+	}
+}
+
+// stoppedLocked reports whether id has a live tombstone.
+func (m *Manager) stoppedLocked(id string) bool {
+	at, ok := m.stopped[id]
+	if !ok {
+		return false
+	}
+	if m.now().Sub(at) < stoppedTTL {
+		return true
+	}
+	delete(m.stopped, id)
+	return false
+}
+
+// tombstoneLocked records that id was killed before anything reserved it,
+// dropping expired tombstones and, past the bound, the oldest one.
+func (m *Manager) tombstoneLocked(id string) {
+	now := m.now()
+	for other, at := range m.stopped {
+		if now.Sub(at) >= stoppedTTL {
+			delete(m.stopped, other)
+		}
+	}
+	if _, ok := m.stopped[id]; !ok && len(m.stopped) >= maxStopped {
+		oldest, oldestAt := "", now
+		for other, at := range m.stopped {
+			if oldest == "" || at.Before(oldestAt) {
+				oldest, oldestAt = other, at
+			}
+		}
+		delete(m.stopped, oldest)
+	}
+	m.stopped[id] = now
 }
 
 // sweepLocked releases exited sessions past their TTL.
@@ -283,6 +337,10 @@ func (m *Manager) Open(id, kind string, start func() (Process, error)) (Info, er
 		return Info{}, errors.New("executor is being upgraded; retry shortly")
 	}
 	m.sweepLocked()
+	if m.stoppedLocked(id) {
+		m.mu.Unlock()
+		return Info{}, ErrStopped
+	}
 	if existing, ok := m.sessions[id]; ok {
 		// Read under the lock: the starting Open publishes proc under it.
 		starting := existing.proc == nil
@@ -539,6 +597,11 @@ func (m *Manager) Kill(id string, release bool) error {
 	m.mu.Lock()
 	s, ok := m.sessions[id]
 	starting := ok && s.proc == nil
+	if !ok && validID.MatchString(id) {
+		// Still "not found" (nothing to stop, the owner may drop its intent), but an
+		// open for it still in flight must not start it afterwards.
+		m.tombstoneLocked(id)
+	}
 	m.mu.Unlock()
 	if !ok {
 		return ErrNotFound
