@@ -11,7 +11,6 @@ import {
 	fileReferenceMessageForDisplay,
 } from "@shared/file-reference";
 import { MAX_MEDIA_ATTACHMENTS, type MediaRef } from "@shared/media-attachments";
-import { formatOriginLabel } from "@shared/message-origin";
 import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
 import type { OutlinePlanDecisionResponse } from "@shared/outline-api";
 import type { NarratorCurrentTaskResponse } from "@shared/outline-task-board";
@@ -186,7 +185,7 @@ import {
 } from "../lib/prompt-i18n";
 import { runPromptOptimize } from "../lib/prompts/prompt-optimize-run";
 import { saveRequestRecording } from "../lib/request-recorder";
-import { policySourceIdOf, runDeliverToOf } from "../lib/runtime-source";
+import { policySourceIdOf } from "../lib/runtime-source";
 import {
 	FOLLOW_DEFAULT_MODEL,
 	getQueueDuringCompaction,
@@ -242,7 +241,6 @@ import {
 	sessionExportDownloadQuerySchema,
 	sessionExportToSchema,
 	setNarratorGitIdentitySchema,
-	subagentRecoverySchema,
 	suggestAnswersSchema,
 	updateBlacklistCmdSchema,
 	updateBlacklistDirSchema,
@@ -273,7 +271,6 @@ import {
 import { outlinePlanDecisionSchema } from "../lib/validators/outline";
 import { validateSubagentModelRestrictionInput } from "../lib/validators/subagent-models";
 import { requireAdmin } from "../middleware/auth";
-import { isExecutionSuspended } from "../services/agent-runtime/ownership";
 import {
 	assertUserSubmissionReplay,
 	type SubmissionAttachment,
@@ -469,7 +466,6 @@ import {
 	isNarratorActive,
 	isRefusedOutlineGoal,
 	normalizeRollbackBlockIndexForMessage,
-	readSessionDeliverTo,
 	reconcileRunningStatus,
 	reExecuteDeniedToolCall,
 	refreshCompactContextPercentAfter,
@@ -517,13 +513,6 @@ import {
 	updateNarratorGrant,
 } from "../services/narrator-sharing";
 import {
-	buildRecoveryNotifyPrompt,
-	markRecoveryCardResolved,
-	resumeIncompleteAgentWorkForContinue,
-	resumeRecoverySubagents,
-	startRecoveryWatchBatch,
-} from "../services/narrator-subagent-recovery";
-import {
 	assertNarratorSurfaceObservation,
 	narratorSurfaceReadOptions,
 } from "../services/narrator-surface-reads";
@@ -557,7 +546,6 @@ import {
 	resolveSubagentModelForRun,
 	resolveSubagentModelInheritance,
 } from "../services/subagent-model";
-import { broadcastSubagentTakeoverChanged } from "../services/subagent-takeover-broadcast";
 import { resolveTaskBackend, taskSourceForNarrator } from "../services/task-source";
 import { readDecisionTarget, recordTeamPersonDecision } from "../services/teams/team-decisions";
 import { personActor, runAsTeamStatusActor } from "../services/teams/team-records";
@@ -2394,8 +2382,6 @@ narratorRoutes.get("/:id", async (c) => {
 	return c.json({
 		...publicNarratorResponse(narrator, hasDraft),
 		...fastMode,
-		// Takeover holds a delivered result; without a destination the UI offers Stop.
-		deliversResult: Boolean(runDeliverToOf(narrator)),
 		// Legacy clients remain compatible; Git facts are loaded by the opt-in endpoint.
 		gitSummary: null,
 		navigationSummary,
@@ -3348,22 +3334,11 @@ narratorRoutes.post("/:id/messages", async (c) => {
 		// in-memory check is authoritative: it catches the case where the DB status
 		// went stale to idle while the loop was still draining, which would otherwise
 		// let this message start a second concurrent loop instead of being buffered.
-		let narratorBusy =
-			!isExecutionSuspended(id) &&
-			(narrator.status === "working" || narrator.status === "waiting" || isLoopRunning(id));
-
-		// An idle narrator whose context is being compacted takes the same queue path as a
-		// busy one, so the turn runs against the summary that is about to replace its
-		// history rather than racing it (a compact resets the upstream session). This is a
-		// QUEUE, not a wait: the request returns 202 immediately and the message becomes a
-		// cancellable, editable queued card. `drainQueuedMessagesAfterCompact` consumes it
-		// when the compact settles — including on failure or cancel, so nothing is stranded.
-		//
-		// `priority` (already folded into `queueBehindCompaction`) is the user's explicit
-		// "don't wait for the compact" cut-in: it keeps the pre-existing concurrent
-		// behaviour where the compact runs on in the background and the new turn uses the
-		// current history.
-		if (queueBehindCompaction) narratorBusy = true;
+		const narratorBusy =
+			narrator.status === "working" ||
+			narrator.status === "waiting" ||
+			isLoopRunning(id) ||
+			queueBehindCompaction;
 
 		if (queuedNewCommand && !narratorBusy) {
 			const currentCwd = narrator.cwd ?? undefined;
@@ -3596,26 +3571,6 @@ narratorRoutes.post("/:id/continue", async (c) => {
 		});
 	}
 
-	// Seamless subagent recovery: when the latest assistant turn still holds
-	// unfinished Agent / Await work, re-drive it first. The recovery flow owns the
-	// continuation from there (it calls continueNarrator itself once every tool
-	// result is written back), so we must not continue twice.
-	const recovery = await resumeIncompleteAgentWorkForContinue({
-		narratorId: id,
-		locale,
-		replyInUserLanguage,
-		userId,
-		humanReplyContext,
-	});
-	if (recovery.recovering) {
-		await dismissRecoveryMessage();
-		return c.json({
-			ok: true,
-			recovering: recovery.items.length,
-			deletedMessageIds: recoveryMessageId ? [recoveryMessageId] : [],
-		});
-	}
-
 	const result = await continueNarrator(
 		id,
 		locale,
@@ -3629,86 +3584,6 @@ narratorRoutes.post("/:id/continue", async (c) => {
 		...result,
 		deletedMessageIds: recoveryMessageId ? [recoveryMessageId] : [],
 	});
-});
-
-// Resume error subagents listed on the recovery card inserted after a narrator error.
-// mode "notify": restart them and tell the model that normal completion will notify.
-// mode "watch": restart them and register non-blocking Watch calls, then return.
-// Legacy "await" requests normalize to "watch"; no blocking tool is synthesized.
-narratorRoutes.post("/:id/subagent-recovery", async (c) => {
-	const id = c.req.param("id");
-	const narrator = await narratorService.getById(id, undefined, { signal: c.req.raw.signal });
-	// Reconcile FIRST, then judge. The recovery card is shown precisely when a turn
-	// died, and a subagent's permission gate used to mirror `working` onto this
-	// narrator afterwards — leaving a status with no runtime owner that rejected this
-	// request forever. Reconciling before the check repairs such a zombie status and
-	// admits the click, while a genuinely running narrator is still refused.
-	if (await reconcileRunningStatus(id)) {
-		narrator.status = (
-			await narratorService.getById(id, undefined, { signal: c.req.raw.signal })
-		).status;
-	}
-	if (narrator.status === "working" || narrator.status === "waiting" || isLoopRunning(id)) {
-		throw new ValidationError("Cannot recover subagents while the narrator is already running");
-	}
-
-	const body = subagentRecoverySchema.parse(await c.req.json());
-	const userId = c.get("user").sub;
-	const locale = await getUserLanguage(userId);
-	const replyInUserLanguage = await getUserReplyInLanguage(userId);
-
-	const { resumed, skipped, conflict } = await resumeRecoverySubagents({
-		narratorId: id,
-		subagentIds: body.subagentIds,
-		locale,
-		userId,
-	});
-
-	await markRecoveryCardResolved({
-		narratorId: id,
-		messageId: body.messageId,
-		mode: body.mode,
-		resumedAliases: resumed,
-		retrySubagentIds: skipped.map((entry) => entry.id),
-	});
-
-	if (resumed.length === 0) {
-		if (conflict) throw conflict;
-		return c.json({ ok: true, mode: body.mode, resumed: 0, skipped });
-	}
-
-	if (body.mode === "watch") {
-		await startRecoveryWatchBatch({
-			narratorId: id,
-			aliases: resumed,
-			locale,
-			replyInUserLanguage,
-			userId,
-			humanReplyContext: { locale, replyInUserLanguage },
-		});
-		if (conflict) throw conflict;
-		return c.json({ ok: true, mode: "watch", resumed: resumed.length, skipped });
-	}
-
-	// notify: a `sys` message would be skipped by getLastContinuableTopLevelMessage
-	// (it only accepts user/assistant), so the prompt must enter history as a real
-	// user turn. sendMessage starts the loop itself — no continueNarrator after it.
-	// `origin: "system"` keeps the attribution honest despite the user role.
-	const prompt = buildRecoveryNotifyPrompt(resumed.map((alias) => ({ alias })));
-	await sendMessage(
-		id,
-		prompt,
-		undefined,
-		locale,
-		replyInUserLanguage,
-		null,
-		userId,
-		undefined,
-		null,
-		{ origin: "system", originLabel: formatOriginLabel("recovery") },
-	);
-	if (conflict) throw conflict;
-	return c.json({ ok: true, mode: "notify", resumed: resumed.length, skipped });
 });
 
 // Allow and re-execute a denied tool call from the latest assistant turn.
@@ -5418,19 +5293,6 @@ narratorRoutes.delete("/:id/interrupt-task-guard-messages/:messageId", async (c)
 	return c.json({ ok: true, deletedMessageIds: [messageId] });
 });
 
-// Dismiss the post-error subagent recovery card ("leave them stopped")
-narratorRoutes.delete("/:id/subagent-recovery-messages/:messageId", async (c) => {
-	const narratorId = c.req.param("id");
-	const messageId = c.req.param("messageId");
-	await narratorService.dismissSubagentRecoveryMessage(narratorId, messageId);
-	broadcastToNarrator(narratorId, {
-		type: "messages_deleted",
-		narratorId,
-		deletedMessageIds: [messageId],
-	});
-	return c.json({ ok: true, deletedMessageIds: [messageId] });
-});
-
 // Dismiss a single error system message
 narratorRoutes.delete("/:id/error-messages/:messageId", async (c) => {
 	const narratorId = c.req.param("id");
@@ -5599,22 +5461,14 @@ narratorRoutes.post("/:id/interrupt", async (c) => {
 	// the runBashFirst pre-prompt flow), so the loop-level abort below cannot
 	// reach the underlying process on its own.
 	let interrupted = interruptManualBash(id);
-	// Stop ends the current turn of any session. A run the user holds stays held: its
-	// stopped turn returns to the hold (only the run's own cancellation ends a hold).
-	// A held run parked between turns has no turn in flight, so nothing changes.
-	const { getRunControl, getRunHold } = await import("../services/agent-runtime/ownership");
-	const parked = !!getRunControl(id)?.wake;
-	if (!parked && interruptNarrator(id)) interrupted = true;
-	if (!interrupted && !parked && !getRunHold(id)) {
-		// A detached run with no live turn here is stopped through its task.
+	if (interruptNarrator(id)) interrupted = true;
+	if (!interrupted) {
+		// A running child between turns may only be reachable through its task.
 		const { cancelBackgroundTask } = await import("../services/narrator-subagent");
 		interrupted = await cancelBackgroundTask(id);
 	}
-	// Fallback: if no active loop found but DB status is still working/waiting,
-	// the narrator is a zombie (loop ended without updating status, e.g. after
-	// hot reload or unhandled error). Force-reset to interrupted. A held run is
-	// never a zombie: overwriting its status would erase `taken_over`.
-	if (!interrupted && !parked && !getRunHold(id)) {
+	// Repair an orphaned working row when neither a live turn nor a task could stop it.
+	if (!interrupted) {
 		const narrator = await narratorService.getById(id, undefined, { signal: c.req.raw.signal });
 		if (narrator.status === "working" || narrator.status === "waiting") {
 			await narratorService.updateStatus(id, "idle", { substatus: ["interrupted"] });
@@ -5646,155 +5500,6 @@ narratorRoutes.post("/:id/tools/:toolUseId/detach", async (c) => {
 		return c.json({ error: "Bash is not running in foreground mode" }, 409);
 	}
 	return c.json({ detached: true, ...detached });
-});
-
-// Detach a foreground subagent to background mode (zero-interrupt)
-narratorRoutes.post("/:id/detach", async (c) => {
-	const id = c.req.param("id");
-	const { controlRun } = await import("../services/agent-runtime/run");
-	if (!(await controlRun(id, { kind: "detach" }))) {
-		return c.json({ error: "Subagent is not running in foreground mode" }, 400);
-	}
-	return c.json({ detached: true });
-});
-
-/** How long a takeover waits for a run caught between passes to reappear. */
-const TAKEOVER_OWNER_WAIT_MS = 1_500;
-const TAKEOVER_OWNER_POLL_MS = 50;
-
-/**
- * Take over a running run WITHOUT stopping what it is doing.
- *
- * Taking over is a claim on the RESULT, not on the current turn: the user says
- * "this conclusion goes through me before it reaches its destination". The turn in
- * flight runs to its natural end; the run then parks in `idle[taken_over]` instead
- * of delivering (the run service's hold), keeping its owner, destination and
- * deadline. Stop during a hold ends only the current turn (`POST /:id/interrupt`).
- * Any session whose run delivers somewhere can be held, however it was created.
- */
-narratorRoutes.post("/:id/takeover", async (c) => {
-	const id = c.req.param("id");
-	const narrator = await narratorService.getById(id, undefined, { signal: c.req.raw.signal });
-	const { readSessionDeliverTo } = await import("../services/narrator-session");
-	const deliverTo = await readSessionDeliverTo(id);
-	if (!deliverTo) return c.json({ error: "This session does not deliver a result" }, 400);
-	if (narrator.status !== "working" && narrator.status !== "waiting") {
-		return c.json({ error: "Subagent is not running" }, 400);
-	}
-	const { getRunControl } = await import("../services/agent-runtime/ownership");
-	const owned = () => Boolean(getRunControl(id)) || isLoopRunning(id);
-	// The DB says working/waiting but no run owns it: either a run caught between
-	// passes (it reappears within moments) or a zombie row whose writer is gone.
-	for (let waited = 0; !owned() && waited < TAKEOVER_OWNER_WAIT_MS; ) {
-		await Bun.sleep(TAKEOVER_OWNER_POLL_MS);
-		waited += TAKEOVER_OWNER_POLL_MS;
-	}
-	let status: "idle" | "working" | "waiting" = narrator.status;
-	const zombie = !owned();
-	if (zombie) {
-		// Work owned without a run (a recovery stage, a pending permission) is not a
-		// zombie: it still asks for a retry.
-		const { isNarratorRuntimeBusy } = await import("../services/narrator-session-state");
-		if (isNarratorRuntimeBusy(id)) {
-			return c.json({ error: "Subagent is between turns; retry shortly" }, 409);
-		}
-	}
-	const { controlRun } = await import("../services/agent-runtime/run");
-	await controlRun(id, { kind: "hold" });
-	if (zombie) {
-		// A zombie would refuse every takeover forever, leaving Stop as the only way
-		// out. Repair it to idle only after the hold exists, so a waiting parent sees
-		// `taken_over` instead of a settled result: the user's next message then runs
-		// as a held turn, exactly like a hold that survived a restart.
-		const { reconcileRunningStatus } = await import("../services/narrator-session");
-		if (await reconcileRunningStatus(id)) status = "idle";
-	}
-	// Display adapters for the destination's panel chip and tool card.
-	broadcastToNarrator(deliverTo.narratorId, {
-		type: "subagent_status_changed",
-		narratorId: deliverTo.narratorId,
-		subagentNarratorId: id,
-		status,
-		substatus: [...parseSubstatus(narrator.substatus), "taken_over"],
-	});
-	await broadcastSubagentTakeoverChanged({
-		parentNarratorId: deliverTo.narratorId,
-		subagentNarratorId: id,
-		takenOver: true,
-	});
-	return c.json({ takenOver: true });
-});
-
-// Let go of a hold. A parked result is delivered to the run's destination now; a
-// turn still in flight delivers when its run ends — exactly once either way.
-narratorRoutes.post("/:id/stop-takeover", async (c) => {
-	const id = c.req.param("id");
-	const [{ readSessionDeliverTo }, { getRunControl, getRunHold }, { controlRun }] =
-		await Promise.all([
-			import("../services/narrator-session"),
-			import("../services/agent-runtime/ownership"),
-			import("../services/agent-runtime/run"),
-		]);
-	if (!getRunHold(id)) return c.json({ error: "Subagent is not taken over" }, 400);
-	const run = getRunControl(id);
-	const deliverTo = run?.deliverTo ?? (await readSessionDeliverTo(id));
-	const deferred = !!run && !run.wake;
-	// Restored/legacy holds may have no delivery registration. Releasing the hold
-	// must still work; historical parentage alone does not grant result delivery.
-	await controlRun(id, { kind: "release" });
-	if (deliverTo) {
-		await broadcastSubagentTakeoverChanged({
-			parentNarratorId: deliverTo.narratorId,
-			subagentNarratorId: id,
-			takenOver: false,
-			toolUseId: deliverTo.toolUseId,
-		});
-	}
-	return c.json({ stopped: true, deferred });
-});
-
-// Push a session's current conclusion to the tool call its run delivers to. A held
-// run is released (its result delivered once); otherwise the delivered conclusion
-// is refreshed with what the user produced since.
-narratorRoutes.post("/:id/update-conclusion", async (c) => {
-	const id = c.req.param("id");
-	const narrator = await narratorService.getById(id, undefined, { signal: c.req.raw.signal });
-	const {
-		getSubagentFinalText,
-		prepareSubagentConclusionReference,
-		readSessionDeliverTo,
-		updateToolCallConclusion,
-	} = await import("../services/narrator-session");
-	const deliverTo = await readSessionDeliverTo(id);
-	if (!deliverTo) return c.json({ error: "Cannot find parent tool_use" }, 400);
-	const { getRunHold } = await import("../services/agent-runtime/ownership");
-	if (getRunHold(id)) {
-		const { controlRun } = await import("../services/agent-runtime/run");
-		await controlRun(id, { kind: "release" });
-		return c.json({ ok: true, toolUseId: deliverTo.toolUseId, outcome: "released_blocked_parent" });
-	}
-	const finalText = await getSubagentFinalText(id);
-	const hasError = narrator.substatus?.includes("error") ?? false;
-	const reference = await prepareSubagentConclusionReference(
-		id,
-		deliverTo.narratorId,
-		deliverTo.toolUseId,
-		deliverTo.toolCallId,
-	);
-	await updateToolCallConclusion({
-		subagentId: id,
-		parentNarratorId: deliverTo.narratorId,
-		toolUseId: deliverTo.toolUseId,
-		finalText,
-		hasError,
-		messageId: reference.messageId,
-		toolCallId: reference.toolCallId,
-	});
-	return c.json({
-		ok: true,
-		toolUseId: deliverTo.toolUseId,
-		outcome: "updated_existing_conclusion",
-	});
 });
 
 // User left the narrator page — reset interrupted status to idle
@@ -6558,15 +6263,12 @@ narratorRoutes.delete("/:id", async (c) => {
 
 // Mark narrator as read (clear unread substatus)
 // Error sessions are preserved because only unread substatus can transition.
-// A run that delivers to a caller is skipped — its done/error status is that run's
-// outcome and must be preserved for follow-up Send.
 narratorRoutes.patch("/:id/mark-read", async (c) => {
 	const id = c.req.param("id");
 	const narrator = await narratorService.getById(id, undefined, { signal: c.req.raw.signal });
-	if (await readSessionDeliverTo(id)) return c.json({ ok: true });
 	const currentSubstatus = parseSubstatus(narrator.substatus);
 	if (narrator.status === "idle" && currentSubstatus.includes("unread") && !narrator.errorMessage) {
-		// Only remove the unread tag. Other tags (e.g. compacting/suspended/manual_override)
+		// Only remove the unread tag. Other tags (e.g. compacting/suspended)
 		// can coexist with unread and must not be clobbered by a read acknowledgement.
 		await narratorService.removeSubstatus(id, "unread");
 	}
@@ -8100,6 +7802,17 @@ narratorRoutes.get("/:id/permission-file-preview", async (c) => {
 		toolName: toolCall.toolName,
 		inputJson: toolCall.inputJson,
 	});
+});
+
+// Like the inbox, this view is private to readers of the named narrator. Never accept
+// sender or recipient filters that could expand the endpoint's scope.
+narratorRoutes.get("/:id/message-tasks", async (c) => {
+	const id = c.req.param("id");
+	// Reserved collection segments skip the router's generic /:id/* gate.
+	if (!getAuthorizedNarrator(c, id, "read")) await requireNarratorAccess(c, id, "read");
+	const { listAgentMessageTasks } = await import("../services/agent-message-task-view");
+	c.header("Cache-Control", "private, no-store");
+	return c.json(await listAgentMessageTasks(id, c.req.query("cursor"), c.req.raw.signal));
 });
 
 // === Background task routes ===

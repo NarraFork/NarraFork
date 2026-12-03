@@ -449,44 +449,7 @@ export function useNarratorReviewToolsCapability(): typeof NARRATOR_REVIEW_TOOLS
 	return NARRATOR_REVIEW_TOOLS_CAPABILITY;
 }
 
-/**
- * `reattachFallback` is false: reattaching a detached subagent blocks the parent for real
- * rather than degrading to a substitute path.
- */
-const NARRATOR_SUBAGENTS_CAPABILITY: {
-	supported: boolean;
-	reason?: string;
-	foreground: boolean;
-	background: boolean;
-	watchAgent: boolean;
-	watchBash: boolean;
-	watchPattern: boolean;
-	watchBashReason?: string;
-	send: boolean;
-	teamStatus: boolean;
-	detachAttach: boolean;
-	detachUnblocksParent: boolean;
-	reattachBlocksParent: boolean;
-	reattachFallback: boolean;
-	reattachReason?: string;
-	backgroundResultInjection: boolean;
-	staleRecovery: boolean;
-} = Object.freeze({
-	supported: true,
-	foreground: true,
-	background: true,
-	watchAgent: true,
-	watchBash: true,
-	watchPattern: true,
-	send: true,
-	teamStatus: true,
-	detachAttach: true,
-	detachUnblocksParent: true,
-	reattachBlocksParent: true,
-	reattachFallback: false,
-	backgroundResultInjection: true,
-	staleRecovery: true,
-});
+const NARRATOR_SUBAGENTS_CAPABILITY = Object.freeze({ supported: true, background: true });
 
 export function useNarratorSubagentsCapability(): typeof NARRATOR_SUBAGENTS_CAPABILITY {
 	return NARRATOR_SUBAGENTS_CAPABILITY;

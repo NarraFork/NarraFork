@@ -1,12 +1,3 @@
-/**
- * Regression: a running subagent that is NOT taken over must keep the composer
- * input. Only the right-hand action button becomes「接管」.
- *
- * History: takeover (`930ee50c`) always painted the textarea; composer-row
- * extraction (`b028f5df`) early-returned the whole row on `canTakeover`, which
- * deleted the documented "queue a message at the next tool boundary" path.
- */
-
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { MantineProvider } from "@mantine/core";
 import i18next, { type i18n } from "i18next";
@@ -62,21 +53,15 @@ function baseProps(overrides: Partial<NarratorComposerRowProps> = {}): NarratorC
 		onSend: noop,
 		onRetry: noop,
 		onContinue: noop,
-		onTakeover: noop,
-		onStopTakeover: noop,
 		queuedMessagesCount: 0,
 		showCompactQueueChoice: false,
 		canCutInLine: true,
 		hasCutInMessage: false,
-		canTakeover: false,
-		isTakenOver: false,
 		canRetryLastUserMessage: false,
 		canContinueNarrator: false,
 		retryRecoveryAllowsInterrupt: true,
 		editingMessageState: null,
 		isSending: false,
-		takeoverMutationPending: false,
-		stopTakeoverMutationPending: false,
 		interruptMutationPending: false,
 		interruptProgress: 0,
 		queueHoldProgress: 0,
@@ -351,31 +336,25 @@ describe("NarratorComposerRow production language resources", () => {
 	});
 });
 
-describe("NarratorComposerRow takeover input visibility", () => {
-	test("canTakeover empty subagent keeps the input and paints Take over", async () => {
-		await renderRow(baseProps({ canTakeover: true, isActive: true }));
-		expect(host.querySelector("[data-testid='composer-input']")).not.toBeNull();
-		expect(host.textContent).toContain("Take over");
-	});
+describe("NarratorComposerRow active actions", () => {
+	test("an active session keeps the same editor when switching from Stop to queue", async () => {
+		const queueClick = mock(() => {});
+		const props = baseProps({ isActive: true, handleQueueClick: queueClick });
+		await renderRow(props);
+		const editor = host.querySelector("[data-testid='composer-input']");
+		expect(editor).not.toBeNull();
+		expect(host.textContent).toContain(enNarrator.interrupt);
 
-	test("canTakeover with typed text swaps action to primary (queue/send path)", async () => {
-		await renderRow(
-			baseProps({
-				canTakeover: true,
-				isActive: true,
-				composerHasText: true,
-			}),
-		);
-		expect(host.querySelector("[data-testid='composer-input']")).not.toBeNull();
-		expect(host.textContent).not.toContain("Take over");
-		// Active + canCutInLine → queue cluster, not takeover-only row.
-		expect(host.textContent).toContain(enNarrator.queueMode_turn);
-	});
-
-	test("taken-over subagent keeps input and shows stop-takeover", async () => {
-		await renderRow(baseProps({ isTakenOver: true, canTakeover: false, isActive: true }));
-		expect(host.querySelector("[data-testid='composer-input']")).not.toBeNull();
-		expect(host.textContent).toContain("Stop takeover");
+		for (const draft of [{ composerHasText: true }, { composerHasAttachments: true }]) {
+			await renderRow({ ...props, ...draft });
+			expect(host.querySelector("[data-testid='composer-input']")).toBe(editor);
+			const button = Array.from(host.querySelectorAll("button")).find(
+				(element) => element.textContent?.trim() === enNarrator.queueMode_turn,
+			);
+			expect(button?.disabled).toBe(false);
+			await act(async () => button?.click());
+		}
+		expect(queueClick).toHaveBeenCalledTimes(2);
 	});
 
 	for (const hasText of [false, true]) {

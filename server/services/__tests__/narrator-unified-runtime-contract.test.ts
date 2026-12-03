@@ -19,7 +19,6 @@ import {
 	CONTROLLER_ACTIONS,
 	delegationRegistration,
 } from "../../lib/validators/runtime-registration";
-import { setRunHold } from "../agent-runtime/ownership";
 import { compileDelegationPolicy, isRuntimeToolAllowed } from "../agent-runtime/policy";
 import { executionPolicyEngine } from "../execution-policy/engine";
 import { executionPolicyRepository } from "../execution-policy/repository";
@@ -42,7 +41,6 @@ const savedPools = structuredClone(settings.agent.subagentAllowedModels ?? {});
 afterEach(async () => {
 	resetTraitLayerCaches();
 	settings.agent.subagentAllowedModels = structuredClone(savedPools);
-	for (const id of created) setRunHold(id, undefined);
 	const ids = created.splice(0);
 	if (ids.length) {
 		await db.delete(narratorBlacklistCmds).where(inArray(narratorBlacklistCmds.narratorId, ids));
@@ -349,29 +347,6 @@ describe.each(shapes)("%s session: control is a separate, explicit grant", (shap
 				}),
 			),
 		).toThrow("not a direct child");
-	});
-
-	test("the controller cannot stop or archive while the user has taken the session over", async () => {
-		const { source, dependent } = await related(shape);
-		setRunHold(dependent, { released: false });
-		for (const action of ["stop", "archive"] as const)
-			expect(
-				await captureWorkerRejectionThrower(
-					authorizeAgentControl({ callerNarratorId: source, targetNarratorId: dependent, action }),
-				),
-			).toThrow("taken over");
-		// A steer (Send doInterrupt) stays authorized; its caller delivers without interrupting.
-		await authorizeAgentControl({
-			callerNarratorId: source,
-			targetNarratorId: dependent,
-			action: "steer",
-		});
-		setRunHold(dependent, undefined);
-		await authorizeAgentControl({
-			callerNarratorId: source,
-			targetNarratorId: dependent,
-			action: "stop",
-		});
 	});
 
 	test("the controller's own ceiling and the acting user's ACL still bound control", async () => {

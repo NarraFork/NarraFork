@@ -752,8 +752,7 @@ export function useVListStreamingMessage(
 			},
 			// Live stdout of a running command. Throttled per tool: a build emitting
 			// megabytes would otherwise re-render the row on every socket frame.
-			onToolOutput: (toolUseId, output, rawParentToolUseId, meta) => {
-				if (meta?.subagentOutputCount) return;
+			onToolOutput: (toolUseId, output, rawParentToolUseId) => {
 				if (!isSubagent && rawParentToolUseId) return;
 				pushToolOutput(toolUseId, output);
 			},

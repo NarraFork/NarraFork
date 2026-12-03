@@ -88,13 +88,4 @@ export interface ToolCallData {
 	/** Accepted/queued delivery receipts, independent of the eventual tool result. */
 	_sendDeliveryTargets?: import("@shared/communication-tool").SendDeliveryTarget[];
 	_sendDeliveryTargetCount?: number;
-	/**
-	 * The subagent this call waits on is TAKEN OVER by the user, so the call is
-	 * blocked until the takeover stops.
-	 *
-	 * Kept out of `_metadata` for the same two reasons as
-	 * `_awaitAgentNarratorId`: it must not become an extra detail row (height), and
-	 * it is server-derived rather than tool-reported (provenance).
-	 */
-	_takenOver?: boolean;
 }

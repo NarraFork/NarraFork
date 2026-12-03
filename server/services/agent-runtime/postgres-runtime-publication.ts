@@ -80,10 +80,7 @@ import { ValidationError } from "../../lib/errors";
 import { generateId } from "../../lib/id";
 import { logger } from "../../lib/logger";
 import { parseSubstatus, parseTraits } from "../../lib/narrator-utils";
-import {
-	readRuntimeRegistrationColumn,
-	registerRun,
-} from "../../lib/validators/runtime-registration";
+import { readRuntimeRegistrationColumn } from "../../lib/validators/runtime-registration";
 import type { RefMessageInput } from "../narrator-refs/port";
 import {
 	lockPgNarratorRefs,
@@ -97,6 +94,7 @@ import { MAILBOX_LIMITS as L } from "./limits";
 import {
 	assertAgentStartFailureIdentity,
 	type PublicationTerminalCommit,
+	registerRunForStorage,
 	type StartedRun,
 	type StartRunInput,
 } from "./publication";
@@ -1091,7 +1089,7 @@ export function createPostgresRuntimePublication(
 					.from(narrators)
 					.where(eq(narrators.id, input.narratorId))
 					.limit(1);
-				const registration = registerRun(
+				const registration = registerRunForStorage(
 					source?.runtimeRegistrationJson,
 					logicalRunId,
 					input.binding,
@@ -1150,13 +1148,14 @@ export function createPostgresRuntimePublication(
 							);
 					}
 				}
-				// Same rule as SQLite: only a live projection follows the run here.
-				await tx
-					.update(backgroundTasks)
-					.set({ logicalRunId })
-					.where(
-						and(eq(backgroundTasks.id, input.narratorId), eq(backgroundTasks.status, "running")),
-					);
+				// Never bind an independent run to a historical task projection.
+				if (publication)
+					await tx
+						.update(backgroundTasks)
+						.set({ logicalRunId })
+						.where(
+							and(eq(backgroundTasks.id, input.narratorId), eq(backgroundTasks.status, "running")),
+						);
 				return {
 					binding: registration.run,
 					...(publication ? { publication } : {}),
@@ -1574,7 +1573,8 @@ export function createPostgresRuntimePublication(
 		 */
 		async migrateLegacyTaskNotice(
 			input: PgLegacyTaskNoticeInput,
-		): Promise<"migrated" | "diagnostic"> {
+		): Promise<"migrated" | "diagnostic" | "retired"> {
+			if (input.source.producerKind === "agent") return "retired";
 			const token = input.admission?.token;
 			let release = () => {};
 			let tail: Promise<void> | undefined;
@@ -1789,7 +1789,7 @@ export function createPostgresRuntimePublication(
 						...run,
 						eventKind,
 						resultRef: section.resultRef,
-						summary: `[System] Background agent (ID: ${input.narratorId}) ${input.backgroundStatus}. Use Watch({ type: "agent", id: "${input.narratorId}" }) to read its stored result.`,
+						summary: `[System] Background agent (ID: ${input.narratorId}) ${input.backgroundStatus}.`,
 					});
 				}
 			});
@@ -2104,9 +2104,7 @@ export function createPostgresRuntimePublication(
 				readRuntimeRegistrationColumn(
 					claim.registrationText === null ? null : JSON.parse(claim.registrationText),
 				)?.run ||
-				parseSubstatus(claim.substatus).some(
-					(tag) => tag === "taken_over" || tag.startsWith("terminal_run:"),
-				)
+				parseSubstatus(claim.substatus).some((tag) => tag.startsWith("terminal_run:"))
 			)
 				return false;
 			return runComposite("publication.settleArchivedOrphanBackgroundClaim", async (tx) => {
@@ -2580,7 +2578,7 @@ export function createPostgresRuntimePublication(
 					eventKind: input.hasError ? "failed" : "completed",
 					resultRef: section.resultRef,
 					summary: summarize(
-						`[System] Background agent "${updated.title ?? updated.alias ?? updated.id}" (ID: ${updated.alias ?? updated.id}) ${terminalStatus}. Use Watch({ type: "agent", id: "${updated.alias ?? updated.id}" }) to read the stored result.`,
+						`[System] Background agent "${updated.title ?? updated.alias ?? updated.id}" (ID: ${updated.alias ?? updated.id}) ${terminalStatus}.`,
 					),
 				});
 				return { id: updated.id, parentNarratorId: updated.parentNarratorId };

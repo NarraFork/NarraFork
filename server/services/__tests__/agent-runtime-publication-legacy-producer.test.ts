@@ -66,6 +66,25 @@ afterAll(async () => {
 	mock.restore();
 });
 
+test("retired legacy agent migration neither reads the result nor creates a diagnostic", () => {
+	const status = publisher.migrateLegacyTaskNotice("parent", {
+		kind: "bg_agent",
+		task: {
+			id: "missing-child",
+			title: "old run",
+			status: "completed",
+			get resultPreview(): string {
+				throw new Error("Legacy migration must not read agent results");
+			},
+		},
+	});
+	expect(status).toBe("retired");
+	expect(
+		sqlite.query("SELECT id FROM narrator_messages WHERE narrator_id = 'parent'").all(),
+	).toEqual([]);
+	expect(db.select().from(runtimePublicationOutbox).all()).toEqual([]);
+});
+
 test("real pre-upgrade live completion and unknown crash are grandfathered even at full new quota", async () => {
 	const controller = new AbortController();
 	tasks.registerAbortController("old-live", controller);

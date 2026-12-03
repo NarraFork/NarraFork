@@ -4,6 +4,7 @@ import {
 	commitUserCommunicationAdmissionPg,
 } from "../narrator-communication/postgres";
 import type { PreparedUserConnections } from "../narrator-communication/service";
+import { RETIRED_AGENT_NOTICE_REASON } from "./mailbox-shared";
 import { assertUserSubmissionReplay, type UserSubmission } from "./user-submission";
 
 /**
@@ -97,6 +98,7 @@ import type { BunSQLDatabase } from "drizzle-orm/bun-sql";
 import { WriteConflictError } from "../../db/backend/write-port";
 import { withPgRetry } from "../../db/pg-retry";
 import {
+	agentMessageTasks,
 	backgroundTasks,
 	runtimeAwaitedTerminalConsumptions as consumptions,
 	narratorBufferedMessages as mailbox,
@@ -112,6 +114,7 @@ import { lockPgNarratorRefs, restrictPgNarratorLocks } from "../narrator-refs/po
 import { MAILBOX_LIMITS as L } from "./limits";
 import {
 	AWAITED_TERMINAL_CONSUMED_REASON,
+	assertOpenMessageTask,
 	boundedError,
 	boundedJson,
 	mailboxDedupeKey,
@@ -166,6 +169,7 @@ export type PgEnqueueResult =
 
 /** Agent execution receipt the admission must match against `narrator_tool_calls`. */
 export interface PgAgentAdmissionReceipt {
+	messageTask?: import("./mailbox-types").MessageTaskAction;
 	toolCallId: string;
 	attempt: number;
 	narratorId: string;
@@ -846,6 +850,9 @@ export function createPostgresRuntimeQueue(
 		const source = sources[0];
 		if (
 			!source ||
+			receipt.narratorId !== input.sourceNarratorId ||
+			receipt.toolCallId !== input.sourceToolCallId ||
+			receipt.attempt !== input.sourceAttempt ||
 			source.narratorId !== receipt.narratorId ||
 			source.attempt !== receipt.attempt ||
 			source.toolUseId !== receipt.toolUseId ||
@@ -853,7 +860,45 @@ export function createPostgresRuntimeQueue(
 			source.originToolCallId !== null
 		)
 			throw new Error("Agent message execution receipt is stale or missing");
-		return enqueueSection(tx, input);
+		const task = receipt.messageTask;
+		if (task?.kind === "resolve") {
+			const [row] = await tx
+				.select({ receiptInboxId: agentMessageTasks.receiptInboxId })
+				.from(agentMessageTasks)
+				.where(
+					and(
+						eq(agentMessageTasks.sourceInboxId, task.sourceMessageId),
+						eq(agentMessageTasks.recipientId, input.sourceNarratorId),
+						eq(agentMessageTasks.senderId, input.narratorId),
+					),
+				)
+				.for("update");
+			// A distinct retry of an already completed task returns its original receipt
+			// without enqueueSection; it still needs current Send authority.
+			if (row?.receiptInboxId)
+				await assertCommunicationSendAuthorizedPg(tx, input.sourceNarratorId, input.narratorId);
+			assertOpenMessageTask(row);
+		}
+		const result = await enqueueSection(tx, input);
+		if (task && result.status === "accepted") {
+			const id = result.delivery.recipientMessageId;
+			if (!id) throw new Error("Missing reserved recipient message ID");
+			if (task.kind === "assign") {
+				await tx.insert(agentMessageTasks).values({
+					sourceInboxId: id,
+					senderId: input.sourceNarratorId,
+					recipientId: input.narratorId,
+					text: task.text,
+					createdAt: result.delivery.bufferedAt,
+				});
+			} else {
+				await tx
+					.update(agentMessageTasks)
+					.set({ receiptInboxId: id })
+					.where(eq(agentMessageTasks.sourceInboxId, task.sourceMessageId));
+			}
+		}
+		return result;
 	}
 
 	/**
@@ -1593,6 +1638,9 @@ export function createPostgresRuntimeQueue(
 			.for("update", { skipLocked: true });
 		const row = heads[0];
 		if (!row) return { status: "empty" };
+		// Move a retired Agent event to a negative mailbox receipt: no model/UI body,
+		// no wake, and no permanent reservation against Bash/transfer capacity.
+		const retired = producerKind === "agent";
 		const recipient = await tx
 			.select({ id: narrators.id })
 			.from(narrators)
@@ -1609,25 +1657,28 @@ export function createPostgresRuntimeQueue(
 			.from(mailbox)
 			.where(and(eq(mailbox.narratorId, recipientId), eq(mailbox.dedupeKey, row.dedupeKey)));
 		if (!duplicate[0]) {
-			if (!(await mailboxHasCapacityPg(tx, recipientId, "task_notice", producerKind)))
+			if (!retired && !(await mailboxHasCapacityPg(tx, recipientId, "task_notice", producerKind)))
 				return { status: "full" };
 			if (row.arrivalSeq == null) throw new Error("Pending event has no arrival sequence");
-			const metadataJson = boundedJson(
-				{
-					producerKind,
-					taskId: row.taskId,
-					logicalRunId: row.logicalRunId,
-					eventKind: row.eventKind,
-					resultRef: row.resultRef,
-				},
-				L.publicationBytes,
-			);
+			const metadataJson = retired
+				? null
+				: boundedJson(
+						{
+							producerKind,
+							taskId: row.taskId,
+							logicalRunId: row.logicalRunId,
+							eventKind: row.eventKind,
+							resultRef: row.resultRef,
+						},
+						L.publicationBytes,
+					);
 			await tx.insert(mailbox).values({
 				id: generateId(),
 				narratorId: recipientId,
 				kind: "task_notice",
 				noticeKind: producerKind,
-				text: row.summary ?? "",
+				text: retired ? "" : (row.summary ?? ""),
+				...(retired ? { state: "cancelled" as const, lastError: RETIRED_AGENT_NOTICE_REASON } : {}),
 				metadataJson,
 				sourceKey: row.dedupeKey,
 				dedupeKey: row.dedupeKey,
@@ -1635,15 +1686,17 @@ export function createPostgresRuntimeQueue(
 				recipientMessageId: generateId(),
 				arrivalSeq: row.arrivalSeq,
 				seq: row.arrivalSeq,
-				byteSize: Buffer.byteLength(row.summary ?? ""),
-				projectedByteSize: Buffer.byteLength(row.summary ?? "") + Buffer.byteLength(metadataJson),
+				byteSize: retired ? 0 : Buffer.byteLength(row.summary ?? ""),
+				projectedByteSize: retired
+					? 0
+					: Buffer.byteLength(row.summary ?? "") + Buffer.byteLength(metadataJson ?? ""),
 				bufferedAt: row.createdAt,
 				updatedAt: now(),
 			});
 		}
 		// Dedupe authority moves to mailbox, including cancelled/deleted negative receipts.
 		await tx.delete(outbox).where(eq(outbox.id, row.id));
-		return { status: "transferred", deliveryId: row.deliveryId };
+		return { status: "transferred", ...(retired ? {} : { deliveryId: row.deliveryId }) };
 	}
 
 	async function persistLogicalRunSection(
@@ -2299,13 +2352,23 @@ export function createPostgresRuntimeQueue(
 					.select({
 						id: mailbox.id,
 						narratorId: mailbox.narratorId,
+						state: mailbox.state,
+						kind: mailbox.kind,
+						noticeKind: mailbox.noticeKind,
 						claimToken: mailbox.claimToken,
 						claimEpoch: mailbox.claimEpoch,
 					})
 					.from(mailbox)
 					.where(
 						and(
-							eq(mailbox.state, "claimed"),
+							or(
+								eq(mailbox.state, "claimed"),
+								and(
+									inArray(mailbox.state, ["queued", "failed"]),
+									eq(mailbox.kind, "task_notice"),
+									eq(mailbox.noticeKind, "agent"),
+								),
+							),
 							options.afterId ? gt(mailbox.id, options.afterId) : undefined,
 						),
 					)
@@ -2315,12 +2378,26 @@ export function createPostgresRuntimeQueue(
 				for (const row of page.slice(0, limit)) {
 					if (row.claimToken?.startsWith(prefix)) continue;
 					const hasProcessIdentity = /^process:[A-Za-z0-9_-]+:.+$/.test(row.claimToken ?? "");
-					if (!hasProcessIdentity && options.legacyOwnerTerminated?.(row) !== true) continue;
+					if (
+						row.state === "claimed" &&
+						!hasProcessIdentity &&
+						options.legacyOwnerTerminated?.(row) !== true
+					)
+						continue;
 					recovered += (
 						await tx
 							.update(mailbox)
 							.set({
-								state: "queued",
+								...(row.kind === "task_notice" && row.noticeKind === "agent"
+									? {
+											state: "cancelled" as const,
+											lastError: RETIRED_AGENT_NOTICE_REASON,
+											metadataJson: null,
+											text: "",
+											byteSize: 0,
+											projectedByteSize: 0,
+										}
+									: { state: "queued" as const }),
 								claimToken: null,
 								claimEpoch: null,
 								claimedAt: null,
@@ -2329,7 +2406,7 @@ export function createPostgresRuntimeQueue(
 							.where(
 								and(
 									eq(mailbox.id, row.id),
-									eq(mailbox.state, "claimed"),
+									eq(mailbox.state, row.state),
 									row.claimToken == null
 										? isNull(mailbox.claimToken)
 										: eq(mailbox.claimToken, row.claimToken),

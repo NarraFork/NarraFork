@@ -362,30 +362,6 @@ function contextAskLiveOutputChars(metadata: Record<string, unknown> | undefined
 	return parseLiveOutputChars(metadata?._streamingOutput);
 }
 
-/**
- * Live output char count for a running Agent/Await card, or null.
- *
- * Same bare-count convention as ContextAsk (`_streamingOutput` carries plain
- * digits), but sourced from the SHARED parser so every tool reads the payload
- * identically. The server streams it from the subagent's `stream_text` deltas
- * (see narrator-event-handler's `noteSubagentOutputText`).
- *
- * Deliberately NOT gated on terminal status here: a summary has no status
- * input, and the streaming entry's residual count is replaced by the persisted
- * card within a frame of completion — the same trade ContextAsk already makes.
- * (The detail body in `classifyAwait` IS gated, because it receives `status`.)
- */
-function liveOutputChars(metadata: Record<string, unknown> | undefined): number | null {
-	return parseLiveOutputChars(metadata?._streamingOutput);
-}
-
-/** Localized "N chars" fragment for a live output counter, with English fallback. */
-function liveOutputCharsLabel(labels: Record<string, string> | undefined, chars: number): string {
-	return labels?.liveOutputChars
-		? labels.liveOutputChars.replace("{count}", String(chars))
-		: `${chars} chars`;
-}
-
 /** Resolved target label for a ContextAsk call (metadata title wins over input.id). */
 function contextAskTargetLabel(
 	input: unknown,
@@ -657,10 +633,7 @@ export function getSummary(
 				extractField(input, "subagent_type"),
 				extractField(input, "description"),
 			].filter(Boolean);
-			const base = parts.length > 0 ? parts.join(": ") : toolName;
-			// A running subagent's reply length, ticking on the folded row too.
-			const live = liveOutputChars(metadata);
-			return live != null ? `${base} · ${liveOutputCharsLabel(labels, live)}` : base;
+			return parts.length > 0 ? parts.join(": ") : toolName;
 		}
 		case "watch": {
 			const type = extractField(input, "type") || extractField(metadata, "type") || "task";
@@ -690,17 +663,11 @@ export function getSummary(
 				) ||
 				"unknown";
 			const waitForText = extractField(input, "wait_for_text");
-			const base = waitForText
+			return waitForText
 				? `${awaitType}: ${id} · wait "${short(waitForText, 24)}"`
 				: `${awaitType}: ${id}`;
-			// The awaited child's live output length, same bare-count convention.
-			const live = liveOutputChars(metadata);
-			return live != null ? `${base} · ${liveOutputCharsLabel(labels, live)}` : base;
 		}
 		case "send": {
-			// No live output counter here by design: a Send's result is the REPLY the
-			// other side writes, not text this call streams — the count would measure
-			// someone else's output, which the child's own Agent card already shows.
 			const selectors = communicationSelectors(input);
 			const targets = resolveCommunicationTargets(metadata, metadata?._sendDeliveryTargets);
 			const targetLabels =

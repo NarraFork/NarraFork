@@ -64,8 +64,7 @@ export function isSpecCarryoverItem(item: VListItem): boolean {
  * flat, mirroring `resolveReflectionTakeOver`.
  *
  * System cards carry no `-b{n}` block suffix and therefore no RowInteraction, so
- * the owning message comes from the manifest source ids (same as the
- * subagent-recovery card's submit wiring).
+ * the owning message comes from the manifest source ids.
  */
 export function resolveSpecCarryoverActions(
 	item: VListItem,

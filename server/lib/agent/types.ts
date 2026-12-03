@@ -1072,9 +1072,8 @@ export interface AgentConfig {
 	 */
 	specImported?: boolean;
 	/**
-	 * This narrator is a bot: people see only what it delivers with `Send({ user })`, so
-	 * Send offers that target. Shapes the offered schema only; the bot trait is re-read
-	 * when the message is delivered.
+	 * This narrator is a bot: its human-facing channel is its chat room. Send's static
+	 * declaration grants no access; delivery checks the persisted narrator identity.
 	 */
 	bot?: boolean;
 	/** Parent narrator ID — set for subagents, passed through to ToolContext for Team tracking */

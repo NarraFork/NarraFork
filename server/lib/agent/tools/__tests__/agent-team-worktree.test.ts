@@ -198,7 +198,7 @@ function ctx(narratorId = LEAD): ToolContext {
 		currentToolUseId: `use-${generateId()}`,
 		toolCallBinding: { toolCallId: `row-${generateId()}`, attempt: 1 },
 		updateExecutionLease: {
-			kind: "resumable",
+			kind: "ordinary",
 			setNarratorId: () => {},
 			transfer: () => true,
 			release: () => {},
@@ -216,7 +216,7 @@ const only = () => {
 describe("Agent with a team work item", () => {
 	test('isolation "worktree" creates the item and starts a worker in its worktree', async () => {
 		const result = await agentTool.execute(
-			{ isolation: "worktree", title: "Try the parser", prompt: "do it", run_in_background: true },
+			{ isolation: "worktree", title: "Try the parser", prompt: "do it" },
 			ctx(),
 		);
 		expect(result.isError).toBeFalsy();
@@ -243,7 +243,6 @@ describe("Agent with a team work item", () => {
 				title: "补充登录页单元测试",
 				description: "Login page tests",
 				prompt: "do it",
-				run_in_background: true,
 			},
 			ctx(),
 		);

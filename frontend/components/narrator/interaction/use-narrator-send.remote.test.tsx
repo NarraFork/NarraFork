@@ -65,8 +65,6 @@ beforeEach(() => {
 		reconcileBufferedMessages: mock(() => {}),
 		scrollToBottom: mock(() => {}),
 		isActive: false,
-		isSubagent: false,
-		isTakenOver: false,
 		showCompactQueueChoice: false,
 		canRetryLastUserMessage: false,
 		canContinueNarrator: false,

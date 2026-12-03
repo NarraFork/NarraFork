@@ -15,7 +15,7 @@ export interface RuntimePolicy {
 	/**
 	 * Delegation levels below a primary narrator: 0 for a narrator that declares none, 1 for a
 	 * primary's subagent, 2 for a subagent's subagent. At {@link MAX_DELEGATION_DEPTH} the
-	 * ceiling never allows spawning or awaiting agents.
+	 * ceiling never allows spawning agents.
 	 */
 	readonly delegationDepth: number;
 	/** Search tools may only call the selected provider directly, never the channel router. */
@@ -35,7 +35,8 @@ export interface RuntimePolicy {
 	};
 	readonly capabilities: {
 		readonly spawnAgent: boolean;
-		readonly watchAgent: boolean;
+		/** Legacy capability slot; independent sessions do not expose run observations. */
+		readonly watchAgent: false;
 		readonly askUserQuestion: "sync-or-async" | "disabled";
 		readonly planApproval: boolean;
 		readonly stopHooks: boolean;
@@ -192,11 +193,11 @@ const DELEGATED_DENY: NonNullable<RuntimePolicyTrait["deny"]> = [
 	"switchWorkingDirectory",
 ];
 /**
- * A worker coordinates its own helpers (spawns, waits for and stops them) but, like every
+ * A worker coordinates its own helpers (spawns and stops them) but, like every
  * delegate, never asks the user, approves plans or leaves its delegator's directory.
  */
 const WORKER_DENY: NonNullable<RuntimePolicyTrait["deny"]> = DELEGATED_DENY.filter(
-	(key) => key !== "spawnAgent" && key !== "watchAgent" && key !== "awaitAgent",
+	(key) => key !== "spawnAgent",
 );
 
 /**
@@ -360,8 +361,7 @@ export function resolveRuntimePolicy(declarations: readonly RuntimePolicyTrait[]
 		}),
 		capabilities: Object.freeze({
 			spawnAgent: allowed("spawnAgent"),
-			// Stored v1 ceilings keep their meaning; never rewrite old allowlists.
-			watchAgent: allowed("watchAgent") && allowed("awaitAgent"),
+			watchAgent: false as const,
 			askUserQuestion: allowed("askUserQuestion") ? "sync-or-async" : "disabled",
 			planApproval: allowed("planApproval"),
 			stopHooks: allowed("stopHooks"),
@@ -417,20 +417,19 @@ export function isRuntimeToolAllowed(
 	return policy.tools.builtin === "all" || policy.tools.builtin.includes(toolName);
 }
 
-export type RuntimeWatchTarget = "terminal" | "bash" | "agent";
-export function runtimeWatchTargets(policy: RuntimePolicy): RuntimeWatchTarget[] {
-	return ["terminal", "bash", ...(policy.capabilities.watchAgent ? ["agent" as const] : [])];
+export const RUNTIME_WATCH_TARGETS = ["terminal", "bash"] as const;
+export type RuntimeWatchTarget = (typeof RUNTIME_WATCH_TARGETS)[number];
+export function runtimeWatchTargets(policy: RuntimePolicy): readonly RuntimeWatchTarget[] {
+	return isRuntimeToolAllowed(policy, "Watch") ? RUNTIME_WATCH_TARGETS : [];
 }
 
 /** Interaction instructions are a projection of the same finite capability policy. */
 export function runtimeInteractionHint(policy: RuntimePolicy, locale: string): string {
-	const lines: string[] = [];
-	if (!policy.capabilities.watchAgent)
-		lines.push(
-			locale === "zh-CN"
-				? "不得使用 Watch(agent) 观察其他代理；需要传递信息时使用异步 Send。"
-				: "Do not use Watch(agent) to observe other agents; use asynchronous Send to deliver information.",
-		);
+	const lines = [
+		locale === "zh-CN"
+			? "会话之间通过 Send 显式交换结果；Watch 不能读取其他会话的回复。"
+			: "Exchange session results explicitly with Send. Watch cannot read another session's reply.",
+	];
 	if (policy.capabilities.askUserQuestion === "disabled")
 		lines.push(
 			locale === "zh-CN"

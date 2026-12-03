@@ -192,7 +192,7 @@ export const VLIST_REGISTRY: Record<VListElementKind, VListMeasureEntry> = {
 		kind: "subagent-recovery",
 		label: "Subagent recovery card",
 		lodSensitive: false,
-		measure: (d, w, l, o) => measureSubagentRecovery(d as AnyData, w, l, o as AnyData),
+		measure: (d, w, l) => measureSubagentRecovery(d as AnyData, w, l),
 	},
 	"auxiliary-content": {
 		kind: "auxiliary-content",

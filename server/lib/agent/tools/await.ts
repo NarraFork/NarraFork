@@ -9,7 +9,7 @@ export const awaitTool: ToolDefinition = {
 	async execute() {
 		return {
 			output:
-				"Await is retired and cannot execute. Use Watch for terminal, bash or agent observations. Questions and transfers notify automatically.",
+				"Await is retired and cannot execute. Use Watch for terminal or bash observations. For agent reports, use explicit messages. Questions and transfers notify automatically.",
 			isError: true,
 		};
 	},

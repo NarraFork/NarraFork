@@ -177,7 +177,6 @@ function fixture(
 		},
 		isLoopRunning: () => !!options.busy,
 		isNarratorRuntimeBusy: () => options.runtimeBusy ?? !!options.busy,
-		isExecutionSuspended: () => false,
 		getQueueDuringCompaction: () => true,
 		isCompactInProgress: () => !!options.compact,
 		reconcileRunningStatus: async () => {

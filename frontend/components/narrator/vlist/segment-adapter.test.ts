@@ -594,18 +594,10 @@ describe("subagent canonical body adaptation", () => {
 		expect(measured.promptBlockHeight).toBeGreaterThan(0);
 	});
 
-	it("marks streamed result separately and terminal legacy output is not live", async () => {
-		const { createSourceText } = await import("@shared/pretext-layout/source-text");
-		const range = createSourceText("result", { epoch: "output-epoch" }).range;
-		const metadata = { _streamingOutput: "result", _streamingOutputRange: range };
-		const running = data("Agent", { prompt: "finished input" }, "running", metadata);
-		const complete = data("Agent", { prompt: "finished input" }, "success", metadata);
-		expect(running.promptBody?.live).toBe(false);
-		expect(running.resultBody?.live).toBe(true);
-		expect(running.resultBody?.source).toBe("output.main");
-		expect(running.resultBody?.range).toEqual(range);
-		expect(complete.resultBody?.live).toBe(false);
-		expect(complete.resultBody?.id).toBe(running.resultBody?.id);
+	it.each(["running", "success"])("does not promote child stream data to a %s launch tool's output", (status) => {
+		const agent = data("Agent", { prompt: "finished input" }, status, { _streamingOutput: "child reply" });
+		expect(agent.promptBody?.live).toBe(false);
+		expect(agent.resultBody).toBeUndefined();
 	});
 });
 
@@ -1932,95 +1924,20 @@ describe("adaptSegment — subagent card enrichment (height-safe field passthrou
 		expect("reasoningEffort" in data).toBe(false);
 	});
 
-	it("flags a taken-over child from either source (block field or activity snapshot)", () => {
-		// Two channels deliver the same fact and neither is redundant: `_takenOver`
-		// comes from message load + the live patch, `activity.takenOver` from the
-		// reconnect catch-up snapshot.
-		expect(
-			subagentData({ toolName: "Task", status: "running", _takenOver: true }).isTakenOver,
-		).toBe(true);
-		expect(
-			subagentData({
-				toolName: "Task",
-				status: "running",
-				_subagentActivity: { latestToolCalls: [], model: null, takenOver: true },
-			}).isTakenOver,
-		).toBe(true);
-	});
-
-	/**
-	 * The safety gate. Takeover state is cleared inside the subagent loop at several
-	 * points that do NOT broadcast (the handoff branches in narrator-session.ts), so
-	 * a card can hold a stale `true` after its call has already finished. A finished
-	 * call is not blocked on anything, so the badge would be lying about why the
-	 * session is stuck — and a badge that lingers on completed cards is one users
-	 * learn to ignore.
-	 */
-	it("never flags a call that already finished, even with a stale flag", () => {
-		const data = subagentData({ toolName: "Task", status: "success", _takenOver: true });
-		expect("isTakenOver" in data).toBe(false);
-	});
-
-	it("omits the flag entirely when nothing reports a takeover", () => {
-		expect("isTakenOver" in subagentData({ toolName: "Task", status: "running" })).toBe(false);
-	});
-
-	/**
-	 * The live output counter: the server streams the child's reply length as a
-	 * bare numeric `tool_output` payload (the ContextAsk convention), bridged onto
-	 * the card's metadata by `resolveToolMetadata`. It is a header BADGE — painted
-	 * from the cached payload — so the adapter must surface it (and
-	 * `subagentRevision` must key it) only while the child is still working.
-	 */
-	it("carries the child's live output counter while running", () => {
+	it("legacy takeover flags do not paint or revive a control", () => {
 		const data = subagentData({
-			toolName: "Agent",
+			toolName: "Task",
 			status: "running",
-			inputJson: { subagent_type: "explore", description: "dig" },
-			_streamingOutput: "1240",
+			_takenOver: true,
+			_subagentActivity: { takenOver: true, latestToolCalls: [] },
 		});
-		expect(data.liveOutputChars).toBe(1240);
-		// The count rides the header badge — `toolOutputValue` folds the same payload
-		// into the output slot, and it must never become the conclusion body.
-		expect(data.resultText).toBeUndefined();
+		expect(data).not.toHaveProperty("isTakenOver");
+	});
+
+	it("does not treat a legacy child counter as launch output", () => {
+		const data = subagentData({ toolName: "Agent", status: "running", _streamingOutput: "1240" });
 		expect(data.resultBody).toBeUndefined();
-	});
-
-	it("projects the exact Agent tool execution for the keyed run counter", () => {
-		expect(
-			subagentData({ toolName: "Agent", toolUseId: "agent", id: "row-pk", executionAttempt: 3 }),
-		).toMatchObject({ toolUseId: "agent", toolCallId: "row-pk", executionAttempt: 3 });
-		expect(
-			subagentData({
-				toolName: "Agent",
-				toolUseId: "agent",
-				id: "synthetic",
-				tcId: "receipt-pk",
-				executionAttempt: 4,
-			}),
-		).toMatchObject({ toolCallId: "receipt-pk", executionAttempt: 4 });
-		expect(subagentData({ toolName: "Agent", toolUseId: "agent" }).toolCallId).toBeUndefined();
-	});
-
-	it("omits the counter on a terminal card or a non-numeric stream", () => {
-		expect(
-			"liveOutputChars" in
-				subagentData({
-					toolName: "Agent",
-					status: "success",
-					inputJson: {},
-					_streamingOutput: "1240",
-				}),
-		).toBe(false);
-		expect(
-			"liveOutputChars" in
-				subagentData({
-					toolName: "Agent",
-					status: "running",
-					inputJson: {},
-					_streamingOutput: "thinking…",
-				}),
-		).toBe(false);
+		expect(data.resultText).toBeUndefined();
 	});
 
 	it("omits prompt when inputJson carries none (no fabrication)", () => {

@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -207,6 +207,33 @@ describe("search subagent settings probe", () => {
 			"claude-sonnet-4-6",
 			"claude-sonnet-4-6",
 		]);
+	});
+	test("a live search uses the caller's search model pool and grants no fetch or session tools", async () => {
+		const capabilities = await import("../../../services/trait-layer-service");
+		const { resolveLayeredTraits } = await import("../../trait-resolution");
+		const { UNRESTRICTED_RUNTIME_POLICY } = await import("../../../services/agent-runtime/policy");
+		const source = spyOn(capabilities, "resolveNarratorCapabilities").mockResolvedValue({
+			traits: resolveLayeredTraits({ narrator: { traits: [] } }),
+			policy: UNRESTRICTED_RUNTIME_POLICY,
+		});
+		try {
+			if (!settings.search) throw new Error("Missing test search settings");
+			settings.search.channels = [{ ...channel, enabled: true }];
+			const live = { ...request, parentNarratorId: "caller" };
+			capture();
+			settings.agent.subagentAllowedModels.search = ["denied:other"];
+			await expect(executeSearch(live)).rejects.toThrow("Search model is not allowed");
+			expect(requests).toHaveLength(0);
+			settings.agent.subagentAllowedModels.search = [model];
+			expect((await executeSearch(live)).text).toContain("Verified");
+			expect(source).toHaveBeenCalledWith("caller", "probe-admin");
+			const tools = (requests[0].tools as Array<{ name: string }>).map((tool) => tool.name);
+			expect(tools).toContain("WebSearch");
+			for (const name of ["WebFetch", "Read", "Bash", "Send", "Agent"])
+				expect(tools).not.toContain(name);
+		} finally {
+			source.mockRestore();
+		}
 	});
 	test("normal routing still ignores a disabled channel", async () => {
 		capture();

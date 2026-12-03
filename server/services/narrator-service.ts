@@ -559,6 +559,8 @@ export interface CreateNarratorInput {
 }
 
 interface CreateSubagentInput {
+	/** Historical transcript placement only; never a result destination. */
+	historyToolUseId?: string;
 	/** Immutable source Agent row; omitted only for non-tool/legacy creation paths. */
 	originToolCallId?: string;
 	/** Only trusted non-tool creation paths may explicitly declare standalone provenance. */
@@ -2133,10 +2135,10 @@ export const narratorService = {
 			const preloadTools = subagentPreloadTools(input.subagentType, runtimePolicy, parentPolicy);
 			// The delegator is the policy/model source and the controller; the model pool
 			// the child follows the source within is fixed now, from the template.
-			const runtimeRegistration = delegationRegistration(
-				input.parentNarratorId,
-				input.subagentType,
-			);
+			const runtimeRegistration = {
+				...delegationRegistration(input.parentNarratorId, input.subagentType),
+				...(input.historyToolUseId && { historyPlacement: { toolUseId: input.historyToolUseId } }),
+			};
 
 			const creationWorkspace: CreationWorkspace = {
 				contextProjectId: parent.contextProjectId,
@@ -2504,6 +2506,8 @@ export const narratorService = {
 			commandText?: string | null;
 			createdBy?: string | null;
 			origin?: MessageOriginOptions;
+			/** Commit the initial assignment with its one real recipient message. */
+			messageTask?: { senderId: string; text: string };
 			/** Agent dispatches have an author but are not Send deliveries/receipts. */
 			sender?: AgentMessageSender;
 			delivery?: import("./agent-message-delivery").AgentMessageDelivery;
@@ -2567,10 +2571,16 @@ export const narratorService = {
 			{
 				parentToolUseId,
 				messageId: delivery?.recipientMessageId,
+				messageTask: options?.messageTask,
 				mailboxClaim: options?.mailboxClaim ?? delivery?.mailboxClaim,
 				composerDocument: options?.composerDocument,
 			},
 		);
+		if (options?.messageTask) {
+			const { notifyAgentInboxChanged } = await import("./agent-runtime/inbox");
+			notifyAgentInboxChanged(narratorId);
+			notifyAgentInboxChanged(options.messageTask.senderId);
+		}
 		// See (2) above: withheld here rather than in the shared entry point, so the
 		// row's `created_by` survives as audit data while the rendered author does not
 		// claim a human wrote it.

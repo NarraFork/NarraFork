@@ -117,14 +117,12 @@ async function settleArchivedOrphan(narratorId: string): Promise<boolean> {
 		import("./agent-runtime/publication"),
 	]);
 	const hasDriver = () => {
-		const hold = ownership.getRunHold(narratorId);
 		// A manifest-only checkpoint need not have a logical run or continuation row.
 		// Discovery must finish before an absent registry target proves abandonment.
 		return (
 			!!ownership.getExecutionOwner(narratorId) ||
 			!!ownership.getRunControl(narratorId) ||
 			session.isNarratorActive(narratorId) ||
-			!!(hold && (!hold.released || hold.result)) ||
 			recovery.isRecoveryDiscoveryActive() ||
 			recovery.isRecoveryTargetPending(narratorId)
 		);
@@ -143,9 +141,7 @@ async function settleArchivedOrphan(narratorId: string): Promise<boolean> {
 			readRuntimeRegistrationColumn(
 				claim.registrationText === null ? null : JSON.parse(claim.registrationText),
 			)?.run ||
-			parseSubstatus(claim.substatus).some(
-				(tag) => tag === "taken_over" || tag.startsWith("terminal_run:"),
-			) ||
+			parseSubstatus(claim.substatus).some((tag) => tag.startsWith("terminal_run:")) ||
 			hasDriver()
 		)
 			return null;

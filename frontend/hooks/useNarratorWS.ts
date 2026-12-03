@@ -19,7 +19,6 @@ import {
 	normalizeSubagentNestedSummary,
 	type SubagentNestedSummary,
 } from "@shared/subagent-nested";
-import { parseSubagentOutputCount, type SubagentOutputCount } from "@shared/subagent-output-counts";
 import {
 	normalizeSubagentToolInputSummary,
 	type SubagentToolInputSummary,
@@ -246,7 +245,6 @@ function normalizeSubagentActivitySummary(value: unknown): SubagentActivitySumma
 		model: nonEmptyString(record.model),
 		...(reasoningEffort ? { reasoningEffort } : {}),
 		...(fileChanges ? { fileChanges } : {}),
-		...(record.takenOver === true ? { takenOver: true } : {}),
 		...(nested && nested.total > 0 ? { nested } : {}),
 		latestToolCalls,
 	};
@@ -684,12 +682,7 @@ export interface NarratorWSCallbacks {
 	) => void;
 	onToolLongRunning?: (toolUseId: string, elapsed: number, parentToolUseId?: string) => void;
 	onTimeoutUpdated?: (toolUseId: string, timeoutMs: number) => void;
-	onToolOutput?: (
-		toolUseId: string,
-		output: string,
-		parentToolUseId?: string,
-		meta?: { subagentOutputCount?: SubagentOutputCount },
-	) => void;
+	onToolOutput?: (toolUseId: string, output: string, parentToolUseId?: string) => void;
 	/**
 	 * A determinate "N of M done" measurement from a running tool (TransferFile),
 	 * rendered as an actual progress bar rather than parsed out of its text output.
@@ -895,25 +888,11 @@ export interface NarratorWSCallbacks {
 		reasoningEffort?: string,
 		modelInheritance?: SubagentModelInheritance,
 	) => void;
-	onSubagentSuspended?: (subagentNarratorId: string, toolUseId: string) => void;
 	onSubagentStatusChanged?: (
 		subagentNarratorId: string,
 		status: string,
 		substatus?: string[],
 	) => void;
-	/**
-	 * The user took over (or released) a subagent, so the parent's waiting CARD is
-	 * blocked on a person. Separate from `onSubagentStatusChanged`, which serves the
-	 * panel's status chip and is excluded from the message subscription.
-	 *
-	 * `toolUseId` is best-effort; without it the consumer matches the card by
-	 * `subagentNarratorId`.
-	 */
-	onSubagentTakeoverChanged?: (info: {
-		subagentNarratorId: string;
-		toolUseId?: string;
-		takenOver: boolean;
-	}) => void;
 	/**
 	 * The helpers a first-level subagent launched changed (ACL root's page only). Replaces
 	 * the card's nested rows; `toolUseId` names the card, best-effort.
@@ -924,14 +903,6 @@ export interface NarratorWSCallbacks {
 		nested: SubagentNestedSummary;
 	}) => void;
 	onSubagentWarning?: (subagentNarratorId: string, info: NarratorWarningInfo) => void;
-	onSubagentConclusionUpdated?: (
-		subagentNarratorId: string,
-		toolUseId: string,
-		output: string,
-		hasError: boolean,
-		completedAt?: string | number,
-		durationMs?: number,
-	) => void;
 	onBackgroundTaskCompleted?: (
 		taskNarratorId: string,
 		toolUseId: string,
@@ -968,7 +939,6 @@ export interface NarratorWSCallbacks {
 		parentToolUseId?: string;
 	}) => void;
 	onStreamingSnapshot?: (snapshot: {
-		subagentOutputCounts?: SubagentOutputCount[];
 		model?: string;
 		provider?: string;
 		streamingBlocks: Array<
@@ -1409,17 +1379,12 @@ export function useNarratorWS(
 						);
 						break;
 					case "tool_output": {
-						const count = parseSubagentOutputCount(data.subagentOutputCount);
-						if (
-							data.subagentOutputCount !== undefined &&
-							(!count || count.toolUseId !== data.toolUseId)
-						)
-							break;
+						// A retired child-progress frame is not output from the launch tool.
+						if (data.subagentOutputCount !== undefined) break;
 						callbackOwner.callbacks.onToolOutput?.(
 							data.toolUseId as string,
 							data.output as string,
 							data.parentToolUseId as string | undefined,
-							count ? { subagentOutputCount: count } : undefined,
 						);
 						break;
 					}
@@ -1847,25 +1812,12 @@ export function useNarratorWS(
 							isSubagentModelInheritance(data.modelInheritance) ? data.modelInheritance : undefined,
 						);
 						break;
-					case "subagent_suspended":
-						callbackOwner.callbacks.onSubagentSuspended?.(
-							data.subagentNarratorId as string,
-							data.toolUseId as string,
-						);
-						break;
 					case "subagent_status_changed":
 						callbackOwner.callbacks.onSubagentStatusChanged?.(
 							data.subagentNarratorId as string,
 							data.status as string,
 							data.substatus as string[] | undefined,
 						);
-						break;
-					case "subagent_takeover_changed":
-						callbackOwner.callbacks.onSubagentTakeoverChanged?.({
-							subagentNarratorId: data.subagentNarratorId as string,
-							toolUseId: data.toolUseId as string | undefined,
-							takenOver: data.takenOver === true,
-						});
 						break;
 					case "subagent_nested_changed": {
 						const nested = normalizeSubagentNestedSummary(data.nested);
@@ -1886,16 +1838,6 @@ export function useNarratorWS(
 							maxRetries: data.maxRetries as number | undefined,
 							delayMs: data.delayMs as number | undefined,
 						});
-						break;
-					case "subagent_conclusion_updated":
-						callbackOwner.callbacks.onSubagentConclusionUpdated?.(
-							data.subagentNarratorId as string,
-							data.toolUseId as string,
-							data.output as string,
-							data.hasError as boolean,
-							data.completedAt as string | number | undefined,
-							data.durationMs as number | undefined,
-						);
 						break;
 					case "background_task_completed":
 						callbackOwner.callbacks.onBackgroundTaskCompleted?.(
@@ -1957,14 +1899,6 @@ export function useNarratorWS(
 						break;
 					case "streaming_snapshot":
 						callbackOwner.callbacks.onStreamingSnapshot?.({
-							...(Array.isArray(data.subagentOutputCounts)
-								? {
-										subagentOutputCounts: data.subagentOutputCounts.flatMap((value) => {
-											const count = parseSubagentOutputCount(value);
-											return count ? [count] : [];
-										}),
-									}
-								: {}),
 							model: nonEmptyString(data.model) ?? undefined,
 							provider: nonEmptyString(data.provider) ?? undefined,
 							streamingBlocks: (data.streamingBlocks ?? []) as Array<

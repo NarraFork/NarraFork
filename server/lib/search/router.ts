@@ -183,30 +183,8 @@ async function searchSubagent(
 	const text = await withSearchExecutionScope(
 		{ provider, model, maxTurns: channel.maxTurns ?? 4 },
 		async () => {
-			if (request.testMode) {
-				const { runSearchProbe } = await import("./subagent-probe");
-				return runSearchProbe({ ...channel, model }, request, prompt);
-			}
-			if (!request.parentNarratorId || !request.parentToolUseId || !request.cwd) {
-				throw new Error("Search subagent requires narrator context");
-			}
-			const { runSubagent } = await import("../../services/subagent-runner");
-			return runSubagent({
-				parentNarratorId: request.parentNarratorId,
-				toolUseId: request.parentToolUseId,
-				subagentType: "search",
-				prompt,
-				cwd: request.cwd,
-				title: `Search: ${request.query.slice(0, 60)}`,
-				signal: request.signal ?? new AbortController().signal,
-				timeoutMs:
-					channel.timeoutMs ?? settings.search?.defaultTimeoutMs ?? DEFAULT_SEARCH_TIMEOUT_MS,
-				locale: request.locale ?? "en",
-				model,
-				reasoningEffort: channel.reasoningEffort,
-				background: false,
-				userId: request.userId ?? null,
-			});
+			const { runScopedSearch } = await import("./subagent-probe");
+			return runScopedSearch({ ...channel, model }, request, prompt);
 		},
 	);
 	if (!text.trim()) throw new Error("Search subagent returned no results");

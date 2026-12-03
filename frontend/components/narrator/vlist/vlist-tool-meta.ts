@@ -28,6 +28,7 @@
 import type { FileTarget } from "@shared/file-reference";
 import { messageBody } from "@shared/narrator-blocks/message-blocks";
 import { extractField, isTruncated, resolveDisplayText } from "@shared/pretext-layout/tool-detail";
+import { agentCardSessionId, readAgentLaunchReceipt } from "@shared/subagent-result-text";
 import type { ContentBlock, NarratorMsg } from "../narrator-panel-types";
 import { isRunningForegroundBash } from "../tool-call/tool-display";
 import { toolExecutionFallback, toolFileTarget } from "../tool-call/tool-file-target";
@@ -300,7 +301,14 @@ export function deriveToolMeta(block: ContentBlock): VListToolMeta | null {
 		const seq = record.seq ?? record.messageSeq;
 		if (typeof seq === "number" && Number.isFinite(seq)) meta.awaitQuestionSeq = seq;
 	}
-	const subagentNarratorId = nonEmpty(activity.subagentNarratorId);
+	const subagentNarratorId =
+		toolName === "Agent" || toolName === "Task"
+			? agentCardSessionId(
+					activity.subagentNarratorId,
+					metadata,
+					readAgentLaunchReceipt(record.output ?? record.outputJson),
+				)
+			: nonEmpty(activity.subagentNarratorId);
 	if (subagentNarratorId) meta.subagentNarratorId = subagentNarratorId;
 	const awaitTargetId = deriveAwaitAgentTargetId(toolName, input, metadata);
 	if (awaitTargetId) {
@@ -369,7 +377,7 @@ export function buildToolMetaIndex(messages: readonly NarratorMsg[]): Map<string
 							input: call.inputJson ?? raw.input,
 							inputJson: call.inputJson ?? raw.inputJson,
 							status: call.status,
-							...(call.toolName === "Ask"
+							...(call.toolName === "Ask" || call.toolName === "Agent" || call.toolName === "Task"
 								? {
 										outputJson: call.outputJson ?? raw.outputJson,
 										_metadata: asRecord(call)._metadata ?? raw._metadata,

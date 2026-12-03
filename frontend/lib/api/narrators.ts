@@ -5,6 +5,7 @@ import type {
 } from "@frontend/types/narrator";
 import type { UsageHistoryStats } from "@frontend/types/usage-history";
 import type { PendingAgentMessagesPage } from "@shared/agent-inbox";
+import type { AgentMessageTaskPage } from "@shared/agent-message-tasks";
 import type { BackgroundTaskListPage } from "@shared/background-task-list";
 import type { ComposerDocument } from "@shared/composer-document";
 import type {
@@ -151,8 +152,6 @@ export interface FastModeResolution {
 export type NarratorDetail = ApiEntity &
 	Partial<FastModeResolution> & {
 		navigationSummary?: NarratorNavigationSummary;
-		/** Whether the session's run delivers its result to a caller (takeover target). */
-		deliversResult?: boolean;
 	};
 
 const panelStateReads = new WeakMap<
@@ -1338,14 +1337,6 @@ export const narratorsApi = {
 			`/narrators/${encodeURIComponent(narratorId)}/tools/${encodeURIComponent(toolUseId)}/detach`,
 			{ method: "POST" },
 		),
-	detachSubagent: (id: string) =>
-		request<{ detached: boolean }>(`/narrators/${id}/detach`, { method: "POST" }),
-	takeoverSubagent: (id: string) =>
-		request<{ takenOver: boolean }>(`/narrators/${id}/takeover`, { method: "POST" }),
-	stopTakeoverSubagent: (id: string) =>
-		request<{ stopped: boolean; deferred?: boolean }>(`/narrators/${id}/stop-takeover`, {
-			method: "POST",
-		}),
 	createBackgroundTask: (
 		narratorId: string,
 		data: { kind: "task" | "service"; command: string; title?: string; timeoutMs?: number },
@@ -1407,10 +1398,6 @@ export const narratorsApi = {
 			completedAt: string | null;
 		}>(`/narrators/${narratorId}/background-tasks/${taskId}/output/tail${query}`);
 	},
-	updateSubagentConclusion: (id: string) =>
-		request<{ ok: boolean; toolUseId: string }>(`/narrators/${id}/update-conclusion`, {
-			method: "POST",
-		}),
 	leaveNarrator: (id: string) =>
 		request<{ ok: boolean }>(`/narrators/${id}/leave`, { method: "POST" }),
 	getMessageComposerDocument: (narratorId: string, messageId: string, signal?: AbortSignal) =>
@@ -1561,6 +1548,11 @@ export const narratorsApi = {
 		}),
 	clearBufferedMessages: (narratorId: string) =>
 		request<{ ok: boolean }>(`/narrators/${narratorId}/buffer`, { method: "DELETE" }),
+	listAgentMessageTasks: (narratorId: string, cursor: string | null, signal?: AbortSignal) =>
+		request<AgentMessageTaskPage>(
+			`/narrators/${encodeURIComponent(narratorId)}/message-tasks${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`,
+			{ signal, maxResponseBytes: 160 * 1024 },
+		),
 	getPendingAgentMessages: (narratorId: string, signal?: AbortSignal) =>
 		request<PendingAgentMessagesPage>(
 			`/narrators/${encodeURIComponent(narratorId)}/inbox/agent-messages`,
@@ -2170,25 +2162,12 @@ export const narratorsApi = {
 	retryLastMessage: (narratorId: string) =>
 		request<{ ok: boolean }>(`/narrators/${narratorId}/retry`, { method: "POST" }),
 	continueNarrator: (narratorId: string, recoveryMessageId?: string) =>
-		request<{ ok: boolean; recovering?: number; deletedMessageIds?: string[] }>(
+		request<{ ok: boolean; recovering?: boolean; deletedMessageIds?: string[] }>(
 			`/narrators/${narratorId}/continue${
 				recoveryMessageId ? `?recoveryMessageId=${encodeURIComponent(recoveryMessageId)}` : ""
 			}`,
 			{ method: "POST" },
 		),
-	resumeRecoverySubagents: (
-		narratorId: string,
-		body: { messageId: string; subagentIds: string[]; mode: "notify" | "watch" },
-	) =>
-		request<{
-			ok: boolean;
-			mode: "notify" | "watch";
-			resumed: number;
-			skipped: Array<{ id: string; reason: string }>;
-		}>(`/narrators/${narratorId}/subagent-recovery`, {
-			method: "POST",
-			body: JSON.stringify(body),
-		}),
 	allowRetryToolCall: (narratorId: string, toolUseId: string) =>
 		request<{ ok: boolean }>(
 			`/narrators/${narratorId}/tool-calls/${encodeURIComponent(toolUseId)}/allow-retry`,
@@ -2464,18 +2443,6 @@ export const narratorsApi = {
 	dismissInterruptTaskGuardMessage: (narratorId: string, messageId: string) =>
 		request<{ ok: boolean; deletedMessageIds: string[] }>(
 			`/narrators/${narratorId}/interrupt-task-guard-messages/${messageId}`,
-			{
-				method: "DELETE",
-			},
-		),
-	/**
-	 * Close the post-error subagent recovery card without restarting anything.
-	 * Neither resumes nor records a selection: the offer is simply withdrawn, and
-	 * the server's per-subagent watermark keeps it from being offered again.
-	 */
-	dismissSubagentRecoveryMessage: (narratorId: string, messageId: string) =>
-		request<{ ok: boolean; deletedMessageIds: string[] }>(
-			`/narrators/${narratorId}/subagent-recovery-messages/${messageId}`,
 			{
 				method: "DELETE",
 			},

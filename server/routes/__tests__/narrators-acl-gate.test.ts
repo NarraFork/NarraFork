@@ -146,6 +146,15 @@ describe("reading a narrator", () => {
 		expect((await get(VIEWER, `/${privateNarratorId}`)).status).toBe(200);
 	});
 
+	test("message tasks follow the reader's session ACL (even for named collection segments)", async () => {
+		expect((await get(STRANGER, `/${privateNarratorId}/message-tasks`)).status).toBe(404);
+		expect((await get(STRANGER, "/named/message-tasks")).status).toBe(404);
+		const page = await get(VIEWER, `/${privateNarratorId}/message-tasks`);
+		expect(page.status).toBe(200);
+		expect(await page.json()).toEqual({ tasks: [], nextCursor: null });
+		expect((await get(OWNER, `/${privateNarratorId}/message-tasks?cursor=!`)).status).toBe(400);
+	});
+
 	test("an admin can fetch anyone's", async () => {
 		expect((await get("some-admin", `/${privateNarratorId}`, "admin")).status).toBe(200);
 	});

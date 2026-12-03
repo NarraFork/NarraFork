@@ -1,6 +1,6 @@
 import { readQuery, readQueryFirst } from "@server/db/worker-read";
 import { mailboxReplyContext } from "@shared/reply-context";
-import { and, asc, desc, eq, gt, inArray, isNull, lt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import {
 	narratorBufferedMessages as mailbox,
 	narratorMessageRefs,
@@ -16,6 +16,7 @@ import {
 	boundedJson,
 	mailboxDedupeKey,
 	pointer,
+	RETIRED_AGENT_NOTICE_REASON,
 	recipientDeletedReceiptPatch,
 	semanticEditReceiptPatch,
 } from "./mailbox-shared";
@@ -515,13 +516,23 @@ export function createMailboxStore(db: RuntimeDb) {
 				.select({
 					id: mailbox.id,
 					narratorId: mailbox.narratorId,
+					state: mailbox.state,
+					kind: mailbox.kind,
+					noticeKind: mailbox.noticeKind,
 					claimToken: mailbox.claimToken,
 					claimEpoch: mailbox.claimEpoch,
 				})
 				.from(mailbox)
 				.where(
 					and(
-						eq(mailbox.state, "claimed"),
+						or(
+							eq(mailbox.state, "claimed"),
+							and(
+								inArray(mailbox.state, ["queued", "failed"]),
+								eq(mailbox.kind, "task_notice"),
+								eq(mailbox.noticeKind, "agent"),
+							),
+						),
 						options.afterId ? gt(mailbox.id, options.afterId) : undefined,
 					),
 				)
@@ -532,11 +543,25 @@ export function createMailboxStore(db: RuntimeDb) {
 			for (const row of page.slice(0, limit)) {
 				if (row.claimToken?.startsWith(prefix)) continue;
 				const hasProcessIdentity = /^process:[A-Za-z0-9_-]+:.+$/.test(row.claimToken ?? "");
-				if (!hasProcessIdentity && options.legacyOwnerTerminated?.(row) !== true) continue;
+				if (
+					row.state === "claimed" &&
+					!hasProcessIdentity &&
+					options.legacyOwnerTerminated?.(row) !== true
+				)
+					continue;
 				recovered += tx
 					.update(mailbox)
 					.set({
-						state: "queued",
+						...(row.kind === "task_notice" && row.noticeKind === "agent"
+							? {
+									state: "cancelled" as const,
+									lastError: RETIRED_AGENT_NOTICE_REASON,
+									metadataJson: null,
+									text: "",
+									byteSize: 0,
+									projectedByteSize: 0,
+								}
+							: { state: "queued" as const }),
 						claimToken: null,
 						claimEpoch: null,
 						claimedAt: null,
@@ -545,7 +570,7 @@ export function createMailboxStore(db: RuntimeDb) {
 					.where(
 						and(
 							eq(mailbox.id, row.id),
-							eq(mailbox.state, "claimed"),
+							eq(mailbox.state, row.state),
 							row.claimToken == null
 								? isNull(mailbox.claimToken)
 								: eq(mailbox.claimToken, row.claimToken),

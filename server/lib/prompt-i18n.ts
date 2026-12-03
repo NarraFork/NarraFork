@@ -94,7 +94,7 @@ export {
 } from "./prompts/setup-assistant";
 export type { BuiltinSubagentType, SubagentType } from "./prompts/subagents";
 export {
-	getRunDeliveryHint,
+	getSubagentCommunicationHint,
 	getSubagentPrompt,
 } from "./prompts/subagents";
 export {

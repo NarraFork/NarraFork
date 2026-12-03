@@ -32,6 +32,25 @@ import {
 import { backgroundOccupancyStore } from "../background-occupancy-store";
 import { TERMINAL_WATCH_COMMAND_PREFIX, WATCH_COMMAND_PREFIX } from "../terminal-watch-constants";
 
+/** Before replacing an old run, keep its transcript position, not its delivery destination. */
+export function registerRunForStorage(
+	stored: unknown,
+	logicalRunId: string,
+	binding: RunBindingInput,
+	historyStartSeq: number,
+) {
+	const current = readRuntimeRegistrationColumn(stored);
+	const legacy = current?.run?.deliverTo;
+	return registerRun(
+		!current?.historyPlacement && legacy
+			? { ...current, historyPlacement: { toolUseId: legacy.toolUseId } }
+			: current,
+		logicalRunId,
+		binding,
+		historyStartSeq,
+	);
+}
+
 export interface StartRunInput {
 	narratorId: string;
 	/** Relationship facts of this run; `deliverTo` names the result's recipient. */
@@ -135,6 +154,13 @@ type BackgroundTaskRecord = typeof backgroundTasks.$inferSelect;
 export type LegacyTaskNotice =
 	| { kind: "bg_agent"; task: import("../bg-completion-queue").CompletedBgSubagentNotification }
 	| { kind: "bg_bash"; task: import("../background-task-service").CompletedNotification };
+function legacyBashCompletionSummary(
+	task: Extract<LegacyTaskNotice, { kind: "bg_bash" }>["task"],
+	event: PublicationEvent,
+): string {
+	const id = task.alias ?? task.id;
+	return `[System] Background bash "${task.title ?? id}" (ID: ${id}) ${event}. Use TeamStatus({ action: "get_task", target_id: "${id}" }) to inspect the stored result.`;
+}
 export const PUBLICATION_FALLBACK_BYTES = 64 * 1024;
 
 export function publicationEvent(status: string): PublicationEvent {
@@ -371,7 +397,7 @@ export function createRuntimePublicationService(database: RuntimeDb) {
 					logicalRunId: priorRun.logicalRunId,
 					recipientId: priorRun.deliverTo?.narratorId,
 				});
-			const registration = registerRun(
+			const registration = registerRunForStorage(
 				source?.runtimeRegistrationJson,
 				logicalRunId,
 				input.binding,
@@ -421,12 +447,14 @@ export function createRuntimePublicationService(database: RuntimeDb) {
 						.values({ ...input.taskRow, logicalRunId })
 						.run();
 			}
-			// Only a live projection follows the run here; an ended task row is reopened
-			// (status and run together) by the run service, never relinked half-way.
-			tx.update(backgroundTasks)
-				.set({ logicalRunId })
-				.where(and(eq(backgroundTasks.id, input.narratorId), eq(backgroundTasks.status, "running")))
-				.run();
+			// Independent runs never take ownership of a previous version's task row.
+			if (publication)
+				tx.update(backgroundTasks)
+					.set({ logicalRunId })
+					.where(
+						and(eq(backgroundTasks.id, input.narratorId), eq(backgroundTasks.status, "running")),
+					)
+					.run();
 			const recoveryObservation = input.subagentRecovery
 				? tx.query.narrators
 						.findFirst({
@@ -848,10 +876,11 @@ export function createRuntimePublicationService(database: RuntimeDb) {
 		migrateLegacyTaskNotice(
 			recipientId: string,
 			entry: LegacyTaskNotice,
-		): "migrated" | "diagnostic" {
+		): "migrated" | "diagnostic" | "retired" {
+			if (entry.kind === "bg_agent") return "retired";
 			const status = runAtomicWrite(database, "publication.migrateLegacyTaskNotice", (tx) => {
 				const source: LegacyPublicationSource = {
-					producerKind: entry.kind === "bg_agent" ? "agent" : "bash",
+					producerKind: "bash",
 					taskId: entry.task.id,
 					recipientId,
 				};
@@ -900,16 +929,13 @@ export function createRuntimePublicationService(database: RuntimeDb) {
 					}
 					return "diagnostic" as const;
 				}
-				const result =
-					entry.kind === "bg_agent"
-						? (entry.task.result ?? entry.task.resultPreview ?? "")
-						: (entry.task.outputPreview ?? "");
+				const result = entry.task.outputPreview ?? "";
 				commit(
 					{
 						...registration.run,
 						eventKind: registration.eventKind,
 						resultRef: persistResult(registration.run, result, tx),
-						summary: `[System] Background ${source.producerKind} "${entry.task.title ?? entry.task.alias ?? source.taskId}" (ID: ${entry.task.alias ?? source.taskId}) ${registration.eventKind}. Use ${source.producerKind === "agent" ? `Watch({ type: "agent", id: "${entry.task.alias ?? source.taskId}" })` : `TeamStatus({ action: "get_task", target_id: "${entry.task.alias ?? source.taskId}" })`} to inspect the stored result.`,
+						summary: legacyBashCompletionSummary(entry.task, registration.eventKind),
 					},
 					tx,
 				);
@@ -1227,7 +1253,7 @@ export interface AsyncRuntimePublicationService {
 	migrateLegacyTaskNotice(
 		recipientId: string,
 		entry: LegacyTaskNotice,
-	): Promise<"migrated" | "diagnostic">;
+	): Promise<"migrated" | "diagnostic" | "retired">;
 	/** Read only this run's bounded result; deferred source reads require a trusted same-run settled observation. */
 	readAgentTerminalResult(
 		run: PublicationRun,
@@ -1617,7 +1643,7 @@ function createSqliteAsyncPublicationService(
 							...run,
 							eventKind: input.backgroundStatus === "completed" ? "completed" : "failed",
 							resultRef: legacy.persistResult(run, input.backgroundResult, tx),
-							summary: `[System] Background agent (ID: ${input.narratorId}) ${input.backgroundStatus}. Use Watch({ type: "agent", id: "${input.narratorId}" }) to read its stored result.`,
+							summary: `[System] Background agent (ID: ${input.narratorId}) ${input.backgroundStatus}.`,
 						},
 						tx,
 					);
@@ -1778,9 +1804,7 @@ function createSqliteAsyncPublicationService(
 				readRuntimeRegistrationColumn(
 					claim.registrationText === null ? null : JSON.parse(claim.registrationText),
 				)?.run ||
-				parseSubstatus(claim.substatus).some(
-					(tag) => tag === "taken_over" || tag.startsWith("terminal_run:"),
-				)
+				parseSubstatus(claim.substatus).some((tag) => tag.startsWith("terminal_run:"))
 			)
 				return false;
 			return runAtomicWrite(db, "publication.settleArchivedOrphanBackgroundClaim", (tx) => {
@@ -2291,24 +2315,20 @@ function createPgPublicationService(queue: RuntimeQueuePort): AsyncRuntimePublic
 		commitAgentTerminal: (input) => engine.commitAgentTerminal(input),
 		commitBashTerminal: (input) => engine.commitBashTerminal(input),
 		migrateLegacyTaskNotice: async (recipientId, entry) => {
+			if (entry.kind === "bg_agent") return "retired";
 			const source: LegacyPublicationSource = {
-				producerKind: entry.kind === "bg_agent" ? "agent" : "bash",
+				producerKind: "bash",
 				taskId: entry.task.id,
 				recipientId,
 			};
-			const result =
-				entry.kind === "bg_agent"
-					? (entry.task.result ?? entry.task.resultPreview ?? "")
-					: (entry.task.outputPreview ?? "");
+			const result = entry.task.outputPreview ?? "";
 			const admission = pgPublicationRegistrations.completionReader?.(source);
 			const status = await engine.migrateLegacyTaskNotice({
 				recipientId,
 				source,
 				admission,
 				resultText: result,
-				summary: admission
-					? `[System] Background ${source.producerKind} "${entry.task.title ?? entry.task.alias ?? source.taskId}" (ID: ${entry.task.alias ?? source.taskId}) ${admission.eventKind}. Use ${source.producerKind === "agent" ? `Watch({ type: "agent", id: "${entry.task.alias ?? source.taskId}" })` : `TeamStatus({ action: "get_task", target_id: "${entry.task.alias ?? source.taskId}" })`} to inspect the stored result.`
-					: "",
+				summary: admission ? legacyBashCompletionSummary(entry.task, admission.eventKind) : "",
 			});
 			// The publisher schedules bounded retries after the durable intent commits.
 			schedule();
@@ -2438,7 +2458,7 @@ export function setLegacyCompletionAdmissionReader(
 export async function migrateLegacyTaskNotice(
 	recipientId: string,
 	entry: LegacyTaskNotice,
-): Promise<"migrated" | "diagnostic"> {
+): Promise<"migrated" | "diagnostic" | "retired"> {
 	return getRuntimePublicationService().migrateLegacyTaskNotice(recipientId, entry);
 }
 export function setRuntimePublicationWake(handler: (recipientId: string) => void | Promise<void>) {

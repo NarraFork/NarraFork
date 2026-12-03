@@ -124,6 +124,8 @@ export interface ToolAdmissionState {
 
 interface ExecuteToolOptions {
 	toolCallBinding?: ToolCallBinding;
+	/** Settled by the parent result writer after persistence or its failure/unwind. Never a child terminal. */
+	agentReceiptSettlement?: Promise<void>;
 	preGrantedPermission?: AllowPermissionResult;
 	/** When true, a permission request raised for this tool must not trigger a
 	 *  user-facing attention notification (e.g. reflection-takeover fallback). */
@@ -420,14 +422,8 @@ function describeExecutionTargetDrift(
 }
 
 export function classifyToolUpdateExecution(tu: AgentToolUse): UpdateExecutionKind {
-	// Cancellation is a bounded control operation, not a resumable child execution.
-	if (tu.name === "Stop") return "ordinary";
-	if (isBashToolName(tu.name) && tu.input.run_in_background === true) {
-		return "background_bash";
-	}
-	if (tu.name === "Agent" && typeof tu.input.stop !== "string") {
-		return "resumable";
-	}
+	if (isBashToolName(tu.name) && tu.input.run_in_background === true) return "background_bash";
+	// Agent creates a session. Only its own launch receipt must drain, not the new run.
 	return "ordinary";
 }
 
@@ -1911,6 +1907,17 @@ async function executeToolUntraced(
 				metadata: executionTargetMetadata(frozenExecution?.target, diskError?.metadata),
 			};
 		} finally {
+			if (
+				tu.name === "Agent" &&
+				options.agentReceiptSettlement &&
+				updateExecutionLease.transfer()
+			) {
+				// The calling tool's durable result is still outstanding even after launch returned.
+				void options.agentReceiptSettlement.then(
+					updateExecutionLease.release,
+					updateExecutionLease.release,
+				);
+			}
 			if (!updateLeaseTransferred) updateExecutionLease.release();
 			if (progressTimer) clearInterval(progressTimer);
 			if (pendingOutputTimer) {

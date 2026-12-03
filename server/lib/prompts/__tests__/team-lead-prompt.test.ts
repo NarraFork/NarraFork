@@ -29,7 +29,7 @@ describe("team lead prompt", () => {
 	test("the practices that apply in phase 1 are stated", () => {
 		const en = getTeamLeadPrompt("en");
 		for (const phrase of [
-			"in the background and do not Await",
+			"sends a task receipt",
 			"fresh subagent",
 			"back to the subagent that wrote the change",
 			"never retried through another agent",

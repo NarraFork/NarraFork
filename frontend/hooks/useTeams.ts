@@ -158,7 +158,6 @@ export const SUMMARY_NUDGE_TYPES = [
 	"permission_resolved",
 	"subagent_status_changed",
 	"subagent_started",
-	"subagent_detached",
 	"subagent_nested_changed",
 	"background_task_count_changed",
 ];

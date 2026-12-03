@@ -30,7 +30,7 @@ import type {
 	FileChangeState,
 } from "@shared/file-change-protocol";
 import { DEFAULT_LOCALE, type Locale } from "@shared/i18n-locales";
-import type { NotificationLink } from "@shared/notification-center";
+import type { NotificationKind, NotificationLink } from "@shared/notification-center";
 import type { LinkTarget, TaskStatus } from "@shared/outline";
 import type {
 	OutlineDigestCounts,
@@ -4032,6 +4032,37 @@ export const narratorBufferedMessages = sqliteTable(
 	],
 );
 
+/** One explicit message task per original recipient message. Both message IDs are stable
+ * identities, not mailbox row IDs or FKs: queue GC and history edits must not reopen or
+ * erase tasks. Only deletion of a participating narrator ends this record's lifetime. */
+export const agentMessageTasks = sqliteTable(
+	"agent_message_tasks",
+	{
+		sourceInboxId: text("source_inbox_id").primaryKey(),
+		senderId: text("sender_id")
+			.notNull()
+			.references(() => narrators.id, { onDelete: "cascade" }),
+		recipientId: text("recipient_id")
+			.notNull()
+			.references(() => narrators.id, { onDelete: "cascade" }),
+		text: text("text").notNull(),
+		createdAt: text("created_at").notNull(), // Source message time as UTC ISO 8601 (millisecond precision).
+		receiptInboxId: text("receipt_inbox_id"),
+	},
+	(table) => [
+		uniqueIndex("idx_amt_receipt").on(table.receiptInboxId),
+		index("idx_amt_sender").on(table.senderId, table.createdAt, table.sourceInboxId),
+		index("idx_amt_recipient").on(table.recipientId, table.createdAt, table.sourceInboxId),
+		// Bound the context lookup even when an endpoint has a long history of closed tasks.
+		index("idx_amt_open_sender")
+			.on(table.senderId, table.createdAt, table.sourceInboxId)
+			.where(sql`"receipt_inbox_id" IS NULL`),
+		index("idx_amt_open_recipient")
+			.on(table.recipientId, table.createdAt, table.sourceInboxId)
+			.where(sql`"receipt_inbox_id" IS NULL`),
+	],
+);
+
 /** Bounded notification slots: reserved rows have no arrival sequence or content. */
 export const runtimePublicationOutbox = sqliteTable(
 	"runtime_publication_outbox",
@@ -7136,16 +7167,16 @@ export const notifications = sqliteTable(
 		userId: text("user_id")
 			.notNull()
 			.references(() => users.id, { onDelete: "cascade" }),
-		kind: text("kind", { enum: ["chat_message", "permission_request"] }).notNull(),
+		kind: text("kind").$type<NotificationKind>().notNull(),
 		/** Best-effort denormalized filter; null when the source has no project. */
 		projectId: text("project_id"),
-		/** Required for permission_request; chat_message may leave this null. */
+		/** Source session for permission requests and direct subagent notices. */
 		narratorId: text("narrator_id"),
 		title: text("title").notNull(),
 		preview: text("preview").notNull().default(""),
 		/** Deep link snapshot; lists must not recompute it by joining source tables. */
 		linkJson: text("link_json", { mode: "json" }).$type<NotificationLink>().notNull(),
-		/** chat_message → chat_messages.id; permission_request → narrator_tool_calls.id */
+		/** Source message/tool id; direct subagent notices use the Send call (or notice id). */
 		sourceKey: text("source_key").notNull(),
 		status: text("status", { enum: ["unread", "read"] })
 			.notNull()

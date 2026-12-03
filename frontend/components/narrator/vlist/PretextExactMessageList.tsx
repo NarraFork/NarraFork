@@ -14,10 +14,9 @@
 import { useCurrentUser } from "@frontend/hooks/useAuth";
 import { useLocalPref } from "@frontend/hooks/useLocalPref";
 import { useMobileViewport } from "@frontend/hooks/useMobileViewport";
-import { useInterruptNarrator, useResumeRecoverySubagents } from "@frontend/hooks/useNarrator";
+import { useInterruptNarrator } from "@frontend/hooks/useNarrator";
 import { type NarratorWSCallbacks, useNarratorWS } from "@frontend/hooks/useNarratorWS";
 import { useNarratorPermissionsCapability } from "@frontend/hooks/usePlatform";
-import { useSubagentOutputCounts } from "@frontend/hooks/useSubagentOutputCounts";
 import { useNarratorCurrentTask } from "@frontend/hooks/useTaskBoard";
 import { useUserPreferences } from "@frontend/hooks/useUserPreferences";
 import { narratorsApi } from "@frontend/lib/api/narrators";
@@ -333,7 +332,6 @@ import {
 } from "./vlist-spec-carryover-actions";
 import { isSpecTaskLiveItem, resolveSpecTaskLiveGate } from "./vlist-spec-task-live";
 import { nextStreamAnimEpoch } from "./vlist-stream-anim-extra";
-import { useSubagentRecoveryDismiss } from "./vlist-subagent-recovery-dismiss";
 import { resolveSwipeAnchorRowIndex } from "./vlist-swipe-anchor";
 import { buildTailMeta, type TailMetaMessage } from "./vlist-tail-meta";
 import { installVListTextDragGuard } from "./vlist-text-drag";
@@ -1291,7 +1289,7 @@ export const PretextExactMessageList = memo(
 			 *
 			 * Assigned during render (below, once the layout and the window are known) rather
 			 * than closed over here, because this callback is created before either exists. It
-			 * is the same render-time ref assignment `resumeRecoveryRef` uses, and it keeps the
+			 * is a render-time ref assignment, which keeps the
 			 * capture reading the committed values instead of a stale copy.
 			 */
 			const readFoldGeometryRef = useRef<
@@ -1621,41 +1619,6 @@ export const PretextExactMessageList = memo(
 				},
 				[captureFoldBefore],
 			);
-
-			// Subagent-recovery card submit. The card's row set tracks DESELECTED indices
-			// (it starts fully selected), so the payload is derived by subtracting them
-			// from the measured row list.
-			//
-			// Same referential-stability requirement as `terminateRunningTool`: this is
-			// handed to EVERY mounted row, and the ExactRow memo compares it identity-wise.
-			// `useMutation`'s result object and `activeInteraction` both change identity on
-			// render, so they are read through refs at call time instead of captured as
-			// dependencies — otherwise a one-row window shift re-renders the whole window.
-			const resumeRecovery = useResumeRecoverySubagents();
-			const resumeRecoveryRef = useRef(resumeRecovery);
-			resumeRecoveryRef.current = resumeRecovery;
-			const handleResumeSubagentRecovery = useCallback(
-				(messageId: string, specKey: string, mode: "notify" | "watch") => {
-					const measured = measuredByKeyRef.current.get(specKey) as
-						| { blocks?: Array<{ data?: { subagents?: Array<{ id?: string }> } }> }
-						| undefined;
-					const rows = measured?.blocks?.[0]?.data?.subagents ?? [];
-					const deselected = new Set(activeInteractionRef.current.expandedRows.get(specKey) ?? []);
-					const subagentIds = rows
-						.map((row, index) => (deselected.has(index) ? null : row?.id))
-						.filter((id): id is string => typeof id === "string" && id.length > 0);
-					if (subagentIds.length === 0) return;
-					const id = narratorIdRef.current;
-					if (!id) return;
-					resumeRecoveryRef.current.mutate({ narratorId: id, messageId, subagentIds, mode });
-				},
-				[],
-			);
-			// Closing the recovery card is the third answer — "leave them stopped". It
-			// deletes the display row server-side, so identity stability matters here for
-			// the same reason as above: every mounted row receives this callback.
-			const dismissSubagentRecovery = useSubagentRecoveryDismiss(narratorId);
-			useSubagentOutputCounts(narratorId);
 
 			// Dynamic Spec notice cards: "View tasks" opens the Spec task board. The panel
 			// owns that panel, and the chunked card reaches it by bubbling a DOM
@@ -5564,8 +5527,6 @@ export const PretextExactMessageList = memo(
 						onUnknownHeight: isDynamicRow
 							? getUnknownHeightReporter(item.spec.key, item.contentWidth ?? contentWidth)
 							: undefined,
-						onResumeSubagentRecovery: handleResumeSubagentRecovery,
-						onDismissSubagentRecovery: dismissSubagentRecovery,
 						specCarryoverActions: resolveSpecCarryoverActions(item, sourceIds, resolveSpecActions),
 						errorNoticeActions: resolveErrorNoticeActions(item, sourceIds, errorNotice.resolve),
 						injectionGuardActions: resolveInterruptGuardActions(

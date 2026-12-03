@@ -89,6 +89,21 @@ afterAll(() => {
 	rmSync(testHome, { recursive: true, force: true });
 });
 
+test("retired child-run controls cannot mutate a session through HTTP", async () => {
+	const client = app();
+	for (const [method, path] of [
+		["POST", "takeover"],
+		["POST", "stop-takeover"],
+		["POST", "update-conclusion"],
+		["POST", "detach"],
+		["POST", "subagent-recovery"],
+		["DELETE", "subagent-recovery-messages/old-message"],
+	]) {
+		const response = await client.request(`/narrators/${NARRATOR_ID}/${path}`, { method });
+		expect(response.status).toBe(404);
+	}
+});
+
 describe("interrupt-and-insert HTTP boundary", () => {
 	test("waitForIdle returns settled true for the replacement-send boundary", async () => {
 		const response = await app().request(

@@ -61,6 +61,7 @@ import {
 	isPlanModeTrait,
 	isTeamNarrator,
 	redactDraftTraits,
+	userSendChannel,
 } from "../../lib/narrator-utils";
 import { nugAvailabilityPoller } from "../../lib/nug-availability-poller";
 import { resolveKnownUnavailableNugModel } from "../../lib/nug-model-availability";
@@ -68,7 +69,7 @@ import { markNugCachedModelUnavailable } from "../../lib/nug-model-cache";
 import { resolveEffectiveRelaxedPlan } from "../../lib/permission-modes";
 import {
 	getBotModePrompt,
-	getRunDeliveryHint,
+	getSubagentCommunicationHint,
 	getTeamBriefSection,
 	getTeamLeadPrompt,
 	getToolMessage,
@@ -76,7 +77,7 @@ import {
 	type Locale,
 } from "../../lib/prompt-i18n";
 import { MAX_QUOTA_WAITS_PER_RUN, waitForQuotaReset } from "../../lib/provider-quota-wait";
-import { policySourceIdOf, type RuntimeSourceRow, runDeliverToOf } from "../../lib/runtime-source";
+import { policySourceIdOf, type RuntimeSourceRow } from "../../lib/runtime-source";
 import {
 	getSearchExecutionScope,
 	SearchExecutionBudgetExceededError,
@@ -105,10 +106,6 @@ import {
 	imageToBase64,
 	saveTextFileToWorktree,
 } from "../../lib/uploads";
-import {
-	type RunDeliverTo,
-	readRuntimeRegistrationColumn,
-} from "../../lib/validators/runtime-registration";
 import { broadcastToNarrator, getNarratorConnections } from "../../websocket/narrator-ws";
 import { consumeAgentMessageHistory, isLastModelInputMailbox } from "../agent-message-delivery";
 import {
@@ -117,8 +114,7 @@ import {
 	persistClaimedUserInput,
 	releaseInboxClaim,
 } from "../agent-runtime/inbox";
-import { type ExecutionOwner, getRunHold, type RunControl } from "../agent-runtime/ownership";
-import { awaitRunHold } from "../agent-runtime/run";
+import type { ExecutionOwner, RunControl } from "../agent-runtime/ownership";
 import { getRuntimeQueuePort } from "../agent-runtime/runtime-queue-port";
 import { getAgentFileReferenceContext } from "../file-reference-context";
 import { getStatusSummaryCached, markStatusDirty, peekStatusSummary } from "../git-status-cache";
@@ -144,7 +140,6 @@ import {
 	type EventHooks,
 	persistDetachedToolResult,
 	processEvent,
-	sealSubagentOutputPass,
 } from "../narrator-event-handler";
 import { type ExecuteLoopResult, executeAgentLoop } from "../narrator-executor";
 import { resolveNarratorFastMode } from "../narrator-fast-mode";
@@ -236,7 +231,6 @@ import {
 	outlinePersonHourRunning,
 } from "../outline/lease-keeper";
 import { resolvePlanApprovalAttribution } from "../plan-approval-attribution";
-import { subagentRetryRecoveredBroadcast } from "../subagent-executor";
 import { isMcpToolAllowedForNarrator, runtimeToolFilter } from "../subagent-tools";
 import { resolveTaskBackend, type TaskBackend, taskSourceForNarrator } from "../task-source";
 import { coordinatorToolAnnotatorFor, forgetCoordinatorRun } from "../teams/coordinator-limits";
@@ -251,7 +245,6 @@ import {
 	interruptionContinuationLabel,
 	MAX_TURN_INTERRUPTION_RETRIES,
 	shouldResumeAfterCompact,
-	specContinuationStopNote,
 } from "../turn-continuation-decisions";
 import {
 	bindCheckpointGateActor,
@@ -273,7 +266,12 @@ import {
 	dropDeferredPlanApproval,
 	runDeferredPlanApproval,
 } from "./plan-approval-restart";
-import { type RuntimePolicy, runtimeInteractionHint, runtimeWatchTargets } from "./policy";
+import {
+	isRuntimeToolAllowed,
+	type RuntimePolicy,
+	runtimeInteractionHint,
+	runtimeWatchTargets,
+} from "./policy";
 import { preparePrefixRequest, type RequestModelIdentity } from "./prepare-prefix-request";
 import type { RuntimeRecoveryState, RuntimeRecoveryTransition } from "./transition";
 import { selectRuntimeInterruption, selectRuntimeRecovery } from "./transition";
@@ -361,14 +359,12 @@ export async function executeRuntimeRetry(
 }
 
 /**
- * The session's stored base prompt plus projections of its registered relations and
- * capability ceiling. Delivery names its actual recipient; only capability denials
- * state interaction limits. A control grant adds no prompt or behavioral restrictions.
+ * The session’s stored base prompt plus communication and capability rules for its role.
  * A bot's channel is a relation too: its audience reads only what it sends them, so
  * the protocol follows the persona rather than replacing it.
  */
 export function runtimeBasePrompt(
-	row: RuntimeSourceRow & { systemPrompt: string | null; traits?: unknown },
+	row: RuntimeSourceRow & { type?: string; systemPrompt: string | null; traits?: unknown },
 	locale: Locale,
 	policy: RuntimePolicy,
 	/** A team subagent's team brief (`teamBriefForSubagent`), read for this request. */
@@ -382,11 +378,7 @@ export function runtimeBasePrompt(
 	// The team's shared rules follow every team subagent's own prompt (both levels).
 	const brief = getTeamBriefSection(locale, teamBrief ?? null);
 	if (brief) sections.push(brief);
-	const deliverTo = runDeliverToOf(row);
-	if (deliverTo) {
-		const run = readRuntimeRegistrationColumn(row.runtimeRegistrationJson)?.run;
-		sections.push(getRunDeliveryHint(locale, deliverTo, run?.cancelWith));
-	}
+	if (row.type === "subagent") sections.push(getSubagentCommunicationHint(locale));
 	const interaction = runtimeInteractionHint(policy, locale);
 	if (interaction) sections.push(interaction);
 	if (sections.length === 0) return base;
@@ -428,9 +420,8 @@ export async function runAgentLoopUnlocked(
 			return true;
 		});
 	const continuationState = createSpecContinuationState();
-	let continuationStopNote: string | null = null;
 	let abortedBeforeCleanup: boolean | undefined;
-	let freshInput = false;
+	let isSubagent = false;
 	// A person's message started this run or joined it (outline: such a run keeps the session's
 	// unfinished team tasks for a while; one the system started gives them back when it ends).
 	// Said by the run's entry point, never read off the input (a Retry or a Continue carries no
@@ -461,12 +452,8 @@ export async function runAgentLoopUnlocked(
 		}
 	};
 	let terminalStatus: RuntimeRunOutcome["terminalStatus"];
-	// A plain run becomes idle only after its terminal transaction. A held boundary
-	// may rest visibly because its durable mirror authorizes recovery without delivery.
-	const restingStatus = () =>
-		run && (!getRunHold(narratorId) || getRunHold(narratorId)?.released)
-			? ("working" as const)
-			: ("idle" as const);
+	// The run becomes idle only after its terminal transaction.
+	const restingStatus = () => (run ? ("working" as const) : ("idle" as const));
 
 	// Keep the machine-readable failure with the outcome; finalization happens only
 	// after the terminal transaction and must not reconstruct it from display text.
@@ -525,41 +512,27 @@ export async function runAgentLoopUnlocked(
 	// declaring the value twice.
 	const MAX_INTERRUPTION_RETRIES = MAX_TURN_INTERRUPTION_RETRIES;
 
-	// The run's registered result destination decides transcript placement, the
-	// display adapter's second broadcast target and placement-only notices. It is read
-	// once: a run never changes where it delivers.
-	let deliverTo: RunDeliverTo | undefined;
-	let placement: { parentNarratorId: string; parentToolUseId: string } | undefined;
-	let messageWriters = createRuntimeMessageWriters();
-	const checkpointParentId = () => (run?.waiter ? run.deliverTo?.narratorId : undefined);
+	const messageWriters = createRuntimeMessageWriters();
 	try {
 		unregisterUpdateLoop = registerNarratorLoop(narratorId, locale, {
+			// A recovery consumer can claim this session after registration. A different
+			// session's claim does not make this independent run unsafe to checkpoint.
+			canPauseForCheckpoint: () => !hasNarratorRuntimeClaim(narratorId),
 			userId: active._currentUserId,
 			replyInUserLanguage: active._replyInUserLanguage,
 			logicalRunId: run?.logicalRunId,
 			executionEpoch: owner.epoch,
-			get parentNarratorId() {
-				return checkpointParentId();
-			},
-			// A loop-less recovery stage can still own this child's terminal even
-			// after another parent run appears. Its live claim is a consumer fence.
-			canPauseForCheckpoint: () => {
-				const parentId = checkpointParentId();
-				return !parentId || !hasNarratorRuntimeClaim(parentId);
-			},
 		});
+		// Replace the admission-only manifest entry atomically with the real loop's
+		// actor and dynamic claim guard. On earlier failure the run finalizer removes it.
+		run?.releasePreparingTarget?.();
+		if (run) delete run.releasePreparingTarget;
 		// A legitimately admitted run is an explicit recovery from a previous stop.
 		if (!active.abortController.signal.aborted)
 			db.update(narrators)
 				.set({ lastStopReason: "normal" })
 				.where(eq(narrators.id, narratorId))
 				.run();
-		const initNarrator = await narratorService.getById(narratorId);
-		deliverTo = run?.deliverTo ?? runDeliverToOf(initNarrator);
-		placement = deliverTo
-			? { parentNarratorId: deliverTo.narratorId, parentToolUseId: deliverTo.toolUseId }
-			: undefined;
-		messageWriters = createRuntimeMessageWriters(placement?.parentToolUseId);
 	} catch (error) {
 		if (owner.isCurrent()) {
 			active._loopRunning = false;
@@ -571,83 +544,11 @@ export async function runAgentLoopUnlocked(
 	// One run, one `narrator_turns` row; envelopes written from here carry its id.
 	const turnId = startTurn(narratorId);
 
-	// One continuation decision for every session. Placement affects only the saved
-	// transcript and the explanation attached to the delivered result, never its budget.
 	const continueForSpec = async (cause: "spec" | "maxTurns", suppressed: boolean) => {
 		if (runState.lastPass?.reasoningOnlyIdle) return null;
-		const content = await maybeStartContinuation(active, suppressed, {
-			cause,
-			state: continuationState,
-			placement,
-		});
-		continuationStopNote =
-			deliverTo && continuationState.stop
-				? specContinuationStopNote(continuationState.stop, locale, {
-						turnBudgetOnly: continuationState.turnBudgetOnly,
-					})
-				: null;
-		return content;
+		return maybeStartContinuation(active, suppressed, { cause, state: continuationState });
 	};
 
-	/**
-	 * A stopped turn of a held run (the user drives it) parks instead of ending the run.
-	 *
-	 * A stop can land at ANY await of a pass — while streaming, in a retry backoff, a
-	 * model-availability wait or the turn-end bookkeeping — so every abort exit asks
-	 * here first. Only the run's own cancellation (caller, deadline, task cancel) ends
-	 * a held run; a local Stop only ends the current turn and keeps the hold.
-	 *
-	 * Returns what the caller must do next, or undefined to keep its own abort exit.
-	 */
-	const applyInterruptedTurnControl = async (
-		_pass: ExecuteLoopResult,
-	): Promise<"continue" | "break" | undefined> => {
-		const hold = getRunHold(narratorId);
-		if (
-			!run ||
-			!hold ||
-			hold.released ||
-			run.cancel.signal.aborted ||
-			!active.abortController.signal.aborted ||
-			active._planApprovedContinue
-		)
-			return;
-		const partialId = active._partialMessageId;
-		active._partialMessageId = undefined;
-		await finalizeInterruptedRun(active, narratorId, partialId);
-		return holdAtBoundary();
-	};
-	/**
-	 * Park a held run at a turn boundary until queued input, a release, or the run's
-	 * cancellation. Input resumes the same run (same owner, same deadline); a release
-	 * lets the ordinary terminal path deliver the result.
-	 */
-	const holdAtBoundary = async (): Promise<"continue" | "break"> => {
-		if (!run) return "break";
-		for (;;) {
-			const woke = await awaitRunHold(owner, run, () =>
-				hasInboxKind(narratorId, ["user_input", "agent_message"]),
-			);
-			if (woke !== "input") {
-				if (woke === "cancel") runState.wasInterrupted = true;
-				return "break";
-			}
-			active.abortController = new AbortController();
-			if (run.cancel.signal.aborted) active.abortController.abort(run.cancel.signal.reason);
-			active.alive = true;
-			active._interruptCleanupDone = false;
-			const next = await consumeNextInput({ fromHold: true });
-			if (next === "break") {
-				freshInput = true;
-				return "break";
-			}
-			if (next === "continue") {
-				runState.hadError = false;
-				runState.wasInterrupted = false;
-				return "continue";
-			}
-		}
-	};
 	const adoptHumanPrincipal = async (userId: string | null | undefined) => {
 		if (!userId) return;
 		if (run?.logicalRunId) {
@@ -667,21 +568,8 @@ export async function runAgentLoopUnlocked(
 	 * the running pass (attachments, a pre-command, a new principal, a control
 	 * command) is persisted here and starts the next pass of the same run.
 	 */
-	const consumeNextInput = async (
-		options: { fromHold?: boolean } = {},
-	): Promise<"continue" | "break" | "none"> => {
+	const consumeNextInput = async (): Promise<"continue" | "break" | "none"> => {
 		if (isNarratorRevertAdmissionBlocked(narratorId)) return "none";
-		// Agent messages and notices queued for this session are adopted in order first.
-		if (options.fromHold) {
-			const delivered = await drainAndPersistPendingInjections(active, placement);
-			if (delivered) {
-				await narratorService.updateStatus(narratorId, "working");
-				runState.input.media = undefined;
-				runState.input.text = "";
-				runState.input.images = undefined;
-				return "continue";
-			}
-		}
 		// Serialize this claim with HTTP acceptance + interrupt. Otherwise a live
 		// loop can consume the replacement while its enqueue is returning, then
 		// the interrupt intended for the old input would abort the new one.
@@ -702,10 +590,7 @@ export async function runAgentLoopUnlocked(
 			});
 		});
 		// Let the finalizer restore the previous model and release its epoch first.
-		if (requiresFreshTurn) {
-			if (run && getRunHold(narratorId) && !getRunHold(narratorId)?.released) freshInput = true;
-			return "break";
-		}
+		if (requiresFreshTurn) return "break";
 		let buffered: BufferedMessage | undefined;
 		try {
 			buffered = bufferedRow ? projectMailboxUserMessage(bufferedRow) : undefined;
@@ -748,7 +633,7 @@ export async function runAgentLoopUnlocked(
 					}
 				}
 				// Failure stays explicitly retryable, not queued for this run to adopt.
-				return independent ? consumeNextInput(options) : "none";
+				return independent ? consumeNextInput() : "none";
 			}
 			personSpoke = true;
 			active._bufferSoftStopTaken = false;
@@ -890,7 +775,6 @@ export async function runAgentLoopUnlocked(
 				composerDocument: buffered.composerDocument,
 				commandText: buffered.commandText,
 				createdBy: buffered.createdBy,
-				parentToolUseId: placement?.parentToolUseId,
 			});
 			pendingBufferedDelivery = undefined;
 			// A human's own input establishes the execution principal of what follows.
@@ -901,12 +785,6 @@ export async function runAgentLoopUnlocked(
 				narratorId,
 				message: fileReferenceMessageForDisplay({ ...userMsg, parentToolUseId: null }),
 			});
-			if (placement)
-				broadcastToNarrator(placement.parentNarratorId, {
-					type: "user_message",
-					narratorId: placement.parentNarratorId,
-					message: fileReferenceMessageForDisplay(userMsg),
-				});
 			active.events.emit("event", {
 				type: "user_message",
 				data: fileReferenceMessageForDisplay(userMsg),
@@ -940,11 +818,6 @@ export async function runAgentLoopUnlocked(
 		}
 		return "none";
 	};
-	/** The pass shape handed to control when a stop lands outside a model pass. */
-	const abortedPass = (pass?: ExecuteLoopResult): ExecuteLoopResult => ({
-		...(pass ?? { finalText: runState.finalText, hasError: false, shouldUpdateTitle: false }),
-		aborted: true,
-	});
 
 	let historyPreparation: ModelHistoryPreparation | undefined;
 	let historyPreparationStarted = false;
@@ -1012,9 +885,6 @@ export async function runAgentLoopUnlocked(
 				runState.firstPass = false;
 				// A stop during the pre-command ends the turn before any model request.
 				if (active.abortController.signal.aborted) {
-					const next = await applyInterruptedTurnControl(abortedPass());
-					if (next === "continue") continue;
-					if (next === "break") break;
 					await finalizeInterruptedRun(active, narratorId);
 					runState.wasInterrupted = true;
 					break;
@@ -1043,8 +913,7 @@ export async function runAgentLoopUnlocked(
 			// (old context is already in the summary injected via system prompt).
 			// Materialize queued receipts before building history. They then enter this
 			// request exactly once through normal history adoption (including subagents).
-			if (!active.abortController.signal.aborted)
-				await drainAndPersistPendingInjections(active, placement);
+			if (!active.abortController.signal.aborted) await drainAndPersistPendingInjections(active);
 
 			historyPreparation?.finish();
 			historyPreparation = new ModelHistoryPreparation({
@@ -1062,14 +931,12 @@ export async function runAgentLoopUnlocked(
 			// Rebuild system prompt each iteration so AGENTS.md/CLAUDE.md changes are picked up.
 			const modelVersionBeforeLoad = active._modelRefreshVersion;
 			const freshNarrator = await narratorService.getById(narratorId);
-			// A nested helper's gates and status reach its root's page too (also after a restart).
-			const { rememberNestedSubagentRoot } = await import("../nested-subagent-routing");
-			rememberNestedSubagentRoot(freshNarrator);
+			isSubagent = freshNarrator.type === "subagent";
 			// A team coordinator (Project Teams P2): the team status is a history row written
 			// before this pass reads its history, at run start and after a compaction; the
 			// soft-limit reminders ride on its tool results. Never in the system prompt.
 			const teamCoordinator =
-				!placement && freshNarrator.type === "primary" && isTeamNarrator(freshNarrator.traits);
+				freshNarrator.type === "primary" && isTeamNarrator(freshNarrator.traits);
 			if (teamCoordinator && !active.abortController.signal.aborted)
 				await writeTeamStatusAtPass({
 					narratorId,
@@ -1258,9 +1125,7 @@ export async function runAgentLoopUnlocked(
 				registryRevision: toolRegistryRevision,
 			});
 
-			// Preserve the original signed array. buildRuntimeHistory drops the placement under
-			// this run's destination on its detached model projection only; both freshness
-			// guards use these raw rows.
+			// Historical transcript mounts are projected only for reading; keep the signed rows intact.
 
 			// The row is authoritative, including a pin made after the executor built
 			// its one-time snapshot. initialModel only identifies the initial history.
@@ -1391,10 +1256,23 @@ export async function runAgentLoopUnlocked(
 				const outlinePlan = outlinePlanView
 					? { root: outlinePlanView.root, relaxed: relaxedPlan }
 					: undefined;
+				const sendChannel = isRuntimeToolAllowed(runtimePolicy, "Send")
+					? userSendChannel(current)
+					: null;
+				const userTargetHint =
+					sendChannel === "notification"
+						? "available (one-way notification to a user who can read this session)"
+						: sendChannel === "chat"
+							? "available (bot chat)"
+							: "unavailable";
 				const built = await buildSystemPrompt(
 					{
 						systemPrompt: currentOAuth
-							? (currentOAuth.systemPrompt ?? null)
+							? current.type === "subagent"
+								? [currentOAuth.systemPrompt, getSubagentCommunicationHint(locale)]
+										.filter(Boolean)
+										.join("\n\n")
+								: (currentOAuth.systemPrompt ?? null)
 							: runtimeBasePrompt(
 									current,
 									locale,
@@ -1459,7 +1337,7 @@ export async function runAgentLoopUnlocked(
 							"Tool declarations are retained for history compatibility; only currently available tools may execute.",
 							`Runtime capabilities: ${JSON.stringify(runtimePolicy.capabilities)}`,
 							`Watch targets: ${runtimeWatchTargets(runtimePolicy).join(", ")}. Watch registers immediately; end the turn to receive its notification. Await is retired and cannot execute. Reflection-only tools may only execute in their matching active reflection gate.`,
-							`Send user targets: ${isBotNarrator(current.traits) ? "available (bot)" : "unavailable"}; Send resume model and Stop agent: ${runtimePolicy.capabilities.spawnAgent ? "available" : "unavailable"}.`,
+							`Send user targets: ${userTargetHint}; Send resume model and Stop agent: ${runtimePolicy.capabilities.spawnAgent ? "available" : "unavailable"}.`,
 							shouldUseNativeSearch(model.provider, model.model)
 								? "Use the provider-native web_search capability for web searches."
 								: `Function WebSearch channel available: ${hasUsableFunctionSearchChannelFor(model.provider)}.`,
@@ -1618,7 +1496,7 @@ export async function runAgentLoopUnlocked(
 			const eventContext: EventHandlerContext = createRuntimeEventContext({
 				getFileReferenceContext: () => getAgentFileReferenceContext(config),
 				narratorId,
-				broadcastTargetId: placement?.parentNarratorId ?? narratorId,
+				broadcastTargetId: narratorId,
 				userId: active._currentUserId ?? null,
 				sseEmitter: active.events,
 				conversationId: active.conversationId,
@@ -1626,20 +1504,6 @@ export async function runAgentLoopUnlocked(
 				providerPrefix: resolved.provider,
 				provider: resolved.provider,
 				model: resolved.model,
-				// Subagent dual-broadcast fields — when set, dualBroadcast sends
-				// events to both the parent narrator and the subagent's own page.
-				parentToolUseId: placement?.parentToolUseId,
-				subagentModel: placement ? resolved.model : undefined,
-				subagentOutputIdentity:
-					run?.logicalRunId && deliverTo?.toolCallId && deliverTo.attempt !== undefined
-						? {
-								childNarratorId: narratorId,
-								logicalRunId: run.logicalRunId,
-								toolUseId: deliverTo.toolUseId,
-								toolCallId: deliverTo.toolCallId,
-								attempt: deliverTo.attempt,
-							}
-						: undefined,
 				getContextUsagePct: () => active._contextUsagePct,
 				getMeterUsage: () => active._lastMeterUsage,
 				getMeterUnit: () => active._lastMeterUnit,
@@ -2055,8 +1919,6 @@ export async function runAgentLoopUnlocked(
 				signal: active.abortController.signal,
 				guidanceSignal: active._guidanceAbortController.signal,
 				urgentGuidanceSignal: active._urgentGuidanceAbortController.signal,
-				parentNarratorId: placement?.parentNarratorId,
-				parentToolUseId: placement?.parentToolUseId,
 				reviewReadOnlyBash: runtimePolicy.readOnlyGitShell,
 				// Plan mode can be toggled MANUALLY while this pass is running, so both flags
 				// are read live rather than frozen here. `_planModeLive`/`_relaxedPlanLive` are
@@ -2192,9 +2054,9 @@ export async function runAgentLoopUnlocked(
 						toolUseId,
 						active.cwd,
 						locale,
-						placement?.parentNarratorId,
+						undefined,
 						options,
-						placement?.parentToolUseId,
+						undefined,
 						oauthRuntime
 							? {
 									permissionMode: oauthRuntime.permissionMode,
@@ -2242,7 +2104,7 @@ export async function runAgentLoopUnlocked(
 					);
 				},
 				getAfterToolsInjections: async () => {
-					const input = await drainInjectionsIntoHistory(active, locale, placement);
+					const input = await drainInjectionsIntoHistory(active, locale, isSubagent);
 					return {
 						...input,
 						onConsumed: async () => {
@@ -2260,7 +2122,6 @@ export async function runAgentLoopUnlocked(
 				},
 				deliverInjectionRow: async (injection) => {
 					const { messageId, turnText } = await deliverInjection(narratorId, {
-						subagent: placement,
 						content: injection.content,
 						body: injection.body,
 						source: injection.source,
@@ -2508,7 +2369,7 @@ export async function runAgentLoopUnlocked(
 			 */
 			const suspendUntilModelRecovered = async (
 				mu: Omit<NonNullable<ExecuteLoopResult["modelUnavailable"]>, "provider">,
-			): Promise<boolean | "interrupted"> => {
+			): Promise<boolean> => {
 				// Finalize or clean up the partial message from the failed turn.
 				// If tools already ran (side effects), keep it so the rebuilt history
 				// includes them; otherwise it is deleted so the resume starts fresh.
@@ -2548,20 +2409,6 @@ export async function runAgentLoopUnlocked(
 					quotaBucket: mu.quotaBucket,
 					resumeAt: quotaResumeAt,
 				});
-				if (placement)
-					broadcastToNarrator(placement.parentNarratorId, {
-						type: "subagent_model_unavailable_waiting",
-						narratorId: placement.parentNarratorId,
-						subagentNarratorId: narratorId,
-						message: mu.message,
-						model: mu.model,
-						nugModelId: mu.nugModelId,
-						diagnostics: mu.diagnostics,
-						waitKind: mu.waitKind,
-						quotaProvider: mu.quotaProvider,
-						quotaBucket: mu.quotaBucket,
-						resumeAt: quotaResumeAt,
-					});
 
 				const outcome = await waitForModelAvailabilityOrChange({
 					target: active,
@@ -2589,9 +2436,6 @@ export async function runAgentLoopUnlocked(
 
 				if (!active.alive || !owner.isCurrent()) return false;
 				if (active.abortController.signal.aborted || outcome === "aborted") {
-					// A stopped turn of a taken-over subagent goes back to its control
-					// transition (re-suspend in taken_over) instead of ending the run.
-					if (run && !run.cancel.signal.aborted && getRunHold(narratorId)) return "interrupted";
 					await finalizeInterruptedRun(active, narratorId, undefined);
 					runState.wasInterrupted = true;
 					return false;
@@ -2609,16 +2453,6 @@ export async function runAgentLoopUnlocked(
 					waitKind: mu.waitKind,
 					quotaProvider: mu.quotaProvider,
 				});
-				if (placement)
-					broadcastToNarrator(placement.parentNarratorId, {
-						type: "subagent_model_unavailable_recovered",
-						narratorId: placement.parentNarratorId,
-						subagentNarratorId: narratorId,
-						model: mu.model,
-						nugModelId: mu.nugModelId,
-						waitKind: mu.waitKind,
-						quotaProvider: mu.quotaProvider,
-					});
 				await narratorService.updateStatus(narratorId, "working");
 				if (keptPartial) {
 					runState.input.media = undefined;
@@ -2654,14 +2488,6 @@ export async function runAgentLoopUnlocked(
 						providerPrefix: known.providerPrefix,
 						nugModelId: known.nugModelId,
 					});
-					if (resumed === "interrupted") {
-						const next = await applyInterruptedTurnControl(abortedPass());
-						if (next === "continue") continue;
-						if (next === "break") break;
-						await finalizeInterruptedRun(active, narratorId, undefined);
-						runState.wasInterrupted = true;
-						break;
-					}
 					if (!resumed) break;
 					// Re-resolve from the loop top: the user may have switched models
 					// while this turn was suspended.
@@ -2699,46 +2525,28 @@ export async function runAgentLoopUnlocked(
 					break;
 				}
 				// Cancellation may have landed while the status write was pending. Leave
-				// its abort handling (including a held turn) to the executor as before.
+				// its abort handling to the executor as before.
 				if (active.alive && owner.isCurrent() && !config.signal.aborted) {
 					runState.hadError = false;
 					terminalStatus = undefined;
 					runState.finalText = "";
 				}
 			}
-			let result: ExecuteLoopResult;
 			if (checkpointIdentity) bindCheckpointGateActor(config.signal, checkpointIdentity);
-			try {
-				result = await executeAgentLoop({
-					config,
-					// Only input no persisted row carries; the projected history holds the rest.
-					userText: preparedHistory.currentText,
-					history: { rows: preparedHistory.modelMessages, built: preparedHistory.history },
-					startedWithToolResults: preparedHistory.endsWithToolResults,
-					images: loopImages,
-					media: preparedHistory.currentMedia,
-					eventContext,
-					hooks,
-				}).finally(() => {
-					// Account before workspace restarts, limits, or thrown-error exits.
-					runState.totalTokens += accountTokenUsageForTurn(active);
-				});
-			} catch (error) {
-				if (isCheckpointStop(error)) throw error;
-				// A held run keeps the user's session: a failed turn reports its error and
-				// parks at the hold like any other turn end, instead of ending the run.
-				if (!run || !getRunHold(narratorId) || getRunHold(narratorId)?.released) throw error;
-				const message = serializeCatalogErrorMessage(error);
-				runState.finalText = message;
-				await updateTerminalStatus({
-					substatus: ["error"],
-					errorMessage: message,
-				});
-				const next = await holdAtBoundary();
-				if (next === "continue") continue;
-				runState.hadError = true;
-				break;
-			}
+			const result = await executeAgentLoop({
+				config,
+				// Only input no persisted row carries; the projected history holds the rest.
+				userText: preparedHistory.currentText,
+				history: { rows: preparedHistory.modelMessages, built: preparedHistory.history },
+				startedWithToolResults: preparedHistory.endsWithToolResults,
+				images: loopImages,
+				media: preparedHistory.currentMedia,
+				eventContext,
+				hooks,
+			}).finally(() => {
+				// Account before workspace restarts, limits, or thrown-error exits.
+				runState.totalTokens += accountTokenUsageForTurn(active);
+			});
 			runState.lastPass = result;
 			if (
 				active._workspacePassInvalidated &&
@@ -2749,7 +2557,6 @@ export async function runAgentLoopUnlocked(
 				// The notice is a row, so the next pass and every rebuild send the same words.
 				active._workspacePassInvalidated = false;
 				await deliverInjection(narratorId, {
-					subagent: placement,
 					source: "workspace_changed",
 					...sideCarBodyWithText("workspace_changed", { kind: "notice" }, locale),
 					locale,
@@ -2863,15 +2670,6 @@ export async function runAgentLoopUnlocked(
 				active._continuationSuppressed = false;
 			}
 
-			// `isForegroundTurnInterrupted`, not `turnAbort.signal.aborted` alone: a direct
-			// abort of the session controller on a taken-over subagent (Stop route, plugin
-			// API) never touches turnAbort, and falling through to the generic abort exit
-			// below would end the takeover and settle the parent's blocked tool call.
-			{
-				const next = await applyInterruptedTurnControl(result);
-				if (next === "continue") continue;
-				if (next === "break") break;
-			}
 			const recoveryState = runState.recovery;
 			const recovery = selectRuntimeRecovery(recoveryState, {
 				result,
@@ -2906,27 +2704,6 @@ export async function runAgentLoopUnlocked(
 					type: "payment_required",
 					data: result.paymentRequired,
 				});
-				if (placement) {
-					const payment = result.paymentRequired;
-					for (const recipient of [narratorId, placement.parentNarratorId]) {
-						// The parent copy is tagged like every other dual-broadcast frame: a
-						// child running out of balance must not make the parent page open its
-						// own recharge dialog.
-						const isParentCopy =
-							recipient === placement.parentNarratorId && recipient !== narratorId;
-						broadcastToNarrator(recipient, {
-							type: "payment_required",
-							narratorId: recipient,
-							providerId: payment.providerId,
-							providerPrefix: payment.providerPrefix,
-							balance: payment.balance,
-							required: payment.required,
-							...(payment.paymentContext ? { paymentContext: payment.paymentContext } : {}),
-							resumeAction: payment.resumeAction,
-							...(isParentCopy && { isSubagent: true }),
-						});
-					}
-				}
 				runState.hadError = true;
 				break;
 			}
@@ -3037,14 +2814,6 @@ export async function runAgentLoopUnlocked(
 				}
 				if (quotaResumeAt) runState.recovery.quotaWaits += 1;
 				const resumed = await suspendUntilModelRecovered(mu);
-				if (resumed === "interrupted") {
-					const next = await applyInterruptedTurnControl(abortedPass(result));
-					if (next === "continue") continue;
-					if (next === "break") break;
-					await finalizeInterruptedRun(active, narratorId, undefined);
-					runState.wasInterrupted = true;
-					break;
-				}
 				if (!resumed) break;
 				runState.recovery.transientRetries = 0;
 				continue;
@@ -3077,12 +2846,9 @@ export async function runAgentLoopUnlocked(
 				});
 
 				runState.recovery.overflowRetries = overflow.overflowRetries;
-				// A compact can settle concurrently with user/parent interruption. Do not
+				// A compact can settle concurrently with an interruption. Do not
 				// turn cancellation into a recovery failure or authorize another request.
 				if (active.abortController.signal.aborted) {
-					const next = await applyInterruptedTurnControl(abortedPass(result));
-					if (next === "continue") continue;
-					if (next === "break") break;
 					await finalizeInterruptedRun(active, narratorId, undefined);
 					runState.wasInterrupted = true;
 					break;
@@ -3134,10 +2900,6 @@ export async function runAgentLoopUnlocked(
 				});
 				runState.recovery.transientRetries = recoveryState.transientRetries;
 				if (outcome.kind === "aborted") {
-					// Stopped during the retry backoff: a taken-over subagent re-suspends.
-					const next = await applyInterruptedTurnControl(abortedPass(result));
-					if (next === "continue") continue;
-					if (next === "break") break;
 					const partialId = active._partialMessageId;
 					active._partialMessageId = undefined;
 					await finalizeInterruptedRun(active, narratorId, partialId);
@@ -3209,31 +2971,10 @@ export async function runAgentLoopUnlocked(
 					data: { message: result.finalText, diagnostics: result.errorDiagnostics },
 				});
 				runState.finalText = result.finalText || "Agent run failed";
-				// A held run parks after a failed turn too; the user decides what next.
-				if (run && getRunHold(narratorId) && !getRunHold(narratorId)?.released) {
-					const next = await holdAtBoundary();
-					if (next === "continue") continue;
-				}
 				runState.hadError = true;
 				break;
 			}
 
-			// A successful pass right after transient retries: tell the parent panel
-			// the subagent has recovered, so its stale "retry N/M" badge clears now
-			// instead of lingering for the whole remaining run (the parent only
-			// clears `_retryInfo` on `subagent_status_changed` /
-			// `subagent_conclusion_updated`, and an already-working subagent emits
-			// neither mid-run). Returns null when no retry preceded this pass.
-			if (placement) {
-				const retryRecovered = subagentRetryRecoveredBroadcast(
-					runState.recovery.transientRetries,
-					placement.parentNarratorId,
-					narratorId,
-				);
-				if (retryRecovered) {
-					broadcastToNarrator(placement.parentNarratorId, retryRecovered);
-				}
-			}
 			// Reset transient retry counter on success or after a non-retried silent disconnect.
 			runState.recovery.transientRetries = 0;
 			// The quota budget bounds CONSECUTIVE suspensions: a pass that got through
@@ -3427,9 +3168,6 @@ export async function runAgentLoopUnlocked(
 			// continue into buffered-message / done handling.
 			if (result.aborted || active.abortController.signal.aborted) {
 				// The stop may have landed during the awaits since the pass returned.
-				const next = await applyInterruptedTurnControl(abortedPass(result));
-				if (next === "continue") continue;
-				if (next === "break") break;
 				const partialId = active._partialMessageId;
 				active._partialMessageId = undefined;
 				await finalizeInterruptedRun(active, narratorId, partialId);
@@ -3536,7 +3274,7 @@ export async function runAgentLoopUnlocked(
 			// error merely to acknowledge a notice that arrived before the failure.
 			// [continuation-source: injection-drain]
 			if (!runState.hadError) {
-				const bgCompletionPrompt = await drainAndPersistPendingInjections(active, placement);
+				const bgCompletionPrompt = await drainAndPersistPendingInjections(active);
 				if (bgCompletionPrompt) {
 					await narratorService.updateStatus(narratorId, "working");
 					runState.input.media = undefined;
@@ -3605,24 +3343,10 @@ export async function runAgentLoopUnlocked(
 				continue;
 			}
 
-			// [continuation-source: run-hold]
-			// The user holds this run's result — whatever the turn's outcome: park at the
-			// turn end instead of delivering, and resume the same run for the user's (or a
-			// Send's) next input.
-			if (run && getRunHold(narratorId) && !getRunHold(narratorId)?.released) {
-				const next = await holdAtBoundary();
-				if (next === "continue") continue;
-				active.events.emit("event", { type: "done", data: null });
-				break;
-			}
-
 			// No buffered messages — now transition to idle/unread (triggers notifications)
 			if (!runState.hadError) {
 				// A long outline turn that left a task in progress without touching any task ends
-				// with one line for the next turn; it starts none (plan PR 4, Q4). Decided here,
-				// before the drain (its reads are awaited), and written only once this run has
-				// settled terminal below, so nothing awaited sits between the drain and the
-				// arbitration. The drain or a hold continuing the run drops it.
+				// with one line for the next turn. A queued injection continuing this run drops it.
 				const turnEndNote = await decideOutlineTurnEndNote(active, {
 					givingBackTeamTasks:
 						!personRun() &&
@@ -3638,7 +3362,7 @@ export async function runAgentLoopUnlocked(
 				// work. If anything is queued, keep the status working and continue this loop
 				// instead of going idle at all.
 				// [continuation-source: pre-idle-injection-drain]
-				const bgCompletionAfterIdle = await drainAndPersistPendingInjections(active, placement);
+				const bgCompletionAfterIdle = await drainAndPersistPendingInjections(active);
 				if (bgCompletionAfterIdle) {
 					await narratorService.updateStatus(narratorId, "working");
 					runState.input.media = undefined;
@@ -3647,15 +3371,7 @@ export async function runAgentLoopUnlocked(
 					continue;
 				}
 
-				// Drain awaited above: synchronously arbitrate takeover vs terminal now.
-				// A successful hold must park; once finalizing is claimed new holds fail.
-				let terminal = true;
-				if (run) {
-					if (getRunHold(narratorId) && !getRunHold(narratorId)?.released) {
-						terminal = false;
-						if ((await holdAtBoundary()) === "continue") continue;
-					} else run.finalizing = true;
-				} else {
+				if (!run) {
 					await narratorService.compareAndSetStatus(
 						narratorId,
 						["working", "waiting"],
@@ -3663,9 +3379,7 @@ export async function runAgentLoopUnlocked(
 						{ substatus: ["unread"] },
 					);
 				}
-				// Nothing continues this run any more: the note decided above is written (a plain
-				// row, before the finalizer runs). A run that parked on a hold leaves none.
-				if (turnEndNote && terminal) await deliverOutlineTurnEndNote(active, turnEndNote);
+				if (turnEndNote) await deliverOutlineTurnEndNote(active, turnEndNote);
 				// The run finalizer commits its terminal before the public idle write.
 			}
 
@@ -3673,8 +3387,6 @@ export async function runAgentLoopUnlocked(
 			break;
 		}
 	} catch (err) {
-		// A child may unwind its foreground parent, but only the parent's own persisted
-		// identity authorizes releasing this owner. Never inherit the child's identity.
 		historyPreparation?.finish(err);
 		rethrowCheckpointPause(err);
 		// Checkpoint-backed shutdown parks teardown errors at the existing pause gate.
@@ -3735,24 +3447,16 @@ export async function runAgentLoopUnlocked(
 				outlineLeases.stop({
 					natural:
 						!checkpointPause &&
-						!freshInput &&
 						!runState.hadError &&
 						!runState.wasInterrupted &&
 						!active.abortController.signal.aborted,
 					// A subagent's run is never a person's hour of its own: its claims pass to its root.
-					person: personRun() && !deliverTo,
+					person: personRun() && !isSubagent,
 					reply: runState.finalText,
 					forTaskId: runForTaskId,
 					pending: workPendingAtEnd,
 				}),
 			);
-		if (
-			!checkpointPause &&
-			run &&
-			!freshInput &&
-			(!getRunHold(narratorId) || getRunHold(narratorId)?.released)
-		)
-			run.finalizing = true;
 		unregisterUpdateLoop();
 		// Pausing ends only this process's execution. Retain pending tools, model override,
 		// turn/status and publication reservations for the replacement owner.
@@ -3766,7 +3470,7 @@ export async function runAgentLoopUnlocked(
 			active.events.removeAllListeners();
 			active._bashBeforeStatus?.clear();
 		}
-		// The one session finalizer; result delivery belongs to the run service.
+		// Clean up only the session owned by this execution epoch.
 		if (!checkpointPause && owner.isCurrent()) {
 			active._loopRunning = false;
 			active.alive = false;
@@ -3864,7 +3568,6 @@ export async function runAgentLoopUnlocked(
 			if (activeNarrators.get(narratorId) === active) activeNarrators.delete(narratorId);
 			planModeAskedOnce.delete(narratorId);
 			clearStreamingSnapshot(narratorId);
-			if (run?.logicalRunId) sealSubagentOutputPass(narratorId, run.logicalRunId);
 			// Finalization cancels leftover resources, not the completed user turn.
 			// Preserve real cancellation before the internal cleanup abort changes the signal.
 			abortedBeforeCleanup = active.abortController.signal.aborted;
@@ -4026,32 +3729,11 @@ export async function runAgentLoopUnlocked(
 	let finalText = runState.finalText;
 	if (runState.lastPass?.paymentRequired)
 		finalText = `Payment required: ${runState.lastPass.paymentRequired.message}`;
-	// A run that delivers to a tool call always delivers its best available text.
-	if (
-		placement &&
-		!runState.lastPass?.reasoningOnlyIdle &&
-		!finalText.trim() &&
-		!runState.hadError &&
-		!aborted
-	) {
-		const latest = await narratorService.getLatestAssistantTextAndId(narratorId).catch(() => null);
-		if (latest?.text.trim()) finalText = latest.text;
-		else
-			finalText =
-				(await narratorService.getLatestSuccessfulCompactSummary(narratorId).catch(() => null))
-					?.summary ?? "";
-	}
-	if (continuationStopNote && !aborted) {
-		finalText = finalText.trim()
-			? `${finalText.trim()}\n\n${continuationStopNote}`
-			: continuationStopNote;
-	}
 	if (runState.hadError && !aborted)
 		db.update(narrators).set({ lastStopReason: "error" }).where(eq(narrators.id, narratorId)).run();
 	return {
 		started: true,
 		allowInboxWake: !runState.hadError && !aborted,
-		freshInput,
 		terminalStatus,
 		finalText,
 		hasError: runState.hadError,

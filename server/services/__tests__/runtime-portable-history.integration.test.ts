@@ -30,7 +30,7 @@ const { getExecutionOwner, getRunControl } = await import("../agent-runtime/owne
 const { enqueueInboxAgent } = await import("../agent-runtime/inbox");
 const { createAgentMessageDelivery } = await import("../agent-message-delivery");
 const { activeNarrators } = await import("../narrator-session-state");
-const { readSessionDeliverTo } = await import("../narrator-session");
+const { readSessionOwnTurnPlacement } = await import("../narrator-session");
 const { narratorRoutes } = await import("../../routes/narrators");
 const { importInterchangeSession } = await import("../session-interchange/import");
 const { narratorService } = await import("../narrator-service");
@@ -195,14 +195,12 @@ function history(id: string, placement: string) {
 				.run();
 	}
 }
-async function run(id: string, binding?: Parameters<typeof startNarratorRun>[0]["binding"]) {
+async function run(id: string) {
 	const handle = await startNarratorRun({
 		narratorId: id,
 		locale: "en",
 		text: "continue",
 		principal: "owner",
-		binding,
-		deliver: false,
 	});
 	expect(handle.started).toBe(true);
 	const result = await handle.completion;
@@ -245,11 +243,11 @@ test("materialized legacy standalone continues through real executor/provider wi
 	history("worker", "standalone-worker");
 	expect(await materializeLegacyDelegations(["worker"])).toBe(1);
 	await expectExports("worker");
-	expect(await readSessionDeliverTo("worker")).toBeUndefined();
+	expect(await readSessionOwnTurnPlacement("worker")).toBe("standalone-worker");
 	await run("worker");
 	expectPriorHistory(requests[0]);
 	await expectHistoryEstimate("worker");
-	expect(await readSessionDeliverTo("worker")).toBeUndefined();
+	expect(await readSessionOwnTurnPlacement("worker")).toBe("standalone-worker");
 });
 test("imported mounted history remains visible in its document page and first real continuation", async () => {
 	const messages: InterchangeSession["messages"] = [
@@ -297,7 +295,8 @@ test("imported mounted history remains visible in its document page and first re
 		.update(narrators)
 		.set({ model: MODEL, autoContinuationOverride: "off", permissionMode: "bypassPermissions" })
 		.where(eq(narrators.id, child));
-	expect(await readSessionDeliverTo(child)).toBeUndefined();
+	const oldMount = await readSessionOwnTurnPlacement(child);
+	expect(oldMount).toBeTruthy();
 	const app = new Hono();
 	app.use("*", async (c, next) => {
 		c.set("user", { sub: "owner", role: "user", iat: 0, exp: Number.MAX_SAFE_INTEGER });
@@ -343,15 +342,6 @@ test("imported mounted history remains visible in its document page and first re
 			createdAt: NOW,
 		})
 		.run();
-	const binding = {
-		deliverTo: {
-			narratorId: imported.narratorId,
-			toolUseId: "new-use",
-			toolCallId: "new-agent-call",
-			attempt: 1,
-		},
-		principal: { userId: "owner" },
-	};
 	await Bun.write(join(cwd, "new.txt"), "boundary completed");
 	script = async function* (_params, index) {
 		if (index === 0) {
@@ -363,7 +353,7 @@ test("imported mounted history remains visible in its document page and first re
 			};
 		} else yield { text: "new finished answer" };
 	};
-	await run(child, binding);
+	await run(child);
 	await run(child);
 	expectPriorHistory(requests[0]);
 	expectPriorHistory(requests[requests.length - 1]);
@@ -390,7 +380,10 @@ test("imported mounted history remains visible in its document page and first re
 	expect(
 		(await narratorService.getById(child)).runtimeRegistrationJson?.historyPlacement?.toolUseId,
 	).not.toBe("new-use");
-	expect(await readSessionDeliverTo(child)).toMatchObject({ toolUseId: "new-use" });
+	expect(await readSessionOwnTurnPlacement(child)).toEqual(oldMount);
+	expect(
+		db.select().from(narratorToolCalls).where(eq(narratorToolCalls.id, "new-agent-call")).get(),
+	).toMatchObject({ status: "running", outputJson: null });
 });
 test("ordinary session export uses its historical mount, not its variant, including the visible compact probe", async () => {
 	narrator("ordinary", {
@@ -517,15 +510,7 @@ for (const delegated of [false, true])
 				yield { toolUses: [{ toolUseId: `boundary-${index}`, name: TOOL, input: {} }] };
 			} else yield { text: "finished" };
 		};
-		await run("recipient", {
-			deliverTo: {
-				narratorId: "caller",
-				toolUseId: "origin-use",
-				toolCallId: "origin-call",
-				attempt: 1,
-			},
-			principal: { userId: "owner" },
-		});
+		await run("recipient");
 		expect(requests[1]).toContain("first report");
 		expect(requests[1]).not.toContain("second report");
 		expect(requests[2]).toContain("second report");

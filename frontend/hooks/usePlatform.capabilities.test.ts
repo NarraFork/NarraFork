@@ -28,11 +28,10 @@ describe("collapsed capability constants", () => {
 		expect(permissions.updatedInput).toBe(true);
 	});
 
-	test("subagent reattach blocks the parent instead of falling back", () => {
+	test("subagent sessions support independent background work", () => {
 		const subagents = useNarratorSubagentsCapability();
 		expect(subagents.supported).toBe(true);
-		expect(subagents.reattachBlocksParent).toBe(true);
-		expect(subagents.reattachFallback).toBe(false);
+		expect(subagents.background).toBe(true);
 	});
 
 	test("vnet peer discovery runs over websocket, not udp rendezvous", () => {

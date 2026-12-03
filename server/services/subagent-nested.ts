@@ -11,10 +11,36 @@ import {
 	type SubagentNestedAgent,
 	type SubagentNestedSummary,
 } from "@shared/subagent-nested";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { db } from "../db";
-import { narrators, narratorToolCalls } from "../db/schema";
+import { narratorMessages, narrators, narratorToolCalls } from "../db/schema";
+import { type ReadQueryOptions, readQueryFirst } from "../db/worker-read";
 import { getSubagentType, parseSubstatus } from "../lib/narrator-utils";
+
+/** Locate the parent card for a nested summary. A missing id can be matched by narrator id. */
+export async function resolveSpawningToolUseId(
+	subagentId: string,
+	options: Pick<ReadQueryOptions, "signal" | "deadlineAt" | "timeoutMs"> = {},
+): Promise<string | undefined> {
+	try {
+		const first = await readQueryFirst(
+			db.query.narratorMessages.findMany({
+				limit: 1,
+				where: and(
+					eq(narratorMessages.narratorId, subagentId),
+					eq(narratorMessages.role, "user"),
+					isNotNull(narratorMessages.parentToolUseId),
+				),
+				columns: { parentToolUseId: true },
+				orderBy: narratorMessages.createdAt,
+			}),
+			{ ...options, executionPolicy: "worker-required", maxRows: 1 },
+		);
+		return first?.parentToolUseId ?? undefined;
+	} catch {
+		return undefined;
+	}
+}
 
 /**
  * Subagents whose helpers one query covers. Longer lists are read in pages of this size

@@ -134,10 +134,9 @@ function scheduleNestedRefresh(parentId: string, rootId: string): void {
 /** Read the first-level subagent's helper rows and send them to the root page. */
 export async function publishNestedSummary(parentId: string, rootId: string): Promise<void> {
 	try {
-		const [{ loadNestedSubagentSummaries }, { resolveSpawningToolUseId }] = await Promise.all([
-			import("./subagent-nested"),
-			import("./subagent-takeover-broadcast"),
-		]);
+		const { loadNestedSubagentSummaries, resolveSpawningToolUseId } = await import(
+			"./subagent-nested"
+		);
 		const [summaries, toolUseId] = await Promise.all([
 			loadNestedSubagentSummaries([parentId]),
 			resolveSpawningToolUseId(parentId),

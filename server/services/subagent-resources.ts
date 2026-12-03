@@ -4,7 +4,7 @@
  * - **Archived or deleted**: every running terminal it created and every browser session it
  *   launched is closed. Nobody can drive an archived subagent, so nothing it left running has
  *   an owner any more.
- * - **A run ends** (foreground or background) with no pending work: the browser sessions open
+ * - **A run ends** with no pending work: the browser sessions open
  *   at that moment are closed. Pending work is a helper still working or waiting, or input
  *   already queued for it (a Send that will start its next run). A run that was stopped or
  *   timed out closes them despite its helpers (they are being stopped too). Never while the

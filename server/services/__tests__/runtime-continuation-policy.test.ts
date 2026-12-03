@@ -183,8 +183,6 @@ describe("A1 policy owns continuation, not deliverTo", () => {
 				text: "",
 				locale: "en",
 				principal: null,
-				foreground: true,
-				binding: { deliverTo: h.registration?.run.deliverTo },
 			});
 			expect((await run.terminal).hasError).toBe(false);
 			expect(passes).toBe(2);
@@ -215,19 +213,13 @@ describe("A3 prompt projections do not classify control grants as roles", () => 
 					{
 						systemPrompt,
 						traits: ["bot"],
-						runtimeRegistrationJson: {
-							version: 1,
-							run: {
-								logicalRunId: "run",
-								deliverTo: { narratorId: "recipient", toolUseId: "tool" },
-							},
-						},
+						type: "subagent",
 					},
 					"en",
 					policy,
 				);
-				expect(result).toContain("Watch(agent)");
-				expect(result).toContain("recipient");
+				expect(result).toContain("Your final reply stays in this session");
+				expect(result).toContain("Send");
 				if (systemPrompt === null) expect(result).toStartWith("GLOBAL DEFAULT\n\n");
 				else {
 					expect(result).not.toContain("GLOBAL DEFAULT");
@@ -253,13 +245,12 @@ describe("A3 prompt projections do not classify control grants as roles", () => 
 		const policy = resolveRuntimePolicy([await compileDelegationCeiling("general")]);
 		for (const locale of ["en", "zh-CN"] as const) {
 			const prompt = runtimeBasePrompt({ systemPrompt: "BASE" }, locale, policy);
-			expect(prompt).toContain("Watch(agent)");
 			expect(prompt).not.toContain("await=true");
 			expect(prompt).toContain("AskUserQuestion");
 			expect(prompt).not.toContain("parent");
 		}
 	});
-	test("delivery names deliverTo, never a different controller or cancelWith caller", () => {
+	test("historical recipients and waiting callers do not change a session’s communication protocol", () => {
 		for (const waiting of [false, true]) {
 			const row = {
 				...base,
@@ -276,13 +267,11 @@ describe("A3 prompt projections do not classify control grants as roles", () => 
 					},
 				},
 			};
-			const prompt = runtimeBasePrompt(row, "en", resolveRuntimePolicy([]));
-			expect(prompt).toContain('narrator "result-recipient"');
-			expect(prompt).not.toContain("controller");
-			expect(prompt).not.toContain("different-caller");
-			expect(prompt?.includes("caller is waiting")).toBe(waiting);
-			expect(prompt).not.toContain("Watch(agent)");
-			expect(prompt).not.toContain("must be asynchronous");
+			expect(runtimeBasePrompt(row, "en", resolveRuntimePolicy([]))).toBe("BASE");
+			const child = runtimeBasePrompt({ ...row, type: "subagent" }, "en", resolveRuntimePolicy([]));
+			expect(child).toContain("Send");
+			expect(child).not.toContain("result-recipient");
+			expect(child).not.toContain("different-caller");
 		}
 	});
 });

@@ -216,7 +216,7 @@ describe("formatBackgroundCompletionNotifications", () => {
 		]);
 		expect(text).toContain("This notice could not load the result.");
 		expect(text).not.toContain("Result:\ncompleted");
-		expect(text).toContain("Watch(");
+		expect(text).not.toContain("Watch(");
 	});
 
 	it("bounds long results even when the producer omitted the truncation flag", () => {
@@ -226,15 +226,16 @@ describe("formatBackgroundCompletionNotifications", () => {
 		expect(text).toContain("x".repeat(12000));
 		expect(text).not.toContain("x".repeat(12001));
 		expect(text).toContain("truncated");
-		expect(text).toContain("Watch(");
+		expect(text).not.toContain("Watch(");
 	});
-	it("busy: a preview, because the full output is one Watch away", () => {
+	it("busy: the legacy notification contains a preview and directs follow-up to Send", () => {
 		const text = formatBackgroundCompletionNotifications([notification()], {
 			includeResult: false,
 		});
 		expect(text).toContain("Result preview: found 7 buildHistory sites");
 		expect(text).not.toContain("listed with line numbers");
-		expect(text).toContain('Watch({ type: "agent", id: "map-the-providers" })');
+		expect(text).not.toContain("Watch(");
+		expect(text).toContain('Send({ id: "map-the-providers", message })');
 	});
 
 	it("names the agent by alias and never by its raw narrator id", () => {
@@ -261,13 +262,14 @@ describe("formatBackgroundCompletionNotifications", () => {
 		expect(text).toContain("listed with line numbers");
 	});
 
-	it("a truncated result says so, and says how to read the rest", () => {
+	it("a truncated result says so, without offering access to the child's reply", () => {
 		const text = formatBackgroundCompletionNotifications(
 			[notification({ resultTruncated: true })],
 			{ includeResult: true },
 		);
 		expect(text).toContain("truncated");
-		expect(text).toContain('Watch({ type: "agent", id: "map-the-providers" })');
+		expect(text).not.toContain("Watch(");
+		expect(text).toContain('Send({ id: "map-the-providers", message })');
 	});
 
 	it("an empty result is stated rather than left blank", () => {

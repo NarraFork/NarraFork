@@ -29,7 +29,6 @@ import {
 import { toolContinuationService } from "../../../services/tool-continuation-service";
 import {
 	beginQuiescingTools,
-	capturePlannedUpdateRecoverySnapshot,
 	failScheduledUpdate,
 	getUpdateCoordinationStatus,
 	resetUpdateCoordinationForTests,
@@ -508,7 +507,7 @@ describe("executeTool update admission gate", () => {
 			else toolRegistry.unregister("Await");
 		}
 	});
-	test("classifies background Bash and resumable agent routes", () => {
+	test("only background Bash outlives its tool execution", () => {
 		expect(
 			classifyToolUpdateExecution({
 				toolUseId: "classify-bash",
@@ -520,9 +519,9 @@ describe("executeTool update admission gate", () => {
 			classifyToolUpdateExecution({
 				toolUseId: "classify-agent",
 				name: "Agent",
-				input: { run_in_background: false },
+				input: { task: "work" },
 			}),
-		).toBe("resumable");
+		).toBe("ordinary");
 		expect(
 			classifyToolUpdateExecution({
 				toolUseId: "classify-watch",
@@ -532,11 +531,11 @@ describe("executeTool update admission gate", () => {
 		).toBe("ordinary");
 		expect(
 			classifyToolUpdateExecution({
-				toolUseId: "classify-background-agent",
+				toolUseId: "classify-archive",
 				name: "Agent",
-				input: { run_in_background: true },
+				input: { archive: "worker" },
 			}),
-		).toBe("resumable");
+		).toBe("ordinary");
 		expect(
 			classifyToolUpdateExecution({
 				toolUseId: "classify-send-await",
@@ -952,17 +951,17 @@ describe("executeTool update admission gate", () => {
 		expect(executed.sort()).toEqual(["Agent", "Bash", "Watch"]);
 	});
 
-	test("phase two pauses a newly requested background Agent", async () => {
+	test("phase two pauses a new Agent launch before creation", async () => {
 		const continuationRecords: Array<Record<string, unknown>> = [];
 		stubAdmissionPersistence(continuationRecords);
 		let executions = 0;
 		toolRegistry.register({
 			name: "Agent",
-			description: "background Agent phase-two admission",
-			parameters: z.object({ run_in_background: z.boolean().optional() }),
+			description: "Agent launch admission",
+			parameters: z.object({ prompt: z.string() }),
 			execute: async () => {
 				executions++;
-				return { output: "background Agent started" };
+				return { output: "Agent started" };
 			},
 		});
 
@@ -970,9 +969,9 @@ describe("executeTool update admission gate", () => {
 		beginQuiescingTools();
 		const resultPromise = executeTool(
 			{
-				toolUseId: "phase2-background-agent",
+				toolUseId: "phase2-agent",
 				name: "Agent",
-				input: { run_in_background: true },
+				input: { prompt: "work" },
 			},
 			makeConfig(async () => ({ behavior: "allow" })),
 		);
@@ -982,26 +981,24 @@ describe("executeTool update admission gate", () => {
 
 		failScheduledUpdate("test update failed");
 		const result = await resultPromise;
-		expect(result.output).toBe("background Agent started");
+		expect(result.output).toBe("Agent started");
 		expect(executions).toBe(1);
 	});
 
-	test("phase-one Agent grant converts to resumable execution after phase two", async () => {
+	test("a phase-one Agent grant still covers its result write after phase two", async () => {
 		const continuationRecords: Array<Record<string, unknown>> = [];
 		stubAdmissionPersistence(continuationRecords);
 		let releasePermission!: () => void;
 		const permissionGate = new Promise<void>((resolve) => {
 			releasePermission = resolve;
 		});
-		let releaseRunnerLease: (() => void) | undefined;
+		const receipt = Promise.withResolvers<void>();
 		toolRegistry.register({
 			name: "Agent",
 			description: "phase-one Agent grant",
-			parameters: z.object({ run_in_background: z.boolean().optional() }),
+			parameters: z.object({ prompt: z.string() }),
 			execute: async (_args, ctx) => {
-				expect(ctx.updateExecutionLease?.kind).toBe("resumable");
-				expect(ctx.updateExecutionLease?.transfer()).toBe(true);
-				releaseRunnerLease = () => ctx.updateExecutionLease?.release();
+				expect(ctx.updateExecutionLease?.kind).toBe("ordinary");
 				return { output: "Agent started" };
 			},
 		});
@@ -1010,12 +1007,13 @@ describe("executeTool update admission gate", () => {
 			{
 				toolUseId: "phase-one-agent",
 				name: "Agent",
-				input: { run_in_background: true },
+				input: { prompt: "work" },
 			},
 			makeConfig(async () => {
 				await permissionGate;
 				return { behavior: "allow" };
 			}),
+			{ agentReceiptSettlement: receipt.promise },
 		);
 		await waitForCondition(() => getUpdateCoordinationStatus().pendingToolStartGrantCount === 1);
 		scheduleUpdate("test-version");
@@ -1034,18 +1032,15 @@ describe("executeTool update admission gate", () => {
 		expect(checkpointStable).toBe(true);
 		expect(continuationRecords).toEqual([]);
 		expect(getUpdateCoordinationStatus()).toMatchObject({
-			pendingOrdinaryExecutionCount: 0,
-			resumableExecutionCount: 1,
+			pendingOrdinaryExecutionCount: 1,
+			resumableExecutionCount: 0,
 			pendingToolStartGrantCount: 0,
 			pausedToolCount: 0,
 		});
-		expect(capturePlannedUpdateRecoverySnapshot().narrators).toContainEqual({
-			narratorId: "narrator-self",
-			locale: "en",
-		});
-		await waitForOrdinaryToolDrain();
-		releaseRunnerLease?.();
-		expect(getUpdateCoordinationStatus().resumableExecutionCount).toBe(0);
+		const drain = waitForOrdinaryToolDrain();
+		receipt.resolve();
+		await drain;
+		expect(getUpdateCoordinationStatus().pendingOrdinaryExecutionCount).toBe(0);
 	});
 
 	test("phase-one grant still executes when phase two closes during permission", async () => {
@@ -1132,40 +1127,23 @@ describe("executeTool update admission gate", () => {
 		expect(getUpdateCoordinationStatus().pendingBackgroundBashCount).toBe(0);
 	});
 
-	test("a running background Agent is resumable and does not block ordinary drain", async () => {
-		let releaseRunnerLease: (() => void) | undefined;
+	test("a failed Agent receipt writer releases ordinary drain without leaking a lease", async () => {
+		const receipt = Promise.withResolvers<void>();
 		toolRegistry.register({
 			name: "Agent",
-			description: "background Agent resumable lease",
-			parameters: z.object({ run_in_background: z.boolean().optional() }),
-			execute: async (_args, ctx) => {
-				expect(ctx.updateExecutionLease?.kind).toBe("resumable");
-				expect(ctx.updateExecutionLease?.transfer()).toBe(true);
-				releaseRunnerLease = () => ctx.updateExecutionLease?.release();
-				return { output: "background Agent started" };
-			},
+			description: "fixture receipt",
+			parameters: z.object({ prompt: z.string() }),
+			execute: async () => ({ output: "fixture receipt" }),
 		});
-
-		const result = await executeTool(
-			{
-				toolUseId: "background-agent-drain",
-				name: "Agent",
-				input: { run_in_background: true },
-			},
+		await executeTool(
+			{ toolUseId: "failed-agent-write", name: "Agent", input: { prompt: "work" } },
 			makeConfig(async () => ({ behavior: "allow" })),
+			{ agentReceiptSettlement: receipt.promise },
 		);
-		expect(result.output).toBe("background Agent started");
-		expect(getUpdateCoordinationStatus()).toMatchObject({
-			pendingOrdinaryExecutionCount: 0,
-			resumableExecutionCount: 1,
-		});
-
-		scheduleUpdate("test-version");
-		beginQuiescingTools();
+		expect(getUpdateCoordinationStatus().pendingOrdinaryExecutionCount).toBe(1);
+		receipt.reject(new Error("write failed"));
 		await waitForOrdinaryToolDrain();
-		expect(getUpdateCoordinationStatus().resumableExecutionCount).toBe(1);
-		releaseRunnerLease?.();
-		expect(getUpdateCoordinationStatus().resumableExecutionCount).toBe(0);
+		expect(getUpdateCoordinationStatus().pendingOrdinaryExecutionCount).toBe(0);
 	});
 });
 

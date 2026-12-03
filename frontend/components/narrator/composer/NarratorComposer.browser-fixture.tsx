@@ -73,7 +73,6 @@ let parentRenders = 0;
 let sends = 0;
 let updateFiles: (images: File[], textFiles: File[]) => void;
 let updateSending: (value: boolean) => void;
-let updateTakeover: (value: boolean) => void;
 let ingestFiles: ReturnType<typeof useComposerFileIngest>["ingestFiles"];
 let pendingFiles: Promise<File[]> | undefined;
 let currentFiles: File[] = [];
@@ -98,19 +97,13 @@ const defaults = {
 	},
 	onRetry: noop,
 	onContinue: noop,
-	onTakeover: noop,
-	onStopTakeover: noop,
 	queuedMessagesCount: 0,
 	showCompactQueueChoice: false,
 	canCutInLine: false,
 	hasCutInMessage: false,
-	canTakeover: false,
-	isTakenOver: false,
 	canRetryLastUserMessage: false,
 	canContinueNarrator: false,
 	retryRecoveryAllowsInterrupt: false,
-	takeoverMutationPending: false,
-	stopTakeoverMutationPending: false,
 	interruptMutationPending: false,
 	interruptProgress: 0,
 	queueHoldProgress: 0,
@@ -165,8 +158,6 @@ function PanelBoundary({
 	hidePersistedAttachments = persisted.hideAttachedFilesForSend;
 	clearPersistedAttachments = persisted.clearAttachedFilesAndDraft;
 	const [isSending, setIsSending] = useState(false);
-	const [takenOver, setTakenOver] = useState(false);
-	updateTakeover = setTakenOver;
 	const changeFiles = useCallback(
 		(nextImages: File[], nextTextFiles: File[]) => {
 			setImages(nextImages);
@@ -237,8 +228,6 @@ function PanelBoundary({
 					onDocumentAssetsChange={
 						persistentAttachments ? persisted.reconcileDocumentAssets : undefined
 					}
-					canTakeover={takenOver}
-					isTakenOver={takenOver}
 					onFileInputChange={ingest.handleFileInputChange}
 					onComposerPasteImages={ingest.handleComposerPasteImages}
 					composerHasText={hasText}
@@ -607,10 +596,6 @@ export function publishFileSelection(dirty = false) {
 	const source = document.getElementById("file-selection-source") as HTMLTextAreaElement;
 	source.focus();
 	source.setSelectionRange(0, 6);
-}
-
-export function takeover(value: boolean) {
-	updateTakeover(value);
 }
 
 type AttachmentReadGlobal = typeof globalThis & {

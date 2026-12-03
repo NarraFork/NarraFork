@@ -48,7 +48,6 @@ const DIRECT_WRITERS: Record<string, string> = {
 	"server/services/modeltrace-store.ts": "trace cabin reset",
 	// Card state and envelope metadata.
 	"server/routes/narrators.ts": "manual plan/compact cards and their state",
-	"server/services/narrator-subagent-recovery.ts": "recovery card state and parent call result",
 	"server/services/narrator-tree-snapshot-hooks.ts": "tree snapshot metadata",
 	"server/lib/usage-tracking.ts": "message usage and cost",
 	"server/services/user-deletion.ts": "author anonymization",

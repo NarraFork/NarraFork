@@ -56,7 +56,11 @@ import {
 } from "../sidecar-body";
 import { isClearedToolOutput } from "../storage-retention";
 import { normalizeSubagentNestedSummary, type SubagentNestedAgent } from "../subagent-nested";
-import { subagentResultText } from "../subagent-result-text";
+import {
+	agentCardSessionId,
+	readAgentLaunchReceipt,
+	subagentResultText,
+} from "../subagent-result-text";
 import { type FileChangeTiming, resolveToolDisplayDurationMs } from "../tool-display-duration";
 
 type ToolTimingRecord = Partial<
@@ -137,7 +141,6 @@ import {
 	classifyToolDetail,
 	describeToolBody,
 	isTruncated,
-	parseLiveOutputChars,
 	resolveFileDiffStats,
 	type ToolCappedDetail,
 	toolInputFieldRange,
@@ -378,12 +381,6 @@ export interface AdapterToolItem {
 			 * `subagentRevision`.
 			 */
 			fileChanges?: unknown;
-			/**
-			 * The child is currently taken over by the user. Reaches the card through
-			 * the reconnect catch-up snapshot (the live path writes `_takenOver` on the
-			 * block instead), so both sources are consulted — see `resolveTakenOver`.
-			 */
-			takenOver?: boolean;
 			/** Follow/fallback decision for `__parent__` children (height-neutral badge). */
 			modelInheritance?: unknown;
 			/**
@@ -392,12 +389,6 @@ export interface AdapterToolItem {
 			 */
 			nested?: unknown;
 		} | null;
-		/**
-		 * The subagent this call is waiting on is TAKEN OVER by the user, so the call
-		 * is blocked until the user releases it. Server-derived; painted as a badge in
-		 * the card's already-fixed header row.
-		 */
-		_takenOver?: boolean;
 		[key: string]: unknown;
 	};
 }
@@ -422,38 +413,6 @@ export function resolveToolDetailRef(item: AdapterToolItem): AdapterToolDetailRe
 		...(messageId && messageId !== "__streaming__" ? { messageId } : {}),
 		...(typeof attempt === "number" ? { executionAttempt: attempt } : {}),
 	};
-}
-
-/**
- * Whether this call should show the "taken over by user" badge.
- *
- * Two sources, because they cover different moments and neither is redundant:
- *   - `tc._takenOver`               — message load + the live takeover patch
- *   - `_subagentActivity.takenOver` — the reconnect catch-up snapshot
- *
- * GATED ON A NON-TERMINAL STATUS, and that gate is load-bearing rather than
- * cosmetic. Takeover state is cleared inside the subagent loop at several points
- * that do NOT broadcast (see the handoff branches in narrator-session.ts), so a
- * card can hold a stale `true` after its call has already finished. A FINISHED
- * call is never blocked on anything, so its badge would be a lie about why the
- * session is stuck — and "the badge lingers on a completed card" is precisely the
- * failure that would teach users to ignore it.
- */
-function resolveTakenOver(item: AdapterToolItem): boolean {
-	if (isTerminalStatus(item.tc.status)) return false;
-	return item.tc._takenOver === true || item.tc._subagentActivity?.takenOver === true;
-}
-
-/**
- * {@link resolveTakenOver}, exported so the live-patch tests can assert what the
- * card actually PAINTS rather than restating the OR.
- *
- * That distinction is the bug this guards: a release that writes only
- * `_takenOver: false` passes any field-level assertion while this function still
- * returns true, because the activity summary's copy of the flag is untouched.
- */
-export function resolveToolItemTakenOver(item: AdapterToolItem): boolean {
-	return resolveTakenOver(item);
 }
 
 /**
@@ -1038,7 +997,7 @@ export interface AdapterContext {
 	 *
 	 * `expandedRows` stays for the append-only lists, whose ordinals are already
 	 * stable: a `reasoning-steps` element (step N stays row N however many steps
-	 * follow) and the subagent-recovery card's checkboxes. The shell routes by kind
+	 * follow). The shell routes by kind
 	 * (`traceRowFoldChannel`); an element read
 	 * here must be written there, or the reader's fold lands in a channel nothing
 	 * reads and the row stops opening.
@@ -2650,17 +2609,7 @@ const SYSTEM_LABEL_FALLBACKS: Record<string, string> = {
 	segmentCompacting: "Segment compacting…",
 	segmentCompacted: "Segment compacted ({count} messages)",
 	subagentRecoveryTitle: "Subagents stopped with an error",
-	subagentRecoveryDescription: "{count} subagent(s) did not finish. Pick the ones to restart.",
-	subagentRecoveryToBackground: "to background",
-	subagentRecoveryResumeAndNotify: "Resume and notify",
-	subagentRecoveryResumeAndWait: "Resume and wait",
-	subagentRecoveryResumeAndWatch: "Resume and observe",
-	subagentRecoveryResolvedWatch:
-		"Restarted {count} subagent(s) and registered observations; results will notify automatically.",
-	subagentRecoveryResolvedNotify:
-		"Restarted {count} subagent(s); the narrator was told to await them.",
-	subagentRecoveryResolvedWait: "Restarted {count} subagent(s) and waited for every result.",
-	subagentRecoveryDismiss: "Dismiss without restarting",
+	subagentRecoveryHistoryResumed: "Restarted {count} subagent(s).",
 	// Reflection notice titles: `${kind}Reflection${Status}` (see
 	// reflectionTitleKeyPrefix / reflectionTitleKeySuffix). The title participates
 	// in the measured height, so it must flow through the adapter, not the render
@@ -3219,8 +3168,8 @@ function innerPayloadKind(inner: ElementSpec): string {
  * Deliberately an allow-list. Excluded on purpose:
  *   - `compact` / `segment_compact` — notes ABOUT the conversation (history was
  *     truncated here), not utterances within it.
- *   - `ask_in_passing`, `subagent_recovery`, permission / question forms — controls to
- *     operate, not statements to read.
+ *   - `ask_in_passing`, permission / question forms — controls to operate.
+ *   - `subagent_recovery` — a dedicated read-only legacy record.
  *   - `bash_command`, `tool_loaded`, `tool_unloaded` — receipts for the reader's OWN
  *     action, so attributing them to another speaker would be backwards.
  */
@@ -3795,39 +3744,18 @@ function adaptSystemBlock(
 		};
 	}
 	if (blockType === "subagent_recovery") {
-		// Mirror MessageBubble: pending unless the server already flipped the block
-		// to resolved after the user picked a resume mode.
+		// Old recovery offers are historical records, never actionable on reload.
 		const resolved = block.status === "resolved";
-		const rows = Array.isArray(block.subagents) ? (block.subagents as unknown[]) : [];
-		const resumedCount = typeof block.resumedCount === "number" ? block.resumedCount : rows.length;
-		const key = `${idBase}-sr`;
+		const rows = Array.isArray(block.subagents) ? block.subagents : [];
+		const count = typeof block.resumedCount === "number" ? block.resumedCount : rows.length;
 		return {
 			kind: "subagent-recovery",
-			key,
-			// The row toggle state reuses the generic per-row index set, which starts
-			// EMPTY. The card defaults to "everything selected", so the set tracks
-			// DESELECTED rows rather than selected ones.
-			opts: { deselected: ctx.expandedRows?.(key) ?? [] },
+			key: `${idBase}-sr`,
 			data: {
 				kind: resolved ? "resolved" : "pending",
 				title: sysLabel(ctx, "subagentRecoveryTitle"),
-				description: countLabel(ctx, "subagentRecoveryDescription", rows.length),
 				subagents: rows,
-				summary: countLabel(
-					ctx,
-					block.mode === "watch"
-						? "subagentRecoveryResolvedWatch"
-						: block.mode === "await"
-							? "subagentRecoveryResolvedWait"
-							: "subagentRecoveryResolvedNotify",
-					resumedCount,
-				),
-				notifyLabel: sysLabel(ctx, "subagentRecoveryResumeAndNotify"),
-				waitLabel: sysLabel(ctx, "subagentRecoveryResumeAndWatch"),
-				backgroundBadge: sysLabel(ctx, "subagentRecoveryToBackground"),
-				// Close button (aria-label + tooltip). Height-neutral: it sits inside
-				// the header lane the measure layer already reserves.
-				dismissLabel: sysLabel(ctx, "subagentRecoveryDismiss"),
+				...(resolved ? { summary: countLabel(ctx, "subagentRecoveryHistoryResumed", count) } : {}),
 			},
 		};
 	}
@@ -4568,29 +4496,25 @@ function buildSubagentCardData(item: AdapterToolItem, ctx: AdapterContext) {
 	// card with a blank conclusion. `withFullOutput` so a projected/truncated body is
 	// replaced by the real one once the shell fetched it.
 	const metadata = resolveToolMetadata(item.tc);
-	const outputJson = toolOutputValue(withFullOutput(item, ctx), metadata);
+	const outputJson = withFullOutput(item, ctx);
+	const launchSessionId = readAgentLaunchReceipt(outputJson);
+	const sessionId = agentCardSessionId(activity?.subagentNarratorId, metadata, launchSessionId);
 	const resultValue = readLeafText(outputJson) ?? readLeafText(asObject(outputJson)._text);
 	const isActive = !isTerminalStatus(item.tc.status);
-	// The subagent's live reply length, streamed by the server as a bare numeric
-	// `tool_output` payload (the ContextAsk convention) and bridged onto the
-	// metadata by resolveToolMetadata. Height-neutral: painted as a badge on the
-	// fixed header row, so it is keyed in `subagentRevision` instead of measured.
-	const liveOutputChars = isActive
-		? parseLiveOutputChars(asObject(metadata)?._streamingOutput)
-		: null;
-	// A running card's "output" can BE that bare counter — `toolOutputValue` folds
-	// `_streamingOutput` in when no real output exists. The count rides the header
-	// badge, so it must never become the conclusion body (a lone number reading
-	// as the child's result).
-	const resultIsLiveCount =
-		liveOutputChars != null &&
-		resultValue !== undefined &&
-		resultValue.trim() === readLeafText(asObject(metadata)?._streamingOutput)?.trim();
 	const resultContent =
-		(resultValue === undefined && !Array.isArray(outputJson)) || resultIsLiveCount
+		launchSessionId || (resultValue === undefined && !Array.isArray(outputJson))
 			? undefined
 			: subagentResultText(outputJson);
 	const resultText = resultContent || undefined;
+	// Only a launch receipt describes startup; historical conclusions retain their glyph and text.
+	const launchTool = item.tc.toolName === "Agent" || item.tc.toolName === "Task";
+	const isLaunch =
+		launchTool &&
+		(asObject(metadata).subagentLaunch === true ||
+			!!launchSessionId ||
+			(!!agentCardSessionId(undefined, metadata) && !resultText));
+	const launchSucceeded = item.tc.status === "success" || item.tc.status === "completed";
+	const launchStatus = isLaunch && !isActive ? (launchSucceeded ? "started" : "failed") : undefined;
 	// ── Fields carried by the persisted tool call (mirrors SubagentCard.tsx
 	// derivations). prompt/isBackground/agentType live on inputJson.
 	// Send is conversation content and never reaches this subagent constructor.
@@ -4674,10 +4598,6 @@ function buildSubagentCardData(item: AdapterToolItem, ctx: AdapterContext) {
 			? { modelInheritance: activity.modelInheritance }
 			: {}),
 		...(reasoningEffort === undefined ? {} : { reasoningEffort }),
-		...(liveOutputChars != null ? { liveOutputChars } : {}),
-		toolCallId: readNonEmptyString(item.tc, "tcId") ?? readNonEmptyString(item.tc, "id"),
-		executionAttempt:
-			typeof item.tc.executionAttempt === "number" ? item.tc.executionAttempt : undefined,
 		...(prompt === undefined ? {} : { prompt, promptBody }),
 		// The prompt block's own fold state (independent of the card's), so the
 		// measure layer reserves the body only when the reader opened it. The key is
@@ -4702,16 +4622,11 @@ function buildSubagentCardData(item: AdapterToolItem, ctx: AdapterContext) {
 		recentCallNames,
 		recentCallSummaries,
 		recentCallCategories,
-		// Mirrors SubagentCard: the recent-calls header offers "open full
-		// session" only once the activity summary knows the child narrator.
-		// Height-bearing (compact-xs button row > plain xs text row).
-		hasRecentCallsButton: !!nonEmptyTrimmed(activity?.subagentNarratorId),
-		isTerminal: isTerminalStatus(item.tc.status),
+		// Reserve navigation even when only the receipt exists and the child has run no tools.
+		hasRecentCallsButton: !!sessionId,
+		isTerminal: !isActive,
 		isActive,
-		// The user is driving this child directly, so the parent's call is parked
-		// until they stop. Height-neutral (it joins the fixed badge row), but still
-		// keyed in the measure cache — see `subagentRevision`.
-		...(resolveTakenOver(item) ? { isTakenOver: true } : {}),
+		...(launchStatus ? { launchStatus } : {}),
 		// Raw terminal status → render-only status glyph (success/fail/cancelled).
 		// Height-neutral (a single 12px header slot).
 		status: item.tc.status ?? undefined,
@@ -4839,11 +4754,6 @@ function buildToolCardData(
 		inRun: runContext.inRun,
 		isLast: runContext.isLast,
 		category,
-		// An in-flight `Await({type:"agent"})` whose target got taken over never
-		// returns (the takeover short-circuit only applies to a NEW wait), so this
-		// badge is the only thing on screen explaining the stall. Height-neutral: it
-		// joins the fixed header row next to the remote-target badge.
-		...(resolveTakenOver(item) ? { isTakenOver: true } : {}),
 		// ── Header timing / identity passthrough (all height-neutral) ──────────
 		...(item.tc.toolUseId
 			? { toolUseId: item.tc.toolUseId, toolDetailRef: resolveToolDetailRef(item) }

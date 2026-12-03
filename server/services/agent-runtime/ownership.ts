@@ -1,11 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { AppError } from "../../lib/errors";
 import { hotSafe } from "../../lib/hot-safe";
-import type {
-	RunCancelWith,
-	RunDeliverTo,
-	RuntimeRunBinding,
-} from "../../lib/validators/runtime-registration";
+import type { RuntimeRunBinding } from "../../lib/validators/runtime-registration";
 import { backgroundOccupancyStore } from "../background-occupancy-store";
 import type { ActiveNarrator } from "../narrator-session-state";
 
@@ -16,66 +12,38 @@ export type ExecutionKind = "run" | "tool-replay";
 export interface RunResult {
 	started: boolean;
 	logicalRunId?: string;
-	/** Model-visible result for whoever the run delivers to (tagged, with file changes). */
+	/** The local output of this execution; never an Agent tool result. */
 	output: string;
 	finalText: string;
 	hasError: boolean;
 	interrupted: boolean;
 	timedOut: boolean;
 	terminalStatus?: import("./input").RuntimeTerminalStatus;
-	/** True when the caller was handed back early (detach); the run continues. */
-	handoff?: boolean;
-	/**
-	 * A delegated session's result (outline P2 PR 9b): the head of the note added to it, as data
-	 * for the Agent call's card. Absent for every other run, and when no note was written.
-	 */
-	outlineReport?: import("@shared/outline-report-note").OutlineReportNote;
 }
 
-/**
- * Relationship state of the run an owner is executing. One per owner, generic for
- * every session: who cancels it, whether a caller is waiting for its result, and how
- * a suspended hold is woken. Durable facts live in the registration; this is the
- * live half.
- */
+/** Live cancellation, attribution and status of a run owned by this session. */
 export interface RunControl {
 	checkpointStop?: import("./checkpoint-stop").CheckpointStop;
 	readonly startedAt: number;
+	/** Release the initial launch's recovery target once the live loop takes over. */
+	releasePreparingTarget?: () => void;
 	/** The final persisted registration; the run never reconstructs its merge rules. */
 	binding?: RuntimeRunBinding;
 	logicalRunId?: string;
-	/** Tool call the run delivers its result to (display adapter and legacy admission). */
-	deliverTo?: RunDeliverTo;
+	/** Activity bookkeeping for a historical Agent card. Never a message destination. */
+	historyPlacement?: { parentNarratorId: string; toolUseId: string };
 	/** Registered absolute deadline. */
 	deadlineAt?: string;
 	/** Execution principal of the run (attribution of its result notice). */
 	principal?: string | null;
-	/** The exact caller attempt whose cancellation cancels this run; detach clears it. */
-	cancelWith?: RunCancelWith;
-	/** Whole-run cancellation (caller attempt, deadline, task cancel). */
+	/** A controller or the registered deadline may stop this execution. */
 	readonly cancel: AbortController;
 	timedOut: boolean;
 	/** File-change provenance segment of this run, when it delivers to a tool call. */
 	executionSegmentId?: string;
-	/** A caller is waiting in the foreground; resolved once, by terminal or detach. */
-	waiter?: (result: RunResult) => void;
-	/** The finalizer has claimed how the result is delivered; a detach can no longer start. */
+	/** The local terminal state has been claimed; refuse a late Stop. */
 	finalizing?: boolean;
-	/** A detach that claimed the caller and is still registering the task projection. */
-	detaching?: Promise<void>;
-	/** Drops the caller-attempt listener (detach). */
-	detachCaller?: () => void;
-	/** Set while the run is suspended by a hold. */
-	wake?: (reason: "input" | "release" | "cancel") => void;
 	readonly terminal: Promise<RunResult>;
-}
-
-/** A user control hold on a session's result: survives runs, mirrored as `taken_over`. */
-export interface RunHold {
-	/** The user let go while a turn was still running; deliver when it ends. */
-	released: boolean;
-	/** Retained after a failed terminal commit; release retries without a model pass. */
-	result?: RunResult;
 }
 
 /** Execution epochs are unrelated to durable tool attempts or publication tokens. */
@@ -90,12 +58,10 @@ export interface ExecutionOwner {
 
 interface RuntimeRecord {
 	owner?: ExecutionOwner;
-	phase?: "suspended";
 	bufferSoftStop?: boolean;
 	session?: ActiveNarrator;
 	toolReplayCompletion?: Promise<void>;
 	run?: RunControl;
-	hold?: RunHold;
 }
 
 const records = hotSafe<Map<string, RuntimeRecord>>(
@@ -120,8 +86,7 @@ function prune(narratorId: string): void {
 		!record.bufferSoftStop &&
 		!record.session &&
 		!record.toolReplayCompletion &&
-		!record.run &&
-		!record.hold
+		!record.run
 	)
 		records.delete(narratorId);
 }
@@ -134,7 +99,6 @@ export function getExecutionOwner(narratorId: string): ExecutionOwner | undefine
 export function tryClaimExecution(narratorId: string, kind: ExecutionKind): ExecutionOwner | null {
 	const record = recordFor(narratorId);
 	if (record.owner) return null;
-	delete record.phase;
 	const owner: ExecutionOwner = {
 		narratorId,
 		epoch: randomUUID(),
@@ -143,7 +107,6 @@ export function tryClaimExecution(narratorId: string, kind: ExecutionKind): Exec
 		release: () => {
 			if (!owner.isCurrent()) return false;
 			delete record.owner;
-			delete record.phase;
 			delete record.run;
 			prune(narratorId);
 			publishRuntimeLiveness(narratorId);
@@ -153,13 +116,6 @@ export function tryClaimExecution(narratorId: string, kind: ExecutionKind): Exec
 	record.owner = owner;
 	publishRuntimeLiveness(narratorId);
 	return owner;
-}
-
-/** Ownership survives suspension; only the existing control channel may resume it. */
-export function isExecutionSuspended(narratorId: string): boolean {
-	const record = records.get(narratorId);
-	if (!record?.owner) return false;
-	return record.phase === "suspended";
 }
 
 /** Live run state of the current owner, if it is executing a run. */
@@ -181,60 +137,13 @@ export function listRuns(): Array<{ narratorId: string; run: RunControl }> {
 	);
 }
 
-/** Live runs registered to be cancelled with `callerNarratorId`'s in-flight attempts. */
-export function listRunsCancelledWith(callerNarratorId: string): RunControl[] {
-	const runs: RunControl[] = [];
-	for (const record of records.values())
-		if (record.run?.cancelWith?.narratorId === callerNarratorId) runs.push(record.run);
-	return runs;
-}
-
-export function getRunHold(narratorId: string): RunHold | undefined {
-	return records.get(narratorId)?.hold;
-}
-
-export function setRunHold(narratorId: string, hold: RunHold | undefined): void {
-	const record = recordFor(narratorId);
-	if (hold) record.hold = hold;
-	else delete record.hold;
-	prune(narratorId);
-}
-
-export function listRunHolds(): string[] {
-	return [...records].flatMap(([id, record]) => (record.hold ? [id] : []));
-}
-
-/** Keep the durable mirror until terminal persistence succeeds, including a deferred release. */
-export function preserveHeldSubstatus(narratorId: string, next: string[]): string[] {
-	const hold = records.get(narratorId)?.hold;
-	return hold && !next.includes("taken_over") ? [...next, "taken_over"] : next;
-}
-
-/** Held and not yet released by the user: the condition the takeover badge shows. */
-export function isRunHeldForDisplay(narratorId: string): boolean {
-	const hold = records.get(narratorId)?.hold;
-	return !!hold && !hold.released;
-}
-
 /** Preserve isNarratorActive || isLoopRunning, including session-only cleanup windows. */
 export function publishRuntimeLiveness(narratorId: string): void {
 	const record = records.get(narratorId);
 	backgroundOccupancyStore.setRuntimeLive(
 		narratorId,
-		Boolean(record?.session) ||
-			(!isExecutionSuspended(narratorId) && Boolean(record?.owner || record?.toolReplayCompletion)),
+		Boolean(record?.session || record?.owner || record?.toolReplayCompletion),
 	);
-}
-
-export function setExecutionSuspended(owner: ExecutionOwner, suspended: boolean): boolean {
-	const record = records.get(owner.narratorId);
-	// The single orchestrator keeps its invocation reservation while waiting for
-	// control; suspension must not open the slot to a second borrowed invocation.
-	if (record?.owner !== owner) return false;
-	if (suspended) record.phase = "suspended";
-	else delete record.phase;
-	publishRuntimeLiveness(owner.narratorId);
-	return true;
 }
 
 /** Session callbacks keep their field API, backed by the same runtime control state. */
@@ -256,10 +165,7 @@ function attachSessionControlView(
 	});
 }
 
-type ViewField = Exclude<
-	keyof RuntimeRecord,
-	"owner" | "phase" | "bufferSoftStop" | "run" | "hold"
->;
+type ViewField = Exclude<keyof RuntimeRecord, "owner" | "bufferSoftStop" | "run">;
 
 /** Legacy Map API with no backing Map: all reads/writes project the single record. */
 export function createRuntimeMapView<K extends ViewField>(

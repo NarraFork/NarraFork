@@ -20,7 +20,6 @@ await import("../narrator-service");
 const { narratorStore } = await import("../narrator-store");
 const { narratorPersistence } = await import("../narrator-persistence");
 const blockSync = await import("../narrator-block-sync");
-const { markRecoveryCardResolved } = await import("../narrator-subagent-recovery");
 const { markCompactAsBlocking } = await import("../narrator-compact");
 const { settings } = await import("../../lib/settings");
 
@@ -302,32 +301,6 @@ describe("patchState", () => {
 });
 
 describe("state writers", () => {
-	test("a recovery card resolves as card state", async () => {
-		seed(
-			"rc",
-			"disp",
-			[{ type: "subagent_recovery", status: "pending", subagents: [{ id: "a1", alias: "a" }] }],
-			{ contentText: "[Subagent recovery] 1 subagent(s) stopped with an error." },
-		);
-		expect(rows("rc")[0].state).not.toBeNull();
-		const outcome = await measure("rc", () =>
-			markRecoveryCardResolved({
-				narratorId: "n1",
-				messageId: "rc",
-				mode: "notify",
-				resumedAliases: ["a"],
-			}),
-		);
-		await outcome.result;
-		expect(outcome).toMatchObject({ bumped: false, stateRevision: 1 });
-		expect(JSON.parse(envelope("rc").contentJson)[0]).toMatchObject({
-			status: "resolved",
-			mode: "notify",
-			resumedCount: 1,
-		});
-		expectRowsCurrent("rc");
-	});
-
 	test("a running compact switched to blocking changes its mode only", async () => {
 		seed(
 			"c1",

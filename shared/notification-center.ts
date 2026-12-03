@@ -1,5 +1,12 @@
 /** Activity history is not the authority for human decisions. See shared/human-attention.ts. */
-export type NotificationKind = "chat_message" | "permission_request";
+export const NOTIFICATION_KINDS = [
+	"chat_message",
+	"permission_request",
+	"subagent_message",
+] as const;
+export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
+/** Short, plain-text notices are displayed in full in the bounded activity feed. */
+export const SUBAGENT_NOTICE_MAX_LENGTH = 512;
 /** Kept in storage for compatibility; clients use readAt instead. */
 export type NotificationPersistentStatus = "unread" | "read";
 export type NotificationSourceState = "active" | "resolved" | "gone";
@@ -43,6 +50,8 @@ export interface NotificationUnreadCounts {
 	unreadConversations: number;
 	/** Unread grouped activities in the retained history, including permission history. */
 	unreadActivities: number;
+	/** Unread directed notices light the bell without inflating the DM/attention counts. */
+	hasUnreadSubagentMessages?: boolean;
 	/** Each bound belongs to its own counter; permission history must not cap the DM badge. */
 	conversationsLowerBound: boolean;
 	activitiesLowerBound: boolean;

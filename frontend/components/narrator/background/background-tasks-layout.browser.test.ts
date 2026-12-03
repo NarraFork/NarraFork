@@ -17,9 +17,10 @@ let server: ReturnType<typeof Bun.serve> | undefined;
 type FixtureWindow = Window & { fixture: typeof Fixture };
 const stubs: Record<string, string> = {
 	useBackgroundTaskList: `export const useBackgroundTaskList=()=>({tasks:window.backgroundTaskFixture.tasks,isLoading:false,hasNextPage:false,isFetchingNextPage:false,refresh:()=>window.backgroundTaskFixture.refreshes++});`,
-	usePlatform: `export const useNarratorSubagentsCapability=()=>({supported:true,background:true,detachAttach:true,reattachBlocksParent:true}); export const useNarratorBrowserSessionsCapability=()=>({supported:true});`,
+	usePlatform: `export const useNarratorSubagentsCapability=()=>({supported:true,background:true}); export const useNarratorBrowserSessionsCapability=()=>({supported:true});`,
 	useTerminals: `export const useCanOpenTerminals=id=>id && window.backgroundTaskFixture.canCreate;`,
 	useMobileDrawerHistory: `export const useMobileDrawerHistory=()=>{};`,
+	"narrator-ws-manager": `export const narratorWSManager={addListener:(options,listener)=>{window.messageTaskListener=listener;return {_id:1};},removeListener:()=>{window.messageTaskListener=null;},onConnectionChange:()=>()=>{},onControlPlaneRecovery:()=>()=>{}};`,
 	useNarratorActivity: `export const useNarratorActivity=ids=>new Map(ids.map(id=>[id,{tools:window.backgroundTaskFixture.activity[id]??[]}]));`,
 	NarratorDockContext: `export const useNarratorDockContext=()=>({openSubagentPanel:id=>window.backgroundTaskFixture.opened.push(id)});`,
 	"react-router": `export const useNavigate=()=>()=>{throw new Error('Unexpected routing outside dock')};`,
@@ -40,6 +41,7 @@ const stubs: Record<string, string> = {
 		export const api = {
 			cancelBackgroundTask: async (_parent, id) => window.backgroundTaskFixture.cancelled.push(id),
 			getBackgroundTaskOutputTail: async (_narratorId, taskId) => ({tail:(window.backgroundTaskFixture.tasks.find((task)=>task.id===taskId) ?? window.backgroundTaskFixture.tasks[0]).output,live:true,truncated:false}),
+			listAgentMessageTasks: async (_id, cursor) => ({tasks:cursor ? [] : [{sourceMessageId:'request-123',direction:'received',peerId:'sender-123',text:'Check the fixtures',receiptMessageId:window.fixtureReceipt ?? null,createdAt:'2026-01-01T00:00:00.000Z'}],nextCursor:cursor ? null : 'older'}),
 			createBackgroundTask: (id, data) => create('task', id, data),
 			createBrowserSession: (id, data) => create('browser', id, data),
 			listBrowserSessions: async () => { window.backgroundTaskFixture.browserReads++; return []; },
@@ -65,7 +67,7 @@ beforeAll(async () => {
 					builder.onResolve(
 						{
 							filter:
-								/(?:useBackgroundTaskList|useNarratorActivity|usePlatform|useTerminals|useMobileDrawerHistory|NarratorDockContext|ToolCallInspector|ContentViewer|lib\/api|@tanstack\/react-router)$/,
+								/(?:narrator-ws-manager|useBackgroundTaskList|useNarratorActivity|usePlatform|useTerminals|useMobileDrawerHistory|NarratorDockContext|ToolCallInspector|ContentViewer|lib\/api|@tanstack\/react-router)$/,
 						},
 						(args) => ({ path: args.path, namespace: "task-fixture" }),
 					);
@@ -240,6 +242,40 @@ test("narrow headers retain expand, inspect, cancel, output interaction and suba
 			"child",
 		]);
 		expect(await page.evaluate(() => window.backgroundTaskFixture.beforeOpen)).toBe(2);
+	} finally {
+		await page.close();
+	}
+}, 15_000);
+
+test("message tasks expose the stable resolve ID and update a receipt on a mailbox hint", async () => {
+	if (!browser || !server) throw new Error("Fixture unavailable");
+	const page = await browser.newPage();
+	try {
+		await page.goto(server.url.origin, { waitUntil: "networkidle0" });
+		await page.waitForFunction(() => !!(window as unknown as FixtureWindow).fixture);
+		await start(page, "en", 420, true);
+		await page.waitForSelector("[data-message-tasks] code");
+		const content = () => page.$eval("[data-message-tasks]", (node) => node.textContent);
+		expect(await content()).toContain("Awaiting receipt");
+		expect(await content()).toContain("From sender-123");
+		expect(await content()).toContain("Check the fixtures");
+		expect(await content()).toContain('Send({resolve: "request-123", message: "…"})');
+		await page.evaluate(() => {
+			const fixture = window as Window & {
+				fixtureReceipt?: string;
+				messageTaskListener?: () => void;
+			};
+			fixture.fixtureReceipt = "receipt-456";
+			fixture.messageTaskListener?.();
+		});
+		await page.waitForFunction(() =>
+			document.querySelector("[data-message-tasks]")?.textContent?.includes("Receipt recorded"),
+		);
+		await page.click("[data-message-tasks] button");
+		await page.waitForFunction(() =>
+			document.querySelector("[data-message-tasks]")?.textContent?.includes("Back to latest"),
+		);
+		expect(await content()).not.toContain("request-123");
 	} finally {
 		await page.close();
 	}

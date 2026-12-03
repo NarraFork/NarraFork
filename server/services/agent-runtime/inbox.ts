@@ -4,6 +4,7 @@ import { formatOriginLabel, type MessageOriginOptions } from "@shared/message-or
 import { and, asc, desc, eq, gt, inArray, sql } from "drizzle-orm";
 import { db } from "../../db";
 import {
+	agentMessageTasks,
 	narratorBufferedMessages as mailbox,
 	narrators,
 	narratorToolCalls,
@@ -30,7 +31,7 @@ import { ensureReplyContext, syncActiveReplyContext } from "../narrator-reply-co
 import { trackCommunicationWork } from "./async-work";
 import { MAILBOX_LIMITS } from "./limits";
 import { createMailboxStore, mailboxDedupeKey } from "./mailbox";
-import { isAwaitedTerminalConsumption } from "./mailbox-shared";
+import { assertOpenMessageTask, isAwaitedTerminalConsumption } from "./mailbox-shared";
 import type { MailboxClaim, MailboxInput, MailboxKind } from "./mailbox-types";
 import { getExecutionOwner, tryClaimExecution } from "./ownership";
 import {
@@ -174,16 +175,19 @@ export type InboxEnqueueResult = {
  * (`mailbox.admitAgentMessage`), so there is no "check SQLite, then enqueue" split
  * window on the PG path.
  */
+export interface InboxAgentOptions {
+	channel?: InboxAgentMetadata["channel"];
+	createdBy?: string | null;
+	userId?: string | null;
+	isBroadcast?: boolean;
+	fromMessageId?: string | null;
+	messageTask?: import("./mailbox-types").MessageTaskAction;
+}
+
 export async function enqueueInboxAgent(
 	delivery: AgentMessageDelivery,
 	modelText: string,
-	options: {
-		channel?: InboxAgentMetadata["channel"];
-		createdBy?: string | null;
-		userId?: string | null;
-		isBroadcast?: boolean;
-		fromMessageId?: string | null;
-	} = {},
+	options: InboxAgentOptions = {},
 ): Promise<InboxEnqueueResult> {
 	const binding = delivery.senderToolCallBinding;
 	if (!binding) throw new Error("Agent message requires exact tool execution receipt");
@@ -191,7 +195,10 @@ export async function enqueueInboxAgent(
 	const result = port
 		? await enqueueInboxAgentPg(port, delivery, modelText, options)
 		: enqueueInboxAgentSqlite(delivery, modelText, options);
-	if (result.status === "accepted") notifyAgentInboxChanged(delivery.recipientNarratorId);
+	if (result.status === "accepted") {
+		notifyAgentInboxChanged(delivery.recipientNarratorId);
+		if (options.messageTask) notifyAgentInboxChanged(delivery.sender.id);
+	}
 	return result;
 }
 
@@ -209,13 +216,7 @@ export function notifyAgentInboxChanged(narratorId: string): void {
 function enqueueInboxAgentSqlite(
 	delivery: AgentMessageDelivery,
 	modelText: string,
-	options: {
-		channel?: InboxAgentMetadata["channel"];
-		createdBy?: string | null;
-		userId?: string | null;
-		isBroadcast?: boolean;
-		fromMessageId?: string | null;
-	},
+	options: InboxAgentOptions,
 ): InboxEnqueueResult {
 	const binding = delivery.senderToolCallBinding;
 	if (!binding) throw new Error("Agent message requires exact tool execution receipt");
@@ -261,6 +262,22 @@ function enqueueInboxAgentSqlite(
 			throw new Error("Agent message execution receipt is stale or missing");
 		// Last authority check shares the insert transaction, including parent/TeamStatus paths.
 		assertCommunicationSendAuthorizedTx(tx, delivery.sender.id, delivery.recipientNarratorId);
+		const task = options.messageTask;
+		if (task?.kind === "resolve") {
+			assertOpenMessageTask(
+				tx
+					.select({ receiptInboxId: agentMessageTasks.receiptInboxId })
+					.from(agentMessageTasks)
+					.where(
+						and(
+							eq(agentMessageTasks.sourceInboxId, task.sourceMessageId),
+							eq(agentMessageTasks.recipientId, delivery.sender.id),
+							eq(agentMessageTasks.senderId, delivery.recipientNarratorId),
+						),
+					)
+					.get(),
+			);
+		}
 		const index = modelText.indexOf(delivery.text);
 		if (index < 0) throw new Error("Agent model projection must contain its reader-facing body");
 		const { text, ...coordinates } = delivery;
@@ -291,6 +308,26 @@ function enqueueInboxAgentSqlite(
 			tx,
 		);
 		if (!("delivery" in result)) throw new Error("Target message queue is full");
+		if (task && result.status === "accepted") {
+			const id = result.delivery.recipientMessageId;
+			if (!id) throw new Error("Missing reserved recipient message ID");
+			if (task.kind === "assign") {
+				tx.insert(agentMessageTasks)
+					.values({
+						sourceInboxId: id,
+						senderId: delivery.sender.id,
+						recipientId: delivery.recipientNarratorId,
+						text: task.text,
+						createdAt: result.delivery.bufferedAt,
+					})
+					.run();
+			} else {
+				tx.update(agentMessageTasks)
+					.set({ receiptInboxId: id })
+					.where(eq(agentMessageTasks.sourceInboxId, task.sourceMessageId))
+					.run();
+			}
+		}
 		return result;
 	});
 	// Retries navigate to the original delivery, including its negative tombstone.
@@ -308,13 +345,7 @@ async function enqueueInboxAgentPg(
 	port: NonNullable<ReturnType<typeof getRuntimeQueuePort>>,
 	delivery: AgentMessageDelivery,
 	modelText: string,
-	options: {
-		channel?: InboxAgentMetadata["channel"];
-		createdBy?: string | null;
-		userId?: string | null;
-		isBroadcast?: boolean;
-		fromMessageId?: string | null;
-	},
+	options: InboxAgentOptions,
 ): Promise<InboxEnqueueResult> {
 	const binding = delivery.senderToolCallBinding;
 	if (!binding) throw new Error("Agent message requires exact tool execution receipt");
@@ -347,6 +378,7 @@ async function enqueueInboxAgentPg(
 		},
 	};
 	const result = await port.mailbox.admitAgentMessage(input, {
+		messageTask: options.messageTask,
 		toolCallId: binding.toolCallId,
 		attempt: binding.attempt,
 		narratorId: delivery.sender.id,
@@ -1391,9 +1423,9 @@ export function blockingStopReason(
 
 export interface InboxWakeOptions {
 	/**
-	 * Stop reasons an explicit resume may override. Without it, queued agent/notice
-	 * traffic never restarts a session whose last turn failed or was stopped by the user,
-	 * so an upstream failure cannot be re-triggered in a loop by agent messages.
+	 * A fresh Send to a stopped subagent or an explicit user resume may override these
+	 * stop reasons. Replaying a receipt, noticing pending work or probing at startup
+	 * must not mint another wake intent.
 	 */
 	resumeStopped?: readonly ResumableStopReason[];
 }
@@ -1442,10 +1474,6 @@ export function wakeInboxIfEligible(
 		if (!canProbe()) return false;
 		if (isBufferConsumptionHeld(narratorId) && !(await peekInbox(narratorId, readOptions())))
 			return false;
-		// A held run keeps its owner while parked: queued input wakes that same run.
-		const { wakeHeldRun } = await import("./run");
-		if (!canProbe()) return false;
-		if (wakeHeldRun(narratorId)) return true;
 		if (getExecutionOwner(narratorId)) return false;
 		const { isNarratorRuntimeBusy, compactLocks, isNarratorRevertAdmissionBlocked } = await import(
 			"../narrator-session-state"

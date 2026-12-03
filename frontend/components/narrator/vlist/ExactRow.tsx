@@ -275,13 +275,6 @@ export interface ExactRowProps {
 	 * binding. The row key includes retry suffixes; a tool-use id is not unique.
 	 */
 	resolveRowToolActions?: (rowKey: string) => VListRowToolActions | undefined;
-	/** Submit the subagent-recovery card's selection (mutation lives outside vlist/). */
-	onResumeSubagentRecovery?: (messageId: string, specKey: string, mode: "notify" | "watch") => void;
-	/**
-	 * Close the subagent-recovery card without resuming anything (mutation lives
-	 * outside vlist/). Absent → the card paints no close button at all.
-	 */
-	onDismissSubagentRecovery?: (messageId: string) => void;
 	/**
 	 * Live handlers for a Dynamic Spec notice card's buttons (view tasks / clear
 	 * tasks / reset spec). Present only on those rows; absent → the buttons render
@@ -393,8 +386,6 @@ export const ExactRow = memo(
 		getReflectionTakeOver,
 		onTogglePromptForKey,
 		resolveRowToolActions,
-		onResumeSubagentRecovery,
-		onDismissSubagentRecovery,
 		specCarryoverActions,
 		errorNoticeActions,
 		injectionGuardActions,
@@ -687,23 +678,6 @@ export const ExactRow = memo(
 					cardExtra,
 				);
 			};
-		}
-		// The recovery card owns a checkbox list plus two submit buttons. Its rows
-		// reuse the generic per-row toggle; the submit and the dismiss are mutations
-		// living outside vlist/, injected by the panel.
-		if (kind === "subagent-recovery") {
-			extra.onToggleRow = toggles.onToggleRow;
-			// System cards carry no `-b{n}` suffix, so they never get a RowInteraction.
-			// The owning message comes from the manifest source ids instead.
-			const messageId = sourceIds[0];
-			if (messageId && onResumeSubagentRecovery) {
-				const specKey = item.spec.key;
-				extra.onResume = (mode: "notify" | "watch") =>
-					onResumeSubagentRecovery(messageId, specKey, mode);
-			}
-			if (messageId && onDismissSubagentRecovery) {
-				extra.onDismiss = () => onDismissSubagentRecovery(messageId);
-			}
 		}
 		// Dynamic Spec notice cards (fork carryover / context cleared / goal added)
 		// own real buttons whose mutations live outside vlist/, so the shell injects
@@ -1140,8 +1114,6 @@ export const ExactRow = memo(
 		// row would call the previous narrator's handlers.
 		prev.onTogglePromptForKey === next.onTogglePromptForKey &&
 		prev.resolveRowToolActions === next.resolveRowToolActions &&
-		prev.onResumeSubagentRecovery === next.onResumeSubagentRecovery &&
-		prev.onDismissSubagentRecovery === next.onDismissSubagentRecovery &&
 		prev.specCarryoverActions === next.specCarryoverActions &&
 		prev.errorNoticeActions === next.errorNoticeActions &&
 		prev.injectionGuardActions === next.injectionGuardActions &&

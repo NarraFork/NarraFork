@@ -33,7 +33,6 @@ const STATUS_BAR_SUBSTATUS_PRIORITY = [
 	"quota_exhausted",
 	"interrupted",
 	"suspended",
-	"manual_override",
 	"reflecting",
 	"unread",
 ] as const;

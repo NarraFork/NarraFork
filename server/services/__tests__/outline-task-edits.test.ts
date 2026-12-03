@@ -301,7 +301,7 @@ describe("a person's changes to a session's tasks", () => {
 		const sub = await realSession.drainInjectionsIntoHistory(
 			{ narratorId: id } as Parameters<typeof realSession.drainInjectionsIntoHistory>[0],
 			"en",
-			{ parentNarratorId: id, parentToolUseId: "toolu_x" },
+			true,
 		);
 		expect(sub.text).not.toContain("Write the docs");
 		expect(await takeOutlineTaskEditNotice(id, "en")).not.toBeNull();

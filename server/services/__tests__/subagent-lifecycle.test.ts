@@ -72,7 +72,7 @@ const { backgroundTaskService } = await import("../background-task-service");
 const { getRuntimePublicationService, runtimePublication } = await import(
 	"../agent-runtime/publication"
 );
-const { tryClaimExecution, setRunHold, setRunControl } = await import("../agent-runtime/ownership");
+const { tryClaimExecution, setRunControl } = await import("../agent-runtime/ownership");
 const { interruptAndArchiveSubagent, archiveRetiredSubagents } = await import(
 	"../subagent-lifecycle"
 );
@@ -203,7 +203,6 @@ beforeEach(() => {
 });
 afterEach(async () => {
 	for (const owner of owners.splice(0)) owner.release();
-	for (const id of ["sub-1", "sub-2", "primary"]) setRunHold(id, undefined);
 	await flush();
 });
 afterAll(async () => {
@@ -298,9 +297,6 @@ describe("interruptAndArchiveSubagent", () => {
 	for (const protection of [
 		"owner",
 		"run-control",
-		"hold",
-		"held-result",
-		"taken-over",
 		"registration",
 		"logical-run",
 		"terminal-checkpoint",
@@ -320,24 +316,6 @@ describe("interruptAndArchiveSubagent", () => {
 						terminal: new Promise(() => {}),
 					});
 			}
-			if (protection === "hold") setRunHold("sub-1", { released: false });
-			if (protection === "held-result")
-				setRunHold("sub-1", {
-					released: true,
-					result: {
-						started: true,
-						output: "result",
-						finalText: "result",
-						hasError: false,
-						interrupted: false,
-						timedOut: false,
-					},
-				});
-			if (protection === "taken-over")
-				await db
-					.update(narrators)
-					.set({ substatus: '["taken_over"]' })
-					.where(eq(narrators.id, "sub-1"));
 			if (protection === "registration")
 				await db
 					.update(narrators)
@@ -653,9 +631,12 @@ describe("interruptAndArchiveSubagent", () => {
 			spy.mockRestore();
 		}
 	});
-	test("a released hold without a retained result does not own the abandoned claim", async () => {
+	test("a retired takeover marker does not protect an abandoned claim", async () => {
 		await seedOrphan();
-		setRunHold("sub-1", { released: true });
+		await db
+			.update(narrators)
+			.set({ substatus: JSON.stringify(["taken_over"]) })
+			.where(eq(narrators.id, "sub-1"));
 		expect((await interruptAndArchiveSubagent("sub-1")).ok).toBe(true);
 		expect(row("sub-1")?.backgroundStatus).toBe("cancelled");
 	});

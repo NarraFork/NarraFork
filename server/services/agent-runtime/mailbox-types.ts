@@ -6,6 +6,9 @@ export type RuntimeTx = Parameters<Parameters<RuntimeDb["transaction"]>[0]>[0];
 export type RuntimeStoreDb = RuntimeDb | RuntimeTx;
 export type MailboxRow = typeof narratorBufferedMessages.$inferSelect;
 export type MailboxKind = MailboxRow["kind"];
+export type MessageTaskAction =
+	| { kind: "assign"; text: string }
+	| { kind: "resolve"; sourceMessageId: string };
 export type NoticeKind = "agent" | "bash";
 export type MailboxState = MailboxRow["state"];
 export interface PayloadReference {
