@@ -211,7 +211,7 @@ NarraFork 侧对应展示：缺口在终端里显示为一行提示（"有 N 字
    - 执行端点：连接表以端点 ID 为键，设备用行 ID，本地执行器用保留 ID `local-executor`；`sendRpc`/在线状态/`device:status` 照常可用，但没有设备行、不进设备列表、agent 工具不能路由到它。握手沿用 direct 模式的 nonce/HMAC，凭据是 `<NARRAFORK_HOME>/executor/token`（0600）。
    - 启停：已有执行器应答就复用（NarraFork 重启后接着用，会话不断）；socket 确实无人监听（ENOENT/ECONNREFUSED）才拉起新的，用 setsid 脱离 NarraFork，与 dtach 相同；掉线后重拉，10 分钟最多 3 次。NarraFork 从不停止它。
    - 执行器给会话状态目录加排他锁，同一注册只有一个进程：第二个在监听之前退出，不会把第一个的运行中会话标成 lost，也不会趁它恢复记录时抢走监听。
-   - 以后：NarraFork 作为 systemd 单元运行时，单元停止会杀掉整个 cgroup（dtach 现在也一样）；届时用 `systemd-run --user --scope` 把执行器放进独立 scope。
+   - ✅ NarraFork 作为 systemd 单元运行时，单元停止会杀掉整个 cgroup：用户单元下用 `systemd-run --user --scope` 把执行器放进独立 scope（先试探一次，不可用就照旧启动并警告，`server/lib/local-executor/systemd-scope.ts`）；系统单元移不出去，日志提示改 `KillMode=process` 或改用用户单元。
 5. 原地 exec 升级。
    - 5a ✅ 执行器侧：`executor.reexec { program, sha256 }`（特性 `executor.reexec.v1`，仅本机 Unix socket、Linux/macOS）。冻结会话（拒绝新会话；收割闸门让冻结后退出的进程留给新程序收割；读者在两次读之间停下，未读字节留在内核），把 pid、描述符、截止时间写进 `handoff.json`，清掉这些描述符的 close-on-exec 后 execve；新程序从盘上读回输出、接管进程。会话进程改为按 pid 收割（`waitid(WNOWAIT)` + `wait4`）。
    - 5b ✅ NarraFork 侧：复用已在运行的执行器时，若它跑的程序文件的 SHA-256（`process.json` 的 `programSha256`）不是本 NarraFork 的，且它声明 `executor.reexec.v1`，就在后台原地升级：调 `executor.reexec`、等断开、等新程序监听后立即重连，回来了才更新记录；不支持的旧执行器保持原程序直到退出。只在 exec 期间不把断线当成执行器退出。

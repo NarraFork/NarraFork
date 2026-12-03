@@ -3,7 +3,8 @@
  *
  * The executor listens on a Unix socket in a directory private to this user and
  * authenticates NarraFork with the direct-mode HMAC handshake, keyed by a token
- * only this user can read. It is started in its own session (setsid), so it
+ * only this user can read. It is started in its own session (setsid), and out of
+ * NarraFork's systemd user unit when there is one (`systemd-scope.ts`), so it
  * outlives the NarraFork process that started it: a
  * restarted NarraFork reconnects to the same executor, whose sessions kept
  * running. NarraFork never stops it.
@@ -52,6 +53,7 @@ import { logger } from "../logger";
 import { getNarraforkPath } from "../narrafork-home";
 import { type LocalExecutorBinary, resolveLocalExecutorBinary } from "./binary";
 import { LOCAL_EXECUTOR_DEVICE_REF, LOCAL_EXECUTOR_ENDPOINT_ID } from "./endpoint";
+import { executorLaunchPrefix } from "./systemd-scope";
 
 export interface LocalExecutorPaths {
 	dir: string;
@@ -124,6 +126,11 @@ export type SocketProbe = "answers" | "absent" | { error: string };
 export interface SupervisorDeps {
 	paths?: LocalExecutorPaths;
 	resolveBinary?: () => Promise<LocalExecutorBinary>;
+	/**
+	 * Command placed before the executor's own (e.g. `systemd-run --user --scope --`
+	 * under a user unit, so stopping NarraFork's unit does not stop it); none by default.
+	 */
+	launchPrefix?: () => Promise<string[]>;
 	/** Starts the executor detached. */
 	spawnExecutor?: (program: string, args: string[], paths: LocalExecutorPaths) => SpawnedExecutor;
 	probeSocket?: (path: string) => Promise<SocketProbe>;
@@ -225,6 +232,13 @@ export function probeLocalExecutorSocket(path: string): Promise<SocketProbe> {
 			);
 		});
 	});
+}
+
+let launchPrefix: Promise<string[]> | undefined;
+/** Decided once per process: the unit NarraFork runs in does not change. */
+function defaultLaunchPrefix(): Promise<string[]> {
+	launchPrefix ??= executorLaunchPrefix();
+	return launchPrefix;
 }
 
 /** setsid'd, output to the log, not referenced: it must outlive this process. */
@@ -329,6 +343,7 @@ export class LocalExecutorSupervisor {
 		this.paths = deps.paths ?? localExecutorPaths();
 		this.deps = {
 			resolveBinary: deps.resolveBinary ?? (() => resolveLocalExecutorBinary()),
+			launchPrefix: deps.launchPrefix ?? defaultLaunchPrefix,
 			spawnExecutor: deps.spawnExecutor ?? defaultSpawnExecutor,
 			probeSocket: deps.probeSocket ?? probeLocalExecutorSocket,
 			startDial: deps.startDial ?? startLocalExecutorDial,
@@ -437,7 +452,12 @@ export class LocalExecutorSupervisor {
 		try {
 			await mkdir(this.paths.stateDir, { recursive: true, mode: 0o700 });
 			await trimLog(this.paths.log);
-			child = this.deps.spawnExecutor(binary.path, localExecutorArgs(this.paths), this.paths);
+			const [program, ...args] = [
+				...(await this.deps.launchPrefix()),
+				binary.path,
+				...localExecutorArgs(this.paths),
+			];
+			child = this.deps.spawnExecutor(program as string, args, this.paths);
 		} catch (error) {
 			return { status: "unavailable", reason: `starting the executor: ${String(error)}` };
 		}
