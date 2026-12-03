@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { modelCardView } from "./card";
 import bundledCatalog from "./dist/catalog.json";
 import {
 	normalizeOverride,
@@ -33,6 +34,53 @@ describe("identity", () => {
 			variantId: "gpt-5.5@codex",
 		});
 		expect(identifyModel(catalog, { upstreamModelId: "gpt-5.5" }).variantId).toBeUndefined();
+	});
+
+	test("bundled Neon variants inherit official reference prices in USD per million tokens", () => {
+		const prices = {
+			input_cost_per_token: "3",
+			output_cost_per_token: "15",
+			output_cost_per_reasoning_token: "15",
+			cache_read_input_token_cost: "0.15",
+			input_cost_per_token_batches: "1.5",
+			output_cost_per_token_batches: "7.5",
+			cache_read_input_token_cost_batches: "0.075",
+			input_cost_per_token_flex: "1.5",
+			output_cost_per_token_flex: "7.5",
+			cache_read_input_token_cost_flex: "0.075",
+			input_cost_per_token_priority: "5.4",
+			output_cost_per_token_priority: "27",
+			cache_read_input_token_cost_priority: "0.27",
+		};
+		for (const [providerKey, upstreamModelId] of [
+			["devin", "gemini-4-neon"],
+			["antigravity", "gemini-4-neon-low"],
+			["antigravity", "gemini-4-neon-medium"],
+			["antigravity", "gemini-4-neon-high"],
+			["antigravity", "gemini-4-neon-xhigh"],
+		] as const) {
+			const card = resolveModelCard({ catalog, query: { providerKey, upstreamModelId } });
+			expect(card.modelId).toBe("gemini-4-neon");
+			expect(card.variantId).toBe(`${upstreamModelId}@${providerKey}`);
+			const view = modelCardView(card.metadata);
+			expect(view.prices.map((group) => group.tier)).toEqual([
+				"standard",
+				"batch",
+				"flex",
+				"priority",
+			]);
+			const rows = view.prices.flatMap((group) => group.rows);
+			// Exact equality also rejects invented explicit cache-write prices.
+			expect(Object.fromEntries(rows.map((row) => [row.key, row.displayRate]))).toEqual(prices);
+			for (const row of rows) {
+				expect(row.currency).toBe("USD");
+				expect(row.displayQuantity).toBe(1_000_000);
+				expect(card.provenance[row.key]).toMatchObject({
+					layer: "preset-model",
+					id: "gemini-4-neon",
+				});
+			}
+		}
 	});
 
 	test("an unknown id resolves to nothing instead of throwing", () => {

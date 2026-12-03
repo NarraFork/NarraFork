@@ -47,7 +47,7 @@ keywords:
   - 输入模态
   - 推理档位
 status: draft
-verified_at: bfb98e4e0f19a78da8783b49c444eae13e857448
+verified_at: cfc74a07795172b2161949036a0c6b7a58692bbc
 ---
 # 模型目录
 
@@ -73,6 +73,7 @@ verified_at: bfb98e4e0f19a78da8783b49c444eae13e857448
 
 ## 改它时
 - 加模型卡字段：改 `shared/model-catalog/` 的 schema 与 `resolveModelCard`（每个字段都要有来源层），再改 `provider-model-metadata.ts` 的使用点和覆盖编辑器（`ModelOverrideEditor.tsx`）；基线 `dist/catalog.json` 是构建产物，不要手改。
+- 刷新内置目录用 `bun server/lib/model-catalog/source.ts <catalog checkout>/models`，只从已提交、已校验的来源生成；版本是模型文件内容哈希，发布时间取来源 models 的最后提交时间。`shared/model-catalog/resolve.test.ts` 的 Neon 用例覆盖 Devin 与 Antigravity 四档变体继承、标准/Batch/Flex/Priority 价格及 USD/token→USD/MTok 展示换算，不能只测源 JSON 存在。
 - 覆盖写入口与更新类接口要管理员，`GET /card`、`/status`、`/auto` 只需登录；覆盖每次提交 `revision` 加一，状态对象不可变。
 - 改更新流程：保持上限（revision 1MB、归档 16MB、15s、禁重定向）与「写临时文件再 rename」。
 - 改 runtime 投影：`server/lib/model-runtime.test.ts`、`server/routes/model-runtime.test.ts` 覆盖预算、selection/settings 代际、真实裸模型记录的 concreteValue、三态与连续摘要读取不推进 balanced RR；`frontend/hooks/useModelCatalog.runtime.test.tsx` 覆盖 DTO 首读复用、关闭菜单零模型请求、显式翻页与身份切换。
