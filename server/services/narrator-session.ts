@@ -161,6 +161,7 @@ import {
 	claimInboxHead,
 	deliverInboxInjection,
 	flushInboxPublicationBarrier,
+	hasWakeEligibleInboxWork,
 	type InboxWakeOptions,
 	inboxClaim,
 	inboxConsumption,
@@ -5953,12 +5954,13 @@ export async function startParentInboundContinuationIfPossible(
 			});
 			return { started: false };
 		}
+		// Probe only: the admitted loop materializes these receipts when building its first request.
+		// A Stop during preparation must leave unread guidance queued for an explicit resume.
+		if (!(await hasWakeEligibleInboxWork(narratorId)) || options.signal?.aborted)
+			return { started: false };
 		const active = await ensureNarrator(narratorId, locale, replyInUserLanguage);
-		if (active._loopRunning) return { started: false };
+		if (active._loopRunning || options.signal?.aborted) return { started: false };
 		active._currentUserId = principal.userId;
-
-		const delivered = await drainAndPersistPendingInjections(active);
-		if (!delivered || options.signal?.aborted) return { started: false };
 
 		active._continuationSuppressed = false;
 		active._continuationStallCount = 0;
@@ -5971,7 +5973,7 @@ export async function startParentInboundContinuationIfPossible(
 		runAgentLoop(active, "", undefined, {
 			principal: principal.userId,
 			initiatedBy: "system",
-			cancelSignal: options.signal,
+			admissionSignal: options.signal,
 		})
 			.catch(async (err) => {
 				logger.error("runAgentLoop unhandled error (subagent message)", {
@@ -9229,10 +9231,13 @@ export function interruptNarrator(narratorId: string): boolean {
 		.set({ lastStopReason: "user_interrupt" })
 		.where(eq(narrators.id, narratorId))
 		.run();
+	// The run may own execution before its loop/cancellation listener has been mounted.
+	const run = getRunControl(narratorId);
+	run?.cancel.abort("Stopped by user");
 	if (cancelModelTrace(narratorId)) return true;
 	const active = activeNarrators.get(narratorId);
 	const recovery = interruptPlannedUpdateRecovery(narratorId);
-	if (!active && !recovery) return false;
+	if (!active && !recovery && !run) return false;
 	active?.abortController.abort();
 	// Cleanup is handled by the agent loop's onErrorCleanup callback
 	// when it detects the "Aborted" error — no need to duplicate here.

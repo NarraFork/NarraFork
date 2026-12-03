@@ -632,6 +632,32 @@ export async function hasWakeEligibleInboxInput(
 		{ ...options, executionPolicy: "worker-required", maxRows: 1 },
 	));
 }
+/** Read-only wake authority; never claims or materializes a receipt before run admission. */
+export async function hasWakeEligibleInboxWork(
+	narratorId: string,
+	options: InboxReadOptions = {},
+): Promise<boolean> {
+	if (await hasWakeEligibleInboxInput(narratorId, options)) return true;
+	options.signal?.throwIfAborted();
+	const port = getRuntimeQueuePort();
+	if (port) return port.mailbox.hasActionableTaskNotice(narratorId);
+	return !!(await readQueryFirst(
+		db
+			.select({ id: mailbox.id })
+			.from(mailbox)
+			.where(
+				and(
+					eq(mailbox.narratorId, narratorId),
+					eq(mailbox.state, "queued"),
+					eq(mailbox.kind, "task_notice"),
+					sql`json_extract(${mailbox.metadataJson}, '$.eventKind') NOT IN ('started', 'cancelled')`,
+				),
+			)
+			.limit(1),
+		{ ...options, executionPolicy: "worker-required", maxRows: 1 },
+	));
+}
+
 /**
  * The eligible-head projection the claim predicate sees, widened to the dialect-neutral
  * row. The SQLite `EligibleMailboxHead` narrows `kind` to an enum union; both adapters'
@@ -1583,28 +1609,7 @@ export function wakeInboxIfEligible(
 				)
 			).started;
 		}
-		const hasWakeInput = await hasWakeEligibleInboxInput(narratorId, readOptions());
-		if (!canProbe()) return false;
-		if (!hasWakeInput) {
-			const notice = port
-				? await port.mailbox.hasActionableTaskNotice(narratorId)
-				: !!(await readQueryFirst(
-						db
-							.select({ id: mailbox.id })
-							.from(mailbox)
-							.where(
-								and(
-									eq(mailbox.narratorId, narratorId),
-									eq(mailbox.state, "queued"),
-									eq(mailbox.kind, "task_notice"),
-									sql`json_extract(${mailbox.metadataJson}, '$.eventKind') NOT IN ('started', 'cancelled')`,
-								),
-							)
-							.limit(1),
-						{ ...readOptions(), executionPolicy: "worker-required", maxRows: 1 },
-					));
-			if (!canProbe() || !notice) return false;
-		}
+		if (!(await hasWakeEligibleInboxWork(narratorId, readOptions())) || !canProbe()) return false;
 		const { startParentInboundContinuationIfPossible, resumeBufferedMessagesIfIdle } = await import(
 			"../narrator-session"
 		);

@@ -96,6 +96,7 @@ const {
 	closeNarrator,
 	clearBufferedMessageSoftStopIfIdle,
 	ensureNarrator,
+	interruptNarrator,
 	hasPendingBufferedWork,
 	sendMessage,
 	resumeNextBufferedMessage,
@@ -107,7 +108,9 @@ const { narratorService } = await import("../narrator-service");
 const { wakeInboxIfEligible } = await import("../agent-runtime/inbox");
 const { compactLocks, pendingPermissions } = await import("../narrator-session-state");
 const { createAgentMessageDelivery } = await import("../agent-message-delivery");
-const { getExecutionOwner, tryClaimExecution } = await import("../agent-runtime/ownership");
+const { getExecutionOwner, getRunControl, tryClaimExecution } = await import(
+	"../agent-runtime/ownership"
+);
 const { backgroundOccupancyStore } = await import("../background-occupancy-store");
 
 const now = new Date().toISOString();
@@ -1111,6 +1114,149 @@ for (const plan of [false, true]) {
 		});
 	}
 }
+
+test("Stop before inbound wake admission keeps unread guidance queued for an explicit resume", async () => {
+	const narratorId = "mailbox-stop-before-wake-admission";
+	seedNarrator(narratorId);
+	enqueueDelegatedReport(narratorId, "send");
+	const wakeCancel = new AbortController();
+	const entered = Promise.withResolvers<void>();
+	const proceed = Promise.withResolvers<void>();
+	const original = narratorService.getById.bind(narratorService);
+	let held = false;
+	const read = spyOn(narratorService, "getById").mockImplementation(async (...args) => {
+		const row = await original(...args);
+		if (args[0] === narratorId && !held) {
+			held = true;
+			entered.resolve();
+			await proceed.promise;
+		}
+		return row;
+	});
+	const wake = startParentInboundContinuationIfPossible(narratorId, "en", false, {
+		signal: wakeCancel.signal,
+	});
+	try {
+		await entered.promise;
+		interruptNarrator(narratorId);
+		wakeCancel.abort("Stopped by user");
+		proceed.resolve();
+		expect(await wake).toEqual({ started: false });
+		expect(providerCalls).toEqual([]);
+		expect(getExecutionOwner(narratorId)).toBeUndefined();
+		const receipt = db
+			.select()
+			.from(narratorBufferedMessages)
+			.where(eq(narratorBufferedMessages.narratorId, narratorId))
+			.get();
+		expect(receipt?.state).toBe("queued");
+		expect(
+			db
+				.select()
+				.from(narratorMessages)
+				.where(eq(narratorMessages.id, receipt?.recipientMessageId ?? ""))
+				.get(),
+		).toBeUndefined();
+		read.mockRestore();
+		expect(await wakeInboxIfEligible(narratorId, "en", { resumeStopped: ["user_interrupt"] })).toBe(
+			true,
+		);
+		await waitForIdle(narratorId);
+		expect(providerCalls).toHaveLength(1);
+		expect(
+			db
+				.select()
+				.from(narratorBufferedMessages)
+				.where(eq(narratorBufferedMessages.id, receipt?.id ?? ""))
+				.get()?.state,
+		).toBe("materialized");
+		expect(
+			db
+				.select()
+				.from(narratorMessages)
+				.where(eq(narratorMessages.id, receipt?.recipientMessageId ?? ""))
+				.all(),
+		).toHaveLength(1);
+	} finally {
+		proceed.resolve();
+		await wake;
+		read.mockRestore();
+		closeNarrator(narratorId);
+	}
+});
+
+test("Stop during admitted wake preparation ends as interruption without consuming guidance or reporting an error", async () => {
+	const narratorId = "mailbox-stop-during-wake-source-read";
+	seedNarrator(narratorId);
+	await ensureNarrator(narratorId, "en");
+	enqueueDelegatedReport(narratorId, "send");
+	const wakeCancel = new AbortController();
+	const entered = Promise.withResolvers<void>();
+	const proceed = Promise.withResolvers<void>();
+	const reads = await import("../../db/worker-read");
+	const original = reads.readQueryFirst;
+	let held = false;
+	let sourceReadSignal: AbortSignal | undefined;
+	const read = spyOn(reads, "readQueryFirst").mockImplementation(async (query, options) => {
+		const sql = query.toSQL();
+		if (
+			!held &&
+			sql.params.includes(narratorId) &&
+			sql.sql.includes('"runtime_registration_json"') &&
+			sql.sql.includes('"reasoning_effort"') &&
+			!sql.sql.includes('"created_at"') &&
+			options?.maxRows === 1
+		) {
+			held = true;
+			sourceReadSignal = options?.signal;
+			entered.resolve();
+			await proceed.promise;
+		}
+		return original(query, options);
+	});
+	try {
+		expect(
+			await startParentInboundContinuationIfPossible(narratorId, "en", false, {
+				signal: wakeCancel.signal,
+			}),
+		).toEqual({ started: true });
+		await entered.promise;
+		const run = getRunControl(narratorId);
+		if (!run) throw new Error("Wake did not claim execution before its source read");
+		expect(run.logicalRunId).toBeUndefined();
+		expect(interruptNarrator(narratorId)).toBe(true);
+		wakeCancel.abort("Stopped by user");
+		expect(run.cancel.signal.aborted).toBe(true);
+		expect(sourceReadSignal).toBeUndefined();
+		proceed.resolve();
+		expect(await run.terminal).toMatchObject({
+			interrupted: true,
+			hasError: false,
+			timedOut: false,
+		});
+		expect(providerCalls).toEqual([]);
+		expect(db.select().from(narrators).where(eq(narrators.id, narratorId)).get()).toMatchObject({
+			status: "idle",
+			lastStopReason: "user_interrupt",
+			errorMessage: null,
+		});
+		const row = db.select().from(narrators).where(eq(narrators.id, narratorId)).get();
+		expect(row?.substatus).toContain("interrupted");
+		expect(row?.substatus).not.toContain("error");
+		expect(
+			db
+				.select()
+				.from(narratorBufferedMessages)
+				.where(eq(narratorBufferedMessages.narratorId, narratorId))
+				.get()?.state,
+		).toBe("queued");
+	} finally {
+		proceed.resolve();
+		await getRunControl(narratorId)?.terminal;
+		read.mockRestore();
+		closeNarrator(narratorId);
+	}
+});
 
 test("notification entries share admission and start only one plan-mode loop", async () => {
 	const narratorId = "mailbox-report-concurrent-plan";

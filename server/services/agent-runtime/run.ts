@@ -73,6 +73,8 @@ export interface StartNarratorRunRequest {
 	recovered?: boolean;
 	recoveryObservation?: import("../recovery-observation").RestartNarrator;
 	onRegistered?: () => void;
+	/** Cancels a deferred wake only until it claims execution, never its preparation reads. */
+	admissionSignal?: AbortSignal;
 	/** Administrative cancellation of recovery, not a calling Agent tool's signal. */
 	cancelSignal?: AbortSignal;
 	/** An accepted `/bash` pre-command the run executes before its first model pass. */
@@ -187,7 +189,7 @@ export async function startNarratorRun(req: StartNarratorRunRequest): Promise<Ru
 			return null;
 		}
 		req.admission?.check();
-		if (req.cancelSignal?.aborted) {
+		if (req.admissionSignal?.aborted || req.cancelSignal?.aborted) {
 			notStartedReason = "cancelled";
 			return null;
 		}
