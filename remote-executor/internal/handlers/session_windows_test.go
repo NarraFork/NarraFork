@@ -58,6 +58,9 @@ func TestWindowsPtySessionTypesInputAndReportsTheExit(t *testing.T) {
 	if err != nil || info.(session.Info).Pid == nil {
 		t.Fatalf("info = %+v, %v", info, err)
 	}
+	// Typed only once the shell asks: input that arrives while it is starting may
+	// be discarded by its console setup.
+	waitForOutput(t, h, "win-pty-1", "name")
 	writeInput(t, h, "win-pty-1", "first\r")
 	out, result := attachAll(t, h, "win-pty-1", 0)
 	if result.ExitCode != 7 || !strings.Contains(out, "GOT:first") {
@@ -70,7 +73,7 @@ func TestWindowsPtySessionResizeReachesTheConsole(t *testing.T) {
 	if _, err := h.SessionOpen(map[string]any{
 		"sessionId": "win-pty-2",
 		"cmd": powershell(
-			"Read-Host | Out-Null; $s = $Host.UI.RawUI.WindowSize; Write-Output ('SIZE=' + $s.Width + 'x' + $s.Height)",
+			"Read-Host 'ready' | Out-Null; $s = $Host.UI.RawUI.WindowSize; Write-Output ('SIZE=' + $s.Width + 'x' + $s.Height)",
 		),
 		"cwd":  root,
 		"cols": float64(80),
@@ -78,6 +81,7 @@ func TestWindowsPtySessionResizeReachesTheConsole(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	waitForOutput(t, h, "win-pty-2", "ready")
 	if _, err := h.SessionResize(map[string]any{
 		"sessionId": "win-pty-2", "cols": float64(132), "rows": float64(40),
 	}); err != nil {

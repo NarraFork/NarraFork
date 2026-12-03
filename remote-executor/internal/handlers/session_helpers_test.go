@@ -75,8 +75,43 @@ func attachAll(t *testing.T, h *Handlers, id string, since int64) (string, sessi
 		mu.Lock()
 		defer mu.Unlock()
 		return out.String(), a.result.(session.AttachResult)
-	case <-time.After(10 * time.Second):
-		t.Fatalf("session %s did not end", id)
+	case <-time.After(20 * time.Second):
+		mu.Lock()
+		defer mu.Unlock()
+		t.Fatalf("session %s did not end; output so far %q", id, out.String())
 	}
 	return "", session.AttachResult{}
+}
+
+// waitForOutput waits until a session's output contains want, such as a
+// prompt that shows the program is ready for input.
+func waitForOutput(t *testing.T, h *Handlers, id, want string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var mu sync.Mutex
+	var out strings.Builder
+	seen := make(chan struct{})
+	var once sync.Once
+	go func() {
+		_, _ = h.SessionAttach(ctx, map[string]any{"sessionId": id, "since": float64(0)}, func(ch string, b []byte) {
+			if ch != session.ChannelData {
+				return
+			}
+			mu.Lock()
+			out.Write(b)
+			found := strings.Contains(out.String(), want)
+			mu.Unlock()
+			if found {
+				once.Do(func() { close(seen) })
+			}
+		})
+	}()
+	select {
+	case <-seen:
+	case <-time.After(20 * time.Second):
+		mu.Lock()
+		defer mu.Unlock()
+		t.Fatalf("session %s never wrote %q; output %q", id, want, out.String())
+	}
 }
