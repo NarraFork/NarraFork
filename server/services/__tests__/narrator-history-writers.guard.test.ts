@@ -65,7 +65,6 @@ const DIRECT_WRITERS: Record<string, string> = {
 	"server/lib/agent/tools/exit-plan-reflection.ts": "plan reflection verdict",
 	"server/lib/agent/tools/task-reflection.ts": "task reflection verdict",
 	"server/services/abandoned-tool-cleanup.ts": "abandoned call status",
-	"server/services/agent-runtime/run.ts": "delivered call result",
 	"server/services/file-change-evidence.ts": "file-change operation link",
 	"server/services/file-change-runtime.ts": "file-change operation link",
 	"server/services/postgres-file-change-evidence-store.ts": "file-change operation link (PG)",

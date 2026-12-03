@@ -9,7 +9,9 @@ import { TEAM_TRAIT } from "../../narrator-utils";
 import { getTeamLeadPrompt, teamDisbandNote, teamUpgradeNote } from "../team-lead";
 
 const { runtimeBasePrompt } = await import("../../../services/agent-runtime/orchestrator");
-const { resolveRuntimePolicy } = await import("../../../services/agent-runtime/policy");
+const { resolveRuntimePolicy, runtimeInteractionHint } = await import(
+	"../../../services/agent-runtime/policy"
+);
 
 describe("team lead prompt", () => {
 	test("both locales, deterministic, no numbers or settings interpolated", () => {
@@ -178,8 +180,8 @@ describe("team lead prompt", () => {
 		expect(
 			runtimeBasePrompt({ systemPrompt: "PERSONA", traits: [TEAM_TRAIT] }, "zh-CN", policy),
 		).toContain("团队协调者");
-		expect(runtimeBasePrompt({ systemPrompt: "PERSONA", traits: [] }, "en", policy)).toBe(
-			"PERSONA",
-		);
+		const ordinary = runtimeBasePrompt({ systemPrompt: "PERSONA", traits: [] }, "en", policy);
+		expect(ordinary).toBe(`PERSONA\n\n${runtimeInteractionHint(policy, "en")}`);
+		expect(ordinary).not.toContain(getTeamLeadPrompt("en"));
 	});
 });

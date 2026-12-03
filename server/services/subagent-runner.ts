@@ -133,7 +133,8 @@ async function launch(input: RunSubagentInput): Promise<string> {
 		signal,
 	} = input;
 	const task = input.task?.trim();
-	const text = input.prompt?.trim() || task;
+	const prompt = input.prompt?.trim();
+	const text = prompt && task && prompt !== task ? `${prompt}\n\nTask: ${task}` : prompt || task;
 	if (!text) throw new ValidationError("Agent requires a prompt or task");
 	const subagentType = customSubagentService.canonicalTemplateName(input.subagentType);
 	const explicitModel = input.model ? normalizeAutoModelValueForSave(input.model) : input.model;

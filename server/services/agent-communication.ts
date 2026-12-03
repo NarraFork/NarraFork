@@ -19,7 +19,7 @@ import {
 import { MAILBOX_LIMITS } from "./agent-runtime/limits";
 import { TaskAlreadyResolved } from "./agent-runtime/mailbox-shared";
 import type { MessageTaskAction } from "./agent-runtime/mailbox-types";
-import { getExecutionOwner } from "./agent-runtime/ownership";
+import { getExecutionOwner, getRunControl } from "./agent-runtime/ownership";
 import type { PublicationRun } from "./agent-runtime/publication";
 import { controlRun } from "./agent-runtime/run";
 import { backgroundTaskService } from "./background-task-service";
@@ -854,20 +854,23 @@ export async function sendSubagentMessageDetailed(
 			let started = false;
 			let interrupted: boolean | undefined;
 			if (!duplicate && accepted.delivery.state === "queued") {
+				const interruptedRun = running && input.doInterrupt ? getRunControl(fresh.id) : undefined;
 				if (running && input.doInterrupt)
 					interrupted = await controlRun(fresh.id, { kind: "stop" });
-				if (!getExecutionOwner(fresh.id)) {
-					const wake = wakeInboxIfEligible(fresh.id, input.locale as Locale, wakeOptions).catch(
-						(error) => {
-							logger.warn("Accepted mailbox input awaits eligible wake", {
-								narratorId: fresh.id,
-								error: String(error),
-							});
-							return false;
-						},
-					);
-					if (running) void wake;
-					else started = await wake;
+				const wake = () =>
+					wakeInboxIfEligible(fresh.id, input.locale as Locale, wakeOptions).catch((error) => {
+						logger.warn("Accepted mailbox input awaits eligible wake", {
+							narratorId: fresh.id,
+							error: String(error),
+						});
+						return false;
+					});
+				if (interrupted && interruptedRun) {
+					// The terminal settles after owner release. A plain Stop or a replay has no wake.
+					void interruptedRun.terminal.then(wake, () => false);
+				} else if (!getExecutionOwner(fresh.id)) {
+					if (running) void wake();
+					else started = await wake();
 				}
 			}
 			const sourceMessageId = accepted.delivery.recipientMessageId;

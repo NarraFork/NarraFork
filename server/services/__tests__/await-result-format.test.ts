@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
-import { narrators } from "../../db/schema";
+import { backgroundTasks, narrators } from "../../db/schema";
 import { closeRuntimeTestDb, getRuntimeTestDb } from "./agent-runtime-test-database";
 
 // Use a functional test db rather than empty stubs. Bun's mock.module
@@ -27,9 +27,7 @@ const { getRunControl, setRunControl, tryClaimExecution } = await import(
 	"../agent-runtime/ownership"
 );
 const { registerRun, runDeadlineAt } = await import("../../lib/validators/runtime-registration");
-const { getRuntimePublicationService, runtimePublication } = await import(
-	"../agent-runtime/publication"
-);
+const { runtimePublication } = await import("../agent-runtime/publication");
 const { wakeInboxIfEligible } = await import("../agent-runtime/inbox");
 const { backgroundOccupancyStore } = await import("../background-occupancy-store");
 
@@ -476,23 +474,27 @@ describe("background agent task lifecycle", () => {
 
 	test("does not clean a terminal task while its subagent continues in foreground", async () => {
 		const { parentNarratorId, subagentNarratorId } = await seedAgentTaskEntities("cleanup-guard");
-		await backgroundTaskService.createAgentTask({
+		// A historical row does not need a retired parent-publication reservation.
+		const completedAt = "2026-01-01T00:00:00.000Z";
+		await db.insert(backgroundTasks).values({
 			id: subagentNarratorId,
+			parentNarratorId,
+			type: "agent",
+			status: "timeout",
 			subagentNarratorId,
 			subagentType: "general",
-			binding: { deliverTo: { narratorId: parentNarratorId, toolUseId: "test-tool-use" } },
+			startedAt: completedAt,
+			completedAt,
+			createdAt: completedAt,
+			updatedAt: completedAt,
 		});
-		await backgroundTaskService.markTimedOut(subagentNarratorId, "old timeout");
 		backgroundTaskService.beginAgentContinuation(subagentNarratorId);
-		expect(await backgroundTaskService.cleanupCompleted(-1)).toBe(0);
-		expect(await backgroundTaskService.getById(subagentNarratorId)).not.toBeNull();
-		backgroundTaskService.endAgentContinuation(subagentNarratorId);
-		// Publication retention is independent of the foreground-continuation guard.
-		expect(await backgroundTaskService.cleanupCompleted(-1)).toBe(0);
-		const terminal = await backgroundTaskService.waitForCompletion(subagentNarratorId, 100);
-		expect(terminal.terminalResultReceived).toBe(true);
-		if (!terminal.publicationRun) throw new Error("Missing exact terminal run");
-		await getRuntimePublicationService().consumeAwaitedTerminal(terminal.publicationRun);
+		try {
+			expect(await backgroundTaskService.cleanupCompleted(-1)).toBe(0);
+			expect(await backgroundTaskService.getById(subagentNarratorId)).not.toBeNull();
+		} finally {
+			backgroundTaskService.endAgentContinuation(subagentNarratorId);
+		}
 		expect(await backgroundTaskService.cleanupCompleted(-1)).toBe(1);
 	});
 

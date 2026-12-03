@@ -31,7 +31,9 @@ const inbox = await import("../agent-runtime/inbox");
 const settingsModule = await import("../../lib/settings");
 const modelSwitch = await import("../subagent-model-switch");
 const { createMailboxStore } = await import("../agent-runtime/mailbox");
-const { getExecutionOwner, tryClaimExecution } = await import("../agent-runtime/ownership");
+const { getExecutionOwner, setRunControl, tryClaimExecution } = await import(
+	"../agent-runtime/ownership"
+);
 const { activeNarrators } = await import("../narrator-session-state");
 const { sendTool } = await import("../../lib/agent/tools/send");
 const { compileDelegationCeiling } = await import("../custom-subagent-service");
@@ -329,6 +331,47 @@ test("same attempt fanout retry reuses each delivery and never re-interrupts chi
 	expect(replacement.signal.aborted).toBe(false);
 });
 
+test("an urgent Send wakes once after the interrupted run releases its owner", async () => {
+	const owner = tryClaimExecution("sibling-b", "run");
+	if (!owner) throw new Error("Expected an idle execution slot");
+	const terminal = Promise.withResolvers<import("../agent-runtime/ownership").RunResult>();
+	const controller = new AbortController();
+	liveTurn("sibling-b", controller);
+	setRunControl(owner, {
+		startedAt: Date.now(),
+		cancel: controller,
+		timedOut: false,
+		terminal: terminal.promise,
+	});
+	const wake = spyOn(inbox, "wakeInboxIfEligible").mockResolvedValue(true);
+	try {
+		const correction = { ...input("parent-root", ["sibling-b"]), doInterrupt: true };
+		await sendSubagentMessageDetailed(correction);
+		expect(controller.signal.aborted).toBe(true);
+		expect(wake).not.toHaveBeenCalled();
+		await sendSubagentMessageDetailed(correction);
+		owner.release();
+		terminal.resolve({
+			started: true,
+			output: "",
+			finalText: "",
+			hasError: false,
+			interrupted: true,
+			timedOut: false,
+		});
+		await terminal.promise;
+		expect(wake).toHaveBeenCalledTimes(1);
+		expect(wake).toHaveBeenCalledWith("sibling-b", "en", {
+			resumeStopped: ["error", "user_interrupt"],
+		});
+		await sendSubagentMessageDetailed(correction);
+		expect(wake).toHaveBeenCalledTimes(1);
+	} finally {
+		wake.mockRestore();
+		owner.release();
+	}
+});
+
 test("database failure at one recipient preserves before/after recipient successes", async () => {
 	sqlite.exec(
 		"CREATE TEMP TRIGGER reject_mixed_recipient BEFORE INSERT ON narrator_buffered_messages WHEN NEW.narrator_id = 'sibling-a' BEGIN SELECT RAISE(ABORT, 'recipient disk fault'); END",
@@ -444,6 +487,40 @@ test("task and receipt share ordinary deliveries; retries or parallel resolves c
 	} finally {
 		wake.mockRestore();
 	}
+});
+
+test("explicit discard retracts queued assignments and reopens unadopted receipts", async () => {
+	const assign = () =>
+		sendSubagentMessageDetailed({
+			...input("sender-child", ["sibling-a"]),
+			task: "Compare runs",
+		});
+	const first = await assign();
+	const assignment = rows("sibling-a")[0];
+	if (!assignment) throw new Error("Missing queued assignment");
+	expect(await inbox.discardPendingAgentMessage("sibling-a", assignment.id, "discard")).toBe(true);
+	expect(db.select().from(agentMessageTasks).all()).toHaveLength(0);
+	await expect(
+		await captureWorkerRejectionThrower(
+			sendSubagentMessageDetailed({ ...input("sibling-a", []), resolve: first.targets[0]?.taskId }),
+		),
+	).toThrow("not found");
+
+	const second = await assign();
+	const taskId = second.targets[0]?.taskId;
+	const resolved = await sendSubagentMessageDetailed({
+		...input("sibling-a", []),
+		resolve: taskId,
+	});
+	const receipt = rows("sender-child")[0];
+	if (!receipt) throw new Error("Missing queued receipt");
+	expect(await inbox.discardPendingAgentMessage("sender-child", receipt.id, "discard")).toBe(true);
+	expect(db.select().from(agentMessageTasks).all()[0]?.receiptInboxId).toBeNull();
+	const retried = await sendSubagentMessageDetailed({ ...input("sibling-a", []), resolve: taskId });
+	const receiptId = retried.targets[0]?.receiptMessageId;
+	if (!receiptId) throw new Error("Missing replacement receipt");
+	expect(receiptId).not.toBe(resolved.targets[0]?.receiptMessageId);
+	expect(db.select().from(agentMessageTasks).all()[0]?.receiptInboxId).toBe(receiptId);
 });
 
 test("an unsuccessful receipt insert leaves the original task open", async () => {

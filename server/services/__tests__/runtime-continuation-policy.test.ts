@@ -6,7 +6,7 @@ import { generateId } from "../../lib/id";
 import { parseRuntimePolicyTraits, withRuntimePolicyTrait } from "../../lib/runtime-policy-trait";
 import { settings } from "../../lib/settings";
 import { runtimeBasePrompt } from "../agent-runtime/orchestrator";
-import { resolveRuntimePolicy } from "../agent-runtime/policy";
+import { resolveRuntimePolicy, runtimeInteractionHint } from "../agent-runtime/policy";
 import { startNarratorRun } from "../agent-runtime/run";
 import { compileDelegationCeiling } from "../custom-subagent-service";
 import { materializeLegacyDelegations } from "../legacy-delegation-materializer";
@@ -226,19 +226,27 @@ describe("A3 prompt projections do not classify control grants as roles", () => 
 					if (systemPrompt) expect(result).toStartWith("CUSTOM\n\n");
 				}
 			}
-			expect(runtimeBasePrompt({ systemPrompt: "" }, "en", resolveRuntimePolicy([]))).toBe("");
-			expect(runtimeBasePrompt({ systemPrompt: null }, "en", resolveRuntimePolicy([]))).toBe(
-				"GLOBAL DEFAULT",
+			const ordinaryPolicy = resolveRuntimePolicy([]);
+			const interaction = runtimeInteractionHint(ordinaryPolicy, "en");
+			expect(runtimeBasePrompt({ systemPrompt: "" }, "en", ordinaryPolicy)).toBe(interaction);
+			expect(runtimeBasePrompt({ systemPrompt: null }, "en", ordinaryPolicy)).toBe(
+				`GLOBAL DEFAULT\n\n${interaction}`,
 			);
 		} finally {
 			settings.agent.defaultSystemPrompt = previous;
 		}
 	});
-	test("an ordinary control grant adds no reporting role or Watch prohibition", () => {
-		const prompt = runtimeBasePrompt(base, "en", resolveRuntimePolicy([]));
-		expect(prompt).toBe("BASE");
+	test("an ordinary control grant keeps the common explicit-message protocol without adding a role", () => {
+		const policy = resolveRuntimePolicy([]);
+		const prompt = runtimeBasePrompt(base, "en", policy);
+		expect(prompt).toBe(
+			runtimeBasePrompt({ ...base, runtimeRegistrationJson: null }, "en", policy),
+		);
+		expect(prompt).toBe(`BASE\n\n${runtimeInteractionHint(policy, "en")}`);
+		expect(prompt).toContain("explicitly with Send");
+		expect(prompt).toContain("Watch cannot read another session's reply");
+		expect(prompt).not.toContain("Your final reply stays in this session");
 		expect(prompt).not.toContain("Await");
-		expect(prompt).not.toContain("Watch");
 		expect(prompt).not.toContain("parent");
 	});
 	test("delegation interaction restrictions come from the ceiling even without any relationship", async () => {
@@ -267,9 +275,12 @@ describe("A3 prompt projections do not classify control grants as roles", () => 
 					},
 				},
 			};
-			expect(runtimeBasePrompt(row, "en", resolveRuntimePolicy([]))).toBe("BASE");
-			const child = runtimeBasePrompt({ ...row, type: "subagent" }, "en", resolveRuntimePolicy([]));
-			expect(child).toContain("Send");
+			const policy = resolveRuntimePolicy([]);
+			expect(runtimeBasePrompt(row, "en", policy)).toBe(runtimeBasePrompt(base, "en", policy));
+			const child = runtimeBasePrompt({ ...row, type: "subagent" }, "en", policy);
+			expect(child).toBe(runtimeBasePrompt({ ...base, type: "subagent" }, "en", policy));
+			expect(child).toContain("Your final reply stays in this session");
+			expect(child).toContain("Send({ resolve:");
 			expect(child).not.toContain("result-recipient");
 			expect(child).not.toContain("different-caller");
 		}

@@ -519,12 +519,11 @@ export async function discardPendingAgentMessage(
 		!row.deliveryId
 	)
 		return false;
+	const expected = { state: "queued" as const, revision: row.contentRevision };
+	const options = { discardPendingAgentMessage: true };
 	return port
-		? port.mailbox.cancel(row.deliveryId, reason)
-		: runtimeInbox.cancel(row.deliveryId, reason, {
-				state: row.state,
-				revision: row.contentRevision,
-			});
+		? port.mailbox.cancel(row.deliveryId, reason, expected, options)
+		: runtimeInbox.cancel(row.deliveryId, reason, expected, options);
 }
 
 type InboxReadOptions = RuntimeReadOptions;

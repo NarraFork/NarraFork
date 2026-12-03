@@ -237,9 +237,11 @@ describe("reasoning-only idle uses the real runtime's work and input provenance"
 			const { id, active, owner, run } = await reasoningIdleFixture("primary");
 			const { backgroundTaskService } = await import("../background-task-service");
 			const { createWatchObservation } = await import("../watch-observation");
+			const wakeStates: Array<boolean | undefined> = [];
+			let silentCompletion: boolean | undefined;
 			const execute = spyOn(executor, "executeAgentLoop").mockImplementation(async (options) => {
-				options.config.onModelInputConsumed?.(options.history.built ?? [], options.userText);
-				expect(await options.config.hasPendingWake?.()).toBe(false);
+				await options.config.onModelInputConsumed?.(options.history.built ?? [], options.userText);
+				wakeStates.push(await options.config.hasPendingWake?.());
 				let observation: Awaited<ReturnType<typeof createWatchObservation>> | undefined;
 				try {
 					if (kind === "background") {
@@ -255,18 +257,39 @@ describe("reasoning-only idle uses the real runtime's work and input provenance"
 							command: `${kind} target`,
 						});
 					}
-					expect(await options.config.hasPendingWake?.()).toBe(true);
-					if (observation)
+					wakeStates.push(await options.config.hasPendingWake?.());
+					if (observation) {
 						await observation.finish({ status: "completed", output: "done", silent: true });
-					else await backgroundTaskService.finishObservationSilently("pending-wake-bash", "done");
-					expect(await options.config.hasPendingWake?.()).toBe(false);
+					} else {
+						// Ordinary commands are not observation rows and cannot be silently settled.
+						silentCompletion = await backgroundTaskService.finishObservationSilently(
+							"pending-wake-bash",
+							"wrong target",
+						);
+						wakeStates.push(await options.config.hasPendingWake?.());
+						await backgroundTaskService.markCompleted("pending-wake-bash", "done");
+						const terminal = await backgroundTaskService.waitForCompletion(
+							"pending-wake-bash",
+							100,
+						);
+						if (!terminal.publicationRun) throw new Error("Missing command completion receipt");
+						const { getRuntimePublicationService } = await import("../agent-runtime/publication");
+						await getRuntimePublicationService().consumeAwaitedTerminal(terminal.publicationRun);
+					}
+					wakeStates.push(await options.config.hasPendingWake?.());
 				} finally {
 					observation?.release();
 				}
 				return { ...reasoningIdleResult, reasoningOnlyIdle: false };
 			});
-			await runAgentLoopUnlocked(active, owner, "input", undefined, run);
+			const outcome = await runAgentLoopUnlocked(active, owner, "input", undefined, run);
+			expect(outcome.hasError).toBe(false);
 			expect(execute).toHaveBeenCalledTimes(1);
+			// Assertions outside the executor cannot be swallowed as a provider failure.
+			expect(wakeStates).toEqual(
+				kind === "background" ? [false, true, true, false] : [false, true, false],
+			);
+			if (kind === "background") expect(silentCompletion).toBe(false);
 		});
 	}
 
@@ -1110,13 +1133,8 @@ for (const kind of ["primary", "subagent"] as const)
 		).toBe(before);
 	});
 
-describe("subagent transient-retry recovery notifies the parent", () => {
-	// Regression: the unified runtime dropped the recovery broadcast, so a subagent
-	// that recovered from a transient retry kept its stale "retry N/M" badge in the
-	// parent panel for the whole remaining run — the badge clears only on
-	// subagent_status_changed / subagent_conclusion_updated, and an already-working
-	// subagent emits neither mid-run.
-	test("successful pass after a transient retry broadcasts subagent_status_changed to the parent", async () => {
+describe("independent session transient-retry recovery", () => {
+	test("a successful retry finishes locally without mirroring state to the parent", async () => {
 		const prefix = "runtime_retry_recovered";
 		const model = `${prefix}:gpt-5`;
 		settings.openaiProviders = [
@@ -1186,12 +1204,16 @@ describe("subagent transient-retry recovery notifies the parent", () => {
 
 		expect(outcome.finalText).toBe("finished");
 		expect(calls).toBe(2);
-		expect(broadcast).toHaveBeenCalledWith("retry-parent", {
-			type: "subagent_status_changed",
-			narratorId: "retry-parent",
-			subagentNarratorId: id,
-			status: "working",
-		});
+		expect(outcome.hasError).toBe(false);
+		expect(recovery.handleTransientError).toHaveBeenCalledTimes(1);
+		expect(recovery.handleTransientError).toHaveBeenCalledWith(
+			expect.objectContaining({
+				narratorId: id,
+				retryCount: 1,
+			}),
+		);
+		expect(broadcast.mock.calls.filter(([target]) => target === "retry-parent")).toEqual([]);
+		expect(broadcast.mock.calls.some(([target]) => target === id)).toBe(true);
 	});
 });
 

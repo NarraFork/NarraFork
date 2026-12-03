@@ -532,6 +532,7 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 		"rowid",
 		"insertOr",
 		"errorCode",
+		"collate",
 		// Session model remap filters the imported ids with json_each over a JSON parameter.
 		"json1",
 	],
@@ -684,7 +685,6 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	// The open-task read names the partial index's own predicate (`json_extract` of the task
 	// status) so SQLite uses it; the PostgreSQL store spells the same predicate with `#>>`.
 	"server/services/outline/store/sqlite-store.ts": ["json1"],
-	"server/services/parent-injection-queue.ts": ["json1"],
 	// SQLite-gated project indexing uses connection change counters only to invalidate
 	// per-pass caches; a PostgreSQL implementation must provide its own revision signal.
 	"server/services/project-index.ts": ["handle", "sessionFn"],

@@ -124,6 +124,7 @@ import {
 	semanticEditReceiptPatch,
 } from "./mailbox-shared";
 import type {
+	MailboxCancelOptions,
 	MailboxClaim,
 	MailboxInput,
 	MailboxState,
@@ -2567,6 +2568,7 @@ export function createPostgresRuntimeQueue(
 			deliveryId: string,
 			reason: string,
 			expected?: { state: PgMailboxRow["state"]; revision: number },
+			options: MailboxCancelOptions = {},
 		): Promise<boolean> {
 			return runSection("mailbox.cancel", async (tx) => {
 				const updated = await tx
@@ -2583,9 +2585,28 @@ export function createPostgresRuntimeQueue(
 							inArray(mailbox.state, ["queued", "failed"]),
 							expected ? eq(mailbox.state, expected.state) : undefined,
 							expected ? eq(mailbox.contentRevision, expected.revision) : undefined,
+							options.discardPendingAgentMessage
+								? and(
+										eq(mailbox.kind, "agent_message"),
+										eq(mailbox.state, "queued"),
+										isNull(mailbox.recipientRefId),
+										isNull(mailbox.currentMessageId),
+										isNull(mailbox.adoptedRevision),
+										isNull(mailbox.currentAdoptedRevision),
+									)
+								: undefined,
 						),
 					)
-					.returning({ id: mailbox.id });
+					.returning({ id: mailbox.id, recipientMessageId: mailbox.recipientMessageId });
+				const messageId = updated[0]?.recipientMessageId;
+				// Same explicit-discard transaction as SQLite; history/GC preserves task facts.
+				if (options.discardPendingAgentMessage && messageId) {
+					await tx.delete(agentMessageTasks).where(eq(agentMessageTasks.sourceInboxId, messageId));
+					await tx
+						.update(agentMessageTasks)
+						.set({ receiptInboxId: null })
+						.where(eq(agentMessageTasks.receiptInboxId, messageId));
+				}
 				return updated.length === 1;
 			});
 		},

@@ -141,14 +141,14 @@ function notice() {
 	const result = createMailboxStore(db).enqueue({
 		narratorId: TARGET,
 		kind: "task_notice",
-		noticeKind: "agent",
+		noticeKind: "bash",
 		sourceKey: "task-by-b",
 		text: "A background task finished",
 		projectedByteSize: 1024,
 		metadata: {
-			producerKind: "agent",
-			taskId: CALLER,
-			logicalRunId: "callers-run",
+			producerKind: "bash",
+			taskId: "identity-bash-by-b",
+			logicalRunId: "bash-run-by-b",
 			eventKind: "completed",
 			userId: B,
 		},

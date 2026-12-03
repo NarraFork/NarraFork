@@ -142,13 +142,13 @@ function enqueueCancelledNotice(narratorId: string, index: number) {
 	const store = createMailboxStore(db);
 	const result = store.enqueue({
 		kind: "task_notice",
-		noticeKind: "agent",
+		noticeKind: "bash",
 		narratorId,
 		sourceKey: `cancelled-${index}`,
 		text: `cancelled task ${index}`,
 		projectedByteSize: 32,
 		metadata: {
-			producerKind: "agent",
+			producerKind: "bash",
 			taskId: `cancelled-task-${index}`,
 			logicalRunId: `cancelled-run-${index}`,
 			eventKind: "cancelled",
@@ -1027,7 +1027,7 @@ test.each([
 	expect(rows.every((row) => row.state === "materialized")).toBe(true);
 	closeNarrator(narratorId);
 });
-function enqueueDelegatedReport(narratorId: string, kind: "agent" | "bash" | "send") {
+function enqueueDelegatedReport(narratorId: string, kind: "bash" | "send") {
 	const text = `delegated ${kind} research result`;
 	// Seed an already accepted delivery; producer receipt admission is covered by inbox tests.
 	db.insert(narrators)
@@ -1043,18 +1043,6 @@ function enqueueDelegatedReport(narratorId: string, kind: "agent" | "bash" | "se
 		.run();
 	backgroundOccupancyStore.refreshNarrator("research-child");
 	const store = createMailboxStore(db);
-	const resultMessageId = `${narratorId}-result`;
-	if (kind === "agent")
-		db.insert(narratorMessages)
-			.values({
-				id: resultMessageId,
-				narratorId: "research-child",
-				role: "assistant",
-				contentJson: [{ type: "text", text }],
-				contentText: text,
-				createdAt: now,
-			})
-			.run();
 	const delivery = createAgentMessageDelivery(
 		narratorId,
 		{ id: "research-child", label: "research-child", type: "plan", isParent: false },
@@ -1083,14 +1071,13 @@ function enqueueDelegatedReport(narratorId: string, kind: "agent" | "bash" | "se
 						taskId: "research-child",
 						logicalRunId: "research-run",
 						eventKind: "completed",
-						...(kind === "agent" ? { resultRef: `message:${resultMessageId}` } : {}),
 					},
 	});
 	if (!("delivery" in result)) throw new Error("failed to enqueue delegated report");
 }
 
 for (const plan of [false, true]) {
-	for (const kind of ["agent", "bash", "send"] as const) {
+	for (const kind of ["bash", "send"] as const) {
 		test(`delegated ${kind} report wakes idle parent without changing plan mode (${plan})`, async () => {
 			const narratorId = `mailbox-report-${kind}-${plan}`;
 			seedNarrator(narratorId);
@@ -1133,7 +1120,7 @@ test("notification entries share admission and start only one plan-mode loop", a
 		.where(eq(narrators.id, narratorId))
 		.run();
 	backgroundOccupancyStore.refreshNarrator(narratorId);
-	enqueueDelegatedReport(narratorId, "agent");
+	enqueueDelegatedReport(narratorId, "send");
 	try {
 		const results = await Promise.all([
 			startBackgroundCompletionContinuationIfPossible(narratorId),
@@ -1161,7 +1148,7 @@ test("plan-mode parent wakes after a report arrives during idle finalization", a
 		const result = await original(...args);
 		if (args[0] === narratorId && args[1] === "idle" && providerCalls.length === 1 && !queued) {
 			queued = true;
-			enqueueDelegatedReport(narratorId, "agent");
+			enqueueDelegatedReport(narratorId, "send");
 			// The old owner still holds execution; release must recheck the durable queue.
 			expect(getExecutionOwner(narratorId)).toBeDefined();
 			expect(await wakeInboxIfEligible(narratorId)).toBe(false);
@@ -1222,7 +1209,7 @@ test.each([
 		.where(eq(narrators.id, narratorId))
 		.run();
 	backgroundOccupancyStore.refreshNarrator(narratorId);
-	enqueueDelegatedReport(narratorId, "agent");
+	enqueueDelegatedReport(narratorId, "send");
 	let release: (() => void) | undefined;
 	if (barrier === "owner") {
 		const owner = tryClaimExecution(narratorId, "run");

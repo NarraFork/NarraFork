@@ -390,8 +390,8 @@ describe("who gets reminders, in which words", () => {
 			join(import.meta.dir, "../../agent-runtime/orchestrator.ts"),
 			"utf8",
 		);
-		expect(source).toContain(
-			'!placement && freshNarrator.type === "primary" && isTeamNarrator(freshNarrator.traits)',
+		expect(source).toMatch(
+			/const teamCoordinator\s*=\s*freshNarrator\.type === "primary" && isTeamNarrator\(freshNarrator\.traits\);/,
 		);
 		expect(source).toContain(
 			"annotateToolResult: teamCoordinator\n\t\t\t\t\t? coordinatorToolAnnotatorFor(narratorId, locale)\n\t\t\t\t\t: undefined,",

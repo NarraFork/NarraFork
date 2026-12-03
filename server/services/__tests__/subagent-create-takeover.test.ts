@@ -284,12 +284,22 @@ describe("independent Agent admission", () => {
 		eventBus.on("narrator:subagent_completed", onCompleted);
 		restoreSpies.push(() => eventBus.off("narrator:subagent_completed", onCompleted));
 		const binding = await insertParentAgentCall(req.toolUseId);
-		const output = await runSubagent({ ...req, toolCallBinding: binding, signal: caller.signal });
+		const task = `${"Check the implementation. ".repeat(12)}Keep the fixture unchanged.`;
+		const { narratorService } = await import("../narrator-service");
+		const initial = spyOn(narratorService, "persistSubagentUserMessage");
+		restoreSpies.push(() => initial.mockRestore());
+		const output = await runSubagent({
+			...req,
+			task,
+			toolCallBinding: binding,
+			signal: caller.signal,
+		});
 		const id = createdId();
 		expect(output).toBe(
 			`<subagent_id>independent-child</subagent_id>\n\n[Independent child](nf-agent://open?id=${id})`,
 		);
 		await entered.promise;
+		expect(initial.mock.calls[0]?.[1]).toBe(`${req.prompt}\n\nTask: ${task}`);
 		const run = getRunControl(id);
 		if (!run) throw new Error("Expected the child to be running while the model is blocked");
 		expect(run.logicalRunId).toBeTruthy();

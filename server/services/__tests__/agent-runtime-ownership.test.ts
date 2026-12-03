@@ -179,9 +179,14 @@ function preparationBarrier(expectedIds: string[]) {
 		release: () => done.resolve(),
 	};
 }
-function failedPreparation(run: Promise<unknown>) {
+function failedPreparation(run: Promise<unknown>, sessionEntry = false) {
 	return run.then(
-		() => {
+		(result) => {
+			// The session adapter reports admission; the failed run is settled locally.
+			if (sessionEntry) {
+				expect(result).toEqual({ started: true });
+				return;
+			}
 			throw new Error("entry unexpectedly completed");
 		},
 		(error: unknown) => {
@@ -763,6 +768,7 @@ describe("shared execution owner through real entry adapters", () => {
 			const gate = preparationBarrier([CHILD]);
 			const running = failedPreparation(
 				first === "session" ? runAgentLoop(active(CHILD), "start") : runOf(CHILD),
+				first === "session",
 			);
 			try {
 				await gate.entered;
@@ -785,6 +791,14 @@ describe("shared execution owner through real entry adapters", () => {
 			}
 			expect(getExecutionOwner(CHILD)).toBeUndefined();
 			expect(state.isNarratorRuntimeBusy(CHILD)).toBe(false);
+			if (first === "session") {
+				const settled = db
+					.select({ status: narrators.status, error: narrators.errorMessage })
+					.from(narrators)
+					.where(eq(narrators.id, CHILD))
+					.get();
+				expect(settled).toMatchObject({ status: "idle", error: "controlled preparation failure" });
+			}
 		});
 	}
 
@@ -795,6 +809,7 @@ describe("shared execution owner through real entry adapters", () => {
 			state.activeNarrators.set(CHILD, session);
 			const run = failedPreparation(
 				first === "session" ? runAgentLoop(session, "old") : runOf(CHILD),
+				first === "session",
 			);
 			try {
 				await gate.entered;
@@ -818,7 +833,7 @@ describe("shared execution owner through real entry adapters", () => {
 	test("parent and two children run concurrently without holding the start mutex", async () => {
 		const gate = preparationBarrier(ids);
 		const runs = [
-			failedPreparation(runAgentLoop(active(ROOT), "parent")),
+			failedPreparation(runAgentLoop(active(ROOT), "parent"), true),
 			failedPreparation(runOf(CHILD)),
 			failedPreparation(runOf(SIBLING)),
 		];

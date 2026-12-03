@@ -13,8 +13,9 @@
  *
  * MODERN PRODUCER CONTRACT (rewritten for the mailbox runtime): a subagent_message is
  * admitted only with its exact tool execution receipt (`pushPendingInjection`), and
- * background completions arrive as task_notice mailbox rows (publication outbox —
- * produced here through the shared mailbox store with the transfer's metadata shape).
+ * ordinary Bash completions arrive as task_notice mailbox rows (publication outbox —
+ * produced here through the shared mailbox store with their current metadata shape).
+ * Automatic Agent completion is retired; the cross-kind invariant remains Send/Bash.
  * The drain is a READ-ONLY projection: consuming is the claim/materialize path's job.
  * The mailbox REJECTS at per-kind capacity instead of evicting — the old in-memory
  * eviction tests pinned a policy the durable queue deliberately does not have.
@@ -123,15 +124,20 @@ function msg(
 }
 
 /** A background completion as it actually arrives: a task_notice mailbox row. */
-function notice(producerKind: "agent" | "bash", taskId: string) {
+function notice(taskId: string) {
 	const result = mailboxStore.enqueue({
 		kind: "task_notice",
-		noticeKind: producerKind,
+		noticeKind: "bash",
 		narratorId: P,
-		text: `[System] Background ${producerKind} "${taskId}" completed.`,
+		text: `[System] Background bash "${taskId}" completed.`,
 		projectedByteSize: 128,
-		sourceKey: `test-notice:${producerKind}:${taskId}:${++serial}`,
-		metadata: { producerKind, taskId, logicalRunId: `run-${taskId}`, eventKind: "completed" },
+		sourceKey: `test-notice:bash:${taskId}:${++serial}`,
+		metadata: {
+			producerKind: "bash",
+			taskId,
+			logicalRunId: `run-${taskId}`,
+			eventKind: "completed",
+		},
 	});
 	if (result.status !== "accepted") throw new Error(`notice enqueue rejected: ${result.status}`);
 	return result.delivery;
@@ -187,30 +193,30 @@ describe("parent injection queue — order across kinds", () => {
 	test("preserves arrival order when kinds interleave", async () => {
 		// The exact shape of the reported bug: Send happens first, completion second.
 		await pushPendingInjection(P, msg("ready"));
-		notice("agent", "t1");
-		expect(ids(await drainPendingInjections(P))).toEqual(["msg:ready", "bg_agent:t1"]);
+		notice("t1");
+		expect(ids(await drainPendingInjections(P))).toEqual(["msg:ready", "bg_bash:t1"]);
 	});
 
 	test("does NOT group by kind — a message between two completions keeps its slot", async () => {
-		notice("agent", "t1");
+		notice("t1");
 		await pushPendingInjection(P, msg("mid"));
-		notice("bash", "b1");
-		expect(ids(await drainPendingInjections(P))).toEqual(["bg_agent:t1", "msg:mid", "bg_bash:b1"]);
+		notice("b1");
+		expect(ids(await drainPendingInjections(P))).toEqual(["bg_bash:t1", "msg:mid", "bg_bash:b1"]);
 	});
 
 	test("order does not depend on which kind was enqueued first", async () => {
-		notice("agent", "a");
+		notice("a");
 		await pushPendingInjection(P, msg("m"));
 		const completionFirst = ids(await drainPendingInjections(P));
 
 		resetMailboxes();
 
 		await pushPendingInjection(P, msg("m"));
-		notice("agent", "a");
+		notice("a");
 		const messageFirst = ids(await drainPendingInjections(P));
 
-		expect(completionFirst).toEqual(["bg_agent:a", "msg:m"]);
-		expect(messageFirst).toEqual(["msg:m", "bg_agent:a"]);
+		expect(completionFirst).toEqual(["bg_bash:a", "msg:m"]);
+		expect(messageFirst).toEqual(["msg:m", "bg_bash:a"]);
 	});
 
 	test("keeps buckets separate per parent narrator", async () => {
@@ -224,7 +230,7 @@ describe("parent injection queue — order across kinds", () => {
 describe("parent injection queue — Watch results", () => {
 	test("a bash notice from a Watch observation carries the watched target type", async () => {
 		for (const [id, command] of [
-			["w1", '[watch] agent "fix-login"'],
+			["w1", '[watch] bash "fix-login"'],
 			["b1", "bun test"],
 		] as const)
 			db.insert(backgroundTasks)
@@ -239,11 +245,11 @@ describe("parent injection queue — Watch results", () => {
 					updatedAt: TIME,
 				})
 				.run();
-		notice("bash", "w1");
-		notice("bash", "b1");
+		notice("w1");
+		notice("b1");
 		const entries = await drainPendingInjections(P);
 		expect(entries.map((e) => (e.kind === "bg_bash" ? [e.task.id, e.task.watch] : null))).toEqual([
-			["w1", "agent"],
+			["w1", "bash"],
 			["b1", null],
 		]);
 	});
@@ -271,8 +277,15 @@ describe("parent injection queue — read-only drain", () => {
 describe("parent injection queue — admission contract", () => {
 	test("completions are rejected: they require the durable publication outbox", async () => {
 		const completion = {
-			kind: "bg_agent" as const,
-			task: { id: "t1", title: "t1", status: "completed" as const, resultPreview: "done" },
+			kind: "bg_bash" as const,
+			task: {
+				id: "t1",
+				type: "bash" as const,
+				title: "t1",
+				alias: null,
+				status: "completed",
+				outputPreview: "done",
+			},
 		};
 		await expect(pushPendingInjection(P, completion)).rejects.toThrow("publication outbox");
 		expect(await hasPendingInjections(P)).toBe(false);
@@ -290,74 +303,65 @@ describe("parent injection queue — admission contract", () => {
 		for (let index = 0; index < 50; index++) await pushPendingInjection(P, msg(`m${index}`));
 		await expect(pushPendingInjection(P, msg("overflow"))).rejects.toThrow("queue is full");
 		// … while a different kind keeps its own budget.
-		notice("bash", "still-fits");
+		notice("still-fits");
 		expect(await hasPendingInjections(P)).toBe(true);
 	});
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// The reported bug, end to end at the queue level
-//
-// Narrator 366EIzp1mnthlBsoUsAfB: two subagents each reported "ready" with
-// `Send({ id: "parent" })` and then finished. The parent's timeline showed
-//
-//     beta  completed      ← bg_agent
-//     alpha completed      ← bg_agent
-//     alpha general        ← subagent_message
-//     beta  general        ← subagent_message
-//
-// i.e. both completions before either message, though the messages were sent first.
-// The two rows landed 3ms apart, which is the gap between two lines of drain code —
-// not the gap between the events.
+// The original bug put automatic Agent completions before earlier explicit reports.
+// That producer is retired. Pin the same FIFO invariant between the current producers:
+// explicit Send reports and ordinary Bash completion notices. Neither producer may
+// hoist its entries ahead of older arrivals or consume only its own kind.
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe("regression: Send before completion stays before completion", () => {
-	test("two subagents reporting then finishing keeps report → completion order", async () => {
+	test("two explicit reports then Bash completions keep report → completion order", async () => {
 		// Exactly the reported interleaving: alpha reports, beta reports, then both finish.
 		await pushPendingInjection(P, msg("alpha ready"));
 		await pushPendingInjection(P, msg("beta ready"));
-		notice("agent", "alpha");
-		notice("agent", "beta");
+		notice("alpha");
+		notice("beta");
 
 		const drained = await drainPendingInjections(P);
 		expect(ids(drained)).toEqual([
 			"msg:alpha ready",
 			"msg:beta ready",
-			"bg_agent:alpha",
-			"bg_agent:beta",
+			"bg_bash:alpha",
+			"bg_bash:beta",
 		]);
 		// Each entry now persists as its OWN row (the consecutive-kind merge is gone), so
 		// the arrival order IS the delivery order — messages first, then completions.
 		expect(drained.map((e) => e.kind)).toEqual([
 			"subagent_message",
 			"subagent_message",
-			"bg_agent",
-			"bg_agent",
+			"bg_bash",
+			"bg_bash",
 		]);
 	});
 
-	test("a subagent that finishes BEFORE it is heard from keeps that order too", async () => {
+	test("a Bash task finishing before an explicit report keeps that order too", async () => {
 		// The mirror case must not be "fixed" into the other order: whichever really
 		// happened first is what shows first.
-		notice("agent", "solo");
+		notice("solo");
 		await pushPendingInjection(P, msg("late word"));
-		expect(ids(await drainPendingInjections(P))).toEqual(["bg_agent:solo", "msg:late word"]);
+		expect(ids(await drainPendingInjections(P))).toEqual(["bg_bash:solo", "msg:late word"]);
 	});
 
-	test("per-subagent report→completion pairs interleave without reordering", async () => {
+	test("explicit report and Bash completion pairs interleave without reordering", async () => {
 		// alpha finishes while beta is still reporting. The old fixed sequence would hoist
 		// alpha's completion past beta's message; arrival order must survive instead.
 		await pushPendingInjection(P, msg("alpha ready"));
-		notice("agent", "alpha");
+		notice("alpha");
 		await pushPendingInjection(P, msg("beta ready"));
-		notice("agent", "beta");
+		notice("beta");
 
 		const drained = await drainPendingInjections(P);
 		expect(ids(drained)).toEqual([
 			"msg:alpha ready",
-			"bg_agent:alpha",
+			"bg_bash:alpha",
 			"msg:beta ready",
-			"bg_agent:beta",
+			"bg_bash:beta",
 		]);
 		expect(drained).toHaveLength(4);
 	});
@@ -366,16 +370,14 @@ describe("regression: Send before completion stays before completion", () => {
 		// The hazard introduced by merging the queues: each idle path used to drain only
 		// its own kind. Against a shared queue that silently discards the rest, so both
 		// paths now go through one consumer. This pins the queue half of that contract —
-		// a single drain returns all three kinds.
+		// a single drain returns explicit messages and Bash completions together.
 		await pushPendingInjection(P, msg("m"));
-		notice("agent", "a");
-		notice("bash", "b");
+		notice("a");
+		notice("b");
 
 		const drained = await drainPendingInjections(P);
 		expect(drained).toHaveLength(3);
-		expect(new Set(drained.map((e) => e.kind))).toEqual(
-			new Set(["subagent_message", "bg_agent", "bg_bash"]),
-		);
+		expect(new Set(drained.map((e) => e.kind))).toEqual(new Set(["subagent_message", "bg_bash"]));
 		// The drain is read-only: entries stay queued for the claiming consumer.
 		expect(await hasPendingInjections(P)).toBe(true);
 	});
@@ -425,10 +427,12 @@ describe("parent injection attribution", () => {
 	test("task notices project the ledger user and batch by same-user prefix", async () => {
 		const queue = await import("../parent-injection-queue");
 		queue.recordTaskNoticeUser("tA", "A");
-		notice("agent", "tA");
+		notice("tA");
 		const drained = await queue.drainPendingInjections(P);
 		expect(drained).toHaveLength(1);
-		expect(queue.pendingInjectionUserId(drained[0]!)).toBe("A");
+		const entry = drained[0];
+		if (!entry) throw new Error("Missing attributed Bash completion");
+		expect(queue.pendingInjectionUserId(entry)).toBe("A");
 		const first = await queue.takePendingInjectionBatch(P);
 		expect(first?.userId).toBe("A");
 		expect(first?.entries).toHaveLength(1);

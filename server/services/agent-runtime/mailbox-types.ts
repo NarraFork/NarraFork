@@ -60,6 +60,10 @@ export type MailboxInput = InputBase &
 				recipientMessageId?: string;
 		  }
 	);
+export interface MailboxCancelOptions {
+	/** Explicit inbox discard only: retract task links before recipient materialization/adoption. */
+	discardPendingAgentMessage?: boolean;
+}
 export interface MailboxClaim {
 	id: string;
 	narratorId: string;
