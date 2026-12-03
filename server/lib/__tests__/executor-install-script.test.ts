@@ -622,10 +622,12 @@ describe("hosts without a running init system", () => {
  */
 describe("upgrading a running executor in place", () => {
 	const linux = process.platform === "linux";
+	const darwin = process.platform === "darwin";
 
+	/** The probe and `upgrade_in_place`, emitted together. */
 	function upgradeFunction(script: string): string {
-		const start = script.indexOf("upgrade_in_place() {");
-		const end = script.indexOf("\n}\n", start);
+		const start = script.indexOf("runs_installed_program() {");
+		const end = script.indexOf("\n}\n", script.indexOf("upgrade_in_place() {", start));
 		expect(start).toBeGreaterThanOrEqual(0);
 		return script.slice(start, end + 2);
 	}
@@ -720,26 +722,43 @@ describe("upgrading a running executor in place", () => {
 		}
 	});
 
-	test("macOS keeps restarting through launchd", () => {
-		const { script } = buildExecutorInstallScript(input({ platform: "darwin-arm64" }));
-		expect(script).not.toContain("USR2");
-		expect(script).not.toContain("upgrade_in_place");
+	test("launchd jobs upgrade in place unless the plist changed or the job is not running", () => {
+		for (const mode of ["system", "user"] as const) {
+			const { script } = buildExecutorInstallScript(input({ platform: "darwin-arm64", mode }));
+			const sudo = mode === "system" ? "sudo " : "";
+			expect(script).toContain('PLIST_BEFORE=$(cat "$PLIST" 2>/dev/null || true)');
+			expect(script).toContain('if [ "$(cat "$PLIST")" = "$PLIST_BEFORE" ]; then');
+			// Only a running job lists a PID.
+			expect(script).toContain(`${sudo}launchctl list com.narrafork.executor 2>/dev/null`);
+			expect(script).toContain('if upgrade_in_place "$EXECUTOR_PID"; then');
+			// Reloading stays as the fallback.
+			expect(script).toContain(`  ${sudo}launchctl load -w "$PLIST"`);
+			// No /proc on macOS: the process's text files are compared by inode.
+			const fn = upgradeFunction(script);
+			expect(fn).toContain(`${sudo}lsof -a -p "$1" -d txt -Fi`);
+			expect(fn).toContain('stat -f %i "$BINARY"');
+			expect(fn).not.toContain("/proc");
+		}
 	});
 
 	/*
-	 * The function against real processes. A copy of sh stands in for the
-	 * executor: its USR2 trap execs whatever is installed at $BINARY, as the
-	 * executor does, and a fresh copy at that path is the new inode install(1)
-	 * leaves.
+	 * The function against real processes, with each platform's probe. A copy
+	 * of a shell stands in for the executor: its USR2 trap execs whatever is
+	 * installed at $BINARY, as the executor does, and a fresh copy at that path
+	 * is the new inode install(1) leaves. macOS's /bin/sh only launches another
+	 * shell, so bash is copied there.
 	 */
-	test.if(linux)("upgrade_in_place succeeds only once the pid runs the new file", () => {
-		const fn = upgradeFunction(buildExecutorInstallScript(input({ mode: "user" })).script);
+	test.if(linux || darwin)("upgrade_in_place succeeds only once the pid runs the new file", () => {
+		const platform = darwin ? "darwin-arm64" : "linux-amd64";
+		const fn = upgradeFunction(
+			buildExecutorInstallScript(input({ platform, mode: "user" })).script,
+		);
 		const harness = [
 			"set -u",
 			fn,
 			"DIR=$(mktemp -d)",
 			'BINARY="$DIR/narrafork-executor"',
-			'cp "$(readlink -f /bin/sh)" "$BINARY"',
+			darwin ? 'cp /bin/bash "$BINARY"' : 'cp "$(readlink -f /bin/sh)" "$BINARY"',
 			'replace() { cp "$BINARY" "$BINARY.new" && mv -f "$BINARY.new" "$BINARY"; }',
 			// Execs the installed file on USR2, as the executor does.
 			`"$BINARY" -c 'trap "exec \\"$0\\" -c \\"while :; do sleep 0.1; done\\"" USR2; while :; do sleep 0.1; done' "$BINARY" &`,

@@ -223,9 +223,10 @@ jobs:
       - name: Test native executor install scripts
         working-directory: .
         run: bun test --isolate server/lib/__tests__/executor-install-script.test.ts
-      # The supervisor end to end with the executor built from these sources.
+      # The supervisor end to end with the executor built from these sources; on
+      # macOS for the in-place upgrades (executor.reexec and SIGUSR2) as well.
       - name: Run the local executor end to end
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' || runner.os == 'macOS'
         working-directory: .
         run: bun test ./server/lib/local-executor/__tests__/supervisor.integration.ts
       - name: Run local terminals in the local executor end to end
