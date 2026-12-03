@@ -171,16 +171,42 @@ func TestWindowsAbruptHolderExitStopsTheRunningProcess(t *testing.T) {
 // What a command leaves running after it exits on its own is not stopped when
 // its job is released.
 func TestWindowsNaturalExitLeavesDescendantsRunning(t *testing.T) {
-	pidFile := filepath.Join(t.TempDir(), "child.pid")
 	p, err := Start(Options{Args: []string{
-		"powershell.exe", "-NoProfile", "-Command",
-		"$c = Start-Process -PassThru -WindowStyle Hidden ping -ArgumentList '-n','300','127.0.0.1'; " +
-			"Set-Content -NoNewline -Path '" + pidFile + "' -Value $c.Id",
+		"powershell.exe", "-NoLogo", "-NoProfile", "-Command",
+		"$c = Start-Process -PassThru -NoNewWindow ping -ArgumentList '-n','300','127.0.0.1'; " +
+			"[Console]::Out.WriteLine('CHILD=' + $c.Id + ';')",
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	child := readPID(t, pidFile)
+	// The child writes to the same output, so read until the shell's line.
+	lines := make(chan string, 1)
+	go func() {
+		var out []byte
+		buf := make([]byte, 4096)
+		for {
+			n, err := p.Read(buf)
+			out = append(out, buf[:n]...)
+			if i := strings.Index(string(out), "CHILD="); i >= 0 && strings.Contains(string(out[i:]), ";") {
+				lines <- string(out[i:])
+				return
+			}
+			if err != nil {
+				lines <- "output ended: " + string(out)
+				return
+			}
+		}
+	}()
+	var line string
+	select {
+	case line = <-lines:
+	case <-time.After(30 * time.Second):
+		t.Fatal("no child pid in the output")
+	}
+	child, err := strconv.Atoi(strings.TrimPrefix(line[:strings.Index(line+";", ";")], "CHILD="))
+	if err != nil {
+		t.Fatalf("output %q: %v", line, err)
+	}
 	if code := p.Wait(); code != 0 {
 		t.Fatalf("exit code = %d", code)
 	}
