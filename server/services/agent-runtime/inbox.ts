@@ -1421,12 +1421,57 @@ export function blockingStopReason(
 }
 
 export interface InboxWakeOptions {
+	/** A later explicit Stop can cancel a deferred Send before continuation admission. */
+	signal?: AbortSignal;
 	/**
 	 * A fresh Send to a stopped subagent or an explicit user resume may override these
 	 * stop reasons. Replaying a receipt, noticing pending work or probing at startup
 	 * must not mint another wake intent.
 	 */
 	resumeStopped?: readonly ResumableStopReason[];
+}
+
+const deferredSendWakes = hotSafe(
+	"narrafork.deferred-send-wakes",
+	() => new Map<string, AbortController>(),
+);
+
+export function cancelDeferredSendWake(narratorId: string): void {
+	deferredSendWakes.get(narratorId)?.abort();
+	deferredSendWakes.delete(narratorId);
+}
+
+export function releaseDeferredSendWake(narratorId: string, signal?: AbortSignal): void {
+	if (signal && deferredSendWakes.get(narratorId)?.signal === signal)
+		deferredSendWakes.delete(narratorId);
+}
+
+export function wakeInboxAfterInterruptedRun(
+	narratorId: string,
+	terminal: Promise<unknown>,
+	locale: Locale,
+	options: InboxWakeOptions,
+): void {
+	cancelDeferredSendWake(narratorId);
+	const controller = new AbortController();
+	deferredSendWakes.set(narratorId, controller);
+	void terminal
+		.then(
+			async () => {
+				if (controller.signal.aborted) return;
+				const started = await wakeInboxIfEligible(narratorId, locale, {
+					...options,
+					signal: controller.signal,
+				});
+				// A started continuation owns the signal until its loop ends.
+				if (!started) releaseDeferredSendWake(narratorId, controller.signal);
+			},
+			() => releaseDeferredSendWake(narratorId, controller.signal),
+		)
+		.catch((error) => {
+			releaseDeferredSendWake(narratorId, controller.signal);
+			logger.warn("Interrupted Send wake deferred", { narratorId, error: String(error) });
+		});
 }
 
 const wakeControl = hotSafe("narrafork.runtime-inbox-wake-control", () => ({
@@ -1444,7 +1489,7 @@ export function wakeInboxIfEligible(
 	locale?: Locale,
 	options: InboxWakeOptions = {},
 ): Promise<boolean> {
-	if (wakeControl.stopped) return Promise.resolve(false);
+	if (wakeControl.stopped || options.signal?.aborted) return Promise.resolve(false);
 	const pending = pendingWakes.get(narratorId);
 	if (wakeControl.stopped) return pending ?? Promise.resolve(false);
 	wakeControl.generation.set(narratorId, (wakeControl.generation.get(narratorId) ?? 0) + 1);
@@ -1457,7 +1502,8 @@ export function wakeInboxIfEligible(
 	}
 	const deadlineAt = Date.now() + 30_000;
 	const signal = AbortSignal.timeout(Math.max(1, deadlineAt - Date.now()));
-	const canProbe = () => !wakeControl.stopped && !signal.aborted && Date.now() < deadlineAt;
+	const canProbe = () =>
+		!wakeControl.stopped && !signal.aborted && !options.signal?.aborted && Date.now() < deadlineAt;
 	const readOptions = (): InboxReadOptions => ({
 		signal,
 		timeoutMs: Math.max(1, deadlineAt - Date.now()),
@@ -1573,11 +1619,8 @@ export function wakeInboxIfEligible(
 			(await hasInboxKind(narratorId, ["user_input"], readOptions()));
 		if (!canProbe()) return false;
 		if (hasUserInput) return (await resumeBufferedMessagesIfIdle(narratorId, locale)).resumed;
-		return (
-			await startParentInboundContinuationIfPossible(narratorId, locale, false, {
-				resumeStopped: options.resumeStopped,
-			})
-		).started;
+		return (await startParentInboundContinuationIfPossible(narratorId, locale, false, options))
+			.started;
 	};
 	const wake: Promise<boolean> = Promise.resolve()
 		.then(async () => {

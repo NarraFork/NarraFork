@@ -35,7 +35,7 @@ import {
 	waitForRestartBeforeFailure,
 } from "../update-coordinator";
 import { freezeCheckpointStopAdmission, matchesCheckpointRun } from "./checkpoint-stop";
-import { notifyAgentInboxChanged } from "./inbox";
+import { cancelDeferredSendWake, notifyAgentInboxChanged } from "./inbox";
 import {
 	type ExecutionOwner,
 	getRunControl,
@@ -94,7 +94,7 @@ export interface StartNarratorRunRequest {
 }
 export interface RunHandle {
 	started: boolean;
-	notStartedReason?: "owned" | "admission_closed";
+	notStartedReason?: "owned" | "admission_closed" | "cancelled";
 	logicalRunId?: string;
 	/** The true terminal of the run. */
 	terminal: Promise<RunResult>;
@@ -191,6 +191,10 @@ export async function startNarratorRun(req: StartNarratorRunRequest): Promise<Ru
 			return null;
 		}
 		req.admission?.check();
+		if (req.cancelSignal?.aborted) {
+			notStartedReason = "cancelled";
+			return null;
+		}
 		const owner = tryClaimExecution(id, "run");
 		if (!owner) return null;
 		try {
@@ -677,6 +681,7 @@ export type RunControlAction = { kind: "stop" } | { kind: "cancel"; reason?: str
 export async function controlRun(narratorId: string, action: RunControlAction): Promise<boolean> {
 	// Stale clients may still submit release/hold/detach. Never interpret these as a stop.
 	if (action.kind !== "stop" && action.kind !== "cancel") return false;
+	cancelDeferredSendWake(narratorId);
 	const run = getRunControl(narratorId);
 	const active = activeNarrators.get(narratorId);
 	if (run?.finalizing || (!run && (action.kind !== "stop" || !active?.alive))) return false;

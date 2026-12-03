@@ -331,7 +331,10 @@ test("same attempt fanout retry reuses each delivery and never re-interrupts chi
 	expect(replacement.signal.aborted).toBe(false);
 });
 
-test("an urgent Send wakes once after the interrupted run releases its owner", async () => {
+test.each([
+	false,
+	true,
+])("urgent Send resumes once unless a later Stop cancels it (later Stop: %s)", async (laterStop) => {
 	const owner = tryClaimExecution("sibling-b", "run");
 	if (!owner) throw new Error("Expected an idle execution slot");
 	const terminal = Promise.withResolvers<import("../agent-runtime/ownership").RunResult>();
@@ -350,6 +353,10 @@ test("an urgent Send wakes once after the interrupted run releases its owner", a
 		expect(controller.signal.aborted).toBe(true);
 		expect(wake).not.toHaveBeenCalled();
 		await sendSubagentMessageDetailed(correction);
+		if (laterStop) {
+			const { interruptNarrator } = await import("../narrator-session");
+			interruptNarrator("sibling-b");
+		}
 		owner.release();
 		terminal.resolve({
 			started: true,
@@ -360,13 +367,16 @@ test("an urgent Send wakes once after the interrupted run releases its owner", a
 			timedOut: false,
 		});
 		await terminal.promise;
-		expect(wake).toHaveBeenCalledTimes(1);
-		expect(wake).toHaveBeenCalledWith("sibling-b", "en", {
-			resumeStopped: ["error", "user_interrupt"],
-		});
+		expect(wake).toHaveBeenCalledTimes(laterStop ? 0 : 1);
+		if (!laterStop)
+			expect(wake).toHaveBeenCalledWith("sibling-b", "en", {
+				resumeStopped: ["error", "user_interrupt"],
+				signal: expect.any(AbortSignal),
+			});
 		await sendSubagentMessageDetailed(correction);
-		expect(wake).toHaveBeenCalledTimes(1);
+		expect(wake).toHaveBeenCalledTimes(laterStop ? 0 : 1);
 	} finally {
+		inbox.cancelDeferredSendWake("sibling-b");
 		wake.mockRestore();
 		owner.release();
 	}

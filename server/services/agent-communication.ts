@@ -14,6 +14,7 @@ import {
 	blockingStopReason,
 	enqueueInboxAgent,
 	type ResumableStopReason,
+	wakeInboxAfterInterruptedRun,
 	wakeInboxIfEligible,
 } from "./agent-runtime/inbox";
 import { MAILBOX_LIMITS } from "./agent-runtime/limits";
@@ -866,8 +867,12 @@ export async function sendSubagentMessageDetailed(
 						return false;
 					});
 				if (interrupted && interruptedRun) {
-					// The terminal settles after owner release. A plain Stop or a replay has no wake.
-					void interruptedRun.terminal.then(wake, () => false);
+					wakeInboxAfterInterruptedRun(
+						fresh.id,
+						interruptedRun.terminal,
+						input.locale as Locale,
+						wakeOptions,
+					);
 				} else if (!getExecutionOwner(fresh.id)) {
 					if (running) void wake();
 					else started = await wake();

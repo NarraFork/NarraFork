@@ -157,6 +157,7 @@ import { trackCommunicationWork } from "./agent-runtime/async-work";
 import { isCheckpointStop } from "./agent-runtime/checkpoint-stop";
 import { buildRuntimeHistory } from "./agent-runtime/history";
 import {
+	cancelDeferredSendWake,
 	claimInboxHead,
 	deliverInboxInjection,
 	flushInboxPublicationBarrier,
@@ -167,6 +168,7 @@ import {
 	materializeClaimedInboxUserMessage,
 	peekInbox,
 	persistClaimedUserInput,
+	releaseDeferredSendWake,
 	releaseInboxClaim,
 	runtimeInbox,
 	wakeInboxIfEligible,
@@ -3682,6 +3684,7 @@ async function runAgentLoopUntracked(
 		});
 		if (!handle.started) {
 			forget();
+			if (handle.notStartedReason === "cancelled") await reconcileRunningStatus(narratorId);
 			return { started: false };
 		}
 		await handle.completion;
@@ -5925,6 +5928,7 @@ export async function startParentInboundContinuationIfPossible(
 		// Recheck inside start admission: publication may have observed an idle
 		// recipient before an approval, compaction, or another owner took over.
 		if (
+			options.signal?.aborted ||
 			isNarratorRuntimeBusy(narratorId) ||
 			compactLocks.has(narratorId) ||
 			isNarratorRevertAdmissionBlocked(narratorId)
@@ -5954,7 +5958,7 @@ export async function startParentInboundContinuationIfPossible(
 		active._currentUserId = principal.userId;
 
 		const delivered = await drainAndPersistPendingInjections(active);
-		if (!delivered) return { started: false };
+		if (!delivered || options.signal?.aborted) return { started: false };
 
 		active._continuationSuppressed = false;
 		active._continuationStallCount = 0;
@@ -5967,13 +5971,16 @@ export async function startParentInboundContinuationIfPossible(
 		runAgentLoop(active, "", undefined, {
 			principal: principal.userId,
 			initiatedBy: "system",
-		}).catch(async (err) => {
-			logger.error("runAgentLoop unhandled error (subagent message)", {
-				narratorId,
-				error: String(err),
-			});
-			await reportUnsettledRunLoopError(narratorId, err);
-		});
+			cancelSignal: options.signal,
+		})
+			.catch(async (err) => {
+				logger.error("runAgentLoop unhandled error (subagent message)", {
+					narratorId,
+					error: String(err),
+				});
+				await reportUnsettledRunLoopError(narratorId, err);
+			})
+			.finally(() => releaseDeferredSendWake(narratorId, options.signal));
 		return { started: true };
 	});
 }
@@ -9215,6 +9222,7 @@ export function abortActiveNarratorLoopForPlannedUpdateRecovery(
 }
 
 export function interruptNarrator(narratorId: string): boolean {
+	cancelDeferredSendWake(narratorId);
 	invalidateRecoveryTarget(narratorId);
 	// Persist before aborting: the finalizer and answer wake may race this call.
 	db.update(narrators)
