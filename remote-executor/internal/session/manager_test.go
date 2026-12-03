@@ -639,3 +639,88 @@ func TestAStartingSessionIsReportedAsStarting(t *testing.T) {
 		t.Fatalf("info once running = %v", err)
 	}
 }
+
+// A draining manager takes no new sessions, keeps serving the ones it holds,
+// and reports when the last one is gone: released, or expired after its exit.
+func TestDrainingManagerSignalsWhenItHoldsNoSession(t *testing.T) {
+	limits := testLimits()
+	limits.ExitedTTL = time.Minute
+	m := NewManager(limits)
+	m.drainSweep = 10 * time.Millisecond
+	var clockMu sync.Mutex
+	clock := time.Now()
+	m.now = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return clock
+	}
+	p1 := open(t, m, "s1")
+	p2 := open(t, m, "s2")
+
+	held, drained := m.Drain()
+	if len(held) != 2 || held[0] != "s1" || held[1] != "s2" {
+		t.Fatalf("held = %v", held)
+	}
+	if _, err := m.Open("s3", "pty", func() (Process, error) { return newFake(), nil }); !errors.Is(err, ErrDraining) {
+		t.Fatalf("new open while draining err = %v", err)
+	}
+	// An id it holds answers as before, so a retried open is not mistaken for a refusal.
+	if _, err := m.Open("s1", "pty", nil); !errors.Is(err, ErrExists) {
+		t.Fatalf("held id open err = %v", err)
+	}
+	// Still served: input reaches a held session.
+	if _, err := m.Write("s2", []byte("x"), ""); err != nil {
+		t.Fatalf("write to a held session: %v", err)
+	}
+	// Idempotent: the same channel, the same sessions.
+	if again, ch := m.Drain(); len(again) != 2 || ch != drained {
+		t.Fatalf("second drain = %v", again)
+	}
+
+	p1.finish(0)
+	waitFor(t, func() bool {
+		info, _ := m.Info("s1")
+		return info.State == "exited"
+	})
+	if err := m.Release("s1"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-drained:
+		t.Fatal("drained while s2 is still held")
+	default:
+	}
+
+	// s2 exits and nobody releases it: it expires after ExitedTTL.
+	p2.finish(3)
+	waitFor(t, func() bool {
+		info, _ := m.Info("s2")
+		return info.State == "exited"
+	})
+	select {
+	case <-drained:
+		t.Fatal("drained before s2 expired")
+	case <-time.After(50 * time.Millisecond):
+	}
+	clockMu.Lock()
+	clock = clock.Add(2 * time.Minute)
+	clockMu.Unlock()
+	select {
+	case <-drained:
+	case <-time.After(5 * time.Second):
+		t.Fatal("an expired session kept the manager from draining")
+	}
+}
+
+func TestDrainingAnEmptyManagerSignalsAtOnce(t *testing.T) {
+	m := NewManager(testLimits())
+	held, drained := m.Drain()
+	if len(held) != 0 {
+		t.Fatalf("held = %v", held)
+	}
+	select {
+	case <-drained:
+	default:
+		t.Fatal("an empty manager must report drained at once")
+	}
+}

@@ -32,6 +32,8 @@ type Handlers struct {
 	sessions *session.Manager
 	// reexec replaces the program in place (executor.reexec); nil when not offered.
 	reexec ReexecFunc
+	// drain hands new sessions to a successor (executor.drain); nil when not offered.
+	drain DrainFunc
 }
 
 func New(guard *PathGuard, maxRpcBytes int64) *Handlers {
@@ -59,6 +61,7 @@ func (h *Handlers) ConnectionScoped() *Handlers {
 	scoped.editor = h.editor
 	scoped.sessions = h.sessions
 	scoped.reexec = h.reexec
+	scoped.drain = h.drain
 	return scoped
 }
 

@@ -43,12 +43,14 @@ keywords:
   - ws+unix
   - ErrStoreInUse
   - executor.reexec
+  - executor.drain
+  - executor.drain.v1
   - executor.reexec.v1
   - 原地升级
   - handoff
   - NARRAFORK_EXECUTOR_HANDOFF
 status: draft
-verified_at: e0b54e122c951a247abf17c5d3b6bd186181996e
+verified_at: 359d25c701d2cede8322bc92d250784bee02d354
 ---
 # 本地执行器
 
@@ -64,6 +66,7 @@ verified_at: e0b54e122c951a247abf17c5d3b6bd186181996e
 - Windows 上的拉起经执行器自己的 `detach` 子命令（`cmd/narrafork-executor/detach*.go`）：`<executor> detach --log <log> -- <参数>` 用 `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB` 启动自身（无控制台、自己的进程组、离开 NarraFork 所在的 Job，NarraFork 所在 Job 带 kill-on-close 时也不跟着被杀），输出追加进日志、输入为 NUL，打印 `{"pid","breakaway"}` 后立即退出；所在 Job 不允许脱离（`ERROR_ACCESS_DENIED`）就不脱离地启动，`breakaway: false`，NarraFork 记一条警告（执行器会随那个 Job 结束）。supervisor 等 launcher 退出（15 秒超时）取 pid，`hasExited` 用 `process.kill(pid, 0)` 判断。原地升级（`executor.reexec`）Windows 不支持，`upgradeIfStale` 报 unsupported，程序保持到执行器退出（第四期）；在那之前新 NarraFork 要的特性它没有时，`localExecutorEndpointWithin` 返回 null，工作走原路径。
 - 各平台一样启用（没有按平台的开关）：Windows 上本地终端开在执行器的 ConPTY 会话里、后台命令跑在它的 exec 会话里（Git Bash、PowerShell；只剩 cmd.exe 可用时仍直接启动），命令行与环境和直连路径相同（NarraFork 算好 argv 与完整环境，见[执行后端](../agent/execution.md)）。NarraFork 退出时按 Job 结束子进程（`windows-child-job.ts:terminateWindowsChildren`），脱离了 Job 的执行器不在其中；没能脱离时它随 NarraFork 的 Job 一起结束，下次再拉起。
 - 掉线 3 秒仍未回来就重新 `ensure()`；10 分钟内最多拉起 3 次，超过报不可用并指向日志。`stop()` 只停止本侧的重连和看护，执行器照跑。
+- 让位（`executor.drain`，特性 `executor.drain.v1`，所有平台上有持久会话的执行器都声明，`cmd/narrafork-executor/main.go`、`internal/session/manager.go:Drain`）：执行器从此拒绝新会话（`session.open` 对新 ID 返回 `ErrDraining`，已持有的 ID 照旧回 `ErrExists`），继续服务已持有的会话，回复持有的会话 ID；所有会话都被释放或退出后过了 `ExitedTTL`（排空期间每分钟清一次）就结束进程，不丢任何还能读到的输出。用于 Windows 上让新程序的执行器接手新工作（Windows 不能原地 exec）；NarraFork 侧的接手尚未实现（第四期）。
 - 原地升级（NarraFork 侧，`LocalExecutorSupervisor.upgradeIfStale`）：复用一个已在运行的执行器后在后台检查——`process.json` 记着它跑的程序文件的 SHA-256（`programSha256`，拉起时写），和本 NarraFork 的程序不同、且对方声明 `executor.reexec.v1` 就调 `executor.reexec`；等它断开（5 秒内没断开就算没执行），等新程序监听后立即重连（不等拨号退避），回来了才把新摘要、`upgradedAt` 写回记录。被拒（例如有会话暂停不了）就原样继续跑；对方不支持（升级功能之前的执行器）就保持原程序直到它退出。只在"已接受 reexec 到重连"这段时间不把断线当成执行器退出（`execInProgress`），检查程序期间的真实断线照常处理，升级没回来也按退出恢复。`ensure()` 只在本 supervisor 自己拨的连接在线时直接返回。
 - 用不用它由 `availability.ts:localExecutorEndpointWithin(features)` 统一判断：设置 `workspace.localExecutor`（默认开；测试预加载关掉，并在每个测试后恢复）、`ensure()` 在 3 秒内就绪、且声明调用方要的特性，才返回端点 ID；否则返回 null，调用方走原路径（终端 dtach/直连，后台命令本进程），更慢的启动在后台继续供以后用。不可用只记一次日志。
 - 启动时 `main.ts` 调 `resumeLocalExecutorIfStarted()`：有 `process.json` 才 `ensure()`，从没拉起过就什么也不做。

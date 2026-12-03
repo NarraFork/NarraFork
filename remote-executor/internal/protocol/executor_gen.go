@@ -4,7 +4,9 @@ package protocol
 
 const (
 	FeatureExecutorReexecV1 = "executor.reexec.v1"
+	FeatureExecutorDrainV1  = "executor.drain.v1"
 	MethodExecutorReexec    = "executor.reexec"
+	MethodExecutorDrain     = "executor.drain"
 )
 
 // ExecutorReexecParams: Replaces the executor's program in place. The reply comes before the exec; the connection then closes and the new program listens on the same socket.
@@ -13,4 +15,10 @@ type ExecutorReexecParams struct {
 	Program string `json:"program"`
 	// Its SHA-256 in hex; the file must match it.
 	Sha256 string `json:"sha256"`
+}
+
+// ExecutorDrainResult: The executor refuses new sessions from now on (session.open fails) and exits once it holds none. Idempotent.
+type ExecutorDrainResult struct {
+	// Ids of the sessions the executor still holds, running or exited and not yet released. It exits once this would be empty.
+	Sessions []string `json:"sessions"`
 }
