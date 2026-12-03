@@ -48,7 +48,7 @@ keywords:
   - handoff
   - NARRAFORK_EXECUTOR_HANDOFF
 status: draft
-verified_at: 2f55df0b326aa4c72c6fb7a187ee7484f6d1a51c
+verified_at: e0b54e122c951a247abf17c5d3b6bd186181996e
 ---
 # 本地执行器
 
