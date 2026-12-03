@@ -26,6 +26,7 @@ import {
 	LocalExecutorSupervisor,
 	localExecutorPaths,
 	type ProcessRecord,
+	processAlive,
 	readProcessRecord,
 } from "../supervisor";
 
@@ -54,7 +55,10 @@ afterAll(async () => {
 			// gone
 		}
 	}
-	await rm(root, { recursive: true, force: true });
+	// Windows cannot delete files (or a working directory) a process still holds,
+	// and a terminated process lets go of them only once it is gone.
+	for (const pid of started) for (let i = 0; i < 100 && processAlive(pid); i++) await Bun.sleep(50);
+	await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 async function processRecord(): Promise<ProcessRecord> {
