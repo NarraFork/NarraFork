@@ -205,76 +205,86 @@ export async function persistSubagentAlias(
 			...currentTraits.filter((trait) => !trait.startsWith(SUBAGENT_ALIAS_TRAIT_PREFIX)),
 			`${SUBAGENT_ALIAS_TRAIT_PREFIX}${alias}`,
 		];
-		db.transaction((tx) => {
-			const current = tx
-				.select({
-					parentNarratorId: narrators.parentNarratorId,
-					traits: narrators.traits,
-					title: narrators.title,
-				})
-				.from(narrators)
-				.where(eq(narrators.id, subagentId))
-				.get();
-			if (
-				!current ||
-				current.parentNarratorId !== row.parentNarratorId ||
-				JSON.stringify(current.traits) !== JSON.stringify(row.traits)
-			)
-				throw new RuntimeReadConflictError();
-			if (
-				aliasTakenInTransaction(tx, narrators, backgroundTasks, parentNarratorId, subagentId, alias)
-			)
-				throw new RuntimeReadConflictError();
-			if (expected) {
-				let currentAlias: string | undefined = getPersistedSubagentAliases(current.traits)[0];
-				if (!currentAlias) {
-					const task = tx
-						.select({
-							type: backgroundTasks.type,
-							parentNarratorId: backgroundTasks.parentNarratorId,
-							subagentNarratorId: backgroundTasks.subagentNarratorId,
-							alias: backgroundTasks.alias,
-						})
-						.from(backgroundTasks)
-						.where(eq(backgroundTasks.id, subagentId))
-						.limit(1)
-						.get();
-					if (
-						task?.type === "agent" &&
-						task.parentNarratorId === parentNarratorId &&
-						(task.subagentNarratorId ?? subagentId) === subagentId
-					)
-						currentAlias = task.alias || undefined;
-				}
-				if (currentAlias !== expected.alias) throw new RuntimeReadConflictError();
-			}
-			const updatedAt = new Date().toISOString();
-			tx.update(narrators)
-				.set({
-					traits: nextTraits,
-					aliasSelector: alias,
-					titleSlug: storedTitleSlug(current.title),
-					updatedAt,
-				})
-				.where(eq(narrators.id, subagentId))
-				.run();
-			// The name printed at restore is the narrator alias. TeamStatus get_task
-			// looks up the owned agent task by that same string, so the task row
-			// changes in this write.
-			tx.update(backgroundTasks)
-				.set({ alias, updatedAt })
-				.where(
-					and(
-						eq(backgroundTasks.parentNarratorId, parentNarratorId),
-						eq(backgroundTasks.type, "agent"),
-						or(
-							eq(backgroundTasks.subagentNarratorId, subagentId),
-							eq(backgroundTasks.id, subagentId),
-						),
-					),
+		db.transaction(
+			(tx) => {
+				const current = tx
+					.select({
+						parentNarratorId: narrators.parentNarratorId,
+						traits: narrators.traits,
+						title: narrators.title,
+					})
+					.from(narrators)
+					.where(eq(narrators.id, subagentId))
+					.get();
+				if (
+					!current ||
+					current.parentNarratorId !== row.parentNarratorId ||
+					JSON.stringify(current.traits) !== JSON.stringify(row.traits)
 				)
-				.run();
-		});
+					throw new RuntimeReadConflictError();
+				if (
+					aliasTakenInTransaction(
+						tx,
+						narrators,
+						backgroundTasks,
+						parentNarratorId,
+						subagentId,
+						alias,
+					)
+				)
+					throw new RuntimeReadConflictError();
+				if (expected) {
+					let currentAlias: string | undefined = getPersistedSubagentAliases(current.traits)[0];
+					if (!currentAlias) {
+						const task = tx
+							.select({
+								type: backgroundTasks.type,
+								parentNarratorId: backgroundTasks.parentNarratorId,
+								subagentNarratorId: backgroundTasks.subagentNarratorId,
+								alias: backgroundTasks.alias,
+							})
+							.from(backgroundTasks)
+							.where(eq(backgroundTasks.id, subagentId))
+							.limit(1)
+							.get();
+						if (
+							task?.type === "agent" &&
+							task.parentNarratorId === parentNarratorId &&
+							(task.subagentNarratorId ?? subagentId) === subagentId
+						)
+							currentAlias = task.alias || undefined;
+					}
+					if (currentAlias !== expected.alias) throw new RuntimeReadConflictError();
+				}
+				const updatedAt = new Date().toISOString();
+				tx.update(narrators)
+					.set({
+						traits: nextTraits,
+						aliasSelector: alias,
+						titleSlug: storedTitleSlug(current.title),
+						updatedAt,
+					})
+					.where(eq(narrators.id, subagentId))
+					.run();
+				// The name printed at restore is the narrator alias. TeamStatus get_task
+				// looks up the owned agent task by that same string, so the task row
+				// changes in this write.
+				tx.update(backgroundTasks)
+					.set({ alias, updatedAt })
+					.where(
+						and(
+							eq(backgroundTasks.parentNarratorId, parentNarratorId),
+							eq(backgroundTasks.type, "agent"),
+							or(
+								eq(backgroundTasks.subagentNarratorId, subagentId),
+								eq(backgroundTasks.id, subagentId),
+							),
+						),
+					)
+					.run();
+			},
+			{ behavior: "immediate" },
+		); // reads then writes: deferred fails on a worker's commit
 	});
 }
 
