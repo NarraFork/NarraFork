@@ -58,7 +58,27 @@ afterAll(async () => {
 	// Windows cannot delete files (or a working directory) a process still holds,
 	// and a terminated process lets go of them only once it is gone.
 	for (const pid of started) for (let i = 0; i < 100 && processAlive(pid); i++) await Bun.sleep(50);
-	await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+	for (let attempt = 1; ; attempt++) {
+		try {
+			await rm(root, { recursive: true, force: true });
+			return;
+		} catch (error) {
+			if (attempt >= 50) {
+				// Say what still holds it: an executor this test did not stop?
+				const alive = started.map((pid) => `${pid}:${processAlive(pid) ? "alive" : "gone"}`);
+				const tasks = windows
+					? Bun.spawnSync([
+							"tasklist",
+							"/FI",
+							"IMAGENAME eq narrafork-executor.exe",
+							"/V",
+						]).stdout.toString()
+					: "";
+				throw new Error(`${String(error)}; started ${alive.join(" ")}\n${tasks}`);
+			}
+			await Bun.sleep(100);
+		}
+	}
 });
 
 async function processRecord(): Promise<ProcessRecord> {
