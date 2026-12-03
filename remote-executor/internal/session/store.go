@@ -155,11 +155,14 @@ func listSegments(dir string) ([]segment, error) {
 		if _, err := fmt.Sscanf(name, "seg-%d.log", &first); err != nil || first < 0 {
 			continue
 		}
-		info, err := e.Info()
+		// Stat the file itself: on Windows the directory entry's size lags behind
+		// a segment that is still open for writing.
+		path := filepath.Join(dir, name)
+		info, err := os.Stat(path)
 		if err != nil {
 			return nil, err
 		}
-		segs = append(segs, segment{first: first, path: filepath.Join(dir, name), size: info.Size()})
+		segs = append(segs, segment{first: first, path: path, size: info.Size()})
 	}
 	sort.Slice(segs, func(i, j int) bool { return segs[i].first < segs[j].first })
 	return segs, nil

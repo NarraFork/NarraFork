@@ -21,7 +21,30 @@ func newStoreManager(t *testing.T, dir string, limits Limits) *Manager {
 	if err := m.UseStore(st); err != nil {
 		t.Fatal(err)
 	}
+	// Before the temporary directory is removed: Windows cannot delete files that
+	// are still open (the lock, a running session's segment).
+	t.Cleanup(func() { stopAndRelease(m, st) })
 	return m
+}
+
+// stopAndRelease stops m's sessions, waits for their records to be closed
+// (bounded), and releases the store.
+func stopAndRelease(m *Manager, st *DiskStore) {
+	m.Shutdown()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		running := false
+		for _, info := range m.List() {
+			if info.State == "running" {
+				running = true
+			}
+		}
+		if !running {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	_ = st.Close()
 }
 
 // exitProcess stands for the executor process holding m ending: the operating
