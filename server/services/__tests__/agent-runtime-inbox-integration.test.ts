@@ -52,7 +52,9 @@ mock.module("../../lib/agent", () => ({
 const inbox = await import("../agent-runtime/inbox");
 const { activeNarrators } = await import("../narrator-session-state");
 const { tryClaimExecution, getExecutionOwner } = await import("../agent-runtime/ownership");
-const { createAgentMessageDelivery } = await import("../agent-message-delivery");
+const { createAgentMessageDelivery, agentMessageDeliveryBody } = await import(
+	"../agent-message-delivery"
+);
 const { pushParentInboundMessage } = await import("../parent-inbound-queue");
 const { drainPendingInjections, projectPendingInjection } = await import(
 	"../parent-injection-queue"
@@ -400,16 +402,37 @@ test("an eligible queue wake starts the session's ordinary run; the Send changes
 		})
 		.where(eq(narrators.id, "child"))
 		.run();
-	await inbox.enqueueInboxAgent(value, value.text, { createdBy: null, userId: null });
+	const accepted = await inbox.enqueueInboxAgent(value, value.text, {
+		createdBy: null,
+		userId: null,
+	});
 	const runs = await observeRunStarts();
 	try {
 		expect(await inbox.wakeInboxIfEligible("child")).toBe(true);
-		// The message is already in history; the run starts with no new relationships
-		// and does not execute as the sender.
+		// Starting the run does not consume anything; its first real drain adopts the receipt.
+		// The run starts with no new relationships and does not execute as the sender.
 		expect(runs.calls).toHaveLength(1);
 		expect(runs.calls[0]).toMatchObject({ narratorId: "child", text: "" });
 		expect(runs.calls[0].binding).toBeUndefined();
 		expect(runs.calls[0].principal).toBeNull();
+		expect(runs.calls[0].inboxWake).toBe(true);
+		expect(state(accepted.delivery.id)?.state).toBe("queued");
+		const owner = required(tryClaimExecution("child", "run"));
+		try {
+			expect(
+				await session.drainAndPersistPendingInjections(required(activeNarrators.get("child"))),
+			).toContain("queued followup");
+		} finally {
+			owner.release();
+		}
+		expect(state(accepted.delivery.id)?.state).toBe("materialized");
+		expect(
+			childMessages().find((message) => message.id === value.recipientMessageId)?.contentJson[0],
+		).toMatchObject({
+			type: "system_injection",
+			source: "subagent_message",
+			body: agentMessageDeliveryBody(value),
+		});
 		expect(
 			childMessages().some((message) => message.contentText?.includes("queued followup")),
 		).toBe(true);

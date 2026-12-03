@@ -25,6 +25,8 @@ export interface RunResult {
 export interface RunControl {
 	checkpointStop?: import("./checkpoint-stop").CheckpointStop;
 	readonly startedAt: number;
+	/** An inbox-triggered start must adopt new input before its first model request. Not persisted. */
+	inboxWake?: boolean;
 	/** Release the initial launch's recovery target once the live loop takes over. */
 	releasePreparingTarget?: () => void;
 	/** The final persisted registration; the run never reconstructs its merge rules. */

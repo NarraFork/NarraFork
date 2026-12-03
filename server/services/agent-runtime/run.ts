@@ -63,6 +63,8 @@ export interface StartNarratorRunRequest {
 	scheduledTaskId?: string;
 	/** Restored from the exact mixed-answer turn on host-controlled replay. */
 	crossRecallRestricted?: boolean;
+	/** Only queued inbox input authorizes this start; old history alone must not invoke the model. */
+	inboxWake?: boolean;
 	/** Host-driven wake of the same session, not a new human turn. */
 	preserveScheduledOrigin?: boolean;
 	/** Host-owned classification of genuinely new human input, never a replay. */
@@ -209,6 +211,7 @@ export async function startNarratorRun(req: StartNarratorRunRequest): Promise<Ru
 		void terminal.catch(() => {});
 		const run: RunControl = {
 			startedAt: Date.now(),
+			inboxWake: req.inboxWake,
 			cancel: new AbortController(),
 			timedOut: false,
 			terminal,

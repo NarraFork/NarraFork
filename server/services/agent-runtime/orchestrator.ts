@@ -857,6 +857,8 @@ export async function runAgentLoopUnlocked(
 
 	let historyPreparation: ModelHistoryPreparation | undefined;
 	let historyPreparationStarted = false;
+	// Check the first actual inbox consumption once, not each pre-model history rebuild.
+	let requireInboxInput = run?.inboxWake === true;
 	// Outline tasks this session set in progress stay its own while it runs (renewed at run start,
 	// at each pass and tool boundary, and on a timer through long tool calls).
 	let outlineLeases: OutlineLeaseKeeper | undefined;
@@ -949,7 +951,14 @@ export async function runAgentLoopUnlocked(
 			// (old context is already in the summary injected via system prompt).
 			// Materialize queued receipts before building history. They then enter this
 			// request exactly once through normal history adoption (including subagents).
-			if (!active.abortController.signal.aborted) await drainAndPersistPendingInjections(active);
+			if (!active.abortController.signal.aborted) {
+				const inboxInput = await drainAndPersistPendingInjections(active);
+				if (requireInboxInput) {
+					requireInboxInput = false;
+					// The last queued receipt may have been discarded after the wake probe.
+					if (!inboxInput) break;
+				}
+			}
 
 			historyPreparation?.finish();
 			historyPreparation = new ModelHistoryPreparation({

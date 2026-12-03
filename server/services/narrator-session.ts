@@ -5973,6 +5973,7 @@ export async function startParentInboundContinuationIfPossible(
 		runAgentLoop(active, "", undefined, {
 			principal: principal.userId,
 			initiatedBy: "system",
+			inboxWake: true,
 			admissionSignal: options.signal,
 		})
 			.catch(async (err) => {

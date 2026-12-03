@@ -42,8 +42,8 @@ mock.module("../../lib/agent", () => ({
 }));
 const { narratorService } = await import("../narrator-service");
 const { deliverInjection } = await import("../narrator-injection");
-// The model boundary of an idle wake: a Send to an idle session starts its ordinary run.
-// Record the start; the message itself is already materialized in the session's history.
+// Record only admission of an idle wake; no receipt is consumed until the real first-pass
+// drain below. The model itself is not executed in these delivery-contract fixtures.
 const runModule = { ...(await import("../agent-runtime/run")) };
 const runStarts: Array<{ narratorId: string; text: string }> = [];
 mock.module("../agent-runtime/run", () => ({
@@ -62,7 +62,10 @@ mock.module("../agent-runtime/run", () => ({
 	},
 }));
 const { sendSubagentMessageDetailed } = await import("../agent-communication");
-const { drainInjectionsIntoHistory } = await import("../narrator-session");
+const { drainInjectionsIntoHistory, drainAndPersistPendingInjections } = await import(
+	"../narrator-session"
+);
+const { activeNarrators } = await import("../narrator-session-state");
 const { buildRuntimeHistory } = await import("../agent-runtime/history");
 const {
 	clearBufferedMessages,
@@ -214,6 +217,19 @@ function consumedAt(messageId: string | undefined, narratorId = "child") {
 				.get(narratorId, messageId ?? "") as { value: number | null } | null
 		)?.value ?? null
 	);
+}
+
+/** Simulate the admitted loop's first drain, not a side effect of the wake probe. */
+async function firstInboxPass(narratorId = "child") {
+	const active = activeNarrators.get(narratorId);
+	if (!active) throw new Error("The wake did not prepare its own session");
+	const owner = tryClaimExecution(narratorId, "run");
+	if (!owner) throw new Error("The first pass must own its execution");
+	try {
+		return await drainAndPersistPendingInjections(active);
+	} finally {
+		owner.release();
+	}
 }
 
 /**
@@ -910,11 +926,21 @@ describe("Send exact delivery receipts", () => {
 			.run(JSON.stringify({ userId: null }));
 		const result = await send();
 		expect(result.targets[0].status).toBe("started");
-		// The run starts with no new input: the message is already in the session's history.
+		const messageId = result.targets[0].deliveryMessageId;
+		if (!messageId) throw new Error("A started Send must preserve its receiving message ID");
+		// Admission is not consumption: the actual loop adopts the accepted envelope.
 		expect(runStarts).toEqual([{ narratorId: "child", text: "" }]);
-		expect(row(result.targets[0].deliveryMessageId)?.content_text).toBe(
-			"[Message from the parent narrator]\nsame words",
-		);
+		expect(activeNarrators.get("child")?._currentUserId).toBeNull();
+		const pending = await agentQueued();
+		expect(pending).toHaveLength(1);
+		expect(pending[0].delivery.recipientMessageId).toBe(messageId);
+		expect(row(messageId)).toBeNull();
+		expect(await firstInboxPass()).toBe("[Message from the parent narrator]\nsame words");
+		const expectedBody = agentMessageDeliveryBody(pending[0].delivery);
+		if (expectedBody.kind !== "messages") throw new Error("Expected a complete message envelope");
+		expect(messageContent(messageId)[0].body).toEqual(expectedBody);
+		expect(consumedAt(messageId)).toBeNull();
+		expect(row(messageId)?.content_text).toBe("[Message from the parent narrator]\nsame words");
 		expect(await getBufferedMessages("child")).toHaveLength(0);
 	});
 
@@ -927,6 +953,9 @@ describe("Send exact delivery receipts", () => {
 		const result = await send();
 		expect(result.targets[0].status).toBe("started");
 		expect(runStarts).toHaveLength(1);
+		expect(await agentQueued()).toHaveLength(1);
+		expect(activeNarrators.get("child")?._currentUserId).toBe("fixture-principal");
+		expect(await firstInboxPass()).toContain("same words");
 		expect(await agentQueued()).toHaveLength(0);
 		const human = await narratorService.persistSubagentUserMessage(
 			"child",

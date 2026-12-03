@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { agentReferenceHref } from "@shared/agent-reference";
 import { type ComposerDocument, composerDocumentText } from "@shared/composer-document";
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { historyStrings, requestInput, rowsAsHistory } from "../../../tests/fixtures/model-input";
 import { cleanDb, readTestMessageContent } from "../../../tests/setup";
 import {
@@ -95,6 +95,7 @@ const {
 	startParentInboundContinuationIfPossible,
 	closeNarrator,
 	clearBufferedMessageSoftStopIfIdle,
+	drainNarratorSessionTails,
 	ensureNarrator,
 	interruptNarrator,
 	hasPendingBufferedWork,
@@ -105,7 +106,7 @@ const { enqueueBufferedMessage, removeBufferedMessage, updateBufferedMessageMode
 	"../narrator-buffer"
 );
 const { narratorService } = await import("../narrator-service");
-const { wakeInboxIfEligible } = await import("../agent-runtime/inbox");
+const { discardPendingAgentMessage, wakeInboxIfEligible } = await import("../agent-runtime/inbox");
 const { compactLocks, pendingPermissions } = await import("../narrator-session-state");
 const { createAgentMessageDelivery } = await import("../agent-message-delivery");
 const { getExecutionOwner, getRunControl, tryClaimExecution } = await import(
@@ -1114,6 +1115,70 @@ for (const plan of [false, true]) {
 		});
 	}
 }
+
+test("discarding the last inbox message after the wake probe ends idle without requesting the model against old history", async () => {
+	const narratorId = "mailbox-discard-after-wake-probe";
+	seedNarrator(narratorId);
+	await acceptUserMessage(narratorId, "existing conversation before the discarded report");
+	await waitForIdle(narratorId);
+	providerCalls.length = 0;
+	await ensureNarrator(narratorId, "en");
+	enqueueDelegatedReport(narratorId, "send");
+	const entered = Promise.withResolvers<void>();
+	const proceed = Promise.withResolvers<void>();
+	const original = narratorService.updateStatus.bind(narratorService);
+	let held = false;
+	const status = spyOn(narratorService, "updateStatus").mockImplementation(async (...args) => {
+		const result = await original(...args);
+		// This write follows the positive queue probe, but precedes the run's real inbox drain.
+		if (args[0] === narratorId && args[1] === "working" && !held) {
+			held = true;
+			entered.resolve();
+			await proceed.promise;
+		}
+		return result;
+	});
+	const wake = startParentInboundContinuationIfPossible(narratorId);
+	try {
+		await entered.promise;
+		const receipt = db
+			.select()
+			.from(narratorBufferedMessages)
+			.where(
+				and(
+					eq(narratorBufferedMessages.narratorId, narratorId),
+					eq(narratorBufferedMessages.kind, "agent_message"),
+				),
+			)
+			.get();
+		if (!receipt) throw new Error("Missing report receipt at the post-probe boundary");
+		expect(receipt.state).toBe("queued");
+		expect(await discardPendingAgentMessage(narratorId, receipt.id, "Discarded by user")).toBe(
+			true,
+		);
+		proceed.resolve();
+		expect(await wake).toEqual({ started: true });
+		await drainNarratorSessionTails({ deadlineAt: Date.now() + 3_000 });
+		expect(providerCalls).toEqual([]);
+		expect(getExecutionOwner(narratorId)).toBeUndefined();
+		const row = db.select().from(narrators).where(eq(narrators.id, narratorId)).get();
+		expect(row).toMatchObject({ status: "idle", errorMessage: null });
+		expect(row?.substatus).not.toContain("error");
+		expect(
+			db
+				.select()
+				.from(narratorBufferedMessages)
+				.where(eq(narratorBufferedMessages.id, receipt.id))
+				.get()?.state,
+		).toBe("cancelled");
+	} finally {
+		proceed.resolve();
+		await wake;
+		await drainNarratorSessionTails({ deadlineAt: Date.now() + 3_000 });
+		status.mockRestore();
+		closeNarrator(narratorId);
+	}
+});
 
 test("Stop before inbound wake admission keeps unread guidance queued for an explicit resume", async () => {
 	const narratorId = "mailbox-stop-before-wake-admission";
