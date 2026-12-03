@@ -4,7 +4,7 @@
  */
 import { logger } from "../logger";
 import { settings } from "../settings";
-import { LOCAL_EXECUTOR_ENDPOINT_ID, localExecutorEnabledOnPlatform } from "./endpoint";
+import { LOCAL_EXECUTOR_ENDPOINT_ID } from "./endpoint";
 
 /** How long new work waits for the local executor before taking its other path. */
 export const LOCAL_EXECUTOR_WAIT_MS = 3_000;
