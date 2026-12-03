@@ -73,7 +73,7 @@ describe("upsertLoadedMessage preserves subagent file evidence", () => {
 		{ _subagentActivity: { subagentNarratorId: "child", model: null, latestToolCalls: [] } },
 	])("retains the aggregate in both carriers when a projection omits it: %j", (extra) => {
 		const previous = toolMessage("m1", "running", { _subagentActivity: activity });
-		const result = upsertLoadedMessage([previous], toolMessage("m1", "running", extra), false);
+		const result = upsertLoadedMessage([previous], toolMessage("m1", "running", extra));
 		for (const next of activities(result.messages[0]))
 			expect(next?.fileChanges).toEqual(fileChanges);
 		expect(activities(previous)).toEqual([activity, activity]);
@@ -85,7 +85,6 @@ describe("upsertLoadedMessage preserves subagent file evidence", () => {
 			const result = upsertLoadedMessage(
 				[previous],
 				toolMessage("m1", "running", { _subagentActivity: nextActivity }),
-				false,
 			);
 			expect(activities(result.messages[0])).toEqual([nextActivity, nextActivity]);
 		}
@@ -97,7 +96,6 @@ describe("upsertLoadedMessage preserves subagent file evidence", () => {
 		const result = upsertLoadedMessage(
 			[previous],
 			toolMessage("m1", "running", { _subagentActivity: nextActivity }),
-			false,
 		);
 		for (const next of activities(result.messages[0])) {
 			expect(next?.subagentNarratorId).toBe("new-child");
@@ -115,7 +113,6 @@ describe("upsertLoadedMessage preserves subagent file evidence", () => {
 		const result = upsertLoadedMessage(
 			[previous],
 			toolMessage("m1", "initializing", { executionAttempt: 2, ...extra }),
-			false,
 		);
 		for (const next of activities(result.messages[0])) expect(next?.fileChanges).toBeUndefined();
 	});
@@ -127,17 +124,12 @@ describe("upsertLoadedMessage preserves subagent file evidence", () => {
 			executionAttempt: 1,
 			_subagentActivity: activity,
 		});
-		const sparse = upsertLoadedMessage(
-			[previous],
-			toolMessage("m1", "running", sparseExtra),
-			false,
-		);
+		const sparse = upsertLoadedMessage([previous], toolMessage("m1", "running", sparseExtra));
 		for (const summary of activities(sparse.messages[0]))
 			expect(summary?.fileChanges).toEqual(fileChanges);
 		const retry = upsertLoadedMessage(
 			sparse.messages,
 			toolMessage("m1", "initializing", { executionAttempt: 2 }),
-			false,
 		);
 		for (const summary of activities(retry.messages[0])) expect(summary).toBeUndefined();
 	});
@@ -149,7 +141,7 @@ describe("upsertLoadedMessage preserves subagent file evidence", () => {
 			},
 			[{ type: "text", text: "edited" }],
 		);
-		const result = upsertLoadedMessage([previous], incoming, false);
+		const result = upsertLoadedMessage([previous], incoming);
 		expect(messageBody(result.messages[0])).toEqual(messageBody(incoming));
 	});
 });
@@ -163,7 +155,7 @@ describe("upsertLoadedMessage preserves live tool lifecycle", () => {
 		const stale = toolMessage("m1", "running", {
 			inputJson: { file_path: "trace-shimmer.css" },
 		});
-		const result = upsertLoadedMessage([previous], stale, false);
+		const result = upsertLoadedMessage([previous], stale);
 		expect(result.changed).toBe(true);
 		const msg = result.messages[0] as unknown as MessageWithBody<{
 			id?: string;
@@ -180,7 +172,7 @@ describe("upsertLoadedMessage preserves live tool lifecycle", () => {
 	it("still applies a forward completion over running", () => {
 		const previous = toolMessage("m1", "running", { startedAt: 10 });
 		const next = toolMessage("m1", "success", { durationMs: 4, completedAt: 20 });
-		const result = upsertLoadedMessage([previous], next, false);
+		const result = upsertLoadedMessage([previous], next);
 		const msg = result.messages[0] as {
 			toolCalls: Array<{ status?: string; startedAt?: number; durationMs?: number }>;
 		};
@@ -200,7 +192,7 @@ describe("upsertLoadedMessage preserves live tool lifecycle", () => {
 			},
 			[{ type: "text", text: "hello" }],
 		) satisfies AppendCandidate;
-		const result = upsertLoadedMessage([previous], sparse, false);
+		const result = upsertLoadedMessage([previous], sparse);
 		const msg = result.messages[0] as { toolCalls: Array<{ status?: string }> };
 		expect(msg.toolCalls[0]?.status).toBe("success");
 	});

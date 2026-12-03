@@ -950,7 +950,7 @@ export function usePretextDocument(
 	}, [coordinator]);
 	const appendMessage = useCallback(
 		(message: TreeMessage) =>
-			coordinator?.appendMessage(message, options.isSubagent === true, () => {
+			coordinator?.appendMessage(message, () => {
 				const view = resolvePretextDocumentView(viewRef.current, options.getCurrentView);
 				return {
 					scrollTop: view.scrollTop,
@@ -958,14 +958,14 @@ export function usePretextDocument(
 					viewportHeight: view.viewportHeight,
 				};
 			}) ?? false,
-		[coordinator, options.getCurrentView, options.isSubagent],
+		[coordinator, options.getCurrentView],
 	);
 	// Same live-view contract as appendMessage: the anchor is captured from the
 	// CURRENT scroll position at insert time, so a scroll in flight cannot desync
 	// it from the correction that follows.
 	const upsertMessage = useCallback(
 		(message: TreeMessage) =>
-			coordinator?.upsertMessage(message, options.isSubagent === true, () => {
+			coordinator?.upsertMessage(message, () => {
 				const view = resolvePretextDocumentView(viewRef.current, options.getCurrentView);
 				return {
 					scrollTop: view.scrollTop,
@@ -973,7 +973,7 @@ export function usePretextDocument(
 					viewportHeight: view.viewportHeight,
 				};
 			}) ?? false,
-		[coordinator, options.getCurrentView, options.isSubagent],
+		[coordinator, options.getCurrentView],
 	);
 	const refreshAskInPassing = useCallback(
 		() =>

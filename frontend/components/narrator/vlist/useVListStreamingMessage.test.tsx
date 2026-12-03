@@ -70,7 +70,7 @@ async function withStream(
 		animationText: () => string;
 		showOnlyKeys: (keys: readonly string[] | null) => Promise<void>;
 		coordinator: PretextLayoutCoordinator;
-		switchNarrator: (id: string, subagent?: boolean) => Promise<void>;
+		switchNarrator: (id: string) => Promise<void>;
 		live: () => TreeMessage | null;
 	}) => Promise<void>,
 	{
@@ -159,7 +159,6 @@ async function withStream(
 	document.body.appendChild(container);
 	const root = createRoot(container);
 	let narratorId = "handoff-n";
-	let isSubagent = false;
 	let visibleKeys: ReadonlySet<string> | null = null;
 	let latestLive: TreeMessage | null = null;
 	function Harness() {
@@ -172,7 +171,6 @@ async function withStream(
 		);
 		const streaming = useVListStreamingMessage(narratorId, {
 			enabled: true,
-			isSubagent,
 			committedMessages: committed,
 			...(persistedToolLive ? { onPersistedToolLive } : {}),
 		});
@@ -184,10 +182,10 @@ async function withStream(
 			narratorId,
 			{
 				onMessageUpdated: (value) => {
-					coordinator.upsertMessage(value, false, VIEW);
+					coordinator.upsertMessage(value, VIEW);
 				},
 				onMessage: (data) => {
-					if (data.message) coordinator.upsertMessage(data.message as TreeMessage, false, VIEW);
+					if (data.message) coordinator.upsertMessage(data.message as TreeMessage, VIEW);
 				},
 			},
 			undefined,
@@ -250,10 +248,9 @@ async function withStream(
 					root.render(<Harness />);
 				});
 			},
-			switchNarrator: async (id, subagent = false) => {
+			switchNarrator: async (id) => {
 				await act(async () => {
 					narratorId = id;
-					isSubagent = subagent;
 					mountEpoch = ++nextMountEpoch;
 					coordinator.reset();
 					await coordinator.load(
@@ -769,17 +766,23 @@ describe("real streaming hook / local WS / coordinator / DOM handoff", () => {
 
 	it("ignores child and persisted tools in snapshots but restores tools on their own page", async () => {
 		await withStream(async (h) => {
-			const chunk = {
+			const { parentToolUseId: _parent, ...ownChunk } = {
 				toolUseId: "child-write",
 				toolName: "Write",
 				inputCharsTotal: 0,
 				parentToolUseId: "agent",
 			};
+			const chunk = { ...ownChunk, parentToolUseId: "agent" };
 			await h.frame({ type: "streaming_snapshot", streamingBlocks: [], toolChunks: [chunk] });
 			await h.raf();
 			expect(h.live()).toBeNull();
-			await h.switchNarrator("child", true);
+			// The subagent's own snapshot holds its tools untagged. A tagged chunk there is
+			// a nested subagent's (it launched one itself) and stays on that card.
+			await h.switchNarrator("child");
 			await h.frame({ type: "streaming_snapshot", streamingBlocks: [], toolChunks: [chunk] });
+			await h.raf();
+			expect(h.live()).toBeNull();
+			await h.frame({ type: "streaming_snapshot", streamingBlocks: [], toolChunks: [ownChunk] });
 			await h.raf();
 			expect(h.live()?.toolCalls?.some((call) => call.toolUseId === chunk.toolUseId)).toBe(true);
 			await h.commit([tool(chunk.toolUseId)]);
@@ -1098,19 +1101,31 @@ describe("real streaming hook / local WS / coordinator / DOM handoff", () => {
 			await h.delta(content("text", "t", "AFTER", 1, 0));
 			await h.raf();
 			expect(h.text()).toContain("AFTER");
-			await h.switchNarrator("other", true);
+			await h.switchNarrator("other");
+			await h.raf();
+			expect(h.live()).toBeNull();
+			// On a subagent page too, a tagged delta is a nested subagent's: only the
+			// untagged self copy belongs to this transcript.
+			await h.frame({
+				type: "stream_event",
+				event: {
+					type: "content_block_delta",
+					subagentToolUseId: "nested",
+					delta: { type: "text_delta", id: "nested-b", revision: 1, textOffset: 0, text: "NESTED" },
+				},
+			});
 			await h.raf();
 			expect(h.live()).toBeNull();
 			await h.frame({
 				type: "stream_event",
 				event: {
 					type: "content_block_delta",
-					subagentToolUseId: "child",
 					delta: { type: "text_delta", id: "child-b", revision: 1, textOffset: 0, text: "CHILD" },
 				},
 			});
 			await h.raf();
 			expect(h.text()).toContain("CHILD");
+			expect(h.text()).not.toContain("NESTED");
 			await h.frame({ type: "narrator_error", error: "failed" });
 			await h.raf();
 			expect(h.live()).toBeNull();

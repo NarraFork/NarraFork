@@ -1283,7 +1283,7 @@ describe("PretextLayoutCoordinator — scrollTopSmoothFollow stamping", () => {
 	it("stamps an appended tail message", async () => {
 		const coordinator = new PretextLayoutCoordinator();
 		await coordinator.load("n1", buildOptions, { fetchPage: async () => page() });
-		const appended = coordinator.appendMessage(message(2, "three"), false, pinnedView);
+		const appended = coordinator.appendMessage(message(2, "three"), pinnedView);
 		expect(appended).toBe(true);
 		const snap = coordinator.getSnapshot();
 		expect(snap.scrollTopAnchorKind).toBe("bottom");

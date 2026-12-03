@@ -94,7 +94,7 @@ describe("appendMessage — no refetch, one row measured", () => {
 		const { coordinator, state, count } = await loaded();
 		expect(state.fetches).toBe(1);
 		for (let seq = count; seq < count + 4; seq++) {
-			expect(coordinator.appendMessage(message(seq), false, atBottom)).toBe(true);
+			expect(coordinator.appendMessage(message(seq), atBottom)).toBe(true);
 		}
 		// The whole point: a turn's messages land with zero extra round trips.
 		expect(state.fetches).toBe(1);
@@ -108,7 +108,7 @@ describe("appendMessage — no refetch, one row measured", () => {
 		measureCache.resetStats();
 		const appended = 4;
 		for (let seq = count; seq < count + appended; seq++) {
-			coordinator.appendMessage(message(seq), false, atBottom);
+			coordinator.appendMessage(message(seq), atBottom);
 		}
 		// The invariant is that an append is O(new rows), not O(window). Committed rows
 		// are served from cache on every rebuild.
@@ -123,13 +123,13 @@ describe("appendMessage — no refetch, one row measured", () => {
 
 	it("keeps the loaded messageVersion (the cache generation) fixed", async () => {
 		const { coordinator, count } = await loaded();
-		coordinator.appendMessage(message(count), false, atBottom);
+		coordinator.appendMessage(message(count), atBottom);
 		expect(coordinator.getSnapshot().input?.messageVersion).toBe(7);
 	});
 
 	it("works while the reader is scrolled up (no deferral, no yank to the tail)", async () => {
 		const { coordinator, count } = await loaded();
-		expect(coordinator.appendMessage(message(count), false, scrolledUp)).toBe(true);
+		expect(coordinator.appendMessage(message(count), scrolledUp)).toBe(true);
 		const snapshot = coordinator.getSnapshot();
 		// The message IS in the document (the reload path would have withheld it), and
 		// the reader stays where they were reading.
@@ -147,7 +147,7 @@ describe("appendMessage — no refetch, one row measured", () => {
 		const view = () => ({ scrollTop: live, pinnedToBottom: false, viewportHeight: 600 });
 		const corrections: number[] = [];
 		for (let seq = count; seq < count + 5; seq++) {
-			coordinator.appendMessage(message(seq), false, view);
+			coordinator.appendMessage(message(seq), view);
 			const corrected = coordinator.getSnapshot().scrollTop;
 			if (corrected != null) live = corrected;
 			corrections.push(live);
@@ -169,8 +169,8 @@ describe("upsertMessage — canonical id + seq idempotency", () => {
 			deliveryState: "queued",
 		} as unknown as TreeMessage;
 		const claimed = { ...queued, deliveryState: "claimed" } as unknown as TreeMessage;
-		expect(coordinator.upsertMessage(queued, false, atBottom)).toBe(true);
-		expect(coordinator.upsertMessage(claimed, false, atBottom)).toBe(true);
+		expect(coordinator.upsertMessage(queued, atBottom)).toBe(true);
+		expect(coordinator.upsertMessage(claimed, atBottom)).toBe(true);
 		const rows = coordinator.getSnapshot().input?.messages ?? [];
 		expect(rows.filter((row) => row.id === queued.id)).toHaveLength(1);
 		expect(rows.find((row) => row.id === queued.id)?.deliveryState).toBe("claimed");
@@ -179,8 +179,8 @@ describe("upsertMessage — canonical id + seq idempotency", () => {
 	it("replays the same canonical event without a second row", async () => {
 		const { coordinator, count } = await loaded();
 		const next = message(count);
-		expect(coordinator.upsertMessage(next, false, atBottom)).toBe(true);
-		expect(coordinator.upsertMessage({ ...next }, false, atBottom)).toBe(true);
+		expect(coordinator.upsertMessage(next, atBottom)).toBe(true);
+		expect(coordinator.upsertMessage({ ...next }, atBottom)).toBe(true);
 		expect(
 			coordinator.getSnapshot().input?.messages.filter((row) => row.id === next.id),
 		).toHaveLength(1);
@@ -190,10 +190,10 @@ describe("upsertMessage — canonical id + seq idempotency", () => {
 describe("appendMessage — what falls back to a reload", () => {
 	it("refuses a duplicate and a mid-window insert, but appends a tail compact marker", async () => {
 		const { coordinator, count } = await loaded();
-		coordinator.appendMessage(message(count), false, atBottom);
+		coordinator.appendMessage(message(count), atBottom);
 		// Returning false is the caller's signal to reload instead.
-		expect(coordinator.appendMessage(message(count), false, atBottom)).toBe(false);
-		expect(coordinator.appendMessage(message(5), false, atBottom)).toBe(false);
+		expect(coordinator.appendMessage(message(count), atBottom)).toBe(false);
+		expect(coordinator.appendMessage(message(5), atBottom)).toBe(false);
 		// A structural marker that still restructures the document keeps the reload.
 		const askMarker = rowWithElements(
 			{
@@ -202,7 +202,7 @@ describe("appendMessage — what falls back to a reload", () => {
 			},
 			[{ type: "ask_in_passing" }],
 		) as unknown as TreeMessage;
-		expect(coordinator.appendMessage(askMarker, false, atBottom)).toBe(false);
+		expect(coordinator.appendMessage(askMarker, atBottom)).toBe(false);
 	});
 
 	it("appends a tail compact marker in place — deferring it was the reported bug", async () => {
@@ -216,26 +216,28 @@ describe("appendMessage — what falls back to a reload", () => {
 		) as unknown as TreeMessage;
 		// Its "history before me is compacted away" meaning belongs to the server's
 		// NEXT load; a reader's already-loaded window simply gains the marker row.
-		expect(coordinator.appendMessage(compactMarker, false, atBottom)).toBe(true);
+		expect(coordinator.appendMessage(compactMarker, atBottom)).toBe(true);
 		expect(state.fetches).toBe(1);
 		expect(coordinator.getSnapshot().input?.messages.some((m) => m.id === compactMarker.id)).toBe(
 			true,
 		);
 	});
 
-	it("refuses a child message on a parent page but accepts it on a subagent page", async () => {
+	it("refuses a child message on every page, a subagent's own included", async () => {
+		// A subagent page receives its own rows with the pointer stripped, so a tagged
+		// row there is a NESTED subagent's and must not land in its transcript.
 		const { coordinator, count } = await loaded();
 		const child = {
 			...message(count),
 			parentToolUseId: "tool-1",
 		} as unknown as TreeMessage;
-		expect(coordinator.appendMessage(child, false, atBottom)).toBe(false);
-		expect(coordinator.appendMessage(child, true, atBottom)).toBe(true);
+		expect(coordinator.appendMessage(child, atBottom)).toBe(false);
+		expect(coordinator.appendMessage(message(count), atBottom)).toBe(true);
 	});
 
 	it("refuses to append before the document is loaded", async () => {
 		const { PretextLayoutCoordinator } = await import("./pretext-layout-coordinator");
 		const coordinator = new PretextLayoutCoordinator();
-		expect(coordinator.appendMessage(message(0), false, atBottom)).toBe(false);
+		expect(coordinator.appendMessage(message(0), atBottom)).toBe(false);
 	});
 });

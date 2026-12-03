@@ -174,7 +174,7 @@ describe("KaTeX loads for math that arrives on a synchronous path", () => {
 		const coordinator = await mathFreeCoordinator(mod);
 		expect(mod.isKatexReady()).toBe(false);
 
-		coordinator.appendMessage(mathMessage("m2", 2, DISPLAY_MD), false);
+		coordinator.appendMessage(mathMessage("m2", 2, DISPLAY_MD));
 		await settle();
 
 		expect(mod.isKatexReady()).toBe(true);
