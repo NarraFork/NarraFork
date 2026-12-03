@@ -5,6 +5,7 @@
  * Needs Go, so it is not a `*.test.ts` file: the remote-executor workflow runs it
  * explicitly with
  *   bun test ./server/services/__tests__/terminal-local-executor.integration.ts
+ * on Linux and on its Windows runners (Git Bash on ConPTY there).
  */
 import { afterAll, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";

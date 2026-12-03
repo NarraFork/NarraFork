@@ -228,6 +228,14 @@ jobs:
         if: runner.os == 'Windows'
         working-directory: .
         run: bun test ./server/lib/local-executor/__tests__/supervisor.integration.ts
+      - name: Run local terminals in the local executor end to end
+        if: runner.os == 'Windows'
+        working-directory: .
+        run: bun test ./server/services/__tests__/terminal-local-executor.integration.ts
+      - name: Run local background Bash in the local executor end to end
+        if: runner.os == 'Windows'
+        working-directory: .
+        run: bun test ./server/services/__tests__/background-bash-local-executor.integration.ts
       # This explicit remote peer is separate from the fresh Host, which forbids helper bootstrap.
       - name: Build controlled remote editor fixture
         working-directory: .
