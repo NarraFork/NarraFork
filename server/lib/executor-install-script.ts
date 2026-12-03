@@ -500,37 +500,62 @@ const SYSTEMD_USER_BUS_TEST = "systemctl --user show-environment >/dev/null 2>&1
  */
 const SUPERVISOR_STATE_SUBDIR = "run";
 const SUPERVISOR_CTL_NAME = "narrafork-executor-ctl";
+const LAUNCHD_LABEL = "com.narrafork.executor";
 
 /**
- * Shell function `upgrade_in_place PID`: upgrade a running Linux executor
- * without ending its sessions. `$BINARY` must already hold the new program.
+ * Shell functions `upgrade_in_place PID` (and its probe): upgrade a running
+ * executor without ending its sessions. `$BINARY` must already hold the new
+ * program.
  *
  * SIGUSR2 makes the executor exec the program now installed at its own path,
  * handing its sessions over (the pid stays). That re-reads the config and the
  * device key too, so a re-run installer's rotated key applies the same way a
  * restart would apply it.
  *
- * Success is read from `/proc/PID/exe`, not assumed: install(1) gave the new
- * program a new inode, so the running image shows the old one as deleted until
- * the exec lands. Anything else returns 1 and the caller restarts as before:
- * the process already runs the file (nothing would show the exec), it ended (an
+ * Success is read from the process, not assumed: install(1) gave the new
+ * program a new inode, so the running image is still the old file until the
+ * exec lands. Linux shows it in `/proc/PID/exe`; macOS has no /proc, so there
+ * the inodes of the process's text files (lsof) must include the installed
+ * file's. Anything else returns 1 and the caller restarts as before: the
+ * process already runs the file (nothing would show the exec), it ended (an
  * executor before 0.9.9 terminates on SIGUSR2, and is restarted anyway), or it
  * declined (it logs why: shell disabled, records not on disk, a program that
  * cannot take over its sessions).
  */
-function upgradeInPlaceFunction(sudo: string): string[] {
+function upgradeInPlaceFunction(sudo: string, os: "linux" | "darwin"): string[] {
+	const probe =
+		os === "linux"
+			? [
+					`  _exe=$(${sudo}readlink "/proc/$1/exe" 2>/dev/null) || return 2`,
+					'  _want=$(readlink -f "$BINARY" 2>/dev/null) || _want="$BINARY"',
+					'  if [ "$_exe" = "$_want" ]; then return 0; fi',
+					"  return 1",
+				]
+			: [
+					'  _want=$(stat -f %i "$BINARY" 2>/dev/null) || return 2',
+					`  _inodes=$(${sudo}lsof -a -p "$1" -d txt -Fi 2>/dev/null | sed -n 's/^i//p' | tr '\\n' ' ')`,
+					'  [ -n "$_inodes" ] || return 2',
+					'  case " $_inodes" in *" $_want "*) return 0 ;; esac',
+					"  return 1",
+				];
 	return [
+		"# 0: pid $1 runs the program installed at $BINARY; 1: another; 2: it is gone.",
+		"runs_installed_program() {",
+		...probe,
+		"}",
 		"upgrade_in_place() {",
 		"  case \"$1\" in ''|0|*[!0-9]*) return 1 ;; esac",
-		'  _want=$(readlink -f "$BINARY" 2>/dev/null) || _want="$BINARY"',
-		`  _exe=$(${sudo}readlink "/proc/$1/exe" 2>/dev/null) || return 1`,
-		'  [ "$_exe" != "$_want" ] || return 1',
+		"  _state=0",
+		'  runs_installed_program "$1" || _state=$?',
+		'  [ "$_state" -eq 1 ] || return 1',
 		`  ${sudo}kill -USR2 "$1" 2>/dev/null || return 1`,
 		"  _i=0",
 		'  while [ "$_i" -lt 15 ]; do',
 		"    sleep 1",
-		`    _exe=$(${sudo}readlink "/proc/$1/exe" 2>/dev/null) || return 1`,
-		'    if [ "$_exe" = "$_want" ]; then return 0; fi',
+		"    _state=0",
+		'    runs_installed_program "$1" || _state=$?',
+		'    if [ "$_state" -eq 0 ]; then return 0; fi',
+		'    if [ "$_state" -eq 2 ]; then return 1; fi',
 		"    _i=$((_i + 1))",
 		"  done",
 		"  return 1",
@@ -680,7 +705,7 @@ function supervisorControlScript(input: ResolvedInput): string[] {
 		"}",
 		"",
 		"# See the installer: SIGUSR2 execs the new program in place, sessions kept.",
-		...upgradeInPlaceFunction(""),
+		...upgradeInPlaceFunction("", "linux"),
 		"",
 		"# Internal subcommand: the restart loop. Started detached by `start`.",
 		"supervise() {",
@@ -1074,6 +1099,28 @@ function upgradeOrRestart(systemctl: string, sudo: string, serviceName: string):
 	];
 }
 
+/**
+ * launchd counterpart of `upgradeOrRestart`: upgrade in place when the plist is
+ * unchanged (its arguments and environment are all launchd applies at start),
+ * reload the job otherwise. `launchctl list LABEL` prints `"PID" = N;` only
+ * while the job runs.
+ */
+function launchdUpgradeOrReload(sudo: string): string[] {
+	return [
+		...upgradeInPlaceFunction(sudo, "darwin"),
+		'EXECUTOR_PID=""',
+		'if [ "$(cat "$PLIST")" = "$PLIST_BEFORE" ]; then',
+		`  EXECUTOR_PID=$(${sudo}launchctl list ${LAUNCHD_LABEL} 2>/dev/null | sed -n 's/^[[:space:]]*"PID" = \\([0-9][0-9]*\\);$/\\1/p')`,
+		"fi",
+		'if upgrade_in_place "$EXECUTOR_PID"; then',
+		'  echo "Upgraded the running executor in place; its sessions keep running."',
+		"else",
+		`  ${sudo}launchctl unload "$PLIST" 2>/dev/null || true`,
+		`  ${sudo}launchctl load -w "$PLIST"`,
+		"fi",
+	];
+}
+
 function buildUnixScript(input: ResolvedInput): string {
 	const info = getExecutorPlatformInfo(input.platform);
 	const q = shellSingleQuote;
@@ -1180,7 +1227,7 @@ function buildUnixScript(input: ResolvedInput): string {
 	 * script into a heredoc body.
 	 */
 	const serviceSetup = [
-		...upgradeInPlaceFunction(sudo),
+		...upgradeInPlaceFunction(sudo, "linux"),
 		"",
 		`if ${SYSTEMD_RUNNING_TEST}${system ? "" : ` && ${SYSTEMD_USER_BUS_TEST}`}; then`,
 		...systemdSetup,
@@ -1194,6 +1241,7 @@ function buildUnixScript(input: ResolvedInput): string {
 			? [
 					`PLIST=/Library/LaunchDaemons/com.narrafork.executor.plist`,
 					`echo "Installing launchd daemon at $PLIST"`,
+					'PLIST_BEFORE=$(cat "$PLIST" 2>/dev/null || true)',
 					`${sudo}tee "$PLIST" >/dev/null <<PLISTEOF`,
 					'<?xml version="1.0" encoding="UTF-8"?>',
 					'<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
@@ -1213,13 +1261,13 @@ function buildUnixScript(input: ResolvedInput): string {
 					"</dict>",
 					"</plist>",
 					"PLISTEOF",
-					`${sudo}launchctl unload "$PLIST" 2>/dev/null || true`,
-					`${sudo}launchctl load -w "$PLIST"`,
+					...launchdUpgradeOrReload(sudo),
 				]
 			: [
 					`PLIST="$HOME/Library/LaunchAgents/com.narrafork.executor.plist"`,
 					`mkdir -p "$HOME/Library/LaunchAgents"`,
 					`echo "Installing launchd agent at $PLIST"`,
+					'PLIST_BEFORE=$(cat "$PLIST" 2>/dev/null || true)',
 					`cat > "$PLIST" <<PLISTEOF`,
 					'<?xml version="1.0" encoding="UTF-8"?>',
 					'<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
@@ -1239,8 +1287,7 @@ function buildUnixScript(input: ResolvedInput): string {
 					"</dict>",
 					"</plist>",
 					"PLISTEOF",
-					`launchctl unload "$PLIST" 2>/dev/null || true`,
-					`launchctl load -w "$PLIST"`,
+					...launchdUpgradeOrReload(""),
 				];
 
 	return [
