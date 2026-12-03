@@ -86,9 +86,8 @@ export async function prepareNarratorArchive(narrator: {
 	runtimeRegistrationJson?: unknown;
 }) {
 	const { closeNarrator, isNarratorActive } = await import("./narrator-session");
-	const { controlRun, stopSubagentHelpers } = await import("./agent-runtime/run");
+	const { controlRun } = await import("./agent-runtime/run");
 	let interrupted = await controlRun(narrator.id, { kind: "cancel", reason: "Retired" });
-	await stopSubagentHelpers(narrator.id, "Parent subagent archived");
 	if (isNarratorActive(narrator.id)) {
 		closeNarrator(narrator.id);
 		interrupted = true;

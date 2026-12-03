@@ -1,7 +1,7 @@
 /** One independent execution per narrator. A tool origin is history, not a result destination. */
-import { readQuery, readQueryFirst } from "@server/db/worker-read";
+import { readQueryFirst } from "@server/db/worker-read";
 import type { MediaRef } from "@shared/media-attachments";
-import { and, asc, eq, gt, inArray } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { db } from "../../db";
 import { narrators } from "../../db/schema";
 import { diagnosticsFromError } from "../../lib/agent/error-diagnostics";
@@ -10,11 +10,7 @@ import { eventBus } from "../../lib/event-bus";
 import { logger } from "../../lib/logger";
 import { getSubagentType, parseSubstatus } from "../../lib/narrator-utils";
 import type { Locale } from "../../lib/prompt-i18n";
-import {
-	controllerOf,
-	executionPrincipalOf,
-	RUNTIME_SOURCE_COLUMNS,
-} from "../../lib/runtime-source";
+import { executionPrincipalOf, RUNTIME_SOURCE_COLUMNS } from "../../lib/runtime-source";
 import { withSqlTraceSpan } from "../../lib/sql-trace";
 import type { ImageRef } from "../../lib/uploads";
 import {
@@ -607,12 +603,7 @@ async function finishRun(id: string, run: RunControl, outcome: RunOutcome): Prom
 		timedOut,
 		terminalStatus: outcome.terminalStatus,
 	};
-	const stopped = runStopsHelpers({ cancelled, timedOut });
-	if (stopped)
-		await stopSubagentHelpers(
-			id,
-			timedOut ? "Parent subagent timed out" : "Parent subagent stopped",
-		);
+	const stopped = cancelled || timedOut;
 	await settleStatus(id, result, {
 		historyPlacement: run.historyPlacement,
 		expectedLogicalRunId: run.logicalRunId,
@@ -696,76 +687,4 @@ export async function controlRun(narratorId: string, action: RunControlAction): 
 	run?.cancel.abort(reason);
 	active?.abortController.abort(reason);
 	return true;
-}
-
-/**
- * Whether a finished run takes the subagent's helpers with it: only when the run itself
- * was explicitly cancelled (for example a controller's Stop) or ran out of time.
- *
- * Deliberately NOT on the loop's own "interrupted" outcome: the loop also reports that
- * when it merely breaks to handle queued input (a queued /new or /goal with more input
- * behind it) or when a planned update pauses it for resumption — cancelling helpers
- * there would kill work nobody stopped, including runs update recovery resumes. A
- * person's stop goes through `interruptNarrator`, which stops the helpers itself.
- *
- * Nor on an error: an errored subagent is resumable, and its helpers remain independent.
- */
-export function runStopsHelpers(run: { cancelled: boolean; timedOut: boolean }): boolean {
-	return run.cancelled || run.timedOut;
-}
-
-/** Helpers one stop reaches; a subagent rarely runs more than a few at once. */
-const HELPER_STOP_LIMIT = 100;
-
-/** Only a stopped subagent takes its own explicitly controlled helpers with it. */
-export async function stopSubagentHelpers(
-	narratorId: string,
-	reason: string,
-	options: { assertAuthorized?: () => void } = {},
-): Promise<number> {
-	try {
-		const owner = await readQueryFirst(
-			db
-				.select({ type: narrators.type })
-				.from(narrators)
-				.where(eq(narrators.id, narratorId))
-				.limit(1),
-			{ executionPolicy: "worker-required", maxRows: 1 },
-		);
-		if (owner?.type !== "subagent") return 0;
-		let stopped = 0;
-		let after = "";
-		for (;;) {
-			const helpers = await readQuery(
-				db
-					.select({ id: narrators.id, runtimeRegistrationJson: narrators.runtimeRegistrationJson })
-					.from(narrators)
-					.where(
-						and(
-							eq(narrators.parentNarratorId, narratorId),
-							inArray(narrators.status, ["working", "waiting"]),
-							gt(narrators.id, after),
-						),
-					)
-					.orderBy(asc(narrators.id))
-					.limit(HELPER_STOP_LIMIT),
-				{ executionPolicy: "worker-required", maxRows: HELPER_STOP_LIMIT },
-			);
-			for (const helper of helpers) {
-				const grant = controllerOf(helper);
-				if (grant?.narratorId !== narratorId || !grant.actions.includes("stop")) continue;
-				options.assertAuthorized?.();
-				if (await controlRun(helper.id, { kind: "cancel", reason })) stopped++;
-			}
-			if (helpers.length < HELPER_STOP_LIMIT) return stopped;
-			after = helpers[helpers.length - 1].id;
-		}
-	} catch (error) {
-		if (options.assertAuthorized) throw error;
-		logger.warn("Failed to stop a stopped subagent's helpers", {
-			narratorId,
-			error: String(error),
-		});
-		return 0;
-	}
 }

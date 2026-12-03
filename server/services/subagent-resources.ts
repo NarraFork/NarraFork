@@ -7,7 +7,7 @@
  * - **A run ends** with no pending work: the browser sessions open
  *   at that moment are closed. Pending work is a helper still working or waiting, or input
  *   already queued for it (a Send that will start its next run). A run that was stopped or
- *   timed out closes them despite its helpers (they are being stopped too). Never while the
+ *   timed out closes only its own tabs, even if independent helpers remain live. Never while the
  *   subagent is already busy again: a newer run owns it, its status is working or waiting, or
  *   one of its launches is opening (re-checked synchronously right before closing). Terminals
  *   stay: a dev server or REPL a worker started is meant to outlive one turn, and the subagent
