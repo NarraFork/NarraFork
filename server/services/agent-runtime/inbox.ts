@@ -659,6 +659,75 @@ export async function hasWakeEligibleInboxWork(
 	));
 }
 
+type QuestionAnswerWake = {
+	messageId: string | null;
+	executionPrincipal?: import("../narrator-question-service").QuestionExecutionPrincipal;
+};
+
+/** Passive entries cannot wake, but must not hide a later provenance-checked answer. */
+async function findQuestionAnswerWake(
+	narratorId: string,
+	head: RuntimeMailboxRow | undefined,
+	options: InboxReadOptions,
+): Promise<QuestionAnswerWake | undefined> {
+	if (!head) return;
+	const metadata = inboxMetadata<{
+		questionAnswer?: { executionPrincipal?: QuestionAnswerWake["executionPrincipal"] };
+		isBroadcast?: boolean | number;
+		eventKind?: string;
+	}>(head);
+	if (metadata.questionAnswer)
+		return {
+			messageId: head.recipientMessageId,
+			executionPrincipal: metadata.questionAnswer.executionPrincipal,
+		};
+	const passive =
+		(head.kind === "agent_message" &&
+			(metadata.isBroadcast === true || metadata.isBroadcast === 1)) ||
+		(head.kind === "task_notice" &&
+			(metadata.eventKind === "started" || metadata.eventKind === "cancelled"));
+	if (!passive) return;
+	const limit = MAILBOX_LIMITS.agentPending + MAILBOX_LIMITS.noticePending + 1;
+	const port = getRuntimeQueuePort();
+	const prefix = port
+		? await port.mailbox.readWakePrefix(narratorId)
+		: await readQuery(
+				db
+					.select({
+						kind: mailbox.kind,
+						recipientMessageId: mailbox.recipientMessageId,
+						questionAnswerJson: sql<
+							string | null
+						>`CASE WHEN ${mailbox.kind} = 'task_notice' THEN json_extract(${mailbox.metadataJson}, '$.questionAnswer') ELSE NULL END`,
+						passive:
+							sql<boolean>`((${mailbox.kind} = 'agent_message' AND COALESCE(json_extract(${mailbox.metadataJson}, '$.isBroadcast'), 0) = 1) OR (${mailbox.kind} = 'task_notice' AND json_extract(${mailbox.metadataJson}, '$.eventKind') IN ('started', 'cancelled')))`.mapWith(
+								Boolean,
+							),
+					})
+					.from(mailbox)
+					.where(and(eq(mailbox.narratorId, narratorId), eq(mailbox.state, "queued")))
+					.orderBy(
+						desc(mailbox.priority),
+						sql`CASE WHEN ${mailbox.kind} = 'user_input' THEN ${mailbox.seq} ELSE ${mailbox.arrivalSeq} END`,
+						asc(mailbox.arrivalSeq),
+					)
+					.limit(limit),
+				{ ...options, executionPolicy: "worker-required", maxRows: limit },
+			);
+	for (const row of prefix) {
+		// This is selection only. The ordinary consumer will still claim the same global head.
+		if (row.kind === "user_input") return;
+		if (row.questionAnswerJson) {
+			const answer = JSON.parse(row.questionAnswerJson) as {
+				executionPrincipal?: QuestionAnswerWake["executionPrincipal"];
+			} | null;
+			if (answer)
+				return { messageId: row.recipientMessageId, executionPrincipal: answer.executionPrincipal };
+		}
+		if (!row.passive) return;
+	}
+}
+
 /**
  * The eligible-head projection the claim predicate sees, widened to the dialect-neutral
  * row. The SQLite `EligibleMailboxHead` narrows `kind` to an enum union; both adapters'
@@ -1583,21 +1652,12 @@ export function wakeInboxIfEligible(
 		const stopped =
 			"lastStopReason" in row ? blockingStopReason(row.lastStopReason as string | null) : null;
 		if (!hasExplicitUserInput && stopped && !options.resumeStopped?.includes(stopped)) return false;
-		if (
-			!hasExplicitUserInput &&
-			pendingHead &&
-			inboxMetadata<{
-				questionAnswer?: {
-					executionPrincipal?: import("../narrator-question-service").QuestionExecutionPrincipal;
-				};
-			}>(pendingHead).questionAnswer
-		) {
-			const answer = inboxMetadata<{
-				questionAnswer: {
-					executionPrincipal?: import("../narrator-question-service").QuestionExecutionPrincipal;
-				};
-			}>(pendingHead).questionAnswer;
-			if (!answer.executionPrincipal || !pendingHead.recipientMessageId) return false;
+		const answer = !hasExplicitUserInput
+			? await findQuestionAnswerWake(narratorId, pendingHead, readOptions())
+			: undefined;
+		if (!canProbe()) return false;
+		if (answer) {
+			if (!answer.executionPrincipal || !answer.messageId) return false;
 			const { startInjectionContinuationIfPossible } = await import("../narrator-session");
 			if (!canProbe()) return false;
 			return (
@@ -1606,7 +1666,7 @@ export function wakeInboxIfEligible(
 					locale,
 					false,
 					answer.executionPrincipal,
-					pendingHead.recipientMessageId,
+					answer.messageId,
 				)
 			).started;
 		}

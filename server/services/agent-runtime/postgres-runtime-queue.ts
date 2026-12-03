@@ -1859,6 +1859,30 @@ export function createPostgresRuntimeQueue(
 				)
 				.limit(limit);
 		},
+		/** Lightweight ordered prefix for wake selection only; never claims or reads bodies. */
+		readWakePrefix(narratorId: string) {
+			pointer(narratorId);
+			return db
+				.select({
+					kind: mailbox.kind,
+					recipientMessageId: mailbox.recipientMessageId,
+					questionAnswerJson: sql<
+						string | null
+					>`CASE WHEN ${mailbox.kind} = 'task_notice' THEN (${mailbox.metadataJson}::jsonb -> 'questionAnswer')::text ELSE NULL END`,
+					passive:
+						sql<boolean>`((${mailbox.kind} = 'agent_message' AND COALESCE(${mailbox.metadataJson}::jsonb -> 'isBroadcast', 'false'::jsonb) IN ('true'::jsonb, '1'::jsonb)) OR (${mailbox.kind} = 'task_notice' AND (${mailbox.metadataJson}::jsonb ->> 'eventKind') IN ('started', 'cancelled')))`.mapWith(
+							Boolean,
+						),
+				})
+				.from(mailbox)
+				.where(and(eq(mailbox.narratorId, narratorId), eq(mailbox.state, "queued")))
+				.orderBy(
+					desc(mailbox.priority),
+					sql`CASE WHEN ${mailbox.kind} = 'user_input' THEN ${mailbox.seq} ELSE ${mailbox.arrivalSeq} END`,
+					asc(mailbox.arrivalSeq),
+				)
+				.limit(L.agentPending + L.noticePending + 1);
+		},
 		/** Existence probe for the wake path; never reads payload columns. */
 		async hasQueuedKind(narratorId: string, kinds: readonly string[]): Promise<boolean> {
 			pointer(narratorId);

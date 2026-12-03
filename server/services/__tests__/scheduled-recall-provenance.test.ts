@@ -11,6 +11,7 @@ import { db, sqlite } from "../../db";
 import {
 	narratorBufferedMessages,
 	narratorMessageRefs,
+	narratorMessages,
 	narratorQuestions,
 	narrators,
 	narratorToolCalls,
@@ -1268,3 +1269,241 @@ test("guidance retry keeps scheduled scope, co-writer guidance questions wake cl
 		unregister();
 	}
 }, 30_000);
+
+test("owner release wakes a verified scheduled answer behind a passive team broadcast without reordering claims", async () => {
+	const userId = "passive-question-owner";
+	const model = "passivequestionfixture:test";
+	const broadcastText = "PASSIVE_TEAM_BROADCAST_BEFORE_ANSWER";
+	const answerText = "EXACT_SCHEDULED_ANSWER_AFTER_BROADCAST";
+	await db
+		.insert(users)
+		.values({ id: userId, username: userId, passwordHash: "test", createdAt: stamp });
+	settings.agent.autoContinuationMode = "off";
+	// Delegates cannot ask new human questions. Exercise the shared inbox with a real
+	// primary question owner and the passive team message of its actual helper.
+	const recipient = await narratorService.create({
+		ownerUserId: userId,
+		visibility: "private",
+		permissionMode: "bypassPermissions",
+		model,
+		cwd: testEnvironment.narraforkHome,
+	});
+	const sender = await narratorService.createSubagent({
+		subagentOriginKind: "standalone",
+		parentNarratorId: recipient.id,
+		subagentType: "general",
+		model,
+		cwd: testEnvironment.narraforkHome,
+		permissionMode: "bypassPermissions",
+	});
+	const task = await scheduledTaskService.create({
+		name: "Passive prefix answer",
+		createdBy: userId,
+		cronExpr: "0 3 * * *",
+		model,
+		prompt: "Ask a question",
+		cwd: testEnvironment.narraforkHome,
+	});
+	const inbox = await import("../agent-runtime/inbox");
+	const { getRunControl, getExecutionOwner } = await import("../agent-runtime/ownership");
+	const questions = await import("../narrator-question-service");
+	const { deliverTeamMessage } = await import("../subagent-team");
+	let phase: "question" | "finishing" | "answer" = "question";
+	let asked = false;
+	let answerCalls = 0;
+	const provider: ProviderAdapter = {
+		formatTools: (tools) => tools.map(({ name }) => ({ name })),
+		buildHistory: rowsAsHistory,
+		injectSystemPrompt(history, prompt) {
+			history.unshift({ role: "system", content: prompt });
+		},
+		async *chat(params) {
+			if (phase === "question" && !asked) {
+				asked = true;
+				yield {
+					toolUses: [
+						{
+							toolUseId: "passive-prefix-question",
+							name: "AskUserQuestion",
+							input: {
+								async: true,
+								context: "Choose the scheduled report",
+								questions: [{ header: "Choice", options: [] }],
+							},
+						},
+					],
+				};
+			} else if (phase === "answer") {
+				answerCalls++;
+				expect(modelInputCount(params, broadcastText)).toBe(1);
+				expect(modelInputCount(params, answerText)).toBe(1);
+				expect(modelInputText(params)).toContain("Use list_conversations (all_narrators: true)");
+				yield { text: "finished passive-prefix answer" };
+			} else yield { text: "finished existing run" };
+		},
+		generate: async () => "",
+		generateWithMeta: async () => ({ text: "" }),
+		generateWithHistory: async () => "",
+	};
+	const unregister = registerExternalProviderResolver({
+		resolve: (prefix) => (prefix === "passivequestionfixture" ? provider : null),
+		listReadiness: () => [],
+	});
+	const atRelease = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const releaseWake = Promise.withResolvers<boolean>();
+	const answerRun =
+		Promise.withResolvers<Awaited<ReturnType<typeof runService.startNarratorRun>>>();
+	const starts: Array<Parameters<typeof runService.startNarratorRun>[0]> = [];
+	const claims: string[] = [];
+	const start = runService.startNarratorRun;
+	const capture = spyOn(runService, "startNarratorRun").mockImplementation(async (req) => {
+		const handle = await start(req);
+		if (req.narratorId === recipient.id) {
+			starts.push(req);
+			if (phase === "answer") answerRun.resolve(handle);
+		}
+		return handle;
+	});
+	const updateStatus = narratorService.updateStatus.bind(narratorService);
+	let held = false;
+	const status = spyOn(narratorService, "updateStatus").mockImplementation(async (...args) => {
+		if (
+			args[0] === recipient.id &&
+			args[1] === "idle" &&
+			phase === "finishing" &&
+			getRunControl(recipient.id)?.finalizing &&
+			!held
+		) {
+			held = true;
+			atRelease.resolve();
+			await release.promise;
+		}
+		return updateStatus(...args);
+	});
+	const wake = inbox.wakeInboxIfEligible;
+	const wakeSpy = spyOn(inbox, "wakeInboxIfEligible").mockImplementation(async (...args) => {
+		const result = await wake(...args);
+		if (args[0] === recipient.id && phase === "answer") releaseWake.resolve(result);
+		return result;
+	});
+	const claim = inbox.claimInboxHead;
+	const claimSpy = spyOn(inbox, "claimInboxHead").mockImplementation(async (...args) => {
+		const row = await claim(...args);
+		if (args[0] === recipient.id && phase === "answer" && row?.recipientMessageId)
+			claims.push(row.recipientMessageId);
+		return row;
+	});
+	try {
+		await narratorService.updateStatus(recipient.id, "working");
+		const questionRun = await runService.startNarratorRun({
+			narratorId: recipient.id,
+			locale: "en",
+			text: "Ask for the scheduled report",
+			principal: userId,
+			scheduledTaskId: task.id,
+			skipModelReselect: true,
+		});
+		expect(await questionRun.completion).toMatchObject({
+			hasError: false,
+			finalText: "finished existing run",
+		});
+		const questionRow = await db.query.narratorQuestions.findFirst({
+			where: eq(narratorQuestions.toolUseId, "passive-prefix-question"),
+			columns: { id: true },
+		});
+		const question = questionRow && (await questions.getAsyncQuestion(questionRow.id));
+		if (!question) throw new Error("Missing real scheduled question");
+		expect(
+			await questions.getAsyncQuestionExecutionPrincipal(question.id, recipient.id),
+		).toMatchObject({ userId, scheduledTaskId: task.id });
+		phase = "finishing";
+		await narratorService.updateStatus(recipient.id, "working");
+		const existingRun = await runService.startNarratorRun({
+			narratorId: recipient.id,
+			locale: "en",
+			text: "Finish the unrelated existing work",
+			principal: userId,
+			freshHumanInput: true,
+			skipModelReselect: true,
+		});
+		await atRelease.promise;
+		// The actual loop has done its final drain; its finalizer still owns execution.
+		expect(getExecutionOwner(recipient.id)).toBeDefined();
+		expect(getRunControl(recipient.id)?.finalizing).toBe(true);
+		await db.insert(narratorMessages).values({
+			id: "passive-prefix-source",
+			narratorId: sender.id,
+			role: "assistant",
+			contentJson: [],
+			createdAt: stamp,
+		});
+		await db.insert(narratorToolCalls).values({
+			id: "passive-prefix-broadcast",
+			narratorId: sender.id,
+			messageId: "passive-prefix-source",
+			toolUseId: "passive-prefix-broadcast-use",
+			toolName: "TeamStatus",
+			executionAttempt: 1,
+			executionIdentityVersion: 1,
+			status: "running",
+			createdAt: stamp,
+		});
+		const broadcastId = await deliverTeamMessage(recipient.id, {
+			fromId: sender.id,
+			fromTitle: "Helper",
+			fromType: "general",
+			fromToolUseId: "passive-prefix-broadcast-use",
+			fromToolCallBinding: { toolCallId: "passive-prefix-broadcast", attempt: 1 },
+			text: broadcastText,
+			timestamp: stamp,
+			isBroadcast: true,
+		});
+		expect(broadcastId).toBeString();
+		if (!broadcastId) throw new Error("The real team broadcast was not admitted");
+		phase = "answer";
+		const answered = await questions.answerAsyncQuestion(question.id, {
+			answers: { [question.questions[0].id]: answerText },
+			userId,
+		});
+		if (!answered.ok || !answered.record.answerMessageId)
+			throw new Error("Missing saved answer receipt");
+		const answerId = answered.record.answerMessageId;
+		expect(starts).toHaveLength(2);
+		expect((await inbox.listInboxRows(recipient.id)).map((row) => row.recipientMessageId)).toEqual([
+			broadcastId,
+			answerId,
+		]);
+		expect(answerCalls).toBe(0);
+		release.resolve();
+		expect(await existingRun.completion).toMatchObject({
+			hasError: false,
+			finalText: "finished existing run",
+		});
+		expect(await releaseWake.promise).toBe(true);
+		const continued = await answerRun.promise;
+		expect(await continued.completion).toMatchObject({
+			hasError: false,
+			finalText: "finished passive-prefix answer",
+		});
+		expect(starts).toHaveLength(3);
+		expect(starts[2]).toMatchObject({ principal: userId, scheduledTaskId: task.id });
+		expect(claims).toEqual([broadcastId, answerId]);
+		expect(answerCalls).toBe(1);
+		expect(
+			(await narratorService.getById(recipient.id)).runtimeRegistrationJson?.run,
+		).toMatchObject({
+			principal: { userId },
+			scheduledTaskId: task.id,
+		});
+	} finally {
+		release.resolve();
+		await getRunControl(recipient.id)?.terminal;
+		status.mockRestore();
+		wakeSpy.mockRestore();
+		claimSpy.mockRestore();
+		capture.mockRestore();
+		session.closeNarrator(recipient.id);
+		unregister();
+	}
+});
