@@ -615,6 +615,165 @@ describe("hosts without a running init system", () => {
 	});
 });
 
+/*
+ * Re-running the install command is how an executor on another machine is
+ * upgraded. On Linux it now keeps running sessions: the new program goes to the
+ * same path and the running executor is signalled to exec it in place.
+ */
+describe("upgrading a running executor in place", () => {
+	const linux = process.platform === "linux";
+
+	function upgradeFunction(script: string): string {
+		const start = script.indexOf("upgrade_in_place() {");
+		const end = script.indexOf("\n}\n", start);
+		expect(start).toBeGreaterThanOrEqual(0);
+		return script.slice(start, end + 2);
+	}
+
+	test("systemd services upgrade in place unless the unit changed or is not running", () => {
+		for (const mode of ["system", "user"] as const) {
+			const { script } = buildExecutorInstallScript(input({ mode }));
+			const systemctl = mode === "system" ? "systemctl" : "systemctl --user";
+			expect(script).toContain('UNIT_BEFORE=$(cat "$SERVICE_PATH" 2>/dev/null || true)');
+			expect(script).toContain(
+				`if [ "$(cat "$SERVICE_PATH")" = "$UNIT_BEFORE" ] && ${systemctl} is-active --quiet narrafork-executor && ! launch_settings_changed; then`,
+			);
+			expect(script).toContain('if upgrade_in_place "$EXECUTOR_PID"; then');
+			// The restart stays as the fallback.
+			expect(script).toContain(
+				`${mode === "system" ? "sudo " : ""}${systemctl} restart narrafork-executor`,
+			);
+			// Defined before either service branch uses it.
+			expect(script.indexOf("upgrade_in_place() {")).toBeLessThan(
+				script.indexOf('upgrade_in_place "$EXECUTOR_PID"'),
+			);
+		}
+	});
+
+	test.if(linux)("drop-ins changed since the process started force the restart", () => {
+		const { script } = buildExecutorInstallScript(input({ mode: "user" }));
+		const start = script.indexOf("launch_settings_changed() {");
+		expect(start).toBeGreaterThanOrEqual(0);
+		const fn = script.slice(start, script.indexOf("\n}\n", start) + 2);
+		expect(script).toContain("&& ! launch_settings_changed; then");
+		// Times are read and parsed in UTC: not every zone's abbreviation parses.
+		expect(fn).toContain("_started=$(LC_ALL=C TZ=UTC0 systemctl --user show");
+		expect(fn).toContain('_since=$(LC_ALL=C TZ=UTC0 date -d "$_started" +%s');
+		const harness = [
+			"set -u",
+			// systemctl as the function sees it: the start time and the drop-ins.
+			'systemctl() { case "$*" in',
+			'  *ExecMainStartTimestamp*) echo "ExecMainStartTimestamp=$STARTED" ;;',
+			'  *DropInPaths*) echo "DropInPaths=$DROPINS" ;;',
+			"esac; }",
+			fn,
+			"DIR=$(mktemp -d)",
+			'mkdir "$DIR/unit.d"',
+			'touch -d "2026-01-01 00:00:00 UTC" "$DIR/unit.d/old.conf" "$DIR/unit.d"',
+			'STARTED="Thu 2026-06-04 00:00:00 UTC"',
+			'DROPINS=""',
+			"launch_settings_changed && echo none=restart || echo none=in-place",
+			'DROPINS="$DIR/unit.d/old.conf"',
+			"launch_settings_changed && echo older=restart || echo older=in-place",
+			'touch "$DIR/unit.d/new.conf"',
+			'DROPINS="$DIR/unit.d/old.conf $DIR/unit.d/new.conf"',
+			"launch_settings_changed && echo newer=restart || echo newer=in-place",
+			// A removed drop-in is gone from the list; its directory still changed.
+			'rm "$DIR/unit.d/new.conf"',
+			'DROPINS="$DIR/unit.d/old.conf"',
+			"launch_settings_changed && echo removed=restart || echo removed=in-place",
+			'STARTED=""',
+			'DROPINS=""',
+			"launch_settings_changed && echo unknown=restart || echo unknown=in-place",
+			'rm -rf "$DIR"',
+		].join("\n");
+		const result = spawnSync("sh", ["-c", harness], { encoding: "utf8", timeout: 30_000 });
+		expect(result.stderr).toBe("");
+		expect(result.stdout.trim().split("\n")).toEqual([
+			"none=in-place",
+			"older=in-place",
+			"newer=restart",
+			"removed=restart",
+			"unknown=restart",
+		]);
+	});
+
+	test("system mode signals and inspects the service account's process through sudo", () => {
+		const fn = upgradeFunction(buildExecutorInstallScript(input({ mode: "system" })).script);
+		expect(fn).toContain('sudo kill -USR2 "$1"');
+		expect(fn).toContain('sudo readlink "/proc/$1/exe"');
+		const user = upgradeFunction(buildExecutorInstallScript(input({ mode: "user" })).script);
+		expect(user).not.toContain("sudo");
+	});
+
+	test("the bundled supervisor upgrades in place unless its own script changed", () => {
+		for (const mode of ["system", "user"] as const) {
+			const { script } = buildExecutorInstallScript(input({ mode }));
+			const sudo = mode === "system" ? "sudo " : "";
+			expect(script).toContain('CTL_BEFORE=$(cat "$CTL_PATH" 2>/dev/null || true)');
+			expect(script).toContain(`  ${sudo}"$CTL_PATH" upgrade`);
+			expect(script).toContain(`  ${sudo}"$CTL_PATH" restart`);
+			// The control script runs as whoever may signal the executor: no sudo inside.
+			const ctl = script.slice(script.indexOf("<<'NFCTLEOF'"), script.indexOf("\nNFCTLEOF\n"));
+			expect(ctl).toContain("  upgrade)");
+			expect(upgradeFunction(ctl)).not.toContain("sudo");
+		}
+	});
+
+	test("macOS keeps restarting through launchd", () => {
+		const { script } = buildExecutorInstallScript(input({ platform: "darwin-arm64" }));
+		expect(script).not.toContain("USR2");
+		expect(script).not.toContain("upgrade_in_place");
+	});
+
+	/*
+	 * The function against real processes. A copy of sh stands in for the
+	 * executor: its USR2 trap execs whatever is installed at $BINARY, as the
+	 * executor does, and a fresh copy at that path is the new inode install(1)
+	 * leaves.
+	 */
+	test.if(linux)("upgrade_in_place succeeds only once the pid runs the new file", () => {
+		const fn = upgradeFunction(buildExecutorInstallScript(input({ mode: "user" })).script);
+		const harness = [
+			"set -u",
+			fn,
+			"DIR=$(mktemp -d)",
+			'BINARY="$DIR/narrafork-executor"',
+			'cp "$(readlink -f /bin/sh)" "$BINARY"',
+			'replace() { cp "$BINARY" "$BINARY.new" && mv -f "$BINARY.new" "$BINARY"; }',
+			// Execs the installed file on USR2, as the executor does.
+			`"$BINARY" -c 'trap "exec \\"$0\\" -c \\"while :; do sleep 0.1; done\\"" USR2; while :; do sleep 0.1; done' "$BINARY" &`,
+			"TAKES=$!",
+			// Ends on USR2, as an executor from before 0.9.9 does.
+			`"$BINARY" -c 'while :; do sleep 0.1; done' &`,
+			"ENDS=$!",
+			// Never replaced: it already runs the installed file.
+			"sleep 0.3",
+			'upgrade_in_place "$TAKES" && echo current=yes || echo current=no',
+			'kill -0 "$TAKES" && echo current-alive=yes',
+			"replace",
+			'upgrade_in_place "$TAKES" && echo takes=yes || echo takes=no',
+			'kill -0 "$TAKES" && echo takes-alive=yes',
+			'upgrade_in_place "$ENDS" && echo ends=yes || echo ends=no',
+			'upgrade_in_place "" && echo empty=yes || echo empty=no',
+			'upgrade_in_place "1x" && echo garbage=yes || echo garbage=no',
+			'kill "$TAKES" "$ENDS" 2>/dev/null',
+			'rm -rf "$DIR"',
+		].join("\n");
+		const result = spawnSync("sh", ["-c", harness], { encoding: "utf8", timeout: 60_000 });
+		expect(result.stderr).toBe("");
+		expect(result.stdout.trim().split("\n")).toEqual([
+			"current=no",
+			"current-alive=yes",
+			"takes=yes",
+			"takes-alive=yes",
+			"ends=no",
+			"empty=no",
+			"garbage=no",
+		]);
+	});
+});
+
 describe("install locations, continued", () => {
 	test("macOS uses launchd rather than systemd", () => {
 		const daemon = buildExecutorInstallScript(

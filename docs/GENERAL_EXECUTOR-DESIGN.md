@@ -224,7 +224,10 @@ NarraFork 侧对应展示：缺口在终端里显示为一行提示（"有 N 字
 2. ✅ 本机执行器在 Windows 上的连接与脱离：执行器监听自己挑的回环端口（`--listen 127.0.0.1:0`），把地址和 pid 写进 `listen.json`（`--listen-file`），NarraFork 读它拨号，仍用 HMAC 握手；经执行器的 `detach` 子命令拉起（无控制台、独立进程组、`CREATE_BREAKAWAY_FROM_JOB` 离开 NarraFork 的 Job，Job 不许脱离时退回不脱离并警告）。supervisor 与程序构建在 Windows 上可用，集成测试在 Windows 原生任务里跑。
 3. ✅ 启用：去掉按平台的开关，Windows 上新的本地终端与后台命令走本机执行器、启动时重连、本地运行时与发布构建都嵌入 Windows 执行器。原地升级 Windows 不支持，执行器保持原程序直到退出（第四期）。
 
-**第四期：升级不中断**——Unix 通过 Unix socket 传递 PTY 主端句柄；Windows 旧版本跑完存量会话后退出。
+**第四期：升级不中断**——Unix 复用第二期的原地 exec；Windows 旧版本跑完存量会话后退出。
+1. ✅ 远端 Linux 设备：升级仍是重跑安装命令，安装脚本把新程序装到原路径后不再直接重启，而是给运行中的执行器发 `SIGUSR2`。执行器启动时记下自己的程序路径，收到信号就按 `executor.reexec` 同样的流程（校验、冻结会话、写 `handoff.json`、execve）换成该路径上现在的程序，pid 与会话都保留；文件没变也照样 exec，让新配置和轮换后的设备密钥生效。会话不能交接（禁用 shell、记录不在盘上、平台不支持）时只记日志、不退出。脚本用 `/proc/<pid>/exe` 确认同一 pid 已经跑着新文件，15 秒内没换成（进程已退出、执行器拒绝、0.9.9 之前的执行器被信号结束）就照旧重启；单元文件或自带 supervisor 的控制脚本有变化、进程启动后改过 drop-in（环境、资源限制只在启动时生效）、服务没在运行时也直接重启。systemd 系统/用户单元与自带 supervisor（`narrafork-executor-ctl upgrade`）都走这条路。信号只有执行器自己的账户或 root 能发，没有新增远程能力。
+2. macOS（launchd）安装仍是卸载再加载，会中断会话。
+3. Windows：旧版本跑完存量会话后退出。
 
 ## 10. 测试
 
