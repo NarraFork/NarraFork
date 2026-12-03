@@ -9,6 +9,8 @@ import {
 	localExecutorArgs,
 	localExecutorCredential,
 	localExecutorPaths,
+	probeLocalExecutorListenFile,
+	readListenRecord,
 	readProcessRecord,
 	type SocketProbe,
 	type SupervisorDeps,
@@ -50,6 +52,9 @@ async function harness(options: {
 	rpc?: (method: string, params: Record<string, unknown>) => Promise<unknown>;
 	waitOffline?: () => Promise<boolean>;
 	launchPrefix?: string[];
+	platform?: NodeJS.Platform;
+	/** Windows: what the started executor writes to listen.json. */
+	listenAddress?: string;
 }) {
 	const paths = localExecutorPaths(join(options.dir ?? (await tempDir()), "executor"));
 	let online = false;
@@ -62,10 +67,15 @@ async function harness(options: {
 		paths,
 		resolveBinary: async () => options.binary ?? READY_BINARY,
 		launchPrefix: async () => options.launchPrefix ?? [],
-		spawnExecutor: (program, args) => {
+		spawnExecutor: async (program, args) => {
 			spawned.push({ program, args });
 			running = !options.childExits;
 			pid += 1;
+			if (options.listenAddress)
+				await writeFile(
+					paths.listenFile,
+					`${JSON.stringify({ address: options.listenAddress, pid })}\n`,
+				);
 			return { pid, hasExited: () => !!options.childExits };
 		},
 		probeSocket: async () => options.probe ?? (running ? "answers" : "absent"),
@@ -85,7 +95,7 @@ async function harness(options: {
 			return options.rpc ? options.rpc(method, params) : {};
 		},
 		fileSha256: async () => options.programSha ?? "a".repeat(64),
-		platform: "linux",
+		platform: options.platform ?? "linux",
 	};
 	const supervisor = new LocalExecutorSupervisor(deps);
 	supervisors.push(supervisor);
@@ -216,12 +226,96 @@ describe("local executor supervisor", () => {
 		expect(h.spawned.length).toBe(1);
 	});
 
-	test("refuses Windows and socket paths that do not fit", async () => {
-		const windows = new LocalExecutorSupervisor({ platform: "win32" });
-		expect((await windows.ensure()).status).toBe("unavailable");
+	test("refuses socket paths that do not fit", async () => {
 		const long = await harness({ dir: `/tmp/${"x".repeat(100)}` });
 		const result = await long.supervisor.ensure();
 		expect(result.status === "unavailable" && result.reason).toContain("longer than 103 bytes");
+	});
+});
+
+describe("local executor supervisor on Windows", () => {
+	test("starts one on a loopback port and dials the address it recorded", async () => {
+		const h = await harness({ platform: "win32", listenAddress: "127.0.0.1:54321" });
+		expect(await h.supervisor.ensure()).toEqual({
+			status: "ready",
+			endpointId: LOCAL_EXECUTOR_ENDPOINT_ID,
+			started: true,
+		});
+		const args = h.spawned[0]?.args ?? [];
+		expect(args.slice(0, 4)).toEqual([
+			"--listen",
+			"127.0.0.1:0",
+			"--listen-file",
+			h.paths.listenFile,
+		]);
+		expect(h.dials).toEqual([
+			{ url: "ws://127.0.0.1:54321/ws/device", tokenHash: expect.any(String) },
+		]);
+	});
+
+	test("reuses the executor listen.json names", async () => {
+		const h = await harness({ platform: "win32", running: true });
+		await mkdir(h.paths.dir, { recursive: true });
+		await writeFile(h.paths.listenFile, JSON.stringify({ address: "127.0.0.1:40000", pid: 7 }));
+		expect(await h.supervisor.ensure()).toMatchObject({ status: "ready", started: false });
+		expect(h.spawned).toEqual([]);
+		expect(h.dials[0]?.url).toBe("ws://127.0.0.1:40000/ws/device");
+	});
+
+	test("an executor that never records its address is reported, not dialed", async () => {
+		const h = await harness({ platform: "win32" });
+		const result = await h.supervisor.ensure();
+		expect(result.status === "unavailable" && result.reason).toContain("did not start listening");
+		expect(h.dials).toEqual([]);
+	});
+});
+
+describe("listen.json", () => {
+	test("is read only for a loopback address and a pid", async () => {
+		const dir = await tempDir();
+		const path = join(dir, "listen.json");
+		await writeFile(path, JSON.stringify({ address: "127.0.0.1:41000", pid: 12 }));
+		expect(await readListenRecord(path)).toEqual({ address: "127.0.0.1:41000", pid: 12 });
+		await writeFile(path, JSON.stringify({ address: "[::1]:41000", pid: 12 }));
+		expect(await readListenRecord(path)).toEqual({ address: "[::1]:41000", pid: 12 });
+		for (const record of [
+			{ address: "10.0.0.5:41000", pid: 12 },
+			{ address: "localhost:41000", pid: 12 },
+			{ address: "127.0.0.1:41000" },
+			"not json",
+		]) {
+			await writeFile(path, typeof record === "string" ? record : JSON.stringify(record));
+			expect(await readListenRecord(path)).toBeNull();
+		}
+		expect(await readListenRecord(join(dir, "absent.json"))).toBeNull();
+	});
+
+	test("answers only while its process runs and something accepts there", async () => {
+		const dir = await tempDir();
+		const path = join(dir, "listen.json");
+		expect(await probeLocalExecutorListenFile(path)).toBe("absent");
+		const server = Bun.listen({
+			hostname: "127.0.0.1",
+			port: 0,
+			socket: { data() {} },
+		});
+		try {
+			const address = `127.0.0.1:${server.port}`;
+			await writeFile(path, JSON.stringify({ address, pid: process.pid }));
+			expect(await probeLocalExecutorListenFile(path)).toBe("answers");
+			// A record whose process has ended: its port may be someone else's now.
+			const ended = Bun.spawn(["true"]);
+			await ended.exited;
+			await writeFile(path, JSON.stringify({ address, pid: ended.pid }));
+			expect(await probeLocalExecutorListenFile(path)).toBe("absent");
+		} finally {
+			server.stop(true);
+		}
+		await writeFile(
+			path,
+			JSON.stringify({ address: `127.0.0.1:${server.port}`, pid: process.pid }),
+		);
+		expect(await probeLocalExecutorListenFile(path)).toBe("absent");
 	});
 });
 

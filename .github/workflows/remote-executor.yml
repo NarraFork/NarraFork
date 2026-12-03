@@ -204,8 +204,15 @@ jobs:
       # Windows the ConPTY/job-object process layer (winproc).
       - name: Run native session tests
         run: go test -count=1 -timeout=5m ./internal/session ./internal/winproc
+      # The local NarraFork's executor on Windows: a loopback listener recorded in
+      # a listen file, and a start that leaves the launcher's job object.
+      - name: Run native local executor launch tests
+        if: runner.os == 'Windows'
+        run: |
+          go test -count=1 -timeout=5m ./internal/transport -run "ListenFile"
+          go test -count=1 -timeout=5m ./cmd/narrafork-executor -run "WindowsDetach"
       - name: Check native Go code
-        run: go vet ./internal/handlers ./internal/rpc ./internal/session ./internal/winproc
+        run: go vet ./internal/handlers ./internal/rpc ./internal/session ./internal/winproc ./internal/transport ./cmd/narrafork-executor
       - name: Set up Bun for native Host persistence tests
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
@@ -216,6 +223,11 @@ jobs:
       - name: Test native executor install scripts
         working-directory: .
         run: bun test --isolate server/lib/__tests__/executor-install-script.test.ts
+      # The supervisor end to end with the executor built from these sources.
+      - name: Run the local executor end to end
+        if: runner.os == 'Windows'
+        working-directory: .
+        run: bun test ./server/lib/local-executor/__tests__/supervisor.integration.ts
       # This explicit remote peer is separate from the fresh Host, which forbids helper bootstrap.
       - name: Build controlled remote editor fixture
         working-directory: .

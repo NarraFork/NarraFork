@@ -683,3 +683,21 @@ func TestUnixListenValidation(t *testing.T) {
 		t.Fatal("unix:7900 must stay a TCP address")
 	}
 }
+
+func TestListenFileValidation(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "listen.json")
+	valid := Config{ListenAddr: "127.0.0.1:0", ListenFile: file, DeviceRef: "d", Token: "t", ServerURL: ""}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("loopback listener with a listen file: %v", err)
+	}
+	for name, cfg := range map[string]Config{
+		"without --listen": {ListenFile: file, ServerURL: "wss://example.test/ws/device", DeviceRef: "d", Token: "t"},
+		"relative path":    {ListenAddr: "127.0.0.1:0", ListenFile: "listen.json", DeviceRef: "d", Token: "t"},
+		"unix listener":    {ListenAddr: "unix:/tmp/x.sock", ListenFile: file, DeviceRef: "d", Token: "t"},
+		"tls listener":     {ListenAddr: "127.0.0.1:0", ListenFile: file, TLSCert: "c", TLSKey: "k", DeviceRef: "d", Token: "t"},
+	} {
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "listen") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

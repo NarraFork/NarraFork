@@ -4,9 +4,11 @@
  * Needs Go, so it is not a `*.test.ts` file: the remote-executor workflow (which
  * has Go) runs it explicitly with
  *   bun test ./server/lib/local-executor/__tests__/supervisor.integration.ts
+ * on Linux and on its Windows runners (loopback transport, detached start).
  */
 import { afterAll, afterEach, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	EXECUTOR_REEXEC_FEATURE,
@@ -27,8 +29,11 @@ import {
 	readProcessRecord,
 } from "../supervisor";
 
+const windows = process.platform === "win32";
+/** Line ends in exec output: PowerShell writes CRLF. */
+const EOL = windows ? "\r\n" : "\n";
 // Short: the socket path must fit in sun_path.
-const root = await mkdtemp("/tmp/nfle-");
+const root = await mkdtemp(windows ? join(tmpdir(), "nfle-") : "/tmp/nfle-");
 const paths = localExecutorPaths(join(root, "x"));
 const resolveBinary = () => resolveLocalExecutorBinary({ cacheDir: join(root, "cache") });
 const started: number[] = [];
@@ -101,7 +106,7 @@ test(
 		);
 		expect((await readFile(paths.token, "utf8")).startsWith("nfl_")).toBe(true);
 
-		expect(await runExec("first", "echo hello")).toBe("hello\n");
+		expect(await runExec("first", "echo hello")).toBe(`hello${EOL}`);
 
 		// A restarted NarraFork: the connection goes away, the executor stays.
 		first.stop();
@@ -146,7 +151,9 @@ function numbered(prefix: string, count: number, eol: string): string {
 	return text;
 }
 
-test(
+// In-place upgrades hand open descriptors to the new image (exec); Windows has no
+// exec, and its upgrades are a later phase.
+test.skipIf(windows)(
 	"a restarted NarraFork with a newer program upgrades the executor in place, keeping its sessions",
 	async () => {
 		const upgradeRoot = join(root, "u");
