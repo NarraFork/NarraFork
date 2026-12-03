@@ -20,6 +20,7 @@ import { eventBus } from "../../lib/event-bus";
 import {
 	LOCAL_EXECUTOR_DEVICE_REF,
 	LOCAL_EXECUTOR_ENDPOINT_ID,
+	LOCAL_EXECUTOR_PREDECESSOR_ENDPOINT_ID,
 } from "../../lib/local-executor/endpoint";
 import {
 	localExecutorCredential,
@@ -30,6 +31,7 @@ import {
 	isDeviceOnline,
 	reconcileDirectDials,
 	sendRpc,
+	setLocalExecutorPredecessorSessions,
 	startDirectDial,
 	startLocalExecutorDial,
 	stopLocalExecutorDial,
@@ -48,6 +50,8 @@ const cleanups: Array<() => Promise<void> | void> = [];
 
 afterEach(async () => {
 	stopLocalExecutorDial();
+	stopLocalExecutorDial(LOCAL_EXECUTOR_PREDECESSOR_ENDPOINT_ID);
+	setLocalExecutorPredecessorSessions([]);
 	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 	await Bun.sleep(10);
 });
@@ -61,6 +65,8 @@ async function startFakeLocalExecutor(options: {
 	deviceRef?: string;
 	/** Prove with a different key than the one the server expects. */
 	proofToken?: string;
+	/** Named in its RPC results, to tell two executors apart. */
+	name?: string;
 }): Promise<FakeExecutor> {
 	const dir = await mkdtemp("/tmp/nfl-test-");
 	const socket = join(dir, "executor.sock");
@@ -115,7 +121,10 @@ async function startFakeLocalExecutor(options: {
 					type: "rpc_result",
 					id: frame.id,
 					ok: true,
-					result: { method: frame.method },
+					result: {
+						method: frame.method,
+						...(options.name ? { by: options.name } : {}),
+					},
 				}),
 			);
 		}
@@ -153,10 +162,13 @@ async function startFakeLocalExecutor(options: {
 	return { url: localExecutorSocketUrl(socket), closed, acknowledged, stop };
 }
 
-function nextStatus(status: "online" | "offline"): Promise<void> {
+function nextStatus(
+	status: "online" | "offline",
+	endpointId = LOCAL_EXECUTOR_ENDPOINT_ID,
+): Promise<void> {
 	return new Promise((resolve) => {
 		const listener = (event: { deviceId: string; status: string }) => {
-			if (event.deviceId !== LOCAL_EXECUTOR_ENDPOINT_ID || event.status !== status) return;
+			if (event.deviceId !== endpointId || event.status !== status) return;
 			eventBus.off("device:status", listener);
 			resolve();
 		};
@@ -228,5 +240,53 @@ describe("local executor connection", () => {
 		startLocalExecutorDial(fake.url, localExecutorCredential(token));
 		expect((await fake.closed).reason).toBe("device identity mismatch");
 		expect(isDeviceOnline(LOCAL_EXECUTOR_ENDPOINT_ID)).toBe(false);
+	});
+});
+
+/*
+Windows upgrades: the previous executor drains beside the new one. Calls about a
+session it holds must reach it, under the one local endpoint id the rows record.
+*/
+describe("the draining predecessor", () => {
+	test("gets the calls about the sessions it holds; everything else goes to the new executor", async () => {
+		initDeviceConnectionService();
+		const token = "nfl_succession-test";
+		const old = await startFakeLocalExecutor({ token, name: "old" });
+		const current = await startFakeLocalExecutor({ token, name: "new" });
+		const both = Promise.all([
+			nextStatus("online", LOCAL_EXECUTOR_PREDECESSOR_ENDPOINT_ID),
+			nextStatus("online"),
+		]);
+		startLocalExecutorDial(
+			old.url,
+			localExecutorCredential(token),
+			LOCAL_EXECUTOR_PREDECESSOR_ENDPOINT_ID,
+		);
+		startLocalExecutorDial(current.url, localExecutorCredential(token));
+		await both;
+		expect(await old.acknowledged).toMatchObject({
+			ok: true,
+			sessionId: LOCAL_EXECUTOR_PREDECESSOR_ENDPOINT_ID,
+		});
+		setLocalExecutorPredecessorSessions(["held"]);
+
+		const by = async (method: "session.info" | "session.list", params: Record<string, unknown>) =>
+			((await sendRpc(LOCAL_EXECUTOR_ENDPOINT_ID, method, params)) as { by: string }).by;
+		expect(await by("session.info", { sessionId: "held" })).toBe("old");
+		expect(await by("session.info", { sessionId: "fresh" })).toBe("new");
+		expect(await by("session.list", {})).toBe("new");
+
+		// Gone without being forgotten: the call fails as offline rather than reaching
+		// the new executor, which would report the session unknown and so lost.
+		const offline = nextStatus("offline", LOCAL_EXECUTOR_PREDECESSOR_ENDPOINT_ID);
+		old.stop();
+		await offline;
+		expect(isDeviceOnline(LOCAL_EXECUTOR_ENDPOINT_ID)).toBe(true);
+		await expect(
+			sendRpc(LOCAL_EXECUTOR_ENDPOINT_ID, "session.info", { sessionId: "held" }),
+		).rejects.toMatchObject({ name: "DeviceOfflineError" });
+
+		setLocalExecutorPredecessorSessions([]);
+		expect(await by("session.info", { sessionId: "held" })).toBe("new");
 	});
 });

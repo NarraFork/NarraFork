@@ -1,14 +1,21 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { eventBus } from "../../event-bus";
 import type { LocalExecutorBinary } from "../binary";
-import { LOCAL_EXECUTOR_DEVICE_REF, LOCAL_EXECUTOR_ENDPOINT_ID } from "../endpoint";
+import {
+	LOCAL_EXECUTOR_DEVICE_REF,
+	LOCAL_EXECUTOR_ENDPOINT_ID,
+	LOCAL_EXECUTOR_PREDECESSOR_ENDPOINT_ID,
+} from "../endpoint";
 import {
 	ensureLocalExecutorToken,
 	LocalExecutorSupervisor,
 	localExecutorArgs,
 	localExecutorCredential,
 	localExecutorPaths,
+	localExecutorSlotPaths,
+	type ProcessRecord,
 	probeLocalExecutorListenFile,
 	readListenRecord,
 	readProcessRecord,
@@ -445,5 +452,240 @@ describe("the process record", () => {
 			"process.json",
 			`process.json.${process.pid}.tmp`,
 		]);
+	});
+});
+
+/*
+Windows cannot replace a running executor's program: a newer one starts in the
+other slot, the old one drains, and calls about the sessions it still holds go
+to it until it exits.
+*/
+describe("succeeding a Windows executor", () => {
+	const OLD_PID = 500;
+	const OLD_SHA = "0".repeat(64);
+	const NEW_SHA = "b".repeat(64);
+
+	/** Executors listening per listen file; the old one runs in slot 0 holding `held`. */
+	async function world(
+		options: {
+			held?: string[];
+			drain?: () => Promise<unknown>;
+			record?: Partial<ProcessRecord>;
+			noOldExecutor?: boolean;
+		} = {},
+	) {
+		const paths = localExecutorPaths(join(await tempDir(), "executor"));
+		await mkdir(paths.dir, { recursive: true, mode: 0o700 });
+		const alive = new Set<number>();
+		const listening = new Map<string, { address: string; pid: number }>();
+		const listen = async (file: string, pid: number) => {
+			const record = { address: `127.0.0.1:${40_000 + pid}`, pid };
+			listening.set(file, record);
+			alive.add(pid);
+			await writeFile(file, JSON.stringify(record));
+		};
+		if (!options.noOldExecutor) {
+			await listen(paths.listenFile, OLD_PID);
+			await writeFile(
+				paths.processFile,
+				JSON.stringify({
+					pid: OLD_PID,
+					digest: "old",
+					source: "embedded",
+					startedAt: "2026-01-01T00:00:00.000Z",
+					programSha256: OLD_SHA,
+					...options.record,
+				}),
+			);
+		}
+		let connectedTo: string | null = null;
+		let pid = 600;
+		const log = {
+			spawned: [] as string[][],
+			dials: [] as string[],
+			predecessorDials: [] as Array<string | null>,
+			routes: [] as string[][],
+			stopped: [] as number[],
+			rpc: [] as string[],
+		};
+		const supervisor = new LocalExecutorSupervisor({
+			paths,
+			platform: "win32",
+			resolveBinary: async () => READY_BINARY,
+			launchPrefix: async () => [],
+			spawnExecutor: async (_program, args, at) => {
+				log.spawned.push(args);
+				pid += 1;
+				await listen(at.listenFile, pid);
+				return { pid, hasExited: () => !alive.has(pid) };
+			},
+			probeSocket: async (file) => {
+				const record = listening.get(file);
+				return record && alive.has(record.pid) ? "answers" : "absent";
+			},
+			startDial: (url) => {
+				log.dials.push(url);
+				connectedTo = url;
+			},
+			stopDial: () => {
+				connectedTo = null;
+			},
+			dialPredecessor: (target) => log.predecessorDials.push(target?.url ?? null),
+			routePredecessorSessions: (ids) => log.routes.push([...ids]),
+			processAlive: (candidate) => alive.has(candidate),
+			stopProcess: (candidate) => {
+				log.stopped.push(candidate);
+				alive.delete(candidate);
+			},
+			isOnline: () => connectedTo !== null,
+			waitOnline: async () => connectedTo !== null,
+			waitOffline: async () => connectedTo === null,
+			hasFeature: (feature) => feature === "executor.drain.v1",
+			rpc: async (method) => {
+				log.rpc.push(method);
+				return options.drain ? options.drain() : { sessions: options.held ?? [] };
+			},
+			fileSha256: async () => NEW_SHA,
+			predecessorCheckMs: 10,
+		});
+		supervisors.push(supervisor);
+		const urlOf = (pid: number) => `ws://127.0.0.1:${40_000 + pid}/ws/device`;
+		return { paths, supervisor, log, alive, urlOf, connected: () => connectedTo };
+	}
+
+	test("starts the new program in the other slot and routes the old one's sessions to it", async () => {
+		const w = await world({ held: ["held-term", "held-job"] });
+		expect((await w.supervisor.ensure()).status).toBe("ready");
+		expect(await w.supervisor.upgradeIfStale()).toEqual({ outcome: "succeeded" });
+
+		const slot1 = localExecutorSlotPaths(w.paths, 1);
+		expect(w.log.spawned).toEqual([localExecutorArgs(slot1, "win32")]);
+		expect(w.log.spawned[0]).toEqual(expect.arrayContaining([slot1.listenFile, slot1.stateDir]));
+		expect(w.log.rpc).toEqual(["executor.drain"]);
+		expect(w.log.routes).toEqual([["held-term", "held-job"]]);
+		expect(w.log.predecessorDials).toEqual([w.urlOf(OLD_PID)]);
+		expect(w.connected()).toBe(w.urlOf(601));
+		expect(await readProcessRecord(w.paths.processFile)).toMatchObject({
+			pid: 601,
+			programSha256: NEW_SHA,
+			slot: 1,
+			predecessor: { pid: OLD_PID, slot: 0, sessions: ["held-term", "held-job"] },
+		});
+		// Up to date now; and nothing is started for a third generation meanwhile.
+		expect(await w.supervisor.upgradeIfStale()).toEqual({ outcome: "current" });
+	});
+
+	test("forgets the predecessor once it has exited", async () => {
+		const w = await world({ held: ["held"] });
+		await w.supervisor.ensure();
+		expect((await w.supervisor.upgradeIfStale()).outcome).toBe("succeeded");
+		// Its last session released, it exits and its connection drops.
+		w.alive.delete(OLD_PID);
+		eventBus.emit({
+			type: "device:status",
+			deviceId: LOCAL_EXECUTOR_PREDECESSOR_ENDPOINT_ID,
+			status: "offline",
+		});
+		for (let i = 0; i < 100 && w.log.routes.length < 2; i++) await Bun.sleep(10);
+		expect(w.log.routes.at(-1)).toEqual([]);
+		expect(w.log.predecessorDials.at(-1)).toBeNull();
+		for (let i = 0; i < 100; i++) {
+			if (!(await readProcessRecord(w.paths.processFile))?.predecessor) break;
+			await Bun.sleep(10);
+		}
+		const record = await readProcessRecord(w.paths.processFile);
+		expect(record).toMatchObject({ pid: 601, slot: 1 });
+		expect(record?.predecessor).toBeUndefined();
+	});
+
+	test("an old executor holding nothing leaves no predecessor", async () => {
+		const w = await world({ held: [] });
+		await w.supervisor.ensure();
+		expect(await w.supervisor.upgradeIfStale()).toEqual({ outcome: "succeeded" });
+		expect(w.log.routes).toEqual([]);
+		expect(w.log.predecessorDials).toEqual([]);
+		const record = await readProcessRecord(w.paths.processFile);
+		expect(record).toMatchObject({ pid: 601, slot: 1 });
+		expect(record?.predecessor).toBeUndefined();
+	});
+
+	test("a drain reply lost with the connection counts as nothing held", async () => {
+		const w = await world({
+			drain: async () => {
+				throw Object.assign(new Error("device offline"), { name: "DeviceOfflineError" });
+			},
+		});
+		await w.supervisor.ensure();
+		expect(await w.supervisor.upgradeIfStale()).toEqual({ outcome: "succeeded" });
+		expect((await readProcessRecord(w.paths.processFile))?.predecessor).toBeUndefined();
+	});
+
+	test("a refused drain keeps the old executor in use and ends the new one", async () => {
+		const w = await world({
+			drain: async () => {
+				throw Object.assign(new Error("this executor cannot drain"), { name: "DeviceRpcError" });
+			},
+		});
+		await w.supervisor.ensure();
+		expect(await w.supervisor.upgradeIfStale()).toEqual({
+			outcome: "declined",
+			reason: "this executor cannot drain",
+		});
+		expect(w.log.stopped).toEqual([601]);
+		expect(w.connected()).toBe(w.urlOf(OLD_PID));
+		expect(await readProcessRecord(w.paths.processFile)).toMatchObject({
+			pid: OLD_PID,
+			programSha256: OLD_SHA,
+		});
+	});
+
+	test("waits for a draining predecessor before succeeding again", async () => {
+		const w = await world({
+			record: {
+				pid: OLD_PID,
+				predecessor: { pid: 450, slot: 1, sessions: ["older"], since: "2026-01-01T00:00:00.000Z" },
+			},
+		});
+		// The predecessor still runs in slot 1.
+		await writeFile(
+			localExecutorSlotPaths(w.paths, 1).listenFile,
+			JSON.stringify({ address: "127.0.0.1:40450", pid: 450 }),
+		);
+		w.alive.add(450);
+		await w.supervisor.ensure();
+		expect(await w.supervisor.upgradeIfStale()).toEqual({
+			outcome: "deferred",
+			reason: "the previous executor is still finishing its sessions",
+		});
+		expect(w.log.spawned).toEqual([]);
+		expect(w.log.routes).toEqual([["older"]]);
+		expect(w.log.predecessorDials).toEqual(["ws://127.0.0.1:40450/ws/device"]);
+	});
+
+	test("a restarted NarraFork forgets a predecessor that is gone, and reuses slot 1", async () => {
+		const w = await world({ noOldExecutor: true });
+		await writeFile(
+			w.paths.processFile,
+			JSON.stringify({
+				pid: OLD_PID,
+				digest: "x",
+				source: "embedded",
+				startedAt: "2026-01-01T00:00:00.000Z",
+				programSha256: NEW_SHA,
+				slot: 1,
+				predecessor: { pid: 450, slot: 0, sessions: ["older"], since: "2026-01-01T00:00:00.000Z" },
+			}),
+		);
+		await writeFile(
+			localExecutorSlotPaths(w.paths, 1).listenFile,
+			JSON.stringify({ address: `127.0.0.1:${40_000 + OLD_PID}`, pid: OLD_PID }),
+		);
+		w.alive.add(OLD_PID);
+		expect(await w.supervisor.ensure()).toMatchObject({ status: "ready", started: false });
+		expect(w.connected()).toBe(w.urlOf(OLD_PID));
+		expect(w.log.routes).toEqual([[]]);
+		const record = await readProcessRecord(w.paths.processFile);
+		expect(record).toMatchObject({ pid: OLD_PID, slot: 1 });
+		expect(record?.predecessor).toBeUndefined();
 	});
 });
