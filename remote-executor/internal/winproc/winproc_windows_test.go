@@ -175,7 +175,7 @@ func TestWindowsNaturalExitLeavesDescendantsRunning(t *testing.T) {
 		"powershell.exe", "-NoLogo", "-NoProfile", "-Command",
 		"$c = Start-Process -PassThru -NoNewWindow ping -ArgumentList '-n','300','127.0.0.1'; " +
 			"[Console]::Out.WriteLine('CHILD=' + $c.Id + ';')",
-	}})
+	}, Env: os.Environ()})
 	if err != nil {
 		t.Fatal(err)
 	}
