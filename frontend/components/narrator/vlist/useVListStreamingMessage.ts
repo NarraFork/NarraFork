@@ -34,6 +34,7 @@ import {
 	upsertStreamingImageGenerationBlock,
 	upsertStreamingWebSearchBlock,
 } from "../message/message-segments";
+import { isForeignSubagentRow } from "../message/nested-rows";
 import { buildTopLevelStreamingChunksMsg, getToolOutputPreview } from "../narrator-message-helpers";
 import type { NarratorMsg } from "../narrator-panel-types";
 import {
@@ -71,8 +72,6 @@ const EMPTY_MESSAGES: readonly HandoffMessage[] = [];
 export interface UseVListStreamingMessageOptions {
 	/** Only subscribe + accumulate while the narrator is active (working/waiting). */
 	enabled: boolean;
-	/** A subagent page treats its own (parent-pointing) deltas as top-level. */
-	isSubagent?: boolean;
 	/** Actual loaded document: the sole evidence that a block is visible elsewhere. */
 	committedMessages?: readonly HandoffMessage[];
 	fetchTextDocumentRange?: TextDocumentRangeReader;
@@ -109,7 +108,7 @@ export function useVListStreamingMessage(
 	narratorId: string | undefined,
 	options: UseVListStreamingMessageOptions,
 ): NarratorMsg | null {
-	const { enabled, isSubagent = false, committedMessages = EMPTY_MESSAGES } = options;
+	const { enabled, committedMessages = EMPTY_MESSAGES } = options;
 	const persistedLiveRef = useRef(options.onPersistedToolLive);
 	persistedLiveRef.current = options.onPersistedToolLive;
 	/**
@@ -362,7 +361,7 @@ export function useVListStreamingMessage(
 		{
 			onMessage: (data) => {
 				const message = data.message as NarratorMsg | undefined;
-				if (message?.role !== "assistant" || (!isSubagent && message.parentToolUseId)) return;
+				if (message?.role !== "assistant" || isForeignSubagentRow(message)) return;
 				for (const block of messageBody(message)) {
 					const identity = contentBlockIdentity(block);
 					if (identity)
@@ -387,11 +386,7 @@ export function useVListStreamingMessage(
 					(finalizedRef.current.get(delta.id) ?? -1) >= delta.revision
 				)
 					return;
-				const result = applyExactStreamDelta(
-					blocksRef.current,
-					wsData.event as StreamDeltaEvent,
-					isSubagent,
-				);
+				const result = applyExactStreamDelta(blocksRef.current, wsData.event as StreamDeltaEvent);
 				if (result.applied) {
 					// The lane this delta landed in is now the live one. A reasoning delta
 					// arriving after a tool call legitimately REOPENS the text lane, which is
@@ -403,7 +398,7 @@ export function useVListStreamingMessage(
 				}
 			},
 			onStreamingIdentity: (identity) => {
-				if (!isSubagent && identity.parentToolUseId) return;
+				if (identity.parentToolUseId) return;
 				if (
 					identityRef.current.model !== identity.model ||
 					identityRef.current.provider !== identity.provider
@@ -427,7 +422,7 @@ export function useVListStreamingMessage(
 				}
 				let toolsChanged = false;
 				for (const chunk of snapshot.toolChunks) {
-					if (!isSubagent && chunk.parentToolUseId) continue;
+					if (chunk.parentToolUseId) continue;
 					if (
 						chunk.inputDocument
 							? isTextDocumentPersisted(chunk.inputDocument.ref, persistedDocumentPins)
@@ -536,7 +531,7 @@ export function useVListStreamingMessage(
 			// persisted, so the structural hand-off has no replacement to wait for and
 			// would keep the cards spinning forever.
 			onToolUseDiscarded: (toolUseIds, rawParentToolUseId) => {
-				if (!isSubagent && rawParentToolUseId) return;
+				if (rawParentToolUseId) return;
 				if (dropDiscardedStreamingTools(toolStoreRef.current, toolUseIds)) {
 					retireMissingDocuments(true);
 					flush();
@@ -547,7 +542,7 @@ export function useVListStreamingMessage(
 			// A subagent's native searches / image generations are delivered to the
 			// parent for bookkeeping, but belong only to the subagent's own page.
 			onWebSearch: (id, status, query, queries, outputIndex, rawParentToolUseId) => {
-				if (!isSubagent && rawParentToolUseId) return;
+				if (rawParentToolUseId) return;
 				upsertStreamingWebSearchBlock(blocksRef.current, {
 					id,
 					status,
@@ -571,7 +566,7 @@ export function useVListStreamingMessage(
 				error,
 				errorCode,
 			) => {
-				if (!isSubagent && rawParentToolUseId) return;
+				if (rawParentToolUseId) return;
 				upsertStreamingImageGenerationBlock(blocksRef.current, {
 					id,
 					status,
@@ -594,9 +589,11 @@ export function useVListStreamingMessage(
 			// never implemented them, so a tool card only appeared after a coalesced
 			// structural reload and a running command showed no output at all.
 			//
-			// On a parent page an event carrying a parentToolUseId describes a CHILD
-			// tool; the parent card's activity summary is maintained by the document
-			// patch channel, so it must not become a top-level card here.
+			// An event carrying a parentToolUseId describes a CHILD tool, on every page:
+			// a subagent's own page receives its own events with the pointer stripped
+			// (`narrator-dual-broadcast`), so there the pointer can only name a subagent
+			// it launched itself. The card's activity summary is maintained by the
+			// document patch channel, so it must not become a top-level card here.
 			onSendDeliveryResolved: (
 				toolUseId,
 				targets,
@@ -604,7 +601,7 @@ export function useVListStreamingMessage(
 				toolCallBinding,
 				targetCount,
 			) => {
-				if (!isSubagent && rawParentToolUseId) return;
+				if (rawParentToolUseId) return;
 				// A late consumption frame belongs to the persisted patch channel once
 				// hand-off retired this tool; do not resurrect a duplicate synthetic Send.
 				if (persistedToolUseIds.has(toolUseId) && !toolStoreRef.current.has(toolUseId)) return;
@@ -631,7 +628,7 @@ export function useVListStreamingMessage(
 				_meta,
 				inputDocument,
 			) => {
-				if (!isSubagent && rawParentToolUseId) return;
+				if (rawParentToolUseId) return;
 				if (
 					inputDocument &&
 					isRetiredStreamingDocument(toolStoreRef.current, toolUseId, inputDocument.ref)
@@ -677,7 +674,7 @@ export function useVListStreamingMessage(
 				streamingEditOrigin,
 				inputDocument,
 			) => {
-				if (!isSubagent && rawParentToolUseId) return;
+				if (rawParentToolUseId) return;
 				if (
 					inputDocument &&
 					isRetiredStreamingDocument(toolStoreRef.current, toolUseId, inputDocument.ref)
@@ -716,7 +713,7 @@ export function useVListStreamingMessage(
 			// Execution actually began (permission granted). Separate from onToolStarted,
 			// which only means the input finished parsing — see streaming-tool-chunks.ts.
 			onToolExecuting: (toolUseId, executionStartedAt, rawParentToolUseId) => {
-				if (!isSubagent && rawParentToolUseId) return;
+				if (rawParentToolUseId) return;
 				if (applyStreamingToolExecuting(toolStoreRef.current, { toolUseId, executionStartedAt }))
 					flush();
 			},
@@ -729,7 +726,7 @@ export function useVListStreamingMessage(
 				metadata,
 				rawParentToolUseId,
 			) => {
-				if (!isSubagent && rawParentToolUseId) return;
+				if (rawParentToolUseId) return;
 				if (
 					applyStreamingToolCompleted(toolStoreRef.current, {
 						toolUseId,
@@ -753,20 +750,20 @@ export function useVListStreamingMessage(
 			// Live stdout of a running command. Throttled per tool: a build emitting
 			// megabytes would otherwise re-render the row on every socket frame.
 			onToolOutput: (toolUseId, output, rawParentToolUseId) => {
-				if (!isSubagent && rawParentToolUseId) return;
+				if (rawParentToolUseId) return;
 				pushToolOutput(toolUseId, output);
 			},
 			// Determinate progress. NOT routed through the text throttle: the producer
 			// already coalesces to ~4 frames/s, and the payload is a few numbers rather
 			// than a growing string, so a second throttle would only delay the bar.
 			onToolStructuredProgress: (toolUseId, progress, rawParentToolUseId) => {
-				if (!isSubagent && rawParentToolUseId) return;
+				if (rawParentToolUseId) return;
 				if (applyStreamingToolProgress(toolStoreRef.current, toolUseId, progress)) flush();
 				else if (!toolStoreRef.current.has(toolUseId))
 					persistedLiveRef.current?.({ toolUseId, progress });
 			},
 			onToolLongRunning: (toolUseId, _elapsedMs, rawParentToolUseId) => {
-				if (!isSubagent && rawParentToolUseId) return;
+				if (rawParentToolUseId) return;
 				if (applyStreamingToolLongRunning(toolStoreRef.current, toolUseId)) flush();
 			},
 
@@ -808,6 +805,6 @@ export function useVListStreamingMessage(
 				}
 			}
 		}
-		return projectStreamingMessage(streaming, committedMessages, isSubagent);
-	}, [enabled, narratorId, version, committedMessages, isSubagent]);
+		return projectStreamingMessage(streaming, committedMessages);
+	}, [enabled, narratorId, version, committedMessages]);
 }

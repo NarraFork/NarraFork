@@ -999,7 +999,7 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 				// touch THIS conversation's state — most visibly it used to look like an
 				// assistant answer, so a subagent finishing its turn cleared this panel's
 				// queued-message and retry chips while the parent was still running.
-				if (isForeignSubagentRow(wsData.message, !!isSubagent)) return;
+				if (isForeignSubagentRow(wsData.message)) return;
 				const blocks = messageBody(wsData.message);
 				const compactBlock = blocks.find(
 					(b: ContentBlock) =>

@@ -104,16 +104,16 @@ describe("snapshot animation baseline classification", () => {
 describe("exact-streaming-accumulator", () => {
 	it("accumulates consecutive text deltas into one text block", () => {
 		const blocks: StreamingBlock[] = [];
-		expect(applyExactStreamDelta(blocks, textDelta("Hello"), false).applied).toBe(true);
-		expect(applyExactStreamDelta(blocks, textDelta(", world"), false).applied).toBe(true);
+		expect(applyExactStreamDelta(blocks, textDelta("Hello")).applied).toBe(true);
+		expect(applyExactStreamDelta(blocks, textDelta(", world")).applied).toBe(true);
 		expect(blocks).toMatchObject([{ type: "text", text: "Hello, world", revision: 2 }]);
 	});
 
 	it("keeps distinct output indices as separate ordered text blocks", () => {
 		const blocks: StreamingBlock[] = [];
-		applyExactStreamDelta(blocks, textDelta("second", 1), false);
-		applyExactStreamDelta(blocks, textDelta("first", 0), false);
-		applyExactStreamDelta(blocks, textDelta(" more", 0), false);
+		applyExactStreamDelta(blocks, textDelta("second", 1));
+		applyExactStreamDelta(blocks, textDelta("first", 0));
+		applyExactStreamDelta(blocks, textDelta(" more", 0));
 		expect(blocks).toMatchObject([
 			{ type: "text", text: "first more", outputIndex: 0 },
 			{ type: "text", text: "second", outputIndex: 1 },
@@ -122,32 +122,35 @@ describe("exact-streaming-accumulator", () => {
 
 	it("accumulates reasoning deltas by id", () => {
 		const blocks: StreamingBlock[] = [];
-		expect(applyExactStreamDelta(blocks, reasoningDelta("think", "r1"), false).applied).toBe(true);
-		expect(applyExactStreamDelta(blocks, reasoningDelta("ing", "r1"), false).applied).toBe(true);
+		expect(applyExactStreamDelta(blocks, reasoningDelta("think", "r1")).applied).toBe(true);
+		expect(applyExactStreamDelta(blocks, reasoningDelta("ing", "r1")).applied).toBe(true);
 		expect(blocks).toMatchObject([{ type: "reasoning", text: "thinking", id: "r1" }]);
 	});
 
 	it("ignores non-delta events and empty deltas", () => {
 		const blocks: StreamingBlock[] = [];
-		expect(applyExactStreamDelta(blocks, { type: "other" }, false).applied).toBe(false);
-		expect(applyExactStreamDelta(blocks, textDelta(""), false).applied).toBe(false);
-		expect(applyExactStreamDelta(blocks, undefined, false).applied).toBe(false);
+		expect(applyExactStreamDelta(blocks, { type: "other" }).applied).toBe(false);
+		expect(applyExactStreamDelta(blocks, textDelta("")).applied).toBe(false);
+		expect(applyExactStreamDelta(blocks, undefined).applied).toBe(false);
 		expect(blocks).toEqual([]);
 	});
 
-	it("ignores subagent-scoped deltas on a top-level page but keeps them on a subagent page", () => {
+	it("ignores subagent-scoped deltas on every page, a subagent's own included", () => {
+		// A page's own deltas never carry `subagentToolUseId` (the subagent's self copy is
+		// stripped by the server), so a tagged delta is always a CHILD's — on a subagent
+		// page that is a nested subagent, whose reasoning must not join this transcript.
 		const subagentEvent: StreamDeltaEvent = {
 			type: "content_block_delta",
 			subagentToolUseId: "child-tool",
 			delta: { type: "text_delta", text: "child", id: "child:0", revision: 1, textOffset: 0 },
 		};
-		const topLevel: StreamingBlock[] = [];
-		expect(applyExactStreamDelta(topLevel, subagentEvent, false).applied).toBe(false);
-		expect(topLevel).toEqual([]);
+		const page: StreamingBlock[] = [];
+		expect(applyExactStreamDelta(page, subagentEvent).applied).toBe(false);
+		expect(page).toEqual([]);
 
-		const subagentPage: StreamingBlock[] = [];
-		expect(applyExactStreamDelta(subagentPage, subagentEvent, true).applied).toBe(true);
-		expect(subagentPage).toMatchObject([{ type: "text", text: "child", id: "child:0" }]);
+		const { subagentToolUseId: _child, ...ownEvent } = subagentEvent;
+		expect(applyExactStreamDelta(page, ownEvent).applied).toBe(true);
+		expect(page).toMatchObject([{ type: "text", text: "child", id: "child:0" }]);
 	});
 
 	// The server names every delta's element, revision and raw offset; a delta that does
@@ -159,13 +162,9 @@ describe("exact-streaming-accumulator", () => {
 			outputIndex: 0,
 			delta: { type: "text_delta", text: "bare", ...delta },
 		});
-		expect(applyExactStreamDelta(blocks, bare({}), false).applied).toBe(false);
-		expect(applyExactStreamDelta(blocks, bare({ id: "t", revision: 1 }), false).applied).toBe(
-			false,
-		);
-		expect(applyExactStreamDelta(blocks, bare({ id: "t", textOffset: 0 }), false).applied).toBe(
-			false,
-		);
+		expect(applyExactStreamDelta(blocks, bare({})).applied).toBe(false);
+		expect(applyExactStreamDelta(blocks, bare({ id: "t", revision: 1 })).applied).toBe(false);
+		expect(applyExactStreamDelta(blocks, bare({ id: "t", textOffset: 0 })).applied).toBe(false);
 		expect(blocks).toEqual([]);
 	});
 
@@ -220,21 +219,21 @@ describe("exact-streaming-accumulator", () => {
 describe("blockIndex — where the delta landed", () => {
 	it("names the actual array position of a newly inserted block", () => {
 		const blocks: StreamingBlock[] = [];
-		const first = applyExactStreamDelta(blocks, reasoningDelta("think", "r1"), false);
+		const first = applyExactStreamDelta(blocks, reasoningDelta("think", "r1"));
 		expect(first.blockIndex).toBe(0);
 		expect(blocks[first.blockIndex]).toMatchObject({ type: "reasoning", text: "think", id: "r1" });
 
-		const second = applyExactStreamDelta(blocks, textDelta("answer"), false);
+		const second = applyExactStreamDelta(blocks, textDelta("answer"));
 		expect(second.blockIndex).toBe(1);
 		expect(blocks[second.blockIndex]).toMatchObject({ type: "text", text: "answer" });
 	});
 
 	it("returns the EXISTING index when a delta continues a block", () => {
 		const blocks: StreamingBlock[] = [];
-		applyExactStreamDelta(blocks, reasoningDelta("a", "r1"), false);
-		applyExactStreamDelta(blocks, textDelta("b"), false);
+		applyExactStreamDelta(blocks, reasoningDelta("a", "r1"));
+		applyExactStreamDelta(blocks, textDelta("b"));
 		// The reasoning lane reopens: the stamp must point back at index 0, not append.
-		const again = applyExactStreamDelta(blocks, reasoningDelta("c", "r1"), false);
+		const again = applyExactStreamDelta(blocks, reasoningDelta("c", "r1"));
 		expect(again.blockIndex).toBe(0);
 		expect(blocks[0]).toMatchObject({ type: "reasoning", text: "ac", id: "r1" });
 	});
@@ -244,9 +243,9 @@ describe("blockIndex — where the delta landed", () => {
 	// Array position ("the last streamable block") would name the wrong one.
 	it("points at a MIDDLE block when reasoning reopens after another lane", () => {
 		const blocks: StreamingBlock[] = [];
-		applyExactStreamDelta(blocks, reasoningDelta("first round", undefined, 0), false);
-		applyExactStreamDelta(blocks, textDelta("interim answer", 1), false);
-		const reopened = applyExactStreamDelta(blocks, reasoningDelta(" more", undefined, 0), false);
+		applyExactStreamDelta(blocks, reasoningDelta("first round", undefined, 0));
+		applyExactStreamDelta(blocks, textDelta("interim answer", 1));
+		const reopened = applyExactStreamDelta(blocks, reasoningDelta(" more", undefined, 0));
 		expect(reopened.blockIndex).toBe(0);
 		expect(reopened.blockIndex).toBeLessThan(blocks.length - 1);
 		expect(blocks[0]).toMatchObject({
@@ -258,8 +257,8 @@ describe("blockIndex — where the delta landed", () => {
 
 	it("is -1 when nothing was applied", () => {
 		const blocks: StreamingBlock[] = [];
-		expect(applyExactStreamDelta(blocks, { type: "other" }, false).blockIndex).toBe(-1);
-		expect(applyExactStreamDelta(blocks, textDelta(""), false).blockIndex).toBe(-1);
+		expect(applyExactStreamDelta(blocks, { type: "other" }).blockIndex).toBe(-1);
+		expect(applyExactStreamDelta(blocks, textDelta("")).blockIndex).toBe(-1);
 	});
 
 	// The documented caveat, pinned: an out-of-order insert SHIFTS everything after it,
@@ -268,10 +267,10 @@ describe("blockIndex — where the delta landed", () => {
 	// this case exists so the constraint stays visible if that ever changes.
 	it("invalidates an earlier index once a lower outputIndex is spliced in", () => {
 		const blocks: StreamingBlock[] = [];
-		const second = applyExactStreamDelta(blocks, textDelta("second", 1), false);
+		const second = applyExactStreamDelta(blocks, textDelta("second", 1));
 		expect(second.blockIndex).toBe(0);
 
-		const first = applyExactStreamDelta(blocks, textDelta("first", 0), false);
+		const first = applyExactStreamDelta(blocks, textDelta("first", 0));
 		expect(first.blockIndex).toBe(0);
 		// The stale stamp now points at the NEW block, not the one it was taken for.
 		expect(blocks[second.blockIndex]).toMatchObject({
@@ -280,7 +279,7 @@ describe("blockIndex — where the delta landed", () => {
 			outputIndex: 0,
 		});
 		// ...and a fresh delta for the original lane reports its shifted position.
-		const secondAgain = applyExactStreamDelta(blocks, textDelta("!", 1), false);
+		const secondAgain = applyExactStreamDelta(blocks, textDelta("!", 1));
 		expect(secondAgain.blockIndex).toBe(1);
 	});
 
@@ -291,8 +290,8 @@ describe("blockIndex — where the delta landed", () => {
 			"@shared/pretext-layout/streaming-live-blocks"
 		);
 		const blocks: StreamingBlock[] = [];
-		applyExactStreamDelta(blocks, reasoningDelta("thinking", undefined, 0), false);
-		const answer = applyExactStreamDelta(blocks, textDelta("answer", 1), false);
+		applyExactStreamDelta(blocks, reasoningDelta("thinking", undefined, 0));
+		const answer = applyExactStreamDelta(blocks, textDelta("answer", 1));
 		const msg = rowWithElements({ liveBlockIndex: answer.blockIndex }, blocks);
 
 		expect(resolveLiveBlockIndex(true, msg)).toBe(answer.blockIndex);
@@ -302,7 +301,7 @@ describe("blockIndex — where the delta landed", () => {
 
 		// Reasoning reopens mid-turn: the stamp moves back to the middle block, and the
 		// consumer follows it rather than the array's tail.
-		const reopened = applyExactStreamDelta(blocks, reasoningDelta("!", undefined, 0), false);
+		const reopened = applyExactStreamDelta(blocks, reasoningDelta("!", undefined, 0));
 		const reopenedMsg = rowWithElements({ liveBlockIndex: reopened.blockIndex }, blocks);
 		expect(isLiveStreamingBlock(true, reopenedMsg, 0)).toBe(true);
 		expect(isLiveStreamingBlock(true, reopenedMsg, blocks.length - 1)).toBe(false);
@@ -322,8 +321,8 @@ describe("versioned raw windows", () => {
 	});
 	it("attempt ids stay distinct even when the outputIndex restarts at zero", () => {
 		const blocks: StreamingBlock[] = [];
-		applyExactStreamDelta(blocks, delta("attempt-a", "old", 1, 0), false);
-		applyExactStreamDelta(blocks, delta("attempt-b", "NEW", 1, 0), false);
+		applyExactStreamDelta(blocks, delta("attempt-a", "old", 1, 0));
+		applyExactStreamDelta(blocks, delta("attempt-b", "NEW", 1, 0));
 		expect(blocks).toHaveLength(2);
 		expect(blocks.map((b) => b.id)).toEqual(["attempt-a", "attempt-b"]);
 	});
@@ -332,13 +331,13 @@ describe("versioned raw windows", () => {
 		applyExactStreamingSnapshot(blocks, [
 			{ type: "text", id: "b", revision: 5, textOffset: 0, text: "hello" },
 		]);
-		expect(applyExactStreamDelta(blocks, delta("b", "lo", 5, 3), false).applied).toBe(false);
-		applyExactStreamDelta(blocks, delta("b", "!", 6, 5), false);
+		expect(applyExactStreamDelta(blocks, delta("b", "lo", 5, 3)).applied).toBe(false);
+		applyExactStreamDelta(blocks, delta("b", "!", 6, 5));
 		expect(blocks[0]).toMatchObject({ text: "hello!", revision: 6, textOffset: 0 });
 	});
 	it("an older raw snapshot joins an overlapping delta without repeating its overlap", () => {
 		const blocks: StreamingBlock[] = [];
-		applyExactStreamDelta(blocks, delta("b", "CDEF", 5, 2), false);
+		applyExactStreamDelta(blocks, delta("b", "CDEF", 5, 2));
 		applyExactStreamingSnapshot(blocks, [
 			{ type: "text", id: "b", revision: 3, textOffset: 0, text: "ABCD" },
 		]);
@@ -365,9 +364,9 @@ describe("versioned raw windows", () => {
 				applyExactStreamingSnapshot(blocks, [
 					{ type: "text", id: "b", revision: 1, textOffset: 0, text },
 				]);
-			else applyExactStreamDelta(blocks, delta("b", text, 1, 0), false);
+			else applyExactStreamDelta(blocks, delta("b", text, 1, 0));
 			expect(blocks[0]).toMatchObject({ text: "x".repeat(120_000), textOffset: 10_000 });
-			applyExactStreamDelta(blocks, delta("b", "END", 2, 130_000), false);
+			applyExactStreamDelta(blocks, delta("b", "END", 2, 130_000));
 			expect(blocks[0]).toMatchObject({ text: `${"x".repeat(119_997)}END`, textOffset: 10_003 });
 		}
 	});

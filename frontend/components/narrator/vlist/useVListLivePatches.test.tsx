@@ -111,7 +111,6 @@ test("reduced child frames reach the parent adapter, cached measure and rendered
 		replace = setMessages;
 		useVListLivePatches(narratorId, {
 			enabled,
-			isSubagent: false,
 			messages,
 			onUnappliedToolCompletion: () => {
 				unapplied++;

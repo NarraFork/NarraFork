@@ -63,8 +63,6 @@ export interface UseVListLivePatchesOptions {
 	enabled: boolean;
 	/** Replay retained activity after an in-flight page/checkpoint commits. */
 	messages: readonly TreeMessage[];
-	/** A subagent page treats its own (parent-pointing) tool events as top-level. */
-	isSubagent: boolean;
 	/** Apply a patch to the loaded document; returns true when it changed something. */
 	applyLivePatch: (
 		patch: (messages: readonly TreeMessage[]) => {
@@ -111,7 +109,7 @@ export function useVListLivePatches(
 	narratorId: string | undefined,
 	options: UseVListLivePatchesOptions,
 ): void {
-	const { enabled, isSubagent, applyLivePatch, onUnappliedToolCompletion } = options;
+	const { enabled, applyLivePatch, onUnappliedToolCompletion } = options;
 	const applyRef = useRef(applyLivePatch);
 	applyRef.current = applyLivePatch;
 	/**
@@ -252,17 +250,6 @@ export function useVListLivePatches(
 		};
 	}, [narratorId, enabled]);
 
-	/**
-	 * Resolve where a tool event belongs. On a parent page an event carrying a
-	 * parentToolUseId describes a CHILD tool, so it may only touch the parent
-	 * card's activity summary; on the subagent's own page the parent pointer is
-	 * noise and the event is top-level.
-	 */
-	const routeParent = useCallback(
-		(rawParentToolUseId?: string) => (isSubagent ? undefined : rawParentToolUseId),
-		[isSubagent],
-	);
-
 	const reflectionHandlers = useMemo(
 		() => ({
 			started:
@@ -342,8 +329,13 @@ export function useVListLivePatches(
 		enabled ? narratorId : undefined,
 		{
 			// ── Tool lifecycle ──────────────────────────────────────────────────
+			// An event carrying a parentToolUseId describes a CHILD tool, so it may only
+			// touch the owning card's activity summary. That holds on a subagent's page
+			// too: its own events arrive with the pointer stripped
+			// (`narrator-dual-broadcast`), so a pointer there names a subagent it
+			// launched itself, whose calls belong on that card, not in this transcript.
 			onToolUseDiscarded: (toolUseIds, rawParent, subagentNarratorId) => {
-				const parentToolUseId = routeParent(rawParent);
+				const parentToolUseId = rawParent;
 				if (!parentToolUseId) return;
 				childActivityRef.current.discard(parentToolUseId, toolUseIds, subagentNarratorId);
 				enqueue((messages) =>
@@ -362,7 +354,7 @@ export function useVListLivePatches(
 				_streamingField,
 				meta,
 			) => {
-				const parentToolUseId = routeParent(rawParent);
+				const parentToolUseId = rawParent;
 				if (!parentToolUseId) return;
 				enqueueChildActivity({
 					parentToolUseId,
@@ -388,7 +380,7 @@ export function useVListLivePatches(
 				meta,
 				streamingEditOrigin,
 			) => {
-				const parentToolUseId = routeParent(rawParent);
+				const parentToolUseId = rawParent;
 				if (parentToolUseId) {
 					enqueueChildActivity({
 						parentToolUseId,
@@ -418,7 +410,7 @@ export function useVListLivePatches(
 			},
 			onStreamingSnapshot: (snapshot) => {
 				for (const chunk of snapshot.toolChunks) {
-					const parentToolUseId = routeParent(chunk.parentToolUseId);
+					const parentToolUseId = chunk.parentToolUseId;
 					if (parentToolUseId) {
 						enqueueChildActivity({
 							parentToolUseId,
@@ -457,7 +449,7 @@ export function useVListLivePatches(
 				rawParent,
 				meta,
 			) => {
-				const parentToolUseId = routeParent(rawParent);
+				const parentToolUseId = rawParent;
 				if (parentToolUseId) {
 					enqueueChildActivity({
 						parentToolUseId,

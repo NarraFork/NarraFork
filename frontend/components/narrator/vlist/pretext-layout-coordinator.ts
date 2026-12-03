@@ -725,9 +725,9 @@ export class PretextLayoutCoordinator {
 	 *
 	 * Returns false when nothing was appended, so the caller can decide to reload.
 	 */
-	appendMessage(message: TreeMessage, isSubagent: boolean, getView?: () => PrependView): boolean {
+	appendMessage(message: TreeMessage, getView?: () => PrependView): boolean {
 		if (!this.input || !this.lastBuildOptions) return false;
-		const result = appendLoadedMessage(this.input.messages, message, isSubagent);
+		const result = appendLoadedMessage(this.input.messages, message);
 		if (!result.appended) return false;
 		this.structureVersion = undefined;
 		this.input = { ...this.input, messages: result.messages as TreeMessage[] };
@@ -756,7 +756,7 @@ export class PretextLayoutCoordinator {
 	 * Existing rows are replaced in place so delivery-state transitions repaint without
 	 * creating a second bubble; genuinely new tail rows use the append path's geometry.
 	 */
-	upsertMessage(message: TreeMessage, isSubagent: boolean, getView?: () => PrependView): boolean {
+	upsertMessage(message: TreeMessage, getView?: () => PrependView): boolean {
 		const ask = askInPassingBlock(message);
 		if (ask) this.askMutationEpoch++;
 		if (!this.input || !this.lastBuildOptions) return false;
@@ -768,7 +768,7 @@ export class PretextLayoutCoordinator {
 		// A declined ask is structurally ambiguous: never fall through to a generic
 		// append just because its stale seq happens to exceed our tail.
 		if (ask && !askResult) return false;
-		const result = askResult ?? upsertLoadedMessage(this.input.messages, message, isSubagent);
+		const result = askResult ?? upsertLoadedMessage(this.input.messages, message);
 		if (askResult && !existed) this.structureVersion = message.askInsertVersion;
 		else if (result.changed && !ask) this.structureVersion = undefined;
 		if (!result.changed) return !!askResult;
@@ -1437,7 +1437,6 @@ export class PretextLayoutCoordinator {
 		return projectPendingReasoning(
 			projectStreamingDocument(input.messages, this.streamingMessage),
 			buildOptions.keepEmptyReasoningLive === true,
-			buildOptions.isSubagent,
 		);
 	}
 

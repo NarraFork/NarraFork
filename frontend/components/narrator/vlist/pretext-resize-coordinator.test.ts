@@ -214,7 +214,7 @@ describe("coordinator width previews with the real paginated document API", () =
 		expect(layoutGeometry(old)).toEqual(saved);
 		// An out-of-band semantic build must still use the global, committed 860px options.
 		const next = message(api.narratorId, 100, "a newly persisted tail message");
-		expect(coordinator.upsertMessage(next, false, topView)).toBe(true);
+		expect(coordinator.upsertMessage(next, topView)).toBe(true);
 		const semantic = ready(coordinator);
 		expect(semantic.resizePreview).toBeUndefined();
 		expect(semantic.manifest.widthBucket).toBe("860");
@@ -336,7 +336,7 @@ describe("coordinator width previews with the real paginated document API", () =
 		const savedGeometry = structuredClone(oldGeometry);
 		const savedLayout = layoutGeometry(initial);
 		expect(oldGeometry.elements.filter((element) => element.nested)).toHaveLength(4);
-		expect(coordinator.upsertMessage(tools(0, ["tool-b", "tool-a"]), false, topView)).toBe(true);
+		expect(coordinator.upsertMessage(tools(0, ["tool-b", "tool-a"]), topView)).toBe(true);
 		const published = ready(coordinator);
 		expectFullBuild(published, build);
 		expect(published.items).not.toBe(initial.items);
@@ -582,7 +582,7 @@ describe("coordinator width previews with the real paginated document API", () =
 				{ type: "text", text: "Latest canonical response with changed segmentation. ".repeat(12) },
 			],
 		);
-		expect(coordinator.upsertMessage(updated, false, topView)).toBe(true);
+		expect(coordinator.upsertMessage(updated, topView)).toBe(true);
 		const semantic = ready(coordinator);
 		expect(semantic.resizePreview).toBeUndefined();
 		expect(messageBody(semantic.input.messages[0])).toEqual(messageBody(updated));
