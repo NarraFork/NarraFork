@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { logger } from "../../logger";
 import {
 	executorLaunchPrefix,
+	parseSystemdVersion,
 	probeUserScope,
 	systemdUnitOf,
 	userScopeArgs,
@@ -35,6 +36,18 @@ describe("systemdUnitOf", () => {
 		});
 	});
 
+	test("a delegated service's own subgroups still count as that service", () => {
+		expect(
+			systemdUnitOf(
+				"0::/user.slice/user-1000.slice/user@1000.service/app.slice/narrafork.service/app\n",
+			),
+		).toEqual({ kind: "user", unit: "narrafork.service" });
+		expect(systemdUnitOf("0::/system.slice/narrafork.service/payload/inner\n")).toEqual({
+			kind: "system",
+			unit: "narrafork.service",
+		});
+	});
+
 	test("scopes, the user manager itself and no systemd are not a service", () => {
 		expect(systemdUnitOf("0::/user.slice/user-1000.slice/session-3.scope\n")).toBeNull();
 		expect(
@@ -57,10 +70,10 @@ describe("executorLaunchPrefix", () => {
 			which,
 			probe: async (path) => {
 				probed.push(path);
-				return { ok: true };
+				return { ok: true, args: userScopeArgs(255) };
 			},
 		});
-		expect(prefix).toEqual(["/usr/bin/systemd-run", ...userScopeArgs()]);
+		expect(prefix).toEqual(["/usr/bin/systemd-run", ...userScopeArgs(255)]);
 		expect(prefix.at(-1)).toBe("--");
 		expect(probed).toEqual(["/usr/bin/systemd-run"]);
 		expect(warnings).not.toHaveBeenCalled();
@@ -117,33 +130,57 @@ describe("executorLaunchPrefix", () => {
 	});
 });
 
+describe("scope arguments", () => {
+	test("turn off environment expansion where systemd-run has it, and only there", () => {
+		expect(parseSystemdVersion("systemd 255 (255.4-1ubuntu8.18)\n+PAM +AUDIT")).toBe(255);
+		expect(parseSystemdVersion("something else")).toBeNull();
+		for (const version of [254, 258])
+			expect(userScopeArgs(version)).toContain("--expand-environment=no");
+		for (const version of [253, null])
+			expect(userScopeArgs(version)).not.toContain("--expand-environment=no");
+		// The executor's own command line always follows an explicit end of options.
+		expect(userScopeArgs(258).at(-1)).toBe("--");
+	});
+});
+
 describe("probeUserScope", () => {
-	async function fakeSystemdRun(body: string): Promise<string> {
+	async function fakeSystemdRun(version: string, body: string): Promise<string> {
 		const dir = await mkdtemp(join(tmpdir(), "nf-systemd-run-"));
 		dirs.push(dir);
 		const path = join(dir, "systemd-run");
-		await writeFile(path, `#!/bin/sh\n${body}\n`);
+		await writeFile(path, `#!/bin/sh\nif [ "$1" = --version ]; then ${version}; fi\n${body}\n`);
 		await chmod(path, 0o755);
 		return path;
 	}
 
-	test("runs true through it with the scope arguments", async () => {
-		const dir = await mkdtemp(join(tmpdir(), "nf-systemd-args-"));
-		dirs.push(dir);
-		const args = join(dir, "args");
-		const path = await fakeSystemdRun(`printf '%s\\n' "$@" > ${JSON.stringify(args)}`);
-		expect(await probeUserScope(path)).toEqual({ ok: true });
-		expect((await Bun.file(args).text()).trim().split("\n")).toEqual([...userScopeArgs(), "true"]);
+	test("runs true through it with the arguments for its version", async () => {
+		for (const [version, expected] of [
+			[257, userScopeArgs(257)],
+			[249, userScopeArgs(249)],
+		] as const) {
+			const dir = await mkdtemp(join(tmpdir(), "nf-systemd-args-"));
+			dirs.push(dir);
+			const args = join(dir, "args");
+			const path = await fakeSystemdRun(
+				`echo "systemd ${version} (${version}.1)"; exit 0`,
+				`printf '%s\\n' "$@" > ${JSON.stringify(args)}`,
+			);
+			expect(await probeUserScope(path)).toEqual({ ok: true, args: [...expected] });
+			expect((await Bun.file(args).text()).trim().split("\n")).toEqual([...expected, "true"]);
+		}
 	});
 
 	test("reports the failure it printed", async () => {
 		const path = await fakeSystemdRun(
+			'echo "systemd 255"; exit 0',
 			'echo "Failed to connect to bus: No medium found" >&2; exit 1',
 		);
 		expect(await probeUserScope(path)).toEqual({
 			ok: false,
 			detail: "Failed to connect to bus: No medium found",
 		});
+		const broken = await fakeSystemdRun('echo "no version" >&2; exit 3', "exit 0");
+		expect(await probeUserScope(broken)).toEqual({ ok: false, detail: "no version" });
 		expect((await probeUserScope("/nonexistent/systemd-run")).ok).toBe(false);
 	});
 });

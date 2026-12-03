@@ -26,9 +26,11 @@ export interface SystemdUnit {
 
 /**
  * The service unit a process runs in, from its `/proc/<pid>/cgroup` text (the
- * v1/hybrid `name=systemd` hierarchy, else the unified `0::` line). Scopes (a login session,
- * a terminal window) and the user manager itself do not count: stopping them is
- * not a service restart.
+ * v1/hybrid `name=systemd` hierarchy, else the unified `0::` line). The innermost
+ * unit on the path decides, so a delegated service's own subgroups
+ * (`DelegateSubgroup=`, `…/narrafork.service/app`) still count as that service.
+ * Scopes (a login session, a terminal window) and the user manager itself do not
+ * count: stopping them is not a service restart.
  */
 export function systemdUnitOf(cgroupText: string): SystemdUnit | null {
 	const lines = cgroupText.split("\n");
@@ -39,60 +41,103 @@ export function systemdUnitOf(cgroupText: string): SystemdUnit | null {
 	if (!line) return null;
 	const path = line.slice(line.indexOf(":", line.indexOf(":") + 1) + 1);
 	const segments = path.split("/").filter(Boolean);
-	const unit = segments.at(-1);
-	if (!unit?.endsWith(".service")) return null;
-	const manager = segments.findIndex((segment) => /^user@\d+\.service$/.test(segment));
-	if (manager === segments.length - 1) return null;
-	return { kind: manager === -1 ? "system" : "user", unit };
+	const innermost = segments.findLastIndex(
+		(segment) => segment.endsWith(".service") || segment.endsWith(".scope"),
+	);
+	const unit = segments[innermost];
+	if (!unit?.endsWith(".service") || /^user@\d+\.service$/.test(unit)) return null;
+	const inUserManager = segments
+		.slice(0, innermost)
+		.some((segment) => /^user@\d+\.service$/.test(segment));
+	return { kind: inUserManager ? "user" : "system", unit };
 }
 
-/** Arguments placed before the executor's own command line under a user unit. */
-export function userScopeArgs(): string[] {
+/** systemd-run gained `--expand-environment=` (and expansion of scope commands) in 254. */
+export const EXPAND_ENVIRONMENT_SINCE = 254;
+
+/**
+ * Arguments placed before the executor's own command line under a user unit. Where
+ * systemd-run can expand `${VAR}` in the command, expansion is turned off: the
+ * executor's path and arguments are literal (a data directory may contain `$`).
+ */
+export function userScopeArgs(systemdVersion: number | null): string[] {
 	return [
 		"--user",
 		"--scope",
 		"--quiet",
 		"--collect",
+		...(systemdVersion !== null && systemdVersion >= EXPAND_ENVIRONMENT_SINCE
+			? ["--expand-environment=no"]
+			: []),
 		"--description=NarraFork local executor",
 		"--",
 	];
 }
 
+/** The version from `systemd-run --version` ("systemd 255 (255.4-1ubuntu8)"). */
+export function parseSystemdVersion(output: string): number | null {
+	const match = /^systemd (\d+)\b/m.exec(output);
+	return match ? Number(match[1]) : null;
+}
+
 export interface ScopeProbeResult {
 	ok: boolean;
 	detail?: string;
+	/** The arguments that worked (`userScopeArgs` for the version found). */
+	args?: string[];
 }
 
 const PROBE_TIMEOUT_MS = 5_000;
 const PROBE_OUTPUT_BYTES = 4096;
 
-/** Whether `systemd-run --user --scope` works here: run `true` through it. */
-export function probeUserScope(systemdRun: string): Promise<ScopeProbeResult> {
+interface RunResult {
+	code: number | null;
+	stdout: string;
+	stderr: string;
+	error?: string;
+}
+
+/** Run a command with a deadline, keeping at most a few KiB of its output. */
+function runBounded(command: string, args: string[]): Promise<RunResult> {
 	return new Promise((resolve) => {
-		let stderr = "";
+		const out = { stdout: "", stderr: "" };
 		let settled = false;
-		const finish = (result: ScopeProbeResult) => {
+		const finish = (result: Omit<RunResult, "stdout" | "stderr">) => {
 			if (settled) return;
 			settled = true;
 			clearTimeout(timer);
-			resolve(result);
+			resolve({ ...result, ...out });
 		};
-		const child = spawn(systemdRun, [...userScopeArgs(), "true"], {
-			stdio: ["ignore", "ignore", "pipe"],
-		});
+		const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
 		const timer = setTimeout(() => {
 			child.kill("SIGKILL");
-			finish({ ok: false, detail: `no answer within ${PROBE_TIMEOUT_MS / 1000}s` });
+			finish({ code: null, error: `no answer within ${PROBE_TIMEOUT_MS / 1000}s` });
 		}, PROBE_TIMEOUT_MS);
-		child.stderr?.on("data", (chunk: Buffer) => {
-			if (stderr.length < PROBE_OUTPUT_BYTES)
-				stderr += chunk.toString("utf8").slice(0, PROBE_OUTPUT_BYTES - stderr.length);
-		});
-		child.once("error", (error) => finish({ ok: false, detail: String(error) }));
-		child.once("close", (code) =>
-			finish(code === 0 ? { ok: true } : { ok: false, detail: stderr.trim() || `exit ${code}` }),
-		);
+		for (const stream of ["stdout", "stderr"] as const)
+			child[stream]?.on("data", (chunk: Buffer) => {
+				if (out[stream].length < PROBE_OUTPUT_BYTES)
+					out[stream] += chunk.toString("utf8").slice(0, PROBE_OUTPUT_BYTES - out[stream].length);
+			});
+		child.once("error", (error) => finish({ code: null, error: String(error) }));
+		child.once("close", (code) => finish({ code }));
 	});
+}
+
+/**
+ * Whether `systemd-run --user --scope` works here: read its version (to choose the
+ * arguments), then run `true` through it with exactly those arguments.
+ */
+export async function probeUserScope(systemdRun: string): Promise<ScopeProbeResult> {
+	const version = await runBounded(systemdRun, ["--version"]);
+	if (version.code !== 0)
+		return {
+			ok: false,
+			detail: version.error ?? (version.stderr.trim() || `exit ${version.code}`),
+		};
+	const args = userScopeArgs(parseSystemdVersion(version.stdout));
+	const result = await runBounded(systemdRun, [...args, "true"]);
+	if (result.code === 0) return { ok: true, args };
+	return { ok: false, detail: result.error ?? (result.stderr.trim() || `exit ${result.code}`) };
 }
 
 export interface LaunchPrefixDeps {
@@ -133,5 +178,5 @@ export async function executorLaunchPrefix(deps: LaunchPrefixDeps = {}): Promise
 		return [];
 	}
 	logger.info("The local executor starts in its own systemd scope", { unit: unit.unit });
-	return [systemdRun, ...userScopeArgs()];
+	return [systemdRun, ...(probe.args ?? userScopeArgs(null))];
 }
