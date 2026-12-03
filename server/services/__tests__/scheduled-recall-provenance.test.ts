@@ -680,7 +680,52 @@ test("scheduled provenance survives an exact tool retry and a queued recovery, b
 				},
 				userId: answerer,
 			};
-			const answer = await questions.answerAsyncQuestion(question.id, args);
+			let racedWake: Promise<boolean> | undefined;
+			const answer = await (async () => {
+				if (delivery !== "missing-origin") return questions.answerAsyncQuestion(question.id, args);
+				const origin = await db.query.narratorToolCalls.findFirst({
+					where: eq(narratorToolCalls.id, question.toolCallId ?? ""),
+					columns: { messageId: true },
+				});
+				if (!origin) throw new Error("Missing scheduled question origin");
+				expect(
+					(await readRecallTurnScope(existing.id, origin.messageId)).scheduled,
+				).toBeUndefined();
+				// The previous run's empty release probe must settle before we hold a new one.
+				expect(await wakeInboxIfEligible(existing.id, "en")).toBe(false);
+				const reads = await import("../../db/worker-read");
+				const originalRead = reads.readQueryFirst;
+				const sawEmptyHead = Promise.withResolvers<void>();
+				const resumeProbe = Promise.withResolvers<void>();
+				let held = false;
+				const read = spyOn(reads, "readQueryFirst").mockImplementation(async (query, options) => {
+					const result = await originalRead(query, options);
+					const sql = query.toSQL();
+					if (
+						!held &&
+						result === undefined &&
+						options?.maxRows === 1 &&
+						sql.params.includes(existing.id) &&
+						sql.sql.includes('"claim_token"') &&
+						sql.sql.includes('from "narrator_buffered_messages"')
+					) {
+						held = true;
+						sawEmptyHead.resolve();
+						await resumeProbe.promise;
+					}
+					return result;
+				});
+				try {
+					// A release wake observed no question. Save the answer while that read is held,
+					// so only the later generic task-notice probe can see the new receipt.
+					racedWake = wakeInboxIfEligible(existing.id, "en");
+					await sawEmptyHead.promise;
+					return await questions.answerAsyncQuestion(question.id, args);
+				} finally {
+					resumeProbe.resolve();
+					read.mockRestore();
+				}
+			})();
 			if (!answer.ok || !answer.record.answerMessageId)
 				throw new Error(`Missing ${delivery} answer receipt`);
 			const answerMessageId = answer.record.answerMessageId;
@@ -858,6 +903,8 @@ test("scheduled provenance survives an exact tool retry and a queued recovery, b
 				} else expect(await wakeInboxIfEligible(existing.id, "en")).toBe(true);
 			}
 			if (delivery === "missing-origin") {
+				if (!racedWake) throw new Error("Missing concurrent empty-head wake");
+				expect(await racedWake).toBe(false);
 				expect(await wakeInboxIfEligible(existing.id, "en")).toBe(false);
 				expect((await registration())?.scheduledTaskId).toBeUndefined();
 				expect(answerCalls).toBe(0);

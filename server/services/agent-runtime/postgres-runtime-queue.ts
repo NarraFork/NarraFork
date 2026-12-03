@@ -1968,9 +1968,9 @@ export function createPostgresRuntimeQueue(
 			return rows[0];
 		},
 		/**
-		 * Wake eligibility probe: a queued task notice whose event is neither
-		 * "started" nor "cancelled". PG jsonb extraction mirrors the SQLite
-		 * json_extract NULL semantics (missing/NULL metadata never matches).
+		 * Generic wake eligibility: terminal task notices only. Question answers use
+		 * their own provenance-checked route, even if they arrive after an empty head probe.
+		 * PG jsonb extraction mirrors SQLite NULL semantics (missing metadata never matches).
 		 */
 		async hasActionableTaskNotice(narratorId: string): Promise<boolean> {
 			pointer(narratorId);
@@ -1982,16 +1982,16 @@ export function createPostgresRuntimeQueue(
 						eq(mailbox.narratorId, narratorId),
 						eq(mailbox.state, "queued"),
 						eq(mailbox.kind, "task_notice"),
-						sql`(${mailbox.metadataJson}::jsonb ->> 'eventKind') NOT IN ('started', 'cancelled')`,
+						sql`(${mailbox.metadataJson}::jsonb ->> 'eventKind') NOT IN ('started', 'cancelled', 'question_answer')`,
 					),
 				)
 				.limit(1);
 			return rows.length > 0;
 		},
 		/**
-		 * Startup reconciliation page over queued actionable task notices (same
-		 * predicate as `hasActionableTaskNotice`), id-ordered on the claim-recovery
-		 * index. Only recipient ids leave the database.
+		 * Startup reconciliation page includes question receipts so their dedicated
+		 * wake route can revalidate provenance. Id-ordered on the claim-recovery index;
+		 * only recipient ids leave the database.
 		 */
 		async listQueuedTaskNoticeRecipients(input: {
 			afterId?: string;

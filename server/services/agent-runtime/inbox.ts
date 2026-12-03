@@ -650,7 +650,8 @@ export async function hasWakeEligibleInboxWork(
 					eq(mailbox.narratorId, narratorId),
 					eq(mailbox.state, "queued"),
 					eq(mailbox.kind, "task_notice"),
-					sql`json_extract(${mailbox.metadataJson}, '$.eventKind') NOT IN ('started', 'cancelled')`,
+					// Answers use their exact question/tool provenance, never generic notice wake authority.
+					sql`json_extract(${mailbox.metadataJson}, '$.eventKind') NOT IN ('started', 'cancelled', 'question_answer')`,
 				),
 			)
 			.limit(1),
