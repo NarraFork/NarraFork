@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -170,8 +171,9 @@ func listSegments(dir string) ([]segment, error) {
 
 // sessionLog writes one session's output segments and meta. It is used by the
 // session's single reader goroutine and, after that has finished, by the exit
-// path, so it needs no lock of its own.
+// path; mu only orders those with tests that stand for the process ending.
 type sessionLog struct {
+	mu           sync.Mutex
 	dir          string
 	segmentBytes int64
 	retain       int64
@@ -204,6 +206,8 @@ func (st *DiskStore) Create(meta storedMeta, retain int) (*sessionLog, error) {
 // failure the output is no longer recorded (the session itself is unaffected)
 // and the error is returned once.
 func (l *sessionLog) Append(seq int64, p []byte) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	if l.failed {
 		return nil
 	}
@@ -275,6 +279,8 @@ func (l *sessionLog) rotate(seq int64) error {
 // is recorded even when the output could not be: that is marked instead, and
 // the output error is returned alongside any error writing the exit itself.
 func (l *sessionLog) Exit(code int, at time.Time, timedOut bool) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	outputErr := l.closeSegment()
 	if outputErr != nil {
 		l.failed = true
