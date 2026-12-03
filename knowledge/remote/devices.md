@@ -25,6 +25,9 @@ anchors:
   - remote-executor/internal/handlers/session.go
   - remote-executor/internal/handlers/session_unix.go
   - remote-executor/internal/handlers/session_windows.go
+  - remote-executor/internal/handlers/pty_windows.go
+  - remote-executor/internal/handlers/shell.go
+  - remote-executor/internal/winproc/
   - remote-executor/internal/handlers/session_kill_linux.go
   - remote-executor/internal/handlers/session_kill_other.go
   - remote-executor/internal/handlers/session_kill_darwin.go
@@ -87,7 +90,7 @@ keywords:
   - executor_session_json
   - session.attach
 status: draft
-verified_at: cfc74a07795172b2161949036a0c6b7a58692bbc
+verified_at: 9bc6724f4a56e3286e65a9d3d723c368eabbe296
 ---
 # 设备与远程执行
 
@@ -109,7 +112,7 @@ verified_at: cfc74a07795172b2161949036a0c6b7a58692bbc
   - 输出日志的序号等于字节偏移，每会话保留最近 4 MiB；PTY 读线程只追加，不等待读者；读者落后到被淘汰时收到 `session.gap {from,to}`（`internal/session/journal.go`）。
   - `session.attach { since }` 依次发 `session.gap`（可选）、连续的 `session.data`、`session.exit {exitCode,endSeq}`；`since` 超过末尾报错；取消只脱离。
   - `session.write` 在每会话最近 256 个 `writeId` 内去重；会话总数上限 64，已退出的会话 24 小时后自动释放；进程退出后输出最多再排空 2 秒（`internal/session/manager.go:DefaultLimits`）。
-  - Windows 不声明此特性（`session_windows.go` 只占位）。
+  - Windows 同样声明（`session_windows.go`，底层 `internal/winproc`）：PTY 会话跑在 ConPTY 伪控制台上（`CreatePseudoConsole`），exec 会话的 stdin 是 `NUL`、stdout/stderr 写进同一个只有命令持有写端的管道（只继承这两个句柄，带 `CREATE_NO_WINDOW` 拿一个无窗口的独立控制台）。每个进程以挂起状态创建、放进自己的 Job 对象再恢复，所以它启动的一切（另开窗口的、自己换了控制台的）都在 Job 里：`session.kill` 和超时用 `TerminateJobObject` 停掉整个 Job（退出码 1）；Job 运行期间带 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`：执行器异常退出时它启动的一切随之结束，不会留下重启后的执行器（只能把会话报为 lost）够不着的进程；进程自然退出后先清掉这个标志再关 Job 句柄，不杀剩下的后代（与 Unix 自然退出不杀后台作业一致），之后的 kill 什么也不停。超时只在 Job 是被停掉而进程尚未自行退出时记为 `timedOut`。ConPTY 在进程退出前不会结束输出：`Wait` 拿到退出码后关闭伪控制台，读到最后一帧后输出才结束。管道读取在独立 goroutine 里，`Close` 让被阻塞的读立即返回，并用 `CancelIoEx` 取消挂起的管道读（反复取消直到读 goroutine 停下），所以持有写端却不写的后代不会让 goroutine 和管道句柄一直留着，也不会被停掉。环境块按名字不区分大小写去重（后者为准）、排序，缺 `SYSTEMROOT` 时补上（`winproc_windows.go:environmentBlock`）；`freshEnv` 在 Windows 上保留系统、用户目录、临时目录等基础变量（`shell.go:windowsBaseVars`）；没给 `cmd` 的终端跑 `powershell.exe -NoLogo`（`shell.go:interactiveShell`）。旧的 `pty.open` 也走 ConPTY（`pty_windows.go`），所以 Windows 执行器声明 `pty`。没有原地 exec：会话不能交接（`SessionAdopter` 只占位）。NarraFork 侧仍拒绝在 Windows 设备上开交互终端（见上面的 `DEVICE_PLATFORM_UNSUPPORTED`），远端后台 Bash 随特性走会话。
   - 磁盘记录（特性 `session.journal.disk.v1`，`internal/session/store.go`）：每个会话在 `<stateDir>/<设备名>-<注册哈希>/sessions/<id>/` 下有 `meta.json`（原子替换）和按序号命名、每段 ≤1 MiB 的输出分段，只保留最近 4 MiB；分段在切换时 fsync，不逐次 fsync。执行器启动时 `Manager.UseStore` 读回：已退出的照常可读，仍在运行的恢复为 `lost`（attach 先回放已记录输出，结果带 `lost: true`；读者位置超过记录末尾时直接结束），发现时间写回 `meta.json`；释放/TTL/`kill { release }` 删除目录。写盘失败不影响会话：之后不再记输出，但退出事实照记，`meta.json` 标 `outputIncomplete`，`info.storageError` 报告，恢复后 attach 结果带 `outputIncomplete`（读者位置超过记录末尾时直接返回保存的退出），NarraFork 显示"部分输出缺失"；启动时单个记录写不回不影响其他会话恢复。目录默认按平台约定（`config.DefaultStateDir`），`--state-dir` / `NARRAFORK_EXECUTOR_STATE_DIR` / `stateDir` 覆盖；子目录按注册（服务器地址、监听地址、设备名的哈希）区分，同账户下不同服务器的同名设备也互不恢复（`main.go:sessionStateDir`）；系统级 systemd 单元用 `StateDirectory=`，未配置 `stateDir` 时执行器用 `$STATE_DIRECTORY`（`executor-install-script.ts`、`deploy/narrafork-executor.service`）；不可用时只记日志、退回内存。状态目录由 `NewDiskStore` 加排他锁（`.lock`，`store_lock_unix.go`/`store_lock_windows.go`），同一目录只给一个执行器进程；第二个拿不到锁得到 `ErrStoreInUse`，在监听之前退出（`main.go:useSessionStore`），不会把第一个还在运行的会话标成 lost，也不会抢走它的监听；其他存储失败仍退回内存。本机执行器还能原地换程序并接管会话（`executor.reexec`，见[本地执行器](local-executor.md)）；会话进程按 pid 收割（先 `waitid(WNOWAIT)` 再 `wait4`），不经 `exec.Cmd.Wait`。
   - `session.open { kind: "exec" }`（特性 `session.exec.v1`，与上面同时声明）：不带终端的命令：默认用登录 shell 的 `-c` 运行 `command`；声明 `session.exec.exact.v1` 的执行器在带 `cmd` 时照这个 argv 运行、带 `exactEnv` 时环境只用 `env`（本机执行器由 NarraFork 算好 shell、参数与环境，`shell.go:commandEnvWith`）；stdout 和 stderr 写进同一个只有命令持有写端的管道，stdin 是 `/dev/null`（`session.write` 报错）；命令是新会话首进程（setsid），`session.kill` 直接 SIGKILL（Linux 杀整个会话，含换了进程组的子孙；其他 Unix 杀命令的进程组；不先发可被捕获的 SIGHUP，`killExecSession`）；`timeoutMs` 由执行器自己计时并停止命令，不论有没有人附着，并在退出结果（attach 结果与 `session.info`）里带 `timedOut: true`（`session_unix.go:startExecProcess`、`manager.go:DeadlineReporter`）。
   - `session.kill` 碰上还在启动（已占位、进程未起）的会话时不回 "session not found"，而是记下，进程一起来就停（带 `release` 时随后释放，`manager.go:Kill`/`Open`）。占位发生在任何可能阻塞的工作之前：工作目录（路径守卫、慢挂载）在占位之后、启动函数里才解析（`session.go:resolveSessionCwd`），解析失败照样报错并释放 ID，所以打开迟迟没回答时补发的停止不会被当成"不存在"丢掉。占位期间 `session.info` 和带 `reportStarting` 的重复 `session.open` 都回 "session is still starting"（`manager.go:ErrStarting`；不带它的重复 open 照旧回 "already exists"，供只认这个答复的旧版 NarraFork 接管并照常清理，`session.go:openReporting`），不是 "not found"：NarraFork 在恢复窗口内隔 200ms 再问（`remote-session.ts:isStillStarting`），进程起来后才接管，不会接管一个还没有进程的会话。停止比打开先到（打开还在路上，比如在随后断开的旧连接上、处理器还没占位）时，`session.kill` 照旧回 "session not found"（NarraFork 据此删掉停止记录），但给这个 ID 留墓碑：之后迟到的 `session.open` 回 "session was stopped before it started"（`manager.go:ErrStopped`），不启动进程；墓碑 10 分钟过期、最多 1024 个，满了挤掉最旧的，只记合法 ID，只在内存里（原地 exec 时正在进行的 open 本来就会被拒或随旧进程消失）。NarraFork 的会话 ID 从不复用（`nf-term-<新 terminalId>`、`nf-bash-<taskId>`），所以墓碑只会挡住那个被放弃的打开。

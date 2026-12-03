@@ -5,8 +5,6 @@ package handlers
 
 import (
 	"fmt"
-	"os"
-	"os/exec"
 	"strings"
 	"sync"
 
@@ -16,11 +14,6 @@ import (
 // StreamFunc is invoked by streaming methods (exec) to push output chunks back
 // to the server. channel is "stdout" or "stderr".
 type StreamFunc func(channel string, chunk []byte)
-
-type ptySession struct {
-	ptmx *os.File
-	cmd  *exec.Cmd
-}
 
 // Handlers holds executor state (path guard + limits). PTY sessions are scoped
 // to one transport connection so a reconnect cannot access or replace an old
