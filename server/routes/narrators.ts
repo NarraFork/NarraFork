@@ -2,6 +2,10 @@ import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
 import type { PendingAgentMessagesPage } from "@shared/agent-inbox";
+import {
+	type AskInPassingSession,
+	emptyAskInPassingSessions,
+} from "@shared/ask-in-passing-sessions";
 import { resolveBufferQueueMode } from "@shared/buffer-queue-mode";
 import { type ComposerDocument, composerQuoteBlock } from "@shared/composer-document";
 import { FILE_CHANGE_LIMITS, isFileHistoryEnabledForDevice } from "@shared/file-change-protocol";
@@ -21,7 +25,6 @@ import {
 	MAX_NARRATOR_ATTACHMENT_BYTES,
 	MAX_STAGED_ATTACHMENTS_TOTAL_BYTES,
 } from "@shared/text-file-types";
-import { isAbsoluteForFlavor, normalizeWorkspacePathFlavor } from "@shared/workspace-directories";
 import {
 	aliasedTable,
 	and,
@@ -37,6 +40,7 @@ import {
 	isNull,
 	lt,
 	ne,
+	notInArray,
 	or,
 	type SQLWrapper,
 	sql,
@@ -63,7 +67,6 @@ import {
 } from "../db/schema";
 import { readQuery, readQueryFirst } from "../db/worker-read";
 import { localBackend } from "../lib/agent/execution/local-backend";
-import { resolveBackend } from "../lib/agent/execution/registry";
 import { getFileReferenceSnapshots } from "../lib/agent/file-reference-projection";
 import { decodeFileBytes, looksBinary } from "../lib/agent/tools/encoding";
 import { takeOverExitPlanReflection } from "../lib/agent/tools/exit-plan-reflection";
@@ -190,6 +193,7 @@ import {
 	FOLLOW_DEFAULT_MODEL,
 	getQueueDuringCompaction,
 	normalizeAutoModelValueForSave,
+	resolveEffectiveModel,
 	settings,
 } from "../lib/settings";
 import {
@@ -279,6 +283,7 @@ import {
 } from "../services/agent-runtime/user-submission";
 import { coerceAskQuestions } from "../services/ask-user-question-coerce";
 import { generateAskUserQuestionAnswers } from "../services/ask-user-question-reflection";
+import { lastServedProvider } from "../services/auto-sticky-source";
 import {
 	hasBrokenModelMigrationUndo,
 	migrateBrokenModelNarrators,
@@ -319,6 +324,10 @@ import {
 	resolveRemoteBrowsePath,
 	resolveRemoteBrowseTarget,
 } from "../services/device-transfer-service";
+import {
+	resolveCreationDevice,
+	resolveRemoteCreationCwd,
+} from "../services/execution-device-target";
 import { normalizePathKey, type PathFlavor, pathKeyContains } from "../services/execution-policy";
 import {
 	assertFileHistoryEnabledForDevice,
@@ -378,6 +387,7 @@ import {
 	retryBufferedMessage,
 	updateBufferedMessageMode,
 } from "../services/narrator-buffer";
+import { queueLiveCompactModel } from "../services/narrator-compact";
 import { readCommittedComposerDocument } from "../services/narrator-composer-document";
 import { getNarratorContextComposition } from "../services/narrator-context-composition";
 import {
@@ -432,6 +442,7 @@ import {
 	requireSqliteLazyRefsBackfill,
 	resolveLazyLineage,
 } from "../services/narrator-refs-backfill";
+import { listNarratorRounds } from "../services/narrator-rounds";
 import { previewNarratorScopedForToolUses } from "../services/narrator-scoped-revert";
 import {
 	handleBashCommand,
@@ -471,7 +482,6 @@ import {
 	refreshCompactContextPercentAfter,
 	reorderBufferedMessages,
 	reprocessAllPendingPermissions,
-	resolveNarratorDefaultDeviceRequest,
 	resolveOptionalToolState,
 	resolvePermissionOrDangerReflection,
 	resolveSessionDevices,
@@ -1901,64 +1911,6 @@ function standaloneNarratorCwd(
 		);
 	}
 	return decision.kind === "cwd" ? decision.cwd : undefined;
-}
-
-/**
- * Which device a new session starts on.
- *
- * Only devices this caller can already see through the project axis (plus the OAuth
- * allowlist) — the same list its tools are authorized against — and a remote one has to
- * be online: creating a session on a device that cannot run anything would leave it
- * stuck from its first tool call.
- */
-async function resolveCreationDevice(
-	userId: string,
-	projectId: string | null | undefined,
-	requested: string,
-): Promise<string> {
-	const devices = (await resolveSessionDevices(projectId ?? null, userId)) ?? [];
-	const resolved = resolveNarratorDefaultDeviceRequest(requested, devices, { allowLocal: true });
-	return resolved ?? "local";
-}
-
-/**
- * Validate a creation directory on a remote device.
- *
- * The path belongs to that machine, so it is checked in that machine's grammar and by
- * that machine's own filesystem call — resolving it here would both misjudge a Windows
- * path as relative and silently accept a directory that only exists on the server.
- * There is deliberately no fallback to the device default directory: the session would
- * then start somewhere the user did not pick.
- */
-async function resolveRemoteCreationCwd(
-	deviceId: string,
-	requestedCwd: string | undefined,
-): Promise<string> {
-	let backend: ReturnType<typeof resolveBackend>;
-	try {
-		backend = resolveBackend({ requested: deviceId });
-	} catch {
-		throw new ValidationError(`Device is offline: ${deviceId}`);
-	}
-	const flavor = normalizeWorkspacePathFlavor(backend.pathFlavor);
-	const requested = requestedCwd?.trim();
-	if (!requested)
-		throw new ValidationError("Choose a working directory for the selected execution device");
-	if (!isAbsoluteForFlavor(requested, flavor))
-		throw new ValidationError("Working directory must be an absolute path on that device");
-	const normalized = backend.paths.normalize(requested);
-	let isDirectory = false;
-	let resolvedPath: string | undefined;
-	try {
-		const stat = await backend.statFile(normalized);
-		isDirectory = stat?.isDirectory === true;
-		resolvedPath = stat?.resolvedPath;
-	} catch (err) {
-		throw new ValidationError(err instanceof Error ? err.message : String(err));
-	}
-	if (!isDirectory)
-		throw new ValidationError("Working directory does not exist or is not accessible");
-	return resolvedPath ?? normalized;
 }
 
 /**
@@ -3561,6 +3513,7 @@ narratorRoutes.post("/:id/continue", async (c) => {
 	};
 	const replyInUserLanguage = await getUserReplyInLanguage(userId);
 	const humanReplyContext = { locale, replyInUserLanguage };
+
 	const { manuallyResumeRestartRecovery } = await import("../services/restart-recovery-service");
 	if (await manuallyResumeRestartRecovery(id, humanReplyContext)) {
 		await dismissRecoveryMessage();
@@ -4585,8 +4538,28 @@ narratorRoutes.get("/:id/pretext-document", async (c) => {
 		narratorSurfaceReadOptions({ signal: c.req.raw.signal }),
 	);
 	if (!narratorMeta) throw new NotFoundError("Narrator", id);
+	const isInitialTail = beforeSeq === undefined && afterSeq === undefined;
+	let rounds: Awaited<ReturnType<typeof listNarratorRounds>> | undefined;
+	if (isInitialTail) {
+		try {
+			rounds = await listNarratorRounds(id, {
+				limit: 200,
+				signal: c.req.raw.signal,
+				timeoutMs: 1_500,
+			});
+		} catch (error) {
+			if (c.req.raw.signal.aborted) throw error;
+			logger.warn("Initial pretext-document round index omitted", {
+				narratorId: id,
+				error: String(error),
+			});
+		}
+	}
 	// Envelopes + blocks (§8.1); the page says so (`protocol: 2`).
-	return c.json(toBlockPage(result));
+	return c.json({
+		...toBlockPage(result),
+		...(rounds ? { rounds } : {}),
+	});
 });
 
 // Resolve a message id to the document coordinate the exact-layout list jumps to.
@@ -4865,17 +4838,20 @@ narratorRoutes.get("/:id/compact/:messageId/live", async (c) => {
 	};
 	const outputOffset = parseOffset("outputOffset");
 	const thinkingOffset = parseOffset("thinkingOffset");
-	const detail = await narratorService.getCompactSummary(narratorId, messageId);
-	if (detail.status !== "compacting") {
+	const streamVersion =
+		c.req.query("streamVersion") === undefined ? undefined : parseOffset("streamVersion");
+	await requireNarratorAccess(c, narratorId, "read");
+	if (liveCompactProgress.get(messageId)?.narratorId !== narratorId) {
 		return c.json({ error: "Compact is no longer running", code: "COMPACT_NOT_RUNNING" }, 409);
 	}
 
 	return streamSSE(c, async (stream) => {
-		const queue: LiveCompactStreamEvent[] = [];
+		type StreamEvent = Readonly<LiveCompactStreamEvent>;
+		const queue: StreamEvent[] = [];
 		let wake: (() => void) | undefined;
 		let finished = false;
 		let stopped = false;
-		const enqueue = (event: LiveCompactStreamEvent) => {
+		const enqueue = (event: StreamEvent) => {
 			if (event.kind === "delta") {
 				const previous = queue.at(-1);
 				if (
@@ -4883,9 +4859,8 @@ narratorRoutes.get("/:id/compact/:messageId/live", async (c) => {
 					previous.channel === event.channel &&
 					previous.delta.length + event.delta.length <= 32_000
 				) {
-					previous.delta += event.delta;
-					previous.outputChars = event.outputChars;
-					previous.thinkingChars = event.thinkingChars;
+					// Subscribers share the broadcast event; replace only the local queue entry.
+					queue[queue.length - 1] = { ...event, delta: previous.delta + event.delta };
 					wake?.();
 					return;
 				}
@@ -4897,7 +4872,7 @@ narratorRoutes.get("/:id/compact/:messageId/live", async (c) => {
 		};
 		const unsubscribe = subscribeLiveCompactProgress(
 			messageId,
-			{ output: outputOffset, thinking: thinkingOffset },
+			{ output: outputOffset, thinking: thinkingOffset, streamVersion },
 			enqueue,
 		);
 		if (!unsubscribe) {
@@ -4907,7 +4882,7 @@ narratorRoutes.get("/:id/compact/:messageId/live", async (c) => {
 			});
 			return;
 		}
-		const keepAlive = setInterval(() => {
+		const heartbeat = () => {
 			const current = liveCompactProgress.get(messageId);
 			if (!current) return;
 			enqueue({
@@ -4915,13 +4890,17 @@ narratorRoutes.get("/:id/compact/:messageId/live", async (c) => {
 				outputChars: current.outputChars,
 				thinkingChars: current.thinkingChars,
 			});
-		}, 15_000);
+		};
+		heartbeat();
+		const keepAlive = setInterval(heartbeat, 15_000);
 		const abort = () => {
 			stopped = true;
 			wake?.();
 			wake = undefined;
 		};
 		c.req.raw.signal.addEventListener("abort", abort, { once: true });
+		stream.onAbort(abort);
+		if (c.req.raw.signal.aborted) abort();
 		try {
 			while (!stopped) {
 				if (queue.length === 0) {
@@ -4992,29 +4971,50 @@ export function buildRetryFailedCompactResponse(
 narratorRoutes.post("/:id/compact/:messageId/retry", async (c) => {
 	const narratorId = c.req.param("id");
 	const messageId = c.req.param("messageId");
-	await narratorService.getById(narratorId, undefined, { signal: c.req.raw.signal });
+	const body = retryFailedCompactSchema.parse(await c.req.json().catch(() => ({})));
+	const signal = c.req.raw.signal;
+	const narrator = await narratorService.getById(narratorId, undefined, { signal });
+	const userId = c.get("user").sub;
+	const active = activeNarrators.get(narratorId);
+	const model = body.useSessionModel
+		? (active?.model ??
+			(
+				await resolveSubagentModelForRun(narrator, userId, await lastServedProvider(narratorId), {
+					signal,
+				})
+			).model)
+		: body.model
+			? resolveEffectiveModel(body.model)
+			: undefined;
+	if (model) {
+		const queued = queueLiveCompactModel(narratorId, messageId, model, body.expectedAttempt);
+		if (queued) return c.json({ ok: true, messageId, queued: true, ...queued });
+	}
 	if (isCompactInProgress(narratorId)) {
 		return c.json({ ok: false, reason: "compact_in_progress" }, 409);
 	}
 	const detail = await narratorService.getCompactSummary(narratorId, messageId);
-	if (!detail.canRetry) {
+	if (
+		!detail.canRetry ||
+		(body.expectedAttempt && body.expectedAttempt !== detail.attempts.at(-1)?.attempt)
+	) {
 		return c.json({ ok: false, reason: "compact_not_retryable" }, 409);
 	}
-	const body = retryFailedCompactSchema.parse(await c.req.json().catch(() => ({})));
-	const locale = await getUserLanguage(c.get("user").sub);
+	const locale = await getUserLanguage(userId);
 	const result = await retryFailedCompact(
 		narratorId,
 		locale,
 		messageId,
-		body.model,
-		c.get("user").sub,
+		model,
+		userId,
+		detail.attempts.at(-1)?.attempt,
 	);
 	result.promise.catch((err) => {
 		logger.error("Failed compact retry failed", {
 			narratorId,
 			messageId: result.messageId ?? messageId,
 			requestedMessageId: messageId,
-			model: body.model,
+			model,
 			error: String(err),
 		});
 	});
@@ -5424,8 +5424,13 @@ narratorRoutes.post("/:id/segment-compact", async (c) => {
 narratorRoutes.get("/:id/segment-compact/:messageId", async (c) => {
 	const narratorId = c.req.param("id");
 	const messageId = c.req.param("messageId");
-	const summary = await narratorService.getSegmentCompactSummary(narratorId, messageId);
-	return c.json({ summary });
+	const signal = c.req.raw.signal;
+	const detail = await narratorService
+		.readSegmentCompactSummaryDetail(narratorId, messageId, signal)
+		.finally(async () => {
+			if (!signal.aborted) await requireNarratorAccess(c, narratorId, "read");
+		});
+	return c.json(detail);
 });
 
 // Delete segment compact (undo)
@@ -6701,6 +6706,221 @@ narratorRoutes.delete("/:id/ask-in-passing/:messageId", async (c) => {
 	});
 
 	return c.json({ ok: true });
+});
+
+/**
+ * Child rows of one ask-in-passing group.
+ *
+ * `limit + 1` rather than a count query: the panel only ever shows the newest
+ * 20 and needs to know whether anything was left out, which one extra row
+ * answers without a second scan.
+ */
+function rankedAskInPassingSessionRows(
+	hostId: string,
+	excludedIds: readonly string[],
+	principal: NarratorPrincipal,
+	archived: boolean,
+	signal: AbortSignal,
+) {
+	return readQuery(
+		db
+			.select({
+				id: narrators.id,
+				title: narrators.title,
+				status: narrators.status,
+				substatus: narrators.substatus,
+				parentNarratorId: narrators.parentNarratorId,
+				createdAt: narrators.createdAt,
+				updatedAt: narrators.updatedAt,
+				traits: narrators.traits,
+				permissionMode: narrators.permissionMode,
+				// The ACL columns ride along so write capability can be decided for the
+				// row without reading it a second time.
+				ownerUserId: narrators.ownerUserId,
+				visibility: narrators.visibility,
+				writeAudience: narrators.writeAudience,
+				type: narrators.type,
+				aclRootNarratorId: narrators.aclRootNarratorId,
+				contextProjectId: narrators.contextProjectId,
+			})
+			.from(narrators)
+			.where(
+				and(
+					eq(narrators.isAskInPassing, true),
+					askInPassingGroupMatches(narrators, hostId),
+					listableSessions(narrators, archived),
+					narratorReadableWhere(principal),
+					// The host is never a child of its own group, and neither is the
+					// session being viewed: a child asked FROM an aside lists its group,
+					// which would otherwise include itself.
+					notInArray(narrators.id, [...excludedIds]),
+				),
+			)
+			.orderBy(desc(narrators.updatedAt), desc(narrators.id))
+			.limit(ASK_IN_PASSING_CHILD_ROWS_PER_PARENT + 1),
+		{
+			signal,
+			diagnosticSource: "narrators.ask-in-passing.sessions",
+			maxRows: ASK_IN_PASSING_CHILD_ROWS_PER_PARENT * 2 + 2,
+		},
+	);
+}
+
+function askInPassingSessionResponse(
+	row: Awaited<ReturnType<typeof rankedAskInPassingSessionRows>>[number],
+	canWrite: boolean,
+): AskInPassingSession {
+	return {
+		id: row.id,
+		title: row.title,
+		status: row.status,
+		substatus: parseSubstatus(row.substatus),
+		parentNarratorId: row.parentNarratorId,
+		createdAt: row.createdAt,
+		updatedAt: row.updatedAt,
+		// Same redaction as the session list: internal bookkeeping (draft bodies,
+		// recovery watermarks) must not reach a client just because it asked here.
+		traits: redactInternalTraits(row.traits),
+		permissionMode: row.permissionMode,
+		canWrite,
+	};
+}
+
+/** One section: the rows the client will see, and whether anything was left out. */
+function askInPassingSessionPage(rows: Awaited<ReturnType<typeof rankedAskInPassingSessionRows>>) {
+	return {
+		// The extra row queried past the cap is a truncation signal, not a row.
+		rows: rows.slice(0, ASK_IN_PASSING_CHILD_ROWS_PER_PARENT),
+		truncated: rows.length > ASK_IN_PASSING_CHILD_ROWS_PER_PARENT,
+	};
+}
+
+/**
+ * How many write probes may be in flight at once.
+ *
+ * A probe for a row the caller does not own resolves the row's project through a
+ * worker read, and the pool keeps only a small window of ordinary reads. Probing
+ * the whole section at once could fill that window with one panel opening and get
+ * the list itself rejected, so the probes go out in bounded batches.
+ */
+const ASK_IN_PASSING_WRITE_PROBE_BATCH = 4;
+
+/**
+ * Which of these children the caller may archive or restore.
+ *
+ * Decided with `canWriteNarrator` — the rule the archive endpoint applies — so a
+ * row never offers an action the server would refuse. A probe that cannot finish
+ * (worker pressure, aborted request) answers "not writable": that hides a button
+ * instead of failing the whole list, and the endpoint still enforces write, so the
+ * fallback can only under-offer.
+ */
+async function askInPassingWritableIds(
+	rows: Awaited<ReturnType<typeof rankedAskInPassingSessionRows>>,
+	principal: NarratorPrincipal,
+	signal: AbortSignal,
+): Promise<Map<string, boolean>> {
+	const verdicts = new Map<string, boolean>();
+	for (let start = 0; start < rows.length; start += ASK_IN_PASSING_WRITE_PROBE_BATCH) {
+		signal.throwIfAborted();
+		const batch = rows.slice(start, start + ASK_IN_PASSING_WRITE_PROBE_BATCH);
+		const settled = await Promise.allSettled(
+			batch.map((row) => canWriteNarrator(row, principal, { signal })),
+		);
+		settled.forEach((result, index) => {
+			verdicts.set(batch[index].id, result.status === "fulfilled" && result.value);
+		});
+	}
+	return verdicts;
+}
+
+/**
+ * GET /api/narrators/:id/ask-in-passing
+ *
+ * The ask-in-passing sessions of this conversation, live and archived.
+ *
+ * They already existed as children in the session list, but that grouping is
+ * invisible from inside a conversation — the only way back to an aside was to
+ * scroll its transcript card, which is exactly what a reader asking "what did I
+ * ask about this?" cannot do. The background-tasks panel is where a session's
+ * side work lives, so it reads them from here.
+ *
+ * Both lists share the session list's 20-per-parent budget and report truncation
+ * instead of paging: a group that big is already unreadable as a list.
+ */
+narratorRoutes.get("/:id/ask-in-passing", async (c) => {
+	const narratorId = c.req.param("id");
+	const principal = narratorPrincipalOf(c);
+	const signal = c.req.raw.signal;
+
+	// A group is owned by the session the FIRST question was asked in. Asking in
+	// passing from an aside records that host in `askInPassingGroupId`, so a
+	// nested session must list its group rather than report an empty group of one.
+	const source = await readQueryFirst(
+		db
+			.select({
+				isAskInPassing: narrators.isAskInPassing,
+				askInPassingGroupId: narrators.askInPassingGroupId,
+				parentNarratorId: narrators.parentNarratorId,
+			})
+			.from(narrators)
+			.where(eq(narrators.id, narratorId))
+			.limit(1),
+		{
+			signal,
+			diagnosticSource: "narrators.ask-in-passing.host",
+			maxRows: 1,
+			shortRead: true,
+		},
+	);
+	const hostId = source?.isAskInPassing
+		? (source.askInPassingGroupId ?? source.parentNarratorId ?? narratorId)
+		: narratorId;
+
+	// Reading a child does not imply reading the conversation it was asked in.
+	// When the group root is out of reach the answer is an empty list, not its
+	// children: their titles restate questions from a session this caller cannot
+	// open. (For a top-level host the `/:id/*` gate already checked exactly this
+	// row, so the extra read is skipped.)
+	if (hostId !== narratorId) {
+		const hostReadable = await readQueryFirst(
+			db
+				.select({ id: narrators.id })
+				.from(narrators)
+				.where(and(eq(narrators.id, hostId), narratorReadableWhere(principal)))
+				.limit(1),
+			{
+				signal,
+				diagnosticSource: "narrators.ask-in-passing.host-access",
+				maxRows: 1,
+				shortRead: true,
+			},
+		);
+		if (!hostReadable) return c.json(emptyAskInPassingSessions());
+	}
+
+	const [activeRows, archivedRows] = await Promise.all([
+		rankedAskInPassingSessionRows(hostId, [hostId, narratorId], principal, false, signal),
+		rankedAskInPassingSessionRows(hostId, [hostId, narratorId], principal, true, signal),
+	]);
+	const activePage = askInPassingSessionPage(activeRows);
+	const archivedPage = askInPassingSessionPage(archivedRows);
+	// Reading a child does not imply writing to it, and the archive endpoint gates on
+	// write — so each row carries its own answer instead of letting the panel offer a
+	// button that must fail. Only the rows actually returned are probed.
+	const canWriteById = await askInPassingWritableIds(
+		[...activePage.rows, ...archivedPage.rows],
+		principal,
+		signal,
+	);
+	const sessions = (rows: typeof activePage.rows) =>
+		rows.map((row) => askInPassingSessionResponse(row, canWriteById.get(row.id) === true));
+
+	return c.json({
+		active: sessions(activePage.rows),
+		archived: sessions(archivedPage.rows),
+		activeTruncated: activePage.truncated,
+		archivedTruncated: archivedPage.truncated,
+	});
 });
 
 // === Promote ask-in-passing narrator ===

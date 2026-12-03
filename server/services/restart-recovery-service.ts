@@ -12,6 +12,10 @@ import { logger } from "../lib/logger";
 import { getNarraforkPath } from "../lib/narrafork-home";
 import { parseSubstatus } from "../lib/narrator-utils";
 import type { Locale } from "../lib/prompt-i18n";
+import {
+	restartResumable,
+	restartEligible as sharedRestartEligible,
+} from "../lib/restart-eligibility";
 import { RuntimeReadConflictError } from "./agent-runtime/read-conflict";
 import { narratorPersistence } from "./narrator-persistence";
 import {
@@ -148,11 +152,7 @@ export function automaticResumeEnabled(args: readonly string[] = process.argv): 
 }
 
 export function restartEligible(row: { status: string; substatus: string | null }): boolean {
-	const tags = parseSubstatus(row.substatus);
-	return (
-		(row.status === "working" || row.status === "waiting") &&
-		!tags.some((tag) => ["taken_over", "manual_override", "cancelled", "error"].includes(tag))
-	);
+	return sharedRestartEligible(row);
 }
 
 export function restartToolDisposition(row: {
@@ -666,12 +666,7 @@ export async function restoreCarriedOrdinaryTargets(
 					row.logicalRunId === target.logicalRunId &&
 					!!target.logicalRunId &&
 					!!saved &&
-					(restartEligible(row) ||
-						(row.status === "idle" &&
-							parseSubstatus(row.substatus).includes("interrupted") &&
-							!parseSubstatus(row.substatus).some((tag) =>
-								["error", "taken_over", "manual_override", "cancelled"].includes(tag),
-							)));
+					restartResumable(row);
 				if (valid) {
 					// Restore only this narrator, its own persisted run and original reply options.
 					const resumed = await continueNarrator(

@@ -344,10 +344,7 @@ afterEach(async () => {
 	}
 	// Never close the worker or clear history underneath an unfinished run, even
 	// on a failing assertion. Releasing gates and aborting precede this barrier.
-	await until(
-		() => [narratorId].every((id) => !getExecutionOwner(id)),
-		"test runs shut down",
-	);
+	await until(() => [narratorId].every((id) => !getExecutionOwner(id)), "test runs shut down");
 	for (const id of [narratorId]) activeNarrators.delete(id);
 	// Keep the HTTP seam and transparent spy installed until the real run stops.
 	setOutboundFetchOverrideForTest(null);

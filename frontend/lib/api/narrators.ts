@@ -6,6 +6,7 @@ import type {
 import type { UsageHistoryStats } from "@frontend/types/usage-history";
 import type { PendingAgentMessagesPage } from "@shared/agent-inbox";
 import type { AgentMessageTaskPage } from "@shared/agent-message-tasks";
+import type { AskInPassingSessionsResponse } from "@shared/ask-in-passing-sessions";
 import type { BackgroundTaskListPage } from "@shared/background-task-list";
 import type { ComposerDocument } from "@shared/composer-document";
 import type {
@@ -623,7 +624,13 @@ export interface RetryFailedCompactResponse {
 	messageId: string;
 	oldMessageId?: string;
 	replacedMessageId?: string;
+	queued?: boolean;
+	pendingModel?: string | null;
 }
+
+export type CompactRetryModel = { model: string } | { useSessionModel: true };
+
+type CompactRetryOptions = CompactRetryModel & { expectedAttempt?: number };
 
 /**
  * Why a narrator's persisted model was flagged.
@@ -1369,6 +1376,15 @@ export const narratorsApi = {
 		const query = params.size > 0 ? `?${params.toString()}` : "";
 		return request<BackgroundTaskListPage>(`/narrators/${narratorId}/background-tasks${query}`);
 	},
+	/**
+	 * Every ask-in-passing session of this conversation, live and archived.
+	 *
+	 * Bounded server-side (20 per list, with a truncation flag), so this is a
+	 * one-shot read rather than a page: the panel shows these beside the tasks and
+	 * freshness comes from narrator WS events, not from polling.
+	 */
+	listAskInPassingSessions: (narratorId: string) =>
+		request<AskInPassingSessionsResponse>(`/narrators/${narratorId}/ask-in-passing`),
 	/** Resolve an Await/Send target to its subagent narrator id (one-shot; never polled). */
 	resolveBackgroundTaskTarget: (narratorId: string, target: string) =>
 		request<{ subagentNarratorId: string | null }>(
@@ -2012,26 +2028,36 @@ export const narratorsApi = {
 			method: "PATCH",
 			body: JSON.stringify(data),
 		}),
-	getCompactSummary: (narratorId: string, messageId: string) =>
-		request<CompactMessageDetail>(`/narrators/${narratorId}/compact/${messageId}`),
+	getCompactSummary: (narratorId: string, messageId: string, signal?: AbortSignal) =>
+		request<CompactMessageDetail>(`/narrators/${narratorId}/compact/${messageId}`, { signal }),
 	streamCompactSummary: (
 		narratorId: string,
 		messageId: string,
-		offsets: { output: number; thinking: number },
+		offsets: { output: number; thinking: number; streamVersion?: number },
+		signal?: AbortSignal,
 	) => {
 		const params = new URLSearchParams({
 			outputOffset: String(Math.max(0, offsets.output)),
 			thinkingOffset: String(Math.max(0, offsets.thinking)),
 		});
+		if (offsets.streamVersion !== undefined) {
+			params.set("streamVersion", String(offsets.streamVersion));
+		}
 		return authorizedFetch(
 			`${apiBase()}/narrators/${encodeURIComponent(narratorId)}/compact/${encodeURIComponent(messageId)}/live?${params}`,
-			{ headers: { Accept: "text/event-stream" } },
+			{ headers: { Accept: "text/event-stream" }, signal },
 		);
 	},
-	retryFailedCompact: (narratorId: string, messageId: string, model?: string) =>
+	retryFailedCompact: (
+		narratorId: string,
+		messageId: string,
+		selection?: CompactRetryOptions | string,
+	) =>
 		request<RetryFailedCompactResponse>(`/narrators/${narratorId}/compact/${messageId}/retry`, {
 			method: "POST",
-			body: JSON.stringify(model ? { model } : {}),
+			body: JSON.stringify(
+				typeof selection === "string" ? { model: selection } : (selection ?? {}),
+			),
 		}),
 	sendNarratorMessage: async (
 		narratorId: string,
@@ -2488,8 +2514,11 @@ export const narratorsApi = {
 			method: "POST",
 			body: JSON.stringify({ messageIds }),
 		}),
-	getSegmentCompactSummary: (narratorId: string, messageId: string) =>
-		request<{ summary: string }>(`/narrators/${narratorId}/segment-compact/${messageId}`),
+	getSegmentCompactSummary: (narratorId: string, messageId: string, signal?: AbortSignal) =>
+		request<CompactMessageDetail | { summary: string }>(
+			`/narrators/${narratorId}/segment-compact/${messageId}`,
+			{ signal },
+		),
 	deleteSegmentCompact: (narratorId: string, messageId: string) =>
 		request<{ ok: boolean }>(`/narrators/${narratorId}/segment-compact/${messageId}`, {
 			method: "DELETE",

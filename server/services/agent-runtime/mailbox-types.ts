@@ -31,6 +31,8 @@ export type MailboxInput = InputBase &
 		| {
 				kind: "user_input";
 				requestKey?: string;
+				/** Host-only scheduled input provenance, separate from request deduplication. */
+				scheduledTaskId?: string;
 				priority?: boolean;
 				seq?: number;
 				commandText?: string | null;

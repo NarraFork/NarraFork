@@ -36,7 +36,13 @@ import {
 	sql,
 } from "drizzle-orm";
 import { db } from "../db";
-import { backgroundTasks, deviceTransferTasks, narrators, narratorToolCalls } from "../db/schema";
+import {
+	backgroundTasks,
+	deviceTransferTasks,
+	narrators,
+	narratorToolCalls,
+	narratorTurns,
+} from "../db/schema";
 import { type ReadQueryOptions, readQuery, readQueryFirst } from "../db/worker-read";
 import type { ExecutorSessionBinding } from "../lib/agent/execution/backend";
 import { BASH_TOOL_NAME } from "../lib/agent/tool-name";
@@ -48,6 +54,7 @@ import { hotSafe } from "../lib/hot-safe";
 import { generateShortId } from "../lib/id";
 import { logger } from "../lib/logger";
 import { parseSubstatus, parseTraits } from "../lib/narrator-utils";
+import { restartResumable } from "../lib/restart-eligibility";
 import { addressableTeamMembersWhere, teamMembersWhere } from "../lib/runtime-source";
 import { escapeLikeNeedle } from "../lib/sql-like";
 import type { RunBindingInput, RunDeliverTo } from "../lib/validators/runtime-registration";
@@ -134,6 +141,31 @@ type RestartTaskObservation = Omit<
 	backgroundKind?: string;
 	command?: string | null;
 };
+
+/** The publication event a settled task publishes; `started` is never a settlement. */
+function settledPublicationEvent(status: string): Exclude<PublicationEvent, "started"> {
+	const eventKind = publicationEvent(status);
+	return eventKind === "started" ? "failed" : eventKind;
+}
+
+/** The narrator facts restart recovery needs beside one scanned background task row. */
+type StaleAgentOutcome = "completed" | "failed" | "cancelled";
+interface StaleNarratorCheckpoint {
+	backgroundStatus: StaleAgentOutcome | "running" | null;
+	id: string;
+	status: string;
+	logicalRunId: string | null;
+	backgroundCompletedAt: string | null;
+	substatus: string | null;
+	lastMessageAt: string | null;
+}
+function hasLegacyAgentTerminal(row: StaleNarratorCheckpoint): boolean {
+	return Boolean(
+		row.logicalRunId &&
+			row.backgroundCompletedAt &&
+			parseSubstatus(row.substatus).includes(`terminal_run:${row.logicalRunId}`),
+	);
+}
 function observeRestartTask(task: BackgroundTaskRecord): RestartTaskObservation {
 	let command = task.command ?? null;
 	if (command !== null) {
@@ -1575,6 +1607,19 @@ class BackgroundTaskService {
 				task.logicalRunId = run.logicalRunId;
 			}
 			const run = taskPublicationRun(task);
+			const eventKind = settledPublicationEvent(task.status);
+			// A run can only publish the outcome it still holds a slot for. A run that ended without
+			// delivering (or a legacy id whose slots were released) has none, so nothing can ever
+			// commit this terminal: settle the row alone. Throwing here would roll the settlement
+			// back and pin the row at `running` with no way left to clear it.
+			if (!runtimePublication.store.hasReservedSlotFor(run, eventKind, tx)) {
+				logger.warn("Background task settled without a publication reservation", {
+					taskId: task.id,
+					logicalRunId: run.logicalRunId,
+					status: task.status,
+				});
+				return task;
+			}
 			const resultRef = runtimePublication.persistResult(
 				run,
 				fullOutput ?? task.output ?? "(no output)",
@@ -1592,7 +1637,7 @@ class BackgroundTaskService {
 			runtimePublication.commit(
 				{
 					...run,
-					eventKind: publicationEvent(task.status),
+					eventKind,
 					resultRef,
 					summary: `[System] Background ${task.type} "${task.title ?? task.alias ?? task.id}" (ID: ${task.alias ?? task.id}) ${task.status}. Use TeamStatus({ action: "get_task", target_id: "${task.alias ?? task.id}" }) to read the stored result.`,
 				},
@@ -4482,6 +4527,68 @@ class BackgroundTaskService {
 		return deferred.length;
 	}
 
+	/** Legacy projections can be reconciled from terminal metadata, never from a transcript. */
+	private async staleAgentOutcomes(
+		tasks: readonly RestartTaskObservation[],
+		checkpoints: ReadonlyMap<string, StaleNarratorCheckpoint>,
+		options: RecoveryReadOptions,
+	): Promise<Map<string, StaleAgentOutcome>> {
+		const outcomes = new Map<string, StaleAgentOutcome>();
+		for (const task of tasks) {
+			if (task.type !== "agent") continue;
+			const checkpoint = checkpoints.get(task.subagentNarratorId ?? task.id);
+			if (!checkpoint || checkpoint.logicalRunId !== task.logicalRunId) continue;
+			if (hasLegacyAgentTerminal(checkpoint)) {
+				const tags = parseSubstatus(checkpoint.substatus);
+				const recorded = checkpoint.backgroundStatus;
+				outcomes.set(
+					task.id,
+					recorded && recorded !== "running"
+						? recorded
+						: tags.includes("timeout") || tags.includes("error")
+							? "failed"
+							: tags.includes("interrupted") || tags.includes("cancelled")
+								? "cancelled"
+								: "completed",
+				);
+				continue;
+			}
+			if (checkpoint.status !== "idle" || !checkpoint.lastMessageAt) continue;
+			const turn = await this.readLatestTurn(checkpoint.id, options);
+			if (
+				turn?.status === "completed" &&
+				turn.stopReason === "end_turn" &&
+				turn.endedAt &&
+				Math.abs(Date.parse(checkpoint.lastMessageAt) - Date.parse(turn.endedAt)) <= 5_000
+			)
+				outcomes.set(task.id, "completed");
+		}
+		return outcomes;
+	}
+
+	/**
+	 * One narrator's newest turn, by start order and never by end time: an open turn has no end,
+	 * so ordering by end would let an older, finished turn answer for a run that was cut off.
+	 */
+	private async readLatestTurn(
+		narratorId: string,
+		options: RecoveryReadOptions,
+	): Promise<{ status: string; stopReason: string | null; endedAt: string | null } | undefined> {
+		return readQueryFirst(
+			db
+				.select({
+					status: narratorTurns.status,
+					stopReason: narratorTurns.stopReason,
+					endedAt: narratorTurns.endedAt,
+				})
+				.from(narratorTurns)
+				.where(eq(narratorTurns.narratorId, narratorId))
+				.orderBy(desc(narratorTurns.startedAt))
+				.limit(1),
+			taskReadOptions(options, 1),
+		);
+	}
+
 	private async recoverStaleTaskPages(
 		protectedTaskIds: ReadonlySet<string>,
 		afterId: string | undefined,
@@ -4511,10 +4618,6 @@ class BackgroundTaskService {
 			await new Promise<void>((resolve) => setImmediate(resolve));
 			return this.recoverStaleTaskPages(protectedTaskIds, scanned.at(-1)?.id, options, deferred);
 		};
-		// A failed source transaction may have left a same-run terminal checkpoint.
-		// Finish it through the one run finalizer before the generic stale-task path
-		// can replace the answer with a synthetic restart cancellation.
-		const restoredTerminals = new Set<string>();
 		const agentIds = [
 			...new Set(
 				scanned
@@ -4524,9 +4627,12 @@ class BackgroundTaskService {
 		];
 		const checkpointColumns = {
 			id: narrators.id,
+			status: narrators.status,
 			logicalRunId: narrators.logicalRunId,
 			backgroundCompletedAt: narrators.backgroundCompletedAt,
+			backgroundStatus: narrators.backgroundStatus,
 			substatus: narrators.substatus,
+			lastMessageAt: narrators.lastMessageAt,
 		};
 		const checkpoints = new Map(
 			(agentIds.length
@@ -4541,28 +4647,13 @@ class BackgroundTaskService {
 				: []
 			).map((row) => [row.id, row]),
 		);
-		for (const task of scanned) {
-			if (task.type !== "agent" || !task.logicalRunId || protectedTaskIds.has(task.id)) continue;
-			const checkpoint = checkpoints.get(task.subagentNarratorId ?? task.id);
-			if (
-				checkpoint?.logicalRunId !== task.logicalRunId ||
-				!checkpoint.backgroundCompletedAt ||
-				!parseSubstatus(checkpoint.substatus).includes(`terminal_run:${task.logicalRunId}`)
-			)
-				continue;
-			const { startNarratorRun } = await import("./agent-runtime/run");
-			const handle = await startNarratorRun({
-				narratorId: checkpoint.id,
-				locale: "en",
-				text: "",
-				recovered: true,
-				resumeRunId: task.logicalRunId,
-			});
-			if (handle.started) await handle.completion;
-			// A live owner or failed commit retains its reservation/checkpoint; never
-			// fall through and publish a different terminal for the same run.
-			restoredTerminals.add(task.id);
-		}
+		// Only a resumable session is protected. Do not relaunch a child from an old task row:
+		// a terminal checkpoint or retired takeover marker is not execution authority.
+		const resumableNarratorIds = new Set(
+			[...checkpoints.values()]
+				.filter((row) => restartResumable(row) && !hasLegacyAgentTerminal(row))
+				.map((row) => row.id),
+		);
 		// Durable services survive a planned restart: re-attach to the ones still running,
 		// and settle the ones that ended while no server was watching from their own exit
 		// file instead of the generic "outcome unknown".
@@ -4611,15 +4702,16 @@ class BackgroundTaskService {
 			deferredWatchIds.add(task.id);
 		}
 		const staleTasks = scanned
+			.filter((task) => !settledServices.has(task.id) && !deferredWatchIds.has(task.id))
+			// Only an agent row can be protected — see the note above on why a bash row
+			// has no resume path to protect. A protected row whose run can no longer be
+			// resumed is stale like any other (see `resumableNarratorIds`).
 			.filter(
 				(task) =>
-					!restoredTerminals.has(task.id) &&
-					!settledServices.has(task.id) &&
-					!deferredWatchIds.has(task.id),
-			)
-			// Only an agent row can be protected — see the note above on why a bash row
-			// has no resume path to protect.
-			.filter((task) => task.type === "bash" || !protectedTaskIds.has(task.id));
+					task.type === "bash" ||
+					!protectedTaskIds.has(task.id) ||
+					!resumableNarratorIds.has(task.subagentNarratorId ?? task.id),
+			);
 		if (staleTasks.length === 0) return settledServices.size + (await nextPage());
 
 		const now = new Date().toISOString();
@@ -4661,6 +4753,7 @@ class BackgroundTaskService {
 			}
 		}
 		if (endedIds.length > 0) {
+			const agentOutcomes = await this.staleAgentOutcomes(staleTasks, checkpoints, options);
 			for (const task of staleTasks) {
 				if (task.type === "transfer") continue;
 				const isObservation =
@@ -4668,12 +4761,14 @@ class BackgroundTaskService {
 					typeof task.command === "string" &&
 					(task.command.startsWith(TERMINAL_WATCH_COMMAND_PREFIX) ||
 						task.command.startsWith(WATCH_COMMAND_PREFIX));
-				const text = isObservation
-					? TERMINAL_WATCH_RESTART_NOTICE
-					: task.type === "bash"
-						? "Execution outcome unknown after restart; the command was not rerun."
-						: "Background task was interrupted by a server restart.";
-				const eventKind = (task.type === "bash" ? "failed" : "cancelled") as "failed" | "cancelled";
+				const status =
+					task.type === "agent" ? (agentOutcomes.get(task.id) ?? "cancelled") : "failed";
+				const text =
+					task.type === "agent"
+						? ""
+						: isObservation
+							? TERMINAL_WATCH_RESTART_NOTICE
+							: "Execution outcome unknown after restart; the command was not rerun.";
 
 				// PG path: one named terminal-transition composite owns the CAS and intent.
 				// Never touch the SQLite Drizzle handle on this branch: a successful task update
@@ -4685,15 +4780,17 @@ class BackgroundTaskService {
 					await pub.recoverStaleTask({
 						taskId: task.id,
 						text,
-						eventKind,
+						eventKind: status,
 						now,
 						expected: task as PgStaleTaskRow,
+						...(task.type === "agent"
+							? { expectedAgent: checkpoints.get(task.subagentNarratorId ?? task.id) ?? null }
+							: {}),
 					});
 					continue;
 				}
 
 				// SQLite path: existing synchronous transaction.
-				const producerKind = task.type as "agent" | "bash";
 				const terminal = runAtomicWrite(
 					db,
 					"background-task.recoverStaleTask",
@@ -4715,17 +4812,40 @@ class BackgroundTaskService {
 								throw new RuntimeReadConflictError();
 							tx.update(narrators)
 								.set({
-									isBackground: false,
-									backgroundStatus: "cancelled",
-									backgroundResult: "Background task was interrupted by a server restart.",
+									// Preserve the historical classification of finished background runs.
+									...(status === "cancelled" ? { isBackground: false } : {}),
+									backgroundStatus: status,
+									backgroundResult: null,
 									backgroundCompletedAt: now,
 									updatedAt: now,
 								})
 								.where(eq(narrators.id, narratorId))
 								.run();
+							// A legacy Agent projection is bookkeeping, not a result destination.
+							tx.update(backgroundTasks)
+								.set({
+									status,
+									output: null,
+									outputBytes: 0,
+									outputTruncated: false,
+									completedAt: now,
+									updatedAt: now,
+								})
+								.where(eq(backgroundTasks.id, task.id))
+								.run();
+							if (task.logicalRunId)
+								runtimePublication.store.releaseUnusedRunSlots(taskPublicationRun(task), tx);
+							return {
+								id: task.id,
+								type: "agent",
+								parentNarratorId: task.parentNarratorId,
+								logicalRunId: task.logicalRunId,
+								status,
+								output: null,
+							};
 						}
 						const source = {
-							producerKind,
+							producerKind: "bash" as const,
 							taskId: task.id,
 							recipientId: task.parentNarratorId,
 						};
@@ -4745,7 +4865,7 @@ class BackgroundTaskService {
 						tx.update(backgroundTasks)
 							.set({
 								logicalRunId: run.logicalRunId,
-								status: task.type === "bash" ? "failed" : "cancelled",
+								status,
 								output: text,
 								outputBytes: Buffer.byteLength(text),
 								completedAt: now,
@@ -4753,15 +4873,26 @@ class BackgroundTaskService {
 							})
 							.where(and(eq(backgroundTasks.id, task.id), eq(backgroundTasks.status, "running")))
 							.run();
-						runtimePublication.commit(
-							{
-								...run,
-								eventKind,
-								resultRef: runtimePublication.persistResult(run, text, tx),
-								summary: text,
-							},
-							tx,
-						);
+						// A run whose reservation is gone can never publish a terminal: settle the
+						// row alone instead of throwing, which would roll this repair back.
+						// Publish only what this run still holds a slot for: an already-assigned id whose
+						// reservation was released can never commit, so it settles alone.
+						if (runtimePublication.store.hasReservedSlotFor(run, status, tx))
+							runtimePublication.commit(
+								{
+									...run,
+									eventKind: status,
+									resultRef: runtimePublication.persistResult(run, text, tx),
+									summary: text,
+								},
+								tx,
+							);
+						else
+							logger.warn("Stale background task settled without a publication reservation", {
+								taskId: task.id,
+								logicalRunId: run.logicalRunId,
+								status,
+							});
 						if (
 							task.type === "bash" &&
 							!isObservation &&
@@ -4773,7 +4904,7 @@ class BackgroundTaskService {
 							type: task.type as BackgroundTaskType,
 							parentNarratorId: task.parentNarratorId,
 							logicalRunId: run.logicalRunId,
-							status: task.type === "bash" ? "failed" : "cancelled",
+							status,
 							output: text,
 						};
 					},
@@ -4802,7 +4933,7 @@ class BackgroundTaskService {
 			// unblocks a waiting `Await`, and answering "cancelled" for a transfer that
 			// is merely paused would tell the model the transfer is over. An Await that
 			// waits out its timeout is recoverable; a wrong terminal answer is not.
-			if (task.type === "transfer") continue;
+			if (task.type === "transfer" || task.type === "agent") continue;
 			const recovered =
 				resolveRuntimeQueueBackend() === "postgres"
 					? await this.getById(task.id)

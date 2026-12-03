@@ -14,12 +14,15 @@ import {
 	narratorMessages,
 	narrators,
 	narratorToolCalls,
+	projects,
 	users,
 } from "../../db/schema";
 import type { ProviderAdapter } from "../../lib/agent/provider";
+import { toolSearchTool } from "../../lib/agent/tools/tool-search";
 import { logger } from "../../lib/logger";
 import { saveUploadedMedia } from "../../lib/media-uploads";
 import { ModelHistoryPreparation } from "../../lib/model-history-preparation";
+import { DISABLED_TOOLS_TRAIT_PREFIX, upsertEncodedTrait } from "../../lib/narrator-custom-traits";
 import { setUploadsDirForTests } from "../../lib/uploads";
 import { createAgentMessageDelivery } from "../agent-message-delivery";
 import * as historyRevision from "../agent-runtime/model-history-revision";
@@ -231,6 +234,112 @@ function fixture(
 			),
 	};
 }
+
+describe("scheduled Recall first-request guidance", () => {
+	test.each([
+		{ label: "global auto", global: "auto", expected: "search" },
+		{ label: "project auto", global: "manual", project: "auto", expected: "search" },
+		{ label: "global resident", global: "resident", expected: "direct" },
+		{ label: "project resident", global: "auto", project: "resident", expected: "direct" },
+		{ label: "default manual", expected: "none" },
+		{ label: "project manual", global: "auto", project: "manual", expected: "none" },
+		{ label: "legacy project disable", global: "auto", legacyDisabled: true, expected: "none" },
+		{ label: "Recall disabled trait", global: "auto", disabled: "Recall", expected: "none" },
+		{
+			label: "ToolSearch disabled trait",
+			global: "auto",
+			disabled: "ToolSearch",
+			expected: "none",
+		},
+		{ label: "runtime ceiling", global: "resident", ceiling: true, expected: "none" },
+		{ label: "interactive", global: "auto", interactive: true, expected: "none" },
+	] as const)("$label", async (entry) => {
+		const narratorId = "contract-primary";
+		const projectId = "recall-project";
+		const oldRoutines = settings.routines;
+		const hasProject = "project" in entry || "legacyDisabled" in entry;
+		try {
+			settings.routines = {
+				enabledRoutines: [],
+				disabledRoutines: [],
+				toolModes: entry.global ? { recall: entry.global } : {},
+			};
+			if (hasProject) {
+				const now = new Date().toISOString();
+				db.insert(projects)
+					.values({
+						id: projectId,
+						name: projectId,
+						gitPath: process.env.HOME as string,
+						chapterSettings: {
+							routines:
+								"project" in entry
+									? { toolModes: { recall: entry.project } }
+									: { disabledRoutines: ["recall"] },
+						},
+						createdAt: now,
+						updatedAt: now,
+					})
+					.run();
+			}
+			const traits =
+				"disabled" in entry
+					? upsertEncodedTrait([], DISABLED_TOOLS_TRAIT_PREFIX, {
+							version: 1,
+							tools: [entry.disabled],
+						})
+					: "ceiling" in entry
+						? withRuntimePolicyTrait([], { version: 1, tools: ["Read", "ToolSearch"] })
+						: [];
+			db.update(narrators)
+				.set({ traits, ...(hasProject ? { contextProjectId: projectId } : {}) })
+				.where(eq(narrators.id, narratorId))
+				.run();
+			const execute = spyOn(executor, "executeAgentLoop").mockImplementation(async ({ config }) => {
+				const prompt = config.systemPrompt ?? "";
+				if (entry.expected === "none") expect(prompt).not.toContain("list_conversations");
+				else {
+					expect(prompt).toContain("list_conversations (all_narrators: true)");
+					expect(prompt).toContain("narrator_id");
+				}
+				if (entry.expected === "search") {
+					expect(prompt).toContain('ToolSearch (query: "Recall", limit: 1)');
+					expect(config.isToolLoaded?.("Recall")).toBe(false);
+					const result = await toolSearchTool.execute(
+						{ query: "Recall", limit: 1 },
+						{
+							narratorId,
+							cwd: config.cwd,
+							locale: "en",
+							signal: config.signal,
+							requestPermission: async () => ({ behavior: "allow" }),
+						},
+					);
+					expect(JSON.parse(result.output).results).toEqual([
+						{ group: "recall", status: "loaded" },
+					]);
+				} else {
+					expect(prompt).not.toContain('ToolSearch (query: "Recall"');
+					if (entry.expected === "direct") expect(config.isToolLoaded?.("Recall")).toBe(true);
+				}
+				if ("ceiling" in entry || ("disabled" in entry && entry.disabled === "Recall"))
+					expect(config.toolCandidates?.some((tool) => tool.name === "Recall")).toBe(false);
+				return finished;
+			});
+			const handle = await startNarratorRun({
+				narratorId,
+				locale: "en",
+				text: "Review recent conversations",
+				principal: null,
+				...("interactive" in entry ? {} : { scheduledTaskId: "recall-scheduled-task" }),
+			});
+			expect((await handle.terminal).hasError).toBe(false);
+			expect(execute).toHaveBeenCalledTimes(1);
+		} finally {
+			settings.routines = oldRoutines;
+		}
+	});
+});
 
 describe("context overflow recovery cancellation", () => {
 	test("a stop during pre-prompt Bash runs interruption handling before history preparation", async () => {

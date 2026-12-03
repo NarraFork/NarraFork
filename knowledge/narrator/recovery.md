@@ -36,7 +36,7 @@ keywords:
   - rewindHistoryForRetry
   - keepMessageIds
 status: draft
-verified_at: 4ab684e28
+verified_at: 5a3780af7c32c728881732cf27a231ffb78e60b0
 ---
 # 中断与恢复
 
@@ -61,6 +61,10 @@ verified_at: 4ab684e28
     - 测试：`shared/__tests__/continue-tail.test.ts`、`vlist-tail-meta.test.ts`、`project-teams-upgrade.test.ts`（`rewindHistoryForRetry` 是重试的历史步骤，导出给测试）。新增不唤醒的说明类注入，若不该让人点“继续”，把来源加进 `NON_TURN_INJECTION_SOURCES`。
 - 重试规则关键词：错误卡片显示的是带 `Error: ` / `[Error] ` 前缀的装饰串，而规则匹配用原始 provider 消息，所以“标记为可重试”预填的关键词先经 `stripErrorDisplayPrefix` 去前缀（`shared/retry-rule-keyword.ts`，设置路由、`RetryRuleModal`、`lib/agent/error-handling.ts` 共用）。
 - 权限闸恢复：重启后重新执行工具前先快照持久化的权限行（`PersistedRecoveryGate`），`isRecoveredHumanPermission` 判断这条是否还在等真人决定（已开始执行或已决定则否；有反思记录时只有 `plan_reflection` 且 `awaiting_user` 才算），快照经 `WeakMap` 绑定到权限选项，不进入工具输入或公开配置（`lib/agent/recovery-gate.ts`）。
+- 定时运行恢复或宿主自动续跑时保留 `scheduledTaskId`（`agent-runtime/run.ts:prepareLogicalRun`），不能借续跑变成普通交互的 Recall 范围。
+- 重试原定时提示或从它继续时，`scheduledMessageScope` 以输入消息 ID 查同会话的已物化收件回执，从 `sourceKey` 还原任务 ID。缺少有效回执就拒绝回放；重试在改写历史前检查。消息来源标记只触发此限制，本身不授予数据访问；独立的新人工输入不继承旧任务来源。
+- 工具重放沿原工具的助手消息 `turn_id` 查所属 `narrator_turns`，由 `scheduledTurnOrigin` 读服务端写入 `usage_json` 的 `$scheduledRun`（`taskId`、`logicalRunId`、`userId`）；继续已有输出时也查精确回合，不用序号范围或最新运行身份推断。来源记录损坏时拒绝回放；当前登记为定时运行但原消息查不到可靠的定时来源时也停止。同一回合混合异步答复的 `$crossRecallRestricted` 也由消息关联恢复，只限制跨会话 Recall。进入工具后仍复核实时授权。SQLite 精确读取经读 Worker；PostgreSQL 走异步端口，不回退 SQLite。
+- 计划更新恢复若实际领用的是新人工队首，仍执行恢复准入检查，但新逻辑运行不继承旧绑定；`tool` 指导或异步问题答案不当作独立新输入。
 - 工具续接记录 `narrator_tool_continuations`：每个工具调用最多一条，`kind` 包括 deferred_tool / pending_permission，以及兼容旧数据的 foreground_agent / background_agent / await_agent / send_await，`state` 为 paused / waiting / resuming / completed / failed / cancelled；恢复阶段记在 `payloadJson.recoveryPhase`（result_written / owner_continuation_pending / owner_continuation_started）（`schema.ts`、`tool-continuation-service.ts`）。冷启动接管的维护权检查与整体重启恢复流程属于 [实例锁、完整性与重启恢复](../platform/instance-recovery.md)；`recovery-handoff.ts`（恢复源清单，≤64 个源、≤10000 个目标、≤4 MiB）与 `recovery-observation.ts`（恢复前后的状态比对）是它的数据通道，本节只引用，未逐行核对。
 - 重连追赶：WS 订阅可带 `CatchUpCursor`（父会话最后消息 ID + 至多 32 个子代理流锚点 `childAnchors`），服务端按它补发（`shared/narrator-catch-up.ts`，`narrator-messages.ts` 按上限截取）。
 

@@ -174,8 +174,8 @@ async function reasoningIdleFixture(kind: "primary" | "subagent", autoContinuati
 					startedAt: Date.now(),
 					cancel: new AbortController(),
 					timedOut: false,
-				terminal: new Promise(() => {}),
-				historyPlacement: { parentNarratorId: "retry-parent", toolUseId: "origin-tool" },
+					terminal: new Promise(() => {}),
+					historyPlacement: { parentNarratorId: "retry-parent", toolUseId: "origin-tool" },
 				};
 	if (run) setRunControl(owner, run);
 	return { id, model, prefix, now, run, active, owner };

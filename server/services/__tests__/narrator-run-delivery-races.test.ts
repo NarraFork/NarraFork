@@ -232,6 +232,34 @@ test("a duplicate start cannot steal or restart an admitted run", async () => {
 	assertIsolated();
 });
 
+test("a child keeps its registered scheduled scope without inheriting a result destination", async () => {
+	seed();
+	const { getRuntimePublicationService } = await import("../agent-runtime/publication");
+	const { binding } = await getRuntimePublicationService().startRun({
+		narratorId: RUN,
+		binding: {
+			principal: { userId: null },
+			scheduledTaskId: "scheduled-origin",
+			crossRecallRestricted: true,
+		},
+	});
+	const calls = scriptPasses([]);
+	const child = await startNarratorRun({ ...request(), resumeRunId: binding.logicalRunId });
+	expect(await child.completion).toMatchObject({
+		logicalRunId: binding.logicalRunId,
+		hasError: false,
+	});
+	expect(calls[0]?.config.scheduledTaskId).toBe("scheduled-origin");
+	expect(calls[0]?.config.isCrossRecallRestricted?.()).toBe(true);
+	const human = await startNarratorRun({ ...request(), freshHumanInput: true });
+	const next = await human.completion;
+	expect(next.hasError).toBe(false);
+	expect(next.logicalRunId).not.toBe(binding.logicalRunId);
+	expect(calls[1]?.config.scheduledTaskId).toBeUndefined();
+	expect(calls[1]?.config.isCrossRecallRestricted?.()).toBe(false);
+	assertIsolated();
+});
+
 test("a preparation failure releases the owner and keeps the error on the child", async () => {
 	seed();
 	const err = new Error("could not prepare session");

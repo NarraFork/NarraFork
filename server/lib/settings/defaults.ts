@@ -2,6 +2,7 @@
  * Default settings values and per-field documentation.
  * Extracted from the monolithic settings/index.ts.
  */
+import { DEFAULT_COMPACT_RETRY_LIMIT } from "@shared/compact-settings";
 import { cloneDefaultContextThresholds } from "@shared/context-thresholds";
 import {
 	DEFAULT_RECORDING_REQUEST_BYTES,
@@ -110,6 +111,7 @@ export const DEFAULTS: NarraForkSettings = {
 		permissionRuleAutoApprove: false,
 		questionReflectionTimeoutMs: 300_000,
 		dangerReflectionLevel: "standard",
+		dangerReflectionRules: [],
 		dangerReflectionEnabled: true,
 		dangerSkipReadOnlyConfirmations: false,
 		whitelistDirs: [],
@@ -129,6 +131,7 @@ export const DEFAULTS: NarraForkSettings = {
 		retryBackoffCeilMs: 20_000,
 		firstTokenTimeoutMs: 300_000,
 		autoCompactKeepPairs: 2,
+		compactMaxRetries: DEFAULT_COMPACT_RETRY_LIMIT,
 		queueDuringCompaction: true,
 		contextThresholds: cloneDefaultContextThresholds(),
 	},
@@ -703,6 +706,10 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 		desc: "全部允许模式下危险反思的全局档位：off 关闭；light 只拦截明确危险操作，放行未知/未分类 Bash 和仅写入系统临时目录（如 /tmp）的操作；standard 拦截中高风险；strict 拦截所有已分类风险。",
 		type: "off | light | standard | strict",
 	},
+	"agent.dangerReflectionRules": {
+		desc: "自定义危险反思规则：每条含正则、触发等级与反思提示。工具调用命中正则时（Bash 匹配每条子命令，其余工具匹配工具名），按该等级与提示参与危险判定，与内置判定取更严重者；最多 50 条。",
+		type: "CustomDangerRule[]",
+	},
 	"agent.dangerReflectionEnabled": {
 		desc: "兼容旧配置的危险反思开关。新配置优先使用 dangerReflectionLevel；false 等价于 off，true 等价于 standard。",
 		type: "boolean",
@@ -831,6 +838,11 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 	"agent.autoCompactKeepPairs": {
 		desc: "自动压缩时在压缩摘要之后保留的最近 user/assistant 对话轮数。",
 		type: "number",
+	},
+	"agent.compactMaxRetries": {
+		desc: "每次上下文压缩的自动重试次数。-1 表示不限次数，0 表示关闭；手动选定的替换模型仍可在当前请求失败后使用。",
+		type: "number",
+		valid: `-1 或非负整数，默认 ${DEFAULT_COMPACT_RETRY_LIMIT}`,
 	},
 	"agent.queueDuringCompaction": {
 		desc: "叙述者正在进行上下文压缩时，新发送的用户消息是否排队等压缩完成后再执行。开启时消息进入队列（可编辑、可取消），压缩结束后自动开始该轮次；关闭时立即发送，与压缩并发。无论开关如何，用户都可以在发送菜单中选择插队立即执行。",

@@ -101,6 +101,22 @@ export function pointer(value: string): string {
 	return value;
 }
 
+const SCHEDULED_SOURCE = "scheduled-task:";
+
+export function mailboxInputSourceKey(input: MailboxInput): string | undefined {
+	if (input.kind !== "user_input") return input.sourceKey;
+	return input.scheduledTaskId
+		? `${SCHEDULED_SOURCE}${pointer(input.scheduledTaskId)}`
+		: input.requestKey;
+}
+
+export function scheduledTaskIdFromMailboxSourceKey(sourceKey: string | null | undefined) {
+	const id = sourceKey?.startsWith(SCHEDULED_SOURCE)
+		? sourceKey.slice(SCHEDULED_SOURCE.length)
+		: "";
+	return id.length > 0 && id.length <= 128 ? id : undefined;
+}
+
 /**
  * The delivery dedupe identity. Both backends compute the SAME key for the same input —
  * the unique index on (narrator_id, dedupe_key) is the no-duplicate authority on either

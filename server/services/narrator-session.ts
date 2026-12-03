@@ -14,7 +14,11 @@ import {
 	type MediaRef,
 	mediaRefToContentBlock,
 } from "@shared/media-attachments";
-import type { MessageOriginOptions } from "@shared/message-origin";
+import {
+	formatOriginLabel,
+	type MessageOriginOptions,
+	parseOriginLabel,
+} from "@shared/message-origin";
 import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
 import { parseStored } from "@shared/narrator-blocks/plan";
 import { modelTextFromContentBlocks } from "@shared/native-injection";
@@ -138,6 +142,7 @@ import {
 	validateUploadedImage,
 	validImageDimension,
 } from "../lib/uploads";
+import { readRuntimeRegistrationColumn } from "../lib/validators/runtime-registration";
 import { generateWordSlug } from "../lib/words";
 import { broadcastToNarrator } from "../websocket/narrator-ws";
 import {
@@ -145,6 +150,7 @@ import {
 	agentMessageDeliveryBody,
 	consumeAgentMessageDelivery,
 	consumeMailboxDelivery,
+	consumeQuestionMailboxDelivery,
 	type MailboxDeliveryConsumption,
 } from "./agent-message-delivery";
 import { trackCommunicationWork } from "./agent-runtime/async-work";
@@ -168,6 +174,7 @@ import {
 } from "./agent-runtime/inbox";
 import { createInheritedModelRuntime } from "./agent-runtime/inherited-model";
 import { MAILBOX_LIMITS } from "./agent-runtime/limits";
+import { scheduledTaskIdFromMailboxSourceKey } from "./agent-runtime/mailbox-shared";
 import {
 	createRuntimeMapView,
 	type ExecutionOwner,
@@ -398,7 +405,10 @@ import {
 	enqueueBufferedMessage,
 	getBufferedMessages,
 	getBufferedMessagesAsync,
+	mailboxScheduledTaskId,
+	mailboxStartsHumanTurn,
 	projectMailboxUserMessage,
+	readScheduledInputReceipt,
 	removeBufferedMessage,
 	restoreBufferedMessage,
 	runIndependentBufferedCommand,
@@ -429,7 +439,7 @@ import {
 	type NarratorSurfaceReadBudget,
 	narratorSurfaceReadOptions,
 } from "./narrator-surface-reads";
-import { recoverInterruptedTurns } from "./narrator-turns";
+import { readRecallTurnScope, recoverInterruptedTurns } from "./narrator-turns";
 import { invalidateRecoveryTarget } from "./recovery-handoff";
 import {
 	assertSnapshotRevertComplete,
@@ -2704,7 +2714,7 @@ async function deliverPendingInjectionsInOrder(
 						sessionReadOptions(),
 					);
 					if (!ref) throw new Error("Question answer history reference no longer exists");
-					const adopted = runtimeInbox.materialize(inboxClaim(row), (tx) => {
+					runtimeInbox.materialize(inboxClaim(row), (tx) => {
 						// The reference was observed off-thread; a rollback in between must not
 						// leave the receipt bound to a ref that no longer exists.
 						const current = tx
@@ -2718,17 +2728,24 @@ async function deliverPendingInjectionsInOrder(
 					if (active?._questionAnswerAdoptedMessageIds?.has(questionAnswer.messageId)) {
 						// It arrived between the pre-pass drain and history read. The model
 						// already saw it; acknowledge the receipt, do not add a second copy.
-						await consumeMailboxDelivery(inboxConsumption(adopted));
+						await consumeQuestionAnswerModelReceipts(
+							narratorId,
+							new Set([questionAnswer.messageId]),
+						);
 						continue;
 					}
-					adoptedMailbox?.push(inboxConsumption(adopted));
+					// Do not append a question to generic after-tools acknowledgements; only
+					// the model-input boundary supplies its exact answer event identity.
 					if (active?._questionAnswerFallbackMessageIds?.has(questionAnswer.messageId)) {
 						// Await already staged the full receipt in this request's tool result.
 						continue;
 					}
 					if (active) {
 						active._questionAnswerModelReceipts ??= new Map();
-						active._questionAnswerModelReceipts.set(questionAnswer.messageId, row.text);
+						active._questionAnswerModelReceipts.set(questionAnswer.messageId, {
+							id: questionAnswer.messageId,
+							text: row.text,
+						});
 					}
 					parts.push({ text: row.text, messageId: questionAnswer.messageId });
 					projectedBytes += row.projectedByteSize;
@@ -3603,8 +3620,7 @@ async function reportUnsettledRunLoopErrorUntracked(
  * Start a run of this prepared session through the single run service.
  *
  * Returns `{ started: false }` when another execution owns the narrator. Every
- * session — however it was created — runs here; relations (result destination,
- * caller cancellation, deadline, principal) come from the run registration.
+ * session runs independently under its registered principal, deadline and recall scope.
  */
 export function runAgentLoop(
 	...args: Parameters<typeof runAgentLoopUntracked>
@@ -3661,6 +3677,7 @@ async function runAgentLoopUntracked(
 			images,
 			active,
 			...options,
+			...(initiatedBy === "system" ? { preserveScheduledOrigin: true } : {}),
 			...(recoveryStart ? { admission: recoveryStart } : {}),
 		});
 		if (!handle.started) {
@@ -3808,6 +3825,8 @@ async function feedMessageUnlocked(
 			| "recovered"
 			| "cancelSignal"
 			| "principal"
+			| "scheduledTaskId"
+			| "crossRecallRestricted"
 			| "binding"
 			| "recoveryObservation"
 			| "onRegistered"
@@ -3862,6 +3881,8 @@ async function feedMessageUnlocked(
 	let claimedInput: RuntimeMailboxRow | undefined;
 	let stagingId: string | undefined;
 	let acceptedInputId: string | undefined;
+	let scheduledTaskId: string | undefined;
+	let freshHumanInput = false;
 	let userMsg: typeof narratorMessages.$inferSelect;
 	let effectivePrompt: string;
 	try {
@@ -3896,7 +3917,9 @@ async function feedMessageUnlocked(
 					preBashCommand,
 					acceptedReferences,
 					undefined,
-					undefined,
+					internalOptions?.run?.scheduledTaskId
+						? { scheduledTaskId: internalOptions.run.scheduledTaskId, literal: true }
+						: undefined,
 					undefined,
 					composerDocument,
 					media,
@@ -3925,9 +3948,20 @@ async function feedMessageUnlocked(
 		images = accepted.images;
 		media = accepted.media;
 		commandText = accepted.commandText;
-		// A mailbox null means no known principal, not permission to erase the
-		// session's identity. Preserve an explicit null only on this direct call.
-		userId = accepted.createdBy ?? userId;
+		scheduledTaskId = scheduledTaskIdFromMailboxSourceKey(claimedInput.sourceKey);
+		if (scheduledTaskId !== mailboxScheduledTaskId(claimedInput))
+			throw new ValidationError("Scheduled input execution provenance is inconsistent");
+		freshHumanInput =
+			mailboxStartsHumanTurn(claimedInput) &&
+			Boolean(
+				internalOptions?.bufferedId ||
+					internalOptions?.bufferedRow ||
+					internalOptions?.humanReplyContext,
+			);
+		// A scheduled mailbox null is anonymous, even when the prior run had a user.
+		userId = scheduledTaskId ? (accepted.createdBy ?? null) : (accepted.createdBy ?? userId);
+		if (scheduledTaskId && !origin)
+			origin = { origin: "system", originLabel: formatOriginLabel("scheduledTask") };
 		rawTextFiles = accepted.textFiles;
 		preBashCommand = accepted.bashCommand;
 		acceptedReferences = accepted.fileReferences ?? [];
@@ -4081,9 +4115,21 @@ async function feedMessageUnlocked(
 				message: fileReferenceMessageForDisplay(userMsg),
 			});
 		}
-		// Start agent loop in background
+		// A newly claimed human input in planned-recovery's mailbox starts a new
+		// logical run. Keep admission checks, but not the previous run's scope/relations.
+		const requestedRun = internalOptions?.run;
+		const run =
+			freshHumanInput && requestedRun
+				? {
+						recoveryObservation: requestedRun.recoveryObservation,
+						cancelSignal: requestedRun.cancelSignal,
+						onRegistered: requestedRun.onRegistered,
+					}
+				: requestedRun;
 		const terminal = runAgentLoop(active, input.text, input.images, {
-			...internalOptions?.run,
+			...run,
+			...(freshHumanInput ? { freshHumanInput: true } : {}),
+			...(scheduledTaskId ? { scheduledTaskId } : {}),
 			...(userId !== undefined ? { principal: userId } : {}),
 			prePromptBashCommand: input.prePromptBashCommand,
 			media,
@@ -4434,6 +4480,7 @@ export async function sendMessage(
 	composerDocument?: ComposerDocument,
 	media?: MediaRef[],
 	humanReplyContext?: ReplyContext,
+	scheduledTaskId?: string,
 ): Promise<typeof narratorMessages.$inferSelect> {
 	const frozenHumanReplyContext = parseReplyContext(humanReplyContext) ?? undefined;
 	const acceptedReferences = freezeFileReferenceSnapshots(fileReferences);
@@ -4447,7 +4494,10 @@ export async function sendMessage(
 		userId,
 		textFiles,
 		preBashCommand,
-		{ humanReplyContext: frozenHumanReplyContext },
+		{
+			humanReplyContext: frozenHumanReplyContext,
+			...(scheduledTaskId ? { run: { scheduledTaskId } } : {}),
+		},
 		origin,
 		acceptedReferences,
 		composerDocument,
@@ -5323,7 +5373,6 @@ export async function recoverPendingQuestionAnswerDeliveries(
 							and(
 								eq(narratorQuestions.narratorId, recipient.id),
 								eq(narratorQuestions.status, "answered"),
-								isNull(narratorQuestions.resolutionJson),
 								gt(questionRowid, answerCursor),
 								sql`${questionRowid} <= ${questionEnd}`,
 							),
@@ -5337,24 +5386,12 @@ export async function recoverPendingQuestionAnswerDeliveries(
 					options.signal?.throwIfAborted();
 					if (!question.messageId) continue;
 					try {
-						// `resolution_json` 是模型写的「解决备注」，不是送达凭据。回答已经在
-						// refs 里、并且后面有一次真正的 assistant 回复，才说明会话继续过。
-						// 没有 ref 时仍交给下面的 schedule：它会抛出并记
-						// "Pending question recovery deferred"，下一次启动再试。
-						const answerRef = await readQueryFirst(
-							db
-								.select({ seq: narratorMessageRefs.seq })
-								.from(narratorMessageRefs)
-								.where(
-									and(
-										eq(narratorMessageRefs.narratorId, recipient.id),
-										eq(narratorMessageRefs.messageId, question.messageId),
-									),
-								)
-								.limit(1),
+						const receiptState = await readQuestionReceiptState(
+							recipient.id,
+							question.messageId,
 							pageRead(),
 						);
-						if (answerRef && assistantReplyFollowsAnswer(recipient.id, answerRef.seq)) continue;
+						if (questionReceiptAdopted(receiptState)) continue;
 						const principal = await getAsyncQuestionExecutionPrincipal(question.id, recipient.id);
 						if (!principal) continue;
 						const receipt = await getBoundedQuestionReceipt(question.messageId, recipient.id);
@@ -5421,6 +5458,87 @@ export async function getQuestionAnswerFallbackText(
 	);
 }
 
+/** Only a durable adoption marker proves this exact answer has already been supplied. */
+function readQuestionReceiptState(
+	narratorId: string,
+	messageId: string,
+	options = sessionReadOptions(),
+) {
+	return readQueryFirst(
+		db
+			.select({
+				refId: narratorMessageRefs.id,
+				refAdoptedAt: narratorMessageRefs.injectionConsumedAt,
+				mailboxAdoptedAt: narratorBufferedMessages.currentAdoptedAt,
+				deliveryId: narratorBufferedMessages.deliveryId,
+				recipientRefId: narratorBufferedMessages.recipientRefId,
+				revision: narratorBufferedMessages.contentRevision,
+				state: narratorBufferedMessages.state,
+				disposition: narratorBufferedMessages.receiptDisposition,
+				questionId: narratorQuestions.id,
+			})
+			.from(narratorMessageRefs)
+			.innerJoin(narratorMessages, eq(narratorMessages.id, narratorMessageRefs.messageId))
+			.leftJoin(
+				narratorBufferedMessages,
+				and(
+					eq(narratorBufferedMessages.narratorId, narratorId),
+					eq(narratorBufferedMessages.sourceKey, `question-answer:${messageId}`),
+					eq(narratorBufferedMessages.recipientMessageId, messageId),
+				),
+			)
+			.leftJoin(
+				narratorQuestions,
+				and(
+					eq(narratorQuestions.narratorId, narratorMessages.narratorId),
+					eq(narratorQuestions.answerMessageId, messageId),
+				),
+			)
+			.where(
+				and(
+					eq(narratorMessageRefs.narratorId, narratorId),
+					eq(narratorMessageRefs.messageId, messageId),
+				),
+			)
+			.limit(1),
+		options,
+	);
+}
+
+type QuestionReceiptState = Awaited<ReturnType<typeof readQuestionReceiptState>>;
+function questionReceiptAdopted(
+	row:
+		| Pick<NonNullable<QuestionReceiptState>, "refAdoptedAt" | "mailboxAdoptedAt">
+		| null
+		| undefined,
+): boolean {
+	return row?.refAdoptedAt != null || row?.mailboxAdoptedAt != null;
+}
+
+export async function questionAnswersMatchRecallScope(
+	narratorId: string,
+	eventIds: ReadonlySet<string>,
+	userId: string | null,
+	scheduledTaskId?: string,
+): Promise<boolean> {
+	if (eventIds.size === 0) return true;
+	if (getNarratorMessageRefsPort()) return false; // The async-question business service is SQLite-only.
+	for (const id of eventIds) {
+		const receipt = await readQuestionReceiptState(narratorId, id);
+		if (questionReceiptAdopted(receipt)) continue;
+		// No mailbox row is not proof of prior adoption: the history receipt commits first.
+		const scope = await readQuestionAnswerScope(narratorId, id).catch(() => undefined);
+		if (
+			!scope?.principal ||
+			scope.restricted ||
+			scope.principal.userId !== userId ||
+			scope.origin?.taskId !== scheduledTaskId
+		)
+			return false;
+	}
+	return true;
+}
+
 /** A prebuilt history has no WeakMap registration for receipts that arrived later. */
 export async function consumeQuestionAnswerModelReceipts(
 	narratorId: string,
@@ -5428,36 +5546,28 @@ export async function consumeQuestionAnswerModelReceipts(
 ): Promise<void> {
 	if (getNarratorMessageRefsPort()) return;
 	for (const messageId of eventIds) {
-		// consumeMailboxDelivery re-checks delivery, ref and revision in its own write.
-		const row = await readQueryFirst(
-			db
-				.select({
-					deliveryId: narratorBufferedMessages.deliveryId,
-					recipientRefId: narratorBufferedMessages.recipientRefId,
-					revision: narratorBufferedMessages.contentRevision,
-				})
-				.from(narratorBufferedMessages)
-				.where(
-					and(
-						eq(narratorBufferedMessages.narratorId, narratorId),
-						eq(narratorBufferedMessages.sourceKey, `question-answer:${messageId}`),
-						eq(narratorBufferedMessages.recipientMessageId, messageId),
-						eq(narratorBufferedMessages.state, "materialized"),
-						eq(narratorBufferedMessages.receiptDisposition, "active"),
-						isNull(narratorBufferedMessages.currentAdoptedAt),
-					),
-				)
-				.limit(1),
-			sessionReadOptions(),
-		);
-		if (row?.deliveryId && row.recipientRefId)
-			await consumeMailboxDelivery({
+		const row = await readQuestionReceiptState(narratorId, messageId);
+		if (!row || questionReceiptAdopted(row)) continue;
+		if (
+			row.state === "materialized" &&
+			row.disposition === "active" &&
+			row.deliveryId &&
+			row.recipientRefId &&
+			row.revision !== null
+		) {
+			// Re-checks delivery, ref and revision in its own write.
+			await consumeQuestionMailboxDelivery({
 				deliveryId: row.deliveryId,
 				recipientNarratorId: narratorId,
 				recipientMessageId: messageId,
 				recipientRefId: row.recipientRefId,
 				revision: row.revision,
 			});
+		} else if (row.questionId && (row.state === null || row.state === "queued")) {
+			// The canonical history row reached the model first. Seal any queued wake
+			// notice against that exact ref without processing unrelated inbox work.
+			runtimeInbox.adoptPersistedQuestionAnswer(narratorId, messageId, row.refId);
+		}
 	}
 }
 
@@ -5489,6 +5599,7 @@ export async function retryDeferredQuestionAnswerDeliveries(
 					isNull(narratorQuestions.resolutionJson),
 					isNotNull(narratorQuestions.answerMessageId),
 					sql`NOT EXISTS (SELECT 1 FROM ${narratorBufferedMessages} WHERE ${narratorBufferedMessages.narratorId} = ${narratorQuestions.narratorId} AND ${narratorBufferedMessages.recipientMessageId} = ${narratorQuestions.answerMessageId})`,
+					sql`NOT EXISTS (SELECT 1 FROM ${narratorMessageRefs} WHERE ${narratorMessageRefs.narratorId} = ${narratorQuestions.narratorId} AND ${narratorMessageRefs.messageId} = ${narratorQuestions.answerMessageId} AND ${narratorMessageRefs.injectionConsumedAt} IS NOT NULL)`,
 				),
 			)
 			.limit(16),
@@ -5591,7 +5702,7 @@ export async function scheduleQuestionAnswerDelivery(
 	if (getNarratorMessageRefsPort()) return { ready: false, started: false };
 	const accepted = db.transaction((tx) => {
 		const ref = tx
-			.select({ id: narratorMessageRefs.id })
+			.select({ refAdoptedAt: narratorMessageRefs.injectionConsumedAt })
 			.from(narratorMessageRefs)
 			.where(
 				and(
@@ -5601,6 +5712,7 @@ export async function scheduleQuestionAnswerDelivery(
 			)
 			.get();
 		if (!ref) throw new Error("Question answer must be persisted before scheduling");
+		if (questionReceiptAdopted({ ...ref, mailboxAdoptedAt: null })) return null;
 		const message = tx
 			.select({
 				id: narratorMessages.id,
@@ -5637,8 +5749,14 @@ export async function scheduleQuestionAnswerDelivery(
 			tx,
 		);
 	});
-	if (accepted.status === "full" || accepted.status === "publication_pending")
-		return { ready: false, started: false };
+	if (!accepted) return { ready: true, started: false };
+	if (!("delivery" in accepted)) return { ready: false, started: false };
+	if (
+		accepted.delivery.currentAdoptedAt ||
+		accepted.delivery.receiptDisposition !== "active" ||
+		(accepted.delivery.state !== "queued" && accepted.delivery.state !== "materialized")
+	)
+		return { ready: true, started: false };
 	if (!executionPrincipal || isLoopRunning(narratorId) || getExecutionOwner(narratorId))
 		return { ready: true, started: false };
 	try {
@@ -5647,6 +5765,7 @@ export async function scheduleQuestionAnswerDelivery(
 			locale,
 			false,
 			executionPrincipal,
+			messageId,
 		);
 		return { ready: true, started: result.started };
 	} catch (error) {
@@ -5657,11 +5776,25 @@ export async function scheduleQuestionAnswerDelivery(
 	}
 }
 
+async function hasRestorableQuestionAnswer(
+	narratorId: string,
+	messageId: string,
+): Promise<boolean> {
+	if (getNarratorMessageRefsPort()) return false;
+	const row = await readQuestionReceiptState(narratorId, messageId);
+	return (
+		!questionReceiptAdopted(row) &&
+		row?.disposition === "active" &&
+		(row.state === "queued" || row.state === "materialized")
+	);
+}
+
 export async function startInjectionContinuationIfPossible(
 	narratorId: string,
 	locale: Locale = "en",
 	replyInUserLanguage = false,
 	executionPrincipal?: QuestionExecutionPrincipal,
+	answerMessageId?: string,
 ): Promise<{ started: boolean }> {
 	const recipient = await narratorService.getById(narratorId);
 	if (executionPrincipal && !(await canWakeQuestionAnswer(recipient))) return { started: false };
@@ -5690,6 +5823,16 @@ export async function startInjectionContinuationIfPossible(
 		)
 			return { started: false };
 
+		if (answerMessageId && !(await hasRestorableQuestionAnswer(narratorId, answerMessageId)))
+			return { started: false };
+		const scheduledAnswer =
+			executionPrincipal && answerMessageId
+				? await readQuestionAnswerScope(narrator.id, answerMessageId, executionPrincipal)
+				: undefined;
+		if (executionPrincipal?.scheduledTaskId && !scheduledAnswer?.origin)
+			throw new ValidationError(
+				"Cannot continue the question answer: its scheduled tool origin could not be verified.",
+			);
 		if (executionPrincipal) active._currentUserId = executionPrincipal.userId;
 		active._continuationSuppressed = false;
 		active._continuationStallCount = 0;
@@ -5701,6 +5844,8 @@ export async function startInjectionContinuationIfPossible(
 		await narratorService.updateStatus(narratorId, "working", { setTurnStart: true });
 		runAgentLoop(active, "", undefined, {
 			principal: executionPrincipal?.userId,
+			scheduledTaskId: scheduledAnswer?.origin?.taskId,
+			crossRecallRestricted: scheduledAnswer?.restricted,
 			// A person's answer (an asynchronous question) wakes the session on their behalf.
 			initiatedBy: executionPrincipal ? "person" : "system",
 		}).catch(async (err) => {
@@ -6050,6 +6195,21 @@ export async function rewindHistoryForRetry(narratorId: string) {
 		);
 	}
 	const lastMsg = resolved.target;
+	const scheduledInput = await scheduledMessageScope(narratorId, lastMsg);
+	const answerScope = scheduledInput
+		? undefined
+		: await readQuestionAnswerScope(narratorId, lastMsg.id);
+	const turnScope = await readRecallTurnScope(narratorId, lastMsg.id);
+	const scheduledOrigin = answerScope?.origin ?? turnScope.scheduled;
+	const crossRecallRestricted = answerScope?.restricted || turnScope.restricted;
+	const scheduled =
+		scheduledInput ??
+		(scheduledOrigin
+			? {
+					scheduledTaskId: scheduledOrigin.taskId,
+					userId: answerScope?.principal?.userId ?? scheduledOrigin.userId,
+				}
+			: undefined);
 
 	const prompt = projectFileReferenceText(
 		lastMsg.contentText ?? "",
@@ -6094,7 +6254,105 @@ export async function rewindHistoryForRetry(narratorId: string) {
 		});
 	}
 
-	return { lastMsg, prompt };
+	return { lastMsg, prompt, scheduled, crossRecallRestricted };
+}
+
+/** The exact input receipt survives the queue claim and payload cleanup. */
+async function scheduledMessageScope(
+	narratorId: string,
+	message: { id: string; origin?: string | null; originLabel?: string | null },
+) {
+	if (
+		message.origin !== "system" ||
+		parseOriginLabel(message.originLabel)?.source !== "scheduledTask"
+	)
+		return;
+	const receipt = await readScheduledInputReceipt(narratorId, message.id);
+	if (!receipt)
+		throw new ValidationError(
+			"Cannot replay this scheduled prompt: its input receipt is unavailable. Send a new message to start a separate turn.",
+		);
+	return receipt;
+}
+
+/** Exact message → turn provenance, never the latest run's marker or a sequence estimate. */
+async function scheduledRunForMessage(
+	narrator: { id: string; runtimeRegistrationJson?: unknown },
+	messageId: string,
+) {
+	const scope = await readRecallTurnScope(narrator.id, messageId);
+	assertKnownReplayScope(narrator, scope);
+	return scope;
+}
+
+function assertKnownReplayScope(
+	narrator: { runtimeRegistrationJson?: unknown },
+	scope: Awaited<ReturnType<typeof readRecallTurnScope>>,
+) {
+	if (
+		!scope.scheduled &&
+		!scope.restricted &&
+		readRuntimeRegistrationColumn(narrator.runtimeRegistrationJson)?.run?.scheduledTaskId
+	)
+		throw new ValidationError(
+			"Cannot replay this turn: its scheduled execution origin was not recorded. Send a new message to start a separate turn.",
+		);
+}
+
+/** Derive the idle answer wake from the exact tool attempt, not the answerer or latest run. */
+async function readQuestionAnswerScope(
+	narratorId: string,
+	answerMessageId: string,
+	wakePrincipal?: QuestionExecutionPrincipal,
+) {
+	const question = await readQueryFirst(
+		db
+			.select({
+				messageId: narratorToolCalls.messageId,
+				principal: narratorQuestions.executionPrincipalJson,
+			})
+			.from(narratorQuestions)
+			.leftJoin(
+				narratorToolCalls,
+				and(
+					eq(narratorQuestions.toolCallId, narratorToolCalls.id),
+					eq(narratorToolCalls.narratorId, narratorId),
+					eq(narratorToolCalls.toolName, "AskUserQuestion"),
+				),
+			)
+			.where(
+				and(
+					eq(narratorQuestions.narratorId, narratorId),
+					eq(narratorQuestions.answerMessageId, answerMessageId),
+				),
+			)
+			.limit(1),
+		sessionReadOptions(),
+	);
+	if (!question && !wakePrincipal) return;
+	const { parseQuestionExecutionPrincipal } = await import("./narrator-question-service");
+	const principal = parseQuestionExecutionPrincipal(question?.principal);
+	const originalTurn = question?.messageId
+		? await readRecallTurnScope(narratorId, question.messageId)
+		: undefined;
+	const origin = originalTurn?.scheduled;
+	if (
+		(wakePrincipal &&
+			(!principal ||
+				principal.userId !== wakePrincipal.userId ||
+				principal.scheduledTaskId !== wakePrincipal.scheduledTaskId ||
+				principal.crossRecallRestricted !== wakePrincipal.crossRecallRestricted)) ||
+		(principal?.scheduledTaskId && origin?.taskId !== principal.scheduledTaskId) ||
+		(origin && (!principal || origin.taskId !== principal.scheduledTaskId))
+	)
+		throw new ValidationError(
+			"Cannot continue the question answer: its scheduled tool origin could not be verified.",
+		);
+	return {
+		principal,
+		origin,
+		restricted: originalTurn?.restricted === true || principal?.crossRecallRestricted === true,
+	};
 }
 
 async function retryLastMessageUnlocked(
@@ -6113,7 +6371,8 @@ async function retryLastMessageUnlocked(
 		return { ok: false };
 	}
 
-	const { lastMsg, prompt } = await rewindHistoryForRetry(narratorId);
+	const { lastMsg, prompt, scheduled, crossRecallRestricted } =
+		await rewindHistoryForRetry(narratorId);
 
 	const imageRefs = extractImageRefs(lastMsg.contentJson, lastMsg.narratorId);
 	const mediaRefs = (Array.isArray(lastMsg.contentJson) ? lastMsg.contentJson : [])
@@ -6127,7 +6386,9 @@ async function retryLastMessageUnlocked(
 	await narratorService.updateStatus(narratorId, "working", { setTurnStart: true });
 
 	runAgentLoop(active, prompt, imageRefs.length > 0 ? imageRefs : undefined, {
-		principal: userId,
+		principal: userId === undefined && scheduled ? scheduled.userId : userId,
+		scheduledTaskId: scheduled?.scheduledTaskId,
+		crossRecallRestricted,
 		media: mediaRefs.length > 0 ? mediaRefs : undefined,
 		initiatedBy: "person",
 	}).catch(async (err) => {
@@ -6263,6 +6524,8 @@ async function continueNarratorUnlocked(
 			| "resumeRunId"
 			| "recovered"
 			| "cancelSignal"
+			| "scheduledTaskId"
+			| "crossRecallRestricted"
 			| "binding"
 			| "recoveryObservation"
 			| "onRegistered"
@@ -6270,7 +6533,8 @@ async function continueNarratorUnlocked(
 		recoveryStart?: RecoveryContinuationStart;
 	} = {},
 ): Promise<{ ok: boolean; terminal?: Promise<unknown> }> {
-	const { run, recoveryStart } = options;
+	let { run } = options;
+	const { recoveryStart } = options;
 	recoveryStart?.check();
 	const narrator = await narratorService.getById(narratorId);
 	recoveryStart?.check();
@@ -6298,6 +6562,27 @@ async function continueNarratorUnlocked(
 	// continuation into a plain "continue" message that abandons its tool results.
 	const { tail: lastTopLevelMessage, danglingReasoningIds } = resolveContinuationTail(rawMsgs);
 	const shouldReplayToolResults = shouldReplayToolResultPacket(lastTopLevelMessage);
+	if (lastTopLevelMessage) {
+		const turn = await readRecallTurnScope(narratorId, lastTopLevelMessage.id);
+		if (turn.restricted) run = { ...run, crossRecallRestricted: true };
+		if (!run?.scheduledTaskId) {
+			const scheduledInput = await scheduledMessageScope(narratorId, lastTopLevelMessage);
+			const answer =
+				!scheduledInput && lastTopLevelMessage.role === "user"
+					? await readQuestionAnswerScope(narratorId, lastTopLevelMessage.id)
+					: undefined;
+			const origin = answer?.origin ?? turn.scheduled;
+			if (answer?.restricted) run = { ...run, crossRecallRestricted: true };
+			const scheduledTaskId = scheduledInput?.scheduledTaskId ?? origin?.taskId;
+			if (scheduledTaskId) {
+				run = { ...run, scheduledTaskId };
+				if (userId === undefined)
+					userId = scheduledInput?.userId ?? answer?.principal?.userId ?? origin?.userId ?? null;
+			} else if (!answer) {
+				assertKnownReplayScope(narrator, turn);
+			}
+		}
+	}
 
 	// Drop the dangling records before rebuilding the request. buildHistory reads
 	// the DB again, so leaving them in place would put the reasoning-only turn back
@@ -6682,6 +6967,9 @@ async function reExecuteDeniedToolCallUnlocked(
 			: {};
 
 	const sourceToolCall = toolCall;
+	const sourceScope = await scheduledRunForMessage(narrator, sourceToolCall.messageId);
+	const scheduledRun = sourceScope.scheduled;
+	const replayUserId = userId === undefined && scheduledRun ? scheduledRun.userId : userId;
 	// Atomically hand off the checked attempt to a long-lived work lease.
 	// Await may depend on an independently running child whose Send(parent) needs
 	// this same start mutex; only the completion handle may leave the transaction.
@@ -6723,7 +7011,8 @@ async function reExecuteDeniedToolCallUnlocked(
 				// Restore the triggering user so knowledge-base ACL works after a rebuild.
 				// The active may have been freshly recreated (interrupt destroyed the old one),
 				// in which case _currentUserId would otherwise be undefined → null.
-				active._currentUserId = userId ?? active._currentUserId ?? null;
+				active._currentUserId =
+					replayUserId === undefined ? (active._currentUserId ?? null) : replayUserId;
 				await narratorService.updateStatus(narratorId, "working", { setTurnStart: true });
 
 				broadcastToNarrator(narratorId, {
@@ -6811,9 +7100,15 @@ async function reExecuteDeniedToolCallUnlocked(
 					projectGitPath: active._projectGitPath ?? undefined,
 					skillScopeKey: active._skillScopeKey ?? undefined,
 					userId: active._currentUserId ?? null,
+					scheduledTaskId: scheduledRun?.taskId,
+					isCrossRecallRestricted: () => sourceScope.restricted,
 					projectId: active._projectId ?? null,
 					defaultDeviceId: sourceToolCall.executionDeviceId ?? active._defaultDeviceId ?? null,
 					availableDevices: oauthRuntime
+						? filterOAuthSessionDevices(sessionDevices, oauthRuntime)
+						: sessionDevices,
+					// This path already holds the authorized set, not an injected subset.
+					authorizedDevices: oauthRuntime
 						? filterOAuthSessionDevices(sessionDevices, oauthRuntime)
 						: sessionDevices,
 					setDefaultDevice: (deviceId) => applySessionDefaultDevice(narratorId, active, deviceId),
@@ -7082,7 +7377,10 @@ async function reExecuteDeniedToolCallUnlocked(
 						disposeInactiveNarratorSession(narratorId, active);
 						return { ok: true, shouldContinue: true };
 					}
-					await continueNarrator(narratorId, locale, replyInUserLanguage, userId);
+					await continueNarrator(narratorId, locale, replyInUserLanguage, replayUserId, {
+						scheduledTaskId: scheduledRun?.taskId,
+						crossRecallRestricted: sourceScope.restricted,
+					});
 					return { ok: true };
 				});
 			} finally {

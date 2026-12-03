@@ -16,6 +16,7 @@ import { handleLoadToolCommand, narratorService } from "../narrator-service";
 import { mcpToolMarker, parseMcpToolMarker } from "../tool-load-markers";
 import { changeLoadedToolGroup, getToolSearchCandidates } from "../tool-loading-service";
 import { resetTraitLayerCaches } from "../trait-layer-service";
+import { captureWorkerRejection } from "./narrator-worker-fixture";
 
 registerCoreTools();
 const savedServers = settings.mcpServers;
@@ -576,9 +577,11 @@ test("ToolSearch propagates cancellation instead of converting it to a hit error
 			if (++checks === 2) controller.abort(new Error("cancelled tool search"));
 		},
 	};
-	await expect(toolSearchTool.execute({ query: NAMES[0], limit: 1 }, ctx)).rejects.toThrow(
-		"cancelled tool search",
+	// A plain await settles the promise first; `.rejects` can leave a Worker reply undelivered.
+	const cancelled = await captureWorkerRejection(
+		toolSearchTool.execute({ query: NAMES[0], limit: 1 }, ctx),
 	);
+	expect(cancelled).toMatchObject({ message: "cancelled tool search" });
 	expect(await notices(id)).toHaveLength(0);
 });
 

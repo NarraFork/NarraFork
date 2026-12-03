@@ -63,6 +63,14 @@ export interface StartNarratorRunRequest {
 	 * related session.
 	 */
 	principal?: string | null;
+	/** Host-only origin supplied by the scheduled task dispatch. */
+	scheduledTaskId?: string;
+	/** Restored from the exact mixed-answer turn on host-controlled replay. */
+	crossRecallRestricted?: boolean;
+	/** Host-driven wake of the same session, not a new human turn. */
+	preserveScheduledOrigin?: boolean;
+	/** Host-owned classification of genuinely new human input, never a replay. */
+	freshHumanInput?: boolean;
 	binding?: RunBindingInput;
 	/** Recovery/initial launch uses the existing logical run and its absolute deadline. */
 	resumeRunId?: string;
@@ -341,6 +349,19 @@ async function executeRun(
 		}
 		const registration = readRuntimeRegistrationColumn(source.runtimeRegistrationJson);
 		const prior = registration?.run;
+		// System wakes and recovery keep the scheduler's provenance. A genuine human
+		// input starts a new scope, even in a session originally created by a task.
+		const preserveScheduledOrigin =
+			!req.freshHumanInput &&
+			(req.recovered || req.preserveScheduledOrigin || source.type === "subagent");
+		const scheduledTaskId =
+			req.scheduledTaskId ??
+			req.binding?.scheduledTaskId ??
+			(preserveScheduledOrigin ? prior?.scheduledTaskId : undefined);
+		const crossRecallRestricted =
+			req.crossRecallRestricted ||
+			req.binding?.crossRecallRestricted ||
+			(!req.freshHumanInput && source.type === "subagent" && prior?.crossRecallRestricted);
 		const toolUseId = registration?.historyPlacement?.toolUseId ?? prior?.deliverTo?.toolUseId;
 		if (source.type === "subagent" && toolUseId && registration?.controller)
 			run.historyPlacement = { parentNarratorId: registration.controller.narratorId, toolUseId };
@@ -395,6 +416,8 @@ async function executeRun(
 			resumeRunId: req.resumeRunId,
 			binding: {
 				principal: { userId: principal },
+				...(scheduledTaskId ? { scheduledTaskId } : {}),
+				...(crossRecallRestricted ? { crossRecallRestricted: true } : {}),
 				deadlineAt: req.binding?.deadlineAt,
 				deliverTo: undefined,
 				cancelWith: undefined,
@@ -454,6 +477,7 @@ async function executeRun(
 					req.prePromptBashCommand,
 					req.media,
 				);
+		if (outcome.separateHumanInput) active._resumeBufferedAfterLoop = true;
 		allowInboxWake = outcome.allowInboxWake === true;
 		return await finishRun(id, run, outcome);
 	} catch (error) {
@@ -545,6 +569,7 @@ interface RunOutcome {
 	contextLengthExceeded?: boolean;
 	allowInboxWake?: boolean;
 	timedOut?: boolean;
+	separateHumanInput?: boolean;
 }
 
 /** Why a run with no output of its own was cancelled (caller interrupt, user stop, ...). */

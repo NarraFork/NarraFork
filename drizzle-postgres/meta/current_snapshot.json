@@ -1,6 +1,6 @@
 {
-  "id": "1f049254-4b53-4589-b249-af192bbeccd5",
-  "prevId": "8b958c5e-584f-4329-9345-37753e276342",
+  "id": "1e698ee5-0c52-4e74-a0e7-522cb88164df",
+  "prevId": "fc716f91-9280-4fba-8263-6eee7ad88f04",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -23636,6 +23636,12 @@
           "primaryKey": false,
           "notNull": true,
           "default": "'standalone'"
+        },
+        "device_id": {
+          "name": "device_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         },
         "cwd": {
           "name": "cwd",

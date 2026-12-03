@@ -537,6 +537,8 @@ async function launchSession(
 			// The subagent acts on behalf of whoever triggered this parent turn:
 			// knowledge ACL and fast-mode "inherit" both resolve against them.
 			userId: ctx.userId ?? null,
+			scheduledTaskId: ctx.scheduledTaskId,
+			crossRecallRestricted: ctx.crossRecallRestricted,
 			onCreated: (id) => {
 				subagentNarratorId = id;
 				if (workItem && workItemsModule) {

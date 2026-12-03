@@ -175,6 +175,10 @@ export interface ToolContext {
 	 * NarraFork narrators have no fixed owner, so authority is per-trigger, not per-narrator.
 	 */
 	userId?: string | null;
+	/** Scheduled origin captured by the host run binding, not by model input. */
+	scheduledTaskId?: string;
+	/** Host-enforced, scoped to Recall rather than changing other tool authority. */
+	crossRecallRestricted?: boolean;
 	/**
 	 * Project the narrator belongs to. Scopes knowledge search/read to this
 	 * project's collections + global ones (cross-project isolation).
@@ -1122,6 +1126,10 @@ export interface AgentConfig {
 	skillScopeKey?: string;
 	/** User who triggered this loop turn — flows into ToolContext.userId for knowledge ACL. */
 	userId?: string | null;
+	/** Scheduled origin captured by the host run binding, not by model input. */
+	scheduledTaskId?: string;
+	/** Evaluated after the model request's exact answer receipts have been adopted. */
+	isCrossRecallRestricted?: () => boolean;
 	/** Project this narrator belongs to — scopes knowledge injection to this project + global. */
 	projectId?: string | null;
 	/**
@@ -1135,6 +1143,17 @@ export interface AgentConfig {
 	 * only local, and tools hide the `device` parameter + SwitchDevice entirely.
 	 */
 	availableDevices?: import("./execution/backend").DeviceSummary[];
+	/**
+	 * Every device this session is authorized to execute on, before the narrower
+	 * "which devices do we name to the model" injection preference is applied.
+	 *
+	 * Execution authorization and prompt injection are two different questions:
+	 * a project-scoped device is authorized for the project's sessions but is not
+	 * injected by default (`device-injection-trait.ts`). Routing checks must use
+	 * this set, or a session whose default device is merely un-injected is refused
+	 * at its first tool call. Absent → falls back to `availableDevices`.
+	 */
+	authorizedDevices?: import("./execution/backend").DeviceSummary[];
 	/** Frozen backend/target supplied to preflight gates such as ExitPlanMode reflection. */
 	executionBackend?: import("./execution/backend").ExecutionBackend;
 	executionTarget?: ToolExecutionTarget;
@@ -1350,8 +1369,10 @@ export interface AgentConfig {
 		content: string,
 		questionAnswerEventIds?: ReadonlySet<string>,
 	) => void;
+	/** Fail-closed host check of the answer receipts actually supplied to this request. */
+	beforeQuestionModelInput?: (answerEventIds: ReadonlySet<string>) => Promise<void>;
 	/** Authenticated receipt candidates, checked against the actual supplied model input. */
-	getQuestionModelReceipts?: () => readonly { id: string; text: string }[];
+	getQuestionModelReceipts?: () => readonly import("./question-model-input").QuestionModelReceipt[];
 	/**
 	 * Persist a reminder the LOOP itself produced as its own message row.
 	 *

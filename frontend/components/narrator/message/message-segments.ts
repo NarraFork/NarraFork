@@ -13,6 +13,7 @@ import { appendStreamingTextPreview } from "../narrator-message-helpers";
 import type { ContentBlock, NarratorMsg, ToolCallRow } from "../narrator-panel-types";
 import type { ToolCallData } from "../tool-call/tool-call-data";
 import { toolExecutionFallback } from "../tool-call/tool-file-target";
+import { firstPopulatedInput } from "../tool-call/tool-input";
 import { isNestedRow, nestedRowsByParent } from "./nested-rows";
 
 // ---------------------------------------------------------------------------
@@ -133,6 +134,12 @@ export function resolveAllToolCallsFromMsg(msg: NarratorMsg): ToolCallData[] {
 				? matchingTc
 				: undefined;
 		const executionTc = toolExecutionFallback(block, matchingTc);
+		// `tc` stays the ROW's field fallback, which an enriched block no longer needs. Its
+		// `inputJson` is a different matter: an enriched block that lost its input (issue
+		// #743) has nothing else to read, and `executionTc` already proves the row belongs
+		// to this exact attempt — so the row's input stays usable here even though `tc` is
+		// null for every other field.
+		const inputRowTc = executionTc ? matchingTc : undefined;
 		const executionAttempt =
 			block.executionAttempt ?? (executionTc ? matchingTc?.executionAttempt : undefined);
 		const status = block.status ?? tc?.status ?? "running";
@@ -161,7 +168,10 @@ export function resolveAllToolCallsFromMsg(msg: NarratorMsg): ToolCallData[] {
 					: undefined,
 			toolName: normalizeToolName(block.name ?? ""),
 			toolUseId: block.id,
-			inputJson: block.inputJson ?? (executionTc ? tc?.inputJson : undefined) ?? block.input,
+			// 逐项取「有内容」的那一份，而不是第一个非 nullish 的：一条已完成、入参却
+			// 退化成 `{}` 的调用会把后面带 file_path / pattern 的入参整份跳过，卡片就
+			// 只剩工具名了（issue #743）。空对象在流式阶段仍是合法输入。
+			inputJson: firstPopulatedInput(block.inputJson, inputRowTc?.inputJson, block.input),
 			outputJson: block.outputJson ?? tc?.outputJson,
 			status,
 			durationMs: block.durationMs ?? tc?.durationMs,

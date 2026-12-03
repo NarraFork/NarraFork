@@ -322,7 +322,7 @@
 	},
 	{
 		"name": "github.com/pion/webrtc/v4 (remote-peer)",
-		"version": "4.2.27",
+		"version": "4.2.29",
 		"license": "MIT",
 		"author": "The Pion community",
 		"repository": "https://github.com/pion/webrtc",

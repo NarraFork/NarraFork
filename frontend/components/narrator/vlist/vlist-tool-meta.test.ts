@@ -734,3 +734,46 @@ describe("buildToolMetaIndex", () => {
 		expect(index.size).toBe(0);
 	});
 });
+
+describe("menu metadata survives an empty inputJson", () => {
+	it("derives the path from the block's input when inputJson is {}", () => {
+		const meta = deriveToolMeta(
+			toolBlock({
+				name: "Read",
+				inputJson: {},
+				input: { file_path: "src/main.ts" },
+				status: "success",
+			}),
+		);
+		expect(meta?.filePath).toBe("src/main.ts");
+		expect(meta?.isReadTool).toBe(true);
+	});
+
+	it("derives it for a history block that carries no tool row at all", () => {
+		const index = buildToolMetaIndex([
+			msg([
+				{
+					type: "tool_use",
+					id: "tu-history",
+					name: "Read",
+					inputJson: {},
+					input: { file_path: "src/history.ts" },
+					status: "success",
+				} as unknown as ContentBlock,
+			]),
+		]);
+		expect(index.get("tu-history")?.filePath).toBe("src/history.ts");
+	});
+
+	it("still prefers a populated inputJson over the raw block input", () => {
+		const meta = deriveToolMeta(
+			toolBlock({
+				name: "Read",
+				inputJson: { file_path: "src/fresh.ts" },
+				input: { file_path: "src/stale.ts" },
+				status: "success",
+			}),
+		);
+		expect(meta?.filePath).toBe("src/fresh.ts");
+	});
+});

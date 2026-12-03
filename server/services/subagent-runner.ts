@@ -96,6 +96,10 @@ export interface RunSubagentInput {
 	reasoningEffort?: "none" | "low" | "medium" | "high" | "xhigh" | "max";
 	alias?: string;
 	userId?: string | null;
+	/** Host-attested origin of a scheduler-driven call, carried across delegation. */
+	scheduledTaskId?: string;
+	/** Recall-only restriction inherited from the exact caller request. */
+	crossRecallRestricted?: boolean;
 	updateExecutionLease?: SubagentUpdateExecutionLease;
 	/** Worktree orchestration records the child before it is allowed to run. */
 	onCreated?: (subagentId: string) => void;
@@ -222,7 +226,12 @@ async function launch(input: RunSubagentInput): Promise<string> {
 		// attempt is only file/history provenance and never a result or cancellation route.
 		const { binding } = await getRuntimePublicationService().startRun({
 			narratorId: id,
-			binding: { principal: { userId: userId ?? null }, deadlineAt: runDeadlineAt(timeoutMs) },
+			binding: {
+				principal: { userId: userId ?? null },
+				...(input.scheduledTaskId ? { scheduledTaskId: input.scheduledTaskId } : {}),
+				...(input.crossRecallRestricted ? { crossRecallRestricted: true } : {}),
+				deadlineAt: runDeadlineAt(timeoutMs),
+			},
 		});
 		const { executionSegmentId } = await establishSubagentExecutionSegment({
 			childNarratorId: id,

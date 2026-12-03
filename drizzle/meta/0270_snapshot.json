@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "b4178731-7a69-4b75-bc97-0298686f4c53",
+  "id": "a698fbff-6fd8-4d96-a606-6a565af73f3a",
   "prevId": "87c815f4-3ee5-4751-951d-3fb352b7bd59",
   "tables": {
     "acl_events": {
@@ -284,131 +284,6 @@
             "id"
           ],
           "onDelete": "set null",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
-    "agent_message_tasks": {
-      "name": "agent_message_tasks",
-      "columns": {
-        "source_inbox_id": {
-          "name": "source_inbox_id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "sender_id": {
-          "name": "sender_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "recipient_id": {
-          "name": "recipient_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "text": {
-          "name": "text",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "receipt_inbox_id": {
-          "name": "receipt_inbox_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        }
-      },
-      "indexes": {
-        "idx_amt_receipt": {
-          "name": "idx_amt_receipt",
-          "columns": [
-            "receipt_inbox_id"
-          ],
-          "isUnique": true
-        },
-        "idx_amt_sender": {
-          "name": "idx_amt_sender",
-          "columns": [
-            "sender_id",
-            "created_at",
-            "source_inbox_id"
-          ],
-          "isUnique": false
-        },
-        "idx_amt_recipient": {
-          "name": "idx_amt_recipient",
-          "columns": [
-            "recipient_id",
-            "created_at",
-            "source_inbox_id"
-          ],
-          "isUnique": false
-        },
-        "idx_amt_open_sender": {
-          "name": "idx_amt_open_sender",
-          "columns": [
-            "sender_id",
-            "created_at",
-            "source_inbox_id"
-          ],
-          "isUnique": false,
-          "where": "\"receipt_inbox_id\" IS NULL"
-        },
-        "idx_amt_open_recipient": {
-          "name": "idx_amt_open_recipient",
-          "columns": [
-            "recipient_id",
-            "created_at",
-            "source_inbox_id"
-          ],
-          "isUnique": false,
-          "where": "\"receipt_inbox_id\" IS NULL"
-        }
-      },
-      "foreignKeys": {
-        "agent_message_tasks_sender_id_narrators_id_fk": {
-          "name": "agent_message_tasks_sender_id_narrators_id_fk",
-          "tableFrom": "agent_message_tasks",
-          "tableTo": "narrators",
-          "columnsFrom": [
-            "sender_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "agent_message_tasks_recipient_id_narrators_id_fk": {
-          "name": "agent_message_tasks_recipient_id_narrators_id_fk",
-          "tableFrom": "agent_message_tasks",
-          "tableTo": "narrators",
-          "columnsFrom": [
-            "recipient_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
           "onUpdate": "no action"
         }
       },
@@ -19529,6 +19404,13 @@
           "notNull": true,
           "autoincrement": false,
           "default": "'standalone'"
+        },
+        "device_id": {
+          "name": "device_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
         },
         "cwd": {
           "name": "cwd",

@@ -702,6 +702,8 @@ describe("background agent task lifecycle", () => {
 		expect(await backgroundTaskService.recoverStaleAgentTasksAfterRestart()).toBe(1);
 		expect(await backgroundTaskService.getById(subagentNarratorId)).toMatchObject({
 			status: "cancelled",
+			output: null,
+			outputBytes: 0,
 		});
 		const recoveredNarrator = await db.query.narrators.findFirst({
 			where: eq(narrators.id, subagentNarratorId),

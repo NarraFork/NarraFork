@@ -638,13 +638,11 @@ describe("real async gh runner diagnostic bounds and cancellation", () => {
 		await writeFile(f.statePath, JSON.stringify(f.state));
 		const task = f.run(["api", "fixture"]);
 		let pid: number | undefined;
-		for (let attempts = 0; attempts < 100; attempts++) {
-			try {
-				pid = Number(await readFile(f.state.ready, "utf8"));
-				break;
-			} catch {
-				await Bun.sleep(5);
-			}
+		// The child creates the file before its pid is written: an empty read is not ready yet.
+		for (let attempts = 0; attempts < 400; attempts++) {
+			pid = Number(await readFile(f.state.ready, "utf8").catch(() => ""));
+			if (pid > 0) break;
+			await Bun.sleep(5);
 		}
 		try {
 			expect(pid).toBeGreaterThan(0);

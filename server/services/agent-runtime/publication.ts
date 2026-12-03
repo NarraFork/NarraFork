@@ -107,6 +107,7 @@ import {
 	type PgCleanupTaskResult,
 	type PgFinalizeTakeoverInput,
 	type PgPublicationRegistrations,
+	type PgRecoverStaleTaskInput,
 	type PgRestartAgentTaskInput,
 	type PgStaleTaskRow,
 	type PgStartTransferTaskInput,
@@ -1233,15 +1234,8 @@ export interface AsyncRuntimePublicationService {
 	 * Named bounded read: running stale tasks for recovery. Paginated via id cursor.
 	 */
 	readRunningStaleTasks(afterId?: string): Promise<PgStaleTaskRow[]>;
-	/** PG-native stale recovery: task/narrator terminal state plus publication in one section. */
-	recoverStaleTask(input: {
-		taskId: string;
-		text: string;
-		eventKind: "failed" | "cancelled";
-		now: string;
-		/** Scanned row; the CAS skips a row whose identity changed after the scan. */
-		expected?: PgStaleTaskRow;
-	}): Promise<unknown>;
+	/** Atomically reconcile the scanned task; only command and watch tasks have a result destination. */
+	recoverStaleTask(input: PgRecoverStaleTaskInput): Promise<unknown>;
 	/** PG-native paused transfer recovery. */
 	pauseStaleTransfer(input: { taskId: string; now: string; notice: string }): Promise<unknown>;
 	/** Cleanup completed tasks: bounded select + publication filter + delete. */

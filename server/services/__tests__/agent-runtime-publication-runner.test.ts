@@ -143,9 +143,13 @@ for (const fail of [false, true]) {
 			narratorId: f.child,
 			binding: f.binding,
 		});
-		const published = () => db.select().from(runtimePublicationOutbox)
-			.where(eq(runtimePublicationOutbox.taskId, f.child)).all()
-			.filter((row) => row.resultRef?.startsWith("message:"));
+		const published = () =>
+			db
+				.select()
+				.from(runtimePublicationOutbox)
+				.where(eq(runtimePublicationOutbox.taskId, f.child))
+				.all()
+				.filter((row) => row.resultRef?.startsWith("message:"));
 		const orchestrator = await import("../agent-runtime/orchestrator");
 		const pass = spyOn(orchestrator, "runAgentLoopUnlocked").mockImplementation(async () => {
 			if (fail) throw new Error("private failure");

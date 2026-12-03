@@ -50,6 +50,16 @@ describe("danger reflection prompt", () => {
 		expect(prompt).not.toMatch(PLACEHOLDER);
 	});
 
+	test("keeps dollar sequences from rule prompts and tool input verbatim", () => {
+		const custom: DangerReflectionPause = {
+			...pause(),
+			danger: { ...danger, summary: "Check $$ and $& before running" },
+		};
+		const prompt = buildDangerReflectionPrompt(custom, "Bash", { command: "echo $$" }, "en");
+		expect(prompt).toContain("Check $$ and $& before running");
+		expect(prompt).toContain("echo $$");
+	});
+
 	test("labels the appendix in the narrator's locale", () => {
 		const prompt = buildDangerReflectionPrompt(
 			pause("现场诊断语境"),

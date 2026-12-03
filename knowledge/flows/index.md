@@ -8,7 +8,7 @@ anchors:
   - server/lib/agent/loop.ts
   - server/lib/agent/tool-executor.ts
 status: draft
-verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
+verified_at: bfb98e4e0f19a78da8783b49c444eae13e857448
 ---
 # 核心流程
 
@@ -22,6 +22,7 @@ verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
 - 想改写文件、改动展示、回退：看 [一次文件修改与回退](file-change.md)。
 - 想改子代理、后台任务、嵌套限制：看 [一次子代理委派](subagent.md)。
 - 想改压缩的触发、标记、压缩后读什么：看 [一次上下文压缩](compaction.md)。
+- 定时任务回顾历史跨三条路径：从 [定时任务](../automation/scheduled.md) 派发运行，经 [工具调用](tool-call.md) 传递受信来源，若使用 Agent 再走 [子代理委派](subagent.md)。
 - 这些路径互相嵌套：一轮对话里会有工具调用，工具调用里会有文件修改或子代理，一轮里随时可能触发压缩。
 
 ## 下面有什么

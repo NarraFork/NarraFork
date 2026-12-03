@@ -11,8 +11,10 @@ import { AppError, NotFoundError } from "../../lib/errors";
 import { executionPrincipalOf } from "../../lib/runtime-source";
 import type { NarratorPrincipal } from "../narrator-acl";
 import {
+	COMMUNICATION_READ_ATTEMPTS,
 	createPostgresCommunicationCandidateExecutor,
 	getCommunicationAccessEpoch,
+	getCommunicationPrincipalEpoch,
 } from "../search/communication-candidates";
 import {
 	createSqliteSearchQueryExecutor,
@@ -65,11 +67,12 @@ export function createCommunicationReader(execute: SearchQueryExecutor) {
 		if (!user) return denied();
 		return { userId: String(user.id), isAdmin: user.role === "admin" };
 	}
-	return async (
+	type TopologyOptions = { signal?: AbortSignal; maxNodes?: number; maxPeers?: number };
+	const readOnce = async (
 		scope: CommunicationScope,
 		principal: NarratorPrincipal,
-		options: { signal?: AbortSignal; maxNodes?: number; maxPeers?: number } = {},
-	): Promise<CommunicationTopology> => {
+		options: TopologyOptions,
+	): Promise<CommunicationTopology | "changed"> => {
 		const signal = options.signal;
 		const accessEpoch = getCommunicationAccessEpoch();
 		signal?.throwIfAborted();
@@ -260,8 +263,21 @@ export function createCommunicationReader(execute: SearchQueryExecutor) {
 		signal?.throwIfAborted();
 		const current = await currentPrincipal(actor, signal);
 		if (getCommunicationAccessEpoch() !== accessEpoch || current.isAdmin !== actor.isAdmin)
-			throw new AppError("Communication access changed", 403, "COMMUNICATION_ACCESS_CHANGED");
+			return "changed";
 		return topology;
+	};
+	// A snapshot that overlapped an access event is unverified, not stale: it is discarded
+	// and read again under the current access. Only access that keeps changing fails.
+	return async (
+		scope: CommunicationScope,
+		principal: NarratorPrincipal,
+		options: TopologyOptions = {},
+	): Promise<CommunicationTopology> => {
+		for (let attempt = 0; attempt < COMMUNICATION_READ_ATTEMPTS; attempt++) {
+			const result = await readOnce(scope, principal, options);
+			if (result !== "changed") return result;
+		}
+		throw new AppError("Communication access changed", 403, "COMMUNICATION_ACCESS_CHANGED");
 	};
 }
 export const getCommunicationTopology = createCommunicationReader(communicationRead);
@@ -285,11 +301,17 @@ export function createCommunicationTargetReader(
 	execute: SearchQueryExecutor,
 	authorize = communicationCandidateSearchGuard,
 ) {
-	return async (
+	// A read that overlapped an access event (process-wide ACL/auth changes, or this
+	// source's own execution principal) is not known to be stale, only unverified, so it
+	// is discarded and read again against the current state. Failing it instead made an
+	// ordinary Send-by-name fail on unrelated events. Only access that keeps changing
+	// under every attempt fails.
+	const readOnce = async (
 		source: string,
-		options: CommunicationTargetReadOptions = {},
-	): Promise<CommunicationTarget[]> => {
+		options: CommunicationTargetReadOptions,
+	): Promise<CommunicationTarget[] | "changed"> => {
 		const accessEpoch = getCommunicationAccessEpoch();
+		const principalEpoch = getCommunicationPrincipalEpoch(source);
 		const [row] = await execute(
 			"SELECT owner_user_id, runtime_registration_json FROM narrators WHERE id = ? AND status <> 'archived' AND NOT hidden_from_lists LIMIT 1",
 			[source],
@@ -364,9 +386,10 @@ export function createCommunicationTargetReader(
 		);
 		if (
 			accessEpoch !== getCommunicationAccessEpoch() ||
+			principalEpoch !== getCommunicationPrincipalEpoch(source) ||
 			JSON.stringify(currentGuard) !== JSON.stringify(guard)
 		)
-			throw new AppError("Communication access changed", 403, "COMMUNICATION_ACCESS_CHANGED");
+			return "changed";
 		return rows.map((row) => ({
 			id: String(row.id),
 			title: row.title == null ? null : String(row.title),
@@ -377,5 +400,17 @@ export function createCommunicationTargetReader(
 			...(Number(row.bare_handle) === 1 ? { matchesBareHandle: true } : {}),
 		}));
 	};
+	return async (
+		source: string,
+		options: CommunicationTargetReadOptions = {},
+	): Promise<CommunicationTarget[]> => {
+		for (let attempt = 0; attempt < COMMUNICATION_READ_ATTEMPTS; attempt++) {
+			options.signal?.throwIfAborted();
+			const result = await readOnce(source, options);
+			if (result !== "changed") return result;
+		}
+		throw new AppError("Communication access changed", 403, "COMMUNICATION_ACCESS_CHANGED");
+	};
 }
+
 export const listCommunicationTargets = createCommunicationTargetReader(communicationRead);

@@ -11,8 +11,9 @@
  * dependents are an index lookup. `narratorService.remove` deletes delegated children
  * and freezes every other dependent's effective ceiling before the source goes.
  */
-import { and, eq } from "drizzle-orm";
-import { activeDatabaseBackend, db } from "../db";
+import { and, eq, isNull, type SQL, sql } from "drizzle-orm";
+import { activeDatabaseBackend, db, postgresRuntime } from "../db";
+import { narrators as pgNarrators } from "../db/postgres-schema";
 import { narrators } from "../db/schema";
 import { readQuery, readQueryFirst } from "../db/worker-read";
 import { NotFoundError, ValidationError } from "../lib/errors";
@@ -25,6 +26,7 @@ import {
 } from "../lib/runtime-source";
 import {
 	parseRuntimeRegistration,
+	RUNTIME_REGISTRATION_MAX_BYTES,
 	type RuntimeRegistration,
 	readRuntimeRegistrationColumn,
 	registerRun,
@@ -81,25 +83,115 @@ export async function setPolicySource(narratorId: string, sourceId: string | nul
 	if (updated.length === 0) throw new NotFoundError("Narrator", narratorId);
 }
 
-/**
- * Replace a narrator's registration. The whole value is validated and size-checked;
- * `null` clears it. Server-side callers decide what to register — nothing here
- * accepts a registration from model input.
- */
+type RegistrationObservation = { logicalRunId: string | null; raw: string | null };
+
+/** Compare the exact stored JSON text, not a re-encoded observation. */
+async function updateRuntimeRegistrationCas(
+	narratorId: string,
+	update: (
+		source: RegistrationObservation,
+	) =>
+		| { runtimeRegistrationJson: RuntimeRegistration | SQL | null; updatedAt?: string }
+		| undefined,
+): Promise<void> {
+	let updated: { id: string }[];
+	if (activeDatabaseBackend === "postgres") {
+		const pg = postgresRuntime?.client.db;
+		if (!pg) throw new Error("PostgreSQL runtime registration is unavailable");
+		const raw = sql<string | null>`${pgNarrators.runtimeRegistrationJson}`;
+		const [source] = await pg
+			.select({ logicalRunId: pgNarrators.logicalRunId, raw })
+			.from(pgNarrators)
+			.where(eq(pgNarrators.id, narratorId))
+			.limit(1);
+		if (!source) throw new NotFoundError("Narrator", narratorId);
+		const next = update(source);
+		if (!next) return;
+		updated = await pg
+			.update(pgNarrators)
+			.set(next)
+			.where(
+				and(
+					eq(pgNarrators.id, narratorId),
+					source.logicalRunId === null
+						? isNull(pgNarrators.logicalRunId)
+						: eq(pgNarrators.logicalRunId, source.logicalRunId),
+					source.raw === null ? isNull(raw) : eq(raw, source.raw),
+				),
+			)
+			.returning({ id: pgNarrators.id });
+	} else {
+		const raw = sql<string | null>`${narrators.runtimeRegistrationJson}`;
+		const source = await readQueryFirst(
+			db
+				.select({ logicalRunId: narrators.logicalRunId, raw })
+				.from(narrators)
+				.where(eq(narrators.id, narratorId))
+				.limit(1),
+			{ executionPolicy: "worker-required", maxRows: 1, timeoutMs: 30_000 },
+		);
+		if (!source) throw new NotFoundError("Narrator", narratorId);
+		const next = update(source);
+		if (!next) return;
+		updated = db
+			.update(narrators)
+			.set(next)
+			.where(
+				and(
+					eq(narrators.id, narratorId),
+					source.logicalRunId === null
+						? isNull(narrators.logicalRunId)
+						: eq(narrators.logicalRunId, source.logicalRunId),
+					source.raw === null ? isNull(raw) : eq(raw, source.raw),
+				),
+			)
+			.returning({ id: narrators.id })
+			.all();
+	}
+	if (updated.length !== 1) throw new ValidationError("Runtime registration lost its CAS");
+}
+
+/** Replace a validated registration, without clearing a restriction from the current run. */
 export async function setRuntimeRegistration(
 	narratorId: string,
 	registration: RuntimeRegistration | null,
 ): Promise<RuntimeRegistration | null> {
 	const next = registration ? parseRuntimeRegistration(registration) : null;
-	const write = db
-		.update(narrators)
-		.set({ runtimeRegistrationJson: next, updatedAt: new Date().toISOString() })
-		.where(eq(narrators.id, narratorId))
-		.returning({ id: narrators.id });
-	const updated = activeDatabaseBackend === "sqlite" ? write.all() : await write;
-	if (updated.length === 0) throw new NotFoundError("Narrator", narratorId);
+	await updateRuntimeRegistrationCas(narratorId, (source) => {
+		const current = readRuntimeRegistrationColumn(
+			source.raw === null ? null : JSON.parse(source.raw),
+		);
+		if (
+			current?.run?.crossRecallRestricted &&
+			current.run.logicalRunId === source.logicalRunId &&
+			(next?.run?.logicalRunId !== source.logicalRunId || !next.run.crossRecallRestricted)
+		)
+			throw new ValidationError("Cannot clear the current logical run Recall restriction");
+		return { runtimeRegistrationJson: next, updatedAt: new Date().toISOString() };
+	});
 	eventBus.emit({ type: "narrator:execution_principal_changed", narratorId });
 	return next;
+}
+
+/** Set the restriction on the still-current durable run before its mixed answer reaches a model. */
+export async function restrictCrossRecallForLogicalRun(
+	narratorId: string,
+	logicalRunId: string,
+): Promise<void> {
+	return updateRuntimeRegistrationCas(narratorId, (source) => {
+		const decoded: unknown = source.raw === null ? null : JSON.parse(source.raw);
+		const current = readRuntimeRegistrationColumn(decoded);
+		if (source.logicalRunId !== logicalRunId || current?.run?.logicalRunId !== logicalRunId)
+			throw new ValidationError("Stale logical run Recall restriction");
+		if (current.run.crossRecallRestricted) return;
+		const next = JSON.stringify({
+			...(decoded as object),
+			run: { ...current.run, crossRecallRestricted: true },
+		});
+		if (Buffer.byteLength(next, "utf-8") > RUNTIME_REGISTRATION_MAX_BYTES)
+			throw new ValidationError("Runtime registration exceeds its size limit");
+		return { runtimeRegistrationJson: sql`${next}` };
+	});
 }
 
 /** A human input changes the identity of the same run, not its deadline/relations. */

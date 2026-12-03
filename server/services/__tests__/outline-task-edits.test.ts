@@ -54,7 +54,13 @@ const {
 
 const NOW = "2026-11-03T00:00:00.000Z";
 
+// The board-refresh merge window is read when each timer is armed; a short one keeps every
+// "wait for the refresh" below from sleeping a quarter second while still merging bursts.
+const realBoardMs = OUTLINE_TASK_EDIT_TIMING.boardMs;
+OUTLINE_TASK_EDIT_TIMING.boardMs = 80;
+
 afterAll(() => {
+	OUTLINE_TASK_EDIT_TIMING.boardMs = realBoardMs;
 	mock.restore();
 });
 

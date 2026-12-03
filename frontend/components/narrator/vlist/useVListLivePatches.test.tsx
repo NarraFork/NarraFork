@@ -189,7 +189,9 @@ test("reduced child frames reach the parent adapter, cached measure and rendered
 		toolCallId: `call-${id}`,
 		createdAt: 1000 + id,
 		inputCharsTotal: 99,
-		inputSummary: { pattern, path: "excluded", content: "excluded" },
+		// `glob` and `content` stay outside the whitelist; `path` joined it (a search
+		// row has to say where it looked — issue #743), so it is asserted separately.
+		inputSummary: { pattern, glob: "excluded", content: "excluded" },
 	});
 	const activity = () => {
 		const value = messageBody(current[0])[0]._subagentActivity;
@@ -354,7 +356,7 @@ test("reduced child frames reach the parent adapter, cached measure and rendered
 		await frame({
 			type: "streaming_snapshot",
 			streamingBlocks: [],
-			toolChunks: [{ ...childChunk(1, "ignored"), inputSummary: { path: "invalid" } }],
+			toolChunks: [{ ...childChunk(1, "ignored"), inputSummary: { url: "invalid" } }],
 		});
 		expect(probe().measured.recentCallSummaries).toEqual([null]);
 		await act(async () => replace([]));
@@ -603,7 +605,7 @@ test("reduced child frames reach the parent adapter, cached measure and rendered
 						model: null,
 						latestToolCalls: [
 							{ ...restored[0], inputSummary: null },
-							{ ...restored[1], inputSummary: { path: "not-whitelisted" } },
+							{ ...restored[1], inputSummary: { glob: "not-whitelisted" } },
 							restored[2],
 						],
 					},

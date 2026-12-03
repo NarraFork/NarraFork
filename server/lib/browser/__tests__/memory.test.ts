@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, describe, expect, onTestFinished, spyOn, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -330,11 +330,27 @@ describe("memory job lifecycle", () => {
 		"cancellation of an uncooperative job is bounded",
 		async () => {
 			const { session } = fixture();
+			// Shorten only the cleanup deadline; the real native timeout still bounds the wait.
+			const realSetTimeout = globalThis.setTimeout;
+			const timeouts = spyOn(globalThis, "setTimeout").mockImplementation(((
+				handler: TimerHandler,
+				delay?: number,
+				...args: unknown[]
+			) =>
+				realSetTimeout(
+					handler,
+					delay === MEMORY_CLEANUP_TIMEOUT_MS ? 100 : delay,
+					...args,
+				)) as typeof setTimeout);
+			onTestFinished(() => timeouts.mockRestore());
 			const pending = deferred<void>();
 			const operation = runMemoryJob(session, 10_000, undefined, () => pending.promise);
 			const start = Date.now();
 			await cancelMemoryJob(session);
-			expect(Date.now() - start).toBeLessThan(MEMORY_CLEANUP_TIMEOUT_MS + 1_000);
+			expect(Date.now() - start).toBeLessThan(MEMORY_CLEANUP_TIMEOUT_MS);
+			expect(timeouts.mock.calls.some(([, delay]) => delay === MEMORY_CLEANUP_TIMEOUT_MS)).toBe(
+				true,
+			);
 			expect(session.memoryJob?.controller.signal.aborted).toBe(true);
 			pending.resolve();
 			await operation;

@@ -54,7 +54,11 @@ scheduledTaskRoutes.put("/:id", async (c) => {
 		const user = c.get("user");
 		if (existing.createdBy !== user.sub && user.role !== "admin") throw new ForbiddenError();
 	}
-	const task = await scheduledTaskService.update(id, parsed.data);
+	const task = await scheduledTaskService.update(id, parsed.data, {
+		// The target is validated against whoever is saving, not the original creator:
+		// an editor must not be able to point the task at a device they cannot reach.
+		actorUserId: c.get("user").sub,
+	});
 	return c.json(task);
 });
 

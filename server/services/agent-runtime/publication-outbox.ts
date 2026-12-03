@@ -792,6 +792,29 @@ export function createPublicationOutbox(db: RuntimeDb, options: PublicationOutbo
 			.limit(1)
 			.get();
 	}
+	/**
+	 * Whether this run can still publish `eventKind`: either its generic terminal slot, or a
+	 * reserved slot for exactly that outcome. An unbound legacy Bash failure is registered as a
+	 * `failed` slot, so a terminal-only check would refuse a publication it does allow.
+	 */
+	function hasReservedSlotFor(
+		run: PublicationRun,
+		eventKind: Exclude<PublicationEvent, "started">,
+		tx: RuntimeStoreDb = db,
+	): boolean {
+		return !!tx
+			.select({ id: outbox.id })
+			.from(outbox)
+			.where(
+				and(
+					runWhere(run),
+					inArray(outbox.eventKind, ["terminal", eventKind]),
+					eq(outbox.state, "reserved"),
+				),
+			)
+			.limit(1)
+			.get();
+	}
 	function readRunPublicationState(
 		run: PublicationRun,
 		tx: RuntimeStoreDb = db,
@@ -1243,6 +1266,7 @@ export function createPublicationOutbox(db: RuntimeDb, options: PublicationOutbo
 		consumeAwaitedTerminal,
 		isAwaitedTerminal,
 		hasReservedTerminalSlot,
+		hasReservedSlotFor,
 		readRunPublicationState,
 		commitIntent,
 		transferNext,

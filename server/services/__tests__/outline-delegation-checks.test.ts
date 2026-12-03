@@ -61,7 +61,11 @@ async function refused(
 		prepareOutlineDelegation({ ...args, task: args.task, narratorId: root, userId: owner }),
 	);
 	expect(failure).toThrow(text);
-	if (blockId) expect(await claimOf(blockId)).toEqual(before);
+	if (blockId) {
+		const after = await claimOf(blockId);
+		if (before === null) expect(after).toBeNull();
+		else expect(after).toEqual(before);
+	}
 }
 
 function ctxFor(narratorId: string, userId: string): ToolContext {

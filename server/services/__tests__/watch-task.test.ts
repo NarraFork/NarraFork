@@ -40,7 +40,7 @@ import {
 	suspendWatchObservationsForShutdown,
 } from "../watch-observation";
 import { restartResumableWatch, restartWatchPrincipal } from "../watch-restart";
-import { resumeWatchAfterRestart } from "../watch-service";
+import { resumeWatchAfterRestart, type TaskWatchInput, watchTask } from "../watch-service";
 import { activeWatchSourceCount, subscribeWatchSource } from "../watch-source";
 import { captureWorkerRejection, captureWorkerRejectionThrower } from "./narrator-worker-fixture";
 
@@ -53,6 +53,13 @@ const wakes: string[] = [];
 
 runtimePublication.stop();
 backgroundTaskService.setBroadcastFnForTests(() => {});
+
+/**
+ * Registers through the same service the Watch tool calls, minus the tool's 1s minimum
+ * timeout, so deadline cases do not spend real seconds waiting.
+ */
+const watchBrief = (input: TaskWatchInput, narratorId = PARENT) =>
+	watchTask(input, context(narratorId));
 
 const context = (narratorId = PARENT, userId?: string): ToolContext =>
 	({ narratorId, userId, signal: new AbortController().signal }) as ToolContext;
@@ -562,10 +569,7 @@ describe("Watch observes Bash without owning its execution", () => {
 
 	test("observations of different conditions have independent deadlines and a later completion remains ordinary", async () => {
 		await bashTask();
-		const first = await watchTool.execute(
-			{ type: "bash", id: BASH, pattern: "NEVER", timeout: 1_000 },
-			context(),
-		);
+		const first = await watchBrief({ type: "bash", id: BASH, pattern: "NEVER", timeout: 150 });
 		const second = await watchTool.execute({ type: "bash", id: BASH, timeout: 5_000 }, context());
 		expect((await settled(watchId(first)))?.output).toMatch(/deadline/i);
 		expect(task(watchId(second))?.status).toBe("running");
@@ -1087,13 +1091,13 @@ describe("re-attachment keeps identity, authority and extended deadlines", () =>
 describe("repeated watches by one watcher are deduplicated", () => {
 	test("a repeated Bash watch reuses its observation and extends the deadline to the later one", async () => {
 		await bashTask();
-		const first = await watchTool.execute({ type: "bash", id: BASH, timeout: 1_000 }, context());
-		const repeat = await watchTool.execute({ type: "bash", id: BASH, timeout: 1_500 }, context());
+		const first = await watchBrief({ type: "bash", id: BASH, timeout: 300 });
+		const repeat = await watchBrief({ type: "bash", id: BASH, timeout: 700 });
 		expect(watchId(repeat)).toBe(watchId(first));
 		expect(repeat.metadata).toMatchObject({ status: "watching", reused: true });
 		expect(repeat.output).toContain("no second watch was added");
 		expect(observations()).toHaveLength(1);
-		await Bun.sleep(1_200);
+		await Bun.sleep(500);
 		expect(task(watchId(first))?.status).toBe("running");
 		expect((await settled(watchId(first)))?.output).toMatch(/deadline/i);
 		expect(await notices()).toHaveLength(1);
@@ -1102,9 +1106,9 @@ describe("repeated watches by one watcher are deduplicated", () => {
 
 	test("a repeated Bash watch never shortens the existing deadline", async () => {
 		await bashTask();
-		const first = await watchTool.execute({ type: "bash", id: BASH, timeout: 1_500 }, context());
-		await watchTool.execute({ type: "bash", id: BASH, timeout: 1_000 }, context());
-		await Bun.sleep(1_200);
+		const first = await watchBrief({ type: "bash", id: BASH, timeout: 700 });
+		await watchBrief({ type: "bash", id: BASH, timeout: 300 });
+		await Bun.sleep(500);
 		expect(task(watchId(first))?.status).toBe("running");
 		expect((await settled(watchId(first)))?.output).toMatch(/deadline/i);
 		expect(await notices()).toHaveLength(1);
@@ -1145,15 +1149,9 @@ describe("repeated watches by one watcher are deduplicated", () => {
 
 	test("a new watch after the first one settled is registered afresh", async () => {
 		await bashTask();
-		const first = await watchTool.execute(
-			{ type: "bash", id: BASH, pattern: "NEVER", timeout: 1_000 },
-			context(),
-		);
+		const first = await watchBrief({ type: "bash", id: BASH, pattern: "NEVER", timeout: 150 });
 		expect((await settled(watchId(first)))?.output).toMatch(/deadline/i);
-		const again = await watchTool.execute(
-			{ type: "bash", id: BASH, pattern: "NEVER", timeout: 1_000 },
-			context(),
-		);
+		const again = await watchBrief({ type: "bash", id: BASH, pattern: "NEVER", timeout: 150 });
 		expect(watchId(again)).not.toBe(watchId(first));
 		expect(again.metadata?.reused).toBeUndefined();
 	});

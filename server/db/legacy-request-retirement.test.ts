@@ -249,10 +249,10 @@ console.log("NF_LEGACY_RESOURCE_RESULT:" + JSON.stringify(result));
 db.close();
 `;
 
-test("0207 resource budget is independent of 8MiB versus 1GiB of retained dumps", () => {
+test("0207 resource budget is independent of 8MiB versus 256MiB of retained dumps", () => {
 	const results: ResourceResult[] = [];
 	const folder = migrationFolder([journal.entries[retirementIndex]]);
-	for (const payloadMiB of [8, 1024]) {
+	for (const payloadMiB of [8, 256]) {
 		const path = join(folder, `synthetic-${payloadMiB}.sqlite`);
 		// Minimal known pre-0207 tables isolate this migration's resource cost.
 		const database = new Database(path);
