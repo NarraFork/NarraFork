@@ -636,7 +636,7 @@ describe("upgrading a running executor in place", () => {
 			const systemctl = mode === "system" ? "systemctl" : "systemctl --user";
 			expect(script).toContain('UNIT_BEFORE=$(cat "$SERVICE_PATH" 2>/dev/null || true)');
 			expect(script).toContain(
-				`if [ "$(cat "$SERVICE_PATH")" = "$UNIT_BEFORE" ] && ${systemctl} is-active --quiet narrafork-executor; then`,
+				`if [ "$(cat "$SERVICE_PATH")" = "$UNIT_BEFORE" ] && ${systemctl} is-active --quiet narrafork-executor && ! launch_settings_changed; then`,
 			);
 			expect(script).toContain('if upgrade_in_place "$EXECUTOR_PID"; then');
 			// The restart stays as the fallback.
@@ -648,6 +648,51 @@ describe("upgrading a running executor in place", () => {
 				script.indexOf('upgrade_in_place "$EXECUTOR_PID"'),
 			);
 		}
+	});
+
+	test.if(linux)("drop-ins changed since the process started force the restart", () => {
+		const { script } = buildExecutorInstallScript(input({ mode: "user" }));
+		const start = script.indexOf("launch_settings_changed() {");
+		expect(start).toBeGreaterThanOrEqual(0);
+		const fn = script.slice(start, script.indexOf("\n}\n", start) + 2);
+		expect(script).toContain("&& ! launch_settings_changed; then");
+		const harness = [
+			"set -u",
+			// systemctl as the function sees it: the start time and the drop-ins.
+			'systemctl() { case "$*" in',
+			'  *ExecMainStartTimestamp*) echo "ExecMainStartTimestamp=$STARTED" ;;',
+			'  *DropInPaths*) echo "DropInPaths=$DROPINS" ;;',
+			"esac; }",
+			fn,
+			"DIR=$(mktemp -d)",
+			'mkdir "$DIR/unit.d"',
+			'touch -d "2026-01-01 00:00:00 UTC" "$DIR/unit.d/old.conf" "$DIR/unit.d"',
+			'STARTED="Thu 2026-06-04 00:00:00 UTC"',
+			'DROPINS=""',
+			"launch_settings_changed && echo none=restart || echo none=in-place",
+			'DROPINS="$DIR/unit.d/old.conf"',
+			"launch_settings_changed && echo older=restart || echo older=in-place",
+			'touch "$DIR/unit.d/new.conf"',
+			'DROPINS="$DIR/unit.d/old.conf $DIR/unit.d/new.conf"',
+			"launch_settings_changed && echo newer=restart || echo newer=in-place",
+			// A removed drop-in is gone from the list; its directory still changed.
+			'rm "$DIR/unit.d/new.conf"',
+			'DROPINS="$DIR/unit.d/old.conf"',
+			"launch_settings_changed && echo removed=restart || echo removed=in-place",
+			'STARTED=""',
+			'DROPINS=""',
+			"launch_settings_changed && echo unknown=restart || echo unknown=in-place",
+			'rm -rf "$DIR"',
+		].join("\n");
+		const result = spawnSync("sh", ["-c", harness], { encoding: "utf8", timeout: 30_000 });
+		expect(result.stderr).toBe("");
+		expect(result.stdout.trim().split("\n")).toEqual([
+			"none=in-place",
+			"older=in-place",
+			"newer=restart",
+			"removed=restart",
+			"unknown=restart",
+		]);
 	});
 
 	test("system mode signals and inspects the service account's process through sudo", () => {

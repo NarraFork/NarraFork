@@ -1030,14 +1030,36 @@ function unixTokenAcquisition(input: ResolvedInput): string[] {
 
 /**
  * Apply a re-run install to a running systemd service: upgrade in place when the
- * unit is unchanged (an exec keeps the unit's process and its sessions), restart
- * otherwise. A changed unit needs the restart to take effect, and a service that
- * is not running has nothing to keep.
+ * unit and its drop-ins are unchanged since the process started (an exec keeps
+ * the unit's process and its sessions), restart otherwise. Changed launch
+ * settings need the restart to take effect, and a service that is not running
+ * has nothing to keep.
  */
 function upgradeOrRestart(systemctl: string, sudo: string, serviceName: string): string[] {
 	return [
+		/*
+		 * Drop-ins (Environment=, Limit*=, ...) reach the process only when the
+		 * service starts, and an exec keeps the launch settings it has. So any
+		 * drop-in, or drop-in directory, changed since the running process started
+		 * needs the restart; so does a start time that cannot be read. Not "any
+		 * drop-in at all": some distributions ship vendor drop-ins for every
+		 * service, which would rule the in-place path out there entirely.
+		 */
+		"launch_settings_changed() {",
+		`  _started=$(${systemctl} show -p ExecMainStartTimestamp ${serviceName} 2>/dev/null | sed 's/^ExecMainStartTimestamp=//')`,
+		// `date -d ""` reads as today's midnight, so an empty answer is checked first.
+		'  [ -n "$_started" ] || return 0',
+		'  _since=$(date -d "$_started" +%s 2>/dev/null) || return 0',
+		`  for _dropin in $(${systemctl} show -p DropInPaths ${serviceName} 2>/dev/null | sed 's/^DropInPaths=//'); do`,
+		'    for _path in "$_dropin" "$(dirname "$_dropin")"; do',
+		'      _mtime=$(stat -c %Y "$_path" 2>/dev/null) || continue',
+		'      if [ "$_mtime" -ge "$_since" ]; then return 0; fi',
+		"    done",
+		"  done",
+		"  return 1",
+		"}",
 		'EXECUTOR_PID=""',
-		`if [ "$(cat "$SERVICE_PATH")" = "$UNIT_BEFORE" ] && ${systemctl} is-active --quiet ${serviceName}; then`,
+		`if [ "$(cat "$SERVICE_PATH")" = "$UNIT_BEFORE" ] && ${systemctl} is-active --quiet ${serviceName} && ! launch_settings_changed; then`,
 		// `show --value` needs systemd 230; the prefix strip works everywhere.
 		`  EXECUTOR_PID=$(${systemctl} show -p MainPID ${serviceName} 2>/dev/null | sed 's/^MainPID=//')`,
 		"fi",
