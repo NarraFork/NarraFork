@@ -23,7 +23,9 @@ import {
  * output caps, and retained metadata for models removed from callable menus.
  *
  * Budget baseline: shared/model-catalog/dist/catalog.json,
- * v2:7653388e2edd077c6f1825e356107f7240b49ff8 (already shipped in v0.7.12).
+ * v2:bundled-41efe251906797127565617cead4717580238d8b742d46a6a86b06d48166a4fe
+ * (main catalog updates a86251cb3 / e1e0444af). Missing budget metadata uses
+ * the application fallback; a retained identity alone must not invent a limit.
  * Keep numbers independent: importing preset values into expected results would
  * assert the implementation against itself and prove nothing.
  */
@@ -34,15 +36,15 @@ interface LegacyModelContextConfig {
 }
 
 const EXPECTED_BUILTIN_CONTEXT_WINDOWS: Record<string, number | LegacyModelContextConfig> = {
-	// Builtin Codex models (GPT-5.5 and newer only)
+	// Codex compatibility-floor models; catalog variants may add older models.
 	"gpt-6-astra": { contextLength: 1_050_000, maxCompletionTokens: 128_000 },
 	"gpt-5.6-sol": { contextLength: 1_050_000, maxCompletionTokens: 128_000 },
 	"gpt-5.6-terra": { contextLength: 1_050_000, maxCompletionTokens: 128_000 },
 	"gpt-5.6-luna": { contextLength: 1_050_000, maxCompletionTokens: 128_000 },
 	"gpt-5.5": { contextLength: 1_050_000, maxCompletionTokens: 128_000 },
 	// Common third-party models
-	"deepseek-chat": 64_000,
-	"deepseek-reasoner": 64_000,
+	"deepseek-chat": { contextLength: 131_072, maxCompletionTokens: 8_192 },
+	"deepseek-reasoner": { contextLength: 131_072, maxCompletionTokens: 65_536 },
 	// Claude 4.5 — the oldest generation still carried. These three windows are
 	// asserted by the cards themselves now; before the pre-4.5 models were
 	// dropped they were inherited from the `claude-sonnet-4` / `claude-opus-4`
@@ -66,14 +68,14 @@ const EXPECTED_BUILTIN_CONTEXT_WINDOWS: Record<string, number | LegacyModelConte
 	"claude-opus-4-8": { contextLength: 1_000_000, maxCompletionTokens: 128_000 },
 	"claude-sonnet-4.8": 1_000_000,
 	"claude-opus-4.8": { contextLength: 1_000_000, maxCompletionTokens: 128_000 },
-	"claude-sonnet-5": 1_000_000,
+	"claude-sonnet-5": { contextLength: 1_000_000, maxCompletionTokens: 128_000 },
 	"claude-opus-5": { contextLength: 1_000_000, maxCompletionTokens: 128_000 },
-	"claude-fable-5": 1_000_000,
-	"claude-mythos-5": 1_000_000,
-	"claude-mythos-preview": 1_000_000,
-	// Google Gemini models — 3 series and newer.
-	"gemini-3-pro-preview": { contextLength: 1_048_576, maxCompletionTokens: 65_535 },
-	"gemini-3-flash-preview": { contextLength: 1_048_576, maxCompletionTokens: 65_535 },
+	"claude-fable-5": { contextLength: 1_000_000, maxCompletionTokens: 128_000 },
+	"claude-mythos-5": { contextLength: 1_000_000, maxCompletionTokens: 128_000 },
+	"claude-mythos-preview": { contextLength: 1_000_000, maxCompletionTokens: 128_000 },
+	// Gemini Pro retains its identity but has no budget metadata: use the fallback.
+	"gemini-3-pro-preview": 272_000,
+	"gemini-3-flash-preview": { contextLength: 1_048_576, maxCompletionTokens: 65_536 },
 };
 
 /** Verbatim copy of the pre-migration `getBuiltinModelContextWindow`. */
@@ -174,7 +176,7 @@ function withoutUserOverrides<T>(fn: () => T): T {
 }
 
 describe("model metadata parity with the independent builtin budget baseline", () => {
-	test("every table key resolves to the independent preset window", () => {
+	test("every table key resolves to the independent context budget", () => {
 		withoutUserOverrides(() => {
 			const mismatches: string[] = [];
 			for (const model of Object.keys(EXPECTED_BUILTIN_CONTEXT_WINDOWS)) {
@@ -205,7 +207,7 @@ describe("model metadata parity with the independent builtin budget baseline", (
 		});
 	});
 
-	test("maxCompletionTokens matches the legacy lookup for every probe id", () => {
+	test("maxCompletionTokens matches the independent budget baseline for every probe id", () => {
 		withoutUserOverrides(() => {
 			const mismatches: string[] = [];
 			for (const model of ALL_PROBE_IDS) {
@@ -216,6 +218,22 @@ describe("model metadata parity with the independent builtin budget baseline", (
 				}
 			}
 			expect(mismatches).toEqual([]);
+		});
+	});
+
+	test("an identity without budget metadata uses the fallback without inventing an output cap", () => {
+		withoutUserOverrides(() => {
+			for (const model of [
+				"gemini-3-pro-preview",
+				"gemini-3-pro-preview-latest",
+				"gemini-2.0-flash",
+			]) {
+				expect(resolveModelContextWindow(model, "")).toEqual({
+					contextWindow: 272_000,
+					source: "fallback",
+				});
+				expect(getModelMaxCompletionTokens(model, "")).toBeNull();
+			}
 		});
 	});
 
@@ -231,10 +249,10 @@ describe("model metadata parity with the independent builtin budget baseline", (
 		});
 	});
 
-	test("menu retirement retains catalog metadata; absent models resolve to the fallback", () => {
+	test("historical models retain catalog metadata; absent models resolve to the fallback", () => {
 		withoutUserOverrides(() => {
-			// Callable-menu retirement is not metadata deletion. These independent
-			// windows are still explicitly present in the bundled public preset.
+			// Historical/menu status does not delete metadata. Only identities with
+			// explicit budget metadata belong here; empty records still use the fallback.
 			const retainedWindows: Record<string, number> = {
 				"gpt-4o": 128_000,
 				"gpt-4": 8_192,
@@ -245,10 +263,10 @@ describe("model metadata parity with the independent builtin budget baseline", (
 				"gpt-5.3-codex": 272_000,
 				"gpt-5.4": 1_050_000,
 				"gpt-5.4-mini": 400_000,
+				o1: 200_000,
 				"o3-mini": 200_000,
 				"claude-sonnet-4-20250514": 1_000_000,
 				"gemini-2.5-pro": 1_048_576,
-				"gemini-2.0-flash": 1_048_576,
 			};
 			for (const retired of [
 				"gpt-4o",
@@ -273,8 +291,10 @@ describe("model metadata parity with the independent builtin budget baseline", (
 			]) {
 				const resolved = resolveModelContextWindow(retired, "");
 				const retainedWindow = retainedWindows[retired];
-				expect(resolved.source).toBe(retainedWindow === undefined ? "fallback" : "builtin");
-				expect(resolved.contextWindow).toBe(retainedWindow ?? 272_000);
+				expect(resolved, retired).toEqual({
+					source: retainedWindow === undefined ? "fallback" : "builtin",
+					contextWindow: retainedWindow ?? 272_000,
+				});
 			}
 		});
 	});

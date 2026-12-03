@@ -162,14 +162,16 @@ describe("resolveProvider fallback order", () => {
 	});
 
 	test("catalog 的 Codex 变体动态进入内置列表，无需维护静态模型名", () => {
-		// gpt-5.4-mini 只存在于 catalog，不在兼容用的静态清单中。
-		expect(getBuiltinCodexModels()).toContain("gpt-5.4-mini");
-		expect(resolveProvider("gpt-5.4-mini")).toBe("codex");
-		expect(getBuiltinCodexModels()).not.toContain("gpt-5.4");
+		// 两个模型都有 catalog Codex 变体，均不在兼容用的静态清单中。
+		for (const model of ["gpt-5.4-mini", "gpt-5.4"]) {
+			expect(getBuiltinCodexModels()).toContain(model);
+			expect(resolveProvider(model)).toBe("codex");
+		}
 	});
 
-	test("已退役的内置 Codex 模型不再强制解析为 Codex", () => {
-		for (const model of ["gpt-5.1-codex", "gpt-5.3-codex-spark", "gpt-5.4"]) {
+	test("无 Codex 变体的历史模型不强制解析为 Codex", () => {
+		for (const model of ["gpt-5.1-codex", "gpt-5.3-codex-spark"]) {
+			expect(getBuiltinCodexModels()).not.toContain(model);
 			expect(resolveProvider(model)).not.toBe("codex");
 		}
 	});
@@ -581,7 +583,7 @@ describe("getModelContextWindow / getContextThresholds 解析元模型引用", (
 				routingMode: "priority",
 			},
 		];
-		expect(getModelContextWindow("aggpin:deepseek:deepseek-chat", "__agg__")).toBe(64_000);
+		expect(getModelContextWindow("aggpin:deepseek:deepseek-chat", "__agg__")).toBe(131_072);
 	});
 
 	test("follow-default 哨兵解析到默认模型的上下文窗口", () => {
@@ -626,7 +628,7 @@ describe("getModelContextWindow / getContextThresholds 解析元模型引用", (
 
 	test("具体模型不受影响", () => {
 		expect(getModelContextWindow("claude-sonnet-4.6", "anthropic")).toBe(1_000_000);
-		expect(getModelContextWindow("deepseek-chat", "deepseek")).toBe(64_000);
+		expect(getModelContextWindow("deepseek-chat", "deepseek")).toBe(131_072);
 	});
 
 	test("Claude 4.7/4.8/5 系列与 fable/mythos 内置窗口为 1M", () => {
