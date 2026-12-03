@@ -15,6 +15,7 @@ import { LOCAL_EXECUTOR_ENDPOINT_ID } from "../lib/local-executor/endpoint";
 import { logger } from "../lib/logger";
 import { envWithAmbientProxy } from "../lib/net/proxy-env";
 import { getHome, IS_WINDOWS } from "../lib/platform";
+import { windowsSpawnEnvironment } from "../lib/win-env";
 import { BufferManager, type BufferReadCursor } from "../terminal/buffer-manager";
 import {
 	dtachService,
@@ -61,6 +62,12 @@ const WORKTREE_TERMINAL_SCAN_MAX_PAGES = 40;
 const DEFAULT_SHELL = detectShell().path;
 
 /** An environment without unset entries, as the executor protocol carries it. */
+/** A local shell's whole environment for the executor (one entry per name on Windows). */
+function localShellEnv(): Record<string, string> {
+	const env = definedEnv(envWithAmbientProxy({ HISTFILE: "", TERM: "xterm-256color" }));
+	return IS_WINDOWS ? windowsSpawnEnvironment(env) : env;
+}
+
 function definedEnv(env: Record<string, string | undefined>): Record<string, string> {
 	return Object.fromEntries(
 		Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined),
@@ -828,7 +835,7 @@ async function createTerminal(opts: CreateTerminalOptions) {
 						cwd,
 						// The same environment a local shell gets on the other paths, whole:
 						// the executor may predate this process and hold variables since removed.
-						env: definedEnv(envWithAmbientProxy({ HISTFILE: "", TERM: "xterm-256color" })),
+						env: localShellEnv(),
 						freshEnv: true,
 						cols,
 						rows,

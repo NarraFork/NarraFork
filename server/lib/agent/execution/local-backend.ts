@@ -27,6 +27,7 @@ import { getHome, IS_WINDOWS } from "../../platform";
 import { normalizeRealpathResult, pathsEqualForOS } from "../../platform-path";
 import { resolveRgPath } from "../../ripgrep";
 import { loadSettings } from "../../settings";
+import { windowsSpawnEnvironment } from "../../win-env";
 import { clearInheritableHandlesBeforeSpawn } from "../../win-handle-guard";
 import { WorkerHandle } from "../../worker-runtime/lifecycle";
 import { type PoolWorker, WorkerPool, type WorkerTaskContext } from "../../worker-runtime/pool";
@@ -885,7 +886,8 @@ export class LocalBackend implements ExecutionBackend {
 			const session = await startLocalBackgroundSession(
 				params,
 				params.backgroundSession,
-				env,
+				// Windows names are case-insensitive: one entry each, as spawn would pick.
+				isWin ? windowsSpawnEnvironment(env) : env,
 				sessionArgv,
 			);
 			if (session) return session;
