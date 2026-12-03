@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { expandWindowsEnvironmentVariables } from "../win-env";
+import { expandWindowsEnvironmentVariables, windowsSpawnEnvironment } from "../win-env";
 
 describe("expandWindowsEnvironmentVariables", () => {
 	test("expands common Windows PATH references case-insensitively", () => {
@@ -58,5 +58,20 @@ describe("expandWindowsEnvironmentVariables", () => {
 	test("terminates cyclic references", () => {
 		const env = { FIRST: "%SECOND%", SECOND: "%FIRST%" };
 		expect(expandWindowsEnvironmentVariables("%FIRST%\\bin", env)).toBe("%FIRST%\\bin");
+	});
+});
+
+describe("windowsSpawnEnvironment", () => {
+	test("keeps one entry per case-insensitive name, the one spawn would keep", () => {
+		// Sorted, uppercase comes first: an explicit GIT_AUTHOR_NAME beats an inherited
+		// git_author_name, whichever was added last.
+		expect(
+			windowsSpawnEnvironment({
+				git_author_name: "Build Host",
+				Path: "C:\\a",
+				GIT_AUTHOR_NAME: "Alice",
+				TERM: "xterm",
+			}),
+		).toEqual({ GIT_AUTHOR_NAME: "Alice", Path: "C:\\a", TERM: "xterm" });
 	});
 });

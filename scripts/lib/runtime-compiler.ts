@@ -19,7 +19,6 @@ import {
 import { compiledWorkerBuildEntrypoints } from "../../server/lib/compiled-worker";
 import { resolveLocalExecutorBinary } from "../../server/lib/local-executor/binary";
 import { hostGoPlatform } from "../../server/lib/local-executor/build";
-import { localExecutorEnabledOnPlatform } from "../../server/lib/local-executor/endpoint";
 import {
 	createHelperDistributionDependencies,
 	parseComponentVersions,
@@ -183,10 +182,6 @@ export async function compileRuntimeBundle(options: {
  */
 async function localExecutorModule(root: string): Promise<string> {
 	const platform = hostGoPlatform();
-	if (!localExecutorEnabledOnPlatform()) {
-		console.warn("[runtime] no local executor embedded: not enabled on this platform yet");
-		return renderEmbeddedExecutor(null);
-	}
 	const result = await resolveLocalExecutorBinary({ compiled: false, root });
 	if (!platform || result.status !== "ready") {
 		console.warn(

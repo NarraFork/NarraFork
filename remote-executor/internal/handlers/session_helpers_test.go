@@ -24,7 +24,17 @@ func newSessionHandlers(t *testing.T) (*Handlers, string) {
 
 func waitUntil(t *testing.T, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	waitUntilWithin(t, 5*time.Second, cond)
+}
+
+// programStartWait bounds the wait for a started program to show it runs. A
+// program's first start on a fresh machine can take tens of seconds (Windows
+// PowerShell on a new CI runner); a running test waits only until it shows.
+const programStartWait = 60 * time.Second
+
+func waitUntilWithin(t *testing.T, limit time.Duration, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(limit)
 	for !cond() {
 		if time.Now().After(deadline) {
 			t.Fatal("condition not reached")
@@ -36,7 +46,7 @@ func waitUntil(t *testing.T, cond func() bool) {
 func readPID(t *testing.T, path string) int {
 	t.Helper()
 	var pid int
-	waitUntil(t, func() bool {
+	waitUntilWithin(t, programStartWait, func() bool {
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			return false
@@ -109,9 +119,11 @@ func waitForOutput(t *testing.T, h *Handlers, id, want string) {
 	}()
 	select {
 	case <-seen:
-	case <-time.After(20 * time.Second):
+	case <-time.After(programStartWait):
+		// Whether the program still runs tells a slow program from lost output.
+		info, err := h.SessionInfo(map[string]any{"sessionId": id})
 		mu.Lock()
 		defer mu.Unlock()
-		t.Fatalf("session %s never wrote %q; output %q", id, want, out.String())
+		t.Fatalf("session %s never wrote %q; output %q; info %+v, %v", id, want, out.String(), info, err)
 	}
 }

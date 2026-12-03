@@ -27,10 +27,11 @@ import { getHome, IS_WINDOWS } from "../../platform";
 import { normalizeRealpathResult, pathsEqualForOS } from "../../platform-path";
 import { resolveRgPath } from "../../ripgrep";
 import { loadSettings } from "../../settings";
+import { windowsSpawnEnvironment } from "../../win-env";
 import { clearInheritableHandlesBeforeSpawn } from "../../win-handle-guard";
 import { WorkerHandle } from "../../worker-runtime/lifecycle";
 import { type PoolWorker, WorkerPool, type WorkerTaskContext } from "../../worker-runtime/pool";
-import { buildMinimalEnv, detectShell, killTree } from "../shell";
+import { buildMinimalEnv, detectShell, killTree, type ShellInfo } from "../shell";
 import type {
 	DevicePlatform,
 	DirEntry,
@@ -424,6 +425,30 @@ async function drainBytesWithLimit(
 		offset += chunk.byteLength;
 	}
 	return { bytes, truncated };
+}
+
+/** PowerShell's arguments: a fresh environment loads the profile, like a login shell. */
+function powershellArgs(command: string, freshEnv: boolean): string[] {
+	return freshEnv
+		? ["-NonInteractive", "-Command", command]
+		: ["-NoProfile", "-NonInteractive", "-Command", command];
+}
+
+/**
+ * The argv `execCommand` runs `command` with, for a session of the local executor;
+ * null for cmd.exe, whose command line Node passes verbatim (`/d /s /c "<command>"`)
+ * and the executor would quote argument by argument, so it would not be the same
+ * command line.
+ */
+export function executorShellArgv(
+	shell: Pick<ShellInfo, "path" | "type" | "loginWrap">,
+	command: string,
+	freshEnv: boolean,
+): string[] | null {
+	if (shell.loginWrap) return [shell.path, "--login", "-c", command];
+	if (shell.type === "powershell") return [shell.path, ...powershellArgs(command, freshEnv)];
+	if (shell.type === "cmd") return null;
+	return freshEnv ? [shell.path, "-l", "-c", command] : [shell.path, "-c", command];
 }
 
 /**
@@ -852,15 +877,18 @@ export class LocalBackend implements ExecutionBackend {
 		if (params.env) env = { ...env, ...params.env };
 
 		// A background command prefers a session of the local executor: it outlives this
-		// process and is re-attached after a restart, whatever its kind.
-		if (params.backgroundSession && !isWin && !shellInfo.loginWrap) {
+		// process and is re-attached after a restart, whatever its kind. It runs the
+		// argv the direct spawn below would.
+		const sessionArgv = params.backgroundSession
+			? executorShellArgv(shellInfo, params.command, freshEnv)
+			: null;
+		if (params.backgroundSession && sessionArgv) {
 			const session = await startLocalBackgroundSession(
 				params,
 				params.backgroundSession,
-				env,
-				freshEnv
-					? [shellInfo.path, "-l", "-c", params.command]
-					: [shellInfo.path, "-c", params.command],
+				// Windows names are case-insensitive: one entry each, as spawn would pick.
+				isWin ? windowsSpawnEnvironment(env) : env,
+				sessionArgv,
 			);
 			if (session) return session;
 		}
@@ -893,12 +921,9 @@ export class LocalBackend implements ExecutionBackend {
 				},
 			];
 		} else if (shellInfo.type === "powershell") {
-			const psArgs = freshEnv
-				? ["-NonInteractive", "-Command", params.command]
-				: ["-NoProfile", "-NonInteractive", "-Command", params.command];
 			spawnArgs = [
 				shellInfo.path,
-				psArgs,
+				powershellArgs(params.command, freshEnv),
 				{
 					cwd: params.cwd,
 					env,
