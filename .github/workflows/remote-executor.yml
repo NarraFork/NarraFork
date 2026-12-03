@@ -200,8 +200,12 @@ jobs:
       # run as administrators, which must not mask ordinary-user failures.
       - name: Run native filesystem and cancellation regressions
         run: go test -count=1 -timeout=5m ./internal/handlers ./internal/rpc -run "Conditional|Metadata|FileMutation|Windows|Darwin|Handoff"
+      # Durable sessions run natively here: the disk store and journal, and on
+      # Windows the ConPTY/job-object process layer (winproc).
+      - name: Run native session tests
+        run: go test -count=1 -timeout=5m ./internal/session ./internal/winproc
       - name: Check native Go code
-        run: go vet ./internal/handlers ./internal/rpc
+        run: go vet ./internal/handlers ./internal/rpc ./internal/session ./internal/winproc
       - name: Set up Bun for native Host persistence tests
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:

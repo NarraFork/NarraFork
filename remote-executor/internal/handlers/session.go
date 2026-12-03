@@ -103,8 +103,7 @@ func (h *Handlers) SessionOpen(params map[string]any) (any, error) {
 	}
 	cmdArgs := p.Cmd
 	if len(cmdArgs) == 0 {
-		shell, _ := loginShell("")
-		cmdArgs = []string{shell, "-l"}
+		cmdArgs = interactiveShell()
 	}
 	cols := uint16(valueOr(p.Cols, 80))
 	rows := uint16(valueOr(p.Rows, 24))
