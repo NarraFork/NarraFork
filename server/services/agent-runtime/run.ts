@@ -676,16 +676,23 @@ async function settleStatus(
 		});
 }
 
-export type RunControlAction = { kind: "stop" } | { kind: "cancel"; reason?: string };
+export type RunControlAction = { kind: "stop" | "interrupt" } | { kind: "cancel"; reason?: string };
 
 export async function controlRun(narratorId: string, action: RunControlAction): Promise<boolean> {
 	// Stale clients may still submit release/hold/detach. Never interpret these as a stop.
-	if (action.kind !== "stop" && action.kind !== "cancel") return false;
-	cancelDeferredSendWake(narratorId);
+	if (action.kind !== "stop" && action.kind !== "cancel" && action.kind !== "interrupt")
+		return false;
+	// A message interruption continues queued work; an explicit Stop revokes that intent.
+	if (action.kind !== "interrupt") cancelDeferredSendWake(narratorId);
 	const run = getRunControl(narratorId);
 	const active = activeNarrators.get(narratorId);
-	if (run?.finalizing || (!run && (action.kind !== "stop" || !active?.alive))) return false;
-	const reason = action.kind === "stop" ? "Stopped by user" : (action.reason ?? "Cancelled");
+	if (run?.finalizing || (!run && (action.kind === "cancel" || !active?.alive))) return false;
+	const reason =
+		action.kind === "cancel"
+			? (action.reason ?? "Cancelled")
+			: action.kind === "interrupt"
+				? "Interrupted by message"
+				: "Stopped by user";
 	run?.cancel.abort(reason);
 	active?.abortController.abort(reason);
 	return true;

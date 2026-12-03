@@ -340,12 +340,14 @@ test.each([
 	const terminal = Promise.withResolvers<import("../agent-runtime/ownership").RunResult>();
 	const controller = new AbortController();
 	liveTurn("sibling-b", controller);
-	setRunControl(owner, {
+	const run = {
 		startedAt: Date.now(),
 		cancel: controller,
 		timedOut: false,
+		finalizing: false,
 		terminal: terminal.promise,
-	});
+	};
+	setRunControl(owner, run);
 	const wake = spyOn(inbox, "wakeInboxIfEligible").mockResolvedValue(true);
 	try {
 		const correction = { ...input("parent-root", ["sibling-b"]), doInterrupt: true };
@@ -353,6 +355,13 @@ test.each([
 		expect(controller.signal.aborted).toBe(true);
 		expect(wake).not.toHaveBeenCalled();
 		await sendSubagentMessageDetailed(correction);
+		run.finalizing = true;
+		const second = await sendSubagentMessageDetailed({
+			...input("parent-root", ["sibling-b"]),
+			doInterrupt: true,
+		});
+		expect(second.targets[0]?.interrupted).toBe(false);
+		expect(rows("sibling-b")).toHaveLength(2);
 		if (laterStop) {
 			const { interruptNarrator } = await import("../narrator-session");
 			interruptNarrator("sibling-b");

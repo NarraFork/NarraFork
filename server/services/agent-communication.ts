@@ -857,7 +857,7 @@ export async function sendSubagentMessageDetailed(
 			if (!duplicate && accepted.delivery.state === "queued") {
 				const interruptedRun = running && input.doInterrupt ? getRunControl(fresh.id) : undefined;
 				if (running && input.doInterrupt)
-					interrupted = await controlRun(fresh.id, { kind: "stop" });
+					interrupted = await controlRun(fresh.id, { kind: "interrupt" });
 				const wake = () =>
 					wakeInboxIfEligible(fresh.id, input.locale as Locale, wakeOptions).catch((error) => {
 						logger.warn("Accepted mailbox input awaits eligible wake", {
