@@ -1660,15 +1660,14 @@ export function wakeInboxIfEligible(
 			if (!answer.executionPrincipal || !answer.messageId) return false;
 			const { startInjectionContinuationIfPossible } = await import("../narrator-session");
 			if (!canProbe()) return false;
-			return (
-				await startInjectionContinuationIfPossible(
-					narratorId,
-					locale,
-					false,
-					answer.executionPrincipal,
-					answer.messageId,
-				)
-			).started;
+			const { started } = await startInjectionContinuationIfPossible(
+				narratorId,
+				locale,
+				false,
+				answer.executionPrincipal,
+				answer.messageId,
+			);
+			if (started) return true;
 		}
 		if (!(await hasWakeEligibleInboxWork(narratorId, readOptions())) || !canProbe()) return false;
 		const { startParentInboundContinuationIfPossible, resumeBufferedMessagesIfIdle } = await import(

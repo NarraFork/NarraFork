@@ -1270,8 +1270,16 @@ test("guidance retry keeps scheduled scope, co-writer guidance questions wake cl
 	}
 }, 30_000);
 
-test("owner release wakes a verified scheduled answer behind a passive team broadcast without reordering claims", async () => {
-	const userId = "passive-question-owner";
+test.each([
+	"normal",
+	"plan-with-direct",
+] as const)("owner release wakes a verified scheduled answer behind a passive team broadcast without reordering claims (%s)", async (variant) => {
+	const planMode = variant === "plan-with-direct";
+	const userId = `passive-question-owner-${variant}`;
+	const questionUseId = `passive-prefix-question-${variant}`;
+	const sourceMessageId = `passive-prefix-source-${variant}`;
+	const broadcastToolCallId = `passive-prefix-broadcast-${variant}`;
+	const directText = "INDEPENDENT_DIRECT_SEND_AFTER_ANSWER";
 	const model = "passivequestionfixture:test";
 	const broadcastText = "PASSIVE_TEAM_BROADCAST_BEFORE_ANSWER";
 	const answerText = "EXACT_SCHEDULED_ANSWER_AFTER_BROADCAST";
@@ -1323,7 +1331,7 @@ test("owner release wakes a verified scheduled answer behind a passive team broa
 				yield {
 					toolUses: [
 						{
-							toolUseId: "passive-prefix-question",
+							toolUseId: questionUseId,
 							name: "AskUserQuestion",
 							input: {
 								async: true,
@@ -1337,7 +1345,9 @@ test("owner release wakes a verified scheduled answer behind a passive team broa
 				answerCalls++;
 				expect(modelInputCount(params, broadcastText)).toBe(1);
 				expect(modelInputCount(params, answerText)).toBe(1);
-				expect(modelInputText(params)).toContain("Use list_conversations (all_narrators: true)");
+				if (planMode) expect(modelInputCount(params, directText)).toBe(1);
+				else
+					expect(modelInputText(params)).toContain("Use list_conversations (all_narrators: true)");
 				yield { text: "finished passive-prefix answer" };
 			} else yield { text: "finished existing run" };
 		},
@@ -1383,8 +1393,10 @@ test("owner release wakes a verified scheduled answer behind a passive team broa
 	});
 	const wake = inbox.wakeInboxIfEligible;
 	const wakeSpy = spyOn(inbox, "wakeInboxIfEligible").mockImplementation(async (...args) => {
+		const afterOwnerRelease =
+			args[0] === recipient.id && phase === "answer" && !getExecutionOwner(recipient.id);
 		const result = await wake(...args);
-		if (args[0] === recipient.id && phase === "answer") releaseWake.resolve(result);
+		if (afterOwnerRelease) releaseWake.resolve(result);
 		return result;
 	});
 	const claim = inbox.claimInboxHead;
@@ -1409,7 +1421,7 @@ test("owner release wakes a verified scheduled answer behind a passive team broa
 			finalText: "finished existing run",
 		});
 		const questionRow = await db.query.narratorQuestions.findFirst({
-			where: eq(narratorQuestions.toolUseId, "passive-prefix-question"),
+			where: eq(narratorQuestions.toolUseId, questionUseId),
 			columns: { id: true },
 		});
 		const question = questionRow && (await questions.getAsyncQuestion(questionRow.id));
@@ -1431,17 +1443,22 @@ test("owner release wakes a verified scheduled answer behind a passive team broa
 		// The actual loop has done its final drain; its finalizer still owns execution.
 		expect(getExecutionOwner(recipient.id)).toBeDefined();
 		expect(getRunControl(recipient.id)?.finalizing).toBe(true);
+		if (planMode)
+			await db
+				.update(narrators)
+				.set({ traits: ["standalone", "plan"] })
+				.where(eq(narrators.id, recipient.id));
 		await db.insert(narratorMessages).values({
-			id: "passive-prefix-source",
+			id: sourceMessageId,
 			narratorId: sender.id,
 			role: "assistant",
 			contentJson: [],
 			createdAt: stamp,
 		});
 		await db.insert(narratorToolCalls).values({
-			id: "passive-prefix-broadcast",
+			id: broadcastToolCallId,
 			narratorId: sender.id,
-			messageId: "passive-prefix-source",
+			messageId: sourceMessageId,
 			toolUseId: "passive-prefix-broadcast-use",
 			toolName: "TeamStatus",
 			executionAttempt: 1,
@@ -1454,7 +1471,7 @@ test("owner release wakes a verified scheduled answer behind a passive team broa
 			fromTitle: "Helper",
 			fromType: "general",
 			fromToolUseId: "passive-prefix-broadcast-use",
-			fromToolCallBinding: { toolCallId: "passive-prefix-broadcast", attempt: 1 },
+			fromToolCallBinding: { toolCallId: broadcastToolCallId, attempt: 1 },
 			text: broadcastText,
 			timestamp: stamp,
 			isBroadcast: true,
@@ -1469,11 +1486,42 @@ test("owner release wakes a verified scheduled answer behind a passive team broa
 		if (!answered.ok || !answered.record.answerMessageId)
 			throw new Error("Missing saved answer receipt");
 		const answerId = answered.record.answerMessageId;
+		const expectedClaims = [broadcastId, answerId];
+		if (planMode) {
+			// Neither passive broadcast nor the valid Q is generic wake authority.
+			expect(await inbox.hasWakeEligibleInboxWork(recipient.id)).toBe(false);
+			const toolCallId = "passive-prefix-direct-send";
+			await db.insert(narratorToolCalls).values({
+				id: toolCallId,
+				narratorId: sender.id,
+				messageId: sourceMessageId,
+				toolUseId: toolCallId,
+				toolName: "Send",
+				executionAttempt: 1,
+				executionIdentityVersion: 1,
+				status: "running",
+				createdAt: stamp,
+			});
+			const directId = await deliverTeamMessage(recipient.id, {
+				fromId: sender.id,
+				fromTitle: "Helper",
+				fromType: "general",
+				fromToolUseId: toolCallId,
+				fromToolCallBinding: { toolCallId, attempt: 1 },
+				text: directText,
+				timestamp: stamp,
+				isBroadcast: false,
+			});
+			if (!directId) throw new Error("The independent Send was not admitted");
+			expectedClaims.push(directId);
+			expect(await inbox.hasWakeEligibleInboxWork(recipient.id)).toBe(true);
+			// Settle the Send's busy wake before releasing the real owner's finalizer.
+			expect(await inbox.wakeInboxIfEligible(recipient.id)).toBe(false);
+		}
 		expect(starts).toHaveLength(2);
-		expect((await inbox.listInboxRows(recipient.id)).map((row) => row.recipientMessageId)).toEqual([
-			broadcastId,
-			answerId,
-		]);
+		expect((await inbox.listInboxRows(recipient.id)).map((row) => row.recipientMessageId)).toEqual(
+			expectedClaims,
+		);
 		expect(answerCalls).toBe(0);
 		release.resolve();
 		expect(await existingRun.completion).toMatchObject({
@@ -1487,15 +1535,20 @@ test("owner release wakes a verified scheduled answer behind a passive team broa
 			finalText: "finished passive-prefix answer",
 		});
 		expect(starts).toHaveLength(3);
-		expect(starts[2]).toMatchObject({ principal: userId, scheduledTaskId: task.id });
-		expect(claims).toEqual([broadcastId, answerId]);
+		expect(starts[2]).toMatchObject({ principal: userId });
+		expect(claims).toEqual(expectedClaims);
 		expect(answerCalls).toBe(1);
-		expect(
-			(await narratorService.getById(recipient.id)).runtimeRegistrationJson?.run,
-		).toMatchObject({
-			principal: { userId },
-			scheduledTaskId: task.id,
-		});
+		const finished = await narratorService.getById(recipient.id);
+		expect(finished.runtimeRegistrationJson?.run).toMatchObject({ principal: { userId } });
+		if (planMode) {
+			expect(starts[2]).toMatchObject({ inboxWake: true });
+			expect(starts[2]?.scheduledTaskId).toBeUndefined();
+			expect(finished.runtimeRegistrationJson?.run?.scheduledTaskId).toBeUndefined();
+			expect(finished.traits).toContain("plan");
+		} else {
+			expect(starts[2]).toMatchObject({ scheduledTaskId: task.id });
+			expect(finished.runtimeRegistrationJson?.run).toMatchObject({ scheduledTaskId: task.id });
+		}
 	} finally {
 		release.resolve();
 		await getRunControl(recipient.id)?.terminal;
