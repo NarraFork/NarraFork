@@ -761,11 +761,11 @@ describe("upgrading a running executor in place", () => {
 			darwin ? 'cp /bin/bash "$BINARY"' : 'cp "$(readlink -f /bin/sh)" "$BINARY"',
 			'replace() { cp "$BINARY" "$BINARY.new" && mv -f "$BINARY.new" "$BINARY"; }',
 			// Execs the installed file on USR2, as the executor does.
-			`"$BINARY" -c 'trap "exec \\"$0\\" -c \\"while :; do sleep 0.1; done\\"" USR2; while :; do sleep 0.1; done' "$BINARY" &`,
-			"TAKES=$!",
+			// Started from a subshell, so they are not this shell's jobs: bash (macOS's
+			// sh) would report on stderr the one that ends on the signal.
+			`TAKES=$("$BINARY" -c 'trap "exec \\"$0\\" -c \\"while :; do sleep 0.1; done\\"" USR2; while :; do sleep 0.1; done' "$BINARY" >/dev/null 2>&1 & echo $!)`,
 			// Ends on USR2, as an executor from before 0.9.9 does.
-			`"$BINARY" -c 'while :; do sleep 0.1; done' &`,
-			"ENDS=$!",
+			`ENDS=$("$BINARY" -c 'while :; do sleep 0.1; done' >/dev/null 2>&1 & echo $!)`,
 			// Never replaced: it already runs the installed file.
 			"sleep 0.3",
 			'upgrade_in_place "$TAKES" && echo current=yes || echo current=no',
