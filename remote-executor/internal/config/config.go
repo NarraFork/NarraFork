@@ -85,6 +85,11 @@ type Config struct {
 	// on a Unix socket instead (a NarraFork on the same machine): its directory
 	// must be private to this user, and TLS does not apply.
 	ListenAddr string `json:"listenAddr"`
+	// ListenFile, with a TCP ListenAddr, receives the address actually bound
+	// once the executor listens ({"address":"127.0.0.1:54321","pid":123}), so a
+	// port of 0 can be used: the local NarraFork on Windows, which has no Unix
+	// sockets to use, reads it to connect. Removed again on a clean shutdown.
+	ListenFile string `json:"listenFile"`
 	// TLSCert is the path to the TLS certificate file (PEM). Required when
 	// ListenAddr does not use a loopback IP literal.
 	TLSCert string `json:"tlsCert"`
@@ -144,6 +149,7 @@ func Load() (*Config, error) {
 	insecure := fs.Bool("insecure", false, "Skip reverse-dial TLS certificate verification")
 	caFile := fs.String("ca-file", "", "Additional trusted CA certificate PEM file for reverse wss (incompatible with --insecure)")
 	listenAddr := fs.String("listen", "", "Direct mode: listen on this address (e.g. 127.0.0.1:7900, or unix:/path/to/socket) instead of dialing out")
+	listenFile := fs.String("listen-file", "", "Direct mode over TCP: write the bound address here once listening (for --listen 127.0.0.1:0)")
 	tlsCert := fs.String("tls-cert", "", "Path to TLS certificate PEM file (required unless listen uses a loopback IP literal)")
 	tlsKey := fs.String("tls-key", "", "Path to TLS private key PEM file (required unless listen uses a loopback IP literal)")
 	disableShell := fs.Bool("disable-shell", false, "Disable exec.start and pty.open (git/fs remain; not an OS sandbox)")
@@ -275,6 +281,9 @@ func Load() (*Config, error) {
 	}
 	if *listenAddr != "" {
 		cfg.ListenAddr = *listenAddr
+	}
+	if *listenFile != "" {
+		cfg.ListenFile = *listenFile
 	}
 	if *tlsCert != "" {
 		cfg.TLSCert = *tlsCert
@@ -592,6 +601,10 @@ func (c *Config) Validate() error {
 	c.ServerURL = strings.TrimSpace(c.ServerURL)
 	c.DeviceRef = strings.TrimSpace(c.DeviceRef)
 	c.ListenAddr = strings.TrimSpace(c.ListenAddr)
+	c.ListenFile = strings.TrimSpace(c.ListenFile)
+	if c.ListenFile != "" && c.ListenAddr == "" {
+		return fmt.Errorf("--listen-file requires --listen")
+	}
 	c.TLSCert = strings.TrimSpace(c.TLSCert)
 	c.TLSKey = strings.TrimSpace(c.TLSKey)
 	c.CAFile = strings.TrimSpace(c.CAFile)
@@ -604,6 +617,17 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("caFile (--ca-file) applies only to reverse wss clients, not direct listeners")
 		}
 		unixPath, isUnix := c.ListenUnixPath()
+		if c.ListenFile != "" {
+			if isUnix {
+				return fmt.Errorf("--listen-file applies to TCP listeners, not unix sockets")
+			}
+			if c.TLSCert != "" {
+				return fmt.Errorf("--listen-file applies to loopback plaintext listeners only")
+			}
+			if !filepath.IsAbs(c.ListenFile) {
+				return fmt.Errorf("--listen-file path %q must be absolute", c.ListenFile)
+			}
+		}
 		if isUnix {
 			if err := validateUnixListen(unixPath, c.TLSCert != "" || c.TLSKey != ""); err != nil {
 				return err

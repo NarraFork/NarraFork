@@ -3,9 +3,8 @@
  * background commands ask this before falling back to their other paths.
  */
 import { logger } from "../logger";
-import { IS_WINDOWS } from "../platform";
 import { settings } from "../settings";
-import { LOCAL_EXECUTOR_ENDPOINT_ID } from "./endpoint";
+import { LOCAL_EXECUTOR_ENDPOINT_ID, localExecutorEnabledOnPlatform } from "./endpoint";
 
 /** How long new work waits for the local executor before taking its other path. */
 export const LOCAL_EXECUTOR_WAIT_MS = 3_000;
@@ -13,7 +12,7 @@ let unavailableLogged = false;
 
 /**
  * The local executor's endpoint when it can take work now: enabled
- * (`workspace.localExecutor`), on Linux/macOS, connected (or started) within
+ * (`workspace.localExecutor`), on a platform it is enabled on, connected (or started) within
  * `waitMs`, and declaring every feature in `features`. A slower start continues
  * in the background for later work.
  */
@@ -21,7 +20,7 @@ export async function localExecutorEndpointWithin(
 	features: readonly string[],
 	waitMs = LOCAL_EXECUTOR_WAIT_MS,
 ): Promise<string | null> {
-	if (IS_WINDOWS || settings.workspace?.localExecutor === false) return null;
+	if (!localExecutorEnabledOnPlatform() || settings.workspace?.localExecutor === false) return null;
 	// Loaded on first use: only a NarraFork that uses the local executor needs it.
 	const { localExecutorSupervisor } = await import("./supervisor");
 	const supervisor = localExecutorSupervisor();

@@ -117,8 +117,6 @@ async function resolveOnce(deps: LocalExecutorDeps): Promise<LocalExecutorBinary
 			status: "unavailable",
 			reason: `unsupported platform ${process.platform}/${process.arch}`,
 		};
-	if (platform.goos === "windows")
-		return { status: "unavailable", reason: "the local executor does not support Windows yet" };
 	const cacheDir = deps.cacheDir ?? getNarraforkPath("cache", "executor");
 	if (deps.compiled ?? isCompiledRuntime()) {
 		const embedded = await (deps.loadEmbedded ?? defaultLoadEmbedded)();

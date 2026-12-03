@@ -9,8 +9,16 @@
  * restarted NarraFork reconnects to the same executor, whose sessions kept
  * running. NarraFork never stops it.
  *
+ * On Windows there is no Unix socket to use: the executor listens on a loopback
+ * TCP port it picks (`--listen 127.0.0.1:0`) and writes the address, with its
+ * pid, to listen.json; the HMAC handshake is what keeps other local users out.
+ * It is started through its own `detach` launcher, which gives it no console,
+ * a process group of its own and, where the job NarraFork runs in allows it, no
+ * job object, so it outlives NarraFork there too.
+ *
  * Layout under `<NARRAFORK_HOME>/executor/` (0700):
- *   executor.sock  the listener
+ *   executor.sock  the listener (Unix)
+ *   listen.json    the listener's address and the executor's pid (Windows)
  *   token          the shared secret (0600; read by the executor via --token-file)
  *   state/         the executor's durable session records
  *   executor.log   its stdout/stderr
@@ -52,12 +60,17 @@ import { hotSafe } from "../hot-safe";
 import { logger } from "../logger";
 import { getNarraforkPath } from "../narrafork-home";
 import { type LocalExecutorBinary, resolveLocalExecutorBinary } from "./binary";
-import { LOCAL_EXECUTOR_DEVICE_REF, LOCAL_EXECUTOR_ENDPOINT_ID } from "./endpoint";
+import {
+	LOCAL_EXECUTOR_DEVICE_REF,
+	LOCAL_EXECUTOR_ENDPOINT_ID,
+	localExecutorEnabledOnPlatform,
+} from "./endpoint";
 import { executorLaunchPrefix } from "./systemd-scope";
 
 export interface LocalExecutorPaths {
 	dir: string;
 	socket: string;
+	listenFile: string;
 	token: string;
 	stateDir: string;
 	log: string;
@@ -68,6 +81,7 @@ export function localExecutorPaths(dir = getNarraforkPath("executor")): LocalExe
 	return {
 		dir,
 		socket: join(dir, "executor.sock"),
+		listenFile: join(dir, "listen.json"),
 		token: join(dir, "token"),
 		stateDir: join(dir, "state"),
 		log: join(dir, "executor.log"),
@@ -132,8 +146,15 @@ export interface SupervisorDeps {
 	 */
 	launchPrefix?: () => Promise<string[]>;
 	/** Starts the executor detached. */
-	spawnExecutor?: (program: string, args: string[], paths: LocalExecutorPaths) => SpawnedExecutor;
+	spawnExecutor?: (
+		program: string,
+		args: string[],
+		paths: LocalExecutorPaths,
+	) => SpawnedExecutor | Promise<SpawnedExecutor>;
+	/** Whether something listens: on the socket (Unix) or at listen.json's address (Windows). */
 	probeSocket?: (path: string) => Promise<SocketProbe>;
+	/** Where to dial (Windows: from listen.json); null while nothing listens. */
+	resolveUrl?: () => Promise<string | null>;
 	startDial?: (url: string, credential: LocalExecutorCredential) => void;
 	stopDial?: () => void;
 	isOnline?: () => boolean;
@@ -195,10 +216,16 @@ export function localExecutorSocketUrl(socket: string): string {
 	return `ws+unix://${socket}:/ws/device`;
 }
 
-export function localExecutorArgs(paths: LocalExecutorPaths): string[] {
+export function localExecutorArgs(
+	paths: LocalExecutorPaths,
+	platform: NodeJS.Platform = process.platform,
+): string[] {
+	const listen =
+		platform === "win32"
+			? ["--listen", "127.0.0.1:0", "--listen-file", paths.listenFile]
+			: ["--listen", `unix:${paths.socket}`];
 	return [
-		"--listen",
-		`unix:${paths.socket}`,
+		...listen,
 		"--token-file",
 		paths.token,
 		"--device",
@@ -211,8 +238,14 @@ export function localExecutorArgs(paths: LocalExecutorPaths): string[] {
 }
 
 export function probeLocalExecutorSocket(path: string): Promise<SocketProbe> {
+	return probeConnection({ path });
+}
+
+function probeConnection(
+	target: { path: string } | { host: string; port: number },
+): Promise<SocketProbe> {
 	return new Promise((resolve) => {
-		const socket = connect({ path });
+		const socket = connect(target);
 		const timer = setTimeout(() => {
 			socket.destroy();
 			// Accepted but slow to complete: something holds the socket.
@@ -234,6 +267,49 @@ export function probeLocalExecutorSocket(path: string): Promise<SocketProbe> {
 	});
 }
 
+/** What listen.json holds: written by the executor once it listens. */
+export interface ListenRecord {
+	address: string;
+	pid: number;
+}
+
+const LOOPBACK_ADDRESS = /^(127\.0\.0\.1|\[::1\]):(\d{1,5})$/;
+
+/** The listen record, when there is a well-formed one for a loopback address. */
+export async function readListenRecord(path: string): Promise<ListenRecord | null> {
+	try {
+		const record = JSON.parse(await readFile(path, "utf8")) as ListenRecord;
+		if (typeof record.address !== "string" || !LOOPBACK_ADDRESS.test(record.address)) return null;
+		return Number.isInteger(record.pid) && record.pid > 0 ? record : null;
+	} catch {
+		return null;
+	}
+}
+
+/** Whether a process with this pid exists (signal 0 only checks). */
+export function processAlive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "EPERM";
+	}
+}
+
+/**
+ * Windows: whether an executor listens at listen.json's address. "absent" when
+ * there is no record, its process has ended (its port may since be someone
+ * else's), or connecting is refused.
+ */
+export async function probeLocalExecutorListenFile(path: string): Promise<SocketProbe> {
+	const record = await readListenRecord(path);
+	if (!record || !processAlive(record.pid)) return "absent";
+	const match = LOOPBACK_ADDRESS.exec(record.address);
+	if (!match) return "absent";
+	const host = match[1] === "[::1]" ? "::1" : (match[1] as string);
+	return probeConnection({ host, port: Number(match[2]) });
+}
+
 let launchPrefix: Promise<string[]> | undefined;
 /** Decided once per process: the unit NarraFork runs in does not change. */
 function defaultLaunchPrefix(): Promise<string[]> {
@@ -246,7 +322,8 @@ function defaultSpawnExecutor(
 	program: string,
 	args: string[],
 	paths: LocalExecutorPaths,
-): SpawnedExecutor {
+): SpawnedExecutor | Promise<SpawnedExecutor> {
+	if (process.platform === "win32") return spawnDetachedOnWindows(program, args, paths);
 	const logFd = openSync(paths.log, "a", 0o600);
 	let child: ChildProcess;
 	try {
@@ -266,6 +343,44 @@ function defaultSpawnExecutor(
 	child.unref();
 	if (child.pid === undefined) throw new Error("the executor process did not start");
 	return { pid: child.pid, hasExited: () => exited };
+}
+
+/** How long the Windows `detach` launcher gets to start the executor. */
+const DETACH_TIMEOUT_MS = 15_000;
+
+/**
+ * Windows: the executor's own `detach` launcher starts it (no console, its own
+ * process group, out of NarraFork's job where allowed) and prints its pid.
+ */
+async function spawnDetachedOnWindows(
+	program: string,
+	args: string[],
+	paths: LocalExecutorPaths,
+): Promise<SpawnedExecutor> {
+	const launcher = Bun.spawn([program, "detach", "--log", paths.log, "--", ...args], {
+		cwd: homedir(),
+		env: process.env,
+		stdin: "ignore",
+		stdout: "pipe",
+		stderr: "pipe",
+		windowsHide: true,
+		timeout: DETACH_TIMEOUT_MS,
+	});
+	const [stdout, stderr, code] = await Promise.all([
+		new Response(launcher.stdout).text(),
+		new Response(launcher.stderr).text(),
+		launcher.exited,
+	]);
+	if (code !== 0) throw new Error(`detach exited with ${code}: ${stderr.trim().slice(0, 500)}`);
+	const result = JSON.parse(stdout) as { pid?: unknown; breakaway?: unknown };
+	const pid = result.pid;
+	if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0)
+		throw new Error(`detach printed no pid: ${stdout.trim().slice(0, 200)}`);
+	if (result.breakaway === false)
+		logger.warn(
+			"The local executor could not leave NarraFork's job object; it stops when NarraFork's job ends",
+		);
+	return { pid, hasExited: () => !processAlive(pid) };
 }
 
 function waitForStatus(wanted: "online" | "offline", timeoutMs: number): Promise<boolean> {
@@ -341,11 +456,23 @@ export class LocalExecutorSupervisor {
 
 	constructor(deps: SupervisorDeps = {}) {
 		this.paths = deps.paths ?? localExecutorPaths();
+		const platform = deps.platform ?? process.platform;
+		const windows = platform === "win32";
+		const paths = this.paths;
 		this.deps = {
 			resolveBinary: deps.resolveBinary ?? (() => resolveLocalExecutorBinary()),
 			launchPrefix: deps.launchPrefix ?? defaultLaunchPrefix,
 			spawnExecutor: deps.spawnExecutor ?? defaultSpawnExecutor,
-			probeSocket: deps.probeSocket ?? probeLocalExecutorSocket,
+			probeSocket:
+				deps.probeSocket ?? (windows ? probeLocalExecutorListenFile : probeLocalExecutorSocket),
+			resolveUrl:
+				deps.resolveUrl ??
+				(windows
+					? async () => {
+							const record = await readListenRecord(paths.listenFile);
+							return record ? `ws://${record.address}/ws/device` : null;
+						}
+					: async () => localExecutorSocketUrl(paths.socket)),
 			startDial: deps.startDial ?? startLocalExecutorDial,
 			stopDial: deps.stopDial ?? stopLocalExecutorDial,
 			isOnline: deps.isOnline ?? (() => isDeviceOnline(LOCAL_EXECUTOR_ENDPOINT_ID)),
@@ -360,8 +487,13 @@ export class LocalExecutorSupervisor {
 					sendRpc(LOCAL_EXECUTOR_ENDPOINT_ID, method, params, { timeoutMs: 60_000 })),
 			fileSha256: deps.fileSha256 ?? sha256File,
 			now: deps.now ?? Date.now,
-			platform: deps.platform ?? process.platform,
+			platform,
 		};
+	}
+
+	/** What says whether the executor listens: its socket, or (Windows) listen.json. */
+	private get listenTarget(): string {
+		return this.deps.platform === "win32" ? this.paths.listenFile : this.paths.socket;
 	}
 
 	/**
@@ -384,9 +516,10 @@ export class LocalExecutorSupervisor {
 	}
 
 	private async connectOrStart(): Promise<LocalExecutorStatus> {
-		if (this.deps.platform === "win32")
-			return { status: "unavailable", reason: "the local executor does not support Windows yet" };
-		if (Buffer.byteLength(this.paths.socket) > MAX_SOCKET_PATH_BYTES)
+		if (
+			this.deps.platform !== "win32" &&
+			Buffer.byteLength(this.paths.socket) > MAX_SOCKET_PATH_BYTES
+		)
 			return {
 				status: "unavailable",
 				reason: `socket path is longer than ${MAX_SOCKET_PATH_BYTES} bytes: ${this.paths.socket}`,
@@ -400,28 +533,31 @@ export class LocalExecutorSupervisor {
 		}
 		this.wanted = true;
 		this.watch();
-		const url = localExecutorSocketUrl(this.paths.socket);
-		this.dial = { url, credential };
 		// An executor started by an earlier NarraFork keeps running; prefer it,
 		// and bring its program up to date in place if this one is newer.
-		this.deps.startDial(url, credential);
-		if (await this.deps.waitOnline(REUSE_WAIT_MS)) {
-			this.upgradeInBackground();
-			return { status: "ready", endpointId: LOCAL_EXECUTOR_ENDPOINT_ID, started: false };
+		const url = await this.deps.resolveUrl();
+		if (url) {
+			this.dial = { url, credential };
+			this.deps.startDial(url, credential);
+			if (await this.deps.waitOnline(REUSE_WAIT_MS)) {
+				this.upgradeInBackground();
+				return { status: "ready", endpointId: LOCAL_EXECUTOR_ENDPOINT_ID, started: false };
+			}
 		}
 		// Start one only when none can be running: a second executor must never
 		// share the first one's session records.
-		const probe = await this.deps.probeSocket(this.paths.socket);
+		const target = this.listenTarget;
+		const probe = await this.deps.probeSocket(target);
 		if (probe === "answers") {
 			const { lastError } = getLocalExecutorDialState();
 			return {
 				status: "unavailable",
-				reason: `something answers on ${this.paths.socket} but did not authenticate as the local executor${lastError ? ` (${lastError})` : ""}`,
+				reason: `something answers at ${target} but did not authenticate as the local executor${lastError ? ` (${lastError})` : ""}`,
 			};
 		}
 		if (probe !== "absent")
-			return { status: "unavailable", reason: `cannot reach ${this.paths.socket}: ${probe.error}` };
-		return this.start(url, credential);
+			return { status: "unavailable", reason: `cannot reach ${target}: ${probe.error}` };
+		return this.start(credential);
 	}
 
 	/** Stop keeping the executor connected and running (it keeps running). */
@@ -434,10 +570,7 @@ export class LocalExecutorSupervisor {
 		this.deps.stopDial();
 	}
 
-	private async start(
-		url: string,
-		credential: LocalExecutorCredential,
-	): Promise<LocalExecutorStatus> {
+	private async start(credential: LocalExecutorCredential): Promise<LocalExecutorStatus> {
 		const now = this.deps.now();
 		this.starts = this.starts.filter((at) => now - at < START_WINDOW_MS);
 		if (this.starts.length >= MAX_STARTS_PER_WINDOW)
@@ -455,18 +588,27 @@ export class LocalExecutorSupervisor {
 			const [program, ...args] = [
 				...(await this.deps.launchPrefix()),
 				binary.path,
-				...localExecutorArgs(this.paths),
+				...localExecutorArgs(this.paths, this.deps.platform),
 			];
-			child = this.deps.spawnExecutor(program as string, args, this.paths);
+			child = await this.deps.spawnExecutor(program as string, args, this.paths);
 		} catch (error) {
 			return { status: "unavailable", reason: `starting the executor: ${String(error)}` };
 		}
 		// Dial once it listens, rather than waiting out the loop's backoff.
 		const listenDeadline = Date.now() + START_WAIT_MS;
 		while (!child.hasExited() && Date.now() < listenDeadline) {
-			if ((await this.deps.probeSocket(this.paths.socket)) === "answers") break;
+			if ((await this.deps.probeSocket(this.listenTarget)) === "answers") break;
 			await Bun.sleep(25);
 		}
+		// On Windows the address is the new executor's (or, when it exited at once
+		// because one already ran, that one's).
+		const url = await this.deps.resolveUrl();
+		if (!url)
+			return {
+				status: "unavailable",
+				reason: `the executor did not start listening; see ${this.paths.log}`,
+			};
+		this.dial = { url, credential };
 		this.deps.startDial(url, credential);
 		if (await this.deps.waitOnline(START_WAIT_MS)) {
 			// Recorded only while it runs: an executor that found the socket taken
@@ -570,7 +712,7 @@ export class LocalExecutorSupervisor {
 		// Reconnect as soon as the new program listens, not after the loop's backoff.
 		const listenDeadline = Date.now() + START_WAIT_MS;
 		while (Date.now() < listenDeadline) {
-			if ((await this.deps.probeSocket(this.paths.socket)) === "answers") break;
+			if ((await this.deps.probeSocket(this.listenTarget)) === "answers") break;
 			await Bun.sleep(25);
 		}
 		this.deps.startDial(dial.url, dial.credential);
@@ -628,6 +770,7 @@ export function localExecutorSupervisor(): LocalExecutorSupervisor {
  * sessions may still be running), without starting one when none ever was.
  */
 export async function resumeLocalExecutorIfStarted(): Promise<LocalExecutorStatus | null> {
+	if (!localExecutorEnabledOnPlatform()) return null;
 	const paths = localExecutorPaths();
 	if (!(await readProcessRecord(paths.processFile))) return null;
 	return localExecutorSupervisor().ensure();

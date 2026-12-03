@@ -30,6 +30,15 @@ import (
 )
 
 func main() {
+	// The local NarraFork on Windows starts its executor through this, so the
+	// executor outlives it (see runDetach).
+	if len(os.Args) > 1 && os.Args[1] == "detach" {
+		if err := runDetach(os.Args[2:], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "editor-stdio" {
 		if err := runEditorStdio(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
