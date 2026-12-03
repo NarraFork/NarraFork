@@ -656,6 +656,9 @@ describe("upgrading a running executor in place", () => {
 		expect(start).toBeGreaterThanOrEqual(0);
 		const fn = script.slice(start, script.indexOf("\n}\n", start) + 2);
 		expect(script).toContain("&& ! launch_settings_changed; then");
+		// Times are read and parsed in UTC: not every zone's abbreviation parses.
+		expect(fn).toContain("_started=$(LC_ALL=C TZ=UTC0 systemctl --user show");
+		expect(fn).toContain('_since=$(LC_ALL=C TZ=UTC0 date -d "$_started" +%s');
 		const harness = [
 			"set -u",
 			// systemctl as the function sees it: the start time and the drop-ins.

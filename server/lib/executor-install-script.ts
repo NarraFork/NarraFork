@@ -1046,10 +1046,13 @@ function upgradeOrRestart(systemctl: string, sudo: string, serviceName: string):
 		 * service, which would rule the in-place path out there entirely.
 		 */
 		"launch_settings_changed() {",
-		`  _started=$(${systemctl} show -p ExecMainStartTimestamp ${serviceName} 2>/dev/null | sed 's/^ExecMainStartTimestamp=//')`,
+		// In UTC and the C locale: systemctl prints the local zone's abbreviation,
+		// which date(1) does not know for every zone (Guam's ChST), and an
+		// unparseable time would restart every executor there.
+		`  _started=$(LC_ALL=C TZ=UTC0 ${systemctl} show -p ExecMainStartTimestamp ${serviceName} 2>/dev/null | sed 's/^ExecMainStartTimestamp=//')`,
 		// `date -d ""` reads as today's midnight, so an empty answer is checked first.
 		'  [ -n "$_started" ] || return 0',
-		'  _since=$(date -d "$_started" +%s 2>/dev/null) || return 0',
+		'  _since=$(LC_ALL=C TZ=UTC0 date -d "$_started" +%s 2>/dev/null) || return 0',
 		`  for _dropin in $(${systemctl} show -p DropInPaths ${serviceName} 2>/dev/null | sed 's/^DropInPaths=//'); do`,
 		'    for _path in "$_dropin" "$(dirname "$_dropin")"; do',
 		'      _mtime=$(stat -c %Y "$_path" 2>/dev/null) || continue',
