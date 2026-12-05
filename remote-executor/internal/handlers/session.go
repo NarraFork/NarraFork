@@ -30,6 +30,25 @@ const (
 
 var errSessionsUnavailable = errors.New("durable sessions are not available on this executor")
 
+// ErrHeldByPredecessor answers a call for a session the draining executor
+// beside this one holds: NarraFork sends it there instead (or waits while that
+// executor is not connected). Unlike "session not found", it does not mean the
+// session is gone.
+var ErrHeldByPredecessor = errors.New("session held by the previous executor")
+
+// SetPeerSessions installs the check for sessions a draining predecessor on
+// this device holds (its session records; see `supervise`).
+func (h *Handlers) SetPeerSessions(holds func(id string) bool) { h.peerHolds = holds }
+
+// elsewhere turns "not found" into ErrHeldByPredecessor for a session the
+// predecessor holds.
+func (h *Handlers) elsewhere(id string, err error) error {
+	if errors.Is(err, session.ErrNotFound) && h.peerHolds != nil && h.peerHolds(id) {
+		return ErrHeldByPredecessor
+	}
+	return err
+}
+
 // SetSessionManager installs the process-wide session manager. It is shared by
 // every connection, so a reconnect sees the same sessions.
 func (h *Handlers) SetSessionManager(m *session.Manager) { h.sessions = m }
@@ -72,6 +91,11 @@ func (h *Handlers) SessionOpen(params map[string]any) (any, error) {
 	}
 	if p.Kind != "" && p.Kind != "pty" && p.Kind != "exec" {
 		return nil, fmt.Errorf("unsupported session kind %q", p.Kind)
+	}
+	// Opened by the predecessor already (a retried open whose reply was lost):
+	// starting it here as well would run it twice.
+	if h.peerHolds != nil && h.peerHolds(p.SessionID) {
+		return nil, ErrHeldByPredecessor
 	}
 	// The working directory is resolved only once the id is reserved (in the start
 	// functions below): resolving it can block (a slow mount), and a stop that
@@ -157,9 +181,10 @@ func (h *Handlers) SessionAttach(ctx context.Context, params map[string]any, onS
 	if err != nil {
 		return nil, err
 	}
-	return m.Attach(ctx, p.SessionID, p.Since, func(channel string, chunk []byte) {
+	result, err := m.Attach(ctx, p.SessionID, p.Since, func(channel string, chunk []byte) {
 		onStream(channel, chunk)
 	})
+	return result, h.elsewhere(p.SessionID, err)
 }
 
 // SessionWrite sends input; a repeated writeId is acknowledged without writing.
@@ -178,7 +203,7 @@ func (h *Handlers) SessionWrite(params map[string]any) (any, error) {
 	}
 	duplicate, err := m.Write(p.SessionID, data, p.WriteID)
 	if err != nil {
-		return nil, err
+		return nil, h.elsewhere(p.SessionID, err)
 	}
 	return protocol.SessionWriteResult{Duplicate: duplicate}, nil
 }
@@ -199,7 +224,7 @@ func (h *Handlers) SessionResize(params map[string]any) (any, error) {
 	if rows <= 0 {
 		rows = 24
 	}
-	return map[string]any{}, m.Resize(p.SessionID, uint16(cols), uint16(rows))
+	return map[string]any{}, h.elsewhere(p.SessionID, m.Resize(p.SessionID, uint16(cols), uint16(rows)))
 }
 
 func (h *Handlers) SessionKill(params map[string]any) (any, error) {
@@ -211,7 +236,7 @@ func (h *Handlers) SessionKill(params map[string]any) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{}, m.Kill(p.SessionID, p.Release)
+	return map[string]any{}, h.elsewhere(p.SessionID, m.Kill(p.SessionID, p.Release))
 }
 
 func (h *Handlers) SessionInfo(params map[string]any) (any, error) {
@@ -223,7 +248,11 @@ func (h *Handlers) SessionInfo(params map[string]any) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return m.Info(p.SessionID)
+	info, err := m.Info(p.SessionID)
+	if err != nil {
+		return nil, h.elsewhere(p.SessionID, err)
+	}
+	return info, nil
 }
 
 func (h *Handlers) SessionList(params map[string]any) (any, error) {
@@ -243,5 +272,5 @@ func (h *Handlers) SessionRelease(params map[string]any) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{}, m.Release(p.SessionID)
+	return map[string]any{}, h.elsewhere(p.SessionID, m.Release(p.SessionID))
 }

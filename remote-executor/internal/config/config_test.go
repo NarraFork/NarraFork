@@ -701,3 +701,31 @@ func TestListenFileValidation(t *testing.T) {
 		}
 	}
 }
+
+// A long-running executor reconnects with a key rotated since it started.
+func TestReloadTokenRereadsTheTokenFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "device-token")
+	if err := os.WriteFile(path, []byte("rdev_first"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadArgs([]string{"--server", "wss://example.test/ws/device", "--device", "d", "--token-file", path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("rdev_rotated"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ReloadToken(); err != nil || cfg.Token != "rdev_rotated" {
+		t.Fatalf("token %q err %v", cfg.Token, err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ReloadToken(); err == nil || cfg.Token != "rdev_rotated" {
+		t.Fatalf("an unreadable file must keep the current key; token %q err %v", cfg.Token, err)
+	}
+	if _, err := LoadArgs([]string{"--server", "wss://example.test/ws/device", "--device", "d", "--token-file", path, "--slot", "2"}); err == nil {
+		t.Fatal("slot must be 0 or 1")
+	}
+}

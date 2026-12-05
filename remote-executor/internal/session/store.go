@@ -400,3 +400,7 @@ func loadSession(dir, id string, retain int64) (restoredSession, error) {
 	// A segment cut short by a crash leaves fewer bytes than its size promised.
 	return restoredSession{meta: meta, firstSeq: end - int64(len(data)), data: data}, nil
 }
+
+// LockExclusive takes the same non-blocking exclusive lock the store takes on
+// its directory, for other single-owner files (ErrStoreInUse when held).
+func LockExclusive(f *os.File) error { return lockFile(f) }

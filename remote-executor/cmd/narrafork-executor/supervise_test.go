@@ -1,0 +1,369 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+type fakeWorker struct {
+	pid     int
+	created int64
+	done    chan struct{}
+	killed  bool
+}
+
+func (w *fakeWorker) Pid() int              { return w.pid }
+func (w *fakeWorker) Created() int64        { return w.created }
+func (w *fakeWorker) Done() <-chan struct{} { return w.done }
+func (w *fakeWorker) Kill() {
+	if !w.killed {
+		w.killed = true
+		close(w.done)
+	}
+}
+func (w *fakeWorker) exit() { w.Kill() }
+
+type supervisorWorld struct {
+	t            *testing.T
+	sup          *supervisor
+	registration string
+	configDir    string
+	now          time.Time
+	nextPid      int
+	started      []int // slots, in start order
+	workers      map[int]*fakeWorker
+	digest       string
+	running      map[int]*fakeWorker // pid -> still running, for adopt
+}
+
+func newSupervisorWorld(t *testing.T) *supervisorWorld {
+	t.Helper()
+	w := &supervisorWorld{
+		t:            t,
+		registration: t.TempDir(),
+		configDir:    t.TempDir(),
+		now:          time.Unix(1_700_000_000, 0),
+		nextPid:      100,
+		workers:      map[int]*fakeWorker{},
+		digest:       "aaa",
+		running:      map[int]*fakeWorker{},
+	}
+	w.sup = w.newSupervisor()
+	return w
+}
+
+func (w *supervisorWorld) newSupervisor() *supervisor {
+	env := supervisorEnv{
+		start: func(slot int) (workerProc, error) {
+			w.nextPid++
+			proc := &fakeWorker{pid: w.nextPid, created: int64(w.nextPid) * 10, done: make(chan struct{})}
+			w.started = append(w.started, slot)
+			w.workers[slot] = proc
+			w.running[proc.pid] = proc
+			return proc, nil
+		},
+		adopt: func(pid int, created int64) (workerProc, bool) {
+			proc, ok := w.running[pid]
+			if !ok || proc.killed || proc.created != created {
+				return nil, false
+			}
+			return proc, true
+		},
+		digest: func() (string, error) { return w.digest, nil },
+		now:    func() time.Time { return w.now },
+	}
+	return newSupervisor(env, w.registration, w.configDir)
+}
+
+func (w *supervisorWorld) status() supervisorStatus {
+	w.t.Helper()
+	var status supervisorStatus
+	data, err := os.ReadFile(filepath.Join(w.configDir, supervisorStatusName))
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &status); err != nil {
+		w.t.Fatal(err)
+	}
+	return status
+}
+
+func (w *supervisorWorld) requestUpgrade() {
+	w.t.Helper()
+	if err := os.WriteFile(filepath.Join(w.configDir, upgradeRequestName), nil, 0o600); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func (w *supervisorWorld) record(slot int, id string) {
+	w.t.Helper()
+	if err := os.MkdirAll(filepath.Join(slotSessionsDir(w.registration, slot), id), 0o700); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func (w *supervisorWorld) release(slot int, id string) {
+	w.t.Helper()
+	if err := os.RemoveAll(filepath.Join(slotSessionsDir(w.registration, slot), id)); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func (w *supervisorWorld) marker(slot int) string {
+	return readDrainMarker(drainMarker(w.registration, slot))
+}
+
+func (w *supervisorWorld) confirmDrain(slot int) {
+	w.t.Helper()
+	if err := writeDrainMarker(drainMarker(w.registration, slot), drainConfirmed); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func (w *supervisorWorld) start() {
+	w.sup.load()
+	w.sup.step()
+}
+
+func TestSupervisorStartsAndRestartsTheExecutor(t *testing.T) {
+	w := newSupervisorWorld(t)
+	w.start()
+	if len(w.started) != 1 || w.started[0] != 0 {
+		t.Fatalf("started %v, want [0]", w.started)
+	}
+	status := w.status()
+	if status.Current != 0 || status.Workers["0"].Pid != 101 || status.Workers["0"].ProgramSha256 != "aaa" {
+		t.Fatalf("status %+v", status)
+	}
+	w.workers[0].exit()
+	w.sup.step()
+	if len(w.started) != 2 || w.started[1] != 0 {
+		t.Fatalf("started %v, want a restart in slot 0", w.started)
+	}
+}
+
+func TestSupervisorLimitsRestarts(t *testing.T) {
+	w := newSupervisorWorld(t)
+	w.start()
+	for range maxRestartsPerWindow * 2 {
+		w.workers[0].exit()
+		w.sup.step()
+	}
+	if len(w.started) != maxRestartsPerWindow {
+		t.Fatalf("started %d times, want %d", len(w.started), maxRestartsPerWindow)
+	}
+	if w.status().LastError == "" {
+		t.Fatal("the stopped executor is not reported")
+	}
+	w.now = w.now.Add(restartWindow)
+	w.sup.step()
+	if len(w.started) != maxRestartsPerWindow+1 {
+		t.Fatal("not restarted once the window passed")
+	}
+}
+
+func TestSupervisorUpgradeDrainsTheOldExecutorBeforeStartingTheNew(t *testing.T) {
+	w := newSupervisorWorld(t)
+	w.start()
+	old := w.workers[0]
+	w.digest = "bbb"
+	w.requestUpgrade()
+	w.sup.step()
+	if w.marker(0) != drainRequested {
+		t.Fatalf("slot 0 marker %q, want a drain request", w.marker(0))
+	}
+	if len(w.started) != 1 {
+		t.Fatal("the successor must wait until the old executor confirms draining")
+	}
+	if _, err := os.Stat(filepath.Join(w.configDir, upgradeRequestName)); !os.IsNotExist(err) {
+		t.Fatal("the upgrade request is consumed")
+	}
+	w.confirmDrain(0)
+	w.sup.step()
+	if len(w.started) != 2 || w.started[1] != 1 {
+		t.Fatalf("started %v, want the successor in slot 1", w.started)
+	}
+	status := w.status()
+	if status.Current != 1 || status.Workers["1"].ProgramSha256 != "bbb" || !status.Workers["0"].Draining || status.Workers["0"].Pid != old.pid {
+		t.Fatalf("status %+v", status)
+	}
+	// It exits once it holds nothing: forgotten, its marker removed, nothing restarted.
+	old.exit()
+	w.sup.step()
+	status = w.status()
+	if _, ok := status.Workers["0"]; ok || w.marker(0) != "" || len(w.started) != 2 {
+		t.Fatalf("status %+v marker %q started %v", status, w.marker(0), w.started)
+	}
+	// The next upgrade goes back to slot 0, whose stale marker must not drain the new executor.
+	w.requestUpgrade()
+	w.sup.step()
+	w.confirmDrain(1)
+	w.sup.step()
+	if w.started[len(w.started)-1] != 0 || w.marker(0) != "" || w.status().Current != 0 {
+		t.Fatalf("started %v marker %q", w.started, w.marker(0))
+	}
+}
+
+func TestSupervisorStartsTheSuccessorWhenDrainingIsNotConfirmed(t *testing.T) {
+	w := newSupervisorWorld(t)
+	w.start()
+	w.requestUpgrade()
+	w.sup.step()
+	w.now = w.now.Add(drainConfirmTimeout / 2)
+	w.sup.step()
+	if len(w.started) != 1 {
+		t.Fatal("started before the deadline")
+	}
+	w.now = w.now.Add(drainConfirmTimeout)
+	w.sup.step()
+	if len(w.started) != 2 || w.status().Current != 1 {
+		t.Fatalf("started %v", w.started)
+	}
+}
+
+func TestSupervisorServesWhatAStoppedPredecessorRecorded(t *testing.T) {
+	w := newSupervisorWorld(t)
+	w.start()
+	w.record(0, "kept")
+	w.requestUpgrade()
+	w.sup.step()
+	w.confirmDrain(0)
+	w.sup.step()
+	// It crashed with a record left: started again in its slot, already draining.
+	w.workers[0].exit()
+	w.sup.step()
+	if len(w.started) != 3 || w.started[2] != 0 || w.marker(0) != drainRequested {
+		t.Fatalf("started %v marker %q", w.started, w.marker(0))
+	}
+	if !w.status().Workers["0"].Draining || w.status().Current != 1 {
+		t.Fatalf("status %+v", w.status())
+	}
+	// Bounded: it keeps stopping.
+	for range maxRevivals * 2 {
+		w.workers[0].exit()
+		w.sup.step()
+	}
+	if len(w.started) != 2+maxRevivals {
+		t.Fatalf("started %d executors, want %d", len(w.started), 2+maxRevivals)
+	}
+	// Released: the slot is done.
+	w.release(0, "kept")
+	w.sup.step()
+	if w.marker(0) != "" {
+		t.Fatal("the drain marker outlives the records")
+	}
+}
+
+func TestSupervisorDefersAnUpgradeWhileThePredecessorDrains(t *testing.T) {
+	w := newSupervisorWorld(t)
+	w.start()
+	w.record(0, "held")
+	w.requestUpgrade()
+	w.sup.step()
+	w.confirmDrain(0)
+	w.sup.step()
+	w.requestUpgrade()
+	w.sup.step()
+	if !w.status().PendingUpgrade || len(w.started) != 2 {
+		t.Fatalf("status %+v started %v", w.status(), w.started)
+	}
+	w.release(0, "held")
+	w.workers[0].exit()
+	w.sup.step()
+	if w.marker(1) != drainRequested {
+		t.Fatal("the pending upgrade did not start once the predecessor exited")
+	}
+	w.confirmDrain(1)
+	w.sup.step()
+	if w.started[len(w.started)-1] != 0 || w.status().PendingUpgrade || w.status().Current != 0 {
+		t.Fatalf("started %v status %+v", w.started, w.status())
+	}
+}
+
+func TestSupervisorFollowsTheExecutorsItLeftRunning(t *testing.T) {
+	w := newSupervisorWorld(t)
+	w.start()
+	w.record(0, "held")
+	w.requestUpgrade()
+	w.sup.step()
+	w.confirmDrain(0)
+	w.sup.step()
+	// The supervisor restarts (a crash, or the service was restarted without stopping them).
+	w.sup = w.newSupervisor()
+	w.start()
+	if len(w.started) != 2 {
+		t.Fatalf("started %v: the running executors must be followed, not started again", w.started)
+	}
+	status := w.status()
+	if status.Current != 1 || status.Workers["0"].Pid != w.workers[0].pid || status.Workers["1"].Pid != w.workers[1].pid {
+		t.Fatalf("status %+v", status)
+	}
+}
+
+func TestSupervisorStopsItsExecutors(t *testing.T) {
+	w := newSupervisorWorld(t)
+	w.start()
+	w.sup.stopAll()
+	if !w.workers[0].killed || len(w.status().Workers) != 0 {
+		t.Fatal("stopping the supervisor must stop its executor")
+	}
+}
+
+func TestConfigFlag(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--config", `C:\x\executor.json`, "--token-file", "t"}, `C:\x\executor.json`},
+		{[]string{"-config=/etc/x.json"}, "/etc/x.json"},
+		{[]string{"--token-file", "t"}, ""},
+	} {
+		if got := configFlag(tc.args); got != tc.want {
+			t.Fatalf("configFlag(%v) = %q, want %q", tc.args, got, tc.want)
+		}
+	}
+}
+
+func TestSlotRecordsAndMarkers(t *testing.T) {
+	registration := t.TempDir()
+	dir := slotSessionsDir(registration, 1)
+	if slotHasRecords(dir) {
+		t.Fatal("a missing directory has no records")
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".lock"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if slotHasRecords(dir) {
+		t.Fatal("the store's lock file is not a record")
+	}
+	if err := os.Mkdir(filepath.Join(dir, "nf-term-1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if !slotHasRecords(dir) || !slotHolds(dir, "nf-term-1") || slotHolds(dir, "nf-term-2") {
+		t.Fatal("records are session directories")
+	}
+	for _, id := range []string{"", ".", "..", "../sessions", `a\b`, "a/b", ".lock"} {
+		if slotHolds(dir, id) {
+			t.Fatalf("%q must not count as a held session", id)
+		}
+	}
+	if slotSessionsDir(registration, -1) != slotSessionsDir(registration, 0) {
+		t.Fatal("an unsupervised executor keeps slot 0's records")
+	}
+	marker := drainMarker(registration, 0)
+	if readDrainMarker(marker) != "" {
+		t.Fatal("no marker")
+	}
+	if err := writeDrainMarker(marker, drainRequested); err != nil || readDrainMarker(marker) != drainRequested {
+		t.Fatal("request")
+	}
+	if err := writeDrainMarker(marker, drainConfirmed); err != nil || readDrainMarker(marker) != drainConfirmed {
+		t.Fatal("confirm")
+	}
+}

@@ -39,6 +39,24 @@ type Client struct {
 	// A session that was usable should reconnect promptly; backoff only grows
 	// across dials and handshakes that never authenticated.
 	resetReconnectBackoff bool
+	// draining: this executor serves only the sessions it holds while a
+	// successor takes new work. Announced in every hello from then on, so
+	// NarraFork keeps this connection beside the successor's instead of
+	// replacing it (see Drain).
+	draining atomic.Bool
+	live     atomic.Pointer[connectionState]
+}
+
+// Drain announces from now on that this executor drains, by reconnecting: the
+// connection in use was opened as the device's only executor, and NarraFork
+// learns the new role only from a hello.
+func (c *Client) Drain() {
+	if c.draining.Swap(true) {
+		return
+	}
+	if state := c.live.Load(); state != nil {
+		state.close()
+	}
 }
 
 // connectionState owns every mutable resource associated with exactly one
@@ -302,7 +320,16 @@ func (c *Client) connectAndServe(ctx context.Context, httpClient *http.Client) e
 	conn.SetReadLimit(64 * 1024 * 1024)
 	state := c.newConnectionState(ctx, conn)
 	defer state.close()
+	c.live.Store(state)
+	defer c.live.CompareAndSwap(state, nil)
+	// A Drain that came before this connection was published is announced by
+	// the hello below; one that comes after closes it.
 
+	// The key may have been rotated since this process started (a reinstall
+	// while this executor drains beside its successor).
+	if err := c.cfg.ReloadToken(); err != nil {
+		log.Printf("WARNING: token file unreadable, keeping the current key: %v", err)
+	}
 	handshakeCtx, handshakeCancel := context.WithTimeout(state.ctx, handshakeTimeout)
 	hello := c.hello(true)
 	if err := state.writeJSON(handshakeCtx, hello); err != nil {
@@ -339,6 +366,7 @@ func (c *Client) hello(includeToken bool) rpc.HelloFrame {
 		// rules" must not look identical to the server, or the UI would show a
 		// misleading "not applied" badge against an older executor.
 		PathRulesUnrestricted: len(rules) == 0,
+		Draining:              c.draining.Load(),
 	}
 	if includeToken {
 		hello.Token = c.cfg.Token
