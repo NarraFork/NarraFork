@@ -39,7 +39,7 @@ keywords:
   - 孤儿终端
   - /api/admin/terminals
 status: draft
-verified_at: aeb4a818147c0951a97c846ae70a7fffc293eef1
+verified_at: c21d74fff16aad3b8372c5d10716691ccadb123b
 ---
 # 终端运行时
 
