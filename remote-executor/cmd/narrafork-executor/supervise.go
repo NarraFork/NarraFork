@@ -54,6 +54,7 @@ import (
 const (
 	supervisorStatusName  = "supervisor.json"
 	supervisorLockName    = "supervisor.lock"
+	registrationLockName  = "registration.lock"
 	supervisorLogName     = "supervisor.log"
 	upgradeRequestName    = "upgrade-request"
 	supervisorTick        = time.Second
@@ -494,9 +495,13 @@ func runSupervise(ctx context.Context, ready func(), args []string) error {
 	// registration (its slots, markers and executors' own records): another
 	// config directory for the same device and state would otherwise follow,
 	// and on stopping kill, executors that are not its own. Held until the
-	// executors are stopped.
-	for _, dir := range []string{configDir, registration} {
-		lock, err := lockSupervisor(dir)
+	// executors are stopped. Two names, since the config file may sit in the
+	// registration directory: the second lock on one file would fail.
+	for _, path := range []string{
+		filepath.Join(configDir, supervisorLockName),
+		filepath.Join(registration, registrationLockName),
+	} {
+		lock, err := lockSupervisor(path)
 		if err != nil {
 			return err
 		}
@@ -520,10 +525,11 @@ func runSupervise(ctx context.Context, ready func(), args []string) error {
 
 // takeProgramFlag removes --program (or -program, with "=" or a separate
 // value) from the arguments; the rest are the executor's.
-// lockSupervisor takes dir's supervisor lock, failing at once if another
-// supervisor holds it.
-func lockSupervisor(dir string) (*os.File, error) {
-	lock, err := os.OpenFile(filepath.Join(dir, supervisorLockName), os.O_CREATE|os.O_RDWR, 0o600)
+// lockSupervisor takes the supervisor lock at path, failing at once if
+// another supervisor holds it.
+func lockSupervisor(path string) (*os.File, error) {
+	dir := filepath.Dir(path)
+	lock, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("supervise: lock: %w", err)
 	}
