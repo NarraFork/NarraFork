@@ -10,6 +10,7 @@ import {
 } from "../endpoint";
 import {
 	ensureLocalExecutorToken,
+	hasSessionRecords,
 	LocalExecutorSupervisor,
 	localExecutorArgs,
 	localExecutorCredential,
@@ -460,6 +461,19 @@ Windows cannot replace a running executor's program: a newer one starts in the
 other slot, the old one drains, and calls about the sessions it still holds go
 to it until it exits.
 */
+describe("session records left in a state directory", () => {
+	test("are session directories; the store's lock file is not one", async () => {
+		const stateDir = await tempDir();
+		const sessions = join(stateDir, "registration", "sessions");
+		await mkdir(sessions, { recursive: true });
+		expect(await hasSessionRecords(stateDir)).toBe(false);
+		await writeFile(join(sessions, ".lock"), "");
+		expect(await hasSessionRecords(stateDir)).toBe(false);
+		await mkdir(join(sessions, "nf-term-1"));
+		expect(await hasSessionRecords(stateDir)).toBe(true);
+	});
+});
+
 describe("succeeding a Windows executor", () => {
 	const OLD_PID = 500;
 	const OLD_SHA = "0".repeat(64);
@@ -687,6 +701,17 @@ describe("succeeding a Windows executor", () => {
 		w.predecessorStatus("offline");
 		await until("the predecessor to be forgotten", async () => !(await w.record())?.predecessor);
 		expect(w.log.routes.at(-1)).toEqual([]);
+	});
+
+	test("a predecessor that dies before it ever connects is still seen to", async () => {
+		const w = await world({ held: ["held"] });
+		await w.supervisor.ensure();
+		expect((await w.supervisor.upgradeIfStale()).outcome).toBe("succeeded");
+		// Gone before its connection authenticated: no status event ever comes.
+		w.alive.delete(OLD_PID);
+		await until("the predecessor to be forgotten", async () => !(await w.record())?.predecessor);
+		expect(w.log.routes.at(-1)).toEqual([]);
+		expect(w.log.predecessorDials.at(-1)).toBeNull();
 	});
 
 	test("an old executor holding nothing is followed until it has exited", async () => {

@@ -534,7 +534,8 @@ export async function replaceProcessRecord(path: string, record: ProcessRecord):
 /**
  * Whether an executor's state directory still holds session records
  * (`<registration>/sessions/<id>/`): a drained executor deletes each as it is
- * released or expires, so an exited one that left some did not finish.
+ * released or expires, so an exited one that left some did not finish. Only
+ * directories count: the store's `.lock` file stays behind after a clean exit.
  */
 export async function hasSessionRecords(stateDir: string): Promise<boolean> {
 	let registrations: string[];
@@ -545,7 +546,10 @@ export async function hasSessionRecords(stateDir: string): Promise<boolean> {
 	}
 	for (const registration of registrations.slice(0, 64)) {
 		try {
-			if ((await readdir(join(stateDir, registration, "sessions"))).length > 0) return true;
+			const entries = await readdir(join(stateDir, registration, "sessions"), {
+				withFileTypes: true,
+			});
+			if (entries.some((entry) => entry.isDirectory())) return true;
 		} catch {
 			// not a registration directory, or no sessions directory
 		}
@@ -579,6 +583,8 @@ export class LocalExecutorSupervisor {
 	private onStatus: ((event: { deviceId: string; status: string }) => void) | undefined;
 	private wanted = false;
 	private dial: { url: string; credential: LocalExecutorCredential } | undefined;
+	/** The token every slot's executor is started with; set by each ensure. */
+	private credential: LocalExecutorCredential | undefined;
 	private upgrading: Promise<LocalExecutorUpgrade> | undefined;
 	/** Between an accepted executor.reexec and the reconnection: the drop is expected. */
 	private execInProgress = false;
@@ -699,6 +705,7 @@ export class LocalExecutorSupervisor {
 		} catch (error) {
 			return { status: "unavailable", reason: `executor directory: ${String(error)}` };
 		}
+		this.credential = credential;
 		this.wanted = true;
 		this.watch();
 		if (!this.recordLoaded) {
@@ -1010,7 +1017,7 @@ export class LocalExecutorSupervisor {
 			// Routed before the switch: a call retried after it must not reach the new
 			// executor, which would report the session unknown, and so lost.
 			this.deps.routePredecessorSessions(held);
-			this.deps.dialPredecessor(dial);
+			this.dialPredecessor(dial);
 			this.deps.stopDial();
 			await this.deps.waitOffline(UPGRADE_EXEC_WAIT_MS);
 			this.dial = { url: child.url, credential: dial.credential };
@@ -1122,7 +1129,7 @@ export class LocalExecutorSupervisor {
 		url: string,
 		credential: LocalExecutorCredential,
 	): Promise<void> {
-		this.deps.dialPredecessor({ url, credential });
+		this.dialPredecessor({ url, credential });
 		if (await this.deps.waitPredecessorOnline(PREDECESSOR_CONNECT_WAIT_MS))
 			await this.refreshPredecessor();
 	}
@@ -1207,6 +1214,16 @@ export class LocalExecutorSupervisor {
 		await this.connectPredecessor(started.url, credential);
 	}
 
+	/**
+	 * Dial the predecessor with its liveness check armed: a predecessor that dies
+	 * before it ever authenticates emits no status at all, and the dial alone would
+	 * retry its address forever. Coming online cancels the check, going offline rearms it.
+	 */
+	private dialPredecessor(target: { url: string; credential: LocalExecutorCredential }): void {
+		this.checkPredecessor();
+		this.deps.dialPredecessor(target);
+	}
+
 	/** The predecessor is done: nothing is routed to it any more. */
 	private async forgetPredecessor(): Promise<void> {
 		clearTimeout(this.predecessorTimer);
@@ -1226,7 +1243,7 @@ export class LocalExecutorSupervisor {
 		this.predecessorTimer = setTimeout(() => {
 			this.predecessorTimer = undefined;
 			const predecessor = this.predecessor;
-			const credential = this.dial?.credential;
+			const credential = this.credential;
 			if (!predecessor || !credential || !this.wanted) return;
 			if (this.deps.processAlive(predecessor.pid)) {
 				this.checkPredecessor();
