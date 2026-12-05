@@ -496,6 +496,10 @@ export function RoundRail({
 						display: "block",
 						overflow: "hidden",
 						height: railViewportHeight,
+						// 上下各留一个空档：压缩线画在首根之上 / 末根之下时不被裁掉。
+						// 空档正好是一个节距的间隙，露不出窗口外的横条。
+						padding: `${TICK_PITCH_PX - TICK_HEIGHT_PX}px 0`,
+						boxSizing: "content-box",
 						maskImage: railMask,
 						WebkitMaskImage: railMask,
 					}}
