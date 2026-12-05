@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -659,5 +660,20 @@ func TestSuperviseStartsWithItsConfigInTheRegistration(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatalf("supervise: %v", err)
+	}
+}
+
+// The installer asks the downloaded program whether it can supervise; an
+// older one fails on the unknown flag before doing anything else.
+func TestSuperviseVersionIsReported(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the executor")
+	}
+	out, err := exec.Command(buildSupervisedExecutor(t), "--supervise-version").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(out)) != strconv.Itoa(superviseVersion) {
+		t.Fatalf("printed %q", out)
 	}
 }

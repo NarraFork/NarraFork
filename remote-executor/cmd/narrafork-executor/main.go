@@ -55,6 +55,12 @@ func main() {
 		fmt.Println(session.HandoffVersion)
 		return
 	}
+	// Asked by the Windows installer before it registers `supervise`: whether
+	// this program has it, and which revision of its upgrade-request protocol.
+	if len(os.Args) == 2 && os.Args[1] == "--supervise-version" {
+		fmt.Println(superviseVersion)
+		return
+	}
 	if len(os.Args) == 2 && (os.Args[1] == "--version" || os.Args[1] == "version") {
 		fmt.Printf("narrafork-executor %s\n", buildinfo.String())
 		return

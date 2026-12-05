@@ -1471,11 +1471,81 @@ function windowsTokenAcquisition(input: ResolvedInput): string[] {
 	];
 }
 
+/**
+ * Reverse-mode Windows installs run `narrafork-executor supervise`, which keeps
+ * the executor in two slots so an upgrade does not end sessions (#819): the
+ * running executor drains while the new one takes new work. Defines what the
+ * download step and {@link windowsSupervisedUpgrade} use.
+ */
+function windowsSuperviseSetup(): string[] {
+	return [
+		"$statusFile = Join-Path $configDir 'supervisor.json'",
+		"$upgradeRequest = Join-Path $configDir 'upgrade-request'",
+		"$binaryStem = [System.IO.Path]::GetFileNameWithoutExtension($binary)",
+		"$superviseArgs = 'supervise --program \"' + $binary + '\" ' + $plainArgs",
+		// An older executor fails on the unknown flag without doing anything else.
+		"function Test-NfSupervise([string]$program) {",
+		"  try {",
+		"    $reported = & $program --supervise-version 2>$null",
+		'    return ($LASTEXITCODE -eq 0) -and ([int]("$reported".Trim()) -ge 1)',
+		"  } catch {",
+		"    return $false",
+		"  }",
+		"}",
+		"# Programs an earlier upgrade put aside; one still running stays until next time.",
+		"Get-ChildItem -LiteralPath $installDir -Filter ($binaryStem + '.*.old.exe') -ErrorAction SilentlyContinue |",
+		"  ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }",
+	];
+}
+
+/**
+ * The upgrade of a running `supervise` install whose command line is unchanged:
+ * the new program is already in place (the running one renamed aside), so ask
+ * the supervisor to hand over and wait until the new program serves new work,
+ * or until it reports the upgrade queued behind one still finishing. Without
+ * that confirmation, stop it and fall through to the restart.
+ */
+function windowsSupervisedUpgrade(serviceName: string, system: boolean): string[] {
+	const q = powershellSingleQuote;
+	return [
+		"if ($upgradeInPlace) {",
+		"  Write-Host 'Upgrading without ending sessions: the running executor keeps its sessions until they end; the new one takes new work.'",
+		"  [System.IO.File]::WriteAllText($upgradeRequest, '', (New-Object System.Text.UTF8Encoding($false)))",
+		"  $confirmed = $false",
+		"  $deadline = (Get-Date).AddSeconds(60)",
+		"  while (-not $confirmed -and (Get-Date) -lt $deadline) {",
+		"    Start-Sleep -Seconds 1",
+		"    try { $status = [System.IO.File]::ReadAllText($statusFile) | ConvertFrom-Json } catch { continue }",
+		"    if ($status.pendingUpgrade) {",
+		"      Write-Host 'An earlier upgrade is still finishing its sessions; this one follows once they end.'",
+		"      $confirmed = $true",
+		"    } elseif (-not (Test-Path -LiteralPath $upgradeRequest)) {",
+		"      $current = $status.workers.([string]$status.current)",
+		"      if ($current -and $current.programSha256 -eq $expectedSha256) { $confirmed = $true }",
+		"    }",
+		"  }",
+		"  if ($confirmed) {",
+		"    Write-Host 'The new executor takes new work.'",
+		"  } else {",
+		"    Write-Warning 'The supervisor did not confirm the upgrade in time; restarting it instead, which ends running sessions.'",
+		"    Remove-Item -LiteralPath $upgradeRequest -Force -ErrorAction SilentlyContinue",
+		system
+			? `    Stop-Service -Name ${q(serviceName)} -Force -ErrorAction Stop`
+			: `    Stop-ScheduledTask -TaskName ${q(serviceName)} -ErrorAction Stop`,
+		"    $upgradeInPlace = $false",
+		"  }",
+		"}",
+	];
+}
+
 function buildWindowsScript(input: ResolvedInput): string {
 	const info = getExecutorPlatformInfo(input.platform);
 	const q = powershellSingleQuote;
 	const serviceName = "NarraForkExecutor";
 	const system = input.mode === "system";
+	// `supervise` connects out only: a direct-mode executor listens, so it keeps
+	// running on its own (and restarting to upgrade).
+	const reverse = input.connectionMode === "reverse";
 
 	return [
 		"# NarraFork remote executor installer (PowerShell)",
@@ -1525,9 +1595,11 @@ function buildWindowsScript(input: ResolvedInput): string {
 		`$tokenFile = Join-Path $configDir 'device-token'`,
 		`$configFile = Join-Path $configDir 'executor.json'`,
 		`$expectedSha256 = ${q(input.expectedSha256)}`,
+		"$plainArgs = '--config \"' + $configFile + '\" --token-file \"' + $tokenFile + '\"'",
 		"",
 		"New-Item -ItemType Directory -Force -Path $installDir | Out-Null",
 		"New-Item -ItemType Directory -Force -Path $configDir | Out-Null",
+		...(reverse ? windowsSuperviseSetup() : []),
 		...(input.caCertPem
 			? [
 					...WINDOWS_CA_CURL_SETUP,
@@ -1537,7 +1609,8 @@ function buildWindowsScript(input: ResolvedInput): string {
 			: []),
 		"",
 		`Write-Host "Downloading narrafork-executor v${input.executorVersion} (${input.platform})…"`,
-		"$tempBinary = Join-Path ([System.IO.Path]::GetTempPath()) ([System.IO.Path]::GetRandomFileName())",
+		// Named .exe: the supervise probe below runs it.
+		"$tempBinary = Join-Path ([System.IO.Path]::GetTempPath()) ([System.IO.Path]::GetRandomFileName() + '.exe')",
 		"try {",
 		...(input.caCertPem
 			? [
@@ -1553,19 +1626,69 @@ function buildWindowsScript(input: ResolvedInput): string {
 		'    Write-Error "Checksum mismatch! expected $expectedSha256, got $actualSha256"',
 		"  }",
 		"  Write-Host 'Checksum verified.'",
-		// Release the installed executable only after the replacement is verified.
+		...(reverse
+			? [
+					"  $useSupervise = Test-NfSupervise $tempBinary",
+					"  $runArgs = if ($useSupervise) { $superviseArgs } else { $plainArgs }",
+				]
+			: ["  $runArgs = $plainArgs"]),
+		"  $upgradeInPlace = $false",
 		...(system
 			? [
 					`  $existing = Get-Service -Name ${q(serviceName)} -ErrorAction SilentlyContinue`,
-					`  if ($existing) { Stop-Service -Name ${q(serviceName)} -Force -ErrorAction Stop }`,
 					`  $staleTask = Get-ScheduledTask -TaskName ${q(serviceName)} -ErrorAction SilentlyContinue`,
-					`  if ($staleTask) { Stop-ScheduledTask -TaskName ${q(serviceName)} -ErrorAction Stop }`,
+					...(reverse
+						? [
+								"  if ($useSupervise -and $existing -and $existing.Status -eq 'Running' -and -not $staleTask) {",
+								`    $existingPath = (Get-CimInstance Win32_Service -Filter "Name='${serviceName}'").PathName`,
+								"    $upgradeInPlace = ($existingPath -eq ('\"' + $binary + '\" ' + $runArgs)) -and (Test-Path -LiteralPath $statusFile)",
+								"  }",
+							]
+						: []),
 				]
 			: [
 					`  $existingTask = Get-ScheduledTask -TaskName ${q(serviceName)} -ErrorAction SilentlyContinue`,
-					`  if ($existingTask) { Stop-ScheduledTask -TaskName ${q(serviceName)} -ErrorAction Stop }`,
+					...(reverse
+						? [
+								"  if ($useSupervise -and $existingTask -and $existingTask.State -eq 'Running') {",
+								"    $existingAction = @($existingTask.Actions)[0]",
+								"    $upgradeInPlace = ($existingAction.Execute -eq $binary) -and ($existingAction.Arguments -eq $runArgs) -and (Test-Path -LiteralPath $statusFile)",
+								"  }",
+							]
+						: []),
 				]),
-		"  Copy-Item -LiteralPath $tempBinary -Destination $binary -Force",
+		...(reverse
+			? [
+					// The running programs keep their (renamed) image; new executors start
+					// from the path, which now holds the new program.
+					"  if ($upgradeInPlace) {",
+					"    $retired = Join-Path $installDir ($binaryStem + '.' + (Get-Date -Format 'yyyyMMddHHmmssfff') + '.old.exe')",
+					"    try {",
+					"      Move-Item -LiteralPath $binary -Destination $retired",
+					"      Copy-Item -LiteralPath $tempBinary -Destination $binary -Force",
+					"    } catch {",
+					"      if (-not (Test-Path -LiteralPath $binary) -and (Test-Path -LiteralPath $retired)) {",
+					"        Move-Item -LiteralPath $retired -Destination $binary",
+					"      }",
+					"      Write-Warning ('Could not put the new program beside the running one (' + $_.Exception.Message + '); restarting instead.')",
+					"      $upgradeInPlace = $false",
+					"    }",
+					"  }",
+				]
+			: []),
+		// Otherwise release the installed executable (only now that the replacement
+		// is verified) and replace it.
+		"  if (-not $upgradeInPlace) {",
+		...(system
+			? [
+					`    if ($existing) { Stop-Service -Name ${q(serviceName)} -Force -ErrorAction Stop }`,
+					`    if ($staleTask) { Stop-ScheduledTask -TaskName ${q(serviceName)} -ErrorAction Stop }`,
+				]
+			: [
+					`    if ($existingTask) { Stop-ScheduledTask -TaskName ${q(serviceName)} -ErrorAction Stop }`,
+				]),
+		"    Copy-Item -LiteralPath $tempBinary -Destination $binary -Force",
+		"  }",
 		"} finally {",
 		"  Remove-Item -LiteralPath $tempBinary -Force -ErrorAction SilentlyContinue",
 		"}",
@@ -1643,6 +1766,8 @@ function buildWindowsScript(input: ResolvedInput): string {
 		 * user mode stays a scheduled task on purpose — registering a service needs
 		 * administrator rights, which is exactly what a user-level install avoids.
 		 */
+		...(reverse ? windowsSupervisedUpgrade(serviceName, system) : []),
+		"if (-not $upgradeInPlace) {",
 		...(system
 			? [
 					"# Machine-wide install: a Windows service, started under SYSTEM.",
@@ -1656,7 +1781,7 @@ function buildWindowsScript(input: ResolvedInput): string {
 					"  Write-Host 'Removing the scheduled task from a previous install…'",
 					`  Unregister-ScheduledTask -TaskName ${q(serviceName)} -Confirm:$false -ErrorAction SilentlyContinue`,
 					"}",
-					"$binPath = '\"' + $binary + '\" --config \"' + $configFile + '\" --token-file \"' + $tokenFile + '\"'",
+					"$binPath = '\"' + $binary + '\" ' + $runArgs",
 					`New-Service -Name ${q(serviceName)} -BinaryPathName $binPath -DisplayName 'NarraFork Remote Executor' -StartupType Automatic | Out-Null`,
 					// Restart on failure, matching Restart=always in the systemd unit. Without
 					// this the SCM gives up after the first crash and the device silently stays
@@ -1677,8 +1802,7 @@ function buildWindowsScript(input: ResolvedInput): string {
 				]
 			: [
 					"# User-level install: run at logon via a scheduled task (no admin rights needed).",
-					"$action = New-ScheduledTaskAction -Execute $binary -Argument (",
-					"  '--config \"' + $configFile + '\" --token-file \"' + $tokenFile + '\"')",
+					"$action = New-ScheduledTaskAction -Execute $binary -Argument $runArgs",
 					"$trigger = New-ScheduledTaskTrigger -AtLogOn",
 					// Without an unlimited ExecutionTimeLimit a task is killed after 3 days by
 					// default, which would look like a random disconnect long after install.
@@ -1687,6 +1811,7 @@ function buildWindowsScript(input: ResolvedInput): string {
 					`Start-ScheduledTask -TaskName ${q(serviceName)}`,
 					`Get-ScheduledTask -TaskName ${q(serviceName)} | Format-List TaskName, State`,
 				]),
+		"}",
 		"",
 		"& $binary --version",
 		"Write-Host ''",
