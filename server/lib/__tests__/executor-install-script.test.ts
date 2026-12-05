@@ -867,10 +867,123 @@ describe("install locations, continued", () => {
 		).script;
 		expect(script).toContain("sc.exe delete NarraForkExecutor");
 		expect(script).toContain("Unregister-ScheduledTask");
+		// The restart path's copy is the last: an in-place upgrade copies beside the
+		// running program instead (see the supervise tests).
 		for (const stop of ["Stop-Service", "Stop-ScheduledTask"]) {
 			expect(script.indexOf("Checksum verified.")).toBeLessThan(script.indexOf(stop));
-			expect(script.indexOf(stop)).toBeLessThan(script.indexOf("Copy-Item"));
+			expect(script.indexOf(stop)).toBeLessThan(script.lastIndexOf("Copy-Item"));
 			expect(script.split("\n").find((line) => line.includes(stop))).toContain("-ErrorAction Stop");
+		}
+	});
+
+	test("windows reverse installs run supervise when the new program has it", () => {
+		for (const mode of ["system", "user"] as const) {
+			const script = buildExecutorInstallScript(input({ platform: "windows-amd64", mode })).script;
+			// Asked of the verified download, before anything is stopped or replaced.
+			expect(script).toContain("$useSupervise = Test-NfSupervise $tempBinary");
+			expect(script).toContain("& $program --supervise-version");
+			expect(script.indexOf("Checksum verified.")).toBeLessThan(
+				script.indexOf("$useSupervise = Test-NfSupervise"),
+			);
+			expect(script).toContain(
+				"$superviseArgs = 'supervise --program \"' + $binary + '\" ' + $plainArgs",
+			);
+			expect(script).toContain(
+				"$runArgs = if ($useSupervise) { $superviseArgs } else { $plainArgs }",
+			);
+			expect(script).toContain(
+				mode === "system"
+					? "$binPath = '\"' + $binary + '\" ' + $runArgs"
+					: "New-ScheduledTaskAction -Execute $binary -Argument $runArgs",
+			);
+			// Still the key file, never the key, on the command line.
+			expect(script).toContain("--token-file \"' + $tokenFile + '\"'");
+		}
+	});
+
+	test("windows upgrades a running supervise install without stopping it", () => {
+		for (const mode of ["system", "user"] as const) {
+			const script = buildExecutorInstallScript(input({ platform: "windows-amd64", mode })).script;
+			const at = (text: string) => {
+				const index = script.indexOf(text);
+				expect(index).toBeGreaterThan(-1);
+				return index;
+			};
+			// Only when the same command line already runs for the same registration
+			// (the executors' state directory): anything else re-registers.
+			expect(script).toContain(
+				mode === "system"
+					? "$upgradeInPlace = ($existingPath -eq ('\"' + $binary + '\" ' + $runArgs)) -and (Test-Path -LiteralPath $statusFile) -and (Test-NfSameRegistration)"
+					: "$upgradeInPlace = ($existingAction.Execute -eq $binary) -and ($existingAction.Arguments -eq $runArgs) -and (Test-Path -LiteralPath $statusFile) -and (Test-NfSameRegistration)",
+			);
+			// Decided against the previous install's config, before this one writes its own.
+			expect(at("$upgradeInPlace = (")).toBeLessThan(at("WriteAllText($configFile"));
+			// The running program is renamed aside, the new one takes its path, and
+			// nothing is stopped for it.
+			const inPlace = script.slice(
+				at("  if ($upgradeInPlace) {"),
+				at("  if (-not $upgradeInPlace) {"),
+			);
+			expect(inPlace).toContain("Move-Item -LiteralPath $binary -Destination $retired");
+			expect(inPlace.indexOf("Move-Item")).toBeLessThan(inPlace.indexOf("Copy-Item"));
+			expect(inPlace).not.toContain("Stop-Service");
+			expect(inPlace).not.toContain("Stop-ScheduledTask");
+			// Asked of the supervisor once the (rotated) key and config are written.
+			expect(at("WriteAllText($tokenFile")).toBeLessThan(at("WriteAllText($upgradeRequest"));
+			expect(at("WriteAllText($configFile")).toBeLessThan(at("WriteAllText($upgradeRequest"));
+			// Confirmed by the new program serving new work, or the upgrade queued.
+			expect(script).toContain("$current.programSha256 -eq $expectedSha256");
+			expect(script).toContain("if ($status.pendingUpgrade) {");
+			// Unconfirmed: stopped, and registered and started again as before.
+			expect(script).toContain(
+				mode === "system"
+					? "    Stop-Service -Name 'NarraForkExecutor' -Force -ErrorAction Stop"
+					: "    Stop-ScheduledTask -TaskName 'NarraForkExecutor' -ErrorAction Stop",
+			);
+			expect(at("WriteAllText($upgradeRequest")).toBeLessThan(
+				at("\nif (-not $upgradeInPlace) {\n"),
+			);
+			expect(at("\nif (-not $upgradeInPlace) {\n")).toBeLessThan(
+				at(mode === "system" ? "New-Service" : "Register-ScheduledTask"),
+			);
+			// Programs put aside by an earlier upgrade are removed when no longer running.
+			expect(script).toContain("-Filter ($binaryStem + '.*.old.exe')");
+		}
+	});
+
+	test("windows upgrades in place only for the same server, device and state directory", () => {
+		// A reinstall against another URL (a second hostname for the same server)
+		// changes the executors' state directory, which the running supervisor
+		// would not follow: that one restarts.
+		const script = buildExecutorInstallScript(
+			input({
+				platform: "windows-amd64",
+				deviceWsUrl: "wss://other.example.com/ws/device",
+				deviceSlug: "build-server",
+			}),
+		).script;
+		const start = script.indexOf("function Test-NfSameRegistration {");
+		expect(start).toBeGreaterThan(-1);
+		const check = script.slice(start, script.indexOf("\n}\n", start));
+		expect(check).toContain(
+			"$previous = [System.IO.File]::ReadAllText($configFile) | ConvertFrom-Json",
+		);
+		expect(check).toContain("($previous.serverUrl -eq 'wss://other.example.com/ws/device')");
+		expect(check).toContain("($previous.deviceRef -eq 'build-server')");
+		expect(check).toContain("-not $previous.listenAddr -and -not $previous.stateDir");
+		// An unreadable previous config is not the same registration.
+		expect(check).toContain("} catch {\n    return $false");
+	});
+
+	test("windows direct-mode installs run the executor itself", () => {
+		// supervise connects out only; a listening executor upgrades by restarting.
+		for (const mode of ["system", "user"] as const) {
+			const script = buildExecutorInstallScript(
+				input({ platform: "windows-amd64", mode, connectionMode: "direct" }),
+			).script;
+			expect(script).not.toContain("supervise");
+			expect(script).not.toContain("upgrade-request");
+			expect(script).toContain("$runArgs = $plainArgs");
 		}
 	});
 
@@ -886,7 +999,7 @@ describe("install locations, continued", () => {
 			"if ($existingTask) { Stop-ScheduledTask -TaskName 'NarraForkExecutor' -ErrorAction Stop }",
 		);
 		expect(script.indexOf("Checksum verified.")).toBeLessThan(script.indexOf("Stop-ScheduledTask"));
-		expect(script.indexOf("Stop-ScheduledTask")).toBeLessThan(script.indexOf("Copy-Item"));
+		expect(script.indexOf("Stop-ScheduledTask")).toBeLessThan(script.lastIndexOf("Copy-Item"));
 		expect(script.indexOf("Stop-ScheduledTask")).toBeLessThan(
 			script.indexOf("Register-ScheduledTask"),
 		);

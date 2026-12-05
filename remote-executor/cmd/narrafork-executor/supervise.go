@@ -51,6 +51,11 @@ import (
 	"github.com/narrafork/remote-executor/internal/session"
 )
 
+// superviseVersion is what `--supervise-version` prints: the revision of the
+// installer-facing protocol (the command line, `upgrade-request`, and
+// `supervisor.json`).
+const superviseVersion = 1
+
 const (
 	supervisorStatusName  = "supervisor.json"
 	supervisorLockName    = "supervisor.lock"
