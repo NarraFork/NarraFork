@@ -8,6 +8,7 @@
  * on Linux and on its Windows runners (Git Bash on ConPTY there).
  */
 import { afterAll, expect, test } from "bun:test";
+import { readFile } from "node:fs/promises";
 import { eq } from "drizzle-orm";
 import { db } from "../../db";
 import { terminals } from "../../db/schema";
@@ -38,15 +39,40 @@ afterAll(async () => {
 	}
 });
 
+/** The terminal under test, described when a wait times out. */
+let terminalId: string | undefined;
+
 async function until(what: string, cond: () => Promise<boolean>, timeoutMs = 15_000) {
 	const deadline = Date.now() + timeoutMs;
 	while (!(await cond())) {
-		if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+		if (Date.now() > deadline) {
+			throw new Error(`timed out waiting for ${what}\n${await diagnostics()}`);
+		}
 		await Bun.sleep(50);
 	}
 }
 
 const scrollback = async (id: string) => (await terminalService.getScrollback(id))?.data ?? "";
+
+const tail = (text: string, chars = 4_000) => (text.length > chars ? text.slice(-chars) : text);
+
+/** What tells a shell that never started from lost output or a stuck executor. */
+async function diagnostics(): Promise<string> {
+	const lines: string[] = [];
+	if (terminalId) {
+		const row = db.select().from(terminals).where(eq(terminals.id, terminalId)).get();
+		const code = row?.exitCode;
+		const hex = code == null ? "" : ` (0x${(code >>> 0).toString(16).padStart(8, "0")})`;
+		lines.push(`terminal ${terminalId}: status ${row?.status}, exit code ${code}${hex}`);
+		const shown = await scrollback(terminalId).catch((err) => `<unreadable: ${err}>`);
+		lines.push(`scrollback: ${JSON.stringify(tail(shown))}`);
+	}
+	const log = await readFile(localExecutorPaths().log, "utf8").catch(
+		(err) => `<unreadable: ${err}>`,
+	);
+	lines.push(`executor.log:\n${tail(log, 8_000)}`);
+	return lines.join("\n");
+}
 
 test(
 	"a local terminal runs in the executor, survives a NarraFork restart and closes",
@@ -55,6 +81,7 @@ test(
 		expect((await supervisor.ensure()).status).toBe("ready");
 
 		const terminal = await terminalService.create({ name: "e2e" });
+		terminalId = terminal.id;
 		const sessionId = `nf-term-${terminal.id}`;
 		expect(terminal).toMatchObject({ deviceId: null, executorSessionId: sessionId });
 
