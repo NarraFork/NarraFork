@@ -80,6 +80,8 @@ var (
 	// open was still in flight, e.g. on a connection that then dropped). The
 	// caller gave the session up, so the late open must not start it.
 	ErrStopped = errors.New("session was stopped before it started")
+	// ErrDraining: Drain was called; new sessions belong in the successor.
+	ErrDraining = errors.New("executor is draining; open new sessions in its successor")
 )
 
 // A kill for an unknown id leaves a tombstone so an open still in flight for it
@@ -193,15 +195,20 @@ type Manager struct {
 	// reapGate is held shared while an exit is reaped and recorded, and
 	// exclusively by a handoff, so no exit is reaped without being recorded.
 	reapGate sync.RWMutex
+	// drained is non-nil once Drain was called, and closed when no session is
+	// left. drainSweep is how often a draining manager expires exited sessions.
+	drained    chan struct{}
+	drainSweep time.Duration
 }
 
 // NewManager returns an empty manager.
 func NewManager(limits Limits) *Manager {
 	return &Manager{
-		limits:   limits,
-		now:      time.Now,
-		sessions: make(map[string]*Session),
-		stopped:  make(map[string]time.Time),
+		limits:     limits,
+		now:        time.Now,
+		sessions:   make(map[string]*Session),
+		stopped:    make(map[string]time.Time),
+		drainSweep: time.Minute,
 	}
 }
 
@@ -254,6 +261,66 @@ func (m *Manager) dropLocked(id string) {
 	delete(m.sessions, id)
 	if m.store != nil {
 		_ = m.store.Remove(id)
+	}
+	m.closeIfDrainedLocked()
+}
+
+// closeIfDrainedLocked signals a draining manager's last session going away.
+func (m *Manager) closeIfDrainedLocked() {
+	if m.drained == nil || len(m.sessions) > 0 {
+		return
+	}
+	select {
+	case <-m.drained:
+	default:
+		close(m.drained)
+	}
+}
+
+/*
+Drain stops this manager taking sessions (Open fails with ErrDraining) and
+returns the ids it still holds, running or exited and not yet released, with a
+channel closed once it holds none. Exited sessions go when released or when
+they expire (ExitedTTL), so a process that exits on that channel loses no
+output anyone could still read. Idempotent.
+
+A Windows executor cannot exec a newer program in place; it drains instead, and
+its successor takes the new sessions.
+*/
+func (m *Manager) Drain() (held []string, drained <-chan struct{}) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	first := m.drained == nil
+	if first {
+		m.drained = make(chan struct{})
+	}
+	m.sweepLocked()
+	held = make([]string, 0, len(m.sessions))
+	for id := range m.sessions {
+		held = append(held, id)
+	}
+	sort.Strings(held)
+	m.closeIfDrainedLocked()
+	if first {
+		go m.expireWhileDraining(m.drained)
+	}
+	return held, m.drained
+}
+
+// expireWhileDraining releases expired sessions of a draining manager, which
+// no Open sweeps any more, until none is left.
+func (m *Manager) expireWhileDraining(drained chan struct{}) {
+	ticker := time.NewTicker(m.drainSweep)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-drained:
+			return
+		case <-ticker.C:
+			m.mu.Lock()
+			m.sweepLocked()
+			m.mu.Unlock()
+		}
 	}
 }
 
@@ -349,6 +416,11 @@ func (m *Manager) Open(id, kind string, start func() (Process, error)) (Info, er
 			return Info{}, ErrStarting
 		}
 		return Info{}, ErrExists
+	}
+	// After the checks above: an id it holds still answers as before.
+	if m.drained != nil {
+		m.mu.Unlock()
+		return Info{}, ErrDraining
 	}
 	if len(m.sessions) >= m.limits.MaxSessions {
 		m.mu.Unlock()

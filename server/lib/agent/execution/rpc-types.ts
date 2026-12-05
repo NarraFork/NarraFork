@@ -170,6 +170,7 @@ export type RpcMethod =
 	| "session.list"
 	| "session.release"
 	| "executor.reexec"
+	| "executor.drain"
 	| "transfer.begin"
 	| "transfer.stat"
 	| "transfer.ack"

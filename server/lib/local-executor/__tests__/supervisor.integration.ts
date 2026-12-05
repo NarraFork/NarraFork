@@ -21,6 +21,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	EXECUTOR_DRAIN_FEATURE,
 	EXECUTOR_REEXEC_FEATURE,
 	SESSION_DURABLE_FEATURE,
 } from "../../../../shared/executor-protocol";
@@ -326,4 +327,44 @@ test.skipIf(windows)(
 		expect(job.result).toMatchObject({ exitCode: 4 });
 	},
 	{ timeout: 180_000 },
+);
+
+/*
+How a Windows executor makes way for a newer one (it cannot exec in place):
+executor.drain stops it taking sessions, it keeps serving the ones it holds,
+and it exits once none is left.
+*/
+test(
+	"a drained executor keeps serving the sessions it holds and exits once none is left",
+	async () => {
+		const drainPaths = localExecutorPaths(join(root, "d", "x"));
+		const supervisor = new LocalExecutorSupervisor({ paths: drainPaths, resolveBinary });
+		supervisors.push(supervisor);
+		expect((await supervisor.ensure()).status).toBe("ready");
+		const record = await readProcessRecord(drainPaths.processFile);
+		if (!record) throw new Error("no process record");
+		started.push(record.pid);
+		expect(hasDeviceProtocolFeature(LOCAL_EXECUTOR_ENDPOINT_ID, EXECUTOR_DRAIN_FEATURE)).toBe(true);
+		expect(await runExec("drain-held", "echo held")).toBe(`held${EOL}`);
+
+		expect(await sendRpc(LOCAL_EXECUTOR_ENDPOINT_ID, "executor.drain", {})).toEqual({
+			sessions: ["drain-held"],
+		});
+		await expect(
+			sendRpc(LOCAL_EXECUTOR_ENDPOINT_ID, "session.open", {
+				sessionId: "drain-new",
+				kind: "exec",
+				command: "echo new",
+				cwd: root,
+			}),
+		).rejects.toThrow(/draining/);
+		// Still served: what it holds stays readable.
+		expect((await attachAll("drain-held")).text).toBe(`held${EOL}`);
+		expect(processAlive(record.pid)).toBe(true);
+
+		await sendRpc(LOCAL_EXECUTOR_ENDPOINT_ID, "session.release", { sessionId: "drain-held" });
+		for (let i = 0; i < 200 && processAlive(record.pid); i++) await Bun.sleep(50);
+		expect(processAlive(record.pid)).toBe(false);
+	},
+	{ timeout: 120_000 },
 );

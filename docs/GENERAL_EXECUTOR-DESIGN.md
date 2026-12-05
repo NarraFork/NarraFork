@@ -228,6 +228,9 @@ NarraFork 侧对应展示：缺口在终端里显示为一行提示（"有 N 字
 1. ✅ 远端 Linux 设备：升级仍是重跑安装命令，安装脚本把新程序装到原路径后不再直接重启，而是给运行中的执行器发 `SIGUSR2`。执行器启动时记下自己的程序路径，收到信号就按 `executor.reexec` 同样的流程（校验、冻结会话、写 `handoff.json`、execve）换成该路径上现在的程序，pid 与会话都保留；文件没变也照样 exec，让新配置和轮换后的设备密钥生效。会话不能交接（禁用 shell、记录不在盘上、平台不支持）时只记日志、不退出。脚本用 `/proc/<pid>/exe` 确认同一 pid 已经跑着新文件，15 秒内没换成（进程已退出、执行器拒绝、0.9.9 之前的执行器被信号结束）就照旧重启；单元文件或自带 supervisor 的控制脚本有变化、进程启动后改过 drop-in（环境、资源限制只在启动时生效）、服务没在运行时也直接重启。systemd 系统/用户单元与自带 supervisor（`narrafork-executor-ctl upgrade`）都走这条路。信号只有执行器自己的账户或 root 能发，没有新增远程能力。
 2. ✅ macOS（launchd）：plist 没变且任务在运行（`launchctl list` 报出 PID）时同样发 `SIGUSR2`；没有 /proc，改用 lsof 列出进程的 txt 文件 inode，含已安装文件的 inode 即换成功，否则照旧卸载再加载。
 3. Windows：旧版本跑完存量会话后退出。
+   - 3a ✅ 执行器侧 `executor.drain`（特性 `executor.drain.v1`）：停止接新会话（新 ID 的 `session.open` 失败，已持有的 ID 照旧），继续服务已持有的会话，回复持有的会话 ID；全部释放或退出后过期就自行退出。
+   - 3b NarraFork 侧：Windows 本地执行器程序过期时让旧执行器排空，新程序的执行器（独立的状态目录与监听文件）并行接手新工作，旧会话的请求按会话 ID 路由回旧执行器。
+   - 3c 远端 Windows 安装脚本。
 
 ## 10. 测试
 

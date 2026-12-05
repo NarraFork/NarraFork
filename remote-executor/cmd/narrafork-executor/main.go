@@ -19,7 +19,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 
 	"github.com/narrafork/remote-executor/internal/buildinfo"
 	"github.com/narrafork/remote-executor/internal/config"
@@ -88,6 +90,9 @@ to the SCM promptly, which is what `ready` is for: it is closed once serving is
 under way. It is nil for a console run, where nobody is waiting for the signal.
 */
 func run(ctx context.Context, ready func()) error {
+	// Ends serving early: a drained executor (executor.drain) exits by itself.
+	ctx, endRun := context.WithCancel(ctx)
+	defer endRun()
 	// Sessions a previous image of this process handed over (executor.reexec).
 	handoff, err := session.TakeHandoff()
 	if err != nil {
@@ -194,8 +199,24 @@ func run(ctx context.Context, ready func()) error {
 			}
 		}
 		h.SetSessionManager(sessions)
+		var exitWhenDrained sync.Once
+		h.SetDrain(func() []string {
+			held, drained := sessions.Drain()
+			exitWhenDrained.Do(func() {
+				log.Printf("draining: %d sessions held; new sessions go to the successor", len(held))
+				go func() {
+					<-drained
+					// Let a reply that found nothing held reach NarraFork first.
+					time.Sleep(reexecReplyDelay)
+					log.Printf("drained: no sessions left")
+					endRun()
+				}()
+			})
+			return held
+		})
 		caps.Features = append(
 			caps.Features,
+			handlers.FeatureExecutorDrainV1,
 			handlers.FeatureSessionDurableV1,
 			handlers.FeatureSessionExecV1,
 			handlers.FeatureSessionExecExactV1,
