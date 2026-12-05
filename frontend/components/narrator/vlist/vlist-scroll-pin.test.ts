@@ -174,7 +174,13 @@ async function loadedTopHarness(itemCount = 40, narratorId = "loaded-top") {
 			olderHistoryIntentAtRef,
 			writeScrollTop,
 		});
-	const liveBindings = { ...bindings, writeScrollTop, readViewportView };
+	const liveBindings = {
+		...bindings,
+		writeScrollTop,
+		readViewportView,
+		hasNextRef: { current: false },
+		loadTailAsyncRef: { current: async () => true },
+	};
 	const readCurrentView = shellScrollCallback<
 		() => {
 			scrollTop: number;
@@ -198,7 +204,9 @@ async function loadedTopHarness(itemCount = 40, narratorId = "loaded-top") {
 		...liveBindings,
 		scrollRafRef: { current: 0 },
 		BOTTOM_DISTANCE_EPSILON: 1,
+		hasNextRef: { current: false },
 		maybeAutoLoadOlder: () => {},
+		maybeAutoLoadNewer: () => {},
 		olderHistoryIntentAtRef,
 		onUnreadCountChange: undefined,
 		onAtBottomChange: undefined,
