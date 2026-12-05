@@ -6,10 +6,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/narrafork/remote-executor/internal/config"
 )
 
 type fakeWorker struct {
@@ -558,5 +561,46 @@ func TestDrainMarkerFollowsTheSessionsStillHeld(t *testing.T) {
 	waitHeld("a")
 	if peerHolds(registration, 0, "b") || !peerHolds(registration, 0, "a") {
 		t.Fatal("only the session still held reads as held")
+	}
+}
+
+// Another config directory for the same device and state directory shares the
+// registration: its supervisor is refused before it follows (and, stopping,
+// would kill) the executors of the one running.
+func TestSuperviseRefusesASecondSupervisorForTheRegistration(t *testing.T) {
+	state := t.TempDir()
+	args := func() []string {
+		dir := t.TempDir()
+		configFile := filepath.Join(dir, "executor.json")
+		config := `{"serverUrl":"wss://example.test/ws/device","deviceRef":"d","stateDir":` + strconv.Quote(state) + `}`
+		if err := os.WriteFile(configFile, []byte(config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		tokenFile := filepath.Join(dir, "device-token")
+		if err := os.WriteFile(tokenFile, []byte("rdev_test"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return []string{"--program", filepath.Join(dir, "x"), "--config", configFile, "--token-file", tokenFile}
+	}
+	first := args()
+	cfg, err := config.LoadArgs(first[2:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	registration, err := registrationDir(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(registration, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	held, err := lockSupervisor(registration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	err = runSupervise(context.Background(), nil, args())
+	if err == nil || !strings.Contains(err.Error(), "another supervisor runs for "+registration) {
+		t.Fatalf("err %v", err)
 	}
 }

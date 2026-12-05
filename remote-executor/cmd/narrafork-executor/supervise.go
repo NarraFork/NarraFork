@@ -490,17 +490,17 @@ func runSupervise(ctx context.Context, ready func(), args []string) error {
 		defer logFile.Close()
 		log.SetOutput(io.MultiWriter(log.Writer(), logFile))
 	}
-	// One supervisor per installation: a second would start a second pair.
-	lock, err := os.OpenFile(filepath.Join(configDir, supervisorLockName), os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return fmt.Errorf("supervise: lock: %w", err)
-	}
-	defer lock.Close()
-	if err := session.LockExclusive(lock); err != nil {
-		if errors.Is(err, session.ErrStoreInUse) {
-			return fmt.Errorf("supervise: another supervisor runs for %s", configDir)
+	// One supervisor per installation (its status and requests) and per
+	// registration (its slots, markers and executors' own records): another
+	// config directory for the same device and state would otherwise follow,
+	// and on stopping kill, executors that are not its own. Held until the
+	// executors are stopped.
+	for _, dir := range []string{configDir, registration} {
+		lock, err := lockSupervisor(dir)
+		if err != nil {
+			return err
 		}
-		return fmt.Errorf("supervise: lock: %w", err)
+		defer lock.Close()
 	}
 
 	env := supervisorEnv{
@@ -520,6 +520,23 @@ func runSupervise(ctx context.Context, ready func(), args []string) error {
 
 // takeProgramFlag removes --program (or -program, with "=" or a separate
 // value) from the arguments; the rest are the executor's.
+// lockSupervisor takes dir's supervisor lock, failing at once if another
+// supervisor holds it.
+func lockSupervisor(dir string) (*os.File, error) {
+	lock, err := os.OpenFile(filepath.Join(dir, supervisorLockName), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("supervise: lock: %w", err)
+	}
+	if err := session.LockExclusive(lock); err != nil {
+		lock.Close()
+		if errors.Is(err, session.ErrStoreInUse) {
+			return nil, fmt.Errorf("supervise: another supervisor runs for %s", dir)
+		}
+		return nil, fmt.Errorf("supervise: lock: %w", err)
+	}
+	return lock, nil
+}
+
 func takeProgramFlag(args []string) (program string, rest []string) {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
