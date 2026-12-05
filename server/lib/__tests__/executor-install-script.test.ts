@@ -937,7 +937,9 @@ describe("install locations, continued", () => {
 					? "    Stop-Service -Name 'NarraForkExecutor' -Force -ErrorAction Stop"
 					: "    Stop-ScheduledTask -TaskName 'NarraForkExecutor' -ErrorAction Stop",
 			);
-			expect(at("WriteAllText($upgradeRequest")).toBeLessThan(at("\nif (-not $upgradeInPlace) {\n"));
+			expect(at("WriteAllText($upgradeRequest")).toBeLessThan(
+				at("\nif (-not $upgradeInPlace) {\n"),
+			);
 			expect(at("\nif (-not $upgradeInPlace) {\n")).toBeLessThan(
 				at(mode === "system" ? "New-Service" : "Register-ScheduledTask"),
 			);
