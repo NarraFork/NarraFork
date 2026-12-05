@@ -956,9 +956,14 @@ export class PretextLayoutCoordinator {
 		if (!this.input || !this.lastBuildOptions) return false;
 		if (ask && this.deletedMessageIds.has(message.id)) return true;
 		const existed = this.input.messages.some((row) => row.id === message.id);
+		const askAnchoredInWindow =
+			!!ask && this.input.messages.some((row) => row.id === ask.sourceMessageId);
 		// Detached historical slice: new messages beyond `newestLoadedSeq` belong to
 		// the unloaded tail; keep the reader anchored in their historical window.
-		if (this.input.hasNext && !existed) {
+		// Exception: an Ask in Passing card anchored to a loaded row (including the
+		// last loaded row, where the card receives seq = newestLoadedSeq + 1) must
+		// still be synced into the window.
+		if (this.input.hasNext && !existed && !askAnchoredInWindow) {
 			const messageSeq = typeof message.seq === "number" ? message.seq : null;
 			if (
 				messageSeq == null ||
@@ -978,15 +983,18 @@ export class PretextLayoutCoordinator {
 		if (askResult && !existed) this.structureVersion = message.askInsertVersion;
 		else if (result.changed && !ask) this.structureVersion = undefined;
 		if (!result.changed) return !!askResult;
-		const messageSeq = typeof message.seq === "number" ? message.seq : null;
+		let nextNewestLoadedSeq = this.input.newestLoadedSeq ?? null;
+		for (const row of result.messages) {
+			if (typeof row.seq === "number" && Number.isFinite(row.seq)) {
+				if (nextNewestLoadedSeq == null || row.seq > nextNewestLoadedSeq) {
+					nextNewestLoadedSeq = row.seq;
+				}
+			}
+		}
 		this.input = {
 			...this.input,
 			messages: result.messages as TreeMessage[],
-			...(result.appended &&
-			messageSeq != null &&
-			(this.input.newestLoadedSeq == null || messageSeq > this.input.newestLoadedSeq)
-				? { newestLoadedSeq: messageSeq }
-				: {}),
+			newestLoadedSeq: nextNewestLoadedSeq,
 		};
 		this.scheduleKatexForSyncPath([message], getView);
 		const view = getView?.();
