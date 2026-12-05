@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -457,5 +459,104 @@ func TestSuperviseRefusesAKeyOnStdin(t *testing.T) {
 	err = runSupervise(context.Background(), nil, []string{"--program", filepath.Join(dir, "x"), "--config", configFile, "--token-stdin"})
 	if err == nil || !strings.Contains(err.Error(), "--token-file") {
 		t.Fatalf("err %v", err)
+	}
+}
+
+// The supervisor stopped after starting the successor but before recording
+// it: on restart it finds the successor by the record the executor wrote for
+// itself, makes it current, and starts nothing into its locked slot.
+func TestSupervisorFollowsASuccessorItHadNotRecorded(t *testing.T) {
+	w := newSupervisorWorld(t)
+	w.start()
+	w.record(0, "held")
+	w.requestUpgrade()
+	w.sup.step()
+	w.confirmDrain(0)
+	beforeLaunch, err := os.ReadFile(filepath.Join(w.configDir, supervisorStatusName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.sup.step()
+	if len(w.started) != 2 || w.started[1] != 1 {
+		t.Fatalf("started %v", w.started)
+	}
+	successor := w.workers[1]
+	if err := writeWorkerIdentity(w.registration, 1, workerIdentity{Pid: successor.pid, Created: successor.created}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(w.configDir, supervisorStatusName), beforeLaunch, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w.sup = w.newSupervisor()
+	w.start()
+	w.sup.step()
+	if len(w.started) != 2 {
+		t.Fatalf("started %v: the unrecorded successor must be followed, not started again", w.started)
+	}
+	status := w.status()
+	if status.Current != 1 || status.Workers["1"].Pid != successor.pid || status.Workers["0"].Pid != w.workers[0].pid {
+		t.Fatalf("status %+v", status)
+	}
+	if !status.Workers["0"].Draining {
+		t.Fatalf("the predecessor drains: %+v", status)
+	}
+
+	// A record left by an executor that has exited is ignored.
+	successor.exit()
+	w.sup = w.newSupervisor()
+	w.start()
+	if len(w.started) != 3 || w.started[2] != 1 {
+		t.Fatalf("started %v: the exited successor is started again", w.started)
+	}
+}
+
+// While draining, the marker follows the sessions still held: one released
+// since confirming reads as gone to the successor.
+func TestDrainMarkerFollowsTheSessionsStillHeld(t *testing.T) {
+	registration := t.TempDir()
+	marker := drainMarker(registration, 0)
+	if err := writeDrainMarker(marker, drainRequested); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	held := []string{"a", "b"}
+	calls := 0
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		watchDrainMarker(ctx, marker, func() []string {
+			mu.Lock()
+			defer mu.Unlock()
+			calls++
+			return slices.Clone(held)
+		})
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	waitHeld := func(want ...string) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			if state, got := readDrainMarkerHeld(marker); state == drainConfirmed && slices.Equal(got, want) {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		state, got := readDrainMarkerHeld(marker)
+		t.Fatalf("marker %q %v, want %v", state, got, want)
+	}
+	waitHeld("a", "b")
+	if !peerHolds(registration, 0, "b") {
+		t.Fatal("b is held")
+	}
+	mu.Lock()
+	held = []string{"a"}
+	mu.Unlock()
+	waitHeld("a")
+	if peerHolds(registration, 0, "b") || !peerHolds(registration, 0, "a") {
+		t.Fatal("only the session still held reads as held")
 	}
 }

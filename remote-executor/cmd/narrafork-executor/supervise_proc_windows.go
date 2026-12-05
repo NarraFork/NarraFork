@@ -122,3 +122,6 @@ func workerRuns(pid int, created int64) bool {
 	}
 	return ok
 }
+
+// selfCreated is this process's creation time as adoptWorker compares it.
+func selfCreated() int64 { return creationTime(windows.CurrentProcess()) }

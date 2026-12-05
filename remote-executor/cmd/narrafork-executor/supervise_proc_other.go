@@ -98,3 +98,6 @@ func processStartTime(pid int) int64 {
 func workerRuns(pid int, created int64) bool {
 	return created != 0 && processStartTime(pid) == created
 }
+
+// selfCreated is this process's creation time as adoptWorker compares it.
+func selfCreated() int64 { return processStartTime(os.Getpid()) }

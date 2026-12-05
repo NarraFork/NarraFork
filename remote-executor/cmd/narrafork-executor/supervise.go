@@ -177,13 +177,43 @@ func (s *supervisor) load() {
 		}
 		s.pending = status.PendingUpgrade
 	}
-	// The executor in use was asked to drain and its successor not started yet
-	// (the supervisor stopped in between): carry the handover on. It takes no
-	// new sessions any more, so it must not stay the current one.
+	// An executor started just before the supervisor stopped, not yet recorded
+	// in the status: it recorded itself once it owned its slot.
+	for slot := range 2 {
+		if s.workers[slot] != nil {
+			continue
+		}
+		id, ok := readWorkerIdentity(s.registration, slot)
+		if !ok {
+			continue
+		}
+		if proc, alive := s.env.adopt(id.Pid, id.Created); alive {
+			s.watch(slot, proc, workerRecord{
+				Pid:       id.Pid,
+				Created:   id.Created,
+				StartedAt: s.env.now().UTC().Format(time.RFC3339),
+				Draining:  readDrainMarker(drainMarker(s.registration, slot)) != "",
+			})
+			log.Printf("following the executor in slot %d (pid %d), found by its own record", slot, id.Pid)
+		}
+	}
+	// The executor in use was asked to drain (the supervisor stopped during a
+	// handover). It takes no new sessions any more, so it must not stay the
+	// current one: if its successor already runs, that one is current;
+	// otherwise the handover is carried on.
 	if readDrainMarker(drainMarker(s.registration, s.current)) != "" {
-		log.Printf("resuming the handover from slot %d", s.current)
+		from, other := s.current, otherSlot(s.current)
 		_ = os.Remove(s.requestPath)
-		s.handover = &handover{from: s.current, deadline: s.env.now().Add(drainConfirmTimeout)}
+		if s.workers[other] != nil && readDrainMarker(drainMarker(s.registration, other)) == "" {
+			log.Printf("the handover from slot %d had completed", from)
+			if s.workers[from] != nil {
+				s.records[from].Draining = true
+			}
+			s.current = other
+		} else {
+			log.Printf("resuming the handover from slot %d", from)
+			s.handover = &handover{from: from, deadline: s.env.now().Add(drainConfirmTimeout)}
+		}
 	}
 	s.save()
 }
@@ -334,14 +364,15 @@ func (s *supervisor) continueHandover() bool {
 }
 
 func (s *supervisor) startIn(slot int, draining bool) bool {
+	// Read before starting: the process is recorded as soon as it runs.
+	digest, err := s.env.digest()
+	if err != nil {
+		digest = ""
+	}
 	proc, err := s.env.start(slot)
 	if err != nil {
 		s.fail(fmt.Errorf("start the executor in slot %d: %w", slot, err))
 		return true
-	}
-	digest, err := s.env.digest()
-	if err != nil {
-		digest = ""
 	}
 	rec := workerRecord{
 		Pid:           proc.Pid(),
@@ -352,6 +383,7 @@ func (s *supervisor) startIn(slot int, draining bool) bool {
 	}
 	s.watch(slot, proc, rec)
 	s.lastErr = ""
+	s.save()
 	log.Printf("started the executor in slot %d (pid %d)", slot, rec.Pid)
 	return true
 }

@@ -240,6 +240,11 @@ func run(ctx context.Context, ready func()) error {
 			}
 			peer := otherSlot(cfg.Slot)
 			h.SetPeerSessions(func(id string) bool { return !draining.Load() && peerHolds(registration, peer, id) })
+			// This executor owns the slot now (its store lock): recorded so a
+			// supervisor that stopped before recording it still finds it.
+			if err := writeWorkerIdentity(registration, cfg.Slot, workerIdentity{Pid: os.Getpid(), Created: selfCreated()}); err != nil {
+				log.Printf("WARNING: cannot record this executor for the supervisor: %v", err)
+			}
 		}
 		var exitWhenDrained sync.Once
 		drainSessions = func() []string {
@@ -304,20 +309,26 @@ func run(ctx context.Context, ready func()) error {
 			if err != nil {
 				return fmt.Errorf("state directory: %w", err)
 			}
+			// Called again while draining for the sessions still held: the
+			// rest happens once.
+			var startDrain sync.Once
 			go watchDrainMarker(ctx, drainMarker(registration, cfg.Slot), func() []string {
 				draining.Store(true)
 				var held []string
 				if drainSessions != nil {
 					held = drainSessions()
-				} else {
-					// Nothing to serve to the end: give the successor the device now.
-					log.Printf("draining: this executor holds no sessions")
-					go func() {
-						time.Sleep(reexecReplyDelay)
-						endRun()
-					}()
 				}
-				client.Drain()
+				startDrain.Do(func() {
+					if drainSessions == nil {
+						// Nothing to serve to the end: give the successor the device now.
+						log.Printf("draining: this executor holds no sessions")
+						go func() {
+							time.Sleep(reexecReplyDelay)
+							endRun()
+						}()
+					}
+					client.Drain()
+				})
 				return held
 			})
 		}

@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -110,6 +112,40 @@ func peerHolds(registration string, slot int, id string) bool {
 	return false
 }
 
+// workerIdentityFile is where the executor in a slot records its own pid and
+// creation time once it owns the slot's records: a supervisor that stopped
+// after starting it but before recording it finds it there (see load).
+func workerIdentityFile(registration string, slot int) string {
+	return filepath.Join(registration, fmt.Sprintf("worker-%d.json", slot))
+}
+
+type workerIdentity struct {
+	Pid     int   `json:"pid"`
+	Created int64 `json:"created"`
+}
+
+func writeWorkerIdentity(registration string, slot int, id workerIdentity) error {
+	data, err := json.Marshal(id)
+	if err != nil {
+		return err
+	}
+	path := workerIdentityFile(registration, slot)
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func readWorkerIdentity(registration string, slot int) (workerIdentity, bool) {
+	var id workerIdentity
+	data, err := os.ReadFile(workerIdentityFile(registration, slot))
+	if err != nil || json.Unmarshal(data, &id) != nil || id.Pid <= 0 {
+		return workerIdentity{}, false
+	}
+	return id, true
+}
+
 // slotHolds reports whether the executor in a slot has a record of a session:
 // its records are directories named by session id.
 func slotHolds(sessionsDir, id string) bool {
@@ -137,18 +173,28 @@ func slotHasRecords(sessionsDir string) bool {
 
 // watchDrainMarker drains this executor (drain, which returns the sessions it
 // holds) once its slot's marker asks for it, then confirms in the marker; a
-// marker present at start is acted on at once.
+// marker present at start is acted on at once. While it drains, the list is
+// kept current: a session released or expired since must read as gone to the
+// successor, not as still held here.
 func watchDrainMarker(ctx context.Context, marker string, drain func() []string) {
 	ticker := time.NewTicker(drainPollInterval)
 	defer ticker.Stop()
+	var published []string
+	confirmed := false
 	for {
-		if readDrainMarker(marker) != "" {
-			log.Printf("asked to drain by the supervisor")
-			held := drain()
-			if err := writeDrainMarker(marker, drainConfirmed, held...); err != nil {
-				log.Printf("WARNING: cannot confirm draining: %v", err)
+		if confirmed || readDrainMarker(marker) != "" {
+			if !confirmed {
+				log.Printf("asked to drain by the supervisor")
 			}
-			return
+			held := drain()
+			if !confirmed || !slices.Equal(held, published) {
+				if err := writeDrainMarker(marker, drainConfirmed, held...); err != nil {
+					log.Printf("WARNING: cannot record the sessions held while draining: %v", err)
+				} else {
+					published = held
+				}
+			}
+			confirmed = true
 		}
 		select {
 		case <-ctx.Done():
