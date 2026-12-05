@@ -125,10 +125,13 @@ export function useNarratorRounds(
 	const hasMore = combined ? combined.hasMore : (query.data?.hasMore ?? false);
 	const oldestSeq = combined ? combined.rounds[0]?.seq : query.data?.rounds[0]?.seq;
 	const loadingOlder = older?.loading === true;
+	// 每次变更（加载 / 重取）递增；晚到的旧请求按代号丢弃。
+	const olderGenerationRef = React.useRef(0);
 	const loadOlder = React.useCallback(() => {
 		if (!narratorId || !enabledFlag || !hasMore || loadingOlder) return;
 		if (typeof oldestSeq !== "number") return;
 		const id = narratorId;
+		const generation = ++olderGenerationRef.current;
 		setOlderState((current) => ({
 			narratorId: id,
 			pages: current.narratorId === id ? current.pages : [],
@@ -136,6 +139,7 @@ export function useNarratorRounds(
 		}));
 		narratorRoundsApi.rounds(id, { beforeSeq: oldestSeq, limit: ROUNDS_PAGE_SIZE }).then(
 			(page) => {
+				if (generation !== olderGenerationRef.current) return;
 				setOlderState((current) =>
 					current.narratorId === id
 						? { narratorId: id, pages: [page, ...current.pages], loading: false }
@@ -143,6 +147,7 @@ export function useNarratorRounds(
 				);
 			},
 			() => {
+				if (generation !== olderGenerationRef.current) return;
 				// 取不到就停在已有的轮上；下次滚到顶再试。
 				setOlderState((current) =>
 					current.narratorId === id ? { ...current, loading: false } : current,
@@ -150,6 +155,52 @@ export function useNarratorRounds(
 			},
 		);
 	}, [narratorId, enabledFlag, hasMore, loadingOlder, oldestSeq]);
+
+	// 最新一页重取了（新一轮挤动页边界 / 回滚删了轮）→ 已累积的更早页可能缺一轮或多出
+	// 已删的轮。从新的最新页边界往前重取同样多的轮，整体替换；取好之前先沿用旧页。
+	const newestUpdatedAt = query.dataUpdatedAt;
+	const lastNewestUpdatedAtRef = React.useRef(newestUpdatedAt);
+	React.useEffect(() => {
+		if (lastNewestUpdatedAtRef.current === newestUpdatedAt) return;
+		lastNewestUpdatedAtRef.current = newestUpdatedAt;
+		const pages = olderPages;
+		const newest = query.data;
+		if (!narratorId || !pages || pages.length === 0 || !newest) return;
+		const id = narratorId;
+		const generation = ++olderGenerationRef.current;
+		const boundary = newest.rounds[0]?.seq;
+		if (!newest.hasMore || typeof boundary !== "number") {
+			setOlderState({ narratorId: id, pages: [], loading: false });
+			return;
+		}
+		const wanted = pages.reduce((sum, page) => sum + page.rounds.length, 0);
+		setOlderState((current) =>
+			current.narratorId === id ? { ...current, loading: true } : current,
+		);
+		void (async () => {
+			const refreshed: NarratorRoundsPage[] = [];
+			let beforeSeq = boundary;
+			let fetched = 0;
+			try {
+				while (fetched < wanted) {
+					const page = await narratorRoundsApi.rounds(id, { beforeSeq, limit: ROUNDS_PAGE_SIZE });
+					if (generation !== olderGenerationRef.current) return;
+					refreshed.unshift(page);
+					fetched += page.rounds.length;
+					const first = page.rounds[0]?.seq;
+					if (!page.hasMore || typeof first !== "number") break;
+					beforeSeq = first;
+				}
+			} catch {
+				if (generation !== olderGenerationRef.current) return;
+				// 重取失败：丢掉可能过期的旧页，滚到顶时再按需取。
+				setOlderState({ narratorId: id, pages: [], loading: false });
+				return;
+			}
+			if (generation !== olderGenerationRef.current) return;
+			setOlderState({ narratorId: id, pages: refreshed, loading: false });
+		})();
+	}, [newestUpdatedAt, narratorId, olderPages, query.data]);
 
 	return {
 		// 引用稳定的空值：见 EMPTY_ROUNDS 的说明。只有最新一页时直接透传查询结果。
