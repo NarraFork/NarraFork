@@ -909,12 +909,15 @@ describe("install locations, continued", () => {
 				expect(index).toBeGreaterThan(-1);
 				return index;
 			};
-			// Only when the same command line already runs: anything else re-registers.
+			// Only when the same command line already runs for the same registration
+			// (the executors' state directory): anything else re-registers.
 			expect(script).toContain(
 				mode === "system"
-					? "$upgradeInPlace = ($existingPath -eq ('\"' + $binary + '\" ' + $runArgs)) -and (Test-Path -LiteralPath $statusFile)"
-					: "$upgradeInPlace = ($existingAction.Execute -eq $binary) -and ($existingAction.Arguments -eq $runArgs) -and (Test-Path -LiteralPath $statusFile)",
+					? "$upgradeInPlace = ($existingPath -eq ('\"' + $binary + '\" ' + $runArgs)) -and (Test-Path -LiteralPath $statusFile) -and (Test-NfSameRegistration)"
+					: "$upgradeInPlace = ($existingAction.Execute -eq $binary) -and ($existingAction.Arguments -eq $runArgs) -and (Test-Path -LiteralPath $statusFile) -and (Test-NfSameRegistration)",
 			);
+			// Decided against the previous install's config, before this one writes its own.
+			expect(at("$upgradeInPlace = (")).toBeLessThan(at("WriteAllText($configFile"));
 			// The running program is renamed aside, the new one takes its path, and
 			// nothing is stopped for it.
 			const inPlace = script.slice(
@@ -946,6 +949,30 @@ describe("install locations, continued", () => {
 			// Programs put aside by an earlier upgrade are removed when no longer running.
 			expect(script).toContain("-Filter ($binaryStem + '.*.old.exe')");
 		}
+	});
+
+	test("windows upgrades in place only for the same server, device and state directory", () => {
+		// A reinstall against another URL (a second hostname for the same server)
+		// changes the executors' state directory, which the running supervisor
+		// would not follow: that one restarts.
+		const script = buildExecutorInstallScript(
+			input({
+				platform: "windows-amd64",
+				deviceWsUrl: "wss://other.example.com/ws/device",
+				deviceSlug: "build-server",
+			}),
+		).script;
+		const start = script.indexOf("function Test-NfSameRegistration {");
+		expect(start).toBeGreaterThan(-1);
+		const check = script.slice(start, script.indexOf("\n}\n", start));
+		expect(check).toContain(
+			"$previous = [System.IO.File]::ReadAllText($configFile) | ConvertFrom-Json",
+		);
+		expect(check).toContain("($previous.serverUrl -eq 'wss://other.example.com/ws/device')");
+		expect(check).toContain("($previous.deviceRef -eq 'build-server')");
+		expect(check).toContain("-not $previous.listenAddr -and -not $previous.stateDir");
+		// An unreadable previous config is not the same registration.
+		expect(check).toContain("} catch {\n    return $false");
 	});
 
 	test("windows direct-mode installs run the executor itself", () => {

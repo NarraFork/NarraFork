@@ -1477,7 +1477,8 @@ function windowsTokenAcquisition(input: ResolvedInput): string[] {
  * running executor drains while the new one takes new work. Defines what the
  * download step and {@link windowsSupervisedUpgrade} use.
  */
-function windowsSuperviseSetup(): string[] {
+function windowsSuperviseSetup(input: ResolvedInput): string[] {
+	const q = powershellSingleQuote;
 	return [
 		"$statusFile = Join-Path $configDir 'supervisor.json'",
 		"$upgradeRequest = Join-Path $configDir 'upgrade-request'",
@@ -1491,6 +1492,18 @@ function windowsSuperviseSetup(): string[] {
 		"  } catch {",
 		"    return $false",
 		"  }",
+		"}",
+		// The executors' state directory is named after the server URL, device and
+		// listen address (and placed under stateDir). A running supervisor keeps the
+		// one it started with, so it is upgraded in place only while the config
+		// this install writes names the same.
+		"function Test-NfSameRegistration {",
+		"  try {",
+		"    $previous = [System.IO.File]::ReadAllText($configFile) | ConvertFrom-Json",
+		"  } catch {",
+		"    return $false",
+		"  }",
+		`  return ($previous.serverUrl -eq ${q(input.deviceWsUrl)}) -and ($previous.deviceRef -eq ${q(input.deviceSlug)}) -and -not $previous.listenAddr -and -not $previous.stateDir`,
 		"}",
 		"# Programs an earlier upgrade put aside; one still running stays until next time.",
 		"Get-ChildItem -LiteralPath $installDir -Filter ($binaryStem + '.*.old.exe') -ErrorAction SilentlyContinue |",
@@ -1599,7 +1612,7 @@ function buildWindowsScript(input: ResolvedInput): string {
 		"",
 		"New-Item -ItemType Directory -Force -Path $installDir | Out-Null",
 		"New-Item -ItemType Directory -Force -Path $configDir | Out-Null",
-		...(reverse ? windowsSuperviseSetup() : []),
+		...(reverse ? windowsSuperviseSetup(input) : []),
 		...(input.caCertPem
 			? [
 					...WINDOWS_CA_CURL_SETUP,
@@ -1641,7 +1654,7 @@ function buildWindowsScript(input: ResolvedInput): string {
 						? [
 								"  if ($useSupervise -and $existing -and $existing.Status -eq 'Running' -and -not $staleTask) {",
 								`    $existingPath = (Get-CimInstance Win32_Service -Filter "Name='${serviceName}'").PathName`,
-								"    $upgradeInPlace = ($existingPath -eq ('\"' + $binary + '\" ' + $runArgs)) -and (Test-Path -LiteralPath $statusFile)",
+								"    $upgradeInPlace = ($existingPath -eq ('\"' + $binary + '\" ' + $runArgs)) -and (Test-Path -LiteralPath $statusFile) -and (Test-NfSameRegistration)",
 								"  }",
 							]
 						: []),
@@ -1652,7 +1665,7 @@ function buildWindowsScript(input: ResolvedInput): string {
 						? [
 								"  if ($useSupervise -and $existingTask -and $existingTask.State -eq 'Running') {",
 								"    $existingAction = @($existingTask.Actions)[0]",
-								"    $upgradeInPlace = ($existingAction.Execute -eq $binary) -and ($existingAction.Arguments -eq $runArgs) -and (Test-Path -LiteralPath $statusFile)",
+								"    $upgradeInPlace = ($existingAction.Execute -eq $binary) -and ($existingAction.Arguments -eq $runArgs) -and (Test-Path -LiteralPath $statusFile) -and (Test-NfSameRegistration)",
 								"  }",
 							]
 						: []),
