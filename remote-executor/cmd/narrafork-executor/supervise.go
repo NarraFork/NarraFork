@@ -177,6 +177,14 @@ func (s *supervisor) load() {
 		}
 		s.pending = status.PendingUpgrade
 	}
+	// The executor in use was asked to drain and its successor not started yet
+	// (the supervisor stopped in between): carry the handover on. It takes no
+	// new sessions any more, so it must not stay the current one.
+	if readDrainMarker(drainMarker(s.registration, s.current)) != "" {
+		log.Printf("resuming the handover from slot %d", s.current)
+		_ = os.Remove(s.requestPath)
+		s.handover = &handover{from: s.current, deadline: s.env.now().Add(drainConfirmTimeout)}
+	}
 	s.save()
 }
 
@@ -279,7 +287,6 @@ func (s *supervisor) checkUpgrade() bool {
 		}
 		return false
 	}
-	_ = os.Remove(s.requestPath)
 	s.pending = false
 	from := s.current
 	log.Printf("upgrade requested: the executor in slot %d drains, a new one starts in slot %d", from, other)
@@ -287,14 +294,18 @@ func (s *supervisor) checkUpgrade() bool {
 	if s.workers[from] == nil {
 		// Nothing runs there: the new executor starts at once, and records
 		// left in the old slot are served as above.
+		_ = os.Remove(s.requestPath)
 		s.current = other
 		s.revivals = 0
 		return s.startIn(other, false) || true
 	}
+	// The marker is the durable record of the handover: written before the
+	// request is consumed, so a supervisor restarted in between resumes it (load).
 	if err := writeDrainMarker(drainMarker(s.registration, from), drainRequested); err != nil {
 		s.fail(fmt.Errorf("drain marker: %w", err))
 		return true
 	}
+	_ = os.Remove(s.requestPath)
 	s.handover = &handover{from: from, deadline: s.env.now().Add(drainConfirmTimeout)}
 	return true
 }
@@ -423,6 +434,11 @@ func runSupervise(ctx context.Context, ready func(), args []string) error {
 	}
 	if cfg.ListenAddr != "" {
 		return fmt.Errorf("supervise: executors under supervise connect out; --listen is not supported")
+	}
+	// Each executor it starts (and starts again) reads the key itself; stdin
+	// can be read only once.
+	if cfg.TokenStdin || cfg.TokenFile == "-" {
+		return fmt.Errorf("supervise: give the key with --token-file <path>, not on stdin")
 	}
 	configPath := configFlag(workerArgs)
 	if configPath == "" {

@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -365,5 +367,95 @@ func TestSlotRecordsAndMarkers(t *testing.T) {
 	}
 	if err := writeDrainMarker(marker, drainConfirmed); err != nil || readDrainMarker(marker) != drainConfirmed {
 		t.Fatal("confirm")
+	}
+}
+
+// A supervisor that stops between asking the executor in use to drain and
+// starting its successor carries the handover on when it is started again:
+// that executor takes no new sessions, so it must not stay the current one.
+func TestSupervisorResumesAHandoverAfterARestart(t *testing.T) {
+	w := newSupervisorWorld(t)
+	w.start()
+	w.requestUpgrade()
+	w.sup.step()
+	w.confirmDrain(0)
+	w.sup = w.newSupervisor()
+	w.start()
+	if len(w.started) != 2 || w.started[1] != 1 || w.status().Current != 1 {
+		t.Fatalf("started %v status %+v", w.started, w.status())
+	}
+
+	// Stopped after writing the marker, before consuming the request: the
+	// request is not carried out a second time.
+	w = newSupervisorWorld(t)
+	w.start()
+	if err := writeDrainMarker(drainMarker(w.registration, 0), drainRequested); err != nil {
+		t.Fatal(err)
+	}
+	w.requestUpgrade()
+	w.sup = w.newSupervisor()
+	w.start()
+	if _, err := os.Stat(filepath.Join(w.configDir, upgradeRequestName)); !os.IsNotExist(err) {
+		t.Fatal("the resumed handover consumes the request")
+	}
+	w.confirmDrain(0)
+	w.sup.step()
+	w.sup.step()
+	if len(w.started) != 2 || w.status().Current != 1 || w.marker(1) != "" {
+		t.Fatalf("started %v status %+v", w.started, w.status())
+	}
+}
+
+// The successor recognises every session its predecessor serves: those it
+// named when confirming (also ones it could not record) and recorded ones.
+func TestPeerHoldsNamedAndRecordedSessions(t *testing.T) {
+	registration := t.TempDir()
+	if peerHolds(registration, 0, "a") {
+		t.Fatal("nothing is held")
+	}
+	if err := writeDrainMarker(drainMarker(registration, 0), drainConfirmed, "a", "b"); err != nil {
+		t.Fatal(err)
+	}
+	if state, held := readDrainMarkerHeld(drainMarker(registration, 0)); state != drainConfirmed || len(held) != 2 {
+		t.Fatalf("state %q held %v", state, held)
+	}
+	if !peerHolds(registration, 0, "a") || !peerHolds(registration, 0, "b") || peerHolds(registration, 0, "c") {
+		t.Fatal("the named sessions are held")
+	}
+	if err := os.MkdirAll(filepath.Join(slotSessionsDir(registration, 0), "c"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if !peerHolds(registration, 0, "c") {
+		t.Fatal("a recorded session is held")
+	}
+	if err := writeDrainMarker(drainMarker(registration, 1), drainRequested); err != nil {
+		t.Fatal(err)
+	}
+	if _, held := readDrainMarkerHeld(drainMarker(registration, 1)); held != nil {
+		t.Fatal("a request names no sessions")
+	}
+}
+
+// Each executor reads the key itself, and stdin can be read only once.
+func TestSuperviseRefusesAKeyOnStdin(t *testing.T) {
+	dir := t.TempDir()
+	configFile := filepath.Join(dir, "executor.json")
+	if err := os.WriteFile(configFile, []byte(`{"serverUrl":"wss://example.test/ws/device","deviceRef":"d"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, wr, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wr.WriteString("rdev_test"); err != nil {
+		t.Fatal(err)
+	}
+	wr.Close()
+	orig := os.Stdin
+	os.Stdin = r
+	t.Cleanup(func() { os.Stdin = orig })
+	err = runSupervise(context.Background(), nil, []string{"--program", filepath.Join(dir, "x"), "--config", configFile, "--token-stdin"})
+	if err == nil || !strings.Contains(err.Error(), "--token-file") {
+		t.Fatalf("err %v", err)
 	}
 }

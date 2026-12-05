@@ -23,7 +23,10 @@ for the store lock or restore each other's sessions:
 
 The drain marker is how `supervise` asks a slot's executor to drain, and how
 that executor confirms it: the supervisor writes "requested", the executor
-answers by writing "draining" once it no longer takes new sessions. An executor
+answers by writing "draining" once it no longer takes new sessions, followed
+by the ids of the sessions it holds (one per line). Those include sessions
+whose records could not be written, so the successor recognises every session
+its predecessor serves (see peerHolds). An executor
 started while its slot's marker exists drains at once (one restarted to serve
 the records a predecessor left). The supervisor removes the marker before it
 starts a new executor in that slot.
@@ -54,25 +57,57 @@ func otherSlot(slot int) int { return 1 - slot }
 
 // readDrainMarker reports the marker's state: "" when there is none.
 func readDrainMarker(path string) string {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-	if state := strings.TrimSpace(string(data)); state == drainConfirmed {
-		return drainConfirmed
-	}
-	return drainRequested
+	state, _ := readDrainMarkerHeld(path)
+	return state
 }
 
-func writeDrainMarker(path, state string) error {
+// readDrainMarkerHeld also returns the session ids a confirming executor held.
+func readDrainMarkerHeld(path string) (state string, held []string) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", nil
+	}
+	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
+	if strings.TrimSpace(lines[0]) != drainConfirmed {
+		return drainRequested, nil
+	}
+	for _, line := range lines[1:] {
+		if id := strings.TrimSpace(line); id != "" {
+			held = append(held, id)
+		}
+	}
+	return drainConfirmed, held
+}
+
+func writeDrainMarker(path, state string, held ...string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
+	content := state + "\n"
+	for _, id := range held {
+		content += id + "\n"
+	}
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(state+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// peerHolds reports whether the executor in slot (a draining predecessor)
+// holds a session: one it named when it confirmed draining, or one with a
+// record in its slot (a predecessor started again to serve its records).
+func peerHolds(registration string, slot int, id string) bool {
+	if slotHolds(slotSessionsDir(registration, slot), id) {
+		return true
+	}
+	_, held := readDrainMarkerHeld(drainMarker(registration, slot))
+	for _, h := range held {
+		if h == id {
+			return true
+		}
+	}
+	return false
 }
 
 // slotHolds reports whether the executor in a slot has a record of a session:
@@ -100,16 +135,17 @@ func slotHasRecords(sessionsDir string) bool {
 	return false
 }
 
-// watchDrainMarker drains this executor (drain) once its slot's marker asks for
-// it, then confirms in the marker; a marker present at start is acted on at once.
-func watchDrainMarker(ctx context.Context, marker string, drain func()) {
+// watchDrainMarker drains this executor (drain, which returns the sessions it
+// holds) once its slot's marker asks for it, then confirms in the marker; a
+// marker present at start is acted on at once.
+func watchDrainMarker(ctx context.Context, marker string, drain func() []string) {
 	ticker := time.NewTicker(drainPollInterval)
 	defer ticker.Stop()
 	for {
 		if readDrainMarker(marker) != "" {
 			log.Printf("asked to drain by the supervisor")
-			drain()
-			if err := writeDrainMarker(marker, drainConfirmed); err != nil {
+			held := drain()
+			if err := writeDrainMarker(marker, drainConfirmed, held...); err != nil {
 				log.Printf("WARNING: cannot confirm draining: %v", err)
 			}
 			return

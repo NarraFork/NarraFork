@@ -231,12 +231,15 @@ func run(ctx context.Context, ready func()) error {
 			}
 		}
 		h.SetSessionManager(sessions)
-		if supervised && journaled {
+		if supervised {
 			// Sessions the predecessor in the other slot still holds are answered
 			// "held by the previous executor", not "not found" (which means lost).
-			registration := filepath.Dir(stateDir)
-			peer := slotSessionsDir(registration, otherSlot(cfg.Slot))
-			h.SetPeerSessions(func(id string) bool { return !draining.Load() && slotHolds(peer, id) })
+			registration, err := registrationDir(cfg)
+			if err != nil {
+				return fmt.Errorf("state directory: %w", err)
+			}
+			peer := otherSlot(cfg.Slot)
+			h.SetPeerSessions(func(id string) bool { return !draining.Load() && peerHolds(registration, peer, id) })
 		}
 		var exitWhenDrained sync.Once
 		drainSessions = func() []string {
@@ -301,10 +304,11 @@ func run(ctx context.Context, ready func()) error {
 			if err != nil {
 				return fmt.Errorf("state directory: %w", err)
 			}
-			go watchDrainMarker(ctx, drainMarker(registration, cfg.Slot), func() {
+			go watchDrainMarker(ctx, drainMarker(registration, cfg.Slot), func() []string {
 				draining.Store(true)
+				var held []string
 				if drainSessions != nil {
-					drainSessions()
+					held = drainSessions()
 				} else {
 					// Nothing to serve to the end: give the successor the device now.
 					log.Printf("draining: this executor holds no sessions")
@@ -314,6 +318,7 @@ func run(ctx context.Context, ready func()) error {
 					}()
 				}
 				client.Drain()
+				return held
 			})
 		}
 		if err := client.Run(ctx); err != nil && ctx.Err() == nil {
