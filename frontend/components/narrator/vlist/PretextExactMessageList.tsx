@@ -4519,8 +4519,9 @@ export const PretextExactMessageList = memo(
 			);
 
 			useEffect(() => {
+				if (pretextDocument.hasNext) return;
 				onTailMetaChange?.(tailMeta as MessageListTailMeta);
-			}, [onTailMetaChange, tailMeta]);
+			}, [onTailMetaChange, pretextDocument.hasNext, tailMeta]);
 			// Surface a DEFERRED structural reload. While the reader is scrolled up we
 			// deliberately withhold the reload (so they are not yanked to the tail), which
 			// means the view is knowingly behind — reporting 0 unread there would tell them
@@ -5874,7 +5875,9 @@ export const PretextExactMessageList = memo(
 								blocks={messageBody(msg)}
 								creator={msg.creator ?? null}
 								initialText={row.initialText}
-								isLastUserMessage={row.messageId === tailMeta.lastUserMessageId}
+								isLastUserMessage={
+									!pretextDocument.hasNext && row.messageId === tailMeta.lastUserMessageId
+								}
 								onEditAndRegenerate={handlers.onEditAndRegenerate}
 								onEditAssistantMessage={handlers.onEditAssistantMessage}
 								onClose={closeEditor}
@@ -5882,7 +5885,14 @@ export const PretextExactMessageList = memo(
 						</Suspense>
 					);
 				},
-				[messagesById, rowHandlers, narratorId, tailMeta.lastUserMessageId, closeEditor],
+				[
+					messagesById,
+					rowHandlers,
+					narratorId,
+					pretextDocument.hasNext,
+					tailMeta.lastUserMessageId,
+					closeEditor,
+				],
 			);
 
 			const originalModalMessage = originalModalMessageId
