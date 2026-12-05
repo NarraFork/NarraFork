@@ -307,6 +307,8 @@ export function RoundRail({
 			const state = wheelStateRef.current;
 			// 选择器列表开着时它自己滚（原生 overflow），不劫持。
 			if (state.open) return;
+			// 修饰键滚轮留给浏览器缩放 / 正文的细节层级切换。
+			if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
 			const list = roundsRef.current;
 			if (state.maxStart <= 0 && state.hoverIndex < 0) return;
 			event.preventDefault();

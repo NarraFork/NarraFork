@@ -163,12 +163,17 @@ describe("RoundRail 压缩边界与滚轮滚动（DOM）", () => {
 		expect(initial).toBe(`${-36 * TICK_PITCH_PX}px`);
 		expect(loadOlderCalls).toBe(0);
 
-		const wheel = (deltaY: number) => {
+		const wheel = (deltaY: number, modifiers: { ctrlKey?: boolean; altKey?: boolean } = {}) => {
 			const event = Object.assign(
 				new dom.window.Event("wheel", { bubbles: true, cancelable: true }),
 				{
 					deltaY,
 					deltaMode: 0,
+					ctrlKey: false,
+					metaKey: false,
+					altKey: false,
+					shiftKey: false,
+					...modifiers,
 				},
 			);
 			act(() => {
@@ -176,6 +181,11 @@ describe("RoundRail 压缩边界与滚轮滚动（DOM）", () => {
 			});
 			return event;
 		};
+
+		// 修饰键滚轮（缩放 / 细节层级）不劫持。
+		expect(wheel(-100, { ctrlKey: true }).defaultPrevented).toBe(false);
+		expect(wheel(-100, { altKey: true }).defaultPrevented).toBe(false);
+		expect(translateOf(container)).toBe(initial);
 
 		const event = wheel(-100);
 		expect(event.defaultPrevented).toBe(true);
