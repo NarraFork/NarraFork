@@ -32,7 +32,7 @@ import {
 	sendRpc,
 } from "../../../services/device-connection-service";
 import { resolveLocalExecutorBinary } from "../binary";
-import { LOCAL_EXECUTOR_ENDPOINT_ID } from "../endpoint";
+import { LOCAL_EXECUTOR_ENDPOINT_ID, LOCAL_EXECUTOR_PREDECESSOR_ENDPOINT_ID } from "../endpoint";
 import {
 	LocalExecutorSupervisor,
 	localExecutorPaths,
@@ -447,6 +447,83 @@ test(
 		expect(
 			await sendRpc(LOCAL_EXECUTOR_ENDPOINT_ID, "session.info", { sessionId: "w-fresh" }),
 		).toMatchObject({ state: "exited", exitCode: 0 });
+	},
+	{ timeout: 180_000 },
+);
+
+/*
+The draining executor stops before its sessions are released (it crashed, or
+was killed): their recorded output is only in its slot. An executor is started
+there again, serves them, and is drained in turn.
+*/
+test(
+	"a predecessor that stopped early is started again to serve what it recorded",
+	async () => {
+		const crashPaths = localExecutorPaths(join(root, "c", "x"));
+		const program = (version: string) => () =>
+			resolveLocalExecutorBinary({ cacheDir: join(root, "cache"), version });
+		const asWindows = {
+			paths: crashPaths,
+			platform: "win32" as const,
+			hasFeature: (feature: string) =>
+				feature !== EXECUTOR_REEXEC_FEATURE &&
+				hasDeviceProtocolFeature(LOCAL_EXECUTOR_ENDPOINT_ID, feature),
+			predecessorCheckMs: 200,
+		};
+		const older = new LocalExecutorSupervisor({
+			...asWindows,
+			resolveBinary: program("0.9.9-itest-a"),
+		});
+		supervisors.push(older);
+		expect((await older.ensure()).status).toBe("ready");
+		const before = await readProcessRecord(crashPaths.processFile);
+		if (!before) throw new Error("no process record");
+		started.push(before.pid);
+		expect(await runExec("c-kept", "echo kept")).toBe(`kept${EOL}`);
+		older.stop();
+		for (let i = 0; i < 100 && isDeviceOnline(LOCAL_EXECUTOR_ENDPOINT_ID); i++) await Bun.sleep(20);
+
+		const newer = new LocalExecutorSupervisor({
+			...asWindows,
+			resolveBinary: program("0.9.9-itest-b"),
+		});
+		supervisors.push(newer);
+		expect((await newer.ensure()).status).toBe("ready");
+		expect(await newer.upgradeIfStale()).toEqual({ outcome: "succeeded" });
+		const after = await readProcessRecord(crashPaths.processFile);
+		if (!after) throw new Error("no process record");
+		started.push(after.pid);
+
+		// The old executor dies with its session unreleased.
+		process.kill(before.pid, "SIGKILL");
+		let revived = before.pid;
+		for (let i = 0; i < 300; i++) {
+			revived = (await readProcessRecord(crashPaths.processFile))?.predecessor?.pid ?? before.pid;
+			if (
+				revived !== before.pid &&
+				isDeviceOnline(LOCAL_EXECUTOR_PREDECESSOR_ENDPOINT_ID) &&
+				(await readProcessRecord(crashPaths.processFile))?.predecessor?.sessions.includes("c-kept")
+			)
+				break;
+			await Bun.sleep(100);
+		}
+		expect(revived).not.toBe(before.pid);
+		started.push(revived);
+		expect((await readProcessRecord(crashPaths.processFile))?.predecessor).toMatchObject({
+			slot: 0,
+			sessions: ["c-kept"],
+		});
+		// What it recorded is served again, through the local endpoint.
+		expect((await attachAll("c-kept")).text).toBe(`kept${EOL}`);
+
+		await sendRpc(LOCAL_EXECUTOR_ENDPOINT_ID, "session.release", { sessionId: "c-kept" });
+		for (let i = 0; i < 200 && processAlive(revived); i++) await Bun.sleep(50);
+		expect(processAlive(revived)).toBe(false);
+		for (let i = 0; i < 200; i++) {
+			if (!(await readProcessRecord(crashPaths.processFile))?.predecessor) break;
+			await Bun.sleep(50);
+		}
+		expect((await readProcessRecord(crashPaths.processFile))?.predecessor).toBeUndefined();
 	},
 	{ timeout: 180_000 },
 );

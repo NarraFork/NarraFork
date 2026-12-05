@@ -46,6 +46,7 @@ import {
 	lstat,
 	mkdir,
 	open,
+	readdir,
 	readFile,
 	rename,
 	rm,
@@ -135,6 +136,14 @@ const UPGRADE_EXEC_WAIT_MS = 5_000;
 const OFFLINE_GRACE_MS = 3_000;
 /** While the draining predecessor is unreachable: how often to see whether it exited. */
 const PREDECESSOR_CHECK_MS = 5_000;
+/**
+ * How long a restarted NarraFork waits for the predecessor to say what it holds
+ * before it connects to the executor in use (whose sessions would otherwise be
+ * asked for the predecessor's, and reported lost).
+ */
+const PREDECESSOR_CONNECT_WAIT_MS = 5_000;
+/** How often a predecessor that exited leaving session records is started again to serve them. */
+const MAX_PREDECESSOR_REVIVALS = 3;
 
 export type LocalExecutorStatus =
 	| { status: "ready"; endpointId: string; started: boolean }
@@ -217,6 +226,14 @@ export interface SupervisorDeps {
 	stopProcess?: (pid: number) => void;
 	/** While the predecessor is unreachable, how often to see whether it exited. */
 	predecessorCheckMs?: number;
+	/** An RPC to the predecessor (executor.drain, to learn what it still holds). */
+	predecessorRpc?: (method: "executor.drain", params: Record<string, unknown>) => Promise<unknown>;
+	/** Resolves true once the predecessor is connected, false after `timeoutMs`. */
+	waitPredecessorOnline?: (timeoutMs: number) => Promise<boolean>;
+	/** Whether a state directory still holds session records. */
+	hasSessionRecords?: (stateDir: string) => Promise<boolean>;
+	/** Replaces process.json, throwing when it cannot. */
+	writeRecord?: (path: string, record: ProcessRecord) => Promise<void>;
 	isOnline?: () => boolean;
 	/** Resolves true once the endpoint is online, false after `timeoutMs`. */
 	waitOnline?: (timeoutMs: number) => Promise<boolean>;
@@ -349,6 +366,14 @@ export async function readListenRecord(path: string): Promise<ListenRecord | nul
 	}
 }
 
+/** The session ids an executor.drain reply lists. */
+function drainedSessions(result: unknown): string[] {
+	const sessions = (result as { sessions?: unknown } | undefined)?.sessions;
+	return Array.isArray(sessions)
+		? sessions.filter((id): id is string => typeof id === "string")
+		: [];
+}
+
 /** The connection went away (the call may or may not have been carried out). */
 function isConnectionLoss(error: unknown): boolean {
 	const name = error instanceof Error ? error.name : "";
@@ -452,12 +477,16 @@ async function spawnDetachedOnWindows(
 	return { pid, hasExited: () => !processAlive(pid) };
 }
 
-function waitForStatus(wanted: "online" | "offline", timeoutMs: number): Promise<boolean> {
-	const reached = () => isDeviceOnline(LOCAL_EXECUTOR_ENDPOINT_ID) === (wanted === "online");
+function waitForStatus(
+	wanted: "online" | "offline",
+	timeoutMs: number,
+	endpointId = LOCAL_EXECUTOR_ENDPOINT_ID,
+): Promise<boolean> {
+	const reached = () => isDeviceOnline(endpointId) === (wanted === "online");
 	if (reached()) return Promise.resolve(true);
 	return new Promise((resolve) => {
 		const onStatus = (event: { deviceId: string; status: string }) => {
-			if (event.deviceId === LOCAL_EXECUTOR_ENDPOINT_ID && event.status === wanted) finish(true);
+			if (event.deviceId === endpointId && event.status === wanted) finish(true);
 		};
 		const timer = setTimeout(() => finish(reached()), timeoutMs);
 		const finish = (result: boolean) => {
@@ -483,14 +512,45 @@ async function sha256File(path: string): Promise<string> {
  * to a running executor, so an interrupted write must leave the previous one.
  */
 export async function writeProcessRecord(path: string, record: ProcessRecord): Promise<void> {
+	try {
+		await replaceProcessRecord(path, record);
+	} catch (error) {
+		logger.warn("Could not record the local executor process", { error: String(error) });
+	}
+}
+
+/** As {@link writeProcessRecord}, but a failed write is thrown, not logged. */
+export async function replaceProcessRecord(path: string, record: ProcessRecord): Promise<void> {
 	const temporary = `${path}.${process.pid}.tmp`;
 	try {
 		await writeFile(temporary, `${JSON.stringify(record)}\n`, { mode: 0o600 });
 		await rename(temporary, path);
 	} catch (error) {
 		await rm(temporary, { force: true }).catch(() => {});
-		logger.warn("Could not record the local executor process", { error: String(error) });
+		throw error;
 	}
+}
+
+/**
+ * Whether an executor's state directory still holds session records
+ * (`<registration>/sessions/<id>/`): a drained executor deletes each as it is
+ * released or expires, so an exited one that left some did not finish.
+ */
+export async function hasSessionRecords(stateDir: string): Promise<boolean> {
+	let registrations: string[];
+	try {
+		registrations = await readdir(stateDir);
+	} catch {
+		return false;
+	}
+	for (const registration of registrations.slice(0, 64)) {
+		try {
+			if ((await readdir(join(stateDir, registration, "sessions"))).length > 0) return true;
+		} catch {
+			// not a registration directory, or no sessions directory
+		}
+	}
+	return false;
 }
 
 async function trimLog(path: string): Promise<void> {
@@ -527,6 +587,8 @@ export class LocalExecutorSupervisor {
 	private recordLoaded = false;
 	private predecessor: PredecessorRecord | undefined;
 	private predecessorTimer: ReturnType<typeof setTimeout> | undefined;
+	/** Times the current predecessor was started again after stopping early. */
+	private predecessorRevivals = 0;
 
 	constructor(deps: SupervisorDeps = {}) {
 		this.paths = deps.paths ?? localExecutorPaths();
@@ -563,6 +625,15 @@ export class LocalExecutorSupervisor {
 			processAlive: deps.processAlive ?? processAlive,
 			stopProcess: deps.stopProcess ?? ((pid) => process.kill(pid)),
 			predecessorCheckMs: deps.predecessorCheckMs ?? PREDECESSOR_CHECK_MS,
+			predecessorRpc:
+				deps.predecessorRpc ??
+				((method, params) =>
+					sendRpc(LOCAL_EXECUTOR_PREDECESSOR_ENDPOINT_ID, method, params, { timeoutMs: 60_000 })),
+			waitPredecessorOnline:
+				deps.waitPredecessorOnline ??
+				((timeoutMs) => waitForStatus("online", timeoutMs, LOCAL_EXECUTOR_PREDECESSOR_ENDPOINT_ID)),
+			hasSessionRecords: deps.hasSessionRecords ?? hasSessionRecords,
+			writeRecord: deps.writeRecord ?? replaceProcessRecord,
 			isOnline: deps.isOnline ?? (() => isDeviceOnline(LOCAL_EXECUTOR_ENDPOINT_ID)),
 			waitOnline: deps.waitOnline ?? defaultWaitOnline,
 			waitOffline: deps.waitOffline ?? defaultWaitOffline,
@@ -861,9 +932,10 @@ export class LocalExecutorSupervisor {
 	}
 
 	/**
-	 * Windows: start the new program in the other slot, then tell the running
-	 * executor to drain. Calls about the sessions it still holds go on reaching
-	 * it; everything else, new sessions included, goes to the new one.
+	 * Windows: start the new program in the other slot, record it (and the
+	 * running executor as its predecessor), then tell the running executor to
+	 * drain. Calls about the sessions it still holds go on reaching it;
+	 * everything else, new sessions included, goes to the new one.
 	 */
 	private async succeed(
 		binary: Extract<LocalExecutorBinary, { status: "ready" }>,
@@ -879,44 +951,51 @@ export class LocalExecutorSupervisor {
 		const from = this.slot;
 		const to: ExecutorSlot = from === 0 ? 1 : 0;
 		const next = localExecutorSlotPaths(this.paths, to);
-		if ((await this.deps.probeSocket(this.listenTargetOf(next))) === "answers")
-			return { outcome: "failed", reason: `an executor still listens at ${next.listenFile}` };
 		const previous = await readListenRecord(this.current.listenFile);
-		const now = this.deps.now();
-		let child: SpawnedExecutor;
+		// Without its pid the old executor could not be followed once drained.
+		if (!previous)
+			return { outcome: "failed", reason: `${this.current.listenFile} names no executor` };
+		const orphan = await this.stopOrphanIn(next);
+		if (orphan) return { outcome: "failed", reason: orphan };
+		const startedAt = new Date(this.deps.now()).toISOString();
+		const child = await this.startListening(next, binary.path);
+		if (typeof child === "string") return { outcome: "failed", reason: child };
+		const before = await readProcessRecord(this.paths.processFile);
+		const predecessor: PredecessorRecord = {
+			pid: previous.pid,
+			slot: from,
+			sessions: [],
+			since: startedAt,
+		};
+		const successorRecord = (sessions: string[]): ProcessRecord => ({
+			pid: child.spawned.pid,
+			digest: binary.digest,
+			source: binary.source,
+			startedAt,
+			programSha256: sha256,
+			...(to === 1 ? { slot: 1 as const } : {}),
+			predecessor: { ...predecessor, sessions },
+		});
+		// Recorded before anything is handed over: a NarraFork that stops after this
+		// finds both executors (and drains the old one, if that did not happen yet).
 		try {
-			// A record left by an executor that died there would be dialed instead.
-			await rm(next.listenFile, { force: true });
-			child = await this.spawnIn(next, binary.path);
+			await this.deps.writeRecord(this.paths.processFile, successorRecord([]));
 		} catch (error) {
-			return { outcome: "failed", reason: `starting the new executor: ${String(error)}` };
-		}
-		const listenDeadline = Date.now() + START_WAIT_MS;
-		while (!child.hasExited() && Date.now() < listenDeadline) {
-			if ((await this.deps.probeSocket(this.listenTargetOf(next))) === "answers") break;
-			await Bun.sleep(25);
-		}
-		const url = child.hasExited() ? null : await this.deps.resolveUrl(next);
-		if (!url) {
-			this.stopUnused(child);
-			return {
-				outcome: "failed",
-				reason: `the new executor did not start listening; see ${next.log}`,
-			};
+			this.stopUnused(child.spawned);
+			return { outcome: "failed", reason: `recording the new executor: ${String(error)}` };
 		}
 		this.execInProgress = true;
 		try {
 			let held: string[];
 			try {
-				const result = (await this.deps.rpc("executor.drain", {})) as { sessions?: unknown };
-				held = Array.isArray(result?.sessions)
-					? result.sessions.filter((id): id is string => typeof id === "string")
-					: [];
+				held = drainedSessions(await this.deps.rpc("executor.drain", {}));
 			} catch (error) {
 				// An executor that holds nothing exits as soon as it has drained, and the
-				// reply may not make it out first; any other failure leaves it as it was.
+				// reply may not make it out first (whatever it holds is asked again once
+				// it is reached as the predecessor); any other failure leaves it as it was.
 				if (!isConnectionLoss(error)) {
-					this.stopUnused(child);
+					this.stopUnused(child.spawned);
+					if (before) await writeProcessRecord(this.paths.processFile, before);
 					return {
 						outcome: "declined",
 						reason: error instanceof Error ? error.message : String(error),
@@ -924,43 +1003,23 @@ export class LocalExecutorSupervisor {
 				}
 				held = [];
 			}
-			if (held.length > 0 && !previous)
-				logger.warn("The previous local executor named no pid; its sessions cannot be followed", {
-					heldSessions: held.length,
-				});
 			this.slot = to;
-			this.predecessor =
-				held.length > 0 && previous
-					? {
-							pid: previous.pid,
-							slot: from,
-							sessions: held,
-							since: new Date(now).toISOString(),
-						}
-					: undefined;
-			await writeProcessRecord(this.paths.processFile, {
-				pid: child.pid,
-				digest: binary.digest,
-				source: binary.source,
-				startedAt: new Date(now).toISOString(),
-				programSha256: sha256,
-				...this.slotFields(),
-			});
+			this.predecessor = { ...predecessor, sessions: held };
+			this.predecessorRevivals = 0;
+			await writeProcessRecord(this.paths.processFile, successorRecord(held));
 			// Routed before the switch: a call retried after it must not reach the new
 			// executor, which would report the session unknown, and so lost.
-			if (this.predecessor) {
-				this.deps.routePredecessorSessions(this.predecessor.sessions);
-				this.deps.dialPredecessor(dial);
-			}
+			this.deps.routePredecessorSessions(held);
+			this.deps.dialPredecessor(dial);
 			this.deps.stopDial();
 			await this.deps.waitOffline(UPGRADE_EXEC_WAIT_MS);
-			this.dial = { url, credential: dial.credential };
-			this.deps.startDial(url, dial.credential);
+			this.dial = { url: child.url, credential: dial.credential };
+			this.deps.startDial(child.url, dial.credential);
 			if (!(await this.deps.waitOnline(START_WAIT_MS)))
 				return { outcome: "failed", reason: `the new executor did not answer; see ${next.log}` };
 			logger.info("Local executor succeeded by a new one", {
-				pid: child.pid,
-				predecessorPid: previous?.pid,
+				pid: child.spawned.pid,
+				predecessorPid: previous.pid,
 				heldSessions: held.length,
 			});
 			return { outcome: "succeeded" };
@@ -968,6 +1027,54 @@ export class LocalExecutorSupervisor {
 			this.execInProgress = false;
 			if (this.wanted && !this.deps.isOnline()) this.scheduleOfflineCheck();
 		}
+	}
+
+	/** Start an executor at `paths` and wait until it listens: it, or why not. */
+	private async startListening(
+		paths: LocalExecutorPaths,
+		program: string,
+	): Promise<{ spawned: SpawnedExecutor; url: string } | string> {
+		let spawned: SpawnedExecutor;
+		try {
+			// A record left by an executor that died there would be dialed instead.
+			await rm(paths.listenFile, { force: true });
+			spawned = await this.spawnIn(paths, program);
+		} catch (error) {
+			return `starting an executor: ${String(error)}`;
+		}
+		const listenDeadline = Date.now() + START_WAIT_MS;
+		while (!spawned.hasExited() && Date.now() < listenDeadline) {
+			if ((await this.deps.probeSocket(this.listenTargetOf(paths))) === "answers") break;
+			await Bun.sleep(25);
+		}
+		const url = spawned.hasExited() ? null : await this.deps.resolveUrl(paths);
+		if (!url) {
+			this.stopUnused(spawned);
+			return `the executor did not start listening; see ${paths.log}`;
+		}
+		return { spawned, url };
+	}
+
+	/**
+	 * An executor in the slot a succession is about to use, which process.json
+	 * does not name: one started by a succession that stopped before recording
+	 * it, so never given work. Stopped; an error when it cannot be.
+	 */
+	private async stopOrphanIn(paths: LocalExecutorPaths): Promise<string | null> {
+		if ((await this.deps.probeSocket(this.listenTargetOf(paths))) !== "answers") return null;
+		const orphan = await readListenRecord(paths.listenFile);
+		if (!orphan) return `something unknown listens at ${this.listenTargetOf(paths)}`;
+		logger.warn("Stopping an executor no record names", { pid: orphan.pid });
+		try {
+			this.deps.stopProcess(orphan.pid);
+		} catch (error) {
+			return `stopping the unrecorded executor ${orphan.pid}: ${String(error)}`;
+		}
+		const deadline = Date.now() + START_WAIT_MS;
+		while (this.deps.processAlive(orphan.pid) && Date.now() < deadline) await Bun.sleep(25);
+		return this.deps.processAlive(orphan.pid)
+			? `the unrecorded executor ${orphan.pid} did not stop`
+			: null;
 	}
 
 	/** End an executor started for a succession that did not happen (it holds nothing). */
@@ -981,60 +1088,151 @@ export class LocalExecutorSupervisor {
 	}
 
 	/**
-	 * After a NarraFork restart: route to the predecessor process.json names, if
-	 * it still runs (its listen file still names it), else forget it.
+	 * After a NarraFork restart: route to the predecessor process.json names
+	 * while it runs (its listen file still names it); if it is gone, see to what
+	 * it left (see {@link predecessorGone}).
 	 */
 	private async resumePredecessor(
 		predecessor: PredecessorRecord,
 		credential: LocalExecutorCredential,
 	): Promise<void> {
-		const listen = await readListenRecord(
-			localExecutorSlotPaths(this.paths, predecessor.slot).listenFile,
-		);
-		if (
-			predecessor.slot === this.slot ||
-			listen?.pid !== predecessor.pid ||
-			!this.deps.processAlive(predecessor.pid)
-		) {
+		if (predecessor.slot === this.slot) {
 			await this.forgetPredecessor();
 			return;
 		}
 		this.predecessor = predecessor;
+		this.predecessorRevivals = 0;
 		this.deps.routePredecessorSessions(predecessor.sessions);
-		this.deps.dialPredecessor({ url: `ws://${listen.address}/ws/device`, credential });
+		const listen = await readListenRecord(
+			localExecutorSlotPaths(this.paths, predecessor.slot).listenFile,
+		);
+		if (listen?.pid !== predecessor.pid || !this.deps.processAlive(predecessor.pid)) {
+			await this.predecessorGone(credential);
+			return;
+		}
+		await this.connectPredecessor(`ws://${listen.address}/ws/device`, credential);
 	}
 
-	/** The predecessor exited: its sessions are gone with it. */
+	/**
+	 * Dial the predecessor and, within a few seconds, learn what it holds: the
+	 * routes are right before anything asks the executor in use about a session.
+	 * (Later connections refresh them again, see the status watch.)
+	 */
+	private async connectPredecessor(
+		url: string,
+		credential: LocalExecutorCredential,
+	): Promise<void> {
+		this.deps.dialPredecessor({ url, credential });
+		if (await this.deps.waitPredecessorOnline(PREDECESSOR_CONNECT_WAIT_MS))
+			await this.refreshPredecessor();
+	}
+
+	/**
+	 * Once connected, ask the predecessor what it holds: executor.drain answers
+	 * that (and drains it, if a NarraFork stopped before it could). What it
+	 * reports replaces the routes: a lost reply, a restart or a revival all left
+	 * the recorded list possibly short.
+	 */
+	private async refreshPredecessor(): Promise<void> {
+		const predecessor = this.predecessor;
+		if (!predecessor) return;
+		let held: string[];
+		try {
+			held = drainedSessions(await this.deps.predecessorRpc("executor.drain", {}));
+		} catch (error) {
+			logger.warn("Could not ask the previous local executor what it holds", {
+				error: String(error),
+			});
+			return;
+		}
+		if (this.predecessor !== predecessor) return;
+		this.predecessor = { ...predecessor, sessions: held };
+		this.deps.routePredecessorSessions(held);
+		await this.rewriteRecord();
+	}
+
+	/** process.json with this side's slot and predecessor as they are now. */
+	private async rewriteRecord(): Promise<void> {
+		const record = await readProcessRecord(this.paths.processFile);
+		if (!record) return;
+		const { predecessor: _previous, slot: _slot, ...rest } = record;
+		await writeProcessRecord(this.paths.processFile, { ...rest, ...this.slotFields() });
+	}
+
+	/**
+	 * The predecessor's process is gone. A drained executor deletes each
+	 * session's record as it is released and exits once none is left; records
+	 * still there mean it stopped early (it crashed, or was killed), and its
+	 * sessions' recorded output is only in its slot. Then an executor is started
+	 * there again to serve them, and drained; otherwise the predecessor is forgotten.
+	 */
+	private async predecessorGone(credential: LocalExecutorCredential): Promise<void> {
+		const predecessor = this.predecessor;
+		if (!predecessor) return;
+		const paths = localExecutorSlotPaths(this.paths, predecessor.slot);
+		if (!(await this.deps.hasSessionRecords(paths.stateDir))) {
+			logger.info("The previous local executor has exited", { pid: predecessor.pid });
+			await this.forgetPredecessor();
+			this.upgradeInBackground();
+			return;
+		}
+		if (this.predecessorRevivals >= MAX_PREDECESSOR_REVIVALS) {
+			logger.warn("The previous local executor keeps stopping; its sessions are given up", {
+				slot: predecessor.slot,
+				sessions: predecessor.sessions.length,
+			});
+			await this.forgetPredecessor();
+			return;
+		}
+		this.predecessorRevivals += 1;
+		const binary = await this.deps.resolveBinary();
+		const started =
+			binary.status === "ready" ? await this.startListening(paths, binary.path) : binary.reason;
+		if (typeof started === "string") {
+			logger.warn("Could not restart the previous local executor", { reason: started });
+			this.checkPredecessor();
+			return;
+		}
+		if (this.predecessor !== predecessor) {
+			this.stopUnused(started.spawned);
+			return;
+		}
+		logger.info("Restarted the previous local executor to serve the sessions it left", {
+			pid: started.spawned.pid,
+			slot: predecessor.slot,
+		});
+		this.predecessor = { ...predecessor, pid: started.spawned.pid };
+		await this.rewriteRecord();
+		// Asked what it holds once connected, which also drains it.
+		await this.connectPredecessor(started.url, credential);
+	}
+
+	/** The predecessor is done: nothing is routed to it any more. */
 	private async forgetPredecessor(): Promise<void> {
 		clearTimeout(this.predecessorTimer);
 		this.predecessorTimer = undefined;
 		this.predecessor = undefined;
 		this.deps.routePredecessorSessions([]);
 		this.deps.dialPredecessor(null);
-		const record = await readProcessRecord(this.paths.processFile);
-		if (record?.predecessor) {
-			const { predecessor: _gone, ...rest } = record;
-			await writeProcessRecord(this.paths.processFile, rest);
-		}
+		await this.rewriteRecord();
 	}
 
 	/**
 	 * While the predecessor is unreachable, look every few seconds whether it has
-	 * exited (it does once its last session is released); then forget it, and
-	 * see whether the executor in use is itself out of date by now.
+	 * exited (it does once its last session is released); then see to what it left.
 	 */
 	private checkPredecessor(): void {
 		clearTimeout(this.predecessorTimer);
 		this.predecessorTimer = setTimeout(() => {
 			this.predecessorTimer = undefined;
 			const predecessor = this.predecessor;
-			if (!predecessor || !this.wanted) return;
+			const credential = this.dial?.credential;
+			if (!predecessor || !credential || !this.wanted) return;
 			if (this.deps.processAlive(predecessor.pid)) {
 				this.checkPredecessor();
 				return;
 			}
-			logger.info("The previous local executor has exited", { pid: predecessor.pid });
-			void this.forgetPredecessor().then(() => this.upgradeInBackground());
+			void this.predecessorGone(credential);
 		}, this.deps.predecessorCheckMs);
 		this.predecessorTimer.unref?.();
 	}
@@ -1048,6 +1246,7 @@ export class LocalExecutorSupervisor {
 				if (event.status === "online") {
 					clearTimeout(this.predecessorTimer);
 					this.predecessorTimer = undefined;
+					void this.refreshPredecessor();
 				} else this.checkPredecessor();
 				return;
 			}

@@ -14,6 +14,10 @@ import { executorSessionCleanups } from "../db/schema";
 import { readQuery } from "../db/worker-read";
 import { eventBus } from "../lib/event-bus";
 import { hotOnce } from "../lib/hot-safe";
+import {
+	LOCAL_EXECUTOR_ENDPOINT_ID,
+	LOCAL_EXECUTOR_PREDECESSOR_ENDPOINT_ID,
+} from "../lib/local-executor/endpoint";
 import { logger } from "../lib/logger";
 import { SESSION_DURABLE_FEATURE } from "../terminal/remote-session";
 // Namespace import, read at call time: tests spy on it.
@@ -123,6 +127,13 @@ function scheduleExecutorCleanupRetry(deviceId: string, attempt = 0): void {
 
 if (hotOnce("narrafork:executor-session-cleanup")) {
 	eventBus.on("device:status", (event) => {
+		// Stops for local sessions are recorded under the local endpoint, also those
+		// the draining predecessor holds (their calls are routed to it).
+		if (event.status === "online" && event.deviceId === LOCAL_EXECUTOR_PREDECESSOR_ENDPOINT_ID) {
+			if (deviceConnections.isDeviceOnline(LOCAL_EXECUTOR_ENDPOINT_ID))
+				reconcileWithRetry(LOCAL_EXECUTOR_ENDPOINT_ID);
+			return;
+		}
 		if (event.status === "online") reconcileWithRetry(event.deviceId);
 		// A late offline from a replaced connection must not cancel the live one's retries.
 		else if (!deviceConnections.isDeviceOnline(event.deviceId)) {

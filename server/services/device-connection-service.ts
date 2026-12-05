@@ -366,6 +366,16 @@ const localPredecessorSessions = hotSafe("narrafork:localExecutorPredecessorSess
 /** Route calls for these local sessions to the previous executor; empty: none. */
 export function setLocalExecutorPredecessorSessions(sessionIds: Iterable<string>): void {
 	localPredecessorSessions.ids = new Set(sessionIds);
+	eventBus.emit({ type: "device:session_routes", deviceId: LOCAL_EXECUTOR_ENDPOINT_ID });
+}
+
+/**
+ * The connection that serves a session of `endpointId`: the endpoint itself,
+ * or for a local session the draining predecessor still holds, the predecessor.
+ * Whether the session is reachable is whether this one is online.
+ */
+export function sessionEndpointOf(endpointId: string, sessionId: string): string {
+	return routeLocalExecutorCall(endpointId, { sessionId });
 }
 
 /**
