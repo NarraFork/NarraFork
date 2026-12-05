@@ -187,4 +187,108 @@ describe("PretextLayoutCoordinator direct long-range jump", () => {
 		// Head trim is disabled while viewing a detached slice.
 		expect(coordinator.trimHead(10)).toBe(false);
 	});
+
+	it("does not let live streaming deltas cancel an in-flight loadAround jump", async () => {
+		clearPretextDocumentCache();
+		const { fetchPage: baseFetch } = makeFakeHistoryFetch(1000);
+		let releaseAround!: () => void;
+		const aroundGate = new Promise<void>((resolve) => {
+			releaseAround = resolve;
+		});
+		const fetchPage: PretextDocumentFetchPage = async (narratorId, opts) => {
+			if (opts.aroundSeq != null) await aroundGate;
+			return baseFetch(narratorId, opts);
+		};
+		const coordinator = new PretextLayoutCoordinator();
+		await coordinator.load(
+			"n-long",
+			BUILD_OPTIONS,
+			{ fetchPage, firstScreenPageSize: 40, pageSize: 40 },
+			undefined,
+			800,
+		);
+
+		const jumpPromise = coordinator.loadAround(10, BUILD_OPTIONS, 800);
+		// Live streaming output arrives while the aroundSeq fetch is still in flight.
+		expect(coordinator.setStreamingMessage(makeMessage(1001))).toBe(true);
+		releaseAround();
+
+		const snap = await jumpPromise;
+		expect(snap.status).toBe("ready");
+		expect(snap.hasNext).toBe(true);
+		expect(snap.input?.oldestLoadedSeq).toBe(0);
+	});
+
+	it("keeps Ask in Passing cards anchored in a detached window and advances newestLoadedSeq", async () => {
+		clearPretextDocumentCache();
+		const { fetchPage } = makeFakeHistoryFetch(1000);
+		const coordinator = new PretextLayoutCoordinator();
+		await coordinator.load(
+			"n-long",
+			BUILD_OPTIONS,
+			{ fetchPage, firstScreenPageSize: 40, pageSize: 40 },
+			undefined,
+			800,
+		);
+		await coordinator.loadAround(10, BUILD_OPTIONS, 800);
+		const snap0 = coordinator.getSnapshot();
+		const initialVersion = snap0.input?.messageVersion ?? 1;
+		const initialNewest = snap0.input?.newestLoadedSeq ?? 0;
+
+		// 1. Mid-window Ask in Passing shifts subsequent seqs (+1); newestLoadedSeq must advance.
+		const midAsk = rowWithElements(
+			{
+				id: "ask-mid",
+				narratorId: "n-long",
+				parentToolUseId: null,
+				role: "assistant",
+				contentText: "",
+				toolCalls: [],
+				seq: 11,
+				askInsertVersion: initialVersion + 1,
+				createdAt: "2026-01-01T00:00:00Z",
+			},
+			[
+				{
+					type: "ask_in_passing",
+					sourceMessageId: "dj-m-10",
+					question: "mid question",
+					status: "pending",
+				},
+			],
+		) as TreeMessage;
+		expect(coordinator.upsertMessage(midAsk)).toBe(true);
+		const afterMid = coordinator.getSnapshot().input;
+		expect(afterMid?.messages.some((m) => m.id === "ask-mid")).toBe(true);
+		expect(afterMid?.newestLoadedSeq).toBe(initialNewest + 1);
+
+		// 2. Ask in Passing anchored on the LAST loaded row (seq = newestLoadedSeq + 1) is NOT dropped.
+		const lastRow = afterMid?.messages.at(-1);
+		expect(lastRow).toBeDefined();
+		const tailAsk = rowWithElements(
+			{
+				id: "ask-tail",
+				narratorId: "n-long",
+				parentToolUseId: null,
+				role: "assistant",
+				contentText: "",
+				toolCalls: [],
+				seq: (afterMid?.newestLoadedSeq ?? 0) + 1,
+				askInsertVersion: initialVersion + 2,
+				createdAt: "2026-01-01T00:00:01Z",
+			},
+			[
+				{
+					type: "ask_in_passing",
+					sourceMessageId: lastRow?.id ?? "",
+					question: "tail question",
+					status: "pending",
+				},
+			],
+		) as TreeMessage;
+		expect(coordinator.upsertMessage(tailAsk)).toBe(true);
+		const afterTailAsk = coordinator.getSnapshot().input;
+		expect(afterTailAsk?.messages.some((m) => m.id === "ask-tail")).toBe(true);
+		expect(afterTailAsk?.newestLoadedSeq).toBe((afterMid?.newestLoadedSeq ?? 0) + 1);
+	});
 });
