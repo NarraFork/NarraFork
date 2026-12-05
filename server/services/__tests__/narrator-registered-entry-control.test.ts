@@ -20,9 +20,7 @@ const { closePrefixSnapshotStore } = await import("../narrator-prefix-snapshots"
 const { agentTool } = await import("../../lib/agent/tools/task");
 const { narratorRoutes } = await import("../../routes/narrators");
 const { narratorService } = await import("../narrator-service");
-const session = await import("../narrator-session");
-const { resumeRecoverySubagents } = await import("../narrator-subagent-recovery");
-const { setRunControl, setRunHold, getExecutionOwner, tryClaimExecution } = await import(
+const { setRunControl, getExecutionOwner, tryClaimExecution } = await import(
 	"../agent-runtime/ownership"
 );
 const { runtimePublication } = await import("../agent-runtime/publication");
@@ -151,7 +149,6 @@ afterEach(() => {
 	resetTraitLayerCaches();
 	for (const id of ids) {
 		getExecutionOwner(id)?.release();
-		setRunHold(id, undefined);
 		clearAliasRegistry(id);
 	}
 	ids.clear();
@@ -234,7 +231,7 @@ describe("registered ordinary session archive", () => {
 	});
 });
 
-test("HTTP conclusion updates the registered exact call, not the legacy origin or duplicate provider id", async () => {
+test("retired conclusion endpoint cannot rewrite any original or registered call", async () => {
 	await toolRow("old-origin", 1);
 	await toolRow("registered-target", 2);
 	await narrator("ordinary", {
@@ -256,50 +253,15 @@ test("HTTP conclusion updates the registered exact call, not the legacy origin o
 		seq: 1,
 	});
 	const response = await app().request("/narrators/ordinary/update-conclusion", { method: "POST" });
-	expect(response.status).toBe(200);
+	expect(response.status).toBe(404);
 	expect(
 		(await db.query.narratorToolCalls.findFirst({ where: eq(narratorToolCalls.id, "old-origin") }))
 			?.outputJson,
 	).toBe("unchanged old-origin");
-	expect(
-		JSON.stringify(
-			(
-				await db.query.narratorToolCalls.findFirst({
-					where: eq(narratorToolCalls.id, "registered-target"),
-				})
-			)?.outputJson,
-		),
-	).toContain("precise registered conclusion");
-});
-
-test("recovery resumes a registered ordinary session with no parent or legacy origin messages", async () => {
-	await toolRow("registered-target", 1);
-	const failedAt = Date.now();
-	await db
-		.update(narrators)
-		.set({ turnStartedAt: new Date(failedAt - 60_000).toISOString() })
-		.where(eq(narrators.id, "controller"));
-	await narrator("ordinary", {
-		runtimeRegistrationJson: registration(true),
-		substatus: JSON.stringify(["error", `turn_pause_started_ms:${failedAt}`]),
-		createdAt: new Date(failedAt - 30_000).toISOString(),
+	const stored = await db.query.narratorToolCalls.findFirst({
+		where: eq(narratorToolCalls.id, "registered-target"),
 	});
-	const resume = spyOn(session, "continueNarrator").mockResolvedValue({
-		ok: true,
-		terminal: Promise.resolve(),
-	});
-	const result = await resumeRecoverySubagents({
-		narratorId: "controller",
-		subagentIds: ["ordinary"],
-		locale: "en",
-		userId: "human",
-	});
-	expect(result.skipped).toEqual([]);
-	expect(result.resumed).toHaveLength(1);
-	expect(resume.mock.calls[0]?.[0]).toBe("ordinary");
-	expect((await narratorService.getById("ordinary")).runtimeRegistrationJson).toMatchObject({
-		run: { deliverTo: { toolCallId: "registered-target" } },
-	});
+	expect(stored?.outputJson).toBe("unchanged registered-target");
 });
 
 test("spawn admission follows capability traits rather than ordinary/delegated identity", async () => {

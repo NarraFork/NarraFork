@@ -1,21 +1,9 @@
-/**
- * Run relationship contract, run for a delegated session and for a session without a
- * parent that registered the same destination. Behaviour follows only from the run's
- * registration (deliverTo, cancelWith, principal, deadline), never from how the session
- * was created:
- *  1. caller cancellation reaches only its registered run;
- *  2. detach hands the caller back without restarting the run or its deadline;
- *  3. a hold (takeover) makes Stop end the current turn only, and the run continues;
- *  4. the terminal is published exactly once;
- *  5. recovery after a restart re-enters the same logical run with one execution owner;
- *  6. a Send is visible at consecutive tool boundaries without changing who executes.
- * Only the model pass is scripted; run service, orchestrator and publication are real.
- */
+/** Ownership, cancellation and mailbox delivery are independent of creation shape. */
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { and, eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
 import {
 	backgroundTasks,
@@ -37,17 +25,12 @@ const { closePrefixSnapshotStore } = await import("../narrator-prefix-snapshots"
 const { registerExternalProviderResolver } = await import("../../lib/agent/provider");
 const { settings } = await import("../../lib/settings");
 const executor = await import("../narrator-executor");
-const { cancelRunsBoundTo, controlRun, startNarratorRun } = await import("../agent-runtime/run");
-const { getExecutionOwner, getRunControl, getRunHold, listRuns, setRunHold } = await import(
-	"../agent-runtime/ownership"
-);
+const { controlRun, startNarratorRun } = await import("../agent-runtime/run");
+const { getExecutionOwner, getRunControl, listRuns } = await import("../agent-runtime/ownership");
 const inbox = await import("../agent-runtime/inbox");
 const session = await import("../narrator-session");
 const { activeNarrators } = await import("../narrator-session-state");
 const { createAgentMessageDelivery } = await import("../agent-message-delivery");
-const { getRuntimePublicationService } = await import("../agent-runtime/publication");
-const { publicationDedupeKey } = await import("../agent-runtime/publication-outbox");
-
 const provider: ProviderAdapter = {
 	formatTools: () => [],
 	buildHistory: async () => ({ history: [] }),
@@ -100,7 +83,6 @@ afterEach(async () => {
 	for (const id of ids) {
 		getExecutionOwner(id)?.release();
 		activeNarrators.delete(id);
-		setRunHold(id, undefined);
 	}
 	await drainRuntimeTestWork();
 	mock.restore();
@@ -190,18 +172,6 @@ async function seedSendContact(shape: Shape) {
 	});
 }
 
-const binding = (
-	deliverTo: { narratorId: string; toolUseId: string; toolCallId: string },
-	extra: Record<string, unknown> = {},
-) => ({
-	deliverTo: { ...deliverTo, attempt: 1 },
-	cancelWith: { narratorId: deliverTo.narratorId, toolCallId: deliverTo.toolCallId, attempt: 1 },
-	principal: { userId: null },
-	...extra,
-});
-const runBinding = (extra: Record<string, unknown> = {}) =>
-	binding({ narratorId: CALLER, toolUseId: ORIGIN, toolCallId: ORIGIN_ROW }, extra);
-
 /** A scripted model pass: optionally blocks until released, then replies. */
 function scriptPasses(
 	steps: Array<(options: ExecuteLoopOptions) => Promise<Partial<ExecuteLoopResult> | undefined>>,
@@ -247,21 +217,6 @@ const publicationRows = (logicalRunId: string | undefined) =>
 		.from(runtimePublicationOutbox)
 		.where(eq(runtimePublicationOutbox.logicalRunId, logicalRunId ?? ""))
 		.all();
-
-/** Inspect every destination for this run, not merely the expected recipient's receipt. */
-const terminalReceipts = (logicalRunId: string | undefined) =>
-	db
-		.select()
-		.from(narratorBufferedMessages)
-		.where(
-			and(
-				eq(narratorBufferedMessages.kind, "task_notice"),
-				sql`json_extract(${narratorBufferedMessages.metadataJson}, '$.logicalRunId') = ${logicalRunId ?? ""}`,
-			),
-		)
-		.all()
-		.filter((row) => JSON.parse(row.metadataJson ?? "{}").eventKind !== "started");
-
 async function settle(condition: () => boolean) {
 	for (let i = 0; i < 300 && !condition(); i++) await new Promise((r) => setTimeout(r, 5));
 	expect(condition()).toBe(true);
@@ -269,7 +224,7 @@ async function settle(condition: () => boolean) {
 
 for (const shape of shapes) {
 	describe(shape.name, () => {
-		test("1. caller cancellation reaches only the run registered to that caller attempt", async () => {
+		test("an explicit administrative abort cancels only its run, not a sibling", async () => {
 			seed(shape);
 			const siblingGate = Promise.withResolvers<void>();
 			spyOn(executor, "executeAgentLoop").mockImplementation(async (options) => {
@@ -294,222 +249,58 @@ for (const shape of shapes) {
 				narratorId: RUN,
 				locale: "en",
 				text: "work",
-				binding: runBinding(),
+				principal: null,
 				cancelSignal: caller.signal,
-				foreground: true,
 			});
 			await settle(() => !!getRunControl(RUN)?.logicalRunId);
 			const sibling = await startNarratorRun({
 				narratorId: SIBLING,
+				principal: null,
 				locale: "en",
 				text: "work",
-				binding: binding({
-					narratorId: OTHER,
-					toolUseId: "other-origin",
-					toolCallId: "other-origin-row",
-				}),
-				foreground: true,
 			});
 			await settle(() => !!getRunControl(SIBLING)?.logicalRunId);
 			caller.abort("caller interrupted");
-			const ended = await target.foreground;
+			const ended = await target.terminal;
 			expect(ended.interrupted).toBe(true);
 			// The unrelated run keeps going, untouched; nothing else is bound to that caller.
 			expect(getRunControl(SIBLING)?.cancel.signal.aborted).toBe(false);
-			expect(cancelRunsBoundTo(CALLER, "again")).toBe(0);
 			siblingGate.resolve();
 			expect((await sibling.terminal).finalText).toContain("sibling finished");
 		});
 
-		test("2. detach hands the caller back; the same run continues with its deadline", async () => {
-			seed(shape);
-			const gate = Promise.withResolvers<void>();
-			scriptPasses([
-				async () => {
-					await gate.promise;
-					return { finalText: "finished after detach" };
-				},
-			]);
-			const deadlineAt = new Date(Date.now() + 60_000).toISOString();
-			const handle = await startNarratorRun({
-				narratorId: RUN,
-				locale: "en",
-				text: "work",
-				binding: runBinding({ deadlineAt }),
-				foreground: true,
-			});
-			await settle(() => !!getRunControl(RUN)?.logicalRunId);
-			const run = getRunControl(RUN);
-			const logicalRunId = run?.logicalRunId;
-			expect(await controlRun(RUN, { kind: "detach" })).toBe(true);
-			const handoff = await handle.foreground;
-			expect(handoff.handoff).toBe(true);
-			// Same run, same owner, same deadline: nothing restarted.
-			expect(getRunControl(RUN)).toBe(run);
-			expect(getRunControl(RUN)?.deadlineAt).toBe(deadlineAt);
-			const registration = db.select().from(narrators).where(eq(narrators.id, RUN)).get();
-			expect(registration?.logicalRunId).toBe(logicalRunId);
-			gate.resolve();
-			expect((await handle.terminal).finalText).toContain("finished after detach");
-		});
-
-		test("2b. after a detach the caller's interrupt no longer cancels the run", async () => {
-			seed(shape);
-			const gate = Promise.withResolvers<void>();
-			scriptPasses([
-				async () => {
-					await gate.promise;
-					return { finalText: "finished despite caller abort" };
-				},
-			]);
-			const caller = new AbortController();
-			const handle = await startNarratorRun({
-				narratorId: RUN,
-				locale: "en",
-				text: "work",
-				binding: runBinding(),
-				cancelSignal: caller.signal,
-				foreground: true,
-			});
-			await settle(() => !!getRunControl(RUN)?.logicalRunId);
-			const run = getRunControl(RUN);
-			expect(await controlRun(RUN, { kind: "detach" })).toBe(true);
-			const handoff = await handle.foreground;
-			expect(handoff.handoff).toBe(true);
-			const alias = /<background_task_id>([^<]+)<\/background_task_id>/.exec(handoff.output)?.[1];
-			expect(alias).toBeTruthy();
-			expect(handoff.output).toContain(`Watch({ type: "agent", id: "${alias}" })`);
-			// The caller's turn ends after the handoff: that interrupt is not the run's.
-			caller.abort("caller turn interrupted");
-			expect(run?.cancel.signal.aborted).toBe(false);
-			expect(cancelRunsBoundTo(CALLER, "caller stopped")).toBe(0);
-			gate.resolve();
-			const terminal = await handle.terminal;
-			expect(terminal.interrupted).toBe(false);
-			expect(terminal.hasError).toBe(false);
-			expect(terminal.finalText).toContain("finished despite caller abort");
-			// The detached result is delivered through the task row.
-			await settle(
-				() =>
-					db.select().from(backgroundTasks).where(eq(backgroundTasks.id, RUN)).get()?.status ===
-					"completed",
-			);
-			const task = db.select().from(backgroundTasks).where(eq(backgroundTasks.id, RUN)).get();
-			expect(task?.alias).toBe(alias);
-			expect(String(task?.output)).toContain("finished despite caller abort");
-		});
-
-		test("3. during a hold, Stop ends only the current turn and the run continues", async () => {
-			seed(shape);
-			const gate = Promise.withResolvers<void>();
-			const { calls } = scriptPasses([
-				async (options) => {
-					await new Promise<void>((resolve) => {
-						options.config.signal?.addEventListener("abort", () => resolve(), { once: true });
-						gate.promise.then(resolve);
-					});
-					return { finalText: "stopped", aborted: true };
-				},
-				async () => ({ finalText: "continued turn" }),
-			]);
-			await controlRun(RUN, { kind: "hold" });
-			const handle = await startNarratorRun({
-				narratorId: RUN,
-				locale: "en",
-				text: "work",
-				binding: runBinding(),
-			});
-			await settle(() => calls.length === 1);
-			expect(await controlRun(RUN, { kind: "stop" })).toBe(true);
-			// Parked at the hold, same owner; the caller has received nothing.
-			await settle(() => !!getRunControl(RUN)?.wake);
-			expect(getRunHold(RUN)).toBeDefined();
-			expect(toolOutput()).toBe("PENDING");
-			await session.acceptUserMessage(RUN, "carry on", { locale: "en", userId: null });
-			await settle(() => calls.length === 2);
-			await controlRun(RUN, { kind: "release" });
-			expect((await handle.terminal).finalText).toContain("continued turn");
-		});
-
-		test("4. the terminal is published exactly once, to the registered call", async () => {
+		test("terminal updates child history only, never the originating or unrelated call", async () => {
 			seed(shape);
 			scriptPasses([async () => ({ finalText: "the answer" })]);
 			const handle = await startNarratorRun({
 				narratorId: RUN,
 				locale: "en",
 				text: "work",
-				binding: runBinding(),
+				principal: null,
 			});
-			const terminal = await handle.terminal;
-			await settle(() => String(toolOutput()).includes("the answer"));
-			expect(String(toolOutput()).match(/the answer/g)).toHaveLength(1);
-			expect(toolOutput("other-origin-row")).toBe("PENDING");
-			// Tool output/handle.terminal proves the source commit, not the lifetime of
-			// its outbox row. Transfer atomically moves dedupe authority to mailbox and
-			// deletes that row; a fast worker can already have ACKed it at this point.
-			const publication = getRuntimePublicationService();
-			const deadlineAt = Date.now() + 1_500;
-			await publication.flushRecipient(CALLER);
-			await drainRuntimeTestWork({ deadlineAt });
-			const receipts = terminalReceipts(terminal.logicalRunId);
-			expect(receipts).toHaveLength(1);
-			expect(receipts[0]?.deliveryId).toBeTruthy();
-			expect(receipts[0]?.state).not.toBe("cancelled");
-			const resultMessageId = `publication-result:${terminal.logicalRunId}`;
-			expect(receipts[0]).toMatchObject({
-				narratorId: CALLER,
-				kind: "task_notice",
-				noticeKind: "agent",
-				dedupeKey: publicationDedupeKey(
-					{
-						producerKind: "agent",
-						taskId: RUN,
-						logicalRunId: terminal.logicalRunId ?? "",
-						recipientId: CALLER,
-					},
-					"completed",
-				),
-			});
-			expect(JSON.parse(receipts[0]?.metadataJson ?? "{}")).toEqual({
-				producerKind: "agent",
-				taskId: RUN,
-				logicalRunId: terminal.logicalRunId,
-				eventKind: "completed",
-				resultRef: `message-original:${resultMessageId}`,
-			});
+			const result = await handle.completion;
+			expect(result).toMatchObject({ finalText: "the answer", hasError: false });
 			expect(
-				db.select().from(narratorMessages).where(eq(narratorMessages.id, resultMessageId)).get(),
-			).toMatchObject({
-				narratorId: RUN,
-				contentText: "the answer",
-			});
-			expect(
-				db.select().from(narratorToolCalls).where(eq(narratorToolCalls.id, ORIGIN_ROW)).get(),
-			).toMatchObject({
-				narratorId: CALLER,
-				toolUseId: ORIGIN,
-				executionAttempt: 1,
-				status: "success",
-			});
-			expect(publicationRows(terminal.logicalRunId)).toHaveLength(0);
-			// A retry must not create another receipt, change its identity or append
-			// the answer to either the registered call or an unrelated destination.
-			await publication.flushRecipient(CALLER);
-			await drainRuntimeTestWork({ deadlineAt });
-			expect(terminalReceipts(terminal.logicalRunId)).toEqual([
-				expect.objectContaining({
-					id: receipts[0]?.id,
-					deliveryId: receipts[0]?.deliveryId,
-					dedupeKey: receipts[0]?.dedupeKey,
-					metadataJson: receipts[0]?.metadataJson,
-					narratorId: CALLER,
-				}),
-			]);
-			expect(publicationRows(terminal.logicalRunId)).toHaveLength(0);
-			expect(String(toolOutput()).match(/the answer/g)).toHaveLength(1);
+				db
+					.select()
+					.from(narratorMessages)
+					.where(eq(narratorMessages.contentText, "the answer"))
+					.all(),
+			).toMatchObject([{ narratorId: RUN }]);
+			expect(toolOutput()).toBe("PENDING");
 			expect(toolOutput("other-origin-row")).toBe("PENDING");
+			expect(publicationRows(result.logicalRunId)).toEqual([]);
+			expect(
+				db
+					.select()
+					.from(narratorBufferedMessages)
+					.where(eq(narratorBufferedMessages.narratorId, CALLER))
+					.all(),
+			).toEqual([]);
+			expect(
+				db.select().from(backgroundTasks).where(eq(backgroundTasks.id, RUN)).get(),
+			).toBeUndefined();
 		});
-
 		test("5. recovery re-enters the same logical run with a single execution owner", async () => {
 			seed(shape);
 			const gate = Promise.withResolvers<void>();
@@ -524,8 +315,7 @@ for (const shape of shapes) {
 				narratorId: RUN,
 				locale: "en",
 				text: "work",
-				binding: runBinding(),
-				deliver: false,
+				principal: null,
 			});
 			const logicalRunId = (await first.terminal).logicalRunId;
 			// After a restart only the durable row is left; recovery continues that run.
@@ -544,16 +334,8 @@ for (const shape of shapes) {
 			expect(second.ok).toBe(false);
 			expect(listRuns().filter((run) => run.narratorId === RUN)).toHaveLength(1);
 			expect(getRunControl(RUN)?.logicalRunId).toBe(logicalRunId);
-			// The recovered run is still bound to its original caller's cancellation.
-			await settle(() => !!getRunControl(RUN)?.cancelWith);
-			expect(getRunControl(RUN)?.cancelWith).toMatchObject({
-				narratorId: CALLER,
-				toolCallId: ORIGIN_ROW,
-				attempt: 1,
-			});
 			const recoveredRun = getRunControl(RUN);
-			expect(cancelRunsBoundTo(OTHER, "unrelated caller stopped")).toBe(0);
-			expect(cancelRunsBoundTo(CALLER, "caller stopped")).toBe(1);
+			expect(await controlRun(RUN, { kind: "stop" })).toBe(true);
 			expect(recoveredRun?.cancel.signal.aborted).toBe(true);
 			gate.resolve();
 			await recovered.terminal;
@@ -627,8 +409,7 @@ for (const shape of shapes) {
 				narratorId: RUN,
 				locale: "en",
 				text: "work",
-				binding: runBinding(),
-				deliver: false,
+				principal: null,
 			});
 			await handle.terminal;
 			expect(seen[0]).toContain("first report");
@@ -693,8 +474,7 @@ for (const shape of shapes) {
 				narratorId: RUN,
 				locale: "en",
 				text: "work",
-				binding: runBinding(),
-				deliver: false,
+				principal: null,
 			});
 			await handle.terminal;
 			const text = seen ?? "";

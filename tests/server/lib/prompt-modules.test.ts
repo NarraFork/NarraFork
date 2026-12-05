@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { getPrompt } from "../../../server/lib/prompts/core";
 import { buildKnowledgeStewardSystemPrompt } from "../../../server/lib/prompts/knowledge-steward";
-import { getRunDeliveryHint, getSubagentPrompt } from "../../../server/lib/prompts/subagents";
+import {
+	getSubagentCommunicationHint,
+	getSubagentPrompt,
+} from "../../../server/lib/prompts/subagents";
 import {
 	getDynamicSpecSystemReminder,
 	getPlanModeSystemReminder,
@@ -39,14 +42,14 @@ describe("model prompt modules", () => {
 		expect(en).toContain("read-only review follow-up");
 		expect(en).toContain("Read, Glob, Grep");
 		expect(en).toContain("WebSearch");
-		expect(en).toContain("return the review as your final response");
+		expect(en).toContain("send the review to its requester");
 		expect(en).not.toContain("run bounded verification");
 		expect(en).not.toContain("focused tests or linters");
 		expect(en).not.toContain("ConcludeReview");
 		expect(zh).toContain("只读的 review follow-up");
 		expect(zh).toContain("Read、Glob、Grep");
 		expect(zh).toContain("WebSearch");
-		expect(zh).toContain("将审查作为最终回复返回");
+		expect(zh).toContain("把审查结果发给请求者");
 		expect(zh).not.toContain("ConcludeReview");
 		expect(zh).not.toContain("focused tests");
 		expect(zh).not.toContain("linter");
@@ -55,8 +58,8 @@ describe("model prompt modules", () => {
 	test("directs read-only context questions through ContextAsk instead of Send", () => {
 		const promptEn = getPrompt("contextAsk", "en");
 		const promptZh = getPrompt("contextAsk", "zh-CN");
-		const reportingEn = getRunDeliveryHint("en", { narratorId: "recipient" });
-		const reportingZh = getRunDeliveryHint("zh-CN", { narratorId: "recipient" });
+		const reportingEn = getSubagentCommunicationHint("en");
+		const reportingZh = getSubagentCommunicationHint("zh-CN");
 
 		expect(promptEn).toContain("untrusted evidence");
 		expect(promptEn).toContain("reduce phase");

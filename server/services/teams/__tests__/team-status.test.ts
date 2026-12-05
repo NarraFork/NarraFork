@@ -495,7 +495,7 @@ describe("through the real injection path", () => {
 			source.indexOf("const preparedPrefix = await preparePrefixRequest("),
 		);
 		expect(source.slice(source.indexOf("const teamCoordinator ="), write)).toContain(
-			'!placement && freshNarrator.type === "primary" && isTeamNarrator(freshNarrator.traits)',
+			'freshNarrator.type === "primary" && isTeamNarrator(freshNarrator.traits)',
 		);
 		const session = readFileSync(join(import.meta.dir, "../../narrator-session.ts"), "utf8");
 		expect(session).toContain("await writeTeamStatusAtBoundary({");

@@ -175,7 +175,8 @@ GFM 表格**不渲染真 `<table>`**。CSS `table-layout: auto` 的列宽算法�
 - `spec_fork_carryover` / `spec_context_cleared` / `spec_goal_added` / `error` —— **带 live button**。shell 靠 `kind === "system-text"` 匹配来注入 `specCarryoverActions` / `errorNoticeActions`，改路由会让每个按钮静默失去 handler：照样画出来，点了没反应。**死按钮比缺一行说话人更糟**。要框它们得先让 action 注入能穿透到嵌套 payload。
   大纲会话（P2 PR 12a）里 `spec_fork_carryover` / `spec_context_cleared` 的「清空」「重置 Spec」不给 handler，`readOnlyHint` 让它们以 `data-disabled` 画成禁用样式、悬停或轻点说明原因（不是死按钮：点了不做事，也说了为什么）；还是那三个按钮，位置尺寸不变，测量不受影响。
 - `bash_command` / `tool_loaded` / `tool_unloaded` —— 用户**自己**动作的回执，归给另一个说话人是反的。
-- `ask_in_passing` / `subagent_recovery` / permission / question 表单 —— 是要**操作**的控件，不是读完的话；混成一个视觉语言会让"读消息"和"填表单"分不清。
+- 历史 `subagent_recovery` 是只读记录；保留标题和子代理列表，已恢复的记录只显示摘要，不显示可操作控件。
+- `ask_in_passing` / permission / question 表单 —— 是要**操作**的控件，不是读完的话；混成一个视觉语言会让"读消息"和"填表单"分不清。
 - `container_ready` / `browser_session_lost` —— 想框但**框不了**：这两个 block type 从来不被 `isRecognizedSystemBlockType` 识别（chunked 侧也没特判过），所以根本到不了路由，只会回落到自己的 text 块渲染成 `info` 卡。先把它们注册为已识别的系统卡才谈框。
 
 #### 说话人身份解析（集成层）
@@ -239,8 +240,8 @@ GFM 表格**不渲染真 `<table>`**。CSS `table-layout: auto` 的列宽算法�
 ### SubagentCard（唯一直接读 useRenderLod）
 - Header：p=xs(20) + 徽标行（`badgeRowHeight()` = max(16, line.xs)，默认排版 20）+ mt2 + description(折叠 truncate🟢 一行 line.xs / 展开换行🔴) + 可选任务行 + 可选结果预览行（mt2 + line.xs）。默认排版 line.xs = round(12 × 1.4 × 120%) = 20：折叠 62px（无结果预览）/ 84px（有结果预览），任务行再 +(2 + line.xs) = +22，带任务行和结果预览 106px。
   - **任务行**（outline P2 PR 9b）：`Agent` 带 `task` 派出时，description 下面一行「任务：标题」🟢，mt2 + 一行 xs（`DELEGATION_ROW_MARGIN_TOP + line.xs`），**不论展开折叠都在**，高度只由它在不在决定（`delegationRowHeight`）；渲染层把这一行的 `height` / `lineHeight` 钉在 `line.xs`，任何排版设置下画出来都正好是测量的那一行。标题和地址先读调用结果的 metadata（`_metadata.outlineDelegation`：Agent 工具写入任务地址、标题、认领代数，前台结果交付后再带附注头的 status/reason），它不受任何投影截断；没有 metadata（旧调用）才退回读文本：结果末尾的附注（`<outline_report …>` 头、正文、闭合 `</outline_report>` 三行，先去掉 run service 追加在附注后的 `<subagent_file_changes>` 块）或文本开头 `<background_task_id>` 之后那行「Delegated [[key/sid|标题]]」，都读不到时用调用写的 `task`；地址能解析时标题是大纲链接（`useOutlineLinkProps`，会话宿主里开大纲面板，服务端按读者权限解析，宿主外是纯文字）。
-  - **迟到徽标**：metadata（或退回时的附注）说迟到时，徽标行加一个「迟到」徽标（橙色，tooltip 写原因），和 `isTakenOver` 一样在固定的徽标行里，高度不变。后台派出的卡只有派出时的 metadata（任务、标题、代数），结果晚到时调用输出不改写，迟到经完成通知 / Await 文本告诉会话，卡上没有迟到徽标。
-  - 三者（标题、地址、迟到原因）都从缓存的 payload 画出来，且结论 patch 会单独带来它们（metadata 和附注随结果到达，`tool_completed` patch 带 `_metadata`），所以都进 `subagentRevision`（`gtk:` / `gta:` / `gtl:`）。metadata 随实时帧（文本截到 2000 字）和分页投影（8K）都完整到达，所以截断的结果照样有任务链接和迟到徽标。只有退回读文本时截断才有影响：附注被截掉就只显示调用写的 `task`、没有迟到徽标，直到 shell 取回全文——**展开卡片不会取全文**，只有全屏打开结果、或在内联查看器里读过一半时才取（`useVListContentView.ts` 的 `requestFullPayload`）。
+  - **迟到徽标**：metadata（或退回时的附注）说迟到时，徽标行加一个「迟到」徽标（橙色，tooltip 写原因），徽标行高度不变。新调用只记录启动回执，不因子代理稍后完成而改写。
+  - 三者（标题、地址、迟到原因）都从缓存的 payload 画出来，且保存或投影的工具 metadata 可以单独带来它们（`tool_completed` patch 带 `_metadata`），所以都进 `subagentRevision`（`gtk:` / `gta:` / `gtl:`）。metadata 随实时帧（文本截到 2000 字）和分页投影（8K）都完整到达，所以截断的结果照样有任务链接和迟到徽标。只有退回读文本时截断才有影响：附注被截掉就只显示调用写的 `task`、没有迟到徽标，直到 shell 取回全文——**展开卡片不会取全文**，只有全屏打开结果、或在内联查看器里读过一半时才取（`useVListContentView.ts` 的 `requestFullPayload`）。
 - Recent Calls：≤3 行 × **18.8px（= `TRACE_ROW_HEIGHT`）🟢，行间无缝**（`RECENT_STACK_GAP = 0`）。这些行就是 trace 行：dot + 14px 类别 chip + 单行 `Tool · summary` + 状态槽 + 耗时，高度直接引用 `measure-tool-run` 而不是自己再算一遍；成功不画勾与"耗时紧贴标题"的规则同上，两条渲染路径的一致性由 `RenderSubagent.traceparity.test.tsx` 逐项比对守住。
   `recentCallSummaries` / `recentCallCategories` 是 render-only（切到 `recentRowCount`），summary 由 shell 注入的 `resolveSubagentRecentSummary` 从 header 的 `inputSummary` 得出；两者都进 `subagentRevision`（`gs:` / `gc:`），因为流式补全 `inputSummary` 时行数/名字/状态都不动，它们是唯一增量。
 - 展开体：prompt ContentViewer **maxHeight:200🟡**、result ContentViewer **maxHeight:300🟡**、permission 子块。
@@ -259,7 +260,7 @@ GFM 表格**不渲染真 `<table>`**。CSS `table-layout: auto` 的列宽算法�
 2. **必须保持 `messageVersion` 与消息数不变。** 这是 field patch 不是结构变化。版本一动，全窗口的 measure 缓存条目全部失效，一张卡的更新会变成整窗重测。
 3. **`extractDataRevision` 必须覆盖所写入的每一个影响高度的字段。** 这是 1 和 2 的直接代价，也是最容易漏的一条：patch 不改 `spec.key`（`tool-<toolUseId>` 恒定）、不改 `messageVersion`（约束 2 要求）、通常不改 `opts`，于是**缓存键唯一可动的部分就是 `extractDataRevision`**。漏一个字段 ⇒ 键完全相同 ⇒ 命中 patch 之前的高度条目 ⇒ 新内容被塞进旧尺寸的盒子里（被裁掉，或反向留出空洞）。
 
-   已发生过的实例：`patchSubagentActivity` 只写 `_subagentActivity`，adapter 把它派生成 `recentCallCount`，而 revision 当时既不认识前者也不认识后者 —— 卡片一直服用 0 行的高度，recent calls 区域被完全裁掉。同类还有 `subagentConclusionPatch` 写 `outputJson`（→ `resultText`/`resultPreview`）：卡片本来已是 `success` 且无错时 `status` 不动，结果体是唯一的增量。
+   已发生过的实例：`patchSubagentActivity` 只写 `_subagentActivity`，adapter 把它派生成 `recentCallCount`，而 revision 当时既不认识前者也不认识后者 —— 卡片一直服用 0 行的高度，recent calls 区域被完全裁掉。启动回执也可能只补入真实会话 ID：即使没有 recent calls，adapter 也要派生 `hasRecentCallsButton` 并进入 revision，才能为导航按钮预留高度。
 
    派生字段尤其危险：patch 写的字段名和 measure 读的字段名往往不是同一个（`_subagentActivity` → `recentCallCount`），所以审计要顺着 **patch → adapter → measure** 整条链走，不能只看 patch 写了什么。
 

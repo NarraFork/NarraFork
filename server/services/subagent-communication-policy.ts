@@ -1,13 +1,9 @@
 import type { RuntimePolicy } from "./agent-runtime/policy";
 
-/** Service-side guards for the same capability decisions the tool schemas project. */
-
 export const SUBAGENT_AGENT_AWAIT_FORBIDDEN_ERROR =
-	'"Watch({ type: "agent" })" is not available under this runtime policy. Use asynchronous Send({ id, message }) instead.';
+	"Watch does not permit agent observations. Exchange results explicitly with Send.";
 
-/** Reject an agent-to-agent Await from a caller whose ceiling has no awaitAgent. */
-export function assertRuntimeCanAwaitAgent(policy: RuntimePolicy): void {
-	if (!policy.capabilities.watchAgent) {
-		throw new Error(SUBAGENT_AGENT_AWAIT_FORBIDDEN_ERROR);
-	}
+/** Kept for historical callers; a policy can never grant access to another session's reply. */
+export function assertRuntimeCanAwaitAgent(_policy: RuntimePolicy): never {
+	throw new Error(SUBAGENT_AGENT_AWAIT_FORBIDDEN_ERROR);
 }

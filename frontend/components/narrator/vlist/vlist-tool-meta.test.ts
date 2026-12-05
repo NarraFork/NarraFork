@@ -14,6 +14,42 @@ function msg(contentJson: ContentBlock[], id = "m1", seq = 1): NarratorMsg {
 	return rowWithElements({ id, seq, role: "assistant" }, contentJson) as unknown as NarratorMsg;
 }
 
+describe("Agent launch session identity", () => {
+	const receipt =
+		"<subagent_id>friendly</subagent_id>\n\n[Inspect \\[x\\]](nf-agent://open?id=real-id)";
+	it("uses the launch link, not the callable alias or a link quoted in an old result", () => {
+		expect(
+			deriveToolMeta(toolBlock({ name: "Agent", outputJson: receipt }))?.subagentNarratorId,
+		).toBe("real-id");
+		for (const outputJson of [
+			"<subagent_id>friendly</subagent_id>",
+			`${receipt}\n\nA historical conclusion.`,
+			"See [Other](nf-agent://open?id=other)",
+		]) {
+			expect(
+				deriveToolMeta(toolBlock({ name: "Agent", outputJson }))?.subagentNarratorId,
+			).toBeUndefined();
+		}
+		expect(
+			deriveToolMeta(toolBlock({ name: "Bash", outputJson: receipt }))?.subagentNarratorId,
+		).toBeUndefined();
+	});
+	it("reads the real session id from the matching tool call before the block has output", () => {
+		const row = {
+			...msg([toolBlock({ name: "Agent" })]),
+			toolCalls: [
+				{
+					toolUseId: "tu-1",
+					toolName: "Agent",
+					status: "success",
+					outputJson: { _text: receipt, _metadata: { subagentNarratorId: "canonical" } },
+				},
+			],
+		} as unknown as NarratorMsg;
+		expect(buildToolMetaIndex([row]).get("tu-1")?.subagentNarratorId).toBe("canonical");
+	});
+});
+
 describe("Outline Ask question source", () => {
 	const inputJson = {
 		questions: [{ question: "Parent?", items: [{ question: "Child?" }] }, { question: "Other?" }],

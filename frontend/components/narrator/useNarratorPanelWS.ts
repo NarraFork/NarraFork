@@ -79,10 +79,6 @@ const PANEL_EXCLUDED_EVENT_TYPES = [
 	// no card to update, so delivering it here would be pure traffic.
 	"await_agent_resolved",
 	"send_delivery_resolved",
-	// Message-layer only, same reason: it patches the blocked Agent/Await CARD's
-	// takeover badge. The panel already learns the same fact from
-	// `subagent_status_changed`'s substatus, which drives the status chip.
-	"subagent_takeover_changed",
 	// Message-layer only: replaces a card's nested helper rows.
 	"subagent_nested_changed",
 	"tool_output",
@@ -589,8 +585,7 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 	// The reducer starts with substatus=[] and is normally updated via WS events.
 	// When the user navigates away and back, the WS may not re-emit a status_change
 	// for an idle narrator, so the substatus stays []. Seed it from the server data
-	// once on mount so that "Update Conclusion" and other substatus-dependent UI
-	// survives page navigation.
+	// once on mount so status indicators survive page navigation.
 	const substatusSeededRef = useRef(false);
 	// Reset seed flag/state when narrator changes so a reused Dockview panel cannot
 	// carry the previous narrator's transient tags (e.g. interrupted) into the next one.
@@ -1620,9 +1615,6 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 					old ? { ...old, modelInheritance } : old,
 				);
 			},
-			onSubagentSuspended: (subagentNarratorId: string) => {
-				qc.invalidateQueries({ queryKey: ["narrators", subagentNarratorId], exact: true });
-			},
 			onSubagentStatusChanged: (
 				subagentNarratorId: string,
 				status: string,
@@ -1664,12 +1656,6 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 								},
 							}
 						: old,
-				);
-			},
-			onSubagentConclusionUpdated: (subagentNarratorId: string) => {
-				// biome-ignore lint/suspicious/noExplicitAny: dynamic narrator shape
-				qc.setQueryData(["narrators", subagentNarratorId], (old: any) =>
-					old ? { ...old, _retryInfo: undefined } : old,
 				);
 			},
 			// The task LIST is not invalidated here: it is patched in place from

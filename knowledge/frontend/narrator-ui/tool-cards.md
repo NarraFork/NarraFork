@@ -14,7 +14,6 @@ anchors:
   - frontend/components/narrator/pending-permissions-reconcile.ts
   - frontend/components/narrator/useNarratorAsyncQuestionSlots.ts
   - frontend/components/narrator/useToolEditNavigation.tsx
-  - frontend/components/narrator/subagent-output-count-store.ts
   - shared/prefer-open-tool.ts
   - shared/tool-display-duration.ts
   - shared/team-tool-actions.ts

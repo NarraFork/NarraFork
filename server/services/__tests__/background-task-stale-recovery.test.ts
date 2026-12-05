@@ -1,24 +1,15 @@
-/**
- * Startup stale-task recovery for background agents whose projection was never settled.
- *
- * A recovered run that ends with delivery disabled used to leave its `background_tasks` row and
- * the narrator's `background_status` at `running` forever: the released publication reservation
- * left no terminal to commit, the sweep skipped the row as protected, and a manual cancel threw
- * "Publication requires a startup reservation". These tests pin the repaired contract:
- * a finished run settles with its own answer, a cut-off run keeps the restart notice, a run that
- * can still be resumed keeps its protection, and a cancel without a reservation settles instead
- * of throwing.
- */
-
+/** Legacy task recovery may settle its status but cannot copy a child answer or wake its caller. */
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
 import {
 	backgroundTasks,
+	narratorBufferedMessages,
 	narratorMessageRefs,
 	narratorMessages,
 	narrators,
 	narratorTurns,
+	runtimePublicationOutbox,
 } from "../../db/schema";
 import { getNarratorWorkerTestDb } from "./narrator-worker-fixture";
 
@@ -137,24 +128,43 @@ afterEach(() => {
 });
 
 describe("startup stale recovery of a background agent projection", () => {
-	test("a finished run settles as completed with its own answer", async () => {
+	test("a finished run settles without a snapshot, parent notice, or copy of its answer", async () => {
 		await seedAgent();
 		await seedFinishedRun();
 
+		const { runtimePublication } = await import("../agent-runtime/publication");
+		runtimePublication.store.reserveRunSlots({
+			producerKind: "agent",
+			taskId: CHILD,
+			logicalRunId: RUN,
+			recipientId: PARENT,
+		});
 		// The continuation still "protects" this row, but its run can no longer be resumed.
 		await backgroundTaskService.recoverStaleTasksAfterRestart(new Set([CHILD]));
 
 		const task = await readTask();
 		expect(task.status).toBe("completed");
-		expect(task.output).toBe(ANSWER);
+		expect(task.output).toBeNull();
+		expect(task.outputBytes).toBe(0);
 		expect(task.completedAt).toBeTruthy();
 		const child = await readChild();
 		expect(child.backgroundStatus).toBe("completed");
-		expect(child.backgroundResult).toBe(ANSWER);
+		expect(child.backgroundResult).toBeNull();
+		expect(
+			await db.select({ id: runtimePublicationOutbox.id }).from(runtimePublicationOutbox),
+		).toEqual([]);
+		expect(
+			await db.select({ id: narratorBufferedMessages.id }).from(narratorBufferedMessages),
+		).toEqual([]);
+		expect(
+			await db
+				.select({ id: narratorMessages.id, text: narratorMessages.contentText })
+				.from(narratorMessages),
+		).toEqual([{ id: "message-1", text: ANSWER }]);
 		expect(child.backgroundCompletedAt).toBeTruthy();
 	});
 
-	test("a run cut off by the restart keeps the restart notice", async () => {
+	test("a run cut off by the restart settles as cancelled with no result", async () => {
 		await seedAgent({ narratorSubstatus: '["interrupted"]' });
 		await db.insert(narratorTurns).values({
 			id: "turn-cut",
@@ -170,7 +180,7 @@ describe("startup stale recovery of a background agent projection", () => {
 
 		const task = await readTask();
 		expect(task.status).toBe("cancelled");
-		expect(task.output).toContain("interrupted by a server restart");
+		expect(task.output).toBeNull();
 		const child = await readChild();
 		expect(child.backgroundStatus).toBe("cancelled");
 	});
@@ -187,13 +197,29 @@ describe("startup stale recovery of a background agent projection", () => {
 		expect(child.status).toBe("working");
 	});
 
-	test("a run a person holds keeps its row running", async () => {
+	test("a retired takeover marker cannot keep a stale projection running", async () => {
 		await seedAgent({ narratorSubstatus: '["interrupted","taken_over"]' });
 
 		await backgroundTaskService.recoverStaleTasksAfterRestart(new Set([CHILD]));
 
 		const task = await readTask();
-		expect(task.status).toBe("running");
+		expect(task.status).toBe("cancelled");
+		expect(task.output).toBeNull();
+	});
+
+	test("a same-run error checkpoint settles the task without rerunning the child", async () => {
+		await seedAgent({
+			narratorStatus: "working",
+			narratorSubstatus: JSON.stringify([`terminal_run:${RUN}`, "error"]),
+		});
+		await db
+			.update(narrators)
+			.set({ backgroundCompletedAt: ENDED_AT })
+			.where(eq(narrators.id, CHILD));
+		await backgroundTaskService.recoverStaleTasksAfterRestart(new Set([CHILD]));
+		expect(await readTask()).toMatchObject({ status: "failed", output: null });
+		expect(await readChild()).toMatchObject({ backgroundStatus: "failed", backgroundResult: null });
+		expect(await db.select({ id: narratorMessages.id }).from(narratorMessages)).toEqual([]);
 	});
 
 	test("a task whose projection belongs to another run is never settled as this run", async () => {
@@ -221,14 +247,35 @@ describe("terminal settlement without a publication reservation", () => {
 		expect(child.backgroundStatus).toBe("cancelled");
 	});
 
-	test("completion settles the row instead of throwing", async () => {
+	test("completion without a reservation can close a legacy Agent row without publishing", async () => {
 		await seedAgent();
+		await expect(backgroundTaskService.markCompleted(CHILD, "")).resolves.toBe(true);
+		expect((await readTask()).status).toBe("completed");
+		expect(
+			await db.select({ id: runtimePublicationOutbox.id }).from(runtimePublicationOutbox),
+		).toEqual([]);
+	});
 
-		await expect(backgroundTaskService.markCompleted(CHILD, ANSWER)).resolves.toBe(true);
-
-		const task = await readTask();
-		expect(task.status).toBe("completed");
-		expect(task.output).toBe(ANSWER);
+	test("a Bash completion without a reservation still retains its own output", async () => {
+		await seedAgent({ withTask: false });
+		const now = new Date().toISOString();
+		await db.insert(backgroundTasks).values({
+			id: "legacy-bash",
+			parentNarratorId: PARENT,
+			type: "bash",
+			status: "running",
+			logicalRunId: "legacy-bash-run",
+			startedAt: now,
+			createdAt: now,
+			updatedAt: now,
+		});
+		await expect(
+			backgroundTaskService.markCompleted("legacy-bash", "process output"),
+		).resolves.toBe(true);
+		expect(await backgroundTaskService.getById("legacy-bash")).toMatchObject({
+			status: "completed",
+			output: "process output",
+		});
 	});
 });
 
@@ -250,8 +297,7 @@ describe("stale repair evidence", () => {
 
 		const task = await readTask();
 		expect(task.status).toBe("cancelled");
-		expect(task.output).toContain("interrupted by a server restart");
-		expect(task.output).not.toBe(ANSWER);
+		expect(task.output).toBeNull();
 	});
 
 	test("one narrator's long turn history never hides another candidate", async () => {

@@ -32,6 +32,7 @@ import {
 } from "drizzle-orm";
 import { activeDatabaseBackend, db, sqlite } from "../db";
 import {
+	agentMessageTasks,
 	fileChangeExecutionSegments,
 	narratorBlocks,
 	narratorBufferedMessages,
@@ -78,7 +79,7 @@ import { dualBroadcastToNarrator } from "../websocket/narrator-dual-broadcast";
 import { broadcastToNarrator } from "../websocket/narrator-ws";
 import { createMailboxStore } from "./agent-runtime/mailbox";
 import type { MailboxClaim } from "./agent-runtime/mailbox-types";
-import { getExecutionOwner, preserveHeldSubstatus } from "./agent-runtime/ownership";
+import { getExecutionOwner } from "./agent-runtime/ownership";
 import type { PgMaterializer } from "./agent-runtime/postgres-runtime-queue";
 import { RuntimeReadConflictError } from "./agent-runtime/read-conflict";
 import { backgroundOccupancyStore } from "./background-occupancy-store";
@@ -1714,6 +1715,7 @@ export async function recoverStaleCompactingMessages(
  * pass it when the recipient is a subagent whose page drops the filter.
  */
 export interface MessagePlacementOptions {
+	messageTask?: import("./narrator-refs/port").RefOperationOptions["messageTask"];
 	recoveryGuard?: { narrator?: RestartNarrator; parentTurn?: ParentRecoveryTurn };
 	composerDocument?: import("@shared/composer-document").ComposerDocument;
 	/** Reserved by the exact agent delivery; never supplied by public input. */
@@ -2073,25 +2075,28 @@ const sqliteNarratorPersistence = {
 		const pg = getNarratorMessageRefsPort();
 		if (pg) {
 			assertPgPlacement(placement);
-			const msg = await pg.append({
-				id: placement?.messageId ?? generateId(),
-				narratorId,
-				parentToolUseId,
-				role: "user",
-				contentJson: contentBlocks ?? [{ type: "text", text }],
-				composerDocument: composerDocument ?? null,
-				contextCharsJson: measureMessageCharacters(
-					"user",
-					contentBlocks ?? [{ type: "text", text }],
-					text,
-				),
-				contentText: text,
-				commandText: commandText ?? null,
-				createdBy: createdBy ?? null,
-				origin: origin?.origin ?? "user",
-				originLabel: origin?.originLabel ?? null,
-				createdAt: new Date().toISOString(),
-			});
+			const msg = await pg.append(
+				{
+					id: placement?.messageId ?? generateId(),
+					narratorId,
+					parentToolUseId,
+					role: "user",
+					contentJson: contentBlocks ?? [{ type: "text", text }],
+					composerDocument: composerDocument ?? null,
+					contextCharsJson: measureMessageCharacters(
+						"user",
+						contentBlocks ?? [{ type: "text", text }],
+						text,
+					),
+					contentText: text,
+					commandText: commandText ?? null,
+					createdBy: createdBy ?? null,
+					origin: origin?.origin ?? "user",
+					originLabel: origin?.originLabel ?? null,
+					createdAt: new Date().toISOString(),
+				},
+				placement?.messageTask ? { messageTask: placement.messageTask } : undefined,
+			);
 			queueContextCharacterRefresh(narratorId, msg.id);
 			const creator =
 				createdBy && !(placement?.messageId && origin?.origin === "assistant")
@@ -2134,6 +2139,17 @@ const sqliteNarratorPersistence = {
 							},
 						},
 					);
+					if (placement?.messageTask) {
+						tx.insert(agentMessageTasks)
+							.values({
+								sourceInboxId: id,
+								recipientId: narratorId,
+								senderId: placement.messageTask.senderId,
+								text: placement.messageTask.text,
+								createdAt: now,
+							})
+							.run();
+					}
 					return { ...created, seq };
 				});
 			},
@@ -3903,9 +3919,6 @@ const sqliteNarratorPersistence = {
 					currentSubstatus,
 					requestedSubstatus,
 				);
-				// Keep the taken_over mirror alive across full-status overwrites while
-				// the user holds this session's run.
-				actualSubstatus = preserveHeldSubstatus(narratorId, actualSubstatus);
 				actualSubstatus = transitionTurnTimingSubstatus(currentSubstatus, actualSubstatus, {
 					status,
 					nowMs,
@@ -4115,18 +4128,6 @@ const sqliteNarratorPersistence = {
 						error: String(e),
 					});
 				}
-
-				// Offer to resume error subagents that the seamless "Continue" path
-				// cannot reach (background ones, or foreground ones from earlier
-				// turns). Fire-and-forget so a status write is never blocked by it.
-				void import("./narrator-subagent-recovery")
-					.then(({ persistSubagentRecoveryCard }) => persistSubagentRecoveryCard(narratorId))
-					.catch((e) => {
-						logger.warn("Failed to persist subagent recovery card", {
-							narratorId,
-							error: String(e),
-						});
-					});
 			}
 		}
 		broadcastToNarrator(narratorId, {
@@ -4176,7 +4177,6 @@ const sqliteNarratorPersistence = {
 					currentSubstatus,
 					requestedSubstatus,
 				);
-				actualSubstatus = preserveHeldSubstatus(narratorId, actualSubstatus);
 				actualSubstatus = transitionTurnTimingSubstatus(currentSubstatus, actualSubstatus, {
 					status: newStatus,
 					nowMs,

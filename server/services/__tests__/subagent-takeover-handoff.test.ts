@@ -9,10 +9,8 @@ import * as passExecutor from "../narrator-executor";
 import { activeNarrators } from "../narrator-session-state";
 import { drainPendingInjections, takePendingInjectionBatch } from "../parent-injection-queue";
 
-/*
- * Attribution of a run's result notice: the run executes as its own registered
- * principal (never borrowed from a related session) and its detached result notice is
- * attributed to the principal the run ended with. Same rule for every session.
+/* A historical task binding preserves the run's principal, not a result destination.
+ * Related sessions never lend their identity to the independent run or receive its body.
  */
 const provider: ProviderAdapter = {
 	formatTools: () => [],
@@ -68,7 +66,7 @@ async function fixture(principal: string | null) {
 			updatedAt: now,
 		},
 	]);
-	// A detached run as Agent(background) registers it: task row + run relations.
+	// Old task/run bindings remain readable for the registered principal only.
 	const { backgroundTaskService } = await import("../background-task-service");
 	const task = await backgroundTaskService.createAgentTask({
 		id: childId,
@@ -82,9 +80,9 @@ async function fixture(principal: string | null) {
 	return { parentId, childId, runId: task.logicalRunId ?? undefined };
 }
 
-describe("run result attribution", () => {
+describe("independent run principal attribution", () => {
 	for (const principal of ["B", null] as const) {
-		test(`a detached run's notice is attributed to its principal (${principal})`, async () => {
+		test(`a legacy run keeps its principal without reporting to its caller (${principal})`, async () => {
 			const { parentId, childId, runId } = await fixture(principal);
 			const users: Array<string | null | undefined> = [];
 			const execute = spyOn(passExecutor, "executeAgentLoop").mockImplementation(async () => {
@@ -106,15 +104,16 @@ describe("run result attribution", () => {
 					resumeRunId: runId,
 				});
 				expect(handle.started).toBe(true);
-				await handle.terminal;
+				expect(await handle.completion).toMatchObject({
+					finalText: "final result",
+					hasError: false,
+				});
 				// The run executed as its own registered principal.
 				expect(users).toEqual([principal]);
-				// The notice reaches the destination's inbox once published.
+				// A stored creation/delivery relation cannot route this result to the caller.
 				const { runtimePublication } = await import("../agent-runtime/publication");
 				await runtimePublication.flushRecipient(parentId);
-				const batch = await takePendingInjectionBatch(parentId);
-				expect(batch?.entries.length).toBeGreaterThan(0);
-				expect(batch?.userId).toBe(principal);
+				expect(await takePendingInjectionBatch(parentId)).toBeNull();
 			} finally {
 				execute.mockRestore();
 			}

@@ -16,7 +16,7 @@ const platform = hostGoPlatform();
 // A compiled NarraFork carries the executor only if the application imports the
 // generated module; this compiles a real binary the same way and checks the
 // program it extracts is byte-for-byte the embedded one.
-test.if(platform !== null && platform.goos !== "windows")(
+test.if(platform !== null)(
 	"a compiled binary carries and extracts its embedded executor",
 	async () => {
 		if (!platform) throw new Error("unsupported host");

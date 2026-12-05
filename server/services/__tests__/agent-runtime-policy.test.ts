@@ -89,14 +89,15 @@ describe("shared capability projections", () => {
 				type: { enum: string[] };
 			};
 			expect(sendProperties.await).toBeUndefined();
-			expect(watchProperties.type.enum).toEqual(["terminal", "bash", "agent"]);
+			expect(watchProperties.type.enum).toEqual(["terminal", "bash"]);
 			for (const target of runtimeWatchTargets(policy)) {
 				expect(watchProperties.type.enum).toContain(target);
 			}
 			expect(watchProperties.type.enum).not.toContain("question");
 			const awaitGuard = () => assertRuntimeCanAwaitAgent(policy);
+			expect(awaitGuard).toThrow(SUBAGENT_AGENT_AWAIT_FORBIDDEN_ERROR);
+			expect(runtimeInteractionHint(policy, "en")).toContain("explicitly with Send");
 			if (child) {
-				expect(awaitGuard).toThrow(SUBAGENT_AGENT_AWAIT_FORBIDDEN_ERROR);
 				// Subagents cannot ask the user at all — even a custom definition that
 				// explicitly lists AskUserQuestion (the last profile) is gated off.
 				expect(policy.capabilities.askUserQuestion).toBe("disabled");
@@ -107,8 +108,9 @@ describe("shared capability projections", () => {
 				expect(runtimeInteractionHint(policy, "en")).toContain("AskUserQuestion is unavailable");
 				expect(runtimeInteractionHint(policy, "zh-CN")).toContain("不可调用 AskUserQuestion");
 			} else {
-				expect(awaitGuard).not.toThrow();
-				expect(runtimeInteractionHint(policy, "en")).toBe("");
+				expect(runtimeInteractionHint(policy, "en")).not.toContain(
+					"AskUserQuestion is unavailable",
+				);
 			}
 		});
 	}

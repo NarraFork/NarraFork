@@ -277,7 +277,6 @@ function clickMenuItem(label: string) {
 
 const ALL_HANDLERS: VListRowHandlers = {
 	onViewSubagentSession: () => {},
-	onDetachSubagent: () => {},
 	onCancelBackgroundTask: () => {},
 };
 
@@ -492,15 +491,13 @@ test("remote Edit right-click prefers the persisted tool ref over the render id 
 describe("VListRowInteraction — Bash detachment", () => {
 	test("offers detach and dispatches the Bash tool id, not the subagent handler", async () => {
 		const detach = mock((_id: string) => {});
-		const agent = mock((_id: string) => {});
 		await renderRow({
 			toolMeta: { toolName: "Bash", toolUseId: "bash-1", isRunningBash: true },
-			handlers: { onDetachBash: detach, onDetachSubagent: agent },
+			handlers: { onDetachBash: detach },
 		});
 		expect(menuLabels()).toContain("detachToBackground");
 		clickMenuItem("detachToBackground");
 		expect(detach).toHaveBeenCalledWith("bash-1");
-		expect(agent).not.toHaveBeenCalled();
 	});
 	test("hides detach when Bash is not running or the handler is absent", async () => {
 		await renderRow({
@@ -514,14 +511,34 @@ describe("VListRowInteraction — Bash detachment", () => {
 });
 
 describe("VListRowInteraction — subagent card items", () => {
-	test("offers open-session and detach for a live foreground subagent", async () => {
+	test.each([
+		{ outputJson: { _metadata: { subagentNarratorId: "actual-child" } } },
+		{
+			outputJson: {
+				_text:
+					"<subagent_id>readable-alias</subagent_id>\n\n[Child](nf-agent://open?id=actual-child)",
+			},
+		},
+	])("opens the real child from a launch receipt before any child activity exists", async (output) => {
+		const row = rowWithElements({ id: "m1", seq: 1, role: "assistant" }, [
+			{ type: "tool_use", id: "launch", name: "Agent", status: "success", ...output },
+		]) as unknown as NarratorMsg;
+		const open = mock((_id: string) => {});
+		await renderRow({
+			toolMeta: buildToolMetaIndex([row]).get("launch"),
+			handlers: { onViewSubagentSession: open },
+		});
+		clickMenuItem("viewSubagentSession");
+		expect(open).toHaveBeenCalledWith("actual-child");
+	});
+	test("offers only open-session for a legacy foreground subagent", async () => {
 		await renderRow({
 			toolMeta: { toolName: "Agent", subagentNarratorId: "sub-1" },
 			handlers: ALL_HANDLERS,
 		});
 		const labels = menuLabels();
 		expect(labels).toContain("viewSubagentSession");
-		expect(labels).toContain("detachToBackground");
+		expect(labels).not.toContain("detachToBackground");
 		expect(labels).not.toContain("backgroundTasks.cancel");
 	});
 

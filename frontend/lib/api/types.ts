@@ -587,13 +587,6 @@ export interface SubagentActivitySummary {
 	latestToolCalls: SubagentToolCallHeader[];
 	/** Bounded file-change summary projected for the child activity card. */
 	fileChanges?: SubagentFileChanges;
-	/**
-	 * The child is TAKEN OVER by the user (the parent's call is blocked until the
-	 * user stops it). Carried on the snapshot because the snapshot is the reconnect
-	 * catch-up channel — without it, a client reconnecting mid-takeover would keep
-	 * rendering a plain "running" card.
-	 */
-	takenOver?: boolean;
 	/** The helpers this child launched itself (its one nested level); absent when none. */
 	nested?: SubagentNestedSummary;
 }
@@ -685,18 +678,6 @@ export interface BaseContentBlock extends ReasoningTranslationFields {
 	/** Accepted/queued Send receipts; message location must confirm persistence. */
 	_sendDeliveryTargets?: import("@shared/communication-tool").SendDeliveryTarget[];
 	_sendDeliveryTargetCount?: number;
-	/**
-	 * The subagent this call is waiting on is currently TAKEN OVER by the user, so
-	 * the call is blocked until the takeover is stopped.
-	 *
-	 * Server-DERIVED runtime state (`TAKEN_OVER_FIELD` in
-	 * server/services/await-agent-resolution.ts), deliberately kept out of
-	 * `_metadata`: it must not reach the detail classifier, which would turn it into
-	 * an extra row and grow the card. Painted as a badge in the already-fixed header
-	 * row instead. Takeover authority is in-memory server-side, so this flag simply
-	 * stops appearing after a restart.
-	 */
-	_takenOver?: boolean;
 	/** Client-only live block: this body existed in an accepted catch-up snapshot. */
 	_streamAnimSnapshotEpoch?: number;
 	/** Source citations on assistant text blocks, indexed against `text`. */
@@ -748,8 +729,6 @@ export interface ToolCallRecord {
 	createdAt?: string | number | null;
 	/** Lightweight latest activity for Agent/Task/Send subagent cards. */
 	_subagentActivity?: SubagentActivitySummary;
-	/** See `BaseContentBlock._takenOver`. */
-	_takenOver?: boolean;
 }
 
 export type PathFlavor = "posix" | "windows";

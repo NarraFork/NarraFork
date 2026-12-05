@@ -93,6 +93,13 @@ func run(ctx context.Context, ready func()) error {
 	if err != nil {
 		log.Printf("WARNING: %v; handed-over sessions are reported lost", err)
 	}
+	// The path this image runs from, recorded before an installer can replace
+	// the file: SIGUSR2 upgrades to whatever is then installed there.
+	program, err := os.Executable()
+	if err != nil {
+		log.Printf("WARNING: cannot tell where this program is installed: %v", err)
+		program = ""
+	}
 	cfg, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("config error: %w", err)
@@ -160,6 +167,10 @@ func run(ctx context.Context, ready func()) error {
 		caps.Features = append(caps.Features, handlers.FeatureEditorDurableWriteV1, handlers.FeatureEditorTargetQueueV1)
 	}
 
+	// Upgrading in place (an exec that hands running sessions over) needs
+	// sessions recorded on disk and a platform that can exec with them.
+	var reexec handlers.ReexecFunc
+	noReexec := "shell execution is disabled"
 	// Durable sessions belong to this process, not to a connection: they keep
 	// running across reconnects and end only when killed or when we exit.
 	if caps.Pty {
@@ -168,13 +179,18 @@ func run(ctx context.Context, ready func()) error {
 		if err != nil {
 			return err
 		}
+		noReexec = "session records are not on disk"
 		if journaled {
 			caps.Features = append(caps.Features, handlers.FeatureSessionJournalDiskV1)
-			// Upgrading in place is offered to the local NarraFork only: an executor
-			// on another machine is updated by its own installer.
-			if _, local := cfg.ListenUnixPath(); local && session.HandoffSupported {
-				h.SetReexec(newReexec(sessions, filepath.Join(filepath.Dir(stateDir), "handoff.json")))
-				caps.Features = append(caps.Features, handlers.FeatureExecutorReexecV1)
+			noReexec = "this platform cannot hand sessions over"
+			if session.HandoffSupported {
+				reexec = newReexec(sessions, filepath.Join(filepath.Dir(stateDir), "handoff.json"))
+				// The RPC is offered to the local NarraFork only: an executor on
+				// another machine is upgraded by its own installer (SIGUSR2 below).
+				if _, local := cfg.ListenUnixPath(); local {
+					h.SetReexec(reexec)
+					caps.Features = append(caps.Features, handlers.FeatureExecutorReexecV1)
+				}
 			}
 		}
 		h.SetSessionManager(sessions)
@@ -197,6 +213,7 @@ func run(ctx context.Context, ready func()) error {
 		ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stop()
 	}
+	watchUpgradeSignal(ctx, program, reexec, noReexec)
 
 	log.Printf("starting executor: version=%s os=%s arch=%s git=%v rg=%v shell=%v cwd=%s",
 		buildinfo.Version, platform.OS, platform.Arch, caps.Git, caps.Ripgrep, caps.Shell, cfg.DefaultCwd)

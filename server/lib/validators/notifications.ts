@@ -1,11 +1,12 @@
 import {
+	NOTIFICATION_KINDS,
 	NOTIFICATION_LIST_DEFAULT_LIMIT,
 	NOTIFICATION_LIST_MAX_LIMIT,
 	NOTIFICATION_MARK_READ_IDS_MAX,
 } from "@shared/notification-center";
 import { z } from "zod";
 
-export const notificationKindSchema = z.enum(["chat_message", "permission_request"]);
+export const notificationKindSchema = z.enum(NOTIFICATION_KINDS);
 
 export const notificationListQuerySchema = z.object({
 	kind: notificationKindSchema.optional(),

@@ -1,6 +1,6 @@
 /**
  * The queue routes have one implementation for every session. A delegated session
- * (its run delivers to a caller's tool call) and an ordinary session that receive the
+ * and an ordinary session that receive the
  * same edit, reorder, delete and clear requests end with the same queue and the same
  * responses — nothing in the route consults how the session was created.
  */
@@ -56,10 +56,6 @@ beforeAll(async () => {
 			parentNarratorId: CALLER,
 			// Access is judged on the team root (an ACL concern, not queue behaviour).
 			aclRootNarratorId: CALLER,
-			runtimeRegistrationJson: {
-				version: 1,
-				run: { logicalRunId: "parity-run", deliverTo: { narratorId: CALLER, toolUseId: "call" } },
-			} as never,
 			createdAt: now,
 			updatedAt: now,
 		},
@@ -125,6 +121,19 @@ async function exercise(narratorId: string) {
 	await record(await send("DELETE", `/${narratorId}/buffer`));
 	return steps;
 }
+
+test("opening a child session acknowledges its unread marker without clearing other state", async () => {
+	await db
+		.update(narrators)
+		.set({ substatus: '["unread","interrupted"]' })
+		.where(eq(narrators.id, DELEGATED));
+	expect((await send("PATCH", `/${DELEGATED}/mark-read`)).status).toBe(200);
+	const [row] = await db
+		.select({ substatus: narrators.substatus })
+		.from(narrators)
+		.where(eq(narrators.id, DELEGATED));
+	expect(JSON.parse(row!.substatus ?? "[]")).toEqual(["interrupted"]);
+});
 
 test("edit, reorder, delete and clear behave the same for delegated and ordinary sessions", async () => {
 	const delegated = await exercise(DELEGATED);

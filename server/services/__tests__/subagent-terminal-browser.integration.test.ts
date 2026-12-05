@@ -626,7 +626,7 @@ describe("closing", () => {
 		fakeSession(worker.id);
 		expect(await releaseSubagentBrowsersAtRunEnd(worker.id, { stopped: false })).toBe(0);
 		expect(sessionCount(worker.id)).toBe(1);
-		// Stopped or timed out: its helpers are being stopped, nothing is pending.
+		// A stopped/timed-out run closes its own tabs, not its independent helper's loop.
 		expect(await releaseSubagentBrowsersAtRunEnd(worker.id, { stopped: true })).toBe(1);
 		expect(sessionCount(worker.id)).toBe(0);
 		fakeSession(worker.id);

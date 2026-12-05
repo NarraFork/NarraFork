@@ -10,9 +10,10 @@ import { eq, sql } from "drizzle-orm";
 import { db, sqlite } from "../../../db";
 import { teamWorkEvents } from "../../../db/schema";
 import { eventBus } from "../../../lib/event-bus";
+import { getSubagentCommunicationHint } from "../../../lib/prompts/subagents";
 import { getTeamBriefSection } from "../../../lib/prompts/team-lead";
 import { runtimeBasePrompt } from "../../agent-runtime/orchestrator";
-import { resolveRuntimePolicy } from "../../agent-runtime/policy";
+import { resolveRuntimePolicy, runtimeInteractionHint } from "../../agent-runtime/policy";
 import { teamBriefForSubagent } from "../team-membership";
 import {
 	type CheckinClock,
@@ -369,19 +370,30 @@ describe("team brief in subagent prompts", () => {
 		const brief = teamBriefForSubagent(worker);
 		expect(brief).toBe("Never edit drizzle/ by hand.");
 		expect(teamBriefForSubagent(helper)).toBe(brief);
-		const prompt = runtimeBasePrompt({ systemPrompt: "WORKER" }, "en", policy, brief);
-		expect(prompt).toBe(`WORKER\n\n${getTeamBriefSection("en", brief)}`);
+		const prompt = runtimeBasePrompt({ ...worker, systemPrompt: "WORKER" }, "en", policy, brief);
+		expect(prompt).toBe(
+			`WORKER\n\n${getTeamBriefSection("en", brief)}\n${getSubagentCommunicationHint("en")}\n${runtimeInteractionHint(policy, "en")}`,
+		);
+		expect(prompt).toContain("Send({ resolve:");
 		expect(prompt).toContain("Never edit drizzle/ by hand.");
 		expect(
-			runtimeBasePrompt({ systemPrompt: "WORKER" }, "en", policy, teamBriefForSubagent(worker)),
+			runtimeBasePrompt(
+				{ ...helper, systemPrompt: "WORKER" },
+				"en",
+				policy,
+				teamBriefForSubagent(helper),
+			),
 		).toBe(prompt);
-		expect(runtimeBasePrompt({ systemPrompt: "WORKER" }, "zh-CN", policy, brief)).toContain(
-			"团队简报",
-		);
+		expect(
+			runtimeBasePrompt({ ...worker, systemPrompt: "WORKER" }, "zh-CN", policy, brief),
+		).toContain("团队简报");
 		// Not a team subagent: no brief.
 		expect(teamBriefForSubagent({ type: "subagent", aclRootNarratorId: "p3c-other" })).toBeNull();
 		expect(teamBriefForSubagent({ type: "primary", aclRootNarratorId: null })).toBeNull();
-		expect(runtimeBasePrompt({ systemPrompt: "OTHER" }, "en", policy, null)).toBe("OTHER");
+		const ordinary = runtimeBasePrompt({ systemPrompt: "OTHER" }, "en", policy, null);
+		expect(ordinary).toBe(`OTHER\n\n${runtimeInteractionHint(policy, "en")}`);
+		expect(ordinary).not.toContain("Never edit drizzle/ by hand.");
+		expect(ordinary).not.toContain("Send({ resolve:");
 		// An empty brief adds nothing.
 		updateBrief({ coordinatorId: LEAD, text: "  ", actor: agent });
 		expect(teamBriefForSubagent(worker)).toBeNull();

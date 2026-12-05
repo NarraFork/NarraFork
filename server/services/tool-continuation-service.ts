@@ -1693,14 +1693,8 @@ export const toolContinuationService = {
 			if (isToolContinuationOwnerMounted(row)) continue;
 			protectionSets.toolCallIds.add(row.toolCallId);
 			protectionSets.narratorIds.add(row.narratorId);
-			const subagentId = row.payloadJson?.subagentId;
-			if (typeof subagentId === "string" && subagentId) {
-				protectionSets.narratorIds.add(subagentId);
-			}
-			const backgroundTaskId = row.payloadJson?.backgroundTaskId;
-			if (typeof backgroundTaskId === "string" && backgroundTaskId) {
-				protectionSets.backgroundTaskIds.add(backgroundTaskId);
-			}
+			// A legacy Agent checkpoint protects its caller's tool receipt only. A child
+			// can be restored only by its own narrator/run snapshot.
 		}
 		return protectionSets;
 	},

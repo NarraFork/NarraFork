@@ -106,7 +106,7 @@ export function NotificationCenterDrawerBody({
 								data-testid="notification-filter-control"
 								aria-label={t("notificationFilterLabel")}
 							>
-								{(["all", "messages", "permissions"] as const).map((value) => (
+								{(["all", "messages", "subagents", "permissions"] as const).map((value) => (
 									<Button
 										key={value}
 										size="compact-sm"
@@ -120,7 +120,9 @@ export function NotificationCenterDrawerBody({
 												? "notificationFilterAll"
 												: value === "messages"
 													? "notificationFilterMessages"
-													: "notificationFilterPermissions",
+													: value === "subagents"
+														? "notificationSubagentMessages"
+														: "notificationFilterPermissions",
 										)}
 									</Button>
 								))}

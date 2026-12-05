@@ -98,7 +98,7 @@
 		"author": "The Go Authors",
 		"repository": "https://github.com/golang/go",
 		"textFile": "go-stdlib.txt",
-		"distributedVia": "Compiled into the six raw remote executor binaries published under independent executor-v<application-version> GitHub Releases, served to devices after protocol/version/source verification, and into the local executor embedded in the Linux and macOS NarraFork executables (Windows executables embed none). Go standard-library and dependency license texts are attached to each executor release; legacy update-server tools distribution remains supported."
+		"distributedVia": "Compiled into the six raw remote executor binaries published under independent executor-v<application-version> GitHub Releases, served to devices after protocol/version/source verification, and into the local executor embedded in the NarraFork executables. Go standard-library and dependency license texts are attached to each executor release; legacy update-server tools distribution remains supported."
 	},
 	{
 		"name": "github.com/bmatcuk/doublestar/v4",
@@ -107,7 +107,7 @@
 		"author": "Bob Matcuk",
 		"repository": "https://github.com/bmatcuk/doublestar",
 		"textFile": "go-doublestar.txt",
-		"distributedVia": "Compiled into the remote executor binaries and the local executor embedded in the Linux and macOS NarraFork executables (remote-executor/go.mod)."
+		"distributedVia": "Compiled into the remote executor binaries and the local executor embedded in the NarraFork executables (remote-executor/go.mod)."
 	},
 	{
 		"name": "github.com/coder/websocket",
@@ -116,7 +116,7 @@
 		"author": "Anmol Sethi",
 		"repository": "https://github.com/coder/websocket",
 		"textFile": "go-coder-websocket.txt",
-		"distributedVia": "Compiled into the remote executor binaries and the local executor embedded in the Linux and macOS NarraFork executables (remote-executor/go.mod)."
+		"distributedVia": "Compiled into the remote executor binaries and the local executor embedded in the NarraFork executables (remote-executor/go.mod)."
 	},
 	{
 		"name": "github.com/creack/pty",
@@ -125,7 +125,7 @@
 		"author": "Keith Rarick",
 		"repository": "https://github.com/creack/pty",
 		"textFile": "go-creack-pty.txt",
-		"distributedVia": "Compiled into the remote executor binaries and the local executor embedded in the Linux and macOS NarraFork executables (remote-executor/go.mod)."
+		"distributedVia": "Compiled into the remote executor binaries and the local executor embedded in the Linux and macOS NarraFork executables (remote-executor/go.mod; not used on Windows)."
 	},
 	{
 		"name": "golang.org/x/sys",
@@ -134,7 +134,7 @@
 		"author": "The Go Authors",
 		"repository": "https://github.com/golang/sys",
 		"textFile": "go-x-sys.txt",
-		"distributedVia": "Compiled into the remote executor binaries and the local executor embedded in the Linux and macOS NarraFork executables (remote-executor/go.mod, indirect)."
+		"distributedVia": "Compiled into the remote executor binaries and the local executor embedded in the NarraFork executables (remote-executor/go.mod, indirect)."
 	},
 	{
 		"name": "github.com/ebitengine/purego",

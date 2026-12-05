@@ -2361,6 +2361,33 @@ export const narratorBufferedMessages = pgTable(
 	],
 );
 
+export const agentMessageTasks = pgTable(
+	"agent_message_tasks",
+	{
+		sourceInboxId: text("source_inbox_id").primaryKey().notNull(),
+		senderId: text("sender_id")
+			.notNull()
+			.references((): PgColumn => narrators.id, { onDelete: "cascade" }),
+		recipientId: text("recipient_id")
+			.notNull()
+			.references((): PgColumn => narrators.id, { onDelete: "cascade" }),
+		text: text("text").notNull(),
+		createdAt: text("created_at").notNull(),
+		receiptInboxId: text("receipt_inbox_id"),
+	},
+	(table) => [
+		uniqueIndex("idx_amt_receipt").on(table.receiptInboxId),
+		index("idx_amt_sender").on(table.senderId, table.createdAt, table.sourceInboxId),
+		index("idx_amt_recipient").on(table.recipientId, table.createdAt, table.sourceInboxId),
+		index("idx_amt_open_sender")
+			.on(table.senderId, table.createdAt, table.sourceInboxId)
+			.where(sql.raw('"receipt_inbox_id" IS NULL')),
+		index("idx_amt_open_recipient")
+			.on(table.recipientId, table.createdAt, table.sourceInboxId)
+			.where(sql.raw('"receipt_inbox_id" IS NULL')),
+	],
+);
+
 export const runtimePublicationOutbox = pgTable(
 	"runtime_publication_outbox",
 	{
@@ -4722,8 +4749,8 @@ export const teamWorkEvents = pgTable(
 );
 // biome-ignore format: coverage is parsed as strict JSON by parity tooling.
 export const POSTGRES_SCHEMA_COVERAGE = {
-  "tableCount": 151,
-  "columnCount": 1986,
+  "tableCount": 152,
+  "columnCount": 1992,
   "tables": [
     {
       "exportName": "permissionRuleRequests",
@@ -18238,6 +18265,132 @@ export const POSTGRES_SCHEMA_COVERAGE = {
             "sourceAttempt"
           ],
           "unique": false
+        }
+      ],
+      "checks": [],
+      "checkDefinitions": [],
+      "foreignKeys": [],
+      "uniqueConstraints": [],
+      "primaryKeys": []
+    },
+    {
+      "exportName": "agentMessageTasks",
+      "name": "agent_message_tasks",
+      "columns": [
+        {
+          "property": "sourceInboxId",
+          "name": "source_inbox_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": true,
+          "unique": false
+        },
+        {
+          "property": "senderId",
+          "name": "sender_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false,
+          "references": {
+            "table": "narrators",
+            "column": "id",
+            "onDelete": "cascade",
+            "constraintName": "agent_message_tasks_sender_id_narrators_id_fk"
+          },
+          "emitAsTableConstraint": false
+        },
+        {
+          "property": "recipientId",
+          "name": "recipient_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false,
+          "references": {
+            "table": "narrators",
+            "column": "id",
+            "onDelete": "cascade",
+            "constraintName": "agent_message_tasks_recipient_id_narrators_id_fk"
+          },
+          "emitAsTableConstraint": false
+        },
+        {
+          "property": "text",
+          "name": "text",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "createdAt",
+          "name": "created_at",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "receiptInboxId",
+          "name": "receipt_inbox_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_amt_receipt",
+          "columns": [
+            "receiptInboxId"
+          ],
+          "unique": true
+        },
+        {
+          "name": "idx_amt_sender",
+          "columns": [
+            "senderId",
+            "createdAt",
+            "sourceInboxId"
+          ],
+          "unique": false
+        },
+        {
+          "name": "idx_amt_recipient",
+          "columns": [
+            "recipientId",
+            "createdAt",
+            "sourceInboxId"
+          ],
+          "unique": false
+        },
+        {
+          "name": "idx_amt_open_sender",
+          "columns": [
+            "senderId",
+            "createdAt",
+            "sourceInboxId"
+          ],
+          "unique": false,
+          "predicate": "\"receipt_inbox_id\" IS NULL"
+        },
+        {
+          "name": "idx_amt_open_recipient",
+          "columns": [
+            "recipientId",
+            "createdAt",
+            "sourceInboxId"
+          ],
+          "unique": false,
+          "predicate": "\"receipt_inbox_id\" IS NULL"
         }
       ],
       "checks": [],

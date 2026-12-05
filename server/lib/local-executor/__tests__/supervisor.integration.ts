@@ -7,7 +7,17 @@
  * on Linux and on its Windows runners (loopback transport, detached start).
  */
 import { afterAll, afterEach, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import {
+	chmod,
+	copyFile,
+	mkdir,
+	mkdtemp,
+	readFile,
+	readlink,
+	realpath,
+	rename,
+	rm,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -238,6 +248,82 @@ test.skipIf(windows)(
 		const job = await attachAll("job");
 		expect(job.text).toBe(numbered("out", 400, "\n"));
 		expect(job.result).toMatchObject({ exitCode: 3 });
+	},
+	{ timeout: 180_000 },
+);
+
+/*
+ * How the installer upgrades an executor on another machine: a new program at
+ * the same path, then SIGUSR2. The executor execs it in place — same pid, its
+ * sessions handed over — and reconnects as the new version.
+ */
+test.skipIf(windows)(
+	"SIGUSR2 runs the program now installed at the executor's path, keeping its sessions",
+	async () => {
+		const signalRoot = join(root, "s");
+		const signalPaths = localExecutorPaths(join(signalRoot, "x"));
+		const installed = join(signalRoot, "bin", "narrafork-executor");
+		await mkdir(join(signalRoot, "bin"), { recursive: true });
+		// install(1) leaves a new inode at the path; the running image keeps the old one.
+		const install = async (version: string) => {
+			const built = await resolveLocalExecutorBinary({ cacheDir: join(root, "cache"), version });
+			if (built.status !== "ready") throw new Error(built.reason);
+			await copyFile(built.path, `${installed}.new`);
+			await chmod(`${installed}.new`, 0o755);
+			await rename(`${installed}.new`, installed);
+			return built;
+		};
+		const older = await install("0.9.9-itest-a");
+		const supervisor = new LocalExecutorSupervisor({
+			paths: signalPaths,
+			resolveBinary: async () => ({ ...older, path: installed }),
+		});
+		supervisors.push(supervisor);
+		expect((await supervisor.ensure()).status).toBe("ready");
+		const record = await readProcessRecord(signalPaths.processFile);
+		if (!record) throw new Error("no process record");
+		started.push(record.pid);
+		expect(getConnectedDeviceHello(LOCAL_EXECUTOR_ENDPOINT_ID)?.agentVersion).toBe("0.9.9-itest-a");
+		await sendRpc(LOCAL_EXECUTOR_ENDPOINT_ID, "session.open", {
+			sessionId: "sig-term",
+			kind: "pty",
+			cmd: [
+				"/bin/sh",
+				"-c",
+				"i=1; while [ $i -le 400 ]; do echo line$i; i=$((i+1)); sleep 0.005; done; exit 5",
+			],
+			cwd: root,
+		});
+		await sendRpc(LOCAL_EXECUTOR_ENDPOINT_ID, "session.open", {
+			sessionId: "sig-job",
+			kind: "exec",
+			command: "i=1; while [ $i -le 400 ]; do echo out$i; i=$((i+1)); sleep 0.005; done; exit 4",
+			cwd: root,
+		});
+		await Bun.sleep(300);
+
+		await install("0.9.9-itest-b");
+		process.kill(record.pid, "SIGUSR2");
+		const deadline = Date.now() + 60_000;
+		while (Date.now() < deadline) {
+			const hello = getConnectedDeviceHello(LOCAL_EXECUTOR_ENDPOINT_ID);
+			if (isDeviceOnline(LOCAL_EXECUTOR_ENDPOINT_ID) && hello?.agentVersion === "0.9.9-itest-b")
+				break;
+			await Bun.sleep(100);
+		}
+		expect(getConnectedDeviceHello(LOCAL_EXECUTOR_ENDPOINT_ID)?.agentVersion).toBe("0.9.9-itest-b");
+		// What the installer checks: the same pid runs the file now at the path.
+		expect(processAlive(record.pid)).toBe(true);
+		if (process.platform === "linux")
+			expect(await readlink(`/proc/${record.pid}/exe`)).toBe(await realpath(installed));
+		expect((await readProcessRecord(signalPaths.processFile))?.pid).toBe(record.pid);
+
+		const term = await attachAll("sig-term");
+		expect(term.text).toBe(numbered("line", 400, "\r\n"));
+		expect(term.result).toMatchObject({ exitCode: 5 });
+		const job = await attachAll("sig-job");
+		expect(job.text).toBe(numbered("out", 400, "\n"));
+		expect(job.result).toMatchObject({ exitCode: 4 });
 	},
 	{ timeout: 180_000 },
 );

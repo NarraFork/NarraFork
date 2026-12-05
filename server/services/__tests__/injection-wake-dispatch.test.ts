@@ -145,19 +145,19 @@ describe("parent injection initiating user", () => {
 		const { createMailboxStore } = await import("../agent-runtime/mailbox");
 		seedNarrator(PARENT_ID, { status: "working" });
 		seedNarrator(SUB_ID, { variant: "subagent:general", parent: PARENT_ID });
-		// The run finalizer attributes a detached result notice to the run's principal.
-		recordTaskNoticeUser(SUB_ID, "A");
+		// The Bash finalizer attributes its completion notice to the execution's principal.
+		recordTaskNoticeUser("wake-bash", "A");
 		const store = createMailboxStore(db);
 		store.enqueue({
 			kind: "task_notice",
-			noticeKind: "agent",
+			noticeKind: "bash",
 			narratorId: PARENT_ID,
-			text: "[System] pointer to original Agent tool result",
+			text: "[System] Background Bash completed",
 			projectedByteSize: 128,
-			sourceKey: `wake-notice:${SUB_ID}:completed`,
+			sourceKey: "wake-notice:wake-bash:completed",
 			metadata: {
-				producerKind: "agent",
-				taskId: SUB_ID,
+				producerKind: "bash",
+				taskId: "wake-bash",
 				logicalRunId: "wake-run",
 				eventKind: "completed",
 			},
@@ -165,7 +165,7 @@ describe("parent injection initiating user", () => {
 		expect(await takePendingInjectionBatch(PARENT_ID, "B")).toBeNull();
 		const batch = await takePendingInjectionBatch(PARENT_ID);
 		expect(batch?.userId).toBe("A");
-		recordTaskNoticeUser(SUB_ID, null);
+		recordTaskNoticeUser("wake-bash", null);
 	});
 
 	test("Send(parent) metadata carries the sending pass user", async () => {

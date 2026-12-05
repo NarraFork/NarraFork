@@ -148,10 +148,12 @@ test("scheduled Recall discovers and reads only authorized evidence, including a
 	const start = runService.startNarratorRun;
 	let parentId: string | undefined;
 	const started = Promise.withResolvers<Awaited<ReturnType<typeof start>>>();
+	let childHandle: Awaited<ReturnType<typeof start>> | undefined;
 	const capture = spyOn(runService, "startNarratorRun").mockImplementation(async (req) => {
-		if (req.scheduledTaskId === task.id) parentId = req.narratorId;
+		if (!parentId && req.scheduledTaskId === task.id) parentId = req.narratorId;
 		const handle = await start(req);
 		if (req.narratorId === parentId) started.resolve(handle);
+		else if (req.initialExecutionSegmentId) childHandle = handle;
 		return handle;
 	});
 	async function toolOutput(toolUseId: string) {
@@ -250,9 +252,10 @@ test("scheduled Recall discovers and reads only authorized evidence, including a
 					],
 				};
 			} else {
-				expect(await toolOutput("delegate-review")).toContain(
-					"Child reviewed authorized material.",
-				);
+				const receipt = await toolOutput("delegate-review");
+				expect(receipt).toContain("nf-agent://open?id=");
+				expect(receipt).not.toContain("Child reviewed authorized material.");
+				expect(input).not.toContain("Child reviewed authorized material.");
 				yield { text: "Reviewed saved history." };
 			}
 		},
@@ -275,6 +278,14 @@ test("scheduled Recall discovers and reads only authorized evidence, including a
 			finalText: "Reviewed saved history.",
 		});
 		expect(pass).toBe(6);
+		if (!childHandle) throw new Error("The Agent receipt did not admit an independent child");
+		expect(await childHandle.completion).toMatchObject({
+			hasError: false,
+			finalText: "Child reviewed authorized material.",
+		});
+		expect(await toolOutput("delegate-review")).not.toContain(
+			"Child reviewed authorized material.",
+		);
 		expect(childPass).toBe(2);
 		expect(await toolOutput("child-read")).toContain("Original 进展");
 		const forbidden = await db.query.narratorToolCalls.findFirst({

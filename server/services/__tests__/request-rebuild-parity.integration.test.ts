@@ -249,7 +249,6 @@ async function run(prefix: string): Promise<void> {
 		locale: "en",
 		text: "inspect both values",
 		principal: "owner",
-		deliver: false,
 	});
 	expect(handle.started).toBe(true);
 	expect((await handle.completion).hasError).toBe(false);

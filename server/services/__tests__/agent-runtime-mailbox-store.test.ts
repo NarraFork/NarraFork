@@ -2,6 +2,7 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
 import {
+	agentMessageTasks,
 	narratorBufferedMessages,
 	narratorMessageRefs,
 	narratorMessages,
@@ -81,6 +82,61 @@ beforeEach(() => {
 afterAll(async () => await closeRuntimeTestDb(sqlite));
 
 describe("durable mailbox storage against generated migrations", () => {
+	test.each([
+		"assignment",
+		"receipt",
+	] as const)("pending %s discard rolls back with its links; adopted history deletion preserves them", (kind) => {
+		const queued = accepted(store.enqueue(input("discard")));
+		const messageId = queued.recipientMessageId as string;
+		const task = {
+			sourceInboxId: kind === "assignment" ? messageId : "original-task",
+			senderId: "sender",
+			recipientId: "recipient",
+			text: "task",
+			createdAt: time,
+			receiptInboxId: kind === "receipt" ? messageId : null,
+		};
+		db.insert(agentMessageTasks).values(task).run();
+		const readTask = () => db.select().from(agentMessageTasks).get();
+		sqlite.exec(
+			`CREATE TEMP TRIGGER reject_discard BEFORE ${kind === "assignment" ? "DELETE" : "UPDATE OF receipt_inbox_id"} ON agent_message_tasks BEGIN SELECT RAISE(ABORT, 'discard fault'); END`,
+		);
+		try {
+			expect(() =>
+				store.cancel(queued.deliveryId as string, "discard", undefined, {
+					discardPendingAgentMessage: true,
+				}),
+			).toThrow("discard fault");
+			expect(
+				db
+					.select({ state: narratorBufferedMessages.state })
+					.from(narratorBufferedMessages)
+					.where(eq(narratorBufferedMessages.id, queued.id))
+					.get()?.state,
+			).toBe("queued");
+			expect(readTask()).toEqual(task);
+		} finally {
+			sqlite.exec("DROP TRIGGER reject_discard");
+		}
+		const saved = materializeOne();
+		expect(
+			store.ackAdopted(saved.deliveryId as string, "recipient", saved.recipientRefId as string, 1),
+		).toBe(true);
+		expect(
+			store.cancel(saved.deliveryId as string, "discard", undefined, {
+				discardPendingAgentMessage: true,
+			}),
+		).toBe(false);
+		db.transaction((tx) => {
+			tx.delete(narratorMessageRefs)
+				.where(eq(narratorMessageRefs.id, saved.recipientRefId as string))
+				.run();
+			store.updateRecipientRef(tx, "recipient", saved.recipientRefId as string, {
+				kind: "deleted",
+			});
+		});
+		expect(readTask()).toEqual(task);
+	});
 	test("human reply policy commits with message/ref/claim and rolls back on the last write", () => {
 		const chinese = { locale: "zh-CN" as const, replyInUserLanguage: true };
 		const english = { locale: "en" as const, replyInUserLanguage: false };
@@ -117,17 +173,18 @@ describe("durable mailbox storage against generated migrations", () => {
 	});
 	test("atomic head predicate sees the eligible head, never a priority input beyond pending publication", async () => {
 		const publisher = createPublicationOutbox(db);
+		// Bash notices retain the capacity barrier; retired Agent events intentionally bypass it.
 		for (let i = 0; i < L.noticePending; i++)
 			store.enqueue({
 				kind: "task_notice",
-				noticeKind: "agent",
+				noticeKind: "bash",
 				narratorId: "recipient",
 				sourceKey: `old-notice-${i}`,
 				text: "older completion",
 				projectedByteSize: 16,
 			});
 		const run = {
-			producerKind: "agent" as const,
+			producerKind: "bash" as const,
 			taskId: "finished-task",
 			logicalRunId: "run",
 			recipientId: "recipient",
@@ -139,7 +196,7 @@ describe("durable mailbox storage against generated migrations", () => {
 			summary: "pending",
 			resultRef: "task:finished",
 		});
-		expect(publisher.transferNext("recipient", "agent").status).toBe("full");
+		expect(publisher.transferNext("recipient", "bash").status).toBe("full");
 		const priority = accepted(
 			store.enqueue({
 				kind: "user_input",
@@ -159,6 +216,7 @@ describe("durable mailbox storage against generated migrations", () => {
 			},
 		);
 		expect(rejected).toBeUndefined();
+		expect(validatedId).toBeTruthy();
 		expect(validatedId).not.toBe(priority.id);
 		expect((await store.getByDelivery(priority.deliveryId as string))?.state).toBe("queued");
 		const claimed = store.claimEligibleHead(
@@ -171,6 +229,8 @@ describe("durable mailbox storage against generated migrations", () => {
 		);
 		expect(claimed?.id).toBe(validatedId as string);
 		expect(claimed?.kind).toBe("task_notice");
+		expect(claimed?.noticeKind).toBe("bash");
+		expect(claimed?.sourceKey).toBe("old-notice-0");
 		expect(claimed?.text).toBe("older completion");
 	});
 	test("failed display row does not block eligible queued input or permit skipping another kind", async () => {

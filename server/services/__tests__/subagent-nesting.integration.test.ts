@@ -11,11 +11,11 @@
  *     targets agents the caller launched;
  *  4. a helper's permission request reaches the primary's page and panel state, and is
  *     approvable by someone with write access on the root, not by others;
- *  5. stopping a worker stops its helpers (not a taken-over one; never a primary's);
+ *  5. stopping a worker affects only its run, never independent helpers or siblings;
  *  6. after a restart a helper's background run fails explicitly and its parent is told;
  *  7. TeamStatus prints the tree, and a worker's card snapshot lists its helpers.
  */
-import { afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { eq, inArray } from "drizzle-orm";
 import { db } from "../../db";
 import {
@@ -34,11 +34,10 @@ import { generateId } from "../../lib/id";
 import { parseRuntimePolicyTraits, withRuntimePolicyTrait } from "../../lib/runtime-policy-trait";
 import * as ws from "../../websocket/narrator-ws";
 import {
-	awaitAgentResultDetailed,
 	resolveCommunicationSendTargets,
 	sendSubagentMessageDetailed,
 } from "../agent-communication";
-import { setRunHold } from "../agent-runtime/ownership";
+import { getExecutionOwner, setRunControl, tryClaimExecution } from "../agent-runtime/ownership";
 import {
 	compileDelegationPolicy,
 	isRuntimeToolAllowed,
@@ -46,8 +45,7 @@ import {
 	resolveRuntimePolicy,
 	withDelegationDepth,
 } from "../agent-runtime/policy";
-import { runStopsHelpers, stopSubagentHelpers } from "../agent-runtime/run";
-import { backgroundTaskService } from "../background-task-service";
+import { controlRun } from "../agent-runtime/run";
 import { DELEGATION_DEPTH_LIMIT_MESSAGE, delegationDepthOf } from "../delegation-depth";
 import { canWriteNarrator } from "../narrator-acl";
 import { authorizeAgentControl } from "../narrator-control";
@@ -65,18 +63,11 @@ import { captureWorkerRejectionThrower } from "./narrator-worker-fixture";
 const created: string[] = [];
 const userIds: string[] = [];
 
-beforeAll(async () => {
-	// Terminal delivery is observed through the task rows; the async publication
-	// scheduler would otherwise race this file's cleanup.
-	(await import("../agent-runtime/publication")).runtimePublication.stop();
-});
-
 afterEach(async () => {
 	resetTraitLayerCaches();
 	resetNestedSubagentRoots();
 	for (const id of created) {
-		setRunHold(id, undefined);
-		backgroundTaskService.unregisterAbortController(id);
+		getExecutionOwner(id)?.release();
 	}
 	const ids = created.splice(0);
 	if (ids.length) {
@@ -244,29 +235,18 @@ async function agentCall(owner: string): Promise<string> {
 	return `agent-${id}`;
 }
 
-/** A running background task of `owner` whose run is `child` (as createAgentTask writes it). */
-async function backgroundRun(owner: string, child: string) {
-	const now = new Date().toISOString();
-	const { runtimePublication } = await import("../agent-runtime/publication");
-	const run = runtimePublication.startRun({
-		narratorId: child,
-		binding: { deliverTo: { narratorId: owner, toolUseId: "test-tool-use" } },
-	}).publication;
-	await db.insert(backgroundTasks).values({
-		id: child,
-		parentNarratorId: owner,
-		type: "agent",
-		status: "running",
-		logicalRunId: run?.logicalRunId,
-		subagentNarratorId: child,
-		alias: `run-${child}`,
-		startedAt: now,
-		createdAt: now,
-		updatedAt: now,
+/** An independent execution with a real ownership epoch, no caller task/projection. */
+function ownRun(id: string) {
+	const owner = tryClaimExecution(id, "run");
+	if (!owner) throw new Error("Expected fresh execution");
+	const cancel = new AbortController();
+	setRunControl(owner, {
+		startedAt: Date.now(),
+		cancel,
+		timedOut: false,
+		terminal: new Promise(() => {}),
 	});
-	const abort = new AbortController();
-	backgroundTaskService.registerAbortController(child, abort);
-	return abort;
+	return cancel;
 }
 
 describe("depth backstops", () => {
@@ -276,7 +256,6 @@ describe("depth backstops", () => {
 		]);
 		expect(worker.delegationDepth).toBe(1);
 		expect(worker.capabilities.spawnAgent).toBe(true);
-		expect(worker.capabilities.watchAgent).toBe(true);
 		expect(isRuntimeToolAllowed(worker, "Agent")).toBe(true);
 		expect(isRuntimeToolAllowed(worker, "Watch")).toBe(true);
 		expect(isRuntimeToolAllowed(worker, "Await")).toBe(false);
@@ -292,7 +271,6 @@ describe("depth backstops", () => {
 		]) {
 			const policy = resolveRuntimePolicy(declarations);
 			expect(policy.capabilities.spawnAgent).toBe(false);
-			expect(policy.capabilities.watchAgent).toBe(false);
 			for (const name of ["Agent", "Task", "ContinueTask", "ForkNarrator"])
 				expect(isRuntimeToolAllowed(policy, name)).toBe(false);
 		}
@@ -440,64 +418,15 @@ describe("reach", () => {
 		]);
 	});
 
-	test("Watch: only agents the caller launched", async () => {
-		const { primary, worker, sibling, helper } = await tree();
-		const wait = (caller: string, id: string) =>
-			awaitAgentResultDetailed({
-				callerNarratorId: caller,
-				id,
-				signal: new AbortController().signal,
-				timeoutMs: 1_000,
-			});
-		await narratorService.updateStatus(helper, "idle");
-		const result = await wait(worker, helper);
-		expect(result.id).toBe(helper);
-		expect(await captureWorkerRejectionThrower(wait(worker, sibling))).toThrow(
-			"not a subagent this narrator launched",
+	test("Watch rejects agent targets, even a directly controlled helper", async () => {
+		const { worker, helper } = await tree();
+		const { watchTool } = await import("../../lib/agent/tools/watch");
+		expect(watchTool.parameters.safeParse({ type: "bash", id: "cmd" }).success).toBe(true);
+		expect(watchTool.parameters.safeParse({ type: "terminal", id: "term" }).success).toBe(true);
+		expect((await watchTool.execute({ type: "agent", id: helper }, ctx(worker))).isError).toBe(
+			true,
 		);
-		expect(await captureWorkerRejectionThrower(wait(primary, helper))).toThrow(
-			"not a subagent this narrator launched",
-		);
-		// A helper and an ordinary subagent may not wait for agents at all.
-		expect(await captureWorkerRejectionThrower(wait(helper, worker))).toThrow("Watch");
-		expect(await captureWorkerRejectionThrower(wait(sibling, worker))).toThrow("Watch");
 	});
-});
-
-test("Watch registers a worker's own helper without widening sibling or deepest-level access", async () => {
-	const { worker, sibling, helper } = await tree();
-	await backgroundRun(worker, helper);
-	const projection = await backgroundTaskService.getById(helper);
-	expect(projection?.logicalRunId).toBeString();
-	await db
-		.update(narrators)
-		.set({ logicalRunId: projection?.logicalRunId })
-		.where(eq(narrators.id, helper));
-	await narratorService.updateStatus(helper, "working");
-	const { watchTool } = await import("../../lib/agent/tools/watch");
-	const workerContext = {
-		...ctx(worker),
-		runtimePolicy: await resolveNarratorRuntimePolicy(worker),
-	};
-	const result = await watchTool.execute({ type: "agent", id: helper }, workerContext);
-	expect(result.isError).toBeFalsy();
-	expect(result.metadata).toMatchObject({ status: "watching", id: helper });
-	const observationId = result.metadata?.watchId as string | undefined;
-	expect(observationId).toBeDefined();
-	try {
-		const foreign = await watchTool.execute({ type: "agent", id: sibling }, workerContext);
-		expect(foreign.isError).toBe(true);
-		const deepest = await watchTool.execute(
-			{ type: "agent", id: worker },
-			{
-				...ctx(helper),
-				runtimePolicy: await resolveNarratorRuntimePolicy(helper),
-			},
-		);
-		expect(deepest.isError).toBe(true);
-	} finally {
-		if (observationId) await backgroundTaskService.cancel(observationId);
-	}
 });
 
 describe("approvals reach the root", () => {
@@ -563,34 +492,26 @@ describe("approvals reach the root", () => {
 });
 
 describe("stop and restart", () => {
-	test("stopping a worker stops its helpers, except one a person has taken over", async () => {
+	test("stopping a worker cancels only its own loop, not controlled helpers or siblings", async () => {
 		const { primary, worker, sibling, helper, helperSibling } = await tree();
 		for (const id of [sibling, helper, helperSibling])
 			await narratorService.updateStatus(id, "working");
-		const helperRun = await backgroundRun(worker, helper);
-		const heldRun = await backgroundRun(worker, helperSibling);
-		setRunHold(helperSibling, { released: false });
-		const siblingRun = await backgroundRun(primary, sibling);
+		const workerRun = ownRun(worker);
+		const helperRun = ownRun(helper);
+		const ungrantedRun = ownRun(helperSibling);
+		await db
+			.update(narrators)
+			.set({ runtimeRegistrationJson: { version: 1 } })
+			.where(eq(narrators.id, helperSibling));
+		const siblingRun = ownRun(sibling);
 
-		expect(await stopSubagentHelpers(worker, "test")).toBe(1);
-		expect(helperRun.signal.aborted).toBe(true);
-		expect(heldRun.signal.aborted).toBe(false);
-		// A primary's background agents are never stopped this way.
-		expect(await stopSubagentHelpers(primary, "test")).toBe(0);
+		expect(await controlRun(worker, { kind: "cancel", reason: "test" })).toBe(true);
+		expect(workerRun.signal.aborted).toBe(true);
+		expect(helperRun.signal.aborted).toBe(false);
+		expect(ungrantedRun.signal.aborted).toBe(false);
+		// An idle primary's Stop is likewise not a group cancellation.
+		expect(await controlRun(primary, { kind: "stop" })).toBe(false);
 		expect(siblingRun.signal.aborted).toBe(false);
-	});
-
-	test("after a restart a helper's background run ends explicitly, delivered to its parent", async () => {
-		const { worker, helper } = await tree();
-		await narratorService.updateStatus(helper, "working");
-		await backgroundRun(worker, helper);
-		await backgroundTaskService.recoverStaleTasksAfterRestart();
-		const task = await db.query.backgroundTasks.findFirst({
-			where: eq(backgroundTasks.id, helper),
-		});
-		expect(task?.status).toBe("cancelled");
-		expect(task?.parentNarratorId).toBe(worker);
-		expect(task?.output).toContain("server restart");
 	});
 });
 
@@ -624,58 +545,51 @@ describe("tree views", () => {
 });
 
 describe("review round 1", () => {
-	test("Stop on an idle worker stops the helpers it left running", async () => {
+	test("Stop on an idle worker leaves the independent helpers running", async () => {
 		const { primary, worker, helper } = await tree();
 		await narratorService.updateStatus(worker, "idle");
 		await narratorService.updateStatus(helper, "working");
-		const helperRun = await backgroundRun(worker, helper);
-		// The worker's own background task already finished: it has no live run.
-		const now = new Date().toISOString();
-		await db.insert(backgroundTasks).values({
-			id: worker,
-			parentNarratorId: primary,
-			type: "agent",
-			status: "completed",
-			subagentNarratorId: worker,
-			alias: `run-${worker}`,
-			startedAt: now,
-			createdAt: now,
-			updatedAt: now,
-			completedAt: now,
-		});
+		const helperRun = ownRun(helper);
 		const { stopTool } = await import("../../lib/agent/tools/stop");
 		const out = await stopTool.execute({ type: "agent", id: worker }, ctx(primary));
-		expect(out.isError).toBeFalsy();
-		expect(out.output).toContain("1 running helper agent(s) were stopped");
-		expect(helperRun.signal.aborted).toBe(true);
-		// A worker with nothing running reports as before.
+		expect(out.isError).toBe(true);
+		expect(out.output).toContain("is not running");
+		expect(helperRun.signal.aborted).toBe(false);
+		// Repeating Stop must not discover or cancel another independent loop.
 		const again = await stopTool.execute({ type: "agent", id: worker }, ctx(primary));
 		expect(again.isError).toBe(true);
 		expect(again.output).toContain("is not running");
 	});
 
-	test("an explicit stop checks its authorization before each helper, never after", async () => {
-		const { worker, helper } = await tree();
-		await narratorService.updateStatus(helper, "working");
-		const helperRun = await backgroundRun(worker, helper);
-		expect(
-			await captureWorkerRejectionThrower(
-				stopSubagentHelpers(worker, "test", {
-					assertAuthorized: () => {
-						throw new Error("revoked");
-					},
-				}),
-			),
-		).toThrow("revoked");
+	test("an explicit Stop rechecks authorization before cancelling its target", async () => {
+		const { primary, worker, helper } = await tree();
+		const workerRun = ownRun(worker);
+		const helperRun = ownRun(helper);
+		const { stopTool } = await import("../../lib/agent/tools/stop");
+		const out = await stopTool.execute(
+			{ type: "agent", id: worker },
+			{
+				...ctx(primary),
+				recheckAuthorization: async () => {
+					throw new Error("revoked");
+				},
+			},
+		);
+		expect(out.isError).toBe(true);
+		expect(out.output).toContain("revoked");
+		expect(workerRun.signal.aborted).toBe(false);
 		expect(helperRun.signal.aborted).toBe(false);
 	});
 
-	test("a run takes its helpers with it only when cancelled or timed out", () => {
-		expect(runStopsHelpers({ cancelled: true, timedOut: false })).toBe(true);
-		expect(runStopsHelpers({ cancelled: false, timedOut: true })).toBe(true);
-		// An error, or the loop merely breaking for queued input / a planned-update pause
-		// (reported as "interrupted" without cancelling the run), leaves helpers running.
-		expect(runStopsHelpers({ cancelled: false, timedOut: false })).toBe(false);
+	test("an authorized Stop cancels the selected worker but not its helper", async () => {
+		const { primary, worker, helper } = await tree();
+		const workerRun = ownRun(worker);
+		const helperRun = ownRun(helper);
+		const { stopTool } = await import("../../lib/agent/tools/stop");
+		const out = await stopTool.execute({ type: "agent", id: worker }, ctx(primary));
+		expect(out.isError).toBeFalsy();
+		expect(workerRun.signal.aborted).toBe(true);
+		expect(helperRun.signal.aborted).toBe(false);
 	});
 
 	test("a helper that failed or was stopped says so in its card row", async () => {

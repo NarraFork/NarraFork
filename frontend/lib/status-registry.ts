@@ -109,8 +109,6 @@ export type NarratorSubstatus =
 	| "error"
 	| "interrupted"
 	| "suspended"
-	| "manual_override"
-	| "taken_over"
 	| "reflecting"
 	| "reasoning"
 	| "compacting"
@@ -130,8 +128,6 @@ const narratorSubstatusMap: StatusMap<NarratorSubstatus> = {
 	error: { color: "red", icon: "✗", i18nKey: "status.narratorError" },
 	interrupted: { color: "orange", icon: "⊘", i18nKey: "status.narratorInterrupted" },
 	suspended: { color: "yellow", icon: "◔", i18nKey: "status.narratorSuspended" },
-	manual_override: { color: "orange", icon: "◔", i18nKey: "status.narratorManualOverride" },
-	taken_over: { color: "grape", icon: "◉", i18nKey: "status.narratorTakenOver" },
 	/** Automated self-review: distinct from yellow/orange user-attention states. */
 	reflecting: {
 		color: "indigo",
@@ -207,8 +203,6 @@ export function getEffectiveNarratorDisplay(status: string, substatus?: string[]
 			"compacting",
 			"background_compacting",
 			"suspended",
-			"taken_over",
-			"manual_override",
 			"reflecting",
 			"reasoning",
 			"planning",

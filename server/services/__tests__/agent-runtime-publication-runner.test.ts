@@ -1,9 +1,4 @@
-/**
- * Publication through the one run service: a run's terminal reaches the exact tool call
- * it registered, exactly once, and nothing (notice, wake, rewritten tool result) becomes
- * visible before the publishing transaction commits. Only the model pass is fake.
- */
-import { afterAll, afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
 import { db, sqlite } from "../../db";
@@ -17,14 +12,11 @@ import {
 } from "../../db/schema";
 import type { ProviderAdapter } from "../../lib/agent/provider";
 import { registerExternalProviderResolver } from "../../lib/agent/provider";
-import { eventBus } from "../../lib/event-bus";
 import { generateId } from "../../lib/id";
 import { getExecutionOwner } from "../agent-runtime/ownership";
 import { getRuntimePublicationService, runtimePublication } from "../agent-runtime/publication";
-import { listDeliveringRuns, startNarratorRun } from "../agent-runtime/run";
-import { backgroundTaskService } from "../background-task-service";
+import { startNarratorRun } from "../agent-runtime/run";
 import { closePrefixSnapshotStore } from "../narrator-prefix-snapshots";
-import * as session from "../narrator-session";
 import { activeNarrators } from "../narrator-session-state";
 
 const provider: ProviderAdapter = {
@@ -57,7 +49,7 @@ afterEach(async () => {
 afterAll(() => unregisterProvider());
 
 /** A delegated session `child` whose run delivers to the parent's Agent call. */
-async function fixture(background: boolean) {
+async function fixture() {
 	const parent = generateId(),
 		child = generateId(),
 		messageId = generateId(),
@@ -76,8 +68,7 @@ async function fixture(background: boolean) {
 				status: "idle",
 				model: "test:model",
 				cwd: process.env.HOME,
-				isBackground: background,
-				backgroundStatus: background ? "running" : null,
+				isBackground: false,
 				originToolCallId: toolCallId,
 				subagentOriginKind: "tool",
 				autoContinuationOverride: "off",
@@ -136,31 +127,6 @@ async function fixture(background: boolean) {
 	return { parent, child, toolCallId, toolUseId, binding };
 }
 
-/** The model pass: optionally writes one assistant reply, then reports its outcome. */
-async function fakePass(child: string, output: string, write: boolean, hasError = false) {
-	const orchestrator = await import("../agent-runtime/orchestrator");
-	return spyOn(orchestrator, "runAgentLoopUnlocked").mockImplementation(async () => {
-		db.update(narrators).set({ status: "working" }).where(eq(narrators.id, child)).run();
-		if (write) {
-			const id = generateId();
-			db.insert(narratorMessages)
-				.values({
-					id,
-					narratorId: child,
-					role: "assistant",
-					contentText: output,
-					contentJson: [{ type: "text", text: output }],
-					createdAt: new Date().toISOString(),
-				})
-				.run();
-			db.insert(narratorMessageRefs)
-				.values({ id: generateId(), narratorId: child, messageId: id, seq: 2 })
-				.run();
-		}
-		return { started: true, finalText: output, hasError, allowInboxWake: false };
-	});
-}
-
 const parentRows = (parent: string) =>
 	db
 		.select()
@@ -170,328 +136,42 @@ const parentRows = (parent: string) =>
 const toolOutput = (toolCallId: string) =>
 	db.select().from(narratorToolCalls).where(eq(narratorToolCalls.id, toolCallId)).get()?.outputJson;
 
-for (const commitFailure of [true, false])
-	test(`real Agent tool returns ${commitFailure ? "isError for infrastructure failure" : "ordinary model failure as a normal result"}`, async () => {
-		const f = await fixture(false);
-		db.update(narrators)
-			.set({
-				traits: ["standalone"],
-				model: "test:model",
-				cwd: process.cwd(),
-				autoContinuationOverride: "off",
-			})
-			.where(eq(narrators.id, f.parent))
-			.run();
-		db.update(narratorToolCalls)
-			.set({ status: "running" })
-			.where(eq(narratorToolCalls.id, f.toolCallId))
-			.run();
-		const { agentTool } = await import("../../lib/agent/tools/task");
-		const executor = await import("../narrator-executor");
-		const execute = spyOn(executor, "executeAgentLoop").mockImplementation(async ({ config }) => {
-			if (config.narratorId) created.push(config.narratorId);
-			return { finalText: "ordinary provider failure", hasError: true, shouldUpdateTitle: false };
+for (const fail of [false, true]) {
+	test(`a legacy registration cannot publish a new answer even after pass failure=${fail}`, async () => {
+		const f = await fixture();
+		const { binding } = await getRuntimePublicationService().startRun({
+			narratorId: f.child,
+			binding: f.binding,
 		});
-		const facade = getRuntimePublicationService();
-		const commit = spyOn(facade, "commitAgentTerminal");
-		if (commitFailure)
-			commit.mockRejectedValue(new Error("injected Agent terminal commit failure"));
+		const published = () =>
+			db
+				.select()
+				.from(runtimePublicationOutbox)
+				.where(eq(runtimePublicationOutbox.taskId, f.child))
+				.all()
+				.filter((row) => row.resultRef?.startsWith("message:"));
+		const orchestrator = await import("../agent-runtime/orchestrator");
+		const pass = spyOn(orchestrator, "runAgentLoopUnlocked").mockImplementation(async () => {
+			if (fail) throw new Error("private failure");
+			return { started: true, finalText: "private output", hasError: false, allowInboxWake: false };
+		});
 		try {
-			const result = await agentTool.execute(
-				{ prompt: "work", subagent_type: "general" },
-				{
-					narratorId: f.parent,
-					cwd: process.cwd(),
-					signal: new AbortController().signal,
-					locale: "en",
-					currentToolUseId: f.toolUseId,
-					toolCallBinding: { toolCallId: f.toolCallId, attempt: 1 },
-					updateExecutionLease: {
-						kind: "resumable",
-						setNarratorId: () => {},
-						transfer: () => true,
-						release: () => {},
-					},
-					requestPermission: async () => ({ behavior: "allow" }),
-				},
-			);
-			expect(execute).toHaveBeenCalledTimes(1);
-			expect(commit).toHaveBeenCalledTimes(1);
-			if (commitFailure) {
-				expect(result.isError).toBe(true);
-				expect(result.output).toContain("injected Agent terminal commit failure");
-			} else {
-				expect(result.isError).toBeFalsy();
-				expect(result.output).toContain("ordinary provider failure");
-			}
+			const handle = await startNarratorRun({
+				narratorId: f.child,
+				locale: "en",
+				text: "",
+				resumeRunId: binding.logicalRunId,
+			});
+			const result = await handle.terminal;
+			expect(result.hasError).toBe(fail);
+			expect(result.finalText).toBe(fail ? "Error: private failure" : "private output");
+			expect(pass).toHaveBeenCalledTimes(1);
+			expect(toolOutput(f.toolCallId)).toBe("OLD RESULT");
+			expect(parentRows(f.parent)).toHaveLength(0);
+			expect(published()).toHaveLength(0);
+			expect(getExecutionOwner(f.child)).toBeUndefined();
 		} finally {
-			execute.mockRestore();
-			commit.mockRestore();
+			pass.mockRestore();
 		}
 	});
-
-describe("foreground publication", () => {
-	for (const { failure, executionFailure } of [
-		{ failure: false, executionFailure: false },
-		{ failure: false, executionFailure: true },
-		{ failure: true, executionFailure: true },
-	])
-		test(`the caller resolves only after the terminal commit (failure=${failure}, executionFailure=${executionFailure})`, async () => {
-			const f = await fixture(false);
-			const { awaitAgentResultDetailed } = await import("../agent-communication");
-			const facade = getRuntimePublicationService();
-			const gate = Promise.withResolvers<void>();
-			const entered = Promise.withResolvers<void>();
-			let wakes = 0;
-			runtimePublication.setWake(() => {
-				wakes++;
-			});
-			const output = executionFailure
-				? "FOREGROUND FAILURE WITHOUT ASSISTANT"
-				: "FOREGROUND SUCCESS";
-			const pass = await fakePass(f.child, output, !executionFailure, executionFailure);
-			const original = facade.commitAgentTerminal;
-			const commit = spyOn(facade, "commitAgentTerminal").mockImplementation(async (input) => {
-				entered.resolve();
-				await gate.promise;
-				if (failure) throw new Error("foreground receipt unavailable");
-				return original(input);
-			});
-			try {
-				const handle = await startNarratorRun({
-					narratorId: f.child,
-					locale: "en",
-					text: "",
-					binding: f.binding,
-					foreground: true,
-				});
-				expect(handle.started).toBe(true);
-				let foregroundSettled = false;
-				const foreground = handle.foreground.then(
-					(value) => {
-						foregroundSettled = true;
-						return value;
-					},
-					(error: unknown) => {
-						foregroundSettled = true;
-						return error;
-					},
-				);
-				const completion = handle.completion.then(
-					(value) => value,
-					(error: unknown) => error,
-				);
-				await entered.promise;
-				// The caller has not received anything yet, and nothing reached its mailbox.
-				expect(foregroundSettled).toBe(false);
-				expect(parentRows(f.parent)).toHaveLength(0);
-				gate.resolve();
-				if (failure) {
-					// Infrastructure failure retains the foreground Agent tool boundary.
-					expect(await foreground).toEqual(new Error("foreground receipt unavailable"));
-					expect(await completion).toBeInstanceOf(Error);
-				} else {
-					const result = await handle.foreground;
-					expect(result).toMatchObject({ finalText: output, hasError: executionFailure });
-					expect(result.output).toContain(output);
-					// The stored terminal is the Await receipt, readable more than once.
-					for (let i = 0; i < 2; i++)
-						expect(
-							await awaitAgentResultDetailed({
-								callerNarratorId: f.parent,
-								id: f.child,
-								timeoutMs: 100,
-								signal: new AbortController().signal,
-							}),
-						).toMatchObject({ terminalResultReceived: true });
-				}
-				await handle.terminal;
-				expect(commit).toHaveBeenCalledTimes(1);
-				expect(getExecutionOwner(f.child)).toBeUndefined();
-				expect(listDeliveringRuns().some((row) => row.narratorId === f.child)).toBe(false);
-				// The foreground consumed its own terminal: nothing is left to publish.
-				expect(
-					db
-						.select()
-						.from(runtimePublicationOutbox)
-						.where(eq(runtimePublicationOutbox.taskId, f.child))
-						.all()
-						.filter((row) => row.state === "pending" || row.state === "reserved"),
-				).toHaveLength(0);
-				expect(parentRows(f.parent)).toHaveLength(0);
-				expect(wakes).toBe(0);
-			} finally {
-				gate.resolve();
-				pass.mockRestore();
-				commit.mockRestore();
-			}
-		});
-});
-
-describe("a run that fails before its pass still ends once", () => {
-	for (const phase of ["history", "pass"] as const) {
-		test(`${phase} failure keeps committed events and publishes one failed terminal`, async () => {
-			const f = await fixture(false);
-			const history = await import("../agent-runtime/history");
-			const orchestrator = await import("../agent-runtime/orchestrator");
-			const failing =
-				phase === "history"
-					? spyOn(history, "buildRuntimeHistory").mockRejectedValue(
-							new Error("history preparation failed"),
-						)
-					: spyOn(orchestrator, "runAgentLoopUnlocked").mockRejectedValue(
-							new Error("pass preparation failed"),
-						);
-			// A registered run that already published its start.
-			const run = (
-				await getRuntimePublicationService().startRun({
-					narratorId: f.child,
-					binding: f.binding,
-				})
-			).publication!;
-			runtimePublication.store.reserveRunSlots(run, { started: true });
-			runtimePublication.store.commitIntent({
-				...run,
-				eventKind: "started",
-				resultRef: "message:existing",
-				summary: "existing result",
-			});
-			const rows = () =>
-				db
-					.select()
-					.from(runtimePublicationOutbox)
-					.where(eq(runtimePublicationOutbox.logicalRunId, run.logicalRunId))
-					.all();
-			const committed = rows().filter((row) => row.state !== "reserved");
-			expect(committed).toHaveLength(1);
-			try {
-				const handle = await startNarratorRun({
-					narratorId: f.child,
-					locale: "en",
-					text: "continue",
-					resumeRunId: run.logicalRunId,
-				});
-				// A thrown pass rejects completion; a failed preparation inside the pass
-				// returns an error outcome. Either way the run ends once, as failed.
-				await handle.completion.catch(() => {});
-				const terminal = await handle.terminal;
-				expect(terminal.hasError).toBe(true);
-				expect(terminal.finalText).toContain(`${phase} preparation failed`);
-				// The registered run continued; no second logical run was started.
-				expect(
-					db.select().from(narrators).where(eq(narrators.id, f.child)).get()?.logicalRunId,
-				).toBe(run.logicalRunId);
-				const after = rows();
-				// The committed start survives, no slot stays reserved, one terminal exists.
-				for (const row of committed)
-					expect(after.find((candidate) => candidate.id === row.id)).toBeDefined();
-				expect(after.filter((row) => row.state === "reserved")).toHaveLength(0);
-				expect(String(toolOutput(f.toolCallId))).toContain(`${phase} preparation failed`);
-				expect(getExecutionOwner(f.child)).toBeUndefined();
-			} finally {
-				failing.mockRestore();
-			}
-		});
-	}
-});
-
-// A detached run delivers through the exact registered tool call (or its running task),
-// and nothing becomes visible to the parent before that transaction commits.
-describe("detached publication waits for the exact parent tool transaction", () => {
-	for (const background of [false, true])
-		for (const deliver of [true, false]) {
-			test(`background=${background}, deliver=${deliver}`, async () => {
-				const f = await fixture(background);
-				const gate = Promise.withResolvers<void>();
-				const entered = Promise.withResolvers<void>();
-				let wakes = 0;
-				const controlEvents: string[] = [];
-				const watch: Parameters<typeof eventBus.onAny>[0] = (event) => {
-					if (
-						"taskId" in event &&
-						event.taskId === f.child &&
-						[
-							"background_task:completed",
-							"background_task:failed",
-							"background_task:cancelled",
-						].includes(event.type)
-					)
-						controlEvents.push(event.type);
-				};
-				eventBus.onAny(watch);
-				runtimePublication.setWake(() => {
-					wakes++;
-				});
-				const pass = await fakePass(f.child, "NEW RESULT", true);
-				const originalConclusion = session.updateToolCallConclusion;
-				const conclusion = spyOn(session, "updateToolCallConclusion").mockImplementation(
-					async (input) => {
-						entered.resolve();
-						await gate.promise;
-						return originalConclusion(input);
-					},
-				);
-				try {
-					let resumeRunId: string | undefined;
-					if (background) {
-						// The task projection registers the run; the run service adopts it.
-						const task = await backgroundTaskService.createAgentTask({
-							id: f.child,
-							subagentNarratorId: f.child,
-							subagentType: "general",
-							binding: f.binding,
-						});
-						resumeRunId = task.logicalRunId ?? undefined;
-					}
-					const handle = await startNarratorRun({
-						narratorId: f.child,
-						locale: "en",
-						text: "",
-						...(resumeRunId ? { resumeRunId } : { binding: f.binding }),
-						deliver,
-					});
-					if (deliver && !background) {
-						await entered.promise;
-						await runtimePublication.flushRecipient(f.parent);
-						expect(parentRows(f.parent)).toHaveLength(0);
-						expect(
-							db
-								.select()
-								.from(runtimePublicationOutbox)
-								.where(eq(runtimePublicationOutbox.state, "pending"))
-								.all(),
-						).toHaveLength(0);
-						expect(wakes).toBe(0);
-						expect(toolOutput(f.toolCallId)).toBe("OLD RESULT");
-					}
-					gate.resolve();
-					await handle.terminal;
-					await runtimePublication.flushRecipient(f.parent);
-					const notices = parentRows(f.parent).filter((row) => row.kind === "task_notice");
-					expect(notices).toHaveLength(deliver ? 1 : 0);
-					if (background && !deliver) {
-						// Intentional semantic change (unified runtime): a run started with
-						// deliver=false delivers nothing, so it also notifies nothing — not even
-						// for a background task. The old background runner still sent one task
-						// notice here (1); the unified finalizer sends none (0). Not delivering
-						// means not notifying.
-						expect(notices).toHaveLength(0);
-						expect(controlEvents).toHaveLength(0);
-						expect(wakes).toBe(0);
-					}
-					// Background delivery goes through the task card, never the tool result.
-					if (!deliver || background) expect(toolOutput(f.toolCallId)).toBe("OLD RESULT");
-					else expect(String(toolOutput(f.toolCallId))).toContain("NEW RESULT");
-					expect(pass).toHaveBeenCalledTimes(1);
-					expect(controlEvents).toHaveLength(background && deliver ? 1 : 0);
-					if (background && deliver)
-						expect((await backgroundTaskService.getById(f.child))?.status).toBe("completed");
-				} finally {
-					gate.resolve();
-					eventBus.offAny(watch);
-					pass.mockRestore();
-					conclusion.mockRestore();
-				}
-			}, 10000);
-		}
-});
+}

@@ -87,8 +87,6 @@ const PROP_KEYS = {
 	getReflectionTakeOver: true,
 	onTogglePromptForKey: true,
 	resolveRowToolActions: true,
-	onResumeSubagentRecovery: true,
-	onDismissSubagentRecovery: true,
 	specCarryoverActions: true,
 	errorNoticeActions: true,
 	injectionGuardActions: true,

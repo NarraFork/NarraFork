@@ -356,17 +356,6 @@ describe("measureSubagentCard — expanded body", () => {
 		expect(withBoth.height).toBeGreaterThan(withPrompt.height);
 		expect(withBoth.height).toBeGreaterThan(withResult.height);
 	});
-
-	it("resolveOverride adds a button block when present", async () => {
-		const c = await import("./measure-subagent");
-		const { measureSubagentCard } = c;
-		const without = measureSubagentCard(BASE, WIDTH, 5, {});
-		const withOverride = measureSubagentCard({ ...BASE, hasResolveOverride: true }, WIDTH, 5, {});
-		expect(withOverride.resolveOverrideHeight).toBe(
-			c.RESOLVE_OVERRIDE_BUTTON_HEIGHT + c.BLOCK_PADDING_BOTTOM,
-		);
-		expect(withOverride.height).toBe(without.height + withOverride.resolveOverrideHeight);
-	});
 });
 
 describe("measureSubagentCard — recent calls (independent of expansion)", () => {

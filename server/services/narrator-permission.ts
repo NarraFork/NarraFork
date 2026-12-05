@@ -102,7 +102,7 @@ import { AppError, NotFoundError } from "../lib/errors";
 import { eventBus } from "../lib/event-bus";
 import { isSecretPlatformPath } from "../lib/fs-secret-paths";
 import { logger } from "../lib/logger";
-import { isBotNarrator, isPlanModeTrait } from "../lib/narrator-utils";
+import { isPlanModeTrait, userSendChannel } from "../lib/narrator-utils";
 import {
 	type DeviceAccessPolicy,
 	intersectOAuthClientPolicies,
@@ -3757,6 +3757,7 @@ export function shouldTriggerDangerReflection(
 
 type PermissionScopeNarrator = RuntimeSourceRow & {
 	id?: string | null;
+	type?: string | null;
 	permissionMode?: string | null;
 	relaxedPlan?: boolean | null;
 	previousPermissionMode?: string | null;
@@ -3958,15 +3959,29 @@ export async function shouldAutoAllowSendWithinScope(
 ): Promise<boolean> {
 	try {
 		if (!caller) return false;
-		// A bot's message to a person is its only voice; asking approval for every reply
-		// would make it mute. Delivery re-reads the bot trait, so a non-bot never gets here
-		// to a successful send.
-		if (input.user !== undefined) return isBotNarrator(caller.traits);
+		// Match dispatch: an empty optional user still addresses an agent. The human
+		// path authorizes the persisted sender and recipient's source ACL on delivery.
+		if (typeof input.user === "string" && input.user.trim()) {
+			return userSendChannel(caller) !== null;
+		}
 		const root = teamRootOf({ ...caller, id: narratorId });
 		const callerIsSubagent = root !== narratorId;
 		const teamParentId = callerIsSubagent ? root : null;
-		const targets = await resolveSendTargetsForPermission(narratorId, caller, input, options);
-		const selectors = sendSelectors(input);
+		let address = input;
+		if (input.resolve !== undefined) {
+			if (
+				typeof input.resolve !== "string" ||
+				sendSelectors(input).length ||
+				input.task !== undefined
+			)
+				return false;
+			const { assignedTaskSender } = await import("./agent-message-task-view");
+			const id = await assignedTaskSender(narratorId, input.resolve, options.signal);
+			if (!id) return false;
+			address = { ...input, id };
+		}
+		const targets = await resolveSendTargetsForPermission(narratorId, caller, address, options);
+		const selectors = sendSelectors(address);
 		const onlyAddressesParent =
 			callerIsSubagent &&
 			!!teamParentId &&

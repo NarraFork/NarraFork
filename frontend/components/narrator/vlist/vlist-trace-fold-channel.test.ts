@@ -40,9 +40,7 @@ describe("traceRowFoldChannel", () => {
 	});
 
 	it("defaults an unknown kind to the INDEX channel", () => {
-		// The index channel is the conservative default: it is what every non-trace
-		// row list (the subagent-recovery checkboxes) already uses.
-		expect(traceRowFoldChannel("subagent-recovery")).toBe("index");
+		expect(traceRowFoldChannel("unknown")).toBe("index");
 	});
 });
 

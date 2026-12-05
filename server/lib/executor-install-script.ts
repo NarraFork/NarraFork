@@ -500,6 +500,68 @@ const SYSTEMD_USER_BUS_TEST = "systemctl --user show-environment >/dev/null 2>&1
  */
 const SUPERVISOR_STATE_SUBDIR = "run";
 const SUPERVISOR_CTL_NAME = "narrafork-executor-ctl";
+const LAUNCHD_LABEL = "com.narrafork.executor";
+
+/**
+ * Shell functions `upgrade_in_place PID` (and its probe): upgrade a running
+ * executor without ending its sessions. `$BINARY` must already hold the new
+ * program.
+ *
+ * SIGUSR2 makes the executor exec the program now installed at its own path,
+ * handing its sessions over (the pid stays). That re-reads the config and the
+ * device key too, so a re-run installer's rotated key applies the same way a
+ * restart would apply it.
+ *
+ * Success is read from the process, not assumed: install(1) gave the new
+ * program a new inode, so the running image is still the old file until the
+ * exec lands. Linux shows it in `/proc/PID/exe`; macOS has no /proc, so there
+ * the inodes of the process's text files (lsof) must include the installed
+ * file's. Anything else returns 1 and the caller restarts as before: the
+ * process already runs the file (nothing would show the exec), it ended (an
+ * executor before 0.9.9 terminates on SIGUSR2, and is restarted anyway), or it
+ * declined (it logs why: shell disabled, records not on disk, a program that
+ * cannot take over its sessions).
+ */
+function upgradeInPlaceFunction(sudo: string, os: "linux" | "darwin"): string[] {
+	const probe =
+		os === "linux"
+			? [
+					`  _exe=$(${sudo}readlink "/proc/$1/exe" 2>/dev/null) || return 2`,
+					'  _want=$(readlink -f "$BINARY" 2>/dev/null) || _want="$BINARY"',
+					'  if [ "$_exe" = "$_want" ]; then return 0; fi',
+					"  return 1",
+				]
+			: [
+					'  _want=$(stat -f %i "$BINARY" 2>/dev/null) || return 2',
+					`  _inodes=$(${sudo}lsof -a -p "$1" -d txt -Fi 2>/dev/null | sed -n 's/^i//p' | tr '\\n' ' ')`,
+					'  [ -n "$_inodes" ] || return 2',
+					'  case " $_inodes" in *" $_want "*) return 0 ;; esac',
+					"  return 1",
+				];
+	return [
+		"# 0: pid $1 runs the program installed at $BINARY; 1: another; 2: it is gone.",
+		"runs_installed_program() {",
+		...probe,
+		"}",
+		"upgrade_in_place() {",
+		"  case \"$1\" in ''|0|*[!0-9]*) return 1 ;; esac",
+		"  _state=0",
+		'  runs_installed_program "$1" || _state=$?',
+		'  [ "$_state" -eq 1 ] || return 1',
+		`  ${sudo}kill -USR2 "$1" 2>/dev/null || return 1`,
+		"  _i=0",
+		'  while [ "$_i" -lt 15 ]; do',
+		"    sleep 1",
+		"    _state=0",
+		'    runs_installed_program "$1" || _state=$?',
+		'    if [ "$_state" -eq 0 ]; then return 0; fi',
+		'    if [ "$_state" -eq 2 ]; then return 1; fi',
+		"    _i=$((_i + 1))",
+		"  done",
+		"  return 1",
+		"}",
+	];
+}
 
 /**
  * Markers around the autostart line appended to the login profile.
@@ -548,7 +610,7 @@ function supervisorControlScript(input: ResolvedInput): string[] {
 		"#",
 		"# Installed because this machine has no service manager (no running systemd).",
 		"# Keeps one executor alive, restarts it with backoff, bounds its own log.",
-		"#   start | stop | restart | status | log [lines]",
+		"#   start | stop | restart | upgrade | status | log [lines]",
 		"set -u",
 		"",
 		`BINARY="${binaryPath}"`,
@@ -642,6 +704,9 @@ function supervisorControlScript(input: ResolvedInput): string[] {
 		'  kill -KILL "$_cp" 2>/dev/null || true',
 		"}",
 		"",
+		"# See the installer: SIGUSR2 execs the new program in place, sessions kept.",
+		...upgradeInPlaceFunction("", "linux"),
+		"",
 		"# Internal subcommand: the restart loop. Started detached by `start`.",
 		"supervise() {",
 		'  echo "$$" > "$SUPERVISOR_PID_FILE"',
@@ -722,6 +787,17 @@ function supervisorControlScript(input: ResolvedInput): string[] {
 		'    "$0" stop',
 		'    "$0" start',
 		"    ;;",
+		"  upgrade)",
+		"    # The program at $BINARY was replaced: run it without ending sessions,",
+		"    # or restart when the running executor cannot take it over in place.",
+		'    _cp=""',
+		'    if supervisor_running; then _cp=$(read_pid "$CHILD_PID_FILE") || _cp=""; fi',
+		'    if upgrade_in_place "$_cp"; then',
+		'      echo "narrafork-executor upgraded in place; its sessions keep running."',
+		"    else",
+		'      "$0" restart',
+		"    fi",
+		"    ;;",
 		"  status)",
 		"    if supervisor_running; then",
 		'      _cp=$(read_pid "$CHILD_PID_FILE") || _cp="-"',
@@ -736,7 +812,7 @@ function supervisorControlScript(input: ResolvedInput): string[] {
 		'    tail -n "${2:-50}" "$LOG_FILE" 2>/dev/null || echo "no log yet"',
 		"    ;;",
 		"  *)",
-		'    echo "usage: $0 {start|stop|restart|status|log [lines]}" >&2',
+		'    echo "usage: $0 {start|stop|restart|upgrade|status|log [lines]}" >&2',
 		"    exit 2",
 		"    ;;",
 		"esac",
@@ -794,6 +870,9 @@ function supervisorFallbackSetup(input: ResolvedInput): string[] {
 		// present with a partial body and an executable bit.
 		// biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion, not a JS template
 		'TMP_CTL=$(mktemp "${TMPDIR:-/tmp}/narrafork-ctl.XXXXXX")',
+		// The running supervisor keeps the loop it started with, so a changed control
+		// script restarts it instead of upgrading the executor under the old loop.
+		'CTL_BEFORE=$(cat "$CTL_PATH" 2>/dev/null || true)',
 		"cat > \"$TMP_CTL\" <<'NFCTLEOF'",
 		...supervisorControlScript(input),
 		"NFCTLEOF",
@@ -821,9 +900,14 @@ function supervisorFallbackSetup(input: ResolvedInput): string[] {
 				]
 			: autostartHook),
 		"",
-		// restart, not start: a re-run must pick up the freshly written config and key
-		// rather than leave an older process holding a now-rotated device key.
-		`${sudo}"$CTL_PATH" restart`,
+		// Never a bare start: a re-run must pick up the freshly written config and key
+		// rather than leave an older process holding a now-rotated device key. Both an
+		// in-place upgrade and a restart do; only the upgrade keeps running sessions.
+		'if [ "$(cat "$CTL_PATH")" = "$CTL_BEFORE" ]; then',
+		`  ${sudo}"$CTL_PATH" upgrade`,
+		"else",
+		`  ${sudo}"$CTL_PATH" restart`,
+		"fi",
 		"",
 		'echo "NOTE: there is no init system here, so the executor cannot start at boot."',
 		`echo "      Manage it with: ${sudo}$CTL_PATH {start|stop|restart|status|log}"`,
@@ -969,6 +1053,74 @@ function unixTokenAcquisition(input: ResolvedInput): string[] {
 	];
 }
 
+/**
+ * Apply a re-run install to a running systemd service: upgrade in place when the
+ * unit and its drop-ins are unchanged since the process started (an exec keeps
+ * the unit's process and its sessions), restart otherwise. Changed launch
+ * settings need the restart to take effect, and a service that is not running
+ * has nothing to keep.
+ */
+function upgradeOrRestart(systemctl: string, sudo: string, serviceName: string): string[] {
+	return [
+		/*
+		 * Drop-ins (Environment=, Limit*=, ...) reach the process only when the
+		 * service starts, and an exec keeps the launch settings it has. So any
+		 * drop-in, or drop-in directory, changed since the running process started
+		 * needs the restart; so does a start time that cannot be read. Not "any
+		 * drop-in at all": some distributions ship vendor drop-ins for every
+		 * service, which would rule the in-place path out there entirely.
+		 */
+		"launch_settings_changed() {",
+		// In UTC and the C locale: systemctl prints the local zone's abbreviation,
+		// which date(1) does not know for every zone (Guam's ChST), and an
+		// unparseable time would restart every executor there.
+		`  _started=$(LC_ALL=C TZ=UTC0 ${systemctl} show -p ExecMainStartTimestamp ${serviceName} 2>/dev/null | sed 's/^ExecMainStartTimestamp=//')`,
+		// `date -d ""` reads as today's midnight, so an empty answer is checked first.
+		'  [ -n "$_started" ] || return 0',
+		'  _since=$(LC_ALL=C TZ=UTC0 date -d "$_started" +%s 2>/dev/null) || return 0',
+		`  for _dropin in $(${systemctl} show -p DropInPaths ${serviceName} 2>/dev/null | sed 's/^DropInPaths=//'); do`,
+		'    for _path in "$_dropin" "$(dirname "$_dropin")"; do',
+		'      _mtime=$(stat -c %Y "$_path" 2>/dev/null) || continue',
+		'      if [ "$_mtime" -ge "$_since" ]; then return 0; fi',
+		"    done",
+		"  done",
+		"  return 1",
+		"}",
+		'EXECUTOR_PID=""',
+		`if [ "$(cat "$SERVICE_PATH")" = "$UNIT_BEFORE" ] && ${systemctl} is-active --quiet ${serviceName} && ! launch_settings_changed; then`,
+		// `show --value` needs systemd 230; the prefix strip works everywhere.
+		`  EXECUTOR_PID=$(${systemctl} show -p MainPID ${serviceName} 2>/dev/null | sed 's/^MainPID=//')`,
+		"fi",
+		'if upgrade_in_place "$EXECUTOR_PID"; then',
+		'  echo "Upgraded the running executor in place; its sessions keep running."',
+		"else",
+		`  ${sudo}${systemctl} restart ${serviceName}`,
+		"fi",
+	];
+}
+
+/**
+ * launchd counterpart of `upgradeOrRestart`: upgrade in place when the plist is
+ * unchanged (its arguments and environment are all launchd applies at start),
+ * reload the job otherwise. `launchctl list LABEL` prints `"PID" = N;` only
+ * while the job runs.
+ */
+function launchdUpgradeOrReload(sudo: string): string[] {
+	return [
+		...upgradeInPlaceFunction(sudo, "darwin"),
+		'EXECUTOR_PID=""',
+		'if [ "$(cat "$PLIST")" = "$PLIST_BEFORE" ]; then',
+		`  EXECUTOR_PID=$(${sudo}launchctl list ${LAUNCHD_LABEL} 2>/dev/null | sed -n 's/^[[:space:]]*"PID" = \\([0-9][0-9]*\\);$/\\1/p')`,
+		"fi",
+		'if upgrade_in_place "$EXECUTOR_PID"; then',
+		'  echo "Upgraded the running executor in place; its sessions keep running."',
+		"else",
+		`  ${sudo}launchctl unload "$PLIST" 2>/dev/null || true`,
+		`  ${sudo}launchctl load -w "$PLIST"`,
+		"fi",
+	];
+}
+
 function buildUnixScript(input: ResolvedInput): string {
 	const info = getExecutorPlatformInfo(input.platform);
 	const q = shellSingleQuote;
@@ -991,6 +1143,7 @@ function buildUnixScript(input: ResolvedInput): string {
 				`  ${sudo}useradd --system --no-create-home --shell /usr/sbin/nologin ${serviceName} || true`,
 				`fi`,
 				`${sudo}chown -R ${serviceName}:${serviceName} ${q(input.configDir)}`,
+				'UNIT_BEFORE=$(cat "$SERVICE_PATH" 2>/dev/null || true)',
 				`${sudo}tee "$SERVICE_PATH" >/dev/null <<'UNIT'`,
 				"[Unit]",
 				"Description=NarraFork Remote Executor",
@@ -1026,7 +1179,7 @@ function buildUnixScript(input: ResolvedInput): string {
 				"UNIT",
 				`${sudo}systemctl daemon-reload`,
 				`${sudo}systemctl enable ${serviceName}`,
-				`${sudo}systemctl restart ${serviceName}`,
+				...upgradeOrRestart("systemctl", sudo, serviceName),
 				`${sudo}systemctl --no-pager status ${serviceName} || true`,
 			]
 		: [
@@ -1034,6 +1187,7 @@ function buildUnixScript(input: ResolvedInput): string {
 				`mkdir -p "$SERVICE_DIR"`,
 				`SERVICE_PATH="$SERVICE_DIR/${serviceName}.service"`,
 				`echo "Installing user systemd unit at $SERVICE_PATH"`,
+				'UNIT_BEFORE=$(cat "$SERVICE_PATH" 2>/dev/null || true)',
 				`cat > "$SERVICE_PATH" <<UNIT`,
 				"[Unit]",
 				"Description=NarraFork Remote Executor",
@@ -1052,7 +1206,7 @@ function buildUnixScript(input: ResolvedInput): string {
 				"UNIT",
 				`systemctl --user daemon-reload`,
 				`systemctl --user enable ${serviceName}`,
-				`systemctl --user restart ${serviceName}`,
+				...upgradeOrRestart("systemctl --user", "", serviceName),
 				`systemctl --user --no-pager status ${serviceName} || true`,
 			];
 
@@ -1073,6 +1227,8 @@ function buildUnixScript(input: ResolvedInput): string {
 	 * script into a heredoc body.
 	 */
 	const serviceSetup = [
+		...upgradeInPlaceFunction(sudo, "linux"),
+		"",
 		`if ${SYSTEMD_RUNNING_TEST}${system ? "" : ` && ${SYSTEMD_USER_BUS_TEST}`}; then`,
 		...systemdSetup,
 		"else",
@@ -1085,6 +1241,7 @@ function buildUnixScript(input: ResolvedInput): string {
 			? [
 					`PLIST=/Library/LaunchDaemons/com.narrafork.executor.plist`,
 					`echo "Installing launchd daemon at $PLIST"`,
+					'PLIST_BEFORE=$(cat "$PLIST" 2>/dev/null || true)',
 					`${sudo}tee "$PLIST" >/dev/null <<PLISTEOF`,
 					'<?xml version="1.0" encoding="UTF-8"?>',
 					'<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
@@ -1104,13 +1261,13 @@ function buildUnixScript(input: ResolvedInput): string {
 					"</dict>",
 					"</plist>",
 					"PLISTEOF",
-					`${sudo}launchctl unload "$PLIST" 2>/dev/null || true`,
-					`${sudo}launchctl load -w "$PLIST"`,
+					...launchdUpgradeOrReload(sudo),
 				]
 			: [
 					`PLIST="$HOME/Library/LaunchAgents/com.narrafork.executor.plist"`,
 					`mkdir -p "$HOME/Library/LaunchAgents"`,
 					`echo "Installing launchd agent at $PLIST"`,
+					'PLIST_BEFORE=$(cat "$PLIST" 2>/dev/null || true)',
 					`cat > "$PLIST" <<PLISTEOF`,
 					'<?xml version="1.0" encoding="UTF-8"?>',
 					'<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
@@ -1130,8 +1287,7 @@ function buildUnixScript(input: ResolvedInput): string {
 					"</dict>",
 					"</plist>",
 					"PLISTEOF",
-					`launchctl unload "$PLIST" 2>/dev/null || true`,
-					`launchctl load -w "$PLIST"`,
+					...launchdUpgradeOrReload(""),
 				];
 
 	return [

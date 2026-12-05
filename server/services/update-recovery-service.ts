@@ -1,41 +1,22 @@
 import { parseReplyContext, type ReplyContext } from "@shared/reply-context";
 import { and, eq, inArray } from "drizzle-orm";
 import { db } from "../db";
-import { backgroundTasks, narratorMessages, narrators, narratorToolCalls } from "../db/schema";
+import { narrators, narratorToolCalls } from "../db/schema";
 import { readQuery } from "../db/worker-read";
-import {
-	measureSerializedCharacters,
-	queueContextCharacterRefresh,
-} from "../lib/context-characters";
-import {
-	flushRuntimePublications,
-	getRuntimePublicationService,
-} from "./agent-runtime/publication";
-
-function readAgentLogicalRunId(narratorId: string): string | undefined {
-	return (
-		db
-			.select({ logicalRunId: narrators.logicalRunId })
-			.from(narrators)
-			.where(eq(narrators.id, narratorId))
-			.get()?.logicalRunId ?? undefined
-	);
-}
-
 import {
 	groupToolExecutions,
 	isAgentDependentToolExecutionGroup,
 } from "../lib/agent/tool-execution-groups";
+import {
+	measureSerializedCharacters,
+	queueContextCharacterRefresh,
+} from "../lib/context-characters";
 import { NotFoundError, ValidationError } from "../lib/errors";
 import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
 import { getToolMessage, type Locale } from "../lib/prompt-i18n";
 import { getObservedRestartHandoff } from "../lib/restart-handoff";
-import { executionPrincipalOf } from "../lib/runtime-source";
-import {
-	type RunBindingInput,
-	readRuntimeRegistrationColumn,
-} from "../lib/validators/runtime-registration";
+import { flushRuntimePublications } from "./agent-runtime/publication";
 import { buildRetiredSendAwaitToolOutput, sendAwaitSnapshotFromPayload } from "./legacy-send-await";
 import {
 	getRecoverySource,
@@ -106,40 +87,6 @@ function payloadString(payload: Record<string, unknown> | null, key: string): st
 	return typeof value === "string" && value ? value : undefined;
 }
 
-function timestampMs(value: string | number | Date | null | undefined): number | null {
-	if (value == null) return null;
-	const parsed =
-		value instanceof Date ? value.getTime() : typeof value === "number" ? value : Date.parse(value);
-	return Number.isFinite(parsed) ? parsed : null;
-}
-
-export function resolveAgentExecutionDeadline(input: {
-	runtimeDeadlineAt?: string | null;
-	runtimeTimeoutMs?: number | null;
-	toolInput: Record<string, unknown> | null;
-	startedAt?: string | number | Date | null;
-	defaultTimeoutMs?: number;
-}): { executionDeadlineAt: string | null; executionTimeoutMs: number | null } {
-	const rawTimeout = input.toolInput?.timeout;
-	const configuredTimeout =
-		typeof rawTimeout === "number" && Number.isFinite(rawTimeout) && rawTimeout >= 0
-			? rawTimeout
-			: input.defaultTimeoutMs;
-	const executionTimeoutMs =
-		input.runtimeTimeoutMs ?? (configuredTimeout === 0 ? null : (configuredTimeout ?? null));
-	if (input.runtimeDeadlineAt) {
-		return { executionDeadlineAt: input.runtimeDeadlineAt, executionTimeoutMs };
-	}
-	const startedAt = timestampMs(input.startedAt);
-	return {
-		executionDeadlineAt:
-			startedAt !== null && executionTimeoutMs !== null
-				? new Date(startedAt + executionTimeoutMs).toISOString()
-				: null,
-		executionTimeoutMs,
-	};
-}
-
 function localeFor(snapshot: PlannedUpdateRecoverySnapshot, narratorId: string): Locale {
 	return (recoveryTargets(snapshot).find((target) => target.narratorId === narratorId)?.locale ??
 		"en") as Locale;
@@ -168,9 +115,7 @@ function recoveryTargets(snapshot: PlannedUpdateRecoverySnapshot) {
  * A tool row is NOT proof of live work. Three ordinary paths leave `initializing`/`pending`/
  * `running` rows behind on a narrator that finished long ago:
  *
- *   - a provider/loop error, whose non-Aborted cleanup branch deliberately leaves in-flight
- *     rows alone (see narrator-subagent-recovery's header: that leak is the input its
- *     recovery card is built for),
+ *   - a provider/loop error that left an in-flight call,
  *   - a permission request whose process died before the user answered,
  *   - any crash between "tool row written" and "result written".
  *
@@ -186,9 +131,6 @@ function recoveryTargets(snapshot: PlannedUpdateRecoverySnapshot) {
  * two registries, so reusing its narrator list keeps checkpoint coverage and manifest membership
  * from disagreeing.
  *
- * Background agents are the deliberate exception: a background task outlives its parent's turn,
- * so its parent is legitimately absent from the registries. Those rows are keyed off the
- * `background_tasks` table instead and never consult this predicate.
  */
 export function isLiveNarratorForCheckpoint(
 	snapshot: Pick<PlannedUpdateRecoverySnapshot, "narrators">,
@@ -333,19 +275,6 @@ export async function runContinuationRecoveryGroups(
 /** Persist every process-owned wait that may still be live when the replacement starts. */
 export async function checkpointPlannedUpdateContinuations(): Promise<PlannedUpdateRecoverySnapshot> {
 	const snapshot = capturePlannedUpdateRecoverySnapshot();
-	const [{ BACKGROUND_TASK_TIMEOUT_MS }, { listDeliveringRuns }] = await Promise.all([
-		import("./subagent-runner"),
-		import("./agent-runtime/run"),
-	]);
-	// The live run registry: absolute deadlines and run ids are registered facts.
-	const runningAgents = listDeliveringRuns().map((run) => ({
-		...run,
-		subagentId: run.narratorId,
-		executionDeadlineAt: run.deadlineAt,
-		timeoutMs: null,
-	}));
-	const runningAgentByToolUseId = new Map(runningAgents.map((entry) => [entry.toolUseId, entry]));
-	const runningAgentBySubagentId = new Map(runningAgents.map((entry) => [entry.subagentId, entry]));
 	// Only rows owned by a narrator this process is still running may become continuations.
 	// See isLiveNarratorForCheckpoint: an unfiltered scan resurrects narrators whose turn
 	// ended long ago but left non-terminal tool rows behind.
@@ -386,32 +315,6 @@ export async function checkpointPlannedUpdateContinuations(): Promise<PlannedUpd
 			skipped: abandonedToolCallCount,
 		});
 	}
-	// Scoped to the unfinished calls instead of every subagent message in the database:
-	// the origin map is only consulted for these tool_use ids, and the unscoped version
-	// read ~72k rows to build 3.1k mappings when 8 were needed. Empty input means no
-	// query at all, which is the common case on a healthy restart.
-	const originToolUseIds = toolCalls.flatMap((toolCall) =>
-		toolCall.toolUseId ? [toolCall.toolUseId] : [],
-	);
-	const subagentByOrigin = new Map<string, string>();
-	if (originToolUseIds.length > 0) {
-		const linkedSubagentMessages = await readQuery(
-			db
-				.select({
-					narratorId: narratorMessages.narratorId,
-					parentToolUseId: narratorMessages.parentToolUseId,
-				})
-				.from(narratorMessages)
-				.where(inArray(narratorMessages.parentToolUseId, originToolUseIds)),
-			{},
-		);
-		for (const message of linkedSubagentMessages) {
-			if (message.parentToolUseId && !subagentByOrigin.has(message.parentToolUseId)) {
-				subagentByOrigin.set(message.parentToolUseId, message.narratorId);
-			}
-		}
-	}
-
 	for (const [index, toolCall] of toolCalls.entries()) {
 		if (index > 0 && index % 100 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
 		if (toolCall.status === "pending") {
@@ -433,77 +336,9 @@ export async function checkpointPlannedUpdateContinuations(): Promise<PlannedUpd
 				kind: "deferred_tool",
 				payloadJson: { permissionMode: "normal", toolName: toolCall.toolName },
 			});
-			continue;
 		}
-		const input = toolCall.inputJson as Record<string, unknown> | null;
-		if (toolCall.toolName === "Agent") {
-			const subagentId = subagentByOrigin.get(toolCall.toolUseId);
-			if (!subagentId) continue;
-			const runtime =
-				runningAgentByToolUseId.get(toolCall.toolUseId) ?? runningAgentBySubagentId.get(subagentId);
-			const deadline = resolveAgentExecutionDeadline({
-				runtimeDeadlineAt: runtime?.executionDeadlineAt,
-				runtimeTimeoutMs: runtime?.timeoutMs,
-				toolInput: input,
-				startedAt: runtime?.startedAt ?? toolCall.executionStartedAt ?? toolCall.createdAt,
-			});
-			await toolContinuationService.checkpoint({
-				toolCallId: toolCall.id,
-				narratorId: toolCall.narratorId,
-				updateEpoch: snapshot.updateEpoch,
-				kind: "foreground_agent",
-				payloadJson: {
-					subagentId,
-					logicalRunId: runtime?.logicalRunId ?? readAgentLogicalRunId(subagentId),
-					...deadline,
-				},
-			});
-		}
-	}
-
-	const runningBackgroundAgents = await readQuery(
-		db
-			.select()
-			.from(backgroundTasks)
-			.where(and(eq(backgroundTasks.type, "agent"), eq(backgroundTasks.status, "running"))),
-		{},
-	);
-	for (const task of runningBackgroundAgents) {
-		if (!task.toolUseId) continue;
-		const [toolCall] = await readQuery(
-			db
-				.select()
-				.from(narratorToolCalls)
-				.where(eq(narratorToolCalls.toolUseId, task.toolUseId))
-				.limit(1),
-			{ maxRows: 1 },
-		);
-		if (!toolCall) continue;
-		const subagentId = task.subagentNarratorId ?? task.id;
-		const runtime =
-			runningAgentBySubagentId.get(subagentId) ?? runningAgentByToolUseId.get(task.toolUseId);
-		const deadline = resolveAgentExecutionDeadline({
-			runtimeDeadlineAt: runtime?.executionDeadlineAt,
-			runtimeTimeoutMs: runtime?.timeoutMs,
-			toolInput: toolCall.inputJson as Record<string, unknown> | null,
-			startedAt: runtime?.startedAt ?? task.startedAt ?? toolCall.executionStartedAt,
-			defaultTimeoutMs: BACKGROUND_TASK_TIMEOUT_MS,
-		});
-		await toolContinuationService.checkpoint({
-			toolCallId: toolCall.id,
-			narratorId: toolCall.narratorId,
-			updateEpoch: snapshot.updateEpoch,
-			kind: "background_agent",
-			payloadJson: {
-				backgroundTaskId: task.id,
-				logicalRunId:
-					runtime?.logicalRunId ?? task.logicalRunId ?? readAgentLogicalRunId(subagentId),
-				backgroundTaskAlias: task.alias,
-				subagentId,
-				parentNarratorId: task.parentNarratorId,
-				...deadline,
-			},
-		});
+		// Running spawn calls return their own start receipt; the update fence waits
+		// for that short admission, not for the independently snapshotted narrator.
 	}
 
 	const checkpointRows = await toolContinuationService.listByEpoch(recoveryEpochScope(snapshot));
@@ -753,32 +588,16 @@ export async function getPlannedUpdateStartupProtection(
 						{ maxRows: 1 },
 					);
 					if (!child?.logicalRunId) continue;
-					const [background] = await readQuery(
-						db
-							.select({ id: backgroundTasks.id, alias: backgroundTasks.alias })
-							.from(backgroundTasks)
-							.where(
-								and(
-									eq(backgroundTasks.subagentNarratorId, child.id),
-									eq(backgroundTasks.status, "running"),
-								),
-							)
-							.limit(1),
-						{ maxRows: 1 },
-					);
 					await toolContinuationService.controlledColdReattachAgent(
 						{
 							toolCallId: record.toolCallId,
 							narratorId: record.narratorId,
 							updateEpoch: record.updateEpoch,
-							kind: background ? "background_agent" : "foreground_agent",
+							kind: "foreground_agent",
 							payloadJson: {
 								...record.payloadJson,
 								subagentId: child.id,
 								logicalRunId: child.logicalRunId,
-								...(background
-									? { backgroundTaskId: background.id, backgroundTaskAlias: background.alias }
-									: {}),
 							},
 						},
 						{
@@ -795,7 +614,7 @@ export async function getPlannedUpdateStartupProtection(
 			} finally {
 				pass.close();
 			}
-			// Reattachment can add a child/task absent from the original pending-permission row.
+			// Refresh the caller's tool protection after converting a stale permission checkpoint.
 			protection = await toolContinuationService.getProtectionSets(scope);
 		}
 	}
@@ -841,7 +660,7 @@ async function finalizeInterruptedRecoveryParent(
 	// Background Agent cancellation retires only the parent's delivery bookkeeping. Its
 	// already-running task/result row must remain untouched while ordinary interrupted tools
 	// receive their terminal ToolResult below.
-	const interruptedToolResults = cancelled.filter((record) => record.kind !== "background_agent");
+	const interruptedToolResults = cancelled;
 	// A legacy Send await already delivered its message: close it, never fail it.
 	const sendAwaits = interruptedToolResults.filter((record) => record.kind === "send_await");
 	if (sendAwaits.length > 0) {
@@ -891,12 +710,10 @@ async function finalizeInterruptedRecoveryParent(
 	});
 }
 
-type OwnerContinuationOutcome = "started" | "mounted" | "deferred";
+type OwnerContinuationOutcome = "started" | "mounted";
 
 async function continueOwnerWhenReady(
 	record: ToolContinuationRecord,
-	recoveringToolCallIds?: ReadonlySet<string>,
-	scope: EpochScope = record.updateEpoch,
 ): Promise<OwnerContinuationOutcome> {
 	const { narratorService } = await import("./narrator-service");
 	let owner: Awaited<ReturnType<typeof narratorService.getById>>;
@@ -906,27 +723,10 @@ async function continueOwnerWhenReady(
 		if (error instanceof NotFoundError) return "mounted";
 		throw error;
 	}
-	// A session whose run another continuation re-drives (it owes that run's result to
-	// a recovering tool call) is mounted by that continuation, not here.
-	const epochRows = await toolContinuationService.listByEpoch(scope);
-	const owningAgentContinuation = epochRows.find(
-		(row) =>
-			(row.kind === "foreground_agent" || row.kind === "background_agent") &&
-			payloadString(row.payloadJson, "subagentId") === owner.id &&
-			row.state !== "cancelled",
-	);
-	if (
-		owningAgentContinuation &&
-		(!recoveringToolCallIds || recoveringToolCallIds.has(owningAgentContinuation.toolCallId))
-	) {
-		return hasPersistedToolContinuationResult(owningAgentContinuation) ? "mounted" : "deferred";
-	}
 	const { continueNarrator } = await import("./narrator-session");
 	const continued = await continueNarrator(owner.id, "en", false, undefined, {
 		resumeRunId: owner.logicalRunId ?? undefined,
 		recovered: true,
-		// An ordinary restart's own run already delivered (or never owed) its result.
-		deliver: !(record.payloadJson?.ordinaryRestart === true && !owningAgentContinuation),
 	});
 	if (continued.ok) return "started";
 	const current = await narratorService.getById(owner.id).catch(() => null);
@@ -962,206 +762,32 @@ async function restorePersistedTool(
 	if (waitsForAgentRegistration) onMounted();
 }
 
-async function waitForChildContinuationResults(
-	subagentId: string,
-	updateEpoch: EpochScope,
-	signal: AbortSignal,
-): Promise<void> {
-	while (await toolContinuationService.hasUnwrittenResultsForNarrator(subagentId, updateEpoch)) {
-		if (signal.aborted) throw signal.reason ?? new Error("Agent continuation recovery was aborted");
-		await new Promise<void>((resolve, reject) => {
-			const onAbort = () => {
-				clearTimeout(timer);
-				reject(signal.reason ?? new Error("Agent continuation recovery was aborted"));
-			};
-			const timer = setTimeout(() => {
-				signal.removeEventListener("abort", onAbort);
-				resolve();
-			}, 25);
-			signal.addEventListener("abort", onAbort, { once: true });
-		});
+/** An old waiter is only a parent-side history hole. Close the active call once;
+ * a child starts only from its own snapshot, never from this checkpoint. */
+async function closeLegacyAgentReceipt(record: ToolContinuationRecord): Promise<void> {
+	const call = await toolContinuationService.getToolCallResult(record.toolCallId);
+	if (!call) throw new Error("Legacy agent tool call no longer exists");
+	if (call.status === "success" || call.status === "fail") return;
+	const childId = payloadString(record.payloadJson, "subagentId");
+	let output = "Historical agent observation retired; no child result was delivered.";
+	if (record.kind !== "await_agent" && childId) {
+		const { buildAgentStartOutput } = await import("./subagent-runner");
+		output = buildAgentStartOutput(
+			payloadString(record.payloadJson, "backgroundTaskAlias") ?? childId,
+			childId,
+		);
 	}
-}
-
-function persistedToolOutputText(output: unknown): string | null {
-	if (typeof output === "string") return output;
-	if (typeof output !== "object" || output === null || Array.isArray(output)) return null;
-	const text = (output as { _text?: unknown })._text;
-	return typeof text === "string" ? text : null;
-}
-
-function hasPersistedBackgroundAgentStartResult(input: {
-	status: string;
-	outputJson: unknown;
-}): boolean {
-	if (input.status !== "success") return false;
-	const output = persistedToolOutputText(input.outputJson);
-	return (
-		output?.includes("<background_task_id>") === true && output.includes("Background task started.")
+	const { narratorPersistence } = await import("./narrator-persistence");
+	const updated = await narratorPersistence.updateToolCallResultIfActive(
+		call.toolUseId,
+		{ status: "success", output, completedAt: Date.now() },
+		call.messageId,
+		call.id,
 	);
-}
-
-async function persistRecoveredBackgroundAgentStartResult(
-	record: ToolContinuationRecord,
-	subagentId: string,
-): Promise<void> {
-	const toolCall = await toolContinuationService.getToolCallResult(record.toolCallId);
-	if (!toolCall) throw new Error("Background Agent tool call was deleted before recovery");
-	if (hasPersistedBackgroundAgentStartResult(toolCall)) return;
-
-	const backgroundTaskId = payloadString(record.payloadJson, "backgroundTaskId") ?? subagentId;
-	const taskIdOrAlias =
-		payloadString(record.payloadJson, "backgroundTaskAlias") ?? backgroundTaskId;
-	const [{ buildBackgroundAgentStartOutput }, { narratorService }] = await Promise.all([
-		import("./subagent-runner"),
-		import("./narrator-service"),
-	]);
-	await narratorService.updateToolCallResult(
-		toolCall.toolUseId,
-		{
-			output: buildBackgroundAgentStartOutput(taskIdOrAlias, subagentId),
-			status: "success",
-			completedAt: Date.now(),
-		},
-		toolCall.messageId,
-		toolCall.id,
-	);
-}
-
-async function restoreAgent(
-	record: ToolContinuationRecord,
-	background: boolean,
-	locale: Locale,
-	signal: AbortSignal,
-	onMounted: () => void,
-	scope: EpochScope,
-): Promise<void> {
-	const subagentId = payloadString(record.payloadJson, "subagentId");
-	if (!subagentId) throw new Error("Agent continuation is missing subagentId");
-	await waitForChildContinuationResults(subagentId, scope, signal);
-	const resumeLogicalRunId =
-		payloadString(record.payloadJson, "logicalRunId") ??
-		readAgentLogicalRunId(subagentId) ??
-		(await getRuntimePublicationService().getAgentRun(subagentId, record.narratorId)).logicalRunId;
-	// New registrations win. A pre-registration checkpoint still carries its original
-	// absolute deadline: materialize it once, never turn it back into a fresh timeout.
-	const [source] = await readQuery(
-		db
-			.select({
-				runtimeRegistrationJson: narrators.runtimeRegistrationJson,
-				ownerUserId: narrators.ownerUserId,
-			})
-			.from(narrators)
-			.where(eq(narrators.id, subagentId))
-			.limit(1),
-		{ maxRows: 1 },
-	);
-	let legacyBinding: RunBindingInput | undefined;
-	if (!readRuntimeRegistrationColumn(source?.runtimeRegistrationJson)?.run) {
-		const call = await toolContinuationService.getToolCallResult(record.toolCallId);
-		if (!call) throw new Error("Agent continuation's spawning call no longer exists");
-		legacyBinding = {
-			deliverTo: {
-				narratorId: record.narratorId,
-				toolUseId: call.toolUseId,
-				toolCallId: record.toolCallId,
-			},
-			principal: executionPrincipalOf(source ?? {}) ?? { userId: null },
-			deadlineAt: payloadString(record.payloadJson, "executionDeadlineAt"),
-		};
-	}
-	const { continueNarrator } = await import("./narrator-session");
-	const resumed = await withRecoveryAdvance(record.updateEpoch, () =>
-		continueNarrator(subagentId, locale, false, undefined, {
-			resumeRunId: resumeLogicalRunId,
-			recovered: true,
-			...(legacyBinding ? { binding: legacyBinding } : {}),
-			...(background ? {} : { cancelSignal: signal }),
-		}),
-	);
-	if (!resumed.ok || !resumed.terminal) {
-		throw new Error("Agent continuation did not expose terminal completion");
-	}
-	const terminalCompletion = resumed.terminal;
-	if (!(await toolContinuationService.markOwnerContinuationStartedForNarrator(subagentId, scope))) {
-		throw new Error(`Failed to persist mounted child continuation for ${subagentId}`);
-	}
-	if (background) {
-		await persistRecoveredBackgroundAgentStartResult(record, subagentId);
-		void terminalCompletion.catch((error) => {
-			logger.error("Recovered background Agent terminal completion failed", {
-				subagentId,
-				toolCallId: record.toolCallId,
-				error: error instanceof Error ? error.message : String(error),
-			});
-		});
-		onMounted();
-		return;
-	}
-	onMounted();
-	await terminalCompletion;
-	if (signal.aborted) throw signal.reason ?? new Error("Agent continuation recovery was aborted");
-}
-
-export function buildRecoveredAwaitToolOutput(
-	targetId: string,
-	result: { id: string; status: string; formatted: string },
-): { _text: string; _metadata: Record<string, unknown> } {
-	return {
-		_text: result.formatted,
-		_metadata: {
-			kind: "await",
-			awaitType: "agent",
-			targetId,
-			resolvedId: result.id,
-			subagentId: result.id,
-			status: result.status,
-		},
-	};
-}
-
-async function restoreAwait(
-	record: ToolContinuationRecord,
-	signal: AbortSignal,
-	onMounted: () => void,
-): Promise<void> {
-	const targetId = payloadString(record.payloadJson, "targetId");
-	if (!targetId) throw new Error("Await continuation is missing targetId");
-	const awaitDeadlineAt = payloadString(record.payloadJson, "awaitDeadlineAt") ?? record.deadlineAt;
-	const remainingMs = Math.max(
-		(awaitDeadlineAt ? Date.parse(awaitDeadlineAt) : Date.now()) - Date.now(),
-		0,
-	);
-	const [toolCall] = await readQuery(
-		db.select().from(narratorToolCalls).where(eq(narratorToolCalls.id, record.toolCallId)).limit(1),
-		{ maxRows: 1 },
-	);
-	if (!toolCall) throw new Error("Legacy Await tool call was deleted before recovery");
-	const { registerRecoveryAgentWatch } = await import("./narrator-subagent-recovery");
-	const result = await withRecoveryAdvance(record.updateEpoch, () =>
-		registerRecoveryAgentWatch({
-			narratorId: record.narratorId,
-			id: targetId,
-			toolUseId: toolCall.toolUseId,
-			timeout: Math.max(1, remainingMs),
-			signal,
-		}),
-	);
-	onMounted();
-	const { narratorService } = await import("./narrator-service");
-	await narratorService.updateToolCallResult(
-		toolCall.toolUseId,
-		{
-			output: result.metadata
-				? { _text: result.output, _metadata: result.metadata }
-				: result.output,
-			status: result.isError ? "fail" : "success",
-			errorMessage: result.isError ? result.output : undefined,
-			completedAt: Date.now(),
-		},
-		toolCall.messageId,
-		toolCall.id,
-	);
+	if (updated) return;
+	const terminal = await toolContinuationService.getToolCallResult(record.toolCallId);
+	if (terminal?.status !== "success" && terminal?.status !== "fail")
+		throw new Error("Legacy agent receipt changed during recovery");
 }
 
 /**
@@ -1198,8 +824,6 @@ async function restoreSendAwait(
 async function restoreClaimedContinuation(
 	record: ToolContinuationRecord,
 	toolName: string,
-	snapshot: PlannedUpdateRecoverySnapshot,
-	signal: AbortSignal,
 	onMounted: () => void,
 ): Promise<void> {
 	switch (record.kind) {
@@ -1208,27 +832,10 @@ async function restoreClaimedContinuation(
 			await restorePersistedTool(record, toolName, onMounted);
 			return;
 		case "foreground_agent":
-			await restoreAgent(
-				record,
-				false,
-				localeFor(snapshot, record.narratorId),
-				signal,
-				onMounted,
-				recoveryEpochScope(snapshot),
-			);
-			return;
 		case "background_agent":
-			await restoreAgent(
-				record,
-				true,
-				localeFor(snapshot, record.narratorId),
-				signal,
-				onMounted,
-				recoveryEpochScope(snapshot),
-			);
-			return;
 		case "await_agent":
-			await restoreAwait(record, signal, onMounted);
+			await closeLegacyAgentReceipt(record);
+			onMounted();
 			return;
 		case "send_await":
 			await restoreSendAwait(record, onMounted);
@@ -1361,7 +968,6 @@ async function claimAndRestoreExecution(
 	}
 	// A prior process may have persisted the actual result and died before advancing the
 	// continuation phase. Terminal tool rows win over expired non-idempotent claims.
-	// Background Agent success is only its start receipt, so its child still needs mounting.
 	const [persistedCall] = await readQuery(
 		db
 			.select({ status: narratorToolCalls.status })
@@ -1370,10 +976,7 @@ async function claimAndRestoreExecution(
 			.limit(1),
 		{ maxRows: 1 },
 	);
-	if (
-		current.kind !== "background_agent" &&
-		(persistedCall?.status === "success" || persistedCall?.status === "fail")
-	) {
+	if (persistedCall?.status === "success" || persistedCall?.status === "fail") {
 		const resultClaim =
 			current.state === "resuming" && current.claimToken
 				? current
@@ -1467,18 +1070,8 @@ async function claimAndRestoreExecution(
 				updateEpoch: record.updateEpoch,
 			})
 		: null;
-	const restorationSignal =
-		parentInterrupt && claimed.kind !== "background_agent"
-			? AbortSignal.any([abortController.signal, parentInterrupt.signal])
-			: abortController.signal;
 	try {
-		const restoration = restoreClaimedContinuation(
-			claimed,
-			toolName,
-			snapshot,
-			restorationSignal,
-			onMounted,
-		);
+		const restoration = restoreClaimedContinuation(claimed, toolName, onMounted);
 		if (renewal) {
 			await renewal.run(restoration);
 			await renewal.verify();
@@ -1552,7 +1145,6 @@ async function deliverRecoveredMessageOwner(
 	record: ToolContinuationRecord,
 	messageId: string,
 	parentInterrupt?: ParentRecoveryInterrupt,
-	recoveringToolCallIds?: ReadonlySet<string>,
 	scope: EpochScope = record.updateEpoch,
 ): Promise<void> {
 	const rows = await toolContinuationService.markOwnerContinuationPendingForMessage(
@@ -1577,14 +1169,15 @@ async function deliverRecoveredMessageOwner(
 		if (await settleInterruptedOwnerDelivery(record, parentInterrupt)) return;
 	}
 
-	const onlyBackgroundAgents = rows.every((row) => row.kind === "background_agent");
-	if (!onlyBackgroundAgents) {
-		const outcome = await continueOwnerWhenReady(record, recoveringToolCallIds, scope);
+	const onlyAgentReceipts = rows.every(
+		(row) => row.kind === "background_agent" || row.kind === "foreground_agent",
+	);
+	if (!onlyAgentReceipts) {
+		await continueOwnerWhenReady(record);
 		// An interrupt can land after continueNarrator's admission check but before its active loop
 		// becomes visible to interruptNarrator. Abort that newly-started loop without recursively
 		// re-triggering planned-update control, then join the token's durable finalizer.
 		if (parentInterrupt && (await settleInterruptedOwnerDelivery(record, parentInterrupt))) return;
-		if (outcome === "deferred") return;
 	}
 	const started = await toolContinuationService.markOwnerContinuationStartedForMessage(
 		messageId,
@@ -1756,7 +1349,6 @@ function restoreRecoveryQueue(
 						plan.messageItems[0].record,
 						plan.messageItems[0].messageId,
 						parentInterrupts.get(plan.messageItems[0].record.narratorId),
-						new Set(queue.map((item) => item.record.toolCallId)),
 						recoveryEpochScope(snapshot),
 					),
 				);
@@ -2036,14 +1628,7 @@ export async function restoreNarratorsAfterPlannedUpdate(
 							localeFor(snapshot, narratorId),
 							token,
 						),
-					{
-						token: recoveryToken,
-						foregroundSubagentIds: queue.flatMap(({ record }) => {
-							if (record.narratorId !== narratorId || record.kind !== "foreground_agent") return [];
-							const subagentId = payloadString(record.payloadJson, "subagentId");
-							return subagentId ? [subagentId] : [];
-						}),
-					},
+					{ token: recoveryToken },
 				);
 				parentControls.set(narratorId, { controller, registration });
 			}
@@ -2088,9 +1673,10 @@ export async function restoreNarratorsAfterPlannedUpdate(
 			]),
 		),
 	);
-	const backgroundOnlyOwners = new Set(parentControls.keys());
+	const agentReceiptOnlyOwners = new Set(parentControls.keys());
 	for (const { record } of queue) {
-		if (record.kind !== "background_agent") backgroundOnlyOwners.delete(record.narratorId);
+		if (record.kind !== "background_agent" && record.kind !== "foreground_agent")
+			agentReceiptOnlyOwners.delete(record.narratorId);
 	}
 	const ownerReleases = [...queueRecovery.ownerCompletions].map(([id, settled]) => {
 		const release = (async () => {
@@ -2100,7 +1686,7 @@ export async function restoreNarratorsAfterPlannedUpdate(
 					// Keep interrupt coverage until the actual foreground execution takes over.
 					// This helper owns its advance; nesting it here makes a handoff reservation
 					// wait for the outer advance while the inner waits for that reservation.
-					if (!options.onQueueCompleted && backgroundOnlyOwners.has(id)) {
+					if (!options.onQueueCompleted && agentReceiptOnlyOwners.has(id)) {
 						const narratorIds = new Set(protection.narratorIds);
 						narratorIds.delete(id);
 						await restoreLegacyNarrators(
@@ -2154,14 +1740,7 @@ export async function restoreNarratorsAfterPlannedUpdate(
 	const legacyRecovery = options.onQueueCompleted
 		? queueRecovery.sendWaitersSettled.then(() => options.onSendWaitersSettled?.())
 		: queueRecovery.sendWaitersSettled.then(async () => {
-				const driven = new Set(
-					queue.flatMap(({ record }) => [
-						record.narratorId,
-						...(typeof record.payloadJson?.subagentId === "string"
-							? [record.payloadJson.subagentId]
-							: []),
-					]),
-				);
+				const driven = new Set(queue.map(({ record }) => record.narratorId));
 				await Promise.all([
 					restoreLegacyNarrators(snapshot, protection, severedNarratorIds),
 					...(snapshot.sources

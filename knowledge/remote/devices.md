@@ -89,8 +89,11 @@ keywords:
   - session.exec.v1
   - executor_session_json
   - session.attach
+  - SIGUSR2
+  - upgrade_in_place
+  - 升级远端执行器
 status: draft
-verified_at: d3f78ff55f5af6f3c8b2e517f6325c69dd307122
+verified_at: d5d87d8fb2263b0fe8c2583903ea458100c4e3cd
 ---
 # 设备与远程执行
 
@@ -126,6 +129,7 @@ verified_at: d3f78ff55f5af6f3c8b2e517f6325c69dd307122
 - 执行器二进制分发是来源绑定的：`server/lib/executor-binaries.ts` 取清单并校验，`helper-binaries.ts` / `helper-distribution-runtime.ts` 负责下载缓存（同一套也分发 ripgrep 等 CLI 辅助程序），`shared/helper-distribution.ts` 定义目录与组件版本，`shared/remote-executor-manifest.ts` 校验清单；Windows 二进制用 `shared/windows-pe.ts` 校验 PE 架构。
 - 路径守卫规则：`remote_devices` 里存的是期望规则，真正的执行在执行器本机配置里，目的是服务端被攻破也不能扩大执行器权限（schema 注释；`PUT /:id/path-rules` 只是下发期望值）。
 - 安装：`POST /api/devices/:id/install-script` 生成一次性短期 ticket 的安装命令（平台为 `linux/darwin/windows` × `amd64/arm64`，`shared/remote-executor.ts:EXECUTOR_PLATFORMS`；ticket 机制见「改它时」）；公开路由 `/api/executor/{install,download,enroll}/:platform` 凭 ticket 工作；`enroll` 兑换 ticket 时轮换设备密钥（旧密钥立即失效），并先检查传输是否安全再消耗 ticket（`executor-bootstrap.ts`）。传输检查三种结果（`executor-enrollment-policy.ts:evaluateEnrollmentTransport`）：https 或回环地址，放行；私网 http，仅当 `settings.devices.allowPlaintextEnrollmentOnPrivateNetwork` 为真才放行（默认 false）；公网 http，永远拒绝。
+- 升级远端执行器：重跑安装命令。Linux 上脚本装好新程序后，若服务在运行、单元文件（自带 supervisor 则是控制脚本）没变、且没有在进程启动之后改过的 drop-in 或 drop-in 目录（`launch_settings_changed` 比较 `DropInPaths` 的 mtime 与 `ExecMainStartTimestamp`，读不到启动时间也算改过；exec 保留原进程的环境与资源限制，这些只有重启才生效），就调 `upgrade_in_place`：给执行器主进程发 `SIGUSR2`，执行器 exec 自己程序路径上现在的文件、交接会话（`cmd/narrafork-executor/upgrade_signal_unix.go`，与 `executor.reexec` 同一个 `newReexec`；路径在启动时用 `os.Executable()` 记下），重新读取配置和密钥；脚本最多等 15 秒看 `/proc/<pid>/exe` 变成新文件（`runs_installed_program`）（安装前它已指向该文件则不发信号），没换成就 `systemctl restart` / `narrafork-executor-ctl restart`。不能交接时执行器只记日志不退出；0.9.9 之前的执行器会被 SIGUSR2 结束，随后照旧重启。macOS（launchd）同样：plist 没变且 `launchctl list com.narrafork.executor` 报出 PID 时发信号，因为没有 /proc，`runs_installed_program` 改比较 lsof 列出的进程 txt 文件 inode 与已安装文件的 inode（`stat -f %i`），没换成就卸载再加载。Windows 仍是重启服务/计划任务。
 - 文件传输：控制面走 `transfer.*` RPC，数据面走二进制块帧，按偏移流式读写、写 `.part` 文件、可暂停/恢复/取消；任务持久化在 `device_transfer_tasks`，服务重启时进行中的任务被标记为暂停（`TRANSFER_RESTART_PAUSE_NOTICE`）。路由 `/:id/transfer-tasks*`。
 
 ## 从哪读起

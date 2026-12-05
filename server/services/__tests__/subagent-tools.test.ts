@@ -201,10 +201,15 @@ describe("explore/plan prompts match the read-only tool whitelist", () => {
 		}
 	});
 
-	test("every prompt states that the final response is the output channel", () => {
+	test("every prompt reports through Send without gaining write access", () => {
 		for (const type of readOnlyTypes) {
-			expect(getSubagentPrompt(type, "en")).toContain("final response");
-			expect(getSubagentPrompt(type, "zh-CN")).toContain("最终回复");
+			for (const locale of locales) {
+				const prompt = getSubagentPrompt(type, locale);
+				expect(prompt).toContain("Send");
+				expect(prompt).not.toContain("final response");
+				expect(prompt).not.toContain("最终回复");
+			}
+			expect(getFilter(type)(makeTool("Send"))).toBe(true);
 		}
 	});
 

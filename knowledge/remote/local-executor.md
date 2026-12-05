@@ -40,7 +40,6 @@ keywords:
   - listen-file
   - detach
   - CREATE_BREAKAWAY_FROM_JOB
-  - LOCAL_EXECUTOR_ON_WINDOWS
   - ws+unix
   - ErrStoreInUse
   - executor.reexec
@@ -49,7 +48,7 @@ keywords:
   - handoff
   - NARRAFORK_EXECUTOR_HANDOFF
 status: draft
-verified_at: d3f78ff55f5af6f3c8b2e517f6325c69dd307122
+verified_at: e0b54e122c951a247abf17c5d3b6bd186181996e
 ---
 # 本地执行器
 
@@ -62,12 +61,12 @@ verified_at: d3f78ff55f5af6f3c8b2e517f6325c69dd307122
 - `LocalExecutorSupervisor.ensure()`：先拨号等 1.5 秒，以前的 NarraFork 拉起的执行器还活着就复用；连不上时**只有** socket 探测结果是不存在或被拒（ENOENT / ECONNREFUSED）才拉起新的，有东西应答却认证不过、或探测报别的错，都报不可用，不再拉第二个（`probeLocalExecutorSocket`）。并发调用共用一次尝试。
 - 拉起：`--listen unix:<sock> --token-file <token> --device local --state-dir <state> --cwd <home>`，`detached`（setsid）、输出进日志、`unref`，比 NarraFork 活得久。setsid 离不开 cgroup，而停止或重启 systemd 服务会杀掉整个 cgroup，所以拉起前看 `/proc/self/cgroup`（`systemd-scope.ts:systemdUnitOf`；有 `name=systemd` 行取它，否则取 `0::`；路径上最内层的单元是 `.service` 才算，所以委派服务自己的子组（`DelegateSubgroup=`，`…/narrafork.service/app`）仍算这个服务；登录会话、终端窗口的 `.scope` 和 `user@<uid>.service` 本身不算）：在用户单元里（路径经过 `user@<uid>.service`），先读 `systemd-run --version`，再用同一组参数跑一次 `systemd-run --user --scope --quiet --collect … -- true` 试探（各 5 秒）；254 起 systemd-run 能展开命令里的 `${VAR}`，所以这些版本加 `--expand-environment=no`，执行器路径和参数原样传（数据目录里可能有 `$`），更早的版本不认这个参数、也不展开，不加，能用就把执行器命令接在 `systemd-run --user --scope … --` 后面启动（`launchPrefix`），它进同一用户管理器下自己的临时 scope，systemd-run exec 成执行器，pid 不变；试探失败或没有 systemd-run 就照旧启动并警告一次。在系统单元里移不出去（用户管理器可能不在，移出系统 cgroup 需要特权），照旧启动，日志提示一次改 `KillMode=process` 或改用用户单元。非 Linux、不在服务里都不处理；结论每个进程只算一次。等 socket 应答再拨号，上线后子进程仍在才写 `process.json`（找到 socket 被占而退出的那个不记）。NarraFork 从不停止它。
 - Windows（`platform === "win32"`）：没有 Unix socket 可用，执行器用 `--listen 127.0.0.1:0 --listen-file <dir>/listen.json` 监听一个自己挑的回环端口，监听后把 `{address, pid}` 原子写进 `listen.json`（`transport/listen.go:writeListenFile`，正常退出时若文件还是自己写的就删掉）；只有加到状态目录锁之后才监听，所以拿不到锁就退出的第二个执行器不会改写它。NarraFork 侧 `resolveUrl` 读它得到拨号地址（`readListenRecord` 只认 `127.0.0.1`/`[::1]` 加端口、正整数 pid，别的都当没有）；探测（`probeLocalExecutorListenFile`）在没有记录、记录里的进程已不在（端口可能已被别人占了）、连接被拒时都算"不存在"，可以拉起。复用时先按记录拨号，没有记录就直接探测、拉起；拉起后等探测应答，再重新读地址拨号，一直读不到就报不可用（不拨旧地址）。别的本机用户能连上这个端口，但过不了 HMAC 握手。
-- Windows 上的拉起经执行器自己的 `detach` 子命令（`cmd/narrafork-executor/detach*.go`）：`<executor> detach --log <log> -- <参数>` 用 `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB` 启动自身（无控制台、自己的进程组、离开 NarraFork 所在的 Job，NarraFork 所在 Job 带 kill-on-close 时也不跟着被杀），输出追加进日志、输入为 NUL，打印 `{"pid","breakaway"}` 后立即退出；所在 Job 不允许脱离（`ERROR_ACCESS_DENIED`）就不脱离地启动，`breakaway: false`，NarraFork 记一条警告（执行器会随那个 Job 结束）。supervisor 等 launcher 退出（15 秒超时）取 pid，`hasExited` 用 `process.kill(pid, 0)` 判断。原地升级（`executor.reexec`）Windows 不支持，`upgradeIfStale` 报 unsupported，程序保持到执行器退出（第四期）。
-- Windows 生产启用由 `endpoint.ts:LOCAL_EXECUTOR_ON_WINDOWS`（目前 false）一处控制：`localExecutorEnabledOnPlatform()` 为 false 时 `localExecutorEndpointWithin` 返回 null、`resumeLocalExecutorIfStarted` 什么也不做、`bun run start` 的本地运行时不嵌执行器；supervisor 和 `resolveLocalExecutorBinary` 本身在 Windows 上照常工作（集成测试直接用它们）。
+- Windows 上的拉起经执行器自己的 `detach` 子命令（`cmd/narrafork-executor/detach*.go`）：`<executor> detach --log <log> -- <参数>` 用 `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB` 启动自身（无控制台、自己的进程组、离开 NarraFork 所在的 Job，NarraFork 所在 Job 带 kill-on-close 时也不跟着被杀），输出追加进日志、输入为 NUL，打印 `{"pid","breakaway"}` 后立即退出；所在 Job 不允许脱离（`ERROR_ACCESS_DENIED`）就不脱离地启动，`breakaway: false`，NarraFork 记一条警告（执行器会随那个 Job 结束）。supervisor 等 launcher 退出（15 秒超时）取 pid，`hasExited` 用 `process.kill(pid, 0)` 判断。原地升级（`executor.reexec`）Windows 不支持，`upgradeIfStale` 报 unsupported，程序保持到执行器退出（第四期）；在那之前新 NarraFork 要的特性它没有时，`localExecutorEndpointWithin` 返回 null，工作走原路径。
+- 各平台一样启用（没有按平台的开关）：Windows 上本地终端开在执行器的 ConPTY 会话里、后台命令跑在它的 exec 会话里（Git Bash、PowerShell；只剩 cmd.exe 可用时仍直接启动），命令行与环境和直连路径相同（NarraFork 算好 argv 与完整环境，见[执行后端](../agent/execution.md)）。NarraFork 退出时按 Job 结束子进程（`windows-child-job.ts:terminateWindowsChildren`），脱离了 Job 的执行器不在其中；没能脱离时它随 NarraFork 的 Job 一起结束，下次再拉起。
 - 掉线 3 秒仍未回来就重新 `ensure()`；10 分钟内最多拉起 3 次，超过报不可用并指向日志。`stop()` 只停止本侧的重连和看护，执行器照跑。
 - 原地升级（NarraFork 侧，`LocalExecutorSupervisor.upgradeIfStale`）：复用一个已在运行的执行器后在后台检查——`process.json` 记着它跑的程序文件的 SHA-256（`programSha256`，拉起时写），和本 NarraFork 的程序不同、且对方声明 `executor.reexec.v1` 就调 `executor.reexec`；等它断开（5 秒内没断开就算没执行），等新程序监听后立即重连（不等拨号退避），回来了才把新摘要、`upgradedAt` 写回记录。被拒（例如有会话暂停不了）就原样继续跑；对方不支持（升级功能之前的执行器）就保持原程序直到它退出。只在"已接受 reexec 到重连"这段时间不把断线当成执行器退出（`execInProgress`），检查程序期间的真实断线照常处理，升级没回来也按退出恢复。`ensure()` 只在本 supervisor 自己拨的连接在线时直接返回。
-- 用不用它由 `availability.ts:localExecutorEndpointWithin(features)` 统一判断：设置 `workspace.localExecutor`（默认开；测试预加载关掉，并在每个测试后恢复）、平台已启用（`localExecutorEnabledOnPlatform`，Windows 目前未启用）、`ensure()` 在 3 秒内就绪、且声明调用方要的特性，才返回端点 ID；否则返回 null，调用方走原路径（终端 dtach/直连，后台命令本进程），更慢的启动在后台继续供以后用。不可用只记一次日志。
-- 启动时 `main.ts` 调 `resumeLocalExecutorIfStarted()`：平台已启用且有 `process.json` 才 `ensure()`，从没拉起过就什么也不做。
+- 用不用它由 `availability.ts:localExecutorEndpointWithin(features)` 统一判断：设置 `workspace.localExecutor`（默认开；测试预加载关掉，并在每个测试后恢复）、`ensure()` 在 3 秒内就绪、且声明调用方要的特性，才返回端点 ID；否则返回 null，调用方走原路径（终端 dtach/直连，后台命令本进程），更慢的启动在后台继续供以后用。不可用只记一次日志。
+- 启动时 `main.ts` 调 `resumeLocalExecutorIfStarted()`：有 `process.json` 才 `ensure()`，从没拉起过就什么也不做。
 - 执行器侧：会话状态目录由 `session.NewDiskStore` 加排他锁（`.lock`，Unix `flock`、Windows `LockFileEx`），进程退出或 `Close` 才释放；第二个进程拿不到锁得到 `ErrStoreInUse`，在监听之前就退出（`main.go:useSessionStore`），既不会读进第一个进程的记录、把它还在运行的会话标成 `lost`，也不会趁第一个还在恢复记录时抢走监听、变成一个没有记录的服务端；磁盘不可用等其他失败仍只记警告、会话留在内存。
 
 ## 原地升级（执行器侧）

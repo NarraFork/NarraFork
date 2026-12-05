@@ -14,8 +14,8 @@ beforeAll(async () => {
 		...realNarratorSubagent,
 		runSubagent: mock(async (input: Record<string, unknown>) => {
 			runCalls.push(input);
-			// The runner already writes the alias into the tag and registers it.
-			return "<subagent_id>inspect-lease</subagent_id>\n\ndone";
+			(input.onCreated as (id: string) => void)("child-id");
+			return "<subagent_id>inspect-lease</subagent_id>\n\n[Inspect](nf-agent://open?id=child-id)";
 		}),
 	}));
 	({ agentTool, buildSubagentModelContext } = await import("../task"));
@@ -78,9 +78,9 @@ describe("Agent task tool", () => {
 		expect(context).not.toContain("p:global");
 	});
 
-	test("passes the executeTool lease into the subagent runner for transfer", async () => {
+	test("passes the caller's ordinary creation lease without transferring ownership", async () => {
 		const updateExecutionLease: ToolUpdateExecutionLease = {
-			kind: "resumable",
+			kind: "ordinary",
 			setNarratorId: mock(() => {}),
 			transfer: mock(() => true),
 			release: mock(() => {}),
@@ -130,7 +130,7 @@ describe("Agent task tool", () => {
 			toolCallBinding: { toolCallId: "agent-row-2", attempt: 1 },
 			userId: "user-42",
 			updateExecutionLease: {
-				kind: "resumable",
+				kind: "ordinary",
 				setNarratorId: mock(() => {}),
 				transfer: mock(() => true),
 				release: mock(() => {}),
@@ -143,8 +143,7 @@ describe("Agent task tool", () => {
 		expect(runCalls[0]).toMatchObject({ userId: "user-42" });
 	});
 
-	// Models that fill every optional parameter with "" (observed via a completions
-	// relay) must launch in prompt mode, not be routed into outline delegation.
+	// An empty optional task is a plain initial message, not an assignment.
 	test("empty-string task falls through to prompt-mode launch", async () => {
 		runCalls.length = 0;
 		const ctx: ToolContext = {
@@ -156,7 +155,7 @@ describe("Agent task tool", () => {
 			toolCallBinding: { toolCallId: "agent-row-3", attempt: 1 },
 			userId: "user-42",
 			updateExecutionLease: {
-				kind: "resumable",
+				kind: "ordinary",
 				setNarratorId: mock(() => {}),
 				transfer: mock(() => true),
 				release: mock(() => {}),
@@ -193,7 +192,7 @@ describe("Agent task tool", () => {
 			currentToolUseId: "agent-tool-use-3",
 			toolCallBinding: { toolCallId: "agent-row-3", attempt: 1 },
 			updateExecutionLease: {
-				kind: "resumable",
+				kind: "ordinary",
 				setNarratorId: mock(() => {}),
 				transfer: mock(() => true),
 				release: mock(() => {}),
@@ -206,7 +205,10 @@ describe("Agent task tool", () => {
 			ctx,
 		);
 
-		expect(result.output).toBe("<subagent_id>inspect-lease</subagent_id>\n\ndone");
+		expect(result.output).toBe(
+			"<subagent_id>inspect-lease</subagent_id>\n\n[Inspect](nf-agent://open?id=child-id)",
+		);
+		expect(result.metadata).toEqual({ subagentLaunch: true, subagentNarratorId: "child-id" });
 	});
 });
 

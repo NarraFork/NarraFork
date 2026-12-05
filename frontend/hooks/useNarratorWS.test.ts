@@ -178,7 +178,6 @@ describe("useNarratorWS initial catch-up cursor ownership", () => {
 		const sourceListeners: Array<(data: Record<string, unknown>) => void> = [];
 		const sourceUpdates: unknown[] = [];
 		const countUpdates: unknown[] = [];
-		const countSnapshots: unknown[] = [];
 		const warnings: unknown[] = [];
 		const subagentWarnings: unknown[] = [];
 		const errors: unknown[] = [];
@@ -214,11 +213,9 @@ describe("useNarratorWS initial catch-up cursor ownership", () => {
 					onSubstatusChange: (substatus) => substatusUpdates.push(substatus),
 					onToolUseChunk: (...args) => sourceUpdates.push(args[10]),
 					onToolStarted: (...args) => sourceUpdates.push(args[8]),
-					onToolOutput: (_id, _output, _parent, meta) =>
-						countUpdates.push(meta?.subagentOutputCount),
+					onToolOutput: (_id, output) => countUpdates.push(output),
 					onStreamingSnapshot: (snapshot) => {
 						sourceUpdates.push(snapshot.toolChunks[0]?.inputDocument);
-						countSnapshots.push(snapshot.subagentOutputCounts);
 					},
 				},
 				props.cursor || props.messageVersion != null
@@ -380,8 +377,7 @@ describe("useNarratorWS initial catch-up cursor ownership", () => {
 				{ type: "streaming_snapshot", narratorId: "n1", subagentOutputCounts: [] },
 			])
 				for (const listener of sourceListeners) listener(frame);
-			expect(countUpdates).toEqual([count, undefined]);
-			expect(countSnapshots).toEqual([undefined, [count], []]);
+			expect(countUpdates).toEqual(["12"]);
 			for (const frame of [
 				{
 					type: "warning",
@@ -913,9 +909,8 @@ describe("normalizeSubagentActivityCatchUp", () => {
 		).toEqual({ ...fileChanges, scope: { sourceToolUseId: null } });
 	});
 
-	test("preserves only explicit true takeover state on reconnect", () => {
-		expect(normalizeActivity({ takenOver: true }).takenOver).toBe(true);
-		for (const takenOver of [undefined, null, false, "true", 1]) {
+	test("ignores retired takeover state on reconnect", () => {
+		for (const takenOver of [true, undefined, null, false, "true", 1]) {
 			expect(normalizeActivity({ takenOver })).not.toHaveProperty("takenOver");
 		}
 	});

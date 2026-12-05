@@ -178,7 +178,6 @@ export {
 	segmentCompactSchema,
 	sendMessageSchema,
 	setNarratorGitIdentitySchema,
-	subagentRecoverySchema,
 	suggestAnswersSchema,
 	updateBlacklistCmdSchema,
 	updateBlacklistDirSchema,

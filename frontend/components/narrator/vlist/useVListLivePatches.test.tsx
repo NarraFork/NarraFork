@@ -618,125 +618,37 @@ test("reduced child frames reach the parent adapter, cached measure and rendered
 			toolUseId: "agent",
 			resultPreview: "Background port check finished",
 		});
-		const background = probe();
-		expect(messageBody(current[0])[0].outputJson).toEqual([
-			{ type: "text", text: "Background port check finished" },
-		]);
-		expect(background.data.resultPreview).toBe("Background port check finished");
-		expect(background.html).toContain("Background port check finished");
-
-		// A conclusion can race the parent tool's persisted row/checkpoint.
+		expect(messageBody(current[0])[0].outputJson).toBeUndefined();
+		// A launch receipt that lands before its persisted row is replayed. Neither
+		// an old conclusion nor a legacy background event may later replace it.
 		await act(async () => replace([]));
-		await frame({
-			type: "subagent_conclusion_updated",
-			subagentNarratorId: "child",
-			toolUseId: "agent",
-			output: "Port 7779 confirmed",
-			hasError: false,
-			durationMs: 4321,
-		});
-		expect(current).toHaveLength(0);
+		const receipt = "<subagent_id>alias</subagent_id>\n\n[Inspect](nf-agent://open?id=child)";
 		await frame({
 			type: "tool_completed",
-			toolUseId: "agent",
 			toolName: "Agent",
+			toolUseId: "agent",
 			status: "success",
-			output: "Background task started",
+			output: receipt,
 		});
-		await act(async () => replace([agentRow("n1", null)]));
+		await act(async () => replace([agentRow()]));
 		await raf();
-		expect(probe().data.resultPreview).toBe("Background task started");
-		await frame({ type: "subagent_started", toolUseId: "agent", subagentNarratorId: "child" });
-		await raf();
-		const conclusion = probe();
-		expect(conclusion.data.resultPreview).toBe("Port 7779 confirmed");
-		expect(conclusion.html).toContain("Port 7779 confirmed");
-		expect(messageBody(current[0])[0].status).toBe("success");
-		await act(async () => replace([]));
-		const beforeOversized = unapplied;
 		await frame({
 			type: "subagent_conclusion_updated",
 			subagentNarratorId: "child",
 			toolUseId: "agent",
-			output: "x".repeat(120_001),
+			output: "private final",
 			hasError: false,
 		});
-		expect(unapplied).toBeGreaterThan(beforeOversized);
-		await act(async () => replace([agentRow()]));
-		await raf();
-		expect(messageBody(current[0])[0].outputJson).toBeUndefined();
-		const beforeMixedMisses = unapplied;
-		const beforeMixedApplications = applications;
-		await act(async () => {
-			// The child header hits while two unretainable conclusions miss the same
-			// loaded document. A successful sibling must not suppress reconciliation.
-			narratorWSManager.dispatchLocalFrame({
-				narratorId: "n1",
-				...childChunk(1, "mixed-frame"),
-			} as never);
-			for (const output of ["x".repeat(120_001), [{ type: "text", text: "unloaded result" }]]) {
-				narratorWSManager.dispatchLocalFrame({
-					narratorId: "n1",
-					type: "subagent_conclusion_updated",
-					subagentNarratorId: "child",
-					toolUseId: "unloaded-agent",
-					output,
-					hasError: false,
-				} as never);
-			}
-		});
-		await raf();
-		expect(applications).toBe(beforeMixedApplications + 1);
-		expect(unapplied).toBe(beforeMixedMisses + 1);
-		expect(activity().latestToolCalls[0].inputSummary).toEqual({ pattern: "mixed-frame" });
-		await act(async () => replace([agentRow()]));
-		for (let index = 0; index < 5; index++) {
-			const conclusionFrame = {
-				type: "subagent_conclusion_updated",
-				subagentNarratorId: "child",
-				toolUseId: `waiting-${index}`,
-				output: "x".repeat(120_000),
-				hasError: false,
-			};
-			if (index < 4) {
-				await frame(conclusionFrame);
-				continue;
-			}
-			const beforeFullBudget = unapplied;
-			await act(async () => {
-				narratorWSManager.dispatchLocalFrame({
-					narratorId: "n1",
-					...childChunk(1, "full-budget"),
-				} as never);
-				narratorWSManager.dispatchLocalFrame({ narratorId: "n1", ...conclusionFrame } as never);
-			});
-			await raf();
-			expect(unapplied).toBe(beforeFullBudget + 1);
-		}
-		const waitingRows = Array.from({ length: 5 }, (_, index) =>
-			rowWithElements({ ...row(), id: `waiting-message-${index}` }, [
-				{
-					type: "tool_use",
-					id: `waiting-${index}`,
-					name: "Agent",
-					_subagentActivity: { subagentNarratorId: "child", model: null, latestToolCalls: [] },
-				},
-			]),
-		);
-		await act(async () => replace(waitingRows));
-		await raf();
-		for (let index = 0; index < 4; index++) {
-			expect(messageBody(current[index])[0].outputJson).toHaveLength(120_000);
-		}
-		expect(messageBody(current[4])[0].outputJson).toBeUndefined();
-		await act(async () => replace([]));
 		await frame({
-			type: "subagent_conclusion_updated",
-			subagentNarratorId: "child",
+			type: "background_task_failed",
+			taskNarratorId: "child",
 			toolUseId: "agent",
-			output: "stale conclusion",
-			hasError: false,
+			error: "private error",
 		});
+		expect(messageBody(current[0])[0].outputJson).toBe(receipt);
+		expect(probe().data.resultPreview).toBeUndefined();
+		expect(probe().html).not.toContain("private final");
+		await act(async () => replace([]));
 		await frame(childChunk(1, "stale pending child"));
 		await act(async () => {
 			root.render(<Harness narratorId="n2" />);

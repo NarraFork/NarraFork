@@ -34,13 +34,14 @@ mock.module("../../db", () => ({ ...realDb, db, sqlite }));
 const { closePrefixSnapshotStore } = await import("../narrator-prefix-snapshots");
 // Context now imports publication services; load it only after binding the isolated DB.
 const { createRuntimeEventContext } = await import("../agent-runtime/context");
-const { createRuntimeMapView, getExecutionOwner, setExecutionSuspended, tryClaimExecution } =
-	await import("../agent-runtime/ownership");
+const { createRuntimeMapView, getExecutionOwner, tryClaimExecution } = await import(
+	"../agent-runtime/ownership"
+);
 const { backgroundOccupancyStore } = await import("../background-occupancy-store");
 const sessionModule = await import("../narrator-session");
 const { runAgentLoop } = sessionModule;
 const bufferModule = await import("../narrator-buffer");
-const { listDeliveringRuns, startNarratorRun } = await import("../agent-runtime/run");
+const { startNarratorRun } = await import("../agent-runtime/run");
 const state = await import("../narrator-session-state");
 const { narratorService } = await import("../narrator-service");
 const passExecutor = await import("../narrator-executor");
@@ -101,18 +102,14 @@ beforeEach(async () => {
 				type: id === ROOT ? "primary" : "subagent",
 				variant: id === ROOT ? "primary" : "subagent:general",
 				parentNarratorId: id === ROOT ? null : ROOT,
-				// A delegated session: an ordinary session whose run delivers to a call.
-				runtimeRegistrationJson:
-					id === ROOT
-						? { version: 1, run: { logicalRunId: `seed-${id}`, principal: { userId: null } } }
-						: {
-								version: 1,
-								run: {
-									logicalRunId: `seed-${id}`,
-									principal: { userId: null },
-									deliverTo: { narratorId: ROOT, toolUseId: "spawn-tool" },
-								},
-							},
+				runtimeRegistrationJson: {
+					version: 1,
+					run: { logicalRunId: `seed-${id}`, principal: { userId: null } },
+					...(id !== ROOT && {
+						controller: { narratorId: ROOT, actions: ["steer" as const] },
+						historyPlacement: { toolUseId: "spawn-tool" },
+					}),
+				},
 				model: "test:model",
 				cwd: process.env.HOME,
 				autoContinuationOverride: "off",
@@ -182,9 +179,14 @@ function preparationBarrier(expectedIds: string[]) {
 		release: () => done.resolve(),
 	};
 }
-function failedPreparation(run: Promise<unknown>) {
+function failedPreparation(run: Promise<unknown>, sessionEntry = false) {
 	return run.then(
-		() => {
+		(result) => {
+			// The session adapter reports admission; the failed run is settled locally.
+			if (sessionEntry) {
+				expect(result).toEqual({ started: true });
+				return;
+			}
 			throw new Error("entry unexpectedly completed");
 		},
 		(error: unknown) => {
@@ -194,10 +196,10 @@ function failedPreparation(run: Promise<unknown>) {
 }
 
 describe("owner release respects the runtime inbox wake decision", () => {
-	// Same run entry for a session that delivers to a call (CHILD) and one that does not.
+	// Child and primary use the same run entry.
 	for (const id of [CHILD, ROOT]) {
 		for (const allowInboxWake of [false, true]) {
-			test(`${id === CHILD ? "delivering" : "plain"}: allowInboxWake=${allowInboxWake}`, async () => {
+			test(`${id === CHILD ? "child" : "primary"}: allowInboxWake=${allowInboxWake}`, async () => {
 				const orchestrator = await import("../agent-runtime/orchestrator");
 				const inbox = await import("../agent-runtime/inbox");
 				spyOn(orchestrator, "runAgentLoopUnlocked").mockResolvedValue({
@@ -213,7 +215,6 @@ describe("owner release respects the runtime inbox wake decision", () => {
 					locale: "en",
 					text: "run",
 					principal: null,
-					deliver: false,
 				});
 				expect(handle.started).toBe(true);
 				await handle.terminal;
@@ -417,7 +418,11 @@ describe("continued subagents remain checkpointable during maintenance", () => {
 							pendingOrdinaryExecutionCount: 0,
 						});
 						// The continued run is in the checkpoint inventory planned updates read.
-						expect(listDeliveringRuns().some((entry) => entry.narratorId === CHILD)).toBe(true);
+						expect(
+							update
+								.capturePlannedUpdateRecoverySnapshot()
+								.narrators.some((entry) => entry.narratorId === CHILD),
+						).toBe(true);
 						const { toolContinuationService } = await import("../tool-continuation-service");
 						const epoch = update.getUpdateCoordinationStatus().updateEpoch;
 						expect(epoch).toBeString();
@@ -442,7 +447,11 @@ describe("continued subagents remain checkpointable during maintenance", () => {
 						expect(update.getUpdateCoordinationStatus()).toMatchObject({
 							pendingOrdinaryExecutionCount: 1,
 						});
-						expect(listDeliveringRuns().some((entry) => entry.narratorId === CHILD)).toBe(true);
+						expect(
+							update
+								.capturePlannedUpdateRecoverySnapshot()
+								.narrators.some((entry) => entry.narratorId === CHILD),
+						).toBe(true);
 						let drained = false;
 						const drain = update.waitForOrdinaryToolDrain().then(() => {
 							drained = true;
@@ -460,7 +469,11 @@ describe("continued subagents remain checkpointable during maintenance", () => {
 					await run?.terminal;
 					expect(executions).toBe(1);
 					expect(execute).toHaveBeenCalledTimes(1);
-					expect(listDeliveringRuns().some((entry) => entry.narratorId === CHILD)).toBe(false);
+					expect(
+						update
+							.capturePlannedUpdateRecoverySnapshot()
+							.narrators.some((entry) => entry.narratorId === CHILD),
+					).toBe(false);
 				} finally {
 					releaseTool.resolve();
 					if (update.isUpdateScheduled()) update.failScheduledUpdate("continued-run-test cleanup");
@@ -476,52 +489,48 @@ describe("signal shutdown keeps recoverable runs nonterminal", () => {
 		const inbox = await import("../agent-runtime/inbox");
 		spyOn(inbox, "wakeInboxIfEligible").mockResolvedValue(false);
 	});
-	test("shell cleanup preserves Agent rows, controllers and cancellation semantics", async () => {
+	test("shell cleanup cancels the shell without aborting an independent session", async () => {
 		const { backgroundTaskService } = await import("../background-task-service");
-		const agentAbort = new AbortController();
 		const shellAbort = new AbortController();
 		const shellKilled = mock(() => {});
-		const agent = await backgroundTaskService.createAgentTask({
-			id: CHILD,
-			subagentNarratorId: CHILD,
-			subagentType: "general",
-			binding: {
-				principal: { userId: null },
-				deliverTo: { narratorId: ROOT, toolUseId: "spawn-tool" },
-			},
+		const entered = Promise.withResolvers<AbortSignal>();
+		const release = Promise.withResolvers<void>();
+		spyOn(passExecutor, "executeAgentLoop").mockImplementation(async ({ config }) => {
+			entered.resolve(config.signal);
+			await release.promise;
+			return { finalText: "child completed", hasError: false, shouldUpdateTitle: false };
 		});
 		await backgroundTaskService.createBashTask({
 			id: "signal-shell",
 			parentNarratorId: ROOT,
 			command: "test shell",
 		});
-		await db.update(narrators).set({ status: "working" }).where(eq(narrators.id, CHILD));
-		backgroundTaskService.registerAbortController(CHILD, agentAbort);
 		backgroundTaskService.registerAbortController("signal-shell", shellAbort);
 		backgroundTaskService.registerKillHandler("signal-shell", shellKilled);
+		const child = await startNarratorRun({
+			narratorId: CHILD,
+			locale: "en",
+			text: "work",
+			principal: null,
+		});
 		try {
-			await backgroundTaskService.killAll({ preserveAgents: true });
+			const signal = await entered.promise;
+			await backgroundTaskService.killAll();
 			expect(shellAbort.signal.aborted).toBe(true);
 			expect(shellKilled).toHaveBeenCalledTimes(1);
-			expect(agentAbort.signal.aborted).toBe(false);
-			expect(
-				await db.query.backgroundTasks.findFirst({ where: eq(backgroundTasks.id, CHILD) }),
-			).toMatchObject({ status: "running", logicalRunId: agent.logicalRunId, notified: false });
-			expect(await db.query.narrators.findFirst({ where: eq(narrators.id, CHILD) })).toMatchObject({
-				status: "working",
-				errorMessage: null,
-			});
+			expect(signal.aborted).toBe(false);
 			expect(
 				await db.query.backgroundTasks.findFirst({ where: eq(backgroundTasks.id, "signal-shell") }),
 			).toMatchObject({ status: "cancelled" });
-			// Explicit cancellation still uses the original controller and normal task finalizer.
-			await backgroundTaskService.killAll();
-			expect(agentAbort.signal.aborted).toBe(true);
-			expect(
-				await db.query.backgroundTasks.findFirst({ where: eq(backgroundTasks.id, CHILD) }),
-			).toMatchObject({ status: "cancelled" });
+			release.resolve();
+			expect(await child.terminal).toMatchObject({
+				interrupted: false,
+				hasError: false,
+				finalText: "child completed",
+			});
 		} finally {
-			backgroundTaskService.unregisterAbortController(CHILD, agentAbort);
+			release.resolve();
+			await child.terminal;
 			backgroundTaskService.unregisterAbortController("signal-shell", shellAbort);
 		}
 	});
@@ -592,15 +601,10 @@ describe("signal shutdown keeps recoverable runs nonterminal", () => {
 					})(),
 				});
 			});
-			const { backgroundTaskService } = await import("../background-task-service");
-			const agent = await backgroundTaskService.createAgentTask({
-				id: CHILD,
-				subagentNarratorId: CHILD,
-				subagentType: "general",
-				binding: {
-					principal: { userId: null },
-					deliverTo: { narratorId: ROOT, toolUseId: "spawn-tool" },
-				},
+			const { getRuntimePublicationService } = await import("../agent-runtime/publication");
+			const { binding: agent } = await getRuntimePublicationService().startRun({
+				narratorId: CHILD,
+				binding: { principal: { userId: null } },
 			});
 			await db.update(narrators).set({ status: "working" }).where(eq(narrators.id, CHILD));
 			const handle = await startNarratorRun({
@@ -608,7 +612,7 @@ describe("signal shutdown keeps recoverable runs nonterminal", () => {
 				locale: "zh-CN",
 				text: "resume after signal",
 				principal: null,
-				resumeRunId: agent.logicalRunId ?? undefined,
+				resumeRunId: agent.logicalRunId,
 				recovered: true,
 			});
 			let settled = false;
@@ -645,7 +649,7 @@ describe("signal shutdown keeps recoverable runs nonterminal", () => {
 				).toEqual(outboxBefore);
 				expect(
 					await db.query.backgroundTasks.findFirst({ where: eq(backgroundTasks.id, CHILD) }),
-				).toMatchObject({ status: "running", logicalRunId: agent.logicalRunId });
+				).toBeUndefined();
 				const manifest = await Bun.file(getNarraforkPath("restart-recovery.json")).json();
 				expect(manifest.targets).toContainEqual({
 					narratorId: CHILD,
@@ -669,15 +673,9 @@ describe("signal shutdown keeps recoverable runs nonterminal", () => {
 					});
 					expect(
 						await db.query.backgroundTasks.findFirst({ where: eq(backgroundTasks.id, CHILD) }),
-					).toMatchObject({ status: ending === "timeout" ? "timeout" : "cancelled" });
+					).toBeUndefined();
 					await (await import("../agent-runtime/publication")).flushRuntimePublications(ROOT);
-					const published = terminalPublications(agent.logicalRunId as string);
-					expect(
-						published.filter(
-							(row) => row.eventKind === (ending === "timeout" ? "timed_out" : "cancelled"),
-						),
-					).toHaveLength(1);
-					expect(published.filter((row) => row.eventKind === "failed")).toEqual([]);
+					expect(terminalPublications(agent.logicalRunId)).toEqual([]);
 				}
 			} finally {
 				// Reopen only to release the test's live waiter, never the production server.
@@ -697,7 +695,6 @@ test.each([
 	"cancel",
 	"timeout",
 ] as const)("run-level shutdown pause still commits %s", async (ending) => {
-	const { backgroundTaskService } = await import("../background-task-service");
 	const coordinator = await import("../update-coordinator");
 	const orchestrator = await import("../agent-runtime/orchestrator");
 	const { controlRun } = await import("../agent-runtime/run");
@@ -708,14 +705,10 @@ test.each([
 		await teardown.promise;
 		throw new Error("Worker closed during run setup");
 	});
-	const agent = await backgroundTaskService.createAgentTask({
-		id: CHILD,
-		subagentNarratorId: CHILD,
-		subagentType: "general",
-		binding: {
-			principal: { userId: null },
-			deliverTo: { narratorId: ROOT, toolUseId: "spawn-tool" },
-		},
+	const { getRuntimePublicationService } = await import("../agent-runtime/publication");
+	const { binding: agent } = await getRuntimePublicationService().startRun({
+		narratorId: CHILD,
+		binding: { principal: { userId: null } },
 	});
 	await db.update(narrators).set({ status: "working" }).where(eq(narrators.id, CHILD));
 	const handle = await startNarratorRun({
@@ -723,7 +716,7 @@ test.each([
 		locale: "en",
 		text: "run setup",
 		principal: null,
-		resumeRunId: agent.logicalRunId ?? undefined,
+		resumeRunId: agent.logicalRunId,
 		recovered: true,
 	});
 	try {
@@ -747,18 +740,12 @@ test.each([
 		});
 		expect(
 			await db.query.backgroundTasks.findFirst({ where: eq(backgroundTasks.id, CHILD) }),
-		).toMatchObject({ status: ending === "timeout" ? "timeout" : "cancelled" });
+		).toBeUndefined();
 		expect(await db.query.narrators.findFirst({ where: eq(narrators.id, CHILD) })).toMatchObject({
 			status: "idle",
 		});
 		await (await import("../agent-runtime/publication")).flushRuntimePublications(ROOT);
-		const published = terminalPublications(agent.logicalRunId as string);
-		expect(
-			published.filter(
-				(row) => row.eventKind === (ending === "timeout" ? "timed_out" : "cancelled"),
-			),
-		).toHaveLength(1);
-		expect(published.filter((row) => row.eventKind === "failed")).toEqual([]);
+		expect(terminalPublications(agent.logicalRunId)).toEqual([]);
 	} finally {
 		teardown.resolve();
 		coordinator.failScheduledUpdate("run shutdown fixture cleanup");
@@ -781,6 +768,7 @@ describe("shared execution owner through real entry adapters", () => {
 			const gate = preparationBarrier([CHILD]);
 			const running = failedPreparation(
 				first === "session" ? runAgentLoop(active(CHILD), "start") : runOf(CHILD),
+				first === "session",
 			);
 			try {
 				await gate.entered;
@@ -795,16 +783,6 @@ describe("shared execution owner through real entry adapters", () => {
 				expect(
 					(await startNarratorRun({ narratorId: CHILD, locale: "en", text: "x" })).started,
 				).toBe(false);
-				expect(
-					(
-						await startNarratorRun({
-							narratorId: CHILD,
-							locale: "en",
-							text: "x",
-							foreground: true,
-						})
-					).started,
-				).toBe(false);
 				expect(updateStatus).not.toHaveBeenCalled();
 				expect(getExecutionOwner(CHILD)).toBe(owner);
 			} finally {
@@ -813,6 +791,14 @@ describe("shared execution owner through real entry adapters", () => {
 			}
 			expect(getExecutionOwner(CHILD)).toBeUndefined();
 			expect(state.isNarratorRuntimeBusy(CHILD)).toBe(false);
+			if (first === "session") {
+				const settled = db
+					.select({ status: narrators.status, error: narrators.errorMessage })
+					.from(narrators)
+					.where(eq(narrators.id, CHILD))
+					.get();
+				expect(settled).toMatchObject({ status: "idle", error: "controlled preparation failure" });
+			}
 		});
 	}
 
@@ -823,6 +809,7 @@ describe("shared execution owner through real entry adapters", () => {
 			state.activeNarrators.set(CHILD, session);
 			const run = failedPreparation(
 				first === "session" ? runAgentLoop(session, "old") : runOf(CHILD),
+				first === "session",
 			);
 			try {
 				await gate.entered;
@@ -846,7 +833,7 @@ describe("shared execution owner through real entry adapters", () => {
 	test("parent and two children run concurrently without holding the start mutex", async () => {
 		const gate = preparationBarrier(ids);
 		const runs = [
-			failedPreparation(runAgentLoop(active(ROOT), "parent")),
+			failedPreparation(runAgentLoop(active(ROOT), "parent"), true),
 			failedPreparation(runOf(CHILD)),
 			failedPreparation(runOf(SIBLING)),
 		];
@@ -870,7 +857,8 @@ describe("shared execution owner through real entry adapters", () => {
 			await gate.entered;
 			expect(state.isNarratorRuntimeBusy(CHILD)).toBe(true);
 			expect(state.isNarratorRuntimeBusy(ROOT)).toBe(false);
-			expect(state.hasNarratorAdmissionWork(ROOT)).toBe(true);
+			expect(state.hasNarratorAdmissionWork(ROOT)).toBe(false);
+			expect(state.hasNarratorAdmissionWork(CHILD)).toBe(true);
 		} finally {
 			gate.release();
 			await run;
@@ -902,7 +890,6 @@ async function searchChannel(): Promise<string> {
 		locale: "zh-CN",
 		text: "search",
 		principal: null,
-		deliver: false,
 	});
 	const terminal = await handle.terminal;
 	if (terminal.hasError || terminal.interrupted || terminal.timedOut)
@@ -1099,54 +1086,47 @@ describe("the run service owns the entire finalization", () => {
 			expect(getExecutionOwner(CHILD)).toBeUndefined();
 		});
 	}
-	for (const foreground of [true, false]) {
-		test(`${foreground ? "foreground" : "detached"} run refuses competing starts while its finalizer is awaiting`, async () => {
-			spyOn(sessionModule, "startBackgroundCompletionContinuationIfPossible").mockResolvedValue({
-				started: false,
-			});
-			spyOn(passExecutor, "executeAgentLoop").mockResolvedValue({
-				shouldUpdateTitle: false,
-				completedNaturally: true,
-				completedAssistantTurn: true,
-				finalText: "finished pass",
-				hasError: false,
-			});
-			const entered = Promise.withResolvers<void>();
-			const release = Promise.withResolvers<void>();
-			const realUpdate = narratorService.updateStatus.bind(narratorService);
-			spyOn(narratorService, "updateStatus").mockImplementation(async (...args) => {
-				if (args[0] === CHILD && args[1] === "idle") {
-					entered.resolve();
-					await release.promise;
-				}
-				return realUpdate(...args);
-			});
-			const handle = await startNarratorRun({
-				narratorId: CHILD,
-				locale: "en",
-				text: "run",
-				principal: null,
-				foreground,
-				deliver: false,
-			});
-			try {
-				await entered.promise;
-				const owner = getExecutionOwner(CHILD);
-				expect(owner?.kind).toBe("run");
-				expect(state.isNarratorRuntimeBusy(CHILD)).toBe(true);
-				expect(await runAgentLoop(active(CHILD), "competing primary")).toEqual({ started: false });
-				expect(
-					(await startNarratorRun({ narratorId: CHILD, locale: "en", text: "x" })).started,
-				).toBe(false);
-				expect(getExecutionOwner(CHILD)).toBe(owner);
-			} finally {
-				release.resolve();
-				await handle.terminal;
-			}
-			expect(getExecutionOwner(CHILD)).toBeUndefined();
-			expect(state.hasNarratorAdmissionWork(ROOT)).toBe(false);
+	test("run refuses competing starts while its finalizer is awaiting", async () => {
+		spyOn(passExecutor, "executeAgentLoop").mockResolvedValue({
+			shouldUpdateTitle: false,
+			completedNaturally: true,
+			completedAssistantTurn: true,
+			finalText: "finished pass",
+			hasError: false,
 		});
-	}
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const realUpdate = narratorService.updateStatus.bind(narratorService);
+		spyOn(narratorService, "updateStatus").mockImplementation(async (...args) => {
+			if (args[0] === CHILD && args[1] === "idle") {
+				entered.resolve();
+				await release.promise;
+			}
+			return realUpdate(...args);
+		});
+		const handle = await startNarratorRun({
+			narratorId: CHILD,
+			locale: "en",
+			text: "run",
+			principal: null,
+		});
+		try {
+			await entered.promise;
+			const owner = getExecutionOwner(CHILD);
+			expect(owner?.kind).toBe("run");
+			expect(state.isNarratorRuntimeBusy(CHILD)).toBe(true);
+			expect(await runAgentLoop(active(CHILD), "competing primary")).toEqual({ started: false });
+			expect((await startNarratorRun({ narratorId: CHILD, locale: "en", text: "x" })).started).toBe(
+				false,
+			);
+			expect(getExecutionOwner(CHILD)).toBe(owner);
+		} finally {
+			release.resolve();
+			await handle.terminal;
+		}
+		expect(getExecutionOwner(CHILD)).toBeUndefined();
+		expect(state.hasNarratorAdmissionWork(ROOT)).toBe(false);
+	});
 
 	test("an existing owner rejects duplicate starts without releasing the run", async () => {
 		const owner = tryClaimExecution(CHILD, "run");
@@ -1160,52 +1140,6 @@ describe("the run service owns the entire finalization", () => {
 		);
 		expect(getExecutionOwner(CHILD)).toBe(owner);
 		owner.release();
-	});
-
-	test("a held run parks on the same epoch and resumes through the control channel", async () => {
-		const { getRunControl, isExecutionSuspended, setRunHold } = await import(
-			"../agent-runtime/ownership"
-		);
-		const { controlRun } = await import("../agent-runtime/run");
-		const execute = spyOn(passExecutor, "executeAgentLoop").mockResolvedValue({
-			shouldUpdateTitle: false,
-			completedNaturally: true,
-			completedAssistantTurn: true,
-			finalText: "one pass",
-			hasError: false,
-		});
-		setRunHold(CHILD, { released: false });
-		const handle = await startNarratorRun({
-			narratorId: CHILD,
-			locale: "en",
-			text: "run",
-			principal: null,
-			deliver: false,
-		});
-		try {
-			await waitUntil(() => !!getRunControl(CHILD)?.wake);
-			const owner = getExecutionOwner(CHILD);
-			expect(owner).toBeDefined();
-			expect(isExecutionSuspended(CHILD)).toBe(true);
-			expect(sessionModule.isLoopRunning(CHILD)).toBe(false);
-			expect(state.isNarratorRuntimeBusy(CHILD)).toBe(true);
-			expect(await runAgentLoop(active(CHILD), "competing suspended loop")).toEqual({
-				started: false,
-			});
-			// Queued input wakes the same run; the release lets it end after that turn.
-			const { enqueueBufferedMessage } = await import("../narrator-buffer");
-			await enqueueBufferedMessage(CHILD, "resume");
-			setRunHold(CHILD, { released: true });
-			getRunControl(CHILD)?.wake?.("input");
-			expect(getExecutionOwner(CHILD)).toBe(owner);
-			await handle.terminal;
-			expect(execute).toHaveBeenCalledTimes(2);
-			expect(getExecutionOwner(CHILD)).toBeUndefined();
-		} finally {
-			await controlRun(CHILD, { kind: "cancel" });
-			setRunHold(CHILD, undefined);
-			await handle.terminal;
-		}
 	});
 
 	test("a failed run keeps queued input for an explicit retry", async () => {
@@ -1227,7 +1161,6 @@ describe("the run service owns the entire finalization", () => {
 				locale: "en",
 				text: "run",
 				principal: null,
-				deliver: false,
 			});
 			expect((await handle.terminal).hasError).toBe(true);
 			await new Promise((resolve) => setTimeout(resolve, 20));
@@ -1293,24 +1226,6 @@ describe("epoch CAS and legacy projections", () => {
 		expect(publish).toHaveBeenLastCalledWith(CHILD, false);
 	});
 
-	test("occupancy suspension preserves session presence and resumes the same owner", () => {
-		const publish = spyOn(backgroundOccupancyStore, "setRuntimeLive").mockImplementation(() => {});
-		const owner = tryClaimExecution(CHILD, "run");
-		if (!owner) throw new Error("expected owner");
-		try {
-			setExecutionSuspended(owner, true);
-			expect(publish).toHaveBeenLastCalledWith(CHILD, false);
-			state.activeNarrators.set(CHILD, active(CHILD));
-			expect(publish).toHaveBeenLastCalledWith(CHILD, true);
-			state.activeNarrators.clear();
-			expect(publish).toHaveBeenLastCalledWith(CHILD, false);
-			setExecutionSuspended(owner, false);
-			expect(publish).toHaveBeenLastCalledWith(CHILD, true);
-		} finally {
-			owner.release();
-		}
-	});
-
 	test("status and substatus refresh occupancy after persistence, but rejected CAS does not", async () => {
 		const observed: { status: string; substatus: string }[] = [];
 		const refresh = spyOn(backgroundOccupancyStore, "refreshNarrator").mockImplementation((id) => {
@@ -1329,10 +1244,10 @@ describe("epoch CAS and legacy projections", () => {
 		expect(refresh).not.toHaveBeenCalled();
 		expect(await narratorService.compareAndSetStatus(CHILD, "working", "idle")).toBe(true);
 		expect(observed.at(-1)?.status).toBe("idle");
-		await narratorService.addSubstatus(CHILD, "taken_over");
-		expect(JSON.parse(observed.at(-1)?.substatus ?? "[]")).toContain("taken_over");
-		await narratorService.removeSubstatus(CHILD, "taken_over");
-		expect(JSON.parse(observed.at(-1)?.substatus ?? "[]")).not.toContain("taken_over");
+		await narratorService.addSubstatus(CHILD, "unread");
+		expect(JSON.parse(observed.at(-1)?.substatus ?? "[]")).toContain("unread");
+		await narratorService.removeSubstatus(CHILD, "unread");
+		expect(JSON.parse(observed.at(-1)?.substatus ?? "[]")).not.toContain("unread");
 	});
 
 	test("narrator removal refreshes surviving forks only after detach and task cascade commit", async () => {
@@ -1420,7 +1335,7 @@ describe("epoch CAS and legacy projections", () => {
 });
 
 describe("shared event context", () => {
-	test("a delivering run's pass context carries its placement and pass-local state", async () => {
+	test("a child pass keeps its historical transcript mount and pass-local state", async () => {
 		// Run-entry locale is display-only; seed the recipient's adopted model reply policy.
 		await db
 			.update(narrators)
@@ -1447,19 +1362,21 @@ describe("shared event context", () => {
 			locale: "zh-CN",
 			text: "run",
 			principal: null,
-			deliver: false,
 		});
 		await handle.terminal;
 		expect(contexts.length).toBeGreaterThanOrEqual(2);
 		expect(contexts[0]).toMatchObject({
 			narratorId: CHILD,
-			broadcastTargetId: ROOT,
+			broadcastTargetId: CHILD,
 			provider: "test",
 			providerPrefix: "test",
 			model: "test:model",
 			locale: "zh-CN",
-			parentToolUseId: "spawn-tool",
 		});
+		expect(contexts[0].parentToolUseId).toBeUndefined();
+		expect(
+			(await narratorService.getById(CHILD)).runtimeRegistrationJson?.historyPlacement,
+		).toEqual({ toolUseId: "spawn-tool" });
 		// Request bookkeeping is per pass; no map is shared across passes.
 		expect(contexts[1].toolCallIdsMap).not.toBe(contexts[0].toolCallIdsMap);
 	});

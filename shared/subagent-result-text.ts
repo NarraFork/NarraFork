@@ -21,6 +21,7 @@
  * classifier; it must be rendered as a compact notice, not as result markdown.
  */
 
+import { parseAgentReference } from "./agent-reference";
 import { readLeafText, stringifyForDisplay } from "./pretext-layout/tool-io-projection";
 
 /**
@@ -32,6 +33,29 @@ import { readLeafText, stringifyForDisplay } from "./pretext-layout/tool-io-proj
 export const MAX_SUBAGENT_RESULT_TEXT_CHARS = 120_000;
 
 const SUBAGENT_ID_RE = /<subagent_id>[^<]*<\/subagent_id>/g;
+
+/** Only the runner's complete launch receipt is protocol, never an alias or a link quoted in a result. */
+export function readAgentLaunchReceipt(output: unknown): string | undefined {
+	const body = Array.isArray(output) && output.length === 1 ? output[0]?.text : output;
+	const text = readLeafText(body) ?? readLeafText((body as { _text?: unknown } | null)?._text);
+	if (!text || text.length > 4096) return undefined;
+	const match =
+		/^<subagent_id>[^<>\r\n]+<\/subagent_id>\r?\n\r?\n\[(?:\\[^\r\n]|[^\]\\\r\n])*\]\((nf-agent:\/\/[^)\s]+)\)\s*$/.exec(
+			text,
+		);
+	return match ? (parseAgentReference(match[1]) ?? undefined) : undefined;
+}
+
+export function agentCardSessionId(
+	activityId: unknown,
+	metadata: unknown,
+	receiptId?: string,
+): string | undefined {
+	const metadataId = (metadata as { subagentNarratorId?: unknown } | null)?.subagentNarratorId;
+	return [metadataId, receiptId, activityId].find(
+		(id): id is string => typeof id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(id),
+	);
+}
 
 /** Recognize only a leading runner envelope, never tags quoted in a result body. */
 export function readBackgroundTaskId(text: string): string | undefined {
