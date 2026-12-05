@@ -40,7 +40,7 @@ describe("useNarratorRounds 的空值引用必须稳定", () => {
 	});
 
 	test("rounds 走 EMPTY_ROUNDS", () => {
-		expect(source).toMatch(/rounds:\s*query\.data\?\.rounds\s*\?\?\s*EMPTY_ROUNDS/);
+		expect(source).toMatch(/rounds:[^\n]*query\.data\?\.rounds\s*\?\?\s*EMPTY_ROUNDS/);
 	});
 });
 

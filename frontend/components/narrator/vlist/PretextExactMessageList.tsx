@@ -613,7 +613,12 @@ export const PretextExactMessageList = memo(
 			const activeRoundsSeed =
 				roundsSeed.narratorId === (narratorId ?? "") ? roundsSeed : undefined;
 			const roundIndexEnabled = Boolean(narratorId) && !suspended && !dataSource;
-			const { rounds: indexedRounds } = useNarratorRounds(narratorId, {
+			const {
+				rounds: indexedRounds,
+				compactions: roundCompactions,
+				hasMore: roundsHasMore,
+				loadOlder: loadOlderRounds,
+			} = useNarratorRounds(narratorId, {
 				enabled: roundIndexEnabled,
 				seedPage: activeRoundsSeed?.page,
 				waitForSeed: !activeRoundsSeed?.ready,
@@ -706,6 +711,8 @@ export const PretextExactMessageList = memo(
 					favorite: t("roundRailFavorite"),
 					unfavorite: t("roundRailUnfavorite"),
 					emptyRound: t("roundRailEmptyRound"),
+					compacted: t("roundRailCompacted"),
+					cleared: t("roundRailCleared"),
 				}),
 				[t],
 			);
@@ -6026,6 +6033,9 @@ export const PretextExactMessageList = memo(
 										onToggleFavorite={toggleRoundFavorite}
 										labels={roundRailLabels}
 										tapToOpen={isMobileViewport}
+										compactions={roundCompactions}
+										hasMore={roundsHasMore}
+										onLoadOlder={loadOlderRounds}
 									/>
 								</div>
 							</div>

@@ -398,7 +398,47 @@ describe("listNarratorRounds", () => {
 
 	test("空会话返回空页", async () => {
 		const page = await listNarratorRounds(NARRATOR, { limit: 50 });
-		expect(page).toEqual({ rounds: [], hasMore: false });
+		expect(page).toEqual({ rounds: [], hasMore: false, compactions: [] });
+	});
+
+	test("压缩边界：返回本页范围内的 is_compact=1 标记行，按 seq 升序并区分清空", async () => {
+		const user = (seq: number) =>
+			insertMessage({
+				role: "user",
+				origin: "user",
+				text: `第 ${seq} 轮`,
+				createdAt: `2026-01-01T00:${String(seq).padStart(2, "0")}:00.000Z`,
+				seq,
+			});
+		const compact = (seq: number, text: string) =>
+			insertMessage({
+				id: `compact-${seq}`,
+				role: "system",
+				text,
+				createdAt: `2026-01-01T00:${String(seq).padStart(2, "0")}:30.000Z`,
+				seq,
+				isCompact: true,
+			});
+		compact(2, "summary before any round");
+		user(10);
+		compact(15, "[Compressed] summary");
+		user(20);
+		user(30);
+		compact(35, "[Context cleared]");
+		user(40);
+
+		const newest = await listNarratorRounds(NARRATOR, { limit: 2 });
+		expect(newest.rounds.map((r) => r.seq)).toEqual([30, 40]);
+		expect(newest.compactions).toEqual([{ seq: 35, messageId: "compact-35", cleared: true }]);
+
+		const older = await listNarratorRounds(NARRATOR, { beforeSeq: 30, limit: 2 });
+		expect(older.rounds.map((r) => r.seq)).toEqual([10, 20]);
+		expect(older.hasMore).toBe(false);
+		// 最早一页从会话开头起算（含第一轮之前的压缩），到下一页第一轮之前为止。
+		expect(older.compactions).toEqual([
+			{ seq: 2, messageId: "compact-2", cleared: false },
+			{ seq: 15, messageId: "compact-15", cleared: false },
+		]);
 	});
 
 	test("⚠️ 子代理：origin=assistant 的 user 消息是轮首", async () => {

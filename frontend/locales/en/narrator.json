@@ -3466,6 +3466,8 @@
 	"roundRailFavorite": "Bookmark this round",
 	"roundRailUnfavorite": "Remove bookmark",
 	"roundRailEmptyRound": "(no text, attachments only)",
+	"roundRailCompacted": "Context compacted (earlier history summarized)",
+	"roundRailCleared": "Context cleared",
 	"roundFoldingShort": "Fold completed rounds",
 	"roundFoldDone": "Done",
 	"roundFoldCollapse": "Collapse preview",
