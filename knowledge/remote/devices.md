@@ -97,7 +97,7 @@ keywords:
   - upgrade_in_place
   - 升级远端执行器
 status: draft
-verified_at: 55b857b8
+verified_at: 55b857b8420bd030d696571de3b3e51358656c24
 ---
 # 设备与远程执行
 
