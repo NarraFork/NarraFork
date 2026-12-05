@@ -534,7 +534,6 @@ export class PretextLayoutCoordinator {
 		this.olderController?.abort();
 		this.newerController?.abort();
 		this.aroundController?.abort();
-		const generation = this.advanceGeneration();
 		const controller = new AbortController();
 		this.aroundController = controller;
 		const resizeEpoch = this.resizeEpoch;
@@ -546,11 +545,21 @@ export class PretextLayoutCoordinator {
 			firstScreenPageSize:
 				this.loadOptions.firstScreenPageSize ?? firstScreenPageSizeForLod(buildOptions.lod),
 		};
+		// Live tail output (streaming deltas, appends, resizes) while the around
+		// fetch is in flight bumps `this.generation` but must NOT cancel an explicit
+		// jump away from the tail. Only abort/reset/load/suspend or a newer jump
+		// supersedes `this.aroundController`.
+		const isAroundCurrent = () =>
+			!controller.signal.aborted &&
+			this.aroundController === controller &&
+			!this.suspended &&
+			this.sessionEpoch === pretextSessionEpoch();
 		try {
 			const input = await loadPretextDocumentAround(narratorId, targetSeq, aroundLoadOptions);
-			if (generation !== this.generation) return this.current;
+			if (!isAroundCurrent()) return this.current;
 			await this.prepareKatex(input);
-			if (generation !== this.generation) return this.current;
+			if (!isAroundCurrent()) return this.current;
+			const commitGeneration = this.advanceGeneration();
 			this.input = input;
 			this.structureVersion = input.messageVersion;
 			const resized = resizeEpoch !== this.resizeEpoch || this.current.resizePreview === true;
@@ -560,12 +569,12 @@ export class PretextLayoutCoordinator {
 				targetBuild,
 				undefined,
 				viewportHeight,
-				generation,
+				commitGeneration,
 				undefined,
 				"ready",
 			);
 		} catch (error) {
-			if (generation !== this.generation) return this.current;
+			if (!isAroundCurrent()) return this.current;
 			this.current = {
 				...this.current,
 				error: error instanceof Error ? error : new Error(String(error)),
