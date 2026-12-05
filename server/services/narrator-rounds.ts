@@ -21,8 +21,16 @@
  * 带单次上限、总行数上限、超时与取消，避免大历史会话在 HTTP 主线程阻塞或 OOM。
  */
 
-import type { NarratorRound, NarratorRoundsPage } from "@shared/narrator-rounds";
-import { ROUND_REPLY_PREVIEW_MAX_CHARS, ROUND_USER_TEXT_MAX_CHARS } from "@shared/narrator-rounds";
+import type {
+	NarratorRound,
+	NarratorRoundCompaction,
+	NarratorRoundsPage,
+} from "@shared/narrator-rounds";
+import {
+	ROUND_COMPACTIONS_MAX_PER_PAGE,
+	ROUND_REPLY_PREVIEW_MAX_CHARS,
+	ROUND_USER_TEXT_MAX_CHARS,
+} from "@shared/narrator-rounds";
 import { and, asc, desc, eq, gt, gte, isNull, lt, or, sql } from "drizzle-orm";
 import { db } from "../db";
 import { narratorMessageRefs, narratorMessages, narrators } from "../db/schema";
@@ -132,7 +140,9 @@ export async function listNarratorRounds(
 
 	const hasMore = startRows.length > limit;
 	const page = hasMore ? startRows.slice(0, limit) : startRows;
-	if (page.length === 0) return { rounds: [], hasMore: false };
+	if (page.length === 0) {
+		return { rounds: [], hasMore: false, compactions: [] };
+	}
 
 	// 结果按 seq 升序返回（导航轨从旧到新），SQL 侧为分页便利用了 DESC。
 	page.reverse();
@@ -277,7 +287,40 @@ export async function listNarratorRounds(
 		};
 	});
 
-	return { rounds, hasMore };
+	/**
+	 * 步骤四：本页范围内的压缩边界（`is_compact=1`，走 `idx_narrator_refs_compact_seq`）。
+	 * 只读 `content_text` 的前缀判断是否是「清空」，绝不碰 `content_json`。
+	 */
+	const compactionRows = await readQuery<
+		Array<{ seq: number; messageId: string; cleared: number | null }>
+	>(
+		db
+			.select({
+				seq: narratorMessageRefs.seq,
+				messageId: narratorMessageRefs.messageId,
+				cleared: sql<number | null>`
+					(substr(coalesce(${narratorMessages.contentText}, ''), 1, 17) = '[Context cleared]')
+				`.as("compaction_cleared"),
+			})
+			.from(narratorMessageRefs)
+			.innerJoin(narratorMessages, eq(narratorMessages.id, narratorMessageRefs.messageId))
+			.where(
+				and(
+					eq(narratorMessageRefs.narratorId, narratorId),
+					eq(narratorMessageRefs.isCompact, 1),
+					hasMore ? gte(narratorMessageRefs.seq, minSeq) : undefined,
+					tailBoundary !== null ? lt(narratorMessageRefs.seq, tailBoundary) : undefined,
+				),
+			)
+			.orderBy(desc(narratorMessageRefs.seq))
+			.limit(ROUND_COMPACTIONS_MAX_PER_PAGE),
+		{ ...baseReadOpts, maxRows: ROUND_COMPACTIONS_MAX_PER_PAGE, shortRead: true },
+	);
+	const compactions: NarratorRoundCompaction[] = compactionRows
+		.map((row) => ({ seq: row.seq, messageId: row.messageId, cleared: Boolean(row.cleared) }))
+		.reverse();
+
+	return { rounds, hasMore, compactions };
 }
 
 /**

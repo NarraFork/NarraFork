@@ -3457,6 +3457,8 @@
 	"roundRailFavorite": "收藏这一轮",
 	"roundRailUnfavorite": "取消收藏",
 	"roundRailEmptyRound": "（没有文字，只有附件）",
+	"roundRailCompacted": "上下文已压缩（之前的历史已摘要）",
+	"roundRailCleared": "上下文已清空",
 	"roundFoldingShort": "折叠已完成的轮次",
 	"roundFoldDone": "已处理",
 	"roundFoldCollapse": "收起预览",

@@ -15,24 +15,30 @@
  * `PretextExactMessageList` 外壳读自己 clientHeight 同一类，不受零测量铁律约束。
  */
 
-import type { NarratorRound } from "@shared/narrator-rounds";
+import type { NarratorRound, NarratorRoundCompaction } from "@shared/narrator-rounds";
 import { IconBookmark } from "@tabler/icons-react";
 import * as React from "react";
 import {
 	nearestTickIndex,
 	pickerCardTop,
+	placeRoundCompactions,
 	RAIL_EDGE_MARGIN,
 	RAIL_LIST_MAX_HEIGHT_PX,
 	railCapacity,
 	railWindowStart,
+	roundIndexAtOrAfter,
 	TICK_HEIGHT_PX,
 	TICK_PITCH_PX,
 } from "./round-rail-geometry";
 
 /** 指针离开轨道 / 摘要卡后多久收起（从轨道移到卡片的路上不闪断）。 */
 const HOVER_CLOSE_DELAY_MS = 160;
-/** 卡片上滚轮翻一行要累积的位移（滚轮一格约 100px）。 */
-const WHEEL_STEP_PX = 100;
+/** 轨道 / 卡片上滚轮挪一根横条要累积的位移（滚轮一格约 100px → 4 根）。 */
+const WHEEL_STEP_PX = 25;
+/** 选择器列表离顶部多近时去取更早的轮。 */
+const LIST_LOAD_OLDER_THRESHOLD_PX = 48;
+/** 压缩边界横线的颜色：与压缩标记卡同色系，和灰色轮次横条一眼可分。 */
+const COMPACTION_COLOR = "var(--mantine-color-yellow-6)";
 /** 收藏轮的右侧小点直径（px）。 */
 const FAVORITE_DOT_PX = 5;
 
@@ -48,6 +54,9 @@ export type RoundRailLabels = {
 	unfavorite: string;
 	/** 空态：这一轮的用户消息没有文本（纯附件）。 */
 	emptyRound: string;
+	/** 压缩边界（摘要）/ 清空边界的说明。 */
+	compacted: string;
+	cleared: string;
 };
 
 const DEFAULT_LABELS: RoundRailLabels = {
@@ -57,6 +66,8 @@ const DEFAULT_LABELS: RoundRailLabels = {
 	favorite: "Bookmark this round",
 	unfavorite: "Remove bookmark",
 	emptyRound: "(no text)",
+	compacted: "Context compacted",
+	cleared: "Context cleared",
 };
 
 /** 时长：45s / 11m 45s / 1h 5m。缺任一端 → ""（不显示，而不是显示 0）。 */
@@ -149,6 +160,8 @@ export function formatTokenCount(n: number | undefined): string {
 	return `${value < 100 ? value.toFixed(1) : Math.round(value)}M`;
 }
 
+const NO_COMPACTIONS: readonly NarratorRoundCompaction[] = [];
+
 /** 已知轮数下，把「该不该显示导航轨」判出来：至少两轮才值得画。 */
 export function shouldShowRoundRail(roundCount: number): boolean {
 	return roundCount >= 2;
@@ -163,6 +176,9 @@ export function RoundRail({
 	labels: labelsProp,
 	className,
 	tapToOpen = false,
+	compactions = NO_COMPACTIONS,
+	hasMore = false,
+	onLoadOlder,
 }: {
 	rounds: readonly NarratorRound[];
 	/** 当前在看的轮（`resolveActiveRoundIndex` 的结果）；-1 = 还没判出。 */
@@ -175,6 +191,11 @@ export function RoundRail({
 	className?: string;
 	/** 触屏 / 窄屏：点轨道任何位置都弹滚动列表（细横条指头点不准，触摸也没有 hover）。 */
 	tapToOpen?: boolean;
+	/** 压缩边界（seq 升序）：在所在位置的两根横条之间画一道黄线。 */
+	compactions?: readonly NarratorRoundCompaction[];
+	/** 还有更早的轮没取：窗口滚到顶 / 列表滚到顶时调 `onLoadOlder`。 */
+	hasMore?: boolean;
+	onLoadOlder?: () => void;
 }) {
 	const labels = React.useMemo<RoundRailLabels>(
 		() => ({ ...DEFAULT_LABELS, ...labelsProp }),
@@ -194,12 +215,15 @@ export function RoundRail({
 		top: 0,
 	});
 	const [capacity, setCapacity] = React.useState(24);
-	const [railStart, setRailStart] = React.useState(Number.MAX_SAFE_INTEGER);
+	// 窗口起点按 **seq** 锚定而不是下标：往前翻页时旧轮插在数组头部，下标锚会让
+	// 整列跳走，seq 锚原地不动。初值 MAX → 落在最后一页（最新的轮）。
+	const [railStartSeq, setRailStartSeq] = React.useState(Number.MAX_SAFE_INTEGER);
 	const closeTimerRef = React.useRef<number | null>(null);
 	const wheelAccumRef = React.useRef(0);
 	const wasOpenRef = React.useRef(false);
 
 	const hasRounds = rounds.length > 0;
+	const showRail = shouldShowRoundRail(rounds.length);
 
 	// ── 可用高度 → 容量 ──
 	// 观测外层 `[data-round-rail-bounds]`（滚动视口）的高度，而不是观测轨体自身：
@@ -224,7 +248,11 @@ export function RoundRail({
 	}, [hasRounds]);
 
 	// 指针在轨道上 / 列表开着时窗口不动，否则指针底下那根会换成别的轮。
-	const frozen = hoverSeq !== null || open;
+	// 用滚轮手动翻过窗口后也不动，直到当前轮变了（读者滚了正文 / 跳了一轮）
+	// 才重新跟随 —— 否则窗口刚滚上去就被当前轮拽回来。
+	const [wheelFrozenAt, setWheelFrozenAt] = React.useState<number | null>(null);
+	const frozen = hoverSeq !== null || open || wheelFrozenAt === activeIndex;
+	const railStart = roundIndexAtOrAfter(rounds, railStartSeq);
 	const nextStart = railWindowStart(
 		railStart,
 		frozen ? -1 : activeIndex,
@@ -232,9 +260,80 @@ export function RoundRail({
 		capacity,
 		RAIL_EDGE_MARGIN,
 	);
-	if (rounds.length > 0 && nextStart !== railStart) {
-		setRailStart(nextStart);
+	const nextStartSeq = rounds[nextStart]?.seq;
+	if (nextStartSeq !== undefined && nextStartSeq !== railStartSeq) {
+		setRailStartSeq(nextStartSeq);
 	}
+	const maxStart = Math.max(0, rounds.length - capacity);
+
+	const placement = React.useMemo(
+		() => placeRoundCompactions(rounds, compactions),
+		[rounds, compactions],
+	);
+
+	// 窗口顶到了已取范围的最早一轮，而后端还有更早的：往前取一页。
+	// （`onLoadOlder` 自己去重：在途 / 没有更多时是空操作。）
+	const atLoadedTop = rounds.length > 0 && nextStart === 0;
+	React.useEffect(() => {
+		if (atLoadedTop && hasMore) onLoadOlder?.();
+	}, [atLoadedTop, hasMore, onLoadOlder]);
+
+	// ── 滚轮：滚动轨道窗口（长会话里窗口外的轮靠它翻到） ──
+	// 原生非 passive 监听：React 的 onWheel 是 passive，拦不住正文跟着滚。
+	// 窗口和悬停的那一轮一起挪同样的格数 → 指针底下的横条位置不变、卡片换成新的轮；
+	// 窗口到头挪不动时，只挪悬停（旧行为：在卡片上滚轮逐轮翻）。
+	const wheelStateRef = React.useRef({
+		start: 0,
+		maxStart: 0,
+		hoverIndex: -1,
+		open: false,
+		activeIndex: -1,
+	});
+	const hoverIndexForWheel = hoverSeq === null ? -1 : rounds.findIndex((r) => r.seq === hoverSeq);
+	wheelStateRef.current = {
+		start: nextStart,
+		maxStart,
+		hoverIndex: hoverIndexForWheel,
+		open,
+		activeIndex,
+	};
+	const roundsRef = React.useRef(rounds);
+	roundsRef.current = rounds;
+	// biome-ignore lint/correctness/useExhaustiveDependencies: 轨道从「不足两轮」变成可见时容器才挂载，需重挂监听。
+	React.useEffect(() => {
+		const container = containerRef.current;
+		if (!container) return;
+		const onWheel = (event: WheelEvent) => {
+			const state = wheelStateRef.current;
+			// 选择器列表开着时它自己滚（原生 overflow），不劫持。
+			if (state.open) return;
+			// 修饰键滚轮留给浏览器缩放 / 正文的细节层级切换。
+			if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+			const list = roundsRef.current;
+			if (state.maxStart <= 0 && state.hoverIndex < 0) return;
+			event.preventDefault();
+			const delta = event.deltaMode === 1 ? event.deltaY * 33 : event.deltaY;
+			wheelAccumRef.current += delta;
+			const steps = Math.trunc(wheelAccumRef.current / WHEEL_STEP_PX);
+			if (steps === 0) return;
+			wheelAccumRef.current -= steps * WHEEL_STEP_PX;
+			const start = Math.min(state.maxStart, Math.max(0, state.start + steps));
+			const moved = start - state.start;
+			if (moved !== 0) {
+				const seq = list[start]?.seq;
+				if (seq !== undefined) setRailStartSeq(seq);
+				setWheelFrozenAt(state.activeIndex);
+			}
+			if (state.hoverIndex >= 0) {
+				const shift = moved !== 0 ? moved : steps;
+				const next = Math.min(list.length - 1, Math.max(0, state.hoverIndex + shift));
+				const target = list[next];
+				if (target) setHoverSeq(target.seq);
+			}
+		};
+		container.addEventListener("wheel", onWheel, { passive: false });
+		return () => container.removeEventListener("wheel", onWheel);
+	}, [showRail]);
 
 	const cancelHoverClose = React.useCallback(() => {
 		if (closeTimerRef.current !== null) {
@@ -337,7 +436,7 @@ export function RoundRail({
 		setHoverPos((prev) => (prev.left === left && prev.top === top ? prev : { left, top }));
 	}, [shownHover, hoverIndex, open]);
 
-	if (!shouldShowRoundRail(rounds.length)) return null;
+	if (!showRail) return null;
 
 	return (
 		<div ref={containerRef} className={className} style={{ position: "relative" }}>
@@ -399,6 +498,10 @@ export function RoundRail({
 						display: "block",
 						overflow: "hidden",
 						height: railViewportHeight,
+						// 上下各留一个空档：压缩线画在首根之上 / 末根之下时不被裁掉。
+						// 空档正好是一个节距的间隙，露不出窗口外的横条。
+						padding: `${TICK_PITCH_PX - TICK_HEIGHT_PX}px 0`,
+						boxSizing: "content-box",
 						maskImage: railMask,
 						WebkitMaskImage: railMask,
 					}}
@@ -417,6 +520,11 @@ export function RoundRail({
 							const active = index === activeIndex;
 							const pointed = round.seq === hoverSeq;
 							const favorited = favorites.has(round.messageId);
+							const compactBefore = placement.beforeRound.get(round.seq);
+							const compactAfter =
+								index === rounds.length - 1 && placement.afterLast.length > 0
+									? placement.afterLast
+									: undefined;
 							return (
 								<span
 									key={round.seq}
@@ -424,8 +532,16 @@ export function RoundRail({
 										tickRefs.current[index] = element;
 									}}
 									aria-hidden="true"
-									style={{ display: "flex", alignItems: "center", gap: 3, flexShrink: 0 }}
+									style={{
+										position: "relative",
+										display: "flex",
+										alignItems: "center",
+										gap: 3,
+										flexShrink: 0,
+									}}
 								>
+									{compactBefore ? <CompactionLine edge="top" items={compactBefore} /> : null}
+									{compactAfter ? <CompactionLine edge="bottom" items={compactAfter} /> : null}
 									<span
 										style={{
 											height: TICK_HEIGHT_PX,
@@ -463,16 +579,6 @@ export function RoundRail({
 				<div
 					onPointerEnter={cancelHoverClose}
 					onPointerLeave={scheduleHoverClose}
-					onWheel={(event) => {
-						if (hoverIndex < 0) return;
-						wheelAccumRef.current += event.deltaY;
-						const steps = Math.trunc(wheelAccumRef.current / WHEEL_STEP_PX);
-						if (steps === 0) return;
-						wheelAccumRef.current -= steps * WHEEL_STEP_PX;
-						const next = Math.min(rounds.length - 1, Math.max(0, hoverIndex + steps));
-						const target = rounds[next];
-						if (target) setHoverSeq(target.seq);
-					}}
 					style={{
 						position: "absolute",
 						left: hoverPos.left,
@@ -483,6 +589,12 @@ export function RoundRail({
 				>
 					<RoundCard
 						round={shownHover}
+						compactedBefore={compactionLabel(placement.beforeRound.get(shownHover.seq), labels)}
+						compactedAfter={
+							hoverIndex === rounds.length - 1
+								? compactionLabel(placement.afterLast, labels)
+								: undefined
+						}
 						active={hoverIndex === activeIndex}
 						ordinal={hoverIndex + 1}
 						total={rounds.length}
@@ -505,6 +617,11 @@ export function RoundRail({
 						ref={pickerListRef}
 						role="listbox"
 						aria-label={labels.rail}
+						onScroll={(event) => {
+							if (hasMore && event.currentTarget.scrollTop < LIST_LOAD_OLDER_THRESHOLD_PX) {
+								onLoadOlder?.();
+							}
+						}}
 						style={{
 							position: "absolute",
 							left: 6,
@@ -531,6 +648,12 @@ export function RoundRail({
 							<RoundCard
 								key={round.seq}
 								round={round}
+								compactedBefore={compactionLabel(placement.beforeRound.get(round.seq), labels)}
+								compactedAfter={
+									index === rounds.length - 1
+										? compactionLabel(placement.afterLast, labels)
+										: undefined
+								}
 								active={index === activeIndex}
 								ordinal={index + 1}
 								total={rounds.length}
@@ -548,7 +671,7 @@ export function RoundRail({
 }
 
 /** 单个轮次条目：原话（加粗）+ 时长/token + 收藏。避免嵌套 `<button>`，主操作与收藏按钮平级。 */
-export function RoundCard({
+function RoundCardBody({
 	round,
 	active,
 	ordinal,
@@ -732,6 +855,92 @@ export function RoundCard({
 			</span>
 		</div>
 	);
+}
+
+/** 单个轮次条目，前后可带压缩边界说明（与卡片同宽的一行黄字）。 */
+export function RoundCard({
+	compactedBefore,
+	compactedAfter,
+	...props
+}: React.ComponentProps<typeof RoundCardBody> & {
+	/** 这一轮之前有压缩边界：卡片上方一行说明。 */
+	compactedBefore?: string;
+	/** 这一轮之后（最后一轮）有压缩边界：卡片下方一行说明。 */
+	compactedAfter?: string;
+}) {
+	const card = <RoundCardBody {...props} />;
+	if (!compactedBefore && !compactedAfter) return card;
+	return (
+		<div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 1 }}>
+			{compactedBefore ? <CompactionNote text={compactedBefore} /> : null}
+			{card}
+			{compactedAfter ? <CompactionNote text={compactedAfter} /> : null}
+		</div>
+	);
+}
+
+/** 压缩边界在卡片 / 列表里的一行说明：黄色横线 + 文案。 */
+function CompactionNote({ text }: { text: string }) {
+	return (
+		<div
+			data-round-compaction-note=""
+			style={{
+				display: "flex",
+				alignItems: "center",
+				gap: 6,
+				padding: "3px 8px",
+				fontSize: "var(--mantine-font-size-xs)",
+				color: COMPACTION_COLOR,
+				background: "var(--mantine-color-body)",
+				borderRadius: 6,
+			}}
+		>
+			<span
+				aria-hidden="true"
+				style={{ width: 14, height: 2, borderRadius: 999, background: COMPACTION_COLOR }}
+			/>
+			<span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+				{text}
+			</span>
+		</div>
+	);
+}
+
+/** 轨道上两根横条之间的压缩边界：比横条宽一截的黄线，落在空档正中。 */
+function CompactionLine({
+	edge,
+	items,
+}: {
+	edge: "top" | "bottom";
+	items: readonly NarratorRoundCompaction[];
+}) {
+	const gap = TICK_PITCH_PX - TICK_HEIGHT_PX;
+	const offset = -(gap / 2) - 1;
+	return (
+		<span
+			data-round-rail-compaction={items.some((item) => !item.cleared) ? "compact" : "cleared"}
+			style={{
+				position: "absolute",
+				left: -2,
+				width: 18,
+				height: 2,
+				borderRadius: 999,
+				background: COMPACTION_COLOR,
+				opacity: 0.9,
+				pointerEvents: "none",
+				...(edge === "top" ? { top: offset } : { bottom: offset }),
+			}}
+		/>
+	);
+}
+
+/** 一组压缩边界的说明文案：有一条是摘要就算「压缩」，全是清空才说「清空」。 */
+function compactionLabel(
+	items: readonly NarratorRoundCompaction[] | undefined,
+	labels: RoundRailLabels,
+): string | undefined {
+	if (!items || items.length === 0) return undefined;
+	return items.some((item) => !item.cleared) ? labels.compacted : labels.cleared;
 }
 
 /** 摘要卡顶边（相对容器）：中线对准那根横条，再夹进视口。 */

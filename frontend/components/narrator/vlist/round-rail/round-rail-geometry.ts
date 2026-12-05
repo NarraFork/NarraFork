@@ -129,3 +129,43 @@ function clamp(value: number, min: number, max: number): number {
 	if (max < min) return min;
 	return value < min ? min : value > max ? max : value;
 }
+
+/**
+ * 压缩边界落在哪两根横条之间。
+ *
+ * 一条压缩标记的 seq 介于两轮之间：它画在「它之后的第一轮」那根横条的上方空档里；
+ * 比最后一轮还新的（最近刚压缩、还没有新的一轮）画在最后一根下方。
+ * 输入两边都是 seq 升序。
+ */
+export function placeRoundCompactions<C extends { seq: number }>(
+	rounds: readonly { seq: number }[],
+	compactions: readonly C[],
+): { beforeRound: Map<number, C[]>; afterLast: C[] } {
+	const beforeRound = new Map<number, C[]>();
+	const afterLast: C[] = [];
+	let roundIndex = 0;
+	for (const compaction of compactions) {
+		while (roundIndex < rounds.length && rounds[roundIndex]!.seq <= compaction.seq) roundIndex++;
+		const round = rounds[roundIndex];
+		if (!round) {
+			afterLast.push(compaction);
+			continue;
+		}
+		const bucket = beforeRound.get(round.seq);
+		if (bucket) bucket.push(compaction);
+		else beforeRound.set(round.seq, [compaction]);
+	}
+	return { beforeRound, afterLast };
+}
+
+/** 第一个 `seq >= target` 的轮下标（没有则为 `rounds.length`）。轨道窗口按 seq 锚定用。 */
+export function roundIndexAtOrAfter(rounds: readonly { seq: number }[], target: number): number {
+	let lo = 0;
+	let hi = rounds.length;
+	while (lo < hi) {
+		const mid = (lo + hi) >> 1;
+		if (rounds[mid]!.seq < target) lo = mid + 1;
+		else hi = mid;
+	}
+	return lo;
+}

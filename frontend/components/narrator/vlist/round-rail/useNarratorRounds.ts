@@ -14,11 +14,15 @@
  */
 
 import { narratorRoundsApi } from "@frontend/lib/api/narrator-rounds";
-import type { NarratorRound, NarratorRoundsPage } from "@shared/narrator-rounds";
+import type {
+	NarratorRound,
+	NarratorRoundCompaction,
+	NarratorRoundsPage,
+} from "@shared/narrator-rounds";
 import { useQuery } from "@tanstack/react-query";
 import * as React from "react";
 
-/** 一次取多少轮。导航轨不翻很远，百来根足够，按需再取。 */
+/** 一次取多少轮。先取最近一页；轨道滚到顶再用 `loadOlder` 逐页往前取。 */
 const ROUNDS_PAGE_SIZE = 200;
 
 export const narratorRoundsQueryKey = (narratorId: string) =>
@@ -32,6 +36,41 @@ export const narratorRoundsQueryKey = (narratorId: string) =>
  * 「变了」→ 重建 → 再渲染 → 又是新引用，直接撞 React #185（实测踩到过）。
  */
 const EMPTY_ROUNDS: NarratorRound[] = [];
+const EMPTY_COMPACTIONS: NarratorRoundCompaction[] = [];
+
+/** 更早的页（`beforeSeq` 翻出来的），按会话隔离：换会话即作废。 */
+type OlderPages = {
+	narratorId: string;
+	/** 从旧到新；每页内部已是 seq 升序。 */
+	pages: NarratorRoundsPage[];
+	loading: boolean;
+};
+
+/**
+ * 「更早的页 + 最新一页」拼成整条轨道的数据（按 seq 去重、升序）。
+ *
+ * 最新一页由 React Query 管、会被 invalidate 重取；更早的页是本地累积的。
+ * 两者在边界处可能重叠（新一轮挤动了页边界），所以按 seq 去重，最新一页优先。
+ */
+export function combineRoundPages(
+	older: readonly NarratorRoundsPage[],
+	newest: NarratorRoundsPage | undefined,
+): { rounds: NarratorRound[]; compactions: NarratorRoundCompaction[]; hasMore: boolean } {
+	const roundsBySeq = new Map<number, NarratorRound>();
+	const compactionsBySeq = new Map<number, NarratorRoundCompaction>();
+	for (const page of [...older, ...(newest ? [newest] : [])]) {
+		for (const round of page.rounds) roundsBySeq.set(round.seq, round);
+		for (const compaction of page.compactions ?? EMPTY_COMPACTIONS) {
+			compactionsBySeq.set(compaction.seq, compaction);
+		}
+	}
+	const oldestPage = older.length > 0 ? older[0] : newest;
+	return {
+		rounds: [...roundsBySeq.values()].sort((a, b) => a.seq - b.seq),
+		compactions: [...compactionsBySeq.values()].sort((a, b) => a.seq - b.seq),
+		hasMore: oldestPage?.hasMore ?? false,
+	};
+}
 
 export interface UseNarratorRoundsOptions {
 	/** 门控：聊天室 / 公开分享页 / 挂起态（suspended）必须传 false，绝不发无关请求。 */
@@ -70,12 +109,108 @@ export function useNarratorRounds(
 		retry: false,
 	});
 
+	const [olderState, setOlderState] = React.useState<OlderPages>(() => ({
+		narratorId: narratorId ?? "",
+		pages: [],
+		loading: false,
+	}));
+	const older = olderState.narratorId === (narratorId ?? "") ? olderState : undefined;
+	const olderPages = older?.pages;
+
+	const combined = React.useMemo(
+		() => (olderPages && olderPages.length > 0 ? combineRoundPages(olderPages, query.data) : null),
+		[olderPages, query.data],
+	);
+
+	const hasMore = combined ? combined.hasMore : (query.data?.hasMore ?? false);
+	const oldestSeq = combined ? combined.rounds[0]?.seq : query.data?.rounds[0]?.seq;
+	const loadingOlder = older?.loading === true;
+	// 每次变更（加载 / 重取）递增；晚到的旧请求按代号丢弃。
+	const olderGenerationRef = React.useRef(0);
+	const loadOlder = React.useCallback(() => {
+		if (!narratorId || !enabledFlag || !hasMore || loadingOlder) return;
+		if (typeof oldestSeq !== "number") return;
+		const id = narratorId;
+		const generation = ++olderGenerationRef.current;
+		setOlderState((current) => ({
+			narratorId: id,
+			pages: current.narratorId === id ? current.pages : [],
+			loading: true,
+		}));
+		narratorRoundsApi.rounds(id, { beforeSeq: oldestSeq, limit: ROUNDS_PAGE_SIZE }).then(
+			(page) => {
+				if (generation !== olderGenerationRef.current) return;
+				setOlderState((current) =>
+					current.narratorId === id
+						? { narratorId: id, pages: [page, ...current.pages], loading: false }
+						: current,
+				);
+			},
+			() => {
+				if (generation !== olderGenerationRef.current) return;
+				// 取不到就停在已有的轮上；下次滚到顶再试。
+				setOlderState((current) =>
+					current.narratorId === id ? { ...current, loading: false } : current,
+				);
+			},
+		);
+	}, [narratorId, enabledFlag, hasMore, loadingOlder, oldestSeq]);
+
+	// 最新一页重取了（新一轮挤动页边界 / 回滚删了轮）→ 已累积的更早页可能缺一轮或多出
+	// 已删的轮。从新的最新页边界往前重取同样多的轮，整体替换；取好之前先沿用旧页。
+	const newestUpdatedAt = query.dataUpdatedAt;
+	const lastNewestUpdatedAtRef = React.useRef(newestUpdatedAt);
+	React.useEffect(() => {
+		if (lastNewestUpdatedAtRef.current === newestUpdatedAt) return;
+		lastNewestUpdatedAtRef.current = newestUpdatedAt;
+		const pages = olderPages;
+		const newest = query.data;
+		if (!narratorId || !pages || pages.length === 0 || !newest) return;
+		const id = narratorId;
+		const generation = ++olderGenerationRef.current;
+		const boundary = newest.rounds[0]?.seq;
+		if (!newest.hasMore || typeof boundary !== "number") {
+			setOlderState({ narratorId: id, pages: [], loading: false });
+			return;
+		}
+		const wanted = pages.reduce((sum, page) => sum + page.rounds.length, 0);
+		setOlderState((current) =>
+			current.narratorId === id ? { ...current, loading: true } : current,
+		);
+		void (async () => {
+			const refreshed: NarratorRoundsPage[] = [];
+			let beforeSeq = boundary;
+			let fetched = 0;
+			try {
+				while (fetched < wanted) {
+					const page = await narratorRoundsApi.rounds(id, { beforeSeq, limit: ROUNDS_PAGE_SIZE });
+					if (generation !== olderGenerationRef.current) return;
+					refreshed.unshift(page);
+					fetched += page.rounds.length;
+					const first = page.rounds[0]?.seq;
+					if (!page.hasMore || typeof first !== "number") break;
+					beforeSeq = first;
+				}
+			} catch {
+				if (generation !== olderGenerationRef.current) return;
+				// 重取失败：丢掉可能过期的旧页，滚到顶时再按需取。
+				setOlderState({ narratorId: id, pages: [], loading: false });
+				return;
+			}
+			if (generation !== olderGenerationRef.current) return;
+			setOlderState({ narratorId: id, pages: refreshed, loading: false });
+		})();
+	}, [newestUpdatedAt, narratorId, olderPages, query.data]);
+
 	return {
-		// 引用稳定的空值：见 EMPTY_ROUNDS 的说明。
-		rounds: query.data?.rounds ?? EMPTY_ROUNDS,
-		// `hasMore` 故意不外露：轨道没有向上翻页入口，返回它只会让调用方误以为
-		// 有分页能力。超过 ROUNDS_PAGE_SIZE 的旧轮是已知边界（>200 轮的会话，
-		// 轨道只覆盖最近 200 轮）。
+		// 引用稳定的空值：见 EMPTY_ROUNDS 的说明。只有最新一页时直接透传查询结果。
+		rounds: combined ? combined.rounds : (query.data?.rounds ?? EMPTY_ROUNDS),
+		/** 已取到范围内的压缩边界（seq 升序）。 */
+		compactions: combined ? combined.compactions : (query.data?.compactions ?? EMPTY_COMPACTIONS),
+		/** 还有更早的轮没取（轨道滚到顶时调 `loadOlder`）。 */
+		hasMore,
+		loadOlder,
+		loadingOlder,
 		refetch: query.refetch,
 		isLoading: query.isLoading,
 	};

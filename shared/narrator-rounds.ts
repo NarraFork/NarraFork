@@ -60,9 +60,29 @@ export type NarratorRound = {
 	tokens?: number;
 };
 
+/**
+ * 压缩边界：一条 `is_compact=1` 的标记行。它之前的历史已被摘要（或清空），
+ * 模型从这里重新开始看。导航轨在它所在的位置画一道横线。
+ */
+export type NarratorRoundCompaction = {
+	/** 压缩标记行在 `narrator_message_refs` 里的序号（与 {@link NarratorRound.seq} 同一坐标系）。 */
+	seq: number;
+	messageId: string;
+	/** `true` = 清空上下文（没有摘要）；`false` = 压缩成摘要。 */
+	cleared: boolean;
+};
+
+/** 单页最多返回多少条压缩边界（SQL 侧 LIMIT，防异常会话刷爆响应）。 */
+export const ROUND_COMPACTIONS_MAX_PER_PAGE = 500;
+
 /** `GET /api/narrators/:id/rounds` 的响应。 */
 export type NarratorRoundsPage = {
 	rounds: NarratorRound[];
+	/**
+	 * 本页轮次范围内的压缩边界（按 seq 升序）。范围：本页第一轮起（没有更早的轮时
+	 * 从会话开头起），到下一页第一轮之前（最新一页不设上界）。老服务端不返回 → 视为空。
+	 */
+	compactions?: NarratorRoundCompaction[];
 	/** 还有更早的轮可以取（用最后一轮的 `seq` 作 `beforeSeq`）。 */
 	hasMore: boolean;
 };
