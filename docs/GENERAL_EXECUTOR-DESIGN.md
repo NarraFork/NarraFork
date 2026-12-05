@@ -229,7 +229,7 @@ NarraFork 侧对应展示：缺口在终端里显示为一行提示（"有 N 字
 2. ✅ macOS（launchd）：plist 没变且任务在运行（`launchctl list` 报出 PID）时同样发 `SIGUSR2`；没有 /proc，改用 lsof 列出进程的 txt 文件 inode，含已安装文件的 inode 即换成功，否则照旧卸载再加载。
 3. Windows：旧版本跑完存量会话后退出。
    - 3a ✅ 执行器侧 `executor.drain`（特性 `executor.drain.v1`）：停止接新会话（新 ID 的 `session.open` 失败，已持有的 ID 照旧），继续服务已持有的会话，回复持有的会话 ID；全部释放或退出后过期就自行退出。
-   - 3b NarraFork 侧：Windows 本地执行器程序过期时让旧执行器排空，新程序的执行器（独立的状态目录与监听文件）并行接手新工作，旧会话的请求按会话 ID 路由回旧执行器。
+   - 3b ✅ NarraFork 侧：Windows 本地执行器程序过期时先在另一个槽位（独立的监听文件、状态目录与日志）拉起新程序，再让旧执行器排空；新工作交给新执行器，旧会话的请求按会话 ID 路由回旧执行器（保留端点 `local-executor-predecessor`，会话行不变），旧执行器退出后忘掉它。`process.json` 记着槽位与前任，NarraFork 重启后照样路由；同时最多两代。
    - 3c 远端 Windows 安装脚本。
 
 ## 10. 测试

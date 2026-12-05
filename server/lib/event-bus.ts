@@ -312,6 +312,12 @@ export type NarraForkEvent =
 	 */
 	| { type: "trait-layer:changed"; layer: "user" | "project"; ownerId: string }
 	| { type: "device:status"; deviceId: string; status: "online" | "offline" }
+	/**
+	 * Calls about some of this endpoint's sessions now go elsewhere, or no longer
+	 * do (the local executor's draining predecessor, Windows upgrades): whoever
+	 * waits for such a session to be reachable should look again.
+	 */
+	| { type: "device:session_routes"; deviceId: string }
 	| { type: "device:token-rotated"; deviceId: string }
 	| { type: "device:revoked"; deviceId: string }
 	// File transfer lifecycle. NOTE: these three events are emitted but have never

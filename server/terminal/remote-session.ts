@@ -42,6 +42,8 @@ const DEFAULT_MAX_QUEUED_WRITE_BYTES = 1024 * 1024;
 export const LOST_REASON =
 	"its executor restarted while it was running; the output above is all that was recorded";
 const DEFAULT_OPEN_TIMEOUT_MS = 15_000;
+/** Pause before retrying a call whose connection was lost while it still counts as online. */
+const CONNECTION_RETRY_MS = 250;
 
 type SendRpc = (
 	deviceId: string,
@@ -215,8 +217,14 @@ export function spawnRemoteSession(
 		deps.sendRpc ??
 		((deviceId, method, params, options) =>
 			deviceConnections.sendRpc(deviceId, method, params, options));
+	// The connection this session's calls go to: the endpoint's own, or (a local
+	// session the draining predecessor holds) the predecessor's. Waiting on the
+	// endpoint's status instead would retry at once while that one is down.
+	const servingEndpoint = (endpoint: string) =>
+		deviceConnections.sessionEndpointOf?.(endpoint, sessionId) ?? endpoint;
 	const isDeviceOnline =
-		deps.isDeviceOnline ?? ((deviceId: string) => deviceConnections.isDeviceOnline(deviceId));
+		deps.isDeviceOnline ??
+		((deviceId: string) => deviceConnections.isDeviceOnline(servingEndpoint(deviceId)));
 	const maxQueuedWriteBytes = deps.maxQueuedWriteBytes ?? DEFAULT_MAX_QUEUED_WRITE_BYTES;
 	const openTimeoutMs = deps.openTimeoutMs ?? DEFAULT_OPEN_TIMEOUT_MS;
 	const rpcOpts = { requiredFeatures: [SESSION_DURABLE_FEATURE] };
@@ -247,17 +255,22 @@ export function spawnRemoteSession(
 	});
 
 	const onStatus = (event: { deviceId: string; status: string }) => {
-		if (event.deviceId !== deviceId) return;
+		if (event.deviceId !== deviceId && event.deviceId !== servingEndpoint(deviceId)) return;
 		if (event.status === "online") wakeWaiters();
+	};
+	const onRoutes = (event: { deviceId: string }) => {
+		if (event.deviceId === deviceId && isDeviceOnline(deviceId)) wakeWaiters();
 	};
 	const onRevoked = (event: { deviceId: string }) => {
 		if (event.deviceId === deviceId) finish(null, "the device was revoked");
 	};
 	eventBus.on("device:status", onStatus);
+	eventBus.on("device:session_routes", onRoutes);
 	eventBus.on("device:revoked", onRevoked);
 
 	const stopListening = () => {
 		eventBus.off("device:status", onStatus);
+		eventBus.off("device:session_routes", onRoutes);
 		eventBus.off("device:revoked", onRevoked);
 		wakeWaiters();
 	};
@@ -389,7 +402,7 @@ export function spawnRemoteSession(
 				if (stopped) return;
 				if (isConnectionLoss(error)) {
 					// The shell keeps running on the device; resume once it reconnects.
-					if (isDeviceOnline(deviceId)) await new Promise((r) => setTimeout(r, 250));
+					await yieldBeforeRetry();
 					continue;
 				}
 				// Unknown session (executor restarted), unsupported executor, bad sequence.
@@ -424,7 +437,10 @@ export function spawnRemoteSession(
 						rpcOpts,
 					);
 				} catch (error) {
-					if (isConnectionLoss(error)) continue;
+					if (isConnectionLoss(error)) {
+						await yieldBeforeRetry();
+						continue;
+					}
 					logger.warn("Remote terminal input dropped", {
 						deviceId,
 						sessionId,
@@ -452,8 +468,18 @@ export function spawnRemoteSession(
 					pendingResize = undefined;
 					return;
 				}
+				await yieldBeforeRetry();
 			}
 		}
+	}
+
+	/**
+	 * After a lost connection: if it already counts as back (or never counted as
+	 * gone, e.g. it dropped between the check and the send), pause before trying
+	 * again rather than retrying in a loop that never yields.
+	 */
+	async function yieldBeforeRetry() {
+		if (!stopped && isDeviceOnline(deviceId)) await Bun.sleep(CONNECTION_RETRY_MS);
 	}
 
 	/** Resolves true once the device is online, false after `ms` or when stopped. */

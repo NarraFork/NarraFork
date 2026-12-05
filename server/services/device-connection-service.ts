@@ -41,6 +41,7 @@ import { hotSafe } from "../lib/hot-safe";
 import {
 	isLocalExecutorEndpoint,
 	LOCAL_EXECUTOR_ENDPOINT_ID,
+	LOCAL_EXECUTOR_PREDECESSOR_ENDPOINT_ID,
 } from "../lib/local-executor/endpoint";
 import { logger } from "../lib/logger";
 import { settings } from "../lib/settings";
@@ -354,15 +355,53 @@ function rpcDiagnostics(conn: DeviceConnection): DeviceRpcDiagnostics {
 	};
 }
 /**
+ * Sessions the previous local executor still holds (Windows, during an upgrade;
+ * see `server/lib/local-executor/supervisor.ts`). Kept across hot reloads, like
+ * the connections.
+ */
+const localPredecessorSessions = hotSafe("narrafork:localExecutorPredecessorSessions", () => ({
+	ids: new Set<string>(),
+}));
+
+/** Route calls for these local sessions to the previous executor; empty: none. */
+export function setLocalExecutorPredecessorSessions(sessionIds: Iterable<string>): void {
+	localPredecessorSessions.ids = new Set(sessionIds);
+	eventBus.emit({ type: "device:session_routes", deviceId: LOCAL_EXECUTOR_ENDPOINT_ID });
+}
+
+/**
+ * The connection that serves a session of `endpointId`: the endpoint itself,
+ * or for a local session the draining predecessor still holds, the predecessor.
+ * Whether the session is reachable is whether this one is online.
+ */
+export function sessionEndpointOf(endpointId: string, sessionId: string): string {
+	return routeLocalExecutorCall(endpointId, { sessionId });
+}
+
+/**
+ * Where a call to the local executor goes: a call about a session the previous
+ * executor holds goes to it, even while it is offline (the session is not in
+ * the current executor, which would report it unknown and so lost).
+ */
+function routeLocalExecutorCall(endpointId: string, params: Record<string, unknown>): string {
+	if (endpointId !== LOCAL_EXECUTOR_ENDPOINT_ID) return endpointId;
+	const { sessionId } = params;
+	return typeof sessionId === "string" && localPredecessorSessions.ids.has(sessionId)
+		? LOCAL_EXECUTOR_PREDECESSOR_ENDPOINT_ID
+		: endpointId;
+}
+
+/**
  * Send an RPC to a device and await its terminal result. Rejects on timeout,
  * disconnect, or an abort signal (which also sends a cancel frame).
  */
 export function sendRpc(
-	deviceId: string,
+	endpointId: string,
 	method: RpcMethod,
 	params: Record<string, unknown>,
 	opts: SendRpcOptions = {},
 ): Promise<unknown> {
+	const deviceId = routeLocalExecutorCall(endpointId, params);
 	const conn = connections.get(deviceId);
 	if (!conn) return Promise.reject(new DeviceOfflineError(deviceId));
 	if (conn.transport.isOpen?.() === false) {
@@ -654,16 +693,20 @@ function publishConnection(id: string, transport: DeviceTransport, hello: Device
  * the supervisor's credential. It has no device row: nothing is written to the
  * database, and only the status event announces it.
  */
-function registerLocalConnection(transport: DeviceTransport, hello: DeviceHelloFrame): boolean {
+function registerLocalConnection(
+	endpointId: string,
+	transport: DeviceTransport,
+	hello: DeviceHelloFrame,
+): boolean {
 	if (hello.protocolVersion !== DEVICE_PROTOCOL_VERSION) {
 		sendHelloAck(transport, false, `Unsupported protocol version ${hello.protocolVersion}`);
 		transport.close(1002, "protocol version mismatch");
 		return false;
 	}
-	publishConnection(LOCAL_EXECUTOR_ENDPOINT_ID, transport, hello);
-	sendHelloAck(transport, true, undefined, LOCAL_EXECUTOR_ENDPOINT_ID);
-	eventBus.emit({ type: "device:status", deviceId: LOCAL_EXECUTOR_ENDPOINT_ID, status: "online" });
-	logger.info("Local executor connected", { agentVersion: hello.agentVersion });
+	publishConnection(endpointId, transport, hello);
+	sendHelloAck(transport, true, undefined, endpointId);
+	eventBus.emit({ type: "device:status", deviceId: endpointId, status: "online" });
+	logger.info("Local executor connected", { endpointId, agentVersion: hello.agentVersion });
 	return true;
 }
 
@@ -675,7 +718,7 @@ function teardownConnection(deviceId: string, transport: DeviceTransport): void 
 		connections.delete(deviceId);
 		if (isLocalExecutorEndpoint(deviceId)) {
 			eventBus.emit({ type: "device:status", deviceId, status: "offline" });
-			logger.info("Local executor disconnected");
+			logger.info("Local executor disconnected", { endpointId: deviceId });
 		} else {
 			void markOffline(deviceId);
 			logger.info("Device disconnected", { deviceId });
@@ -987,24 +1030,32 @@ export function startDirectDial(deviceId: string, url: string): void {
 
 /**
  * Begin (or restart) the connection loop to the local executor's Unix socket
- * (`ws+unix://<socket>:/ws/device`). It reconnects with backoff like a direct
- * device until {@link stopLocalExecutorDial}.
+ * (`ws+unix://<socket>:/ws/device`), or its loopback address on Windows. It
+ * reconnects with backoff like a direct device until {@link stopLocalExecutorDial}.
+ * `endpointId` is the local executor's, or (Windows, during an upgrade) the
+ * previous executor's.
  */
-export function startLocalExecutorDial(url: string, credential: LocalExecutorCredential): void {
-	beginDirectDial(LOCAL_EXECUTOR_ENDPOINT_ID, url, credential);
+export function startLocalExecutorDial(
+	url: string,
+	credential: LocalExecutorCredential,
+	endpointId = LOCAL_EXECUTOR_ENDPOINT_ID,
+): void {
+	if (!isLocalExecutorEndpoint(endpointId)) throw new Error(`Not a local executor: ${endpointId}`);
+	beginDirectDial(endpointId, url, credential);
 }
 
-export function stopLocalExecutorDial(): void {
-	stopDirectDial(LOCAL_EXECUTOR_ENDPOINT_ID);
+export function stopLocalExecutorDial(endpointId = LOCAL_EXECUTOR_ENDPOINT_ID): void {
+	if (!isLocalExecutorEndpoint(endpointId)) throw new Error(`Not a local executor: ${endpointId}`);
+	stopDirectDial(endpointId);
 }
 
 /** Connection-loop state of the local executor, for its supervisor. */
-export function getLocalExecutorDialState(): {
+export function getLocalExecutorDialState(endpointId = LOCAL_EXECUTOR_ENDPOINT_ID): {
 	dialing: boolean;
 	lastError: string | null;
 	lastEventAt: number;
 } {
-	const state = directDials.get(LOCAL_EXECUTOR_ENDPOINT_ID);
+	const state = directDials.get(endpointId);
 	return {
 		dialing: !!state && !state.stopped,
 		lastError: state?.lastError ?? null,
@@ -1510,7 +1561,7 @@ async function handleDirectMessage(
 					haltUnauthorizedDirectDial(state, reason, false);
 				})
 			: state.local
-				? registerLocalConnection(transport, hello)
+				? registerLocalConnection(state.deviceId, transport, hello)
 				: null;
 		if (registered) {
 			if (state.handshakeTimer) clearTimeout(state.handshakeTimer);
