@@ -309,10 +309,18 @@ func run(ctx context.Context, ready func()) error {
 			if err != nil {
 				return fmt.Errorf("state directory: %w", err)
 			}
+			// Started into a slot already asked to drain (revived to serve its
+			// recorded sessions): the very first hello says so, or NarraFork
+			// would take this executor for the device's current one.
+			marker := drainMarker(registration, cfg.Slot)
+			if readDrainMarker(marker) != "" {
+				draining.Store(true)
+				client.Drain()
+			}
 			// Called again while draining for the sessions still held: the
 			// rest happens once.
 			var startDrain sync.Once
-			go watchDrainMarker(ctx, drainMarker(registration, cfg.Slot), func() []string {
+			go watchDrainMarker(ctx, marker, func() []string {
 				draining.Store(true)
 				var held []string
 				if drainSessions != nil {

@@ -32,7 +32,9 @@ export async function recordExecutorCleanup(deviceId: string, sessionId: string)
 }
 
 async function runExecutorCleanup(deviceId: string, sessionId: string): Promise<boolean> {
-	if (!deviceConnections.isDeviceOnline(deviceId)) return false;
+	// The connection that serves it: the previous executor's for a session it holds.
+	if (!deviceConnections.isDeviceOnline(deviceConnections.sessionEndpointOf(deviceId, sessionId)))
+		return false;
 	try {
 		await deviceConnections.sendRpc(
 			deviceId,
@@ -126,6 +128,15 @@ function scheduleExecutorCleanupRetry(deviceId: string, attempt = 0): void {
 }
 
 if (hotOnce("narrafork:executor-session-cleanup")) {
+	// A remote device's previous executor connected (it serves the sessions it
+	// holds) or went away (the device answers for them again).
+	eventBus.on("device:session_routes", (event) => {
+		if (
+			event.deviceId !== LOCAL_EXECUTOR_ENDPOINT_ID &&
+			deviceConnections.isDeviceOnline(event.deviceId)
+		)
+			reconcileWithRetry(event.deviceId);
+	});
 	eventBus.on("device:status", (event) => {
 		// Stops for local sessions are recorded under the local endpoint, also those
 		// the draining predecessor holds (their calls are routed to it).

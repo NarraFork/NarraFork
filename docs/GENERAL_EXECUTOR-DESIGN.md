@@ -232,7 +232,7 @@ NarraFork 侧对应展示：缺口在终端里显示为一行提示（"有 N 字
    - 3b ✅ NarraFork 侧：Windows 本地执行器程序过期时先在另一个槽位（独立的监听文件、状态目录与日志）拉起新程序，再让旧执行器排空；新工作交给新执行器，旧会话的请求按会话 ID 路由回旧执行器（保留端点 `local-executor-predecessor`，会话行不变），旧执行器退出后忘掉它。`process.json` 记着槽位与前任，NarraFork 重启后照样路由；同时最多两代。
    - 3c 远端 Windows 设备：服务/计划任务改跑 `narrafork-executor supervise`，由它在两个槽位里运行执行器。
      - 3c-1 ✅ 执行器侧：`supervise`（升级请求文件 → 让当前执行器排空、确认后在另一槽启动新程序；排空的执行器提前停了而槽里还有记录就重新拉起服务它们；状态记在 `supervisor.json`）；受管执行器按排空标记排空、之后 hello 带 `draining: true`；新执行器对前任持有的会话回 "session held by the previous executor"；重连前重读密钥文件。
-     - 3c-2 NarraFork 侧：带 `draining` 的连接作为该设备的前任连接，不替换当前连接；收到 "held by the previous executor" 的会话调用转给前任。
+     - 3c-2 ✅ NarraFork 侧：带 `draining` 的连接作为该设备的前任连接（`<设备 ID>~draining`），不替换当前连接；连上即按它的 `session.list` 记下路由，收到 "held by the previous executor" 的会话调用转给前任；前任断开即忘掉路由。执行器侧补上：被重新拉起的前任第一次 hello 就声明排空。
      - 3c-3 安装脚本：注册 `supervise`；已是 supervise 的反连安装升级时把运行中的程序改名让开、放入新程序、写升级请求并等 `supervisor.json` 确认，否则照旧重启。
 
 ## 10. 测试
