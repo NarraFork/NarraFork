@@ -127,7 +127,13 @@ export interface PublicShareClient {
 	session(signal: AbortSignal): Promise<PublicSharedSession>;
 	pretextDocument(
 		signal: AbortSignal,
-		opts: { afterSeq?: number; beforeSeq?: number; limit?: number; messageVersion?: number },
+		opts: {
+			afterSeq?: number;
+			beforeSeq?: number;
+			aroundSeq?: number;
+			limit?: number;
+			messageVersion?: number;
+		},
 	): Promise<PretextDocumentPageResult>;
 	messageLocation(
 		messageId: string,
@@ -250,6 +256,8 @@ export function createPublicShareClient(shareId: string, credential: string): Pu
 				query.set("afterSeq", String(opts.afterSeq));
 			if (opts.beforeSeq !== undefined && Number.isSafeInteger(opts.beforeSeq))
 				query.set("beforeSeq", String(opts.beforeSeq));
+			if (opts.aroundSeq !== undefined && Number.isSafeInteger(opts.aroundSeq))
+				query.set("aroundSeq", String(opts.aroundSeq));
 			if (opts.limit !== undefined && Number.isSafeInteger(opts.limit))
 				query.set("limit", String(opts.limit));
 			if (opts.messageVersion !== undefined && Number.isSafeInteger(opts.messageVersion))

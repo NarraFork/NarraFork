@@ -1192,6 +1192,52 @@ describe("pretext exact document transport", () => {
 			narratorMessageQueries.getMessageVersion = original;
 		}
 	});
+
+	test("aroundSeq returns a bounded target-centered window at start, middle, and tail", async () => {
+		await seedNarrator();
+		for (let seq = 0; seq < 60; seq++) {
+			await seedMessage({
+				id: `m-${seq}`,
+				narratorId: "n1",
+				seq,
+				role: seq % 2 === 0 ? "user" : "assistant",
+				contentText: `message ${seq}`,
+			});
+		}
+
+		// Jump near the very beginning: no older rows, newer rows exist.
+		const startPage = await narratorMessageQueries.getPretextDocumentPage("n1", {
+			aroundSeq: 2,
+			limit: 20,
+		});
+		expect(startPage.minSeq).toBe(0);
+		expect(startPage.hasPrev).toBe(false);
+		expect(startPage.hasNext).toBe(true);
+		expect(startPage.messages.map((m) => m.id)).toContain("m-2");
+		expect(startPage.messages.length).toBeLessThanOrEqual(20);
+
+		// Jump into the middle: both older context and newer rows exist.
+		const midPage = await narratorMessageQueries.getPretextDocumentPage("n1", {
+			aroundSeq: 30,
+			limit: 20,
+		});
+		expect(midPage.hasPrev).toBe(true);
+		expect(midPage.hasNext).toBe(true);
+		expect(midPage.minSeq).toBe(25);
+		expect(midPage.maxSeq).toBe(44);
+		expect(midPage.messages.map((m) => m.id)).toContain("m-30");
+		expect(midPage.messages.length).toBe(20);
+
+		// Jump near the tail: older rows exist, re-attaches cleanly to tail (hasNext = false).
+		const tailPage = await narratorMessageQueries.getPretextDocumentPage("n1", {
+			aroundSeq: 55,
+			limit: 20,
+		});
+		expect(tailPage.hasPrev).toBe(true);
+		expect(tailPage.hasNext).toBe(false);
+		expect(tailPage.maxSeq).toBe(59);
+		expect(tailPage.messages.map((m) => m.id)).toContain("m-55");
+	});
 });
 
 describe("latest assistant text across compact boundary", () => {

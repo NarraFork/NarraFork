@@ -1002,6 +1002,7 @@
 	"draftAttachmentsRestoreFailedTitle": "部分附件未能恢复",
 	"draftAttachmentsRestoreFailed": "有 {{count}} 个待发附件已丢失，需要重新添加。",
 	"loadOlderMessages": "加载更早的消息",
+	"loadNewerMessages": "加载更新的消息",
 	"loadOlderCalls": "加载更早的工具调用",
 	"jumpTargetUnavailable": "该消息已不在此会话的历史记录中。",
 	"jumpTargetTooFar": "该消息距离当前位置过远，无法直接跳转。请向上滚动加载更多历史后重试。",

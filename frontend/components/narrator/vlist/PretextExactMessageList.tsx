@@ -2632,24 +2632,58 @@ export const PretextExactMessageList = memo(
 				userPrefs?.autoLoadOlderMessages,
 				userPrefsLoading,
 			);
-			const { hasPrev, loadingOlder, loadOlder, loadOlderAsync, oldestLoadedSeq, getLastTrimAt } =
-				pretextDocument;
+			const {
+				hasPrev,
+				hasNext,
+				loadingOlder,
+				loadingNewer,
+				loadOlder,
+				loadOlderAsync,
+				loadNewer,
+				loadNewerAsync,
+				loadAroundAsync,
+				loadTailAsync,
+				oldestLoadedSeq,
+				getLastTrimAt,
+			} = pretextDocument;
 			const loadOlderManually = useCallback(() => {
 				loadedTopNarratorRef.current = null;
 				loadOlder();
 			}, [loadOlder]);
+			const loadNewerManually = useCallback(() => {
+				loadNewer();
+			}, [loadNewer]);
 			const hasPrevRef = useRef(hasPrev);
 			hasPrevRef.current = hasPrev;
+			const hasNextRef = useRef(hasNext);
+			hasNextRef.current = hasNext;
+			useEffect(() => {
+				if (!hasNext) return;
+				pinnedToBottomRef.current = false;
+				visibleViewportRef.current.setPinned(false);
+				setPinnedToBottom(false);
+				onAtBottomChange?.(false);
+			}, [hasNext, onAtBottomChange]);
 			const loadingOlderRef = useRef(loadingOlder);
 			loadingOlderRef.current = loadingOlder;
+			const loadingNewerRef = useRef(loadingNewer);
+			loadingNewerRef.current = loadingNewer;
 			const autoLoadEnabledRef = useRef(autoLoadEnabled);
 			autoLoadEnabledRef.current = autoLoadEnabled;
 			const loadOlderRef = useRef(loadOlder);
 			loadOlderRef.current = loadOlder;
-			// Read through refs by the jump loop, which pages upward across awaits and must
+			const loadNewerRef = useRef(loadNewer);
+			loadNewerRef.current = loadNewer;
+			// Read through refs by the jump loop, which pages across awaits and must
 			// see the CURRENT window (not the values captured when the jump started).
 			const loadOlderAsyncRef = useRef(loadOlderAsync);
 			loadOlderAsyncRef.current = loadOlderAsync;
+			const loadNewerAsyncRef = useRef(loadNewerAsync);
+			loadNewerAsyncRef.current = loadNewerAsync;
+			const loadAroundAsyncRef = useRef(loadAroundAsync);
+			loadAroundAsyncRef.current = loadAroundAsync;
+			const loadTailAsyncRef = useRef(loadTailAsync);
+			loadTailAsyncRef.current = loadTailAsync;
 			const oldestLoadedSeqRef = useRef(oldestLoadedSeq);
 			oldestLoadedSeqRef.current = oldestLoadedSeq;
 			// A near-top scroll only auto-loads after recent upward reader movement.
@@ -4752,6 +4786,16 @@ export const PretextExactMessageList = memo(
 				if (decision.shouldLoad) loadOlderRef.current();
 			}, []);
 
+			const maybeAutoLoadNewer = useCallback(
+				(distanceFromBottom: number, scrolledDown: boolean) => {
+					if (suspendedRef.current) return;
+					if (!autoLoadEnabledRef.current || !hasNextRef.current || loadingNewerRef.current) return;
+					if (!scrolledDown) return;
+					if (distanceFromBottom <= OLDER_LOAD_TRIGGER_PX) loadNewerRef.current();
+				},
+				[],
+			);
+
 			// Process a scroll frame: update the live scrollTop ref, keep bottom/pinned
 			// state in sync, and ONLY advance scrollTop state (→ re-render) when the
 			// mounted window changes. rAF-coalesced so multiple scroll events per frame
@@ -4775,7 +4819,11 @@ export const PretextExactMessageList = memo(
 				scrollViewportHeightRef.current = liveViewportHeight;
 				scrollTopRef.current = nextTop;
 
-				const atBottom = getDistanceFromBottom(node) <= BOTTOM_DISTANCE_EPSILON;
+				const distanceFromBottom = getDistanceFromBottom(node);
+				// A detached historical slice (`hasNext`) is never at the live bottom of the
+				// conversation, so reaching its bottom edge must not re-pin or hide the
+				// scroll-to-bottom button.
+				const atBottom = !hasNextRef.current && distanceFromBottom <= BOTTOM_DISTANCE_EPSILON;
 				// The bottom moved away from a pinned reader who never scrolled — a row grew
 				// beneath them (the classic case: a pending permission form settling its
 				// height after paint). Keeping the pin here is what stops that growth from
@@ -4862,6 +4910,7 @@ export const PretextExactMessageList = memo(
 				if (effectiveAtBottom) onUnreadCountChange?.(0);
 				onAtBottomChange?.(effectiveAtBottom);
 				maybeAutoLoadOlder(nextTop, effectiveAtBottom);
+				maybeAutoLoadNewer(distanceFromBottom, !isEcho && nextTop > previousTop);
 
 				// Advance scrollTop state only when it changes the mounted window; this is
 				// the sole re-render trigger for scrolling.
@@ -4908,6 +4957,7 @@ export const PretextExactMessageList = memo(
 				narratorId,
 				tailFooter,
 				maybeAutoLoadOlder,
+				maybeAutoLoadNewer,
 				readViewportView,
 				onAtBottomChange,
 				onUnreadCountChange,
@@ -4950,6 +5000,21 @@ export const PretextExactMessageList = memo(
 						visibleViewportRef.current.resume(node, true, writeScrollTop);
 						writeScrollTop(getScrollBottomTarget(node));
 					};
+					// Returning to bottom from a detached historical window reloads the live
+					// tail directly instead of paging through all intermediate history.
+					if (hasNextRef.current) {
+						jumpTokenRef.current += 1;
+						void loadTailAsyncRef
+							.current()
+							.then((ok) => {
+								if (!ok) return;
+								requestAnimationFrame(land);
+							})
+							.catch(() => {
+								// Reload failure is retained on the document snapshot.
+							});
+						return;
+					}
 					if (instant) land();
 					else requestAnimationFrame(land);
 				},
@@ -5224,12 +5289,16 @@ export const PretextExactMessageList = memo(
 						? [...localIds, resolved.topLevelMessageId]
 						: localIds;
 
+					let jumpedAround = false;
 					for (let expansions = 0; ; expansions++) {
 						const loaded = pretextDocumentRef.current.readWindow();
 						const decision = resolveJumpWindowDecision({
 							targetSeq: resolved.seq,
 							oldestLoadedSeq: loaded.oldestLoadedSeq,
+							newestLoadedSeq: loaded.newestLoadedSeq,
 							hasPrev: loaded.hasPrev,
+							hasNext: loaded.hasNext,
+							canLoadAround: true,
 							expansions,
 						});
 						if (decision.kind === "in-window") break;
@@ -5247,13 +5316,36 @@ export const PretextExactMessageList = memo(
 							});
 							return false;
 						}
-						// Paging upward while pinned to the bottom would re-snap the canvas to the
-						// tail on every commit (commitPrependLayout's pinned branch), fighting the
-						// jump. A jump is an explicit reading action, so unpin first.
+						// Paging or jumping while pinned to the bottom would re-snap the canvas to
+						// the tail on commit, fighting the jump. A jump is an explicit reading
+						// action, so unpin first.
 						interactionAdmissionRef.current?.markHistoryIntent();
 						pinnedToBottomRef.current = false;
 						visibleViewportRef.current.setPinned(false);
 						setPinnedToBottom(false);
+						if (decision.kind === "jump-around") {
+							if (jumpedAround) {
+								notifications.show({ color: "yellow", message: t("jumpTargetUnavailable") });
+								return false;
+							}
+							jumpedAround = true;
+							const ok = await loadAroundAsyncRef.current(resolved.seq).catch(() => false);
+							if (cancelled()) return false;
+							if (!ok) {
+								notifications.show({ color: "yellow", message: t("jumpTargetUnavailable") });
+								return false;
+							}
+							continue;
+						}
+						if (decision.kind === "expand-newer") {
+							const added = await loadNewerAsyncRef.current().catch(() => 0);
+							if (cancelled()) return false;
+							if (added <= 0 && pretextDocumentRef.current.readWindow().hasNext) {
+								notifications.show({ color: "yellow", message: t("jumpTargetUnavailable") });
+								return false;
+							}
+							continue;
+						}
 						const added = await loadOlderAsyncRef.current().catch(() => 0);
 						if (cancelled()) return false;
 						// A page that prepended nothing while still claiming `hasPrev` would spin
@@ -6145,7 +6237,32 @@ export const PretextExactMessageList = memo(
 								{!pretextDocument.error ? <NarratorMessageListSkeleton /> : null}
 							</div>
 						)}
-						{tailFooter ? (
+						{hasNext ? (
+							<div
+								data-pretext-exact-newer-footer
+								style={{
+									width: displayContentWidth,
+									margin: "0 auto",
+									paddingBottom: PAGE_PADDING,
+									height: OLDER_HEADER_HEIGHT + PAGE_PADDING,
+									display: "flex",
+									alignItems: "center",
+									justifyContent: "center",
+								}}
+							>
+								{loadingNewer ? (
+									<Loader size="xs" />
+								) : !autoLoadEnabled ? (
+									<ManualOlderHistoryLoad
+										autoLoadEnabled={false}
+										hasOlder={hasNext}
+										loading={loadingNewer}
+										label={t("loadNewerMessages")}
+										onLoad={loadNewerManually}
+									/>
+								) : null}
+							</div>
+						) : tailFooter ? (
 							<div
 								ref={footerNodeRef}
 								style={{

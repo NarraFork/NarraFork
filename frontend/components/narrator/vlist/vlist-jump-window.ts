@@ -28,36 +28,78 @@
  */
 export const JUMP_MAX_OLDER_PAGES = 60;
 
+/**
+ * Maximum seq distance from the loaded window edge where incremental paging is
+ * preferred over a direct `aroundSeq` window jump. Staying within ~1 page keeps
+ * nearby jumps contiguous with the current window, while distant jumps load a
+ * target-centered slice directly without fetching intermediate or tail pages.
+ */
+export const JUMP_DIRECT_THRESHOLD_SEQ = 100;
+
 export type JumpWindowDecision =
 	/** The target's seq is inside the loaded window; reveal it directly. */
 	| { kind: "in-window" }
 	/** Pull one more older page, then ask again. */
 	| { kind: "expand" }
+	/** Pull one more newer page (when viewing a detached historical window), then ask again. */
+	| { kind: "expand-newer" }
+	/** Replace the window directly with a target-centered slice around `targetSeq`. */
+	| { kind: "jump-around" }
 	/**
-	 * No amount of further paging can reach it: either the document has no older
+	 * No amount of further paging can reach it: either the document has no older/newer
 	 * history left, or this jump has spent its page budget.
 	 */
-	| { kind: "unreachable"; reason: "no-older-history" | "budget-exhausted" };
+	| {
+			kind: "unreachable";
+			reason: "no-older-history" | "no-newer-history" | "budget-exhausted";
+	  };
 
 export interface JumpWindowInput {
 	/** Top-level ref seq of the message being jumped to. */
 	targetSeq: number;
 	/** Smallest loaded top-level seq, or null when nothing is loaded yet. */
 	oldestLoadedSeq: number | null;
+	/** Largest loaded top-level seq, or null when nothing is loaded yet / tail-attached. */
+	newestLoadedSeq?: number | null;
 	/** Older messages exist above the loaded window. */
 	hasPrev: boolean;
-	/** Older pages already pulled for THIS jump. */
+	/** Newer messages exist below the loaded window (detached historical window). */
+	hasNext?: boolean;
+	/** Whether direct target-centered loading (`aroundSeq`) is available. */
+	canLoadAround?: boolean;
+	/** Seq gap beyond which a direct `jump-around` is chosen over incremental paging. */
+	directJumpThresholdSeq?: number;
+	/** Older/newer pages already pulled for THIS jump. */
 	expansions: number;
 	maxExpansions?: number;
 }
 
 export function resolveJumpWindowDecision(input: JumpWindowInput): JumpWindowDecision {
 	const maxExpansions = input.maxExpansions ?? JUMP_MAX_OLDER_PAGES;
-	// An empty window is not "covered by" anything: only paging can help, and only
-	// while the document says there is something above.
+	const directThreshold = input.directJumpThresholdSeq ?? JUMP_DIRECT_THRESHOLD_SEQ;
+	const canLoadAround = input.canLoadAround === true;
+
+	// Target is newer than the currently loaded detached window.
+	if (input.newestLoadedSeq != null && input.targetSeq > input.newestLoadedSeq) {
+		if (!input.hasNext) return { kind: "unreachable", reason: "no-newer-history" };
+		if (canLoadAround && input.targetSeq - input.newestLoadedSeq > directThreshold) {
+			return { kind: "jump-around" };
+		}
+		if (input.expansions >= maxExpansions)
+			return { kind: "unreachable", reason: "budget-exhausted" };
+		return { kind: "expand-newer" };
+	}
+
+	// An empty window is not "covered by" anything: only paging or a direct load can help.
 	if (input.oldestLoadedSeq != null && input.targetSeq >= input.oldestLoadedSeq)
 		return { kind: "in-window" };
 	if (!input.hasPrev) return { kind: "unreachable", reason: "no-older-history" };
+	if (
+		canLoadAround &&
+		(input.oldestLoadedSeq == null || input.oldestLoadedSeq - input.targetSeq > directThreshold)
+	) {
+		return { kind: "jump-around" };
+	}
 	if (input.expansions >= maxExpansions) return { kind: "unreachable", reason: "budget-exhausted" };
 	return { kind: "expand" };
 }
