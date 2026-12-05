@@ -4506,10 +4506,12 @@ narratorRoutes.get("/:id/pretext-document", async (c) => {
 	const id = c.req.param("id");
 	const afterSeqRaw = c.req.query("afterSeq");
 	const beforeSeqRaw = c.req.query("beforeSeq");
+	const aroundSeqRaw = c.req.query("aroundSeq");
 	const limitRaw = c.req.query("limit");
 	const messageVersionRaw = c.req.query("messageVersion");
 	const afterSeq = afterSeqRaw != null ? Number.parseInt(afterSeqRaw, 10) : undefined;
 	const beforeSeq = beforeSeqRaw != null ? Number.parseInt(beforeSeqRaw, 10) : undefined;
+	const aroundSeq = aroundSeqRaw != null ? Number.parseInt(aroundSeqRaw, 10) : undefined;
 	const requestedLimit = limitRaw != null ? Number.parseInt(limitRaw, 10) : undefined;
 	const expectedMessageVersion =
 		messageVersionRaw != null ? Number.parseInt(messageVersionRaw, 10) : undefined;
@@ -4520,6 +4522,7 @@ narratorRoutes.get("/:id/pretext-document", async (c) => {
 	const result = await narratorService.getPretextDocumentPage(id, {
 		afterSeq: afterSeq != null && !Number.isNaN(afterSeq) ? afterSeq : undefined,
 		beforeSeq: beforeSeq != null && !Number.isNaN(beforeSeq) ? beforeSeq : undefined,
+		aroundSeq: aroundSeq != null && !Number.isNaN(aroundSeq) ? aroundSeq : undefined,
 		limit,
 		signal: c.req.raw.signal,
 		messageVersion:
@@ -4538,7 +4541,8 @@ narratorRoutes.get("/:id/pretext-document", async (c) => {
 		narratorSurfaceReadOptions({ signal: c.req.raw.signal }),
 	);
 	if (!narratorMeta) throw new NotFoundError("Narrator", id);
-	const isInitialTail = beforeSeq === undefined && afterSeq === undefined;
+	const isInitialTail =
+		beforeSeq === undefined && afterSeq === undefined && aroundSeq === undefined;
 	let rounds: Awaited<ReturnType<typeof listNarratorRounds>> | undefined;
 	if (isInitialTail) {
 		try {

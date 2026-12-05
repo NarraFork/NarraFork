@@ -1220,6 +1220,7 @@ export const narratorsApi = {
 		opts?: {
 			afterSeq?: number;
 			beforeSeq?: number;
+			aroundSeq?: number;
 			limit?: number;
 			messageVersion?: number;
 			signal?: AbortSignal;
@@ -1230,6 +1231,7 @@ export const narratorsApi = {
 		const params = new URLSearchParams();
 		if (opts?.afterSeq != null) params.set("afterSeq", String(opts.afterSeq));
 		if (opts?.beforeSeq != null) params.set("beforeSeq", String(opts.beforeSeq));
+		if (opts?.aroundSeq != null) params.set("aroundSeq", String(opts.aroundSeq));
 		if (opts?.limit != null) params.set("limit", String(opts.limit));
 		if (opts?.messageVersion != null) params.set("messageVersion", String(opts.messageVersion));
 		// The page is envelopes + blocks (§8.1), decoded into rows.

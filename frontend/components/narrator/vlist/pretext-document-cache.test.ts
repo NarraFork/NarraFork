@@ -185,4 +185,20 @@ describe("createPretextDocumentCache", () => {
 		cache.write({ narratorId: "n2", input: input([3]) });
 		expect(cache.stats()).toEqual({ entries: 2, messages: 3 });
 	});
+
+	it("refuses to cache a detached historical slice (hasNext: true) or clobber a cached tail", () => {
+		const cache = createPretextDocumentCache();
+		const tail = input([98, 99], { hasPrev: true, hasNext: false, messageVersion: 7 });
+		cache.write({ narratorId: "n1", input: tail });
+		cache.write({
+			narratorId: "n1",
+			input: input([0, 1, 2], { hasPrev: false, hasNext: true, messageVersion: 10 }),
+		});
+		expect(cache.peek("n1")).toBe(tail);
+		cache.write({
+			narratorId: "n2",
+			input: input([0, 1], { hasPrev: false, hasNext: true }),
+		});
+		expect(cache.peek("n2")).toBeNull();
+	});
 });

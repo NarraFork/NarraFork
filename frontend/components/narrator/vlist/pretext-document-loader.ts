@@ -11,6 +11,7 @@ export type PretextDocumentFetchPage = (
 	opts: {
 		afterSeq?: number;
 		beforeSeq?: number;
+		aroundSeq?: number;
 		limit: number;
 		messageVersion?: number;
 		signal?: AbortSignal;
@@ -62,8 +63,12 @@ export interface PretextDocumentInput {
 	messageVersion: number;
 	/** Smallest loaded top-level seq; the `beforeSeq` cursor for the next older page. */
 	oldestLoadedSeq: number | null;
+	/** Largest loaded top-level seq; the `afterSeq` cursor for the next newer page. */
+	newestLoadedSeq?: number | null;
 	/** More (older) top-level messages exist above the loaded window. */
 	hasPrev: boolean;
+	/** More (newer) top-level messages exist below the loaded window (detached historical slice). */
+	hasNext?: boolean;
 	/** Optional initial round index piggybacked on tail load to avoid an extra cold-start HTTP request. */
 	rounds?: NarratorRoundsPage;
 }
@@ -120,6 +125,16 @@ function oldestSeqOf(messages: readonly TreeMessage[]): number | null {
 		if (min == null || seq < min) min = seq;
 	}
 	return min;
+}
+
+function newestSeqOf(messages: readonly TreeMessage[]): number | null {
+	let max: number | null = null;
+	for (const message of messages) {
+		const seq = typeof message.seq === "number" ? message.seq : null;
+		if (seq == null || isNestedRow(message)) continue;
+		if (max == null || seq > max) max = seq;
+	}
+	return max;
 }
 
 /**
@@ -249,7 +264,9 @@ function sharedTail(
 					messages: [...page.messages],
 					messageVersion: page.messageVersion,
 					oldestLoadedSeq: oldestSeqOf(page.messages),
+					newestLoadedSeq: newestSeqOf(page.messages),
 					hasPrev: page.hasPrev,
+					hasNext: false,
 					...(page.rounds ? { rounds: page.rounds } : {}),
 				};
 			} catch (error) {
@@ -458,12 +475,19 @@ export async function refreshPretextDocumentWindow(
 				messageIds.add(message.id);
 			}
 			messages.push(...page.messages);
-			if (!page.hasNext)
+			const stopAtDetachedEnd =
+				Boolean(previous.hasNext) &&
+				previous.newestLoadedSeq != null &&
+				page.maxSeq != null &&
+				page.maxSeq >= previous.newestLoadedSeq;
+			if (!page.hasNext || stopAtDetachedEnd)
 				return {
 					messages,
 					messageVersion: version,
 					oldestLoadedSeq: oldestSeqOf(messages),
+					newestLoadedSeq: newestSeqOf(messages),
 					hasPrev,
+					hasNext: page.hasNext,
 				};
 			if (page.maxSeq == null || page.maxSeq <= afterSeq) return undefined;
 			afterSeq = page.maxSeq;
@@ -537,7 +561,82 @@ export async function loadPretextDocumentOlder(
 		// A genuinely changed message arrives through the structural reload path, which
 		// replaces the window and its version together.
 		oldestLoadedSeq: oldestSeqOf(page.messages) ?? previous.oldestLoadedSeq,
+		newestLoadedSeq: previous.newestLoadedSeq ?? newestSeqOf(messages),
 		hasPrev: page.hasPrev,
+		hasNext: previous.hasNext ?? false,
+	};
+}
+
+/**
+ * Load a bounded window centered around `targetSeq` without fetching intermediate
+ * or tail messages. Used for long-range navigator/search jumps in deep histories.
+ */
+export async function loadPretextDocumentAround(
+	narratorId: string,
+	targetSeq: number,
+	options: PretextDocumentLoadOptions = {},
+): Promise<PretextDocumentInput> {
+	if (options.signal?.aborted) throw abortTailError();
+	const pageSize = resolvePageSize(options.firstScreenPageSize ?? options.pageSize);
+	const fetchPage = resolveFetchPage(options.fetchPage);
+	const page = await fetchPage(narratorId, {
+		aroundSeq: Math.trunc(targetSeq),
+		limit: pageSize,
+		signal: options.signal,
+		maxResponseBytes: 8 * 1024 * 1024,
+	});
+	if (options.signal?.aborted) throw abortTailError();
+	assertValidMessageVersion(page.messageVersion);
+	options.onProgress?.(page.messages.length);
+	return {
+		messages: [...page.messages],
+		messageVersion: page.messageVersion,
+		oldestLoadedSeq: oldestSeqOf(page.messages),
+		newestLoadedSeq: newestSeqOf(page.messages),
+		hasPrev: page.hasPrev,
+		hasNext: page.hasNext,
+	};
+}
+
+/**
+ * Fetch the page immediately newer than `newestLoadedSeq` and append it to the
+ * existing detached window. Mirrors {@link loadPretextDocumentOlder} in the
+ * downward direction and keeps `messageVersion` stable so committed rows retain
+ * their cached measurements.
+ */
+export async function loadPretextDocumentNewer(
+	narratorId: string,
+	previous: PretextDocumentInput,
+	options: PretextDocumentLoadOptions = {},
+): Promise<PretextDocumentInput> {
+	if (options.signal?.aborted) throw abortTailError();
+	const newestSeq = previous.newestLoadedSeq ?? newestSeqOf(previous.messages);
+	if (!previous.hasNext || newestSeq == null) return previous;
+	const pageSize = resolvePageSize(options.pageSize);
+	const maxMessages = Math.max(1, Math.trunc(options.maxMessages ?? DEFAULT_MAX_MESSAGES));
+	const fetchPage = resolveFetchPage(options.fetchPage);
+	const page = await fetchPage(narratorId, {
+		afterSeq: newestSeq,
+		limit: pageSize,
+		signal: options.signal,
+	});
+	if (options.signal?.aborted) throw abortTailError();
+	if (page.messages.length === 0) {
+		return { ...previous, newestLoadedSeq: newestSeq, hasNext: false };
+	}
+	const pageMinSeq = page.minSeq;
+	if (pageMinSeq != null && pageMinSeq <= newestSeq)
+		throw new Error("pretext document pages overlap or are not strictly newer");
+	const messages = [...previous.messages, ...page.messages];
+	if (messages.length > maxMessages)
+		throw new Error(`pretext document exceeds the ${maxMessages}-message exact-layout limit`);
+	options.onProgress?.(messages.length);
+	return {
+		...previous,
+		messages,
+		oldestLoadedSeq: previous.oldestLoadedSeq ?? oldestSeqOf(messages),
+		newestLoadedSeq: newestSeqOf(page.messages) ?? newestSeq,
+		hasNext: page.hasNext,
 	};
 }
 
@@ -594,6 +693,8 @@ export async function loadPretextDocument(
 		messages,
 		messageVersion: messageVersion ?? 0,
 		oldestLoadedSeq: oldestSeqOf(messages),
+		newestLoadedSeq: newestSeqOf(messages),
 		hasPrev: false,
+		hasNext: false,
 	};
 }

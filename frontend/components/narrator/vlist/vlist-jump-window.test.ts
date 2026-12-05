@@ -78,4 +78,69 @@ describe("resolveJumpWindowDecision", () => {
 		});
 		expect(decide({ targetSeq: 1, expansions: 1, maxExpansions: 2 })).toEqual({ kind: "expand" });
 	});
+
+	it("chooses direct jump-around for distant older targets when enabled", () => {
+		expect(
+			decide({
+				targetSeq: 5,
+				oldestLoadedSeq: 400,
+				newestLoadedSeq: 499,
+				hasPrev: true,
+				hasNext: false,
+				canLoadAround: true,
+			}),
+		).toEqual({ kind: "jump-around" });
+	});
+
+	it("keeps incremental upward expand for nearby older targets within threshold", () => {
+		expect(
+			decide({
+				targetSeq: 350,
+				oldestLoadedSeq: 400,
+				newestLoadedSeq: 499,
+				hasPrev: true,
+				hasNext: false,
+				canLoadAround: true,
+			}),
+		).toEqual({ kind: "expand" });
+	});
+
+	it("expands downward for nearby newer targets in a detached window", () => {
+		expect(
+			decide({
+				targetSeq: 150,
+				oldestLoadedSeq: 0,
+				newestLoadedSeq: 99,
+				hasPrev: false,
+				hasNext: true,
+				canLoadAround: true,
+			}),
+		).toEqual({ kind: "expand-newer" });
+	});
+
+	it("chooses direct jump-around for distant newer targets in a detached window", () => {
+		expect(
+			decide({
+				targetSeq: 2500,
+				oldestLoadedSeq: 0,
+				newestLoadedSeq: 99,
+				hasPrev: false,
+				hasNext: true,
+				canLoadAround: true,
+			}),
+		).toEqual({ kind: "jump-around" });
+	});
+
+	it("reports no-newer-history when target exceeds newestLoadedSeq without hasNext", () => {
+		expect(
+			decide({
+				targetSeq: 600,
+				oldestLoadedSeq: 400,
+				newestLoadedSeq: 499,
+				hasPrev: true,
+				hasNext: false,
+				canLoadAround: true,
+			}),
+		).toEqual({ kind: "unreachable", reason: "no-newer-history" });
+	});
 });

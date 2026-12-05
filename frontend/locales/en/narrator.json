@@ -1003,6 +1003,7 @@
 	"draftAttachmentsRestoreFailedTitle": "Some attachments could not be restored",
 	"draftAttachmentsRestoreFailed": "{{count}} pending attachment(s) were lost and need to be attached again.",
 	"loadOlderMessages": "Load older messages",
+	"loadNewerMessages": "Load newer messages",
 	"loadOlderCalls": "Load earlier tool calls",
 	"jumpTargetUnavailable": "That message is no longer in this conversation's history.",
 	"jumpTargetTooFar": "That message is too far back to jump to. Scroll up to load more history, then try again.",
