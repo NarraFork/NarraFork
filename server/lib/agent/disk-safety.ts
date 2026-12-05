@@ -53,9 +53,10 @@ export interface ToolDiskCheck {
 }
 
 /** Run after routing/permission has frozen canonical endpoints but BEFORE snapshot observers.
- * A remote path must never be probed on the host. Home is still relevant for remote tools,
- * since their history and results are stored here. No shell parsing: Bash is opaque and can
- * be unbounded; cleanup remains possible through the user's terminal/admin override.
+ * A remote path must never be probed on the host. Home always participates in probing and in
+ * blocking, since remote history and results are stored here, but its pressure is described to
+ * the model only when the call itself lands on this backend. No shell parsing: Bash is opaque
+ * and can be unbounded; cleanup remains possible through the user's terminal/admin override.
  */
 export async function checkToolDiskSafety(
 	toolName: string,
@@ -92,6 +93,13 @@ export async function checkToolDiskSafety(
 				paths.set(resolve(ctx.cwd, value), false);
 		}
 	} else if ((ctx.defaultDeviceId ?? "local") !== "local") remote = true;
+	// A remote endpoint's mount is never probed here, so its free space cannot be read as the
+	// executing device's disk: only a call that really runs on this backend may describe the
+	// host data directory to the model.
+	const localExecution =
+		endpoints.length > 0
+			? endpoints.some((endpoint) => endpoint.target.backendKind === "local")
+			: (ctx.defaultDeviceId ?? "local") === "local";
 	// Keep HOME ownership even if it equals cwd/the target.
 	paths.set(home, true);
 	const entries = [...paths].slice(0, 16);
@@ -157,6 +165,19 @@ export async function checkToolDiskSafety(
 		const key = assessment.space.key;
 		if (reported.has(key)) continue;
 		reported.add(key);
+		if (homePath && !localExecution) {
+			// Host data directory only: a remote-only call reports it as operator diagnostics,
+			// never as tool output the model would attribute to the device it just used.
+			if (shouldLog(`remote-home:${key}:${assessment.level}`, config.pathCacheTtlMs))
+				logger.warn("Disk safety: host data directory is low during a remote-only tool call", {
+					narratorId: ctx.narratorId,
+					path: assessment.path,
+					mountPath: assessment.space.mountPath,
+					level: assessment.level,
+					mode: config.mode,
+				});
+			continue;
+		}
 		if (
 			!shouldNotify(
 				`${ctx.narratorId}:${key}:${assessment.level}:${config.mode}`,
