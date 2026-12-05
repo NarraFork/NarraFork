@@ -594,7 +594,7 @@ func TestSuperviseRefusesASecondSupervisorForTheRegistration(t *testing.T) {
 	if err := os.MkdirAll(registration, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	held, err := lockSupervisor(registration)
+	held, err := lockSupervisor(filepath.Join(registration, supervisorLockName))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -602,5 +602,62 @@ func TestSuperviseRefusesASecondSupervisorForTheRegistration(t *testing.T) {
 	err = runSupervise(context.Background(), nil, args())
 	if err == nil || !strings.Contains(err.Error(), "another supervisor runs for "+registration) {
 		t.Fatalf("err %v", err)
+	}
+}
+
+// The config file may sit in the registration directory: the supervisor's two
+// locks are then one file, taken once.
+func TestSuperviseStartsWithItsConfigInTheRegistration(t *testing.T) {
+	state := t.TempDir()
+	probe := filepath.Join(t.TempDir(), "executor.json")
+	configJSON := `{"serverUrl":"wss://127.0.0.1:1/ws/device","deviceRef":"d","stateDir":` + strconv.Quote(state) + `}`
+	if err := os.WriteFile(probe, []byte(configJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	probeToken := filepath.Join(filepath.Dir(probe), "device-token")
+	if err := os.WriteFile(probeToken, []byte("rdev_test"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadArgs([]string{"--config", probe, "--token-file", probeToken})
+	if err != nil {
+		t.Fatal(err)
+	}
+	registration, err := registrationDir(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(registration, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	configFile := filepath.Join(registration, "executor.json")
+	if err := os.WriteFile(configFile, []byte(configJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tokenFile := filepath.Join(registration, "device-token")
+	if err := os.WriteFile(tokenFile, []byte("rdev_test"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	ready := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		// The program does not exist: starting it fails, which the supervisor
+		// records and retries; locking is what is tested.
+		done <- runSupervise(ctx, func() { close(ready) }, []string{
+			"--program", filepath.Join(t.TempDir(), "missing"), "--config", configFile, "--token-file", tokenFile,
+		})
+	}()
+	select {
+	case <-ready:
+	case err := <-done:
+		cancel()
+		t.Fatalf("supervise stopped: %v", err)
+	case <-time.After(10 * time.Second):
+		cancel()
+		t.Fatal("supervise did not start")
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("supervise: %v", err)
 	}
 }

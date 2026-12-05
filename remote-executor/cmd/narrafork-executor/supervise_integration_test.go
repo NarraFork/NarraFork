@@ -114,6 +114,19 @@ func (s *fakeDeviceServer) connection(t *testing.T, draining bool) *fakeDeviceCo
 	}
 }
 
+// currentHellos counts the connections ever announced as not draining.
+func (s *fakeDeviceServer) currentHellos() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, c := range s.conns {
+		if !c.draining {
+			n++
+		}
+	}
+	return n
+}
+
 func (c *fakeDeviceConn) call(t *testing.T, method string, params map[string]any) (map[string]any, string) {
 	t.Helper()
 	c.mu.Lock()
@@ -282,6 +295,38 @@ func TestSupervisedUpgradeKeepsTheOldExecutorsSessions(t *testing.T) {
 	}
 	if _, msg := successor.call(t, "session.open", map[string]any{"sessionId": "new", "kind": "exec", "cmd": argv, "cwd": workDir}); msg != "" {
 		t.Fatalf("the successor refused a new session: %s", msg)
+	}
+
+	// The draining executor stops early: the supervisor starts it again to
+	// serve what it recorded, and from its first hello it says it drains, so
+	// the successor stays the device's connection.
+	hellosBefore := server.currentHellos()
+	stopped0 := waitSupervisorStatus(t, statusPath, "the predecessor drains", func(s supervisorStatus) bool { return s.Workers["0"].Draining })
+	if proc, err := os.FindProcess(stopped0.Workers["0"].Pid); err == nil {
+		_ = proc.Kill()
+	}
+	waitSupervisorStatus(t, statusPath, "the predecessor started again", func(s supervisorStatus) bool {
+		w := s.Workers["0"]
+		return w.Pid > 0 && w.Pid != stopped0.Workers["0"].Pid
+	})
+	revived := server.connection(t, true)
+	for revived == predecessor {
+		time.Sleep(100 * time.Millisecond)
+		revived = server.connection(t, true)
+	}
+	predecessor = revived
+	// Even briefly: NarraFork would make such a connection the device's one,
+	// replacing the successor's.
+	if server.currentHellos() != hellosBefore {
+		t.Fatal("the revived predecessor connected as the device's current executor")
+	}
+	select {
+	case <-successor.closed:
+		t.Fatal("the successor's connection was replaced")
+	default:
+	}
+	if _, msg := successor.call(t, "session.info", map[string]any{"sessionId": "kept"}); msg != "session held by the previous executor" {
+		t.Fatalf("after the revival the successor answered %q", msg)
 	}
 
 	// Released: the predecessor exits, and is forgotten.

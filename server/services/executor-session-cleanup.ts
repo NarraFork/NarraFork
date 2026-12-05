@@ -23,6 +23,11 @@ import { SESSION_DURABLE_FEATURE } from "../terminal/remote-session";
 // Namespace import, read at call time: tests spy on it.
 import * as deviceConnections from "./device-connection-service";
 
+/** Whether an executor that may hold the device's sessions is connected. */
+function hasServingConnection(deviceId: string): boolean {
+	return deviceConnections.servingConnectionIds(deviceId).some(deviceConnections.isDeviceOnline);
+}
+
 /** Persist the intent to stop and release a session; idempotent. */
 export async function recordExecutorCleanup(deviceId: string, sessionId: string): Promise<void> {
 	await db
@@ -32,7 +37,9 @@ export async function recordExecutorCleanup(deviceId: string, sessionId: string)
 }
 
 async function runExecutorCleanup(deviceId: string, sessionId: string): Promise<boolean> {
-	if (!deviceConnections.isDeviceOnline(deviceId)) return false;
+	// The connection that serves it: the previous executor's for a session it holds.
+	if (!deviceConnections.isDeviceOnline(deviceConnections.sessionEndpointOf(deviceId, sessionId)))
+		return false;
 	try {
 		await deviceConnections.sendRpc(
 			deviceId,
@@ -74,7 +81,11 @@ export async function stopExecutorSession(deviceId: string, sessionId: string): 
 
 const CLEANUP_PAGE = 100;
 
-/** Deliver every pending cleanup for a device, a bounded page at a time; true when none is left. */
+/**
+ * Deliver every pending cleanup for a device, a bounded page at a time; true when none is
+ * left. One that cannot be delivered now (its executor is not connected) does not hold
+ * back the others: during an upgrade the device's two executors come and go apart.
+ */
 async function reconcileExecutorCleanups(deviceId: string): Promise<boolean> {
 	const pending = await readQuery(
 		db
@@ -84,9 +95,13 @@ async function reconcileExecutorCleanups(deviceId: string): Promise<boolean> {
 			.limit(CLEANUP_PAGE),
 		{ executionPolicy: "worker-required", maxRows: CLEANUP_PAGE },
 	);
+	let delivered = true;
 	for (const { sessionId } of pending) {
-		if (!(await runExecutorCleanup(deviceId, sessionId))) return false;
+		if (!(await runExecutorCleanup(deviceId, sessionId))) delivered = false;
 	}
+	// A full page that was all delivered is gone: the next one follows. One with
+	// rows left would be read again, so it waits for the retry instead.
+	if (!delivered) return false;
 	if (pending.length === CLEANUP_PAGE) return reconcileExecutorCleanups(deviceId);
 	return true;
 }
@@ -115,28 +130,35 @@ function reconcileWithRetry(deviceId: string, attempt = 0): void {
 }
 
 function scheduleExecutorCleanupRetry(deviceId: string, attempt = 0): void {
-	if (cleanupRetries.has(deviceId) || !deviceConnections.isDeviceOnline(deviceId)) return;
+	if (cleanupRetries.has(deviceId) || !hasServingConnection(deviceId)) return;
 	const delay = EXECUTOR_CLEANUP_RETRY_MS[Math.min(attempt, EXECUTOR_CLEANUP_RETRY_MS.length - 1)];
 	const timer = setTimeout(() => {
 		cleanupRetries.delete(deviceId);
-		if (deviceConnections.isDeviceOnline(deviceId)) reconcileWithRetry(deviceId, attempt + 1);
+		if (hasServingConnection(deviceId)) reconcileWithRetry(deviceId, attempt + 1);
 	}, delay);
 	timer.unref?.();
 	cleanupRetries.set(deviceId, { timer, attempt });
 }
 
 if (hotOnce("narrafork:executor-session-cleanup")) {
+	// A remote device's previous executor connected (it serves the sessions it
+	// holds) or went away (the device answers for them again).
+	eventBus.on("device:session_routes", (event) => {
+		if (event.deviceId !== LOCAL_EXECUTOR_ENDPOINT_ID && hasServingConnection(event.deviceId))
+			reconcileWithRetry(event.deviceId);
+	});
 	eventBus.on("device:status", (event) => {
 		// Stops for local sessions are recorded under the local endpoint, also those
 		// the draining predecessor holds (their calls are routed to it).
+		// Each is delivered once the executor that holds it is connected.
 		if (event.status === "online" && event.deviceId === LOCAL_EXECUTOR_PREDECESSOR_ENDPOINT_ID) {
-			if (deviceConnections.isDeviceOnline(LOCAL_EXECUTOR_ENDPOINT_ID))
-				reconcileWithRetry(LOCAL_EXECUTOR_ENDPOINT_ID);
+			reconcileWithRetry(LOCAL_EXECUTOR_ENDPOINT_ID);
 			return;
 		}
 		if (event.status === "online") reconcileWithRetry(event.deviceId);
-		// A late offline from a replaced connection must not cancel the live one's retries.
-		else if (!deviceConnections.isDeviceOnline(event.deviceId)) {
+		// A late offline from a replaced connection must not cancel the live one's
+		// retries, nor the device's going offline those its previous executor serves.
+		else if (!hasServingConnection(event.deviceId)) {
 			const scheduled = cleanupRetries.get(event.deviceId);
 			if (scheduled) clearTimeout(scheduled.timer);
 			cleanupRetries.delete(event.deviceId);
