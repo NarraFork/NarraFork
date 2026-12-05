@@ -1,19 +1,24 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { db } from "../../db";
-import { remoteDevices } from "../../db/schema";
-import { DEVICE_PROTOCOL_VERSION } from "../../lib/agent/execution/rpc-types";
+import { executorSessionCleanups, remoteDevices } from "../../db/schema";
+import {
+	DEVICE_PROTOCOL_VERSION,
+	SESSION_DURABLE_FEATURE,
+} from "../../lib/agent/execution/rpc-types";
 import { eventBus } from "../../lib/event-bus";
 import { generateId } from "../../lib/id";
 import {
 	HELD_BY_PREDECESSOR_ERROR,
 	handleDeviceWS,
 	isDeviceOnline,
+	MAX_REMOTE_PREDECESSOR_ROUTES,
 	remotePredecessorConnectionId,
 	sendRpc,
 	sessionEndpointOf,
 } from "../device-connection-service";
 import { hashDeviceToken } from "../device-service";
+import { stopExecutorSession } from "../executor-session-cleanup";
 
 type Socket = Parameters<typeof handleDeviceWS.message>[0];
 type Frame = { type: string; id?: string; method?: string; params?: Record<string, unknown> };
@@ -57,7 +62,7 @@ async function connect(draining: boolean): Promise<FakeExecutor> {
 		token: TOKEN,
 		agentVersion: "test",
 		platform: { os: "windows", arch: "amd64" },
-		capabilities: { git: true, pty: true },
+		capabilities: { git: true, pty: true, features: [SESSION_DURABLE_FEATURE] },
 		...(draining ? { draining: true } : {}),
 	});
 	executors.push(executor);
@@ -124,8 +129,25 @@ beforeEach(async () => {
 afterEach(async () => {
 	for (const executor of executors) if (!executor.closed) disconnect(executor);
 	await Promise.all(outstanding);
+	await db.delete(executorSessionCleanups).where(eq(executorSessionCleanups.deviceId, deviceId));
 	await db.delete(remoteDevices).where(eq(remoteDevices.id, deviceId));
 });
+
+async function waitFor(what: string, done: () => boolean | Promise<boolean>) {
+	const deadline = Date.now() + 5_000;
+	while (!(await done())) {
+		if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+		await Bun.sleep(10);
+	}
+}
+
+async function pendingCleanups(): Promise<string[]> {
+	const rows = await db
+		.select({ sessionId: executorSessionCleanups.sessionId })
+		.from(executorSessionCleanups)
+		.where(eq(executorSessionCleanups.deviceId, deviceId));
+	return rows.map((row) => row.sessionId);
+}
 
 describe("a remote device's previous executor", () => {
 	test("connects beside the device's executor and serves the sessions it lists", async () => {
@@ -217,5 +239,47 @@ describe("a remote device's previous executor", () => {
 		const after = info("kept");
 		await answer(successor, calls(successor, "session.info")[0], { error: "session not found" });
 		await expect(after).rejects.toThrow("session not found");
+	});
+
+	test("a stop is delivered to it while the device's executor is not connected", async () => {
+		const predecessor = await connect(true);
+		expect(isDeviceOnline(deviceId)).toBe(false);
+		await stopExecutorSession(deviceId, "kept");
+		await stopExecutorSession(deviceId, "elsewhere");
+		await answer(predecessor, calls(predecessor, "session.list")[0], {
+			result: { sessions: [{ sessionId: "kept" }] },
+		});
+		await waitFor(
+			"the stop on the previous executor",
+			() => calls(predecessor, "session.kill").length > 0,
+		);
+		const [kill] = calls(predecessor, "session.kill");
+		expect(kill.params).toEqual({ sessionId: "kept", release: true });
+		await answer(predecessor, kill, { result: {} });
+		// The other one waits for the device's executor without holding this one back.
+		await waitFor("the delivered stop to be forgotten", async () => {
+			const pending = await pendingCleanups();
+			return pending.length === 1 && pending[0] === "elsewhere";
+		});
+	});
+
+	test("what it can make the server remember is bounded", async () => {
+		await connect(false);
+		const predecessor = await connect(true);
+		const listed = Array.from({ length: MAX_REMOTE_PREDECESSOR_ROUTES + 10 }, (_, i) => ({
+			sessionId: `s${i}`,
+		}));
+		const long = "x".repeat(300);
+		await answer(predecessor, calls(predecessor, "session.list")[0], {
+			result: { sessions: [{ sessionId: long }, ...listed] },
+		});
+		await Bun.sleep(0);
+		const predecessorId = remotePredecessorConnectionId(deviceId);
+		expect(sessionEndpointOf(deviceId, "s0")).toBe(predecessorId);
+		expect(sessionEndpointOf(deviceId, `s${MAX_REMOTE_PREDECESSOR_ROUTES - 1}`)).toBe(
+			predecessorId,
+		);
+		expect(sessionEndpointOf(deviceId, `s${MAX_REMOTE_PREDECESSOR_ROUTES}`)).toBe(deviceId);
+		expect(sessionEndpointOf(deviceId, long)).toBe(deviceId);
 	});
 });

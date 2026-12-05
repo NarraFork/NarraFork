@@ -391,6 +391,13 @@ const remotePredecessorRoutes = hotSafe(
 	() => new Map<string, Set<string>>(),
 );
 
+/**
+ * Bounds on what a device can make the server remember. Past them calls still
+ * reach the previous executor, each after the device's "held" answer.
+ */
+export const MAX_REMOTE_PREDECESSOR_ROUTES = 4096;
+const MAX_ROUTED_SESSION_ID_LENGTH = 256;
+
 function routeToRemotePredecessor(deviceId: string, sessionIds: Iterable<string>): void {
 	let routes = remotePredecessorRoutes.get(deviceId);
 	if (!routes) {
@@ -398,8 +405,22 @@ function routeToRemotePredecessor(deviceId: string, sessionIds: Iterable<string>
 		remotePredecessorRoutes.set(deviceId, routes);
 	}
 	const before = routes.size;
-	for (const id of sessionIds) routes.add(id);
+	for (const id of sessionIds) {
+		if (routes.size >= MAX_REMOTE_PREDECESSOR_ROUTES) break;
+		if (id.length > 0 && id.length <= MAX_ROUTED_SESSION_ID_LENGTH) routes.add(id);
+	}
 	if (routes.size !== before) eventBus.emit({ type: "device:session_routes", deviceId });
+}
+
+/**
+ * The connections that may serve the endpoint's sessions: its own, and that of
+ * its previous executor during an upgrade.
+ */
+export function servingConnectionIds(endpointId: string): string[] {
+	if (endpointId === LOCAL_EXECUTOR_ENDPOINT_ID)
+		return [endpointId, LOCAL_EXECUTOR_PREDECESSOR_ENDPOINT_ID];
+	if (isLocalExecutorEndpoint(endpointId)) return [endpointId];
+	return [endpointId, remotePredecessorConnectionId(endpointId)];
 }
 
 /** Ask a just-connected previous executor which sessions it holds. */
@@ -415,7 +436,7 @@ async function learnRemotePredecessorSessions(
 		if (connections.get(connectionId)?.transport !== transport) return;
 		const ids = (result?.sessions ?? [])
 			.map((session) => session?.sessionId)
-			.filter((id): id is string => typeof id === "string" && id.length > 0);
+			.filter((id): id is string => typeof id === "string");
 		routeToRemotePredecessor(deviceId, ids);
 	} catch (error) {
 		// Learned call by call instead, from the device's answers.

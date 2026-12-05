@@ -594,7 +594,7 @@ func TestSuperviseRefusesASecondSupervisorForTheRegistration(t *testing.T) {
 	if err := os.MkdirAll(registration, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	held, err := lockSupervisor(filepath.Join(registration, registrationLockName))
+	held, err := lockSupervisor(filepath.Join(registration, supervisorLockName))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -606,7 +606,7 @@ func TestSuperviseRefusesASecondSupervisorForTheRegistration(t *testing.T) {
 }
 
 // The config file may sit in the registration directory: the supervisor's two
-// locks are then in one directory and must not be one file.
+// locks are then one file, taken once.
 func TestSuperviseStartsWithItsConfigInTheRegistration(t *testing.T) {
 	state := t.TempDir()
 	probe := filepath.Join(t.TempDir(), "executor.json")
