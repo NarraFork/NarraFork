@@ -47,6 +47,11 @@ function fakeExecutor(retain = 1 << 20) {
 		openTimeoutAfterMs: 0,
 		/** Lookups and repeated opens answer "still starting" this many more times. */
 		stillStarting: 0,
+		/**
+		 * Writes fail as offline while the endpoint still counts as online (the
+		 * connection that serves the session is not the endpoint's own).
+		 */
+		writesUnreachable: false,
 	};
 	const pump = (a: Attacher) => {
 		if (a.pos < state.firstSeq) {
@@ -151,6 +156,7 @@ function fakeExecutor(retain = 1 << 20) {
 					if (!state.opened) return Promise.reject(new Error("session not found"));
 					return Promise.resolve({ sessionId: params.sessionId, state: "running" });
 				case "session.write": {
+					if (state.writesUnreachable) return Promise.reject(new DeviceOfflineError(DEVICE));
 					const id = params.writeId as string;
 					if (!state.seen.has(id)) {
 						state.seen.add(id);
@@ -282,6 +288,31 @@ describe("spawnRemoteSession", () => {
 		const writes = exec.state.calls.filter((c) => c.method === "session.write");
 		// The first write was retried with its original id.
 		expect(writes[0].params.writeId).toBe(writes[1].params.writeId);
+		runtime.detach();
+	});
+
+	test("input waits, without spinning, while its connection is down but the endpoint is online", async () => {
+		const exec = fakeExecutor();
+		const runtime = spawnRemoteSession(
+			DEVICE,
+			"s1",
+			{ open: openOpts, since: 0, onData: () => {} },
+			exec,
+		);
+		await runtime.ready;
+		exec.state.writesUnreachable = true;
+		runtime.write("typed\n");
+		runtime.resize(100, 30);
+		// A loop that never yields would starve this timer.
+		const started = Date.now();
+		await Bun.sleep(300);
+		expect(Date.now() - started).toBeLessThan(1_000);
+		const attempts = exec.state.calls.filter((c) => c.method === "session.write").length;
+		expect(attempts).toBeGreaterThan(0);
+		expect(attempts).toBeLessThanOrEqual(3);
+		exec.state.writesUnreachable = false;
+		await until(() => exec.state.input.length === 1);
+		expect(exec.state.input).toEqual(["typed\n"]);
 		runtime.detach();
 	});
 

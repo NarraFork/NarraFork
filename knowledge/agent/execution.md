@@ -27,7 +27,7 @@ keywords:
   - executionTargetsJson
   - SwitchDevice
 status: draft
-verified_at: 359d25c701d2cede8322bc92d250784bee02d354
+verified_at: c21d74fff16aad3b8372c5d10716691ccadb123b
 ---
 # 执行后端
 
