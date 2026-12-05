@@ -52,6 +52,8 @@ export interface VListDataSource {
 	onFetchAttachment?: (fetchUrl: string, filename: string) => void;
 	/** Document page fetch (pretext document windows). */
 	fetchPage?: PretextDocumentFetchPage;
+	/** Whether `fetchPage` honors `aroundSeq` + `afterSeq` for direct long-range window jumps. */
+	supportsAroundSeq?: boolean;
 	/** Resume/canonical recovery owned by the host, instead of narrator locate + pages. */
 	refreshWindow?: PretextDocumentLoadOptions["refreshWindow"];
 	/** Final synchronous delete/barrier projection after the last preparation await. */

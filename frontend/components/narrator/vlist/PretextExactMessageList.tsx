@@ -5298,7 +5298,7 @@ export const PretextExactMessageList = memo(
 							newestLoadedSeq: loaded.newestLoadedSeq,
 							hasPrev: loaded.hasPrev,
 							hasNext: loaded.hasNext,
-							canLoadAround: true,
+							canLoadAround: !dataSource?.fetchPage || dataSource.supportsAroundSeq === true,
 							expansions,
 						});
 						if (decision.kind === "in-window") break;
@@ -5367,8 +5367,10 @@ export const PretextExactMessageList = memo(
 					getSmoothFollower,
 					writeScrollTop,
 					onPromoteRound,
+					dataSource?.fetchPage,
 					dataSource?.fetchToolDetail,
 					dataSource?.locateMessage,
+					dataSource?.supportsAroundSeq,
 				],
 			);
 

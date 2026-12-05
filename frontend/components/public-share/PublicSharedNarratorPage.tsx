@@ -229,6 +229,7 @@ function SessionPane({
 			viewerId: null,
 			fetchPage: (_id, opts) =>
 				client.pretextDocument(opts.signal ?? new AbortController().signal, opts),
+			supportsAroundSeq: true,
 			locateMessage: (_id, messageId, signal) =>
 				client.messageLocation(messageId, signal ?? new AbortController().signal),
 			fetchToolDetail: (_id, toolUseId, ref, signal) =>
