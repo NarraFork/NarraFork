@@ -30,6 +30,9 @@ type Handlers struct {
 	// sessions is process-wide and shared by every connection (unlike
 	// ptySessions above, which belongs to one connection).
 	sessions *session.Manager
+	// peerHolds tells whether the other executor on this device (a draining
+	// predecessor, see SetPeerSessions) holds a session id.
+	peerHolds func(id string) bool
 	// reexec replaces the program in place (executor.reexec); nil when not offered.
 	reexec ReexecFunc
 	// drain hands new sessions to a successor (executor.drain); nil when not offered.
@@ -62,6 +65,7 @@ func (h *Handlers) ConnectionScoped() *Handlers {
 	scoped.sessions = h.sessions
 	scoped.reexec = h.reexec
 	scoped.drain = h.drain
+	scoped.peerHolds = h.peerHolds
 	return scoped
 }
 

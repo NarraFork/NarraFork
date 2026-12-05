@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -61,6 +62,27 @@ func main() {
 
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
 	log.SetPrefix("[narrafork-executor] ")
+
+	// Runs the executor in two slots, so a Windows device upgrades without
+	// ending its sessions (supervise.go); as the service when the SCM started it.
+	if len(os.Args) > 1 && os.Args[1] == "supervise" {
+		supervise := func(ctx context.Context, ready func()) error {
+			return runSupervise(ctx, ready, os.Args[2:])
+		}
+		handled, err := runAsServiceIfLaunchedBySCM(supervise)
+		if err != nil {
+			log.Fatalf("fatal: %v", err)
+		}
+		if handled {
+			return
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := supervise(ctx, nil); err != nil {
+			log.Fatalf("fatal: %v", err)
+		}
+		return
+	}
 
 	// On Windows, the process may have been launched by the Service Control
 	// Manager rather than from a console. If so it must hand control to the
@@ -109,6 +131,14 @@ func run(ctx context.Context, ready func()) error {
 	if err != nil {
 		return fmt.Errorf("config error: %w", err)
 	}
+	supervised := cfg.Slot >= 0
+	if supervised && cfg.ListenAddr != "" {
+		// Two executors cannot listen on one address; under supervise they
+		// connect out, each with its own connection.
+		return fmt.Errorf("config error: an executor run by supervise connects out; --listen is not supported")
+	}
+	// Under supervise: set once this executor drains (see slots.go).
+	var draining atomic.Bool
 
 	guard := handlers.NewPathGuardWithRules(toGuardRules(cfg.EffectivePathRules()))
 	if guard.Unrestricted() {
@@ -172,6 +202,8 @@ func run(ctx context.Context, ready func()) error {
 		caps.Features = append(caps.Features, handlers.FeatureEditorDurableWriteV1, handlers.FeatureEditorTargetQueueV1)
 	}
 
+	// Stops taking new sessions; nil without sessions (see executor.drain).
+	var drainSessions func() []string
 	// Upgrading in place (an exec that hands running sessions over) needs
 	// sessions recorded on disk and a platform that can exec with them.
 	var reexec handlers.ReexecFunc
@@ -199,8 +231,23 @@ func run(ctx context.Context, ready func()) error {
 			}
 		}
 		h.SetSessionManager(sessions)
+		if supervised {
+			// Sessions the predecessor in the other slot still holds are answered
+			// "held by the previous executor", not "not found" (which means lost).
+			registration, err := registrationDir(cfg)
+			if err != nil {
+				return fmt.Errorf("state directory: %w", err)
+			}
+			peer := otherSlot(cfg.Slot)
+			h.SetPeerSessions(func(id string) bool { return !draining.Load() && peerHolds(registration, peer, id) })
+			// This executor owns the slot now (its store lock): recorded so a
+			// supervisor that stopped before recording it still finds it.
+			if err := writeWorkerIdentity(registration, cfg.Slot, workerIdentity{Pid: os.Getpid(), Created: selfCreated()}); err != nil {
+				log.Printf("WARNING: cannot record this executor for the supervisor: %v", err)
+			}
+		}
 		var exitWhenDrained sync.Once
-		h.SetDrain(func() []string {
+		drainSessions = func() []string {
 			held, drained := sessions.Drain()
 			exitWhenDrained.Do(func() {
 				log.Printf("draining: %d sessions held; new sessions go to the successor", len(held))
@@ -213,7 +260,8 @@ func run(ctx context.Context, ready func()) error {
 				}()
 			})
 			return held
-		})
+		}
+		h.SetDrain(drainSessions)
 		caps.Features = append(
 			caps.Features,
 			handlers.FeatureExecutorDrainV1,
@@ -256,6 +304,34 @@ func run(ctx context.Context, ready func()) error {
 	} else {
 		// Reverse-dial mode: connect out to the NarraFork server.
 		client := transport.NewClient(cfg, dispatcher, platform, caps)
+		if supervised {
+			registration, err := registrationDir(cfg)
+			if err != nil {
+				return fmt.Errorf("state directory: %w", err)
+			}
+			// Called again while draining for the sessions still held: the
+			// rest happens once.
+			var startDrain sync.Once
+			go watchDrainMarker(ctx, drainMarker(registration, cfg.Slot), func() []string {
+				draining.Store(true)
+				var held []string
+				if drainSessions != nil {
+					held = drainSessions()
+				}
+				startDrain.Do(func() {
+					if drainSessions == nil {
+						// Nothing to serve to the end: give the successor the device now.
+						log.Printf("draining: this executor holds no sessions")
+						go func() {
+							time.Sleep(reexecReplyDelay)
+							endRun()
+						}()
+					}
+					client.Drain()
+				})
+				return held
+			})
+		}
 		if err := client.Run(ctx); err != nil && ctx.Err() == nil {
 			return err
 		}
@@ -348,6 +424,16 @@ func discardHandoff(handoff *session.HandoffState) {
 // other's sessions — not even for two servers that both call the device by the
 // same name. The readable device prefix only helps an operator find it.
 func sessionStateDir(cfg *config.Config) (string, error) {
+	registration, err := registrationDir(cfg)
+	if err != nil {
+		return "", err
+	}
+	return slotSessionsDir(registration, cfg.Slot), nil
+}
+
+// registrationDir holds one registration's state: its session records (per
+// slot, see slotSessionsDir) and, under `supervise`, the slots' drain markers.
+func registrationDir(cfg *config.Config) (string, error) {
 	base := cfg.StateDir
 	if base == "" {
 		// A systemd unit with StateDirectory= sets STATE_DIRECTORY; it is a default
@@ -376,5 +462,5 @@ func sessionStateDir(cfg *config.Config) (string, error) {
 		device = "default"
 	}
 	registration := sha256.Sum256([]byte(strings.Join([]string{cfg.ServerURL, cfg.ListenAddr, cfg.DeviceRef}, "\n")))
-	return filepath.Join(base, fmt.Sprintf("%s-%x", device, registration[:8]), "sessions"), nil
+	return filepath.Join(base, fmt.Sprintf("%s-%x", device, registration[:8])), nil
 }

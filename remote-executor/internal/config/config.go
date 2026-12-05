@@ -102,6 +102,10 @@ type Config struct {
 	// StateDir holds durable session records (output and exit facts), so a
 	// restarted executor can still serve them. Empty selects DefaultStateDir.
 	StateDir string `json:"stateDir"`
+	// Slot is set by `supervise` for the executors it runs (0 or 1; -1 when not
+	// supervised). Each slot keeps its own session records, so a successor can
+	// start beside a predecessor that still drains (see cmd/narrafork-executor/supervise.go).
+	Slot int `json:"-"`
 }
 
 // DefaultStateDir is the per-user state location for session records:
@@ -131,8 +135,11 @@ func DefaultStateDir() (string, error) {
 	return filepath.Join(home, ".local", "state", "narrafork-executor"), nil
 }
 
-func Load() (*Config, error) {
-	cfg := &Config{ReconnectMaxSeconds: 30}
+func Load() (*Config, error) { return LoadArgs(os.Args[1:]) }
+
+// LoadArgs is Load for a given command line (without the program name).
+func LoadArgs(args []string) (*Config, error) {
+	cfg := &Config{ReconnectMaxSeconds: 30, Slot: -1}
 
 	var configPath string
 	fs := flag.NewFlagSet("narrafork-executor", flag.ContinueOnError)
@@ -154,9 +161,14 @@ func Load() (*Config, error) {
 	tlsKey := fs.String("tls-key", "", "Path to TLS private key PEM file (required unless listen uses a loopback IP literal)")
 	disableShell := fs.Bool("disable-shell", false, "Disable exec.start and pty.open (git/fs remain; not an OS sandbox)")
 	stateDir := fs.String("state-dir", "", "Directory for durable session records (default: per-user state directory)")
-	if err := fs.Parse(os.Args[1:]); err != nil {
+	slot := fs.Int("slot", -1, "Set by `supervise`: the slot (0 or 1) whose session records this executor keeps")
+	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}
+	if *slot < -1 || *slot > 1 {
+		return nil, fmt.Errorf("slot must be 0 or 1")
+	}
+	cfg.Slot = *slot
 	explicitFlags := make(map[string]bool)
 	fs.Visit(func(f *flag.Flag) { explicitFlags[f.Name] = true })
 
@@ -761,4 +773,21 @@ func splitCsv(v string) []string {
 		}
 	}
 	return out
+}
+
+// ReloadToken re-reads the token file the config was loaded from, so a
+// long-running executor reconnects with a key rotated since it started (an
+// executor that drains beside its successor keeps running across a reinstall).
+// Without a token file, or when it cannot be read, the current token is kept.
+func (c *Config) ReloadToken() error {
+	// "-" is stdin, read once at startup.
+	if c.TokenFile == "" || c.TokenFile == "-" {
+		return nil
+	}
+	token, err := readTokenFile(c.TokenFile)
+	if err != nil {
+		return err
+	}
+	c.Token = token
+	return nil
 }
