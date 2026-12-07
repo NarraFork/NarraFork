@@ -148,6 +148,17 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 		},
 	},
 	{
+		id: "drawio",
+		type: "tool",
+		category: "tools",
+		tool: {
+			toolName: "Drawio",
+			descriptionEn:
+				"Shared draw.io canvas — draw, edit and screenshot diagrams the user can also edit by hand",
+			descriptionZh: "共享 draw.io 画布 — 作画、改图并截图，用户也可以在面板里手改",
+		},
+	},
+	{
 		id: "fork_narrator",
 		type: "tool",
 		category: "tools",
