@@ -214,6 +214,16 @@ if (!skipFrontend) {
 if (!existsSync(join(FRONTEND_DIR, "index.html"))) {
 	throw new Error("Frontend assets are missing. Run bun run build first.");
 }
+// The embedded diagram canvas is extracted before the frontend build and copied into the
+// bundle by Vite, so a release without it would open an editor that cannot draw. Vite
+// silently omits a missing public asset tree, which is why this is checked separately.
+if (!existsSync(join(FRONTEND_DIR, "drawio", "index.html"))) {
+	throw new Error(
+		"The draw.io editor assets are missing from the frontend build. " +
+			"Run bun run prepare:drawio before bun run build (the build embeds " +
+			`${relative(ROOT, join(FRONTEND_DIR, "drawio"))}).`,
+	);
+}
 const buildInfo = {
 	version: VERSION,
 	commit: commitHash,

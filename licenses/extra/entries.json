@@ -393,5 +393,15 @@
 		"textFile": "cherry-studio-provider-registry.txt",
 		"distributedVia": "Compatible provider names and API endpoints adapted from packages/provider-registry/data/providers.json into server/lib/sourcing/presets.ts and served to the add-provider page.",
 		"note": "The fixed-commit subpackage package.json declares MIT and Cherry Studio authorship; the root is AGPL. No main src code is copied. The accompanying disclosure explains protocol/URL mapping and includes a standard MIT template copied from installed normalize-path/LICENSE, not a verbatim license file supplied by upstream."
+	},
+	{
+		"name": "draw.io",
+		"version": "32.0.2",
+		"license": "Apache-2.0",
+		"author": "JGraph Holdings Ltd, draw.io AG",
+		"repository": "https://github.com/jgraph/drawio",
+		"textFile": "drawio.txt",
+		"distributedVia": "A whitelisted file subset (editor bundles, styles, sidebar icons, UI translations) is extracted at build time from the pinned draw.war release by `bun run prepare:drawio` into frontend/public/drawio, then bundled by Vite and embedded in the released binary; the war itself and the extracted subset are never committed. The URL, SHA-256 and byte length of the war are pinned in vendor/drawio/version.json, and vendor/drawio/files.txt is the extraction whitelist. The diagram template gallery (templates/) and the cloud shape icon library (img/lib/) are not distributed.",
+		"note": "The version here is the pinned war tag without its leading `v`, and must equal `version` minus that prefix in vendor/drawio/version.json (checked by hand when bumping; nothing derives it automatically). The Apache-2.0 text is reproduced from the upstream repository at the same tag because the war carries no root LICENSE; img/, shapes/ and stencils/ ship their own additional notice, reproduced verbatim from those war entries, which restricts using the icon/stencil libraries as assets inside Atlassian products. Bumping the version means re-downloading the war, updating the sha256/bytes pins, re-running `bun run prepare:drawio` and re-copying all four license texts from the new tag."
 	}
 ]

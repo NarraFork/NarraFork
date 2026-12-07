@@ -62,7 +62,10 @@ const ALLOWED: ReadonlyArray<{ path: string; reason: string }> = [
 	},
 ];
 
-const SKIP_DIRS = new Set(["node_modules", "dist", "build", ".git"]);
+// `public` holds static assets rather than frontend source, and `frontend/public/drawio`
+// is the third-party draw.io editor extracted there at build time — its stylesheets are
+// vendored as-is and cannot adopt our tokens.
+const SKIP_DIRS = new Set(["node_modules", "dist", "build", ".git", "public"]);
 const SOURCE_EXTENSIONS = [".css", ".ts", ".tsx"];
 
 function isSkippedFile(absPath: string): boolean {
