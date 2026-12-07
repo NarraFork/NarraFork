@@ -228,6 +228,17 @@ export type NarraForkEvent =
 	| { type: "browser:session_closed"; sessionId: string; narratorId: string }
 	| { type: "browser:session_updated"; sessionId: string; narratorId: string }
 	| { type: "browser:session_visual_change"; sessionId: string; narratorId: string }
+	// draw.io canvas session lifecycle
+	| { type: "drawio:session_created"; sessionId: string; narratorId: string; title: string }
+	| {
+			type: "drawio:session_changed";
+			sessionId: string;
+			narratorId: string;
+			revision: number;
+			updatedBy: "agent" | "user" | "restore";
+			changedCellIds?: string[];
+	  }
+	| { type: "drawio:session_closed"; sessionId: string; narratorId: string }
 	// Terminal lifecycle
 	| {
 			type: "terminal:created";

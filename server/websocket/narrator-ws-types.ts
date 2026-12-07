@@ -8,6 +8,11 @@ import type {
 	BackgroundTaskListDelta,
 	BackgroundTaskProgressFrame,
 } from "@shared/background-task-list";
+import type {
+	DrawioSessionChangedMessage,
+	DrawioSessionCountMessage,
+	DrawioSessionCreatedMessage,
+} from "@shared/drawio";
 import type { NativeMediaFallbackWarning } from "@shared/media-attachments";
 import type { SubagentModelInheritance } from "@shared/model-inheritance";
 import type { CatchUpCursor } from "@shared/narrator-catch-up";
@@ -22,7 +27,6 @@ import type { StreamingEditOrigin } from "@shared/streaming-edit-origin";
 import type { SubagentNestedSummary } from "@shared/subagent-nested";
 import type { SubagentToolInputSummary } from "@shared/subagent-tool-summary";
 import type { ToolProgressPayload } from "@shared/tool-progress";
-import type { ApiRequestDiagnostics } from "../lib/agent/types";
 import type { PublicCodexQuotaOverview } from "../lib/codex-manager";
 import type { ModelContextWindowSource } from "../lib/settings";
 import type { GitStatusSummary } from "../services/git-service";
@@ -111,6 +115,10 @@ export type NarratorServerMessage =
 	| NarratorWsSubscriptionLimitError
 	| RecentTabsSnapshotMessage
 	| NarratorListStateSnapshotMessage
+	// draw.io canvas session lifecycle (see shared/drawio.ts)
+	| DrawioSessionCreatedMessage
+	| DrawioSessionChangedMessage
+	| DrawioSessionCountMessage
 	| { type: "message"; narratorId: string; message: unknown }
 	| { type: "stream_event"; narratorId: string; event: unknown }
 	| { type: "permission_request"; narratorId: string; request: unknown }
