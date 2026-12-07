@@ -9,6 +9,7 @@ anchors:
   - server/lib/agent/agy/agy-accounts.ts
   - server/lib/agent/agy/agy-client.ts
   - server/lib/agent/agy/agy-history.ts
+  - server/lib/agent/agy/agy-hook-cli.ts
   - server/lib/agent/agy/agy-keyring.ts
   - server/lib/agent/agy/agy-locate.ts
   - server/lib/agent/agy/agy-login.ts
@@ -45,7 +46,7 @@ verified_at: 83e242466
 Antigravity 是内置平台提供商之一（`provider.ts` 的 `antigravity` 来源），适配器为 `AntigravityProvider`，完全运行在 NarraFork 原生 `AgentLoop` 内部，而不是绕过循环的外部编排器。
 
 ## 关键规则
-- 进程与提示词隔离：`AgySessionPool` 在 `~/.narrafork/antigravity/runtime/<id>` 下生成隔离运行目录（绝不污染用户工作区），写入 `.agents/agents/nf-bridge.md`（`tools: []`、`mainAgent: true`）替换 `agy` 默认系统提示词并剥离内建工具，同时用 `PreToolUse` hook 拒绝剩余 3 个内部工具（`manage_task|list_resources|read_resource`），用 `PreInvocation` hook 注入回合中期的 `context_update`/引导消息。
+- 进程与提示词隔离：`AgySessionPool` 在 `~/.narrafork/antigravity/runtime/<id>` 下生成隔离运行目录（绝不污染用户工作区），写入 `.agents/agents/nf-bridge.md`（`tools: []`、`mainAgent: true`）替换 `agy` 默认系统提示词并剥离内建工具，同时用 `PreToolUse` hook 拒绝剩余 3 个内部工具（`manage_task|list_resources|read_resource`），用 `PreInvocation` hook 注入回合中期的 `context_update`/引导消息。编译后的单文件可执行程序（`isCompiledRuntime()`）通过 `server/index.ts` 顶层的 `--agy-hook`（`agy-hook-cli.ts`）直接同步响应这两类 hook，不进入 Windows 管理器或主服务启动流程，避免每次模型调用误触发单实例唤起前端窗口。
 - MCP 工具桥接与 42KB 预算：`AgyMcpBridge` 通过 `session/new` `mcpServers` 暴露环回 Streamable HTTP MCP 服务（`127.0.0.1` 随机端口 + 随机 token，且 `agyProcessEnvironment` 始终将 `127.0.0.1,localhost,::1` 写入 `NO_PROXY`）。所有工具的完整原文文档写入 `nf-bridge.md` 的 `<tool_documentation>`，`tools/list` 经 `sanitizeGeminiSchema` 与分级压缩严格控制在 `<= 42KB`（避免 `agy` 超 ~50KB 时静默裁切工具），超长工具名双向确定性缩短并保留 `mcp_n_` 前缀映射。
 - 挂起与并行批次：`tools/call` 以 SSE 挂起并周期发 `notifications/progress` 保活，让 NF 原生执行工具与权限审批；同时从 `~/.gemini/antigravity-cli/brain/<sessionId>/.system_generated/logs/transcript_full.jsonl` 增量读取 `PLANNER_RESPONSE` 提取精确分项 token 用量（`input_tokens` / `cache_read_tokens` / `output_tokens`）与完整并行 `tool_calls[]` 批次，后续同批工具调用 0ms 命中预计算队列。
 - 并发反思与引导/压缩/清空上下文：

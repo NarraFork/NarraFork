@@ -86,10 +86,7 @@ antigravityRoutes.get("/", async (c) => {
 		installUrl: agyInstallUrl(),
 		keyringSupported,
 		config: { ...(settings.antigravity ?? {}), disabled: effectiveDisabled },
-		probe: peekAgyProbe(executable, {
-			disabled: effectiveDisabled,
-			configuredPath: settings.antigravity?.executablePath,
-		}),
+		probe: peekAgyProbe(executable, settings.antigravity?.executablePath),
 		...accountState,
 	});
 });

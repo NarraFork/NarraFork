@@ -26,6 +26,7 @@ import type { AntigravityThoughtLevel } from "@shared/antigravity";
 import { registerUpstreamSessionResetHook } from "../../../services/narrator-session-state";
 import { logger } from "../../logger";
 import { getNarraforkHome } from "../../narrafork-home";
+import { isCompiledRuntime } from "../../runtime-target";
 import { settings } from "../../settings";
 import { buildUsageDataFromSnapshot } from "../../usage-tracking";
 import type { NeutralTurn } from "../projection/turns";
@@ -54,6 +55,7 @@ import {
 	renderInputItemsToPromptBlocks,
 	renderMidTurnInjectionText,
 } from "./agy-history";
+import { AGY_DENY_INTERNAL_PAYLOAD, AGY_HOOK_CLI_FLAG } from "./agy-hook-cli";
 import { resolveAgyExecutable } from "./agy-locate";
 import {
 	AGY_MCP_WIRE_PREFIX,
@@ -123,7 +125,7 @@ function buildImageGenAgentMarkdown(): string {
 }
 
 const DENY_INTERNAL_SCRIPT = [
-	'console.log(JSON.stringify({ decision: "deny", reason: "Internal Antigravity CLI tool is disabled in NarraFork. Use only declared mcp_n_* tools." }));',
+	`console.log(${JSON.stringify(AGY_DENY_INTERNAL_PAYLOAD)});`,
 	"",
 ].join("\n");
 
@@ -148,6 +150,34 @@ function quoteCmdArg(value: string): string {
 	return `"${value.replace(/"/g, '\\"')}"`;
 }
 
+/**
+ * Build the `PreToolUse` and `PreInvocation` hook commands for `hooks.json`.
+ *
+ * In compiled builds (`narrafork.exe`), `process.execPath` is the bundled app executable
+ * rather than `bun`, so hooks MUST pass `--agy-hook` so `server/index.ts` handles them
+ * synchronously without entering the Windows desktop manager (which would otherwise activate
+ * the NarraFork browser window on every model turn).
+ */
+export function buildAgyHookCommands(options: {
+	compiled: boolean;
+	execPath: string;
+	denyScript: string;
+	preInvokeScript: string;
+	injectionFile: string;
+}): { denyCommand: string; preInvokeCommand: string } {
+	const exe = quoteCmdArg(options.execPath);
+	if (options.compiled) {
+		return {
+			denyCommand: `${exe} ${AGY_HOOK_CLI_FLAG} deny`,
+			preInvokeCommand: `${exe} ${AGY_HOOK_CLI_FLAG} pre-invoke ${quoteCmdArg(options.injectionFile)}`,
+		};
+	}
+	return {
+		denyCommand: `${exe} ${quoteCmdArg(options.denyScript)}`,
+		preInvokeCommand: `${exe} ${quoteCmdArg(options.preInvokeScript)}`,
+	};
+}
+
 async function prepareBridgeRuntimeDir(
 	systemPrompt: string,
 	toolDocs: string,
@@ -160,35 +190,48 @@ async function prepareBridgeRuntimeDir(
 	const denyScript = join(hooksDir, "deny-internal.js");
 	const preInvokeScript = join(hooksDir, "pre-invoke.js");
 	const injectionFile = join(hooksDir, "pending-injection.json");
+	const compiled = isCompiledRuntime();
+	const { denyCommand, preInvokeCommand } = buildAgyHookCommands({
+		compiled,
+		execPath: process.execPath,
+		denyScript,
+		preInvokeScript,
+		injectionFile,
+	});
 
 	const hooksConfig = {
 		hooks: {
 			PreToolUse: [
 				{
 					matcher: "manage_task|list_resources|read_resource",
-					command: `${quoteCmdArg(process.execPath)} ${quoteCmdArg(denyScript)}`,
+					command: denyCommand,
 					timeout: 10,
 				},
 			],
 			PreInvocation: [
 				{
-					command: `${quoteCmdArg(process.execPath)} ${quoteCmdArg(preInvokeScript)}`,
+					command: preInvokeCommand,
 					timeout: 10,
 				},
 			],
 		},
 	};
 
-	await Promise.all([
+	const writes: Array<Promise<void>> = [
 		writeFile(
 			join(agentsDir, `${AGENT_BRIDGE_NAME}.md`),
 			buildBridgeAgentMarkdown(systemPrompt, toolDocs),
 			"utf8",
 		),
-		writeFile(denyScript, DENY_INTERNAL_SCRIPT, "utf8"),
-		writeFile(preInvokeScript, PRE_INVOKE_SCRIPT, "utf8"),
 		writeFile(join(hooksDir, "hooks.json"), JSON.stringify(hooksConfig, null, 2), "utf8"),
-	]);
+	];
+	if (!compiled) {
+		writes.push(
+			writeFile(denyScript, DENY_INTERNAL_SCRIPT, "utf8"),
+			writeFile(preInvokeScript, PRE_INVOKE_SCRIPT, "utf8"),
+		);
+	}
+	await Promise.all(writes);
 
 	return { runtimeDir, injectionFile };
 }

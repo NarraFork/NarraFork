@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { resetActiveUpstreamSession } from "../../../services/narrator-session-state";
+import { AGY_DENY_INTERNAL_PAYLOAD, AGY_HOOK_CLI_FLAG, evaluateAgyHook } from "../agy/agy-hook-cli";
 import {
 	AgySessionPool,
+	buildAgyHookCommands,
 	getAgySessionPool,
 	resetAgySessionPoolForTest,
 } from "../agy/agy-session-pool";
@@ -625,5 +628,86 @@ describe("AgySessionPool end-to-end ACP + MCP bridge", () => {
 		expect(compactedSessionId).not.toBe(clearedSessionId);
 		expect(compactedEvents.map((e) => e.text ?? "").join("")).toBe("TURN_1:POST_COMPACT_MSG");
 		resetAgySessionPoolForTest();
+	});
+
+	test("compiled hook commands route through --agy-hook before shouldRunManager and never launch manager", async () => {
+		const compiledCmds = buildAgyHookCommands({
+			compiled: true,
+			execPath: "D:\\narrafork\\dist\\narrafork.exe",
+			denyScript: "C:\\tmp\\deny-internal.js",
+			preInvokeScript: "C:\\tmp\\pre-invoke.js",
+			injectionFile: "C:\\Users\\Test User\\.narrafork\\pending-injection.json",
+		});
+		expect(compiledCmds.denyCommand).toBe(
+			`"D:\\narrafork\\dist\\narrafork.exe" ${AGY_HOOK_CLI_FLAG} deny`,
+		);
+		expect(compiledCmds.preInvokeCommand).toBe(
+			`"D:\\narrafork\\dist\\narrafork.exe" ${AGY_HOOK_CLI_FLAG} pre-invoke "C:\\Users\\Test User\\.narrafork\\pending-injection.json"`,
+		);
+
+		const devCmds = buildAgyHookCommands({
+			compiled: false,
+			execPath: "C:\\bun\\bun.exe",
+			denyScript: "C:\\tmp\\deny-internal.js",
+			preInvokeScript: "C:\\tmp\\pre-invoke.js",
+			injectionFile: "C:\\tmp\\pending-injection.json",
+		});
+		expect(devCmds.denyCommand).toBe('"C:\\bun\\bun.exe" "C:\\tmp\\deny-internal.js"');
+		expect(devCmds.preInvokeCommand).toBe('"C:\\bun\\bun.exe" "C:\\tmp\\pre-invoke.js"');
+
+		// Guard: server/index.ts must intercept AGY_HOOK_CLI_FLAG before shouldRunManager so compiled
+		// narrafork.exe hook invocations never enter runManager() and steal browser focus.
+		const indexPath = fileURLToPath(new URL("../../../index.ts", import.meta.url));
+		const indexSource = readFileSync(indexPath, "utf8");
+		const hookIdx = indexSource.indexOf("AGY_HOOK_CLI_FLAG");
+		const managerIdx = indexSource.indexOf("shouldRunManager(");
+		expect(hookIdx).toBeGreaterThan(0);
+		expect(managerIdx).toBeGreaterThan(hookIdx);
+
+		// Unit evaluation of both hook actions.
+		expect(evaluateAgyHook(["deny"])).toBe(AGY_DENY_INTERNAL_PAYLOAD);
+		const tempDir = mkdtempSync(join(tmpdir(), "agy-hook-cli-"));
+		cleanupDirs.push(tempDir);
+		const injectionFile = join(tempDir, "pending-injection.json");
+		expect(evaluateAgyHook(["pre-invoke", injectionFile])).toBe("{}");
+
+		writeFileSync(injectionFile, JSON.stringify({ text: "MID_TURN_UPDATE" }), "utf8");
+		expect(JSON.parse(evaluateAgyHook(["pre-invoke", injectionFile]))).toEqual({
+			injectSteps: [{ systemMessage: { systemMessage: "MID_TURN_UPDATE" } }],
+		});
+		expect(existsSync(injectionFile)).toBe(false);
+
+		// Real subprocess execution through server/index.ts --agy-hook (must exit 0 immediately
+		// without opening DB, instance lock, or server).
+		const denyProc = Bun.spawn([process.execPath, indexPath, AGY_HOOK_CLI_FLAG, "deny"], {
+			stdout: "pipe",
+			stderr: "pipe",
+			windowsHide: true,
+		});
+		const [denyOut, denyExit] = await Promise.all([
+			new Response(denyProc.stdout).text(),
+			denyProc.exited,
+		]);
+		expect(denyExit).toBe(0);
+		expect(JSON.parse(denyOut.trim())).toEqual(JSON.parse(AGY_DENY_INTERNAL_PAYLOAD));
+
+		writeFileSync(injectionFile, JSON.stringify({ text: "SUBPROCESS_INJECT" }), "utf8");
+		const preProc = Bun.spawn(
+			[process.execPath, indexPath, AGY_HOOK_CLI_FLAG, "pre-invoke", injectionFile],
+			{
+				stdout: "pipe",
+				stderr: "pipe",
+				windowsHide: true,
+			},
+		);
+		const [preOut, preExit] = await Promise.all([
+			new Response(preProc.stdout).text(),
+			preProc.exited,
+		]);
+		expect(preExit).toBe(0);
+		expect(JSON.parse(preOut.trim())).toEqual({
+			injectSteps: [{ systemMessage: { systemMessage: "SUBPROCESS_INJECT" } }],
+		});
+		expect(existsSync(injectionFile)).toBe(false);
 	});
 });
