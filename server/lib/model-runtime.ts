@@ -110,6 +110,14 @@ export function runtimeProvider(prefix: string): RuntimeModelSummary["provider"]
 			generation: connection?.disabled ? undefined : connection?.generation,
 		};
 	}
+	if (prefix === "antigravity") {
+		return {
+			id: prefix,
+			prefix,
+			name: "Antigravity",
+			generation: getSettingsRevision(),
+		};
+	}
 	return { id: prefix, prefix, name: prefix };
 }
 

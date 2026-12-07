@@ -37,6 +37,8 @@ interface BadgeSettings {
 	nugProviders?: unknown;
 	tokendance?: unknown;
 	commandCode?: unknown;
+	antigravity?: unknown;
+	agent?: unknown;
 }
 
 /** Build the same window/amount presentation for every source, without reading detail. */
@@ -59,9 +61,22 @@ export function buildModelMenuProviderBadges(
 	if ((settingsData?.commandCode as { disabled?: boolean } | undefined)?.disabled) {
 		disabled.add("CommandCode");
 	}
+	if ((settingsData?.antigravity as { disabled?: boolean } | undefined)?.disabled) {
+		disabled.add("antigravity");
+	}
+	const agentDisabled = (settingsData?.agent as { disabledProviders?: unknown } | undefined)
+		?.disabledProviders;
+	if (Array.isArray(agentDisabled)) {
+		for (const prefix of agentDisabled) {
+			if (typeof prefix === "string" && prefix) disabled.add(prefix);
+		}
+	}
 	const groups = new Map<string, QuotaSnapshotEntry[]>();
 	for (const entry of selectQuotaEntries(entries)) {
-		if (disabled.has(entry.groupId)) continue;
+		if (disabled.has(entry.groupId) || disabled.has(entry.prefix)) continue;
+		// Antigravity models always execute on the currently active account; keep inactive
+		// accounts out of the model-picker badge so windows stay clean and unambiguous.
+		if (entry.templateId === "antigravity" && entry.primary === false) continue;
 		const group = groups.get(entry.prefix) ?? [];
 		group.push(entry);
 		groups.set(entry.prefix, group);
@@ -70,13 +85,25 @@ export function buildModelMenuProviderBadges(
 	const providerBalances: Record<string, ProviderBalanceBadge> = {};
 	for (const [prefix, group] of groups) {
 		const views = group.map((entry) => quotaSnapshotView(entry.snapshot, prefix, t, now));
-		const windows = views.flatMap((view, index) =>
-			view.windows.map((window) => ({
+		const windows = views.flatMap((view, index) => {
+			const entry = group[index];
+			const plan = entry?.snapshot?.plan;
+			const entryLabel =
+				group.length > 1
+					? entry?.templateId === "antigravity" && plan
+						? /^gemini/i.test(plan)
+							? "Gemini"
+							: /claude|gpt/i.test(plan)
+								? "Claude/GPT"
+								: plan
+						: String(index + 1)
+					: null;
+			return view.windows.map((window) => ({
 				...window,
 				id: `${index}:${window.id}`,
-				label: group.length > 1 ? `${index + 1} · ${window.label}` : window.label,
-			})),
-		);
+				label: entryLabel ? `${entryLabel} · ${window.label}` : window.label,
+			}));
+		});
 		const failed = views.some((view) => view.failed);
 		if (windows.length) {
 			const level = worstQuotaLevel(windows.map((window) => window.level));

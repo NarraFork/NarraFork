@@ -22,6 +22,7 @@ export const HOST_RESERVED_PREFIXES = new Set([
 	"default",
 	"summary",
 	"codex",
+	"antigravity",
 ]);
 const FORBIDDEN_OBJECT_KEYS = new Set(["__proto__", "prototype", "constructor"]);
 

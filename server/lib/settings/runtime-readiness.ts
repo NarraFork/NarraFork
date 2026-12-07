@@ -1,5 +1,7 @@
+import { ANTIGRAVITY_PROVIDER } from "@shared/antigravity";
 import { FOLLOW_PARENT_MODEL } from "@shared/model-selection";
 import { pluginProviderRegistry } from "../../services/plugin-provider-registry";
+import { cachedAgyModels } from "../agent/agy/agy-models";
 import { getCodexManager } from "../codex-manager";
 import { canonicalCatalogModelId } from "../model-catalog";
 import { configuredModelSelection } from "./provider";
@@ -19,6 +21,15 @@ export function runtimeModelReadiness(source: NarraForkSettings, value: string):
 	if (prefix === "tokendance") return !source.tokendance?.disabled && !!source.tokendance?.apiKey;
 	if (prefix === "CommandCode" || prefix === "commandcode" || prefix === "command-code")
 		return source.commandCode?.disabled ? false : source.commandCode?.apiKey ? true : null;
+	if (prefix === ANTIGRAVITY_PROVIDER)
+		return source.antigravity?.disabled
+			? false
+			: cachedAgyModels(undefined, {
+						disabled: source.antigravity?.disabled,
+						configuredPath: source.antigravity?.executablePath,
+					}).length > 0
+				? true
+				: null;
 	for (const providers of [
 		source.customApiProviders,
 		source.nugProviders,

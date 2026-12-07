@@ -34,6 +34,8 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { activeDatabaseBackend } from "../db";
 import { agentGenerateWithMetaResolved } from "../lib/agent";
+import { cachedAgyModels } from "../lib/agent/agy/agy-models";
+import { disposeAgySessionPool } from "../lib/agent/agy/agy-session-pool";
 import { serializeDiagnosticError } from "../lib/agent/diagnostic-fetch";
 import { listProviderReadiness, resolveProviderAndModel } from "../lib/agent/provider";
 import { type CapturedRequest, createUrlCapture } from "../lib/agent/request-url-tracker";
@@ -143,6 +145,7 @@ import { getTokenDanceConnection } from "../services/tokendance-service";
 import { closeAllExternalNarratorConnections } from "../websocket/oauth-connection-registry";
 import { closeVNetConnections } from "../websocket/vnet-ws";
 import { getAnthropicCachedModelsGrouped, purgeAnthropicProviderCache } from "./anthropic";
+import { antigravityRoutes } from "./antigravity";
 import { dataDirectorySecurityRoutes } from "./data-directory-security";
 import { getGeminiCachedModelsGrouped, purgeGeminiProviderCache } from "./gemini";
 import { purgeNugProviderCache } from "./nug";
@@ -941,6 +944,7 @@ export function normalizeLegacySettingsPatch(body: unknown): unknown {
 
 export const settingsRoutes = new Hono();
 settingsRoutes.route("/data-directory-security", dataDirectorySecurityRoutes);
+settingsRoutes.route("/antigravity", antigravityRoutes);
 
 /** Mask an API key for safe display (show last 4 chars). */
 function maskApiKey(key?: string): string {
@@ -1109,6 +1113,17 @@ async function buildModelListFields(source: NarraForkSettings) {
 		commandcodeAvailable: hasConfiguredCommandCodeProvider(),
 		commandcodeModels: commandCodeCatalog.models,
 		commandcodeModelsPending: commandCodeCatalog.pending,
+		antigravityAvailable:
+			!source.antigravity?.disabled &&
+			!source.agent.disabledProviders?.includes("antigravity") &&
+			cachedAgyModels(undefined, {
+				disabled: source.antigravity?.disabled,
+				configuredPath: source.antigravity?.executablePath,
+			}).length > 0,
+		antigravityModels: cachedAgyModels(undefined, {
+			disabled: source.antigravity?.disabled,
+			configuredPath: source.antigravity?.executablePath,
+		}).map((model) => model.id),
 	};
 }
 
@@ -1785,6 +1800,7 @@ settingsRoutes.patch("/", requireAdmin, async (c) => {
 				"codex",
 				"tokendance",
 				"auto",
+				"antigravity",
 				"__agg__",
 				"__unavailable__",
 			]);
@@ -2134,6 +2150,16 @@ settingsRoutes.patch("/", requireAdmin, async (c) => {
 		const oauthExternalWebSocketChanged =
 			JSON.stringify(current.oauth?.externalWebSocket ?? {}) !==
 			JSON.stringify(merged.oauth?.externalWebSocket ?? {});
+
+		if (validated.agent?.disabledProviders !== undefined) {
+			const agyDisabled = Boolean(merged.agent.disabledProviders?.includes("antigravity"));
+			if (Boolean(merged.antigravity?.disabled) !== agyDisabled) {
+				merged.antigravity = { ...merged.antigravity, disabled: agyDisabled };
+				if (agyDisabled) {
+					void disposeAgySessionPool();
+				}
+			}
+		}
 
 		normalizeCustomApiProviderSettings(merged);
 		normalizeSearchSettings(merged);

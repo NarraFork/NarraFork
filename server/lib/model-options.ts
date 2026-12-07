@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { ANTIGRAVITY_PROVIDER } from "@shared/antigravity";
 import { type AutoRouteSignals, inputLimitedValues } from "@shared/auto-route-strategy";
 import { parseModelId } from "@shared/model-id";
 import { routingRule } from "@shared/model-routing";
@@ -64,7 +65,7 @@ export function captureModelOptionsSnapshot(): ModelOptionsSnapshot {
 		(settings.customApiProviders?.length ?? 0) +
 			(settings.nugProviders?.length ?? 0) +
 			pluginProviderRegistry.modelOptionsOwnerCount +
-			3 >
+			4 >
 		1024
 	)
 		throw new ModelOptionsError("MODEL_OPTIONS_INPUT_LIMIT", "Too many model cache owners");
@@ -102,6 +103,10 @@ export function captureModelOptionsSnapshot(): ModelOptionsSnapshot {
 		fallbackConfig.set("tokendance", {});
 	if (settings.commandCode?.apiKey?.trim() && !settings.commandCode.disabled)
 		fallbackConfig.set("CommandCode", {});
+	if (!settings.antigravity?.disabled && settings.antigravity?.defaultModel?.trim())
+		fallbackConfig.set(ANTIGRAVITY_PROVIDER, {
+			defaultModel: settings.antigravity.defaultModel,
+		});
 	const captures: ModelOptionsCapture[] = [];
 	const fallbackCaptures: ModelOptionsCapture[] = [];
 	let codex = false;

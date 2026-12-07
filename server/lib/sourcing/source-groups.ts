@@ -7,6 +7,7 @@
  * providers. Read-only; rebuilt only when the settings revision or the plugin registry
  * revision moves.
  */
+import { ANTIGRAVITY_PROVIDER } from "@shared/antigravity";
 import { identifyService, type SourceProtocol, type SourceRegion } from "@shared/sourcing/identify";
 import { TOKENDANCE_PREFIX } from "@shared/tokendance";
 import { pluginProviderRegistry } from "../../services/plugin-provider-registry";
@@ -76,6 +77,13 @@ function buildSourceGroups(): readonly SourceGroupView[] {
 			name: "Command Code",
 			disabled: !!settings.commandCode?.disabled,
 			endpoint: settings.commandCode?.baseUrl ? { baseUrl: settings.commandCode.baseUrl } : {},
+		}),
+		group("antigravity", {
+			id: ANTIGRAVITY_PROVIDER,
+			prefix: ANTIGRAVITY_PROVIDER,
+			name: "Antigravity",
+			disabled: !!settings.antigravity?.disabled,
+			endpoint: {},
 		}),
 	];
 	for (const config of settings.customApiProviders ?? []) {

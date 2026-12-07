@@ -20,6 +20,7 @@ export const SERVICE_TEMPLATE_IDS = [
 	"gemini",
 	"tokendance",
 	"command-code",
+	"antigravity",
 	"openai-compatible",
 	"anthropic-compatible",
 	"gemini-compatible",

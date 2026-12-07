@@ -10,7 +10,9 @@ import {
 	useProviderModelRefreshCapability,
 	useProviderRuntimeCapability,
 } from "../../../hooks/usePlatform";
+import { quotaSnapshotsKey } from "../../../hooks/useQuotaSnapshots";
 import { api } from "../../../lib/api";
+import { request } from "../../../lib/api/client";
 import { requestNugModelRefreshOnPickerOpen } from "../../../lib/nug-model-refresh";
 
 /** Per-provider-group header actions in {@link ModelMenuItems}. */
@@ -20,7 +22,14 @@ export interface ProviderHeaderActions {
 	refreshing?: boolean;
 }
 
-type RefreshKind = "openai" | "anthropic" | "gemini" | "nug" | "commandcode" | "tokendance";
+type RefreshKind =
+	| "openai"
+	| "anthropic"
+	| "gemini"
+	| "nug"
+	| "commandcode"
+	| "tokendance"
+	| "antigravity";
 
 interface ProviderRef {
 	id?: string;
@@ -59,6 +68,7 @@ export function buildProviderRefreshTargets(
 	if (options.admin) {
 		out.CommandCode = { kind: "commandcode" };
 		out.tokendance = { kind: "tokendance" };
+		out.antigravity = { kind: "antigravity" };
 	}
 	return out;
 }
@@ -93,6 +103,8 @@ async function refreshProviderCatalog(target: { kind: RefreshKind; id?: string }
 			return api.commandCodeRefreshModels();
 		case "tokendance":
 			return api.tokenDanceRefreshModels();
+		case "antigravity":
+			return request("/settings/antigravity/models/refresh", { method: "POST" });
 	}
 }
 
@@ -133,6 +145,12 @@ export function useModelMenuRefreshProps(nugProviderIdByPrefix: Record<string, s
 					qc.invalidateQueries({ queryKey: ["settings"] }),
 					qc.invalidateQueries({ queryKey: ["admin", "settings"] }),
 					qc.invalidateQueries({ queryKey: modelCatalogKeys.all }),
+					...(target.kind === "antigravity"
+						? [
+								qc.invalidateQueries({ queryKey: quotaSnapshotsKey }),
+								qc.invalidateQueries({ queryKey: ["admin", "antigravity"] }),
+							]
+						: []),
 				]);
 			} catch (error) {
 				notifications.show({

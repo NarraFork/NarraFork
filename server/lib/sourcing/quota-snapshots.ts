@@ -10,6 +10,15 @@ import {
 	getTokenDanceQuotaSnapshot,
 	isTokenDanceQuotaRefreshing,
 } from "../../services/tokendance-service";
+import { agyAccounts } from "../agent/agy/agy-accounts";
+import { cachedAgyModels } from "../agent/agy/agy-models";
+import {
+	agyGroupToQuotaSnapshot,
+	isAgyQuotaRefreshing,
+	peekAllAgyQuotas,
+	refreshAgyQuota,
+} from "../agent/agy/agy-quota";
+import { getAgySessionPool } from "../agent/agy/agy-session-pool";
 import { getCodexManager } from "../codex-manager";
 import { resolveCommandCodeToken } from "../commandcode-manager";
 import {
@@ -241,6 +250,8 @@ export function readQuotaSnapshots(
 	const entries: QuotaSnapshotEntry[] = [];
 	for (const group of listSourceGroups()) {
 		if (groupId && group.id !== groupId) continue;
+		// Antigravity quotas are per-account/per-group and appended asynchronously via antigravityQuotaEntries.
+		if (group.templateId === "antigravity") continue;
 		const template = getServiceTemplate(group.templateId);
 		const ids = credentialIds(group);
 		const selected =
@@ -320,6 +331,74 @@ export function readQuotaSnapshots(
 	return { entries };
 }
 
+/**
+ * Antigravity per-account quota snapshots read from the local `agy usage --json` cache.
+ *
+ * When `staleWhileRevalidate` is enabled and Antigravity is ready, triggers a non-blocking
+ * background refresh of the active account (respecting the 5-minute TTL and in-flight dedup)
+ * so both the settings panel and narrator status bar populate subscription quotas automatically.
+ *
+ * Admins see every cached account; ordinary users see only the currently active account.
+ */
+export async function antigravityQuotaEntries(
+	isAdmin: boolean,
+	staleWhileRevalidate = false,
+): Promise<QuotaSnapshotEntry[]> {
+	if (settings.antigravity?.disabled || settings.agent.disabledProviders?.includes("antigravity")) {
+		return [];
+	}
+	const executable = getAgySessionPool().resolveExecutable();
+	if (!executable) return [];
+	const state = await agyAccounts.state().catch(() => ({ accounts: [], activeId: undefined }));
+	const activeId = state.activeId ?? "default";
+	const ready =
+		cachedAgyModels(executable, {
+			disabled: settings.antigravity?.disabled,
+			configuredPath: settings.antigravity?.executablePath,
+		}).length > 0;
+	if (staleWhileRevalidate && ready) {
+		void refreshAgyQuota(executable, activeId).catch(() => undefined);
+	}
+	const quotas = peekAllAgyQuotas(executable);
+	const entries: QuotaSnapshotEntry[] = [];
+	const refreshingActive = isAgyQuotaRefreshing(executable, activeId);
+	let hasActiveEntry = false;
+	for (const [accountId, snapshot] of Object.entries(quotas)) {
+		if (!isAdmin && accountId !== activeId) continue;
+		const fetchedAt = Date.parse(snapshot.fetchedAt) || Date.now();
+		for (const group of snapshot.groups) {
+			const quota = agyGroupToQuotaSnapshot(group, fetchedAt);
+			if (!quota.windows.length) continue;
+			if (accountId === activeId) hasActiveEntry = true;
+			entries.push({
+				groupId: `antigravity:${accountId}:${group.name}`,
+				prefix: "antigravity",
+				templateId: "antigravity",
+				credentialId: isAdmin ? accountId : null,
+				source: "probe",
+				supported: true,
+				primary: accountId === activeId,
+				...(accountId === activeId && refreshingActive ? { refreshing: true } : {}),
+				snapshot: { ...quota, plan: group.name },
+			});
+		}
+	}
+	if (!hasActiveEntry && ready && refreshingActive) {
+		entries.push({
+			groupId: `antigravity:${activeId}`,
+			prefix: "antigravity",
+			templateId: "antigravity",
+			credentialId: isAdmin ? activeId : null,
+			source: "probe",
+			supported: true,
+			primary: true,
+			refreshing: true,
+			snapshot: null,
+		});
+	}
+	return entries;
+}
+
 export interface QuotaRefreshFilter {
 	groupId?: string;
 	credentialId?: string;
@@ -344,6 +423,27 @@ export function refreshQuotaSnapshots(
 	const jobs: Promise<QuotaSnapshot | undefined>[] = [];
 	for (const group of listSourceGroups()) {
 		if (group.disabled || (filter.groupId && filter.groupId !== group.id)) continue;
+		if (group.templateId === "antigravity") {
+			const executable = getAgySessionPool().resolveExecutable();
+			if (executable) {
+				jobs.push(
+					agyAccounts
+						.state()
+						.catch(() => ({ accounts: [], activeId: undefined }))
+						.then((state) => {
+							const activeId = state.activeId ?? "default";
+							if (filter.credentialId && filter.credentialId !== activeId) return undefined;
+							return refreshAgyQuota(executable, activeId, { force: true }).then((snap) => {
+								const first = snap?.groups[0];
+								return first
+									? agyGroupToQuotaSnapshot(first, Date.parse(snap.fetchedAt) || Date.now())
+									: undefined;
+							});
+						}),
+				);
+			}
+			continue;
+		}
 		const probe = getServiceTemplate(group.templateId).probeQuota;
 		if (!probe) continue;
 		for (const id of credentialIds(group)) {

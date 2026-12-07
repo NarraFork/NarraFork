@@ -55,6 +55,7 @@ import {
 	NarratorStatusToolbar,
 	type NarratorStatusToolbarAction,
 } from "../header/NarratorStatusToolbar";
+import { AntigravityQuotaRefreshButton } from "../model/AntigravityQuotaRefreshButton";
 import { CodexQuotaIndicator } from "../model/CodexQuotaIndicator";
 import { modelInheritanceLabel } from "../model/model-inheritance-label";
 import {
@@ -886,23 +887,38 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 								compact={isMobileViewport}
 							/>
 							{!isWorkspacePreview &&
-								quota.entries.map((entry, index) => (
-									<QuotaSnapshotIndicator
-										key={`${entry.groupId}:${entry.credentialId ?? ""}`}
-										snapshot={entry.snapshot}
-										title={entry.prefix}
-										waitingForQuota={quota.waitingForQuota}
-										waitingText={quota.waitingText}
-										isMobile={isMobileViewport}
-										detailsFooter={
-											index === 0 && recharge.showInDetails ? (
-												<Button size="compact-xs" variant="light" onClick={recharge.onOpen}>
-													{t("recharge.open")}
-												</Button>
-											) : undefined
-										}
-									/>
-								))}
+								quota.entries.map((entry, index) => {
+									const planName = entry.snapshot?.plan;
+									const indicatorTitle =
+										entry.prefix === "antigravity"
+											? planName && /^gemini/i.test(planName)
+												? t("antigravityQuotaGroupGemini")
+												: planName && /claude|gpt/i.test(planName)
+													? t("antigravityQuotaGroupClaude")
+													: "Antigravity"
+											: entry.prefix;
+									return (
+										<QuotaSnapshotIndicator
+											key={`${entry.groupId}:${entry.credentialId ?? ""}`}
+											snapshot={entry.snapshot}
+											title={indicatorTitle}
+											waitingForQuota={quota.waitingForQuota}
+											waitingText={quota.waitingText}
+											isMobile={isMobileViewport}
+											detailsFooter={
+												entry.prefix === "antigravity" ? (
+													currentUser?.role === "admin" ? (
+														<AntigravityQuotaRefreshButton />
+													) : undefined
+												) : index === 0 && recharge.showInDetails ? (
+													<Button size="compact-xs" variant="light" onClick={recharge.onOpen}>
+														{t("recharge.open")}
+													</Button>
+												) : undefined
+											}
+										/>
+									);
+								})}
 							{recharge.showButton && (
 								<Button size="compact-xs" variant="subtle" onClick={recharge.onOpen}>
 									{t("recharge.open")}

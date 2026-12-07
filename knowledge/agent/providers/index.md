@@ -29,12 +29,13 @@ verified_at: edf54dcc20d3850cf06b843dc2f9657d9c56f9d0
 - 来源与解析（本节）：`resolveProviderAndModel` 与 `ProviderSourceRegistry`。
 - 通用适配器：Anthropic / OpenAI / Gemini 及其历史构造、协议切换、上游拒绝降级，在 [适配器与历史构造](adapters.md)。
 - Codex：独立的 Responses WebSocket 适配器，在 [Codex](codex.md)。
+- Antigravity：基于 `agy acp` + 隔离自定义 Agent + 环回 MCP 桥接的原生适配器，在 [Antigravity](antigravity.md)。
 - 网关类：NUG、TokenDance、CommandCode、OpenCode，委托通用适配器并经网关出站，在 [网关类提供商](gateways.md)。
 - 设置页与路由：添加连接、模型列表缓存、本机导入，在 [设置页与路由](settings-ui.md)。
 
 ## 关键规则
 - 模型 ID 形如 `prefix:model`，`resolveProviderAndModel` 先查内置来源（`ProviderSourceRegistry`，路由与就绪状态必须一起注册），内置都不接受时才查插件提供的外部来源，因此插件不能抢占内置前缀；都没有则抛出 “provider is not configured”（`provider.ts`）。前缀 `tutorial` 已退役，直接报错。
-- 内置来源：tokendance、codex、CommandCode，以及 anthropic / nug / openai / gemini 四族按配置实例化的 API 连接（`registerCredentialProviderSource`）。
+- 内置来源：tokendance、codex、CommandCode、antigravity，以及 anthropic / nug / openai / gemini 四族按配置实例化的 API 连接（`registerCredentialProviderSource`）。
 - 多密钥连接包 `PooledProvider`，单密钥直连（判定分支见 [凭证池与存储](../credentials.md)）。
 - 引用模型却解析不出提供商时是不可重试的注册表错误，与瞬时上游失败区分，见适配器节点。
 - 适配器族与委托关系：`AnthropicProvider`、`OpenAIProvider`、`GeminiProvider`/`GeminiInteractionsProvider`、`CodexProvider`、`NugProvider`（委托 Anthropic/OpenAI）、`TokenDanceProvider`（按所选协议委托）、CommandCode（按模型选 Anthropic 或 OpenAI 适配器）。
@@ -69,5 +70,6 @@ verified_at: edf54dcc20d3850cf06b843dc2f9657d9c56f9d0
 
 - [适配器与历史构造](adapters.md)：适配器接口与解析、Anthropic / OpenAI / Gemini 适配器、历史与图片构造、协议切换、降级、快速模式。
 - [Codex](codex.md)：Codex 提供商：请求身份头、Responses WebSocket、换号重试、图片生成错误。
+- [Antigravity](antigravity.md)：Antigravity (`agy`) 提供商：ACP + 可挂起 MCP 桥接、多账号钥匙串、原生额度与设置页。
 - [网关类提供商](gateways.md)：NUG、TokenDance、CommandCode、OpenCode 等经网关或中转接入的提供商。
 - [设置页与路由](settings-ui.md)：提供商设置页、各提供商路由、导入与连接测试。

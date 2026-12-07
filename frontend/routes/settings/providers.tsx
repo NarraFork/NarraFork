@@ -35,6 +35,7 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { useConfirmDialog } from "../../components/common/confirm-dialog-context";
+import { AntigravitySection } from "../../components/providers/AntigravitySection";
 import { AutoParticipationSwitch } from "../../components/providers/AutoParticipationSwitch";
 import { CodexSection } from "../../components/providers/CodexSection";
 import { CommandCodeSection } from "../../components/providers/CommandCodeSection";
@@ -97,6 +98,7 @@ import {
 import { invalidateQuotaSnapshots } from "../../hooks/useQuotaSnapshots";
 import { useRegisterSettingsDraft } from "../../hooks/useSettingsDraft";
 import { api } from "../../lib/api";
+import { request } from "../../lib/api/client";
 import type { ModelOption } from "../../lib/constants";
 import { replaceCurrentHistoryState } from "../../lib/history-entry";
 import { SAFE_AREA_INSET_BOTTOM } from "../../lib/safe-area";
@@ -374,7 +376,7 @@ function SettingsProvidersPage() {
 	);
 
 	// ── Prefix conflict detection ──
-	const RESERVED_PREFIXES = useMemo(() => new Set(["codex", "CommandCode"]), []);
+	const RESERVED_PREFIXES = useMemo(() => new Set(["codex", "CommandCode", "antigravity"]), []);
 	const allPrefixToId = useMemo(() => {
 		const map = new Map<string, string>();
 		for (const p of [...state.customApiProviders, ...state.nugProviders]) {
@@ -420,6 +422,7 @@ function SettingsProvidersPage() {
 			// mounted components that consume ["settings"].
 			qc.setQueryData(["admin", "settings"], data);
 			qc.setQueryData(["settings"], data);
+			void qc.invalidateQueries({ queryKey: ["admin", "antigravity"] });
 		},
 		onError: (error) => {
 			notifications.show({
@@ -648,7 +651,10 @@ function SettingsProvidersPage() {
 				messages: {
 					invalidDraft: t("addProviderInvalidDraft"),
 					prefixConflict: (prefix) =>
-						t(prefix === "codex" ? "prefixReserved" : "prefixDuplicate", { prefix }),
+						t(
+							prefix === "codex" || prefix === "antigravity" ? "prefixReserved" : "prefixDuplicate",
+							{ prefix },
+						),
 					unconfirmedSave: t("addProviderSaveUnconfirmed"),
 				},
 			});
@@ -698,6 +704,17 @@ function SettingsProvidersPage() {
 	// Existence-only probe of other tools' config directories (reads no file),
 	// so the add page offers "import from this machine" only when there is something.
 	const canImport = user?.role === "admin";
+	const antigravityAccounts = useQuery({
+		queryKey: ["admin", "antigravity"],
+		queryFn: ({ signal }) =>
+			request<{
+				config?: { disabled?: boolean };
+				accounts: Array<{ id: string; email?: string; note?: string }>;
+			}>("/settings/antigravity", { signal }),
+		enabled: user?.role === "admin",
+		staleTime: 30_000,
+		retry: false,
+	});
 	const localDetect = useQuery({
 		queryKey: ["provider-import", "local-detect"],
 		queryFn: api.detectLocalProviders,
@@ -828,6 +845,7 @@ function SettingsProvidersPage() {
 		providerLabels,
 		codexModels,
 		commandcodeModels,
+		antigravityModels,
 		openaiByProvider,
 		anthropicByProvider,
 		geminiByProvider,
@@ -918,10 +936,21 @@ function SettingsProvidersPage() {
 
 	// ── Build provider groups for overview ──
 	const providerSortLocale = i18n.resolvedLanguage;
+	const antigravityAccountLabels = useMemo(
+		() =>
+			(antigravityAccounts.data?.accounts ?? []).map(
+				(account) =>
+					account.note?.trim() ||
+					account.email?.trim() ||
+					`${t("antigravity.account", { defaultValue: "Account" })} ${account.id.slice(0, 8)}`,
+			),
+		[antigravityAccounts.data, t],
+	);
+	const antigravityConfigDisabled = Boolean(antigravityAccounts.data?.config?.disabled);
 	const providerGroups = useMemo(() => {
 		const byName = new Intl.Collator(providerSortLocale, { numeric: true, sensitivity: "base" });
 		const byPrefix = new Map<string, ModelOption[]>();
-		const platformPrefixes = new Set(["codex", "CommandCode"]);
+		const platformPrefixes = new Set(["codex", "CommandCode", "antigravity"]);
 		if (tokenDance?.connected) platformPrefixes.add("tokendance");
 		// Executable-plugin providers, keyed by prefix. They are presented like platform
 		// providers (single instance, not user-addable) but need their own lookup because
@@ -975,6 +1004,7 @@ function SettingsProvidersPage() {
 				});
 		for (const m of codexModels) addModel("codex", m);
 		for (const m of commandcodeModels) addModel("CommandCode", m);
+		for (const m of antigravityModels) addModel("antigravity", m);
 		for (const g of openaiByProvider) for (const m of g.models) addModel(g.prefix, m);
 		for (const g of anthropicByProvider) for (const m of g.models) addModel(g.prefix, m);
 		for (const g of geminiByProvider) for (const m of g.models) addModel(g.prefix, m);
@@ -1038,7 +1068,9 @@ function SettingsProvidersPage() {
 						? tokenDanceDisabled
 						: prefix === "CommandCode"
 							? state.commandCode.disabled
-							: state.disabledProviders.has(prefix) || !!match?.disabled;
+							: prefix === "antigravity"
+								? state.disabledProviders.has("antigravity") || antigravityConfigDisabled
+								: state.disabledProviders.has(prefix) || !!match?.disabled;
 
 				// 开关在草稿中立即更新，排序等保存后再移动卡片。
 				const savedMatch = providerId ? savedById.get(providerId) : undefined;
@@ -1072,6 +1104,9 @@ function SettingsProvidersPage() {
 					isPlatform,
 					...(plugin?.pluginId ? { pluginId: plugin.pluginId } : {}),
 					...(plugin?.contributionId ? { contributionId: plugin.contributionId } : {}),
+					...(prefix === "antigravity" && antigravityAccountLabels.length
+						? { accountLabels: antigravityAccountLabels }
+						: {}),
 				};
 			})
 			.sort(
@@ -1083,6 +1118,7 @@ function SettingsProvidersPage() {
 	}, [
 		codexModels,
 		commandcodeModels,
+		antigravityModels,
 		openaiByProvider,
 		anthropicByProvider,
 		geminiByProvider,
@@ -1099,6 +1135,8 @@ function SettingsProvidersPage() {
 		state.commandCode,
 		savedProviderSnapshot,
 		tokenDanceDisabled,
+		antigravityAccountLabels,
+		antigravityConfigDisabled,
 		t,
 	]);
 
@@ -1110,6 +1148,7 @@ function SettingsProvidersPage() {
 		const target = search.provider;
 		if (!target) return null;
 		if (target === "tokendance") return tokenDance?.connected ? "tokendance" : null;
+		if (target === "antigravity") return user?.role === "admin" ? target : null;
 		if (target === "codex" || target === "CommandCode") return target;
 		const configured = [...state.customApiProviders, ...state.nugProviders];
 		const byId = configured.find((p) => p.id === target);
@@ -1123,6 +1162,7 @@ function SettingsProvidersPage() {
 	}, [
 		search.provider,
 		tokenDance?.connected,
+		user?.role,
 		state.customApiProviders,
 		state.nugProviders,
 		pluginProviderGroups,
@@ -1269,6 +1309,29 @@ function SettingsProvidersPage() {
 
 	// ── Render overview or config view ──
 	const renderContent = () => {
+		if (selectedProvider === "antigravity") {
+			return (
+				<ProviderConfigView
+					providerLabel="Antigravity"
+					onClose={() => setSelectedProvider(null)}
+					header={
+						<AutoParticipationSwitch
+							prefix="antigravity"
+							participates={!state.autoExcludedProviders.has("antigravity")}
+							savedParticipates={
+								!savedProviderSnapshot.autoExcludedProviders.includes("antigravity")
+							}
+							onChange={(participates) => dispatchers.setAutoExcluded("antigravity", !participates)}
+						/>
+					}
+				>
+					<AntigravitySection
+						hiddenModels={state.hiddenModels}
+						onToggleHidden={dispatchers.toggleHidden}
+					/>
+				</ProviderConfigView>
+			);
+		}
 		if (selectedProvider) {
 			return (
 				<ProviderConfigView

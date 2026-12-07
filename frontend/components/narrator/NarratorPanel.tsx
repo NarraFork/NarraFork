@@ -718,9 +718,26 @@ function NarratorPanelBody({
 		if (currentRuntimeProvider?.quotaKind === "nug") return nugProviderInfo?.entries ?? [];
 		const prefix = resolvedModel?.split(":")[0];
 		if (!prefix) return [];
-		return selectQuotaEntries(quotaSnapshots?.entries ?? []).filter(
+		const matched = selectQuotaEntries(quotaSnapshots?.entries ?? []).filter(
 			(entry) => entry.prefix === prefix && entry.supported !== false,
 		);
+		if (prefix !== "antigravity") return matched;
+		// For Antigravity, show only the currently active account's quota in the conversation
+		// status bar (inactive accounts remain visible in Providers settings), and narrow to the
+		// subscription plan group governing the selected model when identifiable.
+		const activeEntries = matched.filter((entry) => entry.primary !== false);
+		const bareModel = resolvedModel?.slice(prefix.length + 1).toLowerCase() ?? "";
+		if (bareModel && activeEntries.length > 1) {
+			const isThirdParty = bareModel.startsWith("claude") || bareModel.startsWith("gpt");
+			const byModel = activeEntries.filter((entry) => {
+				const plan = (entry.snapshot?.plan ?? "").toLowerCase();
+				return isThirdParty
+					? plan.includes("claude") || plan.includes("gpt")
+					: plan.includes("gemini");
+			});
+			if (byModel.length > 0) return byModel;
+		}
+		return activeEntries;
 	}, [resolvedModel, quotaSnapshots, currentRuntimeProvider, nugProviderInfo]);
 	const nugQuotaSnapshot = currentQuotaEntries.find(
 		(entry) => entry.groupId === nugProviderInfo?.providerId,

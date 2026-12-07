@@ -381,6 +381,7 @@ describe("平台 provider 的开关走草稿", () => {
 			["codex", (state: ProvidersState) => state.disabledProviders.has("codex")],
 			["CommandCode", (state: ProvidersState) => state.commandCode.disabled],
 			["tokendance", (state: ProvidersState) => state.tokenDanceDisabled],
+			["antigravity", (state: ProvidersState) => state.disabledProviders.has("antigravity")],
 		] as const;
 
 		for (const [prefix, read] of cases) {
@@ -399,7 +400,7 @@ describe("平台 provider 的开关走草稿", () => {
 	});
 
 	test("平台清单是判定开关路径的唯一依据", () => {
-		for (const prefix of ["codex", "CommandCode", "tokendance"]) {
+		for (const prefix of ["codex", "CommandCode", "tokendance", "antigravity"]) {
 			expect(isPlatformProviderPrefix(prefix)).toBe(true);
 		}
 		expect(isPlatformProviderPrefix("custom-api")).toBe(false);

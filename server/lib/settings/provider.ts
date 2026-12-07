@@ -2,6 +2,7 @@
  * Provider resolution, model parsing, context window management, and model registry.
  * Extracted from the monolithic settings/index.ts.
  */
+import { ANTIGRAVITY_PROVIDER } from "@shared/antigravity";
 import { type AutoCandidateInput, autoCandidates, autoModelValue } from "@shared/auto-model";
 import {
 	decideAutoRoute,
@@ -23,6 +24,7 @@ import {
 } from "@shared/model-selection";
 import { localReasoningEffort, type ReasoningEffort } from "@shared/reasoning-effort";
 import { selectTokenDanceProtocol } from "@shared/tokendance";
+import { cachedAgyModels } from "../agent/agy/agy-models";
 import { getCodexManager } from "../codex-manager";
 import { resolveCommandCodeToken } from "../commandcode-manager";
 import {
@@ -195,6 +197,15 @@ registerModelOptionsCapture("codex", (group) =>
 registerModelOptionsCapture("command-code", (group) =>
 	captureCommandCodeModelOptions(group, s().commandCode?.apiKey, s().commandCode?.baseUrl),
 );
+registerModelOptionsCapture("antigravity", (group) =>
+	captureModelOptionsArray(
+		cachedAgyModels(undefined, {
+			disabled: s().antigravity?.disabled,
+			configuredPath: s().antigravity?.executablePath,
+		}),
+		(model) => optionInput(group, model.id, model.name),
+	),
+);
 registerModelOptionsCapture("tokendance", (group) => {
 	const source = getTokenDanceRuntimeConfig() ? s().tokendance?.models : undefined;
 	const capture = captureModelOptionsArray(source, (model) => optionInput(group, model.id));
@@ -217,6 +228,12 @@ registerModelListReader("command-code", () => {
 		(id) => getCachedCommandCodeModel(id) ?? { id },
 	);
 });
+registerModelListReader("antigravity", () =>
+	cachedAgyModels(undefined, {
+		disabled: s().antigravity?.disabled,
+		configuredPath: s().antigravity?.executablePath,
+	}).map((model) => ({ id: model.id })),
+);
 
 export function registerOpenaiModelChecker(checker: (model: string) => boolean): void {
 	openaiModelChecker = checker;
@@ -286,6 +303,7 @@ function getDisabledProviderPrefixes(): Set<string> {
 	const disabled = new Set(s().agent.disabledProviders ?? []);
 	const tokenDance = getTokenDanceRuntimeConfig();
 	if (tokenDance?.disabled) disabled.add("tokendance");
+	if (s().antigravity?.disabled) disabled.add(ANTIGRAVITY_PROVIDER);
 	for (const provider of [
 		...(s().customApiProviders ?? []),
 		...(s().openaiProviders ?? []),
@@ -769,6 +787,14 @@ function listCommandCodeModelValues(): string[] {
 	);
 }
 
+function listAntigravityModelValues(): string[] {
+	if (s().antigravity?.disabled) return [];
+	return cachedAgyModels(undefined, {
+		disabled: s().antigravity?.disabled,
+		configuredPath: s().antigravity?.executablePath,
+	}).map((model) => `${ANTIGRAVITY_PROVIDER}:${model.id}`);
+}
+
 /**
  * Get all available model values (provider:id format), excluding hidden models
  * and models from disabled providers.
@@ -782,6 +808,7 @@ export function getVisibleModels(includeHidden = false): string[] {
 	const nug = nugModelLister?.() ?? [];
 	const gemini = geminiModelLister?.() ?? [];
 	const commandCode = listCommandCodeModelValues();
+	const antigravity = listAntigravityModelValues();
 	const custom = (s().agent.customModels ?? []).map((m) => {
 		const value = m.value ?? "";
 		return value.includes(":") ? value : `${m.provider ?? "openai"}:${value}`;
@@ -798,6 +825,7 @@ export function getVisibleModels(includeHidden = false): string[] {
 		...nug,
 		...gemini,
 		...commandCode,
+		...antigravity,
 		...custom,
 		...extra,
 	]) {
@@ -987,6 +1015,17 @@ export function hasConfiguredCommandCodeProvider(): boolean {
 	return !config?.disabled && !!resolveCommandCodeToken(config?.apiKey).credential;
 }
 
+/** Antigravity 就绪与否以本地自检缓存的可用模型为准。 */
+export function hasConfiguredAntigravityProvider(): boolean {
+	return (
+		!s().antigravity?.disabled &&
+		cachedAgyModels(undefined, {
+			disabled: s().antigravity?.disabled,
+			configuredPath: s().antigravity?.executablePath,
+		}).length > 0
+	);
+}
+
 /**
  * 逐模型协议：`modelProtocolOverrides`（「编辑此连接覆盖」里单独保存的那层）优先于
  * `modelProtocols`（设置页模型行写的 provider 层）；两层都没有时由各 provider 的默认规则决定。
@@ -1040,6 +1079,9 @@ function getConfiguredProviderCandidates(): string[] {
 	}
 	if (hasConfiguredCommandCodeProvider()) {
 		available.add("CommandCode");
+	}
+	if (hasConfiguredAntigravityProvider()) {
+		available.add(ANTIGRAVITY_PROVIDER);
 	}
 	if (hasConfiguredNugProvider()) {
 		for (const p of s().nugProviders ?? []) {

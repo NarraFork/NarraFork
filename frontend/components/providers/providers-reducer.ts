@@ -38,7 +38,12 @@ export interface CommandCodeState {
  * 「放弃更改」随快照回滚。UI 里不允许直接调用后端接口去改启用状态 —— 新增平台 provider
  * 时把它加进这个数组，`SET_PLATFORM_DISABLED` 会强制你在这里落地对应字段。
  */
-export const PLATFORM_PROVIDER_PREFIXES = ["codex", "CommandCode", "tokendance"] as const;
+export const PLATFORM_PROVIDER_PREFIXES = [
+	"codex",
+	"CommandCode",
+	"tokendance",
+	"antigravity",
+] as const;
 
 export type PlatformProviderPrefix = (typeof PLATFORM_PROVIDER_PREFIXES)[number];
 
@@ -552,6 +557,12 @@ export function providersReducer(state: ProvidersState, action: ProvidersAction)
 					};
 				case "tokendance":
 					return { ...state, tokenDanceDisabled: action.disabled };
+				case "antigravity": {
+					const next = new Set(state.disabledProviders);
+					if (action.disabled) next.add("antigravity");
+					else next.delete("antigravity");
+					return { ...state, disabledProviders: next };
+				}
 			}
 			return state;
 		}

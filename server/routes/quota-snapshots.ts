@@ -5,6 +5,7 @@ import { z } from "zod";
 import { RateLimitError } from "../lib/errors";
 import { getSettingsRevision, settings } from "../lib/settings";
 import {
+	antigravityQuotaEntries,
 	currentCommandCodeCliIdentity,
 	publicQuotaSnapshot,
 	quotaRefreshRetryAfterMs,
@@ -29,7 +30,7 @@ quotaSnapshotRoutes.use("*", async (c, next) => {
 	c.header("Cache-Control", "no-store");
 	await next();
 });
-quotaSnapshotRoutes.get("/", (c) => {
+quotaSnapshotRoutes.get("/", async (c) => {
 	const parsed = z
 		.object({
 			groupId: z.string().min(1).max(256).optional(),
@@ -48,6 +49,11 @@ quotaSnapshotRoutes.get("/", (c) => {
 		cachedOnly !== "true",
 		groupId,
 	);
+	if (!groupId || groupId === "antigravity") {
+		response.entries.push(
+			...(await antigravityQuotaEntries(c.get("user").role === "admin", cachedOnly !== "true")),
+		);
+	}
 	if (expectedGeneration !== undefined && expectedGeneration !== getSettingsRevision())
 		return c.json({ error: "Model runtime generation changed", code: "MODEL_RUNTIME_STALE" }, 409);
 	const body = JSON.stringify(response);
