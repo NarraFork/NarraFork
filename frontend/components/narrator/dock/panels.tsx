@@ -33,6 +33,7 @@ import {
 	IconFlask,
 	IconFolder,
 	IconGitBranch,
+	IconHierarchy,
 	IconInfoCircle,
 	IconMessages,
 	IconNotebook,
@@ -114,6 +115,11 @@ const BackgroundTasksPanel = lazy(() =>
 );
 const BrowserPanel = lazy(() =>
 	import("../browser/BrowserPanel").then((m) => ({ default: m.BrowserPanel })),
+);
+// Deliberately lazy: the panel mounts a same-origin iframe whose editor bundle is tens of
+// megabytes, so it must never join the first-screen graph.
+const DrawioPanel = lazy(() =>
+	import("../drawio/DrawioPanel").then((m) => ({ default: m.DrawioPanel })),
 );
 const SpecPanel = lazy(() => import("../spec/SpecPanel").then((m) => ({ default: m.SpecPanel })));
 const AppearancePanel = lazy(() =>
@@ -1523,6 +1529,7 @@ export const narratorDockComponents: Record<
 	spec: SpecDockPanel,
 	git: GitDockPanel,
 	browser: BrowserDockPanel,
+	drawio: DrawioDockPanel,
 	tasks: TasksDockPanel,
 	search: SearchDockPanel,
 	userchat: UserChatDockPanel,

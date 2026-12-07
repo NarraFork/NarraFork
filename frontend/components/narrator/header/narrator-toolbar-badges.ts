@@ -22,6 +22,8 @@ export interface NarratorToolbarBadgeCounts {
 	backgroundServices?: number;
 	/** Live browser sessions. */
 	browserSessions: number;
+	/** Open draw.io canvases for this narrator. */
+	drawioSessions: number;
 	/** Unread messages in the human discussion room. */
 	userChatUnread: number;
 	/** Active terminals. */
@@ -65,6 +67,8 @@ export function resolveNarratorToolbarBadge(
 			return format(counts.backgroundTasks, (counts.backgroundWork ?? counts.backgroundTasks) > 0);
 		case "browserSessions":
 			return format(counts.browserSessions);
+		case "drawioSessions":
+			return format(counts.drawioSessions);
 		case "userChatUnread":
 			return format(counts.userChatUnread);
 		case "terminals":
