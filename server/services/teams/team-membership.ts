@@ -166,8 +166,9 @@ export function isInsideControlDir(dir: string, path: string): boolean {
 }
 
 /**
- * The team brief a team subagent works under, or null (not a team subagent, or no brief).
- * Read on every request of the subagent, so a brief edited mid-run reaches it on its next one.
+ * The team brief a team subagent works under: null when the session is not a team subagent, an
+ * empty string when its team has no brief (it still gets the team's work rules). Read on every
+ * request of the subagent, so a brief edited mid-run reaches it on its next one.
  */
 export function teamBriefForSubagent(row: {
 	type: string;
@@ -181,8 +182,8 @@ export function teamBriefForSubagent(row: {
 		.where(eq(projectTeams.narratorId, row.aclRootNarratorId))
 		.limit(1)
 		.get();
-	const brief = team?.brief.trim();
-	return brief ? brief : null;
+	if (!team) return null;
+	return team.brief.trim();
 }
 
 /**
