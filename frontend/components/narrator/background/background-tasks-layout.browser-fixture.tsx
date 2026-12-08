@@ -118,7 +118,11 @@ function watchScenarioTasks(): BackgroundTaskListItem[] {
 				status: "completed",
 				effectiveStatus: "completed",
 				canCancelActiveWork: false,
-				completedAt: ago(60_000_000),
+				// Distinct from `old-build` below on purpose: two rows finishing in the
+				// same millisecond leave their order to the tie-break, and the assertion
+				// at "running and finished sections…" compares an exact list. Whichever
+				// way the tie broke, the suite only passed by luck.
+				completedAt: ago(59_000_000),
 				output: 'Terminal watch timed out: "PASS" did not appear',
 			},
 		),
