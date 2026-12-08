@@ -226,6 +226,7 @@ function contentTypeFor(path: string): string {
  * 不存在，绝不把工作区之外的东西暴露给渲染页面。
  */
 function resolveAssetPath(source: DrawioAssetsSource, relative: string): string | undefined {
+	if (!source.ok) return undefined;
 	const clean = relative.replace(/^\/+/, "").replaceAll("\\", "/");
 	if (source.kind === "embedded") {
 		return source.files[`/${DRAWIO_ASSETS_DIR}/${clean}`];

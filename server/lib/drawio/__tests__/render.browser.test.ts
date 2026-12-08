@@ -108,7 +108,9 @@ describe("readPngSize", () => {
 			return;
 		}
 		const size = readPngSize(result.data);
-		expect(size).toEqual({ width: result.width, height: result.height });
+		expect(size).toBeDefined();
+		expect(size?.width).toBe(result.width);
+		expect(size?.height).toBe(result.height);
 	}, 40_000);
 
 	test("rejects data that is not a PNG", () => {
