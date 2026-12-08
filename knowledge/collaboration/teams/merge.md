@@ -1,7 +1,7 @@
 ---
 id: collaboration.teams.merge
 title: 合并工作项与基线配置
-summary: 成员在团队面板上把可合并的工作项合回基线（本地合并：对象库里算合并、不碰任何工作区，基线被检出时准备好等人快进；origin 在 GitHub 上时走 PR）；origin 在哪（含 gh 探测）；新工作项从 origin/<基线> 还是本地基线开始。
+summary: 合并由代理用 git/gh 完成、服务端只核对与记录（P1a，`work.merged`）；退役中的服务端合并（本地合并、准备好等人快进、origin 在 GitHub 上时走 PR）；origin 在哪（含 gh 探测）；新工作项从 origin/<基线> 还是本地基线开始。
 anchors:
   - server/services/teams/team-merge.ts
   - server/services/teams/team-merge-guard.ts
@@ -13,6 +13,9 @@ anchors:
   - server/services/teams/__tests__/team-git-write.test.ts
   - server/services/teams/__tests__/team-work-start.test.ts
 keywords:
+  - work.merged
+  - 请协调者合并
+  - MergeRequestButton
   - 合并到
   - 在该目录中快进
   - 重新准备
@@ -55,11 +58,15 @@ keywords:
   - assertTipStill
   - GIT_TOO_OLD_FOR_PARTIAL_CLONE
 status: draft
-verified_at: 44602af4383e505ce0752213ec3df926f6edafcd
+verified_at: d63c1b3698da51fa6990f0ea21da2e75fe547ad4
 ---
 # 合并工作项与基线配置
 
-可合并（`ready`）的工作项由成员在团队面板上点「合并到 {{base}}」合回基线。硬约束：不妨碍任何人的工作——不切分支、不碰任何工作区和 index、不在任何检出里留下合并或冲突状态、不对被检出的基线 `update-ref`、不拿任何锁挡别的会话。origin 在 GitHub 上时同一个按钮走 PR 流程（推送分支、发起并在 GitHub 上合并 PR），见 [GitHub PR 流程](pull-requests.md)；gh 不可用时禁用并说明原因，绝不退回本地合并。
+**P1a 起合并交给代理。** 成员在对话里，或点团队面板的「合并」（`TeamMergeRequest.tsx`，「等你处理」卡片与抽屉底栏，见[团队面板与审批](page.md)），请协调者合并；协调者（或这一项的工人）按提示词在工作项 worktree 里 `git merge <基线>`、解冲突、跑检查、提交；origin 在 GitHub 上时 `git push -u origin <分支>` → `gh pr create --base <基线>` → 看检查 → `gh pr merge`；没有远端或人要求本地合并时，只有基线所在检出干净且就在基线上才在那里 `git merge --no-ff <分支>`，否则停下问人；最后 `Team({ action: "work.merged", item, commit?, pr? })`，服务端核对提交在本地基线或 `origin/<基线>` 里后经 `markMerged` 记下（`detectedBy: "agent"`，见[工作项](work-items.md)「代理合并」）。安全规则在协调者与工人提示词里（不碰任何人未提交的内容、不 stash/reset、不强推、不删分支、合并前检出必须干净），强推与删分支另有通用危险判定兜底。
+
+下文的服务端合并（路由、任务表、本地合并、快进、`TeamMerge.tsx`）在 P1a 里没有删，但面板上已没有入口、没有正常路径调用它；P1b 删除。祖先检测（`team-overlap.ts:mergeIfLanded`）照旧。基线与起点模式（本节末）不受影响。
+
+（P1a 之前）可合并（`ready`）的工作项由成员在团队面板上点「合并到 {{base}}」合回基线。硬约束：不妨碍任何人的工作——不切分支、不碰任何工作区和 index、不在任何检出里留下合并或冲突状态、不对被检出的基线 `update-ref`、不拿任何锁挡别的会话。origin 在 GitHub 上时同一个按钮走 PR 流程（推送分支、发起并在 GitHub 上合并 PR），见 [GitHub PR 流程](pull-requests.md)；gh 不可用时禁用并说明原因，绝不退回本地合并。
 
 ## 关键规则
 请求（`server/routes/project-teams.ts`，`team-work-view.ts:requestMergeAsPerson`/`requestFastForwardAsPerson`，`team-merge.ts`）：
@@ -105,7 +112,7 @@ verified_at: 44602af4383e505ce0752213ec3df926f6edafcd
 - `work.sync` 同样按起点模式取要合进来的基线（`origin/<基线>` 或本地基线），指令里写的就是它。
 - hosting：origin 从原始配置读（`team-git-write.ts:originTarget`，`--show-scope`）：配置的 `remote.origin.url` 只套主机（system/global）的 `pushInsteadOf`，没有匹配再套 `insteadOf`（最长前缀）；配了 `remote.origin.pushurl`、origin 有多个 URL、或仓库/worktree 自己的 `insteadOf`/`pushInsteadOf` 前缀命中 origin 的 URL，都拒绝 `TEAM_REMOTE_CONFIG_UNSAFE`，hosting 为 `unsafe`（模式按 `checking`，禁用原因 `remote_config_unsafe`，本地合并同样拒绝；60 秒后再读）。不用 git 的 `get-url --push`（它会套仓库自己的 pushurl 与改写）。`resolved` 就是推送时交给 git 的确切参数，与推送、拉取一致。「改写只有一条规则」（`resolveRemoteArgument`，拉取与推送共用）：NarraFork 自己对配置的 `remote.origin.url`（登录在内）做 git 对命名 remote 做的那一次改写（`remote.c:alias_all_urls`：推送先取主机最长匹配的 `pushInsteadOf`，没有再取 `insteadOf`；拉取只取 `insteadOf`；只用 system/global 的规则，仓库/worktree 自己的规则一命中就拒绝），再拆掉登录、裸名字改成 `./<名字>`，得到交给 git 的确切参数；git 不得再改写它——主机规则又命中它时先试保留用户名的形式（`https://user@host/…`，登录里有用户名时），仍命中就拒绝 `TEAM_REMOTE_CONFIG_UNSAFE` 并说明。所以 git 连的就是这个参数：按它设的 `http.<参数>.proxy` 是最具体的匹配，`originTarget().resolved`（PR 的确认比对）也正是它。与 git 一致的细节：显式为空的前缀（`insteadOf =`）匹配任何 URL（最短的匹配；仓库自己的空规则同样拒绝），等长前缀按 `url.<基>` 段首次出现的顺序取第一个（`inGitOrder`）。已知局限：URL 用空用户名带密码（`https://:TOKEN@host/…`）、主机又有规则命中去掉登录后的 URL 时会拒绝——`https://@host/…` 虽然躲得开规则，git 却不会向凭据助手要密码。解析不出可用参数（如主机把别名改写成带密码的 ssh URL）时 hosting 为 `unsafe`，绝不当作非 GitHub。拒绝的消息与键都去掉 URL 里的登录（`UnsafeRemoteConfigError` 构造时 `redactUserinfo`），hosting 的 `unsafe` 带上这句已去敏的话（`message`），409 与 `work.merge_failed` 都用它，并区分是仓库自己的配置还是主机的。仓库自己的改写命中去掉登录后的 URL 同样拒绝。解析 scp / ssh / https（去掉 userinfo，不记日志），主机小写，路径必须正好 owner/repo。github.com（含 www 与 ssh.github.com）按名字算 GitHub；别的主机只有 gh 认识它（`gh auth status --hostname H --json hosts` 列出它，登录与否）才算 GitHub Enterprise，没有 gh 就是其他主机（`resolveHosting`）；老版本 gh 不认 `--json` 时改读 `gh auth status --hostname H` 的文本（`readAuthStatusText`，见 [GitHub PR 流程](pull-requests.md)）。GitHub 再探 gh（`probeGhAccess`：`Bun.which`、`gh --version` 5 秒、`gh auth status` 登录成功、`gh repo view host/owner/repo --json viewerPermission,…` 要 WRITE/MAINTAIN/ADMIN 且未归档），结果放在 hosting 的 `gh` 里，带仓库允许的合并方式（默认的排第一）。读失败是 `unknown`（合并按 `checking` 禁用，绝不退到本地合并；起点默认按本地）。缓存按仓库：成功 5 分钟；失败、或 GitHub 但 gh 用不了，60 秒（主机上 `gh auth login` 后很快生效）；单飞，请求只读缓存（`peekHosting`）。测试接缝 `setHostingSourceForTests`、`setGhProbeForTests`。
 
-前端（`TeamMerge.tsx`，抽屉底栏与「等你处理」卡片共用）：`MergeButton`（合并到 {{base}} → 正在合并… / 正在快进…，prepared 后是「重新准备」，禁用时 tooltip 说原因）；`MergeOutcome`（冲突文件列表与「退回给工作者」，退回理由预填冲突文件最多 20 个；失败原因；prepared 的说明、「在该目录中快进」确认框列出改动文件、可复制命令）。合并任务在跑时抽屉每 1.5 秒重读。
+前端（`TeamMerge.tsx`，P1a 起没有面板再渲染它，只剩组件测试，P1b 删除；之前是抽屉底栏与「等你处理」卡片共用）：`MergeButton`（合并到 {{base}} → 正在合并… / 正在快进…，prepared 后是「重新准备」，禁用时 tooltip 说原因）；`MergeOutcome`（冲突文件列表与「退回给工作者」，退回理由预填冲突文件最多 20 个；失败原因；prepared 的说明、「在该目录中快进」确认框列出改动文件、可复制命令）。合并任务在跑时抽屉每 1.5 秒重读。
 
 ## 从哪读起
 - `team-merge.ts`：请求、任务、两条流程、读模型、清理；`team-git-write.ts`：所有写 git 与检出检查。

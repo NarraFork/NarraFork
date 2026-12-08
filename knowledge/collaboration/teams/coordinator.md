@@ -26,7 +26,7 @@ keywords:
   - brief
   - sweepOrphanCoordinatorOutputs
 status: draft
-verified_at: f9721f2d4d01d01efcc9daa5f9b25b3209600de5
+verified_at: d63c1b3698da51fa6990f0ea21da2e75fe547ad4
 ---
 # 协调者
 
@@ -38,6 +38,7 @@ verified_at: f9721f2d4d01d01efcc9daa5f9b25b3209600de5
 - 超出只给结果追加提醒行并写 `coordinator.overrun.*` 事件，不拒绝；提醒文案在 `lib/prompts/team-coordinator-notes.ts`；标题和名字进提醒前都过同文件的 `oneLine`（压成一行、最多 80 字，重叠提醒与解锁说明共用）。
 - 每次运行的记账有上界：记住的不同改动文件 500 个、超限事件行 100 条，之后提醒继续但不再写行（`COORDINATOR_LIMIT_BOUNDS`）。
 - 只对协调者本身（主叙述者且有 team trait）生效，子代理不受影响。
+- 提示词（`lib/prompts/team-lead.ts`）不写这些数值，也不再说「不会被截断」（P2 删掉了这句与实际截断矛盾的话）：改成可执行的规则——一次最多读两百行左右（不是限制值）、搜索先缩小范围、看输出用 tail/grep 或交给子代理；超出建议值时结果里有提醒行、大的输出只显示头尾、全文在结果给出的文件里；自己只做收口（看状态、拆分派活、看汇报与 diff 摘要、成员要求的合并所需的几条 git/gh 命令）；不在工作目录里改文件、切分支、stash、reset 或留下合并状态，唯一例外是检出干净且在基线上的本地合并。截断本身（头尾 + 落盘）这次没删（P5）。
 
 保存的输出（`coordinator-outputs.ts`、`lib/coordinator-outputs-path.ts`）：
 - 读/搜索/Bash 的超大输出整份存到 `~/.narrafork/coordinator-outputs/<narratorId>/`，内容哈希命名、按部分分块。
@@ -48,7 +49,11 @@ verified_at: f9721f2d4d01d01efcc9daa5f9b25b3209600de5
 团队状态（`team-status.ts`）：
 - 系统在运行开始、压缩/清空上下文后、长运行的工具边界（至少相隔 10 分钟且文本有变）把一行 `team_status` 系统行写进协调者历史，不进系统提示词。
 - 由已有会话升级来的协调者没有上一次记录，下一次运行开始就写第一行（含简报）；解散后不再写（没有团队行）。
-- 文本确定、≤6KB。内容：团队简介（≤4KB，子代理也会拿到）、本周超限计数、待批准调用、工作项、成员（最多列 12 人）、重叠与独占锁、最近决策。
+- 文本确定、≤6KB。内容：团队简介（≤4KB，子代理也会拿到）、本周超限计数、待批准调用、工作项（未结束的项有服务端以前开过的 PR 时，行尾带 ` — PR <链接>`，`latestPullRequestLinks`）、成员（最多列 12 人）、重叠与独占锁、最近决策。
+
+团队子代理的提示词段（`team-lead.ts:getTeamBriefSection`，`orchestrator.ts:runtimeBasePrompt` 拼在子代理自己的提示词之后）：
+- 团队的每个子代理（两层，`team-membership.ts:teamBriefForSubagent` 按 ACL 根判断）都有一段固定的「团队工作规则」：只做简报的范围、不顺手重构或加没人要求的抽象/配置/兼容层/防御代码、范围外的发现写进汇报；在工作项 worktree 里只改那里、完成前全部提交、跑相关测试，仓库有 `knowledge/index.md` 时跑 `bun scripts/knowledge.ts affected` 并更新节点；被要求合基线或合并时用合并提交、只在被要求时推送/开 PR/合 PR；不碰别人未提交的内容、不直接推基线、不强推、不删分支；评审时阻塞只限错误结果、数据丢失、安全问题、明显回归。
+- 团队简报有内容时跟在规则后面（「团队简报」标题）；`teamBriefForSubagent` 对团队子代理返回简报文本（没有简报时为空串，只给规则），对别的会话返回 null（没有这一段）。文本确定，提示词缓存不受影响。
 
 ## 从哪读起
 - `coordinator-limits.ts`：超限判定与提醒；`coordinator-outputs.ts`：存取与淘汰；`coordinator-maintenance.ts`：生命周期清理。
