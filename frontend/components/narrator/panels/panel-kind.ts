@@ -94,6 +94,14 @@ export type ResourcePanelKind = Exclude<
 export interface NarratorBoundPanelParams {
 	panelType: Exclude<PanelKind, "subagent" | "webview">;
 	narratorId: string;
+	/**
+	 * `drawio` only: which canvas this tab shows.
+	 *
+	 * Per-panel rather than global, because two canvas tabs may sit on two
+	 * different diagrams. Absent → the panel opens its empty state and lets the
+	 * reader pick or create one.
+	 */
+	drawioSessionId?: string;
 }
 
 /** Params carried by a multi-instance subagent session panel. */

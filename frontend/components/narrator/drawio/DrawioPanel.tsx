@@ -60,12 +60,13 @@ import {
 export interface DrawioPanelProps {
 	narratorId: string;
 	/**
-	 * 当前会话。`null` → 空态（列出会话并允许新建）。
+	 * 当前会话。`null` / 省略 → 空态（列出会话并允许新建）。
 	 *
 	 * 为什么由调用方给而不是面板自己选：面板在 dock 里是「已经存在的一个 tab」，
-	 * 由打开它的动作（工具栏、自动打开、工具卡跳转）决定看哪一个会话。
+	 * 由打开它的动作（工具栏、自动打开、工具卡跳转）决定看哪一个会话。移动端抽屉
+	 * 没有这个概念，所以它不传。
 	 */
-	sessionId: string | null;
+	sessionId?: string | null;
 	/** 选中会话（空态点列表项）。 */
 	onSelectSession?: (sessionId: string) => void;
 	/** 面板自身的关闭动作（dock tab / drawer）。 */
@@ -74,6 +75,13 @@ export interface DrawioPanelProps {
 	onSessionClosed?: (sessionId: string) => void;
 	/** 由构建目标决定：远程构建下画布不可用（需要同源编辑器）。 */
 	unsupportedReason?: string;
+	/**
+	 * 宿主是 dock tab 或移动端抽屉：面板始终可见，不需要收起/展开的外壳。
+	 *
+	 * 与 BrowserPanel 同名同义——两处的调用方是同一批注册面（dock 与抽屉），
+	 * 用同一个词能让「这里该传什么」在两边读起来一致。
+	 */
+	chromeless?: boolean;
 }
 
 /** 编辑器就绪前的状态机；`ready` 之后才允许发消息。 */
@@ -81,11 +89,12 @@ type EditorPhase = "probing" | "missing" | "loading" | "ready" | "timeout";
 
 export function DrawioPanel({
 	narratorId,
-	sessionId,
+	sessionId = null,
 	onSelectSession,
 	onRequestClose,
 	onSessionClosed,
 	unsupportedReason,
+	chromeless = false,
 }: DrawioPanelProps) {
 	const { t, i18n } = useTranslation("narrator");
 	const iframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -190,7 +199,7 @@ export function DrawioPanel({
 	/** autosave 去抖：600ms。 */
 	const autosaveDebouncer = useMemo(
 		() =>
-			createDebouncer<string>(DRAWIO_AUTOSAVE_DEBOUNCE_MS, (xml) => {
+			createDebouncer<[string]>(DRAWIO_AUTOSAVE_DEBOUNCE_MS, (xml) => {
 				void submitXml(xml);
 			}),
 		[submitXml],
@@ -199,7 +208,7 @@ export function DrawioPanel({
 	/** selection 去抖：800ms，失败静默（它不参与并发校验）。 */
 	const selectionDebouncer = useMemo(
 		() =>
-			createDebouncer<string[]>(DRAWIO_SELECTION_DEBOUNCE_MS, (cellIds) => {
+			createDebouncer<[string[]]>(DRAWIO_SELECTION_DEBOUNCE_MS, (cellIds) => {
 				if (!sessionId) return;
 				void drawioApi.updateDrawioSelection(narratorId, sessionId, cellIds).catch(() => {});
 			}),
@@ -501,7 +510,10 @@ export function DrawioPanel({
 	}
 
 	return (
-		<Box style={{ height: "100%", display: "flex", flexDirection: "column", minHeight: 0 }}>
+		<Box
+			style={{ height: "100%", display: "flex", flexDirection: "column", minHeight: 0 }}
+			data-drawio-surface={chromeless ? "panel" : "embedded"}
+		>
 			{/* 工具栏：新建 / 导入提示 / 导出提示 / 版本 / 关闭 */}
 			<Group
 				px="xs"

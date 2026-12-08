@@ -266,7 +266,7 @@ describe("createDebouncer", () => {
 	it("collapses a burst into the last argument", () => {
 		withFakeTimers((timers) => {
 			const calls: string[] = [];
-			const debounced = createDebouncer<string>(600, (value) => calls.push(value));
+			const debounced = createDebouncer<[string]>(600, (value) => calls.push(value));
 			debounced("a");
 			debounced("b");
 			debounced("c");
@@ -281,7 +281,7 @@ describe("createDebouncer", () => {
 	it("cancel drops the pending call", () => {
 		withFakeTimers((timers) => {
 			const calls: string[] = [];
-			const debounced = createDebouncer<string>(600, (value) => calls.push(value));
+			const debounced = createDebouncer<[string]>(600, (value) => calls.push(value));
 			debounced("a");
 			debounced.cancel();
 			expect(timers.size()).toBe(0);
@@ -295,7 +295,7 @@ describe("createDebouncer", () => {
 		// The edit inside the debounce window must not be lost when the panel unmounts.
 		withFakeTimers(() => {
 			const calls: string[] = [];
-			const debounced = createDebouncer<string>(600, (value) => calls.push(value));
+			const debounced = createDebouncer<[string]>(600, (value) => calls.push(value));
 			debounced("last");
 			debounced.flush();
 			expect(calls).toEqual(["last"]);
@@ -306,7 +306,7 @@ describe("createDebouncer", () => {
 	it("flush without a pending call is a no-op", () => {
 		withFakeTimers(() => {
 			const calls: string[] = [];
-			const debounced = createDebouncer<string>(600, (value) => calls.push(value));
+			const debounced = createDebouncer<[string]>(600, (value) => calls.push(value));
 			debounced.flush();
 			expect(calls).toEqual([]);
 		});
