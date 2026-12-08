@@ -32,7 +32,7 @@ import { resolveToolJsonSchema } from "../tool-registry";
 import type { ResolvedToolDefinition } from "../types";
 import { type AgyAccounts, agyAccounts, isQuotaExhaustedError } from "./agy-accounts";
 import { buildAgyHistory, extractAgyHistory, injectAgySystemPrompt } from "./agy-history";
-import type { AgyToolInput } from "./agy-mcp-bridge";
+import { AGY_MCP_WIRE_PREFIX, type AgyToolInput } from "./agy-mcp-bridge";
 import { cachedAgyModels } from "./agy-models";
 import { refreshAgyQuota } from "./agy-quota";
 import { type AgySessionPool, getAgySessionPool } from "./agy-session-pool";
@@ -219,8 +219,24 @@ export class AntigravityProvider implements ProviderAdapter {
 			});
 		}
 
-		const systemPrompt = injectedSystemPrompt ?? "";
-		const tools = (params.tools ?? []) as AgyToolInput[];
+		let systemPrompt = injectedSystemPrompt ?? "";
+		const allTools = (params.tools ?? []) as AgyToolInput[];
+		let tools = allTools;
+		if (params.reflectionAllowedTools?.length) {
+			const allowed = new Set(params.reflectionAllowedTools);
+			const scoped = allTools.filter((tool) => allowed.has(tool.name));
+			if (scoped.length > 0) {
+				tools = scoped;
+			}
+			const wireNames = tools.map((tool) => `${AGY_MCP_WIRE_PREFIX}${tool.name}`).join(", ");
+			const gateNotice = [
+				"<reflection_gate>",
+				`You are executing an internal NarraFork reflection review gate. Only these decision tools are declared in this session: ${wireNames}.`,
+				"Workspace, shell, search, and file tools are intentionally absent here. Even when a custom reflection rule asks you to check or verify conditions, judge strictly from the conversation history and pending operation details — do not attempt to run commands or inspect files. Call exactly one allowed decision tool above.",
+				"</reflection_gate>",
+			].join("\n");
+			systemPrompt = systemPrompt ? `${systemPrompt}\n\n${gateNotice}` : gateNotice;
+		}
 		const sessionKey = params.transportSessionKey || params.stickySessionKey;
 		const triedAccounts = new Set<string>();
 

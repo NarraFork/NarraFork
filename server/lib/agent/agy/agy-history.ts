@@ -298,7 +298,11 @@ export function renderHistoryReplayPrompt(turns: readonly NeutralTurn[]): AcpPro
 	}
 	images.push(...recentImages.reverse());
 
-	for (const turn of turns) {
+	const lastTurn = turns[turns.length - 1];
+	const hasTrailingInput = lastTurn?.kind === "input";
+	const historyTurns = hasTrailingInput ? turns.slice(0, -1) : turns;
+
+	for (const turn of historyTurns) {
 		if (turn.kind === "input") {
 			const body = renderInputGroupText(turn);
 			if (body) sections.push(body);
@@ -311,13 +315,34 @@ export function renderHistoryReplayPrompt(turns: readonly NeutralTurn[]): AcpPro
 		}
 	}
 
-	const promptText = [
-		"The following is the full conversation history so far. Continue directly from the latest turn without repeating prior answers.",
-		"",
-		"<conversation_history>",
-		sections.join("\n\n---\n\n"),
-		"</conversation_history>",
-	].join("\n");
+	const trailingInputText = hasTrailingInput
+		? lastTurn.items
+				.map((item) => {
+					const text = item.text.trim();
+					if (!text) return "";
+					return item.role === "sys" ? `[Runtime Context]\n${text}` : text;
+				})
+				.filter(Boolean)
+				.join("\n\n")
+		: "";
+
+	const promptParts: string[] = [];
+	if (sections.length > 0) {
+		promptParts.push(
+			hasTrailingInput
+				? "The following is the prior conversation history for context. Respond directly to the latest request below without repeating prior answers."
+				: "The following is the full conversation history so far. Continue directly from the latest turn without repeating prior answers.",
+			"",
+			"<conversation_history>",
+			sections.join("\n\n---\n\n"),
+			"</conversation_history>",
+		);
+	}
+	if (trailingInputText) {
+		if (promptParts.length > 0) promptParts.push("");
+		promptParts.push(trailingInputText);
+	}
+	const promptText = promptParts.join("\n") || "Continue.";
 
 	const blocks: AcpPromptContentBlock[] = [{ type: "text", text: promptText }];
 	for (const img of images) {

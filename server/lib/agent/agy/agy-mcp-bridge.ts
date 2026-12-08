@@ -216,7 +216,11 @@ function formatSchemaParamDoc(schema: Record<string, unknown>, indent = ""): str
 		if (!prop || typeof prop !== "object") continue;
 		const typeStr = typeof prop.type === "string" ? prop.type : "any";
 		const reqStr = required.has(name) ? " (required)" : "";
-		const enumStr = Array.isArray(prop.enum) ? ` [enum: ${prop.enum.join(", ")}]` : "";
+		const enumStr = Array.isArray(prop.enum)
+			? ` [enum: ${prop.enum.join(", ")}]`
+			: prop.const !== undefined
+				? ` [const: ${JSON.stringify(prop.const)}]`
+				: "";
 		const desc = typeof prop.description === "string" ? `: ${prop.description.trim()}` : "";
 		lines.push(`${indent}- \`${name}\` (${typeStr}${reqStr}${enumStr})${desc}`);
 	}

@@ -164,6 +164,14 @@ export interface ChatParams extends ProtocolChatParams {
 	 */
 	resetUpstreamSession?: boolean;
 	/**
+	 * Exact decision tools permitted when executing inside a nested reflection gate
+	 * (`dangerReflection`, `exitPlanMode`, `taskReflection`). Stateless HTTP adapters
+	 * ignore this to keep the parent's KV prefix cache intact; isolated subprocess
+	 * adapters (`AntigravityProvider`) narrow their reflection session's tool bridge to
+	 * these tools so the reviewer cannot invoke disallowed workspace/shell tools.
+	 */
+	reflectionAllowedTools?: readonly string[];
+	/**
 	 * Called after the provider has successfully assembled a concrete request and is
 	 * about to hand it to the upstream transport.  The agent loop uses this marker
 	 * to distinguish a real empty upstream response from local request preparation

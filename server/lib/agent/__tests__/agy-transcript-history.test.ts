@@ -199,11 +199,17 @@ describe("agy-transcript & agy-history", () => {
 		];
 		expect(historyPrefixFingerprint(edited, 2)).not.toBe(fpBefore);
 
-		// Replay prompt includes structured history and images.
+		// Replay prompt includes prior history inside <conversation_history> and places the latest
+		// active input turn cleanly outside it so reflections and user guidance are never buried.
 		const replay = renderHistoryReplayPrompt(extracted.turns);
 		expect(replay[0]?.type).toBe("text");
-		expect((replay[0] as { text: string }).text).toContain("<conversation_history>");
-		expect((replay[0] as { text: string }).text).toContain("export const x = 1;");
+		const replayText = (replay[0] as { text: string }).text;
+		expect(replayText).toContain("<conversation_history>");
+		expect(replayText).toContain("export const x = 1;");
+		const historyEnd = replayText.indexOf("</conversation_history>");
+		const trailingPos = replayText.indexOf("Updated cwd context");
+		expect(historyEnd).toBeGreaterThan(0);
+		expect(trailingPos).toBeGreaterThan(historyEnd);
 		const imageBlocks = replay.filter((b) => b.type === "image");
 		expect(imageBlocks).toHaveLength(2);
 

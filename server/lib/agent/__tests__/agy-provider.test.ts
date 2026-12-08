@@ -239,4 +239,83 @@ describe("AntigravityProvider", () => {
 		const imgJson = (await imgRes.response.json()) as { data: Array<{ b64_json: string }> };
 		expect(imgJson.data[0]?.b64_json).toBe("QUJD");
 	});
+
+	test("chat() scopes reflection loop tools to reflectionAllowedTools and adds reflection_gate directive", async () => {
+		settings.antigravity = {};
+		const seenInputs: ChatStepInput[] = [];
+		const stubAccounts = {
+			state: async () => ({ accounts: [], activeId: "acc-1" }),
+		} as unknown as AgyAccounts;
+		const stubPool = {
+			resolveExecutable: () => "/fake/agy",
+			async *runChatStep(input: ChatStepInput): AsyncGenerator<ParsedStreamEvent> {
+				seenInputs.push(input);
+				yield {
+					toolUses: [{ toolUseId: "agy_1", name: "DangerConfirm", input: { reflection: "Safe" } }],
+					stopReason: "tool_use",
+				};
+			},
+		} as unknown as AgySessionPool;
+
+		const provider = new AntigravityProvider({ pool: stubPool, accounts: stubAccounts });
+		const formattedTools = provider.formatTools([
+			{
+				name: "Bash",
+				description: "Run shell commands",
+				parameters: z.object({ command: z.string() }),
+				execute: async () => ({ output: "" }),
+			},
+			{
+				name: "Read",
+				description: "Read files",
+				parameters: z.object({ path: z.string() }),
+				execute: async () => ({ output: "" }),
+			},
+			{
+				name: "DangerConfirm",
+				description: "Confirm dangerous operation",
+				parameters: z.object({
+					confirm: z.literal(true).optional(),
+					reflection: z.string().optional(),
+				}),
+				execute: async () => ({ output: "" }),
+			},
+			{
+				name: "DangerCancel",
+				description: "Cancel dangerous operation",
+				parameters: z.object({
+					confirm: z.literal(true).optional(),
+					reason: z.string().optional(),
+				}),
+				execute: async () => ({ output: "" }),
+			},
+		]);
+
+		const history: unknown[] = [];
+		provider.injectSystemPrompt(history, "Parent coding system prompt");
+
+		const events: ParsedStreamEvent[] = [];
+		for await (const ev of provider.chat({
+			conversationId: "",
+			content: "Danger reflection pause with custom rule: verify command safety.",
+			model: "antigravity:gemini-4-neon",
+			cwd: "/workspace",
+			history,
+			tools: formattedTools,
+			toolResults: [],
+			stickySessionKey: "narrator-1",
+			transportSessionKey: "reflection:narrator-1:req-99",
+			reflectionAllowedTools: ["DangerConfirm", "DangerCancel"],
+			signal: new AbortController().signal,
+		})) {
+			events.push(ev);
+		}
+
+		expect(seenInputs).toHaveLength(1);
+		expect(seenInputs[0]?.ephemeral).toBe(true);
+		expect(seenInputs[0]?.tools.map((t) => t.name)).toEqual(["DangerConfirm", "DangerCancel"]);
+		expect(seenInputs[0]?.systemPrompt).toContain("<reflection_gate>");
+		expect(seenInputs[0]?.systemPrompt).toContain("mcp_n_DangerConfirm, mcp_n_DangerCancel");
+		expect(events[0]?.toolUses?.[0]?.name).toBe("DangerConfirm");
+	});
 });
