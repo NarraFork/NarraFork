@@ -24,9 +24,9 @@ import {
 } from "@shared/drawio";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { drawioApi } from "../../../lib/api/drawio";
-import { narratorWSManager } from "../../../lib/narrator-ws-manager";
 import { shouldAutoOpen } from "../components/narrator/drawio/drawio-session-sync";
+import { drawioApi } from "../lib/api/drawio";
+import { narratorWSManager } from "../lib/narrator-ws-manager";
 
 const DRAWIO_SESSIONS_GC_TIME_MS = 60_000;
 
