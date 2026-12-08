@@ -30,7 +30,7 @@ keywords:
   - draw.war
   - headless screenshot
 status: draft
-verified_at: 4824b1ea5
+verified_at: 52ff93ad6
 ---
 # draw.io 画布工具
 
