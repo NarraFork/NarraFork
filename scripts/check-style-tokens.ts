@@ -60,6 +60,10 @@ const ALLOWED: ReadonlyArray<{ path: string; reason: string }> = [
 		path: "components/narrator/message/MediaAttachment.tsx",
 		reason: "media letterbox is a fixed viewing surface in both schemes",
 	},
+	{
+		path: "components/narrator/drawio/drawio-session-sync.ts",
+		reason: "canvas page background handed to the embedded editor and its PNG export",
+	},
 ];
 
 // `public` holds static assets rather than frontend source, and `frontend/public/drawio`
