@@ -488,7 +488,7 @@ describe("exclusive paths", () => {
 		await expect(refused).rejects.toThrow(
 			`the lock is held by team "Lead A"'s work item "Add a column" (ready)`,
 		);
-		expect(itemRow(b.id)?.state).toBe("in_review");
+		expect(itemRow(b.id)?.state).toBe("in_progress");
 		expect(eventsOf(b.id).at(-1)).toMatchObject({
 			kind: "work.exclusive_refused",
 			detail: { holder: a.id, paths: ["server/db/schema.ts"] },
@@ -1372,7 +1372,7 @@ describe("review round 2: merge detection without false positives", () => {
 				actor: { kind: "agent", id: LEAD_A },
 			}),
 		).rejects.toMatchObject({ code: "TEAM_ARCHIVED" });
-		expect(itemRow(item.id)?.state).toBe("in_review");
+		expect(itemRow(item.id)?.state).toBe("in_progress");
 	});
 
 	test("exclusive paths that match everything are refused", async () => {

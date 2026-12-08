@@ -428,17 +428,16 @@ describe("return with a reason", () => {
 			actorName: `${MEMBER}-name`,
 			reason: "Read the team's default time zone; move the CHANGELOG line.",
 		});
-		// In progress now: nothing to return; ready needs a clear review again.
+		// In progress now: nothing to return. Since P2 no clear review is needed to be ready again.
 		const again = await call(MEMBER, path, { method: "POST", body: { reason: "again" } });
 		expect(again.status).toBe(409);
 		expect(again.body.code).toBe("TEAM_WORK_ITEM_NOT_RETURNABLE");
-		await expect(
-			work.markReady({
-				coordinatorId: teamId,
-				itemId: item.id,
-				actor: { kind: "agent", id: teamId },
-			}),
-		).rejects.toMatchObject({ code: "TEAM_WORK_ITEM_NOT_REVIEWED" });
+		const readyAgain = await work.markReady({
+			coordinatorId: teamId,
+			itemId: item.id,
+			actor: { kind: "agent", id: teamId },
+		});
+		expect(readyAgain.item.state).toBe("ready");
 	});
 
 	test("a failed note still returns the item", async () => {

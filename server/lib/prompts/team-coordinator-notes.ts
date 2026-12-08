@@ -137,7 +137,13 @@ export interface TeamStatusLabels {
 	noWorkItems: string;
 	state: Record<TeamWorkItemState, string>;
 	finished: (count: string) => string;
-	item: (state: string, title: string, branch: string | null, worker: string | null) => string;
+	item: (
+		state: string,
+		title: string,
+		branch: string | null,
+		worker: string | null,
+		pullRequest: string | null,
+	) => string;
 	moreItems: (count: number) => string;
 	approvals: (count: string) => string;
 	noApprovals: string;
@@ -192,8 +198,8 @@ const statusLabels: LocalizedValue<TeamStatusLabels> = {
 			cancelled: "cancelled",
 		},
 		finished: (count) => `${count} finished`,
-		item: (state, title, branch, worker) =>
-			`- [${state}] ${title}${branch ? ` — branch ${branch}` : ""}${worker ? ` — ${worker}` : ""}`,
+		item: (state, title, branch, worker, pullRequest) =>
+			`- [${state}] ${title}${branch ? ` — branch ${branch}` : ""}${worker ? ` — ${worker}` : ""}${pullRequest ? ` — PR ${pullRequest}` : ""}`,
 		moreItems: (count) => `- … and ${count} more open work items`,
 		approvals: (count) => `Waiting for a person's approval: ${count}.`,
 		noApprovals: "Waiting for a person's approval: nothing.",
@@ -254,8 +260,8 @@ const statusLabels: LocalizedValue<TeamStatusLabels> = {
 			cancelled: "已取消",
 		},
 		finished: (count) => `已结束 ${count}`,
-		item: (state, title, branch, worker) =>
-			`- [${state}] ${title}${branch ? ` — 分支 ${branch}` : ""}${worker ? ` — ${worker}` : ""}`,
+		item: (state, title, branch, worker, pullRequest) =>
+			`- [${state}] ${title}${branch ? ` — 分支 ${branch}` : ""}${worker ? ` — ${worker}` : ""}${pullRequest ? ` — PR ${pullRequest}` : ""}`,
 		moreItems: (count) => `- … 另有 ${count} 个未结束的工作项`,
 		approvals: (count) => `等人审批：${count} 个。`,
 		noApprovals: "等人审批：没有。",

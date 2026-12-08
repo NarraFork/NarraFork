@@ -5,9 +5,11 @@
  *
  * The server does the work and the coordinator reads the result: worktrees are made and removed
  * through the existing worktree service, every change is a `team_work_events` row naming this
- * agent. Permission is per action in `narrator-permission.ts`: bookkeeping and the team's own
- * worktree creation and base sync are allowed outside read-only, plan and review modes; `cleanup`
- * deletes a directory and always waits for a person's approval.
+ * agent. Merging is the agents' own git / gh work (P1a); `work.merged` only records it after the
+ * server checked the commit is in the base. Permission is per action in `narrator-permission.ts`:
+ * bookkeeping (`work.merged` included) and the team's own worktree creation and base sync are
+ * allowed outside read-only, plan and review modes; `cleanup` deletes a directory and always
+ * waits for a person's approval.
  */
 import {
 	TEAM_CHECKIN_MAX_MINUTES,
@@ -50,7 +52,7 @@ export const teamToolParameters = z.object({
 	action: z
 		.enum(TEAM_TOOL_ACTIONS)
 		.describe(
-			"work.list | work.create | work.update | work.review | work.ready | work.sync | work.cancel | brief | checkin | cleanup | decision",
+			"work.list | work.create | work.update | work.review | work.ready | work.merged | work.sync | work.cancel | brief | checkin | cleanup | decision",
 		),
 	item: z
 		.string()
@@ -58,7 +60,7 @@ export const teamToolParameters = z.object({
 		.max(64)
 		.optional()
 		.describe(
-			"Work item id (work.update, work.review, work.ready, work.sync, work.cancel, cleanup; optional for decision).",
+			"Work item id (work.update, work.review, work.ready, work.merged, work.sync, work.cancel, cleanup; optional for decision).",
 		),
 	title: z
 		.string()
@@ -83,7 +85,9 @@ export const teamToolParameters = z.object({
 	verdict: z
 		.enum(TEAM_REVIEW_VERDICTS)
 		.optional()
-		.describe('work.review: "blocker" when any blocking issue is left, else "clear".'),
+		.describe(
+			'work.review: "blocker" when an issue would cause a wrong result, data loss, a security problem or a clear regression; else "clear" (style, naming and optional refactors are suggestions).',
+		),
 	findings: z
 		.number()
 		.int()
@@ -103,6 +107,18 @@ export const teamToolParameters = z.object({
 		.max(200)
 		.optional()
 		.describe("work.review: the reviewing subagent's id or alias."),
+	commit: z
+		.string()
+		.min(7)
+		.max(64)
+		.optional()
+		.describe(
+			"work.merged: the commit that is now in the base (default: the item's branch tip); for a squash merge, the squash commit.",
+		),
+	pr: z
+		.union([z.number().int().positive(), z.string().min(1).max(300)])
+		.optional()
+		.describe("work.merged: the pull request it was merged through (number or URL), recorded."),
 	reason: z.string().max(500).optional().describe("work.cancel: why, in one line."),
 	text: z
 		.string()
@@ -270,26 +286,51 @@ async function run(input: TeamInput, ctx: ToolContext): Promise<ToolResult> {
 				round,
 				nextAction:
 					verdict === "clear"
-						? "No blocking issue is left: mark it with work.ready."
+						? "Recorded; the item's state did not change. Mark it with work.ready once its worker reports done."
 						: label
-							? `Send the findings to the author with Send({ id: "${label}", message }); it keeps its context. If it is archived, restore it first with Agent({ unarchive: "${label}" }). Review again after the fix.`
-							: "The item has no worker yet: delegate the fixes with Agent({ workdir: item.worktree, ... }).",
+							? `Recorded; the item's state did not change. Send the blocking findings to the author with Send({ id: "${label}", message }); it keeps its context. If it is archived, restore it first with Agent({ unarchive: "${label}" }). At most one more review round; if the reviewer and the author still disagree after it, put both views to the members.`
+							: "Recorded; the item's state did not change. The item has no worker yet: delegate the fixes with Agent({ workdir: item.worktree, ... }).",
 			});
 		}
 		case "work.ready": {
-			const { item, commitsSinceReview } = await items.markReady({
+			const { item, commitsSinceReview, warnings } = await items.markReady({
 				coordinatorId,
 				itemId: requireField(input, "item", action),
 				actor,
 			});
+			const notes = [
+				...(commitsSinceReview
+					? [
+							`${commitsSinceReview} commit(s) were made after the last review; if that review mattered, have them looked at unless they only bring the base in.`,
+						]
+					: []),
+				...(warnings?.knowledge
+					? [
+							"It is marked ready, but the branch leaves the knowledge tree stale (warnings.knowledge): have the worker update each node in warnings.knowledge.nodes (or only bump verified_at after checking it still holds) and anchor each file in warnings.knowledge.uncovered, commit, then mark it ready again.",
+						]
+					: []),
+			];
 			return result({
 				item: items.viewWorkItem(item),
 				commitsSinceReview,
-				...(commitsSinceReview
-					? {
-							note: `${commitsSinceReview} commit(s) were made after the last clear review; review again unless they only bring the base in.`,
-						}
-					: {}),
+				...(warnings ? { warnings } : {}),
+				...(notes.length > 0 ? { note: notes.join(" ") } : {}),
+			});
+		}
+		case "work.merged": {
+			const merged = await items.reportMerged({
+				coordinatorId,
+				itemId: requireField(input, "item", action),
+				commit: input.commit,
+				pr: input.pr,
+				actor,
+			});
+			return result({
+				item: items.viewWorkItem(merged.item),
+				commit: merged.commit,
+				base: merged.baseRef,
+				nextAction:
+					"Recorded as merged. Tell the members; its worktree can be removed with cleanup (a person approves it), and the branch is kept.",
 			});
 		}
 		case "work.sync": {
@@ -412,13 +453,13 @@ export const teamTool: ToolDefinition = {
 	name: TEAM_TOOL_NAME,
 	description:
 		"Team coordinator only: manage the team's work items, brief, decisions and check-ins. " +
-		"work.list lists items (with dependsOn and blockedBy); work.create makes an item with its own branch and worktree from the team's base branch, optionally with dependsOn: items that must be merged before it may start (starting it earlier is refused with TEAM_WORK_ITEM_BLOCKED); " +
+		"work.list lists items (with dependsOn and blockedBy, and pullRequest when the server opened one for the item earlier); work.create makes an item with its own branch and worktree from the team's base branch, optionally with dependsOn: items that must be merged before it may start (starting it earlier is refused with TEAM_WORK_ITEM_BLOCKED); " +
 		"work.update replaces a queued item's dependsOn; " +
-		"work.review records one review round (verdict, findings, a short summary of them, reviewer); work.ready marks an item done after a clear review " +
-		"(refused while its worktree has uncommitted changes, or, in a repository with knowledge/index.md, while the branch changed code a knowledge node anchors without updating that node, or added a source file no node anchors: details lists them for the worker to fix); " +
+		"work.review records one advisory review round (verdict, findings, a short summary of them, reviewer) for people to read; it never changes the item's state; " +
+		"work.ready marks an item done, no review required (refused while its worktree has uncommitted changes; in a repository with knowledge/index.md, a branch that changed code a knowledge node anchors without updating that node, or added a source file no node anchors, is still marked, with warnings.knowledge listing them for the worker to fix); " +
+		"work.merged records that you or a worker merged the item into its base with git or gh (item; commit, by default the item's branch tip, for a squash merge the squash commit; pr, a number or URL): the commit must be in the local base branch or origin/<base> of the project repository, else it is refused with TEAM_WORK_ITEM_NOT_IN_BASE (git fetch first); " +
 		"work.sync tells the item's worker to merge the base into its branch with a merge commit (never on the server, never a rebase); it brings in origin/<base> or the local base, as the team's settings say; " +
 		"work.cancel stops tracking an item; cleanup removes a cancelled or merged item's worktree (never its branch) and always asks a person; " +
-		"merging a ready item into the base is a member's action in the team panels, never this tool's (when origin is on GitHub, NarraFork pushes the branch, opens a pull request and merges it there through the host's gh): you get a note when it lands, conflicts, or its pull request's checks fail or a review asks for changes, and review, ready, sync and cancel are refused with TEAM_WORK_ITEM_MERGING while it runs; " +
 		"brief reads or replaces the team brief every subagent follows; decision records a decision taken on people's behalf; " +
 		"checkin schedules one wake-up of this session after N minutes.",
 	parameters: teamToolParameters,

@@ -216,6 +216,35 @@ describe("the status text", () => {
 		expect(text).not.toContain("elsewhere");
 	});
 
+	test("an open item shows the latest pull request the server opened for it (P1a)", async () => {
+		const item = addItem("Ship the parser", "ready", { branchName: "team/ship" });
+		const opened = (pr: number, createdAt: string, url: string) =>
+			db
+				.insert(teamWorkEvents)
+				.values({
+					id: generateId(),
+					teamId,
+					workItemId: item,
+					kind: "work.pr_opened",
+					actorKind: "person",
+					actorId: "someone",
+					detailJson: { pr, url },
+					createdAt,
+				})
+				.run();
+		opened(4, "2026-11-17T09:00:00.000Z", "https://github.com/acme/app/pull/4");
+		opened(9, "2026-11-17T10:00:00.000Z", "https://github.com/acme/app/pull/9");
+		expect(await read()).toContain(
+			"- [ready] Ship the parser — branch team/ship — PR https://github.com/acme/app/pull/9",
+		);
+		expect(await read("zh-CN")).toContain("PR https://github.com/acme/app/pull/9");
+		const { listWorkItems } = await import("../work-items");
+		expect(listWorkItems(teamId).items.find((row) => row.id === item)?.pullRequest).toEqual({
+			pr: 9,
+			url: "https://github.com/acme/app/pull/9",
+		});
+	});
+
 	test("zh-CN", async () => {
 		const text = await read("zh-CN");
 		expect(text).toContain("[团队状态] 团队「Status team」，基线分支 main。");

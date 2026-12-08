@@ -590,6 +590,49 @@ describe("Team tool", () => {
 	});
 });
 
+describe("Team work.merged", () => {
+	test("records an agent's merge after checking the base; other sessions are refused", async () => {
+		const { teamTool } = await import("../team");
+		await agentTool.execute(
+			{ isolation: "worktree", title: "Merged by agent", prompt: "p" },
+			ctx(),
+		);
+		const item = only();
+		const path = items.worktreePathOf(item) ?? "";
+		await writeFile(join(path, "m.txt"), "m\n");
+		await git(["add", "m.txt"], path);
+		await git(["-c", "user.name=T", "-c", "user.email=t@e.test", "commit", "-qm", "m"], path);
+		const refused = await teamTool.execute(
+			{ action: "work.merged", item: item.id },
+			ctx("p3a-other"),
+		);
+		expect(refused.isError).toBe(true);
+		expect(refused.output).toContain("TEAM_COORDINATOR_REQUIRED");
+		const early = await teamTool.execute({ action: "work.merged", item: item.id }, ctx());
+		expect(early.isError).toBe(true);
+		expect(early.output).toContain("TEAM_WORK_ITEM_NOT_IN_BASE");
+		const branch = item.branchName ?? "";
+		await git([
+			"-c",
+			"user.name=T",
+			"-c",
+			"user.email=t@e.test",
+			"merge",
+			"-q",
+			"--no-ff",
+			"-m",
+			"merge",
+			branch,
+		]);
+		const done = JSON.parse(
+			(await teamTool.execute({ action: "work.merged", item: item.id, pr: 4 }, ctx())).output,
+		);
+		expect(done.item).toMatchObject({ id: item.id, state: "merged" });
+		expect(done.base).toBe("refs/heads/main");
+		expect(done.nextAction).toContain("Recorded as merged");
+	});
+});
+
 describe("Team work.sync", () => {
 	test("tells the item's worker to merge the base; nothing is merged on the server", async () => {
 		const { teamTool } = await import("../team");

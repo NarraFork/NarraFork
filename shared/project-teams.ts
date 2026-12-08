@@ -208,9 +208,9 @@ export const TEAM_STATUS_CADENCE_MS = 10 * 60_000;
 // ── P3: work item lifecycle ──────────────────────────────────────────────────
 
 /**
- * The coordinator's `Team` tool actions (plan §二.4). Merging is never the coordinator's: a member
- * merges a ready item from the team page (locally, or through a GitHub pull request, M and G);
- * integration actions (`integrate`) are deferred.
+ * The coordinator's `Team` tool actions (plan §二.4). Merging is the agents' (P1a): the
+ * coordinator or a worker merges with git / gh and reports it with `work.merged`, which the
+ * server checks against the base and records.
  */
 export const TEAM_TOOL_ACTIONS = [
 	"work.list",
@@ -221,6 +221,8 @@ export const TEAM_TOOL_ACTIONS = [
 	"work.cancel",
 	/** D: replace a queued item's dependencies (`dependsOn`). */
 	"work.update",
+	/** P1a: record that an agent merged the item (its commit is checked to be in the base). */
+	"work.merged",
 	"brief",
 	"checkin",
 	"cleanup",

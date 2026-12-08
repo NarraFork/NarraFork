@@ -3489,6 +3489,7 @@
 		"work_update": "修改依赖",
 		"work_review": "记录评审",
 		"work_ready": "标记为可合并",
+		"work_merged": "已合并",
 		"work_sync": "同步基线",
 		"work_cancel": "取消工作",
 		"brief_write": "更新简报",
