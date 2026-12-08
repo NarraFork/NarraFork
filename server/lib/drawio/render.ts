@@ -523,7 +523,7 @@ async function resolveHeadlessFlag(executablePath: string): Promise<string> {
  * 自身也丢给黑洞代理）。其余流量仍然指向 `127.0.0.1:9`（通常无监听，连接被立即
  * 拒绝），等效于「除本地之外完全离线」。
  */
-function chromeArguments(profileDir: string, headlessFlag: string): string[] {
+export function chromeArguments(profileDir: string, headlessFlag: string): string[] {
 	return [
 		`--user-data-dir=${profileDir}`,
 		headlessFlag,

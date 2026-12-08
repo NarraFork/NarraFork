@@ -13,7 +13,7 @@
 import { describe, expect, test } from "bun:test";
 import { DRAWIO_EMPTY_XML } from "../../../../shared/drawio";
 import { findChromePath } from "../../browser/pool";
-import { readPngSize, renderDiagram, resolveDrawioAssetsDir } from "../render";
+import { chromeArguments, readPngSize, renderDiagram, resolveDrawioAssetsDir } from "../render";
 
 /** 两个框一条边：足以验证顶点、连线与自动边界计算。 */
 const MINIMAL_XML = `<mxfile host="NarraFork" version="1"><diagram id="page-1" name="Page-1"><mxGraphModel dx="800" dy="600" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="850" pageHeight="1100" math="0" shadow="0"><root><mxCell id="0"/><mxCell id="1" parent="0"/><mxCell id="box-a" value="Start" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1"><mxGeometry x="40" y="40" width="160" height="60" as="geometry"/></mxCell><mxCell id="box-b" value="End" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1"><mxGeometry x="320" y="240" width="160" height="60" as="geometry"/></mxCell><mxCell id="edge-1" value="next" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;" edge="1" parent="1" source="box-a" target="box-b"><mxGeometry relative="1" as="geometry"/></mxCell></root></mxGraphModel></diagram></mxfile>`;
@@ -40,7 +40,29 @@ async function browserAvailability(): Promise<boolean> {
 		);
 		return false;
 	}
-	return true;
+	// 装了 Chrome 不等于起得来：容器化的 CI 里内核不允许非特权 user namespace，
+	// Chrome 会在启动瞬间以 "No usable sandbox!" 退出。本项目明确禁止用
+	// `--no-sandbox` 换取可运行性（gen-ui 的截图管线有同样的硬约束），所以这里
+	// 只探测、不降级——探测失败就带原因 skip，而不是把环境限制伪装成产品缺陷。
+	const probe = Bun.spawn(
+		[
+			chrome,
+			"--headless",
+			"--no-first-run",
+			"--disable-gpu",
+			"--disable-dev-shm-usage",
+			"--dump-dom",
+			"about:blank",
+		],
+		{ stdout: "pipe", stderr: "pipe" },
+	);
+	const exitCode = await probe.exited;
+	if (exitCode === 0) return true;
+	const stderr = (await new Response(probe.stderr).text()).slice(0, 500).trim();
+	console.warn(
+		`[drawio render] skipped real-browser tests: Chrome cannot start here (exit ${exitCode}) — ${stderr}`,
+	);
+	return false;
 }
 
 const available = await browserAvailability();
@@ -129,5 +151,20 @@ describe("drawio render availability", () => {
 			return;
 		}
 		expect(assets.error).toContain("drawio");
+	});
+
+	/**
+	 * 真机用例在受限环境里会 skip，所以「Chrome 没有被削弱」这件事必须由一条
+	 * 不依赖 Chrome 的用例守住——否则有人为了让 CI 绿而加上 `--no-sandbox`，
+	 * 没有任何测试会拦。
+	 */
+	test("never disables the Chrome sandbox", () => {
+		const args = chromeArguments("/tmp/drawio-profile", "--headless");
+		for (const argument of args) {
+			const name = argument.split("=", 1)[0]?.toLowerCase() ?? "";
+			const weakensSandbox = /^--(?:no|disable)-/.test(name) && name.includes("sandbox");
+			expect(weakensSandbox).toBe(false);
+			expect(["--single-process", "--no-zygote", "--in-process-gpu"]).not.toContain(name);
+		}
 	});
 });
