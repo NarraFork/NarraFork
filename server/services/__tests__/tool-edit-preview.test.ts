@@ -284,7 +284,7 @@ afterEach(() => {
 	if (madeNarrators.length) db.delete(narrators).where(inArray(narrators.id, madeNarrators)).run();
 	if (madeUsers.length) db.delete(users).where(inArray(users.id, madeUsers)).run();
 	madeUsers.length = madeNarrators.length = madeOperations.length = madeScopes.length = 0;
-}, 30_000);
+});
 
 describe("exact tool file edit preview", () => {
 	test("route returns actual observed evidence, original line range, and no cache", async () => {
@@ -662,7 +662,7 @@ describe("preview authorization and exact attempt binding", () => {
 		const forged = tool(narrator().id, "forged-child", parentCall.toolUseId);
 		evidence(forged, await stored("foreign"), absent);
 		expect((await appFor(owner.ownerUserId).request(url(owner.id, forged))).status).toBe(404);
-	}, 30_000);
+	});
 
 	test("ref revocation during async blob IO prevents the route response", async () => {
 		const owner = narrator();
@@ -704,7 +704,7 @@ describe("preview authorization and exact attempt binding", () => {
 				.filter((query) => query.includes('"output_json"'))
 				.every((query) => query.includes("octet_length") && query.includes("CASE")),
 		).toBe(true);
-	}, 30_000);
+	});
 });
 
 describe("local history preview policy", () => {
