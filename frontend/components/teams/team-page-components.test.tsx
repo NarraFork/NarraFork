@@ -1,8 +1,10 @@
 /**
  * The team's components (the team panels on the coordinator's session and the project page)
  * rendered with the real Mantine and both locales (the redesign R): 「等你处理」 cards of each
- * kind, folded past three, 合并 with its states (M); the work list's groups and rows, its starting and wrap-up states, read-only 「等成员处理」; the activity
- * words each event; every `teams` string exists in both languages.
+ * kind, folded past three, 合并 (P1a: a merge request to the coordinator); the work list's groups
+ * and rows, its starting and wrap-up states, read-only 「等成员处理」; the activity words each
+ * event; every `teams` string exists in both languages. The server-merge buttons (`TeamMerge.tsx`,
+ * no longer rendered by any panel since P1a, removed in P1b) are still rendered on their own.
  */
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { MantineProvider } from "@mantine/core";
@@ -35,8 +37,9 @@ import zh from "../../locales/zh-CN/projects.json";
 import { ActivityLine, TeamActivity } from "./TeamActivity";
 import { TeamAttention } from "./TeamAttention";
 import { TeamMembersPanel } from "./TeamMembers";
+import { MergeButton } from "./TeamMerge";
 import { TeamReadOnlyStart, TeamStart } from "./TeamStart";
-import { DependencySections, ReviewFindings } from "./TeamWorkDrawer";
+import { DependencySections, ReviewFindings, TeamWorkItemView } from "./TeamWorkDrawer";
 import { TeamWorkList } from "./TeamWorkList";
 import { attentionEntries, teamPageMode } from "./team-page-model";
 
@@ -186,7 +189,7 @@ describe("等你处理", () => {
 		expect(html).not.toContain("team-attention");
 	});
 
-	test("a tool call: who, the command, deny / approve; a ready item: +/-, files, verdict, branch, merge disabled on GitHub", async () => {
+	test("a tool call: who, the command, deny / approve; a ready item: +/-, files, verdict, branch, 合并", async () => {
 		const html = await attention([call()]);
 		expect(html).toContain('data-kind="tool"');
 		expect(html).toContain("Add the board");
@@ -202,10 +205,14 @@ describe("等你处理", () => {
 		expect(html).toContain("team/csv-tz → main");
 		expect(html).toContain('data-testid="team-merge-view"');
 		expect(html).toContain('data-testid="team-merge-return"');
-		expect(html).toMatch(/<button[^>]*disabled=""[^>]*data-testid="team-merge-button"/);
-		expect(html).toContain('data-reason="gh_logged_out"');
-		expect(html).toContain('data-merge-label="openPr"');
-		expect(html).toContain("Open a pull request");
+		// P1a: one 合并 that asks the coordinator, whatever the server's merge summary says (here
+		// gh is logged out): no server merge or pull request button any more.
+		expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*data-testid="team-ask-merge"/);
+		expect(html).toContain('data-testid="team-ask-merge"');
+		expect(html).toContain(">Merge<");
+		expect(html).not.toContain('data-testid="team-merge-button"');
+		expect(html).not.toContain('data-reason="gh_logged_out"');
+		expect(html).not.toContain("Open a pull request");
 		expect(html).toContain('data-testid="team-attention-count"');
 	});
 
@@ -984,16 +991,16 @@ describe("merge (M)", () => {
 			worker: null,
 			merge,
 		});
+	// Rendered on its own: no panel renders the server merge button since P1a.
 	const card = (merge: TeamBoardItem["merge"], lng: "en" | "zh-CN" = "en") =>
 		render(
-			<TeamAttention
-				entries={attentionEntries({ member: true, approvals: [], items: [ready(merge)] })}
-				phone={false}
-				teamId="lead"
+			<MergeButton
 				projectId="p"
+				teamId="lead"
+				itemId={ready(merge).id}
+				merge={merge}
 				base="main"
-				stats={undefined}
-				onOpenItem={noop}
+				size="xs"
 			/>,
 			new QueryClient(),
 			lng,
@@ -1007,7 +1014,7 @@ describe("merge (M)", () => {
 		disabledReason: null,
 	};
 
-	test("the card: 合并到 base enabled; 正在合并… while a job runs; outcomes as badges", async () => {
+	test("the button: 合并到 base enabled; 正在合并… while a job runs; 重新准备 after a prepared merge", async () => {
 		const enabled = await card(idle, "zh-CN");
 		expect(enabled).toContain("合并到 main");
 		expect(enabled).not.toMatch(/<button[^>]*disabled=""[^>]*data-testid="team-merge-button"/);
@@ -1017,12 +1024,7 @@ describe("merge (M)", () => {
 		);
 		expect(running).toContain("正在合并…");
 		expect(running).toContain('data-merge-label="merging"');
-		const conflict = await card({ ...idle, outcome: "conflict" }, "zh-CN");
-		expect(conflict).toContain('data-outcome="conflict"');
-		expect(conflict).toContain("与 main 有冲突");
 		const prepared = await card({ ...idle, outcome: "prepared" }, "zh-CN");
-		expect(prepared).toContain('data-outcome="prepared"');
-		expect(prepared).toContain('data-testid="team-merge-open-prepared"');
 		expect(prepared).toContain("重新准备");
 	});
 
@@ -1270,32 +1272,10 @@ describe("pull requests (G)", () => {
 			pr: null,
 			...over,
 		}) as NonNullable<TeamBoardItem["merge"]>;
+	// Rendered on its own: no panel renders the server merge button since P1a.
 	const card = (merge: TeamBoardItem["merge"], lng: "en" | "zh-CN" = "zh-CN") =>
 		render(
-			<TeamAttention
-				entries={attentionEntries({
-					member: true,
-					approvals: [],
-					items: [
-						item({
-							id: "r",
-							state: "ready",
-							lastReview: "clear",
-							reviewRounds: 1,
-							title: "Ship it",
-							branch: "team/ship",
-							worker: null,
-							merge,
-						}),
-					],
-				})}
-				phone={false}
-				teamId="lead"
-				projectId="p"
-				base="main"
-				stats={undefined}
-				onOpenItem={noop}
-			/>,
+			<MergeButton projectId="p" teamId="lead" itemId="r" merge={merge} base="main" size="xs" />,
 			new QueryClient(),
 			lng,
 		);
@@ -1490,5 +1470,110 @@ describe("pull requests (G)", () => {
 		expect(rejected).toContain('data-code="TEAM_PR_PUSH_REJECTED"');
 		expect(rejected).toContain("GitHub 拒绝了推送");
 		expect(rejected).toContain('data-testid="team-merge-rejected-return"');
+	});
+});
+
+describe("merge request (P1a)", () => {
+	const ready = item({
+		id: "r",
+		state: "ready",
+		lastReview: "clear",
+		reviewRounds: 1,
+		title: "Ship it",
+		branch: "team/ship",
+		worker: null,
+		merge: {
+			mode: "github",
+			phase: null,
+			job: null,
+			outcome: "prepared",
+			canMerge: true,
+			disabledReason: null,
+			pr: null,
+		},
+	});
+
+	test("the ready card: 合并 only, no outcome badge, no 去快进 or server merge button", async () => {
+		for (const [lng, label] of [
+			["zh-CN", ">合并<"],
+			["en", ">Merge<"],
+		] as const) {
+			const html = await render(
+				<TeamAttention
+					entries={attentionEntries({ member: true, approvals: [], items: [ready] })}
+					phone={false}
+					teamId="lead"
+					projectId="p"
+					base="main"
+					stats={undefined}
+					onOpenItem={noop}
+				/>,
+				new QueryClient(),
+				lng,
+			);
+			expect(html).toContain('data-testid="team-ask-merge"');
+			expect(html).toContain(label);
+			for (const gone of [
+				"team-merge-button",
+				"team-merge-outcome",
+				"team-merge-open-prepared",
+				"team-pr-merge",
+			])
+				expect(html).not.toContain(`data-testid="${gone}"`);
+		}
+		// Read-only people get no card at all, so no 合并 either.
+		expect(attentionEntries({ member: false, approvals: [], items: [ready] })).toEqual([]);
+	});
+
+	const detail = (patch: Partial<TeamWorkItemDetail> = {}): TeamWorkItemDetail => ({
+		item: ready,
+		base: "main",
+		aheadBy: 1,
+		stat: null,
+		files: [],
+		filesMore: false,
+		diffAvailable: false,
+		reviews: [],
+		events: [],
+		eventsMore: false,
+		canReturn: true,
+		...patch,
+	});
+	const drawer = (data: TeamWorkItemDetail) => {
+		const client = new QueryClient();
+		client.setQueryData(teamKeys.workItem("lead", "r"), data);
+		return render(
+			<TeamWorkItemView projectId="p" teamId="lead" itemId="r" enabled={false} />,
+			client,
+			"zh-CN",
+		);
+	};
+
+	test("the drawer's bar: 退回 and 合并 for a member; nothing for a reader", async () => {
+		const member = await drawer(detail());
+		expect(member).toContain('data-testid="team-drawer-bar"');
+		expect(member).toContain('data-testid="team-drawer-return"');
+		expect(member).toContain('data-testid="team-ask-merge"');
+		expect(member).toContain("合并会请协调者把它合并到 main");
+		expect(member).not.toContain('data-testid="team-merge-button"');
+		expect(member).not.toContain('data-testid="team-merge-fast-forward"');
+		const reader = await drawer(detail({ canReturn: false }));
+		expect(reader).not.toContain('data-testid="team-drawer-bar"');
+		expect(reader).not.toContain('data-testid="team-ask-merge"');
+	});
+
+	test("both locales word the request, the button and its results", () => {
+		for (const locale of [en, zh]) {
+			const ask = locale.teams.page.askMerge;
+			for (const key of ["button", "hint", "message", "messageNoBranch", "sent", "failed"] as const)
+				expect(typeof ask[key]).toBe("string");
+			for (const value of ["{{title}}", "{{itemId}}", "{{branch}}", "{{base}}"])
+				expect(ask.message).toContain(value);
+			expect(ask.messageNoBranch).not.toContain("{{branch}}");
+			expect(typeof locale.teams.eventNote.mergedAgent).toBe("string");
+		}
+		expect(zh.teams.page.askMerge.message).toBe(
+			"请把「{{title}}」（{{itemId}}，分支 {{branch}}）合并到 {{base}}。",
+		);
 	});
 });

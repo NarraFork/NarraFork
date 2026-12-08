@@ -955,6 +955,15 @@ describe("merge (M)", () => {
 			"mergedFastForward",
 		);
 		expect(note("work.merged", { detectedBy: "ancestry" })?.key).toBe("mergedAncestry");
+		// P1a: recorded by an agent with Team work.merged; its pull request when it gave one.
+		expect(note("work.merged", { detectedBy: "agent", commit: "abc" })).toEqual({
+			key: "mergedAgent",
+			values: {},
+		});
+		expect(note("work.merged", { detectedBy: "agent", pr: 12 })).toEqual({
+			key: "mergedPullRequest",
+			values: { pr: 12 },
+		});
 		for (const locale of ["en", "zh-CN"]) {
 			const notes = JSON.parse(
 				readFileSync(new URL(`../../locales/${locale}/projects.json`, import.meta.url), "utf8"),
@@ -968,6 +977,7 @@ describe("merge (M)", () => {
 				"mergedLocal",
 				"mergedFastForward",
 				"mergedAncestry",
+				"mergedAgent",
 			])
 				expect({ locale, key, text: typeof notes[key] }).toEqual({ locale, key, text: "string" });
 		}

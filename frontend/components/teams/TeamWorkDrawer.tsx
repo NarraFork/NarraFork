@@ -2,24 +2,19 @@
  * The work item drawer (the redesign R), on the right: the title and its review verdict; the
  * branch → base and how many commits it is ahead; the worker's session; the changed files with
  * `+/-` (a file's diff is read only when it is opened, capped server-side); the review rounds
- * (agents' reviews and people's returns); this item's own timeline; and a fixed bottom bar with
- * 退回 / 合并到 <base>.
+ * (agents' reviews and people's returns, read-only records since P2); this item's own timeline;
+ * and a fixed bottom bar with 退回 / 合并.
  *
  * D: when the item waits for others, a 「依赖」 list (each with its state; a title opens that item
  * here) and a warning when one was cancelled; items waiting for this one are listed under
  * 「被依赖」. Read-only: only the coordinator changes dependencies.
  *
  * 退回 expands in place into a required one-line reason: the item goes back to in progress and
- * the coordinator relays the reason to the worker. 合并到 <base> (M, `TeamMerge.tsx`) starts a
- * background merge for a ready item: it lands in the base, or is prepared for a person to
- * fast-forward where the base is checked out, or lists its conflicts with 退回 prefilled.
+ * the coordinator relays the reason to the worker. 合并 (P1a, `TeamMergeRequest.tsx`) sends the
+ * coordinator a merge request as the person's message; the coordinator merges it and records it
+ * with Team work.merged.
  */
-import {
-	useRefreshPullRequest,
-	useReturnWorkItem,
-	useTeamWorkDiff,
-	useTeamWorkItem,
-} from "@frontend/hooks/useTeams";
+import { useReturnWorkItem, useTeamWorkDiff, useTeamWorkItem } from "@frontend/hooks/useTeams";
 import { describeApiError } from "@frontend/lib/api-error";
 import { formatSmartTime } from "@frontend/lib/format";
 import {
@@ -59,10 +54,9 @@ import {
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ActivityLine } from "./TeamActivity";
-import { MergeButton, MergeOutcome } from "./TeamMerge";
+import { MergeRequestButton } from "./TeamMergeRequest";
 import {
 	conflictReasonFiles,
-	currentPullRequest,
 	diffLineKind,
 	findingsNeedToggle,
 	itemMarks,
@@ -613,7 +607,7 @@ function DrawerBody({
 
 /**
  * The fixed bottom bar: 退回 / 合并; 退回 opens the reason in place (prefilled with the conflicting
- * files after a merge conflicted). A ready item's merge outcome shows above the buttons.
+ * files after an earlier server merge conflicted); 合并 asks the coordinator to merge it.
  */
 function ReturnBar({
 	projectId,
@@ -733,27 +727,9 @@ function ReturnBar({
 		);
 	return (
 		<Stack gap="xs">
-			{merge && (
-				<MergeOutcome
-					projectId={projectId}
-					teamId={teamId}
-					itemId={detail.item.id}
-					base={base}
-					merge={merge}
-					canReturn={detail.canReturn}
-					onReturn={() => setReturning(true)}
-				/>
-			)}
 			<Group justify="space-between" wrap="wrap" gap="sm" style={{ rowGap: 6 }}>
 				<Text size="xs" c="dimmed" style={{ minWidth: 0, flex: "1 1 220px" }}>
-					{t(
-						merge?.mode === "github"
-							? "teams.page.merge.barNotePr"
-							: merge
-								? "teams.page.merge.barNote"
-								: "teams.page.drawer.barNote",
-						{ base },
-					)}
+					{t("teams.page.drawer.barNote", { base })}
 				</Text>
 				<Group gap="xs" wrap="nowrap" align="flex-start" style={{ flexShrink: 0 }}>
 					<Button
@@ -765,15 +741,7 @@ function ReturnBar({
 					>
 						{t("teams.page.drawer.return")}
 					</Button>
-					{merge && (
-						<MergeButton
-							projectId={projectId}
-							teamId={teamId}
-							itemId={detail.item.id}
-							merge={merge}
-							base={base}
-						/>
-					)}
+					<MergeRequestButton teamId={teamId} item={detail.item} base={base} />
 				</Group>
 			</Group>
 		</Stack>
@@ -827,19 +795,8 @@ export function TeamWorkItemView({
 	useEffect(() => {
 		if (title) onTitleChange?.(title);
 	}, [title, onTitleChange]);
+	// A member who may write (and the team active, the item in review or ready): 退回 / 合并.
 	const showBar = !!data && data.canReturn;
-	// G: a member opening a ready item with a pull request reads it from GitHub (once per opening;
-	// the server keeps a read 20 s).
-	const refresh = useRefreshPullRequest(projectId, teamId);
-	// Only when the route would allow it (a member with project write), never a silent 403.
-	const hasPr = !!currentPullRequest(data?.merge)?.canRefresh;
-	const refreshed = useRef<string | null>(null);
-	useEffect(() => {
-		if (!itemId) refreshed.current = null;
-		if (!enabled || !itemId || !hasPr || refreshed.current === itemId) return;
-		refreshed.current = itemId;
-		refresh.mutate({ itemId });
-	}, [enabled, itemId, hasPr, refresh.mutate]);
 	return (
 		<Box
 			data-testid="team-work-item"

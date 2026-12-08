@@ -61,6 +61,34 @@ export function cappedCount(count: number, limit: number): string {
 	return count > limit ? `${limit}+` : String(count);
 }
 
+// ── Merge request (P1a) ─────────────────────────────────────────────────────
+
+/** Characters of an item's title in the merge request the 「合并」 button sends. */
+export const MERGE_REQUEST_TITLE_MAX = 200;
+
+/**
+ * The message the 「合并」 button sends the coordinator as the person (an i18n key under
+ * `projects:` with its values): the item's title on one line, its id, its branch when it has one,
+ * and the base. The coordinator merges it (see the coordinator protocol) and records it with
+ * Team work.merged.
+ */
+export function mergeRequestMessage(
+	item: { id: string; title: string; branch: string | null },
+	base: string,
+): { key: string; values: Record<string, string> } {
+	const oneLine = item.title.replace(/\s+/g, " ").trim();
+	const title =
+		oneLine.length > MERGE_REQUEST_TITLE_MAX
+			? `${oneLine.slice(0, MERGE_REQUEST_TITLE_MAX - 1)}…`
+			: oneLine;
+	return item.branch
+		? {
+				key: "teams.page.askMerge.message",
+				values: { title, itemId: item.id, branch: item.branch, base },
+			}
+		: { key: "teams.page.askMerge.messageNoBranch", values: { title, itemId: item.id, base } };
+}
+
 // ── Activity ────────────────────────────────────────────────────────────────
 
 /**
@@ -195,6 +223,13 @@ export function eventNote(
 					values: {},
 				};
 			if (detail.detectedBy === "ancestry") return { key: "mergedAncestry", values: {} };
+			// P1a: an agent merged it and recorded it with Team work.merged.
+			if (detail.detectedBy === "agent") {
+				const pr = num(detail.pr);
+				return pr !== null
+					? { key: "mergedPullRequest", values: { pr } }
+					: { key: "mergedAgent", values: {} };
+			}
 			if (detail.detectedBy === "pull_request") {
 				const pr = num(detail.pr);
 				return pr !== null ? { key: "mergedPullRequest", values: { pr } } : null;

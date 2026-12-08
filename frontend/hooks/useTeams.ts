@@ -519,6 +519,18 @@ export function useReturnWorkItem(projectId: string, teamId: string) {
 	});
 }
 
+/**
+ * P1a: send the coordinator a message as the current person (the 「合并」 button's merge request).
+ * The ordinary message route: the sender marker is the person's, and the message is queued while
+ * the coordinator works.
+ */
+export function useMessageCoordinator(teamId: string) {
+	return useMutation({
+		mutationFn: (text: string) => api.sendNarratorMessage(teamId, text),
+		meta: { suppressErrorToast: true },
+	});
+}
+
 /** Archive the team (the wrap-up's suggestion): its records stay, read-only. */
 export function useArchiveTeam(projectId: string, teamId: string) {
 	const queryClient = useQueryClient();
