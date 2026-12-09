@@ -377,9 +377,17 @@ export function reloadSettings(): NarraForkSettings {
 	}
 	settingsRevision++;
 	if (_cache.current) {
+		const current = _cache.current as unknown as Record<string, unknown>;
+		const freshKeys = new Set(Object.keys(fresh));
 		for (const key of Object.keys(fresh) as Array<keyof NarraForkSettings>) {
 			// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
 			(_cache.current as any)[key] = fresh[key];
+		}
+		// Optional groups have no DEFAULTS entry (clientFingerprint among them), so a group
+		// the operator deleted from the file is absent from `fresh` and would otherwise
+		// survive here — the reader would keep serving a value the file no longer holds.
+		for (const key of Object.keys(current)) {
+			if (!freshKeys.has(key)) delete current[key];
 		}
 	} else {
 		_cache.current = fresh;

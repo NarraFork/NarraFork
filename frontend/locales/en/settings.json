@@ -1035,7 +1035,7 @@
 	"fingerprintInstallationIdDesc": "A persistent UUID sent as the x-codex-installation-id key inside request-body client_metadata (matching real Codex; not sent as a direct HTTP header). Regenerate to rotate this identity.",
 	"fingerprintRegenerate": "Regenerate",
 	"claudeCliVersionTitle": "Claude Code CLI version",
-	"claudeCliVersionDesc": "Shared by every provider using the Claude Code User-Agent, and written to the official Anthropic billing block as cc_version. Change it here when a relay asks for a newer version; it applies from the next request after saving. Leave empty to use the built-in default.",
+	"claudeCliVersionDesc": "Shared by every provider using the Claude Code User-Agent, and written to the official Anthropic billing block as cc_version. Change it here when a relay asks for a newer version: it applies from the next HTTP request after saving, while an already-open Codex WebSocket connection keeps its old handshake until it reconnects. Leave empty to use the built-in default.",
 	"claudeCliVersionInvalid": "Use major.minor.patch, for example 2.1.280",
 	"claudeCliVersionSave": "Save",
 	"claudeCliVersionReset": "Reset to default",

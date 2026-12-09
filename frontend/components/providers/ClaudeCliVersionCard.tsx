@@ -23,7 +23,9 @@ interface ClaudeCliVersionCardProps {
 export function ClaudeCliVersionCard({ configured, builtinDefault }: ClaudeCliVersionCardProps) {
 	const { t } = useTranslation("settings");
 	const qc = useQueryClient();
-	const stored = configured?.trim() ?? "";
+	// A hand-edited settings file can carry a non-string here (the server normalizes it,
+	// but the page must survive a stale or cached response too).
+	const stored = typeof configured === "string" ? configured.trim() : "";
 	const [draft, setDraft] = useState(stored);
 
 	// Follow the server value whenever it changes (save, another tab, refetch).

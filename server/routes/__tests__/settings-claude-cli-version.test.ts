@@ -1,9 +1,11 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Hono } from "hono";
 import type { AuthSessionStore } from "../../services/auth/session-store";
 import { authMfaStore, authSessionStore, setAuthStores } from "../../services/auth/store";
 
-const { settings, reloadSettings, saveSettings } = await import("../../lib/settings");
+const { narraforkDir, settings, reloadSettings, saveSettings } = await import("../../lib/settings");
 const { settingsRoutes, updateSettingsSchema } = await import("../settings");
 const { DEFAULT_CLAUDE_CLI_VERSION, getHttpClaudeCliUserAgent } = await import(
 	"../../lib/user-agent"
@@ -37,6 +39,22 @@ function patchVersion(claudeCliVersion: string) {
 		headers: { "content-type": "application/json" },
 		body: JSON.stringify({ clientFingerprint: { claudeCliVersion } }),
 	});
+}
+
+type DiskSettings = Record<string, unknown> & {
+	clientFingerprint?: Record<string, unknown>;
+};
+
+/**
+ * Rewrite the settings file the way a hand edit would and reload from it — the path a
+ * direct file change takes, which never passes through the PATCH schema.
+ */
+function editSettingsFileThenReload(edit: (disk: DiskSettings) => void) {
+	const diskPath = join(narraforkDir, "settings.json");
+	const disk = JSON.parse(readFileSync(diskPath, "utf-8")) as DiskSettings;
+	edit(disk);
+	writeFileSync(diskPath, JSON.stringify(disk, null, 2));
+	reloadSettings();
 }
 
 beforeEach(() => {
@@ -94,5 +112,39 @@ describe("clientFingerprint.claudeCliVersion settings", () => {
 			expect(response.status).toBe(400);
 		}
 		expect(settings.clientFingerprint?.claudeCliVersion).toBeUndefined();
+	});
+
+	test("a malformed version on disk falls back at request time and is not echoed to the page", async () => {
+		await patchVersion("2.1.300");
+		editSettingsFileThenReload((disk) => {
+			// A number: valid JSON, but not a version string. The loader applies no schema.
+			disk.clientFingerprint = { ...disk.clientFingerprint, claudeCliVersion: 2.1 };
+		});
+
+		expect(getHttpClaudeCliUserAgent()).toBe(
+			`claude-cli/${DEFAULT_CLAUDE_CLI_VERSION} (external, cli)`,
+		);
+
+		// The page must see that same state: absent, so the editor shows the built-in
+		// default instead of handing a number to the card.
+		const body = await (await app().request("/settings")).json();
+		expect(body.clientFingerprint?.claudeCliVersion).toBeUndefined();
+		expect(body.defaultClaudeCliVersion).toBe(DEFAULT_CLAUDE_CLI_VERSION);
+	});
+
+	test("deleting the whole fingerprint group on disk clears the override on reload", async () => {
+		await patchVersion("2.1.300");
+		expect(getHttpClaudeCliUserAgent()).toBe("claude-cli/2.1.300 (external, cli)");
+
+		// DEFAULTS has no clientFingerprint group, so nothing in the file means nothing in
+		// the reloaded settings — the stale group must not survive in the singleton.
+		editSettingsFileThenReload((disk) => {
+			delete disk.clientFingerprint;
+		});
+
+		expect(settings.clientFingerprint).toBeUndefined();
+		expect(getHttpClaudeCliUserAgent()).toBe(
+			`claude-cli/${DEFAULT_CLAUDE_CLI_VERSION} (external, cli)`,
+		);
 	});
 });
