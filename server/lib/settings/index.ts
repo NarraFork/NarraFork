@@ -53,6 +53,7 @@ import {
 } from "../settings-manager-fields";
 import { loadSpeechSettings } from "../speech-settings";
 import { settingsUnreadable } from "../startup-status/startup-problems";
+import { _bindClaudeCliVersionReader } from "../user-agent";
 import { normalizeCustomApiProviderSettings } from "./custom-api-providers";
 import { DEFAULTS } from "./defaults";
 import { _bindSettings } from "./provider";
@@ -1108,6 +1109,7 @@ settingsChangeListeners.add(() => changeSecretEncryption(settings.secrets?.encry
 getProviderKeyStore().onChange(() => hydrateProviderKeys(settings));
 // Bind settings to provider module so it can access the singleton
 _bindSettings(settings);
+_bindClaudeCliVersionReader(() => settings.clientFingerprint?.claudeCliVersion);
 bindModelCatalogSettings(settings, () => saveSettings(settings));
 if (process.env.NODE_ENV !== "test") startModelCatalogDailyCheck();
 

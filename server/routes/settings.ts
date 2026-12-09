@@ -90,6 +90,7 @@ import { isLegacyTokenDancePrefixAllowed } from "../lib/settings/tokendance-pref
 import { updateSourceSettingsSchema } from "../lib/settings/update-source";
 import { settingsUpdateLock } from "../lib/settings/write-lock";
 import { mergeSpeechSettingsPatch, redactSpeechSettings } from "../lib/speech-settings";
+import { DEFAULT_CLAUDE_CLI_VERSION, isValidClaudeCliVersion } from "../lib/user-agent";
 import {
 	blacklistDirEntrySchema,
 	codexTierOrderSchema,
@@ -769,6 +770,14 @@ export const updateSettingsSchema = z
 		clientFingerprint: z
 			.object({
 				installationId: z.string().uuid().optional(),
+				// "" clears the override and falls back to the built-in default.
+				claudeCliVersion: z
+					.string()
+					.trim()
+					.refine((value) => value === "" || isValidClaudeCliVersion(value), {
+						message: "Claude Code CLI version must look like 2.1.280",
+					})
+					.optional(),
 			})
 			.partial()
 			.optional(),
@@ -1058,6 +1067,9 @@ async function buildSettingsResponse(
 		vnet: maskVNetSettings(source.vnet),
 		speech: redactSpeechSettings(source.speech),
 		search: maskSearchSettings(source.search),
+		// The built-in CLI version, so the settings page can show what an empty
+		// `clientFingerprint.claudeCliVersion` falls back to.
+		defaultClaudeCliVersion: DEFAULT_CLAUDE_CLI_VERSION,
 		// Executable-plugin providers, grouped per provider prefix. Read straight from
 		// the in-memory registry; no plugin process is started to build this.
 		pluginProviderModelsGrouped: listPluginProviderModelGroups(pluginProviderRegistry),
@@ -1818,6 +1830,10 @@ settingsRoutes.patch("/", requireAdmin, async (c) => {
 
 		// Deep merge from an isolated snapshot so validation/migration cannot mutate the singleton.
 		const merged = structuredClone(current) as NarraForkSettings;
+		// An emptied version field means "use the built-in default". Remember it here and
+		// drop the key after the merge below, which would otherwise carry the old value
+		// forward from `current`.
+		const clearClaudeCliVersion = validated.clientFingerprint?.claudeCliVersion === "";
 		for (const key of Object.keys(validated) as Array<keyof typeof validated>) {
 			const val = validated[key];
 			if (
@@ -1876,6 +1892,9 @@ settingsRoutes.patch("/", requireAdmin, async (c) => {
 				// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
 				(merged as any)[key] = val;
 			}
+		}
+		if (clearClaudeCliVersion && merged.clientFingerprint) {
+			delete merged.clientFingerprint.claudeCliVersion;
 		}
 
 		const oauthExternalWebSocketChanged =

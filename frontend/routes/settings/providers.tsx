@@ -1322,6 +1322,12 @@ function SettingsProvidersPage() {
 					dispatchers.toggleProviderDisabled(prefix);
 				}}
 				onOpenProviderConfig={setSelectedProvider}
+				claudeCliVersion={
+					// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+					(settings as any)?.clientFingerprint?.claudeCliVersion
+				}
+				// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+				defaultClaudeCliVersion={(settings as any)?.defaultClaudeCliVersion}
 			/>
 		);
 	};

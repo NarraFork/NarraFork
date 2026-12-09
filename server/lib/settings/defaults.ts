@@ -1044,6 +1044,11 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 		desc: "官方 Anthropic 请求中作为 metadata.user_id.device_id 发送的持久化设备标识（64 位小写 hex，首次访问自动生成）。与真实 Claude Code CLI 的 device_id 形状和生命周期一致：一次安装对应一个设备标识，重启不变。",
 		type: "string",
 	},
+	"clientFingerprint.claudeCliVersion": {
+		desc: "User-Agent 为 Claude Code 模式时呈现的 Claude Code CLI 版本号，同时写入官方 Anthropic 计费块的 cc_version。留空使用内置默认值；中转站提示需要更高版本时在此修改，下一次请求即生效，无需重启。",
+		type: "string",
+		valid: "major.minor.patch，例如 2.1.280；空字符串表示使用内置默认值",
+	},
 
 	// ── pricing ─────────────────────────────────────────────────────────
 	"pricing.overrides": {

@@ -4,6 +4,7 @@ import { Link } from "@tanstack/react-router";
 import React, { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import type { ModelOption } from "../../lib/constants";
+import { ClaudeCliVersionCard } from "./ClaudeCliVersionCard";
 import type { ProviderGroup } from "./ModelOverviewTab";
 import { ProviderCard } from "./ProviderCard";
 
@@ -12,6 +13,10 @@ export interface ProviderOverviewViewProps {
 	hiddenModels: Set<string>;
 	onToggleProviderDisabled: (prefix: string) => void;
 	onOpenProviderConfig: (prefix: string) => void;
+	/** Stored `clientFingerprint.claudeCliVersion` override, if any. */
+	claudeCliVersion?: string;
+	/** Built-in Claude Code CLI version the server falls back to. */
+	defaultClaudeCliVersion?: string;
 }
 
 export const ProviderOverviewView = React.memo(function ProviderOverviewView({
@@ -19,6 +24,8 @@ export const ProviderOverviewView = React.memo(function ProviderOverviewView({
 	hiddenModels,
 	onToggleProviderDisabled,
 	onOpenProviderConfig,
+	claudeCliVersion,
+	defaultClaudeCliVersion,
 }: ProviderOverviewViewProps) {
 	const { t } = useTranslation("settings");
 
@@ -142,6 +149,12 @@ export const ProviderOverviewView = React.memo(function ProviderOverviewView({
 					</Text>
 				</Paper>
 			)}
+
+			{/* Instance-wide client identity shared by every Claude Code User-Agent */}
+			<ClaudeCliVersionCard
+				configured={claudeCliVersion}
+				builtinDefault={defaultClaudeCliVersion}
+			/>
 		</Stack>
 	);
 });

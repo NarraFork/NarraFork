@@ -22,7 +22,7 @@ import {
 import { readWithTimeout } from "../stream-timeout";
 import { extractAnthropicUsage } from "../usage-tracking";
 import {
-	CLAUDE_CLI_VERSION,
+	getClaudeCliVersion,
 	getHttpClaudeCliUserAgent,
 	mergeExtraHeaders,
 	resolveHttpUserAgent,
@@ -231,12 +231,6 @@ function deriveClaudeSessionId(conversationId: string): string {
 }
 
 /**
- * Claude Code CLI version reported in the billing block. Shared with the
- * User-Agent builder so the two can never drift apart.
- */
-const CC_CLI_VERSION = CLAUDE_CLI_VERSION;
-
-/**
  * Build the billing block that opens the official system array.
  *
  * Format, transcribed from `claude-cli` 2.1.251's attribution-header builder:
@@ -269,8 +263,11 @@ const CC_CLI_VERSION = CLAUDE_CLI_VERSION;
  * ids from the previous turn).
  */
 function buildBillingBlock(messages: AnthropicMessage[]): string {
-	const fingerprint = computeFingerprint(firstUserAuthoredText(messages), CC_CLI_VERSION);
-	return `x-anthropic-billing-header: cc_version=${CC_CLI_VERSION}.${fingerprint}; cc_entrypoint=cli; cch=00000;`;
+	// Read per request, from the same source as the User-Agent builder, so the two
+	// never disagree and a settings change applies to the next request.
+	const version = getClaudeCliVersion();
+	const fingerprint = computeFingerprint(firstUserAuthoredText(messages), version);
+	return `x-anthropic-billing-header: cc_version=${version}.${fingerprint}; cc_entrypoint=cli; cch=00000;`;
 }
 
 /**

@@ -1,9 +1,15 @@
-import { describe, expect, it, test } from "bun:test";
+import { afterEach, describe, expect, it, test } from "bun:test";
 import { deriveCodexWindowId } from "../agent/codex-request";
+import { settings } from "../settings";
 import {
+	_bindClaudeCliVersionReader,
 	buildCodexEmulationHeaders,
+	DEFAULT_CLAUDE_CLI_VERSION,
+	getClaudeCliVersion,
+	getHttpClaudeCliUserAgent,
 	getHttpCodexUserAgent,
 	getHttpUserAgent,
+	isValidClaudeCliVersion,
 	mergeExtraHeaders,
 	ORIGINATOR,
 	ORIGINATOR_CODEX,
@@ -283,4 +289,34 @@ describe("resolveClientFingerprint UA override", () => {
 			expect(headers["User-Agent"]).toBe("override/2.0");
 		});
 	}
+});
+
+describe("Claude Code CLI version", () => {
+	// The settings module binds the real reader at load; restore it after each case.
+	afterEach(() => _bindClaudeCliVersionReader(() => settings.clientFingerprint?.claudeCliVersion));
+
+	test("falls back to the built-in default when nothing is configured", () => {
+		_bindClaudeCliVersionReader(() => undefined);
+		expect(getClaudeCliVersion()).toBe(DEFAULT_CLAUDE_CLI_VERSION);
+		expect(getHttpClaudeCliUserAgent()).toBe(
+			`claude-cli/${DEFAULT_CLAUDE_CLI_VERSION} (external, cli)`,
+		);
+	});
+
+	test("a configured version is read on every call, so changes need no restart", () => {
+		let configured = "2.1.300";
+		_bindClaudeCliVersionReader(() => configured);
+		expect(getHttpClaudeCliUserAgent()).toBe("claude-cli/2.1.300 (external, cli)");
+		configured = " 2.2.0 ";
+		expect(getClaudeCliVersion()).toBe("2.2.0");
+	});
+
+	test("a malformed or empty configured version falls back instead of reaching the wire", () => {
+		for (const bad of ["", "latest", "2.1", "2.1.280-beta", "2.1.280\r\nX-Injected: 1"]) {
+			_bindClaudeCliVersionReader(() => bad);
+			expect(getClaudeCliVersion()).toBe(DEFAULT_CLAUDE_CLI_VERSION);
+		}
+		expect(isValidClaudeCliVersion("2.1.280")).toBe(true);
+		expect(isValidClaudeCliVersion("v2.1.280")).toBe(false);
+	});
 });
