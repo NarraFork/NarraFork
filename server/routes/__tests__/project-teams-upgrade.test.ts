@@ -500,7 +500,7 @@ describe("P3a: the default base of an upgraded team", () => {
 		expect(fallback.body.baseBranch).toBe("trunk");
 	});
 
-	test("work starting from origin: the checkout's branch only when origin has it; a given one origin lacks is refused", async () => {
+	test("work starting from origin: the checkout's branch only when origin has it; a given one is taken as is", async () => {
 		const remote = { workStart: "remote" };
 		const unpublished = join(testHome, "default-base-unpublished");
 		await git("worktree", "add", "-q", "-b", "feature/unpublished", unpublished);
@@ -517,23 +517,17 @@ describe("P3a: the default base of an upgraded team", () => {
 		expect(kept.status).toBe(201);
 		expect(kept.body.baseBranch).toBe("feature/published");
 
-		// Chosen by a person: refused, not silently another start or another base.
+		// Chosen by a person: taken as is, with no origin check (work start fetches it or fails
+		// with its own error when work is created).
 		const chosen = await session("Chosen", { cwd: await detachedWorktree() });
-		const refused = await upgrade(OWNER, {
+		const taken = await upgrade(OWNER, {
 			fromNarratorId: chosen,
 			baseBranch: "feature/unpublished",
 			settings: remote,
 		});
-		expect(refused.status).toBe(409);
-		expect(refused.body.code).toBe("TEAM_BASE_BRANCH_NOT_ON_ORIGIN");
-		expect(parseTraitsOf(await row(chosen))).not.toContain("team");
-		// Starting locally, the same branch is fine.
-		const local = await upgrade(OWNER, {
-			fromNarratorId: chosen,
-			baseBranch: "feature/unpublished",
-			settings: { workStart: "local" },
-		});
-		expect(local.status).toBe(201);
+		expect(taken.status).toBe(201);
+		expect(taken.body.baseBranch).toBe("feature/unpublished");
+		expect(parseTraitsOf(await row(chosen))).toContain("team");
 	});
 
 	test("a work item's branch or a managed worktree's is no base: the project's default", async () => {

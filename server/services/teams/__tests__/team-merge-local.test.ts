@@ -39,6 +39,7 @@ import {
 	returnWorkItem,
 	setMergeNoteDeliveryForTests,
 	syncWorkItem,
+	updateWorkItem,
 } from "../work-items";
 
 const LEAD = "mg-lead";
@@ -934,6 +935,45 @@ describe("local merge", () => {
 		}
 		expect(item(a.id)).toMatchObject({ state: "ready", reviewRounds: 1 });
 		expect(events(a.id, "work.sync")).toHaveLength(0);
+	});
+
+	test("a merge that takes the item while a retarget reads the work start refuses it (Devin, P3a)", async () => {
+		const a = await readyItem("upsilon");
+		await git(["branch", "release", "main"]);
+		sqlite.run("UPDATE team_work_items SET base_ref = 'release' WHERE id = ?", [a.id]);
+		// Back to the team's base, and neither the team nor the project sets a work start: the
+		// retarget reads the hosting.
+		let entered!: () => void;
+		const reading = new Promise<void>((resolve) => {
+			entered = resolve;
+		});
+		let release!: () => void;
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		setHostingSourceForTests(async () => {
+			entered();
+			await held;
+			return null;
+		});
+		const pending = updateWorkItem({
+			coordinatorId: LEAD,
+			itemId: a.id,
+			base: "main",
+			actor: { kind: "agent", id: LEAD },
+		});
+		// Past the first merge check: a merge takes the item while the hosting read is open.
+		await reading;
+		expect(claimMerging(a.id)).toBe(true);
+		release();
+		await expect(pending).rejects.toMatchObject({ code: "TEAM_WORK_ITEM_MERGING" });
+		releaseMerging(a.id);
+		expect(item(a.id)).toMatchObject({
+			state: "ready",
+			baseRef: "release",
+			changedPathsAtSha: a.head,
+		});
+		expect(events(a.id, "work.base_changed")).toHaveLength(0);
 	});
 
 	test("a worker commit after the first check is never closed by the merge (Devin 6)", async () => {

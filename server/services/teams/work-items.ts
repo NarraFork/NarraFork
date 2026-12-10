@@ -1307,6 +1307,9 @@ export async function updateWorkItem(input: {
 						"local"
 				? base
 				: `origin/${baseBranchOf(base).branch}`;
+	// A merge may have taken the item while the work start was read: check again right before the
+	// write (nothing awaits from here on).
+	if (moving) assertNotMerging(item.id);
 	const now = new Date().toISOString();
 	let dependenciesChanged = false;
 	let dependencyAdded = false;

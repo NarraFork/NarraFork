@@ -170,7 +170,6 @@
 				"PROJECT_ARCHIVED": "项目已归档。",
 				"TEAM_PROJECT_NOT_GIT": "项目目录不是本地 Git 工作树。",
 				"TEAM_BASE_BRANCH_UNRESOLVED": "基线分支在项目仓库中找不到对应的提交，请填写已有的分支。",
-				"TEAM_BASE_BRANCH_NOT_ON_ORIGIN": "团队的工作从 origin 开出，而 origin 上没有这个分支。先推送它或 fetch origin，或选一个 origin 上有的分支。",
 				"TEAM_PROJECT_CHANGED": "项目目录或默认分支刚刚被修改，请重试。"
 			}
 		},
