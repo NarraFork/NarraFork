@@ -1,7 +1,8 @@
 /**
  * 「合并」 (P1a) on the client: the button sends the coordinator the localized merge request as the
  * current person's message (the ordinary message route, no composer), with a light toast on
- * success and an error toast on failure; the message wording (`mergeRequestMessage`).
+ * success and an error toast on failure; only for people who may write to the project; the
+ * message wording (`mergeRequestMessage`).
  */
 import { afterAll, afterEach, describe, expect, spyOn, test } from "bun:test";
 import { MantineProvider } from "@mantine/core";
@@ -55,6 +56,7 @@ async function i18nFor(lng: "en" | "zh-CN") {
 async function mount(
 	lng: "en" | "zh-CN",
 	item: { id: string; title: string; branch: string | null },
+	canWrite = true,
 ) {
 	const { window } = parseHTML("<!doctype html><html><body><div id='root'></div></body></html>");
 	Object.assign(globalThis, {
@@ -68,12 +70,15 @@ async function mount(
 	});
 	const i18n = await i18nFor(lng);
 	const root = createRoot(window.document.getElementById("root") as unknown as Element);
+	// The project as read: 合并 shows only to people who may write to it.
+	const client = new QueryClient();
+	client.setQueryData(["projects", "p"], { id: "p", canWrite });
 	act(() => {
 		root.render(
 			<I18nextProvider i18n={i18n}>
-				<QueryClientProvider client={new QueryClient()}>
+				<QueryClientProvider client={client}>
 					<MantineProvider>
-						<MergeRequestButton teamId="lead" item={item} base="main" />
+						<MergeRequestButton projectId="p" teamId="lead" item={item} base="main" />
 					</MantineProvider>
 				</QueryClientProvider>
 			</I18nextProvider>,
@@ -128,6 +133,15 @@ describe("合并 sends the request to the coordinator", () => {
 			color: "green",
 			message: "合并请求已发给协调者",
 		});
+		unmount();
+	});
+
+	test("not offered to someone who may not write to the project", async () => {
+		const send = spyOn(api, "sendNarratorMessage").mockResolvedValue({} as never);
+		spies.push(send);
+		const { button, unmount } = await mount("en", { id: "r", title: "x", branch: null }, false);
+		expect(button).toBeNull();
+		expect(send).not.toHaveBeenCalled();
 		unmount();
 	});
 

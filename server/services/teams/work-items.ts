@@ -69,11 +69,12 @@ import {
 	normalizeRealpathResult,
 } from "../../lib/platform-path";
 import type { NarratorPrincipal } from "../narrator-acl";
-import { type BranchNumstat, teamGit } from "./team-git";
+import { type BranchNumstat, type TeamGit, teamGit } from "./team-git";
 import { checkKnowledge, type KnowledgeStaleDetails } from "./team-knowledge";
 import { assertNotMerging } from "./team-merge-guard";
 import { readChangedPaths, storeChangedPaths } from "./team-overlap";
 import { releasePathLocksOfFinishedWork } from "./team-path-locks";
+import { latestPullRequest, prClosedForItem } from "./team-pr-state";
 import {
 	assertStartNotReplaced,
 	baseBranchOf,
@@ -1407,6 +1408,54 @@ function projectRepository(projectId: string): string | null {
 	);
 }
 
+const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/** The base commit the newest `work.sync` of an item named, or null. */
+function latestSyncBase(itemId: string): string | null {
+	const detail = db
+		.select({ detail: teamWorkEvents.detailJson })
+		.from(teamWorkEvents)
+		.where(and(eq(teamWorkEvents.workItemId, itemId), eq(teamWorkEvents.kind, "work.sync")))
+		.orderBy(desc(teamWorkEvents.createdAt), desc(teamWorkEvents.id))
+		.limit(1)
+		.get()?.detail;
+	const sha = detail?.baseSha;
+	return typeof sha === "string" && FULL_SHA.test(sha) ? sha : null;
+}
+
+/**
+ * The compare point of a branch an agent reported merged (R: the drawer's files and diffs of the
+ * finished item, which may never have had a `work.ready`), or null when it cannot be read. A
+ * squash or rebase (`commit` does not contain the tip): where the tip meets that commit. The tip
+ * itself landed (a merge or a fast-forward), so the base now holds it: where the tip meets the
+ * newest base a `work.sync` named, else the commit the branch was created at.
+ */
+async function landedMergeBase(
+	git: TeamGit,
+	itemId: string,
+	tip: string,
+	commit: string,
+	start: string | null,
+): Promise<string | null> {
+	try {
+		if (commit !== tip && !(await git.isAncestor(tip, commit))) {
+			const fork = await git.mergeBase(tip, commit);
+			return fork && FULL_SHA.test(fork) ? fork : null;
+		}
+		for (const from of [latestSyncBase(itemId), start]) {
+			if (!from || !FULL_SHA.test(from)) continue;
+			const fork = await git.mergeBase(tip, from).catch(() => null);
+			if (fork && fork !== tip && FULL_SHA.test(fork)) return fork;
+		}
+	} catch (error) {
+		logger.debug("Team merged item's compare point could not be read", {
+			workItemId: itemId,
+			error: error instanceof Error ? error.message : String(error),
+		});
+	}
+	return null;
+}
+
 /**
  * An agent's report that it merged a work item (`Team work.merged`, P1a): the coordinator or a
  * worker merged it with git / gh itself. Nothing is written to git. The server only checks, with
@@ -1419,7 +1468,9 @@ function projectRepository(projectId: string): string | null {
  * (`work.created`'s `head`) is refused the same way, so an item with no commit of its own, or a
  * wrong item id, is never recorded. This shows the commit is in the base, not that it holds
  * exactly this item's work: a record, like the agent's report it is. When the item was recorded
- * merged meanwhile (the ancestry check, a pull request read), the report answers with it.
+ * merged meanwhile (the ancestry check, a pull request read), the report answers with it. The
+ * event also keeps, best effort, where the branch's change starts (`mergeBase`,
+ * {@link landedMergeBase}), so the finished item's drawer still lists its files and diffs.
  */
 export async function reportMerged(input: {
 	coordinatorId: string;
@@ -1480,6 +1531,9 @@ export async function reportMerged(input: {
 			409,
 			"TEAM_WORK_ITEM_NOT_IN_BASE",
 		);
+	// R: where the drawer reads what the branch changed once it is merged (its head is then inside
+	// the base, which is no longer a compare point). Best effort, read before the write.
+	const mergeBase = tip ? await landedMergeBase(git, item.id, tip, commit, start) : null;
 	// A merge may have taken the item during the reads above.
 	assertNotMerging(item.id);
 	const merged = markMerged({
@@ -1494,6 +1548,7 @@ export async function reportMerged(input: {
 			detectedBy: "agent",
 			commit,
 			baseRef: found.ref,
+			...(mergeBase ? { mergeBase } : {}),
 			...(typeof pullRequest?.pr === "number" ? { pr: pullRequest.pr } : {}),
 			...(pullRequest?.url ? { url: pullRequest.url } : {}),
 		},
@@ -1515,26 +1570,22 @@ export async function reportMerged(input: {
 
 /**
  * The newest pull request the server opened for each of these items (`work.pr_opened`, written
- * before merging moved to the agents), so the coordinator can finish it with gh. One indexed read
- * per item (`(work_item_id, created_at)`), at most {@link TEAM_WORK_LIST_LIMIT} items; only
- * http(s) URLs.
+ * before merging moved to the agents), so the coordinator can finish it with gh; none when that
+ * pull request was closed or retargeted since (`work.pr_closed` newer than its opening, matched on
+ * repository and number by `prClosedForItem`; a reopening recorded since counts again). Two
+ * bounded indexed reads per item (`(work_item_id, created_at)`), at most
+ * {@link TEAM_WORK_LIST_LIMIT} items; only http(s) URLs.
  */
 export function latestPullRequestLinks(
 	itemIds: readonly string[],
 ): Map<string, { pr: number | null; url: string }> {
 	const links = new Map<string, { pr: number | null; url: string }>();
 	for (const itemId of itemIds.slice(0, TEAM_WORK_LIST_LIMIT)) {
-		const detail = db
-			.select({ detail: teamWorkEvents.detailJson })
-			.from(teamWorkEvents)
-			.where(and(eq(teamWorkEvents.workItemId, itemId), eq(teamWorkEvents.kind, "work.pr_opened")))
-			.orderBy(desc(teamWorkEvents.createdAt), desc(teamWorkEvents.id))
-			.limit(1)
-			.get()?.detail;
-		const url = typeof detail?.url === "string" ? detail.url : null;
-		if (!url || url.length > PULL_REQUEST_URL_MAX || !/^https?:\/\/[^\s]+$/.test(url)) continue;
-		const pr = typeof detail?.pr === "number" && Number.isSafeInteger(detail.pr) ? detail.pr : null;
-		links.set(itemId, { pr, url });
+		const record = latestPullRequest(itemId);
+		if (!record || prClosedForItem(itemId, record)) continue;
+		const url = record.url;
+		if (url.length > PULL_REQUEST_URL_MAX || !/^https?:\/\/[^\s]+$/.test(url)) continue;
+		links.set(itemId, { pr: record.number, url });
 	}
 	return links;
 }

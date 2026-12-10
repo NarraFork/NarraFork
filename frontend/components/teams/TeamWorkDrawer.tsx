@@ -741,7 +741,12 @@ function ReturnBar({
 					>
 						{t("teams.page.drawer.return")}
 					</Button>
-					<MergeRequestButton teamId={teamId} item={detail.item} base={base} />
+					<MergeRequestButton
+						projectId={projectId}
+						teamId={teamId}
+						item={detail.item}
+						base={base}
+					/>
 				</Group>
 			</Group>
 		</Stack>

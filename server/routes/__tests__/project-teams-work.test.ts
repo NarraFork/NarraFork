@@ -313,6 +313,39 @@ describe("work-stats", () => {
 		expect(detail.body.files).toEqual([{ path: "docs/landed.md", added: 2, removed: 0 }]);
 		expect(detail.body.canReturn).toBe(false);
 	});
+
+	test("an item an agent merged without ever being ready still lists its files and diffs (P1a)", async () => {
+		const actor = { kind: "agent" as const, id: teamId };
+		// A --no-ff merge of the branch itself, then a squash of another: neither item was ready.
+		const merged = await newItem("Merged straight");
+		commitIn(work.worktreePathOf(merged) ?? "", { "docs/straight.md": "one\ntwo\n" }, "straight");
+		await startItem(merged, "Merged straight");
+		git(repo, "merge", "-q", "--no-ff", "-m", "land straight", merged.branchName ?? "");
+		const squashed = await newItem("Squashed");
+		commitIn(work.worktreePathOf(squashed) ?? "", { "docs/squashed.md": "s\n" }, "squashed");
+		await startItem(squashed, "Squashed");
+		git(repo, "merge", "-q", "--squash", squashed.branchName ?? "");
+		git(repo, "commit", "-q", "--no-verify", "-m", "Squashed (#3)");
+		const squash = git(repo, "rev-parse", "HEAD");
+		await work.reportMerged({ coordinatorId: teamId, itemId: merged.id, actor });
+		await work.reportMerged({ coordinatorId: teamId, itemId: squashed.id, commit: squash, actor });
+		resetWorkStatCacheForTests();
+		for (const [item, path, added] of [
+			[merged, "docs/straight.md", 2],
+			[squashed, "docs/squashed.md", 1],
+		] as const) {
+			expect(work.requireWorkItem(teamId, item.id).state).toBe("merged");
+			const detail = await call(READER, teamPath(`work/${item.id}`));
+			expect(detail.body.item.state).toBe("merged");
+			expect(detail.body.diffAvailable).toBe(true);
+			expect(detail.body.files).toEqual([{ path, added, removed: 0 }]);
+			const stats = await call(READER, teamPath(`work-stats?ids=${item.id}`));
+			expect(stats.body.stats[item.id]).toMatchObject({ added, removed: 0, files: 1 });
+			const diff = await call(READER, teamPath(`work/${item.id}/diff?path=${path}`));
+			expect(diff.status).toBe(200);
+			expect(diff.body.text).toContain(`+++ b/${path}`);
+		}
+	});
 });
 
 describe("the drawer", () => {
