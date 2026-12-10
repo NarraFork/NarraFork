@@ -73,7 +73,7 @@ keywords:
   - team_upgrade
   - team_disband
 status: draft
-verified_at: d63c1b3698da51fa6990f0ea21da2e75fe547ad4
+verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
 ---
 # 团队与成员
 
@@ -155,6 +155,7 @@ verified_at: d63c1b3698da51fa6990f0ea21da2e75fe547ad4
 
 生命周期：
 - 归档协调者即归档团队，`project_teams.status` 镜像协调者状态（`startTeamStatusSync`）；已归档团队不能改（409 `TEAM_ARCHIVED`）。
+- 团队归档时同事务释放它持有的独占路径锁（`syncTeamStatus` → `releasePathLocksOfTeamTx`，原因 `team_archived`）；解散删除团队行时锁行随外键级联删除（见[重叠与独占路径](overlap.md)）。
 - 删除协调者前检查（`teams/team-records.ts:assertTeamRemovable`）：
   - 还有「未收尾，或已收尾但仍记录着 worktree」的工作项就拒绝；
   - 否则在同一事务内连带删除团队行（`deleteTeamOfNarratorInTransaction`）。

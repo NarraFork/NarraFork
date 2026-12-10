@@ -221,6 +221,9 @@
 			"work_exclusive_taken": "Took an exclusive path",
 			"work_exclusive_refused": "Exclusive path refused",
 			"work_exclusive_released": "Released an exclusive path",
+			"lock_assigned": "Assigned an exclusive path",
+			"lock_released": "Released an exclusive path",
+			"lock_violation": "Changed a locked path",
 			"work_returned": "Returned to the worker",
 			"work_dependencies_changed": "Dependencies changed",
 			"work_unblocked": "Can start now",
@@ -272,7 +275,14 @@
 			"prChecksPassing": "Checks passed",
 			"prChangesRequested": "A review asked for changes",
 			"prApproved": "Approved on GitHub",
-			"mergedPullRequest": "Merged through pull request #{{pr}}"
+			"mergedPullRequest": "Merged through pull request #{{pr}}",
+			"lockAssigned": "{{path}}",
+			"lockReleased_released": "{{path}} · released by the coordinator",
+			"lockReleased_forced": "{{path}} · released by a person",
+			"lockReleased_holder_archived": "{{path}} · its holder was archived",
+			"lockReleased_work_finished": "{{path}} · its holder's work item finished",
+			"lockReleased_team_archived": "{{path}} · the team was archived",
+			"lockViolation": "{{path}}: {{paths}}"
 		},
 		"top": {
 			"pauseAll": "Pause all",
@@ -548,7 +558,6 @@
 				}
 			},
 			"marks": {
-				"exclusive": "Holds the exclusive path lock ({{key}})",
 				"worktree": "Finished but still holds its worktree; the coordinator can clean it up"
 			},
 			"running": {
@@ -880,6 +889,16 @@
 			"githubConfirm": "Confirm {{target}}",
 			"githubClear": "Clear",
 			"githubHint": "Agents can change origin's address in the repository's configuration, so pull requests only go to a repository a manager confirmed."
+		},
+		"exclusivePaths": {
+			"title": "Exclusive paths",
+			"hint": "One path glob per line, relative to the repository root, at most {{max}}: drizzle/** (or drizzle/) is everything under drizzle, a name without wildcards (drizzle, server/db/schema.ts) is that file or directory and everything under it. Each is one lock: only the agent holding it, and helper subagents it starts (not other team workers), may change files under it, and with no holder no agent may. A coordinator holding one does not let its workers write. A team coordinator assigns holders; people's own edits are never blocked.",
+			"tooMany": "At most {{max}} exclusive paths ({{listed}} listed): each is one lock with its own holder, so keep only the few places that need one.",
+			"duplicate": "Each exclusive path can be listed only once.",
+			"unassigned": "No holder: every agent write is refused",
+			"otherTeam": "Held by an agent of a team you cannot see",
+			"heldBy": "Held by {{agent}} · {{team}}",
+			"release": "Release"
 		}
 	}
 }

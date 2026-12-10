@@ -203,7 +203,7 @@ export {
 	createProjectTeamSchema,
 	listProjectTeamsQuerySchema,
 	mergeTeamPullRequestSchema,
-	releaseTeamLockSchema,
+	releasePathLockSchema,
 	returnTeamWorkItemSchema,
 	teamActivityQuerySchema,
 	teamBaseBranchSchema,

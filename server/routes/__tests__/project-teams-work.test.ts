@@ -1289,6 +1289,61 @@ describe("pull requests (G)", () => {
 		}
 	});
 
+	test("the project PATCH keeps an unchanged exclusive path list that predates its limits", async () => {
+		const { projectRoutes } = await import("../projects");
+		const app = new Hono();
+		app.use("*", async (c, next) => {
+			c.set("user", { sub: OWNER, role: "user", iat: 0, exp: Number.MAX_SAFE_INTEGER });
+			await next();
+		});
+		app.onError((error) => {
+			const status = error instanceof AppError ? error.statusCode : 500;
+			return new Response(JSON.stringify({ error: error.message }), { status });
+		});
+		app.route("/projects", projectRoutes);
+		const before = db
+			.select({ settings: projects.chapterSettings })
+			.from(projects)
+			.where(eq(projects.id, projectId))
+			.get()?.settings;
+		// Stored before the limit of 10 and the duplicate check.
+		const legacy = [...Array.from({ length: 11 }, (_, i) => `d${i}/**`), "d0/**"];
+		db.update(projects)
+			.set({ chapterSettings: { teams: { exclusivePaths: legacy } } })
+			.where(eq(projects.id, projectId))
+			.run();
+		const patch = (teams: Record<string, unknown>) =>
+			app.request(`http://localhost/projects/${projectId}`, {
+				method: "PATCH",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ chapterSettings: { teams } }),
+			});
+		const stored = () =>
+			db
+				.select({ settings: projects.chapterSettings })
+				.from(projects)
+				.where(eq(projects.id, projectId))
+				.get()?.settings as { teams?: Record<string, unknown> };
+		try {
+			// The Work Start picker sends the whole `teams` back: accepted, the list kept as is.
+			expect((await patch({ exclusivePaths: legacy, workStart: "local" })).status).toBe(200);
+			expect(stored().teams).toEqual({ exclusivePaths: legacy, workStart: "local" });
+			// A changed list meets the limits.
+			const changed = await patch({ exclusivePaths: [...legacy, "e/**"], workStart: "local" });
+			expect(changed.status).toBe(400);
+			expect(await changed.text()).toContain("At most 10 exclusive paths");
+			expect(stored().teams?.exclusivePaths).toEqual(legacy);
+			expect((await patch({ exclusivePaths: ["d0/**", "d0/"] })).status).toBe(400);
+			expect((await patch({ exclusivePaths: ["d0/**"] })).status).toBe(200);
+			expect(stored().teams).toEqual({ exclusivePaths: ["d0/**"] });
+		} finally {
+			db.update(projects)
+				.set({ chapterSettings: before ?? null })
+				.where(eq(projects.id, projectId))
+				.run();
+		}
+	});
+
 	test("GitHub with gh logged out: the merge is refused with the reason, never merged locally", async () => {
 		const { item } = await readyItem("PR logged out", { "pr/out.txt": "out\n" });
 		const before = git(repo, "rev-parse", "main");

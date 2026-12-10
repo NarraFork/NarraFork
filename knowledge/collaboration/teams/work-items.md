@@ -68,7 +68,7 @@ keywords:
   - team_unblocked
   - 依赖
 status: draft
-verified_at: dc4a043bcd3599e2024998673ed3e56b4a67fdaf
+verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
 ---
 # 工作项
 
@@ -99,13 +99,12 @@ verified_at: dc4a043bcd3599e2024998673ed3e56b4a67fdaf
 评审与就绪：
 - `work.review` 与 `work.ready` 只收已开始的项：queued 或没有工作者时 409 `TEAM_WORK_ITEM_NOT_STARTED`（否则一次评审会把 queued 项挪出队列，绕过开始的闸）。工作者会话被删（外键置空）的项要先用 `Agent({ workdir })` 派一个新工作者。
 - `work.review`（P2 起只是建议性记录）：不改状态，不影响 ready / merged；只更新 `reviewRounds`、`lastReview`，ready 以外的项还更新 `headSha`（ready 项的 `headSha` 是 ready 时钉住的提交，祖先检测靠它，不能被评审改掉）。事件详情记 `round`、`verdict`、`findings`（问题数）、`reviewer`、`head`、`state`（记录时的状态；P2 之前的旧事件是 `from`/`to`，照常显示），以及可选的 `summary`（评审意见原文，trim 后为空不存，最多 `TEAM_REVIEW_SUMMARY_MAX_LENGTH`=1000 字，超出 `recordReview` 抛 ValidationError、工具 schema 先拒；1000 字每字转义成 6 字节也在 8KB 详情上限内），工作项面板按轮显示它（见[团队面板与审批](page.md)）。
-- `work.ready` 不要求评审（P2 去掉了 `TEAM_WORK_ITEM_NOT_REVIEWED`）；P2 之前被评审留在 `in_review` 的旧项可以直接 ready。硬门槛只剩：worktree 无未提交改动（否则 409 `TEAM_WORK_ITEM_DIRTY`）、钉住的 head（`HEAD_UNAVAILABLE`/`HEAD_MOVED`）、独占锁（不变）。返回 `{ item, commitsSinceReview, warnings }`，`warnings` 为 null 或 `{ knowledge }`。
+- `work.ready` 不要求评审（P2 去掉了 `TEAM_WORK_ITEM_NOT_REVIEWED`）；P2 之前被评审留在 `in_review` 的旧项可以直接 ready。硬门槛只剩：worktree 无未提交改动（否则 409 `TEAM_WORK_ITEM_DIRTY`）、钉住的 head（`HEAD_UNAVAILABLE`/`HEAD_MOVED`）。独占路径不再在 ready 时拿锁（写时锁，见[重叠与独占路径](overlap.md)）。返回 `{ item, commitsSinceReview, warnings }`，`warnings` 为 null 或 `{ knowledge }`。
 - `work.ready` 事件除 `head`、`changedPathCount` 外还记 `mergeBase` 与 `diffStat`（钉住 head 时的 `+/-` 与文件数，best-effort，读不出为 null），已合并的项（head 已在基线里）靠它们在团队面板上显示大小和改动文件（代理报告合并时 `work.merged` 记的 `mergeBase` 优先，见下文代理合并）。
-- 人从团队面板退回（`returnWorkItem`，见[团队面板与审批](page.md)）：只能从 in_review / ready（否则 409 `TEAM_WORK_ITEM_NOT_RETURNABLE`），记 `work.returned`（actor 为那个人，带理由），回 in_progress、`reviewRounds+1`、`lastReview = blocker`；再 ready 不需要评审（给协调者的说明让它按风险决定）；持有的独占锁同事务释放。服务端只把理由作为 `team_return` 注入给协调者，由它转给工作者。
+- 人从团队面板退回（`returnWorkItem`，见[团队面板与审批](page.md)）：只能从 in_review / ready（否则 409 `TEAM_WORK_ITEM_NOT_RETURNABLE`），记 `work.returned`（actor 为那个人，带理由），回 in_progress、`reviewRounds+1`、`lastReview = blocker`；再 ready 不需要评审（给协调者的说明让它按风险决定）；不碰独占路径锁。服务端只把理由作为 `team_return` 注入给协调者，由它转给工作者。
 - 评审之后的新提交不拦，只在结果里计数。
-- DIRTY 之后钉住一个 head 提交（读不出：409 `TEAM_WORK_ITEM_HEAD_UNAVAILABLE`）。知识检查、改动路径、独占路径判定、评审后提交计数都按它读，记录的 `headSha` 与 `work.ready` 事件的 `head` 也是它。按别的提交读出的改动路径算读不出。
-- 知识检查排在钉住 head 之后、独占路径之前（`teams/team-knowledge.ts:checkKnowledge`，只给提醒），见下一节。
-- 独占路径与路径不可读的拒绝见 [重叠与独占路径](overlap.md)。
+- DIRTY 之后钉住一个 head 提交（读不出：409 `TEAM_WORK_ITEM_HEAD_UNAVAILABLE`）。知识检查、改动路径（尽力读一次，读不出不拒绝）、评审后提交计数都按它读，记录的 `headSha` 与 `work.ready` 事件的 `head` 也是它。按别的提交读出的改动路径算读不出。
+- 知识检查排在钉住 head 之后（`teams/team-knowledge.ts:checkKnowledge`，只给提醒），见下一节。
 - 写行前最后一次 await 再读 HEAD，不等于钉住的提交（工作者期间又提交了，或读不出）就 409 `TEAM_WORK_ITEM_HEAD_MOVED`，什么都不记；之后到事务结束是同步的。没有知识树的仓库也一样。
 
 `work.ready` 的知识检查（`teams/team-knowledge.ts:checkKnowledge`，规则本身在 `shared/knowledge-tree.ts`，与 `scripts/knowledge.ts` 同一份；P2 起只提醒、不拒绝，从不抛错）：
@@ -137,8 +136,8 @@ verified_at: dc4a043bcd3599e2024998673ed3e56b4a67fdaf
 - 服务端从不删分支、不自己跑 `git worktree`：创建与清理都走现有 worktree 服务（`work-item-ports.ts`）。
 - `cleanup` 只能用于 merged 或 cancelled 的项。丢未提交文件或未合并提交时必须带人确认过的损失（`force` + `confirmedLoss`），分支保留。`Team` 的 `cleanup` 每次都等人批准。
 - 更新是乐观并发：按「状态 + `updated_at`」条件更新，对不上就 409 `TEAM_WORK_ITEM_CHANGED`。
-- 进入 merged/cancelled 时同事务释放独占锁并记 `work.exclusive_released`。
-- `merged` 有四个来源，都经同一个写入者 `markMerged`（事务内核对状态、head、`updated_at`、团队活跃，同事务释放独占锁并解锁依赖，之后不可逆；默认只收 ready，`anyLiveState` 时任何未结束状态都收）：
+- 进入 merged/cancelled 时（`updateItem`）同事务释放该项工人持有的独占路径锁（`releasePathLocksOfFinishedWork`，记 `lock.released`、原因 `work_finished`）；工人在团队里还有别的未完成项时不释放。
+- `merged` 有四个来源，都经同一个写入者 `markMerged`（事务内核对状态、head、`updated_at`、团队活跃，同事务释放工人的独占路径锁并解锁依赖，之后不可逆；默认只收 ready，`anyLiveState` 时任何未结束状态都收）：
   - 代理合并（`reportMerged`，`Team` 的 `work.merged`，`detectedBy: "agent"`，actor 为协调者，见下文「代理合并」）；
   - 祖先检测（`markMergedByAncestry`，`detectedBy: "ancestry"`，system；`ready` 项的记录 head 已在本地基线或 `refs/remotes/origin/<基线>` 内，squash/rebase 合并检测不到）；
   - 成员的本地合并（`markMergedByLocalMerge`，`detectedBy: "local_merge"`，actor 为那个人，见[合并](merge.md)）；
@@ -166,7 +165,7 @@ verified_at: dc4a043bcd3599e2024998673ed3e56b4a67fdaf
 ## 改它时
 - 加一个 `Team` 工具动作：`shared/project-teams.ts:TEAM_TOOL_ACTIONS`、`tools/team.ts` 的参数与分发、`narrator-permission.ts` 的逐动作分类（`isTeamReadAction`/`isTeamCleanupCall`，漏了会被当成写动作或绕过批准）、`team-status.ts` 与前端 `team-page-model.ts` 里对事件种类的文案。
 - 加工作项状态或事件种类：`TEAM_WORK_ITEM_STATES`/`TeamWorkEventKind`、表上的 check 约束（SQLite 与 `drizzle-postgres` 两边，`team-tables-contract.test.ts` 会失败）、看板列映射 `TEAM_BOARD_COLUMN_STATES`。
-- 加 ready 的前置条件：保持顺序（DIRTY → 钉住 head → 知识检查（只提醒）→ 独占路径 → 复核 HEAD），新读的 git 都按钉住的 head 读，同步 `tools/team.ts` 的工具描述与 `team-lead.ts` 中英文提示词。
+- 加 ready 的前置条件：保持顺序（DIRTY → 钉住 head → 知识检查（只提醒）→ 复核 HEAD），新读的 git 都按钉住的 head 读，同步 `tools/team.ts` 的工具描述与 `team-lead.ts` 中英文提示词。
 - 改知识检查的判定（锚点、源文件规则）改 `shared/knowledge-tree.ts`，工具与 ready 一起变；`tests/shared/knowledge-tree.test.ts`、`tests/scripts/knowledge.test.ts`、`work-item-knowledge.test.ts` 会拦。检查跑不了时只能不提醒，不能报「没有缺口」。
 - 加别的写 `merged` 的路径：经 `markMerged`（它同事务调 `recordUnblocked` 并在事务后投递说明），不要另写，否则被挡的项永远等不到通知。
 - 依赖规则（什么算满足）只在 `shared/project-teams.ts:dependencySatisfied` / `dependencyResolved`，前端行文案（`dependencyBlockers`）与服务端闸共用。

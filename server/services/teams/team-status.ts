@@ -20,8 +20,8 @@
  * this week's limit overruns by kind, approvals waiting in the team tree, work items (open ones
  * listed, finished ones counted), the team's people (M1: members and onlookers by name, and when
  * each member last spoke, at most {@link TEAM_STATUS_MEMBERS_LIMIT} listed), the files this team's
- * open items share with other open items and the project's exclusive paths lock (X; only when
- * there is one of them), and the latest decisions recorded on people's behalf. Lists are filled
+ * open items share with other open items (X; only when there is one), the project's exclusive
+ * paths with their holders (Q4; every one listed, at most 10), and the latest decisions recorded on people's behalf. Lists are filled
  * by priority (approvals, work items, people, overlaps, decisions) into what the budget leaves,
  * and what does not fit is counted.
  *
@@ -75,8 +75,10 @@ import {
 	getTeamStatusLabels,
 	type TeamStatusLabels,
 } from "../../lib/prompts/team-coordinator-notes";
+import { getTeamPathLockStatusLabels } from "../../lib/prompts/team-path-locks";
 import { beginCoordinatorRun } from "./coordinator-limits";
 import type { TeamOverlapStatus } from "./team-overlap";
+import type { PathLockStatusEntry } from "./team-path-locks";
 import { latestPullRequestLinks } from "./work-items";
 
 export const TEAM_STATUS_SOURCE = "team_status";
@@ -146,8 +148,10 @@ export interface StatusState {
 	overruns: Partial<Record<CoordinatorOverrunKind, number>>;
 	overrunTotal: number;
 	decisions: Array<{ date: string; summary: string }>;
-	/** X: overlaps with other open items and the exclusive lock (null when unavailable). */
+	/** X: overlaps with other open items (null when unavailable). */
 	overlap: TeamOverlapStatus | null;
+	/** Q4: the project's exclusive paths and their holders (empty when none or unavailable). */
+	pathLocks?: PathLockStatusEntry[];
 	/** M1: the team's people (null when unavailable). */
 	people: StatusPeople | null;
 }
@@ -369,6 +373,7 @@ async function readStatusState(teamId: string, now: number): Promise<StatusState
 		overrunTotal: overrunRows.length,
 		decisions,
 		overlap: await readOverlapStatus(teamId, team.projectId),
+		pathLocks: await readPathLockStatus(teamId, team.projectId),
 		people: await readStatusPeople(teamId),
 	};
 }
@@ -405,6 +410,19 @@ async function readStatusPeople(teamId: string): Promise<StatusPeople | null> {
 	} catch (error) {
 		logger.warn("Team status could not read the people", { teamId, error: String(error) });
 		return null;
+	}
+}
+
+async function readPathLockStatus(
+	teamId: string,
+	projectId: string,
+): Promise<PathLockStatusEntry[]> {
+	try {
+		const { pathLockStatus } = await import("./team-path-locks");
+		return await pathLockStatus(teamId, projectId);
+	} catch (error) {
+		logger.warn("Team status could not read the path locks", { teamId, error: String(error) });
+		return [];
 	}
 }
 
@@ -532,25 +550,29 @@ export function renderTeamStatus(
 	const peopleShown = (people?.list ?? []).slice(0, TEAM_STATUS_MEMBERS_LIMIT);
 	const o = getTeamOverlapLabels(locale);
 	const overlap = state.overlap ?? null;
-	const overlapShown =
-		overlap !== null &&
-		(overlap.total > 0 ||
-			overlap.lock !== null ||
-			overlap.unlocked.length > 0 ||
-			overlap.rewound.length > 0);
+	const overlapShown = overlap !== null && (overlap.total > 0 || overlap.rewound.length > 0);
 	const overlapFixed: string[] = [];
 	if (overlap && overlapShown) {
 		overlapFixed.push(overlap.total > 0 ? o.heading(countText(overlap.total)) : o.none);
-		if (overlap.lock)
-			overlapFixed.push(
-				overlap.lock.mine
-					? o.lockMine(overlap.lock.title ?? "")
-					: o.lockOther(overlap.lock.team, overlap.lock.title),
-			);
-		if (overlap.unlocked.length > 0)
-			overlapFixed.push(o.unlocked(overlap.unlocked.join(o.separator)));
 		if (overlap.rewound.length > 0) overlapFixed.push(o.rewound(overlap.rewound.join(o.separator)));
 	}
+	// Q4: every exclusive path and its holder (at most 10, each shown in full: they are few).
+	const l = getTeamPathLockStatusLabels(locale);
+	const locks = state.pathLocks ?? [];
+	const locksFixed =
+		locks.length > 0
+			? [
+					l.heading,
+					...locks.map((entry) => {
+						const glob = oneLine(entry.pattern, 200);
+						if (!entry.holder) return l.unassigned(glob);
+						if (entry.holder.team === "other") return l.other(glob, entry.holder.name);
+						return entry.holder.self
+							? l.self(glob)
+							: l.member(glob, oneLine(entry.holder.label, 60), entry.holder.id);
+					}),
+				]
+			: [];
 
 	const lists = {
 		approvals: {
@@ -611,9 +633,10 @@ export function renderTeamStatus(
 		itemsHead,
 		...peopleFixed,
 		...overlapFixed,
+		...locksFixed,
 		...(decisionsHead ? [decisionsHead] : []),
 	];
-	const sectionCount = 8;
+	const sectionCount = 9;
 	let used = utf8Bytes(fixed.join("\n")) + sectionCount * 2;
 	let briefLines: string[];
 	if (state.brief && !statusIncludesBrief(state, input.briefShown))
@@ -649,6 +672,7 @@ export function renderTeamStatus(
 		[itemsHead, ...fitted.items],
 		...(people ? [[...peopleFixed, ...fitted.people]] : []),
 		...(overlapShown ? [[...overlapFixed, ...fitted.overlaps]] : []),
+		...(locksFixed.length > 0 ? [locksFixed] : []),
 		...(decisionsHead ? [[decisionsHead, ...fitted.decisions]] : []),
 	];
 	const text = sections.map((lines) => lines.join("\n")).join("\n\n");

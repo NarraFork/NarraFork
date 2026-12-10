@@ -6,7 +6,12 @@
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_COORDINATOR_LIMITS } from "@shared/project-teams";
 import { TEAM_TRAIT } from "../../narrator-utils";
-import { getTeamLeadPrompt, teamDisbandNote, teamUpgradeNote } from "../team-lead";
+import {
+	getTeamBriefSection,
+	getTeamLeadPrompt,
+	teamDisbandNote,
+	teamUpgradeNote,
+} from "../team-lead";
 
 const { runtimeBasePrompt } = await import("../../../services/agent-runtime/orchestrator");
 const { resolveRuntimePolicy, runtimeInteractionHint } = await import(
@@ -204,6 +209,30 @@ describe("team lead prompt", () => {
 			"先对它跑 work.sync",
 		])
 			expect(zh).toContain(phrase);
+	});
+
+	test("Q4: exclusive paths are write-time locks the coordinator assigns", () => {
+		const en = getTeamLeadPrompt("en");
+		for (const phrase of [
+			"Exclusive paths (Team lock.*):",
+			'Team({ action: "lock.assign", path, holder })',
+			"with no holder, every agent's write there is refused",
+			"TEAM_PATH_LOCK_HELD",
+			"never taken over",
+		])
+			expect(en).toContain(phrase);
+		const zh = getTeamLeadPrompt("zh-CN");
+		for (const phrase of ["独占路径（Team lock.*）：", "TEAM_PATH_LOCK_HELD", "永远不能抢"])
+			expect(zh).toContain(phrase);
+		// Workers: one sentence, Send the holder and never write the file another way.
+		expect(getTeamBriefSection("en", "brief")).toContain(
+			"When an exclusive path lock refuses your write, Send the change you need to the holder",
+		);
+		expect(getTeamBriefSection("zh-CN", "brief")).toContain(
+			"不要绕过：永远不用别的方式写同一个文件",
+		);
+		// The old ready-time lock is gone.
+		expect(en).not.toContain("exclusive lock");
 	});
 
 	test("the working directory is described for created and upgraded coordinators alike", () => {

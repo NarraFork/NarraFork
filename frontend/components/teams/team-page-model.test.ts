@@ -84,7 +84,6 @@ const item = (patch: Partial<TeamBoardItem> = {}): TeamBoardItem => ({
 	reviewRounds: 0,
 	lastReview: null,
 	hasWorktree: true,
-	exclusiveKey: null,
 	createdAt: "2026-11-18T00:00:00.000Z",
 	updatedAt: "2026-11-18T00:00:00.000Z",
 	...patch,
@@ -756,9 +755,8 @@ describe("review fixes", () => {
 		).toContainEqual({ key: "waitingYouMore", count: 50 });
 	});
 
-	test("marks: the exclusive lock; a finished item still holding its worktree", () => {
+	test("marks: a finished item still holding its worktree", () => {
 		expect(itemMarks(item())).toEqual([]);
-		expect(itemMarks(item({ exclusiveKey: "paths" }))).toEqual(["exclusive"]);
 		expect(itemMarks(item({ state: "merged" }))).toEqual(["worktree"]);
 		expect(itemMarks(item({ state: "cancelled", hasWorktree: false }))).toEqual([]);
 		// A live item's worktree is expected, not a mark.

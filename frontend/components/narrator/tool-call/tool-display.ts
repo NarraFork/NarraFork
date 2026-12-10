@@ -872,6 +872,11 @@ function teamToolSummary(input: unknown, labels: Record<string, string> | undefi
 	} else if (action === "decision") {
 		const text = extractField(input, "text");
 		if (text) parts.push(text.replace(/\s+/g, " "));
+	} else if (action === "lock.assign" || action === "lock.release") {
+		const path = extractField(input, "path");
+		if (path) parts.push(path);
+		const holder = action === "lock.assign" ? extractField(input, "holder") : null;
+		if (holder) parts.push(`→ ${holder}`);
 	}
 	return short(parts.join(" · "), 80);
 }

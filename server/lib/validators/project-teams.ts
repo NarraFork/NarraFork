@@ -4,6 +4,7 @@ import {
 	TEAM_BOARD_PAGE_LIMIT,
 	TEAM_CONVERSATION_EVENT_KINDS,
 	TEAM_EVENTS_PAGE_LIMIT,
+	TEAM_EXCLUSIVE_PATH_MAX_LENGTH,
 	TEAM_PR_MERGE_METHODS,
 	TEAM_RETURN_REASON_MAX_LENGTH,
 	TEAM_SETTINGS_MAX_BYTES,
@@ -161,10 +162,13 @@ export const teamActivityQuerySchema = z.object({
 		.optional(),
 });
 
-/** `POST /api/projects/:projectId/team-locks/release`: a person releases the exclusive lock. */
-export const releaseTeamLockSchema = z
+/**
+ * `POST /api/projects/:projectId/path-locks/release`: a person with project manage access
+ * releases one exclusive path's holder (the glob exactly as the settings list it).
+ */
+export const releasePathLockSchema = z
 	.object({
-		workItemId: z.string().min(1).max(200),
+		pattern: z.string().trim().min(1).max(TEAM_EXCLUSIVE_PATH_MAX_LENGTH),
 		reason: z.string().max(500).optional(),
 	})
 	.strict();
