@@ -115,7 +115,12 @@ for (const options of CASES) {
 	test(`team status rows: ${name}`, async () => {
 		const cards = await run(options);
 		const copy = COPY[options.locale ?? "zh-CN"];
-		expect(cards.map((card) => card.kind)).toEqual(["team_status", "team_status", "team_status"]);
+		expect(cards.map((card) => card.kind)).toEqual([
+			"team_status",
+			"team_status",
+			"team_status",
+			"team_status",
+		]);
 		for (const card of cards) {
 			// The measure pass is what is painted, with nothing past the box or the heading line.
 			expect({ title: card.title, painted: card.painted }).toEqual({
@@ -129,10 +134,14 @@ for (const options of CASES) {
 			expect(card.title).toBe(copy.title);
 			expect(card.expanded).toBe(options.expanded ? "true" : "false");
 		}
-		const [full, quiet, old] = cards;
-		if (!full || !quiet || !old) throw new Error("cards missing");
+		const [earlier, quiet, old, full] = cards;
+		if (!earlier || !full || !quiet || !old) throw new Error("cards missing");
 		expect(full.summary).toBe(copy.summary);
 		expect(full.marked).toBe(copy.marked);
+		// An earlier row: the same counts and box, its approvals not marked.
+		expect(earlier.summary).toBe(copy.summary);
+		expect(earlier.marked).toBe("");
+		expect(earlier.measured).toBe(full.measured);
 		expect(quiet.summary).toBe(copy.quiet);
 		expect(quiet.marked).toBe("");
 		// Written before the counts: the heading alone.

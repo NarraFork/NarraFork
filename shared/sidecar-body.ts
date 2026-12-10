@@ -317,8 +317,18 @@ export interface SideCarTeamStatusBody {
 	base: string;
 }
 
-/** A count in a team status body is at most this (the producer's reads are capped at 1,001). */
-export const TEAM_STATUS_BODY_COUNT_MAX = 9999;
+/**
+ * Team status counts are exact up to this; anything above reads as "1000+" in the row's text and
+ * in its folded line alike (the producer's reads stop at one past it).
+ */
+export const TEAM_STATUS_COUNT_CAP = 1000;
+/** A count in a team status body is at most this: one past the cap, meaning "more than the cap". */
+export const TEAM_STATUS_BODY_COUNT_MAX = TEAM_STATUS_COUNT_CAP + 1;
+
+/** A team status count as the row and its folded line show it: "1000+" above the cap. */
+export function teamStatusCountText(count: number): string {
+	return count > TEAM_STATUS_COUNT_CAP ? `${TEAM_STATUS_COUNT_CAP}+` : String(count);
+}
 /** The base branch a team status body carries, at most this many characters (an ellipsis marks a cut). */
 export const TEAM_STATUS_BODY_BASE_CHARS = 32;
 

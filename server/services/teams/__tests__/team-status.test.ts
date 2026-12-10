@@ -46,6 +46,7 @@ const {
 	writeTeamStatusAtPass,
 } = status;
 const { TEAM_STATUS_CADENCE_MS, TEAM_STATUS_MAX_BYTES } = await import("@shared/project-teams");
+const { teamStatusSummary } = await import("@shared/pretext-layout/team-status-notice");
 const { readTestMessageContent } = await import("../../../../tests/setup");
 
 const OWNER = "status-owner";
@@ -205,7 +206,7 @@ describe("the status text", () => {
 				"- [in progress] Build the parser — branch team/parser — worker one",
 				"- [in review] Review the API",
 				"",
-				`People (members 1, onlookers 0): ${OWNER_NAME} (owner).`,
+				`People (members 1, onlookers 0): ${OWNER_NAME} (owner); everyone with write access to the project is a member.`,
 				"",
 				"Recent decisions you took on people's behalf (they can overturn them):",
 				"- 2026-11-17: Chose SQLite for the cache",
@@ -236,6 +237,37 @@ describe("the status text", () => {
 		expect(Buffer.byteLength(JSON.stringify(status?.body), "utf8")).toBeLessThanOrEqual(200);
 		// Deterministic like the text.
 		expect((await readTeamStatus(teamId, "en", { now: NOW }))?.body).toEqual(status?.body);
+	});
+
+	test("counts past the cap: the body stops one past it and both views say 1000+", () => {
+		const state = {
+			name: "Busy",
+			baseBranch: "main",
+			contextLimit: 60,
+			openItems: [],
+			openCounts: { queued: 1001, in_progress: 3 },
+			openTotal: 1004,
+			finished: 1001,
+			approvals: [],
+			weekStart: "2026-11-16",
+			overruns: {},
+			overrunTotal: 0,
+			decisions: [],
+			overlap: null,
+			people: null,
+		};
+		const body = status.teamStatusBody(state);
+		expect(body.items).toEqual({ queued: 1001, in_progress: 3 });
+		expect(body.finished).toBe(1001);
+		const text = status.renderTeamStatus(state, "en");
+		expect(text).toContain("Work items: queued 1000+, in progress 3, 1000+ finished.");
+		const summary = teamStatusSummary(body, undefined);
+		expect(summary).toContain("queued 1000+");
+		expect(summary).toContain("finished 1000+");
+		expect(summary).toContain("in progress 3");
+		const huge = status.teamStatusBody({ ...state, openCounts: { queued: 1e7 }, finished: 1e7 });
+		expect(huge.items.queued).toBe(1001);
+		expect(Buffer.byteLength(JSON.stringify(huge), "utf8")).toBeLessThanOrEqual(200);
 	});
 
 	test("an item on a base of its own names it; one on the team's base does not (P3a)", async () => {
@@ -338,7 +370,9 @@ describe("the status text", () => {
 			expect(text).toContain("Work items: queued 23, in progress 22.");
 			expect(text).toMatch(/- … and \d+ more/);
 			// The people line keeps its place.
-			expect(text).toContain(`People (members 1, onlookers 0): ${OWNER_NAME} (owner).`);
+			expect(text).toContain(
+				`People (members 1, onlookers 0): ${OWNER_NAME} (owner); everyone with write access to the project is a member.`,
+			);
 			expect(await read()).toBe(text);
 		} finally {
 			await updateTeam(teamId, principal, { brief: "Always run the targeted tests." });

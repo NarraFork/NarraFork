@@ -387,6 +387,11 @@ export interface ExactRowProps {
 	 */
 	specTaskLive?: boolean;
 	/**
+	 * This row is the conversation's newest team status card: only it marks its approvals
+	 * (`findLatestTeamStatusKey`). Height-neutral: a color on one clipped line.
+	 */
+	teamStatusLatest?: boolean;
+	/**
 	 * Quote-strip jump: the shell's cross-page message jump, bound by the shell so
 	 * a reply strip click pages history until the target is covered. Absent → the
 	 * strip renders inert.
@@ -453,6 +458,7 @@ export const ExactRow = memo(
 		streamAnimMountEpoch,
 		streamAnimSnapshotEpoch,
 		specTaskLive,
+		teamStatusLatest,
 		onQuoteJump,
 	}: ExactRowProps) {
 		const extra = resolveRenderExtra(item.spec);
@@ -526,6 +532,7 @@ export const ExactRow = memo(
 			if (kind === "injection-bubble") extra.payloadLive = true;
 			if (kind === "tool-call") extra.specTasksLive = true;
 		}
+		if (teamStatusLatest && kind === "system-text") extra.teamStatusLatest = true;
 		// User bubbles: make a text-file attachment clickable when the host owns a
 		// dockview surface. The path itself already rode along as height-neutral
 		// measure data, so this only binds the handler.
@@ -1257,7 +1264,9 @@ export const ExactRow = memo(
 		// surface arrives, and neither moves `measured` (a glyph swap is
 		// height-neutral). Without this term the previous live row keeps spinning
 		// after the turn ends.
-		prev.specTaskLive === next.specTaskLive,
+		prev.specTaskLive === next.specTaskLive &&
+		// A newer status row takes the marked approvals away from this one (height-neutral).
+		prev.teamStatusLatest === next.teamStatusLatest,
 );
 
 /**

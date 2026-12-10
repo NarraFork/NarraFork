@@ -2478,7 +2478,9 @@
 			"noItems": "no open work items",
 			"approvals": "approvals {{n}}",
 			"overlaps": "overlaps {{n}}",
-			"people": "people {{n}}"
+			"people": "people {{n}}",
+			"expand": "Expand team status",
+			"collapse": "Collapse team status"
 		},
 		"unknownSource": "unknown",
 		"copy": "Copy injected content",

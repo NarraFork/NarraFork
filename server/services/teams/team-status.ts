@@ -58,7 +58,12 @@ import {
 	type TeamSettings,
 	type TeamWorkItemState,
 } from "@shared/project-teams";
-import { boundTeamStatusBody, type SideCarTeamStatusBody } from "@shared/sidecar-body";
+import {
+	boundTeamStatusBody,
+	type SideCarTeamStatusBody,
+	TEAM_STATUS_COUNT_CAP,
+	teamStatusCountText,
+} from "@shared/sidecar-body";
 import { and, asc, desc, eq, gte, inArray, like, notInArray } from "drizzle-orm";
 import { db } from "../../db";
 import {
@@ -73,6 +78,7 @@ import { logger } from "../../lib/logger";
 import {
 	getTeamOverlapLabels,
 	getTeamStatusLabels,
+	type TeamStatusAudience,
 	type TeamStatusLabels,
 } from "../../lib/prompts/team-coordinator-notes";
 import { getTeamPathLockStatusLabels } from "../../lib/prompts/team-path-locks";
@@ -85,7 +91,7 @@ export const TEAM_STATUS_SOURCE = "team_status";
 
 export const TEAM_STATUS_LIMITS = {
 	openItems: 30,
-	countCap: 1000,
+	countCap: TEAM_STATUS_COUNT_CAP,
 	approvalsLooked: 1000,
 	approvals: 10,
 	recentEvents: 200,
@@ -113,8 +119,7 @@ export function teamWeekStart(now: number): Date {
 	return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() - day));
 }
 
-const countText = (count: number) =>
-	count > TEAM_STATUS_LIMITS.countCap ? `${TEAM_STATUS_LIMITS.countCap}+` : String(count);
+const countText = teamStatusCountText;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Reading the state
@@ -168,6 +173,8 @@ export interface StatusPeople {
 	more: boolean;
 	/** Everyone found with access, by role (named or not). */
 	counts: { members: number; onlookers: number };
+	/** The coordinator's broad write audience, when it has one: more people may speak. */
+	audience?: TeamStatusAudience;
 }
 
 const SUMMARY_KEYS = ["command", "file_path", "path", "url", "pattern", "description"] as const;
@@ -395,6 +402,10 @@ async function readStatusPeople(teamId: string): Promise<StatusPeople | null> {
 			})),
 			more: read.more,
 			counts: read.counts,
+			audience:
+				read.writeAudience === "project" || read.writeAudience === "public"
+					? read.writeAudience
+					: null,
 		};
 	} catch (error) {
 		logger.warn("Team status could not read the people", { teamId, error: String(error) });
@@ -490,6 +501,7 @@ function peopleLine(t: TeamStatusLabels, people: StatusPeople, named: number): s
 		people.more,
 		shown.map((person) => t.person(person.name, person.role, person.owner)).join(t.nameSeparator),
 		Math.max(0, total - shown.length),
+		people.audience ?? null,
 	);
 }
 

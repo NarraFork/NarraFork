@@ -605,6 +605,8 @@ export function useVListLabels(): VListLabels {
 			teamStatusNoticeApprovals: t("sidecar.teamStatusNotice.approvals", { n: "{n}" }),
 			teamStatusNoticeOverlaps: t("sidecar.teamStatusNotice.overlaps", { n: "{n}" }),
 			teamStatusNoticePeople: t("sidecar.teamStatusNotice.people", { n: "{n}" }),
+			teamStatusNoticeExpand: t("sidecar.teamStatusNotice.expand"),
+			teamStatusNoticeCollapse: t("sidecar.teamStatusNotice.collapse"),
 			sidecarSourceTeamUpgrade: t("sidecar.sources.team_upgrade"),
 			sidecarSourceTeamDisband: t("sidecar.sources.team_disband"),
 			sidecarSourceTeamReturn: t("sidecar.sources.team_return"),

@@ -421,6 +421,7 @@ export function renderElement(
 					injectionGuardActions={extra.injectionGuardActions as never}
 					onOpenCompact={extra.onOpenCompact as (() => void) | undefined}
 					onToggle={extra.onToggle as (() => void) | undefined}
+					teamStatusLatest={extra.teamStatusLatest === true}
 					headerAction={
 						reference?.narratorId && reference.questionId ? (
 							<QuestionEventAction

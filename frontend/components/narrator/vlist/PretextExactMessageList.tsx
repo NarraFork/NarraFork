@@ -45,6 +45,7 @@ import { resolveVisibleWindow } from "@shared/pretext-layout";
 import type { MeasuredElement } from "@shared/pretext-layout/prepared-block";
 import { liveTailSignature } from "@shared/pretext-layout/reasoning-live-tail";
 import type { ElementSpec } from "@shared/pretext-layout/segment-adapter";
+import { findLatestTeamStatusKey } from "@shared/pretext-layout/team-status-notice";
 import type { ToolCappedDetail } from "@shared/pretext-layout/tool-detail";
 import { normalizeSubagentToolInputSummary } from "@shared/subagent-tool-summary";
 import { useQueryClient } from "@tanstack/react-query";
@@ -5532,6 +5533,12 @@ export const PretextExactMessageList = memo(
 				[semanticItems, isActive, tailMeta.latestSpecTasksToolUseId],
 			);
 
+			// The newest team status row: the only one whose approvals are drawn marked.
+			const latestTeamStatusKey = useMemo(
+				() => findLatestTeamStatusKey(semanticItems),
+				[semanticItems],
+			);
+
 			// Collapse capabilities belong to committed specs, not preview measurements.
 			useMemo(() => {
 				const collapsesMap = new Map<string, boolean>();
@@ -6039,6 +6046,7 @@ export const PretextExactMessageList = memo(
 							? pretextDocument.streamingMessage?._streamAnimSnapshotEpoch
 							: undefined,
 						specTaskLive: isSpecTaskLiveItem(item, specTaskLiveGate),
+						teamStatusLatest: latestTeamStatusKey !== null && item.spec.key === latestTeamStatusKey,
 						onQuoteJump: quoteJump,
 					};
 					windowRowProjections.push({

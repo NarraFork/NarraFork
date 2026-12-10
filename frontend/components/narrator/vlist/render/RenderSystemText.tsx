@@ -188,6 +188,8 @@ interface RenderSystemTextProps {
 	onOpenCompact?: () => void;
 	/** tasks_notice / team_status: fold / unfold the card (the generic per-key expansion). */
 	onToggle?: () => void;
+	/** team_status: this is the conversation's newest status row (it marks its approvals). */
+	teamStatusLatest?: boolean;
 }
 
 function cssColor(color: string, shade: number): string {
@@ -212,6 +214,7 @@ export function RenderSystemText({
 	headerAction,
 	onOpenCompact,
 	onToggle,
+	teamStatusLatest,
 }: RenderSystemTextProps) {
 	// A task notice has no wrapping body: its lines are fixed, so it is drawn from its data and
 	// the measured line count alone.
@@ -232,6 +235,7 @@ export function RenderSystemText({
 				measured={measured as MeasuredTeamStatus}
 				data={data as unknown as TeamStatusNoticeData & { timeLabel?: string }}
 				onToggle={onToggle}
+				latest={teamStatusLatest === true}
 			/>
 		);
 	}
@@ -1101,10 +1105,13 @@ function TeamStatusCard({
 	measured,
 	data,
 	onToggle,
+	latest,
 }: {
 	measured: MeasuredTeamStatus;
 	data: TeamStatusNoticeData & { timeLabel?: string };
 	onToggle?: () => void;
+	/** The newest status row: only it marks the approvals (an older count is stale). */
+	latest: boolean;
 }) {
 	const line = taskNoticeLineHeight();
 	const body = measured.expanded
@@ -1182,9 +1189,11 @@ function TeamStatusCard({
 							{index > 0 ? " · " : ""}
 							<span
 								data-team-status-count=""
+								data-team-status-attention={latest && index === data.attention ? "" : undefined}
 								style={
-									// The approvals waiting are what a person may have to act on.
-									index === data.attention
+									// The approvals waiting are what a person may have to act on, on the
+									// newest row only. Height-neutral: the line is one clipped line.
+									latest && index === data.attention
 										? { color: "var(--mantine-color-orange-text)", fontWeight: 600 }
 										: undefined
 								}
@@ -1213,7 +1222,9 @@ function TeamStatusCard({
 						variant="subtle"
 						color="gray"
 						aria-expanded={expanded}
-						aria-label={data.title}
+						aria-label={
+							(expanded ? data.toggleLabels?.collapse : data.toggleLabels?.expand) ?? data.title
+						}
 						data-team-status-toggle=""
 						style={{ flexShrink: 0, height: line, minHeight: line }}
 						onClick={(event) => {

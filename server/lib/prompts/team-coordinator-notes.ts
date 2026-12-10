@@ -168,10 +168,14 @@ export interface TeamStatusLabels {
 		more: boolean,
 		names: string,
 		unnamed: number,
+		audience: TeamStatusAudience,
 	) => string;
 	person: (name: string, role: "member" | "onlooker", owner: boolean) => string;
 	nameSeparator: string;
 }
+
+/** Who else may speak beyond the named people: the coordinator's broad write audience. */
+export type TeamStatusAudience = "project" | "public" | null;
 
 const statusLabels: LocalizedValue<TeamStatusLabels> = {
 	en: {
@@ -215,13 +219,19 @@ const statusLabels: LocalizedValue<TeamStatusLabels> = {
 			`Context use is above the team's suggested ${limit}%: compact when the work allows.`,
 		listCut: "[… list cut here to fit the status …]",
 		separator: ", ",
-		people: (members, onlookers, more, names, unnamed) =>
+		people: (members, onlookers, more, names, unnamed, audience) =>
 			`People (members ${members}, onlookers ${onlookers}${more ? ", maybe more" : ""}): ${
 				names
 					? `${names}${unnamed > 0 ? `, and ${unnamed} more not named here` : ""}`
 					: unnamed > 0
 						? `${unnamed} not named here`
 						: "nobody found"
+			}${
+				audience === "project"
+					? "; everyone with write access to the project is a member"
+					: audience === "public"
+						? "; anyone signed in may also speak"
+						: ""
 			}.`,
 		person: (name, role, owner) =>
 			`${name}${owner ? " (owner)" : role === "onlooker" ? " (onlooker)" : ""}`,
@@ -267,13 +277,19 @@ const statusLabels: LocalizedValue<TeamStatusLabels> = {
 		context: (limit) => `上下文用量已超过团队建议的 ${limit}%：方便时请压缩。`,
 		listCut: "[… 为了放进状态，列表在这里截断 …]",
 		separator: "，",
-		people: (members, onlookers, more, names, unnamed) =>
+		people: (members, onlookers, more, names, unnamed, audience) =>
 			`团队里的人（成员 ${members} 人，旁观者 ${onlookers} 人${more ? "，可能更多" : ""}）：${
 				names
 					? `${names}${unnamed > 0 ? `，另有 ${unnamed} 人没有列出` : ""}`
 					: unnamed > 0
 						? `${unnamed} 人，这里不列名字`
 						: "没有找到"
+			}${
+				audience === "project"
+					? "；对项目有写权限的人也都是成员"
+					: audience === "public"
+						? "；任何登录的人也都可以说话"
+						: ""
 			}。`,
 		person: (name, role, owner) =>
 			`${name}${owner ? "（所有者）" : role === "onlooker" ? "（旁观者）" : ""}`,

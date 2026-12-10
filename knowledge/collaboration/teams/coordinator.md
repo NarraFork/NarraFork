@@ -52,8 +52,8 @@ verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
 团队状态（`team-status.ts`）：
 - 系统在运行开始、压缩/清空上下文后、长运行的工具边界（至少相隔 10 分钟且文本有变）把一行 `team_status` 系统行写进协调者历史，不进系统提示词；文本与上一行相同（同一压缩段内）就不写。
 - 由已有会话升级来的协调者没有上一次记录，下一次运行开始就写第一行；解散后不再写（没有团队行）。
-- 文本确定、≤6KB。内容：头（团队名、基线）、本周超限计数、待批准调用、工作项（基线与团队基线不同的项带 ` — 基线 <分支>`，`refs/heads/` 去掉；未结束的项有服务端以前开过的 PR 时，行尾带 ` — PR <链接>`，`latestPullRequestLinks`）、成员一行（「团队里的人（成员 M，旁观者 O）：名字…」，最多 12 个名字，放不下时少列名字并写「另有 N 人」；不写发言时间和受众说明）、重叠、独占路径与持有者（独立一段，未指定的写「未指定持有者」，`pathLockStatusFor`）、最近决策。团队简报（P4 起）不在状态行里。
-- 同一行带一个 `teamStatus` 侧车体（`shared/sidecar-body.ts:SideCarTeamStatusBody`，`team-status.ts:teamStatusBody`）：各状态未结束工作项数、已结束数、待批准数、重叠数、人数、基线；`boundTeamStatusBody` 限 200 字节。模型只看 `modelText`，体只给前端画折叠行（见[消息列表](../../frontend/narrator-ui/message-list.md)）；体存在消息内容 JSON 里，不涉及库表与导入导出。
+- 文本确定、≤6KB。内容：头（团队名、基线）、本周超限计数、待批准调用、工作项（基线与团队基线不同的项带 ` — 基线 <分支>`，`refs/heads/` 去掉；未结束的项有服务端以前开过的 PR 时，行尾带 ` — PR <链接>`，`latestPullRequestLinks`）、成员一行（「团队里的人（成员 M，旁观者 O）：名字…」，最多 12 个名字，放不下时少列名字并写「另有 N 人」；协调者的写受众是 project/public 时行尾加一句（「对项目有写权限的人也都是成员」/「任何登录的人也都可以说话」）；不写发言时间）、重叠、独占路径与持有者（独立一段，未指定的写「未指定持有者」，`pathLockStatusFor`）、最近决策。团队简报（P4 起）不在状态行里。
+- 同一行带一个 `teamStatus` 侧车体（`shared/sidecar-body.ts:SideCarTeamStatusBody`，`team-status.ts:teamStatusBody`）：各状态未结束工作项数、已结束数、待批准数、重叠数、人数、基线；`boundTeamStatusBody` 限 200 字节；计数与文本同一上限（`TEAM_STATUS_COUNT_CAP` = 1000，体里最多存 1001，文本与折叠行都写「1000+」，`teamStatusCountText`）；体的状态集合是工作项状态去掉已结束的（`sidecar-body.test.ts` 核对）。模型只看 `modelText`，体只给前端画折叠行（见[消息列表](../../frontend/narrator-ui/message-list.md)）；体存在消息内容 JSON 里，不涉及库表与导入导出。
 
 协调者的团队简报（`team-lead.ts:getCoordinatorBriefSection`）：
 - 团队简报有内容时，`runtimeBasePrompt` 把「团队简报」标题 + 简报文本拼在协调者职责之后（协调者提示词里说简报就在这里）。`team-membership.ts:teamBriefForSession` 对协调者读 `project_teams.brief`，对团队子代理转给 `teamBriefForSubagent`，别的会话为 null。

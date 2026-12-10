@@ -14,6 +14,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { MantineProvider } from "@mantine/core";
 import { rowWithElements } from "@shared/narrator-blocks/message-blocks";
 import {
+	findLatestTeamStatusKey,
 	TEAM_STATUS_NOTICE_LABEL_FALLBACKS,
 	type TeamStatusNoticeData,
 } from "@shared/pretext-layout/team-status-notice";
@@ -176,6 +177,7 @@ describe("a team status row is one folded line", () => {
 		expect(data.text).toBe(STATUS_TEXT);
 		expect(data.modelFacing).toBe(STATUS_TEXT);
 		expect(data.expandable).toBe(true);
+		expect(data.toggleLabels).toEqual({ expand: "展开团队状态", collapse: "收起团队状态" });
 		expect(folded.opts).toEqual({ expanded: false });
 		const foldedMeasured = measure(folded);
 		// One line, no text laid out.
@@ -240,9 +242,18 @@ describe("a team status row is one folded line", () => {
 		expect((spec.data as { kind: string }).kind).toBe("origin_notice");
 	});
 
+	it("only the newest status row of a document is the one that marks its approvals", () => {
+		const status = (id: string) => specOf(statusRow(id, COUNTS));
+		const other = { spec: { key: "x", kind: "system-text", data: { kind: "origin_notice" } } };
+		const items = [{ spec: status("m-1") }, other, { spec: status("m-2") }, null, other];
+		expect(findLatestTeamStatusKey(items)).toBe(status("m-2").key);
+		expect(findLatestTeamStatusKey([other, null])).toBeNull();
+		expect(findLatestTeamStatusKey([])).toBeNull();
+	});
+
 	it("the shell has every label the folded line reads, in both languages", () => {
 		const keys = Object.keys(TEAM_STATUS_NOTICE_LABEL_FALLBACKS);
-		expect(keys.length).toBe(10);
+		expect(keys.length).toBe(12);
 		const zh = zhNarrator.sidecar.teamStatusNotice as Record<string, string>;
 		const en = enNarrator.sidecar.teamStatusNotice as Record<string, string>;
 		for (const key of keys) {
@@ -259,10 +270,12 @@ describe("a team status row is one folded line", () => {
 });
 
 describe("measure and render agree", () => {
-	function render(segment: AdapterSegment, expanded: boolean) {
+	function render(segment: AdapterSegment, expanded: boolean, latest = true) {
 		const spec = specOf(segment, expanded);
 		const measured = measure(spec);
 		const extra = resolveRenderExtra(spec) as Record<string, unknown>;
+		// What ExactRow adds for the document's newest status row.
+		if (latest) extra.teamStatusLatest = true;
 		let toggles = 0;
 		extra.onToggle = () => {
 			toggles++;
@@ -304,16 +317,35 @@ describe("measure and render agree", () => {
 			false,
 			false,
 		]);
+		expect(view.container.querySelectorAll("[data-team-status-attention]")).toHaveLength(1);
 		expect(view.container.querySelector("[data-team-status-text]")).toBeNull();
 		expect(view.container.textContent).not.toContain("[团队状态]");
 		const toggle = view.container.querySelector("[data-team-status-toggle]") as HTMLButtonElement;
 		expect(toggle.getAttribute("aria-expanded")).toBe("false");
+		expect(toggle.getAttribute("aria-label")).toBe("展开团队状态");
 		act(() => toggle.click());
 		expect(view.toggles()).toBe(1);
 		// The heading itself is a pointer shortcut for the same fold.
 		act(() => (view.container.querySelector("[data-team-status-head]") as HTMLElement).click());
 		expect(view.toggles()).toBe(2);
 		view.unmount();
+	});
+
+	it("an older row: the same counts, nothing marked, the same box", () => {
+		const latest = render(statusRow("m-status", COUNTS), false);
+		const older = render(statusRow("m-status", COUNTS), false, false);
+		expect(older.measured.height).toBe(latest.measured.height);
+		expect(style(older.container.querySelector("[data-team-status]"))).toContain(
+			`height:${latest.measured.height}px`,
+		);
+		expect(older.container.querySelector("[data-team-status-summary]")?.textContent).toBe(
+			latest.container.querySelector("[data-team-status-summary]")?.textContent ?? "",
+		);
+		const counts = Array.from(older.container.querySelectorAll("[data-team-status-count]"));
+		expect(counts.some((count) => style(count).includes("orange"))).toBe(false);
+		expect(older.container.querySelector("[data-team-status-attention]")).toBeNull();
+		latest.unmount();
+		older.unmount();
 	});
 
 	it("unfolded: the text line by line under the heading, in the measured box", () => {
@@ -328,9 +360,9 @@ describe("measure and render agree", () => {
 			(line) => line.textContent ?? "",
 		);
 		expect(lines.join("\n").replace(/ +\n/g, "\n").trimEnd()).toBe(STATUS_TEXT);
-		expect(
-			view.container.querySelector("[data-team-status-toggle]")?.getAttribute("aria-expanded"),
-		).toBe("true");
+		const toggle = view.container.querySelector("[data-team-status-toggle]");
+		expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+		expect(toggle?.getAttribute("aria-label")).toBe("收起团队状态");
 		view.unmount();
 	});
 

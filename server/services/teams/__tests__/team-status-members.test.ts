@@ -363,13 +363,49 @@ describe("the status section", () => {
 				.where(eq(narrators.id, teamId));
 			const text = await statusText();
 			expect(text).not.toContain(projectOnly);
-			expect(text).toMatch(/, and \d+ more not named here\./);
+			expect(text).toMatch(
+				/, and \d+ more not named here; everyone with write access to the project is a member\./,
+			);
 		} finally {
 			await db
 				.update(narrators)
 				.set({ visibility: "private", writeAudience: "owner" })
 				.where(eq(narrators.id, teamId));
 			await db.delete(aclGrants).where(eq(aclGrants.principalId, projectOnly));
+		}
+	});
+
+	test("a broad write audience is said once at the end of the line, both locales", async () => {
+		const names = `${OWNER} (owner), ${ALICE}, ${BOB}, ${CAROL} (onlooker)`;
+		const audience = (writeAudience: "owner" | "project" | "public") =>
+			db
+				.update(narrators)
+				.set({ visibility: "private", writeAudience })
+				.where(eq(narrators.id, teamId));
+		try {
+			await audience("public");
+			const en = await statusText();
+			// A public write audience also lets project read grants speak: more people may show up.
+			const peopleLine = (text: string) =>
+				text.split("\n").filter((line) => /^(People|团队里的人)/.test(line));
+			expect(peopleLine(en)).toHaveLength(1);
+			expect(peopleLine(en)[0]).toMatch(
+				/\): people-owner \(owner\), .*; anyone signed in may also speak\.$/,
+			);
+			expect(await statusText()).toBe(en);
+			const zh = peopleLine(await statusText("zh-CN"));
+			expect(zh[0]).toMatch(/）：people-owner（所有者）、.*；任何登录的人也都可以说话。$/);
+			await audience("project");
+			expect(await statusText()).toContain(
+				"; everyone with write access to the project is a member.",
+			);
+			expect(await statusText("zh-CN")).toContain("；对项目有写权限的人也都是成员。");
+			await audience("owner");
+			const plain = await statusText();
+			expect(plain).toContain(`: ${names}.`);
+			expect(plain).not.toMatch(/signed in|write access to the project/);
+		} finally {
+			await audience("owner");
 		}
 	});
 

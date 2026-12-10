@@ -8,6 +8,7 @@
 import "@mantine/core/styles.css";
 import { MantineProvider } from "@mantine/core";
 import { rowWithElements } from "@shared/narrator-blocks/message-blocks";
+import { findLatestTeamStatusKey } from "@shared/pretext-layout/team-status-notice";
 import { setTypography } from "@shared/pretext-layout/typography";
 import i18next from "i18next";
 import { createRoot, type Root } from "react-dom/client";
@@ -118,6 +119,7 @@ function rows(locale: FixtureLocale): AdapterSegment[] {
 	at = 0;
 	const text = TEXT[locale];
 	return [
+		// An earlier row with the same counts: no longer the newest, so nothing is marked.
 		statusRow(text, COUNTS),
 		statusRow(text.split("\n").slice(0, 7).join("\n"), {
 			...COUNTS,
@@ -128,6 +130,8 @@ function rows(locale: FixtureLocale): AdapterSegment[] {
 		}),
 		// Written before the counts existed: its body was the same text as prose.
 		statusRow(text, { kind: "prose", text }),
+		// The newest row: the only one that marks its approvals.
+		statusRow(text, COUNTS),
 	];
 }
 
@@ -146,6 +150,8 @@ function Cards({ options }: { options: FixtureOptions }) {
 	const { adapterLabels } = useVListLabels();
 	const ctx = { lod: 5 as const, labels: adapterLabels, isExpanded: () => options.expanded };
 	const specs = rows(options.locale ?? "zh-CN").flatMap((segment) => adaptSegment(segment, ctx));
+	// What the list does: only the document's newest status row marks its approvals.
+	const latest = findLatestTeamStatusKey(specs.map((spec) => ({ spec })));
 	return (
 		<div
 			id="shot"
@@ -163,6 +169,7 @@ function Cards({ options }: { options: FixtureOptions }) {
 				const measured = VLIST_REGISTRY[spec.kind].measure(spec.data, options.width, 5, spec.opts);
 				const extra = resolveRenderExtra(spec) as Record<string, unknown>;
 				extra.onToggle = () => {};
+				if (spec.key === latest) extra.teamStatusLatest = true;
 				return (
 					<div
 						key={spec.key}

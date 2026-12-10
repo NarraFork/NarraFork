@@ -21,6 +21,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
+import { TEAM_WORK_ITEM_FINISHED_STATES, TEAM_WORK_ITEM_STATES } from "../project-teams";
 import {
 	boundTeamStatusBody,
 	coerceSideCarBody,
@@ -32,6 +33,10 @@ import {
 	type SideCarModelTemplates,
 	sideCarBodyToMarkdown,
 	sideCarBodyToPlainText,
+	TEAM_STATUS_BODY_COUNT_MAX,
+	TEAM_STATUS_BODY_STATES,
+	TEAM_STATUS_COUNT_CAP,
+	teamStatusCountText,
 } from "../sidecar-body";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -829,7 +834,7 @@ describe("teamStatus bodies (Project Teams P4)", () => {
 		expect(read).toEqual({
 			kind: "teamStatus",
 			items: { in_progress: 2 },
-			finished: 9999,
+			finished: 1001,
 			approvals: 0,
 			overlaps: 0,
 			people: 0,
@@ -848,6 +853,22 @@ describe("teamStatus bodies (Project Teams P4)", () => {
 			base: "b".repeat(500),
 		});
 		expect(Buffer.byteLength(JSON.stringify(largest), "utf8")).toBeLessThanOrEqual(200);
+	});
+
+	it("counts stop one past the shared cap, which reads as 1000+ like the row's text", () => {
+		expect(TEAM_STATUS_BODY_COUNT_MAX).toBe(TEAM_STATUS_COUNT_CAP + 1);
+		const capped = boundTeamStatusBody({ items: { queued: 5000 }, approvals: 1001, people: 1000 });
+		expect(capped.items.queued).toBe(1001);
+		expect(teamStatusCountText(capped.items.queued as number)).toBe("1000+");
+		expect(teamStatusCountText(capped.approvals)).toBe("1000+");
+		expect(teamStatusCountText(capped.people)).toBe("1000");
+		expect(teamStatusCountText(3)).toBe("3");
+	});
+
+	it("its states are the work item states that are not finished, in the same order", () => {
+		expect<string[]>([...TEAM_STATUS_BODY_STATES]).toEqual(
+			TEAM_WORK_ITEM_STATES.filter((state) => !TEAM_WORK_ITEM_FINISHED_STATES.includes(state)),
+		);
 	});
 
 	it("renders no model text (the producer wrote it) and projects only its heading", () => {

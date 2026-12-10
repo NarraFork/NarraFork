@@ -2475,7 +2475,9 @@
 			"noItems": "没有未结束的工作项",
 			"approvals": "待批 {{n}}",
 			"overlaps": "重叠 {{n}}",
-			"people": "{{n}} 人"
+			"people": "{{n}} 人",
+			"expand": "展开团队状态",
+			"collapse": "收起团队状态"
 		},
 		"unknownSource": "未知来源",
 		"copy": "复制注入内容",

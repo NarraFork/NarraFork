@@ -23,6 +23,7 @@ import {
 	type SideCarBody,
 	TEAM_STATUS_BODY_STATES,
 	type TeamStatusBodyState,
+	teamStatusCountText,
 } from "../sidecar-body";
 
 /** The side-car source of a team status row (`server/services/teams/team-status.ts`). */
@@ -39,7 +40,13 @@ export interface TeamStatusNoticeData {
 	text: string;
 	/** Always: unfolding shows the text. */
 	expandable: true;
-	/** The index in `summary` of the approvals waiting, when there are any: drawn marked. */
+	/** The fold control's accessible names ("Expand team status" / "Collapse team status"). */
+	toggleLabels: { expand: string; collapse: string };
+	/**
+	 * The index in `summary` of the approvals waiting, when there are any. Only the newest
+	 * status row of the conversation draws it marked (`findLatestTeamStatusKey`): an older row's
+	 * approvals were answered or are counted again below it.
+	 */
 	attention?: number;
 }
 
@@ -58,6 +65,8 @@ export const TEAM_STATUS_NOTICE_LABEL_FALLBACKS: Readonly<Record<string, string>
 	teamStatusNoticeApprovals: "approvals {n}",
 	teamStatusNoticeOverlaps: "overlaps {n}",
 	teamStatusNoticePeople: "people {n}",
+	teamStatusNoticeExpand: "Expand team status",
+	teamStatusNoticeCollapse: "Collapse team status",
 };
 
 type Labels = Readonly<Record<string, string>> | undefined;
@@ -82,16 +91,18 @@ export function teamStatusSummary(
 	labels: Labels,
 ): string[] {
 	const out: string[] = [];
+	const n = teamStatusCountText;
 	for (const state of TEAM_STATUS_BODY_STATES) {
-		const n = body.items[state];
-		if (n) out.push(label(labels, stateKey(state), { n }));
+		const count = body.items[state];
+		if (count) out.push(label(labels, stateKey(state), { n: n(count) }));
 	}
 	if (out.length === 0) out.push(label(labels, "teamStatusNoticeNoItems"));
 	if (body.approvals > 0)
-		out.push(label(labels, "teamStatusNoticeApprovals", { n: body.approvals }));
-	if (body.overlaps > 0) out.push(label(labels, "teamStatusNoticeOverlaps", { n: body.overlaps }));
-	if (body.finished) out.push(label(labels, "teamStatusNoticeFinished", { n: body.finished }));
-	if (body.people > 0) out.push(label(labels, "teamStatusNoticePeople", { n: body.people }));
+		out.push(label(labels, "teamStatusNoticeApprovals", { n: n(body.approvals) }));
+	if (body.overlaps > 0)
+		out.push(label(labels, "teamStatusNoticeOverlaps", { n: n(body.overlaps) }));
+	if (body.finished) out.push(label(labels, "teamStatusNoticeFinished", { n: n(body.finished) }));
+	if (body.people > 0) out.push(label(labels, "teamStatusNoticePeople", { n: n(body.people) }));
 	if (body.base) out.push(label(labels, "teamStatusNoticeBase", { base: body.base }));
 	return out;
 }
@@ -122,6 +133,26 @@ export function teamStatusNoticeFromInjection(
 		summary,
 		text,
 		expandable: true,
+		toggleLabels: {
+			expand: label(labels, "teamStatusNoticeExpand"),
+			collapse: label(labels, "teamStatusNoticeCollapse"),
+		},
 		...(counts && counts.approvals > 0 ? { attention: Math.max(1, open) } : {}),
 	};
+}
+
+/**
+ * The key of the newest team status card in a laid-out document (document order: the last one),
+ * or null. Only that row marks its approvals; whether a row is the newest never changes its
+ * height, so the gate stays out of the measured data.
+ */
+export function findLatestTeamStatusKey(
+	items: readonly ({ spec: { key: string; kind: string; data?: unknown } } | null | undefined)[],
+): string | null {
+	for (let i = items.length - 1; i >= 0; i--) {
+		const spec = items[i]?.spec;
+		if (spec?.kind !== "system-text" || !spec.data || typeof spec.data !== "object") continue;
+		if ((spec.data as { kind?: unknown }).kind === "team_status") return spec.key;
+	}
+	return null;
 }
