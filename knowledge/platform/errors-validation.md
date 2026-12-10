@@ -29,14 +29,14 @@ keywords:
   - 错误码
   - 错误本地化
 status: draft
-verified_at: ef28ecaaf
+verified_at: 83e2424661337667518a244a4073b2b666e9d915
 ---
 # 错误与校验
 
 后端用 `AppError` 家族表达可预期的失败，由全局处理器统一序列化成 JSON；请求体用 Zod schema 校验。
 
 ## 关键规则
-- `AppError(message, statusCode=500, code="INTERNAL_ERROR", localization?, details?)`；子类有 `RateLimitError`(429)、`NotFoundError`(404)、`ValidationError`(400)、`ForbiddenError`(403)、`GitError`/`UnbornHeadError`/`GitAuthError`、容器类等（`server/lib/errors.ts`）。
+- `AppError(message, statusCode=500, code="INTERNAL_ERROR", localization?, details?)`；子类有 `RateLimitError`(429)、`NotFoundError`(404)、`ValidationError`(400)、`ForbiddenError`(403)、`TeamCoordinatorProjectWriteError`(403 `TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED`，整条取自 catalog，见[团队与成员](../collaboration/teams/records.md))、`GitError`/`UnbornHeadError`/`GitAuthError`、容器类等（`server/lib/errors.ts`）。
 - 两条正交轴：`code` 决定客户端行为，`messageCode` 决定本地化措辞。`messageCode` 取自 `shared/error-catalog.ts` 的 `ERROR_CATALOG`；`catalogError(messageCode, params)` 从同一条目取状态码、code 和英文文案（`errors.ts:catalogError`）。
 - `ForbiddenError`、`RateLimitError` 只在使用默认文案时才附带 catalog 的 `messageCode`；调用方自带文案则不本地化，避免用泛化文案覆盖具体原因（`errors.ts` 对应构造函数）。
 - 线上格式：`{ error, code, details?, messageCode?, messageParams? }`；`error` 始终是英文渲染文本（`server/lib/app-error-response.ts:toErrorPayload`）。

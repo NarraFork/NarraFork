@@ -557,6 +557,7 @@ import {
 	resolveSubagentModelInheritance,
 } from "../services/subagent-model";
 import { resolveTaskBackend, taskSourceForNarrator } from "../services/task-source";
+import { assertCanDriveTeamCoordinator } from "../services/teams/coordinator-drive-access";
 import { readDecisionTarget, recordTeamPersonDecision } from "../services/teams/team-decisions";
 import { personActor, runAsTeamStatusActor } from "../services/teams/team-records";
 import { getToolEditPreview } from "../services/tool-edit-preview";
@@ -1011,6 +1012,8 @@ function unarchiveAsCaller(c: Context, id: string) {
 
 narratorRoutes.use("/:id/buffer/:mid/edit", async (c, next) => {
 	await requireNarratorAccess(c, c.req.param("id"), "write");
+	// Refused before any lease work; the general gate below repeats it.
+	await assertCanDriveTeamCoordinator(c.req.param("id"), narratorPrincipalOf(c));
 	if (c.req.method === "DELETE") return next();
 	return withBufferEditRequestDeadline(
 		c.req.raw,
@@ -1029,6 +1032,7 @@ narratorRoutes.use("/:id/buffer/:mid", async (c, next) => {
 	const id = c.req.param("id");
 	const messageId = c.req.param("mid");
 	await requireNarratorAccess(c, id, "write");
+	await assertCanDriveTeamCoordinator(id, narratorPrincipalOf(c));
 	const rawToken = c.req.header("X-Buffer-Edit-Token");
 	const parsed =
 		rawToken === undefined ? undefined : bufferEditLeaseSchema.safeParse({ token: rawToken });
@@ -1201,6 +1205,16 @@ const NARRATOR_ID_GATE_EXEMPT_SEGMENTS = new Set([
 // its target is authorized separately in `resolveSessionLocation`.
 const READ_ONLY_WRITE_SUBPATHS = new Set(["leave", "file-references/resolve", "session-export-to"]);
 
+/**
+ * Writes on a team coordinator that do not need project write (see
+ * `services/teams/coordinator-drive-access.ts`). Every other write on a coordinator — a message,
+ * a queued input, a retry, an edit, a resume, an answered question, a setting or a rollback —
+ * makes it act on the project, so it needs project write besides the narrator write grant.
+ * These only keep the viewer's own composer draft and unread mark. Whole sub-paths, for the same
+ * reason as {@link READ_ONLY_WRITE_SUBPATHS}.
+ */
+const COORDINATOR_UNGATED_WRITE_SUBPATHS = new Set(["draft", "draft/restore", "mark-read"]);
+
 // Search traverses lazy inherited refs. Keep the refusal ahead of the general ACL/work admission
 // middleware so PG never reaches the legacy SQLite lineage query first. The pretext tail page is
 // a normal read; its service only calls the backfill helper for an older-window request.
@@ -1247,6 +1261,8 @@ narratorRoutes.use("/:id/*", async (c, next) => {
 			? ("read" as const)
 			: ("write" as const);
 	await requireNarratorAccess(c, id, need);
+	if (need === "write" && !COORDINATOR_UNGATED_WRITE_SUBPATHS.has(subPath))
+		await assertCanDriveTeamCoordinator(id, narratorPrincipalOf(c));
 	// Legacy rollback cannot reinterpret historical trees under a new cwd. Scoped plans
 	// instead bind recorded file identities and recheck the current write boundary on
 	// preview and apply, so a prior workspace switch alone must not disable them.
@@ -1284,8 +1300,13 @@ narratorRoutes.use("/:id/*", async (c, next) => {
 narratorRoutes.use("/:id", async (c, next) => {
 	const id = c.req.param("id");
 	if (!id || NARRATOR_ID_GATE_EXEMPT_SEGMENTS.has(id)) return next();
-	await requireNarratorAccess(c, id, c.req.method === "GET" ? "read" : "write");
-	return c.req.method === "GET" ? next() : withNarratorWorkAdmission(id, next);
+	if (c.req.method === "GET") {
+		await requireNarratorAccess(c, id, "read");
+		return next();
+	}
+	await requireNarratorAccess(c, id, "write");
+	await assertCanDriveTeamCoordinator(id, narratorPrincipalOf(c));
+	return withNarratorWorkAdmission(id, next);
 });
 
 registerNarratorCommunicationRoutes(narratorRoutes);
@@ -1324,11 +1345,10 @@ narratorRoutes.get("/:id/context-composition", async (c) => {
 narratorRoutes.use("/permissions/:requestId/*", async (c, next) => {
 	const requestId = c.req.param("requestId");
 	if (!requestId) return next();
-	await requireOwningNarratorAccess(
-		c,
-		() => resolveDecisionNarratorId(requestId, { signal: c.req.raw.signal }),
-		"write",
-	);
+	const narratorId = await resolveDecisionNarratorId(requestId, { signal: c.req.raw.signal });
+	await requireOwningNarratorAccess(c, async () => narratorId, "write");
+	// Deciding a coordinator's request resumes its round: project write, as for a message.
+	if (narratorId) await assertCanDriveTeamCoordinator(narratorId, narratorPrincipalOf(c));
 	return next();
 });
 
@@ -7241,12 +7261,12 @@ narratorRoutes.post("/:id/questions/:questionId/ignore", async (c) => {
  */
 async function prepareDecision(c: Context, requestId: string) {
 	const target = await readDecisionTarget(requestId);
-	const assertStillAllowed = () =>
-		requireOwningNarratorAccess(
-			c,
-			() => resolveDecisionNarratorId(requestId, { signal: c.req.raw.signal }),
-			"write",
-		);
+	const assertStillAllowed = async () => {
+		const narratorId = await resolveDecisionNarratorId(requestId, { signal: c.req.raw.signal });
+		await requireOwningNarratorAccess(c, async () => narratorId, "write");
+		// Re-checked after any restart-recovery wait, with the narrator grant above.
+		if (narratorId) await assertCanDriveTeamCoordinator(narratorId, narratorPrincipalOf(c));
+	};
 	await assertStillAllowed();
 	return { target, assertStillAllowed };
 }

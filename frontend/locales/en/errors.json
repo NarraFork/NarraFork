@@ -37,6 +37,7 @@
 	"GIT_NOT_INSTALLED": "Git is not installed. Install git and retry this action.",
 	"DEFAULT_MODEL_NOT_CONFIGURED": "No default model is configured. Choose one in Settings → Models, then retry.",
 	"PODMAN_NOT_FOUND": "Podman is not installed",
+	"TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED": "Messaging or running a team coordinator requires write access to its project",
 	"SPEC_IN_OUTLINE_SESSION": "This session keeps its tasks in the outline, so its Dynamic Spec tasks and notes are not used. Only the behavior fence still applies.",
 	"SPEC_IMPORT_IN_PROGRESS": "This session's Dynamic Spec is being imported into the outline. Try again in a moment.",
 	"SPEC_MOVED_TO_OUTLINE": "This session's Dynamic Spec was moved into the outline, so its old files are read-only. Its tasks are on the session's task page in the outline, its notes on outline pages and its behavior boundary on the behavior page.",

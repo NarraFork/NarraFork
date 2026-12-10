@@ -210,6 +210,13 @@ test("a viewer without write access gets a read-only notice instead of the compo
 	expect(readOnly).toContain("composerReadOnly");
 	expect(readOnly).not.toContain('data-region="composer"');
 	expect(readOnly).not.toContain("contenteditable");
+	// A team coordinator whose project the viewer only reads: the same notice, its own reason.
+	const coordinator = renderToStaticMarkup(
+		<NarratorInteractionArea {...props} readOnly readOnlyReason="teamProject" />,
+	);
+	expect(coordinator).toContain('data-region="composer-read-only"');
+	expect(coordinator).toContain("composerReadOnlyTeamProject");
+	expect(coordinator).not.toContain('data-region="composer"');
 	for (const writable of [undefined, false]) {
 		const html = renderToStaticMarkup(<NarratorInteractionArea {...props} readOnly={writable} />);
 		expect(html).toContain('data-region="composer"');
@@ -224,12 +231,17 @@ test("the panel turns the composer read-only exactly when write access is refuse
 	expect(panel.match(/const canOpenTerminals =[^;]+;/)?.[0]).toBe(
 		"const canOpenTerminals = uiSummaryQuery.isError ? undefined : uiSummaryQuery.data?.canWrite;",
 	);
-	expect(panel.includes("readOnly={canOpenTerminals === false}")).toBe(true);
+	expect(panel.includes("readOnly={canOpenTerminals === false || teamProjectReadOnly}")).toBe(true);
+	// The coordinator flag, like canWrite, is unknown (not read-only) while the summary failed.
+	expect(panel.match(/const teamProjectReadOnly =[^;]+;/)?.[0]).toBe(
+		"const teamProjectReadOnly =\n\t\t!uiSummaryQuery.isError && uiSummaryQuery.data?.teamProjectReadOnly === true;",
+	);
 	for (const locale of ["en", "zh-CN"]) {
 		const resources = await Bun.file(
 			new URL(`../../locales/${locale}/narrator.json`, import.meta.url),
 		).json();
 		expect(resources.composerReadOnly).toBeString();
+		expect(resources.composerReadOnlyTeamProject).toBeString();
 	}
 });
 

@@ -99,6 +99,7 @@ test("no room is an exact bounded projection, with no room or membership creatio
 	expect(JSON.parse(body)).toEqual({
 		narratorId: "n",
 		canWrite: true,
+		teamProjectReadOnly: false,
 		activeTerminalCount: 0,
 		discussion: { roomId: null, unread: 0, unreadCapped: false },
 	});
@@ -144,6 +145,7 @@ test("summary counts ordinary running terminals and probes only the existing roo
 	expect(await response.json()).toEqual({
 		narratorId: "n",
 		canWrite: true,
+		teamProjectReadOnly: false,
 		activeTerminalCount: 1,
 		discussion: { roomId: "room", unread: 100, unreadCapped: true },
 	});

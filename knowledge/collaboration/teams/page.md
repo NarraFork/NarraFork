@@ -81,7 +81,7 @@ keywords:
   - MergeButton
   - MergeOutcome
 status: draft
-verified_at: f9721f2d4d01d01efcc9daa5f9b25b3209600de5
+verified_at: 83e2424661337667518a244a4073b2b666e9d915
 ---
 # 团队面板与审批
 
@@ -98,19 +98,19 @@ verified_at: f9721f2d4d01d01efcc9daa5f9b25b3209600de5
 - `work-stats?ids=`（读者可读，最多 50 个，逗号分隔）：每项 `+/-`、文件数、二进制数、`truncated`。活的项在其 worktree 里按 HEAD 与基线的合并基 `diff --numstat` 读；已结束或 worktree 没了的项用最近一次 `work.ready` 事件记下的 `head` 与 `mergeBase`，在项目仓库（协调者 cwd）里读；都没有就是 null。结果按项缓存 20 秒、项的 `updated_at` 一变就重读，最多 200 条，每条只留总数和前 300 个文件，同一请求并发 4 个。前端按 50 个一组分批请求，每一行都有大小；没有改动（+0 −0 且 0 个文件）时不显示。
 - `events` 可带 `kinds`（逗号列表，只接受 `TEAM_CONVERSATION_EVENT_KINDS` 这五种，否则 400）与 `since`（ISO 时间，含边界的下限），供对话的分隔线用：仍是 LIMIT 与游标分页、读者可读、陌生人 404；此时每条的 `detail` 只留 `TEAM_CONVERSATION_DETAIL_KEYS`（verdict、round、pr、detectedBy、reopened），不读退回理由，长评审用 `reviewHeadColumns` 的头 96 字保住结论。几种事件逐种读：每种一次 `(team_id, kind, created_at, id)` 索引（`idx_team_work_events_team_kind_created`）上的有序查找，各取 `limit + 1` 行再按时间合并（`IN` 列表会让 SQLite 选时间索引再逐行过滤，稀有种类会扫遍历史）。`since` 在校验时规整成 `toISOString()` 的 UTC 形式（库里按文本比较），不存在的日期 400。不带这两个参数时读法不变。前端（`team-conversation.ts`）在列表报告的最旧已加载消息有更早历史时以它为 `since`，否则不设；最多自动读 4 页；查询键在 `teamKeys.activity` 之下，摘要的 `lastEventId` 一变就随动态一起重取（`project-teams-conversation-events.test.ts`）。
 - 项目级的 `GET/PUT/DELETE /api/projects/:projectId/team-github`（确认的 GitHub 仓库，见 [GitHub PR 流程](pull-requests.md)）也在 `project-teams.ts`。
-- `work/:itemId`（读者可读）：卡片、基线、领先几个提交（`rev-list --count`）、大小、改动文件（最多 300，`filesMore`）、能否读 diff、评审轮次（`work.review` 与 `work.returned` 事件）、这一项最近 100 条事件（详情 ≤2304 字才带）、`canReturn`（成员、团队活跃、状态 in_review/ready）、依赖它的项 `dependents`（最多 50，`dependentsMore`），ready 项另带 `merge`（`team-merge.ts:mergeViewOf`）。不带 diff 正文。
+- `work/:itemId`（读者可读）：卡片、基线、领先几个提交（`rev-list --count`）、大小、改动文件（最多 300，`filesMore`）、能否读 diff、评审轮次（`work.review` 与 `work.returned` 事件）、这一项最近 100 条事件（详情 ≤2304 字才带）、`canReturn`（成员且有项目写权限、团队活跃、状态 in_review/ready）、依赖它的项 `dependents`（最多 50，`dependentsMore`），ready 项另带 `merge`（`team-merge.ts:mergeViewOf`）。不带 diff 正文。
 - 评审意见（`work.review` 详情里的 `summary`，见[工作项](work-items.md)）：每轮的 `summary` 随轮次返回，读者能读抽屉就能读到，陌生人与抽屉一样 404。详情超过 2304 字的 review 行，分页查询只带头 96 字（`team-board.ts:reviewHeadColumns`：`case`/`substr`，不用 JSON 函数；`reviewHeadDetail` 从 `{"round":N,"verdict":…,"findings":N` 取轮次、结论、问题数），意见原文再按主键逐行读（`readReviewDetailText`，每行最多 8192 字即详情字节上限），从最新往前，攒够 6000 字意见或读满 `TEAM_REVIEW_DETAILS_READ_CHARS`=36000 字详情就停（`team-work-view.ts:itemEvents`）；没读的更早长评审只留轮次、结论、问题数，标 `summaryClipped`。`eventDetail` 解析后留下轮次、结论、问题数与 `summary`。一次抽屉读最多发 `TEAM_REVIEW_SUMMARIES_TOTAL_CHARS`=6000 字意见：从最新一轮往前，装不下的那轮截断，更早的不带，都标 `summaryClipped`（`team-work-view.ts:capReviewSummaries`）；时间线里的 review 事件去掉 `summary`，不重复发。动态（`events`）不读长详情：超过 2304 字的 review 事件照旧 `detailOmitted`。
 - `work/:itemId/diff?path=`：路径按字面、从仓库根算（`:(top,literal)`，`*.txt` 就是那个文件，不是通配；已结束的项在协调者工作目录里读，它可能是子目录），只读合并基 → head 的改动，没改过的路径 diff 为空即 404；`diff -U3` 经 `stdoutStream` 读到 64KB+1 字节即停，`truncated` 标出。
 - git 只经 `teams/team-git.ts`（`mergeBase`、`numstat`、`fileDiff`，见[工作项](work-items.md)）：全部只读提交，60s 超时、输出有上限。
 
 退回（`work/:itemId/return`，`teams/work-items.ts:returnWorkItem`，`team-work-view.ts:returnWorkItemAsPerson`）：
-- 成员才能退回（旁观者 403、陌生人 404），理由必填（trim 后 1–2000 字，严格 schema），只有 in_review / ready 能退回（否则 409 `TEAM_WORK_ITEM_NOT_RETURNABLE`），已归档 409 `TEAM_ARCHIVED`。
+- 成员才能退回（旁观者 403、陌生人 404）；退回会唤醒协调者转达理由，所以还要项目写权限（只读项目成员 403 `TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED`，见[团队与成员](records.md)），理由必填（trim 后 1–2000 字，严格 schema），只有 in_review / ready 能退回（否则 409 `TEAM_WORK_ITEM_NOT_RETURNABLE`），已归档 409 `TEAM_ARCHIVED`。
 - 记为这个人的一轮 blocker 评审：状态回 in_progress、`reviewRounds+1`、`lastReview = blocker`（再 ready 前必须重新评审），写 `work.returned` 事件（`detail.reason/round/from/to/worker`；理由多引号或换行时序列化后可能超过 2304 字的详情预览，所以动态和抽屉对 `work.returned` 另读一份有上限的完整详情（`substr`，理由上限×6+1024 字，不用 JSON 函数以保持方言可移植）再解析出理由与轮次，`team-board.ts:returnedReasonColumns`/`eventDetail`，理由永远可读）；持有独占锁就同事务释放并记 `work.exclusive_released`（`reason: "returned"`）。
 - 服务端不给工作者发消息、不碰分支：事务后给协调者写一条 `team_return` 注入（`lib/prompts/team-lead.ts:returnedNote`，按退回人的语言，`wakeIfIdle`），由协调者把理由转给工作者，与转达评审 blocker 是同一条路。投递失败只记日志，退回照样成立（`delivered: false`，前端提示去对话里告诉协调者）。测试接缝 `setReturnDeliveryForTests`。
 - 合并：成员点「合并到 {{base}}」，后台任务在对象库里算合并、快进未被检出的基线，或在基线被检出时准备好等人「在该目录中快进」；冲突时列出文件，退回理由预填（见[合并工作项与基线配置](merge.md)）。origin 在 GitHub 上时是「发起 PR」→「正在推送分支… / 正在创建 PR…」→「查看 PR #N」与「合并 PR」，PR 冲突同样列出文件、预填退回；推送被拒时给「退回给工作者」，理由预填（见 [GitHub PR 流程](pull-requests.md)）。合并在跑时退回也 409 `TEAM_WORK_ITEM_MERGING`，抽屉的退回按钮禁用。
 
 谁批的（`teams/team-decisions.ts`）：
-- 任何成员都可对团队树里的待决调用批准/拒绝/回答，经普通 HTTP 路由与 WebSocket 帧；决定前再按调用所属会话检查写权限（子代理取协调者的访问）。
+- 任何成员都可对团队树里的待决调用批准/拒绝/回答，经普通 HTTP 路由与 WebSocket 帧；决定前再按调用所属会话检查写权限（子代理取协调者的访问）。协调者自己的待决调用另要项目写权限（决定会让它继续这一轮）：只读项目成员 HTTP 403 `TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED`、WebSocket 帧被丢弃；工作者的调用照旧。
 - 工具调用行只记「人批的」（`permission_decided_by = 'user'`），具体是谁另记为团队事件，`actor_id` 为该用户。
 - best-effort：决定之后、事务之外写，写失败只记日志，决定仍生效。
 - 不在团队里的调用不处理；PG 上不记录。IM 网关永远不能做这种决定。

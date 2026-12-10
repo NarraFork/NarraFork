@@ -334,8 +334,20 @@ describe("who decided", () => {
 				})
 			).status,
 		).toBe(200);
+		// A member who only reads the project decides the workers' calls (above, and over the
+		// WebSocket below) but not the coordinator's own: deciding resumes the coordinator, which
+		// needs project write (`coordinator-drive-access.ts`).
+		const refused = await call(GRANTED, `/narrators/permissions/${edit.id}/deny`, {
+			method: "POST",
+			body: {},
+		});
+		expect([refused.status, refused.body.code]).toEqual([
+			403,
+			"TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED",
+		]);
+		expect(edit.decisions).toEqual([]);
 		expect(
-			(await call(GRANTED, `/narrators/permissions/${edit.id}/deny`, { method: "POST", body: {} }))
+			(await call(MEMBER, `/narrators/permissions/${edit.id}/deny`, { method: "POST", body: {} }))
 				.status,
 		).toBe(200);
 		expect(
@@ -361,7 +373,7 @@ describe("who decided", () => {
 		});
 		expect(byRequest.get(edit.id)).toMatchObject({
 			kind: "approval.denied",
-			actorId: GRANTED,
+			actorId: MEMBER,
 			detail: { narratorId: teamId, depth: 0, tool: "Edit" },
 		});
 		expect(byRequest.get(question.id)).toMatchObject({
@@ -381,7 +393,7 @@ describe("who decided", () => {
 		);
 		expect(decided.map((event: { actorName: string }) => event.actorName)).toEqual([
 			`${OWNER}-name`,
-			`${GRANTED}-name`,
+			`${MEMBER}-name`,
 			`${MEMBER}-name`,
 		]);
 	});
@@ -1263,9 +1275,19 @@ describe("plan decisions and answering later (M1)", () => {
 				).status,
 			).toBe(200);
 			const approved = await pendingCall(teamId, "ExitPlanMode", { plan: "y" });
+			// The coordinator's own plan: a member who only reads the project is refused.
+			const readOnly = await call(GRANTED, `/narrators/permissions/${approved.id}/plan`, {
+				method: "POST",
+				body: planBody("draft"),
+			});
+			expect([readOnly.status, readOnly.body.code]).toEqual([
+				403,
+				"TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED",
+			]);
+			expect(decide).toHaveBeenCalledTimes(1);
 			expect(
 				(
-					await call(GRANTED, `/narrators/permissions/${approved.id}/plan`, {
+					await call(MEMBER, `/narrators/permissions/${approved.id}/plan`, {
 						method: "POST",
 						body: planBody("draft"),
 					})
@@ -1292,7 +1314,7 @@ describe("plan decisions and answering later (M1)", () => {
 				actorId: MEMBER,
 				detail: { tool: "ExitPlanMode", approvalKind: "plan" },
 			});
-			expect(of(approved.id)).toMatchObject({ kind: "approval.allowed", actorId: GRANTED });
+			expect(of(approved.id)).toMatchObject({ kind: "approval.allowed", actorId: MEMBER });
 			expect(of(asked.id)).toMatchObject({ kind: "question.deferred", actorId: MEMBER });
 		} finally {
 			decide.mockRestore();

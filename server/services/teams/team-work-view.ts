@@ -43,6 +43,7 @@ import { GitError, NotFoundError, ValidationError } from "../../lib/errors";
 import { getUserLanguage } from "../../lib/i18n";
 import { logger } from "../../lib/logger";
 import type { NarratorPrincipal } from "../narrator-acl";
+import { assertCanDriveTeamCoordinator } from "./coordinator-drive-access";
 import {
 	eventDetail,
 	readBoardItem,
@@ -479,6 +480,9 @@ export async function readWorkItemDetail(
 	const files = stat.files;
 	const dependents = readDependents(teamId, itemId);
 	const teamActive = team.status === "active" && coordinator.status !== "archived";
+	// Merging and returning both need project write besides the coordinator grant: read once.
+	let projectWrite: Promise<boolean> | undefined;
+	const mayWriteProject = () => (projectWrite ??= canMergeInProject(team.projectId, principal));
 	// M: a ready item's merge (job phase, newest outcome, the prepared checkout's state).
 	const merge =
 		row.state === "ready"
@@ -487,7 +491,7 @@ export async function readWorkItemDetail(
 					baseBranch: team.baseBranch,
 					teamActive,
 					workerRunning: item.worker?.status === "working" || item.worker?.status === "waiting",
-					member: access === "write" && (await canMergeInProject(team.projectId, principal)),
+					member: access === "write" && (await mayWriteProject()),
 					manager: access === "write" && (await canManageProjectOf(team.projectId, principal)),
 				})
 			: undefined;
@@ -502,7 +506,12 @@ export async function readWorkItemDetail(
 		reviews: capReviewSummaries(markUnreadSummaries(reviewRounds(events), unreadSummaries)),
 		events: events.map(withoutSummary),
 		eventsMore: more,
-		canReturn: access === "write" && teamActive && TEAM_RETURNABLE_STATES.includes(row.state),
+		// Returning wakes the coordinator with the person's reason: project write, as a message.
+		canReturn:
+			access === "write" &&
+			teamActive &&
+			TEAM_RETURNABLE_STATES.includes(row.state) &&
+			(await mayWriteProject()),
 		...(merge ? { merge } : {}),
 		dependents: dependents.items,
 		dependentsMore: dependents.more,
@@ -552,6 +561,9 @@ export async function returnWorkItemAsPerson(
 	reason: string,
 ): Promise<TeamWorkReturnResponse> {
 	await loadTeamForAccess(teamId, principal, "write", projectId);
+	// The coordinator is woken with this person's reason and relays it: driving it needs project
+	// write, as a message does (403 `TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED`).
+	await assertCanDriveTeamCoordinator(teamId, principal);
 	const userId = principal.userId || null;
 	const person = userId
 		? db.select({ username: users.username }).from(users).where(eq(users.id, userId)).limit(1).get()

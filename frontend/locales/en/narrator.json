@@ -3459,6 +3459,7 @@
 	"followDefaultUnset": "Default model (not configured)",
 	"followSummaryUnset": "Summary model (not configured)",
 	"composerReadOnly": "Read-only: you can follow this session but not send it messages.",
+	"composerReadOnlyTeamProject": "Read-only: this team coordinator merges into the project, so sending it messages needs write access to the project.",
 	"teamBadge": "Team",
 	"teamBadgeOpen": "Open the team page of {{name}}",
 	"roundRailLabel": "Round timeline",

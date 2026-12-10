@@ -97,6 +97,7 @@ import {
 	type VerifiedPublicShare,
 } from "../services/public-narrator-share-service";
 import { reasoningTranslationScheduler } from "../services/reasoning-translation-runtime";
+import { canDriveTeamCoordinator } from "../services/teams/coordinator-drive-access";
 import { readDecisionTarget, recordTeamPersonDecision } from "../services/teams/team-decisions";
 import {
 	bufferRealtimeMessage,
@@ -1164,9 +1165,13 @@ async function authorizeNarratorId(
 		columns: NARRATOR_ACL_COLUMNS,
 	});
 	if (!row) return false;
-	return need === "write"
-		? await canWriteNarrator(row, principal)
-		: await canReadNarrator(row, principal);
+	if (need === "read") return await canReadNarrator(row, principal);
+	// Queued input and decisions make a team coordinator act on its project: project write too,
+	// as on the HTTP gate (`coordinator-drive-access.ts`).
+	return (
+		(await canWriteNarrator(row, principal)) &&
+		(await canDriveTeamCoordinator(narratorId, principal))
+	);
 }
 
 function canAddSubscriptions(ws: NarratorWS, narratorIds: string[]): boolean {

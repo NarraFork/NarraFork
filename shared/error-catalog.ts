@@ -89,6 +89,19 @@ export const ERROR_CATALOG = {
 		en: "Internal server error",
 	},
 
+	// --- teams -----------------------------------------------------------------
+	/**
+	 * A person drives a team coordinator (sends it a message, resumes, retries or edits a turn,
+	 * decides its pending requests) without write access to the team's project. The coordinator
+	 * merges into and moves the project's base, so a write grant on the coordinator held by a
+	 * read-only project member is not enough. 403: they can see the coordinator.
+	 */
+	TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED: {
+		status: 403,
+		code: "TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED",
+		en: "Messaging or running a team coordinator requires write access to its project",
+	},
+
 	// --- retired features ------------------------------------------------------
 	TUTORIAL_REMOVED: {
 		status: 410,

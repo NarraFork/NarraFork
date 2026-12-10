@@ -1,0 +1,290 @@
+/**
+ * Driving a team coordinator needs project write (`coordinator-drive-access.ts`).
+ *
+ * A person holding a write grant on the coordinator session but only read on the team's project
+ * must not make the coordinator act — it merges into and moves the project's base. Pinned here:
+ *
+ *  - such a reader is refused 403 `TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED` on the message route
+ *    and on the other routes that start, resume or steer a round, and on decisions;
+ *  - project writers, the project owner and admins pass the gate;
+ *  - an ordinary session in the same project and a team worker are not coordinators: the same
+ *    reader still drives them as before;
+ *  - the reader's own draft and unread mark are not refused;
+ *  - the UI summary tells the composer why it is read-only, and the WebSocket check agrees.
+ *
+ * Requests that pass the gate are sent with an empty body, so they stop at validation (400) or
+ * "not found" (404) and never start a model turn.
+ */
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Hono } from "hono";
+import { AppError } from "../../lib/errors";
+
+const previousHome = process.env.NARRAFORK_HOME;
+const testHome = mkdtempSync(join(tmpdir(), "narrafork-team-coordinator-write-"));
+process.env.NARRAFORK_HOME = testHome;
+process.env.NARRAFORK_ALLOW_MULTIPLE = "1";
+
+const { narratorRoutes } = await import("../narrators");
+const { db } = await import("../../db");
+const schema = await import("../../db/schema");
+const { generateId } = await import("../../lib/id");
+const { canDriveTeamCoordinator } = await import("../../services/teams/coordinator-drive-access");
+
+afterAll(() => {
+	if (previousHome === undefined) delete process.env.NARRAFORK_HOME;
+	else process.env.NARRAFORK_HOME = previousHome;
+	rmSync(testHome, { recursive: true, force: true });
+});
+
+const OWNER = "tcw-owner";
+const READER = "tcw-reader";
+const WRITER = "tcw-writer";
+const ADMIN = "tcw-admin";
+const CODE = "TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED";
+
+let projectId: string;
+let coordinatorId: string;
+let ordinaryId: string;
+let workerId: string;
+let toolCallId: string;
+
+function appAs(userId: string) {
+	const role = userId === ADMIN ? "admin" : "user";
+	const app = new Hono();
+	app.use("*", async (c, next) => {
+		c.set("user", { sub: userId, role, iat: 0, exp: Number.MAX_SAFE_INTEGER });
+		await next();
+	});
+	app.onError((error) =>
+		error instanceof AppError
+			? Response.json(
+					{ error: error.message, code: error.code, messageCode: error.messageCode },
+					{ status: error.statusCode },
+				)
+			: Response.json({ error: String(error) }, { status: 500 }),
+	);
+	app.route("/narrators", narratorRoutes);
+	return app;
+}
+
+async function call(
+	userId: string,
+	method: string,
+	path: string,
+	// biome-ignore lint/suspicious/noExplicitAny: response bodies are checked field by field
+): Promise<{ status: number; body: any }> {
+	const response = await appAs(userId).request(`http://localhost/narrators${path}`, {
+		method,
+		...(method === "GET"
+			? {}
+			: { headers: { "content-type": "application/json" }, body: JSON.stringify({}) }),
+	});
+	const text = await response.text();
+	let body: unknown = text;
+	try {
+		body = JSON.parse(text);
+	} catch {}
+	return { status: response.status, body };
+}
+
+beforeAll(async () => {
+	const now = new Date().toISOString();
+	for (const id of [OWNER, READER, WRITER, ADMIN])
+		await db.insert(schema.users).values({
+			id,
+			username: `${id}-name`,
+			passwordHash: "x",
+			role: id === ADMIN ? "admin" : "user",
+			createdAt: now,
+		});
+	projectId = generateId();
+	await db.insert(schema.projects).values({
+		id: projectId,
+		name: "coordinator project",
+		ownerUserId: OWNER,
+		visibility: "private",
+		createdAt: now,
+		updatedAt: now,
+	});
+	const session = (
+		id: string,
+		extra: Partial<typeof schema.narrators.$inferInsert> = {},
+	): typeof schema.narrators.$inferInsert => ({
+		id,
+		title: id,
+		ownerUserId: OWNER,
+		visibility: "project",
+		writeAudience: "owner",
+		contextProjectId: projectId,
+		createdAt: now,
+		updatedAt: now,
+		...extra,
+	});
+	coordinatorId = generateId();
+	ordinaryId = generateId();
+	workerId = generateId();
+	await db.insert(schema.narrators).values([
+		session(coordinatorId, { traits: ["team"] }),
+		session(ordinaryId),
+		session(workerId, {
+			type: "subagent",
+			aclRootNarratorId: coordinatorId,
+			parentNarratorId: coordinatorId,
+		}),
+	]);
+	await db.insert(schema.projectTeams).values({
+		narratorId: coordinatorId,
+		projectId,
+		baseBranch: "main",
+		createdBy: OWNER,
+		createdAt: now,
+		updatedAt: now,
+	});
+	const grant = (
+		scopeType: "project" | "narrator",
+		scopeId: string,
+		principalId: string,
+		capability: "read" | "write",
+	): typeof schema.aclGrants.$inferInsert => ({
+		id: generateId(),
+		scopeType,
+		scopeId,
+		principalType: "user",
+		principalId,
+		capability,
+		grantedBy: OWNER,
+		createdAt: now,
+	});
+	await db
+		.insert(schema.aclGrants)
+		.values([
+			grant("project", projectId, READER, "read"),
+			grant("project", projectId, WRITER, "write"),
+			grant("narrator", coordinatorId, READER, "write"),
+			grant("narrator", coordinatorId, WRITER, "write"),
+			grant("narrator", ordinaryId, READER, "write"),
+		]);
+	// A finished tool call of the coordinator: the decision routes resolve their owner from it.
+	const messageId = generateId();
+	await db.insert(schema.narratorMessages).values({
+		id: messageId,
+		narratorId: coordinatorId,
+		role: "assistant",
+		contentJson: [],
+		createdAt: now,
+	});
+	toolCallId = generateId();
+	await db.insert(schema.narratorToolCalls).values({
+		id: toolCallId,
+		narratorId: coordinatorId,
+		messageId,
+		toolUseId: "toolu_tcw",
+		toolName: "Bash",
+		status: "success",
+		createdAt: now,
+	});
+});
+
+describe("a read-only project member with a coordinator write grant", () => {
+	test("is refused a message with 403 and its own code", async () => {
+		const refused = await call(READER, "POST", `/${coordinatorId}/messages`);
+		expect(refused.status).toBe(403);
+		expect(refused.body.code).toBe(CODE);
+		expect(refused.body.messageCode).toBe(CODE);
+	});
+
+	test("is refused every other way of making the coordinator act", async () => {
+		for (const [method, path] of [
+			["POST", "retry"],
+			["POST", "continue"],
+			["POST", "inbox/resume"],
+			["POST", "edit-and-regenerate/m1"],
+			["POST", "tool-calls/toolu_tcw/allow-retry"],
+			["POST", "questions/q1/answer"],
+			["PATCH", "buffer/m1"],
+			["PATCH", "permission-mode"],
+			["PATCH", "title"],
+			["POST", "interrupt"],
+		] as const) {
+			const refused = await call(READER, method, `/${coordinatorId}/${path}`);
+			expect({ path, status: refused.status, code: refused.body.code }).toEqual({
+				path,
+				status: 403,
+				code: CODE,
+			});
+		}
+		const bare = await call(READER, "PATCH", `/${coordinatorId}`);
+		expect([bare.status, bare.body.code]).toEqual([403, CODE]);
+	});
+
+	test("is refused a decision on the coordinator's requests", async () => {
+		for (const decision of ["approve", "deny"]) {
+			const refused = await call(READER, "POST", `/permissions/${toolCallId}/${decision}`);
+			expect([refused.status, refused.body.code]).toEqual([403, CODE]);
+		}
+	});
+
+	test("still keeps their own draft and unread mark", async () => {
+		for (const [method, path] of [
+			["PUT", "draft"],
+			["PATCH", "mark-read"],
+		] as const) {
+			const response = await call(READER, method, `/${coordinatorId}/${path}`);
+			expect({ path, code: response.body?.code }).not.toEqual({ path, code: CODE });
+			expect(response.status).not.toBe(403);
+		}
+	});
+
+	test("can still read the coordinator", async () => {
+		expect((await call(READER, "GET", `/${coordinatorId}`)).status).toBe(200);
+	});
+
+	test("still drives an ordinary session and a team worker as before", async () => {
+		for (const id of [ordinaryId, workerId]) {
+			const passed = await call(READER, "POST", `/${id}/messages`);
+			expect(passed.status).toBe(400);
+			expect(passed.body.code).not.toBe(CODE);
+		}
+	});
+});
+
+describe("people who may write the project", () => {
+	test("a project writer, the owner and an admin pass the gate", async () => {
+		for (const user of [WRITER, OWNER, ADMIN]) {
+			const passed = await call(user, "POST", `/${coordinatorId}/messages`);
+			expect({ user, status: passed.status }).toEqual({ user, status: 400 });
+		}
+	});
+
+	test("a project writer reaches the decision itself (nothing pending: 404)", async () => {
+		const passed = await call(WRITER, "POST", `/permissions/${toolCallId}/approve`);
+		expect(passed.status).toBe(404);
+		expect(passed.body.code).not.toBe(CODE);
+	});
+});
+
+describe("what the UI and the WebSocket are told", () => {
+	test("the UI summary marks the coordinator read-only for the project reader only", async () => {
+		const summary = async (user: string, id: string) =>
+			(await call(user, "GET", `/${id}/ui-summary`)).body;
+		expect(await summary(READER, coordinatorId)).toMatchObject({
+			canWrite: true,
+			teamProjectReadOnly: true,
+		});
+		for (const user of [WRITER, OWNER, ADMIN])
+			expect((await summary(user, coordinatorId)).teamProjectReadOnly).toBe(false);
+		expect((await summary(READER, ordinaryId)).teamProjectReadOnly).toBe(false);
+	});
+
+	test("the WebSocket write check uses the same rule", async () => {
+		const principal = (userId: string) => ({ userId, isAdmin: userId === ADMIN });
+		expect(await canDriveTeamCoordinator(coordinatorId, principal(READER))).toBe(false);
+		for (const user of [WRITER, OWNER, ADMIN])
+			expect(await canDriveTeamCoordinator(coordinatorId, principal(user))).toBe(true);
+		for (const id of [ordinaryId, workerId])
+			expect(await canDriveTeamCoordinator(id, principal(READER))).toBe(true);
+	});
+});
