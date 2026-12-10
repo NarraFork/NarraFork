@@ -19,7 +19,7 @@
  */
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { mkdir, mkdtemp, realpath, rm, symlink } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
@@ -68,12 +68,21 @@ let outside: string;
  */
 function seed() {
 	sqlite.run(
-		`INSERT INTO projects (id, name, git_path, chapter_settings, created_at, updated_at)
-		VALUES ('p', 'p', ?, ?, ?, ?)`,
+		`INSERT INTO projects (id, name, git_path, root_key, chapter_settings, created_at, updated_at)
+		VALUES ('p', 'p', ?, ?, ?, ?, ?)`,
 		[
 			repo,
+			repo,
 			JSON.stringify({
-				teams: { exclusivePaths: ["drizzle/**", "server/db/schema.ts", "src/**"] },
+				teams: {
+					exclusivePaths: [
+						"drizzle/**",
+						"server/db/schema.ts",
+						"src/**",
+						"src/generated/**",
+						"lib/**/*.ts",
+					],
+				},
 			}),
 			NOW,
 			NOW,
@@ -249,6 +258,57 @@ describe("file tools", () => {
 		expect(await refusal("w1", "Write", { file_path: join(outside, "docs/a.md") })).toBeNull();
 	});
 
+	test("only the project that owns its root (root_key) locks paths there", async () => {
+		// A second project pointed at the same directory, which the project index did not give
+		// it: its exclusive paths lock nothing.
+		sqlite.run(
+			`INSERT INTO projects (id, name, git_path, chapter_settings, created_at, updated_at)
+			VALUES ('q', 'q', ?, ?, ?, ?)`,
+			[repo, JSON.stringify({ teams: { exclusivePaths: ["docs/**"] } }), NOW, NOW],
+		);
+		guard.invalidateExclusivePathProjects();
+		expect(await refusal("w1", "Write", { file_path: join(repo, "docs/a.md") })).toBeNull();
+		expect(await refusal("w1", "Write", { file_path: join(repo, "drizzle/1.sql") })).toContain(
+			"nobody holds its lock",
+		);
+		// The owner losing its root key stops locking too.
+		sqlite.run("UPDATE projects SET root_key = NULL WHERE id = 'p'");
+		guard.invalidateExclusivePathProjects();
+		expect(await refusal("w1", "Write", { file_path: join(repo, "drizzle/1.sql") })).toBeNull();
+	});
+
+	test("a whole-directory write that holds a worktree or the repository holds its locks", async () => {
+		const worktree = join(outside, "wt");
+		await mkdir(join(worktree, "drizzle"), { recursive: true });
+		sqlite.run(
+			`INSERT INTO narrator_worktree_resources (id, device_id, repository_key, worktree_path, state, create_request_id, scope_kind, scope_project_id)
+			VALUES ('wt-root', 'local', 'repo', ?, 'ready', 'wt-root', 'project', 'p')`,
+			[worktree],
+		);
+		const download = {
+			direction: "download",
+			device: "dev",
+			remotePath: "/r",
+			recursive: true,
+		};
+		// The worktree root itself, and a directory above it.
+		for (const localPath of [worktree, outside])
+			expect(await refusal("w1", "TransferFile", { ...download, localPath })).toContain(
+				"nobody holds its lock",
+			);
+		expect(await refusal("w1", "Bash", { command: `rm -rf ${outside}` })).not.toBeNull();
+		// A directory above the repository.
+		expect(await refusal("w1", "Bash", { command: `rm -rf ${join(repo, "..")}` })).not.toBeNull();
+		// A directory beside them holds none.
+		const beside = await mkdtemp(join(tmpdir(), "nf-path-lock-beside-"));
+		try {
+			expect(await refusal("w1", "TransferFile", { ...download, localPath: beside })).toBeNull();
+			expect(await refusal("w1", "Bash", { command: `rm -rf ${beside}/node_modules` })).toBeNull();
+		} finally {
+			await rm(beside, { recursive: true, force: true });
+		}
+	});
+
 	test("a TransferFile download writes its local path (a directory as a whole)", async () => {
 		const download = {
 			direction: "download",
@@ -379,6 +439,23 @@ describe("a holder's helper subagents write as the holder; a worker only as itse
 			[NOW, NOW],
 		);
 		expect(await refusal("lead-explore", "Write", write)).toContain('Send({ id: "lead"');
+	});
+
+	test("two ancestors holding overlapping globs: their helper writes under both", async () => {
+		child("lead-explore", "lead");
+		child("lead-explore-sub", "lead-explore");
+		await assign("lead", "src/**", "lead");
+		await assign("lead", "src/generated/**", "lead-explore");
+		const generated = { file_path: join(repo, "src/generated/api.ts") };
+		expect(await refusal("lead-explore-sub", "Write", generated)).toBeNull();
+		expect(await refusal("lead-explore", "Write", generated)).toBeNull();
+		// The coordinator holds src/** but not src/generated/**.
+		expect(await refusal("lead", "Write", generated)).toContain('Send({ id: "lead-explore"');
+		expect(locks.narratorsWritingAs("lead-explore-sub")).toEqual([
+			"lead-explore-sub",
+			"lead-explore",
+			"lead",
+		]);
 	});
 
 	test("only subagent links count, and the chain is bounded", async () => {
@@ -551,6 +628,27 @@ describe("shell commands (best-effort)", () => {
 				command,
 				text: null,
 			});
+	});
+});
+
+describe("copies and moves into a directory", () => {
+	test("a file lands under its own name; a directory, or an unknown name, as a whole", async () => {
+		await mkdir(join(repo, "lib"), { recursive: true });
+		await mkdir(join(repo, "docs/sub"), { recursive: true });
+		await writeFile(join(repo, "docs/README.md"), "r");
+		await writeFile(join(repo, "docs/a.ts"), "a");
+		// lib/**/*.ts: a README copied into lib is not under it; a .ts file is.
+		expect(await refusal("w1", "Bash", { command: "cp docs/README.md lib/" })).toBeNull();
+		expect(await refusal("w1", "Bash", { command: "mv docs/README.md lib/" })).toBeNull();
+		expect(await refusal("w1", "Bash", { command: "cp docs/a.ts lib/" })).toContain("lib/a.ts");
+		// A directory copied in counts as a whole; so do sources whose names a glob hides.
+		expect(await refusal("w1", "Bash", { command: "cp -r docs/sub lib/" })).toContain(
+			"lib/**/*.ts",
+		);
+		expect(await refusal("w1", "Bash", { command: "cp docs/*.md lib/" })).toContain("lib/**/*.ts");
+		// A file moved out of a locked directory still writes there.
+		await writeFile(join(repo, "lib/b.ts"), "b");
+		expect(await refusal("w1", "Bash", { command: "mv lib/b.ts docs/" })).toContain("lib/b.ts");
 	});
 });
 

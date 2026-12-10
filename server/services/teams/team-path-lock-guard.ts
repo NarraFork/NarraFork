@@ -39,7 +39,7 @@
 import { realpath } from "node:fs/promises";
 import { basename, isAbsolute, resolve as resolvePath } from "node:path";
 import { TEAM_WORK_ITEM_FINISHED_STATES } from "@shared/project-teams";
-import { and, eq, like, notInArray } from "drizzle-orm";
+import { and, eq, isNotNull, like, notInArray } from "drizzle-orm";
 import { activeDatabaseBackend, db } from "../../db";
 import { narratorWorktreeResources, projects, teamWorkItems } from "../../db/schema";
 import type { Locale } from "../../lib/i18n";
@@ -153,12 +153,18 @@ async function canonicalRoot(path: string): Promise<string> {
 	}
 }
 
+/**
+ * The projects with exclusive paths, each with the repository root it owns. Only a project the
+ * project index gave its root to counts (`root_key`, `assignProjectRootKey`: the first project on
+ * a directory claims it, the same rule as project membership): a project pointed at a directory
+ * another project owns never locks that directory's paths.
+ */
 async function readExclusiveProjects(): Promise<ExclusiveProject[]> {
 	// Only rows whose settings mention the key are parsed (the rest never hold exclusive paths).
 	const rows = db
 		.select({ id: projects.id, gitPath: projects.gitPath, settings: projects.chapterSettings })
 		.from(projects)
-		.where(like(projects.chapterSettings, "%exclusivePaths%"))
+		.where(and(like(projects.chapterSettings, "%exclusivePaths%"), isNotNull(projects.rootKey)))
 		.limit(PROJECTS_SCAN)
 		.all();
 	const list: ExclusiveProject[] = [];
@@ -334,7 +340,22 @@ export async function loadTeamPathLockGuard(input: {
 			for (const glob of globs) set.add(glob);
 			reachable.set(project.projectId, set);
 		}
-	if (reachable.size === 0 || !firstReach) return null;
+	// A whole-directory write no tail reaches may still hold a root: the repository (known here)
+	// or a worktree (read below, for these writes only), with every exclusive path under it.
+	let probing = false;
+	for (const target of keys) {
+		if (!target.subtree) continue;
+		const within = list.filter((project) => relativeTo(target.key, project.root) !== null);
+		for (const project of within) {
+			const set = reachable.get(project.projectId) ?? new Set<string>();
+			for (const glob of project.globs) set.add(glob);
+			reachable.set(project.projectId, set);
+		}
+		if (within.length > 0) firstReach ??= { shown: target.path, glob: within[0]?.globs[0] ?? null };
+		probing = true;
+		firstReach ??= { shown: target.path, glob: null };
+	}
+	if (!firstReach) return null;
 	const reach = firstReach;
 	try {
 		// Stage 3: roots. Every project's repository (cached), and the worktrees of the projects a
@@ -343,7 +364,10 @@ export async function loadTeamPathLockGuard(input: {
 			root: project.root,
 			projectId: project.projectId,
 		}));
-		for (const projectId of reachable.keys())
+		const worktreeProjects = probing
+			? list.map((project) => project.projectId)
+			: [...reachable.keys()];
+		for (const projectId of worktreeProjects)
 			for (const path of worktreeRootsOf(projectId))
 				roots.push({ root: await canonicalWorktreeRoot(path), projectId });
 		const hits: GuardHit[] = [];
@@ -354,14 +378,33 @@ export async function loadTeamPathLockGuard(input: {
 				if (relative === null) continue;
 				if (!best || candidate.root.length > best.root.length) best = { ...candidate, relative };
 			}
-			if (!best || !reachable.has(best.projectId)) continue;
 			const original = target.path.replace(separators, "/");
-			hits.push({
-				relative: best.relative,
-				shown: original.slice(original.length - best.relative.length) || ".",
-				subtree: target.subtree,
-				projectId: best.projectId,
-			});
+			const bestHit = best !== null && reachable.has(best.projectId);
+			if (best && bestHit)
+				hits.push({
+					relative: best.relative,
+					shown: original.slice(original.length - best.relative.length) || ".",
+					subtree: target.subtree,
+					projectId: best.projectId,
+				});
+			if (!target.subtree) continue;
+			// The directory holds a whole repository or worktree: everything under it, once per
+			// project.
+			const held = new Set<string>();
+			for (const candidate of roots)
+				if (
+					!(bestHit && candidate.root === best?.root) &&
+					!held.has(candidate.projectId) &&
+					relativeTo(target.key, candidate.root) !== null
+				) {
+					held.add(candidate.projectId);
+					hits.push({
+						relative: "",
+						shown: original,
+						subtree: true,
+						projectId: candidate.projectId,
+					});
+				}
 		}
 		// Only the globs a target touches matter: a write elsewhere reads no lock at all.
 		const touched = new Map<string, Set<string>>();
@@ -377,12 +420,11 @@ export async function loadTeamPathLockGuard(input: {
 		if (touched.size === 0) return null;
 		const rows = touchedLockRows(touched);
 		// A holder's helper subagents write as the holder: the writer's chain (ending at the first
-		// team member), only when another narrator holds a touched glob, up to the first holder met.
-		const others = new Set(
-			rows.map((row) => row.holderNarratorId).filter((id) => id !== input.narratorId),
-		);
-		const writesAs =
-			others.size > 0 ? narratorsWritingAs(input.narratorId, others) : [input.narratorId];
+		// team member), read only when another narrator holds a touched glob. It goes past a holder
+		// met on the way: two ancestors may hold overlapping globs.
+		const writesAs = rows.some((row) => row.holderNarratorId !== input.narratorId)
+			? narratorsWritingAs(input.narratorId)
+			: [input.narratorId];
 		const writerTeam = teamIdOfNarrator(input.narratorId);
 		const holders = new Map<string, GuardHolder>();
 		const holderOf = async (row: PathLockRow): Promise<GuardHolder> => {
@@ -529,10 +571,18 @@ export interface ShellWriteTarget {
 	path: string;
 	subtree: boolean;
 	/**
-	 * `mv`/`cp`/`install`/`ln` destination: when it is a directory, the files land inside it, as
-	 * these source names (the caller checks the directory).
+	 * A whole directory only when it is one (or cannot be told): an `mv` source. The caller
+	 * checks, before the decision.
 	 */
-	into?: string[];
+	subtreeIfDirectory?: boolean;
+	/**
+	 * `mv`/`cp`/`install`/`ln` destination: when it is a directory, the sources land inside it
+	 * under their names, each a whole directory only when its source is one (the caller checks).
+	 * `intoAll` is false when a source's name cannot be told (a glob or a variable): the whole
+	 * destination directory then counts.
+	 */
+	into?: Array<{ name: string; source: string }>;
+	intoAll?: boolean;
 }
 
 /** Commands run through these first words are looked at as the command they run. */
@@ -686,13 +736,18 @@ export function shellWriteTargets(
 	script?: string,
 ): ShellWriteTarget[] {
 	const targets: ShellWriteTarget[] = [];
-	const add = (token: string, subtree: boolean, into?: string[]) => {
+	const add = (
+		token: string,
+		subtree: boolean,
+		extra: Pick<ShellWriteTarget, "into" | "intoAll" | "subtreeIfDirectory"> = {},
+	) => {
 		const operand = operandPath(token, cwd, home);
 		if (!operand) return;
 		targets.push({
 			path: operand.path,
 			subtree: subtree || operand.glob,
-			...(into ? { into } : {}),
+			...(extra.subtreeIfDirectory && !operand.glob ? { subtreeIfDirectory: true } : {}),
+			...(extra.into ? { into: extra.into, intoAll: extra.intoAll ?? true } : {}),
 		});
 	};
 	// Redirections: read from the whole script with its quoting when it is given.
@@ -755,12 +810,20 @@ export function shellWriteTargets(
 			case "ln": {
 				if (operands.length === 0) break;
 				const destination = targetDirectory ?? (operands.length > 1 ? operands.pop() : undefined);
-				if (name === "mv") for (const source of operands) add(source, true);
+				if (name === "mv")
+					for (const source of operands) add(source, false, { subtreeIfDirectory: true });
 				if (!destination) break;
-				const names = operands
-					.map((source) => basename(unquote(source).replace(/\/+$/, "")))
-					.filter((source) => source && !GLOB_CHARS.test(source));
-				add(destination, name === "mv" || recursive, names);
+				const into: Array<{ name: string; source: string }> = [];
+				for (const source of operands) {
+					const operand = operandPath(source, cwd, home);
+					const sourceName = basename(unquote(source).replace(/\/+$/, ""));
+					if (operand && !operand.glob && sourceName)
+						into.push({ name: sourceName, source: operand.path });
+				}
+				add(destination, name === "mv" || recursive, {
+					into,
+					intoAll: into.length === operands.length,
+				});
 				break;
 			}
 			case "touch":

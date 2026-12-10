@@ -1532,6 +1532,19 @@ export function isTeamWorktreeScopedCall(
 	return targets.length > 0 && targets.every(ordinaryFile);
 }
 
+/**
+ * Q4: whether a shell operand is a directory (`unknown` when it cannot be stat'ed). Runs while
+ * the call's locks are read, before the decision, and only once some project lists exclusive
+ * paths (`loadTeamPathLocksForCall`).
+ */
+function isDirectoryOrUnknown(path: string, unknown: boolean): boolean {
+	try {
+		return statSync(path).isDirectory();
+	} catch {
+		return unknown;
+	}
+}
+
 /** File tools whose `file_path` (or screenshot file) an exclusive path lock guards. */
 const PATH_LOCK_FILE_TOOLS = new Set(["Write", "Edit", "NotebookEdit", "StructSed"]);
 
@@ -1584,18 +1597,23 @@ export function pathLockWriteTargets(
 			0,
 			64,
 		)) {
-			let directory = false;
-			if (target.into && target.into.length > 0) {
-				try {
-					directory = statSync(target.path).isDirectory();
-				} catch {
-					directory = false;
-				}
+			if (target.into && isDirectoryOrUnknown(target.path, false)) {
+				// Into an existing directory: each source under its name, a whole directory only
+				// when the source is one; the whole destination when a source's name is unknown.
+				for (const entry of target.into)
+					targets.push({
+						path: hostIdentity(resolve(target.path, entry.name)),
+						subtree: isDirectoryOrUnknown(entry.source, true),
+					});
+				if (!target.intoAll) targets.push({ path: hostIdentity(target.path), subtree: true });
+				continue;
 			}
-			if (directory && target.into)
-				for (const name of target.into)
-					targets.push({ path: hostIdentity(resolve(target.path, name)), subtree: true });
-			else targets.push({ path: hostIdentity(target.path), subtree: target.subtree });
+			targets.push({
+				path: hostIdentity(target.path),
+				subtree:
+					target.subtree ||
+					(target.subtreeIfDirectory === true && isDirectoryOrUnknown(target.path, true)),
+			});
 		}
 		return targets;
 	}

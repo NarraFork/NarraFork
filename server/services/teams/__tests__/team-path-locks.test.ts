@@ -472,6 +472,16 @@ describe("after the fact: a branch changed a locked path", () => {
 		const toHolder = notices.find((notice) => notice.narratorId === WB)?.text ?? "";
 		expect(toHolder).toContain(`an agent of team "Lead A"`);
 		expect(toHolder).not.toContain("work item");
+		// The item's team records that another team holds it, never that team's holder.
+		const recorded = db
+			.select({ detail: teamWorkEvents.detailJson })
+			.from(teamWorkEvents)
+			.where(eq(teamWorkEvents.workItemId, violator))
+			.all()
+			.map((row) => row.detail as Record<string, unknown>);
+		expect(recorded).toHaveLength(1);
+		expect(recorded[0]).toMatchObject({ holder: null, heldBy: "another_team" });
+		expect(JSON.stringify(recorded)).not.toContain(WB);
 		expect(notices.map((notice) => notice.narratorId).sort()).toEqual([W1, WB].sort());
 	});
 });

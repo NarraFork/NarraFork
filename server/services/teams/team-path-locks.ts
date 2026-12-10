@@ -152,18 +152,16 @@ export function isTeamWorker(
  * narrator that started it, up the `parent` chain (a holder's helpers write as the holder). A
  * team member ({@link isTeamWorker}) ends the chain: a worker is judged as itself only, so a
  * coordinator holding a lock never lets its workers write, while a worker holding one lets its
- * own helpers. At most {@link HOLDER_CHAIN_DEPTH} levels (two indexed reads each); stops at the
- * first of `stopAt` met.
+ * own helpers. It goes past a holder met on the way (two ancestors may hold overlapping globs).
+ * At most {@link HOLDER_CHAIN_DEPTH} levels, two indexed reads each.
  */
 export function narratorsWritingAs(
 	narratorId: string,
-	stopAt?: ReadonlySet<string>,
 	executor: Pick<typeof db, "select"> = db,
 ): string[] {
 	const chain = [narratorId];
 	let current = narratorId;
 	for (let depth = 0; depth < HOLDER_CHAIN_DEPTH; depth++) {
-		if (stopAt?.has(current)) break;
 		const row = executor
 			.select({ type: narrators.type, parent: narrators.parentNarratorId })
 			.from(narrators)
@@ -872,9 +870,17 @@ export async function checkPathLockViolations(
 				workItemId: item.id,
 				kind: "lock.violation",
 				actor: { kind: "system", id: null },
+				// Another team's holder is never named in this team's records (its activity is
+				// read by people who may not read that team): only that another team holds it.
 				detail: {
 					pattern: violation.pattern,
-					holder: violation.lock?.holderNarratorId ?? null,
+					holder:
+						violation.lock && violation.lock.teamId === item.teamId
+							? violation.lock.holderNarratorId
+							: null,
+					...(violation.lock && violation.lock.teamId !== item.teamId
+						? { heldBy: "another_team" }
+						: {}),
 					worker,
 					paths: violation.hits,
 					key: violation.key,

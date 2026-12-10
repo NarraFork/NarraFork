@@ -71,9 +71,9 @@ verified_at: a601fa5b937f05aec4bf35b07cad15a0be5f3b22
 写时拦截（`teams/team-path-lock-guard.ts`，接在 `narrator-permission.ts`）：
 - 判定时：`resolvePermissionDecision` 在 review boundary 拒绝之后立即调 `resolveTeamPathLockDeny`；执行前复核 `recheckFinalToolExecutionPermission` 再读一次。拒绝不看权限模式，bypassPermissions 也拒。
 - 锁状态异步预取（`loadTeamPathLockGuard`），判定本身同步、在内存里按独占路径数遍历；预取分段，早停：
-  1. 有独占路径的项目清单与仓库根（缓存 10 s，项目设置保存时失效；刷新失败时用上一次读到的清单）。没有任何项目有独占路径时连写目标都不解析（`exclusivePathsMayApply`）。
-  2. 纯内存：写目标的各级尾段（它相对任一根的路径必是其尾段）能否碰到某项目的 glob。碰不到就返回，不读 worktree 列表也不读锁。
-  3. 只对可能碰到的项目读 worktree 根（realpath 缓存）、取最长根、读被碰到的 glob 的锁行；有别人持有时再沿写入者 `parent` 链向上读（`narratorsWritingAs`：subagent 才继续，遇到团队成员——挂在工作项上的 worker，`isTeamWorker`，按 worker 索引读——就停，最多 `HOLDER_CHAIN_DEPTH`=8 层、每层两次索引读，遇到持有者即停）。
+  1. 有独占路径的项目清单与仓库根（缓存 10 s，项目设置保存与改根后失效；刷新失败时用上一次读到的清单）。只认项目索引分给它的根（`projects.root_key` 非空，`assignProjectRootKey`，与项目归属同一规则）：指向别人已认领目录的项目不锁那里的路径。没有任何项目有独占路径时连写目标都不解析（`exclusivePathsMayApply`）。
+  2. 纯内存：写目标的各级尾段（它相对任一根的路径必是其尾段）能否碰到某项目的 glob。碰不到就返回，不读 worktree 列表也不读锁。例外：整目录写（`rm -r`、`mv`、递归下载等 subtree 目标）可能包住某个根（仓库或 worktree 本身或其祖先），这类写总会读所有独占路径项目的 worktree 根；包住某根即碰到该项目全部独占路径。
+  3. 只对可能碰到的项目读 worktree 根（realpath 缓存）、取最长根、读被碰到的 glob 的锁行；有别人持有时再沿写入者 `parent` 链向上读（`narratorsWritingAs`：subagent 才继续，遇到团队成员——挂在工作项上的 worker，`isTeamWorker`，按 worker 索引读——就停，遇到持有者不停（两个祖先可能持有重叠的锁，如协调者持 `src/**`、辅助子代理持 `src/generated/**`），最多 `HOLDER_CHAIN_DEPTH`=8 层、每层两次索引读）。
 - 持有者派出的辅助子代理（explore/general 等，不是工作项 worker）视同持有者；worker 永远只按自己的身份判断：协调者持锁时 worker 被拒（带 Send 提示），worker 持锁时它自己的辅助子代理可写。事后违规检查只看工人本身是否持有。
 - 目标（`pathLockWriteTargets`）：Write、Edit、NotebookEdit、StructSed、Browser 截图的 `file_path`；TransferFile 下载的 `localPath`（递归时整个目录）；Bash 见下。远程设备与规格上下文的路径不算。
 - 路径根是项目仓库加它的 worktree（`narrator_worktree_resources` 的本地项目范围记录与团队未完成项的 worktree），取最长的根，按仓库相对路径（不区分大小写的平台上转小写）用 `pathTouchesGlob` 匹配。
@@ -88,8 +88,8 @@ verified_at: a601fa5b937f05aec4bf35b07cad15a0be5f3b22
 - 人的文件操作与回退不经过它（`file-write-queue.ts`、`revert-transaction-service.ts` 不引用）。
 
 Bash：
-- 尽力拦截明显的写目标（`shellWriteTargets`）：重定向（bash/posix 下按整段脚本的引号规则读，`scriptRedirectTargets`：引号里的 `>`、here-doc 正文、`>&2`、`>(…)` 不算；管道、子 shell、`{ … }` 组的重定向算）、`rm`/`rmdir`/`unlink`、`mv`、`cp`/`install`/`ln` 目的地、`touch`、`mkdir`、`truncate`、`tee`、`chmod`/`chown`/`chgrp`、`dd of=`、`sed -i`/`perl -i`；glob 操作数按其固定目录整体算；含 `$` 或反引号的操作数跳过。
-- 事后：后台刷新到某项的改动路径且结果为 updated 时，`checkPathLockViolations` 找出该项改到了、但其工人本身不持有的锁路径，只看相对上次存储集合新出现的路径（工人持锁时改的路径在锁转交后不再算违规），记 `lock.violation`（按 glob+持有者+路径去重），以 `schedule:"none"` 注入告诉违规工人与持有者；不通知协调者，不阻止合并。
+- 尽力拦截明显的写目标（`shellWriteTargets`）：重定向（bash/posix 下按整段脚本的引号规则读，`scriptRedirectTargets`：引号里的 `>`、here-doc 正文、`>&2`、`>(…)` 不算；管道、子 shell、`{ … }` 组的重定向算）、`rm`/`rmdir`/`unlink`、`mv`、`cp`/`install`/`ln` 目的地、`touch`、`mkdir`、`truncate`、`tee`、`chmod`/`chown`/`chgrp`、`dd of=`、`sed -i`/`perl -i`；glob 操作数按其固定目录整体算；含 `$` 或反引号的操作数跳过。拷贝/移动进已存在的目录：每个源按 `目录/源名` 算，源是文件时只算该文件，是目录（或 stat 不到）时整体算；有源名看不出（glob、变量）时整个目的目录算；`mv` 的源同样按是否目录决定（预取阶段 `statSync`，只在有项目配置独占路径时）。
+- 事后：后台刷新到某项的改动路径且结果为 updated 时，`checkPathLockViolations` 找出该项改到了、但其工人本身不持有的锁路径，只看相对上次存储集合新出现的路径（工人持锁时改的路径在锁转交后不再算违规），记 `lock.violation`（按 glob+持有者+路径去重；持有者在别的团队时只记 `holder: null, heldBy: "another_team"`，本团队的活动记录不出现别队的叙述者 id），以 `schedule:"none"` 注入告诉违规工人与持有者；不通知协调者，不阻止合并。
 
 ## 从哪读起
 - `server/services/teams/team-path-locks.ts`：assign/release/status、自动与强制释放、事后违规提醒。
@@ -99,7 +99,7 @@ Bash：
 - `server/services/teams/team-overlap.ts`：刷新循环、重叠比较，以及触发违规检查与 sweep 兜底释放。
 
 ## 改它时
-- 改独占路径数量/长度上限或 glob 规则：同步 `shared/project-teams.ts`、项目设置校验器和前端 `ProjectSettingsForms.tsx`；`team-overlap.test.ts` 与 `project-forms.test.tsx` 会拦。
+- 改独占路径数量/长度上限或 glob 规则：同步 `shared/project-teams.ts`、项目设置校验器和前端 `ProjectSettingsForms.tsx`；`team-overlap.test.ts` 与 `project-forms.test.tsx` 会拦。项目 PATCH 发回与已存值完全相同的清单（Work Start 选择器整体重发 `teams`）时不按新上限校验、原样保留（`routes/projects.ts` 的 `dropUnchangedExclusivePaths`）；清单有变化才受上限与去重约束。
 - 加一个会写文件的工具：在 `pathLockWriteTargets` 里给出它的写目标，否则锁拦不住它；`team-path-lock-permission.test.ts` 是守卫。
 - 改 `team_path_locks` 表：走生成器，同步 `team-tables-contract.test.ts`；数据导出不含此表，`clearData` 会删它（`data-portability.ts`）。
 - 刷新必须保持分批与跳过卡住项，不能在主线程做长同步 git 工作；拦截的判定必须保持同步、在内存里。
