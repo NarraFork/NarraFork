@@ -190,19 +190,22 @@ export async function firstParentLanding(
 	return first;
 }
 
-/** Whether any merge commit is reachable from `tip` and not from `since`. */
-export async function hasMergesSince(
+/**
+ * Whether `tip` took in commits from outside its own first-parent line since `since`: some commit
+ * reachable from `tip` and not from `since` is off that line, so a merge brought it in. A merge
+ * of `since` itself (or of anything it holds) takes in nothing. Two constant-size counts.
+ */
+export async function takesInSince(
 	run: GitQueryRunner,
 	tip: string,
 	since: string,
 ): Promise<boolean> {
-	assertSha(tip);
-	assertSha(since);
-	const result = await run(["rev-list", "--merges", "-n", "1", tip, "--not", since], {
+	const all = await countCommitsNotIn(run, tip, [since]);
+	const result = await run(["rev-list", "--count", "--first-parent", tip, "--not", since], {
 		maxOutputBytes: SMALL_OUTPUT_BYTES,
 	});
 	if (result.exitCode !== 0 || result.truncated) throw failure("git rev-list", result);
-	return result.stdout.trim().length > 0;
+	return parseCount(result.stdout.trim()) !== all;
 }
 
 /**

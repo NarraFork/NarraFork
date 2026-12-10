@@ -14,8 +14,8 @@ import {
 	countCommitsOnlyReachableFrom,
 	firstParentLanding,
 	type GitQueryRunner,
-	hasMergesSince,
 	isAncestor,
+	takesInSince,
 	uncommittedChanges,
 } from "../git-ref-queries";
 import { gitService } from "../git-service";
@@ -131,13 +131,13 @@ describe("ref queries", () => {
 		expect(await countCommitsOnlyReachableFrom(run, loose)).toBe(0);
 	});
 
-	test("the commit that brought a tip into a first-parent line; merges since a commit", async () => {
+	test("the commit that brought a tip into a first-parent line; what a tip took in since a commit", async () => {
 		const { dir, seed, feature, main } = await createRepo();
 		const run = (args: string[]) =>
 			safeSpawn({ cmd: ["git", ...args], cwd: dir, timeout: 15_000, maxOutputBytes: 4096 }).then(
 				(result) => ({ ...result, truncated: false }),
 			);
-		expect(await hasMergesSince(run, feature, seed)).toBe(false);
+		expect(await takesInSince(run, feature, seed)).toBe(false);
 		await git(["merge", "-q", "--no-ff", "-m", "land feature", "feature"], dir);
 		const landed = await git(["rev-parse", "HEAD"], dir);
 		const after = await commit(dir, "after.txt", "x\n", "after");
@@ -151,8 +151,13 @@ describe("ref queries", () => {
 		await git(["checkout", "-q", "feature"], dir);
 		const next = await commit(dir, "f.txt", "4\n", "f4");
 		expect(await firstParentLanding(run, feature, next)).toBe(next);
-		expect(await hasMergesSince(run, after, seed)).toBe(true);
-		expect(await hasMergesSince(run, after, landed)).toBe(false);
+		expect(await takesInSince(run, after, seed)).toBe(true);
+		expect(await takesInSince(run, after, landed)).toBe(false);
+		// Merging in a commit takes in nothing counted from that commit, everything from before it.
+		await git(["merge", "-q", "--no-ff", "-m", "take main in", main], dir);
+		const synced = await git(["rev-parse", "HEAD"], dir);
+		expect(await takesInSince(run, synced, main)).toBe(false);
+		expect(await takesInSince(run, synced, seed)).toBe(true);
 		await expect(firstParentLanding(run, "main", after)).rejects.toBeInstanceOf(ValidationError);
 	});
 

@@ -1410,43 +1410,45 @@ function projectRepository(projectId: string): string | null {
 
 const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
-/**
- * The head of the item's newest `work.ready` when that snapshot has its compare point (`head` and
- * `mergeBase`, full SHAs), else null: the drawer reads a merged item from it when it is still the
- * head that landed.
- */
-function readySnapshotHead(itemId: string): string | null {
-	const detail = db
-		.select({ detail: teamWorkEvents.detailJson })
-		.from(teamWorkEvents)
-		.where(and(eq(teamWorkEvents.workItemId, itemId), eq(teamWorkEvents.kind, "work.ready")))
-		.orderBy(desc(teamWorkEvents.createdAt), desc(teamWorkEvents.id))
-		.limit(1)
-		.get()?.detail;
-	const head = detail?.head;
-	const fork = detail?.mergeBase;
-	return typeof head === "string" &&
-		FULL_SHA.test(head) &&
-		typeof fork === "string" &&
-		FULL_SHA.test(fork)
-		? head
-		: null;
+/** The newest `work.<kind>` detail of an item (one indexed read), or null. */
+function newestDetail(itemId: string, kind: "work.ready" | "work.sync") {
+	return (
+		db
+			.select({ detail: teamWorkEvents.detailJson })
+			.from(teamWorkEvents)
+			.where(and(eq(teamWorkEvents.workItemId, itemId), eq(teamWorkEvents.kind, kind)))
+			.orderBy(desc(teamWorkEvents.createdAt), desc(teamWorkEvents.id))
+			.limit(1)
+			.get()?.detail ?? null
+	);
 }
 
+const fullSha = (value: unknown): string | null =>
+	typeof value === "string" && FULL_SHA.test(value) ? value : null;
+
+/** Where a compare point candidate comes from; `start` and `sync` are lower bounds only. */
+type CompareSource = "landing" | "ready" | "start" | "sync";
+
 /**
- * The compare point of a branch an agent reported merged when no `work.ready` snapshot has its
- * tip (R: the drawer's files and diffs of the finished item), or null. Never the base as it is
- * now (it holds the branch), and never a guess that would count base changes the branch took in
- * with plain git (no `work.sync` recorded) as the item's:
- * - a squash or rebase (`commit` does not contain the tip): where the tip meets that commit, whose
- *   history holds the base it landed on;
- * - the tip landed by a merge: the commit on the base's first-parent line that brought it in
- *   (`firstParentLanding`, in `commit`'s line, or the base's when `commit` is the tip); its first
- *   parent is the base just before, and where the tip meets that is the compare point;
- * - a fast-forward (the tip is on that first-parent line): the base before it is not known. A
- *   branch with no merge commit since it was created (`start`) holds only its own commits after
- *   `start`, which is then the compare point; otherwise null, and the drawer keeps an older ready
- *   snapshot or shows no files rather than someone else's.
+ * The compare point of a branch an agent reported merged (R: the drawer's files and diffs of the
+ * finished item), or null: the newest of what is known to have been in the base, among at most
+ * four candidates, every one an ancestor of the tip (git outside any transaction, bounded reads):
+ * - `landing`, read from how it landed: a squash or rebase (`commit` does not contain the tip),
+ *   where the tip meets that commit; a merge, where the tip meets the base just before it (the
+ *   first parent of the commit that brought the tip into `commit`'s first-parent line, or the
+ *   base's when `commit` is the tip: `firstParentLanding`); a fast-forward gives none;
+ * - `ready`: the newest `work.ready` snapshot's merge base, only when its head is the tip;
+ * - `start`: the commit the branch was created at (`itemStartHead`);
+ * - `sync`: the base the newest `work.sync` named.
+ *
+ * Candidates that are not ancestors of the tip (or are the tip) are dropped. The one every other
+ * candidate is an ancestor of wins; when they do not line up, the ready snapshot, else the
+ * landing point. `start` and `sync` only bound the result from below: a branch can take the base
+ * in with plain git, recorded nowhere, so when one of them wins alone it counts only if the tip
+ * took nothing in since it (`takesInSince`), else null. Null, and the drawer falls back to the
+ * ready snapshot or shows no files, rather than someone else's changes. A fast-forward onto a
+ * newer base before the branch's first commit, with no ready snapshot of the tip, merges nothing
+ * and leaves no trace: the start then still wins (the known limit).
  */
 async function landedMergeBase(
 	git: TeamGit,
@@ -1456,17 +1458,51 @@ async function landedMergeBase(
 	baseSha: string,
 	start: string | null,
 ): Promise<string | null> {
-	const full = (sha: string | null) => (sha && FULL_SHA.test(sha) ? sha : null);
 	try {
+		const candidates = new Map<string, Set<CompareSource>>();
+		const add = (sha: string | null, source: CompareSource) => {
+			if (!sha || sha === tip) return;
+			const sources = candidates.get(sha) ?? new Set<CompareSource>();
+			sources.add(source);
+			candidates.set(sha, sources);
+		};
+		let landing: string | null = null;
 		if (commit !== tip && !(await git.isAncestor(tip, commit)))
-			return full(await git.mergeBase(tip, commit));
-		const landing = await git.firstParentLanding(tip, commit === tip ? baseSha : commit);
-		const before = landing ? await git.resolveCommit(`${landing}^1`) : null;
-		if (before && before !== tip) {
-			const fork = full(await git.mergeBase(tip, before));
-			return fork && fork !== tip ? fork : null;
+			landing = fullSha(await git.mergeBase(tip, commit));
+		else {
+			const merge = await git.firstParentLanding(tip, commit === tip ? baseSha : commit);
+			const before = merge ? await git.resolveCommit(`${merge}^1`) : null;
+			if (before && before !== tip) landing = fullSha(await git.mergeBase(tip, before));
 		}
-		if (start && FULL_SHA.test(start) && !(await git.hasMergesSince(tip, start))) return start;
+		add(landing, "landing");
+		const ready = newestDetail(itemId, "work.ready");
+		if (fullSha(ready?.head) === tip) add(fullSha(ready?.mergeBase), "ready");
+		add(fullSha(start), "start");
+		add(fullSha(newestDetail(itemId, "work.sync")?.baseSha), "sync");
+		const inside: string[] = [];
+		for (const sha of candidates.keys()) if (await git.isAncestor(sha, tip)) inside.push(sha);
+		if (inside.length === 0) return null;
+		let newest: string | null = null;
+		for (const sha of inside) {
+			let holdsAll = true;
+			for (const other of inside)
+				if (other !== sha && !(await git.isAncestor(other, sha))) {
+					holdsAll = false;
+					break;
+				}
+			if (holdsAll) {
+				newest = sha;
+				break;
+			}
+		}
+		if (!newest) {
+			const by = (source: CompareSource) =>
+				inside.find((sha) => candidates.get(sha)?.has(source)) ?? null;
+			return by("ready") ?? by("landing");
+		}
+		const sources = candidates.get(newest);
+		if (sources?.has("landing") || sources?.has("ready")) return newest;
+		return (await git.takesInSince(tip, newest)) ? null : newest;
 	} catch (error) {
 		logger.debug("Team merged item's compare point could not be read", {
 			workItemId: itemId,
@@ -1488,10 +1524,11 @@ async function landedMergeBase(
  * (`work.created`'s `head`) is refused the same way, so an item with no commit of its own, or a
  * wrong item id, is never recorded. This shows the commit is in the base, not that it holds
  * exactly this item's work: a record, like the agent's report it is. When the item was recorded
- * merged meanwhile (the ancestry check, a pull request read), the report answers with it. When
- * no ready snapshot has the tip that landed, the event also keeps, best effort, where the
- * branch's change starts (`mergeBase`, {@link landedMergeBase}), so the finished item's drawer
- * still lists its own files and diffs.
+ * merged meanwhile (the ancestry check, a pull request read), the report answers with it. The
+ * event also keeps, best effort, where the branch's change starts: the newest compare point known
+ * from how it landed, its ready snapshot, its start and its last sync (`mergeBase`,
+ * {@link landedMergeBase}), so the finished item's drawer lists its own files and diffs, never
+ * the base's.
  */
 export async function reportMerged(input: {
 	coordinatorId: string;
@@ -1553,12 +1590,9 @@ export async function reportMerged(input: {
 			"TEAM_WORK_ITEM_NOT_IN_BASE",
 		);
 	// R: where the drawer reads what the branch changed once it is merged (its head is then inside
-	// the base, which is no longer a compare point). A ready snapshot of this very tip already has
-	// it, exactly; otherwise best effort, read before the write.
-	const mergeBase =
-		tip && readySnapshotHead(item.id) !== tip
-			? await landedMergeBase(git, item.id, tip, commit, found.sha, start)
-			: null;
+	// the base, which is no longer a compare point). Best effort, read before the write; none, and
+	// the drawer falls back to the ready snapshot.
+	const mergeBase = tip ? await landedMergeBase(git, item.id, tip, commit, found.sha, start) : null;
 	// A merge may have taken the item during the reads above.
 	assertNotMerging(item.id);
 	const merged = markMerged({
