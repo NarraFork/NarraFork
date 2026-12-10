@@ -45,7 +45,9 @@ import {
 import { safeSpawn } from "../../lib/spawn";
 import {
 	countCommitsNotIn,
+	firstParentLanding,
 	type GitQueryRunner,
+	hasMergesSince,
 	isAncestor,
 	mergeBase,
 	resolveCommit,
@@ -410,6 +412,13 @@ export interface TeamGit {
 	/** The best common ancestor of two full commit SHAs, or null when they share no history. */
 	mergeBase(a: string, b: string): Promise<string | null>;
 	/**
+	 * The oldest commit on `end`'s first-parent line that has `tip` as an ancestor (the commit that
+	 * brought `tip` into that line), or null when `end` is `tip`. Full commit SHAs.
+	 */
+	firstParentLanding(tip: string, end: string): Promise<string | null>;
+	/** Whether a merge commit is reachable from `tip` and not from `since` (full commit SHAs). */
+	hasMergesSince(tip: string, since: string): Promise<boolean>;
+	/**
 	 * Lines added and removed per file between two full commit SHAs (`diff --numstat
 	 * --no-renames`), in git's order. The listing is capped: past it `truncated` is set and the
 	 * counts cover the files read. Throws when git fails.
@@ -732,6 +741,8 @@ export function teamGit(cwd: string): TeamGit {
 		treeBlobs: (commit, dir) => treeBlobsOf(run, commit, dir),
 		readBlob: async (oid, size) => readBlobOf(cwd, await config(), oid, size),
 		mergeBase: (a, b) => mergeBase(run, a, b),
+		firstParentLanding: (tip, end) => firstParentLanding(run, tip, end),
+		hasMergesSince: (tip, since) => hasMergesSince(run, tip, since),
 		numstat: (from, to) => numstatOf(run, from, to),
 		fileDiff: async (from, to, path, maxBytes) =>
 			fileDiffOf(cwd, await config(), from, to, path, maxBytes),

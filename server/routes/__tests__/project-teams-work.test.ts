@@ -346,6 +346,66 @@ describe("work-stats", () => {
 			expect(diff.body.text).toContain(`+++ b/${path}`);
 		}
 	});
+
+	test("base changes taken in with plain git never show as the merged item's (Devin, P1a)", async () => {
+		const actor = { kind: "agent" as const, id: teamId };
+		const files = async (itemId: string) => {
+			resetWorkStatCacheForTests();
+			return (await call(READER, teamPath(`work/${itemId}`))).body.files.map(
+				(file: { path: string }) => file.path,
+			);
+		};
+		/** An item that changed `own`, then took in a base commit changing `theirs` with git. */
+		async function withBaseTakenIn(title: string, own: string, theirs: string) {
+			const item = await newItem(title);
+			const path = work.worktreePathOf(item) ?? "";
+			commitIn(path, { [own]: "mine\n" }, `${title}: own`);
+			commitIn(repo, { [theirs]: "someone else\n" }, `${title}: base moves`);
+			git(path, "merge", "-q", "--no-ff", "-m", "take the base in", "main");
+			await startItem(item, title);
+			return { item, path };
+		}
+		const mergedDetail = (itemId: string) =>
+			db
+				.select({ kind: teamWorkEvents.kind, detail: teamWorkEvents.detailJson })
+				.from(teamWorkEvents)
+				.where(eq(teamWorkEvents.workItemId, itemId))
+				.all()
+				.find((row) => row.kind === "work.merged")?.detail;
+
+		// Ready at the tip that lands: its snapshot (compared with the base it took in) is kept.
+		const ready = await withBaseTakenIn("Ready lands", "src/ready-own.ts", "docs/ready-theirs.md");
+		await work.markReady({ coordinatorId: teamId, itemId: ready.item.id, actor });
+		git(repo, "merge", "-q", "--no-ff", "-m", "land ready", ready.item.branchName ?? "");
+		await work.reportMerged({ coordinatorId: teamId, itemId: ready.item.id, actor });
+		expect(mergedDetail(ready.item.id)).not.toHaveProperty("mergeBase");
+		expect(await files(ready.item.id)).toEqual(["src/ready-own.ts"]);
+
+		// Never ready, merged with a merge commit: compared with the base just before the merge.
+		const merged = await withBaseTakenIn("Merge lands", "src/merge-own.ts", "docs/merge-theirs.md");
+		git(repo, "merge", "-q", "--no-ff", "-m", "land merge", merged.item.branchName ?? "");
+		await work.reportMerged({ coordinatorId: teamId, itemId: merged.item.id, actor });
+		expect(mergedDetail(merged.item.id)).toHaveProperty("mergeBase");
+		expect(await files(merged.item.id)).toEqual(["src/merge-own.ts"]);
+		const diff = await call(READER, teamPath(`work/${merged.item.id}/diff?path=src/merge-own.ts`));
+		expect(diff.status).toBe(200);
+
+		// Never ready, fast-forwarded after taking the base in: the base before is not known, so
+		// nothing is recorded rather than the other change.
+		const forwarded = await withBaseTakenIn("Forwarded", "src/ff-own.ts", "docs/ff-theirs.md");
+		git(repo, "merge", "-q", "--ff-only", forwarded.item.branchName ?? "");
+		await work.reportMerged({ coordinatorId: teamId, itemId: forwarded.item.id, actor });
+		expect(mergedDetail(forwarded.item.id)).not.toHaveProperty("mergeBase");
+		expect(await files(forwarded.item.id)).toEqual([]);
+
+		// A linear branch fast-forwarded: everything after its start is its own.
+		const linear = await newItem("Linear");
+		commitIn(work.worktreePathOf(linear) ?? "", { "src/linear.ts": "l\n" }, "linear");
+		await startItem(linear, "Linear");
+		git(repo, "merge", "-q", "--ff-only", linear.branchName ?? "");
+		await work.reportMerged({ coordinatorId: teamId, itemId: linear.id, actor });
+		expect(await files(linear.id)).toEqual(["src/linear.ts"]);
+	});
 });
 
 describe("the drawer", () => {

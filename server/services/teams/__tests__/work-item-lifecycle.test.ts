@@ -779,6 +779,8 @@ describe("work.merged: the agent merged it, the server checks and records", () =
 		const detail = events(item.id).find((event) => event.kind === "work.merged")?.detail;
 		expect(detail).toMatchObject({ detectedBy: "agent", pr: 9 });
 		expect(detail).not.toHaveProperty("url");
+		// The ready snapshot of this very tip is the drawer's compare point: none recorded here.
+		expect(detail).not.toHaveProperty("mergeBase");
 	});
 
 	test("a branch with no commit of its own, or a commit it started from, is never recorded", async () => {

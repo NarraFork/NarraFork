@@ -168,6 +168,44 @@ export async function aheadBehind(
 }
 
 /**
+ * The oldest commit on `end`'s first-parent line that has `tip` as an ancestor (never `tip`
+ * itself): the commit that brought `tip` into the line `end` follows, or null when `end` is
+ * `tip`. `--reverse` puts it on the first line, so the output cap never cuts it off.
+ */
+export async function firstParentLanding(
+	run: GitQueryRunner,
+	tip: string,
+	end: string,
+): Promise<string | null> {
+	assertSha(tip);
+	assertSha(end);
+	const result = await run(
+		["rev-list", "--reverse", "--first-parent", "--ancestry-path", `^${tip}`, end],
+		{ maxOutputBytes: SMALL_OUTPUT_BYTES },
+	);
+	if (result.exitCode !== 0) throw failure("git rev-list", result);
+	const first = result.stdout.split("\n", 1)[0]?.trim() ?? "";
+	if (!first) return null;
+	if (!SHA.test(first)) throw failure("git rev-list", result);
+	return first;
+}
+
+/** Whether any merge commit is reachable from `tip` and not from `since`. */
+export async function hasMergesSince(
+	run: GitQueryRunner,
+	tip: string,
+	since: string,
+): Promise<boolean> {
+	assertSha(tip);
+	assertSha(since);
+	const result = await run(["rev-list", "--merges", "-n", "1", tip, "--not", since], {
+		maxOutputBytes: SMALL_OUTPUT_BYTES,
+	});
+	if (result.exitCode !== 0 || result.truncated) throw failure("git rev-list", result);
+	return result.stdout.trim().length > 0;
+}
+
+/**
  * Number of commits reachable from `tip` that no commit in `reachableFrom` contains.
  *
  * Zero means every commit of the branch is already in the base or its upstream, so

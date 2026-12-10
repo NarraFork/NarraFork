@@ -12,7 +12,9 @@ import { safeSpawn } from "../../lib/spawn";
 import {
 	assertQueryRef,
 	countCommitsOnlyReachableFrom,
+	firstParentLanding,
 	type GitQueryRunner,
+	hasMergesSince,
 	isAncestor,
 	uncommittedChanges,
 } from "../git-ref-queries";
@@ -127,6 +129,31 @@ describe("ref queries", () => {
 		expect(await countCommitsOnlyReachableFrom(run, loose)).toBe(1);
 		await git(["tag", "keep", loose], dir);
 		expect(await countCommitsOnlyReachableFrom(run, loose)).toBe(0);
+	});
+
+	test("the commit that brought a tip into a first-parent line; merges since a commit", async () => {
+		const { dir, seed, feature, main } = await createRepo();
+		const run = (args: string[]) =>
+			safeSpawn({ cmd: ["git", ...args], cwd: dir, timeout: 15_000, maxOutputBytes: 4096 }).then(
+				(result) => ({ ...result, truncated: false }),
+			);
+		expect(await hasMergesSince(run, feature, seed)).toBe(false);
+		await git(["merge", "-q", "--no-ff", "-m", "land feature", "feature"], dir);
+		const landed = await git(["rev-parse", "HEAD"], dir);
+		const after = await commit(dir, "after.txt", "x\n", "after");
+		// The merge commit, whichever later commit of the line is asked from; its first parent is
+		// the base before it.
+		expect(await firstParentLanding(run, feature, after)).toBe(landed);
+		expect(await firstParentLanding(run, feature, landed)).toBe(landed);
+		expect(await git(["rev-parse", `${landed}^1`], dir)).toBe(main);
+		// The tip itself, and a line the tip is on (a fast-forward): nothing, or the commit after it.
+		expect(await firstParentLanding(run, feature, feature)).toBeNull();
+		await git(["checkout", "-q", "feature"], dir);
+		const next = await commit(dir, "f.txt", "4\n", "f4");
+		expect(await firstParentLanding(run, feature, next)).toBe(next);
+		expect(await hasMergesSince(run, after, seed)).toBe(true);
+		expect(await hasMergesSince(run, after, landed)).toBe(false);
+		await expect(firstParentLanding(run, "main", after)).rejects.toBeInstanceOf(ValidationError);
 	});
 
 	test("uncommitted changes count modified, staged, renamed and untracked paths", async () => {
