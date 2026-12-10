@@ -68,7 +68,7 @@ keywords:
   - team_unblocked
   - 依赖
 status: draft
-verified_at: d63c1b3698da51fa6990f0ea21da2e75fe547ad4
+verified_at: dc4a043bcd3599e2024998673ed3e56b4a67fdaf
 ---
 # 工作项
 
@@ -126,8 +126,8 @@ verified_at: d63c1b3698da51fa6990f0ea21da2e75fe547ad4
 代理合并（P1a，`work-items.ts:reportMerged`）：
 - `Team({ action: "work.merged", item, commit?, pr? })`，只有团队协调者（`requireCoordinatedTeam`，别的会话 403 `TEAM_COORDINATOR_REQUIRED`），任何未结束状态都可以（queued / in_progress / in_review / ready）；已结束的 409。
 - `commit` 是 7–64 位十六进制（否则 400），缺省为分支尖端 `refs/heads/<分支>`；`pr` 是正整数、`#17`/`17`，或不超过 300 字、不带凭据的 http(s) 链接（从 `/pull/<n>` 取编号），只记录。
-- 服务端在项目仓库（`projects.git_path`，没有就用工作项 worktree）用只读 `team-git.ts`（60s 超时、1MB 上限，不在事务里）解析提交，依次看它是不是 `refs/heads/<基线>`、`refs/remotes/origin/<基线>` 的祖先（`isAncestor`，先做浅克隆/grafts 检查）。都不是（或提交在仓库里解析不出）：409 `TEAM_WORK_ITEM_NOT_IN_BASE`，消息让代理先在项目仓库 `git fetch origin`，squash 合并就传 squash 出来的提交。服务端不拉取、不跑 gh。
-- 通过后 `markMerged`（head 记分支尖端，base 记命中的 ref 的提交），事件 `work.merged` 详情 `{ detectedBy: "agent", commit, baseRef, pr?, url? }`。读 git 期间项变了（或合并任务占着）：409 `TEAM_WORK_ITEM_CHANGED` / `TEAM_WORK_ITEM_MERGING`。
+- 服务端在项目仓库（`projects.git_path`，没有就用工作项 worktree）用只读 `team-git.ts`（60s 超时、1MB 上限，不在事务里）解析提交，依次看它是不是 `refs/heads/<基线>`、`refs/remotes/origin/<基线>` 的祖先（`isAncestor`，先做浅克隆/grafts 检查）。都不是（或提交在仓库里解析不出）：409 `TEAM_WORK_ITEM_NOT_IN_BASE`，消息让代理先在项目仓库 `git fetch origin`，squash 合并就传 squash 出来的提交。提交是工作项创建时分支就已有的（`work.created` 的 `head` 的祖先或它本身，`itemStartHead`；没记录就不查）也是同一个 409：没有自己提交的分支尖端、写错的工作项 id、基线本身都「在基线里」，但不是这一项的工作。服务端不拉取、不跑 gh。
+- 通过后 `markMerged`（head 记分支尖端，base 记命中的 ref 的提交），事件 `work.merged` 详情 `{ detectedBy: "agent", commit, baseRef, pr?, url? }`。读 git 期间项变了（或合并任务占着）：409 `TEAM_WORK_ITEM_CHANGED` / `TEAM_WORK_ITEM_MERGING`；但若这期间后台祖先检测或 PR 读取已把它记为 merged，就直接返回那个 merged 项，不报错。`pr` 的编号从 1 起（`#0` 400）。
 - 有意放宽：squash 提交只核对「在基线里」，证明不了内容就是这一项的。
 - `work.list` 的未结束项与团队状态行带服务端以前为它开过的最新 PR（`latestPullRequestLinks`：每项一次 `(work_item_id, created_at)` 索引读最新的 `work.pr_opened`，最多 30 项，只收 http(s)、≤300 字），协调者用 gh 接着处理那个 PR。
 

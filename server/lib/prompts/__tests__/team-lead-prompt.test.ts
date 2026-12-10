@@ -60,7 +60,9 @@ describe("team lead prompt", () => {
 		expect(en).not.toContain("Never merge an item, push a branch or open a pull request yourself.");
 		expect(zh).not.toContain("不要自己去合并工作项、推送分支或发起 PR。");
 		for (const phrase of [
-			"git merge <base> with a merge commit (never a rebase)",
+			"bring the base in with a merge commit (never a rebase)",
+			"git merge origin/<base> (a fetch does not move the local <base>)",
+			"A commit the branch already had when the item was created is refused the same way",
 			"git push -u origin <branch>, then gh pr create --base <base>",
 			"gh pr merge with the method the repository uses or the person asked for",
 			"only if the checkout that has the base branch checked out is clean and on the base branch, run git merge --no-ff <branch> there. Otherwise stop and ask the person.",
@@ -73,7 +75,8 @@ describe("team lead prompt", () => {
 		])
 			expect(en).toContain(phrase);
 		for (const phrase of [
-			"git merge <基线>（永远不 rebase）",
+			"用合并提交把基线合进来（永远不 rebase）",
+			"git merge origin/<基线>",
 			"gh pr create --base <基线>",
 			"git merge --no-ff <分支>",
 			"否则停下来问人",
@@ -157,9 +160,17 @@ describe("team lead prompt", () => {
 		});
 		expect(conflict.split("\n")).toHaveLength(2);
 		expect(conflict).toContain("Conflicting files: a.ts, b c.ts, and more.");
-		expect(
-			pullRequestConflictNote("zh-CN", { ...base, by: null, conflicts: [], more: false }),
-		).toContain("「更新 PR」");
+		// P1a: no 「更新 PR」 button any more; the coordinator pushes and finishes the merge itself.
+		const conflictZh = pullRequestConflictNote("zh-CN", {
+			...base,
+			by: null,
+			conflicts: [],
+			more: false,
+		});
+		expect(conflictZh).toContain("推送它的分支来更新这个 PR");
+		expect(conflictZh).not.toContain("「更新 PR」");
+		expect(conflict).toContain("finish the merge as under Merging");
+		expect(conflict).not.toContain("team panels");
 		const blocked = pullRequestBlockedNote("en", {
 			...base,
 			by: null,
@@ -167,6 +178,8 @@ describe("team lead prompt", () => {
 			changesRequested: true,
 		});
 		expect(blocked).toContain("failing checks: CI / test; a review on GitHub asked for changes");
+		expect(blocked).toContain("push its branch to update the pull request");
+		expect(blocked).not.toContain("team panels");
 		expect(
 			pullRequestBlockedNote("zh-CN", { ...base, by: null, failures: [], changesRequested: true }),
 		).toContain("GitHub 上的评审要求修改");

@@ -712,6 +712,18 @@ function MergeCard({
 							>
 								{t("teams.page.attention.reviewPassed", { round: Math.max(1, item.reviewRounds) })}
 							</Badge>
+						) : item.lastReview === "blocker" ? (
+							// P2: ready does not wait for a clear review; a blocker stays visible here.
+							<Badge
+								size="sm"
+								variant="light"
+								color="red"
+								tt="none"
+								data-testid="team-merge-verdict"
+								data-verdict="blocker"
+							>
+								{t("teams.page.drawer.verdict.blocker")}
+							</Badge>
 						) : (
 							<Badge size="sm" variant="light" color="gray" tt="none">
 								{t("teams.page.attention.notReviewed")}

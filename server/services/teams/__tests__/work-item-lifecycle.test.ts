@@ -778,6 +778,27 @@ describe("work.merged: the agent merged it, the server checks and records", () =
 		expect(detail).not.toHaveProperty("url");
 	});
 
+	test("a branch with no commit of its own, or a commit it started from, is never recorded", async () => {
+		const item = await create("Nothing committed");
+		seedWorker(`p3-w-${item.id}`);
+		attachWorker(LEAD, item.id, `p3-w-${item.id}`, agent);
+		const start = await git(["rev-parse", "HEAD"], worktreePathOf(item) ?? "");
+		// Its tip is the base commit it was created at: trivially "in the base", but not its work.
+		const refused = reportMerged({ coordinatorId: LEAD, itemId: item.id, actor: agent });
+		await expect(refused).rejects.toMatchObject({ code: "TEAM_WORK_ITEM_NOT_IN_BASE" });
+		await expect(refused).rejects.toThrow(/already in the base when work item/);
+		// Naming that commit (or an older one) is the same refusal.
+		await expect(
+			reportMerged({ coordinatorId: LEAD, itemId: item.id, commit: start, actor: agent }),
+		).rejects.toMatchObject({ code: "TEAM_WORK_ITEM_NOT_IN_BASE" });
+		// Pull request number 0 is no pull request.
+		await expect(
+			reportMerged({ coordinatorId: LEAD, itemId: item.id, pr: "#0", actor: agent }),
+		).rejects.toMatchObject({ statusCode: 400 });
+		expect(stateOf(item.id)?.state).toBe("in_progress");
+		expect(events(item.id).some((event) => event.kind === "work.merged")).toBe(false);
+	});
+
 	test("only the team's coordinator: another session is refused", async () => {
 		const { item } = await itemWithCommit("Someone else reports");
 		await git([...mergeOptions, "merge", "-q", "--no-ff", "-m", "merge", item.branchName ?? ""]);

@@ -133,7 +133,12 @@ function workStatus(
 	more: boolean,
 ) {
 	const member = summary?.access === "write";
-	const entries = attentionEntries({ member, approvals: calls, items });
+	const entries = attentionEntries({
+		member,
+		approvals: calls,
+		items,
+		archived: summary?.coordinatorStatus === "archived",
+	});
 	const groups = workGroups(
 		items,
 		calls,
@@ -268,7 +273,12 @@ export function TeamAttentionPanelContent({
 		() => ({ ...extraStats.stats, ...openStats.stats }),
 		[openStats.stats, extraStats.stats],
 	);
-	const entries = attentionEntries({ member, approvals: pending.calls, items });
+	const entries = attentionEntries({
+		member,
+		approvals: pending.calls,
+		items,
+		archived: summary?.coordinatorStatus === "archived",
+	});
 	const settled =
 		!!summary && !board.loading && !pending.loading && !(member && visible && ready.isLoading);
 	useEffect(() => {

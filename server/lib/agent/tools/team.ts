@@ -288,7 +288,7 @@ async function run(input: TeamInput, ctx: ToolContext): Promise<ToolResult> {
 					verdict === "clear"
 						? "Recorded; the item's state did not change. Mark it with work.ready once its worker reports done."
 						: label
-							? `Recorded; the item's state did not change. Send the blocking findings to the author with Send({ id: "${label}", message }); it keeps its context. If it is archived, restore it first with Agent({ unarchive: "${label}" }). At most one more review round; if the reviewer and the author still disagree after it, put both views to the members.`
+							? `Recorded; the item's state did not change. Send the blocking findings to the author with Send({ id: "${label}", message }); it keeps its context. If it is archived, restore it first with Agent({ unarchive: "${label}" }). ${round >= 2 ? "That was the last review round: do not review again; if the author disagrees with the findings, put both views to the members." : "At most one more review round; if the reviewer and the author still disagree after it, put both views to the members."}`
 							: "Recorded; the item's state did not change. The item has no worker yet: delegate the fixes with Agent({ workdir: item.worktree, ... }).",
 			});
 		}
@@ -457,7 +457,7 @@ export const teamTool: ToolDefinition = {
 		"work.update replaces a queued item's dependsOn; " +
 		"work.review records one advisory review round (verdict, findings, a short summary of them, reviewer) for people to read; it never changes the item's state; " +
 		"work.ready marks an item done, no review required (refused while its worktree has uncommitted changes; in a repository with knowledge/index.md, a branch that changed code a knowledge node anchors without updating that node, or added a source file no node anchors, is still marked, with warnings.knowledge listing them for the worker to fix); " +
-		"work.merged records that you or a worker merged the item into its base with git or gh (item; commit, by default the item's branch tip, for a squash merge the squash commit; pr, a number or URL): the commit must be in the local base branch or origin/<base> of the project repository, else it is refused with TEAM_WORK_ITEM_NOT_IN_BASE (git fetch first); " +
+		"work.merged records that you or a worker merged the item into its base with git or gh (item; commit, by default the item's branch tip, for a squash merge the squash commit; pr, a number or URL): the commit must be in the local base branch or origin/<base> of the project repository, else it is refused with TEAM_WORK_ITEM_NOT_IN_BASE (git fetch first), as is a commit the branch already had when the item was created; " +
 		"work.sync tells the item's worker to merge the base into its branch with a merge commit (never on the server, never a rebase); it brings in origin/<base> or the local base, as the team's settings say; " +
 		"work.cancel stops tracking an item; cleanup removes a cancelled or merged item's worktree (never its branch) and always asks a person; " +
 		"brief reads or replaces the team brief every subagent follows; decision records a decision taken on people's behalf; " +
