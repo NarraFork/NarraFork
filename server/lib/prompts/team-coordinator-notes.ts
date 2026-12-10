@@ -129,10 +129,6 @@ export function getCoordinatorOmittedMarker(lines: number, bytes: number, locale
 
 export interface TeamStatusLabels {
 	heading: (name: string, baseBranch: string) => string;
-	briefHeading: string;
-	noBrief: string;
-	briefCut: (bytes: number) => string;
-	briefShown: (bytes: number) => string;
 	workItems: (counts: string) => string;
 	noWorkItems: string;
 	state: Record<TeamWorkItemState, string>;
@@ -141,6 +137,8 @@ export interface TeamStatusLabels {
 		state: string,
 		title: string,
 		branch: string | null,
+		/** The item's own base, when it is not the team's. */
+		base: string | null,
 		worker: string | null,
 		pullRequest: string | null,
 	) => string;
@@ -160,33 +158,25 @@ export interface TeamStatusLabels {
 	context: (limit: number) => string;
 	listCut: string;
 	separator: string;
-	/** M1: the team's people (members and onlookers) and when each last spoke. */
-	people: (members: string, onlookers: string) => string;
-	member: (
-		name: string,
-		role: "member" | "onlooker",
-		owner: boolean,
-		spoke: string | null,
+	/**
+	 * M1: the team's people on one line: how many members and onlookers were found (`more`: there
+	 * may be more), the names listed, and how many are not named.
+	 */
+	people: (
+		members: string,
+		onlookers: string,
+		more: boolean,
+		names: string,
+		unnamed: number,
 	) => string;
-	morePeople: (count: string) => string;
-	peopleMore: string;
-	peopleHidden: (count: string) => string;
-	/** Broad audiences: everyone in the project, or anyone signed in. */
-	audienceProjectWrite: string;
-	audienceProjectRead: string;
-	audiencePublicWrite: string;
-	audiencePublicRead: string;
+	person: (name: string, role: "member" | "onlooker", owner: boolean) => string;
+	nameSeparator: string;
 }
 
 const statusLabels: LocalizedValue<TeamStatusLabels> = {
 	en: {
 		heading: (name, base) =>
 			`[Team status] Team "${name}", base branch ${base}. Written by the system, not by a person.`,
-		briefHeading: "Team brief (shared rules for you and every subagent):",
-		noBrief: "Team brief: none yet.",
-		briefCut: (bytes) => `[… brief cut here to fit the status; it has ${bytes} bytes in all …]`,
-		briefShown: (bytes) =>
-			`Team brief: unchanged since an earlier team status in this conversation showed it (${bytes} bytes).`,
 		workItems: (counts) => `Work items: ${counts}.`,
 		noWorkItems: "Work items: none yet.",
 		state: {
@@ -198,8 +188,8 @@ const statusLabels: LocalizedValue<TeamStatusLabels> = {
 			cancelled: "cancelled",
 		},
 		finished: (count) => `${count} finished`,
-		item: (state, title, branch, worker, pullRequest) =>
-			`- [${state}] ${title}${branch ? ` — branch ${branch}` : ""}${worker ? ` — ${worker}` : ""}${pullRequest ? ` — PR ${pullRequest}` : ""}`,
+		item: (state, title, branch, base, worker, pullRequest) =>
+			`- [${state}] ${title}${branch ? ` — branch ${branch}` : ""}${base ? ` — base ${base}` : ""}${worker ? ` — ${worker}` : ""}${pullRequest ? ` — PR ${pullRequest}` : ""}`,
 		moreItems: (count) => `- … and ${count} more open work items`,
 		approvals: (count) => `Waiting for a person's approval: ${count}.`,
 		noApprovals: "Waiting for a person's approval: nothing.",
@@ -225,30 +215,21 @@ const statusLabels: LocalizedValue<TeamStatusLabels> = {
 			`Context use is above the team's suggested ${limit}%: compact when the work allows.`,
 		listCut: "[… list cut here to fit the status …]",
 		separator: ", ",
-		people: (members, onlookers) =>
-			`People: members ${members}, onlookers ${onlookers} (members speak to you, approve and answer; onlookers only read). "Last spoke" is a member's latest message here, in UTC.`,
-		member: (name, role, owner, spoke) =>
-			`- ${name} — ${role === "member" ? "member" : "onlooker"}${owner ? " (owner)" : ""}${
-				role === "member" ? (spoke ? `, last spoke ${spoke}` : ", no recent message") : ""
-			}`,
-		morePeople: (count) => `- … and ${count} more not listed here`,
-		peopleMore:
-			"These counts are of the people found; more may have access (only the first of each kind were looked at).",
-		peopleHidden: (count) =>
-			`${count} of them reach the team only through the project and are not named here.`,
-		audienceProjectWrite: "Everyone with write access to the project is a member too.",
-		audienceProjectRead: "Everyone in the project may look on.",
-		audiencePublicWrite: "Anyone signed in may speak here too.",
-		audiencePublicRead: "Anyone signed in may look on.",
+		people: (members, onlookers, more, names, unnamed) =>
+			`People (members ${members}, onlookers ${onlookers}${more ? ", maybe more" : ""}): ${
+				names
+					? `${names}${unnamed > 0 ? `, and ${unnamed} more not named here` : ""}`
+					: unnamed > 0
+						? `${unnamed} not named here`
+						: "nobody found"
+			}.`,
+		person: (name, role, owner) =>
+			`${name}${owner ? " (owner)" : role === "onlooker" ? " (onlooker)" : ""}`,
+		nameSeparator: ", ",
 	},
 	"zh-CN": {
 		heading: (name, base) =>
 			`[团队状态] 团队「${name}」，基线分支 ${base}。由系统写入，不是人发的消息。`,
-		briefHeading: "团队简报（你和每个子代理共用的规则）：",
-		noBrief: "团队简报：还没有。",
-		briefCut: (bytes) => `[… 为了放进状态，简报在这里截断；全文共 ${bytes} 字节 …]`,
-		briefShown: (bytes) =>
-			`团队简报：和这段对话里前面的团队状态显示的一样，没有变（${bytes} 字节）。`,
 		workItems: (counts) => `工作项：${counts}。`,
 		noWorkItems: "工作项：还没有。",
 		state: {
@@ -260,8 +241,8 @@ const statusLabels: LocalizedValue<TeamStatusLabels> = {
 			cancelled: "已取消",
 		},
 		finished: (count) => `已结束 ${count}`,
-		item: (state, title, branch, worker, pullRequest) =>
-			`- [${state}] ${title}${branch ? ` — 分支 ${branch}` : ""}${worker ? ` — ${worker}` : ""}${pullRequest ? ` — PR ${pullRequest}` : ""}`,
+		item: (state, title, branch, base, worker, pullRequest) =>
+			`- [${state}] ${title}${branch ? ` — 分支 ${branch}` : ""}${base ? ` — 基线 ${base}` : ""}${worker ? ` — ${worker}` : ""}${pullRequest ? ` — PR ${pullRequest}` : ""}`,
 		moreItems: (count) => `- … 另有 ${count} 个未结束的工作项`,
 		approvals: (count) => `等人审批：${count} 个。`,
 		noApprovals: "等人审批：没有。",
@@ -286,19 +267,17 @@ const statusLabels: LocalizedValue<TeamStatusLabels> = {
 		context: (limit) => `上下文用量已超过团队建议的 ${limit}%：方便时请压缩。`,
 		listCut: "[… 为了放进状态，列表在这里截断 …]",
 		separator: "，",
-		people: (members, onlookers) =>
-			`团队里的人：成员 ${members} 人，旁观者 ${onlookers} 人（成员对你说话、审批和回答问题；旁观者只读）。「最近发言」是成员在这里的最后一条消息，UTC 时间。`,
-		member: (name, role, owner, spoke) =>
-			`- ${name} — ${role === "member" ? "成员" : "旁观者"}${owner ? "（所有者）" : ""}${
-				role === "member" ? (spoke ? `，最近发言 ${spoke}` : "，最近没有发言") : ""
-			}`,
-		morePeople: (count) => `- … 另有 ${count} 人没有列出`,
-		peopleMore: "以上人数是找到的人；有权限的人可能更多（每类只查看了前面一部分）。",
-		peopleHidden: (count) => `其中 ${count} 人只是通过项目进入团队，这里不列名字。`,
-		audienceProjectWrite: "对项目有写权限的人也都是成员。",
-		audienceProjectRead: "项目里的人都可以旁观。",
-		audiencePublicWrite: "任何登录的人也都可以在这里说话。",
-		audiencePublicRead: "任何登录的人都可以旁观。",
+		people: (members, onlookers, more, names, unnamed) =>
+			`团队里的人（成员 ${members} 人，旁观者 ${onlookers} 人${more ? "，可能更多" : ""}）：${
+				names
+					? `${names}${unnamed > 0 ? `，另有 ${unnamed} 人没有列出` : ""}`
+					: unnamed > 0
+						? `${unnamed} 人，这里不列名字`
+						: "没有找到"
+			}。`,
+		person: (name, role, owner) =>
+			`${name}${owner ? "（所有者）" : role === "onlooker" ? "（旁观者）" : ""}`,
+		nameSeparator: "、",
 	},
 };
 

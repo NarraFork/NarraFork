@@ -1,5 +1,5 @@
 /**
- * Team status for the coordinator (docs/PROJECT_TEAMS-PLAN.md §二.2 and §二.14, P2).
+ * Team status for the coordinator (docs/PROJECT_TEAMS-PLAN.md §二.2 and §二.14, P2; slimmed in P4).
  *
  * The coordinator does not have to remember the team: the system writes one `sys` row
  * (`team_status`) into its history
@@ -10,28 +10,27 @@
  *     when the text changed.
  *
  * Never in the system prompt, the tool definitions or a named context part, so the system
- * prompt of two runs is byte-identical whatever the team did. The text is deterministic: the
- * same state gives the same bytes (no relative times, no "now"; the week of the overrun count
- * is named by its first day), at most {@link TEAM_STATUS_MAX_BYTES}.
+ * prompt of two runs is byte-identical whatever the team did (the team brief is the one part of
+ * the team in the coordinator's system prompt: `runtimeBasePrompt`, P4). The text is
+ * deterministic: the same state gives the same bytes (no relative times, no "now"; the week of
+ * the overrun count is named by its first day), at most {@link TEAM_STATUS_MAX_BYTES}. Beside it
+ * the row carries a `teamStatus` body (counts only, ≤ 200 bytes) from which the transcript draws
+ * one folded line; the text itself is what unfolds.
  *
- * CONTENT, in this order: heading (team name = coordinator title, base branch), the team brief
- * (P1, ≤ 4 KB; written whole once per compaction cycle — again when it changes or the row that
- * carried it left the history — and named in one line in the rows after that), a context note when the last measured use is above the team's suggested share,
- * this week's limit overruns by kind, approvals waiting in the team tree, work items (open ones
- * listed, finished ones counted), the team's people (M1: members and onlookers by name, and when
- * each member last spoke, at most {@link TEAM_STATUS_MEMBERS_LIMIT} listed), the files this team's
- * open items share with other open items (X; only when there is one), the project's exclusive
- * paths with their holders (Q4; every one listed, at most 10), and the latest decisions recorded on people's behalf. Lists are filled
- * by priority (approvals, work items, people, overlaps, decisions) into what the budget leaves,
- * and what does not fit is counted.
+ * CONTENT, in this order: heading (team name = coordinator title, base branch), a context note
+ * when the last measured use is above the team's suggested share, this week's limit overruns by
+ * kind, approvals waiting in the team tree, work items (open ones listed with their own base when
+ * it is not the team's, finished ones counted), the team's people on one line (M1: members and
+ * onlookers by name, at most {@link TEAM_STATUS_MEMBERS_LIMIT} named, the rest counted), the files
+ * this team's open items share with other open items (X; only when there is one), the project's
+ * exclusive paths with their holders (Q4; every one listed, at most 10), and the latest decisions
+ * recorded on people's behalf. Lists are filled by priority (approvals, work items, people,
+ * overlaps, decisions) into what the budget leaves, and what does not fit is counted.
  *
- * When a member last spoke is an absolute UTC minute. It moves with every message, so it alone
- * never makes a new row: two statuses that differ only in those times count as the same (see
- * {@link statusKey}), and the times shown are those of the latest row written for another
- * reason. The names are stable too: speakers are taken as the most recent 40 distinct authors of
- * the latest 500 messages, but listed in a fixed order (members before onlookers, the owner
- * first, then by name), so a message changes the listed names only when the set of people
- * changes (someone speaks for the first time in the window, leaves it, or gains or loses access).
+ * The people are stable: speakers are taken as the most recent 40 distinct authors of the latest
+ * 500 messages, but listed in a fixed order (members before onlookers, the owner first, then by
+ * name), so a message changes the line only when the set of people changes (someone speaks for
+ * the first time in the window, leaves it, or gains or loses access).
  *
  * READS, all bounded: the team and coordinator rows by primary key; open work items
  * (`team_id, state` index, 31 rows) and capped state/finished counts (1,001 ids each); this
@@ -59,6 +58,7 @@ import {
 	type TeamSettings,
 	type TeamWorkItemState,
 } from "@shared/project-teams";
+import { boundTeamStatusBody, type SideCarTeamStatusBody } from "@shared/sidecar-body";
 import { and, asc, desc, eq, gte, inArray, like, notInArray } from "drizzle-orm";
 import { db } from "../../db";
 import {
@@ -130,12 +130,13 @@ interface StatusApproval {
 export interface StatusState {
 	name: string;
 	baseBranch: string;
-	brief: string;
 	contextLimit: number;
 	openItems: Array<{
 		state: TeamWorkItemState;
 		title: string;
 		branch: string | null;
+		/** The item's own base when it is not the team's (P3a), else null. */
+		base?: string | null;
 		worker: string | null;
 		/** The pull request the server opened for it before P1a (its URL), or null. */
 		pullRequest?: string | null;
@@ -162,26 +163,12 @@ export interface StatusPeople {
 		name: string;
 		role: "member" | "onlooker";
 		owner: boolean;
-		/** ISO time of the member's latest message among the window, or null. */
-		spokeAt: string | null;
 	}>;
 	/** More people may have access than were looked at (a source was cut off). */
 	more: boolean;
 	/** Everyone found with access, by role (named or not). */
 	counts: { members: number; onlookers: number };
-	/** Found only through the project and not named (the coordinator is readable outside it). */
-	hidden: number;
-	visibility: string;
-	writeAudience: string;
 }
-
-/** A member's last message as an absolute UTC minute: `2026-11-18 09:31 UTC`. */
-export function formatSpokeAt(iso: string): string {
-	return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
-}
-
-/** Same length as {@link formatSpokeAt}: what a status key shows instead of a time. */
-const SPOKE_AT_MASK = "????-??-?? ??:?? UTC";
 
 const SUMMARY_KEYS = ["command", "file_path", "path", "url", "pattern", "description"] as const;
 
@@ -240,7 +227,6 @@ async function readStatusState(teamId: string, now: number): Promise<StatusState
 	const team = db
 		.select({
 			projectId: projectTeams.projectId,
-			brief: projectTeams.brief,
 			baseBranch: projectTeams.baseBranch,
 			settings: projectTeams.settingsJson,
 		})
@@ -261,6 +247,7 @@ async function readStatusState(teamId: string, now: number): Promise<StatusState
 			state: teamWorkItems.state,
 			title: teamWorkItems.title,
 			branch: teamWorkItems.branchName,
+			base: teamWorkItems.baseRef,
 			worker: teamWorkItems.workerNarratorId,
 		})
 		.from(teamWorkItems)
@@ -355,12 +342,12 @@ async function readStatusState(teamId: string, now: number): Promise<StatusState
 	return {
 		name: oneLine(coordinator?.title ?? "", TEAM_STATUS_LIMITS.titleChars),
 		baseBranch: team.baseBranch,
-		brief: team.brief.trim(),
 		contextLimit: effectiveCoordinatorLimits((team.settings ?? {}) as TeamSettings).contextPercent,
 		openItems: openRows.map((row) => ({
 			state: row.state,
 			title: oneLine(row.title, TEAM_STATUS_LIMITS.titleChars),
 			branch: row.branch,
+			base: ownBase(row.base, team.baseBranch),
 			worker: row.worker ? oneLine(workerTitles.get(row.worker) ?? "", 60) || null : null,
 			pullRequest: pullRequests.get(row.id)?.url ?? null,
 		})),
@@ -376,6 +363,12 @@ async function readStatusState(teamId: string, now: number): Promise<StatusState
 		pathLocks: await readPathLockStatus(teamId, team.projectId),
 		people: await readStatusPeople(teamId),
 	};
+}
+
+/** An item's base as the status names it: null when it is the team's (or not recorded). */
+function ownBase(baseRef: string | null, teamBase: string): string | null {
+	const base = baseRef?.trim().replace(/^refs\/heads\//, "") ?? "";
+	return base && base !== teamBase ? oneLine(base, TEAM_STATUS_LIMITS.nameChars) : null;
 }
 
 async function readStatusPeople(teamId: string): Promise<StatusPeople | null> {
@@ -399,13 +392,9 @@ async function readStatusPeople(teamId: string): Promise<StatusPeople | null> {
 				name: oneLine(member.username, TEAM_STATUS_LIMITS.nameChars),
 				role: member.role,
 				owner: member.owner,
-				spokeAt: member.lastSpokeAt,
 			})),
 			more: read.more,
 			counts: read.counts,
-			hidden: read.hidden,
-			visibility: read.visibility,
-			writeAudience: read.writeAudience,
 		};
 	} catch (error) {
 		logger.warn("Team status could not read the people", { teamId, error: String(error) });
@@ -489,18 +478,30 @@ function cutToBytes(text: string, maxBytes: number): string {
 
 export interface TeamStatusInput {
 	contextPercent?: number;
-	/** Render every member's last-spoken time as a fixed mask (the comparison key). */
-	maskSpokenTimes?: boolean;
-	/**
-	 * The brief text the coordinator already has in its current context (written by an earlier
-	 * status row of this compaction cycle). The same brief is then named, not repeated.
-	 */
-	briefShown?: string;
 }
 
-/** Whether a status for this state carries the brief text itself. */
-export function statusIncludesBrief(state: { brief: string }, briefShown?: string): boolean {
-	return briefShown === undefined || briefShown !== state.brief;
+/** The people line with the first `named` names of the list, the rest counted. */
+function peopleLine(t: TeamStatusLabels, people: StatusPeople, named: number): string {
+	const shown = people.list.slice(0, named);
+	const total = people.counts.members + people.counts.onlookers;
+	return t.people(
+		String(people.counts.members),
+		String(people.counts.onlookers),
+		people.more,
+		shown.map((person) => t.person(person.name, person.role, person.owner)).join(t.nameSeparator),
+		Math.max(0, total - shown.length),
+	);
+}
+
+/**
+ * The people line naming as many people as fit in `budget` bytes (at most
+ * {@link TEAM_STATUS_MEMBERS_LIMIT}), the rest counted.
+ */
+function fitPeople(t: TeamStatusLabels, people: StatusPeople, budget: number): string {
+	let named = Math.min(people.list.length, TEAM_STATUS_MEMBERS_LIMIT);
+	let line = peopleLine(t, people, named);
+	while (named > 0 && utf8Bytes(line) > budget) line = peopleLine(t, people, --named);
+	return line;
 }
 
 /** The status text for this state. Pure: the same state and locale give the same bytes. */
@@ -536,18 +537,8 @@ export function renderTeamStatus(
 		stateCounts.length > 0 ? t.workItems(stateCounts.join(t.separator)) : t.noWorkItems;
 	const decisionsHead = state.decisions.length > 0 ? t.decisions : null;
 	const people = state.people;
-	const peopleFixed: string[] = [];
-	if (people) {
-		peopleFixed.push(t.people(String(people.counts.members), String(people.counts.onlookers)));
-		if (people.more) peopleFixed.push(t.peopleMore);
-		if (people.hidden > 0) peopleFixed.push(t.peopleHidden(String(people.hidden)));
-		if (people.writeAudience === "project") peopleFixed.push(t.audienceProjectWrite);
-		if (people.writeAudience === "public") peopleFixed.push(t.audiencePublicWrite);
-		if (people.visibility === "project" && people.writeAudience !== "public")
-			peopleFixed.push(t.audienceProjectRead);
-		if (people.visibility === "public") peopleFixed.push(t.audiencePublicRead);
-	}
-	const peopleShown = (people?.list ?? []).slice(0, TEAM_STATUS_MEMBERS_LIMIT);
+	// The people line naming nobody: reserved with the fixed parts, names fill in later.
+	const peopleBare = people ? peopleLine(t, people, 0) : null;
 	const o = getTeamOverlapLabels(locale);
 	const overlap = state.overlap ?? null;
 	const overlapShown = overlap !== null && (overlap.total > 0 || overlap.rewound.length > 0);
@@ -584,7 +575,14 @@ export function renderTeamStatus(
 		},
 		items: {
 			lines: state.openItems.map((item) =>
-				t.item(t.state[item.state], item.title, item.branch, item.worker, item.pullRequest ?? null),
+				t.item(
+					t.state[item.state],
+					item.title,
+					item.branch,
+					item.base ?? null,
+					item.worker,
+					item.pullRequest ?? null,
+				),
 			),
 			total: state.openTotal,
 			more: t.moreItems,
@@ -606,59 +604,38 @@ export function renderTeamStatus(
 			total: state.decisions.length,
 			more: t.moreDecisions,
 		},
-		people: {
-			lines: peopleShown.map((person) =>
-				t.member(
-					person.name,
-					person.role,
-					person.owner,
-					person.spokeAt
-						? input.maskSpokenTimes
-							? SPOKE_AT_MASK
-							: formatSpokeAt(person.spokeAt)
-						: null,
-				),
-			),
-			total: people?.list.length ?? 0,
-			more: (count: number) => t.morePeople(String(count)),
-		},
 	} satisfies Record<string, ListSection>;
 
-	// Fixed parts first: heading, notes and every section's first line; then the brief; then
-	// the lists in priority order with what is left. Sections are separated by a blank line.
+	// Fixed parts first: heading, notes, every section's first line and the people line naming
+	// nobody; then the lists and the people's names in priority order with what is left. Sections
+	// are separated by a blank line.
 	const fixed = [
 		...header,
 		...notes,
 		approvalsHead,
 		itemsHead,
-		...peopleFixed,
+		...(peopleBare ? [peopleBare] : []),
 		...overlapFixed,
 		...locksFixed,
 		...(decisionsHead ? [decisionsHead] : []),
 	];
-	const sectionCount = 9;
+	const sectionCount = 8;
 	let used = utf8Bytes(fixed.join("\n")) + sectionCount * 2;
-	let briefLines: string[];
-	if (state.brief && !statusIncludesBrief(state, input.briefShown))
-		briefLines = [t.briefShown(utf8Bytes(state.brief))];
-	else if (state.brief) {
-		const full = `${t.briefHeading}\n${state.brief}`;
-		const room = max - used - 1;
-		if (utf8Bytes(full) <= room) briefLines = [full];
-		else {
-			const marker = t.briefCut(utf8Bytes(state.brief));
-			briefLines = [`${cutToBytes(full, Math.max(0, room - utf8Bytes(marker) - 1))}\n${marker}`];
-		}
-	} else briefLines = [t.noBrief];
-	used += utf8Bytes(briefLines.join("\n")) + 1;
 	const fitted: Record<keyof typeof lists, string[]> = {
 		approvals: [],
 		items: [],
-		people: [],
 		overlaps: [],
 		decisions: [],
 	};
+	let peopleText: string | null = null;
 	for (const key of ["approvals", "items", "people", "overlaps", "decisions"] as const) {
+		if (key === "people") {
+			if (!people || peopleBare === null) continue;
+			const bare = utf8Bytes(peopleBare);
+			peopleText = fitPeople(t, people, Math.max(bare, max - used + bare));
+			used += utf8Bytes(peopleText) - bare;
+			continue;
+		}
 		const { lines, bytes } = fitList(lists[key], Math.max(0, max - used));
 		fitted[key] = lines;
 		used += bytes;
@@ -666,11 +643,10 @@ export function renderTeamStatus(
 
 	const sections = [
 		header,
-		briefLines,
 		notes,
 		[approvalsHead, ...fitted.approvals],
 		[itemsHead, ...fitted.items],
-		...(people ? [[...peopleFixed, ...fitted.people]] : []),
+		...(peopleText ? [[peopleText]] : []),
 		...(overlapShown ? [[...overlapFixed, ...fitted.overlaps]] : []),
 		...(locksFixed.length > 0 ? [locksFixed] : []),
 		...(decisionsHead ? [[decisionsHead, ...fitted.decisions]] : []),
@@ -680,52 +656,33 @@ export function renderTeamStatus(
 	return cutToBytes(text, max);
 }
 
+/**
+ * The counts the transcript folds a status row to (`SideCarBody` `teamStatus`): what the text's
+ * section heads say, as numbers. Pure, like the text.
+ */
+export function teamStatusBody(state: StatusState): SideCarTeamStatusBody {
+	return boundTeamStatusBody({
+		items: state.openCounts,
+		finished: state.finished,
+		approvals: state.approvals.length,
+		overlaps: state.overlap?.total ?? 0,
+		people: state.people ? state.people.counts.members + state.people.counts.onlookers : 0,
+		base: state.baseBranch,
+	});
+}
+
 /** Read the team's state and render its status, or null when the id is no team. */
 export async function readTeamStatus(
 	teamId: string,
 	locale: Locale,
-	options: { now?: number; contextPercent?: number; briefShown?: string } = {},
-): Promise<{
-	text: string;
-	/** The same state rendered with the brief itself, to compare with a row that carried it. */
-	textWithBrief: string;
-	/** {@link statusKey}s of the two texts above. */
-	key: string;
-	keyWithBrief: string;
-	brief: string;
-	briefIncluded: boolean;
-} | null> {
+	options: { now?: number; contextPercent?: number } = {},
+): Promise<{ text: string; body: SideCarTeamStatusBody } | null> {
 	const state = await readStatusState(teamId, options.now ?? Date.now());
 	if (!state) return null;
-	const text = renderTeamStatus(state, locale, options);
-	const briefIncluded = statusIncludesBrief(state, options.briefShown);
-	const withBrief = { ...options, briefShown: undefined };
-	const key = statusKey(state, locale, options);
 	return {
-		text,
-		textWithBrief: briefIncluded ? text : renderTeamStatus(state, locale, withBrief),
-		key,
-		keyWithBrief: briefIncluded ? key : statusKey(state, locale, withBrief),
-		brief: state.brief,
-		briefIncluded,
+		text: renderTeamStatus(state, locale, { contextPercent: options.contextPercent }),
+		body: teamStatusBody(state),
 	};
-}
-
-/**
- * What decides whether a status is new: its text with every member's last-spoken time masked.
- * Those times move with each message a person sends; they alone never write another row (a
- * busy conversation would otherwise get a status row per message).
- */
-export function statusKey(state: StatusState, locale: Locale, input: TeamStatusInput = {}): string {
-	return renderTeamStatus(state, locale, { ...input, maskSpokenTimes: true });
-}
-
-/** Whether the last row already says what this status says. */
-function sameAsLast(last: Delivered, status: { key: string; keyWithBrief: string }): boolean {
-	if (last.key === status.key) return true;
-	return last.messageId !== null && last.messageId === last.briefMessageId
-		? last.key === status.keyWithBrief
-		: false;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -738,6 +695,8 @@ export interface TeamStatusDelivery {
 		narratorId: string,
 		row: {
 			content: string;
+			/** The counts the transcript folds the row to; never model-facing. */
+			body: SideCarTeamStatusBody;
 			source: string;
 			schedule: "none" | "onNextTurn";
 			locale: Locale;
@@ -752,7 +711,7 @@ const realDelivery: TeamStatusDelivery = {
 		const { deliverInjection } = await import("../narrator-injection");
 		const result = await deliverInjection(narratorId, {
 			content: row.content,
-			body: { kind: "prose", text: row.content },
+			body: row.body,
 			source: row.source,
 			role: "sys",
 			schedule: row.schedule,
@@ -788,51 +747,11 @@ export function setTeamStatusDelivery(next: TeamStatusDelivery | null): TeamStat
 interface Delivered {
 	/** The compact marker the row was written after (null: no compaction yet). */
 	compactSeq: number | null;
+	/** The text of the last row: an identical status is never written again. */
 	text: string;
-	/** {@link statusKey} of {@link text}. */
-	key: string;
 	messageId: string | null;
 	/** When the status was last looked at (written or found unchanged). */
 	at: number;
-	/** The brief text the last row that carried it held, that row, and its compaction cycle. */
-	brief: string | null;
-	briefMessageId: string | null;
-	briefCompactSeq: number | null;
-}
-
-/** The brief the coordinator still has in context this cycle, or undefined. */
-async function briefInContext(
-	narratorId: string,
-	last: Delivered | undefined,
-	compactSeq: number | null,
-	delivery: TeamStatusDelivery,
-): Promise<string | undefined> {
-	if (!last || last.brief === null || !last.briefMessageId) return undefined;
-	if (last.briefCompactSeq !== compactSeq) return undefined;
-	return (await delivery.stillInHistory(narratorId, last.briefMessageId)) ? last.brief : undefined;
-}
-
-function nextDelivered(
-	last: Delivered | undefined,
-	status: { text: string; key: string; brief: string; briefIncluded: boolean },
-	messageId: string | null,
-	compactSeq: number | null,
-	at: number,
-): Delivered {
-	return {
-		compactSeq,
-		text: status.text,
-		key: status.key,
-		messageId,
-		at,
-		...(status.briefIncluded && messageId
-			? { brief: status.brief, briefMessageId: messageId, briefCompactSeq: compactSeq }
-			: {
-					brief: last?.brief ?? null,
-					briefMessageId: last?.briefMessageId ?? null,
-					briefCompactSeq: last?.briefCompactSeq ?? null,
-				}),
-	};
 }
 
 const delivered = hotSafe<Map<string, Delivered>>(
@@ -873,14 +792,13 @@ export async function writeTeamStatusAtPass(input: TeamStatusPassInput): Promise
 		const status = await readTeamStatus(narratorId, locale, {
 			now,
 			contextPercent: input.contextPercent,
-			briefShown: await briefInContext(narratorId, last, compactSeq, delivery),
 		});
 		if (!status) return false;
-		const { text } = status;
+		const { text, body } = status;
 		if (
 			last &&
 			last.compactSeq === compactSeq &&
-			sameAsLast(last, status) &&
+			last.text === text &&
 			last.messageId &&
 			(await delivery.stillInHistory(narratorId, last.messageId))
 		) {
@@ -889,11 +807,12 @@ export async function writeTeamStatusAtPass(input: TeamStatusPassInput): Promise
 		}
 		const { messageId } = await delivery.deliver(narratorId, {
 			content: text,
+			body,
 			source: TEAM_STATUS_SOURCE,
 			schedule: "none",
 			locale,
 		});
-		delivered.set(narratorId, nextDelivered(last, status, messageId, compactSeq, now));
+		delivered.set(narratorId, { compactSeq, text, messageId, at: now });
 		return messageId !== null;
 	} catch (error) {
 		logger.warn("Could not write a coordinator's team status", {
@@ -926,20 +845,22 @@ export async function writeTeamStatusAtBoundary(input: {
 		const status = await readTeamStatus(input.narratorId, input.locale, {
 			now,
 			contextPercent: input.contextPercent,
-			briefShown: await briefInContext(input.narratorId, last, last.compactSeq, delivery),
 		});
-		if (!status || sameAsLast(last, status)) return null;
-		const { text } = status;
+		if (!status || last.text === status.text) return null;
+		const { text, body } = status;
 		const result = await delivery.deliver(input.narratorId, {
 			content: text,
+			body,
 			source: TEAM_STATUS_SOURCE,
 			schedule: "onNextTurn",
 			locale: input.locale,
 		});
-		delivered.set(
-			input.narratorId,
-			nextDelivered(last, status, result.messageId, last.compactSeq, now),
-		);
+		delivered.set(input.narratorId, {
+			compactSeq: last.compactSeq,
+			text,
+			messageId: result.messageId,
+			at: now,
+		});
 		return result;
 	} catch (error) {
 		logger.warn("Could not write a coordinator's team status at a tool boundary", {

@@ -2465,6 +2465,18 @@
 			"answerDiffers": "与你先做的不同",
 			"answersHeading": "{{who}} 回答了 {{n}} 个提问"
 		},
+		"teamStatusNotice": {
+			"base": "基线 {{base}}",
+			"state_queued": "排队 {{n}}",
+			"state_in_progress": "进行中 {{n}}",
+			"state_in_review": "评审中 {{n}}",
+			"state_ready": "就绪 {{n}}",
+			"finished": "已结束 {{n}}",
+			"noItems": "没有未结束的工作项",
+			"approvals": "待批 {{n}}",
+			"overlaps": "重叠 {{n}}",
+			"people": "{{n}} 人"
+		},
 		"unknownSource": "未知来源",
 		"copy": "复制注入内容",
 		"copied": "已复制",

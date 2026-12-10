@@ -5696,11 +5696,14 @@ export const PretextExactMessageList = memo(
 					// An injection bubble speaks FOR somebody; its spec carries the verbatim
 					// model-facing copy (`modelFacing`) plus the speaker/source label, which the
 					// inspector shows so the reader can audit what the agent actually received.
-					// A task notice (a system card) carries the same copy: its rows are the reader's
-					// projection, the model got the text.
+					// A task notice or a team status row (system cards) carries the same copy: its rows
+					// or counts are the reader's projection, the model got the text.
+					const noticeKind =
+						item.spec.kind === "system-text"
+							? (item.spec.data as { kind?: unknown } | null)?.kind
+							: undefined;
 					const taskNotice =
-						item.spec.kind === "system-text" &&
-						(item.spec.data as { kind?: unknown } | null)?.kind === "tasks_notice"
+						noticeKind === "tasks_notice" || noticeKind === "team_status"
 							? (item.spec.data as { modelFacing?: unknown; title?: unknown })
 							: null;
 					const injectionData =

@@ -2468,6 +2468,18 @@
 			"answerDiffers": "differs from your pick",
 			"answersHeading": "{{who}} answered {{n}} question(s)"
 		},
+		"teamStatusNotice": {
+			"base": "base {{base}}",
+			"state_queued": "queued {{n}}",
+			"state_in_progress": "in progress {{n}}",
+			"state_in_review": "in review {{n}}",
+			"state_ready": "ready {{n}}",
+			"finished": "finished {{n}}",
+			"noItems": "no open work items",
+			"approvals": "approvals {{n}}",
+			"overlaps": "overlaps {{n}}",
+			"people": "people {{n}}"
+		},
 		"unknownSource": "unknown",
 		"copy": "Copy injected content",
 		"copied": "Copied",

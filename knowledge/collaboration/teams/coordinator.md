@@ -1,7 +1,7 @@
 ---
 id: collaboration.teams.coordinator
 title: 协调者
-summary: 协调者的软限制、保存的输出、团队状态行与提示词。
+summary: 协调者的软限制、保存的输出、团队状态行、团队简报与提示词。
 anchors:
   - server/services/teams/coordinator-limits.ts
   - server/services/teams/coordinator-outputs.ts
@@ -24,6 +24,9 @@ keywords:
   - 团队状态
   - 团队简介
   - brief
+  - teamStatus
+  - getCoordinatorBriefSection
+  - teamBriefForSession
   - sweepOrphanCoordinatorOutputs
 status: draft
 verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
@@ -47,9 +50,14 @@ verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
 - 叙述者删除时一并清掉其保存输出与内存记账；团队解散（会话保留）时同样清掉（`team-conversion.ts:disbandTeam`）；启动时后台分批扫掉已无叙述者的目录（`coordinator-maintenance.ts`）。
 
 团队状态（`team-status.ts`）：
-- 系统在运行开始、压缩/清空上下文后、长运行的工具边界（至少相隔 10 分钟且文本有变）把一行 `team_status` 系统行写进协调者历史，不进系统提示词。
-- 由已有会话升级来的协调者没有上一次记录，下一次运行开始就写第一行（含简报）；解散后不再写（没有团队行）。
-- 文本确定、≤6KB。内容：团队简介（≤4KB，子代理也会拿到）、本周超限计数、待批准调用、工作项（未结束的项有服务端以前开过的 PR 时，行尾带 ` — PR <链接>`，`latestPullRequestLinks`）、成员（最多列 12 人）、重叠、独占路径与持有者（独立一段，未指定的写「未指定持有者」，`pathLockStatusFor`）、最近决策。
+- 系统在运行开始、压缩/清空上下文后、长运行的工具边界（至少相隔 10 分钟且文本有变）把一行 `team_status` 系统行写进协调者历史，不进系统提示词；文本与上一行相同（同一压缩段内）就不写。
+- 由已有会话升级来的协调者没有上一次记录，下一次运行开始就写第一行；解散后不再写（没有团队行）。
+- 文本确定、≤6KB。内容：头（团队名、基线）、本周超限计数、待批准调用、工作项（基线与团队基线不同的项带 ` — 基线 <分支>`，`refs/heads/` 去掉；未结束的项有服务端以前开过的 PR 时，行尾带 ` — PR <链接>`，`latestPullRequestLinks`）、成员一行（「团队里的人（成员 M，旁观者 O）：名字…」，最多 12 个名字，放不下时少列名字并写「另有 N 人」；不写发言时间和受众说明）、重叠、独占路径与持有者（独立一段，未指定的写「未指定持有者」，`pathLockStatusFor`）、最近决策。团队简报（P4 起）不在状态行里。
+- 同一行带一个 `teamStatus` 侧车体（`shared/sidecar-body.ts:SideCarTeamStatusBody`，`team-status.ts:teamStatusBody`）：各状态未结束工作项数、已结束数、待批准数、重叠数、人数、基线；`boundTeamStatusBody` 限 200 字节。模型只看 `modelText`，体只给前端画折叠行（见[消息列表](../../frontend/narrator-ui/message-list.md)）；体存在消息内容 JSON 里，不涉及库表与导入导出。
+
+协调者的团队简报（`team-lead.ts:getCoordinatorBriefSection`）：
+- 团队简报有内容时，`runtimeBasePrompt` 把「团队简报」标题 + 简报文本拼在协调者职责之后（协调者提示词里说简报就在这里）。`team-membership.ts:teamBriefForSession` 对协调者读 `project_teams.brief`，对团队子代理转给 `teamBriefForSubagent`，别的会话为 null。
+- 改简报会改变系统提示词（下一次请求重建前缀），但团队状态行的写入不改提示词。
 
 团队子代理的提示词段（`team-lead.ts:getTeamBriefSection`，`orchestrator.ts:runtimeBasePrompt` 拼在子代理自己的提示词之后）：
 - 团队的每个子代理（两层，`team-membership.ts:teamBriefForSubagent` 按 ACL 根判断）都有一段固定的「团队工作规则」：只做简报的范围、不顺手重构或加没人要求的抽象/配置/兼容层/防御代码、范围外的发现写进汇报；在工作项 worktree 里只改那里、完成前全部提交、跑相关测试，仓库有 `knowledge/index.md` 时跑 `bun scripts/knowledge.ts affected` 并更新节点；被要求合基线或合并时用合并提交、只在被要求时推送/开 PR/合 PR；不碰别人未提交的内容、不直接推基线、不强推、不删分支；评审时阻塞只限错误结果、数据丢失、安全问题、明显回归。
@@ -57,12 +65,13 @@ verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
 
 ## 从哪读起
 - `coordinator-limits.ts`：超限判定与提醒；`coordinator-outputs.ts`：存取与淘汰；`coordinator-maintenance.ts`：生命周期清理。
-- `team-status.ts`：`renderTeamStatus` 渲染、`writeTeamStatusAtPass`/`AtBoundary` 写入时机。
+- `team-status.ts`：`renderTeamStatus` 渲染、`teamStatusBody` 计数体、`writeTeamStatusAtPass`/`AtBoundary` 写入时机。
 - 测试：`coordinator-limits.test.ts`、`coordinator-outputs.test.ts`、`team-status.test.ts`。
 
 ## 改它时
 - 加一种超限类型：`coordinator-limits.ts`、`shared/project-teams.ts` 的事件种类、提醒文案（`team-coordinator-notes.ts` 中英文）、`team-status.ts` 本周计数。
-- 改状态行内容：保持确定性与 6KB/4KB 上限，`team-status.test.ts` 会拦；前端对事件种类的文案在 `team-page-model.ts`。
+- 改状态行内容：保持确定性与 6KB 上限，`team-status.test.ts` 会拦；成员行在 `team-status-members.test.ts`；前端对事件种类的文案在 `team-page-model.ts`。
+- 改计数体：`shared/sidecar-body.ts` 的 `boundTeamStatusBody`（≤200 字节，`sidecar-body.test.ts`）与前端折叠行的摘要（`shared/pretext-layout/team-status-notice.ts`）一起改。
 - 保存输出的目录必须经 `coordinatorOutputsDir`（校验 narrator id）；不要在别处拼路径。
 
 ## 相关

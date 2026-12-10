@@ -757,13 +757,19 @@ describe("disbanding a team and keeping its session", () => {
 		expect((await upgrade(OWNER, { fromNarratorId: id, brief: "Round-trip rules." })).status).toBe(
 			201,
 		);
-		// The upgraded coordinator's next pass writes its first team status, brief included.
+		// The upgraded coordinator's next pass writes its first team status; its brief is in its
+		// system prompt (P4), not in the status.
 		expect(await pass()).toBe(true);
 		const status = await notes(id, TEAM_STATUS_SOURCE);
 		expect(status).toHaveLength(1);
-		expect(JSON.stringify(status[0]?.contentJson)).toContain("Round-trip rules.");
+		expect(JSON.stringify(status[0]?.contentJson)).toContain("[Team status]");
+		expect(JSON.stringify(status[0]?.contentJson)).not.toContain("Round-trip rules.");
+		const { teamBriefForSession } = await import("../../services/teams/team-membership");
+		expect(teamBriefForSession(await row(id))).toBe("Round-trip rules.");
 		expect((await disband(OWNER, id)).status).toBe(200);
 		expect(await pass()).toBe(false);
+		// Disbanded: an ordinary session again, with no team brief.
+		expect(teamBriefForSession(await row(id))).toBeNull();
 		// The team row's creation time names the note: the second upgrade is told again.
 		await Bun.sleep(5);
 		const second = await upgrade(OWNER, { fromNarratorId: id, name: "Round trip 2" });

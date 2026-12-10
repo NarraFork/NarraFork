@@ -22,6 +22,7 @@
 
 import { describe, expect, it } from "bun:test";
 import {
+	boundTeamStatusBody,
 	coerceSideCarBody,
 	rawSideCarToMarkdown,
 	readSideCarBody,
@@ -30,6 +31,7 @@ import {
 	type SideCarBody,
 	type SideCarModelTemplates,
 	sideCarBodyToMarkdown,
+	sideCarBodyToPlainText,
 } from "../sidecar-body";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -795,5 +797,64 @@ describe("coerceSideCarBody / readSideCarBody", () => {
 		expect(readSideCarBody({ bodyJson: { kind: "prose", text: "x" } })?.kind).toBe("prose");
 		expect(readSideCarBody({ bodyJson: null })).toBeUndefined();
 		expect(readSideCarBody({})).toBeUndefined();
+	});
+});
+
+describe("teamStatus bodies (Project Teams P4)", () => {
+	const body: SideCarBody = {
+		kind: "teamStatus",
+		items: { in_progress: 3, ready: 1 },
+		finished: 7,
+		approvals: 1,
+		overlaps: 2,
+		people: 4,
+		base: "main",
+	};
+
+	it("round-trips through the DB and WS shapes unchanged", () => {
+		expect(coerceSideCarBody(body)).toEqual(body);
+		expect(readSideCarBody({ bodyJson: JSON.parse(JSON.stringify(body)) })).toEqual(body);
+		expect(readSideCarBody({ body })).toEqual(body);
+	});
+
+	it("reads back bounded: unknown states, bad counts and a long base never reach the render", () => {
+		const read = coerceSideCarBody({
+			kind: "teamStatus",
+			items: { in_progress: 2.7, merged: 5, ready: -1, queued: "3", bogus: 9 },
+			finished: 1e9,
+			approvals: "1",
+			overlaps: Number.NaN,
+			base: `release/${"x".repeat(100)}`,
+		});
+		expect(read).toEqual({
+			kind: "teamStatus",
+			items: { in_progress: 2 },
+			finished: 9999,
+			approvals: 0,
+			overlaps: 0,
+			people: 0,
+			base: `release/${"x".repeat(22)}…`,
+		});
+		expect(coerceSideCarBody({ kind: "teamStatus", items: [] })?.kind).toBe("teamStatus");
+	});
+
+	it("is small: at most 200 bytes as JSON, whatever the counts", () => {
+		const largest = boundTeamStatusBody({
+			items: { queued: 1e6, in_progress: 1e6, in_review: 1e6, ready: 1e6 },
+			finished: 1e6,
+			approvals: 1e6,
+			overlaps: 1e6,
+			people: 1e6,
+			base: "b".repeat(500),
+		});
+		expect(Buffer.byteLength(JSON.stringify(largest), "utf8")).toBeLessThanOrEqual(200);
+	});
+
+	it("renders no model text (the producer wrote it) and projects only its heading", () => {
+		expect(renderSideCarBodyToText("team_status", body, EN)).toBe("");
+		expect(sideCarBodyToPlainText("team_status", body)).toBe("Team status");
+		expect(sideCarBodyToPlainText("team_status", body, { teamStatusHeading: "团队状态" })).toBe(
+			"团队状态",
+		);
 	});
 });

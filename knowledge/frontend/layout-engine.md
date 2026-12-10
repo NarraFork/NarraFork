@@ -41,6 +41,7 @@ anchors:
   - shared/pretext-layout/source-text.ts
   - shared/pretext-layout/streaming-live-blocks.ts
   - shared/pretext-layout/task-notice.ts
+  - shared/pretext-layout/team-status-notice.ts
   - shared/pretext-layout/text-document-layout.ts
   - shared/pretext-layout/text-document.ts
   - shared/pretext-layout/text-preview.ts
