@@ -37,18 +37,22 @@ export function teamErrorMessage(
 /**
  * The request body: the session, plus the fields that change something. The name is sent only
  * when it differs from the session's title, so an untouched (prefilled) name keeps the title even
- * if the session is renamed meanwhile.
+ * if the session is renamed meanwhile. Likewise the base only when someone typed or picked it
+ * (`baseBranchTyped`): an untouched suggestion is left to the server, which picks the same way
+ * and also knows what the dialog cannot (a worktree the narrator worktree service made, a branch
+ * origin lacks when the team's work starts from origin).
  */
 export function buildUpgradePayload(
 	narratorId: string,
-	fields: { name: string; baseBranch: string; brief: string },
+	fields: { name: string; baseBranch: string; baseBranchTyped?: boolean; brief: string },
 	title: string | null = null,
 ): UpgradeToTeamPayload {
 	const name = fields.name.trim();
+	const baseBranch = fields.baseBranchTyped === false ? "" : fields.baseBranch.trim();
 	return {
 		fromNarratorId: narratorId,
 		...(name && name !== (title ?? "").trim() ? { name } : {}),
-		...(fields.baseBranch.trim() ? { baseBranch: fields.baseBranch.trim() } : {}),
+		...(baseBranch ? { baseBranch } : {}),
 		...(fields.brief.trim() ? { brief: fields.brief } : {}),
 	};
 }

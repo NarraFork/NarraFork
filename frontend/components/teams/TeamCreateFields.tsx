@@ -17,6 +17,8 @@ import { type BaseBranchesState, checkTeamDraft, draftBaseBranch } from "./team-
 export interface TeamDraft {
 	name: string;
 	baseBranch: string;
+	/** Someone typed or picked the base (false: it is still the suggestion, or empty). */
+	baseBranchTyped: boolean;
 	brief: string;
 	setName: (value: string) => void;
 	setBaseBranch: (value: string) => void;
@@ -56,6 +58,7 @@ export function useTeamDraft({
 	return {
 		name,
 		baseBranch,
+		baseBranchTyped: typedBase !== null,
 		brief,
 		setName,
 		setBaseBranch,

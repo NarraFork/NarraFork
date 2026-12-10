@@ -19,7 +19,7 @@ import {
 	type TeamSettings,
 	type TeamWorkStart,
 } from "@shared/project-teams";
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { db } from "../../db";
 import { projects, teamWorkEvents } from "../../db/schema";
 import { AppError } from "../../lib/errors";
@@ -200,12 +200,23 @@ export async function assertStartNotReplaced(projectId: string, start: WorkStart
 
 // ── What an item's branch is compared against ───────────────────────────────
 
-/** Where an item started (`work.created`'s `startFrom`), or null for items made before it. */
+/**
+ * Where an item's branch is compared from: the `startFrom` of its latest `work.created` or (P3a)
+ * `work.base_changed`, so an item moved to another base (say from `origin/release` to the local
+ * `release`) is compared with the base it has now, never with where it was first started. Null
+ * for items made before it.
+ */
 export function itemStartedFrom(itemId: string): string | null {
 	const row = db
 		.select({ detail: teamWorkEvents.detailJson })
 		.from(teamWorkEvents)
-		.where(and(eq(teamWorkEvents.workItemId, itemId), eq(teamWorkEvents.kind, "work.created")))
+		.where(
+			and(
+				eq(teamWorkEvents.workItemId, itemId),
+				inArray(teamWorkEvents.kind, ["work.created", "work.base_changed"]),
+			),
+		)
+		.orderBy(desc(teamWorkEvents.createdAt), desc(teamWorkEvents.id))
 		.limit(1)
 		.get();
 	const from = row?.detail?.startFrom;

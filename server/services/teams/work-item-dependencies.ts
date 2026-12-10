@@ -230,6 +230,12 @@ export function writeDependencies(
 		at: string;
 		/** P3a: the id this write adds for a stacking (not the coordinator's own choice). */
 		autoAdded?: string;
+		/**
+		 * P3a: the coordinator gave this set itself. Recorded even when it equals the stored one,
+		 * so an edge a stacking added and the set keeps becomes the coordinator's own (no longer
+		 * `autoAdded` on the latest change, `stackingDependencyOf`).
+		 */
+		explicit?: boolean;
 	},
 ): boolean {
 	const before = tx
@@ -242,7 +248,8 @@ export function writeDependencies(
 	const next = input.refs.map((ref) => ref.id);
 	const added = next.filter((id) => !before.includes(id));
 	const removed = before.filter((id) => !next.includes(id));
-	if (added.length === 0 && removed.length === 0) return false;
+	const unchanged = added.length === 0 && removed.length === 0;
+	if (unchanged && !input.explicit) return false;
 	if (removed.length > 0)
 		tx.delete(teamWorkItemDependencies)
 			.where(
@@ -273,10 +280,12 @@ export function writeDependencies(
 			added,
 			removed,
 			...(input.autoAdded && added.includes(input.autoAdded) ? { autoAdded: input.autoAdded } : {}),
+			// The same set given again: provenance only, no change (`recordUnblocked` skips it).
+			...(unchanged ? { claimOnly: true } : {}),
 		},
 		at: input.at,
 	});
-	return true;
+	return !unchanged;
 }
 
 // ── Reminding ──────────────────────────────────────────────────────────────
@@ -414,6 +423,9 @@ export function confirmUnblocks(candidates: readonly UnblockCandidate[]): Unbloc
 }
 
 /** One candidate's `work.unblocked`: whether it had started, or null when not recorded. */
+/** Events read to find the latest real dependency change or reminder of one item. */
+const UNBLOCK_LATEST_SCAN = 20;
+
 function recordUnblocked(candidate: UnblockCandidate, at: string): boolean | null {
 	return db.transaction((tx) => {
 		const row = tx
@@ -423,8 +435,9 @@ function recordUnblocked(candidate: UnblockCandidate, at: string): boolean | nul
 			.limit(1)
 			.get();
 		if (!row || TEAM_WORK_ITEM_FINISHED_STATES.includes(row.state)) return null;
+		// The latest of the two, past the ones that only claimed an unchanged set (P3a).
 		const latest = tx
-			.select({ kind: teamWorkEvents.kind })
+			.select({ kind: teamWorkEvents.kind, detail: teamWorkEvents.detailJson })
 			.from(teamWorkEvents)
 			.where(
 				and(
@@ -433,8 +446,9 @@ function recordUnblocked(candidate: UnblockCandidate, at: string): boolean | nul
 				),
 			)
 			.orderBy(desc(teamWorkEvents.createdAt), desc(teamWorkEvents.id))
-			.limit(1)
-			.get();
+			.limit(UNBLOCK_LATEST_SCAN)
+			.all()
+			.find((event) => event.detail?.claimOnly !== true);
 		if (latest?.kind === "work.unblocked") return null;
 		recordWorkEvent(tx, {
 			teamId: candidate.teamId,

@@ -34,11 +34,18 @@ const PSEUDO_REF = /^(?:[A-Z_]+_)?HEAD$/;
  * A base as the coordinator gave it, as a branch: trimmed, `refs/heads/<b>` → `<b>`,
  * `refs/remotes/origin/<b>` → `origin/<b>`. Refused (400) when it cannot be a branch name or
  * names something else: `HEAD` and the `*_HEAD` names, a commit id, `refs/tags/…` or any other ref.
+ * `origin/<b>` always means origin's branch, so a local branch whose own name starts with
+ * `origin/` (`refs/heads/origin/<b>`) is refused as ambiguous rather than read as origin's.
  */
 export function parseItemBase(value: string): string {
 	let base = value.trim();
-	if (base.startsWith("refs/heads/")) base = base.slice("refs/heads/".length);
-	else if (base.startsWith("refs/remotes/origin/"))
+	if (base.startsWith("refs/heads/")) {
+		base = base.slice("refs/heads/".length);
+		if (base.startsWith("origin/"))
+			throw new ValidationError(
+				`"${value.trim().slice(0, 200)}" cannot be a base: a local branch named origin/… reads as origin's branch; rename it, or give origin/<branch> for origin's`,
+			);
+	} else if (base.startsWith("refs/remotes/origin/"))
 		base = `origin/${base.slice("refs/remotes/origin/".length)}`;
 	const name = base.startsWith("origin/") ? base.slice("origin/".length) : base;
 	if (

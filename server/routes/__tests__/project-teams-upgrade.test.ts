@@ -500,6 +500,42 @@ describe("P3a: the default base of an upgraded team", () => {
 		expect(fallback.body.baseBranch).toBe("trunk");
 	});
 
+	test("work starting from origin: the checkout's branch only when origin has it; a given one origin lacks is refused", async () => {
+		const remote = { workStart: "remote" };
+		const unpublished = join(testHome, "default-base-unpublished");
+		await git("worktree", "add", "-q", "-b", "feature/unpublished", unpublished);
+		const fromUnpublished = await session("Unpublished", { cwd: unpublished });
+		const fellBack = await upgrade(OWNER, { fromNarratorId: fromUnpublished, settings: remote });
+		expect(fellBack.status).toBe(201);
+		expect(fellBack.body.baseBranch).toBe("trunk");
+
+		const published = join(testHome, "default-base-published");
+		await git("worktree", "add", "-q", "-b", "feature/published", published);
+		await git("update-ref", "refs/remotes/origin/feature/published", "feature/published");
+		const fromPublished = await session("Published", { cwd: published });
+		const kept = await upgrade(OWNER, { fromNarratorId: fromPublished, settings: remote });
+		expect(kept.status).toBe(201);
+		expect(kept.body.baseBranch).toBe("feature/published");
+
+		// Chosen by a person: refused, not silently another start or another base.
+		const chosen = await session("Chosen", { cwd: await detachedWorktree() });
+		const refused = await upgrade(OWNER, {
+			fromNarratorId: chosen,
+			baseBranch: "feature/unpublished",
+			settings: remote,
+		});
+		expect(refused.status).toBe(409);
+		expect(refused.body.code).toBe("TEAM_BASE_BRANCH_NOT_ON_ORIGIN");
+		expect(parseTraitsOf(await row(chosen))).not.toContain("team");
+		// Starting locally, the same branch is fine.
+		const local = await upgrade(OWNER, {
+			fromNarratorId: chosen,
+			baseBranch: "feature/unpublished",
+			settings: { workStart: "local" },
+		});
+		expect(local.status).toBe(201);
+	});
+
 	test("a work item's branch or a managed worktree's is no base: the project's default", async () => {
 		const onItem = join(testHome, "default-base-item");
 		await git("worktree", "add", "-q", "-b", "team/some-work-1234abcd", onItem);

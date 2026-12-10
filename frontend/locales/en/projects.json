@@ -170,6 +170,7 @@
 				"PROJECT_ARCHIVED": "The project is archived.",
 				"TEAM_PROJECT_NOT_GIT": "The project's directory is not a local Git work tree.",
 				"TEAM_BASE_BRANCH_UNRESOLVED": "The base branch does not resolve to a commit in the project's repository. Enter an existing branch.",
+				"TEAM_BASE_BRANCH_NOT_ON_ORIGIN": "The team's work starts from origin, which has no such branch. Push it or fetch origin first, or pick a branch origin has.",
 				"TEAM_PROJECT_CHANGED": "The project's directory or default branch changed meanwhile. Try again."
 			}
 		},

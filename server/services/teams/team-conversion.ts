@@ -94,6 +94,7 @@ import {
 } from "./team-service";
 import { forgetTeamSessions } from "./team-session-memo";
 import { forgetTeamStatus } from "./team-status";
+import { baseBranchOf, resolveWorkStart } from "./team-work-start";
 import { cancelCheckin } from "./work-items";
 
 /**
@@ -452,6 +453,13 @@ async function prepareUpgrade(
 	return { revision: workspace.revision, cwd: workspace.cwd, rootPath: workspace.git.rootPath };
 }
 
+/** Whether the project's repository has origin's `branch` (`refs/remotes/origin/<branch>`). */
+async function onOrigin(gitPath: string, branch: string): Promise<boolean> {
+	return !!(await teamGit(gitPath)
+		.resolveCommit(`refs/remotes/origin/${branch}`)
+		.catch(() => null));
+}
+
 /** The most directories {@link inManagedWorktree} looks up from a session's directory. */
 const MANAGED_WORKTREE_DEPTH = 32;
 
@@ -571,16 +579,35 @@ export async function upgradeSessionToTeam(
 		);
 
 	// P3a: without a given base, the branch the session's checkout is on, else the project's
-	// default. The same git checks as `createTeam`, before anything is written and outside the
-	// transaction (async git); the transaction re-reads the project row they were made against.
-	const checkoutBranch =
+	// default. A team whose work starts from origin (`remote`, its settings or the project's
+	// default, by hosting) takes the checkout's branch only when origin has it (an unpublished
+	// branch would leave no work able to start), and refuses a given branch origin does not have
+	// rather than changing how its work starts. The same git checks as `createTeam`, before
+	// anything is written and outside the transaction (async git); the transaction re-reads the
+	// project row they were made against.
+	const teamSettings = input.settings ?? {};
+	const remoteStart =
+		(await resolveWorkStart({ projectId: project.id, settings: teamSettings })) === "remote";
+	let checkoutBranch =
 		input.baseBranch === undefined ? await checkoutBranchOf(session.cwd ?? null, gitPath) : null;
+	if (checkoutBranch && remoteStart && !(await onOrigin(gitPath, checkoutBranch)))
+		checkoutBranch = null;
+	if (
+		input.baseBranch !== undefined &&
+		remoteStart &&
+		!baseBranchOf(input.baseBranch).tracking &&
+		!(await onOrigin(gitPath, input.baseBranch))
+	)
+		throw new AppError(
+			`The team's work starts from origin, but origin has no branch "${input.baseBranch}" (no refs/remotes/origin/${input.baseBranch}): push it, or run git fetch origin in the project's repository, or pick a branch origin has`,
+			409,
+			"TEAM_BASE_BRANCH_NOT_ON_ORIGIN",
+		);
 	const baseBranch = input.baseBranch ?? checkoutBranch ?? project.defaultBranch ?? "main";
 	await assertTeamProjectUsable({ gitPath }, baseBranch);
 
 	const workspace = await prepareUpgrade(narratorId, actingUserId, gitPath);
 	const brief = input.brief ?? "";
-	const teamSettings = input.settings ?? {};
 
 	await teamConversionTestHooks.beforeTransaction?.("upgrade", narratorId);
 	const committed = await narratorTraitsLock.acquire(narratorId, async () =>

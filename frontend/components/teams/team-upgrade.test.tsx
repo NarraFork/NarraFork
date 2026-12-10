@@ -88,6 +88,23 @@ describe("the upgrade request", () => {
 		expect(
 			buildUpgradePayload("n1", { name: "Crew", baseBranch: "", brief: "" }, "Feature work"),
 		).toEqual({ fromNarratorId: "n1", name: "Crew" });
+		// P3a: an untouched base suggestion is not sent (the server picks); a typed one is.
+		expect(
+			buildUpgradePayload("n1", {
+				name: "Crew",
+				baseBranch: "feature/x",
+				baseBranchTyped: false,
+				brief: "",
+			}),
+		).toEqual({ fromNarratorId: "n1", name: "Crew" });
+		expect(
+			buildUpgradePayload("n1", {
+				name: "Crew",
+				baseBranch: "feature/x",
+				baseBranchTyped: true,
+				brief: "",
+			}),
+		).toEqual({ fromNarratorId: "n1", name: "Crew", baseBranch: "feature/x" });
 	});
 
 	test("the dialog's draft starts with the title as its value and is checked like a new team", () => {
@@ -133,6 +150,7 @@ describe("the upgrade request", () => {
 		suggestion = "feature/linked";
 		act(() => draft.current.setName("Feature work, stacked"));
 		expect(draft.current.baseBranch).toBe("feature/linked");
+		expect(draft.current.baseBranchTyped).toBe(false);
 		let payload = null as ReturnType<TeamDraft["submit"]>;
 		act(() => {
 			payload = draft.current.submit();
@@ -143,6 +161,7 @@ describe("the upgrade request", () => {
 		expect(draft.current.baseBranch).toBe("");
 		act(() => draft.current.setBaseBranch("release"));
 		expect(draft.current.baseBranch).toBe("release");
+		expect(draft.current.baseBranchTyped).toBe(true);
 		act(() => draft.current.reset());
 		expect(draft.current.baseBranch).toBe("feature/linked");
 		draft.unmount();

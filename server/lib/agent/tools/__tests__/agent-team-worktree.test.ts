@@ -972,6 +972,72 @@ describe("P3a: a work item's own base", () => {
 		});
 		const off = await team({ action: "work.update", item: again.body.item.id, base: "main" });
 		expect(off.body.item.dependsOn.sort()).toEqual([first.body.item.id, third.body.item.id].sort());
+
+		// The same set given again, unchanged, also makes the stacking's edge the coordinator's.
+		const same = await team({ action: "work.create", title: "Same" });
+		await team({ action: "work.update", item: same.body.item.id, base: first.body.item.branch });
+		const restated = await team({
+			action: "work.update",
+			item: same.body.item.id,
+			dependsOn: [first.body.item.id],
+		});
+		expect(restated.body.changed).toBe(false);
+		const sameOff = await team({ action: "work.update", item: same.body.item.id, base: "main" });
+		expect(sameOff.body.item.dependsOn).toEqual([first.body.item.id]);
+		expect(sameOff.body.nextAction).not.toContain("was removed from it");
+	});
+
+	test("origin/<b> is origin's branch; a local branch named origin/<b> is refused as ambiguous", async () => {
+		const local = await commit(source, "local-origin-named.txt");
+		await git(["branch", "origin/release", local]);
+		await git(["update-ref", "refs/remotes/origin/release", `${local}~1`]);
+		const remote = await git(["rev-parse", "refs/remotes/origin/release"]);
+		const tracking = await team({
+			action: "work.create",
+			title: "Origin's",
+			base: "origin/release",
+		});
+		expect(tracking.isError).toBe(false);
+		expect(tracking.body.item.baseRef).toBe("origin/release");
+		// origin's commit, not the local branch of the same short name.
+		expect(await git(["rev-parse", "HEAD"], tracking.body.item.worktree)).toBe(remote);
+		const ambiguous = await team({
+			action: "work.create",
+			title: "Local named origin",
+			base: "refs/heads/origin/release",
+		});
+		expect(ambiguous.isError).toBe(true);
+		expect(ambiguous.body.error.code).toBe("VALIDATION_ERROR");
+		expect(ambiguous.body.error.message).toContain("named origin/");
+	});
+
+	test("after a move from origin/<b> to the local <b>, the branch is compared with the local one", async () => {
+		const { compareRefFor } = await import("@server/services/teams/team-work-start");
+		await git(["branch", "release"]);
+		await git(["update-ref", "refs/remotes/origin/release", "release"]);
+		const created = await team({
+			action: "work.create",
+			title: "Retarget",
+			base: "origin/release",
+		});
+		const resolve = (ref: string) =>
+			git(["rev-parse", "--verify", "--quiet", ref]).catch(() => null);
+		const id = created.body.item.id;
+		expect(await compareRefFor(id, "origin/release", resolve)).toBe("refs/remotes/origin/release");
+		// The local release moves ahead; origin's lags behind it.
+		const checkout = join(temporary, "release-ahead");
+		await git(["worktree", "add", "-q", checkout, "release"]);
+		await commit(checkout, "ahead.txt");
+		const moved = await team({ action: "work.update", item: id, base: "release" });
+		expect(moved.isError).toBe(false);
+		// Compared with the base it has now, not with origin/release it started from.
+		expect(await compareRefFor(id, "release", resolve)).toBe("release");
+		expect(events(id).find((event) => event.kind === "work.base_changed")?.detail).toMatchObject({
+			from: "origin/release",
+			to: "release",
+			ownBase: true,
+			startFrom: "release",
+		});
 	});
 
 	test("work.update moves an unfinished item's base (the record only); finished items and cycles are refused", async () => {

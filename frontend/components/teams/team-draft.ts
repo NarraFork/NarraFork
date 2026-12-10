@@ -120,7 +120,10 @@ export function baseBranchChoices(listing: BaseBranchListing): {
 	current: string | null;
 } {
 	const current = listing.branch;
-	const local = [...new Set(listing.local.map((entry) => entry.name))].filter(validBranch);
+	// A local branch named `origin/…` would read as origin's: not offered.
+	const local = [...new Set(listing.local.map((entry) => entry.name))].filter(
+		(name) => validBranch(name) && !name.startsWith("origin/"),
+	);
 	if (current && local.includes(current))
 		local.splice(0, local.length, current, ...local.filter((name) => name !== current));
 	const remote = [...new Set(listing.remote.map((entry) => entry.name))].filter(

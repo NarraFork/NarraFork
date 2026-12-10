@@ -137,6 +137,11 @@ describe("P3a: the base picker", () => {
 			current: "feature/x",
 		});
 		expect(baseBranchChoices({ ...listing, branch: null }).current).toBeNull();
+		// A local branch named origin/… would read as origin's: not offered.
+		expect(
+			baseBranchChoices({ ...listing, local: [{ name: "main" }, { name: "origin/release" }] })
+				.local,
+		).toEqual(["main"]);
 		// Names the team route would refuse are not offered.
 		expect(
 			baseBranchChoices({ ...listing, local: [{ name: "ok" }, { name: "-bad" }, { name: "x..y" }] })

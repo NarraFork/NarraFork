@@ -72,13 +72,14 @@ import type { NarratorPrincipal } from "../narrator-acl";
 import { type BranchNumstat, type TeamGit, teamGit } from "./team-git";
 import { checkKnowledge, type KnowledgeStaleDetails } from "./team-knowledge";
 import { assertNotMerging } from "./team-merge-guard";
-import { readChangedPaths, storeChangedPaths } from "./team-overlap";
+import { invalidateProjectOverlaps, readChangedPaths, storeChangedPaths } from "./team-overlap";
 import { releasePathLocksOfFinishedWork } from "./team-path-locks";
 import { latestPullRequest, prClosedForItem } from "./team-pr-state";
 import {
 	assertStartNotReplaced,
 	baseBranchOf,
 	compareRefFor,
+	resolveWorkStart,
 	workStartPoint,
 } from "./team-work-start";
 import {
@@ -1295,6 +1296,17 @@ export async function updateWorkItem(input: {
 	}
 	const stackedOn = base !== null ? workItemOnBranch(team.teamId, base) : null;
 	const leaving = moving ? workItemOnBranch(team.teamId, previous) : null;
+	// What its branch is compared with from now on (`compareRefFor`): an own base as given, the
+	// team's base as the team's work start says (no fetch here).
+	const ownBase = base !== null && base !== team.baseBranch;
+	const startFrom =
+		!moving || base === null
+			? null
+			: ownBase ||
+					(await resolveWorkStart({ projectId: team.projectId, settings: team.settings })) ===
+						"local"
+				? base
+				: `origin/${baseBranchOf(base).branch}`;
 	const now = new Date().toISOString();
 	let dependenciesChanged = false;
 	let dependencyAdded = false;
@@ -1326,6 +1338,9 @@ export async function updateWorkItem(input: {
 			}
 		}
 		if (ids || autoAdded || dependencyRemoved) {
+			// A given set that keeps an edge a stacking added makes it the coordinator's own:
+			// recorded even when the ids are the same.
+			const auto = ids ? stackingDependencyOf(tx, item.id) : null;
 			dependenciesChanged = writeDependencies(tx, {
 				teamId: team.teamId,
 				itemId: item.id,
@@ -1333,12 +1348,22 @@ export async function updateWorkItem(input: {
 				actor: input.actor,
 				at: now,
 				autoAdded,
+				explicit: auto !== null && next.includes(auto) && auto !== autoAdded,
 			});
 			dependencyAdded = dependenciesChanged && autoAdded !== undefined;
 			if (!dependenciesChanged) dependencyRemoved = null;
 		}
 		if (!moving && !dependenciesChanged) return;
-		updateItem(tx, item, moving && base !== null ? { baseRef: base } : {}, now);
+		// A new base: the stored changed paths (read against the old one) are dropped; the next
+		// pass reads them again, and a pass still reading against the old base keeps nothing.
+		updateItem(
+			tx,
+			item,
+			moving && base !== null
+				? { baseRef: base, changedPathsJson: null, changedPathsAtSha: null }
+				: {},
+			now,
+		);
 		if (moving && base !== null)
 			recordWorkEvent(tx, {
 				teamId: team.teamId,
@@ -1348,13 +1373,15 @@ export async function updateWorkItem(input: {
 				detail: {
 					from: previous,
 					to: base,
-					ownBase: base !== team.baseBranch,
+					ownBase,
+					startFrom,
 					...(stackedOn ? { stackedOn: stackedOn.id } : {}),
 				},
 				at: now,
 			});
 	});
 	const changed = moving || dependenciesChanged;
+	if (moving) invalidateProjectOverlaps(team.projectId);
 	if (changed) eventBus.emit({ type: "team:communication_changed", teamId: team.teamId });
 	return {
 		item: requireWorkItem(team.teamId, item.id),
@@ -1382,6 +1409,8 @@ export function markMergedByAncestry(input: {
 	base: string;
 	expectedHeadSha: string | null;
 	expectedUpdatedAt: string;
+	/** P3a: the item's `base_ref` the ancestry was checked against (refused when it moved). */
+	expectedBaseRef?: string | null;
 }): boolean {
 	return markMerged({
 		...input,
@@ -1471,6 +1500,7 @@ function markMerged(input: {
 	actor: WorkActor;
 	detail: Record<string, unknown> & { detectedBy: string };
 	anyLiveState?: boolean;
+	expectedBaseRef?: string | null;
 }): boolean {
 	const now = new Date().toISOString();
 	let merged = false;
@@ -1494,6 +1524,7 @@ function markMerged(input: {
 				item.headSha !== input.expectedHeadSha ||
 				(!input.anyLiveState && item.headSha !== input.head) ||
 				item.updatedAt !== input.expectedUpdatedAt ||
+				(input.expectedBaseRef !== undefined && item.baseRef !== input.expectedBaseRef) ||
 				!teamStillActive(tx, item.teamId)
 			)
 				return;
