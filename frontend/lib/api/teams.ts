@@ -9,6 +9,7 @@ import type {
 	TeamListResponse,
 	TeamMembersResponse,
 	TeamPageSummary,
+	TeamPathLocksResponse,
 	TeamPrMergeMethod,
 	TeamRunningResponse,
 	TeamSettingsPatch,
@@ -188,6 +189,15 @@ export const teamsApi = {
 			method: target ? "PUT" : "DELETE",
 			...(target ? { body: JSON.stringify({ target }) } : {}),
 		}),
+	/** Q4: the project's exclusive paths and their holders (project read). */
+	getPathLocks: (projectId: string) =>
+		request<TeamPathLocksResponse>(`/projects/${encodeURIComponent(projectId)}/path-locks`),
+	/** Q4: a project manager releases one exclusive path's holder. */
+	releasePathLock: (projectId: string, pattern: string) =>
+		request<{ released: boolean; pattern: string }>(
+			`/projects/${encodeURIComponent(projectId)}/path-locks/release`,
+			{ method: "POST", body: JSON.stringify({ pattern }) },
+		),
 	/** G: read a ready item's pull request from GitHub now (unless read in the last 20 s). */
 	refreshTeamPullRequest: (projectId: string, teamId: string, itemId: string) =>
 		request<TeamWorkPrRefreshResponse>(

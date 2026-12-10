@@ -50,6 +50,7 @@ import { projectReadAdapter } from "../services/read";
 import { collectAllPages, parseLimitQuery, singlePage } from "../services/read/read-collect";
 import { isGitWorkTree } from "../services/teams/team-git";
 import { keepPinnedGithubTarget } from "../services/teams/team-github-pin";
+import { invalidateExclusivePathProjects } from "../services/teams/team-path-lock-guard";
 import { projectHasTeams } from "../services/teams/team-records";
 import { removeTabFromAllUsers } from "../services/user-preferences-service";
 import { withProjectRetirement } from "../services/worktree-lifecycle-guard";
@@ -468,6 +469,55 @@ projectRoutes.get("/:id", async (c) => {
 	});
 });
 
+/** The `teams.exclusivePaths` of a settings value, or undefined. */
+function storedExclusivePaths(settings: unknown): unknown {
+	let value = settings;
+	if (typeof value === "string") {
+		try {
+			value = JSON.parse(value);
+		} catch {
+			return undefined;
+		}
+	}
+	const teams = (value as { teams?: unknown } | null)?.teams;
+	return teams && typeof teams === "object"
+		? (teams as { exclusivePaths?: unknown }).exclusivePaths
+		: undefined;
+}
+
+/**
+ * When a PATCH body sends `chapterSettings.teams.exclusivePaths` exactly as stored, take it out
+ * before validation (one primary-key read) and report so: the stored list is then kept as it is
+ * (`keepExclusivePaths`), whatever limits it predates.
+ */
+function dropUnchangedExclusivePaths(projectId: string, body: unknown): boolean {
+	const teams = (body as { chapterSettings?: { teams?: unknown } } | null)?.chapterSettings?.teams;
+	if (!teams || typeof teams !== "object" || Array.isArray(teams)) return false;
+	const incoming = (teams as { exclusivePaths?: unknown }).exclusivePaths;
+	if (!Array.isArray(incoming)) return false;
+	const row = db
+		.select({ settings: projects.chapterSettings })
+		.from(projects)
+		.where(eq(projects.id, projectId))
+		.get();
+	const stored = storedExclusivePaths(row?.settings);
+	if (!Array.isArray(stored) || JSON.stringify(stored) !== JSON.stringify(incoming)) return false;
+	delete (teams as { exclusivePaths?: unknown }).exclusivePaths;
+	return true;
+}
+
+/** Put the stored exclusive paths back into merged settings whose `teams` replaced them. */
+function keepExclusivePaths(
+	current: Record<string, unknown>,
+	merged: Record<string, unknown>,
+	keep: boolean,
+): Record<string, unknown> {
+	const stored = storedExclusivePaths(current);
+	const teams = merged.teams;
+	if (!keep || stored === undefined || !teams || typeof teams !== "object") return merged;
+	return { ...merged, teams: { ...(teams as Record<string, unknown>), exclusivePaths: stored } };
+}
+
 projectRoutes.patch("/:id", async (c) => {
 	requireSqliteProjectMutation("Project updates");
 	const id = c.req.param("id");
@@ -475,7 +525,11 @@ projectRoutes.patch("/:id", async (c) => {
 	// in the project works, so editing them is a management action rather than a
 	// write one.
 	await requireProjectAccess(c, id, "manage");
-	const parsed = updateProjectSchema.safeParse(await c.req.json());
+	const body = await c.req.json();
+	// Q4: a client sending back the stored exclusive paths unchanged (the Work Start picker sends
+	// the whole `teams`) is not held to the list's newer limits: those apply to a changed list.
+	const keepStoredExclusivePaths = dropUnchangedExclusivePaths(id, body);
+	const parsed = updateProjectSchema.safeParse(body);
 	if (!parsed.success) throw new ValidationError(parsed.error.message);
 	const { chapterSettings: incomingSettings, ...rest } = parsed.data;
 
@@ -504,6 +558,7 @@ projectRoutes.patch("/:id", async (c) => {
 			}
 			// G: the confirmed GitHub repository is kept (only `PUT …/team-github` writes it).
 			merged = keepPinnedGithubTarget(current, { ...current, ...incomingSettings });
+			merged = keepExclusivePaths(current, merged, keepStoredExclusivePaths);
 		}
 		const row = tx
 			.update(projects)
@@ -521,8 +576,14 @@ projectRoutes.patch("/:id", async (c) => {
 	if (!updated) throw new NotFoundError("Project", id);
 	if (mergedSettings !== undefined || rest.gitPath !== undefined) {
 		executionPolicyEngine.invalidateProject(id);
+		// Q4: the permission engine's list of projects with exclusive paths and their roots.
+		invalidateExclusivePathProjects();
 	}
-	if (rest.gitPath !== undefined) await indexNewProjectRoot(id);
+	if (rest.gitPath !== undefined) {
+		await indexNewProjectRoot(id);
+		// Q4: only a project that owns its root (`root_key`) locks the shared checkout's paths.
+		invalidateExclusivePathProjects();
+	}
 
 	return c.json(updated);
 });

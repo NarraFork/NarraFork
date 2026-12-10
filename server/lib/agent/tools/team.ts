@@ -14,6 +14,7 @@
 import {
 	TEAM_CHECKIN_MAX_MINUTES,
 	TEAM_CHECKIN_MIN_MINUTES,
+	TEAM_EXCLUSIVE_PATH_MAX_LENGTH,
 	TEAM_REVIEW_SUMMARY_MAX_LENGTH,
 	TEAM_REVIEW_VERDICTS,
 	TEAM_TOOL_ACTIONS,
@@ -31,7 +32,9 @@ export const TEAM_TOOL_NAME = "Team";
 /** Actions that only read; every other action writes team state. */
 export function isTeamReadAction(input: Record<string, unknown>): boolean {
 	return (
-		input.action === "work.list" || (input.action === "brief" && typeof input.text !== "string")
+		input.action === "work.list" ||
+		input.action === "lock.status" ||
+		(input.action === "brief" && typeof input.text !== "string")
 	);
 }
 
@@ -52,7 +55,7 @@ export const teamToolParameters = z.object({
 	action: z
 		.enum(TEAM_TOOL_ACTIONS)
 		.describe(
-			"work.list | work.create | work.update | work.review | work.ready | work.merged | work.sync | work.cancel | brief | checkin | cleanup | decision",
+			"work.list | work.create | work.update | work.review | work.ready | work.merged | work.sync | work.cancel | brief | checkin | cleanup | decision | lock.assign | lock.release | lock.status",
 		),
 	item: z
 		.string()
@@ -144,6 +147,22 @@ export const teamToolParameters = z.object({
 	confirmedLoss: confirmedLossSchema
 		.optional()
 		.describe("cleanup with force: copy details.loss from the refused cleanup exactly."),
+	path: z
+		.string()
+		.min(1)
+		.max(TEAM_EXCLUSIVE_PATH_MAX_LENGTH)
+		.optional()
+		.describe(
+			"lock.assign / lock.release: one of the project's exclusive paths (as lock.status lists it), or a path under exactly one of them.",
+		),
+	holder: z
+		.string()
+		.min(1)
+		.max(200)
+		.optional()
+		.describe(
+			'lock.assign: the running member of your team that will hold the lock: a subagent\'s id or alias, or "self" for you.',
+		),
 });
 
 type TeamInput = z.infer<typeof teamToolParameters>;
@@ -184,6 +203,32 @@ async function resolveReviewer(ctx: ToolContext, reviewer: string | undefined) {
 	if (!trimmed) return null;
 	const { resolveTaskAlias } = await import("../../../services/subagent-alias");
 	return resolveTaskAlias(ctx.narratorId, trimmed);
+}
+
+/** A lock holder the coordinator named: itself (`self`, its own id) or a subagent's alias or id. */
+async function resolveHolder(ctx: ToolContext, holder: string): Promise<string> {
+	const trimmed = holder.trim();
+	if (trimmed === "self" || trimmed === "me" || trimmed === ctx.narratorId) return ctx.narratorId;
+	const { resolveTaskAlias } = await import("../../../services/subagent-alias");
+	return resolveTaskAlias(ctx.narratorId, trimmed);
+}
+
+async function lockStatusOf(coordinatorId: string) {
+	const { pathLockStatusFor } = await import("../../../services/teams/team-path-locks");
+	return (await pathLockStatusFor(coordinatorId)).map((entry) => ({
+		path: entry.pattern,
+		holder:
+			entry.holder === null
+				? null
+				: entry.holder.team === "mine"
+					? {
+							id: entry.holder.id,
+							alias: entry.holder.label,
+							team: "yours",
+							...(entry.holder.self ? { self: true } : {}),
+						}
+					: { team: entry.holder.name === null ? "another team" : entry.holder.name },
+	}));
 }
 
 function cleanupNextAction(code: string): string {
@@ -425,6 +470,54 @@ async function run(input: TeamInput, ctx: ToolContext): Promise<ToolResult> {
 				nextAction: "Also say it in your report to the members.",
 			});
 		}
+		case "lock.status": {
+			const paths = await lockStatusOf(coordinatorId);
+			return result({
+				paths,
+				...(paths.length === 0
+					? {
+							note: "This project lists no exclusive paths; a person lists them in the project settings.",
+						}
+					: {}),
+			});
+		}
+		case "lock.assign": {
+			const { assignPathLock } = await import("../../../services/teams/team-path-locks");
+			const holderId = await resolveHolder(ctx, requireField(input, "holder", action));
+			const change = await assignPathLock({
+				coordinatorId,
+				path: requireField(input, "path", action),
+				holderId,
+				actor,
+			});
+			const label = holderId === coordinatorId ? "you" : await workerLabel(ctx, holderId);
+			return result({
+				path: change.pattern,
+				holder: holderId,
+				previous: change.previous,
+				changed: change.changed,
+				nextAction:
+					holderId === coordinatorId
+						? "You hold it now: only your own file writes (and those of helper subagents you start that work on no item) may change paths under it; your workers may not: assign it to the one making the change."
+						: `${label} holds it now: only its file writes (and those of helper subagents it starts) may change paths under it. Tell it (Send) that it holds the lock, and tell other agents that need a change there to Send it to ${label}.`,
+			});
+		}
+		case "lock.release": {
+			const { releasePathLock } = await import("../../../services/teams/team-path-locks");
+			const change = await releasePathLock({
+				coordinatorId,
+				path: requireField(input, "path", action),
+				actor,
+			});
+			return result({
+				path: change.pattern,
+				previous: change.previous,
+				changed: change.changed,
+				nextAction: change.changed
+					? "Nobody holds it now: every agent write under it is refused until you assign it again."
+					: "Your team did not hold it; nothing changed.",
+			});
+		}
 		case "cleanup": {
 			const outcome = await items.cleanupWorkItem({
 				coordinatorId,
@@ -461,7 +554,8 @@ export const teamTool: ToolDefinition = {
 		"work.sync tells the item's worker to merge the base into its branch with a merge commit (never on the server, never a rebase); it brings in origin/<base> or the local base, as the team's settings say; " +
 		"work.cancel stops tracking an item; cleanup removes a cancelled or merged item's worktree (never its branch) and always asks a person; " +
 		"brief reads or replaces the team brief every subagent follows; decision records a decision taken on people's behalf; " +
-		"checkin schedules one wake-up of this session after N minutes.",
+		"checkin schedules one wake-up of this session after N minutes; " +
+		"lock.status lists the project's exclusive paths (a person sets them in the project settings; agents never add one) with each one's holder; lock.assign gives one exclusive path (path) to a running member of your team (holder: a subagent's id or alias, or \"self\"), or moves it to another member, and is refused (TEAM_PATH_LOCK_HELD) while another team holds it; lock.release frees one your team holds. Only the file writes of the holder and of the helper subagents it starts (not a work item's worker: a lock you hold does not let your workers write) may change paths under an exclusive path; with no holder every agent write there is refused.",
 	parameters: teamToolParameters,
 	async execute(args, ctx): Promise<ToolResult> {
 		const parsed = teamToolParameters.safeParse(args);

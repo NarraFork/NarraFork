@@ -223,6 +223,12 @@ export const TEAM_TOOL_ACTIONS = [
 	"work.update",
 	/** P1a: record that an agent merged the item (its commit is checked to be in the base). */
 	"work.merged",
+	/** Q4: give one exclusive path's lock to a running member of the team (or transfer it). */
+	"lock.assign",
+	/** Q4: release one exclusive path's lock this team holds. */
+	"lock.release",
+	/** Q4: list the project's exclusive paths and who holds each. */
+	"lock.status",
 	"brief",
 	"checkin",
 	"cleanup",
@@ -386,8 +392,6 @@ export interface TeamBoardItem {
 	lastReview: TeamReviewVerdict | null;
 	/** Whether a worktree is still recorded (finished items with one can be cleaned). */
 	hasWorktree: boolean;
-	/** Project-level exclusive lock key, when the item holds one. */
-	exclusiveKey: string | null;
 	createdAt: string;
 	updatedAt: string;
 	/** R: what a working or waiting worker did last; absent or null otherwise. */
@@ -591,21 +595,17 @@ export const TEAM_OVERLAP_NOTICE_INTERVAL_MS = 10 * 60_000;
  */
 export const TEAM_CHANGED_DIR_SUFFIX = "/";
 
-/** Most exclusive path globs one project lists, and their UTF-8 budget serialized. */
-export const TEAM_EXCLUSIVE_PATHS_MAX = 50;
+/**
+ * Most exclusive path globs one project lists (people edit the list in the project settings;
+ * each glob is one lock with its own holder), and their UTF-8 budget serialized.
+ */
+export const TEAM_EXCLUSIVE_PATHS_MAX = 10;
 export const TEAM_EXCLUSIVE_PATHS_MAX_BYTES = 4 * 1024;
 export const TEAM_EXCLUSIVE_PATH_MAX_LENGTH = 200;
 
 /**
- * The lock key a work item holds while its changes touch the project's exclusive paths: one lock
- * per project (`team_work_items (project_id, exclusive_key)` is unique), taken at `work.ready`,
- * released when the holder is merged or cancelled, or by a person with project manage access.
- */
-export const TEAM_EXCLUSIVE_LOCK_KEY = "paths";
-
-/**
  * Teams settings of a project (`projects.chapter_settings.teams`). Example for NarraFork itself,
- * where only one in-flight branch may add a migration:
+ * where one agent at a time keeps the migrations:
  * `{ "exclusivePaths": ["drizzle/**", "drizzle-postgres/**", "server/db/schema.ts"] }`.
  * Nothing is filled in automatically.
  */
@@ -621,9 +621,11 @@ export interface TeamProjectSettings {
 	 */
 	github?: TeamGithubTarget;
 	/**
-	 * Path globs (relative to the repository root, `**` for any depth) only one item may change at
-	 * a time. `dir/` is stored as `dir/**`; a bare name without glob characters (`drizzle`) covers
-	 * that file or directory and everything under it.
+	 * Path globs (relative to the repository root, `**` for any depth) only their lock's holder
+	 * (one agent a coordinator assigns, `team_path_locks`) may change with its file writes; with no
+	 * holder, no agent may. At most {@link TEAM_EXCLUSIVE_PATHS_MAX}. `dir/` is stored as `dir/**`;
+	 * a bare name without glob characters (`drizzle`) covers that file or directory and everything
+	 * under it.
 	 */
 	exclusivePaths?: string[];
 }
@@ -637,7 +639,10 @@ export interface TeamGithubTarget {
 	confirmedAt: string | null;
 }
 
-/** Events written by X. */
+/**
+ * Events written by X. The three `work.exclusive_*` kinds are the old ready-time lock's: no longer
+ * written, still shown in the activity of teams that recorded them.
+ */
 export const TEAM_OVERLAP_EVENT_KINDS = [
 	"work.merged",
 	"work.overlap",
@@ -646,6 +651,20 @@ export const TEAM_OVERLAP_EVENT_KINDS = [
 	"work.exclusive_released",
 ] as const;
 export type TeamOverlapEventKind = (typeof TEAM_OVERLAP_EVENT_KINDS)[number];
+
+/**
+ * Q4: events of the exclusive paths' locks, team-level (no work item), on the holder's team:
+ * a coordinator assigned or transferred one (`lock.assigned`, detail `{ pattern, holder,
+ * previous }`), it was released (`lock.released`, detail `{ pattern, holder, reason }`: the
+ * coordinator, a person (`forced`), or automatically), and a work item's branch changed paths
+ * under a lock its worker does not hold (`lock.violation`, on that item, recorded once per set).
+ */
+export const TEAM_PATH_LOCK_EVENT_KINDS = [
+	"lock.assigned",
+	"lock.released",
+	"lock.violation",
+] as const;
+export type TeamPathLockEventKind = (typeof TEAM_PATH_LOCK_EVENT_KINDS)[number];
 
 /** How much of a work item the reader may see. */
 export type TeamOverlapAccess = "member" | "reader" | "hidden";
@@ -665,7 +684,6 @@ export interface TeamOverlapItemRef {
 	id?: string;
 	state?: TeamWorkItemState;
 	branch?: string | null;
-	exclusiveKey?: string | null;
 }
 
 export interface TeamOverlapEntry {
@@ -676,13 +694,31 @@ export interface TeamOverlapEntry {
 	items: TeamOverlapItemRef[];
 }
 
-export interface TeamExclusiveLockView {
-	key: string;
-	holder: TeamOverlapItemRef;
-	/** The reader may force-release it (project manage access). */
+/**
+ * Q4: who holds one exclusive path, as one person may see it: a reader of the holder's team sees
+ * the team and the holder (alias and id); anyone else only that another team holds it.
+ */
+export interface TeamPathLockHolderView {
+	access: TeamOverlapAccess;
+	teamId?: string;
+	teamName?: string;
+	/** Reader and member: the holder narrator and its alias. */
+	id?: string;
+	label?: string;
+	assignedAt?: string;
+}
+
+/** One exclusive path of a project and its holder (null: nobody holds it). */
+export interface TeamPathLockView {
+	pattern: string;
+	holder: TeamPathLockHolderView | null;
+}
+
+/** `GET /api/projects/:projectId/path-locks`. */
+export interface TeamPathLocksResponse {
+	paths: TeamPathLockView[];
+	/** The reader may force-release a holder (project manage access). */
 	canRelease: boolean;
-	/** The holder's id, for the release call (only when the reader may release it). */
-	holderId?: string;
 }
 
 /** `GET /api/projects/:projectId/team-overlaps`. */
@@ -699,7 +735,6 @@ export interface TeamOverlapResponse {
 	/** Entries not listed (over {@link TEAM_OVERLAP_LIST_LIMIT}). */
 	moreEntries: number;
 	exclusivePaths: string[];
-	locks: TeamExclusiveLockView[];
 }
 
 // ── M1: several people in one team ───────────────────────────────────────────

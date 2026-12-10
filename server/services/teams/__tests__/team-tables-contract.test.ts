@@ -7,7 +7,8 @@
  * a team's worktrees never disappears by cascade); deleting the team cascades its work items and
  * events; worktree and worker references go NULL with their rows; the status / state / review
  * checks and the byte budgets (brief 4 KB, settings 16 KB, changed paths 128 KiB, event detail
- * 8 KB, counted in bytes on both sides); the exclusive key is unique per project only while set.
+ * 8 KB, counted in bytes on both sides); an exclusive path has at most one holder per project,
+ * and its lock row goes with its holder, its team and its project.
  *
  * The PostgreSQL half is gated by PG_INTEGRATION=1; when requested, an unavailable database
  * FAILS the test.
@@ -81,18 +82,33 @@ async function runContract(driver: Driver, prefix: string): Promise<void> {
 	await ok(
 		item(
 			"a",
-			", state, worktree_resource_id, worker_narrator_id, exclusive_key, last_review",
-			`, 'in_progress', ${q(id("wt"))}, ${q(id("worker"))}, 'migrations', 'clear'`,
+			", state, worktree_resource_id, worker_narrator_id, last_review",
+			`, 'in_progress', ${q(id("wt"))}, ${q(id("worker"))}, 'clear'`,
 		),
 	);
 	expect(
 		await driver.scalar(`SELECT review_rounds FROM team_work_items WHERE id = ${q(id("a"))}`),
 	).toBe("0");
-	// The exclusive key is unique per project while set; unset keys never collide.
+	// The old per-item lock column is gone.
 	await refused(item("b", ", exclusive_key", ", 'migrations'"));
 	await ok(item("c"));
 	await ok(item("d"));
-	await ok(item("e", ", exclusive_key", ", 'migrations'", "project2", "lead2"));
+	await ok(item("e", "", "", "project2", "lead2"));
+
+	// Exclusive path holders: one per (project, glob); the holder, its team and the project
+	// must exist; the glob is 1..200 characters.
+	const lock = (pattern: string, holder: string, teamId = "lead", project = "project") =>
+		`INSERT INTO team_path_locks (project_id, pattern, holder_narrator_id, team_id, assigned_by, assigned_at)
+		VALUES (${q(id(project))}, ${q(pattern)}, ${q(id(holder))}, ${q(id(teamId))}, ${q(id("lead"))}, ${q(NOW)})`;
+	await ok(lock("drizzle/**", "worker"));
+	await refused(lock("drizzle/**", "lead"));
+	await ok(lock("server/db/schema.ts", "lead"));
+	await ok(lock("drizzle/**", "lead2", "lead2", "project2"));
+	await refused(lock("x/**", "missing-narrator"));
+	await refused(lock("y/**", "lead", "missing-team"));
+	await refused(lock("z/**", "lead", "lead", "missing-project"));
+	await refused(lock("", "lead"));
+	await refused(lock("p".repeat(201), "lead"));
 
 	// Events.
 	const event = (name: string, item: string | null, columns = "", values = "") =>
@@ -120,9 +136,11 @@ async function runContract(driver: Driver, prefix: string): Promise<void> {
 	expect(await count("team_work_item_dependencies", `item_id = ${q(id("d"))}`)).toBe(0);
 	expect(await count("team_work_item_dependencies", `item_id = ${q(id("c"))}`)).toBe(1);
 
-	// SET NULL references.
+	// SET NULL references; the deleted worker's lock goes with it.
 	await ok(`DELETE FROM narrator_worktree_resources WHERE id = ${q(id("wt"))}`);
 	await ok(`DELETE FROM narrators WHERE id = ${q(id("worker"))}`);
+	expect(await count("team_path_locks", `holder_narrator_id = ${q(id("worker"))}`)).toBe(0);
+	expect(await count("team_path_locks", `team_id = ${q(id("lead"))}`)).toBe(1);
 	expect(
 		await driver.scalar(
 			`SELECT count(*) FROM team_work_items WHERE id = ${q(id("a"))} AND worktree_resource_id IS NULL AND worker_narrator_id IS NULL`,
@@ -139,6 +157,7 @@ async function runContract(driver: Driver, prefix: string): Promise<void> {
 	expect(await count("team_work_items", `team_id = ${q(id("lead"))}`)).toBe(0);
 	expect(await count("team_work_events", `team_id = ${q(id("lead"))}`)).toBe(0);
 	expect(await count("team_work_item_dependencies", `team_id = ${q(id("lead"))}`)).toBe(0);
+	expect(await count("team_path_locks", `team_id = ${q(id("lead"))}`)).toBe(0);
 	await ok(`DELETE FROM narrators WHERE id = ${q(id("lead"))}`);
 	expect(await count("team_work_items", `team_id = ${q(id("lead2"))}`)).toBe(1);
 }

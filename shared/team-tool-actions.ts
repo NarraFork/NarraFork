@@ -24,6 +24,9 @@ export const TEAM_TOOL_ACTION_KEYS = [
 	"checkin",
 	"decision",
 	"cleanup",
+	"lock.assign",
+	"lock.release",
+	"lock.status",
 ] as const;
 export type TeamToolActionKey = (typeof TEAM_TOOL_ACTION_KEYS)[number];
 
@@ -46,6 +49,9 @@ export const TEAM_TOOL_ACTION_EVENT_LABEL: Readonly<Record<TeamToolActionKey, st
 	checkin: "team_checkin",
 	decision: "team_decision",
 	cleanup: "work_cleanup",
+	"lock.assign": "lock_assigned",
+	"lock.release": "lock_released",
+	"lock.status": null,
 };
 
 /** The i18n key under `narrator:teamTool.` (dots are i18next's key separator). */

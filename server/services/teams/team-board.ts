@@ -414,7 +414,6 @@ const BOARD_ITEM_COLUMNS = {
 	reviewRounds: teamWorkItems.reviewRounds,
 	lastReview: teamWorkItems.lastReview,
 	worktreeResourceId: teamWorkItems.worktreeResourceId,
-	exclusiveKey: teamWorkItems.exclusiveKey,
 	createdAt: teamWorkItems.createdAt,
 	updatedAt: teamWorkItems.updatedAt,
 	worker: {
@@ -435,7 +434,6 @@ type BoardItemRow = {
 	reviewRounds: number;
 	lastReview: TeamBoardItem["lastReview"];
 	worktreeResourceId: string | null;
-	exclusiveKey: string | null;
 	createdAt: string;
 	updatedAt: string;
 	worker: { id: string; title: string | null; status: string } | null;
@@ -455,7 +453,6 @@ function boardItemOf(row: BoardItemRow): TeamBoardItem {
 		reviewRounds: row.reviewRounds,
 		lastReview: row.lastReview,
 		hasWorktree: row.worktreeResourceId !== null,
-		exclusiveKey: row.exclusiveKey,
 		createdAt: row.createdAt,
 		updatedAt: row.updatedAt,
 		activity:

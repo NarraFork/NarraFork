@@ -26,7 +26,7 @@ keywords:
   - brief
   - sweepOrphanCoordinatorOutputs
 status: draft
-verified_at: d63c1b3698da51fa6990f0ea21da2e75fe547ad4
+verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
 ---
 # 协调者
 
@@ -49,7 +49,7 @@ verified_at: d63c1b3698da51fa6990f0ea21da2e75fe547ad4
 团队状态（`team-status.ts`）：
 - 系统在运行开始、压缩/清空上下文后、长运行的工具边界（至少相隔 10 分钟且文本有变）把一行 `team_status` 系统行写进协调者历史，不进系统提示词。
 - 由已有会话升级来的协调者没有上一次记录，下一次运行开始就写第一行（含简报）；解散后不再写（没有团队行）。
-- 文本确定、≤6KB。内容：团队简介（≤4KB，子代理也会拿到）、本周超限计数、待批准调用、工作项（未结束的项有服务端以前开过的 PR 时，行尾带 ` — PR <链接>`，`latestPullRequestLinks`）、成员（最多列 12 人）、重叠与独占锁、最近决策。
+- 文本确定、≤6KB。内容：团队简介（≤4KB，子代理也会拿到）、本周超限计数、待批准调用、工作项（未结束的项有服务端以前开过的 PR 时，行尾带 ` — PR <链接>`，`latestPullRequestLinks`）、成员（最多列 12 人）、重叠、独占路径与持有者（独立一段，未指定的写「未指定持有者」，`pathLockStatusFor`）、最近决策。
 
 团队子代理的提示词段（`team-lead.ts:getTeamBriefSection`，`orchestrator.ts:runtimeBasePrompt` 拼在子代理自己的提示词之后）：
 - 团队的每个子代理（两层，`team-membership.ts:teamBriefForSubagent` 按 ACL 根判断）都有一段固定的「团队工作规则」：只做简报的范围、不顺手重构或加没人要求的抽象/配置/兼容层/防御代码、范围外的发现写进汇报；在工作项 worktree 里只改那里、完成前全部提交、跑相关测试，仓库有 `knowledge/index.md` 时跑 `bun scripts/knowledge.ts affected` 并更新节点；被要求合基线或合并时用合并提交、只在被要求时推送/开 PR/合 PR；不碰别人未提交的内容、不直接推基线、不强推、不删分支；评审时阻塞只限错误结果、数据丢失、安全问题、明显回归。

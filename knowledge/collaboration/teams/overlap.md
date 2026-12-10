@@ -1,57 +1,110 @@
 ---
 id: collaboration.teams.overlap
-title: 重叠与独占路径
-summary: 工作项的改动路径、跨团队重叠提醒、独占路径锁与强制释放。
+title: 重叠与独占路径（写时锁）
+summary: 工作项的改动路径、跨团队重叠提醒；独占路径是写时锁：每条一把锁、持有者是叙述者，写入时拦截，自动与强制释放。
 anchors:
   - server/services/teams/team-overlap.ts
+  - server/services/teams/exclusive-paths.ts
+  - server/services/teams/team-path-locks.ts
+  - server/services/teams/team-path-lock-guard.ts
+  - server/lib/prompts/team-path-locks.ts
   - server/services/teams/__tests__/team-overlap.test.ts
+  - server/services/teams/__tests__/team-path-locks.test.ts
+  - server/services/__tests__/team-path-lock-permission.test.ts
 keywords:
   - team-overlaps
-  - team-locks/release
-  - exclusive_key
-  - uq_team_work_items_exclusive
-  - TEAM_EXCLUSIVE_LOCK_HELD
-  - TEAM_CHANGED_PATHS_UNAVAILABLE
+  - path-locks
+  - path-locks/release
+  - team_path_locks
+  - lock.assign
+  - lock.release
+  - lock.status
+  - lock.violation
+  - TEAM_PATH_LOCK_HELD
+  - TEAM_PATH_LOCK_NOT_MEMBER
+  - TEAM_PATH_LOCK_UNKNOWN_PATH
+  - TEAM_NO_EXCLUSIVE_PATHS
   - 独占路径
+  - 写时锁
+  - 持有者
   - 改动路径
   - 重叠提醒
   - chapterSettings
-  - work.exclusive_released
 status: draft
-verified_at: d63c1b3698da51fa6990f0ea21da2e75fe547ad4
+verified_at: a601fa5b937f05aec4bf35b07cad15a0be5f3b22
 ---
-# 重叠与独占路径
+# 重叠与独占路径（写时锁）
 
-同一项目里多个团队、多个工作项可能改同一批文件。这一块算出每个活动工作项相对基线的改动路径，比较重叠，并允许项目把一些路径设为「同时只能有一个工作项持有」。
+同一项目里多个团队、多个工作项可能改同一批文件。这一块算出每个活动工作项相对基线的改动路径并比较重叠；另外项目可以列出少数「独占路径」，每条是一把写时锁：只有持有它的叙述者（以及它派出的辅助子代理，不含工作项的 worker）能用文件工具改它下面的路径。
 
 ## 关键规则
 改动路径与重叠（`teams/team-overlap.ts`）：
 - 后台每两分钟分批（每批 50 项）刷新活动工作项相对基线的改动路径，按项目比较重叠；卡住的项会被跳过若干轮。
 - 每项上限 2000 条或 128KiB，超出退化为顶层目录（目录以 `/` 结尾）。
-- 后台刷新按项的比较基线读改动路径（起点为 `origin/<基线>` 的项用 `refs/remotes/origin/<基线>`，`compareRefFor`）；合并判定看本地基线与 `refs/remotes/origin/<基线>`，head 在任一个里就算落地。 扫描（sweep）结束时还在剩余期限内调一次 `reconcileUnblocks`（见[工作项](work-items.md)）。
-- 合并判定（`mergeIfLanded`）跳过合并任务正持有的项（`team-merge-guard.ts:isMerging`）：那时由合并任务自己记合并（见[合并工作项与基线配置](merge.md)）。
-- 读路径只经 `team-git.ts` 的两提交比较，不读工作区。后台刷新按当时的 HEAD 读；`work.ready` 经 `readChangedPaths(worktree, baseRef, at)` 按它钉住的提交读（见 [工作项](work-items.md)）。
+- 后台刷新按项的比较基线读改动路径（起点为 `origin/<基线>` 的项用 `refs/remotes/origin/<基线>`，`compareRefFor`）；合并判定看本地基线与 `refs/remotes/origin/<基线>`，head 在任一个里就算落地。扫描（sweep）结束时还在剩余期限内调一次 `reconcileUnblocks`（见[工作项](work-items.md)）。
+- 合并判定（`mergeIfLanded`）跳过合并任务正持有的项（`team-merge-guard.ts:isMerging`）。
+- 读路径只经 `team-git.ts` 的两提交比较，不读工作区。`work.ready` 只尽力读一次改动路径，不再拿锁也不因读不出而拒绝。
+- 重叠查询走 `GET /api/projects/:projectId/team-overlaps`；团队状态里的重叠段只列重叠与被回退的项。
 
-独占路径与锁：
-- 独占路径来自项目设置（`projects.chapterSettings` 里的独占路径 glob）。
-  - 最多 50 条，每条 ≤200 字符；
-  - 不接受匹配全部的 glob。
-- 工作项 `ready` 时若改动命中，就在该项上记 `exclusive_key`。唯一部分索引 `uq_team_work_items_exclusive` 保证项目内同时只有一个持有者。
-- 别的项再要 ready 会得到 409 `TEAM_EXCLUSIVE_LOCK_HELD`。
-- 路径无法读出且项目设有独占路径时，`work.ready` 拒绝（409 `TEAM_CHANGED_PATHS_UNAVAILABLE`）。
-- 释放有两条路：工作项进入 merged/cancelled 时同事务释放（记 `work.exclusive_released`）；或项目 manage 权限者强制释放（`POST /api/projects/:projectId/team-locks/release`）。
-- 重叠查询走 `GET /api/projects/:projectId/team-overlaps`（`server/routes/project-teams.ts`）；二者与团队路由一样在 PG 上返回 503 `POSTGRES_UNSUPPORTED`。
+独占路径清单（`teams/exclusive-paths.ts`、`server/lib/validators/projects.ts`）：
+- 来自项目设置 `chapterSettings.teams.exclusivePaths`，只有人在项目设置页编辑；代理不能新增。
+- 最多 10 条（`TEAM_EXCLUSIVE_PATHS_MAX`），每条 ≤200 字符，不能重复，不接受匹配全部的 glob；结尾 `/` 存成 `dir/**`。
+- 早先存下的超过 10 条的清单，读取时只取前 10 条（`exclusivePathsOf`）。
+
+锁（`teams/team-path-locks.ts`，表 `team_path_locks`，主键 (project_id, pattern)）：
+- 一条独占路径一把锁，持有者是叙述者（`holder_narrator_id`），记在持有者的团队（`team_id`）上；一个叙述者可以持有多把。
+- 协调者用 Team `lock.assign`（path, holder）把锁给本团队正在运行的成员：自己或子代理/工人。
+  - 再指定给另一个成员就是转交。
+  - 另一个团队持有时 409 `TEAM_PATH_LOCK_HELD`，永不抢占。
+  - holder 不是本团队运行中成员：409 `TEAM_PATH_LOCK_NOT_MEMBER`。
+  - path 不是独占路径：404 `TEAM_PATH_LOCK_UNKNOWN_PATH`；匹配多条：400 `TEAM_PATH_LOCK_AMBIGUOUS`；项目没有独占路径：409 `TEAM_NO_EXCLUSIVE_PATHS`。
+- `lock.release` 释放；`lock.status` 列出每条路径和持有者（别名、id、团队）或「未指定」。团队状态的独占路径段同样列出（`team-status.ts`）。
+- 记录：团队事件 `lock.assigned` / `lock.released`（带原因）/ `lock.violation`。旧的 `work.exclusive_*` 事件不再产生，只照旧显示。
+
+自动释放（原因 `PathLockReleaseReason`）：
+- 持有者被归档：`holder_archived`（状态事件监听，后台 sweep 兜底 `releaseStalePathLocks`）。
+- 持有者被删除：外键级联删除锁行。
+- 持有者的工作项 merged/cancelled：`work_finished`，在 `updateItem` 同一事务里；该工人在团队里还有别的未完成项时不释放。
+- 团队归档：`team_archived`（`team-service.ts:syncTeamStatus` 同事务，sweep 兜底）；解散删除团队行时级联。
+- 强制释放：项目 manage 权限者 `POST /api/projects/:projectId/path-locks/release`（`releasePathLockSchema`），记 `forced` 并以不唤醒的注入告诉持有者。`GET /api/projects/:projectId/path-locks` 读清单与持有者（项目 read；`canRelease` = manage）。两者在 PG 上 503。
+
+写时拦截（`teams/team-path-lock-guard.ts`，接在 `narrator-permission.ts`）：
+- 判定时：`resolvePermissionDecision` 在 review boundary 拒绝之后立即调 `resolveTeamPathLockDeny`；执行前复核 `recheckFinalToolExecutionPermission` 再读一次。拒绝不看权限模式，bypassPermissions 也拒。
+- 锁状态异步预取（`loadTeamPathLockGuard`），判定本身同步、在内存里按独占路径数遍历；预取分段，早停：
+  1. 有独占路径的项目清单与仓库根（缓存 10 s，项目设置保存与改根后失效；刷新失败时用上一次读到的清单）。共享检出只算项目索引分给它的那个项目的根（`projects.root_key` 非空，`assignProjectRootKey`，与项目归属同一规则）：指向别人已认领目录的项目不锁共享检出里的路径，但它的独占路径在它自己的 worktree（本项目团队工作项的 worktree、scope 到本项目的 worktree 资源）里照常生效。没有任何项目有独占路径时连写目标都不解析（`exclusivePathsMayApply`）。
+  2. 纯内存：写目标的各级尾段（它相对任一根的路径必是其尾段）能否碰到某项目的 glob。碰不到就返回，不读 worktree 列表也不读锁。例外：整目录写（`rm -r`、`mv`、递归下载等 subtree 目标）可能包住某个根（仓库或 worktree 本身或其祖先），这类写总会读所有独占路径项目的 worktree 根；包住某根即碰到该项目全部独占路径。
+  3. 只对可能碰到的项目读 worktree 根（realpath 缓存）、取最长根、读被碰到的 glob 的锁行；有别人持有时再沿写入者 `parent` 链向上读（`narratorsWritingAs`：subagent 才继续，遇到团队成员——挂在工作项上的 worker，`isTeamWorker`，按 worker 索引读——就停，遇到持有者不停（两个祖先可能持有重叠的锁，如协调者持 `src/**`、辅助子代理持 `src/generated/**`），最多 `HOLDER_CHAIN_DEPTH`=8 层、每层两次索引读）。
+- 持有者派出的辅助子代理（explore/general 等，不是工作项 worker）视同持有者；worker 永远只按自己的身份判断：协调者持锁时 worker 被拒（带 Send 提示），worker 持锁时它自己的辅助子代理可写。事后违规检查只看工人本身是否持有。
+- 目标（`pathLockWriteTargets`）：Write、Edit、NotebookEdit、StructSed、Browser 截图的 `file_path`；TransferFile 下载的 `localPath`（递归时整个目录）；Bash 见下。远程设备与规格上下文的路径不算。
+- 路径根是项目仓库加它的 worktree（`narrator_worktree_resources` 的本地项目范围记录与团队未完成项的 worktree），取最长的根，按仓库相对路径（不区分大小写的平台上转小写）用 `pathTouchesGlob` 匹配。
+- 结果按持有者分支：
+  - 写入者自己，或它链上（到第一个团队成员为止）的祖先持有：放行（继续正常判定）。
+  - 同团队成员持有、Send 可达：拒绝，带持有者别名与 id 和一行现成的 `Send({ id, message })`；不通知协调者。
+  - 同团队但 Send 不可达：拒绝，改写进汇报。
+  - 别的团队持有（或写入者不在团队里）：拒绝，改写进交付说明或汇报。
+  - 无人持有：拒绝，请协调者 `lock.assign`。
+- 读不到状态时：第 3 段任一读取失败，且写目标可能落在独占路径下 → 拒绝，提示稍后重试（`unavailable`）；碰不到任何独占路径的写照常放行。项目清单从未读成功（无上次清单）时，所有代理写入都拒绝并提示重试。
+- 执行前复核再预取一次；复核失败（读不到）同样拒绝。复核通过后 `assertStillCurrent` 在工具体开始前同步重读被碰到的锁行（`teamPathLockGuardCurrent`），持有者变了就拒绝，缩小判定与执行之间的窗口。
+- 人的文件操作与回退不经过它（`file-write-queue.ts`、`revert-transaction-service.ts` 不引用）。
+
+Bash：
+- 尽力拦截明显的写目标（`shellWriteTargets`）：重定向（bash/posix 下按整段脚本的引号规则读，`scriptRedirectTargets`：引号里的 `>`、here-doc 正文、`>&2`、`>(…)` 不算；管道、子 shell、`{ … }` 组的重定向算）、`rm`/`rmdir`/`unlink`、`mv`、`cp`/`install`/`ln` 目的地、`touch`、`mkdir`、`truncate`、`tee`、`chmod`/`chown`/`chgrp`、`dd of=`、`sed -i`/`perl -i`；glob 操作数按其固定目录整体算；含 `$` 或反引号的操作数跳过。拷贝/移动进已存在的目录：每个源按 `目录/源名` 算，源是文件时只算该文件，是目录（或 stat 不到）时整体算；有源名看不出（glob、变量）时整个目的目录算；`mv` 的源同样按是否目录决定（预取阶段 `statSync`，只在有项目配置独占路径时）。
+- 事后：后台刷新到某项的改动路径且结果为 updated 时，`checkPathLockViolations` 找出该项改到了、但其工人本身不持有的锁路径，只看相对上次存储集合新出现的路径（工人持锁时改的路径在锁转交后不再算违规），记 `lock.violation`（按 glob+持有者+路径去重；持有者在别的团队时只记 `holder: null, heldBy: "another_team"`，本团队的活动记录不出现别队的叙述者 id），以 `schedule:"none"` 注入告诉违规工人与持有者；不通知协调者，不阻止合并。
 
 ## 从哪读起
-- `server/services/teams/team-overlap.ts`：刷新循环、重叠比较、独占锁判定；重叠提醒里的标题经 `team-coordinator-notes.ts:oneLine` 压成一行。
-- `__tests__/team-overlap.test.ts`：行为的守卫测试。
-- 重叠结果如何进入协调者历史，见 [协调者](coordinator.md) 的 `team_status`。
+- `server/services/teams/team-path-locks.ts`：assign/release/status、自动与强制释放、事后违规提醒。
+- `server/services/teams/team-path-lock-guard.ts`：写时预取、拒绝文字的选择、shell 写目标。
+- `server/services/narrator-permission.ts`：`pathLockWriteTargets`、`loadTeamPathLocksForCall` 与两处接入点。
+- `server/lib/prompts/team-path-locks.ts`：拒绝、状态与提醒文字（确定性）。
+- `server/services/teams/team-overlap.ts`：刷新循环、重叠比较，以及触发违规检查与 sweep 兜底释放。
 
 ## 改它时
-- 改独占路径的数量/长度上限或 glob 规则：同步项目设置的校验与前端设置界面，`team-overlap.test.ts` 会拦。
-- 改改动路径的上限或退化规则：注意 `team_status` 与团队面板显示的是退化后的路径。
-- 释放锁的逻辑在 `work-items.ts` 的终态转换里，也在强制释放路由里，两处要一致（见 [工作项](work-items.md)）。
-- 刷新必须保持分批与跳过卡住项，不能在主线程做长同步 git 工作。
+- 改独占路径数量/长度上限或 glob 规则：同步 `shared/project-teams.ts`、项目设置校验器和前端 `ProjectSettingsForms.tsx`；`team-overlap.test.ts` 与 `project-forms.test.tsx` 会拦。项目 PATCH 发回与已存值完全相同的清单（Work Start 选择器整体重发 `teams`）时不按新上限校验、原样保留（`routes/projects.ts` 的 `dropUnchangedExclusivePaths`）；清单有变化才受上限与去重约束。
+- 加一个会写文件的工具：在 `pathLockWriteTargets` 里给出它的写目标，否则锁拦不住它；`team-path-lock-permission.test.ts` 是守卫。
+- 改 `team_path_locks` 表：走生成器，同步 `team-tables-contract.test.ts`；数据导出不含此表，`clearData` 会删它（`data-portability.ts`）。
+- 刷新必须保持分批与跳过卡住项，不能在主线程做长同步 git 工作；拦截的判定必须保持同步、在内存里。
 
 ## 相关
-- [工作项](work-items.md)：`work.ready` 与终态转换。
+- [工作项](work-items.md)：终态转换里的自动释放。
+- [协调者](coordinator.md)：团队状态与提示词。
+- [审批流程](../../security/tool-permissions/flow.md)：判定顺序里的位置。

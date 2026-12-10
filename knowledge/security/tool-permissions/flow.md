@@ -37,7 +37,7 @@ keywords:
   - 待批权限
   - 应急批准
 status: draft
-verified_at: d63c1b3698da51fa6990f0ea21da2e75fe547ad4
+verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
 ---
 # 审批流程
 
@@ -46,7 +46,7 @@ Agent 每次调用工具前都经过 `narrator-permission.ts:handlePermission`�
 ## 关键规则
 - 权限模式存在 `narrators.permission_mode`：`default`、`acceptEdits`、`bypassPermissions`、`readOnly`、`dontAsk`（`server/db/schema.ts`）。
 - plan 是叙述者的 trait，不是模式：严格计划模式下有效模式降为 `readOnly`；开启宽松计划（`relaxedPlan`）则沿用原模式；`bypassPermissions` 强制宽松计划（`lib/permission-modes.ts:resolveEffectiveRelaxedPlan`，`resolvePermissionDecision` 里的 `effectiveMode`）。
-- 判定顺序（`resolvePermissionDecision`）：参数/路径规格错误 → 灾难性 Bash 直接 `fatal` → 受保护路径与评审边界 deny → 命令黑名单 → 目录黑名单（优先于白名单）→ 评审只读 Bash 上限 → `.git` 内部写入复核 → 各模式。
+- 判定顺序（`resolvePermissionDecision`）：参数/路径规格错误 → 灾难性 Bash 直接 `fatal` → 受保护路径与评审边界 deny → 独占路径写时锁 deny（不看模式，`resolveTeamPathLockDeny`，锁状态由 `loadTeamPathLocksForCall` 先异步预取；执行前复核再读一次，见[重叠与独占路径](../../collaboration/teams/overlap.md)）→ 命令黑名单 → 目录黑名单（优先于白名单）→ 评审只读 Bash 上限 → `.git` 内部写入复核 → 各模式。
 - Send 在同团队里按权限等级自动放行前，`shouldAutoAllowSendWithinScope` 用和投递相同的 `resolveSubagentTargets` 解析目标。别名改派后，被比较等级的成员就是将被送达的成员。
 - 各模式的处理：`bypassPermissions` 放行；`dontAsk` 拒绝所有需要询问的；`readOnly` 拒绝写；`acceptEdits` 自动放行编辑类。
 - `ExitPlanMode`、`AskUserQuestion` 始终询问（`ALWAYS_ASK_TOOLS`）；异步提问和只撤回的提问不需要审批。
