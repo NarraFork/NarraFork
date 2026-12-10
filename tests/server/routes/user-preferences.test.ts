@@ -1304,6 +1304,67 @@ describe("recent tabs group mode preference", () => {
 	});
 });
 
+describe("composer paste-to-attachment threshold", () => {
+	const patch = (body: Record<string, unknown>) =>
+		requestJson("/ui", {
+			method: "PATCH",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(body),
+		});
+
+	it("defaults to the shared 5000 characters before any write", async () => {
+		seedUser();
+		expect((await requestJson("/ui")).body).toMatchObject({
+			composerPasteAttachmentChars: 5_000,
+		});
+	});
+
+	it("stores a new threshold and reads it back on both UI paths", async () => {
+		seedPreferences([]);
+		expect((await patch({ composerPasteAttachmentChars: 12_000 })).status).toBe(200);
+		expect((await requestJson("/ui")).body).toMatchObject({
+			composerPasteAttachmentChars: 12_000,
+		});
+		expect((await requestJson("/?view=ui")).body).toMatchObject({
+			composerPasteAttachmentChars: 12_000,
+		});
+	});
+
+	it("accepts 0 as the documented opt-out", async () => {
+		seedPreferences([]);
+		expect((await patch({ composerPasteAttachmentChars: 0 })).status).toBe(200);
+		expect((await requestJson("/ui")).body).toMatchObject({
+			composerPasteAttachmentChars: 0,
+		});
+	});
+
+	it("leaves the stored threshold alone when a PATCH omits it", async () => {
+		// Same COALESCE guard as the queue mode: a misplaced positional argument would
+		// show up here as the threshold resetting on an unrelated settings change.
+		seedPreferences([], { composerPasteAttachmentChars: 8_000 });
+		expect((await patch({ terminalFontSize: 18 })).status).toBe(200);
+		expect((await requestJson("/ui")).body).toMatchObject({
+			composerPasteAttachmentChars: 8_000,
+		});
+	});
+
+	it("rejects values outside the range instead of storing them", async () => {
+		seedPreferences([], { composerPasteAttachmentChars: 5_000 });
+		for (const value of [-1, 200_001, 5_000.5]) {
+			// Raw request: this app mounts the routes without the global AppError handler.
+			const response = await app.request("/ui", {
+				method: "PATCH",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ composerPasteAttachmentChars: value }),
+			});
+			expect(response.status).not.toBe(200);
+		}
+		expect((await requestJson("/ui")).body).toMatchObject({
+			composerPasteAttachmentChars: 5_000,
+		});
+	});
+});
+
 /**
  * The four typography columns are the worst case for the upsert described above: they are
  * ADJACENT and share one type (integer percent). A positional argument off by one does not

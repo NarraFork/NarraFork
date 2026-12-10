@@ -712,6 +712,14 @@
 			"prevId": "fc716f91-9280-4fba-8263-6eee7ad88f04",
 			"version": "7",
 			"snapshotDigest": "6ee5e0cd80c0758980052b38fe2d4ddf1b982d8fa61774afd17247f7fe0df6bd"
+		},
+		{
+			"idx": 89,
+			"tag": "0089_composer_paste_attachment_chars",
+			"id": "cfb0f895-5696-4e3c-80b8-25fc1a6b0551",
+			"prevId": "1e698ee5-0c52-4e74-a0e7-522cb88164df",
+			"version": "7",
+			"snapshotDigest": "661b9b16f70347d75b238133ea8f5d2c14fb416819902abc2c6dd4967866fa7b"
 		}
 	]
 }

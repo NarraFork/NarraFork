@@ -1,4 +1,9 @@
 /** Bounded presentation preferences. Scope defaults preserve the pre-sync behaviour. */
+import {
+	DEFAULT_PASTE_ATTACHMENT_CHARS,
+	PASTE_ATTACHMENT_CHARS_MAX,
+	PASTE_ATTACHMENT_CHARS_MIN,
+} from "./composer-paste";
 import { TYPOGRAPHY_RANGE } from "./pretext-layout/typography";
 
 export const DEFAULT_STREAM_ANIM_DURATION_MS = 320;
@@ -86,6 +91,12 @@ export const APPEARANCE_PREFERENCES = {
 	ctrlEnterQueueMode: {
 		...account("ctrlEnterQueueMode", "tool"),
 		choices: ["turn", "tool", "interrupt"],
+	},
+	// Long plain-text pastes become text attachments; 0 keeps them inline/unconverted.
+	composerPasteAttachmentChars: {
+		...account("composerPasteAttachmentChars", DEFAULT_PASTE_ATTACHMENT_CHARS),
+		min: PASTE_ATTACHMENT_CHARS_MIN,
+		max: PASTE_ATTACHMENT_CHARS_MAX,
 	},
 	// These influence shared/server behaviour, not just the current renderer.
 	language: { ...account("language", "en", false), choices: ["en", "zh-CN"] },

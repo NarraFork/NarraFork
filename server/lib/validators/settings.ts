@@ -1,4 +1,5 @@
 import { type AppearanceValues, isAccountAppearanceValues } from "@shared/appearance-preferences";
+import { PASTE_ATTACHMENT_CHARS_MAX, PASTE_ATTACHMENT_CHARS_MIN } from "@shared/composer-paste";
 import { PERSISTED_NARRATOR_TOOLBAR_IDS } from "@shared/narrator-toolbar";
 import { PERSISTED_NAV_IDS } from "@shared/nav-layout";
 import { LEGACY_LINE_HEIGHT_RANGE, TYPOGRAPHY_RANGE } from "@shared/pretext-layout/typography";
@@ -216,6 +217,14 @@ export const updateUserPreferencesSchema = z.object({
 	enterQueueMode: z.enum(["turn", "tool", "interrupt"]).optional(),
 	// Queue behavior bound to the Ctrl/Cmd+Enter key
 	ctrlEnterQueueMode: z.enum(["turn", "tool", "interrupt"]).optional(),
+	// Long pastes become text attachments above this many characters; 0 disables it.
+	// Bounds come from the shared module so the composer and this validator cannot drift.
+	composerPasteAttachmentChars: z
+		.number()
+		.int()
+		.min(PASTE_ATTACHMENT_CHARS_MIN)
+		.max(PASTE_ATTACHMENT_CHARS_MAX)
+		.optional(),
 	// Setup wizard
 	setupWizardCompleted: z.boolean().optional(),
 	// Gateway configuration (per-user IM gateway settings)

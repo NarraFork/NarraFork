@@ -853,6 +853,8 @@
 	"enterKeyBehavior": "Enter key",
 	"ctrlEnterKeyBehavior": "Ctrl+Enter key",
 	"shiftEnterNewlineHint": "Shift+Enter always inserts a newline",
+	"composerPasteAttachmentChars": "Long paste as a file",
+	"composerPasteAttachmentCharsDesc": "Text pasted into a composer longer than this many characters becomes a text attachment instead of inline text. 0 turns this off.",
 	"queueMode_turn": "Continue after completion",
 	"queueMode_tool": "Live guidance",
 	"queueMode_interrupt": "Urgent guidance (stops tools)",

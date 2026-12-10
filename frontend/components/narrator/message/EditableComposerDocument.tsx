@@ -1,4 +1,5 @@
 import { usePromptOptimize } from "@frontend/hooks/usePromptOptimize";
+import { useUserPreferences } from "@frontend/hooks/useUserPreferences";
 import { readBoundedBlob } from "@frontend/lib/bounded-blob";
 import { REMOTE_BUILD } from "@frontend/lib/build-target";
 import { ActionIcon, Box, Button, Group, Modal, Stack, Text, Tooltip } from "@mantine/core";
@@ -71,6 +72,10 @@ export interface EditableComposerDocumentProps {
 /** One controller for historical and queued user edits; resources survive deletion/undo. */
 export function EditableComposerDocument(props: EditableComposerDocumentProps) {
 	const { t } = useTranslation("narrator");
+	// Editing a message keeps the same paste rule as sending one: a huge paste becomes a
+	// text attachment there too, instead of a caret jump inside the edited document.
+	const { data: userPreferences } = useUserPreferences();
+	const pasteAttachmentChars = userPreferences?.composerPasteAttachmentChars;
 	const initial = useRef(props);
 	const latest = useRef(props);
 	latest.current = props;
@@ -492,6 +497,7 @@ export function EditableComposerDocument(props: EditableComposerDocumentProps) {
 					props.onKeyDown?.(event);
 				}}
 				onPasteFiles={(files) => void addFiles(files)}
+				pasteAttachmentChars={pasteAttachmentChars}
 				onOpenQuote={setQuoteDetail}
 				onOpenFile={(reference) => {
 					if (fileScope.openFile) fileScope.openFile(reference);

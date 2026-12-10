@@ -435,7 +435,8 @@ function runtimeReads() {
 }
 
 function panelDomainRequests() {
-	// Exclude only the legitimate global lightweight projection. Unexpected
+	// Exclude only the legitimate global lightweight projections (runtime settings,
+	// per-account UI preferences such as the long-paste threshold). Unexpected
 	// permissions/full-settings/other reads still fail the exact domain assertions.
 	const perToken = new Map<string | null, number>();
 	for (const request of runtimeReads()) {
@@ -443,7 +444,10 @@ function panelDomainRequests() {
 		perToken.set(token, (perToken.get(token) ?? 0) + 1);
 	}
 	for (const count of perToken.values()) expect(count).toBe(1);
-	return panelRequests.filter((request) => request.path !== "/api/settings/runtime");
+	return panelRequests.filter(
+		(request) =>
+			request.path !== "/api/settings/runtime" && request.path !== "/api/user-preferences/ui",
+	);
 }
 
 function seedComposerUser(token: string, userId: string) {

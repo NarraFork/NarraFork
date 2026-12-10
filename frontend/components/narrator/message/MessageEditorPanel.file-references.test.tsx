@@ -1285,6 +1285,13 @@ describe("native media queued rows and manifest editing", () => {
 });
 
 describe("editable native media chip previews", () => {
+	/**
+	 * The session's own identity read is not media: any composer mount makes it (the
+	 * editor reads the account's long-paste threshold), so it must not decide whether
+	 * "no bytes were fetched before the chip was opened" holds.
+	 */
+	const isGlobalIdentityRequest = (url: unknown) =>
+		new URL(String(url), "http://localhost").pathname === "/api/auth/me";
 	async function activateMediaChip(element: Element) {
 		const event = new Event("click", { bubbles: true });
 		Object.defineProperty(event, "detail", { value: 0 });
@@ -1312,6 +1319,9 @@ describe("editable native media chip previews", () => {
 			requestEvidence: { autoPin: "off" },
 			summaryModelAvailable: false,
 		});
+		// The editor also reads the account's long-paste threshold, so a mount makes the
+		// session's identity projection too; `isGlobalIdentityRequest` keeps it out of the
+		// media lane's assertions.
 	});
 	for (const kind of ["audio", "video"] as const) {
 		test(`local ${kind} chip opens native controls without decoding text and revokes its URL on close`, async () => {
@@ -1347,7 +1357,7 @@ describe("editable native media chip previews", () => {
 			expect(document.querySelector("pre")).toBeNull();
 			expect(read).not.toHaveBeenCalled();
 			expect(createUrl).toHaveBeenCalledWith(file);
-			expect(fetchMedia.mock.calls.map(([url]) => String(url))).toEqual([]);
+			expect(fetchMedia.mock.calls.filter(([url]) => !isGlobalIdentityRequest(url))).toEqual([]);
 			const close = document.querySelector('[role="dialog"] button');
 			if (!close) throw new Error("Preview close control missing");
 			await click(close);
@@ -1392,15 +1402,16 @@ describe("editable native media chip previews", () => {
 					composerDocument: layout,
 				}),
 			);
-			expect(fetchMedia.mock.calls.map(([url]) => String(url))).toEqual([]);
+			expect(fetchMedia.mock.calls.filter(([url]) => !isGlobalIdentityRequest(url))).toEqual([]);
 			const open = document.querySelector('[data-composer-asset-id="kept-media"] button');
 			if (!open) throw new Error("Retained media chip missing");
 			await activateMediaChip(open);
-			expect(fetchMedia).not.toHaveBeenCalled();
+			expect(fetchMedia.mock.calls.filter(([url]) => !isGlobalIdentityRequest(url))).toEqual([]);
 			expect(document.querySelector(kind)).toBeNull();
 			await click(button(en.mediaPreviewLoad));
-			expect(fetchMedia).toHaveBeenCalledTimes(1);
-			const [url, options] = fetchMedia.mock.calls[0];
+			const mediaCalls = fetchMedia.mock.calls.filter(([url]) => !isGlobalIdentityRequest(url));
+			expect(mediaCalls).toHaveLength(1);
+			const [url, options] = mediaCalls[0];
 			expect(String(url)).toContain(
 				`/uploads/original-owner/media/retained-${kind}?referencingNarratorId=fork-context`,
 			);

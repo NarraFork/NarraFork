@@ -624,6 +624,13 @@
 			"when": 1796266891562,
 			"tag": "0088_agent_message_tasks",
 			"breakpoints": true
+		},
+		{
+			"idx": 89,
+			"version": "7",
+			"when": 1796874910873,
+			"tag": "0089_composer_paste_attachment_chars",
+			"breakpoints": true
 		}
   ]
 }

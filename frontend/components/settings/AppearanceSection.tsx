@@ -1,5 +1,10 @@
-import { Group, SegmentedControl, Slider, Stack, Text, Title } from "@mantine/core";
+import { Group, NumberInput, SegmentedControl, Slider, Stack, Text, Title } from "@mantine/core";
 import type { AppearancePreferenceKey } from "@shared/appearance-preferences";
+import {
+	DEFAULT_PASTE_ATTACHMENT_CHARS,
+	PASTE_ATTACHMENT_CHARS_MAX,
+	PASTE_ATTACHMENT_CHARS_MIN,
+} from "@shared/composer-paste";
 import {
 	DEFAULT_TYPOGRAPHY,
 	setTypography,
@@ -154,6 +159,7 @@ export function AppearanceSection({
 		"narrafork_narrator_bottom_spacing_resize",
 	);
 	const [localFontSize, setLocalFontSize] = useState<number | null>(null);
+	const [localPasteChars, setLocalPasteChars] = useState<number | null>(null);
 	const [localBlurInMs, setLocalBlurInMs] = useState<number | null>(null);
 	const [localStreamTokenMs, setLocalStreamTokenMs] = useState<number | null>(null);
 	const { themes: availableThemes, setEnabled: setThemeEnabled } = usePluginAvailableThemes();
@@ -600,6 +606,50 @@ export function AppearanceSection({
 								{ value: "interrupt", label: t("queueMode_interrupt") },
 							]}
 						/>
+					</Stack>
+				</AppearancePreferenceRow>
+				<AppearancePreferenceRow
+					preferenceKey="composerPasteAttachmentChars"
+					label={t("composerPasteAttachmentChars")}
+				>
+					<Stack gap={4}>
+						<Text size="xs" fw={500} mt={4}>
+							{t("composerPasteAttachmentChars")}
+						</Text>
+						<NumberInput
+							value={
+								localPasteChars ??
+								userPrefs?.composerPasteAttachmentChars ??
+								DEFAULT_PASTE_ATTACHMENT_CHARS
+							}
+							// Typing an out-of-range or empty box must not send a value the API
+							// rejects, so the committed value is clamped into the range.
+							onChange={(value) => setLocalPasteChars(typeof value === "number" ? value : null)}
+							onBlur={() => {
+								const typed =
+									localPasteChars ??
+									userPrefs?.composerPasteAttachmentChars ??
+									DEFAULT_PASTE_ATTACHMENT_CHARS;
+								const next = Number.isFinite(typed)
+									? Math.min(
+											PASTE_ATTACHMENT_CHARS_MAX,
+											Math.max(PASTE_ATTACHMENT_CHARS_MIN, Math.round(typed)),
+										)
+									: DEFAULT_PASTE_ATTACHMENT_CHARS;
+								setLocalPasteChars(null);
+								if (next !== userPrefs?.composerPasteAttachmentChars)
+									updateUserPref.mutate({ composerPasteAttachmentChars: next });
+							}}
+							min={PASTE_ATTACHMENT_CHARS_MIN}
+							max={PASTE_ATTACHMENT_CHARS_MAX}
+							step={500}
+							allowDecimal={false}
+							clampBehavior="blur"
+							style={{ maxWidth: 200 }}
+						/>
+						<Text size="xs" c="dimmed">
+							{t("composerPasteAttachmentCharsDesc")}
+						</Text>
 					</Stack>
 				</AppearancePreferenceRow>
 				<Text size="xs" c="dimmed" mt={4}>
