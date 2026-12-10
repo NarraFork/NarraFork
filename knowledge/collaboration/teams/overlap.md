@@ -71,7 +71,7 @@ verified_at: a601fa5b937f05aec4bf35b07cad15a0be5f3b22
 写时拦截（`teams/team-path-lock-guard.ts`，接在 `narrator-permission.ts`）：
 - 判定时：`resolvePermissionDecision` 在 review boundary 拒绝之后立即调 `resolveTeamPathLockDeny`；执行前复核 `recheckFinalToolExecutionPermission` 再读一次。拒绝不看权限模式，bypassPermissions 也拒。
 - 锁状态异步预取（`loadTeamPathLockGuard`），判定本身同步、在内存里按独占路径数遍历；预取分段，早停：
-  1. 有独占路径的项目清单与仓库根（缓存 10 s，项目设置保存与改根后失效；刷新失败时用上一次读到的清单）。只认项目索引分给它的根（`projects.root_key` 非空，`assignProjectRootKey`，与项目归属同一规则）：指向别人已认领目录的项目不锁那里的路径。没有任何项目有独占路径时连写目标都不解析（`exclusivePathsMayApply`）。
+  1. 有独占路径的项目清单与仓库根（缓存 10 s，项目设置保存与改根后失效；刷新失败时用上一次读到的清单）。共享检出只算项目索引分给它的那个项目的根（`projects.root_key` 非空，`assignProjectRootKey`，与项目归属同一规则）：指向别人已认领目录的项目不锁共享检出里的路径，但它的独占路径在它自己的 worktree（本项目团队工作项的 worktree、scope 到本项目的 worktree 资源）里照常生效。没有任何项目有独占路径时连写目标都不解析（`exclusivePathsMayApply`）。
   2. 纯内存：写目标的各级尾段（它相对任一根的路径必是其尾段）能否碰到某项目的 glob。碰不到就返回，不读 worktree 列表也不读锁。例外：整目录写（`rm -r`、`mv`、递归下载等 subtree 目标）可能包住某个根（仓库或 worktree 本身或其祖先），这类写总会读所有独占路径项目的 worktree 根；包住某根即碰到该项目全部独占路径。
   3. 只对可能碰到的项目读 worktree 根（realpath 缓存）、取最长根、读被碰到的 glob 的锁行；有别人持有时再沿写入者 `parent` 链向上读（`narratorsWritingAs`：subagent 才继续，遇到团队成员——挂在工作项上的 worker，`isTeamWorker`，按 worker 索引读——就停，遇到持有者不停（两个祖先可能持有重叠的锁，如协调者持 `src/**`、辅助子代理持 `src/generated/**`），最多 `HOLDER_CHAIN_DEPTH`=8 层、每层两次索引读）。
 - 持有者派出的辅助子代理（explore/general 等，不是工作项 worker）视同持有者；worker 永远只按自己的身份判断：协调者持锁时 worker 被拒（带 Send 提示），worker 持锁时它自己的辅助子代理可写。事后违规检查只看工人本身是否持有。

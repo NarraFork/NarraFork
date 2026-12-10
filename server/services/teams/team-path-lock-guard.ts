@@ -22,7 +22,7 @@
  * synchronous decision, what the decision needs; {@link resolveTeamPathLockDeny} then matches in
  * memory, O(targets × exclusive paths). The loader reads in stages and stops at the first that
  * rules the call out:
- *  1. the projects with exclusive paths and their repository roots (cached
+ *  1. the projects with exclusive paths and the repository roots they own (cached
  *     {@link PROJECTS_TTL_MS}; the last list read is kept for when a refresh fails). No project
  *     has any: nothing else is read, and the caller does not even resolve its targets;
  *  2. in memory: whether some tail of a target (what it would be relative to any root it lies in)
@@ -39,7 +39,7 @@
 import { realpath } from "node:fs/promises";
 import { basename, isAbsolute, resolve as resolvePath } from "node:path";
 import { TEAM_WORK_ITEM_FINISHED_STATES } from "@shared/project-teams";
-import { and, eq, isNotNull, like, notInArray } from "drizzle-orm";
+import { and, eq, like, notInArray } from "drizzle-orm";
 import { activeDatabaseBackend, db } from "../../db";
 import { narratorWorktreeResources, projects, teamWorkItems } from "../../db/schema";
 import type { Locale } from "../../lib/i18n";
@@ -110,8 +110,12 @@ export interface TeamPathLockGuard {
 
 interface ExclusiveProject {
 	projectId: string;
-	/** Identity key of the repository root (realpath, case-folded where the platform folds). */
-	root: string;
+	/**
+	 * Identity key of the repository root (realpath, case-folded where the platform folds); null
+	 * when the project does not own it (another project on the same directory claimed it): such a
+	 * project's exclusive paths apply in its own worktrees only.
+	 */
+	root: string | null;
 	globs: string[];
 }
 
@@ -154,25 +158,32 @@ async function canonicalRoot(path: string): Promise<string> {
 }
 
 /**
- * The projects with exclusive paths, each with the repository root it owns. Only a project the
- * project index gave its root to counts (`root_key`, `assignProjectRootKey`: the first project on
- * a directory claims it, the same rule as project membership): a project pointed at a directory
- * another project owns never locks that directory's paths.
+ * The projects with exclusive paths, each with the repository root it owns. The shared checkout
+ * is a project's root only when the project index gave it that root (`root_key`,
+ * `assignProjectRootKey`: the first project on a directory claims it, the same rule as project
+ * membership): a project pointed at a directory another project owns never locks that
+ * directory's paths, yet its exclusive paths still apply in its own worktrees (its teams' work
+ * item worktrees and the worktrees scoped to it).
  */
 async function readExclusiveProjects(): Promise<ExclusiveProject[]> {
 	// Only rows whose settings mention the key are parsed (the rest never hold exclusive paths).
 	const rows = db
-		.select({ id: projects.id, gitPath: projects.gitPath, settings: projects.chapterSettings })
+		.select({
+			id: projects.id,
+			gitPath: projects.gitPath,
+			rootKey: projects.rootKey,
+			settings: projects.chapterSettings,
+		})
 		.from(projects)
-		.where(and(like(projects.chapterSettings, "%exclusivePaths%"), isNotNull(projects.rootKey)))
+		.where(like(projects.chapterSettings, "%exclusivePaths%"))
 		.limit(PROJECTS_SCAN)
 		.all();
 	const list: ExclusiveProject[] = [];
 	for (const row of rows) {
-		if (!row.gitPath) continue;
 		const globs = exclusivePathsOf(row.settings);
 		if (globs.length === 0) continue;
-		list.push({ projectId: row.id, root: await canonicalRoot(row.gitPath), globs });
+		const root = row.gitPath && row.rootKey ? await canonicalRoot(row.gitPath) : null;
+		list.push({ projectId: row.id, root, globs });
 	}
 	return list;
 }
@@ -331,7 +342,7 @@ export async function loadTeamPathLockGuard(input: {
 	for (const target of keys)
 		for (const project of list) {
 			const globs =
-				target.subtree && relativeTo(project.root, target.key) === ""
+				target.subtree && project.root !== null && relativeTo(project.root, target.key) === ""
 					? project.globs
 					: globsTailsTouch(target.key, target.subtree, project.globs, folded);
 			if (globs.length === 0) continue;
@@ -345,7 +356,9 @@ export async function loadTeamPathLockGuard(input: {
 	let probing = false;
 	for (const target of keys) {
 		if (!target.subtree) continue;
-		const within = list.filter((project) => relativeTo(target.key, project.root) !== null);
+		const within = list.filter(
+			(project) => project.root !== null && relativeTo(target.key, project.root) !== null,
+		);
 		for (const project of within) {
 			const set = reachable.get(project.projectId) ?? new Set<string>();
 			for (const glob of project.globs) set.add(glob);
@@ -358,12 +371,11 @@ export async function loadTeamPathLockGuard(input: {
 	if (!firstReach) return null;
 	const reach = firstReach;
 	try {
-		// Stage 3: roots. Every project's repository (cached), and the worktrees of the projects a
-		// target may touch.
-		const roots: Array<{ root: string; projectId: string }> = list.map((project) => ({
-			root: project.root,
-			projectId: project.projectId,
-		}));
+		// Stage 3: roots. Every repository a project owns (cached), and the worktrees of the
+		// projects a target may touch (a project that owns no repository root has only these).
+		const roots: Array<{ root: string; projectId: string }> = [];
+		for (const project of list)
+			if (project.root !== null) roots.push({ root: project.root, projectId: project.projectId });
 		const worktreeProjects = probing
 			? list.map((project) => project.projectId)
 			: [...reachable.keys()];

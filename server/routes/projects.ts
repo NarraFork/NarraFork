@@ -581,7 +581,7 @@ projectRoutes.patch("/:id", async (c) => {
 	}
 	if (rest.gitPath !== undefined) {
 		await indexNewProjectRoot(id);
-		// Q4: only a project that owns its root (`root_key`) locks paths under it.
+		// Q4: only a project that owns its root (`root_key`) locks the shared checkout's paths.
 		invalidateExclusivePathProjects();
 	}
 

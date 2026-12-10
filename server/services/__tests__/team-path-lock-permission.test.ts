@@ -277,6 +277,62 @@ describe("file tools", () => {
 		expect(await refusal("w1", "Write", { file_path: join(repo, "drizzle/1.sql") })).toBeNull();
 	});
 
+	test("a project without the root key still locks its own teams' worktrees", async () => {
+		// Project q shares p's directory (p owns it); q's team has workers qw1 and qw2, qw2 on a
+		// work item worktree.
+		const worktree = join(outside, "q-item");
+		await mkdir(join(worktree, "docs"), { recursive: true });
+		sqlite.run(
+			`INSERT INTO projects (id, name, git_path, chapter_settings, created_at, updated_at)
+			VALUES ('q', 'q', ?, ?, ?, ?)`,
+			[repo, JSON.stringify({ teams: { exclusivePaths: ["docs/**"] } }), NOW, NOW],
+		);
+		sqlite.run(
+			`INSERT INTO narrators (id, type, title, traits, cwd, permission_mode, created_at, updated_at)
+			VALUES ('qlead', 'primary', 'Team q', '["team"]', ?, 'bypassPermissions', ?, ?)`,
+			[repo, NOW, NOW],
+		);
+		sqlite.run(
+			`INSERT INTO project_teams (narrator_id, project_id, base_branch, created_at, updated_at)
+			VALUES ('qlead', 'q', 'main', ?, ?)`,
+			[NOW, NOW],
+		);
+		sqlite.run(
+			`INSERT INTO narrator_worktree_resources (id, device_id, repository_key, worktree_path, state, create_request_id, scope_kind)
+			VALUES ('wt-q', 'local', 'repo', ?, 'ready', 'wt-q', 'standalone')`,
+			[worktree],
+		);
+		for (const [worker, resource] of [
+			["qw1", null],
+			["qw2", "wt-q"],
+		]) {
+			sqlite.run(
+				`INSERT INTO narrators (id, type, title, cwd, permission_mode, parent_narrator_id, acl_root_narrator_id, created_at, updated_at)
+				VALUES (?, 'subagent', ?, ?, 'bypassPermissions', 'qlead', 'qlead', ?, ?)`,
+				[worker, `worker ${worker}`, repo, NOW, NOW],
+			);
+			sqlite.run(
+				`INSERT INTO team_work_items (id, team_id, project_id, title, state, worker_narrator_id, worktree_resource_id, created_at, updated_at)
+				VALUES (?, 'qlead', 'q', ?, 'in_progress', ?, ?, ?, ?)`,
+				[`item-${worker}`, `Item of ${worker}`, worker, resource, NOW, NOW],
+			);
+		}
+		guard.invalidateExclusivePathProjects();
+		await assign("qlead", "docs/**", "qw1");
+		const inWorktree = { file_path: join(worktree, "docs/001.md"), content: "x" };
+		// In its own team's worktree: the holder writes, a team-mate is refused naming it.
+		expect(await refusal("qw1", "Write", inWorktree)).toBeNull();
+		const text = await refusal("qw2", "Write", inWorktree);
+		expect(text).toContain("docs/001.md is an exclusive path of this project (docs/**)");
+		expect(text).toContain('Send({ id: "qw1"');
+		// A whole-directory write holding that worktree is refused too.
+		expect(
+			await refusal("qw2", "Bash", { command: `rm -rf ${join(worktree, "docs")}` }),
+		).not.toBeNull();
+		// The shared checkout p owns is not q's: q's locks do not reach it.
+		expect(await refusal("qw2", "Write", { file_path: join(repo, "docs/001.md") })).toBeNull();
+	});
+
 	test("a whole-directory write that holds a worktree or the repository holds its locks", async () => {
 		const worktree = join(outside, "wt");
 		await mkdir(join(worktree, "drizzle"), { recursive: true });
