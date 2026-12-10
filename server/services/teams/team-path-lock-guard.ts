@@ -217,8 +217,20 @@ export async function loadTeamPathLockGuard(input: {
 				projectId: best.projectId,
 			});
 		}
-		if (hits.length === 0) return null;
-		const projectIds = [...new Set(hits.map((hit) => hit.projectId))];
+		// Only the globs a target touches matter: a write elsewhere reads no lock at all.
+		const folded = caseInsensitiveFileNames();
+		const touched = new Map<string, Set<string>>();
+		for (const hit of hits) {
+			const project = list.find((entry) => entry.projectId === hit.projectId);
+			for (const glob of project?.globs ?? []) {
+				if (!hitTouchesGlob(hit, glob, folded)) continue;
+				const globs = touched.get(hit.projectId) ?? new Set<string>();
+				globs.add(glob);
+				touched.set(hit.projectId, globs);
+			}
+		}
+		if (touched.size === 0) return null;
+		const projectIds = [...touched.keys()];
 		const writerTeam = teamIdOfNarrator(input.narratorId);
 		const rows = pathLockRowsOf(projectIds);
 		const holders = new Map<string, GuardHolder>();
@@ -240,8 +252,9 @@ export async function loadTeamPathLockGuard(input: {
 			const project = list.find((entry) => entry.projectId === projectId);
 			if (!project) continue;
 			const held = new Map<string, GuardHolder>();
+			const globs = touched.get(projectId);
 			for (const row of rows)
-				if (row.projectId === projectId && project.globs.includes(row.pattern))
+				if (row.projectId === projectId && globs?.has(row.pattern))
 					held.set(row.pattern, await holderOf(row));
 			guardProjects.set(projectId, { globs: project.globs, holders: held });
 		}
@@ -268,6 +281,13 @@ async function sendReaches(source: string, target: string): Promise<boolean> {
 	}
 }
 
+/** Whether one write target falls under an exclusive glob (a directory: anything inside it). */
+function hitTouchesGlob(hit: GuardHit, glob: string, folded: boolean): boolean {
+	const pattern = folded ? glob.toLowerCase() : glob;
+	if (hit.subtree && directoryTouchesGlob(hit.relative, pattern)) return true;
+	return hit.relative !== "" && pathTouchesGlob(hit.relative, pattern);
+}
+
 /**
  * The refusal of a write under an exclusive path its writer does not hold, or null. Synchronous
  * and in memory: the first target (in call order) under a glob not held by the writer decides.
@@ -282,12 +302,7 @@ export function resolveTeamPathLockDeny(
 		const project = guard.projects.get(hit.projectId);
 		if (!project) continue;
 		for (const glob of project.globs) {
-			const pattern = folded ? glob.toLowerCase() : glob;
-			const touches = hit.subtree
-				? directoryTouchesGlob(hit.relative, pattern) ||
-					(hit.relative !== "" && pathTouchesGlob(hit.relative, pattern))
-				: hit.relative !== "" && pathTouchesGlob(hit.relative, pattern);
-			if (!touches) continue;
+			if (!hitTouchesGlob(hit, glob, folded)) continue;
 			const holder = project.holders.get(glob);
 			if (holder?.id === guard.writerId) continue;
 			if (!holder) return t.unassigned(hit.shown, glob);
