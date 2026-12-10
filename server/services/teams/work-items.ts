@@ -1442,8 +1442,9 @@ type CompareSource = "landing" | "ready" | "start" | "sync";
  * - `sync`: the base the newest `work.sync` named.
  *
  * Candidates that are not ancestors of the tip (or are the tip) are dropped. The one every other
- * candidate is an ancestor of wins; when they do not line up, the ready snapshot, else the
- * landing point. `start` and `sync` only bound the result from below: a branch can take the base
+ * candidate is an ancestor of wins; when they do not line up (a local base and origin that
+ * diverged), the landing point, checked against where the branch really landed, else the ready
+ * snapshot. `start` and `sync` only bound the result from below: a branch can take the base
  * in with plain git, recorded nowhere, so when one of them wins alone it counts only if the tip
  * took nothing in since it (`takesInSince`), else null. Null, and the drawer falls back to the
  * ready snapshot or shows no files, rather than someone else's changes. A fast-forward onto a
@@ -1498,7 +1499,7 @@ async function landedMergeBase(
 		if (!newest) {
 			const by = (source: CompareSource) =>
 				inside.find((sha) => candidates.get(sha)?.has(source)) ?? null;
-			return by("ready") ?? by("landing");
+			return by("landing") ?? by("ready");
 		}
 		const sources = candidates.get(newest);
 		if (sources?.has("landing") || sources?.has("ready")) return newest;

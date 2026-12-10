@@ -783,6 +783,31 @@ describe("where work starts", () => {
 		expect(await drawerFiles(merged.id)).toEqual(["merged.txt"]);
 	});
 
+	test("local and origin bases diverged, origin taken in, ready, landed on origin: the landing wins over the ready snapshot (Devin)", async () => {
+		setTeamSettings({ workStart: "local" });
+		// The local main has a commit origin does not; origin has b.txt the local main lacks.
+		await commitFile(repo, "local.txt", "l\n", "local only");
+		const item = await create("Diverged");
+		withWorker(item.id);
+		const path = worktreePathOf(item) ?? "";
+		await commitFile(path, "own.txt", "o\n", "own");
+		await git(["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"]);
+		await git(["merge", "-q", "--no-ff", "-m", "take origin in", "refs/remotes/origin/main"], path);
+		await markReady({ coordinatorId: LEAD, itemId: item.id, actor: agent });
+		// Ready compared with the local main: origin's b.txt counted as the item's.
+		expect(await drawerFiles(item.id)).toEqual(["b.txt", "own.txt"]);
+		await git(["checkout", "-q", "--detach", "refs/remotes/origin/main"]);
+		await git(["merge", "-q", "--no-ff", "-m", "land on origin", item.branchName ?? ""]);
+		await git(["push", "-q", "origin", "HEAD:refs/heads/main"]);
+		await git(["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"]);
+		await git(["checkout", "-q", "main"]);
+		await reportMerged({ coordinatorId: LEAD, itemId: item.id, actor: agent });
+		expect(mergeBaseOf(item.id)).toBe(upstream);
+		// Compared with origin just before the merge: never b.txt. local.txt stays, since this merge
+		// is what brought the local main's commit to origin.
+		expect(await drawerFiles(item.id)).toEqual(["local.txt", "own.txt"]);
+	});
+
 	test("a team whose base is origin/main: never origin/origin/main (Devin 9)", async () => {
 		sqlite.run("UPDATE project_teams SET base_branch = 'origin/main' WHERE narrator_id = ?", [
 			LEAD,
