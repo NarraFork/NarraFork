@@ -686,10 +686,12 @@ describe("work.merged: the agent merged it, the server checks and records", () =
 		expect(outcome.item.headSha).toBe(tip);
 		const merged = events(item.id).find((event) => event.kind === "work.merged");
 		expect(merged?.actorKind).toBe("agent");
+		// R: where the branch's change starts, for the finished item's drawer (it was never ready).
 		expect(merged?.detail).toMatchObject({
 			detectedBy: "agent",
 			commit: tip,
 			baseRef: "refs/heads/main",
+			mergeBase: await git(["rev-parse", `${tip}~1`]),
 		});
 		// Already merged: a second report is refused, nothing changes.
 		await expect(
@@ -747,6 +749,7 @@ describe("work.merged: the agent merged it, the server checks and records", () =
 		expect(events(item.id).find((event) => event.kind === "work.merged")?.detail).toMatchObject({
 			detectedBy: "agent",
 			commit: squash,
+			mergeBase: await git(["rev-parse", `${tip}~1`]),
 			pr: 17,
 			url: "https://github.com/acme/app/pull/17",
 		});

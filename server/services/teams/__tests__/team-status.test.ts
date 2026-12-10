@@ -218,31 +218,46 @@ describe("the status text", () => {
 
 	test("an open item shows the latest pull request the server opened for it (P1a)", async () => {
 		const item = addItem("Ship the parser", "ready", { branchName: "team/ship" });
-		const opened = (pr: number, createdAt: string, url: string) =>
+		const recorded = (
+			kind: "work.pr_opened" | "work.pr_closed",
+			pr: number,
+			createdAt: string,
+			repository = "github.com/acme/app",
+		) =>
 			db
 				.insert(teamWorkEvents)
 				.values({
 					id: generateId(),
 					teamId,
 					workItemId: item,
-					kind: "work.pr_opened",
-					actorKind: "person",
-					actorId: "someone",
-					detailJson: { pr, url },
+					kind,
+					actorKind: kind === "work.pr_opened" ? "person" : "system",
+					actorId: kind === "work.pr_opened" ? "someone" : null,
+					detailJson: { pr, url: `https://${repository}/pull/${pr}`, repository },
 					createdAt,
 				})
 				.run();
-		opened(4, "2026-11-17T09:00:00.000Z", "https://github.com/acme/app/pull/4");
-		opened(9, "2026-11-17T10:00:00.000Z", "https://github.com/acme/app/pull/9");
+		recorded("work.pr_opened", 4, "2026-11-17T09:00:00.000Z");
+		recorded("work.pr_opened", 9, "2026-11-17T10:00:00.000Z");
 		expect(await read()).toContain(
 			"- [ready] Ship the parser — branch team/ship — PR https://github.com/acme/app/pull/9",
 		);
 		expect(await read("zh-CN")).toContain("PR https://github.com/acme/app/pull/9");
 		const { listWorkItems } = await import("../work-items");
-		expect(listWorkItems(teamId).items.find((row) => row.id === item)?.pullRequest).toEqual({
-			pr: 9,
-			url: "https://github.com/acme/app/pull/9",
-		});
+		const listed = () => listWorkItems(teamId).items.find((row) => row.id === item)?.pullRequest;
+		expect(listed()).toEqual({ pr: 9, url: "https://github.com/acme/app/pull/9" });
+		// Same number closed in another repository: still this one's.
+		recorded("work.pr_closed", 9, "2026-11-17T10:30:00.000Z", "github.com/other/app");
+		expect(listed()).toEqual({ pr: 9, url: "https://github.com/acme/app/pull/9" });
+		// Closed (or retargeted) on GitHub since: never offered for reuse.
+		recorded("work.pr_closed", 9, "2026-11-17T11:00:00.000Z");
+		expect(listed()).toBeUndefined();
+		expect(await read()).not.toContain("pull/9");
+		expect(await read()).toContain("- [ready] Ship the parser — branch team/ship");
+		// Reopened (recorded opened again after the closing): offered again.
+		recorded("work.pr_opened", 9, "2026-11-17T12:00:00.000Z");
+		expect(listed()).toEqual({ pr: 9, url: "https://github.com/acme/app/pull/9" });
+		expect(await read()).toContain("PR https://github.com/acme/app/pull/9");
 	});
 
 	test("zh-CN", async () => {

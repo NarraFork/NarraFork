@@ -76,6 +76,13 @@ async function i18nFor(lng: "en" | "zh-CN") {
 	return i18n;
 }
 
+/** A client that has read project "p" (合并 shows only to people who may write to it). */
+function projectClient(canWrite = true) {
+	const client = new QueryClient();
+	client.setQueryData(["projects", "p"], { id: "p", canWrite });
+	return client;
+}
+
 async function render(node: ReactNode, client = new QueryClient(), lng: "en" | "zh-CN" = "en") {
 	const i18n = await i18nFor(lng);
 	return renderToStaticMarkup(
@@ -171,7 +178,7 @@ describe("等你处理", () => {
 				onOpenItem={noop}
 				onOpenSession={noop}
 			/>,
-			new QueryClient(),
+			projectClient(),
 			lng,
 		);
 
@@ -1508,7 +1515,7 @@ describe("merge request (P1a)", () => {
 					stats={undefined}
 					onOpenItem={noop}
 				/>,
-				new QueryClient(),
+				projectClient(),
 				lng,
 			);
 			expect(html).toContain('data-testid="team-ask-merge"');
@@ -1539,8 +1546,8 @@ describe("merge request (P1a)", () => {
 		canReturn: true,
 		...patch,
 	});
-	const drawer = (data: TeamWorkItemDetail) => {
-		const client = new QueryClient();
+	const drawer = (data: TeamWorkItemDetail, canWriteProject = true) => {
+		const client = projectClient(canWriteProject);
 		client.setQueryData(teamKeys.workItem("lead", "r"), data);
 		return render(
 			<TeamWorkItemView projectId="p" teamId="lead" itemId="r" enabled={false} />,
@@ -1560,6 +1567,32 @@ describe("merge request (P1a)", () => {
 		const reader = await drawer(detail({ canReturn: false }));
 		expect(reader).not.toContain('data-testid="team-drawer-bar"');
 		expect(reader).not.toContain('data-testid="team-ask-merge"');
+	});
+
+	test("合并 needs project write, as the server merge did: a team member who only reads the project gets 退回 only", async () => {
+		const drawerHtml = await drawer(detail(), false);
+		expect(drawerHtml).toContain('data-testid="team-drawer-return"');
+		expect(drawerHtml).not.toContain('data-testid="team-ask-merge"');
+		const card = (client: QueryClient, projectId: string | undefined) =>
+			render(
+				<TeamAttention
+					entries={attentionEntries({ member: true, approvals: [], items: [ready] })}
+					phone={false}
+					teamId="lead"
+					projectId={projectId}
+					base="main"
+					stats={undefined}
+					onOpenItem={noop}
+				/>,
+				client,
+			);
+		const readOnly = await card(projectClient(false), "p");
+		expect(readOnly).toContain('data-testid="team-merge-return"');
+		expect(readOnly).not.toContain('data-testid="team-ask-merge"');
+		// Not read yet (or no project known): hidden too, never offered on a guess.
+		expect(await card(new QueryClient(), "p")).not.toContain('data-testid="team-ask-merge"');
+		expect(await card(projectClient(), undefined)).not.toContain('data-testid="team-ask-merge"');
+		expect(await card(projectClient(), "p")).toContain('data-testid="team-ask-merge"');
 	});
 
 	test("both locales word the request, the button and its results", () => {

@@ -44,6 +44,7 @@ import {
 	attachWorker,
 	createWorkItem,
 	markMergedByAncestry,
+	reportMerged,
 	setWorkItemPortsForTests,
 	syncWorkItem,
 	worktreePathOf,
@@ -618,6 +619,28 @@ describe("where work starts", () => {
 		await git(["merge", "-q", "--ff-only", head]);
 		await mergedAt(schema.id, head);
 		expect(unblocks(api.id)).toBe(1);
+	});
+
+	test("a dependency squash-merged by an agent (work.merged with the squash commit) unblocks and starts", async () => {
+		setTeamSettings({ workStart: "local" });
+		const schema = await create("Schema");
+		const api = await create("API", [schema.id]);
+		await commitFile(worktreePathOf(schema) ?? "", "schema.txt", "s\n", "schema");
+		// Squashed into the local main: the branch tip itself is never inside it.
+		await git(["merge", "-q", "--squash", schema.branchName ?? ""]);
+		await git(["commit", "-qm", "Schema (squashed)"]);
+		const squash = await git(["rev-parse", "HEAD"]);
+		const merged = await reportMerged({
+			coordinatorId: LEAD,
+			itemId: schema.id,
+			commit: squash.slice(0, 12),
+			actor: agent,
+		});
+		expect(merged).toMatchObject({ commit: squash, baseRef: "refs/heads/main" });
+		expect(merged.item.headSha).not.toBe(squash);
+		await Bun.sleep(300);
+		expect(unblocks(api.id)).toBe(1);
+		await assertDependenciesReachStart(api.id);
 	});
 
 	test("a team whose base is origin/main: never origin/origin/main (Devin 9)", async () => {

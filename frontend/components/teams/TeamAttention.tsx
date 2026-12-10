@@ -98,7 +98,7 @@ const INLINE_OPTIONS = 4;
 
 export interface AttentionActions {
 	teamId: string;
-	/** The project the cards belong to. */
+	/** The project the cards belong to (合并 needs write access to it). */
 	projectId?: string;
 	/** The base the team's branches merge into (for the merge card). */
 	base: string;
@@ -759,7 +759,13 @@ function MergeCard({
 					>
 						{t("teams.page.attention.return")}
 					</Button>
-					<MergeRequestButton teamId={mergeTeamId} item={item} base={base} size="xs" />
+					<MergeRequestButton
+						projectId={actions.projectId}
+						teamId={mergeTeamId}
+						item={item}
+						base={base}
+						size="xs"
+					/>
 				</>
 			}
 		/>
