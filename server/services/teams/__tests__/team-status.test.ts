@@ -282,6 +282,14 @@ describe("the status text", () => {
 		expect(await read("zh-CN")).toContain("— 分支 team/stacked — 基线 team/parser");
 	});
 
+	test("a long base of an item's own is named whole, never clipped", async () => {
+		const base = `release/${"customer-migration-".repeat(8)}end`;
+		addItem("Long base", "in_progress", { branchName: "team/long", baseRef: base });
+		const text = await read();
+		expect(text).toContain(`— base ${base}`);
+		expect(text).not.toContain("…");
+	});
+
 	test("an open item shows the latest pull request the server opened for it (P1a)", async () => {
 		const item = addItem("Ship the parser", "ready", { branchName: "team/ship" });
 		const recorded = (

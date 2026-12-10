@@ -375,7 +375,8 @@ async function readStatusState(teamId: string, now: number): Promise<StatusState
 /** An item's base as the status names it: null when it is the team's (or not recorded). */
 function ownBase(baseRef: string | null, teamBase: string): string | null {
 	const base = baseRef?.trim().replace(/^refs\/heads\//, "") ?? "";
-	return base && base !== teamBase ? oneLine(base, TEAM_STATUS_LIMITS.nameChars) : null;
+	// Whole branch name (validated, ≤200 chars, no spaces): a clipped ref is unusable; fitList drops whole lines.
+	return base && base !== teamBase ? base : null;
 }
 
 async function readStatusPeople(teamId: string): Promise<StatusPeople | null> {
