@@ -43,7 +43,7 @@ verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
 一组只读的引用问题（这个引用是哪个提交、两个提交的合并基、领先落后多少、有多少未提交改动）和分支列表解析，加上提交署名身份的维护。查询函数不自己启动 git，由调用方传入 runner，所以 `gitService` 与 worktree 服务各自保留自己的超时与输出上限。
 
 ## 关键规则
-- `GitQueryRunner` 注入：`gitService` 用 `execRead`（60 秒、1 MB），worktree 服务用本地后端 runner（10 秒、杀进程树）（`git-ref-queries.ts` 文件头）。函数只读，输出是少量 SHA 和计数；输出被截断一律当失败，不去解析——唯一例外是 `firstParentLanding`（`rev-list --reverse --first-parent --ancestry-path ^<tip> <end>`，`end` 第一父链上带进 `tip` 的最早提交），`--reverse` 把答案放在第一行，截断只丢后面的行。`hasMergesSince` 用 `rev-list --merges -n 1 <tip> --not <since>`。
+- `GitQueryRunner` 注入：`gitService` 用 `execRead`（60 秒、1 MB），worktree 服务用本地后端 runner（10 秒、杀进程树）（`git-ref-queries.ts` 文件头）。函数只读，输出是少量 SHA 和计数；输出被截断一律当失败，不去解析——唯一例外是 `firstParentLanding`（`rev-list --reverse --first-parent --ancestry-path ^<tip> <end>`，`end` 第一父链上带进 `tip` 的最早提交），`--reverse` 把答案放在第一行，截断只丢后面的行。`takesInSince` 比较 `rev-list --count <tip> --not <since>` 与加 `--first-parent` 的计数：不等说明尖端自 `since` 以来经 merge 带进了第一父链之外的提交（合进 `since` 本身不算）。
 - 引用先解析再使用：`resolveCommit` 用 `rev-parse --verify --quiet --end-of-options <ref>^{commit}` 得到完整 SHA，后续命令只吃完整 SHA（`mergeBase`、`isAncestor`、`aheadBehind` 等都 `assertSha`），用户给的 ref 不会被当作选项、区间或路径（`assertQueryRef`：不能为空、超 256 字符、以 `-` 开头、含 `..` 或空白/控制字符）。
 - 无此提交返回 null（exit 1 且无 stderr）；无公共祖先的 `mergeBase` 同样返回 null；其他失败抛 `GitError`。
 - `aheadBehind` 用 `rev-list --left-right --count base...ref`，输出为常量大小。`countCommitsNotIn` 为 0 表示分支提交都已包含在基或上游中，删除不会丢历史；`countCommitsOnlyReachableFrom` 统计只有该提交可达、不被任何本地分支、远端跟踪引用或标签包含的提交，用于判断删除游离检出会丢什么。

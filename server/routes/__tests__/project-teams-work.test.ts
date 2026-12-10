@@ -382,12 +382,18 @@ describe("work-stats", () => {
 		expect(await files(ready.item.id)).toEqual(["src/ready-own.ts"]);
 
 		// Ready, then fast-forwarded after taking the base in: nothing read from the landing, so
-		// the ready snapshot (compared with the base it took in) is what the drawer shows.
+		// the ready snapshot's compare point (the base it took in) is the newest known one.
 		const readyFf = await withBaseTakenIn("Ready ff", "src/ready-ff-own.ts", "docs/ready-ff.md");
 		await work.markReady({ coordinatorId: teamId, itemId: readyFf.item.id, actor });
 		git(repo, "merge", "-q", "--ff-only", readyFf.item.branchName ?? "");
 		await work.reportMerged({ coordinatorId: teamId, itemId: readyFf.item.id, actor });
-		expect(mergedDetail(readyFf.item.id)).not.toHaveProperty("mergeBase");
+		const readySnapshot = db
+			.select({ kind: teamWorkEvents.kind, detail: teamWorkEvents.detailJson })
+			.from(teamWorkEvents)
+			.where(eq(teamWorkEvents.workItemId, readyFf.item.id))
+			.all()
+			.find((row) => row.kind === "work.ready")?.detail;
+		expect(mergedDetail(readyFf.item.id)?.mergeBase).toBe(readySnapshot?.mergeBase);
 		expect(await files(readyFf.item.id)).toEqual(["src/ready-ff-own.ts"]);
 
 		// Never ready, merged with a merge commit: compared with the base just before the merge.

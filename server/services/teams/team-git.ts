@@ -47,10 +47,10 @@ import {
 	countCommitsNotIn,
 	firstParentLanding,
 	type GitQueryRunner,
-	hasMergesSince,
 	isAncestor,
 	mergeBase,
 	resolveCommit,
+	takesInSince,
 	uncommittedChanges,
 } from "../git-ref-queries";
 
@@ -416,8 +416,11 @@ export interface TeamGit {
 	 * brought `tip` into that line), or null when `end` is `tip`. Full commit SHAs.
 	 */
 	firstParentLanding(tip: string, end: string): Promise<string | null>;
-	/** Whether a merge commit is reachable from `tip` and not from `since` (full commit SHAs). */
-	hasMergesSince(tip: string, since: string): Promise<boolean>;
+	/**
+	 * Whether `tip` took in, since `since`, commits off its own first-parent line (a merge of
+	 * anything `since` does not hold). Full commit SHAs.
+	 */
+	takesInSince(tip: string, since: string): Promise<boolean>;
 	/**
 	 * Lines added and removed per file between two full commit SHAs (`diff --numstat
 	 * --no-renames`), in git's order. The listing is capped: past it `truncated` is set and the
@@ -742,7 +745,7 @@ export function teamGit(cwd: string): TeamGit {
 		readBlob: async (oid, size) => readBlobOf(cwd, await config(), oid, size),
 		mergeBase: (a, b) => mergeBase(run, a, b),
 		firstParentLanding: (tip, end) => firstParentLanding(run, tip, end),
-		hasMergesSince: (tip, since) => hasMergesSince(run, tip, since),
+		takesInSince: (tip, since) => takesInSince(run, tip, since),
 		numstat: (from, to) => numstatOf(run, from, to),
 		fileDiff: async (from, to, path, maxBytes) =>
 			fileDiffOf(cwd, await config(), from, to, path, maxBytes),
