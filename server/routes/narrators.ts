@@ -122,6 +122,7 @@ import {
 	AppError,
 	catalogError,
 	NotFoundError,
+	TeamCoordinatorProjectWriteError,
 	ValidationError,
 	zodValidationError,
 } from "../lib/errors";
@@ -557,7 +558,11 @@ import {
 	resolveSubagentModelInheritance,
 } from "../services/subagent-model";
 import { resolveTaskBackend, taskSourceForNarrator } from "../services/task-source";
-import { assertCanDriveTeamCoordinator } from "../services/teams/coordinator-drive-access";
+import {
+	assertCanDriveTeamCoordinator,
+	canDriveTeamCoordinator,
+	isOwnQueuedInput,
+} from "../services/teams/coordinator-drive-access";
 import { readDecisionTarget, recordTeamPersonDecision } from "../services/teams/team-decisions";
 import { personActor, runAsTeamStatusActor } from "../services/teams/team-records";
 import { getToolEditPreview } from "../services/tool-edit-preview";
@@ -1210,10 +1215,35 @@ const READ_ONLY_WRITE_SUBPATHS = new Set(["leave", "file-references/resolve", "s
  * `services/teams/coordinator-drive-access.ts`). Every other write on a coordinator — a message,
  * a queued input, a retry, an edit, a resume, an answered question, a setting or a rollback —
  * makes it act on the project, so it needs project write besides the narrator write grant.
- * These only keep the viewer's own composer draft and unread mark. Whole sub-paths, for the same
- * reason as {@link READ_ONLY_WRITE_SUBPATHS}.
+ * These never make it act: the viewer's own composer draft and unread mark, and `interrupt`,
+ * which only stops it (a safety action). Whole sub-paths, for the same reason as
+ * {@link READ_ONLY_WRITE_SUBPATHS}. Withdrawing one's own queued input is the other exception,
+ * see {@link withdrawsOwnQueuedInput}.
  */
-const COORDINATOR_UNGATED_WRITE_SUBPATHS = new Set(["draft", "draft/restore", "mark-read"]);
+const COORDINATOR_UNGATED_WRITE_SUBPATHS = new Set([
+	"draft",
+	"draft/restore",
+	"mark-read",
+	"interrupt",
+]);
+
+/**
+ * `DELETE /:id/buffer/:mid` of a message the caller queued themselves: withdrawing it before it is
+ * sent never makes the coordinator act. Read only after the coordinator gate refused, so other
+ * requests never pay for it. A message whose sender is not recorded, or someone else's, stays
+ * refused; clearing the whole queue (`DELETE /:id/buffer`) is not an exception either.
+ */
+async function withdrawsOwnQueuedInput(
+	c: Context,
+	narratorId: string,
+	subPath: string,
+): Promise<boolean> {
+	if (c.req.method !== "DELETE") return false;
+	const messageId = /^buffer\/([^/]+)$/.exec(subPath)?.[1];
+	const userId = narratorPrincipalOf(c).userId;
+	if (!messageId || !userId) return false;
+	return isOwnQueuedInput(narratorId, decodeURIComponent(messageId), userId);
+}
 
 // Search traverses lazy inherited refs. Keep the refusal ahead of the general ACL/work admission
 // middleware so PG never reaches the legacy SQLite lineage query first. The pretext tail page is
@@ -1261,8 +1291,13 @@ narratorRoutes.use("/:id/*", async (c, next) => {
 			? ("read" as const)
 			: ("write" as const);
 	await requireNarratorAccess(c, id, need);
-	if (need === "write" && !COORDINATOR_UNGATED_WRITE_SUBPATHS.has(subPath))
-		await assertCanDriveTeamCoordinator(id, narratorPrincipalOf(c));
+	if (
+		need === "write" &&
+		!COORDINATOR_UNGATED_WRITE_SUBPATHS.has(subPath) &&
+		!(await canDriveTeamCoordinator(id, narratorPrincipalOf(c))) &&
+		!(await withdrawsOwnQueuedInput(c, id, subPath))
+	)
+		throw new TeamCoordinatorProjectWriteError();
 	// Legacy rollback cannot reinterpret historical trees under a new cwd. Scoped plans
 	// instead bind recorded file identities and recheck the current write boundary on
 	// preview and apply, so a prior workspace switch alone must not disable them.

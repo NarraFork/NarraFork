@@ -35,6 +35,7 @@ keywords:
   - TEAM_MEMBERS_LIST_LIMIT
   - teamIdOfNarrator
   - canDriveTeamCoordinator
+  - isOwnQueuedInput
   - TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED
   - TeamCoordinatorProjectWriteError
   - assertTeamRemovable
@@ -83,7 +84,8 @@ verified_at: 83e2424661337667518a244a4073b2b666e9d915
   - 无读权限：404。
   - 只读者改动：403（`teams/team-service.ts:loadTeamForAccess`）。
 - 驱动协调者另要项目写权限（`teams/coordinator-drive-access.ts:canDriveTeamCoordinator`，与 `canWriteProject` 同一规则；管理员、项目 owner、项目写/管理授权通过）。协调者会在项目仓库里合入、移动基线，所以只读项目成员即使有协调者写授权，也不能让它以人的名义跑一轮：403 `TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED`（`lib/errors.ts:TeamCoordinatorProjectWriteError`，带同名 `messageCode`，中英文在 `errors.json`）。
-  - 覆盖：`/api/narrators/:id`、`/:id/*` 的所有写请求（发消息、排队与改排队、重试、继续、编辑重发、恢复、回答提问、中断、改设置、回滚等；`routes/narrators.ts` 的通用门和两个 buffer 预处理中间件），只放过本人的草稿与已读（`COORDINATOR_UNGATED_WRITE_SUBPATHS`：`draft`、`draft/restore`、`mark-read`）；`/permissions/:requestId/*` 的决定（入口与 `prepareDecision` 的复查）；WebSocket 的写帧与 `permission_decision`（`narrator-ws.ts:authorizeNarratorId`，静默丢弃）；退回工作项（`team-work-view.ts:returnWorkItemAsPerson`，`canReturn` 同样要求）。
+  - 覆盖：`/api/narrators/:id`、`/:id/*` 的所有写请求（发消息、排队与改排队、清空队列、重试、继续、编辑重发、恢复、回答提问、改设置、回滚等；`routes/narrators.ts` 的通用门和两个 buffer 预处理中间件）；`/permissions/:requestId/*` 的决定（入口与 `prepareDecision` 的复查）；WebSocket 的写帧与 `permission_decision`（`narrator-ws.ts:authorizeNarratorFrame`，静默丢弃；`authorizeNarratorId` 本身仍只看会话 ACL，推理翻译等其他调用方不受影响）；退回工作项（`team-work-view.ts:returnWorkItemAsPerson`，`canReturn` 同样要求）。
+  - 放行（只让协调者少做事，有会话写授权即可）：本人的草稿与已读、中断（`COORDINATOR_UNGATED_WRITE_SUBPATHS`：`draft`、`draft/restore`、`mark-read`、`interrupt`）；撤回自己排队、尚未发送的那一条（HTTP `DELETE /:id/buffer/:mid` 经 `withdrawsOwnQueuedInput`，WebSocket `remove_buffer`；都调 `coordinator-drive-access.ts:isOwnQueuedInput`，按排队消息的 `createdBy` 判本人，只在项目写判定失败后才读有上限的队列）。别人的、没记发送者的、以及清空整个队列（HTTP `DELETE /:id/buffer`、WebSocket `cancel_buffer`）仍拒绝。
   - 只看协调者本身（`project_teams` 主键探测连项目一行，非协调者到此为止；管理员不读库）：工作者子代理、普通会话不受影响；服务端注入（`team_status`、通知、合并说明）不经过这里。
   - 不在这里：终端、Git 面板、文件与编辑器写入是人自己动手，不是让协调者跑一轮，仍只看叙述者写权限；External API v1 只能驱动 OAuth 预配的会话，IM 网关与 Bot 聊天本来就不能驱动团队会话。
   - 前端：`GET /narrators/:id/ui-summary` 多一个 `teamProjectReadOnly`（能写会话但驱动不了这个协调者），会话页把输入框换成只读提示 `composerReadOnlyTeamProject`（见[输入框与交互](../../frontend/narrator-ui/composer.md)）。
@@ -175,7 +177,7 @@ verified_at: 83e2424661337667518a244a4073b2b666e9d915
 - 新建会话弹窗的团队部分：`CreateNarratorModal` 的测试大量 `mock.module` 了 `@mantine/core`、`@tanstack/react-query`、`@tanstack/react-router`，弹窗静态导入链里只能用这些 mock 已提供的导出；所以 `create-narrator-team.ts` 不导入路由与 `useTeams`，用到路由的 `CreateTeamFromDirectory.tsx` 懒加载。测试：`create-narrator-team.test.ts`（各原因）、`create-team-start.browser.test.ts`（Chromium，真实路由）。
 - 改升级/解散：`team` trait 与团队行必须在同一事务、同一 `narratorTraitsLock` 下一起变；提交后清 `team-session-memo` 的缓存；`project-teams-upgrade.test.ts` 覆盖每个拒绝码、事务原子性、并发 trait 写入、说明只写一次与「升级→解散→再升级」。
 - IM 网关不得驱动团队会话（见 [IM 网关](../gateway.md)）。
-- 新增能让协调者以人的名义开始一轮的入口（HTTP、WebSocket、团队动作）：除叙述者写权限外调 `canDriveTeamCoordinator` / `assertCanDriveTeamCoordinator`；`narrators-team-coordinator-write.test.ts` 覆盖只读项目成员被拒、写者/owner/管理员通过、普通会话与工作者不受影响、草稿与已读放行、ui-summary 与 WebSocket 同一规则。
+- 新增能让协调者以人的名义开始一轮的入口（HTTP、WebSocket、团队动作）：除叙述者写权限外调 `canDriveTeamCoordinator` / `assertCanDriveTeamCoordinator`；`narrators-team-coordinator-write.test.ts` 覆盖只读项目成员被拒、写者/owner/管理员通过、普通会话与工作者不受影响、草稿与已读与中断放行、只能撤回自己的排队消息（HTTP 与 WebSocket，别人的与清空队列仍拒绝）、ui-summary 与 WebSocket 同一规则。只让协调者少做事的新入口可加进放行名单，判不了是否本人的保持拦截。
 
 ## 相关
 - [工作项](work-items.md)：删除前检查依据的「未收尾」定义。

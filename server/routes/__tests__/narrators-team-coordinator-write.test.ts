@@ -9,7 +9,9 @@
  *  - project writers, the project owner and admins pass the gate;
  *  - an ordinary session in the same project and a team worker are not coordinators: the same
  *    reader still drives them as before;
- *  - the reader's own draft and unread mark are not refused;
+ *  - the reader's own draft and unread mark are not refused, nor stopping the coordinator
+ *    (`interrupt`) or withdrawing input they queued themselves (HTTP and WebSocket); someone
+ *    else's queued input and clearing the whole queue stay refused;
  *  - the UI summary tells the composer why it is read-only, and the WebSocket check agrees.
  *
  * Requests that pass the gate are sent with an empty body, so they stop at validation (400) or
@@ -32,6 +34,10 @@ const { db } = await import("../../db");
 const schema = await import("../../db/schema");
 const { generateId } = await import("../../lib/id");
 const { canDriveTeamCoordinator } = await import("../../services/teams/coordinator-drive-access");
+const { enqueueBufferedMessage, getBufferedMessagesAsync } = await import(
+	"../../services/narrator-buffer"
+);
+const { handleNarratorWS } = await import("../../websocket/narrator-ws");
 
 afterAll(() => {
 	if (previousHome === undefined) delete process.env.NARRAFORK_HOME;
@@ -207,7 +213,6 @@ describe("a read-only project member with a coordinator write grant", () => {
 			["PATCH", "buffer/m1"],
 			["PATCH", "permission-mode"],
 			["PATCH", "title"],
-			["POST", "interrupt"],
 		] as const) {
 			const refused = await call(READER, method, `/${coordinatorId}/${path}`);
 			expect({ path, status: refused.status, code: refused.body.code }).toEqual({
@@ -235,6 +240,84 @@ describe("a read-only project member with a coordinator write grant", () => {
 			const response = await call(READER, method, `/${coordinatorId}/${path}`);
 			expect({ path, code: response.body?.code }).not.toEqual({ path, code: CODE });
 			expect(response.status).not.toBe(403);
+		}
+	});
+
+	test("may stop the coordinator: interrupting only makes it do less", async () => {
+		const stopped = await call(READER, "POST", `/${coordinatorId}/interrupt`);
+		expect(stopped.status).toBe(200);
+		expect(stopped.body.code).toBeUndefined();
+	});
+
+	test("may withdraw their own queued input over HTTP, never someone else's", async () => {
+		const own = await enqueueBufferedMessage(coordinatorId, "mine", undefined, null, READER);
+		const theirs = await enqueueBufferedMessage(coordinatorId, "theirs", undefined, null, OWNER);
+		const anonymous = await enqueueBufferedMessage(coordinatorId, "nobody", undefined, null, null);
+		const queued = async () => (await getBufferedMessagesAsync(coordinatorId)).map((m) => m.id);
+		expect(await queued()).toEqual(expect.arrayContaining([own.id, theirs.id, anonymous.id]));
+		for (const id of [theirs.id, anonymous.id]) {
+			const refused = await call(READER, "DELETE", `/${coordinatorId}/buffer/${id}`);
+			expect([refused.status, refused.body.code]).toEqual([403, CODE]);
+		}
+		const cleared = await call(READER, "DELETE", `/${coordinatorId}/buffer`);
+		expect([cleared.status, cleared.body.code]).toEqual([403, CODE]);
+		expect(await queued()).toEqual(expect.arrayContaining([own.id, theirs.id, anonymous.id]));
+		const withdrawn = await call(READER, "DELETE", `/${coordinatorId}/buffer/${own.id}`);
+		expect(withdrawn.status).toBe(200);
+		const left = await queued();
+		expect(left).not.toContain(own.id);
+		expect(left).toEqual(expect.arrayContaining([theirs.id, anonymous.id]));
+		// A project writer still withdraws anyone's (the existing narrator-writer rule).
+		expect((await call(WRITER, "DELETE", `/${coordinatorId}/buffer/${theirs.id}`)).status).toBe(
+			200,
+		);
+		expect((await call(WRITER, "DELETE", `/${coordinatorId}/buffer`)).status).toBe(200);
+	});
+
+	test("may withdraw their own queued input over the WebSocket; queueing stays refused", async () => {
+		const ws = {
+			data: {
+				channel: "narrator",
+				connectedAt: Date.now(),
+				lastPongAt: Date.now(),
+				userId: READER,
+				userRole: "user",
+				subscribedNarrators: new Set<string>(),
+				catchingUpNarrators: new Map(),
+				catchUpBuffers: new Map(),
+			},
+			getBufferedAmount: () => 0,
+			close: () => {},
+			send: (payload: string) => payload.length,
+		} as unknown as Parameters<typeof handleNarratorWS.open>[0];
+		handleNarratorWS.open(ws);
+		try {
+			const own = await enqueueBufferedMessage(coordinatorId, "mine", undefined, null, READER);
+			const theirs = await enqueueBufferedMessage(coordinatorId, "theirs", undefined, null, OWNER);
+			const queued = async () => (await getBufferedMessagesAsync(coordinatorId)).map((m) => m.id);
+			const before = await queued();
+			await handleNarratorWS.message(ws, {
+				type: "buffer_message",
+				narratorId: coordinatorId,
+				text: "drive it",
+			});
+			await handleNarratorWS.message(ws, { type: "cancel_buffer", narratorId: coordinatorId });
+			await handleNarratorWS.message(ws, {
+				type: "remove_buffer",
+				narratorId: coordinatorId,
+				messageId: theirs.id,
+			});
+			expect(await queued()).toEqual(before);
+			await handleNarratorWS.message(ws, {
+				type: "remove_buffer",
+				narratorId: coordinatorId,
+				messageId: own.id,
+			});
+			const left = await queued();
+			expect(left).not.toContain(own.id);
+			expect(left).toContain(theirs.id);
+		} finally {
+			handleNarratorWS.close(ws);
 		}
 	});
 

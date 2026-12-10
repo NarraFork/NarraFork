@@ -7,7 +7,9 @@
  * server-side merge routes require (`canWriteProject`). A write grant on the coordinator session
  * held by a read-only project member is not enough. Admins and project writers are unaffected;
  * ordinary sessions and team workers are not coordinators and pass untouched. Server-side
- * injections (team status, notifications) never come through here.
+ * injections (team status, notifications) never come through here. Stopping it (`interrupt`) and
+ * withdrawing one's own queued, unsent input ({@link isOwnQueuedInput}) only ever make it do less,
+ * so the callers leave them to the narrator write grant.
  *
  * Cheap on purpose, because it sits on the narrator write gate: admins return before any read,
  * and everyone else costs one primary-key probe of `project_teams` joined to its project. Only a
@@ -67,4 +69,22 @@ export async function assertCanDriveTeamCoordinator(
 ): Promise<void> {
 	if (await canDriveTeamCoordinator(narratorId, principal)) return;
 	throw new TeamCoordinatorProjectWriteError();
+}
+
+/**
+ * Whether `messageId` is input still queued for this narrator that `userId` queued themselves:
+ * withdrawing it never makes a coordinator act, so a narrator writer may do it without project
+ * write. A message that is gone or whose sender is not recorded is not "own" (stays refused).
+ * Called only after {@link canDriveTeamCoordinator} refused, so it costs nothing otherwise; the
+ * queue read is bounded (`MAILBOX_LIMITS.userPending`).
+ */
+export async function isOwnQueuedInput(
+	narratorId: string,
+	messageId: string,
+	userId: string,
+): Promise<boolean> {
+	if (!userId || !messageId) return false;
+	const { getBufferedMessagesAsync } = await import("../narrator-buffer");
+	const message = (await getBufferedMessagesAsync(narratorId)).find((m) => m.id === messageId);
+	return !!message?.createdBy && message.createdBy === userId;
 }

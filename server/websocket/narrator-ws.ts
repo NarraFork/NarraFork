@@ -97,7 +97,10 @@ import {
 	type VerifiedPublicShare,
 } from "../services/public-narrator-share-service";
 import { reasoningTranslationScheduler } from "../services/reasoning-translation-runtime";
-import { canDriveTeamCoordinator } from "../services/teams/coordinator-drive-access";
+import {
+	canDriveTeamCoordinator,
+	isOwnQueuedInput,
+} from "../services/teams/coordinator-drive-access";
 import { readDecisionTarget, recordTeamPersonDecision } from "../services/teams/team-decisions";
 import {
 	bufferRealtimeMessage,
@@ -1127,7 +1130,11 @@ async function authorizeNarratorFrame(
 			// would only report "not found", and returning true here would mean a future
 			// registry that this resolver does not know about is silently unauthorized.
 			if (!ownerNarratorId) return false;
-			return await authorizeNarratorId(ownerNarratorId, principal, "write");
+			// Deciding a team coordinator's request resumes it: project write too, as on HTTP.
+			return (
+				(await authorizeNarratorId(ownerNarratorId, principal, "write")) &&
+				(await canDriveTeamCoordinator(ownerNarratorId, principal))
+			);
 		} catch (err) {
 			logger.warn("Narrator WS decision frame authorization failed", {
 				requestId,
@@ -1142,7 +1149,16 @@ async function authorizeNarratorFrame(
 	if (!narratorId) return true;
 
 	try {
-		return await authorizeNarratorId(narratorId, principal, needsWrite ? "write" : "read");
+		if (!needsWrite) return await authorizeNarratorId(narratorId, principal, "read");
+		if (!(await authorizeNarratorId(narratorId, principal, "write"))) return false;
+		// Queued input makes a team coordinator act on its project: project write too, as on the
+		// HTTP gate (`coordinator-drive-access.ts`). Withdrawing one's own queued input only makes
+		// it do less, so the narrator write grant is enough for that; clearing the whole queue
+		// (`cancel_buffer`) may withdraw other people's and stays refused.
+		if (await canDriveTeamCoordinator(narratorId, principal)) return true;
+		return (
+			msg.type === "remove_buffer" && (await isOwnQueuedInput(narratorId, msg.messageId, userId))
+		);
 	} catch (err) {
 		// Fail closed: a failed check must never be read as approval.
 		logger.warn("Narrator WS frame authorization failed", {
@@ -1165,13 +1181,9 @@ async function authorizeNarratorId(
 		columns: NARRATOR_ACL_COLUMNS,
 	});
 	if (!row) return false;
-	if (need === "read") return await canReadNarrator(row, principal);
-	// Queued input and decisions make a team coordinator act on its project: project write too,
-	// as on the HTTP gate (`coordinator-drive-access.ts`).
-	return (
-		(await canWriteNarrator(row, principal)) &&
-		(await canDriveTeamCoordinator(narratorId, principal))
-	);
+	return need === "write"
+		? await canWriteNarrator(row, principal)
+		: await canReadNarrator(row, principal);
 }
 
 function canAddSubscriptions(ws: NarratorWS, narratorIds: string[]): boolean {
