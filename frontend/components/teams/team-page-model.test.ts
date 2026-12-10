@@ -9,62 +9,43 @@ import { readFileSync } from "node:fs";
 import {
 	COORDINATOR_OVERRUN_EVENT_PREFIX,
 	COORDINATOR_OVERRUN_KINDS,
-	TEAM_FAST_FORWARD_BLOCKERS,
 	TEAM_LEVEL_EVENT_KINDS,
-	TEAM_MERGE_DISABLED_REASONS,
 	TEAM_OVERLAP_EVENT_KINDS,
 	TEAM_PERSON_DECISION_EVENT_KINDS,
-	TEAM_PR_MERGE_BLOCKERS,
-	TEAM_PR_MERGE_METHODS,
 	TEAM_WORK_EVENT_KINDS,
 	type TeamBoardItem,
 	type TeamPageSummary,
 	type TeamPendingApproval,
-	type TeamWorkMergeSummary,
-	type TeamWorkPullRequest,
 } from "@shared/project-teams";
 import {
 	ATTENTION_SHOWN,
 	attentionEntries,
 	attentionView,
 	audienceNotes,
-	boardSignature,
 	cappedCount,
 	chunkIds,
-	conflictReasonFiles,
-	currentPullRequest,
 	diffLineKind,
 	eventLabelKey,
 	eventNote,
 	findingsNeedToggle,
-	githubConfirmation,
 	isCoordinator,
 	itemMarks,
 	itemOfApproval,
 	liveActivity,
 	liveWorkerStatus,
-	MERGE_CONFLICT_REASON_FILES,
-	mergeControl,
-	mergeControl as mergeControlOf,
-	mergeErrorKey,
-	mergeRequestCode,
 	nextPollDelay,
 	nudgeDelay,
 	onlookerSeesWaiting,
 	pauseNotice,
 	pauseOrder,
-	pullRequestControl,
-	pullRequestRepo,
 	queuedLine,
 	returnErrorKey,
 	returnReason,
 	rowLine,
 	SUMMARY_POLL_MAX_MS,
 	SUMMARY_POLL_MIN_MS,
-	safeHref,
 	showsStat,
 	statusSentence,
-	summaryPollDelay,
 	summarySignature,
 	teamPageMode,
 	teamPinTitle,
@@ -558,42 +539,18 @@ describe("live updates", () => {
 			runningAgents: [{ id: "w", title: "w", status: "working" }],
 			runningCount: 1,
 		});
-		expect(boardSignature(base)).toBe(boardSignature({ ...base, pendingApprovalCount: 4 }));
+		expect(workItemsSignature(base)).toBe(workItemsSignature({ ...base, pendingApprovalCount: 4 }));
 		expect(summarySignature(base)).not.toBe(summarySignature({ ...base, pendingApprovalCount: 4 }));
-		expect(boardSignature(base)).not.toBe(boardSignature({ ...base, lastEventId: "e2" }));
-		expect(boardSignature(base)).not.toBe(
-			boardSignature({ ...base, columnCounts: { ...base.columnCounts, queued: 1 } }),
+		expect(workItemsSignature(base)).not.toBe(workItemsSignature({ ...base, lastEventId: "e2" }));
+		expect(workItemsSignature(base)).not.toBe(
+			workItemsSignature({ ...base, columnCounts: { ...base.columnCounts, queued: 1 } }),
 		);
 		// A worker's status flip does not refetch the board (cards take it from the summary)...
 		const flipped = { ...base, runningAgents: [{ id: "w", title: "w", status: "waiting" }] };
-		expect(boardSignature(base)).toBe(boardSignature(flipped));
+		expect(workItemsSignature(base)).toBe(workItemsSignature(flipped));
 		// ...but it is a change for the top bar.
 		expect(summarySignature(base)).not.toBe(summarySignature(flipped));
-		expect(boardSignature(undefined)).toBe("");
-	});
-
-	test("merge work that ends without an event refetches the board; polled quickly while it runs", () => {
-		// 「发起 PR」: pr_opened refetched the board while the job still ran (opening, the pull
-		// request not read yet); the job ending and the read landing write no event.
-		const running = summary({ mergeActivity: { busy: 1, revision: "job-opening" } });
-		const done = { ...running, mergeActivity: { busy: 0, revision: "job-done-pr-read" } };
-		expect(boardSignature(running)).not.toBe(boardSignature(done));
-		expect(summarySignature(running)).not.toBe(summarySignature(done));
-		// The same activity is no change.
-		expect(boardSignature(done)).toBe(
-			boardSignature({ ...done, mergeActivity: { busy: 0, revision: "job-done-pr-read" } }),
-		);
-		// No work item changed: sizes and diffs (git on the server) are not read again...
-		expect(workItemsSignature(running)).toBe(workItemsSignature(done));
-		// ...a work item change is one for them.
-		expect(workItemsSignature(done)).not.toBe(workItemsSignature({ ...done, lastEventId: "e2" }));
 		expect(workItemsSignature(undefined)).toBe("");
-		// While a job or a read runs the summary keeps its quickest poll, whatever the backoff...
-		expect(summaryPollDelay(SUMMARY_POLL_MAX_MS, false, running)).toBe(SUMMARY_POLL_MIN_MS);
-		// ...and backs off as before once nothing runs (or from an older server that does not say).
-		expect(summaryPollDelay(16_000, false, done)).toBe(32_000);
-		expect(summaryPollDelay(16_000, false, summary())).toBe(32_000);
-		expect(summaryPollDelay(16_000, true, done)).toBe(SUMMARY_POLL_MIN_MS);
 	});
 
 	test("pause all stops the coordinator first, and says paused only when all stopped", () => {
@@ -856,95 +813,7 @@ describe("review findings", () => {
 	});
 });
 
-describe("merge (M)", () => {
-	const summary = {
-		mode: "local" as const,
-		phase: null,
-		job: null,
-		outcome: null,
-		canMerge: true,
-		disabledReason: null,
-	};
-
-	test("the control: merge, a running job, prepare again, disabled with its reason", () => {
-		expect(mergeControl(undefined)).toBeNull();
-		expect(mergeControl(summary)).toEqual({
-			label: "merge",
-			busy: false,
-			enabled: true,
-			disabledKey: null,
-			panel: null,
-		});
-		expect(mergeControl({ ...summary, phase: "updating", job: "merge", canMerge: false })).toEqual({
-			label: "merging",
-			busy: true,
-			enabled: false,
-			disabledKey: null,
-			panel: null,
-		});
-		expect(mergeControl({ ...summary, phase: "fast_forwarding", job: "fast_forward" })?.label).toBe(
-			"fastForwarding",
-		);
-		expect(mergeControl({ ...summary, outcome: "prepared" })).toMatchObject({
-			label: "prepareAgain",
-			panel: "prepared",
-		});
-		expect(
-			mergeControl({
-				...summary,
-				canMerge: false,
-				disabledReason: "gh_logged_out",
-				mode: "github",
-			}),
-		).toMatchObject({
-			label: "openPr",
-			enabled: false,
-			disabledKey: "teams.page.merge.disabled.gh_logged_out",
-		});
-		expect(mergeControl({ ...summary, outcome: "conflict" })?.panel).toBe("conflict");
-	});
-
-	test("every disabled reason, blocker and known error code has words in both locales", () => {
-		for (const locale of ["en", "zh-CN"]) {
-			const merge = JSON.parse(
-				readFileSync(new URL(`../../locales/${locale}/projects.json`, import.meta.url), "utf8"),
-			).teams.page.merge;
-			for (const reason of TEAM_MERGE_DISABLED_REASONS)
-				expect({ locale, reason, text: typeof merge.disabled[reason] }).toEqual({
-					locale,
-					reason,
-					text: "string",
-				});
-			for (const blocker of TEAM_FAST_FORWARD_BLOCKERS)
-				expect({ locale, blocker, text: typeof merge.blocker[blocker] }).toEqual({
-					locale,
-					blocker,
-					text: "string",
-				});
-			for (const code of Object.keys(merge.errors))
-				expect(mergeErrorKey(code)).toBe(`teams.page.merge.errors.${code}`);
-		}
-		expect(mergeErrorKey("SOMETHING_ELSE")).toBeNull();
-		expect(mergeErrorKey(null)).toBeNull();
-		expect(mergeRequestCode({ data: { code: "TEAM_WORK_ITEM_MERGING" } })).toBe(
-			"TEAM_WORK_ITEM_MERGING",
-		);
-		expect(mergeRequestCode(new Error("x"))).toBeNull();
-	});
-
-	test("a conflict's prefilled 退回 names at most 20 files and says when there are more", () => {
-		expect(conflictReasonFiles(["a.ts", "b.ts"], false)).toEqual({
-			files: "- a.ts\n- b.ts",
-			more: false,
-		});
-		const many = Array.from({ length: 30 }, (_, index) => `f${index}.ts`);
-		const cut = conflictReasonFiles(many, false);
-		expect(cut.files.split("\n")).toHaveLength(MERGE_CONFLICT_REASON_FILES);
-		expect(cut.more).toBe(true);
-		expect(conflictReasonFiles(["a.ts"], true).more).toBe(true);
-		expect(conflictReasonFiles(undefined, undefined)).toEqual({ files: "", more: false });
-	});
-
+describe("how an item merged (activity; the server's own merges are old rows only)", () => {
 	test("the activity words merge requests, failures, prepared merges and how an item merged", () => {
 		const note = (kind: string, detail: Record<string, unknown>) => eventNote({ kind, detail });
 		expect(note("work.merge_requested", { job: "merge" })).toEqual({
@@ -1001,183 +870,7 @@ describe("merge (M)", () => {
 	});
 });
 
-describe("pull requests (G)", () => {
-	const pr = (over: Partial<TeamWorkPullRequest> = {}): TeamWorkPullRequest => ({
-		number: 7,
-		url: "https://github.com/acme/app/pull/7",
-		repository: "github.com/acme/app",
-		state: "OPEN",
-		isDraft: false,
-		headMatches: true,
-		mergeState: "CLEAN",
-		review: null,
-		checks: null,
-		queued: false,
-		checkedAt: "2026-11-25T00:00:00.000Z",
-		refreshing: false,
-		error: null,
-		methods: ["squash", "merge"],
-		canMergePr: true,
-		mergeBlocker: null,
-		canRefresh: true,
-		...over,
-	});
-	const github = (over: Partial<TeamWorkMergeSummary> = {}): TeamWorkMergeSummary => ({
-		mode: "github",
-		phase: null,
-		job: null,
-		outcome: null,
-		canMerge: true,
-		disabledReason: null,
-		pr: null,
-		...over,
-	});
-
-	test("a pull request of the repository origin pointed to before: 发起 PR in the new one (Devin 4)", () => {
-		const moved = (pin: string | null, target = "github.com/acme/app2") =>
-			github({
-				pr: pr(),
-				github: { target, pinned: pin, canConfirm: true },
-			});
-		const old = moved("github.com/acme/app2");
-		expect(currentPullRequest(old)).toBeNull();
-		expect(mergeControlOf(old)).toMatchObject({ label: "openPr", enabled: true });
-		expect(pullRequestControl(old)).toBeNull();
-		// The same repository (any case) is the item's: 查看 PR / 合并 PR.
-		const same = moved("GitHub.com/Acme/App", "github.com/acme/app");
-		expect(currentPullRequest(same)?.number).toBe(7);
-		expect(mergeControlOf(same)).toBeNull();
-		expect(pullRequestControl(same)?.showMerge).toBe(true);
-		// Nothing confirmed yet: origin's repository decides.
-		expect(currentPullRequest(moved(null))).toBeNull();
-		expect(currentPullRequest(moved(null, "github.com/acme/app"))?.number).toBe(7);
-	});
-
-	test("the main button: 发起 PR, 更新 PR after a re-ready, 重新发起 PR when closed, hidden while the PR is current", () => {
-		expect(mergeControlOf(github())).toMatchObject({ label: "openPr", enabled: true });
-		expect(mergeControlOf(github({ pr: pr({ headMatches: false }) }))?.label).toBe("updatePr");
-		expect(mergeControlOf(github({ pr: pr({ state: "CLOSED" }) }))?.label).toBe("reopenPr");
-		// Merged without this ready head (taken as closed by the server): again, never 发起 anew.
-		expect(mergeControlOf(github({ pr: pr({ state: "MERGED" }) }))?.label).toBe("reopenPr");
-		expect(mergeControlOf(github({ pr: pr() }))).toBeNull();
-		// Not read yet, but recorded at this head: 查看 PR takes its place too.
-		expect(mergeControlOf(github({ pr: pr({ state: null }) }))).toBeNull();
-		for (const reason of [
-			"checking",
-			"gh_missing",
-			"gh_logged_out",
-			"gh_no_permission",
-			"gh_repo_archived",
-			"gh_unavailable",
-			"worker_running",
-		] as const)
-			expect(mergeControlOf(github({ canMerge: false, disabledReason: reason }))).toMatchObject({
-				label: "openPr",
-				enabled: false,
-				disabledKey: `teams.page.merge.disabled.${reason}`,
-			});
-		expect(mergeControlOf(github({ phase: "pushing", job: "pull_request" }))?.label).toBe(
-			"pushing",
-		);
-		expect(mergeControlOf(github({ phase: "opening", job: "pull_request" }))?.label).toBe(
-			"opening",
-		);
-		expect(mergeControlOf(github({ phase: "queued", job: "pull_request" }))?.label).toBe("pushing");
-		expect(mergeControlOf(github({ phase: "merging", job: "pr_merge" }))).toMatchObject({
-			label: "mergingPr",
-			busy: true,
-		});
-		expect(mergeControlOf(github({ phase: "checking", job: "merge" }))?.label).toBe("pushing");
-		// Merging an existing pull request: 「合并 PR」 shows it, not a second button.
-		expect(mergeControlOf(github({ phase: "merging", job: "pr_merge", pr: pr() }))).toBeNull();
-	});
-
-	test("查看 PR #N with CI, review, conflict / behind / blocked / draft and queue labels", () => {
-		const labels = (over: Partial<TeamWorkPullRequest>) =>
-			pullRequestControl(github({ pr: pr(over) }))?.labels.map((label) => [label.kind, label.key]);
-		const checks = (state: "passing" | "failing" | "pending" | "none") => ({
-			state,
-			pass: 3,
-			fail: 2,
-			pending: 1,
-			skipping: 0,
-			total: 6,
-			failures: [{ name: "CI / test", link: "https://ci.example/1" }],
-		});
-		expect(labels({ checks: checks("passing") })).toEqual([["checks", "checksPassing"]]);
-		expect(labels({ checks: checks("failing") })).toEqual([["checks", "checksFailing"]]);
-		expect(
-			pullRequestControl(github({ pr: pr({ checks: checks("failing") }) }))?.labels[0]?.values,
-		).toEqual({ count: 2 });
-		expect(
-			pullRequestControl(github({ pr: pr({ checks: checks("pending") }) }))?.labels[0]?.values,
-		).toEqual({ count: 1 });
-		expect(labels({ checks: checks("none") })).toEqual([["checks", "checksNone"]]);
-		expect(labels({ review: "REVIEW_REQUIRED" })).toEqual([["review", "reviewRequired"]]);
-		expect(labels({ review: "APPROVED" })).toEqual([["review", "reviewApproved"]]);
-		expect(labels({ review: "CHANGES_REQUESTED" })).toEqual([["review", "reviewChanges"]]);
-		expect(labels({ mergeState: "DIRTY" })).toEqual([["state", "dirty"]]);
-		expect(labels({ mergeState: "BEHIND" })).toEqual([["state", "behind"]]);
-		expect(labels({ mergeState: "BLOCKED" })).toEqual([["state", "blocked"]]);
-		expect(labels({ isDraft: true, mergeState: "DRAFT" })).toEqual([["state", "draft"]]);
-		expect(labels({ queued: true })).toEqual([["queue", "queued"]]);
-		expect(labels({ headMatches: false })).toEqual([["state", "stale"]]);
-		expect(labels({ state: "CLOSED" })).toEqual([["state", "closed"]]);
-		expect(labels({ state: null })).toEqual([["read", "checking"]]);
-		expect(labels({ refreshing: true })).toEqual([["read", "checking"]]);
-		const view = pullRequestControl(github({ pr: pr({ checks: checks("failing") }) }));
-		expect(view).toMatchObject({
-			number: 7,
-			url: "https://github.com/acme/app/pull/7",
-			showMerge: true,
-			mergeEnabled: true,
-			mergeDisabledKey: null,
-			methods: ["squash", "merge"],
-			failures: [{ name: "CI / test", link: "https://ci.example/1" }],
-		});
-		expect(pullRequestControl(github())).toBeNull();
-		expect(pullRequestControl({ ...github({ pr: pr() }), mode: "local" })).toBeNull();
-	});
-
-	test("合并 PR: enabled only when GitHub says it can merge; otherwise the reason", () => {
-		for (const blocker of TEAM_PR_MERGE_BLOCKERS) {
-			const view = pullRequestControl(
-				github({ pr: pr({ canMergePr: false, mergeBlocker: blocker }) }),
-			);
-			expect({ blocker, enabled: view?.mergeEnabled, key: view?.mergeDisabledKey }).toEqual({
-				blocker,
-				enabled: false,
-				key: `teams.page.merge.prBlocker.${blocker}`,
-			});
-		}
-		// A reason of the whole action (the worker running) comes first.
-		expect(
-			pullRequestControl(
-				github({
-					canMerge: false,
-					disabledReason: "worker_running",
-					pr: pr({ canMergePr: false, mergeBlocker: null }),
-				}),
-			)?.mergeDisabledKey,
-		).toBe("teams.page.merge.disabled.worker_running");
-		// Busy merging: shown, not pressable again.
-		expect(
-			pullRequestControl(github({ phase: "merging", job: "pr_merge", pr: pr() })),
-		).toMatchObject({ busy: true, mergeEnabled: false });
-		// Not shown for a stale head (更新 PR first) or a closed one.
-		expect(pullRequestControl(github({ pr: pr({ headMatches: false }) }))?.showMerge).toBe(false);
-		expect(pullRequestControl(github({ pr: pr({ state: "CLOSED" }) }))?.showMerge).toBe(false);
-	});
-
-	test("links are http(s) only", () => {
-		expect(safeHref("https://github.com/acme/app/pull/7")).toBe(
-			"https://github.com/acme/app/pull/7",
-		);
-		expect(safeHref("javascript:alert(1)")).toBeNull();
-		expect(safeHref("data:text/html,x")).toBeNull();
-		expect(safeHref(null)).toBeNull();
-	});
-
+describe("pull requests (G: old rows of the server's own pull requests)", () => {
 	test("the activity words the pull request's events", () => {
 		const note = (kind: string, detail: Record<string, unknown>) => eventNote({ kind, detail });
 		expect(note("work.merge_requested", { job: "pull_request" })?.key).toBe("prRequested");
@@ -1210,129 +903,5 @@ describe("pull requests (G)", () => {
 			"work.pr_queued",
 		])
 			expect(eventLabelKey(kind)).toBe(kind.replace(".", "_"));
-	});
-
-	test("every pull request word exists in both locales", () => {
-		for (const locale of ["en", "zh-CN"]) {
-			const teams = JSON.parse(
-				readFileSync(new URL(`../../locales/${locale}/projects.json`, import.meta.url), "utf8"),
-			).teams;
-			const merge = teams.page.merge;
-			for (const blocker of TEAM_PR_MERGE_BLOCKERS)
-				expect({ locale, blocker, text: typeof merge.prBlocker[blocker] }).toEqual({
-					locale,
-					blocker,
-					text: "string",
-				});
-			for (const method of TEAM_PR_MERGE_METHODS)
-				expect({ locale, method, text: typeof merge.method[method] }).toEqual({
-					locale,
-					method,
-					text: "string",
-				});
-			for (const key of [
-				"checking",
-				"closed",
-				"merged",
-				"stale",
-				"checksPassing",
-				"checksFailing_other",
-				"checksPending_other",
-				"checksNone",
-				"reviewApproved",
-				"reviewChanges",
-				"reviewRequired",
-				"draft",
-				"dirty",
-				"behind",
-				"blocked",
-				"queued",
-				"failuresTitle",
-				"readFailed",
-			])
-				expect({ locale, key, text: typeof merge.pr[key] }).toEqual({
-					locale,
-					key,
-					text: "string",
-				});
-			for (const key of [
-				"openPr",
-				"updatePr",
-				"reopenPr",
-				"pushing",
-				"opening",
-				"mergingPr",
-				"viewPr",
-				"mergePr",
-				"methodMenu",
-				"methodDefault",
-				"barNotePr",
-				"pushRejectedReason",
-			])
-				expect({ locale, key, text: typeof merge[key] }).toEqual({ locale, key, text: "string" });
-			for (const key of [
-				"prRequested",
-				"prMergeRequested",
-				"prNumber",
-				"prChecksFailing_other",
-				"prChecksPassing",
-				"prChangesRequested",
-				"prApproved",
-				"mergedPullRequest",
-			])
-				expect({ locale, key, text: typeof teams.eventNote[key] }).toEqual({
-					locale,
-					key,
-					text: "string",
-				});
-			// The promise of a coming PR flow is gone everywhere.
-			expect(JSON.stringify(teams)).not.toMatch(/coming soon|即将提供/);
-		}
-	});
-});
-
-describe("the confirmed GitHub repository (G, review 1)", () => {
-	const github = (over: Partial<TeamWorkMergeSummary> = {}): TeamWorkMergeSummary => ({
-		mode: "github",
-		phase: null,
-		job: null,
-		outcome: null,
-		canMerge: true,
-		disabledReason: null,
-		pr: null,
-		...over,
-	});
-	test("a manager confirms it first; the buttons name owner/repo", () => {
-		const unpinned = github({
-			github: { target: "github.com/acme/app", pinned: null, canConfirm: true },
-		});
-		expect(githubConfirmation(unpinned)).toBe("github.com/acme/app");
-		expect(pullRequestRepo(unpinned)).toBe("acme/app");
-		expect(
-			githubConfirmation(
-				github({ github: { target: "github.com/acme/app", pinned: null, canConfirm: false } }),
-			),
-		).toBeNull();
-		const pinned = github({
-			github: { target: "github.com/acme/app", pinned: "github.com/acme/app", canConfirm: true },
-		});
-		expect(githubConfirmation(pinned)).toBeNull();
-		// The confirmed one is named, whatever origin says now; a GHE host is kept.
-		expect(
-			pullRequestRepo(
-				github({
-					github: { target: "ghe.acme.test/x/y", pinned: "ghe.acme.test/t/app", canConfirm: false },
-				}),
-			),
-		).toBe("ghe.acme.test/t/app");
-		expect(pullRequestRepo({ ...pinned, mode: "local" })).toBeNull();
-		for (const reason of [
-			"github_unconfirmed",
-			"github_target_changed",
-			"remote_config_unsafe",
-		] as const)
-			expect(mergeControlOf(github({ canMerge: false, disabledReason: reason }))?.disabledKey).toBe(
-				`teams.page.merge.disabled.${reason}`,
-			);
 	});
 });

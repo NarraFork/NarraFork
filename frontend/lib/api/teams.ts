@@ -6,18 +6,14 @@ import type {
 	TeamBoardColumn,
 	TeamBoardColumnPage,
 	TeamDetail,
-	TeamGithubPinResponse,
 	TeamListResponse,
 	TeamMembersResponse,
 	TeamPageSummary,
 	TeamPathLocksResponse,
-	TeamPrMergeMethod,
 	TeamRunningResponse,
 	TeamSettingsPatch,
 	TeamWorkFileDiff,
 	TeamWorkItemDetail,
-	TeamWorkMergeResponse,
-	TeamWorkPrRefreshResponse,
 	TeamWorkReturnResponse,
 	TeamWorkStatsResponse,
 } from "@shared/project-teams";
@@ -169,32 +165,6 @@ export const teamsApi = {
 			`${teamBase(projectId, teamId)}/work/${encodeURIComponent(itemId)}/return`,
 			{ method: "POST", body: JSON.stringify({ reason }) },
 		),
-	/** Merge a ready work item into its base (members): accepted, runs in the background. */
-	mergeTeamWorkItem: (projectId: string, teamId: string, itemId: string) =>
-		request<TeamWorkMergeResponse>(
-			`${teamBase(projectId, teamId)}/work/${encodeURIComponent(itemId)}/merge`,
-			{ method: "POST" },
-		),
-	/** G: merge a ready item's pull request on GitHub (members): accepted, runs in the background. */
-	mergeTeamPullRequest: (
-		projectId: string,
-		teamId: string,
-		itemId: string,
-		method: TeamPrMergeMethod | undefined,
-	) =>
-		request<TeamWorkMergeResponse>(
-			`${teamBase(projectId, teamId)}/work/${encodeURIComponent(itemId)}/pr/merge`,
-			{ method: "POST", body: JSON.stringify(method ? { method } : {}) },
-		),
-	/** G: the GitHub repository the project's pull requests go to (confirmed, and detected). */
-	getTeamGithub: (projectId: string) =>
-		request<TeamGithubPinResponse>(`/projects/${encodeURIComponent(projectId)}/team-github`),
-	/** G: confirm (`host/owner/repo`) or, with null, clear it (project managers). */
-	setTeamGithub: (projectId: string, target: string | null) =>
-		request<TeamGithubPinResponse>(`/projects/${encodeURIComponent(projectId)}/team-github`, {
-			method: target ? "PUT" : "DELETE",
-			...(target ? { body: JSON.stringify({ target }) } : {}),
-		}),
 	/** Q4: the project's exclusive paths and their holders (project read). */
 	getPathLocks: (projectId: string) =>
 		request<TeamPathLocksResponse>(`/projects/${encodeURIComponent(projectId)}/path-locks`),
@@ -203,17 +173,5 @@ export const teamsApi = {
 		request<{ released: boolean; pattern: string }>(
 			`/projects/${encodeURIComponent(projectId)}/path-locks/release`,
 			{ method: "POST", body: JSON.stringify({ pattern }) },
-		),
-	/** G: read a ready item's pull request from GitHub now (unless read in the last 20 s). */
-	refreshTeamPullRequest: (projectId: string, teamId: string, itemId: string) =>
-		request<TeamWorkPrRefreshResponse>(
-			`${teamBase(projectId, teamId)}/work/${encodeURIComponent(itemId)}/pr/refresh`,
-			{ method: "POST" },
-		),
-	/** Fast-forward a prepared merge in the checkout its base is checked out in (members). */
-	fastForwardTeamWorkItem: (projectId: string, teamId: string, itemId: string) =>
-		request<TeamWorkMergeResponse>(
-			`${teamBase(projectId, teamId)}/work/${encodeURIComponent(itemId)}/merge/fast-forward`,
-			{ method: "POST" },
 		),
 };

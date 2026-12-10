@@ -5,7 +5,6 @@ import {
 	TEAM_CONVERSATION_EVENT_KINDS,
 	TEAM_EVENTS_PAGE_LIMIT,
 	TEAM_EXCLUSIVE_PATH_MAX_LENGTH,
-	TEAM_PR_MERGE_METHODS,
 	TEAM_RETURN_REASON_MAX_LENGTH,
 	TEAM_SETTINGS_MAX_BYTES,
 	TEAM_WORK_START_MODES,
@@ -37,6 +36,7 @@ export const coordinatorLimitsSchema = z
 export const teamSettingsSchema = z
 	.object({
 		coordinatorLimits: coordinatorLimitsSchema.optional(),
+		/** Read by nothing now (merging is the agents' work); accepted so stored settings still parse. */
 		mergeNeedsPerson: z.boolean().optional(),
 		/** Where new work items start: `origin/<base>` or the local base (absent: the default). */
 		workStart: z.enum(TEAM_WORK_START_MODES).optional(),
@@ -194,14 +194,6 @@ export const teamWorkStatsQuerySchema = z.object({
 export const teamWorkDiffQuerySchema = z.object({
 	path: z.string().min(1).max(4096),
 });
-
-/** G: `PUT /projects/:projectId/team-github`: the repository a manager confirms (`host/owner/repo`). */
-export const teamGithubPinSchema = z.object({ target: z.string().trim().min(5).max(400) }).strict();
-
-/** G: `POST …/work/:itemId/pr/merge`: the merge method (absent: the repository's default). */
-export const mergeTeamPullRequestSchema = z
-	.object({ method: z.enum(TEAM_PR_MERGE_METHODS).optional() })
-	.strict();
 
 /** `POST …/work/:itemId/return`: the reason the worker gets. */
 export const returnTeamWorkItemSchema = z

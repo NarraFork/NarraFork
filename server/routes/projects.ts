@@ -49,7 +49,6 @@ import {
 import { projectReadAdapter } from "../services/read";
 import { collectAllPages, parseLimitQuery, singlePage } from "../services/read/read-collect";
 import { isGitWorkTree } from "../services/teams/team-git";
-import { keepPinnedGithubTarget } from "../services/teams/team-github-pin";
 import { invalidateExclusivePathProjects } from "../services/teams/team-path-lock-guard";
 import { projectHasTeams } from "../services/teams/team-records";
 import { removeTabFromAllUsers } from "../services/user-preferences-service";
@@ -506,6 +505,18 @@ function dropUnchangedExclusivePaths(projectId: string, body: unknown): boolean 
 	return true;
 }
 
+/**
+ * `chapterSettings.teams.github` was the GitHub repository a manager confirmed for the server's
+ * own pull requests, which are gone (agents open them with gh). An old client may still send it
+ * back; it is accepted and dropped, and no stored copy is kept.
+ */
+function withoutOldGithubPin(settings: Record<string, unknown>): Record<string, unknown> {
+	const teams = settings.teams;
+	if (!teams || typeof teams !== "object" || !("github" in teams)) return settings;
+	const { github: _old, ...rest } = teams as Record<string, unknown>;
+	return { ...settings, teams: rest };
+}
+
 /** Put the stored exclusive paths back into merged settings whose `teams` replaced them. */
 function keepExclusivePaths(
 	current: Record<string, unknown>,
@@ -556,8 +567,7 @@ projectRoutes.patch("/:id", async (c) => {
 			} catch {
 				// corrupted JSON — start fresh
 			}
-			// G: the confirmed GitHub repository is kept (only `PUT …/team-github` writes it).
-			merged = keepPinnedGithubTarget(current, { ...current, ...incomingSettings });
+			merged = withoutOldGithubPin({ ...current, ...incomingSettings });
 			merged = keepExclusivePaths(current, merged, keepStoredExclusivePaths);
 		}
 		const row = tx

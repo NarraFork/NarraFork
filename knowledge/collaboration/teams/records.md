@@ -172,7 +172,7 @@ verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
 ## 从哪读起
 - `server/services/teams/team-service.ts`：团队创建、读取、访问判定（本节点的入口，锚在总览）。
 - `team-members.ts`：成员拼装；`team-membership.ts`：会话归属；`team-records.ts`：删除前检查；`coordinator-drive-access.ts`：驱动协调者的项目写门。
-- `server/lib/validators/project-teams.ts`：团队路由的 Zod 校验（含「合并 PR」的 `mergeTeamPullRequestSchema`，见 [GitHub PR 流程](pull-requests.md)）。
+- `server/lib/validators/project-teams.ts`：团队路由的 Zod 校验（`mergeNeedsPerson` 仍收、没人读，旧设置照样通过）。
 - `server/db/schema.ts`：`project_teams`、`team_work_items`、`team_work_item_dependencies`、`team_work_events` 四张表。
 
 ## 改它时

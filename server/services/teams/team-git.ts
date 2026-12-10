@@ -1,9 +1,8 @@
 /**
  * Every git command the team lifecycle runs inside a work item's worktree (P3). All read-only:
  * the server never merges, commits or checks out there — a base sync is handed to the item's
- * worker, whose own git calls go through the ordinary permissions. (A member's merge of a ready
- * item into its base is computed in the object store by `team-git-write.ts`, never in a
- * worktree.)
+ * worker, whose own git calls go through the ordinary permissions. (Merging a ready item into its
+ * base is the agents' work with git or gh; the server only checks ancestry here.)
  *
  * The worktree is a directory agents write to without a person's approval, so its git
  * configuration is untrusted input: each command runs with the overrides of
@@ -165,7 +164,7 @@ async function spawnGitUngated(
  * cuts parents, so merge bases and ancestry are guesses) or one with a legacy graft file
  * (`info/grafts`; hardened commands ignore it, but a person's own git in that repository would
  * not). Replacement refs need no check: no hardened command reads them. An agent can write
- * either file, so this runs right before each ancestry answer and each merge.
+ * either file, so this runs right before each ancestry answer.
  */
 export async function assertTrueHistory(cwd: string): Promise<void> {
 	const result = await spawnGit(

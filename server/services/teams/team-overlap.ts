@@ -19,8 +19,9 @@
  * only the two path columns, never `updated_at`, so it never makes a coordinator's own change
  * look concurrent.
  *
- * LANDED ITEMS. There is no merge action yet, so the pass also notices a `ready` item that landed
- * (`mergeIfLanded`, checked every pass even when the head did not move): the head recorded at
+ * LANDED ITEMS. An agent records its merge with `work.merged`; the pass also notices a `ready`
+ * item that landed without one (`mergeIfLanded`, checked every pass even when the head did not
+ * move): the head recorded at
  * `work.ready`, whose changed paths there were not empty, is inside the base branch, the item's
  * branch ref is that head or also inside the base (no commit made after ready is dropped), and
  * its worker is not running. It becomes `merged` (`work.merged`, `detectedBy: ancestry`), which
@@ -98,7 +99,6 @@ import { canReadNarrator, canWriteNarrator, type NarratorPrincipal } from "../na
 import { canReadProject } from "../project-acl";
 import { projectExclusivePaths } from "./exclusive-paths";
 import { type ChangedPaths, teamGit } from "./team-git";
-import { isMerging } from "./team-merge-guard";
 import { compareRefFor, remoteTrackingRef } from "./team-work-start";
 import { markMergedByAncestry, recordWorkEvent, type WorkActor } from "./work-items";
 
@@ -381,8 +381,6 @@ export type RefreshOutcome = "updated" | "unchanged" | "merged" | "failed";
  * Then it is merged, if it is still exactly what was read (checked in the transaction).
  */
 async function mergeIfLanded(target: RefreshTarget, git: ChangedPathsGit): Promise<boolean> {
-	// M: a member's merge job holds the item; it records the merge itself.
-	if (isMerging(target.id)) return false;
 	// One snapshot: the base is read with the state, head and version it goes with, so a base
 	// moved since the pass listed the item (P3a) is never checked under the item's new version.
 	const item = db
