@@ -255,7 +255,10 @@ const {
 	ProjectBasicsForm,
 	ProjectRuleList,
 	ProjectTeamDefaults,
+	parseExclusivePathsInput,
+	projectExclusivePaths,
 	projectWorkStartDefault,
+	teamsWithExclusivePaths,
 	teamsWithWorkStart,
 } = await import("./ProjectSettingsForms");
 const { Route } = await import("../../routes/projects/index");
@@ -636,4 +639,33 @@ test("team defaults: the base branch saves when left; the work start keeps the o
 	} as unknown as Parameters<typeof teamsWithWorkStart>[0];
 	expect(teamsWithWorkStart(pinned, "remote")).toEqual({ workStart: "remote" });
 	expect(teamsWithWorkStart(settingsProject, "local")).toEqual({ workStart: "local" });
+});
+
+test("exclusive paths: one per line, at most 10, each once; the other team settings kept", () => {
+	expect(parseExclusivePathsInput(" drizzle/**\r\n\n server/db/schema.ts \n")).toEqual({
+		globs: ["drizzle/**", "server/db/schema.ts"],
+		error: null,
+	});
+	const ten = Array.from({ length: 10 }, (_, index) => `dir${index}/**`);
+	expect(parseExclusivePathsInput(ten.join("\n")).error).toBeNull();
+	expect(parseExclusivePathsInput([...ten, "more/**"].join("\n")).error).toBe("tooMany");
+	expect(parseExclusivePathsInput("a/**\nb\na/**").error).toBe("duplicate");
+	const project = {
+		...settingsProject,
+		chapterSettings: {
+			teams: {
+				exclusivePaths: ["drizzle/**", 3],
+				workStart: "local",
+				github: { host: "github.com", owner: "a", repo: "b" },
+			},
+		},
+	} as unknown as Parameters<typeof teamsWithExclusivePaths>[0];
+	expect(projectExclusivePaths(project)).toEqual(["drizzle/**"]);
+	expect(projectExclusivePaths(settingsProject)).toEqual([]);
+	expect(teamsWithExclusivePaths(project, ["src/**"])).toEqual({
+		workStart: "local",
+		exclusivePaths: ["src/**"],
+	});
+	// An empty list removes the setting; the confirmed GitHub repository is never sent back.
+	expect(teamsWithExclusivePaths(project, [])).toEqual({ workStart: "local" });
 });

@@ -1,11 +1,10 @@
 /**
- * X: who is changing what across a project's teams, and the exclusive paths lock
- * (docs/PROJECT_TEAMS-PLAN.md §二.5, §二.10).
+ * X: who is changing what across a project's teams, and how the exclusive paths show there
+ * (docs/PROJECT_TEAMS-PLAN.md §二.5, §二.10; the write-time locks: `team-path-locks.test.ts`).
  *
  *  - two teams changing the same file both see it (people through the route, each as far as
  *    they may read the other team; coordinators through a recorded event and a notice);
- *  - the second item touching the exclusive paths is refused readiness naming the holder; a
- *    person's force-release is recorded; finishing the holder releases the lock;
+ *  - work.ready never takes nor refuses a lock: exclusive paths are locked where agents write;
  *  - an item over the path budget compares by top-level directory (and is stored collapsed);
  *  - the background pass is bounded (50 items) and resumes after the last item it looked at;
  *  - the team status section is deterministic and bounded;
@@ -35,6 +34,7 @@ const { safeSpawn } = await import("../../../lib/spawn");
 const shared = await import("@shared/project-teams");
 const items = await import("../work-items");
 const overlap = await import("../team-overlap");
+const pathLocks = await import("../team-path-locks");
 const { readTeamStatus } = await import("../team-status");
 const { projectTeamRoutes } = await import("../../../routes/project-teams");
 
@@ -288,6 +288,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
 	for (const table of [
+		"team_path_locks",
 		"team_work_events",
 		"team_work_items",
 		"project_teams",
@@ -367,7 +368,6 @@ describe("two teams changing the same file", () => {
 						id: a.id,
 						state: "queued",
 						branch: a.branchName,
-						exclusiveKey: null,
 					},
 					{ access: "hidden" },
 				],
@@ -446,147 +446,37 @@ describe("two teams changing the same file", () => {
 });
 
 describe("exclusive paths", () => {
-	test("the second item adding a migration is refused; force-release is recorded", async () => {
+	test("work.ready neither takes nor refuses a lock (they are taken at write time)", async () => {
 		setExclusivePaths(["drizzle/**", "drizzle-postgres/**", "server/db/schema.ts"]);
 		const a = await create(LEAD_A, "Add a column", USER_A);
 		const b = await create(LEAD_B, "Add a table", USER_B);
-		const c = await create(LEAD_B, "Docs only", USER_B);
 		await commitFiles(items.worktreePathOf(a) ?? "", { "drizzle/0260_x.sql": "--\n" }, "a");
 		await commitFiles(items.worktreePathOf(b) ?? "", { "server/db/schema.ts": "//\n" }, "b");
-		await commitFiles(items.worktreePathOf(c) ?? "", { "docs/x.md": "x\n" }, "c");
 		for (const [lead, item] of [
 			[LEAD_A, a],
 			[LEAD_B, b],
-			[LEAD_B, c],
-		] as const)
+		] as const) {
 			await clearReview(lead, item.id);
-
-		const first = await items.markReady({
-			coordinatorId: LEAD_A,
-			itemId: a.id,
-			actor: { kind: "agent", id: LEAD_A },
-		});
-		expect(first.item.state).toBe("ready");
-		expect(first.item.exclusiveKey).toBe(shared.TEAM_EXCLUSIVE_LOCK_KEY);
-		expect(first.item.changedPathsJson).toEqual(["drizzle/0260_x.sql"]);
-		expect(eventsOf(a.id).map((event) => event.kind)).toContain("work.exclusive_taken");
-
-		// An item not touching the exclusive paths is never held up.
-		const docs = await items.markReady({
-			coordinatorId: LEAD_B,
-			itemId: c.id,
-			actor: { kind: "agent", id: LEAD_B },
-		});
-		expect(docs.item.exclusiveKey).toBeNull();
-
-		const refused = items.markReady({
-			coordinatorId: LEAD_B,
-			itemId: b.id,
-			actor: { kind: "agent", id: LEAD_B },
-		});
-		await expect(refused).rejects.toMatchObject({ code: "TEAM_EXCLUSIVE_LOCK_HELD" });
-		await expect(refused).rejects.toThrow(
-			`the lock is held by team "Lead A"'s work item "Add a column" (ready)`,
-		);
-		expect(itemRow(b.id)?.state).toBe("in_progress");
-		expect(eventsOf(b.id).at(-1)).toMatchObject({
-			kind: "work.exclusive_refused",
-			detail: { holder: a.id, paths: ["server/db/schema.ts"] },
-		});
-
-		// The unique index is the guarantee: a second holder cannot be written at all.
-		let conflict: unknown = null;
-		try {
-			db.update(teamWorkItems)
-				.set({ exclusiveKey: shared.TEAM_EXCLUSIVE_LOCK_KEY })
-				.where(eq(teamWorkItems.id, b.id))
-				.run();
-		} catch (error) {
-			conflict = error;
+			const marked = await items.markReady({
+				coordinatorId: lead,
+				itemId: item.id,
+				actor: { kind: "agent", id: lead },
+			});
+			expect(marked.item.state).toBe("ready");
+			expect(eventsOf(item.id).some((event) => event.kind.startsWith("work.exclusive"))).toBe(
+				false,
+			);
 		}
-		expect(overlap.isExclusiveConflict(conflict)).toBe(true);
-
-		// The route lists the lock; only a project manager may release it.
+		expect(itemRow(a.id)?.changedPathsJson).toEqual(["drizzle/0260_x.sql"]);
+		expect(sqlite.query("SELECT count(*) AS n FROM team_path_locks").get()).toEqual({ n: 0 });
+		// The overlaps route still lists the exclusive paths; their holders are their own route.
 		const listed = await call(USER_B, `/projects/${PROJECT}/team-overlaps`);
 		expect(listed.body.exclusivePaths).toEqual([
 			"drizzle/**",
 			"drizzle-postgres/**",
 			"server/db/schema.ts",
 		]);
-		expect(listed.body.locks).toEqual([
-			{
-				key: shared.TEAM_EXCLUSIVE_LOCK_KEY,
-				holder: { access: "reader", teamId: LEAD_A, teamName: "Lead A", title: "Add a column" },
-				canRelease: false,
-			},
-		]);
-		const denied = await call(USER_B, `/projects/${PROJECT}/team-locks/release`, {
-			workItemId: a.id,
-		});
-		expect([403, 404]).toContain(denied.status);
-		expect(itemRow(a.id)?.exclusiveKey).toBe(shared.TEAM_EXCLUSIVE_LOCK_KEY);
-
-		const managerView = await call(MANAGER, `/projects/${PROJECT}/team-overlaps`);
-		expect(managerView.body.locks[0]).toMatchObject({ canRelease: true, holderId: a.id });
-		const released = await call(MANAGER, `/projects/${PROJECT}/team-locks/release`, {
-			workItemId: a.id,
-			reason: "B's migration goes first",
-		});
-		expect(released.status).toBe(200);
-		expect(released.body as unknown).toEqual({
-			released: true,
-			key: shared.TEAM_EXCLUSIVE_LOCK_KEY,
-		});
-		expect(itemRow(a.id)?.exclusiveKey).toBeNull();
-		expect(itemRow(a.id)?.state).toBe("ready");
-		expect(eventsOf(a.id).at(-1)).toEqual({
-			kind: "work.exclusive_released",
-			actorKind: "person",
-			actorId: MANAGER,
-			detail: {
-				key: shared.TEAM_EXCLUSIVE_LOCK_KEY,
-				forced: true,
-				reason: "B's migration goes first",
-			},
-		});
-
-		// Now B takes it; cancelling B releases it again (recorded).
-		const second = await items.markReady({
-			coordinatorId: LEAD_B,
-			itemId: b.id,
-			actor: { kind: "agent", id: LEAD_B },
-		});
-		expect(second.item.exclusiveKey).toBe(shared.TEAM_EXCLUSIVE_LOCK_KEY);
-		items.cancelWorkItem({
-			coordinatorId: LEAD_B,
-			itemId: b.id,
-			actor: { kind: "agent", id: LEAD_B },
-		});
-		expect(itemRow(b.id)?.exclusiveKey).toBeNull();
-		expect(
-			eventsOf(b.id)
-				.map((event) => event.kind)
-				.slice(-2),
-		).toEqual(["work.exclusive_released", "work.cancelled"]);
-		expect(overlap.exclusiveHolder(PROJECT)).toBeNull();
-	});
-
-	test("Lead A's refusal does not name a private team", async () => {
-		setExclusivePaths(["drizzle/**"]);
-		const holder = insertItem(LEAD_B, "Private migration", ["drizzle/1.sql"], {
-			exclusiveKey: shared.TEAM_EXCLUSIVE_LOCK_KEY,
-			state: "ready",
-		});
-		const holderRow = overlap.exclusiveHolder(PROJECT);
-		expect(holderRow?.id).toBe(holder);
-		const text = await overlap.describeHolderFor(
-			LEAD_A,
-			holderRow as NonNullable<typeof holderRow>,
-		);
-		expect(text).toBe("a work item of another team (ready)");
-		expect(
-			await overlap.describeHolderFor(LEAD_B, holderRow as NonNullable<typeof holderRow>),
-		).toContain(`your work item "Private migration"`);
+		expect(listed.body.locks).toBeUndefined();
 	});
 
 	test("globs match files and collapsed directories", () => {
@@ -614,7 +504,14 @@ describe("exclusive paths", () => {
 		expect(ok({ exclusivePaths: ["/etc/**"] })).toBe(false);
 		expect(ok({ exclusivePaths: ["../x"] })).toBe(false);
 		expect(ok({ exclusivePaths: [""] })).toBe(false);
-		expect(ok({ exclusivePaths: Array.from({ length: 51 }, (_, i) => `d${i}/**`) })).toBe(false);
+		// Q4: at most 10, each once, with a message that says why.
+		expect(ok({ exclusivePaths: Array.from({ length: 10 }, (_, i) => `d${i}/**`) })).toBe(true);
+		const eleven = projectChapterSettingsSchema.safeParse({
+			teams: { exclusivePaths: Array.from({ length: 11 }, (_, i) => `d${i}/**`) },
+		});
+		expect(eleven.success).toBe(false);
+		expect(eleven.error?.message).toContain("At most 10 exclusive paths");
+		expect(ok({ exclusivePaths: ["a/**", "a/"] })).toBe(false);
 		expect(ok({ other: true })).toBe(false);
 	});
 });
@@ -770,11 +667,15 @@ describe("the background pass", () => {
 describe("team status section", () => {
 	test("deterministic, bounded, and naming other teams only when allowed", async () => {
 		const paths = Array.from({ length: 15 }, (_, i) => `src/file-${String(i).padStart(2, "0")}.ts`);
-		insertItem(LEAD_A, "A work", paths, {
-			exclusiveKey: shared.TEAM_EXCLUSIVE_LOCK_KEY,
-			state: "ready",
-		});
+		setExclusivePaths(["drizzle/**", "server/db/schema.ts"]);
+		insertItem(LEAD_A, "A work", paths, { state: "ready" });
 		insertItem(LEAD_B, "B work", paths);
+		await pathLocks.assignPathLock({
+			coordinatorId: LEAD_A,
+			path: "drizzle/**",
+			holderId: LEAD_A,
+			actor: { kind: "agent", id: LEAD_A },
+		});
 		const first = await readTeamStatus(LEAD_A, "en", { now: clockNow });
 		overlap.invalidateProjectOverlaps(PROJECT);
 		const second = await readTeamStatus(LEAD_A, "en", { now: clockNow });
@@ -786,25 +687,28 @@ describe("team status section", () => {
 		expect(text).not.toContain("B work");
 		expect(text).toContain("- … and 5 more");
 		expect(text).not.toContain("src/file-10.ts");
-		expect(text).toContain(`Exclusive paths lock: held by your work item "A work"`);
+		expect(text).toContain("- drizzle/**: held by you\n- server/db/schema.ts: no holder");
 
 		// Lead B reads Lead A (project-visible): named, in Chinese too.
 		const zh = (await readTeamStatus(LEAD_B, "zh-CN", { now: clockNow }))?.text ?? "";
 		expect(zh).toContain("同时改动的文件：15 处");
 		expect(zh).toContain("team「Lead A」的「A work」");
-		expect(zh).toContain("独占路径锁：由 team「Lead A」的工作项「A work」持有");
+		expect(zh).toContain("- drizzle/**：由团队「Lead A」持有");
+		expect(zh).toContain("- server/db/schema.ts：未指定持有者");
 
-		// No overlap and no lock: no section at all.
+		// No overlap and no exclusive path: no section at all.
 		sqlite.run("DELETE FROM team_work_items");
+		sqlite.run("DELETE FROM team_path_locks");
+		setExclusivePaths(null);
 		overlap.invalidateProjectOverlaps(PROJECT);
 		const quiet = (await readTeamStatus(LEAD_A, "en", { now: clockNow }))?.text ?? "";
 		expect(quiet).not.toContain("Files your open work items share");
-		expect(quiet).not.toContain("Exclusive paths lock");
+		expect(quiet).not.toContain("Exclusive paths");
 	});
 });
 
 describe("review round 1", () => {
-	test("a landed item becomes merged: lock released, overlaps gone; squash merges are not noticed", async () => {
+	test("a landed item becomes merged: overlaps gone; squash merges are not noticed", async () => {
 		setExclusivePaths(["drizzle/**"]);
 		const landed = await create(LEAD_A, "Add a column", USER_A);
 		const squashed = await create(LEAD_A, "Squash me", USER_A);
@@ -821,7 +725,6 @@ describe("review round 1", () => {
 			actor: { kind: "agent", id: LEAD_A },
 		});
 		await overlap.runChangedPathsPass();
-		expect(itemRow(landed.id)?.exclusiveKey).toBe(shared.TEAM_EXCLUSIVE_LOCK_KEY);
 		expect((await call(USER_A, `/projects/${PROJECT}/team-overlaps`)).body.entries).toHaveLength(1);
 
 		// The base takes the head (a merge that keeps it), and the squashed branch's content.
@@ -836,16 +739,14 @@ describe("review round 1", () => {
 		expect(pass.merged).toBe(1);
 		const row = itemRow(landed.id);
 		expect(row?.state).toBe("merged");
-		expect(row?.exclusiveKey).toBeNull();
 		expect(row?.changedPathsJson).toBeNull();
 		expect(row?.updatedAt).not.toBe(landed.updatedAt);
 		const kinds = eventsOf(landed.id).map((event) => event.kind);
-		expect(kinds.slice(-2)).toEqual(["work.exclusive_released", "work.merged"]);
+		expect(kinds.at(-1)).toBe("work.merged");
 		expect(eventsOf(landed.id).at(-1)).toMatchObject({
 			actorKind: "system",
 			detail: { head, base, detectedBy: "ancestry" },
 		});
-		expect(overlap.exclusiveHolder(PROJECT)).toBeNull();
 		clockNow += shared.TEAM_CHANGED_PATHS_INTERVAL_MS;
 		await overlap.ensureProjectOverlaps(PROJECT);
 		expect((await call(USER_A, `/projects/${PROJECT}/team-overlaps`)).body.entries).toEqual([]);
@@ -854,26 +755,6 @@ describe("review round 1", () => {
 		expect(itemRow(squashed.id)?.state).toBe("queued");
 		expect(itemRow(untouched.id)?.state).toBe("queued");
 		expect(itemRow(other.id)?.state).toBe("queued");
-	});
-
-	test("the refusal names the limits of merge detection", async () => {
-		setExclusivePaths(["drizzle/**"]);
-		insertItem(LEAD_A, "Holder", ["drizzle/1.sql"], {
-			exclusiveKey: shared.TEAM_EXCLUSIVE_LOCK_KEY,
-			state: "ready",
-		});
-		const b = await create(LEAD_B, "Second", USER_B);
-		await commitFiles(items.worktreePathOf(b) ?? "", { "drizzle/2.sql": "--\n" }, "b");
-		await clearReview(LEAD_B, b.id);
-		await expect(
-			items.markReady({
-				coordinatorId: LEAD_B,
-				itemId: b.id,
-				actor: { kind: "agent", id: LEAD_B },
-			}),
-		).rejects.toThrow(
-			"a squash or rebase merge, or a base updated only on the remote, is not noticed",
-		);
 	});
 
 	test("a coordinator a person stopped is told without being woken", async () => {
@@ -939,89 +820,54 @@ describe("review round 1", () => {
 		expect(toA).toMatch(/… and \d+ more/);
 	});
 
-	test("an archived team leaves the overlaps and gives up its lock", async () => {
+	test("an archived team leaves the overlaps", async () => {
 		insertItem(LEAD_A, "A one", ["x.ts"]);
-		const held = insertItem(LEAD_B, "B one", ["x.ts"], {
-			exclusiveKey: shared.TEAM_EXCLUSIVE_LOCK_KEY,
-			state: "ready",
-		});
+		insertItem(LEAD_B, "B one", ["x.ts"], { state: "ready" });
 		const before = await overlap.ensureProjectOverlaps(PROJECT);
 		expect(before.entries).toHaveLength(1);
 		sqlite.run("UPDATE narrators SET status = 'archived' WHERE id = ?", [LEAD_B]);
 		sqlite.run("UPDATE project_teams SET status = 'archived' WHERE narrator_id = ?", [LEAD_B]);
-		// The listener releases at once; the sweep is the backstop.
-		expect(overlap.releaseLocksOfTeam(LEAD_B, "team_archived")).toBe(1);
-		expect(itemRow(held)?.exclusiveKey).toBeNull();
-		expect(eventsOf(held).at(-1)).toMatchObject({
-			kind: "work.exclusive_released",
-			actorKind: "system",
-			detail: { key: shared.TEAM_EXCLUSIVE_LOCK_KEY, forced: false, reason: "team_archived" },
-		});
 		expect((await overlap.recordNewCrossTeamPairs(before)).recorded).toBe(0);
 		clockNow += shared.TEAM_CHANGED_PATHS_INTERVAL_MS;
 		expect((await overlap.ensureProjectOverlaps(PROJECT)).entries).toEqual([]);
-
-		sqlite.run("UPDATE team_work_items SET exclusive_key = ? WHERE id = ?", [
-			shared.TEAM_EXCLUSIVE_LOCK_KEY,
-			held,
-		]);
-		await overlap.runChangedPathsPass();
-		expect(itemRow(held)?.exclusiveKey).toBeNull();
 	});
 
-	test("the job's archive listener releases the lock", async () => {
+	test("the job's archive listener releases the archived narrator's path locks", async () => {
 		const { eventBus } = await import("../../../lib/event-bus");
-		const held = insertItem(LEAD_B, "B one", ["x.ts"], {
-			exclusiveKey: shared.TEAM_EXCLUSIVE_LOCK_KEY,
-			state: "ready",
+		setExclusivePaths(["drizzle/**"]);
+		await pathLocks.assignPathLock({
+			coordinatorId: LEAD_B,
+			path: "drizzle/**",
+			holderId: LEAD_B,
+			actor: { kind: "agent", id: LEAD_B },
 		});
 		const stop = overlap.startTeamOverlapJob();
 		try {
 			await new Promise((resolve) => setTimeout(resolve, 20));
+			sqlite.run("UPDATE narrators SET status = 'archived' WHERE id = ?", [LEAD_B]);
 			eventBus.emit({ type: "narrator:status_changed", narratorId: LEAD_B, status: "archived" });
-			expect(itemRow(held)?.exclusiveKey).toBeNull();
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			expect(pathLocks.projectPathLocks(PROJECT)).toEqual([{ pattern: "drizzle/**", lock: null }]);
 		} finally {
 			stop();
 		}
 	});
 
 	test("a coordinator whose owner left the project is not told other teams' names", async () => {
-		const holder = insertItem(LEAD_A, "Project-visible work", ["drizzle/1.sql"], {
-			exclusiveKey: shared.TEAM_EXCLUSIVE_LOCK_KEY,
-			state: "ready",
+		setExclusivePaths(["drizzle/**"]);
+		await pathLocks.assignPathLock({
+			coordinatorId: LEAD_A,
+			path: "drizzle/1.sql",
+			holderId: LEAD_A,
+			actor: { kind: "agent", id: LEAD_A },
 		});
 		sqlite.run("UPDATE narrators SET owner_user_id = ? WHERE id = ?", [OUTSIDER, LEAD_C]);
-		const row = overlap.exclusiveHolder(PROJECT) as NonNullable<
-			ReturnType<typeof overlap.exclusiveHolder>
-		>;
-		expect(row.id).toBe(holder);
-		expect(await overlap.describeHolderFor(LEAD_C, row)).toContain(`team "Lead A"`);
+		expect(await pathLocks.pathLockStatus(LEAD_C, PROJECT)).toEqual([
+			{ pattern: "drizzle/**", holder: { team: "other", name: "Lead A" } },
+		]);
 		sqlite.run("DELETE FROM acl_grants WHERE principal_id = ?", [OUTSIDER]);
-		expect(await overlap.describeHolderFor(LEAD_C, row)).toBe(
-			"a work item of another team (ready)",
-		);
-	});
-
-	test("a forced release tells the holder's coordinator without waking it", async () => {
-		const held = insertItem(LEAD_A, "Holder", ["drizzle/1.sql"], {
-			exclusiveKey: shared.TEAM_EXCLUSIVE_LOCK_KEY,
-			state: "ready",
-		});
-		const released = await overlap.forceReleaseExclusiveLock({
-			projectId: PROJECT,
-			workItemId: held,
-			userId: MANAGER,
-			reason: "unblock B",
-		});
-		expect(released).toEqual({ released: true, key: shared.TEAM_EXCLUSIVE_LOCK_KEY });
-		expect(notices).toEqual([
-			{
-				teamId: LEAD_A,
-				wake: false,
-				text: expect.stringContaining(
-					`released the exclusive paths lock your work item "Holder" held (unblock B)`,
-				),
-			},
+		expect(await pathLocks.pathLockStatus(LEAD_C, PROJECT)).toEqual([
+			{ pattern: "drizzle/**", holder: { team: "other", name: null } },
 		]);
 	});
 
@@ -1125,10 +971,6 @@ describe("review round 2: merge detection without false positives", () => {
 		const busy = await create(LEAD_A, "Busy", USER_A);
 		await commitFiles(items.worktreePathOf(reset) ?? "", { "r.txt": "r\n" }, "r");
 		await commitFiles(items.worktreePathOf(busy) ?? "", { "busy.txt": "b\n" }, "b");
-		sqlite.run("UPDATE team_work_items SET exclusive_key = ? WHERE id = ?", [
-			shared.TEAM_EXCLUSIVE_LOCK_KEY,
-			busy.id,
-		]);
 		await overlap.runChangedPathsPass();
 		// The base moves on.
 		await commitFiles(source, { "base-moved.txt": "m\n" }, "base moves");
@@ -1146,7 +988,6 @@ describe("review round 2: merge detection without false positives", () => {
 			"queued",
 			"in_progress",
 		]);
-		expect(itemRow(busy.id)?.exclusiveKey).toBe(shared.TEAM_EXCLUSIVE_LOCK_KEY);
 	});
 
 	test("a ready item whose worktree was reset or detached later stays ready", async () => {
@@ -1187,7 +1028,6 @@ describe("review round 2: merge detection without false positives", () => {
 		await commitFiles(items.worktreePathOf(landed) ?? "", { "drizzle/1.sql": "--\n" }, "a");
 		await commitFiles(items.worktreePathOf(later) ?? "", { "later.txt": "1\n" }, "b");
 		const landedReady = await ready(LEAD_A, landed.id);
-		expect(landedReady.item.exclusiveKey).toBe(shared.TEAM_EXCLUSIVE_LOCK_KEY);
 		const laterReady = await ready(LEAD_B, later.id);
 		// The ready facts are kept with the event, never derived again.
 		expect(eventsOf(landed.id).at(-1)).toMatchObject({
@@ -1201,7 +1041,6 @@ describe("review round 2: merge detection without false positives", () => {
 		const pass = await overlap.runChangedPathsPass();
 		expect(pass.merged).toBe(1);
 		expect(itemRow(landed.id)?.state).toBe("merged");
-		expect(itemRow(landed.id)?.exclusiveKey).toBeNull();
 		expect(eventsOf(landed.id).at(-1)).toMatchObject({
 			kind: "work.merged",
 			detail: { head: landedReady.item.headSha, detectedBy: "ancestry" },

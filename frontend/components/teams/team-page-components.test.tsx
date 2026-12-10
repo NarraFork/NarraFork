@@ -101,7 +101,6 @@ const item = (patch: Partial<TeamBoardItem> = {}): TeamBoardItem => ({
 	reviewRounds: 0,
 	lastReview: null,
 	hasWorktree: true,
-	exclusiveKey: null,
 	createdAt: "2026-11-18T00:00:00.000Z",
 	updatedAt: "2026-11-18T00:00:00.000Z",
 	...patch,
@@ -654,7 +653,7 @@ describe("review fixes", () => {
 		);
 	});
 
-	test("marks on rows; no +0 -0; the wrap-up never offers disband while worktrees are held", async () => {
+	test("no lock mark on rows; no +0 -0; the wrap-up never offers disband while worktrees are held", async () => {
 		const s = summary({
 			columnCounts: { queued: 1, in_progress: 1, review: 0, done: 2, cancelled: 0 },
 		});
@@ -664,7 +663,7 @@ describe("review fixes", () => {
 				teamId="lead"
 				summary={s}
 				items={[
-					item({ id: "lock", exclusiveKey: "paths" }),
+					item({ id: "w", state: "in_progress" }),
 					item({ id: "q", state: "queued", worker: null }),
 				]}
 				approvals={[]}
@@ -680,7 +679,9 @@ describe("review fixes", () => {
 				onOpenItem={noop}
 			/>,
 		);
-		expect(html).toContain('data-mark="exclusive"');
+		// Exclusive paths are write-time locks held by agents, not a mark on work items.
+		expect(html).toContain('data-item-id="w"');
+		expect(html).not.toContain('data-mark="exclusive"');
 		expect(html).not.toContain("diff-count");
 		const held = summary({
 			columnCounts: { queued: 0, in_progress: 0, review: 0, done: 2, cancelled: 1 },
