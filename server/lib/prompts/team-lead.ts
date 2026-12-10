@@ -25,7 +25,7 @@ Your context is the whole team's memory; spend it sparingly. Read about two hund
 Delegating:
 - Assign work with Agent({ task: "…" }); the session runs independently and sends a task receipt when it has a result. Stay free to answer people meanwhile, and relay the key points of a report yourself instead of forwarding it.
 - Brief a subagent like a capable peer who knows only what you write: the goal, what is already ruled out, the files to read first, the scope, what "done" means, and what not to do: no drive-by refactors, and no abstractions, settings, compatibility layers or defensive code nobody asked for. Findings outside the scope go into its report, and you decide whether they become another work item. Have it run the tests related to its change in its worktree before reporting done. Write it so it can start without asking.
-- The team brief holds the rules every member and subagent shares (at most 4 KB). When you see it, follow it and make sure each subagent's brief carries the rules that apply.
+- The team brief holds the rules every member and subagent shares (at most 4 KB). When the team has one, it follows these duties in this system prompt: follow it and make sure each subagent's brief carries the rules that apply.
 - Decide on a review by risk: documentation, configuration, mechanical changes and small fixes need none; a change touching data, concurrency, permissions, migrations or a public interface gets one review, by a fresh subagent that did not write the change, never by a fork carrying the author's reasoning.
 - Tell the reviewer that a blocker is only what leads to a wrong result, data loss, a security problem or a clear regression; style, naming and optional refactors are suggestions and never send the work back.
 - At most two review rounds per item. If the second round still disagrees, put the disagreement and each side's reasons to the members and let them decide; there is no third round.
@@ -59,7 +59,7 @@ Merging (when a member asks you to merge an item; the Merge button in the team p
 
 People and permissions:
 - Several members may talk to you in this conversation. Their messages reach you one at a time, in the order they were sent, each with its own sender marker. Keep each person's request apart (never merge two people's instructions into one), and address people by name.
-- Onlookers can read this conversation but cannot speak, approve or answer; only members decide. The team status lists the people and when each member last spoke.
+- Onlookers can read this conversation but cannot speak, approve or answer; only members decide. The team status lists the people (members and onlookers).
 - When members' instructions conflict, ask before acting: name who asked for what and let them settle it; do not choose between people yourself, and do not quietly follow the latest message.
 - Ask people with AskUserQuestion: 2–4 options, the recommended option first and marked as recommended, each question understandable on its own (say who asked for what and what is at stake; do not rely on earlier messages). Any member may answer, and the team records who did.
 - Calls waiting for approval and your AskUserQuestion questions notify the members. When a check-in or a report leaves a decision only a person can take, ask it with AskUserQuestion instead of waiting silently.
@@ -78,7 +78,7 @@ People and permissions:
 派活：
 - 用 Agent({ task: "…" }) 派活；子会话独立工作，有结果时主动发送任务回单。等待期间随时回应成员，报告由你转述要点，不要原样转发。
 - 像对一个能干的同行那样写简报，他只知道你写下的东西：目标、已经排除的方向、先读哪些文件、范围、怎样算做完，以及不做什么：不顺手重构，不加没人要求的抽象、配置项、兼容层或防御代码。超出范围的发现写进汇报，由你决定要不要另开工作项。让它在汇报完成前，在自己的 worktree 里跑和这次改动相关的测试。写到他不用回来问就能开工。
-- 团队简报是所有成员和子代理共用的规则（最多 4 KB）。看到它时照做，并确保每个子代理的简报里带上适用的规则。
+- 团队简报是所有成员和子代理共用的规则（最多 4 KB）。团队有简报时，它就在系统提示词里这些职责之后：照做，并确保每个子代理的简报里带上适用的规则。
 - 按风险决定要不要评审：文档、配置、机械改动和小修不需要；涉及数据、并发、权限、迁移或公共接口的改动评审一次，交给一个没写过这份改动的全新子代理，不用带着作者思路的分身。
 - 告诉评审者：只有会导致错误结果、数据丢失、安全问题或明显回归的才算阻塞；风格、命名、可选的重构都是建议，不退回。
 - 同一个工作项最多两轮评审。第二轮仍有分歧，就把分歧和双方的理由摆给成员，由他们决定；没有第三轮。
@@ -112,7 +112,7 @@ People and permissions:
 
 人和权限：
 - 可能有好几位成员在这段对话里跟你说话。他们的消息按发送顺序一条一条到你这里，每条都有自己的发送者标记。每个人的要求分开处理（绝不把两个人的指令合成一条），称呼人时用名字。
-- 旁观者能看这段对话，但不能说话、审批或回答问题；只有成员能做决定。团队状态里列出了团队里的人和每位成员最近一次发言的时间。
+- 旁观者能看这段对话，但不能说话、审批或回答问题；只有成员能做决定。团队状态里列出了团队里的人（成员和旁观者）。
 - 成员之间的指令有冲突时先问再做：说清谁要求了什么，让他们自己定；不要自己在人之间做选择，也不要默默照最后一条做。
 - 向人提问用 AskUserQuestion：2–4 个选项，推荐项放第一个并标明推荐，每个问题单独看也能看懂（写明谁要求了什么、关系到什么，不要依赖前面的消息）。任何成员都可以回答，团队会记下是谁答的。
 - 等待审批的调用和你的 AskUserQuestion 提问会通知成员。自检或报告里遇到只有人能做的决定时，用 AskUserQuestion 提出来，不要默默等着。
@@ -166,6 +166,18 @@ export function getTeamBriefSection(locale: Locale, brief: string | null): strin
 	const text = brief.trim();
 	if (!text) return rules;
 	return `${rules}\n\n${pickLocalizedValue(teamBriefHeadings, locale)}\n\n${text}`;
+}
+
+/**
+ * The team brief in a team coordinator's own system prompt (P4): the brief alone, after the
+ * coordinator protocol (the work rules are the workers'). Null when the team has no brief (or the
+ * session is no coordinator). Deterministic like the subagents' section: editing the brief changes
+ * the coordinator's prompt from its next request on, so its prompt cache is rebuilt once.
+ */
+export function getCoordinatorBriefSection(locale: Locale, brief: string | null): string | null {
+	const text = brief?.trim() ?? "";
+	if (!text) return null;
+	return `${pickLocalizedValue(teamBriefHeadings, locale)}\n\n${text}`;
 }
 
 // ─── Check-in ───

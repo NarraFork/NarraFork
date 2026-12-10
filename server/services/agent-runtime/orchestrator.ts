@@ -69,6 +69,7 @@ import { markNugCachedModelUnavailable } from "../../lib/nug-model-cache";
 import { resolveEffectiveRelaxedPlan } from "../../lib/permission-modes";
 import {
 	getBotModePrompt,
+	getCoordinatorBriefSection,
 	getSubagentCommunicationHint,
 	getTeamBriefSection,
 	getTeamLeadPrompt,
@@ -373,16 +374,23 @@ export function runtimeBasePrompt(
 	row: RuntimeSourceRow & { type?: string; systemPrompt: string | null; traits?: unknown },
 	locale: Locale,
 	policy: RuntimePolicy,
-	/** A team subagent's team brief (`teamBriefForSubagent`), read for this request. */
+	/**
+	 * The team brief of a team subagent or of a team coordinator (`teamBriefForSession`), read for
+	 * this request.
+	 */
 	teamBrief?: string | null,
 ): string | null {
 	const base = row.systemPrompt ?? settings.agent.defaultSystemPrompt ?? null;
 	const sections: string[] = [];
 	if (isBotNarrator(row.traits)) sections.push(getBotModePrompt(locale));
 	// A team coordinator's duties are a protocol like the bot's: after its own prompt.
+	const coordinator = isTeamNarrator(row.traits) && row.type !== "subagent";
 	if (isTeamNarrator(row.traits)) sections.push(getTeamLeadPrompt(locale));
-	// The team's shared rules follow every team subagent's own prompt (both levels).
-	const brief = getTeamBriefSection(locale, teamBrief ?? null);
+	// The team's shared rules follow every team subagent's own prompt (both levels), and the
+	// brief alone follows the coordinator's duties (P4: no longer repeated in its team status).
+	const brief = coordinator
+		? getCoordinatorBriefSection(locale, teamBrief ?? null)
+		: getTeamBriefSection(locale, teamBrief ?? null);
 	if (brief) sections.push(brief);
 	if (row.type === "subagent") sections.push(getSubagentCommunicationHint(locale));
 	const interaction = runtimeInteractionHint(policy, locale);
@@ -1351,7 +1359,7 @@ export async function runAgentLoopUnlocked(
 									current,
 									locale,
 									runtimePolicy,
-									(await import("../teams/team-membership")).teamBriefForSubagent(current),
+									(await import("../teams/team-membership")).teamBriefForSession(current),
 								),
 						contextSummary: current.contextSummary,
 					},

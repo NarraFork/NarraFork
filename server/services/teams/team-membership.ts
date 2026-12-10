@@ -14,6 +14,7 @@ import { TEAM_WORK_ITEM_FINISHED_STATES } from "@shared/project-teams";
 import { and, asc, eq, inArray, isNotNull, notInArray } from "drizzle-orm";
 import { activeDatabaseBackend, db } from "../../db";
 import { narrators, narratorWorktreeResources, projectTeams, teamWorkItems } from "../../db/schema";
+import { isTeamNarrator } from "../../lib/narrator-utils";
 
 /** Most worktrees of one team a permission decision looks at. */
 export const TEAM_WORKTREE_LOOKUP_LIMIT = 64;
@@ -184,6 +185,29 @@ export function teamBriefForSubagent(row: {
 		.get();
 	if (!team) return null;
 	return team.brief.trim();
+}
+
+/**
+ * The team brief a session's system prompt carries: a team subagent's
+ * ({@link teamBriefForSubagent}), or a team coordinator's own (P4: in its system prompt, no longer
+ * in its team status) — an empty string when the team has no brief. Null for any other session.
+ * Read on every request, so an edited brief reaches the session on its next one.
+ */
+export function teamBriefForSession(row: {
+	id: string;
+	type: string;
+	traits?: unknown;
+	aclRootNarratorId?: string | null;
+}): string | null {
+	if (row.type === "subagent") return teamBriefForSubagent(row);
+	if (activeDatabaseBackend !== "sqlite" || !isTeamNarrator(row.traits)) return null;
+	const team = db
+		.select({ brief: projectTeams.brief })
+		.from(projectTeams)
+		.where(eq(projectTeams.narratorId, row.id))
+		.limit(1)
+		.get();
+	return team ? team.brief.trim() : null;
 }
 
 /**

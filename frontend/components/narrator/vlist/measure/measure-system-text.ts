@@ -83,7 +83,12 @@ export type SystemTextKind =
 	 * line (title + the first task inline), and one line per task when unfolded. Every line is
 	 * fixed (truncated, never wrapped), so its height is a count, not a text layout.
 	 */
-	| "tasks_notice";
+	| "tasks_notice"
+	/**
+	 * A team coordinator's team status row (`shared/pretext-layout/team-status-notice.ts`): one
+	 * heading line (icon, title, the counts), and its text wrapping below when unfolded.
+	 */
+	| "team_status";
 
 /**
  * Render payload carried alongside the MeasuredElement. Only `text`/`command`
@@ -140,13 +145,13 @@ export interface SystemTextData {
 	timeLabel?: string;
 	/** tasks_notice: the task lines an unfolded card lists (only their count is measured). */
 	rows?: readonly unknown[];
-	/** tasks_notice: unfolding shows more than the folded line. */
+	/** tasks_notice / team_status: unfolding shows more than the folded line. */
 	expandable?: boolean;
 }
 
 /** Options the registry forwards (`spec.opts`). */
 export interface SystemTextMeasureOptions {
-	/** tasks_notice: the card is unfolded (the generic per-key expansion). */
+	/** tasks_notice / team_status: the card is unfolded (the generic per-key expansion). */
 	expanded?: boolean;
 }
 
@@ -360,6 +365,20 @@ export const KIND_CHROME: Record<SystemTextKind, KindChrome> = {
 		sideMin: 0,
 		prefix: "",
 	},
+	// Unfolded (`measureTeamStatus`): the text wraps below the heading line, like origin_notice's
+	// body, under a heading as tall as a task notice's (it holds the same xs text and chevron).
+	team_status: {
+		font: FONT_XS,
+		whiteSpace: "pre-wrap",
+		leftChrome: 0,
+		rightChrome: 0,
+		get preBody() {
+			return taskNoticeLineHeight() + ORIGIN_HEADING_GAP;
+		},
+		postBody: 0,
+		sideMin: 0,
+		prefix: "",
+	},
 };
 
 /** tasks_notice: gap between task lines of an unfolded card. */
@@ -407,6 +426,35 @@ export function measureTaskNotice(
 		usedWidth: contentWidth,
 		expanded,
 		rowCount,
+	};
+}
+
+/** Geometry of a measured team status row beyond MeasuredElement. */
+export interface MeasuredTeamStatus extends MeasuredElement {
+	/** The text is drawn below the heading (its body block is `blocks[0]`). */
+	expanded: boolean;
+}
+
+/**
+ * Measure a team status row: folded, the heading line alone (no text laid out); unfolded, the
+ * heading line, a gap and the wrapped text (the general body path with the kind's chrome).
+ */
+function measureTeamStatus(
+	data: SystemTextData,
+	contentWidth: number,
+	opts: SystemTextMeasureOptions = {},
+): MeasuredTeamStatus {
+	const expanded = data.expandable === true && opts.expanded === true && !!data.text;
+	if (expanded) return { ...measureWrappingCard("team_status", data, contentWidth), expanded };
+	const height = CARD_PADDING * 2 + taskNoticeLineHeight();
+	const innerWidth = Math.max(1, contentWidth - CARD_PADDING * 2);
+	return {
+		height,
+		blocks: [],
+		frame: { blocks: [], contentHeight: height - CARD_PADDING * 2, usedWidth: innerWidth },
+		contentWidth: innerWidth,
+		usedWidth: contentWidth,
+		expanded: false,
 	};
 }
 
@@ -460,6 +508,16 @@ export function measureSystemTextCard(
 	opts?: SystemTextMeasureOptions,
 ): MeasuredElement {
 	if (kind === "tasks_notice") return measureTaskNotice(data, contentWidth, opts);
+	if (kind === "team_status") return measureTeamStatus(data, contentWidth, opts);
+	return measureWrappingCard(kind, data, contentWidth);
+}
+
+/** A card whose body wraps: the kind's chrome around the pretext-measured body. */
+function measureWrappingCard(
+	kind: SystemTextKind,
+	data: SystemTextData,
+	contentWidth: number,
+): MeasuredElement {
 	const chrome = resolveSystemTextChrome(kind, data);
 	const bodyText = resolveBodyText(kind, data);
 

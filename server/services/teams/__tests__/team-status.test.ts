@@ -1,7 +1,9 @@
 /**
- * The coordinator's team status (docs/PROJECT_TEAMS-PLAN.md §二.2, P2): a deterministic `sys`
- * row in the history — at run start, right after a compaction, and at most every ten minutes
- * of a long run — never in the system prompt; at most 6 KB.
+ * The coordinator's team status (docs/PROJECT_TEAMS-PLAN.md §二.2, P2; slimmed in P4): a
+ * deterministic `sys` row in the history — at run start, right after a compaction, and at most
+ * every ten minutes of a long run — never in the system prompt; at most 6 KB, with a small
+ * `teamStatus` body of counts beside it for the transcript's folded row. The team brief is in the
+ * coordinator's system prompt instead (P4), never in the status.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -30,6 +32,7 @@ const { TEAM_TRAIT } = await import("../../../lib/narrator-utils");
 const { narratorService } = await import("../../narrator-service");
 const { pendingPermissions } = await import("../../narrator-session-state");
 const { runtimeBasePrompt } = await import("../../agent-runtime/orchestrator");
+const { teamBriefForSession } = await import("../team-membership");
 const { resolveRuntimePolicy } = await import("../../agent-runtime/policy");
 const { createTeam, updateTeam } = await import("../team-service");
 const status = await import("../team-status");
@@ -43,6 +46,7 @@ const {
 	writeTeamStatusAtPass,
 } = status;
 const { TEAM_STATUS_CADENCE_MS, TEAM_STATUS_MAX_BYTES } = await import("@shared/project-teams");
+const { teamStatusSummary } = await import("@shared/pretext-layout/team-status-notice");
 const { readTestMessageContent } = await import("../../../../tests/setup");
 
 const OWNER = "status-owner";
@@ -169,7 +173,7 @@ const read = (locale: "en" | "zh-CN" = "en", contextPercent?: number) =>
 	);
 
 describe("the status text", () => {
-	test("names the team, carries the brief and every section", async () => {
+	test("names the team and every section; the brief is not in it (P4)", async () => {
 		addItem("Build the parser", "in_progress", {
 			branchName: "team/parser",
 			workerNarratorId: workerId,
@@ -192,8 +196,6 @@ describe("the status text", () => {
 			[
 				'[Team status] Team "Status team", base branch main. Written by the system, not by a person.',
 				"",
-				"Team brief (shared rules for you and every subagent):\nAlways run the targeted tests.",
-				"",
 				"Your suggested limits were exceeded 3 times this week (since 2026-11-16, UTC): edit size 2, command output 1.",
 				"",
 				"Waiting for a person's approval: 2.",
@@ -204,16 +206,88 @@ describe("the status text", () => {
 				"- [in progress] Build the parser — branch team/parser — worker one",
 				"- [in review] Review the API",
 				"",
-				'People: members 1, onlookers 0 (members speak to you, approve and answer; onlookers only read). "Last spoke" is a member\'s latest message here, in UTC.',
-				"Everyone with write access to the project is a member too.",
-				"Everyone in the project may look on.",
-				`- ${OWNER_NAME} — member (owner), no recent message`,
+				`People (members 1, onlookers 0): ${OWNER_NAME} (owner); everyone with write access to the project is a member.`,
 				"",
 				"Recent decisions you took on people's behalf (they can overturn them):",
 				"- 2026-11-17: Chose SQLite for the cache",
 			].join("\n"),
 		);
 		expect(text).not.toContain("elsewhere");
+		expect(text).not.toContain("Always run the targeted tests.");
+		expect(text).not.toMatch(/brief/i);
+	});
+
+	test("the counts beside the text: small, and what the section heads say", async () => {
+		addItem("Build the parser", "in_progress");
+		addItem("Also in progress", "in_progress");
+		addItem("Waiting", "queued");
+		addItem("Old thing", "merged");
+		addItem("Dropped", "cancelled");
+		addPermission(workerId, "Bash", { command: "git status" });
+		const status = await readTeamStatus(teamId, "en", { now: NOW });
+		expect(status?.body).toEqual({
+			kind: "teamStatus",
+			items: { queued: 1, in_progress: 2 },
+			finished: 2,
+			approvals: 1,
+			overlaps: 0,
+			people: 1,
+			base: "main",
+		});
+		expect(Buffer.byteLength(JSON.stringify(status?.body), "utf8")).toBeLessThanOrEqual(200);
+		// Deterministic like the text.
+		expect((await readTeamStatus(teamId, "en", { now: NOW }))?.body).toEqual(status?.body);
+	});
+
+	test("counts past the cap: the body stops one past it and both views say 1000+", () => {
+		const state = {
+			name: "Busy",
+			baseBranch: "main",
+			contextLimit: 60,
+			openItems: [],
+			openCounts: { queued: 1001, in_progress: 3 },
+			openTotal: 1004,
+			finished: 1001,
+			approvals: [],
+			weekStart: "2026-11-16",
+			overruns: {},
+			overrunTotal: 0,
+			decisions: [],
+			overlap: null,
+			people: null,
+		};
+		const body = status.teamStatusBody(state);
+		expect(body.items).toEqual({ queued: 1001, in_progress: 3 });
+		expect(body.finished).toBe(1001);
+		const text = status.renderTeamStatus(state, "en");
+		expect(text).toContain("Work items: queued 1000+, in progress 3, 1000+ finished.");
+		const summary = teamStatusSummary(body, undefined);
+		expect(summary).toContain("queued 1000+");
+		expect(summary).toContain("finished 1000+");
+		expect(summary).toContain("in progress 3");
+		const huge = status.teamStatusBody({ ...state, openCounts: { queued: 1e7 }, finished: 1e7 });
+		expect(huge.items.queued).toBe(1001);
+		expect(Buffer.byteLength(JSON.stringify(huge), "utf8")).toBeLessThanOrEqual(200);
+	});
+
+	test("an item on a base of its own names it; one on the team's base does not (P3a)", async () => {
+		addItem("Stacked", "in_progress", { branchName: "team/stacked", baseRef: "team/parser" });
+		addItem("On the team base", "queued", { branchName: "team/plain", baseRef: "main" });
+		addItem("Old ref form", "queued", { branchName: "team/old", baseRef: "refs/heads/main" });
+		const text = await read();
+		expect(text).toContain("- [in progress] Stacked — branch team/stacked — base team/parser");
+		expect(text).toContain("- [queued] On the team base — branch team/plain\n");
+		expect(text).toContain("- [queued] Old ref form — branch team/old");
+		expect(text).not.toContain("base main");
+		expect(await read("zh-CN")).toContain("— 分支 team/stacked — 基线 team/parser");
+	});
+
+	test("a long base of an item's own is named whole, never clipped", async () => {
+		const base = `release/${"customer-migration-".repeat(8)}end`;
+		addItem("Long base", "in_progress", { branchName: "team/long", baseRef: base });
+		const text = await read();
+		expect(text).toContain(`— base ${base}`);
+		expect(text).not.toContain("…");
 	});
 
 	test("an open item shows the latest pull request the server opened for it (P1a)", async () => {
@@ -285,7 +359,7 @@ describe("the status text", () => {
 		);
 	});
 
-	test("capped at 6 KB: the brief stays whole, lists are cut and counted", async () => {
+	test("capped at 6 KB: lists are cut and counted, a long brief changes nothing", async () => {
 		const brief = "规".repeat(1365); // 4,095 bytes
 		await updateTeam(teamId, principal, { brief });
 		try {
@@ -299,10 +373,14 @@ describe("the status text", () => {
 				addEvent("team.decision", `2026-11-17T10:00:0${i}.000Z`, { summary: "d".repeat(400) });
 			const text = await read();
 			expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(TEAM_STATUS_MAX_BYTES);
-			expect(text).toContain(brief);
+			expect(text).not.toContain("规");
 			expect(text).toContain("Waiting for a person's approval: 30.");
 			expect(text).toContain("Work items: queued 23, in progress 22.");
 			expect(text).toMatch(/- … and \d+ more/);
+			// The people line keeps its place.
+			expect(text).toContain(
+				`People (members 1, onlookers 0): ${OWNER_NAME} (owner); everyone with write access to the project is a member.`,
+			);
 			expect(await read()).toBe(text);
 		} finally {
 			await updateTeam(teamId, principal, { brief: "Always run the targeted tests." });
@@ -330,15 +408,18 @@ describe("when the status is written", () => {
 		schedule: string;
 	}
 	let rows: Row[];
+	let bodies: unknown[];
 	let inHistory: Set<string>;
 
 	function seam() {
 		rows = [];
+		bodies = [];
 		inHistory = new Set();
 		setTeamStatusDelivery({
 			async deliver(_narratorId, row) {
 				const messageId = `m${rows.length}`;
 				rows.push({ content: row.content, schedule: row.schedule });
+				bodies.push(row.body);
 				inHistory.add(messageId);
 				return { messageId, turnText: row.schedule === "onNextTurn" ? row.content : null };
 			},
@@ -414,38 +495,14 @@ describe("when the status is written", () => {
 		expect(rows).toHaveLength(3);
 	});
 
-	test("the brief is written once per compaction cycle, not in every row (review S4)", async () => {
-		const brief = Array(600).fill("Rule.").join(" "); // 3,599 bytes
-		await updateTeam(teamId, principal, { brief });
+	test("the row carries its counts; a changed brief alone writes no row (P4)", async () => {
+		seam();
+		await pass(true, 4);
+		expect(bodies[0]).toMatchObject({ kind: "teamStatus", base: "main" });
+		await updateTeam(teamId, principal, { brief: "A new rule." });
 		try {
-			seam();
-			await pass(true, 4);
-			expect(rows[0]?.content).toContain(brief);
-			// Next run: only this week's overrun count changed.
-			addEvent("coordinator.overrun.editLines", "2026-11-17T09:00:00.000Z", { size: 80 });
-			expect(await pass(true, 4)).toBe(true);
-			const second = rows[1]?.content as string;
-			expect(second).not.toContain(brief);
-			expect(second).toContain(
-				"Team brief: unchanged since an earlier team status in this conversation showed it (3599 bytes).",
-			);
-			expect(Buffer.byteLength(second, "utf8")).toBeLessThan(1024);
-			// At a tool boundary as well.
-			addEvent("coordinator.overrun.readLines", "2026-11-17T09:00:00.000Z", { size: 900 });
-			const due = await boundary(NOW + TEAM_STATUS_CADENCE_MS);
-			expect(due?.turnText).not.toContain(brief);
-			// After a compaction the brief comes back whole.
-			expect(await pass(false, 9)).toBe(true);
-			expect(rows.at(-1)?.content).toContain(brief);
-			// A changed brief is written whole at once.
-			await updateTeam(teamId, principal, { brief: `${brief}New rule.` });
-			expect(await pass(true, 9)).toBe(true);
-			expect(rows.at(-1)?.content).toContain(`${brief}New rule.`);
-			// The row that carried it left the history (a rewind): whole again.
-			inHistory.clear();
-			addEvent("coordinator.overrun.readLines", "2026-11-17T10:00:00.000Z", { size: 901 });
-			expect(await pass(true, 9)).toBe(true);
-			expect(rows.at(-1)?.content).toContain(`${brief}New rule.`);
+			expect(await pass(true, 4)).toBe(false);
+			expect(rows).toHaveLength(1);
 		} finally {
 			await updateTeam(teamId, principal, { brief: "Always run the targeted tests." });
 		}
@@ -461,14 +518,18 @@ describe("when the status is written", () => {
 });
 
 describe("through the real injection path", () => {
-	test("a team_status sys row in the coordinator's history; the system prompt never changes", async () => {
+	test("a team_status sys row with its counts; the system prompt holds the brief and never the status", async () => {
 		const policy = resolveRuntimePolicy([]);
 		const promptOf = async () => {
 			const row = await narratorService.getById(teamId);
 			expect(row.traits).toContain(TEAM_TRAIT);
-			return runtimeBasePrompt(row, "en", policy);
+			return runtimeBasePrompt(row, "en", policy, teamBriefForSession(row));
 		};
 		const before = await promptOf();
+		// P4: the coordinator's own brief is in its system prompt, after its duties.
+		expect(before).toContain(
+			"Team brief: these are the rules every member of the team shares; follow them.\n\nAlways run the targeted tests.",
+		);
 		expect(
 			await writeTeamStatusAtPass({
 				narratorId: teamId,
@@ -499,9 +560,17 @@ describe("through the real injection path", () => {
 			.where(eq(narratorMessages.id, statusIds[0] as string))
 			.get();
 		expect(message?.role).toBe("sys");
-		const text = JSON.stringify(readTestMessageContent(sqlite, statusIds[0] as string));
-		expect(text).toContain("[Team status]");
-		expect(text).toContain("Always run the targeted tests.");
+		const blocks = readTestMessageContent(sqlite, statusIds[0] as string);
+		const injection = blocks.find(
+			(block) => (block as { type?: string }).type === "system_injection",
+		) as { modelText?: string; body?: unknown } | undefined;
+		// The model gets the text; the transcript gets the counts beside it.
+		expect(injection?.modelText).toContain("[Team status]");
+		expect(injection?.modelText).not.toContain("Always run the targeted tests.");
+		expect(injection?.body).toMatchObject({ kind: "teamStatus", approvals: 0, base: "main" });
+		expect(injection?.modelText).toBe(
+			(await readTeamStatus(teamId, "en", { now: NOW }))?.text as string,
+		);
 		// The same state at the next run start: the row is still in history, nothing new.
 		expect(
 			await writeTeamStatusAtPass({
@@ -525,6 +594,15 @@ describe("through the real injection path", () => {
 		const after = await promptOf();
 		expect(after).toBe(before);
 		expect(after ?? "").not.toContain("[Team status]");
+		// Editing the brief changes the prompt (from the next request on), nothing else does.
+		await updateTeam(teamId, principal, { brief: "Run the full suite." });
+		try {
+			const edited = await promptOf();
+			expect(edited).toContain("Run the full suite.");
+			expect(edited).not.toContain("Always run the targeted tests.");
+		} finally {
+			await updateTeam(teamId, principal, { brief: "Always run the targeted tests." });
+		}
 	});
 
 	test("the orchestrator writes it before the pass reads its history, coordinators only", async () => {

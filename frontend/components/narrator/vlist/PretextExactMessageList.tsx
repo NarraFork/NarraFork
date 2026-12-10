@@ -45,6 +45,7 @@ import { resolveVisibleWindow } from "@shared/pretext-layout";
 import type { MeasuredElement } from "@shared/pretext-layout/prepared-block";
 import { liveTailSignature } from "@shared/pretext-layout/reasoning-live-tail";
 import type { ElementSpec } from "@shared/pretext-layout/segment-adapter";
+import { findLatestTeamStatusKey } from "@shared/pretext-layout/team-status-notice";
 import type { ToolCappedDetail } from "@shared/pretext-layout/tool-detail";
 import { normalizeSubagentToolInputSummary } from "@shared/subagent-tool-summary";
 import { useQueryClient } from "@tanstack/react-query";
@@ -5532,6 +5533,12 @@ export const PretextExactMessageList = memo(
 				[semanticItems, isActive, tailMeta.latestSpecTasksToolUseId],
 			);
 
+			// The newest team status row: the only one whose approvals are drawn marked.
+			const latestTeamStatusKey = useMemo(
+				() => findLatestTeamStatusKey(semanticItems),
+				[semanticItems],
+			);
+
 			// Collapse capabilities belong to committed specs, not preview measurements.
 			useMemo(() => {
 				const collapsesMap = new Map<string, boolean>();
@@ -5696,11 +5703,14 @@ export const PretextExactMessageList = memo(
 					// An injection bubble speaks FOR somebody; its spec carries the verbatim
 					// model-facing copy (`modelFacing`) plus the speaker/source label, which the
 					// inspector shows so the reader can audit what the agent actually received.
-					// A task notice (a system card) carries the same copy: its rows are the reader's
-					// projection, the model got the text.
+					// A task notice or a team status row (system cards) carries the same copy: its rows
+					// or counts are the reader's projection, the model got the text.
+					const noticeKind =
+						item.spec.kind === "system-text"
+							? (item.spec.data as { kind?: unknown } | null)?.kind
+							: undefined;
 					const taskNotice =
-						item.spec.kind === "system-text" &&
-						(item.spec.data as { kind?: unknown } | null)?.kind === "tasks_notice"
+						noticeKind === "tasks_notice" || noticeKind === "team_status"
 							? (item.spec.data as { modelFacing?: unknown; title?: unknown })
 							: null;
 					const injectionData =
@@ -6036,6 +6046,7 @@ export const PretextExactMessageList = memo(
 							? pretextDocument.streamingMessage?._streamAnimSnapshotEpoch
 							: undefined,
 						specTaskLive: isSpecTaskLiveItem(item, specTaskLiveGate),
+						teamStatusLatest: latestTeamStatusKey !== null && item.spec.key === latestTeamStatusKey,
 						onQuoteJump: quoteJump,
 					};
 					windowRowProjections.push({

@@ -509,6 +509,7 @@ it("wires every content-only metadata consumer to semantic items rather than pre
 		"dynamicRowKeys",
 		"toolRunFrames",
 		"specTaskLiveGate",
+		"latestTeamStatusKey",
 		"interactionsByKey",
 		"editingRowIndex",
 		"swipeAnchorRowIndex",

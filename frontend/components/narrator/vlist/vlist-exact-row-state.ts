@@ -226,8 +226,8 @@ export const TOGGLEABLE_CARD_KINDS = new Set([
 	// Slash-command bubbles fold their expanded prompt behind a toggle. Plain user
 	// bubbles carry no `commandText`, so the render layer ignores the callback.
 	"message-bubble",
-	// Task notices (`tasks_notice`) fold their task lines behind their heading. Every other
-	// system card ignores the callback.
+	// Task notices (`tasks_notice`) fold their task lines behind their heading, and a team
+	// status row (`team_status`) its text. Every other system card ignores the callback.
 	"system-text",
 	// The team page's Team-call chip opens onto the ordinary cards it folds.
 	"team-chip",

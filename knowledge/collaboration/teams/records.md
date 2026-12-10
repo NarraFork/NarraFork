@@ -127,7 +127,8 @@ verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
 - 没有独立的团队成员表。成员列表由四路拼出：协调者 owner、协调者上的显式授权、协调者最近 500 条消息里的发言者、以及（协调者属于项目且受众为 project/public 时）项目 owner 与授权。
   - 逐个按叙述者 ACL 批量判定，上限 `TEAM_MEMBERS_LIST_LIMIT` = 100，`more` 标记被截断。
   - 授权与撤销走普通叙述者分享服务，不在这里（`teams/team-members.ts`）。
-- 哪个会话属于团队：协调者本身，或 ACL 根是协调者的子代理（`team-membership.ts:teamIdOfNarrator`）。同一判断决定子代理提示词里的团队段：`teamBriefForSubagent` 对团队子代理返回简报（没有简报时为空串，仍拿到固定的团队工作规则），对别的会话返回 null（见[协调者](coordinator.md)）。
+  - 团队状态行只用这份列表的名字与计数写一行（最多 12 个名字，所有者/旁观者加注，不写发言时间；见[协调者](coordinator.md)），发言不会触发新的一行。`lastSpokeAt` 仍由 `readTeamMembers` 算出，团队面板的成员列表用它（状态行不读）。
+- 哪个会话属于团队：协调者本身，或 ACL 根是协调者的子代理（`team-membership.ts:teamIdOfNarrator`）。同一判断决定提示词里的团队段：`teamBriefForSession` 对协调者返回团队简报（拼在协调者职责之后，没有简报时为 null），对团队子代理转给 `teamBriefForSubagent`（返回简报，没有简报时为空串，仍拿到固定的团队工作规则），对别的会话返回 null（见[协调者](coordinator.md)）。解散后协调者不再拿到简报。
 - `team-session-memo.ts` 缓存这个判断（IM 网关用）：叙述者删除时删掉这一项；升级、解散、数据导入/清空之后整体清空（`forgetTeamSessions()`）。
 - 团队自己的 worktree 内写文件和委派不需要人批准（`teamWorktreePathsForNarrator`）。上限 64 个，超出退回询问人；`.git` 控制目录除外。由 `narrator-permission.ts` 使用。
 

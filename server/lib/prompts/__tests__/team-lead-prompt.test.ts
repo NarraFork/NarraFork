@@ -7,6 +7,7 @@ import { describe, expect, test } from "bun:test";
 import { DEFAULT_COORDINATOR_LIMITS } from "@shared/project-teams";
 import { TEAM_TRAIT } from "../../narrator-utils";
 import {
+	getCoordinatorBriefSection,
 	getTeamBriefSection,
 	getTeamLeadPrompt,
 	teamDisbandNote,
@@ -233,6 +234,20 @@ describe("team lead prompt", () => {
 		expect(teamDisbandNote("zh-CN", { name: "P", disbandedBy: null })).toContain(
 			"不再是团队协调者",
 		);
+	});
+
+	test("P4: the people line has no speaking times; the brief is a prompt section", () => {
+		const en = getTeamLeadPrompt("en");
+		expect(en).toContain("The team status lists the people (members and onlookers).");
+		expect(en).not.toContain("last spoke");
+		const zh = getTeamLeadPrompt("zh-CN");
+		expect(zh).toContain("团队状态里列出了团队里的人（成员和旁观者）。");
+		expect(zh).not.toContain("发言的时间");
+		expect(getCoordinatorBriefSection("en", "  \n ")).toBeNull();
+		expect(getCoordinatorBriefSection("en", null)).toBeNull();
+		const section = getCoordinatorBriefSection("en", " Ship the parser. ");
+		expect(section?.endsWith("\n\nShip the parser.")).toBe(true);
+		expect(getCoordinatorBriefSection("en", "Ship the parser.")).toBe(section);
 	});
 
 	test("a coordinator gets it after its own prompt; other narrators do not", () => {

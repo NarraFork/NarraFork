@@ -1,8 +1,8 @@
 /**
- * The people section of the coordinator's team status (docs/PROJECT_TEAMS-PLAN.md §二.2, §二.12;
- * M1): members and onlookers by name from the coordinator's ACL, when each member last spoke as
- * an absolute UTC minute, at most 12 listed and the rest counted, inside the 6 KB budget; a
- * member speaking alone never writes another status row.
+ * The people of the coordinator's team status (docs/PROJECT_TEAMS-PLAN.md §二.2, §二.12; M1,
+ * slimmed in P4): one line naming members and onlookers from the coordinator's ACL, at most 12
+ * named and the rest counted, inside the 6 KB budget; no times, so a member speaking never
+ * writes another status row.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -23,7 +23,6 @@ const { aclGrants, narratorMessages, narrators, projects, users } = await import
 const { generateId } = await import("../../../lib/id");
 const { createTeam } = await import("../team-service");
 const {
-	formatSpokeAt,
 	forgetTeamStatus,
 	readTeamStatus,
 	renderTeamStatus,
@@ -172,38 +171,34 @@ describe("the people of a team", () => {
 });
 
 describe("the status section", () => {
-	test("names, roles and absolute last-spoken times; deterministic", async () => {
+	test("one line of names, owner first, onlookers marked; no times; deterministic", async () => {
 		await speak(ALICE, "2026-11-18T09:31:40.000Z");
 		const text = await statusText();
 		expect(text).toContain(
-			'People: members 3, onlookers 1 (members speak to you, approve and answer; onlookers only read). "Last spoke" is a member\'s latest message here, in UTC.\n' +
-				`- ${OWNER} — member (owner), no recent message\n` +
-				`- ${ALICE} — member, last spoke 2026-11-18 09:31 UTC\n` +
-				`- ${BOB} — member, no recent message\n` +
-				`- ${CAROL} — onlooker`,
+			`People (members 3, onlookers 1): ${OWNER} (owner), ${ALICE}, ${BOB}, ${CAROL} (onlooker).`,
 		);
 		expect(text).not.toContain(DAVE);
-		expect(text).not.toMatch(/ago|minutes? before|刚刚/);
+		expect(text).not.toMatch(/UTC\)?\.?\n.*spoke|last spoke|ago|刚刚/);
+		expect(text.split("\n").filter((line) => line.includes(ALICE))).toHaveLength(1);
 		expect(await statusText()).toBe(text);
-		expect(formatSpokeAt("2026-01-02T03:04:59.999Z")).toBe("2026-01-02 03:04 UTC");
 	});
 
 	test("zh-CN", async () => {
 		await speak(BOB, "2026-11-18T08:00:00.000Z");
 		const text = await statusText("zh-CN");
-		expect(text).toContain("团队里的人：成员 3 人，旁观者 1 人");
-		expect(text).toContain(`- ${BOB} — 成员，最近发言 2026-11-18 08:00 UTC`);
-		expect(text).toContain(`- ${CAROL} — 旁观者`);
+		expect(text).toContain(
+			`团队里的人（成员 3 人，旁观者 1 人）：${OWNER}（所有者）、${ALICE}、${BOB}、${CAROL}（旁观者）。`,
+		);
 	});
 
-	test("a revoked person leaves the section", async () => {
+	test("a revoked person leaves the line", async () => {
 		const id = await grant(DAVE, "write");
-		expect(await statusText()).toContain(`- ${DAVE} — member`);
+		expect(await statusText()).toContain(`, ${DAVE}, ${CAROL} (onlooker).`);
 		await db.delete(aclGrants).where(eq(aclGrants.id, id));
 		expect(await statusText()).not.toContain(DAVE);
 	});
 
-	test("capped: at most 12 listed and the rest counted, inside 6 KB", async () => {
+	test("capped: at most 12 named and the rest counted, inside 6 KB", async () => {
 		const ids: string[] = [];
 		for (let i = 0; i < 30; i++) {
 			const id = `people-many-${String(i).padStart(2, "0")}`;
@@ -213,10 +208,15 @@ describe("the status section", () => {
 		try {
 			const text = await statusText();
 			expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(TEAM_STATUS_MAX_BYTES);
-			expect(text).toContain("People: members 33, onlookers 1");
-			const lines = text.split("\n").filter((line) => / — (member|onlooker)/.test(line));
-			expect(lines).toHaveLength(TEAM_STATUS_MEMBERS_LIMIT);
-			expect(text).toContain(`- … and ${34 - TEAM_STATUS_MEMBERS_LIMIT} more not listed here`);
+			const line = text.split("\n").find((l) => l.startsWith("People (members 33, onlookers 1)"));
+			expect(line).toBeDefined();
+			// The names, after the counts, joined by ", " and followed by how many are not named.
+			const names = line
+				?.slice(line.indexOf("): ") + 3)
+				.split(", and ")[0]
+				?.split(", ");
+			expect(names).toHaveLength(TEAM_STATUS_MEMBERS_LIMIT);
+			expect(line).toEndWith(`, and ${34 - TEAM_STATUS_MEMBERS_LIMIT} more not named here.`);
 		} finally {
 			await db.delete(aclGrants).where(inArray(aclGrants.id, ids));
 		}
@@ -227,44 +227,54 @@ describe("the status section", () => {
 			name: `${"長".repeat(60)}${i}`,
 			role: (i % 3 ? "member" : "onlooker") as "member" | "onlooker",
 			owner: i === 0,
-			spokeAt: "2026-11-18T09:31:00.000Z",
 		}));
-		const text = renderTeamStatus(
+		const state = {
+			name: "Big",
+			baseBranch: "main",
+			contextLimit: 60,
+			openItems: Array.from({ length: 30 }, (_, i) => ({
+				state: "queued" as const,
+				title: `${"长".repeat(78)} ${i}`,
+				branch: `team/${"b".repeat(150)}-${i}`,
+				worker: null,
+			})),
+			openCounts: { queued: 30 },
+			openTotal: 30,
+			finished: 0,
+			approvals: [],
+			weekStart: "2026-11-16",
+			overruns: {},
+			overrunTotal: 0,
+			decisions: [],
+			overlap: null,
+			people: { list, more: true, counts: { members: 26, onlookers: 14 } },
+		};
+		const text = renderTeamStatus(state, "en");
+		expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(TEAM_STATUS_MAX_BYTES);
+		// True totals of the people found, and a plain note that more may have access.
+		const line = text.split("\n").find((l) => l.startsWith("People ("));
+		expect(line).toStartWith("People (members 26, onlookers 14, maybe more): ");
+		expect(line).toMatch(/, and \d+ more not named here\.$/);
+		expect(text).not.toMatch(/\d\+/);
+		// With no room left at all the line still says who is there, by count.
+		const crowded = renderTeamStatus(
 			{
-				name: "Big",
-				baseBranch: "main",
-				brief: "规".repeat(1365),
-				contextLimit: 60,
-				openItems: [],
-				openCounts: {},
-				openTotal: 0,
-				finished: 0,
-				approvals: [],
-				weekStart: "2026-11-16",
-				overruns: {},
-				overrunTotal: 0,
-				decisions: [],
-				overlap: null,
-				people: {
-					list,
-					more: true,
-					counts: { members: 26, onlookers: 14 },
-					hidden: 0,
-					visibility: "project",
-					writeAudience: "project",
-				},
+				...state,
+				openItems: state.openItems.map((item) => ({ ...item, title: "长".repeat(80) })),
+				approvals: Array.from({ length: 10 }, (_, i) => ({
+					key: `k${i}`,
+					tool: "Bash",
+					who: null,
+					summary: "x".repeat(120),
+				})),
 			},
 			"en",
 		);
-		expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(TEAM_STATUS_MAX_BYTES);
-		// True totals of the people found, and a plain note that more may have access.
-		expect(text).toContain("People: members 26, onlookers 14");
-		expect(text).toContain("These counts are of the people found; more may have access");
-		expect(text).toMatch(/- … and \d+ more not listed here/);
-		expect(text).not.toMatch(/\d\+/);
+		expect(Buffer.byteLength(crowded, "utf8")).toBeLessThanOrEqual(TEAM_STATUS_MAX_BYTES);
+		expect(crowded).toContain("People (members 26, onlookers 14, maybe more): ");
 	});
 
-	test("speaking alone never writes another row; a change to the people does", async () => {
+	test("speaking never writes another row; a change to the people does", async () => {
 		const rows: string[] = [];
 		const kept = new Set<string>();
 		setTeamStatusDelivery({
@@ -288,16 +298,16 @@ describe("the status section", () => {
 			});
 		await speak(ALICE, "2026-11-18T09:00:00.000Z");
 		expect(await pass()).toBe(true);
-		// Alice speaks again: only her time moved, so the next run writes nothing.
+		// Alice speaks again: nothing in the status moved, so the next run writes nothing.
 		await speak(ALICE, "2026-11-18T09:45:00.000Z");
 		expect(await pass()).toBe(false);
 		expect(rows).toHaveLength(1);
-		// Someone joins: written, with the times as they are now.
+		// Someone joins: written.
 		const id = await grant(DAVE, "read");
 		try {
 			expect(await pass()).toBe(true);
-			expect(rows[1]).toContain(`- ${ALICE} — member, last spoke 2026-11-18 09:45 UTC`);
-			expect(rows[1]).toContain(`- ${DAVE} — onlooker`);
+			expect(rows[1]).toContain(`${DAVE} (onlooker)`);
+			expect(rows[1]).toContain("onlookers 2");
 		} finally {
 			await db.delete(aclGrants).where(and(eq(aclGrants.id, id)));
 		}
@@ -326,8 +336,8 @@ describe("the status section", () => {
 			expect((await readTeamMemberIds(teamId, 50)).some((id) => id.includes("reader"))).toBe(false);
 			// The status names them (members are listed before onlookers).
 			const text = await statusText();
-			expect(text).toContain(`- ${writer} — member`);
-			expect(text).toContain("These counts are of the people found; more may have access");
+			expect(text).toContain(`, ${writer}, `);
+			expect(text).toContain(", maybe more): ");
 		} finally {
 			await db.delete(aclGrants).where(inArray(aclGrants.id, [...readers, writerGrant]));
 		}
@@ -346,15 +356,15 @@ describe("the status section", () => {
 				.update(narrators)
 				.set({ visibility: "project", writeAudience: "project" })
 				.where(eq(narrators.id, teamId));
-			expect(await statusText()).toContain(`- ${projectOnly} — member`);
+			expect(await statusText()).toContain(`, ${projectOnly}`);
 			await db
 				.update(narrators)
 				.set({ visibility: "public", writeAudience: "project" })
 				.where(eq(narrators.id, teamId));
 			const text = await statusText();
 			expect(text).not.toContain(projectOnly);
-			expect(text).toContain(
-				"of them reach the team only through the project and are not named here.",
+			expect(text).toMatch(
+				/, and \d+ more not named here; everyone with write access to the project is a member\./,
 			);
 		} finally {
 			await db
@@ -362,6 +372,40 @@ describe("the status section", () => {
 				.set({ visibility: "private", writeAudience: "owner" })
 				.where(eq(narrators.id, teamId));
 			await db.delete(aclGrants).where(eq(aclGrants.principalId, projectOnly));
+		}
+	});
+
+	test("a broad write audience is said once at the end of the line, both locales", async () => {
+		const names = `${OWNER} (owner), ${ALICE}, ${BOB}, ${CAROL} (onlooker)`;
+		const audience = (writeAudience: "owner" | "project" | "public") =>
+			db
+				.update(narrators)
+				.set({ visibility: "private", writeAudience })
+				.where(eq(narrators.id, teamId));
+		try {
+			await audience("public");
+			const en = await statusText();
+			// A public write audience also lets project read grants speak: more people may show up.
+			const peopleLine = (text: string) =>
+				text.split("\n").filter((line) => /^(People|团队里的人)/.test(line));
+			expect(peopleLine(en)).toHaveLength(1);
+			expect(peopleLine(en)[0]).toMatch(
+				/\): people-owner \(owner\), .*; anyone signed in may also speak\.$/,
+			);
+			expect(await statusText()).toBe(en);
+			const zh = peopleLine(await statusText("zh-CN"));
+			expect(zh[0]).toMatch(/）：people-owner（所有者）、.*；任何登录的人也都可以说话。$/);
+			await audience("project");
+			expect(await statusText()).toContain(
+				"; everyone with write access to the project is a member.",
+			);
+			expect(await statusText("zh-CN")).toContain("；对项目有写权限的人也都是成员。");
+			await audience("owner");
+			const plain = await statusText();
+			expect(plain).toContain(`: ${names}.`);
+			expect(plain).not.toMatch(/signed in|write access to the project/);
+		} finally {
+			await audience("owner");
 		}
 	});
 
