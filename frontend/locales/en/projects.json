@@ -408,6 +408,8 @@
 				"waitingPlan": "Plan waiting for approval",
 				"waitingRule": "Waiting for a permission rule",
 				"mergeable": "Ready to merge · review passed (round {{round}})",
+				"mergeableUnreviewed": "Ready to merge · not reviewed",
+				"mergeableBlocker": "Ready to merge · round {{round}} review asked for changes",
 				"reviewClear": "Review passed (round {{round}}) · waiting to be marked ready",
 				"reviewing": "In review · round {{round}}",
 				"queued": "Queued",

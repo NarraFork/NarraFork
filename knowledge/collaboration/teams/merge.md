@@ -58,11 +58,11 @@ keywords:
   - assertTipStill
   - GIT_TOO_OLD_FOR_PARTIAL_CLONE
 status: draft
-verified_at: d63c1b3698da51fa6990f0ea21da2e75fe547ad4
+verified_at: dc4a043bcd3599e2024998673ed3e56b4a67fdaf
 ---
 # 合并工作项与基线配置
 
-**P1a 起合并交给代理。** 成员在对话里，或点团队面板的「合并」（`TeamMergeRequest.tsx`，「等你处理」卡片与抽屉底栏，见[团队面板与审批](page.md)），请协调者合并；协调者（或这一项的工人）按提示词在工作项 worktree 里 `git merge <基线>`、解冲突、跑检查、提交；origin 在 GitHub 上时 `git push -u origin <分支>` → `gh pr create --base <基线>` → 看检查 → `gh pr merge`；没有远端或人要求本地合并时，只有基线所在检出干净且就在基线上才在那里 `git merge --no-ff <分支>`，否则停下问人；最后 `Team({ action: "work.merged", item, commit?, pr? })`，服务端核对提交在本地基线或 `origin/<基线>` 里后经 `markMerged` 记下（`detectedBy: "agent"`，见[工作项](work-items.md)「代理合并」）。安全规则在协调者与工人提示词里（不碰任何人未提交的内容、不 stash/reset、不强推、不删分支、合并前检出必须干净），强推与删分支另有通用危险判定兜底。
+**P1a 起合并交给代理。** 成员在对话里，或点团队面板的「合并」（`TeamMergeRequest.tsx`，「等你处理」卡片与抽屉底栏，见[团队面板与审批](page.md)），请协调者合并；协调者（或这一项的工人）按提示词在工作项 worktree 里用合并提交把基线合进来（走 PR 时 `git fetch origin` 后 `git merge origin/<基线>`——fetch 不移动本地基线；本地合并时 `git merge <基线>`）、解冲突、跑检查、提交；origin 在 GitHub 上时 `git push -u origin <分支>` → `gh pr create --base <基线>` → 看检查 → `gh pr merge`；没有远端或人要求本地合并时，只有基线所在检出干净且就在基线上才在那里 `git merge --no-ff <分支>`，否则停下问人；最后 `Team({ action: "work.merged", item, commit?, pr? })`，服务端核对提交在本地基线或 `origin/<基线>` 里后经 `markMerged` 记下（`detectedBy: "agent"`，见[工作项](work-items.md)「代理合并」）。安全规则在协调者与工人提示词里（不碰任何人未提交的内容、不 stash/reset、不强推、不删分支、合并前检出必须干净），强推与删分支另有通用危险判定兜底。
 
 下文的服务端合并（路由、任务表、本地合并、快进、`TeamMerge.tsx`）在 P1a 里没有删，但面板上已没有入口、没有正常路径调用它；P1b 删除。祖先检测（`team-overlap.ts:mergeIfLanded`）照旧。基线与起点模式（本节末）不受影响。
 

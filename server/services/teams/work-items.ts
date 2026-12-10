@@ -1024,7 +1024,8 @@ const defaultReturnDelivery: ReturnNoteDelivery = async ({ teamId, text, userId 
 /**
  * A person sends an item in review or ready back to work with a reason (R). Recorded as a
  * review round with a blocker verdict (`work.returned`, the person as actor): the item goes back
- * to `in_progress` and needs a new clear review before `work.ready`. The server never writes to the branch and never
+ * to `in_progress` and is marked ready again with `work.ready` (P2: no review needed). The server
+ * never writes to the branch and never
  * messages the worker itself: the coordinator gets the reason as a note (woken when idle) and
  * relays it to the worker, the same way it relays a reviewer's blockers. The note is delivered
  * after the transaction; when it fails the return still stands (`delivered: false`).
@@ -1363,7 +1364,7 @@ export function pullRequestReference(
 		throw new ValidationError("pr must be a pull request number or URL");
 	}
 	const text = value.trim();
-	const number = /^#?(\d{1,9})$/.exec(text);
+	const number = /^#?([1-9]\d{0,8})$/.exec(text);
 	if (number) return { pr: Number(number[1]), url: null };
 	let url: URL | null = null;
 	try {
@@ -1378,8 +1379,20 @@ export function pullRequestReference(
 		url.password
 	)
 		throw new ValidationError("pr must be a pull request number or an http(s) URL");
-	const fromPath = /\/pull\/(\d{1,9})(?:\/|$)/.exec(url.pathname);
+	const fromPath = /\/pull\/([1-9]\d{0,8})(?:\/|$)/.exec(url.pathname);
 	return { pr: fromPath ? Number(fromPath[1]) : null, url: url.toString() };
+}
+
+/** The commit an item's branch was created at (`work.created`'s `head`), or null. */
+function itemStartHead(itemId: string): string | null {
+	const row = db
+		.select({ detail: teamWorkEvents.detailJson })
+		.from(teamWorkEvents)
+		.where(and(eq(teamWorkEvents.workItemId, itemId), eq(teamWorkEvents.kind, "work.created")))
+		.limit(1)
+		.get();
+	const head = row?.detail?.head;
+	return typeof head === "string" && COMMIT_ID.test(head) ? head : null;
 }
 
 /** A project's repository directory (primary key), or null. */
@@ -1402,8 +1415,11 @@ function projectRepository(projectId: string): string | null {
  * base branch or `refs/remotes/origin/<base>` of the project's repository. When it is not, 409
  * `TEAM_WORK_ITEM_NOT_IN_BASE` (fetch first). Then the one writer `markMerged` records
  * `work.merged` (`detectedBy: "agent"`, the commit, the pull request when given) for an item in
- * any state that is not finished. This shows the commit is in the base, not that it holds exactly
- * this item's work: a record, like the agent's report it is.
+ * any state that is not finished. A commit the branch already had when it was created
+ * (`work.created`'s `head`) is refused the same way, so an item with no commit of its own, or a
+ * wrong item id, is never recorded. This shows the commit is in the base, not that it holds
+ * exactly this item's work: a record, like the agent's report it is. When the item was recorded
+ * merged meanwhile (the ancestry check, a pull request read), the report answers with it.
  */
 export async function reportMerged(input: {
 	coordinatorId: string;
@@ -1440,6 +1456,15 @@ export async function reportMerged(input: {
 			409,
 			"TEAM_WORK_ITEM_NOT_IN_BASE",
 		);
+	// A commit the branch already had when it was created is not this item's work: its tip before
+	// any commit, a wrong item id, or the base itself would otherwise pass as "in the base".
+	const start = itemStartHead(item.id);
+	if (start && (await git.isAncestor(commit, start).catch(() => false)))
+		throw new AppError(
+			`Commit ${commit.slice(0, 12)} was already in the base when work item ${item.id} was created, so it holds none of the item's work; nothing was recorded. Check the item id; pass the commit that brought its branch in (for a squash merge, the squash commit), or cancel the item if it has nothing to merge.`,
+			409,
+			"TEAM_WORK_ITEM_NOT_IN_BASE",
+		);
 	const { branch } = baseBranchOf(item.baseRef ?? team.baseBranch);
 	let found: { ref: string; sha: string } | null = null;
 	for (const ref of [`refs/heads/${branch}`, `refs/remotes/origin/${branch}`]) {
@@ -1473,12 +1498,16 @@ export async function reportMerged(input: {
 			...(pullRequest?.url ? { url: pullRequest.url } : {}),
 		},
 	});
-	if (!merged)
+	if (!merged) {
+		// The background ancestry check or a pull request read may have recorded it meanwhile.
+		const now = requireWorkItem(team.teamId, item.id);
+		if (now.state === "merged") return { item: now, commit, baseRef: found.ref };
 		throw new AppError(
 			`Work item ${item.id} changed meanwhile (or the team was archived); read it again with work.list`,
 			409,
 			"TEAM_WORK_ITEM_CHANGED",
 		);
+	}
 	return { item: requireWorkItem(team.teamId, item.id), commit, baseRef: found.ref };
 }
 

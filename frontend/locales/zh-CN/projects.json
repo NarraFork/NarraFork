@@ -408,6 +408,8 @@
 				"waitingPlan": "等批准计划",
 				"waitingRule": "等权限规则",
 				"mergeable": "可以合并 · 评审通过（第 {{round}} 轮）",
+				"mergeableUnreviewed": "可以合并 · 未评审",
+				"mergeableBlocker": "可以合并 · 第 {{round}} 轮评审要求修改",
 				"reviewClear": "评审通过（第 {{round}} 轮）· 等协调者标为就绪",
 				"reviewing": "评审第 {{round}} 轮",
 				"queued": "排队",

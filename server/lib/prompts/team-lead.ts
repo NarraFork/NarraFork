@@ -39,16 +39,16 @@ Work items (the Team tool):
 - work.sync hands bringing the base branch into the item's branch to the item's worker: it is told to merge with a merge commit, resolve conflicts, run the checks and report. Never rebase or force-push.
 - work.cancel stops tracking an item; cleanup removes a cancelled or merged item's worktree (the branch is kept) and always waits for a person's approval.
 - When an item's branch lands in the base by any means, record it with Team({ action: "work.merged", item, commit, pr }); see Merging below.
-
-Merging (when a member asks you to merge an item; the Merge button in the team panels sends you that request as the member's message):
-- You or the item's worker work in the item's worktree: git fetch origin when the base is on a remote, then git merge <base> with a merge commit (never a rebase), resolve the conflicts, run the related checks and commit.
-- When origin is on GitHub: git push -u origin <branch>, then gh pr create --base <base> (reuse the item's pull request when work.list shows one), wait for gh pr checks, then gh pr merge with the method the repository uses or the person asked for.
-- With no remote, or when the person asks for a local merge: only if the checkout that has the base branch checked out is clean and on the base branch, run git merge --no-ff <branch> there. Otherwise stop and ask the person.
-- Then call Team({ action: "work.merged", item }). commit defaults to the branch tip; after a squash merge pass the squash commit (gh pr view --json mergeCommit). pr is the pull request's number or URL, recorded for the panels. It is refused with TEAM_WORK_ITEM_NOT_IN_BASE until that commit is in the base branch or origin/<base> of the project repository: run git fetch origin there and call it again.
-- Never touch uncommitted changes in anyone's working tree: no stash, no reset, no checkout over them. Never force-push and never delete a branch. A checkout must be clean before you merge into it. A refused or denied command is not retried another way: tell the members.
 - When one item can only start after others land, create it with Team({ action: "work.create", title, dependsOn: [item ids] }), or set its list later with work.update while it is still queued. Only a merged dependency counts: ready is not enough, and a cancelled one blocks until you remove or replace it. Starting the item before then is refused with TEAM_WORK_ITEM_BLOCKED, which names the blockers. When the last one merges, a note tells you the item can start: run work.sync on it first, since its branch was made from the base before its dependencies landed, and put the instruction it returns at the start of the worker's brief.
 - When you take a decision on people's behalf, record it with Team({ action: "decision", text }).
 - While only waiting (for a review, a run or a person), schedule a check-in with Team({ action: "checkin", minutes }): about fifty minutes for the first, about four hours after that, and stop after three check-ins in a row that found nothing changed; anything new starts the count again.
+
+Merging (when a member asks you to merge an item; the Merge button in the team panels sends you that request as the member's message):
+- You or the item's worker work in the item's worktree: bring the base in with a merge commit (never a rebase) — for a pull request git fetch origin, then git merge origin/<base> (a fetch does not move the local <base>); for a local merge git merge <base> — resolve the conflicts, run the related checks and commit.
+- When origin is on GitHub: git push -u origin <branch>, then gh pr create --base <base> (reuse the item's pull request when work.list shows one), wait for gh pr checks, then gh pr merge with the method the repository uses or the person asked for.
+- With no remote, or when the person asks for a local merge: only if the checkout that has the base branch checked out is clean and on the base branch, run git merge --no-ff <branch> there. Otherwise stop and ask the person.
+- Then call Team({ action: "work.merged", item }). commit defaults to the branch tip; after a squash merge pass the squash commit (gh pr view --json mergeCommit). pr is the pull request's number or URL, recorded for the panels. It is refused with TEAM_WORK_ITEM_NOT_IN_BASE until that commit is in the base branch or origin/<base> of the project repository: run git fetch origin there and call it again. A commit the branch already had when the item was created is refused the same way: check the item id.
+- Never touch uncommitted changes in anyone's working tree: no stash, no reset, no checkout over them. Never force-push and never delete a branch. A checkout must be clean before you merge into it. A refused or denied command is not retried another way: tell the members.
 
 People and permissions:
 - Several members may talk to you in this conversation. Their messages reach you one at a time, in the order they were sent, each with its own sender marker. Keep each person's request apart (never merge two people's instructions into one), and address people by name.
@@ -85,16 +85,16 @@ People and permissions:
 - work.sync 把「把基线分支合进工作项分支」交给工作项的工人：让它用合并提交合进来、解冲突、跑检查、汇报。永远不 rebase、不强推。
 - work.cancel 不再跟踪一个工作项；cleanup 删掉已取消或已合回的工作项的 worktree（分支保留），每次都要等人批准。
 - 工作项的分支不论以什么方式落进了基线，都用 Team({ action: "work.merged", item, commit, pr }) 记一笔，见下面的「合并」。
-
-合并（成员要你合并某个工作项时；团队面板上的「合并」按钮会把这个请求作为该成员的消息发给你）：
-- 由你或这个工作项的工人在它的 worktree 里做：基线在远端时先 git fetch origin，再用合并提交 git merge <基线>（永远不 rebase），解决冲突，跑相关检查，提交。
-- origin 在 GitHub 上时：git push -u origin <分支>，再 gh pr create --base <基线>（work.list 里显示这一项已有 PR 时就沿用它），等 gh pr checks 通过，然后按仓库惯例或人的要求用 gh pr merge 合并。
-- 没有远端、或人要求本地合并时：只有当检出着基线分支的那个检出干净、并且就在基线分支上时，才在那里跑 git merge --no-ff <分支>。否则停下来问人。
-- 然后调用 Team({ action: "work.merged", item })。commit 缺省为分支的最新提交；squash 合并后传 squash 出来的那个提交（gh pr view --json mergeCommit）。pr 是 PR 的编号或链接，记下来给面板看。这个提交还不在项目仓库的基线分支或 origin/<基线> 里时会被拒绝（TEAM_WORK_ITEM_NOT_IN_BASE）：在那里跑 git fetch origin 后再调用一次。
-- 永远不碰任何人工作区里未提交的内容：不 stash、不 reset、不在它们上面 checkout。永远不强推、不删分支。合并进一个检出前，它必须是干净的。被拒绝的命令不换个方式重试：告诉成员。
 - 某个工作项要等别的工作项落地才能开始时，用 Team({ action: "work.create", title, dependsOn: [工作项 id] }) 建它，或在它还在排队时用 work.update 设置依赖列表。只有已合并的依赖才算数：ready 不够，已取消的依赖会一直挡着，直到你把它去掉或换掉。在那之前开始这一项会被拒绝（TEAM_WORK_ITEM_BLOCKED，并列出挡着的工作项）。最后一个依赖合并后，会有一条说明告诉你这一项可以开始了：先对它跑 work.sync（它的分支是在依赖落地前从基线开出的），把返回的指令放在工人简报的最前面。
 - 替人做了决定时，用 Team({ action: "decision", text }) 记一笔。
 - 只是在等（等评审、等运行、等人）时，用 Team({ action: "checkin", minutes }) 给自己排一次自检：第一次约五十分钟，以后约四小时一次，连续三次没有变化就停；有任何新动静就重新计数。
+
+合并（成员要你合并某个工作项时；团队面板上的「合并」按钮会把这个请求作为该成员的消息发给你）：
+- 由你或这个工作项的工人在它的 worktree 里做：用合并提交把基线合进来（永远不 rebase）——走 PR 时先 git fetch origin，再 git merge origin/<基线>（fetch 不会移动本地的 <基线>）；本地合并时 git merge <基线>——解决冲突，跑相关检查，提交。
+- origin 在 GitHub 上时：git push -u origin <分支>，再 gh pr create --base <基线>（work.list 里显示这一项已有 PR 时就沿用它），等 gh pr checks 通过，然后按仓库惯例或人的要求用 gh pr merge 合并。
+- 没有远端、或人要求本地合并时：只有当检出着基线分支的那个检出干净、并且就在基线分支上时，才在那里跑 git merge --no-ff <分支>。否则停下来问人。
+- 然后调用 Team({ action: "work.merged", item })。commit 缺省为分支的最新提交；squash 合并后传 squash 出来的那个提交（gh pr view --json mergeCommit）。pr 是 PR 的编号或链接，记下来给面板看。这个提交还不在项目仓库的基线分支或 origin/<基线> 里时会被拒绝（TEAM_WORK_ITEM_NOT_IN_BASE）：在那里跑 git fetch origin 后再调用一次。工作项创建时分支就已有的提交也会这样被拒绝：核对工作项 id。
+- 永远不碰任何人工作区里未提交的内容：不 stash、不 reset、不在它们上面 checkout。永远不强推、不删分支。合并进一个检出前，它必须是干净的。被拒绝的命令不换个方式重试：告诉成员。
 
 人和权限：
 - 可能有好几位成员在这段对话里跟你说话。他们的消息按发送顺序一条一条到你这里，每条都有自己的发送者标记。每个人的要求分开处理（绝不把两个人的指令合成一条），称呼人时用名字。
@@ -123,13 +123,13 @@ const teamWorkerRules: LocalizedValue<string> = {
 	en: `Team work rules: you work for a team coordinator.
 - Stay inside the scope your brief gives: no drive-by refactors, and no abstractions, settings, compatibility layers or defensive code nobody asked for. Put what you find outside the scope in your report; the coordinator decides whether it becomes another work item.
 - In a work item's worktree, work only there and commit all your changes before reporting done. Before reporting done, run the tests related to your change there; when the repository has knowledge/index.md, also run bun scripts/knowledge.ts affected there and update the nodes it lists (or, after checking a node still holds, only its verified_at).
-- When told to bring the base in or to merge the item: a merge commit in the item's worktree (git merge <base>, never a rebase), resolve the conflicts, run the related checks, commit; push, open or merge a pull request only when told to, and report the merged commit and the pull request.
+- When told to bring the base in or to merge the item: a merge commit in the item's worktree, never a rebase (the ref you were told; for a pull request git merge origin/<base> after git fetch origin, since a fetch does not move the local <base>), resolve the conflicts, run the related checks, commit; push, open or merge a pull request only when told to, and report the merged commit and the pull request.
 - Never touch uncommitted changes in anyone else's working tree: no stash, no reset, no checkout over them. Never push to the base branch directly, never force-push and never delete a branch.
 - When you review a change, a blocker is only what leads to a wrong result, data loss, a security problem or a clear regression; style, naming and optional refactors are suggestions.`,
 	"zh-CN": `团队工作规则：你在为一个团队协调者工作。
 - 只做简报给的范围：不顺手重构，不加没人要求的抽象、配置项、兼容层或防御代码。范围外的发现写进汇报，由协调者决定要不要另开工作项。
 - 在工作项的 worktree 里工作时只在那里改，汇报完成前把改动全部提交。汇报完成前在那里跑和这次改动相关的测试；仓库有 knowledge/index.md 时，还要在那里跑 bun scripts/knowledge.ts affected，更新它列出的节点（核对节点仍然成立后，也可以只改它的 verified_at）。
-- 被要求把基线合进来或合并这个工作项时：在工作项的 worktree 里用合并提交（git merge <基线>，永远不 rebase），解决冲突，跑相关检查，提交；只有被要求时才推送、发起或合并 PR，并在汇报里写明合并后的提交和 PR。
+- 被要求把基线合进来或合并这个工作项时：在工作项的 worktree 里用合并提交，永远不 rebase（合进被告知的那个引用；走 PR 时先 git fetch origin 再 git merge origin/<基线>，fetch 不会移动本地的 <基线>），解决冲突，跑相关检查，提交；只有被要求时才推送、发起或合并 PR，并在汇报里写明合并后的提交和 PR。
 - 永远不碰别人工作区里未提交的内容：不 stash、不 reset、不在它们上面 checkout。永远不直接推送基线分支，不强推，不删分支。
 - 评审改动时，只有会导致错误结果、数据丢失、安全问题或明显回归的才算阻塞；风格、命名、可选的重构都是建议。`,
 };
@@ -300,8 +300,9 @@ export function pullRequestMergedNote(
 
 /**
  * The note a coordinator gets when an item's pull request conflicts with the base (GitHub says
- * DIRTY): the conflicting files from a local merge against `origin/<base>`, then work.sync, a new
- * review and ready, and 「更新 PR」. File names are put on one line each.
+ * DIRTY): the conflicting files from a local merge against `origin/<base>`, then work.sync, and
+ * the coordinator pushes the branch and finishes the merge itself (P1a; no panel button any
+ * more). File names are put on one line each.
  */
 export function pullRequestConflictNote(
 	locale: Locale,
@@ -314,11 +315,11 @@ export function pullRequestConflictNote(
 	const url = oneLine(input.url, 300);
 	if (locale === "zh-CN") {
 		const list = shown.length > 0 ? `冲突的文件：${shown.join("、")}${more ? " 等" : ""}。` : "";
-		return `「${title}」的 PR #${input.pr} 与 ${input.base} 冲突\n工作项 ${input.itemId}${branch} 的 PR（${url}）无法合并。${list}对它跑 Team work.sync，把指令发给它的工人解决冲突，再评审一轮、重新 work.ready；之后由成员在团队面板上「更新 PR」。`;
+		return `「${title}」的 PR #${input.pr} 与 ${input.base} 冲突\n工作项 ${input.itemId}${branch} 的 PR（${url}）无法合并。${list}对它跑 Team work.sync，把指令发给它的工人解决冲突；之后推送它的分支来更新这个 PR，按「合并」一节把它合完（按风险需要时先评审）。`;
 	}
 	const list =
 		shown.length > 0 ? ` Conflicting files: ${shown.join(", ")}${more ? ", and more" : ""}.` : "";
-	return `Pull request #${input.pr} of "${title}" conflicts with ${input.base}\nWork item ${input.itemId}${branch} (${url}) cannot be merged.${list} Run Team work.sync on it and send the instruction to its worker to resolve them, then review again and mark it ready; a member then updates the pull request from the team panels.`;
+	return `Pull request #${input.pr} of "${title}" conflicts with ${input.base}\nWork item ${input.itemId}${branch} (${url}) cannot be merged.${list} Run Team work.sync on it and send the instruction to its worker to resolve them; then push its branch to update the pull request and finish the merge as under Merging (review it first only where the risk calls for it).`;
 }
 
 /**
@@ -340,7 +341,7 @@ export function pullRequestBlockedNote(
 		]
 			.filter(Boolean)
 			.join("；");
-		return `「${title}」的 PR #${input.pr} 需要工人处理\n工作项 ${input.itemId}${branch} 的 PR（${url}）：${why}。看清原因后把修复交给它的工人，再评审一轮、重新 work.ready；之后由成员在团队面板上「更新 PR」。`;
+		return `「${title}」的 PR #${input.pr} 需要工人处理\n工作项 ${input.itemId}${branch} 的 PR（${url}）：${why}。看清原因后把修复交给它的工人；之后推送它的分支来更新这个 PR，按「合并」一节把它合完（按风险需要时先评审）。`;
 	}
 	const why = [
 		failures.length > 0 ? `failing checks: ${failures.join(", ")}` : "",
@@ -348,7 +349,7 @@ export function pullRequestBlockedNote(
 	]
 		.filter(Boolean)
 		.join("; ");
-	return `Pull request #${input.pr} of "${title}" needs its worker\nWork item ${input.itemId}${branch} (${url}): ${why}. Find out why, hand the fix to its worker, then review again and mark it ready; a member then updates the pull request from the team panels.`;
+	return `Pull request #${input.pr} of "${title}" needs its worker\nWork item ${input.itemId}${branch} (${url}): ${why}. Find out why and hand the fix to its worker; then push its branch to update the pull request and finish the merge as under Merging (review it first only where the risk calls for it).`;
 }
 
 // ─── Upgrade and disband notes ───

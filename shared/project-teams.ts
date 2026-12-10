@@ -857,8 +857,8 @@ export const TEAM_WORK_DIFF_MAX_BYTES = 64 * 1024;
 
 /**
  * Event of a person sending a work item back to its worker with a reason (from in review or
- * ready to in progress). Counted as a review round with a blocker verdict, so the item needs a
- * new clear review before it can be ready again.
+ * ready to in progress). Counted as a review round with a blocker verdict; the coordinator
+ * relays the reason and marks it ready again (P2: no clear review is required).
  */
 export const TEAM_WORK_RETURNED_EVENT_KIND = "work.returned";
 /** States a person may return an item from. */

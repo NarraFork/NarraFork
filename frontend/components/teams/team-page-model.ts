@@ -464,12 +464,14 @@ const isOpen = (item: TeamBoardItem) => item.state !== "merged" && item.state !=
 
 /**
  * What waits for this person, in order: the tree's pending calls (oldest first, as listed), then
- * the ready items (oldest change first). Only members decide: an onlooker gets none.
+ * the ready items (oldest change first). Only members decide: an onlooker gets none. An archived
+ * team offers no merge: its 「合并」 would message the coordinator, which revives the team.
  */
 export function attentionEntries(input: {
 	member: boolean;
 	approvals: readonly TeamPendingApproval[];
 	items: readonly TeamBoardItem[];
+	archived?: boolean;
 }): AttentionEntry[] {
 	if (!input.member) return [];
 	const entries: AttentionEntry[] = input.approvals.map(
@@ -481,6 +483,7 @@ export function attentionEntries(input: {
 				item: itemOfApproval(approval, input.items),
 			}) as AttentionEntry,
 	);
+	if (input.archived) return entries;
 	const ready = input.items
 		.filter((item) => item.state === "ready")
 		.sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
@@ -748,8 +751,14 @@ export function rowLine(row: WorkRow, workerStatus: string | null, base: string)
 	}
 	switch (item.state) {
 		case "ready":
+			// P2: ready needs no review, so the line says what the newest round found, if any.
 			return {
-				key: "mergeable",
+				key:
+					item.lastReview === "clear"
+						? "mergeable"
+						: item.lastReview === "blocker"
+							? "mergeableBlocker"
+							: "mergeableUnreviewed",
 				values: { round: Math.max(1, item.reviewRounds) },
 				detail: null,
 				tone: "green",

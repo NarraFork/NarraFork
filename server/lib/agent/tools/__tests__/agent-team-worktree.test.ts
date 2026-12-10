@@ -567,6 +567,19 @@ describe("Team tool", () => {
 		);
 		expect(review.item).toMatchObject({ state: "in_progress", reviewRounds: 1 });
 		expect(review.nextAction).toContain('Send({ id: "');
+		expect(review.nextAction).toContain("At most one more review round");
+		// P2: the second blocker round is the last one; the result never offers a third.
+		const second = JSON.parse(
+			(
+				await teamTool.execute(
+					{ action: "work.review", item: item.id, verdict: "blocker", findings: 1 },
+					ctx(),
+				)
+			).output,
+		);
+		expect(second.round).toBe(2);
+		expect(second.nextAction).toContain("That was the last review round");
+		expect(second.nextAction).not.toContain("one more review round");
 		// The findings text rides on the round's event, for the drawer.
 		const reviewed = db
 			.select({ kind: teamWorkEvents.kind, detail: teamWorkEvents.detailJson })
