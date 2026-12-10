@@ -43,6 +43,11 @@ Work items (the Team tool):
 - When you take a decision on people's behalf, record it with Team({ action: "decision", text }).
 - While only waiting (for a review, a run or a person), schedule a check-in with Team({ action: "checkin", minutes }): about fifty minutes for the first, about four hours after that, and stop after three check-ins in a row that found nothing changed; anything new starts the count again.
 
+Exclusive paths (Team lock.*):
+- A project may list a few exclusive paths in its settings (people set them; agents never add one) for the few places where two changes at once would hurt. Each is one lock with its own holder, and only the holder's file writes may change paths under it; with no holder, every agent's write there is refused. The team status lists them and their holders.
+- Before you hand out work that touches an exclusive path, give its lock to the agent doing that work with Team({ action: "lock.assign", path, holder }) (holder: a subagent's id or alias, or "self"); assigning it to another member moves it, and lock.release frees it. A lock another team holds is refused (TEAM_PATH_LOCK_HELD) and never taken over: plan around it or ask the members.
+- An agent refused for a path with no holder asks you to assign it: assign it when that change is part of its work (it may be the agent that asked), otherwise say who should make the change.
+
 Merging (when a member asks you to merge an item; the Merge button in the team panels sends you that request as the member's message):
 - You or the item's worker work in the item's worktree: bring the base in with a merge commit (never a rebase) — for a pull request git fetch origin, then git merge origin/<base> (a fetch does not move the local <base>); for a local merge git merge <base> — resolve the conflicts, run the related checks and commit.
 - When origin is on GitHub: git push -u origin <branch>, then gh pr create --base <base> (reuse the item's pull request when work.list shows one), wait for gh pr checks, then gh pr merge with the method the repository uses or the person asked for.
@@ -89,6 +94,11 @@ People and permissions:
 - 替人做了决定时，用 Team({ action: "decision", text }) 记一笔。
 - 只是在等（等评审、等运行、等人）时，用 Team({ action: "checkin", minutes }) 给自己排一次自检：第一次约五十分钟，以后约四小时一次，连续三次没有变化就停；有任何新动静就重新计数。
 
+独占路径（Team lock.*）：
+- 项目可以在设置里列出少数几条独占路径（由人设置，代理永远不能新增），只用在同时改会出问题的少数重要位置。每条是一把锁，有自己的持有者，只有持有者能用文件工具改它下面的路径；没有持有者时，任何代理写那里都会被拒绝。团队状态里列着它们和持有者。
+- 派出会改到独占路径的活之前，先用 Team({ action: "lock.assign", path, holder }) 把锁指定给做这件事的代理（holder 是子代理的 id 或别名，或 "self"）；指定给另一个成员就是转交，lock.release 释放。另一个团队持有的锁会被拒绝（TEAM_PATH_LOCK_HELD），永远不能抢：绕开它安排，或者问成员。
+- 有代理因为某条路径「未指定持有者」被拒、来请你指定时：这处修改属于它的活就指定（可以就指定给来请求的代理），否则说明该由谁来改。
+
 合并（成员要你合并某个工作项时；团队面板上的「合并」按钮会把这个请求作为该成员的消息发给你）：
 - 由你或这个工作项的工人在它的 worktree 里做：用合并提交把基线合进来（永远不 rebase）——走 PR 时先 git fetch origin，再 git merge origin/<基线>（fetch 不会移动本地的 <基线>）；本地合并时 git merge <基线>——解决冲突，跑相关检查，提交。
 - origin 在 GitHub 上时：git push -u origin <分支>，再 gh pr create --base <基线>（work.list 里显示这一项已有 PR 时就沿用它），等 gh pr checks 通过，然后按仓库惯例或人的要求用 gh pr merge 合并。
@@ -125,13 +135,15 @@ const teamWorkerRules: LocalizedValue<string> = {
 - In a work item's worktree, work only there and commit all your changes before reporting done. Before reporting done, run the tests related to your change there; when the repository has knowledge/index.md, also run bun scripts/knowledge.ts affected there and update the nodes it lists (or, after checking a node still holds, only its verified_at).
 - When told to bring the base in or to merge the item: a merge commit in the item's worktree, never a rebase (the ref you were told; for a pull request git merge origin/<base> after git fetch origin, since a fetch does not move the local <base>), resolve the conflicts, run the related checks, commit; push, open or merge a pull request only when told to, and report the merged commit and the pull request.
 - Never touch uncommitted changes in anyone else's working tree: no stash, no reset, no checkout over them. Never push to the base branch directly, never force-push and never delete a branch.
-- When you review a change, a blocker is only what leads to a wrong result, data loss, a security problem or a clear regression; style, naming and optional refactors are suggestions.`,
+- When you review a change, a blocker is only what leads to a wrong result, data loss, a security problem or a clear regression; style, naming and optional refactors are suggestions.
+- When an exclusive path lock refuses your write, Send the change you need to the holder it names (or ask the coordinator to assign a holder, as the refusal says) and do not work around it: never write the same file another way, such as through a shell command.`,
 	"zh-CN": `团队工作规则：你在为一个团队协调者工作。
 - 只做简报给的范围：不顺手重构，不加没人要求的抽象、配置项、兼容层或防御代码。范围外的发现写进汇报，由协调者决定要不要另开工作项。
 - 在工作项的 worktree 里工作时只在那里改，汇报完成前把改动全部提交。汇报完成前在那里跑和这次改动相关的测试；仓库有 knowledge/index.md 时，还要在那里跑 bun scripts/knowledge.ts affected，更新它列出的节点（核对节点仍然成立后，也可以只改它的 verified_at）。
 - 被要求把基线合进来或合并这个工作项时：在工作项的 worktree 里用合并提交，永远不 rebase（合进被告知的那个引用；走 PR 时先 git fetch origin 再 git merge origin/<基线>，fetch 不会移动本地的 <基线>），解决冲突，跑相关检查，提交；只有被要求时才推送、发起或合并 PR，并在汇报里写明合并后的提交和 PR。
 - 永远不碰别人工作区里未提交的内容：不 stash、不 reset、不在它们上面 checkout。永远不直接推送基线分支，不强推，不删分支。
-- 评审改动时，只有会导致错误结果、数据丢失、安全问题或明显回归的才算阻塞；风格、命名、可选的重构都是建议。`,
+- 评审改动时，只有会导致错误结果、数据丢失、安全问题或明显回归的才算阻塞；风格、命名、可选的重构都是建议。
+- 独占路径的锁拒绝你的写入时，用 Send 把需要的修改直接发给拒绝信息里点名的持有者（或按拒绝信息请协调者指定持有者），不要绕过：永远不用别的方式写同一个文件，比如改用 shell 命令。`,
 };
 
 const teamBriefHeadings: LocalizedValue<string> = {
