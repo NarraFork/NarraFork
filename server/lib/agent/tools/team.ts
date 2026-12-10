@@ -83,7 +83,7 @@ export const teamToolParameters = z.object({
 		.max(TEAM_WORK_DEPENDENCIES_MAX)
 		.optional()
 		.describe(
-			"work.create / work.update: ids (from work.list) of items of this team this one waits for to merge. A reminder, not a gate: the item may start at any time, and you get a note when a merge leaves it waiting for nothing. work.update replaces the whole list ([] clears it) and only while the item is queued.",
+			"work.create / work.update: ids (from work.list) of items of this team this one waits for to merge. A reminder, not a gate: the item may start at any time, and you get a note when a merge leaves it waiting for nothing. They may be made from another base, but work.sync brings in this item's own base only, so such a dependency's change reaches it only once it is in this item's base. work.update replaces the whole list ([] clears it) and only while the item is queued.",
 		),
 	verdict: z
 		.enum(TEAM_REVIEW_VERDICTS)
@@ -290,7 +290,7 @@ async function run(input: TeamInput, ctx: ToolContext): Promise<ToolResult> {
 				item: view,
 				nextAction:
 					view.blockedBy.length > 0
-						? 'It waits for the items in blockedBy to merge; you get a note when a merge leaves it waiting for nothing (a cancelled one is no longer waited for, but a cancel sends no note): then run work.sync on it and delegate it with Agent({ workdir: item.worktree, subagent_type: "worker", prompt }), the sync instruction first in the prompt. Nothing stops you from starting it earlier.'
+						? 'It waits for the items in blockedBy to merge; you get a note when a merge leaves it waiting for nothing (a cancelled one is no longer waited for, but a cancel sends no note): then, for a dependency merged into the same base as this item, run work.sync on it to pick it up from its base and delegate it with Agent({ workdir: item.worktree, subagent_type: "worker", prompt }), the sync instruction first in the prompt (the note says when a dependency merged into another base, which work.sync does not bring in). Nothing stops you from starting it earlier.'
 						: 'Delegate it with Agent({ workdir: item.worktree, subagent_type: "worker", prompt }); no approval is needed for this directory.',
 			});
 		}

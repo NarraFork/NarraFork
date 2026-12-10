@@ -197,8 +197,9 @@ describe("team lead prompt", () => {
 			"work.update while it is still queued",
 			"Dependencies are a reminder, not a gate: you may start the item at any time",
 			"a cancelled one is no longer waited for",
-			"run work.sync on one not started before delegating it",
+			"for one not started, run work.sync before delegating it to pick the merge up from its base",
 			"for one in progress, consider syncing its base",
+			"work.sync brings in the item's own base only",
 		])
 			expect(en).toContain(phrase);
 		const zh = getTeamLeadPrompt("zh-CN");
@@ -208,6 +209,7 @@ describe("team lead prompt", () => {
 			"已取消的依赖不再等待",
 			"先对它跑 work.sync",
 			"进行中的可以考虑同步基线",
+			"work.sync 只合进这一项自己的基线",
 		])
 			expect(zh).toContain(phrase);
 		for (const prompt of [en, zh]) expect(prompt).not.toContain("TEAM_WORK_ITEM_BLOCKED");

@@ -31,9 +31,15 @@ import {
 } from "@shared/project-teams";
 import { and, asc, desc, eq, inArray, notInArray } from "drizzle-orm";
 import { db } from "../../db";
-import { teamWorkEvents, teamWorkItemDependencies, teamWorkItems } from "../../db/schema";
+import {
+	projectTeams,
+	teamWorkEvents,
+	teamWorkItemDependencies,
+	teamWorkItems,
+} from "../../db/schema";
 import { AppError, ValidationError } from "../../lib/errors";
 import { logger } from "../../lib/logger";
+import { baseBranchOf } from "./team-work-start";
 import { recordWorkEvent, type WorkActor } from "./work-items";
 
 type Executor = Pick<typeof db, "select" | "insert" | "delete">;
@@ -276,10 +282,28 @@ export interface UnblockedItem {
 	dependsOn: string[];
 	/** It has a worker or left `queued` already (started before its dependencies landed). */
 	started: boolean;
+	/** The base branch it was made from (its `base_ref`, else the team's), null when unknown. */
+	base: string | null;
 }
 
 /** A dependent to remind, read in the merge transaction and recorded after it. */
-export type UnblockCandidate = Omit<UnblockedItem, "started"> & { mergedItem: string };
+export type UnblockCandidate = Omit<UnblockedItem, "started"> & {
+	mergedItem: string;
+	/** The base branch the merged item was made from, null when unknown. */
+	mergedBase: string | null;
+};
+
+/** An item's base branch: its own `base_ref`, else the team's (null when neither is known). */
+const effectiveBase = (baseRef: string | null, teamBase: string | null): string | null =>
+	baseRef ?? teamBase;
+
+/**
+ * Whether two bases name different branches (`origin/main` and `main` are the same branch);
+ * unknown on either side counts as the same.
+ */
+export function differentBase(a: string | null, b: string | null): boolean {
+	return a !== null && b !== null && baseBranchOf(a).branch !== baseBranchOf(b).branch;
+}
 
 /**
  * Inside the transaction that marked `mergedItemId` merged: its dependents that are not finished
@@ -293,6 +317,7 @@ export function unblockCandidates(tx: Executor, mergedItemId: string): UnblockCa
 			teamId: teamWorkItems.teamId,
 			title: teamWorkItems.title,
 			createdBy: teamWorkItems.createdBy,
+			baseRef: teamWorkItems.baseRef,
 		})
 		.from(teamWorkItemDependencies)
 		.innerJoin(teamWorkItems, eq(teamWorkItems.id, teamWorkItemDependencies.itemId))
@@ -315,6 +340,16 @@ export function unblockCandidates(tx: Executor, mergedItemId: string): UnblockCa
 		dependents.length = UNBLOCK_SCAN_MAX;
 	}
 	if (dependents.length === 0) return [];
+	// The merged item's base, and the team's for rows without one (the same team for all).
+	const merged = tx
+		.select({ baseRef: teamWorkItems.baseRef, teamBase: projectTeams.baseBranch })
+		.from(teamWorkItems)
+		.leftJoin(projectTeams, eq(projectTeams.narratorId, teamWorkItems.teamId))
+		.where(eq(teamWorkItems.id, mergedItemId))
+		.limit(1)
+		.get();
+	const teamBase = merged?.teamBase ?? null;
+	const mergedBase = effectiveBase(merged?.baseRef ?? null, teamBase);
 	const all = readDependencies(
 		dependents.map((row) => row.id),
 		tx,
@@ -323,10 +358,13 @@ export function unblockCandidates(tx: Executor, mergedItemId: string): UnblockCa
 	for (const row of dependents) {
 		const dependsOn = all.get(row.id) ?? [];
 		if (dependsOn.some((dependency) => dependencyPending(dependency.state))) continue;
+		const { baseRef, ...rest } = row;
 		candidates.push({
-			...row,
+			...rest,
+			base: effectiveBase(baseRef, teamBase),
 			dependsOn: dependsOn.map((dependency) => dependency.id),
 			mergedItem: mergedItemId,
+			mergedBase,
 		});
 	}
 	return candidates;
@@ -355,7 +393,7 @@ export function confirmUnblocks(candidates: readonly UnblockCandidate[]): Unbloc
 			continue;
 		}
 		if (started !== null) {
-			const { mergedItem: _merged, ...item } = candidate;
+			const { mergedItem: _merged, mergedBase: _mergedBase, ...item } = candidate;
 			confirmed.push({ ...item, started });
 		}
 	}
@@ -443,7 +481,7 @@ const defaultUnblockDelivery: UnblockDelivery = async ({ teamId, text, userId })
  */
 export async function deliverUnblockedNotes(merge: {
 	teamId: string;
-	mergedItem: { id: string; title: string };
+	mergedItem: { id: string; title: string; base: string | null };
 	items: readonly UnblockedItem[];
 }): Promise<boolean> {
 	if (merge.items.length === 0) return false;
@@ -457,7 +495,13 @@ export async function deliverUnblockedNotes(merge: {
 			itemIds: merge.items.map((item) => item.id),
 			text: unblockedNote(locale, {
 				merged: merge.mergedItem,
-				items: merge.items.map(({ id, title, started }) => ({ id, title, started })),
+				items: merge.items.map(({ id, title, started, base }) => ({
+					id,
+					title,
+					started,
+					base,
+					otherBase: differentBase(base, merge.mergedItem.base),
+				})),
 			}),
 			userId: merge.items.find((item) => item.createdBy)?.createdBy ?? null,
 		});

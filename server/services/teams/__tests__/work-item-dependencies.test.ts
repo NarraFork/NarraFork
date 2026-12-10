@@ -399,8 +399,8 @@ describe("work item dependencies", () => {
 		expect(delivered[0]).toMatchObject({ teamId: LEAD, mergedItemId: a.id, userId: USER });
 		expect(delivered[0]?.text).toBe(
 			unblockedNote("en", {
-				merged: { id: a.id, title: "Schema" },
-				items: [{ id: lone.id, title: "Docs", started: false }],
+				merged: { id: a.id, title: "Schema", base: "main" },
+				items: [{ id: lone.id, title: "Docs", started: false, base: "main", otherBase: false }],
 			}),
 		);
 
@@ -442,10 +442,10 @@ describe("work item dependencies", () => {
 		expect(delivered[0]?.itemIds).toEqual([queued.id, early.id]);
 		expect(delivered[0]?.text).toBe(
 			unblockedNote("en", {
-				merged: { id: a.id, title: "Schema" },
+				merged: { id: a.id, title: "Schema", base: "main" },
 				items: [
-					{ id: queued.id, title: "Docs", started: false },
-					{ id: early.id, title: "API", started: true },
+					{ id: queued.id, title: "Docs", started: false, base: "main", otherBase: false },
+					{ id: early.id, title: "API", started: true, base: "main", otherBase: false },
 				],
 			}),
 		);
@@ -499,7 +499,9 @@ describe("work item dependencies", () => {
 			title: "API",
 			createdBy: USER,
 			dependsOn: [a.id],
+			base: "main",
 			mergedItem: a.id,
+			mergedBase: "main",
 		};
 		expect(confirmUnblocks([candidate])).toEqual([]);
 		expect(kinds(c.id).filter((event) => event.kind === "work.unblocked")).toHaveLength(1);
@@ -638,6 +640,45 @@ describe("work item dependencies", () => {
 		expect(kinds(b.id).filter((event) => event.kind === "work.unblocked")).toHaveLength(1);
 		expect(delivered.map((note) => note.itemIds)).toEqual([[b.id]]);
 		expect(listWorkItems(LEAD).items.find((item) => item.id === b.id)?.blockedBy).toEqual([]);
+		// work.sync brings in B's own base only: the note says so instead of advising a sync.
+		const text = delivered[0]?.text ?? "";
+		expect(text).toContain(`"Schema" merged into main (${a.id})`);
+		expect(text).toContain(
+			`"API" (${b.id}): not started; it is based on release, so work.sync won't bring this merge in until it reaches release`,
+		);
+		expect(text).not.toContain("run Team work.sync");
+		expect(text).toBe(
+			unblockedNote("en", {
+				merged: { id: a.id, title: "Schema", base: "main" },
+				items: [{ id: b.id, title: "API", started: false, base: "release", otherBase: true }],
+			}),
+		);
+	});
+
+	test("the note tells a cross-base dependent apart in both locales", () => {
+		const input = {
+			merged: { id: "it-0", title: "Schema", base: "main" },
+			items: [
+				{ id: "it-1", title: "Docs", started: false, base: "main", otherBase: false },
+				{ id: "it-2", title: "API", started: true, base: "release", otherBase: true },
+			],
+		};
+		const en = unblockedNote("en", input).split("\n");
+		expect(en).toEqual([
+			'"Schema" merged into main (it-0): these items that depend on it wait for nothing now',
+			'- "Docs" (it-1): not started',
+			'- "API" (it-2): in progress; it is based on release, so work.sync won\'t bring this merge in until it reaches release',
+			expect.stringContaining("to pick the merge up from its base"),
+		]);
+		const zh = unblockedNote("zh-CN", input).split("\n");
+		expect(zh.slice(0, 3)).toEqual([
+			"「Schema」已合并到 main（it-0）：依赖它的这些工作项不再等待任何依赖",
+			"- 「Docs」（it-1）：未开工",
+			"- 「API」（it-2）：进行中；它基于 release，work.sync 不会带来这次合并，要等它进入 release",
+		]);
+		// The in-progress advice is only for same-base items: none here.
+		expect(zh).toHaveLength(4);
+		expect(zh[3]).toContain("从基线拿到这次合并");
 	});
 
 	test("deleting an item or its team removes its edges", async () => {

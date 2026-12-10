@@ -1345,7 +1345,11 @@ function markMerged(input: {
 			void trackTeamLifecycleWork(
 				deliverUnblockedNotes({
 					teamId,
-					mergedItem: { id: input.itemId, title: mergedTitle },
+					mergedItem: {
+						id: input.itemId,
+						title: mergedTitle,
+						base: candidates[0]?.mergedBase ?? null,
+					},
 					items: unblocked,
 				}),
 			);
