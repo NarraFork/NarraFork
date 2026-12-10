@@ -1360,11 +1360,9 @@ narratorRoutes.use("/:id/*", async (c, next) => {
 narratorRoutes.use("/:id", async (c, next) => {
 	const id = c.req.param("id");
 	if (!id || NARRATOR_ID_GATE_EXEMPT_SEGMENTS.has(id)) return next();
-	if (c.req.method === "GET") {
-		await requireNarratorAccess(c, id, "read");
-		return next();
-	}
-	await requireNarratorAccess(c, id, "write");
+	await requireNarratorAccess(c, id, c.req.method === "GET" ? "read" : "write");
+	if (c.req.method === "GET") return next();
+	// Changing a coordinator's settings steers its next rounds: project write too.
 	await assertCanDriveTeamCoordinator(id, narratorPrincipalOf(c));
 	return withNarratorWorkAdmission(id, next);
 });
