@@ -36,6 +36,7 @@
 
 import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
+import { dirname } from "node:path";
 import { teamBaseBranchSchema } from "@shared/project-team-draft";
 import type { TeamDetail, TeamSettings } from "@shared/project-teams";
 import {
@@ -43,9 +44,16 @@ import {
 	TEAM_NAME_MAX_LENGTH,
 	TEAM_UPGRADE_NOTE_SOURCE,
 } from "@shared/project-teams";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { db } from "../../db";
-import { narratorProjectLinks, narrators, projects, projectTeams, users } from "../../db/schema";
+import {
+	narratorProjectLinks,
+	narrators,
+	narratorWorktreeResources,
+	projects,
+	projectTeams,
+	users,
+} from "../../db/schema";
 import { SETUP_KIND_TRAIT } from "../../lib/agent/tools/setup-kind";
 import { TEAM_TOOL_NAME } from "../../lib/agent/tools/team";
 import { narratorTraitsLock } from "../../lib/async-mutex";
@@ -444,11 +452,40 @@ async function prepareUpgrade(
 	return { revision: workspace.revision, cwd: workspace.cwd, rootPath: workspace.git.rootPath };
 }
 
+/** The most directories {@link inManagedWorktree} looks up from a session's directory. */
+const MANAGED_WORKTREE_DEPTH = 32;
+
+/**
+ * Whether `cwd` is inside a worktree the narrator worktree service made (its canonical path or a
+ * parent of it is a `narrator_worktree_resources` path on this machine): one indexed read of the
+ * directory and its parents.
+ */
+async function inManagedWorktree(cwd: string): Promise<boolean> {
+	const canonical = await realpath(cwd).catch(() => cwd);
+	const paths: string[] = [];
+	for (let at = canonical; paths.length < MANAGED_WORKTREE_DEPTH; at = dirname(at)) {
+		paths.push(at);
+		if (dirname(at) === at) break;
+	}
+	return !!db
+		.select({ id: narratorWorktreeResources.id })
+		.from(narratorWorktreeResources)
+		.where(
+			and(
+				eq(narratorWorktreeResources.deviceId, "local"),
+				inArray(narratorWorktreeResources.worktreePath, paths),
+			),
+		)
+		.limit(1)
+		.get();
+}
+
 /**
  * The branch a session's checkout is on, when the project's repository has it: an upgraded team's
- * default base (P3a). Null when detached or unborn, when git cannot read it in time, or when the
+ * default base (P3a). Null when detached or unborn, when git cannot read it in time, when the
  * name does not resolve in the project's repository (a session working in another repository is
- * refused later, by `prepareUpgrade`, with its own code).
+ * refused later, by `prepareUpgrade`, with its own code), and when it is a branch of work rather
+ * than a base: a team work item's (`team/…`) or a worktree the narrator worktree service made.
  */
 async function checkoutBranchOf(cwd: string | null, gitPath: string): Promise<string | null> {
 	if (!cwd) return null;
@@ -464,6 +501,7 @@ async function checkoutBranchOf(cwd: string | null, gitPath: string): Promise<st
 		});
 		const branch = head.exitCode === 0 && !head.stdoutTruncated ? head.stdout.trim() : "";
 		if (!branch || !teamBaseBranchSchema.safeParse(branch).success) return null;
+		if (branch.startsWith("team/") || (await inManagedWorktree(cwd))) return null;
 		return (await teamGit(gitPath).resolveCommit(`refs/heads/${branch}`)) ? branch : null;
 	} catch {
 		return null;

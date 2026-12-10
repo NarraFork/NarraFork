@@ -140,7 +140,7 @@
 			"nameRequired": "A team needs a name",
 			"nameInvalid": "A team name is at most {{max}} characters",
 			"baseBranch": "Base branch",
-			"baseBranchDescription": "Where work merges back. Empty uses the project's default branch.",
+			"baseBranchDescription": "Where work merges back. A new team starts with the project's default branch (main when it has none); a team made from a session, with the branch that session is on.",
 			"baseBranchInvalid": "Not a valid branch name: use letters, digits, . _ - / (no spaces, no leading - or /, no ..)",
 			"baseBranchLocal": "Local branches",
 			"baseBranchRemote": "Remote branches",

@@ -1,19 +1,20 @@
 /**
  * A team's base branch field (P3a): a picker over the repository's branches that still takes any
- * typed ref (local branches first, the checked-out one marked, then `origin/*` and other remotes),
- * or a plain text field when there is nothing to list from or the listing failed. The server
- * checks the value either way (`TEAM_BASE_BRANCH_UNRESOLVED`).
+ * typed name (local branches first, the checked-out one marked, then `origin/*`). With nothing to
+ * list from, or when the listing failed or was too slow, the same field offers no options (and,
+ * after a failure, says to type the name). The server checks the value either way
+ * (`TEAM_BASE_BRANCH_UNRESOLVED`).
  *
  * Presentational: the caller reads the branches (`useNarratorBaseBranches` with a session,
  * `useProjectBaseBranches` without one) and passes their state.
  */
-import { Autocomplete, Badge, Group, Text, TextInput } from "@mantine/core";
+import { Autocomplete, Badge, Group, Text } from "@mantine/core";
 import { TEAM_BRANCH_MAX_LENGTH } from "@shared/project-teams";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { type BaseBranchesState, baseBranchChoices, filterBaseOptions } from "./team-draft";
 
-/** Most options the picker renders at once (the listing has up to 300 of each kind). */
+/** Most options the picker shows at once (the listing has up to 300 of each kind). */
 const PICKER_LIMIT = 200;
 
 const monospace = { input: { fontFamily: "var(--mantine-font-family-monospace)" } };
@@ -38,29 +39,8 @@ export function TeamBaseBranchField({
 	autoFocus?: boolean;
 }) {
 	const { t } = useTranslation("projects");
-	if (branches.status === "none" || branches.status === "unlisted")
-		return (
-			<TextInput
-				label={label}
-				description={
-					branches.status === "unlisted" ? (
-						<>
-							{description} {t("teams.create.baseBranchUnlisted")}
-						</>
-					) : (
-						description
-					)
-				}
-				value={value}
-				maxLength={TEAM_BRANCH_MAX_LENGTH}
-				onChange={(event) => onChange(event.currentTarget.value)}
-				error={error}
-				styles={monospace}
-				data-autofocus={autoFocus || undefined}
-				data-testid={testId}
-				data-branches={branches.status}
-			/>
-		);
+	// Always the same element: falling back (git failed or was slow) only empties the options and
+	// adds the note, so a field someone is typing in is never swapped out under them.
 	const choices = branches.listing ? baseBranchChoices(branches.listing) : null;
 	const data = choices
 		? [
@@ -75,13 +55,20 @@ export function TeamBaseBranchField({
 	return (
 		<Autocomplete
 			label={label}
-			description={description}
+			description={
+				branches.status === "unlisted" ? (
+					<>
+						{description} {t("teams.create.baseBranchUnlisted")}
+					</>
+				) : (
+					description
+				)
+			}
 			value={value}
 			onChange={onChange}
 			data={data}
-			limit={PICKER_LIMIT}
 			maxDropdownHeight={280}
-			filter={({ options, search }) => filterBaseOptions(options, search)}
+			filter={({ options, search }) => filterBaseOptions(options, search, PICKER_LIMIT)}
 			renderOption={({ option }) => (
 				<Group gap={6} wrap="nowrap">
 					<Text size="sm" ff="monospace">

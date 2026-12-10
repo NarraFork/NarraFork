@@ -717,11 +717,86 @@ describe("P3a: a work item's own base", () => {
 			ctx(),
 		);
 		expect(isolated.isError).toBe(true);
-		expect(isolated.output).toContain("does not resolve to a commit");
+		expect(isolated.output).toContain("is not a branch");
 		expect(db.select().from(teamWorkItems).all()).toHaveLength(0);
 		const without = await agentTool.execute({ base: "main", prompt: "p" }, ctx());
 		expect(without.isError).toBe(true);
 		expect(without.output).toContain('isolation "worktree"');
+	});
+
+	test("only branches: HEAD, *_HEAD, commit ids, tags and other refs are refused; full branch refs are read as branches", async () => {
+		const sha = await git(["rev-parse", "HEAD"]);
+		await git(["tag", "v1"]);
+		// A FETCH_HEAD git would resolve: refused all the same.
+		await writeFile(join(source, ".git", "FETCH_HEAD"), `${sha}\t\tbranch 'main' of x\n`);
+		for (const base of [
+			"HEAD",
+			"FETCH_HEAD",
+			"ORIG_HEAD",
+			sha,
+			"origin/HEAD",
+			"refs/tags/v1",
+			"refs/remotes/upstream/main",
+		]) {
+			const refused = await team({ action: "work.create", title: "Not a branch", base });
+			expect(refused.isError).toBe(true);
+			expect(refused.body.error.code).toBe("VALIDATION_ERROR");
+		}
+		// A tag is no branch: refused as unresolved, even though git would resolve "v1".
+		const tag = await team({ action: "work.create", title: "Tag", base: "v1" });
+		expect(tag.body.error.code).toBe("TEAM_BASE_BRANCH_UNRESOLVED");
+		const isolated = await agentTool.execute(
+			{ isolation: "worktree", title: "Head", base: "HEAD", prompt: "p" },
+			ctx(),
+		);
+		expect(isolated.isError).toBe(true);
+		expect(db.select().from(teamWorkItems).all()).toHaveLength(0);
+
+		// refs/heads/<item branch> is that branch: the item stacks on it.
+		const first = await team({ action: "work.create", title: "Schema" });
+		const stacked = await team({
+			action: "work.create",
+			title: "API",
+			base: `refs/heads/${first.body.item.branch}`,
+		});
+		expect(stacked.isError).toBe(false);
+		expect(stacked.body.item.baseRef).toBe(first.body.item.branch);
+		expect(stacked.body.stackedOn).toBe(first.body.item.id);
+		expect(stacked.body.item.dependsOn).toEqual([first.body.item.id]);
+		// refs/remotes/origin/<b> is origin/<b>.
+		await git(["update-ref", "refs/remotes/origin/main", sha]);
+		const tracking = await team({
+			action: "work.create",
+			title: "Tracking",
+			base: "refs/remotes/origin/main",
+		});
+		expect(tracking.body.item.baseRef).toBe("origin/main");
+	});
+
+	test("an own base starts from exactly that branch, unfetched, even when the team starts from origin", async () => {
+		await git(["branch", "local-only"]);
+		sqlite.run("UPDATE project_teams SET settings_json = ? WHERE narrator_id = ?", [
+			JSON.stringify({ workStart: "remote" }),
+			LEAD,
+		]);
+		try {
+			const created = await team({ action: "work.create", title: "Local", base: "local-only" });
+			expect(created.isError).toBe(false);
+			expect(createdDetail(created.body.item.id)).toMatchObject({
+				baseRef: "local-only",
+				ownBase: true,
+				startFrom: "local-only",
+			});
+			// Its sync brings in the local branch too, never origin's.
+			const synced = await team({ action: "work.sync", item: created.body.item.id });
+			expect(synced.isError).toBe(false);
+			expect(synced.body.outcome).toBe("up_to_date");
+			// The team's own base still follows the team's work start (origin is not reachable here).
+			const onTeamBase = await team({ action: "work.create", title: "Team base" });
+			expect(onTeamBase.body.error?.code).toBe("TEAM_WORK_START_UNAVAILABLE");
+		} finally {
+			sqlite.run("UPDATE project_teams SET settings_json = '{}' WHERE narrator_id = ?", [LEAD]);
+		}
 	});
 
 	test("stacked on another item's branch: its tip, that item in dependsOn, and the merge note says where to move", async () => {
@@ -774,6 +849,18 @@ describe("P3a: a work item's own base", () => {
 			listed.body.items.find((entry: { id: string }) => entry.id === isolatedRow?.id)?.dependsOn,
 		).toEqual([]);
 
+		// Stacked too, but also waiting for another unmerged item: not freed by this merge.
+		const other = await team({ action: "work.create", title: "Other" });
+		const waiting = await team({
+			action: "work.create",
+			title: "Waiting",
+			base: first.body.item.branch,
+			dependsOn: [other.body.item.id],
+		});
+		expect(waiting.body.item.dependsOn.sort()).toEqual(
+			[first.body.item.id, other.body.item.id].sort(),
+		);
+
 		// The schema item merges into main: the note tells the coordinator to move API's base.
 		const notes: string[] = [];
 		const { setUnblockDeliveryForTests } = await import(
@@ -807,6 +894,84 @@ describe("P3a: a work item's own base", () => {
 			`Team work.update { item: "${stacked.body.item.id}", base: "main" }`,
 		);
 		expect(notes[0]).toContain("git merge main");
+		// Every live item made from its branch is listed with the move: the isolated one (no
+		// dependency at all) and the one still waiting for another item.
+		for (const id of [isolatedRow?.id ?? "", waiting.body.item.id])
+			expect(notes[0]).toContain(`Team work.update { item: "${id}", base: "main" }`);
+		expect(notes[0]).toContain("These items were made from its branch");
+		expect(notes[0]?.match(new RegExp(stacked.body.item.id, "g"))).toHaveLength(2);
+	});
+
+	test("work.update is all or nothing: a refused base leaves dependsOn as it was", async () => {
+		const first = await team({ action: "work.create", title: "One" });
+		const second = await team({ action: "work.create", title: "Two" });
+		const refused = await team({
+			action: "work.update",
+			item: second.body.item.id,
+			dependsOn: [first.body.item.id],
+			base: "nope",
+		});
+		expect(refused.body.error.code).toBe("TEAM_BASE_BRANCH_UNRESOLVED");
+		expect(row(second.body.item.id)?.baseRef).toBe("main");
+		const listed = await team({ action: "work.list" });
+		expect(
+			listed.body.items.find((entry: { id: string }) => entry.id === second.body.item.id)
+				?.dependsOn,
+		).toEqual([]);
+		expect(events(second.body.item.id).map((event) => event.kind)).not.toContain(
+			"work.dependencies_changed",
+		);
+		// Both together when the base is fine.
+		await git(["branch", "both"]);
+		const both = await team({
+			action: "work.update",
+			item: second.body.item.id,
+			dependsOn: [first.body.item.id],
+			base: "both",
+		});
+		expect(both.isError).toBe(false);
+		expect(both.body.item).toMatchObject({ baseRef: "both", dependsOn: [first.body.item.id] });
+	});
+
+	test("moving off a stacked branch drops the dependency the stacking added, never a listed one", async () => {
+		const first = await team({ action: "work.create", title: "Schema" });
+		const stacked = await team({
+			action: "work.create",
+			title: "API",
+			base: first.body.item.branch,
+		});
+		expect(stacked.body.item.dependsOn).toEqual([first.body.item.id]);
+		const moved = await team({ action: "work.update", item: stacked.body.item.id, base: "main" });
+		expect(moved.isError).toBe(false);
+		expect(moved.body.item.dependsOn).toEqual([]);
+		expect(moved.body.nextAction).toContain("was removed from it");
+
+		// Listed by the coordinator itself: kept when the base moves off.
+		const listed = await team({
+			action: "work.create",
+			title: "Docs",
+			base: first.body.item.branch,
+			dependsOn: [first.body.item.id],
+		});
+		const kept = await team({ action: "work.update", item: listed.body.item.id, base: "main" });
+		expect(kept.body.item.dependsOn).toEqual([first.body.item.id]);
+
+		// Stacked again, then the coordinator restated the list keeping it: its own now, kept.
+		const again = await team({ action: "work.create", title: "Tests" });
+		const restack = await team({
+			action: "work.update",
+			item: again.body.item.id,
+			base: first.body.item.branch,
+		});
+		expect(restack.body.item.dependsOn).toEqual([first.body.item.id]);
+		const third = await team({ action: "work.create", title: "Third" });
+		await team({
+			action: "work.update",
+			item: again.body.item.id,
+			dependsOn: [first.body.item.id, third.body.item.id],
+		});
+		const off = await team({ action: "work.update", item: again.body.item.id, base: "main" });
+		expect(off.body.item.dependsOn.sort()).toEqual([first.body.item.id, third.body.item.id].sort());
 	});
 
 	test("work.update moves an unfinished item's base (the record only); finished items and cycles are refused", async () => {

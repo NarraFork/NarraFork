@@ -107,9 +107,12 @@ export function narratorBranchesState(query: {
 	return { status: "unlisted", listing: null };
 }
 
+const validBranch = (name: string) => teamBaseBranchSchema.safeParse(name).success;
+
 /**
- * The picker's options: local branches first (the checked-out one leading), then remote ones,
- * `origin/*` before other remotes, each in the listing's order (most recently committed first).
+ * The picker's options: local branches first (the checked-out one leading), then origin's,
+ * each in the listing's order (most recently committed first). Other remotes are left out (no
+ * team starts from them), and so is any name the team route would refuse.
  */
 export function baseBranchChoices(listing: BaseBranchListing): {
 	local: string[];
@@ -117,18 +120,13 @@ export function baseBranchChoices(listing: BaseBranchListing): {
 	current: string | null;
 } {
 	const current = listing.branch;
-	const local = [...new Set(listing.local.map((entry) => entry.name))];
+	const local = [...new Set(listing.local.map((entry) => entry.name))].filter(validBranch);
 	if (current && local.includes(current))
 		local.splice(0, local.length, current, ...local.filter((name) => name !== current));
 	const remote = [...new Set(listing.remote.map((entry) => entry.name))].filter(
-		(name) => !local.includes(name),
+		(name) => name.startsWith("origin/") && name !== "origin/HEAD" && validBranch(name),
 	);
-	const origin = remote.filter((name) => name.startsWith("origin/"));
-	return {
-		local,
-		remote: [...origin, ...remote.filter((name) => !name.startsWith("origin/"))],
-		current: current && local.includes(current) ? current : null,
-	};
+	return { local, remote, current: current && local.includes(current) ? current : null };
 }
 
 interface FilterableOption {
@@ -144,38 +142,69 @@ const isGroup = (entry: object): entry is FilterableGroup =>
 /**
  * The picker's filter: by name, case-insensitive; a value that is exactly one of the branches
  * (the prefilled default, or one just picked) shows them all, so opening the picker on a
- * prefilled base still offers the others.
+ * prefilled base still offers the others. At most `limit` options in all (groups in order).
  */
 export function filterBaseOptions<E extends FilterableOption | FilterableGroup>(
 	options: E[],
 	search: string,
+	limit = Number.POSITIVE_INFINITY,
 ): E[] {
 	const query = search.trim().toLowerCase();
 	const flat = options.flatMap((entry): FilterableOption[] =>
 		isGroup(entry) ? entry.items : [entry as FilterableOption],
 	);
-	if (!query || flat.some((option) => option.value.toLowerCase() === query)) return options;
-	const matches = (option: FilterableOption) => option.label.toLowerCase().includes(query);
-	return options
-		.map((entry) =>
-			isGroup(entry) ? ({ ...entry, items: entry.items.filter(matches) } as E) : entry,
-		)
-		.filter((entry) =>
-			isGroup(entry) ? entry.items.length > 0 : matches(entry as FilterableOption),
-		);
+	const showAll = !query || flat.some((option) => option.value.toLowerCase() === query);
+	const matches = (option: FilterableOption) =>
+		showAll || option.label.toLowerCase().includes(query);
+	let left = limit;
+	const kept: E[] = [];
+	for (const entry of options) {
+		if (left <= 0) break;
+		if (isGroup(entry)) {
+			const items = entry.items.filter(matches).slice(0, left);
+			if (items.length === 0) continue;
+			left -= items.length;
+			kept.push(items.length === entry.items.length ? entry : ({ ...entry, items } as E));
+		} else if (matches(entry as FilterableOption)) {
+			left--;
+			kept.push(entry);
+		}
+	}
+	return kept;
 }
 
 /** A new team's base before anyone types: the project's default branch, else `main`. */
 export function newTeamDefaultBase(defaultBranch: string | null | undefined): string {
-	return defaultBranch?.trim() || "main";
+	const branch = defaultBranch?.trim();
+	return branch && validBranch(branch) ? branch : "main";
 }
 
 /**
- * An upgraded session's base before anyone types: the branch its checkout is on; empty when it is
- * detached or unknown (the server then uses the same checkout branch or the project's default).
+ * Whether a checkout's branch is a base a team would merge into: a valid name, and no branch of
+ * work (a team work item's `team/…`, a session worktree's `nf/…`). The server also refuses a
+ * worktree the narrator worktree service made under any name when the base is left empty.
  */
-export function upgradeDefaultBase(listing: BaseBranchListing | null | undefined): string {
-	return listing?.branch ?? "";
+export function isBaseCandidate(branch: string | null | undefined): branch is string {
+	return (
+		!!branch && validBranch(branch) && !branch.startsWith("team/") && !branch.startsWith("nf/")
+	);
+}
+
+/**
+ * An upgraded session's base before anyone types: the branch its checkout is on; when that is no
+ * base (detached, a branch of work, an invalid name), the project's default, else `main`
+ * (undefined until the project is known). Empty when the branches could not be listed: the
+ * server then picks the same way.
+ */
+export function upgradeDefaultBase(
+	branches: BaseBranchesState,
+	projectDefault: string | null | undefined,
+): string | undefined {
+	if (branches.status === "unlisted") return "";
+	if (branches.status !== "listed") return undefined;
+	const branch = branches.listing.branch;
+	if (isBaseCandidate(branch)) return branch;
+	return projectDefault === undefined ? undefined : newTeamDefaultBase(projectDefault);
 }
 
 /** The base field's value: what was typed, else the suggestion once it is known, else empty. */

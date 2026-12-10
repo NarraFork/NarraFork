@@ -83,7 +83,7 @@ verified_at: db39c51fd4170e3d89f6115c36ec0ef6d6f45b49
 - `Team` 的 `work.create` 与 `work.update` 带 `dependsOn`（本团队工作项 id，最多 20）：只是提醒，不挡开始：某次合并后它不再等任何依赖时，协调者收到一条列出这些项的说明，见[工作项](../../collaboration/teams/work-items.md)。
 - 合并由代理用 git/gh 完成（P1a）：协调者（或工人）合并后调 `Team` 的 `work.merged { item, commit?, pr? }`，服务端只读核对提交在本地基线或 `origin/<基线>` 里（否则 409 `TEAM_WORK_ITEM_NOT_IN_BASE`，让它先 `git fetch`）再记下（见[工作项](../../collaboration/teams/work-items.md)、[合并工作项与基线配置](../../collaboration/teams/merge.md)）；工具描述不再说合并是成员在面板上的操作。`work.list` 的项带服务端以前开过的 PR（`pullRequest`）。退役中的服务端合并任务持有一项时 review / ready / sync / cancel / merged 被拒（`TEAM_WORK_ITEM_MERGING`）。`work.sync` 按团队起点设置合进 `origin/<基线>` 或本地基线。
 - `Team` 的 `work.review` 只是建议性记录（P2：不改状态、不影响 ready/merged），可带 `summary`（几行评审意见，最多 1000 字，给团队面板上的人看，见[工作项](../../collaboration/teams/work-items.md)）；`work.ready` 不要求评审。
-- `Team` 的 `work.create` 与 `Agent({ isolation: "worktree" })` 可带 `base`（P3a：这一项从哪条分支开出，本地分支、`origin/<分支>` 或别的项的分支；解析不出 409 `TEAM_BASE_BRANCH_UNRESOLVED`；叠在别的项分支上会自动加依赖）；`work.update { item, base }` 改没结束的项的基线，只改记录，由工人 `git merge` 新基线；团队默认基线只由人改，见[工作项](../../collaboration/teams/work-items.md)。
+- `Team` 的 `work.create` 与 `Agent({ isolation: "worktree" })` 可带 `base`（P3a：这一项从哪条分支开出，只收分支：本地分支、`origin/<分支>` 或别的项的分支，按那条分支此刻的样子开出、不替它 fetch；解析不出 409 `TEAM_BASE_BRANCH_UNRESOLVED`；叠在别的项分支上会自动加依赖，被叠的项合并时说明会列出所有以它分支为基线、还没结束的项并给出改基线的指令，不管它们还等不等别的依赖）；`work.update { item, base }` 改没结束的项的基线（可与 `dependsOn` 一起，全有或全无；离开叠放的分支时去掉叠放自动加的依赖），只改记录，由工人 `git merge` 新基线；团队默认基线只由人改，见[工作项](../../collaboration/teams/work-items.md)。
 - `Team` 的 `work.create` 可带 `branchHint`（几个英文单词，最多 80 字符，`TEAM_WORK_BRANCH_HINT_MAX_LENGTH`），优先于标题给工作项分支命名；分支名只取 ASCII 单词，见[工作项](../../collaboration/teams/work-items.md)。
 
 ## 从哪读起

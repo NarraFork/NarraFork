@@ -8,6 +8,7 @@
  * sentence in the reader's language, anything else the usual API error text.
  */
 import { useNarratorBaseBranches } from "@frontend/hooks/useNarratorBaseBranches";
+import { useProject } from "@frontend/hooks/useProjects";
 import { useUpgradeToTeam } from "@frontend/hooks/useTeams";
 import type { UpgradeToTeamPayload } from "@frontend/lib/api/teams";
 import { describeApiError } from "@frontend/lib/api-error";
@@ -71,13 +72,23 @@ export function UpgradeToTeamModal({
 	const { t } = useTranslation("projects");
 	const upgrade = useUpgradeToTeam(projectId);
 	// P3a: the session's own checkout lists the branches, and the base starts as the branch it is
-	// on (the server's default too).
+	// on (the server's default too) unless that is no base: then the project's default, else main.
 	const branches = useNarratorBaseBranches(opened ? narratorId : null);
+	const project = useProject(opened ? projectId : "");
 	// The same fields and client checks as creating a team (`checkTeamDraft`); the name starts as
 	// the session's title, a real value rather than a placeholder.
 	const draft = useTeamDraft({
 		initialName: title ?? "",
-		suggestedBaseBranch: upgradeDefaultBase(branches.listing) || undefined,
+		suggestedBaseBranch: upgradeDefaultBase(
+			branches,
+			project.data
+				? typeof project.data.defaultBranch === "string"
+					? project.data.defaultBranch
+					: null
+				: project.isError
+					? null
+					: undefined,
+		),
 	});
 	const submit = () => {
 		if (!draft.submit()) return;

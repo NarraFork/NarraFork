@@ -12,7 +12,7 @@
  *    session once; upgrade → disband → upgrade works.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
@@ -29,6 +29,7 @@ const { and, eq } = await import("drizzle-orm");
 const {
 	aclGrants,
 	narratorMessageRefs,
+	narratorWorktreeResources,
 	narrators,
 	projects,
 	projectTeams,
@@ -497,6 +498,32 @@ describe("P3a: the default base of an upgraded team", () => {
 		const fallback = await upgrade(OWNER, { fromNarratorId: detached });
 		expect(fallback.status).toBe(201);
 		expect(fallback.body.baseBranch).toBe("trunk");
+	});
+
+	test("a work item's branch or a managed worktree's is no base: the project's default", async () => {
+		const onItem = join(testHome, "default-base-item");
+		await git("worktree", "add", "-q", "-b", "team/some-work-1234abcd", onItem);
+		const fromItem = await session("On a work branch", { cwd: onItem });
+		const item = await upgrade(OWNER, { fromNarratorId: fromItem });
+		expect(item.status).toBe(201);
+		expect(item.body.baseBranch).toBe("trunk");
+
+		const managed = join(testHome, "default-base-managed");
+		await git("worktree", "add", "-q", "-b", "nf/session-work-ab12", managed);
+		mkdirSync(join(managed, "sub"), { recursive: true });
+		await db.insert(narratorWorktreeResources).values({
+			id: generateId(),
+			deviceId: "local",
+			repositoryKey: "test-repository",
+			worktreePath: realpathSync(managed),
+			state: "ready",
+			createRequestId: generateId(),
+		});
+		// From a directory inside it, too.
+		const fromManaged = await session("In a managed worktree", { cwd: join(managed, "sub") });
+		const upgraded = await upgrade(OWNER, { fromNarratorId: fromManaged });
+		expect(upgraded.status).toBe(201);
+		expect(upgraded.body.baseBranch).toBe("trunk");
 	});
 });
 

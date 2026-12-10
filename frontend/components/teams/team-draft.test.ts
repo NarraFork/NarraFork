@@ -94,17 +94,35 @@ describe("P3a: the base picker", () => {
 	const listing = {
 		branch: "feature/x",
 		local: [{ name: "main" }, { name: "feature/x" }, { name: "release" }],
-		remote: [{ name: "upstream/main" }, { name: "origin/main" }, { name: "origin/release" }],
+		remote: [
+			{ name: "upstream/main" },
+			{ name: "origin/HEAD" },
+			{ name: "origin/main" },
+			{ name: "origin/release" },
+		],
 	};
+	const listed = (branch: string | null) => ({
+		status: "listed" as const,
+		listing: { ...listing, branch },
+	});
 
 	test("defaults: a new team takes the project's default branch, else main; an upgrade its checkout's", () => {
 		expect(newTeamDefaultBase("trunk")).toBe("trunk");
 		expect(newTeamDefaultBase(null)).toBe("main");
 		expect(newTeamDefaultBase(" ")).toBe("main");
-		expect(upgradeDefaultBase(listing)).toBe("feature/x");
-		// Detached or unknown: empty, the server's default (the same checkout, else the project's).
-		expect(upgradeDefaultBase({ ...listing, branch: null })).toBe("");
-		expect(upgradeDefaultBase(null)).toBe("");
+		// A default the team route would refuse is no suggestion.
+		expect(newTeamDefaultBase("bad name")).toBe("main");
+		expect(upgradeDefaultBase(listed("feature/x"), undefined)).toBe("feature/x");
+		// Detached, a branch of work or an invalid name: the project's default, else main, once
+		// the project is known.
+		for (const branch of [null, "team/api-1234abcd", "nf/session-ab12", "-x", "a..b"]) {
+			expect(upgradeDefaultBase(listed(branch), undefined)).toBeUndefined();
+			expect(upgradeDefaultBase(listed(branch), "trunk")).toBe("trunk");
+			expect(upgradeDefaultBase(listed(branch), null)).toBe("main");
+		}
+		// Still listing: nothing yet; could not list: empty, the server picks the same way.
+		expect(upgradeDefaultBase({ status: "loading", listing: null }, "trunk")).toBeUndefined();
+		expect(upgradeDefaultBase({ status: "unlisted", listing: null }, "trunk")).toBe("");
 		// What was typed wins; until then the suggestion, once it is known.
 		expect(draftBaseBranch(null, undefined)).toBe("");
 		expect(draftBaseBranch(null, "trunk")).toBe("trunk");
@@ -112,13 +130,18 @@ describe("P3a: the base picker", () => {
 		expect(draftBaseBranch("dev", "trunk")).toBe("dev");
 	});
 
-	test("local branches first with the checked-out one leading, then origin/* before other remotes", () => {
+	test("local branches first with the checked-out one leading, then origin's only", () => {
 		expect(baseBranchChoices(listing)).toEqual({
 			local: ["feature/x", "main", "release"],
-			remote: ["origin/main", "origin/release", "upstream/main"],
+			remote: ["origin/main", "origin/release"],
 			current: "feature/x",
 		});
 		expect(baseBranchChoices({ ...listing, branch: null }).current).toBeNull();
+		// Names the team route would refuse are not offered.
+		expect(
+			baseBranchChoices({ ...listing, local: [{ name: "ok" }, { name: "-bad" }, { name: "x..y" }] })
+				.local,
+		).toEqual(["ok"]);
 	});
 
 	test("filtered by name; a value that is exactly a branch shows them all", () => {
@@ -132,14 +155,28 @@ describe("P3a: the base picker", () => {
 			},
 			{ group: "Remote", items: [{ value: "origin/main", label: "origin/main" }] },
 		];
-		expect(filterBaseOptions(options, "")).toBe(options);
-		expect(filterBaseOptions(options, "dev")).toBe(options);
+		expect(filterBaseOptions(options, "")).toEqual(options);
+		expect(filterBaseOptions(options, "dev")).toEqual(options);
 		expect(filterBaseOptions(options, "MAI")).toEqual([
 			{ group: "Local", items: [{ value: "main", label: "main" }] },
 			{ group: "Remote", items: [{ value: "origin/main", label: "origin/main" }] },
 		]);
 		expect(filterBaseOptions(options, "origin/")).toEqual([options[1]]);
 		expect(filterBaseOptions(options, "nothing")).toEqual([]);
+		// The limit counts options across groups, in order.
+		expect(filterBaseOptions(options, "", 2)).toEqual([options[0]]);
+		expect(filterBaseOptions(options, "", 1)).toEqual([
+			{ group: "Local", items: [{ value: "main", label: "main" }] },
+		]);
+		const many = [
+			{
+				group: "Local",
+				items: Array.from({ length: 250 }, (_, i) => ({ value: `b${i}`, label: `b${i}` })),
+			},
+			{ group: "Remote", items: [{ value: "origin/b1", label: "origin/b1" }] },
+		];
+		const capped = filterBaseOptions(many, "b", 200);
+		expect(capped.flatMap((group) => group.items)).toHaveLength(200);
 	});
 
 	test("the project listing: loading, listed, and a text field when git failed, was slow or errored", () => {

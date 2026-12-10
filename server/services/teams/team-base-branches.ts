@@ -1,21 +1,25 @@
 /**
  * The branches a new team's base can be picked from (P3a), for the dialogs that have no session
  * to read them through yet (the project page's "new team", "start as a team"): the project
- * repository's local and remote branches, read by `gitService.getBranches` (its own 60 s timeout,
- * 256 KB output cap and 300 refs per kind), names and commit times only.
+ * repository's local branches and origin's remote-tracking branches, read by
+ * `team-git.ts:listBaseBranchRefs` (the team git gate and hardened environment: no lazy fetch, no
+ * transport; 60 s git timeout, 256 KB and 300 refs per kind), names and commit times only.
+ *
+ * One listing per project at a time: a request while one is running waits for that one, so
+ * reopening the dialog does not pile up git processes.
  *
  * A picker is a convenience, never a gate: git failing, or not answering within
  * {@link TEAM_BASE_BRANCHES_TIMEOUT_MS}, is answered `available: false` (logged), and the dialog
  * falls back to a text field; the team route checks whatever base is typed itself.
  */
-import type { GitBranches } from "@shared/git-branches";
 import type { TeamBaseBranchesResponse } from "@shared/project-teams";
 import { logger } from "../../lib/logger";
+import { type BaseBranchRefs, listBaseBranchRefs } from "./team-git";
 
 /** How long the dialog's listing waits before it answers `timeout` (git itself stops at 60 s). */
 export const TEAM_BASE_BRANCHES_TIMEOUT_MS = 15_000;
 
-type BranchLister = (gitPath: string) => Promise<GitBranches>;
+type BranchLister = (gitPath: string) => Promise<BaseBranchRefs>;
 
 const seams: { list: BranchLister | null; timeoutMs: number | null } = {
 	list: null,
@@ -31,13 +35,19 @@ export function setTeamBaseBranchesSeamsForTests(next: {
 	if (next.timeoutMs !== undefined) seams.timeoutMs = next.timeoutMs;
 }
 
-async function productionList(gitPath: string): Promise<GitBranches> {
-	const { gitService } = await import("../git-service");
-	return gitService.getBranches(gitPath);
-}
+/** The listing running for a project (keyed by project and repository directory). */
+const inFlight = new Map<string, Promise<BaseBranchRefs>>();
 
-const entries = (list: GitBranches["local"]) =>
-	list.map((entry) => ({ name: entry.name, committedAt: entry.committedAt }));
+function listOnce(projectId: string, gitPath: string): Promise<BaseBranchRefs> {
+	const key = `${projectId}\u0000${gitPath}`;
+	const running = inFlight.get(key);
+	if (running) return running;
+	const listing = Promise.resolve()
+		.then(() => (seams.list ?? listBaseBranchRefs)(gitPath))
+		.finally(() => inFlight.delete(key));
+	inFlight.set(key, listing);
+	return listing;
+}
 
 export async function readTeamBaseBranches(project: {
 	id: string;
@@ -46,7 +56,7 @@ export async function readTeamBaseBranches(project: {
 }): Promise<TeamBaseBranchesResponse> {
 	const defaultBranch = project.defaultBranch ?? null;
 	if (!project.gitPath) return { defaultBranch, available: false, reason: "not_git" };
-	const listing = (seams.list ?? productionList)(project.gitPath);
+	const listing = listOnce(project.id, project.gitPath);
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const deadline = new Promise<"timeout">((resolve) => {
 		timer = setTimeout(() => resolve("timeout"), seams.timeoutMs ?? TEAM_BASE_BRANCHES_TIMEOUT_MS);
@@ -54,7 +64,7 @@ export async function readTeamBaseBranches(project: {
 	try {
 		const read = await Promise.race([listing, deadline]);
 		if (read === "timeout") {
-			// The git processes still end at their own timeout; nobody waits for them.
+			// The git processes still end at their own timeout; a later request joins them.
 			listing.catch(() => {});
 			logger.warn("Team base branches were not listed in time", { projectId: project.id });
 			return { defaultBranch, available: false, reason: "timeout" };
@@ -63,8 +73,8 @@ export async function readTeamBaseBranches(project: {
 			defaultBranch,
 			available: true,
 			branch: read.branch,
-			local: entries(read.local),
-			remote: entries(read.remote),
+			local: read.local.map(({ name, committedAt }) => ({ name, committedAt })),
+			remote: read.remote.map(({ name, committedAt }) => ({ name, committedAt })),
 			truncated: read.truncated,
 		};
 	} catch (error) {

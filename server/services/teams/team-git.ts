@@ -771,3 +771,82 @@ export async function configuredHooksDir(worktree: string): Promise<string | nul
 		throw new GitError("git config could not read core.hooksPath");
 	return isAbsolute(value) ? resolve(value) : resolve(worktree, value);
 }
+
+/** One branch a base picker offers: `main`, or `origin/main`. */
+export interface BaseBranchRef {
+	name: string;
+	/** `%(committerdate:iso-strict)`, or null when unreadable. */
+	committedAt: string | null;
+}
+
+/** The project repository's branches a team or item base can be picked from (P3a). */
+export interface BaseBranchRefs {
+	/** The branch the repository's checkout is on, null when detached or unborn. */
+	branch: string | null;
+	local: BaseBranchRef[];
+	/** `origin/*` only (not `origin/HEAD`): the other remotes are no base a team starts from. */
+	remote: BaseBranchRef[];
+	truncated: boolean;
+}
+
+/** Refs listed per kind, most recently committed first; one more is read to see a cut. */
+const BASE_BRANCH_REFS_MAX = 300;
+const BASE_BRANCH_LISTING_MAX_BYTES = 256 * 1024;
+
+/**
+ * The local branches and origin's remote-tracking branches of the repository at `cwd`, through the
+ * same gate and hardened environment as every team read (no lazy fetch, no transport, no
+ * configured programs): `for-each-ref` sorted by commit date and capped, plus the checkout's
+ * branch (`symbolic-ref`, exit 1 when detached).
+ */
+export async function listBaseBranchRefs(cwd: string): Promise<BaseBranchRefs> {
+	const config = [
+		...GIT_NO_EXEC_CONFIG,
+		...untrustedProgramOverrides(await configuredPrograms(cwd)),
+	];
+	const listing = (prefix: string) =>
+		spawnGit(
+			cwd,
+			[
+				"for-each-ref",
+				"--sort=-committerdate",
+				`--count=${BASE_BRANCH_REFS_MAX + 1}`,
+				"--format=%(refname)%09%(committerdate:iso-strict)",
+				prefix,
+			],
+			config,
+			BASE_BRANCH_LISTING_MAX_BYTES,
+		);
+	const [heads, remotes, head] = await Promise.all([
+		listing("refs/heads/"),
+		listing("refs/remotes/origin/"),
+		spawnGit(cwd, ["symbolic-ref", "--quiet", "HEAD"], config, 4096),
+	]);
+	for (const result of [heads, remotes])
+		if (result.exitCode !== 0) throw new GitError("git for-each-ref could not list the branches");
+	const parse = (stdout: string, prefix: string, label: string) => {
+		const refs: BaseBranchRef[] = [];
+		for (const line of stdout.split("\n")) {
+			const [ref, date] = line.split("\t");
+			if (!ref?.startsWith(prefix)) continue;
+			const name = ref.slice(prefix.length);
+			if (!name || (label && name === "HEAD")) continue;
+			refs.push({ name: `${label}${name}`, committedAt: date?.trim() || null });
+		}
+		return refs;
+	};
+	const local = parse(heads.stdout, "refs/heads/", "");
+	const remote = parse(remotes.stdout, "refs/remotes/origin/", "origin/");
+	const truncated =
+		heads.truncated ||
+		remotes.truncated ||
+		local.length > BASE_BRANCH_REFS_MAX ||
+		remote.length > BASE_BRANCH_REFS_MAX;
+	const current = head.exitCode === 0 ? head.stdout.trim() : "";
+	return {
+		branch: current.startsWith("refs/heads/") ? current.slice("refs/heads/".length) : null,
+		local: local.slice(0, BASE_BRANCH_REFS_MAX),
+		remote: remote.slice(0, BASE_BRANCH_REFS_MAX),
+		truncated,
+	};
+}

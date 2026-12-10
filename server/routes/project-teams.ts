@@ -156,14 +156,15 @@ projectTeamRoutes.post("/:projectId/teams", async (c) => {
 });
 
 /**
- * P3a: the project repository's branches for a new team's base picker (project read; a static
- * segment, so it is registered before `/:teamId`). Git failing or slow is answered 200 with
+ * P3a: the project repository's branches for a team's base picker. Project write, as creating or
+ * upgrading a team and changing its base need (a static segment, so it is registered before
+ * `/:teamId`). Git failing or slow is answered 200 with
  * `available: false`: the dialog falls back to a text field and the team route checks the base.
  */
 projectTeamRoutes.get("/:projectId/teams/branches", async (c) => {
 	const parsed = teamBaseBranchesParamsSchema.safeParse({ projectId: c.req.param("projectId") });
 	if (!parsed.success) throw new ValidationError(parsed.error.message);
-	const project = await requireProjectAccess(c, parsed.data.projectId, "read");
+	const project = await requireProjectAccess(c, parsed.data.projectId, "write");
 	c.header("Cache-Control", "no-store");
 	const result: TeamBaseBranchesResponse = await readTeamBaseBranches(project);
 	return c.json(result);

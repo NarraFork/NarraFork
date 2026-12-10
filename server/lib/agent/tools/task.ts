@@ -25,7 +25,7 @@ const ISOLATION_DESCRIPTION =
 	"When that run ends with no commit and no uncommitted change, the worktree is removed and the item cancelled; otherwise the item stays in progress. Not combinable with workdir.";
 
 const BASE_DESCRIPTION =
-	"With isolation \"worktree\": the ref the work item starts from and merges back into, instead of the team's base: a local branch, origin/<branch> (as last fetched: git fetch first), or another work item's branch to stack on it. Defaults to the team's base.";
+	"With isolation \"worktree\": the branch the work item starts from (exactly as it is now, never fetched) and merges back into, instead of the team's base: a local branch, origin/<branch> (as last fetched: git fetch origin first), or another work item's branch to stack on it. Not a tag, commit id or HEAD. Defaults to the team's base, which follows the team's work start.";
 
 const TITLE_DESCRIPTION =
 	"With isolation \"worktree\": the work item's title (also names its branch; a title without English words leaves the branch to description's English words). Defaults to description.";

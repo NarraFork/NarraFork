@@ -140,7 +140,7 @@
 			"nameRequired": "团队需要一个名称",
 			"nameInvalid": "团队名称最多 {{max}} 个字符",
 			"baseBranch": "基线分支",
-			"baseBranchDescription": "工作最终合回的分支。留空使用项目的默认分支。",
+			"baseBranchDescription": "工作最终合回的分支。新团队默认用项目的默认分支（没有就用 main）；由会话升级的团队默认用该会话所在的分支。",
 			"baseBranchInvalid": "不是有效的分支名：只能用字母、数字和 . _ - /（不能有空格，不能以 - 或 / 开头，不能含 ..）",
 			"baseBranchLocal": "本地分支",
 			"baseBranchRemote": "远程分支",
