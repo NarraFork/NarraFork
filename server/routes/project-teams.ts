@@ -155,6 +155,11 @@ projectTeamRoutes.get("/:projectId/teams/:teamId", async (c) => {
 	return c.json(team);
 });
 
+/**
+ * A member changes the team's base, brief or settings. A new base also needs project write (403
+ * `TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED`, `team-service.ts:updateTeam`); the rest keep the
+ * coordinator grant alone, as archiving and unarchiving do.
+ */
 projectTeamRoutes.patch("/:projectId/teams/:teamId", async (c) => {
 	const parsed = updateProjectTeamSchema.safeParse(await jsonBody(c));
 	if (!parsed.success) throw new ValidationError(parsed.error.message);

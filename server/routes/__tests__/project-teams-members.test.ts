@@ -12,6 +12,7 @@
  *  - a call waiting in the tree notifies the team's members, not its onlookers.
  */
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1631,6 +1632,71 @@ describe("project visibility changes reach team tab holders (M1)", () => {
 		} finally {
 			sent.mockRestore();
 			await setProjectVisibility(projectId, "private", { userId: OWNER, isAdmin: false });
+		}
+	});
+});
+
+describe("changing the team's base (project write)", () => {
+	const teamRoute = () => `/projects/${projectId}/teams/${teamId}`;
+	const stored = async () => (await call(OWNER, teamRoute())).body;
+
+	test("a new base needs project write; the brief, a restated base and archiving do not", async () => {
+		const branched = spawnSync("git", ["branch", "-f", "dev", "main"], {
+			cwd: repo,
+			encoding: "utf8",
+		});
+		expect(branched.status).toBe(0);
+		const before = await stored();
+		expect(before.baseBranch).toBe("main");
+		try {
+			// A member who only reads the project keeps editing the brief and restating the base.
+			const brief = await call(GRANTED, teamRoute(), {
+				method: "PATCH",
+				body: { brief: "Granted rules" },
+			});
+			expect(brief.status).toBe(200);
+			expect(brief.body.brief).toBe("Granted rules");
+			expect(
+				(
+					await call(GRANTED, teamRoute(), {
+						method: "PATCH",
+						body: { baseBranch: "main", brief: "Restated" },
+					})
+				).status,
+			).toBe(200);
+			// …but not moving the base: refused before anything is written (the brief included).
+			for (const body of [{ baseBranch: "dev" }, { baseBranch: "dev", brief: "Not written" }]) {
+				const refused = await call(GRANTED, teamRoute(), { method: "PATCH", body });
+				expect([refused.status, refused.body.code]).toEqual([
+					403,
+					"TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED",
+				]);
+			}
+			expect(await stored()).toMatchObject({ baseBranch: "main", brief: "Restated" });
+			// An onlooker and a stranger keep the team's own answers.
+			expect(
+				(await call(READER, teamRoute(), { method: "PATCH", body: { baseBranch: "dev" } })).status,
+			).toBe(403);
+			expect(
+				(await call(OUTSIDER, teamRoute(), { method: "PATCH", body: { baseBranch: "dev" } }))
+					.status,
+			).toBe(404);
+			// A project writer moves it, and back.
+			for (const baseBranch of ["dev", "main"]) {
+				const moved = await call(MEMBER, teamRoute(), { method: "PATCH", body: { baseBranch } });
+				expect(moved.status).toBe(200);
+				expect(moved.body.baseBranch).toBe(baseBranch);
+			}
+			// Archiving and unarchiving keep the coordinator grant alone.
+			const archived = await call(GRANTED, `${teamRoute()}/archive`, { method: "POST" });
+			expect([archived.status, archived.body.status]).toEqual([200, "archived"]);
+			const back = await call(GRANTED, `${teamRoute()}/unarchive`, { method: "POST" });
+			expect([back.status, back.body.status]).toEqual([200, "active"]);
+		} finally {
+			await call(OWNER, teamRoute(), {
+				method: "PATCH",
+				body: { baseBranch: "main", brief: before.brief ?? "" },
+			});
 		}
 	});
 });
