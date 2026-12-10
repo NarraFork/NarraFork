@@ -1361,3 +1361,71 @@ describe("review round 2: merge detection without false positives", () => {
 		}
 	});
 });
+
+const { teamGit } = await import("../team-git");
+
+describe("P3a: an item's base moved while the background pass reads it", () => {
+	const watch = (hooks: { onHead?: () => void; onChanged?: () => void }) =>
+		overlap.setChangedPathsSourceForTests((worktree) => {
+			const git = teamGit(worktree);
+			return {
+				head: async () => {
+					hooks.onHead?.();
+					return git.resolveCommit("HEAD");
+				},
+				resolve: (ref) => git.resolveCommit(ref),
+				isAncestor: (ancestor, descendant) => git.isAncestor(ancestor, descendant),
+				changed: async (baseRef, at) => {
+					const changed = await git.changedPaths(baseRef, at);
+					hooks.onChanged?.();
+					return changed;
+				},
+			};
+		});
+	const actor = { kind: "agent", id: LEAD_A } as const;
+
+	test("a base change drops the stored paths; paths read against a base since left are not kept", async () => {
+		const item = await create(LEAD_A, "Moves", USER_A);
+		await commitFiles(items.worktreePathOf(item) ?? "", { "a.txt": "a\n" }, "a");
+		await overlap.runChangedPathsPass();
+		expect(itemRow(item.id)?.changedPathsJson).toEqual(["a.txt"]);
+		await git(["branch", "release"]);
+		await items.updateWorkItem({ coordinatorId: LEAD_A, itemId: item.id, base: "release", actor });
+		expect(itemRow(item.id)).toMatchObject({ changedPathsJson: null, changedPathsAtSha: null });
+
+		// The pass reads against release; the base moves back to main before it stores.
+		watch({
+			onChanged: () =>
+				sqlite.run("UPDATE team_work_items SET base_ref = 'main' WHERE id = ?", [item.id]),
+		});
+		await overlap.runChangedPathsPass();
+		expect(itemRow(item.id)?.changedPathsJson).toBeNull();
+		// The next pass reads against the base the item has.
+		overlap.setChangedPathsSourceForTests(null);
+		await overlap.runChangedPathsPass();
+		expect(itemRow(item.id)?.changedPathsJson).toEqual(["a.txt"]);
+	});
+
+	test("moved to another base after the pass listed it: never merged against the old one", async () => {
+		const item = await create(LEAD_A, "Landed on main only", USER_A);
+		await git(["branch", "release"]);
+		await commitFiles(items.worktreePathOf(item) ?? "", { "l.txt": "l\n" }, "l");
+		await clearReview(LEAD_A, item.id);
+		await items.markReady({ coordinatorId: LEAD_A, itemId: item.id, actor });
+		await git(["merge", "-q", "--no-ff", "-m", "land", item.branchName ?? ""]);
+		// Listed with base main; moved to release (a new version) before its ancestry check.
+		watch({
+			onHead: () =>
+				sqlite.run("UPDATE team_work_items SET base_ref = 'release', updated_at = ? WHERE id = ?", [
+					new Date().toISOString(),
+					item.id,
+				]),
+		});
+		expect((await overlap.runChangedPathsPass()).merged).toBe(0);
+		expect(itemRow(item.id)?.state).toBe("ready");
+		// Against release it has not landed either.
+		overlap.setChangedPathsSourceForTests(null);
+		expect((await overlap.runChangedPathsPass()).merged).toBe(0);
+		expect(itemRow(item.id)?.state).toBe("ready");
+	});
+});

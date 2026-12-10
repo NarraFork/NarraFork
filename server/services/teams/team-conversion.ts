@@ -36,15 +36,24 @@
 
 import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
+import { dirname } from "node:path";
+import { teamBaseBranchSchema } from "@shared/project-team-draft";
 import type { TeamDetail, TeamSettings } from "@shared/project-teams";
 import {
 	TEAM_DISBAND_NOTE_SOURCE,
 	TEAM_NAME_MAX_LENGTH,
 	TEAM_UPGRADE_NOTE_SOURCE,
 } from "@shared/project-teams";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { db } from "../../db";
-import { narratorProjectLinks, narrators, projects, projectTeams, users } from "../../db/schema";
+import {
+	narratorProjectLinks,
+	narrators,
+	narratorWorktreeResources,
+	projects,
+	projectTeams,
+	users,
+} from "../../db/schema";
 import { SETUP_KIND_TRAIT } from "../../lib/agent/tools/setup-kind";
 import { TEAM_TOOL_NAME } from "../../lib/agent/tools/team";
 import { narratorTraitsLock } from "../../lib/async-mutex";
@@ -75,6 +84,7 @@ import { announceTeamChange } from "../narrator-sharing";
 import { removeTabFromAllUsers } from "../user-preferences-service";
 import { forgetCoordinatorRun } from "./coordinator-limits";
 import { removeCoordinatorOutputs } from "./coordinator-outputs";
+import { teamGit } from "./team-git";
 import { assertTeamRemovable, deleteTeamOfNarratorInTransaction } from "./team-records";
 import {
 	assertTeamProjectUsable,
@@ -84,6 +94,7 @@ import {
 } from "./team-service";
 import { forgetTeamSessions } from "./team-session-memo";
 import { forgetTeamStatus } from "./team-status";
+import { resolveWorkStart } from "./team-work-start";
 import { cancelCheckin } from "./work-items";
 
 /**
@@ -114,6 +125,7 @@ const SESSION_COLUMNS = {
 	oauthPolicySnapshotJson: true,
 	workspaceRevision: true,
 	ownerUserId: true,
+	cwd: true,
 } as const;
 
 type SessionRow = {
@@ -441,6 +453,69 @@ async function prepareUpgrade(
 	return { revision: workspace.revision, cwd: workspace.cwd, rootPath: workspace.git.rootPath };
 }
 
+/** Whether the project's repository has origin's `branch` (`refs/remotes/origin/<branch>`). */
+async function onOrigin(gitPath: string, branch: string): Promise<boolean> {
+	return !!(await teamGit(gitPath)
+		.resolveCommit(`refs/remotes/origin/${branch}`)
+		.catch(() => null));
+}
+
+/** The most directories {@link inManagedWorktree} looks up from a session's directory. */
+const MANAGED_WORKTREE_DEPTH = 32;
+
+/**
+ * Whether `cwd` is inside a worktree the narrator worktree service made (its canonical path or a
+ * parent of it is a `narrator_worktree_resources` path on this machine): one indexed read of the
+ * directory and its parents.
+ */
+async function inManagedWorktree(cwd: string): Promise<boolean> {
+	const canonical = await realpath(cwd).catch(() => cwd);
+	const paths: string[] = [];
+	for (let at = canonical; paths.length < MANAGED_WORKTREE_DEPTH; at = dirname(at)) {
+		paths.push(at);
+		if (dirname(at) === at) break;
+	}
+	return !!db
+		.select({ id: narratorWorktreeResources.id })
+		.from(narratorWorktreeResources)
+		.where(
+			and(
+				eq(narratorWorktreeResources.deviceId, "local"),
+				inArray(narratorWorktreeResources.worktreePath, paths),
+			),
+		)
+		.limit(1)
+		.get();
+}
+
+/**
+ * The branch a session's checkout is on, when the project's repository has it: an upgraded team's
+ * default base (P3a). Null when detached or unborn, when git cannot read it in time, when the
+ * name does not resolve in the project's repository (a session working in another repository is
+ * refused later, by `prepareUpgrade`, with its own code), and when it is a branch of work rather
+ * than a base: a team work item's (`team/…`) or a worktree the narrator worktree service made.
+ */
+async function checkoutBranchOf(cwd: string | null, gitPath: string): Promise<string | null> {
+	if (!cwd) return null;
+	try {
+		const [{ safeSpawn }, { GIT_PROBE_MAX_BYTES, GIT_PROBE_TIMEOUT_MS }] = await Promise.all([
+			import("../../lib/spawn"),
+			import("../git-workspace"),
+		]);
+		const head = await safeSpawn({
+			cmd: ["git", "--no-optional-locks", "-C", cwd, "symbolic-ref", "--quiet", "--short", "HEAD"],
+			timeout: GIT_PROBE_TIMEOUT_MS,
+			maxOutputBytes: GIT_PROBE_MAX_BYTES,
+		});
+		const branch = head.exitCode === 0 && !head.stdoutTruncated ? head.stdout.trim() : "";
+		if (!branch || !teamBaseBranchSchema.safeParse(branch).success) return null;
+		if (branch.startsWith("team/") || (await inManagedWorktree(cwd))) return null;
+		return (await teamGit(gitPath).resolveCommit(`refs/heads/${branch}`)) ? branch : null;
+	} catch {
+		return null;
+	}
+}
+
 /** Whether two local paths name the same directory (real paths; spelled paths when unreadable). */
 async function samePath(a: string, b: string): Promise<boolean> {
 	const canonical = (value: string) =>
@@ -503,14 +578,27 @@ export async function upgradeSessionToTeam(
 			"TEAM_NAME_INVALID",
 		);
 
-	// The same git checks as `createTeam`, before anything is written and outside the
+	// P3a: a given base is the person's choice and taken as is (a work start from origin fetches it
+	// or fails with its own error when work is created). Without one, the branch the session's
+	// checkout is on, else the project's default: a team whose work starts from origin (`remote`,
+	// its settings or the project's default, by hosting) takes the checkout's branch only when
+	// origin's tracking ref for it is here (no fetch: an unpublished branch would leave no work able
+	// to start). The same git checks as `createTeam`, before anything is written and outside the
 	// transaction (async git); the transaction re-reads the project row they were made against.
-	const baseBranch = input.baseBranch ?? project.defaultBranch ?? "main";
+	const teamSettings = input.settings ?? {};
+	let checkoutBranch =
+		input.baseBranch === undefined ? await checkoutBranchOf(session.cwd ?? null, gitPath) : null;
+	if (
+		checkoutBranch &&
+		(await resolveWorkStart({ projectId: project.id, settings: teamSettings })) === "remote" &&
+		!(await onOrigin(gitPath, checkoutBranch))
+	)
+		checkoutBranch = null;
+	const baseBranch = input.baseBranch ?? checkoutBranch ?? project.defaultBranch ?? "main";
 	await assertTeamProjectUsable({ gitPath }, baseBranch);
 
 	const workspace = await prepareUpgrade(narratorId, actingUserId, gitPath);
 	const brief = input.brief ?? "";
-	const teamSettings = input.settings ?? {};
 
 	await teamConversionTestHooks.beforeTransaction?.("upgrade", narratorId);
 	const committed = await narratorTraitsLock.acquire(narratorId, async () =>
@@ -530,10 +618,12 @@ export async function upgradeSessionToTeam(
 			if (!currentProject) throw new NotFoundError("Project", project.id);
 			if (currentProject.status === "archived")
 				throw new AppError("An archived project cannot get a new team", 409, "PROJECT_ARCHIVED");
-			// The git checks ran against this directory and, without a given base, this default.
+			// The git checks ran against this directory and, when the base came from it, this default.
 			if (
 				currentProject.gitPath !== gitPath ||
-				(input.baseBranch === undefined && currentProject.defaultBranch !== project.defaultBranch)
+				(input.baseBranch === undefined &&
+					checkoutBranch === null &&
+					currentProject.defaultBranch !== project.defaultBranch)
 			)
 				throw projectChangedError();
 			if (resolvedProjectIn(tx, fresh) !== project.id) throw otherProjectError();

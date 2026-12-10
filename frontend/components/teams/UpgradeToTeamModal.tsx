@@ -7,6 +7,8 @@
  * Also `teamErrorMessage`: the upgrade and disband refusals have their own codes; each gets a
  * sentence in the reader's language, anything else the usual API error text.
  */
+import { useNarratorBaseBranches } from "@frontend/hooks/useNarratorBaseBranches";
+import { useProject } from "@frontend/hooks/useProjects";
 import { useUpgradeToTeam } from "@frontend/hooks/useTeams";
 import type { UpgradeToTeamPayload } from "@frontend/lib/api/teams";
 import { describeApiError } from "@frontend/lib/api-error";
@@ -14,6 +16,7 @@ import { Alert, Button, Group, Modal, Stack, Text } from "@mantine/core";
 import type { TeamDetail } from "@shared/project-teams";
 import { useTranslation } from "react-i18next";
 import { TeamCreateFields, useTeamDraft } from "./TeamCreateFields";
+import { upgradeDefaultBase } from "./team-draft";
 
 type Translate = ReturnType<typeof useTranslation>["t"];
 
@@ -34,18 +37,22 @@ export function teamErrorMessage(
 /**
  * The request body: the session, plus the fields that change something. The name is sent only
  * when it differs from the session's title, so an untouched (prefilled) name keeps the title even
- * if the session is renamed meanwhile.
+ * if the session is renamed meanwhile. Likewise the base only when someone typed or picked it
+ * (`baseBranchTyped`): an untouched suggestion is left to the server, which picks the same way
+ * and also knows what the dialog cannot (a worktree the narrator worktree service made, a branch
+ * origin lacks when the team's work starts from origin).
  */
 export function buildUpgradePayload(
 	narratorId: string,
-	fields: { name: string; baseBranch: string; brief: string },
+	fields: { name: string; baseBranch: string; baseBranchTyped?: boolean; brief: string },
 	title: string | null = null,
 ): UpgradeToTeamPayload {
 	const name = fields.name.trim();
+	const baseBranch = fields.baseBranchTyped === false ? "" : fields.baseBranch.trim();
 	return {
 		fromNarratorId: narratorId,
 		...(name && name !== (title ?? "").trim() ? { name } : {}),
-		...(fields.baseBranch.trim() ? { baseBranch: fields.baseBranch.trim() } : {}),
+		...(baseBranch ? { baseBranch } : {}),
 		...(fields.brief.trim() ? { brief: fields.brief } : {}),
 	};
 }
@@ -68,9 +75,25 @@ export function UpgradeToTeamModal({
 }) {
 	const { t } = useTranslation("projects");
 	const upgrade = useUpgradeToTeam(projectId);
+	// P3a: the session's own checkout lists the branches, and the base starts as the branch it is
+	// on (the server's default too) unless that is no base: then the project's default, else main.
+	const branches = useNarratorBaseBranches(opened ? narratorId : null);
+	const project = useProject(opened ? projectId : "");
 	// The same fields and client checks as creating a team (`checkTeamDraft`); the name starts as
 	// the session's title, a real value rather than a placeholder.
-	const draft = useTeamDraft({ initialName: title ?? "" });
+	const draft = useTeamDraft({
+		initialName: title ?? "",
+		suggestedBaseBranch: upgradeDefaultBase(
+			branches,
+			project.data
+				? typeof project.data.defaultBranch === "string"
+					? project.data.defaultBranch
+					: null
+				: project.isError
+					? null
+					: undefined,
+		),
+	});
 	const submit = () => {
 		if (!draft.submit()) return;
 		upgrade.mutate(buildUpgradePayload(narratorId, draft, title), {
@@ -87,7 +110,7 @@ export function UpgradeToTeamModal({
 			>
 				<Stack>
 					<Text size="sm">{t("teams.upgrade.intro")}</Text>
-					<TeamCreateFields draft={draft} />
+					<TeamCreateFields draft={draft} branches={branches} />
 					{upgrade.isError && (
 						<Alert color="red" title={t("teams.upgrade.failed")} data-testid="upgrade-team-error">
 							{teamErrorMessage(upgrade.error, t, "upgrade")}

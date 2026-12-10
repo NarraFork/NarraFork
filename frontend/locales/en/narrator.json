@@ -3498,7 +3498,7 @@
 	},
 	"teamTool": {
 		"work_create": "Work item created",
-		"work_update": "Dependencies changed",
+		"work_update": "Work item updated",
 		"work_review": "Review recorded",
 		"work_ready": "Marked ready to merge",
 		"work_merged": "Merged",

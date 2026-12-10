@@ -12,7 +12,7 @@
  *    session once; upgrade → disband → upgrade works.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
@@ -29,6 +29,7 @@ const { and, eq } = await import("drizzle-orm");
 const {
 	aclGrants,
 	narratorMessageRefs,
+	narratorWorktreeResources,
 	narrators,
 	projects,
 	projectTeams,
@@ -279,6 +280,8 @@ describe("turning a session into a team", () => {
 		const id = await session("In a worktree", { cwd: worktree });
 		const response = await upgrade(OWNER, { fromNarratorId: id });
 		expect(response.status).toBe(201);
+		// P3a: without a base, the team starts from the branch the session's checkout is on.
+		expect(response.body.baseBranch).toBe("feature/linked");
 		const text = JSON.stringify((await notes(id, TEAM_UPGRADE_NOTE_SOURCE))[0]?.contentJson);
 		expect(text).toContain(worktree);
 		expect(text).toContain("other than its main checkout");
@@ -457,6 +460,103 @@ describe("turning a session into a team", () => {
 	});
 });
 
+let detachedCount = 0;
+/** A linked worktree of the project on a detached HEAD (no branch to default the base to). */
+async function detachedWorktree(): Promise<string> {
+	const path = join(testHome, `detached-${++detachedCount}`);
+	await git("worktree", "add", "-q", "--detach", path);
+	return path;
+}
+
+describe("P3a: the default base of an upgraded team", () => {
+	test("the checkout's branch; a detached checkout or a branch the project lacks uses the default", async () => {
+		await git("branch", "feature/default-base");
+		const onBranch = join(testHome, "default-base-worktree");
+		await git("worktree", "add", "-q", onBranch, "feature/default-base");
+		const fromCheckout = await session("On a branch", { cwd: onBranch });
+		const upgraded = await upgrade(OWNER, { fromNarratorId: fromCheckout });
+		expect(upgraded.status).toBe(201);
+		expect(upgraded.body.baseBranch).toBe("feature/default-base");
+		const events = await db.query.teamWorkEvents.findMany({
+			where: eq(teamWorkEvents.teamId, fromCheckout),
+		});
+		expect(events[0]?.detailJson).toEqual({
+			baseBranch: "feature/default-base",
+			fromSession: true,
+		});
+
+		// A base in the body wins over the checkout's branch.
+		const onBranchAgain = join(testHome, "default-base-worktree-2");
+		await git("worktree", "add", "-q", "-b", "feature/given-base", onBranchAgain);
+		const given = await session("Given base", { cwd: onBranchAgain });
+		const explicit = await upgrade(OWNER, { fromNarratorId: given, baseBranch: "trunk" });
+		expect(explicit.status).toBe(201);
+		expect(explicit.body.baseBranch).toBe("trunk");
+
+		// Detached: the project's default branch.
+		const detached = await session("Detached", { cwd: await detachedWorktree() });
+		const fallback = await upgrade(OWNER, { fromNarratorId: detached });
+		expect(fallback.status).toBe(201);
+		expect(fallback.body.baseBranch).toBe("trunk");
+	});
+
+	test("work starting from origin: the checkout's branch only when origin has it; a given one is taken as is", async () => {
+		const remote = { workStart: "remote" };
+		const unpublished = join(testHome, "default-base-unpublished");
+		await git("worktree", "add", "-q", "-b", "feature/unpublished", unpublished);
+		const fromUnpublished = await session("Unpublished", { cwd: unpublished });
+		const fellBack = await upgrade(OWNER, { fromNarratorId: fromUnpublished, settings: remote });
+		expect(fellBack.status).toBe(201);
+		expect(fellBack.body.baseBranch).toBe("trunk");
+
+		const published = join(testHome, "default-base-published");
+		await git("worktree", "add", "-q", "-b", "feature/published", published);
+		await git("update-ref", "refs/remotes/origin/feature/published", "feature/published");
+		const fromPublished = await session("Published", { cwd: published });
+		const kept = await upgrade(OWNER, { fromNarratorId: fromPublished, settings: remote });
+		expect(kept.status).toBe(201);
+		expect(kept.body.baseBranch).toBe("feature/published");
+
+		// Chosen by a person: taken as is, with no origin check (work start fetches it or fails
+		// with its own error when work is created).
+		const chosen = await session("Chosen", { cwd: await detachedWorktree() });
+		const taken = await upgrade(OWNER, {
+			fromNarratorId: chosen,
+			baseBranch: "feature/unpublished",
+			settings: remote,
+		});
+		expect(taken.status).toBe(201);
+		expect(taken.body.baseBranch).toBe("feature/unpublished");
+		expect(parseTraitsOf(await row(chosen))).toContain("team");
+	});
+
+	test("a work item's branch or a managed worktree's is no base: the project's default", async () => {
+		const onItem = join(testHome, "default-base-item");
+		await git("worktree", "add", "-q", "-b", "team/some-work-1234abcd", onItem);
+		const fromItem = await session("On a work branch", { cwd: onItem });
+		const item = await upgrade(OWNER, { fromNarratorId: fromItem });
+		expect(item.status).toBe(201);
+		expect(item.body.baseBranch).toBe("trunk");
+
+		const managed = join(testHome, "default-base-managed");
+		await git("worktree", "add", "-q", "-b", "nf/session-work-ab12", managed);
+		mkdirSync(join(managed, "sub"), { recursive: true });
+		await db.insert(narratorWorktreeResources).values({
+			id: generateId(),
+			deviceId: "local",
+			repositoryKey: "test-repository",
+			worktreePath: realpathSync(managed),
+			state: "ready",
+			createRequestId: generateId(),
+		});
+		// From a directory inside it, too.
+		const fromManaged = await session("In a managed worktree", { cwd: join(managed, "sub") });
+		const upgraded = await upgrade(OWNER, { fromNarratorId: fromManaged });
+		expect(upgraded.status).toBe(201);
+		expect(upgraded.body.baseBranch).toBe("trunk");
+	});
+});
+
 describe("the project's git checks (the same as creating a team)", () => {
 	async function expectNothingWritten(id: string) {
 		expect(parseTraitsOf(await row(id))).not.toContain("team");
@@ -502,8 +602,8 @@ describe("the project's git checks (the same as creating a team)", () => {
 		expect(response.body.code).toBe("TEAM_BASE_BRANCH_UNRESOLVED");
 		await expectNothingWritten(given);
 
-		// Without a base in the body, the project's default is checked.
-		const byDefault = await session("Missing default base");
+		// Without a base in the body and on a detached checkout, the project's default is checked.
+		const byDefault = await session("Missing default base", { cwd: await detachedWorktree() });
 		await setProject({ defaultBranch: "missing-default" });
 		try {
 			const refused = await upgrade(OWNER, { fromNarratorId: byDefault });
@@ -522,7 +622,10 @@ describe("the project's git checks (the same as creating a team)", () => {
 	test("a project changed after the checks is refused inside the transaction", async () => {
 		const principal = { userId: OWNER, isAdmin: false };
 		for (const patch of [{ defaultBranch: "feature/linked" }, { gitPath: plainDir }]) {
-			const id = await session(`Changed ${Object.keys(patch)[0]}`);
+			// Detached: the base comes from the project's default, so a changed default counts.
+			const id = await session(`Changed ${Object.keys(patch)[0]}`, {
+				cwd: await detachedWorktree(),
+			});
 			// The project row is read before the first await; change it right after.
 			const upgrading = upgradeSessionToTeam({ projectId, fromNarratorId: id }, principal);
 			db.update(projects).set(patch).where(eq(projects.id, projectId)).run();

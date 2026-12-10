@@ -172,6 +172,11 @@ export function eventNote(
 				? { key: "dependenciesCleared", values: {} }
 				: { key: "dependencies", values: { count } };
 		}
+		case "work.base_changed": {
+			const to = text(detail.to, 200);
+			const from = text(detail.from, 200);
+			return to && from ? { key: "baseChanged", values: { to, from } } : null;
+		}
 		case "work.unblocked":
 			return { key: "unblocked", values: {} };
 		case "lock.assigned":

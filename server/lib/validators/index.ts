@@ -206,6 +206,7 @@ export {
 	releasePathLockSchema,
 	returnTeamWorkItemSchema,
 	teamActivityQuerySchema,
+	teamBaseBranchesParamsSchema,
 	teamBaseBranchSchema,
 	teamBoardQuerySchema,
 	teamBriefSchema,

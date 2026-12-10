@@ -36,6 +36,7 @@ import zhNarrator from "../../locales/zh-CN/narrator.json";
 import zh from "../../locales/zh-CN/projects.json";
 import { ActivityLine, TeamActivity } from "./TeamActivity";
 import { TeamAttention } from "./TeamAttention";
+import { TeamBaseBranchField } from "./TeamBaseBranchField";
 import { TeamMembersPanel } from "./TeamMembers";
 import { MergeButton } from "./TeamMerge";
 import { TeamReadOnlyStart, TeamStart } from "./TeamStart";
@@ -1634,5 +1635,43 @@ describe("merge request (P1a)", () => {
 		expect(zh.teams.page.askMerge.message).toBe(
 			"请把「{{title}}」（{{itemId}}，分支 {{branch}}）合并到 {{base}}。",
 		);
+	});
+});
+
+describe("P3a: the base branch field", () => {
+	test("one and the same input whatever the listing does; a failed listing adds the note", async () => {
+		const listing = {
+			branch: "main",
+			local: [{ name: "main" }],
+			remote: [{ name: "origin/main" }],
+		};
+		const states = [
+			{ status: "none", listing: null },
+			{ status: "loading", listing: null },
+			{ status: "listed", listing },
+			{ status: "unlisted", listing: null },
+		] as const;
+		const inputs: string[] = [];
+		for (const branches of states) {
+			const html = await render(
+				<TeamBaseBranchField
+					value="main"
+					onChange={() => {}}
+					branches={branches}
+					label="Base"
+					description="Where work merges back."
+					testId="base"
+				/>,
+			);
+			const input = html.match(/<input[^>]*data-testid="base"[^>]*>/)?.[0] ?? "";
+			expect(input).toContain(`data-branches="${branches.status}"`);
+			inputs.push(input.replace(/ data-branches="[^"]*"/, "").replace(/ id="[^"]*"/g, ""));
+			expect(html.includes(en.teams.create.baseBranchUnlisted)).toBe(
+				branches.status === "unlisted",
+			);
+		}
+		// The same element (the picker) in every state: nothing is swapped while someone types.
+		expect(new Set(inputs).size).toBe(1);
+		expect(inputs[0]).toContain("<input");
 	});
 });

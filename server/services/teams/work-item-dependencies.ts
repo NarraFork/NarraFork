@@ -40,6 +40,7 @@ import {
 import { AppError, ValidationError } from "../../lib/errors";
 import { logger } from "../../lib/logger";
 import { baseBranchOf } from "./team-work-start";
+import type { StackedItem } from "./work-item-base";
 import { recordWorkEvent, type WorkActor } from "./work-items";
 
 type Executor = Pick<typeof db, "select" | "insert" | "delete">;
@@ -227,6 +228,14 @@ export function writeDependencies(
 		refs: readonly TeamWorkDependencyRef[];
 		actor: WorkActor;
 		at: string;
+		/** P3a: the id this write adds for a stacking (not the coordinator's own choice). */
+		autoAdded?: string;
+		/**
+		 * P3a: the coordinator gave this set itself. Recorded even when it equals the stored one,
+		 * so an edge a stacking added and the set keeps becomes the coordinator's own (no longer
+		 * `autoAdded` on the latest change, `stackingDependencyOf`).
+		 */
+		explicit?: boolean;
 	},
 ): boolean {
 	const before = tx
@@ -239,7 +248,8 @@ export function writeDependencies(
 	const next = input.refs.map((ref) => ref.id);
 	const added = next.filter((id) => !before.includes(id));
 	const removed = before.filter((id) => !next.includes(id));
-	if (added.length === 0 && removed.length === 0) return false;
+	const unchanged = added.length === 0 && removed.length === 0;
+	if (unchanged && !input.explicit) return false;
 	if (removed.length > 0)
 		tx.delete(teamWorkItemDependencies)
 			.where(
@@ -265,10 +275,17 @@ export function writeDependencies(
 		workItemId: input.itemId,
 		kind: "work.dependencies_changed",
 		actor: input.actor,
-		detail: { dependsOn: next, added, removed },
+		detail: {
+			dependsOn: next,
+			added,
+			removed,
+			...(input.autoAdded && added.includes(input.autoAdded) ? { autoAdded: input.autoAdded } : {}),
+			// The same set given again: provenance only, no change (`recordUnblocked` skips it).
+			...(unchanged ? { claimOnly: true } : {}),
+		},
 		at: input.at,
 	});
-	return true;
+	return !unchanged;
 }
 
 // ── Reminding ──────────────────────────────────────────────────────────────
@@ -370,6 +387,11 @@ export function unblockCandidates(tx: Executor, mergedItemId: string): UnblockCa
 	return candidates;
 }
 
+/** P3a: whether a dependent's base is the merged item's own branch (`team/x`, `refs/heads/team/x`). */
+function stackedOn(base: string | null, branch: string | null): boolean {
+	return !!base && !!branch && (base === branch || base === `refs/heads/${branch}`);
+}
+
 /**
  * After the merge transaction: each candidate gets one `work.unblocked` event, recorded in its
  * own short transaction that re-reads it (not finished, no `work.unblocked` since its
@@ -401,6 +423,9 @@ export function confirmUnblocks(candidates: readonly UnblockCandidate[]): Unbloc
 }
 
 /** One candidate's `work.unblocked`: whether it had started, or null when not recorded. */
+/** Events read to find the latest real dependency change or reminder of one item. */
+const UNBLOCK_LATEST_SCAN = 20;
+
 function recordUnblocked(candidate: UnblockCandidate, at: string): boolean | null {
 	return db.transaction((tx) => {
 		const row = tx
@@ -410,8 +435,9 @@ function recordUnblocked(candidate: UnblockCandidate, at: string): boolean | nul
 			.limit(1)
 			.get();
 		if (!row || TEAM_WORK_ITEM_FINISHED_STATES.includes(row.state)) return null;
+		// The latest of the two, past the ones that only claimed an unchanged set (P3a).
 		const latest = tx
-			.select({ kind: teamWorkEvents.kind })
+			.select({ kind: teamWorkEvents.kind, detail: teamWorkEvents.detailJson })
 			.from(teamWorkEvents)
 			.where(
 				and(
@@ -420,8 +446,9 @@ function recordUnblocked(candidate: UnblockCandidate, at: string): boolean | nul
 				),
 			)
 			.orderBy(desc(teamWorkEvents.createdAt), desc(teamWorkEvents.id))
-			.limit(1)
-			.get();
+			.limit(UNBLOCK_LATEST_SCAN)
+			.all()
+			.find((event) => event.detail?.claimOnly !== true);
 		if (latest?.kind === "work.unblocked") return null;
 		recordWorkEvent(tx, {
 			teamId: candidate.teamId,
@@ -475,16 +502,21 @@ const defaultUnblockDelivery: UnblockDelivery = async ({ teamId, text, userId })
 
 /**
  * Tell the coordinator, in one note for the merge, which dependents no longer wait for anything
- * (`items`, from {@link confirmUnblocks}; all of one team). Delivered after the merge transaction,
- * as the person who created the first of them; a failed delivery is logged (the `work.unblocked`
- * events stand). Returns whether a note was delivered.
+ * (`items`, from {@link confirmUnblocks}; all of one team), and (P3a) which live items were made
+ * from the merged item's branch (`stacked`, whatever else they wait for: move their base).
+ * Delivered after the merge transaction, as the person who created the first of them; a failed
+ * delivery is logged (the `work.unblocked` events stand). Returns whether a note was delivered.
  */
 export async function deliverUnblockedNotes(merge: {
 	teamId: string;
-	mergedItem: { id: string; title: string; base: string | null };
+	mergedItem: { id: string; title: string; base: string | null; branch?: string | null };
 	items: readonly UnblockedItem[];
+	stacked?: readonly StackedItem[];
 }): Promise<boolean> {
-	if (merge.items.length === 0) return false;
+	const listed = new Set(merge.items.map((item) => item.id));
+	// An item both freed and stacked is listed once, among the freed ones, with the move.
+	const stacked = (merge.stacked ?? []).filter((item) => !listed.has(item.id));
+	if (merge.items.length === 0 && stacked.length === 0) return false;
 	const deliver = unblockDeliveryOverride ?? defaultUnblockDelivery;
 	try {
 		const { unblockedNote } = await import("../../lib/prompts/team-lead");
@@ -492,7 +524,7 @@ export async function deliverUnblockedNotes(merge: {
 		return await deliver({
 			teamId: merge.teamId,
 			mergedItemId: merge.mergedItem.id,
-			itemIds: merge.items.map((item) => item.id),
+			itemIds: [...merge.items, ...stacked].map((item) => item.id),
 			text: unblockedNote(locale, {
 				merged: merge.mergedItem,
 				items: merge.items.map(({ id, title, started, base }) => ({
@@ -501,9 +533,11 @@ export async function deliverUnblockedNotes(merge: {
 					started,
 					base,
 					otherBase: differentBase(base, merge.mergedItem.base),
+					stacked: stackedOn(base, merge.mergedItem.branch ?? null),
 				})),
+				stacked: stacked.map(({ id, title, started }) => ({ id, title, started })),
 			}),
-			userId: merge.items.find((item) => item.createdBy)?.createdBy ?? null,
+			userId: [...merge.items, ...stacked].find((item) => item.createdBy)?.createdBy ?? null,
 		});
 	} catch (error) {
 		logger.warn("Team unblock note was not delivered", {

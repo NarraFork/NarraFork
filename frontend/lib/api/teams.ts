@@ -2,6 +2,7 @@ import { PROJECT_TEAM_CARDS_LIMIT, type TeamCard } from "@shared/project-overvie
 import type {
 	TeamActivityPage,
 	TeamApprovalsResponse,
+	TeamBaseBranchesResponse,
 	TeamBoardColumn,
 	TeamBoardColumnPage,
 	TeamDetail,
@@ -72,6 +73,11 @@ export const teamsApi = {
 				limit: PROJECT_TEAM_CARDS_LIMIT,
 			})}`,
 		),
+	/** P3a: the project repository's branches for a new team's base picker (project read). */
+	getTeamBaseBranches: (projectId: string, signal?: AbortSignal) =>
+		request<TeamBaseBranchesResponse>(`/projects/${encodeURIComponent(projectId)}/teams/branches`, {
+			signal,
+		}),
 	createProjectTeam: (projectId: string, payload: CreateTeamPayload) =>
 		request<TeamDetail>(`/projects/${encodeURIComponent(projectId)}/teams`, {
 			method: "POST",

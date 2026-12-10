@@ -100,6 +100,12 @@ export const updateProjectTeamSchema = z
 		message: "Nothing to update",
 	});
 
+/**
+ * P3a: `GET /api/projects/:projectId/teams/branches` takes no body and no query: only the project
+ * id, bounded like every id the team routes read.
+ */
+export const teamBaseBranchesParamsSchema = z.object({ projectId: z.string().min(1).max(200) });
+
 export const listProjectTeamsQuerySchema = z.object({
 	status: z.enum(["active", "archived", "all"]).default("active"),
 	limit: z.coerce.number().int().min(1).max(100).default(50),

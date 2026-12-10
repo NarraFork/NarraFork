@@ -277,6 +277,8 @@ export const TEAM_WORK_EVENT_KINDS = [
 	"work.returned",
 	/** D: the coordinator set or replaced an item's dependencies. */
 	"work.dependencies_changed",
+	/** P3a: the coordinator moved an unfinished item to another base (the record only). */
+	"work.base_changed",
 	/** D: the last dependency of a queued item merged; the coordinator was told it can start. */
 	"work.unblocked",
 	/** M: a member asked to merge the item (or to fast-forward a prepared merge). */
@@ -1218,6 +1220,34 @@ export interface TeamGithubPinResponse {
 	/** What origin resolves to now, when known. */
 	detected: string | null;
 }
+
+/** One branch a team's base can be chosen from: a local name, or a remote one (`origin/main`). */
+export interface TeamBaseBranchEntry {
+	name: string;
+	committedAt: string | null;
+}
+
+/**
+ * P3a: `GET /projects/:projectId/teams/branches`, the project repository's branches for the base
+ * pickers of the dialogs that have no session yet (project read). When git fails or is slow the
+ * answer is still 200 with `available: false`: the dialog falls back to a text field, and the
+ * team route checks the typed base itself (`TEAM_BASE_BRANCH_UNRESOLVED`).
+ */
+export type TeamBaseBranchesResponse = {
+	/** The project's default branch (a new team's default base), when it has one. */
+	defaultBranch: string | null;
+} & (
+	| {
+			available: true;
+			/** The branch the project's checkout is on; null when detached or unborn. */
+			branch: string | null;
+			/** Most recently committed first, at most `GIT_BRANCH_LIST_LIMIT` each. */
+			local: TeamBaseBranchEntry[];
+			remote: TeamBaseBranchEntry[];
+			truncated: boolean;
+	  }
+	| { available: false; reason: "not_git" | "failed" | "timeout" }
+);
 
 /** A ready item's merge state in the drawer. */
 export interface TeamWorkMergeView extends TeamWorkMergeSummary {

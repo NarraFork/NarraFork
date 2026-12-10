@@ -819,7 +819,7 @@ const TEAM_TOOL = "Team";
 /** English fallbacks when no labels are injected (tests, bare callers). */
 const TEAM_TOOL_FALLBACK: Record<string, string> = {
 	work_create: "Work item created",
-	work_update: "Dependencies changed",
+	work_update: "Work item updated",
 	work_review: "Review recorded",
 	work_ready: "Marked ready to merge",
 	work_sync: "Base sync",

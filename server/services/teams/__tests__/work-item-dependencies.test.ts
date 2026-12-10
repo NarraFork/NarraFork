@@ -702,3 +702,26 @@ describe("work item dependencies", () => {
 		).toBe(0);
 	});
 });
+
+describe("P3a: the merge note lists the items made from the merged item's branch", () => {
+	test("on their own, and after the freed ones, each with the move of its base; once each", () => {
+		const merged = { id: "m1", title: "Schema", base: "main" };
+		const only = unblockedNote("en", {
+			merged,
+			items: [],
+			stacked: [{ id: "s1", title: "Try it", started: true }],
+		});
+		expect(only.split("\n")).toEqual([
+			`"Schema" merged into main (m1): these items were made from its branch; move their base to where it merged:`,
+			`- "Try it" (s1): in progress; move its base to main with Team work.update { item: "s1", base: "main" }, then have its worker git merge main`,
+		]);
+		const both = unblockedNote("zh-CN", {
+			merged,
+			items: [{ id: "d1", title: "Docs", started: false, base: "main", otherBase: false }],
+			stacked: [{ id: "s1", title: "Try it", started: false }],
+		});
+		expect(both).toContain("「Schema」已合并到 main（m1）：依赖它的这些工作项不再等待任何依赖");
+		expect(both).toContain("以下工作项以它的分支为基线");
+		expect(both).toContain('Team work.update { item: "s1", base: "main" }');
+	});
+});

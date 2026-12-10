@@ -302,3 +302,15 @@ describe("team lead prompt", () => {
 		expect(ordinary).not.toContain(getTeamLeadPrompt("en"));
 	});
 });
+
+describe("P3a: an item based on origin/<branch> in the merge instructions", () => {
+	test("<base> is the branch name: never origin/origin/…, gh pr create --base without origin/", () => {
+		for (const locale of ["en", "zh-CN"] as const) {
+			const prompt = getTeamLeadPrompt(locale);
+			expect(prompt).toContain("gh pr create --base release");
+			expect(prompt).toContain("git merge origin/release");
+			expect(prompt).not.toMatch(/gh pr create --base origin\//);
+			expect(prompt).toMatch(/(not|不是) origin\/origin\/release/);
+		}
+	});
+});

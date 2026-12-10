@@ -78,7 +78,7 @@ import {
 	type TeamOverlapResponse,
 	type TeamWorkItemState,
 } from "@shared/project-teams";
-import { and, asc, desc, eq, gt, inArray, isNotNull, ne, notInArray } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, ne, notInArray } from "drizzle-orm";
 import { activeDatabaseBackend, db } from "../../db";
 import {
 	narrators,
@@ -292,17 +292,30 @@ export async function readChangedPaths(
 
 /**
  * Store an item's changed paths. Only the two path columns: `updated_at` is the coordinator's
- * concurrency token and a background refresh must not move it. A finished item is left alone.
+ * concurrency token and a background refresh must not move it. A finished item is left alone,
+ * and so is one whose base is no longer `expectedBaseRef` (its stored `base_ref`, when given):
+ * paths read against a base the item has since left (P3a, `work.update { base }`) are never kept.
  */
 export function storeChangedPaths(
 	executor: Pick<typeof db, "update">,
 	itemId: string,
 	changed: Pick<ChangedPaths, "paths" | "head">,
+	expectedBaseRef?: string | null,
 ): boolean {
 	const rows = executor
 		.update(teamWorkItems)
 		.set({ changedPathsJson: changed.paths, changedPathsAtSha: changed.head })
-		.where(and(eq(teamWorkItems.id, itemId), notInArray(teamWorkItems.state, FINISHED)))
+		.where(
+			and(
+				eq(teamWorkItems.id, itemId),
+				notInArray(teamWorkItems.state, FINISHED),
+				expectedBaseRef === undefined
+					? undefined
+					: expectedBaseRef === null
+						? isNull(teamWorkItems.baseRef)
+						: eq(teamWorkItems.baseRef, expectedBaseRef),
+			),
+		)
 		.returning({ id: teamWorkItems.id, projectId: teamWorkItems.projectId })
 		.all();
 	const row = rows[0];
@@ -313,6 +326,8 @@ export function storeChangedPaths(
 interface RefreshTarget {
 	id: string;
 	projectId: string;
+	/** The item's own `base_ref` as read (null: the team's), to check it did not move since. */
+	itemBase: string | null;
 	baseRef: string;
 	worktree: string;
 	atSha: string | null;
@@ -342,6 +357,7 @@ function refreshTargets(where: ReturnType<typeof and>, limit: number): RefreshTa
 		.map((row) => ({
 			id: row.id,
 			projectId: row.projectId,
+			itemBase: row.itemBase,
 			baseRef: row.itemBase ?? row.teamBase,
 			worktree: row.worktree,
 			atSha: row.atSha,
@@ -367,6 +383,8 @@ export type RefreshOutcome = "updated" | "unchanged" | "merged" | "failed";
 async function mergeIfLanded(target: RefreshTarget, git: ChangedPathsGit): Promise<boolean> {
 	// M: a member's merge job holds the item; it records the merge itself.
 	if (isMerging(target.id)) return false;
+	// One snapshot: the base is read with the state, head and version it goes with, so a base
+	// moved since the pass listed the item (P3a) is never checked under the item's new version.
 	const item = db
 		.select({
 			state: teamWorkItems.state,
@@ -374,6 +392,7 @@ async function mergeIfLanded(target: RefreshTarget, git: ChangedPathsGit): Promi
 			updatedAt: teamWorkItems.updatedAt,
 			branch: teamWorkItems.branchName,
 			worker: teamWorkItems.workerNarratorId,
+			itemBase: teamWorkItems.baseRef,
 		})
 		.from(teamWorkItems)
 		.where(eq(teamWorkItems.id, target.id))
@@ -383,6 +402,8 @@ async function mergeIfLanded(target: RefreshTarget, git: ChangedPathsGit): Promi
 		job.readyRewound.delete(target.id);
 		return false;
 	}
+	// Moved to another base since it was listed: the next pass checks it against that one.
+	if (item.itemBase !== target.itemBase) return false;
 	const tip = await git.resolve(`refs/heads/${item.branch}`);
 	// The branch no longer holds the head recorded at ready (reset or rewritten): flagged in the
 	// team status; the item keeps that head until it is cancelled or the branch catches up.
@@ -425,6 +446,7 @@ async function mergeIfLanded(target: RefreshTarget, git: ChangedPathsGit): Promi
 		base,
 		expectedHeadSha: item.headSha,
 		expectedUpdatedAt: item.updatedAt,
+		expectedBaseRef: item.itemBase,
 	});
 }
 
@@ -454,7 +476,7 @@ async function refreshTarget(
 						.limit(1)
 						.get()?.paths ?? null)
 				: null;
-			if (storeChangedPaths(db, target.id, changed)) {
+			if (storeChangedPaths(db, target.id, changed, target.itemBase)) {
 				outcome = "updated";
 				if (seen) seen.previous = previous;
 			}
