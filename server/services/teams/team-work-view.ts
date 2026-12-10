@@ -77,8 +77,9 @@ interface DiffTarget {
 
 /**
  * The newest facts of an item's branch, `work.ready` or `work.merged`: its head and merge base then.
- * `work.merged` has them only when an agent reported merging a tip that no ready snapshot had
- * (P1a: never ready, or committed to after it), so they win; otherwise the ready snapshot.
+ * `work.merged` has them when an agent reported the merge and its compare point could be read from
+ * how the branch landed (P1a), which beats the ready snapshot (taken against the base as it was
+ * then, maybe a stale local base); otherwise the ready snapshot.
  */
 function readyFacts(itemId: string): { head: string; mergeBase: string } | null {
 	const rows = db

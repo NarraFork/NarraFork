@@ -756,7 +756,7 @@ describe("work.merged: the agent merged it, the server checks and records", () =
 	});
 
 	test("a ready item merged by the agent, and a malformed PR reference refused", async () => {
-		const { item } = await itemWithCommit("Ready then merged");
+		const { item, tip } = await itemWithCommit("Ready then merged");
 		expect(
 			(await markReady({ coordinatorId: LEAD, itemId: item.id, actor: agent })).item.state,
 		).toBe("ready");
@@ -779,8 +779,8 @@ describe("work.merged: the agent merged it, the server checks and records", () =
 		const detail = events(item.id).find((event) => event.kind === "work.merged")?.detail;
 		expect(detail).toMatchObject({ detectedBy: "agent", pr: 9 });
 		expect(detail).not.toHaveProperty("url");
-		// The ready snapshot of this very tip is the drawer's compare point: none recorded here.
-		expect(detail).not.toHaveProperty("mergeBase");
+		// Read from how it landed (the base just before the merge), even with a ready snapshot.
+		expect(detail?.mergeBase).toBe(await git(["rev-parse", `${tip}~1`]));
 	});
 
 	test("a branch with no commit of its own, or a commit it started from, is never recorded", async () => {
