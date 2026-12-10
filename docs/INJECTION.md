@@ -262,7 +262,7 @@ setInjectionScheduler({ requestSoftStop, wakeIfIdle })
 - 读者看到的 body 是 `prose`（同模型文字）；来源标签「Dynamic Spec moved to the outline / Dynamic Spec 已搬进大纲」。
 - 配套（不是注入）：这种会话里点名 `spec://` 的工具调用（`getOutlineSpecRejection`，`AgentConfig.specImported`）回答「已搬进大纲、各在哪」，而不是一般大纲会话那句；界面和插件的 spec 写入拒绝用 `SPEC_MOVED_TO_OUTLINE`（code 仍是 `SPEC_OUTLINE_SESSION`）。
 
-**团队状态（`team_status`，`server/services/teams/team-status.ts`，Project Teams P2）**：团队协调者（带 `team` trait 的主叙述者）的团队简报、本周超出建议上限的次数、团队树里等人审批的调用、工作项和最近替人做的决定，一行 `role: sys`、body 为 `prose`，最多 6 KB，文本确定（同样的状态同样的字节，不带相对时间）。写的时机：每一 pass 读历史之前（`orchestrator.ts`）在运行开始时写（`schedule: none`；同一压缩周期里同样的文本还在历史里就不写）、最近一次压缩标记变了（压缩或清空上下文之后）立即写；长回合在工具边界最多每 10 分钟看一次、文本变了才写（`onNextTurn`）。简报全文每个压缩周期只写一次（或简报改了、带它的那一行被回退删掉时再写），之后的状态行只写一句「简报没变」，让小变化只占一小行。从不进系统提示。协调者自己的工具结果超出建议值时末尾追加的提醒不是注入行，是工具结果的一部分（`teams/coordinator-limits.ts`，经 `AgentConfig.annotateToolResult`）；大输出的全文存在 `~/.narrafork/coordinator-outputs/<叙述者 id>/`（按内容哈希命名、按 Read 一次能读全的大小分段、每个会话最多 200 MB 先删最旧、随会话删除，`teams/coordinator-outputs.ts`），只有这个叙述者自己读它免审批，Read 读它不截长行。
+**团队状态（`team_status`，`server/services/teams/team-status.ts`，Project Teams P2）**：团队协调者（带 `team` trait 的主叙述者）的团队简报、团队树里等人审批的调用、工作项和最近替人做的决定，一行 `role: sys`、body 为 `prose`，最多 6 KB，文本确定（同样的状态同样的字节，不带相对时间）。写的时机：每一 pass 读历史之前（`orchestrator.ts`）在运行开始时写（`schedule: none`；同一压缩周期里同样的文本还在历史里就不写）、最近一次压缩标记变了（压缩或清空上下文之后）立即写；长回合在工具边界最多每 10 分钟看一次、文本变了才写（`onNextTurn`）。简报全文每个压缩周期只写一次（或简报改了、带它的那一行被回退删掉时再写），之后的状态行只写一句「简报没变」，让小变化只占一小行。从不进系统提示。协调者自己的工具结果与其他会话一样（P5 起不再因超出建议大小而只给头尾或追加提醒行），读多少、怎么看长输出只由系统提示里的协调者规则引导。
 
 **团队自检**（`server/services/teams/work-items.ts`，P3）：协调者 `Team({ action: "checkin", minutes })` 排一次唤醒，到点写一行：
 

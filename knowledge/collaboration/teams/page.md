@@ -82,7 +82,7 @@ keywords:
   - useMessageCoordinator
   - 请协调者合并
 status: draft
-verified_at: db39c51fd4170e3d89f6115c36ec0ef6d6f45b49
+verified_at: f5628c2f02cfe9e06be996d9c27c41c37f302f47
 ---
 # 团队面板与审批
 
@@ -171,4 +171,4 @@ verified_at: db39c51fd4170e3d89f6115c36ec0ef6d6f45b49
 ## 相关
 - [团队与成员](records.md)：成员列表的来源。
 - [工作项](work-items.md)：状态机、`work.returned` 与只读 git。
-- [协调者](coordinator.md)：活动里的超限事件与状态行。
+- [协调者](coordinator.md)：活动里的旧超限事件（P5 起不再写）与状态行。

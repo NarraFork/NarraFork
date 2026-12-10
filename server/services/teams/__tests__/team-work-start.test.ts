@@ -503,11 +503,11 @@ describe("where work starts", () => {
 	test("a settings change merges into what is stored: another key changed meanwhile is kept", async () => {
 		const admin = { userId: USER, isAdmin: true };
 		// Two people, each from a dialog that read the settings before the other saved.
-		await updateTeam(LEAD, admin, { settings: { coordinatorLimits: { editLines: 5 } } });
+		await updateTeam(LEAD, admin, { settings: { mergeNeedsPerson: true } });
 		const after = await updateTeam(LEAD, admin, { settings: { workStart: "remote" } });
-		expect(after.settings).toEqual({ coordinatorLimits: { editLines: 5 }, workStart: "remote" });
+		expect(after.settings).toEqual({ mergeNeedsPerson: true, workStart: "remote" });
 		const removed = await updateTeam(LEAD, admin, { settings: { workStart: null } });
-		expect(removed.settings).toEqual({ coordinatorLimits: { editLines: 5 } });
+		expect(removed.settings).toEqual({ mergeNeedsPerson: true });
 	});
 
 	/** Mark an item merged by ancestry at `head` (its head recorded at ready). */

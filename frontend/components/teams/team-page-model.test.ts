@@ -8,7 +8,6 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import {
 	COORDINATOR_OVERRUN_EVENT_PREFIX,
-	COORDINATOR_OVERRUN_KINDS,
 	TEAM_LEVEL_EVENT_KINDS,
 	TEAM_OVERLAP_EVENT_KINDS,
 	TEAM_PERSON_DECISION_EVENT_KINDS,
@@ -442,7 +441,7 @@ describe("drawer rules", () => {
 });
 
 describe("activity wording", () => {
-	test("known kinds have their own label; overruns share one; others fall back", () => {
+	test("known kinds have their own label; old overruns share one; others fall back", () => {
 		expect(eventLabelKey("work.review")).toBe("work_review");
 		expect(eventLabelKey("team.decision")).toBe("team_decision");
 		expect(eventLabelKey("coordinator.overrun.readLines")).toBe("overrun");
@@ -455,7 +454,15 @@ describe("activity wording", () => {
 			...TEAM_WORK_EVENT_KINDS,
 			...TEAM_OVERLAP_EVENT_KINDS,
 			...TEAM_PERSON_DECISION_EVENT_KINDS,
-			...COORDINATOR_OVERRUN_KINDS.map((kind) => `${COORDINATOR_OVERRUN_EVENT_PREFIX}${kind}`),
+			// Old rows: nothing writes overruns since P5, but they still read.
+			...[
+				"editLines",
+				"newFileLines",
+				"filesPerTurn",
+				"readLines",
+				"searchLines",
+				"bashOutputBytes",
+			].map((kind) => `${COORDINATOR_OVERRUN_EVENT_PREFIX}${kind}`),
 		];
 		expect(kinds).toContain("work.merged");
 		for (const locale of ["en", "zh-CN"]) {

@@ -3202,11 +3202,7 @@ export async function drainInjectionsIntoHistory(
 		// A team coordinator's status again, at most every ten minutes and only when it changed
 		// (Project Teams P2; a map lookup for every other session).
 		const { writeTeamStatusAtBoundary } = await import("./teams/team-status");
-		const teamStatus = await writeTeamStatusAtBoundary({
-			narratorId,
-			locale,
-			contextPercent: active._contextUsagePct,
-		});
+		const teamStatus = await writeTeamStatusAtBoundary({ narratorId, locale });
 		if (teamStatus?.turnText)
 			parts.push({ text: teamStatus.turnText, messageId: teamStatus.messageId ?? undefined });
 	}

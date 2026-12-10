@@ -139,7 +139,7 @@ beforeEach(async () => {
 });
 
 const statusText = async (locale: "en" | "zh-CN" = "en") =>
-	(await readTeamStatus(teamId, locale, { now: NOW }))?.text as string;
+	(await readTeamStatus(teamId, locale))?.text as string;
 
 describe("the people of a team", () => {
 	test("members (write) and onlookers (read) from the coordinator's ACL, owner first", async () => {
@@ -231,8 +231,8 @@ describe("the status section", () => {
 		const state = {
 			name: "Big",
 			baseBranch: "main",
-			contextLimit: 60,
-			openItems: Array.from({ length: 30 }, (_, i) => ({
+			// Twelve long items fit with room left for a few names; the crowded case below has none.
+			openItems: Array.from({ length: 12 }, (_, i) => ({
 				state: "queued" as const,
 				title: `${"长".repeat(78)} ${i}`,
 				branch: `team/${"b".repeat(150)}-${i}`,
@@ -242,9 +242,6 @@ describe("the status section", () => {
 			openTotal: 30,
 			finished: 0,
 			approvals: [],
-			weekStart: "2026-11-16",
-			overruns: {},
-			overrunTotal: 0,
 			decisions: [],
 			overlap: null,
 			people: { list, more: true, counts: { members: 26, onlookers: 14 } },

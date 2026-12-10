@@ -4,7 +4,6 @@
  * across builds so the system prompt stays prompt-cache stable.
  */
 import { describe, expect, test } from "bun:test";
-import { DEFAULT_COORDINATOR_LIMITS } from "@shared/project-teams";
 import { TEAM_TRAIT } from "../../narrator-utils";
 import {
 	getCoordinatorBriefSection,
@@ -25,9 +24,6 @@ describe("team lead prompt", () => {
 			const first = getTeamLeadPrompt(locale);
 			expect(getTeamLeadPrompt(locale)).toBe(first);
 			expect(first).toContain("AskUserQuestion");
-			// The limits are per-team settings (P2 reminders carry the numbers): none here.
-			for (const value of Object.values(DEFAULT_COORDINATOR_LIMITS))
-				expect(first).not.toContain(String(value));
 			expect(first).not.toMatch(/\d{4}-\d{2}-\d{2}/);
 		}
 		expect(getTeamLeadPrompt("en")).toContain("Team coordinator");
@@ -128,16 +124,42 @@ describe("team lead prompt", () => {
 		expect(zh).not.toContain("一轮轮评审，直到没有阻塞问题");
 	});
 
-	test("the context rules are actionable and do not claim nothing is cut off", () => {
+	test("the context rules are direct guidance, with no limit mechanism behind them (P5)", () => {
 		const en = getTeamLeadPrompt("en");
-		expect(en).not.toContain("nothing is refused or cut off");
-		expect(en).toContain("Read about two hundred lines at a time at most");
-		expect(en).toContain("a large output then shows only its beginning and end");
-		expect(en).toContain("do not edit files there, switch its branch, stash, reset");
+		for (const phrase of [
+			"Your context is the whole team's memory",
+			"Read about two hundred lines at a time at most",
+			"narrow a search before running it",
+			"through tail or grep, or hand it to a subagent",
+			"Your own hands do the closing steps only",
+			"implementation, debugging, testing and review go to subagents",
+			"do not edit files there, switch its branch, stash, reset or leave a merge in progress",
+			"when it is clean and on the base branch",
+		])
+			expect(en).toContain(phrase);
+		// No suggested limits, reminders or saved outputs: nothing enforces or reports them now.
+		for (const phrase of [
+			"suggested",
+			"reminder line",
+			"beginning and end",
+			"the file the result names",
+			"nothing is refused or cut off",
+		])
+			expect(en).not.toContain(phrase);
 		const zh = getTeamLeadPrompt("zh-CN");
-		expect(zh).not.toContain("不会被拒绝或截断");
-		expect(zh).toContain("一次最多读两百行左右");
-		expect(zh).toContain("只显示开头和结尾");
+		for (const phrase of [
+			"你的上下文是整个团队的记忆",
+			"一次最多读两百行左右",
+			"搜索前先缩小范围",
+			"用 tail 或 grep，或交给子代理",
+			"你自己只做收口的事",
+			"实现、调试、测试、评审都交给子代理",
+			"不要在里面改文件、切分支、stash、reset 或留下没完成的合并",
+			"检出必须干净、就在基线分支上",
+		])
+			expect(zh).toContain(phrase);
+		for (const phrase of ["建议值", "建议上限", "一行提醒", "只显示开头和结尾", "不会被拒绝或截断"])
+			expect(zh).not.toContain(phrase);
 	});
 
 	test("D: dependencies between work items are explained in both locales, as reminders", () => {

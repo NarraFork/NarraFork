@@ -12,14 +12,13 @@
  * Never in the system prompt, the tool definitions or a named context part, so the system
  * prompt of two runs is byte-identical whatever the team did (the team brief is the one part of
  * the team in the coordinator's system prompt: `runtimeBasePrompt`, P4). The text is
- * deterministic: the same state gives the same bytes (no relative times, no "now"; the week of
- * the overrun count is named by its first day), at most {@link TEAM_STATUS_MAX_BYTES}. Beside it
+ * deterministic: the same state gives the same bytes (no relative times, no "now"), at most
+ * {@link TEAM_STATUS_MAX_BYTES}. Beside it
  * the row carries a `teamStatus` body (counts only, ≤ 200 bytes) from which the transcript draws
  * one folded line; the text itself is what unfolds.
  *
- * CONTENT, in this order: heading (team name = coordinator title, base branch), a context note
- * when the last measured use is above the team's suggested share, this week's limit overruns by
- * kind, approvals waiting in the team tree, work items (open ones listed with their own base when
+ * CONTENT, in this order: heading (team name = coordinator title, base branch), approvals
+ * waiting in the team tree, work items (open ones listed with their own base when
  * it is not the team's, finished ones counted), the team's people on one line (M1: members and
  * onlookers by name, at most {@link TEAM_STATUS_MEMBERS_LIMIT} named, the rest counted), the files
  * this team's open items share with other open items (X; only when there is one), the project's
@@ -33,8 +32,8 @@
  * the first time in the window, leaves it, or gains or loses access).
  *
  * READS, all bounded: the team and coordinator rows by primary key; open work items
- * (`team_id, state` index, 31 rows) and capped state/finished counts (1,001 ids each); this
- * week's overrun kinds (`team_id, created_at` index, 1,001 rows); the latest 200 event kinds
+ * (`team_id, state` index, 31 rows) and capped state/finished counts (1,001 ids each); the
+ * latest 200 event kinds
  * and up to 5 decision details by primary key; the live permission registry in memory (at most
  * 1,000 entries looked at) with one `IN` lookup of their narrators; the project's overlap index
  * (`team-overlap.ts`: built from stored paths at most once per pass interval, ≤ 100 items) with
@@ -45,17 +44,12 @@
 
 import { hotSafe } from "@server/lib/hot-safe";
 import {
-	COORDINATOR_OVERRUN_EVENT_PREFIX,
-	COORDINATOR_OVERRUN_KINDS,
-	type CoordinatorOverrunKind,
-	effectiveCoordinatorLimits,
 	TEAM_DECISION_EVENT_KIND,
 	TEAM_STATUS_CADENCE_MS,
 	TEAM_STATUS_MAX_BYTES,
 	TEAM_STATUS_MEMBERS_LIMIT,
 	TEAM_WORK_ITEM_FINISHED_STATES,
 	TEAM_WORK_ITEM_STATES,
-	type TeamSettings,
 	type TeamWorkItemState,
 } from "@shared/project-teams";
 import {
@@ -64,7 +58,7 @@ import {
 	TEAM_STATUS_COUNT_CAP,
 	teamStatusCountText,
 } from "@shared/sidecar-body";
-import { and, asc, desc, eq, gte, inArray, like, notInArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, notInArray } from "drizzle-orm";
 import { db } from "../../db";
 import {
 	narratorMessageRefs,
@@ -82,7 +76,6 @@ import {
 	type TeamStatusLabels,
 } from "../../lib/prompts/team-coordinator-notes";
 import { getTeamPathLockStatusLabels } from "../../lib/prompts/team-path-locks";
-import { beginCoordinatorRun } from "./coordinator-limits";
 import type { TeamOverlapStatus } from "./team-overlap";
 import type { PathLockStatusEntry } from "./team-path-locks";
 import { latestPullRequestLinks } from "./work-items";
@@ -112,13 +105,6 @@ function oneLine(value: string, max: number): string {
 	return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }
 
-/** Monday 00:00 UTC of the week holding `now`. */
-export function teamWeekStart(now: number): Date {
-	const date = new Date(now);
-	const day = (date.getUTCDay() + 6) % 7;
-	return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() - day));
-}
-
 const countText = teamStatusCountText;
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -135,7 +121,6 @@ interface StatusApproval {
 export interface StatusState {
 	name: string;
 	baseBranch: string;
-	contextLimit: number;
 	openItems: Array<{
 		state: TeamWorkItemState;
 		title: string;
@@ -150,9 +135,6 @@ export interface StatusState {
 	openTotal: number;
 	finished: number;
 	approvals: StatusApproval[];
-	weekStart: string;
-	overruns: Partial<Record<CoordinatorOverrunKind, number>>;
-	overrunTotal: number;
 	decisions: Array<{ date: string; summary: string }>;
 	/** X: overlaps with other open items (null when unavailable). */
 	overlap: TeamOverlapStatus | null;
@@ -230,12 +212,11 @@ async function readTeamApprovals(teamId: string): Promise<StatusApproval[]> {
 		.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 }
 
-async function readStatusState(teamId: string, now: number): Promise<StatusState | null> {
+async function readStatusState(teamId: string): Promise<StatusState | null> {
 	const team = db
 		.select({
 			projectId: projectTeams.projectId,
 			baseBranch: projectTeams.baseBranch,
-			settings: projectTeams.settingsJson,
 		})
 		.from(projectTeams)
 		.where(eq(projectTeams.narratorId, teamId))
@@ -289,25 +270,6 @@ async function readStatusState(teamId: string, now: number): Promise<StatusState
 			: [],
 	);
 
-	const week = teamWeekStart(now);
-	const overrunRows = db
-		.select({ kind: teamWorkEvents.kind })
-		.from(teamWorkEvents)
-		.where(
-			and(
-				eq(teamWorkEvents.teamId, teamId),
-				gte(teamWorkEvents.createdAt, week.toISOString()),
-				like(teamWorkEvents.kind, `${COORDINATOR_OVERRUN_EVENT_PREFIX}%`),
-			),
-		)
-		.limit(TEAM_STATUS_LIMITS.countCap + 1)
-		.all();
-	const overruns: Partial<Record<CoordinatorOverrunKind, number>> = {};
-	for (const row of overrunRows) {
-		const kind = row.kind.slice(COORDINATOR_OVERRUN_EVENT_PREFIX.length) as CoordinatorOverrunKind;
-		if (COORDINATOR_OVERRUN_KINDS.includes(kind)) overruns[kind] = (overruns[kind] ?? 0) + 1;
-	}
-
 	const recent = db
 		.select({ id: teamWorkEvents.id, kind: teamWorkEvents.kind })
 		.from(teamWorkEvents)
@@ -349,7 +311,6 @@ async function readStatusState(teamId: string, now: number): Promise<StatusState
 	return {
 		name: oneLine(coordinator?.title ?? "", TEAM_STATUS_LIMITS.titleChars),
 		baseBranch: team.baseBranch,
-		contextLimit: effectiveCoordinatorLimits((team.settings ?? {}) as TeamSettings).contextPercent,
 		openItems: openRows.map((row) => ({
 			state: row.state,
 			title: oneLine(row.title, TEAM_STATUS_LIMITS.titleChars),
@@ -362,9 +323,6 @@ async function readStatusState(teamId: string, now: number): Promise<StatusState
 		openTotal: openStates.length,
 		finished,
 		approvals: await readTeamApprovals(teamId),
-		weekStart: week.toISOString().slice(0, 10),
-		overruns,
-		overrunTotal: overrunRows.length,
 		decisions,
 		overlap: await readOverlapStatus(teamId, team.projectId),
 		pathLocks: await readPathLockStatus(teamId, team.projectId),
@@ -488,10 +446,6 @@ function cutToBytes(text: string, maxBytes: number): string {
 	return text.slice(0, lo);
 }
 
-export interface TeamStatusInput {
-	contextPercent?: number;
-}
-
 /** The people line with the first `named` names of the list, the rest counted. */
 function peopleLine(t: TeamStatusLabels, people: StatusPeople, named: number): string {
 	const shown = people.list.slice(0, named);
@@ -518,26 +472,11 @@ function fitPeople(t: TeamStatusLabels, people: StatusPeople, budget: number): s
 }
 
 /** The status text for this state. Pure: the same state and locale give the same bytes. */
-export function renderTeamStatus(
-	state: StatusState,
-	locale: Locale,
-	input: TeamStatusInput = {},
-): string {
+export function renderTeamStatus(state: StatusState, locale: Locale): string {
 	const t: TeamStatusLabels = getTeamStatusLabels(locale);
 	const max = TEAM_STATUS_MAX_BYTES;
 
 	const header = [t.heading(state.name, state.baseBranch)];
-	const notes: string[] = [];
-	if (input.contextPercent !== undefined && input.contextPercent >= state.contextLimit)
-		notes.push(t.context(state.contextLimit));
-	const byKind = COORDINATOR_OVERRUN_KINDS.flatMap((kind) =>
-		state.overruns[kind] ? [`${t.overrunKind[kind]} ${state.overruns[kind]}`] : [],
-	).join(t.separator);
-	notes.push(
-		state.overrunTotal > 0
-			? t.overruns(state.weekStart, countText(state.overrunTotal), byKind)
-			: t.noOverruns(state.weekStart),
-	);
 	const approvalsHead =
 		state.approvals.length > 0 ? t.approvals(String(state.approvals.length)) : t.noApprovals;
 	const stateCounts = TEAM_WORK_ITEM_STATES.flatMap((itemState) =>
@@ -619,12 +558,11 @@ export function renderTeamStatus(
 		},
 	} satisfies Record<string, ListSection>;
 
-	// Fixed parts first: heading, notes, every section's first line and the people line naming
+	// Fixed parts first: heading, every section's first line and the people line naming
 	// nobody; then the lists and the people's names in priority order with what is left. Sections
 	// are separated by a blank line.
 	const fixed = [
 		...header,
-		...notes,
 		approvalsHead,
 		itemsHead,
 		...(peopleBare ? [peopleBare] : []),
@@ -632,7 +570,7 @@ export function renderTeamStatus(
 		...locksFixed,
 		...(decisionsHead ? [decisionsHead] : []),
 	];
-	const sectionCount = 8;
+	const sectionCount = 7;
 	let used = utf8Bytes(fixed.join("\n")) + sectionCount * 2;
 	const fitted: Record<keyof typeof lists, string[]> = {
 		approvals: [],
@@ -656,7 +594,6 @@ export function renderTeamStatus(
 
 	const sections = [
 		header,
-		notes,
 		[approvalsHead, ...fitted.approvals],
 		[itemsHead, ...fitted.items],
 		...(peopleText ? [[peopleText]] : []),
@@ -688,12 +625,11 @@ export function teamStatusBody(state: StatusState): SideCarTeamStatusBody {
 export async function readTeamStatus(
 	teamId: string,
 	locale: Locale,
-	options: { now?: number; contextPercent?: number } = {},
 ): Promise<{ text: string; body: SideCarTeamStatusBody } | null> {
-	const state = await readStatusState(teamId, options.now ?? Date.now());
+	const state = await readStatusState(teamId);
 	if (!state) return null;
 	return {
-		text: renderTeamStatus(state, locale, { contextPercent: options.contextPercent }),
+		text: renderTeamStatus(state, locale),
 		body: teamStatusBody(state),
 	};
 }
@@ -785,7 +721,6 @@ export interface TeamStatusPassInput {
 	compactSeq: number | null;
 	/** The first pass of a run. */
 	runStart: boolean;
-	contextPercent?: number;
 	now?: number;
 }
 
@@ -797,15 +732,11 @@ export interface TeamStatusPassInput {
 export async function writeTeamStatusAtPass(input: TeamStatusPassInput): Promise<boolean> {
 	const { narratorId, locale, compactSeq, runStart } = input;
 	try {
-		if (runStart) beginCoordinatorRun(narratorId);
 		const last = delivered.get(narratorId);
 		if (!runStart && last && last.compactSeq === compactSeq) return false;
 		const now = input.now ?? Date.now();
 		const delivery = deliverySeam ?? realDelivery;
-		const status = await readTeamStatus(narratorId, locale, {
-			now,
-			contextPercent: input.contextPercent,
-		});
+		const status = await readTeamStatus(narratorId, locale);
 		if (!status) return false;
 		const { text, body } = status;
 		if (
@@ -845,7 +776,6 @@ export async function writeTeamStatusAtPass(input: TeamStatusPassInput): Promise
 export async function writeTeamStatusAtBoundary(input: {
 	narratorId: string;
 	locale: Locale;
-	contextPercent?: number;
 	now?: number;
 }): Promise<{ messageId: string | null; turnText: string | null } | null> {
 	const last = delivered.get(input.narratorId);
@@ -855,10 +785,7 @@ export async function writeTeamStatusAtBoundary(input: {
 	try {
 		last.at = now;
 		const delivery = deliverySeam ?? realDelivery;
-		const status = await readTeamStatus(input.narratorId, input.locale, {
-			now,
-			contextPercent: input.contextPercent,
-		});
+		const status = await readTeamStatus(input.narratorId, input.locale);
 		if (!status || last.text === status.text) return null;
 		const { text, body } = status;
 		const result = await delivery.deliver(input.narratorId, {

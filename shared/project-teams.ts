@@ -36,37 +36,6 @@ export const TEAM_DISBAND_NOTE_SOURCE = "team_disband";
 export const TEAM_BRANCH_MAX_LENGTH = 200;
 
 /**
- * Suggested limits for the coordinator's own work (plan §二.2, decision T4: all soft — never
- * refused or truncated; P2 appends a reminder to the tool result when one is exceeded).
- */
-export interface CoordinatorLimits {
-	/** Lines changed by one Edit/Write (the larger of old and new text). */
-	editLines: number;
-	/** Lines of one newly created file. */
-	newFileLines: number;
-	/** Files changed in one turn. */
-	filesPerTurn: number;
-	/** Lines returned by one Read. */
-	readLines: number;
-	/** Lines returned by one Grep/Glob. */
-	searchLines: number;
-	/** Bytes of one Bash output. */
-	bashOutputBytes: number;
-	/** Context usage share (percent) above which the team status suggests compacting. */
-	contextPercent: number;
-}
-
-export const DEFAULT_COORDINATOR_LIMITS: Readonly<CoordinatorLimits> = Object.freeze({
-	editLines: 30,
-	newFileLines: 60,
-	filesPerTurn: 3,
-	readLines: 300,
-	searchLines: 100,
-	bashOutputBytes: 8 * 1024,
-	contextPercent: 60,
-});
-
-/**
  * Where a team's new work items start (and what `work.sync` brings in):
  * - `remote`: `origin/<base>`, fetched into the remote-tracking ref only (never the local branch
  *   or any working tree);
@@ -79,8 +48,11 @@ export type TeamWorkStart = (typeof TEAM_WORK_START_MODES)[number];
 
 /** Team-level settings. Every field is optional; absent means the default. */
 export interface TeamSettings {
-	/** Overrides of {@link DEFAULT_COORDINATOR_LIMITS}. */
-	coordinatorLimits?: Partial<CoordinatorLimits>;
+	/**
+	 * The coordinator's old suggested limits (P2, removed in P5). Kept so stored settings still
+	 * read and old clients can still send it; nothing reads it now.
+	 */
+	coordinatorLimits?: Record<string, number>;
 	/** Kept so stored settings still read; nothing reads it now (agents merge with git or gh). */
 	mergeNeedsPerson?: boolean;
 	/** Where new work items start; absent follows the project default ({@link TeamWorkStart}). */
@@ -93,11 +65,6 @@ export interface TeamSettings {
  * at once never overwrite each other.
  */
 export type TeamSettingsPatch = { [K in keyof TeamSettings]?: TeamSettings[K] | null };
-
-/** The effective coordinator limits of a team. */
-export function effectiveCoordinatorLimits(settings: TeamSettings | null | undefined) {
-	return { ...DEFAULT_COORDINATOR_LIMITS, ...(settings?.coordinatorLimits ?? {}) };
-}
 
 /** What the caller may do with a team: write = member, read = onlooker. */
 export type TeamAccess = "read" | "write";
@@ -163,7 +130,7 @@ export const TEAM_EVENT_DETAIL_MAX_BYTES = 8 * 1024;
 export const TEAM_EVENT_ACTOR_KINDS = ["person", "agent", "system"] as const;
 export type TeamEventActorKind = (typeof TEAM_EVENT_ACTOR_KINDS)[number];
 
-/** Team-level event kinds recorded by P1 (overruns and decisions aside). Later PRs add their own. */
+/** Team-level event kinds recorded by P1 (decisions aside). Later PRs add their own. */
 export const TEAM_LEVEL_EVENT_KINDS = [
 	"team.created",
 	"team.brief",
@@ -173,26 +140,15 @@ export const TEAM_LEVEL_EVENT_KINDS = [
 ] as const;
 export type TeamEventKind =
 	| (typeof TEAM_LEVEL_EVENT_KINDS)[number]
-	| CoordinatorOverrunEventKind
 	| typeof TEAM_DECISION_EVENT_KIND;
 
-// ── P2: coordinator reminders and team status ────────────────────────────────
+// ── P2: team status ─────────────────────────────────────────────────────────
 
-/** The per-call limits a coordinator's tool call can go over (context use is a status note). */
-export const COORDINATOR_OVERRUN_KINDS = [
-	"editLines",
-	"newFileLines",
-	"filesPerTurn",
-	"readLines",
-	"searchLines",
-	"bashOutputBytes",
-] as const;
-export type CoordinatorOverrunKind = (typeof COORDINATOR_OVERRUN_KINDS)[number];
-
-/** Event kind prefix of a recorded overrun: `coordinator.overrun.<CoordinatorOverrunKind>`. */
+/**
+ * Event kind prefix of an old coordinator limit overrun (`coordinator.overrun.<kind>`, P2). P5
+ * removed the limits: nothing writes these now, but old rows stay in the activity feed.
+ */
 export const COORDINATOR_OVERRUN_EVENT_PREFIX = "coordinator.overrun.";
-export type CoordinatorOverrunEventKind =
-	`${typeof COORDINATOR_OVERRUN_EVENT_PREFIX}${CoordinatorOverrunKind}`;
 
 /**
  * A decision the coordinator took on people's behalf (plan §二.14 "决定替人做了要说"), with

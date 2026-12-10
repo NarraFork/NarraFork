@@ -41,7 +41,6 @@ const {
 	readTeamStatus,
 	setTeamStatusDelivery,
 	TEAM_STATUS_SOURCE,
-	teamWeekStart,
 	writeTeamStatusAtBoundary,
 	writeTeamStatusAtPass,
 } = status;
@@ -167,10 +166,8 @@ afterEach(() => {
 	setTeamStatusDelivery(null);
 });
 
-const read = (locale: "en" | "zh-CN" = "en", contextPercent?: number) =>
-	readTeamStatus(teamId, locale, { now: NOW, contextPercent }).then(
-		(status) => status?.text as string,
-	);
+const read = (locale: "en" | "zh-CN" = "en") =>
+	readTeamStatus(teamId, locale).then((status) => status?.text as string);
 
 describe("the status text", () => {
 	test("names the team and every section; the brief is not in it (P4)", async () => {
@@ -183,11 +180,9 @@ describe("the status text", () => {
 		addPermission(workerId, "Bash", { command: "git push origin team/parser" });
 		addPermission(teamId, "Edit", { file_path: "src/app.ts" });
 		addPermission(strangerId, "Bash", { command: "rm -rf /elsewhere" });
+		// Old limit overruns (P2, removed in P5) stay in the table but never reach the status.
 		addEvent("coordinator.overrun.editLines", "2026-11-17T09:00:00.000Z", { size: 80 });
-		addEvent("coordinator.overrun.editLines", "2026-11-16T00:00:00.000Z", { size: 40 });
 		addEvent("coordinator.overrun.bashOutputBytes", "2026-11-18T08:00:00.000Z", { size: 9000 });
-		// Last week: not counted.
-		addEvent("coordinator.overrun.readLines", "2026-11-15T23:59:59.999Z", { size: 900 });
 		addEvent("team.decision", "2026-11-17T10:00:00.000Z", {
 			summary: "Chose SQLite for the cache",
 		});
@@ -195,8 +190,6 @@ describe("the status text", () => {
 		expect(text).toBe(
 			[
 				'[Team status] Team "Status team", base branch main. Written by the system, not by a person.',
-				"",
-				"Your suggested limits were exceeded 3 times this week (since 2026-11-16, UTC): edit size 2, command output 1.",
 				"",
 				"Waiting for a person's approval: 2.",
 				"- Bash by worker one: git push origin team/parser",
@@ -215,6 +208,7 @@ describe("the status text", () => {
 		expect(text).not.toContain("elsewhere");
 		expect(text).not.toContain("Always run the targeted tests.");
 		expect(text).not.toMatch(/brief/i);
+		expect(text).not.toMatch(/suggested|limit|context/i);
 	});
 
 	test("the counts beside the text: small, and what the section heads say", async () => {
@@ -224,7 +218,7 @@ describe("the status text", () => {
 		addItem("Old thing", "merged");
 		addItem("Dropped", "cancelled");
 		addPermission(workerId, "Bash", { command: "git status" });
-		const status = await readTeamStatus(teamId, "en", { now: NOW });
+		const status = await readTeamStatus(teamId, "en");
 		expect(status?.body).toEqual({
 			kind: "teamStatus",
 			items: { queued: 1, in_progress: 2 },
@@ -236,22 +230,18 @@ describe("the status text", () => {
 		});
 		expect(Buffer.byteLength(JSON.stringify(status?.body), "utf8")).toBeLessThanOrEqual(200);
 		// Deterministic like the text.
-		expect((await readTeamStatus(teamId, "en", { now: NOW }))?.body).toEqual(status?.body);
+		expect((await readTeamStatus(teamId, "en"))?.body).toEqual(status?.body);
 	});
 
 	test("counts past the cap: the body stops one past it and both views say 1000+", () => {
 		const state = {
 			name: "Busy",
 			baseBranch: "main",
-			contextLimit: 60,
 			openItems: [],
 			openCounts: { queued: 1001, in_progress: 3 },
 			openTotal: 1004,
 			finished: 1001,
 			approvals: [],
-			weekStart: "2026-11-16",
-			overruns: {},
-			overrunTotal: 0,
 			decisions: [],
 			overlap: null,
 			people: null,
@@ -338,7 +328,8 @@ describe("the status text", () => {
 		const text = await read("zh-CN");
 		expect(text).toContain("[团队状态] 团队「Status team」，基线分支 main。");
 		expect(text).toContain("工作项：还没有。");
-		expect(text).toContain("本周（自 2026-11-16 起，UTC）没有超出建议上限。");
+		expect(text).not.toContain("建议");
+		expect(text).not.toContain("上下文");
 	});
 
 	test("byte-identical for identical state; different when the state changes", async () => {
@@ -350,13 +341,6 @@ describe("the status text", () => {
 		const second = await read();
 		expect(second).not.toBe(first);
 		expect(await read()).toBe(second);
-	});
-
-	test("a context note above the team's suggested share only", async () => {
-		expect(await read("en", 59)).not.toContain("Context use");
-		expect(await read("en", 60)).toContain(
-			"Context use is above the team's suggested 60%: compact when the work allows.",
-		);
 	});
 
 	test("capped at 6 KB: lists are cut and counted, a long brief changes nothing", async () => {
@@ -388,17 +372,7 @@ describe("the status text", () => {
 	});
 
 	test("a team-less narrator has no status", async () => {
-		expect(await readTeamStatus(strangerId, "en", { now: NOW })).toBeNull();
-	});
-
-	test("the week starts on Monday, UTC", () => {
-		expect(teamWeekStart(NOW).toISOString()).toBe("2026-11-16T00:00:00.000Z");
-		expect(teamWeekStart(Date.UTC(2026, 10, 16, 0, 0, 0)).toISOString()).toBe(
-			"2026-11-16T00:00:00.000Z",
-		);
-		expect(teamWeekStart(Date.UTC(2026, 10, 22, 23, 59, 59)).toISOString()).toBe(
-			"2026-11-16T00:00:00.000Z",
-		);
+		expect(await readTeamStatus(strangerId, "en")).toBeNull();
 	});
 });
 
@@ -568,9 +542,7 @@ describe("through the real injection path", () => {
 		expect(injection?.modelText).toContain("[Team status]");
 		expect(injection?.modelText).not.toContain("Always run the targeted tests.");
 		expect(injection?.body).toMatchObject({ kind: "teamStatus", approvals: 0, base: "main" });
-		expect(injection?.modelText).toBe(
-			(await readTeamStatus(teamId, "en", { now: NOW }))?.text as string,
-		);
+		expect(injection?.modelText).toBe((await readTeamStatus(teamId, "en"))?.text as string);
 		// The same state at the next run start: the row is still in history, nothing new.
 		expect(
 			await writeTeamStatusAtPass({

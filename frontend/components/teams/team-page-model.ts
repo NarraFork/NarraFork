@@ -9,6 +9,7 @@
  * Pure: no DOM, no React.
  */
 import {
+	COORDINATOR_OVERRUN_EVENT_PREFIX,
 	pendingDependencies,
 	TEAM_LEVEL_EVENT_KINDS,
 	TEAM_OVERLAP_EVENT_KINDS,
@@ -104,7 +105,8 @@ const KNOWN_EVENT_KINDS: ReadonlySet<string> = new Set([
 
 /** The i18n key (under `teams.event.`) of an event's headline. */
 export function eventLabelKey(kind: string): string {
-	if (kind.startsWith("coordinator.overrun.")) return "overrun";
+	// Old rows only (P2's limits, removed in P5): nothing writes them now.
+	if (kind.startsWith(COORDINATOR_OVERRUN_EVENT_PREFIX)) return "overrun";
 	return KNOWN_EVENT_KINDS.has(kind) ? kind.replace(".", "_") : "other";
 }
 
@@ -291,7 +293,7 @@ export function eventNote(
 				: { key: "decisionAgent", values: { tool } };
 		}
 		default:
-			if (event.kind.startsWith("coordinator.overrun.")) {
+			if (event.kind.startsWith(COORDINATOR_OVERRUN_EVENT_PREFIX)) {
 				const size = num(detail.size);
 				const limit = num(detail.limit);
 				const tool = text(detail.tool, 60) ?? "";

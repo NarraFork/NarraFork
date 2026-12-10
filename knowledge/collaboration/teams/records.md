@@ -77,7 +77,7 @@ keywords:
   - team_upgrade
   - team_disband
 status: draft
-verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
+verified_at: f5628c2f02cfe9e06be996d9c27c41c37f302f47
 ---
 # 团队与成员
 
@@ -103,7 +103,7 @@ verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
 - 协调者的 cwd 永远是项目的 `gitPath`，不是用户选的子目录（`createTeam`）。
 - 团队列表 `GET /api/projects/:projectId/teams`（`listProjectTeamsQuerySchema`：`status`、`limit` ≤100、`cursor`）；带 `counts=true` 时每页最多 24 个团队，每个团队多一个 `card`（项目页团队卡片的数字，`team-board.ts:readTeamCards`，见[项目页](../project-pages.md)）。
 - 改基线分支（`PATCH …/teams/:teamId`，`updateTeam`）要项目写权限（见上文驱动协调者的项目写门），再同样先过 `assertTeamProjectUsable`（事务外的异步 git，`team-git` 的超时），解析不到 → 409 `TEAM_BASE_BRANCH_UNRESOLVED`，原基线不变；事务内项目 `gitPath` 变了 → 409 `TEAM_PROJECT_CHANGED`。只改简报或设置不跑 git。团队设置对话框（徽标弹层打开）把拒绝写在基线分支字段上（`TeamSettingsModal.tsx:settingsErrorKey`，中英文）；项目写权限的拒绝不在其中，按通用错误显示 `errors.json` 里这个码的文案。改基线的项目写门测试在 `project-teams-members.test.ts`（只读项目成员改简介、原样重写基线、归档与取消归档照常，改基线 403 且同请求的简介不写，项目写者可改；原样重写不覆盖并发改动；评审开始后被降为项目只读，协调者计划的评审结论被丢弃）。
-- 设置（`TeamSettings`，`validators/project-teams.ts:teamSettingsSchema`，严格、≤16KB）可带 `workStart`（`remote` / `local`）：新工作项从 `origin/<基线>` 还是本地基线开始。创建时整份给；`PATCH` 只给要改的键（`teamSettingsPatchSchema`，`null` 删掉一个键），事务里与已存的合并（`team-service.ts:applySettingsPatch`），两个人同时改不同的键不会互相覆盖；设置对话框只发 `workStart`（`workStartPatch`）。团队详情另带 `workStartDefault`（团队不设时的值：项目默认，否则按 origin 是否在 GitHub；还没读出时 null），见[合并工作项与基线配置](merge.md)。
+- 设置（`TeamSettings`，`validators/project-teams.ts:teamSettingsSchema`，严格、≤16KB）可带 `workStart`（`remote` / `local`）：新工作项从 `origin/<基线>` 还是本地基线开始。创建时整份给；`PATCH` 只给要改的键（`teamSettingsPatchSchema`，`null` 删掉一个键），事务里与已存的合并（`team-service.ts:applySettingsPatch`），两个人同时改不同的键不会互相覆盖；设置对话框只发 `workStart`（`workStartPatch`）。旧的 `coordinatorLimits`（P5 删除）任意形状都收下，在创建和 `PATCH` 的解析结果里丢掉，不存也不报 400。团队详情另带 `workStartDefault`（团队不设时的值：项目默认，否则按 origin 是否在 GitHub；还没读出时 null），见[合并工作项与基线配置](merge.md)。
 
 两个创建入口，都调同一条 `POST /api/projects/:projectId/teams`，字段都来自 `components/teams/TeamCreateFields.tsx`（名称、基线分支、说明；「升级为团队」的对话框也用它，见[团队面板](page.md)）：
 - 名称、基线分支、说明的 Zod 规则只有一份，在 `shared/project-team-draft.ts`（`teamNameSchema`、`teamBaseBranchSchema`、`teamBriefSchema`，`gitBranchName` 也在这里，`validators/common.ts` 转出）；路由校验器 `validators/project-teams.ts` 与前端 `teams/team-draft.ts:checkTeamDraft` 都用它。`useTeamDraft().submit()` 在草稿不合规时返回 null 并在对应字段显示错误，两个入口都因此不发请求。
@@ -157,7 +157,7 @@ verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
 - 谁能解散：项目写权限 + 会话 owner 或管理员。读不到 → 404；能写不能管 → 403。
 - 拒绝：协调者已归档 → 409 `TEAM_ARCHIVED`（先取消归档）；`working`/`waiting` 或持有执行权 → 409 `NARRATOR_EXECUTION_BUSY`；还有未收尾或仍记录 worktree 的工作项 → 409 `TEAM_HAS_LIVE_WORK`。
 - 写入：`narratorTraitsLock` 内一个事务，先按重读的协调者行再判 owner/管理员（`managesInTransaction`，否则 403），再 `deleteTeamOfNarratorInTransaction` 删团队行（工作项与事件级联删除），去掉 `team` trait。标题、受众、消息和钉住的 `contextProjectId` 都不动。
-- 提交后：`forgetTeamSessions()`、`forgetTeamStatus`、`forgetCoordinatorRun`、`cancelCheckin`、异步删 `coordinator-outputs/<id>`；广播 `custom_traits_changed` 与 `announceTeamChange`；写一条 `team_disband` 说明（同样的确定 id 规则）；`removeTabFromAllUsers("team", id)` 移除所有人侧栏里的团队标签（会话自己的标签保留，失败只记日志）。`Team` 工具由运行时的卸载对账从下一次请求里去掉，不需要重建基线。
+- 提交后：`forgetTeamSessions()`、`forgetTeamStatus`、`cancelCheckin`；广播 `custom_traits_changed` 与 `announceTeamChange`；写一条 `team_disband` 说明（同样的确定 id 规则）；`removeTabFromAllUsers("team", id)` 移除所有人侧栏里的团队标签（会话自己的标签保留，失败只记日志）。`Team` 工具由运行时的卸载对账从下一次请求里去掉，不需要重建基线。
 
 生命周期：
 - 归档协调者即归档团队，`project_teams.status` 镜像协调者状态（`startTeamStatusSync`）；已归档团队不能改（409 `TEAM_ARCHIVED`）。
@@ -173,7 +173,7 @@ verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
 ## 从哪读起
 - `server/services/teams/team-service.ts`：团队创建、读取、访问判定（本节点的入口，锚在总览）。
 - `team-members.ts`：成员拼装；`team-membership.ts`：会话归属；`team-records.ts`：删除前检查；`coordinator-drive-access.ts`：驱动协调者的项目写门。
-- `server/lib/validators/project-teams.ts`：团队路由的 Zod 校验（`mergeNeedsPerson` 仍收、没人读，旧设置照样通过）。
+- `server/lib/validators/project-teams.ts`：团队路由的 Zod 校验（`mergeNeedsPerson` 仍收、没人读；`coordinatorLimits` 收下即丢；旧设置照样通过）。
 - `server/db/schema.ts`：`project_teams`、`team_work_items`、`team_work_item_dependencies`、`team_work_events` 四张表。
 
 ## 改它时

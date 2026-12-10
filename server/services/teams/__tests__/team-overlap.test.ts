@@ -747,9 +747,9 @@ describe("team status section", () => {
 			holderId: LEAD_A,
 			actor: { kind: "agent", id: LEAD_A },
 		});
-		const first = await readTeamStatus(LEAD_A, "en", { now: clockNow });
+		const first = await readTeamStatus(LEAD_A, "en");
 		overlap.invalidateProjectOverlaps(PROJECT);
-		const second = await readTeamStatus(LEAD_A, "en", { now: clockNow });
+		const second = await readTeamStatus(LEAD_A, "en");
 		expect(first?.text).toBe(second?.text ?? "");
 		const text = first?.text ?? "";
 		expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(shared.TEAM_STATUS_MAX_BYTES);
@@ -761,7 +761,7 @@ describe("team status section", () => {
 		expect(text).toContain("- drizzle/**: held by you\n- server/db/schema.ts: no holder");
 
 		// Lead B reads Lead A (project-visible): named, in Chinese too.
-		const zh = (await readTeamStatus(LEAD_B, "zh-CN", { now: clockNow }))?.text ?? "";
+		const zh = (await readTeamStatus(LEAD_B, "zh-CN"))?.text ?? "";
 		expect(zh).toContain("同时改动的文件：15 处");
 		expect(zh).toContain("team「Lead A」的「A work」");
 		expect(zh).toContain("- drizzle/**：由团队「Lead A」持有");
@@ -772,7 +772,7 @@ describe("team status section", () => {
 		sqlite.run("DELETE FROM team_path_locks");
 		setExclusivePaths(null);
 		overlap.invalidateProjectOverlaps(PROJECT);
-		const quiet = (await readTeamStatus(LEAD_A, "en", { now: clockNow }))?.text ?? "";
+		const quiet = (await readTeamStatus(LEAD_A, "en"))?.text ?? "";
 		expect(quiet).not.toContain("Files your open work items share");
 		expect(quiet).not.toContain("Exclusive paths");
 	});
@@ -1076,7 +1076,7 @@ describe("review round 2: merge detection without false positives", () => {
 		expect(itemRow(detached.id)?.state).toBe("ready");
 		// The reset branch no longer holds the ready head: flagged in the team status (the item
 		// keeps that head until cancelled); a detached worktree leaves the branch as it was.
-		const status = (await readTeamStatus(LEAD_A, "en", { now: clockNow }))?.text ?? "";
+		const status = (await readTeamStatus(LEAD_A, "en"))?.text ?? "";
 		expect(status).toContain(
 			"Ready work items whose branch no longer contains the commit recorded when they were marked ready (reset or rewritten): Reset after ready.",
 		);

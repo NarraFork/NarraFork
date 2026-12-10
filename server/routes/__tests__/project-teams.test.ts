@@ -285,11 +285,28 @@ describe("creating a team", () => {
 			{ name: "x", baseBranch: "../main" },
 			{ name: "x", baseBranch: "-main" },
 			{ name: "x", settings: { unknown: 1 } },
-			{ name: "x", settings: { coordinatorLimits: { editLines: 0 } } },
 			{ name: "x", extra: true },
 		]) {
 			const response = await call(OWNER, `/projects/${projectId}/teams`, { method: "POST", body });
 			expect(response.status).toBe(400);
+		}
+	});
+
+	test("an old client's coordinator limits are accepted and dropped (removed in P5)", async () => {
+		const created = await call(OWNER, `/projects/${projectId}/teams`, {
+			method: "POST",
+			body: { name: "Old client", settings: { coordinatorLimits: { editLines: 0 } } },
+		});
+		expect(created.status).toBe(201);
+		expect(created.body.settings).toEqual({});
+		const path = `/projects/${projectId}/teams/${created.body.id}`;
+		for (const coordinatorLimits of [{ readLines: 50 }, null]) {
+			const patched = await call(OWNER, path, {
+				method: "PATCH",
+				body: { settings: { coordinatorLimits, mergeNeedsPerson: true } },
+			});
+			expect(patched.status).toBe(200);
+			expect(patched.body.settings).toEqual({ mergeNeedsPerson: true });
 		}
 	});
 });

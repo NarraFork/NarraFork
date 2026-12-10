@@ -35,7 +35,7 @@ keywords:
   - fetchBaseFromOrigin
   - GIT_TOO_OLD_FOR_PARTIAL_CLONE
 status: draft
-verified_at: db39c51fd4170e3d89f6115c36ec0ef6d6f45b49
+verified_at: f5628c2f02cfe9e06be996d9c27c41c37f302f47
 ---
 # 合并工作项与基线配置
 
@@ -47,7 +47,7 @@ verified_at: db39c51fd4170e3d89f6115c36ec0ef6d6f45b49
 旧事件照样读（没有新列，也不改旧行）：
 - 以前的服务端合并与 PR 写过的事件种类（`work.merge_requested`、`work.merge_failed`、`work.merge_prepared`、`work.pr_pushed`、`work.pr_opened`、`work.pr_checks`、`work.pr_closed`、`work.pr_queued`，`work.merged` 的 `detectedBy: "local_merge"` / `"pull_request"`）留在 `shared/project-teams.ts` 的事件种类里，活动流（`team-page-model.ts:eventNote`）与两种语言的 `teams.eventNote.*`、事件标签照样显示；不再有代码写它们。注入来源 `team_merge`（以前的合并通知）同样只为旧消息留着标签。以前服务端准备好、却没快进的合并会在用户仓库留下私有 ref `refs/narrafork/team-merges/<itemId>`，现在不再有维护任务清理它；不需要时可手动删除：`git for-each-ref --format='%(refname)' refs/narrafork/team-merges/ | xargs -r -n1 git update-ref -d`。
 - 服务端以前为某项开过、仍开着的 PR：`work.list` 的未结束项（`pullRequest {pr, url}`）与团队状态行（` — PR <链接>`）带它的链接（`work-items.ts:latestPullRequestLinks`）：每项一次有上限的索引读（最新 20 条 `work.pr_opened`/`work.pr_closed`），取最新一条有效的 `work.pr_opened`，同仓库同编号更新的 `work.pr_closed` 表示已关（之后又开的照算）；只给 http(s) 链接。协调者用 gh 接着处理它。不再按 origin 现在指向的仓库过滤（不读 hosting）。
-- 设置里残留的键照收不报 400：团队的 `settings.mergeNeedsPerson`、项目的 `chapterSettings.teams.github`（以前确认的 GitHub 仓库）；前者没人读，后者项目 PATCH 收下后丢掉（`routes/projects.ts:withoutOldGithubPin`），前端也从不回发。
+- 设置里残留的键照收不报 400：团队的 `settings.mergeNeedsPerson`（以及收下即丢的 `settings.coordinatorLimits`，见[协调者](coordinator.md)）、项目的 `chapterSettings.teams.github`（以前确认的 GitHub 仓库）；前者没人读，后者项目 PATCH 收下后丢掉（`routes/projects.ts:withoutOldGithubPin`），前端也从不回发。
 
 基线与新工作的起点（W，`team-work-start.ts`、`team-hosting.ts`）：
 - 基线分支按团队存（`project_teams.base_branch`），新团队取项目 `projects.default_branch`（项目设置页「工作区与容器」组的「团队默认设置」可改），再缺省 `main`。
