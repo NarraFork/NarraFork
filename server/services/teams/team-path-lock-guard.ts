@@ -5,20 +5,33 @@
  * Every agent file write (Write, Edit, NotebookEdit, StructSed, a Browser screenshot saved to a
  * file, a TransferFile download, and the obvious write targets of a shell command) whose target
  * lies in a project's repository or one of its worktrees, under one of the project's exclusive
- * paths, is refused unless the writing narrator holds that path's lock:
+ * paths, is refused unless the writing narrator holds that path's lock, or is a subagent the
+ * holder started (up its `parent` chain, {@link narratorsWritingAs}):
  *  - held by another member of the writer's team: refused, naming the holder and a ready Send
  *    line (or, when Send from the writer cannot reach it, asking for a report instead);
  *  - held by an agent of another team (or the writer is in no team): refused, asking the writer to
  *    put the change in its delivery notes or report;
- *  - held by nobody: refused, asking for the coordinator to assign it (`Team lock.assign`).
+ *  - held by nobody: refused, asking for the coordinator to assign it (`Team lock.assign`);
+ *  - the lock state could not be read for a write that may fall under an exclusive path: refused,
+ *    asking to try again shortly (a write no exclusive path can touch is never refused for it).
  * The refusal ignores the permission mode (bypassPermissions included). People's file operations
  * and file restores never pass through here; neither do remote devices.
  *
  * Two halves, like the team worktree allowance: {@link loadTeamPathLockGuard} reads, before the
- * synchronous decision, the projects with exclusive paths (cached), the roots (repository and
- * worktrees) of the projects a target falls in, their lock rows and each holder as the writer sees
- * it; {@link resolveTeamPathLockDeny} then matches in memory, O(targets × exclusive paths). The
- * loader only reads indexed rows under LIMITs and never runs git.
+ * synchronous decision, what the decision needs; {@link resolveTeamPathLockDeny} then matches in
+ * memory, O(targets × exclusive paths). The loader reads in stages and stops at the first that
+ * rules the call out:
+ *  1. the projects with exclusive paths and their repository roots (cached
+ *     {@link PROJECTS_TTL_MS}; the last list read is kept for when a refresh fails). No project
+ *     has any: nothing else is read, and the caller does not even resolve its targets;
+ *  2. in memory: whether some tail of a target (what it would be relative to any root it lies in)
+ *     touches one project's globs. None does: nothing is read (no worktree list, no lock);
+ *  3. only for the projects a target may touch: their worktree roots (indexed, LIMITed, realpath
+ *     cached), the longest root of each target, the lock rows of the globs touched, each holder
+ *     as the writer sees it, and — when a touched glob is held by another narrator — the
+ *     writer's `parent` chain (at most `HOLDER_CHAIN_DEPTH` primary-key reads).
+ * It never runs git. {@link teamPathLockGuardCurrent} re-reads the touched lock rows when the
+ * tool body starts (the decision and the body are apart in time).
  */
 
 import { realpath } from "node:fs/promises";
@@ -33,7 +46,12 @@ import { caseInsensitiveFileNames, localPathIdentityKey } from "../../lib/platfo
 import { getTeamPathLockDenyLabels } from "../../lib/prompts/team-path-locks";
 import { directoryTouchesGlob, exclusivePathsOf, pathTouchesGlob } from "./exclusive-paths";
 import { teamIdOfNarrator } from "./team-membership";
-import { holderLabel, pathLockRowsOf } from "./team-path-locks";
+import {
+	holderLabel,
+	narratorsWritingAs,
+	type PathLockRow,
+	pathLockRowsOf,
+} from "./team-path-locks";
 
 /** One path an agent call writes: absolute, symlinks resolved; `subtree` when a whole directory. */
 export interface PathLockWriteTarget {
@@ -71,8 +89,20 @@ interface GuardProject {
 export interface TeamPathLockGuard {
 	writerId: string;
 	locale: Locale;
+	/**
+	 * The narrators whose locks are the writer's: itself, then up its `parent` chain while it is
+	 * a subagent (a holder's subagents write as the holder).
+	 */
+	writesAs: string[];
 	hits: GuardHit[];
 	projects: Map<string, GuardProject>;
+	/**
+	 * The lock state could not be read for a target that may lie under an exclusive path: the
+	 * write is refused (try again shortly). `glob` when it is known which one.
+	 */
+	unavailable?: { shown: string; glob: string | null };
+	/** The (project, glob) pairs the targets touch and their holders as read (the fence). */
+	touched: Array<{ projectId: string; pattern: string; holder: string | null }>;
 }
 
 interface ExclusiveProject {
@@ -88,12 +118,26 @@ const PROJECTS_SCAN = 500;
 const WORKTREES_SCAN = 256;
 /** How long the list of projects with exclusive paths is reused (also dropped on settings save). */
 const PROJECTS_TTL_MS = 10_000;
+/** Segments of a target looked at for its tails (deeper ones cannot be a repository's). */
+const TAIL_SEGMENTS = 64;
+/** Canonical worktree roots remembered (a root's realpath does not change while it exists). */
+const CANONICAL_ROOTS_CACHED = 2048;
 
 let projectsCache: { at: number; list: Promise<ExclusiveProject[]> } | null = null;
+/** The last list read successfully: used when a refresh fails. */
+let lastProjects: ExclusiveProject[] | null = null;
+const canonicalRoots = new Map<string, string>();
 
 /** Drop the cached list of projects with exclusive paths (a project's settings changed). */
 export function invalidateExclusivePathProjects(): void {
 	projectsCache = null;
+}
+
+/** Forget even the last list read (tests: a first read that fails has nothing to fall back on). */
+export function resetExclusivePathProjectsForTests(): void {
+	projectsCache = null;
+	lastProjects = null;
+	canonicalRoots.clear();
 }
 
 const fold = (path: string) => localPathIdentityKey(path);
@@ -129,11 +173,40 @@ function exclusiveProjects(): Promise<ExclusiveProject[]> {
 	if (!projectsCache || now - projectsCache.at > PROJECTS_TTL_MS) {
 		const list = readExclusiveProjects();
 		projectsCache = { at: now, list };
-		list.catch(() => {
-			if (projectsCache?.list === list) projectsCache = null;
-		});
+		list.then(
+			(read) => {
+				lastProjects = read;
+			},
+			() => {
+				if (projectsCache?.list === list) projectsCache = null;
+			},
+		);
 	}
 	return projectsCache.list;
+}
+
+/** The projects with exclusive paths, the last list read when a refresh fails, else null. */
+async function exclusiveProjectsOrLast(): Promise<ExclusiveProject[] | null> {
+	try {
+		return await exclusiveProjects();
+	} catch (error) {
+		logger.warn("Projects' exclusive paths could not be read; using the last list read", {
+			error: String(error),
+			lastKnown: lastProjects !== null,
+		});
+		return lastProjects;
+	}
+}
+
+/**
+ * Whether any project may have exclusive paths (one cached read): false lets a caller skip
+ * resolving a call's write targets at all. True when the list cannot be read and none was read
+ * before (the loader then refuses the write: the paths are unknown).
+ */
+export async function exclusivePathsMayApply(): Promise<boolean> {
+	if (activeDatabaseBackend !== "sqlite") return false;
+	const list = await exclusiveProjectsOrLast();
+	return list === null || list.length > 0;
 }
 
 /** The local worktrees of a project: those scoped to it and those of its open team items. */
@@ -165,7 +238,17 @@ function worktreeRootsOf(projectId: string): string[] {
 		)
 		.limit(WORKTREES_SCAN)
 		.all();
-	return [...new Set([...scoped, ...team].map((row) => fold(row.path)))];
+	return [...new Set([...scoped, ...team].map((row) => row.path))];
+}
+
+/** A worktree root's identity key: symlinks resolved like the targets' (remembered). */
+async function canonicalWorktreeRoot(path: string): Promise<string> {
+	const known = canonicalRoots.get(path);
+	if (known !== undefined) return known;
+	const key = await canonicalRoot(path);
+	if (canonicalRoots.size >= CANONICAL_ROOTS_CACHED) canonicalRoots.clear();
+	canonicalRoots.set(path, key);
+	return key;
 }
 
 const separators = /\\/g;
@@ -179,9 +262,47 @@ function relativeTo(root: string, path: string): string | null {
 }
 
 /**
- * Read what deciding these targets needs; null when none of them lies in a project with exclusive
- * paths (most calls: one cached list and no other read). Never throws: an unreadable state is
- * logged and gives null, like the team worktree allowance withdrawing.
+ * The globs a target may touch from any root it could lie in: a root's relative path is always a
+ * tail of the target's segments, so a glob no tail touches is out of reach. In memory.
+ */
+function globsTailsTouch(
+	key: string,
+	subtree: boolean,
+	globs: readonly string[],
+	folded: boolean,
+): string[] {
+	const segments = key.replace(separators, "/").split("/").filter(Boolean).slice(-TAIL_SEGMENTS);
+	const found: string[] = [];
+	for (const glob of globs)
+		for (let start = segments.length - 1; start >= 0; start--)
+			if (touchesGlob(segments.slice(start).join("/"), subtree, glob, folded)) {
+				found.push(glob);
+				break;
+			}
+	return found;
+}
+
+function unavailableGuard(
+	input: { narratorId: string; locale: Locale },
+	shown: string,
+	glob: string | null,
+): TeamPathLockGuard {
+	return {
+		writerId: input.narratorId,
+		locale: input.locale,
+		writesAs: [input.narratorId],
+		hits: [],
+		projects: new Map(),
+		unavailable: { shown, glob },
+		touched: [],
+	};
+}
+
+/**
+ * Read what deciding these targets needs; null when no target can lie under an exclusive path
+ * (most calls: one cached list and an in-memory match, nothing else read). Never throws: when the
+ * state cannot be read for a target that may lie under an exclusive path, the guard refuses it
+ * (`unavailable`); a target no exclusive path can touch is never refused for it.
  */
 export async function loadTeamPathLockGuard(input: {
 	narratorId: string;
@@ -189,17 +310,39 @@ export async function loadTeamPathLockGuard(input: {
 	locale: Locale;
 }): Promise<TeamPathLockGuard | null> {
 	if (activeDatabaseBackend !== "sqlite" || input.targets.length === 0) return null;
-	try {
-		const list = await exclusiveProjects();
-		if (list.length === 0) return null;
-		const keys = input.targets.map((target) => ({ ...target, key: fold(target.path) }));
-		// Roots: each project's repository, plus its worktrees when a target might be in one.
-		const roots: Array<{ root: string; projectId: string }> = [];
+	const list = await exclusiveProjectsOrLast();
+	// Never read, not even once: which paths are exclusive is unknown, so no write is let through.
+	if (list === null) return unavailableGuard(input, input.targets[0]?.path ?? "", null);
+	if (list.length === 0) return null;
+	const folded = caseInsensitiveFileNames();
+	const keys = input.targets.map((target) => ({ ...target, key: fold(target.path) }));
+	// Stage 2, in memory: the projects (and their globs) some target may touch.
+	const reachable = new Map<string, Set<string>>();
+	let firstReach: { shown: string; glob: string | null } | null = null;
+	for (const target of keys)
 		for (const project of list) {
-			roots.push({ root: project.root, projectId: project.projectId });
-			for (const root of worktreeRootsOf(project.projectId))
-				roots.push({ root, projectId: project.projectId });
+			const globs =
+				target.subtree && relativeTo(project.root, target.key) === ""
+					? project.globs
+					: globsTailsTouch(target.key, target.subtree, project.globs, folded);
+			if (globs.length === 0) continue;
+			firstReach ??= { shown: target.path, glob: globs[0] ?? null };
+			const set = reachable.get(project.projectId) ?? new Set<string>();
+			for (const glob of globs) set.add(glob);
+			reachable.set(project.projectId, set);
 		}
+	if (reachable.size === 0 || !firstReach) return null;
+	const reach = firstReach;
+	try {
+		// Stage 3: roots. Every project's repository (cached), and the worktrees of the projects a
+		// target may touch.
+		const roots: Array<{ root: string; projectId: string }> = list.map((project) => ({
+			root: project.root,
+			projectId: project.projectId,
+		}));
+		for (const projectId of reachable.keys())
+			for (const path of worktreeRootsOf(projectId))
+				roots.push({ root: await canonicalWorktreeRoot(path), projectId });
 		const hits: GuardHit[] = [];
 		for (const target of keys) {
 			let best: { root: string; projectId: string; relative: string } | null = null;
@@ -208,7 +351,7 @@ export async function loadTeamPathLockGuard(input: {
 				if (relative === null) continue;
 				if (!best || candidate.root.length > best.root.length) best = { ...candidate, relative };
 			}
-			if (!best) continue;
+			if (!best || !reachable.has(best.projectId)) continue;
 			const original = target.path.replace(separators, "/");
 			hits.push({
 				relative: best.relative,
@@ -218,7 +361,6 @@ export async function loadTeamPathLockGuard(input: {
 			});
 		}
 		// Only the globs a target touches matter: a write elsewhere reads no lock at all.
-		const folded = caseInsensitiveFileNames();
 		const touched = new Map<string, Set<string>>();
 		for (const hit of hits) {
 			const project = list.find((entry) => entry.projectId === hit.projectId);
@@ -230,41 +372,94 @@ export async function loadTeamPathLockGuard(input: {
 			}
 		}
 		if (touched.size === 0) return null;
-		const projectIds = [...touched.keys()];
+		const rows = touchedLockRows(touched);
+		// A holder's subagents write as the holder: the writer's chain, only when another
+		// narrator holds a touched glob (and only up to the first holder met).
+		const others = new Set(
+			rows.map((row) => row.holderNarratorId).filter((id) => id !== input.narratorId),
+		);
+		const writesAs =
+			others.size > 0 ? narratorsWritingAs(input.narratorId, others) : [input.narratorId];
 		const writerTeam = teamIdOfNarrator(input.narratorId);
-		const rows = pathLockRowsOf(projectIds);
 		const holders = new Map<string, GuardHolder>();
-		const holderOf = async (row: (typeof rows)[number]): Promise<GuardHolder> => {
+		const holderOf = async (row: PathLockRow): Promise<GuardHolder> => {
 			const known = holders.get(row.holderNarratorId);
 			if (known) return known;
+			const own = writesAs.includes(row.holderNarratorId);
 			const sameTeam = writerTeam !== null && row.teamId === writerTeam;
 			const holder: GuardHolder = {
 				id: row.holderNarratorId,
 				sameTeam,
-				reachable: sameTeam && (await sendReaches(input.narratorId, row.holderNarratorId)),
-				label: sameTeam ? await holderLabel(row.teamId, row.holderNarratorId) : "",
+				reachable: !own && sameTeam && (await sendReaches(input.narratorId, row.holderNarratorId)),
+				label: !own && sameTeam ? await holderLabel(row.teamId, row.holderNarratorId) : "",
 			};
 			holders.set(row.holderNarratorId, holder);
 			return holder;
 		};
 		const guardProjects = new Map<string, GuardProject>();
-		for (const projectId of projectIds) {
+		const fence: TeamPathLockGuard["touched"] = [];
+		for (const [projectId, globs] of touched) {
 			const project = list.find((entry) => entry.projectId === projectId);
 			if (!project) continue;
 			const held = new Map<string, GuardHolder>();
-			const globs = touched.get(projectId);
 			for (const row of rows)
-				if (row.projectId === projectId && globs?.has(row.pattern))
+				if (row.projectId === projectId && globs.has(row.pattern))
 					held.set(row.pattern, await holderOf(row));
+			for (const pattern of globs)
+				fence.push({ projectId, pattern, holder: held.get(pattern)?.id ?? null });
 			guardProjects.set(projectId, { globs: project.globs, holders: held });
 		}
-		return { writerId: input.narratorId, locale: input.locale, hits, projects: guardProjects };
+		return {
+			writerId: input.narratorId,
+			locale: input.locale,
+			writesAs,
+			hits,
+			projects: guardProjects,
+			touched: fence,
+		};
 	} catch (error) {
-		logger.warn("Team path locks could not be read for a write; not enforced on this call", {
+		logger.warn("Team path locks could not be read for a write that may touch one; refused", {
 			narratorId: input.narratorId,
 			error: String(error),
 		});
-		return null;
+		return unavailableGuard(input, reach.shown, reach.glob);
+	}
+}
+
+/** The lock rows of these (project, glob) pairs (primary-key reads, bounded). */
+function touchedLockRows(touched: ReadonlyMap<string, ReadonlySet<string>>): PathLockRow[] {
+	const patterns = new Set<string>();
+	for (const globs of touched.values()) for (const glob of globs) patterns.add(glob);
+	return pathLockRowsOf([...touched.keys()], db, [...patterns]).filter((row) =>
+		touched.get(row.projectId)?.has(row.pattern),
+	);
+}
+
+/**
+ * Whether the locks a guard was decided on are still held as read: called right before the tool
+ * body starts (synchronous primary-key reads of the touched globs only; nothing for a guard that
+ * touched none). A state that can no longer be read counts as changed.
+ */
+export function teamPathLockGuardCurrent(guard: TeamPathLockGuard | null | undefined): boolean {
+	if (!guard || guard.touched.length === 0) return true;
+	try {
+		const touched = new Map<string, Set<string>>();
+		for (const entry of guard.touched) {
+			const set = touched.get(entry.projectId) ?? new Set<string>();
+			set.add(entry.pattern);
+			touched.set(entry.projectId, set);
+		}
+		const now = new Map(
+			touchedLockRows(touched).map((row) => [
+				`${row.projectId}\u0000${row.pattern}`,
+				row.holderNarratorId,
+			]),
+		);
+		return guard.touched.every(
+			(entry) => (now.get(`${entry.projectId}\u0000${entry.pattern}`) ?? null) === entry.holder,
+		);
+	} catch {
+		return false;
 	}
 }
 
@@ -281,30 +476,36 @@ async function sendReaches(source: string, target: string): Promise<boolean> {
 	}
 }
 
-/** Whether one write target falls under an exclusive glob (a directory: anything inside it). */
-function hitTouchesGlob(hit: GuardHit, glob: string, folded: boolean): boolean {
+/** Whether a repository-relative path falls under an exclusive glob (a directory: anything in it). */
+function touchesGlob(relative: string, subtree: boolean, glob: string, folded: boolean): boolean {
 	const pattern = folded ? glob.toLowerCase() : glob;
-	if (hit.subtree && directoryTouchesGlob(hit.relative, pattern)) return true;
-	return hit.relative !== "" && pathTouchesGlob(hit.relative, pattern);
+	if (subtree && directoryTouchesGlob(relative, pattern)) return true;
+	return relative !== "" && pathTouchesGlob(relative, pattern);
+}
+
+function hitTouchesGlob(hit: GuardHit, glob: string, folded: boolean): boolean {
+	return touchesGlob(hit.relative, hit.subtree, glob, folded);
 }
 
 /**
  * The refusal of a write under an exclusive path its writer does not hold, or null. Synchronous
- * and in memory: the first target (in call order) under a glob not held by the writer decides.
+ * and in memory: the first target (in call order) under a glob not held by the writer (or a
+ * narrator up its subagent chain) decides.
  */
 export function resolveTeamPathLockDeny(
 	guard: TeamPathLockGuard | null | undefined,
 ): string | null {
 	if (!guard) return null;
-	const folded = caseInsensitiveFileNames();
 	const t = getTeamPathLockDenyLabels(guard.locale);
+	if (guard.unavailable) return t.unavailable(guard.unavailable.shown, guard.unavailable.glob);
+	const folded = caseInsensitiveFileNames();
 	for (const hit of guard.hits) {
 		const project = guard.projects.get(hit.projectId);
 		if (!project) continue;
 		for (const glob of project.globs) {
 			if (!hitTouchesGlob(hit, glob, folded)) continue;
 			const holder = project.holders.get(glob);
-			if (holder?.id === guard.writerId) continue;
+			if (holder && guard.writesAs.includes(holder.id)) continue;
 			if (!holder) return t.unassigned(hit.shown, glob);
 			if (!holder.sameTeam) return t.otherTeam(hit.shown, glob);
 			return holder.reachable
@@ -368,6 +569,106 @@ function operandPath(
 /** Redirection targets (`>`, `>>`, `2>`, `&>`, `>|`) of one command's text. */
 const REDIRECT = /(?:&>>?|[0-9]?>>|[0-9]?>\|?)[ \t]*([^\s;|&()<>]+)/g;
 
+/** Characters that end an unquoted shell word. */
+const WORD_END = /[\s;|&()<>]/;
+/** Characters of a script looked at for redirections (a longer script: its start only). */
+const SCRIPT_SCAN_CHARS = 64 * 1024;
+
+/**
+ * The output redirection targets of a whole shell script, read with its quoting: a `>` inside a
+ * quoted string (`git commit -m "a->b"`) or a here-document's body is no redirection, and the
+ * redirections of a pipeline, a subshell or a `{ … }` group are (the parser gives those to no
+ * single command). `>&2` and `>(…)` name no file. Targets are returned unquoted, as written.
+ */
+export function scriptRedirectTargets(script: string): string[] {
+	const text = script.length > SCRIPT_SCAN_CHARS ? script.slice(0, SCRIPT_SCAN_CHARS) : script;
+	const targets: string[] = [];
+	const heredocs: string[] = [];
+	let quote: "'" | '"' | null = null;
+	let index = 0;
+	while (index < text.length) {
+		const char = text[index] as string;
+		if (quote) {
+			if (quote === '"' && char === "\\") index += 2;
+			else {
+				if (char === quote) quote = null;
+				index++;
+			}
+			continue;
+		}
+		if (char === "\\") {
+			index += 2;
+			continue;
+		}
+		if (char === "'" || char === '"') {
+			quote = char;
+			index++;
+			continue;
+		}
+		if (char === "#" && (index === 0 || /\s/.test(text[index - 1] as string))) {
+			// A comment runs to the end of the line.
+			const end = text.indexOf("\n", index);
+			index = end === -1 ? text.length : end;
+			continue;
+		}
+		if (char === "<" && text.startsWith("<<<", index)) {
+			index += 3;
+			continue;
+		}
+		if (char === "<" && text[index + 1] === "<") {
+			const heredoc = /^<<-?[ \t]*(['"]?)([A-Za-z0-9_.-]+)\1/.exec(text.slice(index, index + 256));
+			if (heredoc) {
+				heredocs.push(heredoc[2] as string);
+				index += heredoc[0].length;
+				continue;
+			}
+		}
+		if (char === "\n" && heredocs.length > 0) {
+			index++;
+			// The bodies follow this line, each up to its delimiter alone on a line.
+			for (const word of heredocs)
+				while (index < text.length) {
+					const end = text.indexOf("\n", index);
+					const line = text.slice(index, end === -1 ? text.length : end);
+					index = end === -1 ? text.length : end + 1;
+					if (line.replace(/^\t+/, "") === word) break;
+				}
+			heredocs.length = 0;
+			continue;
+		}
+		if (char !== ">") {
+			index++;
+			continue;
+		}
+		let next = index + 1;
+		if (text[next] === ">" || text[next] === "|") next++;
+		if (text[next] === "&" || text[next] === "(") {
+			index = next + 1;
+			continue;
+		}
+		while (text[next] === " " || text[next] === "\t") next++;
+		// One word, its quoted parts unquoted.
+		let word = "";
+		let wordQuote: "'" | '"' | null = null;
+		while (next < text.length) {
+			const c = text[next] as string;
+			if (wordQuote) {
+				if (c === wordQuote) wordQuote = null;
+				else word += c;
+			} else if (c === "'" || c === '"') wordQuote = c;
+			else if (c === "\\" && next + 1 < text.length) {
+				next++;
+				word += text[next];
+			} else if (WORD_END.test(c)) break;
+			else word += c;
+			next++;
+		}
+		if (word) targets.push(word);
+		index = next;
+	}
+	return targets;
+}
+
 /**
  * The obvious write targets of a shell command: redirections, `rm`/`rmdir`/`unlink`,
  * `mv` (sources and destination), `cp`/`install`/`ln` (destination), `touch`, `mkdir`,
@@ -379,6 +680,7 @@ export function shellWriteTargets(
 	commands: ReadonlyArray<{ tokens: string[]; fullText: string }>,
 	cwd: string,
 	home: string,
+	script?: string,
 ): ShellWriteTarget[] {
 	const targets: ShellWriteTarget[] = [];
 	const add = (token: string, subtree: boolean, into?: string[]) => {
@@ -390,12 +692,17 @@ export function shellWriteTargets(
 			...(into ? { into } : {}),
 		});
 	};
+	// Redirections: read from the whole script with its quoting when it is given.
+	if (script !== undefined)
+		for (const target of scriptRedirectTargets(script))
+			if (!target.startsWith("/dev/")) add(target, false);
 	for (const command of commands) {
-		for (const match of command.fullText.matchAll(REDIRECT)) {
-			const target = match[1] ?? "";
-			if (!target || target.startsWith("/dev/")) continue;
-			add(target, false);
-		}
+		if (script === undefined)
+			for (const match of command.fullText.matchAll(REDIRECT)) {
+				const target = match[1] ?? "";
+				if (!target || target.startsWith("/dev/")) continue;
+				add(target, false);
+			}
 		let tokens = command.tokens;
 		while (tokens.length > 1 && WRAPPERS.has(basename(tokens[0] ?? ""))) tokens = tokens.slice(1);
 		const name = basename(tokens[0] ?? "");

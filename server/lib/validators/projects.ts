@@ -59,6 +59,11 @@ const exclusivePathGlobSchema = z
 		const relative = glob.replace(/^(\.\/)+/, "");
 		return relative.endsWith("/") ? `${relative.replace(/\/+$/, "")}/**` : relative;
 	})
+	// `dir/` stored as `dir/**` stays within the limit (a longer glob would never be read back).
+	.refine(
+		(glob) => glob.length <= TEAM_EXCLUSIVE_PATH_MAX_LENGTH,
+		`An exclusive path is at most ${TEAM_EXCLUSIVE_PATH_MAX_LENGTH} characters`,
+	)
 	// Only `*` / `**` segments (`*`, `**`, `**` then `*`, …) would lock every change of the project.
 	.refine(
 		(glob) => glob.split("/").some((segment) => segment.length > 0 && !/^\*+$/.test(segment)),

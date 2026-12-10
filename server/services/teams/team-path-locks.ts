@@ -101,18 +101,58 @@ const LOCK_COLUMNS = {
 	assignedAt: teamPathLocks.assignedAt,
 };
 
-/** The lock rows of projects (bounded). */
+/**
+ * The lock rows of projects (bounded), only those of these globs when given (rows of globs no
+ * longer listed then never crowd out the ones asked for).
+ */
 export function pathLockRowsOf(
 	projectIds: readonly string[],
 	executor: Pick<typeof db, "select"> = db,
+	patterns?: readonly string[],
 ): PathLockRow[] {
 	if (activeDatabaseBackend !== "sqlite" || projectIds.length === 0) return [];
+	if (patterns && patterns.length === 0) return [];
 	return executor
 		.select(LOCK_COLUMNS)
 		.from(teamPathLocks)
-		.where(inArray(teamPathLocks.projectId, [...new Set(projectIds)]))
+		.where(
+			and(
+				inArray(teamPathLocks.projectId, [...new Set(projectIds)]),
+				patterns ? inArray(teamPathLocks.pattern, [...new Set(patterns)]) : undefined,
+			),
+		)
 		.limit(LOCK_ROWS_READ)
 		.all();
+}
+
+/** Subagent levels walked up from a writer to the holder that started it. */
+export const HOLDER_CHAIN_DEPTH = 8;
+
+/**
+ * The narrators a narrator writes as: itself, then — while it is a subagent — the narrator that
+ * started it, up the `parent` chain (a holder's subagents write as the holder). At most
+ * {@link HOLDER_CHAIN_DEPTH} primary-key reads; stops at the first of `stopAt` met.
+ */
+export function narratorsWritingAs(
+	narratorId: string,
+	stopAt?: ReadonlySet<string>,
+	executor: Pick<typeof db, "select"> = db,
+): string[] {
+	const chain = [narratorId];
+	let current = narratorId;
+	for (let depth = 0; depth < HOLDER_CHAIN_DEPTH; depth++) {
+		if (stopAt?.has(current)) break;
+		const row = executor
+			.select({ type: narrators.type, parent: narrators.parentNarratorId })
+			.from(narrators)
+			.where(eq(narrators.id, current))
+			.limit(1)
+			.get();
+		if (!row || row.type !== "subagent" || !row.parent || chain.includes(row.parent)) break;
+		chain.push(row.parent);
+		current = row.parent;
+	}
+	return chain;
 }
 
 /**
@@ -742,12 +782,16 @@ const VIOLATION_PATHS = 5;
 
 /**
  * The worker of a work item changed (its stored changed paths) paths under an exclusive path it
- * does not hold: recorded once per (path, holder, paths) on the item (`lock.violation`) and told
- * to the worker and to the holder (rows without a wake; the coordinator is not told, and nothing
- * is refused: the merge decides). Called after the background pass stored new changed paths.
- * Returns how many violations were new.
+ * does not hold (neither it nor a narrator up its subagent chain): recorded once per (path,
+ * holder, paths) on the item (`lock.violation`) and told to the worker and to the holder (rows
+ * without a wake; the coordinator is not told, and nothing is refused: the merge decides).
+ * Called after the background pass stored new changed paths, with the set stored before
+ * (`previousPaths`): only paths not in it count. Returns how many violations were new.
  */
-export async function checkPathLockViolations(itemId: string): Promise<number> {
+export async function checkPathLockViolations(
+	itemId: string,
+	previousPaths?: readonly string[] | null,
+): Promise<number> {
 	if (activeDatabaseBackend !== "sqlite") return 0;
 	const item = db
 		.select({
@@ -766,11 +810,20 @@ export async function checkPathLockViolations(itemId: string): Promise<number> {
 	if (!item?.worker || !item.paths?.length) return 0;
 	if ((TEAM_WORK_ITEM_FINISHED_STATES as readonly string[]).includes(item.state)) return 0;
 	const worker = item.worker;
+	// Only paths new since the last stored set: one changed while its worker held the lock (and
+	// still in the branch after a transfer or release) is not a violation of the next holder's.
+	const before = previousPaths ? new Set(previousPaths) : null;
+	const paths = before ? item.paths.filter((path) => !before.has(path)) : item.paths;
+	if (paths.length === 0) return 0;
+	const locked = projectPathLocks(item.projectId);
+	const holders = new Set(locked.flatMap(({ lock }) => (lock ? [lock.holderNarratorId] : [])));
+	// A holder's subagents write as the holder.
+	const writesAs = holders.size > 0 ? narratorsWritingAs(worker, holders) : [worker];
 	const found: Array<{ pattern: string; lock: PathLockRow | null; hits: string[]; key: string }> =
 		[];
-	for (const { pattern, lock } of projectPathLocks(item.projectId)) {
-		if (lock?.holderNarratorId === worker) continue;
-		const hits = exclusiveHits(item.paths, [pattern], VIOLATION_PATHS);
+	for (const { pattern, lock } of locked) {
+		if (lock && writesAs.includes(lock.holderNarratorId)) continue;
+		const hits = exclusiveHits(paths, [pattern], VIOLATION_PATHS);
 		if (hits.length === 0) continue;
 		const key = Bun.hash([pattern, lock?.holderNarratorId ?? "", ...hits].join("\u0000")).toString(
 			16,

@@ -512,6 +512,9 @@ describe("exclusive paths", () => {
 		expect(eleven.success).toBe(false);
 		expect(eleven.error?.message).toContain("At most 10 exclusive paths");
 		expect(ok({ exclusivePaths: ["a/**", "a/"] })).toBe(false);
+		// Stored as `dir/**`: a 199-character `dir/` would be 201 and never read back.
+		expect(ok({ exclusivePaths: [`${"a".repeat(197)}/`] })).toBe(true);
+		expect(ok({ exclusivePaths: [`${"a".repeat(198)}/`] })).toBe(false);
 		expect(ok({ other: true })).toBe(false);
 	});
 });
@@ -640,6 +643,74 @@ describe("the background pass", () => {
 		expect(index.capped).toBe(true);
 		expect(index.entries).toEqual([{ path: "common.ts", kind: "file", items: expect.any(Array) }]);
 		expect(index.entries[0]?.items).toHaveLength(shared.TEAM_OVERLAP_PROJECT_ITEMS);
+	});
+
+	test("a lock violation counts only paths new since the stored set", async () => {
+		setExclusivePaths(["drizzle/**"]);
+		const told: string[] = [];
+		pathLocks.setPathLockNoticeForTests(async ({ narratorId }) => {
+			told.push(narratorId);
+		});
+		let paths = ["drizzle/1.sql"];
+		let head = "b".repeat(40);
+		overlap.setChangedPathsSourceForTests(() => ({
+			head: async () => head,
+			resolve: async () => "f".repeat(40),
+			isAncestor: async () => false,
+			changed: async () => ({ head, mergeBase: "0".repeat(40), paths, collapsed: false }),
+		}));
+		for (const worker of ["x-w1", "x-w2"])
+			sqlite.run(
+				`INSERT INTO narrators (id, type, title, parent_narrator_id, acl_root_narrator_id, created_at, updated_at)
+				VALUES (?, 'subagent', 'w', ?, ?, ?, ?)`,
+				[worker, LEAD_A, LEAD_A, NOW, NOW],
+			);
+		const resource = generateId();
+		db.insert(narratorWorktreeResources)
+			.values({
+				id: resource,
+				ownerNarratorId: LEAD_A,
+				deviceId: "local",
+				repositoryKey: "repository",
+				worktreePath: join(temporary, "wt-lock"),
+				state: "ready",
+				createRequestId: "req-lock",
+			})
+			.run();
+		const id = insertItem(LEAD_A, "Migrations", null, {
+			worktreeResourceId: resource,
+			workerNarratorId: "x-w1",
+		});
+		const assign = (holderId: string) =>
+			pathLocks.assignPathLock({
+				coordinatorId: LEAD_A,
+				path: "drizzle/**",
+				holderId,
+				actor: { kind: "agent", id: LEAD_A },
+			});
+		const violations = () => eventsOf(id).filter((event) => event.kind === "lock.violation");
+		try {
+			// The worker holds the lock while its branch changes drizzle/1.sql.
+			await assign("x-w1");
+			expect((await overlap.runChangedPathsPass()).updated).toBe(1);
+			expect(violations()).toHaveLength(0);
+			// The lock moves on; the branch moves without touching drizzle again: nothing new.
+			await assign("x-w2");
+			paths = ["drizzle/1.sql", "README.md"];
+			head = "c".repeat(40);
+			expect((await overlap.runChangedPathsPass()).updated).toBe(1);
+			expect(violations()).toHaveLength(0);
+			expect(told).toEqual([]);
+			// A new path under the lock it no longer holds is a violation, told to it and the holder.
+			paths = ["drizzle/1.sql", "drizzle/2.sql", "README.md"];
+			head = "d".repeat(40);
+			expect((await overlap.runChangedPathsPass()).updated).toBe(1);
+			expect(violations()).toHaveLength(1);
+			expect(violations()[0]?.detail).toMatchObject({ paths: ["drizzle/2.sql"], holder: "x-w2" });
+			expect(told.sort()).toEqual(["x-w1", "x-w2"]);
+		} finally {
+			pathLocks.setPathLockNoticeForTests(null);
+		}
 	});
 
 	test("git runs only through the hardened helper: an unhardened git reads nothing", async () => {

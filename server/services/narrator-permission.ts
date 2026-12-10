@@ -135,11 +135,13 @@ import {
 	teamWorktreePathsForNarrator,
 } from "./teams/team-membership";
 import {
+	exclusivePathsMayApply,
 	loadTeamPathLockGuard,
 	type PathLockWriteTarget,
 	resolveTeamPathLockDeny,
 	shellWriteTargets,
 	type TeamPathLockGuard,
+	teamPathLockGuardCurrent,
 } from "./teams/team-path-lock-guard";
 import { resolveNarratorRuntimePolicy } from "./trait-layer-service";
 
@@ -1575,7 +1577,13 @@ export function pathLockWriteTargets(
 		const base =
 			typeof input.workdir === "string" && input.workdir ? resolve(root, input.workdir) : root;
 		const targets: PathLockWriteTarget[] = [];
-		for (const target of shellWriteTargets(analysis.commands, base, homedir()).slice(0, 64)) {
+		// The whole script's redirections, read with POSIX quoting (other shells: per command).
+		const shellType = resolvePermissionShellType();
+		const script = shellType === "bash" || shellType === "posix" ? input.command : undefined;
+		for (const target of shellWriteTargets(analysis.commands, base, homedir(), script).slice(
+			0,
+			64,
+		)) {
 			let directory = false;
 			if (target.into && target.into.length > 0) {
 				try {
@@ -1604,7 +1612,10 @@ export function pathLockWriteTargets(
 	return paths.map((path) => ({ path: hostIdentity(path), subtree: false }));
 }
 
-/** Q4: read the exclusive path locks one call's write targets fall under (null: none). */
+/**
+ * Q4: read the exclusive path locks one call's write targets fall under (null: none). While no
+ * project lists exclusive paths (one cached read), the targets are not even resolved.
+ */
 async function loadTeamPathLocksForCall(
 	narratorId: string,
 	toolName: string,
@@ -1614,6 +1625,7 @@ async function loadTeamPathLocksForCall(
 	context: ExecutionTargetContext | null | undefined,
 	locale: Locale,
 ): Promise<TeamPathLockGuard | null> {
+	if (!(await exclusivePathsMayApply())) return null;
 	const targets = pathLockWriteTargets(toolName, input, cwd, analysis, context);
 	if (targets.length === 0) return null;
 	return loadTeamPathLockGuard({ narratorId, targets, locale });
@@ -5746,8 +5758,9 @@ export async function recheckFinalToolExecutionPermission(
 	if (reviewBoundaryReason) finalPermissionDeny(reviewBoundaryReason);
 	// Q4: read again right before the body runs (a holder may have changed since the decision).
 	// A TransferFile endpoint is checked as the download it is, on the local endpoint only.
+	// A state that cannot be read for a write that may fall under one refuses (try again).
 	const lockLocale = activeNarrators.get(check.narratorId)?.locale === "zh-CN" ? "zh-CN" : "en";
-	const pathLockReason = resolveTeamPathLockDeny(
+	const pathLockGuard =
 		check.toolName === "TransferFile"
 			? check.endpointOperation === "write" &&
 				(!context || context.target.deviceId === LOCAL_DEVICE_ID)
@@ -5769,8 +5782,8 @@ export async function recheckFinalToolExecutionPermission(
 					analysis,
 					context,
 					lockLocale,
-				),
-	);
+				);
+	const pathLockReason = resolveTeamPathLockDeny(pathLockGuard);
 	if (pathLockReason) finalPermissionDeny(pathLockReason);
 	// Run deny layers before ALL shortcuts (including designated plan-file allowance).
 	if (
@@ -5889,6 +5902,9 @@ export async function recheckFinalToolExecutionPermission(
 		}
 		if (finalPermissionSnapshot(check).revision !== before.revision)
 			finalPermissionDeny("authorization changed before the tool body started");
+		// Q4: the touched exclusive paths' holders as read above (nothing read when none touched).
+		if (!teamPathLockGuardCurrent(pathLockGuard))
+			finalPermissionDeny("an exclusive path lock changed before the tool body started");
 	};
 	assertStillCurrent();
 	return { assertStillCurrent };

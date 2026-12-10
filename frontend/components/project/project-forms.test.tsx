@@ -650,6 +650,10 @@ test("exclusive paths: one per line, at most 10, each once; the other team setti
 	expect(parseExclusivePathsInput(ten.join("\n")).error).toBeNull();
 	expect(parseExclusivePathsInput([...ten, "more/**"].join("\n")).error).toBe("tooMany");
 	expect(parseExclusivePathsInput("a/**\nb\na/**").error).toBe("duplicate");
+	// The same path as the server stores it: `dir/` is `dir/**`, `./` is dropped.
+	expect(parseExclusivePathsInput("drizzle/\ndrizzle/**").error).toBe("duplicate");
+	expect(parseExclusivePathsInput("./schema.ts\nschema.ts").error).toBe("duplicate");
+	expect(parseExclusivePathsInput("drizzle\ndrizzle/**").error).toBeNull();
 	const project = {
 		...settingsProject,
 		chapterSettings: {

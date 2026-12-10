@@ -428,7 +428,14 @@ async function mergeIfLanded(target: RefreshTarget, git: ChangedPathsGit): Promi
 	});
 }
 
-async function refreshTarget(target: RefreshTarget): Promise<RefreshOutcome> {
+/**
+ * Refresh one item's stored changed paths. `seen.previous` receives the set stored before an
+ * update (null when none was), for the path lock check of what is new.
+ */
+async function refreshTarget(
+	target: RefreshTarget,
+	seen?: { previous?: string[] | null },
+): Promise<RefreshOutcome> {
 	try {
 		const git = source()(target.worktree);
 		const head = await git.head();
@@ -439,7 +446,18 @@ async function refreshTarget(target: RefreshTarget): Promise<RefreshOutcome> {
 			const compare = await compareRefFor(target.id, target.baseRef, (ref) => git.resolve(ref));
 			const changed = await git.changed(compare);
 			if (!changed) return "failed";
-			if (storeChangedPaths(db, target.id, changed)) outcome = "updated";
+			const previous = seen
+				? (db
+						.select({ paths: teamWorkItems.changedPathsJson })
+						.from(teamWorkItems)
+						.where(eq(teamWorkItems.id, target.id))
+						.limit(1)
+						.get()?.paths ?? null)
+				: null;
+			if (storeChangedPaths(db, target.id, changed)) {
+				outcome = "updated";
+				if (seen) seen.previous = previous;
+			}
 		}
 		// Landed? Checked every pass: the base moves without the item's head moving.
 		return (await mergeIfLanded(target, git)) ? "merged" : outcome;
@@ -690,7 +708,8 @@ async function passOnce(sweep: boolean): Promise<BatchResult> {
 			job.backoff.delete(target.id);
 		}
 		const remaining = deadlineAt - job.clock.now();
-		const outcome = await withinDeadline(refreshTarget(target), remaining);
+		const seen: { previous?: string[] | null } = {};
+		const outcome = await withinDeadline(refreshTarget(target, seen), remaining);
 		// Out of time. Pending items not looked at are left to the sweep (re-queueing them would
 		// start another pass at once).
 		if (outcome === "deadline") {
@@ -710,7 +729,7 @@ async function passOnce(sweep: boolean): Promise<BatchResult> {
 		if (outcome === "updated" || outcome === "merged") projectsTouched.add(target.projectId);
 		if (outcome === "updated") {
 			result.updated++;
-			await checkViolations(target.id);
+			await checkViolations(target.id, seen.previous ?? null);
 		} else if (outcome === "merged") result.merged++;
 		else if (outcome === "failed") result.failed++;
 		await yieldToEventLoop();
@@ -752,10 +771,10 @@ async function passOnce(sweep: boolean): Promise<BatchResult> {
 }
 
 /** Tell a worker and the holder once when the item's branch changed a path it does not hold. */
-async function checkViolations(itemId: string): Promise<void> {
+async function checkViolations(itemId: string, previous: string[] | null): Promise<void> {
 	try {
 		const { checkPathLockViolations } = await import("./team-path-locks");
-		await checkPathLockViolations(itemId);
+		await checkPathLockViolations(itemId, previous);
 	} catch (error) {
 		logger.warn("Team path lock violations could not be checked", {
 			workItemId: itemId,

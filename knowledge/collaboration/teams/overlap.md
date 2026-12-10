@@ -31,11 +31,11 @@ keywords:
   - 重叠提醒
   - chapterSettings
 status: draft
-verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
+verified_at: a601fa5b937f05aec4bf35b07cad15a0be5f3b22
 ---
 # 重叠与独占路径（写时锁）
 
-同一项目里多个团队、多个工作项可能改同一批文件。这一块算出每个活动工作项相对基线的改动路径并比较重叠；另外项目可以列出少数「独占路径」，每条是一把写时锁：只有持有它的叙述者能用文件工具改它下面的路径。
+同一项目里多个团队、多个工作项可能改同一批文件。这一块算出每个活动工作项相对基线的改动路径并比较重叠；另外项目可以列出少数「独占路径」，每条是一把写时锁：只有持有它的叙述者（以及它沿 `parent` 链派出的 subagent 后代）能用文件工具改它下面的路径。
 
 ## 关键规则
 改动路径与重叠（`teams/team-overlap.ts`）：
@@ -70,21 +70,26 @@ verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
 
 写时拦截（`teams/team-path-lock-guard.ts`，接在 `narrator-permission.ts`）：
 - 判定时：`resolvePermissionDecision` 在 review boundary 拒绝之后立即调 `resolveTeamPathLockDeny`；执行前复核 `recheckFinalToolExecutionPermission` 再读一次。拒绝不看权限模式，bypassPermissions 也拒。
-- 锁状态异步预取（`loadTeamPathLockGuard`），判定本身同步、在内存里按独占路径数遍历。写入目标没碰到任何独占路径时不读锁。
+- 锁状态异步预取（`loadTeamPathLockGuard`），判定本身同步、在内存里按独占路径数遍历；预取分段，早停：
+  1. 有独占路径的项目清单与仓库根（缓存 10 s，项目设置保存时失效；刷新失败时用上一次读到的清单）。没有任何项目有独占路径时连写目标都不解析（`exclusivePathsMayApply`）。
+  2. 纯内存：写目标的各级尾段（它相对任一根的路径必是其尾段）能否碰到某项目的 glob。碰不到就返回，不读 worktree 列表也不读锁。
+  3. 只对可能碰到的项目读 worktree 根（realpath 缓存）、取最长根、读被碰到的 glob 的锁行；有别人持有时再沿写入者 `parent` 链向上读（`narratorsWritingAs`，subagent 才继续，最多 `HOLDER_CHAIN_DEPTH`=8 次主键读，遇到持有者即停）。
+- 持有者派出的子代理视同持有者：写入者或其 subagent 祖先持有即放行；事后违规检查同样处理。
 - 目标（`pathLockWriteTargets`）：Write、Edit、NotebookEdit、StructSed、Browser 截图的 `file_path`；TransferFile 下载的 `localPath`（递归时整个目录）；Bash 见下。远程设备与规格上下文的路径不算。
 - 路径根是项目仓库加它的 worktree（`narrator_worktree_resources` 的本地项目范围记录与团队未完成项的 worktree），取最长的根，按仓库相对路径（不区分大小写的平台上转小写）用 `pathTouchesGlob` 匹配。
 - 结果按持有者分支：
-  - 写入者自己持有：放行（继续正常判定）。
+  - 写入者自己或其 subagent 祖先持有：放行（继续正常判定）。
   - 同团队成员持有、Send 可达：拒绝，带持有者别名与 id 和一行现成的 `Send({ id, message })`；不通知协调者。
   - 同团队但 Send 不可达：拒绝，改写进汇报。
   - 别的团队持有（或写入者不在团队里）：拒绝，改写进交付说明或汇报。
   - 无人持有：拒绝，请协调者 `lock.assign`。
-- 读锁失败时记 warning 并放行该次调用（fail-open）。
+- 读不到状态时：第 3 段任一读取失败，且写目标可能落在独占路径下 → 拒绝，提示稍后重试（`unavailable`）；碰不到任何独占路径的写照常放行。项目清单从未读成功（无上次清单）时，所有代理写入都拒绝并提示重试。
+- 执行前复核再预取一次；复核失败（读不到）同样拒绝。复核通过后 `assertStillCurrent` 在工具体开始前同步重读被碰到的锁行（`teamPathLockGuardCurrent`），持有者变了就拒绝，缩小判定与执行之间的窗口。
 - 人的文件操作与回退不经过它（`file-write-queue.ts`、`revert-transaction-service.ts` 不引用）。
 
 Bash：
-- 尽力拦截明显的写目标（`shellWriteTargets`）：重定向、`rm`/`rmdir`/`unlink`、`mv`、`cp`/`install`/`ln` 目的地、`touch`、`mkdir`、`truncate`、`tee`、`chmod`/`chown`/`chgrp`、`dd of=`、`sed -i`/`perl -i`；glob 操作数按其固定目录整体算；含 `$` 或反引号的操作数跳过。
-- 事后：后台刷新到某项的改动路径且结果为 updated 时，`checkPathLockViolations` 找出该项改到了、但其工人不持有的锁路径，记 `lock.violation`（按 glob+持有者+路径去重），以 `schedule:"none"` 注入告诉违规工人与持有者；不通知协调者，不阻止合并。
+- 尽力拦截明显的写目标（`shellWriteTargets`）：重定向（bash/posix 下按整段脚本的引号规则读，`scriptRedirectTargets`：引号里的 `>`、here-doc 正文、`>&2`、`>(…)` 不算；管道、子 shell、`{ … }` 组的重定向算）、`rm`/`rmdir`/`unlink`、`mv`、`cp`/`install`/`ln` 目的地、`touch`、`mkdir`、`truncate`、`tee`、`chmod`/`chown`/`chgrp`、`dd of=`、`sed -i`/`perl -i`；glob 操作数按其固定目录整体算；含 `$` 或反引号的操作数跳过。
+- 事后：后台刷新到某项的改动路径且结果为 updated 时，`checkPathLockViolations` 找出该项改到了、但其工人（及其 subagent 祖先）不持有的锁路径，只看相对上次存储集合新出现的路径（工人持锁时改的路径在锁转交后不再算违规），记 `lock.violation`（按 glob+持有者+路径去重），以 `schedule:"none"` 注入告诉违规工人与持有者；不通知协调者，不阻止合并。
 
 ## 从哪读起
 - `server/services/teams/team-path-locks.ts`：assign/release/status、自动与强制释放、事后违规提醒。

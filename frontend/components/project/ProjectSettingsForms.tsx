@@ -523,10 +523,17 @@ export function projectExclusivePaths(project: ApiEntity | undefined): string[] 
 		: [];
 }
 
+/** One exclusive path as the server stores it: `./` dropped, `dir/` written `dir/**`. */
+function storedExclusivePath(glob: string): string {
+	const relative = glob.replace(/^(\.\/)+/, "");
+	return relative.endsWith("/") ? `${relative.replace(/\/+$/, "")}/**` : relative;
+}
+
 /**
  * The exclusive paths typed one per line: blank lines dropped, each trimmed. `error` when the
- * list cannot be saved as typed: more than {@link TEAM_EXCLUSIVE_PATHS_MAX}, or a path twice
- * (the server refuses both; the glob's own rules are checked there).
+ * list cannot be saved as typed: more than {@link TEAM_EXCLUSIVE_PATHS_MAX}, or a path twice as
+ * stored (`drizzle/` and `drizzle/**` are the same one); the server refuses both, and checks the
+ * glob's own rules.
  */
 export function parseExclusivePathsInput(text: string): {
 	globs: string[];
@@ -537,7 +544,8 @@ export function parseExclusivePathsInput(text: string): {
 		.map((line) => line.trim())
 		.filter(Boolean);
 	if (globs.length > TEAM_EXCLUSIVE_PATHS_MAX) return { globs, error: "tooMany" };
-	if (new Set(globs).size !== globs.length) return { globs, error: "duplicate" };
+	if (new Set(globs.map(storedExclusivePath)).size !== globs.length)
+		return { globs, error: "duplicate" };
 	return { globs, error: null };
 }
 

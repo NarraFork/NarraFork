@@ -16,6 +16,11 @@ export interface TeamPathLockDenyLabels {
 	otherTeam: (path: string, glob: string) => string;
 	/** Nobody holds the exclusive path. */
 	unassigned: (path: string, glob: string) => string;
+	/**
+	 * The lock state could not be read for a write that may fall under an exclusive path (`glob`
+	 * when known; `path` then as the call named it).
+	 */
+	unavailable: (path: string, glob: string | null) => string;
 }
 
 const denyLabels: LocalizedValue<TeamPathLockDenyLabels> = {
@@ -28,6 +33,8 @@ const denyLabels: LocalizedValue<TeamPathLockDenyLabels> = {
 			`Path ${path} is an exclusive path of this project (${glob}), and its lock is held by an agent of another team. Do not change it yourself and do not work around the lock (no shell command writing it either); stop changing this path and put the change you need, and why, in your delivery notes or report, so a person or the coordinator passes it on.`,
 		unassigned: (path, glob) =>
 			`Path ${path} is an exclusive path of this project (${glob}) and nobody holds its lock, so no agent may change it. Ask the team coordinator to assign it with Team({ action: "lock.assign", path: "${glob}", holder }) (it may assign it to you), then try again. Do not work around the lock (no shell command writing it either).`,
+		unavailable: (path, glob) =>
+			`The write to ${path} was refused: it may fall under an exclusive path of a project${glob ? ` (${glob})` : ""}, and who holds that lock could not be read just now. Try again shortly; do not work around the lock (no shell command writing it either).`,
 	},
 	"zh-CN": {
 		sameTeam: (path, glob, label, id) =>
@@ -38,6 +45,8 @@ const denyLabels: LocalizedValue<TeamPathLockDenyLabels> = {
 			`路径 ${path} 是本项目的独占路径（${glob}），锁由另一个团队的代理持有。不要自己改，也不要绕过锁（也不要改用 shell 命令写它）；停止修改这个路径，把需要的修改和原因写进交付说明或汇报，由人或协调者转达。`,
 		unassigned: (path, glob) =>
 			`路径 ${path} 是本项目的独占路径（${glob}），还没有指定持有者，任何代理都不能改它。请让团队协调者用 Team({ action: "lock.assign", path: "${glob}", holder }) 指定持有者（可以指定你自己），之后再试。不要绕过锁（也不要改用 shell 命令写它）。`,
+		unavailable: (path, glob) =>
+			`对 ${path} 的写入被拒绝：它可能属于某个项目的独占路径${glob ? `（${glob}）` : ""}，但现在读不到这把锁的持有者。请稍后重试；不要绕过锁（也不要改用 shell 命令写它）。`,
 	},
 };
 
@@ -60,7 +69,7 @@ export interface TeamPathLockStatusLabels {
 const statusLabels: LocalizedValue<TeamPathLockStatusLabels> = {
 	en: {
 		heading:
-			"Exclusive paths (only the holder's file writes may change them; assign holders with Team lock.assign):",
+			"Exclusive paths (only the holder's file writes, and those of subagents it starts, may change them; assign holders with Team lock.assign):",
 		self: (glob) => `- ${glob}: held by you`,
 		member: (glob, label, id) => `- ${glob}: held by ${label} (${id})`,
 		other: (glob, team) =>
@@ -68,7 +77,8 @@ const statusLabels: LocalizedValue<TeamPathLockStatusLabels> = {
 		unassigned: (glob) => `- ${glob}: no holder (every agent write is refused)`,
 	},
 	"zh-CN": {
-		heading: "独占路径（只有持有者能用文件工具改它们；用 Team lock.assign 指定持有者）：",
+		heading:
+			"独占路径（只有持有者和它派出的子代理能用文件工具改它们；用 Team lock.assign 指定持有者）：",
 		self: (glob) => `- ${glob}：由你持有`,
 		member: (glob, label, id) => `- ${glob}：由 ${label}（${id}）持有`,
 		other: (glob, team) =>

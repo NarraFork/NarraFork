@@ -44,7 +44,7 @@ Work items (the Team tool):
 - While only waiting (for a review, a run or a person), schedule a check-in with Team({ action: "checkin", minutes }): about fifty minutes for the first, about four hours after that, and stop after three check-ins in a row that found nothing changed; anything new starts the count again.
 
 Exclusive paths (Team lock.*):
-- A project may list a few exclusive paths in its settings (people set them; agents never add one) for the few places where two changes at once would hurt. Each is one lock with its own holder, and only the holder's file writes may change paths under it; with no holder, every agent's write there is refused. The team status lists them and their holders.
+- A project may list a few exclusive paths in its settings (people set them; agents never add one) for the few places where two changes at once would hurt. Each is one lock with its own holder, and only the file writes of the holder and of the subagents it starts may change paths under it; with no holder, every agent's write there is refused. The team status lists them and their holders.
 - Before you hand out work that touches an exclusive path, give its lock to the agent doing that work with Team({ action: "lock.assign", path, holder }) (holder: a subagent's id or alias, or "self"); assigning it to another member moves it, and lock.release frees it. A lock another team holds is refused (TEAM_PATH_LOCK_HELD) and never taken over: plan around it or ask the members.
 - An agent refused for a path with no holder asks you to assign it: assign it when that change is part of its work (it may be the agent that asked), otherwise say who should make the change.
 
@@ -95,7 +95,7 @@ People and permissions:
 - 只是在等（等评审、等运行、等人）时，用 Team({ action: "checkin", minutes }) 给自己排一次自检：第一次约五十分钟，以后约四小时一次，连续三次没有变化就停；有任何新动静就重新计数。
 
 独占路径（Team lock.*）：
-- 项目可以在设置里列出少数几条独占路径（由人设置，代理永远不能新增），只用在同时改会出问题的少数重要位置。每条是一把锁，有自己的持有者，只有持有者能用文件工具改它下面的路径；没有持有者时，任何代理写那里都会被拒绝。团队状态里列着它们和持有者。
+- 项目可以在设置里列出少数几条独占路径（由人设置，代理永远不能新增），只用在同时改会出问题的少数重要位置。每条是一把锁，有自己的持有者，只有持有者和它派出的子代理能用文件工具改它下面的路径；没有持有者时，任何代理写那里都会被拒绝。团队状态里列着它们和持有者。
 - 派出会改到独占路径的活之前，先用 Team({ action: "lock.assign", path, holder }) 把锁指定给做这件事的代理（holder 是子代理的 id 或别名，或 "self"）；指定给另一个成员就是转交，lock.release 释放。另一个团队持有的锁会被拒绝（TEAM_PATH_LOCK_HELD），永远不能抢：绕开它安排，或者问成员。
 - 有代理因为某条路径「未指定持有者」被拒、来请你指定时：这处修改属于它的活就指定（可以就指定给来请求的代理），否则说明该由谁来改。
 

@@ -9,11 +9,16 @@
  *  - nobody holds it: refused, the coordinator assigns it with lock.assign;
  *  - paths outside the exclusive paths, remote devices and people's own file operations are not
  *    affected; worktree paths are matched relative to the worktree (the longest root);
- *  - shell commands: the obvious write targets are refused the same way (best-effort).
+ *  - shell commands: the obvious write targets are refused the same way (best-effort);
+ *  - a subagent the holder started (up its `parent` chain) writes as the holder;
+ *  - when the lock state cannot be read, a write that may touch an exclusive path is refused
+ *    (try again), one that cannot is let through; a write no exclusive path can touch reads
+ *    neither worktrees nor locks;
+ *  - a lock that moves between the recheck and the body start stops the body.
  */
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
@@ -125,7 +130,7 @@ async function refusal(
 
 beforeEach(async () => {
 	cleanDb(sqlite);
-	guard.invalidateExclusivePathProjects();
+	guard.resetExclusivePathProjectsForTests();
 	sendReaches = true;
 	repo = await mkdtemp(join(tmpdir(), "nf-path-lock-"));
 	outside = await mkdtemp(join(tmpdir(), "nf-path-lock-wt-"));
@@ -310,6 +315,155 @@ describe("file tools", () => {
 	});
 });
 
+describe("a holder's subagents write as the holder", () => {
+	/** `sub` started by `parent` (a subagent of the team unless `type` says otherwise). */
+	function child(id: string, parent: string, type = "subagent") {
+		sqlite.run(
+			`INSERT INTO narrators (id, type, title, cwd, permission_mode, parent_narrator_id, acl_root_narrator_id, created_at, updated_at)
+			VALUES (?, ?, ?, ?, 'bypassPermissions', ?, 'lead', ?, ?)`,
+			[id, type, id, repo, parent, NOW, NOW],
+		);
+	}
+
+	test("a subagent of the holder, and its own subagents, write; a sibling's do not", async () => {
+		await assign("lead", "drizzle/**", "w1");
+		child("w1-explore", "w1");
+		child("w1-deep", "w1-explore");
+		child("w2-sub", "w2");
+		const write = { file_path: join(repo, "drizzle/0001.sql"), content: "--" };
+		expect(await refusal("w1-explore", "Write", write)).toBeNull();
+		expect(await refusal("w1-deep", "Bash", { command: "echo x > drizzle/1.sql" })).toBeNull();
+		expect(await refusal("w2-sub", "Write", write)).toContain('Send({ id: "w1"');
+		// The coordinator holds it: every subagent it started writes (they all descend from it).
+		await assign("lead", "drizzle/**", "lead");
+		expect(await refusal("w1", "Write", write)).toBeNull();
+		expect(await refusal("w1-deep", "Write", write)).toBeNull();
+		// Its holder's parent is no holder: the chain only goes up from the writer.
+		await assign("lead", "drizzle/**", "w1-explore");
+		expect(await refusal("w1", "Write", write)).toContain('Send({ id: "w1-explore"');
+	});
+
+	test("only subagent links count, and the chain is bounded", async () => {
+		await assign("lead", "drizzle/**", "w1");
+		const write = { file_path: join(repo, "drizzle/0001.sql"), content: "--" };
+		// A primary session that names w1 as its parent (a fork) is not w1's subagent.
+		child("fork", "w1", "primary");
+		expect(await refusal("fork", "Write", write)).not.toBeNull();
+		// Deeper than the bound: refused, and the walk stops there.
+		let parent = "w1";
+		for (let level = 1; level <= locks.HOLDER_CHAIN_DEPTH + 1; level++) {
+			child(`d${level}`, parent);
+			parent = `d${level}`;
+		}
+		expect(await refusal(`d${locks.HOLDER_CHAIN_DEPTH}`, "Write", write)).toBeNull();
+		expect(await refusal(`d${locks.HOLDER_CHAIN_DEPTH + 1}`, "Write", write)).toContain(
+			'Send({ id: "w1"',
+		);
+		expect(locks.narratorsWritingAs(`d${locks.HOLDER_CHAIN_DEPTH + 1}`)).toHaveLength(
+			locks.HOLDER_CHAIN_DEPTH + 1,
+		);
+	});
+});
+
+describe("reading the lock state", () => {
+	/** Run with one table renamed away (its reads fail), then put it back. */
+	async function without<T>(table: string, run: () => Promise<T>): Promise<T> {
+		sqlite.run(`ALTER TABLE ${table} RENAME TO ${table}_away`);
+		try {
+			return await run();
+		} finally {
+			sqlite.run(`ALTER TABLE ${table}_away RENAME TO ${table}`);
+		}
+	}
+
+	test("a write no exclusive path can touch reads neither worktrees nor locks", async () => {
+		const outsideWrite = { file_path: join(repo, "docs/a.md") };
+		await without("narrator_worktree_resources", () =>
+			without("team_path_locks", async () => {
+				expect(await refusal("w1", "Write", outsideWrite)).toBeNull();
+				expect(await refusal("w1", "Bash", { command: "echo x > docs/b.md" })).toBeNull();
+				expect(await refusal("w1", "Write", { file_path: join(outside, "notes/a.md") })).toBeNull();
+			}),
+		);
+	});
+
+	test("locks unreadable: a write that may touch one is refused, the rest go through", async () => {
+		await assign("lead", "drizzle/**", "w1");
+		await refusal("w1", "Write", { file_path: join(repo, "docs/warm.md") });
+		await without("team_path_locks", async () => {
+			const text = await refusal("w1", "Write", { file_path: join(repo, "drizzle/1.sql") });
+			expect(text).toContain("could not be read just now. Try again shortly");
+			expect(text).toContain("(drizzle/**)");
+			expect(
+				await refusal("w1", "Write", { file_path: join(repo, "drizzle/1.sql") }, "zh-CN"),
+			).toContain("请稍后重试");
+			expect(await refusal("w1", "Write", { file_path: join(repo, "docs/a.md") })).toBeNull();
+		});
+		// Readable again: the holder writes.
+		expect(await refusal("w1", "Write", { file_path: join(repo, "drizzle/1.sql") })).toBeNull();
+	});
+
+	test("settings unreadable: the last list read decides; never read, every write waits", async () => {
+		const write = { file_path: join(repo, "src/a.ts") };
+		// Read once: the list is known.
+		expect(await refusal("w1", "Write", write)).toContain("nobody holds its lock");
+		guard.invalidateExclusivePathProjects();
+		await without("projects", async () => {
+			expect(await refusal("w1", "Write", write)).toContain("nobody holds its lock");
+			expect(await refusal("w1", "Write", { file_path: join(repo, "docs/a.md") })).toBeNull();
+		});
+		// Never read since the start: which paths are exclusive is unknown.
+		guard.resetExclusivePathProjectsForTests();
+		await without("projects", async () => {
+			expect(await guard.exclusivePathsMayApply()).toBe(true);
+			expect(await refusal("w1", "Write", { file_path: join(repo, "docs/a.md") })).toContain(
+				"Try again shortly",
+			);
+		});
+		expect(await refusal("w1", "Write", { file_path: join(repo, "docs/a.md") })).toBeNull();
+	});
+
+	test("no project lists exclusive paths: the targets are not even resolved", async () => {
+		sqlite.run("UPDATE projects SET chapter_settings = NULL");
+		guard.invalidateExclusivePathProjects();
+		expect(await guard.exclusivePathsMayApply()).toBe(false);
+	});
+
+	test("a worktree recorded through a symbolic link is matched by its real path", async () => {
+		const real = join(outside, "real-wt");
+		await mkdir(join(real, "drizzle"), { recursive: true });
+		const link = join(outside, "link-wt");
+		await symlink(real, link);
+		sqlite.run(
+			`INSERT INTO narrator_worktree_resources (id, device_id, repository_key, worktree_path, state, create_request_id, scope_kind, scope_project_id)
+			VALUES ('wt-link', 'local', 'repo', ?, 'ready', 'wt-link', 'project', 'p')`,
+			[link],
+		);
+		// The write names the real path (targets are resolved too); the root was recorded via the link.
+		expect(
+			await refusal("w1", "Write", { file_path: join(await realpath(real), "drizzle/1.sql") }),
+		).toContain("Path drizzle/1.sql");
+		expect(await refusal("w1", "Write", { file_path: join(link, "drizzle/2.sql") })).toContain(
+			"Path drizzle/2.sql",
+		);
+	});
+
+	test("the fence: a lock that moved since the guard was read is no longer current", async () => {
+		await assign("lead", "drizzle/**", "w1");
+		const input = { file_path: join(repo, "drizzle/1.sql") };
+		const read = await guard.loadTeamPathLockGuard({
+			narratorId: "w1",
+			targets: pathLockWriteTargets("Write", input, repo),
+			locale: "en",
+		});
+		expect(guard.teamPathLockGuardCurrent(read)).toBe(true);
+		await assign("lead", "drizzle/**", "w2");
+		expect(guard.teamPathLockGuardCurrent(read)).toBe(false);
+		// A guard that touched nothing reads nothing and stays current.
+		expect(guard.teamPathLockGuardCurrent(null)).toBe(true);
+	});
+});
+
 describe("shell commands (best-effort)", () => {
 	test("redirections, sed -i, mv, cp, rm and touch into a locked path are refused", async () => {
 		await assign("lead", "drizzle/**", "w1");
@@ -330,6 +484,36 @@ describe("shell commands (best-effort)", () => {
 		expect(await refusal("w1", "Bash", { command: "echo x > drizzle/1.sql" })).toBeNull();
 		for (const command of ["cat drizzle/1.sql", "echo x > docs/a.md", "ls drizzle", "git status"])
 			expect(await refusal("w2", "Bash", { command })).toBeNull();
+	});
+
+	test("redirections are read with the script's quoting", async () => {
+		await assign("lead", "drizzle/**", "w1");
+		// Redirections of a pipeline, a subshell, a group, quoted targets: refused.
+		for (const command of [
+			"git log | sort > drizzle/1.sql",
+			"(cd docs && cat a) > drizzle/2.sql",
+			"{ echo a; echo b; } >> drizzle/3.sql",
+			'echo x > "drizzle/4 a.sql"',
+			"echo x 2>&1 >drizzle/5.sql",
+		]) {
+			const text = await refusal("w2", "Bash", { command });
+			expect({ command, text }).toEqual({ command, text: expect.stringContaining("(w1)") });
+		}
+		// A `>` inside a quoted argument or a here-document body, `>&2` and reads: not refused.
+		for (const command of [
+			'git commit -m "map a->drizzle/x.sql"',
+			"grep -n 'a>drizzle/b' docs/a.md",
+			"cat > docs/n.md <<'EOF'\nb > drizzle/c.sql\nEOF",
+			"echo oops >&2",
+			"grep -rn foo drizzle",
+			"git diff -- drizzle",
+			"sed -n 1p drizzle/1.sql",
+			"cp drizzle/1.sql docs/",
+		])
+			expect({ command, text: await refusal("w2", "Bash", { command }) }).toEqual({
+				command,
+				text: null,
+			});
 	});
 });
 
@@ -456,5 +640,11 @@ describe("through the permission pipeline", () => {
 		);
 		expect(refused).toContain("Final tool permission denied");
 		expect(refused).toContain('Send({ id: "w1"');
+		// Allowed at the recheck, then moved before the body starts: the fence stops it.
+		await assign("lead", "drizzle/**", "w2");
+		const fence = await check();
+		fence.assertStillCurrent();
+		await assign("lead", "drizzle/**", "w1");
+		expect(() => fence.assertStillCurrent()).toThrow("exclusive path lock changed");
 	});
 });
