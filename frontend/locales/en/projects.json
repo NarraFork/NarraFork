@@ -263,6 +263,7 @@
 			"mergedLocal": "Merged from the team page",
 			"mergedFastForward": "Fast-forwarded where the base is checked out",
 			"mergedAncestry": "Its branch was found in the base",
+			"mergedAgent": "Merged by the coordinator",
 			"prRequested": "Push the branch and open a pull request",
 			"prMergeRequested": "Merge the pull request ({{method}})",
 			"prNumber": "Pull request #{{pr}}",
@@ -397,6 +398,8 @@
 				"waitingPlan": "Plan waiting for approval",
 				"waitingRule": "Waiting for a permission rule",
 				"mergeable": "Ready to merge · review passed (round {{round}})",
+				"mergeableUnreviewed": "Ready to merge · not reviewed",
+				"mergeableBlocker": "Ready to merge · round {{round}} review asked for changes",
 				"reviewClear": "Review passed (round {{round}}) · waiting to be marked ready",
 				"reviewing": "In review · round {{round}}",
 				"queued": "Queued",
@@ -494,7 +497,7 @@
 				"verdictReturned": "Returned",
 				"timelineTitle": "This item's timeline",
 				"eventsMore": "Older entries are not listed",
-				"barNote": "Return sends the item back to its worker. Once it is reviewed and marked ready, it can be merged into {{base}}.",
+				"barNote": "Return sends the item back to its worker. Merge asks the coordinator to merge it into {{base}}; it merges and records it.",
 				"return": "Return",
 				"merge": "Merge into {{base}}",
 				"returnTitle": "Return to the worker",
@@ -719,6 +722,14 @@
 				"confirmGithubHint": "Origin's address comes from the repository's own git configuration, which agents can change, so a project manager confirms it once. From then on nothing is pushed while origin points anywhere else; it can be changed in the project settings.",
 				"confirmGithubButton": "Confirm and open the pull request",
 				"openProjectSettings": "Open the project settings"
+			},
+			"askMerge": {
+				"button": "Merge",
+				"hint": "Ask the coordinator to merge it into {{base}}",
+				"message": "Please merge “{{title}}” ({{itemId}}, branch {{branch}}) into {{base}}.",
+				"messageNoBranch": "Please merge “{{title}}” ({{itemId}}) into {{base}}.",
+				"sent": "Merge request sent to the coordinator",
+				"failed": "The merge request was not sent."
 			}
 		},
 		"conversation": {

@@ -263,6 +263,7 @@
 			"mergedLocal": "在团队页合并",
 			"mergedFastForward": "在基线检出的目录中快进",
 			"mergedAncestry": "分支已在基线中",
+			"mergedAgent": "由协调者合并",
 			"prRequested": "推送分支并发起 PR",
 			"prMergeRequested": "合并 PR（{{method}}）",
 			"prNumber": "PR #{{pr}}",
@@ -397,6 +398,8 @@
 				"waitingPlan": "等批准计划",
 				"waitingRule": "等权限规则",
 				"mergeable": "可以合并 · 评审通过（第 {{round}} 轮）",
+				"mergeableUnreviewed": "可以合并 · 未评审",
+				"mergeableBlocker": "可以合并 · 第 {{round}} 轮评审要求修改",
 				"reviewClear": "评审通过（第 {{round}} 轮）· 等协调者标为就绪",
 				"reviewing": "评审第 {{round}} 轮",
 				"queued": "排队",
@@ -494,7 +497,7 @@
 				"verdictReturned": "退回",
 				"timelineTitle": "这一项的时间线",
 				"eventsMore": "更早的记录没有列出",
-				"barNote": "退回会把这一项交回工作者。评审通过、标为可合并后，才能合并到 {{base}}。",
+				"barNote": "退回会把这一项交回工作者。合并会请协调者把它合并到 {{base}}，由它合并并记录。",
 				"return": "退回",
 				"merge": "合并到 {{base}}",
 				"returnTitle": "退回给工作者",
@@ -719,6 +722,14 @@
 				"confirmGithubHint": "origin 的地址来自仓库自己的 git 配置，agent 可以改它，所以由项目管理员确认一次。之后只要 origin 指向别处就什么都不推送；可以在项目设置里改。",
 				"confirmGithubButton": "确认并发起 PR",
 				"openProjectSettings": "打开项目设置"
+			},
+			"askMerge": {
+				"button": "合并",
+				"hint": "请协调者把它合并到 {{base}}",
+				"message": "请把「{{title}}」（{{itemId}}，分支 {{branch}}）合并到 {{base}}。",
+				"messageNoBranch": "请把「{{title}}」（{{itemId}}）合并到 {{base}}。",
+				"sent": "合并请求已发给协调者",
+				"failed": "合并请求没有发出。"
 			}
 		},
 		"conversation": {

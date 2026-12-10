@@ -34,7 +34,7 @@ import {
 	projectWorkStartOf,
 	resolveWorkStart,
 } from "../team-work-start";
-import { readWorkStats, resetWorkStatCacheForTests } from "../team-work-view";
+import { readWorkItemDetail, readWorkStats, resetWorkStatCacheForTests } from "../team-work-view";
 import {
 	assertDependenciesReachStart,
 	reconcileUnblocks,
@@ -44,6 +44,8 @@ import {
 	attachWorker,
 	createWorkItem,
 	markMergedByAncestry,
+	markReady,
+	reportMerged,
 	setWorkItemPortsForTests,
 	syncWorkItem,
 	worktreePathOf,
@@ -618,6 +620,192 @@ describe("where work starts", () => {
 		await git(["merge", "-q", "--ff-only", head]);
 		await mergedAt(schema.id, head);
 		expect(unblocks(api.id)).toBe(1);
+	});
+
+	test("a dependency squash-merged by an agent (work.merged with the squash commit) unblocks and starts", async () => {
+		setTeamSettings({ workStart: "local" });
+		const schema = await create("Schema");
+		const api = await create("API", [schema.id]);
+		await commitFile(worktreePathOf(schema) ?? "", "schema.txt", "s\n", "schema");
+		// Squashed into the local main: the branch tip itself is never inside it.
+		await git(["merge", "-q", "--squash", schema.branchName ?? ""]);
+		await git(["commit", "-qm", "Schema (squashed)"]);
+		const squash = await git(["rev-parse", "HEAD"]);
+		const merged = await reportMerged({
+			coordinatorId: LEAD,
+			itemId: schema.id,
+			commit: squash.slice(0, 12),
+			actor: agent,
+		});
+		expect(merged).toMatchObject({ commit: squash, baseRef: "refs/heads/main" });
+		expect(merged.item.headSha).not.toBe(squash);
+		await Bun.sleep(300);
+		expect(unblocks(api.id)).toBe(1);
+		await assertDependenciesReachStart(api.id);
+	});
+
+	/** The files the drawer lists for an item, read afresh. */
+	async function drawerFiles(itemId: string) {
+		resetWorkStatCacheForTests();
+		const detail = await readWorkItemDetail(LEAD, { userId: USER, isAdmin: true }, PROJECT, itemId);
+		return detail.files.map((file) => file.path);
+	}
+	function withWorker(itemId: string) {
+		const worker = `ws-w-${itemId}`;
+		sqlite.run(
+			`INSERT INTO narrators (id, type, title, status, parent_narrator_id, acl_root_narrator_id, created_at, updated_at)
+			VALUES (?, 'subagent', 'w', 'idle', ?, ?, ?, ?)`,
+			[worker, LEAD, LEAD, NOW, NOW],
+		);
+		attachWorker(LEAD, itemId, worker, agent);
+	}
+
+	test("a squash on origin of an item started locally: compared with where it landed, not the stale local base its ready used (Devin)", async () => {
+		setTeamSettings({ workStart: "local" });
+		const item = await create("Feature");
+		withWorker(item.id);
+		const path = worktreePathOf(item) ?? "";
+		await commitFile(path, "feature.txt", "f\n", "feature");
+		// The worker takes origin/main (b.txt) in; the local main stays behind.
+		await git(["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"]);
+		await git(["merge", "-q", "--no-ff", "-m", "take origin in", "origin/main"], path);
+		await markReady({ coordinatorId: LEAD, itemId: item.id, actor: agent });
+		const local = await git(["rev-parse", "main"]);
+		// Its ready snapshot compared with the local main: origin's b.txt counted as its own.
+		expect(await drawerFiles(item.id)).toEqual(["b.txt", "feature.txt"]);
+		// GitHub squashes it on origin/main.
+		await git(["checkout", "-q", "--detach", "refs/remotes/origin/main"]);
+		await git(["merge", "-q", "--squash", item.branchName ?? ""]);
+		await git(["commit", "-qm", "Feature (#5)"]);
+		const squash = await git(["rev-parse", "HEAD"]);
+		await git(["push", "-q", "origin", `${squash}:refs/heads/main`]);
+		await git(["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"]);
+		await git(["checkout", "-q", "main"]);
+		expect(await git(["rev-parse", "main"])).toBe(local);
+		await reportMerged({
+			coordinatorId: LEAD,
+			itemId: item.id,
+			commit: squash,
+			pr: 5,
+			actor: agent,
+		});
+		expect(await drawerFiles(item.id)).toEqual(["feature.txt"]);
+	});
+
+	test("an item started from origin merged into a stale local base: never compared before its start (Devin)", async () => {
+		setTeamSettings({ workStart: "remote" });
+		const item = await create("From origin");
+		withWorker(item.id);
+		const path = worktreePathOf(item) ?? "";
+		expect(await git(["rev-parse", "HEAD"], path)).toBe(upstream);
+		await commitFile(path, "own.txt", "o\n", "own");
+		// Merged (no ready) into the local main, still at the commit before origin's b.txt.
+		expect(await git(["merge-base", "--is-ancestor", upstream, "main"]).catch(() => "no")).toBe(
+			"no",
+		);
+		await git(["merge", "-q", "--no-ff", "-m", "land", item.branchName ?? ""]);
+		await reportMerged({ coordinatorId: LEAD, itemId: item.id, actor: agent });
+		const merged = db
+			.select({ kind: teamWorkEvents.kind, detail: teamWorkEvents.detailJson })
+			.from(teamWorkEvents)
+			.where(eq(teamWorkEvents.workItemId, item.id))
+			.all()
+			.find((row) => row.kind === "work.merged");
+		expect(merged?.detail?.mergeBase).toBe(upstream);
+		expect(await drawerFiles(item.id)).toEqual(["own.txt"]);
+	});
+
+	/** Someone pushes a commit changing `file` onto origin's main; the local main stays. */
+	async function upstreamMoves(file: string) {
+		await git(["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"]);
+		await git(["checkout", "-q", "--detach", "refs/remotes/origin/main"]);
+		const moved = await commitFile(repo, file, "upstream\n", `upstream ${file}`);
+		await git(["push", "-q", "origin", `${moved}:refs/heads/main`]);
+		await git(["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"]);
+		await git(["checkout", "-q", "main"]);
+		return moved;
+	}
+	const mergeBaseOf = (itemId: string) =>
+		db
+			.select({ kind: teamWorkEvents.kind, detail: teamWorkEvents.detailJson })
+			.from(teamWorkEvents)
+			.where(eq(teamWorkEvents.workItemId, itemId))
+			.all()
+			.find((row) => row.kind === "work.merged")?.detail?.mergeBase;
+
+	test("started from origin, synced to a newer origin before ready, landed unchanged in the stale local base: the synced base wins (Devin)", async () => {
+		setTeamSettings({ workStart: "remote" });
+		const item = await create("Synced");
+		withWorker(item.id);
+		const path = worktreePathOf(item) ?? "";
+		await commitFile(path, "own.txt", "o\n", "own");
+		const newer = await upstreamMoves("c.txt");
+		const sync = await syncWorkItem({ coordinatorId: LEAD, itemId: item.id, actor: agent });
+		expect(sync).toMatchObject({ outcome: "handed_off", baseSha: newer });
+		await git(["merge", "-q", "--no-ff", "-m", "sync", newer], path);
+		await markReady({ coordinatorId: LEAD, itemId: item.id, actor: agent });
+		expect(await drawerFiles(item.id)).toEqual(["own.txt"]);
+		// The same tip merged into the local main, still before origin's commits.
+		await git(["merge", "-q", "--no-ff", "-m", "land", item.branchName ?? ""]);
+		await reportMerged({ coordinatorId: LEAD, itemId: item.id, actor: agent });
+		expect(mergeBaseOf(item.id)).toBe(newer);
+		expect(await drawerFiles(item.id)).toEqual(["own.txt"]);
+	});
+
+	test("fast-forwarded onto a newer base before its first commit: the ready snapshot or a merge on origin covers it", async () => {
+		setTeamSettings({ workStart: "remote" });
+		const ready = await create("Ready after ff");
+		const merged = await create("Merged on origin");
+		const newer = await upstreamMoves("c.txt");
+		for (const [item, file] of [
+			[ready, "ready.txt"],
+			[merged, "merged.txt"],
+		] as const) {
+			withWorker(item.id);
+			const path = worktreePathOf(item) ?? "";
+			await git(["merge", "-q", "--ff-only", newer], path);
+			await commitFile(path, file, "x\n", file);
+		}
+		// Ready (compared with origin/main, which has the newer base), then fast-forwarded locally.
+		await markReady({ coordinatorId: LEAD, itemId: ready.id, actor: agent });
+		await git(["merge", "-q", "--ff-only", ready.branchName ?? ""]);
+		await reportMerged({ coordinatorId: LEAD, itemId: ready.id, actor: agent });
+		expect(mergeBaseOf(ready.id)).toBe(newer);
+		expect(await drawerFiles(ready.id)).toEqual(["ready.txt"]);
+		// Never ready, merged on origin: the base just before the merge holds the newer base.
+		await git(["checkout", "-q", "--detach", "refs/remotes/origin/main"]);
+		await git(["merge", "-q", "--no-ff", "-m", "land on origin", merged.branchName ?? ""]);
+		await git(["push", "-q", "origin", "HEAD:refs/heads/main"]);
+		await git(["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"]);
+		await git(["checkout", "-q", "main"]);
+		await reportMerged({ coordinatorId: LEAD, itemId: merged.id, actor: agent });
+		expect(mergeBaseOf(merged.id)).toBe(newer);
+		expect(await drawerFiles(merged.id)).toEqual(["merged.txt"]);
+	});
+
+	test("local and origin bases diverged, origin taken in, ready, landed on origin: the landing wins over the ready snapshot (Devin)", async () => {
+		setTeamSettings({ workStart: "local" });
+		// The local main has a commit origin does not; origin has b.txt the local main lacks.
+		await commitFile(repo, "local.txt", "l\n", "local only");
+		const item = await create("Diverged");
+		withWorker(item.id);
+		const path = worktreePathOf(item) ?? "";
+		await commitFile(path, "own.txt", "o\n", "own");
+		await git(["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"]);
+		await git(["merge", "-q", "--no-ff", "-m", "take origin in", "refs/remotes/origin/main"], path);
+		await markReady({ coordinatorId: LEAD, itemId: item.id, actor: agent });
+		// Ready compared with the local main: origin's b.txt counted as the item's.
+		expect(await drawerFiles(item.id)).toEqual(["b.txt", "own.txt"]);
+		await git(["checkout", "-q", "--detach", "refs/remotes/origin/main"]);
+		await git(["merge", "-q", "--no-ff", "-m", "land on origin", item.branchName ?? ""]);
+		await git(["push", "-q", "origin", "HEAD:refs/heads/main"]);
+		await git(["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"]);
+		await git(["checkout", "-q", "main"]);
+		await reportMerged({ coordinatorId: LEAD, itemId: item.id, actor: agent });
+		expect(mergeBaseOf(item.id)).toBe(upstream);
+		// Compared with origin just before the merge: never b.txt. local.txt stays, since this merge
+		// is what brought the local main's commit to origin.
+		expect(await drawerFiles(item.id)).toEqual(["local.txt", "own.txt"]);
 	});
 
 	test("a team whose base is origin/main: never origin/origin/main (Devin 9)", async () => {

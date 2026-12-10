@@ -1,7 +1,7 @@
 ---
 id: collaboration.teams.pull-requests
 title: GitHub PR 流程
-summary: origin 在 GitHub 上时，成员把可合并的工作项推送到 GitHub、发起 PR、在 GitHub 上合并（主机上 gh 的账号）；gh 的隔离、推送的隔离、状态读取与转变事件。
+summary: 退役中（P1a 起面板无入口，P1b 删除）的服务端 PR 流程：origin 在 GitHub 上时成员把可合并的工作项推送到 GitHub、发起 PR、在 GitHub 上合并（主机上 gh 的账号）；gh 的隔离、推送的隔离、状态读取与转变事件；它开过的 PR 链接如何交给协调者。
 anchors:
   - server/services/teams/team-merge-pr.ts
   - server/services/teams/team-gh.ts
@@ -65,11 +65,13 @@ keywords:
   - currentPullRequest
   - resolveRemoteArgument
 status: draft
-verified_at: f9721f2d4d01d01efcc9daa5f9b25b3209600de5
+verified_at: d63c1b3698da51fa6990f0ea21da2e75fe547ad4
 ---
 # GitHub PR 流程
 
-origin 在 GitHub 上（`team-hosting.ts`：github.com，或 gh 认识的 GitHub Enterprise 主机）时，可合并的工作项走 PR：成员点「发起 PR」，NarraFork 把 ready 时钉住的 head 推到它的分支、发起或复用 PR；成员点「合并 PR」时在 GitHub 上合并。PR 的作者与合并者都是主机上 gh 的账号，PR 正文写明是哪位 NarraFork 用户发起的。gh 不能用时（没装、没登录、没写权限、仓库归档、读不到）按钮禁用并说明原因，绝不退回本地合并。
+**P1a 起这条服务端流程已没有面板入口**：「等你处理」卡片与抽屉只剩一个「合并」，请协调者自己用 gh 推送、开 PR、合并，再用 `Team` 的 `work.merged`（可带 `pr`）记下（见[合并](merge.md)、[工作项](work-items.md)）。抽屉打开时也不再从 GitHub 读 PR（不再调 `pr/refresh`）。下文的代码与路由还在，后台对已开 PR 的轮询照常跑（只读、不报错），P1b 删除。服务端以前开过的 PR 由 `work.list` 与团队状态行把最新一条 `work.pr_opened` 的链接（`latestPullRequestLinks`）交给协调者，它用 gh 接着处理。
+
+（P1a 之前）origin 在 GitHub 上（`team-hosting.ts`：github.com，或 gh 认识的 GitHub Enterprise 主机）时，可合并的工作项走 PR：成员点「发起 PR」，NarraFork 把 ready 时钉住的 head 推到它的分支、发起或复用 PR；成员点「合并 PR」时在 GitHub 上合并。PR 的作者与合并者都是主机上 gh 的账号，PR 正文写明是哪位 NarraFork 用户发起的。gh 不能用时（没装、没登录、没写权限、仓库归档、读不到）按钮禁用并说明原因，绝不退回本地合并。
 
 ## 关键规则
 确认的仓库（`team-github-pin.ts`）：

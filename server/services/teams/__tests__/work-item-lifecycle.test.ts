@@ -49,6 +49,7 @@ import {
 	markReady,
 	recordDecision,
 	recordReview,
+	reportMerged,
 	settleIsolatedWorkItem,
 	setWorkItemPortsForTests,
 	startTeamWorkLifecycle,
@@ -365,7 +366,7 @@ describe("work item lifecycle", () => {
 			eventBus.off("team:communication_changed", handler);
 		}
 	});
-	test("create → the worker commits → blocker round → clear round → ready", async () => {
+	test("create → the worker commits → ready without a review; reviews are advisory records", async () => {
 		const item = await create("Add the export button");
 		expect(item.state).toBe("queued");
 		expect(item.branchName).toMatch(/^team\/add-the-export-button-[a-f0-9]{8}$/);
@@ -394,10 +395,7 @@ describe("work item lifecycle", () => {
 		cancelWorkItem({ coordinatorId: LEAD, itemId: other.id, actor: agent });
 		await commitFile(path ?? "", "export.ts", "export const x = 1;\n", "export button");
 
-		// Ready before any review is refused.
-		await expect(markReady({ coordinatorId: LEAD, itemId: item.id, actor: agent })).rejects.toThrow(
-			"no review yet",
-		);
+		// P2: a review is advisory. A blocker round is recorded, and the item stays where it is.
 		const first = await recordReview({
 			coordinatorId: LEAD,
 			itemId: item.id,
@@ -408,12 +406,17 @@ describe("work item lifecycle", () => {
 		});
 		expect(first.round).toBe(1);
 		expect(first.item.state).toBe("in_progress");
+		expect(first.item.lastReview).toBe("blocker");
 		expect(first.item.workerNarratorId).toBe("p3-worker");
-		await expect(markReady({ coordinatorId: LEAD, itemId: item.id, actor: agent })).rejects.toThrow(
-			"found blockers",
-		);
-		// The author fixes it (Send back to the worker), then a fresh reviewer clears it.
+		// Ready does not wait for a clear review (no TEAM_WORK_ITEM_NOT_REVIEWED any more).
 		await commitFile(path ?? "", "export.ts", "export const x = 2;\n", "fix review");
+		const ready = await markReady({ coordinatorId: LEAD, itemId: item.id, actor: agent });
+		expect(ready.item.state).toBe("ready");
+		expect(ready.warnings).toBeNull();
+		expect(ready.commitsSinceReview).toBe(1);
+		const head = await git(["rev-parse", "HEAD"], path ?? "");
+		expect(ready.item.headSha).toBe(head);
+		// A round recorded on a ready item changes neither its state nor the head recorded at ready.
 		const second = await recordReview({
 			coordinatorId: LEAD,
 			itemId: item.id,
@@ -423,23 +426,44 @@ describe("work item lifecycle", () => {
 			actor: agent,
 		});
 		expect(second.round).toBe(2);
-		expect(second.item.state).toBe("in_review");
-		const ready = await markReady({ coordinatorId: LEAD, itemId: item.id, actor: agent });
-		expect(ready.item.state).toBe("ready");
-		expect(ready.commitsSinceReview).toBe(0);
-		expect(ready.item.headSha).toBe(await git(["rev-parse", "HEAD"], path ?? ""));
+		expect(second.item.state).toBe("ready");
+		expect(second.item.headSha).toBe(head);
+		expect(second.item.lastReview).toBe("clear");
 
 		const log = events(item.id);
 		expect(log.map((event) => event.kind)).toEqual([
 			"work.created",
 			"work.started",
 			"work.review",
-			"work.review",
 			"work.ready",
+			"work.review",
 		]);
 		for (const event of log) expect([event.actorKind, event.actorId]).toEqual(["agent", LEAD]);
-		expect(log[2]?.detail).toMatchObject({ round: 1, verdict: "blocker", findings: 2 });
-		expect(log[3]?.detail).toMatchObject({ round: 2, verdict: "clear", reviewer: "p3-reviewer-2" });
+		expect(log[2]?.detail).toMatchObject({
+			round: 1,
+			verdict: "blocker",
+			findings: 2,
+			state: "in_progress",
+		});
+		expect(log[4]?.detail).toMatchObject({
+			round: 2,
+			verdict: "clear",
+			reviewer: "p3-reviewer-2",
+			state: "ready",
+		});
+	});
+
+	test("an item a review sent to in_review before P2 can still be marked ready", async () => {
+		const item = await create("Old review state");
+		seedWorker("p3-old-review");
+		attachWorker(LEAD, item.id, "p3-old-review", agent);
+		await commitFile(worktreePathOf(item) ?? "", "old.ts", "old\n", "old work");
+		sqlite.run(
+			"UPDATE team_work_items SET state = 'in_review', review_rounds = 1, last_review = 'blocker' WHERE id = ?",
+			[item.id],
+		);
+		const ready = await markReady({ coordinatorId: LEAD, itemId: item.id, actor: agent });
+		expect(ready.item.state).toBe("ready");
 	});
 
 	test("lifecycle stop owns a settling item and blocks database work after its suspended lookup", async () => {
@@ -636,6 +660,163 @@ function subcommand(argv: string[]): string | undefined {
 	}
 	return undefined;
 }
+
+describe("work.merged: the agent merged it, the server checks and records", () => {
+	const mergeOptions = ["-c", "user.name=T", "-c", "user.email=t@e.test"];
+	async function itemWithCommit(title: string) {
+		const item = await create(title);
+		seedWorker(`p3-w-${item.id}`);
+		attachWorker(LEAD, item.id, `p3-w-${item.id}`, agent);
+		const path = worktreePathOf(item) ?? "";
+		await commitFile(path, "feature.ts", `export const title = "${title}";\n`, title);
+		return { item, path, tip: await git(["rev-parse", "HEAD"], path) };
+	}
+	const stateOf = (id: string) =>
+		db.select().from(teamWorkItems).where(eq(teamWorkItems.id, id)).get();
+
+	test("a local --no-ff merge into the base: merged, the lock released, detail from the agent", async () => {
+		const { item, tip } = await itemWithCommit("Local merge");
+		await git([...mergeOptions, "merge", "-q", "--no-ff", "-m", "merge", item.branchName ?? ""]);
+		// Any live state may become merged: this one was never reviewed nor marked ready.
+		expect(stateOf(item.id)?.state).toBe("in_progress");
+		const outcome = await reportMerged({ coordinatorId: LEAD, itemId: item.id, actor: agent });
+		expect(outcome.commit).toBe(tip);
+		expect(outcome.baseRef).toBe("refs/heads/main");
+		expect(outcome.item.state).toBe("merged");
+		expect(outcome.item.headSha).toBe(tip);
+		const merged = events(item.id).find((event) => event.kind === "work.merged");
+		expect(merged?.actorKind).toBe("agent");
+		// R: where the branch's change starts, for the finished item's drawer (it was never ready).
+		expect(merged?.detail).toMatchObject({
+			detectedBy: "agent",
+			commit: tip,
+			baseRef: "refs/heads/main",
+			mergeBase: await git(["rev-parse", `${tip}~1`]),
+		});
+		// Already merged: a second report is refused, nothing changes.
+		await expect(
+			reportMerged({ coordinatorId: LEAD, itemId: item.id, actor: agent }),
+		).rejects.toMatchObject({ statusCode: 409 });
+	});
+
+	test("not in the base (nor origin/base): 409 that says to fetch; nothing recorded", async () => {
+		const { item } = await itemWithCommit("Not merged");
+		const before = stateOf(item.id);
+		const refused = reportMerged({ coordinatorId: LEAD, itemId: item.id, actor: agent });
+		await expect(refused).rejects.toMatchObject({
+			statusCode: 409,
+			code: "TEAM_WORK_ITEM_NOT_IN_BASE",
+		});
+		await expect(refused).rejects.toThrow(/git fetch/);
+		// A commit the repository does not have at all is the same refusal.
+		await expect(
+			reportMerged({
+				coordinatorId: LEAD,
+				itemId: item.id,
+				commit: "0123456789abcdef0123456789abcdef01234567",
+				actor: agent,
+			}),
+		).rejects.toMatchObject({ code: "TEAM_WORK_ITEM_NOT_IN_BASE" });
+		await expect(
+			reportMerged({ coordinatorId: LEAD, itemId: item.id, commit: "main~1; rm", actor: agent }),
+		).rejects.toMatchObject({ statusCode: 400 });
+		expect(stateOf(item.id)).toEqual(before);
+		expect(events(item.id).some((event) => event.kind === "work.merged")).toBe(false);
+	});
+
+	test("a squash merged on the remote: the squash commit in origin/base, with the PR recorded", async () => {
+		const { item, tip } = await itemWithCommit("Squashed");
+		await git(["merge", "-q", "--squash", item.branchName ?? ""]);
+		await git([...mergeOptions, "commit", "-qm", "Squashed (#17)"]);
+		const squash = await git(["rev-parse", "HEAD"]);
+		// The squash landed on the remote; the local base has not moved.
+		await git(["update-ref", "refs/remotes/origin/main", squash]);
+		await git(["reset", "-q", "--hard", "HEAD~1"]);
+		// The branch tip itself is in neither.
+		await expect(
+			reportMerged({ coordinatorId: LEAD, itemId: item.id, actor: agent }),
+		).rejects.toMatchObject({ code: "TEAM_WORK_ITEM_NOT_IN_BASE" });
+		const outcome = await reportMerged({
+			coordinatorId: LEAD,
+			itemId: item.id,
+			commit: squash.slice(0, 12),
+			pr: "https://github.com/acme/app/pull/17",
+			actor: agent,
+		});
+		expect(outcome).toMatchObject({ commit: squash, baseRef: "refs/remotes/origin/main" });
+		expect(outcome.item.state).toBe("merged");
+		expect(outcome.item.headSha).toBe(tip);
+		expect(events(item.id).find((event) => event.kind === "work.merged")?.detail).toMatchObject({
+			detectedBy: "agent",
+			commit: squash,
+			mergeBase: await git(["rev-parse", `${tip}~1`]),
+			pr: 17,
+			url: "https://github.com/acme/app/pull/17",
+		});
+	});
+
+	test("a ready item merged by the agent, and a malformed PR reference refused", async () => {
+		const { item, tip } = await itemWithCommit("Ready then merged");
+		expect(
+			(await markReady({ coordinatorId: LEAD, itemId: item.id, actor: agent })).item.state,
+		).toBe("ready");
+		await git([...mergeOptions, "merge", "-q", "--no-ff", "-m", "merge", item.branchName ?? ""]);
+		await expect(
+			reportMerged({
+				coordinatorId: LEAD,
+				itemId: item.id,
+				pr: "javascript:alert(1)",
+				actor: agent,
+			}),
+		).rejects.toMatchObject({ statusCode: 400 });
+		const outcome = await reportMerged({
+			coordinatorId: LEAD,
+			itemId: item.id,
+			pr: 9,
+			actor: agent,
+		});
+		expect(outcome.item.state).toBe("merged");
+		const detail = events(item.id).find((event) => event.kind === "work.merged")?.detail;
+		expect(detail).toMatchObject({ detectedBy: "agent", pr: 9 });
+		expect(detail).not.toHaveProperty("url");
+		// Read from how it landed (the base just before the merge), even with a ready snapshot.
+		expect(detail?.mergeBase).toBe(await git(["rev-parse", `${tip}~1`]));
+	});
+
+	test("a branch with no commit of its own, or a commit it started from, is never recorded", async () => {
+		const item = await create("Nothing committed");
+		seedWorker(`p3-w-${item.id}`);
+		attachWorker(LEAD, item.id, `p3-w-${item.id}`, agent);
+		const start = await git(["rev-parse", "HEAD"], worktreePathOf(item) ?? "");
+		// Its tip is the base commit it was created at: trivially "in the base", but not its work.
+		const refused = reportMerged({ coordinatorId: LEAD, itemId: item.id, actor: agent });
+		await expect(refused).rejects.toMatchObject({ code: "TEAM_WORK_ITEM_NOT_IN_BASE" });
+		await expect(refused).rejects.toThrow(/already in the base when work item/);
+		// Naming that commit (or an older one) is the same refusal.
+		await expect(
+			reportMerged({ coordinatorId: LEAD, itemId: item.id, commit: start, actor: agent }),
+		).rejects.toMatchObject({ code: "TEAM_WORK_ITEM_NOT_IN_BASE" });
+		// Pull request number 0 is no pull request.
+		await expect(
+			reportMerged({ coordinatorId: LEAD, itemId: item.id, pr: "#0", actor: agent }),
+		).rejects.toMatchObject({ statusCode: 400 });
+		expect(stateOf(item.id)?.state).toBe("in_progress");
+		expect(events(item.id).some((event) => event.kind === "work.merged")).toBe(false);
+	});
+
+	test("only the team's coordinator: another session is refused", async () => {
+		const { item } = await itemWithCommit("Someone else reports");
+		await git([...mergeOptions, "merge", "-q", "--no-ff", "-m", "merge", item.branchName ?? ""]);
+		await expect(
+			reportMerged({
+				coordinatorId: "p3-not-a-coordinator",
+				itemId: item.id,
+				actor: { kind: "agent", id: "p3-not-a-coordinator" },
+			}),
+		).rejects.toMatchObject({ statusCode: 403, code: "TEAM_COORDINATOR_REQUIRED" });
+		expect(stateOf(item.id)?.state).toBe("in_progress");
+	});
+});
 
 describe("base sync", () => {
 	test("never merges on the server: the worker gets a deterministic instruction", async () => {

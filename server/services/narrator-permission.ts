@@ -1114,8 +1114,9 @@ export function resolvePermissionDecision(
 	// `cleanup` deletes a worktree: a person's decision every time, so a confirmed loss in the
 	// input is always something a person approved; in read-only, dontAsk and plan mode there is
 	// nobody to approve it, and the reason makes the deny hard (no soft plan-mode prompt, no
-	// reflection). Bookkeeping, the team's own worktree creation and a base sync write only the
-	// team's records and resources: allowed outside read-only.
+	// reflection). Bookkeeping (`work.merged` included: it only records a merge the agent made with
+	// git or gh, whose own Bash calls are judged as usual), the team's own worktree creation and a
+	// base sync write only the team's records and resources: allowed outside read-only.
 	if (toolName === TEAM_TOOL_NAME) {
 		if (isTeamCleanupCall(toolName, input)) {
 			if (effectiveMode === "readOnly" || effectiveMode === "dontAsk" || planMode) {

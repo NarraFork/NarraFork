@@ -73,7 +73,7 @@ keywords:
   - team_upgrade
   - team_disband
 status: draft
-verified_at: 83e2424661337667518a244a4073b2b666e9d915
+verified_at: d63c1b3698da51fa6990f0ea21da2e75fe547ad4
 ---
 # 团队与成员
 
@@ -122,7 +122,7 @@ verified_at: 83e2424661337667518a244a4073b2b666e9d915
 - 没有独立的团队成员表。成员列表由四路拼出：协调者 owner、协调者上的显式授权、协调者最近 500 条消息里的发言者、以及（协调者属于项目且受众为 project/public 时）项目 owner 与授权。
   - 逐个按叙述者 ACL 批量判定，上限 `TEAM_MEMBERS_LIST_LIMIT` = 100，`more` 标记被截断。
   - 授权与撤销走普通叙述者分享服务，不在这里（`teams/team-members.ts`）。
-- 哪个会话属于团队：协调者本身，或 ACL 根是协调者的子代理（`team-membership.ts:teamIdOfNarrator`）。
+- 哪个会话属于团队：协调者本身，或 ACL 根是协调者的子代理（`team-membership.ts:teamIdOfNarrator`）。同一判断决定子代理提示词里的团队段：`teamBriefForSubagent` 对团队子代理返回简报（没有简报时为空串，仍拿到固定的团队工作规则），对别的会话返回 null（见[协调者](coordinator.md)）。
 - `team-session-memo.ts` 缓存这个判断（IM 网关用）：叙述者删除时删掉这一项；升级、解散、数据导入/清空之后整体清空（`forgetTeamSessions()`）。
 - 团队自己的 worktree 内写文件和委派不需要人批准（`teamWorktreePathsForNarrator`）。上限 64 个，超出退回询问人；`.git` 控制目录除外。由 `narrator-permission.ts` 使用。
 

@@ -3501,6 +3501,7 @@
 		"work_update": "Dependencies changed",
 		"work_review": "Review recorded",
 		"work_ready": "Marked ready to merge",
+		"work_merged": "Merged",
 		"work_sync": "Base sync",
 		"work_cancel": "Work cancelled",
 		"brief_write": "Brief updated",

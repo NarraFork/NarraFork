@@ -9,10 +9,9 @@
  *     detail read (per card, with the caller's access to that session);
  *   - a plan: its title, 看计划 (the plan text in a dialog) and 批准;
  *   - a rule request: answered in its session (open it);
- *   - a ready item: +/-, files, the review verdict, branch → base, 查看改动 / 退回 / 合并 (M:
- *     `TeamMerge.tsx`'s button — 正在合并…, disabled with its reason — and the newest outcome as a
- *     badge: conflicts (退回 opens the reason prefilled), or a prepared merge (去快进 opens the
- *     drawer, where the fast-forward and the command are)).
+ *   - a ready item: +/-, files, the review verdict, branch → base, 查看改动 / 退回 / 合并 (P1a:
+ *     `TeamMergeRequest.tsx` — sends the coordinator a merge request as the person's message; the
+ *     coordinator merges it and records it with Team work.merged).
  *
  * More than {@link ATTENTION_SHOWN}: the rest folds into 「还有 N 条」. Hovering a card highlights
  * its work item in the list. On a phone the cards scroll sideways.
@@ -52,7 +51,7 @@ import {
 import { lazy, type ReactNode, Suspense, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AskUserQuestionBanner, coerceQuestions } from "../narrator/question/AskUserQuestionBanner";
-import { MergeButton } from "./TeamMerge";
+import { MergeRequestButton } from "./TeamMergeRequest";
 import {
 	type AttentionEntry,
 	type AttentionSource,
@@ -99,7 +98,7 @@ const INLINE_OPTIONS = 4;
 
 export interface AttentionActions {
 	teamId: string;
-	/** The project the cards belong to (the merge button's API path). */
+	/** The project the cards belong to (合并 needs write access to it). */
 	projectId?: string;
 	/** The base the team's branches merge into (for the merge card). */
 	base: string;
@@ -677,7 +676,6 @@ function MergeCard({
 	const stat = actions.stats?.[item.id];
 	const base = item.baseRef ?? entry.base ?? actions.base;
 	const mergeTeamId = entry.source?.kind === "team" ? entry.source.teamId : actions.teamId;
-	const outcome = item.merge?.phase ? null : (item.merge?.outcome ?? null);
 	return (
 		<CardFrame
 			entry={entry}
@@ -714,6 +712,18 @@ function MergeCard({
 							>
 								{t("teams.page.attention.reviewPassed", { round: Math.max(1, item.reviewRounds) })}
 							</Badge>
+						) : item.lastReview === "blocker" ? (
+							// P2: ready does not wait for a clear review; a blocker stays visible here.
+							<Badge
+								size="sm"
+								variant="light"
+								color="red"
+								tt="none"
+								data-testid="team-merge-verdict"
+								data-verdict="blocker"
+							>
+								{t("teams.page.drawer.verdict.blocker")}
+							</Badge>
 						) : (
 							<Badge size="sm" variant="light" color="gray" tt="none">
 								{t("teams.page.attention.notReviewed")}
@@ -726,18 +736,6 @@ function MergeCard({
 									{item.branch} → {base}
 								</Text>
 							</Group>
-						)}
-						{outcome && (
-							<Badge
-								size="sm"
-								variant="light"
-								color={outcome === "prepared" ? "blue" : "red"}
-								tt="none"
-								data-testid="team-merge-outcome"
-								data-outcome={outcome}
-							>
-								{t(`teams.page.merge.outcome.${outcome}`, { base })}
-							</Badge>
 						)}
 					</Group>
 				</>
@@ -761,26 +759,13 @@ function MergeCard({
 					>
 						{t("teams.page.attention.return")}
 					</Button>
-					{outcome === "prepared" && (
-						<Button
-							size="xs"
-							variant="light"
-							onClick={() => actions.onOpenItem(item.id)}
-							data-testid="team-merge-open-prepared"
-						>
-							{t("teams.page.merge.openPrepared")}
-						</Button>
-					)}
-					{actions.projectId && (
-						<MergeButton
-							projectId={actions.projectId}
-							teamId={mergeTeamId}
-							itemId={item.id}
-							merge={item.merge}
-							base={base}
-							size="xs"
-						/>
-					)}
+					<MergeRequestButton
+						projectId={actions.projectId}
+						teamId={mergeTeamId}
+						item={item}
+						base={base}
+						size="xs"
+					/>
 				</>
 			}
 		/>

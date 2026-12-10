@@ -20,9 +20,9 @@ keywords:
   - stale
   - 覆盖率
   - 改它时
-  - TEAM_WORK_ITEM_KNOWLEDGE_STALE
+  - warnings.knowledge
 status: draft
-verified_at: cbf0722e0
+verified_at: d63c1b3698da51fa6990f0ea21da2e75fe547ad4
 ---
 # 仓库知识树
 
@@ -40,7 +40,7 @@ verified_at: cbf0722e0
 - `check` 检查：`knowledge/` 下除 README 外每个 `.md` 都必须有节点头部（否则报「no node header」）、头部必填项（id、title、summary、status）、状态取值、id 唯一、锚点必须真实存在、正文里的相对 `.md` 链接、每个目录有 `index.md` 且列出全部下级、锚点不过宽。节点路径一律用正斜杠（`repoPath`），CRLF 换行与 LF 一样解析，所以 Windows 检出结果相同。它不检查 `keywords`、`verified_at` 是否填写，也不检查「改它时」是否存在。
 - 更新：改动合并前跑 `affected`，在同一个 PR 里核对被碰到的节点并更新 `verified_at`；新功能需要新节点就加在最合适的主题下，放不进现有主题则提出来，不随手加顶层。
 - 头部解析、锚点匹配、源文件规则是 `shared/knowledge-tree.ts` 一份实现：`scripts/knowledge.ts` 从它导入（并再导出 `parseNode`、`anchorMatches` 等），服务端团队工作项的 `work.ready` 也用它。
-- 团队工作项在服务端被强制：仓库分支头有 `knowledge/index.md` 时，`work.ready` 拒绝「改了锚定代码却没改节点」或「新增源文件无节点锚定」的分支（409 `TEAM_WORK_ITEM_KNOWLEDGE_STALE`），比较的是合并基 → head 的提交，不看工作区（`knowledgeGaps`，详见 [工作项](../collaboration/teams/work-items.md)）。与 `affected` 的差别：只算已提交的改动；缺口只看新增文件（不看修改）；节点文件本身改了就不算要更新。
+- 团队工作项在服务端检查但只提醒（P2 起）：仓库分支头有 `knowledge/index.md` 时，`work.ready` 对「改了锚定代码却没改节点」或「新增源文件无节点锚定」的分支照样标为 ready，结果带 `warnings.knowledge` 列出它们（检查跑不了时既不提醒也不拒绝），比较的是合并基 → head 的提交，不看工作区（`knowledgeGaps`，详见 [工作项](../collaboration/teams/work-items.md)）；团队子代理的提示词要求完成前自己跑 `affected` 并更新节点。与 `affected` 的差别：只算已提交的改动；缺口只看新增文件（不看修改）；节点文件本身改了就不算要更新。
 
 ## 从哪读起
 - `knowledge/README.md`：约定全文。
