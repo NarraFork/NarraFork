@@ -82,6 +82,13 @@ describe("dividers", () => {
 				tone: "ok",
 			},
 		);
+		// P1a: an agent's work.merged, with or without its pull request.
+		expect(dividerOf(event("1", "work.merged", "", { detectedBy: "agent", pr: 9 }))).toEqual({
+			key: "mergedPr",
+			values: { pr: 9 },
+			tone: "ok",
+		});
+		expect(dividerOf(event("1", "work.merged", "", { detectedBy: "agent" }))?.key).toBe("merged");
 		expect(dividerOf(event("1", "work.pr_opened", "", { pr: 7 }))?.key).toBe("prOpened");
 		expect(dividerOf(event("1", "work.pr_opened", "", {}))).toBeNull();
 		expect(dividerOf(event("1", "work.pr_opened", "", { pr: 7, reopened: true }))?.key).toBe(

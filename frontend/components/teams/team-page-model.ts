@@ -61,6 +61,34 @@ export function cappedCount(count: number, limit: number): string {
 	return count > limit ? `${limit}+` : String(count);
 }
 
+// ── Merge request (P1a) ─────────────────────────────────────────────────────
+
+/** Characters of an item's title in the merge request the 「合并」 button sends. */
+export const MERGE_REQUEST_TITLE_MAX = 200;
+
+/**
+ * The message the 「合并」 button sends the coordinator as the person (an i18n key under
+ * `projects:` with its values): the item's title on one line, its id, its branch when it has one,
+ * and the base. The coordinator merges it (see the coordinator protocol) and records it with
+ * Team work.merged.
+ */
+export function mergeRequestMessage(
+	item: { id: string; title: string; branch: string | null },
+	base: string,
+): { key: string; values: Record<string, string> } {
+	const oneLine = item.title.replace(/\s+/g, " ").trim();
+	const title =
+		oneLine.length > MERGE_REQUEST_TITLE_MAX
+			? `${oneLine.slice(0, MERGE_REQUEST_TITLE_MAX - 1)}…`
+			: oneLine;
+	return item.branch
+		? {
+				key: "teams.page.askMerge.message",
+				values: { title, itemId: item.id, branch: item.branch, base },
+			}
+		: { key: "teams.page.askMerge.messageNoBranch", values: { title, itemId: item.id, base } };
+}
+
 // ── Activity ────────────────────────────────────────────────────────────────
 
 /**
@@ -195,6 +223,13 @@ export function eventNote(
 					values: {},
 				};
 			if (detail.detectedBy === "ancestry") return { key: "mergedAncestry", values: {} };
+			// P1a: an agent merged it and recorded it with Team work.merged.
+			if (detail.detectedBy === "agent") {
+				const pr = num(detail.pr);
+				return pr !== null
+					? { key: "mergedPullRequest", values: { pr } }
+					: { key: "mergedAgent", values: {} };
+			}
 			if (detail.detectedBy === "pull_request") {
 				const pr = num(detail.pr);
 				return pr !== null ? { key: "mergedPullRequest", values: { pr } } : null;
@@ -401,12 +436,14 @@ const isOpen = (item: TeamBoardItem) => item.state !== "merged" && item.state !=
 
 /**
  * What waits for this person, in order: the tree's pending calls (oldest first, as listed), then
- * the ready items (oldest change first). Only members decide: an onlooker gets none.
+ * the ready items (oldest change first). Only members decide: an onlooker gets none. An archived
+ * team offers no merge: its 「合并」 would message the coordinator, which revives the team.
  */
 export function attentionEntries(input: {
 	member: boolean;
 	approvals: readonly TeamPendingApproval[];
 	items: readonly TeamBoardItem[];
+	archived?: boolean;
 }): AttentionEntry[] {
 	if (!input.member) return [];
 	const entries: AttentionEntry[] = input.approvals.map(
@@ -418,6 +455,7 @@ export function attentionEntries(input: {
 				item: itemOfApproval(approval, input.items),
 			}) as AttentionEntry,
 	);
+	if (input.archived) return entries;
 	const ready = input.items
 		.filter((item) => item.state === "ready")
 		.sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
@@ -685,8 +723,14 @@ export function rowLine(row: WorkRow, workerStatus: string | null, base: string)
 	}
 	switch (item.state) {
 		case "ready":
+			// P2: ready needs no review, so the line says what the newest round found, if any.
 			return {
-				key: "mergeable",
+				key:
+					item.lastReview === "clear"
+						? "mergeable"
+						: item.lastReview === "blocker"
+							? "mergeableBlocker"
+							: "mergeableUnreviewed",
 				values: { round: Math.max(1, item.reviewRounds) },
 				detail: null,
 				tone: "green",

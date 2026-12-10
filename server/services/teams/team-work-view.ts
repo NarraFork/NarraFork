@@ -75,16 +75,36 @@ interface DiffTarget {
 	to: string;
 }
 
-/** The newest `work.ready` facts of an item: its head and merge base at readiness. */
+/**
+ * The newest facts of an item's branch, `work.ready` or `work.merged`: its head and merge base then.
+ * `work.merged` has them when an agent reported the merge and a compare point was known (P1a: the
+ * newest of the landing's, the ready snapshot's, the start and the last sync), which beats the
+ * ready snapshot alone (taken against the base as it was then, maybe a stale local base);
+ * otherwise the ready snapshot.
+ */
 function readyFacts(itemId: string): { head: string; mergeBase: string } | null {
 	const rows = db
+		.select({ detail: teamWorkEvents.detailJson })
+		.from(teamWorkEvents)
+		.where(and(eq(teamWorkEvents.workItemId, itemId), eq(teamWorkEvents.kind, "work.merged")))
+		.orderBy(desc(teamWorkEvents.createdAt), desc(teamWorkEvents.id))
+		.limit(1)
+		.all();
+	const merged = factsOf(rows[0]?.detail);
+	if (merged) return merged;
+	const ready = db
 		.select({ detail: teamWorkEvents.detailJson })
 		.from(teamWorkEvents)
 		.where(and(eq(teamWorkEvents.workItemId, itemId), eq(teamWorkEvents.kind, "work.ready")))
 		.orderBy(desc(teamWorkEvents.createdAt), desc(teamWorkEvents.id))
 		.limit(1)
 		.all();
-	const detail = rows[0]?.detail;
+	return factsOf(ready[0]?.detail);
+}
+
+function factsOf(
+	detail: Record<string, unknown> | null | undefined,
+): { head: string; mergeBase: string } | null {
 	const head = detail?.head;
 	const fork = detail?.mergeBase;
 	return typeof head === "string" && SHA.test(head) && typeof fork === "string" && SHA.test(fork)
@@ -95,7 +115,8 @@ function readyFacts(itemId: string): { head: string; mergeBase: string } | null 
 /**
  * Where to read an item's branch, or null when it cannot be read: a live item with a recorded
  * worktree from its HEAD against the merge base with its base; otherwise (finished, or its
- * worktree gone) what its newest `work.ready` recorded, in the project's repository.
+ * worktree gone) what an agent's `work.merged` or else its newest `work.ready` recorded, in the
+ * project's repository.
  */
 async function diffTarget(
 	item: WorkItemRow,

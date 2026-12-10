@@ -229,6 +229,8 @@ describe("decision table", () => {
 			{ action: "work.create", title: "x" },
 			{ action: "work.review", item: "item", verdict: "clear" },
 			{ action: "work.sync", item: "item" },
+			// P1a: recording a merge the agent made is bookkeeping, never a read.
+			{ action: "work.merged", item: "item", commit: "abcdef1", pr: 12 },
 			{ action: "checkin", minutes: 50 },
 			{ action: "decision", text: "x" },
 			{ action: "brief", text: "rules" },

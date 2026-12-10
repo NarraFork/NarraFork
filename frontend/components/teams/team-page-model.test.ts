@@ -163,6 +163,14 @@ describe("等你处理", () => {
 		expect(attentionEntries({ member: false, approvals: [approval()], items })).toEqual([]);
 	});
 
+	test("an archived team offers no 合并 (its message would revive the team)", () => {
+		expect(
+			attentionEntries({ member: true, approvals: [], items, archived: true }).map(
+				(entry) => entry.kind,
+			),
+		).toEqual([]);
+	});
+
 	test("more than three fold into 还有 N 条; expanded shows all", () => {
 		expect(ATTENTION_SHOWN).toBe(3);
 		expect(attentionView([1, 2, 3], false)).toEqual({ shown: [1, 2, 3], hidden: 0 });
@@ -256,11 +264,21 @@ describe("the work list", () => {
 		expect(
 			rowLine(row({}, approval({ kind: "question", questions: ["Which?"] })), "waiting", "main"),
 		).toMatchObject({ key: "waitingAnswer", detail: "Which?" });
-		expect(rowLine(row({ state: "ready", reviewRounds: 2 }), null, "main")).toMatchObject({
+		expect(
+			rowLine(row({ state: "ready", reviewRounds: 2, lastReview: "clear" }), null, "main"),
+		).toMatchObject({
 			key: "mergeable",
 			values: { round: 2 },
 			tone: "green",
 		});
+		// P2: ready without a review, or after a blocker, never claims a review passed.
+		expect(rowLine(row({ state: "ready", reviewRounds: 0 }), null, "main")).toMatchObject({
+			key: "mergeableUnreviewed",
+			tone: "green",
+		});
+		expect(
+			rowLine(row({ state: "ready", reviewRounds: 1, lastReview: "blocker" }), null, "main"),
+		).toMatchObject({ key: "mergeableBlocker", values: { round: 1 } });
 		expect(rowLine(row({ state: "in_review", reviewRounds: 0 }), null, "main")).toMatchObject({
 			key: "reviewing",
 			values: { round: 1 },
@@ -955,6 +973,15 @@ describe("merge (M)", () => {
 			"mergedFastForward",
 		);
 		expect(note("work.merged", { detectedBy: "ancestry" })?.key).toBe("mergedAncestry");
+		// P1a: recorded by an agent with Team work.merged; its pull request when it gave one.
+		expect(note("work.merged", { detectedBy: "agent", commit: "abc" })).toEqual({
+			key: "mergedAgent",
+			values: {},
+		});
+		expect(note("work.merged", { detectedBy: "agent", pr: 12 })).toEqual({
+			key: "mergedPullRequest",
+			values: { pr: 12 },
+		});
 		for (const locale of ["en", "zh-CN"]) {
 			const notes = JSON.parse(
 				readFileSync(new URL(`../../locales/${locale}/projects.json`, import.meta.url), "utf8"),
@@ -968,6 +995,7 @@ describe("merge (M)", () => {
 				"mergedLocal",
 				"mergedFastForward",
 				"mergedAncestry",
+				"mergedAgent",
 			])
 				expect({ locale, key, text: typeof notes[key] }).toEqual({ locale, key, text: "string" });
 		}

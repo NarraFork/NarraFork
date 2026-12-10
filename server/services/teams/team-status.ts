@@ -77,6 +77,7 @@ import {
 } from "../../lib/prompts/team-coordinator-notes";
 import { beginCoordinatorRun } from "./coordinator-limits";
 import type { TeamOverlapStatus } from "./team-overlap";
+import { latestPullRequestLinks } from "./work-items";
 
 export const TEAM_STATUS_SOURCE = "team_status";
 
@@ -134,6 +135,8 @@ export interface StatusState {
 		title: string;
 		branch: string | null;
 		worker: string | null;
+		/** The pull request the server opened for it before P1a (its URL), or null. */
+		pullRequest?: string | null;
 	}>;
 	openCounts: Partial<Record<TeamWorkItemState, number>>;
 	openTotal: number;
@@ -250,6 +253,7 @@ async function readStatusState(teamId: string, now: number): Promise<StatusState
 
 	const openRows = db
 		.select({
+			id: teamWorkItems.id,
 			state: teamWorkItems.state,
 			title: teamWorkItems.title,
 			branch: teamWorkItems.branchName,
@@ -272,6 +276,7 @@ async function readStatusState(teamId: string, now: number): Promise<StatusState
 		.where(and(eq(teamWorkItems.teamId, teamId), inArray(teamWorkItems.state, finishedStates)))
 		.limit(TEAM_STATUS_LIMITS.countCap + 1)
 		.all().length;
+	const pullRequests = latestPullRequestLinks(openRows.map((row) => row.id));
 	const openCounts: Partial<Record<TeamWorkItemState, number>> = {};
 	for (const row of openStates) openCounts[row.state] = (openCounts[row.state] ?? 0) + 1;
 	const workerIds = [...new Set(openRows.flatMap((row) => (row.worker ? [row.worker] : [])))];
@@ -353,6 +358,7 @@ async function readStatusState(teamId: string, now: number): Promise<StatusState
 			title: oneLine(row.title, TEAM_STATUS_LIMITS.titleChars),
 			branch: row.branch,
 			worker: row.worker ? oneLine(workerTitles.get(row.worker) ?? "", 60) || null : null,
+			pullRequest: pullRequests.get(row.id)?.url ?? null,
 		})),
 		openCounts,
 		openTotal: openStates.length,
@@ -556,7 +562,7 @@ export function renderTeamStatus(
 		},
 		items: {
 			lines: state.openItems.map((item) =>
-				t.item(t.state[item.state], item.title, item.branch, item.worker),
+				t.item(t.state[item.state], item.title, item.branch, item.worker, item.pullRequest ?? null),
 			),
 			total: state.openTotal,
 			more: t.moreItems,

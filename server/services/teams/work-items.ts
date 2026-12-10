@@ -54,6 +54,7 @@ import { activeDatabaseBackend, db } from "../../db";
 import {
 	narrators,
 	narratorWorktreeResources,
+	projects,
 	projectTeams,
 	teamWorkEvents,
 	teamWorkItems,
@@ -69,8 +70,8 @@ import {
 	normalizeRealpathResult,
 } from "../../lib/platform-path";
 import type { NarratorPrincipal } from "../narrator-acl";
-import { type BranchNumstat, teamGit } from "./team-git";
-import { assertKnowledgeFresh } from "./team-knowledge";
+import { type BranchNumstat, type TeamGit, teamGit } from "./team-git";
+import { checkKnowledge, type KnowledgeStaleDetails } from "./team-knowledge";
 import { assertNotMerging } from "./team-merge-guard";
 import {
 	describeHolderFor,
@@ -81,7 +82,13 @@ import {
 	readChangedPaths,
 	storeChangedPaths,
 } from "./team-overlap";
-import { assertStartNotReplaced, compareRefFor, workStartPoint } from "./team-work-start";
+import { latestPullRequest, prClosedForItem } from "./team-pr-state";
+import {
+	assertStartNotReplaced,
+	baseBranchOf,
+	compareRefFor,
+	workStartPoint,
+} from "./team-work-start";
 import {
 	assertWorkItemStartable,
 	checkDependencies,
@@ -394,6 +401,11 @@ export interface WorkItemView {
 	dependsOn: string[];
 	/** D: those of them not merged yet; the item cannot start while any is left. */
 	blockedBy: string[];
+	/**
+	 * The pull request the server opened for an open item before merging moved to the agents
+	 * (`work.list` only; absent when there is none): finish it with gh.
+	 */
+	pullRequest?: { pr: number | null; url: string };
 }
 
 /**
@@ -448,8 +460,15 @@ export function listWorkItems(coordinatorId: string): {
 			: [];
 	const rows = [...open.slice(0, TEAM_WORK_LIST_LIMIT), ...done.slice(0, room)];
 	const dependencies = readDependencies(rows.map((row) => row.id));
+	const pullRequests = latestPullRequestLinks(
+		open.slice(0, TEAM_WORK_LIST_LIMIT).map((row) => row.id),
+	);
 	return {
-		items: rows.map((row) => viewWorkItem(row, dependencies.get(row.id) ?? [])),
+		items: rows.map((row) => {
+			const view = viewWorkItem(row, dependencies.get(row.id) ?? []);
+			const pullRequest = pullRequests.get(row.id);
+			return pullRequest ? { ...view, pullRequest } : view;
+		}),
 		more: open.length > TEAM_WORK_LIST_LIMIT || done.length > room,
 	};
 }
@@ -778,9 +797,10 @@ export interface RecordReviewInput {
 }
 
 /**
- * Record one review round. A blocker sends the item back to work (its author fixes it: the
- * coordinator `Send`s the findings to `workerNarratorId`); a clear verdict leaves it in review,
- * waiting for `work.ready`.
+ * Record one review round: advisory (P2). The verdict, findings and summary are kept for people
+ * to read in the team panels (`reviewRounds`, `lastReview` and the `work.review` event); the
+ * item's state never changes, and neither readiness nor a merge depends on it. After a blocker
+ * the coordinator `Send`s the findings to `workerNarratorId`.
  */
 export async function recordReview(
 	input: RecordReviewInput,
@@ -807,12 +827,16 @@ export async function recordReview(
 	assertNotMerging(item.id);
 	const round = item.reviewRounds + 1;
 	const now = new Date().toISOString();
-	const state: TeamWorkItemState = input.verdict === "blocker" ? "in_progress" : "in_review";
 	db.transaction((tx) => {
+		// A ready item keeps the head recorded at ready: the merge detection reads it.
 		updateItem(
 			tx,
 			item,
-			{ reviewRounds: round, lastReview: input.verdict, state, ...(head ? { headSha: head } : {}) },
+			{
+				reviewRounds: round,
+				lastReview: input.verdict,
+				...(head && item.state !== "ready" ? { headSha: head } : {}),
+			},
 			now,
 		);
 		recordWorkEvent(tx, {
@@ -827,8 +851,7 @@ export async function recordReview(
 				...(summary ? { summary } : {}),
 				reviewer: input.reviewer,
 				head,
-				from: item.state,
-				to: state,
+				state: item.state,
 			},
 			at: now,
 		});
@@ -852,11 +875,12 @@ function lastReviewedHead(itemId: string): string | null {
 }
 
 /**
- * Mark an item ready: its newest review round is clear, its worktree has no uncommitted change,
- * and its branch leaves no knowledge node stale (`team-knowledge.ts`; only in a repository with
- * `knowledge/index.md`). Commits made after that review do not block (soft, like every
- * coordinator rule) but are counted in the result, so the coordinator sees when it should review
- * again.
+ * Mark an item ready: its worktree has no uncommitted change (409 `TEAM_WORK_ITEM_DIRTY`). A
+ * review is not required (P2: reviews are advisory). A branch that leaves knowledge nodes stale
+ * (`team-knowledge.ts`; only in a repository with `knowledge/index.md`) is still marked, with
+ * `warnings.knowledge` in the result; a check that cannot run gives no warning. Commits made
+ * after the newest review are counted in the result, so the coordinator sees when a review it
+ * asked for no longer covers the head.
  *
  * One head commit is pinned for the whole of readiness: the knowledge check, the changed paths
  * and the exclusive paths are all read at it, and it is the head recorded (the evidence a later
@@ -868,20 +892,16 @@ export async function markReady(input: {
 	coordinatorId: string;
 	itemId: string;
 	actor: WorkActor;
-}): Promise<{ item: WorkItemRow; commitsSinceReview: number | null }> {
+}): Promise<{
+	item: WorkItemRow;
+	commitsSinceReview: number | null;
+	warnings: { knowledge: KnowledgeStaleDetails } | null;
+}> {
 	const team = requireActiveTeam(input.coordinatorId);
 	const item = requireWorkItem(team.teamId, input.itemId);
 	requireLive(item);
 	requireStarted(item, "ready");
 	assertNotMerging(item.id);
-	if (item.lastReview !== "clear")
-		throw new AppError(
-			item.reviewRounds === 0
-				? `Work item ${item.id} has no review yet; record a clear review round first`
-				: `The newest review of work item ${item.id} found blockers; have the author fix them and review again`,
-			409,
-			"TEAM_WORK_ITEM_NOT_REVIEWED",
-		);
 	const path = requireWorktree(item);
 	const git = teamGit(path);
 	const dirty = await git.uncommittedChanges();
@@ -904,12 +924,13 @@ export async function markReady(input: {
 	const compareRef = await compareRefFor(item.id, item.baseRef ?? team.baseBranch, (ref) =>
 		git.resolveCommit(ref),
 	);
-	await assertKnowledgeFresh({
-		itemId: item.id,
-		worktree: path,
-		head,
-		baseRef: compareRef,
-	});
+	const knowledge = await checkKnowledge({ worktree: path, head, baseRef: compareRef });
+	if (!knowledge.checked && knowledge.unavailable)
+		logger.info("Team knowledge check could not run; no warning given", {
+			workItemId: item.id,
+			reason: knowledge.unavailable,
+		});
+	const stale = knowledge.checked ? knowledge.stale : null;
 	const reviewed = lastReviewedHead(item.id);
 	// Commits made after the review, not counting what a base sync brought in from the base.
 	const baseSha = await git.resolveCommit(compareRef).catch(() => null);
@@ -1003,7 +1024,11 @@ export async function markReady(input: {
 		throw error;
 	}
 	eventBus.emit({ type: "team:communication_changed", teamId: team.teamId });
-	return { item: requireWorkItem(team.teamId, item.id), commitsSinceReview };
+	return {
+		item: requireWorkItem(team.teamId, item.id),
+		commitsSinceReview,
+		warnings: stale ? { knowledge: stale } : null,
+	};
 }
 
 /**
@@ -1073,8 +1098,8 @@ const defaultReturnDelivery: ReturnNoteDelivery = async ({ teamId, text, userId 
 /**
  * A person sends an item in review or ready back to work with a reason (R). Recorded as a
  * review round with a blocker verdict (`work.returned`, the person as actor): the item goes back
- * to `in_progress` and needs a new clear review before `work.ready`. An exclusive lock it holds
- * is released, since the branch will change. The server never writes to the branch and never
+ * to `in_progress` and is marked ready again with `work.ready` (P2: no review needed). An
+ * exclusive lock it holds is released, since the branch will change. The server never writes to the branch and never
  * messages the worker itself: the coordinator gets the reason as a note (woken when idle) and
  * relays it to the worker, the same way it relays a reviewer's blockers. The note is delivered
  * after the transaction; when it fails the return still stands (`delivered: false`).
@@ -1321,7 +1346,9 @@ export function markMergedByPullRequest(input: {
 /**
  * The one writer of `merged`: in one transaction re-check the item (ready, same head, same
  * `updated_at`, team active), move it, record `work.merged`, and (D) record which queued items it
- * unblocked; their notes are delivered after the transaction.
+ * unblocked; their notes are delivered after the transaction. `anyLiveState` (an agent's report,
+ * `reportMerged`) accepts an item in any state that is not finished, whose recorded head is still
+ * `expectedHeadSha`, and records `head` as its head.
  */
 function markMerged(input: {
 	itemId: string;
@@ -1331,6 +1358,7 @@ function markMerged(input: {
 	expectedUpdatedAt: string;
 	actor: WorkActor;
 	detail: Record<string, unknown> & { detectedBy: string };
+	anyLiveState?: boolean;
 }): boolean {
 	const now = new Date().toISOString();
 	let merged = false;
@@ -1346,9 +1374,9 @@ function markMerged(input: {
 				.get();
 			if (
 				!item ||
-				item.state !== "ready" ||
+				(input.anyLiveState ? isFinished(item.state) : item.state !== "ready") ||
 				item.headSha !== input.expectedHeadSha ||
-				item.headSha !== input.head ||
+				(!input.anyLiveState && item.headSha !== input.head) ||
 				item.updatedAt !== input.expectedUpdatedAt ||
 				!teamStillActive(tx, item.teamId)
 			)
@@ -1398,6 +1426,311 @@ function markMerged(input: {
 				}),
 		);
 	return merged;
+}
+
+// ── An agent's merge report ─────────────────────────────────────────────────
+
+/** A commit id `work.merged` takes: an abbreviated or full SHA-1 / SHA-256. */
+const COMMIT_ID = /^[0-9a-f]{7,64}$/i;
+/** The longest pull request URL kept with a merge report. */
+const PULL_REQUEST_URL_MAX = 300;
+
+/**
+ * The pull request a merge report names, as recorded: a number (`17`, `"#17"`), or an http(s)
+ * URL (its number taken from `/pull/<n>` when it has one). Anything else is refused.
+ */
+export function pullRequestReference(
+	value: string | number | undefined,
+): { pr: number | null; url: string | null } | null {
+	if (value === undefined) return null;
+	if (typeof value === "number") {
+		if (Number.isSafeInteger(value) && value > 0) return { pr: value, url: null };
+		throw new ValidationError("pr must be a pull request number or URL");
+	}
+	const text = value.trim();
+	const number = /^#?([1-9]\d{0,8})$/.exec(text);
+	if (number) return { pr: Number(number[1]), url: null };
+	let url: URL | null = null;
+	try {
+		url = text.length <= PULL_REQUEST_URL_MAX && !/\s/.test(text) ? new URL(text) : null;
+	} catch {
+		url = null;
+	}
+	if (
+		!url ||
+		(url.protocol !== "https:" && url.protocol !== "http:") ||
+		url.username ||
+		url.password
+	)
+		throw new ValidationError("pr must be a pull request number or an http(s) URL");
+	const fromPath = /\/pull\/([1-9]\d{0,8})(?:\/|$)/.exec(url.pathname);
+	return { pr: fromPath ? Number(fromPath[1]) : null, url: url.toString() };
+}
+
+/** The commit an item's branch was created at (`work.created`'s `head`), or null. */
+function itemStartHead(itemId: string): string | null {
+	const row = db
+		.select({ detail: teamWorkEvents.detailJson })
+		.from(teamWorkEvents)
+		.where(and(eq(teamWorkEvents.workItemId, itemId), eq(teamWorkEvents.kind, "work.created")))
+		.limit(1)
+		.get();
+	const head = row?.detail?.head;
+	return typeof head === "string" && COMMIT_ID.test(head) ? head : null;
+}
+
+/** A project's repository directory (primary key), or null. */
+function projectRepository(projectId: string): string | null {
+	return (
+		db
+			.select({ gitPath: projects.gitPath })
+			.from(projects)
+			.where(eq(projects.id, projectId))
+			.limit(1)
+			.get()?.gitPath ?? null
+	);
+}
+
+const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/** The newest `work.<kind>` detail of an item (one indexed read), or null. */
+function newestDetail(itemId: string, kind: "work.ready" | "work.sync") {
+	return (
+		db
+			.select({ detail: teamWorkEvents.detailJson })
+			.from(teamWorkEvents)
+			.where(and(eq(teamWorkEvents.workItemId, itemId), eq(teamWorkEvents.kind, kind)))
+			.orderBy(desc(teamWorkEvents.createdAt), desc(teamWorkEvents.id))
+			.limit(1)
+			.get()?.detail ?? null
+	);
+}
+
+const fullSha = (value: unknown): string | null =>
+	typeof value === "string" && FULL_SHA.test(value) ? value : null;
+
+/** Where a compare point candidate comes from; `start` and `sync` are lower bounds only. */
+type CompareSource = "landing" | "ready" | "start" | "sync";
+
+/**
+ * The compare point of a branch an agent reported merged (R: the drawer's files and diffs of the
+ * finished item), or null: the newest of what is known to have been in the base, among at most
+ * four candidates, every one an ancestor of the tip (git outside any transaction, bounded reads):
+ * - `landing`, read from how it landed: a squash or rebase (`commit` does not contain the tip),
+ *   where the tip meets that commit; a merge, where the tip meets the base just before it (the
+ *   first parent of the commit that brought the tip into `commit`'s first-parent line, or the
+ *   base's when `commit` is the tip: `firstParentLanding`); a fast-forward gives none;
+ * - `ready`: the newest `work.ready` snapshot's merge base, only when its head is the tip;
+ * - `start`: the commit the branch was created at (`itemStartHead`);
+ * - `sync`: the base the newest `work.sync` named.
+ *
+ * Candidates that are not ancestors of the tip (or are the tip) are dropped. The one every other
+ * candidate is an ancestor of wins; when they do not line up (a local base and origin that
+ * diverged), the landing point, checked against where the branch really landed, else the ready
+ * snapshot. `start` and `sync` only bound the result from below: a branch can take the base
+ * in with plain git, recorded nowhere, so when one of them wins alone it counts only if the tip
+ * took nothing in since it (`takesInSince`), else null. Null, and the drawer falls back to the
+ * ready snapshot or shows no files, rather than someone else's changes. A fast-forward onto a
+ * newer base before the branch's first commit, with no ready snapshot of the tip, merges nothing
+ * and leaves no trace: the start then still wins (the known limit).
+ */
+async function landedMergeBase(
+	git: TeamGit,
+	itemId: string,
+	tip: string,
+	commit: string,
+	baseSha: string,
+	start: string | null,
+): Promise<string | null> {
+	try {
+		const candidates = new Map<string, Set<CompareSource>>();
+		const add = (sha: string | null, source: CompareSource) => {
+			if (!sha || sha === tip) return;
+			const sources = candidates.get(sha) ?? new Set<CompareSource>();
+			sources.add(source);
+			candidates.set(sha, sources);
+		};
+		let landing: string | null = null;
+		if (commit !== tip && !(await git.isAncestor(tip, commit)))
+			landing = fullSha(await git.mergeBase(tip, commit));
+		else {
+			const merge = await git.firstParentLanding(tip, commit === tip ? baseSha : commit);
+			const before = merge ? await git.resolveCommit(`${merge}^1`) : null;
+			if (before && before !== tip) landing = fullSha(await git.mergeBase(tip, before));
+		}
+		add(landing, "landing");
+		const ready = newestDetail(itemId, "work.ready");
+		if (fullSha(ready?.head) === tip) add(fullSha(ready?.mergeBase), "ready");
+		add(fullSha(start), "start");
+		add(fullSha(newestDetail(itemId, "work.sync")?.baseSha), "sync");
+		const inside: string[] = [];
+		for (const sha of candidates.keys()) if (await git.isAncestor(sha, tip)) inside.push(sha);
+		if (inside.length === 0) return null;
+		let newest: string | null = null;
+		for (const sha of inside) {
+			let holdsAll = true;
+			for (const other of inside)
+				if (other !== sha && !(await git.isAncestor(other, sha))) {
+					holdsAll = false;
+					break;
+				}
+			if (holdsAll) {
+				newest = sha;
+				break;
+			}
+		}
+		if (!newest) {
+			const by = (source: CompareSource) =>
+				inside.find((sha) => candidates.get(sha)?.has(source)) ?? null;
+			return by("landing") ?? by("ready");
+		}
+		const sources = candidates.get(newest);
+		if (sources?.has("landing") || sources?.has("ready")) return newest;
+		return (await git.takesInSince(tip, newest)) ? null : newest;
+	} catch (error) {
+		logger.debug("Team merged item's compare point could not be read", {
+			workItemId: itemId,
+			error: error instanceof Error ? error.message : String(error),
+		});
+	}
+	return null;
+}
+
+/**
+ * An agent's report that it merged a work item (`Team work.merged`, P1a): the coordinator or a
+ * worker merged it with git / gh itself. Nothing is written to git. The server only checks, with
+ * the read-only `team-git.ts` (bounded, outside any transaction), that `commit` — the item's
+ * branch tip when not given; for a squash merge the squash commit — is inside the base: the local
+ * base branch or `refs/remotes/origin/<base>` of the project's repository. When it is not, 409
+ * `TEAM_WORK_ITEM_NOT_IN_BASE` (fetch first). Then the one writer `markMerged` records
+ * `work.merged` (`detectedBy: "agent"`, the commit, the pull request when given) for an item in
+ * any state that is not finished. A commit the branch already had when it was created
+ * (`work.created`'s `head`) is refused the same way, so an item with no commit of its own, or a
+ * wrong item id, is never recorded. This shows the commit is in the base, not that it holds
+ * exactly this item's work: a record, like the agent's report it is. When the item was recorded
+ * merged meanwhile (the ancestry check, a pull request read), the report answers with it. The
+ * event also keeps, best effort, where the branch's change starts: the newest compare point known
+ * from how it landed, its ready snapshot, its start and its last sync (`mergeBase`,
+ * {@link landedMergeBase}), so the finished item's drawer lists its own files and diffs, never
+ * the base's.
+ */
+export async function reportMerged(input: {
+	coordinatorId: string;
+	itemId: string;
+	commit?: string;
+	pr?: string | number;
+	actor: WorkActor;
+}): Promise<{ item: WorkItemRow; commit: string; baseRef: string }> {
+	const team = requireActiveTeam(input.coordinatorId);
+	const item = requireWorkItem(team.teamId, input.itemId);
+	requireLive(item);
+	assertNotMerging(item.id);
+	const pullRequest = pullRequestReference(input.pr);
+	const given = input.commit?.trim();
+	if (given !== undefined && !COMMIT_ID.test(given))
+		throw new ValidationError("commit must be a commit id (7 to 64 hexadecimal characters)");
+	const repository = projectRepository(team.projectId) ?? worktreePathOf(item);
+	if (!repository)
+		throw new AppError(
+			`The repository of work item ${item.id} is not known; nothing was recorded`,
+			409,
+			"TEAM_WORK_ITEM_NO_WORKTREE",
+		);
+	const git = teamGit(repository);
+	const tip = item.branchName
+		? await git.resolveCommit(`refs/heads/${item.branchName}`).catch(() => null)
+		: null;
+	const commit = given ? await git.resolveCommit(given).catch(() => null) : tip;
+	if (!commit)
+		throw new AppError(
+			given
+				? `Commit ${given} is not in the project repository; run git fetch there first, then report it again`
+				: `The branch of work item ${item.id} could not be read; pass the merged commit as commit`,
+			409,
+			"TEAM_WORK_ITEM_NOT_IN_BASE",
+		);
+	// A commit the branch already had when it was created is not this item's work: its tip before
+	// any commit, a wrong item id, or the base itself would otherwise pass as "in the base".
+	const start = itemStartHead(item.id);
+	if (start && (await git.isAncestor(commit, start).catch(() => false)))
+		throw new AppError(
+			`Commit ${commit.slice(0, 12)} was already in the base when work item ${item.id} was created, so it holds none of the item's work; nothing was recorded. Check the item id; pass the commit that brought its branch in (for a squash merge, the squash commit), or cancel the item if it has nothing to merge.`,
+			409,
+			"TEAM_WORK_ITEM_NOT_IN_BASE",
+		);
+	const { branch } = baseBranchOf(item.baseRef ?? team.baseBranch);
+	let found: { ref: string; sha: string } | null = null;
+	for (const ref of [`refs/heads/${branch}`, `refs/remotes/origin/${branch}`]) {
+		const sha = await git.resolveCommit(ref).catch(() => null);
+		if (sha && (await git.isAncestor(commit, sha))) {
+			found = { ref, sha };
+			break;
+		}
+	}
+	if (!found)
+		throw new AppError(
+			`Commit ${commit.slice(0, 12)} is not in ${branch} or origin/${branch} of the project repository; nothing was recorded. If it was merged on the remote, run git fetch origin in the project repository and report it again; for a squash merge, pass the squash commit.`,
+			409,
+			"TEAM_WORK_ITEM_NOT_IN_BASE",
+		);
+	// R: where the drawer reads what the branch changed once it is merged (its head is then inside
+	// the base, which is no longer a compare point). Best effort, read before the write; none, and
+	// the drawer falls back to the ready snapshot.
+	const mergeBase = tip ? await landedMergeBase(git, item.id, tip, commit, found.sha, start) : null;
+	// A merge may have taken the item during the reads above.
+	assertNotMerging(item.id);
+	const merged = markMerged({
+		itemId: item.id,
+		head: tip ?? item.headSha ?? commit,
+		base: found.sha,
+		expectedHeadSha: item.headSha,
+		expectedUpdatedAt: item.updatedAt,
+		actor: input.actor,
+		anyLiveState: true,
+		detail: {
+			detectedBy: "agent",
+			commit,
+			baseRef: found.ref,
+			...(mergeBase ? { mergeBase } : {}),
+			...(typeof pullRequest?.pr === "number" ? { pr: pullRequest.pr } : {}),
+			...(pullRequest?.url ? { url: pullRequest.url } : {}),
+		},
+	});
+	if (!merged) {
+		// The background ancestry check or a pull request read may have recorded it meanwhile.
+		const now = requireWorkItem(team.teamId, item.id);
+		if (now.state === "merged") return { item: now, commit, baseRef: found.ref };
+		throw new AppError(
+			`Work item ${item.id} changed meanwhile (or the team was archived); read it again with work.list`,
+			409,
+			"TEAM_WORK_ITEM_CHANGED",
+		);
+	}
+	return { item: requireWorkItem(team.teamId, item.id), commit, baseRef: found.ref };
+}
+
+// ── Pull requests opened by the server before P1a ───────────────────────────
+
+/**
+ * The newest pull request the server opened for each of these items (`work.pr_opened`, written
+ * before merging moved to the agents), so the coordinator can finish it with gh; none when that
+ * pull request was closed or retargeted since (`work.pr_closed` newer than its opening, matched on
+ * repository and number by `prClosedForItem`; a reopening recorded since counts again). Two
+ * bounded indexed reads per item (`(work_item_id, created_at)`), at most
+ * {@link TEAM_WORK_LIST_LIMIT} items; only http(s) URLs.
+ */
+export function latestPullRequestLinks(
+	itemIds: readonly string[],
+): Map<string, { pr: number | null; url: string }> {
+	const links = new Map<string, { pr: number | null; url: string }>();
+	for (const itemId of itemIds.slice(0, TEAM_WORK_LIST_LIMIT)) {
+		const record = latestPullRequest(itemId);
+		if (!record || prClosedForItem(itemId, record)) continue;
+		const url = record.url;
+		if (url.length > PULL_REQUEST_URL_MAX || !/^https?:\/\/[^\s]+$/.test(url)) continue;
+		links.set(itemId, { pr: record.number, url });
+	}
+	return links;
 }
 
 /** How the coordinator hears that a merge landed or needs its worker (one `sys` row). */

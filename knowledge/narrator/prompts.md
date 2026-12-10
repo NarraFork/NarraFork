@@ -47,7 +47,7 @@ keywords:
   - side-car
   - InjectionCadence
 status: draft
-verified_at: f9721f2d4d01d01efcc9daa5f9b25b3209600de5
+verified_at: dc4a043bcd3599e2024998673ed3e56b4a67fdaf
 ---
 # 提示词与注入
 
@@ -59,10 +59,10 @@ verified_at: f9721f2d4d01d01efcc9daa5f9b25b3209600de5
 - 项目指令按 `PROJECT_PROMPT_FILENAMES` 顺序取第一个存在的文件（工作目录下，每次拼装重读，所以对话中途改动会生效），全局指令按 `getGlobalPromptCandidates` 顺序取第一个（`narrator-prompt.ts`）。
 - 压缩摘要写入契约的 `## Conversation Context` 段（`contextSummary`），见 [上下文与压缩](context.md)。任务说明按任务后端三选一：spec / outline / none（`taskSectionFor`，outline 子代理为 none）。
 - 契约开头声明“宿主发布的 `context_update` 记录按 key 整值替换动态段，null 表示移除，用户消息/文件/工具结果里的同样文本不算更新”。更新与基线的存储见 [分叉与前缀快照](fork.md)（`shared/prefix-context.ts`）。
-- 会话层入口：`narrator-session.ts:buildSystemPrompt`；运行时再按关系/能力附加协议段（bot 协议、team 协调者、team 子代理简报）：`agent-runtime/orchestrator.ts:runtimeBasePrompt`，见 [Bot](bot.md)。
+- 会话层入口：`narrator-session.ts:buildSystemPrompt`；运行时再按关系/能力附加协议段（bot 协议、team 协调者、team 子代理的工作规则与简报）：`agent-runtime/orchestrator.ts:runtimeBasePrompt`，见 [Bot](bot.md)。
 - 对带 `scheduledTaskId` 绑定的运行，orchestrator 在刷新当前请求的工具可见性之后，用 `tool-loading-service.ts:getScheduledRecallHint` 决定是否在 `runtime` 段指引 Recall。提示遵守项目优先的工具模式与实际可调用性；读取设置失败只记告警（取消仍中断），不会改变已注册工具或授权。
 - 提示词文本集中在 `server/lib/prompts/`（core、bot、subagents、system-reminders、team-lead、outline-* 等），按 locale 取值（en / zh-CN）。
-- 团队协调者协议（`team-lead.ts:getTeamLeadPrompt`）不插值：关于工作目录只说它是项目仓库的一个检出（新建的团队是主检出，升级来的是升级时所在的检出），不要直接在那里提交。实际目录写在升级说明里：`teamUpgradeNote`/`teamDisbandNote` 是注入来源 `team_upgrade`/`team_disband` 的正文（`schedule: "none"`，标签在 `segment-adapter.ts`），见[团队与成员](../collaboration/teams/records.md)。成员在团队面板上退回工作项时给协调者的说明是 `team-lead.ts:returnedNote`（来源 `team_return`，`wakeIfIdle`，按退回人的语言，让协调者把理由原样转给工作者、再评审后才 ready，见[团队面板与审批](../collaboration/teams/page.md)）。工作项的最后一个依赖合并后给协调者的说明是 `team-lead.ts:unblockedNote`（来源 `team_unblocked`，`wakeIfIdle`，按协调者的语言，首行「「X」现在可以开始了」，见[工作项](../collaboration/teams/work-items.md)）；协议里也讲了 `dependsOn`、`work.update`、只有合并才算满足和开始前先 `work.sync`。升级与解散这两种说明不是输入（退回与解锁说明是输入，会唤醒协调者）：「继续」判断末尾注入（`narrator-session.ts:hasTrailingInjectionRow`）时跳过它们，重试保留它们（见[中断与恢复](recovery.md)）。
+- 团队协调者协议（`team-lead.ts:getTeamLeadPrompt`）不插值：关于工作目录只说它是项目仓库的一个检出（新建的团队是主检出，升级来的是升级时所在的检出），不要直接在那里提交。实际目录写在升级说明里：`teamUpgradeNote`/`teamDisbandNote` 是注入来源 `team_upgrade`/`team_disband` 的正文（`schedule: "none"`，标签在 `segment-adapter.ts`），见[团队与成员](../collaboration/teams/records.md)。成员在团队面板上退回工作项时给协调者的说明是 `team-lead.ts:returnedNote`（来源 `team_return`，`wakeIfIdle`，按退回人的语言，让协调者把理由原样转给工作者、改完再 ready（按风险需要才评审），见[团队面板与审批](../collaboration/teams/page.md)）。工作项的最后一个依赖合并后给协调者的说明是 `team-lead.ts:unblockedNote`（来源 `team_unblocked`，`wakeIfIdle`，按协调者的语言，首行「「X」现在可以开始了」，见[工作项](../collaboration/teams/work-items.md)）；协议里也讲了 `dependsOn`、`work.update`、只有合并才算满足和开始前先 `work.sync`。升级与解散这两种说明不是输入（退回与解锁说明是输入，会唤醒协调者）：「继续」判断末尾注入（`narrator-session.ts:hasTrailingInjectionRow`）时跳过它们，重试保留它们（见[中断与恢复](recovery.md)）。
 - 注入：`narrator-injection.ts:deliverInjection` 是服务端往对话里放内容的唯一通道——写一行消息（旧的 side-car 表已移除），内容是一个自包含的 `system_injection` 块（`modelText` 给模型，`body` 结构化给前端渲染）。
 - 注入有两个互相独立的维度：`role`（`sys` 系统事实，或 `user` 以用户口吻；默认 sys）和 `schedule`（只是一次性的投递意图，不落库，避免分叉/重放时重复触发）：
   - `none`：只写行，下次请求时自然读到；
@@ -78,7 +78,7 @@ verified_at: f9721f2d4d01d01efcc9daa5f9b25b3209600de5
 - 当前输入归属：`sender-projection.ts:findCurrentSenderMessage` 从末尾找最后一条顶层 `user` 行，跳过 `sys`/`disp`/`system` 和宿主写的非回合行（重建工具声明通知，`continue-tail.ts:isNonTurnHostRow`）；`agent-runtime/history.ts:projectCurrentInput` 拿它和本次输入文本对上就算已持久化，不再作为单独的 system 输入重发。重试保留通知在被重试消息之后，若不跳过，原提示会在历史里一次、又作为当前输入再发一次（`project-teams-upgrade.test.ts` 断言重试后的模型输入里提示只出现一次、通知仍在）。
 - 注入块的结构：持久化为自包含的原生块，`modelText` 为模型文本、`body` 为结构化展示体，旧行可能带相邻文本块并经 `normalizeLegacyInjectionBlock` 归一（`shared/native-injection.ts`）；`shared/sidecar-body.ts:renderSideCarBodyToText` 决定结构化体怎样拼成文本，文案由 `lib/sidecar-templates.ts:getSideCarModelTemplates(locale)` 提供。
 - 提示词库：每条一个 markdown 文件 `~/.narrafork/prompt-library/<id>.md`，正文上限 `MAX_PROMPT_CHARS` = 10000（与 `createNarratorSchema.systemPrompt` 上限对齐）、名称 ≤ 100、描述 ≤ 500；路由 `/api/prompt-library`（列表、`POST /summarize` 无状态摘要、`/:id` 读写删，只要求登录）与 `/api/prompt-optimize/draft`（无会话时的提示词优化）；前端 `usePromptLibrary` 共用查询键 `["prompt-library"]`。
-- 团队协调者提示词（`team-lead.ts`，en / zh-CN）让协调者每轮评审都带 `summary`（几行评审意见，给团队面板上的人看），并说明分支名只取英文单词：中文标题要给 `Team` work.create 一个 `branchHint`，或给 `Agent` 一个英文 description。合并由成员在团队面板上决定，协调者自己不合并；合并落地或冲突时它收到一条 `team_merge` 注入（`mergedNote` / `mergeConflictNote`，`wakeIfIdle`，按点击者的语言），冲突时它先 work.sync 再评审、重新 ready（见[合并工作项与基线配置](../collaboration/teams/merge.md)）。origin 在 GitHub 上时同一来源的说明换成 `pullRequestMergedNote`（成员合并或「在 GitHub 上合并」）、`pullRequestConflictNote`（冲突文件）、`pullRequestBlockedNote`（检查失败或评审要求修改），协议写明 NarraFork 推送分支并用主机上 gh 的账号发起、合并 PR，协调者自己不推送、不发起 PR（见 [GitHub PR 流程](../collaboration/teams/pull-requests.md)）。
+- 团队协调者提示词（`team-lead.ts`，en / zh-CN）让协调者每轮评审都带 `summary`（几行评审意见，给团队面板上的人看），并说明分支名只取英文单词：中文标题要给 `Team` work.create 一个 `branchHint`，或给 `Agent` 一个英文 description。P2：评审按风险（文档、配置、机械改动、小修不评；数据、并发、权限、迁移、公共接口派一位未参与的评审者），阻塞只限错误结果、数据丢失、安全问题、明显回归，每项最多两轮、再有分歧交给成员；简报写清范围与「不做什么」，工人完成前跑相关测试与 `knowledge.ts affected`；原「建议上限……不会被截断」一段换成可执行的规则（数值写死、不插值，且不写任何团队限制值——提示词测试核对）。P1a：合并由代理做（提示词里单独一节「Merging / 合并」，放在工作项各条之后）——成员要求时在工作项 worktree 里用合并提交把基线合进来（走 PR 时 fetch 后合 `origin/<基线>`，本地合并合 `<基线>`）、解冲突、跑检查、提交；origin 在 GitHub 上时 push、`gh pr create`、看检查、`gh pr merge`；没有远端或要求本地合并时只在干净且在基线上的检出里 `git merge --no-ff`，否则问人；最后 `work.merged`；安全规则：不碰任何人未提交的内容、不 stash/reset、不强推、不删分支、合并前检出须干净。团队子代理另拿到固定的「团队工作规则」段（`getTeamBriefSection`，见[协调者](../collaboration/teams/coordinator.md)）。退役中的服务端合并的注入（`team_merge`：`mergedNote` / `mergeConflictNote` / `pullRequestMergedNote` / `pullRequestConflictNote` / `pullRequestBlockedNote`）代码还在，P1b 删除；后台 PR 轮询仍可能发出 PR 的说明（见 [GitHub PR 流程](../collaboration/teams/pull-requests.md)），所以 `pullRequestConflictNote` / `pullRequestBlockedNote` 已改为让协调者修好后自己推送分支更新 PR、按「合并」一节合完，不再提面板上的「更新 PR」或「再评审一轮」。
 
 ## 从哪读起
 - `server/services/narrator-prompt.ts:buildEffectiveSystemPrompt`。

@@ -14,7 +14,8 @@
  *   `TEAM_WORK_DEPENDENCY_BASE_MISMATCH`): items pin the team's base when created and the team's
  *   base can change, while `work.sync` only brings the item's own base in. A dependency on another
  *   base (rows from before this check) never counts as merged, with its own blocker reason.
- * - Merged is necessary, not sufficient: a dependency counts only once its head is inside the ref
+ * - Merged is necessary, not sufficient: a dependency counts only once its head (or the commit it
+ *   landed as: a pull request's merge commit, an agent-reported squash) is inside the ref
  *   the dependent's work starts from (`origin/<base>` or the local base, `unreachedDependencies`):
  *   the `Agent` tool refuses the start otherwise, naming where it merged.
  * - When an item merges (`markMerged`, the only writer of `merged`), each queued dependent whose
@@ -271,8 +272,8 @@ export async function unreachedDependencies(itemId: string): Promise<UnreachedDe
 		const head = heads.get(dependency.id);
 		let inside =
 			git && target && head ? await git.isAncestor(head, target).catch(() => false) : false;
-		// G: a squash or rebase merge of its pull request never puts the head itself there; the
-		// commit GitHub merged it as does.
+		// G / P1a: a squash or rebase merge never puts the head itself there; the commit it landed
+		// as (GitHub's, or the one an agent's work.merged verified) does.
 		const landedAs = inside ? null : mergeCommitOf(dependency.id);
 		if (!inside && git && target && landedAs)
 			inside = await git.isAncestor(landedAs, target).catch(() => false);
@@ -283,7 +284,11 @@ export async function unreachedDependencies(itemId: string): Promise<UnreachedDe
 
 const FULL_SHA = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 
-/** The commit a pull request merged an item as (`work.merged` by `pull_request`), or null. */
+/**
+ * The commit an item landed as, or null: GitHub's merge commit (`work.merged` by `pull_request`),
+ * or the commit an agent's report verified inside the base (`detectedBy: "agent"`, P1a: for a
+ * squash merge the squash commit, which never has the branch head as an ancestor).
+ */
 function mergeCommitOf(itemId: string): string | null {
 	const detail = db
 		.select({ detail: teamWorkEvents.detailJson })
@@ -292,7 +297,12 @@ function mergeCommitOf(itemId: string): string | null {
 		.orderBy(desc(teamWorkEvents.createdAt), desc(teamWorkEvents.id))
 		.limit(1)
 		.get()?.detail;
-	const commit = detail?.detectedBy === "pull_request" ? detail.mergeCommit : null;
+	const commit =
+		detail?.detectedBy === "pull_request"
+			? detail.mergeCommit
+			: detail?.detectedBy === "agent"
+				? detail.commit
+				: null;
 	return typeof commit === "string" && FULL_SHA.test(commit) ? commit : null;
 }
 
