@@ -88,7 +88,6 @@ import {
 	normalizeDependencyIds,
 	readDependencies,
 	type UnblockCandidate,
-	type UnblockedItem,
 	unblockCandidates,
 	writeDependencies,
 } from "./work-item-dependencies";
@@ -614,7 +613,8 @@ export async function createWorkItem(input: CreateWorkItemInput): Promise<WorkIt
 			writeDependencies(tx, {
 				teamId: team.teamId,
 				itemId: id,
-				// Again inside the transaction: a target may have been cancelled meanwhile.
+				// Again inside the transaction: a target may have been deleted, or an edge added
+				// that would now close a cycle.
 				refs: checkDependencies(tx, team.teamId, null, dependsOn),
 				actor: input.actor,
 				at: now,
@@ -698,7 +698,7 @@ async function realWorkdir(path: string, platform: NodeJS.Platform): Promise<str
  * `Agent({ workdir })`: the path as spelled or its real path (a symlink, `..`, or the case the
  * filesystem stores), else — on a platform whose filesystem ignores case (`platform`, Windows and
  * macOS) — a recorded path equal to either once case-folded. Linux stays case-sensitive. Missing
- * it would start the agent in the worktree without the item's start gate.
+ * it would start the agent in the worktree without recording it as the item's worker.
  */
 export async function workItemAtWorktree(
 	teamId: string,
@@ -1337,16 +1337,11 @@ function markMerged(input: {
 	// D: recorded once per dependent after the transaction, then one reminder for the merge.
 	if (changedTeamId && candidates.length > 0) {
 		const teamId: string = changedTeamId;
-		let unblocked: UnblockedItem[] = [];
-		try {
-			unblocked = confirmUnblocks(candidates);
-		} catch (error) {
-			logger.warn("Team unblocks were not recorded", {
-				workItemId: input.itemId,
-				error: error instanceof Error ? error.message : String(error),
-			});
-		}
-		if (unblocked.length > 0)
+		// Each candidate is recorded on its own; a failed one is logged and left out.
+		const unblocked = confirmUnblocks(candidates);
+		if (unblocked.length > 0) {
+			// The panels show the new work.unblocked events.
+			eventBus.emit({ type: "team:communication_changed", teamId });
 			void trackTeamLifecycleWork(
 				deliverUnblockedNotes({
 					teamId,
@@ -1354,6 +1349,7 @@ function markMerged(input: {
 					items: unblocked,
 				}),
 			);
+		}
 	}
 	return merged;
 }

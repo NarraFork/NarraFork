@@ -290,7 +290,7 @@ async function run(input: TeamInput, ctx: ToolContext): Promise<ToolResult> {
 				item: view,
 				nextAction:
 					view.blockedBy.length > 0
-						? 'It waits for the items in blockedBy to merge; you get a note when the last of them does: then run work.sync on it and delegate it with Agent({ workdir: item.worktree, subagent_type: "worker", prompt }), the sync instruction first in the prompt. Nothing stops you from starting it earlier.'
+						? 'It waits for the items in blockedBy to merge; you get a note when a merge leaves it waiting for nothing (a cancelled one is no longer waited for, but a cancel sends no note): then run work.sync on it and delegate it with Agent({ workdir: item.worktree, subagent_type: "worker", prompt }), the sync instruction first in the prompt. Nothing stops you from starting it earlier.'
 						: 'Delegate it with Agent({ workdir: item.worktree, subagent_type: "worker", prompt }); no approval is needed for this directory.',
 			});
 		}
@@ -310,7 +310,7 @@ async function run(input: TeamInput, ctx: ToolContext): Promise<ToolResult> {
 				changed,
 				nextAction:
 					view.blockedBy.length > 0
-						? "It waits for the items in blockedBy to merge; you get a note when the last of them does. Nothing stops you from starting it earlier."
+						? "It waits for the items in blockedBy to merge; you get a note when a merge leaves it waiting for nothing (a cancel sends no note). Nothing stops you from starting it earlier."
 						: "It waits for nothing: run work.sync on it, then delegate it with Agent({ workdir: item.worktree, ... }), the sync instruction first in the prompt.",
 			});
 		}
@@ -428,14 +428,25 @@ async function run(input: TeamInput, ctx: ToolContext): Promise<ToolResult> {
 				reason: input.reason,
 				actor,
 			});
-			const { queuedDependentsOf } = await import("../../../services/teams/work-item-dependencies");
-			const waiting = queuedDependentsOf(item.teamId, item.id);
+			const { unfinishedDependentsOf } = await import(
+				"../../../services/teams/work-item-dependencies"
+			);
+			const { queued, waitingForNothing } = unfinishedDependentsOf(item.teamId, item.id);
+			const named = (refs: readonly { id: string; title: string }[]) =>
+				refs.map((ref) => `"${ref.title}" (${ref.id})`).join(", ");
 			return result({
 				item: items.viewWorkItem(item),
-				...(waiting.length > 0 ? { dependents: waiting.map((entry) => entry.id) } : {}),
+				...(queued.length > 0 ? { dependents: queued.map((entry) => entry.id) } : {}),
+				...(waitingForNothing.length > 0
+					? { waitingForNothing: waitingForNothing.map((entry) => entry.id) }
+					: {}),
 				nextAction: `Stop its subagent if it still runs. Its worktree stays until cleanup, which a person approves; the branch is never deleted.${
-					waiting.length > 0
+					queued.length > 0
 						? ` The queued items in dependents listed it in their dependsOn: they no longer wait for it, so check whether they still need its change, and update their dependsOn with work.update if another item should carry it.`
+						: ""
+				}${
+					waitingForNothing.length > 0
+						? ` These unfinished items now wait for no dependency, and no note will say so (only merges send one): ${named(waitingForNothing)}. Start the queued ones when they are still wanted; sync the started ones if they need it.`
 						: ""
 				}`,
 			});

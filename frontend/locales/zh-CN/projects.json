@@ -256,7 +256,7 @@
 			"dependencies_one": "依赖 {{count}} 项",
 			"dependencies_other": "依赖 {{count}} 项",
 			"dependenciesCleared": "不再依赖其他工作项",
-			"unblocked": "依赖的工作项都已合并",
+			"unblocked": "依赖都已合并或取消",
 			"mergeRequested": "合并到基线",
 			"mergeFastForward": "快进准备好的合并",
 			"mergeConflict_one": "{{count}} 个文件冲突",
@@ -525,7 +525,8 @@
 				"dependenciesTitle": "依赖",
 				"dependentsTitle": "被依赖",
 				"dependentsMore": "依赖它的工作项比这里列出的多",
-				"dependencyNote": "等这些工作项合并。只是提醒：这一项可以提前开始，最后一个合并时协调者会收到通知。",
+				"dependencyNote": "等这些工作项合并。只是提醒：这一项可以提前开始，某次合并后它不再等任何依赖时，协调者会收到通知。",
+				"dependencyNoteStarted": "这些工作项合并时，协调者会收到提醒，需要它们的改动时可以同步这一项的基线。",
 				"dependencyState": {
 					"queued": "排队",
 					"in_progress": "进行中",

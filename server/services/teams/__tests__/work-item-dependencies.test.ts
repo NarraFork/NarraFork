@@ -458,6 +458,33 @@ describe("work item dependencies", () => {
 		expect(kinds(waiting.id).filter((event) => event.kind === "work.unblocked")).toHaveLength(0);
 	});
 
+	test("one dependent failing to record does not lose the others' reminder", async () => {
+		const a = await create("Schema");
+		const first = await create("Docs", [a.id]);
+		const second = await create("API", [a.id]);
+		// The second candidate's transaction fails after the first one committed.
+		sqlite.run(
+			`CREATE TEMP TRIGGER fail_unblock BEFORE INSERT ON main.team_work_events
+			WHEN NEW.work_item_id = '${second.id}' AND NEW.kind = 'work.unblocked'
+			BEGIN SELECT RAISE(ABORT, 'injected failure'); END`,
+		);
+		const refreshed: string[] = [];
+		const handler = (event: { teamId: string }) => refreshed.push(event.teamId);
+		eventBus.on("team:communication_changed", handler);
+		try {
+			expect(merge(a.id)).toBe(true);
+			await settle();
+		} finally {
+			eventBus.off("team:communication_changed", handler);
+			sqlite.run("DROP TRIGGER IF EXISTS temp.fail_unblock");
+		}
+		expect(kinds(first.id).filter((event) => event.kind === "work.unblocked")).toHaveLength(1);
+		expect(kinds(second.id).filter((event) => event.kind === "work.unblocked")).toHaveLength(0);
+		expect(delivered.map((note) => note.itemIds)).toEqual([[first.id]]);
+		// Once for the merge, once more for the recorded work.unblocked.
+		expect(refreshed).toEqual([LEAD, LEAD]);
+	});
+
 	test("a dependent is reminded once, and again only after its dependencies change", async () => {
 		const a = await create("Schema");
 		const b = await create("Migrations");
@@ -527,19 +554,30 @@ describe("work item dependencies", () => {
 		}
 	});
 
-	test("a cancelled dependency is not waited for; work.cancel names the queued dependents", async () => {
+	test("a cancelled dependency is not waited for; work.cancel names the dependents it freed", async () => {
 		const a = await create("Schema");
+		const other = await create("Migrations");
 		const started = await create("Started", [a.id]);
 		const b = await create("API", [a.id]);
-		// A dependent that already started is not named: only queued ones are.
+		const still = await create("UI", [a.id, other.id]);
+		// A dependent that already started is not in dependents (queued ones only), but it is
+		// named among those now waiting for nothing.
 		sqlite.run("UPDATE team_work_items SET state = 'in_progress' WHERE id = ?", [started.id]);
 		const ctx = { narratorId: LEAD, locale: "en" } as ToolContext;
 		const cancelled = JSON.parse(
 			(await teamTool.execute({ action: "work.cancel", item: a.id }, ctx)).output,
 		);
-		expect(cancelled.dependents).toEqual([b.id]);
+		expect(cancelled.dependents).toEqual([b.id, still.id]);
+		expect(cancelled.waitingForNothing).toEqual([started.id, b.id]);
 		expect(cancelled.nextAction).toContain("work.update");
+		expect(cancelled.nextAction).toContain("only merges send one");
+		expect(cancelled.nextAction).toContain(`"Started" (${started.id})`);
+		expect(cancelled.nextAction).toContain(`"API" (${b.id})`);
+		expect(cancelled.nextAction).not.toContain(`"UI"`);
 		expect(cancelled.nextAction).not.toContain("never start");
+		// A cancel sends no note.
+		await settle();
+		expect(delivered).toEqual([]);
 		expect(listWorkItems(LEAD).items.find((item) => item.id === b.id)?.blockedBy).toEqual([]);
 
 		// A cancelled dependency does not hold a reminder back either.

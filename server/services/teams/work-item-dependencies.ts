@@ -28,7 +28,6 @@ import {
 	TEAM_WORK_DEPENDENTS_LIMIT,
 	TEAM_WORK_ITEM_FINISHED_STATES,
 	type TeamWorkDependencyRef,
-	type TeamWorkItemState,
 } from "@shared/project-teams";
 import { and, asc, desc, eq, inArray, notInArray } from "drizzle-orm";
 import { db } from "../../db";
@@ -82,15 +81,11 @@ export function readDependencies(
 	return byItem;
 }
 
-/**
- * The items of a team that depend on `itemId`, oldest first, at most `limit` (+ `more`); only
- * those in `state` when it is given.
- */
+/** The items of a team that depend on `itemId`, oldest first, at most `limit` (+ `more`). */
 export function readDependents(
 	teamId: string,
 	itemId: string,
 	limit = TEAM_WORK_DEPENDENTS_LIMIT,
-	state?: TeamWorkItemState,
 ): { items: TeamWorkDependencyRef[]; more: boolean } {
 	const rows = db
 		.select({ id: teamWorkItems.id, title: teamWorkItems.title, state: teamWorkItems.state })
@@ -100,7 +95,6 @@ export function readDependents(
 			and(
 				eq(teamWorkItemDependencies.dependsOnItemId, itemId),
 				eq(teamWorkItemDependencies.teamId, teamId),
-				state === undefined ? undefined : eq(teamWorkItems.state, state),
 			),
 		)
 		.orderBy(asc(teamWorkItems.createdAt), asc(teamWorkItems.id))
@@ -310,8 +304,16 @@ export function unblockCandidates(tx: Executor, mergedItemId: string): UnblockCa
 			),
 		)
 		.orderBy(asc(teamWorkItems.createdAt), asc(teamWorkItems.id))
-		.limit(UNBLOCK_SCAN_MAX)
+		.limit(UNBLOCK_SCAN_MAX + 1)
 		.all();
+	if (dependents.length > UNBLOCK_SCAN_MAX) {
+		// The newest ones past the cap are not reminded by this merge.
+		logger.warn("Team unblock scan hit its cap; later dependents are not reminded", {
+			workItemId: mergedItemId,
+			cap: UNBLOCK_SCAN_MAX,
+		});
+		dependents.length = UNBLOCK_SCAN_MAX;
+	}
 	if (dependents.length === 0) return [];
 	const all = readDependencies(
 		dependents.map((row) => row.id),
@@ -331,52 +333,68 @@ export function unblockCandidates(tx: Executor, mergedItemId: string): UnblockCa
 }
 
 /**
- * After the merge transaction: each candidate gets one `work.unblocked` event, recorded in a
- * short transaction that re-reads it (not finished, no `work.unblocked` since its dependencies
- * last changed), so two merges at once record it once and a dependent is reminded again only
- * after its dependencies change. Returns the recorded ones, with whether each already started.
+ * After the merge transaction: each candidate gets one `work.unblocked` event, recorded in its
+ * own short transaction that re-reads it (not finished, no `work.unblocked` since its
+ * dependencies last changed), so two merges at once record it once and a dependent is reminded
+ * again only after its dependencies change. A candidate whose transaction fails is logged and
+ * left out; the others still count. Returns the recorded ones, with whether each already started.
  */
 export function confirmUnblocks(candidates: readonly UnblockCandidate[]): UnblockedItem[] {
 	const confirmed: UnblockedItem[] = [];
 	for (const candidate of candidates) {
 		const at = new Date().toISOString();
-		const started = db.transaction((tx) => {
-			const row = tx
-				.select({ state: teamWorkItems.state, worker: teamWorkItems.workerNarratorId })
-				.from(teamWorkItems)
-				.where(eq(teamWorkItems.id, candidate.id))
-				.limit(1)
-				.get();
-			if (!row || TEAM_WORK_ITEM_FINISHED_STATES.includes(row.state)) return null;
-			const latest = tx
-				.select({ kind: teamWorkEvents.kind })
-				.from(teamWorkEvents)
-				.where(
-					and(
-						eq(teamWorkEvents.workItemId, candidate.id),
-						inArray(teamWorkEvents.kind, ["work.unblocked", "work.dependencies_changed"]),
-					),
-				)
-				.orderBy(desc(teamWorkEvents.createdAt), desc(teamWorkEvents.id))
-				.limit(1)
-				.get();
-			if (latest?.kind === "work.unblocked") return null;
-			recordWorkEvent(tx, {
-				teamId: candidate.teamId,
+		let started: boolean | null;
+		try {
+			started = recordUnblocked(candidate, at);
+		} catch (error) {
+			logger.warn("Team unblock was not recorded", {
 				workItemId: candidate.id,
-				kind: "work.unblocked",
-				actor: { kind: "system", id: null },
-				detail: { mergedItem: candidate.mergedItem, dependsOn: candidate.dependsOn },
-				at,
+				mergedItem: candidate.mergedItem,
+				error: error instanceof Error ? error.message : String(error),
 			});
-			return row.state !== "queued" || row.worker !== null;
-		});
+			continue;
+		}
 		if (started !== null) {
 			const { mergedItem: _merged, ...item } = candidate;
 			confirmed.push({ ...item, started });
 		}
 	}
 	return confirmed;
+}
+
+/** One candidate's `work.unblocked`: whether it had started, or null when not recorded. */
+function recordUnblocked(candidate: UnblockCandidate, at: string): boolean | null {
+	return db.transaction((tx) => {
+		const row = tx
+			.select({ state: teamWorkItems.state, worker: teamWorkItems.workerNarratorId })
+			.from(teamWorkItems)
+			.where(eq(teamWorkItems.id, candidate.id))
+			.limit(1)
+			.get();
+		if (!row || TEAM_WORK_ITEM_FINISHED_STATES.includes(row.state)) return null;
+		const latest = tx
+			.select({ kind: teamWorkEvents.kind })
+			.from(teamWorkEvents)
+			.where(
+				and(
+					eq(teamWorkEvents.workItemId, candidate.id),
+					inArray(teamWorkEvents.kind, ["work.unblocked", "work.dependencies_changed"]),
+				),
+			)
+			.orderBy(desc(teamWorkEvents.createdAt), desc(teamWorkEvents.id))
+			.limit(1)
+			.get();
+		if (latest?.kind === "work.unblocked") return null;
+		recordWorkEvent(tx, {
+			teamId: candidate.teamId,
+			workItemId: candidate.id,
+			kind: "work.unblocked",
+			actor: { kind: "system", id: null },
+			detail: { mergedItem: candidate.mergedItem, dependsOn: candidate.dependsOn },
+			at,
+		});
+		return row.state !== "queued" || row.worker !== null;
+	});
 }
 
 /** How a coordinator hears about the dependents a merge freed (one `sys` row, woken when idle). */
@@ -453,9 +471,34 @@ export async function deliverUnblockedNotes(merge: {
 }
 
 /**
- * The queued items that depend on `itemId` (for `work.cancel`'s next action), at most 20. The
- * state is filtered in the query, so started or finished dependents never crowd them out.
+ * For `work.cancel`'s next action: the unfinished items that depend on `itemId` (queued or
+ * started; the state is filtered in the query, so finished dependents never crowd them out), at
+ * most {@link TEAM_WORK_DEPENDENCIES_MAX}, and which of those wait for no dependency any more
+ * (the cancelled one included). No reminder is sent for a cancel: only merges send one.
  */
-export function queuedDependentsOf(teamId: string, itemId: string): TeamWorkDependencyRef[] {
-	return readDependents(teamId, itemId, TEAM_WORK_DEPENDENCIES_MAX, "queued").items;
+export function unfinishedDependentsOf(
+	teamId: string,
+	itemId: string,
+): { queued: TeamWorkDependencyRef[]; waitingForNothing: TeamWorkDependencyRef[] } {
+	const rows = db
+		.select({ id: teamWorkItems.id, title: teamWorkItems.title, state: teamWorkItems.state })
+		.from(teamWorkItemDependencies)
+		.innerJoin(teamWorkItems, eq(teamWorkItems.id, teamWorkItemDependencies.itemId))
+		.where(
+			and(
+				eq(teamWorkItemDependencies.dependsOnItemId, itemId),
+				eq(teamWorkItemDependencies.teamId, teamId),
+				notInArray(teamWorkItems.state, [...TEAM_WORK_ITEM_FINISHED_STATES]),
+			),
+		)
+		.orderBy(asc(teamWorkItems.createdAt), asc(teamWorkItems.id))
+		.limit(TEAM_WORK_DEPENDENCIES_MAX)
+		.all();
+	const all = readDependencies(rows.map((row) => row.id));
+	return {
+		queued: rows.filter((row) => row.state === "queued"),
+		waitingForNothing: rows.filter(
+			(row) => !(all.get(row.id) ?? []).some((dependency) => dependencyPending(dependency.state)),
+		),
+	};
 }

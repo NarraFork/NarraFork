@@ -256,7 +256,7 @@
 			"dependencies_one": "Depends on {{count}} item",
 			"dependencies_other": "Depends on {{count}} items",
 			"dependenciesCleared": "No dependencies left",
-			"unblocked": "Every item it waits for is merged",
+			"unblocked": "Nothing left to wait for",
 			"mergeRequested": "Merge into the base",
 			"mergeFastForward": "Fast-forward the prepared merge",
 			"mergeConflict_one": "{{count}} conflicting file",
@@ -525,7 +525,8 @@
 				"dependenciesTitle": "Depends on",
 				"dependentsTitle": "Needed by",
 				"dependentsMore": "More items depend on it than listed here",
-				"dependencyNote": "Waiting for these items to merge. A reminder only: this item can start before that, and the coordinator is told when the last of them merges.",
+				"dependencyNote": "Waiting for these items to merge. A reminder only: this item can start before that, and the coordinator is told when a merge leaves it nothing to wait for.",
+				"dependencyNoteStarted": "Merging these sends the coordinator a reminder, to sync this item's base if it needs their change.",
 				"dependencyState": {
 					"queued": "Queued",
 					"in_progress": "In progress",

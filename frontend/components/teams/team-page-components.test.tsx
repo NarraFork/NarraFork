@@ -934,6 +934,25 @@ describe("dependencies (D)", () => {
 		expect(waiting).toContain("A reminder only: this item can start before that");
 		expect(waiting).not.toContain("cannot start");
 		expect(waiting).not.toContain("team-drawer-dependents");
+		// Already started: no "can start before that"; merging them reminds to sync instead.
+		const started = await render(
+			<DependencySections
+				detail={detail({
+					item: item({
+						state: "in_progress",
+						worker: { id: "n-worker", title: null, status: "working" },
+						dependsOn: [dep("a", "Schema", "ready")],
+					}),
+					dependents: [],
+					dependentsMore: false,
+				})}
+			/>,
+			new QueryClient(),
+			"en",
+		);
+		expect(started).toContain('data-testid="team-dependency-note"');
+		expect(started).toContain("Merging these sends the coordinator a reminder");
+		expect(started).not.toContain("can start before that");
 		const none = await render(
 			<DependencySections detail={detail({ item: item(), dependents: [] })} />,
 		);
@@ -966,7 +985,7 @@ describe("dependencies (D)", () => {
 		expect(html).toContain("依赖 2 项");
 		expect(html).not.toContain("项合并");
 		expect(html).toContain("不再等待依赖");
-		expect(html).toContain("依赖的工作项都已合并");
+		expect(html).toContain("依赖都已合并或取消");
 	});
 });
 

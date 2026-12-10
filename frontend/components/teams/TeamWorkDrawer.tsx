@@ -336,10 +336,12 @@ export function DependencySections({
 	const dependsOn = detail.item.dependsOn ?? [];
 	const dependents = detail.dependents ?? [];
 	if (dependsOn.length === 0 && dependents.length === 0) return null;
-	// A reminder only: dependencies never stop an item from starting.
+	// A reminder only: dependencies never stop an item from starting. A queued item may start
+	// before they merge; a started one hears about the merge to sync its base.
 	const waits =
 		!TEAM_WORK_ITEM_FINISHED_STATES.includes(detail.item.state) &&
 		pendingDependencies(dependsOn).length > 0;
+	const queued = detail.item.state === "queued";
 	return (
 		<Stack gap="md">
 			{dependsOn.length > 0 && (
@@ -351,7 +353,11 @@ export function DependencySections({
 						))}
 						{waits && (
 							<Text size="xs" c="dimmed" data-testid="team-dependency-note">
-								{t("teams.page.drawer.dependencyNote")}
+								{t(
+									queued
+										? "teams.page.drawer.dependencyNote"
+										: "teams.page.drawer.dependencyNoteStarted",
+								)}
 							</Text>
 						)}
 					</Stack>
