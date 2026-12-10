@@ -12,6 +12,7 @@ import {
 	dependencyBlockers,
 	TEAM_LEVEL_EVENT_KINDS,
 	TEAM_OVERLAP_EVENT_KINDS,
+	TEAM_PATH_LOCK_EVENT_KINDS,
 	TEAM_PERSON_DECISION_EVENT_KINDS,
 	TEAM_RETURN_REASON_MAX_LENGTH,
 	TEAM_WORK_EVENT_KINDS,
@@ -99,6 +100,7 @@ const KNOWN_EVENT_KINDS: ReadonlySet<string> = new Set([
 	...TEAM_LEVEL_EVENT_KINDS,
 	...TEAM_WORK_EVENT_KINDS,
 	...TEAM_OVERLAP_EVENT_KINDS,
+	...TEAM_PATH_LOCK_EVENT_KINDS,
 	...TEAM_PERSON_DECISION_EVENT_KINDS,
 ]);
 
@@ -172,6 +174,32 @@ export function eventNote(
 		}
 		case "work.unblocked":
 			return { key: "unblocked", values: {} };
+		case "lock.assigned":
+		case "lock.released": {
+			const path = text(detail.pattern, 200);
+			if (!path) return null;
+			if (event.kind === "lock.assigned") return { key: "lockAssigned", values: { path } };
+			const reason =
+				detail.reason === "forced" ||
+				detail.reason === "holder_archived" ||
+				detail.reason === "work_finished" ||
+				detail.reason === "team_archived"
+					? detail.reason
+					: "released";
+			return { key: `lockReleased_${reason}`, values: { path } };
+		}
+		case "lock.violation": {
+			const path = text(detail.pattern, 200);
+			const paths = Array.isArray(detail.paths)
+				? detail.paths
+						.filter((entry): entry is string => typeof entry === "string")
+						.slice(0, 5)
+						.join(", ")
+				: "";
+			return path
+				? { key: "lockViolation", values: { path, paths: text(paths, 400) ?? "" } }
+				: null;
+		}
 		case "work.merge_requested":
 			if (detail.job === "pull_request") return { key: "prRequested", values: {} };
 			if (detail.job === "pr_merge")
@@ -864,13 +892,10 @@ export function liveActivity(
 }
 
 /** Marks a row and the drawer show besides the state. */
-export type ItemMark = "exclusive" | "worktree";
+export type ItemMark = "worktree";
 
-export function itemMarks(
-	item: Pick<TeamBoardItem, "state" | "exclusiveKey" | "hasWorktree">,
-): ItemMark[] {
+export function itemMarks(item: Pick<TeamBoardItem, "state" | "hasWorktree">): ItemMark[] {
 	const marks: ItemMark[] = [];
-	if (item.exclusiveKey) marks.push("exclusive");
 	// Finished but still holding its worktree: the coordinator can clean it up (and the team
 	// cannot be disbanded until it does).
 	if ((item.state === "merged" || item.state === "cancelled") && item.hasWorktree)

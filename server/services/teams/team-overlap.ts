@@ -24,14 +24,14 @@
  * `work.ready`, whose changed paths there were not empty, is inside the base branch, the item's
  * branch ref is that head or also inside the base (no commit made after ready is dropped), and
  * its worker is not running. It becomes `merged` (`work.merged`, `detectedBy: ancestry`), which
- * releases its exclusive lock and drops it from the overlaps; `merged` is permanent, even if the
+ * drops it from the overlaps (and releases its worker's path locks, `team-path-locks.ts`);
+ * `merged` is permanent, even if the
  * base is rewound later. An item in any other state is never merged this way, whatever its
  * worktree's HEAD points at. LIMITS: a squash or rebase merge (the head itself never reaches the
  * base) and a base that moved only on the remote (the local base branch of this repository is
- * what is read) are not detected; such an item stays open until it is cancelled, and a person can
- * release its lock. A ready item whose branch was reset or rewritten (it no longer contains the
- * head recorded at ready) keeps that recorded head and any lock it holds until it is cancelled
- * or a person releases the lock; the team status flags it.
+ * what is read) are not detected; such an item stays open until it is cancelled or reported
+ * merged. A ready item whose branch was reset or rewritten (it no longer contains the head
+ * recorded at ready) keeps that recorded head until it is cancelled; the team status flags it.
  *
  * OVERLAPS. Per project, the stored paths of at most {@link TEAM_OVERLAP_PROJECT_ITEMS} active
  * items of active teams are compared: an item with at most {@link TEAM_OVERLAP_COMPARE_PATHS}
@@ -52,13 +52,13 @@
  * notices, a refused `work.ready`) another team's name and titles appear only when everyone who
  * can read this coordinator can read that one.
  *
- * EXCLUSIVE PATHS. A project lists path globs in `chapter_settings.teams.exclusivePaths` (nothing
- * by default; `dir/` and a bare name without glob characters cover everything under them). An
- * item whose changes touch one takes the project's exclusive lock at `work.ready`
- * (`exclusive_key`, unique per project: the unique index makes the take atomic); a second item is
- * refused readiness naming the holder. The lock goes with the holder's merge (as detected above)
- * or cancellation, with its team's archiving, or when a person with project manage access
- * releases it (recorded, and the holder's coordinator is told).
+ * EXCLUSIVE PATHS. A project lists path globs in `chapter_settings.teams.exclusivePaths`
+ * (`exclusive-paths.ts`); each has a holder agent, and only the holder's file writes may change
+ * it (`team-path-locks.ts`, enforced at write time by the permission engine). This pass only
+ * notices afterwards a branch that changed paths under a lock its worker does not hold (a shell
+ * write the guard could not see): when an item's stored paths change, its worker and the holder
+ * are told once (`checkPathLockViolations`); nothing is refused here. A sweep also releases the
+ * locks of archived holders and teams that a missed status event left behind.
  *
  * SQLite only, like the rest of the team surface.
  */
@@ -67,22 +67,18 @@ import {
 	TEAM_CHANGED_DIR_SUFFIX,
 	TEAM_CHANGED_PATHS_BATCH,
 	TEAM_CHANGED_PATHS_INTERVAL_MS,
-	TEAM_EXCLUSIVE_LOCK_KEY,
-	TEAM_EXCLUSIVE_PATH_MAX_LENGTH,
-	TEAM_EXCLUSIVE_PATHS_MAX,
 	TEAM_OVERLAP_COMPARE_PATHS,
 	TEAM_OVERLAP_LIST_LIMIT,
 	TEAM_OVERLAP_NOTICE_INTERVAL_MS,
 	TEAM_OVERLAP_PROJECT_ITEMS,
 	TEAM_WORK_ITEM_FINISHED_STATES,
-	type TeamExclusiveLockView,
 	type TeamOverlapAccess,
 	type TeamOverlapEntry,
 	type TeamOverlapItemRef,
 	type TeamOverlapResponse,
 	type TeamWorkItemState,
 } from "@shared/project-teams";
-import { and, asc, desc, eq, gt, inArray, isNotNull, ne, notInArray, or } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNotNull, ne, notInArray } from "drizzle-orm";
 import { activeDatabaseBackend, db } from "../../db";
 import {
 	narrators,
@@ -93,17 +89,27 @@ import {
 	teamWorkItems,
 	users,
 } from "../../db/schema";
-import { AppError, NotFoundError } from "../../lib/errors";
+import { AppError } from "../../lib/errors";
 import { hotSafe } from "../../lib/hot-safe";
 import type { Locale } from "../../lib/i18n";
 import { logger } from "../../lib/logger";
 import { getTeamOverlapLabels, oneLine } from "../../lib/prompts/team-coordinator-notes";
 import { canReadNarrator, canWriteNarrator, type NarratorPrincipal } from "../narrator-acl";
 import { canReadProject } from "../project-acl";
+import { projectExclusivePaths } from "./exclusive-paths";
 import { type ChangedPaths, teamGit } from "./team-git";
 import { isMerging } from "./team-merge-guard";
 import { compareRefFor, remoteTrackingRef } from "./team-work-start";
 import { markMergedByAncestry, recordWorkEvent, type WorkActor } from "./work-items";
+
+export {
+	exclusiveHits,
+	exclusivePathMatchesEverything,
+	exclusivePathsOf,
+	normalizeExclusivePath,
+	pathTouchesGlob,
+	projectExclusivePaths,
+} from "./exclusive-paths";
 
 const FINISHED = [...TEAM_WORK_ITEM_FINISHED_STATES];
 /** Overlap entries one index keeps (the count of all is kept beside them). */
@@ -118,8 +124,6 @@ const PATH_SAMPLE_CHARS = 300;
 /** Lines one pending notice keeps per team, and the notice's UTF-8 budget. */
 const NOTICE_LINES_MAX = 20;
 export const NOTICE_MAX_BYTES = 4 * 1024;
-/** Locks one project lists (one key today). */
-const LOCKS_LISTED = 10;
 /** A pass stops looking at more items after this long and resumes there next time. */
 export const PASS_DEADLINE_MS = 60_000;
 /** Passes an item a pass timed out on is skipped for. */
@@ -136,111 +140,6 @@ const yieldToEventLoop = () => new Promise<void>((resolve) => setImmediate(resol
 const utf8Bytes = (value: string) => Buffer.byteLength(value, "utf8");
 const samplePath = (path: string) =>
 	path.length > PATH_SAMPLE_CHARS ? `${path.slice(0, PATH_SAMPLE_CHARS - 1)}…` : path;
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Exclusive paths: the project setting and matching
-// ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * One exclusive path as stored: `./` dropped, and a trailing `/` (a directory) made `dir/**`.
- * A bare name without glob characters (`drizzle`) is matched as itself and everything under it.
- */
-export function normalizeExclusivePath(pattern: string): string {
-	const trimmed = pattern.trim().replace(/^(\.\/)+/, "");
-	return trimmed.endsWith("/") ? `${trimmed.replace(/\/+$/, "")}/**` : trimmed;
-}
-
-/** Whether a pattern is made of `*` and `**` segments only (it matches everything): too broad. */
-export function exclusivePathMatchesEverything(pattern: string): boolean {
-	const segments = normalizeExclusivePath(pattern).split("/").filter(Boolean);
-	return segments.every((segment) => /^\*+$/.test(segment));
-}
-
-/** The exclusive path globs of a project setting value (`chapter_settings`), sanitized. */
-export function exclusivePathsOf(chapterSettings: unknown): string[] {
-	let value = chapterSettings;
-	if (typeof value === "string") {
-		try {
-			value = JSON.parse(value);
-		} catch {
-			return [];
-		}
-	}
-	const teams = (value as { teams?: { exclusivePaths?: unknown } } | null)?.teams;
-	const list = teams?.exclusivePaths;
-	if (!Array.isArray(list)) return [];
-	return list
-		.filter(
-			(glob): glob is string =>
-				typeof glob === "string" &&
-				glob.trim().length > 0 &&
-				glob.length <= TEAM_EXCLUSIVE_PATH_MAX_LENGTH,
-		)
-		.map(normalizeExclusivePath)
-		.filter((glob) => glob.length > 0 && !exclusivePathMatchesEverything(glob))
-		.slice(0, TEAM_EXCLUSIVE_PATHS_MAX);
-}
-
-/** The project's exclusive path globs (primary-key read). */
-export function projectExclusivePaths(projectId: string): string[] {
-	const row = db
-		.select({ settings: projects.chapterSettings })
-		.from(projects)
-		.where(eq(projects.id, projectId))
-		.limit(1)
-		.get();
-	return exclusivePathsOf(row?.settings);
-}
-
-const globCache = new Map<string, InstanceType<typeof Bun.Glob>>();
-function glob(pattern: string) {
-	let compiled = globCache.get(pattern);
-	if (!compiled) {
-		compiled = new Bun.Glob(pattern);
-		if (globCache.size > 500) globCache.clear();
-		globCache.set(pattern, compiled);
-	}
-	return compiled;
-}
-
-const GLOB_MAGIC = /[*?[\]{}!]/;
-
-/**
- * Whether one stored changed path touches one exclusive path. A pattern without glob characters
- * names a file or a directory: it touches itself and everything under it. A collapsed top-level
- * directory (`dir/`) counts when the pattern could match anything under it — its first segment
- * matches the directory or starts with `**` — so a collapsed item errs toward taking the lock.
- */
-export function pathTouchesGlob(path: string, pattern: string): boolean {
-	const normalized = normalizeExclusivePath(pattern);
-	if (!normalized) return false;
-	const collapsed = path.endsWith(TEAM_CHANGED_DIR_SUFFIX);
-	const plain = collapsed ? path.slice(0, -TEAM_CHANGED_DIR_SUFFIX.length) : path;
-	if (!GLOB_MAGIC.test(normalized)) {
-		if (plain === normalized || plain.startsWith(`${normalized}/`)) return true;
-		// `drizzle/meta/x.json` collapsed to `drizzle/` may hold it.
-		return collapsed && normalized.startsWith(`${plain}/`);
-	}
-	if (!collapsed) return glob(normalized).match(path);
-	const first = normalized.split("/")[0] ?? "";
-	if (first.startsWith("**")) return true;
-	return normalized.includes("/") && glob(first).match(plain);
-}
-
-/** The changed paths that touch an exclusive glob (at most `limit`, in order). */
-export function exclusiveHits(
-	paths: readonly string[],
-	globs: readonly string[],
-	limit = PAIR_PATH_SAMPLE,
-): string[] {
-	if (globs.length === 0) return [];
-	const hits: string[] = [];
-	for (const path of paths) {
-		if (globs.some((pattern) => pathTouchesGlob(path, pattern))) hits.push(path);
-		if (hits.length >= limit) break;
-	}
-	return hits;
-}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Who may see another team in a coordinator's conversation
@@ -264,7 +163,7 @@ export function teamDetailsVisibleAcross(
 	);
 }
 
-interface CoordinatorFacts {
+export interface CoordinatorFacts {
 	id: string;
 	title: string;
 	visibility: string;
@@ -316,7 +215,7 @@ async function ownerReadsProject(coordinator: CoordinatorFacts): Promise<boolean
 }
 
 /** The other teams (of these) whose name and titles may appear in `viewerTeamId`'s conversation. */
-async function namedTeamsFor(
+export async function namedTeamsFor(
 	viewerTeamId: string,
 	otherTeamIds: readonly string[],
 ): Promise<Map<string, CoordinatorFacts>> {
@@ -334,186 +233,6 @@ async function namedTeamsFor(
 			named.set(id, other);
 	}
 	return named;
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// The exclusive lock
-// ─────────────────────────────────────────────────────────────────────────────
-
-export interface ExclusiveHolder {
-	id: string;
-	teamId: string;
-	title: string;
-	state: TeamWorkItemState;
-}
-
-/** The item holding a project's lock, or null. */
-export function exclusiveHolder(
-	projectId: string,
-	key: string = TEAM_EXCLUSIVE_LOCK_KEY,
-): ExclusiveHolder | null {
-	return (
-		db
-			.select({
-				id: teamWorkItems.id,
-				teamId: teamWorkItems.teamId,
-				title: teamWorkItems.title,
-				state: teamWorkItems.state,
-			})
-			.from(teamWorkItems)
-			.where(and(eq(teamWorkItems.projectId, projectId), eq(teamWorkItems.exclusiveKey, key)))
-			.limit(1)
-			.get() ?? null
-	);
-}
-
-/** The holder as a coordinator of `viewerTeamId` may read it (agent-facing, English). */
-export async function describeHolderFor(
-	viewerTeamId: string,
-	holder: ExclusiveHolder,
-): Promise<string> {
-	if (holder.teamId === viewerTeamId) return `your work item "${holder.title}" (${holder.id})`;
-	const other = (await namedTeamsFor(viewerTeamId, [holder.teamId])).get(holder.teamId);
-	if (other) return `team "${other.title}"'s work item "${holder.title}" (${holder.state})`;
-	return `a work item of another team (${holder.state})`;
-}
-
-/** Whether an error is the exclusive lock's unique index refusing a second holder. */
-export function isExclusiveConflict(error: unknown): boolean {
-	// The driver's error may arrive wrapped by the query builder: look down the cause chain.
-	for (let current = error, depth = 0; current && depth < 5; depth++) {
-		const text = current instanceof Error ? current.message : String(current);
-		if (/UNIQUE constraint failed/i.test(text) && text.includes("exclusive_key")) return true;
-		current = current instanceof Error ? current.cause : undefined;
-	}
-	return false;
-}
-
-/** Clear one item's lock and record why. Synchronous: shares the caller's transaction. */
-function releaseLock(
-	executor: Pick<typeof db, "insert" | "update">,
-	item: { id: string; teamId: string; exclusiveKey: string },
-	actor: WorkActor,
-	detail: Record<string, unknown>,
-): boolean {
-	const rows = executor
-		.update(teamWorkItems)
-		.set({ exclusiveKey: null })
-		.where(and(eq(teamWorkItems.id, item.id), eq(teamWorkItems.exclusiveKey, item.exclusiveKey)))
-		.returning({ id: teamWorkItems.id })
-		.all();
-	if (rows.length !== 1) return false;
-	recordWorkEvent(executor, {
-		teamId: item.teamId,
-		workItemId: item.id,
-		kind: "work.exclusive_released",
-		actor,
-		detail: { key: item.exclusiveKey, ...detail },
-	});
-	return true;
-}
-
-/**
- * A person with project manage access releases the project's lock from its holder: recorded on
- * the holder's team as `work.exclusive_released` (forced) and told to the holder's coordinator
- * (a row without a wake). The holder keeps its state.
- */
-export async function forceReleaseExclusiveLock(input: {
-	projectId: string;
-	workItemId: string;
-	userId: string;
-	reason?: string;
-}): Promise<{ released: boolean; key: string | null }> {
-	assertSqlite();
-	const item = db
-		.select({
-			id: teamWorkItems.id,
-			teamId: teamWorkItems.teamId,
-			title: teamWorkItems.title,
-			exclusiveKey: teamWorkItems.exclusiveKey,
-		})
-		.from(teamWorkItems)
-		.where(
-			and(eq(teamWorkItems.id, input.workItemId), eq(teamWorkItems.projectId, input.projectId)),
-		)
-		.limit(1)
-		.get();
-	if (!item) throw new NotFoundError("Work item", input.workItemId);
-	if (!item.exclusiveKey) return { released: false, key: null };
-	const key = item.exclusiveKey;
-	const reason = input.reason?.trim().slice(0, 500) || null;
-	const released = db.transaction((tx) =>
-		releaseLock(
-			tx,
-			{ id: item.id, teamId: item.teamId, exclusiveKey: key },
-			{ kind: "person", id: input.userId },
-			{ forced: true, reason },
-		),
-	);
-	if (!released) return { released: false, key: null };
-	logger.info("Team exclusive lock force-released", { workItemId: item.id, key });
-	invalidateProjectOverlaps(input.projectId);
-	try {
-		const locale = await coordinatorLocale(item.teamId);
-		const text = getTeamOverlapLabels(locale).releasedNotice(oneLine(item.title), reason);
-		await (job.notify ?? defaultNotify)({ teamId: item.teamId, text, locale, wake: false });
-	} catch (error) {
-		logger.warn("Team lock release notice failed", { teamId: item.teamId, error: String(error) });
-	}
-	return { released: true, key };
-}
-
-/** Release the locks a team's items hold (its coordinator was archived). Returns how many. */
-export function releaseLocksOfTeam(teamId: string, reason: string): number {
-	if (activeDatabaseBackend !== "sqlite") return 0;
-	const held = db
-		.select({
-			id: teamWorkItems.id,
-			teamId: teamWorkItems.teamId,
-			projectId: teamWorkItems.projectId,
-			exclusiveKey: teamWorkItems.exclusiveKey,
-		})
-		.from(teamWorkItems)
-		.where(and(eq(teamWorkItems.teamId, teamId), isNotNull(teamWorkItems.exclusiveKey)))
-		.limit(LOCKS_LISTED)
-		.all();
-	let released = 0;
-	for (const row of held) {
-		const ok = db.transaction((tx) =>
-			releaseLock(
-				tx,
-				{ id: row.id, teamId: row.teamId, exclusiveKey: row.exclusiveKey as string },
-				{ kind: "system", id: null },
-				{ forced: false, reason },
-			),
-		);
-		if (ok) {
-			released++;
-			invalidateProjectOverlaps(row.projectId);
-		}
-	}
-	return released;
-}
-
-/** Backstop of the sweep: locks still held by items of archived teams (at most 10 a pass). */
-function releaseLocksOfArchivedTeams(): number {
-	const rows = db
-		.select({ teamId: teamWorkItems.teamId })
-		.from(teamWorkItems)
-		.innerJoin(projectTeams, eq(projectTeams.narratorId, teamWorkItems.teamId))
-		.innerJoin(narrators, eq(narrators.id, projectTeams.narratorId))
-		.where(
-			and(
-				isNotNull(teamWorkItems.exclusiveKey),
-				or(eq(projectTeams.status, "archived"), eq(narrators.status, "archived")),
-			),
-		)
-		.limit(LOCKS_LISTED)
-		.all();
-	let released = 0;
-	for (const teamId of new Set(rows.map((row) => row.teamId)))
-		released += releaseLocksOfTeam(teamId, "team_archived");
-	return released;
 }
 
 function assertSqlite(): void {
@@ -666,7 +385,7 @@ async function mergeIfLanded(target: RefreshTarget, git: ChangedPathsGit): Promi
 	}
 	const tip = await git.resolve(`refs/heads/${item.branch}`);
 	// The branch no longer holds the head recorded at ready (reset or rewritten): flagged in the
-	// team status; the item keeps that head and its lock until cancelled or force-released.
+	// team status; the item keeps that head until it is cancelled or the branch catches up.
 	const rewound =
 		tip !== null && tip !== item.headSha && !(await git.isAncestor(item.headSha, tip));
 	if (rewound) job.readyRewound.add(target.id);
@@ -755,8 +474,6 @@ export interface OverlapIndex {
 	/** Sorted by path; at most {@link INDEX_ENTRIES_MAX}. */
 	entries: IndexEntry[];
 	entriesTotal: number;
-	/** Items whose stored paths touch the project's exclusive paths (as set when built). */
-	exclusive: Set<string>;
 }
 
 interface NoticeLine {
@@ -936,9 +653,10 @@ async function passOnce(sweep: boolean): Promise<BatchResult> {
 	if (job.backoff.size > 1000) job.backoff.clear();
 	if (sweep) {
 		try {
-			releaseLocksOfArchivedTeams();
+			const { releaseStalePathLocks } = await import("./team-path-locks");
+			releaseStalePathLocks();
 		} catch (error) {
-			logger.warn("Archived teams' locks could not be released", { error: String(error) });
+			logger.warn("Archived holders' path locks could not be released", { error: String(error) });
 		}
 	}
 	const pending = [...job.pending].slice(0, TEAM_CHANGED_PATHS_BATCH);
@@ -990,8 +708,10 @@ async function passOnce(sweep: boolean): Promise<BatchResult> {
 		result.looked++;
 		if (swept) lastSwept = target.id;
 		if (outcome === "updated" || outcome === "merged") projectsTouched.add(target.projectId);
-		if (outcome === "updated") result.updated++;
-		else if (outcome === "merged") result.merged++;
+		if (outcome === "updated") {
+			result.updated++;
+			await checkViolations(target.id);
+		} else if (outcome === "merged") result.merged++;
 		else if (outcome === "failed") result.failed++;
 		await yieldToEventLoop();
 		if (job.clock.now() >= deadlineAt && index < targets.length - 1) {
@@ -1031,6 +751,19 @@ async function passOnce(sweep: boolean): Promise<BatchResult> {
 	return result;
 }
 
+/** Tell a worker and the holder once when the item's branch changed a path it does not hold. */
+async function checkViolations(itemId: string): Promise<void> {
+	try {
+		const { checkPathLockViolations } = await import("./team-path-locks");
+		await checkPathLockViolations(itemId);
+	} catch (error) {
+		logger.warn("Team path lock violations could not be checked", {
+			workItemId: itemId,
+			error: String(error),
+		});
+	}
+}
+
 /** Look at a worker's items on a pending-only pass, and start one. */
 export function refreshItemsOfWorker(workerNarratorId: string): void {
 	if (activeDatabaseBackend !== "sqlite") return;
@@ -1054,7 +787,8 @@ export function refreshItemsOfWorker(workerNarratorId: string): void {
 
 /**
  * Start the background pass: a sweep every {@link TEAM_CHANGED_PATHS_INTERVAL_MS}, a pass over a
- * worker's items after its run ends, and a coordinator's archiving releases its team's lock.
+ * worker's items after its run ends, and an archived narrator gives up its path locks (all of its
+ * team's when it is a coordinator).
  * Idempotent across `--hot` reloads. Returns the stop function.
  */
 export function startTeamOverlapJob(): () => void {
@@ -1077,11 +811,15 @@ export function startTeamOverlapJob(): () => void {
 	};
 	const onStatus = (event: { narratorId: string; status: string }) => {
 		if (stopped || activeDatabaseBackend !== "sqlite" || event.status !== "archived") return;
-		try {
-			releaseLocksOfTeam(event.narratorId, "team_archived");
-		} catch (error) {
-			logger.warn("Archived team's lock could not be released", { error: String(error) });
-		}
+		void import("./team-path-locks")
+			.then(({ releasePathLocksOfArchivedNarrator }) =>
+				releasePathLocksOfArchivedNarrator(event.narratorId),
+			)
+			.catch((error) =>
+				logger.warn("Archived narrator's path locks could not be released", {
+					error: String(error),
+				}),
+			);
 	};
 	let off = () => {};
 	void import("../../lib/event-bus").then(({ eventBus }) => {
@@ -1178,8 +916,6 @@ async function computeProjectOverlaps(projectId: string): Promise<OverlapIndex> 
 		.all();
 	const looked = rows.slice(0, TEAM_OVERLAP_PROJECT_ITEMS);
 	const items: Array<{ id: string; paths: string[] }> = [];
-	const globs = projectExclusivePaths(projectId);
-	const exclusive = new Set<string>();
 	// One item's paths (≤ 128 KiB) per read, with a yield between: never one large read.
 	for (const row of looked) {
 		const stored = db
@@ -1192,7 +928,6 @@ async function computeProjectOverlaps(projectId: string): Promise<OverlapIndex> 
 			? stored.paths.filter((path): path is string => typeof path === "string")
 			: [];
 		if (paths.length) items.push({ id: row.id, paths });
-		if (exclusiveHits(paths, globs, 1).length) exclusive.add(row.id);
 		await yieldToEventLoop();
 	}
 	const entries = await computeOverlapEntries(items);
@@ -1204,7 +939,6 @@ async function computeProjectOverlaps(projectId: string): Promise<OverlapIndex> 
 		teams: new Map(looked.map((row) => [row.id, row.teamId])),
 		entries: entries.slice(0, INDEX_ENTRIES_MAX),
 		entriesTotal: entries.length,
-		exclusive,
 	};
 }
 
@@ -1259,7 +993,6 @@ interface LiveItem {
 	title: string;
 	state: TeamWorkItemState;
 	branch: string | null;
-	exclusiveKey: string | null;
 }
 
 /** The index's items as they are now; finished ones and archived teams' are left out. */
@@ -1274,7 +1007,6 @@ function liveItemsOf(index: OverlapIndex): Map<string, LiveItem> {
 				title: teamWorkItems.title,
 				state: teamWorkItems.state,
 				branch: teamWorkItems.branchName,
-				exclusiveKey: teamWorkItems.exclusiveKey,
 			})
 			.from(teamWorkItems)
 			.innerJoin(projectTeams, eq(projectTeams.narratorId, teamWorkItems.teamId))
@@ -1523,7 +1255,7 @@ export async function flushNotices(): Promise<number> {
 // Reading: "who is changing what" for a person
 // ─────────────────────────────────────────────────────────────────────────────
 
-async function teamAccessFor(
+export async function teamAccessFor(
 	teamIds: readonly string[],
 	principal: NarratorPrincipal,
 ): Promise<Map<string, { access: TeamOverlapAccess; name: string }>> {
@@ -1568,7 +1300,6 @@ function itemRef(
 				id: item.id,
 				state: item.state,
 				branch: item.branch,
-				exclusiveKey: item.exclusiveKey,
 			}
 		: base;
 }
@@ -1578,35 +1309,20 @@ const refOrder = (ref: TeamOverlapItemRef) =>
 	`${ref.access === "member" ? 0 : ref.access === "reader" ? 1 : 2}\u0000${ref.teamName ?? ""}\u0000${ref.title ?? ""}\u0000${ref.id ?? ""}`;
 
 /**
- * "Who is changing what" in a project, as this person may see it, plus the exclusive paths and
- * the lock. Never builds on the request: the last index is shown (marked stale while a rebuild
+ * "Who is changing what" in a project, as this person may see it, plus the exclusive paths (their
+ * holders: `GET …/path-locks`). Never builds on the request: the last index is shown (marked stale while a rebuild
  * runs in the background). Bounded: one `IN` read of the index's items (≤ 100), one of their
  * teams. Items of teams the person cannot read are neither shown nor counted.
  */
 export async function readProjectOverlaps(
 	projectId: string,
 	principal: NarratorPrincipal,
-	options: { canManageProject: boolean },
 ): Promise<TeamOverlapResponse> {
 	assertSqlite();
 	const { index, stale } = peekProjectOverlaps(projectId);
 	const live = index ? liveItemsOf(index) : new Map<string, LiveItem>();
-	const holderRows = db
-		.select({
-			id: teamWorkItems.id,
-			teamId: teamWorkItems.teamId,
-			title: teamWorkItems.title,
-			state: teamWorkItems.state,
-			branch: teamWorkItems.branchName,
-			exclusiveKey: teamWorkItems.exclusiveKey,
-		})
-		.from(teamWorkItems)
-		.where(and(eq(teamWorkItems.projectId, projectId), isNotNull(teamWorkItems.exclusiveKey)))
-		.orderBy(asc(teamWorkItems.exclusiveKey))
-		.limit(LOCKS_LISTED)
-		.all();
 	const teams = await teamAccessFor(
-		[...[...live.values()].map((item) => item.teamId), ...holderRows.map((row) => row.teamId)],
+		[...live.values()].map((item) => item.teamId),
 		principal,
 	);
 	const visible: TeamOverlapEntry[] = [];
@@ -1619,13 +1335,6 @@ export async function readProjectOverlaps(
 		refs.sort((a, b) => (refOrder(a) < refOrder(b) ? -1 : refOrder(a) > refOrder(b) ? 1 : 0));
 		visible.push({ path: entry.path, kind: entry.kind, items: refs });
 	}
-	const locks: TeamExclusiveLockView[] = holderRows.map((row) => ({
-		key: row.exclusiveKey as string,
-		holder: itemRef(row, teams.get(row.teamId)),
-		canRelease: options.canManageProject,
-		// For the release call only; a client never shows it for a holder it cannot see.
-		...(options.canManageProject ? { holderId: row.id } : {}),
-	}));
 	return {
 		computedAt: index?.computedAt ?? null,
 		stale,
@@ -1636,7 +1345,6 @@ export async function readProjectOverlaps(
 		entries: visible.slice(0, TEAM_OVERLAP_LIST_LIMIT),
 		moreEntries: Math.max(0, visible.length - TEAM_OVERLAP_LIST_LIMIT),
 		exclusivePaths: projectExclusivePaths(projectId),
-		locks,
 	};
 }
 
@@ -1657,15 +1365,11 @@ export interface TeamOverlapStatus {
 	lines: TeamOverlapStatusLine[];
 	/** All overlaps involving this team (lines may be fewer). */
 	total: number;
-	/** The project's lock: who holds it, as this coordinator may read it; null when free. */
-	lock: { mine: boolean; title: string | null; team: string | null } | null;
-	/** This team's items touching exclusive paths without holding the lock (titles). */
-	unlocked: string[];
 	/** This team's ready items whose branch no longer contains the head recorded at ready. */
 	rewound: string[];
 }
 
-/** The status section of one team: its overlaps (at most `limit`), the lock. */
+/** The status section of one team: its overlaps (at most `limit`). */
 export async function teamOverlapStatus(
 	teamId: string,
 	projectId: string,
@@ -1676,11 +1380,10 @@ export async function teamOverlapStatus(
 	const entries = liveEntries(index, live).filter((entry) =>
 		entry.items.some((id) => live.get(id)?.teamId === teamId),
 	);
-	const holder = exclusiveHolder(projectId);
-	const named = await namedTeamsFor(teamId, [
-		...[...live.values()].map((item) => item.teamId),
-		...(holder ? [holder.teamId] : []),
-	]);
+	const named = await namedTeamsFor(
+		teamId,
+		[...live.values()].map((item) => item.teamId),
+	);
 	const lines = entries.slice(0, limit).map((entry) => {
 		const mine: string[] = [];
 		const others: Array<{ team: string | null; title: string | null }> = [];
@@ -1704,21 +1407,6 @@ export async function teamOverlapStatus(
 		});
 		return { path: samplePath(entry.path), kind: entry.kind, mine, others };
 	});
-	let lock: TeamOverlapStatus["lock"] = null;
-	if (holder) {
-		if (holder.teamId === teamId) lock = { mine: true, title: oneLine(holder.title), team: null };
-		else {
-			const other = named.get(holder.teamId);
-			lock = other
-				? { mine: false, title: oneLine(holder.title), team: oneLine(other.title, 60) }
-				: { mine: false, title: null, team: null };
-		}
-	}
-	const unlocked = [...live.values()]
-		.filter((item) => item.teamId === teamId && !item.exclusiveKey && index.exclusive.has(item.id))
-		.map((item) => oneLine(item.title))
-		.sort()
-		.slice(0, limit);
 	const rewound = [...live.values()]
 		.filter(
 			(item) => item.teamId === teamId && item.state === "ready" && job.readyRewound.has(item.id),
@@ -1726,5 +1414,5 @@ export async function teamOverlapStatus(
 		.map((item) => oneLine(item.title))
 		.sort()
 		.slice(0, limit);
-	return { lines, total: entries.length, lock, unlocked, rewound };
+	return { lines, total: entries.length, rewound };
 }

@@ -10,7 +10,9 @@
  *    black list), saved on every add, edit or removal — only that key is sent, the server merges;
  *    a failed save puts the stored list back and shows the error;
  *  - `ProjectCommandsEditor`: the project's slash commands;
- *  - `ProjectTeamDefaults`: the base branch and work start new teams of the project start from.
+ *  - `ProjectTeamDefaults`: the base branch and work start new teams of the project start from;
+ *  - `ProjectExclusivePaths`: the project's exclusive paths (Q4: one lock each, at most 10) and
+ *    their holders, which a project manager can release.
  */
 import {
 	Alert,
@@ -25,6 +27,7 @@ import {
 	TextInput,
 } from "@mantine/core";
 import { teamBaseBranchSchema } from "@shared/project-team-draft";
+import { TEAM_EXCLUSIVE_PATHS_MAX, type TeamPathLockView } from "@shared/project-teams";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -507,6 +510,172 @@ export function ProjectTeamDefaults({
 			/>
 			<SaveState pending={update.isPending} error={update.error} />
 			<ProjectGithubTarget projectId={projectId} canManage={canManage} />
+			<ProjectExclusivePaths project={project} canManage={canManage} />
+		</Stack>
+	);
+}
+
+/** The project's exclusive paths from its `chapterSettings.teams` (stored order). */
+export function projectExclusivePaths(project: ApiEntity | undefined): string[] {
+	const teams = projectChapterSettings(project).teams as { exclusivePaths?: unknown } | undefined;
+	return Array.isArray(teams?.exclusivePaths)
+		? teams.exclusivePaths.filter((glob): glob is string => typeof glob === "string")
+		: [];
+}
+
+/**
+ * The exclusive paths typed one per line: blank lines dropped, each trimmed. `error` when the
+ * list cannot be saved as typed: more than {@link TEAM_EXCLUSIVE_PATHS_MAX}, or a path twice
+ * (the server refuses both; the glob's own rules are checked there).
+ */
+export function parseExclusivePathsInput(text: string): {
+	globs: string[];
+	error: "tooMany" | "duplicate" | null;
+} {
+	const globs = text
+		.split(/\r?\n/)
+		.map((line) => line.trim())
+		.filter(Boolean);
+	if (globs.length > TEAM_EXCLUSIVE_PATHS_MAX) return { globs, error: "tooMany" };
+	if (new Set(globs).size !== globs.length) return { globs, error: "duplicate" };
+	return { globs, error: null };
+}
+
+/** The project's `chapterSettings.teams` with new exclusive paths, its other team settings kept. */
+export function teamsWithExclusivePaths(
+	project: ApiEntity | undefined,
+	globs: string[],
+): Record<string, unknown> {
+	const teams = projectChapterSettings(project).teams;
+	const {
+		exclusivePaths: _previous,
+		github: _github,
+		...rest
+	} = teams && typeof teams === "object" ? (teams as Record<string, unknown>) : {};
+	return globs.length > 0 ? { ...rest, exclusivePaths: globs } : rest;
+}
+
+/** Who holds one exclusive path, as this person may see it. */
+function holderText(
+	view: TeamPathLockView,
+	t: (key: string, values?: Record<string, string>) => string,
+): string {
+	if (!view.holder) return t("settingsPage.exclusivePaths.unassigned");
+	if (view.holder.access === "hidden") return t("settingsPage.exclusivePaths.otherTeam");
+	return t("settingsPage.exclusivePaths.heldBy", {
+		agent: view.holder.label || view.holder.id || "",
+		team: view.holder.teamName ?? "",
+	});
+}
+
+/**
+ * Q4: the project's exclusive paths, one per line (saved when the field is left), and who holds
+ * each: only the holder's file writes may change paths under one, and with no holder no agent's
+ * may. A coordinator assigns holders (Team lock.assign); a project manager releases one here.
+ */
+export function ProjectExclusivePaths({
+	project,
+	canManage,
+}: {
+	project: ApiEntity;
+	canManage: boolean;
+}) {
+	const { t } = useTranslation("projects");
+	const update = useUpdateProject();
+	const queryClient = useQueryClient();
+	const projectId = String(project.id);
+	const stored = projectExclusivePaths(project);
+	const storedText = stored.join("\n");
+	const [draft, setDraft] = useState<string | null>(null);
+	const shown = draft ?? storedText;
+	const parsed = parseExclusivePathsInput(shown);
+	const queryKey = ["projects", projectId, "path-locks"];
+	const locks = useQuery({
+		queryKey,
+		queryFn: () => api.getPathLocks(projectId),
+		enabled: !!projectId && stored.length > 0,
+		staleTime: 15_000,
+	});
+	const release = useMutation({
+		mutationFn: (pattern: string) => api.releasePathLock(projectId, pattern),
+		onSettled: () => void queryClient.invalidateQueries({ queryKey }),
+	});
+	const save = () => {
+		if (draft === null) return;
+		if (parsed.error) return;
+		if (parsed.globs.join("\n") === storedText) {
+			setDraft(null);
+			return;
+		}
+		update.mutate(
+			{
+				id: projectId,
+				data: { chapterSettings: { teams: teamsWithExclusivePaths(project, parsed.globs) } },
+			},
+			{
+				onSuccess: () => {
+					setDraft(null);
+					void queryClient.invalidateQueries({ queryKey });
+				},
+			},
+		);
+	};
+	const error =
+		parsed.error === "tooMany"
+			? t("settingsPage.exclusivePaths.tooMany", {
+					max: String(TEAM_EXCLUSIVE_PATHS_MAX),
+					listed: String(parsed.globs.length),
+				})
+			: parsed.error === "duplicate"
+				? t("settingsPage.exclusivePaths.duplicate")
+				: undefined;
+	const paths = locks.data?.paths ?? [];
+	return (
+		<Stack gap={6} data-testid="project-exclusive-paths">
+			<Textarea
+				label={t("settingsPage.exclusivePaths.title")}
+				description={t("settingsPage.exclusivePaths.hint", {
+					max: String(TEAM_EXCLUSIVE_PATHS_MAX),
+				})}
+				placeholder={"drizzle/**\nserver/db/schema.ts"}
+				autosize
+				minRows={2}
+				maxRows={12}
+				value={shown}
+				disabled={!canManage}
+				error={error}
+				onChange={(event) => setDraft(event.currentTarget.value)}
+				onBlur={save}
+				data-testid="project-exclusive-paths-input"
+			/>
+			<SaveState pending={update.isPending} error={update.error} />
+			{paths.length > 0 && (
+				<Stack gap={2} data-testid="project-exclusive-path-holders">
+					{paths.map((view) => (
+						<Group key={view.pattern} gap="xs" wrap="nowrap" data-pattern={view.pattern}>
+							<Text size="sm" ff="monospace" style={{ wordBreak: "break-all" }}>
+								{view.pattern}
+							</Text>
+							<Text size="sm" c={view.holder ? undefined : "dimmed"} style={{ flex: 1 }}>
+								{holderText(view, t)}
+							</Text>
+							{view.holder && locks.data?.canRelease && (
+								<Button
+									size="xs"
+									variant="subtle"
+									color="gray"
+									loading={release.isPending && release.variables === view.pattern}
+									onClick={() => release.mutate(view.pattern)}
+									data-testid="project-exclusive-path-release"
+								>
+									{t("settingsPage.exclusivePaths.release")}
+								</Button>
+							)}
+						</Group>
+					))}
+				</Stack>
+			)}
+			<SaveState pending={release.isPending} error={release.error} />
 		</Stack>
 	);
 }

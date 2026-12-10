@@ -50,6 +50,7 @@ import { projectReadAdapter } from "../services/read";
 import { collectAllPages, parseLimitQuery, singlePage } from "../services/read/read-collect";
 import { isGitWorkTree } from "../services/teams/team-git";
 import { keepPinnedGithubTarget } from "../services/teams/team-github-pin";
+import { invalidateExclusivePathProjects } from "../services/teams/team-path-lock-guard";
 import { projectHasTeams } from "../services/teams/team-records";
 import { removeTabFromAllUsers } from "../services/user-preferences-service";
 import { withProjectRetirement } from "../services/worktree-lifecycle-guard";
@@ -521,6 +522,8 @@ projectRoutes.patch("/:id", async (c) => {
 	if (!updated) throw new NotFoundError("Project", id);
 	if (mergedSettings !== undefined || rest.gitPath !== undefined) {
 		executionPolicyEngine.invalidateProject(id);
+		// Q4: the permission engine's list of projects with exclusive paths and their roots.
+		invalidateExclusivePathProjects();
 	}
 	if (rest.gitPath !== undefined) await indexNewProjectRoot(id);
 

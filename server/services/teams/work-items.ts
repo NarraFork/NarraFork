@@ -30,7 +30,6 @@ import {
 	TEAM_DECISION_MAX_BYTES,
 	TEAM_DEFAULT_WORK_KIND,
 	TEAM_EVENT_DETAIL_MAX_BYTES,
-	TEAM_EXCLUSIVE_LOCK_KEY,
 	TEAM_ISOLATED_WORK_KIND,
 	TEAM_MERGE_NOTE_SOURCE,
 	TEAM_RETURN_REASON_MAX_LENGTH,
@@ -73,15 +72,8 @@ import type { NarratorPrincipal } from "../narrator-acl";
 import { type BranchNumstat, teamGit } from "./team-git";
 import { checkKnowledge, type KnowledgeStaleDetails } from "./team-knowledge";
 import { assertNotMerging } from "./team-merge-guard";
-import {
-	describeHolderFor,
-	exclusiveHits,
-	exclusiveHolder,
-	isExclusiveConflict,
-	projectExclusivePaths,
-	readChangedPaths,
-	storeChangedPaths,
-} from "./team-overlap";
+import { readChangedPaths, storeChangedPaths } from "./team-overlap";
+import { releasePathLocksOfFinishedWork } from "./team-path-locks";
 import {
 	assertStartNotReplaced,
 	baseBranchOf,
@@ -101,7 +93,7 @@ import {
 } from "./work-item-dependencies";
 
 type WorkItemRow = typeof teamWorkItems.$inferSelect;
-type Executor = Pick<typeof db, "insert" | "select" | "update">;
+type Executor = Pick<typeof db, "insert" | "select" | "update" | "delete">;
 
 /** Who changed something: a person (user id), an agent (narrator id) or the system. */
 export interface WorkActor {
@@ -342,8 +334,8 @@ function teamStillActive(executor: Pick<typeof db, "select">, teamId: string): b
 
 /**
  * Move an item's state only if it is still what was read: concurrent changes lose cleanly. An
- * item that finishes (merged or cancelled) gives up the project's exclusive lock, recorded as
- * `work.exclusive_released`.
+ * item that finishes (merged or cancelled) releases its worker's path locks unless the worker has
+ * another open item (`releasePathLocksOfFinishedWork`, recorded as `lock.released`).
  */
 function updateItem(
 	executor: Executor,
@@ -352,10 +344,9 @@ function updateItem(
 	at: string,
 ): void {
 	const finishing = patch.state !== undefined && isFinished(patch.state);
-	const releasing = finishing && item.exclusiveKey !== null;
 	const updated = executor
 		.update(teamWorkItems)
-		.set({ ...patch, ...(finishing ? { exclusiveKey: null } : {}), updatedAt: at })
+		.set({ ...patch, updatedAt: at })
 		.where(
 			and(
 				eq(teamWorkItems.id, item.id),
@@ -371,15 +362,12 @@ function updateItem(
 			409,
 			"TEAM_WORK_ITEM_CHANGED",
 		);
-	if (releasing)
-		recordWorkEvent(executor, {
-			teamId: item.teamId,
-			workItemId: item.id,
-			kind: "work.exclusive_released",
-			actor: { kind: "system", id: null },
-			detail: { key: item.exclusiveKey, forced: false, reason: patch.state },
+	if (finishing)
+		releasePathLocksOfFinishedWork(
+			executor,
+			{ id: item.id, teamId: item.teamId, workerNarratorId: item.workerNarratorId },
 			at,
-		});
+		);
 }
 
 // ── The item as the tool returns it ─────────────────────────────────────────
@@ -881,8 +869,8 @@ function lastReviewedHead(itemId: string): string | null {
  * after the newest review are counted in the result, so the coordinator sees when a review it
  * asked for no longer covers the head.
  *
- * One head commit is pinned for the whole of readiness: the knowledge check, the changed paths
- * and the exclusive paths are all read at it, and it is the head recorded (the evidence a later
+ * One head commit is pinned for the whole of readiness: the knowledge check and the changed paths
+ * are both read at it, and it is the head recorded (the evidence a later
  * automatic merge relies on). The worker may commit meanwhile, so HEAD is read again right before
  * the synchronous write: when it is no longer the pinned commit, nothing is marked (409
  * `TEAM_WORK_ITEM_HEAD_MOVED`).
@@ -939,20 +927,10 @@ export async function markReady(input: {
 			.countCommitsNotIn(head, baseSha ? [reviewed, baseSha] : [reviewed])
 			.catch(() => null);
 	else if (reviewed) commitsSinceReview = 0;
-	// X: the paths this item changed at the pinned head, and the project's exclusive lock when
-	// they touch it. Paths read at any other commit count as unreadable.
-	const globs = projectExclusivePaths(team.projectId);
+	// X: the paths this item changed at the pinned head, best-effort (exclusive paths are locked
+	// where agents write, not here). Paths read at any other commit count as unreadable.
 	const read = await readChangedPaths(path, compareRef, head).catch(() => null);
 	const changed = read?.head === head ? read : null;
-	if (!changed && globs.length > 0)
-		throw new AppError(
-			`The changed paths of work item ${item.id} could not be read, so it is not known whether it touches the project's exclusive paths; try work.ready again`,
-			409,
-			"TEAM_CHANGED_PATHS_UNAVAILABLE",
-		);
-	const hits = changed ? exclusiveHits(changed.paths, globs) : [];
-	const takeLock = hits.length > 0 && item.exclusiveKey === null;
-	if (takeLock) await refuseWhileHeld(team, item, hits, input.actor);
 	// R: the branch's size at the pinned head, kept with the event so a merged item (whose head
 	// is then inside the base) still shows what it changed. Best-effort: never blocks readiness.
 	const size = changed
@@ -972,88 +950,37 @@ export async function markReady(input: {
 	// A merge may have taken the item during the reads above.
 	assertNotMerging(item.id);
 	const now = new Date().toISOString();
-	try {
-		db.transaction((tx) => {
-			// Archived while the paths were read: nothing changes on an archived team.
-			if (!teamStillActive(tx, team.teamId))
-				throw new AppError("This team is archived; nothing can change", 409, "TEAM_ARCHIVED");
-			if (changed) storeChangedPaths(tx, item.id, changed);
-			updateItem(
-				tx,
-				item,
-				{
-					state: "ready",
-					headSha: head,
-					...(takeLock ? { exclusiveKey: TEAM_EXCLUSIVE_LOCK_KEY } : {}),
-				},
-				now,
-			);
-			if (takeLock)
-				recordWorkEvent(tx, {
-					teamId: team.teamId,
-					workItemId: item.id,
-					kind: "work.exclusive_taken",
-					actor: input.actor,
-					detail: { key: TEAM_EXCLUSIVE_LOCK_KEY, paths: hits },
-					at: now,
-				});
-			recordWorkEvent(tx, {
-				teamId: team.teamId,
-				workItemId: item.id,
-				kind: "work.ready",
-				actor: input.actor,
-				// `head` and `changedPathCount` are the evidence a later automatic merge relies on
-				// (X): what was ready, and that it changed something. Never derived again.
-				detail: {
-					head,
-					reviewedHead: reviewed,
-					commitsSinceReview,
-					from: item.state,
-					changedPathCount: changed ? changed.paths.length : null,
-					mergeBase: changed?.mergeBase ?? null,
-					diffStat: size,
-				},
-				at: now,
-			});
+	db.transaction((tx) => {
+		// Archived while the paths were read: nothing changes on an archived team.
+		if (!teamStillActive(tx, team.teamId))
+			throw new AppError("This team is archived; nothing can change", 409, "TEAM_ARCHIVED");
+		if (changed) storeChangedPaths(tx, item.id, changed);
+		updateItem(tx, item, { state: "ready", headSha: head }, now);
+		recordWorkEvent(tx, {
+			teamId: team.teamId,
+			workItemId: item.id,
+			kind: "work.ready",
+			actor: input.actor,
+			// `head` and `changedPathCount` are the evidence a later automatic merge relies on
+			// (X): what was ready, and that it changed something. Never derived again.
+			detail: {
+				head,
+				reviewedHead: reviewed,
+				commitsSinceReview,
+				from: item.state,
+				changedPathCount: changed ? changed.paths.length : null,
+				mergeBase: changed?.mergeBase ?? null,
+				diffStat: size,
+			},
+			at: now,
 		});
-	} catch (error) {
-		// Another item took the lock between the check and the write: the unique index refused.
-		if (takeLock && isExclusiveConflict(error))
-			await refuseWhileHeld(team, item, hits, input.actor);
-		throw error;
-	}
+	});
 	eventBus.emit({ type: "team:communication_changed", teamId: team.teamId });
 	return {
 		item: requireWorkItem(team.teamId, item.id),
 		commitsSinceReview,
 		warnings: stale ? { knowledge: stale } : null,
 	};
-}
-
-/**
- * Refuse readiness while another item holds the project's exclusive lock, naming the holder as
- * this coordinator may read it. Recorded as `work.exclusive_refused`.
- */
-async function refuseWhileHeld(
-	team: TeamRecord,
-	item: WorkItemRow,
-	hits: string[],
-	actor: WorkActor,
-): Promise<void> {
-	const holder = exclusiveHolder(team.projectId, TEAM_EXCLUSIVE_LOCK_KEY);
-	if (!holder || holder.id === item.id) return;
-	recordWorkEvent(db, {
-		teamId: team.teamId,
-		workItemId: item.id,
-		kind: "work.exclusive_refused",
-		actor,
-		detail: { key: TEAM_EXCLUSIVE_LOCK_KEY, holder: holder.id, paths: hits },
-	});
-	throw new AppError(
-		`Work item ${item.id} changes the project's exclusive paths (${hits.join(", ")}), and only one work item at a time may: the lock is held by ${await describeHolderFor(team.teamId, holder)}. It is released when that item is cancelled, or merged back (noticed when the base branch in this repository contains its head; a squash or rebase merge, or a base updated only on the remote, is not noticed), or when a person with project manage access releases it.`,
-		409,
-		"TEAM_EXCLUSIVE_LOCK_HELD",
-	);
 }
 
 /** The stored size of a branch: totals only, never the per-file list. */
@@ -1097,8 +1024,7 @@ const defaultReturnDelivery: ReturnNoteDelivery = async ({ teamId, text, userId 
 /**
  * A person sends an item in review or ready back to work with a reason (R). Recorded as a
  * review round with a blocker verdict (`work.returned`, the person as actor): the item goes back
- * to `in_progress` and needs a new clear review before `work.ready`. An exclusive lock it holds
- * is released, since the branch will change. The server never writes to the branch and never
+ * to `in_progress` and needs a new clear review before `work.ready`. The server never writes to the branch and never
  * messages the worker itself: the coordinator gets the reason as a note (woken when idle) and
  * relays it to the worker, the same way it relays a reviewer's blockers. The note is delivered
  * after the transaction; when it fails the return still stands (`delivered: false`).
@@ -1136,19 +1062,9 @@ export async function returnWorkItem(input: {
 				state: "in_progress",
 				reviewRounds: round,
 				lastReview: "blocker",
-				...(item.exclusiveKey !== null ? { exclusiveKey: null } : {}),
 			},
 			now,
 		);
-		if (item.exclusiveKey !== null)
-			recordWorkEvent(tx, {
-				teamId: team.teamId,
-				workItemId: item.id,
-				kind: "work.exclusive_released",
-				actor: input.actor,
-				detail: { key: item.exclusiveKey, forced: false, reason: "returned" },
-				at: now,
-			});
 		recordWorkEvent(tx, {
 			teamId: team.teamId,
 			workItemId: item.id,
@@ -1256,7 +1172,7 @@ export function setWorkItemDependencies(input: {
 
 /**
  * The background pass found an item's head inside its base branch (X): the work landed, so the
- * item is merged — its exclusive lock is released (in `updateItem`), its stored changed paths
+ * item is merged — its worker's path locks are released (in `updateItem`), its stored changed paths
  * cleared, and `work.merged` recorded as the system's with `detectedBy: "ancestry"`. The caller
  * (`team-overlap.ts`) decides that only for a `ready` item from the head recorded at ready; here
  * the item must still be exactly what it read (`ready`, same head, same `updated_at`), checked

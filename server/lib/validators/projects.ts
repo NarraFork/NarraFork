@@ -67,7 +67,15 @@ const exclusivePathGlobSchema = z
 
 export const teamProjectSettingsSchema = z
 	.object({
-		exclusivePaths: z.array(exclusivePathGlobSchema).max(TEAM_EXCLUSIVE_PATHS_MAX).optional(),
+		/** Each glob is one lock with its own holder (Q4), so the list is short. */
+		exclusivePaths: z
+			.array(exclusivePathGlobSchema)
+			.max(
+				TEAM_EXCLUSIVE_PATHS_MAX,
+				`At most ${TEAM_EXCLUSIVE_PATHS_MAX} exclusive paths: each is one lock with its own holder, so list only the few places that need one`,
+			)
+			.refine((globs) => new Set(globs).size === globs.length, "Each exclusive path is listed once")
+			.optional(),
 		/** The default work start of the project's teams (`TeamProjectSettings.workStart`). */
 		workStart: z.enum(TEAM_WORK_START_MODES).optional(),
 		/**

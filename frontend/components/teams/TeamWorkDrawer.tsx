@@ -847,7 +847,7 @@ export function TeamWorkItemView({
 									tt="none"
 									data-mark={mark}
 								>
-									{t(`teams.page.marks.${mark}`, { key: item.exclusiveKey ?? "" })}
+									{t(`teams.page.marks.${mark}`)}
 								</Badge>
 							))}
 					</Group>

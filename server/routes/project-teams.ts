@@ -14,6 +14,7 @@ import type {
 	TeamGithubPinResponse,
 	TeamListResponse,
 	TeamOverlapResponse,
+	TeamPathLocksResponse,
 	TeamWorkMergeResponse,
 	TeamWorkPrRefreshResponse,
 	TeamWorkReturnResponse,
@@ -26,7 +27,7 @@ import {
 	createProjectTeamSchema,
 	listProjectTeamsQuerySchema,
 	mergeTeamPullRequestSchema,
-	releaseTeamLockSchema,
+	releasePathLockSchema,
 	returnTeamWorkItemSchema,
 	teamActivityQuerySchema,
 	teamBoardQuerySchema,
@@ -47,7 +48,8 @@ import {
 	readTeamRunning,
 } from "../services/teams/team-board";
 import { disbandTeam, upgradeSessionToTeam } from "../services/teams/team-conversion";
-import { forceReleaseExclusiveLock, readProjectOverlaps } from "../services/teams/team-overlap";
+import { readProjectOverlaps } from "../services/teams/team-overlap";
+import { forcePathLockRelease, readProjectPathLocks } from "../services/teams/team-path-locks";
 import {
 	archiveTeam,
 	createTeam,
@@ -86,7 +88,11 @@ projectTeamRoutes.use("/:projectId/team-overlaps", async (_c, next) => {
 	requireSqliteProjectMutation("Project teams");
 	return next();
 });
-projectTeamRoutes.use("/:projectId/team-locks/*", async (_c, next) => {
+projectTeamRoutes.use("/:projectId/path-locks", async (_c, next) => {
+	requireSqliteProjectMutation("Project teams");
+	return next();
+});
+projectTeamRoutes.use("/:projectId/path-locks/*", async (_c, next) => {
 	requireSqliteProjectMutation("Project teams");
 	return next();
 });
@@ -491,28 +497,44 @@ projectTeamRoutes.delete("/:projectId/team-github", async (c) => {
 
 /**
  * Who is changing what across the project's teams (X): files touched by two or more active work
- * items, the exclusive paths and the lock. Project read; each team's items are shown as far as
+ * items, and the project's exclusive paths. Project read; each team's items are shown as far as
  * the caller may read that team's coordinator. Reads stored paths only (no git).
  */
 projectTeamRoutes.get("/:projectId/team-overlaps", async (c) => {
 	const projectId = c.req.param("projectId");
-	const project = await requireProjectAccess(c, projectId, "read");
-	const canManageProject = await hasProjectAccess(project, projectPrincipalOf(c), "manage");
-	const result: TeamOverlapResponse = await readProjectOverlaps(projectId, narratorPrincipalOf(c), {
-		canManageProject,
-	});
+	await requireProjectAccess(c, projectId, "read");
+	const result: TeamOverlapResponse = await readProjectOverlaps(projectId, narratorPrincipalOf(c));
 	return c.json(result);
 });
 
-/** A person with project manage access releases the exclusive lock from its holder (recorded). */
-projectTeamRoutes.post("/:projectId/team-locks/release", async (c) => {
+/**
+ * The project's exclusive paths and their holders (Q4). Project read; a holder is shown as far as
+ * the caller may read its team's coordinator. `canRelease`: the caller has project manage access.
+ */
+projectTeamRoutes.get("/:projectId/path-locks", async (c) => {
+	const projectId = c.req.param("projectId");
+	const project = await requireProjectAccess(c, projectId, "read");
+	const canManageProject = await hasProjectAccess(project, projectPrincipalOf(c), "manage");
+	const result: TeamPathLocksResponse = await readProjectPathLocks(
+		projectId,
+		narratorPrincipalOf(c),
+		{ canManageProject },
+	);
+	return c.json(result);
+});
+
+/**
+ * A person with project manage access releases one exclusive path's holder: recorded on the
+ * holder's team (`lock.released`, forced) and told to the holder without waking it.
+ */
+projectTeamRoutes.post("/:projectId/path-locks/release", async (c) => {
 	const projectId = c.req.param("projectId");
 	await requireProjectAccess(c, projectId, "manage");
-	const parsed = releaseTeamLockSchema.safeParse(await jsonBody(c));
+	const parsed = releasePathLockSchema.safeParse(await jsonBody(c));
 	if (!parsed.success) throw new ValidationError(parsed.error.message);
-	const result = await forceReleaseExclusiveLock({
+	const result = await forcePathLockRelease({
 		projectId,
-		workItemId: parsed.data.workItemId,
+		pattern: parsed.data.pattern,
 		userId: projectPrincipalOf(c).userId,
 		reason: parsed.data.reason,
 	});

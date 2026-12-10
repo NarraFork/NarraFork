@@ -221,6 +221,9 @@
 			"work_exclusive_taken": "占用独占路径",
 			"work_exclusive_refused": "独占路径被拒",
 			"work_exclusive_released": "释放独占路径",
+			"lock_assigned": "指定独占路径持有者",
+			"lock_released": "释放独占路径",
+			"lock_violation": "改动了被锁的路径",
 			"work_returned": "退回给工作者",
 			"work_dependencies_changed": "修改依赖",
 			"work_unblocked": "可以开始了",
@@ -272,7 +275,14 @@
 			"prChecksPassing": "检查通过",
 			"prChangesRequested": "评审要求修改",
 			"prApproved": "已在 GitHub 上批准",
-			"mergedPullRequest": "通过 PR #{{pr}} 合并"
+			"mergedPullRequest": "通过 PR #{{pr}} 合并",
+			"lockAssigned": "{{path}}",
+			"lockReleased_released": "{{path}} · 协调者释放",
+			"lockReleased_forced": "{{path}} · 由人释放",
+			"lockReleased_holder_archived": "{{path}} · 持有者已归档",
+			"lockReleased_work_finished": "{{path}} · 持有者的工作项已结束",
+			"lockReleased_team_archived": "{{path}} · 团队已归档",
+			"lockViolation": "{{path}}：{{paths}}"
 		},
 		"top": {
 			"pauseAll": "全部暂停",
@@ -546,7 +556,6 @@
 				}
 			},
 			"marks": {
-				"exclusive": "持有独占路径锁（{{key}}）",
 				"worktree": "已结束但还保留着 worktree，可让协调者清理"
 			},
 			"running": {
@@ -875,6 +884,16 @@
 			"githubConfirm": "确认为 {{target}}",
 			"githubClear": "清除",
 			"githubHint": "agent 能改仓库配置里 origin 的地址，所以 PR 只发到管理员确认过的仓库。"
+		},
+		"exclusivePaths": {
+			"title": "独占路径",
+			"hint": "每行一个相对仓库根的路径 glob（如 drizzle/**），最多 {{max}} 条。每条是一把锁：只有持有它的代理能改其下的文件，没有持有者时任何代理都不能改。持有者由团队协调者指定；人自己的修改不受影响。",
+			"tooMany": "独占路径最多 {{max}} 条（现在 {{listed}} 条）：每条都是一把有自己持有者的锁，只留真正需要的少数几处。",
+			"duplicate": "同一条独占路径只能列一次。",
+			"unassigned": "未指定持有者：任何代理写入都会被拒绝",
+			"otherTeam": "由你看不到的团队的代理持有",
+			"heldBy": "由 {{agent}} 持有 · {{team}}",
+			"release": "释放"
 		}
 	}
 }

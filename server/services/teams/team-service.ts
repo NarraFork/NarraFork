@@ -46,6 +46,7 @@ import {
 } from "../narrator-acl";
 import { type NarratorCreationTransaction, narratorService } from "../narrator-service";
 import { isGitWorkTree, teamGit } from "./team-git";
+import { releasePathLocksOfTeamTx } from "./team-path-locks";
 import {
 	currentTeamStatusActor,
 	personActor,
@@ -472,6 +473,8 @@ function syncTeamStatus(teamId: string, archived: boolean, actor: TeamStatusActo
 			null,
 			now,
 		);
+		// Q4: an archived team holds no exclusive path.
+		if (archived) releasePathLocksOfTeamTx(tx, teamId, "team_archived", now);
 	});
 	eventBus.emit({ type: "team:communication_changed", teamId });
 	return true;
