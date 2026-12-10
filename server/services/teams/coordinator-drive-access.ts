@@ -3,8 +3,8 @@
  *
  * A coordinator merges work into the project's base and moves it with git/gh, so making it run a
  * round on a person's behalf — a message, a queued input, a retry, an edit-and-regenerate, a
- * resume, an answered question, a decided permission request — needs the same project write the
- * server-side merge routes require (`canWriteProject`). A write grant on the coordinator session
+ * resume, an answered question, a decided permission request — needs project write
+ * (`canWriteProject`). A write grant on the coordinator session
  * held by a read-only project member is not enough. Admins and project writers are unaffected;
  * ordinary sessions and team workers are not coordinators and pass untouched. Server-side
  * injections (team status, notifications) never come through here. Stopping it (`interrupt`) and

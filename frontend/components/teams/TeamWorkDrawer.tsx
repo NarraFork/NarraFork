@@ -56,7 +56,6 @@ import { useTranslation } from "react-i18next";
 import { ActivityLine } from "./TeamActivity";
 import { MergeRequestButton } from "./TeamMergeRequest";
 import {
-	conflictReasonFiles,
 	diffLineKind,
 	findingsNeedToggle,
 	itemMarks,
@@ -602,8 +601,8 @@ function DrawerBody({
 }
 
 /**
- * The fixed bottom bar: 退回 / 合并; 退回 opens the reason in place (prefilled with the conflicting
- * files after an earlier server merge conflicted); 合并 asks the coordinator to merge it.
+ * The fixed bottom bar: 退回 / 合并; 退回 opens the reason in place; 合并 asks the coordinator to
+ * merge it.
  */
 function ReturnBar({
 	projectId,
@@ -629,27 +628,6 @@ function ReturnBar({
 	};
 	const ready = returnReason(reason);
 	const base = detail.base;
-	const merge = detail.merge;
-	const conflict =
-		merge?.detail?.kind === "failed" && merge.detail.code === "conflict" ? merge.detail : null;
-	// G: GitHub's branch has commits the ready head lacks.
-	const rejected =
-		merge?.detail?.kind === "failed" && merge.detail.code === "TEAM_PR_PUSH_REJECTED";
-	const branch = detail.item.branch ?? "";
-	// After a conflict, 退回 starts from the conflicting files (the person may edit it); after a
-	// rejected push, from what the worker brings in.
-	useEffect(() => {
-		if (!returning || (!conflict && !rejected)) return;
-		setReason((current) => {
-			if (current.trim()) return current;
-			if (!conflict) return t("teams.page.merge.pushRejectedReason", { branch });
-			const { files, more } = conflictReasonFiles(conflict.conflicts, conflict.more);
-			return t(more ? "teams.page.merge.conflictReasonMore" : "teams.page.merge.conflictReason", {
-				base,
-				files,
-			});
-		});
-	}, [returning, conflict, rejected, branch, base, t]);
 	const submit = () => {
 		if (!ready) return;
 		send.mutate(
@@ -732,7 +710,6 @@ function ReturnBar({
 						variant="default"
 						leftSection={<IconArrowBackUp size={16} aria-hidden />}
 						onClick={() => setReturning(true)}
-						disabled={!!merge?.phase}
 						data-testid="team-drawer-return"
 					>
 						{t("teams.page.drawer.return")}

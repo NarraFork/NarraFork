@@ -139,57 +139,6 @@ describe("team lead prompt", () => {
 		expect(zh).toContain("只显示开头和结尾");
 	});
 
-	test("G: the pull request notes name the pull request, the files and what needs the worker", async () => {
-		const { pullRequestMergedNote, pullRequestConflictNote, pullRequestBlockedNote } = await import(
-			"../team-lead"
-		);
-		const base = {
-			itemId: "w1",
-			title: "Parse\nthe CSV",
-			branch: "team/csv",
-			base: "main",
-			pr: 7,
-			url: "https://github.com/acme/app/pull/7",
-		};
-		expect(pullRequestMergedNote("en", { ...base, by: "alice", method: "squash" })).toBe(
-			'"Parse the CSV" was merged into main through pull request #7\nalice merged it from the team panels: work item w1 (team/csv), https://github.com/acme/app/pull/7. Its worktree can be cleaned up with Team cleanup (a person approves it).',
-		);
-		expect(pullRequestMergedNote("zh-CN", { ...base, by: null, method: null })).toContain(
-			"有人在 GitHub 上合并了工作项 w1",
-		);
-		const conflict = pullRequestConflictNote("en", {
-			...base,
-			by: null,
-			conflicts: ["a.ts", "b\nc.ts"],
-			more: true,
-		});
-		expect(conflict.split("\n")).toHaveLength(2);
-		expect(conflict).toContain("Conflicting files: a.ts, b c.ts, and more.");
-		// P1a: no 「更新 PR」 button any more; the coordinator pushes and finishes the merge itself.
-		const conflictZh = pullRequestConflictNote("zh-CN", {
-			...base,
-			by: null,
-			conflicts: [],
-			more: false,
-		});
-		expect(conflictZh).toContain("推送它的分支来更新这个 PR");
-		expect(conflictZh).not.toContain("「更新 PR」");
-		expect(conflict).toContain("finish the merge as under Merging");
-		expect(conflict).not.toContain("team panels");
-		const blocked = pullRequestBlockedNote("en", {
-			...base,
-			by: null,
-			failures: ["CI / test"],
-			changesRequested: true,
-		});
-		expect(blocked).toContain("failing checks: CI / test; a review on GitHub asked for changes");
-		expect(blocked).toContain("push its branch to update the pull request");
-		expect(blocked).not.toContain("team panels");
-		expect(
-			pullRequestBlockedNote("zh-CN", { ...base, by: null, failures: [], changesRequested: true }),
-		).toContain("GitHub 上的评审要求修改");
-	});
-
 	test("D: dependencies between work items are explained in both locales, as reminders", () => {
 		const en = getTeamLeadPrompt("en");
 		for (const phrase of [

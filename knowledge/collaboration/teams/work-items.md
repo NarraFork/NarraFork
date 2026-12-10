@@ -59,11 +59,9 @@ keywords:
   - TEAM_WORK_ITEM_DEPENDENCY_CYCLE
   - TEAM_WORK_ITEM_DEPENDENCY_NOT_FOUND
   - TEAM_WORK_ITEM_DEPENDENCY_GRAPH_TOO_LARGE
-  - TEAM_WORK_ITEM_MERGING
   - confirmUnblocks
   - unblockCandidates
   - dependencyPending
-  - markMergedByLocalMerge
   - startFrom
   - team_unblocked
   - 依赖
@@ -73,7 +71,7 @@ verified_at: db39c51fd4170e3d89f6115c36ec0ef6d6f45b49
 ---
 # 工作项
 
-工作项（`team_work_items`）是团队里的一个交付单位：一条分支、一个 worktree、一个状态。协调者经 `Team` 工具推进它，服务端记录和校验。合回基线（P1a 起）由代理用 git/gh 自己做：成员在对话里或用团队面板的「合并」按钮请协调者合并，协调者（或这一项的工人）合并后用 `work.merged` 记一笔，服务端只核对与记录（见下文「代理合并」与[合并工作项与基线配置](merge.md)）。服务端的合并与 PR 代码还在，但正常路径上已没有入口（P1b 删除）。
+工作项（`team_work_items`）是团队里的一个交付单位：一条分支、一个 worktree、一个状态。协调者经 `Team` 工具推进它，服务端记录和校验。合回基线（P1a 起）由代理用 git/gh 自己做：成员在对话里或用团队面板的「合并」按钮请协调者合并，协调者（或这一项的工人）合并后用 `work.merged` 记一笔，服务端只核对与记录（见下文「代理合并」与[合并工作项与基线配置](merge.md)）。服务端自己的合并与 PR 代码已在 P1b 删除。
 
 ## 关键规则
 状态与创建（`teams/work-items.ts`）：
@@ -129,9 +127,9 @@ verified_at: db39c51fd4170e3d89f6115c36ec0ef6d6f45b49
 - `Team({ action: "work.merged", item, commit?, pr? })`，只有团队协调者（`requireCoordinatedTeam`，别的会话 403 `TEAM_COORDINATOR_REQUIRED`），任何未结束状态都可以（queued / in_progress / in_review / ready）；已结束的 409。
 - `commit` 是 7–64 位十六进制（否则 400），缺省为分支尖端 `refs/heads/<分支>`；`pr` 是正整数、`#17`/`17`，或不超过 300 字、不带凭据的 http(s) 链接（从 `/pull/<n>` 取编号），只记录。
 - 服务端在项目仓库（`projects.git_path`，没有就用工作项 worktree）用只读 `team-git.ts`（60s 超时、1MB 上限，不在事务里）解析提交，依次看它是不是 `refs/heads/<基线>`、`refs/remotes/origin/<基线>` 的祖先（`isAncestor`，先做浅克隆/grafts 检查）。都不是（或提交在仓库里解析不出）：409 `TEAM_WORK_ITEM_NOT_IN_BASE`，消息让代理先在项目仓库 `git fetch origin`，squash 合并就传 squash 出来的提交。提交是工作项创建时分支就已有的（`work.created` 的 `head` 的祖先或它本身，`itemStartHead`；没记录就不查）也是同一个 409：没有自己提交的分支尖端、写错的工作项 id、基线本身都「在基线里」，但不是这一项的工作。服务端不拉取、不跑 gh。
-- 通过后 `markMerged`（head 记分支尖端，base 记命中的 ref 的提交），事件 `work.merged` 详情 `{ detectedBy: "agent", commit, baseRef, mergeBase?, pr?, url? }`。`mergeBase` 是比较点（`landedMergeBase`，写入前、事务外、git 有界）：在最多 4 个候选里取最新的那个，它们都代表「基线里已有的东西」。候选：`landing`——按落地方式推出：`commit` 不含尖端（squash/rebase）取二者的 merge-base；尖端经 merge 落地，在 `commit`（是尖端时用命中的基线 ref）的第一父链上找带进尖端的提交（`team-git.ts:firstParentLanding`），取尖端与它第一父（落地前的基线）的 merge-base；快进推不出。`ready`——最新 `work.ready` 的 `mergeBase`，仅当它的 head 就是尖端。`start`——`itemStartHead`。`sync`——最新 `work.sync` 的 `baseSha`。选法：丢掉不是尖端祖先（或就是尖端）的；某个候选让其余都是它的祖先就选它（`merge-base --is-ancestor` 两两比较，最多十几次）；互不包含时（本地基线与 origin 已分叉）取 landing——它是按实际落地目标核实出来的——landing 推不出才取 ready；一个都没有就不记。`start`、`sync` 只是下界：代理用 git 把基线合进分支不会留下记录，所以只由它们胜出时，还要尖端自它以来没从第一父链之外带进提交（`takesInSince`：`rev-list --count tip --not X` 与加 `--first-parent` 的计数相等；合进 X 本身不算），否则不记。已知局限：先把工作分支快进到更新的基线、再做第一个提交，然后快进落地或合进落后的基线，又没有同尖端的 ready 快照——没有任何记录能看出那次快进，起点仍会胜出，抽屉会把起点到新基线之间的改动算进来；有同尖端 ready 快照、或在已含新基线的基线上 merge/squash 落地时不受影响。推不出或读 git 失败就不记，抽屉回退到 ready 快照，没有就不显示文件——不把别人改的文件算成这一项的。抽屉的文件列表、大小和单文件 diff：`team-work-view.ts:readyFacts` 先看带 `head` + `mergeBase` 的最新 `work.merged`，再看 `work.ready`。读 git 期间项变了（或合并任务占着）：409 `TEAM_WORK_ITEM_CHANGED` / `TEAM_WORK_ITEM_MERGING`；但若这期间后台祖先检测或 PR 读取已把它记为 merged，就直接返回那个 merged 项，不报错。`pr` 的编号从 1 起（`#0` 400）。
+- 通过后 `markMerged`（head 记分支尖端，base 记命中的 ref 的提交），事件 `work.merged` 详情 `{ detectedBy: "agent", commit, baseRef, mergeBase?, pr?, url? }`。`mergeBase` 是比较点（`landedMergeBase`，写入前、事务外、git 有界）：在最多 4 个候选里取最新的那个，它们都代表「基线里已有的东西」。候选：`landing`——按落地方式推出：`commit` 不含尖端（squash/rebase）取二者的 merge-base；尖端经 merge 落地，在 `commit`（是尖端时用命中的基线 ref）的第一父链上找带进尖端的提交（`team-git.ts:firstParentLanding`），取尖端与它第一父（落地前的基线）的 merge-base；快进推不出。`ready`——最新 `work.ready` 的 `mergeBase`，仅当它的 head 就是尖端。`start`——`itemStartHead`。`sync`——最新 `work.sync` 的 `baseSha`。选法：丢掉不是尖端祖先（或就是尖端）的；某个候选让其余都是它的祖先就选它（`merge-base --is-ancestor` 两两比较，最多十几次）；互不包含时（本地基线与 origin 已分叉）取 landing——它是按实际落地目标核实出来的——landing 推不出才取 ready；一个都没有就不记。`start`、`sync` 只是下界：代理用 git 把基线合进分支不会留下记录，所以只由它们胜出时，还要尖端自它以来没从第一父链之外带进提交（`takesInSince`：`rev-list --count tip --not X` 与加 `--first-parent` 的计数相等；合进 X 本身不算），否则不记。已知局限：先把工作分支快进到更新的基线、再做第一个提交，然后快进落地或合进落后的基线，又没有同尖端的 ready 快照——没有任何记录能看出那次快进，起点仍会胜出，抽屉会把起点到新基线之间的改动算进来；有同尖端 ready 快照、或在已含新基线的基线上 merge/squash 落地时不受影响。推不出或读 git 失败就不记，抽屉回退到 ready 快照，没有就不显示文件——不把别人改的文件算成这一项的。抽屉的文件列表、大小和单文件 diff：`team-work-view.ts:readyFacts` 先看带 `head` + `mergeBase` 的最新 `work.merged`，再看 `work.ready`。读 git 期间项变了：409 `TEAM_WORK_ITEM_CHANGED`；但若这期间后台祖先检测已把它记为 merged，就直接返回那个 merged 项，不报错。`pr` 的编号从 1 起（`#0` 400）。
 - 有意放宽：squash 提交只核对「在基线里」，证明不了内容就是这一项的。
-- `work.list` 的未结束项与团队状态行带服务端以前为它开过的最新 PR（`latestPullRequestLinks`：每项经 `team-pr-state.ts` 的 `latestPullRequest` 读最新的 `work.pr_opened`，再用 `prClosedForItem` 按仓库 + 编号看它之后有没有更新的 `work.pr_closed`（PR 在 GitHub 上关闭或改了目标）——关了就不给，之后记过重新打开的照给；都是有上限的 `(work_item_id, created_at)` 索引读，最多 30 项，只收 http(s)、≤300 字），协调者用 gh 接着处理那个 PR。
+- `work.list` 的未结束项与团队状态行带服务端以前为它开过的最新 PR（`latestPullRequestLinks`：每项一次有上限的 `(work_item_id, created_at)` 索引读，最新 20 条 `work.pr_opened`/`work.pr_closed`，取最新一条有效的 `work.pr_opened`，再按仓库 + 编号看它之后有没有更新的 `work.pr_closed`（PR 在 GitHub 上关闭或改了目标）——关了就不给，之后记过重新打开的照给；最多 30 项，只收 http(s)、≤300 字；这些事件 P1b 起不再写，只读旧行），协调者用 gh 接着处理那个 PR。
 
 同步、清理、并发：
 - `work.sync`：服务端不在工作项分支上合并。要合进来的基线按起点模式取（`origin/<基线>` 先拉取，或本地基线，事件 `baseRef` 记的是它，拉取失败用已有的远程跟踪 ref 时记 `fetched: false`）；已在分支内就返回 up_to_date，否则把一条确定性的 `git merge --no-ff <基线提交>` 指令交给工作者。
@@ -140,12 +138,9 @@ verified_at: db39c51fd4170e3d89f6115c36ec0ef6d6f45b49
 - `cleanup` 只能用于 merged 或 cancelled 的项。丢未提交文件或未合并提交时必须带人确认过的损失（`force` + `confirmedLoss`），分支保留。`Team` 的 `cleanup` 每次都等人批准。
 - 更新是乐观并发：按「状态 + `updated_at`」条件更新，对不上就 409 `TEAM_WORK_ITEM_CHANGED`。
 - 进入 merged/cancelled 时（`updateItem`）同事务释放该项工人持有的独占路径锁（`releasePathLocksOfFinishedWork`，记 `lock.released`、原因 `work_finished`）；工人在团队里还有别的未完成项时不释放。
-- `merged` 有四个来源，都经同一个写入者 `markMerged`（事务内核对状态、head、`updated_at`、团队活跃，同事务释放工人的独占路径锁并挑出依赖它、待提醒的项，之后不可逆；默认只收 ready，`anyLiveState` 时任何未结束状态都收）：
+- `merged` 有两个来源（P1b 删了服务端的本地合并与 PR 合并；旧事件的 `detectedBy: "local_merge"` / `"pull_request"` 照样显示），都经同一个写入者 `markMerged`（事务内核对状态、head、`updated_at`、团队活跃，同事务释放工人的独占路径锁并挑出依赖它、待提醒的项，之后不可逆；默认只收 ready，`anyLiveState` 时任何未结束状态都收）：
   - 代理合并（`reportMerged`，`Team` 的 `work.merged`，`detectedBy: "agent"`，actor 为协调者，见下文「代理合并」）；
-  - 祖先检测（`markMergedByAncestry`，`detectedBy: "ancestry"`，system；`ready` 项的记录 head 已在本地基线或 `refs/remotes/origin/<基线>` 内，squash/rebase 合并检测不到）；
-  - 成员的本地合并（`markMergedByLocalMerge`，`detectedBy: "local_merge"`，actor 为那个人，见[合并](merge.md)）；
-  - GitHub 上合并的 PR（`markMergedByPullRequest`，`detectedBy: "pull_request"`，带 `pr`、`url`、`mergeCommit`、`method`、`headMatches`，任何合并方式都认；成员合并时 actor 是那个人，读取发现的是 system，见 [GitHub PR 流程](pull-requests.md)）。
-- 合并任务持有一项时（`team-merge-guard.ts`），`work.review`、`work.ready`、`work.sync`、`work.cancel` 与人的退回都 409 `TEAM_WORK_ITEM_MERGING`；review、ready、sync 在最后一次 await 之后、写入或交给工人之前再查一次。
+  - 祖先检测（`markMergedByAncestry`，`detectedBy: "ancestry"`，system；`ready` 项的记录 head 已在本地基线或 `refs/remotes/origin/<基线>` 内，squash/rebase 合并检测不到）。
 - 起点为 `origin/<基线>` 的项（`work.created` 的 `startFrom`）在 ready 的知识检查、评审后提交数与改动路径、以及隔离项结束时的提交计数里按 `refs/remotes/origin/<基线>` 比较（`team-work-start.ts:compareRefFor`），免得把本地基线落后的 origin 提交算成这一项的。
 
 事件与 check-in：
@@ -172,7 +167,7 @@ verified_at: db39c51fd4170e3d89f6115c36ec0ef6d6f45b49
 - 改知识检查的判定（锚点、源文件规则）改 `shared/knowledge-tree.ts`，工具与 ready 一起变；`tests/shared/knowledge-tree.test.ts`、`tests/scripts/knowledge.test.ts`、`work-item-knowledge.test.ts` 会拦。检查跑不了时只能不提醒，不能报「没有缺口」。
 - 加别的写 `merged` 的路径：经 `markMerged`（它同事务挑候选 `unblockCandidates`，事务后 `confirmUnblocks` 记事件并投递说明），不要另写，否则依赖它的项等不到提醒。
 - 依赖规则（什么算还在等）只在 `shared/project-teams.ts:dependencyPending`，前端行文案与抽屉（`pendingDependencies`）、`blockedBy` 与服务端提醒共用。不要再加开始的闸：依赖只是提醒（Q2）。
-- 不变量：服务端不在工作项的 worktree 里写 git、`work.merged` 只读核对不写任何 ref（旧的 `team-merge.ts` 合并只剩已无入口的代码）、不删分支、不直接跑 `git worktree`；worktree 里的读只经 `team-git.ts`，写 git 只经 `team-git-write.ts`；状态更新必须带「状态 + `updated_at`」条件。
+- 不变量：服务端不在工作项的 worktree 里写 git、`work.merged` 只读核对不写任何 ref、不删分支、不直接跑 `git worktree`；worktree 里的读只经 `team-git.ts`，写 git 只经 `team-git-write.ts`；状态更新必须带「状态 + `updated_at`」条件。
 
 ## 相关
 - [团队与成员](records.md)：删除团队前对未收尾工作项的检查。

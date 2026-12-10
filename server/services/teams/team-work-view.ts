@@ -24,21 +24,18 @@ import {
 	TEAM_WORK_STATS_IDS_MAX,
 	type TeamActivityEvent,
 	type TeamEventActorKind,
-	type TeamPrMergeMethod,
 	type TeamReviewVerdict,
 	type TeamWorkDiffStat,
 	type TeamWorkFileChange,
 	type TeamWorkFileDiff,
 	type TeamWorkItemDetail,
-	type TeamWorkMergeResponse,
-	type TeamWorkPrRefreshResponse,
 	type TeamWorkReturnResponse,
 	type TeamWorkReviewRound,
 	type TeamWorkStatsResponse,
 } from "@shared/project-teams";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../../db";
-import { narrators, teamWorkEvents, teamWorkItems, users } from "../../db/schema";
+import { narrators, projects, teamWorkEvents, teamWorkItems, users } from "../../db/schema";
 import { GitError, NotFoundError, ValidationError } from "../../lib/errors";
 import { getUserLanguage } from "../../lib/i18n";
 import { logger } from "../../lib/logger";
@@ -52,14 +49,6 @@ import {
 	reviewHeadColumns,
 } from "./team-board";
 import { teamGit } from "./team-git";
-import {
-	canManageProjectOf,
-	canMergeInProject,
-	mergeViewOf,
-	requestFastForward,
-	requestMerge,
-	requestPrMerge,
-} from "./team-merge";
 import { loadTeamForAccess } from "./team-service";
 import { compareRefFor } from "./team-work-start";
 import { readDependents } from "./work-item-dependencies";
@@ -468,6 +457,22 @@ function withoutSummary(event: TeamActivityEvent): TeamActivityEvent {
 	return { ...event, detail };
 }
 
+/** Whether a person may write in a project (returning wakes the coordinator, as a message does). */
+async function canWriteProjectOf(
+	projectId: string,
+	principal: { userId: string; isAdmin: boolean },
+): Promise<boolean> {
+	const row = db
+		.select({ id: projects.id, ownerUserId: projects.ownerUserId, visibility: projects.visibility })
+		.from(projects)
+		.where(eq(projects.id, projectId))
+		.limit(1)
+		.get();
+	if (!row) return false;
+	const { canWriteProject } = await import("../project-acl");
+	return canWriteProject(row, principal);
+}
+
 /**
  * The drawer of one work item: its card, the base it merges into, how many commits it is ahead,
  * its size and changed files (at most {@link TEAM_WORK_FILES_LIMIT}), its review rounds and its
@@ -501,21 +506,6 @@ export async function readWorkItemDetail(
 	const files = stat.files;
 	const dependents = readDependents(teamId, itemId);
 	const teamActive = team.status === "active" && coordinator.status !== "archived";
-	// Merging and returning both need project write besides the coordinator grant: read once.
-	let projectWrite: Promise<boolean> | undefined;
-	const mayWriteProject = () => (projectWrite ??= canMergeInProject(team.projectId, principal));
-	// M: a ready item's merge (job phase, newest outcome, the prepared checkout's state).
-	const merge =
-		row.state === "ready"
-			? await mergeViewOf({
-					item: row,
-					baseBranch: team.baseBranch,
-					teamActive,
-					workerRunning: item.worker?.status === "working" || item.worker?.status === "waiting",
-					member: access === "write" && (await mayWriteProject()),
-					manager: access === "write" && (await canManageProjectOf(team.projectId, principal)),
-				})
-			: undefined;
 	return {
 		item,
 		base,
@@ -532,8 +522,7 @@ export async function readWorkItemDetail(
 			access === "write" &&
 			teamActive &&
 			TEAM_RETURNABLE_STATES.includes(row.state) &&
-			(await mayWriteProject()),
-		...(merge ? { merge } : {}),
+			(await canWriteProjectOf(team.projectId, principal)),
 		dependents: dependents.items,
 		dependentsMore: dependents.more,
 	};
@@ -601,66 +590,4 @@ export async function returnWorkItemAsPerson(
 	const item = readBoardItem(teamId, result.item.id);
 	if (!item) throw new NotFoundError("Work item", itemId);
 	return { item, delivered: result.delivered };
-}
-
-// ── Merge ───────────────────────────────────────────────────────────────────
-
-/**
- * A member merges a ready item into its base (`team-merge.ts`): the same access as 退回 (write
- * on the coordinator; an onlooker gets 403, a stranger 404). Accepted at once; the git runs in a
- * background job whose phase and outcome the drawer reads.
- */
-export async function requestMergeAsPerson(
-	teamId: string,
-	principal: NarratorPrincipal,
-	projectId: string,
-	itemId: string,
-): Promise<TeamWorkMergeResponse> {
-	await loadTeamForAccess(teamId, principal, "write", projectId);
-	const result = requestMerge({ teamId, itemId, userId: principal.userId || null });
-	statCache.delete(itemId);
-	return result;
-}
-
-/**
- * G: a member merges a ready item's pull request on GitHub (`team-merge-pr.ts`): the same access
- * as the merge; accepted at once, the job runs in the background.
- */
-export async function requestPrMergeAsPerson(
-	teamId: string,
-	principal: NarratorPrincipal,
-	projectId: string,
-	itemId: string,
-	method: TeamPrMergeMethod | undefined,
-): Promise<TeamWorkMergeResponse> {
-	await loadTeamForAccess(teamId, principal, "write", projectId);
-	const result = requestPrMerge({ teamId, itemId, userId: principal.userId || null, method });
-	statCache.delete(itemId);
-	return result;
-}
-
-/**
- * G: the drawer opened on a ready item with a pull request: read it from GitHub unless it was
- * read in the last 20 s (members, as the merge).
- */
-export async function requestPrRefreshAsPerson(
-	teamId: string,
-	principal: NarratorPrincipal,
-	projectId: string,
-	itemId: string,
-): Promise<TeamWorkPrRefreshResponse> {
-	await loadTeamForAccess(teamId, principal, "write", projectId);
-	const { requestPrRefresh } = await import("./team-merge-pr");
-	return requestPrRefresh({ teamId, itemId });
-}
-
-/** A member fast-forwards a prepared merge in the checkout its base is checked out in. */
-export async function requestFastForwardAsPerson(
-	teamId: string,
-	principal: NarratorPrincipal,
-	projectId: string,
-	itemId: string,
-): Promise<TeamWorkMergeResponse> {
-	await loadTeamForAccess(teamId, principal, "write", projectId);
-	return requestFastForward({ teamId, itemId, userId: principal.userId || null });
 }

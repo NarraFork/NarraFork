@@ -12,8 +12,8 @@
  * lookup bounded by a LIMIT. The server only reads git in a worktree, through the hardened
  * `team-git.ts` (no hooks of any kind, fsmonitor, external diff, filter programs or index writes;
  * read bounds of `gitService`); a base sync is the worker's job. Merging a ready item back into
- * its base, on a member's request, is `team-merge.ts`'s: it never touches a worktree, and while
- * it runs the item refuses every change here (409 `TEAM_WORK_ITEM_MERGING`).
+ * its base is the agents' (git / gh), recorded here with `work.merged` (`reportMerged`) or found
+ * by the ancestry pass (`team-overlap.ts`).
  *
  * SQLite only, like the rest of the team surface.
  */
@@ -31,7 +31,6 @@ import {
 	TEAM_DEFAULT_WORK_KIND,
 	TEAM_EVENT_DETAIL_MAX_BYTES,
 	TEAM_ISOLATED_WORK_KIND,
-	TEAM_MERGE_NOTE_SOURCE,
 	TEAM_RETURN_REASON_MAX_LENGTH,
 	TEAM_RETURNABLE_STATES,
 	TEAM_REVIEW_SUMMARY_MAX_LENGTH,
@@ -71,10 +70,8 @@ import {
 import type { NarratorPrincipal } from "../narrator-acl";
 import { type BranchNumstat, type TeamGit, teamGit } from "./team-git";
 import { checkKnowledge, type KnowledgeStaleDetails } from "./team-knowledge";
-import { assertNotMerging } from "./team-merge-guard";
 import { invalidateProjectOverlaps, readChangedPaths, storeChangedPaths } from "./team-overlap";
 import { releasePathLocksOfFinishedWork } from "./team-path-locks";
-import { latestPullRequest, prClosedForItem } from "./team-pr-state";
 import {
 	assertStartNotReplaced,
 	baseBranchOf,
@@ -839,7 +836,6 @@ export async function recordReview(
 	const item = requireWorkItem(team.teamId, input.itemId);
 	requireLive(item);
 	requireStarted(item, "review");
-	assertNotMerging(item.id);
 	if (!Number.isSafeInteger(input.findings) || input.findings < 0)
 		throw new ValidationError("findings must be a non-negative integer");
 	const summary = input.summary?.trim() || null;
@@ -853,8 +849,6 @@ export async function recordReview(
 				.resolveCommit("HEAD")
 				.catch(() => null)
 		: null;
-	// A merge may have taken the item while HEAD was read.
-	assertNotMerging(item.id);
 	const round = item.reviewRounds + 1;
 	const now = new Date().toISOString();
 	db.transaction((tx) => {
@@ -931,7 +925,6 @@ export async function markReady(input: {
 	const item = requireWorkItem(team.teamId, input.itemId);
 	requireLive(item);
 	requireStarted(item, "ready");
-	assertNotMerging(item.id);
 	const path = requireWorktree(item);
 	const git = teamGit(path);
 	const dirty = await git.uncommittedChanges();
@@ -990,8 +983,6 @@ export async function markReady(input: {
 			409,
 			"TEAM_WORK_ITEM_HEAD_MOVED",
 		);
-	// A merge may have taken the item during the reads above.
-	assertNotMerging(item.id);
 	const now = new Date().toISOString();
 	db.transaction((tx) => {
 		// Archived while the paths were read: nothing changes on an archived team.
@@ -1085,7 +1076,6 @@ export async function returnWorkItem(input: {
 	const team = requireActiveTeam(input.teamId);
 	const item = requireWorkItem(team.teamId, input.itemId);
 	requireLive(item);
-	assertNotMerging(item.id);
 	const reason = input.reason.trim().slice(0, TEAM_RETURN_REASON_MAX_LENGTH);
 	if (!reason) throw new ValidationError("A reason is required to return a work item");
 	if (!TEAM_RETURNABLE_STATES.includes(item.state))
@@ -1158,7 +1148,6 @@ export function cancelWorkItem(input: {
 	const team = requireActiveTeam(input.coordinatorId);
 	const item = requireWorkItem(team.teamId, input.itemId);
 	requireLive(item);
-	assertNotMerging(item.id);
 	const now = new Date().toISOString();
 	db.transaction((tx) => {
 		updateItem(tx, item, { state: "cancelled" }, now);
@@ -1290,10 +1279,7 @@ export async function updateWorkItem(input: {
 	if (ids) requireQueued(item);
 	previous = item.baseRef ?? team.baseBranch;
 	const moving = base !== null && base !== previous;
-	if (moving) {
-		requireLive(item);
-		assertNotMerging(item.id);
-	}
+	if (moving) requireLive(item);
 	const stackedOn = base !== null ? workItemOnBranch(team.teamId, base) : null;
 	const leaving = moving ? workItemOnBranch(team.teamId, previous) : null;
 	// What its branch is compared with from now on (`compareRefFor`): an own base as given, the
@@ -1307,9 +1293,6 @@ export async function updateWorkItem(input: {
 						"local"
 				? base
 				: `origin/${baseBranchOf(base).branch}`;
-	// A merge may have taken the item while the work start was read: check again right before the
-	// write (nothing awaits from here on).
-	if (moving) assertNotMerging(item.id);
 	const now = new Date().toISOString();
 	let dependenciesChanged = false;
 	let dependencyAdded = false;
@@ -1419,71 +1402,6 @@ export function markMergedByAncestry(input: {
 		...input,
 		actor: { kind: "system", id: null },
 		detail: { detectedBy: "ancestry" },
-	});
-}
-
-/**
- * A member's local merge moved the base (M, `team-merge.ts`): the base now holds `mergeCommit`
- * (or the head itself, already inside it). Recorded as `work.merged` with `detectedBy:
- * "local_merge"` and the person as actor, under the same in-transaction check as the ancestry
- * pass. False when the item changed meanwhile.
- */
-export function markMergedByLocalMerge(input: {
-	itemId: string;
-	head: string;
-	base: string;
-	mergeCommit: string | null;
-	expectedUpdatedAt: string;
-	actor: WorkActor;
-	/** Extra facts for the event (how the base moved, where). */
-	detail?: Record<string, unknown>;
-}): boolean {
-	return markMerged({
-		itemId: input.itemId,
-		head: input.head,
-		base: input.base,
-		expectedHeadSha: input.head,
-		expectedUpdatedAt: input.expectedUpdatedAt,
-		actor: input.actor,
-		detail: { detectedBy: "local_merge", mergeCommit: input.mergeCommit, ...(input.detail ?? {}) },
-	});
-}
-
-/**
- * G: the item's pull request was merged on GitHub (by a member's 「合并 PR」, or by hand there,
- * found by the poller): recorded as `work.merged` with `detectedBy: "pull_request"`, the pull
- * request, its URL, GitHub's merge commit and method (any method: squash and rebase too, which
- * ancestry never sees) and whether GitHub merged exactly the ready head. The same in-transaction
- * check as every other merge (ready, same head, same `updated_at`); false when the item changed.
- */
-export function markMergedByPullRequest(input: {
-	itemId: string;
-	head: string;
-	expectedUpdatedAt: string;
-	actor: WorkActor;
-	pr: number;
-	url: string;
-	mergeCommit: string | null;
-	method: string | null;
-	headMatches: boolean;
-	baseBranch: string;
-}): boolean {
-	return markMerged({
-		itemId: input.itemId,
-		head: input.head,
-		base: input.mergeCommit ?? `origin/${input.baseBranch}`,
-		expectedHeadSha: input.head,
-		expectedUpdatedAt: input.expectedUpdatedAt,
-		actor: input.actor,
-		detail: {
-			detectedBy: "pull_request",
-			pr: input.pr,
-			url: input.url,
-			mergeCommit: input.mergeCommit,
-			method: input.method,
-			headMatches: input.headMatches,
-			baseBranch: input.baseBranch,
-		},
 	});
 }
 
@@ -1801,7 +1719,6 @@ export async function reportMerged(input: {
 	const team = requireActiveTeam(input.coordinatorId);
 	const item = requireWorkItem(team.teamId, input.itemId);
 	requireLive(item);
-	assertNotMerging(item.id);
 	const pullRequest = pullRequestReference(input.pr);
 	const given = input.commit?.trim();
 	if (given !== undefined && !COMMIT_ID.test(given))
@@ -1854,8 +1771,6 @@ export async function reportMerged(input: {
 	// the base, which is no longer a compare point). Best effort, read before the write; none, and
 	// the drawer falls back to the ready snapshot.
 	const mergeBase = tip ? await landedMergeBase(git, item.id, tip, commit, found.sha, start) : null;
-	// A merge may have taken the item during the reads above.
-	assertNotMerging(item.id);
 	const merged = markMerged({
 		itemId: item.id,
 		head: tip ?? item.headSha ?? commit,
@@ -1888,74 +1803,105 @@ export async function reportMerged(input: {
 
 // ── Pull requests opened by the server before P1a ───────────────────────────
 
+/** An event detail's string field, or null. */
+const detailText = (value: unknown): string | null => (typeof value === "string" ? value : null);
+
+/** Events of the opened/closed pair one lookup reads, newest first. */
+const PULL_REQUEST_EVENTS_SCANNED = 20;
+
+/** A pull request an old `work.pr_opened` / `work.pr_closed` names: its repository and number. */
+interface OldPullRequest {
+	pr: number;
+	url: string;
+	/** `host/owner/repo`, lowercased (GitHub names are case-insensitive). */
+	repository: string;
+}
+
+/** The pull request of an old `work.pr_opened` detail, or null. */
+function oldPullRequestOf(detail: Record<string, unknown>): OldPullRequest | null {
+	const pr = detail.pr;
+	const url = detailText(detail.url);
+	const repository = detailText(detail.repository);
+	if (typeof pr !== "number" || !Number.isSafeInteger(pr) || !url || !repository) return null;
+	const [host, owner, repo] = repository.split("/");
+	if (!host || !owner || !repo) return null;
+	return { pr, url, repository: `${host}/${owner}/${repo}`.toLowerCase() };
+}
+
+/**
+ * The repository an old event's detail is about: its `repository`, else (events recorded before
+ * they carried one) the `host/owner/repo` of its pull request URL.
+ */
+function oldEventRepository(detail: Record<string, unknown>): string | null {
+	const repository = detailText(detail.repository);
+	if (repository) return repository.toLowerCase();
+	const url = detailText(detail.url);
+	if (!url) return null;
+	try {
+		const parsed = new URL(url);
+		const [owner, repo] = parsed.pathname.split("/").filter(Boolean);
+		return owner && repo ? `${parsed.host}/${owner}/${repo}`.toLowerCase() : null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * The newest pull request the server opened for an item (`work.pr_opened`), unless a newer
+ * `work.pr_closed` about the same repository and number closed it (a reopening recorded since
+ * counts again). One bounded indexed read, newest first.
+ */
+function openOldPullRequest(itemId: string): OldPullRequest | null {
+	const rows = db
+		.select({ kind: teamWorkEvents.kind, detail: teamWorkEvents.detailJson })
+		.from(teamWorkEvents)
+		.where(
+			and(
+				eq(teamWorkEvents.workItemId, itemId),
+				inArray(teamWorkEvents.kind, ["work.pr_opened", "work.pr_closed"]),
+			),
+		)
+		.orderBy(desc(teamWorkEvents.createdAt), desc(teamWorkEvents.id))
+		.limit(PULL_REQUEST_EVENTS_SCANNED)
+		.all();
+	let record: OldPullRequest | null = null;
+	for (const row of rows) {
+		record = row.kind === "work.pr_opened" && row.detail ? oldPullRequestOf(row.detail) : null;
+		if (record) break;
+	}
+	if (!record) return null;
+	for (const row of rows) {
+		if (
+			!row.detail ||
+			row.detail.pr !== record.pr ||
+			oldEventRepository(row.detail) !== record.repository
+		)
+			continue;
+		return row.kind === "work.pr_closed" ? null : record;
+	}
+	return record;
+}
+
 /**
  * The newest pull request the server opened for each of these items (`work.pr_opened`, written
  * before merging moved to the agents), so the coordinator can finish it with gh; none when that
  * pull request was closed or retargeted since (`work.pr_closed` newer than its opening, matched on
- * repository and number by `prClosedForItem`; a reopening recorded since counts again). Two
- * bounded indexed reads per item (`(work_item_id, created_at)`), at most
- * {@link TEAM_WORK_LIST_LIMIT} items; only http(s) URLs.
+ * repository and number; a reopening recorded since counts again). One bounded indexed read per
+ * item (`(work_item_id, created_at)`), at most {@link TEAM_WORK_LIST_LIMIT} items; only http(s)
+ * URLs.
  */
 export function latestPullRequestLinks(
 	itemIds: readonly string[],
 ): Map<string, { pr: number | null; url: string }> {
 	const links = new Map<string, { pr: number | null; url: string }>();
 	for (const itemId of itemIds.slice(0, TEAM_WORK_LIST_LIMIT)) {
-		const record = latestPullRequest(itemId);
-		if (!record || prClosedForItem(itemId, record)) continue;
+		const record = openOldPullRequest(itemId);
+		if (!record) continue;
 		const url = record.url;
 		if (url.length > PULL_REQUEST_URL_MAX || !/^https?:\/\/[^\s]+$/.test(url)) continue;
-		links.set(itemId, { pr: record.number, url });
+		links.set(itemId, { pr: record.pr, url });
 	}
 	return links;
-}
-
-/** How the coordinator hears that a merge landed or needs its worker (one `sys` row). */
-export type MergeNoteDelivery = (input: {
-	teamId: string;
-	text: string;
-	userId: string | null;
-}) => Promise<boolean>;
-
-let mergeDeliveryOverride: MergeNoteDelivery | null = null;
-
-/** Replace the merge note's delivery (tests). Null restores production. */
-export function setMergeNoteDeliveryForTests(next: MergeNoteDelivery | null): void {
-	mergeDeliveryOverride = next;
-}
-
-/**
- * Tell the coordinator about a merge outcome (merged, or a blocker its worker must fix), woken
- * when idle like a return note. Best effort: a failed delivery is logged, the outcome stands.
- */
-export async function deliverMergeNote(input: {
-	teamId: string;
-	text: string;
-	userId: string | null;
-}): Promise<boolean> {
-	const deliver: MergeNoteDelivery =
-		mergeDeliveryOverride ??
-		(async ({ teamId, text, userId }) => {
-			const { deliverInjection } = await import("../narrator-injection");
-			const written = await deliverInjection(teamId, {
-				content: text,
-				source: TEAM_MERGE_NOTE_SOURCE,
-				body: { kind: "prose", text },
-				schedule: "wakeIfIdle",
-				createdBy: userId,
-				executionPrincipal: { version: 1, userId },
-			});
-			return written.messageId !== null;
-		});
-	return trackTeamLifecycleWork(
-		deliver(input).catch((error) => {
-			logger.warn("Team merge note was not delivered", {
-				teamId: input.teamId,
-				error: error instanceof Error ? error.message : String(error),
-			});
-			return false;
-		}),
-	);
 }
 
 // ── Base sync ───────────────────────────────────────────────────────────────
@@ -2046,7 +1992,6 @@ export async function syncWorkItem(input: {
 	const team = requireActiveTeam(input.coordinatorId);
 	const item = requireWorkItem(team.teamId, input.itemId);
 	requireLive(item);
-	assertNotMerging(item.id);
 	const git = teamGit(requireWorktree(item));
 	// W: the team's work start decides what a sync brings in: origin/<base> (fetched into the
 	// remote-tracking ref first) or the local base. P3a: an item's own base exactly as it is now
@@ -2068,8 +2013,6 @@ export async function syncWorkItem(input: {
 		throw new AppError("The work item's branch has no commit", 409, "TEAM_HEAD_UNRESOLVED");
 	let result: SyncOutcome;
 	const upToDate = await git.isAncestor(baseSha, head);
-	// A merge may have taken the item during the reads above: nothing is handed to the worker.
-	assertNotMerging(item.id);
 	if (upToDate) result = { outcome: "up_to_date", baseSha, head };
 	else {
 		const instruction = syncInstruction({

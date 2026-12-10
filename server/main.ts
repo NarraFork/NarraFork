@@ -1634,16 +1634,6 @@ async function initializeDatabaseStartup(): Promise<void> {
 				({ startTeamOverlapJob }) => startTeamOverlapJob,
 			),
 		);
-		// Prune private merge refs of work items no longer ready (a crash mid-merge leaves them).
-		startTeamDatabaseMaintenance("merge", () =>
-			import("./services/teams/team-merge").then(
-				({ startTeamMergeMaintenance }) => startTeamMergeMaintenance,
-			),
-		);
-		// Read ready items' pull requests on GitHub: merged by hand, closed, checks and review.
-		startTeamDatabaseMaintenance("pull-requests", () =>
-			import("./services/teams/team-merge-pr").then(({ startTeamPrPoller }) => startTeamPrPoller),
-		);
 		// Stop containers and release ports that removed chapters left behind.
 		retireLegacyChapterResources().catch((err) => {
 			logger.warn("Legacy chapter resource cleanup failed", { error: String(err) });

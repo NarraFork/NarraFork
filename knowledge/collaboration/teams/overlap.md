@@ -42,7 +42,6 @@ verified_at: db39c51fd4170e3d89f6115c36ec0ef6d6f45b49
 - 后台每两分钟分批（每批 50 项）刷新活动工作项相对基线的改动路径，按项目比较重叠；卡住的项会被跳过若干轮。
 - 每项上限 2000 条或 128KiB，超出退化为顶层目录（目录以 `/` 结尾）。
 - 后台刷新按项的比较基线读改动路径（起点为 `origin/<基线>` 的项用 `refs/remotes/origin/<基线>`，`compareRefFor`）；合并判定看本地基线与 `refs/remotes/origin/<基线>`，head 在任一个里就算落地。P3a：项的基线可被 `work.update` 改，改时清掉存的路径；后台存路径以列出时的 `base_ref` 为条件（`storeChangedPaths` 的 `expectedBaseRef`），合并判定把 `base_ref` 与状态、head、`updated_at` 一起读成快照，与列出时不同就本轮跳过，`markMerged` 事务里再核对（见[工作项](work-items.md)）。
-- 合并判定（`mergeIfLanded`）跳过合并任务正持有的项（`team-merge-guard.ts:isMerging`）。
 - 读路径只经 `team-git.ts` 的两提交比较，不读工作区。`work.ready` 只尽力读一次改动路径，不再拿锁也不因读不出而拒绝。
 - 重叠查询走 `GET /api/projects/:projectId/team-overlaps`；团队状态里的重叠段只列重叠与被回退的项。
 

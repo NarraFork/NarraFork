@@ -84,8 +84,8 @@ export const teamProjectSettingsSchema = z
 		/** The default work start of the project's teams (`TeamProjectSettings.workStart`). */
 		workStart: z.enum(TEAM_WORK_START_MODES).optional(),
 		/**
-		 * G: accepted (a client sends back the `teams` it read) but never written by this route: the
-		 * confirmed GitHub repository is kept as stored (`team-github-pin.ts`, `PUT …/team-github`).
+		 * The GitHub repository once confirmed for the server's own pull requests (removed). Still
+		 * accepted so an old client that sends back the `teams` it read gets no 400; the route drops it.
 		 */
 		github: z.unknown().optional(),
 	})

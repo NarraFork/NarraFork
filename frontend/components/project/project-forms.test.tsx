@@ -631,7 +631,7 @@ test("team defaults: the base branch saves when left; the work start keeps the o
 		workStart: "remote",
 	});
 	expect(teamsWithWorkStart(project, "auto")).toEqual({ exclusivePaths: ["drizzle/**"] });
-	// G: the confirmed GitHub repository is never sent back (only its own route writes it).
+	// An old confirmed GitHub repository (`teams.github`, no longer used) is never sent back.
 	const pinned = {
 		chapterSettings: {
 			teams: { workStart: "local", github: { host: "github.com", owner: "a", repo: "b" } },
@@ -670,6 +670,6 @@ test("exclusive paths: one per line, at most 10, each once; the other team setti
 		workStart: "local",
 		exclusivePaths: ["src/**"],
 	});
-	// An empty list removes the setting; the confirmed GitHub repository is never sent back.
+	// An empty list removes the setting; an old `teams.github` is never sent back.
 	expect(teamsWithExclusivePaths(project, [])).toEqual({ workStart: "local" });
 });
