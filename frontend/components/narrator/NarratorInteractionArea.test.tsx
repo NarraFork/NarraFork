@@ -89,6 +89,9 @@ mock.module("./interaction/PendingAgentMessagesPanel", () => ({
 mock.module("./interaction/UploadProgressBar", () => ({
 	UploadProgressBar: () => <div data-region="upload" />,
 }));
+// The stop button the read-only coordinator notice reuses: rendered with the gesture handlers it
+// received, so the test can see they are the composer row's own.
+const interruptButtonProps: Record<string, unknown>[] = [];
 mock.module("./composer/NarratorComposerRow", () => ({
 	NarratorComposerRow: (props: { attachedImages: File[]; attachedTextFiles: File[] }) => (
 		<div
@@ -97,6 +100,14 @@ mock.module("./composer/NarratorComposerRow", () => ({
 			data-files={props.attachedTextFiles.length}
 		/>
 	),
+	ComposerInterruptButton: (props: Record<string, unknown> & { label: string }) => {
+		interruptButtonProps.push(props);
+		return (
+			<button type="button" data-action="interrupt">
+				{props.label}
+			</button>
+		);
+	},
 }));
 mock.module("./permission/PermissionRuleResultNotice", () => ({
 	PermissionRulePolicySync: () => null,
@@ -222,6 +233,58 @@ test("a viewer without write access gets a read-only notice instead of the compo
 		expect(html).toContain('data-region="composer"');
 		expect(html).not.toContain("composer-read-only");
 	}
+});
+
+test("a coordinator's read-only notice shows the composer's stop button only while it runs", () => {
+	const gesture = {
+		interruptBtnRef: () => {},
+		interruptMutationPending: false,
+		interruptProgress: 0,
+		startInterruptPress: () => {},
+		handleInterruptMouseUp: () => {},
+		clearInterruptTimer: () => {},
+	};
+	const props = (isActive: boolean, retryRecoveryAllowsInterrupt = true) =>
+		({
+			common: { narratorId: "n", isWorkspacePreview: false },
+			attachedImages: [],
+			attachedTextFiles: [],
+			queueDeps: { queuedMessages: [] },
+			statusBarInputs: {},
+			composerRowProps: { ...gesture, isActive, retryRecoveryAllowsInterrupt },
+			sendingState: null,
+		}) as unknown as NarratorInteractionAreaProps;
+	interruptButtonProps.length = 0;
+	const running = renderToStaticMarkup(
+		<NarratorInteractionArea {...props(true)} readOnly readOnlyReason="teamProject" />,
+	);
+	expect(running).toContain('data-region="composer-read-only"');
+	expect(running).toContain("composerReadOnlyTeamProject");
+	expect(running).toContain('data-action="interrupt"');
+	expect(running).not.toContain('data-region="composer"');
+	// The same hold-to-stop gesture as the composer row, not a second implementation.
+	expect(interruptButtonProps).toHaveLength(1);
+	expect(interruptButtonProps[0]).toMatchObject({ ...gesture, label: "interrupt" });
+	// Idle, or a runtime that cannot interrupt: nothing to stop, no button.
+	for (const [isActive, allows] of [
+		[false, true],
+		[true, false],
+	] as const) {
+		const html = renderToStaticMarkup(
+			<NarratorInteractionArea
+				{...props(isActive, allows)}
+				readOnly
+				readOnlyReason="teamProject"
+			/>,
+		);
+		expect(html).toContain("composerReadOnlyTeamProject");
+		expect(html).not.toContain('data-action="interrupt"');
+	}
+	// A plain reader may not interrupt (the server needs write on the session): no button.
+	const reader = renderToStaticMarkup(<NarratorInteractionArea {...props(true)} readOnly />);
+	expect(reader).toContain("composerReadOnly");
+	expect(reader).not.toContain('data-action="interrupt"');
+	expect(interruptButtonProps).toHaveLength(1);
 });
 
 test("the panel turns the composer read-only exactly when write access is refused", async () => {
