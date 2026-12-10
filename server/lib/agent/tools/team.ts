@@ -498,8 +498,8 @@ async function run(input: TeamInput, ctx: ToolContext): Promise<ToolResult> {
 				changed: change.changed,
 				nextAction:
 					holderId === coordinatorId
-						? "You hold it now: only your own file writes (and those of subagents you start) may change paths under it."
-						: `${label} holds it now: only its file writes (and those of subagents it starts) may change paths under it. Tell it (Send) that it holds the lock, and tell other agents that need a change there to Send it to ${label}.`,
+						? "You hold it now: only your own file writes (and those of helper subagents you start that work on no item) may change paths under it; your workers may not: assign it to the one making the change."
+						: `${label} holds it now: only its file writes (and those of helper subagents it starts) may change paths under it. Tell it (Send) that it holds the lock, and tell other agents that need a change there to Send it to ${label}.`,
 			});
 		}
 		case "lock.release": {
@@ -555,7 +555,7 @@ export const teamTool: ToolDefinition = {
 		"work.cancel stops tracking an item; cleanup removes a cancelled or merged item's worktree (never its branch) and always asks a person; " +
 		"brief reads or replaces the team brief every subagent follows; decision records a decision taken on people's behalf; " +
 		"checkin schedules one wake-up of this session after N minutes; " +
-		"lock.status lists the project's exclusive paths (a person sets them in the project settings; agents never add one) with each one's holder; lock.assign gives one exclusive path (path) to a running member of your team (holder: a subagent's id or alias, or \"self\"), or moves it to another member, and is refused (TEAM_PATH_LOCK_HELD) while another team holds it; lock.release frees one your team holds. Only the file writes of the holder and of the subagents it starts may change paths under an exclusive path; with no holder every agent write there is refused.",
+		"lock.status lists the project's exclusive paths (a person sets them in the project settings; agents never add one) with each one's holder; lock.assign gives one exclusive path (path) to a running member of your team (holder: a subagent's id or alias, or \"self\"), or moves it to another member, and is refused (TEAM_PATH_LOCK_HELD) while another team holds it; lock.release frees one your team holds. Only the file writes of the holder and of the helper subagents it starts (not a work item's worker: a lock you hold does not let your workers write) may change paths under an exclusive path; with no holder every agent write there is refused.",
 	parameters: teamToolParameters,
 	async execute(args, ctx): Promise<ToolResult> {
 		const parsed = teamToolParameters.safeParse(args);

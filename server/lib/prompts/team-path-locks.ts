@@ -69,7 +69,7 @@ export interface TeamPathLockStatusLabels {
 const statusLabels: LocalizedValue<TeamPathLockStatusLabels> = {
 	en: {
 		heading:
-			"Exclusive paths (only the holder's file writes, and those of subagents it starts, may change them; assign holders with Team lock.assign):",
+			"Exclusive paths (only the holder's file writes, and those of helper subagents it starts that are no work item's worker, may change them; a lock you hold does not let your workers write; assign holders with Team lock.assign):",
 		self: (glob) => `- ${glob}: held by you`,
 		member: (glob, label, id) => `- ${glob}: held by ${label} (${id})`,
 		other: (glob, team) =>
@@ -78,7 +78,7 @@ const statusLabels: LocalizedValue<TeamPathLockStatusLabels> = {
 	},
 	"zh-CN": {
 		heading:
-			"独占路径（只有持有者和它派出的子代理能用文件工具改它们；用 Team lock.assign 指定持有者）：",
+			"独占路径（只有持有者和它派出的、不是工作项 worker 的辅助子代理能用文件工具改它们；你持有的锁不会让你的 worker 能写；用 Team lock.assign 指定持有者）：",
 		self: (glob) => `- ${glob}：由你持有`,
 		member: (glob, label, id) => `- ${glob}：由 ${label}（${id}）持有`,
 		other: (glob, team) =>

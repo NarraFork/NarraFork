@@ -892,7 +892,7 @@
 		},
 		"exclusivePaths": {
 			"title": "Exclusive paths",
-			"hint": "One path glob per line, relative to the repository root, at most {{max}}: drizzle/** (or drizzle/) is everything under drizzle, a name without wildcards (drizzle, server/db/schema.ts) is that file or directory and everything under it. Each is one lock: only the agent holding it, and subagents it starts, may change files under it, and with no holder no agent may. A team coordinator assigns holders; people's own edits are never blocked.",
+			"hint": "One path glob per line, relative to the repository root, at most {{max}}: drizzle/** (or drizzle/) is everything under drizzle, a name without wildcards (drizzle, server/db/schema.ts) is that file or directory and everything under it. Each is one lock: only the agent holding it, and helper subagents it starts (not other team workers), may change files under it, and with no holder no agent may. A coordinator holding one does not let its workers write. A team coordinator assigns holders; people's own edits are never blocked.",
 			"tooMany": "At most {{max}} exclusive paths ({{listed}} listed): each is one lock with its own holder, so keep only the few places that need one.",
 			"duplicate": "Each exclusive path can be listed only once.",
 			"unassigned": "No holder: every agent write is refused",

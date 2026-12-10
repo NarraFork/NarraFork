@@ -436,27 +436,33 @@ describe("after the fact: a branch changed a locked path", () => {
 		expect(await locks.checkPathLockViolations(own)).toBe(0);
 	});
 
-	test("a subagent of the holder is no violator; only paths new since the last set count", async () => {
+	test("a worker is judged as itself; only paths new since the last set count", async () => {
+		// The coordinator holds it: its worker's branch is still a violation (told to both).
 		await assign(LEAD_A, "drizzle/**", LEAD_A);
-		// W1 descends from the holder (the coordinator): its branch writes as the holder.
 		const mine = item(LEAD_A, W1, { changedPathsJson: ["drizzle/1.sql"] });
-		expect(await locks.checkPathLockViolations(mine)).toBe(0);
-		// The lock moves to W2: W1's change made while it wrote as the holder is not new.
+		expect(await locks.checkPathLockViolations(mine)).toBe(1);
+		expect(notices.map((notice) => notice.narratorId).sort()).toEqual([LEAD_A, W1].sort());
+		// The worker holds it: its own branch is none.
+		notices.length = 0;
+		await assign(LEAD_A, "drizzle/**", W1);
+		const own = item(LEAD_A, W1, { changedPathsJson: ["drizzle/2.sql"] });
+		expect(await locks.checkPathLockViolations(own)).toBe(0);
+		// The lock moves to W2: W1's change made while it held the lock is not new.
 		await assign(LEAD_A, "drizzle/**", W2);
 		db.update(teamWorkItems)
-			.set({ changedPathsJson: ["drizzle/1.sql", "README.md"] })
-			.where(eq(teamWorkItems.id, mine))
+			.set({ changedPathsJson: ["drizzle/2.sql", "README.md"] })
+			.where(eq(teamWorkItems.id, own))
 			.run();
-		expect(await locks.checkPathLockViolations(mine, ["drizzle/1.sql"])).toBe(0);
+		expect(await locks.checkPathLockViolations(own, ["drizzle/2.sql"])).toBe(0);
 		expect(notices).toEqual([]);
 		// A path new in this set is.
 		db.update(teamWorkItems)
-			.set({ changedPathsJson: ["drizzle/1.sql", "drizzle/2.sql", "README.md"] })
-			.where(eq(teamWorkItems.id, mine))
+			.set({ changedPathsJson: ["drizzle/2.sql", "drizzle/3.sql", "README.md"] })
+			.where(eq(teamWorkItems.id, own))
 			.run();
-		expect(await locks.checkPathLockViolations(mine, ["drizzle/1.sql", "README.md"])).toBe(1);
+		expect(await locks.checkPathLockViolations(own, ["drizzle/2.sql", "README.md"])).toBe(1);
 		expect(notices.map((notice) => notice.narratorId).sort()).toEqual([W1, W2].sort());
-		expect(notices.every((notice) => !notice.text.includes("drizzle/1.sql"))).toBe(true);
+		expect(notices.every((notice) => !notice.text.includes("drizzle/2.sql"))).toBe(true);
 	});
 
 	test("a holder of another team is told without the item's title", async () => {

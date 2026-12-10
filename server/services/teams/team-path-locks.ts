@@ -129,9 +129,31 @@ export function pathLockRowsOf(
 export const HOLDER_CHAIN_DEPTH = 8;
 
 /**
- * The narrators a narrator writes as: itself, then — while it is a subagent — the narrator that
- * started it, up the `parent` chain (a holder's subagents write as the holder). At most
- * {@link HOLDER_CHAIN_DEPTH} primary-key reads; stops at the first of `stopAt` met.
+ * Whether a narrator is a member of a team in the lock's sense: the worker of one of its work
+ * items (one indexed read). The coordinator itself is none; neither is a helper subagent (an
+ * explore or general delegate) that works on no item.
+ */
+export function isTeamWorker(
+	narratorId: string,
+	executor: Pick<typeof db, "select"> = db,
+): boolean {
+	return (
+		executor
+			.select({ id: teamWorkItems.id })
+			.from(teamWorkItems)
+			.where(eq(teamWorkItems.workerNarratorId, narratorId))
+			.limit(1)
+			.get() !== undefined
+	);
+}
+
+/**
+ * The narrators a narrator writes as: itself, then — while it is a helper subagent — the
+ * narrator that started it, up the `parent` chain (a holder's helpers write as the holder). A
+ * team member ({@link isTeamWorker}) ends the chain: a worker is judged as itself only, so a
+ * coordinator holding a lock never lets its workers write, while a worker holding one lets its
+ * own helpers. At most {@link HOLDER_CHAIN_DEPTH} levels (two indexed reads each); stops at the
+ * first of `stopAt` met.
  */
 export function narratorsWritingAs(
 	narratorId: string,
@@ -149,6 +171,7 @@ export function narratorsWritingAs(
 			.limit(1)
 			.get();
 		if (!row || row.type !== "subagent" || !row.parent || chain.includes(row.parent)) break;
+		if (isTeamWorker(current, executor)) break;
 		chain.push(row.parent);
 		current = row.parent;
 	}
@@ -782,9 +805,10 @@ const VIOLATION_PATHS = 5;
 
 /**
  * The worker of a work item changed (its stored changed paths) paths under an exclusive path it
- * does not hold (neither it nor a narrator up its subagent chain): recorded once per (path,
- * holder, paths) on the item (`lock.violation`) and told to the worker and to the holder (rows
- * without a wake; the coordinator is not told, and nothing is refused: the merge decides).
+ * does not hold itself (a worker is a team member: it never writes as the narrator that started
+ * it, see {@link narratorsWritingAs}): recorded once per (path, holder, paths) on the item
+ * (`lock.violation`) and told to the worker and to the holder (rows without a wake; the
+ * coordinator is not told, and nothing is refused: the merge decides).
  * Called after the background pass stored new changed paths, with the set stored before
  * (`previousPaths`): only paths not in it count. Returns how many violations were new.
  */
@@ -815,14 +839,10 @@ export async function checkPathLockViolations(
 	const before = previousPaths ? new Set(previousPaths) : null;
 	const paths = before ? item.paths.filter((path) => !before.has(path)) : item.paths;
 	if (paths.length === 0) return 0;
-	const locked = projectPathLocks(item.projectId);
-	const holders = new Set(locked.flatMap(({ lock }) => (lock ? [lock.holderNarratorId] : [])));
-	// A holder's subagents write as the holder.
-	const writesAs = holders.size > 0 ? narratorsWritingAs(worker, holders) : [worker];
 	const found: Array<{ pattern: string; lock: PathLockRow | null; hits: string[]; key: string }> =
 		[];
-	for (const { pattern, lock } of locked) {
-		if (lock && writesAs.includes(lock.holderNarratorId)) continue;
+	for (const { pattern, lock } of projectPathLocks(item.projectId)) {
+		if (lock?.holderNarratorId === worker) continue;
 		const hits = exclusiveHits(paths, [pattern], VIOLATION_PATHS);
 		if (hits.length === 0) continue;
 		const key = Bun.hash([pattern, lock?.holderNarratorId ?? "", ...hits].join("\u0000")).toString(

@@ -10,7 +10,8 @@
  *  - paths outside the exclusive paths, remote devices and people's own file operations are not
  *    affected; worktree paths are matched relative to the worktree (the longest root);
  *  - shell commands: the obvious write targets are refused the same way (best-effort);
- *  - a subagent the holder started (up its `parent` chain) writes as the holder;
+ *  - a helper subagent the holder started (up its `parent` chain) writes as the holder; a work
+ *    item's worker is judged as itself only (a coordinator's lock never lets its workers write);
  *  - when the lock state cannot be read, a write that may touch an exclusive path is refused
  *    (try again), one that cannot is let through; a write no exclusive path can touch reads
  *    neither worktrees nor locks;
@@ -61,7 +62,10 @@ const NOW = "2026-12-01T00:00:00.000Z";
 let repo: string;
 let outside: string;
 
-/** Team `lead` (workers w1, w2), team `lead2` (worker x1), and `solo` in no team. */
+/**
+ * Team `lead` (workers w1, w2, each on a work item), team `lead2` (worker x1), and `solo` in no
+ * team.
+ */
 function seed() {
 	sqlite.run(
 		`INSERT INTO projects (id, name, git_path, chapter_settings, created_at, updated_at)
@@ -96,6 +100,16 @@ function seed() {
 			`INSERT INTO narrators (id, type, title, cwd, permission_mode, parent_narrator_id, acl_root_narrator_id, created_at, updated_at)
 			VALUES (?, 'subagent', ?, ?, 'bypassPermissions', ?, ?, ?, ?)`,
 			[id, `worker ${id}`, repo, lead, lead, NOW, NOW],
+		);
+	for (const [worker, lead] of [
+		["w1", "lead"],
+		["w2", "lead"],
+		["x1", "lead2"],
+	])
+		sqlite.run(
+			`INSERT INTO team_work_items (id, team_id, project_id, title, state, worker_narrator_id, created_at, updated_at)
+			VALUES (?, ?, 'p', ?, 'in_progress', ?, ?, ?)`,
+			[`item-${worker}`, lead, `Item of ${worker}`, worker, NOW, NOW],
 		);
 	sqlite.run(
 		`INSERT INTO narrators (id, type, title, cwd, permission_mode, created_at, updated_at)
@@ -315,8 +329,8 @@ describe("file tools", () => {
 	});
 });
 
-describe("a holder's subagents write as the holder", () => {
-	/** `sub` started by `parent` (a subagent of the team unless `type` says otherwise). */
+describe("a holder's helper subagents write as the holder; a worker only as itself", () => {
+	/** `id` started by `parent` (a subagent of the team unless `type` says otherwise). */
 	function child(id: string, parent: string, type = "subagent") {
 		sqlite.run(
 			`INSERT INTO narrators (id, type, title, cwd, permission_mode, parent_narrator_id, acl_root_narrator_id, created_at, updated_at)
@@ -324,28 +338,51 @@ describe("a holder's subagents write as the holder", () => {
 			[id, type, id, repo, parent, NOW, NOW],
 		);
 	}
+	let write: { file_path: string; content: string };
+	beforeEach(() => {
+		write = { file_path: join(repo, "drizzle/0001.sql"), content: "--" };
+	});
 
-	test("a subagent of the holder, and its own subagents, write; a sibling's do not", async () => {
+	test("a worker holds: its helpers, and theirs, write; another worker's helper does not", async () => {
 		await assign("lead", "drizzle/**", "w1");
 		child("w1-explore", "w1");
 		child("w1-deep", "w1-explore");
 		child("w2-sub", "w2");
-		const write = { file_path: join(repo, "drizzle/0001.sql"), content: "--" };
 		expect(await refusal("w1-explore", "Write", write)).toBeNull();
 		expect(await refusal("w1-deep", "Bash", { command: "echo x > drizzle/1.sql" })).toBeNull();
 		expect(await refusal("w2-sub", "Write", write)).toContain('Send({ id: "w1"');
-		// The coordinator holds it: every subagent it started writes (they all descend from it).
-		await assign("lead", "drizzle/**", "lead");
-		expect(await refusal("w1", "Write", write)).toBeNull();
-		expect(await refusal("w1-deep", "Write", write)).toBeNull();
-		// Its holder's parent is no holder: the chain only goes up from the writer.
+		// A holder's parent is no holder: the chain only goes up from the writer.
 		await assign("lead", "drizzle/**", "w1-explore");
 		expect(await refusal("w1", "Write", write)).toContain('Send({ id: "w1-explore"');
 	});
 
+	test("the coordinator holds: its workers are refused with a Send line, its helpers write", async () => {
+		await assign("lead", "drizzle/**", "lead");
+		child("lead-explore", "lead");
+		child("lead-explore-deep", "lead-explore");
+		child("w1-explore", "w1");
+		for (const worker of ["w1", "w2"]) {
+			const text = await refusal(worker, "Write", write);
+			expect(text).toContain("(lead)");
+			expect(text).toContain('Send({ id: "lead", message: "<the change to drizzle/0001.sql');
+		}
+		// A worker's helper stops at the worker: the coordinator's lock is not its either.
+		expect(await refusal("w1-explore", "Write", write)).toContain('Send({ id: "lead"');
+		// The coordinator's own helpers (no work item's worker) write as it.
+		expect(await refusal("lead-explore", "Write", write)).toBeNull();
+		expect(await refusal("lead-explore-deep", "Write", write)).toBeNull();
+		expect(locks.narratorsWritingAs("w1-explore")).toEqual(["w1-explore", "w1"]);
+		// Once it works on an item, the helper is a worker and is judged as itself.
+		sqlite.run(
+			`INSERT INTO team_work_items (id, team_id, project_id, title, state, worker_narrator_id, created_at, updated_at)
+			VALUES ('item-late', 'lead', 'p', 'Late', 'in_progress', 'lead-explore', ?, ?)`,
+			[NOW, NOW],
+		);
+		expect(await refusal("lead-explore", "Write", write)).toContain('Send({ id: "lead"');
+	});
+
 	test("only subagent links count, and the chain is bounded", async () => {
 		await assign("lead", "drizzle/**", "w1");
-		const write = { file_path: join(repo, "drizzle/0001.sql"), content: "--" };
 		// A primary session that names w1 as its parent (a fork) is not w1's subagent.
 		child("fork", "w1", "primary");
 		expect(await refusal("fork", "Write", write)).not.toBeNull();

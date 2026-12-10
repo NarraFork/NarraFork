@@ -35,7 +35,7 @@ verified_at: a601fa5b937f05aec4bf35b07cad15a0be5f3b22
 ---
 # 重叠与独占路径（写时锁）
 
-同一项目里多个团队、多个工作项可能改同一批文件。这一块算出每个活动工作项相对基线的改动路径并比较重叠；另外项目可以列出少数「独占路径」，每条是一把写时锁：只有持有它的叙述者（以及它沿 `parent` 链派出的 subagent 后代）能用文件工具改它下面的路径。
+同一项目里多个团队、多个工作项可能改同一批文件。这一块算出每个活动工作项相对基线的改动路径并比较重叠；另外项目可以列出少数「独占路径」，每条是一把写时锁：只有持有它的叙述者（以及它派出的辅助子代理，不含工作项的 worker）能用文件工具改它下面的路径。
 
 ## 关键规则
 改动路径与重叠（`teams/team-overlap.ts`）：
@@ -73,12 +73,12 @@ verified_at: a601fa5b937f05aec4bf35b07cad15a0be5f3b22
 - 锁状态异步预取（`loadTeamPathLockGuard`），判定本身同步、在内存里按独占路径数遍历；预取分段，早停：
   1. 有独占路径的项目清单与仓库根（缓存 10 s，项目设置保存时失效；刷新失败时用上一次读到的清单）。没有任何项目有独占路径时连写目标都不解析（`exclusivePathsMayApply`）。
   2. 纯内存：写目标的各级尾段（它相对任一根的路径必是其尾段）能否碰到某项目的 glob。碰不到就返回，不读 worktree 列表也不读锁。
-  3. 只对可能碰到的项目读 worktree 根（realpath 缓存）、取最长根、读被碰到的 glob 的锁行；有别人持有时再沿写入者 `parent` 链向上读（`narratorsWritingAs`，subagent 才继续，最多 `HOLDER_CHAIN_DEPTH`=8 次主键读，遇到持有者即停）。
-- 持有者派出的子代理视同持有者：写入者或其 subagent 祖先持有即放行；事后违规检查同样处理。
+  3. 只对可能碰到的项目读 worktree 根（realpath 缓存）、取最长根、读被碰到的 glob 的锁行；有别人持有时再沿写入者 `parent` 链向上读（`narratorsWritingAs`：subagent 才继续，遇到团队成员——挂在工作项上的 worker，`isTeamWorker`，按 worker 索引读——就停，最多 `HOLDER_CHAIN_DEPTH`=8 层、每层两次索引读，遇到持有者即停）。
+- 持有者派出的辅助子代理（explore/general 等，不是工作项 worker）视同持有者；worker 永远只按自己的身份判断：协调者持锁时 worker 被拒（带 Send 提示），worker 持锁时它自己的辅助子代理可写。事后违规检查只看工人本身是否持有。
 - 目标（`pathLockWriteTargets`）：Write、Edit、NotebookEdit、StructSed、Browser 截图的 `file_path`；TransferFile 下载的 `localPath`（递归时整个目录）；Bash 见下。远程设备与规格上下文的路径不算。
 - 路径根是项目仓库加它的 worktree（`narrator_worktree_resources` 的本地项目范围记录与团队未完成项的 worktree），取最长的根，按仓库相对路径（不区分大小写的平台上转小写）用 `pathTouchesGlob` 匹配。
 - 结果按持有者分支：
-  - 写入者自己或其 subagent 祖先持有：放行（继续正常判定）。
+  - 写入者自己，或它链上（到第一个团队成员为止）的祖先持有：放行（继续正常判定）。
   - 同团队成员持有、Send 可达：拒绝，带持有者别名与 id 和一行现成的 `Send({ id, message })`；不通知协调者。
   - 同团队但 Send 不可达：拒绝，改写进汇报。
   - 别的团队持有（或写入者不在团队里）：拒绝，改写进交付说明或汇报。
@@ -89,7 +89,7 @@ verified_at: a601fa5b937f05aec4bf35b07cad15a0be5f3b22
 
 Bash：
 - 尽力拦截明显的写目标（`shellWriteTargets`）：重定向（bash/posix 下按整段脚本的引号规则读，`scriptRedirectTargets`：引号里的 `>`、here-doc 正文、`>&2`、`>(…)` 不算；管道、子 shell、`{ … }` 组的重定向算）、`rm`/`rmdir`/`unlink`、`mv`、`cp`/`install`/`ln` 目的地、`touch`、`mkdir`、`truncate`、`tee`、`chmod`/`chown`/`chgrp`、`dd of=`、`sed -i`/`perl -i`；glob 操作数按其固定目录整体算；含 `$` 或反引号的操作数跳过。
-- 事后：后台刷新到某项的改动路径且结果为 updated 时，`checkPathLockViolations` 找出该项改到了、但其工人（及其 subagent 祖先）不持有的锁路径，只看相对上次存储集合新出现的路径（工人持锁时改的路径在锁转交后不再算违规），记 `lock.violation`（按 glob+持有者+路径去重），以 `schedule:"none"` 注入告诉违规工人与持有者；不通知协调者，不阻止合并。
+- 事后：后台刷新到某项的改动路径且结果为 updated 时，`checkPathLockViolations` 找出该项改到了、但其工人本身不持有的锁路径，只看相对上次存储集合新出现的路径（工人持锁时改的路径在锁转交后不再算违规），记 `lock.violation`（按 glob+持有者+路径去重），以 `schedule:"none"` 注入告诉违规工人与持有者；不通知协调者，不阻止合并。
 
 ## 从哪读起
 - `server/services/teams/team-path-locks.ts`：assign/release/status、自动与强制释放、事后违规提醒。

@@ -5,8 +5,9 @@
  * Every agent file write (Write, Edit, NotebookEdit, StructSed, a Browser screenshot saved to a
  * file, a TransferFile download, and the obvious write targets of a shell command) whose target
  * lies in a project's repository or one of its worktrees, under one of the project's exclusive
- * paths, is refused unless the writing narrator holds that path's lock, or is a subagent the
- * holder started (up its `parent` chain, {@link narratorsWritingAs}):
+ * paths, is refused unless the writing narrator holds that path's lock, or is a helper subagent
+ * the holder started (up its `parent` chain, ending at the first team member — a work item's
+ * worker is judged as itself only; {@link narratorsWritingAs}):
  *  - held by another member of the writer's team: refused, naming the holder and a ready Send
  *    line (or, when Send from the writer cannot reach it, asking for a report instead);
  *  - held by an agent of another team (or the writer is in no team): refused, asking the writer to
@@ -29,7 +30,8 @@
  *  3. only for the projects a target may touch: their worktree roots (indexed, LIMITed, realpath
  *     cached), the longest root of each target, the lock rows of the globs touched, each holder
  *     as the writer sees it, and — when a touched glob is held by another narrator — the
- *     writer's `parent` chain (at most `HOLDER_CHAIN_DEPTH` primary-key reads).
+ *     writer's `parent` chain up to the first team member (at most `HOLDER_CHAIN_DEPTH` levels,
+ *     two indexed reads each).
  * It never runs git. {@link teamPathLockGuardCurrent} re-reads the touched lock rows when the
  * tool body starts (the decision and the body are apart in time).
  */
@@ -91,7 +93,8 @@ export interface TeamPathLockGuard {
 	locale: Locale;
 	/**
 	 * The narrators whose locks are the writer's: itself, then up its `parent` chain while it is
-	 * a subagent (a holder's subagents write as the holder).
+	 * a helper subagent, ending at the first team member (a holder's helpers write as the holder;
+	 * a worker never writes as its coordinator).
 	 */
 	writesAs: string[];
 	hits: GuardHit[];
@@ -373,8 +376,8 @@ export async function loadTeamPathLockGuard(input: {
 		}
 		if (touched.size === 0) return null;
 		const rows = touchedLockRows(touched);
-		// A holder's subagents write as the holder: the writer's chain, only when another
-		// narrator holds a touched glob (and only up to the first holder met).
+		// A holder's helper subagents write as the holder: the writer's chain (ending at the first
+		// team member), only when another narrator holds a touched glob, up to the first holder met.
 		const others = new Set(
 			rows.map((row) => row.holderNarratorId).filter((id) => id !== input.narratorId),
 		);
@@ -490,7 +493,7 @@ function hitTouchesGlob(hit: GuardHit, glob: string, folded: boolean): boolean {
 /**
  * The refusal of a write under an exclusive path its writer does not hold, or null. Synchronous
  * and in memory: the first target (in call order) under a glob not held by the writer (or a
- * narrator up its subagent chain) decides.
+ * narrator up its helper chain) decides.
  */
 export function resolveTeamPathLockDeny(
 	guard: TeamPathLockGuard | null | undefined,
