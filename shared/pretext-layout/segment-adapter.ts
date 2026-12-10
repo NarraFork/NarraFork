@@ -2727,7 +2727,7 @@ const SYSTEM_LABEL_FALLBACKS: Record<string, string> = {
 	sidecarSourceTeamUpgrade: "Became a team coordinator",
 	sidecarSourceTeamDisband: "Team disbanded",
 	sidecarSourceTeamReturn: "Work item returned",
-	sidecarSourceTeamUnblocked: "Work item can start",
+	sidecarSourceTeamUnblocked: "Dependencies merged",
 	sidecarSourceTeamMerge: "Work item merge",
 	// An update of an outline session's views (`context_update` row of `outline.*` parts).
 	contextViewsUpdated: "Context updated: {parts}",

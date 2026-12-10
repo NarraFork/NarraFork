@@ -842,7 +842,7 @@ describe("dependencies (D)", () => {
 			lng,
 		);
 
-	test("a blocked queued row names what it waits for, or how many; a cancelled one says so", async () => {
+	test("a waiting queued row names what it waits for, or how many; a cancelled one is not waited for", async () => {
 		const queued = (id: string, dependsOn: TeamBoardItem["dependsOn"]) =>
 			item({ id, state: "queued", worker: null, dependsOn });
 		const zhHtml = await rows(
@@ -863,7 +863,9 @@ describe("dependencies (D)", () => {
 		expect(zhHtml).toContain("排队 · 等「数据表」合并");
 		expect(zhHtml).toContain("排队 · 等「数据表」「接口」合并");
 		expect(zhHtml).toContain("排队 · 等 3 项合并");
-		expect(zhHtml).toContain("排队 · 依赖「旧方案」已取消");
+		// The row with only a cancelled dependency reads plain 「排队」.
+		expect(zhHtml).toMatch(/data-item-id="gone"[\s\S]*?data-line="queued"/);
+		expect(zhHtml).not.toContain("旧方案");
 		const enHtml = await rows(
 			[queued("two", [dep("a", "Schema", "queued"), dep("b", "API", "queued")])],
 			"en",
@@ -893,7 +895,7 @@ describe("dependencies (D)", () => {
 		...patch,
 	});
 
-	test("the drawer lists dependencies with their state, warns about a cancelled one, and lists dependents", async () => {
+	test("the drawer lists dependencies with their state, a cancelled one struck through, and dependents", async () => {
 		const opened: string[] = [];
 		const html = await render(
 			<DependencySections detail={detail()} onOpenItem={(id) => opened.push(id)} />,
@@ -904,8 +906,11 @@ describe("dependencies (D)", () => {
 		expect(html).toContain("依赖");
 		expect(html).toContain('data-state="merged"');
 		expect(html).toContain("已合并");
-		expect(html).toContain('data-testid="team-dependency-cancelled"');
-		expect(html).toContain("「旧方案」已取消，永远不会合并");
+		// Cancelled: struck through, no warning, and nothing left to wait for.
+		expect(html).toContain('data-state="cancelled"');
+		expect(html).toContain("line-through");
+		expect(html).not.toContain("永远不会合并");
+		expect(html).not.toContain('data-testid="team-dependency-note"');
 		expect(html).toContain('data-testid="team-drawer-dependents"');
 		expect(html).toContain("被依赖");
 		expect(html).toContain("页面");
@@ -925,8 +930,9 @@ describe("dependencies (D)", () => {
 			"en",
 		);
 		expect(waiting).toContain("Ready to merge");
-		expect(waiting).toContain("Starts once every item here is merged into main.");
-		expect(waiting).not.toContain("team-dependency-cancelled");
+		expect(waiting).toContain('data-testid="team-dependency-note"');
+		expect(waiting).toContain("A reminder only: this item can start before that");
+		expect(waiting).not.toContain("cannot start");
 		expect(waiting).not.toContain("team-drawer-dependents");
 		const none = await render(
 			<DependencySections detail={detail({ item: item(), dependents: [] })} />,
@@ -959,7 +965,7 @@ describe("dependencies (D)", () => {
 		// The event keeps only ids, not which were merged then: the count is worded neutrally.
 		expect(html).toContain("依赖 2 项");
 		expect(html).not.toContain("项合并");
-		expect(html).toContain("可以开始了");
+		expect(html).toContain("不再等待依赖");
 		expect(html).toContain("依赖的工作项都已合并");
 	});
 });

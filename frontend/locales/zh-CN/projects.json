@@ -226,7 +226,7 @@
 			"lock_violation": "改动了被锁的路径",
 			"work_returned": "退回给工作者",
 			"work_dependencies_changed": "修改依赖",
-			"work_unblocked": "可以开始了",
+			"work_unblocked": "不再等待依赖",
 			"work_merge_requested": "请求合并",
 			"work_merge_failed": "合并未完成",
 			"work_merge_prepared": "合并已准备",
@@ -443,8 +443,7 @@
 				},
 				"queuedWaitingOne": "排队 · 等「{{first}}」合并",
 				"queuedWaitingTwo": "排队 · 等「{{first}}」「{{second}}」合并",
-				"queuedWaitingMany": "排队 · 等 {{count}} 项合并",
-				"queuedBlockedCancelled": "排队 · 依赖「{{title}}」已取消"
+				"queuedWaitingMany": "排队 · 等 {{count}} 项合并"
 			},
 			"empty": {
 				"title": "工作项会出现在这里",
@@ -526,8 +525,7 @@
 				"dependenciesTitle": "依赖",
 				"dependentsTitle": "被依赖",
 				"dependentsMore": "依赖它的工作项比这里列出的多",
-				"dependencyCancelled": "「{{title}}」已取消，永远不会合并，这一项因此无法开始。需要协调者去掉或换掉这个依赖。",
-				"dependencyNote": "这里的工作项都合并到 {{base}} 后才能开始。",
+				"dependencyNote": "等这些工作项合并。只是提醒：这一项可以提前开始，最后一个合并时协调者会收到通知。",
 				"dependencyState": {
 					"queued": "排队",
 					"in_progress": "进行中",

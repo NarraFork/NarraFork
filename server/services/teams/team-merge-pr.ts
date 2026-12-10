@@ -29,8 +29,7 @@
  * Merged (by NarraFork or by hand on GitHub, found by a read): `markMergedByPullRequest` records
  * `work.merged {detectedBy: "pull_request", pr, url, mergeCommit, method, headMatches}` (any
  * method: squash and rebase too), then `origin/<base>` is fetched into its remote-tracking ref
- * only (never the local branch or a working tree), queued dependents are reconciled, and the
- * coordinator is told. The worktree goes through the usual, person-approved cleanup.
+ * only (never the local branch or a working tree), and the coordinator is told. The worktree goes through the usual, person-approved cleanup.
  *
  * Reads: `gh pr view` (64 KB) and `gh pr checks` (256 KB) per item, kept 20 s; at most two reads
  * run at once. A background pass every 60 s reads 20 ready items with a pull request at a time;
@@ -895,7 +894,7 @@ async function mergedPullRequest(input: {
 /**
  * The pull request is merged: record it (the one writer, in a transaction), fetch
  * `origin/<base>` into its remote-tracking ref (best effort; never the local branch or a working
- * tree), reconcile queued dependents, and tell the coordinator — only when this call recorded it.
+ * tree), and tell the coordinator — only when this call recorded it.
  */
 async function landed(input: {
 	item: WorkItemRow;
@@ -947,7 +946,7 @@ async function landed(input: {
 	return true;
 }
 
-/** Fetch origin's base (remote-tracking ref only), then look at queued dependents again. */
+/** Fetch origin's base (remote-tracking ref only) after a pull request merged. */
 function afterMerge(projectId: string, repo: string, branch: string): void {
 	const git = teamRepoGit(repo, { signal: state.controller.signal });
 	const work = fetchOnce(repo, branch, () =>
@@ -962,11 +961,9 @@ function afterMerge(projectId: string, repo: string, branch: string): void {
 					projectId,
 					error: fetched.message,
 				});
-			const { reconcileUnblocks } = await import("./work-item-dependencies");
-			await reconcileUnblocks({ projectId });
 		})
 		.catch((error: unknown) =>
-			logger.warn("After a pull request merged, dependents were not reconciled", {
+			logger.warn("After a pull request merged, origin's base was not fetched", {
 				projectId,
 				error: error instanceof Error ? error.message : String(error),
 			}),

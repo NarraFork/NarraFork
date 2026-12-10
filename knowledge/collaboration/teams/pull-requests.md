@@ -65,7 +65,7 @@ keywords:
   - currentPullRequest
   - resolveRemoteArgument
 status: draft
-verified_at: d63c1b3698da51fa6990f0ea21da2e75fe547ad4
+verified_at: db39c51fd4170e3d89f6115c36ec0ef6d6f45b49
 ---
 # GitHub PR 流程
 
@@ -109,7 +109,7 @@ origin 从原始配置读（`team-git-write.ts:originTarget`，见[合并](merge
 
 是的才记合并（`landed`，唯一写入者 `work-items.ts:markMergedByPullRequest` → `markMerged`，事务内复核 ready、head、`updated_at`）：
 - `work.merged {detectedBy: "pull_request", pr, url, mergeCommit, method, headMatches, baseBranch}`，squash、rebase 也认；成员合并时 actor 是那个人，读取发现的是 system，`method` 为 null。
-- 之后后台尽力拉取 `origin/<基线>`（不动本地分支或任何工作区）再 `reconcileUnblocks({projectId})`；依赖可达也认 PR 的合并提交（`work-item-dependencies.ts:unreachedDependencies` 读最近 `work.merged` 的 `mergeCommit`），所以 squash 合并的依赖拉取后能解锁。
+- 之后后台尽力拉取 `origin/<基线>`（不动本地分支或任何工作区）。依赖它的项的提醒在 `markMerged` 里就记下并投递，不等拉取（见[工作项](work-items.md)）。
 - 只在这次真的记下时通知协调者（`pullRequestMergedNote`：成员合并写「X merged it from the team page」，否则「It was merged on GitHub」）。worktree 由已有的人批准清理处理。
 
 读取与转变（`refreshPullRequest`，不在任何 SQLite 事务里跑 gh）：
@@ -143,4 +143,4 @@ gh 的隔离（`team-gh.ts`）：
 - [合并工作项与基线配置](merge.md)：hosting 判定、任务表与守卫、本地合并。
 - [团队面板与审批](page.md)：按钮、标签与抽屉。
 - [外部进程加固](../../security/hardening.md)：推送的隔离、gh 的环境。
-- [工作项](work-items.md)：`markMerged` 与依赖解锁。
+- [工作项](work-items.md)：`markMerged` 与依赖提醒。

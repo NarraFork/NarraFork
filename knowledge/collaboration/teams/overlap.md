@@ -31,7 +31,7 @@ keywords:
   - 重叠提醒
   - chapterSettings
 status: draft
-verified_at: a601fa5b937f05aec4bf35b07cad15a0be5f3b22
+verified_at: db39c51fd4170e3d89f6115c36ec0ef6d6f45b49
 ---
 # 重叠与独占路径（写时锁）
 
@@ -41,7 +41,7 @@ verified_at: a601fa5b937f05aec4bf35b07cad15a0be5f3b22
 改动路径与重叠（`teams/team-overlap.ts`）：
 - 后台每两分钟分批（每批 50 项）刷新活动工作项相对基线的改动路径，按项目比较重叠；卡住的项会被跳过若干轮。
 - 每项上限 2000 条或 128KiB，超出退化为顶层目录（目录以 `/` 结尾）。
-- 后台刷新按项的比较基线读改动路径（起点为 `origin/<基线>` 的项用 `refs/remotes/origin/<基线>`，`compareRefFor`）；合并判定看本地基线与 `refs/remotes/origin/<基线>`，head 在任一个里就算落地。扫描（sweep）结束时还在剩余期限内调一次 `reconcileUnblocks`（见[工作项](work-items.md)）。
+- 后台刷新按项的比较基线读改动路径（起点为 `origin/<基线>` 的项用 `refs/remotes/origin/<基线>`，`compareRefFor`）；合并判定看本地基线与 `refs/remotes/origin/<基线>`，head 在任一个里就算落地。
 - 合并判定（`mergeIfLanded`）跳过合并任务正持有的项（`team-merge-guard.ts:isMerging`）。
 - 读路径只经 `team-git.ts` 的两提交比较，不读工作区。`work.ready` 只尽力读一次改动路径，不再拿锁也不因读不出而拒绝。
 - 重叠查询走 `GET /api/projects/:projectId/team-overlaps`；团队状态里的重叠段只列重叠与被回退的项。

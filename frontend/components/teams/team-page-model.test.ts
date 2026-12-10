@@ -813,11 +813,12 @@ describe("dependencies (D)", () => {
 		expect(
 			queuedLine([dep("a", "queued"), dep("b", "queued"), dep("c", "in_review")]),
 		).toMatchObject({ key: "queuedWaitingMany", values: { count: 3 } });
-		// A cancelled dependency never merges: said first, whatever else waits.
+		// A cancelled dependency is not waited for (a reminder, not a gate).
 		expect(queuedLine([dep("a", "queued"), dep("b", "cancelled")])).toMatchObject({
-			key: "queuedBlockedCancelled",
-			values: { title: "Item b" },
+			key: "queuedWaitingOne",
+			values: { first: "Item a" },
 		});
+		expect(queuedLine([dep("b", "cancelled")]).key).toBe("queued");
 		// rowLine uses it for queued items only.
 		const row = {
 			item: item({ state: "queued", worker: null, dependsOn: [dep("a", "queued")] }),

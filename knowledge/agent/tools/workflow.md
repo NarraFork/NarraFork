@@ -56,7 +56,7 @@ keywords:
   - expectedRevision
   - missing_working_directory
 status: draft
-verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
+verified_at: db39c51fd4170e3d89f6115c36ec0ef6d6f45b49
 ---
 # 流程与协作工具
 
@@ -80,7 +80,7 @@ verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
 - Recall 读取复用 SQLite Worker／PG 异步端口；消息原文从持久正文重建而不是 content_text 摘要，不读取附件字节；仅供界面展示的 origin_label 不进入模型文本或 metadata。懒加载 full fork 使用有界祖先链与各层最小 cursor 的有效 refs，只读合并、own ref 优先去重，不物化写回也不读取 fork 界限后的祖先消息。lineage 的捕获状态在最终内容 SQL 的同一快照重新核验，期间物化/COW 导致边界变化时明确失败并要求重读，不把祖先新正文混入结果或伪装为空页。问题答案按原工具及既有问题记录取证，并区分用户、auto、reflection 等决定来源；代理 resolve.note 不是真人答案，不新增决策索引或伪造用户消息。
 - `SwitchWorkingDirectory`：切换普通主叙述者的工作目录，参数必须带当前工作区修订号 `expectedRevision`、唯一 `requestId` 和目标 `{deviceId, cwd}`（严格对象，多余字段被拒，`validators/workspace-context.ts`）；运行时不支持切换时报错。会话自己的目录不存在时由 `working-directory-recovery.ts` 生成 `missing_working_directory` 致命结果并带建议目录，而工具入参里错误的 `workdir` 只是模型的错，会话继续、让模型重试。
 - `ImageGen`：必须显式给出生图模型 ID，不会用对话模型替代；提供商需实现 `generateImage`。已付费的响应在本地处理失败时，仅传 `response_id` 恢复，不会再发起生成请求。
-- `Team` 的 `work.create` 与 `work.update` 带 `dependsOn`（本团队工作项 id，最多 20）：依赖合并前开始这一项会被拒（`TEAM_WORK_ITEM_BLOCKED`），见[工作项](../../collaboration/teams/work-items.md)。
+- `Team` 的 `work.create` 与 `work.update` 带 `dependsOn`（本团队工作项 id，最多 20）：只是提醒，不挡开始：某次合并后它不再等任何依赖时，协调者收到一条列出这些项的说明，见[工作项](../../collaboration/teams/work-items.md)。
 - 合并由代理用 git/gh 完成（P1a）：协调者（或工人）合并后调 `Team` 的 `work.merged { item, commit?, pr? }`，服务端只读核对提交在本地基线或 `origin/<基线>` 里（否则 409 `TEAM_WORK_ITEM_NOT_IN_BASE`，让它先 `git fetch`）再记下（见[工作项](../../collaboration/teams/work-items.md)、[合并工作项与基线配置](../../collaboration/teams/merge.md)）；工具描述不再说合并是成员在面板上的操作。`work.list` 的项带服务端以前开过的 PR（`pullRequest`）。退役中的服务端合并任务持有一项时 review / ready / sync / cancel / merged 被拒（`TEAM_WORK_ITEM_MERGING`）。`work.sync` 按团队起点设置合进 `origin/<基线>` 或本地基线。
 - `Team` 的 `work.review` 只是建议性记录（P2：不改状态、不影响 ready/merged），可带 `summary`（几行评审意见，最多 1000 字，给团队面板上的人看，见[工作项](../../collaboration/teams/work-items.md)）；`work.ready` 不要求评审。
 - `Team` 的 `work.create` 可带 `branchHint`（几个英文单词，最多 80 字符，`TEAM_WORK_BRANCH_HINT_MAX_LENGTH`），优先于标题给工作项分支命名；分支名只取 ASCII 单词，见[工作项](../../collaboration/teams/work-items.md)。

@@ -83,7 +83,7 @@ export const teamToolParameters = z.object({
 		.max(TEAM_WORK_DEPENDENCIES_MAX)
 		.optional()
 		.describe(
-			"work.create / work.update: ids (from work.list) of items of this team, made from the same base branch, that must be merged before this one may start; work.update replaces the whole list ([] clears it) and only while the item is queued.",
+			"work.create / work.update: ids (from work.list) of items of this team this one waits for to merge. A reminder, not a gate: the item may start at any time, and you get a note when a merge leaves it waiting for nothing. work.update replaces the whole list ([] clears it) and only while the item is queued.",
 		),
 	verdict: z
 		.enum(TEAM_REVIEW_VERDICTS)
@@ -290,7 +290,7 @@ async function run(input: TeamInput, ctx: ToolContext): Promise<ToolResult> {
 				item: view,
 				nextAction:
 					view.blockedBy.length > 0
-						? 'It stays queued until every item in blockedBy is merged into the base; starting it before is refused. You get a note when it can start: then run work.sync on it and delegate it with Agent({ workdir: item.worktree, subagent_type: "worker", prompt }), the sync instruction first in the prompt.'
+						? 'It waits for the items in blockedBy to merge; you get a note when the last of them does: then run work.sync on it and delegate it with Agent({ workdir: item.worktree, subagent_type: "worker", prompt }), the sync instruction first in the prompt. Nothing stops you from starting it earlier.'
 						: 'Delegate it with Agent({ workdir: item.worktree, subagent_type: "worker", prompt }); no approval is needed for this directory.',
 			});
 		}
@@ -310,8 +310,8 @@ async function run(input: TeamInput, ctx: ToolContext): Promise<ToolResult> {
 				changed,
 				nextAction:
 					view.blockedBy.length > 0
-						? "It stays queued until every item in blockedBy is merged; you get a note when it can start."
-						: "Nothing blocks it: run work.sync on it, then delegate it with Agent({ workdir: item.worktree, ... }), the sync instruction first in the prompt.",
+						? "It waits for the items in blockedBy to merge; you get a note when the last of them does. Nothing stops you from starting it earlier."
+						: "It waits for nothing: run work.sync on it, then delegate it with Agent({ workdir: item.worktree, ... }), the sync instruction first in the prompt.",
 			});
 		}
 		case "work.review": {
@@ -435,7 +435,7 @@ async function run(input: TeamInput, ctx: ToolContext): Promise<ToolResult> {
 				...(waiting.length > 0 ? { dependents: waiting.map((entry) => entry.id) } : {}),
 				nextAction: `Stop its subagent if it still runs. Its worktree stays until cleanup, which a person approves; the branch is never deleted.${
 					waiting.length > 0
-						? ` The queued items in dependents wait for it and can never start now: remove or replace it in their dependsOn with work.update.`
+						? ` The queued items in dependents listed it in their dependsOn: they no longer wait for it, so check whether they still need its change, and update their dependsOn with work.update if another item should carry it.`
 						: ""
 				}`,
 			});
@@ -546,7 +546,7 @@ export const teamTool: ToolDefinition = {
 	name: TEAM_TOOL_NAME,
 	description:
 		"Team coordinator only: manage the team's work items, brief, decisions and check-ins. " +
-		"work.list lists items (with dependsOn and blockedBy, and pullRequest when the server opened one for the item earlier); work.create makes an item with its own branch and worktree from the team's base branch, optionally with dependsOn: items that must be merged before it may start (starting it earlier is refused with TEAM_WORK_ITEM_BLOCKED); " +
+		"work.list lists items (with dependsOn and blockedBy, the dependencies not merged yet, and pullRequest when the server opened one for the item earlier); work.create makes an item with its own branch and worktree from the team's base branch, optionally with dependsOn: items it waits for to merge, a reminder only (it may start at any time; when a merge leaves it waiting for nothing, you get a note); " +
 		"work.update replaces a queued item's dependsOn; " +
 		"work.review records one advisory review round (verdict, findings, a short summary of them, reviewer) for people to read; it never changes the item's state; " +
 		"work.ready marks an item done, no review required (refused while its worktree has uncommitted changes; in a repository with knowledge/index.md, a branch that changed code a knowledge node anchors without updating that node, or added a source file no node anchors, is still marked, with warnings.knowledge listing them for the worker to fix); " +

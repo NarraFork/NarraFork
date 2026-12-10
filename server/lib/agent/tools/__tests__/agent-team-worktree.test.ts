@@ -281,7 +281,7 @@ describe("Agent with a team work item", () => {
 		expect(only()).toMatchObject({ state: "in_progress", workerNarratorId: "p3a-worker-1" });
 	});
 
-	test("D: a queued item whose dependency has not merged does not start (409 TEAM_WORK_ITEM_BLOCKED)", async () => {
+	test("D: a queued item whose dependency has not merged still starts (a reminder, not a gate)", async () => {
 		const { teamTool } = await import("../team");
 		const first = JSON.parse(
 			(await teamTool.execute({ action: "work.create", title: "Schema" }, ctx())).output,
@@ -296,54 +296,21 @@ describe("Agent with a team work item", () => {
 		);
 		expect(second.item.dependsOn).toEqual([first.item.id]);
 		expect(second.item.blockedBy).toEqual([first.item.id]);
-		expect(second.nextAction).toContain("stays queued");
+		expect(second.nextAction).toContain("Nothing stops you from starting it earlier");
 
-		const refused = await agentTool.execute(
+		const started = await agentTool.execute(
 			{ workdir: second.item.worktree, prompt: "go", subagent_type: "worker" },
 			ctx(),
 		);
-		expect(refused.isError).toBe(true);
-		expect(refused.output).toContain("TEAM_WORK_ITEM_BLOCKED");
-		expect(refused.output).toContain('"Schema"');
-		// Nothing was created or started.
-		expect(runCalls).toHaveLength(0);
-		const blocked = db
-			.select()
-			.from(teamWorkItems)
-			.where(eq(teamWorkItems.id, second.item.id))
-			.get();
-		expect(blocked).toMatchObject({ state: "queued", workerNarratorId: null });
-		// The service gate itself says 409 (the tool reports its code).
-		let status: number | undefined;
-		try {
-			items.attachWorker(LEAD, second.item.id, "p3a-nobody", { kind: "agent", id: LEAD });
-		} catch (error) {
-			status = (error as { statusCode?: number }).statusCode;
-		}
-		expect(status).toBe(409);
-		// Out of the queue with no worker, it is checked all the same.
-		sqlite.run("UPDATE team_work_items SET state = 'in_review' WHERE id = ?", [second.item.id]);
-		const unqueued = await agentTool.execute(
-			{ workdir: second.item.worktree, prompt: "go", subagent_type: "worker" },
-			ctx(),
-		);
-		expect(unqueued.output).toContain("TEAM_WORK_ITEM_BLOCKED");
-		expect(runCalls).toHaveLength(0);
-		sqlite.run("UPDATE team_work_items SET state = 'queued' WHERE id = ?", [second.item.id]);
-
-		// Once the dependency is merged, the same call starts it.
-		sqlite.run("UPDATE team_work_items SET state = 'merged' WHERE id = ?", [first.item.id]);
-		await agentTool.execute(
-			{ workdir: second.item.worktree, prompt: "go", subagent_type: "worker" },
-			ctx(),
-		);
+		expect(started.isError).toBeFalsy();
+		expect(started.output).not.toContain("TEAM_WORK_ITEM_BLOCKED");
 		expect(runCalls).toHaveLength(1);
 		expect(
 			db.select().from(teamWorkItems).where(eq(teamWorkItems.id, second.item.id)).get(),
 		).toMatchObject({ state: "in_progress", workerNarratorId: "p3a-worker-1" });
 	});
 
-	test("D: another spelling of an item's worktree reaches the same start gate", async () => {
+	test("D: another spelling of an item's worktree finds the same item", async () => {
 		const { teamTool } = await import("../team");
 		const first = JSON.parse(
 			(await teamTool.execute({ action: "work.create", title: "Schema" }, ctx())).output,
@@ -357,17 +324,11 @@ describe("Agent with a team work item", () => {
 			).output,
 		);
 		const recorded: string = second.item.worktree;
-		// A symlink to the worktree names the same directory: refused at the gate like the path.
+		// A symlink to the worktree names the same directory.
 		const alias = join(temporary, "alias");
 		await symlink(recorded, alias, "dir");
-		for (const workdir of [recorded, alias, `${alias}/`]) {
-			const refused = await agentTool.execute(
-				{ workdir, prompt: "go", subagent_type: "worker" },
-				ctx(),
-			);
-			expect(refused.output).toContain("TEAM_WORK_ITEM_BLOCKED");
-		}
-		expect(runCalls).toHaveLength(0);
+		for (const workdir of [recorded, alias, `${alias}/`])
+			expect((await items.workItemAtWorktree(LEAD, workdir))?.id).toBe(second.item.id);
 		// Another case finds the item where the filesystem ignores case and both spellings are the
 		// same directory on disk; never on Linux.
 		const upper = recorded.toUpperCase();
@@ -389,8 +350,8 @@ describe("Agent with a team work item", () => {
 		for (const platform of ["win32", "darwin"] as const)
 			expect(await items.workItemAtWorktree(LEAD, sibling, platform)).toBeNull();
 
-		// Once it may start, the worker runs in the worktree as recorded.
-		sqlite.run("UPDATE team_work_items SET state = 'merged' WHERE id = ?", [first.item.id]);
+		// Started through the alias (its dependency not merged: a reminder only), the worker runs
+		// in the worktree as recorded.
 		const started = await agentTool.execute(
 			{ workdir: alias, prompt: "go", subagent_type: "worker" },
 			ctx(),
@@ -517,7 +478,7 @@ describe("an Agent start whose worker attach is refused", () => {
 		}
 	});
 
-	test("a dependency added after the call's check: the call fails, the item stays queued", async () => {
+	test("a dependency added just before the attach does not refuse the start (a reminder only)", async () => {
 		const first = await create("Schema");
 		const second = await create("API");
 		beforeCreated = () =>
@@ -527,16 +488,15 @@ describe("an Agent start whose worker attach is refused", () => {
 				dependsOn: [first.id],
 				actor: { kind: "agent", id: LEAD },
 			});
-		const refused = await agentTool.execute(
+		const started = await agentTool.execute(
 			{ workdir: items.worktreePathOf(second) ?? "", prompt: "go" },
 			ctx(),
 		);
-		expect(refused.isError).toBe(true);
-		expect(refused.output).toContain('"Schema"');
-		expect(archived).toEqual(["p3a-worker-1"]);
+		expect(started.isError).toBeFalsy();
+		expect(archived).toEqual([]);
 		expect(
 			db.select().from(teamWorkItems).where(eq(teamWorkItems.id, second.id)).get(),
-		).toMatchObject({ state: "queued", workerNarratorId: null });
+		).toMatchObject({ state: "in_progress", workerNarratorId: "p3a-worker-1" });
 	});
 });
 

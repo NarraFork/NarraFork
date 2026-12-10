@@ -35,11 +35,7 @@ import {
 	resolveWorkStart,
 } from "../team-work-start";
 import { readWorkItemDetail, readWorkStats, resetWorkStatCacheForTests } from "../team-work-view";
-import {
-	assertDependenciesReachStart,
-	reconcileUnblocks,
-	setUnblockDeliveryForTests,
-} from "../work-item-dependencies";
+import { setUnblockDeliveryForTests } from "../work-item-dependencies";
 import {
 	attachWorker,
 	createWorkItem,
@@ -534,7 +530,7 @@ describe("where work starts", () => {
 				expectedUpdatedAt: row?.updatedAt ?? "",
 			}),
 		).toBe(true);
-		// The unblock is confirmed (git) after the merge transaction.
+		// The reminder is recorded right after the merge transaction, then delivered.
 		await Bun.sleep(300);
 	}
 	const unblocks = (itemId: string) =>
@@ -548,72 +544,9 @@ describe("where work starts", () => {
 	beforeEach(() => setUnblockDeliveryForTests(async () => true));
 	afterEach(() => setUnblockDeliveryForTests(null));
 
-	test("a dependency merged only into the local base does not unblock an origin start (Devin 5)", async () => {
+	test("Q2: a merge reminds its dependents wherever it landed, with no git re-check", async () => {
+		// The team starts from origin, but the dependency landed in the local main only.
 		setTeamSettings({ workStart: "remote" });
-		const schema = await create("Schema");
-		const api = await create("API", [schema.id]);
-		const head = await commitFile(worktreePathOf(schema) ?? "", "schema.txt", "s\n", "schema");
-		// Landed in the local main only (fast-forwarded there); origin/main does not have it.
-		await git(["merge", "-q", "--ff-only", head]);
-		await mergedAt(schema.id, head);
-		expect(unblocks(api.id)).toBe(0);
-		await expect(assertDependenciesReachStart(api.id)).rejects.toMatchObject({
-			code: "TEAM_WORK_ITEM_BLOCKED",
-			message: expect.stringContaining("not into origin/main"),
-		});
-		// Once origin has it (pushed and fetched), it may start.
-		await git(["push", "-q", "origin", "main"]);
-		await git(["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"]);
-		await assertDependenciesReachStart(api.id);
-	});
-
-	test("a dependency merged only on origin does not unblock a local start (Devin 5)", async () => {
-		setTeamSettings({ workStart: "local" });
-		const schema = await create("Schema");
-		const api = await create("API", [schema.id]);
-		const head = await commitFile(worktreePathOf(schema) ?? "", "schema.txt", "s\n", "schema");
-		await git(["push", "-q", "origin", `${head}:refs/heads/main`, "--force"]);
-		await git(["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"]);
-		await mergedAt(schema.id, head);
-		expect(unblocks(api.id)).toBe(0);
-		await expect(assertDependenciesReachStart(api.id)).rejects.toMatchObject({
-			message: expect.stringContaining("not into main"),
-		});
-		await git(["merge", "-q", "--ff-only", head]);
-		await assertDependenciesReachStart(api.id);
-	});
-
-	test("a replacement ref or a shallow file cannot make a dependency look inside the start (Devin 4)", async () => {
-		setTeamSettings({ workStart: "local" });
-		const schema = await create("Schema");
-		const api = await create("API", [schema.id]);
-		const head = await commitFile(worktreePathOf(schema) ?? "", "schema.txt", "s\n", "schema");
-		// main's commit replaced by a copy that lists the dependency's head as a parent.
-		const main = await git(["rev-parse", "main"]);
-		const body = await git(["cat-file", "commit", main]);
-		const fake = join(repo, ".git", "fake-commit");
-		await writeFile(fake, `${body.replace(/^(tree [0-9a-f]+)$/m, `$1\nparent ${head}`)}\n`);
-		await git(["replace", main, await git(["hash-object", "-t", "commit", "-w", "--", fake])]);
-		await git(["merge-base", "--is-ancestor", head, "main"]);
-		await mergedAt(schema.id, head);
-		expect(unblocks(api.id)).toBe(0);
-		await expect(assertDependenciesReachStart(api.id)).rejects.toMatchObject({
-			code: "TEAM_WORK_ITEM_BLOCKED",
-			message: expect.stringContaining("not into main"),
-		});
-		// Really inside, but behind a shallow boundary: not answered, so still not started.
-		await git(["replace", "-d", main]);
-		await git(["merge", "-q", "--ff-only", head]);
-		await writeFile(join(repo, ".git", "shallow"), `${main}\n`);
-		await expect(assertDependenciesReachStart(api.id)).rejects.toMatchObject({
-			code: "TEAM_WORK_ITEM_BLOCKED",
-		});
-		await rm(join(repo, ".git", "shallow"));
-		await assertDependenciesReachStart(api.id);
-	});
-
-	test("a dependency inside the start ref unblocks once (Devin 5)", async () => {
-		setTeamSettings({ workStart: "local" });
 		const schema = await create("Schema");
 		const api = await create("API", [schema.id]);
 		const head = await commitFile(worktreePathOf(schema) ?? "", "schema.txt", "s\n", "schema");
@@ -622,7 +555,7 @@ describe("where work starts", () => {
 		expect(unblocks(api.id)).toBe(1);
 	});
 
-	test("a dependency squash-merged by an agent (work.merged with the squash commit) unblocks and starts", async () => {
+	test("a dependency squash-merged by an agent (work.merged with the squash commit) reminds once", async () => {
 		setTeamSettings({ workStart: "local" });
 		const schema = await create("Schema");
 		const api = await create("API", [schema.id]);
@@ -641,7 +574,6 @@ describe("where work starts", () => {
 		expect(merged.item.headSha).not.toBe(squash);
 		await Bun.sleep(300);
 		expect(unblocks(api.id)).toBe(1);
-		await assertDependenciesReachStart(api.id);
 	});
 
 	/** The files the drawer lists for an item, read afresh. */
@@ -839,31 +771,5 @@ describe("where work starts", () => {
 			expect(sync.instruction).toContain(`the base origin/main (commit ${upstream})`);
 			expect(sync.instruction).not.toContain("origin/origin");
 		}
-	});
-
-	test("a dependency reaching origin later unblocks once, after the fetch that brings it (Devin)", async () => {
-		const notes: string[] = [];
-		setUnblockDeliveryForTests(async ({ itemId }) => {
-			notes.push(itemId);
-			return true;
-		});
-		setTeamSettings({ workStart: "remote" });
-		const schema = await create("Schema");
-		const api = await create("API", [schema.id]);
-		const head = await commitFile(worktreePathOf(schema) ?? "", "schema.txt", "s\n", "schema");
-		await git(["merge", "-q", "--ff-only", head]);
-		await mergedAt(schema.id, head);
-		expect(unblocks(api.id)).toBe(0);
-		expect(notes).toEqual([]);
-		// Origin gets it; the next work-start fetch brings it into refs/remotes/origin/main.
-		await git(["push", "-q", "origin", "main"]);
-		await create("Something else");
-		await Bun.sleep(400);
-		expect(unblocks(api.id)).toBe(1);
-		expect(notes).toEqual([api.id]);
-		// Looked at again (the periodic sweep): nothing more.
-		expect(await reconcileUnblocks({ projectId: PROJECT })).toBe(0);
-		expect(unblocks(api.id)).toBe(1);
-		expect(notes).toEqual([api.id]);
 	});
 });

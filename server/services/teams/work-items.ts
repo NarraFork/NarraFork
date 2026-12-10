@@ -22,7 +22,7 @@ import { createHash } from "node:crypto";
 import { realpath, stat } from "node:fs/promises";
 import type { WorktreeRemovalPlan, WorktreeRemovalResult } from "@shared/narrator-worktrees";
 import {
-	dependencyBlockers,
+	pendingDependencies,
 	TEAM_BRIEF_MAX_BYTES,
 	TEAM_CHECKIN_MAX_MINUTES,
 	TEAM_CHECKIN_MIN_MINUTES,
@@ -82,13 +82,13 @@ import {
 	workStartPoint,
 } from "./team-work-start";
 import {
-	assertWorkItemStartable,
 	checkDependencies,
 	confirmUnblocks,
 	deliverUnblockedNotes,
 	normalizeDependencyIds,
 	readDependencies,
 	type UnblockCandidate,
+	type UnblockedItem,
 	unblockCandidates,
 	writeDependencies,
 } from "./work-item-dependencies";
@@ -387,7 +387,10 @@ export interface WorkItemView {
 	lastReview: TeamReviewVerdict | null;
 	/** D: the items this one waits for to merge (ids, oldest first). */
 	dependsOn: string[];
-	/** D: those of them not merged yet; the item cannot start while any is left. */
+	/**
+	 * D: those of them still to merge (a cancelled one is not waited for). Information only: the
+	 * item may start at any time.
+	 */
 	blockedBy: string[];
 	/**
 	 * The pull request the server opened for an open item before merging moved to the agents
@@ -417,7 +420,7 @@ export function viewWorkItem(
 		reviewRounds: item.reviewRounds,
 		lastReview: item.lastReview,
 		dependsOn: dependencies.map((dependency) => dependency.id),
-		blockedBy: dependencyBlockers(dependencies).map((dependency) => dependency.id),
+		blockedBy: pendingDependencies(dependencies).map((dependency) => dependency.id),
 	};
 }
 
@@ -533,7 +536,7 @@ export async function createWorkItem(input: CreateWorkItemInput): Promise<WorkIt
 	const dependsOn = normalizeDependencyIds(input.dependsOn ?? []);
 	if (dependsOn.length > 0 && kind === TEAM_ISOLATED_WORK_KIND)
 		throw new ValidationError("An isolated work item starts at once; it cannot wait for others");
-	checkDependencies(db, team.teamId, null, team.baseBranch, dependsOn);
+	checkDependencies(db, team.teamId, null, dependsOn);
 	// W: from origin/<base> (fetched into the remote-tracking ref only) or the local base.
 	const start = await workStartPoint({
 		projectId: team.projectId,
@@ -612,7 +615,7 @@ export async function createWorkItem(input: CreateWorkItemInput): Promise<WorkIt
 				teamId: team.teamId,
 				itemId: id,
 				// Again inside the transaction: a target may have been cancelled meanwhile.
-				refs: checkDependencies(tx, team.teamId, null, team.baseBranch, dependsOn),
+				refs: checkDependencies(tx, team.teamId, null, dependsOn),
 				actor: input.actor,
 				at: now,
 			});
@@ -625,11 +628,9 @@ export async function createWorkItem(input: CreateWorkItemInput): Promise<WorkIt
 /**
  * Record the first-level subagent working on an item (the one an `Agent` call just created in
  * its worktree); a queued item starts. Attaching the same worker again changes nothing. Refused
- * (the `Agent` call then fails and its subagent is archived before it runs, `subagent-runner.ts`):
- * - another worker is attached already (409 `TEAM_WORK_ITEM_CHANGED`: a concurrent call won);
- * - a dependency has not merged (D: 409 `TEAM_WORK_ITEM_BLOCKED`, checked in the transaction
- *   whenever the item has no worker yet, whatever its state; the `Agent` tool checks it before
- *   creating the subagent as well).
+ * when another worker is attached already (409 `TEAM_WORK_ITEM_CHANGED`: a concurrent call won;
+ * the `Agent` call then fails and its subagent is archived before it runs, `subagent-runner.ts`).
+ * Dependencies (D) are never checked: they are a reminder, not a gate.
  */
 export function attachWorker(
 	teamId: string,
@@ -648,7 +649,6 @@ export function attachWorker(
 		);
 	const now = new Date().toISOString();
 	db.transaction((tx) => {
-		assertWorkItemStartable(item.id, tx);
 		updateItem(
 			tx,
 			item,
@@ -1158,7 +1158,7 @@ export function setWorkItemDependencies(input: {
 	const now = new Date().toISOString();
 	let changed = false;
 	db.transaction((tx) => {
-		const refs = checkDependencies(tx, team.teamId, item.id, item.baseRef, ids);
+		const refs = checkDependencies(tx, team.teamId, item.id, ids);
 		changed = writeDependencies(tx, {
 			teamId: team.teamId,
 			itemId: item.id,
@@ -1262,10 +1262,10 @@ export function markMergedByPullRequest(input: {
 
 /**
  * The one writer of `merged`: in one transaction re-check the item (ready, same head, same
- * `updated_at`, team active), move it, record `work.merged`, and (D) record which queued items it
- * unblocked; their notes are delivered after the transaction. `anyLiveState` (an agent's report,
- * `reportMerged`) accepts an item in any state that is not finished, whose recorded head is still
- * `expectedHeadSha`, and records `head` as its head.
+ * `updated_at`, team active), move it, record `work.merged`, and (D) pick the dependents it left
+ * with nothing to wait for; they are recorded and the coordinator reminded after the transaction.
+ * `anyLiveState` (an agent's report, `reportMerged`) accepts an item in any state that is not
+ * finished, whose recorded head is still `expectedHeadSha`, and records `head` as its head.
  */
 function markMerged(input: {
 	itemId: string;
@@ -1280,6 +1280,7 @@ function markMerged(input: {
 	const now = new Date().toISOString();
 	let merged = false;
 	let candidates: UnblockCandidate[] = [];
+	let mergedTitle = "";
 	let changedTeamId: string | null = null;
 	try {
 		db.transaction((tx) => {
@@ -1299,6 +1300,7 @@ function markMerged(input: {
 			)
 				return;
 			merged = true;
+			mergedTitle = item.title;
 			changedTeamId = item.teamId;
 			updateItem(
 				tx,
@@ -1319,7 +1321,7 @@ function markMerged(input: {
 				detail: { head: input.head, base: input.base, ...input.detail, from: item.state },
 				at: now,
 			});
-			// D: the queued items that waited for this one and now wait for nothing.
+			// D: the live dependents that waited for this one and now wait for nothing.
 			candidates = unblockCandidates(tx, item.id);
 		});
 	} catch (error) {
@@ -1332,16 +1334,27 @@ function markMerged(input: {
 			workItemId: input.itemId,
 			detectedBy: input.detail.detectedBy,
 		});
-	// D: confirmed (git: the dependency inside each dependent's start ref) after the transaction.
-	if (candidates.length > 0)
-		void trackTeamLifecycleWork(
-			confirmUnblocks(candidates)
-				.then(deliverUnblockedNotes)
-				.catch((error) => {
-					logger.warn("Team unblock notes failed", { error: String(error) });
-					return 0;
+	// D: recorded once per dependent after the transaction, then one reminder for the merge.
+	if (changedTeamId && candidates.length > 0) {
+		const teamId: string = changedTeamId;
+		let unblocked: UnblockedItem[] = [];
+		try {
+			unblocked = confirmUnblocks(candidates);
+		} catch (error) {
+			logger.warn("Team unblocks were not recorded", {
+				workItemId: input.itemId,
+				error: error instanceof Error ? error.message : String(error),
+			});
+		}
+		if (unblocked.length > 0)
+			void trackTeamLifecycleWork(
+				deliverUnblockedNotes({
+					teamId,
+					mergedItem: { id: input.itemId, title: mergedTitle },
+					items: unblocked,
 				}),
-		);
+			);
+	}
 	return merged;
 }
 
