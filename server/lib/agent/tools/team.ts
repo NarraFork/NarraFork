@@ -12,6 +12,7 @@
  * waits for a person's approval.
  */
 import {
+	TEAM_BRANCH_MAX_LENGTH,
 	TEAM_CHECKIN_MAX_MINUTES,
 	TEAM_CHECKIN_MIN_MINUTES,
 	TEAM_EXCLUSIVE_PATH_MAX_LENGTH,
@@ -84,6 +85,14 @@ export const teamToolParameters = z.object({
 		.optional()
 		.describe(
 			"work.create / work.update: ids (from work.list) of items of this team this one waits for to merge. A reminder, not a gate: the item may start at any time, and you get a note when a merge leaves it waiting for nothing. They may be made from another base, but work.sync brings in this item's own base only, so such a dependency's change reaches it only once it is in this item's base. work.update replaces the whole list ([] clears it) and only while the item is queued.",
+		),
+	base: z
+		.string()
+		.min(1)
+		.max(TEAM_BRANCH_MAX_LENGTH)
+		.optional()
+		.describe(
+			"work.create: the ref the item starts from and merges back into, instead of the team's base: a local branch, origin/<branch> (as last fetched: git fetch origin first), or another work item's branch to stack on it (that item, while unfinished, is added to dependsOn). work.update: move an unfinished item to another base; only the record changes, so have its worker git merge the new base.",
 		),
 	verdict: z
 		.enum(TEAM_REVIEW_VERDICTS)
@@ -281,37 +290,71 @@ async function run(input: TeamInput, ctx: ToolContext): Promise<ToolResult> {
 				title: requireField(input, "title", action),
 				branchHint: input.branchHint,
 				dependsOn: input.dependsOn,
+				base: input.base,
 				actor,
 				principal: await principalOf(ctx),
 				signal: ctx.signal,
 			});
 			const view = items.viewWorkItem(item);
+			const { workItemOnBranch } = await import("../../../services/teams/work-item-base");
+			const stackedOn = input.base ? workItemOnBranch(item.teamId, item.baseRef) : null;
 			return result({
 				item: view,
+				...(stackedOn ? { stackedOn: stackedOn.id } : {}),
 				nextAction:
-					view.blockedBy.length > 0
+					(stackedOn
+						? `It starts from the branch of "${stackedOn.title}" (${stackedOn.id})${view.dependsOn.includes(stackedOn.id) ? ", which is in its dependsOn: when that item merges, the note tells you to move this item's base to where it merged" : ""}. `
+						: "") +
+					(view.blockedBy.length > 0
 						? 'It waits for the items in blockedBy to merge; you get a note when a merge leaves it waiting for nothing (a cancelled one is no longer waited for, but a cancel sends no note): then, for a dependency merged into the same base as this item, run work.sync on it to pick it up from its base and delegate it with Agent({ workdir: item.worktree, subagent_type: "worker", prompt }), the sync instruction first in the prompt (the note says when a dependency merged into another base, which work.sync does not bring in). Nothing stops you from starting it earlier.'
-						: 'Delegate it with Agent({ workdir: item.worktree, subagent_type: "worker", prompt }); no approval is needed for this directory.',
+						: 'Delegate it with Agent({ workdir: item.worktree, subagent_type: "worker", prompt }); no approval is needed for this directory.'),
 			});
 		}
 		case "work.update": {
-			const dependsOn = input.dependsOn;
-			if (dependsOn === undefined)
-				throw new AppError("work.update requires dependsOn", 400, "INVALID_ARGUMENT");
-			const { item, changed } = items.setWorkItemDependencies({
-				coordinatorId,
-				itemId: requireField(input, "item", action),
-				dependsOn,
-				actor,
-			});
+			const { dependsOn, base } = input;
+			if (dependsOn === undefined && base === undefined)
+				throw new AppError("work.update requires dependsOn or base", 400, "INVALID_ARGUMENT");
+			const itemId = requireField(input, "item", action);
+			// The list first: a base on another item's branch then adds that item to it.
+			const dependencies =
+				dependsOn === undefined
+					? null
+					: items.setWorkItemDependencies({ coordinatorId, itemId, dependsOn, actor });
+			const moved =
+				base === undefined
+					? null
+					: await items.setWorkItemBase({ coordinatorId, itemId, base, actor });
+			const item = moved?.item ?? dependencies?.item;
+			if (!item) throw new AppError("work.update changed nothing", 500, "TEAM_REQUEST_FAILED");
 			const view = items.viewWorkItem(item);
-			return result({
-				item: view,
-				changed,
-				nextAction:
+			const notes: string[] = [];
+			if (moved) {
+				const label = await workerLabel(ctx, item.workerNarratorId);
+				notes.push(
+					!moved.changed
+						? `Its base was already ${moved.previous}; nothing changed.`
+						: `Its base is now ${view.baseRef} (was ${moved.previous}). Only the record changed: its branch does not have the new base yet. ${
+								label
+									? `Send its worker ("${label}") the instruction to git merge ${view.baseRef} in its worktree with a merge commit (never a rebase), resolve conflicts, run the related checks and report.`
+									: `When you delegate it, put "git merge ${view.baseRef} with a merge commit (never a rebase), then resolve conflicts and run the related checks" first in the brief.`
+							}`,
+				);
+				if (moved.dependencyAdded && moved.stackedOn)
+					notes.push(
+						`"${moved.stackedOn.title}" (${moved.stackedOn.id}), whose branch it now starts from, was added to its dependsOn: when it merges, the note tells you to move this item's base to where it merged.`,
+					);
+			}
+			if (dependencies)
+				notes.push(
 					view.blockedBy.length > 0
 						? "It waits for the items in blockedBy to merge; you get a note when a merge leaves it waiting for nothing (a cancel sends no note). Nothing stops you from starting it earlier."
 						: "It waits for nothing: run work.sync on it, then delegate it with Agent({ workdir: item.worktree, ... }), the sync instruction first in the prompt.",
+				);
+			return result({
+				item: view,
+				changed: (dependencies?.changed ?? false) || (moved?.changed ?? false),
+				...(moved ? { base: { from: moved.previous, to: view.baseRef } } : {}),
+				nextAction: notes.join(" "),
 			});
 		}
 		case "work.review": {
@@ -557,8 +600,8 @@ export const teamTool: ToolDefinition = {
 	name: TEAM_TOOL_NAME,
 	description:
 		"Team coordinator only: manage the team's work items, brief, decisions and check-ins. " +
-		"work.list lists items (with dependsOn and blockedBy, the dependencies not merged yet, and pullRequest when the server opened one for the item earlier); work.create makes an item with its own branch and worktree from the team's base branch, optionally with dependsOn: items it waits for to merge, a reminder only (it may start at any time; when a merge leaves it waiting for nothing, you get a note); " +
-		"work.update replaces a queued item's dependsOn; " +
+		"work.list lists items (with dependsOn and blockedBy, the dependencies not merged yet, and pullRequest when the server opened one for the item earlier); work.create makes an item with its own branch and worktree from the team's base branch, or from base: another branch, origin/<branch> (git fetch first) or another item's branch to stack on it, optionally with dependsOn: items it waits for to merge, a reminder only (it may start at any time; when a merge leaves it waiting for nothing, you get a note); " +
+		"work.update replaces a queued item's dependsOn, or moves an unfinished item to another base (record only: its worker merges the new base in); " +
 		"work.review records one advisory review round (verdict, findings, a short summary of them, reviewer) for people to read; it never changes the item's state; " +
 		"work.ready marks an item done, no review required (refused while its worktree has uncommitted changes; in a repository with knowledge/index.md, a branch that changed code a knowledge node anchors without updating that node, or added a source file no node anchors, is still marked, with warnings.knowledge listing them for the worker to fix); " +
 		"work.merged records that you or a worker merged the item into its base with git or gh (item; commit, by default the item's branch tip, for a squash merge the squash commit; pr, a number or URL): the commit must be in the local base branch or origin/<base> of the project repository, else it is refused with TEAM_WORK_ITEM_NOT_IN_BASE (git fetch first), as is a commit the branch already had when the item was created; " +

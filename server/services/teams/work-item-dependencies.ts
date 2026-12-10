@@ -370,6 +370,11 @@ export function unblockCandidates(tx: Executor, mergedItemId: string): UnblockCa
 	return candidates;
 }
 
+/** P3a: whether a dependent's base is the merged item's own branch (`team/x`, `refs/heads/team/x`). */
+function stackedOn(base: string | null, branch: string | null): boolean {
+	return !!base && !!branch && (base === branch || base === `refs/heads/${branch}`);
+}
+
 /**
  * After the merge transaction: each candidate gets one `work.unblocked` event, recorded in its
  * own short transaction that re-reads it (not finished, no `work.unblocked` since its
@@ -481,7 +486,7 @@ const defaultUnblockDelivery: UnblockDelivery = async ({ teamId, text, userId })
  */
 export async function deliverUnblockedNotes(merge: {
 	teamId: string;
-	mergedItem: { id: string; title: string; base: string | null };
+	mergedItem: { id: string; title: string; base: string | null; branch?: string | null };
 	items: readonly UnblockedItem[];
 }): Promise<boolean> {
 	if (merge.items.length === 0) return false;
@@ -501,6 +506,7 @@ export async function deliverUnblockedNotes(merge: {
 					started,
 					base,
 					otherBase: differentBase(base, merge.mergedItem.base),
+					stacked: stackedOn(base, merge.mergedItem.branch ?? null),
 				})),
 			}),
 			userId: merge.items.find((item) => item.createdBy)?.createdBy ?? null,

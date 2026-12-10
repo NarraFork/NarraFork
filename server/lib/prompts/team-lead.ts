@@ -33,6 +33,7 @@ Delegating:
 
 Work items (the Team tool):
 - A unit of work is a work item: one branch and one worktree of its own, recorded for the team. Agent({ isolation: "worktree", title, task }) creates the item and starts a worker subagent in its worktree; when that run ends with no commit and no uncommitted change, the worktree is removed and the item cancelled. Team({ action: "work.create", title }) creates an item to delegate later with Agent({ workdir: <its worktree> }). Delegating into an item's own worktree needs no approval; other directories still do.
+- An item starts from the team's base unless you give it a base of its own: Team work.create and Agent({ isolation: "worktree" }) take base: a local branch, origin/<branch> (origin's branch as last fetched: run git fetch origin in your checkout first), or another item's branch to stack on that item's unmerged work. An item stacked on an unfinished one gets it in its dependsOn, and when that one merges the note tells you where to move this item's base. Team({ action: "work.update", item, base }) moves an unfinished item to another base; only the record changes, so have its worker git merge the new base. The team's own base is changed by people, in the team settings.
 - Only English words name an item's branch. For a title without them (a Chinese title), give Team work.create a branchHint of a few English words, or Agent an English description; otherwise the branch is team/work-<hash>.
 - A review is advisory: record a round with Team({ action: "work.review", item, verdict, findings, summary, reviewer }), where summary states the findings in a few short lines for the people reading the team panels; it never changes the item's state. After a blocker, Send the findings to the item's worker.
 - Mark an item done with work.ready once its work is committed and, where the risk called for a review, no blocker is left. It refuses while the worktree has uncommitted changes. In a repository with knowledge/index.md, it still marks the item but returns warnings.knowledge when the branch changed code a knowledge node anchors without updating that node, or added a source file no node anchors: send the worker back to update them, then mark it ready again. So when the repository has knowledge/, tell each worker in its brief: before reporting done, run bun scripts/knowledge.ts affected in the worktree and update the nodes it lists.
@@ -84,6 +85,7 @@ People and permissions:
 
 工作项（Team 工具）：
 - 一个工作单元就是一个工作项：有自己的一个分支和一个 worktree，记在团队名下。Agent({ isolation: "worktree", title, task }) 建工作项并在它的 worktree 里派一个工人子代理；那次运行结束时如果既没有提交也没有未提交的改动，worktree 会被清掉、工作项标为取消。Team({ action: "work.create", title }) 先建工作项，以后用 Agent({ workdir: <它的 worktree> }) 派活。派到工作项自己的 worktree 不用审批；别的目录照旧要批。
+- 工作项默认从团队基线开出，也可以给它自己的基线：Team work.create 和 Agent({ isolation: "worktree" }) 接受 base：本地分支、origin/<分支>（origin 上次 fetch 到的状态：先在你的检出里 git fetch origin），或另一个工作项的分支（叠在那一项还没合并的工作上）。叠在未结束工作项上的，会自动把那一项加进 dependsOn；那一项合并后，说明会告诉你把这一项的基线改到哪里。Team({ action: "work.update", item, base }) 把未结束的工作项改到另一条基线：只改记录，要让它的工人 git merge 新基线。团队自己的基线由人在团队设置里改。
 - 分支名只取英文单词。标题里没有英文（比如中文标题）时，给 Team work.create 一个由几个英文单词组成的 branchHint，或给 Agent 一个英文的 description；否则分支名就是 team/work-<哈希>。
 - 评审只是建议：每轮用 Team({ action: "work.review", item, verdict, findings, summary, reviewer }) 记一笔，summary 用几行短句写明评审意见，给在团队面板上看的人；它不会改变工作项的状态。有阻塞问题时用 Send 把意见发给这个工作项的工人。
 - 工作都提交了、需要评审的也没有剩下阻塞问题时，用 work.ready 标为可合。worktree 有未提交改动时 work.ready 会拒绝。仓库有 knowledge/index.md 时，分支改了某个知识节点锚定的代码却没改这个节点，或新增了没有任何节点锚定的源文件，work.ready 照样标为可合，但会在 warnings.knowledge 里列出它们：把工人派回去补上，再 work.ready 一次。所以仓库有 knowledge/ 时，在每个工人的简报里写上：汇报完成前，在 worktree 里跑 bun scripts/knowledge.ts affected，更新它列出的节点。
@@ -227,6 +229,11 @@ export interface UnblockedNoteItem {
 	 * only, so it does not get the merged change until that change reaches its base.
 	 */
 	otherBase?: boolean;
+	/**
+	 * P3a: it was made from the merged item's own branch (stacked work): its base should move to
+	 * where that item merged, and its worker merge it in.
+	 */
+	stacked?: boolean;
 }
 
 /** Most dependents one {@link unblockedNote} lists by name. */
@@ -263,6 +270,10 @@ export function unblockedNote(
 			...listed.map((item) => {
 				const state = item.started ? "进行中" : "未开工";
 				const head = `- 「${oneLine(item.title)}」（${item.id}）：`;
+				if (item.stacked) {
+					const to = mergedBase ?? "团队的基线";
+					return `${head}${state}；它以这一项的分支为基线：用 Team work.update { item: "${item.id}", base: "${to}" } 把基线改为 ${to}，再让它的工人 git merge ${to}`;
+				}
 				if (item.otherBase)
 					return `${head}${state}；它基于 ${baseOf(item)}，work.sync 不会带来这次合并，要等它进入 ${baseOf(item)}`;
 				return `${head}${item.started ? "进行中，建议同步基线" : "未开工"}`;
@@ -287,6 +298,10 @@ export function unblockedNote(
 		...listed.map((item) => {
 			const state = item.started ? "in progress" : "not started";
 			const head = `- "${oneLine(item.title)}" (${item.id}): `;
+			if (item.stacked) {
+				const to = mergedBase ?? "the team's base";
+				return `${head}${state}; it was made from this item's branch: move its base to ${to} with Team work.update { item: "${item.id}", base: "${to}" }, then have its worker git merge ${to}`;
+			}
 			if (item.otherBase)
 				return `${head}${state}; it is based on ${baseOf(item)}, so work.sync won't bring this merge in until it reaches ${baseOf(item)}`;
 			return `${head}${item.started ? "in progress — consider syncing its base" : "not started"}`;

@@ -3487,7 +3487,7 @@
 	},
 	"teamTool": {
 		"work_create": "建立工作项",
-		"work_update": "修改依赖",
+		"work_update": "更新工作项",
 		"work_review": "记录评审",
 		"work_ready": "标记为可合并",
 		"work_merged": "已合并",

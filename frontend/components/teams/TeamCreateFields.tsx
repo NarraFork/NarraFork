@@ -3,14 +3,16 @@
  * the new-session dialog's "start as a team" both fill the team route's body with them.
  *
  * Kept free of query hooks and router imports, so the new-session dialog can render them without
- * pulling the team page's data layer into its bundle.
+ * pulling the team page's data layer into its bundle: the dialog reads the branches for the base
+ * picker itself (P3a) and passes them in, with the base to suggest.
  */
 import type { CreateTeamPayload } from "@frontend/lib/api/teams";
 import { Stack, Textarea, TextInput } from "@mantine/core";
-import { TEAM_BRANCH_MAX_LENGTH, TEAM_NAME_MAX_LENGTH } from "@shared/project-teams";
+import { TEAM_NAME_MAX_LENGTH } from "@shared/project-teams";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { checkTeamDraft } from "./team-draft";
+import { TeamBaseBranchField } from "./TeamBaseBranchField";
+import { type BaseBranchesState, checkTeamDraft, draftBaseBranch } from "./team-draft";
 
 export interface TeamDraft {
 	name: string;
@@ -31,11 +33,22 @@ export interface TeamDraft {
 	reset: () => void;
 }
 
-/** `initialName` prefills the name as a real value (the upgrade dialog's session title). */
-export function useTeamDraft({ initialName = "" }: { initialName?: string } = {}): TeamDraft {
+/**
+ * `initialName` prefills the name as a real value (the upgrade dialog's session title).
+ * `suggestedBaseBranch` fills the base until someone types in it (P3a: the project's default
+ * branch for a new team, the session's checkout branch for an upgrade); it may arrive later.
+ */
+export function useTeamDraft({
+	initialName = "",
+	suggestedBaseBranch,
+}: {
+	initialName?: string;
+	suggestedBaseBranch?: string | null;
+} = {}): TeamDraft {
 	const { t } = useTranslation("projects");
 	const [name, setName] = useState(initialName);
-	const [baseBranch, setBaseBranch] = useState("");
+	const [typedBase, setBaseBranch] = useState<string | null>(null);
+	const baseBranch = draftBaseBranch(typedBase, suggestedBaseBranch);
 	const [brief, setBrief] = useState("");
 	const [touched, setTouched] = useState(false);
 	const check = checkTeamDraft({ name, baseBranch, brief });
@@ -61,7 +74,7 @@ export function useTeamDraft({ initialName = "" }: { initialName?: string } = {}
 		},
 		reset: () => {
 			setName(initialName);
-			setBaseBranch("");
+			setBaseBranch(null);
 			setBrief("");
 			setTouched(false);
 		},
@@ -71,9 +84,12 @@ export function useTeamDraft({ initialName = "" }: { initialName?: string } = {}
 export function TeamCreateFields({
 	draft,
 	autoFocus = true,
+	branches = { status: "none", listing: null },
 }: {
 	draft: TeamDraft;
 	autoFocus?: boolean;
+	/** The base picker's branches (P3a); without them the base is a plain text field. */
+	branches?: BaseBranchesState;
 }) {
 	const { t } = useTranslation("projects");
 	return (
@@ -89,15 +105,14 @@ export function TeamCreateFields({
 				data-autofocus={autoFocus || undefined}
 				data-testid="create-team-name"
 			/>
-			<TextInput
+			<TeamBaseBranchField
 				label={t("teams.create.baseBranch")}
 				description={t("teams.create.baseBranchDescription")}
 				value={draft.baseBranch}
-				maxLength={TEAM_BRANCH_MAX_LENGTH}
-				onChange={(event) => draft.setBaseBranch(event.currentTarget.value)}
+				onChange={draft.setBaseBranch}
+				branches={branches}
 				error={draft.baseBranchError}
-				styles={{ input: { fontFamily: "var(--mantine-font-family-monospace)" } }}
-				data-testid="create-team-base-branch"
+				testId="create-team-base-branch"
 			/>
 			<Textarea
 				label={t("teams.create.brief")}

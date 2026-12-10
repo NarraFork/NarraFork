@@ -8,6 +8,7 @@ anchors:
   - server/services/teams/team-git.ts
   - server/services/teams/team-knowledge.ts
   - server/services/teams/work-item-dependencies.ts
+  - server/services/teams/work-item-base.ts
   - server/lib/agent/tools/team.ts
   - server/services/teams/__tests__/work-item-lifecycle.test.ts
   - server/services/teams/__tests__/work-item-branch-name.test.ts
@@ -48,6 +49,8 @@ keywords:
   - team_work_item_dependencies
   - dependsOn
   - work.update
+  - work.base_changed
+  - TEAM_BASE_BRANCH_UNRESOLVED
   - work.dependencies_changed
   - work.unblocked
   - TEAM_WORK_ITEM_NOT_QUEUED
@@ -77,10 +80,11 @@ verified_at: db39c51fd4170e3d89f6115c36ec0ef6d6f45b49
 - 状态：queued / in_progress / in_review / ready / merged / cancelled（`shared/project-teams.ts:TEAM_WORK_ITEM_STATES`）。
 - 看板五列：queued、in_progress、review（含 in_review 与 ready）、done（merged）、cancelled。
 - `work.create`：
-  - 先经现有 narrator worktree 创建通道建分支 `team/<slug>-<id 哈希 8 位>` 与 worktree，起点按团队的起点模式（`team-work-start.ts:workStartPoint`：`origin/<基线>` 先拉取到远程跟踪 ref 再传那个提交，或本地基线；见[合并工作项与基线配置](merge.md)），`work.created` 记 `startFrom`；行的 `base_ref` 永远是基线分支名；
+  - 先经现有 narrator worktree 创建通道建分支 `team/<slug>-<id 哈希 8 位>` 与 worktree，起点按团队的起点模式（`team-work-start.ts:workStartPoint`：`origin/<基线>` 先拉取到远程跟踪 ref 再传那个提交，或本地基线；见[合并工作项与基线配置](merge.md)），`work.created` 记 `startFrom`；行的 `base_ref` 是这一项的基线：默认团队基线，协调者可用 `base` 另指（见下文「自己的基线」）；
   - slug 只取 ASCII 单词（`workBranchSlug`：NFKD 去重音、全角折半，其余文字不音译，最多 40 字符），先取协调者给的 `branchHint`，再取标题，都没有就是 `work`；全 ASCII 是为了过 `gitBranchName`、worktree 服务的 ref 检查和 `git check-ref-format`，哈希保证唯一。`Agent({ isolation })` 的标题没有 ASCII 单词时用 description 当 hint。已有分支不改名；
   - 再写行与 `work.created` 事件，初始 `queued`。
 - `Agent({ isolation: "worktree" })` 建的是 kind=`isolated` 的项，初始 `in_progress`。子代理结束时若没有提交也没有未提交改动，就清理 worktree 并取消该项（`settleIsolatedWorkItem`）。
+- 自己的基线（P3a，`teams/work-item-base.ts`）：`work.create` 与 `Agent({ isolation: "worktree" })` 可带 `base`（本地分支、`origin/<分支>` 或别的工作项的 `team/…` 分支；`Agent` 不带 `isolation` 时给 `base` 直接报错）。与团队基线不同时先在项目仓库 `resolveCommit`，解析不出 409 `TEAM_BASE_BRANCH_UNRESOLVED`（`origin/*` 的消息提示先 `git fetch origin`），不建 worktree；写入 `base_ref`，worktree 从它开出。基线是本团队另一项的分支（`workItemOnBranch`，只认 `team/` 前缀）时：起点与 `work.sync` 一律按本地模式（`startSettingsFor`，项分支不在 origin 上），还没结束且不是 isolated 的项自动把那一项加进 `dependsOn`（照样查上限与环），`work.created` 记 `stackedOn`；被依赖的项合并后，提醒里那一行让协调者用 `work.update { item, base: <它合进的分支> }` 改基线再让工人 `git merge`（`unblockedNote` 的 `stacked`）。`work.update { item, base }`（`setWorkItemBase`）对任何没结束的项都能改，只改记录（不动 worktree），记 `work.base_changed`（`from/to/stackedOn?`），结果让协调者把 `git merge <新基线>` 交给工人；已结束 409 `TEAM_WORK_ITEM_FINISHED`，基线是自己的分支 400，相同不记；指向别的项分支同样自动加依赖（已开始的项也加，这是它唯一加依赖的路），成环照样 409 `TEAM_WORK_ITEM_DEPENDENCY_CYCLE`。团队默认基线只由人在团队设置里改。所有比较（diff、改动路径、ready、祖先检测、合并核对）本来就读 `item.baseRef ?? team.baseBranch`。
 - 第一层子代理经 `attachWorker` 记为工作者，queued 的项随之开始。开始 queued 项的只有协调者自己的 `Agent({ workdir: <它的 worktree> })`（`tools/task.ts` 用 `workItemAtWorktree` 找到还没有工作者的项后在创建钩子里 `attachWorker`；查找先比原样写法和它的真实路径（`realpath`，最多等 2 秒），在文件名不分大小写的平台（Windows、macOS，`platform-path.ts:caseInsensitiveFileNames`）再按折叠大小写的键从本团队的进行中项（最多 500 项）里筛出候选，候选还必须和所给路径是磁盘上同一个目录（`stat` 的 dev 与 inode 相同，最多等 2 秒，拿不准就不算；那两个平台也可能有区分大小写的卷，只差大小写的另一个目录不能被当成这个 worktree），Linux 仍区分大小写；找到后工人在记录的 worktree 路径里跑），没有调度器，也没有任何自动开始。同一个工作者再记一次什么都不变；已有别的工作者（并发的另一次调用先记上）时 409 `TEAM_WORK_ITEM_CHANGED`。创建钩子里的拒绝让这次 `Agent` 调用失败：`subagent-runner.ts` 把还没运行的子代理归档（`archiveUnstartedSubagent`），`task.ts` 再调 `settleFailedStart`；后者不碰已由别的工作者持有的项（不退回队列、不清理 worktree），所以被拒的一方既不会留下没人记录、仍在 worktree 里干活的子代理，也不会动赢的一方的项。
 
 依赖（D，`teams/work-item-dependencies.ts`，表 `team_work_item_dependencies`，迁移 SQLite 0266、PG 0083）：
@@ -148,7 +152,7 @@ verified_at: db39c51fd4170e3d89f6115c36ec0ef6d6f45b49
 - 服务端读 git 只经 `teams/team-git.ts`：禁用 hook、fsmonitor、外部 diff/textconv、写 index，读上限沿用 `gitService`（60s、1MB；`readBlob` 按 blob 大小限输出）。`changedPaths`、`branchFileChanges`、`treeEntry`、`treeBlobs`、`readBlob`、`mergeBase`、`numstat`（`diff --numstat --no-relative -z`，路径总是相对仓库根，512KB 上限，超出标 `truncated`）、`fileDiff`（单个从仓库根算起的字面路径 `:(top,literal)` 的 `diff -U3 --no-relative`，git 在子目录里跑也一样，经 `stdoutStream` 读到上限 +1 字节即停）只读提交与对象，不读工作区；前两者可传入钉住的提交。团队面板的大小、工作项详情与 diff 都经它们（`team-work-view.ts`）。同一文件的 `isGitWorkTree`（10s 超时）供建团队和 `resolve-directory` 判断项目目录是否 git 工作树。
 
 `Team` 工具（`server/lib/agent/tools/team.ts`，仅 team trait 会话提供）：
-- 动作：work.list/create/update/review/ready/merged/sync/cancel、brief、checkin、cleanup、decision；`work.list` 最多 30 项。`work.update` 只改依赖（`dependsOn`），是写动作；`work.merged` 是记账动作。
+- 动作：work.list/create/update/review/ready/merged/sync/cancel、brief、checkin、cleanup、decision；`work.list` 最多 30 项。`work.update` 改依赖（`dependsOn`）和/或基线（`base`），两者都没给 400 `INVALID_ARGUMENT`，是写动作；`work.merged` 是记账动作。
 - 工具描述与协调者提示词（`lib/prompts/team-lead.ts` 中英文）写了 ready 的条件与 `warnings.knowledge`、评审是建议、`work.merged` 的用法；提示词还让协调者在仓库有 `knowledge/` 时，在工作者简报里要求完成前跑 `bun scripts/knowledge.ts affected` 并更新列出的节点。团队的每个子代理（两层）在自己的提示词后都有一段固定的「团队工作规则」（范围、测试与知识树、git 安全、合并、评审的阻塞定义），团队简报有内容时跟在后面（`getTeamBriefSection`，见[协调者](coordinator.md)）。
 - 权限逐动作判定（`narrator-permission.ts`）：记账类与团队自己的 worktree 创建/同步在只读之外也允许，`cleanup` 总要人批准。
 
@@ -157,7 +161,7 @@ verified_at: db39c51fd4170e3d89f6115c36ec0ef6d6f45b49
 - `teams/work-item-ports.ts`：与 worktree 服务的端口；`teams/team-git.ts`：只读 git。
 - `teams/team-knowledge.ts`：ready 的知识检查与它的上限。
 - `teams/work-item-dependencies.ts`：依赖的读写、查环、合并后的提醒（候选、只记一次、一条说明）。
-- 测试：`work-item-lifecycle.test.ts`、`work-item-knowledge.test.ts`、`team-checkin-brief.test.ts`、`work-item-dependencies.test.ts`（设置/清空、各拒绝码、已取消与跨基线的目标能写、依赖未合并照样开工、未开始的项不能评审或就绪、刷新事件、一次合并一条说明并列出进行中的项、只记一次与依赖变更后再提醒、某一项记录失败不丢其余项的提醒、不被已结束的项挤掉、已取消的依赖不再等且 `work.cancel` 点名因此不再等的项）；`tools/__tests__/agent-team-worktree.test.ts` 覆盖 Agent 进依赖未合并的项照样开工（含 worktree 的另一种写法：符号链接、大小写）和创建钩子里被拒的记录（别的工作者先记上；查完后才加的依赖不拒）；`team-work-start.test.ts` 钉着合并只在本地基线、团队从 origin 开始时也提醒，以及代理 squash 合并的提醒。
+- 测试：`work-item-lifecycle.test.ts`、`work-item-knowledge.test.ts`、`team-checkin-brief.test.ts`、`work-item-dependencies.test.ts`（设置/清空、各拒绝码、已取消与跨基线的目标能写、依赖未合并照样开工、未开始的项不能评审或就绪、刷新事件、一次合并一条说明并列出进行中的项、只记一次与依赖变更后再提醒、某一项记录失败不丢其余项的提醒、不被已结束的项挤掉、已取消的依赖不再等且 `work.cancel` 点名因此不再等的项）；`tools/__tests__/agent-team-worktree.test.ts` 覆盖 Agent 进依赖未合并的项照样开工（含 worktree 的另一种写法：符号链接、大小写）和创建钩子里被拒的记录（别的工作者先记上；查完后才加的依赖不拒）；其中 「P3a: a work item's own base」 钉着 `base` 的解析与拒绝、叠在别的项分支上的起点与自动依赖（远程模式团队也按本地起点、isolated 不加依赖、合并提醒里的改基线指令）、`work.update` 改基线（只改记录、已开始也能改、成环/自身分支/已结束的拒绝）；`team-work-start.test.ts` 钉着合并只在本地基线、团队从 origin 开始时也提醒，以及代理 squash 合并的提醒。
 
 ## 改它时
 - 加一个 `Team` 工具动作：`shared/project-teams.ts:TEAM_TOOL_ACTIONS`、`tools/team.ts` 的参数与分发、`narrator-permission.ts` 的逐动作分类（`isTeamReadAction`/`isTeamCleanupCall`，漏了会被当成写动作或绕过批准）、`team-status.ts` 与前端 `team-page-model.ts` 里对事件种类的文案。

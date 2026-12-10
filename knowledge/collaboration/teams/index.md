@@ -22,7 +22,7 @@ verified_at: db39c51fd4170e3d89f6115c36ec0ef6d6f45b49
 
 项目团队 = 一个带 `team` trait（`TEAM_TRAIT`，与 `hasTeamTrait` 一起在无依赖叶子 `shared/team-trait.ts`，`shared/project-teams.ts` 转出；DB 读 worker 只能引这个叶子）的协调者叙述者 + 它在 `project_teams` 表里的一行。协调者自己只做统筹，具体工作由它派出的子代理完成；每个工作项对应一条分支和一个 worktree，由（按风险、建议性的）评审、同步、合并判定推进到收尾。协调者的会话页把这一切放在团队面板里给多人看和批（没有单独的团队页，旧 URL 只重定向到会话页）。
 
-仅 SQLite：`/api/projects/:projectId/teams*`、`team-github`、`team-overlaps`、`path-locks`、`path-locks/*` 在 PostgreSQL 上经 `requireSqliteProjectMutation` 返回 503 `POSTGRES_UNSUPPORTED`（`server/routes/project-teams.ts` 文件顶部的六个 `use`）。
+仅 SQLite：`/api/projects/:projectId/teams*`、`team-github`、`team-overlaps`、`path-locks`、`path-locks/*` 在 PostgreSQL 上经 `requireSqliteProjectMutation` 返回 503 `POSTGRES_UNSUPPORTED`（`server/routes/project-teams.ts` 文件顶部的六个 `use`），只读的 `teams/branches`（P3a 基线选择器的分支列表，见[团队与成员](records.md)）也一样。
 
 注意：`server/lib/agent/tools/team-status.ts` 的 `TeamStatus` 工具与项目团队无关，它查询的是当前会话的子代理和后台 bash 任务（见子代理节点）；团队的 `team_status` 是写进协调者历史的系统行，见协调者子节点。
 

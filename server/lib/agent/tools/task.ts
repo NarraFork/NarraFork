@@ -21,8 +21,11 @@ const TASK_DESCRIPTION =
 	"Task text to assign to the new session. Its recipient reports completion explicitly with Send; a final chat reply does not complete it. This is not an outline address.";
 
 const ISOLATION_DESCRIPTION =
-	'Team coordinators only: "worktree" creates a team work item (its own branch from the team\'s base and its own worktree) and starts the agent there (default subagent_type "worker"). ' +
+	'Team coordinators only: "worktree" creates a team work item (its own branch from the team\'s base, or from base, and its own worktree) and starts the agent there (default subagent_type "worker"). ' +
 	"When that run ends with no commit and no uncommitted change, the worktree is removed and the item cancelled; otherwise the item stays in progress. Not combinable with workdir.";
+
+const BASE_DESCRIPTION =
+	"With isolation \"worktree\": the ref the work item starts from and merges back into, instead of the team's base: a local branch, origin/<branch> (as last fetched: git fetch first), or another work item's branch to stack on it. Defaults to the team's base.";
 
 const TITLE_DESCRIPTION =
 	"With isolation \"worktree\": the work item's title (also names its branch; a title without English words leaves the branch to description's English words). Defaults to description.";
@@ -135,6 +138,7 @@ function buildParameters() {
 			task: z.string().optional().describe(TASK_DESCRIPTION),
 			isolation: z.enum(["worktree"]).optional().describe(ISOLATION_DESCRIPTION),
 			title: z.string().max(200).optional().describe(TITLE_DESCRIPTION),
+			base: z.string().min(1).max(200).optional().describe(BASE_DESCRIPTION),
 			alias: z
 				.string()
 				.optional()
@@ -230,6 +234,10 @@ function buildRawJsonSchema(): Record<string, unknown> {
 			},
 			title: {
 				description: TITLE_DESCRIPTION,
+				type: "string",
+			},
+			base: {
+				description: BASE_DESCRIPTION,
 				type: "string",
 			},
 		},
@@ -429,6 +437,12 @@ async function launchSession(
 	// an item's own worktree delegates into it. Either way the subagent becomes its worker.
 	let workItem: { teamId: string; id: string; branch: string | null; created: boolean } | null =
 		null;
+	if (raw.base !== undefined && raw.isolation === undefined)
+		return {
+			output:
+				'Agent error: base is the start of a new work item; use it with isolation "worktree" (or Team work.create).',
+			isError: true,
+		};
 	if (raw.isolation !== undefined || workdir) {
 		const { coordinatedTeamId } = await import("@server/services/teams/team-membership");
 		const teamId = coordinatedTeamId(ctx.narratorId);
@@ -464,6 +478,7 @@ async function launchSession(
 					// A title with no ASCII words (a Chinese title) cannot name the branch.
 					branchHint: items.workBranchSlug(title) ? undefined : description,
 					kind: TEAM_ISOLATED_WORK_KIND,
+					base: raw.base,
 					actor: { kind: "agent", id: ctx.narratorId },
 					principal: await narratorWorktreePrincipalForTool(ctx),
 					signal: ctx.signal,

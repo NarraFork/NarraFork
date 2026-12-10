@@ -1,17 +1,20 @@
 /**
- * 团队设置 from the header's 「…」 menu: the team's base branch, where new work items start
+ * 团队设置 from the header's 「…」 menu: the team's base branch (a picker over the coordinator's
+ * checkout's branches, P3a; a text field when they cannot be listed), where new work items start
  * (`origin/<base>` or the local base; absent follows the project default, shown with what it
  * resolves to) and the brief (`PATCH …/teams/:teamId`, members; an archived team refuses). The
  * same field rules as creating a team (`shared/project-team-draft.ts`).
  */
+import { useNarratorBaseBranches } from "@frontend/hooks/useNarratorBaseBranches";
 import { useUpdateTeam } from "@frontend/hooks/useTeams";
 import { describeApiError } from "@frontend/lib/api-error";
-import { Alert, Button, Group, Modal, Select, Stack, Textarea, TextInput } from "@mantine/core";
+import { Alert, Button, Group, Modal, Select, Stack, Textarea } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { teamBaseBranchSchema, teamBriefSchema } from "@shared/project-team-draft";
 import type { TeamDetail, TeamSettingsPatch, TeamWorkStart } from "@shared/project-teams";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { TeamBaseBranchField } from "./TeamBaseBranchField";
 
 const SETTINGS_ERROR_CODES = new Set([
 	"TEAM_BASE_BRANCH_UNRESOLVED",
@@ -51,6 +54,8 @@ export function TeamSettingsModal({
 }) {
 	const { t } = useTranslation("projects");
 	const update = useUpdateTeam(projectId, team?.id ?? "");
+	// The team's id is its coordinator session's: its checkout lists the repository's branches.
+	const branches = useNarratorBaseBranches(opened && team ? team.id : null);
 	const [baseBranch, setBaseBranch] = useState("");
 	const [brief, setBrief] = useState("");
 	const [workStart, setWorkStart] = useState<WorkStartChoice>("default");
@@ -111,13 +116,14 @@ export function TeamSettingsModal({
 	return (
 		<Modal opened={opened} onClose={close} title={t("teams.page.settings.title")} size="md">
 			<Stack>
-				<TextInput
+				<TeamBaseBranchField
 					label={t("teams.create.baseBranch")}
 					description={t("teams.create.baseBranchDescription")}
 					value={baseBranch}
-					onChange={(event) => setBaseBranch(event.currentTarget.value)}
+					onChange={setBaseBranch}
+					branches={branches}
 					error={branchError ?? (refusedBase ? refusalText : null)}
-					data-testid="team-settings-base"
+					testId="team-settings-base"
 				/>
 				<Select
 					label={t("teams.page.settings.workStart.label")}

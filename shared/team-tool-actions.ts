@@ -36,8 +36,9 @@ export type TeamToolActionKey = (typeof TEAM_TOOL_ACTION_KEYS)[number];
  */
 export const TEAM_TOOL_ACTION_EVENT_LABEL: Readonly<Record<TeamToolActionKey, string | null>> = {
 	"work.create": "work_created",
-	// work.update only replaces a queued item's dependencies.
-	"work.update": "work_dependencies_changed",
+	// work.update records either work.dependencies_changed or work.base_changed (P3a): its own
+	// wording, matching neither.
+	"work.update": null,
 	"work.review": "work_review",
 	"work.ready": "work_ready",
 	"work.merged": "work_merged",

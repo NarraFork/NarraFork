@@ -36,6 +36,7 @@
 
 import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
+import { teamBaseBranchSchema } from "@shared/project-team-draft";
 import type { TeamDetail, TeamSettings } from "@shared/project-teams";
 import {
 	TEAM_DISBAND_NOTE_SOURCE,
@@ -75,6 +76,7 @@ import { announceTeamChange } from "../narrator-sharing";
 import { removeTabFromAllUsers } from "../user-preferences-service";
 import { forgetCoordinatorRun } from "./coordinator-limits";
 import { removeCoordinatorOutputs } from "./coordinator-outputs";
+import { teamGit } from "./team-git";
 import { assertTeamRemovable, deleteTeamOfNarratorInTransaction } from "./team-records";
 import {
 	assertTeamProjectUsable,
@@ -114,6 +116,7 @@ const SESSION_COLUMNS = {
 	oauthPolicySnapshotJson: true,
 	workspaceRevision: true,
 	ownerUserId: true,
+	cwd: true,
 } as const;
 
 type SessionRow = {
@@ -441,6 +444,32 @@ async function prepareUpgrade(
 	return { revision: workspace.revision, cwd: workspace.cwd, rootPath: workspace.git.rootPath };
 }
 
+/**
+ * The branch a session's checkout is on, when the project's repository has it: an upgraded team's
+ * default base (P3a). Null when detached or unborn, when git cannot read it in time, or when the
+ * name does not resolve in the project's repository (a session working in another repository is
+ * refused later, by `prepareUpgrade`, with its own code).
+ */
+async function checkoutBranchOf(cwd: string | null, gitPath: string): Promise<string | null> {
+	if (!cwd) return null;
+	try {
+		const [{ safeSpawn }, { GIT_PROBE_MAX_BYTES, GIT_PROBE_TIMEOUT_MS }] = await Promise.all([
+			import("../../lib/spawn"),
+			import("../git-workspace"),
+		]);
+		const head = await safeSpawn({
+			cmd: ["git", "--no-optional-locks", "-C", cwd, "symbolic-ref", "--quiet", "--short", "HEAD"],
+			timeout: GIT_PROBE_TIMEOUT_MS,
+			maxOutputBytes: GIT_PROBE_MAX_BYTES,
+		});
+		const branch = head.exitCode === 0 && !head.stdoutTruncated ? head.stdout.trim() : "";
+		if (!branch || !teamBaseBranchSchema.safeParse(branch).success) return null;
+		return (await teamGit(gitPath).resolveCommit(`refs/heads/${branch}`)) ? branch : null;
+	} catch {
+		return null;
+	}
+}
+
 /** Whether two local paths name the same directory (real paths; spelled paths when unreadable). */
 async function samePath(a: string, b: string): Promise<boolean> {
 	const canonical = (value: string) =>
@@ -503,9 +532,12 @@ export async function upgradeSessionToTeam(
 			"TEAM_NAME_INVALID",
 		);
 
-	// The same git checks as `createTeam`, before anything is written and outside the
+	// P3a: without a given base, the branch the session's checkout is on, else the project's
+	// default. The same git checks as `createTeam`, before anything is written and outside the
 	// transaction (async git); the transaction re-reads the project row they were made against.
-	const baseBranch = input.baseBranch ?? project.defaultBranch ?? "main";
+	const checkoutBranch =
+		input.baseBranch === undefined ? await checkoutBranchOf(session.cwd ?? null, gitPath) : null;
+	const baseBranch = input.baseBranch ?? checkoutBranch ?? project.defaultBranch ?? "main";
 	await assertTeamProjectUsable({ gitPath }, baseBranch);
 
 	const workspace = await prepareUpgrade(narratorId, actingUserId, gitPath);
@@ -530,10 +562,12 @@ export async function upgradeSessionToTeam(
 			if (!currentProject) throw new NotFoundError("Project", project.id);
 			if (currentProject.status === "archived")
 				throw new AppError("An archived project cannot get a new team", 409, "PROJECT_ARCHIVED");
-			// The git checks ran against this directory and, without a given base, this default.
+			// The git checks ran against this directory and, when the base came from it, this default.
 			if (
 				currentProject.gitPath !== gitPath ||
-				(input.baseBranch === undefined && currentProject.defaultBranch !== project.defaultBranch)
+				(input.baseBranch === undefined &&
+					checkoutBranch === null &&
+					currentProject.defaultBranch !== project.defaultBranch)
 			)
 				throw projectChangedError();
 			if (resolvedProjectIn(tx, fresh) !== project.id) throw otherProjectError();

@@ -82,6 +82,14 @@ import {
 	workStartPoint,
 } from "./team-work-start";
 import {
+	assertItemBaseResolves,
+	isUnfinished,
+	parseItemBase,
+	type StackedOnItem,
+	startSettingsFor,
+	workItemOnBranch,
+} from "./work-item-base";
+import {
 	checkDependencies,
 	confirmUnblocks,
 	deliverUnblockedNotes,
@@ -509,6 +517,11 @@ export interface CreateWorkItemInput {
 	kind?: string;
 	/** D: ids of items of the same team this one waits for to merge before it may start. */
 	dependsOn?: readonly string[];
+	/**
+	 * P3a: the ref the item starts from and merges back into, instead of the team's base: a branch,
+	 * `origin/<b>`, or another work item's branch (then prefilled into `dependsOn` while unfinished).
+	 */
+	base?: string;
 	/** Who asked: the coordinator agent (its id) — the person behind its turn is `principal`. */
 	actor: WorkActor;
 	principal: NarratorPrincipal;
@@ -516,9 +529,10 @@ export interface CreateWorkItemInput {
 }
 
 /**
- * Create a work item: its branch (from the team's base branch) and worktree through the existing
- * creation path, then the row and its event. The worktree is made first: if the row could not be
- * written afterwards, the worktree is still recorded by the worktree registry, never orphaned.
+ * Create a work item: its branch (from the team's base branch, or the item's own `base`) and
+ * worktree through the existing creation path, then the row and its event. The worktree is made
+ * first: if the row could not be written afterwards, the worktree is still recorded by the
+ * worktree registry, never orphaned.
  */
 export async function createWorkItem(input: CreateWorkItemInput): Promise<WorkItemRow> {
 	const team = requireActiveTeam(input.coordinatorId);
@@ -532,15 +546,29 @@ export async function createWorkItem(input: CreateWorkItemInput): Promise<WorkIt
 	const branchName = workItemBranchName(id, title, input.branchHint);
 	const kind = input.kind ?? TEAM_DEFAULT_WORK_KIND;
 	// D: checked before anything is made, so a refused set leaves no worktree behind.
-	const dependsOn = normalizeDependencyIds(input.dependsOn ?? []);
+	let dependsOn = normalizeDependencyIds(input.dependsOn ?? []);
 	if (dependsOn.length > 0 && kind === TEAM_ISOLATED_WORK_KIND)
 		throw new ValidationError("An isolated work item starts at once; it cannot wait for others");
+	// P3a: the item's own base, checked to name a commit before anything is made.
+	const base = input.base === undefined ? team.baseBranch : parseItemBase(input.base);
+	if (base !== team.baseBranch) await assertItemBaseResolves(team.projectId, base);
+	const stackedOn = workItemOnBranch(team.teamId, base);
+	// Stacked on an unfinished item: its merge reminds the coordinator to move this base back. An
+	// isolated item waits for nothing, so it gets no dependency.
+	if (
+		stackedOn &&
+		isUnfinished(stackedOn.state) &&
+		kind !== TEAM_ISOLATED_WORK_KIND &&
+		!dependsOn.includes(stackedOn.id)
+	)
+		dependsOn = normalizeDependencyIds([...dependsOn, stackedOn.id]);
 	checkDependencies(db, team.teamId, null, dependsOn);
-	// W: from origin/<base> (fetched into the remote-tracking ref only) or the local base.
+	// W: from origin/<base> (fetched into the remote-tracking ref only) or the local base; another
+	// item's branch as it is.
 	const start = await workStartPoint({
 		projectId: team.projectId,
-		baseBranch: team.baseBranch,
-		settings: team.settings,
+		baseBranch: base,
+		settings: stackedOn ? { ...team.settings, workStart: "local" } : team.settings,
 	});
 	await assertStartNotReplaced(team.projectId, start);
 	const port = await ports();
@@ -550,7 +578,7 @@ export async function createWorkItem(input: CreateWorkItemInput): Promise<WorkIt
 		requestId: `team-${id}`,
 		branchName,
 		// The fetched commit itself: a remote-tracking ref would also set the branch's upstream.
-		baseRef: start.commit ?? team.baseBranch,
+		baseRef: start.commit ?? base,
 		signal: input.signal,
 	});
 	const resource = db
@@ -584,7 +612,7 @@ export async function createWorkItem(input: CreateWorkItemInput): Promise<WorkIt
 				kind,
 				state: kind === TEAM_ISOLATED_WORK_KIND ? "in_progress" : "queued",
 				branchName,
-				baseRef: team.baseBranch,
+				baseRef: base,
 				worktreeResourceId: resource.id,
 				headSha: head,
 				createdBy: input.principal.userId || null,
@@ -601,7 +629,8 @@ export async function createWorkItem(input: CreateWorkItemInput): Promise<WorkIt
 				title,
 				kind,
 				branch: branchName,
-				baseRef: team.baseBranch,
+				baseRef: base,
+				...(stackedOn ? { stackedOn: stackedOn.id } : {}),
 				startFrom: start.label,
 				...(start.fetched === false ? { fetched: false } : {}),
 				worktree: created.path,
@@ -1172,6 +1201,94 @@ export function setWorkItemDependencies(input: {
 	return { item: requireWorkItem(team.teamId, item.id), changed };
 }
 
+/** What `work.update { base }` did. */
+export interface WorkItemBaseChange {
+	item: WorkItemRow;
+	changed: boolean;
+	/** The base before the change (the item's own, else the team's). */
+	previous: string;
+	/** The work item whose branch the new base is, when it is one. */
+	stackedOn: StackedOnItem | null;
+	/** That item was added to this one's `dependsOn` (it is unfinished and was not listed). */
+	dependencyAdded: boolean;
+}
+
+/**
+ * P3a: move an unfinished item to another base (`Team` `work.update` with `base`). The record only:
+ * `base_ref` changes, the branch and worktree do not; the worker merges the new base in, and from
+ * then on its changed paths, size, diff, ready and landing checks compare with the new base. The
+ * base is checked to name a commit first (`TEAM_BASE_BRANCH_UNRESOLVED`). A base that is another
+ * unfinished item's branch adds that item to `dependsOn` (count and cycle checked as for
+ * `work.update { dependsOn }`, which a started item cannot use: this is the one way a started
+ * item gains a dependency). Recorded as `work.base_changed`.
+ */
+export async function setWorkItemBase(input: {
+	coordinatorId: string;
+	itemId: string;
+	base: string;
+	actor: WorkActor;
+}): Promise<WorkItemBaseChange> {
+	const team = requireActiveTeam(input.coordinatorId);
+	const read = requireWorkItem(team.teamId, input.itemId);
+	requireLive(read);
+	const base = parseItemBase(input.base);
+	if (read.branchName && (base === read.branchName || base === `refs/heads/${read.branchName}`))
+		throw new ValidationError(`Work item ${read.id} cannot be its own base`);
+	const previous = read.baseRef ?? team.baseBranch;
+	if (base === previous)
+		return {
+			item: read,
+			changed: false,
+			previous,
+			stackedOn: workItemOnBranch(team.teamId, base),
+			dependencyAdded: false,
+		};
+	await assertItemBaseResolves(team.projectId, base);
+	// Read again after the git check: a concurrent change is refused by `updateItem`.
+	const item = requireWorkItem(team.teamId, input.itemId);
+	requireLive(item);
+	assertNotMerging(item.id);
+	const stackedOn = workItemOnBranch(team.teamId, base);
+	const now = new Date().toISOString();
+	let dependencyAdded = false;
+	db.transaction((tx) => {
+		if (stackedOn && isUnfinished(stackedOn.state) && item.kind !== TEAM_ISOLATED_WORK_KIND) {
+			const current = (readDependencies([item.id], tx).get(item.id) ?? []).map((ref) => ref.id);
+			if (!current.includes(stackedOn.id)) {
+				const ids = normalizeDependencyIds([...current, stackedOn.id]);
+				dependencyAdded = writeDependencies(tx, {
+					teamId: team.teamId,
+					itemId: item.id,
+					refs: checkDependencies(tx, team.teamId, item.id, ids),
+					actor: input.actor,
+					at: now,
+				});
+			}
+		}
+		updateItem(tx, item, { baseRef: base }, now);
+		recordWorkEvent(tx, {
+			teamId: team.teamId,
+			workItemId: item.id,
+			kind: "work.base_changed",
+			actor: input.actor,
+			detail: {
+				from: previous,
+				to: base,
+				...(stackedOn ? { stackedOn: stackedOn.id } : {}),
+			},
+			at: now,
+		});
+	});
+	eventBus.emit({ type: "team:communication_changed", teamId: team.teamId });
+	return {
+		item: requireWorkItem(team.teamId, item.id),
+		changed: true,
+		previous,
+		stackedOn,
+		dependencyAdded,
+	};
+}
+
 /**
  * The background pass found an item's head inside its base branch (X): the work landed, so the
  * item is merged — its worker's path locks are released (in `updateItem`), its stored changed paths
@@ -1281,6 +1398,7 @@ function markMerged(input: {
 	let merged = false;
 	let candidates: UnblockCandidate[] = [];
 	let mergedTitle = "";
+	let mergedBranch: string | null = null;
 	let changedTeamId: string | null = null;
 	try {
 		db.transaction((tx) => {
@@ -1301,6 +1419,7 @@ function markMerged(input: {
 				return;
 			merged = true;
 			mergedTitle = item.title;
+			mergedBranch = item.branchName;
 			changedTeamId = item.teamId;
 			updateItem(
 				tx,
@@ -1349,6 +1468,7 @@ function markMerged(input: {
 						id: input.itemId,
 						title: mergedTitle,
 						base: candidates[0]?.mergedBase ?? null,
+						branch: mergedBranch,
 					},
 					items: unblocked,
 				}),
@@ -1803,10 +1923,12 @@ export async function syncWorkItem(input: {
 	const git = teamGit(requireWorktree(item));
 	// W: the team's work start decides what a sync brings in: origin/<base> (fetched into the
 	// remote-tracking ref first) or the local base.
+	const base = item.baseRef ?? team.baseBranch;
 	const start = await workStartPoint({
 		projectId: team.projectId,
-		baseBranch: item.baseRef ?? team.baseBranch,
-		settings: team.settings,
+		baseBranch: base,
+		// P3a: another item's branch is synced from as it is, never fetched from origin.
+		settings: startSettingsFor(team.teamId, base, team.settings),
 	});
 	const baseRef = start.label;
 	const baseSha = start.commit ?? (await git.resolveCommit(start.ref));

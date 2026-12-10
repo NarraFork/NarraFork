@@ -121,6 +121,33 @@ describe("the upgrade request", () => {
 		untitled.unmount();
 	});
 
+	test("P3a: the base starts as the suggestion once it is known, until someone types", () => {
+		const client = new QueryClient();
+		let suggestion: string | undefined;
+		const draft = mountHook(
+			() => useTeamDraft({ initialName: "Feature work", suggestedBaseBranch: suggestion }),
+			client,
+		);
+		expect(draft.current.baseBranch).toBe("");
+		// The checkout's branch arrives with the listing: the next render shows it.
+		suggestion = "feature/linked";
+		act(() => draft.current.setName("Feature work, stacked"));
+		expect(draft.current.baseBranch).toBe("feature/linked");
+		let payload = null as ReturnType<TeamDraft["submit"]>;
+		act(() => {
+			payload = draft.current.submit();
+		});
+		expect(payload).toEqual({ name: "Feature work, stacked", baseBranch: "feature/linked" });
+		// Typed (even cleared) wins over the suggestion; reset brings the suggestion back.
+		act(() => draft.current.setBaseBranch(""));
+		expect(draft.current.baseBranch).toBe("");
+		act(() => draft.current.setBaseBranch("release"));
+		expect(draft.current.baseBranch).toBe("release");
+		act(() => draft.current.reset());
+		expect(draft.current.baseBranch).toBe("feature/linked");
+		draft.unmount();
+	});
+
 	test("refusals are worded per code in both locales; others fall back", async () => {
 		for (const lng of ["en", "zh-CN"] as const) {
 			const i18n = await i18nFor(lng);

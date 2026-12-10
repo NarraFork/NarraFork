@@ -7,6 +7,7 @@
  * Also `teamErrorMessage`: the upgrade and disband refusals have their own codes; each gets a
  * sentence in the reader's language, anything else the usual API error text.
  */
+import { useNarratorBaseBranches } from "@frontend/hooks/useNarratorBaseBranches";
 import { useUpgradeToTeam } from "@frontend/hooks/useTeams";
 import type { UpgradeToTeamPayload } from "@frontend/lib/api/teams";
 import { describeApiError } from "@frontend/lib/api-error";
@@ -14,6 +15,7 @@ import { Alert, Button, Group, Modal, Stack, Text } from "@mantine/core";
 import type { TeamDetail } from "@shared/project-teams";
 import { useTranslation } from "react-i18next";
 import { TeamCreateFields, useTeamDraft } from "./TeamCreateFields";
+import { upgradeDefaultBase } from "./team-draft";
 
 type Translate = ReturnType<typeof useTranslation>["t"];
 
@@ -68,9 +70,15 @@ export function UpgradeToTeamModal({
 }) {
 	const { t } = useTranslation("projects");
 	const upgrade = useUpgradeToTeam(projectId);
+	// P3a: the session's own checkout lists the branches, and the base starts as the branch it is
+	// on (the server's default too).
+	const branches = useNarratorBaseBranches(opened ? narratorId : null);
 	// The same fields and client checks as creating a team (`checkTeamDraft`); the name starts as
 	// the session's title, a real value rather than a placeholder.
-	const draft = useTeamDraft({ initialName: title ?? "" });
+	const draft = useTeamDraft({
+		initialName: title ?? "",
+		suggestedBaseBranch: upgradeDefaultBase(branches.listing) || undefined,
+	});
 	const submit = () => {
 		if (!draft.submit()) return;
 		upgrade.mutate(buildUpgradePayload(narratorId, draft, title), {
@@ -87,7 +95,7 @@ export function UpgradeToTeamModal({
 			>
 				<Stack>
 					<Text size="sm">{t("teams.upgrade.intro")}</Text>
-					<TeamCreateFields draft={draft} />
+					<TeamCreateFields draft={draft} branches={branches} />
 					{upgrade.isError && (
 						<Alert color="red" title={t("teams.upgrade.failed")} data-testid="upgrade-team-error">
 							{teamErrorMessage(upgrade.error, t, "upgrade")}
