@@ -34,9 +34,9 @@ verified_at: f5628c2f02cfe9e06be996d9c27c41c37f302f47
 上下文规则只在提示词里（P5）：
 - 协调者的工具结果和任何会话一样：不因超出某个大小而只给头尾、不追加提醒行、不写事件；只有所有会话共用的通用截断（>50KB 落盘，`lib/agent/truncate.ts`）。P2 的软限制（`coordinator-limits.ts`、头尾展示与整份落盘 `coordinator-outputs.ts`、读自己落盘免审批、`AgentConfig.annotateToolResult`、存储页的「协调者已存结果」）在 P5 删除。
 - 提示词（`lib/prompts/team-lead.ts`，不插值）直接写规则：上下文是整个团队的记忆，一次最多读两百行左右、搜索先缩小范围、看测试/构建/日志输出用 tail/grep 或交给子代理；自己只做收口（看状态、拆分派活、看汇报与 diff 摘要、成员要求的合并所需的几条 git/gh 命令），设计、实现、调试、测试、评审交给子代理；工作目录可能是成员正在用的检出：不在里面改文件、切分支、stash、reset 或留下合并状态，唯一例外是检出干净且在基线上的本地合并。
-- 团队设置里的 `coordinatorLimits` 已不再读：校验器仍接受任意形状（旧前端不会 400），解析结果里丢掉它，不存不查（`lib/validators/project-teams.ts`）；库里已存的旧值留着无害。
+- 团队设置里的 `coordinatorLimits` 已不再读：校验器仍接受任意形状（旧前端不会 400），解析结果里丢掉它，不存不查（`lib/validators/project-teams.ts`）；库里已存的旧值在下一次写设置时被 `team-service.ts:applySettingsPatch` 一并删掉（只改简报不动设置）。
 - 旧的 `coordinator.overrun.*` 事件行不再写，但留在表里：活动面板仍按前缀 `COORDINATOR_OVERRUN_EVENT_PREFIX` 显示「协调者超出建议值」（`team-page-model.ts`）；状态行不再数它们。
-- 旧落盘目录 `~/.narrafork/coordinator-outputs/` 由 `coordinator-maintenance.ts` 在启动后（SQLite，`main.ts` 的团队后台维护）后台整目录删除：异步 fs、逐个顶层条目删、条目之间看停止信号、每次启动最多 2 万个条目（剩下的下次）、目录本身是符号链接时只删链接，删完记日志；不阻塞启动。同一个模块在叙述者删除时 `forgetTeamStatus`。
+- 旧落盘目录 `~/.narrafork/coordinator-outputs/` 由 `coordinator-maintenance.ts` 在启动后（SQLite，`main.ts` 的团队后台维护）后台删除：`lstat` 确认是真目录才先改名为 `coordinator-outputs.removing-<pid>-<时间>`（符号链接或文件只删它自己），之后对改名后的路径（以及以前启动留下的 `coordinator-outputs.removing-*`）再 `lstat` 一次才动里面的东西，永不跟随符号链接；异步 fs、逐个顶层条目删、条目之间看停止信号、每次启动最多 2 万个条目（剩下的下次），删完记日志；不阻塞启动。同一个模块在叙述者删除时 `forgetTeamStatus`。
 - 状态行与重叠提醒的文案在 `lib/prompts/team-coordinator-notes.ts`；标题和名字进文案前都过同文件的 `oneLine`（压成一行、最多 80 字，重叠提醒与解锁说明共用）。
 
 团队状态（`team-status.ts`）：

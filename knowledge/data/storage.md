@@ -52,7 +52,7 @@ verified_at: f5628c2f02cfe9e06be996d9c27c41c37f302f47
 管理员在设置页查看各类数据占用、预览并清理历史会话和工具调用载荷、手动回收数据库空间。全部是 admin 路由（`requireAdmin`），挂在 `/api/storage`。
 
 ## 关键规则
-- 扫描按类别独立作业：`database`、`uploads`、`chatAttachments`、`shares`、`worktrees`、`treeSnapshots`、`requestRecordings`、`savedRequestRecordings`、`dormantIgnored`、`containers`（`shared/storage-categories.ts`）。每类有自己的槽和 abort；同类已在跑时返回当前状态而不叠加（`storage-scan-job.ts`）。路由 `/scan/start`、`/scan/status`、`/scan/cancel`。
+- 扫描按类别独立作业：`database`、`uploads`、`chatAttachments`、`shares`、`worktrees`、`treeSnapshots`、`requestRecordings`、`savedRequestRecordings`、`dormantIgnored`、`containers`（`shared/storage-categories.ts`）。每类有自己的槽和 abort；同类已在跑时返回当前状态而不叠加（`storage-scan-job.ts`）。路由 `/scan/start`、`/scan/status`、`/scan/cancel`。start/cancel 的 `categories` 收名字（`routes/storage.ts:parseStorageScanSelection`）：本服务器没有的类别（旧页面发来的已删类别，如 P5 删掉的 `coordinatorOutputs`）被丢掉，只剩这类名字时什么都不启动也不取消（不会变成「全部」）；格式不对仍 400。
 - 数据库体积测量走 `DatabaseStoragePort`：SQLite 由 worker 执行分片扫描；后端不能测量就拒绝（`DatabaseStorageUnsupportedError`），不返回零值（`storage/database-storage-port.ts`、`storage/store.ts`）。
 - 数据库清理目标只有三种：`archivedSessions`、`staleSessions`（默认 90 天）、`toolCallPayloads`（默认 180 天）。`/database/preview` 先预览，`/database/cleanup` 才执行（`database-cleanup-service.ts`）。
 - 会话清理有阻断原因：运行中的终端、后台任务、非归档/非陈旧状态、近期活动、团队仍有活跃工作项（`database-cleanup-utils.ts:DatabaseCleanupBlockedReasonCode`）。

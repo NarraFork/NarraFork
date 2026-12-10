@@ -328,7 +328,10 @@ export interface UpdateTeamInput {
 	settings?: TeamSettingsPatch;
 }
 
-/** Stored settings with a patch applied (`null` removes a key). */
+/**
+ * Stored settings with a patch applied (`null` removes a key). The coordinator limits removed in
+ * P5 are dropped from what is stored on every settings write, so old rows clean up as they go.
+ */
 export function applySettingsPatch(
 	current: TeamSettings | null | undefined,
 	patch: TeamSettingsPatch,
@@ -339,6 +342,7 @@ export function applySettingsPatch(
 		if (value === null) delete next[key];
 		else next[key] = value;
 	}
+	delete next.coordinatorLimits;
 	return next as TeamSettings;
 }
 
