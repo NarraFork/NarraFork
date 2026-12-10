@@ -159,7 +159,7 @@ export function AppearanceSection({
 		"narrafork_narrator_bottom_spacing_resize",
 	);
 	const [localFontSize, setLocalFontSize] = useState<number | null>(null);
-	const [localPasteChars, setLocalPasteChars] = useState<number | null>(null);
+	const [localPasteChars, setLocalPasteChars] = useState<number | string | null>(null);
 	const [localBlurInMs, setLocalBlurInMs] = useState<number | null>(null);
 	const [localStreamTokenMs, setLocalStreamTokenMs] = useState<number | null>(null);
 	const { themes: availableThemes, setEnabled: setThemeEnabled } = usePluginAvailableThemes();
@@ -617,26 +617,28 @@ export function AppearanceSection({
 							{t("composerPasteAttachmentChars")}
 						</Text>
 						<NumberInput
+							aria-label={t("composerPasteAttachmentChars")}
 							value={
 								localPasteChars ??
 								userPrefs?.composerPasteAttachmentChars ??
 								DEFAULT_PASTE_ATTACHMENT_CHARS
 							}
-							// Typing an out-of-range or empty box must not send a value the API
-							// rejects, so the committed value is clamped into the range.
-							onChange={(value) => setLocalPasteChars(typeof value === "number" ? value : null)}
+							// The raw edit (including "" while the box is being cleared) is what the
+							// field shows; only `null` means "no edit in progress". Saving on every
+							// render would either restore the saved value mid-typing or send a
+							// value the API rejects.
+							onChange={setLocalPasteChars}
 							onBlur={() => {
-								const typed =
-									localPasteChars ??
-									userPrefs?.composerPasteAttachmentChars ??
-									DEFAULT_PASTE_ATTACHMENT_CHARS;
-								const next = Number.isFinite(typed)
-									? Math.min(
-											PASTE_ATTACHMENT_CHARS_MAX,
-											Math.max(PASTE_ATTACHMENT_CHARS_MIN, Math.round(typed)),
-										)
-									: DEFAULT_PASTE_ATTACHMENT_CHARS;
+								const typed = localPasteChars;
 								setLocalPasteChars(null);
+								// An emptied box is "not an edit", not "0" or the old value.
+								if (typed === null || typed === "") return;
+								const numeric = typeof typed === "number" ? typed : Number(typed);
+								if (!Number.isFinite(numeric)) return;
+								const next = Math.min(
+									PASTE_ATTACHMENT_CHARS_MAX,
+									Math.max(PASTE_ATTACHMENT_CHARS_MIN, Math.round(numeric)),
+								);
 								if (next !== userPrefs?.composerPasteAttachmentChars)
 									updateUserPref.mutate({ composerPasteAttachmentChars: next });
 							}}
@@ -644,7 +646,6 @@ export function AppearanceSection({
 							max={PASTE_ATTACHMENT_CHARS_MAX}
 							step={500}
 							allowDecimal={false}
-							clampBehavior="blur"
 							style={{ maxWidth: 200 }}
 						/>
 						<Text size="xs" c="dimmed">

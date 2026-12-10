@@ -1465,6 +1465,61 @@ describe("editable native media chip previews", () => {
 	});
 });
 
+describe("editable text attachment preview", () => {
+	beforeEach(() => {
+		previousGlobals.set(
+			"localStorage",
+			Object.getOwnPropertyDescriptor(globalThis, "localStorage"),
+		);
+		Object.defineProperty(globalThis, "localStorage", {
+			configurable: true,
+			value: { getItem: (key: string) => (key === "narrafork_token" ? "preview-session" : null) },
+		});
+		// Prompt optimization reads the independent identity-scoped runtime projection.
+		qc.setQueryData(runtimeSettingsQueryOptions().queryKey, {
+			revision: 1,
+			agent: { defaultModel: "", summaryModel: "" },
+			outline: { enabled: false },
+			requestEvidence: { autoPin: "off" },
+			summaryModelAvailable: false,
+		});
+	});
+
+	test("a locally added text attachment opens its content instead of doing nothing", async () => {
+		// A pasted long text exists only in this editor (nothing was saved yet), so a chip
+		// that cannot be opened would leave no way to check it before saving.
+		const content = "pasted log line\n".repeat(400);
+		const file = new File([content], "pasted-text-20261210-030405.txt", { type: "text/plain" });
+		await render(
+			editor({
+				blocks: [],
+				composerDocument: { version: 1, assets: [], paragraphs: [{ children: [] }] },
+			}),
+		);
+		const input = document.querySelector<HTMLInputElement>('input[type="file"]');
+		if (!input) throw new Error("Attachment input missing");
+		Object.defineProperty(input, "files", { configurable: true, value: [file] });
+		await act(async () => {
+			input.dispatchEvent(new Event("change", { bubbles: true }));
+			await flush();
+		});
+		const chip = document.querySelector("[data-composer-asset-id] button");
+		if (!chip) throw new Error("Text attachment chip missing");
+		// Keyboard activation (detail 0) opens directly; a pointer's first click selects.
+		const open = new Event("click", { bubbles: true });
+		Object.defineProperty(open, "detail", { value: 0 });
+		await act(async () => {
+			chip.dispatchEvent(open);
+			await flush();
+		});
+		await act(async () => {
+			await flush();
+		});
+		expect(document.querySelector("pre")?.textContent).toContain("pasted log line");
+		expect(document.body.textContent).toContain("pasted-text-20261210-030405.txt");
+	});
+});
+
 describe("visible queued message collaboration details", () => {
 	const queued = {
 		id: "queued-detail",
