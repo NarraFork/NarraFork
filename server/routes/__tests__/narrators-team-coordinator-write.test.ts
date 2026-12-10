@@ -274,6 +274,39 @@ describe("a read-only project member with a coordinator write grant", () => {
 		expect(stopped.body.code).toBeUndefined();
 	});
 
+	test("may stop an automatic review or its countdown, never start or decide one", async () => {
+		// Stopping leaves the request pending for a person: past the gate (nothing runs here: 404,
+		// or 200 for the idempotent disarm).
+		for (const action of [
+			"disarm-question-reflection",
+			"stop-question-reflection",
+			"stop-reflection",
+			"stop-plan-reflection",
+			"stop-task-reflection",
+		]) {
+			const passed = await call(READER, "POST", `/permissions/${toolCallId}/${action}`);
+			expect({ action, code: passed.body?.code }).toEqual({ action, code: undefined });
+			expect([200, 404]).toContain(passed.status);
+		}
+		// Approving, deferring, having the AI answer or review: each one decides, so refused.
+		for (const action of [
+			"approve",
+			"deny",
+			"plan",
+			"defer",
+			"reflect-question",
+			"reflect-plan",
+			"stop-reflection/approve",
+		]) {
+			const refused = await call(READER, "POST", `/permissions/${toolCallId}/${action}`);
+			expect({ action, status: refused.status, code: refused.body.code }).toEqual({
+				action,
+				status: 403,
+				code: CODE,
+			});
+		}
+	});
+
 	test("may withdraw their own queued input over HTTP, never someone else's", async () => {
 		const own = await enqueueBufferedMessage(coordinatorId, "mine", undefined, null, READER);
 		const theirs = await enqueueBufferedMessage(coordinatorId, "theirs", undefined, null, OWNER);
@@ -457,5 +490,21 @@ describe("what the UI and the WebSocket are told", () => {
 			expect(await canDriveTeamCoordinator(coordinatorId, principal(user))).toBe(true);
 		for (const id of [ordinaryId, workerId])
 			expect(await canDriveTeamCoordinator(id, principal(READER))).toBe(true);
+	});
+});
+
+describe("archiving the coordinator", () => {
+	test("a read-only project member may archive and unarchive it, as on the team routes", async () => {
+		// The archive dialog interrupts, then archives: both halves pass, or the coordinator would
+		// be left stopped but not archived. Neither starts a round.
+		const archived = await call(READER, "PATCH", `/${coordinatorId}/archive`);
+		expect([archived.status, archived.body.code]).toEqual([200, undefined]);
+		const back = await call(READER, "PATCH", `/${coordinatorId}/unarchive`);
+		expect([back.status, back.body.code]).toEqual([200, undefined]);
+		// Only these whole sub-paths: a deeper one is still gated.
+		const deeper = await call(READER, "PATCH", `/${coordinatorId}/archive/x`);
+		expect(deeper.status).not.toBe(200);
+		// The message route is still refused afterwards.
+		expect((await call(READER, "POST", `/${coordinatorId}/messages`)).body.code).toBe(CODE);
 	});
 });

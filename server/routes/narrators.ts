@@ -1215,8 +1215,11 @@ const READ_ONLY_WRITE_SUBPATHS = new Set(["leave", "file-references/resolve", "s
  * `services/teams/coordinator-drive-access.ts`). Every other write on a coordinator — a message,
  * a queued input, a retry, an edit, a resume, an answered question, a setting or a rollback —
  * makes it act on the project, so it needs project write besides the narrator write grant.
- * These never make it act: the viewer's own composer draft and unread mark, and `interrupt`,
- * which only stops it (a safety action). Whole sub-paths, for the same reason as
+ * These never make it act: the viewer's own composer draft and unread mark, `interrupt`, which
+ * only stops it (a safety action), and `archive` / `unarchive`, which stop it or bring it back
+ * idle without starting a round — the team's own archive routes need only the coordinator grant
+ * too, and the archive dialog interrupts before it archives, so refusing the second half would
+ * leave the coordinator stopped but not archived. Whole sub-paths, for the same reason as
  * {@link READ_ONLY_WRITE_SUBPATHS}. Withdrawing one's own queued input is the other exception,
  * see {@link withdrawsOwnQueuedInput}.
  */
@@ -1225,6 +1228,21 @@ const COORDINATOR_UNGATED_WRITE_SUBPATHS = new Set([
 	"draft/restore",
 	"mark-read",
 	"interrupt",
+	"archive",
+	"unarchive",
+]);
+
+/**
+ * Actions on a coordinator's pending request that only stop an automatic review or its countdown
+ * and leave the request pending for a person: they never decide it nor start a review, so they
+ * need the narrator write grant only. Whole action names after `/permissions/:requestId/`.
+ */
+const COORDINATOR_UNGATED_DECISION_ACTIONS = new Set([
+	"disarm-question-reflection",
+	"stop-question-reflection",
+	"stop-reflection",
+	"stop-plan-reflection",
+	"stop-task-reflection",
 ]);
 
 /**
@@ -1389,8 +1407,11 @@ narratorRoutes.use("/permissions/:requestId/*", async (c, next) => {
 	if (!requestId) return next();
 	const narratorId = await resolveDecisionNarratorId(requestId, { signal: c.req.raw.signal });
 	await requireOwningNarratorAccess(c, async () => narratorId, "write");
-	// Deciding a coordinator's request resumes its round: project write, as for a message.
-	if (narratorId) await assertCanDriveTeamCoordinator(narratorId, narratorPrincipalOf(c));
+	// Deciding a coordinator's request (or starting a review that decides it) resumes its round:
+	// project write, as for a message. Stopping a review or its countdown does not.
+	const action = /\/permissions\/[^/]+\/(.+)$/.exec(c.req.path)?.[1];
+	if (narratorId && !(action && COORDINATOR_UNGATED_DECISION_ACTIONS.has(action)))
+		await assertCanDriveTeamCoordinator(narratorId, narratorPrincipalOf(c));
 	return next();
 });
 
@@ -7469,6 +7490,8 @@ narratorRoutes.post("/permissions/:requestId/reflect-plan", async (c) => {
 		const narratorId = await resolveDecisionNarratorId(requestId);
 		if (!narratorId) throw new NotFoundError("Narrator", "unknown");
 		await loadNarratorForAccess(narratorId, principal, "write");
+		// The verdict resumes a coordinator's round: its project write is re-checked too.
+		await assertCanDriveTeamCoordinator(narratorId, principal);
 	};
 	void reflectPendingExitPlanMode(requestId, { assertStillAllowed }).catch((err) => {
 		logger.warn("Plan reflection request failed", {

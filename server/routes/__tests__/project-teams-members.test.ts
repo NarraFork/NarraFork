@@ -36,6 +36,7 @@ const {
 	narrators,
 	narratorToolCalls,
 	projects,
+	projectTeams,
 	teamWorkEvents,
 	userRecentTabs,
 	userRecentTabsMeta,
@@ -1557,6 +1558,55 @@ describe("plan reflection started by a member (M1)", () => {
 	});
 });
 
+describe("plan reflection on the coordinator's own plan", () => {
+	/** GRANTED's project grant: read (the fixture) or write, for one test. */
+	const setGrantedProject = (capability: "read" | "write") =>
+		db
+			.update(aclGrants)
+			.set({ capability })
+			.where(
+				and(
+					eq(aclGrants.scopeType, "project"),
+					eq(aclGrants.scopeId, projectId),
+					eq(aclGrants.principalId, GRANTED),
+				),
+			)
+			.run();
+
+	test("a verdict landing after the person lost project write is dropped", async () => {
+		const plan = await pendingCall(teamId, "ExitPlanMode", { plan: "Merge both items." });
+		const entry = pendingPermissions.get(plan.id);
+		if (!entry) throw new Error("Expected the pending plan");
+		let release: (() => void) | undefined;
+		const reviewing = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		entry.planReflection = async (input) => {
+			await reviewing;
+			return { decision: { action: "confirm" }, input };
+		};
+		setGrantedProject("write");
+		try {
+			const started = await call(GRANTED, `/narrators/permissions/${plan.id}/reflect-plan`, {
+				method: "POST",
+			});
+			expect(started.status).toBe(200);
+			// Down to project read while the review runs; the coordinator write grant stays, so
+			// only the project re-check can stop the verdict from resuming the coordinator.
+			setGrantedProject("read");
+			release?.();
+			for (let i = 0; i < 200 && pendingPermissions.get(plan.id)?.planReflectionRunning; i++)
+				await new Promise((resolve) => setTimeout(resolve, 5));
+			await new Promise((resolve) => setTimeout(resolve, 5));
+			expect(plan.decisions).toEqual([]);
+			expect(pendingPermissions.has(plan.id)).toBe(true);
+		} finally {
+			setGrantedProject("read");
+			pendingPermissions.delete(plan.id);
+		}
+	});
+});
+
 describe("project visibility changes reach team tab holders (M1)", () => {
 	test("the people with a team session of the project open are told; nobody else", async () => {
 		const narratorWs = await import("../../websocket/narrator-ws");
@@ -1697,6 +1747,34 @@ describe("changing the team's base (project write)", () => {
 				method: "PATCH",
 				body: { baseBranch: "main", brief: before.brief ?? "" },
 			});
+		}
+	});
+
+	test("restating the base never overwrites a concurrent change of it", async () => {
+		const original = db.transaction.bind(db);
+		let raced = false;
+		// Another writer moves the base after this request read the team, before it writes.
+		const racing = spyOn(db, "transaction").mockImplementation(((fn: never) => {
+			if (!raced) {
+				raced = true;
+				db.update(projectTeams)
+					.set({ baseBranch: "dev" })
+					.where(eq(projectTeams.narratorId, teamId))
+					.run();
+			}
+			return original(fn);
+		}) as never);
+		try {
+			const restated = await call(GRANTED, teamRoute(), {
+				method: "PATCH",
+				body: { baseBranch: "main", brief: "Restated again" },
+			});
+			expect(restated.status).toBe(200);
+			expect(raced).toBe(true);
+			expect(await stored()).toMatchObject({ baseBranch: "dev", brief: "Restated again" });
+		} finally {
+			racing.mockRestore();
+			await call(OWNER, teamRoute(), { method: "PATCH", body: { baseBranch: "main" } });
 		}
 	});
 });

@@ -58,7 +58,7 @@ Agent 每次调用工具前都经过 `narrator-permission.ts:handlePermission`�
 
 ## 审批入口
 - HTTP：`POST /api/narrators/permissions/:requestId/{approve,deny,plan,defer,reflect-question,reflect-plan}`；每次决定前都要求对所属叙述者有 write 权限，并在决定时再校验一次（`routes/narrators.ts:prepareDecision`、`assertStillAllowed`）；所属叙述者是团队协调者时两处都另要项目写权限（403 `TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED`，WebSocket 的 `permission_decision` 同样按 `canDriveTeamCoordinator` 丢弃，见[团队与成员](../../collaboration/teams/records.md)）。
-- `reflect-plan`：对已挂起的 `ExitPlanMode` 按需启动计划反思，立即返回 `started: true`，不可用时 409；审查结论经 `resolvePermission` 以 `decidedBy: "reflection"` 落到该请求，生效前再复查发起人写权限（见 [反思门](reflection.md)）。`GET /:id/permissions` 对 `ExitPlanMode` 请求附带 `planReflectionAvailable`。
+- `reflect-plan`：对已挂起的 `ExitPlanMode` 按需启动计划反思，立即返回 `started: true`，不可用时 409；审查结论经 `resolvePermission` 以 `decidedBy: "reflection"` 落到该请求，生效前再复查发起人写权限，协调者的请求还复查项目写权限（见 [反思门](reflection.md)、[团队与成员](../../collaboration/teams/records.md)）。停止自动评审或倒计时的 `stop-*-reflection`、`disarm-question-reflection` 不做决定，协调者上只要会话写权限。`GET /:id/permissions` 对 `ExitPlanMode` 请求附带 `planReflectionAvailable`。
 - approve/deny 路由与 WebSocket 的决定入口（`websocket/narrator-ws.ts`）最终都调用 `resolvePermissionOrDangerReflection(requestId, "allow"|"deny", opts)`：请求挂在待决权限表里就按普通审批解除，挂在危险反思表里则解除反思（反思分支见 [反思门](reflection.md)）。
 - 前端：`hooks/usePermissions.ts` 用 query key `["permissions", narratorId]` 读待审批列表，不轮询；注释称靠 `permission_request` / `permission_resolved` 事件触发失效，`useNarratorPanelWS.ts` 的危险反思开始回调确实会对该 key 调用 `invalidateQueries`，其他事件是否逐一覆盖未核实。
 - `server/scripts/approve-all.ts`（`bun run approve [--watch]`）：前端不可用时的应急脚本。它直接往库里写一条管理员会话（只存令牌哈希，退出时吊销），读出 `narrator_tool_calls` 里待审批的请求，再用该令牌逐个调 `POST /api/narrators/permissions/:id/approve`。它借管理员身份批准所有请求，只用于应急。

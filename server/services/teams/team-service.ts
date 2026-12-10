@@ -400,7 +400,9 @@ export async function updateTeam(
 			settingsJson !== undefined && JSON.stringify(settingsJson) !== JSON.stringify(stored ?? {});
 		tx.update(projectTeams)
 			.set({
-				...(patch.baseBranch !== undefined ? { baseBranch: patch.baseBranch } : {}),
+				// Only a base that differs from the one checked above is written: a restated base
+				// (allowed without project write) must not overwrite a concurrent change.
+				...(changingBase ? { baseBranch: patch.baseBranch } : {}),
 				...(patch.brief !== undefined ? { brief: patch.brief } : {}),
 				...(settingsJson !== undefined ? { settingsJson } : {}),
 				updatedAt: now,
@@ -409,14 +411,14 @@ export async function updateTeam(
 			.run();
 		if (patch.brief !== undefined && patch.brief !== team.brief)
 			recordTeamEvent(tx, teamId, "team.brief", actor, { bytes: utf8Bytes(patch.brief) }, now);
-		if (settingsChanged || (patch.baseBranch !== undefined && patch.baseBranch !== team.baseBranch))
+		if (settingsChanged || changingBase)
 			recordTeamEvent(
 				tx,
 				teamId,
 				"team.settings",
 				actor,
 				{
-					...(patch.baseBranch !== undefined ? { baseBranch: patch.baseBranch } : {}),
+					...(changingBase ? { baseBranch: patch.baseBranch } : {}),
 					...(patch.settings !== undefined ? { settings: patch.settings } : {}),
 				},
 				now,
