@@ -7319,7 +7319,7 @@ export const teamWorkItems = sqliteTable(
 		teamId: text("team_id")
 			.notNull()
 			.references(() => projectTeams.narratorId, { onDelete: "cascade" }),
-		/** Denormalized for cross-team indexes and the project-level exclusive lock. */
+		/** Denormalized for cross-team indexes. */
 		projectId: text("project_id")
 			.notNull()
 			.references(() => projects.id, { onDelete: "restrict" }),
@@ -7347,8 +7347,6 @@ export const teamWorkItems = sqliteTable(
 		/** Paths changed relative to the merge base (≤ 2,000 entries, ≤ 128 KiB). */
 		changedPathsJson: text("changed_paths_json", { mode: "json" }).$type<string[]>(),
 		changedPathsAtSha: text("changed_paths_at_sha"),
-		/** Project-level exclusive lock key (e.g. migrations); unique per project while set. */
-		exclusiveKey: text("exclusive_key"),
 		/** Optional outline task block (after the outline lands on main). */
 		outlineSpaceId: text("outline_space_id"),
 		outlineBlockId: text("outline_block_id"),
@@ -7361,9 +7359,6 @@ export const teamWorkItems = sqliteTable(
 	(table) => [
 		index("idx_team_work_items_team_state").on(table.teamId, table.state, table.id),
 		index("idx_team_work_items_project_state").on(table.projectId, table.state, table.id),
-		uniqueIndex("uq_team_work_items_exclusive")
-			.on(table.projectId, table.exclusiveKey)
-			.where(sql`"exclusive_key" IS NOT NULL`),
 		// FK covering indexes (SET NULL on resource / narrator / user deletion).
 		index("idx_team_work_items_worktree").on(table.worktreeResourceId),
 		index("idx_team_work_items_worker").on(table.workerNarratorId),
@@ -7381,6 +7376,40 @@ export const teamWorkItems = sqliteTable(
 			"ck_team_work_items_changed_paths_bytes",
 			sql`${table.changedPathsJson} is null or length(cast(${table.changedPathsJson} as blob)) <= 131072`,
 		),
+	],
+);
+
+/**
+ * The holder of one exclusive path of a project (`chapter_settings.teams.exclusivePaths`, one row
+ * per glob a coordinator assigned): only that narrator's file writes may change paths it matches.
+ * A glob without a row has no holder, and every agent write to it is refused. People edit the
+ * globs; a coordinator assigns, transfers and releases holders of its own team
+ * (`teams/team-path-locks.ts`). The row goes with its holder narrator, its team and its project.
+ */
+export const teamPathLocks = sqliteTable(
+	"team_path_locks",
+	{
+		projectId: text("project_id")
+			.notNull()
+			.references(() => projects.id, { onDelete: "cascade" }),
+		/** The glob as the project setting normalizes it (`dir/` is `dir/**`). */
+		pattern: text("pattern").notNull(),
+		holderNarratorId: text("holder_narrator_id")
+			.notNull()
+			.references(() => narrators.id, { onDelete: "cascade" }),
+		teamId: text("team_id")
+			.notNull()
+			.references(() => projectTeams.narratorId, { onDelete: "cascade" }),
+		/** The narrator (coordinator) that assigned it; not a foreign key, like event actors. */
+		assignedBy: text("assigned_by"),
+		assignedAt: text("assigned_at").notNull(),
+	},
+	(table) => [
+		primaryKey({ columns: [table.projectId, table.pattern] }),
+		// FK covering indexes (CASCADE on holder / team deletion), and the holder's own locks.
+		index("idx_team_path_locks_holder").on(table.holderNarratorId),
+		index("idx_team_path_locks_team").on(table.teamId),
+		check("ck_team_path_locks_pattern_length", sql`length(${table.pattern}) between 1 and 200`),
 	],
 );
 
