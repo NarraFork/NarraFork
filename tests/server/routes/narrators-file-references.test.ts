@@ -17,7 +17,13 @@ import {
 	validateComposerAssets,
 	validateComposerProjection,
 } from "@server/lib/composer-document";
-import { AppError, catalogError, NotFoundError, ValidationError } from "@server/lib/errors";
+import {
+	AppError,
+	catalogError,
+	NotFoundError,
+	TeamCoordinatorProjectWriteError,
+	ValidationError,
+} from "@server/lib/errors";
 import {
 	parseFileReferenceInput,
 	replaceFileReferenceSnapshots,
@@ -224,6 +230,18 @@ function fixture(
 		// This file isolates file-reference routes; communication registration has its own suite.
 		registerNarratorCommunicationRoutes: () => {},
 		requireNarratorAccess: acl,
+		// The team-coordinator gate: "session" coordinates no team, so it always passes here
+		// (the gate itself is covered by narrators-team-coordinator-write.test.ts).
+		canDriveTeamCoordinator: async () => true,
+		assertCanDriveTeamCoordinator: async () => {},
+		isOwnQueuedInput: async () => {
+			throw new Error("Unexpected queued-input ownership check");
+		},
+		narratorPrincipalOf: (c: Context) => ({
+			userId: c.get("user").sub,
+			isAdmin: c.get("user").role === "admin",
+		}),
+		TeamCoordinatorProjectWriteError,
 		AppError,
 		ValidationError,
 		NotFoundError,

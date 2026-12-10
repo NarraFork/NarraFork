@@ -9,7 +9,11 @@ import { useLocalPref } from "../../hooks/useLocalPref";
 import { startBottomSpacingResize, useBottomSpacing } from "../../hooks/useResizableBottomSpacing";
 import { api } from "../../lib/api";
 import type { PendingPermission } from "../../types/narrator";
-import { NarratorComposerRow, type NarratorComposerRowProps } from "./composer/NarratorComposerRow";
+import {
+	ComposerInterruptButton,
+	NarratorComposerRow,
+	type NarratorComposerRowProps,
+} from "./composer/NarratorComposerRow";
 import { NarratorGitBar } from "./header/NarratorGitBar";
 import { NarratorInteractionStatusBar } from "./interaction/NarratorInteractionStatusBar";
 import { PendingAgentMessagesPanel } from "./interaction/PendingAgentMessagesPanel";
@@ -54,6 +58,11 @@ export interface NarratorInteractionAreaProps {
 	 * an editable box and send button would only invite a failed send.
 	 */
 	readOnly?: boolean;
+	/**
+	 * Why the composer is read-only, when it is not the narrator's own ACL: `teamProject` for a
+	 * team coordinator whose project the viewer only reads (messaging it needs project write).
+	 */
+	readOnlyReason?: "teamProject";
 
 	// ── Attachments ──
 	// imagePreviewUrls, formatFileSize and openImageViewer are no longer passed in:
@@ -181,29 +190,49 @@ function ModelTraceInteraction({
 	);
 }
 
-/** Stands where the composer would be for a viewer without write access to the session. */
-function ReadOnlyComposerNotice() {
+/**
+ * Stands where the composer would be for a viewer without write access to the session. `action`
+ * sits beside the notice: the stop button, for a team coordinator the viewer may stop but not
+ * message.
+ */
+function ReadOnlyComposerNotice({
+	reason,
+	action,
+}: {
+	reason?: "teamProject";
+	action?: React.ReactNode;
+}) {
 	const { t } = useTranslation("narrator");
 	return (
-		<Box
-			data-region="composer-read-only"
-			role="note"
+		<Group
+			gap="xs"
+			wrap="nowrap"
 			style={{
 				flexShrink: 0,
 				margin: "var(--mantine-spacing-xs) var(--mantine-spacing-sm)",
-				padding: "var(--mantine-spacing-xs) var(--mantine-spacing-sm)",
-				border: "1px dashed var(--mantine-color-default-border)",
-				borderRadius: "var(--mantine-radius-md)",
-				color: "var(--mantine-color-dimmed)",
 			}}
 		>
-			<Group gap={6} wrap="nowrap">
-				<IconLock size={14} aria-hidden style={{ flexShrink: 0 }} />
-				<Text size="sm" c="dimmed">
-					{t("composerReadOnly")}
-				</Text>
-			</Group>
-		</Box>
+			<Box
+				data-region="composer-read-only"
+				role="note"
+				style={{
+					flex: 1,
+					minWidth: 0,
+					padding: "var(--mantine-spacing-xs) var(--mantine-spacing-sm)",
+					border: "1px dashed var(--mantine-color-default-border)",
+					borderRadius: "var(--mantine-radius-md)",
+					color: "var(--mantine-color-dimmed)",
+				}}
+			>
+				<Group gap={6} wrap="nowrap">
+					<IconLock size={14} aria-hidden style={{ flexShrink: 0 }} />
+					<Text size="sm" c="dimmed">
+						{t(reason === "teamProject" ? "composerReadOnlyTeamProject" : "composerReadOnly")}
+					</Text>
+				</Group>
+			</Box>
+			{action}
+		</Group>
 	);
 }
 
@@ -330,7 +359,26 @@ function NarratorEditableInteractionArea(props: NarratorInteractionAreaProps) {
 			<UploadProgressBar sendingState={props.sendingState} cancelSending={props.cancelSending} />
 			{/* Input */}
 			{props.common.isWorkspacePreview ? null : props.readOnly ? (
-				<ReadOnlyComposerNotice />
+				<ReadOnlyComposerNotice
+					reason={props.readOnlyReason}
+					action={
+						// Stopping a coordinator only makes it do less: the server lets someone who
+						// may write the session but not the project interrupt it. A plain reader can't.
+						props.readOnlyReason === "teamProject" &&
+						props.composerRowProps.isActive &&
+						props.composerRowProps.retryRecoveryAllowsInterrupt ? (
+							<ComposerInterruptButton
+								interruptBtnRef={props.composerRowProps.interruptBtnRef}
+								interruptMutationPending={props.composerRowProps.interruptMutationPending}
+								interruptProgress={props.composerRowProps.interruptProgress}
+								startInterruptPress={props.composerRowProps.startInterruptPress}
+								handleInterruptMouseUp={props.composerRowProps.handleInterruptMouseUp}
+								clearInterruptTimer={props.composerRowProps.clearInterruptTimer}
+								label={t("interrupt")}
+							/>
+						) : undefined
+					}
+				/>
 			) : (
 				<NarratorComposerRow
 					{...props.composerRowProps}

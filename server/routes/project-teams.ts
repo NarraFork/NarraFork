@@ -161,6 +161,11 @@ projectTeamRoutes.get("/:projectId/teams/:teamId", async (c) => {
 	return c.json(team);
 });
 
+/**
+ * A member changes the team's base, brief or settings. A new base also needs project write (403
+ * `TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED`, `team-service.ts:updateTeam`); the rest keep the
+ * coordinator grant alone, as archiving and unarchiving do.
+ */
 projectTeamRoutes.patch("/:projectId/teams/:teamId", async (c) => {
 	const parsed = updateProjectTeamSchema.safeParse(await jsonBody(c));
 	if (!parsed.success) throw new ValidationError(parsed.error.message);
@@ -334,7 +339,9 @@ projectTeamRoutes.get("/:projectId/teams/:teamId/work/:itemId/diff", async (c) =
 
 /**
  * A member sends a work item in review or ready back to work with a reason: recorded as a
- * blocker round by that person; the coordinator gets the reason to relay to the worker.
+ * blocker round by that person; the coordinator gets the reason to relay to the worker. Waking the
+ * coordinator needs project write besides the coordinator grant, as a message does (403
+ * `TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED`, `coordinator-drive-access.ts`).
  */
 projectTeamRoutes.post("/:projectId/teams/:teamId/work/:itemId/return", async (c) => {
 	const parsed = returnTeamWorkItemSchema.safeParse(await jsonBody(c));
@@ -360,7 +367,7 @@ async function requireProjectWriteForMerge(c: Context): Promise<void> {
 }
 
 /**
- * A member merges a ready item into its base (M): the same access as 退回, plus project write (a
+ * A member merges a ready item into its base (M): the same access as 退回, project write included (a
  * read-only project member never moves the base, whatever their coordinator grant). Only cheap checks run
  * here; the merge itself is a background job (202 with its phase), read back from the drawer.
  * When origin is on GitHub (G) the same request pushes the branch and opens or updates its pull

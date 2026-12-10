@@ -1121,7 +1121,7 @@ describe("merge (M)", () => {
 		}
 	});
 
-	test("a read-only project member with coordinator write can neither merge nor fast-forward", async () => {
+	test("a read-only project member with coordinator write can neither merge, fast-forward nor return", async () => {
 		const { item } = await readyItem("Reader merges", { "merge/reader.txt": "reader\n" });
 		const grantId = generateId();
 		await db.insert(aclGrants).values({
@@ -1134,9 +1134,16 @@ describe("merge (M)", () => {
 			createdAt: new Date().toISOString(),
 		});
 		try {
-			// The coordinator grant makes them a member: they may return the item, as before.
+			// Returning wakes the coordinator with their reason, which driving it needs project write
+			// for (`coordinator-drive-access.ts`): the drawer does not offer it, the route refuses it.
 			const drawer = await call(READER, teamPath(`work/${item.id}`));
-			expect(drawer.body.canReturn).toBe(true);
+			expect(drawer.body.canReturn).toBe(false);
+			const returned = await call(READER, teamPath(`work/${item.id}/return`), {
+				method: "POST",
+				body: { reason: "not from a reader" },
+			});
+			expect(returned.status).toBe(403);
+			expect(returned.body.code).toBe("TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED");
 			// The drawer does not offer them the merge either.
 			expect(drawer.body.merge).toMatchObject({ canMerge: false });
 			for (const suffix of ["merge", "merge/fast-forward", "pr/merge", "pr/refresh"]) {

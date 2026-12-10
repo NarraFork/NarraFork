@@ -53,7 +53,7 @@ verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
 ## 改它时
 - 新增一个工具：`tools/index.ts` 注册（core 或 `OPTIONAL_TOOLS`）、`narrator-permission.ts` 里它的权限分类（`ALWAYS_ALLOW_TOOLS` / `READ_ONLY_TOOLS` / `WRITE_TOOLS` / `ALWAYS_ASK_TOOLS` 等集合）、`shared/tool-parallel-groups.ts` 里它能否并行、工具自己的 `execute`、前端的工具卡片（`frontend/components/narrator/tool-call/`）与 i18n；若是路由类（碰设备文件）还要接 `withDeviceParam` 与执行目标冻结。
 - 新增权限模式或判定分支：`resolvePermissionDecision` 的顺序是语义的一部分（受保护路径与黑名单先于模式放行），同时看 `permission-modes.ts`、审批路由与前端审批卡片。
-- 改审批的传输：HTTP 路由与 `narrator-ws.ts` 的决定入口都要通到 `resolvePermissionOrDangerReflection`，决定时都要重新校验写权限。
+- 改审批的传输：HTTP 路由与 `narrator-ws.ts` 的决定入口都要通到 `resolvePermissionOrDangerReflection`，决定时都要重新校验写权限（所属会话是团队协调者时还要项目写权限，`canDriveTeamCoordinator`）。
 - 改 tool_result 的形状：`tool-executor.ts` 的返回、`processEvent` 的 `tool_result` 分支、`narrator_tool_calls` 列、`model-history` 对它的读取、前端卡片一起对齐。
 - 改并行规则：`groupToolExecutions` 同时服务正常路径与计划重启恢复，别只改一边。
 

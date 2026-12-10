@@ -7,6 +7,8 @@ anchors:
   - server/routes/__tests__/project-teams-upgrade.test.ts
   - server/services/teams/team-members.ts
   - server/services/teams/team-membership.ts
+  - server/services/teams/coordinator-drive-access.ts
+  - server/routes/__tests__/narrators-team-coordinator-write.test.ts
   - server/services/teams/team-session-memo.ts
   - server/services/teams/team-records.ts
   - server/db/schema.ts
@@ -32,6 +34,11 @@ keywords:
   - PROJECT_ARCHIVED
   - TEAM_MEMBERS_LIST_LIMIT
   - teamIdOfNarrator
+  - canDriveTeamCoordinator
+  - isOwnQueuedInput
+  - assertAgentMayMessageTeamCoordinator
+  - TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED
+  - TeamCoordinatorProjectWriteError
   - assertTeamRemovable
   - deleteTeamOfNarratorInTransaction
   - startTeamStatusSync
@@ -77,6 +84,12 @@ verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
 - 访问只看协调者的叙述者 ACL：读即读团队（onlooker），写即成员。
   - 无读权限：404。
   - 只读者改动：403（`teams/team-service.ts:loadTeamForAccess`）。
+- 驱动协调者另要项目写权限（`teams/coordinator-drive-access.ts:canDriveTeamCoordinator`，与 `canWriteProject` 同一规则；管理员、项目 owner、项目写/管理授权通过）。协调者会在项目仓库里合入、移动基线，所以只读项目成员即使有协调者写授权，也不能让它以人的名义跑一轮：403 `TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED`（`lib/errors.ts:TeamCoordinatorProjectWriteError`，带同名 `messageCode`，中英文在 `errors.json`）。
+  - 覆盖：`/api/narrators/:id`、`/:id/*` 的所有写请求（发消息、排队与改排队、清空队列、重试、继续、编辑重发、恢复、回答提问、改设置、回滚等；`routes/narrators.ts` 的通用门和两个 buffer 预处理中间件）；`/permissions/:requestId/*` 的决定与开始评审（入口与 `prepareDecision` 的复查；`reflect-plan` 的结论几分钟后才落地，落地前的 `assertStillAllowed` 除会话写权限外也复查项目写权限，期间被降为项目只读则结论丢弃、请求仍挂起）；WebSocket 的写帧与 `permission_decision`（`narrator-ws.ts:authorizeNarratorFrame`，静默丢弃；`authorizeNarratorId` 本身仍只看会话 ACL，推理翻译等其他调用方不受影响）；退回工作项（`team-work-view.ts:returnWorkItemAsPerson`，`canReturn` 同样要求）；GenUI 表单回答与 kit 批准（`routes/gen-ui.ts` 挂在通用门之前，`authorize(c, id, "drive")` 自己调）；团队外会话经通讯 peer 用 Send 发给协调者的消息（按源会话的执行身份判，`narrator-communication/service.ts` → `assertAgentMayMessageTeamCoordinator`；协调者自己的子代理与工作者照常）。
+  - 放行（只让协调者少做事，有会话写授权即可）：本人的草稿与已读、中断、归档与取消归档（`COORDINATOR_UNGATED_WRITE_SUBPATHS`：`draft`、`draft/restore`、`mark-read`、`interrupt`、`archive`、`unarchive`；归档对话框先中断再归档，两半都放行才不会停住却没归档，也与团队路由的归档一致，取消归档只回到 idle、不开始一轮）；只停自动评审或其倒计时、把请求留给人的动作（`COORDINATOR_UNGATED_DECISION_ACTIONS`：`/permissions/:requestId/` 后的 `disarm-question-reflection`、`stop-question-reflection`、`stop-reflection`、`stop-plan-reflection`、`stop-task-reflection`，整段精确匹配；approve/deny/plan/defer/reflect-question/reflect-plan 照旧拦）；撤回自己排队、尚未发送的那一条（HTTP `DELETE /:id/buffer/:mid` 经 `withdrawsOwnQueuedInput`，WebSocket `remove_buffer`；都调 `coordinator-drive-access.ts:isOwnQueuedInput`，按排队消息的 `createdBy` 判本人，只在项目写判定失败后才读有上限的队列）。别人的、没记发送者的、以及清空整个队列（HTTP `DELETE /:id/buffer`、WebSocket `cancel_buffer`）仍拒绝。放行名单按 `/:id/` 之后的整段子路径精确匹配（尾斜杠、大小写、更深的子路径都不算），撤回只认 `buffer/<一段 id>`，id 解码失败按拒绝处理（不是 500）；队列项的 id 与 `createdBy` 写入后不变，判定与删除之间不会换成别人的。
+  - 只看协调者本身（`project_teams` 主键探测连项目一行，非协调者到此为止；管理员不读库）：工作者子代理、普通会话不受影响；服务端注入（`team_status`、通知、合并说明）不经过这里。
+  - 不在这里：终端、Git 面板、文件与编辑器写入是人自己动手，不是让协调者跑一轮，仍只看叙述者写权限（Git 写操作另按会话的 `contextProjectId` 取项目写权限）；团队面板的改简介与设置（`PATCH` 团队的 `brief`/`settings`，以及原样重写当前基线）、归档与取消归档不唤醒协调者，仍只看协调者写授权；但改基线（`baseBranch` 与存的不同）会改变此后协调者合进哪里、工作项从哪开出，所以另要项目写权限（`team-service.ts:updateTeam` 调 `assertCanDriveTeamCoordinator`，同一个 403 `TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED`，在 git 检查和任何写入之前，同一请求里的简介也不写）。原样重写当前基线时根本不写 `baseBranch` 列（只写与快照不同的基线），所以并发中别人刚改的基线不会被没有项目写权限的请求盖回去。External API v1 只能驱动 OAuth 预配的会话（这类会话不能升级为团队）；IM/webhook 网关对团队会话 409 `TEAM_SESSION_NOT_FROM_IM`；Bot 与定时任务会话不能升级为团队（`team-conversion.ts:EXCLUDED_KIND_TRAITS`）；插件的 `narrafork.narrator.send_message` 是管理员安装的宿主能力，按插件调用范围授权，不在此门内。
+  - 前端：`GET /narrators/:id/ui-summary` 多一个 `teamProjectReadOnly`（能写会话但驱动不了这个协调者），会话页把输入框换成只读提示 `composerReadOnlyTeamProject`，协调者运行中时提示旁有输入框同一个「停止」按钮（见[输入框与交互](../../frontend/narrator-ui/composer.md)）。
 - 创建要求项目写权限；项目必须有 git 仓库目录（`gitPath`）。
 - 已归档项目不能新建团队（409 `PROJECT_ARCHIVED`）。
 - 新团队在写任何东西之前做两项 git 检查（`team-service.ts:assertTeamProjectUsable`，异步 git，在同步事务之外），`createTeam` 与「升级为团队」（下文）都调它：
@@ -85,7 +98,7 @@ verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
   - 测试：`projects-resolve-directory.test.ts`（拒绝后叙述者与团队行数不变）；其他团队测试用 `__tests__/team-repo.fixture.ts:initTeamRepo` 给项目目录建真实仓库。
 - 协调者的 cwd 永远是项目的 `gitPath`，不是用户选的子目录（`createTeam`）。
 - 团队列表 `GET /api/projects/:projectId/teams`（`listProjectTeamsQuerySchema`：`status`、`limit` ≤100、`cursor`）；带 `counts=true` 时每页最多 24 个团队，每个团队多一个 `card`（项目页团队卡片的数字，`team-board.ts:readTeamCards`，见[项目页](../project-pages.md)）。
-- 改基线分支（`PATCH …/teams/:teamId`，`updateTeam`）同样先过 `assertTeamProjectUsable`（事务外的异步 git，`team-git` 的超时），解析不到 → 409 `TEAM_BASE_BRANCH_UNRESOLVED`，原基线不变；事务内项目 `gitPath` 变了 → 409 `TEAM_PROJECT_CHANGED`。只改简报或设置不跑 git。团队设置对话框（徽标弹层打开）把拒绝写在基线分支字段上（`TeamSettingsModal.tsx:settingsErrorKey`，中英文）。
+- 改基线分支（`PATCH …/teams/:teamId`，`updateTeam`）要项目写权限（见上文驱动协调者的项目写门），再同样先过 `assertTeamProjectUsable`（事务外的异步 git，`team-git` 的超时），解析不到 → 409 `TEAM_BASE_BRANCH_UNRESOLVED`，原基线不变；事务内项目 `gitPath` 变了 → 409 `TEAM_PROJECT_CHANGED`。只改简报或设置不跑 git。团队设置对话框（徽标弹层打开）把拒绝写在基线分支字段上（`TeamSettingsModal.tsx:settingsErrorKey`，中英文）；项目写权限的拒绝不在其中，按通用错误显示 `errors.json` 里这个码的文案。改基线的项目写门测试在 `project-teams-members.test.ts`（只读项目成员改简介、原样重写基线、归档与取消归档照常，改基线 403 且同请求的简介不写，项目写者可改；原样重写不覆盖并发改动；评审开始后被降为项目只读，协调者计划的评审结论被丢弃）。
 - 设置（`TeamSettings`，`validators/project-teams.ts:teamSettingsSchema`，严格、≤16KB）可带 `workStart`（`remote` / `local`）：新工作项从 `origin/<基线>` 还是本地基线开始。创建时整份给；`PATCH` 只给要改的键（`teamSettingsPatchSchema`，`null` 删掉一个键），事务里与已存的合并（`team-service.ts:applySettingsPatch`），两个人同时改不同的键不会互相覆盖；设置对话框只发 `workStart`（`workStartPatch`）。团队详情另带 `workStartDefault`（团队不设时的值：项目默认，否则按 origin 是否在 GitHub；还没读出时 null），见[合并工作项与基线配置](merge.md)。
 
 两个创建入口，都调同一条 `POST /api/projects/:projectId/teams`，字段都来自 `components/teams/TeamCreateFields.tsx`（名称、基线分支、说明；「升级为团队」的对话框也用它，见[团队面板](page.md)）：
@@ -153,7 +166,7 @@ verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
 
 ## 从哪读起
 - `server/services/teams/team-service.ts`：团队创建、读取、访问判定（本节点的入口，锚在总览）。
-- `team-members.ts`：成员拼装；`team-membership.ts`：会话归属；`team-records.ts`：删除前检查。
+- `team-members.ts`：成员拼装；`team-membership.ts`：会话归属；`team-records.ts`：删除前检查；`coordinator-drive-access.ts`：驱动协调者的项目写门。
 - `server/lib/validators/project-teams.ts`：团队路由的 Zod 校验（含「合并 PR」的 `mergeTeamPullRequestSchema`，见 [GitHub PR 流程](pull-requests.md)）。
 - `server/db/schema.ts`：`project_teams`、`team_work_items`、`team_work_item_dependencies`、`team_work_events` 四张表。
 
@@ -166,6 +179,7 @@ verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
 - 新建会话弹窗的团队部分：`CreateNarratorModal` 的测试大量 `mock.module` 了 `@mantine/core`、`@tanstack/react-query`、`@tanstack/react-router`，弹窗静态导入链里只能用这些 mock 已提供的导出；所以 `create-narrator-team.ts` 不导入路由与 `useTeams`，用到路由的 `CreateTeamFromDirectory.tsx` 懒加载。测试：`create-narrator-team.test.ts`（各原因）、`create-team-start.browser.test.ts`（Chromium，真实路由）。
 - 改升级/解散：`team` trait 与团队行必须在同一事务、同一 `narratorTraitsLock` 下一起变；提交后清 `team-session-memo` 的缓存；`project-teams-upgrade.test.ts` 覆盖每个拒绝码、事务原子性、并发 trait 写入、说明只写一次与「升级→解散→再升级」。
 - IM 网关不得驱动团队会话（见 [IM 网关](../gateway.md)）。
+- 新增能让协调者以人的名义开始一轮的入口（HTTP、WebSocket、团队动作）：除叙述者写权限外调 `canDriveTeamCoordinator` / `assertCanDriveTeamCoordinator`；`narrators-team-coordinator-write.test.ts` 覆盖只读项目成员被拒、写者/owner/管理员通过、普通会话与工作者不受影响、草稿与已读与中断、归档与取消归档、停止自动评审放行（批准、延后、让 AI 回答或评审仍拒绝）、只能撤回自己的排队消息（HTTP 与 WebSocket，别人的与清空队列仍拒绝，变形路径与坏转义仍 403）、GenUI 表单与 kit 批准、经通讯 peer 的 Send、ui-summary 与 WebSocket 同一规则。新入口若不经 `narratorRoutes` 的通用门（挂在它之前的路由、非 `/api/narrators/:id` 的路径、Agent 间消息），要自己调。只让协调者少做事的新入口可加进放行名单，判不了是否本人的保持拦截。
 
 ## 相关
 - [工作项](work-items.md)：删除前检查依据的「未收尾」定义。

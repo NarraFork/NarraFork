@@ -45,6 +45,7 @@ import {
 	narratorReadableWhere,
 } from "../narrator-acl";
 import { type NarratorCreationTransaction, narratorService } from "../narrator-service";
+import { assertCanDriveTeamCoordinator } from "./coordinator-drive-access";
 import { isGitWorkTree, teamGit } from "./team-git";
 import { releasePathLocksOfTeamTx } from "./team-path-locks";
 import {
@@ -354,10 +355,15 @@ export async function updateTeam(
 			409,
 			"TEAM_ARCHIVED",
 		);
+	const changingBase = patch.baseBranch !== undefined && patch.baseBranch !== team.baseBranch;
+	// A new base moves what the coordinator merges into and where every later item starts: it
+	// needs project write besides the coordinator grant, as driving the coordinator does (403
+	// `TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED`). Restating the stored base, the brief and the
+	// other settings keep the coordinator grant alone; nothing is written when refused.
+	if (changingBase) await assertCanDriveTeamCoordinator(teamId, principal);
 	// A new base must name a commit in the project's repository, as at creation: otherwise every
 	// later work item's worktree fails. Async git (bounded by team-git's timeout), outside the
 	// transaction; the transaction refuses if the project's directory changed meanwhile.
-	const changingBase = patch.baseBranch !== undefined && patch.baseBranch !== team.baseBranch;
 	const checkedGitPath = changingBase ? projectGitPath(team.projectId) : null;
 	if (changingBase && patch.baseBranch !== undefined) {
 		if (!checkedGitPath)
@@ -395,7 +401,9 @@ export async function updateTeam(
 			settingsJson !== undefined && JSON.stringify(settingsJson) !== JSON.stringify(stored ?? {});
 		tx.update(projectTeams)
 			.set({
-				...(patch.baseBranch !== undefined ? { baseBranch: patch.baseBranch } : {}),
+				// Only a base that differs from the one checked above is written: a restated base
+				// (allowed without project write) must not overwrite a concurrent change.
+				...(changingBase ? { baseBranch: patch.baseBranch } : {}),
 				...(patch.brief !== undefined ? { brief: patch.brief } : {}),
 				...(settingsJson !== undefined ? { settingsJson } : {}),
 				updatedAt: now,
@@ -404,14 +412,14 @@ export async function updateTeam(
 			.run();
 		if (patch.brief !== undefined && patch.brief !== team.brief)
 			recordTeamEvent(tx, teamId, "team.brief", actor, { bytes: utf8Bytes(patch.brief) }, now);
-		if (settingsChanged || (patch.baseBranch !== undefined && patch.baseBranch !== team.baseBranch))
+		if (settingsChanged || changingBase)
 			recordTeamEvent(
 				tx,
 				teamId,
 				"team.settings",
 				actor,
 				{
-					...(patch.baseBranch !== undefined ? { baseBranch: patch.baseBranch } : {}),
+					...(changingBase ? { baseBranch: patch.baseBranch } : {}),
 					...(patch.settings !== undefined ? { settings: patch.settings } : {}),
 				},
 				now,
