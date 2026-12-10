@@ -31,6 +31,14 @@ export const LEGACY_REMOVING_PREFIX = `${LEGACY_COORDINATOR_OUTPUTS_DIRNAME}.rem
 /** Top-level entries (one per coordinator) removed by one start, over all renamed copies. */
 export const LEGACY_OUTPUTS_MAX_ENTRIES = 20_000;
 
+/** Only names `claimLegacyRoot` makes (`<prefix><pid>-<ms>`): anything else beside it is kept. */
+function isRenamedCopy(name: string): boolean {
+	return (
+		name.startsWith(LEGACY_REMOVING_PREFIX) &&
+		/^\d+-\d+$/.test(name.slice(LEGACY_REMOVING_PREFIX.length))
+	);
+}
+
 export function legacyCoordinatorOutputsRoot(): string {
 	return getNarraforkPath(LEGACY_COORDINATOR_OUTPUTS_DIRNAME);
 }
@@ -68,7 +76,7 @@ export async function removeLegacyCoordinatorOutputs(
 	const home = getNarraforkHome();
 	let siblings: string[] = [];
 	try {
-		siblings = (await readdir(home)).filter((name) => name.startsWith(LEGACY_REMOVING_PREFIX));
+		siblings = (await readdir(home)).filter(isRenamedCopy);
 	} catch (error) {
 		if (!isMissing(error)) throw error;
 	}

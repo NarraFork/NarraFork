@@ -109,6 +109,15 @@ describe("removing the old saved coordinator outputs", () => {
 		expect(leftovers()).toEqual([]);
 	});
 
+	test("keeps a name that only shares the prefix, never made by a rename", async () => {
+		const backup = join(testHome, `${LEGACY_REMOVING_PREFIX}backup`);
+		seed(1, backup);
+		seed(1);
+		expect(await removeLegacyCoordinatorOutputs()).toEqual({ removed: 1, complete: true });
+		expect(leftovers()).toEqual([`${LEGACY_REMOVING_PREFIX}backup`]);
+		expect(readdirSync(backup)).toEqual(["narrator0"]);
+	});
+
 	test("never follows a symlink: inside, in place of the directory, or as a renamed copy", async () => {
 		const outside = join(testHome, "outside");
 		mkdirSync(outside, { recursive: true });
