@@ -190,25 +190,30 @@ describe("team lead prompt", () => {
 		).toContain("GitHub 上的评审要求修改");
 	});
 
-	test("D: dependencies between work items are explained in both locales", () => {
+	test("D: dependencies between work items are explained in both locales, as reminders", () => {
 		const en = getTeamLeadPrompt("en");
 		for (const phrase of [
 			'Team({ action: "work.create", title, dependsOn: [item ids] })',
 			"work.update while it is still queued",
-			"Only a merged dependency counts: ready is not enough",
-			"a cancelled one blocks until you remove or replace it",
-			"TEAM_WORK_ITEM_BLOCKED",
-			"run work.sync on it first",
+			"Dependencies are a reminder, not a gate: you may start the item at any time",
+			"a cancelled one is no longer waited for",
+			"for one not started, run work.sync before delegating it to pick the merge up from its base",
+			"for one in progress, consider syncing its base",
+			"work.sync brings in the item's own base only",
 		])
 			expect(en).toContain(phrase);
 		const zh = getTeamLeadPrompt("zh-CN");
 		for (const phrase of [
 			"dependsOn: [工作项 id]",
-			"只有已合并的依赖才算数：ready 不够",
-			"TEAM_WORK_ITEM_BLOCKED",
+			"依赖只是提醒，不是闸门：这一项随时可以开始",
+			"已取消的依赖不再等待",
 			"先对它跑 work.sync",
+			"进行中的可以考虑同步基线",
+			"work.sync 只合进这一项自己的基线",
 		])
 			expect(zh).toContain(phrase);
+		for (const prompt of [en, zh]) expect(prompt).not.toContain("TEAM_WORK_ITEM_BLOCKED");
+		expect(en).not.toMatch(/dependenc[^.]*refused/i);
 	});
 
 	test("Q4: exclusive paths are write-time locks the coordinator assigns", () => {

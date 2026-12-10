@@ -58,7 +58,7 @@ keywords:
   - assertTipStill
   - GIT_TOO_OLD_FOR_PARTIAL_CLONE
 status: draft
-verified_at: dc4a043bcd3599e2024998673ed3e56b4a67fdaf
+verified_at: db39c51fd4170e3d89f6115c36ec0ef6d6f45b49
 ---
 # 合并工作项与基线配置
 
@@ -83,7 +83,7 @@ verified_at: dc4a043bcd3599e2024998673ed3e56b4a67fdaf
 - `commit-tree T -p OLD -p head`（永远是合并提交，消息 `Merge team work item: <标题> (<分支>)`）：身份取点击者的 NarraFork git 身份（`resolveUserGitIdentityEnv`），没有就用主机 system/global 的 `user.*`（`author.*`/`committer.*` 优先，`hostIdentity`），从不用仓库自己配的；都没有 → `TEAM_MERGE_IDENTITY_UNKNOWN`。只有主机的 `commit.gpgsign` 为真才带 `-S`；签名相关键（`gpg.*program`、`gpg.format`、`gpg.ssh.defaultKeyCommand`、`user.signingKey`）仓库自己配的改回主机值或 git 默认值（`signingConfig`）。
 - `update-ref refs/narrafork/team-merges/<id> M <读到的旧值或空>` 存住 M（不进 `git branch`，防 gc）。
 - `git fetch --no-write-fetch-head --no-tags --no-recurse-submodules --no-auto-maintenance . M:refs/heads/<基线>`：
-  - 成功：复核基线 = M（或包含 M），`markMergedByLocalMerge` 记 `work.merged {detectedBy: "local_merge", mergeCommit}`（actor 为点击者，同事务解锁依赖），删私有 ref，给协调者 `mergedNote`；
+  - 成功：复核基线 = M（或包含 M），`markMergedByLocalMerge` 记 `work.merged {detectedBy: "local_merge", mergeCommit}`（actor 为点击者，同事务挑出依赖它、待提醒的项），删私有 ref，给协调者 `mergedNote`；
   - 非快进（基线在算的时候动了）：从 OLD 重来一次，再不行 `TEAM_MERGE_BASE_MOVED`；
   - 基线在某个 worktree 被检出（git 拒绝）：记 `work.merge_prepared {mergeCommit, baseSha: OLD, checkedOutAt, head}`，不通知协调者，那个检出原样不动。
 - 失败统一记 `work.merge_failed {code, message, job}`（不是 `AppError` 的记 `TEAM_MERGE_FAILED`）；结果事件的时间戳严格晚于请求事件，`readMergeOutcome` 按时间取最新一条（最多看 20 条）：快进的请求与失败不覆盖 prepared，最新的快进失败挂在 prepared 上（`fastForwardFailure {code, message, files, blocker}`），按钮与命令仍在、可以再试。
@@ -130,4 +130,4 @@ verified_at: dc4a043bcd3599e2024998673ed3e56b4a67fdaf
 - [工作项](work-items.md)：状态机、`markMerged` 唯一写入者、守卫的各入口。
 - [团队面板与审批](page.md)：抽屉与「等你处理」。
 - [外部进程加固](../../security/hardening.md)：合并驱动、hook 与签名程序的覆盖。
-- 历史可信：合并、快进与每次祖先判断（`isAncestor`：`runMerge` 的“已在基线”、`mergeIfLanded`、依赖可达）前先 `assertTrueHistory`——浅克隆或有 `info/grafts` 就拒绝，`TEAM_GIT_HISTORY_ALTERED`（依赖可达把它当“不在”，`mergeIfLanded` 不记已合并）；检出检查对此给 `altered_history`。替换引用由团队 git 的 `GIT_NO_REPLACE_OBJECTS=1`（`TRUE_HISTORY_ENV`）忽略，复制的命令也带 `--no-replace-objects`；但团队不在被替换的历史上建东西：`assertNoReplacedHistory`（`team-git.ts`）在合并（基线与工作项头）、快进（合并提交）、检出检查（给 `altered_history`）和新建工作项（起点，`assertStartNotReplaced`）前，若某个 `refs/replace/<oid>` 替换了这些提交历史里的提交、或它们文件里的树/blob，就拒绝 `TEAM_GIT_REPLACED_HISTORY`；与之无关的替换不影响。合并在 `commit-tree` 之后、设私有 ref / 动基线 / 记 prepared 之前，再对生成的合并提交查一次（干净合并可能恰好造出一个被替换的旧树或 blob），失败记 `work.merge_failed`；快进前仍会再查（准备后才加的替换）。没有替换引用时只是一次 `for-each-ref`；超过 20 个或文件列表超上限则直接拒绝。
+- 历史可信：合并、快进与每次祖先判断（`isAncestor`：`runMerge` 的“已在基线”、`mergeIfLanded`）前先 `assertTrueHistory`——浅克隆或有 `info/grafts` 就拒绝，`TEAM_GIT_HISTORY_ALTERED`（`mergeIfLanded` 不记已合并）；检出检查对此给 `altered_history`。替换引用由团队 git 的 `GIT_NO_REPLACE_OBJECTS=1`（`TRUE_HISTORY_ENV`）忽略，复制的命令也带 `--no-replace-objects`；但团队不在被替换的历史上建东西：`assertNoReplacedHistory`（`team-git.ts`）在合并（基线与工作项头）、快进（合并提交）、检出检查（给 `altered_history`）和新建工作项（起点，`assertStartNotReplaced`）前，若某个 `refs/replace/<oid>` 替换了这些提交历史里的提交、或它们文件里的树/blob，就拒绝 `TEAM_GIT_REPLACED_HISTORY`；与之无关的替换不影响。合并在 `commit-tree` 之后、设私有 ref / 动基线 / 记 prepared 之前，再对生成的合并提交查一次（干净合并可能恰好造出一个被替换的旧树或 blob），失败记 `work.merge_failed`；快进前仍会再查（准备后才加的替换）。没有替换引用时只是一次 `for-each-ref`；超过 20 个或文件列表超上限则直接拒绝。

@@ -2511,7 +2511,7 @@
 			"team_upgrade": "Became a team coordinator",
 			"team_disband": "Team disbanded",
 			"team_return": "Work item returned",
-			"team_unblocked": "Work item can start",
+			"team_unblocked": "Dependencies merged",
 			"team_merge": "Work item merge",
 			"outline_team": "Task events for this session",
 			"outline_task_brief": "Opening brief",

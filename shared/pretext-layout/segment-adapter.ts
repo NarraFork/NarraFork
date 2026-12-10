@@ -2727,7 +2727,7 @@ const SYSTEM_LABEL_FALLBACKS: Record<string, string> = {
 	sidecarSourceTeamUpgrade: "Became a team coordinator",
 	sidecarSourceTeamDisband: "Team disbanded",
 	sidecarSourceTeamReturn: "Work item returned",
-	sidecarSourceTeamUnblocked: "Work item can start",
+	sidecarSourceTeamUnblocked: "Dependencies merged",
 	sidecarSourceTeamMerge: "Work item merge",
 	// An update of an outline session's views (`context_update` row of `outline.*` parts).
 	contextViewsUpdated: "Context updated: {parts}",
@@ -2866,7 +2866,7 @@ const INJECTION_SOURCE_LABEL_KEYS: Record<string, string> = {
 	team_disband: "sidecarSourceTeamDisband",
 	// A person returned a work item from the team page, with the reason to relay (R).
 	team_return: "sidecarSourceTeamReturn",
-	// The last dependency of a queued work item merged: it can start now (D).
+	// A merge left work items with no dependency to wait for: one reminder per merge (D, Q2).
 	team_unblocked: "sidecarSourceTeamUnblocked",
 	// A member's merge of a work item landed, or conflicted with the base (M).
 	team_merge: "sidecarSourceTeamMerge",

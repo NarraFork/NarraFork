@@ -107,18 +107,6 @@ export function fetchOnce(
 	return started;
 }
 
-/** Re-check a project's queued items after a fetch moved origin's base (background). */
-function scheduleUnblockReconcile(projectId: string): void {
-	void import("./work-item-dependencies")
-		.then(({ reconcileUnblocks }) => reconcileUnblocks({ projectId }))
-		.catch((error) =>
-			logger.warn("Team unblocks could not be reconciled", {
-				projectId,
-				error: error instanceof Error ? error.message : String(error),
-			}),
-		);
-}
-
 /** Where one item starts or syncs from. */
 export interface WorkStartPoint {
 	mode: TeamWorkStart;
@@ -180,9 +168,6 @@ export async function workStartPoint(input: {
 			base: input.baseBranch,
 			error: fetch.message,
 		});
-	// D: origin may now hold a dependency that merged elsewhere: queued items waiting on it
-	// are looked at again (in the background; notes go out once).
-	if (fetch.ok) scheduleUnblockReconcile(input.projectId);
 	const commit = await git.resolve(ref).catch(() => null);
 	if (!commit)
 		throw new AppError(
@@ -211,22 +196,6 @@ export async function assertStartNotReplaced(projectId: string, start: WorkStart
 			.resolve(start.ref)
 			.catch(() => null));
 	if (commit) await assertNoReplacedHistory(repo, [commit]);
-}
-
-/**
- * Where work of a team on `baseBranch` starts now, without fetching: `refs/remotes/origin/<b>`
- * (`origin/<b>`) in `remote` mode, else the base as it is. What a dependency must be inside for a
- * dependent to start: `work.sync` brings in exactly this ref.
- */
-export async function startRefFor(input: {
-	projectId: string;
-	baseBranch: string;
-	settings: TeamSettings | null | undefined;
-}): Promise<{ ref: string; label: string }> {
-	const mode = await resolveWorkStart(input);
-	if (mode === "local") return { ref: input.baseBranch, label: input.baseBranch };
-	const { branch } = baseBranchOf(input.baseBranch);
-	return { ref: remoteTrackingRef(branch), label: `origin/${branch}` };
 }
 
 // ── What an item's branch is compared against ───────────────────────────────

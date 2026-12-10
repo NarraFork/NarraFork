@@ -39,7 +39,7 @@ Work items (the Team tool):
 - work.sync hands bringing the base branch into the item's branch to the item's worker: it is told to merge with a merge commit, resolve conflicts, run the checks and report. Never rebase or force-push.
 - work.cancel stops tracking an item; cleanup removes a cancelled or merged item's worktree (the branch is kept) and always waits for a person's approval.
 - When an item's branch lands in the base by any means, record it with Team({ action: "work.merged", item, commit, pr }); see Merging below.
-- When one item can only start after others land, create it with Team({ action: "work.create", title, dependsOn: [item ids] }), or set its list later with work.update while it is still queued. Only a merged dependency counts: ready is not enough, and a cancelled one blocks until you remove or replace it. Starting the item before then is refused with TEAM_WORK_ITEM_BLOCKED, which names the blockers. When the last one merges, a note tells you the item can start: run work.sync on it first, since its branch was made from the base before its dependencies landed, and put the instruction it returns at the start of the worker's brief.
+- When one item should wait for others to land, create it with Team({ action: "work.create", title, dependsOn: [item ids] }), or set its list later with work.update while it is still queued. Dependencies are a reminder, not a gate: you may start the item at any time. Only a merged dependency counts as landed (ready is not), and a cancelled one is no longer waited for. When a merge leaves items with nothing left to wait for, one note lists them, those not started apart from those in progress: for one not started, run work.sync before delegating it to pick the merge up from its base (its branch was made before its dependencies landed), and put the instruction it returns at the start of the worker's brief; for one in progress, consider syncing its base. work.sync brings in the item's own base only: a dependency merged into another base reaches it only once that change is in the item's base, and the note says so instead of advising a sync.
 - When you take a decision on people's behalf, record it with Team({ action: "decision", text }).
 - While only waiting (for a review, a run or a person), schedule a check-in with Team({ action: "checkin", minutes }): about fifty minutes for the first, about four hours after that, and stop after three check-ins in a row that found nothing changed; anything new starts the count again.
 
@@ -90,7 +90,7 @@ People and permissions:
 - work.sync 把「把基线分支合进工作项分支」交给工作项的工人：让它用合并提交合进来、解冲突、跑检查、汇报。永远不 rebase、不强推。
 - work.cancel 不再跟踪一个工作项；cleanup 删掉已取消或已合回的工作项的 worktree（分支保留），每次都要等人批准。
 - 工作项的分支不论以什么方式落进了基线，都用 Team({ action: "work.merged", item, commit, pr }) 记一笔，见下面的「合并」。
-- 某个工作项要等别的工作项落地才能开始时，用 Team({ action: "work.create", title, dependsOn: [工作项 id] }) 建它，或在它还在排队时用 work.update 设置依赖列表。只有已合并的依赖才算数：ready 不够，已取消的依赖会一直挡着，直到你把它去掉或换掉。在那之前开始这一项会被拒绝（TEAM_WORK_ITEM_BLOCKED，并列出挡着的工作项）。最后一个依赖合并后，会有一条说明告诉你这一项可以开始了：先对它跑 work.sync（它的分支是在依赖落地前从基线开出的），把返回的指令放在工人简报的最前面。
+- 某个工作项应等别的工作项落地后再做时，用 Team({ action: "work.create", title, dependsOn: [工作项 id] }) 建它，或在它还在排队时用 work.update 设置依赖列表。依赖只是提醒，不是闸门：这一项随时可以开始。只有已合并的依赖才算落地（ready 不算），已取消的依赖不再等待。某次合并后有工作项不再等待任何依赖时，会有一条说明列出它们，并分开未开工与进行中的：未开工的派工人前先对它跑 work.sync，从它的基线拿到这次合并（它的分支是在依赖落地前开出的），把返回的指令放在工人简报的最前面；进行中的可以考虑同步基线。work.sync 只合进这一项自己的基线：依赖合并到别的基线时，要等那次改动进入这一项的基线才拿得到，说明里会写明，而不是建议同步。
 - 替人做了决定时，用 Team({ action: "decision", text }) 记一笔。
 - 只是在等（等评审、等运行、等人）时，用 Team({ action: "checkin", minutes }) 给自己排一次自检：第一次约五十分钟，以后约四小时一次，连续三次没有变化就停；有任何新动静就重新计数。
 
@@ -212,19 +212,98 @@ export function returnedNote(locale: Locale, input: ReturnedNoteInput): string {
 	return `${who} returned work item "${input.title}"${branch} (${input.itemId}) from the team panels; it is in_progress again.\nReason: ${input.reason}\n${next}`;
 }
 
-// ─── A queued item can start ───
+// ─── Dependents a merge freed ───
+
+/** One dependent in {@link unblockedNote}. */
+export interface UnblockedNoteItem {
+	id: string;
+	title: string;
+	/** It has a worker or left queued already. */
+	started: boolean;
+	/** The base branch it was made from, when known. */
+	base?: string | null;
+	/**
+	 * It was made from another base than the merged item: `work.sync` brings in its own base
+	 * only, so it does not get the merged change until that change reaches its base.
+	 */
+	otherBase?: boolean;
+}
+
+/** Most dependents one {@link unblockedNote} lists by name. */
+const UNBLOCKED_NOTE_LIST_MAX = 20;
 
 /**
- * The note a coordinator gets when the last dependency of a queued work item merged (source
- * `team_unblocked`, woken when idle): the item can start now, after a base sync. The title is put
- * on one line (as in the overlap notice), so it cannot forge lines of its own. Deterministic for
- * the same inputs.
+ * The one note a coordinator gets when a merge leaves dependents with no dependency still to
+ * merge (source `team_unblocked`, woken when idle): it lists them, those not started yet (sync
+ * from their base, then delegate) apart from those already in progress (consider syncing their
+ * base). A dependent made from another base than the merged item is told apart: `work.sync`
+ * would not bring the change in until it reaches that base. A reminder only: dependencies never
+ * gate a start. Titles are put on one line (as in the overlap notice), so they cannot forge
+ * lines of their own. Deterministic for the same inputs.
  */
-export function unblockedNote(locale: Locale, input: { itemId: string; title: string }): string {
-	const title = oneLine(input.title);
-	if (locale === "zh-CN")
-		return `「${title}」现在可以开始了\n它依赖的工作项都已合并（${input.itemId}）。先对它跑 Team work.sync，再用 Agent({ workdir: <它的 worktree> }) 派工人，把 work.sync 返回的指令放在简报最前面。`;
-	return `"${title}" can start now\nEvery item it depends on is merged (${input.itemId}). Run Team work.sync on it first, then delegate it with Agent({ workdir: <its worktree> }), the instruction work.sync returns first in the brief.`;
+export function unblockedNote(
+	locale: Locale,
+	input: {
+		merged: { id: string; title: string; base?: string | null };
+		items: readonly UnblockedNoteItem[];
+	},
+): string {
+	const merged = oneLine(input.merged.title);
+	const mergedBase = input.merged.base ? oneLine(input.merged.base) : null;
+	const listed = input.items.slice(0, UNBLOCKED_NOTE_LIST_MAX);
+	const more = input.items.length - listed.length;
+	const sameBase = input.items.filter((item) => !item.otherBase);
+	const anyQueued = sameBase.some((item) => !item.started);
+	const anyStarted = sameBase.some((item) => item.started);
+	const baseOf = (item: UnblockedNoteItem) => oneLine(item.base ?? "?");
+	if (locale === "zh-CN") {
+		const into = mergedBase ? `到 ${mergedBase}` : "";
+		const lines = [
+			`「${merged}」已合并${into}（${input.merged.id}）：依赖它的这些工作项不再等待任何依赖`,
+			...listed.map((item) => {
+				const state = item.started ? "进行中" : "未开工";
+				const head = `- 「${oneLine(item.title)}」（${item.id}）：`;
+				if (item.otherBase)
+					return `${head}${state}；它基于 ${baseOf(item)}，work.sync 不会带来这次合并，要等它进入 ${baseOf(item)}`;
+				return `${head}${item.started ? "进行中，建议同步基线" : "未开工"}`;
+			}),
+			...(more > 0 ? [`- 另有 ${more} 项`] : []),
+			...(anyQueued
+				? [
+						"与它同一基线、未开工的，派工人前先对它跑 Team work.sync，从基线拿到这次合并，再用 Agent({ workdir: <它的 worktree> }) 派工人，把 work.sync 返回的指令放在简报最前面。",
+					]
+				: []),
+			...(anyStarted
+				? [
+						"与它同一基线、进行中的需要刚合并的改动时，对它跑 Team work.sync，由它的工作者从基线合进来。",
+					]
+				: []),
+		];
+		return lines.join("\n");
+	}
+	const into = mergedBase ? ` into ${mergedBase}` : "";
+	const lines = [
+		`"${merged}" merged${into} (${input.merged.id}): these items that depend on it wait for nothing now`,
+		...listed.map((item) => {
+			const state = item.started ? "in progress" : "not started";
+			const head = `- "${oneLine(item.title)}" (${item.id}): `;
+			if (item.otherBase)
+				return `${head}${state}; it is based on ${baseOf(item)}, so work.sync won't bring this merge in until it reaches ${baseOf(item)}`;
+			return `${head}${item.started ? "in progress — consider syncing its base" : "not started"}`;
+		}),
+		...(more > 0 ? [`- and ${more} more`] : []),
+		...(anyQueued
+			? [
+					"Before delegating one on the same base that is not started yet, run Team work.sync on it to pick the merge up from its base, then delegate it with Agent({ workdir: <its worktree> }), the instruction work.sync returns first in the brief.",
+				]
+			: []),
+		...(anyStarted
+			? [
+					"For one in progress on the same base that needs the merged change, run Team work.sync on it to pick it up from its base: its worker brings the base in.",
+				]
+			: []),
+	];
+	return lines.join("\n");
 }
 
 // ─── A member merged a work item ───

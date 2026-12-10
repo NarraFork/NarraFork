@@ -397,8 +397,8 @@ export interface TeamBoardItem {
 	/** R: what a working or waiting worker did last; absent or null otherwise. */
 	activity?: TeamWorkerActivity | null;
 	/**
-	 * D: the items this one waits for (at most {@link TEAM_WORK_DEPENDENCIES_MAX}), oldest created
-	 * first (ties by id).
+	 * D: the items this one waits for to merge (a reminder, never a start gate; at most
+	 * {@link TEAM_WORK_DEPENDENCIES_MAX}), oldest created first (ties by id).
 	 */
 	dependsOn?: TeamWorkDependencyRef[];
 	/** M: a ready item's merge state, as the 等你处理 card shows it (absent otherwise). */
@@ -948,18 +948,19 @@ export const TEAM_WORK_DEPENDENCIES_MAX = 20;
 export const TEAM_WORK_DEPENDENTS_LIMIT = 50;
 
 /**
- * Injection source of the note a coordinator gets when the last dependency of a queued item
- * merged (woken when idle, like `team_return`).
+ * Injection source of the reminder a coordinator gets when a merge leaves dependents with no
+ * dependency still to merge (one note per merge, woken when idle, like `team_return`).
  */
 export const TEAM_UNBLOCKED_NOTE_SOURCE = "team_unblocked";
 
 /**
- * Whether a dependency in this state lets its dependent start: only `merged` does. `ready` does
- * not (the dependent's branch would start from a base without it); `cancelled` blocks until the
- * coordinator removes or replaces it.
+ * Whether a dependency in this state is still to merge: every state but the finished ones. A
+ * merged one is done; a cancelled one never merges, so nothing waits for it (the panels show it
+ * struck through). Dependencies never gate a start: they only decide when the coordinator is
+ * reminded that a dependent's dependencies all landed.
  */
-export function dependencySatisfied(state: TeamWorkItemState): boolean {
-	return state === "merged";
+export function dependencyPending(state: TeamWorkItemState): boolean {
+	return !TEAM_WORK_ITEM_FINISHED_STATES.includes(state);
 }
 
 /** Another work item of the same team, as a dependency or a dependent. */
@@ -967,31 +968,13 @@ export interface TeamWorkDependencyRef {
 	id: string;
 	title: string;
 	state: TeamWorkItemState;
-	/**
-	 * Set (on a dependency, never on a dependent) when it was made from another base branch than
-	 * the dependent: its merge lands in a base the dependent's branch never brings in, so it never
-	 * satisfies the dependency. Only rows written before the check existed can have it; the
-	 * coordinator removes or replaces it.
-	 */
-	baseMismatch?: { dependencyBase: string | null; dependentBase: string | null };
 }
 
-/**
- * Whether a dependency lets its dependent start: merged ({@link dependencySatisfied}) into the
- * dependent's own base.
- */
-export function dependencyResolved(dependency: {
-	state: TeamWorkItemState;
-	baseMismatch?: unknown;
-}): boolean {
-	return dependencySatisfied(dependency.state) && !dependency.baseMismatch;
-}
-
-/** The dependencies an item still waits for (not resolved), in the given order. */
-export function dependencyBlockers<T extends { state: TeamWorkItemState; baseMismatch?: unknown }>(
+/** The dependencies an item still waits for to merge ({@link dependencyPending}), in order. */
+export function pendingDependencies<T extends { state: TeamWorkItemState }>(
 	dependsOn: readonly T[] | undefined,
 ): T[] {
-	return (dependsOn ?? []).filter((dependency) => !dependencyResolved(dependency));
+	return (dependsOn ?? []).filter((dependency) => dependencyPending(dependency.state));
 }
 
 // ── M: merging a work item back into its base ────────────────────────────────

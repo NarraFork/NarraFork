@@ -226,7 +226,7 @@
 			"lock_violation": "Changed a locked path",
 			"work_returned": "Returned to the worker",
 			"work_dependencies_changed": "Dependencies changed",
-			"work_unblocked": "Can start now",
+			"work_unblocked": "No longer waiting",
 			"work_merge_requested": "Asked to merge",
 			"work_merge_failed": "Merge did not happen",
 			"work_merge_prepared": "Merge prepared",
@@ -256,7 +256,7 @@
 			"dependencies_one": "Depends on {{count}} item",
 			"dependencies_other": "Depends on {{count}} items",
 			"dependenciesCleared": "No dependencies left",
-			"unblocked": "Every item it waits for is merged",
+			"unblocked": "Nothing left to wait for",
 			"mergeRequested": "Merge into the base",
 			"mergeFastForward": "Fast-forward the prepared merge",
 			"mergeConflict_one": "{{count}} conflicting file",
@@ -443,8 +443,7 @@
 				},
 				"queuedWaitingOne": "Queued · waiting for “{{first}}” to merge",
 				"queuedWaitingTwo": "Queued · waiting for “{{first}}” and “{{second}}” to merge",
-				"queuedWaitingMany": "Queued · waiting for {{count}} items to merge",
-				"queuedBlockedCancelled": "Queued · its dependency “{{title}}” was cancelled"
+				"queuedWaitingMany": "Queued · waiting for {{count}} items to merge"
 			},
 			"empty": {
 				"title": "Work items show up here",
@@ -526,8 +525,8 @@
 				"dependenciesTitle": "Depends on",
 				"dependentsTitle": "Needed by",
 				"dependentsMore": "More items depend on it than listed here",
-				"dependencyCancelled": "“{{title}}” was cancelled and will never merge, so this item cannot start. The coordinator has to remove or replace this dependency.",
-				"dependencyNote": "Starts once every item here is merged into {{base}}.",
+				"dependencyNote": "Waiting for these items to merge. A reminder only: this item can start before that, and the coordinator is told when a merge leaves it nothing to wait for.",
+				"dependencyNoteStarted": "Merging these sends the coordinator a reminder, to sync this item's base if it needs their change.",
 				"dependencyState": {
 					"queued": "Queued",
 					"in_progress": "In progress",

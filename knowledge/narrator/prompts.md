@@ -47,7 +47,7 @@ keywords:
   - side-car
   - InjectionCadence
 status: draft
-verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
+verified_at: db39c51fd4170e3d89f6115c36ec0ef6d6f45b49
 ---
 # 提示词与注入
 
@@ -62,7 +62,7 @@ verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
 - 会话层入口：`narrator-session.ts:buildSystemPrompt`；运行时再按关系/能力附加协议段（bot 协议、team 协调者、team 子代理的工作规则与简报）：`agent-runtime/orchestrator.ts:runtimeBasePrompt`，见 [Bot](bot.md)。
 - 对带 `scheduledTaskId` 绑定的运行，orchestrator 在刷新当前请求的工具可见性之后，用 `tool-loading-service.ts:getScheduledRecallHint` 决定是否在 `runtime` 段指引 Recall。提示遵守项目优先的工具模式与实际可调用性；读取设置失败只记告警（取消仍中断），不会改变已注册工具或授权。
 - 提示词文本集中在 `server/lib/prompts/`（core、bot、subagents、system-reminders、team-lead、outline-* 等），按 locale 取值（en / zh-CN）。
-- 团队协调者协议（`team-lead.ts:getTeamLeadPrompt`）不插值：关于工作目录只说它是项目仓库的一个检出（新建的团队是主检出，升级来的是升级时所在的检出），不要直接在那里提交。实际目录写在升级说明里：`teamUpgradeNote`/`teamDisbandNote` 是注入来源 `team_upgrade`/`team_disband` 的正文（`schedule: "none"`，标签在 `segment-adapter.ts`），见[团队与成员](../collaboration/teams/records.md)。成员在团队面板上退回工作项时给协调者的说明是 `team-lead.ts:returnedNote`（来源 `team_return`，`wakeIfIdle`，按退回人的语言，让协调者把理由原样转给工作者、改完再 ready（按风险需要才评审），见[团队面板与审批](../collaboration/teams/page.md)）。工作项的最后一个依赖合并后给协调者的说明是 `team-lead.ts:unblockedNote`（来源 `team_unblocked`，`wakeIfIdle`，按协调者的语言，首行「「X」现在可以开始了」，见[工作项](../collaboration/teams/work-items.md)）；协议里也讲了 `dependsOn`、`work.update`、只有合并才算满足和开始前先 `work.sync`。升级与解散这两种说明不是输入（退回与解锁说明是输入，会唤醒协调者）：「继续」判断末尾注入（`narrator-session.ts:hasTrailingInjectionRow`）时跳过它们，重试保留它们（见[中断与恢复](recovery.md)）。
+- 团队协调者协议（`team-lead.ts:getTeamLeadPrompt`）不插值：关于工作目录只说它是项目仓库的一个检出（新建的团队是主检出，升级来的是升级时所在的检出），不要直接在那里提交。实际目录写在升级说明里：`teamUpgradeNote`/`teamDisbandNote` 是注入来源 `team_upgrade`/`team_disband` 的正文（`schedule: "none"`，标签在 `segment-adapter.ts`），见[团队与成员](../collaboration/teams/records.md)。成员在团队面板上退回工作项时给协调者的说明是 `team-lead.ts:returnedNote`（来源 `team_return`，`wakeIfIdle`，按退回人的语言，让协调者把理由原样转给工作者、改完再 ready（按风险需要才评审），见[团队面板与审批](../collaboration/teams/page.md)）。一次合并让依赖它的工作项不再等任何依赖时给协调者的说明是 `team-lead.ts:unblockedNote`（来源 `team_unblocked`，`wakeIfIdle`，按协调者的语言，一次合并一条，首行「「X」已合并到 <基线>（id）：……」，逐项分开「未开工」与「进行中，建议同步基线」，基于别的基线的项写明 `work.sync` 带不来这次合并，见[工作项](../collaboration/teams/work-items.md)）；协议里也讲了 `dependsOn`、`work.update`、依赖只是提醒不是闸门、只有合并才算落地，以及未开工的先 `work.sync` 再派工人。升级与解散这两种说明不是输入（退回与解锁说明是输入，会唤醒协调者）：「继续」判断末尾注入（`narrator-session.ts:hasTrailingInjectionRow`）时跳过它们，重试保留它们（见[中断与恢复](recovery.md)）。
 - 注入：`narrator-injection.ts:deliverInjection` 是服务端往对话里放内容的唯一通道——写一行消息（旧的 side-car 表已移除），内容是一个自包含的 `system_injection` 块（`modelText` 给模型，`body` 结构化给前端渲染）。
 - 注入有两个互相独立的维度：`role`（`sys` 系统事实，或 `user` 以用户口吻；默认 sys）和 `schedule`（只是一次性的投递意图，不落库，避免分叉/重放时重复触发）：
   - `none`：只写行，下次请求时自然读到；

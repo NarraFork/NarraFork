@@ -9,7 +9,7 @@
  * Pure: no DOM, no React.
  */
 import {
-	dependencyBlockers,
+	pendingDependencies,
 	TEAM_LEVEL_EVENT_KINDS,
 	TEAM_OVERLAP_EVENT_KINDS,
 	TEAM_PATH_LOCK_EVENT_KINDS,
@@ -798,20 +798,12 @@ export function rowLine(row: WorkRow, workerStatus: string | null, base: string)
 }
 
 /**
- * D: a queued row's line. Waiting on dependencies it reads 「排队 · 等「A」「B」合并」 (the
- * titles when one or two, else 「等 N 项合并」); a cancelled dependency, which never merges,
- * reads 「排队 · 依赖「A」已取消」 until the coordinator removes or replaces it (the drawer warns).
+ * D: a queued row's line. With dependencies still to merge it reads 「排队 · 等「A」「B」合并」
+ * (the titles when one or two, else 「等 N 项合并」): a reminder, not a gate. A cancelled
+ * dependency is not waited for (the drawer shows it struck through).
  */
 export function queuedLine(dependsOn: readonly TeamWorkDependencyRef[] | undefined): RowLine {
-	const blockers = dependencyBlockers(dependsOn);
-	const cancelled = blockers.find((blocker) => blocker.state === "cancelled");
-	if (cancelled)
-		return {
-			key: "queuedBlockedCancelled",
-			values: { title: cancelled.title },
-			detail: null,
-			tone: "hollow",
-		};
+	const blockers = pendingDependencies(dependsOn);
 	const [first, second] = blockers;
 	if (!first) return { key: "queued", values: {}, detail: null, tone: "hollow" };
 	if (blockers.length === 1)

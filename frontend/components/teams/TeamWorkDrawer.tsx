@@ -36,13 +36,13 @@ import {
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import {
-	dependencyBlockers,
+	pendingDependencies,
+	TEAM_WORK_ITEM_FINISHED_STATES,
 	type TeamWorkDependencyRef,
 	type TeamWorkFileChange,
 	type TeamWorkItemDetail,
 } from "@shared/project-teams";
 import {
-	IconAlertTriangle,
 	IconArrowBackUp,
 	IconArrowRight,
 	IconCheck,
@@ -336,32 +336,28 @@ export function DependencySections({
 	const dependsOn = detail.item.dependsOn ?? [];
 	const dependents = detail.dependents ?? [];
 	if (dependsOn.length === 0 && dependents.length === 0) return null;
-	const cancelled = dependencyBlockers(dependsOn).filter((entry) => entry.state === "cancelled");
-	const waits = detail.item.state === "queued";
+	// A reminder only: dependencies never stop an item from starting. A queued item may start
+	// before they merge; a started one hears about the merge to sync its base.
+	const waits =
+		!TEAM_WORK_ITEM_FINISHED_STATES.includes(detail.item.state) &&
+		pendingDependencies(dependsOn).length > 0;
+	const queued = detail.item.state === "queued";
 	return (
 		<Stack gap="md">
 			{dependsOn.length > 0 && (
 				<Box data-testid="team-drawer-dependencies">
 					<SectionTitle>{t("teams.page.drawer.dependenciesTitle")}</SectionTitle>
 					<Stack gap={6}>
-						{waits &&
-							cancelled.map((entry) => (
-								<Alert
-									key={entry.id}
-									color="yellow"
-									p="xs"
-									icon={<IconAlertTriangle size={16} />}
-									data-testid="team-dependency-cancelled"
-								>
-									{t("teams.page.drawer.dependencyCancelled", { title: entry.title })}
-								</Alert>
-							))}
 						{dependsOn.map((entry) => (
 							<DependencyRow key={entry.id} entry={entry} onOpenItem={onOpenItem} />
 						))}
-						{waits && cancelled.length === 0 && dependencyBlockers(dependsOn).length > 0 && (
-							<Text size="xs" c="dimmed">
-								{t("teams.page.drawer.dependencyNote", { base: detail.base })}
+						{waits && (
+							<Text size="xs" c="dimmed" data-testid="team-dependency-note">
+								{t(
+									queued
+										? "teams.page.drawer.dependencyNote"
+										: "teams.page.drawer.dependencyNoteStarted",
+								)}
 							</Text>
 						)}
 					</Stack>
