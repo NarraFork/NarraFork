@@ -12,7 +12,10 @@
  *  - the reader's own draft and unread mark are not refused, nor stopping the coordinator
  *    (`interrupt`) or withdrawing input they queued themselves (HTTP and WebSocket); someone
  *    else's queued input and clearing the whole queue stay refused;
- *  - the UI summary tells the composer why it is read-only, and the WebSocket check agrees.
+ *  - the UI summary tells the composer why it is read-only, and the WebSocket check agrees;
+ *  - the GenUI routes that resume or wake the narrator (a form answer, a kit approval) and an
+ *    agent message from the reader's own session (Send over a communication link) are refused
+ *    the same way; the team's own sessions still message their coordinator.
  *
  * Requests that pass the gate are sent with an empty body, so they stop at validation (400) or
  * "not found" (404) and never start a model turn.
@@ -30,10 +33,14 @@ process.env.NARRAFORK_HOME = testHome;
 process.env.NARRAFORK_ALLOW_MULTIPLE = "1";
 
 const { narratorRoutes } = await import("../narrators");
+const { genUiRoutes } = await import("../gen-ui");
+const communication = await import("../../services/narrator-communication/index");
 const { db } = await import("../../db");
 const schema = await import("../../db/schema");
 const { generateId } = await import("../../lib/id");
-const { canDriveTeamCoordinator } = await import("../../services/teams/coordinator-drive-access");
+const { canDriveTeamCoordinator, assertAgentMayMessageTeamCoordinator } = await import(
+	"../../services/teams/coordinator-drive-access"
+);
 const { enqueueBufferedMessage, getBufferedMessagesAsync } = await import(
 	"../../services/narrator-buffer"
 );
@@ -55,6 +62,9 @@ let projectId: string;
 let coordinatorId: string;
 let ordinaryId: string;
 let workerId: string;
+let readerWorkerId: string;
+let readerSessionId: string;
+let writerSessionId: string;
 let toolCallId: string;
 
 function appAs(userId: string) {
@@ -72,6 +82,8 @@ function appAs(userId: string) {
 				)
 			: Response.json({ error: String(error) }, { status: 500 }),
 	);
+	// Mounted ahead of the narrator routes, as in app.ts: the GenUI routes keep their own gate.
+	app.route("/narrators", genUiRoutes);
 	app.route("/narrators", narratorRoutes);
 	return app;
 }
@@ -132,6 +144,9 @@ beforeAll(async () => {
 	coordinatorId = generateId();
 	ordinaryId = generateId();
 	workerId = generateId();
+	readerWorkerId = generateId();
+	readerSessionId = generateId();
+	writerSessionId = generateId();
 	await db.insert(schema.narrators).values([
 		session(coordinatorId, { traits: ["team"] }),
 		session(ordinaryId),
@@ -140,6 +155,16 @@ beforeAll(async () => {
 			aclRootNarratorId: coordinatorId,
 			parentNarratorId: coordinatorId,
 		}),
+		// A team subagent whose run identity only reads the project: still the team's own.
+		session(readerWorkerId, {
+			type: "subagent",
+			aclRootNarratorId: coordinatorId,
+			parentNarratorId: coordinatorId,
+			ownerUserId: READER,
+		}),
+		// The reader's and the writer's own sessions, outside the team.
+		session(readerSessionId, { ownerUserId: READER }),
+		session(writerSessionId, { ownerUserId: WRITER }),
 	]);
 	await db.insert(schema.projectTeams).values({
 		narratorId: coordinatorId,
@@ -261,6 +286,22 @@ describe("a read-only project member with a coordinator write grant", () => {
 		}
 		const cleared = await call(READER, "DELETE", `/${coordinatorId}/buffer`);
 		expect([cleared.status, cleared.body.code]).toEqual([403, CODE]);
+		// The id is matched exactly: no prefix, sub-path, trailing slash, case change or malformed
+		// escape turns someone else's (or nobody's) message into the caller's.
+		for (const path of [
+			`buffer/${own.id}/edit`,
+			`buffer/${own.id}/`,
+			`buffer/${own.id.toUpperCase()}x`,
+			`buffer/${own.id}%2F..`,
+			"buffer/%E0%A4%A",
+		]) {
+			const refused = await call(READER, "DELETE", `/${coordinatorId}/${path}`);
+			expect({ path, status: refused.status, code: refused.body.code }).toEqual({
+				path,
+				status: 403,
+				code: CODE,
+			});
+		}
 		expect(await queued()).toEqual(expect.arrayContaining([own.id, theirs.id, anonymous.id]));
 		const withdrawn = await call(READER, "DELETE", `/${coordinatorId}/buffer/${own.id}`);
 		expect(withdrawn.status).toBe(200);
@@ -319,6 +360,53 @@ describe("a read-only project member with a coordinator write grant", () => {
 		} finally {
 			handleNarratorWS.close(ws);
 		}
+	});
+
+	test("is refused the GenUI answers that resume or wake the coordinator", async () => {
+		for (const path of ["gen-ui/form/toolu_tcw", "gen-ui/kit/approve"]) {
+			const refused = await call(READER, "POST", `/${coordinatorId}/${path}`);
+			expect({
+				path,
+				status: refused.status,
+				code: refused.body.code,
+				messageCode: refused.body.messageCode,
+			}).toEqual({ path, status: 403, code: CODE, messageCode: CODE });
+			// A project writer gets past the gate to the body check (an empty body: 400).
+			const passed = await call(WRITER, "POST", `/${coordinatorId}/${path}`);
+			expect({ path, status: passed.status }).toEqual({ path, status: 400 });
+			// The reader's ordinary session is not a coordinator: the same body check.
+			expect((await call(READER, "POST", `/${ordinaryId}/${path}`)).status).toBe(400);
+		}
+	});
+
+	test("cannot have their own session's agent message the coordinator", async () => {
+		const reader = { userId: READER, isAdmin: false };
+		const writer = { userId: WRITER, isAdmin: false };
+		for (const id of [coordinatorId, ordinaryId, readerSessionId, writerSessionId])
+			communication.ensureCommunicationNodeTx(db, id, null);
+		// Linking needs write on both ends, which the reader holds on the coordinator session.
+		await communication.mutateCommunication(readerSessionId, reader, {
+			kind: "connect",
+			targetNarratorId: coordinatorId,
+		});
+		await communication.mutateCommunication(readerSessionId, reader, {
+			kind: "connect",
+			targetNarratorId: ordinaryId,
+		});
+		await communication.mutateCommunication(writerSessionId, writer, {
+			kind: "connect",
+			targetNarratorId: coordinatorId,
+		});
+		await expect(
+			communication.assertCommunicationSendAuthorized(readerSessionId, coordinatorId),
+		).rejects.toMatchObject({ statusCode: 403, code: CODE });
+		await communication.assertCommunicationSendAuthorized(readerSessionId, ordinaryId);
+		await communication.assertCommunicationSendAuthorized(writerSessionId, coordinatorId);
+		// The team's own sessions report to their coordinator whoever they run as.
+		await assertAgentMayMessageTeamCoordinator(readerWorkerId, coordinatorId);
+		await expect(
+			assertAgentMayMessageTeamCoordinator(readerSessionId, coordinatorId),
+		).rejects.toMatchObject({ statusCode: 403, code: CODE });
 	});
 
 	test("can still read the coordinator", async () => {

@@ -11,6 +11,12 @@
  * withdrawing one's own queued, unsent input ({@link isOwnQueuedInput}) only ever make it do less,
  * so the callers leave them to the narrator write grant.
  *
+ * An agent message to a coordinator wakes it too, so a session outside the team that sends one
+ * is held to the same rule through its run identity ({@link assertAgentMayMessageTeamCoordinator}):
+ * otherwise a read-only project member could link their own session to the coordinator and have
+ * their agent ask it to merge. The team's own sessions (the coordinator's subagents, its workers
+ * reporting back) pass.
+ *
  * Cheap on purpose, because it sits on the narrator write gate: admins return before any read,
  * and everyone else costs one primary-key probe of `project_teams` joined to its project. Only a
  * coordinator's non-owner caller reads their project grants on top (`acl_grants` by scope).
@@ -18,9 +24,11 @@
  */
 import { eq } from "drizzle-orm";
 import { activeDatabaseBackend, db } from "../../db";
-import { projects, projectTeams } from "../../db/schema";
+import { narrators, projects, projectTeams, users } from "../../db/schema";
 import { TeamCoordinatorProjectWriteError } from "../../lib/errors";
+import { executionPrincipalOf } from "../../lib/runtime-source";
 import { canWriteProject, type ProjectPrincipal } from "../project-acl";
+import { teamIdOfNarrator } from "./team-membership";
 
 /**
  * The coordinated team's project (ACL columns), `undefined` when this narrator coordinates no
@@ -87,4 +95,45 @@ export async function isOwnQueuedInput(
 	const { getBufferedMessagesAsync } = await import("../narrator-buffer");
 	const message = (await getBufferedMessagesAsync(narratorId)).find((m) => m.id === messageId);
 	return !!message?.createdBy && message.createdBy === userId;
+}
+
+/**
+ * Refuse (403 {@link TeamCoordinatorProjectWriteError}) an agent message from `sourceNarratorId`
+ * to a team coordinator unless the source belongs to that team or its run identity (the person
+ * its turns run as, as the communication ACL reads it) may drive the coordinator. Any other
+ * target costs one primary-key probe; only a message to a coordinator from outside its team reads
+ * the source and its user (primary keys) and their project grants.
+ */
+export async function assertAgentMayMessageTeamCoordinator(
+	sourceNarratorId: string,
+	targetNarratorId: string,
+): Promise<void> {
+	const project = coordinatorProject(targetNarratorId);
+	if (project === undefined) return;
+	if (teamIdOfNarrator(sourceNarratorId) === targetNarratorId) return;
+	const source = db
+		.select({
+			ownerUserId: narrators.ownerUserId,
+			runtimeRegistrationJson: narrators.runtimeRegistrationJson,
+		})
+		.from(narrators)
+		.where(eq(narrators.id, sourceNarratorId))
+		.limit(1)
+		.get();
+	const userId = source ? executionPrincipalOf(source)?.userId : null;
+	const user = userId
+		? db
+				.select({ id: users.id, role: users.role })
+				.from(users)
+				.where(eq(users.id, userId))
+				.limit(1)
+				.get()
+		: undefined;
+	if (
+		user &&
+		project &&
+		(user.role === "admin" || (await canWriteProject(project, { userId: user.id, isAdmin: false })))
+	)
+		return;
+	throw new TeamCoordinatorProjectWriteError();
 }

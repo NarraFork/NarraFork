@@ -1242,7 +1242,14 @@ async function withdrawsOwnQueuedInput(
 	const messageId = /^buffer\/([^/]+)$/.exec(subPath)?.[1];
 	const userId = narratorPrincipalOf(c).userId;
 	if (!messageId || !userId) return false;
-	return isOwnQueuedInput(narratorId, decodeURIComponent(messageId), userId);
+	let decoded: string;
+	try {
+		decoded = decodeURIComponent(messageId);
+	} catch {
+		// Malformed escapes: not an id anyone queued, so the refusal stands (not a 500).
+		return false;
+	}
+	return isOwnQueuedInput(narratorId, decoded, userId);
 }
 
 // Search traverses lazy inherited refs. Keep the refusal ahead of the general ACL/work admission
