@@ -1,6 +1,6 @@
 {
-  "id": "9319aa82-d7c5-4052-bcae-ec6301dd9c5a",
-  "prevId": "1e698ee5-0c52-4e74-a0e7-522cb88164df",
+  "id": "cb83a7fa-2759-4fc6-bf3f-1821bac10ed6",
+  "prevId": "9319aa82-d7c5-4052-bcae-ec6301dd9c5a",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -26948,6 +26948,13 @@
           "primaryKey": false,
           "notNull": true,
           "default": "'tool'"
+        },
+        "composer_paste_attachment_chars": {
+          "name": "composer_paste_attachment_chars",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 5000
         },
         "setup_wizard_completed": {
           "name": "setup_wizard_completed",

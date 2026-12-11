@@ -300,6 +300,15 @@ export function snapshot() {
 		asked: [...asked],
 	};
 }
+export function pasteText(value: string) {
+	const transfer = new DataTransfer();
+	transfer.setData("text/plain", value);
+	document
+		.querySelector('[role="textbox"]')
+		?.dispatchEvent(
+			new ClipboardEvent("paste", { clipboardData: transfer, bubbles: true, cancelable: true }),
+		);
+}
 export function selectSource() {
 	const source = document.getElementById("quote-source");
 	if (!source?.firstChild) throw new Error("Missing quote source");

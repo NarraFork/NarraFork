@@ -5,6 +5,7 @@ summary: 输入框、草稿与附件、发送与排队、斜杠控制命令、�
 anchors:
   - frontend/components/narrator/composer/*.tsx
   - frontend/components/narrator/composer/*.ts
+  - shared/composer-paste.ts
   - frontend/components/narrator/interaction/use-*
   - frontend/components/narrator/interaction/[!u]*
   - frontend/components/narrator/CreateNarratorModal.tsx
@@ -86,6 +87,8 @@ verified_at: 83e2424661337667518a244a4073b2b666e9d915
 - @ 候选先筛当前账号查询作用域内已加载的 recentTabs，再以 250ms leading/trailing throttle 搜索服务器；最近会话优先、组内活动时间降序，按 ID 去重和保持键盘选中。账号/token/访问代际/查询/源会话变化立即使旧请求失效；本地归属不依赖逐对象 Symbol 或公开字段 proof，合法改名/副标题/运行态 patch 不会抹掉本地候选。远端只返回授权后的有界 top-N 与 hasMore，提示缩小搜索范围，不维护无消费者的游标翻页。
 - RecentTabs 可读不代表可连接。本地候选保持可见但权限未知；未验证候选选择、直接拖入引用和手动连接通过同一候选 API 的精确 `targetId` 查询确认当前源/目标资格，不把目标缺席 top-N 当作拒绝。手动连接使用明确的 viewer 模式，默认 @ 保留执行约束，候选缓存不跨模式复用。已验证的远端 @ 候选不重复查询；异步确认期间不改稿，编辑、选区、焦点或作用域变化取消旧结果，成功后才在原书签位置插入。最终消息准入仍由服务端复核。
 - 内部语义剪贴板只携带附件元数据，不携带文件。粘贴只复用目标草稿中元数据匹配且资源可解析的附件；缺失或冲突附件降为预算内文件名文本，不覆盖现有资源绑定，并独立保留其他语义引用。降级后没有可插入内容时不提交空替换，保留原选区与撤销历史。
+- 纯文本粘贴超过账号偏好 `composerPasteAttachmentChars` 时不再进正文，而是由编辑器（`InlineComposerEditor` 的 `handlePaste`）生成一个 `pasted-text-<YYYYMMDD-HHmmss-SSS>.txt`（`text/plain`）交给所有者的 `onPasteFiles`，沿用文本附件通道：落盘到 `<cwd>/.narrafork/attached/`，模型侧只拿到 `<attached_files>` 里的路径，要用 Read 才看到内容。阈值与文件名规则在 `shared/composer-paste.ts`（默认 5000，范围 0–200000，`0` 关闭；严格大于才转换，到达阈值仍按正文粘贴）；读偏好的是 `NarratorComposer` 与 `EditableComposerDocument`，编辑器本身只接 `pasteAttachmentChars` prop。所有者不能收文件（无 `onPasteFiles`），或 `canPasteAttachment()` 当下拒绝（附件恢复中、文本文件已达每条消息上限）时退回原来的纯文本插入（仍受文档上限约束）；剪贴板里有文件或内部语义 MIME 时走各自分支，不参与判定。
+- 消息编辑/排队编辑（`EditableComposerDocument`）里本地新加的文本附件（含上面的长文本粘贴）只能在该编辑会话里还原，所以它的 `onOpenAttachment` 用 `session.bindings` 里的 `File` 打开 `ComposerTextAttachmentPreview` 显示有界正文；已保存过的文本附件（绑定是服务端引用而非 `File`）仍然不预览。
 - 每个发送快照有 `clientSubmissionId`；结果未知时保存 ID、时间与摘要并先查 receipt，不保存正文/凭据到这份对账记录。相关 ID 和有界元数据 SHA256 不依赖安全上下文限定的 randomUUID/subtle，因此局域网 HTTP 也能首发和对账；不全局伪造 secure API，附件大文件摘要仍由服务端 Worker 处理。仅明确未接收且仍在七天窗口内才以同 ID 重试；过期必须显式作为新消息发送，已接受的提交不因重新点击而再发送。队列/历史编辑不自动新增或解除联系。
 - `PendingAgentMessagesPanel`：显示其他 Agent 发给本会话、尚未被任何一轮读取的消息，用户选择恢复或丢弃（失败/被停止的会话不会被 Agent 消息自动重启）。`interaction/use-pending-agent-messages.ts` 保留服务端的 `running/blockedReason` 为权威；收 `agent_inbox_changed`、连接建立与控制面恢复时读快照，`status_change` 仅在运行/非运行边界、不同非运行终态或缺少基线时读，`working ↔ waiting` 不反复拉取。刷新先取消旧快照，合并同批通知并为读中发生的新变化补尾读；没有周期性收件箱 timer。
 - 没有会话写权限的查看者（`NarratorPanel` 从 ui-summary 得到 `canWrite: false`）看不到可编辑的输入框：`NarratorInteractionArea` 的 `readOnly` 把输入行换成一条只读提示（`composerReadOnly`）。服务端 `POST /narrators/:id/messages` 本来就要求写权限；团队的只读成员在协调者会话页上看到的也是这一句。能写协调者会话、但对项目只读的人，ui-summary 给 `teamProjectReadOnly: true`，`NarratorPanel` 同样传 `readOnly`，并带 `readOnlyReason="teamProject"`，提示换成 `composerReadOnlyTeamProject`（服务端对这类人发消息回 403 `TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED`，见[团队与成员](../../collaboration/teams/records.md)）。这类人仍可中断协调者：协调者运行中（`composerRowProps.isActive` 且运行时允许中断）时，提示旁放输入框同一个停止按钮（`NarratorComposerRow.tsx:ComposerInterruptButton`，长按经 `useInterruptLongPress`），没有会话写权限的普通只读者不显示；队列面板只读时照常显示，撤回自己排队的那条可用，其余队列操作由服务端拒绝；摘要失败时与 `canWrite` 一样视为未知，不置只读。状态栏模型选择器的「默认（模型）」经 `lib/follow-model-label.ts:followDefaultLabel`，没配置默认模型时显示未配置文案。

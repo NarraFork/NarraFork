@@ -500,6 +500,39 @@ test("real File previews survive failed sends, then successful commit releases t
 	}
 }, 20_000);
 
+test("a long plain-text paste becomes a text attachment chip instead of body text", async () => {
+	const page = await open();
+	try {
+		await page.click('[role="textbox"]');
+		await page.evaluate(
+			(value) => (window as unknown as FixtureWindow).fixture.pasteText(value),
+			"x".repeat(5_001),
+		);
+		// The attachment arrives through the real ingest queue, then the caret bookmark.
+		await page.waitForSelector("[data-inline-composer] [data-composer-asset-id]");
+		await settle(page);
+		const long = await snapshot(page);
+		expect(long.text).toBe("");
+		expect(long.files).toHaveLength(1);
+		expect(long.files[0]).toMatch(/^pasted-text-\d{8}-\d{6}-\d{3}\.txt$/);
+		expect(long.missing).toBe(false);
+		// One attachment atom and no text node: the paste never entered the document.
+		expect(
+			long.document?.paragraphs.flatMap((paragraph) => paragraph.children.map((node) => node.type)),
+		).toEqual(["attachment"]);
+
+		// A short paste still lands in the document, without another attachment.
+		await page.click('[role="textbox"]');
+		await page.evaluate(() => (window as unknown as FixtureWindow).fixture.pasteText("short"));
+		await settle(page);
+		const short = await snapshot(page);
+		expect(short.text).toBe("short");
+		expect(short.files).toHaveLength(1);
+	} finally {
+		await close(page);
+	}
+}, 20_000);
+
 function textDocument(text: string): ComposerDocument {
 	return { version: 1, paragraphs: [{ children: [{ type: "text", text }] }], assets: [] };
 }

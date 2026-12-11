@@ -853,6 +853,8 @@
 	"enterKeyBehavior": "Enter 键",
 	"ctrlEnterKeyBehavior": "Ctrl+Enter 键",
 	"shiftEnterNewlineHint": "Shift+Enter 始终插入换行",
+	"composerPasteAttachmentChars": "长文本粘贴转为文件",
+	"composerPasteAttachmentCharsDesc": "粘贴进输入框的文本超过该字符数时，自动转为文本文件附件而不是正文；填 0 关闭该行为。",
 	"queueMode_turn": "完成后继续",
 	"queueMode_tool": "即时引导",
 	"queueMode_interrupt": "紧急引导（中止工具）",

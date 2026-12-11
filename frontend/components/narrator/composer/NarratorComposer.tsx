@@ -12,6 +12,7 @@ import {
 } from "@shared/composer-document";
 import type { FileReference, FileReferenceCandidate } from "@shared/file-reference";
 import { MAX_NARRATOR_DRAFT_CHARS } from "@shared/narrator-limits";
+import { MAX_EDIT_TEXT_FILES_PER_MESSAGE } from "@shared/text-file-types";
 import { useQueryClient } from "@tanstack/react-query";
 import {
 	forwardRef,
@@ -31,6 +32,7 @@ import { useDraftComposerCommands, useNarratorCommands } from "../../../hooks/us
 import { useInputHistory, writeInputHistoryEntries } from "../../../hooks/useInputHistory";
 import { useNarratorMentionCandidates } from "../../../hooks/useNarratorMentionCandidates";
 import { usePromptOptimize } from "../../../hooks/usePromptOptimize";
+import { useUserPreferences } from "../../../hooks/useUserPreferences";
 import { api } from "../../../lib/api";
 import { getToken, onTokenChange } from "../../../lib/api/client";
 import {
@@ -310,6 +312,10 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 		const { t } = useTranslation("narrator");
 		const qc = useQueryClient();
 		const { data: currentUser } = useCurrentUser();
+		// Read here rather than in the editor: the editor stays free of React Query so a
+		// fixture can render it alone, and every composer owner gets the same value.
+		const { data: userPreferences } = useUserPreferences();
+		const pasteAttachmentChars = userPreferences?.composerPasteAttachmentChars;
 		const currentUserId = currentUser?.id ? String(currentUser.id) : null;
 		const token = useSyncExternalStore(onTokenChange, getToken, () => null);
 		// Standalone composers get the same isolation, without borrowing any panel's read.
@@ -2316,6 +2322,12 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 					}}
 					onKeyDown={handleKeyDown}
 					onPasteFiles={onPasteImages}
+					pasteAttachmentChars={pasteAttachmentChars}
+					canPasteAttachment={() =>
+						!hasUnconfirmedLegacyAttachments() &&
+						documentRef.current.assets.filter((asset) => asset.kind === "textFile").length <
+							MAX_EDIT_TEXT_FILES_PER_MESSAGE
+					}
 					onOpenQuote={setQuoteDetail}
 					onOpenFile={(reference) => revealQuotedFile(dock, reference)}
 					onOpenAttachment={(asset) => {

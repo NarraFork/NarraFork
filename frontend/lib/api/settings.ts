@@ -61,6 +61,8 @@ export interface UIPreferences {
 	notifyFeishuEnabled: boolean;
 	enterQueueMode: "turn" | "tool" | "interrupt";
 	ctrlEnterQueueMode: "turn" | "tool" | "interrupt";
+	/** Plain-text pastes longer than this become a text attachment; 0 disables it. */
+	composerPasteAttachmentChars: number;
 	setupWizardCompleted: boolean;
 	navLayout: { items: Array<{ id: string; hidden?: boolean }> };
 	narratorToolbarLayout: { items: Array<{ id: string }> };

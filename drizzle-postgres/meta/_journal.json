@@ -631,6 +631,13 @@
 			"when": 1796917150332,
 			"tag": "0089_team_path_locks",
 			"breakpoints": true
+		},
+		{
+			"idx": 90,
+			"version": "7",
+			"when": 1797003349050,
+			"tag": "0090_composer_paste_attachment_chars",
+			"breakpoints": true
 		}
   ]
 }

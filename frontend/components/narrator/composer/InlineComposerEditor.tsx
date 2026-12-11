@@ -13,6 +13,7 @@ import {
 	MAX_COMPOSER_DOCUMENT_TEXT,
 	parseComposerDocument,
 } from "@shared/composer-document";
+import { shouldPasteAsAttachment } from "@shared/composer-paste";
 import type { FileReference } from "@shared/file-reference";
 import {
 	IconFileText,
@@ -67,6 +68,7 @@ import { AgentReferenceOpenerContext } from "../markdown/AgentReferenceLink";
 import { composerNodeId } from "./composer-document-adapter";
 import { fileReferenceToken } from "./file-reference-input";
 import classes from "./InlineComposerEditor.module.css";
+import { pastedTextFile } from "./paste-attachment";
 import { useComposerLayout } from "./use-composer-layout";
 
 export interface InlineComposerSelection {
@@ -127,6 +129,18 @@ export interface InlineComposerEditorProps {
 	onFocus?: () => void;
 	onBlur?: () => void;
 	onPasteFiles?: (files: File[]) => void;
+	/**
+	 * Plain-text pastes longer than this many characters become a text attachment
+	 * instead of inline text; 0 disables that and the shared default applies when
+	 * absent. Only used when the owner can actually accept files (`onPasteFiles`).
+	 */
+	pasteAttachmentChars?: number;
+	/**
+	 * Whether the owner can take a long paste as an attachment right now. When it says no
+	 * (attachments still restoring, a full file budget) the paste stays inline text if it
+	 * fits, instead of vanishing behind a warning.
+	 */
+	canPasteAttachment?: () => boolean;
 	/** Offsets are UTF-16 in legacy body, excluding quote prefix and attachment nodes. */
 	onSelectionChange?: (selection: InlineComposerSelection) => void;
 	onOpenQuote?: (quote: Extract<ComposerInlineNode, { type: "quote" }>) => void;
@@ -817,7 +831,19 @@ export const InlineComposerEditor = forwardRef<
 				}
 				const text = (event.clipboardData?.getData("text/plain") ?? "").replace(/\r\n?/g, "\n");
 				event.preventDefault();
-				if (!text || text.length > 200_000) return true;
+				if (!text) return true;
+				// Content, not a sentence: the owner turns it into a text attachment at the
+				// caret. Inlining it would make every transaction re-validate a huge document
+				// and, past the document cap below, silently drop the paste instead.
+				if (
+					propsRef.current.onPasteFiles &&
+					shouldPasteAsAttachment(text, propsRef.current.pasteAttachmentChars) &&
+					(propsRef.current.canPasteAttachment?.() ?? true)
+				) {
+					propsRef.current.onPasteFiles([pastedTextFile(text)]);
+					return true;
+				}
+				if (text.length > MAX_COMPOSER_DOCUMENT_TEXT) return true;
 				const nodes: ProseMirrorNode[] = [];
 				for (const [index, line] of text.split("\n").entries()) {
 					if (index) nodes.push(view.state.schema.nodes.hardBreak.create());

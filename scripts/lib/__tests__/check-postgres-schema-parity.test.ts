@@ -523,7 +523,7 @@ describe("real schema parity", () => {
 		expect(validateCoverage(source, target)).toEqual([]);
 	});
 
-	test("covers 153 tables and 1997 columns", () => {
+	test("covers 153 tables and 1998 columns", () => {
 		expect(target.tables.length).toBe(153);
 		// 1714 SQLite-derived columns include disk_outcome and the two editor recovery columns,
 		// plus the three PG-only insert_seq identity columns.
@@ -584,7 +584,8 @@ describe("real schema parity", () => {
 		// Scheduled-task execution devices add scheduled_tasks.device_id (nullable).
 		// Explicit message tasks add six columns without a second completion status.
 		// Write-time path locks add team_path_locks (6) and drop team_work_items.exclusive_key.
-		expect(target.tables.reduce((count, table) => count + table.columns.length, 0)).toBe(1997);
+		// The composer's long-paste threshold adds user_preferences.composer_paste_attachment_chars.
+		expect(target.tables.reduce((count, table) => count + table.columns.length, 0)).toBe(1998);
 		expect(
 			target.tables
 				.find((table) => table.name === "user_recent_tabs")

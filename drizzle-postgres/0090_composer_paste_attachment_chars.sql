@@ -1,0 +1,1 @@
+ALTER TABLE "user_preferences" ADD COLUMN "composer_paste_attachment_chars" integer DEFAULT 5000 NOT NULL;

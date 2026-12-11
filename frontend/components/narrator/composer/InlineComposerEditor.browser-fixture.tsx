@@ -62,6 +62,8 @@ let externalDocument: (document: ComposerDocument) => void;
 let updateResources: (resources: ReadonlyMap<string, File | string>) => void;
 let toggleDisabled: (disabled: boolean) => void;
 let toggleHydrating: (hydrating: boolean) => void;
+let togglePasteChars: (chars: number | undefined) => void;
+let pasteAttachmentAccepted = true;
 let changes = 0;
 let sends = 0;
 let accepted = 0;
@@ -69,6 +71,7 @@ let dismissed = 0;
 let opened = 0;
 const openedNarrators: string[] = [];
 let pasted: string[] = [];
+let pastedContents: string[] = [];
 let pasteCalls = 0;
 let panelDrops = 0;
 let captureNextDrop = false;
@@ -84,7 +87,9 @@ function Fixture() {
 	const [value, setValue] = useState(initial);
 	const [disabled, setDisabled] = useState(false);
 	const [hydrating, setHydrating] = useState(false);
+	const [pasteChars, setPasteChars] = useState<number | undefined>(undefined);
 	toggleHydrating = setHydrating;
+	togglePasteChars = setPasteChars;
 	const [resources, setResources] = useState<ReadonlyMap<string, File | string>>(new Map());
 	externalDocument = setValue;
 	updateResources = setResources;
@@ -127,11 +132,14 @@ function Fixture() {
 								onPasteFiles={(files) => {
 									pasteCalls++;
 									pasted = files.map((file) => file.name);
+									pastedContents = files.map((file) => `${file.type}|${file.size}`);
 									if (captureNextDrop && files.length) {
 										captureNextDrop = false;
 										captureBookmark("drop");
 									}
 								}}
+								pasteAttachmentChars={pasteChars}
+								canPasteAttachment={() => pasteAttachmentAccepted}
 								onKeyDown={(event) => {
 									if (event.key === "Enter" && !event.shiftKey) {
 										event.preventDefault();
@@ -239,6 +247,14 @@ export async function fileImageResource() {
 export function pasteFiles() {
 	editor.current?.insertFiles([new File(["text"], "note.txt", { type: "text/plain" })]);
 }
+/** Override the long-paste threshold; undefined restores the shared default. */
+export function pasteAttachmentChars(chars: number | undefined) {
+	togglePasteChars(chars);
+}
+/** Make the owner refuse (or accept again) a long paste as an attachment. */
+export function acceptPasteAttachment(accepted: boolean) {
+	pasteAttachmentAccepted = accepted;
+}
 export function expand(expanded: boolean) {
 	const shell = document.getElementById("shell");
 	if (!shell) return;
@@ -307,6 +323,7 @@ export function snapshot() {
 		dismissed,
 		opened,
 		pasted,
+		pastedContents,
 		pasteCalls,
 		panelDrops,
 		objectURLs: { created: trackedURLs.size, revoked: revokedURLs.size },

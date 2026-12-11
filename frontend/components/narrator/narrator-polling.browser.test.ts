@@ -63,6 +63,7 @@ const uiPreferences: UIPreferences = {
 	notifyFeishuEnabled: false,
 	enterQueueMode: "turn",
 	ctrlEnterQueueMode: "interrupt",
+	composerPasteAttachmentChars: 5_000,
 	setupWizardCompleted: true,
 	navLayout: { items: [] },
 	narratorToolbarLayout: { items: [] },

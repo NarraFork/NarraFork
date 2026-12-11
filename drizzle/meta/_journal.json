@@ -1912,6 +1912,13 @@
       "when": 1796917142229,
       "tag": "0272_team_path_locks",
       "breakpoints": true
+    },
+    {
+      "idx": 273,
+      "version": "6",
+      "when": 1797003346791,
+      "tag": "0273_composer_paste_attachment_chars",
+      "breakpoints": true
     }
   ]
 }

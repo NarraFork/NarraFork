@@ -2458,6 +2458,12 @@ export const userPreferences = sqliteTable("user_preferences", {
 	ctrlEnterQueueMode: text("ctrl_enter_queue_mode", { enum: ["turn", "tool", "interrupt"] })
 		.notNull()
 		.default("tool"),
+	// Plain-text pasted into the composer above this many characters becomes a text-file
+	// attachment instead of inline body text. 0 disables the conversion; the range lives in
+	// `@shared/composer-paste` so the composer and the validator cannot disagree.
+	// The default is a literal here (not the shared constant): the PostgreSQL schema
+	// transpiler only maps literal defaults.
+	composerPasteAttachmentChars: integer("composer_paste_attachment_chars").notNull().default(5_000),
 	// Setup wizard
 	setupWizardCompleted: integer("setup_wizard_completed", { mode: "boolean" })
 		.notNull()

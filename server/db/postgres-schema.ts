@@ -1378,6 +1378,7 @@ export const userPreferences = pgTable("user_preferences", {
 	graphViewports: text("graph_viewports").notNull().default("{}"),
 	enterQueueMode: text("queue_mode").notNull().default("turn"),
 	ctrlEnterQueueMode: text("ctrl_enter_queue_mode").notNull().default("tool"),
+	composerPasteAttachmentChars: integer("composer_paste_attachment_chars").notNull().default(5000),
 	setupWizardCompleted: boolean("setup_wizard_completed").notNull().default(false),
 	gatewayConfig: text("gateway_config").notNull().default("{}"),
 	navLayout: text("nav_layout").notNull().default("{}"),
@@ -4770,7 +4771,7 @@ export const teamWorkEvents = pgTable(
 // biome-ignore format: coverage is parsed as strict JSON by parity tooling.
 export const POSTGRES_SCHEMA_COVERAGE = {
   "tableCount": 153,
-  "columnCount": 1997,
+  "columnCount": 1998,
   "tables": [
     {
       "exportName": "permissionRuleRequests",
@@ -12548,6 +12549,17 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false,
           "defaultValue": "\"tool\"",
           "defaultExpression": "\"tool\""
+        },
+        {
+          "property": "composerPasteAttachmentChars",
+          "name": "composer_paste_attachment_chars",
+          "kind": "integer",
+          "pgType": "integer",
+          "notNull": true,
+          "primary": false,
+          "unique": false,
+          "defaultValue": "5_000",
+          "defaultExpression": "5000"
         },
         {
           "property": "setupWizardCompleted",

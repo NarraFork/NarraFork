@@ -720,6 +720,14 @@
 			"prevId": "1e698ee5-0c52-4e74-a0e7-522cb88164df",
 			"version": "7",
 			"snapshotDigest": "b00a1a700613763f23547911e71403f3bb957e7e9fdaebc602dc16249e07dc7b"
+		},
+		{
+			"idx": 90,
+			"tag": "0090_composer_paste_attachment_chars",
+			"id": "cb83a7fa-2759-4fc6-bf3f-1821bac10ed6",
+			"prevId": "9319aa82-d7c5-4052-bcae-ec6301dd9c5a",
+			"version": "7",
+			"snapshotDigest": "5269138b180443792f071438cc39c9be73b29d72aa163fe59aa52c610d9222ce"
 		}
 	]
 }
