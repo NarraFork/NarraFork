@@ -87,6 +87,11 @@ export interface RunSubagentInput {
 	subagentType: string;
 	prompt?: string;
 	task?: string;
+	/**
+	 * Appended to the first message after the prompt and task, not part of the task itself (a
+	 * team worker's start briefing, `teams/team-work-briefing.ts`).
+	 */
+	appendix?: string;
 	cwd: string;
 	title?: string;
 	signal: AbortSignal;
@@ -134,8 +139,10 @@ async function launch(input: RunSubagentInput): Promise<string> {
 	} = input;
 	const task = input.task?.trim();
 	const prompt = input.prompt?.trim();
-	const text = prompt && task && prompt !== task ? `${prompt}\n\nTask: ${task}` : prompt || task;
-	if (!text) throw new ValidationError("Agent requires a prompt or task");
+	const asked = prompt && task && prompt !== task ? `${prompt}\n\nTask: ${task}` : prompt || task;
+	if (!asked) throw new ValidationError("Agent requires a prompt or task");
+	const appendix = input.appendix?.trim();
+	const text = appendix ? `${asked}\n\n${appendix}` : asked;
 	const subagentType = customSubagentService.canonicalTemplateName(input.subagentType);
 	const explicitModel = input.model ? normalizeAutoModelValueForSave(input.model) : input.model;
 	const timeoutMs = resolveOptionalExecutionTimeout(input.timeoutMs, BACKGROUND_TASK_TIMEOUT_MS);

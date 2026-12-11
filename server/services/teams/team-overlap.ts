@@ -41,10 +41,12 @@
  * with a yield in between: by the pass when stored paths change, by the team status, or in the
  * background when a person's request finds it stale (the request is answered from the last index,
  * marked stale). Titles, states and team names are read when the index is shown, so a finished
- * item drops out at once. A NEW overlap between two teams is recorded once per pair as
- * `work.overlap` on both items (at most {@link NEW_PAIRS_PER_PASS} pairs a pass, the rest on the
- * next one) and told to both coordinators, each at most once per
- * {@link TEAM_OVERLAP_NOTICE_INTERVAL_MS}; a coordinator a person stopped is not woken for it.
+ * item drops out at once. A NEW overlap between two items, of two teams or of one, is recorded
+ * once per pair as `work.overlap` on both items (at most {@link NEW_PAIRS_PER_PASS} pairs a pass,
+ * the rest on the next one) and told (P6b) to the coordinators of both (one line for a pair of
+ * one team) and to the worker of each item that has one, each recipient at most once per
+ * {@link TEAM_OVERLAP_NOTICE_INTERVAL_MS}. A coordinator is woken only for a pair of two teams,
+ * never when a person stopped it; a worker is never woken (the row waits for its next request).
  *
  * WHO SEES WHAT. A person sees a team's items whole when they are a member (may write to its
  * coordinator), the team name and item title when they may read the coordinator, and only
@@ -94,6 +96,7 @@ import { AppError } from "../../lib/errors";
 import { hotSafe } from "../../lib/hot-safe";
 import type { Locale } from "../../lib/i18n";
 import { logger } from "../../lib/logger";
+import { getTeamAwarenessLabels, quoteData } from "../../lib/prompts/team-awareness-notes";
 import { getTeamOverlapLabels, oneLine } from "../../lib/prompts/team-coordinator-notes";
 import { canReadNarrator, canWriteNarrator, type NarratorPrincipal } from "../narrator-acl";
 import { canReadProject } from "../project-acl";
@@ -116,12 +119,12 @@ const FINISHED = [...TEAM_WORK_ITEM_FINISHED_STATES];
 const INDEX_ENTRIES_MAX = 1000;
 /** `work.overlap` events of one item read to tell whether a pair was already recorded. */
 const PAIR_EVENT_SCAN = 200;
-/** New cross-team pairs recorded per pass; the rest are recorded by the next pass. */
+/** New overlap pairs recorded per pass; the rest are recorded by the next pass. */
 export const NEW_PAIRS_PER_PASS = 50;
 /** Paths named per pair in an event or a notice, each cut to {@link PATH_SAMPLE_CHARS}. */
 const PAIR_PATH_SAMPLE = 5;
 const PATH_SAMPLE_CHARS = 300;
-/** Lines one pending notice keeps per team, and the notice's UTF-8 budget. */
+/** Lines one pending notice keeps per recipient, and the notice's UTF-8 budget. */
 const NOTICE_LINES_MAX = 20;
 export const NOTICE_MAX_BYTES = 4 * 1024;
 /** A pass stops looking at more items after this long and resumes there next time. */
@@ -319,7 +322,12 @@ export function storeChangedPaths(
 		.returning({ id: teamWorkItems.id, projectId: teamWorkItems.projectId })
 		.all();
 	const row = rows[0];
-	if (row) invalidateProjectOverlaps(row.projectId);
+	if (row) {
+		invalidateProjectOverlaps(row.projectId);
+		// Whoever stored them (the sweep, or `work.ready` with the head it fixes), the next pass
+		// records the project's new pairs: an index rebuilt for a read in between does not.
+		job.pairBacklog.add(row.projectId);
+	}
 	return Boolean(row);
 }
 
@@ -518,8 +526,25 @@ export interface OverlapIndex {
 interface NoticeLine {
 	itemId: string;
 	otherItemId: string;
+	/** The other item's team: the recipient's own for a pair of one team. */
 	otherTeamId: string;
 	paths: string[];
+	/** The pair's workers queued a notice too (distinct ones; none when they share one). */
+	workers?: string[];
+}
+
+/**
+ * Who a pending notice goes to: a team's coordinator (`narratorId` = team id) or a worker. At
+ * most {@link NOTICE_LINES_MAX} lines are kept, a line with another team before one of the own
+ * team (a same-team line makes room for it); the rest are counted in `dropped`. `hasCross`: some
+ * pair queued, kept or not, is with another team (what may wake a coordinator).
+ */
+interface QueuedNotice {
+	recipient: "coordinator" | "worker";
+	teamId: string;
+	lines: NoticeLine[];
+	dropped: number;
+	hasCross: boolean;
 }
 
 export interface OverlapClock {
@@ -537,10 +562,13 @@ const realClock: OverlapClock = {
 };
 
 export interface OverlapNoticeInput {
+	/** The narrator told: the coordinator (its id is the team's) or a worker of the team. */
+	narratorId: string;
+	recipient: "coordinator" | "worker";
 	teamId: string;
 	text: string;
 	locale: Locale;
-	/** Start a turn when the coordinator is idle (never for one a person stopped). */
+	/** Start a turn when the coordinator is idle (never for one a person stopped, never a worker). */
 	wake: boolean;
 }
 type NoticeDelivery = (input: OverlapNoticeInput) => Promise<void>;
@@ -568,10 +596,16 @@ const job = hotSafe("narrafork.teams.overlap", () => ({
 	computing: new Map<string, Promise<OverlapIndex>>(),
 	/** Projects whose stored paths changed since their index was built. */
 	stale: new Set<string>(),
-	/** Projects with new cross-team pairs not recorded yet (over the per-pass cap). */
+	/**
+	 * Projects whose new pairs the next pass records: stored paths changed (a refresh or
+	 * `work.ready`), or more new pairs than one pass records. Kept apart from `stale`, which a
+	 * rebuild for a read consumes; at most one entry per project.
+	 */
 	pairBacklog: new Set<string>(),
+	/** Recipient narrator id → when it was last told. */
 	lastNoticeAt: new Map<string, number>(),
-	queuedNotices: new Map<string, NoticeLine[]>(),
+	/** Recipient narrator id → its pending notice. */
+	queuedNotices: new Map<string, QueuedNotice>(),
 }));
 
 /** Replace the clock and the notice delivery (tests); nulls restore production. */
@@ -583,6 +617,11 @@ export function setOverlapSeamsForTests(seams: {
 	if (seams.clock !== undefined) job.clock = seams.clock ?? realClock;
 	if (seams.notify !== undefined) job.notify = seams.notify;
 	if (seams.deadlineMs !== undefined) job.deadlineMs = seams.deadlineMs ?? PASS_DEADLINE_MS;
+}
+
+/** How many recipients the notice interval remembers, and how many notices are pending (tests). */
+export function overlapNoticeStateForTests(): { remembered: number; queued: number } {
+	return { remembered: job.lastNoticeAt.size, queued: job.queuedNotices.size };
 }
 
 /** Forget every cursor, index and notice (tests). */
@@ -621,7 +660,7 @@ export interface BatchResult {
 	wrapped: boolean;
 	/** The pass hit {@link PASS_DEADLINE_MS} and stopped early (its place is kept). */
 	deadline: boolean;
-	/** Cross-team pairs newly recorded. */
+	/** Overlap pairs newly recorded. */
 	newPairs: number;
 }
 
@@ -630,7 +669,7 @@ export interface BatchResult {
  * ended a run and then the next items after the cursor, together at most
  * {@link TEAM_CHANGED_PATHS_BATCH}; a pending-only pass (a worker's run ended) looks at the queued
  * items only. Then the overlaps of the projects whose stored paths changed (or that have pairs
- * left over), their new cross-team pairs, and the notices due. One pass at a time: a call while
+ * left over), their new pairs, and the notices due. One pass at a time: a call while
  * one runs shares its result; items queued meanwhile get one more pending-only pass.
  */
 export function runChangedPathsPass(options: { sweep?: boolean } = {}): Promise<BatchResult> {
@@ -770,7 +809,7 @@ async function passOnce(sweep: boolean): Promise<BatchResult> {
 		job.pairBacklog.delete(projectId);
 		try {
 			const index = await ensureProjectOverlaps(projectId);
-			result.newPairs += (await recordNewCrossTeamPairs(index)).recorded;
+			result.newPairs += (await recordNewOverlapPairs(index)).recorded;
 		} catch (error) {
 			logger.warn("Team overlaps could not be computed", { projectId, error: String(error) });
 		}
@@ -1021,6 +1060,7 @@ interface LiveItem {
 	title: string;
 	state: TeamWorkItemState;
 	branch: string | null;
+	worker: string | null;
 }
 
 /** The index's items as they are now; finished ones and archived teams' are left out. */
@@ -1035,6 +1075,7 @@ function liveItemsOf(index: OverlapIndex): Map<string, LiveItem> {
 				title: teamWorkItems.title,
 				state: teamWorkItems.state,
 				branch: teamWorkItems.branchName,
+				worker: teamWorkItems.workerNarratorId,
 			})
 			.from(teamWorkItems)
 			.innerJoin(projectTeams, eq(projectTeams.narratorId, teamWorkItems.teamId))
@@ -1060,7 +1101,7 @@ function liveEntries(index: OverlapIndex, live: Map<string, LiveItem>): IndexEnt
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// New cross-team pairs: events and notices
+// New pairs: events and notices
 // ─────────────────────────────────────────────────────────────────────────────
 
 function toldPairs(itemId: string): Set<string> {
@@ -1080,13 +1121,14 @@ function toldPairs(itemId: string): Set<string> {
 }
 
 /**
- * Record each cross-team pair of the index not recorded before: one `work.overlap` event on
- * each item (`with`, `withTeam`, a few paths cut short), and a notice line queued for each
- * coordinator. At most {@link NEW_PAIRS_PER_PASS} pairs per call; when more are left the project
- * is kept for the next pass. Pairing yields every {@link PAIR_VISITS_PER_YIELD} pair visits and
- * stops collecting a pair's paths once it has {@link PAIR_PATH_SAMPLE}.
+ * Record each pair of the index not recorded before, of two teams or of one: one `work.overlap`
+ * event on each item (`with`, `withTeam`, a few paths cut short), and a notice line queued for
+ * each coordinator (one for a pair of one team) and for each item's worker (none when one worker
+ * works on both). At most {@link NEW_PAIRS_PER_PASS} pairs per call; when more are left the
+ * project is kept for the next pass. Pairing yields every {@link PAIR_VISITS_PER_YIELD} pair
+ * visits and stops collecting a pair's paths once it has {@link PAIR_PATH_SAMPLE}.
  */
-export async function recordNewCrossTeamPairs(
+export async function recordNewOverlapPairs(
 	index: OverlapIndex,
 ): Promise<{ recorded: number; more: boolean }> {
 	const live = liveItemsOf(index);
@@ -1095,7 +1137,6 @@ export async function recordNewCrossTeamPairs(
 	const ids = [...live.keys()].sort();
 	const number = new Map(ids.map((id, i) => [id, i]));
 	const width = ids.length + 1;
-	const teamOf = ids.map((id) => live.get(id)?.teamId ?? "");
 	const told = new Set<number>();
 	for (const [i, id] of ids.entries()) {
 		for (const other of toldPairs(id)) {
@@ -1116,7 +1157,6 @@ export async function recordNewCrossTeamPairs(
 			for (let y = x + 1; y < nums.length; y++) {
 				const b = nums[y] as number;
 				if (++visits % PAIR_VISITS_PER_YIELD === 0) await yieldToEventLoop();
-				if (teamOf[a] === teamOf[b]) continue;
 				const key = a * width + b;
 				if (told.has(key)) continue;
 				const paths = found.get(key);
@@ -1151,8 +1191,16 @@ export async function recordNewCrossTeamPairs(
 				at,
 			});
 		});
-		queueNotice(a.teamId, { itemId: a.id, otherItemId: b.id, otherTeamId: b.teamId, paths });
-		queueNotice(b.teamId, { itemId: b.id, otherItemId: a.id, otherTeamId: a.teamId, paths });
+		const workers =
+			a.worker === b.worker ? [] : [a.worker, b.worker].filter((id): id is string => id !== null);
+		const ab = { itemId: a.id, otherItemId: b.id, otherTeamId: b.teamId, paths, workers };
+		const ba = { itemId: b.id, otherItemId: a.id, otherTeamId: a.teamId, paths, workers };
+		queueNotice(a.teamId, "coordinator", a.teamId, ab);
+		if (b.teamId !== a.teamId) queueNotice(b.teamId, "coordinator", b.teamId, ba);
+		if (a.worker !== b.worker) {
+			if (a.worker) queueNotice(a.worker, "worker", a.teamId, ab);
+			if (b.worker) queueNotice(b.worker, "worker", b.teamId, ba);
+		}
 		recorded++;
 	}
 	const more = keys.length > NEW_PAIRS_PER_PASS;
@@ -1160,10 +1208,33 @@ export async function recordNewCrossTeamPairs(
 	return { recorded, more };
 }
 
-function queueNotice(teamId: string, line: NoticeLine): void {
-	const lines = job.queuedNotices.get(teamId) ?? [];
-	if (lines.length < NOTICE_LINES_MAX) lines.push(line);
-	job.queuedNotices.set(teamId, lines);
+function queueNotice(
+	narratorId: string,
+	recipient: QueuedNotice["recipient"],
+	teamId: string,
+	line: NoticeLine,
+): void {
+	const queued = job.queuedNotices.get(narratorId) ?? {
+		recipient,
+		teamId,
+		lines: [],
+		dropped: 0,
+		hasCross: false,
+	};
+	const cross = line.otherTeamId !== teamId;
+	if (cross) queued.hasCross = true;
+	if (queued.lines.length >= NOTICE_LINES_MAX) {
+		// Full: a line with another team takes the place of the last one of the own team.
+		const own = cross ? queued.lines.findLastIndex((kept) => kept.otherTeamId === teamId) : -1;
+		queued.dropped++;
+		if (own < 0) {
+			job.queuedNotices.set(narratorId, queued);
+			return;
+		}
+		queued.lines.splice(own, 1);
+	}
+	queued.lines.push(line);
+	job.queuedNotices.set(narratorId, queued);
 }
 
 /** The coordinator's state as a notice needs it: active, and whether it may be woken. */
@@ -1184,64 +1255,218 @@ function coordinatorNoticeState(teamId: string): { active: boolean; wake: boolea
 	return { active, wake: active && row?.lastStop === "normal" };
 }
 
-async function coordinatorLocale(teamId: string): Promise<Locale> {
+/** A worker's state as a notice needs it: its team active and the worker not archived. */
+function workerNoticeState(workerId: string, teamId: string): { active: boolean } {
+	if (!coordinatorNoticeState(teamId).active) return { active: false };
+	const row = db
+		.select({ status: narrators.status })
+		.from(narrators)
+		.where(eq(narrators.id, workerId))
+		.limit(1)
+		.get();
+	return { active: row !== undefined && row.status !== "archived" };
+}
+
+/**
+ * The locale a notice is written in: the recipient's live session's, else (an idle worker, the
+ * usual case since workers are never woken) its coordinator's, else English.
+ */
+async function narratorLocaleOf(narratorId: string, teamId: string): Promise<Locale> {
 	try {
 		const { activeNarrators } = await import("../narrator-session-state");
-		const locale = activeNarrators.get(teamId)?.locale;
+		const locale = activeNarrators.get(narratorId)?.locale ?? activeNarrators.get(teamId)?.locale;
 		return locale === "zh-CN" ? "zh-CN" : "en";
 	} catch {
 		return "en";
 	}
 }
 
-/** The notice text for one coordinator, at most {@link NOTICE_MAX_BYTES}. */
+/**
+ * Lines and tail within {@link NOTICE_MAX_BYTES}: the lines (`counts`: an overlap, not a
+ * heading) past the budget, and the `dropped` ones the queue could not keep, become one
+ * "and N more" line.
+ */
+function fitNotice(
+	entries: ReadonlyArray<{ text: string; counts: boolean }>,
+	tail: readonly string[],
+	more: (count: number) => string,
+	dropped: number,
+): string {
+	let used = tail.reduce((sum, line) => sum + utf8Bytes(line) + 1, 0);
+	let left = entries.filter((entry) => entry.counts).length;
+	const body: string[] = [];
+	let cutShort = false;
+	for (const entry of entries) {
+		const cut = more(left + dropped);
+		if (used + utf8Bytes(entry.text) + 1 + utf8Bytes(cut) + 1 > NOTICE_MAX_BYTES) {
+			body.push(cut);
+			cutShort = true;
+			break;
+		}
+		body.push(entry.text);
+		used += utf8Bytes(entry.text) + 1;
+		if (entry.counts) left--;
+	}
+	if (!cutShort && dropped > 0) body.push(more(dropped));
+	return [...body, ...tail].join("\n");
+}
+
+/** Peer-written text for a label that puts the quotes itself: `quoteData` without them. */
+const quotedInside = (value: string, max = 80) => quoteData(value, max).slice(1, -1);
+
+function noticeItems(lines: readonly NoticeLine[]) {
+	const ids = [...new Set(lines.flatMap((line) => [line.itemId, line.otherItemId]))];
+	return new Map(
+		ids.length
+			? db
+					.select({
+						id: teamWorkItems.id,
+						title: teamWorkItems.title,
+						branch: teamWorkItems.branchName,
+						worker: teamWorkItems.workerNarratorId,
+					})
+					.from(teamWorkItems)
+					.where(inArray(teamWorkItems.id, ids))
+					.limit(ids.length)
+					.all()
+					.map((row) => [row.id, row])
+			: [],
+	);
+}
+
+/**
+ * The notice text for one coordinator, at most {@link NOTICE_MAX_BYTES}: the overlaps with other
+ * teams' items, then those between two of its own items (P6b).
+ */
 export async function renderOverlapNotice(
 	teamId: string,
 	lines: NoticeLine[],
 	locale: Locale,
+	dropped = 0,
 ): Promise<string> {
 	const t = getTeamOverlapLabels(locale);
-	const ids = lines.flatMap((line) => [line.itemId, line.otherItemId]);
-	const titles = new Map(
-		ids.length
-			? db
-					.select({ id: teamWorkItems.id, title: teamWorkItems.title })
-					.from(teamWorkItems)
-					.where(inArray(teamWorkItems.id, ids))
-					.all()
-					.map((row) => [row.id, row.title])
-			: [],
+	const own = getTeamAwarenessLabels(locale);
+	const items = noticeItems(lines);
+	const title = (id: string) => items.get(id)?.title ?? id;
+	const cross = lines.filter((line) => line.otherTeamId !== teamId);
+	const same = lines.filter((line) => line.otherTeamId === teamId);
+	const named = await namedTeamsFor(
+		teamId,
+		cross.map((line) => line.otherTeamId),
 	);
+	const entries: Array<{ text: string; counts: boolean }> = [];
+	if (cross.length > 0) {
+		entries.push({ text: t.noticeHeading, counts: false });
+		entries.push({ text: own.dataNote, counts: false });
+	}
+	for (const line of cross) {
+		const other = named.get(line.otherTeamId);
+		entries.push({
+			// These labels put the quotes; the text inside them is escaped like `quoteData`'s.
+			text: t.noticeLine(
+				quotedInside(title(line.itemId)),
+				other ? quotedInside(other.title, 60) : null,
+				other ? quotedInside(items.get(line.otherItemId)?.title ?? "") : null,
+				line.paths.map(samplePath).join(t.separator),
+			),
+			counts: true,
+		});
+	}
+	if (same.length > 0) entries.push({ text: own.teamHeading, counts: false });
+	for (const line of same)
+		entries.push({
+			text: own.teamLine(
+				title(line.itemId),
+				title(line.otherItemId),
+				line.paths.map(samplePath).join(own.separator),
+			),
+			counts: true,
+		});
+	// Whether a worker is told, the way the delivery decides it: a worker the pair queued (one of
+	// two distinct ones) that is not archived, in an active team. At most 2 reads per worker.
+	const eligible = new Map<string, boolean>();
+	const told = (worker: string) => {
+		let active = eligible.get(worker);
+		if (active === undefined) {
+			active = workerNoticeState(worker, teamId).active;
+			eligible.set(worker, active);
+		}
+		return active;
+	};
+	const workersTold = same.some((line) => (line.workers ?? []).some(told));
+	const tail = [
+		...(cross.length > 0 ? [t.noticeAdvice] : []),
+		...(same.length > 0 ? [own.teamAdvice(workersTold)] : []),
+	];
+	return fitNotice(entries, tail, (count) => own.moreOverlaps(count, true), dropped);
+}
+
+/**
+ * The notice text for one worker (P6b), at most {@link NOTICE_MAX_BYTES}: each overlap of its
+ * item with another, the other item's worker named for Send when it is in the same team.
+ */
+export async function renderWorkerOverlapNotice(
+	workerId: string,
+	teamId: string,
+	lines: NoticeLine[],
+	locale: Locale,
+	dropped = 0,
+): Promise<string> {
+	const t = getTeamAwarenessLabels(locale);
+	const items = noticeItems(lines);
 	const named = await namedTeamsFor(
 		teamId,
 		lines.map((line) => line.otherTeamId),
 	);
-	const head = t.noticeHeading;
-	const tail = t.noticeAdvice;
-	let used = utf8Bytes(head) + utf8Bytes(tail) + 2;
-	const body: string[] = [];
-	for (const [index, line] of lines.entries()) {
-		const other = named.get(line.otherTeamId);
-		const text = t.noticeLine(
-			oneLine(titles.get(line.itemId) ?? line.itemId),
-			other ? oneLine(other.title) : null,
-			other ? oneLine(titles.get(line.otherItemId) ?? "") : null,
-			line.paths.map(samplePath).join(t.separator),
-		);
-		const more = t.more(lines.length - index);
-		if (used + utf8Bytes(text) + 1 + utf8Bytes(more) + 1 > NOTICE_MAX_BYTES) {
-			body.push(more);
-			break;
-		}
-		body.push(text);
-		used += utf8Bytes(text) + 1;
+	// Point the worker at whom its Send reaches: the other worker, else its coordinator.
+	const { sendReaches, workerAgents } = await import("./team-work-briefing");
+	const workers = await workerAgents(
+		teamId,
+		lines.flatMap((line) => {
+			const worker = items.get(line.otherItemId)?.worker;
+			return line.otherTeamId === teamId && worker && worker !== workerId ? [worker] : [];
+		}),
+		(id) => sendReaches(workerId, id),
+	);
+	const parentReachable = await sendReaches(workerId, teamId);
+	const entries: Array<{ text: string; counts: boolean }> = [
+		{ text: t.workerHeading, counts: false },
+	];
+	for (const line of lines) {
+		const other = items.get(line.otherItemId);
+		const branch = other?.branch ?? null;
+		const title = other?.title ?? "";
+		const team = named.get(line.otherTeamId);
+		entries.push({
+			text: t.workerLine(
+				items.get(line.itemId)?.title ?? line.itemId,
+				line.otherTeamId === teamId
+					? {
+							kind: "mine",
+							title,
+							branch,
+							worker: other?.worker ? (workers.get(other.worker) ?? null) : null,
+							hadWorker: Boolean(other?.worker),
+						}
+					: team
+						? { kind: "other", team: team.title, title, branch }
+						: { kind: "hidden" },
+				line.paths.map(samplePath).join(t.separator),
+			),
+			counts: true,
+		});
 	}
-	return [head, ...body, tail].join("\n");
+	return fitNotice(
+		entries,
+		[t.workerAdvice(parentReachable)],
+		(count) => t.moreOverlaps(count, false),
+		dropped,
+	);
 }
 
 async function defaultNotify(input: OverlapNoticeInput): Promise<void> {
 	const { deliverInjection } = await import("../narrator-injection");
-	await deliverInjection(input.teamId, {
+	await deliverInjection(input.narratorId, {
 		content: input.text,
 		source: "team_overlap",
 		body: { kind: "prose", text: input.text },
@@ -1251,29 +1476,46 @@ async function defaultNotify(input: OverlapNoticeInput): Promise<void> {
 	});
 }
 
-/** Tell each coordinator its queued new overlaps, at most once per notice interval. */
+/**
+ * Tell each recipient its queued new overlaps, at most once per notice interval. A coordinator is
+ * woken (when idle and not stopped by a person) only for an overlap with another team; a worker
+ * never is: the row waits for its next request.
+ */
 export async function flushNotices(): Promise<number> {
 	let sent = 0;
 	const now = job.clock.now();
-	for (const teamId of [...job.queuedNotices.keys()].sort()) {
-		const last = job.lastNoticeAt.get(teamId);
+	// Forget whom the interval no longer holds back: the map would otherwise keep every worker.
+	for (const [narratorId, last] of job.lastNoticeAt)
+		if (now - last >= TEAM_OVERLAP_NOTICE_INTERVAL_MS) job.lastNoticeAt.delete(narratorId);
+	for (const narratorId of [...job.queuedNotices.keys()].sort()) {
+		const last = job.lastNoticeAt.get(narratorId);
 		if (last !== undefined && now - last < TEAM_OVERLAP_NOTICE_INTERVAL_MS) continue;
-		const lines = job.queuedNotices.get(teamId) ?? [];
-		job.queuedNotices.delete(teamId);
-		const state = coordinatorNoticeState(teamId);
-		if (lines.length === 0 || !state.active) continue;
-		job.lastNoticeAt.set(teamId, now);
+		const queued = job.queuedNotices.get(narratorId);
+		job.queuedNotices.delete(narratorId);
+		if (!queued || queued.lines.length === 0) continue;
+		const { recipient, teamId, lines, dropped, hasCross } = queued;
+		const coordinator = recipient === "coordinator";
+		const state = coordinator
+			? coordinatorNoticeState(teamId)
+			: { ...workerNoticeState(narratorId, teamId), wake: false };
+		if (!state.active) continue;
+		job.lastNoticeAt.set(narratorId, now);
 		try {
-			const locale = await coordinatorLocale(teamId);
+			const locale = await narratorLocaleOf(narratorId, teamId);
 			await (job.notify ?? defaultNotify)({
+				narratorId,
+				recipient,
 				teamId,
-				text: await renderOverlapNotice(teamId, lines, locale),
+				text: coordinator
+					? await renderOverlapNotice(teamId, lines, locale, dropped)
+					: await renderWorkerOverlapNotice(narratorId, teamId, lines, locale, dropped),
 				locale,
-				wake: state.wake,
+				// Every pair queued counts, kept or dropped.
+				wake: state.wake && hasCross,
 			});
 			sent++;
 		} catch (error) {
-			logger.warn("Team overlap notice failed", { teamId, error: String(error) });
+			logger.warn("Team overlap notice failed", { narratorId, error: String(error) });
 		}
 	}
 	return sent;
