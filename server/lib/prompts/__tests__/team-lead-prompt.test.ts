@@ -191,20 +191,26 @@ describe("team lead prompt", () => {
 		expect(en).not.toMatch(/dependenc[^.]*refused/i);
 	});
 
-	test("origin is asked for the exact base before a local merge; never pushed there", () => {
+	test("the merge route: local first when asked or remote-less, else ask origin for the exact base", () => {
 		const en = getTeamLeadPrompt("en");
 		for (const phrase of [
-			"git ls-remote --exit-code --heads origin <base>",
-			"git fetch origin <base>:refs/remotes/origin/<base>",
-			"any other failure means you do not know, so stop and ask the person",
+			"With no remote (git remote prints nothing), or when the person asks for a local merge",
+			"git ls-remote --exit-code origin refs/heads/<base>",
+			"Anything else: you do not know, so stop and ask the person",
+			"git fetch origin +refs/heads/<base>:refs/remotes/origin/<base>",
+			"for a pull request refresh origin/<base>, then git merge origin/<base>",
+			"refresh origin/<base> there and call it again",
 			"when origin does not have <base> (exit code 2 above; never push it there yourself)",
 		])
 			expect(en).toContain(phrase);
+		expect(en).not.toContain("--heads origin <base>");
 		const zh = getTeamLeadPrompt("zh-CN");
 		for (const phrase of [
-			"git ls-remote --exit-code --heads origin <基线>",
-			"其他失败说明查不清，停下来问人",
-			"origin 没有 <基线>（上面退出码 2；不要自己把它推上去）",
+			"没有远端（git remote 什么都不输出）、或人要求本地合并时",
+			"git ls-remote --exit-code origin refs/heads/<基线>",
+			"其他情况：查不清，停下来问人",
+			"git fetch origin +refs/heads/<基线>:refs/remotes/origin/<基线>",
+			"在那里刷新 origin/<基线> 后再调用一次",
 		])
 			expect(zh).toContain(phrase);
 	});
