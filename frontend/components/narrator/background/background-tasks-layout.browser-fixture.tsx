@@ -72,7 +72,10 @@ function task(id: string, overrides: Partial<BackgroundTaskListItem>): Backgroun
 	};
 }
 
-const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+// One clock read for the whole fixture: rows given the same offset must get the same stamp,
+// or a millisecond tick between two calls reorders them in the finished list.
+const NOW = Date.now();
+const ago = (ms: number) => new Date(NOW - ms).toISOString();
 
 /** A watched agent and bash row, their watches, and finished rows from before the panel opened. */
 function watchScenarioTasks(): BackgroundTaskListItem[] {
