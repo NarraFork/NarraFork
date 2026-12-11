@@ -22,9 +22,9 @@
  * it is not the team's, finished ones counted), the team's people on one line (M1: members and
  * onlookers by name, at most {@link TEAM_STATUS_MEMBERS_LIMIT} named, the rest counted), the files
  * this team's open items share with other open items (X; only when there is one), the project's
- * exclusive paths with their holders (Q4; every one listed, at most 10), and the latest decisions
- * recorded on people's behalf. Lists are filled by priority (approvals, work items, people,
- * overlaps, decisions) into what the budget leaves, and what does not fit is counted.
+ * exclusive paths with their holders (Q4; every one listed, at most 10). Lists are filled by
+ * priority (approvals, work items, people, overlaps) into what the budget leaves, and what does
+ * not fit is counted.
  *
  * The people are stable: speakers are taken as the most recent 40 distinct authors of the latest
  * 500 messages, but listed in a fixed order (members before onlookers, the owner first, then by
@@ -32,9 +32,7 @@
  * the first time in the window, leaves it, or gains or loses access).
  *
  * READS, all bounded: the team and coordinator rows by primary key; open work items
- * (`team_id, state` index, 31 rows) and capped state/finished counts (1,001 ids each); the
- * latest 200 event kinds
- * and up to 5 decision details by primary key; the live permission registry in memory (at most
+ * (`team_id, state` index, 31 rows) and capped state/finished counts (1,001 ids each); the live permission registry in memory (at most
  * 1,000 entries looked at) with one `IN` lookup of their narrators; the project's overlap index
  * (`team-overlap.ts`: built from stored paths at most once per pass interval, ≤ 100 items) with
  * one `IN` read of its items and their coordinators; the people (`team-members.ts`: owner,
@@ -44,7 +42,6 @@
 
 import { hotSafe } from "@server/lib/hot-safe";
 import {
-	TEAM_DECISION_EVENT_KIND,
 	TEAM_STATUS_CADENCE_MS,
 	TEAM_STATUS_MAX_BYTES,
 	TEAM_STATUS_MEMBERS_LIMIT,
@@ -58,15 +55,9 @@ import {
 	TEAM_STATUS_COUNT_CAP,
 	teamStatusCountText,
 } from "@shared/sidecar-body";
-import { and, asc, desc, eq, inArray, notInArray } from "drizzle-orm";
+import { and, asc, eq, inArray, notInArray } from "drizzle-orm";
 import { db } from "../../db";
-import {
-	narratorMessageRefs,
-	narrators,
-	projectTeams,
-	teamWorkEvents,
-	teamWorkItems,
-} from "../../db/schema";
+import { narratorMessageRefs, narrators, projectTeams, teamWorkItems } from "../../db/schema";
 import type { Locale } from "../../lib/i18n";
 import { logger } from "../../lib/logger";
 import {
@@ -87,8 +78,6 @@ export const TEAM_STATUS_LIMITS = {
 	countCap: TEAM_STATUS_COUNT_CAP,
 	approvalsLooked: 1000,
 	approvals: 10,
-	recentEvents: 200,
-	decisions: 5,
 	overlaps: 10,
 	titleChars: 80,
 	summaryChars: 120,
@@ -135,7 +124,6 @@ export interface StatusState {
 	openTotal: number;
 	finished: number;
 	approvals: StatusApproval[];
-	decisions: Array<{ date: string; summary: string }>;
 	/** X: overlaps with other open items (null when unavailable). */
 	overlap: TeamOverlapStatus | null;
 	/** Q4: the project's exclusive paths and their holders (empty when none or unavailable). */
@@ -270,44 +258,6 @@ async function readStatusState(teamId: string): Promise<StatusState | null> {
 			: [],
 	);
 
-	const recent = db
-		.select({ id: teamWorkEvents.id, kind: teamWorkEvents.kind })
-		.from(teamWorkEvents)
-		.where(eq(teamWorkEvents.teamId, teamId))
-		.orderBy(desc(teamWorkEvents.createdAt), desc(teamWorkEvents.id))
-		.limit(TEAM_STATUS_LIMITS.recentEvents)
-		.all();
-	const decisionIds = recent
-		.filter((row) => row.kind === TEAM_DECISION_EVENT_KIND)
-		.slice(0, TEAM_STATUS_LIMITS.decisions)
-		.map((row) => row.id);
-	const decisionRows = decisionIds.length
-		? db
-				.select({
-					id: teamWorkEvents.id,
-					createdAt: teamWorkEvents.createdAt,
-					detail: teamWorkEvents.detailJson,
-				})
-				.from(teamWorkEvents)
-				.where(inArray(teamWorkEvents.id, decisionIds))
-				.all()
-		: [];
-	const decisions = decisionRows
-		.sort(
-			(a, b) => b.createdAt.localeCompare(a.createdAt) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0),
-		)
-		.flatMap((row) => {
-			const summary = row.detail?.summary;
-			return typeof summary === "string" && summary.trim()
-				? [
-						{
-							date: row.createdAt.slice(0, 10),
-							summary: oneLine(summary, TEAM_STATUS_LIMITS.summaryChars),
-						},
-					]
-				: [];
-		});
-
 	return {
 		name: oneLine(coordinator?.title ?? "", TEAM_STATUS_LIMITS.titleChars),
 		baseBranch: team.baseBranch,
@@ -323,7 +273,6 @@ async function readStatusState(teamId: string): Promise<StatusState | null> {
 		openTotal: openStates.length,
 		finished,
 		approvals: await readTeamApprovals(teamId),
-		decisions,
 		overlap: await readOverlapStatus(teamId, team.projectId),
 		pathLocks: await readPathLockStatus(teamId, team.projectId),
 		people: await readStatusPeople(teamId),
@@ -487,7 +436,6 @@ export function renderTeamStatus(state: StatusState, locale: Locale): string {
 	if (state.finished > 0) stateCounts.push(t.finished(countText(state.finished)));
 	const itemsHead =
 		stateCounts.length > 0 ? t.workItems(stateCounts.join(t.separator)) : t.noWorkItems;
-	const decisionsHead = state.decisions.length > 0 ? t.decisions : null;
 	const people = state.people;
 	// The people line naming nobody: reserved with the fixed parts, names fill in later.
 	const peopleBare = people ? peopleLine(t, people, 0) : null;
@@ -551,11 +499,6 @@ export function renderTeamStatus(state: StatusState, locale: Locale): string {
 			total: overlapShown && overlap ? overlap.total : 0,
 			more: o.more,
 		},
-		decisions: {
-			lines: state.decisions.map((d) => t.decision(d.date, d.summary)),
-			total: state.decisions.length,
-			more: t.moreDecisions,
-		},
 	} satisfies Record<string, ListSection>;
 
 	// Fixed parts first: heading, every section's first line and the people line naming
@@ -568,18 +511,16 @@ export function renderTeamStatus(state: StatusState, locale: Locale): string {
 		...(peopleBare ? [peopleBare] : []),
 		...overlapFixed,
 		...locksFixed,
-		...(decisionsHead ? [decisionsHead] : []),
 	];
-	const sectionCount = 7;
+	const sectionCount = 6;
 	let used = utf8Bytes(fixed.join("\n")) + sectionCount * 2;
 	const fitted: Record<keyof typeof lists, string[]> = {
 		approvals: [],
 		items: [],
 		overlaps: [],
-		decisions: [],
 	};
 	let peopleText: string | null = null;
-	for (const key of ["approvals", "items", "people", "overlaps", "decisions"] as const) {
+	for (const key of ["approvals", "items", "people", "overlaps"] as const) {
 		if (key === "people") {
 			if (!people || peopleBare === null) continue;
 			const bare = utf8Bytes(peopleBare);
@@ -599,7 +540,6 @@ export function renderTeamStatus(state: StatusState, locale: Locale): string {
 		...(peopleText ? [[peopleText]] : []),
 		...(overlapShown ? [[...overlapFixed, ...fitted.overlaps]] : []),
 		...(locksFixed.length > 0 ? [locksFixed] : []),
-		...(decisionsHead ? [[decisionsHead, ...fitted.decisions]] : []),
 	];
 	const text = sections.map((lines) => lines.join("\n")).join("\n\n");
 	// The budget above holds by construction; this is the backstop.

@@ -7,8 +7,8 @@
  * through the existing worktree service, every change is a `team_work_events` row naming this
  * agent. Merging is the agents' own git / gh work (P1a); `work.merged` only records it after the
  * server checked the commit is in the base. Permission is per action in `narrator-permission.ts`:
- * bookkeeping (`work.merged` included) and the team's own worktree creation and base sync are
- * allowed outside read-only, plan and review modes; `cleanup` deletes a directory and always
+ * bookkeeping (`work.merged` included) and the team's own worktree creation are allowed outside
+ * read-only, plan and review modes; `cleanup` deletes a directory and always
  * waits for a person's approval.
  */
 import {
@@ -56,7 +56,7 @@ export const teamToolParameters = z.object({
 	action: z
 		.enum(TEAM_TOOL_ACTIONS)
 		.describe(
-			"work.list | work.create | work.update | work.review | work.ready | work.merged | work.sync | work.cancel | brief | checkin | cleanup | decision | lock.assign | lock.release | lock.status",
+			"work.list | work.create | work.update | work.review | work.ready | work.merged | work.cancel | brief | checkin | cleanup | lock.assign | lock.release | lock.status",
 		),
 	item: z
 		.string()
@@ -64,7 +64,7 @@ export const teamToolParameters = z.object({
 		.max(64)
 		.optional()
 		.describe(
-			"Work item id (work.update, work.review, work.ready, work.merged, work.sync, work.cancel, cleanup; optional for decision).",
+			"Work item id (work.update, work.review, work.ready, work.merged, work.cancel, cleanup).",
 		),
 	title: z
 		.string()
@@ -84,7 +84,7 @@ export const teamToolParameters = z.object({
 		.max(TEAM_WORK_DEPENDENCIES_MAX)
 		.optional()
 		.describe(
-			"work.create / work.update: ids (from work.list) of items of this team this one waits for to merge. A reminder, not a gate: the item may start at any time, and you get a note when a merge leaves it waiting for nothing. They may be made from another base, but work.sync brings in this item's own base only, so such a dependency's change reaches it only once it is in this item's base. work.update replaces the whole list ([] clears it) and only while the item is queued.",
+			"work.create / work.update: ids (from work.list) of items of this team this one waits for to merge. A reminder, not a gate: the item may start at any time, and you get a note when a merge leaves it waiting for nothing. They may be made from another base, but bringing this item's own base in brings only that base, so such a dependency's change reaches it only once it is in this item's base. work.update replaces the whole list ([] clears it) and only while the item is queued.",
 		),
 	base: z
 		.string()
@@ -136,9 +136,7 @@ export const teamToolParameters = z.object({
 		.string()
 		.max(8192)
 		.optional()
-		.describe(
-			"brief: the new team brief (at most 4 KB; omit to read it). decision: what you decided on people's behalf.",
-		),
+		.describe("brief: the new team brief (at most 4 KB; omit to read it)."),
 	minutes: z
 		.number()
 		.int()
@@ -255,26 +253,6 @@ function cleanupNextAction(code: string): string {
 	}
 }
 
-/** What the coordinator does after a base sync was handed off, by how the instruction went. */
-export function syncNextAction(
-	delivery: import("../../../services/teams/work-items").SyncDeliveryStatus,
-	label: string | null,
-): string {
-	switch (delivery) {
-		case "started":
-		case "queued":
-			return `The worker ("${label}") was told to merge the base into its branch and report; the server did not touch the branch. Wait for its report.`;
-		case "blocked":
-			return `The worker ("${label}") is stopped (a person stopped its last turn, or it ended with an error): the instruction is stored but it will not act on it. A person must resume it, or delegate the sync to another worker with Agent({ workdir: <the item's worktree>, prompt: instruction }).`;
-		case "wake_failed":
-			return `The instruction is stored for the worker ("${label}"), but it could not be started now and will not act on it until its next turn. Check on it, or Send the instruction again later.`;
-		case "failed":
-			return `The instruction did not reach the worker ("${label}"). Send it yourself (restore it first with Agent({ unarchive }) if it is archived).`;
-		case "none":
-			return "The item has no worker yet: delegate the instruction with Agent({ workdir: <the item's worktree>, prompt: instruction }).";
-	}
-}
-
 /**
  * The item started from a local branch that is behind origin's (a fetch does not move it): where
  * origin's is, and how to start from it instead.
@@ -332,7 +310,7 @@ async function run(input: TeamInput, ctx: ToolContext): Promise<ToolResult> {
 						? `It starts from the branch of "${stackedOn.title}" (${stackedOn.id})${view.dependsOn.includes(stackedOn.id) ? ", which is in its dependsOn: when that item merges, the note tells you to move this item's base to where it merged" : ""}. `
 						: "") +
 					(view.blockedBy.length > 0
-						? 'It waits for the items in blockedBy to merge; you get a note when a merge leaves it waiting for nothing (a cancelled one is no longer waited for, but a cancel sends no note): then, for a dependency merged into the same base as this item, run work.sync on it to pick it up from its base and delegate it with Agent({ workdir: item.worktree, subagent_type: "worker", prompt }), the sync instruction first in the prompt (the note says when a dependency merged into another base, which work.sync does not bring in). Nothing stops you from starting it earlier.'
+						? 'It waits for the items in blockedBy to merge; you get a note when a merge leaves it waiting for nothing (a cancelled one is no longer waited for, but a cancel sends no note): then, for a dependency merged into the same base as this item, delegate it with Agent({ workdir: item.worktree, subagent_type: "worker", prompt }), the prompt starting with: bring the base in with a merge commit in the worktree (git merge <base>; for an origin/<branch> base, git fetch origin first), never a rebase (the note says when a dependency merged into another base, which its own base does not bring in). Nothing stops you from starting it earlier.'
 						: 'Delegate it with Agent({ workdir: item.worktree, subagent_type: "worker", prompt }); no approval is needed for this directory.'),
 			});
 		}
@@ -374,7 +352,7 @@ async function run(input: TeamInput, ctx: ToolContext): Promise<ToolResult> {
 				notes.push(
 					view.blockedBy.length > 0
 						? "It waits for the items in blockedBy to merge; you get a note when a merge leaves it waiting for nothing (a cancel sends no note). Nothing stops you from starting it earlier."
-						: "It waits for nothing: run work.sync on it, then delegate it with Agent({ workdir: item.worktree, ... }), the sync instruction first in the prompt.",
+						: "It waits for nothing: delegate it with Agent({ workdir: item.worktree, ... }), the prompt starting with: bring the base in with a merge commit in the worktree (git merge <base>; for an origin/<branch> base, git fetch origin first), never a rebase.",
 				);
 			return result({
 				item: view,
@@ -447,49 +425,6 @@ async function run(input: TeamInput, ctx: ToolContext): Promise<ToolResult> {
 					"Recorded as merged. Tell the members; its worktree can be removed with cleanup (a person approves it), and the branch is kept.",
 			});
 		}
-		case "work.sync": {
-			const toolUseId = ctx.currentToolUseId;
-			const outcome = await items.syncWorkItem({
-				coordinatorId,
-				itemId: requireField(input, "item", action),
-				actor,
-				// The coordinator's ordinary message to its own subagent, like Send.
-				deliver: toolUseId
-					? async (worker, instruction) => {
-							const { sendSubagentMessageDetailed } = await import(
-								"../../../services/agent-communication"
-							);
-							const sent = await sendSubagentMessageDetailed({
-								callerNarratorId: ctx.narratorId,
-								id: worker,
-								message: instruction,
-								toolUseId,
-								toolCallBinding: ctx.toolCallBinding,
-								signal: ctx.signal,
-								locale: ctx.locale,
-								userId: ctx.userId ?? null,
-							});
-							const target = sent.targets.find((entry) => entry.id === worker) ?? sent.targets[0];
-							const [{ isNarratorRuntimeBusy }, { narratorService }] = await Promise.all([
-								import("../../../services/narrator-session-state"),
-								import("../../../services/narrator-service"),
-							]);
-							const row = await narratorService.getById(worker).catch(() => null);
-							const running =
-								isNarratorRuntimeBusy(worker) ||
-								row?.status === "working" ||
-								row?.status === "waiting";
-							return items.syncDeliveryStatus(target?.status, running);
-						}
-					: undefined,
-			});
-			if (outcome.outcome !== "handed_off") return result(outcome);
-			const label = await workerLabel(ctx, outcome.worker);
-			return result({
-				...outcome,
-				nextAction: syncNextAction(outcome.delivery, label),
-			});
-		}
 		case "work.cancel": {
 			const item = items.cancelWorkItem({
 				coordinatorId,
@@ -515,7 +450,7 @@ async function run(input: TeamInput, ctx: ToolContext): Promise<ToolResult> {
 						: ""
 				}${
 					waitingForNothing.length > 0
-						? ` These unfinished items now wait for no dependency, and no note will say so (only merges send one): ${named(waitingForNothing)}. Start the queued ones when they are still wanted; sync the started ones if they need it.`
+						? ` These unfinished items now wait for no dependency, and no note will say so (only merges send one): ${named(waitingForNothing)}. Start the queued ones when they are still wanted; have the workers of the started ones bring their base in with a merge commit if they need it.`
 						: ""
 				}`,
 			});
@@ -536,18 +471,6 @@ async function run(input: TeamInput, ctx: ToolContext): Promise<ToolResult> {
 			return result({
 				...scheduled,
 				nextAction: "End your turn; the check-in wakes this session when it is due.",
-			});
-		}
-		case "decision": {
-			const eventId = items.recordDecision({
-				coordinatorId,
-				text: requireField(input, "text", action),
-				itemId: input.item,
-				actor,
-			});
-			return result({
-				recorded: eventId,
-				nextAction: "Also say it in your report to the members.",
 			});
 		}
 		case "lock.status": {
@@ -625,15 +548,15 @@ async function run(input: TeamInput, ctx: ToolContext): Promise<ToolResult> {
 export const teamTool: ToolDefinition = {
 	name: TEAM_TOOL_NAME,
 	description:
-		"Team coordinator only: manage the team's work items, brief, decisions and check-ins. " +
+		"Team coordinator only: manage the team's work items, brief and check-ins. " +
 		"work.list lists items (with dependsOn and blockedBy, the dependencies not merged yet, and pullRequest when the server opened one for the item earlier); work.create makes an item with its own branch and worktree from the commit the team's base branch, or base, names now (never fetched: for origin/<branch>, git fetch first when you need the latest; a local base moves only when someone updates it, never by a fetch, so to follow origin use base origin/<branch>; the result reports the start commit and its time, and originAhead when origin's branch is ahead of a local base): base is another branch, origin/<branch> or another item's branch to stack on it, optionally with dependsOn: items it waits for to merge, a reminder only (it may start at any time; when a merge leaves it waiting for nothing, you get a note); " +
 		"work.update replaces a queued item's dependsOn, or moves an unfinished item to another base (record only: its worker merges the new base in); " +
 		"work.review records one advisory review round (verdict, findings, a short summary of them, reviewer) for people to read; it never changes the item's state; " +
 		"work.ready marks an item done, no review required (refused while its worktree has uncommitted changes; in a repository with knowledge/index.md, a branch that changed code a knowledge node anchors without updating that node, or added a source file no node anchors, is still marked, with warnings.knowledge listing them for the worker to fix); " +
 		"work.merged records that you or a worker merged the item into its base with git or gh (item; commit, by default the item's branch tip, for a squash merge the squash commit; pr, a number or URL): the commit must be in the local base branch or origin/<base> of the project repository, else it is refused with TEAM_WORK_ITEM_NOT_IN_BASE (git fetch first), as is a commit the branch already had when the item was created; " +
-		"work.sync tells the item's worker to merge the base into its branch with a merge commit (never on the server, never a rebase); it brings in the commit the item's base names now (never fetched); " +
+		"to bring the base into an item's branch, have its worker merge it with a merge commit in the item's worktree (git merge <base>; for an origin/<branch> base, git fetch origin first), never a rebase; " +
 		"work.cancel stops tracking an item; cleanup removes a cancelled or merged item's worktree (never its branch) and always asks a person; " +
-		"brief reads or replaces the team brief every subagent follows; decision records a decision taken on people's behalf; " +
+		"brief reads or replaces the team brief every subagent follows; " +
 		"checkin schedules one wake-up of this session after N minutes; " +
 		"lock.status lists the project's exclusive paths (a person sets them in the project settings; agents never add one) with each one's holder; lock.assign gives one exclusive path (path) to a running member of your team (holder: a subagent's id or alias, or \"self\"), or moves it to another member, and is refused (TEAM_PATH_LOCK_HELD) while another team holds it; lock.release frees one your team holds. Only the file writes of the holder and of the helper subagents it starts (not a work item's worker: a lock you hold does not let your workers write) may change paths under an exclusive path; with no holder every agent write there is refused.",
 	parameters: teamToolParameters,

@@ -13,7 +13,7 @@
  *   finished and no longer waits for anything is a candidate (same transaction); after it, each
  *   gets one `work.unblocked` event (not again until its dependencies change), and the
  *   coordinator gets one note for the merge listing them, the ones not started yet apart from the
- *   ones already in progress (woken when idle, like `team_return`). Nothing starts automatically:
+ *   ones already in progress (woken when idle). Nothing starts automatically:
  *   nothing in a team does.
  *
  * Every statement is a primary-key or index range with a LIMIT: `(item_id, depends_on_item_id)`

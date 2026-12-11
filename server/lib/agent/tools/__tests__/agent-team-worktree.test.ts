@@ -27,10 +27,6 @@ let beforeCreated: (() => void) | null = null;
 const archived: string[] = [];
 let agentTool: typeof import("../task").agentTool;
 let realNarratorSubagent: typeof import("@server/services/narrator-subagent");
-let realCommunication: typeof import("@server/services/agent-communication");
-const sent: Array<{ caller: string; id?: string; message: string }> = [];
-/** The Send status the stubbed delivery reports. */
-let sendStatus = "started";
 let items: typeof import("@server/services/teams/work-items");
 
 const LEAD = "p3a-lead";
@@ -74,16 +70,6 @@ beforeAll(async () => {
 			return `<background_task_id>${id}</background_task_id>`;
 		}),
 	}));
-	realCommunication = await import("@server/services/agent-communication");
-	mock.module("@server/services/agent-communication", () => ({
-		...realCommunication,
-		sendSubagentMessageDetailed: mock(
-			async (input: { callerNarratorId: string; id?: string; message: string }) => {
-				sent.push({ caller: input.callerNarratorId, id: input.id, message: input.message });
-				return { output: "sent", targets: [{ id: input.id ?? "", status: sendStatus }] };
-			},
-		),
-	}));
 	({ agentTool } = await import("../task"));
 	items = await import("@server/services/teams/work-items");
 });
@@ -91,14 +77,11 @@ beforeAll(async () => {
 afterAll(() => {
 	items.setWorkItemPortsForTests(null);
 	mock.module("@server/services/narrator-subagent", () => realNarratorSubagent);
-	mock.module("@server/services/agent-communication", () => realCommunication);
 	mock.restore();
 });
 
 beforeEach(async () => {
 	runCalls.length = 0;
-	sent.length = 0;
-	sendStatus = "started";
 	failRun = false;
 	failAfterCreate = false;
 	beforeCreated = null;
@@ -608,42 +591,31 @@ describe("Team work.merged", () => {
 	});
 });
 
-describe("Team work.sync", () => {
-	test("tells the item's worker to merge the base; nothing is merged on the server", async () => {
+describe("P6a: removed Team actions", () => {
+	test("work.sync and decision are unknown actions: refused before anything runs or is recorded", async () => {
 		const { teamTool } = await import("../team");
 		await agentTool.execute({ isolation: "worktree", title: "Synced", prompt: "p" }, ctx());
 		const item = only();
 		const path = items.worktreePathOf(item) ?? "";
 		const head = await git(["rev-parse", "HEAD"], path);
-		await writeFile(join(source, "b.txt"), "b\n");
-		await git(["add", "b.txt"]);
-		await git(["-c", "user.name=T", "-c", "user.email=t@e.test", "commit", "-qm", "base moved"]);
-		const outcome = JSON.parse(
-			(await teamTool.execute({ action: "work.sync", item: item.id }, ctx())).output,
-		);
-		expect(outcome).toMatchObject({
-			outcome: "handed_off",
-			worker: "p3a-worker-1",
-			delivered: true,
-		});
-		expect(sent).toEqual([{ caller: LEAD, id: "p3a-worker-1", message: outcome.instruction }]);
-		expect(outcome.instruction).toContain("git merge --no-ff");
+		const before = db.select().from(teamWorkEvents).all().length;
+		for (const input of [
+			{ action: "work.sync", item: item.id },
+			{ action: "decision", text: "Kept the old API name." },
+		]) {
+			const outcome = await teamTool.execute(input, ctx());
+			expect(outcome.isError).toBe(true);
+			const body = JSON.parse(outcome.output);
+			expect(body.error.code).toBe("INVALID_ARGUMENT");
+			expect(body.error.message).toContain("action");
+		}
+		expect(db.select().from(teamWorkEvents).all()).toHaveLength(before);
 		expect(await git(["rev-parse", "HEAD"], path)).toBe(head);
-		expect(outcome.nextAction).toContain("Wait for its report");
-
-		// A stopped worker stores it but will not act; an idle worker that could not be started
-		// has it queued with no turn coming. Neither is "delivered", each says what to do.
-		const sync = async () =>
-			JSON.parse((await teamTool.execute({ action: "work.sync", item: item.id }, ctx())).output);
-		sendStatus = "blocked";
-		const blocked = await sync();
-		expect(blocked).toMatchObject({ delivered: false, delivery: "blocked" });
-		expect(blocked.nextAction).toContain("is stopped");
-		expect(blocked.nextAction).toContain("A person must resume it, or delegate the sync");
-		sendStatus = "queued";
-		const queued = await sync();
-		expect(queued).toMatchObject({ delivered: false, delivery: "wake_failed" });
-		expect(queued.nextAction).toContain("could not be started now");
+		// The schema and the description no longer offer them.
+		const description = teamTool.description;
+		expect(description).not.toContain("work.sync");
+		expect(description).not.toMatch(/\bdecision\b/);
+		expect(description).toContain("never a rebase");
 	});
 });
 
@@ -797,10 +769,6 @@ describe("P3a: a work item's own base", () => {
 				startFrom: "local-only",
 				startCommit: sha,
 			});
-			// Its sync brings in the local branch too, never origin's.
-			const synced = await team({ action: "work.sync", item: created.body.item.id });
-			expect(synced.isError).toBe(false);
-			expect(synced.body.outcome).toBe("up_to_date");
 			// The team's own base starts from its commit now (origin is not reachable here: never
 			// fetched).
 			const onTeamBase = await team({ action: "work.create", title: "Team base" });

@@ -483,7 +483,7 @@ describe("work item dependencies", () => {
 		);
 		expect(delivered[0]?.text).toContain(`"Docs" (${queued.id}): not started`);
 		expect(delivered[0]?.text).toContain(
-			`"API" (${early.id}): in progress — consider syncing its base`,
+			`"API" (${early.id}): in progress — consider having its worker bring its base in`,
 		);
 		for (const id of [queued.id, early.id])
 			expect(kinds(id).filter((event) => event.kind === "work.unblocked")).toHaveLength(1);
@@ -558,15 +558,18 @@ describe("work item dependencies", () => {
 		expect(unblockedNote("zh-CN", input).split("\n").slice(0, 3)).toEqual([
 			"「Schema」已合并（it-0）：依赖它的这些工作项不再等待任何依赖",
 			"- 「Login form」（it-1）：未开工",
-			"- 「Signup」（it-2）：进行中，建议同步基线",
+			"- 「Signup」（it-2）：进行中，建议让工人把基线合进来",
 		]);
 		expect(unblockedNote("en", input).split("\n").slice(0, 3)).toEqual([
 			'"Schema" merged (it-0): these items that depend on it wait for nothing now',
 			'- "Login form" (it-1): not started',
-			'- "Signup" (it-2): in progress — consider syncing its base',
+			'- "Signup" (it-2): in progress — consider having its worker bring its base in',
 		]);
 		for (const locale of ["en", "zh-CN"] as const) {
-			expect(unblockedNote(locale, input)).toContain("work.sync");
+			// P6a: the worker brings the base in with a merge commit; there is no work.sync.
+			expect(unblockedNote(locale, input)).not.toContain("work.sync");
+			expect(unblockedNote(locale, input)).toContain("git merge <");
+			expect(unblockedNote(locale, input)).toContain("rebase");
 			expect(unblockedNote(locale, input).split("\n")).toHaveLength(5);
 			// Only the advice that applies: none for in-progress items when there is none.
 			const queuedOnly = { ...input, items: [input.items[0] as (typeof input.items)[number]] };
@@ -672,13 +675,13 @@ describe("work item dependencies", () => {
 		expect(kinds(b.id).filter((event) => event.kind === "work.unblocked")).toHaveLength(1);
 		expect(delivered.map((note) => note.itemIds)).toEqual([[b.id]]);
 		expect(listWorkItems(LEAD).items.find((item) => item.id === b.id)?.blockedBy).toEqual([]);
-		// work.sync brings in B's own base only: the note says so instead of advising a sync.
+		// Bringing in B's own base does not bring this merge: the note says so instead of advising it.
 		const text = delivered[0]?.text ?? "";
 		expect(text).toContain(`"Schema" merged into main (${a.id})`);
 		expect(text).toContain(
-			`"API" (${b.id}): not started; it is based on release, so work.sync won't bring this merge in until it reaches release`,
+			`"API" (${b.id}): not started; it is based on release, so bringing its base in won't bring this merge until it reaches release`,
 		);
-		expect(text).not.toContain("run Team work.sync");
+		expect(text).not.toContain("git merge");
 		expect(text).toBe(
 			unblockedNote("en", {
 				merged: { id: a.id, title: "Schema", base: "main" },
@@ -699,18 +702,25 @@ describe("work item dependencies", () => {
 		expect(en).toEqual([
 			'"Schema" merged into main (it-0): these items that depend on it wait for nothing now',
 			'- "Docs" (it-1): not started',
-			'- "API" (it-2): in progress; it is based on release, so work.sync won\'t bring this merge in until it reaches release',
-			expect.stringContaining("to pick the merge up from its base"),
+			'- "API" (it-2): in progress; it is based on release, so bringing its base in won\'t bring this merge until it reaches release',
+			"When you delegate one on the same base that is not started yet with Agent({ workdir: <its worktree> }), put first in the brief: bring the base in with a merge commit in the worktree (git merge main), never a rebase.",
 		]);
 		const zh = unblockedNote("zh-CN", input).split("\n");
 		expect(zh.slice(0, 3)).toEqual([
 			"「Schema」已合并到 main（it-0）：依赖它的这些工作项不再等待任何依赖",
 			"- 「Docs」（it-1）：未开工",
-			"- 「API」（it-2）：进行中；它基于 release，work.sync 不会带来这次合并，要等它进入 release",
+			"- 「API」（it-2）：进行中；它基于 release，合进它的基线也带不来这次合并，要等它进入 release",
 		]);
 		// The in-progress advice is only for same-base items: none here.
 		expect(zh).toHaveLength(4);
-		expect(zh[3]).toContain("从基线拿到这次合并");
+		expect(zh[3]).toContain("用合并提交把基线合进来（git merge main），永远不 rebase");
+		// An origin/<branch> base: the worker fetches first.
+		const onOrigin = unblockedNote("en", {
+			...input,
+			merged: { ...input.merged, base: "origin/main" },
+			items: [{ id: "it-1", title: "Docs", started: true, base: "origin/main", otherBase: false }],
+		});
+		expect(onOrigin).toContain("(git fetch origin, then git merge origin/main), never a rebase");
 	});
 
 	test("deleting an item or its team removes its edges", async () => {

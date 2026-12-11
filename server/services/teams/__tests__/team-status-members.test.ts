@@ -242,7 +242,6 @@ describe("the status section", () => {
 			openTotal: 30,
 			finished: 0,
 			approvals: [],
-			decisions: [],
 			overlap: null,
 			people: { list, more: true, counts: { members: 26, onlookers: 14 } },
 		};

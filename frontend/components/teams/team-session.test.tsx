@@ -796,7 +796,7 @@ describe("hidden tabs keep their finished columns and open diffs quiet", () => {
 					reviews: [],
 					events: [],
 					eventsMore: false,
-					canReturn: false,
+					canMessageCoordinator: false,
 					dependents: [],
 					dependentsMore: false,
 				}),

@@ -75,10 +75,10 @@ export function stripNavigationFromLayout(layout: SerializedDockview): Serialize
 		delete panel.params.highlightMessageId;
 		delete panel.params.highlightRequestId;
 		if (panel.params.panelType === "file") delete panel.params.selection;
-		// A team work item opened from a card's 退回 asks for the reason once, not on every restore.
+		// A team work item opened from a card's 要求修改 asks for the text once, not on every restore.
 		if (panel.params.panelType === "team-item") {
-			delete panel.params.returning;
-			delete panel.params.returningRequestId;
+			delete panel.params.revising;
+			delete panel.params.revisingRequestId;
 			// The tab names the item by its title, which is content: the panel reads it again.
 			delete panel.title;
 		}

@@ -14,7 +14,6 @@ import type {
 	TeamSettingsPatch,
 	TeamWorkFileDiff,
 	TeamWorkItemDetail,
-	TeamWorkReturnResponse,
 	TeamWorkStatsResponse,
 } from "@shared/project-teams";
 import { TEAM_CONVERSATION_EVENT_KINDS } from "@shared/project-teams";
@@ -158,12 +157,6 @@ export const teamsApi = {
 	getTeamWorkDiff: (projectId: string, teamId: string, itemId: string, path: string) =>
 		request<TeamWorkFileDiff>(
 			`${teamBase(projectId, teamId)}/work/${encodeURIComponent(itemId)}/diff${query({ path })}`,
-		),
-	/** Send a work item in review or ready back to work with a reason (members). */
-	returnTeamWorkItem: (projectId: string, teamId: string, itemId: string, reason: string) =>
-		request<TeamWorkReturnResponse>(
-			`${teamBase(projectId, teamId)}/work/${encodeURIComponent(itemId)}/return`,
-			{ method: "POST", body: JSON.stringify({ reason }) },
 		),
 	/** Q4: the project's exclusive paths and their holders (project read). */
 	getPathLocks: (projectId: string) =>

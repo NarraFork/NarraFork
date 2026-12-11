@@ -1,7 +1,7 @@
 /**
  * Where a team's new work items start (P3b): from the commit their base names now — the team's
- * base or the item's own, a local branch or `origin/<b>` — never fetched; what `work.sync` brings
- * in; and how items started from origin (by the old `remote` work start, or on an `origin/<b>`
+ * base or the item's own, a local branch or `origin/<b>` — never fetched; and how items started
+ * from origin (by the old `remote` work start, or on an `origin/<b>`
  * base) are compared and landed. Old `workStart` settings are accepted and dropped.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
@@ -27,7 +27,6 @@ import {
 	markReady,
 	reportMerged,
 	setWorkItemPortsForTests,
-	syncWorkItem,
 	worktreePathOf,
 } from "../work-items";
 
@@ -662,62 +661,7 @@ describe("where work starts", () => {
 		expect(await drawerFiles(item.id)).toEqual(["local.txt", "own.txt"]);
 	});
 
-	test("an item started from origin syncs with origin's branch, as it is compared, never with a stale local base", async () => {
-		const local = await git(["rev-parse", "main"]);
-		const item = await createStartedFromOrigin("Sync from origin");
-		const path = worktreePathOf(item) ?? "";
-		expect(await git(["rev-parse", "HEAD"], path)).toBe(upstream);
-		// Up to date with origin's main as last fetched.
-		const first = await syncWorkItem({ coordinatorId: LEAD, itemId: item.id, actor: agent });
-		expect(first).toMatchObject({ outcome: "up_to_date", baseSha: upstream });
-		// The local main gets a commit of its own; origin moves on and is fetched.
-		await commitFile(repo, "local.txt", "l\n", "local only");
-		const newer = await upstreamMoves("c.txt");
-		expect(await git(["merge-base", "--is-ancestor", local, "main"])).toBe("");
-		const sync = await syncWorkItem({ coordinatorId: LEAD, itemId: item.id, actor: agent });
-		expect(sync).toMatchObject({ outcome: "handed_off", baseSha: newer });
-		if (sync.outcome === "handed_off") {
-			expect(sync.instruction).toContain(`the base origin/main (commit ${newer})`);
-			expect(sync.instruction).toContain(`git merge --no-ff ${newer}`);
-		}
-		const recorded = db
-			.select({ kind: teamWorkEvents.kind, detail: teamWorkEvents.detailJson })
-			.from(teamWorkEvents)
-			.where(eq(teamWorkEvents.workItemId, item.id))
-			.all()
-			.filter((row) => row.kind === "work.sync")
-			.map((row) => row.detail);
-		expect(recorded.at(-1)).toMatchObject({ baseRef: "origin/main", baseSha: newer });
-		// Without origin's branch it falls back to the base, as comparisons do.
-		await git(["update-ref", "-d", "refs/remotes/origin/main"]);
-		const fallback = await syncWorkItem({ coordinatorId: LEAD, itemId: item.id, actor: agent });
-		expect(fallback.baseSha).toBe(await git(["rev-parse", "main"]));
-	});
-
-	test("work.sync with a base that no longer names a commit is refused with TEAM_BASE_BRANCH_UNRESOLVED", async () => {
-		const onLocal = await create("On local main");
-		sqlite.run("UPDATE project_teams SET base_branch = 'origin/main' WHERE narrator_id = ?", [
-			LEAD,
-		]);
-		const onOrigin = await create("On origin main");
-		await git(["update-ref", "-d", "refs/remotes/origin/main"]);
-		await expect(
-			syncWorkItem({ coordinatorId: LEAD, itemId: onOrigin.id, actor: agent }),
-		).rejects.toMatchObject({
-			code: "TEAM_BASE_BRANCH_UNRESOLVED",
-			message: expect.stringContaining('The base "origin/main" does not name a commit'),
-		});
-		await expect(
-			syncWorkItem({ coordinatorId: LEAD, itemId: onOrigin.id, actor: agent }),
-		).rejects.toThrow("git fetch origin");
-		// The local base renamed away: nothing to sync with either.
-		await git(["branch", "-m", "main", "renamed"]);
-		await expect(
-			syncWorkItem({ coordinatorId: LEAD, itemId: onLocal.id, actor: agent }),
-		).rejects.toMatchObject({ code: "TEAM_BASE_BRANCH_UNRESOLVED" });
-	});
-
-	test("a team whose base is origin/main: never origin/origin/main, and work.sync brings in its commit now (Devin 9)", async () => {
+	test("a team whose base is origin/main: never origin/origin/main (Devin 9)", async () => {
 		sqlite.run("UPDATE project_teams SET base_branch = 'origin/main' WHERE narrator_id = ?", [
 			LEAD,
 		]);
@@ -728,23 +672,5 @@ describe("where work starts", () => {
 		await expect(
 			git(["rev-parse", "--verify", "refs/remotes/origin/origin/main"]),
 		).rejects.toThrow();
-		sqlite.run(
-			`INSERT INTO narrators (id, type, title, status, parent_narrator_id, acl_root_narrator_id, created_at, updated_at)
-			VALUES ('ws-tracking-worker', 'subagent', 'w', 'idle', ?, ?, ?, ?)`,
-			[LEAD, LEAD, NOW, NOW],
-		);
-		attachWorker(LEAD, item.id, "ws-tracking-worker", agent);
-		// Not fetched: nothing new to bring in.
-		const unchanged = await syncWorkItem({ coordinatorId: LEAD, itemId: item.id, actor: agent });
-		expect(unchanged).toMatchObject({ outcome: "up_to_date", baseSha: before });
-		// After the coordinator's fetch, the sync names origin/main and its new commit.
-		await git(["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"]);
-		const sync = await syncWorkItem({ coordinatorId: LEAD, itemId: item.id, actor: agent });
-		expect(sync).toMatchObject({ outcome: "handed_off", baseSha: upstream });
-		if (sync.outcome === "handed_off") {
-			expect(sync.instruction).toContain(`the base origin/main (commit ${upstream})`);
-			expect(sync.instruction).toContain(`git merge --no-ff ${upstream}`);
-			expect(sync.instruction).not.toContain("origin/origin");
-		}
 	});
 });

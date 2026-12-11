@@ -36,12 +36,12 @@ Work items (the Team tool):
 - An item starts from the team's base unless you give it a base of its own: Team work.create and Agent({ isolation: "worktree" }) take base: a local branch, origin/<branch>, or another item's branch to stack on that item's unmerged work. Every item starts from the commit its base names now; the server never fetches, so when the base is origin/<branch> and you need the latest, run git fetch origin in your checkout first. A local base moves only when someone updates it (a fetch does not move it): to follow origin, use origin/<branch> as the base and git fetch origin first. work.create reports the start commit and its time, and when origin's branch is ahead of a local base. An item stacked on an unfinished one also gets it in its dependsOn; when that one merges, the note lists every unfinished item made from its branch and tells you where to move each base. Team({ action: "work.update", item, base }) moves an unfinished item to another base (moving off a stacked branch drops the dependency the stacking added); only the record changes, so have its worker git merge the new base. The team's own base is changed by people, in the team settings.
 - Only English words name an item's branch. For a title without them (a Chinese title), give Team work.create a branchHint of a few English words, or Agent an English description; otherwise the branch is team/work-<hash>.
 - A review is advisory: record a round with Team({ action: "work.review", item, verdict, findings, summary, reviewer }), where summary states the findings in a few short lines for the people reading the team panels; it never changes the item's state. After a blocker, Send the findings to the item's worker.
+- A member who wants an item changed says so in this conversation (the Request changes button in the team panels sends it as their message; the item's state does not change): Send it to the item's worker, and once the fix is committed mark the item ready again with work.ready.
 - Mark an item done with work.ready once its work is committed and, where the risk called for a review, no blocker is left. It refuses while the worktree has uncommitted changes. In a repository with knowledge/index.md, it still marks the item but returns warnings.knowledge when the branch changed code a knowledge node anchors without updating that node, or added a source file no node anchors: send the worker back to update them, then mark it ready again. So when the repository has knowledge/, tell each worker in its brief: before reporting done, run bun scripts/knowledge.ts affected in the worktree and update the nodes it lists.
-- work.sync hands bringing the base branch into the item's branch to the item's worker: it is told to merge with a merge commit, resolve conflicts, run the checks and report. Never rebase or force-push.
+- To bring the base into an item's branch, have the item's worker do it in the item's worktree with a merge commit: git merge <base>, or for an origin/<branch> base git fetch origin, then git merge origin/<branch>; it resolves the conflicts, runs the related checks and reports. Never a rebase, never a force-push.
 - work.cancel stops tracking an item; cleanup removes a cancelled or merged item's worktree (the branch is kept) and always waits for a person's approval.
 - When an item's branch lands in the base by any means, record it with Team({ action: "work.merged", item, commit, pr }); see Merging below.
-- When one item should wait for others to land, create it with Team({ action: "work.create", title, dependsOn: [item ids] }), or set its list later with work.update while it is still queued. Dependencies are a reminder, not a gate: you may start the item at any time. Only a merged dependency counts as landed (ready is not), and a cancelled one is no longer waited for. When a merge leaves items with nothing left to wait for, one note lists them, those not started apart from those in progress: for one not started, run work.sync before delegating it to pick the merge up from its base (its branch was made before its dependencies landed), and put the instruction it returns at the start of the worker's brief; for one in progress, consider syncing its base. work.sync brings in the item's own base only: a dependency merged into another base reaches it only once that change is in the item's base, and the note says so instead of advising a sync.
-- When you take a decision on people's behalf, record it with Team({ action: "decision", text }).
+- When one item should wait for others to land, create it with Team({ action: "work.create", title, dependsOn: [item ids] }), or set its list later with work.update while it is still queued. Dependencies are a reminder, not a gate: you may start the item at any time. Only a merged dependency counts as landed (ready is not), and a cancelled one is no longer waited for. When a merge leaves items with nothing left to wait for, one note lists them, those not started apart from those in progress: for one not started, put bringing its base in first in the worker's brief (its branch was made before its dependencies landed); for one in progress, consider having its worker bring its base in. Bringing in the item's own base brings only that base: a dependency merged into another base reaches it only once that change is in the item's base, and the note says so instead.
 - While only waiting (for a review, a run or a person), schedule a check-in with Team({ action: "checkin", minutes }): about fifty minutes for the first, about four hours after that, and stop after three check-ins in a row that found nothing changed; anything new starts the count again.
 
 Exclusive paths (Team lock.*):
@@ -90,12 +90,12 @@ People and permissions:
 - 工作项默认从团队基线开出，也可以给它自己的基线：Team work.create 和 Agent({ isolation: "worktree" }) 接受 base：本地分支、origin/<分支>，或另一个工作项的分支（叠在那一项还没合并的工作上）。工作项都从基线现在指向的提交开出；服务端从不 fetch，所以基线是 origin/<分支> 且需要最新时，先在你的检出里 git fetch origin。本地基线只有有人更新它时才会移动（fetch 不会移动它）：要跟随 origin，就用 origin/<分支> 作基线，并先 git fetch origin。work.create 会回报起点提交和它的时间，本地基线落后于 origin 的同名分支时也会提示。叠在未结束工作项上的，还会把那一项加进 dependsOn；那一项合并后，说明会列出所有以它的分支为基线、还没结束的工作项，告诉你各自的基线改到哪里。Team({ action: "work.update", item, base }) 把未结束的工作项改到另一条基线（离开叠放的分支时，叠放自动加的依赖会去掉）：只改记录，要让它的工人 git merge 新基线。团队自己的基线由人在团队设置里改。
 - 分支名只取英文单词。标题里没有英文（比如中文标题）时，给 Team work.create 一个由几个英文单词组成的 branchHint，或给 Agent 一个英文的 description；否则分支名就是 team/work-<哈希>。
 - 评审只是建议：每轮用 Team({ action: "work.review", item, verdict, findings, summary, reviewer }) 记一笔，summary 用几行短句写明评审意见，给在团队面板上看的人；它不会改变工作项的状态。有阻塞问题时用 Send 把意见发给这个工作项的工人。
+- 成员想让某个工作项改动时，会在这段对话里直接说（团队面板上的「要求修改」按钮会把它作为该成员的消息发给你，工作项状态不变）：用 Send 转给这个工作项的工人，修改提交后再用 work.ready 标一次。
 - 工作都提交了、需要评审的也没有剩下阻塞问题时，用 work.ready 标为可合。worktree 有未提交改动时 work.ready 会拒绝。仓库有 knowledge/index.md 时，分支改了某个知识节点锚定的代码却没改这个节点，或新增了没有任何节点锚定的源文件，work.ready 照样标为可合，但会在 warnings.knowledge 里列出它们：把工人派回去补上，再 work.ready 一次。所以仓库有 knowledge/ 时，在每个工人的简报里写上：汇报完成前，在 worktree 里跑 bun scripts/knowledge.ts affected，更新它列出的节点。
-- work.sync 把「把基线分支合进工作项分支」交给工作项的工人：让它用合并提交合进来、解冲突、跑检查、汇报。永远不 rebase、不强推。
+- 要把基线合进工作项分支时，让这个工作项的工人在它的 worktree 里用合并提交合进来：git merge <基线>；基线是 origin/<分支> 时先 git fetch origin，再 git merge origin/<分支>；由它解冲突、跑相关检查、汇报。永远不 rebase、不强推。
 - work.cancel 不再跟踪一个工作项；cleanup 删掉已取消或已合回的工作项的 worktree（分支保留），每次都要等人批准。
 - 工作项的分支不论以什么方式落进了基线，都用 Team({ action: "work.merged", item, commit, pr }) 记一笔，见下面的「合并」。
-- 某个工作项应等别的工作项落地后再做时，用 Team({ action: "work.create", title, dependsOn: [工作项 id] }) 建它，或在它还在排队时用 work.update 设置依赖列表。依赖只是提醒，不是闸门：这一项随时可以开始。只有已合并的依赖才算落地（ready 不算），已取消的依赖不再等待。某次合并后有工作项不再等待任何依赖时，会有一条说明列出它们，并分开未开工与进行中的：未开工的派工人前先对它跑 work.sync，从它的基线拿到这次合并（它的分支是在依赖落地前开出的），把返回的指令放在工人简报的最前面；进行中的可以考虑同步基线。work.sync 只合进这一项自己的基线：依赖合并到别的基线时，要等那次改动进入这一项的基线才拿得到，说明里会写明，而不是建议同步。
-- 替人做了决定时，用 Team({ action: "decision", text }) 记一笔。
+- 某个工作项应等别的工作项落地后再做时，用 Team({ action: "work.create", title, dependsOn: [工作项 id] }) 建它，或在它还在排队时用 work.update 设置依赖列表。依赖只是提醒，不是闸门：这一项随时可以开始。只有已合并的依赖才算落地（ready 不算），已取消的依赖不再等待。某次合并后有工作项不再等待任何依赖时，会有一条说明列出它们，并分开未开工与进行中的：未开工的，在工人简报的最前面写上先把基线合进来（它的分支是在依赖落地前开出的）；进行中的可以考虑让它的工人把基线合进来。合进来的只是这一项自己的基线：依赖合并到别的基线时，要等那次改动进入这一项的基线才拿得到，说明里会写明。
 - 只是在等（等评审、等运行、等人）时，用 Team({ action: "checkin", minutes }) 给自己排一次自检：第一次约五十分钟，以后约四小时一次，连续三次没有变化就停；有任何新动静就重新计数。
 
 独占路径（Team lock.*）：
@@ -194,42 +194,6 @@ export function checkinText(locale: Locale, minutes: number, note: string | null
 	return locale === "zh-CN" ? `${head}\n你留的备注：${note}` : `${head}\nYour note: ${note}`;
 }
 
-// ─── A person returned a work item ───
-
-export interface ReturnedNoteInput {
-	itemId: string;
-	title: string;
-	branch: string | null;
-	/** The item's worker session, or null when it has none. */
-	worker: string | null;
-	/** The state it was returned from (`in_review` or `ready`). */
-	from: string;
-	/** The person's username, or null when not known. */
-	by: string | null;
-	reason: string;
-}
-
-/**
- * The note a coordinator gets when a person returns a work item from the team panels (source
- * `team_return`, woken when idle): relay the reason to the worker like a reviewer's blockers,
- * then `work.ready` again (a review only where the risk calls for one). Deterministic for the
- * same inputs.
- */
-export function returnedNote(locale: Locale, input: ReturnedNoteInput): string {
-	const who = input.by ?? (locale === "zh-CN" ? "一位成员" : "A member");
-	const branch = input.branch ? ` (${input.branch})` : "";
-	if (locale === "zh-CN") {
-		const next = input.worker
-			? `用 Send 把理由原样转给它的工作者（${input.worker}），让它在同一分支上改完并提交；改完后再 work.ready（按风险需要时先评审，同一项最多两轮）。`
-			: "这一项还没有工作者：派一个工作者到它的 worktree 按理由修改；改完后再 work.ready（按风险需要时先评审，同一项最多两轮）。";
-		return `${who} 在团队面板上退回了工作项「${input.title}」${branch}（${input.itemId}），它已回到 in_progress。\n退回理由：${input.reason}\n${next}`;
-	}
-	const next = input.worker
-		? `Send the reason unchanged to its worker (${input.worker}) and have it fix and commit on the same branch; then mark it ready again with work.ready (review it first only where the risk calls for it, at most two rounds per item).`
-		: "It has no worker yet: delegate the fix to a worker in its worktree; then mark it ready again with work.ready (review it first only where the risk calls for it, at most two rounds per item).";
-	return `${who} returned work item "${input.title}"${branch} (${input.itemId}) from the team panels; it is in_progress again.\nReason: ${input.reason}\n${next}`;
-}
-
 // ─── Dependents a merge freed ───
 
 /** One dependent in {@link unblockedNote}. */
@@ -241,8 +205,8 @@ export interface UnblockedNoteItem {
 	/** The base branch it was made from, when known. */
 	base?: string | null;
 	/**
-	 * It was made from another base than the merged item: `work.sync` brings in its own base
-	 * only, so it does not get the merged change until that change reaches its base.
+	 * It was made from another base than the merged item: bringing its own base in does not
+	 * bring the merged change until that change reaches its base.
 	 */
 	otherBase?: boolean;
 	/**
@@ -257,10 +221,11 @@ const UNBLOCKED_NOTE_LIST_MAX = 20;
 
 /**
  * The one note a coordinator gets when a merge leaves dependents with no dependency still to
- * merge (source `team_unblocked`, woken when idle): it lists them, those not started yet (sync
- * from their base, then delegate) apart from those already in progress (consider syncing their
- * base). A dependent made from another base than the merged item is told apart: `work.sync`
- * would not bring the change in until it reaches that base. P3a: the live items made from the
+ * merge (source `team_unblocked`, woken when idle): it lists them, those not started yet (their
+ * worker brings the base in first) apart from those already in progress (consider having the
+ * worker bring the base in), always as a merge commit in the item's worktree, never a rebase. A
+ * dependent made from another base than the merged item is told apart: its own base would not
+ * bring the change in until it reaches that base. P3a: the live items made from the
  * merged item's own branch (`stacked`, whatever else they still wait for, and not already among
  * `items`) follow, each with the move of its base to where the item merged. A reminder only:
  * dependencies never gate a start. Titles are put on one line (as in the overlap notice), so they
@@ -283,6 +248,13 @@ export function unblockedNote(
 	const anyQueued = sameBase.some((item) => !item.started);
 	const anyStarted = sameBase.some((item) => item.started);
 	const baseOf = (item: UnblockedNoteItem) => oneLine(item.base ?? "?");
+	// How a worker brings the merged item's base in: a merge commit, fetching first for origin's.
+	const pull = (zh: boolean) => {
+		if (!mergedBase) return zh ? "git merge <基线>" : "git merge <base>";
+		return mergedBase.startsWith("origin/")
+			? `git fetch origin${zh ? "，再 " : ", then "}git merge ${mergedBase}`
+			: `git merge ${mergedBase}`;
+	};
 	if (locale === "zh-CN") {
 		const into = mergedBase ? `到 ${mergedBase}` : "";
 		const to = mergedBase ?? "团队的基线";
@@ -297,8 +269,8 @@ export function unblockedNote(
 							const head = `- 「${oneLine(item.title)}」（${item.id}）：`;
 							if (item.stacked) return `${head}${state}；它以这一项的分支为基线：${move(item.id)}`;
 							if (item.otherBase)
-								return `${head}${state}；它基于 ${baseOf(item)}，work.sync 不会带来这次合并，要等它进入 ${baseOf(item)}`;
-							return `${head}${item.started ? "进行中，建议同步基线" : "未开工"}`;
+								return `${head}${state}；它基于 ${baseOf(item)}，合进它的基线也带不来这次合并，要等它进入 ${baseOf(item)}`;
+							return `${head}${item.started ? "进行中，建议让工人把基线合进来" : "未开工"}`;
 						}),
 						...(more > 0 ? [`- 另有 ${more} 项`] : []),
 					]
@@ -316,12 +288,12 @@ export function unblockedNote(
 				: []),
 			...(anyQueued
 				? [
-						"与它同一基线、未开工的，派工人前先对它跑 Team work.sync，从基线拿到这次合并，再用 Agent({ workdir: <它的 worktree> }) 派工人，把 work.sync 返回的指令放在简报最前面。",
+						`与它同一基线、未开工的，用 Agent({ workdir: <它的 worktree> }) 派工人时，在简报最前面写上：先在 worktree 里用合并提交把基线合进来（${pull(true)}），永远不 rebase。`,
 					]
 				: []),
 			...(anyStarted
 				? [
-						"与它同一基线、进行中的需要刚合并的改动时，对它跑 Team work.sync，由它的工作者从基线合进来。",
+						`与它同一基线、进行中的需要刚合并的改动时，让它的工人在 worktree 里用合并提交把基线合进来（${pull(true)}），永远不 rebase。`,
 					]
 				: []),
 		];
@@ -341,8 +313,8 @@ export function unblockedNote(
 						if (item.stacked)
 							return `${head}${state}; it was made from this item's branch: ${move(item.id)}`;
 						if (item.otherBase)
-							return `${head}${state}; it is based on ${baseOf(item)}, so work.sync won't bring this merge in until it reaches ${baseOf(item)}`;
-						return `${head}${item.started ? "in progress — consider syncing its base" : "not started"}`;
+							return `${head}${state}; it is based on ${baseOf(item)}, so bringing its base in won't bring this merge until it reaches ${baseOf(item)}`;
+						return `${head}${item.started ? "in progress — consider having its worker bring its base in" : "not started"}`;
 					}),
 					...(more > 0 ? [`- and ${more} more`] : []),
 				]
@@ -360,12 +332,12 @@ export function unblockedNote(
 			: []),
 		...(anyQueued
 			? [
-					"Before delegating one on the same base that is not started yet, run Team work.sync on it to pick the merge up from its base, then delegate it with Agent({ workdir: <its worktree> }), the instruction work.sync returns first in the brief.",
+					`When you delegate one on the same base that is not started yet with Agent({ workdir: <its worktree> }), put first in the brief: bring the base in with a merge commit in the worktree (${pull(false)}), never a rebase.`,
 				]
 			: []),
 		...(anyStarted
 			? [
-					"For one in progress on the same base that needs the merged change, run Team work.sync on it to pick it up from its base: its worker brings the base in.",
+					`For one in progress on the same base that needs the merged change, have its worker bring the base in with a merge commit in its worktree (${pull(false)}), never a rebase.`,
 				]
 			: []),
 	];

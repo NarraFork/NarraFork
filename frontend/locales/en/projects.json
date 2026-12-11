@@ -373,7 +373,7 @@
 				"viewPlan": "View plan",
 				"openSession": "Open in session",
 				"viewChanges": "View changes",
-				"return": "Return",
+				"revise": "Request changes",
 				"merge": "Merge",
 				"mergeDisabled": "Merge it from its card or drawer once it is ready.",
 				"files": "{{count}} files",
@@ -512,27 +512,19 @@
 				"verdictReturned": "Returned",
 				"timelineTitle": "This item's timeline",
 				"eventsMore": "Older entries are not listed",
-				"barNote": "Return sends the item back to its worker. Merge asks the coordinator to merge it into {{base}}; it merges and records it.",
-				"return": "Return",
+				"barNote": "Request changes and Merge each send the coordinator a message from you: it passes the changes on to the worker, or merges the item into {{base}} and records it.",
+				"revise": "Request changes",
+				"reviseTitle": "Request changes",
+				"revisePlaceholder": "What should change",
+				"reviseHint": "Sent to the coordinator as your message; it passes it on to the worker. The item's state does not change.",
 				"merge": "Merge into {{base}}",
-				"returnTitle": "Return to the worker",
-				"returnPlaceholder": "What needs to change",
-				"returnHint": "The coordinator passes the reason to the worker; the item goes back to “In progress”.",
 				"cancel": "Cancel",
-				"confirmReturn": "Confirm return",
-				"returned": "Returned to the worker",
-				"returnedNotDelivered": "Returned, but the coordinator could not be told; tell it in the conversation.",
-				"returnFailed": "Could not return it.",
-				"errors": {
-					"TEAM_WORK_ITEM_NOT_RETURNABLE": "Only an item in review or ready to merge can be returned; it has moved on meanwhile.",
-					"TEAM_WORK_ITEM_CHANGED": "The item changed meanwhile; look again and return it if it still needs it.",
-					"TEAM_ARCHIVED": "The team is archived; nothing can change. Restore it first."
-				},
+				"confirmRevise": "Send",
 				"dependenciesTitle": "Depends on",
 				"dependentsTitle": "Needed by",
 				"dependentsMore": "More items depend on it than listed here",
 				"dependencyNote": "Waiting for these items to merge. A reminder only: this item can start before that, and the coordinator is told when a merge leaves it nothing to wait for.",
-				"dependencyNoteStarted": "Merging these sends the coordinator a reminder, to sync this item's base if it needs their change.",
+				"dependencyNoteStarted": "Merging these sends the coordinator a reminder, to have this item's worker bring its base in if it needs their change.",
 				"dependencyState": {
 					"queued": "Queued",
 					"in_progress": "In progress",
@@ -570,6 +562,12 @@
 				"messageNoBranch": "Please merge “{{title}}” ({{itemId}}) into {{base}}.",
 				"sent": "Merge request sent to the coordinator",
 				"failed": "The merge request was not sent."
+			},
+			"askRevise": {
+				"message": "Please revise “{{title}}” ({{itemId}}, {{branch}}): {{reason}}",
+				"messageNoBranch": "Please revise “{{title}}” ({{itemId}}): {{reason}}",
+				"sent": "Change request sent to the coordinator",
+				"failed": "The change request was not sent."
 			}
 		},
 		"conversation": {

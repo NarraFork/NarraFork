@@ -172,9 +172,9 @@ describe("team lead prompt", () => {
 			"work.update while it is still queued",
 			"Dependencies are a reminder, not a gate: you may start the item at any time",
 			"a cancelled one is no longer waited for",
-			"for one not started, run work.sync before delegating it to pick the merge up from its base",
-			"for one in progress, consider syncing its base",
-			"work.sync brings in the item's own base only",
+			"for one not started, put bringing its base in first in the worker's brief",
+			"for one in progress, consider having its worker bring its base in",
+			"Bringing in the item's own base brings only that base",
 		])
 			expect(en).toContain(phrase);
 		const zh = getTeamLeadPrompt("zh-CN");
@@ -182,13 +182,38 @@ describe("team lead prompt", () => {
 			"dependsOn: [工作项 id]",
 			"依赖只是提醒，不是闸门：这一项随时可以开始",
 			"已取消的依赖不再等待",
-			"先对它跑 work.sync",
-			"进行中的可以考虑同步基线",
-			"work.sync 只合进这一项自己的基线",
+			"在工人简报的最前面写上先把基线合进来",
+			"进行中的可以考虑让它的工人把基线合进来",
+			"合进来的只是这一项自己的基线",
 		])
 			expect(zh).toContain(phrase);
 		for (const prompt of [en, zh]) expect(prompt).not.toContain("TEAM_WORK_ITEM_BLOCKED");
 		expect(en).not.toMatch(/dependenc[^.]*refused/i);
+	});
+
+	test("P6a: no decision action, no work.sync, and people ask for changes in the conversation", () => {
+		const en = getTeamLeadPrompt("en");
+		const zh = getTeamLeadPrompt("zh-CN");
+		for (const prompt of [en, zh]) {
+			expect(prompt).not.toContain("work.sync");
+			expect(prompt).not.toContain('action: "decision"');
+		}
+		for (const phrase of [
+			"have the item's worker do it in the item's worktree with a merge commit: git merge <base>, or for an origin/<branch> base git fetch origin, then git merge origin/<branch>",
+			"Never a rebase, never a force-push.",
+			"A member who wants an item changed says so in this conversation",
+			"the item's state does not change",
+			"say so in your report so they can overturn it",
+		])
+			expect(en).toContain(phrase);
+		expect(en).not.toMatch(/\breturn(s|ed)? (an |the )?(work )?item/i);
+		for (const phrase of [
+			"让这个工作项的工人在它的 worktree 里用合并提交合进来：git merge <基线>；基线是 origin/<分支> 时先 git fetch origin，再 git merge origin/<分支>",
+			"成员想让某个工作项改动时，会在这段对话里直接说",
+			"工作项状态不变",
+		])
+			expect(zh).toContain(phrase);
+		expect(zh).not.toContain("面板上退回");
 	});
 
 	test("the merge route: local first when asked or remote-less, else ask origin for the exact base", () => {

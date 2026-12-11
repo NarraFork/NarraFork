@@ -7,11 +7,11 @@
  * module never runs `git worktree` itself and never deletes a branch. The item row records the
  * worktree resource, so cleanup deletes only what a record names.
  *
- * Every state change, review verdict, base sync, cleanup, check-in and decision appends one
- * `team_work_events` row naming its person or agent. Each statement is a primary-key or index
+ * Every state change, review verdict, cleanup and check-in appends one `team_work_events` row
+ * naming its person or agent. Each statement is a primary-key or index
  * lookup bounded by a LIMIT. The server only reads git in a worktree, through the hardened
  * `team-git.ts` (no hooks of any kind, fsmonitor, external diff, filter programs or index writes;
- * read bounds of `gitService`); a base sync is the worker's job. Merging a ready item back into
+ * read bounds of `gitService`); bringing the base into a branch is the worker's job. Merging a ready item back into
  * its base is the agents' (git / gh), recorded here with `work.merged` (`reportMerged`) or found
  * by the ancestry pass (`team-overlap.ts`).
  *
@@ -26,17 +26,12 @@ import {
 	TEAM_BRIEF_MAX_BYTES,
 	TEAM_CHECKIN_MAX_MINUTES,
 	TEAM_CHECKIN_MIN_MINUTES,
-	TEAM_DECISION_EVENT_KIND,
-	TEAM_DECISION_MAX_BYTES,
 	TEAM_DEFAULT_WORK_KIND,
 	TEAM_EVENT_DETAIL_MAX_BYTES,
 	TEAM_ISOLATED_WORK_KIND,
-	TEAM_RETURN_REASON_MAX_LENGTH,
-	TEAM_RETURNABLE_STATES,
 	TEAM_REVIEW_SUMMARY_MAX_LENGTH,
 	TEAM_WORK_ITEM_FINISHED_STATES,
 	TEAM_WORK_LIST_LIMIT,
-	TEAM_WORK_RETURNED_EVENT_KIND,
 	TEAM_WORK_TITLE_MAX_LENGTH,
 	type TeamEventKind,
 	type TeamOverlapEventKind,
@@ -75,7 +70,6 @@ import {
 	assertStartNotReplaced,
 	baseBranchOf,
 	compareRefFor,
-	itemSyncStartPoint,
 	type OriginAhead,
 	originAheadOf,
 	teamBaseStartPoint,
@@ -83,7 +77,6 @@ import {
 import {
 	assertItemBaseResolves,
 	isUnfinished,
-	itemHasOwnBase,
 	itemsStackedOn,
 	ownBaseStartPoint,
 	parseItemBase,
@@ -1053,116 +1046,6 @@ export function diffStatOf(numstat: BranchNumstat): TeamWorkDiffStat {
 	};
 }
 
-/** How the coordinator hears that a person returned an item (one `sys` row, wakes it if idle). */
-export type ReturnNoteDelivery = (input: {
-	teamId: string;
-	text: string;
-	userId: string | null;
-}) => Promise<boolean>;
-
-let returnDeliveryOverride: ReturnNoteDelivery | null = null;
-
-/** Replace the coordinator note's delivery (tests). Null restores production. */
-export function setReturnDeliveryForTests(next: ReturnNoteDelivery | null): void {
-	returnDeliveryOverride = next;
-}
-
-const defaultReturnDelivery: ReturnNoteDelivery = async ({ teamId, text, userId }) => {
-	const { deliverInjection } = await import("../narrator-injection");
-	const written = await deliverInjection(teamId, {
-		content: text,
-		source: "team_return",
-		body: { kind: "prose", text },
-		schedule: "wakeIfIdle",
-		createdBy: userId,
-		executionPrincipal: { version: 1, userId },
-	});
-	return written.messageId !== null;
-};
-
-/**
- * A person sends an item in review or ready back to work with a reason (R). Recorded as a
- * review round with a blocker verdict (`work.returned`, the person as actor): the item goes back
- * to `in_progress` and is marked ready again with `work.ready` (P2: no review needed). The server
- * never writes to the branch and never
- * messages the worker itself: the coordinator gets the reason as a note (woken when idle) and
- * relays it to the worker, the same way it relays a reviewer's blockers. The note is delivered
- * after the transaction; when it fails the return still stands (`delivered: false`).
- */
-export async function returnWorkItem(input: {
-	teamId: string;
-	itemId: string;
-	reason: string;
-	actor: WorkActor & { kind: "person" };
-	/** The person's name for the note. */
-	actorName: string | null;
-	locale: string;
-}): Promise<{ item: WorkItemRow; delivered: boolean }> {
-	const team = requireActiveTeam(input.teamId);
-	const item = requireWorkItem(team.teamId, input.itemId);
-	requireLive(item);
-	const reason = input.reason.trim().slice(0, TEAM_RETURN_REASON_MAX_LENGTH);
-	if (!reason) throw new ValidationError("A reason is required to return a work item");
-	if (!TEAM_RETURNABLE_STATES.includes(item.state))
-		throw new AppError(
-			`Work item ${item.id} is ${item.state}; only an item in review or ready can be returned`,
-			409,
-			"TEAM_WORK_ITEM_NOT_RETURNABLE",
-		);
-	const round = item.reviewRounds + 1;
-	const now = new Date().toISOString();
-	db.transaction((tx) => {
-		if (!teamStillActive(tx, team.teamId))
-			throw new AppError("This team is archived; nothing can change", 409, "TEAM_ARCHIVED");
-		updateItem(
-			tx,
-			item,
-			{
-				state: "in_progress",
-				reviewRounds: round,
-				lastReview: "blocker",
-			},
-			now,
-		);
-		recordWorkEvent(tx, {
-			teamId: team.teamId,
-			workItemId: item.id,
-			kind: TEAM_WORK_RETURNED_EVENT_KIND,
-			actor: input.actor,
-			detail: {
-				round,
-				verdict: "blocker",
-				reason,
-				from: item.state,
-				to: "in_progress",
-				worker: item.workerNarratorId,
-			},
-			at: now,
-		});
-	});
-	const { returnedNote } = await import("../../lib/prompts/team-lead");
-	const text = returnedNote(input.locale === "zh-CN" ? "zh-CN" : "en", {
-		itemId: item.id,
-		title: item.title,
-		branch: item.branchName,
-		worker: item.workerNarratorId,
-		from: item.state,
-		by: input.actorName,
-		reason,
-	});
-	const deliver = returnDeliveryOverride ?? defaultReturnDelivery;
-	const delivered = await deliver({ teamId: team.teamId, text, userId: input.actor.id }).catch(
-		(error) => {
-			logger.warn("Team return note was not delivered", {
-				workItemId: item.id,
-				error: error instanceof Error ? error.message : String(error),
-			});
-			return false;
-		},
-	);
-	return { item: requireWorkItem(team.teamId, item.id), delivered };
-}
-
 /** Cancel an item. Its worktree stays recorded until `cleanup` removes it. */
 export function cancelWorkItem(input: {
 	coordinatorId: string;
@@ -1634,7 +1517,7 @@ type CompareSource = "landing" | "ready" | "start" | "sync";
  *   base's when `commit` is the tip: `firstParentLanding`); a fast-forward gives none;
  * - `ready`: the newest `work.ready` snapshot's merge base, only when its head is the tip;
  * - `start`: the commit the branch was created at (`itemStartHead`);
- * - `sync`: the base the newest `work.sync` named.
+ * - `sync`: the base the newest `work.sync` named (old rows: P6a removed the action).
  *
  * Candidates that are not ancestors of the tip (or are the tip) are dropped. The one every other
  * candidate is an ancestor of wins; when they do not line up (a local base and origin that
@@ -1919,150 +1802,6 @@ export function latestPullRequestLinks(
 		links.set(itemId, { pr: record.pr, url });
 	}
 	return links;
-}
-
-// ── Base sync ───────────────────────────────────────────────────────────────
-
-/**
- * How a base sync instruction reached the worker: `started` (an idle worker was started on it),
- * `queued` (the worker is running and reads it at its next boundary), `blocked` (stored, but the
- * worker is stopped — a person stopped its last turn or it ended with an error — and agent
- * messages do not restart it), `wake_failed` (stored, but no turn could be started for it),
- * `failed` (not stored), `none` (no worker, or nobody to deliver).
- */
-export type SyncDeliveryStatus =
-	| "started"
-	| "queued"
-	| "blocked"
-	| "wake_failed"
-	| "failed"
-	| "none";
-
-/**
- * The delivery status of a Send target as a base sync sees it. `queued` counts only when the
- * worker is running (it reads the message at its next boundary); a `queued` idle worker is a
- * wake that failed.
- */
-export function syncDeliveryStatus(
-	targetStatus: string | undefined,
-	workerRunning: boolean,
-): SyncDeliveryStatus {
-	switch (targetStatus) {
-		case "started":
-			return "started";
-		case "queued":
-			return workerRunning ? "queued" : "wake_failed";
-		case "blocked":
-			return "blocked";
-		default:
-			return "failed";
-	}
-}
-
-export type SyncOutcome =
-	| { outcome: "up_to_date"; baseSha: string; head: string }
-	| {
-			outcome: "handed_off";
-			baseSha: string;
-			head: string;
-			/** The subagent that brings the base in itself (null: the item has no worker yet). */
-			worker: string | null;
-			/** Whether the instruction reached a worker that will act on it. */
-			delivered: boolean;
-			/** How the delivery went (`none` without a worker or a deliverer). */
-			delivery: SyncDeliveryStatus;
-			/** The instruction, the same text for the same item and base commit. */
-			instruction: string;
-	  };
-
-/** The worker's instruction for a base sync: deterministic for one item and base commit. */
-export function syncInstruction(input: {
-	itemId: string;
-	baseRef: string;
-	baseSha: string;
-	branch: string | null;
-}): string {
-	return [
-		`Team base sync for work item ${input.itemId}: bring the base ${input.baseRef} (commit ${input.baseSha}) into your branch${input.branch ? ` ${input.branch}` : ""} in your worktree.`,
-		"- Commit or set aside your own uncommitted changes first.",
-		`- Merge with a merge commit: git merge --no-ff ${input.baseSha}. Never rebase, never reset the branch, never force-push.`,
-		"- Resolve every conflict keeping both sides' intent, then run the checks that cover the files involved.",
-		"- Report what conflicted, how you resolved it, and the checks you ran.",
-	].join("\n");
-}
-
-/**
- * Bring the team's base branch into the item's branch: always the worker's job, never a git
- * write on the server (a server-side merge would run whatever hooks and drivers the worktree's
- * configuration names, with nobody approving). When the base is already in the branch nothing
- * happens; otherwise the worker gets a deterministic instruction through `deliver` (the
- * coordinator's ordinary message to its subagent) and the worker's git goes through the
- * ordinary permissions. Recorded as `work.sync` either way.
- */
-export async function syncWorkItem(input: {
-	coordinatorId: string;
-	itemId: string;
-	actor: WorkActor;
-	/** Delivers the instruction to the worker; resolves how it went. */
-	deliver?: (workerNarratorId: string, instruction: string) => Promise<SyncDeliveryStatus>;
-}): Promise<SyncOutcome> {
-	const team = requireActiveTeam(input.coordinatorId);
-	const item = requireWorkItem(team.teamId, input.itemId);
-	requireLive(item);
-	const git = teamGit(requireWorktree(item));
-	// The commit the item's base names now (P3a: an item's own base by its full ref), never
-	// fetched: the coordinator fetches origin itself. Without a base of its own, the ref its branch
-	// is compared against: origin's branch for an item started from origin before P3b.
-	const base = item.baseRef ?? team.baseBranch;
-	const start = itemHasOwnBase(item.id)
-		? await ownBaseStartPoint(team.projectId, base)
-		: await itemSyncStartPoint(team.projectId, item.id, base);
-	const baseRef = start.label;
-	const baseSha = start.commit;
-	const head = await git.resolveCommit("HEAD");
-	if (!head)
-		throw new AppError("The work item's branch has no commit", 409, "TEAM_HEAD_UNRESOLVED");
-	let result: SyncOutcome;
-	const upToDate = await git.isAncestor(baseSha, head);
-	if (upToDate) result = { outcome: "up_to_date", baseSha, head };
-	else {
-		const instruction = syncInstruction({
-			itemId: item.id,
-			baseRef,
-			baseSha,
-			branch: item.branchName,
-		});
-		const worker = item.workerNarratorId;
-		const delivery: SyncDeliveryStatus =
-			worker && input.deliver
-				? await input.deliver(worker, instruction).catch((error) => {
-						logger.warn("Team base sync instruction was not delivered", {
-							workItemId: item.id,
-							error: error instanceof Error ? error.message : String(error),
-						});
-						return "failed" as const;
-					})
-				: "none";
-		const delivered = delivery === "started" || delivery === "queued";
-		result = { outcome: "handed_off", baseSha, head, worker, delivered, delivery, instruction };
-	}
-	recordWorkEvent(db, {
-		teamId: team.teamId,
-		workItemId: item.id,
-		kind: "work.sync",
-		actor: input.actor,
-		detail: {
-			outcome: result.outcome,
-			reason: result.outcome === "handed_off" ? "handed_off" : null,
-			baseRef,
-			baseSha,
-			head,
-			...(result.outcome === "handed_off"
-				? { worker: result.worker, delivered: result.delivered, delivery: result.delivery }
-				: {}),
-		},
-	});
-	return result;
 }
 
 // ── Cleanup ─────────────────────────────────────────────────────────────────
@@ -2443,28 +2182,6 @@ export function updateBrief(input: { coordinatorId: string; text: string; actor:
 		});
 	});
 	return { bytes, changed: true };
-}
-
-/** Record a decision the coordinator took on people's behalf (`team.decision`, `summary`). */
-export function recordDecision(input: {
-	coordinatorId: string;
-	text: string;
-	itemId?: string;
-	actor: WorkActor;
-}): string {
-	const team = requireActiveTeam(input.coordinatorId);
-	const summary = input.text.trim();
-	if (!summary) throw new ValidationError("A decision needs its text");
-	if (utf8Bytes(summary) > TEAM_DECISION_MAX_BYTES)
-		throw new ValidationError(`A decision is at most ${TEAM_DECISION_MAX_BYTES} bytes`);
-	if (input.itemId) requireWorkItem(team.teamId, input.itemId);
-	return recordWorkEvent(db, {
-		teamId: team.teamId,
-		workItemId: input.itemId ?? null,
-		kind: TEAM_DECISION_EVENT_KIND,
-		actor: input.actor,
-		detail: { summary },
-	});
 }
 
 // ── Check-ins ───────────────────────────────────────────────────────────────

@@ -8,9 +8,9 @@
  * echoed to the coordinator, so an old start is visible.
  *
  * Items started before P3b on a team whose work started from origin (`workStart: remote`) recorded
- * `startFrom: origin/<base>`; they keep being compared with origin's branch (`compareRefFor`), and
- * `work.sync` brings origin's branch into them (`itemSyncStartPoint`). A start from a local base
- * that is behind origin's branch is reported (`originAheadOf`), never changed.
+ * `startFrom: origin/<base>`; they keep being compared with origin's branch (`compareRefFor`). A
+ * start from a local base that is behind origin's branch is reported (`originAheadOf`), never
+ * changed.
  */
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { db } from "../../db";
@@ -30,7 +30,7 @@ export function projectRepoOf(projectId: string): string | null {
 	);
 }
 
-/** Where one item starts or syncs from. */
+/** Where one item starts from. */
 export interface WorkStartPoint {
 	/** What to name: the base as given (`main`, `origin/main`). */
 	label: string;
@@ -72,34 +72,6 @@ export async function teamBaseStartPoint(
 			"TEAM_BASE_BRANCH_UNRESOLVED",
 		);
 	return { label: baseBranch, ref: baseBranch, commit };
-}
-
-/**
- * What `work.sync` brings into an item without a base of its own: the ref its branch is compared
- * against (`compareRefFor`). An item started from origin before P3b (base `main`, `startFrom:
- * origin/main`) syncs with `refs/remotes/origin/main`, named `origin/main`, as it is compared:
- * syncing it with a local `main` that is behind would never bring origin's new commits in, and
- * would bring local-only commits in that then count as the item's own. Otherwise the base itself
- * (`teamBaseStartPoint`).
- */
-export async function itemSyncStartPoint(
-	projectId: string,
-	itemId: string,
-	base: string,
-): Promise<WorkStartPoint> {
-	const repo = projectRepoOf(projectId);
-	if (repo) {
-		const git = teamGit(repo);
-		const resolved = new Map<string, string | null>();
-		const ref = await compareRefFor(itemId, base, async (candidate) => {
-			const commit = await git.resolveCommit(candidate);
-			resolved.set(candidate, commit);
-			return commit;
-		});
-		const commit = ref === base ? null : resolved.get(ref);
-		if (commit) return { label: `origin/${baseBranchOf(base).branch}`, ref, commit };
-	}
-	return teamBaseStartPoint(projectId, base);
 }
 
 /** Origin's branch when it is ahead of the local branch a new item started from. */

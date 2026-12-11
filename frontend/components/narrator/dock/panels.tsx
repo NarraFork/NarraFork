@@ -1359,7 +1359,7 @@ function useTeamPanelActions() {
 	const dock = useNarratorDockContext();
 	return {
 		onOpenItem: useCallback(
-			(itemId: string, options?: { returning?: boolean }) =>
+			(itemId: string, options?: { revising?: boolean }) =>
 				dock?.openTeamItemPanel?.(itemId, options),
 			[dock],
 		),
@@ -1486,7 +1486,7 @@ export function TeamItemDockPanel(props: IDockviewPanelProps<TeamItemPanelParams
 	const { t } = useTranslation("narrator");
 	const visible = useDockviewPanelVisible(props.api);
 	const session = useTeamSession();
-	const { itemId, returning, returningRequestId } = props.params;
+	const { itemId, revising, revisingRequestId } = props.params;
 	const [title, setTitle] = useState("");
 	useTabTitle(props.api, title || t("teamSession.item"));
 	const actions = useTeamPanelActions();
@@ -1497,8 +1497,8 @@ export function TeamItemDockPanel(props: IDockviewPanelProps<TeamItemPanelParams
 					<TeamItemPanelContent
 						key={itemId}
 						itemId={itemId}
-						returning={returning}
-						returningRequestId={returningRequestId}
+						revising={revising}
+						revisingRequestId={revisingRequestId}
 						visible={visible}
 						onTitleChange={setTitle}
 						{...actions}

@@ -202,7 +202,6 @@ export {
 	createProjectTeamSchema,
 	listProjectTeamsQuerySchema,
 	releasePathLockSchema,
-	returnTeamWorkItemSchema,
 	teamActivityQuerySchema,
 	teamBaseBranchesParamsSchema,
 	teamBaseBranchSchema,
