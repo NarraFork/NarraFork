@@ -81,6 +81,16 @@ verified_at: 992f23f0410429e007e9eb023156a10d8aa7c00b
 - `frontend/components/narrator/workspace/`：`DockviewWorkspace.tsx`（保存与成员同步）、`dockview-layout.ts`（信封解析）、`DirectorLayout.tsx`。
 - `frontend/components/terminal/TerminalPanel.tsx`。
 
+## draw.io 画布面板
+
+`narrator/drawio/` 里的面板与 Browser 面板形态不同：Browser 显示的是截图流，drawio 里是**同源 iframe 的真实编辑器**（`${assetUrl("drawio/index.html")}?embed=1&proto=json&configure=1`），所以「用户手改」靠 draw.io 的 embed postMessage 协议做双向同步，而不是模拟输入。
+
+- 纯逻辑在 `narrator/drawio/drawio-session-sync.ts`（消息编解码、revision 对账、dirty/重载判定），组件只接线；`drawio-session-sync.test.ts` 覆盖这些分支。
+- 协议：挂载 `GET …/drawio-sessions/:sid` 记 `localRevision` → `init` 后发 `load(autosave:1)` → 用户改动触发 `autosave`（600ms 去抖）→ `POST …/state {baseRevision}`；**200** 更新 revision，**409** 放弃本地那份、重载服务端并提示冲突。WS `drawio_session_changed`（`updatedBy !== "user"`）在无 pending 编辑时重载并提示改动数量（高亮是纯 UI，绝不写进 XML）。选中变化 `PATCH …/selection`（800ms 去抖，失败静默）。
+- iframe 的 URL 必须由 `lib/base-path.ts` 的 `assetUrl()` 派生——`import.meta.env.BASE_URL` 是 `"./"`，两级路由或反代前缀下会解析错。编辑器资源在 `frontend/public/drawio/`，构建期由 `bun run prepare:drawio` 提取（见 [draw.io 画布工具](../agent/tools/drawio.md)）；资源缺失时面板给出可操作指引并降级，不留白 iframe。
+- 文案 key 集中在 `narrator/drawio/drawio-embed.ts` 的 `DRAWIO_I18N`（namespace `narrator`），供面板、版本菜单与工具栏共用。
+- 工具栏徽标 `drawioSessions` 与 `browserSessions` 同构：服务端去抖 100ms 广播 `drawio_session_count` → `hooks/useNarratorWS.ts` 转成 `onDrawioSessionCount` → `useNarratorPanelWS.ts` 的状态 → `NarratorPanel.tsx` 的 `toolbarBadgeCounts`。工具卡复用 `tool-call/tool-display.ts` 的 `browser` 类别（同为「动作 + 小主体」形态）。
+
 ## 改它时
 - 加一种 dock 面板：在 `narrator/dock/dock-panel-types.ts` 登记类型，`dock/panels.tsx`（单会话）与 `workspace/panels.tsx`（工作区）各补组件表；要能弹出独立窗口还要让 `window/panel-window.ts` 的描述符与 `StandalonePanelWindow` 认得它。工作区里新增、关闭、拖入面板必须写成员行，`workspace/workspace-membership-wiring.guard.test.ts` 扫源码，漏写会失败。
 - 改 dock 的 WCO 让位：`dockview/dock-wco.test.ts`（linkedom，不用浏览器）、`dock-wco.browser.test.ts`（真实 dockview）与 `lib/wco-pages.browser.test.ts`（真实大纲页路由），后两个跑在真实 Chromium 里（`NF_TEST_CHROMIUM_PATH`）；`wco.css` 里 `.dv-groupview[data-nf-wco-below-controls]` 的规则被 `dock-wco.test.ts` 读源码断言。
@@ -89,6 +99,7 @@ verified_at: 992f23f0410429e007e9eb023156a10d8aa7c00b
 
 ## 相关
 - [会话界面](narrator-ui/index.md)：面板内部的消息列表与输入框。
+- [draw.io 画布工具](../agent/tools/drawio.md)：画布面板背后的工具、会话与渲染管线。
 - [数据获取与实时同步](data-flow.md)：叙述者 WebSocket；终端用另一条连接。
 - [插件界面宿主](plugin-host.md)：`plugin` 面板。
 - [工作区](../narrator/workspaces.md)、[终端运行时](../platform/terminal.md)：服务端一侧。

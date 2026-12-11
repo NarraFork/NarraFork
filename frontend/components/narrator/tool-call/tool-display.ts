@@ -128,6 +128,12 @@ const SCHEDULE_TOOLS = new Set(["ScheduledTask"]);
 const SKILL_TOOLS = new Set(["Skill"]);
 const BROWSER_TOOLS = new Set(["Browser"]);
 /**
+ * The draw.io canvas tool shares the browser card's shape (an action verb plus a
+ * small subject), so it reuses that category rather than introducing a new one
+ * that would need its own colour, icon and layout measurement.
+ */
+const DRAWIO_TOOLS = new Set(["Drawio"]);
+/**
  * ContextAsk reads another subagent's persisted context through the summary
  * model. Its input (`id` + `questions[]`) overlaps with neither Send's message
  * nor AskUserQuestion's option cards, so the generic JSON dump made a collapsed
@@ -174,6 +180,7 @@ export function getCategory(name: string, input?: unknown): ToolCategory {
 	if (SCHEDULE_TOOLS.has(name)) return "schedule";
 	if (SKILL_TOOLS.has(name)) return "skill";
 	if (BROWSER_TOOLS.has(name)) return "browser";
+	if (DRAWIO_TOOLS.has(name)) return "browser";
 	if (KNOWLEDGE_TOOLS.has(name)) return "knowledge";
 	if (OUTLINE_TOOLS.has(name)) return "outline";
 	if (CONTEXT_ASK_TOOLS.has(name)) return "contextAsk";
@@ -764,6 +771,14 @@ export function getSummary(
 			const selector = extractField(input, "selector");
 			if (url) return `${action || "Browser"}: ${short(url, 45)}`;
 			if (selector) return `${action || "Browser"}: ${short(selector, 40)}`;
+			// Drawio shares this category but names a canvas, not a URL/selector.
+			if (DRAWIO_TOOLS.has(toolName)) {
+				const title = extractField(input, "title");
+				const canvas = extractField(input, "session_id");
+				if (title) return `${action}: ${short(title, 45)}`;
+				if (canvas) return `${action}: ${short(canvas, 20)}`;
+				return action;
+			}
 			return action || "Browser";
 		}
 		case "knowledge":

@@ -307,6 +307,22 @@ export function extractToolPaths(toolName: string, input: Record<string, unknown
 				input.file_path.length > 0
 				? [input.file_path]
 				: [];
+		case "Drawio": {
+			// `import` reads a workspace document; `export` and `screenshot` write one.
+			// Every other action stays in the canvas store and never touches disk.
+			if (input.action === "import") {
+				return typeof input.path === "string" && input.path.length > 0 ? [input.path] : [];
+			}
+			if (input.action === "export") {
+				return typeof input.path === "string" && input.path.length > 0 ? [input.path] : [];
+			}
+			if (input.action === "screenshot") {
+				return typeof input.file_path === "string" && input.file_path.length > 0
+					? [input.file_path]
+					: [];
+			}
+			return [];
+		}
 		case SHELL_TOOL_NAME: {
 			const paths: string[] = [];
 			if (typeof input.workdir === "string") paths.push(input.workdir);

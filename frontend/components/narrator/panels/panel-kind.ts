@@ -28,7 +28,7 @@ import { isToolEditReference, type ToolEditReference } from "../tool-call/tool-e
  *
  * - `chat`     — the primary narrator panel (a cluster's protagonist).
  * - `terminal` — a terminal; narrator-bound in the dock, config-bound in a workspace.
- * - `details` / `spec` / `git` / `browser` / `tasks` / `search` — singleton narrator resources.
+ * - `details` / `spec` / `git` / `browser` / `drawio` / `tasks` / `search` — singleton narrator resources.
  * - `userchat` — the human discussion room beside this narrator (people talking to
  *   each other; its content never enters the narrator's context unless someone
  *   forwards it explicitly).
@@ -54,6 +54,7 @@ export type PanelKind =
 	| "spec"
 	| "git"
 	| "browser"
+	| "drawio"
 	| "tasks"
 	| "search"
 	| "userchat"
@@ -93,6 +94,14 @@ export type ResourcePanelKind = Exclude<
 export interface NarratorBoundPanelParams {
 	panelType: Exclude<PanelKind, "subagent" | "webview">;
 	narratorId: string;
+	/**
+	 * `drawio` only: which canvas this tab shows.
+	 *
+	 * Per-panel rather than global, because two canvas tabs may sit on two
+	 * different diagrams. Absent → the panel opens its empty state and lets the
+	 * reader pick or create one.
+	 */
+	drawioSessionId?: string;
 }
 
 /** Params carried by a multi-instance subagent session panel. */
@@ -335,6 +344,7 @@ export const PANEL_COMPONENT: Record<PanelKind, string> = {
 	spec: "spec",
 	git: "git",
 	browser: "browser",
+	drawio: "drawio",
 	tasks: "tasks",
 	search: "search",
 	userchat: "userchat",
@@ -369,6 +379,7 @@ export const PANEL_DEFAULT_TITLE: Record<PanelKind, string> = {
 	spec: "Spec",
 	git: "Git",
 	browser: "Browser",
+	drawio: "draw.io",
 	tasks: "Tasks",
 	search: "Search",
 	userchat: "Discussion",

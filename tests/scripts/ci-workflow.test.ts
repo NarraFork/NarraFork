@@ -68,6 +68,7 @@ const pins = {
 	bun: "oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6",
 	upload: "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
 	download: "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093",
+	cache: "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830",
 };
 const roots: string[] = [];
 afterEach(() => {
