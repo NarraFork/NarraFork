@@ -503,11 +503,33 @@ describe("where work starts", () => {
 	test("a settings change merges into what is stored: another key changed meanwhile is kept", async () => {
 		const admin = { userId: USER, isAdmin: true };
 		// Two people, each from a dialog that read the settings before the other saved.
-		await updateTeam(LEAD, admin, { settings: { coordinatorLimits: { editLines: 5 } } });
+		await updateTeam(LEAD, admin, { settings: { mergeNeedsPerson: true } });
 		const after = await updateTeam(LEAD, admin, { settings: { workStart: "remote" } });
-		expect(after.settings).toEqual({ coordinatorLimits: { editLines: 5 }, workStart: "remote" });
+		expect(after.settings).toEqual({ mergeNeedsPerson: true, workStart: "remote" });
 		const removed = await updateTeam(LEAD, admin, { settings: { workStart: null } });
-		expect(removed.settings).toEqual({ coordinatorLimits: { editLines: 5 } });
+		expect(removed.settings).toEqual({ mergeNeedsPerson: true });
+	});
+
+	test("old coordinator limits stored before P5 are dropped on the next settings write", async () => {
+		const admin = { userId: USER, isAdmin: true };
+		setTeamSettings({ coordinatorLimits: { editLines: 5 }, mergeNeedsPerson: true });
+		// A write that does not name the key still cleans it out of what is stored.
+		const after = await updateTeam(LEAD, admin, { settings: { workStart: "local" } });
+		expect(after.settings).toEqual({ mergeNeedsPerson: true, workStart: "local" });
+		const stored = sqlite
+			.query<{ settings: string }, [string]>(
+				"SELECT settings_json AS settings FROM project_teams WHERE narrator_id = ?",
+			)
+			.get(LEAD);
+		expect(JSON.parse(stored?.settings ?? "{}")).toEqual({
+			mergeNeedsPerson: true,
+			workStart: "local",
+		});
+		// A brief-only change leaves settings as they are (nothing written there).
+		setTeamSettings({ coordinatorLimits: { readLines: 9 } });
+		const briefOnly = await updateTeam(LEAD, admin, { brief: "Rules." });
+		expect(briefOnly.settings).toEqual({ coordinatorLimits: { readLines: 9 } });
+		setTeamSettings({});
 	});
 
 	/** Mark an item merged by ancestry at `head` (its head recorded at ready). */

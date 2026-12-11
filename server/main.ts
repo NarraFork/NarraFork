@@ -1612,13 +1612,14 @@ async function initializeDatabaseStartup(): Promise<void> {
 	startNotificationCenterMaintenance();
 
 	if (activeDatabaseBackend === "sqlite") {
-		// Follow coordinator archive changes, saved-output ownership and finite work-item tails.
+		// Follow coordinator archive changes, deleted coordinators and finite work-item tails.
 		startTeamDatabaseMaintenance("status", () =>
 			import("./services/teams/team-service").then(
 				({ startTeamStatusSync }) => startTeamStatusSync,
 			),
 		);
-		startTeamDatabaseMaintenance("outputs", () =>
+		// Also removes the old saved coordinator outputs once, in the background (P5).
+		startTeamDatabaseMaintenance("coordinator", () =>
 			import("./services/teams/coordinator-maintenance").then(
 				({ startCoordinatorMaintenance }) => startCoordinatorMaintenance,
 			),

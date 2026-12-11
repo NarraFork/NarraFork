@@ -199,7 +199,6 @@ export {
 	notificationMarkReadSchema,
 } from "./notifications";
 export {
-	coordinatorLimitsSchema,
 	createProjectTeamSchema,
 	listProjectTeamsQuerySchema,
 	releasePathLockSchema,

@@ -17,25 +17,16 @@ const utf8Bytes = (value: string) => new TextEncoder().encode(value).byteLength;
 // The fields a person types live in `shared/` so the dialogs check a draft by the same rules.
 export { teamBaseBranchSchema, teamBriefSchema };
 
-const positiveLimit = (max: number) => z.number().int().min(1).max(max);
-
-export const coordinatorLimitsSchema = z
-	.object({
-		editLines: positiveLimit(10_000),
-		newFileLines: positiveLimit(10_000),
-		filesPerTurn: positiveLimit(1_000),
-		readLines: positiveLimit(100_000),
-		searchLines: positiveLimit(100_000),
-		bashOutputBytes: positiveLimit(10 * 1024 * 1024),
-		contextPercent: positiveLimit(100),
-	})
-	.partial()
-	.strict();
+/**
+ * The coordinator's suggested limits (P2), removed in P5: an old client may still send them, so
+ * the key is accepted in any shape and dropped from what is parsed (never stored or checked).
+ */
+const legacyCoordinatorLimits = z.unknown().optional();
 
 /** `TeamSettings`; unknown keys are refused so typos do not silently do nothing. */
 export const teamSettingsSchema = z
 	.object({
-		coordinatorLimits: coordinatorLimitsSchema.optional(),
+		coordinatorLimits: legacyCoordinatorLimits,
 		/** Read by nothing now (merging is the agents' work); accepted so stored settings still parse. */
 		mergeNeedsPerson: z.boolean().optional(),
 		/** Where new work items start: `origin/<base>` or the local base (absent: the default). */
@@ -44,19 +35,21 @@ export const teamSettingsSchema = z
 	.strict()
 	.refine((value) => utf8Bytes(JSON.stringify(value)) <= TEAM_SETTINGS_MAX_BYTES, {
 		message: `Team settings are limited to ${TEAM_SETTINGS_MAX_BYTES} bytes`,
-	});
+	})
+	.transform(({ coordinatorLimits: _ignored, ...settings }) => settings);
 
 /** A settings change: the keys given replace the stored ones, `null` removes one. */
 export const teamSettingsPatchSchema = z
 	.object({
-		coordinatorLimits: coordinatorLimitsSchema.nullable().optional(),
+		coordinatorLimits: legacyCoordinatorLimits,
 		mergeNeedsPerson: z.boolean().nullable().optional(),
 		workStart: z.enum(TEAM_WORK_START_MODES).nullable().optional(),
 	})
 	.strict()
 	.refine((value) => utf8Bytes(JSON.stringify(value)) <= TEAM_SETTINGS_MAX_BYTES, {
 		message: `Team settings are limited to ${TEAM_SETTINGS_MAX_BYTES} bytes`,
-	});
+	})
+	.transform(({ coordinatorLimits: _ignored, ...patch }) => patch);
 
 export const createProjectTeamSchema = z
 	.object({

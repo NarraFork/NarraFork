@@ -2,7 +2,7 @@
  * Turning an existing session into a team coordinator, and disbanding a team while keeping its
  * session. A session is a coordinator because of two stored facts — the `team` trait and its
  * `project_teams` row — and everything else (the lead protocol, the `Team` tool, the team status
- * row, soft limits, permissions, members) reads those live. So both directions change exactly
+ * row, permissions, members) reads those live. So both directions change exactly
  * those two facts in one transaction, under `narratorTraitsLock` like every other read-modify-write
  * of `traits`, and then drop the few in-memory answers that assumed the session never changes kind.
  *
@@ -27,7 +27,7 @@
  *   be unfinished or still hold a worktree (`TEAM_HAS_LIVE_WORK`);
  * - deletes the team row (work items and events cascade) and removes the trait; the session, its
  *   title, audiences, messages and pinned project stay;
- * - after commit: forgets the team's in-memory state and saved outputs and tells the session
+ * - after commit: forgets the team's in-memory state and tells the session
  *   (a `team_disband` note). `Team` leaves the request through the runtime's ordinary unload
  *   reconciliation, which every strategy can express, so no rebaseline is needed.
  *
@@ -82,8 +82,6 @@ import {
 } from "../narrator-acl";
 import { announceTeamChange } from "../narrator-sharing";
 import { removeTabFromAllUsers } from "../user-preferences-service";
-import { forgetCoordinatorRun } from "./coordinator-limits";
-import { removeCoordinatorOutputs } from "./coordinator-outputs";
 import { teamGit } from "./team-git";
 import { assertTeamRemovable, deleteTeamOfNarratorInTransaction } from "./team-records";
 import {
@@ -751,11 +749,7 @@ export async function disbandTeam(
 
 	forgetTeamSessions();
 	forgetTeamStatus(teamId);
-	forgetCoordinatorRun(teamId);
 	cancelCheckin(teamId);
-	// One directory under the NarraFork home, at most the 200 MB budget; never awaited by the
-	// request, never throws.
-	void removeCoordinatorOutputs(teamId);
 	broadcastTraits(teamId, traits);
 	await announceTeamChange(teamId, actingUserId);
 	// The team is gone while its session stays: a pinned team tab would lead nowhere. One indexed

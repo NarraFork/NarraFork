@@ -81,7 +81,8 @@ describe("retired workspace recovery routes", () => {
 						"Content-Type": "application/json",
 						...(role ? { "x-test-role": role } : {}),
 					},
-					body: JSON.stringify({ categories: ["invalid"], target: "invalid" }),
+					// Not a list of names: malformed for the scan; `target` is malformed for the rest.
+					body: JSON.stringify({ categories: [42], target: "invalid" }),
 				});
 				expect(response.status).toBe(status);
 			}
