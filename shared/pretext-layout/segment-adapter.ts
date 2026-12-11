@@ -2730,6 +2730,9 @@ const SYSTEM_LABEL_FALLBACKS: Record<string, string> = {
 	sidecarSourceTeamReturn: "Work item returned",
 	sidecarSourceTeamUnblocked: "Dependencies merged",
 	sidecarSourceTeamMerge: "Work item merge",
+	sidecarSourceTeamOverlap: "Overlapping work",
+	sidecarSourceTeamLock: "Path lock",
+	sidecarSourceTeamCheckin: "Team check-in",
 	// An update of an outline session's views (`context_update` row of `outline.*` parts).
 	contextViewsUpdated: "Context updated: {parts}",
 	contextViewOutlineTasks: "Current tasks",
@@ -2872,6 +2875,12 @@ const INJECTION_SOURCE_LABEL_KEYS: Record<string, string> = {
 	team_unblocked: "sidecarSourceTeamUnblocked",
 	// A member's merge of a work item landed, or conflicted with the base (M).
 	team_merge: "sidecarSourceTeamMerge",
+	// Two work items touching the same files, within a team or across teams (P6b).
+	team_overlap: "sidecarSourceTeamOverlap",
+	// A path lock a member asked for was held, waited for, or released.
+	team_lock: "sidecarSourceTeamLock",
+	// A check-in the coordinator scheduled for itself came due.
+	team_checkin: "sidecarSourceTeamCheckin",
 	// Loop-control notices: written as rows so a rebuilt request says what the live one did.
 	turn_nudge: "sidecarSourceTurnNudge",
 	broken_call: "sidecarSourceBrokenCall",
