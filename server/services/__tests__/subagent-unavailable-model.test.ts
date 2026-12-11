@@ -26,6 +26,7 @@ function makeNugConfig(): NUGProviderConfig {
 		prefix: NUG_PREFIX,
 		baseUrl: "https://nug.example.invalid",
 		apiKey: "test-key",
+		defaultModel: "kiro:claude-opus-4-6",
 		disabled: false,
 	};
 }
@@ -346,7 +347,7 @@ describe("subagent runtime model_unavailable parent notification", () => {
 	test("mid-run unavailability debounces parent wakeup and cancels if recovered before grace delay", () => {
 		const injections: string[] = [];
 		const notifiedKeys = new Set<string>();
-		let scheduledFn: (() => void) | null = null;
+		const scheduledFns: Array<() => void> = [];
 		let cleared = false;
 
 		const handle = startSubagentModelUnavailableNotification(
@@ -370,7 +371,7 @@ describe("subagent runtime model_unavailable parent notification", () => {
 						return { messageId: "msg-1", woken: true } as never;
 					},
 					setTimer: (fn) => {
-						scheduledFn = fn;
+						scheduledFns.push(fn);
 						return 1 as unknown as ReturnType<typeof setTimeout>;
 					},
 					clearTimer: () => {
@@ -382,12 +383,12 @@ describe("subagent runtime model_unavailable parent notification", () => {
 		);
 
 		expect(injections).toHaveLength(0);
-		expect(scheduledFn).not.toBeNull();
+		expect(scheduledFns).toHaveLength(1);
 
 		// Recover before grace period expires: timer cleared, no parent injection.
 		handle.onRecovered();
 		expect(cleared).toBe(true);
-		scheduledFn?.();
+		scheduledFns[0]?.();
 		expect(injections).toHaveLength(0);
 	});
 
