@@ -160,7 +160,7 @@ export function ModelMenuItems({
 	const menu = useMenuContext();
 	const selection = modelMenuSelection(currentModel, aggregations);
 	const selectedItemRef = useRef<HTMLButtonElement>(null);
-	const footerRef = useRef<HTMLDivElement>(null);
+	const headerRef = useRef<HTMLDivElement>(null);
 	const [filter, setFilter] = useState("");
 	/** "model": two-column model/source browser. "provider": grouped by service. Remembered. */
 	const [mode, setMode] = useState<"model" | "provider">(() => {
@@ -192,7 +192,7 @@ export function ModelMenuItems({
 			const item = selectedItemRef.current;
 			const container = item?.closest<HTMLElement>("[data-model-menu-scroll]");
 			if (container && item) {
-				centerModelMenuSelection(container, item, footerRef.current?.offsetHeight ?? 0);
+				centerModelMenuSelection(container, item, headerRef.current?.offsetHeight ?? 0);
 			}
 		});
 		return () => window.cancelAnimationFrame(frame);
@@ -316,7 +316,18 @@ export function ModelMenuItems({
 	);
 	return (
 		<>
-			<Box ref={footerRef} px={4} pb={4}>
+			<Box
+				ref={headerRef}
+				data-model-menu-header
+				px={4}
+				pb={4}
+				style={{
+					position: "sticky",
+					top: 0,
+					zIndex: 2,
+					backgroundColor: "var(--mantine-color-body)",
+				}}
+			>
 				{/* One view setting, not two column titles: keep it off the columns' headers. */}
 				<Group justify="space-between" wrap="nowrap" mb={6}>
 					<Text size="xs" c="dimmed">

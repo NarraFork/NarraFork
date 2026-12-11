@@ -1,9 +1,15 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { MantineProvider } from "@mantine/core";
+import i18next from "i18next";
+import { parseHTML } from "linkedom";
 import { renderToString } from "react-dom/server";
+import { I18nextProvider } from "react-i18next";
+import * as runtimeModels from "../../../hooks/useModelCatalog";
 import * as models from "../../../hooks/useModels";
 import type { ModelOption } from "../../../lib/constants";
+import narratorLocale from "../../../locales/en/narrator.json";
 import { SetGlobalModelModal } from "../interaction/SetGlobalModelModal";
+import { ModelPickerMenu } from "./ModelPickerMenu";
 import { useModelMenuCatalog } from "./use-model-menu-catalog";
 import * as badges from "./use-model-menu-provider-badges";
 import * as refresh from "./use-model-menu-refresh-props";
@@ -101,6 +107,57 @@ describe("useModelMenuCatalog", () => {
 		expect(catalog.loaded).toBe(false);
 		expect(catalog.allModels).toBe(fallbackRows);
 		expect(catalog.providerLabels).toEqual({ a: "Summary A" });
+	});
+});
+
+describe("ModelPickerMenu trigger", () => {
+	test.each([
+		["any:gpt-6.1-sol", "GPT 6.1 Sol", "any:gpt-6.1-sol", "any:GPT 6.1 Sol"],
+		["any:gpt-6.1-sol", "any:gpt-6.1-sol", "any:gpt-6.1-sol", "any:gpt-6.1-sol"],
+		["a:one", "Runtime name", "a:one", "a:One"],
+		["auto:gpt-5", "Runtime name", "auto:gpt-5", "gpt-5"],
+		["auto:gpt-6.1-sol", "auto:gpt-6.1-sol", "auto:gpt-6.1-sol", "gpt-6.1-sol"],
+		["__agg__:g:a:one", "G", "__agg__:g", "\u26A1 G"],
+		[
+			"__default__",
+			"__default__",
+			"__default__",
+			narratorLocale.followDefault.replace("{{model}}", "a:one"),
+		],
+		["__parent__", "__parent__", "__parent__", narratorLocale.followParent],
+		["__summary__", "__summary__", "__summary__", narratorLocale.modelGroupSummary],
+	])("restores the selected option for %s", async (value, label, triggerValue, expected) => {
+		const translations = i18next.createInstance();
+		await translations.init({
+			lng: "en",
+			resources: { en: { narrator: narratorLocale } },
+			react: { useSuspense: false },
+		});
+		const runtime = spyOn(runtimeModels, "useRuntimeModel").mockReturnValue({
+			data: { selection: { value, label } },
+		} as ReturnType<typeof runtimeModels.useRuntimeModel>);
+		const settings = spyOn(models, "useModelRuntimeSettings").mockReturnValue({
+			defaultModelValue: "a:one",
+			settingsData: { revision: 1 },
+		} as ReturnType<typeof models.useModelRuntimeSettings>);
+		restore.push(
+			() => runtime.mockRestore(),
+			() => settings.mockRestore(),
+		);
+		const html = renderToString(
+			<MantineProvider env="test">
+				<I18nextProvider i18n={translations}>
+					<ModelPickerMenu value={value} onChange={() => {}} />
+				</I18nextProvider>
+			</MantineProvider>,
+		);
+		const { document } = parseHTML(html);
+		const options = document.querySelectorAll("select option");
+		expect(options).toHaveLength(1);
+		expect(options[0].getAttribute("value")).toBe(triggerValue);
+		expect(options[0].textContent).toBe(expected);
+		expect(enabledCalls).toEqual([false]);
+		expect(badgeCalls.map((call) => call.enabled)).toEqual([false]);
 	});
 });
 

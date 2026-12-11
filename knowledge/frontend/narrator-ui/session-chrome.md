@@ -61,7 +61,7 @@ keywords:
   - 导入会话
   - 访问权限
 status: draft
-verified_at: 992f23f0410429e007e9eb023156a10d8aa7c00b
+verified_at: 084e7700393f549ab1f32936d6d7d49f79f9a7ad
 ---
 # 会话外框
 
@@ -93,7 +93,9 @@ verified_at: 992f23f0410429e007e9eb023156a10d8aa7c00b
 - 时间线（`timeline/useNarratorTimeline.ts`）：回合分页 50；实时回合最快 2500ms 轮询、最慢 15000ms；跟随兜底轮询 30000ms，主要靠 WS 的状态变更。
 - Spec 面板展示模式 `source | split | rich`（`spec/spec-editor-mode.ts`）；`rich` 是 Tiptap 所见即所得，会重新序列化整份文档，因此只对能无损载入的 markdown 提供；标签排布保存串行，一次只发一个请求且总发最新排布（`spec-tab-save.ts`）。
 - 会话导入（`session-interchange/ImportSessionModal.tsx`）三种来源：浏览器上传（任何人）、服务器 `~/.claude`/`~/.codex` 扫描（仅管理员，否则隐藏）、在线设备扫描；UI 只隐藏服务端会拒绝的选项，服务端会重复校验。
-- 普通会话的模型状态栏/测试/思考强度只用 runtime 设置与当前 `modelSummary`，不为一个模型读取 `useAllModels`/完整 card。模型菜单只在打开时取 options 有界页，当前选中值独立来自 runtime 摘要，不要求在第一页；不会自动抓完分页。NUG 额度只请求实际显示的 provider；未观察 auto 不虚构 provider 额度，选项协议见[来源组与模型列表](../../agent/model-catalog/sourcing.md)。
+- 普通会话的模型状态栏/测试/思考强度只用 runtime 设置与当前 `modelSummary`，不为一个模型主动读取完整目录/card。`useModelMenuCatalog` 只在模型菜单打开时启用 `useAllModels` 和供应商余额读取，提供来源浏览器、auto 来源子菜单和分组搜索；关闭后可复用目录缓存，触发器无需额外读取目录来显示当前选中模型。NUG 额度只请求实际显示的 provider；未观察 auto 不虚构 provider 额度，选项协议见[来源组与模型列表](../../agent/model-catalog/sourcing.md)。
+- 模型菜单的搜索框与模型/供应商视图切换位于 `data-model-menu-header` 顶栏，sticky top 为 0 且有不透明背景，随外层列表滚动保持可见。`centerModelMenuSelection` 只滚动下拉容器，扣除顶栏高度，把选中项置于顶栏下方的可视区域中央；搜索与目录刷新不重新居中。
+- `ModelPickerMenu` 与状态栏桌面触发器通过 `modelMenuTriggerLabel` 统一保留提供商前缀、聚合标识与 auto 名称，避免重复前缀和暴露 `auto:` 内部前缀。聚合成员选择显示为聚合根；默认/摘要/父会话跟随值仍使用翻译标签。手机状态栏不从带提供商前缀的桌面标签取首字母。
 - Spec 标签布局按当前 narrator 单独 GET，不随 UI prefs 下载全部历史 map；独立 token/user/narrator key，30 秒 stale/60 秒 GC，写入前取消旧读。串行 saver 只持有已加载布局，写中读取或旧 epoch 不盖过新手势；PATCH 用服务端 json_set 合并（`spec/useSpecTabLayout.ts`、`useSpecTabLayout.test.tsx`）。
 - 访问面板（`details/NarratorAccessPanel.tsx`）：可见范围（private/project/everyone）与可写范围（始终是可见范围的子集）两级，被限制的选项置灰而不是隐藏，另有逐人读/写授权。
 - 团队标记（`header/NarratorTeamBadge.tsx`）：带 `team` trait 且有项目（`NarratorPanel` 的 `compatibilityProjectId`）的会话在标题后显示「团队」徽标，两种形式：在协调者自己的会话页（`TeamSessionProvider` 的团队就是这个会话）是弹层触发器（`mode: "popover"`，成员有等待项时写「团队 · N」并标琥珀色，宽度按「团队 · 99+」预留；弹层与其对话框懒加载，`NarratorPanel` 传 `teamBadgeActions`：有 dock 时 `dock.openToolPanel`/`openSubagentPanel`，手机上 `setMobileToolPanel` 与跳会话页，见[团队面板与审批](../../collaboration/teams/page.md)）；其他宿主（工作区等）是链接，点开协调者的会话页并铺开团队列 `/narrators/$teamId?team=open&project=…`（`team-session-link.ts:teamSessionLocation`，团队 id 就是协调者的叙述者 id）。`useNarratorTeamBadge` 决定显示与否并给出固定宽度：Remote Access 构建（`REMOTE_BUILD`，没有团队面板）、工作区预览、没有路由上下文时不显示；原生 `href` 用 `router.buildLocation` + `history.createHref`，反代子路径下带前缀。宽度由 `header-title-width.ts:headerBadgeLayoutWidth`（canvas 量完整文字 + sm 徽标固定外框）给出，徽标按该 px 宽度绘制，并作为 `titleBadgeWidth` 计入 `resolveHeaderLayoutAfterTitle` 预算：工具先收进溢出菜单，标题再缩；连最小标题宽度旁都放不下时 `showTitleBadge` 为 false，不显示徽标，溢出与关闭按钮不会被挤出标题行（`header-team-badge.browser.test.ts` 在 en / zh-CN 窄宽度下验证）。模型菜单触发器（`model/ModelPickerMenu.tsx`）的「默认（模型）」经 `followDefaultLabel`。

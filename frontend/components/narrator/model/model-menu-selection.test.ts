@@ -17,6 +17,7 @@ import {
 	groupModelOptions,
 	MODEL_MENU_POSITIONING,
 	modelMenuSelection,
+	modelMenuTriggerLabel,
 	modelProviderPrefix,
 	orderModelGroupEntries,
 	shouldAutoFocusModelFilter,
@@ -54,6 +55,26 @@ describe("model menu selection", () => {
 			"__agg__:group",
 		);
 		expect(modelMenuSelection("__agg__:group:a:model", []).targetValue).toBe("__agg__:group");
+	});
+});
+
+describe("model menu trigger labels", () => {
+	test.each([
+		["any:gpt-6.1-sol", "GPT 6.1 Sol", "any:GPT 6.1 Sol"],
+		["any:gpt-6.1-sol", "any:gpt-6.1-sol", "any:gpt-6.1-sol"],
+		["a:model:variant", "Model: Variant", "a:Model: Variant"],
+		["auto:gpt-6.1-sol", "GPT 6.1 Sol", "GPT 6.1 Sol"],
+		["auto:gpt-6.1-sol", "auto:gpt-6.1-sol", "gpt-6.1-sol"],
+		["__agg__:group", "Group", "\u26A1 Group"],
+		["__agg__:group:any:gpt-6.1-sol", "Group", "\u26A1 Group"],
+		["__agg__:group:any:gpt-6.1-sol", "__agg__:group:any:gpt-6.1-sol", "\u26A1 group"],
+		["model", "Friendly model", "Friendly model"],
+	])("formats %s using %s", (value, label, expected) => {
+		expect(modelMenuTriggerLabel(value, label)).toBe(expected);
+	});
+
+	test("keeps the raw value when no runtime or catalog label is available", () => {
+		expect(modelMenuTriggerLabel("any:gpt-6.1-sol")).toBe("any:gpt-6.1-sol");
 	});
 });
 
@@ -183,9 +204,9 @@ describe("dropdown-only centering", () => {
 		centerModelMenuSelection(container, item, 48);
 		return container.scrollTop;
 	}
-	test("centers in viewport above sticky search footer", () => {
-		expect(center(1000)).toBe(739);
-		expect(center(700, 300)).toBe(739);
+	test("centers in the viewport below the sticky search header", () => {
+		expect(center(1000)).toBe(691);
+		expect(center(700, 300)).toBe(691);
 	});
 	test("clamps to both scroll boundaries and handles short lists", () => {
 		expect(center(101)).toBe(0);
