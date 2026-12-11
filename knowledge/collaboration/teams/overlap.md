@@ -1,9 +1,11 @@
 ---
 id: collaboration.teams.overlap
 title: 重叠与独占路径（写时锁）
-summary: 工作项的改动路径、跨团队重叠提醒；独占路径是写时锁：每条一把锁、持有者是叙述者，写入时拦截，自动与强制释放。
+summary: 工作项的改动路径、重叠提醒（给协调者和工人，跨团队与团队内）、工人开工说明；独占路径是写时锁：每条一把锁、持有者是叙述者，写入时拦截，自动与强制释放。
 anchors:
   - server/services/teams/team-overlap.ts
+  - server/services/teams/team-work-briefing.ts
+  - server/lib/prompts/team-awareness-notes.ts
   - server/services/teams/exclusive-paths.ts
   - server/services/teams/team-path-locks.ts
   - server/services/teams/team-path-lock-guard.ts
@@ -29,6 +31,8 @@ keywords:
   - 持有者
   - 改动路径
   - 重叠提醒
+  - 开工说明
+  - team awareness
   - chapterSettings
 status: draft
 verified_at: 395bdcf149e0b710901039d31256e6a7166bbcb6
@@ -44,6 +48,11 @@ verified_at: 395bdcf149e0b710901039d31256e6a7166bbcb6
 - 后台刷新按项的比较基线读改动路径（基线或起点为 `origin/<基线>` 的项用 `refs/remotes/origin/<基线>`，`compareRefFor`）；合并判定看本地基线与 `refs/remotes/origin/<基线>`，head 在任一个里就算落地。P3a：项的基线可被 `work.update` 改，改时清掉存的路径；后台存路径以列出时的 `base_ref` 为条件（`storeChangedPaths` 的 `expectedBaseRef`），合并判定把 `base_ref` 与状态、head、`updated_at` 一起读成快照，与列出时不同就本轮跳过，`markMerged` 事务里再核对（见[工作项](work-items.md)）。
 - 读路径只经 `team-git.ts` 的两提交比较，不读工作区。`work.ready` 只尽力读一次改动路径，不再拿锁也不因读不出而拒绝。
 - 重叠查询走 `GET /api/projects/:projectId/team-overlaps`；团队状态里的重叠段只列重叠与被回退的项。
+- 新出现的重叠对（两个团队的项，或同一团队的两项，P6b 起都算）每对记一次：两项各一条 `work.overlap`（`with`、`withTeam`、最多 5 个路径），重启后按事件去重；一轮最多记 50 对（`NEW_PAIRS_PER_PASS`），剩下的下一轮记（`recordNewOverlapPairs`）。
+- 提醒（注入来源 `team_overlap`，`flushNotices`）：每个收件人一条最多 4 KB、20 行，每 10 分钟最多一条，期间新出现的攒到下一条；别的团队的名字、标题和分支只在 `namedTeamsFor` 允许时写出，否则写「另一个 team 的工作项」。
+  - 协调者：两个团队的对，两边协调者各一行；同一团队的对只给它一行，另起一段「本团队的两个工作项……」（`renderOverlapNotice`）。提醒里有跨团队的行才唤醒（`wakeIfIdle`，被人停下或出错的协调者不唤醒）；只有团队内的行时 `none`。团队不活跃就不写。
+  - 工人（P6b）：两项各自的工人（有工人时；同一个工人做两项时这一对不发给它）各一条，`schedule: "none"`，从不唤醒，下一次请求读到。同团队的另一项写出分支和它的工人 `别名 (id)`，建议直接 Send；别的团队的项（Send 联系不到它的工人）或还没有工人的，建议告诉协调者（`Send({ id: "parent" })`）（`renderWorkerOverlapNotice`）。工人已归档或团队不活跃时不发。
+- 工人开工说明（`teams/team-work-briefing.ts:teamWorkBriefing`，P6b）：`Agent({ isolation: "worktree" })` 或 `Agent({ workdir })` 开始一个工作项时，在工人第一条消息末尾附一段确定性文本（`runSubagent` 的 `appendix`，不进任务正文）：先是项目的独占路径和持有者（`pathLockStatus`，按协调者能看的口径；协调者持有写「你的协调者」），再是项目里活跃团队的其他未结束工作项，本团队的在前（按创建时间），最多 10 项：标题、分支、本团队项的工人 `别名 (id)`（已归档的不写）、已存 `changed_paths_json` 的顶层项（排序后最多 6 个，余下计数；不跑 git）。读：两次 `LIMIT 11` 的索引查询，每项单独读一次路径并让出事件循环；全文 ≤2 KB，放不下的项计成「至少 N 项」。没有其他未结束项也没有独占路径时不附。文案在 `lib/prompts/team-awareness-notes.ts`（en / zh-CN）。
 
 独占路径清单（`teams/exclusive-paths.ts`、`server/lib/validators/projects.ts`）：
 - 来自项目设置 `chapterSettings.teams.exclusivePaths`，只有人在项目设置页编辑；代理不能新增。

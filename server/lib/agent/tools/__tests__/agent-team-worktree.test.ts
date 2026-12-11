@@ -1151,3 +1151,133 @@ describe("P3a: a work item's own base", () => {
 		expect(nothing.body.error.code).toBe("INVALID_ARGUMENT");
 	});
 });
+
+describe("P6b: the worker's start briefing", () => {
+	const OTHER_LEAD = "p3a-lead-b";
+
+	function seedOtherTeam(visibility: string) {
+		sqlite.run(
+			`INSERT INTO narrators (id, type, title, traits, cwd, visibility, context_project_id, created_at, updated_at)
+			VALUES (?, 'primary', 'Docs team', '["team"]', ?, ?, 'p3a-p', ?, ?)`,
+			[OTHER_LEAD, source, visibility, NOW, NOW],
+		);
+		sqlite.run(
+			`INSERT INTO project_teams (narrator_id, project_id, base_branch, created_at, updated_at)
+			VALUES (?, 'p3a-p', 'main', ?, ?)`,
+			[OTHER_LEAD, NOW, NOW],
+		);
+	}
+
+	/** An open item with stored changed paths, without git (the overlap pass keeps them). */
+	function storedItem(
+		teamId: string,
+		title: string,
+		paths: string[] | null,
+		extra: Partial<typeof teamWorkItems.$inferInsert> = {},
+	) {
+		const id = generateId();
+		db.insert(teamWorkItems)
+			.values({
+				id,
+				teamId,
+				projectId: "p3a-p",
+				title,
+				state: "in_progress",
+				changedPathsJson: paths,
+				changedPathsAtSha: paths ? "a".repeat(40) : null,
+				createdAt: NOW,
+				updatedAt: NOW,
+				...extra,
+			})
+			.run();
+		return id;
+	}
+
+	const briefingOf = (call = 0) => runCalls[call]?.appendix as string | undefined;
+
+	test("nothing else open and no exclusive path: no briefing", async () => {
+		await agentTool.execute({ isolation: "worktree", title: "Alone", prompt: "go" }, ctx());
+		expect(runCalls[0]).toBeDefined();
+		expect(briefingOf()).toBeUndefined();
+	});
+
+	test("the other open items with their top-level paths and workers, never the worker's own item", async () => {
+		seedOtherTeam("public");
+		sqlite.run(
+			`INSERT INTO narrators (id, type, title, parent_narrator_id, acl_root_narrator_id, created_at, updated_at)
+			VALUES ('p3a-w-schema', 'subagent', 'schema work', ?, ?, ?, ?)`,
+			[LEAD, LEAD, NOW, NOW],
+		);
+		storedItem(LEAD, "Schema", ["server/db/schema.ts", "server/db/x.ts", "package.json"], {
+			branchName: "team/schema",
+			workerNarratorId: "p3a-w-schema",
+			createdAt: "2026-11-16T00:00:00.000Z",
+		});
+		storedItem(LEAD, "Queued thing", null, {
+			state: "queued",
+			createdAt: "2026-11-16T01:00:00.000Z",
+		});
+		storedItem(OTHER_LEAD, "Docs refresh", ["docs/a.md", "README.md"], {
+			branchName: "team/docs",
+		});
+		storedItem(LEAD, "Done already", ["server/z.ts"], { state: "merged" });
+		const result = await agentTool.execute(
+			{ isolation: "worktree", title: "Own work", prompt: "go" },
+			ctx(),
+		);
+		expect(result.isError).toBeFalsy();
+		const briefing = briefingOf() ?? "";
+		expect(briefing.split("\n")).toEqual([
+			expect.stringContaining("[Team awareness]"),
+			"Open work items besides yours (top-level paths each one changes so far):",
+			'- your team: "Schema" (branch team/schema), worker schema-work (p3a-w-schema) — changes: package.json, server/',
+			'- your team: "Queued thing", no worker yet — no changes yet',
+			'- team "Docs team": "Docs refresh" (branch team/docs) — changes: README.md, docs/',
+			expect.stringContaining('Send({ id: "parent", message })'),
+		]);
+		expect(briefing).not.toContain("Own work");
+		expect(briefing).not.toContain("Done already");
+		// The task itself is left as given: the briefing is the first message's appendix only.
+		expect(runCalls[0]?.prompt).toBe("go");
+	});
+
+	test("another team the coordinator's readers cannot read is not named; exclusive paths are listed", async () => {
+		seedOtherTeam("private");
+		storedItem(OTHER_LEAD, "Secret plan", ["secret/x.ts"], { branchName: "team/secret" });
+		sqlite.run("UPDATE projects SET chapter_settings = ? WHERE id = 'p3a-p'", [
+			JSON.stringify({ teams: { exclusivePaths: ["drizzle/**"] } }),
+		]);
+		await agentTool.execute(
+			{ isolation: "worktree", title: "Own work", prompt: "go" },
+			{ ...ctx(), locale: "zh-CN" },
+		);
+		const briefing = briefingOf() ?? "";
+		expect(briefing).toContain("[团队概况]");
+		expect(briefing).toContain("- drizzle/**：没有持有者");
+		expect(briefing).toContain("- 另一个 team 的工作项——改动：secret/");
+		expect(briefing).not.toContain("Secret plan");
+		expect(briefing).not.toContain("team/secret");
+	});
+
+	test("bounded: at most ten items and 2 KB, the rest counted", async () => {
+		const { BRIEFING_ITEMS_MAX, BRIEFING_MAX_BYTES } = await import(
+			"@server/services/teams/team-work-briefing"
+		);
+		for (let i = 0; i < 14; i++)
+			storedItem(
+				LEAD,
+				`Item ${String(i).padStart(2, "0")} ${"long title ".repeat(10)}`,
+				Array.from({ length: 30 }, (_, j) => `dir${j}/file.ts`),
+				{ branchName: `team/item-${i}-${"x".repeat(80)}` },
+			);
+		await agentTool.execute({ isolation: "worktree", title: "Own work", prompt: "go" }, ctx());
+		const briefing = briefingOf() ?? "";
+		expect(Buffer.byteLength(briefing, "utf8")).toBeLessThanOrEqual(BRIEFING_MAX_BYTES);
+		const listed = briefing.split("\n").filter((line) => line.startsWith('- your team: "Item'));
+		expect(listed.length).toBeGreaterThan(0);
+		expect(listed.length).toBeLessThanOrEqual(BRIEFING_ITEMS_MAX);
+		expect(briefing).toMatch(/- … and at least \d+ more/);
+		// Six top-level entries per item at most, the rest counted.
+		expect(listed[0]).toContain("dir13/ and 24 more");
+	});
+});

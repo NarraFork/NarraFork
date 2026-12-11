@@ -532,6 +532,17 @@ async function launchSession(
 	const workItemNote = workItem
 		? `\n\nTeam work item ${workItem.id}${workItem.branch ? ` (branch ${workItem.branch})` : ""} in ${resolvedWorkdir}; this agent is its worker.${workItem.startedFrom ? ` Its branch started from ${workItem.startedFrom}.` : ""}`
 		: "";
+	// What else is in progress in the project, for the worker only (P6b): stored rows, no git.
+	let briefing: string | undefined;
+	if (workItem) {
+		const { teamWorkBriefing } = await import("@server/services/teams/team-work-briefing");
+		briefing =
+			(await teamWorkBriefing({
+				teamId: workItem.teamId,
+				itemId: workItem.id,
+				locale: ctx.locale === "zh-CN" ? "zh-CN" : "en",
+			}).catch(() => null)) ?? undefined;
+	}
 
 	try {
 		const result = await runSubagent({
@@ -548,6 +559,7 @@ async function launchSession(
 			model: model || undefined,
 			reasoningEffort: reasoning_effort,
 			task,
+			appendix: briefing,
 			timeoutMs: timeout,
 			alias: alias || description || undefined,
 			// The subagent acts on behalf of whoever triggered this parent turn:

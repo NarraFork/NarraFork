@@ -270,11 +270,11 @@ setInjectionScheduler({ requestSoftStop, wakeIfIdle })
 |---|---|---|---|
 | `team_checkin` | `prose` | `wakeIfIdle` | 自检到点（5 分钟到 1 天；每个 team 最多一个待发，新排的替换旧的；排定和触发各记一条 `team.checkin` 事件，重启或取消归档后按事件重排，已过点的立即触发；协调者归档或删除时取消，到点时 team 不再活跃就不唤醒；这一轮以排定它的人为执行身份 `executionPrincipal`） |
 
-**团队重叠**（`server/services/teams/team-overlap.ts`，Project Teams X）：后台按工作项的改动路径（`changed_paths_json`）比出跨 team 的重叠，新出现的一对写一行：
+**团队重叠**（`server/services/teams/team-overlap.ts`，Project Teams X；P6b 起含团队内的对与工人）：后台按工作项的改动路径（`changed_paths_json`）比出重叠，新出现的一对写一行：
 
 | source | body kind | schedule | 触发 |
 |---|---|---|---|
-| `team_overlap` | `prose` | `wakeIfIdle`（协调者上次停下不是正常结束——被人停下或出错——时为 `none`） | 两个 team 的未结束工作项第一次改到同一文件（或按顶层目录比较时同一目录）：每对只记一次（两边各一条 `work.overlap` 事件，重启后按事件去重；一轮最多记 50 对，剩下的下一轮记），两边协调者各收一行（最多 4 KB）；每个协调者最多每 10 分钟一行，期间新出现的攒到下一行；team 不再活跃就不写。没有人的执行身份（系统唤醒）。另外，人强制放行独占锁时，持有者的协调者收一行（`none`，不唤醒）。别的 team 的名字和工作项标题只在「能读这个协调者的人都能读那个协调者」时写出，否则写「另一个 team 的工作项」。团队状态（`team_status`）里同时有重叠和独占锁一节（有内容才出现，最多 10 行） |
+| `team_overlap` | `prose` | 协调者：提醒里有跨 team 的对时 `wakeIfIdle`（协调者上次停下不是正常结束——被人停下或出错——时为 `none`），只有团队内的对时 `none`；工人：一律 `none`，不唤醒 | 两个未结束工作项（两个 team 的，或同一 team 的两项）第一次改到同一文件（或按顶层目录比较时同一目录）：每对只记一次（两边各一条 `work.overlap` 事件，重启后按事件去重；一轮最多记 50 对，剩下的下一轮记），两边协调者各收一行（同一 team 的对只收一行），两项各自的工人（有的话，同一个工人做两项时不发）也各收一行（最多 4 KB）；每个收件人最多每 10 分钟一行，期间新出现的攒到下一行；team 不再活跃、工人已归档就不写。没有人的执行身份（系统唤醒）。另外，人强制放行独占锁时，持有者的协调者收一行（`none`，不唤醒）。别的 team 的名字和工作项标题只在「能读这个协调者的人都能读那个协调者」时写出，否则写「另一个 team 的工作项」。团队状态（`team_status`）里同时有重叠和独占锁一节（有内容才出现，最多 10 行） |
 
 ### 5.2 Agent Loop（`server/lib/agent/loop.ts`）
 

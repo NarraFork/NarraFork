@@ -327,3 +327,39 @@ describe("P3a: an item based on origin/<branch> in the merge instructions", () =
 		}
 	});
 });
+
+describe("the team work rules every team subagent gets", () => {
+	test("scope, tests and knowledge before done, and coordinating overlaps (P6b), in both locales", () => {
+		const en = getTeamBriefSection("en", "") ?? "";
+		for (const phrase of [
+			"Stay inside the scope your brief gives: no drive-by refactors",
+			"no abstractions, settings, compatibility layers or defensive code nobody asked for",
+			"the coordinator decides whether it becomes another work item",
+			"run the tests related to your change there",
+			"bun scripts/knowledge.ts affected",
+			"team awareness block",
+			"overlap notices arrive later",
+			"agree who changes what before you go on: Send that item's worker when it is in your team, or tell the coordinator about another team's item",
+		])
+			expect(en).toContain(phrase);
+		const zh = getTeamBriefSection("zh-CN", "") ?? "";
+		for (const phrase of [
+			"只做简报给的范围：不顺手重构",
+			"由协调者决定要不要另开工作项",
+			"跑和这次改动相关的测试",
+			"bun scripts/knowledge.ts affected",
+			"团队概况",
+			"重叠提醒",
+			"本团队的工作项用 Send 联系它的工人，别的 team 的工作项告诉协调者",
+		])
+			expect(zh).toContain(phrase);
+		// Equivalent locales: the same number of rules.
+		const rules = (text: string) => text.split("\n").filter((line) => line.startsWith("- ")).length;
+		expect(rules(zh)).toBe(rules(en));
+		// The coordinator is told to brief workers with the scope and what not to do.
+		expect(getTeamLeadPrompt("en")).toContain(
+			'the scope, what "done" means, and what not to do: no drive-by refactors',
+		);
+		expect(getTeamLeadPrompt("zh-CN")).toContain("以及不做什么：不顺手重构");
+	});
+});
