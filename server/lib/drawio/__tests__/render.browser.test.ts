@@ -159,12 +159,19 @@ describe("drawio render availability", () => {
 	 * 没有任何测试会拦。
 	 */
 	test("never disables the Chrome sandbox", () => {
-		const args = chromeArguments("/tmp/drawio-profile", "--headless");
+		const args = chromeArguments("/tmp/drawio-profile", "--headless", 43210);
 		for (const argument of args) {
 			const name = argument.split("=", 1)[0]?.toLowerCase() ?? "";
 			const weakensSandbox = /^--(?:no|disable)-/.test(name) && name.includes("sandbox");
 			expect(weakensSandbox).toBe(false);
 			expect(["--single-process", "--no-zygote", "--in-process-gpu"]).not.toContain(name);
 		}
+	});
+
+	test("restricts Chrome proxy bypass strictly to the renderer loopback port", () => {
+		const scoped = chromeArguments("/tmp/drawio-profile", "--headless", 43210);
+		expect(scoped).toContain("--proxy-bypass-list=<-loopback>;127.0.0.1:43210");
+		const noPort = chromeArguments("/tmp/drawio-profile", "--headless");
+		expect(noPort).toContain("--proxy-bypass-list=<-loopback>");
 	});
 });

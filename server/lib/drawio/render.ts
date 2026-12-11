@@ -518,12 +518,17 @@ async function resolveHeadlessFlag(executablePath: string): Promise<string> {
  * Chrome 启动参数。
  *
  * 与 `server/services/gen-ui/capture.ts` 是同一套隔离思路，差异在于本模块**必须**
- * 能访问 `127.0.0.1` 上的临时静态服务，所以显式把 loopback 列进 bypass 列表，
- * 而不是照抄 `<-loopback>`（后者会取消 Chrome 对 loopback 的隐式直连，把页面
- * 自身也丢给黑洞代理）。其余流量仍然指向 `127.0.0.1:9`（通常无监听，连接被立即
- * 拒绝），等效于「除本地之外完全离线」。
+ * 能访问 `127.0.0.1:${allowedPort}` 上的临时静态服务，所以先用 `<-loopback>` 关闭 Chrome
+ * 对所有回环地址的隐式直连，再只把临时服务端口放行到 bypass 列表，避免外部图片/样式
+ * 探测本机其他 loopback 服务。其余流量仍然指向 `127.0.0.1:9`（黑洞代理）。
  */
-export function chromeArguments(profileDir: string, headlessFlag: string): string[] {
+export function chromeArguments(
+	profileDir: string,
+	headlessFlag: string,
+	allowedPort?: number,
+): string[] {
+	const proxyBypassList =
+		allowedPort !== undefined ? `<-loopback>;127.0.0.1:${allowedPort}` : "<-loopback>";
 	return [
 		`--user-data-dir=${profileDir}`,
 		headlessFlag,
@@ -539,7 +544,7 @@ export function chromeArguments(profileDir: string, headlessFlag: string): strin
 		"--disable-quic",
 		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
 		"--proxy-server=http://127.0.0.1:9",
-		"--proxy-bypass-list=127.0.0.1;localhost;[::1]",
+		`--proxy-bypass-list=${proxyBypassList}`,
 		"--hide-scrollbars",
 		"--window-size=1600,1200",
 		EDGE_NO_RELAUNCH_ARG,
@@ -926,7 +931,7 @@ async function renderOnce(
 
 		profile = await mkdtemp(join(tmpdir(), "narrafork-drawio-"));
 		const headlessFlag = await resolveHeadlessFlag(executablePath);
-		child = spawn(executablePath, chromeArguments(profile, headlessFlag), {
+		child = spawn(executablePath, chromeArguments(profile, headlessFlag, server.port), {
 			stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"],
 			detached: process.platform !== "win32",
 			windowsHide: true,
