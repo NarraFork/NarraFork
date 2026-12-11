@@ -70,6 +70,10 @@ export interface EditableComposerDocumentProps {
 }
 
 /** One controller for historical and queued user edits; resources survive deletion/undo. */
+function countTextFiles(document: ComposerDocument | undefined) {
+	return document?.assets.filter((asset) => asset.kind === "textFile").length ?? 0;
+}
+
 export function EditableComposerDocument(props: EditableComposerDocumentProps) {
 	const { t } = useTranslation("narrator");
 	// Editing a message keeps the same paste rule as sending one: a huge paste becomes a
@@ -515,9 +519,7 @@ export function EditableComposerDocument(props: EditableComposerDocumentProps) {
 				canPasteAttachment={() =>
 					!latest.current.disabled &&
 					!inserting.current &&
-					(editor.current?.getDocument() ?? session?.document)?.assets.filter(
-						(asset) => asset.kind === "textFile",
-					).length < MAX_QUEUED_TEXT_FILES
+					countTextFiles(editor.current?.getDocument() ?? session?.document) < MAX_QUEUED_TEXT_FILES
 				}
 				onOpenQuote={setQuoteDetail}
 				onOpenFile={(reference) => {
