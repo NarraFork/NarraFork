@@ -47,6 +47,7 @@ import {
 	modelMenuSelection,
 	modelProviderPrefix,
 	orderModelGroupEntries,
+	revealModelMenuItemBelowHeader,
 	shouldAutoFocusModelFilter,
 } from "./model-menu-selection";
 import { QuotaWindowBars } from "./QuotaWindowBars";
@@ -160,7 +161,7 @@ export function ModelMenuItems({
 	const menu = useMenuContext();
 	const selection = modelMenuSelection(currentModel, aggregations);
 	const selectedItemRef = useRef<HTMLButtonElement>(null);
-	const footerRef = useRef<HTMLDivElement>(null);
+	const headerRef = useRef<HTMLDivElement>(null);
 	const [filter, setFilter] = useState("");
 	/** "model": two-column model/source browser. "provider": grouped by service. Remembered. */
 	const [mode, setMode] = useState<"model" | "provider">(() => {
@@ -192,10 +193,40 @@ export function ModelMenuItems({
 			const item = selectedItemRef.current;
 			const container = item?.closest<HTMLElement>("[data-model-menu-scroll]");
 			if (container && item) {
-				centerModelMenuSelection(container, item, footerRef.current?.offsetHeight ?? 0);
+				centerModelMenuSelection(container, item, headerRef.current?.offsetHeight ?? 0);
 			}
 		});
 		return () => window.cancelAnimationFrame(frame);
+	}, [opened]);
+	// Keep keyboard focus from disappearing behind the sticky search header.
+	useEffect(() => {
+		if (!opened) return;
+		const header = headerRef.current;
+		const container = header?.closest<HTMLElement>("[data-model-menu-scroll]");
+		if (!header || !container) return;
+		const syncScrollPadding = () => {
+			const headerHeight = header.offsetHeight;
+			container.style.scrollPaddingTop = headerHeight > 0 ? `${headerHeight}px` : "";
+		};
+		syncScrollPadding();
+		const frame = window.requestAnimationFrame(syncScrollPadding);
+		const observer =
+			typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncScrollPadding) : null;
+		observer?.observe(header);
+		const handleFocusIn = (event: FocusEvent) => {
+			const target = event.target;
+			if (!(target instanceof HTMLElement) || header.contains(target)) return;
+			if (header.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_PRECEDING) return;
+			syncScrollPadding();
+			revealModelMenuItemBelowHeader(container, target, header.offsetHeight);
+		};
+		container.addEventListener("focusin", handleFocusIn);
+		return () => {
+			window.cancelAnimationFrame(frame);
+			observer?.disconnect();
+			container.removeEventListener("focusin", handleFocusIn);
+			container.style.scrollPaddingTop = "";
+		};
 	}, [opened]);
 	const filterInputRef = useRef<HTMLInputElement>(null);
 	useEffect(() => {
@@ -316,7 +347,18 @@ export function ModelMenuItems({
 	);
 	return (
 		<>
-			<Box ref={footerRef} px={4} pb={4}>
+			<Box
+				ref={headerRef}
+				data-model-menu-header
+				px={4}
+				pb={4}
+				style={{
+					position: "sticky",
+					top: 0,
+					zIndex: 2,
+					backgroundColor: "var(--mantine-color-body)",
+				}}
+			>
 				{/* One view setting, not two column titles: keep it off the columns' headers. */}
 				<Group justify="space-between" wrap="nowrap" mb={6}>
 					<Text size="xs" c="dimmed">

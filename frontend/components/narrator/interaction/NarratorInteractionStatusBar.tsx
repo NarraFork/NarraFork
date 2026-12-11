@@ -48,7 +48,11 @@ import { CodexQuotaIndicator } from "../model/CodexQuotaIndicator";
 import { ModelMenuItems } from "../model/ModelMenuItems";
 import { ModelPriceModal } from "../model/ModelPriceModal";
 import { modelInheritanceLabel } from "../model/model-inheritance-label";
-import { MODEL_MENU_POSITIONING } from "../model/model-menu-selection";
+import {
+	MODEL_MENU_POSITIONING,
+	modelMenuSelection,
+	modelMenuTriggerLabel,
+} from "../model/model-menu-selection";
 import { QuotaSnapshotIndicator } from "../model/QuotaSnapshotIndicator";
 import { useModelMenuCatalog } from "../model/use-model-menu-catalog";
 import type { useModelMenuProviderBadges } from "../model/use-model-menu-provider-badges";
@@ -420,6 +424,13 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 	const canFollowParent = !!narrator.variant?.startsWith("subagent:");
 	const inheritance = followsParent ? modelInheritanceLabel(narrator.modelInheritance, t) : null;
 	const followLabel = inheritance?.label ?? t("followParent");
+	const summaryTriggerValue = modelMenuSelection(
+		model.summary?.selection.value,
+		menuCatalog.aggregations,
+	).baseValue;
+	const summaryTriggerOption = menuCatalog.allModels.find(
+		(option) => option.value === summaryTriggerValue,
+	);
 	const summaryDisplayLabel =
 		model.summary?.selection.value === FOLLOW_DEFAULT_MODEL
 			? followDefaultLabel(t, model.defaultModelValue)
@@ -427,7 +438,10 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 				? followLabel
 				: model.summary?.selection.value === "__summary__"
 					? t("modelGroupSummary")
-					: model.summary?.selection.label;
+					: (summaryTriggerOption?.label ?? model.summary?.selection.label);
+	const summaryTriggerLabel = model.summary
+		? modelMenuTriggerLabel(model.summary.selection.value, summaryDisplayLabel)
+		: undefined;
 	const followTooltip = inheritance
 		? (inheritance.reason ?? t("inheritance.followTooltip"))
 		: t("followParent");
@@ -608,7 +622,7 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 																						? `${AGG_MODEL_PREFIX}${parseAggModelValue(model.summary.selection.value)?.aggId}`
 																						: model.summary.selection.value,
 																					label:
-																						summaryDisplayLabel ?? model.summary.selection.value,
+																						summaryTriggerLabel ?? model.summary.selection.value,
 																				},
 																			]
 																		: followsParent

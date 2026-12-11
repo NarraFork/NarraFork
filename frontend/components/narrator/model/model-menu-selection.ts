@@ -38,6 +38,17 @@ export function canAssignGlobalModelRole(value: string | null | undefined): bool
 	);
 }
 
+/** Preserve the compact trigger's provider prefix and aggregation marker without a catalog read. */
+export function modelMenuTriggerLabel(value: string, label = value): string {
+	const aggregation = parseAggModelValue(value);
+	if (aggregation) return `\u26A1 ${label === value ? aggregation.aggId : label}`;
+	if (value.startsWith("auto:")) return label === value ? value.slice(5) : label;
+	const colon = value.indexOf(":");
+	if (colon < 1) return label;
+	const prefix = value.slice(0, colon + 1);
+	return label.startsWith(prefix) ? label : `${prefix}${label}`;
+}
+
 export function modelMenuSelection(
 	currentModel: string | null | undefined,
 	aggregations: ModelAggregation[],
@@ -134,12 +145,9 @@ const MODEL_MENU_MAX_HEIGHT = "60vh";
  * Clamp a model dropdown's height to the space the viewport actually has.
  *
  * A fixed `60vh` cap is measured against the layout viewport, which the mobile
- * virtual keyboard does not shrink. Once the search field is focused the
- * keyboard covers the lower part of the dropdown, and because the search field
- * is a sticky footer it is the first thing to disappear — the user is typing
- * into an input they can no longer see. floating-ui's `size` middleware reads
- * the visual viewport, so `availableHeight` already excludes the keyboard, and
- * the sticky footer stays on screen at the bottom of the clamped dropdown.
+ * virtual keyboard does not shrink. floating-ui's `size` middleware reads the
+ * visual viewport, so `availableHeight` already excludes the keyboard. Clamping
+ * the dropdown keeps both the sticky search header and the list on screen.
  */
 export function applyModelMenuMaxHeight(floating: HTMLElement, availableHeight: number) {
 	const available = Math.max(MODEL_MENU_MIN_HEIGHT_PX, Math.floor(availableHeight));
@@ -181,11 +189,11 @@ export function shouldAutoFocusModelFilter(targetWindow: Window = window): boole
 export function centerModelMenuSelection(
 	container: HTMLElement,
 	item: HTMLElement,
-	footerHeight: number,
+	headerHeight: number,
 ) {
 	const viewport = container.getBoundingClientRect();
 	const row = item.getBoundingClientRect();
-	const visibleHeight = Math.max(0, container.clientHeight - footerHeight);
+	const visibleHeight = Math.max(0, container.clientHeight - headerHeight);
 	container.scrollTop = Math.max(
 		0,
 		Math.min(
@@ -194,9 +202,29 @@ export function centerModelMenuSelection(
 				row.top -
 				viewport.top -
 				container.clientTop -
+				headerHeight -
 				(visibleHeight - row.height) / 2,
 		),
 	);
+}
+
+/**
+ * Keep keyboard focus visible below the sticky search header. Native `focus()`
+ * treats rows behind a sticky sibling as already inside the scrollport and
+ * leaves them covered.
+ */
+export function revealModelMenuItemBelowHeader(
+	container: HTMLElement,
+	item: HTMLElement,
+	headerHeight: number,
+) {
+	if (headerHeight <= 0) return;
+	const viewport = container.getBoundingClientRect();
+	const row = item.getBoundingClientRect();
+	const visibleTop = viewport.top + container.clientTop + headerHeight;
+	if (row.top < visibleTop) {
+		container.scrollTop = Math.max(0, container.scrollTop - (visibleTop - row.top));
+	}
 }
 
 /**
