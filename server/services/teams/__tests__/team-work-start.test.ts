@@ -306,6 +306,39 @@ describe("where work starts", () => {
 		});
 	});
 
+	test("a start from a local base behind origin's branch says so; equal, diverged or origin's: no hint", async () => {
+		// The local main and origin's tracking ref name the same commit: nothing to say.
+		expect(await git(["rev-parse", "main"])).toBe(
+			await git(["rev-parse", "refs/remotes/origin/main"]),
+		);
+		const equal = await create("Equal");
+		expect(equal.start.originAhead).toBeUndefined();
+		// After a fetch origin's main is ahead; the local main (the base) did not move.
+		await git(["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"]);
+		const local = await git(["rev-parse", "main"]);
+		const behind = await create("Behind");
+		expect(behind.start).toMatchObject({ from: "main", commit: local });
+		const time = Number(await git(["show", "-s", "--format=%ct", upstream]));
+		expect(behind.start.originAhead).toEqual({
+			ref: "origin/main",
+			commit: upstream,
+			committedAt: new Date(time * 1000).toISOString(),
+		});
+		// The team's base given again gets the same hint; an origin/<b> base never does.
+		expect((await create("Own local", undefined, "main")).start.originAhead).toMatchObject({
+			ref: "origin/main",
+			commit: upstream,
+		});
+		const own = await create("Own origin", undefined, "origin/main");
+		expect(own.start.originAhead).toBeUndefined();
+		// Diverged (a local-only commit): the local base is not behind, so no hint.
+		await commitFile(repo, "local.txt", "l\n", "local only");
+		expect((await create("Diverged")).start.originAhead).toBeUndefined();
+		// Without origin's branch there is nothing to compare with, and the start still works.
+		await git(["update-ref", "-d", "refs/remotes/origin/main"]);
+		expect((await create("No origin")).start.originAhead).toBeUndefined();
+	});
+
 	test("new work never starts from a base whose files a replacement ref rewrites (Devin 4)", async () => {
 		const local = await git(["rev-parse", "main"]);
 		const blob = await git(["rev-parse", "main:a.txt"]);
@@ -391,10 +424,24 @@ describe("where work starts", () => {
 					.get(LEAD)?.settings ?? "{}",
 			);
 		expect(storedSettings()).toMatchObject({ workStart: "remote" });
-		// Any settings write cleans them out, even one naming a removed key.
+		const settingsEvents = () =>
+			db
+				.select({ kind: teamWorkEvents.kind, detail: teamWorkEvents.detailJson })
+				.from(teamWorkEvents)
+				.where(eq(teamWorkEvents.teamId, LEAD))
+				.all()
+				.filter((event) => event.kind === "team.settings");
+		// Any settings write cleans them out, even one naming a removed key; dropping only them
+		// changes no setting anyone reads, so no settings event is recorded.
 		const after = await updateTeam(LEAD, admin, { settings: { workStart: "local" } });
 		expect(after.settings).toEqual({});
 		expect(storedSettings()).toEqual({});
+		expect(settingsEvents()).toEqual([]);
+		// A base change with them is recorded, as a base change only.
+		setTeamSettings({ workStart: "remote" });
+		await updateTeam(LEAD, admin, { baseBranch: "origin/main", settings: { workStart: "local" } });
+		expect(storedSettings()).toEqual({});
+		expect(settingsEvents().map((event) => event.detail)).toEqual([{ baseBranch: "origin/main" }]);
 	});
 
 	/** Mark an item merged by ancestry at `head` (its head recorded at ready). */
@@ -613,6 +660,61 @@ describe("where work starts", () => {
 		// Compared with origin just before the merge: never b.txt. local.txt stays, since this merge
 		// is what brought the local main's commit to origin.
 		expect(await drawerFiles(item.id)).toEqual(["local.txt", "own.txt"]);
+	});
+
+	test("an item started from origin syncs with origin's branch, as it is compared, never with a stale local base", async () => {
+		const local = await git(["rev-parse", "main"]);
+		const item = await createStartedFromOrigin("Sync from origin");
+		const path = worktreePathOf(item) ?? "";
+		expect(await git(["rev-parse", "HEAD"], path)).toBe(upstream);
+		// Up to date with origin's main as last fetched.
+		const first = await syncWorkItem({ coordinatorId: LEAD, itemId: item.id, actor: agent });
+		expect(first).toMatchObject({ outcome: "up_to_date", baseSha: upstream });
+		// The local main gets a commit of its own; origin moves on and is fetched.
+		await commitFile(repo, "local.txt", "l\n", "local only");
+		const newer = await upstreamMoves("c.txt");
+		expect(await git(["merge-base", "--is-ancestor", local, "main"])).toBe("");
+		const sync = await syncWorkItem({ coordinatorId: LEAD, itemId: item.id, actor: agent });
+		expect(sync).toMatchObject({ outcome: "handed_off", baseSha: newer });
+		if (sync.outcome === "handed_off") {
+			expect(sync.instruction).toContain(`the base origin/main (commit ${newer})`);
+			expect(sync.instruction).toContain(`git merge --no-ff ${newer}`);
+		}
+		const recorded = db
+			.select({ kind: teamWorkEvents.kind, detail: teamWorkEvents.detailJson })
+			.from(teamWorkEvents)
+			.where(eq(teamWorkEvents.workItemId, item.id))
+			.all()
+			.filter((row) => row.kind === "work.sync")
+			.map((row) => row.detail);
+		expect(recorded.at(-1)).toMatchObject({ baseRef: "origin/main", baseSha: newer });
+		// Without origin's branch it falls back to the base, as comparisons do.
+		await git(["update-ref", "-d", "refs/remotes/origin/main"]);
+		const fallback = await syncWorkItem({ coordinatorId: LEAD, itemId: item.id, actor: agent });
+		expect(fallback.baseSha).toBe(await git(["rev-parse", "main"]));
+	});
+
+	test("work.sync with a base that no longer names a commit is refused with TEAM_BASE_BRANCH_UNRESOLVED", async () => {
+		const onLocal = await create("On local main");
+		sqlite.run("UPDATE project_teams SET base_branch = 'origin/main' WHERE narrator_id = ?", [
+			LEAD,
+		]);
+		const onOrigin = await create("On origin main");
+		await git(["update-ref", "-d", "refs/remotes/origin/main"]);
+		await expect(
+			syncWorkItem({ coordinatorId: LEAD, itemId: onOrigin.id, actor: agent }),
+		).rejects.toMatchObject({
+			code: "TEAM_BASE_BRANCH_UNRESOLVED",
+			message: expect.stringContaining('The base "origin/main" does not name a commit'),
+		});
+		await expect(
+			syncWorkItem({ coordinatorId: LEAD, itemId: onOrigin.id, actor: agent }),
+		).rejects.toThrow("git fetch origin");
+		// The local base renamed away: nothing to sync with either.
+		await git(["branch", "-m", "main", "renamed"]);
+		await expect(
+			syncWorkItem({ coordinatorId: LEAD, itemId: onLocal.id, actor: agent }),
+		).rejects.toMatchObject({ code: "TEAM_BASE_BRANCH_UNRESOLVED" });
 	});
 
 	test("a team whose base is origin/main: never origin/origin/main, and work.sync brings in its commit now (Devin 9)", async () => {

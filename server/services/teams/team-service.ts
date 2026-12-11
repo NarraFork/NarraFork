@@ -406,8 +406,11 @@ export async function updateTeam(
 				: null;
 		const settingsJson =
 			patch.settings !== undefined ? applySettingsPatch(stored, patch.settings) : undefined;
+		// The removed keys are dropped from the row all the same, but dropping only them changes no
+		// setting anyone reads: no `team.settings` event for that.
 		settingsChanged =
-			settingsJson !== undefined && JSON.stringify(settingsJson) !== JSON.stringify(stored ?? {});
+			settingsJson !== undefined &&
+			JSON.stringify(settingsJson) !== JSON.stringify(withoutRemovedSettings(stored));
 		tx.update(projectTeams)
 			.set({
 				// Only a base that differs from the one checked above is written: a restated base
@@ -429,7 +432,7 @@ export async function updateTeam(
 				actor,
 				{
 					...(changingBase ? { baseBranch: patch.baseBranch } : {}),
-					...(patch.settings !== undefined ? { settings: patch.settings } : {}),
+					...(settingsChanged ? { settings: patch.settings } : {}),
 				},
 				now,
 			);

@@ -64,6 +64,8 @@ describe("team lead prompt", () => {
 		for (const phrase of [
 			"bring the base in with a merge commit (never a rebase)",
 			"git merge origin/<base> (a fetch does not move the local <base>)",
+			// A local base does not follow origin: the coordinator picks origin/<branch> for that.
+			"A local base moves only when someone updates it (a fetch does not move it): to follow origin, use origin/<branch> as the base and git fetch origin first.",
 			"A commit the branch already had when the item was created is refused the same way",
 			"git push -u origin <branch>, then gh pr create --base <base>",
 			"gh pr merge with the method the repository uses or the person asked for",
@@ -79,6 +81,7 @@ describe("team lead prompt", () => {
 		for (const phrase of [
 			"用合并提交把基线合进来（永远不 rebase）",
 			"git merge origin/<基线>",
+			"本地基线只有有人更新它时才会移动（fetch 不会移动它）",
 			"gh pr create --base <基线>",
 			"git merge --no-ff <分支>",
 			"否则停下来问人",

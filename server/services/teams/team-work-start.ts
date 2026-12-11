@@ -8,7 +8,9 @@
  * echoed to the coordinator, so an old start is visible.
  *
  * Items started before P3b on a team whose work started from origin (`workStart: remote`) recorded
- * `startFrom: origin/<base>`; they keep being compared with origin's branch (`compareRefFor`).
+ * `startFrom: origin/<base>`; they keep being compared with origin's branch (`compareRefFor`), and
+ * `work.sync` brings origin's branch into them (`itemSyncStartPoint`). A start from a local base
+ * that is behind origin's branch is reported (`originAheadOf`), never changed.
  */
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { db } from "../../db";
@@ -39,8 +41,9 @@ export interface WorkStartPoint {
 }
 
 /**
- * The start point of the team's base now: the commit it names in the project's repository, never
- * fetched. 409 `TEAM_BASE_BRANCH_UNRESOLVED` when it names none (for `origin/<b>`: fetch it first).
+ * The start point of a base now (the team's, or an item's that is not its own): the commit it
+ * names in the project's repository, never fetched. 409 `TEAM_BASE_BRANCH_UNRESOLVED` when it
+ * names none (for `origin/<b>`: fetch it first).
  */
 export async function teamBaseStartPoint(
 	projectId: string,
@@ -62,13 +65,79 @@ export async function teamBaseStartPoint(
 		});
 	if (!commit)
 		throw new AppError(
-			`The team's base "${baseBranch}" does not name a commit in the project's repository${
+			`The base "${baseBranch}" does not name a commit in the project's repository${
 				baseBranchOf(baseBranch).tracking ? "; run git fetch origin there first" : ""
 			}`,
 			409,
 			"TEAM_BASE_BRANCH_UNRESOLVED",
 		);
 	return { label: baseBranch, ref: baseBranch, commit };
+}
+
+/**
+ * What `work.sync` brings into an item without a base of its own: the ref its branch is compared
+ * against (`compareRefFor`). An item started from origin before P3b (base `main`, `startFrom:
+ * origin/main`) syncs with `refs/remotes/origin/main`, named `origin/main`, as it is compared:
+ * syncing it with a local `main` that is behind would never bring origin's new commits in, and
+ * would bring local-only commits in that then count as the item's own. Otherwise the base itself
+ * (`teamBaseStartPoint`).
+ */
+export async function itemSyncStartPoint(
+	projectId: string,
+	itemId: string,
+	base: string,
+): Promise<WorkStartPoint> {
+	const repo = projectRepoOf(projectId);
+	if (repo) {
+		const git = teamGit(repo);
+		const resolved = new Map<string, string | null>();
+		const ref = await compareRefFor(itemId, base, async (candidate) => {
+			const commit = await git.resolveCommit(candidate);
+			resolved.set(candidate, commit);
+			return commit;
+		});
+		const commit = ref === base ? null : resolved.get(ref);
+		if (commit) return { label: `origin/${baseBranchOf(base).branch}`, ref, commit };
+	}
+	return teamBaseStartPoint(projectId, base);
+}
+
+/** Origin's branch when it is ahead of the local branch a new item started from. */
+export interface OriginAhead {
+	/** `origin/<b>`. */
+	ref: string;
+	commit: string;
+	committedAt: string | null;
+}
+
+/**
+ * Whether a start from the local branch `<b>` is behind origin's: `refs/remotes/origin/<b>`
+ * exists and the start commit is a strict ancestor of it. A local base moves only when someone
+ * updates it (a fetch does not), so a team whose work lands on origin (pull requests) would keep
+ * starting from an old commit. Null for an `origin/<b>` start, when origin's branch is missing,
+ * equal, not ahead, or when anything fails: the hint is never worth failing a start for. One
+ * rev-parse, one ancestry check and one commit header read, bounded like every team git read.
+ */
+export async function originAheadOf(
+	projectId: string,
+	start: WorkStartPoint,
+): Promise<OriginAhead | null> {
+	try {
+		const label = start.label.startsWith("refs/heads/")
+			? start.label.slice("refs/heads/".length)
+			: start.label;
+		if (baseBranchOf(label).tracking || label.startsWith("refs/")) return null;
+		const repo = projectRepoOf(projectId);
+		if (!repo) return null;
+		const git = teamGit(repo);
+		const remote = await git.resolveCommit(remoteTrackingRef(label));
+		if (!remote || remote === start.commit) return null;
+		if (!(await git.isAncestor(start.commit, remote))) return null;
+		const committedAt = await git.commitTime(remote).catch(() => null);
+		return { ref: `origin/${label}`, commit: remote, committedAt };
+	} catch {
+		return null;
+	}
 }
 
 /**

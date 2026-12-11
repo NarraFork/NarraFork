@@ -9,10 +9,11 @@
  * every later comparison reads (changed paths, size, diff, ready, landing checks).
  *
  * An item with a base of its own starts and syncs from exactly that ref, without fetching (the
- * coordinator fetches origin first), as an item on the team's base does from the team's. An item stacked on another item's branch gets that
- * item in its `dependsOn` while both are unfinished (marked as added for the stacking, so moving
- * the base off the branch removes it again), and the stacked-on item's merge reminds the
- * coordinator to move this item's base, whatever else it waits for.
+ * coordinator fetches origin first), as an item on the team's base does from the team's. An item
+ * stacked on another item's branch gets that item in its `dependsOn` while both are unfinished
+ * (marked as added for the stacking, so moving the base off the branch removes it again), and the
+ * stacked-on item's merge reminds the coordinator to move this item's base, whatever else it
+ * waits for.
  */
 import { teamBaseBranchSchema } from "@shared/project-team-draft";
 import { TEAM_WORK_ITEM_FINISHED_STATES, type TeamWorkItemState } from "@shared/project-teams";

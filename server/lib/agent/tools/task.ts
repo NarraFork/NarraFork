@@ -500,6 +500,10 @@ async function launchSession(
 					created: true,
 					startedFrom: `${item.start.from} at ${item.start.commit.slice(0, 12)}${
 						item.start.committedAt ? ` (committed ${item.start.committedAt})` : ""
+					}${
+						item.start.originAhead
+							? `; the local ${item.start.from} is behind ${item.start.originAhead.ref} (at ${item.start.originAhead.commit.slice(0, 12)}): to start from origin, use base ${item.start.originAhead.ref}`
+							: ""
 					}`,
 				};
 			} catch (err) {

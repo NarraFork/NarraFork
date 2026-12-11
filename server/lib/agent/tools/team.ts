@@ -275,6 +275,22 @@ export function syncNextAction(
 	}
 }
 
+/**
+ * The item started from a local branch that is behind origin's (a fetch does not move it): where
+ * origin's is, and how to start from it instead.
+ */
+function originAheadHint(
+	from: string,
+	ahead: { ref: string; commit: string; committedAt: string | null },
+) {
+	return {
+		ref: ahead.ref,
+		commit: ahead.commit.slice(0, 12),
+		committedAt: ahead.committedAt,
+		note: `It started from the local ${from}, which is behind ${ahead.ref}; to start from origin, use base ${ahead.ref} (work.update with base, or base on work.create).`,
+	};
+}
+
 async function run(input: TeamInput, ctx: ToolContext): Promise<ToolResult> {
 	const items = await import("../../../services/teams/work-items");
 	const actor = { kind: "agent" as const, id: ctx.narratorId };
@@ -307,6 +323,9 @@ async function run(input: TeamInput, ctx: ToolContext): Promise<ToolResult> {
 					commit: item.start.commit.slice(0, 12),
 					committedAt: item.start.committedAt,
 				},
+				...(item.start.originAhead
+					? { originAhead: originAheadHint(item.start.from, item.start.originAhead) }
+					: {}),
 				...(stackedOn ? { stackedOn: stackedOn.id } : {}),
 				nextAction:
 					(stackedOn
@@ -607,7 +626,7 @@ export const teamTool: ToolDefinition = {
 	name: TEAM_TOOL_NAME,
 	description:
 		"Team coordinator only: manage the team's work items, brief, decisions and check-ins. " +
-		"work.list lists items (with dependsOn and blockedBy, the dependencies not merged yet, and pullRequest when the server opened one for the item earlier); work.create makes an item with its own branch and worktree from the commit the team's base branch, or base, names now (never fetched: for origin/<branch>, git fetch first when you need the latest; the result reports the start commit and its time): base is another branch, origin/<branch> or another item's branch to stack on it, optionally with dependsOn: items it waits for to merge, a reminder only (it may start at any time; when a merge leaves it waiting for nothing, you get a note); " +
+		"work.list lists items (with dependsOn and blockedBy, the dependencies not merged yet, and pullRequest when the server opened one for the item earlier); work.create makes an item with its own branch and worktree from the commit the team's base branch, or base, names now (never fetched: for origin/<branch>, git fetch first when you need the latest; a local base moves only when someone updates it, never by a fetch, so to follow origin use base origin/<branch>; the result reports the start commit and its time, and originAhead when origin's branch is ahead of a local base): base is another branch, origin/<branch> or another item's branch to stack on it, optionally with dependsOn: items it waits for to merge, a reminder only (it may start at any time; when a merge leaves it waiting for nothing, you get a note); " +
 		"work.update replaces a queued item's dependsOn, or moves an unfinished item to another base (record only: its worker merges the new base in); " +
 		"work.review records one advisory review round (verdict, findings, a short summary of them, reviewer) for people to read; it never changes the item's state; " +
 		"work.ready marks an item done, no review required (refused while its worktree has uncommitted changes; in a repository with knowledge/index.md, a branch that changed code a knowledge node anchors without updating that node, or added a source file no node anchors, is still marked, with warnings.knowledge listing them for the worker to fix); " +

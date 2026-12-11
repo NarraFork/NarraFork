@@ -78,7 +78,7 @@ verified_at: 395bdcf149e0b710901039d31256e6a7166bbcb6
 - 状态：queued / in_progress / in_review / ready / merged / cancelled（`shared/project-teams.ts:TEAM_WORK_ITEM_STATES`）。
 - 看板五列：queued、in_progress、review（含 in_review 与 ready）、done（merged）、cancelled。
 - `work.create`：
-  - 先经现有 narrator worktree 创建通道建分支 `team/<slug>-<id 哈希 8 位>` 与 worktree，从基线此刻指向的提交开出（`team-work-start.ts:teamBaseStartPoint`，传那个提交；服务端不拉取，`origin/<b>` 就是上次 fetch 到的；见[合并工作项与基线配置](merge.md)），`work.created` 记 `startFrom` 与 `startCommit`，结果回显起点提交与其提交时间（`startedFrom`）；行的 `base_ref` 是这一项的基线：默认团队基线，协调者可用 `base` 另指（见下文「自己的基线」）；
+  - 先经现有 narrator worktree 创建通道建分支 `team/<slug>-<id 哈希 8 位>` 与 worktree，从基线此刻指向的提交开出（`team-work-start.ts:teamBaseStartPoint`，传那个提交；服务端不拉取，`origin/<b>` 就是上次 fetch 到的；见[合并工作项与基线配置](merge.md)），`work.created` 记 `startFrom` 与 `startCommit`，结果回显起点提交与其提交时间（`startedFrom`），起点是落后于 `origin/<b>` 的本地 `<b>` 时另带 `originAhead` 提示（见[合并工作项与基线配置](merge.md)）；行的 `base_ref` 是这一项的基线：默认团队基线，协调者可用 `base` 另指（见下文「自己的基线」）；
   - slug 只取 ASCII 单词（`workBranchSlug`：NFKD 去重音、全角折半，其余文字不音译，最多 40 字符），先取协调者给的 `branchHint`，再取标题，都没有就是 `work`；全 ASCII 是为了过 `gitBranchName`、worktree 服务的 ref 检查和 `git check-ref-format`，哈希保证唯一。`Agent({ isolation })` 的标题没有 ASCII 单词时用 description 当 hint。已有分支不改名；
   - 再写行与 `work.created` 事件，初始 `queued`。
 - `Agent({ isolation: "worktree" })` 建的是 kind=`isolated` 的项，初始 `in_progress`。子代理结束时若没有提交也没有未提交改动，就清理 worktree 并取消该项（`settleIsolatedWorkItem`）。
@@ -132,7 +132,7 @@ verified_at: 395bdcf149e0b710901039d31256e6a7166bbcb6
 - `work.list` 的未结束项与团队状态行带服务端以前为它开过的最新 PR（`latestPullRequestLinks`：每项一次有上限的 `(work_item_id, created_at)` 索引读，最新 20 条 `work.pr_opened`/`work.pr_closed`，取最新一条有效的 `work.pr_opened`，再按仓库 + 编号看它之后有没有更新的 `work.pr_closed`（PR 在 GitHub 上关闭或改了目标）——关了就不给，之后记过重新打开的照给；最多 30 项，只收 http(s)、≤300 字；这些事件 P1b 起不再写，只读旧行），协调者用 gh 接着处理那个 PR。
 
 同步、清理、并发：
-- `work.sync`：服务端不在工作项分支上合并。要合进来的是基线此刻的提交（不拉取，事件 `baseRef` 记基线）；已在分支内就返回 up_to_date，否则把一条确定性的 `git merge --no-ff <基线提交>` 指令交给工作者。
+- `work.sync`：服务端不在工作项分支上合并。要合进来的是基线此刻的提交（不拉取，事件 `baseRef` 记基线；没有自己基线的项按比较基线的规则取，P3b 前从 origin 开出的旧项取 `origin/<基线>`，`itemSyncStartPoint`）；已在分支内就返回 up_to_date，否则把一条确定性的 `git merge --no-ff <基线提交>` 指令交给工作者。
 - 投递结果分 started / queued / blocked / wake_failed / failed / none 六种。
 - 服务端从不删分支、不自己跑 `git worktree`：创建与清理都走现有 worktree 服务（`work-item-ports.ts`）。
 - `cleanup` 只能用于 merged 或 cancelled 的项。丢未提交文件或未合并提交时必须带人确认过的损失（`force` + `confirmedLoss`），分支保留。`Team` 的 `cleanup` 每次都等人批准。

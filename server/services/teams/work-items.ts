@@ -75,6 +75,9 @@ import {
 	assertStartNotReplaced,
 	baseBranchOf,
 	compareRefFor,
+	itemSyncStartPoint,
+	type OriginAhead,
+	originAheadOf,
 	teamBaseStartPoint,
 } from "./team-work-start";
 import {
@@ -534,6 +537,12 @@ export interface WorkItemStart {
 	from: string;
 	commit: string;
 	committedAt: string | null;
+	/**
+	 * Origin's branch, when the item started from the local branch `<b>` and `origin/<b>` is
+	 * ahead of it (a local base moves only when someone updates it): a hint, never checked when
+	 * stacked on another item's branch, left out when the check fails.
+	 */
+	originAhead?: OriginAhead;
 }
 
 /**
@@ -668,9 +677,15 @@ export async function createWorkItem(
 	});
 	eventBus.emit({ type: "team:communication_changed", teamId: team.teamId });
 	logger.info("Team work item created", { teamId: team.teamId, workItemId: id, branchName });
+	const originAhead = stackedOn ? null : await originAheadOf(team.projectId, start);
 	return {
 		...requireWorkItem(team.teamId, id),
-		start: { from: start.label, commit: start.commit, committedAt },
+		start: {
+			from: start.label,
+			commit: start.commit,
+			committedAt,
+			...(originAhead ? { originAhead } : {}),
+		},
 	};
 }
 
@@ -1996,11 +2011,12 @@ export async function syncWorkItem(input: {
 	requireLive(item);
 	const git = teamGit(requireWorktree(item));
 	// The commit the item's base names now (P3a: an item's own base by its full ref), never
-	// fetched: the coordinator fetches origin itself.
+	// fetched: the coordinator fetches origin itself. Without a base of its own, the ref its branch
+	// is compared against: origin's branch for an item started from origin before P3b.
 	const base = item.baseRef ?? team.baseBranch;
 	const start = itemHasOwnBase(item.id)
 		? await ownBaseStartPoint(team.projectId, base)
-		: await teamBaseStartPoint(team.projectId, base);
+		: await itemSyncStartPoint(team.projectId, item.id, base);
 	const baseRef = start.label;
 	const baseSha = start.commit;
 	const head = await git.resolveCommit("HEAD");

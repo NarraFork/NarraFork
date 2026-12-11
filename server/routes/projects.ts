@@ -541,7 +541,8 @@ projectRoutes.patch("/:id", async (c) => {
 	await requireProjectAccess(c, id, "manage");
 	const body = await c.req.json();
 	// Q4: a client sending back the stored exclusive paths unchanged (an old client's Work Start
-	// picker sends the whole `teams`) is not held to the list's newer limits: those apply to a changed list.
+	// picker sends the whole `teams`) is not held to the list's newer limits: those apply to a
+	// changed list.
 	const keepStoredExclusivePaths = dropUnchangedExclusivePaths(id, body);
 	const parsed = updateProjectSchema.safeParse(body);
 	if (!parsed.success) throw new ValidationError(parsed.error.message);

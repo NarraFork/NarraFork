@@ -811,6 +811,41 @@ describe("P3a: a work item's own base", () => {
 		}
 	});
 
+	test("a local base behind origin's branch: work.create and Agent isolation say so; equal says nothing", async () => {
+		const equal = await team({ action: "work.create", title: "Equal" });
+		expect(equal.isError).toBe(false);
+		expect(equal.body.originAhead).toBeUndefined();
+		// Origin's main is one commit ahead of the local main (fetched; the local main not updated).
+		const local = await git(["rev-parse", "main"]);
+		const ahead = await git(["commit-tree", "main^{tree}", "-p", "main", "-m", "on origin"]);
+		await git(["update-ref", "refs/remotes/origin/main", ahead]);
+		const behind = await team({ action: "work.create", title: "Behind" });
+		expect(behind.isError).toBe(false);
+		expect(behind.body.startedFrom).toMatchObject({ base: "main", commit: local.slice(0, 12) });
+		expect(behind.body.originAhead).toMatchObject({
+			ref: "origin/main",
+			commit: ahead.slice(0, 12),
+		});
+		expect(typeof behind.body.originAhead.committedAt).toBe("string");
+		expect(behind.body.originAhead.note).toContain("behind origin/main");
+		expect(behind.body.originAhead.note).toContain("use base origin/main");
+		const agent = await agentTool.execute(
+			{ isolation: "worktree", title: "Try behind", prompt: "do it" },
+			ctx(),
+		);
+		expect(agent.isError).toBeFalsy();
+		expect(agent.output).toContain(
+			`the local main is behind origin/main (at ${ahead.slice(0, 12)}): to start from origin, use base origin/main.`,
+		);
+		// Starting from origin's branch: no hint.
+		const fromOrigin = await team({
+			action: "work.create",
+			title: "From origin",
+			base: "origin/main",
+		});
+		expect(fromOrigin.body.originAhead).toBeUndefined();
+	});
+
 	test("stacked on another item's branch: its tip, that item in dependsOn, and the merge note says where to move", async () => {
 		const first = await team({ action: "work.create", title: "Schema" });
 		const tip = await commit(first.body.item.worktree, "schema.txt");

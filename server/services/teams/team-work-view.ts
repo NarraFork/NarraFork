@@ -118,7 +118,8 @@ async function diffTarget(
 	if (worktree) {
 		const git = teamGit(worktree);
 		const head = await git.resolveCommit("HEAD");
-		// An item on (or started from) origin/<base> is compared with it (only its own commits count).
+		// An item on (or started from) origin/<base> is compared with it (only its own commits
+		// count).
 		const base = await git.resolveCommit(
 			await compareRefFor(item.id, item.baseRef ?? baseBranch, (ref) => git.resolveCommit(ref)),
 		);
