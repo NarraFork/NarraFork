@@ -47,15 +47,11 @@ import {
 	cleanupWorkItem,
 	createWorkItem,
 	markReady,
-	recordDecision,
 	recordReview,
 	reportMerged,
 	settleIsolatedWorkItem,
 	setWorkItemPortsForTests,
 	startTeamWorkLifecycle,
-	syncDeliveryStatus,
-	syncInstruction,
-	syncWorkItem,
 	updateBrief,
 	type WorkActor,
 	type WorkItemWorktreePorts,
@@ -618,49 +614,6 @@ describe("work item lifecycle", () => {
 	});
 });
 
-/**
- * Every git the server runs while `fn` runs, through a `git` first on PATH that logs its
- * arguments (one line each) and runs the real one.
- */
-async function tracingGit<T>(fn: () => Promise<T>): Promise<{ value: T; calls: string[][] }> {
-	const bin = join(temporary, "bin");
-	const log = join(temporary, "git-calls.log");
-	await mkdir(bin, { recursive: true });
-	const real = (
-		await safeSpawn({ cmd: ["sh", "-c", "command -v git"], timeout: 5000 })
-	).stdout.trim();
-	await writeFile(
-		join(bin, "git"),
-		`#!/bin/sh\nprintf '%s\\037' "$@" >> ${log}\nprintf '\\n' >> ${log}\nexec ${real} "$@"\n`,
-	);
-	await chmod(join(bin, "git"), 0o755);
-	const previous = process.env.PATH;
-	process.env.PATH = `${bin}:${previous}`;
-	try {
-		const value = await fn();
-		const text = existsSync(log) ? await Bun.file(log).text() : "";
-		return {
-			value,
-			calls: text
-				.split("\n")
-				.filter(Boolean)
-				.map((line) => line.split("\x1f").filter((part) => part !== "")),
-		};
-	} finally {
-		process.env.PATH = previous;
-	}
-}
-
-/** The git subcommand of one traced call (the first argument that is not an option or its value). */
-function subcommand(argv: string[]): string | undefined {
-	for (let index = 0; index < argv.length; index++) {
-		const arg = argv[index] ?? "";
-		if (arg === "-C" || arg === "-c") index++;
-		else if (!arg.startsWith("-")) return arg;
-	}
-	return undefined;
-}
-
 describe("work.merged: the agent merged it, the server checks and records", () => {
 	const mergeOptions = ["-c", "user.name=T", "-c", "user.email=t@e.test"];
 	async function itemWithCommit(title: string) {
@@ -818,115 +771,7 @@ describe("work.merged: the agent merged it, the server checks and records", () =
 	});
 });
 
-describe("base sync", () => {
-	test("never merges on the server: the worker gets a deterministic instruction", async () => {
-		const item = await create("Sync me");
-		seedWorker("p3-sync-worker");
-		attachWorker(LEAD, item.id, "p3-sync-worker", agent);
-		const path = worktreePathOf(item) ?? "";
-		await commitFile(path, "mine.txt", "mine\n", "item work");
-		await commitFile(source, "theirs.txt", "theirs\n", "base moved");
-		const before = await git(["rev-parse", "HEAD"], path);
-		const delivered: Array<[string, string]> = [];
-		const { value: outcome, calls } = await tracingGit(() =>
-			syncWorkItem({
-				coordinatorId: LEAD,
-				itemId: item.id,
-				actor: agent,
-				deliver: async (worker, text) => {
-					delivered.push([worker, text]);
-					return "started" as const;
-				},
-			}),
-		);
-		expect(calls.length).toBeGreaterThan(0);
-		expect(calls.map(subcommand)).not.toContain("merge");
-		expect(calls.map(subcommand)).not.toContain("commit");
-		expect(await git(["rev-parse", "HEAD"], path)).toBe(before);
-		const base = await git(["rev-parse", "main"]);
-		expect(outcome).toMatchObject({
-			outcome: "handed_off",
-			worker: "p3-sync-worker",
-			delivered: true,
-			delivery: "started",
-			baseSha: base,
-			head: before,
-		});
-		expect(delivered).toHaveLength(1);
-		expect(delivered[0]?.[0]).toBe("p3-sync-worker");
-		expect(delivered[0]?.[1]).toBe(
-			syncInstruction({ itemId: item.id, baseRef: "main", baseSha: base, branch: item.branchName }),
-		);
-		expect(delivered[0]?.[1]).toContain(`git merge --no-ff ${base}`);
-		expect(delivered[0]?.[1]).toContain("Never rebase");
-		expect(events(item.id).at(-1)).toMatchObject({
-			kind: "work.sync",
-			actorKind: "agent",
-			detail: { outcome: "handed_off", reason: "handed_off", delivered: true, delivery: "started" },
-		});
-		// The worker merges; then nothing is left to bring in.
-		await git(
-			[
-				"-c",
-				"user.name=W",
-				"-c",
-				"user.email=w@e.test",
-				"merge",
-				"-q",
-				"--no-ff",
-				"--no-edit",
-				base,
-			],
-			path,
-		);
-		expect(
-			(await syncWorkItem({ coordinatorId: LEAD, itemId: item.id, actor: agent })).outcome,
-		).toBe("up_to_date");
-	});
-
-	test("no worker, or the instruction not delivered: still handed off, recorded as undelivered", async () => {
-		const item = await create("Nobody yet");
-		await commitFile(source, "theirs.txt", "theirs\n", "base moved");
-		const none = await syncWorkItem({ coordinatorId: LEAD, itemId: item.id, actor: agent });
-		expect(none).toMatchObject({
-			outcome: "handed_off",
-			worker: null,
-			delivered: false,
-			delivery: "none",
-		});
-		seedWorker("p3-gone");
-		attachWorker(LEAD, item.id, "p3-gone", agent);
-		const failed = await syncWorkItem({
-			coordinatorId: LEAD,
-			itemId: item.id,
-			actor: agent,
-			deliver: async () => {
-				throw new Error("Target subagent is archived");
-			},
-		});
-		expect(failed).toMatchObject({
-			outcome: "handed_off",
-			worker: "p3-gone",
-			delivered: false,
-			delivery: "failed",
-		});
-		// Stored for a stopped worker, or stored with no turn started: not delivered either.
-		for (const delivery of ["blocked", "wake_failed"] as const)
-			expect(
-				await syncWorkItem({
-					coordinatorId: LEAD,
-					itemId: item.id,
-					actor: agent,
-					deliver: async () => delivery,
-				}),
-			).toMatchObject({ delivered: false, delivery });
-		expect(syncDeliveryStatus("started", false)).toBe("started");
-		expect(syncDeliveryStatus("queued", true)).toBe("queued");
-		expect(syncDeliveryStatus("queued", false)).toBe("wake_failed");
-		expect(syncDeliveryStatus("blocked", true)).toBe("blocked");
-		expect(syncDeliveryStatus("taken_over", false)).toBe("failed");
-	});
-
+describe("bringing the base in (the worker's git)", () => {
 	test("commits a worker's base merge brings in do not count as commits since the review", async () => {
 		const item = await create("Reviewed then synced");
 		seedWorker("p3-synced");
@@ -1078,8 +923,7 @@ describe("cleanup when the partial-clone check cannot read the configuration", (
 });
 
 describe("team records", () => {
-	test("brief and decisions are events with their actor", () => {
-		const person: WorkActor = { kind: "person", id: USER };
+	test("the brief is an event with its actor", () => {
 		expect(
 			updateBrief({ coordinatorId: LEAD, text: "Run bun test --isolate.", actor: agent }),
 		).toEqual({ bytes: 23, changed: true });
@@ -1089,17 +933,11 @@ describe("team records", () => {
 		expect(() =>
 			updateBrief({ coordinatorId: LEAD, text: "é".repeat(2049), actor: agent }),
 		).toThrow("at most 4096 bytes");
-		recordDecision({ coordinatorId: LEAD, text: "Kept the old API name.", actor: agent });
-		recordDecision({ coordinatorId: LEAD, text: "A person chose option B.", actor: person });
-		const team = events(null);
-		expect(team.map((event) => [event.kind, event.actorKind])).toEqual([
+		expect(events(null).map((event) => [event.kind, event.actorKind])).toEqual([
 			["team.brief", "agent"],
-			["team.decision", "agent"],
-			["team.decision", "person"],
 		]);
-		expect(team[1]?.detail).toEqual({ summary: "Kept the old API name." });
 		// Another session is no coordinator.
-		expect(() => recordDecision({ coordinatorId: "p3-nobody", text: "x", actor: agent })).toThrow(
+		expect(() => updateBrief({ coordinatorId: "p3-nobody", text: "x", actor: agent })).toThrow(
 			"Only a team coordinator",
 		);
 	});
@@ -1145,7 +983,7 @@ describe("no repository code runs on the server", () => {
 		await commitAll(path, "attributes");
 	}
 
-	test("status, loss measurement, settle, sync and cleanup run no hook, fsmonitor or filter", async () => {
+	test("status, loss measurement, settle and cleanup run no hook, fsmonitor or filter", async () => {
 		const item = await create("Hooked", TEAM_ISOLATED_WORK_KIND);
 		seedWorker("p3-hooked");
 		attachWorker(LEAD, item.id, "p3-hooked", agent);
@@ -1169,9 +1007,6 @@ describe("no repository code runs on the server", () => {
 		expect(
 			(await markReady({ coordinatorId: LEAD, itemId: item.id, actor: agent })).item.state,
 		).toBe("ready");
-		expect(
-			(await syncWorkItem({ coordinatorId: LEAD, itemId: item.id, actor: agent })).outcome,
-		).toBe("handed_off");
 		expect(await settleIsolatedWorkItem("p3-hooked", { retry: false })).toBe("none");
 		cancelWorkItem({ coordinatorId: LEAD, itemId: item.id, actor: agent });
 		dependents = [
@@ -1213,9 +1048,6 @@ describe("no repository code runs on the server", () => {
 		setGitHardeningProbeForTests(async () => false);
 		const refusal = "git 2.31 or newer is required for team worktrees";
 		try {
-			await expect(
-				syncWorkItem({ coordinatorId: LEAD, itemId: live.id, actor: agent }),
-			).rejects.toThrow(refusal);
 			sqlite.run("UPDATE team_work_items SET last_review = 'clear' WHERE id = ?", [live.id]);
 			await expect(
 				markReady({ coordinatorId: LEAD, itemId: live.id, actor: agent }),

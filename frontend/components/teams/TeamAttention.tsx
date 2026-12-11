@@ -9,7 +9,7 @@
  *     detail read (per card, with the caller's access to that session);
  *   - a plan: its title, 看计划 (the plan text in a dialog) and 批准;
  *   - a rule request: answered in its session (open it);
- *   - a ready item: +/-, files, the review verdict, branch → base, 查看改动 / 退回 / 合并 (P1a:
+ *   - a ready item: +/-, files, the review verdict, branch → base, 查看改动 / 要求修改 / 合并 (P1a:
  *     `TeamMergeRequest.tsx` — sends the coordinator a merge request as the person's message; the
  *     coordinator merges it and records it with Team work.merged).
  *
@@ -104,7 +104,7 @@ export interface AttentionActions {
 	base: string;
 	stats: Record<string, TeamWorkDiffStat | null> | undefined;
 	onHover?: (itemId: string | null) => void;
-	onOpenItem: (itemId: string, options?: { returning?: boolean }) => void;
+	onOpenItem: (itemId: string, options?: { revising?: boolean }) => void;
 	onOpenSession?: (narratorId: string) => void;
 	/** R2 (the project page): open the team a card comes from. */
 	onOpenTeam?: (teamId: string) => void;
@@ -754,10 +754,10 @@ function MergeCard({
 					<Button
 						size="xs"
 						variant="default"
-						onClick={() => actions.onOpenItem(item.id, { returning: true })}
-						data-testid="team-merge-return"
+						onClick={() => actions.onOpenItem(item.id, { revising: true })}
+						data-testid="team-merge-revise"
 					>
-						{t("teams.page.attention.return")}
+						{t("teams.page.attention.revise")}
 					</Button>
 					<MergeRequestButton
 						projectId={actions.projectId}

@@ -79,7 +79,7 @@ keywords:
   - KaTeX 几何
   - shared-core.guard
 status: draft
-verified_at: db39c51fd4170e3d89f6115c36ec0ef6d6f45b49
+verified_at: 992f23f0410429e007e9eb023156a10d8aa7c00b
 ---
 # 前端排版引擎
 

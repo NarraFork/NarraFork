@@ -9,7 +9,11 @@
  * locale (`team-tool-actions.test.ts` holds them together), so one action never reads two ways.
  */
 
-/** The display keys of a Team call: its action, with `brief` split into reading and writing. */
+/**
+ * The display keys of a Team call: its action, with `brief` split into reading and writing.
+ * `work.sync` and `decision` are no longer actions (P6a); they stay so old calls in a
+ * conversation still read as what they did.
+ */
 export const TEAM_TOOL_ACTION_KEYS = [
 	"work.create",
 	"work.update",

@@ -212,10 +212,10 @@ export interface NarratorDockContextValue {
 	openKnowledgePanel?: (entryId: string, scope?: KnowledgeEntryScope) => void;
 	/**
 	 * Open (or focus) a work item of the coordinator's team (multi-instance, keyed by item id).
-	 * `returning`: opened from a card's 退回, the reason opens at once. Optional: only the
+	 * `revising`: opened from a card's 要求修改, the text opens at once. Optional: only the
 	 * session page's own dock has team panels (a detached or workspace host disables it).
 	 */
-	openTeamItemPanel?: (itemId: string, options?: { returning?: boolean }) => void;
+	openTeamItemPanel?: (itemId: string, options?: { revising?: boolean }) => void;
 	/**
 	 * The coordinator's default team column: 「等你处理」 on top (fitted to its content, at most
 	 * 40%), 「工作」 and 「动态」 below as tabs, 工作 in front. Open panels are kept and focused.
@@ -713,20 +713,18 @@ export function NarratorDockProvider({
 		apiRef.current?.getPanel(dockPanelId(type))?.api.close();
 	}, []);
 
-	const openTeamItemPanel = useCallback((itemId: string, options: { returning?: boolean } = {}) => {
+	const openTeamItemPanel = useCallback((itemId: string, options: { revising?: boolean } = {}) => {
 		const api = apiRef.current;
 		if (!api || !itemId) return;
 		const id = teamItemDockPanelId(itemId);
 		const request: TeamItemPanelParams = {
 			panelType: "team-item",
 			itemId,
-			...(options.returning
-				? { returning: true, returningRequestId: nextHighlightRequestId() }
-				: {}),
+			...(options.revising ? { revising: true, revisingRequestId: nextHighlightRequestId() } : {}),
 		};
 		const existing = api.getPanel(id);
 		if (existing) {
-			if (options.returning) existing.api.updateParameters(request);
+			if (options.revising) existing.api.updateParameters(request);
 			existing.api.setActive();
 			return;
 		}

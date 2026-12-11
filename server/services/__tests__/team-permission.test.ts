@@ -228,11 +228,10 @@ describe("decision table", () => {
 		for (const input of [
 			{ action: "work.create", title: "x" },
 			{ action: "work.review", item: "item", verdict: "clear" },
-			{ action: "work.sync", item: "item" },
 			// P1a: recording a merge the agent made is bookkeeping, never a read.
 			{ action: "work.merged", item: "item", commit: "abcdef1", pr: 12 },
 			{ action: "checkin", minutes: 50 },
-			{ action: "decision", text: "x" },
+			{ action: "lock.assign", path: "db/", holder: "self" },
 			{ action: "brief", text: "rules" },
 		]) {
 			for (const mode of ["default", "acceptEdits", "dontAsk", "bypassPermissions"])
@@ -513,7 +512,7 @@ describe("through handlePermission", () => {
 			else await expect(check).rejects.toThrow("Team cleanup requires a person's approval");
 		}
 		// Other actions keep their automatic approval.
-		const call = await persistedCall("Team", { action: "decision", text: "x" });
+		const call = await persistedCall("Team", { action: "checkin", minutes: 50 });
 		await db
 			.update(narratorToolCalls)
 			.set({ status: "running", permissionDecidedBy: "auto", permissionDecidedAt: now() })
@@ -522,7 +521,7 @@ describe("through handlePermission", () => {
 			await recheckFinalToolExecutionPermission({
 				narratorId: "n",
 				toolName: "Team",
-				input: { action: "decision", text: "x" },
+				input: { action: "checkin", minutes: 50 },
 				toolUseId: call.toolUseId,
 				binding: call.binding,
 				cwd,

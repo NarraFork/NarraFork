@@ -183,6 +183,7 @@ describe("the status text", () => {
 		// Old limit overruns (P2, removed in P5) stay in the table but never reach the status.
 		addEvent("coordinator.overrun.editLines", "2026-11-17T09:00:00.000Z", { size: 80 });
 		addEvent("coordinator.overrun.bashOutputBytes", "2026-11-18T08:00:00.000Z", { size: 9000 });
+		// Old decisions (P6a removed the action and the status's section) stay in the table only.
 		addEvent("team.decision", "2026-11-17T10:00:00.000Z", {
 			summary: "Chose SQLite for the cache",
 		});
@@ -200,11 +201,10 @@ describe("the status text", () => {
 				"- [in review] Review the API",
 				"",
 				`People (members 1, onlookers 0): ${OWNER_NAME} (owner); everyone with write access to the project is a member.`,
-				"",
-				"Recent decisions you took on people's behalf (they can overturn them):",
-				"- 2026-11-17: Chose SQLite for the cache",
 			].join("\n"),
 		);
+		expect(text).not.toContain("SQLite");
+		expect(text).not.toMatch(/decision/i);
 		expect(text).not.toContain("elsewhere");
 		expect(text).not.toContain("Always run the targeted tests.");
 		expect(text).not.toMatch(/brief/i);
@@ -242,7 +242,6 @@ describe("the status text", () => {
 			openTotal: 1004,
 			finished: 1001,
 			approvals: [],
-			decisions: [],
 			overlap: null,
 			people: null,
 		};
@@ -353,8 +352,6 @@ describe("the status text", () => {
 				});
 			for (let i = 0; i < 30; i++)
 				addPermission(workerId, "Bash", { command: `${"x".repeat(300)} ${i}` });
-			for (let i = 0; i < 8; i++)
-				addEvent("team.decision", `2026-11-17T10:00:0${i}.000Z`, { summary: "d".repeat(400) });
 			const text = await read();
 			expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(TEAM_STATUS_MAX_BYTES);
 			expect(text).not.toContain("规");

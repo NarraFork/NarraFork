@@ -199,7 +199,8 @@ describe("等你处理", () => {
 		expect(html).toContain("Review passed · round 2");
 		expect(html).toContain("team/csv-tz → main");
 		expect(html).toContain('data-testid="team-merge-view"');
-		expect(html).toContain('data-testid="team-merge-return"');
+		expect(html).toContain('data-testid="team-merge-revise"');
+		expect(html).toContain(">Request changes<");
 		// P1a: one 合并 that asks the coordinator: no server merge or pull request button.
 		expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*data-testid="team-ask-merge"/);
 		expect(html).toContain('data-testid="team-ask-merge"');
@@ -527,6 +528,31 @@ describe("activity", () => {
 					detailOmitted: false,
 					createdAt: "2026-11-18T00:00:03.000Z",
 				},
+				// P6a: no longer written, still worded (old rows).
+				{
+					id: "e6",
+					kind: "work.returned",
+					workItemId: "w1",
+					workItemTitle: "Add the board",
+					actorKind: "person",
+					actorId: "u6",
+					actorName: "dave",
+					detail: { round: 2, verdict: "blocker", reason: "Use the team zone" },
+					detailOmitted: false,
+					createdAt: "2026-11-18T00:00:06.000Z",
+				},
+				{
+					id: "e7",
+					kind: "work.sync",
+					workItemId: "w1",
+					workItemTitle: "Add the board",
+					actorKind: "agent",
+					actorId: "lead",
+					actorName: "Release crew",
+					detail: { outcome: "handed_off", delivered: true },
+					detailOmitted: false,
+					createdAt: "2026-11-18T00:00:07.000Z",
+				},
 				{
 					id: "e0",
 					kind: "team.brief",
@@ -544,8 +570,13 @@ describe("activity", () => {
 		};
 		client.setQueryData(teamKeys.activity("lead"), { pages: [page], pageParams: [undefined] });
 		const html = await render(<TeamActivity projectId="p" teamId="lead" />, client);
+		// Old team.decision, work.returned and work.sync rows (P6a stopped writing them) still read.
 		expect(html).toContain("Decided on people&#x27;s behalf");
 		expect(html).toContain("Merge order: board first");
+		expect(html).toContain("Returned to the worker");
+		expect(html).toContain("Use the team zone");
+		expect(html).toContain("Base sync");
+		expect(html).toContain("Handed to the worker");
 		expect(html).toContain("Review recorded");
 		expect(html).toContain("Round 1: clear, 0 findings");
 		expect(html).toContain("Someone");
@@ -873,7 +904,7 @@ describe("dependencies (D)", () => {
 		reviews: [],
 		events: [],
 		eventsMore: false,
-		canReturn: false,
+		canMessageCoordinator: false,
 		dependents: [dep("c", "页面", "queued")],
 		dependentsMore: true,
 		...patch,
@@ -1050,7 +1081,7 @@ describe("merge request (P1a)", () => {
 		reviews: [],
 		events: [],
 		eventsMore: false,
-		canReturn: true,
+		canMessageCoordinator: true,
 		...patch,
 	});
 	const drawer = (data: TeamWorkItemDetail, canWriteProject = true) => {
@@ -1063,22 +1094,24 @@ describe("merge request (P1a)", () => {
 		);
 	};
 
-	test("the drawer's bar: 退回 and 合并 for a member; nothing for a reader", async () => {
+	test("the drawer's bar: 要求修改 and 合并 for a member; nothing for a reader", async () => {
 		const member = await drawer(detail());
 		expect(member).toContain('data-testid="team-drawer-bar"');
-		expect(member).toContain('data-testid="team-drawer-return"');
+		expect(member).toContain('data-testid="team-drawer-revise"');
+		expect(member).toContain(">要求修改<");
+		expect(member).not.toContain("退回");
 		expect(member).toContain('data-testid="team-ask-merge"');
-		expect(member).toContain("合并会请协调者把它合并到 main");
+		expect(member).toContain("把这一项合并到 main 并记录");
 		expect(member).not.toContain('data-testid="team-merge-button"');
 		expect(member).not.toContain('data-testid="team-merge-fast-forward"');
-		const reader = await drawer(detail({ canReturn: false }));
+		const reader = await drawer(detail({ canMessageCoordinator: false }));
 		expect(reader).not.toContain('data-testid="team-drawer-bar"');
 		expect(reader).not.toContain('data-testid="team-ask-merge"');
 	});
 
-	test("合并 needs project write, as the server merge did: a team member who only reads the project gets 退回 only", async () => {
+	test("合并 needs project write, as the server merge did: a team member who only reads the project gets 要求修改 only", async () => {
 		const drawerHtml = await drawer(detail(), false);
-		expect(drawerHtml).toContain('data-testid="team-drawer-return"');
+		expect(drawerHtml).toContain('data-testid="team-drawer-revise"');
 		expect(drawerHtml).not.toContain('data-testid="team-ask-merge"');
 		const card = (client: QueryClient, projectId: string | undefined) =>
 			render(
@@ -1094,7 +1127,7 @@ describe("merge request (P1a)", () => {
 				client,
 			);
 		const readOnly = await card(projectClient(false), "p");
-		expect(readOnly).toContain('data-testid="team-merge-return"');
+		expect(readOnly).toContain('data-testid="team-merge-revise"');
 		expect(readOnly).not.toContain('data-testid="team-ask-merge"');
 		// Not read yet (or no project known): hidden too, never offered on a guess.
 		expect(await card(new QueryClient(), "p")).not.toContain('data-testid="team-ask-merge"');
@@ -1114,6 +1147,20 @@ describe("merge request (P1a)", () => {
 		}
 		expect(zh.teams.page.askMerge.message).toBe(
 			"请把「{{title}}」（{{itemId}}，分支 {{branch}}）合并到 {{base}}。",
+		);
+		for (const locale of [en, zh]) {
+			const ask = locale.teams.page.askRevise;
+			for (const key of ["message", "messageNoBranch", "sent", "failed"] as const)
+				expect(typeof ask[key]).toBe("string");
+			for (const value of ["{{title}}", "{{itemId}}", "{{branch}}", "{{reason}}"])
+				expect(ask.message).toContain(value);
+			expect(ask.messageNoBranch).not.toContain("{{branch}}");
+		}
+		expect(en.teams.page.askRevise.message).toBe(
+			"Please revise “{{title}}” ({{itemId}}, {{branch}}): {{reason}}",
+		);
+		expect(zh.teams.page.askRevise.message).toBe(
+			"请修改「{{title}}」（{{itemId}}，{{branch}}）：{{reason}}",
 		);
 	});
 });

@@ -413,24 +413,9 @@ export function useTeamWorkDiff(
 	});
 }
 
-/** Send a work item back to work with a reason (members; the drawer shows the failure). */
-export function useReturnWorkItem(projectId: string, teamId: string) {
-	const queryClient = useQueryClient();
-	return useMutation({
-		mutationFn: ({ itemId, reason }: { itemId: string; reason: string }) =>
-			api.returnTeamWorkItem(projectId, teamId, itemId, reason),
-		meta: { suppressErrorToast: true },
-		onSettled: () => {
-			void queryClient.invalidateQueries({ queryKey: teamKeys.summary(teamId) });
-			void queryClient.invalidateQueries({ queryKey: [...teamKeys.page(teamId), "board"] });
-			void queryClient.invalidateQueries({ queryKey: teamKeys.work(teamId) });
-			void queryClient.invalidateQueries({ queryKey: teamKeys.activity(teamId) });
-		},
-	});
-}
-
 /**
- * P1a: send the coordinator a message as the current person (the 「合并」 button's merge request).
+ * P1a: send the coordinator a message as the current person (the 「合并」 button's merge request,
+ * and since P6a the drawer's 「要求修改」).
  * The ordinary message route: the sender marker is the person's, and the message is queued while
  * the coordinator works.
  */
@@ -451,7 +436,7 @@ export function useArchiveTeam(projectId: string, teamId: string) {
 			void queryClient.invalidateQueries({ queryKey: teamKeys.team(teamId) });
 			void queryClient.invalidateQueries({ queryKey: teamKeys.summary(teamId) });
 			void queryClient.invalidateQueries({ queryKey: teamKeys.list(projectId) });
-			// The drawer's 退回 depends on the team being active.
+			// The drawer's 要求修改 / 合并 bar depends on the team being active.
 			void queryClient.invalidateQueries({ queryKey: teamKeys.work(teamId) });
 		},
 	});
