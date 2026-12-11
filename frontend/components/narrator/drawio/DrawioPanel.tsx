@@ -250,6 +250,7 @@ export function DrawioPanel({
 			if (decision.action === "reload") {
 				// 自己那次写入的广播：本地已经是这份内容，重载只会打断光标。
 				if (decision.updatedBy === "user" && inflightXmlRef.current !== null) return;
+				autosaveDebouncer.cancel();
 				revisionRef.current = decision.revision;
 				setConflictNotice(false);
 				void refetchState();
@@ -267,10 +268,11 @@ export function DrawioPanel({
 			}
 			if (decision.action === "resync") {
 				// 服务端落后于本地基线：本地的 revision 不再成立，重新拉一次。
+				autosaveDebouncer.cancel();
 				void refetchState();
 			}
 		},
-		[sessionId, refetchState, t],
+		[sessionId, refetchState, autosaveDebouncer, t],
 	);
 	remoteChangeHandlerRef.current = handleRemoteChange;
 
