@@ -23,8 +23,10 @@ import {
 	getDescendantPids,
 	ProcessSnapshot,
 } from "../terminal/dtach-service";
+import { HeldOutputBudget, type HeldOutputQueue } from "../terminal/held-output";
 import {
 	RemoteSessionOpenUnknownError,
+	type RemoteSessionOutputBlocked,
 	type RemoteSessionRuntime,
 	SESSION_DURABLE_FEATURE,
 	spawnRemoteSession,
@@ -244,17 +246,15 @@ async function markTerminalExited(
 	});
 }
 
-/**
- * Output held back while a gap is reported to text watches, so neither the
- * visible gap notice nor output after the hole can satisfy a pattern that was
- * being matched against output before it. Work queued while output is held (a
- * second gap) runs in stream order: after the output received before it.
- */
-type HeldItem = [string, number | undefined, Uint8Array | undefined] | (() => Promise<void>);
+// The pending queues and their shared budget survive module refresh together.
+const heldOutputBudget = hotSafe(
+	"narrafork.terminalService.heldOutputBudget.v1",
+	() => new HeldOutputBudget(),
+);
 // Pinned with the attachments they belong to: callbacks of a reused attachment run the old module's code.
 const heldOutput = hotSafe(
-	"narrafork.terminalService.heldOutput",
-	() => new Map<string, HeldItem[]>(),
+	"narrafork.terminalService.boundedHeldOutput.v1",
+	() => new Map<string, HeldOutputQueue>(),
 );
 /** Settles once a gap's held output has been written back to the buffer. */
 const gapDrains = hotSafe(
@@ -263,54 +263,83 @@ const gapDrains = hotSafe(
 );
 
 function onGap(id: string, buffer: BufferManager, missingBytes: number) {
-	holdOutputWhile(id, buffer, () => interruptTextWatchesForGap(id, buffer, missingBytes));
+	return holdOutputWhile(id, buffer, () => interruptTextWatchesForGap(id, buffer, missingBytes));
 }
 
-/** The executor restarted under the session: watches settle before its notice lands. */
 function onRestartInterrupted(id: string, buffer: BufferManager, outcome: "lost" | "incomplete") {
-	holdOutputWhile(id, buffer, () => interruptTextWatchesForRestart(id, buffer, outcome));
+	return holdOutputWhile(id, buffer, () => interruptTextWatchesForRestart(id, buffer, outcome));
 }
 
-/** Hold later output (a notice included) back from the buffer while `work` runs. */
-function holdOutputWhile(id: string, buffer: BufferManager, work: () => Promise<void>) {
-	const queued = heldOutput.get(id);
-	if (queued) {
-		queued.push(work);
-		return;
+/** Admit every watch control before starting it; a full queue pauses its reader. */
+function holdOutputWhile(
+	id: string,
+	buffer: BufferManager,
+	work: () => Promise<void>,
+): RemoteSessionOutputBlocked | undefined {
+	let held = heldOutput.get(id);
+	if (!held) {
+		held = heldOutputBudget.createQueue();
+		heldOutput.set(id, held);
 	}
-	const held: HeldItem[] = [];
-	heldOutput.set(id, held);
-	let drained: Promise<void> | undefined;
-	drained = (async () => {
-		for (let next: (() => Promise<void>) | undefined = work; next; ) {
-			await next().catch((error) =>
-				logger.warn("Terminal watch interruption failed", { terminalId: id, error: String(error) }),
-			);
-			next = undefined;
-			// Watches registered by the work (a restart's) see the text they start from
-			// before any held output can scroll it away.
-			await checkHeldWatches(id, buffer);
-			let rows = 0;
-			while (held.length > 0) {
-				const item = held.shift() as HeldItem;
-				if (typeof item === "function") {
-					next = item;
-					break;
-				}
-				for (const piece of outputPieces(item[0], item[1], item[2], buffer.cols)) {
-					applyPiece(id, buffer, piece);
-					rows += estimatedRows(piece.text, buffer.cols);
-					if (rows >= HELD_OUTPUT_CHECK_ROWS) {
-						rows = 0;
+	const blocked = held.tryPushWork(work);
+	if (blocked) return blocked;
+	if (gapDrains.has(id)) return;
+	const queue = held;
+	let drained: Promise<void>;
+	// Yield before work, so synchronous failures still see their registered drain.
+	drained = Promise.resolve().then(async () => {
+		let rows = 0;
+		try {
+			while (!queue.disposed) {
+				const lease = queue.take();
+				if (!lease) break;
+				try {
+					const item = lease.item;
+					if (item.kind === "work") {
+						await Promise.resolve()
+							.then(item.work)
+							.catch((error) =>
+								logger.warn("Terminal watch interruption failed", {
+									terminalId: id,
+									error: String(error),
+								}),
+							);
+						if (queue.disposed) break;
 						await checkHeldWatches(id, buffer);
+						rows = 0;
+						continue;
 					}
+					for (const piece of outputPieces(
+						item.text,
+						item.streamSeq,
+						item.bytes,
+						buffer.cols,
+						HELD_OUTPUT_CHECK_ROWS - rows,
+					)) {
+						if (queue.disposed) break;
+						applyPiece(id, buffer, piece);
+						rows += estimatedRows(piece.text, buffer.cols);
+						if (rows >= HELD_OUTPUT_CHECK_ROWS) {
+							rows = 0;
+							await checkHeldWatches(id, buffer);
+						}
+					}
+				} finally {
+					// Both control work and data remain charged across asynchronous checks.
+					lease.release();
 				}
 			}
+		} finally {
+			queue.dispose();
+			if (heldOutput.get(id) === queue) heldOutput.delete(id);
+			if (gapDrains.get(id) === drained) gapDrains.delete(id);
 		}
-		heldOutput.delete(id);
-		if (gapDrains.get(id) === drained) gapDrains.delete(id);
-	})();
+	});
 	gapDrains.set(id, drained);
+	void drained.catch((error) =>
+		logger.warn("Terminal held output drain failed", { terminalId: id, error: String(error) }),
+	);
+	return undefined;
 }
 
 /**
@@ -351,38 +380,46 @@ export function outputPieces(
 	streamSeq: number | undefined,
 	bytes: Uint8Array | undefined,
 	cols: number,
+	firstRows = HELD_OUTPUT_CHECK_ROWS,
 ): OutputPiece[] {
-	if (streamSeq === undefined || !bytes || estimatedRows(text, cols) < HELD_OUTPUT_CHECK_ROWS)
+	if (streamSeq === undefined || !bytes || estimatedRows(text, cols) < firstRows)
 		return [{ text, streamSeq }];
 	const pieces: OutputPiece[] = [];
 	const start = streamSeq - bytes.length;
-	// Decoded as remote-session decodes the whole chunk: a byte-order mark is dropped
-	// only at the chunk's start, and kept as text anywhere after it.
+	// Match the logical stream decoder: only a BOM at stream position zero is
+	// omitted. An artificial block or replay boundary must preserve it as text.
 	const keepBom = new TextDecoder("utf-8", { ignoreBOM: true });
-	for (const [from, to] of splitOutputBytes(bytes, cols))
+	for (const [from, to] of splitOutputBytes(bytes, cols, firstRows))
 		pieces.push({
-			text: (from === 0 ? new TextDecoder() : keepBom).decode(bytes.subarray(from, to)),
+			text: (start + from === 0 ? new TextDecoder() : keepBom).decode(bytes.subarray(from, to)),
 			streamSeq: start + to,
 		});
 	// Defensive: a cut must never change the text; keep the chunk whole if it would.
 	return pieces.map((piece) => piece.text).join("") === text ? pieces : [{ text, streamSeq }];
 }
 
-/** Byte ranges of at most {@link HELD_OUTPUT_CHECK_ROWS} rows, cut at safe boundaries. */
-export function splitOutputBytes(bytes: Uint8Array, cols: number): Array<[number, number]> {
-	const maxBytes = HELD_OUTPUT_CHECK_ROWS * Math.max(1, cols);
+/** Byte ranges cut at UTF-8 boundaries; the first finishes the existing partial watch batch. */
+export function splitOutputBytes(
+	bytes: Uint8Array,
+	cols: number,
+	firstRows = HELD_OUTPUT_CHECK_ROWS,
+): Array<[number, number]> {
 	const ranges: Array<[number, number]> = [];
 	let from = 0;
 	while (from < bytes.length) {
+		const maxRows =
+			ranges.length === 0
+				? Math.max(1, Math.min(HELD_OUTPUT_CHECK_ROWS, firstRows))
+				: HELD_OUTPUT_CHECK_ROWS;
+		const maxBytes = maxRows * Math.max(1, cols);
 		let end = Math.min(bytes.length, from + maxBytes);
 		let breaks = 0;
 		for (let at = from; at < end; at++) {
-			if (bytes[at] === 0x0a && ++breaks >= HELD_OUTPUT_CHECK_ROWS) {
+			if (bytes[at] === 0x0a && ++breaks >= maxRows) {
 				end = at + 1;
 				break;
 			}
 		}
-		// Never cut before a continuation byte.
 		while (end < bytes.length && end > from + 1 && (bytes[end] & 0xc0) === 0x80) end--;
 		ranges.push([from, end]);
 		from = end;
@@ -402,20 +439,39 @@ async function drainHeldOutput(id: string): Promise<void> {
 	for (let drained = gapDrains.get(id); drained; drained = gapDrains.get(id)) await drained;
 }
 
+/** A removed/detached terminal must not retain output, capacity reservations or waiters. */
+function discardHeldOutput(id: string): void {
+	heldOutput.get(id)?.dispose();
+	heldOutput.delete(id);
+	gapDrains.delete(id);
+}
+
 function onData(
 	id: string,
 	buffer: BufferManager,
 	data: string | Uint8Array,
 	streamSeq?: number,
 	bytes?: Uint8Array,
-) {
+): RemoteSessionOutputBlocked | undefined {
 	const text = typeof data === "string" ? data : new TextDecoder().decode(data);
+	// A ready restored Watch still needs its initial snapshot and every replay
+	// batch checked before fast output can roll them out of scrollback. Durable
+	// readers understand admission failure; legacy PTYs keep their existing path.
+	if (
+		streamSeq !== undefined &&
+		!gapDrains.has(id) &&
+		(heldOutput.has(id) || hasTextWatches(id, buffer))
+	) {
+		const blocked = holdOutputWhile(id, buffer, () => Promise.resolve());
+		if (blocked) return blocked;
+	}
 	const held = heldOutput.get(id);
 	if (held) {
-		if (text) held.push([text, streamSeq, bytes]);
+		if (text) return held.tryPushData(text, streamSeq, bytes);
 		return;
 	}
 	applyPiece(id, buffer, { text, streamSeq });
+	return undefined;
 }
 
 /**
@@ -429,6 +485,8 @@ function monitorShellExit(terminalId: string, runtime: TerminalRuntime, narrator
 		// Output held behind a gap arrived before the exit; persist it with the buffer.
 		await drainHeldOutput(terminalId);
 		if (activeTerminals.get(terminalId) !== active) return;
+		runtime.close();
+		discardHeldOutput(terminalId);
 		await active.buffer.dispose();
 		activeTerminals.delete(terminalId);
 		runtime.close();
@@ -491,12 +549,12 @@ async function resumeExecutorSession(
 		return;
 	}
 	buffer.startPeriodicFlush();
-	// Text watches saved with the snapshot resume from it: hold the replayed output
-	// until restart recovery has re-registered them (or given them up).
+	// Register the terminal immediately, but do not request replay until its saved
+	// watches are ready. Recovery must finish before those watches can register.
 	const restoredWatches = registerRestoredWatchAnchors(terminalId, buffer, anchors);
-	if (restoredWatches) holdOutputWhile(terminalId, buffer, () => restoredWatches);
 	const resumed = spawnRemoteSession(deviceId, sessionId, {
 		since,
+		readReady: restoredWatches ?? undefined,
 		onData: (data, streamSeq, bytes) => onData(terminalId, buffer, data, streamSeq, bytes),
 		onGap: (missing) => onGap(terminalId, buffer, missing),
 		onRestartInterrupted: (outcome) => onRestartInterrupted(terminalId, buffer, outcome),
@@ -1011,8 +1069,10 @@ export const terminalService = {
 		if (endpoint && terminal.executorSessionId)
 			await recordExecutorCleanup(endpoint, terminal.executorSessionId);
 		const active = activeTerminals.get(terminalId);
+		// Stop the reader before releasing capacity: that release can wake a paused attach.
+		if (active?.executorSession) active.runtime.close();
 		// The buffer is being deleted; output held behind a gap has nowhere to go.
-		heldOutput.get(terminalId)?.splice(0);
+		discardHeldOutput(terminalId);
 		if (active) {
 			await active.buffer.dispose(true);
 			if (active.legacyDtach) {
@@ -1292,7 +1352,8 @@ export const terminalService = {
 	async releaseDeletedTerminals(terminalIds: readonly string[]) {
 		for (const terminalId of terminalIds) {
 			const active = activeTerminals.get(terminalId);
-			heldOutput.get(terminalId)?.splice(0);
+			if (active?.executorSession) active.runtime.close();
+			discardHeldOutput(terminalId);
 			if (active) {
 				activeTerminals.delete(terminalId);
 				await active.buffer.dispose(true);
@@ -1522,9 +1583,10 @@ export const terminalService = {
 						// The shell lives in the executor: save the snapshot (with its stream
 						// position) and stop reading. The row stays running for recovery. Saved
 						// right away: held output not yet written back stays in the replay.
+						active.runtime.close();
+						discardHeldOutput(id);
 						await active.buffer.saveToDisk();
 						active.buffer.stopPeriodicFlush();
-						active.runtime.close();
 					} else if (active.legacyDtach) {
 						// dtach mode: save buffer and close the attach process,
 						// but do NOT kill the dtach session — it should survive restart.

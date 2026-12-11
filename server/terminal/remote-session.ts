@@ -100,30 +100,41 @@ export interface RemoteExecOpen {
 	timeoutMs?: number;
 }
 
+/** Nothing was accepted; retry only once capacity becomes available. */
+export interface RemoteSessionOutputBlocked {
+	readonly retryAfter: Promise<void>;
+}
+// biome-ignore lint/suspicious/noConfusingVoidType: existing void callbacks remain valid acknowledgements.
+type OutputAcceptance = void | RemoteSessionOutputBlocked;
+
 export interface RemoteSessionOptions {
 	/** Present to start a new session; absent to resume an existing one. */
 	open?: RemotePtyOpen | RemoteExecOpen;
 	/** First unseen output byte when resuming (0 for a new session). */
 	since: number;
+	/** Delay reading (not opening or `ready`) until the owner can accept output. */
+	readReady?: Promise<void>;
 	/**
 	 * Output as text; a character split across chunks is held until complete.
 	 * `bytes` is the complete UTF-8 the text was decoded from, ending at
 	 * `streamSeq`; absent for NarraFork's own notices, which are not stream data.
+	 * Returning a capacity gate accepts nothing: reading detaches and retries
+	 * from the last accepted byte after the gate resolves. Blocks are <=32 KiB.
 	 */
-	onData?: (data: string, streamSeq: number, bytes?: Uint8Array) => void;
+	onData?: (data: string, streamSeq: number, bytes?: Uint8Array) => OutputAcceptance;
 	/** Output as raw bytes, used instead of onData. */
 	onBytes?: (bytes: Uint8Array, streamSeq: number) => void;
 	/**
 	 * Output was lost before `streamSeq`. Called before the visible notice and
 	 * any later output are delivered.
 	 */
-	onGap?: (missingBytes: number, streamSeq: number) => void;
+	onGap?: (missingBytes: number, streamSeq: number) => OutputAcceptance;
 	/**
 	 * The executor restarted under the session: `lost` (it was running) or
 	 * `incomplete` (its exit is known, but not all output was recorded). Called
 	 * after the recorded output and before the notice that says so.
 	 */
-	onRestartInterrupted?: (outcome: "lost" | "incomplete", streamSeq: number) => void;
+	onRestartInterrupted?: (outcome: "lost" | "incomplete", streamSeq: number) => OutputAcceptance;
 	/**
 	 * Keep `sessionPid` current (from the open, and a `session.info` before each
 	 * reattach). Only meaningful when the executor runs on this machine.
@@ -236,11 +247,14 @@ export function spawnRemoteSession(
 		sessionPid = typeof pid === "number" && pid > 0 ? pid : null;
 	};
 	let carry = new Uint8Array(0);
-	const decoder = new TextDecoder();
+	// Decode independently for rollback, but only strip the logical stream's
+	// initial BOM: frame/block/replay boundaries must never eat output bytes.
+	const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 	let stopped = false; // detached, killed or exited: no more reads
 	let exited = false;
 	let attach: AbortController | undefined;
 	// Readers, the write pump and resize may all wait for the device at once.
+	const capacityWaiters = new Set<() => void>();
 	const onlineWaiters = new Set<() => void>();
 	const wakeWaiters = () => {
 		const waiters = [...onlineWaiters];
@@ -273,6 +287,8 @@ export function spawnRemoteSession(
 		eventBus.off("device:session_routes", onRoutes);
 		eventBus.off("device:revoked", onRevoked);
 		wakeWaiters();
+		for (const wake of capacityWaiters) wake();
+		capacityWaiters.clear();
 	};
 
 	function finish(code: number | null, reason?: string) {
@@ -286,7 +302,15 @@ export function spawnRemoteSession(
 		queuedBytes = 0;
 		if (reason) {
 			logger.info("Remote session ended", { deviceId, sessionId, reason });
-			opts.onLost?.(reason);
+			try {
+				opts.onLost?.(reason);
+			} catch (error) {
+				logger.warn("Remote session loss callback failed", {
+					deviceId,
+					sessionId,
+					error: error instanceof Error ? error.message : String(error),
+				});
+			}
 		}
 		exitedResolve(code);
 	}
@@ -299,26 +323,70 @@ export function spawnRemoteSession(
 		});
 	}
 
-	function deliverText(text: string, seq: number) {
+	function deliverText(text: string, seq: number): OutputAcceptance {
 		if (opts.onBytes) opts.onBytes(new TextEncoder().encode(text), seq);
-		else opts.onData?.(text, seq);
+		else return opts.onData?.(text, seq);
 	}
 
-	function emitData(chunk: Uint8Array) {
-		if (opts.onBytes) {
-			consumed += chunk.length;
-			opts.onBytes(chunk, consumed);
-			return;
+	// Only a capacity gate and a single synthetic gap notice survive an attach.
+	// Never retain its unconsumed frame: the executor replays it from `consumed`.
+	let blocked: RemoteSessionOutputBlocked | undefined;
+	let pendingNotice: string | undefined;
+	function pause(output: OutputAcceptance): boolean {
+		if (!output || typeof output !== "object" || !("retryAfter" in output)) return false;
+		blocked = output;
+		attach?.abort();
+		return true;
+	}
+
+	function waitForCapacity(gate: RemoteSessionOutputBlocked): Promise<void> {
+		if (stopped) return Promise.resolve();
+		return new Promise<void>((resolve) => {
+			const wake = () => {
+				capacityWaiters.delete(wake);
+				resolve();
+			};
+			capacityWaiters.add(wake);
+			void gate.retryAfter.then(
+				() => {
+					wake();
+				},
+				() => {
+					if (!stopped) finish(null, "output capacity wait failed");
+					wake();
+				},
+			);
+		});
+	}
+
+	async function acceptControl(action: () => OutputAcceptance) {
+		while (!stopped) {
+			const gate = action();
+			if (!gate || typeof gate !== "object" || !("retryAfter" in gate)) return;
+			await waitForCapacity(gate);
 		}
-		const joined = new Uint8Array(carry.length + chunk.length);
-		joined.set(carry);
-		joined.set(chunk, carry.length);
-		consumed += chunk.length;
-		const tail = utf8IncompleteTail(joined);
-		carry = joined.slice(joined.length - tail);
-		const complete = joined.subarray(0, joined.length - tail);
-		const text = decoder.decode(complete);
-		if (text) opts.onData?.(text, consumed - carry.length, complete);
+	}
+
+	function emitData(frame: Uint8Array) {
+		for (let offset = 0; offset < frame.length && !stopped; ) {
+			const chunk = frame.subarray(offset, offset + 32 * 1024 - carry.length);
+			if (opts.onBytes) {
+				opts.onBytes(chunk, consumed + chunk.length);
+				consumed += chunk.length;
+			} else {
+				const joined = new Uint8Array(carry.length + chunk.length);
+				joined.set(carry);
+				joined.set(chunk, carry.length);
+				const tail = utf8IncompleteTail(joined);
+				const complete = joined.subarray(0, joined.length - tail);
+				let text = decoder.decode(complete);
+				if (consumed - carry.length === 0 && text.startsWith("\uFEFF")) text = text.slice(1);
+				if (text && pause(opts.onData?.(text, consumed + chunk.length - tail, complete))) return;
+				carry = joined.slice(joined.length - tail);
+				consumed += chunk.length;
+			}
+			offset += chunk.length;
+		}
 	}
 
 	function onStream(channel: string, chunk: Uint8Array) {
@@ -328,29 +396,51 @@ export function spawnRemoteSession(
 			return;
 		}
 		if (channel === "session.gap") {
-			let gap: { from?: number; to?: number } = {};
+			let gap: { to?: number } = {};
 			try {
-				gap = JSON.parse(new TextDecoder().decode(chunk));
+				gap = JSON.parse(decoder.decode(chunk));
 			} catch {
 				return;
 			}
-			if (typeof gap.to !== "number" || gap.to <= consumed) return;
+			if (typeof gap.to !== "number" || !Number.isSafeInteger(gap.to) || gap.to <= consumed) return;
 			const missing = gap.to - consumed;
-			// The partial character before the hole can never be completed.
+			if (pause(opts.onGap?.(missing, gap.to))) return;
 			carry = new Uint8Array(0);
 			consumed = gap.to;
-			opts.onGap?.(missing, consumed);
-			deliverText(
-				opts.onBytes
-					? `\n[NarraFork: ${missing} bytes of output were not retained by the device]\n`
-					: `\r\n\x1b[2m[NarraFork: ${missing} bytes of output were not retained by the device]\x1b[0m\r\n`,
-				consumed,
-			);
+			pendingNotice = opts.onBytes
+				? `\n[NarraFork: ${missing} bytes of output were not retained by the device]\n`
+				: `\r\n\x1b[2m[NarraFork: ${missing} bytes of output were not retained by the device]\x1b[0m\r\n`;
+			if (!pause(deliverText(pendingNotice, consumed))) pendingNotice = undefined;
 		}
 	}
 
+	function failRead(error: unknown) {
+		finish(null, error instanceof Error ? error.message : String(error));
+	}
+
 	async function readLoop() {
+		try {
+			await readUntilStopped();
+		} catch (error) {
+			if (!stopped) failRead(error);
+		}
+	}
+
+	async function readUntilStopped() {
+		if (readReady) await waitForCapacity({ retryAfter: readReady });
 		while (!stopped) {
+			if (blocked) {
+				const gate = blocked;
+				blocked = undefined;
+				await waitForCapacity(gate);
+				if (stopped) return;
+			}
+			if (pendingNotice !== undefined) {
+				const notice = pendingNotice;
+				await acceptControl(() => deliverText(notice, consumed));
+				pendingNotice = undefined;
+				if (stopped) return;
+			}
 			await waitUntilOnline();
 			if (stopped) return;
 			if (opts.trackPid) {
@@ -359,55 +449,97 @@ export function spawnRemoteSession(
 				await sendRpc(deviceId, "session.info", { sessionId }, rpcOpts).then(notePid, () => {});
 				if (stopped) return;
 			}
-			attach = new AbortController();
+			const reader = new AbortController();
+			attach = reader;
+			let reading = true;
+			let abortRead: (() => void) | undefined;
 			try {
-				const result = (await sendRpc(
-					deviceId,
-					"session.attach",
-					{ sessionId, since: consumed },
-					{ ...rpcOpts, signal: attach.signal, longLived: true, onStream },
-				)) as { exitCode?: number; timedOut?: boolean; lost?: boolean; outputIncomplete?: boolean };
+				// Race abort explicitly: transports and test doubles may still settle
+				// successfully, or send late frames, after cancellation.
+				const aborted = new Promise<never>((_, reject) => {
+					abortRead = () => reject(new Error("attach paused"));
+					reader.signal.addEventListener("abort", abortRead, { once: true });
+				});
+				const result = (await Promise.race([
+					aborted,
+					sendRpc(
+						deviceId,
+						"session.attach",
+						{ sessionId, since: consumed },
+						{
+							...rpcOpts,
+							signal: reader.signal,
+							longLived: true,
+							onStream: (channel, chunk) => {
+								if (!reading || attach !== reader || reader.signal.aborted) return;
+								try {
+									onStream(channel, chunk);
+								} catch (error) {
+									failRead(error);
+								}
+							},
+						},
+					),
+				])) as {
+					exitCode?: number;
+					timedOut?: boolean;
+					lost?: boolean;
+					outputIncomplete?: boolean;
+				};
+				reading = false;
+				if (abortRead) reader.signal.removeEventListener("abort", abortRead);
 				if (stopped) return;
-				const tail = decoder.decode();
-				if (tail) opts.onData?.(tail, consumed);
+				if (blocked) continue;
 				if (result?.lost === true) {
 					// The executor restarted while this ran (session.journal.disk.v1): the
 					// output it recorded has been delivered, but the outcome was never seen.
-					opts.onRestartInterrupted?.("lost", consumed);
+					await acceptControl(() => opts.onRestartInterrupted?.("lost", consumed));
 					if (!opts.onLost)
-						deliverText(
-							"\r\n\x1b[2m[NarraFork: the device's executor restarted while this was running; the output above is all it recorded]\x1b[0m\r\n",
-							consumed,
+						await acceptControl(() =>
+							deliverText(
+								"\r\n\x1b[2m[NarraFork: the device's executor restarted while this was running; the output above is all it recorded]\x1b[0m\r\n",
+								consumed,
+							),
 						);
+					if (stopped) return;
 					finish(null, LOST_REASON);
 					return;
 				}
 				// Not released here: the owner releases after persisting the final state.
 				const exitCode = typeof result?.exitCode === "number" ? result.exitCode : null;
 				const outputIncomplete = result?.outputIncomplete === true;
-				if (outputIncomplete) opts.onRestartInterrupted?.("incomplete", consumed);
+				if (outputIncomplete)
+					await acceptControl(() => opts.onRestartInterrupted?.("incomplete", consumed));
 				if (outputIncomplete)
 					// The device could not record all of it before restarting: say so
 					// rather than present the replay as the whole output.
-					deliverText(
-						opts.onBytes
-							? "\n[NarraFork: the device could not record all of this output; part of it is missing]\n"
-							: "\r\n\x1b[2m[NarraFork: the device could not record all of this output; part of it is missing]\x1b[0m\r\n",
-						consumed,
+					await acceptControl(() =>
+						deliverText(
+							opts.onBytes
+								? "\n[NarraFork: the device could not record all of this output; part of it is missing]\n"
+								: "\r\n\x1b[2m[NarraFork: the device could not record all of this output; part of it is missing]\x1b[0m\r\n",
+							consumed,
+						),
 					);
+				if (stopped) return;
 				opts.onExit?.({ exitCode, timedOut: result?.timedOut === true, outputIncomplete });
 				finish(exitCode);
 				return;
 			} catch (error) {
+				reading = false;
 				if (stopped) return;
+				if (blocked) continue;
 				if (isConnectionLoss(error)) {
 					// The shell keeps running on the device; resume once it reconnects.
 					await yieldBeforeRetry();
 					continue;
 				}
 				// Unknown session (executor restarted), unsupported executor, bad sequence.
-				finish(null, error instanceof Error ? error.message : String(error));
+				failRead(error);
 				return;
+			} finally {
+				reading = false;
+				if (abortRead) reader.signal.removeEventListener("abort", abortRead);
 			}
 		}
 	}
@@ -580,6 +712,16 @@ export function spawnRemoteSession(
 		}
 	}
 
+	// Observe rejection immediately, even while session.open is still pending.
+	// The read barrier must never hold `ready`: startup completes before Watch
+	// registers the consumer that opens this gate.
+	const readReady = opts.readReady?.catch((error) => {
+		if (!stopped)
+			finish(
+				null,
+				`output read readiness failed: ${error instanceof Error ? error.message : String(error)}`,
+			);
+	});
 	let readyPromise: Promise<void>;
 	if (opts.open) {
 		readyPromise = openSession(opts.open).then(() => {

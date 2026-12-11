@@ -39,7 +39,7 @@ keywords:
   - 孤儿终端
   - /api/admin/terminals
 status: draft
-verified_at: 83e2424661337667518a244a4073b2b666e9d915
+verified_at: f40a2e6c9f3dc46bde16d655f8e526057157711c
 ---
 # 终端运行时
 
@@ -58,7 +58,9 @@ verified_at: 83e2424661337667518a244a4073b2b666e9d915
   - 执行器报告的缺口（`session.gap`）：先调 `interruptTextWatchesForGap`，期间这个终端后续输出（含缺口提示）暂存在 `heldOutput`，所以提示和缺口后的输出不会参与缺口前的匹配；暂存期间又来的缺口或重启中断排进同一队列，等它之前的输出写回缓冲后才处理；暂存输出写回时按约 1000 行分批（`outputPieces` / `splitOutputBytes`：在 `remote-session.ts` 随文本一起交来的完整 UTF-8 字节上切，只切在换行之后或起始字节之前，每段单独解码与整段一致，且每段都带自己确切的 `streamSeq`，所以任何时刻存的快照都与位置一致），有文本 Watch 时每批之后先检查一次（`checkTextWatchesNow`）；然后在终端里显示一行"N bytes of output were not retained"，不静默跳过。暂存期间 shell 退出时，`monitorShellExit` 先等暂存输出写回缓冲（`drainHeldOutput`）再落盘；`kill` 删除缓冲时丢弃暂存。
 - `BufferManager.append(data, streamSeq?)`：带编号的来源（执行器会话）在 xterm 解析完一批后记下位置，落盘快照写 `streamSeq`，`loadFromDisk` 读回为 `restoredStreamSeq`；不带编号的来源不写这个字段（`buffer-manager.ts`）。关机时立刻存（暂存里还没写回的输出留在续读里，由恢复后的 Watch 检查）。
 - 快照锚点（只在带编号的缓冲上）：`setDurableAnchor(id, cursor, data)` 让读取游标随每次快照存下来（`anchors`：起点行号与该行文本、观察末行、`prefixUnknown`、`data()` 在那次保存时返回的 JSON；起点行已滚出 scrollback 时存 `null`，恢复成"起点已丢失"）。游标还带着旧布局的帧、登记后改过布局、`data()` 返回 undefined 或超过 `MAX_DURABLE_ANCHOR_DATA_CHARS` 时不存；最多 `MAX_DURABLE_ANCHORS` 个。锚点是 normal 屏的行，全屏程序占着 alternate 屏时照样保存，并记下序列化里 normal 部分的长度（`anchorsAt`）。`loadFromDisk` 回放到 normal 部分结束（没有 `anchorsAt` 就是全部）、在新输出之前按行号重建游标，再回放 alternate 屏；行文本对不上就丢弃；`takeRestoredAnchors` 只交出一次，没人用的随缓冲释放。用途是终端文本 Watch 跨重启续接（见 [命令与终端工具](../agent/tools/shell.md)）。
-- 执行器会话终端恢复时如果快照带锚点，`resumeExecutorSession` 把续读的输出整个暂存，直到重启恢复挂接完对应的 Watch（`registerRestoredWatchAnchors` 返回的 promise）。
+- 执行器会话终端恢复时如果快照带锚点，`resumeExecutorSession` 通过 `remote-session.ts` 的 `readReady` 等待 Watch 重新挂接后才请求输出；终端登记与 `runtime.ready` 不等待它，避免 Watch 启动反过来等待终端恢复造成死锁。所有带序号且有文本 Watch 的输出（包括无缺口的快速回放）仍经同一有界队列：先检查初始快照，再分批检查输出，不能只等注册后让快速回放滚掉匹配。
+- 暂存预算由 `server/terminal/held-output.ts` 管理：单终端 1 MiB／1024 项，全局 8 MiB／8192 项，字符串按 UTF-16 长度、原始字节和每项固定开销计费；排队、正在处理及已授予的容量预留都记账，控制回调也受限制。拒收时仅保留一个小型容量需求，不保存 payload；原始字节复制为精确大小，队列按游标出队。全局容量按 FIFO 预留，局部满的终端不阻塞无关终端。
+- 背压反馈来自 `onData`／`onGap`／`onRestartInterrupted` 的 `{ retryAfter }`：该次输出／控制尚未被接纳，执行器读取立即取消当前 attach，忽略旧 attach 迟到帧，不推进拒收字节或 UTF-8 carry；容量释放后以最后已接纳序号续读。单次准入最多 32 KiB，只有逻辑流开头省略 BOM，分块及续读边界不得吞字符。执行器已经丢失的输出仍明确报告缺口并中断文本 Watch；背压不杀 shell。关闭、删除、关机先停止读取，再释放队列及预留；正常退出先排空、落盘，再释放会话。
 - 遗留 dtach 终端（`terminals.dtach_socket` 非空，更早版本建的）：不再新建，也不再安装或检测 dtach 依赖；还活着的照常重新 attach、查 shell pid、关闭，直到结束（`legacyDtach`）。只有重新 attach 需要 dtach 可执行文件；关闭、查进程、列出与停止孤儿 socket 只看行上的 `dtach_socket`、socket 文件和进程表；关闭未 attach 的会话要确认它已停止才标记已退出，没停住就报错、行保持 `running`。`running` 的行不算孤儿：`listOrphanSockets` 不列，`killOrphanSocket` 拒绝（409 `TERMINAL_RUNNING`），所以运行时清理不会停掉启动时保留下来的会话；关闭任何未 attach 的终端都删除它保存的输出。不自动杀掉它们——里面可能跑着 NarraFork 自己（`bun run start:dev`）。`dtachService.isAvailable()` 只在遇到这种行时才查（win32 恒为 false），会话以 `terminal-<id>.sock` 存放，服务端只持有 attach 进程（`terminal/dtach-service.ts`）。管理页列出的孤儿 socket 只能停止，不能"恢复并连入"；启动时也不再按 socket 把已退出的行复活。
 - 关闭服务时（`shutdownAll`）：dtach 终端保存缓冲、关闭 attach 进程但不杀会话，数据库状态保持 `running`；执行器会话终端保存带 `streamSeq` 的缓冲、停止读取但不杀会话，状态同样保持 `running`；直连终端和旧 `pty.open` 远程终端被杀并标记已退出（退出码 -1）。启动时 `recoverOnStartup`：
   - 有 `deviceId` 且有 `executor_session_id` 的 `running` 行：从快照的 `restoredStreamSeq` 续读（`resumeExecutorSession`）；快照没有这个字段时丢弃快照、从 0 重放设备保留的输出；设备不在线也照样恢复为已附着，等设备上线。
