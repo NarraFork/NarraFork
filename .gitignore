@@ -18,6 +18,10 @@ drizzle/meta/*
 
 frontend/routeTree.gen.ts
 server/generated/
+# The embedded draw.io editor is extracted at build time from the pinned war
+# (vendor/drawio/version.json) by `bun run prepare:drawio`; ~27 MB of third-party
+# bundles and icons, never a source file of ours.
+frontend/public/drawio/
 *.db
 *.db-journal
 *.db-wal
@@ -170,6 +174,12 @@ drizzle-postgres/meta/_generation_pending.json
 !scripts/finalize-sqlite-resource-migration.ts
 !scripts/lib/__tests__/finalize-sqlite-resource-migration.test.ts
 !scripts/lib/__tests__/generate-sqlite-migrations.test.ts
+# Build-time extraction of the embedded draw.io editor: the script, its test and the
+# pinned version/whitelist must exist in a fresh clone or the release build cannot run.
+!scripts/prepare-drawio-assets.ts
+!scripts/__tests__/
+scripts/__tests__/*
+!scripts/__tests__/prepare-drawio-assets.test.ts
 # Generated model-history trigger contracts and their migration fixtures must ship with the generators.
 !scripts/lib/generated-model-history-triggers.ts
 !scripts/lib/__tests__/model-history-migration-fixture.ts

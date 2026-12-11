@@ -129,6 +129,7 @@
 		"build:remote": "bun scripts/build-remote-frontend.ts",
 		"build:remote:assets": "bunx vite build --config frontend/vite.remote.config.ts",
 		"build:cross": "bun scripts/build-cross-platform.ts",
+		"prepare:drawio": "bun scripts/prepare-drawio-assets.ts",
 		"build:update-server": "bun scripts/build-update-server.ts",
 		"build:linux": "bun scripts/build-cross-platform.ts --platform=linux",
 		"build:linux-arm64": "bun scripts/build-cross-platform.ts --platform=linux-arm64",

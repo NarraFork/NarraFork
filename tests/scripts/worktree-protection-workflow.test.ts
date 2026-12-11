@@ -64,7 +64,12 @@ describe("worktree protection lifecycle CI", () => {
 		expect(step?.["continue-on-error"]).toBeUndefined();
 		const command = step?.run?.trim().split(/\s+/) ?? [];
 		expect(command.slice(0, 3)).toEqual(["bun", "test", "--isolate"]);
-		expect(command.slice(3)).toEqual(relatedTests);
+		// Raised per-test allowance, not leniency: these lanes spawn real processes
+		// and write megabytes to disk, which overruns bun's 5s default on the Windows
+		// runner — the same commit has both passed and failed there. A timeout is
+		// neither a retry nor error suppression, so it is allowed here by name.
+		expect(command[3]).toBe("--timeout=30000");
+		expect(command.slice(4)).toEqual(relatedTests);
 		expect(step?.run).not.toMatch(/\|\|\s*(?:true|:)|exit\s+0|--retry|--test-name/);
 		for (const path of relatedTests) expect(existsSync(join(root, path)), path).toBe(true);
 	});

@@ -8,6 +8,11 @@ import type {
 	BackgroundTaskListDelta,
 	BackgroundTaskProgressFrame,
 } from "@shared/background-task-list";
+import type {
+	DrawioSessionChangedMessage,
+	DrawioSessionCountMessage,
+	DrawioSessionCreatedMessage,
+} from "@shared/drawio";
 import type { NativeMediaFallbackWarning } from "@shared/media-attachments";
 import type { SubagentModelInheritance } from "@shared/model-inheritance";
 import type { CatchUpCursor } from "@shared/narrator-catch-up";
@@ -111,6 +116,10 @@ export type NarratorServerMessage =
 	| NarratorWsSubscriptionLimitError
 	| RecentTabsSnapshotMessage
 	| NarratorListStateSnapshotMessage
+	// draw.io canvas session lifecycle (see shared/drawio.ts)
+	| DrawioSessionCreatedMessage
+	| DrawioSessionChangedMessage
+	| DrawioSessionCountMessage
 	| { type: "message"; narratorId: string; message: unknown }
 	| { type: "stream_event"; narratorId: string; event: unknown }
 	| { type: "permission_request"; narratorId: string; request: unknown }

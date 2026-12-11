@@ -29,10 +29,12 @@ import {
 import { notifications } from "@mantine/notifications";
 import type { FileReferenceEditorSelection, FileTarget } from "@shared/file-reference";
 import {
+	IconChartDots,
 	IconFileText,
 	IconFlask,
 	IconFolder,
 	IconGitBranch,
+	IconHierarchy,
 	IconInfoCircle,
 	IconMessages,
 	IconNotebook,
@@ -114,6 +116,11 @@ const BackgroundTasksPanel = lazy(() =>
 );
 const BrowserPanel = lazy(() =>
 	import("../browser/BrowserPanel").then((m) => ({ default: m.BrowserPanel })),
+);
+// Deliberately lazy: the panel mounts a same-origin iframe whose editor bundle is tens of
+// megabytes, so it must never join the first-screen graph.
+const DrawioPanel = lazy(() =>
+	import("../drawio/DrawioPanel").then((m) => ({ default: m.DrawioPanel })),
 );
 const SpecPanel = lazy(() => import("../spec/SpecPanel").then((m) => ({ default: m.SpecPanel })));
 const AppearancePanel = lazy(() =>
@@ -753,6 +760,66 @@ export function BrowserDockPanel(props: IDockviewPanelProps<NarratorBoundPanelPa
 					narratorId={narratorId}
 					sessionCount={dock?.browserInfo.sessionCount}
 					visualChange={dock?.browserInfo.visualChange}
+					chromeless
+				/>
+			</LazyPanelBoundary>
+		</ToolPanelShell>
+	);
+}
+
+export function DrawioDockPanel(props: IDockviewPanelProps<NarratorBoundPanelParams>) {
+	const { t } = useTranslation("narrator");
+	const dock = useNarratorDockContext();
+	// Live context is the source of truth (see ChatDockPanel note).
+	const narratorId = dock?.narratorId ?? props.params.narratorId;
+
+	useLayoutEffect(() => {
+		const title = t("drawio.title");
+		if (title && title !== props.api.title) {
+			props.api.setTitle(title);
+		}
+	}, [t, props.api]);
+
+	// The canvas a panel shows is per-panel, not global: two tabs may sit on two
+	// different diagrams, so the subject id comes from this panel's own params.
+	const [sessionId, setSessionId] = useState<string | null>(props.params.drawioSessionId ?? null);
+	useEffect(() => {
+		setSessionId(props.params.drawioSessionId ?? null);
+	}, [props.params.drawioSessionId]);
+
+	const handleSelectSession = useCallback(
+		(nextSessionId: string) => {
+			setSessionId(nextSessionId);
+			props.api.updateParameters({ drawioSessionId: nextSessionId });
+		},
+		[props.api],
+	);
+
+	const handleSessionClosed = useCallback(
+		(closedId: string) => {
+			setSessionId((current) => {
+				if (current !== closedId) return current;
+				props.api.updateParameters({ drawioSessionId: undefined });
+				return null;
+			});
+		},
+		[props.api],
+	);
+
+	return (
+		<ToolPanelShell
+			title={t("drawio.title")}
+			icon={<IconChartDots size={16} color="var(--mantine-color-grape-5)" />}
+			props={props}
+			subjectId={sessionId ?? "__drawio__"}
+			detachKind="drawio"
+		>
+			<LazyPanelBoundary>
+				<DrawioPanel
+					narratorId={narratorId}
+					sessionId={sessionId}
+					onSelectSession={handleSelectSession}
+					onSessionClosed={handleSessionClosed}
 					chromeless
 				/>
 			</LazyPanelBoundary>
@@ -1523,6 +1590,7 @@ export const narratorDockComponents: Record<
 	spec: SpecDockPanel,
 	git: GitDockPanel,
 	browser: BrowserDockPanel,
+	drawio: DrawioDockPanel,
 	tasks: TasksDockPanel,
 	search: SearchDockPanel,
 	userchat: UserChatDockPanel,
