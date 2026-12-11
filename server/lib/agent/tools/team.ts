@@ -26,6 +26,7 @@ import {
 } from "@shared/project-teams";
 import { z } from "zod/v4";
 import { AppError } from "../../errors";
+import { mergeBaseCommand } from "../../prompts/team-lead";
 import type { ToolContext, ToolDefinition, ToolResult } from "../types";
 
 export const TEAM_TOOL_NAME = "Team";
@@ -58,7 +59,7 @@ const confirmedLossSchema = z
  */
 const REMOVED_ACTION_HINTS: Readonly<Record<string, string>> = {
 	"work.sync":
-		"work.sync was removed: have the item's worker merge its base in with git merge in the item's worktree (a merge commit; for an origin/<branch> base, git fetch origin first; never a rebase). Nothing was recorded.",
+		"work.sync was removed: have the item's worker merge its base in with git merge --no-ff in the item's worktree (a merge commit; for an origin/<branch> base, git fetch origin first; never a rebase). Nothing was recorded.",
 	decision: "decision was removed: say it in your report. Nothing was recorded.",
 };
 
@@ -68,6 +69,25 @@ function removedActionHint(args: unknown): string | null {
 	return typeof action === "string" && Object.hasOwn(REMOVED_ACTION_HINTS, action)
 		? (REMOVED_ACTION_HINTS[action] ?? null)
 		: null;
+}
+
+/**
+ * A refused Team input, as the tool's own errors read (`{ error: { code, message } }`), with the
+ * hint for a retired action. Used by the executor's validation (which runs first in production)
+ * and by `execute` itself. The message lists issue paths and Zod's text, never the raw input.
+ */
+function formatTeamValidationError(error: z.ZodError, input: unknown): string {
+	const removed = removedActionHint(input);
+	return JSON.stringify({
+		error: {
+			code: "INVALID_ARGUMENT",
+			message: error.issues
+				.slice(0, 5)
+				.map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`)
+				.join("; "),
+		},
+		...(removed ? { nextAction: removed } : {}),
+	});
 }
 
 export const teamToolParameters = z.object({
@@ -110,7 +130,7 @@ export const teamToolParameters = z.object({
 		.max(TEAM_BRANCH_MAX_LENGTH)
 		.optional()
 		.describe(
-			"work.create: the branch the item starts from (its commit now, never fetched) and merges back into, instead of the team's base: a local branch, origin/<branch> (as last fetched: git fetch origin first when you need the latest), or another work item's branch to stack on it (that item, while unfinished, is added to dependsOn). Not a tag, commit id or HEAD. work.update: move an unfinished item to another base (off a stacked branch, the dependency the stacking added is dropped); only the record changes, so have its worker git merge the new base.",
+			"work.create: the branch the item starts from (its commit now, never fetched) and merges back into, instead of the team's base: a local branch, origin/<branch> (as last fetched: git fetch origin first when you need the latest), or another work item's branch to stack on it (that item, while unfinished, is added to dependsOn). Not a tag, commit id or HEAD. work.update: move an unfinished item to another base (off a stacked branch, the dependency the stacking added is dropped); only the record changes, so have its worker git merge --no-ff the new base.",
 		),
 	verdict: z
 		.enum(TEAM_REVIEW_VERDICTS)
@@ -328,7 +348,7 @@ async function run(input: TeamInput, ctx: ToolContext): Promise<ToolResult> {
 						? `It starts from the branch of "${stackedOn.title}" (${stackedOn.id})${view.dependsOn.includes(stackedOn.id) ? ", which is in its dependsOn: when that item merges, the note tells you to move this item's base to where it merged" : ""}. `
 						: "") +
 					(view.blockedBy.length > 0
-						? 'It waits for the items in blockedBy to merge; you get a note when a merge leaves it waiting for nothing (a cancelled one is no longer waited for, but a cancel sends no note): then, for a dependency merged into the same base as this item, delegate it with Agent({ workdir: item.worktree, subagent_type: "worker", prompt }), the prompt starting with: bring the base in with a merge commit in the worktree (git merge <base>; for an origin/<branch> base, git fetch origin first), never a rebase (the note says when a dependency merged into another base, which its own base does not bring in). Nothing stops you from starting it earlier.'
+						? 'It waits for the items in blockedBy to merge; you get a note when a merge leaves it waiting for nothing (a cancelled one is no longer waited for, but a cancel sends no note): then, for a dependency merged into the same base as this item, delegate it with Agent({ workdir: item.worktree, subagent_type: "worker", prompt }), the prompt starting with: bring the base in with a merge commit in the worktree (git merge --no-ff <base>; for an origin/<branch> base, git fetch origin first), never a rebase (the note says when a dependency merged into another base, which its own base does not bring in). Nothing stops you from starting it earlier.'
 						: 'Delegate it with Agent({ workdir: item.worktree, subagent_type: "worker", prompt }); no approval is needed for this directory.'),
 			});
 		}
@@ -349,8 +369,8 @@ async function run(input: TeamInput, ctx: ToolContext): Promise<ToolResult> {
 						? `Its base was already ${moved.previous}; nothing changed.`
 						: `Its base is now ${view.baseRef} (was ${moved.previous}). Only the record changed: its branch does not have the new base yet. ${
 								label
-									? `Send its worker ("${label}") the instruction to git merge ${view.baseRef} in its worktree with a merge commit (never a rebase), resolve conflicts, run the related checks and report.`
-									: `When you delegate it, put "git merge ${view.baseRef} with a merge commit (never a rebase), then resolve conflicts and run the related checks" first in the brief.`
+									? `Send its worker ("${label}") the instruction to bring the new base in with a merge commit in its worktree (${mergeBaseCommand(view.baseRef, "en")}; never a rebase), resolve conflicts, run the related checks and report.`
+									: `When you delegate it, put "bring the new base in with a merge commit (${mergeBaseCommand(view.baseRef, "en")}; never a rebase), then resolve conflicts and run the related checks" first in the brief.`
 							}`,
 				);
 				if (moved.dependencyAdded && moved.stackedOn)
@@ -370,7 +390,7 @@ async function run(input: TeamInput, ctx: ToolContext): Promise<ToolResult> {
 				notes.push(
 					view.blockedBy.length > 0
 						? "It waits for the items in blockedBy to merge; you get a note when a merge leaves it waiting for nothing (a cancel sends no note). Nothing stops you from starting it earlier."
-						: "It waits for nothing: delegate it with Agent({ workdir: item.worktree, ... }), the prompt starting with: bring the base in with a merge commit in the worktree (git merge <base>; for an origin/<branch> base, git fetch origin first), never a rebase.",
+						: "It waits for nothing: delegate it with Agent({ workdir: item.worktree, ... }), the prompt starting with: bring the base in with a merge commit in the worktree (git merge --no-ff <base>; for an origin/<branch> base, git fetch origin first), never a rebase.",
 				);
 			return result({
 				item: view,
@@ -572,30 +592,17 @@ export const teamTool: ToolDefinition = {
 		"work.review records one advisory review round (verdict, findings, a short summary of them, reviewer) for people to read; it never changes the item's state; " +
 		"work.ready marks an item done, no review required (refused while its worktree has uncommitted changes; in a repository with knowledge/index.md, a branch that changed code a knowledge node anchors without updating that node, or added a source file no node anchors, is still marked, with warnings.knowledge listing them for the worker to fix); " +
 		"work.merged records that you or a worker merged the item into its base with git or gh (item; commit, by default the item's branch tip, for a squash merge the squash commit; pr, a number or URL): the commit must be in the local base branch or origin/<base> of the project repository, else it is refused with TEAM_WORK_ITEM_NOT_IN_BASE (git fetch first), as is a commit the branch already had when the item was created; " +
-		"to bring the base into an item's branch, have its worker merge it with a merge commit in the item's worktree (git merge <base>; for an origin/<branch> base, git fetch origin first), never a rebase; " +
+		"to bring the base into an item's branch, have its worker merge it with a merge commit in the item's worktree (git merge --no-ff <base>; for an origin/<branch> base, git fetch origin first), never a rebase; " +
 		"work.cancel stops tracking an item; cleanup removes a cancelled or merged item's worktree (never its branch) and always asks a person; " +
 		"brief reads or replaces the team brief every subagent follows; " +
 		"checkin schedules one wake-up of this session after N minutes; " +
 		"lock.status lists the project's exclusive paths (a person sets them in the project settings; agents never add one) with each one's holder; lock.assign gives one exclusive path (path) to a running member of your team (holder: a subagent's id or alias, or \"self\"), or moves it to another member, and is refused (TEAM_PATH_LOCK_HELD) while another team holds it; lock.release frees one your team holds. Only the file writes of the holder and of the helper subagents it starts (not a work item's worker: a lock you hold does not let your workers write) may change paths under an exclusive path; with no holder every agent write there is refused.",
 	parameters: teamToolParameters,
+	formatValidationError: formatTeamValidationError,
 	async execute(args, ctx): Promise<ToolResult> {
 		const parsed = teamToolParameters.safeParse(args);
-		if (!parsed.success) {
-			const removed = removedActionHint(args);
-			return result(
-				{
-					error: {
-						code: "INVALID_ARGUMENT",
-						message: parsed.error.issues
-							.slice(0, 5)
-							.map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`)
-							.join("; "),
-					},
-					...(removed ? { nextAction: removed } : {}),
-				},
-				true,
-			);
-		}
+		if (!parsed.success)
+			return { output: formatTeamValidationError(parsed.error, args), isError: true };
 		try {
 			return await run(parsed.data, ctx);
 		} catch (cause) {

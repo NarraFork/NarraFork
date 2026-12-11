@@ -1364,7 +1364,7 @@ async function executeToolUntraced(
 		if (!parsed.success) {
 			return {
 				output: tool.formatValidationError
-					? tool.formatValidationError(parsed.error)
+					? tool.formatValidationError(parsed.error, effectiveInput)
 					: `Invalid parameters: ${parsed.error.message}`,
 				isError: true,
 				durationMs: Date.now() - start,

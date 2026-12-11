@@ -602,7 +602,7 @@ describe("P6a: removed Team actions", () => {
 		for (const [input, hint] of [
 			[
 				{ action: "work.sync", item: item.id },
-				"work.sync was removed: have the item's worker merge its base in with git merge",
+				"work.sync was removed: have the item's worker merge its base in with git merge --no-ff",
 			],
 			[
 				{ action: "decision", text: "Kept the old API name." },
@@ -918,7 +918,7 @@ describe("P3a: a work item's own base", () => {
 		expect(notes[0]).toContain(
 			`Team work.update { item: "${stacked.body.item.id}", base: "main" }`,
 		);
-		expect(notes[0]).toContain("git merge main");
+		expect(notes[0]).toContain("git merge --no-ff refs/heads/main");
 		// Every live item made from its branch is listed with the move: the isolated one (no
 		// dependency at all) and the one still waiting for another item.
 		for (const id of [isolatedRow?.id ?? "", waiting.body.item.id])
@@ -1076,7 +1076,7 @@ describe("P3a: a work item's own base", () => {
 		expect(moved.body).toMatchObject({ changed: true, base: { from: "main", to: "release" } });
 		expect(moved.body.item.baseRef).toBe("release");
 		expect(moved.body.nextAction).toContain("Only the record changed");
-		expect(moved.body.nextAction).toContain("git merge release");
+		expect(moved.body.nextAction).toContain("git merge --no-ff refs/heads/release");
 		expect(await git(["rev-parse", "HEAD"], second.body.item.worktree)).toBe(head);
 		expect(events(second.body.item.id).map((event) => event.kind)).toContain("work.base_changed");
 		const again = await team({ action: "work.update", item: second.body.item.id, base: "release" });

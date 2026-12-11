@@ -25,7 +25,7 @@ import type { ToolContext } from "../../../lib/agent/types";
 import { AppError } from "../../../lib/errors";
 import { eventBus } from "../../../lib/event-bus";
 import { generateId } from "../../../lib/id";
-import { unblockedNote } from "../../../lib/prompts/team-lead";
+import { mergeBaseCommand, unblockedNote } from "../../../lib/prompts/team-lead";
 import { safeSpawn } from "../../../lib/spawn";
 import { readBoardItem } from "../team-board";
 import {
@@ -557,18 +557,18 @@ describe("work item dependencies", () => {
 		expect(unblockedNote("zh-CN", input)).toBe(unblockedNote("zh-CN", input));
 		expect(unblockedNote("zh-CN", input).split("\n").slice(0, 3)).toEqual([
 			"「Schema」已合并（it-0）：依赖它的这些工作项不再等待任何依赖",
-			"- 「Login form」（it-1）：未开工，先把基线合进来（git merge <基线>）",
-			"- 「Signup」（it-2）：进行中，建议让工人把基线合进来（git merge <基线>）",
+			"- 「Login form」（it-1）：未开工，先把基线合进来（git merge --no-ff <基线>）",
+			"- 「Signup」（it-2）：进行中，建议让工人把基线合进来（git merge --no-ff <基线>）",
 		]);
 		expect(unblockedNote("en", input).split("\n").slice(0, 3)).toEqual([
 			'"Schema" merged (it-0): these items that depend on it wait for nothing now',
-			'- "Login form" (it-1): not started — bring its base in first (git merge <base>)',
-			'- "Signup" (it-2): in progress — consider having its worker bring its base in (git merge <base>)',
+			'- "Login form" (it-1): not started — bring its base in first (git merge --no-ff <base>)',
+			'- "Signup" (it-2): in progress — consider having its worker bring its base in (git merge --no-ff <base>)',
 		]);
 		for (const locale of ["en", "zh-CN"] as const) {
 			// P6a: the worker brings the base in with a merge commit; there is no work.sync.
 			expect(unblockedNote(locale, input)).not.toContain("work.sync");
-			expect(unblockedNote(locale, input)).toContain("git merge <");
+			expect(unblockedNote(locale, input)).toContain("git merge --no-ff <");
 			expect(unblockedNote(locale, input)).toContain("rebase");
 			expect(unblockedNote(locale, input).split("\n")).toHaveLength(5);
 			// Only the advice that applies: none for in-progress items when there is none.
@@ -701,14 +701,14 @@ describe("work item dependencies", () => {
 		const en = unblockedNote("en", input).split("\n");
 		expect(en).toEqual([
 			'"Schema" merged into main (it-0): these items that depend on it wait for nothing now',
-			'- "Docs" (it-1): not started — bring its base in first (git merge main)',
+			'- "Docs" (it-1): not started — bring its base in first (git merge --no-ff refs/heads/main)',
 			'- "API" (it-2): in progress; it is based on release, so bringing its base in won\'t bring this merge until it reaches release',
 			"When you delegate one on the same base that is not started yet with Agent({ workdir: <its worktree> }), put first in the brief: bring the base in with a merge commit in the worktree (the command on its line), never a rebase.",
 		]);
 		const zh = unblockedNote("zh-CN", input).split("\n");
 		expect(zh.slice(0, 3)).toEqual([
 			"「Schema」已合并到 main（it-0）：依赖它的这些工作项不再等待任何依赖",
-			"- 「Docs」（it-1）：未开工，先把基线合进来（git merge main）",
+			"- 「Docs」（it-1）：未开工，先把基线合进来（git merge --no-ff refs/heads/main）",
 			"- 「API」（it-2）：进行中；它基于 release，合进它的基线也带不来这次合并，要等它进入 release",
 		]);
 		// The in-progress advice is only for same-base items: none here.
@@ -721,7 +721,7 @@ describe("work item dependencies", () => {
 			items: [{ id: "it-1", title: "Docs", started: true, base: "origin/main", otherBase: false }],
 		});
 		expect(onOrigin).toContain(
-			'- "Docs" (it-1): in progress — consider having its worker bring its base in (git fetch origin, then git merge origin/main)',
+			'- "Docs" (it-1): in progress — consider having its worker bring its base in (git fetch origin, then git merge --no-ff refs/remotes/origin/main)',
 		);
 	});
 
@@ -737,15 +737,107 @@ describe("work item dependencies", () => {
 			],
 		};
 		expect(unblockedNote("en", input).split("\n").slice(1, 4)).toEqual([
-			'- "Docs" (it-1): not started — bring its base in first (git merge main)',
-			'- "API" (it-2): in progress — consider having its worker bring its base in (git fetch origin, then git merge origin/main)',
-			'- "UI" (it-3): in progress — consider having its worker bring its base in (git fetch origin, then git merge origin/main)',
+			'- "Docs" (it-1): not started — bring its base in first (git merge --no-ff refs/heads/main)',
+			'- "API" (it-2): in progress — consider having its worker bring its base in (git fetch origin, then git merge --no-ff refs/remotes/origin/main)',
+			'- "UI" (it-3): in progress — consider having its worker bring its base in (git fetch origin, then git merge --no-ff refs/remotes/origin/main)',
 		]);
 		expect(unblockedNote("zh-CN", input).split("\n").slice(1, 4)).toEqual([
-			"- 「Docs」（it-1）：未开工，先把基线合进来（git merge main）",
-			"- 「API」（it-2）：进行中，建议让工人把基线合进来（git fetch origin，再 git merge origin/main）",
-			"- 「UI」（it-3）：进行中，建议让工人把基线合进来（git fetch origin，再 git merge origin/main）",
+			"- 「Docs」（it-1）：未开工，先把基线合进来（git merge --no-ff refs/heads/main）",
+			"- 「API」（it-2）：进行中，建议让工人把基线合进来（git fetch origin，再 git merge --no-ff refs/remotes/origin/main）",
+			"- 「UI」（it-3）：进行中，建议让工人把基线合进来（git fetch origin，再 git merge --no-ff refs/remotes/origin/main）",
 		]);
+	});
+
+	test("merge commands use whole, fully qualified refs, so a same-named tag never wins", async () => {
+		expect(mergeBaseCommand("main", "en")).toBe("git merge --no-ff refs/heads/main");
+		expect(mergeBaseCommand("origin/main", "en")).toBe(
+			"git fetch origin, then git merge --no-ff refs/remotes/origin/main",
+		);
+		expect(mergeBaseCommand("origin/main", "zh-CN")).toBe(
+			"git fetch origin，再 git merge --no-ff refs/remotes/origin/main",
+		);
+		expect(mergeBaseCommand("team/api-1a2b3c4d", "en")).toBe(
+			"git merge --no-ff refs/heads/team/api-1a2b3c4d",
+		);
+		// Not a ref (or unknown): the placeholder, never a clipped or forged name.
+		expect(mergeBaseCommand(null, "en")).toBe("git merge --no-ff <base>");
+		expect(mergeBaseCommand("main\nrm -rf x", "zh-CN")).toBe("git merge --no-ff <基线>");
+
+		// In a real repository, a tag named like the branch: the short name is ambiguous and git
+		// takes the tag; refs/heads/<b> is the branch.
+		const repository = join(temporary, "repository");
+		const run = async (...args: string[]) => {
+			const result = await safeSpawn({
+				cmd: [
+					"git",
+					"-C",
+					repository,
+					"-c",
+					"user.name=T",
+					"-c",
+					"user.email=t@e.test",
+					"-c",
+					"commit.gpgsign=false",
+					...args,
+				],
+				timeout: 20_000,
+				maxOutputBytes: 64 * 1024,
+			});
+			if (result.exitCode !== 0) throw new Error(`git ${args[0]}: ${result.stderr}`);
+			return result.stdout.trim();
+		};
+		const tagged = await run("rev-parse", "release");
+		await run("checkout", "-q", "release");
+		await run("commit", "-q", "--allow-empty", "-m", "release moves on");
+		await run("checkout", "-q", "main");
+		await run("tag", "release", tagged);
+		const branchTip = await run("rev-parse", "refs/heads/release");
+		expect(branchTip).not.toBe(tagged);
+		expect(await run("rev-parse", "release")).toBe(tagged);
+		const command = mergeBaseCommand("release", "en");
+		const ref = command.split(" ").at(-1) ?? "";
+		expect(ref).toBe("refs/heads/release");
+		expect(await run("rev-parse", ref)).toBe(branchTip);
+		// The merge the command names brings the branch, not the tag, as a merge commit.
+		await run("merge", "--no-ff", "-q", "-m", "bring the base in", ref);
+		expect((await run("rev-list", "--parents", "-n", "1", "HEAD")).split(" ")).toEqual([
+			expect.any(String),
+			expect.any(String),
+			branchTip,
+		]);
+	});
+
+	test("a 150-character base is written whole in the note's commands", () => {
+		const base = `feature/${"a".repeat(142)}`;
+		expect(base).toHaveLength(150);
+		for (const locale of ["en", "zh-CN"] as const) {
+			const text = unblockedNote(locale, {
+				merged: { id: "it-0", title: "Schema", base },
+				items: [{ id: "it-1", title: "Docs", started: false, base, mergeFrom: base }],
+				stacked: [{ id: "s1", title: "Try it", started: true }],
+			});
+			expect(text).toContain(`git merge --no-ff refs/heads/${base}`);
+			expect(text).toContain(`base: "${base}"`);
+			expect(text).not.toContain("…");
+		}
+		// Many long lines: whole lines are dropped and counted, never a clipped ref.
+		const many = Array.from({ length: 20 }, (_, index) => ({
+			id: `s-${index}`,
+			title: "x".repeat(80),
+			started: false,
+		}));
+		const text = unblockedNote("en", {
+			merged: { id: "m", title: "Schema", base },
+			items: [],
+			stacked: many,
+		});
+		const lines = text.split("\n");
+		const itemLines = lines.filter((line) => line.startsWith('- "'));
+		expect(itemLines.length).toBeGreaterThan(0);
+		expect(itemLines.length).toBeLessThan(20);
+		expect(lines.at(-1)).toBe(`- and ${20 - itemLines.length} more`);
+		for (const line of itemLines)
+			expect(line.endsWith(`then have its worker git merge --no-ff refs/heads/${base}`)).toBe(true);
 	});
 
 	test("a merge's note gives mixed main / origin/main dependents their own commands", async () => {
@@ -768,13 +860,13 @@ describe("work item dependencies", () => {
 		await settle();
 		const text = delivered[0]?.text ?? "";
 		expect(text).toContain(
-			`"Docs" (${local.id}): not started — bring its base in first (git merge main)`,
+			`"Docs" (${local.id}): not started — bring its base in first (git merge --no-ff refs/heads/main)`,
 		);
 		expect(text).toContain(
-			`"API" (${remote.id}): not started — bring its base in first (git fetch origin, then git merge origin/main)`,
+			`"API" (${remote.id}): not started — bring its base in first (git fetch origin, then git merge --no-ff refs/remotes/origin/main)`,
 		);
 		expect(text).toContain(
-			`"UI" (${old.id}): not started — bring its base in first (git fetch origin, then git merge origin/main)`,
+			`"UI" (${old.id}): not started — bring its base in first (git fetch origin, then git merge --no-ff refs/remotes/origin/main)`,
 		);
 		// work.list shows the merge ref only where it differs from the base it shows.
 		const listed = listWorkItems(LEAD).items;
@@ -815,7 +907,7 @@ describe("P3a: the merge note lists the items made from the merged item's branch
 		});
 		expect(only.split("\n")).toEqual([
 			`"Schema" merged into main (m1): these items were made from its branch; move their base to where it merged:`,
-			`- "Try it" (s1): in progress; move its base to main with Team work.update { item: "s1", base: "main" }, then have its worker git merge main`,
+			`- "Try it" (s1): in progress; move its base to main with Team work.update { item: "s1", base: "main" }, then have its worker git merge --no-ff refs/heads/main`,
 		]);
 		const both = unblockedNote("zh-CN", {
 			merged,

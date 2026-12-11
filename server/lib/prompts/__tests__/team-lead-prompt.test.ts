@@ -63,7 +63,7 @@ describe("team lead prompt", () => {
 		expect(zh).not.toContain("不要自己去合并工作项、推送分支或发起 PR。");
 		for (const phrase of [
 			"bring the base in with a merge commit (never a rebase)",
-			"git merge origin/<base> (a fetch does not move the local <base>)",
+			"git merge --no-ff origin/<base> (a fetch does not move the local <base>)",
 			// A local base does not follow origin: the coordinator picks origin/<branch> for that.
 			"A local base moves only when someone updates it (a fetch does not move it): to follow origin, use origin/<branch> as the base and git fetch origin first.",
 			"A commit the branch already had when the item was created is refused the same way",
@@ -80,7 +80,7 @@ describe("team lead prompt", () => {
 			expect(en).toContain(phrase);
 		for (const phrase of [
 			"用合并提交把基线合进来（永远不 rebase）",
-			"git merge origin/<基线>",
+			"git merge --no-ff origin/<基线>",
 			"本地基线只有有人更新它时才会移动（fetch 不会移动它）",
 			"gh pr create --base <基线>",
 			"git merge --no-ff <分支>",
@@ -199,7 +199,7 @@ describe("team lead prompt", () => {
 			expect(prompt).not.toContain('action: "decision"');
 		}
 		for (const phrase of [
-			"have the item's worker do it in the item's worktree with a merge commit: git merge <base>, or for an origin/<branch> base git fetch origin, then git merge origin/<branch>",
+			"have the item's worker do it in the item's worktree with a merge commit: git merge --no-ff <base>, or for an origin/<branch> base git fetch origin, then git merge --no-ff origin/<branch>",
 			"Never a rebase, never a force-push.",
 			"A member who wants an item changed says so in this conversation",
 			"the item's state does not change",
@@ -208,12 +208,22 @@ describe("team lead prompt", () => {
 			expect(en).toContain(phrase);
 		expect(en).not.toMatch(/\breturn(s|ed)? (an |the )?(work )?item/i);
 		for (const phrase of [
-			"让这个工作项的工人在它的 worktree 里用合并提交合进来：git merge <基线>；基线是 origin/<分支> 时先 git fetch origin，再 git merge origin/<分支>",
+			"让这个工作项的工人在它的 worktree 里用合并提交合进来：git merge --no-ff <基线>；基线是 origin/<分支> 时先 git fetch origin，再 git merge --no-ff origin/<分支>",
 			"成员想让某个工作项改动时，会在这段对话里直接说",
 			"工作项状态不变",
 		])
 			expect(zh).toContain(phrase);
 		expect(zh).not.toContain("面板上退回");
+	});
+
+	test("every instruction to bring a base in or merge asks for a merge commit (--no-ff)", () => {
+		for (const locale of ["en", "zh-CN"] as const) {
+			// The coordinator protocol and the rules every team subagent gets.
+			for (const text of [getTeamLeadPrompt(locale), getTeamBriefSection(locale, "b") ?? ""]) {
+				expect(text).toContain("git merge --no-ff");
+				expect(text).not.toMatch(/git merge (?!--no-ff)/);
+			}
+		}
 	});
 
 	test("P6a: an open change request holds the item's merge until the fix and work.ready", () => {
@@ -232,7 +242,7 @@ describe("team lead prompt", () => {
 			"git ls-remote --exit-code origin refs/heads/<base>",
 			"Anything else: you do not know, so stop and ask the person",
 			"git fetch origin +refs/heads/<base>:refs/remotes/origin/<base>",
-			"for a pull request refresh origin/<base>, then git merge origin/<base>",
+			"for a pull request refresh origin/<base>, then git merge --no-ff origin/<base>",
 			"refresh origin/<base> there and call it again",
 			"when origin does not have <base> (exit code 2 above; never push it there yourself)",
 		])
@@ -355,7 +365,7 @@ describe("P3a: an item based on origin/<branch> in the merge instructions", () =
 		for (const locale of ["en", "zh-CN"] as const) {
 			const prompt = getTeamLeadPrompt(locale);
 			expect(prompt).toContain("gh pr create --base release");
-			expect(prompt).toContain("git merge origin/release");
+			expect(prompt).toContain("git merge --no-ff origin/release");
 			expect(prompt).not.toMatch(/gh pr create --base origin\//);
 			expect(prompt).toMatch(/(not|不是) origin\/origin\/release/);
 		}
