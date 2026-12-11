@@ -949,6 +949,8 @@
 	"modelUnavailableWaitingDesc": "{{model}} 当前没有可用凭据，正在等待恢复 — 可随时中断以停止等待。",
 	"modelUnavailableRecoveredTitle": "模型已恢复",
 	"modelUnavailableRecoveredDesc": "{{model}} 已重新可用，正在继续。",
+	"subagentModelUnavailableWaitingTitle": "子代理正在等待模型恢复",
+	"subagentModelUnavailableWaitingDesc": "子代理因 {{model}} 暂时不可用而处于等待状态。可切换其模型或停止该子代理。",
 	"status_capacity": "等待上游容量恢复",
 	"status_rate_limit": "等待限流解除",
 	"providerRetryTimeUnknown": "上游重试时间未知",

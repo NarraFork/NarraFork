@@ -1,3 +1,4 @@
+import { isAutoModelValue } from "@shared/auto-model";
 import { parseModelId } from "@shared/model-id";
 import type { ReasoningEffort } from "@shared/reasoning-effort";
 import {
@@ -11,6 +12,7 @@ import { toolRegistry } from "./agent/tool-registry";
 import { OPTIONAL_TOOLS } from "./agent/tools/index";
 import type { ToolDefinition } from "./agent/types";
 import { parseTraits } from "./narrator-utils";
+import { resolveKnownUnavailableNugModel } from "./nug-model-availability";
 import { getSubagentVisibleModels, resolveAllowedModelCandidateMatch, settings } from "./settings";
 import { expandAllowedPoolForDisplay, listConcreteModelsForReference } from "./settings/provider";
 
@@ -365,31 +367,71 @@ export function resolveSubagentModelSelectionFromPolicy(
 	};
 	if (params.explicitModel) return matchCandidate(params.explicitModel);
 
+	let unavailableCandidateFallback: SubagentModelSelection | undefined;
 	for (const candidate of params.candidates) {
 		const resolved = matchCandidate(candidate);
-		if (resolved) return resolved;
+		if (!resolved) continue;
+		if (!isModelReferenceKnownUnavailable(resolved.model)) return resolved;
+		unavailableCandidateFallback ??= resolved;
 	}
-	const preferred = selectPoolEntryForProvider(params.policy.models, params.preferredProvider);
+	const preferredAvailable = selectPoolEntryForProvider(
+		params.policy.models,
+		params.preferredProvider,
+		true,
+	);
+	if (preferredAvailable) return preferredAvailable;
+	const firstAvailable = params.policy.models.find(
+		(entry) => !isModelReferenceKnownUnavailable(entry.model),
+	);
+	if (firstAvailable) return { model: firstAvailable.model, poolEntry: firstAvailable };
+	if (unavailableCandidateFallback) return unavailableCandidateFallback;
+	const preferred = selectPoolEntryForProvider(
+		params.policy.models,
+		params.preferredProvider,
+		false,
+	);
 	if (preferred) return preferred;
 	const poolEntry = params.policy.models[0];
 	return poolEntry ? { model: poolEntry.model, poolEntry } : undefined;
 }
 
+function isConcreteModelKnownUnavailable(model: string): boolean {
+	const provider = parseModelId(model).provider;
+	return !!provider && resolveKnownUnavailableNugModel(model, provider) !== null;
+}
+
+function isModelReferenceKnownUnavailable(model: string): boolean {
+	const concrete = listConcreteModelsForReference(model);
+	if (concrete.length > 0) {
+		return concrete.every(isConcreteModelKnownUnavailable);
+	}
+	return isConcreteModelKnownUnavailable(model);
+}
+
 /**
  * First pool entry (in pool order) able to reach `provider`, resolved to that
  * provider's concrete member so aggregations do not route elsewhere at creation.
+ * `auto:<model>` entries stay `auto:` so runtime failover remains enabled.
  * Expansion is settings-only and never advances aggregation round-robin.
  */
 function selectPoolEntryForProvider(
 	entries: SubagentModelUse[],
 	provider: string | undefined,
+	skipUnavailable = true,
 ): SubagentModelSelection | undefined {
 	if (!provider) return undefined;
 	for (const poolEntry of entries) {
 		const model = listConcreteModelsForReference(poolEntry.model).find(
-			(value) => parseModelId(value).provider === provider,
+			(value) =>
+				parseModelId(value).provider === provider &&
+				(!skipUnavailable || !isConcreteModelKnownUnavailable(value)),
 		);
-		if (model) return { model, poolEntry };
+		if (model) {
+			return {
+				model: isAutoModelValue(poolEntry.model) ? poolEntry.model : model,
+				poolEntry,
+			};
+		}
 	}
 	return undefined;
 }

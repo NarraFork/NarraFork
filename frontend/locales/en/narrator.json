@@ -950,6 +950,8 @@
 	"modelUnavailableWaitingDesc": "{{model}} has no available credentials right now. Waiting for it to recover — you can interrupt to stop waiting.",
 	"modelUnavailableRecoveredTitle": "Model recovered",
 	"modelUnavailableRecoveredDesc": "{{model}} is available again. Resuming.",
+	"subagentModelUnavailableWaitingTitle": "Subagent waiting for model",
+	"subagentModelUnavailableWaitingDesc": "A subagent is waiting because {{model}} is temporarily unavailable. Switch its model or stop it to avoid waiting.",
 	"status_capacity": "Waiting for upstream capacity",
 	"status_rate_limit": "Waiting for rate limit to clear",
 	"providerRetryTimeUnknown": "an unknown retry time",
