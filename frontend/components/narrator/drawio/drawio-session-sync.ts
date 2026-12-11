@@ -109,6 +109,16 @@ export function buildLoadMessage(
 	return { action: "load", xml, autosave };
 }
 
+/**
+ * 序列化发往编辑器的控制命令。
+ *
+ * draw.io 的 `proto=json` 模式要求 `postMessage` 载荷必须是 JSON 字符串
+ * （其内部仅在 `typeof data === "string"` 时 `JSON.parse`，对象会被静默忽略）。
+ */
+export function serializeEmbedCommand(command: Record<string, unknown>): string {
+	return JSON.stringify(command);
+}
+
 // ---------------------------------------------------------------------------
 // 入站消息解析
 // ---------------------------------------------------------------------------
@@ -144,7 +154,15 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
  * 处理器会被浏览器的错误边界吞掉，看起来就是「面板没反应」。
  */
 export function parseEmbedMessage(raw: unknown): DrawioEmbedMessage {
-	const record = asRecord(raw);
+	let decoded: unknown = raw;
+	if (typeof decoded === "string") {
+		try {
+			decoded = JSON.parse(decoded);
+		} catch {
+			return { kind: "unknown" };
+		}
+	}
+	const record = asRecord(decoded);
 	if (!record) return { kind: "unknown" };
 	const event = record.event;
 	if (typeof event !== "string") return { kind: "unknown" };

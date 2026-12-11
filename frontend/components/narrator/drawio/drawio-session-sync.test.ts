@@ -8,6 +8,7 @@ import {
 	decideAfterAutosave,
 	decideOnRemoteChange,
 	parseEmbedMessage,
+	serializeEmbedCommand,
 	shouldAutoOpen,
 } from "./drawio-session-sync";
 
@@ -41,6 +42,17 @@ describe("parseEmbedMessage", () => {
 		expect(parsed.kind).toBe("event");
 		if (parsed.kind !== "event") throw new Error("unreachable");
 		expect(parsed.name).toBe("shapeSelected");
+	});
+
+	it("parses JSON-stringified messages emitted by draw.io proto=json", () => {
+		expect(parseEmbedMessage(JSON.stringify({ event: "configure" }))).toEqual({
+			kind: "configure",
+		});
+		expect(parseEmbedMessage(JSON.stringify({ event: "init" }))).toEqual({ kind: "init" });
+		expect(
+			parseEmbedMessage(JSON.stringify({ event: "autosave", xml: "<mxfile>s</mxfile>" })),
+		).toEqual({ kind: "autosave", xml: "<mxfile>s</mxfile>" });
+		expect(parseEmbedMessage("{not-valid-json")).toEqual({ kind: "unknown" });
 	});
 
 	it("returns unknown for malformed input rather than throwing", () => {
@@ -86,6 +98,12 @@ describe("outbound messages", () => {
 		expect(message.config.enableUsageStats).toBe(false);
 		expect(message.config.defaultFonts).toBe("");
 		expect(message.config.libraries).toBe(false);
+	});
+
+	it("serializes outbound commands as JSON strings for proto=json", () => {
+		const raw = serializeEmbedCommand(buildLoadMessage("<mxfile/>"));
+		expect(typeof raw).toBe("string");
+		expect(JSON.parse(raw)).toEqual({ action: "load", xml: "<mxfile/>", autosave: true });
 	});
 
 	it("pins background and grid so exports do not follow the theme", () => {

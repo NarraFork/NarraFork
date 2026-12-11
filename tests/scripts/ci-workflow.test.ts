@@ -222,6 +222,11 @@ describe("generic CI workflow", () => {
 							"Upload remote UI for isolated browser tests",
 						].includes(valueStep.name ?? "")) ||
 					(id === "tests" && valueStep.name === "Download remote UI for isolated browser tests");
+				const isDeclaredDrawioAsset =
+					id === "build" &&
+					["Restore draw.io editor assets", "Extract draw.io editor assets"].includes(
+						valueStep.name ?? "",
+					);
 				expect(valueStep.if).toBe(
 					isReport
 						? expression("always()")
@@ -229,7 +234,9 @@ describe("generic CI workflow", () => {
 							? expression("failure() || cancelled()")
 							: isDeclaredRemoteAsset
 								? expression("hashFiles('shared/remote-access/frontend-capability.json') != ''")
-								: undefined,
+								: isDeclaredDrawioAsset
+									? expression("hashFiles('vendor/drawio/version.json') != ''")
+									: undefined,
 				);
 				if (valueStep.uses) {
 					expect(valueStep.uses).toMatch(/^[\w-]+\/[\w-]+@[a-f0-9]{40}$/);

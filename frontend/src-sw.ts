@@ -198,8 +198,10 @@ registerRoute(
 	new NavigationRoute(serveSpaShell, {
 		// Anchored at the mount base, so the denylist keeps working under a prefix —
 		// a rooted `/^\/api\//` would not match `/proxy/7778/api/…` and the worker
-		// would answer API navigations with the app shell.
-		denylist: API_WS_PREFIXES.map(
+		// would answer API navigations with the app shell. Also exclude `/drawio/`
+		// so the embedded draw.io editor iframe loads its own static `index.html`
+		// instead of being intercepted by the SPA shell.
+		denylist: [...API_WS_PREFIXES, "drawio"].map(
 			(prefix) => new RegExp(`^${escapeRegExp(SW_BASE)}${prefix}(?:/|$)`),
 		),
 	}),

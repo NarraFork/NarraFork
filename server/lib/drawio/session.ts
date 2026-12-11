@@ -515,6 +515,19 @@ export async function restoreVersion(
 	if (!version) {
 		return invalidFailure(`Version not found: ${versionId}`, session.revision);
 	}
+	// Preserve unversioned hand edits (e.g. from setUserState) before overwriting
+	// session.xml so restoring never erases the user's latest work from history.
+	if (!session.versions.some((entry) => entry.revision === session.revision)) {
+		const latestVersionXml = session.versions[0]?.xml;
+		const backup = createVersion({
+			revision: session.revision,
+			author: session.updatedBy,
+			xml: session.xml,
+			previousXml: latestVersionXml,
+			label: "before restore",
+		});
+		session.versions = appendVersion(session.versions, backup);
+	}
 	const diff = diffCells(session.xml, version.xml);
 	const changed = [...diff.added, ...diff.updated, ...diff.removed];
 	return commit(

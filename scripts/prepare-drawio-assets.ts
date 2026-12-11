@@ -562,6 +562,33 @@ function proxyUrl(env: NodeJS.ProcessEnv = process.env): string | undefined {
 }
 
 /**
+ * Strips embedded credentials (userinfo) from a proxy URL before logging.
+ */
+export function redactProxyUrl(raw: string): string {
+	if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(raw)) {
+		const at = raw.lastIndexOf("@");
+		if (at !== -1) {
+			return `[redacted]@${raw.slice(at + 1)}`;
+		}
+		return raw;
+	}
+	try {
+		const parsed = new URL(raw);
+		if (parsed.username || parsed.password) {
+			parsed.username = "";
+			parsed.password = "";
+		}
+		return parsed.toString().replace(/\/$/, "");
+	} catch {
+		const at = raw.lastIndexOf("@");
+		if (at !== -1) {
+			return `[redacted]@${raw.slice(at + 1)}`;
+		}
+		return raw;
+	}
+}
+
+/**
  * Reads the war from `NF_DRAWIO_WAR` or downloads it. The SHA-256 check happens in the
  * caller so both paths are verified identically.
  */
@@ -578,7 +605,7 @@ export async function acquireWar(
 	const proxy = proxyUrl(env);
 	log(
 		`→ Downloading draw.io ${version.version} (${formatBytes(version.bytes)})${
-			proxy ? ` via ${proxy}` : ""
+			proxy ? ` via ${redactProxyUrl(proxy)}` : ""
 		}`,
 	);
 	try {

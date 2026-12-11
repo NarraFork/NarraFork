@@ -35,6 +35,7 @@ import {
 	parseVersionManifest,
 	parseWhitelist,
 	readZipEntries,
+	redactProxyUrl,
 	replaceDirectory,
 	resolveInside,
 	sha256,
@@ -567,5 +568,18 @@ describe("exclusion list", () => {
 		const whitelist: AssetWhitelist = { include: ["js/*.js"], exclude: [] };
 		expect(matchesWhitelist(whitelist, "js/app.min.js")).toBe(true);
 		expect(matchesWhitelist(whitelist, "js/app.min.css")).toBe(false);
+	});
+});
+
+describe("proxy URL redaction", () => {
+	test("strips embedded userinfo credentials from proxy URLs", () => {
+		expect(redactProxyUrl("http://alice:s3cr3t@proxy.internal:8080")).toBe(
+			"http://proxy.internal:8080",
+		);
+		expect(redactProxyUrl("https://token@proxy.internal:3128/")).toBe(
+			"https://proxy.internal:3128",
+		);
+		expect(redactProxyUrl("http://proxy.internal:8080")).toBe("http://proxy.internal:8080");
+		expect(redactProxyUrl("user:pass@proxy.internal:8080")).toBe("[redacted]@proxy.internal:8080");
 	});
 });

@@ -21,7 +21,7 @@
 
 import { Box, Center, Drawer, Loader, Text } from "@mantine/core";
 import { useNavigate } from "@tanstack/react-router";
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useMobileDrawerHistory } from "../../hooks/useMobileDrawerHistory";
 import {
@@ -187,6 +187,12 @@ export function MobileToolPanelHost({
 	const { t: tChat } = useTranslation("chat");
 	useMobileDrawerHistory(kind !== null, onClose);
 	const navigate = useNavigate();
+	const [drawioSelection, setDrawioSelection] = useState<{
+		narratorId: string;
+		sessionId: string | null;
+	}>({ narratorId, sessionId: null });
+	const drawioSessionId =
+		drawioSelection.narratorId === narratorId ? drawioSelection.sessionId : null;
 	const teamSummary = useTeamSessionState()?.summary;
 	const teamWaiting = teamWaitingCount(teamSummary);
 	const teamOpen = teamSummary
@@ -277,7 +283,19 @@ export function MobileToolPanelHost({
 			) : null}
 			{kind === "drawio" ? (
 				<PanelBoundary>
-					<DrawioPanel narratorId={narratorId} chromeless />
+					<DrawioPanel
+						narratorId={narratorId}
+						sessionId={drawioSessionId}
+						onSelectSession={(nextId) => setDrawioSelection({ narratorId, sessionId: nextId })}
+						onSessionClosed={(closedId) =>
+							setDrawioSelection((current) =>
+								current.narratorId === narratorId && current.sessionId === closedId
+									? { narratorId, sessionId: null }
+									: current,
+							)
+						}
+						chromeless
+					/>
 				</PanelBoundary>
 			) : null}
 			{kind === "userchat" ? (

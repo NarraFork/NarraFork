@@ -782,7 +782,29 @@ export function DrawioDockPanel(props: IDockviewPanelProps<NarratorBoundPanelPar
 
 	// The canvas a panel shows is per-panel, not global: two tabs may sit on two
 	// different diagrams, so the subject id comes from this panel's own params.
-	const sessionId = props.params.drawioSessionId ?? null;
+	const [sessionId, setSessionId] = useState<string | null>(props.params.drawioSessionId ?? null);
+	useEffect(() => {
+		setSessionId(props.params.drawioSessionId ?? null);
+	}, [props.params.drawioSessionId]);
+
+	const handleSelectSession = useCallback(
+		(nextSessionId: string) => {
+			setSessionId(nextSessionId);
+			props.api.updateParameters({ drawioSessionId: nextSessionId });
+		},
+		[props.api],
+	);
+
+	const handleSessionClosed = useCallback(
+		(closedId: string) => {
+			setSessionId((current) => {
+				if (current !== closedId) return current;
+				props.api.updateParameters({ drawioSessionId: undefined });
+				return null;
+			});
+		},
+		[props.api],
+	);
 
 	return (
 		<ToolPanelShell
@@ -793,7 +815,13 @@ export function DrawioDockPanel(props: IDockviewPanelProps<NarratorBoundPanelPar
 			detachKind="drawio"
 		>
 			<LazyPanelBoundary>
-				<DrawioPanel narratorId={narratorId} sessionId={sessionId} chromeless />
+				<DrawioPanel
+					narratorId={narratorId}
+					sessionId={sessionId}
+					onSelectSession={handleSelectSession}
+					onSessionClosed={handleSessionClosed}
+					chromeless
+				/>
 			</LazyPanelBoundary>
 		</ToolPanelShell>
 	);

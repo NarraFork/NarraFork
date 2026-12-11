@@ -162,26 +162,17 @@ function decodeEntities(raw: string): string {
  * 转义属性值。
  *
  * 换行/回车/制表符转成数字实体，保证 `compactCellsToXml` 的输出严格单行；
- * 已经在文本里出现的合法实体写法保持原样，避免把 `&nbsp;` 变成 `&amp;nbsp;`。
+ * 内存里的属性值已经由 `scanAttributes` 解码过，因此所有 `&` 都必须转回 `&amp;`，
+ * 避免 HTML 实体（如 `&copy;`、`&nbsp;`）以未声明的 XML 实体形式落盘导致标准 XML 解析器拒读。
  */
 function escapeAttr(value: string): string {
 	let out = "";
-	let index = 0;
-	while (index < value.length) {
+	for (let index = 0; index < value.length; index += 1) {
 		const char = value.charAt(index);
-		if (char === "&") {
-			const rest = value.slice(index);
-			const match = /^&(#x[0-9a-fA-F]+|#[0-9]+|[A-Za-z][A-Za-z0-9]*);/.exec(rest);
-			if (match) {
-				out += match[0];
-				index += match[0].length;
-				continue;
-			}
-			out += "&amp;";
-			index += 1;
-			continue;
-		}
 		switch (char) {
+			case "&":
+				out += "&amp;";
+				break;
 			case "<":
 				out += "&lt;";
 				break;
@@ -203,7 +194,6 @@ function escapeAttr(value: string): string {
 			default:
 				out += char;
 		}
-		index += 1;
 	}
 	return out;
 }
@@ -1312,19 +1302,22 @@ function applyDelete(context: WriteContext, id: string): string | undefined {
 	if (!cell) return `cell "${id}" does not exist`;
 	if (isRootCell(cell)) return `cell "${id}" is a document root cell and cannot be deleted`;
 	const doomed = new Set<string>([id]);
-	for (const other of context.document.cells) {
-		if (other.attrs.source === id || other.attrs.target === id) doomed.add(other.attrs.id);
-	}
 	let grew = true;
 	while (grew) {
 		grew = false;
 		for (const other of context.document.cells) {
-			const parent = other.attrs.parent;
-			if (parent === undefined) continue;
-			if (!doomed.has(parent)) continue;
 			if (doomed.has(other.attrs.id)) continue;
-			doomed.add(other.attrs.id);
-			grew = true;
+			const parent = other.attrs.parent;
+			const source = other.attrs.source;
+			const target = other.attrs.target;
+			if (
+				(parent !== undefined && doomed.has(parent)) ||
+				(source !== undefined && doomed.has(source)) ||
+				(target !== undefined && doomed.has(target))
+			) {
+				doomed.add(other.attrs.id);
+				grew = true;
+			}
 		}
 	}
 	const remaining: MxCell[] = [];

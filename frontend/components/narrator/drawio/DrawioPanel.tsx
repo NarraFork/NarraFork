@@ -55,6 +55,7 @@ import {
 	decideAfterAutosave,
 	decideOnRemoteChange,
 	parseEmbedMessage,
+	serializeEmbedCommand,
 } from "./drawio-session-sync";
 
 export interface DrawioPanelProps {
@@ -148,12 +149,20 @@ export function DrawioPanel({
 	const [versionsOpened, setVersionsOpened] = useState(false);
 	const versions = useDrawioVersionSummaries(narratorId, sessionId, versionsOpened);
 
-	/** 把一份 XML 推给编辑器（编辑器已就绪时才有意义）。 */
-	const pushLoad = useCallback((xml: string) => {
+	/** 向同源编辑器 iframe 发送 JSON 字符串命令。 */
+	const postToEditor = useCallback((command: Record<string, unknown>) => {
 		const frame = iframeRef.current;
-		if (!frame?.contentWindow) return;
-		frame.contentWindow.postMessage(buildLoadMessage(xml), "*");
+		if (!frame?.contentWindow || typeof window === "undefined") return;
+		frame.contentWindow.postMessage(serializeEmbedCommand(command), window.location.origin);
 	}, []);
+
+	/** 把一份 XML 推给编辑器（编辑器已就绪时才有意义）。 */
+	const pushLoad = useCallback(
+		(xml: string) => {
+			postToEditor(buildLoadMessage(xml));
+		},
+		[postToEditor],
+	);
 
 	/** 提交一次 XML 回传。 */
 	const submitXml = useCallback(
@@ -287,30 +296,40 @@ export function DrawioPanel({
 		};
 	}, [unsupportedReason]);
 
-	// `init` 超时：资源在但编辑器没起来（半截下载、代理返回 HTML）。
+	const iframeMounted = Boolean(sessionId) && !(stateLoading && !state) && !(stateError && !state);
+
+	// 卸载 iframe（切回空态或重进错误态）时重置编辑器就绪态，避免下次挂载时误判已就绪。
 	useEffect(() => {
-		if (phase !== "loading") return;
+		if (!iframeMounted && (phase === "ready" || phase === "timeout")) {
+			setPhase("loading");
+		}
+	}, [iframeMounted, phase]);
+
+	// `init` 超时：仅在 iframe 实际挂载时计时，避免空态下停留 10s 被误判为资源缺失。
+	useEffect(() => {
+		if (phase !== "loading" || !iframeMounted) return;
 		const timer = setTimeout(() => setPhase("timeout"), DRAWIO_INIT_TIMEOUT_MS);
 		return () => clearTimeout(timer);
-	}, [phase]);
+	}, [phase, iframeMounted]);
 
-	// 入站消息。origin 必须是同源——`"*"` 会让任何嵌入的第三方 iframe 都能冒充编辑器。
+	// 入站消息：同时校验 origin 与 source，避免第三方 iframe 冒充编辑器。
 	useEffect(() => {
 		if (phase !== "loading" && phase !== "ready") return;
 		const onMessage = (event: MessageEvent) => {
+			if (typeof window !== "undefined" && event.origin !== window.location.origin) return;
 			const frame = iframeRef.current;
 			if (!frame || event.source !== frame.contentWindow) return;
 			const message = parseEmbedMessage(event.data);
 			switch (message.kind) {
 				case "init":
 					setPhase("ready");
-					frame.contentWindow?.postMessage(buildConfigureMessage(), "*");
+					postToEditor(buildConfigureMessage());
 					// `init` 之后才允许 load；此刻 state 可能还没到，下面的
 					// pushLoad effect 会在它到达时补发。
 					if (state) pushLoad(state.xml);
 					return;
 				case "configure":
-					frame.contentWindow?.postMessage(buildConfigureMessage(), "*");
+					postToEditor(buildConfigureMessage());
 					return;
 				case "save":
 				case "autosave":
@@ -330,7 +349,7 @@ export function DrawioPanel({
 		};
 		window.addEventListener("message", onMessage);
 		return () => window.removeEventListener("message", onMessage);
-	}, [phase, state, pushLoad, autosaveDebouncer, selectionDebouncer]);
+	}, [phase, state, postToEditor, pushLoad, autosaveDebouncer, selectionDebouncer]);
 
 	const handleCreate = useCallback(async () => {
 		setError(null);

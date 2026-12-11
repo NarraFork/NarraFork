@@ -178,8 +178,14 @@ async function runBuildStep(command: string[]): Promise<{ exitCode: number }> {
 	});
 }
 
-// Step 1: Build frontend with Vite
+// Step 1: Prepare draw.io editor assets and build frontend with Vite
 if (!skipFrontend) {
+	console.log("→ Preparing draw.io editor assets...");
+	const drawio = await runBuildStep([process.execPath, "scripts/prepare-drawio-assets.ts"]);
+	if (drawio.exitCode !== 0) {
+		console.error("❌ draw.io asset preparation failed");
+		process.exit(1);
+	}
 	console.log("→ Building frontend...");
 	const vite = await runBuildStep([
 		process.execPath,
