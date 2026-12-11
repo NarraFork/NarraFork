@@ -52,7 +52,7 @@ describe("draw.io XML regression fixes", () => {
 
 		// Subsequent edit must succeed without hitting dangling source/target validation errors
 		const followUp = applyOperationsToXml(deleted.xml, [
-			{ op: "update", id: "ext", value: "Still editable" },
+			{ op: "update", id: "ext", patch: { value: "Still editable" } },
 		]);
 		expect(followUp.ok).toBe(true);
 	});
@@ -61,7 +61,7 @@ describe("draw.io XML regression fixes", () => {
 describe("draw.io restore preserves unversioned manual edits", () => {
 	test("restoreVersion snapshots current user hand-edited state before replacing it", async () => {
 		const narratorId = "drawio-reg-narrator";
-		const created = await createSession(narratorId, { name: "Arch" });
+		const created = await createSession(narratorId, { title: "Arch" });
 		const v1 = await replaceXml(narratorId, created.id, {
 			xml: '<mxCell id="2" value="V1" vertex="1" parent="1"><mxGeometry x="0" y="0" width="80" height="40" as="geometry"/></mxCell>',
 			baseRevision: created.revision,
