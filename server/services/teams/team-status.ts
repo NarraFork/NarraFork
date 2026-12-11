@@ -32,8 +32,9 @@
  * the first time in the window, leaves it, or gains or loses access).
  *
  * READS, all bounded: the team and coordinator rows by primary key; open work items
- * (`team_id, state` index, 31 rows) and capped state/finished counts (1,001 ids each); the live permission registry in memory (at most
- * 1,000 entries looked at) with one `IN` lookup of their narrators; the project's overlap index
+ * (`team_id, state` index, 31 rows) and capped state/finished counts (1,001 ids each); the live
+ * permission registry in memory (at most 1,000 entries looked at) with one `IN` lookup of their
+ * narrators; the project's overlap index
  * (`team-overlap.ts`: built from stored paths at most once per pass interval, ≤ 100 items) with
  * one `IN` read of its items and their coordinators; the people (`team-members.ts`: owner,
  * at most 40 grants of each kind, the speakers among the latest 500 messages, each judged by the

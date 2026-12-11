@@ -8,12 +8,12 @@
  * worktree resource, so cleanup deletes only what a record names.
  *
  * Every state change, review verdict, cleanup and check-in appends one `team_work_events` row
- * naming its person or agent. Each statement is a primary-key or index
- * lookup bounded by a LIMIT. The server only reads git in a worktree, through the hardened
- * `team-git.ts` (no hooks of any kind, fsmonitor, external diff, filter programs or index writes;
- * read bounds of `gitService`); bringing the base into a branch is the worker's job. Merging a ready item back into
- * its base is the agents' (git / gh), recorded here with `work.merged` (`reportMerged`) or found
- * by the ancestry pass (`team-overlap.ts`).
+ * naming its person or agent. Each statement is a primary-key or index lookup bounded by a
+ * LIMIT. The server only reads git in a worktree, through the hardened `team-git.ts` (no hooks
+ * of any kind, fsmonitor, external diff, filter programs or index writes; read bounds of
+ * `gitService`); bringing the base into a branch is the worker's job. Merging a ready item back
+ * into its base is the agents' (git / gh), recorded here with `work.merged` (`reportMerged`) or
+ * found by the ancestry pass (`team-overlap.ts`).
  *
  * SQLite only, like the rest of the team surface.
  */
@@ -70,6 +70,7 @@ import {
 	assertStartNotReplaced,
 	baseBranchOf,
 	compareRefFor,
+	itemMergeRef,
 	type OriginAhead,
 	originAheadOf,
 	teamBaseStartPoint,
@@ -398,6 +399,12 @@ export interface WorkItemView {
 	 * (`work.list` only; absent when there is none): finish it with gh.
 	 */
 	pullRequest?: { pr: number | null; url: string };
+	/**
+	 * The ref its worker merges to bring its base in (`work.list`, open items only), present only
+	 * when it is not the base shown (`baseRef`, else the team's): an item started from
+	 * `origin/<b>` before P3b is compared with, and merges, `origin/<b>` (fetch first).
+	 */
+	mergeFrom?: string;
 }
 
 /**
@@ -456,10 +463,17 @@ export function listWorkItems(coordinatorId: string): {
 		open.slice(0, TEAM_WORK_LIST_LIMIT).map((row) => row.id),
 	);
 	return {
-		items: rows.map((row) => {
-			const view = viewWorkItem(row, dependencies.get(row.id) ?? []);
+		items: rows.map((row, index) => {
+			const view: WorkItemView = viewWorkItem(row, dependencies.get(row.id) ?? []);
 			const pullRequest = pullRequests.get(row.id);
-			return pullRequest ? { ...view, pullRequest } : view;
+			if (pullRequest) view.pullRequest = pullRequest;
+			// Open items only (at most the page): one indexed event read each for a local base.
+			if (index < Math.min(open.length, TEAM_WORK_LIST_LIMIT)) {
+				const shown = row.baseRef ?? team.baseBranch;
+				const mergeFrom = itemMergeRef(row.id, shown);
+				if (mergeFrom !== shown) view.mergeFrom = mergeFrom;
+			}
+			return view;
 		}),
 		more: open.length > TEAM_WORK_LIST_LIMIT || done.length > room,
 	};

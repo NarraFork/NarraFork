@@ -216,6 +216,15 @@ describe("team lead prompt", () => {
 		expect(zh).not.toContain("面板上退回");
 	});
 
+	test("P6a: an open change request holds the item's merge until the fix and work.ready", () => {
+		expect(getTeamLeadPrompt("en")).toContain(
+			"Until then a change request is open on that item: do not merge it, even though it still shows as ready; if someone asks to merge it meanwhile, tell them a change request is open and wait for the fix and work.ready.",
+		);
+		expect(getTeamLeadPrompt("zh-CN")).toContain(
+			"在那之前这一项有未完成的修改要求：即使它仍显示为可以合并，也不要合并；这期间有人要求合并它，就告诉对方有修改要求还没完成，等修好并再次 work.ready。",
+		);
+	});
+
 	test("the merge route: local first when asked or remote-less, else ask origin for the exact base", () => {
 		const en = getTeamLeadPrompt("en");
 		for (const phrase of [

@@ -599,16 +599,29 @@ describe("P6a: removed Team actions", () => {
 		const path = items.worktreePathOf(item) ?? "";
 		const head = await git(["rev-parse", "HEAD"], path);
 		const before = db.select().from(teamWorkEvents).all().length;
-		for (const input of [
-			{ action: "work.sync", item: item.id },
-			{ action: "decision", text: "Kept the old API name." },
-		]) {
+		for (const [input, hint] of [
+			[
+				{ action: "work.sync", item: item.id },
+				"work.sync was removed: have the item's worker merge its base in with git merge",
+			],
+			[
+				{ action: "decision", text: "Kept the old API name." },
+				"decision was removed: say it in your report",
+			],
+		] as const) {
 			const outcome = await teamTool.execute(input, ctx());
 			expect(outcome.isError).toBe(true);
 			const body = JSON.parse(outcome.output);
 			expect(body.error.code).toBe("INVALID_ARGUMENT");
 			expect(body.error.message).toContain("action");
+			// A hint for a coordinator that remembers the old action; still nothing recorded.
+			expect(body.nextAction).toContain(hint);
+			expect(body.nextAction).toContain("Nothing was recorded.");
 		}
+		// Any other unknown action gets no hint.
+		const other = JSON.parse((await teamTool.execute({ action: "work.nope" }, ctx())).output);
+		expect(other.error.code).toBe("INVALID_ARGUMENT");
+		expect(other).not.toHaveProperty("nextAction");
 		expect(db.select().from(teamWorkEvents).all()).toHaveLength(before);
 		expect(await git(["rev-parse", "HEAD"], path)).toBe(head);
 		// The schema and the description no longer offer them.

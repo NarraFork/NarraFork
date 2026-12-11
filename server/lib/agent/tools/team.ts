@@ -52,6 +52,24 @@ const confirmedLossSchema = z
 	})
 	.strict();
 
+/**
+ * P6a: what to do instead of an action that was removed (still an unknown action: nothing is
+ * recorded), for a coordinator that remembers the old ones from an earlier turn.
+ */
+const REMOVED_ACTION_HINTS: Readonly<Record<string, string>> = {
+	"work.sync":
+		"work.sync was removed: have the item's worker merge its base in with git merge in the item's worktree (a merge commit; for an origin/<branch> base, git fetch origin first; never a rebase). Nothing was recorded.",
+	decision: "decision was removed: say it in your report. Nothing was recorded.",
+};
+
+function removedActionHint(args: unknown): string | null {
+	if (typeof args !== "object" || args === null) return null;
+	const action = (args as { action?: unknown }).action;
+	return typeof action === "string" && Object.hasOwn(REMOVED_ACTION_HINTS, action)
+		? (REMOVED_ACTION_HINTS[action] ?? null)
+		: null;
+}
+
 export const teamToolParameters = z.object({
 	action: z
 		.enum(TEAM_TOOL_ACTIONS)
@@ -549,7 +567,7 @@ export const teamTool: ToolDefinition = {
 	name: TEAM_TOOL_NAME,
 	description:
 		"Team coordinator only: manage the team's work items, brief and check-ins. " +
-		"work.list lists items (with dependsOn and blockedBy, the dependencies not merged yet, and pullRequest when the server opened one for the item earlier); work.create makes an item with its own branch and worktree from the commit the team's base branch, or base, names now (never fetched: for origin/<branch>, git fetch first when you need the latest; a local base moves only when someone updates it, never by a fetch, so to follow origin use base origin/<branch>; the result reports the start commit and its time, and originAhead when origin's branch is ahead of a local base): base is another branch, origin/<branch> or another item's branch to stack on it, optionally with dependsOn: items it waits for to merge, a reminder only (it may start at any time; when a merge leaves it waiting for nothing, you get a note); " +
+		"work.list lists items (with dependsOn and blockedBy, the dependencies not merged yet, pullRequest when the server opened one for the item earlier, and mergeFrom when the ref its worker merges to bring its base in is not the base shown); work.create makes an item with its own branch and worktree from the commit the team's base branch, or base, names now (never fetched: for origin/<branch>, git fetch first when you need the latest; a local base moves only when someone updates it, never by a fetch, so to follow origin use base origin/<branch>; the result reports the start commit and its time, and originAhead when origin's branch is ahead of a local base): base is another branch, origin/<branch> or another item's branch to stack on it, optionally with dependsOn: items it waits for to merge, a reminder only (it may start at any time; when a merge leaves it waiting for nothing, you get a note); " +
 		"work.update replaces a queued item's dependsOn, or moves an unfinished item to another base (record only: its worker merges the new base in); " +
 		"work.review records one advisory review round (verdict, findings, a short summary of them, reviewer) for people to read; it never changes the item's state; " +
 		"work.ready marks an item done, no review required (refused while its worktree has uncommitted changes; in a repository with knowledge/index.md, a branch that changed code a knowledge node anchors without updating that node, or added a source file no node anchors, is still marked, with warnings.knowledge listing them for the worker to fix); " +
@@ -562,7 +580,8 @@ export const teamTool: ToolDefinition = {
 	parameters: teamToolParameters,
 	async execute(args, ctx): Promise<ToolResult> {
 		const parsed = teamToolParameters.safeParse(args);
-		if (!parsed.success)
+		if (!parsed.success) {
+			const removed = removedActionHint(args);
 			return result(
 				{
 					error: {
@@ -572,9 +591,11 @@ export const teamTool: ToolDefinition = {
 							.map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`)
 							.join("; "),
 					},
+					...(removed ? { nextAction: removed } : {}),
 				},
 				true,
 			);
+		}
 		try {
 			return await run(parsed.data, ctx);
 		} catch (cause) {

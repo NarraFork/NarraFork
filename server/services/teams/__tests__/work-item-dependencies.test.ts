@@ -557,13 +557,13 @@ describe("work item dependencies", () => {
 		expect(unblockedNote("zh-CN", input)).toBe(unblockedNote("zh-CN", input));
 		expect(unblockedNote("zh-CN", input).split("\n").slice(0, 3)).toEqual([
 			"「Schema」已合并（it-0）：依赖它的这些工作项不再等待任何依赖",
-			"- 「Login form」（it-1）：未开工",
-			"- 「Signup」（it-2）：进行中，建议让工人把基线合进来",
+			"- 「Login form」（it-1）：未开工，先把基线合进来（git merge <基线>）",
+			"- 「Signup」（it-2）：进行中，建议让工人把基线合进来（git merge <基线>）",
 		]);
 		expect(unblockedNote("en", input).split("\n").slice(0, 3)).toEqual([
 			'"Schema" merged (it-0): these items that depend on it wait for nothing now',
-			'- "Login form" (it-1): not started',
-			'- "Signup" (it-2): in progress — consider having its worker bring its base in',
+			'- "Login form" (it-1): not started — bring its base in first (git merge <base>)',
+			'- "Signup" (it-2): in progress — consider having its worker bring its base in (git merge <base>)',
 		]);
 		for (const locale of ["en", "zh-CN"] as const) {
 			// P6a: the worker brings the base in with a merge commit; there is no work.sync.
@@ -701,26 +701,86 @@ describe("work item dependencies", () => {
 		const en = unblockedNote("en", input).split("\n");
 		expect(en).toEqual([
 			'"Schema" merged into main (it-0): these items that depend on it wait for nothing now',
-			'- "Docs" (it-1): not started',
+			'- "Docs" (it-1): not started — bring its base in first (git merge main)',
 			'- "API" (it-2): in progress; it is based on release, so bringing its base in won\'t bring this merge until it reaches release',
-			"When you delegate one on the same base that is not started yet with Agent({ workdir: <its worktree> }), put first in the brief: bring the base in with a merge commit in the worktree (git merge main), never a rebase.",
+			"When you delegate one on the same base that is not started yet with Agent({ workdir: <its worktree> }), put first in the brief: bring the base in with a merge commit in the worktree (the command on its line), never a rebase.",
 		]);
 		const zh = unblockedNote("zh-CN", input).split("\n");
 		expect(zh.slice(0, 3)).toEqual([
 			"「Schema」已合并到 main（it-0）：依赖它的这些工作项不再等待任何依赖",
-			"- 「Docs」（it-1）：未开工",
+			"- 「Docs」（it-1）：未开工，先把基线合进来（git merge main）",
 			"- 「API」（it-2）：进行中；它基于 release，合进它的基线也带不来这次合并，要等它进入 release",
 		]);
 		// The in-progress advice is only for same-base items: none here.
 		expect(zh).toHaveLength(4);
-		expect(zh[3]).toContain("用合并提交把基线合进来（git merge main），永远不 rebase");
+		expect(zh[3]).toContain("用合并提交把基线合进来（命令见它那一行），永远不 rebase");
 		// An origin/<branch> base: the worker fetches first.
 		const onOrigin = unblockedNote("en", {
 			...input,
 			merged: { ...input.merged, base: "origin/main" },
 			items: [{ id: "it-1", title: "Docs", started: true, base: "origin/main", otherBase: false }],
 		});
-		expect(onOrigin).toContain("(git fetch origin, then git merge origin/main), never a rebase");
+		expect(onOrigin).toContain(
+			'- "Docs" (it-1): in progress — consider having its worker bring its base in (git fetch origin, then git merge origin/main)',
+		);
+	});
+
+	test("each dependent is told to merge the ref it is compared with, not the merged item's", () => {
+		// `main` and `origin/main` count as one base, but each worker merges its own ref.
+		const input = {
+			merged: { id: "it-0", title: "Schema", base: "origin/main" },
+			items: [
+				{ id: "it-1", title: "Docs", started: false, base: "main", mergeFrom: "main" },
+				{ id: "it-2", title: "API", started: true, base: "origin/main", mergeFrom: "origin/main" },
+				// Started from origin/main before P3b: base main, compared with origin's.
+				{ id: "it-3", title: "UI", started: true, base: "main", mergeFrom: "origin/main" },
+			],
+		};
+		expect(unblockedNote("en", input).split("\n").slice(1, 4)).toEqual([
+			'- "Docs" (it-1): not started — bring its base in first (git merge main)',
+			'- "API" (it-2): in progress — consider having its worker bring its base in (git fetch origin, then git merge origin/main)',
+			'- "UI" (it-3): in progress — consider having its worker bring its base in (git fetch origin, then git merge origin/main)',
+		]);
+		expect(unblockedNote("zh-CN", input).split("\n").slice(1, 4)).toEqual([
+			"- 「Docs」（it-1）：未开工，先把基线合进来（git merge main）",
+			"- 「API」（it-2）：进行中，建议让工人把基线合进来（git fetch origin，再 git merge origin/main）",
+			"- 「UI」（it-3）：进行中，建议让工人把基线合进来（git fetch origin，再 git merge origin/main）",
+		]);
+	});
+
+	test("a merge's note gives mixed main / origin/main dependents their own commands", async () => {
+		const a = await create("Schema");
+		const local = await create("Docs", [a.id]);
+		const remote = await create("API", [a.id]);
+		const old = await create("UI", [a.id]);
+		// The merged item and one dependent are on origin's base; one stays on the local main.
+		sqlite.run("UPDATE team_work_items SET base_ref = 'origin/main' WHERE id IN (?, ?)", [
+			a.id,
+			remote.id,
+		]);
+		// Started from origin/main before P3b: base main (the team's), startFrom origin/main.
+		sqlite.run(
+			`UPDATE team_work_events SET detail_json = json_set(detail_json, '$.startFrom', 'origin/main')
+			WHERE work_item_id = ? AND kind = 'work.created'`,
+			[old.id],
+		);
+		expect(merge(a.id)).toBe(true);
+		await settle();
+		const text = delivered[0]?.text ?? "";
+		expect(text).toContain(
+			`"Docs" (${local.id}): not started — bring its base in first (git merge main)`,
+		);
+		expect(text).toContain(
+			`"API" (${remote.id}): not started — bring its base in first (git fetch origin, then git merge origin/main)`,
+		);
+		expect(text).toContain(
+			`"UI" (${old.id}): not started — bring its base in first (git fetch origin, then git merge origin/main)`,
+		);
+		// work.list shows the merge ref only where it differs from the base it shows.
+		const listed = listWorkItems(LEAD).items;
+		expect(listed.find((item) => item.id === old.id)?.mergeFrom).toBe("origin/main");
+		expect(listed.find((item) => item.id === local.id)).not.toHaveProperty("mergeFrom");
+		expect(listed.find((item) => item.id === remote.id)).not.toHaveProperty("mergeFrom");
 	});
 
 	test("deleting an item or its team removes its edges", async () => {

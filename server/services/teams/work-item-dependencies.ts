@@ -39,7 +39,7 @@ import {
 } from "../../db/schema";
 import { AppError, ValidationError } from "../../lib/errors";
 import { logger } from "../../lib/logger";
-import { baseBranchOf } from "./team-work-start";
+import { baseBranchOf, itemMergeRef } from "./team-work-start";
 import type { StackedItem } from "./work-item-base";
 import { recordWorkEvent, type WorkActor } from "./work-items";
 
@@ -532,6 +532,9 @@ export async function deliverUnblockedNotes(merge: {
 					title,
 					started,
 					base,
+					// What this item's worker merges: the ref the item is compared with, not the
+					// merged item's (`main` and `origin/main` count as one base above).
+					mergeFrom: base ? itemMergeRef(id, base) : null,
 					otherBase: differentBase(base, merge.mergedItem.base),
 					stacked: stackedOn(base, merge.mergedItem.branch ?? null),
 				})),

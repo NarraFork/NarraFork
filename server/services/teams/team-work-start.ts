@@ -174,8 +174,21 @@ export async function compareRefFor(
 	base: string,
 	resolve: (ref: string) => Promise<string | null>,
 ): Promise<string> {
-	const { branch, tracking } = baseBranchOf(base);
-	if (!tracking && itemStartedFrom(itemId) !== `origin/${branch}`) return base;
-	const remote = remoteTrackingRef(branch);
+	const label = itemMergeRef(itemId, base);
+	if (!baseBranchOf(label).tracking) return base;
+	const remote = remoteTrackingRef(label);
 	return (await resolve(remote).catch(() => null)) ? remote : base;
+}
+
+/**
+ * The ref an item's worker merges to bring its base in, by the rule {@link compareRefFor} compares
+ * with (no git): `origin/<b>` for an item whose base is origin's or that started from
+ * `origin/<b>` (items of the old `remote` work start, base `<b>`), else the base itself. A worker
+ * fetches origin first for an `origin/<b>` one. Merging local `<b>` into an item compared with
+ * origin's (or the other way round) would show the other ref's commits as the item's own.
+ */
+export function itemMergeRef(itemId: string, base: string): string {
+	const { branch, tracking } = baseBranchOf(base);
+	if (tracking) return `origin/${branch}`;
+	return itemStartedFrom(itemId) === `origin/${branch}` ? `origin/${branch}` : base;
 }
