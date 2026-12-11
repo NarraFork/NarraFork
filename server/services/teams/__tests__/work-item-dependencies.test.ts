@@ -4,7 +4,8 @@
  * 20; cancelled and cross-base targets accepted; a start with unmerged dependencies goes ahead; a
  * merge records `work.unblocked` once per freed dependent and tells the coordinator in one note
  * listing them all, in-progress ones included; a cancelled dependency is not waited for; the
- * board and the drawer read the lists. Worktree creation is a fixture port (no git needed).
+ * board and the drawer read the lists. Worktree creation is a fixture port; the project's
+ * repository is a one-commit git repository, which new work starts from.
  */
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
@@ -25,6 +26,7 @@ import { AppError } from "../../../lib/errors";
 import { eventBus } from "../../../lib/event-bus";
 import { generateId } from "../../../lib/id";
 import { unblockedNote } from "../../../lib/prompts/team-lead";
+import { safeSpawn } from "../../../lib/spawn";
 import { readBoardItem } from "../team-board";
 import {
 	confirmUnblocks,
@@ -62,8 +64,38 @@ const delivered: {
 	userId: string | null;
 }[] = [];
 
+/** A repository whose `main` (and `release`) has one empty commit: what new work starts from. */
+async function initRepository(path: string) {
+	await mkdir(path);
+	for (const args of [
+		["init", "-q", "-b", "main"],
+		["commit", "-q", "--allow-empty", "-m", "initial"],
+		["branch", "release"],
+	]) {
+		const result = await safeSpawn({
+			cmd: [
+				"git",
+				"-C",
+				path,
+				"-c",
+				"user.name=T",
+				"-c",
+				"user.email=t@e.test",
+				"-c",
+				"commit.gpgsign=false",
+				...args,
+			],
+			timeout: 20_000,
+			maxOutputBytes: 64 * 1024,
+		});
+		if (result.exitCode !== 0) throw new Error(`git ${args[0]}: ${result.stderr}`);
+	}
+}
+
 beforeEach(async () => {
 	temporary = await mkdtemp(join(tmpdir(), "nf-team-deps-"));
+	const repository = join(temporary, "repository");
+	await initRepository(repository);
 	delivered.length = 0;
 	sqlite.run(
 		"INSERT INTO users (id, username, password_hash, role, created_at) VALUES (?, ?, 'x', 'user', ?)",
@@ -71,7 +103,7 @@ beforeEach(async () => {
 	);
 	sqlite.run(
 		"INSERT INTO projects (id, name, git_path, created_at, updated_at) VALUES (?, 'p', ?, ?, ?)",
-		[PROJECT, temporary, NOW, NOW],
+		[PROJECT, repository, NOW, NOW],
 	);
 	for (const id of [LEAD, OTHER]) {
 		sqlite.run(

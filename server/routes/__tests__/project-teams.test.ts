@@ -156,7 +156,7 @@ describe("creating a team", () => {
 	test("creates the coordinator narrator and the team row together", async () => {
 		const team = await newTeam("Alpha", {
 			brief: "Run the tests.",
-			settings: { mergeNeedsPerson: true },
+			settings: { mergeNeedsPerson: true, workStart: "remote" },
 		});
 		expect(team).toMatchObject({
 			projectId,
@@ -165,7 +165,8 @@ describe("creating a team", () => {
 			status: "active",
 			access: "write",
 			brief: "Run the tests.",
-			settings: { mergeNeedsPerson: true },
+			// Removed settings an old client sends are accepted and dropped.
+			settings: {},
 			briefBytes: 14,
 			createdBy: OWNER,
 		});
@@ -292,7 +293,7 @@ describe("creating a team", () => {
 		}
 	});
 
-	test("an old client's coordinator limits are accepted and dropped (removed in P5)", async () => {
+	test("an old client's removed settings are accepted and dropped (P5, P3b)", async () => {
 		const created = await call(OWNER, `/projects/${projectId}/teams`, {
 			method: "POST",
 			body: { name: "Old client", settings: { coordinatorLimits: { editLines: 0 } } },
@@ -303,10 +304,10 @@ describe("creating a team", () => {
 		for (const coordinatorLimits of [{ readLines: 50 }, null]) {
 			const patched = await call(OWNER, path, {
 				method: "PATCH",
-				body: { settings: { coordinatorLimits, mergeNeedsPerson: true } },
+				body: { settings: { coordinatorLimits, mergeNeedsPerson: true, workStart: "local" } },
 			});
 			expect(patched.status).toBe(200);
-			expect(patched.body.settings).toEqual({ mergeNeedsPerson: true });
+			expect(patched.body.settings).toEqual({});
 		}
 	});
 });

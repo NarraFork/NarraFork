@@ -9,11 +9,11 @@
  * every later comparison reads (changed paths, size, diff, ready, landing checks).
  *
  * An item with a base of its own starts and syncs from exactly that ref, without fetching (the
- * coordinator fetches origin first): the team's work start (`remote` fetching `origin/<base>`)
- * applies only to items on the team's base. An item stacked on another item's branch gets that
- * item in its `dependsOn` while both are unfinished (marked as added for the stacking, so moving
- * the base off the branch removes it again), and the stacked-on item's merge reminds the
- * coordinator to move this item's base, whatever else it waits for.
+ * coordinator fetches origin first), as an item on the team's base does from the team's. An item
+ * stacked on another item's branch gets that item in its `dependsOn` while both are unfinished
+ * (marked as added for the stacking, so moving the base off the branch removes it again), and the
+ * stacked-on item's merge reminds the coordinator to move this item's base, whatever else it
+ * waits for.
  */
 import { teamBaseBranchSchema } from "@shared/project-team-draft";
 import { TEAM_WORK_ITEM_FINISHED_STATES, type TeamWorkItemState } from "@shared/project-teams";
@@ -22,7 +22,7 @@ import { db } from "../../db";
 import { teamWorkEvents, teamWorkItems } from "../../db/schema";
 import { AppError, ValidationError } from "../../lib/errors";
 import { teamGit } from "./team-git";
-import { projectStartFacts, type WorkStartPoint } from "./team-work-start";
+import { projectRepoOf, type WorkStartPoint } from "./team-work-start";
 
 type Reader = Pick<typeof db, "select">;
 
@@ -73,7 +73,7 @@ export function itemBaseRef(base: string): string {
  * `TEAM_BASE_BRANCH_UNRESOLVED`. Async git outside any transaction.
  */
 export async function assertItemBaseResolves(projectId: string, base: string): Promise<string> {
-	const { repo } = projectStartFacts(projectId);
+	const repo = projectRepoOf(projectId);
 	if (!repo)
 		throw new AppError(
 			"The team's project has no repository directory",
@@ -103,7 +103,7 @@ export async function assertItemBaseResolves(projectId: string, base: string): P
  */
 export async function ownBaseStartPoint(projectId: string, base: string): Promise<WorkStartPoint> {
 	const commit = await assertItemBaseResolves(projectId, base);
-	return { mode: "local", label: base, ref: itemBaseRef(base), commit, fetched: null };
+	return { label: base, ref: itemBaseRef(base), commit };
 }
 
 /**

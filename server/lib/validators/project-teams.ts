@@ -7,8 +7,8 @@ import {
 	TEAM_EXCLUSIVE_PATH_MAX_LENGTH,
 	TEAM_RETURN_REASON_MAX_LENGTH,
 	TEAM_SETTINGS_MAX_BYTES,
-	TEAM_WORK_START_MODES,
 	TEAM_WORK_STATS_IDS_MAX,
+	type TeamSettings,
 } from "@shared/project-teams";
 import { z } from "zod";
 
@@ -18,38 +18,41 @@ const utf8Bytes = (value: string) => new TextEncoder().encode(value).byteLength;
 export { teamBaseBranchSchema, teamBriefSchema };
 
 /**
- * The coordinator's suggested limits (P2), removed in P5: an old client may still send them, so
- * the key is accepted in any shape and dropped from what is parsed (never stored or checked).
+ * The removed settings (`TEAM_REMOVED_SETTINGS`): an old client may still send them, so each key
+ * is accepted in any shape (null included) and dropped from what is parsed (never stored or
+ * checked). Remove them from the schemas a version later.
  */
-const legacyCoordinatorLimits = z.unknown().optional();
+const removedSettings = {
+	coordinatorLimits: z.unknown().optional(),
+	mergeNeedsPerson: z.unknown().optional(),
+	workStart: z.unknown().optional(),
+};
+
+/** Drop the removed settings from a parsed object. */
+const withoutRemoved = ({
+	coordinatorLimits: _limits,
+	mergeNeedsPerson: _merge,
+	workStart: _start,
+	...rest
+}: TeamSettings): TeamSettings => rest;
 
 /** `TeamSettings`; unknown keys are refused so typos do not silently do nothing. */
 export const teamSettingsSchema = z
-	.object({
-		coordinatorLimits: legacyCoordinatorLimits,
-		/** Read by nothing now (merging is the agents' work); accepted so stored settings still parse. */
-		mergeNeedsPerson: z.boolean().optional(),
-		/** Where new work items start: `origin/<base>` or the local base (absent: the default). */
-		workStart: z.enum(TEAM_WORK_START_MODES).optional(),
-	})
+	.object(removedSettings)
 	.strict()
 	.refine((value) => utf8Bytes(JSON.stringify(value)) <= TEAM_SETTINGS_MAX_BYTES, {
 		message: `Team settings are limited to ${TEAM_SETTINGS_MAX_BYTES} bytes`,
 	})
-	.transform(({ coordinatorLimits: _ignored, ...settings }) => settings);
+	.transform(withoutRemoved);
 
 /** A settings change: the keys given replace the stored ones, `null` removes one. */
 export const teamSettingsPatchSchema = z
-	.object({
-		coordinatorLimits: legacyCoordinatorLimits,
-		mergeNeedsPerson: z.boolean().nullable().optional(),
-		workStart: z.enum(TEAM_WORK_START_MODES).nullable().optional(),
-	})
+	.object(removedSettings)
 	.strict()
 	.refine((value) => utf8Bytes(JSON.stringify(value)) <= TEAM_SETTINGS_MAX_BYTES, {
 		message: `Team settings are limited to ${TEAM_SETTINGS_MAX_BYTES} bytes`,
 	})
-	.transform(({ coordinatorLimits: _ignored, ...patch }) => patch);
+	.transform(withoutRemoved);
 
 export const createProjectTeamSchema = z
 	.object({

@@ -25,7 +25,7 @@ const ISOLATION_DESCRIPTION =
 	"When that run ends with no commit and no uncommitted change, the worktree is removed and the item cancelled; otherwise the item stays in progress. Not combinable with workdir.";
 
 const BASE_DESCRIPTION =
-	"With isolation \"worktree\": the branch the work item starts from (exactly as it is now, never fetched) and merges back into, instead of the team's base: a local branch, origin/<branch> (as last fetched: git fetch origin first), or another work item's branch to stack on it. Not a tag, commit id or HEAD. Defaults to the team's base, which follows the team's work start.";
+	"With isolation \"worktree\": the branch the work item starts from (its commit now, never fetched) and merges back into, instead of the team's base: a local branch, origin/<branch> (as last fetched: git fetch origin first when you need the latest), or another work item's branch to stack on it. Not a tag, commit id or HEAD. Defaults to the team's base.";
 
 const TITLE_DESCRIPTION =
 	"With isolation \"worktree\": the work item's title (also names its branch; a title without English words leaves the branch to description's English words). Defaults to description.";
@@ -435,8 +435,14 @@ async function launchSession(
 
 	// A team coordinator's work item (P3): `isolation: "worktree"` makes one; a workdir that is
 	// an item's own worktree delegates into it. Either way the subagent becomes its worker.
-	let workItem: { teamId: string; id: string; branch: string | null; created: boolean } | null =
-		null;
+	let workItem: {
+		teamId: string;
+		id: string;
+		branch: string | null;
+		created: boolean;
+		/** A new item's start: base, commit and its time. */
+		startedFrom?: string;
+	} | null = null;
 	if (raw.base !== undefined && raw.isolation === undefined)
 		return {
 			output:
@@ -487,7 +493,19 @@ async function launchSession(
 				if (!path) throw new Error("the work item's worktree is not recorded");
 				resolvedWorkdir = path;
 				description ||= title;
-				workItem = { teamId, id: item.id, branch: item.branchName, created: true };
+				workItem = {
+					teamId,
+					id: item.id,
+					branch: item.branchName,
+					created: true,
+					startedFrom: `${item.start.from} at ${item.start.commit.slice(0, 12)}${
+						item.start.committedAt ? ` (committed ${item.start.committedAt})` : ""
+					}${
+						item.start.originAhead
+							? `; the local ${item.start.from} is behind ${item.start.originAhead.ref} (at ${item.start.originAhead.commit.slice(0, 12)}): to start from origin, use base ${item.start.originAhead.ref}`
+							: ""
+					}`,
+				};
 			} catch (err) {
 				return {
 					output: `Agent error: the work item could not be created: ${err instanceof Error ? err.message : String(err)}`,
@@ -512,7 +530,7 @@ async function launchSession(
 	const workItemsModule = workItem ? await import("@server/services/teams/work-items") : null;
 	let subagentNarratorId: string | null = null;
 	const workItemNote = workItem
-		? `\n\nTeam work item ${workItem.id}${workItem.branch ? ` (branch ${workItem.branch})` : ""} in ${resolvedWorkdir}; this agent is its worker.`
+		? `\n\nTeam work item ${workItem.id}${workItem.branch ? ` (branch ${workItem.branch})` : ""} in ${resolvedWorkdir}; this agent is its worker.${workItem.startedFrom ? ` Its branch started from ${workItem.startedFrom}.` : ""}`
 		: "";
 
 	try {

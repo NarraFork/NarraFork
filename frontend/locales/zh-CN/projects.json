@@ -552,14 +552,6 @@
 					"TEAM_PROJECT_NOT_GIT": "项目目录不是 git 仓库，无法检查基线分支。",
 					"TEAM_PROJECT_CHANGED": "项目仓库刚刚有变化，请再试一次。",
 					"TEAM_ARCHIVED": "团队已归档，先恢复再改设置。"
-				},
-				"workStart": {
-					"label": "新工作项的起点",
-					"description": "新工作项的分支从哪里开出，同步基线时合进什么。origin/<基线> 只拉取到远程跟踪分支，不动你的本地分支和工作区。",
-					"default": "项目默认（{{mode}}）",
-					"defaultChecking": "项目默认（正在检查仓库的 origin…）",
-					"remote": "origin/{{base}}",
-					"local": "本地 {{base}}"
 				}
 			},
 			"marks": {
@@ -714,10 +706,7 @@
 		"teamDefaults": {
 			"title": "团队默认设置",
 			"baseBranch": "基线分支",
-			"baseBranchHint": "新团队把工作合并到这个分支。每个团队可以自己改。",
-			"workStart": "新工作项的起点",
-			"workStartHint": "每个团队可以在团队设置里自己改。",
-			"auto": "自动：origin 在 GitHub 上时从 origin 开始，否则从本地分支"
+			"baseBranchHint": "新团队把工作合并到这个分支。每个团队可以自己改。"
 		},
 		"exclusivePaths": {
 			"title": "独占路径",

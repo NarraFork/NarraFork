@@ -506,14 +506,17 @@ function dropUnchangedExclusivePaths(projectId: string, body: unknown): boolean 
 }
 
 /**
- * `chapterSettings.teams.github` was the GitHub repository a manager confirmed for the server's
- * own pull requests, which are gone (agents open them with gh). An old client may still send it
- * back; it is accepted and dropped, and no stored copy is kept.
+ * Removed keys of `chapterSettings.teams`: `github` was the GitHub repository a manager confirmed
+ * for the server's own pull requests, which are gone (agents open them with gh); `workStart` was
+ * the teams' default work start (P3b: work starts from the base's current commit, and the
+ * coordinator fetches origin itself). An old client may still send them back; they are accepted
+ * and dropped, and no stored copy is kept.
  */
-function withoutOldGithubPin(settings: Record<string, unknown>): Record<string, unknown> {
+function withoutRemovedTeamsKeys(settings: Record<string, unknown>): Record<string, unknown> {
 	const teams = settings.teams;
-	if (!teams || typeof teams !== "object" || !("github" in teams)) return settings;
-	const { github: _old, ...rest } = teams as Record<string, unknown>;
+	if (!teams || typeof teams !== "object" || !("github" in teams || "workStart" in teams))
+		return settings;
+	const { github: _github, workStart: _workStart, ...rest } = teams as Record<string, unknown>;
 	return { ...settings, teams: rest };
 }
 
@@ -537,8 +540,9 @@ projectRoutes.patch("/:id", async (c) => {
 	// write one.
 	await requireProjectAccess(c, id, "manage");
 	const body = await c.req.json();
-	// Q4: a client sending back the stored exclusive paths unchanged (the Work Start picker sends
-	// the whole `teams`) is not held to the list's newer limits: those apply to a changed list.
+	// Q4: a client sending back the stored exclusive paths unchanged (an old client's Work Start
+	// picker sends the whole `teams`) is not held to the list's newer limits: those apply to a
+	// changed list.
 	const keepStoredExclusivePaths = dropUnchangedExclusivePaths(id, body);
 	const parsed = updateProjectSchema.safeParse(body);
 	if (!parsed.success) throw new ValidationError(parsed.error.message);
@@ -567,7 +571,7 @@ projectRoutes.patch("/:id", async (c) => {
 			} catch {
 				// corrupted JSON — start fresh
 			}
-			merged = withoutOldGithubPin({ ...current, ...incomingSettings });
+			merged = withoutRemovedTeamsKeys({ ...current, ...incomingSettings });
 			merged = keepExclusivePaths(current, merged, keepStoredExclusivePaths);
 		}
 		const row = tx

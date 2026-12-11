@@ -786,10 +786,7 @@ describe("questions keep their context", () => {
 	});
 
 	test("a refused base branch has its own words in both languages", async () => {
-		const { settingsErrorKey, workStartPatch } = await import("./TeamSettingsModal");
-		// W: only the work start key is sent; the default removes it (the server merges).
-		expect(workStartPatch("remote")).toEqual({ workStart: "remote" });
-		expect(workStartPatch("default")).toEqual({ workStart: null });
+		const { settingsErrorKey } = await import("./TeamSettingsModal");
 		const key = settingsErrorKey({ data: { code: "TEAM_BASE_BRANCH_UNRESOLVED" } });
 		expect(key).toBe("teams.page.settings.errors.TEAM_BASE_BRANCH_UNRESOLVED");
 		expect(settingsErrorKey({ data: { code: "OTHER" } })).toBeNull();

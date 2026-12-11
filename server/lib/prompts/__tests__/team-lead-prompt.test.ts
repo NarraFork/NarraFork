@@ -64,6 +64,8 @@ describe("team lead prompt", () => {
 		for (const phrase of [
 			"bring the base in with a merge commit (never a rebase)",
 			"git merge origin/<base> (a fetch does not move the local <base>)",
+			// A local base does not follow origin: the coordinator picks origin/<branch> for that.
+			"A local base moves only when someone updates it (a fetch does not move it): to follow origin, use origin/<branch> as the base and git fetch origin first.",
 			"A commit the branch already had when the item was created is refused the same way",
 			"git push -u origin <branch>, then gh pr create --base <base>",
 			"gh pr merge with the method the repository uses or the person asked for",
@@ -79,6 +81,7 @@ describe("team lead prompt", () => {
 		for (const phrase of [
 			"用合并提交把基线合进来（永远不 rebase）",
 			"git merge origin/<基线>",
+			"本地基线只有有人更新它时才会移动（fetch 不会移动它）",
 			"gh pr create --base <基线>",
 			"git merge --no-ff <分支>",
 			"否则停下来问人",
@@ -186,6 +189,30 @@ describe("team lead prompt", () => {
 			expect(zh).toContain(phrase);
 		for (const prompt of [en, zh]) expect(prompt).not.toContain("TEAM_WORK_ITEM_BLOCKED");
 		expect(en).not.toMatch(/dependenc[^.]*refused/i);
+	});
+
+	test("the merge route: local first when asked or remote-less, else ask origin for the exact base", () => {
+		const en = getTeamLeadPrompt("en");
+		for (const phrase of [
+			"With no remote (git remote prints nothing), or when the person asks for a local merge",
+			"git ls-remote --exit-code origin refs/heads/<base>",
+			"Anything else: you do not know, so stop and ask the person",
+			"git fetch origin +refs/heads/<base>:refs/remotes/origin/<base>",
+			"for a pull request refresh origin/<base>, then git merge origin/<base>",
+			"refresh origin/<base> there and call it again",
+			"when origin does not have <base> (exit code 2 above; never push it there yourself)",
+		])
+			expect(en).toContain(phrase);
+		expect(en).not.toContain("--heads origin <base>");
+		const zh = getTeamLeadPrompt("zh-CN");
+		for (const phrase of [
+			"没有远端（git remote 什么都不输出）、或人要求本地合并时",
+			"git ls-remote --exit-code origin refs/heads/<基线>",
+			"其他情况：查不清，停下来问人",
+			"git fetch origin +refs/heads/<基线>:refs/remotes/origin/<基线>",
+			"在那里刷新 origin/<基线> 后再调用一次",
+		])
+			expect(zh).toContain(phrase);
 	});
 
 	test("Q4: exclusive paths are write-time locks the coordinator assigns", () => {

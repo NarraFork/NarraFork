@@ -257,9 +257,7 @@ const {
 	ProjectTeamDefaults,
 	parseExclusivePathsInput,
 	projectExclusivePaths,
-	projectWorkStartDefault,
 	teamsWithExclusivePaths,
-	teamsWithWorkStart,
 } = await import("./ProjectSettingsForms");
 const { Route } = await import("../../routes/projects/index");
 const ProjectListPage = Route.options.component as ComponentType;
@@ -604,7 +602,7 @@ test("existing-directory project create sends no deprecated flow selector or git
 	expect(container.textContent).not.toContain("notGitRepoInitAndCreate");
 });
 
-test("team defaults: the base branch saves when left; the work start keeps the other team settings", async () => {
+test("team defaults: the base branch saves when left; no work start control", async () => {
 	const project = {
 		...settingsProject,
 		defaultBranch: "main",
@@ -624,21 +622,9 @@ test("team defaults: the base branch saves when left; the work start keeps the o
 	await click("settingsPage.teamDefaults.baseBranch");
 	await click("leave:settingsPage.teamDefaults.baseBranch");
 	expect(update).toHaveBeenCalledTimes(1);
-	expect(projectWorkStartDefault(project)).toBe("local");
-	expect(projectWorkStartDefault(settingsProject)).toBe("auto");
-	expect(teamsWithWorkStart(project, "remote")).toEqual({
-		exclusivePaths: ["drizzle/**"],
-		workStart: "remote",
-	});
-	expect(teamsWithWorkStart(project, "auto")).toEqual({ exclusivePaths: ["drizzle/**"] });
-	// An old confirmed GitHub repository (`teams.github`, no longer used) is never sent back.
-	const pinned = {
-		chapterSettings: {
-			teams: { workStart: "local", github: { host: "github.com", owner: "a", repo: "b" } },
-		},
-	} as unknown as Parameters<typeof teamsWithWorkStart>[0];
-	expect(teamsWithWorkStart(pinned, "remote")).toEqual({ workStart: "remote" });
-	expect(teamsWithWorkStart(settingsProject, "local")).toEqual({ workStart: "local" });
+	// The work start is gone (P3b): work starts from the base's current commit.
+	expect(container.querySelector('[data-testid="project-work-start"]')).toBeNull();
+	expect(container.textContent).not.toContain("settingsPage.teamDefaults.workStart");
 });
 
 test("exclusive paths: one per line, at most 10, each once; the other team settings kept", () => {
@@ -666,10 +652,15 @@ test("exclusive paths: one per line, at most 10, each once; the other team setti
 	} as unknown as Parameters<typeof teamsWithExclusivePaths>[0];
 	expect(projectExclusivePaths(project)).toEqual(["drizzle/**"]);
 	expect(projectExclusivePaths(settingsProject)).toEqual([]);
-	expect(teamsWithExclusivePaths(project, ["src/**"])).toEqual({
-		workStart: "local",
-		exclusivePaths: ["src/**"],
-	});
-	// An empty list removes the setting; an old `teams.github` is never sent back.
-	expect(teamsWithExclusivePaths(project, [])).toEqual({ workStart: "local" });
+	// The other team settings are kept; an old `teams.github` or `teams.workStart` is never sent
+	// back.
+	expect(teamsWithExclusivePaths({ chapterSettings: { teams: { other: 1 } } }, ["src/**"])).toEqual(
+		{
+			other: 1,
+			exclusivePaths: ["src/**"],
+		},
+	);
+	expect(teamsWithExclusivePaths(project, ["src/**"])).toEqual({ exclusivePaths: ["src/**"] });
+	// An empty list removes the setting.
+	expect(teamsWithExclusivePaths(project, [])).toEqual({});
 });

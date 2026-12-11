@@ -1,8 +1,8 @@
 /**
- * Base branch configuration (W): what counts as GitHub from origin's push URL, the cached hosting,
- * where a team's new work items start (the team's setting, else the project's default, else
- * `origin/<base>` on GitHub and the local base otherwise), and that `work.create` and `work.sync`
- * follow it — fetching origin into the remote-tracking ref only, never the local base.
+ * Where a team's new work items start (P3b): from the commit their base names now — the team's
+ * base or the item's own, a local branch or `origin/<b>` — never fetched; what `work.sync` brings
+ * in; and how items started from origin (by the old `remote` work start, or on an `origin/<b>`
+ * base) are compared and landed. Old `workStart` settings are accepted and dropped.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
@@ -13,26 +13,11 @@ import { db, sqlite } from "../../../db";
 import { narratorWorktreeResources, teamWorkEvents, teamWorkItems } from "../../../db/schema";
 import { generateId } from "../../../lib/id";
 import { safeSpawn } from "../../../lib/spawn";
-import { teamSettingsSchema } from "../../../lib/validators/project-teams";
+import { teamSettingsPatchSchema, teamSettingsSchema } from "../../../lib/validators/project-teams";
 import { teamProjectSettingsSchema, updateProjectSchema } from "../../../lib/validators/projects";
-import {
-	defaultWorkStart,
-	hostingOf,
-	hostingOfUrl,
-	parseRemoteUrl,
-	peekHosting,
-	setHostingSourceForTests,
-} from "../team-hosting";
 import { resetOverlapStateForTests, runChangedPathsPass } from "../team-overlap";
-import { updateTeam } from "../team-service";
-import {
-	compareRefFor,
-	fetchOnce,
-	itemStartedFrom,
-	peekWorkStartDefault,
-	projectWorkStartOf,
-	resolveWorkStart,
-} from "../team-work-start";
+import { getTeam, updateTeam } from "../team-service";
+import { compareRefFor, itemStartedFrom } from "../team-work-start";
 import { readWorkItemDetail, readWorkStats, resetWorkStatCacheForTests } from "../team-work-view";
 import { setUnblockDeliveryForTests } from "../work-item-dependencies";
 import {
@@ -46,101 +31,17 @@ import {
 	worktreePathOf,
 } from "../work-items";
 
-describe("origin's hosting", () => {
-	test("push URLs: scp, ssh, https with userinfo; owner/repo exactly", () => {
-		const table: [string, ReturnType<typeof parseRemoteUrl>][] = [
-			["git@github.com:acme/app.git", { host: "github.com", owner: "acme", repo: "app" }],
-			["github.com:acme/app", { host: "github.com", owner: "acme", repo: "app" }],
-			["ssh://git@GitHub.com/acme/app.git/", { host: "github.com", owner: "acme", repo: "app" }],
-			[
-				"ssh://git@ssh.github.com:443/acme/app.git",
-				{ host: "ssh.github.com", owner: "acme", repo: "app" },
-			],
-			[
-				"https://user:token@github.com/acme/app.git",
-				{ host: "github.com", owner: "acme", repo: "app" },
-			],
-			[
-				"https://gitlab.example.com/acme/app",
-				{ host: "gitlab.example.com", owner: "acme", repo: "app" },
-			],
-			["https://github.com/acme/app/extra", null],
-			["https://github.com/acme", null],
-			["/srv/git/app.git", null],
-			["file:///srv/git/app.git", null],
-			["C:\\repos\\app", null],
-			["", null],
-		];
-		for (const [url, expected] of table) expect(parseRemoteUrl(url)).toEqual(expected);
-		expect(hostingOfUrl("git@github.com:acme/app.git")).toEqual({
-			kind: "github",
-			host: "github.com",
-			owner: "acme",
-			repo: "app",
-		});
-		expect(hostingOfUrl("ssh://git@ssh.github.com:443/acme/app.git").kind).toBe("github");
-		// By name only: a GitHub Enterprise host is another host (nothing asks gh).
-		expect(hostingOfUrl("git@github.acme.corp:acme/app.git")).toEqual({
-			kind: "other",
-			host: "github.acme.corp",
-		});
-		expect(hostingOfUrl("/srv/git/app.git")).toEqual({ kind: "other", host: null });
-		expect(hostingOfUrl(null)).toEqual({ kind: "none" });
-		expect(defaultWorkStart({ kind: "github", host: "github.com", owner: "a", repo: "b" })).toBe(
-			"remote",
-		);
-		expect(defaultWorkStart({ kind: "other", host: null })).toBe("local");
-		expect(defaultWorkStart({ kind: "none" })).toBe("local");
-	});
-
-	test("the cache: one read at a time, kept 5 minutes (60 seconds after a failure)", async () => {
-		let now = 1_000_000;
-		let reads = 0;
-		let fail = false;
-		setHostingSourceForTests(
-			async () => {
-				reads++;
-				await Bun.sleep(5);
-				if (fail) throw new Error("git failed");
-				return "git@github.com:acme/app.git";
-			},
-			() => now,
-		);
-		try {
-			expect(peekHosting("/repo")).toBeNull();
-			expect(peekHosting("/repo")).toBeNull();
-			const read = await hostingOf("/repo");
-			expect(read.kind).toBe("github");
-			expect(reads).toBe(1);
-			expect(peekHosting("/repo")?.kind).toBe("github");
-			now += 4 * 60_000;
-			expect(peekHosting("/repo")?.kind).toBe("github");
-			expect(reads).toBe(1);
-			now += 2 * 60_000;
-			fail = true;
-			// Stale: still answered while read again; a failed read is unknown, never "not GitHub".
-			expect(peekHosting("/repo")?.kind).toBe("github");
-			await Bun.sleep(20);
-			expect(reads).toBe(2);
-			expect(peekHosting("/repo")).toEqual({ kind: "unknown" });
-			fail = false;
-			now += 61_000;
-			expect((await hostingOf("/repo")).kind).toBe("github");
-			expect(reads).toBe(3);
-		} finally {
-			setHostingSourceForTests(null);
+describe("removed work start settings", () => {
+	test("an old client's workStart (and mergeNeedsPerson) is accepted and dropped", () => {
+		for (const schema of [teamSettingsSchema, teamSettingsPatchSchema]) {
+			expect(schema.parse({ workStart: "remote", mergeNeedsPerson: true })).toEqual({});
+			expect(schema.parse({ workStart: "anything" })).toEqual({});
+			// Unknown keys are still refused.
+			expect(schema.safeParse({ workstart: "local" }).success).toBe(false);
 		}
-	});
-
-	test("the settings accept a work start and refuse anything else", () => {
-		expect(teamSettingsSchema.safeParse({ workStart: "remote" }).success).toBe(true);
-		expect(teamSettingsSchema.safeParse({ workStart: "local" }).success).toBe(true);
-		expect(teamSettingsSchema.safeParse({ workStart: "origin" }).success).toBe(false);
+		expect(teamSettingsPatchSchema.parse({ workStart: null })).toEqual({});
+		// The project's old default is accepted too (the route drops it).
 		expect(teamProjectSettingsSchema.safeParse({ workStart: "local" }).success).toBe(true);
-		expect(teamProjectSettingsSchema.safeParse({ workStart: "x" }).success).toBe(false);
-		expect(projectWorkStartOf('{"teams":{"workStart":"remote"}}')).toBe("remote");
-		expect(projectWorkStartOf({ teams: { workStart: "nope" } })).toBeNull();
-		expect(projectWorkStartOf("not json")).toBeNull();
 		// The project's default branch follows the rules of a team's base branch.
 		for (const [name, ok] of [
 			["main", true],
@@ -156,7 +57,7 @@ describe("origin's hosting", () => {
 	});
 });
 
-// ── Work items start from the configured base ───────────────────────────────
+// ── Work items start from their base ────────────────────────────────────────
 
 const LEAD = "ws-lead";
 const PROJECT = "ws-project";
@@ -196,22 +97,34 @@ function setTeamSettings(settings: Record<string, unknown>) {
 	]);
 }
 
-function setProjectSettings(settings: Record<string, unknown> | null) {
-	sqlite.run("UPDATE projects SET chapter_settings = ? WHERE id = ?", [
-		settings ? JSON.stringify(settings) : null,
-		PROJECT,
-	]);
-}
-
-const create = (title: string, dependsOn?: string[]) =>
+const create = (title: string, dependsOn?: string[], base?: string) =>
 	createWorkItem({
 		coordinatorId: LEAD,
 		title,
 		...(dependsOn ? { dependsOn } : {}),
+		...(base ? { base } : {}),
 		actor: agent,
 		principal,
 		signal: new AbortController().signal,
 	});
+
+/**
+ * An item as the old `remote` work start made it on the team's base `main`: its branch from
+ * origin's main (fetched), its base `main`, and `startFrom: origin/main` recorded. Made by
+ * fetching and starting from the team's base `origin/main`, then putting the team and the item
+ * back on `main`.
+ */
+async function createStartedFromOrigin(title: string) {
+	await git(["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"]);
+	sqlite.run("UPDATE project_teams SET base_branch = 'origin/main' WHERE narrator_id = ?", [LEAD]);
+	try {
+		const item = await create(title);
+		sqlite.run("UPDATE team_work_items SET base_ref = 'main' WHERE id = ?", [item.id]);
+		return { ...item, baseRef: "main" };
+	} finally {
+		sqlite.run("UPDATE project_teams SET base_branch = 'main' WHERE narrator_id = ?", [LEAD]);
+	}
+}
 
 function createdDetail(itemId: string) {
 	return db
@@ -222,26 +135,6 @@ function createdDetail(itemId: string) {
 		.map((row) => row.detail)
 		.find((detail) => detail && "startFrom" in detail);
 }
-
-describe("origin fetches", () => {
-	test("concurrent fetches of one repository and base share one run", async () => {
-		let runs = 0;
-		const slow = async () => {
-			runs++;
-			await Bun.sleep(30);
-			return { ok: true as const };
-		};
-		const results = await Promise.all([
-			fetchOnce("/repo", "main", slow),
-			fetchOnce("/repo", "main", slow),
-			fetchOnce("/repo", "develop", slow),
-		]);
-		expect(results).toEqual([{ ok: true }, { ok: true }, { ok: true }]);
-		expect(runs).toBe(2);
-		await fetchOnce("/repo", "main", slow);
-		expect(runs).toBe(3);
-	});
-});
 
 describe("where work starts", () => {
 	beforeAll(async () => {
@@ -256,7 +149,6 @@ describe("where work starts", () => {
 
 	afterAll(async () => {
 		setWorkItemPortsForTests(null);
-		setHostingSourceForTests(null);
 		if (savedGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
 		else process.env.GIT_CONFIG_GLOBAL = savedGlobal;
 		await rm(temporary, { recursive: true, force: true });
@@ -287,7 +179,6 @@ describe("where work starts", () => {
 	});
 
 	beforeEach(async () => {
-		setHostingSourceForTests(async () => null);
 		const root = await mkdtemp(join(temporary, "case-"));
 		repo = join(root, "repo");
 		origin = join(root, "origin.git");
@@ -358,49 +249,97 @@ describe("where work starts", () => {
 		sqlite.run("DELETE FROM users WHERE id = ?", [USER]);
 	});
 
-	test("the team's setting wins over the project's default, which wins over the hosting", async () => {
+	test("new work starts from the local base as it is, never fetching, and echoes its start", async () => {
 		const local = await git(["rev-parse", "main"]);
-		expect(await resolveWorkStart({ projectId: PROJECT, settings: {} })).toBe("local");
-		expect(peekWorkStartDefault(PROJECT)).toBe("local");
-		setHostingSourceForTests(async () => "git@github.com:acme/app.git");
-		expect(peekWorkStartDefault(PROJECT)).toBeNull();
-		expect(await resolveWorkStart({ projectId: PROJECT, settings: {} })).toBe("remote");
-		expect(peekWorkStartDefault(PROJECT)).toBe("remote");
-		setProjectSettings({ teams: { workStart: "local" } });
-		expect(await resolveWorkStart({ projectId: PROJECT, settings: {} })).toBe("local");
-		expect(peekWorkStartDefault(PROJECT)).toBe("local");
-		expect(await resolveWorkStart({ projectId: PROJECT, settings: { workStart: "remote" } })).toBe(
-			"remote",
-		);
-
-		// GitHub, nothing configured on the project: new work starts from origin/main.
-		setProjectSettings(null);
-		const item = await create("From origin");
+		const tracking = await git(["rev-parse", "refs/remotes/origin/main"]);
+		const item = await create("From local");
 		const path = worktreePathOf(item) ?? "";
-		expect(await git(["rev-parse", "HEAD"], path)).toBe(upstream);
+		expect(await git(["rev-parse", "HEAD"], path)).toBe(local);
 		expect(item.baseRef).toBe("main");
-		expect(createdDetail(item.id)).toMatchObject({ startFrom: "origin/main", baseRef: "main" });
-		// Fetched into the remote-tracking ref only: the local main and its checkout stay.
+		expect(item.start).toMatchObject({ from: "main", commit: local });
+		const time = Number(await git(["show", "-s", "--format=%ct", local]));
+		expect(item.start.committedAt).toBe(new Date(time * 1000).toISOString());
+		expect(createdDetail(item.id)).toMatchObject({
+			startFrom: "main",
+			startCommit: local,
+			baseRef: "main",
+		});
+		// Nothing fetched: origin is ahead, but neither main nor origin's tracking ref moved.
 		expect(await git(["rev-parse", "main"])).toBe(local);
-		expect(await git(["rev-parse", "refs/remotes/origin/main"])).toBe(upstream);
+		expect(await git(["rev-parse", "refs/remotes/origin/main"])).toBe(tracking);
+		expect(tracking).not.toBe(upstream);
 		expect(await git(["status", "--porcelain"])).toBe("");
 		// No upstream tracking set on the item's branch.
 		await expect(git(["config", `branch.${item.branchName}.merge`])).rejects.toThrow();
+		// A stored work start from before P3b changes nothing.
+		setTeamSettings({ workStart: "remote" });
+		const old = await create("Old setting");
+		expect(await git(["rev-parse", "HEAD"], worktreePathOf(old) ?? "")).toBe(local);
+		expect(await git(["rev-parse", "refs/remotes/origin/main"])).toBe(tracking);
 	});
 
-	test("local: new work starts from the local base, never fetching", async () => {
-		const local = await git(["rev-parse", "main"]);
-		setTeamSettings({ workStart: "local" });
-		const item = await create("From local");
-		expect(await git(["rev-parse", "HEAD"], worktreePathOf(item) ?? "")).toBe(local);
-		expect(createdDetail(item.id)).toMatchObject({ startFrom: "main" });
-		await expect(git(["rev-parse", "--verify", "refs/remotes/origin/main^{commit}"])).resolves.toBe(
-			local,
+	test("an origin/<b> base starts from the local refs/remotes/origin/<b> commit, never fetching", async () => {
+		const tracking = await git(["rev-parse", "refs/remotes/origin/main"]);
+		// The item's own base.
+		const own = await create("Own origin base", undefined, "origin/main");
+		expect(await git(["rev-parse", "HEAD"], worktreePathOf(own) ?? "")).toBe(tracking);
+		expect(own).toMatchObject({ baseRef: "origin/main", start: { from: "origin/main" } });
+		expect(own.start.commit).toBe(tracking);
+		// The team's base.
+		sqlite.run("UPDATE project_teams SET base_branch = 'origin/main' WHERE narrator_id = ?", [
+			LEAD,
+		]);
+		const onTeam = await create("Team origin base");
+		expect(await git(["rev-parse", "HEAD"], worktreePathOf(onTeam) ?? "")).toBe(tracking);
+		expect(createdDetail(onTeam.id)).toMatchObject({ startFrom: "origin/main" });
+		// Neither fetched origin's newer main.
+		expect(await git(["rev-parse", "refs/remotes/origin/main"])).toBe(tracking);
+		expect(tracking).not.toBe(upstream);
+		// Once fetched (the coordinator's job), new work starts from it.
+		await git(["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"]);
+		const fetched = await create("After a fetch");
+		expect(await git(["rev-parse", "HEAD"], worktreePathOf(fetched) ?? "")).toBe(upstream);
+		// Without the tracking ref nothing starts: fetch first.
+		await git(["update-ref", "-d", "refs/remotes/origin/main"]);
+		await expect(create("Nothing to start from")).rejects.toMatchObject({
+			code: "TEAM_BASE_BRANCH_UNRESOLVED",
+		});
+	});
+
+	test("a start from a local base behind origin's branch says so; equal, diverged or origin's: no hint", async () => {
+		// The local main and origin's tracking ref name the same commit: nothing to say.
+		expect(await git(["rev-parse", "main"])).toBe(
+			await git(["rev-parse", "refs/remotes/origin/main"]),
 		);
+		const equal = await create("Equal");
+		expect(equal.start.originAhead).toBeUndefined();
+		// After a fetch origin's main is ahead; the local main (the base) did not move.
+		await git(["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"]);
+		const local = await git(["rev-parse", "main"]);
+		const behind = await create("Behind");
+		expect(behind.start).toMatchObject({ from: "main", commit: local });
+		const time = Number(await git(["show", "-s", "--format=%ct", upstream]));
+		expect(behind.start.originAhead).toEqual({
+			ref: "origin/main",
+			commit: upstream,
+			committedAt: new Date(time * 1000).toISOString(),
+		});
+		// The team's base given again gets the same hint; an origin/<b> base never does.
+		expect((await create("Own local", undefined, "main")).start.originAhead).toMatchObject({
+			ref: "origin/main",
+			commit: upstream,
+		});
+		const own = await create("Own origin", undefined, "origin/main");
+		expect(own.start.originAhead).toBeUndefined();
+		// Diverged (a local-only commit): the local base is not behind, so no hint.
+		await commitFile(repo, "local.txt", "l\n", "local only");
+		expect((await create("Diverged")).start.originAhead).toBeUndefined();
+		// Without origin's branch there is nothing to compare with, and the start still works.
+		await git(["update-ref", "-d", "refs/remotes/origin/main"]);
+		expect((await create("No origin")).start.originAhead).toBeUndefined();
 	});
 
 	test("new work never starts from a base whose files a replacement ref rewrites (Devin 4)", async () => {
-		setTeamSettings({ workStart: "local" });
 		const local = await git(["rev-parse", "main"]);
 		const blob = await git(["rev-parse", "main:a.txt"]);
 		const fake = join(repo, ".git", "fake-blob");
@@ -419,42 +358,9 @@ describe("where work starts", () => {
 		expect(await git(["rev-parse", "HEAD"], worktreePathOf(item) ?? "")).toBe(local);
 	});
 
-	test("an unreachable origin starts from the remote-tracking ref as it is, or refuses", async () => {
-		setTeamSettings({ workStart: "remote" });
-		await git(["remote", "set-url", "origin", join(temporary, "missing.git")]);
-		const known = await git(["rev-parse", "refs/remotes/origin/main"]);
-		const item = await create("Offline");
-		expect(await git(["rev-parse", "HEAD"], worktreePathOf(item) ?? "")).toBe(known);
-		expect(createdDetail(item.id)).toMatchObject({ startFrom: "origin/main", fetched: false });
-		await git(["update-ref", "-d", "refs/remotes/origin/main"]);
-		await expect(create("Nothing to start from")).rejects.toMatchObject({
-			code: "TEAM_WORK_START_UNAVAILABLE",
-		});
-	});
-
-	test("work.sync brings in origin/<base> when the team starts from origin", async () => {
-		setTeamSettings({ workStart: "local" });
-		const item = await create("Sync me");
-		sqlite.run(
-			`INSERT INTO narrators (id, type, title, status, parent_narrator_id, acl_root_narrator_id, created_at, updated_at)
-			VALUES ('ws-worker', 'subagent', 'w', 'idle', ?, ?, ?, ?)`,
-			[LEAD, LEAD, NOW, NOW],
-		);
-		attachWorker(LEAD, item.id, "ws-worker", agent);
-		const local = await syncWorkItem({ coordinatorId: LEAD, itemId: item.id, actor: agent });
-		expect(local.outcome).toBe("up_to_date");
-		setTeamSettings({ workStart: "remote" });
-		const remote = await syncWorkItem({ coordinatorId: LEAD, itemId: item.id, actor: agent });
-		expect(remote).toMatchObject({ outcome: "handed_off", baseSha: upstream });
-		if (remote.outcome !== "handed_off") return;
-		expect(remote.instruction).toContain(`the base origin/main (commit ${upstream})`);
-		expect(remote.instruction).toContain(`git merge --no-ff ${upstream}`);
-	});
-
 	test("an item started from origin counts only its own commits, and lands when origin has it (review 5)", async () => {
-		setTeamSettings({ workStart: "remote" });
 		const local = await git(["rev-parse", "main"]);
-		const item = await create("Own commits only");
+		const item = await createStartedFromOrigin("Own commits only");
 		const path = worktreePathOf(item) ?? "";
 		expect(itemStartedFrom(item.id)).toBe("origin/main");
 		const own = await commitFile(path, "own.txt", "own\n", "the item's own work");
@@ -494,42 +400,48 @@ describe("where work starts", () => {
 		const merged = db.select().from(teamWorkItems).where(eq(teamWorkItems.id, item.id)).get();
 		expect(merged?.state).toBe("merged");
 		expect(await git(["rev-parse", "main"])).toBe(local);
-		// An item started locally is compared with the local base.
-		setTeamSettings({ workStart: "local" });
+		// An item started from the local base is compared with it.
 		const localItem = await create("Local start");
 		expect(await compareRefFor(localItem.id, "main", resolve)).toBe("main");
 	});
 
-	test("a settings change merges into what is stored: another key changed meanwhile is kept", async () => {
+	test("old work start settings stored before P3b are left out of reads and dropped on the next settings write", async () => {
 		const admin = { userId: USER, isAdmin: true };
-		// Two people, each from a dialog that read the settings before the other saved.
-		await updateTeam(LEAD, admin, { settings: { mergeNeedsPerson: true } });
-		const after = await updateTeam(LEAD, admin, { settings: { workStart: "remote" } });
-		expect(after.settings).toEqual({ mergeNeedsPerson: true, workStart: "remote" });
-		const removed = await updateTeam(LEAD, admin, { settings: { workStart: null } });
-		expect(removed.settings).toEqual({ mergeNeedsPerson: true });
-	});
-
-	test("old coordinator limits stored before P5 are dropped on the next settings write", async () => {
-		const admin = { userId: USER, isAdmin: true };
-		setTeamSettings({ coordinatorLimits: { editLines: 5 }, mergeNeedsPerson: true });
-		// A write that does not name the key still cleans it out of what is stored.
-		const after = await updateTeam(LEAD, admin, { settings: { workStart: "local" } });
-		expect(after.settings).toEqual({ mergeNeedsPerson: true, workStart: "local" });
-		const stored = sqlite
-			.query<{ settings: string }, [string]>(
-				"SELECT settings_json AS settings FROM project_teams WHERE narrator_id = ?",
-			)
-			.get(LEAD);
-		expect(JSON.parse(stored?.settings ?? "{}")).toEqual({
+		setTeamSettings({
+			coordinatorLimits: { editLines: 5 },
 			mergeNeedsPerson: true,
-			workStart: "local",
+			workStart: "remote",
 		});
-		// A brief-only change leaves settings as they are (nothing written there).
-		setTeamSettings({ coordinatorLimits: { readLines: 9 } });
-		const briefOnly = await updateTeam(LEAD, admin, { brief: "Rules." });
-		expect(briefOnly.settings).toEqual({ coordinatorLimits: { readLines: 9 } });
-		setTeamSettings({});
+		expect((await getTeam(LEAD, admin)).settings).toEqual({});
+		// A brief-only change leaves stored settings as they are (nothing written there).
+		await updateTeam(LEAD, admin, { brief: "Rules." });
+		const storedSettings = () =>
+			JSON.parse(
+				sqlite
+					.query<{ settings: string }, [string]>(
+						"SELECT settings_json AS settings FROM project_teams WHERE narrator_id = ?",
+					)
+					.get(LEAD)?.settings ?? "{}",
+			);
+		expect(storedSettings()).toMatchObject({ workStart: "remote" });
+		const settingsEvents = () =>
+			db
+				.select({ kind: teamWorkEvents.kind, detail: teamWorkEvents.detailJson })
+				.from(teamWorkEvents)
+				.where(eq(teamWorkEvents.teamId, LEAD))
+				.all()
+				.filter((event) => event.kind === "team.settings");
+		// Any settings write cleans them out, even one naming a removed key; dropping only them
+		// changes no setting anyone reads, so no settings event is recorded.
+		const after = await updateTeam(LEAD, admin, { settings: { workStart: "local" } });
+		expect(after.settings).toEqual({});
+		expect(storedSettings()).toEqual({});
+		expect(settingsEvents()).toEqual([]);
+		// A base change with them is recorded, as a base change only.
+		setTeamSettings({ workStart: "remote" });
+		await updateTeam(LEAD, admin, { baseBranch: "origin/main", settings: { workStart: "local" } });
+		expect(storedSettings()).toEqual({});
+		expect(settingsEvents().map((event) => event.detail)).toEqual([{ baseBranch: "origin/main" }]);
 	});
 
 	/** Mark an item merged by ancestry at `head` (its head recorded at ready). */
@@ -563,8 +475,7 @@ describe("where work starts", () => {
 	afterEach(() => setUnblockDeliveryForTests(null));
 
 	test("Q2: a merge reminds its dependents wherever it landed, with no git re-check", async () => {
-		// The team starts from origin, but the dependency landed in the local main only.
-		setTeamSettings({ workStart: "remote" });
+		// The dependency landed in the local main only.
 		const schema = await create("Schema");
 		const api = await create("API", [schema.id]);
 		const head = await commitFile(worktreePathOf(schema) ?? "", "schema.txt", "s\n", "schema");
@@ -574,7 +485,6 @@ describe("where work starts", () => {
 	});
 
 	test("a dependency squash-merged by an agent (work.merged with the squash commit) reminds once", async () => {
-		setTeamSettings({ workStart: "local" });
 		const schema = await create("Schema");
 		const api = await create("API", [schema.id]);
 		await commitFile(worktreePathOf(schema) ?? "", "schema.txt", "s\n", "schema");
@@ -611,7 +521,6 @@ describe("where work starts", () => {
 	}
 
 	test("a squash on origin of an item started locally: compared with where it landed, not the stale local base its ready used (Devin)", async () => {
-		setTeamSettings({ workStart: "local" });
 		const item = await create("Feature");
 		withWorker(item.id);
 		const path = worktreePathOf(item) ?? "";
@@ -643,8 +552,7 @@ describe("where work starts", () => {
 	});
 
 	test("an item started from origin merged into a stale local base: never compared before its start (Devin)", async () => {
-		setTeamSettings({ workStart: "remote" });
-		const item = await create("From origin");
+		const item = await createStartedFromOrigin("From origin");
 		withWorker(item.id);
 		const path = worktreePathOf(item) ?? "";
 		expect(await git(["rev-parse", "HEAD"], path)).toBe(upstream);
@@ -684,14 +592,12 @@ describe("where work starts", () => {
 			.find((row) => row.kind === "work.merged")?.detail?.mergeBase;
 
 	test("started from origin, synced to a newer origin before ready, landed unchanged in the stale local base: the synced base wins (Devin)", async () => {
-		setTeamSettings({ workStart: "remote" });
-		const item = await create("Synced");
+		const item = await createStartedFromOrigin("Synced");
 		withWorker(item.id);
 		const path = worktreePathOf(item) ?? "";
 		await commitFile(path, "own.txt", "o\n", "own");
+		// The worker fetched and merged origin's newer main itself.
 		const newer = await upstreamMoves("c.txt");
-		const sync = await syncWorkItem({ coordinatorId: LEAD, itemId: item.id, actor: agent });
-		expect(sync).toMatchObject({ outcome: "handed_off", baseSha: newer });
 		await git(["merge", "-q", "--no-ff", "-m", "sync", newer], path);
 		await markReady({ coordinatorId: LEAD, itemId: item.id, actor: agent });
 		expect(await drawerFiles(item.id)).toEqual(["own.txt"]);
@@ -703,9 +609,8 @@ describe("where work starts", () => {
 	});
 
 	test("fast-forwarded onto a newer base before its first commit: the ready snapshot or a merge on origin covers it", async () => {
-		setTeamSettings({ workStart: "remote" });
-		const ready = await create("Ready after ff");
-		const merged = await create("Merged on origin");
+		const ready = await createStartedFromOrigin("Ready after ff");
+		const merged = await createStartedFromOrigin("Merged on origin");
 		const newer = await upstreamMoves("c.txt");
 		for (const [item, file] of [
 			[ready, "ready.txt"],
@@ -734,7 +639,6 @@ describe("where work starts", () => {
 	});
 
 	test("local and origin bases diverged, origin taken in, ready, landed on origin: the landing wins over the ready snapshot (Devin)", async () => {
-		setTeamSettings({ workStart: "local" });
 		// The local main has a commit origin does not; origin has b.txt the local main lacks.
 		await commitFile(repo, "local.txt", "l\n", "local only");
 		const item = await create("Diverged");
@@ -758,35 +662,88 @@ describe("where work starts", () => {
 		expect(await drawerFiles(item.id)).toEqual(["local.txt", "own.txt"]);
 	});
 
-	test("a team whose base is origin/main: never origin/origin/main (Devin 9)", async () => {
+	test("an item started from origin syncs with origin's branch, as it is compared, never with a stale local base", async () => {
+		const local = await git(["rev-parse", "main"]);
+		const item = await createStartedFromOrigin("Sync from origin");
+		const path = worktreePathOf(item) ?? "";
+		expect(await git(["rev-parse", "HEAD"], path)).toBe(upstream);
+		// Up to date with origin's main as last fetched.
+		const first = await syncWorkItem({ coordinatorId: LEAD, itemId: item.id, actor: agent });
+		expect(first).toMatchObject({ outcome: "up_to_date", baseSha: upstream });
+		// The local main gets a commit of its own; origin moves on and is fetched.
+		await commitFile(repo, "local.txt", "l\n", "local only");
+		const newer = await upstreamMoves("c.txt");
+		expect(await git(["merge-base", "--is-ancestor", local, "main"])).toBe("");
+		const sync = await syncWorkItem({ coordinatorId: LEAD, itemId: item.id, actor: agent });
+		expect(sync).toMatchObject({ outcome: "handed_off", baseSha: newer });
+		if (sync.outcome === "handed_off") {
+			expect(sync.instruction).toContain(`the base origin/main (commit ${newer})`);
+			expect(sync.instruction).toContain(`git merge --no-ff ${newer}`);
+		}
+		const recorded = db
+			.select({ kind: teamWorkEvents.kind, detail: teamWorkEvents.detailJson })
+			.from(teamWorkEvents)
+			.where(eq(teamWorkEvents.workItemId, item.id))
+			.all()
+			.filter((row) => row.kind === "work.sync")
+			.map((row) => row.detail);
+		expect(recorded.at(-1)).toMatchObject({ baseRef: "origin/main", baseSha: newer });
+		// Without origin's branch it falls back to the base, as comparisons do.
+		await git(["update-ref", "-d", "refs/remotes/origin/main"]);
+		const fallback = await syncWorkItem({ coordinatorId: LEAD, itemId: item.id, actor: agent });
+		expect(fallback.baseSha).toBe(await git(["rev-parse", "main"]));
+	});
+
+	test("work.sync with a base that no longer names a commit is refused with TEAM_BASE_BRANCH_UNRESOLVED", async () => {
+		const onLocal = await create("On local main");
+		sqlite.run("UPDATE project_teams SET base_branch = 'origin/main' WHERE narrator_id = ?", [
+			LEAD,
+		]);
+		const onOrigin = await create("On origin main");
+		await git(["update-ref", "-d", "refs/remotes/origin/main"]);
+		await expect(
+			syncWorkItem({ coordinatorId: LEAD, itemId: onOrigin.id, actor: agent }),
+		).rejects.toMatchObject({
+			code: "TEAM_BASE_BRANCH_UNRESOLVED",
+			message: expect.stringContaining('The base "origin/main" does not name a commit'),
+		});
+		await expect(
+			syncWorkItem({ coordinatorId: LEAD, itemId: onOrigin.id, actor: agent }),
+		).rejects.toThrow("git fetch origin");
+		// The local base renamed away: nothing to sync with either.
+		await git(["branch", "-m", "main", "renamed"]);
+		await expect(
+			syncWorkItem({ coordinatorId: LEAD, itemId: onLocal.id, actor: agent }),
+		).rejects.toMatchObject({ code: "TEAM_BASE_BRANCH_UNRESOLVED" });
+	});
+
+	test("a team whose base is origin/main: never origin/origin/main, and work.sync brings in its commit now (Devin 9)", async () => {
 		sqlite.run("UPDATE project_teams SET base_branch = 'origin/main' WHERE narrator_id = ?", [
 			LEAD,
 		]);
 		const before = await git(["rev-parse", "refs/remotes/origin/main"]);
-		// Local start: the tracking ref as it is, not fetched.
-		setTeamSettings({ workStart: "local" });
-		const local = await create("Local from tracking");
-		expect(await git(["rev-parse", "HEAD"], worktreePathOf(local) ?? "")).toBe(before);
-		expect(createdDetail(local.id)).toMatchObject({ startFrom: "origin/main" });
-		// Remote start: origin's main fetched into refs/remotes/origin/main.
-		setTeamSettings({ workStart: "remote" });
-		const remote = await create("Remote from tracking");
-		expect(await git(["rev-parse", "HEAD"], worktreePathOf(remote) ?? "")).toBe(upstream);
-		expect(createdDetail(remote.id)).toMatchObject({ startFrom: "origin/main" });
+		const item = await create("From tracking");
+		expect(await git(["rev-parse", "HEAD"], worktreePathOf(item) ?? "")).toBe(before);
+		expect(createdDetail(item.id)).toMatchObject({ startFrom: "origin/main" });
 		await expect(
 			git(["rev-parse", "--verify", "refs/remotes/origin/origin/main"]),
 		).rejects.toThrow();
-		// Sync names origin/main and its commit.
 		sqlite.run(
 			`INSERT INTO narrators (id, type, title, status, parent_narrator_id, acl_root_narrator_id, created_at, updated_at)
 			VALUES ('ws-tracking-worker', 'subagent', 'w', 'idle', ?, ?, ?, ?)`,
 			[LEAD, LEAD, NOW, NOW],
 		);
-		attachWorker(LEAD, local.id, "ws-tracking-worker", agent);
-		const sync = await syncWorkItem({ coordinatorId: LEAD, itemId: local.id, actor: agent });
+		attachWorker(LEAD, item.id, "ws-tracking-worker", agent);
+		// Not fetched: nothing new to bring in.
+		const unchanged = await syncWorkItem({ coordinatorId: LEAD, itemId: item.id, actor: agent });
+		expect(unchanged).toMatchObject({ outcome: "up_to_date", baseSha: before });
+		// After the coordinator's fetch, the sync names origin/main and its new commit.
+		await git(["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"]);
+		const sync = await syncWorkItem({ coordinatorId: LEAD, itemId: item.id, actor: agent });
 		expect(sync).toMatchObject({ outcome: "handed_off", baseSha: upstream });
 		if (sync.outcome === "handed_off") {
 			expect(sync.instruction).toContain(`the base origin/main (commit ${upstream})`);
+			expect(sync.instruction).toContain(`git merge --no-ff ${upstream}`);
 			expect(sync.instruction).not.toContain("origin/origin");
 		}
 	});

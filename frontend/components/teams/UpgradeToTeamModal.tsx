@@ -39,8 +39,7 @@ export function teamErrorMessage(
  * when it differs from the session's title, so an untouched (prefilled) name keeps the title even
  * if the session is renamed meanwhile. Likewise the base only when someone typed or picked it
  * (`baseBranchTyped`): an untouched suggestion is left to the server, which picks the same way
- * and also knows what the dialog cannot (a worktree the narrator worktree service made, a branch
- * origin lacks when the team's work starts from origin).
+ * and also knows what the dialog cannot (a worktree the narrator worktree service made).
  */
 export function buildUpgradePayload(
 	narratorId: string,

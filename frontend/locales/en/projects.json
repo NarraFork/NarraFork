@@ -552,14 +552,6 @@
 					"TEAM_PROJECT_NOT_GIT": "The project's directory is not a git repository, so no base branch can be checked.",
 					"TEAM_PROJECT_CHANGED": "The project's repository changed meanwhile. Try again.",
 					"TEAM_ARCHIVED": "The team is archived; restore it before changing its settings."
-				},
-				"workStart": {
-					"label": "New work items start from",
-					"description": "Where each new work item's branch begins, and what syncing the base brings in. origin/<base> is fetched into the remote-tracking branch only; your local branch and working tree stay as they are.",
-					"default": "Project default ({{mode}})",
-					"defaultChecking": "Project default (checking the repository's origin…)",
-					"remote": "origin/{{base}}",
-					"local": "Local {{base}}"
 				}
 			},
 			"marks": {
@@ -717,10 +709,7 @@
 		"teamDefaults": {
 			"title": "Team defaults",
 			"baseBranch": "Base branch",
-			"baseBranchHint": "New teams merge their work into this branch. Each team can change its own.",
-			"workStart": "New work items start from",
-			"workStartHint": "Each team can change this in its settings.",
-			"auto": "Automatic: origin when it is on GitHub, otherwise the local branch"
+			"baseBranchHint": "New teams merge their work into this branch. Each team can change its own."
 		},
 		"exclusivePaths": {
 			"title": "Exclusive paths",

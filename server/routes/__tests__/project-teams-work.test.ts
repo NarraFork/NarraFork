@@ -1092,7 +1092,7 @@ describe("merging is the agents' work", () => {
 });
 
 describe("project settings for teams", () => {
-	test("the project PATCH accepts and drops an old confirmed GitHub repository", async () => {
+	test("the project PATCH accepts and drops an old confirmed GitHub repository and work start", async () => {
 		const { projectRoutes } = await import("../projects");
 		const app = new Hono();
 		app.use("*", async (c, next) => {
@@ -1108,7 +1108,10 @@ describe("project settings for teams", () => {
 		db.update(projects)
 			.set({
 				chapterSettings: {
-					teams: { github: { host: "github.com", owner: "acme", repo: "app" } },
+					teams: {
+						github: { host: "github.com", owner: "acme", repo: "app" },
+						workStart: "remote",
+					},
 				},
 			})
 			.where(eq(projects.id, projectId))
@@ -1122,6 +1125,7 @@ describe("project settings for teams", () => {
 						teams: {
 							workStart: "local",
 							github: { host: "github.com", owner: "other", repo: "app" },
+							exclusivePaths: ["drizzle/**"],
 						},
 					},
 				}),
@@ -1132,7 +1136,7 @@ describe("project settings for teams", () => {
 				.from(projects)
 				.where(eq(projects.id, projectId))
 				.get()?.settings as { teams?: Record<string, unknown> };
-			expect(stored.teams).toEqual({ workStart: "local" });
+			expect(stored.teams).toEqual({ exclusivePaths: ["drizzle/**"] });
 		} finally {
 			db.update(projects)
 				.set({ chapterSettings: before ?? null })
@@ -1177,9 +1181,10 @@ describe("project settings for teams", () => {
 				.where(eq(projects.id, projectId))
 				.get()?.settings as { teams?: Record<string, unknown> };
 		try {
-			// The Work Start picker sends the whole `teams` back: accepted, the list kept as is.
+			// An old client's Work Start picker sends the whole `teams` back: accepted, the list kept
+			// as is, the old work start dropped.
 			expect((await patch({ exclusivePaths: legacy, workStart: "local" })).status).toBe(200);
-			expect(stored().teams).toEqual({ exclusivePaths: legacy, workStart: "local" });
+			expect(stored().teams).toEqual({ exclusivePaths: legacy });
 			// A changed list meets the limits.
 			const changed = await patch({ exclusivePaths: [...legacy, "e/**"], workStart: "local" });
 			expect(changed.status).toBe(400);
