@@ -284,6 +284,24 @@ describe("subagent unavailable model avoidance & auto routing", () => {
 			storedModel: "auto:claude-opus-4-6",
 			selection: { model: "auto:claude-opus-4-6", poolEntry: autoEntry },
 		});
+
+		// Overlapping pool with an earlier concrete entry still preserves auto: when parent uses auto:
+		const overlappingPolicy: EffectiveSubagentModelPolicy = {
+			source: "settings",
+			poolKey: "general",
+			models: [{ model: "provA:claude-opus-4-6" }, autoEntry],
+			isExplicitEmpty: false,
+		};
+		expect(
+			selectSubagentModel({
+				policy: overlappingPolicy,
+				parentId,
+				parentModel: "auto:claude-opus-4-6",
+			}),
+		).toEqual({
+			storedModel: "auto:claude-opus-4-6",
+			selection: { model: "auto:claude-opus-4-6", poolEntry: autoEntry },
+		});
 	});
 });
 

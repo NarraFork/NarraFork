@@ -222,6 +222,15 @@ export function selectSubagentModel(input: {
 			const runtime = getNarratorRuntimeModel(input.parentId, parentModel);
 			parentModel = activeModel || (runtime ? `${runtime.provider}:${runtime.model}` : parentModel);
 		}
+		if (!explicitModel && isAutoModelValue(parentModel)) {
+			const exactAutoEntry = policy.models.find((entry) => entry.model === parentModel);
+			if (exactAutoEntry && !isModelReferenceKnownUnavailable(exactAutoEntry.model)) {
+				return {
+					storedModel: exactAutoEntry.model,
+					selection: { model: exactAutoEntry.model, poolEntry: exactAutoEntry },
+				};
+			}
+		}
 		const preferredProvider = resolveParentNarratorProvider(input.parentId, input.parentModel);
 		const parentCandidate =
 			listConcreteModelsForReference(parentModel).find(
@@ -235,12 +244,6 @@ export function selectSubagentModel(input: {
 			parentModel;
 		const candidates: string[] = [];
 		if (parentModel !== FOLLOW_PARENT_MODEL) {
-			if (
-				isAutoModelValue(parentModel) &&
-				policy.models.some((entry) => entry.model === parentModel)
-			) {
-				candidates.push(parentModel);
-			}
 			candidates.push(parentCandidate);
 		}
 		const selection = resolveSubagentModelSelectionFromPolicy({
