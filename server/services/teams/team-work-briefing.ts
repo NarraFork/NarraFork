@@ -139,7 +139,10 @@ function storedTopLevels(itemId: string): { dirs: string[]; more: number } {
 
 let reachesForTests: ((source: string, target: string) => boolean) | null = null;
 
-/** Replace the Send check (tests: a real communication group takes users and registrations). */
+/**
+ * Replace Send's authorization (tests: a real one takes users and registrations). The group a
+ * new subagent joins (`newSubagentReaches`) is still read from the real communication nodes.
+ */
 export function setSendReachesForTests(
 	reaches: ((source: string, target: string) => boolean) | null,
 ): void {
@@ -161,14 +164,32 @@ export async function sendReaches(source: string, target: string): Promise<boole
 }
 
 /**
- * Workers that are not archived, with their label in `teamId`'s scope and whether Send from
- * `from` reaches them (a worker moved out of the communication group stays on its item but is
- * unreachable). At most as many as asked for; the callers ask for at most 20.
+ * Whether Send from a subagent `parent` is about to create would reach `target`. The new
+ * subagent's communication node hangs under `parent` (`createSubagent`), so it shares `parent`'s
+ * group, but it has no direct connection of its own: one `parent` was given (a peer split into
+ * its own group, then linked to `parent`) does not count. So: Send from `parent` is allowed (the
+ * subagent's owner and policy come from it) and `target` is in `parent`'s group. A few indexed
+ * point reads (two root walks of at most 16 rows).
+ */
+export async function newSubagentReaches(parent: string, target: string): Promise<boolean> {
+	if (!(await sendReaches(parent, target))) return false;
+	try {
+		const { communicationRootTx } = await import("../narrator-communication/store");
+		return communicationRootTx(db, parent) === communicationRootTx(db, target);
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Workers that are not archived, with their label in `teamId`'s scope and whether the reader's
+ * Send reaches them (`reaches`; a worker moved out of the communication group stays on its item
+ * but is unreachable). At most as many as asked for; the callers ask for at most 20.
  */
 export async function workerAgents(
 	teamId: string,
 	ids: readonly string[],
-	from: string,
+	reaches: (id: string) => Promise<boolean>,
 ): Promise<Map<string, AwarenessAgent>> {
 	const unique = [...new Set(ids)];
 	if (unique.length === 0) return new Map();
@@ -182,7 +203,7 @@ export async function workerAgents(
 	const agents = new Map<string, AwarenessAgent>();
 	for (const { id } of live) {
 		const label = await resolveAgentLabel(teamId, id).catch(() => "");
-		agents.set(id, { label: label || id, id, reachable: await sendReaches(from, id) });
+		agents.set(id, { label: label || id, id, reachable: await reaches(id) });
 	}
 	return agents;
 }
@@ -234,12 +255,13 @@ export async function teamWorkBriefing(input: {
 	const listed = [...mine, ...others].slice(0, BRIEFING_ITEMS_MAX);
 	const fetched = mine.length + others.length;
 	const capped = mine.length > BRIEFING_ITEMS_MAX || others.length > BRIEFING_ITEMS_MAX;
-	// The new worker is not created yet; it will be a subagent of the coordinator, in its
-	// communication group: what Send from the coordinator reaches, the worker's Send reaches.
+	// Built before `runSubagent` creates the worker (it goes into its first message), so there is
+	// no worker node to check from yet: it will be a subagent of the coordinator (the caller of
+	// `Agent`), in the coordinator's group and without the coordinator's direct connections.
 	const workers = await workerAgents(
 		input.teamId,
 		listed.flatMap((item) => (item.teamId === input.teamId && item.worker ? [item.worker] : [])),
-		input.teamId,
+		(id) => newSubagentReaches(input.teamId, id),
 	);
 	const itemLines: string[] = [];
 	for (const item of listed) {

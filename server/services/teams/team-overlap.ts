@@ -1426,7 +1426,7 @@ export async function renderWorkerOverlapNotice(
 			const worker = items.get(line.otherItemId)?.worker;
 			return line.otherTeamId === teamId && worker && worker !== workerId ? [worker] : [];
 		}),
-		workerId,
+		(id) => sendReaches(workerId, id),
 	);
 	const parentReachable = await sendReaches(workerId, teamId);
 	const entries: Array<{ text: string; counts: boolean }> = [

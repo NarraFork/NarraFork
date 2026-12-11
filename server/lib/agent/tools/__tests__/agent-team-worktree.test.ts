@@ -1160,11 +1160,29 @@ describe("P6b: the worker's start briefing", () => {
 	beforeAll(async () => {
 		briefingModule = await import("@server/services/teams/team-work-briefing");
 	});
-	beforeEach(() => {
+	let store: typeof import("@server/services/narrator-communication/store");
+	beforeEach(async () => {
 		unreachable.clear();
 		briefingModule.setSendReachesForTests((_from, to) => !unreachable.has(to));
+		// The coordinator's communication group, as narrator creation leaves it; the group a new
+		// worker joins is read from these nodes.
+		store = await import("@server/services/narrator-communication/store");
+		store.ensureCommunicationNodeTx(db, LEAD, null);
+	});
+	afterEach(() => {
+		sqlite.run("DELETE FROM narrator_communication_peers");
+		sqlite.run("DELETE FROM narrator_communication_nodes WHERE narrator_id LIKE 'p3a-%'");
 	});
 	afterAll(() => briefingModule.setSendReachesForTests(null));
+	/** A worker subagent of the coordinator, in its communication group unless `group` is false. */
+	function seedWorker(id: string, title: string, status = "idle", group = true) {
+		sqlite.run(
+			`INSERT INTO narrators (id, type, title, status, parent_narrator_id, acl_root_narrator_id, created_at, updated_at)
+			VALUES (?, 'subagent', ?, ?, ?, ?, ?, ?)`,
+			[id, title, status, LEAD, LEAD, NOW, NOW],
+		);
+		store.ensureCommunicationNodeTx(db, id, group ? LEAD : null);
+	}
 
 	function seedOtherTeam(visibility: string) {
 		sqlite.run(
@@ -1214,11 +1232,7 @@ describe("P6b: the worker's start briefing", () => {
 
 	test("the other open items with their top-level paths and workers, never the worker's own item", async () => {
 		seedOtherTeam("public");
-		sqlite.run(
-			`INSERT INTO narrators (id, type, title, parent_narrator_id, acl_root_narrator_id, created_at, updated_at)
-			VALUES ('p3a-w-schema', 'subagent', 'schema work', ?, ?, ?, ?)`,
-			[LEAD, LEAD, NOW, NOW],
-		);
+		seedWorker("p3a-w-schema", "schema work");
 		storedItem(LEAD, "Schema", ["server/db/schema.ts", "server/db/x.ts", "package.json"], {
 			branchName: "team/schema",
 			workerNarratorId: "p3a-w-schema",
@@ -1272,27 +1286,47 @@ describe("P6b: the worker's start briefing", () => {
 	});
 
 	test("an item whose worker is archived has no active worker", async () => {
-		sqlite.run(
-			`INSERT INTO narrators (id, type, title, status, parent_narrator_id, acl_root_narrator_id, created_at, updated_at)
-			VALUES ('p3a-w-gone', 'subagent', 'gone', 'archived', ?, ?, ?, ?)`,
-			[LEAD, LEAD, NOW, NOW],
-		);
+		seedWorker("p3a-w-gone", "gone", "archived");
 		storedItem(LEAD, "Left behind", ["src/a.ts"], { workerNarratorId: "p3a-w-gone" });
 		await agentTool.execute({ isolation: "worktree", title: "Own work", prompt: "go" }, ctx());
 		expect(briefingOf()).toContain('- your team: "Left behind", no active worker — changes: src/');
 	});
 
 	test("a worker Send does not reach is named as such", async () => {
-		sqlite.run(
-			`INSERT INTO narrators (id, type, title, parent_narrator_id, acl_root_narrator_id, created_at, updated_at)
-			VALUES ('p3a-w-out', 'subagent', 'moved out', ?, ?, ?, ?)`,
-			[LEAD, LEAD, NOW, NOW],
-		);
+		seedWorker("p3a-w-out", "moved out");
 		storedItem(LEAD, "Elsewhere", ["src/a.ts"], { workerNarratorId: "p3a-w-out" });
 		unreachable.add("p3a-w-out");
 		await agentTool.execute({ isolation: "worktree", title: "Own work", prompt: "go" }, ctx());
 		expect(briefingOf()).toContain(
 			'- your team: "Elsewhere", worker "moved-out" (p3a-w-out; Send does not reach it from here: tell your coordinator) — changes: src/',
+		);
+	});
+
+	test("a peer split into its own group and linked to the coordinator directly is not reachable", async () => {
+		seedWorker("p3a-w-near", "near");
+		seedWorker("p3a-w-split", "split", "idle", false);
+		// The coordinator's direct connection (communication panel): the new worker inherits its
+		// group, not its connections.
+		expect(
+			store.insertCommunicationPeerTx(db, LEAD, "p3a-w-split", {
+				userId: "p3a-user",
+				source: "manual",
+			}),
+		).toBe(true);
+		expect(store.communicationReachableTx(db, LEAD, "p3a-w-split")).toBe(true);
+		storedItem(LEAD, "Near", ["src/a.ts"], {
+			workerNarratorId: "p3a-w-near",
+			createdAt: "2026-11-16T00:00:00.000Z",
+		});
+		storedItem(LEAD, "Split", ["src/b.ts"], {
+			workerNarratorId: "p3a-w-split",
+			createdAt: "2026-11-16T01:00:00.000Z",
+		});
+		await agentTool.execute({ isolation: "worktree", title: "Own work", prompt: "go" }, ctx());
+		const briefing = briefingOf() ?? "";
+		expect(briefing).toContain('- your team: "Near", worker "near" (p3a-w-near) — changes: src/');
+		expect(briefing).toContain(
+			'- your team: "Split", worker "split" (p3a-w-split; Send does not reach it from here: tell your coordinator) — changes: src/',
 		);
 	});
 
