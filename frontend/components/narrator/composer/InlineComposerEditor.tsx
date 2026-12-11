@@ -135,6 +135,12 @@ export interface InlineComposerEditorProps {
 	 * absent. Only used when the owner can actually accept files (`onPasteFiles`).
 	 */
 	pasteAttachmentChars?: number;
+	/**
+	 * Whether the owner can take a long paste as an attachment right now. When it says no
+	 * (attachments still restoring, a full file budget) the paste stays inline text if it
+	 * fits, instead of vanishing behind a warning.
+	 */
+	canPasteAttachment?: () => boolean;
 	/** Offsets are UTF-16 in legacy body, excluding quote prefix and attachment nodes. */
 	onSelectionChange?: (selection: InlineComposerSelection) => void;
 	onOpenQuote?: (quote: Extract<ComposerInlineNode, { type: "quote" }>) => void;
@@ -831,7 +837,8 @@ export const InlineComposerEditor = forwardRef<
 				// and, past the document cap below, silently drop the paste instead.
 				if (
 					propsRef.current.onPasteFiles &&
-					shouldPasteAsAttachment(text, propsRef.current.pasteAttachmentChars)
+					shouldPasteAsAttachment(text, propsRef.current.pasteAttachmentChars) &&
+					(propsRef.current.canPasteAttachment?.() ?? true)
 				) {
 					propsRef.current.onPasteFiles([pastedTextFile(text)]);
 					return true;

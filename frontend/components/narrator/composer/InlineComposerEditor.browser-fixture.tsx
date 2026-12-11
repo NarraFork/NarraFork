@@ -63,6 +63,7 @@ let updateResources: (resources: ReadonlyMap<string, File | string>) => void;
 let toggleDisabled: (disabled: boolean) => void;
 let toggleHydrating: (hydrating: boolean) => void;
 let togglePasteChars: (chars: number | undefined) => void;
+let pasteAttachmentAccepted = true;
 let changes = 0;
 let sends = 0;
 let accepted = 0;
@@ -138,6 +139,7 @@ function Fixture() {
 									}
 								}}
 								pasteAttachmentChars={pasteChars}
+								canPasteAttachment={() => pasteAttachmentAccepted}
 								onKeyDown={(event) => {
 									if (event.key === "Enter" && !event.shiftKey) {
 										event.preventDefault();
@@ -248,6 +250,10 @@ export function pasteFiles() {
 /** Override the long-paste threshold; undefined restores the shared default. */
 export function pasteAttachmentChars(chars: number | undefined) {
 	togglePasteChars(chars);
+}
+/** Make the owner refuse (or accept again) a long paste as an attachment. */
+export function acceptPasteAttachment(accepted: boolean) {
+	pasteAttachmentAccepted = accepted;
 }
 export function expand(expanded: boolean) {
 	const shell = document.getElementById("shell");

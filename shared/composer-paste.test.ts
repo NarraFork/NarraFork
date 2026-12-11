@@ -67,15 +67,21 @@ describe("shouldPasteAsAttachment", () => {
 });
 
 describe("pastedTextFilename", () => {
-	test("is an ASCII, second-resolution .txt name in local time", () => {
-		expect(pastedTextFilename(new Date(2026, 11, 10, 3, 4, 5))).toBe(
-			"pasted-text-20261210-030405.txt",
+	test("is an ASCII, millisecond-resolution .txt name in local time", () => {
+		expect(pastedTextFilename(new Date(2026, 11, 10, 3, 4, 5, 67))).toBe(
+			"pasted-text-20261210-030405-067.txt",
+		);
+	});
+
+	test("two pastes within one second get different names", () => {
+		expect(pastedTextFilename(new Date(2026, 11, 10, 3, 4, 5, 1))).not.toBe(
+			pastedTextFilename(new Date(2026, 11, 10, 3, 4, 5, 2)),
 		);
 	});
 
 	test("pads single digits so names stay sortable", () => {
 		expect(pastedTextFilename(new Date(2027, 0, 1, 0, 0, 0))).toBe(
-			"pasted-text-20270101-000000.txt",
+			"pasted-text-20270101-000000-000.txt",
 		);
 	});
 });

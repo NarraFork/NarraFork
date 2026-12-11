@@ -514,7 +514,7 @@ test("a long plain-text paste becomes a text attachment chip instead of body tex
 		const long = await snapshot(page);
 		expect(long.text).toBe("");
 		expect(long.files).toHaveLength(1);
-		expect(long.files[0]).toMatch(/^pasted-text-\d{8}-\d{6}\.txt$/);
+		expect(long.files[0]).toMatch(/^pasted-text-\d{8}-\d{6}-\d{3}\.txt$/);
 		expect(long.missing).toBe(false);
 		// One attachment atom and no text node: the paste never entered the document.
 		expect(

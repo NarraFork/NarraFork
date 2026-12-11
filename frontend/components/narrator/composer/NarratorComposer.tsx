@@ -2322,6 +2322,7 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 					onKeyDown={handleKeyDown}
 					onPasteFiles={onPasteImages}
 					pasteAttachmentChars={pasteAttachmentChars}
+					canPasteAttachment={() => !hasUnconfirmedLegacyAttachments()}
 					onOpenQuote={setQuoteDetail}
 					onOpenFile={(reference) => revealQuotedFile(dock, reference)}
 					onOpenAttachment={(asset) => {

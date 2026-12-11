@@ -40,13 +40,13 @@ export function shouldPasteAsAttachment(text: string, chars?: unknown): boolean 
 }
 
 /**
- * Attachment name for pasted text: ASCII, second-resolution, and obviously not a
- * project file. The server dedupes a collision with a short id, so this never has to
- * race another tab.
+ * Attachment name for pasted text: ASCII, millisecond-resolution, and obviously not a
+ * project file. Milliseconds keep two quick pastes from showing the same name in one
+ * composer; the server still dedupes a cross-tab collision with a short id.
  */
 export function pastedTextFilename(now: Date): string {
 	const pad = (value: number, width = 2) => String(value).padStart(width, "0");
 	const date = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}`;
 	const time = `${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-	return `pasted-text-${date}-${time}.txt`;
+	return `pasted-text-${date}-${time}-${pad(now.getMilliseconds(), 3)}.txt`;
 }

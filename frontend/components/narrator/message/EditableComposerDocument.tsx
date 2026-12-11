@@ -512,6 +512,13 @@ export function EditableComposerDocument(props: EditableComposerDocumentProps) {
 				}}
 				onPasteFiles={(files) => void addFiles(files)}
 				pasteAttachmentChars={pasteAttachmentChars}
+				canPasteAttachment={() =>
+					!latest.current.disabled &&
+					!inserting.current &&
+					(editor.current?.getDocument() ?? session?.document)?.assets.filter(
+						(asset) => asset.kind === "textFile",
+					).length < MAX_QUEUED_TEXT_FILES
+				}
 				onOpenQuote={setQuoteDetail}
 				onOpenFile={(reference) => {
 					if (fileScope.openFile) fileScope.openFile(reference);

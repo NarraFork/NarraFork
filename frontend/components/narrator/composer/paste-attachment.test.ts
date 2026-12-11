@@ -4,7 +4,7 @@ import { pastedTextFile } from "./paste-attachment";
 describe("pastedTextFile", () => {
 	test("is a text/plain file named after the paste time", () => {
 		const file = pastedTextFile("hello", new Date(2026, 11, 10, 3, 4, 5));
-		expect(file.name).toBe("pasted-text-20261210-030405.txt");
+		expect(file.name).toBe("pasted-text-20261210-030405-000.txt");
 		// Bun appends `;charset=utf-8`; browsers do not. The ingest path only cares that
 		// the type is neither an image nor audio/video, which either form satisfies.
 		expect(file.type.startsWith("text/plain")).toBe(true);
