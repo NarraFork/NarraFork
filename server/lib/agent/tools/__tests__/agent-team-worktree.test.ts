@@ -817,7 +817,18 @@ describe("P3a: a work item's own base", () => {
 		expect(equal.body.originAhead).toBeUndefined();
 		// Origin's main is one commit ahead of the local main (fetched; the local main not updated).
 		const local = await git(["rev-parse", "main"]);
-		const ahead = await git(["commit-tree", "main^{tree}", "-p", "main", "-m", "on origin"]);
+		const ahead = await git([
+			"-c",
+			"user.name=T",
+			"-c",
+			"user.email=t@e.test",
+			"commit-tree",
+			"main^{tree}",
+			"-p",
+			"main",
+			"-m",
+			"on origin",
+		]);
 		await git(["update-ref", "refs/remotes/origin/main", ahead]);
 		const behind = await team({ action: "work.create", title: "Behind" });
 		expect(behind.isError).toBe(false);
