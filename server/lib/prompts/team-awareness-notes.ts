@@ -14,8 +14,10 @@ export type AwarenessItem =
 			kind: "mine";
 			title: string;
 			branch: string | null;
-			/** Its worker as `label (id)`, or null when it has none. */
+			/** Its worker as `label (id)`, or null when it has none that is active. */
 			worker: string | null;
+			/** It has a worker, archived (`worker` null) or not. */
+			hadWorker: boolean;
 	  }
 	| { kind: "other"; team: string; title: string; branch: string | null }
 	| { kind: "hidden" };
@@ -39,6 +41,8 @@ export interface TeamAwarenessLabels {
 	/** `atLeast`: more exist than were read, so `count` is a lower bound. */
 	more: (count: number, atLeast?: boolean) => string;
 	moreDirs: (count: number) => string;
+	/** Overlaps a notice leaves out; `seeStatus` for a coordinator, whose team status lists all. */
+	moreOverlaps: (count: number, seeStatus: boolean) => string;
 	separator: string;
 	/** The overlap notice to a worker. */
 	workerHeading: string;
@@ -48,7 +52,8 @@ export interface TeamAwarenessLabels {
 	/** The same-team part of a coordinator's overlap notice. */
 	teamHeading: string;
 	teamLine: (a: string, b: string, paths: string) => string;
-	teamAdvice: string;
+	/** `workersTold`: a worker of some listed pair was told too (not when none or one shared). */
+	teamAdvice: (workersTold: boolean) => string;
 }
 
 const branchEn = (branch: string | null) => (branch ? ` (branch ${branch})` : "");
@@ -66,7 +71,11 @@ const labels: LocalizedValue<TeamAwarenessLabels> = {
 			if (item.kind === "other")
 				return `- team "${item.team}": "${item.title}"${branchEn(item.branch)}${changes}`;
 			return `- your team: "${item.title}"${branchEn(item.branch)}, ${
-				item.worker ? `worker ${item.worker}` : "no worker yet"
+				item.worker
+					? `worker ${item.worker}`
+					: item.hadWorker
+						? "no active worker"
+						: "no worker yet"
 			}${changes}`;
 		},
 		locksHeading: "Exclusive paths (only the holder may write there):",
@@ -81,6 +90,8 @@ const labels: LocalizedValue<TeamAwarenessLabels> = {
 			'When your change reaches paths another item changes, agree who changes what: Send that item\'s worker when it is in your team (Send({ id: "<its id>", message })), or tell your coordinator for another team\'s item (Send({ id: "parent", message })).',
 		more: (count, atLeast) => `- … and ${atLeast ? "at least " : ""}${count} more`,
 		moreDirs: (count) => ` and ${count} more`,
+		moreOverlaps: (count, seeStatus) =>
+			`- … and ${count} more overlap${count === 1 ? "" : "s"}${seeStatus ? " (see the team status)" : ""}`,
 		separator: ", ",
 		workerHeading:
 			"[Team overlap] Your work item now changes the same files as other open work (written by the system, not by a person):",
@@ -90,16 +101,22 @@ const labels: LocalizedValue<TeamAwarenessLabels> = {
 			if (other.kind === "other")
 				return `- "${mine}" and team "${other.team}"'s work item "${other.title}"${branchEn(other.branch)} both change: ${paths}`;
 			return `- "${mine}" and your team's work item "${other.title}"${branchEn(other.branch)} both change: ${paths}; ${
-				other.worker ? `its worker: ${other.worker}` : "it has no worker yet"
+				other.worker
+					? `its worker: ${other.worker}`
+					: other.hadWorker
+						? "it has no active worker"
+						: "it has no worker yet"
 			}`;
 		},
 		workerAdvice:
-			'Agree who changes what before you go on: Send the worker of your team\'s item (Send({ id: "<its id>", message })); for another team\'s item, whose workers you cannot reach, or one with no worker, tell your coordinator (Send({ id: "parent", message })). Do not undo or work around the other change.',
+			'Agree who changes what before you go on: Send the worker of your team\'s item (Send({ id: "<its id>", message })); for another team\'s item, whose workers you cannot reach, or one with no active worker, tell your coordinator (Send({ id: "parent", message })). Do not undo or work around the other change.',
 		teamHeading:
 			"[Team overlap] Two of your team's open work items now change the same files (written by the system, not by a person):",
 		teamLine: (a, b, paths) => `- "${a}" and "${b}" both change: ${paths}`,
-		teamAdvice:
-			"Their workers were told and can settle it between them with Send; step in when it matters which merges first. The team status lists every overlap.",
+		teamAdvice: (workersTold) =>
+			workersTold
+				? "Their workers (where they have one) were told and can settle it between them with Send; step in when it matters which merges first. The team status lists every overlap."
+				: "No worker was told (the items have no active worker, or share one): decide who changes what and which merges first. The team status lists every overlap.",
 	},
 	"zh-CN": {
 		briefingHeading:
@@ -112,7 +129,7 @@ const labels: LocalizedValue<TeamAwarenessLabels> = {
 			if (item.kind === "other")
 				return `- team「${item.team}」的「${item.title}」${branchZh(item.branch)}${changes}`;
 			return `- 本团队的「${item.title}」${branchZh(item.branch)}，${
-				item.worker ? `工人 ${item.worker}` : "还没有工人"
+				item.worker ? `工人 ${item.worker}` : item.hadWorker ? "没有在运行的工人" : "还没有工人"
 			}${changes}`;
 		},
 		locksHeading: "独占路径（只有持有者能写）：",
@@ -127,6 +144,8 @@ const labels: LocalizedValue<TeamAwarenessLabels> = {
 			'你的改动碰到别的工作项在改的路径时，先商量好谁改什么：本团队的工作项用 Send 联系它的工人（Send({ id: "<它的 id>", message })），别的 team 的工作项告诉你的协调者（Send({ id: "parent", message })）。',
 		more: (count, atLeast) => `- … 另有${atLeast ? "至少 " : " "}${count} 项`,
 		moreDirs: (count) => ` 等另 ${count} 处`,
+		moreOverlaps: (count, seeStatus) =>
+			`- … 另有 ${count} 处重叠${seeStatus ? "（见团队状态）" : ""}`,
 		separator: "，",
 		workerHeading:
 			"[团队重叠] 你的工作项和其他未结束的工作改到了同样的文件（由系统写入，不是人发的消息）：",
@@ -135,16 +154,22 @@ const labels: LocalizedValue<TeamAwarenessLabels> = {
 			if (other.kind === "other")
 				return `- 「${mine}」和 team「${other.team}」的「${other.title}」${branchZh(other.branch)}都改了：${paths}`;
 			return `- 「${mine}」和本团队的「${other.title}」${branchZh(other.branch)}都改了：${paths}；${
-				other.worker ? `它的工人：${other.worker}` : "它还没有工人"
+				other.worker
+					? `它的工人：${other.worker}`
+					: other.hadWorker
+						? "它没有在运行的工人"
+						: "它还没有工人"
 			}`;
 		},
 		workerAdvice:
-			'继续之前先商量好谁改什么：本团队的工作项用 Send 联系它的工人（Send({ id: "<它的 id>", message })）；别的 team 的工作项（你联系不到它的工人）或还没有工人的，告诉你的协调者（Send({ id: "parent", message })）。不要撤销或绕开对方的改动。',
+			'继续之前先商量好谁改什么：本团队的工作项用 Send 联系它的工人（Send({ id: "<它的 id>", message })）；别的 team 的工作项（你联系不到它的工人）或没有在运行的工人的，告诉你的协调者（Send({ id: "parent", message })）。不要撤销或绕开对方的改动。',
 		teamHeading:
 			"[团队重叠] 本团队的两个未结束工作项改到了同样的文件（由系统写入，不是人发的消息）：",
 		teamLine: (a, b, paths) => `- 「${a}」和「${b}」都改了：${paths}`,
-		teamAdvice:
-			"它们的工人已收到提醒，可以用 Send 自行商量；谁先合并要紧时再介入。团队状态里列着全部重叠。",
+		teamAdvice: (workersTold) =>
+			workersTold
+				? "它们的工人（有工人的）已收到提醒，可以用 Send 自行商量；谁先合并要紧时再介入。团队状态里列着全部重叠。"
+				: "没有工人收到提醒（这些工作项没有在运行的工人，或者是同一个工人）：由你决定谁改什么、谁先合并。团队状态里列着全部重叠。",
 	},
 };
 

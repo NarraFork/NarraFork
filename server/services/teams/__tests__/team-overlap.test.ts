@@ -1576,4 +1576,75 @@ describe("P6b: workers hear of overlaps too", () => {
 		expect(toWorkers()).toEqual([]);
 		expect(toLeads().map((notice) => notice.narratorId)).toEqual([LEAD_A, LEAD_B]);
 	});
+
+	test("lines with another team are never crowded out by the team's own; the rest are counted", async () => {
+		sqlite.run("UPDATE narrators SET last_stop_reason = 'normal' WHERE id = ?", [LEAD_A]);
+		// Seven items of Lead A and one of Lead B on one file: 21 pairs within Lead A, 7 with B.
+		for (let i = 0; i < 7; i++) insertItem(LEAD_A, `A ${i}`, ["x.ts"]);
+		insertItem(LEAD_B, "B one", ["x.ts"]);
+		expect(await pairAndTell()).toBe(28);
+		const toA = toLeads().find((notice) => notice.narratorId === LEAD_A);
+		expect(toA?.wake).toBe(true);
+		const text = toA?.text ?? "";
+		// All seven lines with Lead B are kept; 13 of the 21 own lines fit in 20 lines.
+		expect(
+			text.split("\n").filter((line) => line.includes("another team's work item")),
+		).toHaveLength(7);
+		expect(text.split("\n").filter((line) => /^- "A \d" and "A \d"/.test(line))).toHaveLength(13);
+		expect(text).toContain("- … and 8 more overlaps (see the team status)");
+		expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(overlap.NOTICE_MAX_BYTES);
+	});
+
+	test("a coordinator a person stopped, with only its own team's overlaps: told, not woken", async () => {
+		sqlite.run("UPDATE narrators SET last_stop_reason = 'user_interrupt' WHERE id = ?", [LEAD_A]);
+		insertItem(LEAD_A, "A one", ["x.ts"]);
+		insertItem(LEAD_A, "A two", ["x.ts"]);
+		expect(await pairAndTell()).toBe(1);
+		expect(toLeads()).toHaveLength(1);
+		expect(toLeads()[0]).toMatchObject({ narratorId: LEAD_A, wake: false });
+		// Neither item has a worker: nobody else was told, so the coordinator is not told so.
+		expect(toLeads()[0]?.text).toContain("No worker was told");
+		expect(toLeads()[0]?.text).not.toContain("Their workers");
+	});
+
+	test("an item whose worker is archived reads as having no active worker", async () => {
+		const live = seedWorker(LEAD_A, "x-w-live", "live one");
+		const gone = seedWorker(LEAD_A, "x-w-gone2", "gone one", "archived");
+		insertItem(LEAD_A, "A one", ["x.ts"], { workerNarratorId: live });
+		insertItem(LEAD_A, "A two", ["x.ts"], { workerNarratorId: gone });
+		await pairAndTell();
+		expect(toWorkers().map((notice) => notice.narratorId)).toEqual([live]);
+		expect(toWorkers()[0]?.text).toContain(`"A two" both change: x.ts; it has no active worker`);
+		expect(toLeads()[0]?.text).toContain("Their workers (where they have one) were told");
+	});
+
+	test("the notice interval forgets recipients once it has passed", async () => {
+		const w1 = seedWorker(LEAD_A, "x-w-p1", "first");
+		const w2 = seedWorker(LEAD_B, "x-w-p2", "second");
+		insertItem(LEAD_A, "A one", ["x.ts"], { workerNarratorId: w1 });
+		insertItem(LEAD_B, "B one", ["x.ts"], { workerNarratorId: w2 });
+		await pairAndTell();
+		expect(overlap.overlapNoticeStateForTests()).toEqual({ remembered: 4, queued: 0 });
+		clockNow += shared.TEAM_OVERLAP_NOTICE_INTERVAL_MS - 1;
+		await overlap.flushNotices();
+		expect(overlap.overlapNoticeStateForTests().remembered).toBe(4);
+		clockNow += 1;
+		await overlap.flushNotices();
+		expect(overlap.overlapNoticeStateForTests()).toEqual({ remembered: 0, queued: 0 });
+	});
+
+	test("an idle worker is written to in its coordinator's language", async () => {
+		const { activeNarrators } = await import("../../narrator-session-state");
+		const worker = seedWorker(LEAD_A, "x-w-zh", "zh worker");
+		insertItem(LEAD_A, "A one", ["x.ts"], { workerNarratorId: worker });
+		insertItem(LEAD_B, "B one", ["x.ts"]);
+		activeNarrators.set(LEAD_A, { locale: "zh-CN" } as never);
+		try {
+			await pairAndTell();
+		} finally {
+			activeNarrators.delete(LEAD_A);
+		}
+		expect(toWorkers()[0]?.narratorId).toBe(worker);
+		expect(toWorkers()[0]?.text).toContain("[团队重叠]");
+	});
 });

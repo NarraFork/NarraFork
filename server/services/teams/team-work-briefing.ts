@@ -6,14 +6,19 @@
  * their holders (as the coordinator reads them, `pathLockStatus`), then the other open items of
  * live teams in the project, its own team's first: title, branch, its worker (`label (id)`, for
  * Send) and the top-level entries of the paths it changed so far, read from the stored
- * `changed_paths_json` (the overlap pass keeps it current; no git runs here). Another team's name,
- * titles and branch appear only when everyone who can read this team's coordinator can read that
- * one (`namedTeamsFor`, as in the overlap notices); otherwise "another team's work item".
+ * `changed_paths_json` (the overlap pass keeps it current; no git runs here). Another team's
+ * items are listed only when everyone who can read this team's coordinator can read that one
+ * (`namedTeamsFor`, as in the overlap notices); the items of any other team are left out, neither
+ * shown nor counted (WHO SEES WHAT in `team-overlap.ts`): without an overlap they are none of
+ * this conversation's business.
  *
- * Bounded: two indexed reads of at most {@link BRIEFING_ITEMS_MAX}+1 rows, then one item's stored
- * paths (≤ 128 KiB) per read with a yield in between, one read of the workers' status, the lock
- * rows; the text is at most {@link BRIEFING_MAX_BYTES}. Nothing to say (no other open item and no
- * exclusive path) gives null and no block. SQLite only, like the rest of the team surface.
+ * Bounded: one read of the project's other live teams (≤ 64), two indexed reads of at most
+ * {@link BRIEFING_ITEMS_MAX}+1 items, then one item's stored paths (≤ 128 KiB) per read with a
+ * yield in between, one read of the workers' status, the lock rows; the text is at most
+ * {@link BRIEFING_MAX_BYTES}, of which the exclusive paths leave the items at least
+ * {@link ITEMS_RESERVE_BYTES}; a cut section ends with a counted "and N more". Nothing to say (no
+ * other open item and no exclusive path) gives null and no block. SQLite only, like the rest of
+ * the team surface.
  */
 
 import { TEAM_WORK_ITEM_FINISHED_STATES } from "@shared/project-teams";
@@ -35,6 +40,10 @@ export const BRIEFING_MAX_BYTES = 2 * 1024;
 /** Top-level entries named per item, each cut to {@link DIR_CHARS}. */
 const DIRS_MAX = 6;
 const DIR_CHARS = 60;
+/** Other teams of the project looked at (a project has a handful). */
+const OTHER_TEAMS_READ = 64;
+/** Bytes the exclusive paths leave for the items when there are items. */
+const ITEMS_RESERVE_BYTES = 768;
 
 const FINISHED = [...TEAM_WORK_ITEM_FINISHED_STATES];
 const utf8Bytes = (value: string) => Buffer.byteLength(value, "utf8");
@@ -54,7 +63,33 @@ interface OtherItem {
 	worker: string | null;
 }
 
-function openItems(projectId: string, ownItemId: string, teamId: string, sameTeam: boolean) {
+/** Other live teams of the project (bounded): the candidates for {@link namedTeamsFor}. */
+function otherLiveTeams(projectId: string, teamId: string): string[] {
+	return db
+		.select({ id: projectTeams.narratorId })
+		.from(projectTeams)
+		.innerJoin(narrators, eq(narrators.id, projectTeams.narratorId))
+		.where(
+			and(
+				eq(projectTeams.projectId, projectId),
+				ne(projectTeams.narratorId, teamId),
+				eq(projectTeams.status, "active"),
+				ne(narrators.status, "archived"),
+			),
+		)
+		.orderBy(asc(projectTeams.narratorId))
+		.limit(OTHER_TEAMS_READ)
+		.all()
+		.map((row) => row.id);
+}
+
+/** Open items of the team itself (`teams` = "own") or of these other teams. */
+function openItems(
+	projectId: string,
+	ownItemId: string,
+	teamId: string,
+	teams: "own" | readonly string[],
+) {
 	return db
 		.select({
 			id: teamWorkItems.id,
@@ -71,7 +106,9 @@ function openItems(projectId: string, ownItemId: string, teamId: string, sameTea
 				eq(teamWorkItems.projectId, projectId),
 				notInArray(teamWorkItems.state, FINISHED),
 				ne(teamWorkItems.id, ownItemId),
-				sameTeam ? eq(teamWorkItems.teamId, teamId) : ne(teamWorkItems.teamId, teamId),
+				teams === "own"
+					? eq(teamWorkItems.teamId, teamId)
+					: inArray(teamWorkItems.teamId, [...teams]),
 				eq(projectTeams.status, "active"),
 				ne(narrators.status, "archived"),
 			),
@@ -158,17 +195,16 @@ export async function teamWorkBriefing(input: {
 	if (!own) return null;
 	const t = getTeamAwarenessLabels(input.locale);
 
-	const mine = openItems(own.projectId, input.itemId, input.teamId, true);
-	const others = openItems(own.projectId, input.itemId, input.teamId, false);
+	// Another team's items appear only when everyone who reads this coordinator reads that one:
+	// those of the other teams are left out altogether, not even counted (as in the overlaps).
+	const { namedTeamsFor } = await import("./team-overlap");
+	const named = await namedTeamsFor(input.teamId, otherLiveTeams(own.projectId, input.teamId));
+	const mine = openItems(own.projectId, input.itemId, input.teamId, "own");
+	const others =
+		named.size > 0 ? openItems(own.projectId, input.itemId, input.teamId, [...named.keys()]) : [];
 	const listed = [...mine, ...others].slice(0, BRIEFING_ITEMS_MAX);
 	const fetched = mine.length + others.length;
 	const capped = mine.length > BRIEFING_ITEMS_MAX || others.length > BRIEFING_ITEMS_MAX;
-
-	const { namedTeamsFor } = await import("./team-overlap");
-	const named = await namedTeamsFor(
-		input.teamId,
-		listed.map((item) => item.teamId),
-	);
 	const workers = await workerLabels(
 		input.teamId,
 		listed.flatMap((item) => (item.teamId === input.teamId && item.worker ? [item.worker] : [])),
@@ -182,17 +218,17 @@ export async function teamWorkBriefing(input: {
 				title: oneLine(item.title),
 				branch: item.branch ? oneLine(item.branch, 100) : null,
 				worker: item.worker ? (workers.get(item.worker) ?? null) : null,
+				hadWorker: item.worker !== null,
 			};
 		else {
 			const team = named.get(item.teamId);
-			ref = team
-				? {
-						kind: "other",
-						team: oneLine(team.title, 60),
-						title: oneLine(item.title),
-						branch: item.branch ? oneLine(item.branch, 100) : null,
-					}
-				: { kind: "hidden" };
+			if (!team) continue;
+			ref = {
+				kind: "other",
+				team: oneLine(team.title, 60),
+				title: oneLine(item.title),
+				branch: item.branch ? oneLine(item.branch, 100) : null,
+			};
 		}
 		const { dirs, more } = storedTopLevels(item.id);
 		itemLines.push(t.item(ref, `${dirs.join(t.separator)}${more ? t.moreDirs(more) : ""}`));
@@ -201,30 +237,27 @@ export async function teamWorkBriefing(input: {
 	const locks = await lockLines(input.teamId, own.projectId);
 	if (listed.length === 0 && locks.length === 0) return null;
 
-	// Locks first (few and short, and binding), then the items fill what is left.
+	// Locks first (few and short, and binding), within a budget that leaves room for the items;
+	// then the items fill what is left. Whatever a section cuts ends it with a counted line.
 	const tail = listed.length > 0 ? t.briefingAdvice : null;
 	const out: string[] = [t.briefingHeading];
 	let used = utf8Bytes(t.briefingHeading) + (tail ? utf8Bytes(tail) + 1 : 0);
-	let full = false;
 	const section = (
+		limit: number,
 		heading: string,
 		lines: readonly string[],
 		unlisted: number,
 		atLeast = false,
 	) => {
-		if (full) return;
-		if (used + utf8Bytes(heading) + 1 > BRIEFING_MAX_BYTES) {
-			full = true;
-			return;
-		}
+		const all = lines.length + unlisted;
+		if (used + utf8Bytes(heading) + 1 + utf8Bytes(t.more(all, atLeast)) + 1 > limit) return;
 		out.push(heading);
 		used += utf8Bytes(heading) + 1;
 		for (const [index, line] of lines.entries()) {
 			const more = t.more(lines.length - index + unlisted, atLeast);
-			if (used + utf8Bytes(line) + 1 + utf8Bytes(more) + 1 > BRIEFING_MAX_BYTES) {
+			if (used + utf8Bytes(line) + 1 + utf8Bytes(more) + 1 > limit) {
 				out.push(more);
 				used += utf8Bytes(more) + 1;
-				full = true;
 				return;
 			}
 			out.push(line);
@@ -238,13 +271,15 @@ export async function teamWorkBriefing(input: {
 	};
 	if (locks.length > 0)
 		section(
+			listed.length > 0 ? BRIEFING_MAX_BYTES - ITEMS_RESERVE_BYTES : BRIEFING_MAX_BYTES,
 			t.locksHeading,
 			locks.map(({ pattern, holder }) => t.lock(pattern, holder)),
 			0,
 		);
-	if (listed.length === 0) section(t.noItems, [], 0);
+	if (listed.length === 0) section(BRIEFING_MAX_BYTES, t.noItems, [], 0);
 	else
 		section(
+			BRIEFING_MAX_BYTES,
 			t.itemsHeading,
 			itemLines,
 			fetched - listed.length,

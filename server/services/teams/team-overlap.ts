@@ -524,13 +524,22 @@ interface NoticeLine {
 	/** The other item's team: the recipient's own for a pair of one team. */
 	otherTeamId: string;
 	paths: string[];
+	/** A pair of one team: whether a worker of either item was told too. */
+	workerTold?: boolean;
 }
 
-/** Who a pending notice goes to: a team's coordinator (`narratorId` = team id) or a worker. */
+/**
+ * Who a pending notice goes to: a team's coordinator (`narratorId` = team id) or a worker. At
+ * most {@link NOTICE_LINES_MAX} lines are kept, a line with another team before one of the own
+ * team (a same-team line makes room for it); the rest are counted in `dropped`. `hasCross`: some
+ * pair queued, kept or not, is with another team (what may wake a coordinator).
+ */
 interface QueuedNotice {
 	recipient: "coordinator" | "worker";
 	teamId: string;
 	lines: NoticeLine[];
+	dropped: number;
+	hasCross: boolean;
 }
 
 export interface OverlapClock {
@@ -599,6 +608,11 @@ export function setOverlapSeamsForTests(seams: {
 	if (seams.clock !== undefined) job.clock = seams.clock ?? realClock;
 	if (seams.notify !== undefined) job.notify = seams.notify;
 	if (seams.deadlineMs !== undefined) job.deadlineMs = seams.deadlineMs ?? PASS_DEADLINE_MS;
+}
+
+/** How many recipients the notice interval remembers, and how many notices are pending (tests). */
+export function overlapNoticeStateForTests(): { remembered: number; queued: number } {
+	return { remembered: job.lastNoticeAt.size, queued: job.queuedNotices.size };
 }
 
 /** Forget every cursor, index and notice (tests). */
@@ -1168,8 +1182,9 @@ export async function recordNewOverlapPairs(
 				at,
 			});
 		});
-		const ab = { itemId: a.id, otherItemId: b.id, otherTeamId: b.teamId, paths };
-		const ba = { itemId: b.id, otherItemId: a.id, otherTeamId: a.teamId, paths };
+		const workerTold = a.worker !== b.worker && Boolean(a.worker || b.worker);
+		const ab = { itemId: a.id, otherItemId: b.id, otherTeamId: b.teamId, paths, workerTold };
+		const ba = { itemId: b.id, otherItemId: a.id, otherTeamId: a.teamId, paths, workerTold };
 		queueNotice(a.teamId, "coordinator", a.teamId, ab);
 		if (b.teamId !== a.teamId) queueNotice(b.teamId, "coordinator", b.teamId, ba);
 		if (a.worker !== b.worker) {
@@ -1189,8 +1204,26 @@ function queueNotice(
 	teamId: string,
 	line: NoticeLine,
 ): void {
-	const queued = job.queuedNotices.get(narratorId) ?? { recipient, teamId, lines: [] };
-	if (queued.lines.length < NOTICE_LINES_MAX) queued.lines.push(line);
+	const queued = job.queuedNotices.get(narratorId) ?? {
+		recipient,
+		teamId,
+		lines: [],
+		dropped: 0,
+		hasCross: false,
+	};
+	const cross = line.otherTeamId !== teamId;
+	if (cross) queued.hasCross = true;
+	if (queued.lines.length >= NOTICE_LINES_MAX) {
+		// Full: a line with another team takes the place of the last one of the own team.
+		const own = cross ? queued.lines.findLastIndex((kept) => kept.otherTeamId === teamId) : -1;
+		queued.dropped++;
+		if (own < 0) {
+			job.queuedNotices.set(narratorId, queued);
+			return;
+		}
+		queued.lines.splice(own, 1);
+	}
+	queued.lines.push(line);
 	job.queuedNotices.set(narratorId, queued);
 }
 
@@ -1224,10 +1257,14 @@ function workerNoticeState(workerId: string, teamId: string): { active: boolean 
 	return { active: row !== undefined && row.status !== "archived" };
 }
 
-async function narratorLocaleOf(narratorId: string): Promise<Locale> {
+/**
+ * The locale a notice is written in: the recipient's live session's, else (an idle worker, the
+ * usual case since workers are never woken) its coordinator's, else English.
+ */
+async function narratorLocaleOf(narratorId: string, teamId: string): Promise<Locale> {
 	try {
 		const { activeNarrators } = await import("../narrator-session-state");
-		const locale = activeNarrators.get(narratorId)?.locale;
+		const locale = activeNarrators.get(narratorId)?.locale ?? activeNarrators.get(teamId)?.locale;
 		return locale === "zh-CN" ? "zh-CN" : "en";
 	} catch {
 		return "en";
@@ -1236,26 +1273,31 @@ async function narratorLocaleOf(narratorId: string): Promise<Locale> {
 
 /**
  * Lines and tail within {@link NOTICE_MAX_BYTES}: the lines (`counts`: an overlap, not a
- * heading) past the budget become one "and N more" line.
+ * heading) past the budget, and the `dropped` ones the queue could not keep, become one
+ * "and N more" line.
  */
 function fitNotice(
 	entries: ReadonlyArray<{ text: string; counts: boolean }>,
 	tail: readonly string[],
 	more: (count: number) => string,
+	dropped: number,
 ): string {
 	let used = tail.reduce((sum, line) => sum + utf8Bytes(line) + 1, 0);
 	let left = entries.filter((entry) => entry.counts).length;
 	const body: string[] = [];
+	let cutShort = false;
 	for (const entry of entries) {
-		const cut = more(left);
+		const cut = more(left + dropped);
 		if (used + utf8Bytes(entry.text) + 1 + utf8Bytes(cut) + 1 > NOTICE_MAX_BYTES) {
 			body.push(cut);
+			cutShort = true;
 			break;
 		}
 		body.push(entry.text);
 		used += utf8Bytes(entry.text) + 1;
 		if (entry.counts) left--;
 	}
+	if (!cutShort && dropped > 0) body.push(more(dropped));
 	return [...body, ...tail].join("\n");
 }
 
@@ -1287,6 +1329,7 @@ export async function renderOverlapNotice(
 	teamId: string,
 	lines: NoticeLine[],
 	locale: Locale,
+	dropped = 0,
 ): Promise<string> {
 	const t = getTeamOverlapLabels(locale);
 	const own = getTeamAwarenessLabels(locale);
@@ -1324,9 +1367,9 @@ export async function renderOverlapNotice(
 		});
 	const tail = [
 		...(cross.length > 0 ? [t.noticeAdvice] : []),
-		...(same.length > 0 ? [own.teamAdvice] : []),
+		...(same.length > 0 ? [own.teamAdvice(same.some((line) => line.workerTold))] : []),
 	];
-	return fitNotice(entries, tail, t.more);
+	return fitNotice(entries, tail, (count) => own.moreOverlaps(count, true), dropped);
 }
 
 /**
@@ -1338,6 +1381,7 @@ export async function renderWorkerOverlapNotice(
 	teamId: string,
 	lines: NoticeLine[],
 	locale: Locale,
+	dropped = 0,
 ): Promise<string> {
 	const t = getTeamAwarenessLabels(locale);
 	const items = noticeItems(lines);
@@ -1370,6 +1414,7 @@ export async function renderWorkerOverlapNotice(
 							title,
 							branch,
 							worker: other?.worker ? (workers.get(other.worker) ?? null) : null,
+							hadWorker: Boolean(other?.worker),
 						}
 					: team
 						? { kind: "other", team: oneLine(team.title, 60), title, branch }
@@ -1379,7 +1424,7 @@ export async function renderWorkerOverlapNotice(
 			counts: true,
 		});
 	}
-	return fitNotice(entries, [t.workerAdvice], t.more);
+	return fitNotice(entries, [t.workerAdvice], (count) => t.moreOverlaps(count, false), dropped);
 }
 
 async function defaultNotify(input: OverlapNoticeInput): Promise<void> {
@@ -1402,13 +1447,16 @@ async function defaultNotify(input: OverlapNoticeInput): Promise<void> {
 export async function flushNotices(): Promise<number> {
 	let sent = 0;
 	const now = job.clock.now();
+	// Forget whom the interval no longer holds back: the map would otherwise keep every worker.
+	for (const [narratorId, last] of job.lastNoticeAt)
+		if (now - last >= TEAM_OVERLAP_NOTICE_INTERVAL_MS) job.lastNoticeAt.delete(narratorId);
 	for (const narratorId of [...job.queuedNotices.keys()].sort()) {
 		const last = job.lastNoticeAt.get(narratorId);
 		if (last !== undefined && now - last < TEAM_OVERLAP_NOTICE_INTERVAL_MS) continue;
 		const queued = job.queuedNotices.get(narratorId);
 		job.queuedNotices.delete(narratorId);
 		if (!queued || queued.lines.length === 0) continue;
-		const { recipient, teamId, lines } = queued;
+		const { recipient, teamId, lines, dropped, hasCross } = queued;
 		const coordinator = recipient === "coordinator";
 		const state = coordinator
 			? coordinatorNoticeState(teamId)
@@ -1416,16 +1464,17 @@ export async function flushNotices(): Promise<number> {
 		if (!state.active) continue;
 		job.lastNoticeAt.set(narratorId, now);
 		try {
-			const locale = await narratorLocaleOf(narratorId);
+			const locale = await narratorLocaleOf(narratorId, teamId);
 			await (job.notify ?? defaultNotify)({
 				narratorId,
 				recipient,
 				teamId,
 				text: coordinator
-					? await renderOverlapNotice(teamId, lines, locale)
-					: await renderWorkerOverlapNotice(narratorId, teamId, lines, locale),
+					? await renderOverlapNotice(teamId, lines, locale, dropped)
+					: await renderWorkerOverlapNotice(narratorId, teamId, lines, locale, dropped),
 				locale,
-				wake: state.wake && lines.some((line) => line.otherTeamId !== teamId),
+				// Every pair queued counts, kept or dropped.
+				wake: state.wake && hasCross,
 			});
 			sent++;
 		} catch (error) {

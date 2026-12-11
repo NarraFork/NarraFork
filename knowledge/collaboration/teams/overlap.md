@@ -49,10 +49,13 @@ verified_at: 395bdcf149e0b710901039d31256e6a7166bbcb6
 - 读路径只经 `team-git.ts` 的两提交比较，不读工作区。`work.ready` 只尽力读一次改动路径，不再拿锁也不因读不出而拒绝。
 - 重叠查询走 `GET /api/projects/:projectId/team-overlaps`；团队状态里的重叠段只列重叠与被回退的项。
 - 新出现的重叠对（两个团队的项，或同一团队的两项，P6b 起都算）每对记一次：两项各一条 `work.overlap`（`with`、`withTeam`、最多 5 个路径），重启后按事件去重；一轮最多记 50 对（`NEW_PAIRS_PER_PASS`），剩下的下一轮记（`recordNewOverlapPairs`）。
-- 提醒（注入来源 `team_overlap`，`flushNotices`）：每个收件人一条最多 4 KB、20 行，每 10 分钟最多一条，期间新出现的攒到下一条；别的团队的名字、标题和分支只在 `namedTeamsFor` 允许时写出，否则写「另一个 team 的工作项」。
-  - 协调者：两个团队的对，两边协调者各一行；同一团队的对只给它一行，另起一段「本团队的两个工作项……」（`renderOverlapNotice`）。提醒里有跨团队的行才唤醒（`wakeIfIdle`，被人停下或出错的协调者不唤醒）；只有团队内的行时 `none`。团队不活跃就不写。
-  - 工人（P6b）：两项各自的工人（有工人时；同一个工人做两项时这一对不发给它）各一条，`schedule: "none"`，从不唤醒，下一次请求读到。同团队的另一项写出分支和它的工人 `别名 (id)`，建议直接 Send；别的团队的项（Send 联系不到它的工人）或还没有工人的，建议告诉协调者（`Send({ id: "parent" })`）（`renderWorkerOverlapNotice`）。工人已归档或团队不活跃时不发。
-- 工人开工说明（`teams/team-work-briefing.ts:teamWorkBriefing`，P6b）：`Agent({ isolation: "worktree" })` 或 `Agent({ workdir })` 开始一个工作项时，在工人第一条消息末尾附一段确定性文本（`runSubagent` 的 `appendix`，不进任务正文）：先是项目的独占路径和持有者（`pathLockStatus`，按协调者能看的口径；协调者持有写「你的协调者」），再是项目里活跃团队的其他未结束工作项，本团队的在前（按创建时间），最多 10 项：标题、分支、本团队项的工人 `别名 (id)`（已归档的不写）、已存 `changed_paths_json` 的顶层项（排序后最多 6 个，余下计数；不跑 git）。读：两次 `LIMIT 11` 的索引查询，每项单独读一次路径并让出事件循环；全文 ≤2 KB，放不下的项计成「至少 N 项」。没有其他未结束项也没有独占路径时不附。文案在 `lib/prompts/team-awareness-notes.ts`（en / zh-CN）。
+- 提醒（注入来源 `team_overlap`，`flushNotices`）：每个收件人一条最多 4 KB，每 10 分钟最多一条，期间新出现的攒到下一条；别的团队的名字、标题和分支只在 `namedTeamsFor` 允许时写出，否则写「另一个 team 的工作项」。
+  - 队列（`queueNotice`）每个收件人最多留 20 行；满了以后跨团队的行挤掉最后一条团队内的行，留不下的计入 `dropped`，提醒末尾写「… 另有 N 处重叠（见团队状态）」（工人的不带「见团队状态」）；超出 4 KB 的行同样计入这一行。`hasCross` 记下有没有排进过跨团队的对（留没留下都算），唤醒只看它。
+  - 记住「上次提醒时间」的表在每次 flush 开头删掉已过 10 分钟的收件人，不会随工人越积越多；待发的提醒在 flush 时发现收件人已归档或团队不活跃就丢掉。
+  - 语言：收件人会话在运行时用它的语言，否则（空闲的工人，它们从不被唤醒）用协调者运行中的语言，再不然英文。
+  - 协调者：两个团队的对，两边协调者各一行；同一团队的对只给它一行，另起一段「本团队的两个工作项……」（`renderOverlapNotice`），结尾按有没有工人收到提醒分两种说法（两项都没有在运行的工人、或是同一个工人时，说没有工人收到、由协调者决定）。提醒里排进过跨团队的对才唤醒（`wakeIfIdle`，被人停下或出错的协调者不唤醒）；只有团队内的对时 `none`。团队不活跃就不写。
+  - 工人（P6b）：两项各自的工人（有工人时；同一个工人做两项时这一对不发给它）各一条，`schedule: "none"`，从不唤醒，下一次请求读到。同团队的另一项写出分支和它的工人 `别名 (id)`，建议直接 Send（工人已归档时写「没有在运行的工人」，从没有工人时写「还没有工人」）；别的团队的项（Send 联系不到它的工人）或没有在运行的工人的，建议告诉协调者（`Send({ id: "parent" })`）（`renderWorkerOverlapNotice`）。工人已归档或团队不活跃时不发。
+- 工人开工说明（`teams/team-work-briefing.ts:teamWorkBriefing`，P6b）：`Agent({ isolation: "worktree" })` 或 `Agent({ workdir })` 开始一个工作项时，在工人第一条消息末尾附一段确定性文本（`runSubagent` 的 `appendix`，不进任务正文）：先是项目的独占路径和持有者（`pathLockStatus`，按协调者能看的口径；协调者持有写「你的协调者」），再是项目里活跃团队的其他未结束工作项，本团队的在前（按创建时间），最多 10 项：标题、分支、本团队项的工人 `别名 (id)`（已归档的写「没有在运行的工人」）、已存 `changed_paths_json` 的顶层项（排序后最多 6 个，余下计数；不跑 git）。别的团队只列 `namedTeamsFor` 允许点名的；其余团队的项不列、不计数、不写路径（没有重叠时，它们的动向与这个会话无关）。读：项目的其他活跃团队一次（≤64），两次 `LIMIT 11` 的索引查询，每项单独读一次路径并让出事件循环；全文 ≤2 KB，有工作项时独占路径一段最多用到给工作项留出 768 字节为止，每段被截断时都以「… 另有（至少）N 项」结尾。没有其他未结束项也没有独占路径时不附；生成失败时不附并记一条 warn 日志。文案在 `lib/prompts/team-awareness-notes.ts`（en / zh-CN）。
 
 独占路径清单（`teams/exclusive-paths.ts`、`server/lib/validators/projects.ts`）：
 - 来自项目设置 `chapterSettings.teams.exclusivePaths`，只有人在项目设置页编辑；代理不能新增。

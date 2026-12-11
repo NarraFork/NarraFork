@@ -2,6 +2,7 @@ import { REASONING_EFFORT_VALUES } from "@shared/reasoning-effort";
 import { isSubagentReasoningEffort, SUBAGENT_POOL_TYPES } from "@shared/subagent-model-policy";
 import { z } from "zod/v4";
 import { isCheckpointStop } from "../../../services/agent-runtime/checkpoint-stop";
+import { logger } from "../../logger";
 import { resolvePath } from "../../platform-path";
 import { expandAllowedPoolForDisplay, getSubagentVisibleModels, settings } from "../../settings";
 import type { AgentConfig, ToolContext, ToolDefinition, ToolResult } from "../types";
@@ -541,7 +542,14 @@ async function launchSession(
 				teamId: workItem.teamId,
 				itemId: workItem.id,
 				locale: ctx.locale === "zh-CN" ? "zh-CN" : "en",
-			}).catch(() => null)) ?? undefined;
+			}).catch((error) => {
+				// The worker starts without it; the overlap notices still reach it later.
+				logger.warn("Team worker briefing could not be built", {
+					workItemId: workItem?.id,
+					error: error instanceof Error ? error.message : String(error),
+				});
+				return null;
+			})) ?? undefined;
 	}
 
 	try {

@@ -1241,7 +1241,7 @@ describe("P6b: the worker's start briefing", () => {
 		expect(runCalls[0]?.prompt).toBe("go");
 	});
 
-	test("another team the coordinator's readers cannot read is not named; exclusive paths are listed", async () => {
+	test("another team the coordinator's readers cannot read is left out, not even counted; exclusive paths are listed", async () => {
 		seedOtherTeam("private");
 		storedItem(OTHER_LEAD, "Secret plan", ["secret/x.ts"], { branchName: "team/secret" });
 		sqlite.run("UPDATE projects SET chapter_settings = ? WHERE id = 'p3a-p'", [
@@ -1254,9 +1254,40 @@ describe("P6b: the worker's start briefing", () => {
 		const briefing = briefingOf() ?? "";
 		expect(briefing).toContain("[团队概况]");
 		expect(briefing).toContain("- drizzle/**：没有持有者");
-		expect(briefing).toContain("- 另一个 team 的工作项——改动：secret/");
-		expect(briefing).not.toContain("Secret plan");
-		expect(briefing).not.toContain("team/secret");
+		// Its item is neither shown nor counted, and none of its paths appear.
+		expect(briefing).toContain("除你之外的未结束工作项：没有。");
+		expect(briefing).not.toContain("另一个 team 的工作项");
+		expect(briefing).not.toContain("secret");
+	});
+
+	test("an item whose worker is archived has no active worker", async () => {
+		sqlite.run(
+			`INSERT INTO narrators (id, type, title, status, parent_narrator_id, acl_root_narrator_id, created_at, updated_at)
+			VALUES ('p3a-w-gone', 'subagent', 'gone', 'archived', ?, ?, ?, ?)`,
+			[LEAD, LEAD, NOW, NOW],
+		);
+		storedItem(LEAD, "Left behind", ["src/a.ts"], { workerNarratorId: "p3a-w-gone" });
+		await agentTool.execute({ isolation: "worktree", title: "Own work", prompt: "go" }, ctx());
+		expect(briefingOf()).toContain('- your team: "Left behind", no active worker — changes: src/');
+	});
+
+	test("many exclusive paths leave room for the items; each cut section is counted", async () => {
+		const globs = Array.from({ length: 10 }, (_, i) => `generated/${i}/${"g".repeat(170)}/**`);
+		sqlite.run("UPDATE projects SET chapter_settings = ? WHERE id = 'p3a-p'", [
+			JSON.stringify({ teams: { exclusivePaths: globs } }),
+		]);
+		storedItem(LEAD, "Schema", ["server/db/schema.ts"], { branchName: "team/schema" });
+		await agentTool.execute({ isolation: "worktree", title: "Own work", prompt: "go" }, ctx());
+		const briefing = briefingOf() ?? "";
+		expect(Buffer.byteLength(briefing, "utf8")).toBeLessThanOrEqual(2048);
+		const lines = briefing.split("\n");
+		const locks = lines.filter((line) => line.startsWith("- generated/"));
+		expect(locks.length).toBeGreaterThan(0);
+		expect(locks.length).toBeLessThan(10);
+		expect(lines).toContain(`- … and ${10 - locks.length} more`);
+		expect(briefing).toContain(
+			'- your team: "Schema" (branch team/schema), no worker yet — changes: server/',
+		);
 	});
 
 	test("bounded: at most ten items and 2 KB, the rest counted", async () => {
