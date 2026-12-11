@@ -37,9 +37,6 @@ export interface TeamStatusLabels {
 	coordinatorSelf: string;
 	unnamedAgent: string;
 	moreApprovals: (count: number) => string;
-	decisions: string;
-	decision: (date: string, summary: string) => string;
-	moreDecisions: (count: number) => string;
 	listCut: string;
 	separator: string;
 	/**
@@ -85,9 +82,6 @@ const statusLabels: LocalizedValue<TeamStatusLabels> = {
 		coordinatorSelf: "you",
 		unnamedAgent: "a subagent",
 		moreApprovals: (count) => `- … and ${count} more`,
-		decisions: "Recent decisions you took on people's behalf (they can overturn them):",
-		decision: (date, summary) => `- ${date}: ${summary}`,
-		moreDecisions: (count) => `- … and ${count} more`,
 		listCut: "[… list cut here to fit the status …]",
 		separator: ", ",
 		people: (members, onlookers, more, names, unnamed, audience) =>
@@ -131,9 +125,6 @@ const statusLabels: LocalizedValue<TeamStatusLabels> = {
 		coordinatorSelf: "你",
 		unnamedAgent: "某个子代理",
 		moreApprovals: (count) => `- … 另有 ${count} 个`,
-		decisions: "最近替人做的决定（他们可以推翻）：",
-		decision: (date, summary) => `- ${date}：${summary}`,
-		moreDecisions: (count) => `- … 另有 ${count} 条`,
 		listCut: "[… 为了放进状态，列表在这里截断 …]",
 		separator: "，",
 		people: (members, onlookers, more, names, unnamed, audience) =>
@@ -195,7 +186,7 @@ const overlapLabels: LocalizedValue<TeamOverlapLabels> = {
 		noticeLine: (mine, team, title, paths) =>
 			`- your work item "${mine}" and ${team === null ? "another team's work item" : `team "${team}"'s work item "${title ?? ""}"`} both change: ${paths}`,
 		noticeAdvice:
-			'Decide whether this matters (e.g. who merges first, or split the change) and record what you decide with Team({ action: "decision" }). The team status lists every overlap.',
+			"Decide whether this matters (e.g. who merges first, or split the change) and say what you decide in your report to the members. The team status lists every overlap.",
 		separator: ", ",
 	},
 	"zh-CN": {
@@ -212,7 +203,7 @@ const overlapLabels: LocalizedValue<TeamOverlapLabels> = {
 		noticeLine: (mine, team, title, paths) =>
 			`- 你的工作项「${mine}」和${team === null ? "另一个 team 的工作项" : ` team「${team}」的「${title ?? ""}」`}都改了：${paths}`,
 		noticeAdvice:
-			'判断这是否要紧（比如谁先合、要不要拆开改），决定后用 Team({ action: "decision" }) 记下来。团队状态里列着全部重叠。',
+			"判断这是否要紧（比如谁先合、要不要拆开改），决定后在给成员的汇报里说明。团队状态里列着全部重叠。",
 		separator: "，",
 	},
 };

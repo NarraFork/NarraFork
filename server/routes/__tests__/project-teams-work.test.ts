@@ -6,11 +6,10 @@
  *    stranger gets 404; more than 50 ids are refused; a merged item keeps the size its
  *    `work.ready` recorded;
  *  - `work/:itemId`: the drawer (base, commits ahead, changed files, review rounds, timeline,
- *    whether the caller may return it); `work/:itemId/diff` reads one changed file, capped, and
- *    nothing the branch did not change;
- *  - `work/:itemId/return`: members only; a reason is required; only in review / ready; the item
- *    goes back to in progress as a blocker round by that person and the coordinator gets the
- *    reason to relay;
+ *    whether the caller may send the coordinator requests about it); `work/:itemId/diff` reads
+ *    one changed file, capped, and nothing the branch did not change;
+ *  - the return route is gone (P6a: a person asks for changes as a message), and old
+ *    `work.returned` events stay readable as rounds by that person, with their reason;
  *  - the board names what a running worker did last, and the summary says whether anyone spoke
  *    to the coordinator yet.
  */
@@ -64,11 +63,9 @@ const repo = join(testHome, "repo");
 let projectId: string;
 let teamId: string;
 let workerId: string;
-const notes: { teamId: string; text: string; userId: string | null }[] = [];
 
 afterAll(() => {
 	work.setWorkItemPortsForTests(null);
-	work.setReturnDeliveryForTests(null);
 	if (previousHome === undefined) delete process.env.NARRAFORK_HOME;
 	else process.env.NARRAFORK_HOME = previousHome;
 	rmSync(testHome, { recursive: true, force: true });
@@ -236,10 +233,6 @@ beforeAll(async () => {
 		},
 		principalOf: async (userId) => ({ userId, isAdmin: false }),
 	});
-	work.setReturnDeliveryForTests(async (note) => {
-		notes.push(note);
-		return true;
-	});
 });
 
 describe("work-stats", () => {
@@ -311,7 +304,7 @@ describe("work-stats", () => {
 		const detail = await call(READER, teamPath(`work/${item.id}`));
 		expect(detail.body.item.state).toBe("merged");
 		expect(detail.body.files).toEqual([{ path: "docs/landed.md", added: 2, removed: 0 }]);
-		expect(detail.body.canReturn).toBe(false);
+		expect(detail.body.canMessageCoordinator).toBe(false);
 	});
 
 	test("an item an agent merged without ever being ready still lists its files and diffs (P1a)", async () => {
@@ -446,9 +439,9 @@ describe("the drawer", () => {
 			"work.review",
 			"work.ready",
 		]);
-		// Readers may look; only members may return.
-		expect(detail.body.canReturn).toBe(false);
-		expect((await call(MEMBER, teamPath(`work/${item.id}`))).body.canReturn).toBe(true);
+		// Readers may look; only members may send the coordinator requests from it.
+		expect(detail.body.canMessageCoordinator).toBe(false);
+		expect((await call(MEMBER, teamPath(`work/${item.id}`))).body.canMessageCoordinator).toBe(true);
 		expect((await call(OUTSIDER, teamPath(`work/${item.id}`))).status).toBe(404);
 		expect((await call(OWNER, teamPath("work/not-an-item"))).status).toBe(404);
 
@@ -480,54 +473,39 @@ describe("the drawer", () => {
 	});
 });
 
-describe("return with a reason", () => {
-	test("members only; a reason; review or ready only; blocker round and a note", async () => {
+/** An old person's return (P6a removed the route): the event as the route wrote it. */
+async function oldReturn(itemId: string, reason: string, at = new Date().toISOString()) {
+	await db.insert(teamWorkEvents).values({
+		id: generateId(),
+		teamId,
+		workItemId: itemId,
+		kind: "work.returned",
+		actorKind: "person",
+		actorId: MEMBER,
+		detailJson: { round: 2, verdict: "blocker", reason, from: "ready", to: "in_progress" },
+		createdAt: at,
+	});
+}
+
+describe("returns (removed in P6a)", () => {
+	test("the return route is gone; an old return still reads as a round by that person", async () => {
 		resetWorkStatCacheForTests();
 		const { item } = await readyItem("Return me", { "src/r.ts": "r\n" });
-		const path = teamPath(`work/${item.id}/return`);
-		expect((await call(READER, path, { method: "POST", body: { reason: "no" } })).status).toBe(403);
-		expect((await call(OUTSIDER, path, { method: "POST", body: { reason: "no" } })).status).toBe(
-			404,
+		const route = await appAs(MEMBER).request(
+			`http://localhost${teamPath(`work/${item.id}/return`)}`,
+			{ method: "POST", body: JSON.stringify({ reason: "Read the team's default time zone." }) },
 		);
-		expect((await call(MEMBER, path, { method: "POST", body: { reason: "   " } })).status).toBe(
-			400,
-		);
+		expect(route.status).toBe(404);
+		expect(work.requireWorkItem(teamId, item.id).state).toBe("ready");
 		expect(
-			(await call(MEMBER, path, { method: "POST", body: { reason: "x", extra: 1 } })).status,
-		).toBe(400);
-		notes.length = 0;
-		const returned = await call(MEMBER, path, {
-			method: "POST",
-			body: { reason: "Read the team's default time zone; move the CHANGELOG line." },
-		});
-		expect(returned.status).toBe(200);
-		expect(returned.body.delivered).toBe(true);
-		expect(returned.body.item).toMatchObject({
-			id: item.id,
-			state: "in_progress",
-			reviewRounds: 2,
-			lastReview: "blocker",
-		});
-		const event = db
-			.select()
-			.from(teamWorkEvents)
-			.where(eq(teamWorkEvents.workItemId, item.id))
-			.all()
-			.find((row) => row.kind === "work.returned");
-		expect(event).toMatchObject({ actorKind: "person", actorId: MEMBER });
-		expect(event?.detailJson).toMatchObject({
-			round: 2,
-			verdict: "blocker",
-			from: "ready",
-			to: "in_progress",
-			reason: "Read the team's default time zone; move the CHANGELOG line.",
-		});
-		expect(notes).toHaveLength(1);
-		expect(notes[0]?.teamId).toBe(teamId);
-		expect(notes[0]?.userId).toBe(MEMBER);
-		expect(notes[0]?.text).toContain("Read the team's default time zone");
-		expect(notes[0]?.text).toContain(`${MEMBER}-name`);
-		// The drawer lists the return as a round by that person, with the reason.
+			db
+				.select()
+				.from(teamWorkEvents)
+				.where(eq(teamWorkEvents.workItemId, item.id))
+				.all()
+				.some((row) => row.kind === "work.returned"),
+		).toBe(false);
+		await oldReturn(item.id, "Read the team's default time zone; move the CHANGELOG line.");
 		const detail = await call(OWNER, teamPath(`work/${item.id}`));
 		expect(detail.body.reviews.at(-1)).toMatchObject({
 			round: 2,
@@ -536,37 +514,6 @@ describe("return with a reason", () => {
 			actorName: `${MEMBER}-name`,
 			reason: "Read the team's default time zone; move the CHANGELOG line.",
 		});
-		// In progress now: nothing to return. Since P2 no clear review is needed to be ready again.
-		const again = await call(MEMBER, path, { method: "POST", body: { reason: "again" } });
-		expect(again.status).toBe(409);
-		expect(again.body.code).toBe("TEAM_WORK_ITEM_NOT_RETURNABLE");
-		const readyAgain = await work.markReady({
-			coordinatorId: teamId,
-			itemId: item.id,
-			actor: { kind: "agent", id: teamId },
-		});
-		expect(readyAgain.item.state).toBe("ready");
-	});
-
-	test("a failed note still returns the item", async () => {
-		const { item } = await readyItem("Note fails", { "src/n.ts": "n\n" });
-		work.setReturnDeliveryForTests(async () => {
-			throw new Error("coordinator unreachable");
-		});
-		try {
-			const returned = await call(OWNER, teamPath(`work/${item.id}/return`), {
-				method: "POST",
-				body: { reason: "fix it" },
-			});
-			expect(returned.status).toBe(200);
-			expect(returned.body.delivered).toBe(false);
-			expect(returned.body.item.state).toBe("in_progress");
-		} finally {
-			work.setReturnDeliveryForTests(async (note) => {
-				notes.push(note);
-				return true;
-			});
-		}
 	});
 });
 
@@ -660,15 +607,11 @@ describe("review fixes", () => {
 		).toBeNull();
 	});
 
-	test("a long return reason full of quotes and newlines stays readable everywhere", async () => {
+	test("an old return's long reason full of quotes and newlines stays readable everywhere", async () => {
 		resetWorkStatCacheForTests();
 		const { item } = await readyItem("Quoted reason", { "src/q.ts": "q\n" });
 		const reason = `"\n`.repeat(999).trim().padEnd(2000, '"');
-		const returned = await call(MEMBER, teamPath(`work/${item.id}/return`), {
-			method: "POST",
-			body: { reason },
-		});
-		expect(returned.status).toBe(200);
+		await oldReturn(item.id, reason);
 		const detail = await call(READER, teamPath(`work/${item.id}`));
 		expect(detail.body.reviews.at(-1)).toMatchObject({ by: "person", round: 2, reason });
 		const returnedEvent = detail.body.events.find(
@@ -1060,8 +1003,8 @@ describe("merging is the agents' work", () => {
 		expect(work.requireWorkItem(teamId, item.id).state).toBe("ready");
 	});
 
-	test("a read-only project member with coordinator write cannot return", async () => {
-		const { item } = await readyItem("Reader returns", { "merge/reader.txt": "reader\n" });
+	test("a read-only project member with coordinator write gets no request bar", async () => {
+		const { item } = await readyItem("Reader asks", { "merge/reader.txt": "reader\n" });
 		const grantId = generateId();
 		await db.insert(aclGrants).values({
 			id: grantId,
@@ -1073,17 +1016,13 @@ describe("merging is the agents' work", () => {
 			createdAt: new Date().toISOString(),
 		});
 		try {
-			// Returning wakes the coordinator with their reason, which driving it needs project write
-			// for (`coordinator-drive-access.ts`): the drawer does not offer it, the route refuses it.
+			// The bar's requests are messages to the coordinator, which driving it needs project write
+			// for (`coordinator-drive-access.ts`): the drawer does not offer them.
 			const drawer = await call(READER, teamPath(`work/${item.id}`));
-			expect(drawer.body.canReturn).toBe(false);
-			const returned = await call(READER, teamPath(`work/${item.id}/return`), {
-				method: "POST",
-				body: { reason: "not from a reader" },
-			});
-			expect(returned.status).toBe(403);
-			expect(returned.body.code).toBe("TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED");
-			expect((await call(MEMBER, teamPath(`work/${item.id}`))).body.canReturn).toBe(true);
+			expect(drawer.body.canMessageCoordinator).toBe(false);
+			expect((await call(MEMBER, teamPath(`work/${item.id}`))).body.canMessageCoordinator).toBe(
+				true,
+			);
 			expect(work.requireWorkItem(teamId, item.id).state).toBe("ready");
 		} finally {
 			await db.delete(aclGrants).where(eq(aclGrants.id, grantId));

@@ -144,8 +144,9 @@ export type TeamEventKind =
 export const COORDINATOR_OVERRUN_EVENT_PREFIX = "coordinator.overrun.";
 
 /**
- * A decision the coordinator took on people's behalf (plan §二.14 "决定替人做了要说"), with
- * `detail_json.summary`. The team status lists the latest few; P3's Team tool writes them.
+ * A decision the coordinator took on people's behalf, with `detail_json.summary`. P6a removed the
+ * Team `decision` action (the coordinator says it in its report): nothing writes these now, but
+ * old rows stay readable in the activity feed.
  */
 export const TEAM_DECISION_EVENT_KIND = "team.decision";
 
@@ -166,7 +167,6 @@ export const TEAM_TOOL_ACTIONS = [
 	"work.create",
 	"work.review",
 	"work.ready",
-	"work.sync",
 	"work.cancel",
 	/** D: replace a queued item's dependencies (`dependsOn`). */
 	"work.update",
@@ -181,7 +181,6 @@ export const TEAM_TOOL_ACTIONS = [
 	"brief",
 	"checkin",
 	"cleanup",
-	"decision",
 ] as const;
 export type TeamToolAction = (typeof TEAM_TOOL_ACTIONS)[number];
 
@@ -199,8 +198,6 @@ export const TEAM_DEFAULT_WORK_KIND = "change";
 export const TEAM_WORK_TITLE_MAX_LENGTH = 200;
 /** Longest branch hint (English words naming a work item's branch) `work.create` takes. */
 export const TEAM_WORK_BRANCH_HINT_MAX_LENGTH = 80;
-/** Text budget (UTF-8 bytes) of a decision recorded on people's behalf. */
-export const TEAM_DECISION_MAX_BYTES = 2 * 1024;
 /** Bounds of a check-in delay in minutes: at least five minutes, at most one day. */
 export const TEAM_CHECKIN_MIN_MINUTES = 5;
 export const TEAM_CHECKIN_MAX_MINUTES = 24 * 60;
@@ -217,10 +214,13 @@ export const TEAM_WORK_EVENT_KINDS = [
 	"work.start_failed",
 	"work.review",
 	"work.ready",
-	"work.sync",
 	"work.cancelled",
 	"work.cleanup",
 	"team.checkin",
+	// P6a removed the Team `work.sync` and `decision` actions and the panels' return: the three
+	// kinds below are no longer written, and kept so old rows read.
+	/** A base sync handed to the item's worker. */
+	"work.sync",
 	TEAM_DECISION_EVENT_KIND,
 	/** R: a person sent the item back with a reason (`TEAM_WORK_RETURNED_EVENT_KIND`). */
 	"work.returned",
@@ -767,14 +767,20 @@ export const TEAM_WORK_DIFF_MAX_BYTES = 64 * 1024;
 
 /**
  * Event of a person sending a work item back to its worker with a reason (from in review or
- * ready to in progress). Counted as a review round with a blocker verdict; the coordinator
- * relays the reason and marks it ready again (P2: no clear review is required).
+ * ready to in progress), counted as a review round with a blocker verdict. P6a removed the
+ * return: a person asks for changes as a message to the coordinator now. Nothing writes these,
+ * but old rows stay readable in the activity feed and the drawer's review rounds.
  */
 export const TEAM_WORK_RETURNED_EVENT_KIND = "work.returned";
-/** States a person may return an item from. */
-export const TEAM_RETURNABLE_STATES: readonly TeamWorkItemState[] = ["in_review", "ready"];
-/** Characters of a return reason. */
+/** Characters of an old return reason (reading old `work.returned` rows). */
 export const TEAM_RETURN_REASON_MAX_LENGTH = 2000;
+/**
+ * States whose drawer offers its bar of requests to the coordinator (request changes, merge),
+ * each sent as the person's own message.
+ */
+export const TEAM_COORDINATOR_REQUEST_STATES: readonly TeamWorkItemState[] = ["in_review", "ready"];
+/** Characters of the change request a person types in the drawer. */
+export const TEAM_CHANGE_REQUEST_MAX_LENGTH = 2000;
 /**
  * Characters of a review round's findings text (`work.review`'s `summary`). Small enough that
  * the event detail stays under {@link TEAM_EVENT_DETAIL_MAX_BYTES} even when every character
@@ -824,8 +830,11 @@ export interface TeamWorkItemDetail {
 	/** The item's own events, oldest first, at most {@link TEAM_WORK_EVENTS_LIMIT} (the newest). */
 	events: TeamActivityEvent[];
 	eventsMore: boolean;
-	/** The caller may return it now (member, active team, a returnable state). */
-	canReturn: boolean;
+	/**
+	 * The caller may send the coordinator requests about it now, as their own message (member
+	 * with project write, active team, a state in {@link TEAM_COORDINATOR_REQUEST_STATES}).
+	 */
+	canMessageCoordinator: boolean;
 	/**
 	 * D: items of this team that depend on this one, oldest created first, at most
 	 * {@link TEAM_WORK_DEPENDENTS_LIMIT}.
@@ -841,13 +850,6 @@ export interface TeamWorkFileDiff {
 	truncated: boolean;
 }
 
-/** `POST …/teams/:teamId/work/:itemId/return`. */
-export interface TeamWorkReturnResponse {
-	item: TeamBoardItem;
-	/** Whether the note reached the coordinator (it relays the reason to the worker). */
-	delivered: boolean;
-}
-
 // ── D: dependencies between work items ───────────────────────────────────────
 
 /** Most dependencies one work item may have. */
@@ -857,7 +859,7 @@ export const TEAM_WORK_DEPENDENTS_LIMIT = 50;
 
 /**
  * Injection source of the reminder a coordinator gets when a merge leaves dependents with no
- * dependency still to merge (one note per merge, woken when idle, like `team_return`).
+ * dependency still to merge (one note per merge, woken when idle).
  */
 export const TEAM_UNBLOCKED_NOTE_SOURCE = "team_unblocked";
 

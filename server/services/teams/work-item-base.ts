@@ -8,7 +8,7 @@
  * name so a tag of the same name never stands in, and stored as the item's `base_ref`, which
  * every later comparison reads (changed paths, size, diff, ready, landing checks).
  *
- * An item with a base of its own starts and syncs from exactly that ref, without fetching (the
+ * An item with a base of its own starts from exactly that ref, without fetching (the
  * coordinator fetches origin first), as an item on the team's base does from the team's. An item
  * stacked on another item's branch gets that item in its `dependsOn` while both are unfinished
  * (marked as added for the stacking, so moving the base off the branch removes it again), and the
@@ -98,33 +98,12 @@ export async function assertItemBaseResolves(projectId: string, base: string): P
 }
 
 /**
- * Where an item with a base of its own starts or syncs from: exactly that branch, by the commit
+ * Where an item with a base of its own starts from: exactly that branch, by the commit
  * its full ref names now (a local branch as it is, `origin/<b>` as last fetched; never fetched).
  */
 export async function ownBaseStartPoint(projectId: string, base: string): Promise<WorkStartPoint> {
 	const commit = await assertItemBaseResolves(projectId, base);
 	return { label: base, ref: itemBaseRef(base), commit };
-}
-
-/**
- * Whether an item's base is its own (given to `work.create`/`Agent` or set by `work.update`, and
- * not the team's base at the time): the latest of its `work.created` and `work.base_changed`
- * events says so (`ownBase`). Items made before P3a have none: the team's base.
- */
-export function itemHasOwnBase(itemId: string, executor: Reader = db): boolean {
-	const row = executor
-		.select({ detail: teamWorkEvents.detailJson })
-		.from(teamWorkEvents)
-		.where(
-			and(
-				eq(teamWorkEvents.workItemId, itemId),
-				inArray(teamWorkEvents.kind, ["work.created", "work.base_changed"]),
-			),
-		)
-		.orderBy(desc(teamWorkEvents.createdAt), desc(teamWorkEvents.id))
-		.limit(1)
-		.get();
-	return row?.detail?.ownBase === true;
 }
 
 export interface StackedOnItem {

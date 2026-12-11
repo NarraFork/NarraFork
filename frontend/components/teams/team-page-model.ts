@@ -11,11 +11,11 @@
 import {
 	COORDINATOR_OVERRUN_EVENT_PREFIX,
 	pendingDependencies,
+	TEAM_CHANGE_REQUEST_MAX_LENGTH,
 	TEAM_LEVEL_EVENT_KINDS,
 	TEAM_OVERLAP_EVENT_KINDS,
 	TEAM_PATH_LOCK_EVENT_KINDS,
 	TEAM_PERSON_DECISION_EVENT_KINDS,
-	TEAM_RETURN_REASON_MAX_LENGTH,
 	TEAM_WORK_EVENT_KINDS,
 	type TeamActivityEvent,
 	type TeamBoardItem,
@@ -76,17 +76,48 @@ export function mergeRequestMessage(
 	item: { id: string; title: string; branch: string | null },
 	base: string,
 ): { key: string; values: Record<string, string> } {
-	const oneLine = item.title.replace(/\s+/g, " ").trim();
-	const title =
-		oneLine.length > MERGE_REQUEST_TITLE_MAX
-			? `${oneLine.slice(0, MERGE_REQUEST_TITLE_MAX - 1)}…`
-			: oneLine;
+	const title = requestTitle(item.title);
 	return item.branch
 		? {
 				key: "teams.page.askMerge.message",
 				values: { title, itemId: item.id, branch: item.branch, base },
 			}
 		: { key: "teams.page.askMerge.messageNoBranch", values: { title, itemId: item.id, base } };
+}
+
+/** An item's title on one line, cut at {@link MERGE_REQUEST_TITLE_MAX}, for a request. */
+function requestTitle(text: string): string {
+	const oneLine = text.replace(/\s+/g, " ").trim();
+	return oneLine.length > MERGE_REQUEST_TITLE_MAX
+		? `${oneLine.slice(0, MERGE_REQUEST_TITLE_MAX - 1)}…`
+		: oneLine;
+}
+
+// ── Change request (P6a) ────────────────────────────────────────────────────
+
+/** What a person typed to have an item changed, trimmed; null when it cannot be sent. */
+export function changeRequestText(text: string): string | null {
+	const trimmed = text.trim();
+	return trimmed && trimmed.length <= TEAM_CHANGE_REQUEST_MAX_LENGTH ? trimmed : null;
+}
+
+/**
+ * The message 「要求修改」 sends the coordinator as the person (an i18n key under `projects:` with
+ * its values), like the merge request: the item's title on one line, its id, its branch when it
+ * has one, and what should change. Nothing else happens: the item keeps its state, and the
+ * coordinator passes the request on to the item's worker.
+ */
+export function reviseRequestMessage(
+	item: { id: string; title: string; branch: string | null },
+	reason: string,
+): { key: string; values: Record<string, string> } {
+	const title = requestTitle(item.title);
+	return item.branch
+		? {
+				key: "teams.page.askRevise.message",
+				values: { title, itemId: item.id, branch: item.branch, reason },
+			}
+		: { key: "teams.page.askRevise.messageNoBranch", values: { title, itemId: item.id, reason } };
 }
 
 // ── Activity ────────────────────────────────────────────────────────────────
@@ -808,12 +839,6 @@ export function queuedLine(dependsOn: readonly TeamWorkDependencyRef[] | undefin
 	};
 }
 
-/** A return reason a person typed, trimmed; null when it cannot be sent. */
-export function returnReason(text: string): string | null {
-	const trimmed = text.trim();
-	return trimmed && trimmed.length <= TEAM_RETURN_REASON_MAX_LENGTH ? trimmed : null;
-}
-
 /** Lines a review round's findings show before 「展开」. */
 export const REVIEW_FINDINGS_CLAMP_LINES = 3;
 
@@ -898,21 +923,6 @@ export function chunkIds(ids: readonly string[], size: number): string[][] {
 	for (let index = 0; index < unique.length; index += size)
 		chunks.push(unique.slice(index, index + size));
 	return chunks;
-}
-
-/** Refusal codes of a return with their own wording (`teams.page.drawer.errors.*`). */
-const RETURN_ERROR_CODES = new Set([
-	"TEAM_WORK_ITEM_NOT_RETURNABLE",
-	"TEAM_WORK_ITEM_CHANGED",
-	"TEAM_ARCHIVED",
-]);
-
-/** The i18n key of a failed return, or null for a generic message. */
-export function returnErrorKey(error: unknown): string | null {
-	const code = (error as { data?: { code?: unknown } } | null)?.data?.code;
-	return typeof code === "string" && RETURN_ERROR_CODES.has(code)
-		? `teams.page.drawer.errors.${code}`
-		: null;
 }
 
 /** The coordinator's events and reviews are signed 「协调者」, not by the team (its title). */

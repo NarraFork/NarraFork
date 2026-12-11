@@ -2865,7 +2865,8 @@ const INJECTION_SOURCE_LABEL_KEYS: Record<string, string> = {
 	// A session turned into a team coordinator, or its team disbanded and the session kept.
 	team_upgrade: "sidecarSourceTeamUpgrade",
 	team_disband: "sidecarSourceTeamDisband",
-	// A person returned a work item from the team page, with the reason to relay (R).
+	// A person returned a work item from the team page, with the reason to relay (R). Nothing
+	// writes it since P6a (a person asks for changes in a message); old rows keep their label.
 	team_return: "sidecarSourceTeamReturn",
 	// A merge left work items with no dependency to wait for: one reminder per merge (D, Q2).
 	team_unblocked: "sidecarSourceTeamUnblocked",

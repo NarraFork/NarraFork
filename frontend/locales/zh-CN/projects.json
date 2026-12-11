@@ -373,7 +373,7 @@
 				"viewPlan": "看计划",
 				"openSession": "在会话里处理",
 				"viewChanges": "查看改动",
-				"return": "退回",
+				"revise": "要求修改",
 				"merge": "合并",
 				"mergeDisabled": "标为可合并后，可以在卡片或抽屉里合并。",
 				"files": "{{count}} 个文件",
@@ -512,27 +512,19 @@
 				"verdictReturned": "退回",
 				"timelineTitle": "这一项的时间线",
 				"eventsMore": "更早的记录没有列出",
-				"barNote": "退回会把这一项交回工作者。合并会请协调者把它合并到 {{base}}，由它合并并记录。",
-				"return": "退回",
+				"barNote": "「要求修改」和「合并」都会以你的名义给协调者发一条消息：它把修改要求转给工作者，或把这一项合并到 {{base}} 并记录。",
+				"revise": "要求修改",
+				"reviseTitle": "要求修改",
+				"revisePlaceholder": "需要改什么",
+				"reviseHint": "会作为你的消息发给协调者，由它转给工作者；工作项状态不变。",
 				"merge": "合并到 {{base}}",
-				"returnTitle": "退回给工作者",
-				"returnPlaceholder": "需要改什么",
-				"returnHint": "理由会经协调者转给工作者，工作项回到「进行中」",
 				"cancel": "取消",
-				"confirmReturn": "确认退回",
-				"returned": "已退回给工作者",
-				"returnedNotDelivered": "已退回，但没能通知协调者，请在对话里告诉它。",
-				"returnFailed": "退回失败。",
-				"errors": {
-					"TEAM_WORK_ITEM_NOT_RETURNABLE": "只有评审中或可以合并的工作项能退回；它已经变了。",
-					"TEAM_WORK_ITEM_CHANGED": "这一项刚刚有变化，重新看一下，还需要的话再退回。",
-					"TEAM_ARCHIVED": "团队已归档，不能再改动。先恢复团队。"
-				},
+				"confirmRevise": "发送",
 				"dependenciesTitle": "依赖",
 				"dependentsTitle": "被依赖",
 				"dependentsMore": "依赖它的工作项比这里列出的多",
 				"dependencyNote": "等这些工作项合并。只是提醒：这一项可以提前开始，某次合并后它不再等任何依赖时，协调者会收到通知。",
-				"dependencyNoteStarted": "这些工作项合并时，协调者会收到提醒，需要它们的改动时可以同步这一项的基线。",
+				"dependencyNoteStarted": "这些工作项合并时，协调者会收到提醒，需要它们的改动时可以让这一项的工作者把基线合进来。",
 				"dependencyState": {
 					"queued": "排队",
 					"in_progress": "进行中",
@@ -570,6 +562,12 @@
 				"messageNoBranch": "请把「{{title}}」（{{itemId}}）合并到 {{base}}。",
 				"sent": "合并请求已发给协调者",
 				"failed": "合并请求没有发出。"
+			},
+			"askRevise": {
+				"message": "请修改「{{title}}」（{{itemId}}，{{branch}}）：{{reason}}",
+				"messageNoBranch": "请修改「{{title}}」（{{itemId}}）：{{reason}}",
+				"sent": "修改要求已发给协调者",
+				"failed": "修改要求没有发出。"
 			}
 		},
 		"conversation": {

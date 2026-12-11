@@ -5,7 +5,6 @@ import {
 	TEAM_CONVERSATION_EVENT_KINDS,
 	TEAM_EVENTS_PAGE_LIMIT,
 	TEAM_EXCLUSIVE_PATH_MAX_LENGTH,
-	TEAM_RETURN_REASON_MAX_LENGTH,
 	TEAM_SETTINGS_MAX_BYTES,
 	TEAM_WORK_STATS_IDS_MAX,
 	type TeamSettings,
@@ -190,10 +189,3 @@ export const teamWorkStatsQuerySchema = z.object({
 export const teamWorkDiffQuerySchema = z.object({
 	path: z.string().min(1).max(4096),
 });
-
-/** `POST …/work/:itemId/return`: the reason the worker gets. */
-export const returnTeamWorkItemSchema = z
-	.object({
-		reason: z.string().trim().min(1).max(TEAM_RETURN_REASON_MAX_LENGTH),
-	})
-	.strict();

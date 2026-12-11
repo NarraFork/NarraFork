@@ -22,6 +22,7 @@ import {
 	attentionView,
 	audienceNotes,
 	cappedCount,
+	changeRequestText,
 	chunkIds,
 	diffLineKind,
 	eventLabelKey,
@@ -38,8 +39,7 @@ import {
 	pauseNotice,
 	pauseOrder,
 	queuedLine,
-	returnErrorKey,
-	returnReason,
+	reviseRequestMessage,
 	rowLine,
 	SUMMARY_POLL_MAX_MS,
 	SUMMARY_POLL_MIN_MS,
@@ -422,10 +422,22 @@ describe("starting and wrap-up", () => {
 });
 
 describe("drawer rules", () => {
-	test("a return needs a reason of at most 2000 characters", () => {
-		expect(returnReason("  fix the time zone  ")).toBe("fix the time zone");
-		expect(returnReason("   ")).toBeNull();
-		expect(returnReason("x".repeat(2001))).toBeNull();
+	test("a change request needs text of at most 2000 characters", () => {
+		expect(changeRequestText("  fix the time zone  ")).toBe("fix the time zone");
+		expect(changeRequestText("   ")).toBeNull();
+		expect(changeRequestText("x".repeat(2001))).toBeNull();
+	});
+	test("the change request message: title on one line, id, branch when there is one, the text", () => {
+		expect(
+			reviseRequestMessage({ id: "w1", title: "Parse\nthe  CSV ", branch: "team/csv" }, "fix tz"),
+		).toEqual({
+			key: "teams.page.askRevise.message",
+			values: { title: "Parse the CSV", itemId: "w1", branch: "team/csv", reason: "fix tz" },
+		});
+		expect(reviseRequestMessage({ id: "w1", title: "x", branch: null }, "y")).toEqual({
+			key: "teams.page.askRevise.messageNoBranch",
+			values: { title: "x", itemId: "w1", reason: "y" },
+		});
 	});
 	test("diff lines", () => {
 		expect(diffLineKind("@@ -1 +1 @@")).toBe("hunk");
@@ -738,15 +750,7 @@ describe("review fixes", () => {
 		expect(chunks.flat()).toEqual(ids);
 	});
 
-	test("a return's refusals have their own words; the coordinator signs as such", () => {
-		expect(returnErrorKey({ data: { code: "TEAM_WORK_ITEM_NOT_RETURNABLE" } })).toBe(
-			"teams.page.drawer.errors.TEAM_WORK_ITEM_NOT_RETURNABLE",
-		);
-		expect(returnErrorKey({ data: { code: "TEAM_ARCHIVED" } })).toBe(
-			"teams.page.drawer.errors.TEAM_ARCHIVED",
-		);
-		expect(returnErrorKey({ data: { code: "TEAM_HAS_LIVE_WORK" } })).toBeNull();
-		expect(returnErrorKey(new Error("x"))).toBeNull();
+	test("the coordinator signs as such", () => {
 		expect(isCoordinator({ actorKind: "agent", actorId: "lead" }, "lead")).toBe(true);
 		expect(isCoordinator({ actorKind: "agent", actorId: "w" }, "lead")).toBe(false);
 		expect(isCoordinator({ actorKind: "person", actorId: "lead" }, "lead")).toBe(false);

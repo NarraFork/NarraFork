@@ -14,8 +14,8 @@
  * they see the board. SQLite only, like the rest of the team surface.
  */
 import {
+	TEAM_COORDINATOR_REQUEST_STATES,
 	TEAM_EVENT_DETAIL_PREVIEW_CHARS,
-	TEAM_RETURNABLE_STATES,
 	TEAM_REVIEW_SUMMARIES_TOTAL_CHARS,
 	TEAM_WORK_DIFF_MAX_BYTES,
 	TEAM_WORK_EVENTS_LIMIT,
@@ -29,7 +29,6 @@ import {
 	type TeamWorkFileChange,
 	type TeamWorkFileDiff,
 	type TeamWorkItemDetail,
-	type TeamWorkReturnResponse,
 	type TeamWorkReviewRound,
 	type TeamWorkStatsResponse,
 } from "@shared/project-teams";
@@ -37,10 +36,8 @@ import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../../db";
 import { narrators, projects, teamWorkEvents, teamWorkItems, users } from "../../db/schema";
 import { GitError, NotFoundError, ValidationError } from "../../lib/errors";
-import { getUserLanguage } from "../../lib/i18n";
 import { logger } from "../../lib/logger";
 import type { NarratorPrincipal } from "../narrator-acl";
-import { assertCanDriveTeamCoordinator } from "./coordinator-drive-access";
 import {
 	eventDetail,
 	readBoardItem,
@@ -52,7 +49,7 @@ import { teamGit } from "./team-git";
 import { loadTeamForAccess } from "./team-service";
 import { compareRefFor } from "./team-work-start";
 import { readDependents } from "./work-item-dependencies";
-import { diffStatOf, returnWorkItem, worktreePathOf } from "./work-items";
+import { diffStatOf, worktreePathOf } from "./work-items";
 
 type WorkItemRow = typeof teamWorkItems.$inferSelect;
 
@@ -477,7 +474,8 @@ async function canWriteProjectOf(
 /**
  * The drawer of one work item: its card, the base it merges into, how many commits it is ahead,
  * its size and changed files (at most {@link TEAM_WORK_FILES_LIMIT}), its review rounds and its
- * own timeline. Readers may read it; `canReturn` says whether this caller may return it now.
+ * own timeline. Readers may read it; `canMessageCoordinator` says whether this caller may send
+ * the coordinator requests about it now (request changes, merge) from the drawer.
  */
 export async function readWorkItemDetail(
 	teamId: string,
@@ -518,11 +516,11 @@ export async function readWorkItemDetail(
 		reviews: capReviewSummaries(markUnreadSummaries(reviewRounds(events), unreadSummaries)),
 		events: events.map(withoutSummary),
 		eventsMore: more,
-		// Returning wakes the coordinator with the person's reason: project write, as a message.
-		canReturn:
+		// The drawer's requests are the person's messages to the coordinator: project write too.
+		canMessageCoordinator:
 			access === "write" &&
 			teamActive &&
-			TEAM_RETURNABLE_STATES.includes(row.state) &&
+			TEAM_COORDINATOR_REQUEST_STATES.includes(row.state) &&
 			(await canWriteProjectOf(team.projectId, principal)),
 		dependents: dependents.items,
 		dependentsMore: dependents.more,
@@ -555,40 +553,4 @@ export async function readWorkFileDiff(
 		});
 	if (!diff.text && !diff.truncated) throw new NotFoundError("Changed file", path);
 	return { path, text: diff.text, truncated: diff.truncated };
-}
-
-// ── Return ──────────────────────────────────────────────────────────────────
-
-/**
- * A member returns a work item in review or ready with a reason (`work-items.ts:returnWorkItem`):
- * write access on the coordinator (an onlooker gets 403, a stranger 404); the coordinator's note
- * is written in the person's language and names them.
- */
-export async function returnWorkItemAsPerson(
-	teamId: string,
-	principal: NarratorPrincipal,
-	projectId: string,
-	itemId: string,
-	reason: string,
-): Promise<TeamWorkReturnResponse> {
-	await loadTeamForAccess(teamId, principal, "write", projectId);
-	// The coordinator is woken with this person's reason and relays it: driving it needs project
-	// write, as a message does (403 `TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED`).
-	await assertCanDriveTeamCoordinator(teamId, principal);
-	const userId = principal.userId || null;
-	const person = userId
-		? db.select({ username: users.username }).from(users).where(eq(users.id, userId)).limit(1).get()
-		: undefined;
-	const result = await returnWorkItem({
-		teamId,
-		itemId,
-		reason,
-		actor: { kind: "person", id: userId },
-		actorName: person?.username ?? null,
-		locale: userId ? await getUserLanguage(userId) : "en",
-	});
-	statCache.delete(itemId);
-	const item = readBoardItem(teamId, result.item.id);
-	if (!item) throw new NotFoundError("Work item", itemId);
-	return { item, delivered: result.delivered };
 }

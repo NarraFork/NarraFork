@@ -15,7 +15,6 @@ import type {
 	TeamListResponse,
 	TeamOverlapResponse,
 	TeamPathLocksResponse,
-	TeamWorkReturnResponse,
 } from "@shared/project-teams";
 import { Hono } from "hono";
 import { ValidationError } from "../lib/errors";
@@ -25,7 +24,6 @@ import {
 	createProjectTeamSchema,
 	listProjectTeamsQuerySchema,
 	releasePathLockSchema,
-	returnTeamWorkItemSchema,
 	teamActivityQuerySchema,
 	teamBaseBranchesParamsSchema,
 	teamBoardQuerySchema,
@@ -60,7 +58,6 @@ import {
 	readWorkFileDiff,
 	readWorkItemDetail,
 	readWorkStats,
-	returnWorkItemAsPerson,
 } from "../services/teams/team-work-view";
 import { requireSqliteProjectMutation } from "./projects";
 
@@ -296,7 +293,7 @@ projectTeamRoutes.get("/:projectId/teams/:teamId/running", async (c) => {
 	);
 });
 
-// ── R: the redesigned team page (work list sizes, the work item drawer, return) ──────────────
+// ── R: the redesigned team page (work list sizes, the work item drawer) ──────────────────────
 
 /** Lines added / removed and files changed of up to 50 work items (readers; bounded git). */
 projectTeamRoutes.get("/:projectId/teams/:teamId/work-stats", async (c) => {
@@ -340,25 +337,6 @@ projectTeamRoutes.get("/:projectId/teams/:teamId/work/:itemId/diff", async (c) =
 			parsed.data.path,
 		),
 	);
-});
-
-/**
- * A member sends a work item in review or ready back to work with a reason: recorded as a
- * blocker round by that person; the coordinator gets the reason to relay to the worker. Waking the
- * coordinator needs project write besides the coordinator grant, as a message does (403
- * `TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED`, `coordinator-drive-access.ts`).
- */
-projectTeamRoutes.post("/:projectId/teams/:teamId/work/:itemId/return", async (c) => {
-	const parsed = returnTeamWorkItemSchema.safeParse(await jsonBody(c));
-	if (!parsed.success) throw new ValidationError(parsed.error.message);
-	const result: TeamWorkReturnResponse = await returnWorkItemAsPerson(
-		c.req.param("teamId"),
-		narratorPrincipalOf(c),
-		c.req.param("projectId"),
-		c.req.param("itemId"),
-		parsed.data.reason,
-	);
-	return c.json(result);
 });
 
 /**

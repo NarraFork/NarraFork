@@ -367,8 +367,11 @@ export interface ToolDefinition {
 	name: string;
 	description: string;
 	parameters: z.ZodType;
-	/** Optional bounded, actionable validation feedback; never includes raw tool input. */
-	formatValidationError?: (error: z.ZodError) => string;
+	/**
+	 * Optional bounded, actionable validation feedback; never includes raw tool input. `input` is
+	 * the rejected input, only for choosing fixed text (e.g. what replaced a retired action).
+	 */
+	formatValidationError?: (error: z.ZodError, input?: unknown) => string;
 	/** Pre-built JSON Schema to send to providers, bypassing zodToJsonSchema conversion.
 	 *  Used by MCP tools to preserve the original inputSchema without lossy Zod round-tripping. */
 	rawJsonSchema?: Record<string, unknown>;

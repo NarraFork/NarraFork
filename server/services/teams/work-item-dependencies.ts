@@ -13,7 +13,7 @@
  *   finished and no longer waits for anything is a candidate (same transaction); after it, each
  *   gets one `work.unblocked` event (not again until its dependencies change), and the
  *   coordinator gets one note for the merge listing them, the ones not started yet apart from the
- *   ones already in progress (woken when idle, like `team_return`). Nothing starts automatically:
+ *   ones already in progress (woken when idle). Nothing starts automatically:
  *   nothing in a team does.
  *
  * Every statement is a primary-key or index range with a LIMIT: `(item_id, depends_on_item_id)`
@@ -39,7 +39,7 @@ import {
 } from "../../db/schema";
 import { AppError, ValidationError } from "../../lib/errors";
 import { logger } from "../../lib/logger";
-import { baseBranchOf } from "./team-work-start";
+import { baseBranchOf, itemMergeRef } from "./team-work-start";
 import type { StackedItem } from "./work-item-base";
 import { recordWorkEvent, type WorkActor } from "./work-items";
 
@@ -532,6 +532,9 @@ export async function deliverUnblockedNotes(merge: {
 					title,
 					started,
 					base,
+					// What this item's worker merges: the ref the item is compared with, not the
+					// merged item's (`main` and `origin/main` count as one base above).
+					mergeFrom: base ? itemMergeRef(id, base) : null,
 					otherBase: differentBase(base, merge.mergedItem.base),
 					stacked: stackedOn(base, merge.mergedItem.branch ?? null),
 				})),
