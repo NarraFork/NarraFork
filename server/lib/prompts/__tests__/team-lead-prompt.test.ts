@@ -191,6 +191,18 @@ describe("team lead prompt", () => {
 		expect(en).not.toMatch(/dependenc[^.]*refused/i);
 	});
 
+	test("a base that exists only locally is merged locally, never pushed to origin", () => {
+		expect(getTeamLeadPrompt("en")).toContain(
+			"when <base> exists only locally (no origin/<base> after git fetch origin; never push it there yourself)",
+		);
+		expect(getTeamLeadPrompt("en")).toContain(
+			"When origin is on GitHub and has <base> (origin/<base> exists after git fetch origin)",
+		);
+		expect(getTeamLeadPrompt("zh-CN")).toContain(
+			"<基线> 只在本地（git fetch origin 后仍没有 origin/<基线>",
+		);
+	});
+
 	test("Q4: exclusive paths are write-time locks the coordinator assigns", () => {
 		const en = getTeamLeadPrompt("en");
 		for (const phrase of [
