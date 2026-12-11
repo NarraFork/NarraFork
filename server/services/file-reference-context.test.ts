@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { normalizeFileReferenceContext } from "@shared/file-reference-context";
+import type { WorkspaceContext } from "@shared/workspace-context";
 import type { ExecutionBackend } from "../lib/agent/execution/backend";
+import { posixPathSemantics, windowsPathSemantics } from "../lib/agent/execution/path-semantics";
 import {
 	FileReferenceContextTracker,
 	getAgentFileReferenceContext,
@@ -11,7 +13,18 @@ const backend = (deviceId: string, defaultCwd?: string | null) =>
 		deviceId,
 		kind: deviceId === "local" ? "local" : "remote",
 		defaultCwd,
+		paths: /^[a-z]:[\\/]/i.test(defaultCwd ?? "") ? windowsPathSemantics : posixPathSemantics,
 	}) as ExecutionBackend;
+
+const workspace = (deviceId: string, cwd: string, pathFlavor: "posix" | "windows" = "posix") =>
+	({
+		revision: 1,
+		deviceId,
+		cwd,
+		pathFlavor,
+		contextKey: `${deviceId}:${cwd}`,
+		capabilities: { switchDirectory: true },
+	}) as WorkspaceContext;
 
 describe("file reference generation contexts", () => {
 	test("uses the active device's memory backend cwd, never a remote host fallback", () => {
@@ -34,6 +47,78 @@ describe("file reference generation contexts", () => {
 				throw new Error("offline");
 			}),
 		).toBeNull();
+	});
+
+	test("uses the session's own directory on the device before the device default", () => {
+		const remote = () => backend("Remote", "/device/home");
+		expect(
+			getAgentFileReferenceContext(
+				{
+					cwd: "/host/repo",
+					defaultDeviceId: "Remote",
+					workspaceContext: workspace("Remote", "/work/repo"),
+				},
+				remote,
+			),
+		).toEqual({ deviceId: "Remote", cwd: "/work/repo" });
+		// A context belonging to another device (a per-call override session) never becomes this one's base.
+		expect(
+			getAgentFileReferenceContext(
+				{
+					cwd: "/host/repo",
+					defaultDeviceId: "Remote",
+					workspaceContext: workspace("Other", "/work/repo"),
+				},
+				remote,
+			),
+		).toEqual({ deviceId: "Remote", cwd: "/device/home" });
+		// A path this device's grammar does not read as absolute is not a usable base.
+		expect(
+			getAgentFileReferenceContext(
+				{
+					cwd: "/host/repo",
+					defaultDeviceId: "Remote",
+					workspaceContext: workspace("Remote", "D:\\work", "windows"),
+				},
+				remote,
+			),
+		).toEqual({ deviceId: "Remote", cwd: "/device/home" });
+		expect(
+			getAgentFileReferenceContext(
+				{
+					cwd: "/host/repo",
+					defaultDeviceId: "Windows",
+					workspaceContext: workspace("Windows", "D:\\work\\repo", "windows"),
+				},
+				() => backend("Windows", "D:\\home"),
+			),
+		).toEqual({ deviceId: "Windows", cwd: "D:\\work\\repo" });
+		// A backend frozen for this call is bound the same way, not trusted as already bound.
+		expect(
+			getAgentFileReferenceContext(
+				{
+					cwd: "/host/repo",
+					defaultDeviceId: "Remote",
+					executionBackend: backend("Remote", "/device/home"),
+					workspaceContext: workspace("Remote", "/work/repo"),
+				},
+				() => backend("Unused", "/unused"),
+			),
+		).toEqual({ deviceId: "Remote", cwd: "/work/repo" });
+		// A remote device with no recorded directory keeps its own default.
+		expect(
+			getAgentFileReferenceContext(
+				{ cwd: "/host/repo", defaultDeviceId: "Remote", workspaceContext: workspace("Remote", "") },
+				remote,
+			),
+		).toEqual({ deviceId: "Remote", cwd: "/device/home" });
+		// The local device keeps the narrator's own directory; only a remote one has a device default.
+		expect(
+			getAgentFileReferenceContext(
+				{ cwd: "/host/repo", workspaceContext: workspace("local", "/host/other") },
+				() => backend("local"),
+			),
+		).toEqual({ deviceId: "local", cwd: "/host/repo" });
 	});
 
 	test("captures each element once and retains its copy across device/cwd changes", () => {

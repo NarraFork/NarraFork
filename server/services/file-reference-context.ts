@@ -1,21 +1,30 @@
 import type { FileReferenceContext } from "@shared/file-reference";
 import { normalizeFileReferenceContext } from "@shared/file-reference-context";
 import { type ExecutionBackend, LOCAL_DEVICE_ID } from "../lib/agent/execution/backend";
+import { bindSessionWorkspaceCwd } from "../lib/agent/execution/path-resolve";
 import { resolveBackend } from "../lib/agent/execution/registry";
 import type { AgentConfig } from "../lib/agent/types";
 
-/** Registry lookup uses live connection memory; never queries the DB or remote filesystem. */
+/**
+ * Registry lookup uses live connection memory; never queries the DB or remote filesystem.
+ *
+ * The session's own directory on the target device is bound the way tool routing binds it:
+ * a remote backend only reports the device default, but the links a reply writes are relative
+ * to where that session actually runs.
+ */
 export function getAgentFileReferenceContext(
-	config: Pick<AgentConfig, "cwd" | "defaultDeviceId" | "executionBackend">,
+	config: Pick<AgentConfig, "cwd" | "defaultDeviceId" | "executionBackend" | "workspaceContext">,
 	resolve: typeof resolveBackend = resolveBackend,
 ): FileReferenceContext | null {
 	const deviceId = config.defaultDeviceId ?? LOCAL_DEVICE_ID;
 	let backend: ExecutionBackend;
 	try {
-		backend =
+		backend = bindSessionWorkspaceCwd(
 			config.executionBackend?.deviceId === deviceId
 				? config.executionBackend
-				: resolve({ sessionDefault: deviceId });
+				: resolve({ sessionDefault: deviceId }),
+			config.workspaceContext,
+		);
 	} catch {
 		return null;
 	}
