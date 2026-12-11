@@ -99,6 +99,7 @@ const PROP_KEYS = {
 	streamAnimMountEpoch: true,
 	streamAnimSnapshotEpoch: true,
 	specTaskLive: true,
+	teamStatusLatest: true,
 	onQuoteJump: true,
 	onFetchAttachment: true,
 	resolveToolDetailStatus: true,

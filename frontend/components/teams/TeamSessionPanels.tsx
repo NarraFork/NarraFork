@@ -77,7 +77,7 @@ import { MemberAvatars, PauseAllConfirm, StatusSentence } from "./team-session-u
 /** How a host opens what a panel points at. */
 export interface TeamPanelActions {
 	/** A work item: a dock panel on a desktop, a drawer on a phone. */
-	onOpenItem: (itemId: string, options?: { returning?: boolean }) => void;
+	onOpenItem: (itemId: string, options?: { revising?: boolean }) => void;
 	/** A session of the tree (a worker): a dock panel on a desktop, its page on a phone. */
 	onOpenSession?: (narratorId: string) => void;
 }
@@ -133,7 +133,12 @@ function workStatus(
 	more: boolean,
 ) {
 	const member = summary?.access === "write";
-	const entries = attentionEntries({ member, approvals: calls, items });
+	const entries = attentionEntries({
+		member,
+		approvals: calls,
+		items,
+		archived: summary?.coordinatorStatus === "archived",
+	});
 	const groups = workGroups(
 		items,
 		calls,
@@ -268,7 +273,12 @@ export function TeamAttentionPanelContent({
 		() => ({ ...extraStats.stats, ...openStats.stats }),
 		[openStats.stats, extraStats.stats],
 	);
-	const entries = attentionEntries({ member, approvals: pending.calls, items });
+	const entries = attentionEntries({
+		member,
+		approvals: pending.calls,
+		items,
+		archived: summary?.coordinatorStatus === "archived",
+	});
 	const settled =
 		!!summary && !board.loading && !pending.loading && !(member && visible && ready.isLoading);
 	useEffect(() => {
@@ -435,16 +445,16 @@ export function TeamActivityPanelContent({ visible }: { visible: boolean }) {
 /** One work item (the `team-item` dock panel). */
 export function TeamItemPanelContent({
 	itemId,
-	returning,
-	returningRequestId,
+	revising,
+	revisingRequestId,
 	visible,
 	onOpenItem,
 	onOpenSession,
 	onTitleChange,
 }: TeamPanelActions & {
 	itemId: string;
-	returning?: boolean;
-	returningRequestId?: string;
+	revising?: boolean;
+	revisingRequestId?: string;
 	visible: boolean;
 	onTitleChange?: (title: string) => void;
 }) {
@@ -457,8 +467,8 @@ export function TeamItemPanelContent({
 			projectId={session.projectId}
 			teamId={session.teamId}
 			itemId={itemId}
-			startReturning={returning}
-			returningRequestId={returningRequestId}
+			startRevising={revising}
+			revisingRequestId={revisingRequestId}
 			enabled={visible}
 			onOpenSession={onOpenSession}
 			onOpenItem={(next) => onOpenItem(next)}
@@ -480,12 +490,12 @@ export function TeamMobilePanel({
 	onOpenSession?: (narratorId: string) => void;
 }) {
 	const session = useTeamSession();
-	const [item, setItem] = useState<{ itemId: string; returning: boolean } | null>(null);
+	const [item, setItem] = useState<{ itemId: string; revising: boolean } | null>(null);
 	const closeItem = useCallback(() => setItem(null), []);
 	useMobileDrawerHistory(item !== null, closeItem);
 	const openItem = useCallback(
-		(itemId: string, options?: { returning?: boolean }) =>
-			setItem({ itemId, returning: !!options?.returning }),
+		(itemId: string, options?: { revising?: boolean }) =>
+			setItem({ itemId, revising: !!options?.revising }),
 		[],
 	);
 	if (!session) return null;
@@ -500,7 +510,7 @@ export function TeamMobilePanel({
 				projectId={session.projectId}
 				teamId={session.teamId}
 				itemId={item?.itemId ?? null}
-				startReturning={item?.returning}
+				startRevising={item?.revising}
 				phone
 				onClose={closeItem}
 				onOpenSession={onOpenSession}

@@ -1612,13 +1612,14 @@ async function initializeDatabaseStartup(): Promise<void> {
 	startNotificationCenterMaintenance();
 
 	if (activeDatabaseBackend === "sqlite") {
-		// Follow coordinator archive changes, saved-output ownership and finite work-item tails.
+		// Follow coordinator archive changes, deleted coordinators and finite work-item tails.
 		startTeamDatabaseMaintenance("status", () =>
 			import("./services/teams/team-service").then(
 				({ startTeamStatusSync }) => startTeamStatusSync,
 			),
 		);
-		startTeamDatabaseMaintenance("outputs", () =>
+		// Also removes the old saved coordinator outputs once, in the background (P5).
+		startTeamDatabaseMaintenance("coordinator", () =>
 			import("./services/teams/coordinator-maintenance").then(
 				({ startCoordinatorMaintenance }) => startCoordinatorMaintenance,
 			),
@@ -1633,16 +1634,6 @@ async function initializeDatabaseStartup(): Promise<void> {
 			import("./services/teams/team-overlap").then(
 				({ startTeamOverlapJob }) => startTeamOverlapJob,
 			),
-		);
-		// Prune private merge refs of work items no longer ready (a crash mid-merge leaves them).
-		startTeamDatabaseMaintenance("merge", () =>
-			import("./services/teams/team-merge").then(
-				({ startTeamMergeMaintenance }) => startTeamMergeMaintenance,
-			),
-		);
-		// Read ready items' pull requests on GitHub: merged by hand, closed, checks and review.
-		startTeamDatabaseMaintenance("pull-requests", () =>
-			import("./services/teams/team-merge-pr").then(({ startTeamPrPoller }) => startTeamPrPoller),
 		);
 		// Stop containers and release ports that removed chapters left behind.
 		retireLegacyChapterResources().catch((err) => {

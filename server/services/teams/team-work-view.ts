@@ -14,8 +14,8 @@
  * they see the board. SQLite only, like the rest of the team surface.
  */
 import {
+	TEAM_COORDINATOR_REQUEST_STATES,
 	TEAM_EVENT_DETAIL_PREVIEW_CHARS,
-	TEAM_RETURNABLE_STATES,
 	TEAM_REVIEW_SUMMARIES_TOTAL_CHARS,
 	TEAM_WORK_DIFF_MAX_BYTES,
 	TEAM_WORK_EVENTS_LIMIT,
@@ -24,23 +24,18 @@ import {
 	TEAM_WORK_STATS_IDS_MAX,
 	type TeamActivityEvent,
 	type TeamEventActorKind,
-	type TeamPrMergeMethod,
 	type TeamReviewVerdict,
 	type TeamWorkDiffStat,
 	type TeamWorkFileChange,
 	type TeamWorkFileDiff,
 	type TeamWorkItemDetail,
-	type TeamWorkMergeResponse,
-	type TeamWorkPrRefreshResponse,
-	type TeamWorkReturnResponse,
 	type TeamWorkReviewRound,
 	type TeamWorkStatsResponse,
 } from "@shared/project-teams";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../../db";
-import { narrators, teamWorkEvents, teamWorkItems, users } from "../../db/schema";
+import { narrators, projects, teamWorkEvents, teamWorkItems, users } from "../../db/schema";
 import { GitError, NotFoundError, ValidationError } from "../../lib/errors";
-import { getUserLanguage } from "../../lib/i18n";
 import { logger } from "../../lib/logger";
 import type { NarratorPrincipal } from "../narrator-acl";
 import {
@@ -51,18 +46,10 @@ import {
 	reviewHeadColumns,
 } from "./team-board";
 import { teamGit } from "./team-git";
-import {
-	canManageProjectOf,
-	canMergeInProject,
-	mergeViewOf,
-	requestFastForward,
-	requestMerge,
-	requestPrMerge,
-} from "./team-merge";
 import { loadTeamForAccess } from "./team-service";
 import { compareRefFor } from "./team-work-start";
 import { readDependents } from "./work-item-dependencies";
-import { diffStatOf, returnWorkItem, worktreePathOf } from "./work-items";
+import { diffStatOf, worktreePathOf } from "./work-items";
 
 type WorkItemRow = typeof teamWorkItems.$inferSelect;
 
@@ -75,16 +62,36 @@ interface DiffTarget {
 	to: string;
 }
 
-/** The newest `work.ready` facts of an item: its head and merge base at readiness. */
+/**
+ * The newest facts of an item's branch, `work.ready` or `work.merged`: its head and merge base then.
+ * `work.merged` has them when an agent reported the merge and a compare point was known (P1a: the
+ * newest of the landing's, the ready snapshot's, the start and the last sync), which beats the
+ * ready snapshot alone (taken against the base as it was then, maybe a stale local base);
+ * otherwise the ready snapshot.
+ */
 function readyFacts(itemId: string): { head: string; mergeBase: string } | null {
 	const rows = db
+		.select({ detail: teamWorkEvents.detailJson })
+		.from(teamWorkEvents)
+		.where(and(eq(teamWorkEvents.workItemId, itemId), eq(teamWorkEvents.kind, "work.merged")))
+		.orderBy(desc(teamWorkEvents.createdAt), desc(teamWorkEvents.id))
+		.limit(1)
+		.all();
+	const merged = factsOf(rows[0]?.detail);
+	if (merged) return merged;
+	const ready = db
 		.select({ detail: teamWorkEvents.detailJson })
 		.from(teamWorkEvents)
 		.where(and(eq(teamWorkEvents.workItemId, itemId), eq(teamWorkEvents.kind, "work.ready")))
 		.orderBy(desc(teamWorkEvents.createdAt), desc(teamWorkEvents.id))
 		.limit(1)
 		.all();
-	const detail = rows[0]?.detail;
+	return factsOf(ready[0]?.detail);
+}
+
+function factsOf(
+	detail: Record<string, unknown> | null | undefined,
+): { head: string; mergeBase: string } | null {
 	const head = detail?.head;
 	const fork = detail?.mergeBase;
 	return typeof head === "string" && SHA.test(head) && typeof fork === "string" && SHA.test(fork)
@@ -95,7 +102,8 @@ function readyFacts(itemId: string): { head: string; mergeBase: string } | null 
 /**
  * Where to read an item's branch, or null when it cannot be read: a live item with a recorded
  * worktree from its HEAD against the merge base with its base; otherwise (finished, or its
- * worktree gone) what its newest `work.ready` recorded, in the project's repository.
+ * worktree gone) what an agent's `work.merged` or else its newest `work.ready` recorded, in the
+ * project's repository.
  */
 async function diffTarget(
 	item: WorkItemRow,
@@ -107,7 +115,8 @@ async function diffTarget(
 	if (worktree) {
 		const git = teamGit(worktree);
 		const head = await git.resolveCommit("HEAD");
-		// W: an item started from origin/<base> is compared with it (only its own commits count).
+		// An item on (or started from) origin/<base> is compared with it (only its own commits
+		// count).
 		const base = await git.resolveCommit(
 			await compareRefFor(item.id, item.baseRef ?? baseBranch, (ref) => git.resolveCommit(ref)),
 		);
@@ -446,10 +455,27 @@ function withoutSummary(event: TeamActivityEvent): TeamActivityEvent {
 	return { ...event, detail };
 }
 
+/** Whether a person may write in a project (returning wakes the coordinator, as a message does). */
+async function canWriteProjectOf(
+	projectId: string,
+	principal: { userId: string; isAdmin: boolean },
+): Promise<boolean> {
+	const row = db
+		.select({ id: projects.id, ownerUserId: projects.ownerUserId, visibility: projects.visibility })
+		.from(projects)
+		.where(eq(projects.id, projectId))
+		.limit(1)
+		.get();
+	if (!row) return false;
+	const { canWriteProject } = await import("../project-acl");
+	return canWriteProject(row, principal);
+}
+
 /**
  * The drawer of one work item: its card, the base it merges into, how many commits it is ahead,
  * its size and changed files (at most {@link TEAM_WORK_FILES_LIMIT}), its review rounds and its
- * own timeline. Readers may read it; `canReturn` says whether this caller may return it now.
+ * own timeline. Readers may read it; `canMessageCoordinator` says whether this caller may send
+ * the coordinator requests about it now (request changes, merge) from the drawer.
  */
 export async function readWorkItemDetail(
 	teamId: string,
@@ -479,18 +505,6 @@ export async function readWorkItemDetail(
 	const files = stat.files;
 	const dependents = readDependents(teamId, itemId);
 	const teamActive = team.status === "active" && coordinator.status !== "archived";
-	// M: a ready item's merge (job phase, newest outcome, the prepared checkout's state).
-	const merge =
-		row.state === "ready"
-			? await mergeViewOf({
-					item: row,
-					baseBranch: team.baseBranch,
-					teamActive,
-					workerRunning: item.worker?.status === "working" || item.worker?.status === "waiting",
-					member: access === "write" && (await canMergeInProject(team.projectId, principal)),
-					manager: access === "write" && (await canManageProjectOf(team.projectId, principal)),
-				})
-			: undefined;
 	return {
 		item,
 		base,
@@ -502,8 +516,12 @@ export async function readWorkItemDetail(
 		reviews: capReviewSummaries(markUnreadSummaries(reviewRounds(events), unreadSummaries)),
 		events: events.map(withoutSummary),
 		eventsMore: more,
-		canReturn: access === "write" && teamActive && TEAM_RETURNABLE_STATES.includes(row.state),
-		...(merge ? { merge } : {}),
+		// The drawer's requests are the person's messages to the coordinator: project write too.
+		canMessageCoordinator:
+			access === "write" &&
+			teamActive &&
+			TEAM_COORDINATOR_REQUEST_STATES.includes(row.state) &&
+			(await canWriteProjectOf(team.projectId, principal)),
 		dependents: dependents.items,
 		dependentsMore: dependents.more,
 	};
@@ -535,99 +553,4 @@ export async function readWorkFileDiff(
 		});
 	if (!diff.text && !diff.truncated) throw new NotFoundError("Changed file", path);
 	return { path, text: diff.text, truncated: diff.truncated };
-}
-
-// ── Return ──────────────────────────────────────────────────────────────────
-
-/**
- * A member returns a work item in review or ready with a reason (`work-items.ts:returnWorkItem`):
- * write access on the coordinator (an onlooker gets 403, a stranger 404); the coordinator's note
- * is written in the person's language and names them.
- */
-export async function returnWorkItemAsPerson(
-	teamId: string,
-	principal: NarratorPrincipal,
-	projectId: string,
-	itemId: string,
-	reason: string,
-): Promise<TeamWorkReturnResponse> {
-	await loadTeamForAccess(teamId, principal, "write", projectId);
-	const userId = principal.userId || null;
-	const person = userId
-		? db.select({ username: users.username }).from(users).where(eq(users.id, userId)).limit(1).get()
-		: undefined;
-	const result = await returnWorkItem({
-		teamId,
-		itemId,
-		reason,
-		actor: { kind: "person", id: userId },
-		actorName: person?.username ?? null,
-		locale: userId ? await getUserLanguage(userId) : "en",
-	});
-	statCache.delete(itemId);
-	const item = readBoardItem(teamId, result.item.id);
-	if (!item) throw new NotFoundError("Work item", itemId);
-	return { item, delivered: result.delivered };
-}
-
-// ── Merge ───────────────────────────────────────────────────────────────────
-
-/**
- * A member merges a ready item into its base (`team-merge.ts`): the same access as 退回 (write
- * on the coordinator; an onlooker gets 403, a stranger 404). Accepted at once; the git runs in a
- * background job whose phase and outcome the drawer reads.
- */
-export async function requestMergeAsPerson(
-	teamId: string,
-	principal: NarratorPrincipal,
-	projectId: string,
-	itemId: string,
-): Promise<TeamWorkMergeResponse> {
-	await loadTeamForAccess(teamId, principal, "write", projectId);
-	const result = requestMerge({ teamId, itemId, userId: principal.userId || null });
-	statCache.delete(itemId);
-	return result;
-}
-
-/**
- * G: a member merges a ready item's pull request on GitHub (`team-merge-pr.ts`): the same access
- * as the merge; accepted at once, the job runs in the background.
- */
-export async function requestPrMergeAsPerson(
-	teamId: string,
-	principal: NarratorPrincipal,
-	projectId: string,
-	itemId: string,
-	method: TeamPrMergeMethod | undefined,
-): Promise<TeamWorkMergeResponse> {
-	await loadTeamForAccess(teamId, principal, "write", projectId);
-	const result = requestPrMerge({ teamId, itemId, userId: principal.userId || null, method });
-	statCache.delete(itemId);
-	return result;
-}
-
-/**
- * G: the drawer opened on a ready item with a pull request: read it from GitHub unless it was
- * read in the last 20 s (members, as the merge).
- */
-export async function requestPrRefreshAsPerson(
-	teamId: string,
-	principal: NarratorPrincipal,
-	projectId: string,
-	itemId: string,
-): Promise<TeamWorkPrRefreshResponse> {
-	await loadTeamForAccess(teamId, principal, "write", projectId);
-	const { requestPrRefresh } = await import("./team-merge-pr");
-	return requestPrRefresh({ teamId, itemId });
-}
-
-/** A member fast-forwards a prepared merge in the checkout its base is checked out in. */
-export async function requestFastForwardAsPerson(
-	teamId: string,
-	principal: NarratorPrincipal,
-	projectId: string,
-	itemId: string,
-): Promise<TeamWorkMergeResponse> {
-	await loadTeamForAccess(teamId, principal, "write", projectId);
-	return requestFastForward({ teamId, itemId, userId: principal.userId || null });
 }

@@ -10,7 +10,9 @@
  *    black list), saved on every add, edit or removal — only that key is sent, the server merges;
  *    a failed save puts the stored list back and shows the error;
  *  - `ProjectCommandsEditor`: the project's slash commands;
- *  - `ProjectTeamDefaults`: the base branch and work start new teams of the project start from.
+ *  - `ProjectTeamDefaults`: the base branch and work start new teams of the project start from;
+ *  - `ProjectExclusivePaths`: the project's exclusive paths (Q4: one lock each, at most 10) and
+ *    their holders, which a project manager can release.
  */
 import {
 	Alert,
@@ -18,13 +20,13 @@ import {
 	Group,
 	Loader,
 	Modal,
-	Select,
 	Stack,
 	Text,
 	Textarea,
 	TextInput,
 } from "@mantine/core";
 import { teamBaseBranchSchema } from "@shared/project-team-draft";
+import { TEAM_EXCLUSIVE_PATHS_MAX, type TeamPathLockView } from "@shared/project-teams";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -407,37 +409,9 @@ export function ProjectCommandsEditor({
 	);
 }
 
-type WorkStartDefault = "auto" | "remote" | "local";
-
-/** The project's default work start from its `chapterSettings.teams` (`auto` when unset). */
-export function projectWorkStartDefault(project: ApiEntity | undefined): WorkStartDefault {
-	const teams = projectChapterSettings(project).teams as { workStart?: unknown } | undefined;
-	return teams?.workStart === "remote" || teams?.workStart === "local" ? teams.workStart : "auto";
-}
-
 /**
- * The project's `chapterSettings.teams` with a new default work start, its other team settings
- * (exclusive paths) kept: the server merges `chapterSettings` one key deep.
- */
-export function teamsWithWorkStart(
-	project: ApiEntity | undefined,
-	value: WorkStartDefault,
-): Record<string, unknown> {
-	const teams = projectChapterSettings(project).teams;
-	// The confirmed GitHub repository is never sent back (only its own route writes it).
-	const {
-		workStart: _previous,
-		github: _github,
-		...rest
-	} = teams && typeof teams === "object" ? (teams as Record<string, unknown>) : {};
-	return value === "auto" ? rest : { ...rest, workStart: value };
-}
-
-/**
- * The defaults new teams of this project start from (W): the base branch (`defaultBranch`, saved
- * when the field is left) and where their work items start (`chapterSettings.teams.workStart`:
- * from `origin/<base>`, the local base, or by hosting — origin on GitHub starts from origin).
- * Only the `teams` key is sent, with the project's other team settings kept.
+ * The defaults new teams of this project start from: the base branch (`defaultBranch`, saved
+ * when the field is left), and the project's exclusive paths.
  */
 export function ProjectTeamDefaults({
 	project,
@@ -467,13 +441,6 @@ export function ProjectTeamDefaults({
 			{ onSuccess: () => setBranch(null) },
 		);
 	};
-	const workStart = projectWorkStartDefault(project);
-	const saveWorkStart = (value: WorkStartDefault) =>
-		update.mutate({
-			id: projectId,
-			data: { chapterSettings: { teams: teamsWithWorkStart(project, value) } },
-		});
-	const base = shownBranch.trim() || "main";
 	return (
 		<Stack gap="sm" data-testid="project-team-defaults">
 			<Text size="sm" fw={600}>
@@ -489,107 +456,184 @@ export function ProjectTeamDefaults({
 				onBlur={saveBranch}
 				data-testid="project-default-branch"
 			/>
-			<Select
-				label={t("settingsPage.teamDefaults.workStart")}
-				description={t("settingsPage.teamDefaults.workStartHint")}
-				value={workStart}
-				allowDeselect={false}
-				disabled={!canManage}
-				onChange={(value) => {
-					if (value === "auto" || value === "remote" || value === "local") saveWorkStart(value);
-				}}
-				data={[
-					{ value: "auto", label: t("settingsPage.teamDefaults.auto") },
-					{ value: "remote", label: t("teams.page.settings.workStart.remote", { base }) },
-					{ value: "local", label: t("teams.page.settings.workStart.local", { base }) },
-				]}
-				data-testid="project-work-start"
-			/>
 			<SaveState pending={update.isPending} error={update.error} />
-			<ProjectGithubTarget projectId={projectId} canManage={canManage} />
+			<ProjectExclusivePaths project={project} canManage={canManage} />
 		</Stack>
 	);
 }
 
+/** The project's exclusive paths from its `chapterSettings.teams` (stored order). */
+export function projectExclusivePaths(project: ApiEntity | undefined): string[] {
+	const teams = projectChapterSettings(project).teams as { exclusivePaths?: unknown } | undefined;
+	return Array.isArray(teams?.exclusivePaths)
+		? teams.exclusivePaths.filter((glob): glob is string => typeof glob === "string")
+		: [];
+}
+
+/** One exclusive path as the server stores it: `./` dropped, `dir/` written `dir/**`. */
+function storedExclusivePath(glob: string): string {
+	const relative = glob.replace(/^(\.\/)+/, "");
+	return relative.endsWith("/") ? `${relative.replace(/\/+$/, "")}/**` : relative;
+}
+
 /**
- * G: the GitHub repository the project's pull requests go to, as a manager confirmed it (the
- * first 「发起 PR」 asks for it), and what origin resolves to now. While the two differ nothing is
- * pushed; a manager confirms the new one or clears it here.
+ * The exclusive paths typed one per line: blank lines dropped, each trimmed. `error` when the
+ * list cannot be saved as typed: more than {@link TEAM_EXCLUSIVE_PATHS_MAX}, or a path twice as
+ * stored (`drizzle/` and `drizzle/**` are the same one); the server refuses both, and checks the
+ * glob's own rules.
  */
-export function ProjectGithubTarget({
-	projectId,
+export function parseExclusivePathsInput(text: string): {
+	globs: string[];
+	error: "tooMany" | "duplicate" | null;
+} {
+	const globs = text
+		.split(/\r?\n/)
+		.map((line) => line.trim())
+		.filter(Boolean);
+	if (globs.length > TEAM_EXCLUSIVE_PATHS_MAX) return { globs, error: "tooMany" };
+	if (new Set(globs.map(storedExclusivePath)).size !== globs.length)
+		return { globs, error: "duplicate" };
+	return { globs, error: null };
+}
+
+/** The project's `chapterSettings.teams` with new exclusive paths, its other team settings kept. */
+export function teamsWithExclusivePaths(
+	project: ApiEntity | undefined,
+	globs: string[],
+): Record<string, unknown> {
+	const teams = projectChapterSettings(project).teams;
+	// Keys no longer used (an old confirmed GitHub repository, the old work start) are never sent
+	// back.
+	const {
+		exclusivePaths: _previous,
+		github: _github,
+		workStart: _workStart,
+		...rest
+	} = teams && typeof teams === "object" ? (teams as Record<string, unknown>) : {};
+	return globs.length > 0 ? { ...rest, exclusivePaths: globs } : rest;
+}
+
+/** Who holds one exclusive path, as this person may see it. */
+function holderText(
+	view: TeamPathLockView,
+	t: (key: string, values?: Record<string, string>) => string,
+): string {
+	if (!view.holder) return t("settingsPage.exclusivePaths.unassigned");
+	if (view.holder.access === "hidden") return t("settingsPage.exclusivePaths.otherTeam");
+	return t("settingsPage.exclusivePaths.heldBy", {
+		agent: view.holder.label || view.holder.id || "",
+		team: view.holder.teamName ?? "",
+	});
+}
+
+/**
+ * Q4: the project's exclusive paths, one per line (saved when the field is left), and who holds
+ * each: only the holder's file writes may change paths under one, and with no holder no agent's
+ * may. A coordinator assigns holders (Team lock.assign); a project manager releases one here.
+ */
+export function ProjectExclusivePaths({
+	project,
 	canManage,
 }: {
-	projectId: string;
+	project: ApiEntity;
 	canManage: boolean;
 }) {
 	const { t } = useTranslation("projects");
+	const update = useUpdateProject();
 	const queryClient = useQueryClient();
-	const queryKey = ["projects", projectId, "team-github"];
-	const github = useQuery({
+	const projectId = String(project.id);
+	const stored = projectExclusivePaths(project);
+	const storedText = stored.join("\n");
+	const [draft, setDraft] = useState<string | null>(null);
+	const shown = draft ?? storedText;
+	const parsed = parseExclusivePathsInput(shown);
+	const queryKey = ["projects", projectId, "path-locks"];
+	const locks = useQuery({
 		queryKey,
-		queryFn: () => api.getTeamGithub(projectId),
-		enabled: !!projectId,
+		queryFn: () => api.getPathLocks(projectId),
+		enabled: !!projectId && stored.length > 0,
 		staleTime: 15_000,
 	});
-	const set = useMutation({
-		mutationFn: ({ target }: { target: string | null }) => api.setTeamGithub(projectId, target),
-		onSettled: () => {
-			void queryClient.invalidateQueries({ queryKey });
-			void queryClient.invalidateQueries({ queryKey: ["teams"] });
-		},
+	const release = useMutation({
+		mutationFn: (pattern: string) => api.releasePathLock(projectId, pattern),
+		onSettled: () => void queryClient.invalidateQueries({ queryKey }),
 	});
-	const pinned = github.data?.pinned ?? null;
-	const pinnedName = pinned ? `${pinned.host}/${pinned.owner}/${pinned.repo}` : null;
-	const detected = github.data?.detected ?? null;
-	const differs = !!pinnedName && !!detected && pinnedName.toLowerCase() !== detected.toLowerCase();
-	if (!pinned && !detected) return null;
+	const save = () => {
+		if (draft === null) return;
+		if (parsed.error) return;
+		if (parsed.globs.join("\n") === storedText) {
+			setDraft(null);
+			return;
+		}
+		update.mutate(
+			{
+				id: projectId,
+				data: { chapterSettings: { teams: teamsWithExclusivePaths(project, parsed.globs) } },
+			},
+			{
+				onSuccess: () => {
+					setDraft(null);
+					void queryClient.invalidateQueries({ queryKey });
+				},
+			},
+		);
+	};
+	const error =
+		parsed.error === "tooMany"
+			? t("settingsPage.exclusivePaths.tooMany", {
+					max: String(TEAM_EXCLUSIVE_PATHS_MAX),
+					listed: String(parsed.globs.length),
+				})
+			: parsed.error === "duplicate"
+				? t("settingsPage.exclusivePaths.duplicate")
+				: undefined;
+	const paths = locks.data?.paths ?? [];
 	return (
-		<Stack gap={4} data-testid="project-github-target">
-			<Text size="sm" fw={500}>
-				{t("settingsPage.teamDefaults.github")}
-			</Text>
-			<Text size="sm" data-testid="project-github-pinned">
-				{pinnedName
-					? t("settingsPage.teamDefaults.githubPinned", { target: pinnedName })
-					: t("settingsPage.teamDefaults.githubUnpinned")}
-			</Text>
-			{differs && (
-				<Alert color="yellow" p="xs" data-testid="project-github-differs">
-					{t("settingsPage.teamDefaults.githubDiffers", { detected, target: pinnedName })}
-				</Alert>
+		<Stack gap={6} data-testid="project-exclusive-paths">
+			<Textarea
+				label={t("settingsPage.exclusivePaths.title")}
+				description={t("settingsPage.exclusivePaths.hint", {
+					max: String(TEAM_EXCLUSIVE_PATHS_MAX),
+				})}
+				placeholder={"drizzle/**\nserver/db/schema.ts"}
+				autosize
+				minRows={2}
+				maxRows={12}
+				value={shown}
+				disabled={!canManage}
+				error={error}
+				onChange={(event) => setDraft(event.currentTarget.value)}
+				onBlur={save}
+				data-testid="project-exclusive-paths-input"
+			/>
+			<SaveState pending={update.isPending} error={update.error} />
+			{paths.length > 0 && (
+				<Stack gap={2} data-testid="project-exclusive-path-holders">
+					{paths.map((view) => (
+						<Group key={view.pattern} gap="xs" wrap="nowrap" data-pattern={view.pattern}>
+							<Text size="sm" ff="monospace" style={{ wordBreak: "break-all" }}>
+								{view.pattern}
+							</Text>
+							<Text size="sm" c={view.holder ? undefined : "dimmed"} style={{ flex: 1 }}>
+								{holderText(view, t)}
+							</Text>
+							{view.holder && locks.data?.canRelease && (
+								<Button
+									size="xs"
+									variant="subtle"
+									color="gray"
+									loading={release.isPending && release.variables === view.pattern}
+									onClick={() => release.mutate(view.pattern)}
+									data-testid="project-exclusive-path-release"
+								>
+									{t("settingsPage.exclusivePaths.release")}
+								</Button>
+							)}
+						</Group>
+					))}
+				</Stack>
 			)}
-			{canManage && (
-				<Group gap="xs">
-					{detected && (differs || !pinned) && (
-						<Button
-							size="xs"
-							variant="light"
-							loading={set.isPending}
-							onClick={() => set.mutate({ target: detected })}
-							data-testid="project-github-confirm"
-						>
-							{t("settingsPage.teamDefaults.githubConfirm", { target: detected })}
-						</Button>
-					)}
-					{pinned && (
-						<Button
-							size="xs"
-							variant="subtle"
-							color="gray"
-							loading={set.isPending}
-							onClick={() => set.mutate({ target: null })}
-							data-testid="project-github-clear"
-						>
-							{t("settingsPage.teamDefaults.githubClear")}
-						</Button>
-					)}
-				</Group>
-			)}
-			<Text size="xs" c="dimmed">
-				{t("settingsPage.teamDefaults.githubHint")}
-			</Text>
-			<SaveState pending={set.isPending} error={set.error} />
+			<SaveState pending={release.isPending} error={release.error} />
 		</Stack>
 	);
 }

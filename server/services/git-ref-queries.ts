@@ -168,6 +168,47 @@ export async function aheadBehind(
 }
 
 /**
+ * The oldest commit on `end`'s first-parent line that has `tip` as an ancestor (never `tip`
+ * itself): the commit that brought `tip` into the line `end` follows, or null when `end` is
+ * `tip`. `--reverse` puts it on the first line, so the output cap never cuts it off.
+ */
+export async function firstParentLanding(
+	run: GitQueryRunner,
+	tip: string,
+	end: string,
+): Promise<string | null> {
+	assertSha(tip);
+	assertSha(end);
+	const result = await run(
+		["rev-list", "--reverse", "--first-parent", "--ancestry-path", `^${tip}`, end],
+		{ maxOutputBytes: SMALL_OUTPUT_BYTES },
+	);
+	if (result.exitCode !== 0) throw failure("git rev-list", result);
+	const first = result.stdout.split("\n", 1)[0]?.trim() ?? "";
+	if (!first) return null;
+	if (!SHA.test(first)) throw failure("git rev-list", result);
+	return first;
+}
+
+/**
+ * Whether `tip` took in commits from outside its own first-parent line since `since`: some commit
+ * reachable from `tip` and not from `since` is off that line, so a merge brought it in. A merge
+ * of `since` itself (or of anything it holds) takes in nothing. Two constant-size counts.
+ */
+export async function takesInSince(
+	run: GitQueryRunner,
+	tip: string,
+	since: string,
+): Promise<boolean> {
+	const all = await countCommitsNotIn(run, tip, [since]);
+	const result = await run(["rev-list", "--count", "--first-parent", tip, "--not", since], {
+		maxOutputBytes: SMALL_OUTPUT_BYTES,
+	});
+	if (result.exitCode !== 0 || result.truncated) throw failure("git rev-list", result);
+	return parseCount(result.stdout.trim()) !== all;
+}
+
+/**
  * Number of commits reachable from `tip` that no commit in `reachableFrom` contains.
  *
  * Zero means every commit of the branch is already in the base or its upstream, so

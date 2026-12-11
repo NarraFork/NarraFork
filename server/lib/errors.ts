@@ -172,6 +172,20 @@ export class ForbiddenError extends AppError {
 	}
 }
 
+/**
+ * A person may drive this team coordinator's session (a write grant on the narrator) but holds
+ * only read on the team's project. Its own behaviour code rather than `FORBIDDEN`, so a client
+ * can tell "you can't drive this coordinator" from every other refusal and show the reason.
+ */
+export class TeamCoordinatorProjectWriteError extends AppError {
+	constructor() {
+		const entry = ERROR_CATALOG.TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED;
+		super(entry.en, entry.status, entry.code, {
+			messageCode: "TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED",
+		});
+	}
+}
+
 export class PodmanNotFoundError extends AppError {
 	constructor() {
 		super("podman is not installed", 422, "PODMAN_NOT_FOUND", {

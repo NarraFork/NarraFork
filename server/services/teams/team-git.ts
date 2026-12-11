@@ -1,9 +1,8 @@
 /**
  * Every git command the team lifecycle runs inside a work item's worktree (P3). All read-only:
  * the server never merges, commits or checks out there — a base sync is handed to the item's
- * worker, whose own git calls go through the ordinary permissions. (A member's merge of a ready
- * item into its base is computed in the object store by `team-git-write.ts`, never in a
- * worktree.)
+ * worker, whose own git calls go through the ordinary permissions. (Merging a ready item into its
+ * base is the agents' work with git or gh; the server only checks ancestry here.)
  *
  * The worktree is a directory agents write to without a person's approval, so its git
  * configuration is untrusted input: each command runs with the overrides of
@@ -45,10 +44,12 @@ import {
 import { safeSpawn } from "../../lib/spawn";
 import {
 	countCommitsNotIn,
+	firstParentLanding,
 	type GitQueryRunner,
 	isAncestor,
 	mergeBase,
 	resolveCommit,
+	takesInSince,
 	uncommittedChanges,
 } from "../git-ref-queries";
 
@@ -76,7 +77,7 @@ const SHA = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
  * `dir` has no partial-clone or promisor setting (`GIT_TOO_OLD_FOR_PARTIAL_CLONE`). Only
  * configuration is read here, never an object, so a missing object (say one a replacement ref
  * names) can never be fetched lazily through a remote the repository configured before the
- * refusal. `spawnGit` and team-git-write's `run()` await it first; on a git that honours
+ * refusal. `spawnGit` awaits it first; on a git that honours
  * `GIT_NO_LAZY_FETCH` it costs nothing (`ensureNoUnguardedLazyFetch`, shared with the narrator
  * worktree service).
  */
@@ -163,7 +164,7 @@ async function spawnGitUngated(
  * cuts parents, so merge bases and ancestry are guesses) or one with a legacy graft file
  * (`info/grafts`; hardened commands ignore it, but a person's own git in that repository would
  * not). Replacement refs need no check: no hardened command reads them. An agent can write
- * either file, so this runs right before each ancestry answer and each merge.
+ * either file, so this runs right before each ancestry answer.
  */
 export async function assertTrueHistory(cwd: string): Promise<void> {
 	const result = await spawnGit(
@@ -374,6 +375,8 @@ export interface TreeBlob {
 /** One worktree's hardened, read-only git: G1's queries. */
 export interface TeamGit {
 	resolveCommit(ref: string): Promise<string | null>;
+	/** The committer time of a full commit SHA (ISO 8601, UTC), or null when it cannot be read. */
+	commitTime(commit: string): Promise<string | null>;
 	isAncestor(ancestor: string, descendant: string): Promise<boolean>;
 	countCommitsNotIn(tip: string, reachableFrom: readonly string[]): Promise<number>;
 	uncommittedChanges(): Promise<{ count: number; exact: boolean }>;
@@ -409,6 +412,16 @@ export interface TeamGit {
 	readBlob(oid: string, size: number): Promise<string>;
 	/** The best common ancestor of two full commit SHAs, or null when they share no history. */
 	mergeBase(a: string, b: string): Promise<string | null>;
+	/**
+	 * The oldest commit on `end`'s first-parent line that has `tip` as an ancestor (the commit that
+	 * brought `tip` into that line), or null when `end` is `tip`. Full commit SHAs.
+	 */
+	firstParentLanding(tip: string, end: string): Promise<string | null>;
+	/**
+	 * Whether `tip` took in, since `since`, commits off its own first-parent line (a merge of
+	 * anything `since` does not hold). Full commit SHAs.
+	 */
+	takesInSince(tip: string, since: string): Promise<boolean>;
 	/**
 	 * Lines added and removed per file between two full commit SHAs (`diff --numstat
 	 * --no-renames`), in git's order. The listing is capped: past it `truncated` is set and the
@@ -611,6 +624,22 @@ async function readBlobOf(
 	return bytes.toString("utf8");
 }
 
+/** Bytes of a commit object read for its header: the committer line comes before the message. */
+const COMMIT_HEADER_MAX_BYTES = 16 * 1024;
+
+async function commitTimeOf(run: GitQueryRunner, commit: string): Promise<string | null> {
+	if (!SHA.test(commit)) throw new GitError("Expected a full commit SHA");
+	// The raw object: no pretty format, so no signature check or other program runs.
+	const result = await run(["cat-file", "commit", commit], {
+		maxOutputBytes: COMMIT_HEADER_MAX_BYTES,
+	});
+	if (result.exitCode !== 0 && !result.truncated) return null;
+	const header = result.stdout.split("\n\n", 1)[0] ?? "";
+	const seconds = /^committer .* (\d+) [+-]\d{4}$/m.exec(header)?.[1];
+	const time = seconds ? new Date(Number(seconds) * 1000) : null;
+	return time && !Number.isNaN(time.getTime()) ? time.toISOString() : null;
+}
+
 /** Numstat listing cap: some thousands of files; past it the counts are a lower bound. */
 const NUMSTAT_MAX_BYTES = 512 * 1024;
 
@@ -720,6 +749,7 @@ export function teamGit(cwd: string): TeamGit {
 		);
 	return {
 		resolveCommit: (ref) => resolveCommit(run, ref),
+		commitTime: (commit) => commitTimeOf(run, commit),
 		isAncestor: async (ancestor, descendant) => {
 			await assertTrueHistory(cwd);
 			return isAncestor(run, ancestor, descendant);
@@ -732,6 +762,8 @@ export function teamGit(cwd: string): TeamGit {
 		treeBlobs: (commit, dir) => treeBlobsOf(run, commit, dir),
 		readBlob: async (oid, size) => readBlobOf(cwd, await config(), oid, size),
 		mergeBase: (a, b) => mergeBase(run, a, b),
+		firstParentLanding: (tip, end) => firstParentLanding(run, tip, end),
+		takesInSince: (tip, since) => takesInSince(run, tip, since),
 		numstat: (from, to) => numstatOf(run, from, to),
 		fileDiff: async (from, to, path, maxBytes) =>
 			fileDiffOf(cwd, await config(), from, to, path, maxBytes),
@@ -756,4 +788,83 @@ export async function configuredHooksDir(worktree: string): Promise<string | nul
 	if (result.exitCode !== 0 || result.truncated || !value)
 		throw new GitError("git config could not read core.hooksPath");
 	return isAbsolute(value) ? resolve(value) : resolve(worktree, value);
+}
+
+/** One branch a base picker offers: `main`, or `origin/main`. */
+export interface BaseBranchRef {
+	name: string;
+	/** `%(committerdate:iso-strict)`, or null when unreadable. */
+	committedAt: string | null;
+}
+
+/** The project repository's branches a team or item base can be picked from (P3a). */
+export interface BaseBranchRefs {
+	/** The branch the repository's checkout is on, null when detached or unborn. */
+	branch: string | null;
+	local: BaseBranchRef[];
+	/** `origin/*` only (not `origin/HEAD`): the other remotes are no base a team starts from. */
+	remote: BaseBranchRef[];
+	truncated: boolean;
+}
+
+/** Refs listed per kind, most recently committed first; one more is read to see a cut. */
+const BASE_BRANCH_REFS_MAX = 300;
+const BASE_BRANCH_LISTING_MAX_BYTES = 256 * 1024;
+
+/**
+ * The local branches and origin's remote-tracking branches of the repository at `cwd`, through the
+ * same gate and hardened environment as every team read (no lazy fetch, no transport, no
+ * configured programs): `for-each-ref` sorted by commit date and capped, plus the checkout's
+ * branch (`symbolic-ref`, exit 1 when detached).
+ */
+export async function listBaseBranchRefs(cwd: string): Promise<BaseBranchRefs> {
+	const config = [
+		...GIT_NO_EXEC_CONFIG,
+		...untrustedProgramOverrides(await configuredPrograms(cwd)),
+	];
+	const listing = (prefix: string) =>
+		spawnGit(
+			cwd,
+			[
+				"for-each-ref",
+				"--sort=-committerdate",
+				`--count=${BASE_BRANCH_REFS_MAX + 1}`,
+				"--format=%(refname)%09%(committerdate:iso-strict)",
+				prefix,
+			],
+			config,
+			BASE_BRANCH_LISTING_MAX_BYTES,
+		);
+	const [heads, remotes, head] = await Promise.all([
+		listing("refs/heads/"),
+		listing("refs/remotes/origin/"),
+		spawnGit(cwd, ["symbolic-ref", "--quiet", "HEAD"], config, 4096),
+	]);
+	for (const result of [heads, remotes])
+		if (result.exitCode !== 0) throw new GitError("git for-each-ref could not list the branches");
+	const parse = (stdout: string, prefix: string, label: string) => {
+		const refs: BaseBranchRef[] = [];
+		for (const line of stdout.split("\n")) {
+			const [ref, date] = line.split("\t");
+			if (!ref?.startsWith(prefix)) continue;
+			const name = ref.slice(prefix.length);
+			if (!name || (label && name === "HEAD")) continue;
+			refs.push({ name: `${label}${name}`, committedAt: date?.trim() || null });
+		}
+		return refs;
+	};
+	const local = parse(heads.stdout, "refs/heads/", "");
+	const remote = parse(remotes.stdout, "refs/remotes/origin/", "origin/");
+	const truncated =
+		heads.truncated ||
+		remotes.truncated ||
+		local.length > BASE_BRANCH_REFS_MAX ||
+		remote.length > BASE_BRANCH_REFS_MAX;
+	const current = head.exitCode === 0 ? head.stdout.trim() : "";
+	return {
+		branch: current.startsWith("refs/heads/") ? current.slice("refs/heads/".length) : null,
+		local: local.slice(0, BASE_BRANCH_REFS_MAX),
+		remote: remote.slice(0, BASE_BRANCH_REFS_MAX),
+		truncated,
+	};
 }

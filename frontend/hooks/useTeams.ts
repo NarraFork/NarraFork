@@ -5,17 +5,14 @@
  * Live updates: the page subscribes to the coordinator on the narrator socket and refetches
  * the small summary on the frames listed in `SUMMARY_NUDGE_TYPES` (coalesced); underneath, the
  * summary is polled with a backoff (4 s after a change, doubling to 60 s while nothing changes,
- * paused while the tab is hidden; 4 s throughout while a merge job or pull request read runs).
- * The board refetches only when work items changed (new event or column counts) or the merge
- * activity did (a job's phase or end, a pull request read: no event; this refetches the drawer
- * but not work item sizes or diffs), the activity on a new event, the approvals when their count
- * changed.
+ * paused while the tab is hidden). The board, the work item sizes and the drawers refetch only
+ * when work items changed (new event or column counts), the activity on a new event, the
+ * approvals when their count changed.
  */
 import type { CreateTeamPayload, UpgradeToTeamPayload } from "@frontend/lib/api/teams";
 import {
 	TEAM_WORK_STATS_IDS_MAX,
 	type TeamBoardColumn,
-	type TeamPrMergeMethod,
 	type TeamSettingsPatch,
 	type TeamWorkStatsResponse,
 } from "@shared/project-teams";
@@ -28,19 +25,17 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import {
-	boardSignature,
 	chunkIds,
+	nextPollDelay,
 	nudgeDelay,
 	type PauseOutcome,
 	pauseOrder,
 	SUMMARY_POLL_MIN_MS,
-	summaryPollDelay,
 	summarySignature,
 	workItemsSignature,
 } from "../components/teams/team-page-model";
 import { api } from "../lib/api";
 import { narratorWSManager } from "../lib/narrator-ws-manager";
-import { projectOverviewKeys } from "./useProjectOverview";
 
 const TEAM_GC_TIME_MS = 60_000;
 
@@ -65,8 +60,6 @@ export const teamKeys = {
 	work: (teamId: string) => ["teams", "page", teamId, "work"] as const,
 	workStats: (teamId: string, ids: readonly string[]) =>
 		["teams", "page", teamId, "work", "stats", ids.join(",")] as const,
-	/** Every drawer (each work item's detail), without the sizes and diffs. */
-	workItems: (teamId: string) => ["teams", "page", teamId, "work", "item"] as const,
 	workItem: (teamId: string, itemId: string) =>
 		["teams", "page", teamId, "work", "item", itemId] as const,
 	workDiff: (teamId: string, itemId: string, path: string) =>
@@ -174,7 +167,7 @@ export function useTeamSummary(projectId: string, teamId: string) {
 		queryFn: async () => {
 			const next = await api.getTeamSummary(projectId, teamId);
 			const signature = summarySignature(next);
-			delay.current = summaryPollDelay(delay.current, signature !== lastSignature.current, next);
+			delay.current = nextPollDelay(delay.current, signature !== lastSignature.current);
 			lastSignature.current = signature;
 			return next;
 		},
@@ -212,25 +205,18 @@ export function useTeamSummary(projectId: string, teamId: string) {
 		};
 	}, [teamId, queryClient]);
 
-	// Only work item changes and merge activity refetch the board (worker statuses are overlaid
-	// from the summary) and only a new event refetches the activity. Work item sizes and the
-	// drawer's diffs (git on the server) follow work item changes only; merge activity alone
-	// refetches the drawer itself (its merge state), not them.
-	const board = boardSignature(summary.data);
+	// Only work item changes refetch the board (worker statuses are overlaid from the summary),
+	// the work item sizes and the drawers; only a new event refetches the activity.
 	const items = workItemsSignature(summary.data);
-	const seenBoard = useRef("");
 	const seenItems = useRef("");
 	useEffect(() => {
-		if (!board) return;
-		if (seenBoard.current && seenBoard.current !== board) {
+		if (!items) return;
+		if (seenItems.current && seenItems.current !== items) {
 			void queryClient.invalidateQueries({ queryKey: [...teamKeys.page(teamId), "board"] });
-			void queryClient.invalidateQueries({
-				queryKey: seenItems.current !== items ? teamKeys.work(teamId) : teamKeys.workItems(teamId),
-			});
+			void queryClient.invalidateQueries({ queryKey: teamKeys.work(teamId) });
 		}
-		seenBoard.current = board;
 		seenItems.current = items;
-	}, [board, items, teamId, queryClient]);
+	}, [items, teamId, queryClient]);
 	const lastEvent = summary.data?.lastEventId ?? null;
 	const seenEvent = useRef<string | null | undefined>(undefined);
 	useEffect(() => {
@@ -390,13 +376,9 @@ export function useTeamWorkStats(projectId: string, teamId: string, ids: readonl
 	});
 }
 
-/** How often the drawer reads again while a merge job runs. */
-const MERGE_POLL_MS = 1_500;
-
 /**
  * The work item drawer's (or panel's) detail; read only while it shows that item (`enabled`
- * false: a hidden panel). While a merge job runs it is read again every {@link MERGE_POLL_MS}
- * until the job is done.
+ * false: a hidden panel).
  */
 export function useTeamWorkItem(
 	projectId: string,
@@ -410,78 +392,6 @@ export function useTeamWorkItem(
 		enabled: enabled && !!projectId && !!teamId && !!itemId,
 		gcTime: TEAM_GC_TIME_MS,
 		refetchOnWindowFocus: false,
-		// A merge job runs, or (G) the pull request is being read from GitHub.
-		refetchInterval: (query) =>
-			query.state.data?.merge?.phase || query.state.data?.merge?.pr?.refreshing
-				? MERGE_POLL_MS
-				: false,
-	});
-}
-
-/**
- * Merge a ready item, or fast-forward its prepared merge (members). Both answer at once (202);
- * the drawer and the board follow the job.
- */
-export function useMergeWorkItem(projectId: string, teamId: string) {
-	const queryClient = useQueryClient();
-	return useMutation({
-		mutationFn: ({
-			itemId,
-			fastForward,
-			pullRequest,
-		}: {
-			itemId: string;
-			fastForward?: boolean;
-			/** G: 「合并 PR」 with this method (absent: the repository's default). */
-			pullRequest?: { method?: TeamPrMergeMethod };
-		}) =>
-			pullRequest
-				? api.mergeTeamPullRequest(projectId, teamId, itemId, pullRequest.method)
-				: fastForward
-					? api.fastForwardTeamWorkItem(projectId, teamId, itemId)
-					: api.mergeTeamWorkItem(projectId, teamId, itemId),
-		meta: { suppressErrorToast: true },
-		onSettled: () => {
-			void queryClient.invalidateQueries({ queryKey: teamKeys.summary(teamId) });
-			void queryClient.invalidateQueries({ queryKey: [...teamKeys.page(teamId), "board"] });
-			void queryClient.invalidateQueries({ queryKey: teamKeys.work(teamId) });
-			void queryClient.invalidateQueries({ queryKey: teamKeys.activity(teamId) });
-			// The project page's 等你处理 carries ready items of every team.
-			void queryClient.invalidateQueries({ queryKey: projectOverviewKeys.attention(projectId) });
-		},
-	});
-}
-
-/**
- * G: confirm (or clear) where a project's pull requests go (project managers). Every team page
- * of the project reads its merge state again.
- */
-export function useSetTeamGithub(projectId: string) {
-	const queryClient = useQueryClient();
-	return useMutation({
-		mutationFn: ({ target }: { target: string | null }) => api.setTeamGithub(projectId, target),
-		meta: { suppressErrorToast: true },
-		onSettled: () => {
-			void queryClient.invalidateQueries({ queryKey: ["projects", projectId, "team-github"] });
-			void queryClient.invalidateQueries({ queryKey: ["teams"] });
-			void queryClient.invalidateQueries({ queryKey: projectOverviewKeys.attention(projectId) });
-		},
-	});
-}
-
-/**
- * G: read a ready item's pull request from GitHub when the drawer opens (members; at most once
- * per 20 s on the server). The drawer polls while the read runs.
- */
-export function useRefreshPullRequest(projectId: string, teamId: string) {
-	const queryClient = useQueryClient();
-	return useMutation({
-		mutationFn: ({ itemId }: { itemId: string }) =>
-			api.refreshTeamPullRequest(projectId, teamId, itemId),
-		meta: { suppressErrorToast: true },
-		onSuccess: (_result, { itemId }) => {
-			void queryClient.invalidateQueries({ queryKey: teamKeys.workItem(teamId, itemId) });
-		},
 	});
 }
 
@@ -503,19 +413,16 @@ export function useTeamWorkDiff(
 	});
 }
 
-/** Send a work item back to work with a reason (members; the drawer shows the failure). */
-export function useReturnWorkItem(projectId: string, teamId: string) {
-	const queryClient = useQueryClient();
+/**
+ * P1a: send the coordinator a message as the current person (the 「合并」 button's merge request,
+ * and since P6a the drawer's 「要求修改」).
+ * The ordinary message route: the sender marker is the person's, and the message is queued while
+ * the coordinator works.
+ */
+export function useMessageCoordinator(teamId: string) {
 	return useMutation({
-		mutationFn: ({ itemId, reason }: { itemId: string; reason: string }) =>
-			api.returnTeamWorkItem(projectId, teamId, itemId, reason),
+		mutationFn: (text: string) => api.sendNarratorMessage(teamId, text),
 		meta: { suppressErrorToast: true },
-		onSettled: () => {
-			void queryClient.invalidateQueries({ queryKey: teamKeys.summary(teamId) });
-			void queryClient.invalidateQueries({ queryKey: [...teamKeys.page(teamId), "board"] });
-			void queryClient.invalidateQueries({ queryKey: teamKeys.work(teamId) });
-			void queryClient.invalidateQueries({ queryKey: teamKeys.activity(teamId) });
-		},
 	});
 }
 
@@ -529,7 +436,7 @@ export function useArchiveTeam(projectId: string, teamId: string) {
 			void queryClient.invalidateQueries({ queryKey: teamKeys.team(teamId) });
 			void queryClient.invalidateQueries({ queryKey: teamKeys.summary(teamId) });
 			void queryClient.invalidateQueries({ queryKey: teamKeys.list(projectId) });
-			// The drawer's 退回 depends on the team being active.
+			// The drawer's 要求修改 / 合并 bar depends on the team being active.
 			void queryClient.invalidateQueries({ queryKey: teamKeys.work(teamId) });
 		},
 	});

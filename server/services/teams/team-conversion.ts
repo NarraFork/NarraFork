@@ -2,7 +2,7 @@
  * Turning an existing session into a team coordinator, and disbanding a team while keeping its
  * session. A session is a coordinator because of two stored facts — the `team` trait and its
  * `project_teams` row — and everything else (the lead protocol, the `Team` tool, the team status
- * row, soft limits, permissions, members) reads those live. So both directions change exactly
+ * row, permissions, members) reads those live. So both directions change exactly
  * those two facts in one transaction, under `narratorTraitsLock` like every other read-modify-write
  * of `traits`, and then drop the few in-memory answers that assumed the session never changes kind.
  *
@@ -27,7 +27,7 @@
  *   be unfinished or still hold a worktree (`TEAM_HAS_LIVE_WORK`);
  * - deletes the team row (work items and events cascade) and removes the trait; the session, its
  *   title, audiences, messages and pinned project stay;
- * - after commit: forgets the team's in-memory state and saved outputs and tells the session
+ * - after commit: forgets the team's in-memory state and tells the session
  *   (a `team_disband` note). `Team` leaves the request through the runtime's ordinary unload
  *   reconciliation, which every strategy can express, so no rebaseline is needed.
  *
@@ -36,15 +36,24 @@
 
 import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
+import { dirname } from "node:path";
+import { teamBaseBranchSchema } from "@shared/project-team-draft";
 import type { TeamDetail, TeamSettings } from "@shared/project-teams";
 import {
 	TEAM_DISBAND_NOTE_SOURCE,
 	TEAM_NAME_MAX_LENGTH,
 	TEAM_UPGRADE_NOTE_SOURCE,
 } from "@shared/project-teams";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { db } from "../../db";
-import { narratorProjectLinks, narrators, projects, projectTeams, users } from "../../db/schema";
+import {
+	narratorProjectLinks,
+	narrators,
+	narratorWorktreeResources,
+	projects,
+	projectTeams,
+	users,
+} from "../../db/schema";
 import { SETUP_KIND_TRAIT } from "../../lib/agent/tools/setup-kind";
 import { TEAM_TOOL_NAME } from "../../lib/agent/tools/team";
 import { narratorTraitsLock } from "../../lib/async-mutex";
@@ -73,8 +82,7 @@ import {
 } from "../narrator-acl";
 import { announceTeamChange } from "../narrator-sharing";
 import { removeTabFromAllUsers } from "../user-preferences-service";
-import { forgetCoordinatorRun } from "./coordinator-limits";
-import { removeCoordinatorOutputs } from "./coordinator-outputs";
+import { teamGit } from "./team-git";
 import { assertTeamRemovable, deleteTeamOfNarratorInTransaction } from "./team-records";
 import {
 	assertTeamProjectUsable,
@@ -114,6 +122,7 @@ const SESSION_COLUMNS = {
 	oauthPolicySnapshotJson: true,
 	workspaceRevision: true,
 	ownerUserId: true,
+	cwd: true,
 } as const;
 
 type SessionRow = {
@@ -441,6 +450,62 @@ async function prepareUpgrade(
 	return { revision: workspace.revision, cwd: workspace.cwd, rootPath: workspace.git.rootPath };
 }
 
+/** The most directories {@link inManagedWorktree} looks up from a session's directory. */
+const MANAGED_WORKTREE_DEPTH = 32;
+
+/**
+ * Whether `cwd` is inside a worktree the narrator worktree service made (its canonical path or a
+ * parent of it is a `narrator_worktree_resources` path on this machine): one indexed read of the
+ * directory and its parents.
+ */
+async function inManagedWorktree(cwd: string): Promise<boolean> {
+	const canonical = await realpath(cwd).catch(() => cwd);
+	const paths: string[] = [];
+	for (let at = canonical; paths.length < MANAGED_WORKTREE_DEPTH; at = dirname(at)) {
+		paths.push(at);
+		if (dirname(at) === at) break;
+	}
+	return !!db
+		.select({ id: narratorWorktreeResources.id })
+		.from(narratorWorktreeResources)
+		.where(
+			and(
+				eq(narratorWorktreeResources.deviceId, "local"),
+				inArray(narratorWorktreeResources.worktreePath, paths),
+			),
+		)
+		.limit(1)
+		.get();
+}
+
+/**
+ * The branch a session's checkout is on, when the project's repository has it: an upgraded team's
+ * default base (P3a). Null when detached or unborn, when git cannot read it in time, when the
+ * name does not resolve in the project's repository (a session working in another repository is
+ * refused later, by `prepareUpgrade`, with its own code), and when it is a branch of work rather
+ * than a base: a team work item's (`team/…`) or a worktree the narrator worktree service made.
+ */
+async function checkoutBranchOf(cwd: string | null, gitPath: string): Promise<string | null> {
+	if (!cwd) return null;
+	try {
+		const [{ safeSpawn }, { GIT_PROBE_MAX_BYTES, GIT_PROBE_TIMEOUT_MS }] = await Promise.all([
+			import("../../lib/spawn"),
+			import("../git-workspace"),
+		]);
+		const head = await safeSpawn({
+			cmd: ["git", "--no-optional-locks", "-C", cwd, "symbolic-ref", "--quiet", "--short", "HEAD"],
+			timeout: GIT_PROBE_TIMEOUT_MS,
+			maxOutputBytes: GIT_PROBE_MAX_BYTES,
+		});
+		const branch = head.exitCode === 0 && !head.stdoutTruncated ? head.stdout.trim() : "";
+		if (!branch || !teamBaseBranchSchema.safeParse(branch).success) return null;
+		if (branch.startsWith("team/") || (await inManagedWorktree(cwd))) return null;
+		return (await teamGit(gitPath).resolveCommit(`refs/heads/${branch}`)) ? branch : null;
+	} catch {
+		return null;
+	}
+}
+
 /** Whether two local paths name the same directory (real paths; spelled paths when unreadable). */
 async function samePath(a: string, b: string): Promise<boolean> {
 	const canonical = (value: string) =>
@@ -503,14 +568,18 @@ export async function upgradeSessionToTeam(
 			"TEAM_NAME_INVALID",
 		);
 
-	// The same git checks as `createTeam`, before anything is written and outside the
-	// transaction (async git); the transaction re-reads the project row they were made against.
-	const baseBranch = input.baseBranch ?? project.defaultBranch ?? "main";
+	// P3a: a given base is the person's choice and taken as is. Without one, the branch the
+	// session's checkout is on, else the project's default. The same git checks as `createTeam`,
+	// before anything is written and outside the transaction (async git); the transaction re-reads
+	// the project row they were made against.
+	const teamSettings = input.settings ?? {};
+	const checkoutBranch =
+		input.baseBranch === undefined ? await checkoutBranchOf(session.cwd ?? null, gitPath) : null;
+	const baseBranch = input.baseBranch ?? checkoutBranch ?? project.defaultBranch ?? "main";
 	await assertTeamProjectUsable({ gitPath }, baseBranch);
 
 	const workspace = await prepareUpgrade(narratorId, actingUserId, gitPath);
 	const brief = input.brief ?? "";
-	const teamSettings = input.settings ?? {};
 
 	await teamConversionTestHooks.beforeTransaction?.("upgrade", narratorId);
 	const committed = await narratorTraitsLock.acquire(narratorId, async () =>
@@ -530,10 +599,12 @@ export async function upgradeSessionToTeam(
 			if (!currentProject) throw new NotFoundError("Project", project.id);
 			if (currentProject.status === "archived")
 				throw new AppError("An archived project cannot get a new team", 409, "PROJECT_ARCHIVED");
-			// The git checks ran against this directory and, without a given base, this default.
+			// The git checks ran against this directory and, when the base came from it, this default.
 			if (
 				currentProject.gitPath !== gitPath ||
-				(input.baseBranch === undefined && currentProject.defaultBranch !== project.defaultBranch)
+				(input.baseBranch === undefined &&
+					checkoutBranch === null &&
+					currentProject.defaultBranch !== project.defaultBranch)
 			)
 				throw projectChangedError();
 			if (resolvedProjectIn(tx, fresh) !== project.id) throw otherProjectError();
@@ -661,11 +732,7 @@ export async function disbandTeam(
 
 	forgetTeamSessions();
 	forgetTeamStatus(teamId);
-	forgetCoordinatorRun(teamId);
 	cancelCheckin(teamId);
-	// One directory under the NarraFork home, at most the 200 MB budget; never awaited by the
-	// request, never throws.
-	void removeCoordinatorOutputs(teamId);
 	broadcastTraits(teamId, traits);
 	await announceTeamChange(teamId, actingUserId);
 	// The team is gone while its session stays: a pinned team tab would lead nowhere. One indexed

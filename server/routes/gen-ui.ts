@@ -11,7 +11,13 @@ import { answerGenUiForm, readGenUiFormFields } from "../services/gen-ui/form-wa
 import type { KitOverview } from "../services/gen-ui/kit-service";
 
 export interface GenUiRouteDependencies {
-	authorize(c: Context, narratorId: string): Promise<string>;
+	/**
+	 * Write access to the narrator, returning the user id. `drive` is for an action that makes the
+	 * narrator act on the person's behalf (approving a kit build wakes it, a form answer resumes
+	 * its waiting call): a team coordinator then also needs project write
+	 * (`teams/coordinator-drive-access.ts`).
+	 */
+	authorize(c: Context, narratorId: string, purpose?: "drive"): Promise<string>;
 	tool(
 		narratorId: string,
 		toolUseId: string,
@@ -49,7 +55,7 @@ export interface GenUiRouteDependencies {
 	answerForm: typeof answerGenUiForm;
 }
 const defaults: GenUiRouteDependencies = {
-	async authorize(c, narratorId) {
+	async authorize(c, narratorId, purpose) {
 		const { narratorPrincipalOf, requireNarratorAccess } = await import("../lib/narrator-access");
 		const { canWriteNarrator } = await import("../services/narrator-acl");
 		const principal = narratorPrincipalOf(c);
@@ -60,6 +66,12 @@ const defaults: GenUiRouteDependencies = {
 				403,
 				"UI_PRIVATE_FILES",
 			);
+		if (purpose === "drive") {
+			const { assertCanDriveTeamCoordinator } = await import(
+				"../services/teams/coordinator-drive-access"
+			);
+			await assertCanDriveTeamCoordinator(narratorId, principal);
+		}
 		return principal.userId;
 	},
 	async tool(narratorId, toolUseId, toolCallId) {
@@ -109,7 +121,15 @@ export function createGenUiRoutes(overrides: Partial<GenUiRouteDependencies> = {
 	const app = new Hono();
 	app.onError((error, c) => {
 		if (error instanceof AppError)
-			return c.json({ error: error.message, code: error.code }, error.statusCode as 400);
+			return c.json(
+				{
+					error: error.message,
+					code: error.code,
+					// Lets the client show a catalogued refusal in the reader's language.
+					...(error.messageCode ? { messageCode: error.messageCode } : {}),
+				},
+				error.statusCode as 400,
+			);
 		return c.json(
 			{ error: "UI preview could not be built safely", code: "UI_PREVIEW_FAILED" },
 			422,
@@ -203,7 +223,8 @@ export function createGenUiRoutes(overrides: Partial<GenUiRouteDependencies> = {
 	};
 	app.post("/:id/gen-ui/kit/approve", async (c) => {
 		const narratorId = c.req.param("id");
-		const userId = await deps.authorize(c, narratorId);
+		// Approving wakes the narrator to build the kit: driving it.
+		const userId = await deps.authorize(c, narratorId, "drive");
 		return c.json(await deps.kit.approve(narratorId, userId, await requestId(c)));
 	});
 	app.post("/:id/gen-ui/kit/dismiss", async (c) => {
@@ -212,12 +233,13 @@ export function createGenUiRoutes(overrides: Partial<GenUiRouteDependencies> = {
 		return c.json(await deps.kit.dismiss(narratorId, await requestId(c)));
 	});
 	// The reader's answer to a form a `render` with `wait: true` is holding its call open
-	// for. Answering is acting in the conversation, so it takes the same write access.
+	// for. Answering is acting in the conversation, so it takes the same write access, and the
+	// answer resumes the call: driving the narrator, as answering a question is.
 	app.post("/:id/gen-ui/form/:toolUseId", async (c) => {
 		const narratorId = c.req.param("id");
 		const toolUseId = c.req.param("toolUseId");
 		if (toolUseId.length > 200) throw new AppError("Invalid tool call", 400, "UI_FORM_INVALID");
-		await deps.authorize(c, narratorId);
+		await deps.authorize(c, narratorId, "drive");
 		const body: unknown = await c.req.json().catch(() => null);
 		const input = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
 		let answer: Parameters<GenUiRouteDependencies["answerForm"]>[2];

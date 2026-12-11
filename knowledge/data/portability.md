@@ -34,7 +34,7 @@ keywords:
   - MAX_IMPORT_BYTES
   - 4 GB
 status: draft
-verified_at: cbf0722e0
+verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
 ---
 # 数据导入导出
 
@@ -47,7 +47,7 @@ verified_at: cbf0722e0
 - 导入只合并 `applyImport` 显式处理的表；普通表由 `copyTable` 用「两库列交集」做 `INSERT OR IGNORE ... SELECT`。因此只在快照有的列不会导入，目标库新增的 NOT NULL 无默认值列会让旧快照导入失败。通讯节点与 peer 由 `restoreImportedCommunication` 单独校验并恢复。
 - 会话 id 冲突在预览阶段联查检出，由调用方选 `overwrite` / `skip`（`ConflictDecision`）；跳过的会话连同其消息、引用、工具调用、块一起不导入（`copyTable` 的 `excludeNarrators`）。
 - 版本：manifest `version` 1=无密钥、3=带 sealed 密钥；高于导入端支持版本抛 `IMPORT_VERSION_TOO_NEW`（`assertVersion`）。供应商密钥不进 `providers.json`，用口令封进 `provider-keys.sealed.json`（`data-portability-keys.ts`）。
-- `clearData`（requests / sessions / providers / all）在一个事务内执行；清 sessions 要先断开 terminals、benchmark 结果等对会话的引用，并先删 team 四表（含 `team_work_item_dependencies`，它们不导出）。清空前由路由校验当前用户密码（`storage-transfer.ts` 的 `/clear`）。
+- `clearData`（requests / sessions / providers / all）在一个事务内执行；清 sessions 要先断开 terminals、benchmark 结果等对会话的引用，并先删 team 五表（`team_path_locks`、`team_work_events`、`team_work_item_dependencies`、`team_work_items`、`project_teams`，它们不导出）。清空前由路由校验当前用户密码（`storage-transfer.ts` 的 `/clear`）。
 - 不导出的会话附属表：`outline_spec_imports`、`outline_spec_loss_*`、team 四表；导入后 `reconcileImportedTeamTraits` 按本机有无 team 行修正 `team` trait。
 - 会话拷贝之后、导入事务提交前，新增和覆盖的会话按最终 title 与 traits 重算 `title_slug` / `alias_selector`（`recomputeNarratorAliasSelectors`），不采用快照里的派生值。跳过的行不参与重算；`backfillNarratorAliasSelectors` 只补仍为 NULL 且需要索引的旧值。两列可空，缺列的旧快照仍可导入。
 - 通讯节点保留本机已有记录，包括手动拆组留下的显式 NULL 父边；缺端点或未授权的入站父边被拆开，环或超深的可恢复结构则使导入事务回滚。旧快照缺表时导入为独立根节点，不按历史委派接回。清空会话也清理通讯节点与 peer。

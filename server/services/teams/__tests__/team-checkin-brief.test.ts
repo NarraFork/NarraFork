@@ -358,7 +358,7 @@ describe("check-in and the coordinator's lifecycle", () => {
 });
 
 describe("team brief in subagent prompts", () => {
-	test("appended to every team subagent's prompt, deterministically; nobody else gets it", () => {
+	test("the work rules and the brief follow every team subagent's prompt; nobody else gets them", () => {
 		updateBrief({
 			coordinatorId: LEAD,
 			text: "Never edit drizzle/ by hand.",
@@ -376,6 +376,12 @@ describe("team brief in subagent prompts", () => {
 		);
 		expect(prompt).toContain("Send({ resolve:");
 		expect(prompt).toContain("Never edit drizzle/ by hand.");
+		// P2: the fixed work rules come first, then the team's own brief.
+		expect(prompt).toContain("Team work rules: you work for a team coordinator.");
+		expect(prompt).toContain("no drive-by refactors");
+		expect(prompt).toContain("bun scripts/knowledge.ts affected");
+		expect(prompt).toContain("never force-push and never delete a branch");
+		expect(prompt?.indexOf("Team work rules")).toBeLessThan(prompt?.indexOf("Team brief:") ?? -1);
 		expect(
 			runtimeBasePrompt(
 				{ ...helper, systemPrompt: "WORKER" },
@@ -386,6 +392,9 @@ describe("team brief in subagent prompts", () => {
 		).toBe(prompt);
 		expect(
 			runtimeBasePrompt({ ...worker, systemPrompt: "WORKER" }, "zh-CN", policy, brief),
+		).toContain("团队工作规则");
+		expect(
+			runtimeBasePrompt({ ...worker, systemPrompt: "WORKER" }, "zh-CN", policy, brief),
 		).toContain("团队简报");
 		// Not a team subagent: no brief.
 		expect(teamBriefForSubagent({ type: "subagent", aclRootNarratorId: "p3c-other" })).toBeNull();
@@ -394,8 +403,18 @@ describe("team brief in subagent prompts", () => {
 		expect(ordinary).toBe(`OTHER\n\n${runtimeInteractionHint(policy, "en")}`);
 		expect(ordinary).not.toContain("Never edit drizzle/ by hand.");
 		expect(ordinary).not.toContain("Send({ resolve:");
-		// An empty brief adds nothing.
+		expect(ordinary).not.toContain("Team work rules");
+		// An empty brief: the team subagent still gets the work rules, without a brief heading.
 		updateBrief({ coordinatorId: LEAD, text: "  ", actor: agent });
-		expect(teamBriefForSubagent(worker)).toBeNull();
+		expect(teamBriefForSubagent(worker)).toBe("");
+		const rulesOnly = runtimeBasePrompt(
+			{ ...worker, systemPrompt: "WORKER" },
+			"en",
+			policy,
+			teamBriefForSubagent(worker),
+		);
+		expect(rulesOnly).toContain("Team work rules");
+		expect(rulesOnly).not.toContain("Team brief:");
+		expect(getTeamBriefSection("en", "")).toBe(getTeamBriefSection("en", "  "));
 	});
 });

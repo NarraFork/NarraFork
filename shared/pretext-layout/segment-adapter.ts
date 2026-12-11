@@ -135,6 +135,7 @@ import {
 	STREAMING_MESSAGE_ID,
 } from "./streaming-live-blocks";
 import { contextUpdateKeys, taskNoticeFromBody, taskNoticeFromContextUpdate } from "./task-notice";
+import { teamStatusNoticeFromInjection } from "./team-status-notice";
 import { TEXT_PREVIEW_MAX_CHARS } from "./text-preview";
 import {
 	type ClassifyToolDetailInput,
@@ -2727,8 +2728,11 @@ const SYSTEM_LABEL_FALLBACKS: Record<string, string> = {
 	sidecarSourceTeamUpgrade: "Became a team coordinator",
 	sidecarSourceTeamDisband: "Team disbanded",
 	sidecarSourceTeamReturn: "Work item returned",
-	sidecarSourceTeamUnblocked: "Work item can start",
+	sidecarSourceTeamUnblocked: "Dependencies merged",
 	sidecarSourceTeamMerge: "Work item merge",
+	sidecarSourceTeamOverlap: "Overlapping work",
+	sidecarSourceTeamLock: "Path lock",
+	sidecarSourceTeamCheckin: "Team check-in",
 	// An update of an outline session's views (`context_update` row of `outline.*` parts).
 	contextViewsUpdated: "Context updated: {parts}",
 	contextViewOutlineTasks: "Current tasks",
@@ -2864,12 +2868,19 @@ const INJECTION_SOURCE_LABEL_KEYS: Record<string, string> = {
 	// A session turned into a team coordinator, or its team disbanded and the session kept.
 	team_upgrade: "sidecarSourceTeamUpgrade",
 	team_disband: "sidecarSourceTeamDisband",
-	// A person returned a work item from the team page, with the reason to relay (R).
+	// A person returned a work item from the team page, with the reason to relay (R). Nothing
+	// writes it since P6a (a person asks for changes in a message); old rows keep their label.
 	team_return: "sidecarSourceTeamReturn",
-	// The last dependency of a queued work item merged: it can start now (D).
+	// A merge left work items with no dependency to wait for: one reminder per merge (D, Q2).
 	team_unblocked: "sidecarSourceTeamUnblocked",
 	// A member's merge of a work item landed, or conflicted with the base (M).
 	team_merge: "sidecarSourceTeamMerge",
+	// Two work items touching the same files, within a team or across teams (P6b).
+	team_overlap: "sidecarSourceTeamOverlap",
+	// A path lock a member asked for was held, waited for, or released.
+	team_lock: "sidecarSourceTeamLock",
+	// A check-in the coordinator scheduled for itself came due.
+	team_checkin: "sidecarSourceTeamCheckin",
 	// Loop-control notices: written as rows so a rebuilt request says what the live one did.
 	turn_nudge: "sidecarSourceTurnNudge",
 	broken_call: "sidecarSourceBrokenCall",
@@ -3709,9 +3720,10 @@ function spokenSpeakerLabel(message: SideCarInboundMessage): string {
 }
 
 /**
- * The `system-text` spec of a task notice. Its fold is the generic per-key expansion (the
- * header toggles it): the measure pass reads `opts.expanded`, so the open and folded heights are
- * separate cache entries. A notice with nothing more to show unfolded carries no opts at all.
+ * The `system-text` spec of a task notice or a team status row. Its fold is the generic per-key
+ * expansion (the header toggles it): the measure pass reads `opts.expanded`, so the open and
+ * folded heights are separate cache entries. A notice with nothing more to show unfolded carries
+ * no opts at all.
  */
 function taskNoticeSpec(
 	key: string,
@@ -3852,7 +3864,7 @@ function adaptSystemBlock(
 	}
 	if (SYSTEM_TEXT_SUBTYPES.has(blockType)) {
 		const data = adaptSystemTextData(blockType, block, contentText, ctx, msg.createdAt);
-		return data.kind === "tasks_notice"
+		return data.kind === "tasks_notice" || data.kind === "team_status"
 			? taskNoticeSpec(`${keyBase}-sys`, data, ctx)
 			: { kind: "system-text", key: `${keyBase}-sys`, data };
 	}
@@ -4000,6 +4012,24 @@ function adaptSystemTextData(
 					timeLabel: formatOriginNoticeTime(createdAt),
 					origin: "system",
 					originLabel: source || null,
+					modelFacing: modelFacingText,
+				};
+			}
+			// A coordinator's team status (Project Teams P4) is one folded line, like a tool call:
+			// the counts its body carries (none on an old row), and its text when unfolded.
+			const teamStatus = teamStatusNoticeFromInjection(
+				source,
+				body,
+				modelFacingText,
+				injectionHeadingLabel(ctx, source),
+				ctx.labels,
+			);
+			if (teamStatus) {
+				return {
+					...teamStatus,
+					timeLabel: formatOriginNoticeTime(createdAt),
+					origin: "system",
+					originLabel: source,
 					modelFacing: modelFacingText,
 				};
 			}

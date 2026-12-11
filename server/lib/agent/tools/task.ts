@@ -2,6 +2,7 @@ import { REASONING_EFFORT_VALUES } from "@shared/reasoning-effort";
 import { isSubagentReasoningEffort, SUBAGENT_POOL_TYPES } from "@shared/subagent-model-policy";
 import { z } from "zod/v4";
 import { isCheckpointStop } from "../../../services/agent-runtime/checkpoint-stop";
+import { logger } from "../../logger";
 import { resolvePath } from "../../platform-path";
 import { expandAllowedPoolForDisplay, getSubagentVisibleModels, settings } from "../../settings";
 import type { AgentConfig, ToolContext, ToolDefinition, ToolResult } from "../types";
@@ -21,8 +22,11 @@ const TASK_DESCRIPTION =
 	"Task text to assign to the new session. Its recipient reports completion explicitly with Send; a final chat reply does not complete it. This is not an outline address.";
 
 const ISOLATION_DESCRIPTION =
-	'Team coordinators only: "worktree" creates a team work item (its own branch from the team\'s base and its own worktree) and starts the agent there (default subagent_type "worker"). ' +
+	'Team coordinators only: "worktree" creates a team work item (its own branch from the team\'s base, or from base, and its own worktree) and starts the agent there (default subagent_type "worker"). ' +
 	"When that run ends with no commit and no uncommitted change, the worktree is removed and the item cancelled; otherwise the item stays in progress. Not combinable with workdir.";
+
+const BASE_DESCRIPTION =
+	"With isolation \"worktree\": the branch the work item starts from (its commit now, never fetched) and merges back into, instead of the team's base: a local branch, origin/<branch> (as last fetched: git fetch origin first when you need the latest), or another work item's branch to stack on it. Not a tag, commit id or HEAD. Defaults to the team's base.";
 
 const TITLE_DESCRIPTION =
 	"With isolation \"worktree\": the work item's title (also names its branch; a title without English words leaves the branch to description's English words). Defaults to description.";
@@ -135,6 +139,7 @@ function buildParameters() {
 			task: z.string().optional().describe(TASK_DESCRIPTION),
 			isolation: z.enum(["worktree"]).optional().describe(ISOLATION_DESCRIPTION),
 			title: z.string().max(200).optional().describe(TITLE_DESCRIPTION),
+			base: z.string().min(1).max(200).optional().describe(BASE_DESCRIPTION),
 			alias: z
 				.string()
 				.optional()
@@ -230,6 +235,10 @@ function buildRawJsonSchema(): Record<string, unknown> {
 			},
 			title: {
 				description: TITLE_DESCRIPTION,
+				type: "string",
+			},
+			base: {
+				description: BASE_DESCRIPTION,
 				type: "string",
 			},
 		},
@@ -427,8 +436,20 @@ async function launchSession(
 
 	// A team coordinator's work item (P3): `isolation: "worktree"` makes one; a workdir that is
 	// an item's own worktree delegates into it. Either way the subagent becomes its worker.
-	let workItem: { teamId: string; id: string; branch: string | null; created: boolean } | null =
-		null;
+	let workItem: {
+		teamId: string;
+		id: string;
+		branch: string | null;
+		created: boolean;
+		/** A new item's start: base, commit and its time. */
+		startedFrom?: string;
+	} | null = null;
+	if (raw.base !== undefined && raw.isolation === undefined)
+		return {
+			output:
+				'Agent error: base is the start of a new work item; use it with isolation "worktree" (or Team work.create).',
+			isError: true,
+		};
 	if (raw.isolation !== undefined || workdir) {
 		const { coordinatedTeamId } = await import("@server/services/teams/team-membership");
 		const teamId = coordinatedTeamId(ctx.narratorId);
@@ -464,6 +485,7 @@ async function launchSession(
 					// A title with no ASCII words (a Chinese title) cannot name the branch.
 					branchHint: items.workBranchSlug(title) ? undefined : description,
 					kind: TEAM_ISOLATED_WORK_KIND,
+					base: raw.base,
 					actor: { kind: "agent", id: ctx.narratorId },
 					principal: await narratorWorktreePrincipalForTool(ctx),
 					signal: ctx.signal,
@@ -472,7 +494,19 @@ async function launchSession(
 				if (!path) throw new Error("the work item's worktree is not recorded");
 				resolvedWorkdir = path;
 				description ||= title;
-				workItem = { teamId, id: item.id, branch: item.branchName, created: true };
+				workItem = {
+					teamId,
+					id: item.id,
+					branch: item.branchName,
+					created: true,
+					startedFrom: `${item.start.from} at ${item.start.commit.slice(0, 12)}${
+						item.start.committedAt ? ` (committed ${item.start.committedAt})` : ""
+					}${
+						item.start.originAhead
+							? `; the local ${item.start.from} is behind ${item.start.originAhead.ref} (at ${item.start.originAhead.commit.slice(0, 12)}): to start from origin, use base ${item.start.originAhead.ref}`
+							: ""
+					}`,
+				};
 			} catch (err) {
 				return {
 					output: `Agent error: the work item could not be created: ${err instanceof Error ? err.message : String(err)}`,
@@ -486,24 +520,7 @@ async function launchSession(
 			// However the workdir is spelled (a symlink, another case on Windows or macOS).
 			const item = await workItemAtWorktree(teamId, resolvedWorkdir);
 			if (item && !item.workerNarratorId) {
-				// D: an item with no worker starts only once every dependency merged, whatever its
-				// state; nothing is created when it cannot (409 TEAM_WORK_ITEM_BLOCKED, naming the
-				// blockers). `attachWorker` checks it again when the subagent exists.
-				const { assertDependenciesReachStart, assertWorkItemStartable } = await import(
-					"@server/services/teams/work-item-dependencies"
-				);
-				try {
-					assertWorkItemStartable(item.id);
-					// Merged where this item's work starts (origin/<base> or the local base), not
-					// merely merged somewhere: bounded git, outside any transaction.
-					await assertDependenciesReachStart(item.id);
-				} catch (err) {
-					const code = (err as { code?: unknown }).code;
-					return {
-						output: `Agent error (${typeof code === "string" ? code : "TEAM_REQUEST_FAILED"}): ${err instanceof Error ? err.message : String(err)}`,
-						isError: true,
-					};
-				}
+				// Dependencies (`dependsOn`) are reminders only: an item starts whatever they are.
 				// The worker runs in the worktree as recorded, so later path checks match it.
 				resolvedWorkdir = worktreePathOf(item) ?? resolvedWorkdir;
 				workItem = { teamId, id: item.id, branch: item.branchName, created: false };
@@ -514,8 +531,26 @@ async function launchSession(
 	const workItemsModule = workItem ? await import("@server/services/teams/work-items") : null;
 	let subagentNarratorId: string | null = null;
 	const workItemNote = workItem
-		? `\n\nTeam work item ${workItem.id}${workItem.branch ? ` (branch ${workItem.branch})` : ""} in ${resolvedWorkdir}; this agent is its worker.`
+		? `\n\nTeam work item ${workItem.id}${workItem.branch ? ` (branch ${workItem.branch})` : ""} in ${resolvedWorkdir}; this agent is its worker.${workItem.startedFrom ? ` Its branch started from ${workItem.startedFrom}.` : ""}`
 		: "";
+	// What else is in progress in the project, for the worker only (P6b): stored rows, no git.
+	let briefing: string | undefined;
+	if (workItem) {
+		const { teamWorkBriefing } = await import("@server/services/teams/team-work-briefing");
+		briefing =
+			(await teamWorkBriefing({
+				teamId: workItem.teamId,
+				itemId: workItem.id,
+				locale: ctx.locale === "zh-CN" ? "zh-CN" : "en",
+			}).catch((error) => {
+				// The worker starts without it; the overlap notices still reach it later.
+				logger.warn("Team worker briefing could not be built", {
+					workItemId: workItem?.id,
+					error: error instanceof Error ? error.message : String(error),
+				});
+				return null;
+			})) ?? undefined;
+	}
 
 	try {
 		const result = await runSubagent({
@@ -532,6 +567,7 @@ async function launchSession(
 			model: model || undefined,
 			reasoningEffort: reasoning_effort,
 			task,
+			appendix: briefing,
 			timeoutMs: timeout,
 			alias: alias || description || undefined,
 			// The subagent acts on behalf of whoever triggered this parent turn:

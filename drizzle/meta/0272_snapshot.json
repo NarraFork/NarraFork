@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "c9c42049-059f-4c2a-aab9-27a96a8df0f6",
+  "id": "c5f648e0-35f2-47c7-bbe9-a615f171c5d2",
   "prevId": "461680e8-dce0-4f2d-9327-8235f94101cb",
   "tables": {
     "acl_events": {
@@ -20478,6 +20478,126 @@
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
+    "team_path_locks": {
+      "name": "team_path_locks",
+      "columns": {
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "pattern": {
+          "name": "pattern",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "holder_narrator_id": {
+          "name": "holder_narrator_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "team_id": {
+          "name": "team_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "assigned_by": {
+          "name": "assigned_by",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "assigned_at": {
+          "name": "assigned_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "idx_team_path_locks_holder": {
+          "name": "idx_team_path_locks_holder",
+          "columns": [
+            "holder_narrator_id"
+          ],
+          "isUnique": false
+        },
+        "idx_team_path_locks_team": {
+          "name": "idx_team_path_locks_team",
+          "columns": [
+            "team_id"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "team_path_locks_project_id_projects_id_fk": {
+          "name": "team_path_locks_project_id_projects_id_fk",
+          "tableFrom": "team_path_locks",
+          "tableTo": "projects",
+          "columnsFrom": [
+            "project_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "team_path_locks_holder_narrator_id_narrators_id_fk": {
+          "name": "team_path_locks_holder_narrator_id_narrators_id_fk",
+          "tableFrom": "team_path_locks",
+          "tableTo": "narrators",
+          "columnsFrom": [
+            "holder_narrator_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "team_path_locks_team_id_project_teams_narrator_id_fk": {
+          "name": "team_path_locks_team_id_project_teams_narrator_id_fk",
+          "tableFrom": "team_path_locks",
+          "tableTo": "project_teams",
+          "columnsFrom": [
+            "team_id"
+          ],
+          "columnsTo": [
+            "narrator_id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "team_path_locks_project_id_pattern_pk": {
+          "columns": [
+            "project_id",
+            "pattern"
+          ],
+          "name": "team_path_locks_project_id_pattern_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "ck_team_path_locks_pattern_length": {
+          "name": "ck_team_path_locks_pattern_length",
+          "value": "length(\"team_path_locks\".\"pattern\") between 1 and 200"
+        }
+      }
+    },
     "team_work_events": {
       "name": "team_work_events",
       "columns": {
@@ -20827,13 +20947,6 @@
           "notNull": false,
           "autoincrement": false
         },
-        "exclusive_key": {
-          "name": "exclusive_key",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
         "outline_space_id": {
           "name": "outline_space_id",
           "type": "text",
@@ -20888,15 +21001,6 @@
             "id"
           ],
           "isUnique": false
-        },
-        "uq_team_work_items_exclusive": {
-          "name": "uq_team_work_items_exclusive",
-          "columns": [
-            "project_id",
-            "exclusive_key"
-          ],
-          "isUnique": true,
-          "where": "\"exclusive_key\" IS NOT NULL"
         },
         "idx_team_work_items_worktree": {
           "name": "idx_team_work_items_worktree",
@@ -22305,14 +22409,6 @@
           "notNull": true,
           "autoincrement": false,
           "default": "'tool'"
-        },
-        "composer_paste_attachment_chars": {
-          "name": "composer_paste_attachment_chars",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": 5000
         },
         "setup_wizard_completed": {
           "name": "setup_wizard_completed",

@@ -19,6 +19,7 @@
 
 import {
 	TEAM_EVENT_DETAIL_MAX_BYTES,
+	TEAM_REMOVED_SETTINGS,
 	type TeamAccess,
 	type TeamDetail,
 	type TeamEventKind,
@@ -45,14 +46,15 @@ import {
 	narratorReadableWhere,
 } from "../narrator-acl";
 import { type NarratorCreationTransaction, narratorService } from "../narrator-service";
+import { assertCanDriveTeamCoordinator } from "./coordinator-drive-access";
 import { isGitWorkTree, teamGit } from "./team-git";
+import { releasePathLocksOfTeamTx } from "./team-path-locks";
 import {
 	currentTeamStatusActor,
 	personActor,
 	runAsTeamStatusActor,
 	type TeamStatusActor,
 } from "./team-records";
-import { peekWorkStartDefault } from "./team-work-start";
 
 type TeamRow = typeof projectTeams.$inferSelect;
 type CoordinatorRow = {
@@ -111,9 +113,7 @@ function toDetail(team: TeamRow, coordinator: CoordinatorRow, access: TeamAccess
 	return {
 		...toSummary(team, coordinator, utf8Bytes(team.brief), access),
 		brief: team.brief,
-		settings: team.settingsJson ?? {},
-		// W: what applies when the team sets no work start (cached hosting; null while checking).
-		workStartDefault: peekWorkStartDefault(team.projectId),
+		settings: withoutRemovedSettings(team.settingsJson),
 	};
 }
 
@@ -326,7 +326,18 @@ export interface UpdateTeamInput {
 	settings?: TeamSettingsPatch;
 }
 
-/** Stored settings with a patch applied (`null` removes a key). */
+/** Stored settings without the removed keys ({@link TEAM_REMOVED_SETTINGS}): what is read. */
+export function withoutRemovedSettings(settings: TeamSettings | null | undefined): TeamSettings {
+	const next: Record<string, unknown> = { ...(settings ?? {}) };
+	for (const key of TEAM_REMOVED_SETTINGS) delete next[key];
+	return next as TeamSettings;
+}
+
+/**
+ * Stored settings with a patch applied (`null` removes a key). The removed settings
+ * ({@link TEAM_REMOVED_SETTINGS}) are dropped from what is stored on every settings write, so old
+ * rows clean up as they go.
+ */
 export function applySettingsPatch(
 	current: TeamSettings | null | undefined,
 	patch: TeamSettingsPatch,
@@ -337,7 +348,7 @@ export function applySettingsPatch(
 		if (value === null) delete next[key];
 		else next[key] = value;
 	}
-	return next as TeamSettings;
+	return withoutRemovedSettings(next as TeamSettings);
 }
 
 export async function updateTeam(
@@ -353,10 +364,15 @@ export async function updateTeam(
 			409,
 			"TEAM_ARCHIVED",
 		);
+	const changingBase = patch.baseBranch !== undefined && patch.baseBranch !== team.baseBranch;
+	// A new base moves what the coordinator merges into and where every later item starts: it
+	// needs project write besides the coordinator grant, as driving the coordinator does (403
+	// `TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED`). Restating the stored base, the brief and the
+	// other settings keep the coordinator grant alone; nothing is written when refused.
+	if (changingBase) await assertCanDriveTeamCoordinator(teamId, principal);
 	// A new base must name a commit in the project's repository, as at creation: otherwise every
 	// later work item's worktree fails. Async git (bounded by team-git's timeout), outside the
 	// transaction; the transaction refuses if the project's directory changed meanwhile.
-	const changingBase = patch.baseBranch !== undefined && patch.baseBranch !== team.baseBranch;
 	const checkedGitPath = changingBase ? projectGitPath(team.projectId) : null;
 	if (changingBase && patch.baseBranch !== undefined) {
 		if (!checkedGitPath)
@@ -390,11 +406,16 @@ export async function updateTeam(
 				: null;
 		const settingsJson =
 			patch.settings !== undefined ? applySettingsPatch(stored, patch.settings) : undefined;
+		// The removed keys are dropped from the row all the same, but dropping only them changes no
+		// setting anyone reads: no `team.settings` event for that.
 		settingsChanged =
-			settingsJson !== undefined && JSON.stringify(settingsJson) !== JSON.stringify(stored ?? {});
+			settingsJson !== undefined &&
+			JSON.stringify(settingsJson) !== JSON.stringify(withoutRemovedSettings(stored));
 		tx.update(projectTeams)
 			.set({
-				...(patch.baseBranch !== undefined ? { baseBranch: patch.baseBranch } : {}),
+				// Only a base that differs from the one checked above is written: a restated base
+				// (allowed without project write) must not overwrite a concurrent change.
+				...(changingBase ? { baseBranch: patch.baseBranch } : {}),
 				...(patch.brief !== undefined ? { brief: patch.brief } : {}),
 				...(settingsJson !== undefined ? { settingsJson } : {}),
 				updatedAt: now,
@@ -403,15 +424,15 @@ export async function updateTeam(
 			.run();
 		if (patch.brief !== undefined && patch.brief !== team.brief)
 			recordTeamEvent(tx, teamId, "team.brief", actor, { bytes: utf8Bytes(patch.brief) }, now);
-		if (settingsChanged || (patch.baseBranch !== undefined && patch.baseBranch !== team.baseBranch))
+		if (settingsChanged || changingBase)
 			recordTeamEvent(
 				tx,
 				teamId,
 				"team.settings",
 				actor,
 				{
-					...(patch.baseBranch !== undefined ? { baseBranch: patch.baseBranch } : {}),
-					...(patch.settings !== undefined ? { settings: patch.settings } : {}),
+					...(changingBase ? { baseBranch: patch.baseBranch } : {}),
+					...(settingsChanged ? { settings: patch.settings } : {}),
 				},
 				now,
 			);
@@ -472,6 +493,8 @@ function syncTeamStatus(teamId: string, archived: boolean, actor: TeamStatusActo
 			null,
 			now,
 		);
+		// Q4: an archived team holds no exclusive path.
+		if (archived) releasePathLocksOfTeamTx(tx, teamId, "team_archived", now);
 	});
 	eventBus.emit({ type: "team:communication_changed", teamId });
 	return true;

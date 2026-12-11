@@ -37,7 +37,7 @@ keywords:
   - 待批权限
   - 应急批准
 status: draft
-verified_at: baa90b20842e4d5280efcd8b80cfcbd72a49596b
+verified_at: 992f23f0410429e007e9eb023156a10d8aa7c00b
 ---
 # 审批流程
 
@@ -46,7 +46,7 @@ Agent 每次调用工具前都经过 `narrator-permission.ts:handlePermission`�
 ## 关键规则
 - 权限模式存在 `narrators.permission_mode`：`default`、`acceptEdits`、`bypassPermissions`、`readOnly`、`dontAsk`（`server/db/schema.ts`）。
 - plan 是叙述者的 trait，不是模式：严格计划模式下有效模式降为 `readOnly`；开启宽松计划（`relaxedPlan`）则沿用原模式；`bypassPermissions` 强制宽松计划（`lib/permission-modes.ts:resolveEffectiveRelaxedPlan`，`resolvePermissionDecision` 里的 `effectiveMode`）。
-- 判定顺序（`resolvePermissionDecision`）：参数/路径规格错误 → 灾难性 Bash 直接 `fatal` → 受保护路径与评审边界 deny → 命令黑名单 → 目录黑名单（优先于白名单）→ 评审只读 Bash 上限 → `.git` 内部写入复核 → 各模式。
+- 判定顺序（`resolvePermissionDecision`）：参数/路径规格错误 → 灾难性 Bash 直接 `fatal` → 受保护路径与评审边界 deny → 独占路径写时锁 deny（不看模式，`resolveTeamPathLockDeny`，锁状态由 `loadTeamPathLocksForCall` 先异步预取；执行前复核再读一次，见[重叠与独占路径](../../collaboration/teams/overlap.md)）→ 命令黑名单 → 目录黑名单（优先于白名单）→ 评审只读 Bash 上限 → `.git` 内部写入复核 → 各模式。
 - Send 在同团队里按权限等级自动放行前，`shouldAutoAllowSendWithinScope` 用和投递相同的 `resolveSubagentTargets` 解析目标。别名改派后，被比较等级的成员就是将被送达的成员。
 - 各模式的处理：`bypassPermissions` 放行；`dontAsk` 拒绝所有需要询问的；`readOnly` 拒绝写；`acceptEdits` 自动放行编辑类。
 - `ExitPlanMode`、`AskUserQuestion` 始终询问（`ALWAYS_ASK_TOOLS`）；异步提问和只撤回的提问不需要审批。
@@ -57,8 +57,8 @@ Agent 每次调用工具前都经过 `narrator-permission.ts:handlePermission`�
 - OAuth 任务有运行时权限约束，作为硬上限，不继承宽松计划（`handlePermission` 的 `runtimeConstraint`，`recheckFinalToolExecutionPermission` 在执行前最后复核），约束来源见 [OAuth 服务端](../oauth-api/oauth-server.md)。
 
 ## 审批入口
-- HTTP：`POST /api/narrators/permissions/:requestId/{approve,deny,plan,defer,reflect-question,reflect-plan}`；每次决定前都要求对所属叙述者有 write 权限，并在决定时再校验一次（`routes/narrators.ts:prepareDecision`、`assertStillAllowed`）。
-- `reflect-plan`：对已挂起的 `ExitPlanMode` 按需启动计划反思，立即返回 `started: true`，不可用时 409；审查结论经 `resolvePermission` 以 `decidedBy: "reflection"` 落到该请求，生效前再复查发起人写权限（见 [反思门](reflection.md)）。`GET /:id/permissions` 对 `ExitPlanMode` 请求附带 `planReflectionAvailable`。
+- HTTP：`POST /api/narrators/permissions/:requestId/{approve,deny,plan,defer,reflect-question,reflect-plan}`；每次决定前都要求对所属叙述者有 write 权限，并在决定时再校验一次（`routes/narrators.ts:prepareDecision`、`assertStillAllowed`）；所属叙述者是团队协调者时两处都另要项目写权限（403 `TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED`，WebSocket 的 `permission_decision` 同样按 `canDriveTeamCoordinator` 丢弃，见[团队与成员](../../collaboration/teams/records.md)）。
+- `reflect-plan`：对已挂起的 `ExitPlanMode` 按需启动计划反思，立即返回 `started: true`，不可用时 409；审查结论经 `resolvePermission` 以 `decidedBy: "reflection"` 落到该请求，生效前再复查发起人写权限，协调者的请求还复查项目写权限（见 [反思门](reflection.md)、[团队与成员](../../collaboration/teams/records.md)）。停止自动评审或倒计时的 `stop-*-reflection`、`disarm-question-reflection` 不做决定，协调者上只要会话写权限。`GET /:id/permissions` 对 `ExitPlanMode` 请求附带 `planReflectionAvailable`。
 - approve/deny 路由与 WebSocket 的决定入口（`websocket/narrator-ws.ts`）最终都调用 `resolvePermissionOrDangerReflection(requestId, "allow"|"deny", opts)`：请求挂在待决权限表里就按普通审批解除，挂在危险反思表里则解除反思（反思分支见 [反思门](reflection.md)）。
 - 前端：`hooks/usePermissions.ts` 用 query key `["permissions", narratorId]` 读待审批列表，不轮询；注释称靠 `permission_request` / `permission_resolved` 事件触发失效，`useNarratorPanelWS.ts` 的危险反思开始回调确实会对该 key 调用 `invalidateQueries`，其他事件是否逐一覆盖未核实。
 - `server/scripts/approve-all.ts`（`bun run approve [--watch]`）：前端不可用时的应急脚本。它直接往库里写一条管理员会话（只存令牌哈希，退出时吊销），读出 `narrator_tool_calls` 里待审批的请求，再用该令牌逐个调 `POST /api/narrators/permissions/:id/approve`。它借管理员身份批准所有请求，只用于应急。

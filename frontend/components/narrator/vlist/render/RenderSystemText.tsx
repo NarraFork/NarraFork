@@ -37,6 +37,7 @@ import type {
 	TaskNoticeRow,
 	TaskNoticeVariant,
 } from "@shared/pretext-layout/task-notice";
+import type { TeamStatusNoticeData } from "@shared/pretext-layout/team-status-notice";
 import {
 	IconAlertTriangle,
 	IconArrowRight,
@@ -57,6 +58,7 @@ import {
 	IconRestore,
 	IconTrash,
 	IconUserEdit,
+	IconUsersGroup,
 } from "@tabler/icons-react";
 import { type MouseEvent, type ReactNode, useMemo } from "react";
 import {
@@ -67,6 +69,7 @@ import {
 	ICON_MARGIN_TOP,
 	KIND_CHROME,
 	type MeasuredTaskNotice,
+	type MeasuredTeamStatus,
 	ORIGIN_HEADING_GAP,
 	STACK_GAP,
 	type SystemTextData,
@@ -183,8 +186,10 @@ interface RenderSystemTextProps {
 	injectionGuardActions?: InjectionGuardActions;
 	headerAction?: ReactNode;
 	onOpenCompact?: () => void;
-	/** tasks_notice: fold / unfold the card (the generic per-key expansion). */
+	/** tasks_notice / team_status: fold / unfold the card (the generic per-key expansion). */
 	onToggle?: () => void;
+	/** team_status: this is the conversation's newest status row (it marks its approvals). */
+	teamStatusLatest?: boolean;
 }
 
 function cssColor(color: string, shade: number): string {
@@ -209,6 +214,7 @@ export function RenderSystemText({
 	headerAction,
 	onOpenCompact,
 	onToggle,
+	teamStatusLatest,
 }: RenderSystemTextProps) {
 	// A task notice has no wrapping body: its lines are fixed, so it is drawn from its data and
 	// the measured line count alone.
@@ -219,6 +225,17 @@ export function RenderSystemText({
 				data={data as unknown as TaskNoticeData & { timeLabel?: string }}
 				guardActions={injectionGuardActions}
 				onToggle={onToggle}
+			/>
+		);
+	}
+	// A team status row is one line folded; its text (the only wrapping body) only when unfolded.
+	if (kind === "team_status") {
+		return (
+			<TeamStatusCard
+				measured={measured as MeasuredTeamStatus}
+				data={data as unknown as TeamStatusNoticeData & { timeLabel?: string }}
+				onToggle={onToggle}
+				latest={teamStatusLatest === true}
 			/>
 		);
 	}
@@ -1073,6 +1090,159 @@ function TaskNoticeCard({
 						// biome-ignore lint/suspicious/noArrayIndexKey: rows are a stable ordered list
 						<TaskNoticeRowView key={index} row={row} line={line} marked={marked} />
 					))}
+				</div>
+			) : null}
+		</Paper>
+	);
+}
+
+// ── team_status: Stack(heading line [icon + title + counts + time + chevron] + text) ─
+// Geometry mirrors measureTeamStatus: Paper p="xs", one heading line of
+// `taskNoticeLineHeight()` (KIND_CHROME.team_status.preBody adds ORIGIN_HEADING_GAP), then —
+// unfolded — the measured pre-wrap text, line by line. Folded, nothing but the heading is drawn.
+
+function TeamStatusCard({
+	measured,
+	data,
+	onToggle,
+	latest,
+}: {
+	measured: MeasuredTeamStatus;
+	data: TeamStatusNoticeData & { timeLabel?: string };
+	onToggle?: () => void;
+	/** The newest status row: only it marks the approvals (an older count is stale). */
+	latest: boolean;
+}) {
+	const line = taskNoticeLineHeight();
+	const body = measured.expanded
+		? (measured.blocks[0] as PreparedCodeBlock | undefined)
+		: undefined;
+	const expanded = body?.kind === "code";
+	const toggle = data.expandable === true && onToggle ? onToggle : undefined;
+	const narrow = measured.contentWidth < TASK_NOTICE_NARROW_WIDTH;
+	const timeLabel = typeof data.timeLabel === "string" && !narrow ? data.timeLabel : "";
+	const summary = Array.isArray(data.summary) ? data.summary : [];
+	const Chevron = expanded ? IconChevronDown : IconChevronRight;
+	return (
+		<Paper
+			p="xs"
+			radius="sm"
+			data-team-status=""
+			style={{
+				backgroundColor: SYSTEM_MESSAGE_BG,
+				height: measured.height,
+				boxSizing: "border-box",
+				overflow: "hidden",
+			}}
+		>
+			{/* The heading is a pointer shortcut for the chevron button (the accessible control). */}
+			{/* biome-ignore lint/a11y/noStaticElementInteractions: the chevron button is the accessible control */}
+			{/* biome-ignore lint/a11y/useKeyWithClickEvents: the chevron button is the accessible control */}
+			<div
+				data-team-status-head=""
+				onClick={
+					toggle
+						? (event: MouseEvent<HTMLDivElement>) => {
+								if (!fromControl(event)) toggle();
+							}
+						: undefined
+				}
+				style={{
+					display: "flex",
+					alignItems: "center",
+					gap: GROUP_GAP,
+					height: line,
+					minWidth: 0,
+					cursor: toggle ? "pointer" : undefined,
+				}}
+			>
+				<IconUsersGroup
+					size={13}
+					stroke={1.6}
+					style={{ flexShrink: 0, color: "var(--mantine-color-dimmed)" }}
+				/>
+				<span
+					data-team-status-title=""
+					style={{
+						...noticeText(),
+						whiteSpace: "nowrap",
+						flexShrink: 0,
+						fontWeight: 600,
+						color: "var(--mantine-color-dimmed)",
+					}}
+				>
+					{data.title}
+				</span>
+				<span
+					data-team-status-summary=""
+					title={summary.length > 0 ? summary.join(" · ") : undefined}
+					style={{
+						...noticeText(),
+						...NOWRAP_ELLIPSIS,
+						flex: "1 1 0",
+						color: "var(--mantine-color-dimmed)",
+					}}
+				>
+					{summary.map((item, index) => (
+						// biome-ignore lint/suspicious/noArrayIndexKey: the counts are a stable ordered list
+						<span key={index}>
+							{index > 0 ? " · " : ""}
+							<span
+								data-team-status-count=""
+								data-team-status-attention={latest && index === data.attention ? "" : undefined}
+								style={
+									// The approvals waiting are what a person may have to act on, on the
+									// newest row only. Height-neutral: the line is one clipped line.
+									latest && index === data.attention
+										? { color: "var(--mantine-color-orange-text)", fontWeight: 600 }
+										: undefined
+								}
+							>
+								{item}
+							</span>
+						</span>
+					))}
+				</span>
+				{timeLabel ? (
+					<span
+						data-team-status-time=""
+						style={{
+							...noticeText(),
+							whiteSpace: "nowrap",
+							flexShrink: 0,
+							color: "var(--mantine-color-dimmed)",
+						}}
+					>
+						{timeLabel}
+					</span>
+				) : null}
+				{toggle ? (
+					<ActionIcon
+						size="xs"
+						variant="subtle"
+						color="gray"
+						aria-expanded={expanded}
+						aria-label={
+							(expanded ? data.toggleLabels?.collapse : data.toggleLabels?.expand) ?? data.title
+						}
+						data-team-status-toggle=""
+						style={{ flexShrink: 0, height: line, minHeight: line }}
+						onClick={(event) => {
+							event.stopPropagation();
+							toggle();
+						}}
+					>
+						<Chevron size={12} />
+					</ActionIcon>
+				) : null}
+			</div>
+			{expanded && body ? (
+				<div data-team-status-text="" style={{ marginTop: ORIGIN_HEADING_GAP }}>
+					<SystemTextBody
+						body={body}
+						width={measured.contentWidth}
+						font={KIND_CHROME.team_status.font}
+					/>
 				</div>
 			) : null}
 		</Paper>

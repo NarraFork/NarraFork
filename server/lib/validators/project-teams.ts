@@ -4,11 +4,10 @@ import {
 	TEAM_BOARD_PAGE_LIMIT,
 	TEAM_CONVERSATION_EVENT_KINDS,
 	TEAM_EVENTS_PAGE_LIMIT,
-	TEAM_PR_MERGE_METHODS,
-	TEAM_RETURN_REASON_MAX_LENGTH,
+	TEAM_EXCLUSIVE_PATH_MAX_LENGTH,
 	TEAM_SETTINGS_MAX_BYTES,
-	TEAM_WORK_START_MODES,
 	TEAM_WORK_STATS_IDS_MAX,
+	type TeamSettings,
 } from "@shared/project-teams";
 import { z } from "zod";
 
@@ -17,45 +16,42 @@ const utf8Bytes = (value: string) => new TextEncoder().encode(value).byteLength;
 // The fields a person types live in `shared/` so the dialogs check a draft by the same rules.
 export { teamBaseBranchSchema, teamBriefSchema };
 
-const positiveLimit = (max: number) => z.number().int().min(1).max(max);
+/**
+ * The removed settings (`TEAM_REMOVED_SETTINGS`): an old client may still send them, so each key
+ * is accepted in any shape (null included) and dropped from what is parsed (never stored or
+ * checked). Remove them from the schemas a version later.
+ */
+const removedSettings = {
+	coordinatorLimits: z.unknown().optional(),
+	mergeNeedsPerson: z.unknown().optional(),
+	workStart: z.unknown().optional(),
+};
 
-export const coordinatorLimitsSchema = z
-	.object({
-		editLines: positiveLimit(10_000),
-		newFileLines: positiveLimit(10_000),
-		filesPerTurn: positiveLimit(1_000),
-		readLines: positiveLimit(100_000),
-		searchLines: positiveLimit(100_000),
-		bashOutputBytes: positiveLimit(10 * 1024 * 1024),
-		contextPercent: positiveLimit(100),
-	})
-	.partial()
-	.strict();
+/** Drop the removed settings from a parsed object. */
+const withoutRemoved = ({
+	coordinatorLimits: _limits,
+	mergeNeedsPerson: _merge,
+	workStart: _start,
+	...rest
+}: TeamSettings): TeamSettings => rest;
 
 /** `TeamSettings`; unknown keys are refused so typos do not silently do nothing. */
 export const teamSettingsSchema = z
-	.object({
-		coordinatorLimits: coordinatorLimitsSchema.optional(),
-		mergeNeedsPerson: z.boolean().optional(),
-		/** Where new work items start: `origin/<base>` or the local base (absent: the default). */
-		workStart: z.enum(TEAM_WORK_START_MODES).optional(),
-	})
+	.object(removedSettings)
 	.strict()
 	.refine((value) => utf8Bytes(JSON.stringify(value)) <= TEAM_SETTINGS_MAX_BYTES, {
 		message: `Team settings are limited to ${TEAM_SETTINGS_MAX_BYTES} bytes`,
-	});
+	})
+	.transform(withoutRemoved);
 
 /** A settings change: the keys given replace the stored ones, `null` removes one. */
 export const teamSettingsPatchSchema = z
-	.object({
-		coordinatorLimits: coordinatorLimitsSchema.nullable().optional(),
-		mergeNeedsPerson: z.boolean().nullable().optional(),
-		workStart: z.enum(TEAM_WORK_START_MODES).nullable().optional(),
-	})
+	.object(removedSettings)
 	.strict()
 	.refine((value) => utf8Bytes(JSON.stringify(value)) <= TEAM_SETTINGS_MAX_BYTES, {
 		message: `Team settings are limited to ${TEAM_SETTINGS_MAX_BYTES} bytes`,
-	});
+	})
+	.transform(withoutRemoved);
 
 export const createProjectTeamSchema = z
 	.object({
@@ -98,6 +94,12 @@ export const updateProjectTeamSchema = z
 	.refine((value) => Object.values(value).some((field) => field !== undefined), {
 		message: "Nothing to update",
 	});
+
+/**
+ * P3a: `GET /api/projects/:projectId/teams/branches` takes no body and no query: only the project
+ * id, bounded like every id the team routes read.
+ */
+export const teamBaseBranchesParamsSchema = z.object({ projectId: z.string().min(1).max(200) });
 
 export const listProjectTeamsQuerySchema = z.object({
 	status: z.enum(["active", "archived", "all"]).default("active"),
@@ -161,10 +163,13 @@ export const teamActivityQuerySchema = z.object({
 		.optional(),
 });
 
-/** `POST /api/projects/:projectId/team-locks/release`: a person releases the exclusive lock. */
-export const releaseTeamLockSchema = z
+/**
+ * `POST /api/projects/:projectId/path-locks/release`: a person with project manage access
+ * releases one exclusive path's holder (the glob exactly as the settings list it).
+ */
+export const releasePathLockSchema = z
 	.object({
-		workItemId: z.string().min(1).max(200),
+		pattern: z.string().trim().min(1).max(TEAM_EXCLUSIVE_PATH_MAX_LENGTH),
 		reason: z.string().max(500).optional(),
 	})
 	.strict();
@@ -184,18 +189,3 @@ export const teamWorkStatsQuerySchema = z.object({
 export const teamWorkDiffQuerySchema = z.object({
 	path: z.string().min(1).max(4096),
 });
-
-/** G: `PUT /projects/:projectId/team-github`: the repository a manager confirms (`host/owner/repo`). */
-export const teamGithubPinSchema = z.object({ target: z.string().trim().min(5).max(400) }).strict();
-
-/** G: `POST …/work/:itemId/pr/merge`: the merge method (absent: the repository's default). */
-export const mergeTeamPullRequestSchema = z
-	.object({ method: z.enum(TEAM_PR_MERGE_METHODS).optional() })
-	.strict();
-
-/** `POST …/work/:itemId/return`: the reason the worker gets. */
-export const returnTeamWorkItemSchema = z
-	.object({
-		reason: z.string().trim().min(1).max(TEAM_RETURN_REASON_MAX_LENGTH),
-	})
-	.strict();

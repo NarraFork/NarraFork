@@ -115,6 +115,11 @@ async function assertCommunicationEndpointAuthorized(
 		);
 		return authorized;
 	});
+	// A message wakes a team coordinator: from outside its team, only for someone who may drive it.
+	const { assertAgentMayMessageTeamCoordinator } = await import(
+		"../teams/coordinator-drive-access"
+	);
+	await assertAgentMayMessageTeamCoordinator(source, target);
 }
 
 export function assertCommunicationSendAuthorized(source: string, target: string): Promise<void> {

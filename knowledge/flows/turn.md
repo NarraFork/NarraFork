@@ -25,14 +25,14 @@ keywords:
   - POST /api/narrators/:id/messages
   - 流式输出
 status: draft
-verified_at: bfb98e4e0f19a78da8783b49c444eae13e857448
+verified_at: 83e2424661337667518a244a4073b2b666e9d915
 ---
 # 一轮对话
 
 从用户在输入框按下发送，到模型回复落库并出现在界面上的完整路径。工具执行、压缩、子代理各是这条路径上的分支，分别见各自的流程节点。
 
 ## 路径
-1. HTTP 入口：`POST /api/narrators/:id/messages` 解析正文、附件、命令；`/new` 命令且叙述者空闲时直接建新叙述者并返回 201（`server/routes/narrators.ts`，`narratorRoutes.post("/:id/messages")`）。见 [会话生命周期](../narrator/lifecycle/index.md)。
+1. HTTP 入口：`POST /api/narrators/:id/messages` 解析正文、附件、命令（路由的通用门先要求会话写权限；团队协调者另要项目写权限，否则 403 `TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED`，WebSocket 的 `buffer_message` 同样；中断和撤回自己的排队消息不受此限，见[团队与成员](../collaboration/teams/records.md)）；`/new` 命令且叙述者空闲时直接建新叙述者并返回 201（`server/routes/narrators.ts`，`narratorRoutes.post("/:id/messages")`）。见 [会话生命周期](../narrator/lifecycle/index.md)。
 2. 准入：调 `narrator-session.ts:acceptUserMessage`，在 `withNarratorStartAdmission` 内先把输入写进缓冲邮箱 `enqueueBufferedMessage`（满则 `ValidationError("Message queue is full")`）。见 [收件箱与唤醒](../narrator/runtime/mailbox.md)。
 3. 分支，忙（运行中或有压缩在跑）：
    - `queueMode = interrupt` → `requestUrgentBufferedGuidance`；

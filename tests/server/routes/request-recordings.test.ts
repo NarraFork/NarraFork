@@ -6,7 +6,7 @@ import type { RequestRecordingDetail, SavedRecording } from "@shared/request-rec
 import { Hono } from "hono";
 import { buildAppErrorResponse } from "../../../server/lib/app-error-response";
 import { resetDbWorkerPoolForTest, shutdownDbWorkerPool } from "../../../server/lib/db-worker/pool";
-import { NotFoundError } from "../../../server/lib/errors";
+import { NotFoundError, TeamCoordinatorProjectWriteError } from "../../../server/lib/errors";
 import { WorkerHandle } from "../../../server/lib/worker-runtime/lifecycle";
 
 const previousHome = process.env.NARRAFORK_HOME;
@@ -16,7 +16,12 @@ process.env.NARRAFORK_ALLOW_MULTIPLE = "1";
 const { createRequestRecordingRoutes, lookupApiRequestMetadata } = await import(
 	"../../../server/routes/request-recordings"
 );
-const { requireNarratorAccess } = await import("../../../server/lib/narrator-access");
+const { narratorPrincipalOf, requireNarratorAccess } = await import(
+	"../../../server/lib/narrator-access"
+);
+const { canDriveTeamCoordinator, isOwnQueuedInput } = await import(
+	"../../../server/services/teams/coordinator-drive-access"
+);
 const { db } = await import("../../../server/db");
 const { aclGrants, apiRequests, narrators, users } = await import("../../../server/db/schema");
 const { generateId } = await import("../../../server/lib/id");
@@ -148,6 +153,11 @@ function fixture(
 	const bindings = {
 		narratorRoutes: routes,
 		requireNarratorAccess,
+		// The real team-coordinator gate: these narrators coordinate no team, so it passes.
+		canDriveTeamCoordinator,
+		isOwnQueuedInput,
+		narratorPrincipalOf,
+		TeamCoordinatorProjectWriteError,
 		withNarratorWorkAdmission: workAdmission,
 		requireSqliteLazyRefsBackfill: () => {
 			throw new Error("Unexpected lineage fallback");

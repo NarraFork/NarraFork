@@ -1364,7 +1364,7 @@ async function executeToolUntraced(
 		if (!parsed.success) {
 			return {
 				output: tool.formatValidationError
-					? tool.formatValidationError(parsed.error)
+					? tool.formatValidationError(parsed.error, effectiveInput)
 					: `Invalid parameters: ${parsed.error.message}`,
 				isError: true,
 				durationMs: Date.now() - start,
@@ -1608,8 +1608,6 @@ async function executeToolUntraced(
 						childTu,
 						{
 							...config,
-							// The script reads the file, not the model: its text is never annotated.
-							annotateToolResult: undefined,
 							defaultDeviceId,
 							signal: combinedSignal,
 							permissionHandler: async (...args) => {
@@ -1824,22 +1822,10 @@ async function executeToolUntraced(
 				}
 			}
 
-			const annotationCwd = frozenExecution?.target.cwd ?? config.cwd;
-			// Ran on this server, and the session's own Reads go here too.
-			const annotationLocal =
-				(frozenExecution?.target.deviceId ?? LOCAL_DEVICE_ID) === LOCAL_DEVICE_ID &&
-				(config.defaultDeviceId ?? LOCAL_DEVICE_ID) === LOCAL_DEVICE_ID;
 			// If the tool already truncated its output, pass through as-is.
 			if (result.truncated) {
 				return {
-					output: await annotateToolOutput(config, tu, effectiveInput, finalOutput, result, {
-						cwd: annotationCwd,
-						local: annotationLocal,
-						fullOutputPath:
-							typeof result.metadata?.fullOutputPath === "string"
-								? result.metadata.fullOutputPath
-								: undefined,
-					}),
+					output: finalOutput,
 					isError: result.isError,
 					fatal: result.fatal,
 					durationMs: Date.now() - start,
@@ -1858,14 +1844,7 @@ async function executeToolUntraced(
 			}
 			const truncated = truncateOutput(result.output);
 			return {
-				output: await annotateToolOutput(
-					config,
-					tu,
-					effectiveInput,
-					truncated.content + appendNotice,
-					result,
-					{ cwd: annotationCwd, local: annotationLocal, fullOutputPath: truncated.outputPath },
-				),
+				output: truncated.content + appendNotice,
 				isError: result.isError,
 				fatal: result.fatal,
 				durationMs: Date.now() - start,
@@ -1966,41 +1945,6 @@ async function executeToolUntraced(
 				attemptClaimed,
 			);
 		}
-	}
-}
-
-/**
- * `AgentConfig.annotateToolResult` over a finished call's text (a team coordinator's soft-limit
- * reminders). The tool has already run; a failing annotator keeps the text unchanged.
- */
-async function annotateToolOutput(
-	config: AgentConfig,
-	tu: AgentToolUse,
-	input: Record<string, unknown>,
-	output: string,
-	result: ToolResult,
-	where: { cwd: string; local: boolean; fullOutputPath?: string },
-): Promise<string> {
-	if (!config.annotateToolResult) return output;
-	try {
-		return (
-			(await config.annotateToolResult({
-				toolName: tu.name,
-				toolUseId: tu.toolUseId,
-				input,
-				output,
-				isError: result.isError ?? false,
-				metadata: result.metadata,
-				...where,
-			})) ?? output
-		);
-	} catch (error) {
-		logger.warn("Tool result annotation failed; the result is kept as it was", {
-			toolUseId: tu.toolUseId,
-			toolName: tu.name,
-			error: String(error),
-		});
-		return output;
 	}
 }
 
