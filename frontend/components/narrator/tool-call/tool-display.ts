@@ -834,7 +834,7 @@ const TEAM_TOOL = "Team";
 /** English fallbacks when no labels are injected (tests, bare callers). */
 const TEAM_TOOL_FALLBACK: Record<string, string> = {
 	work_create: "Work item created",
-	work_update: "Dependencies changed",
+	work_update: "Work item updated",
 	work_review: "Review recorded",
 	work_ready: "Marked ready to merge",
 	work_sync: "Base sync",
@@ -887,6 +887,11 @@ function teamToolSummary(input: unknown, labels: Record<string, string> | undefi
 	} else if (action === "decision") {
 		const text = extractField(input, "text");
 		if (text) parts.push(text.replace(/\s+/g, " "));
+	} else if (action === "lock.assign" || action === "lock.release") {
+		const path = extractField(input, "path");
+		if (path) parts.push(path);
+		const holder = action === "lock.assign" ? extractField(input, "holder") : null;
+		if (holder) parts.push(`→ ${holder}`);
 	}
 	return short(parts.join(" · "), 80);
 }

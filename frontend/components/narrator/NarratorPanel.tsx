@@ -703,6 +703,9 @@ function NarratorPanelBody({
 
 	// Shared with the route and terminal access gate.
 	const canOpenTerminals = uiSummaryQuery.isError ? undefined : uiSummaryQuery.data?.canWrite;
+	// A team coordinator whose project the viewer only reads: drivable by ACL, refused by the server.
+	const teamProjectReadOnly =
+		!uiSummaryQuery.isError && uiSummaryQuery.data?.teamProjectReadOnly === true;
 	const activeTerminalCount = uiSummaryQuery.data?.activeTerminalCount ?? 0;
 
 	// --- Message operations ---
@@ -3405,7 +3408,10 @@ function NarratorPanelBody({
 					<NarratorInteractionArea
 						onModelTraceReturn={isModelTrace ? handleModelTraceReturn : undefined}
 						// Write access to the narrator (the terminal access read answers exactly that).
-						readOnly={canOpenTerminals === false}
+						readOnly={canOpenTerminals === false || teamProjectReadOnly}
+						readOnlyReason={
+							canOpenTerminals !== false && teamProjectReadOnly ? "teamProject" : undefined
+						}
 						common={{ narratorId, narrator, isWorkspacePreview, isMobileViewport }}
 						pendingPermissions={wsState.pendingPermissions}
 						attachedImages={attachedImages}

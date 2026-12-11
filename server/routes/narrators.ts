@@ -122,6 +122,7 @@ import {
 	AppError,
 	catalogError,
 	NotFoundError,
+	TeamCoordinatorProjectWriteError,
 	ValidationError,
 	zodValidationError,
 } from "../lib/errors";
@@ -557,6 +558,11 @@ import {
 	resolveSubagentModelInheritance,
 } from "../services/subagent-model";
 import { resolveTaskBackend, taskSourceForNarrator } from "../services/task-source";
+import {
+	assertCanDriveTeamCoordinator,
+	canDriveTeamCoordinator,
+	isOwnQueuedInput,
+} from "../services/teams/coordinator-drive-access";
 import { readDecisionTarget, recordTeamPersonDecision } from "../services/teams/team-decisions";
 import { personActor, runAsTeamStatusActor } from "../services/teams/team-records";
 import { getToolEditPreview } from "../services/tool-edit-preview";
@@ -1012,6 +1018,8 @@ function unarchiveAsCaller(c: Context, id: string) {
 
 narratorRoutes.use("/:id/buffer/:mid/edit", async (c, next) => {
 	await requireNarratorAccess(c, c.req.param("id"), "write");
+	// Refused before any lease work; the general gate below repeats it.
+	await assertCanDriveTeamCoordinator(c.req.param("id"), narratorPrincipalOf(c));
 	if (c.req.method === "DELETE") return next();
 	return withBufferEditRequestDeadline(
 		c.req.raw,
@@ -1030,6 +1038,7 @@ narratorRoutes.use("/:id/buffer/:mid", async (c, next) => {
 	const id = c.req.param("id");
 	const messageId = c.req.param("mid");
 	await requireNarratorAccess(c, id, "write");
+	await assertCanDriveTeamCoordinator(id, narratorPrincipalOf(c));
 	const rawToken = c.req.header("X-Buffer-Edit-Token");
 	const parsed =
 		rawToken === undefined ? undefined : bufferEditLeaseSchema.safeParse({ token: rawToken });
@@ -1202,6 +1211,66 @@ const NARRATOR_ID_GATE_EXEMPT_SEGMENTS = new Set([
 // its target is authorized separately in `resolveSessionLocation`.
 const READ_ONLY_WRITE_SUBPATHS = new Set(["leave", "file-references/resolve", "session-export-to"]);
 
+/**
+ * Writes on a team coordinator that do not need project write (see
+ * `services/teams/coordinator-drive-access.ts`). Every other write on a coordinator — a message,
+ * a queued input, a retry, an edit, a resume, an answered question, a setting or a rollback —
+ * makes it act on the project, so it needs project write besides the narrator write grant.
+ * These never make it act: the viewer's own composer draft and unread mark, `interrupt`, which
+ * only stops it (a safety action), and `archive` / `unarchive`, which stop it or bring it back
+ * idle without starting a round — the team's own archive routes need only the coordinator grant
+ * too, and the archive dialog interrupts before it archives, so refusing the second half would
+ * leave the coordinator stopped but not archived. Whole sub-paths, for the same reason as
+ * {@link READ_ONLY_WRITE_SUBPATHS}. Withdrawing one's own queued input is the other exception,
+ * see {@link withdrawsOwnQueuedInput}.
+ */
+const COORDINATOR_UNGATED_WRITE_SUBPATHS = new Set([
+	"draft",
+	"draft/restore",
+	"mark-read",
+	"interrupt",
+	"archive",
+	"unarchive",
+]);
+
+/**
+ * Actions on a coordinator's pending request that only stop an automatic review or its countdown
+ * and leave the request pending for a person: they never decide it nor start a review, so they
+ * need the narrator write grant only. Whole action names after `/permissions/:requestId/`.
+ */
+const COORDINATOR_UNGATED_DECISION_ACTIONS = new Set([
+	"disarm-question-reflection",
+	"stop-question-reflection",
+	"stop-reflection",
+	"stop-plan-reflection",
+	"stop-task-reflection",
+]);
+
+/**
+ * `DELETE /:id/buffer/:mid` of a message the caller queued themselves: withdrawing it before it is
+ * sent never makes the coordinator act. Read only after the coordinator gate refused, so other
+ * requests never pay for it. A message whose sender is not recorded, or someone else's, stays
+ * refused; clearing the whole queue (`DELETE /:id/buffer`) is not an exception either.
+ */
+async function withdrawsOwnQueuedInput(
+	c: Context,
+	narratorId: string,
+	subPath: string,
+): Promise<boolean> {
+	if (c.req.method !== "DELETE") return false;
+	const messageId = /^buffer\/([^/]+)$/.exec(subPath)?.[1];
+	const userId = narratorPrincipalOf(c).userId;
+	if (!messageId || !userId) return false;
+	let decoded: string;
+	try {
+		decoded = decodeURIComponent(messageId);
+	} catch {
+		// Malformed escapes: not an id anyone queued, so the refusal stands (not a 500).
+		return false;
+	}
+	return isOwnQueuedInput(narratorId, decoded, userId);
+}
+
 // Search traverses lazy inherited refs. Keep the refusal ahead of the general ACL/work admission
 // middleware so PG never reaches the legacy SQLite lineage query first. The pretext tail page is
 // a normal read; its service only calls the backfill helper for an older-window request.
@@ -1248,6 +1317,13 @@ narratorRoutes.use("/:id/*", async (c, next) => {
 			? ("read" as const)
 			: ("write" as const);
 	await requireNarratorAccess(c, id, need);
+	if (
+		need === "write" &&
+		!COORDINATOR_UNGATED_WRITE_SUBPATHS.has(subPath) &&
+		!(await canDriveTeamCoordinator(id, narratorPrincipalOf(c))) &&
+		!(await withdrawsOwnQueuedInput(c, id, subPath))
+	)
+		throw new TeamCoordinatorProjectWriteError();
 	// Legacy rollback cannot reinterpret historical trees under a new cwd. Scoped plans
 	// instead bind recorded file identities and recheck the current write boundary on
 	// preview and apply, so a prior workspace switch alone must not disable them.
@@ -1286,7 +1362,10 @@ narratorRoutes.use("/:id", async (c, next) => {
 	const id = c.req.param("id");
 	if (!id || NARRATOR_ID_GATE_EXEMPT_SEGMENTS.has(id)) return next();
 	await requireNarratorAccess(c, id, c.req.method === "GET" ? "read" : "write");
-	return c.req.method === "GET" ? next() : withNarratorWorkAdmission(id, next);
+	if (c.req.method === "GET") return next();
+	// Changing a coordinator's settings steers its next rounds: project write too.
+	await assertCanDriveTeamCoordinator(id, narratorPrincipalOf(c));
+	return withNarratorWorkAdmission(id, next);
 });
 
 registerNarratorCommunicationRoutes(narratorRoutes);
@@ -1325,11 +1404,13 @@ narratorRoutes.get("/:id/context-composition", async (c) => {
 narratorRoutes.use("/permissions/:requestId/*", async (c, next) => {
 	const requestId = c.req.param("requestId");
 	if (!requestId) return next();
-	await requireOwningNarratorAccess(
-		c,
-		() => resolveDecisionNarratorId(requestId, { signal: c.req.raw.signal }),
-		"write",
-	);
+	const narratorId = await resolveDecisionNarratorId(requestId, { signal: c.req.raw.signal });
+	await requireOwningNarratorAccess(c, async () => narratorId, "write");
+	// Deciding a coordinator's request (or starting a review that decides it) resumes its round:
+	// project write, as for a message. Stopping a review or its countdown does not.
+	const action = /\/permissions\/[^/]+\/(.+)$/.exec(c.req.path)?.[1];
+	if (narratorId && !(action && COORDINATOR_UNGATED_DECISION_ACTIONS.has(action)))
+		await assertCanDriveTeamCoordinator(narratorId, narratorPrincipalOf(c));
 	return next();
 });
 
@@ -7243,12 +7324,12 @@ narratorRoutes.post("/:id/questions/:questionId/ignore", async (c) => {
  */
 async function prepareDecision(c: Context, requestId: string) {
 	const target = await readDecisionTarget(requestId);
-	const assertStillAllowed = () =>
-		requireOwningNarratorAccess(
-			c,
-			() => resolveDecisionNarratorId(requestId, { signal: c.req.raw.signal }),
-			"write",
-		);
+	const assertStillAllowed = async () => {
+		const narratorId = await resolveDecisionNarratorId(requestId, { signal: c.req.raw.signal });
+		await requireOwningNarratorAccess(c, async () => narratorId, "write");
+		// Re-checked after any restart-recovery wait, with the narrator grant above.
+		if (narratorId) await assertCanDriveTeamCoordinator(narratorId, narratorPrincipalOf(c));
+	};
 	await assertStillAllowed();
 	return { target, assertStillAllowed };
 }
@@ -7409,6 +7490,8 @@ narratorRoutes.post("/permissions/:requestId/reflect-plan", async (c) => {
 		const narratorId = await resolveDecisionNarratorId(requestId);
 		if (!narratorId) throw new NotFoundError("Narrator", "unknown");
 		await loadNarratorForAccess(narratorId, principal, "write");
+		// The verdict resumes a coordinator's round: its project write is re-checked too.
+		await assertCanDriveTeamCoordinator(narratorId, principal);
 	};
 	void reflectPendingExitPlanMode(requestId, { assertStillAllowed }).catch((err) => {
 		logger.warn("Plan reflection request failed", {

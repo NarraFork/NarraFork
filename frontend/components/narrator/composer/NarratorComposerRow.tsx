@@ -92,6 +92,59 @@ export interface NarratorComposerRowProps {
 	onUpdateCtrlEnterQueueMode: (mode: QueueMode) => void;
 }
 
+/** The press-and-hold stop gesture's inputs, as the composer row receives them. */
+export type ComposerInterruptButtonProps = Pick<
+	NarratorComposerRowProps,
+	| "interruptBtnRef"
+	| "interruptMutationPending"
+	| "interruptProgress"
+	| "startInterruptPress"
+	| "handleInterruptMouseUp"
+	| "clearInterruptTimer"
+> & { label: string };
+
+/**
+ * The composer's stop button: hold to interrupt (`useInterruptLongPress`), with the hold's
+ * progress drawn behind the label. Also stands beside the read-only notice of a team coordinator
+ * the viewer may stop but not message (`NarratorInteractionArea`).
+ */
+export function ComposerInterruptButton(props: ComposerInterruptButtonProps) {
+	return (
+		<Button
+			ref={props.interruptBtnRef}
+			color="red"
+			variant="light"
+			data-action="interrupt"
+			onMouseDown={props.startInterruptPress}
+			onMouseUp={props.handleInterruptMouseUp}
+			onMouseLeave={props.clearInterruptTimer}
+			onContextMenu={(e) => e.preventDefault()}
+			loading={props.interruptMutationPending}
+			style={{
+				position: "relative",
+				overflow: "hidden",
+				userSelect: "none",
+				touchAction: "none",
+			}}
+		>
+			{props.interruptProgress > 0 && props.interruptProgress < 1 && (
+				<div
+					style={{
+						position: "absolute",
+						inset: 0,
+						background: "var(--mantine-color-red-filled)",
+						opacity: 0.25,
+						transformOrigin: "left",
+						transform: `scaleX(${props.interruptProgress})`,
+						pointerEvents: "none",
+					}}
+				/>
+			)}
+			<span style={{ position: "relative" }}>{props.label}</span>
+		</Button>
+	);
+}
+
 export function NarratorComposerRow(props: NarratorComposerRowProps) {
 	const { t } = useTranslation("narrator");
 	const { t: tc } = useTranslation("common");
@@ -151,40 +204,16 @@ export function NarratorComposerRow(props: NarratorComposerRowProps) {
 		// Interrupt button with hold gesture
 		if (showInterrupt) {
 			return withSendOptions(
-				<Button
+				<ComposerInterruptButton
 					key="interrupt"
-					ref={props.interruptBtnRef}
-					color="red"
-					variant="light"
-					onMouseDown={props.startInterruptPress}
-					onMouseUp={props.handleInterruptMouseUp}
-					onMouseLeave={props.clearInterruptTimer}
-					onContextMenu={(e) => e.preventDefault()}
-					loading={props.interruptMutationPending}
-					style={{
-						position: "relative",
-						overflow: "hidden",
-						userSelect: "none",
-						touchAction: "none",
-					}}
-				>
-					{props.interruptProgress > 0 && props.interruptProgress < 1 && (
-						<div
-							style={{
-								position: "absolute",
-								inset: 0,
-								background: "var(--mantine-color-red-filled)",
-								opacity: 0.25,
-								transformOrigin: "left",
-								transform: `scaleX(${props.interruptProgress})`,
-								pointerEvents: "none",
-							}}
-						/>
-					)}
-					<span style={{ position: "relative" }}>
-						{props.hasCutInMessage ? t("interruptCutInLine") : t("interrupt")}
-					</span>
-				</Button>,
+					interruptBtnRef={props.interruptBtnRef}
+					interruptMutationPending={props.interruptMutationPending}
+					interruptProgress={props.interruptProgress}
+					startInterruptPress={props.startInterruptPress}
+					handleInterruptMouseUp={props.handleInterruptMouseUp}
+					clearInterruptTimer={props.clearInterruptTimer}
+					label={props.hasCutInMessage ? t("interruptCutInLine") : t("interrupt")}
+				/>,
 				{ color: "red", variant: "light" },
 			);
 		}

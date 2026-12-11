@@ -59,12 +59,13 @@ import {
 	preAdmitToolExecution,
 	sanitizeBrokenInput,
 } from "../tool-executor";
-import { toolRegistry } from "../tool-registry";
+import { resolveToolJsonSchema, toolRegistry } from "../tool-registry";
 import { askUserQuestionTool } from "../tools/ask-user-question";
 import { browserTool } from "../tools/browser";
 import { dangerCancelTool, dangerConfirmTool } from "../tools/danger-reflection";
 import { EXIT_PLAN_CONFIRM_COMPACT_TOOL_NAME } from "../tools/exit-plan-reflection";
 import { knowledgeCreateTool } from "../tools/knowledge-edit";
+import { teamTool } from "../tools/team";
 import {
 	type AgentConfig,
 	type AgentToolUse,
@@ -385,6 +386,52 @@ describe("broken tool input attribution", () => {
 		).content;
 		expect(reminder).toContain(locale === "en" ? "does not establish" : "无法认定");
 		expect(reminder).toContain(locale === "en" ? "valid JSON" : "有效的 JSON");
+	});
+});
+
+describe("executeTool validation feedback for retired Team actions", () => {
+	test("work.sync and decision get their hint from the executor's own validation; never run", async () => {
+		let ran = 0;
+		toolRegistry.register({
+			...teamTool,
+			name: TEST_TOOL_NAME,
+			execute: async () => {
+				ran++;
+				return { output: "ran" };
+			},
+		});
+		const config = makeConfig(async () => ({ behavior: "allow" }));
+		for (const [input, hint] of [
+			[
+				{ action: "work.sync", item: "w1" },
+				"work.sync was removed: have the item's worker merge its base in with git merge --no-ff",
+			],
+			[{ action: "decision", text: "Kept it." }, "decision was removed: say it in your report"],
+		] as const) {
+			const result = await executeTool(
+				{ toolUseId: `retired-${input.action}`, name: TEST_TOOL_NAME, input },
+				config,
+			);
+			expect(result.isError).toBe(true);
+			const body = JSON.parse(result.output);
+			expect(body.error.code).toBe("INVALID_ARGUMENT");
+			expect(body.nextAction).toContain(hint);
+			expect(body.nextAction).toContain("Nothing was recorded.");
+			// The rejected input is used only to pick the hint, never echoed.
+			expect(result.output).not.toContain(input.action === "decision" ? "Kept it." : "w1");
+		}
+		// Any other invalid action: the plain refusal, no hint.
+		const other = await executeTool(
+			{ toolUseId: "retired-other", name: TEST_TOOL_NAME, input: { action: "work.nope" } },
+			config,
+		);
+		expect(JSON.parse(other.output)).not.toHaveProperty("nextAction");
+		expect(ran).toBe(0);
+		// The advertised schema does not offer them.
+		const schema = JSON.stringify(resolveToolJsonSchema(teamTool));
+		expect(schema).toContain('"work.list"');
+		expect(schema).not.toContain('"work.sync"');
+		expect(schema).not.toContain('"decision"');
 	});
 });
 

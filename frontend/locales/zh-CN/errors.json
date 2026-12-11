@@ -37,6 +37,7 @@
 	"GIT_NOT_INSTALLED": "未安装 Git。请安装 git 后重试此操作。",
 	"DEFAULT_MODEL_NOT_CONFIGURED": "尚未配置默认模型。请在「设置 → 模型」中选择一个后重试。",
 	"PODMAN_NOT_FOUND": "未安装 Podman",
+	"TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED": "给团队协调者发消息、让它运行或改团队的基线分支，需要对其所属项目有写权限",
 	"SPEC_IN_OUTLINE_SESSION": "本会话的任务在大纲里，不再使用 Dynamic Spec 的任务和笔记，只有行为护栏仍然生效。",
 	"SPEC_IMPORT_IN_PROGRESS": "本会话的 Dynamic Spec 正在导入大纲，请稍后再试。",
 	"SPEC_MOVED_TO_OUTLINE": "本会话的 Dynamic Spec 已搬进大纲，旧文件只读。任务在大纲里会话的任务页，笔记在大纲页，行为边界在行为边界页。",

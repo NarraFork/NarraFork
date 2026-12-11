@@ -1905,6 +1905,13 @@
       "when": 1796266889652,
       "tag": "0271_agent_message_tasks",
       "breakpoints": true
+    },
+    {
+      "idx": 272,
+      "version": "6",
+      "when": 1796917142229,
+      "tag": "0272_team_path_locks",
+      "breakpoints": true
     }
   ]
 }

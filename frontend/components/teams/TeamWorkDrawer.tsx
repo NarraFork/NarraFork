@@ -2,24 +2,20 @@
  * The work item drawer (the redesign R), on the right: the title and its review verdict; the
  * branch → base and how many commits it is ahead; the worker's session; the changed files with
  * `+/-` (a file's diff is read only when it is opened, capped server-side); the review rounds
- * (agents' reviews and people's returns); this item's own timeline; and a fixed bottom bar with
- * 退回 / 合并到 <base>.
+ * (agents' reviews, and people's returns from before P6a: read-only records); this item's own
+ * timeline; and a fixed bottom bar with 要求修改 / 合并.
  *
  * D: when the item waits for others, a 「依赖」 list (each with its state; a title opens that item
  * here) and a warning when one was cancelled; items waiting for this one are listed under
  * 「被依赖」. Read-only: only the coordinator changes dependencies.
  *
- * 退回 expands in place into a required one-line reason: the item goes back to in progress and
- * the coordinator relays the reason to the worker. 合并到 <base> (M, `TeamMerge.tsx`) starts a
- * background merge for a ready item: it lands in the base, or is prepared for a person to
- * fast-forward where the base is checked out, or lists its conflicts with 退回 prefilled.
+ * Both send the coordinator a message as the person (`useMessageCoordinator`, the ordinary message
+ * route). 要求修改 (P6a) expands in place into a required text of what should change, sent as
+ * 「请修改「X」（id，分支）：…」; the item keeps its state and the coordinator passes it on to the
+ * worker. 合并 (P1a, `TeamMergeRequest.tsx`) sends a merge request; the coordinator merges it and
+ * records it with Team work.merged.
  */
-import {
-	useRefreshPullRequest,
-	useReturnWorkItem,
-	useTeamWorkDiff,
-	useTeamWorkItem,
-} from "@frontend/hooks/useTeams";
+import { useMessageCoordinator, useTeamWorkDiff, useTeamWorkItem } from "@frontend/hooks/useTeams";
 import { describeApiError } from "@frontend/lib/api-error";
 import { formatSmartTime } from "@frontend/lib/format";
 import {
@@ -41,35 +37,34 @@ import {
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import {
-	dependencyBlockers,
+	pendingDependencies,
+	TEAM_CHANGE_REQUEST_MAX_LENGTH,
+	TEAM_WORK_ITEM_FINISHED_STATES,
 	type TeamWorkDependencyRef,
 	type TeamWorkFileChange,
 	type TeamWorkItemDetail,
 } from "@shared/project-teams";
 import {
-	IconAlertTriangle,
-	IconArrowBackUp,
 	IconArrowRight,
 	IconCheck,
 	IconChevronRight,
 	IconExternalLink,
 	IconGitBranch,
+	IconMessage2,
 	IconX,
 } from "@tabler/icons-react";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ActivityLine } from "./TeamActivity";
-import { MergeButton, MergeOutcome } from "./TeamMerge";
+import { MergeRequestButton } from "./TeamMergeRequest";
 import {
-	conflictReasonFiles,
-	currentPullRequest,
+	changeRequestText,
 	diffLineKind,
 	findingsNeedToggle,
 	itemMarks,
 	liveWorkerStatus,
 	REVIEW_FINDINGS_CLAMP_LINES,
-	returnErrorKey,
-	returnReason,
+	reviseRequestMessage,
 	showsStat,
 } from "./team-page-model";
 import { ATTENTION_BG, ATTENTION_TEXT, DiffCount, MONO, StatusDot, TABULAR } from "./team-page-ui";
@@ -342,32 +337,28 @@ export function DependencySections({
 	const dependsOn = detail.item.dependsOn ?? [];
 	const dependents = detail.dependents ?? [];
 	if (dependsOn.length === 0 && dependents.length === 0) return null;
-	const cancelled = dependencyBlockers(dependsOn).filter((entry) => entry.state === "cancelled");
-	const waits = detail.item.state === "queued";
+	// A reminder only: dependencies never stop an item from starting. A queued item may start
+	// before they merge; a started one hears about the merge to sync its base.
+	const waits =
+		!TEAM_WORK_ITEM_FINISHED_STATES.includes(detail.item.state) &&
+		pendingDependencies(dependsOn).length > 0;
+	const queued = detail.item.state === "queued";
 	return (
 		<Stack gap="md">
 			{dependsOn.length > 0 && (
 				<Box data-testid="team-drawer-dependencies">
 					<SectionTitle>{t("teams.page.drawer.dependenciesTitle")}</SectionTitle>
 					<Stack gap={6}>
-						{waits &&
-							cancelled.map((entry) => (
-								<Alert
-									key={entry.id}
-									color="yellow"
-									p="xs"
-									icon={<IconAlertTriangle size={16} />}
-									data-testid="team-dependency-cancelled"
-								>
-									{t("teams.page.drawer.dependencyCancelled", { title: entry.title })}
-								</Alert>
-							))}
 						{dependsOn.map((entry) => (
 							<DependencyRow key={entry.id} entry={entry} onOpenItem={onOpenItem} />
 						))}
-						{waits && cancelled.length === 0 && dependencyBlockers(dependsOn).length > 0 && (
-							<Text size="xs" c="dimmed">
-								{t("teams.page.drawer.dependencyNote", { base: detail.base })}
+						{waits && (
+							<Text size="xs" c="dimmed" data-testid="team-dependency-note">
+								{t(
+									queued
+										? "teams.page.drawer.dependencyNote"
+										: "teams.page.drawer.dependencyNoteStarted",
+								)}
 							</Text>
 						)}
 					</Stack>
@@ -612,79 +603,44 @@ function DrawerBody({
 }
 
 /**
- * The fixed bottom bar: 退回 / 合并; 退回 opens the reason in place (prefilled with the conflicting
- * files after a merge conflicted). A ready item's merge outcome shows above the buttons.
+ * The fixed bottom bar: 要求修改 / 合并. 要求修改 opens the text in place and sends it to the
+ * coordinator as the person's message; 合并 asks the coordinator to merge it. Neither changes the
+ * item: the coordinator acts on the message.
  */
-function ReturnBar({
+function RequestBar({
 	projectId,
 	teamId,
 	detail,
-	returning,
-	setReturning,
+	revising,
+	setRevising,
 }: {
 	projectId: string;
 	teamId: string;
 	detail: TeamWorkItemDetail;
-	returning: boolean;
-	setReturning: (value: boolean) => void;
+	revising: boolean;
+	setRevising: (value: boolean) => void;
 }) {
 	const { t } = useTranslation("projects");
-	const [reason, setReason] = useState("");
-	const send = useReturnWorkItem(projectId, teamId);
-	const returnErrorText = (error: unknown) => {
-		const key = returnErrorKey(error);
-		return key
-			? t(key)
-			: `${t("teams.page.drawer.returnFailed")} ${describeApiError(error, t).message}`;
-	};
-	const ready = returnReason(reason);
+	const [text, setText] = useState("");
+	const send = useMessageCoordinator(teamId);
+	const ready = changeRequestText(text);
 	const base = detail.base;
-	const merge = detail.merge;
-	const conflict =
-		merge?.detail?.kind === "failed" && merge.detail.code === "conflict" ? merge.detail : null;
-	// G: GitHub's branch has commits the ready head lacks.
-	const rejected =
-		merge?.detail?.kind === "failed" && merge.detail.code === "TEAM_PR_PUSH_REJECTED";
-	const branch = detail.item.branch ?? "";
-	// After a conflict, 退回 starts from the conflicting files (the person may edit it); after a
-	// rejected push, from what the worker brings in.
-	useEffect(() => {
-		if (!returning || (!conflict && !rejected)) return;
-		setReason((current) => {
-			if (current.trim()) return current;
-			if (!conflict) return t("teams.page.merge.pushRejectedReason", { branch });
-			const { files, more } = conflictReasonFiles(conflict.conflicts, conflict.more);
-			return t(more ? "teams.page.merge.conflictReasonMore" : "teams.page.merge.conflictReason", {
-				base,
-				files,
-			});
-		});
-	}, [returning, conflict, rejected, branch, base, t]);
 	const submit = () => {
 		if (!ready) return;
-		send.mutate(
-			{ itemId: detail.item.id, reason: ready },
-			{
-				onSuccess: (result) => {
-					setReason("");
-					setReturning(false);
-					notifications.show({
-						color: result.delivered ? "green" : "yellow",
-						message: t(
-							result.delivered
-								? "teams.page.drawer.returned"
-								: "teams.page.drawer.returnedNotDelivered",
-						),
-					});
-				},
+		const message = reviseRequestMessage(detail.item, ready);
+		send.mutate(t(message.key, message.values), {
+			onSuccess: () => {
+				setText("");
+				setRevising(false);
+				notifications.show({ color: "green", message: t("teams.page.askRevise.sent") });
 			},
-		);
+		});
 	};
-	if (returning)
+	if (revising)
 		return (
-			<Stack gap={8} data-testid="team-return-form">
+			<Stack gap={8} data-testid="team-revise-form">
 				<Text size="sm" fw={600}>
-					{t("teams.page.drawer.returnTitle")}
+					{t("teams.page.drawer.reviseTitle")}
 				</Text>
 				<Textarea
 					autoFocus
@@ -692,28 +648,28 @@ function ReturnBar({
 					minRows={2}
 					maxRows={6}
 					required
-					maxLength={2000}
-					value={reason}
-					onChange={(event) => setReason(event.currentTarget.value)}
-					placeholder={t("teams.page.drawer.returnPlaceholder")}
-					aria-label={t("teams.page.drawer.returnTitle")}
-					data-testid="team-return-reason"
+					maxLength={TEAM_CHANGE_REQUEST_MAX_LENGTH}
+					value={text}
+					onChange={(event) => setText(event.currentTarget.value)}
+					placeholder={t("teams.page.drawer.revisePlaceholder")}
+					aria-label={t("teams.page.drawer.reviseTitle")}
+					data-testid="team-revise-text"
 				/>
 				{send.isError && (
-					<Alert color="red" p="xs" data-testid="team-return-error">
-						{returnErrorText(send.error)}
+					<Alert color="red" p="xs" data-testid="team-revise-error">
+						{`${t("teams.page.askRevise.failed")} ${describeApiError(send.error, t).message}`}
 					</Alert>
 				)}
 				<Group justify="space-between" wrap="wrap" gap="sm" style={{ rowGap: 6 }}>
 					<Text size="xs" c="dimmed" style={{ flex: "1 1 220px" }}>
-						{t("teams.page.drawer.returnHint")}
+						{t("teams.page.drawer.reviseHint")}
 					</Text>
 					<Group gap="xs" wrap="nowrap" style={{ flexShrink: 0 }}>
 						<Button
 							variant="subtle"
 							color="gray"
 							onClick={() => {
-								setReturning(false);
+								setRevising(false);
 								send.reset();
 							}}
 						>
@@ -723,9 +679,9 @@ function ReturnBar({
 							disabled={!ready}
 							loading={send.isPending}
 							onClick={submit}
-							data-testid="team-return-confirm"
+							data-testid="team-revise-confirm"
 						>
-							{t("teams.page.drawer.confirmReturn")}
+							{t("teams.page.drawer.confirmRevise")}
 						</Button>
 					</Group>
 				</Group>
@@ -733,47 +689,25 @@ function ReturnBar({
 		);
 	return (
 		<Stack gap="xs">
-			{merge && (
-				<MergeOutcome
-					projectId={projectId}
-					teamId={teamId}
-					itemId={detail.item.id}
-					base={base}
-					merge={merge}
-					canReturn={detail.canReturn}
-					onReturn={() => setReturning(true)}
-				/>
-			)}
 			<Group justify="space-between" wrap="wrap" gap="sm" style={{ rowGap: 6 }}>
 				<Text size="xs" c="dimmed" style={{ minWidth: 0, flex: "1 1 220px" }}>
-					{t(
-						merge?.mode === "github"
-							? "teams.page.merge.barNotePr"
-							: merge
-								? "teams.page.merge.barNote"
-								: "teams.page.drawer.barNote",
-						{ base },
-					)}
+					{t("teams.page.drawer.barNote", { base })}
 				</Text>
 				<Group gap="xs" wrap="nowrap" align="flex-start" style={{ flexShrink: 0 }}>
 					<Button
 						variant="default"
-						leftSection={<IconArrowBackUp size={16} aria-hidden />}
-						onClick={() => setReturning(true)}
-						disabled={!!merge?.phase}
-						data-testid="team-drawer-return"
+						leftSection={<IconMessage2 size={16} aria-hidden />}
+						onClick={() => setRevising(true)}
+						data-testid="team-drawer-revise"
 					>
-						{t("teams.page.drawer.return")}
+						{t("teams.page.drawer.revise")}
 					</Button>
-					{merge && (
-						<MergeButton
-							projectId={projectId}
-							teamId={teamId}
-							itemId={detail.item.id}
-							merge={merge}
-							base={base}
-						/>
-					)}
+					<MergeRequestButton
+						projectId={projectId}
+						teamId={teamId}
+						item={detail.item}
+						base={base}
+					/>
 				</Group>
 			</Group>
 		</Stack>
@@ -782,15 +716,15 @@ function ReturnBar({
 
 /**
  * A work item's detail: its badges and title, the scrolling body (branch, worker, dependencies,
- * changed files, review rounds, timeline) and the fixed 退回 / 合并 bar. Hosted by the drawer
+ * changed files, review rounds, timeline) and the fixed 要求修改 / 合并 bar. Hosted by the drawer
  * (a phone) and by the coordinator session's `team-item` dock panel.
  */
 export function TeamWorkItemView({
 	projectId,
 	teamId,
 	itemId,
-	startReturning,
-	returningRequestId,
+	startRevising,
+	revisingRequestId,
 	enabled = true,
 	onClose,
 	onOpenSession,
@@ -800,10 +734,10 @@ export function TeamWorkItemView({
 	projectId: string;
 	teamId: string;
 	itemId: string | null;
-	/** Opened from a card's 退回: the reason is open at once. */
-	startReturning?: boolean;
-	/** A new 退回 request on an already shown item (the dock panel's parameter). */
-	returningRequestId?: string;
+	/** Opened from a card's 要求修改: the text is open at once. */
+	startRevising?: boolean;
+	/** A new 要求修改 request on an already shown item (the dock panel's parameter). */
+	revisingRequestId?: string;
 	/** False while hidden (a background dock tab): nothing is read or refreshed. */
 	enabled?: boolean;
 	/** Shows the close button (the drawer; a dock panel closes from its own header). */
@@ -816,30 +750,19 @@ export function TeamWorkItemView({
 }) {
 	const { t } = useTranslation("projects");
 	const detail = useTeamWorkItem(projectId, teamId, itemId, enabled);
-	const [returning, setReturning] = useState(false);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: a new request reopens the reason
+	const [revising, setRevising] = useState(false);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a new request reopens the text
 	useEffect(() => {
-		setReturning(!!startReturning && !!itemId);
-	}, [itemId, startReturning, returningRequestId]);
+		setRevising(!!startRevising && !!itemId);
+	}, [itemId, startRevising, revisingRequestId]);
 	const data = detail.data?.item.id === itemId ? detail.data : undefined;
 	const item = data?.item;
 	const title = item?.title;
 	useEffect(() => {
 		if (title) onTitleChange?.(title);
 	}, [title, onTitleChange]);
-	const showBar = !!data && data.canReturn;
-	// G: a member opening a ready item with a pull request reads it from GitHub (once per opening;
-	// the server keeps a read 20 s).
-	const refresh = useRefreshPullRequest(projectId, teamId);
-	// Only when the route would allow it (a member with project write), never a silent 403.
-	const hasPr = !!currentPullRequest(data?.merge)?.canRefresh;
-	const refreshed = useRef<string | null>(null);
-	useEffect(() => {
-		if (!itemId) refreshed.current = null;
-		if (!enabled || !itemId || !hasPr || refreshed.current === itemId) return;
-		refreshed.current = itemId;
-		refresh.mutate({ itemId });
-	}, [enabled, itemId, hasPr, refresh.mutate]);
+	// A member who may write (and the team active, the item in review or ready): 要求修改 / 合并.
+	const showBar = !!data && data.canMessageCoordinator;
 	return (
 		<Box
 			data-testid="team-work-item"
@@ -890,7 +813,7 @@ export function TeamWorkItemView({
 									tt="none"
 									data-mark={mark}
 								>
-									{t(`teams.page.marks.${mark}`, { key: item.exclusiveKey ?? "" })}
+									{t(`teams.page.marks.${mark}`)}
 								</Badge>
 							))}
 					</Group>
@@ -942,12 +865,12 @@ export function TeamWorkItemView({
 						paddingBottom: "max(var(--mantine-spacing-sm), env(safe-area-inset-bottom))",
 					}}
 				>
-					<ReturnBar
+					<RequestBar
 						projectId={projectId}
 						teamId={teamId}
 						detail={data}
-						returning={returning}
-						setReturning={setReturning}
+						revising={revising}
+						setRevising={setRevising}
 					/>
 				</Box>
 			)}
@@ -960,7 +883,7 @@ export function TeamWorkDrawer({
 	projectId,
 	teamId,
 	itemId,
-	startReturning,
+	startRevising,
 	phone,
 	onClose,
 	onOpenSession,
@@ -969,8 +892,8 @@ export function TeamWorkDrawer({
 	projectId: string;
 	teamId: string;
 	itemId: string | null;
-	/** Opened from a card's 退回: the reason is open at once. */
-	startReturning?: boolean;
+	/** Opened from a card's 要求修改: the text is open at once. */
+	startRevising?: boolean;
 	phone: boolean;
 	onClose: () => void;
 	onOpenSession?: (narratorId: string) => void;
@@ -995,7 +918,7 @@ export function TeamWorkDrawer({
 				projectId={projectId}
 				teamId={teamId}
 				itemId={itemId}
-				startReturning={startReturning}
+				startRevising={startRevising}
 				onClose={onClose}
 				onOpenSession={onOpenSession}
 				onOpenItem={onOpenItem}

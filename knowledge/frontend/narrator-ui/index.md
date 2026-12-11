@@ -26,7 +26,7 @@ anchors:
   - frontend/components/narrator/knowledge/
   - frontend/components/narrator/mock/
 status: draft
-verified_at: 44602af4383e505ce0752213ec3df926f6edafcd
+verified_at: 83e2424661337667518a244a4073b2b666e9d915
 keywords:
   - NarratorPanel
   - onConnectionChange
@@ -61,7 +61,7 @@ keywords:
 - `useNarratorPanelWS.ts:handlePlanReflect`：「计划反思」按钮的回调（`PermissionCallbacks.onPlanReflect`，类型在 `narrator-panel-types.ts`）。调 `api.reflectPlan`，先隐藏按钮、不乐观移除权限；409 时触发面板对账，其他错误恢复按钮并提示 `planReflectFailed`。
 - `useNarratorPanelWS.ts`：在线 `waiting` 不建 panel-state timer；仅页面可见、WS 离线、状态仍为 `waiting` 且没有待处理权限时，每 5 秒安全对账，不额外立即读一次。初始/连接边界和 `onControlPlaneRecovery` 各有对账入口，恢复时提升权限与缓冲代际；状态完整小补丁直接更新详情缓存，旧稀疏帧与子代理状态只在生命周期边界补读（见[数据获取与实时同步](../data-flow.md)）。
 - 面板快照共享以挂载级 `readScope` 隔离：PanelWS 按 token/userId/narratorId 创建并显式交给 Composer；API 用 WeakMap 存仅在途池，键包含 token、叙述者、权限与 buffer 双游标，不复用别的面板订阅前的读、不缓存已完成权限。已在线挂载算 `initial`，真实连接边缘/前台恢复才 `fresh` 并提升权限/buffer 代际；监听原始连接回调，不靠 React 合并后的 boolean 判断重连。身份未就绪不匿名预读，token 变化中止并丢弃旧结果（`lib/api/narrators.ts`、`lib/narrator-panel-state.ts`）。
-- 首屏 `GET /:id/ui-summary` 在 Worker 读取 ACL 小列并逐请求校验，响应 ≤2 KiB，仅 `narratorId/canWrite/activeTerminalCount/discussion(roomId|null,unread,unreadCapped)`；只查已有讨论室，不创建房间/成员、不读终端实体/所有房间未读。面板徽标、路由与终端权限门共用身份隔离查询（30 秒 stale、60 秒 GC）；未知或失败的写权限不允许打开终端。事件更新先取消旧 HTTP，计数帧不续期 ACL 新鲜度，access 变化先置不可写再重查。
+- 首屏 `GET /:id/ui-summary` 在 Worker 读取 ACL 小列并逐请求校验，响应 ≤2 KiB，仅 `narratorId/canWrite/teamProjectReadOnly/activeTerminalCount/discussion(roomId|null,unread,unreadCapped)`（`teamProjectReadOnly`：能写但对团队项目只读、驱动不了这个协调者，只在 `canWrite` 时多一次 `project_teams` 主键探测；旧服务端不带时按 false）；只查已有讨论室，不创建房间/成员、不读终端实体/所有房间未读。面板徽标、路由与终端权限门共用身份隔离查询（30 秒 stale、60 秒 GC）；未知或失败的写权限不允许打开终端。事件更新先取消旧 HTTP，计数帧不续期 ACL 新鲜度，access 变化先置不可写再重查。
 - `panel-source.ts`：给面板源码守卫测试读取源文件的辅助（面板本身无法单元挂载，若干不变量靠读源码断言）；移动 `NarratorPanel.tsx` 前要全仓搜旧路径。
 - `list/`：叙述者列表页的卡片与筛选（`NarratorListCard`、`narrator-list-utils`），被 `routes/narrators/index.tsx`、`archived.tsx` 使用。
 - `knowledge/`：把知识库条目嵌入面板的内容视图（`KnowledgeEntryPanelContent`）。

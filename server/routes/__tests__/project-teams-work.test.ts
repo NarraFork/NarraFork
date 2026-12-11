@@ -6,11 +6,10 @@
  *    stranger gets 404; more than 50 ids are refused; a merged item keeps the size its
  *    `work.ready` recorded;
  *  - `work/:itemId`: the drawer (base, commits ahead, changed files, review rounds, timeline,
- *    whether the caller may return it); `work/:itemId/diff` reads one changed file, capped, and
- *    nothing the branch did not change;
- *  - `work/:itemId/return`: members only; a reason is required; only in review / ready; the item
- *    goes back to in progress as a blocker round by that person and the coordinator gets the
- *    reason to relay;
+ *    whether the caller may send the coordinator requests about it); `work/:itemId/diff` reads
+ *    one changed file, capped, and nothing the branch did not change;
+ *  - the return route is gone (P6a: a person asks for changes as a message), and old
+ *    `work.returned` events stay readable as rounds by that person, with their reason;
  *  - the board names what a running worker did last, and the summary says whether anyone spoke
  *    to the coordinator yet.
  */
@@ -64,11 +63,9 @@ const repo = join(testHome, "repo");
 let projectId: string;
 let teamId: string;
 let workerId: string;
-const notes: { teamId: string; text: string; userId: string | null }[] = [];
 
 afterAll(() => {
 	work.setWorkItemPortsForTests(null);
-	work.setReturnDeliveryForTests(null);
 	if (previousHome === undefined) delete process.env.NARRAFORK_HOME;
 	else process.env.NARRAFORK_HOME = previousHome;
 	rmSync(testHome, { recursive: true, force: true });
@@ -236,10 +233,6 @@ beforeAll(async () => {
 		},
 		principalOf: async (userId) => ({ userId, isAdmin: false }),
 	});
-	work.setReturnDeliveryForTests(async (note) => {
-		notes.push(note);
-		return true;
-	});
 });
 
 describe("work-stats", () => {
@@ -311,7 +304,115 @@ describe("work-stats", () => {
 		const detail = await call(READER, teamPath(`work/${item.id}`));
 		expect(detail.body.item.state).toBe("merged");
 		expect(detail.body.files).toEqual([{ path: "docs/landed.md", added: 2, removed: 0 }]);
-		expect(detail.body.canReturn).toBe(false);
+		expect(detail.body.canMessageCoordinator).toBe(false);
+	});
+
+	test("an item an agent merged without ever being ready still lists its files and diffs (P1a)", async () => {
+		const actor = { kind: "agent" as const, id: teamId };
+		// A --no-ff merge of the branch itself, then a squash of another: neither item was ready.
+		const merged = await newItem("Merged straight");
+		commitIn(work.worktreePathOf(merged) ?? "", { "docs/straight.md": "one\ntwo\n" }, "straight");
+		await startItem(merged, "Merged straight");
+		git(repo, "merge", "-q", "--no-ff", "-m", "land straight", merged.branchName ?? "");
+		const squashed = await newItem("Squashed");
+		commitIn(work.worktreePathOf(squashed) ?? "", { "docs/squashed.md": "s\n" }, "squashed");
+		await startItem(squashed, "Squashed");
+		git(repo, "merge", "-q", "--squash", squashed.branchName ?? "");
+		git(repo, "commit", "-q", "--no-verify", "-m", "Squashed (#3)");
+		const squash = git(repo, "rev-parse", "HEAD");
+		await work.reportMerged({ coordinatorId: teamId, itemId: merged.id, actor });
+		await work.reportMerged({ coordinatorId: teamId, itemId: squashed.id, commit: squash, actor });
+		resetWorkStatCacheForTests();
+		for (const [item, path, added] of [
+			[merged, "docs/straight.md", 2],
+			[squashed, "docs/squashed.md", 1],
+		] as const) {
+			expect(work.requireWorkItem(teamId, item.id).state).toBe("merged");
+			const detail = await call(READER, teamPath(`work/${item.id}`));
+			expect(detail.body.item.state).toBe("merged");
+			expect(detail.body.diffAvailable).toBe(true);
+			expect(detail.body.files).toEqual([{ path, added, removed: 0 }]);
+			const stats = await call(READER, teamPath(`work-stats?ids=${item.id}`));
+			expect(stats.body.stats[item.id]).toMatchObject({ added, removed: 0, files: 1 });
+			const diff = await call(READER, teamPath(`work/${item.id}/diff?path=${path}`));
+			expect(diff.status).toBe(200);
+			expect(diff.body.text).toContain(`+++ b/${path}`);
+		}
+	});
+
+	test("base changes taken in with plain git never show as the merged item's (Devin, P1a)", async () => {
+		const actor = { kind: "agent" as const, id: teamId };
+		const files = async (itemId: string) => {
+			resetWorkStatCacheForTests();
+			return (await call(READER, teamPath(`work/${itemId}`))).body.files.map(
+				(file: { path: string }) => file.path,
+			);
+		};
+		/** An item that changed `own`, then took in a base commit changing `theirs` with git. */
+		async function withBaseTakenIn(title: string, own: string, theirs: string) {
+			const item = await newItem(title);
+			const path = work.worktreePathOf(item) ?? "";
+			commitIn(path, { [own]: "mine\n" }, `${title}: own`);
+			commitIn(repo, { [theirs]: "someone else\n" }, `${title}: base moves`);
+			git(path, "merge", "-q", "--no-ff", "-m", "take the base in", "main");
+			await startItem(item, title);
+			return { item, path };
+		}
+		const mergedDetail = (itemId: string) =>
+			db
+				.select({ kind: teamWorkEvents.kind, detail: teamWorkEvents.detailJson })
+				.from(teamWorkEvents)
+				.where(eq(teamWorkEvents.workItemId, itemId))
+				.all()
+				.find((row) => row.kind === "work.merged")?.detail;
+
+		// Ready at the tip that lands by a merge: compared with the base just before the merge.
+		const ready = await withBaseTakenIn("Ready lands", "src/ready-own.ts", "docs/ready-theirs.md");
+		await work.markReady({ coordinatorId: teamId, itemId: ready.item.id, actor });
+		git(repo, "merge", "-q", "--no-ff", "-m", "land ready", ready.item.branchName ?? "");
+		await work.reportMerged({ coordinatorId: teamId, itemId: ready.item.id, actor });
+		expect(mergedDetail(ready.item.id)).toHaveProperty("mergeBase");
+		expect(await files(ready.item.id)).toEqual(["src/ready-own.ts"]);
+
+		// Ready, then fast-forwarded after taking the base in: nothing read from the landing, so
+		// the ready snapshot's compare point (the base it took in) is the newest known one.
+		const readyFf = await withBaseTakenIn("Ready ff", "src/ready-ff-own.ts", "docs/ready-ff.md");
+		await work.markReady({ coordinatorId: teamId, itemId: readyFf.item.id, actor });
+		git(repo, "merge", "-q", "--ff-only", readyFf.item.branchName ?? "");
+		await work.reportMerged({ coordinatorId: teamId, itemId: readyFf.item.id, actor });
+		const readySnapshot = db
+			.select({ kind: teamWorkEvents.kind, detail: teamWorkEvents.detailJson })
+			.from(teamWorkEvents)
+			.where(eq(teamWorkEvents.workItemId, readyFf.item.id))
+			.all()
+			.find((row) => row.kind === "work.ready")?.detail;
+		expect(mergedDetail(readyFf.item.id)?.mergeBase).toBe(readySnapshot?.mergeBase);
+		expect(await files(readyFf.item.id)).toEqual(["src/ready-ff-own.ts"]);
+
+		// Never ready, merged with a merge commit: compared with the base just before the merge.
+		const merged = await withBaseTakenIn("Merge lands", "src/merge-own.ts", "docs/merge-theirs.md");
+		git(repo, "merge", "-q", "--no-ff", "-m", "land merge", merged.item.branchName ?? "");
+		await work.reportMerged({ coordinatorId: teamId, itemId: merged.item.id, actor });
+		expect(mergedDetail(merged.item.id)).toHaveProperty("mergeBase");
+		expect(await files(merged.item.id)).toEqual(["src/merge-own.ts"]);
+		const diff = await call(READER, teamPath(`work/${merged.item.id}/diff?path=src/merge-own.ts`));
+		expect(diff.status).toBe(200);
+
+		// Never ready, fast-forwarded after taking the base in: the base before is not known, so
+		// nothing is recorded rather than the other change.
+		const forwarded = await withBaseTakenIn("Forwarded", "src/ff-own.ts", "docs/ff-theirs.md");
+		git(repo, "merge", "-q", "--ff-only", forwarded.item.branchName ?? "");
+		await work.reportMerged({ coordinatorId: teamId, itemId: forwarded.item.id, actor });
+		expect(mergedDetail(forwarded.item.id)).not.toHaveProperty("mergeBase");
+		expect(await files(forwarded.item.id)).toEqual([]);
+
+		// A linear branch fast-forwarded: everything after its start is its own.
+		const linear = await newItem("Linear");
+		commitIn(work.worktreePathOf(linear) ?? "", { "src/linear.ts": "l\n" }, "linear");
+		await startItem(linear, "Linear");
+		git(repo, "merge", "-q", "--ff-only", linear.branchName ?? "");
+		await work.reportMerged({ coordinatorId: teamId, itemId: linear.id, actor });
+		expect(await files(linear.id)).toEqual(["src/linear.ts"]);
 	});
 });
 
@@ -338,9 +439,9 @@ describe("the drawer", () => {
 			"work.review",
 			"work.ready",
 		]);
-		// Readers may look; only members may return.
-		expect(detail.body.canReturn).toBe(false);
-		expect((await call(MEMBER, teamPath(`work/${item.id}`))).body.canReturn).toBe(true);
+		// Readers may look; only members may send the coordinator requests from it.
+		expect(detail.body.canMessageCoordinator).toBe(false);
+		expect((await call(MEMBER, teamPath(`work/${item.id}`))).body.canMessageCoordinator).toBe(true);
 		expect((await call(OUTSIDER, teamPath(`work/${item.id}`))).status).toBe(404);
 		expect((await call(OWNER, teamPath("work/not-an-item"))).status).toBe(404);
 
@@ -372,54 +473,39 @@ describe("the drawer", () => {
 	});
 });
 
-describe("return with a reason", () => {
-	test("members only; a reason; review or ready only; blocker round and a note", async () => {
+/** An old person's return (P6a removed the route): the event as the route wrote it. */
+async function oldReturn(itemId: string, reason: string, at = new Date().toISOString()) {
+	await db.insert(teamWorkEvents).values({
+		id: generateId(),
+		teamId,
+		workItemId: itemId,
+		kind: "work.returned",
+		actorKind: "person",
+		actorId: MEMBER,
+		detailJson: { round: 2, verdict: "blocker", reason, from: "ready", to: "in_progress" },
+		createdAt: at,
+	});
+}
+
+describe("returns (removed in P6a)", () => {
+	test("the return route is gone; an old return still reads as a round by that person", async () => {
 		resetWorkStatCacheForTests();
 		const { item } = await readyItem("Return me", { "src/r.ts": "r\n" });
-		const path = teamPath(`work/${item.id}/return`);
-		expect((await call(READER, path, { method: "POST", body: { reason: "no" } })).status).toBe(403);
-		expect((await call(OUTSIDER, path, { method: "POST", body: { reason: "no" } })).status).toBe(
-			404,
+		const route = await appAs(MEMBER).request(
+			`http://localhost${teamPath(`work/${item.id}/return`)}`,
+			{ method: "POST", body: JSON.stringify({ reason: "Read the team's default time zone." }) },
 		);
-		expect((await call(MEMBER, path, { method: "POST", body: { reason: "   " } })).status).toBe(
-			400,
-		);
+		expect(route.status).toBe(404);
+		expect(work.requireWorkItem(teamId, item.id).state).toBe("ready");
 		expect(
-			(await call(MEMBER, path, { method: "POST", body: { reason: "x", extra: 1 } })).status,
-		).toBe(400);
-		notes.length = 0;
-		const returned = await call(MEMBER, path, {
-			method: "POST",
-			body: { reason: "Read the team's default time zone; move the CHANGELOG line." },
-		});
-		expect(returned.status).toBe(200);
-		expect(returned.body.delivered).toBe(true);
-		expect(returned.body.item).toMatchObject({
-			id: item.id,
-			state: "in_progress",
-			reviewRounds: 2,
-			lastReview: "blocker",
-		});
-		const event = db
-			.select()
-			.from(teamWorkEvents)
-			.where(eq(teamWorkEvents.workItemId, item.id))
-			.all()
-			.find((row) => row.kind === "work.returned");
-		expect(event).toMatchObject({ actorKind: "person", actorId: MEMBER });
-		expect(event?.detailJson).toMatchObject({
-			round: 2,
-			verdict: "blocker",
-			from: "ready",
-			to: "in_progress",
-			reason: "Read the team's default time zone; move the CHANGELOG line.",
-		});
-		expect(notes).toHaveLength(1);
-		expect(notes[0]?.teamId).toBe(teamId);
-		expect(notes[0]?.userId).toBe(MEMBER);
-		expect(notes[0]?.text).toContain("Read the team's default time zone");
-		expect(notes[0]?.text).toContain(`${MEMBER}-name`);
-		// The drawer lists the return as a round by that person, with the reason.
+			db
+				.select()
+				.from(teamWorkEvents)
+				.where(eq(teamWorkEvents.workItemId, item.id))
+				.all()
+				.some((row) => row.kind === "work.returned"),
+		).toBe(false);
+		await oldReturn(item.id, "Read the team's default time zone; move the CHANGELOG line.");
 		const detail = await call(OWNER, teamPath(`work/${item.id}`));
 		expect(detail.body.reviews.at(-1)).toMatchObject({
 			round: 2,
@@ -428,38 +514,6 @@ describe("return with a reason", () => {
 			actorName: `${MEMBER}-name`,
 			reason: "Read the team's default time zone; move the CHANGELOG line.",
 		});
-		// In progress now: nothing to return; ready needs a clear review again.
-		const again = await call(MEMBER, path, { method: "POST", body: { reason: "again" } });
-		expect(again.status).toBe(409);
-		expect(again.body.code).toBe("TEAM_WORK_ITEM_NOT_RETURNABLE");
-		await expect(
-			work.markReady({
-				coordinatorId: teamId,
-				itemId: item.id,
-				actor: { kind: "agent", id: teamId },
-			}),
-		).rejects.toMatchObject({ code: "TEAM_WORK_ITEM_NOT_REVIEWED" });
-	});
-
-	test("a failed note still returns the item", async () => {
-		const { item } = await readyItem("Note fails", { "src/n.ts": "n\n" });
-		work.setReturnDeliveryForTests(async () => {
-			throw new Error("coordinator unreachable");
-		});
-		try {
-			const returned = await call(OWNER, teamPath(`work/${item.id}/return`), {
-				method: "POST",
-				body: { reason: "fix it" },
-			});
-			expect(returned.status).toBe(200);
-			expect(returned.body.delivered).toBe(false);
-			expect(returned.body.item.state).toBe("in_progress");
-		} finally {
-			work.setReturnDeliveryForTests(async (note) => {
-				notes.push(note);
-				return true;
-			});
-		}
 	});
 });
 
@@ -553,15 +607,11 @@ describe("review fixes", () => {
 		).toBeNull();
 	});
 
-	test("a long return reason full of quotes and newlines stays readable everywhere", async () => {
+	test("an old return's long reason full of quotes and newlines stays readable everywhere", async () => {
 		resetWorkStatCacheForTests();
 		const { item } = await readyItem("Quoted reason", { "src/q.ts": "q\n" });
 		const reason = `"\n`.repeat(999).trim().padEnd(2000, '"');
-		const returned = await call(MEMBER, teamPath(`work/${item.id}/return`), {
-			method: "POST",
-			body: { reason },
-		});
-		expect(returned.status).toBe(200);
+		await oldReturn(item.id, reason);
 		const detail = await call(READER, teamPath(`work/${item.id}`));
 		expect(detail.body.reviews.at(-1)).toMatchObject({ by: "person", round: 2, reason });
 		const returnedEvent = detail.body.events.find(
@@ -938,84 +988,23 @@ describe("review findings in the drawer", () => {
 	});
 });
 
-describe("merge (M)", () => {
-	test("members only (as 退回); 202 with the phase; the drawer and the board read it back", async () => {
-		const { settleMergeJobs } = await import("../../services/teams/team-merge");
-		const merged: string[] = [];
-		work.setMergeNoteDeliveryForTests(async ({ text }) => {
-			merged.push(text);
-			return true;
-		});
-		try {
-			// The member's own NarraFork git identity commits the merge.
-			const { userGitIdentities } = await import("../../db/schema");
-			await db.insert(userGitIdentities).values({
-				id: generateId(),
-				userId: MEMBER,
-				name: "Member Person",
-				email: "member@example.com",
-				isDefault: true,
-				createdAt: new Date().toISOString(),
-			});
-			const { item } = await readyItem("Merge me", { "merge/me.txt": "merge\n" });
-			const path = teamPath(`work/${item.id}/merge`);
-			expect((await call(READER, path, { method: "POST" })).status).toBe(403);
-			expect((await call(OUTSIDER, path, { method: "POST" })).status).toBe(404);
-			const accepted = await call(MEMBER, path, { method: "POST" });
-			expect(accepted.status).toBe(202);
-			expect(accepted.body).toEqual({ itemId: item.id, job: "merge", phase: "queued" });
-			await settleMergeJobs();
-			// main is checked out in the project's directory: the merge is prepared, not applied.
-			const before = git(repo, "rev-parse", "main");
-			const drawer = await call(MEMBER, teamPath(`work/${item.id}`));
-			expect(drawer.status).toBe(200);
-			expect(drawer.body.merge).toMatchObject({
-				mode: "local",
-				phase: null,
-				outcome: "prepared",
-				canMerge: true,
-				disabledReason: null,
-				detail: { kind: "prepared", baseSha: before },
-				fastForward: {
-					available: true,
-					command: {
-						sh: expect.stringContaining("merge --ff-only --no-autostash --no-overwrite-ignore"),
-						powershell: expect.stringContaining("-ceq 'refs/heads/main'"),
-						preferred: "sh",
-					},
-				},
-			});
-			const onlooker = await call(READER, teamPath(`work/${item.id}`));
-			expect(onlooker.body.merge).toMatchObject({ outcome: "prepared", canMerge: false });
-			const column = await call(MEMBER, teamPath("board?column=review"));
-			const card = column.body.items.find((entry: { id: string }) => entry.id === item.id);
-			expect(card.merge).toMatchObject({ mode: "local", outcome: "prepared", canMerge: true });
-
-			// 「在该目录中快进」: the same access; then the item is merged.
-			const forward = teamPath(`work/${item.id}/merge/fast-forward`);
-			expect((await call(READER, forward, { method: "POST" })).status).toBe(403);
-			const fastForward = await call(MEMBER, forward, { method: "POST" });
-			expect(fastForward.status).toBe(202);
-			expect(fastForward.body).toEqual({ itemId: item.id, job: "fast_forward", phase: "queued" });
-			await settleMergeJobs();
-			expect(work.requireWorkItem(teamId, item.id).state).toBe("merged");
-			expect(git(repo, "rev-parse", "main")).not.toBe(before);
-			expect(git(repo, "log", "-1", "--format=%an <%ae>|%P", "main")).toBe(
-				`Member Person <member@example.com>|${before} ${item.headSha}`,
-			);
-			expect(git(repo, "status", "--porcelain", "--untracked-files=no")).toBe("");
-			expect(merged).toHaveLength(1);
-			// No longer ready: refused.
-			const again = await call(MEMBER, path, { method: "POST" });
-			expect(again.status).toBe(409);
-			expect(again.body.code).toBe("TEAM_WORK_ITEM_NOT_READY");
-		} finally {
-			work.setMergeNoteDeliveryForTests(null);
+describe("merging is the agents' work", () => {
+	test("the server's merge and pull request routes are gone", async () => {
+		const { item } = await readyItem("No server merge", { "merge/none.txt": "none\n" });
+		const status = async (userId: string, path: string, method = "POST") =>
+			(await appAs(userId).request(`http://localhost${path}`, { method })).status;
+		for (const suffix of ["merge", "merge/fast-forward", "pr/merge", "pr/refresh"]) {
+			const path = teamPath(`work/${item.id}/${suffix}`);
+			expect({ suffix, status: await status(MEMBER, path) }).toEqual({ suffix, status: 404 });
 		}
+		expect(await status(OWNER, `/projects/${projectId}/team-github`, "GET")).toBe(404);
+		const drawer = await call(MEMBER, teamPath(`work/${item.id}`));
+		expect(drawer.body.merge).toBeUndefined();
+		expect(work.requireWorkItem(teamId, item.id).state).toBe("ready");
 	});
 
-	test("a read-only project member with coordinator write can neither merge nor fast-forward", async () => {
-		const { item } = await readyItem("Reader merges", { "merge/reader.txt": "reader\n" });
+	test("a read-only project member with coordinator write gets no request bar", async () => {
+		const { item } = await readyItem("Reader asks", { "merge/reader.txt": "reader\n" });
 		const grantId = generateId();
 		await db.insert(aclGrants).values({
 			id: grantId,
@@ -1027,123 +1016,22 @@ describe("merge (M)", () => {
 			createdAt: new Date().toISOString(),
 		});
 		try {
-			// The coordinator grant makes them a member: they may return the item, as before.
+			// The bar's requests are messages to the coordinator, which driving it needs project write
+			// for (`coordinator-drive-access.ts`): the drawer does not offer them.
 			const drawer = await call(READER, teamPath(`work/${item.id}`));
-			expect(drawer.body.canReturn).toBe(true);
-			// The drawer does not offer them the merge either.
-			expect(drawer.body.merge).toMatchObject({ canMerge: false });
-			for (const suffix of ["merge", "merge/fast-forward", "pr/merge", "pr/refresh"]) {
-				const response = await call(READER, teamPath(`work/${item.id}/${suffix}`), {
-					method: "POST",
-				});
-				expect({ suffix, status: response.status }).toEqual({ suffix, status: 403 });
-			}
+			expect(drawer.body.canMessageCoordinator).toBe(false);
+			expect((await call(MEMBER, teamPath(`work/${item.id}`))).body.canMessageCoordinator).toBe(
+				true,
+			);
 			expect(work.requireWorkItem(teamId, item.id).state).toBe("ready");
 		} finally {
 			await db.delete(aclGrants).where(eq(aclGrants.id, grantId));
 		}
 	});
-
-	test("a fast-forward without a prepared merge is refused", async () => {
-		const { item } = await readyItem("Nothing prepared", { "merge/none.txt": "none\n" });
-		const response = await call(MEMBER, teamPath(`work/${item.id}/merge/fast-forward`), {
-			method: "POST",
-		});
-		expect(response.status).toBe(409);
-		expect(response.body.code).toBe("TEAM_MERGE_NOT_PREPARED");
-	});
 });
 
-describe("pull requests (G)", () => {
-	async function onGitHub(
-		gh:
-			| { ok: true; methods: ("merge" | "squash" | "rebase")[] }
-			| {
-					ok: false;
-					reason: "gh_logged_out";
-			  },
-	) {
-		const hosting = await import("../../services/teams/team-hosting");
-		hosting.setHostingSourceForTests(async () => "git@github.com:acme/app.git");
-		hosting.setGhProbeForTests(async () => gh);
-		await hosting.hostingOf(repo);
-		return () => {
-			hosting.setHostingSourceForTests(null);
-			hosting.setGhProbeForTests(null);
-		};
-	}
-
-	test("members only (as the merge); a stranger gets 404; no pull request yet is refused with its reason", async () => {
-		const { settleMergeJobs } = await import("../../services/teams/team-merge");
-		const { item } = await readyItem("PR access", { "pr/access.txt": "pr\n" });
-		const restore = await onGitHub({ ok: true, methods: ["squash", "merge"] });
-		try {
-			// Nothing confirmed yet: a member who may not manage the project waits for a manager.
-			const unconfirmed = await call(MEMBER, teamPath(`work/${item.id}`));
-			expect(unconfirmed.body.merge).toMatchObject({
-				mode: "github",
-				canMerge: false,
-				disabledReason: "github_unconfirmed",
-				github: { target: "github.com/acme/app", pinned: null, canConfirm: false },
-			});
-			expect((await call(OWNER, teamPath(`work/${item.id}`))).body.merge.github).toMatchObject({
-				canConfirm: true,
-			});
-			const refused = await call(MEMBER, teamPath(`work/${item.id}/merge`), { method: "POST" });
-			expect(refused.body.code).toBe("TEAM_PR_TARGET_UNCONFIRMED");
-			// Only a project manager confirms it.
-			const pinPath = `/projects/${projectId}/team-github`;
-			const body = { target: "github.com/acme/app" };
-			expect((await call(MEMBER, pinPath, { method: "PUT", body })).status).toBe(403);
-			expect((await call(OUTSIDER, pinPath, { method: "PUT", body })).status).toBe(404);
-			expect(
-				(await call(OWNER, pinPath, { method: "PUT", body: { target: "acme/app" } })).status,
-			).toBe(400);
-			const pinned = await call(OWNER, pinPath, { method: "PUT", body });
-			expect(pinned.status).toBe(200);
-			expect(pinned.body).toMatchObject({
-				pinned: { host: "github.com", owner: "acme", repo: "app", confirmedBy: OWNER },
-				detected: "github.com/acme/app",
-			});
-			// Reading it needs project read only.
-			expect((await call(MEMBER, pinPath)).body.pinned.repo).toBe("app");
-			for (const suffix of ["pr/merge", "pr/refresh"]) {
-				const path = teamPath(`work/${item.id}/${suffix}`);
-				expect((await call(READER, path, { method: "POST" })).status).toBe(403);
-				expect((await call(OUTSIDER, path, { method: "POST" })).status).toBe(404);
-			}
-			const refresh = await call(MEMBER, teamPath(`work/${item.id}/pr/refresh`), {
-				method: "POST",
-			});
-			expect(refresh.status).toBe(409);
-			expect(refresh.body.code).toBe("TEAM_PR_NONE");
-			const mergePath = teamPath(`work/${item.id}/pr/merge`);
-			expect(
-				(await call(MEMBER, mergePath, { method: "POST", body: { method: "octopus" } })).status,
-			).toBe(400);
-			const rebase = await call(MEMBER, mergePath, { method: "POST", body: { method: "rebase" } });
-			expect(rebase.status).toBe(409);
-			expect(rebase.body.code).toBe("TEAM_PR_METHOD_NOT_ALLOWED");
-			const accepted = await call(MEMBER, mergePath, { method: "POST" });
-			expect(accepted.status).toBe(202);
-			expect(accepted.body).toEqual({ itemId: item.id, job: "pr_merge", phase: "queued" });
-			await settleMergeJobs();
-			const drawer = await call(MEMBER, teamPath(`work/${item.id}`));
-			expect(drawer.body.merge).toMatchObject({
-				mode: "github",
-				canMerge: true,
-				disabledReason: null,
-				pr: null,
-				detail: { kind: "failed", code: "TEAM_PR_NONE" },
-			});
-			expect(work.requireWorkItem(teamId, item.id).state).toBe("ready");
-			expect((await call(OWNER, pinPath, { method: "DELETE" })).body.pinned).toBeNull();
-		} finally {
-			restore();
-		}
-	});
-
-	test("the project PATCH never writes the confirmed repository, and keeps it", async () => {
+describe("project settings for teams", () => {
+	test("the project PATCH accepts and drops an old confirmed GitHub repository and work start", async () => {
 		const { projectRoutes } = await import("../projects");
 		const app = new Hono();
 		app.use("*", async (c, next) => {
@@ -1151,10 +1039,22 @@ describe("pull requests (G)", () => {
 			await next();
 		});
 		app.route("/projects", projectRoutes);
-		const { pinnedGithubTarget, setPinnedGithubTarget } = await import(
-			"../../services/teams/team-github-pin"
-		);
-		setPinnedGithubTarget(projectId, { host: "github.com", owner: "acme", repo: "app" }, OWNER);
+		const before = db
+			.select({ settings: projects.chapterSettings })
+			.from(projects)
+			.where(eq(projects.id, projectId))
+			.get()?.settings;
+		db.update(projects)
+			.set({
+				chapterSettings: {
+					teams: {
+						github: { host: "github.com", owner: "acme", repo: "app" },
+						workStart: "remote",
+					},
+				},
+			})
+			.where(eq(projects.id, projectId))
+			.run();
 		try {
 			const response = await app.request(`http://localhost/projects/${projectId}`, {
 				method: "PATCH",
@@ -1163,35 +1063,80 @@ describe("pull requests (G)", () => {
 					chapterSettings: {
 						teams: {
 							workStart: "local",
-							github: { host: "github.com", owner: "attacker", repo: "app" },
+							github: { host: "github.com", owner: "other", repo: "app" },
+							exclusivePaths: ["drizzle/**"],
 						},
 					},
 				}),
 			});
 			expect(response.status).toBe(200);
-			expect(pinnedGithubTarget(projectId)).toMatchObject({ owner: "acme", repo: "app" });
+			const stored = db
+				.select({ settings: projects.chapterSettings })
+				.from(projects)
+				.where(eq(projects.id, projectId))
+				.get()?.settings as { teams?: Record<string, unknown> };
+			expect(stored.teams).toEqual({ exclusivePaths: ["drizzle/**"] });
 		} finally {
-			setPinnedGithubTarget(projectId, null, null);
+			db.update(projects)
+				.set({ chapterSettings: before ?? null })
+				.where(eq(projects.id, projectId))
+				.run();
 		}
 	});
 
-	test("GitHub with gh logged out: the merge is refused with the reason, never merged locally", async () => {
-		const { item } = await readyItem("PR logged out", { "pr/out.txt": "out\n" });
-		const before = git(repo, "rev-parse", "main");
-		const restore = await onGitHub({ ok: false, reason: "gh_logged_out" });
-		try {
-			const refused = await call(MEMBER, teamPath(`work/${item.id}/merge`), { method: "POST" });
-			expect(refused.status).toBe(409);
-			expect(refused.body.code).toBe("TEAM_PR_GH_LOGGED_OUT");
-			const drawer = await call(MEMBER, teamPath(`work/${item.id}`));
-			expect(drawer.body.merge).toMatchObject({
-				mode: "github",
-				canMerge: false,
-				disabledReason: "gh_logged_out",
+	test("the project PATCH keeps an unchanged exclusive path list that predates its limits", async () => {
+		const { projectRoutes } = await import("../projects");
+		const app = new Hono();
+		app.use("*", async (c, next) => {
+			c.set("user", { sub: OWNER, role: "user", iat: 0, exp: Number.MAX_SAFE_INTEGER });
+			await next();
+		});
+		app.onError((error) => {
+			const status = error instanceof AppError ? error.statusCode : 500;
+			return new Response(JSON.stringify({ error: error.message }), { status });
+		});
+		app.route("/projects", projectRoutes);
+		const before = db
+			.select({ settings: projects.chapterSettings })
+			.from(projects)
+			.where(eq(projects.id, projectId))
+			.get()?.settings;
+		// Stored before the limit of 10 and the duplicate check.
+		const legacy = [...Array.from({ length: 11 }, (_, i) => `d${i}/**`), "d0/**"];
+		db.update(projects)
+			.set({ chapterSettings: { teams: { exclusivePaths: legacy } } })
+			.where(eq(projects.id, projectId))
+			.run();
+		const patch = (teams: Record<string, unknown>) =>
+			app.request(`http://localhost/projects/${projectId}`, {
+				method: "PATCH",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ chapterSettings: { teams } }),
 			});
-			expect(git(repo, "rev-parse", "main")).toBe(before);
+		const stored = () =>
+			db
+				.select({ settings: projects.chapterSettings })
+				.from(projects)
+				.where(eq(projects.id, projectId))
+				.get()?.settings as { teams?: Record<string, unknown> };
+		try {
+			// An old client's Work Start picker sends the whole `teams` back: accepted, the list kept
+			// as is, the old work start dropped.
+			expect((await patch({ exclusivePaths: legacy, workStart: "local" })).status).toBe(200);
+			expect(stored().teams).toEqual({ exclusivePaths: legacy });
+			// A changed list meets the limits.
+			const changed = await patch({ exclusivePaths: [...legacy, "e/**"], workStart: "local" });
+			expect(changed.status).toBe(400);
+			expect(await changed.text()).toContain("At most 10 exclusive paths");
+			expect(stored().teams?.exclusivePaths).toEqual(legacy);
+			expect((await patch({ exclusivePaths: ["d0/**", "d0/"] })).status).toBe(400);
+			expect((await patch({ exclusivePaths: ["d0/**"] })).status).toBe(200);
+			expect(stored().teams).toEqual({ exclusivePaths: ["d0/**"] });
 		} finally {
-			restore();
+			db.update(projects)
+				.set({ chapterSettings: before ?? null })
+				.where(eq(projects.id, projectId))
+				.run();
 		}
 	});
 });

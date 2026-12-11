@@ -69,6 +69,7 @@ import { markNugCachedModelUnavailable } from "../../lib/nug-model-cache";
 import { resolveEffectiveRelaxedPlan } from "../../lib/permission-modes";
 import {
 	getBotModePrompt,
+	getCoordinatorBriefSection,
 	getSubagentCommunicationHint,
 	getTeamBriefSection,
 	getTeamLeadPrompt,
@@ -239,7 +240,6 @@ import {
 import { resolvePlanApprovalAttribution } from "../plan-approval-attribution";
 import { isMcpToolAllowedForNarrator, runtimeToolFilter } from "../subagent-tools";
 import { resolveTaskBackend, type TaskBackend, taskSourceForNarrator } from "../task-source";
-import { coordinatorToolAnnotatorFor, forgetCoordinatorRun } from "../teams/coordinator-limits";
 import { writeTeamStatusAtPass } from "../teams/team-status";
 import { buildFinalToolStartAuthorization } from "../tool-final-start-authorization";
 import { mcpToolMarker, parseMcpServerMarker, parseMcpToolMarker } from "../tool-load-markers";
@@ -373,16 +373,23 @@ export function runtimeBasePrompt(
 	row: RuntimeSourceRow & { type?: string; systemPrompt: string | null; traits?: unknown },
 	locale: Locale,
 	policy: RuntimePolicy,
-	/** A team subagent's team brief (`teamBriefForSubagent`), read for this request. */
+	/**
+	 * The team brief of a team subagent or of a team coordinator (`teamBriefForSession`), read for
+	 * this request.
+	 */
 	teamBrief?: string | null,
 ): string | null {
 	const base = row.systemPrompt ?? settings.agent.defaultSystemPrompt ?? null;
 	const sections: string[] = [];
 	if (isBotNarrator(row.traits)) sections.push(getBotModePrompt(locale));
 	// A team coordinator's duties are a protocol like the bot's: after its own prompt.
+	const coordinator = isTeamNarrator(row.traits) && row.type !== "subagent";
 	if (isTeamNarrator(row.traits)) sections.push(getTeamLeadPrompt(locale));
-	// The team's shared rules follow every team subagent's own prompt (both levels).
-	const brief = getTeamBriefSection(locale, teamBrief ?? null);
+	// The team's shared rules follow every team subagent's own prompt (both levels), and the
+	// brief alone follows the coordinator's duties (P4: no longer repeated in its team status).
+	const brief = coordinator
+		? getCoordinatorBriefSection(locale, teamBrief ?? null)
+		: getTeamBriefSection(locale, teamBrief ?? null);
 	if (brief) sections.push(brief);
 	if (row.type === "subagent") sections.push(getSubagentCommunicationHint(locale));
 	const interaction = runtimeInteractionHint(policy, locale);
@@ -978,8 +985,8 @@ export async function runAgentLoopUnlocked(
 			const freshNarrator = await narratorService.getById(narratorId);
 			isSubagent = freshNarrator.type === "subagent";
 			// A team coordinator (Project Teams P2): the team status is a history row written
-			// before this pass reads its history, at run start and after a compaction; the
-			// soft-limit reminders ride on its tool results. Never in the system prompt.
+			// before this pass reads its history, at run start and after a compaction. Never in
+			// the system prompt.
 			const teamCoordinator =
 				freshNarrator.type === "primary" && isTeamNarrator(freshNarrator.traits);
 			if (teamCoordinator && !active.abortController.signal.aborted)
@@ -988,7 +995,6 @@ export async function runAgentLoopUnlocked(
 					locale,
 					compactSeq: baselineCompactSeq,
 					runStart: teamRunStart,
-					contextPercent: active._contextUsagePct,
 				});
 			teamRunStart = false;
 			// Effective traits and the capability ceiling, resolved strictly once per pass
@@ -1351,7 +1357,7 @@ export async function runAgentLoopUnlocked(
 									current,
 									locale,
 									runtimePolicy,
-									(await import("../teams/team-membership")).teamBriefForSubagent(current),
+									(await import("../teams/team-membership")).teamBriefForSession(current),
 								),
 						contextSummary: current.contextSummary,
 					},
@@ -1950,9 +1956,6 @@ export async function runAgentLoopUnlocked(
 				taskBackend,
 				specImported,
 				bot: isBotNarrator(freshNarrator.traits),
-				annotateToolResult: teamCoordinator
-					? coordinatorToolAnnotatorFor(narratorId, locale)
-					: undefined,
 				narratorId,
 				conversationId: active.conversationId,
 				model: resolved.model,
@@ -3527,9 +3530,7 @@ export async function runAgentLoopUnlocked(
 			active.events.emit("event", { type: "error", data: { message: errorMsg } });
 		}
 	} finally {
-		// A coordinator's per-run bookkeeping (files changed this turn) ends with the run.
 		historyPreparation?.finish();
-		forgetCoordinatorRun(narratorId);
 		// The run ended: the session's claims go on the idle lease while it waits for its next
 		// turn, a subagent's pass to its root, and the unfinished team tasks of a run the system
 		// started that ended by itself are given back with a handoff. Detached work joins the

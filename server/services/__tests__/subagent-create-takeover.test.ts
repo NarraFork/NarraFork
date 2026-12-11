@@ -332,4 +332,45 @@ describe("independent Agent admission", () => {
 				?.status,
 		).toBe("running");
 	});
+	test.each([
+		["a briefing", '[Team awareness] Other work in this project:\n- your team: "Schema"'],
+		["whitespace only", " \n\t "],
+	] as const)("an appendix (%s) follows the first message, never the task", async (_name, appendix) => {
+		const gate = Promise.withResolvers<void>();
+		const entered = Promise.withResolvers<void>();
+		releaseExecution = gate.resolve;
+		const execute = spyOn(passExecutor, "executeAgentLoop").mockImplementation(async () => {
+			entered.resolve();
+			await gate.promise;
+			return { finalText: "done", hasError: false, shouldUpdateTitle: false };
+		});
+		restoreSpies.push(() => execute.mockRestore());
+		const req = input();
+		const binding = await insertParentAgentCall(req.toolUseId);
+		const { narratorService } = await import("../narrator-service");
+		// Observed, not replaced: the message is really saved.
+		const initial = spyOn(narratorService, "persistSubagentUserMessage");
+		restoreSpies.push(() => initial.mockRestore());
+		await runSubagent({ ...req, task: "Fix the parser.", appendix, toolCallBinding: binding });
+		await entered.promise;
+		const id = createdId();
+		const asked = `${req.prompt}\n\nTask: Fix the parser.`;
+		const expected = appendix.trim() ? `${asked}\n\n${appendix}` : asked;
+		const call = initial.mock.calls[0];
+		expect(call?.[1]).toBe(expected);
+		expect((call?.[3] as { messageTask?: { text: string } } | undefined)?.messageTask?.text).toBe(
+			"Fix the parser.",
+		);
+		const saved = db
+			.select({ text: narratorMessages.contentText })
+			.from(narratorMessages)
+			.where(eq(narratorMessages.narratorId, id))
+			.all()
+			.map((row) => row.text ?? "");
+		expect(saved.some((text) => text.includes(expected))).toBe(true);
+		if (!appendix.trim())
+			expect(saved.some((text) => text.includes("Task: Fix the parser.\n"))).toBe(false);
+		gate.resolve();
+		await getRunControl(id)?.terminal;
+	});
 });

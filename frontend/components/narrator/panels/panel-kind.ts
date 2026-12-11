@@ -278,15 +278,15 @@ export interface OutlinePanelParams extends OutlinePanelState {
 /**
  * Params carried by a team work item panel (multi-instance: one panel per item of the
  * coordinator's team). `itemId` is resource identity and survives serialization; the team is
- * the page's (`TeamSessionProvider`), never stored. `returning` is a one-shot request (opened
- * from a card's 退回: the reason opens at once), stripped before a layout is persisted.
+ * the page's (`TeamSessionProvider`), never stored. `revising` is a one-shot request (opened
+ * from a card's 要求修改: the text opens at once), stripped before a layout is persisted.
  */
 export interface TeamItemPanelParams {
 	panelType: "team-item";
 	itemId: string;
-	returning?: boolean;
-	/** Distinguishes one 退回 request from the next on an already open panel. */
-	returningRequestId?: string;
+	revising?: boolean;
+	/** Distinguishes one 要求修改 request from the next on an already open panel. */
+	revisingRequestId?: string;
 }
 
 /**

@@ -97,7 +97,6 @@ import {
 	measureSerializedCharacters,
 	queueContextCharacterRefresh,
 } from "../lib/context-characters";
-import { isOwnCoordinatorOutputPath } from "../lib/coordinator-outputs-path";
 import { AppError, NotFoundError } from "../lib/errors";
 import { eventBus } from "../lib/event-bus";
 import { isSecretPlatformPath } from "../lib/fs-secret-paths";
@@ -134,6 +133,15 @@ import {
 	isInsideControlDir,
 	teamWorktreePathsForNarrator,
 } from "./teams/team-membership";
+import {
+	exclusivePathsMayApply,
+	loadTeamPathLockGuard,
+	type PathLockWriteTarget,
+	resolveTeamPathLockDeny,
+	shellWriteTargets,
+	type TeamPathLockGuard,
+	teamPathLockGuardCurrent,
+} from "./teams/team-path-lock-guard";
 import { resolveNarratorRuntimePolicy } from "./trait-layer-service";
 
 export {
@@ -407,33 +415,13 @@ function isInsideDecisionTruncateDir(
 	return isInsideTruncateDir(cwd, path);
 }
 
-/**
- * A team coordinator's own saved tool results (Project Teams P2): reading them needs no approval,
- * for that narrator only. Another narrator's saved results get no such rule.
- */
-function isInsideDecisionOwnSavedOutputs(
-	narratorId: string | undefined,
-	cwd: string,
-	path: string,
-	context?: ExecutionTargetContext | null,
-): boolean {
-	if (!narratorId) return false;
-	if (context && (context.backend.kind !== "local" || context.paths.flavor === "spec"))
-		return false;
-	return isOwnCoordinatorOutputPath(narratorId, resolvePath(cwd, path));
-}
-
 /** Paths a read-only call may reach without approval outside its worktree. */
 function isAutoReadablePath(
-	narratorId: string | undefined,
 	cwd: string,
 	path: string,
 	context?: ExecutionTargetContext | null,
 ): boolean {
-	return (
-		isInsideDecisionTruncateDir(cwd, path, context) ||
-		isInsideDecisionOwnSavedOutputs(narratorId, cwd, path, context)
-	);
+	return isInsideDecisionTruncateDir(cwd, path, context);
 }
 
 function getShellScopePaths(
@@ -864,7 +852,7 @@ export function resolvePermissionDecision(
 		executionTarget,
 		executionContext,
 		reviewReadOnlyBash = false,
-		narratorId,
+		teamPathLocks,
 	} = opts;
 	const specError = toolSpecPathError(toolName, input);
 	if (specError) {
@@ -932,6 +920,12 @@ export function resolvePermissionDecision(
 	);
 	if (reviewBoundaryReason) {
 		if (meta) meta.blacklistReason = reviewBoundaryReason;
+		return "deny";
+	}
+	// Q4: an exclusive path only its lock's holder may write, whatever the permission mode.
+	const pathLockReason = resolveTeamPathLockDeny(teamPathLocks);
+	if (pathLockReason) {
+		if (meta) meta.blacklistReason = pathLockReason;
 		return "deny";
 	}
 
@@ -1130,8 +1124,9 @@ export function resolvePermissionDecision(
 	// `cleanup` deletes a worktree: a person's decision every time, so a confirmed loss in the
 	// input is always something a person approved; in read-only, dontAsk and plan mode there is
 	// nobody to approve it, and the reason makes the deny hard (no soft plan-mode prompt, no
-	// reflection). Bookkeeping, the team's own worktree creation and a base sync write only the
-	// team's records and resources: allowed outside read-only.
+	// reflection). Bookkeeping (`work.merged` included: it only records a merge the agent made with
+	// git or gh, whose own Bash calls are judged as usual) and the team's own worktree creation
+	// write only the team's records and resources: allowed outside read-only.
 	if (toolName === TEAM_TOOL_NAME) {
 		if (isTeamCleanupCall(toolName, input)) {
 			if (effectiveMode === "readOnly" || effectiveMode === "dontAsk" || planMode) {
@@ -1280,8 +1275,7 @@ export function resolvePermissionDecision(
 				toolPaths.some((path) => !isInsideDecisionWorktree(cwd, path, context));
 			if (
 				!hasExternalPath ||
-				(toolPaths.length > 0 &&
-					toolPaths.every((path) => isAutoReadablePath(narratorId, cwd, path, context)))
+				(toolPaths.length > 0 && toolPaths.every((path) => isAutoReadablePath(cwd, path, context)))
 			) {
 				return "allow";
 			}
@@ -1348,7 +1342,7 @@ export function resolvePermissionDecision(
 	if (
 		hasExternalPath &&
 		isReadOnlyCall(toolName, input) &&
-		toolPaths.every((path) => isAutoReadablePath(narratorId, cwd, path, context))
+		toolPaths.every((path) => isAutoReadablePath(cwd, path, context))
 	) {
 		return "allow";
 	}
@@ -1532,6 +1526,123 @@ export function isTeamWorktreeScopedCall(
 }
 
 /**
+ * Q4: whether a shell operand is a directory (`unknown` when it cannot be stat'ed). Runs while
+ * the call's locks are read, before the decision, and only once some project lists exclusive
+ * paths (`loadTeamPathLocksForCall`).
+ */
+function isDirectoryOrUnknown(path: string, unknown: boolean): boolean {
+	try {
+		return statSync(path).isDirectory();
+	} catch {
+		return unknown;
+	}
+}
+
+/** File tools whose `file_path` (or screenshot file) an exclusive path lock guards. */
+const PATH_LOCK_FILE_TOOLS = new Set(["Write", "Edit", "NotebookEdit", "StructSed"]);
+
+function hostIdentity(path: string): string {
+	try {
+		return canonicalHostPath(path);
+	} catch {
+		return resolve(path);
+	}
+}
+
+/**
+ * Q4: the host paths a call writes, as the exclusive path locks see them (symlinks resolved).
+ * Only writes on this host count: a remote device, a Dynamic Spec path, and reads give none. A
+ * TransferFile download writes its `localPath` here whatever device it reads from (the whole
+ * directory when recursive). A shell command gives its obvious write targets only
+ * (`shellWriteTargets`); a destination directory takes the sources' names.
+ */
+export function pathLockWriteTargets(
+	toolName: string,
+	input: Record<string, unknown>,
+	cwd: string,
+	analysis?: BashAnalysis,
+	context?: ExecutionTargetContext | null,
+): PathLockWriteTarget[] {
+	if (toolName === "TransferFile") {
+		if (input.direction !== "download" || typeof input.localPath !== "string") return [];
+		if (!input.localPath) return [];
+		return [
+			{ path: hostIdentity(resolve(cwd, input.localPath)), subtree: input.recursive === true },
+		];
+	}
+	if (
+		context &&
+		(context.backend.kind !== "local" ||
+			context.target.deviceId !== LOCAL_DEVICE_ID ||
+			context.paths.flavor === "spec")
+	)
+		return [];
+	if (isBashToolName(toolName)) {
+		if (!analysis || typeof input.command !== "string") return [];
+		const root = decisionCwd(cwd, context);
+		const base =
+			typeof input.workdir === "string" && input.workdir ? resolve(root, input.workdir) : root;
+		const targets: PathLockWriteTarget[] = [];
+		// The whole script's redirections, read with POSIX quoting (other shells: per command).
+		const shellType = resolvePermissionShellType();
+		const script = shellType === "bash" || shellType === "posix" ? input.command : undefined;
+		for (const target of shellWriteTargets(analysis.commands, base, homedir(), script).slice(
+			0,
+			64,
+		)) {
+			if (target.into && isDirectoryOrUnknown(target.path, false)) {
+				// Into an existing directory: each source under its name, a whole directory only
+				// when the source is one; the whole destination when a source's name is unknown.
+				for (const entry of target.into)
+					targets.push({
+						path: hostIdentity(resolve(target.path, entry.name)),
+						subtree: isDirectoryOrUnknown(entry.source, true),
+					});
+				if (!target.intoAll) targets.push({ path: hostIdentity(target.path), subtree: true });
+				continue;
+			}
+			targets.push({
+				path: hostIdentity(target.path),
+				subtree:
+					target.subtree ||
+					(target.subtreeIfDirectory === true && isDirectoryOrUnknown(target.path, true)),
+			});
+		}
+		return targets;
+	}
+	const screenshot =
+		toolName === "Browser" &&
+		input.action === "screenshot" &&
+		typeof input.file_path === "string" &&
+		input.file_path.length > 0;
+	if (!PATH_LOCK_FILE_TOOLS.has(toolName) && !screenshot) return [];
+	const paths =
+		screenshot && !PATH_LOCK_FILE_TOOLS.has(toolName)
+			? [resolveDecisionPath(cwd, input.file_path as string, context)]
+			: getToolPolicyPaths(toolName, input, cwd, undefined, context);
+	return paths.map((path) => ({ path: hostIdentity(path), subtree: false }));
+}
+
+/**
+ * Q4: read the exclusive path locks one call's write targets fall under (null: none). While no
+ * project lists exclusive paths (one cached read), the targets are not even resolved.
+ */
+async function loadTeamPathLocksForCall(
+	narratorId: string,
+	toolName: string,
+	input: Record<string, unknown>,
+	cwd: string,
+	analysis: BashAnalysis | undefined,
+	context: ExecutionTargetContext | null | undefined,
+	locale: Locale,
+): Promise<TeamPathLockGuard | null> {
+	if (!(await exclusivePathsMayApply())) return null;
+	const targets = pathLockWriteTargets(toolName, input, cwd, analysis, context);
+	if (targets.length === 0) return null;
+	return loadTeamPathLockGuard({ narratorId, targets, locale });
+}
+
+/**
  * The team allowance inputs of one call: the worktrees this narrator may treat as its own and,
  * for a file write into one of them, that worktree's configured hooks directory. An unreadable
  * hooks configuration withdraws the allowance (the call asks a person).
@@ -1672,8 +1783,6 @@ function resolveMcpToolPermission(
 
 export interface PermissionDecisionOpts {
 	toolName: string;
-	/** The deciding narrator: its own saved tool results are readable without approval. */
-	narratorId?: string;
 	input: Record<string, unknown>;
 	permMode: string;
 	cwd: string;
@@ -1723,6 +1832,12 @@ export interface PermissionDecisionOpts {
 	teamWorktrees?: readonly string[];
 	/** Directories inside those worktrees that are never auto-allowed (configured hooks). */
 	teamWorktreeGuards?: readonly string[];
+	/**
+	 * Q4: the exclusive path locks this call's write targets fall under, read before the decision
+	 * (`loadTeamPathLocksForCall`). A write the writer does not hold the lock of is refused in
+	 * every permission mode.
+	 */
+	teamPathLocks?: TeamPathLockGuard | null;
 }
 
 // ── Command policy helpers ────────────────────────────────
@@ -5650,6 +5765,35 @@ export async function recheckFinalToolExecutionPermission(
 		context,
 	);
 	if (reviewBoundaryReason) finalPermissionDeny(reviewBoundaryReason);
+	// Q4: read again right before the body runs (a holder may have changed since the decision).
+	// A TransferFile endpoint is checked as the download it is, on the local endpoint only.
+	// A state that cannot be read for a write that may fall under one refuses (try again).
+	const lockLocale = activeNarrators.get(check.narratorId)?.locale === "zh-CN" ? "zh-CN" : "en";
+	const pathLockGuard =
+		check.toolName === "TransferFile"
+			? check.endpointOperation === "write" &&
+				(!context || context.target.deviceId === LOCAL_DEVICE_ID)
+				? await loadTeamPathLocksForCall(
+						check.narratorId,
+						check.toolName,
+						check.input,
+						cwd,
+						undefined,
+						null,
+						lockLocale,
+					)
+				: null
+			: await loadTeamPathLocksForCall(
+					check.narratorId,
+					decisionTool,
+					decisionInput,
+					cwd,
+					analysis,
+					context,
+					lockLocale,
+				);
+	const pathLockReason = resolveTeamPathLockDeny(pathLockGuard);
+	if (pathLockReason) finalPermissionDeny(pathLockReason);
 	// Run deny layers before ALL shortcuts (including designated plan-file allowance).
 	if (
 		analysis &&
@@ -5723,7 +5867,6 @@ export async function recheckFinalToolExecutionPermission(
 			? "allow"
 			: resolvePermissionDecision({
 					toolName: decisionTool,
-					narratorId: check.narratorId,
 					input: decisionInput,
 					permMode: mode,
 					cwd,
@@ -5767,6 +5910,9 @@ export async function recheckFinalToolExecutionPermission(
 		}
 		if (finalPermissionSnapshot(check).revision !== before.revision)
 			finalPermissionDeny("authorization changed before the tool body started");
+		// Q4: the touched exclusive paths' holders as read above (nothing read when none touched).
+		if (!teamPathLockGuardCurrent(pathLockGuard))
+			finalPermissionDeny("an exclusive path lock changed before the tool body started");
 	};
 	assertStillCurrent();
 	return { assertStillCurrent };
@@ -6298,13 +6444,22 @@ export async function handlePermission(
 		executionContext,
 		teamAllowance.teamWorktreeGuards,
 	);
+	// Q4: every session, a team's or not, OAuth included.
+	const teamPathLocks = await loadTeamPathLocksForCall(
+		narratorId,
+		toolName,
+		effectiveInput,
+		cwd,
+		bashAnalysis,
+		executionContext,
+		locale,
+	);
 	let decision =
 		toolName === "Send" &&
 		(await shouldAutoAllowSendWithinScope(narratorId, narrator, effectiveInput, { signal }))
 			? "allow"
 			: resolvePermissionDecision({
 					toolName,
-					narratorId,
 					input: effectiveInput,
 					permMode: decisionPermMode,
 					cwd,
@@ -6325,6 +6480,7 @@ export async function handlePermission(
 					notificationPolicy: settings.agent.notificationPolicy,
 					webFetchPolicy: settings.agent.webFetchPolicy,
 					...teamAllowance,
+					teamPathLocks,
 				});
 	logger.debug("Permission decision", {
 		narratorId,

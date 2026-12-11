@@ -82,6 +82,13 @@ describe("dividers", () => {
 				tone: "ok",
 			},
 		);
+		// P1a: an agent's work.merged, with or without its pull request.
+		expect(dividerOf(event("1", "work.merged", "", { detectedBy: "agent", pr: 9 }))).toEqual({
+			key: "mergedPr",
+			values: { pr: 9 },
+			tone: "ok",
+		});
+		expect(dividerOf(event("1", "work.merged", "", { detectedBy: "agent" }))?.key).toBe("merged");
 		expect(dividerOf(event("1", "work.pr_opened", "", { pr: 7 }))?.key).toBe("prOpened");
 		expect(dividerOf(event("1", "work.pr_opened", "", {}))).toBeNull();
 		expect(dividerOf(event("1", "work.pr_opened", "", { pr: 7, reopened: true }))?.key).toBe(
@@ -232,6 +239,18 @@ describe("Team call summaries (tool cards and trace rows on every page)", () => 
 			"自检 · 30 分钟后",
 		);
 		expect(getSummary("Team", { action: "brief" }, undefined, zhLabels)).toBe("读取简报");
+		expect(
+			getSummary(
+				"Team",
+				{ action: "lock.assign", path: "drizzle/**", holder: "migrations" },
+				undefined,
+				zhLabels,
+			),
+		).toBe("指定独占路径持有者 · drizzle/** · → migrations");
+		expect(
+			getSummary("Team", { action: "lock.release", path: "drizzle/**" }, undefined, zhLabels),
+		).toBe("释放独占路径 · drizzle/**");
+		expect(getSummary("Team", { action: "lock.status" }, undefined, zhLabels)).toBe("查看独占路径");
 		expect(getSummary("Team", { action: "mystery" }, undefined, zhLabels)).toBe("团队操作");
 		// A server-truncated input still names its action.
 		expect(
