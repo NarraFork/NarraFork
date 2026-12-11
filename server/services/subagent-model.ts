@@ -335,7 +335,11 @@ export async function resolveSubagentModelInheritance(
 	// When the source has no concrete model ID, following it would only reach the
 	// global default. A configured preference for the pool is the right source instead.
 	const typePref = poolKey ? resolveSubagentTypePreference(poolKey) : undefined;
-	if (!hasConcreteModelId(sourceStoredModel) && typePref) {
+	if (
+		!hasConcreteModelId(sourceStoredModel) &&
+		typePref &&
+		!isModelReferenceKnownUnavailable(typePref)
+	) {
 		const preferred = resolveSubagentModelSelectionFromPolicy({
 			policy,
 			explicitModel: typePref,

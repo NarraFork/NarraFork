@@ -178,6 +178,38 @@ describe("subagent unavailable model avoidance & auto routing", () => {
 		expect(choice).toEqual({ storedModel: FOLLOW_PARENT_MODEL });
 	});
 
+	test("resolveSubagentModelInheritance skips unavailable typePreference for default-following parent", async () => {
+		const origSubagentModels = settings.agent.subagentModels;
+		const origDefaultModel = settings.agent.defaultModel;
+		const { narratorService } = await import("../narrator-service");
+		const { resolveSubagentModelInheritance } = await import("../subagent-model");
+		const parent = await narratorService.create({
+			title: "Default parent",
+			cwd: process.cwd(),
+			model: "__default__",
+		});
+		try {
+			settings.agent.defaultModel = `${NUG_PREFIX}:kiro:claude-opus-4-6`;
+			settings.agent.subagentModels = {
+				...origSubagentModels,
+				explore: `${NUG_PREFIX}:devin:claude-opus-4-6`,
+			};
+			const child = await narratorService.createSubagent({
+				parentNarratorId: parent.id,
+				subagentType: "explore",
+				title: "Explore child",
+				cwd: process.cwd(),
+				systemPrompt: "test",
+				model: FOLLOW_PARENT_MODEL,
+			});
+			const result = await resolveSubagentModelInheritance(child);
+			expect(result.selection.model).toBe("__default__");
+		} finally {
+			settings.agent.subagentModels = origSubagentModels;
+			settings.agent.defaultModel = origDefaultModel;
+		}
+	});
+
 	test("resolveAggregation skips cached-unavailable NUG models in priority and balanced modes", () => {
 		const priorityId = `agg-prio-${crypto.randomUUID()}`;
 		const balancedId = `agg-bal-${crypto.randomUUID()}`;
