@@ -47,6 +47,7 @@ import {
 	modelMenuSelection,
 	modelProviderPrefix,
 	orderModelGroupEntries,
+	revealModelMenuItemBelowHeader,
 	shouldAutoFocusModelFilter,
 } from "./model-menu-selection";
 import { QuotaWindowBars } from "./QuotaWindowBars";
@@ -196,6 +197,36 @@ export function ModelMenuItems({
 			}
 		});
 		return () => window.cancelAnimationFrame(frame);
+	}, [opened]);
+	// Keep keyboard focus from disappearing behind the sticky search header.
+	useEffect(() => {
+		if (!opened) return;
+		const header = headerRef.current;
+		const container = header?.closest<HTMLElement>("[data-model-menu-scroll]");
+		if (!header || !container) return;
+		const syncScrollPadding = () => {
+			const headerHeight = header.offsetHeight;
+			container.style.scrollPaddingTop = headerHeight > 0 ? `${headerHeight}px` : "";
+		};
+		syncScrollPadding();
+		const frame = window.requestAnimationFrame(syncScrollPadding);
+		const observer =
+			typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncScrollPadding) : null;
+		observer?.observe(header);
+		const handleFocusIn = (event: FocusEvent) => {
+			const target = event.target;
+			if (!(target instanceof HTMLElement) || header.contains(target)) return;
+			if (header.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_PRECEDING) return;
+			syncScrollPadding();
+			revealModelMenuItemBelowHeader(container, target, header.offsetHeight);
+		};
+		container.addEventListener("focusin", handleFocusIn);
+		return () => {
+			window.cancelAnimationFrame(frame);
+			observer?.disconnect();
+			container.removeEventListener("focusin", handleFocusIn);
+			container.style.scrollPaddingTop = "";
+		};
 	}, [opened]);
 	const filterInputRef = useRef<HTMLInputElement>(null);
 	useEffect(() => {

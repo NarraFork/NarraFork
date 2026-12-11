@@ -940,6 +940,32 @@ describe("opening selection positioning", () => {
 		expect(dropdown.scrollTop).toBe(186);
 	});
 
+	test("uncovers a focused model row behind the sticky search header and sets scrollPaddingTop", async () => {
+		await render("a:two");
+		const dropdown = prepareGeometry();
+		const header = host.querySelector<HTMLElement>("[data-model-menu-header]");
+		if (!header) throw new Error("Missing search header");
+		Object.defineProperty(header, "offsetHeight", { configurable: true, value: 48 });
+		await flushFrames();
+		expect(dropdown.style.scrollPaddingTop).toBe("48px");
+
+		// Simulate focusing a row positioned behind the sticky header while scrolled down.
+		const target = button("One");
+		dropdown.scrollTop = 200;
+		target.getBoundingClientRect = () => ({ top: 120, height: 32 }) as DOMRect;
+		dropdown.getBoundingClientRect = () => ({ top: 100 }) as DOMRect;
+		target.dispatchEvent(new window.Event("focusin", { bubbles: true }));
+		// visibleTop = 100 + 0 + 48 = 148; row at 120 is 28px under the header -> scrollTop 172.
+		expect(dropdown.scrollTop).toBe(172);
+
+		// Focusing the search input inside the header must not scroll the dropdown.
+		const input = header.querySelector("input");
+		if (!input) throw new Error("Missing search input");
+		input.getBoundingClientRect = () => ({ top: 100, height: 32 }) as DOMRect;
+		input.dispatchEvent(new window.Event("focusin", { bubbles: true }));
+		expect(dropdown.scrollTop).toBe(172);
+	});
+
 	test("does not recenter on catalog updates; recenters on reopening", async () => {
 		await render("a:two");
 		const dropdown = prepareGeometry();

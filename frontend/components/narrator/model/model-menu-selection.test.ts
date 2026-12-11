@@ -20,6 +20,7 @@ import {
 	modelMenuTriggerLabel,
 	modelProviderPrefix,
 	orderModelGroupEntries,
+	revealModelMenuItemBelowHeader,
 	shouldAutoFocusModelFilter,
 } from "./model-menu-selection";
 
@@ -212,6 +213,32 @@ describe("dropdown-only centering", () => {
 		expect(center(101)).toBe(0);
 		expect(center(3000)).toBe(1600);
 		expect(center(200, 0, 200)).toBe(0);
+	});
+});
+
+describe("keyboard focus below sticky header", () => {
+	function reveal(rowTop: number, scrollTop: number, headerHeight = 48) {
+		const container = {
+			scrollTop,
+			clientTop: 1,
+			getBoundingClientRect: () => ({ top: 100 }),
+		} as HTMLElement;
+		const item = { getBoundingClientRect: () => ({ top: rowTop }) } as HTMLElement;
+		revealModelMenuItemBelowHeader(container, item, headerHeight);
+		return container.scrollTop;
+	}
+
+	test("scrolls up to uncover a focused row hidden behind the sticky header", () => {
+		// visibleTop = 100 + 1 + 48 = 149; rowTop = 120 is 29px under the header.
+		expect(reveal(120, 300)).toBe(271);
+		// Clamps at 0 when the offset exceeds current scrollTop.
+		expect(reveal(101, 20)).toBe(0);
+	});
+
+	test("leaves scrollTop alone when the focused row is already below the header", () => {
+		expect(reveal(149, 300)).toBe(300);
+		expect(reveal(220, 300)).toBe(300);
+		expect(reveal(120, 300, 0)).toBe(300);
 	});
 });
 

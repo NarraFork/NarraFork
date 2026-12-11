@@ -209,6 +209,25 @@ export function centerModelMenuSelection(
 }
 
 /**
+ * Keep keyboard focus visible below the sticky search header. Native `focus()`
+ * treats rows behind a sticky sibling as already inside the scrollport and
+ * leaves them covered.
+ */
+export function revealModelMenuItemBelowHeader(
+	container: HTMLElement,
+	item: HTMLElement,
+	headerHeight: number,
+) {
+	if (headerHeight <= 0) return;
+	const viewport = container.getBoundingClientRect();
+	const row = item.getBoundingClientRect();
+	const visibleTop = viewport.top + container.clientTop + headerHeight;
+	if (row.top < visibleTop) {
+		container.scrollTop = Math.max(0, container.scrollTop - (visibleTop - row.top));
+	}
+}
+
+/**
  * Reference price of an `auto:` source, as "$X / 1M tokens" text (input + output per million).
  * Null when the catalog has no price for it; such a source is never shown as free.
  */
