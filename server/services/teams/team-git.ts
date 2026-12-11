@@ -77,7 +77,7 @@ const SHA = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
  * `dir` has no partial-clone or promisor setting (`GIT_TOO_OLD_FOR_PARTIAL_CLONE`). Only
  * configuration is read here, never an object, so a missing object (say one a replacement ref
  * names) can never be fetched lazily through a remote the repository configured before the
- * refusal. `spawnGit` and team-git-write's `run()` await it first; on a git that honours
+ * refusal. `spawnGit` awaits it first; on a git that honours
  * `GIT_NO_LAZY_FETCH` it costs nothing (`ensureNoUnguardedLazyFetch`, shared with the narrator
  * worktree service).
  */
@@ -375,6 +375,8 @@ export interface TreeBlob {
 /** One worktree's hardened, read-only git: G1's queries. */
 export interface TeamGit {
 	resolveCommit(ref: string): Promise<string | null>;
+	/** The committer time of a full commit SHA (ISO 8601, UTC), or null when it cannot be read. */
+	commitTime(commit: string): Promise<string | null>;
 	isAncestor(ancestor: string, descendant: string): Promise<boolean>;
 	countCommitsNotIn(tip: string, reachableFrom: readonly string[]): Promise<number>;
 	uncommittedChanges(): Promise<{ count: number; exact: boolean }>;
@@ -622,6 +624,22 @@ async function readBlobOf(
 	return bytes.toString("utf8");
 }
 
+/** Bytes of a commit object read for its header: the committer line comes before the message. */
+const COMMIT_HEADER_MAX_BYTES = 16 * 1024;
+
+async function commitTimeOf(run: GitQueryRunner, commit: string): Promise<string | null> {
+	if (!SHA.test(commit)) throw new GitError("Expected a full commit SHA");
+	// The raw object: no pretty format, so no signature check or other program runs.
+	const result = await run(["cat-file", "commit", commit], {
+		maxOutputBytes: COMMIT_HEADER_MAX_BYTES,
+	});
+	if (result.exitCode !== 0 && !result.truncated) return null;
+	const header = result.stdout.split("\n\n", 1)[0] ?? "";
+	const seconds = /^committer .* (\d+) [+-]\d{4}$/m.exec(header)?.[1];
+	const time = seconds ? new Date(Number(seconds) * 1000) : null;
+	return time && !Number.isNaN(time.getTime()) ? time.toISOString() : null;
+}
+
 /** Numstat listing cap: some thousands of files; past it the counts are a lower bound. */
 const NUMSTAT_MAX_BYTES = 512 * 1024;
 
@@ -731,6 +749,7 @@ export function teamGit(cwd: string): TeamGit {
 		);
 	return {
 		resolveCommit: (ref) => resolveCommit(run, ref),
+		commitTime: (commit) => commitTimeOf(run, commit),
 		isAncestor: async (ancestor, descendant) => {
 			await assertTrueHistory(cwd);
 			return isAncestor(run, ancestor, descendant);

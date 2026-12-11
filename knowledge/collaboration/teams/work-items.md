@@ -67,7 +67,7 @@ keywords:
   - 依赖
   - 依赖提醒
 status: draft
-verified_at: db39c51fd4170e3d89f6115c36ec0ef6d6f45b49
+verified_at: 395bdcf149e0b710901039d31256e6a7166bbcb6
 ---
 # 工作项
 
@@ -78,13 +78,13 @@ verified_at: db39c51fd4170e3d89f6115c36ec0ef6d6f45b49
 - 状态：queued / in_progress / in_review / ready / merged / cancelled（`shared/project-teams.ts:TEAM_WORK_ITEM_STATES`）。
 - 看板五列：queued、in_progress、review（含 in_review 与 ready）、done（merged）、cancelled。
 - `work.create`：
-  - 先经现有 narrator worktree 创建通道建分支 `team/<slug>-<id 哈希 8 位>` 与 worktree，起点按团队的起点模式（`team-work-start.ts:workStartPoint`：`origin/<基线>` 先拉取到远程跟踪 ref 再传那个提交，或本地基线；见[合并工作项与基线配置](merge.md)），`work.created` 记 `startFrom`；行的 `base_ref` 是这一项的基线：默认团队基线，协调者可用 `base` 另指（见下文「自己的基线」）；
+  - 先经现有 narrator worktree 创建通道建分支 `team/<slug>-<id 哈希 8 位>` 与 worktree，从基线此刻指向的提交开出（`team-work-start.ts:teamBaseStartPoint`，传那个提交；服务端不拉取，`origin/<b>` 就是上次 fetch 到的；见[合并工作项与基线配置](merge.md)），`work.created` 记 `startFrom` 与 `startCommit`，结果回显起点提交与其提交时间（`startedFrom`）；行的 `base_ref` 是这一项的基线：默认团队基线，协调者可用 `base` 另指（见下文「自己的基线」）；
   - slug 只取 ASCII 单词（`workBranchSlug`：NFKD 去重音、全角折半，其余文字不音译，最多 40 字符），先取协调者给的 `branchHint`，再取标题，都没有就是 `work`；全 ASCII 是为了过 `gitBranchName`、worktree 服务的 ref 检查和 `git check-ref-format`，哈希保证唯一。`Agent({ isolation })` 的标题没有 ASCII 单词时用 description 当 hint。已有分支不改名；
   - 再写行与 `work.created` 事件，初始 `queued`。
 - `Agent({ isolation: "worktree" })` 建的是 kind=`isolated` 的项，初始 `in_progress`。子代理结束时若没有提交也没有未提交改动，就清理 worktree 并取消该项（`settleIsolatedWorkItem`）。
-- 自己的基线（P3a，`teams/work-item-base.ts`）：`work.create` 与 `Agent({ isolation: "worktree" })` 可带 `base`（`Agent` 不带 `isolation` 时给 `base` 直接报错）。只收分支（`parseItemBase`）：本地分支、`origin/<分支>` 或别的工作项的 `team/…` 分支；`refs/heads/X` 读作 `X`，`refs/remotes/origin/X` 读作 `origin/X`；`origin/X` 永远是 origin 的分支，名字本身以 `origin/` 开头的本地分支（`refs/heads/origin/X`）400，选择器也不列；`HEAD`、`FETCH_HEAD` 等 `*_HEAD`、40/64 位提交 id、`refs/tags/…` 与其它 ref 400。与团队基线不同时按完整 ref（`refs/heads/<b>` 或 `refs/remotes/origin/<b>`，`itemBaseRef`）在项目仓库 `resolveCommit`，所以同名的 tag 顶替不了分支；解析不出 409 `TEAM_BASE_BRANCH_UNRESOLVED`（`origin/*` 的消息提示先 `git fetch origin`），不建 worktree。写入 `base_ref`；`work.created` 记 `ownBase`（`base` 与团队基线不同才算自己的）。有自己基线的项从那条分支此刻的提交开出、`work.sync` 也从它取（`ownBaseStartPoint`，本地模式，从不拉取，由协调者先 fetch），只有用团队基线的项按团队的起点模式；是否自己的看该项最近一条 `work.created`/`work.base_changed` 的 `ownBase`（`itemHasOwnBase`）。
+- 自己的基线（P3a，`teams/work-item-base.ts`）：`work.create` 与 `Agent({ isolation: "worktree" })` 可带 `base`（`Agent` 不带 `isolation` 时给 `base` 直接报错）。只收分支（`parseItemBase`）：本地分支、`origin/<分支>` 或别的工作项的 `team/…` 分支；`refs/heads/X` 读作 `X`，`refs/remotes/origin/X` 读作 `origin/X`；`origin/X` 永远是 origin 的分支，名字本身以 `origin/` 开头的本地分支（`refs/heads/origin/X`）400，选择器也不列；`HEAD`、`FETCH_HEAD` 等 `*_HEAD`、40/64 位提交 id、`refs/tags/…` 与其它 ref 400。与团队基线不同时按完整 ref（`refs/heads/<b>` 或 `refs/remotes/origin/<b>`，`itemBaseRef`）在项目仓库 `resolveCommit`，所以同名的 tag 顶替不了分支；解析不出 409 `TEAM_BASE_BRANCH_UNRESOLVED`（`origin/*` 的消息提示先 `git fetch origin`），不建 worktree。写入 `base_ref`；`work.created` 记 `ownBase`（`base` 与团队基线不同才算自己的）。有自己基线的项从那条分支此刻的提交开出、`work.sync` 也从它取（`ownBaseStartPoint`，从不拉取，由协调者先 fetch），与用团队基线的项一样；是否自己的看该项最近一条 `work.created`/`work.base_changed` 的 `ownBase`（`itemHasOwnBase`）。
   - 叠放：基线是本团队另一项的分支（`workItemOnBranch`，只认 `team/` 前缀）且那一项没结束、本项不是 isolated 时，自动把那一项加进 `dependsOn`（照样查上限与环），这次 `work.dependencies_changed` 记 `autoAdded`（协调者之后给出的整组里留着它，哪怕与已存的相同，也记一条 `claimOnly` 的 `work.dependencies_changed` 把它变成协调者自己的；`recordUnblocked` 判「上次依赖变更」时跳过 `claimOnly`），`work.created` 记 `stackedOn`。被叠的项合并时（`markMerged` 同事务 `itemsStackedOn`：本团队 `base_ref` 是它分支的、没结束的项，最多 20），说明里另列这些项（不管它们还在等什么依赖，isolated 的也列），每项给出 `work.update { item, base: <它合进的分支> }` 再让工人 `git merge` 的指令；已在「不再等待」列表里的只列一次（`deliverUnblockedNotes` 的 `stacked`）。
-  - `work.update`（`updateWorkItem`）可同时带 `dependsOn` 与 `base`，全有或全无：先在事务外解析基线（git），再在一个事务里写依赖与基线，基线被拒时依赖不变。改基线对任何没结束的项都能做，只改记录（不动 worktree），同时清掉存的改动路径（`changed_paths_*`）并让项目的重叠索引失效，记 `work.base_changed`（`from/to/ownBase/startFrom/stackedOn?`；`startFrom` 是此后的比较起点：自己的基线就是它本身，团队基线按团队起点模式（`resolveWorkStart`，不拉取）取 `origin/<b>` 或 `<b>`，`compareRefFor` 读最近一条 `work.created`/`work.base_changed` 的 `startFrom`，所以从 `origin/release` 改到本地 `release` 后不再和落后的 origin 比），结果让协调者把 `git merge <新基线>` 交给工人；已结束 409 `TEAM_WORK_ITEM_FINISHED`，基线是自己的分支 400，相同不记。指向别的项分支同样自动加依赖（已开始的项也加，这是它唯一加依赖的路），成环 409 `TEAM_WORK_ITEM_DEPENDENCY_CYCLE`。离开叠放的分支时去掉那次叠放自动加的依赖（`stackingDependencyOf`：只有依赖最近一次变更就是那次带 `autoAdded` 的写入才算；协调者自己列的、或之后重新整组设置过的都不去掉；同一请求带了 `dependsOn` 就以它为准）。团队默认基线只由人在团队设置里改。所有比较（diff、改动路径、ready、祖先检测、合并核对）本来就读 `item.baseRef ?? team.baseBranch`。后台一轮在改基线期间：存改动路径时带列出时的 `base_ref` 作条件（`storeChangedPaths` 的 `expectedBaseRef`），祖先检测把 `base_ref` 与状态、head、`updated_at` 一起读成快照，与列出时不同就本轮跳过，`markMerged` 在事务里再核对 `base_ref`（`expectedBaseRef`），不会拿旧基线判定新版本已合并。
+  - `work.update`（`updateWorkItem`）可同时带 `dependsOn` 与 `base`，全有或全无：先在事务外解析基线（git），再在一个事务里写依赖与基线，基线被拒时依赖不变。改基线对任何没结束的项都能做，只改记录（不动 worktree），同时清掉存的改动路径（`changed_paths_*`）并让项目的重叠索引失效，记 `work.base_changed`（`from/to/ownBase/startFrom/stackedOn?`；`startFrom` 是此后的比较起点，就是新基线本身，`compareRefFor` 读最近一条 `work.created`/`work.base_changed` 的 `startFrom`，所以从 `origin/release` 改到本地 `release` 后不再和落后的 origin 比），结果让协调者把 `git merge <新基线>` 交给工人；已结束 409 `TEAM_WORK_ITEM_FINISHED`，基线是自己的分支 400，相同不记。指向别的项分支同样自动加依赖（已开始的项也加，这是它唯一加依赖的路），成环 409 `TEAM_WORK_ITEM_DEPENDENCY_CYCLE`。离开叠放的分支时去掉那次叠放自动加的依赖（`stackingDependencyOf`：只有依赖最近一次变更就是那次带 `autoAdded` 的写入才算；协调者自己列的、或之后重新整组设置过的都不去掉；同一请求带了 `dependsOn` 就以它为准）。团队默认基线只由人在团队设置里改。所有比较（diff、改动路径、ready、祖先检测、合并核对）本来就读 `item.baseRef ?? team.baseBranch`。后台一轮在改基线期间：存改动路径时带列出时的 `base_ref` 作条件（`storeChangedPaths` 的 `expectedBaseRef`），祖先检测把 `base_ref` 与状态、head、`updated_at` 一起读成快照，与列出时不同就本轮跳过，`markMerged` 在事务里再核对 `base_ref`（`expectedBaseRef`），不会拿旧基线判定新版本已合并。
 - 第一层子代理经 `attachWorker` 记为工作者，queued 的项随之开始。开始 queued 项的只有协调者自己的 `Agent({ workdir: <它的 worktree> })`（`tools/task.ts` 用 `workItemAtWorktree` 找到还没有工作者的项后在创建钩子里 `attachWorker`；查找先比原样写法和它的真实路径（`realpath`，最多等 2 秒），在文件名不分大小写的平台（Windows、macOS，`platform-path.ts:caseInsensitiveFileNames`）再按折叠大小写的键从本团队的进行中项（最多 500 项）里筛出候选，候选还必须和所给路径是磁盘上同一个目录（`stat` 的 dev 与 inode 相同，最多等 2 秒，拿不准就不算；那两个平台也可能有区分大小写的卷，只差大小写的另一个目录不能被当成这个 worktree），Linux 仍区分大小写；找到后工人在记录的 worktree 路径里跑），没有调度器，也没有任何自动开始。同一个工作者再记一次什么都不变；已有别的工作者（并发的另一次调用先记上）时 409 `TEAM_WORK_ITEM_CHANGED`。创建钩子里的拒绝让这次 `Agent` 调用失败：`subagent-runner.ts` 把还没运行的子代理归档（`archiveUnstartedSubagent`），`task.ts` 再调 `settleFailedStart`；后者不碰已由别的工作者持有的项（不退回队列、不清理 worktree），所以被拒的一方既不会留下没人记录、仍在 worktree 里干活的子代理，也不会动赢的一方的项。
 
 依赖（D，`teams/work-item-dependencies.ts`，表 `team_work_item_dependencies`，迁移 SQLite 0266、PG 0083）：
@@ -93,7 +93,7 @@ verified_at: db39c51fd4170e3d89f6115c36ec0ef6d6f45b49
 - 什么算还在等：`shared/project-teams.ts:dependencyPending`——除了已结束（`merged`、`cancelled`）的状态都算。`ready` 还在等（分支还没进基线）；已取消的永远不会合并，所以不再等它（面板上划掉显示）。`work.list` 与工具返回的项带 `dependsOn`（id）与 `blockedBy`（还在等的 id，`pendingDependencies`，只作信息），整页一次读（`readDependencies`）。
 - 开始：`Agent({ workdir })` 与 `attachWorker` 都不看依赖，未合并的依赖不挡开始，也没有错误码。
 - 提醒：`merged` 的唯一写入者 `markMerged` 在同一事务里挑候选（`unblockCandidates`：按反向索引读依赖它、还没结束的项（queued 或已开始，状态在查询里过滤，再取最多 200，超出时记一条警告日志，超出的这次不提醒），留下依赖都不再等的）。事务后 `confirmUnblocks`（同步，不跑 git）逐个在各自的短事务里复读（某一项失败只记日志并跳过，已记下的照样提醒）（还没结束、自上次依赖变更后没记过 `work.unblocked`）后写 `work.unblocked`（system，`detail: { mergedItem, dependsOn }`），同时记下它是否已开始（有工作者或已离开 queued），所以两次合并同时发生也只记一次，依赖改过（`work.dependencies_changed`）后才可能再提醒。记下了任何一项就再发一次 `team:communication_changed` 刷新面板，然后给协调者投**一条**说明列出这次合并放出的全部项（`deliverUnblockedNotes`，来源 `team_unblocked`，`wakeIfIdle`，与 `team_return` 同一条路；`createdBy`/执行主体是其中第一项的创建人；按协调者会话的语言，`lib/prompts/team-lead.ts:unblockedNote`：首行「「X」已合并到 <基线>（id）：依赖它的这些工作项不再等待任何依赖」，每项一行，分开「未开工」与「进行中，建议同步基线」，最多列 20 项、多的说「另有 N 项」。基线取项的 `base_ref`，为空时取团队当前基线，`unblockCandidates` 在合并事务里一并读出；后续项与合并项的基线不是同一分支（`differentBase`，`origin/main` 与 `main` 算同一条，任一边未知算相同）时，那一行写明它基于哪条基线、`work.sync` 只合进它自己的基线、要等这次改动进入那条基线才拿得到，不给同步建议（不跑 git 核对可达）。末尾只对同一基线的项按需给两类各一句下一步：未开工的先 `work.sync` 从基线拿到这次合并再派工人，进行中的需要时 `work.sync`。标题经 `team-coordinator-notes.ts:oneLine` 压成一行，最多 80 字，与重叠提醒相同）。投递经 check-in 的生命周期排空跟踪，失败只记日志，事件照样成立。测试接缝 `setUnblockDeliveryForTests`。合并在哪条 ref（本地基线或 origin）都一样提醒，不再用 git 复核可达；已取消一个依赖不触发提醒（只有合并触发）。不会自动开始。
-- 基线：worktree 在 `work.create` 时就从起点当时的提交建出（本地基线，或刚拉取的 `origin/<基线>`），所以依赖合并前建的项分支是旧基线。不挪动建 worktree 的时机：说明和提示词让协调者先 `work.sync`（还没有工作者时返回确定的合并指令），把指令放在工人简报最前面。
+- 基线：worktree 在 `work.create` 时就从基线当时的提交建出（不拉取），所以依赖合并前建的项分支是旧基线。不挪动建 worktree 的时机：说明和提示词让协调者先 `work.sync`（还没有工作者时返回确定的合并指令），把指令放在工人简报最前面。
 - `work.cancel` 的结果读依赖它、还没结束的项（`unfinishedDependentsOf`：最多 20，状态在查询里过滤）：仍在排队的列在 `dependents`，提示它们不再等它、看是否还需要它的改动并按需用 `work.update` 处理；其中（含已开始的）因此不再等任何依赖的列在 `waitingForNothing`，下一步文案点名它们（标题与 id），并说明取消不发提醒、只有合并才发。
 - 人不能在团队面板上改依赖（这一轮只读展示，见[团队面板与审批](page.md)）。
 
@@ -132,7 +132,7 @@ verified_at: db39c51fd4170e3d89f6115c36ec0ef6d6f45b49
 - `work.list` 的未结束项与团队状态行带服务端以前为它开过的最新 PR（`latestPullRequestLinks`：每项一次有上限的 `(work_item_id, created_at)` 索引读，最新 20 条 `work.pr_opened`/`work.pr_closed`，取最新一条有效的 `work.pr_opened`，再按仓库 + 编号看它之后有没有更新的 `work.pr_closed`（PR 在 GitHub 上关闭或改了目标）——关了就不给，之后记过重新打开的照给；最多 30 项，只收 http(s)、≤300 字；这些事件 P1b 起不再写，只读旧行），协调者用 gh 接着处理那个 PR。
 
 同步、清理、并发：
-- `work.sync`：服务端不在工作项分支上合并。要合进来的基线按起点模式取（`origin/<基线>` 先拉取，或本地基线，事件 `baseRef` 记的是它，拉取失败用已有的远程跟踪 ref 时记 `fetched: false`）；已在分支内就返回 up_to_date，否则把一条确定性的 `git merge --no-ff <基线提交>` 指令交给工作者。
+- `work.sync`：服务端不在工作项分支上合并。要合进来的是基线此刻的提交（不拉取，事件 `baseRef` 记基线）；已在分支内就返回 up_to_date，否则把一条确定性的 `git merge --no-ff <基线提交>` 指令交给工作者。
 - 投递结果分 started / queued / blocked / wake_failed / failed / none 六种。
 - 服务端从不删分支、不自己跑 `git worktree`：创建与清理都走现有 worktree 服务（`work-item-ports.ts`）。
 - `cleanup` 只能用于 merged 或 cancelled 的项。丢未提交文件或未合并提交时必须带人确认过的损失（`force` + `confirmedLoss`），分支保留。`Team` 的 `cleanup` 每次都等人批准。
@@ -141,7 +141,7 @@ verified_at: db39c51fd4170e3d89f6115c36ec0ef6d6f45b49
 - `merged` 有两个来源（P1b 删了服务端的本地合并与 PR 合并；旧事件的 `detectedBy: "local_merge"` / `"pull_request"` 照样显示），都经同一个写入者 `markMerged`（事务内核对状态、head、`updated_at`、团队活跃，同事务释放工人的独占路径锁并挑出依赖它、待提醒的项，之后不可逆；默认只收 ready，`anyLiveState` 时任何未结束状态都收）：
   - 代理合并（`reportMerged`，`Team` 的 `work.merged`，`detectedBy: "agent"`，actor 为协调者，见下文「代理合并」）；
   - 祖先检测（`markMergedByAncestry`，`detectedBy: "ancestry"`，system；`ready` 项的记录 head 已在本地基线或 `refs/remotes/origin/<基线>` 内，squash/rebase 合并检测不到）。
-- 起点为 `origin/<基线>` 的项（`work.created` 的 `startFrom`）在 ready 的知识检查、评审后提交数与改动路径、以及隔离项结束时的提交计数里按 `refs/remotes/origin/<基线>` 比较（`team-work-start.ts:compareRefFor`），免得把本地基线落后的 origin 提交算成这一项的。
+- 基线或起点为 `origin/<基线>` 的项（起点见 `work.created` 的 `startFrom`；P3b 前 `workStart: remote` 开出的旧项）在 ready 的知识检查、评审后提交数与改动路径、以及隔离项结束时的提交计数里按 `refs/remotes/origin/<基线>` 比较（`team-work-start.ts:compareRefFor`），免得把本地基线落后的 origin 提交算成这一项的。
 
 事件与 check-in：
 - 每次状态变更、评审、同步、清理、check-in、决策都追加一行 `team_work_events`（`recordWorkEvent`）。actor 为 person / agent / system，详情上限 8KB。
@@ -167,7 +167,7 @@ verified_at: db39c51fd4170e3d89f6115c36ec0ef6d6f45b49
 - 改知识检查的判定（锚点、源文件规则）改 `shared/knowledge-tree.ts`，工具与 ready 一起变；`tests/shared/knowledge-tree.test.ts`、`tests/scripts/knowledge.test.ts`、`work-item-knowledge.test.ts` 会拦。检查跑不了时只能不提醒，不能报「没有缺口」。
 - 加别的写 `merged` 的路径：经 `markMerged`（它同事务挑候选 `unblockCandidates`，事务后 `confirmUnblocks` 记事件并投递说明），不要另写，否则依赖它的项等不到提醒。
 - 依赖规则（什么算还在等）只在 `shared/project-teams.ts:dependencyPending`，前端行文案与抽屉（`pendingDependencies`）、`blockedBy` 与服务端提醒共用。不要再加开始的闸：依赖只是提醒（Q2）。
-- 不变量：服务端不在工作项的 worktree 里写 git、`work.merged` 只读核对不写任何 ref、不删分支、不直接跑 `git worktree`；worktree 里的读只经 `team-git.ts`，写 git 只经 `team-git-write.ts`；状态更新必须带「状态 + `updated_at`」条件。
+- 不变量：服务端不在工作项的 worktree 里写 git、`work.merged` 只读核对不写任何 ref、不删分支、不直接跑 `git worktree`；worktree 里的读只经 `team-git.ts`，服务端不跑写 git 或网络 git（拉取交给协调者）；状态更新必须带「状态 + `updated_at`」条件。
 
 ## 相关
 - [团队与成员](records.md)：删除团队前对未收尾工作项的检查。

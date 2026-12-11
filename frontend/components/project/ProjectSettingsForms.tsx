@@ -20,7 +20,6 @@ import {
 	Group,
 	Loader,
 	Modal,
-	Select,
 	Stack,
 	Text,
 	Textarea,
@@ -410,37 +409,9 @@ export function ProjectCommandsEditor({
 	);
 }
 
-type WorkStartDefault = "auto" | "remote" | "local";
-
-/** The project's default work start from its `chapterSettings.teams` (`auto` when unset). */
-export function projectWorkStartDefault(project: ApiEntity | undefined): WorkStartDefault {
-	const teams = projectChapterSettings(project).teams as { workStart?: unknown } | undefined;
-	return teams?.workStart === "remote" || teams?.workStart === "local" ? teams.workStart : "auto";
-}
-
 /**
- * The project's `chapterSettings.teams` with a new default work start, its other team settings
- * (exclusive paths) kept: the server merges `chapterSettings` one key deep.
- */
-export function teamsWithWorkStart(
-	project: ApiEntity | undefined,
-	value: WorkStartDefault,
-): Record<string, unknown> {
-	const teams = projectChapterSettings(project).teams;
-	// An old confirmed GitHub repository (`teams.github`, no longer used) is never sent back.
-	const {
-		workStart: _previous,
-		github: _github,
-		...rest
-	} = teams && typeof teams === "object" ? (teams as Record<string, unknown>) : {};
-	return value === "auto" ? rest : { ...rest, workStart: value };
-}
-
-/**
- * The defaults new teams of this project start from (W): the base branch (`defaultBranch`, saved
- * when the field is left) and where their work items start (`chapterSettings.teams.workStart`:
- * from `origin/<base>`, the local base, or by hosting — origin on GitHub starts from origin).
- * Only the `teams` key is sent, with the project's other team settings kept.
+ * The defaults new teams of this project start from: the base branch (`defaultBranch`, saved
+ * when the field is left), and the project's exclusive paths.
  */
 export function ProjectTeamDefaults({
 	project,
@@ -470,13 +441,6 @@ export function ProjectTeamDefaults({
 			{ onSuccess: () => setBranch(null) },
 		);
 	};
-	const workStart = projectWorkStartDefault(project);
-	const saveWorkStart = (value: WorkStartDefault) =>
-		update.mutate({
-			id: projectId,
-			data: { chapterSettings: { teams: teamsWithWorkStart(project, value) } },
-		});
-	const base = shownBranch.trim() || "main";
 	return (
 		<Stack gap="sm" data-testid="project-team-defaults">
 			<Text size="sm" fw={600}>
@@ -491,22 +455,6 @@ export function ProjectTeamDefaults({
 				onChange={(event) => setBranch(event.currentTarget.value)}
 				onBlur={saveBranch}
 				data-testid="project-default-branch"
-			/>
-			<Select
-				label={t("settingsPage.teamDefaults.workStart")}
-				description={t("settingsPage.teamDefaults.workStartHint")}
-				value={workStart}
-				allowDeselect={false}
-				disabled={!canManage}
-				onChange={(value) => {
-					if (value === "auto" || value === "remote" || value === "local") saveWorkStart(value);
-				}}
-				data={[
-					{ value: "auto", label: t("settingsPage.teamDefaults.auto") },
-					{ value: "remote", label: t("teams.page.settings.workStart.remote", { base }) },
-					{ value: "local", label: t("teams.page.settings.workStart.local", { base }) },
-				]}
-				data-testid="project-work-start"
 			/>
 			<SaveState pending={update.isPending} error={update.error} />
 			<ProjectExclusivePaths project={project} canManage={canManage} />
@@ -554,9 +502,12 @@ export function teamsWithExclusivePaths(
 	globs: string[],
 ): Record<string, unknown> {
 	const teams = projectChapterSettings(project).teams;
+	// Keys no longer used (an old confirmed GitHub repository, the old work start) are never sent
+	// back.
 	const {
 		exclusivePaths: _previous,
 		github: _github,
+		workStart: _workStart,
 		...rest
 	} = teams && typeof teams === "object" ? (teams as Record<string, unknown>) : {};
 	return globs.length > 0 ? { ...rest, exclusivePaths: globs } : rest;

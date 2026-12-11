@@ -19,6 +19,7 @@
 
 import {
 	TEAM_EVENT_DETAIL_MAX_BYTES,
+	TEAM_REMOVED_SETTINGS,
 	type TeamAccess,
 	type TeamDetail,
 	type TeamEventKind,
@@ -54,7 +55,6 @@ import {
 	runAsTeamStatusActor,
 	type TeamStatusActor,
 } from "./team-records";
-import { peekWorkStartDefault } from "./team-work-start";
 
 type TeamRow = typeof projectTeams.$inferSelect;
 type CoordinatorRow = {
@@ -113,9 +113,7 @@ function toDetail(team: TeamRow, coordinator: CoordinatorRow, access: TeamAccess
 	return {
 		...toSummary(team, coordinator, utf8Bytes(team.brief), access),
 		brief: team.brief,
-		settings: team.settingsJson ?? {},
-		// W: what applies when the team sets no work start (cached hosting; null while checking).
-		workStartDefault: peekWorkStartDefault(team.projectId),
+		settings: withoutRemovedSettings(team.settingsJson),
 	};
 }
 
@@ -328,9 +326,17 @@ export interface UpdateTeamInput {
 	settings?: TeamSettingsPatch;
 }
 
+/** Stored settings without the removed keys ({@link TEAM_REMOVED_SETTINGS}): what is read. */
+export function withoutRemovedSettings(settings: TeamSettings | null | undefined): TeamSettings {
+	const next: Record<string, unknown> = { ...(settings ?? {}) };
+	for (const key of TEAM_REMOVED_SETTINGS) delete next[key];
+	return next as TeamSettings;
+}
+
 /**
- * Stored settings with a patch applied (`null` removes a key). The coordinator limits removed in
- * P5 are dropped from what is stored on every settings write, so old rows clean up as they go.
+ * Stored settings with a patch applied (`null` removes a key). The removed settings
+ * ({@link TEAM_REMOVED_SETTINGS}) are dropped from what is stored on every settings write, so old
+ * rows clean up as they go.
  */
 export function applySettingsPatch(
 	current: TeamSettings | null | undefined,
@@ -342,8 +348,7 @@ export function applySettingsPatch(
 		if (value === null) delete next[key];
 		else next[key] = value;
 	}
-	delete next.coordinatorLimits;
-	return next as TeamSettings;
+	return withoutRemovedSettings(next as TeamSettings);
 }
 
 export async function updateTeam(

@@ -462,7 +462,7 @@ async function refreshTarget(
 		if (!head) return "failed";
 		let outcome: RefreshOutcome = "unchanged";
 		if (head !== target.atSha) {
-			// W: an item started from origin/<base> is compared with it, not a local base behind it.
+			// An item on (or started from) origin/<base> is compared with it, not a local base behind.
 			const compare = await compareRefFor(target.id, target.baseRef, (ref) => git.resolve(ref));
 			const changed = await git.changed(compare);
 			if (!changed) return "failed";

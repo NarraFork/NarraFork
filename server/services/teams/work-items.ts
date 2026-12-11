@@ -41,7 +41,6 @@ import {
 	type TeamEventKind,
 	type TeamOverlapEventKind,
 	type TeamReviewVerdict,
-	type TeamSettings,
 	type TeamWorkDependencyRef,
 	type TeamWorkDiffStat,
 	type TeamWorkEventKind,
@@ -76,8 +75,7 @@ import {
 	assertStartNotReplaced,
 	baseBranchOf,
 	compareRefFor,
-	resolveWorkStart,
-	workStartPoint,
+	teamBaseStartPoint,
 } from "./team-work-start";
 import {
 	assertItemBaseResolves,
@@ -232,7 +230,6 @@ interface TeamRecord {
 	baseBranch: string;
 	status: string;
 	brief: string;
-	settings: TeamSettings | null;
 }
 
 /** The team a coordinator leads, or a 404-style error for any other session. */
@@ -245,7 +242,6 @@ export function requireCoordinatedTeam(coordinatorId: string): TeamRecord {
 			baseBranch: projectTeams.baseBranch,
 			status: projectTeams.status,
 			brief: projectTeams.brief,
-			settings: projectTeams.settingsJson,
 		})
 		.from(projectTeams)
 		.where(eq(projectTeams.narratorId, coordinatorId))
@@ -531,12 +527,24 @@ export interface CreateWorkItemInput {
 }
 
 /**
- * Create a work item: its branch (from the team's base branch, or the item's own `base`) and
- * worktree through the existing creation path, then the row and its event. The worktree is made
- * first: if the row could not be written afterwards, the worktree is still recorded by the
- * worktree registry, never orphaned.
+ * Where a new item's branch started: its base as given, the commit the base named then, and that
+ * commit's committer time (null when unreadable), so the coordinator can notice an old start.
  */
-export async function createWorkItem(input: CreateWorkItemInput): Promise<WorkItemRow> {
+export interface WorkItemStart {
+	from: string;
+	commit: string;
+	committedAt: string | null;
+}
+
+/**
+ * Create a work item: its branch (from the commit the team's base branch, or the item's own
+ * `base`, names now; never fetched) and worktree through the existing creation path, then the row
+ * and its event. The worktree is made first: if the row could not be written afterwards, the
+ * worktree is still recorded by the worktree registry, never orphaned.
+ */
+export async function createWorkItem(
+	input: CreateWorkItemInput,
+): Promise<WorkItemRow & { start: WorkItemStart }> {
 	const team = requireActiveTeam(input.coordinatorId);
 	const title = input.title.trim();
 	if (!title) throw new ValidationError("A work item needs a title");
@@ -569,15 +577,11 @@ export async function createWorkItem(input: CreateWorkItemInput): Promise<WorkIt
 		autoDependency = stackedOn.id;
 	}
 	checkDependencies(db, team.teamId, null, dependsOn);
-	// W: from origin/<base> (fetched into the remote-tracking ref only) or the local base, as the
-	// team's work start says; an item's own base exactly as it is, never fetched.
+	// From the commit the base names now (a local branch as it is, origin/<b> as last fetched):
+	// nothing is fetched, the coordinator fetches origin itself.
 	const start = ownBase
 		? await ownBaseStartPoint(team.projectId, base)
-		: await workStartPoint({
-				projectId: team.projectId,
-				baseBranch: base,
-				settings: team.settings,
-			});
+		: await teamBaseStartPoint(team.projectId, base);
 	await assertStartNotReplaced(team.projectId, start);
 	const port = await ports();
 	const created = await port.createWorktree({
@@ -585,8 +589,8 @@ export async function createWorkItem(input: CreateWorkItemInput): Promise<WorkIt
 		principal: input.principal,
 		requestId: `team-${id}`,
 		branchName,
-		// The fetched commit itself: a remote-tracking ref would also set the branch's upstream.
-		baseRef: start.commit ?? base,
+		// The commit itself: a remote-tracking ref would also set the branch's upstream.
+		baseRef: start.commit,
 		signal: input.signal,
 	});
 	const resource = db
@@ -608,6 +612,9 @@ export async function createWorkItem(input: CreateWorkItemInput): Promise<WorkIt
 		);
 	const head = await teamGit(created.path)
 		.resolveCommit("HEAD")
+		.catch(() => null);
+	const committedAt = await teamGit(created.path)
+		.commitTime(start.commit)
 		.catch(() => null);
 	const now = new Date().toISOString();
 	db.transaction((tx) => {
@@ -641,7 +648,7 @@ export async function createWorkItem(input: CreateWorkItemInput): Promise<WorkIt
 				ownBase,
 				...(stackedOn ? { stackedOn: stackedOn.id } : {}),
 				startFrom: start.label,
-				...(start.fetched === false ? { fetched: false } : {}),
+				startCommit: start.commit,
 				worktree: created.path,
 				head,
 			},
@@ -661,7 +668,10 @@ export async function createWorkItem(input: CreateWorkItemInput): Promise<WorkIt
 	});
 	eventBus.emit({ type: "team:communication_changed", teamId: team.teamId });
 	logger.info("Team work item created", { teamId: team.teamId, workItemId: id, branchName });
-	return requireWorkItem(team.teamId, id);
+	return {
+		...requireWorkItem(team.teamId, id),
+		start: { from: start.label, commit: start.commit, committedAt },
+	};
 }
 
 /**
@@ -942,7 +952,7 @@ export async function markReady(input: {
 			409,
 			"TEAM_WORK_ITEM_HEAD_UNAVAILABLE",
 		);
-	// W: an item that started from origin/<base> is compared with it, not with a local base that
+	// An item on (or started from) origin/<base> is compared with it, not with a local base that
 	// may be behind.
 	const compareRef = await compareRefFor(item.id, item.baseRef ?? team.baseBranch, (ref) =>
 		git.resolveCommit(ref),
@@ -1282,17 +1292,9 @@ export async function updateWorkItem(input: {
 	if (moving) requireLive(item);
 	const stackedOn = base !== null ? workItemOnBranch(team.teamId, base) : null;
 	const leaving = moving ? workItemOnBranch(team.teamId, previous) : null;
-	// What its branch is compared with from now on (`compareRefFor`): an own base as given, the
-	// team's base as the team's work start says (no fetch here).
+	// What its branch is compared with from now on (`compareRefFor`): the new base as given.
 	const ownBase = base !== null && base !== team.baseBranch;
-	const startFrom =
-		!moving || base === null
-			? null
-			: ownBase ||
-					(await resolveWorkStart({ projectId: team.projectId, settings: team.settings })) ===
-						"local"
-				? base
-				: `origin/${baseBranchOf(base).branch}`;
+	const startFrom = !moving || base === null ? null : base;
 	const now = new Date().toISOString();
 	let dependenciesChanged = false;
 	let dependencyAdded = false;
@@ -1993,21 +1995,14 @@ export async function syncWorkItem(input: {
 	const item = requireWorkItem(team.teamId, input.itemId);
 	requireLive(item);
 	const git = teamGit(requireWorktree(item));
-	// W: the team's work start decides what a sync brings in: origin/<base> (fetched into the
-	// remote-tracking ref first) or the local base. P3a: an item's own base exactly as it is now
-	// (by its full ref), never fetched.
+	// The commit the item's base names now (P3a: an item's own base by its full ref), never
+	// fetched: the coordinator fetches origin itself.
 	const base = item.baseRef ?? team.baseBranch;
 	const start = itemHasOwnBase(item.id)
 		? await ownBaseStartPoint(team.projectId, base)
-		: await workStartPoint({
-				projectId: team.projectId,
-				baseBranch: base,
-				settings: team.settings,
-			});
+		: await teamBaseStartPoint(team.projectId, base);
 	const baseRef = start.label;
-	const baseSha = start.commit ?? (await git.resolveCommit(start.ref));
-	if (!baseSha)
-		throw new AppError(`The base ${baseRef} does not name a commit`, 409, "TEAM_BASE_UNRESOLVED");
+	const baseSha = start.commit;
 	const head = await git.resolveCommit("HEAD");
 	if (!head)
 		throw new AppError("The work item's branch has no commit", 409, "TEAM_HEAD_UNRESOLVED");
@@ -2045,7 +2040,6 @@ export async function syncWorkItem(input: {
 			reason: result.outcome === "handed_off" ? "handed_off" : null,
 			baseRef,
 			baseSha,
-			...(start.fetched === false ? { fetched: false } : {}),
 			head,
 			...(result.outcome === "handed_off"
 				? { worker: result.worker, delivered: result.delivered, delivery: result.delivery }

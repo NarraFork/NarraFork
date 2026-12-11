@@ -233,6 +233,8 @@ describe("Agent with a team work item", () => {
 			title: "Try the parser",
 		});
 		expect(result.output).toContain(`Team work item ${item.id}`);
+		// Where its branch started, for the coordinator to notice an old start.
+		expect(result.output).toMatch(/Its branch started from main at [0-9a-f]{12} \(committed /);
 		expect(path && existsSync(path)).toBe(true);
 	});
 
@@ -773,8 +775,10 @@ describe("P3a: a work item's own base", () => {
 		expect(tracking.body.item.baseRef).toBe("origin/main");
 	});
 
-	test("an own base starts from exactly that branch, unfetched, even when the team starts from origin", async () => {
+	test("an own base starts from exactly that branch, unfetched, and the result echoes the start", async () => {
+		const sha = await git(["rev-parse", "HEAD"]);
 		await git(["branch", "local-only"]);
+		// An old stored work start changes nothing.
 		sqlite.run("UPDATE project_teams SET settings_json = ? WHERE narrator_id = ?", [
 			JSON.stringify({ workStart: "remote" }),
 			LEAD,
@@ -782,18 +786,26 @@ describe("P3a: a work item's own base", () => {
 		try {
 			const created = await team({ action: "work.create", title: "Local", base: "local-only" });
 			expect(created.isError).toBe(false);
+			expect(created.body.startedFrom).toMatchObject({
+				base: "local-only",
+				commit: sha.slice(0, 12),
+			});
+			expect(typeof created.body.startedFrom.committedAt).toBe("string");
 			expect(createdDetail(created.body.item.id)).toMatchObject({
 				baseRef: "local-only",
 				ownBase: true,
 				startFrom: "local-only",
+				startCommit: sha,
 			});
 			// Its sync brings in the local branch too, never origin's.
 			const synced = await team({ action: "work.sync", item: created.body.item.id });
 			expect(synced.isError).toBe(false);
 			expect(synced.body.outcome).toBe("up_to_date");
-			// The team's own base still follows the team's work start (origin is not reachable here).
+			// The team's own base starts from its commit now (origin is not reachable here: never
+			// fetched).
 			const onTeamBase = await team({ action: "work.create", title: "Team base" });
-			expect(onTeamBase.body.error?.code).toBe("TEAM_WORK_START_UNAVAILABLE");
+			expect(onTeamBase.isError).toBe(false);
+			expect(onTeamBase.body.startedFrom).toMatchObject({ commit: sha.slice(0, 12) });
 		} finally {
 			sqlite.run("UPDATE project_teams SET settings_json = '{}' WHERE narrator_id = ?", [LEAD]);
 		}
@@ -817,20 +829,6 @@ describe("P3a: a work item's own base", () => {
 			stackedOn: first.body.item.id,
 			startFrom: first.body.item.branch,
 		});
-
-		// A team that starts work from origin still stacks locally: an item's branch is not on origin.
-		sqlite.run("UPDATE project_teams SET settings_json = ? WHERE narrator_id = ?", [
-			JSON.stringify({ workStart: "remote" }),
-			LEAD,
-		]);
-		const fromRemoteTeam = await team({
-			action: "work.create",
-			title: "Docs",
-			base: first.body.item.branch,
-		});
-		expect(fromRemoteTeam.isError).toBe(false);
-		expect(await git(["rev-parse", "HEAD"], fromRemoteTeam.body.item.worktree)).toBe(tip);
-		sqlite.run("UPDATE project_teams SET settings_json = '{}' WHERE narrator_id = ?", [LEAD]);
 
 		// Isolated work waits for nothing: stacked, but no dependency.
 		const isolated = await agentTool.execute(

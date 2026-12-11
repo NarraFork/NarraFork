@@ -77,7 +77,7 @@ keywords:
   - team_upgrade
   - team_disband
 status: draft
-verified_at: f5628c2f02cfe9e06be996d9c27c41c37f302f47
+verified_at: 395bdcf149e0b710901039d31256e6a7166bbcb6
 ---
 # 团队与成员
 
@@ -103,7 +103,7 @@ verified_at: f5628c2f02cfe9e06be996d9c27c41c37f302f47
 - 协调者的 cwd 永远是项目的 `gitPath`，不是用户选的子目录（`createTeam`）。
 - 团队列表 `GET /api/projects/:projectId/teams`（`listProjectTeamsQuerySchema`：`status`、`limit` ≤100、`cursor`）；带 `counts=true` 时每页最多 24 个团队，每个团队多一个 `card`（项目页团队卡片的数字，`team-board.ts:readTeamCards`，见[项目页](../project-pages.md)）。
 - 改基线分支（`PATCH …/teams/:teamId`，`updateTeam`）要项目写权限（见上文驱动协调者的项目写门），再同样先过 `assertTeamProjectUsable`（事务外的异步 git，`team-git` 的超时），解析不到 → 409 `TEAM_BASE_BRANCH_UNRESOLVED`，原基线不变；事务内项目 `gitPath` 变了 → 409 `TEAM_PROJECT_CHANGED`。只改简报或设置不跑 git。团队设置对话框（徽标弹层打开）把拒绝写在基线分支字段上（`TeamSettingsModal.tsx:settingsErrorKey`，中英文）；项目写权限的拒绝不在其中，按通用错误显示 `errors.json` 里这个码的文案。改基线的项目写门测试在 `project-teams-members.test.ts`（只读项目成员改简介、原样重写基线、归档与取消归档照常，改基线 403 且同请求的简介不写，项目写者可改；原样重写不覆盖并发改动；评审开始后被降为项目只读，协调者计划的评审结论被丢弃）。
-- 设置（`TeamSettings`，`validators/project-teams.ts:teamSettingsSchema`，严格、≤16KB）可带 `workStart`（`remote` / `local`）：新工作项从 `origin/<基线>` 还是本地基线开始。创建时整份给；`PATCH` 只给要改的键（`teamSettingsPatchSchema`，`null` 删掉一个键），事务里与已存的合并（`team-service.ts:applySettingsPatch`），两个人同时改不同的键不会互相覆盖；设置对话框只发 `workStart`（`workStartPatch`）。旧的 `coordinatorLimits`（P5 删除）任意形状都收下，在创建和 `PATCH` 的解析结果里丢掉，不存也不报 400；库里以前存下的，下一次写设置时 `applySettingsPatch` 一并删掉。团队详情另带 `workStartDefault`（团队不设时的值：项目默认，否则按 origin 是否在 GitHub；还没读出时 null），见[合并工作项与基线配置](merge.md)。
+- 设置（`TeamSettings`，`validators/project-teams.ts:teamSettingsSchema`，严格、≤16KB）现在没有在用的键。创建时整份给；`PATCH` 只给要改的键（`teamSettingsPatchSchema`，`null` 删掉一个键），事务里与已存的合并（`team-service.ts:applySettingsPatch`），两个人同时改不同的键不会互相覆盖。删掉的键（`shared/project-teams.ts:TEAM_REMOVED_SETTINGS`：`coordinatorLimits`（P5）、`mergeNeedsPerson`、`workStart`（P3b：工作从基线现在的提交开出，拉取交给协调者））任意形状都收下，在创建和 `PATCH` 的解析结果里丢掉，不存也不报 400（保留一版）；读团队时不返回库里存着的（`withoutRemovedSettings`），下一次写设置时 `applySettingsPatch` 一并删掉。设置对话框只改基线分支与简报，见[合并工作项与基线配置](merge.md)。
 
 两个创建入口，都调同一条 `POST /api/projects/:projectId/teams`，字段都来自 `components/teams/TeamCreateFields.tsx`（名称、基线分支、说明；「升级为团队」的对话框也用它，见[团队面板](page.md)）：
 - 名称、基线分支、说明的 Zod 规则只有一份，在 `shared/project-team-draft.ts`（`teamNameSchema`、`teamBaseBranchSchema`、`teamBriefSchema`，`gitBranchName` 也在这里，`validators/common.ts` 转出）；路由校验器 `validators/project-teams.ts` 与前端 `teams/team-draft.ts:checkTeamDraft` 都用它。`useTeamDraft().submit()` 在草稿不合规时返回 null 并在对应字段显示错误，两个入口都因此不发请求。
@@ -146,7 +146,7 @@ verified_at: f5628c2f02cfe9e06be996d9c27c41c37f302f47
   - 工作目录不是本机 Git 检出（`workspaceContextService.get` 读不到、设备不是 local、没有 `git.workspaceKey`）→ 409 `TEAM_WORKSPACE_UNAVAILABLE`；项目的任何检出都行，包括 linked worktree。事务内工作区 revision 变了也回这个码。
   - 工作目录的仓库不是项目的仓库 → 409 `TEAM_WORKSPACE_UNAVAILABLE`，`details.reason: "other-repository"`（`prepareUpgrade`）：项目索引按路径前缀匹配，项目目录下的嵌套仓库或没登记的 submodule 会被当成本项目，工作项却会从别的仓库开分支。比较的是仓库身份（`probeLocalGitWorkspace(gitPath)` 的公共 git 目录经 `gitWorkspaceIdentity`，对上工作区的 `git.repositoryKey`），不是检出根，所以 linked worktree 仍可升级。工作目录被索引到别的项目时先回 `TEAM_SESSION_OTHER_PROJECT`（事务外先查一次 `workingDirectoryElsewhere`）。
   - 没给 `name` 而标题为空或超过 120 → 400 `TEAM_NAME_INVALID`。
-  - 项目的两项 git 检查（与 `createTeam` 同一个 `assertTeamProjectUsable`，基线分支取给定的（人选的照收，不查 origin：起点模式为 `remote` 时由开工时的 fetch 取它，取不到就在建工作项时以开工自己的错误失败）、会话工作目录检出的分支（P3a，`checkoutBranchOf`：`symbolic-ref --short HEAD`，有界的 git 探测，须在项目仓库解析为 `refs/heads/<分支>`；游离、解析不了、团队起点模式（给的设置、项目默认或按 hosting，`resolveWorkStart`）为 `remote` 而 origin 没有它（`refs/remotes/origin/<分支>`）、是工作项分支 `team/…`、或工作目录在 narrator worktree 服务建的 worktree 里（`inManagedWorktree`：工作目录的真实路径及其上级按 `(device_id, worktree_path)` 唯一索引查 `narrator_worktree_resources`）就跳过）、项目 `defaultBranch`、再缺省 `main`）→ 409 `TEAM_PROJECT_NOT_GIT` / `TEAM_BASE_BRANCH_UNRESOLVED`。排在会话检查之后（别的项目的会话先得到 `TEAM_SESSION_OTHER_PROJECT`）、工作区检查之前。
+  - 项目的两项 git 检查（与 `createTeam` 同一个 `assertTeamProjectUsable`，基线分支取给定的（人选的照收）、会话工作目录检出的分支（P3a，`checkoutBranchOf`：`symbolic-ref --short HEAD`，有界的 git 探测，须在项目仓库解析为 `refs/heads/<分支>`；游离、解析不了、是工作项分支 `team/…`、或工作目录在 narrator worktree 服务建的 worktree 里（`inManagedWorktree`：工作目录的真实路径及其上级按 `(device_id, worktree_path)` 唯一索引查 `narrator_worktree_resources`）就跳过）、项目 `defaultBranch`、再缺省 `main`）→ 409 `TEAM_PROJECT_NOT_GIT` / `TEAM_BASE_BRANCH_UNRESOLVED`。排在会话检查之后（别的项目的会话先得到 `TEAM_SESSION_OTHER_PROJECT`）、工作区检查之前。
 - 写入：`narratorTraitsLock` 内一个同步事务，重读会话与项目、重查上面的拒绝；owner/管理员也按重读的行再判一次（`managesInTransaction`，同 `canManageNarratorAcl` 对 primary 的规则），事务外检查之后所有权被转走 → 403，什么都不写（git 检查不在事务里重跑：项目的 `gitPath`，或基线取自项目 `defaultBranch` 时的 `defaultBranch`，与检查时不同 → 409 `TEAM_PROJECT_CHANGED`），然后追加 `team` trait、把 `contextProjectId` 钉成这个项目、改名时写标题、插团队行、记 `team.created` 事件（`detail: { baseBranch, fromSession: true }`）。插行失败则 trait 也不写。
 - 提交后：`forgetTeamSessions()`；广播 `custom_traits_changed`（改名时加 `title_updated` 与 `narrator:title_updated`）；重算项目链接；`announceTeamChange` 通知最近标签页持有者（见访问控制）；写一条 `team_upgrade` 说明（`schedule: "none"`，不唤醒，人发下一条消息才开始第一轮协调；这条说明不算对话末尾，发送按钮不会因它变成「继续」，`team_disband` 同理，见[恢复](../../narrator/recovery.md)）；`replace_tools` epoch 上写重建基线的 `tool_loaded` 通知（`tool-loading-service.ts:requestToolDeclarationRebaseline`），下一次请求开新 epoch 声明 `Team`。已经派出的子代理随 ACL 根立即算进团队。
 - 测试接缝 `teamConversionTestHooks.beforeTransaction`：事务外检查都做完、拿锁之前调用，测试用它在两次检查之间改行（如转移所有权）；生产不设。

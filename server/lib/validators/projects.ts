@@ -3,7 +3,6 @@ import {
 	TEAM_EXCLUSIVE_PATH_MAX_LENGTH,
 	TEAM_EXCLUSIVE_PATHS_MAX,
 	TEAM_EXCLUSIVE_PATHS_MAX_BYTES,
-	TEAM_WORK_START_MODES,
 } from "@shared/project-teams";
 import { z } from "zod";
 import {
@@ -81,8 +80,11 @@ export const teamProjectSettingsSchema = z
 			)
 			.refine((globs) => new Set(globs).size === globs.length, "Each exclusive path is listed once")
 			.optional(),
-		/** The default work start of the project's teams (`TeamProjectSettings.workStart`). */
-		workStart: z.enum(TEAM_WORK_START_MODES).optional(),
+		/**
+		 * The old default work start of the project's teams (removed in P3b: work starts from the
+		 * base's current commit). Still accepted so an old client gets no 400; the route drops it.
+		 */
+		workStart: z.unknown().optional(),
 		/**
 		 * The GitHub repository once confirmed for the server's own pull requests (removed). Still
 		 * accepted so an old client that sends back the `teams` it read gets no 400; the route drops it.

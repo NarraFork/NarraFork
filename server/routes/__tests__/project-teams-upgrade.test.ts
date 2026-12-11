@@ -500,25 +500,17 @@ describe("P3a: the default base of an upgraded team", () => {
 		expect(fallback.body.baseBranch).toBe("trunk");
 	});
 
-	test("work starting from origin: the checkout's branch only when origin has it; a given one is taken as is", async () => {
+	test("an old work start setting: the checkout's branch whether origin has it or not; dropped", async () => {
 		const remote = { workStart: "remote" };
 		const unpublished = join(testHome, "default-base-unpublished");
 		await git("worktree", "add", "-q", "-b", "feature/unpublished", unpublished);
 		const fromUnpublished = await session("Unpublished", { cwd: unpublished });
-		const fellBack = await upgrade(OWNER, { fromNarratorId: fromUnpublished, settings: remote });
-		expect(fellBack.status).toBe(201);
-		expect(fellBack.body.baseBranch).toBe("trunk");
+		const upgraded = await upgrade(OWNER, { fromNarratorId: fromUnpublished, settings: remote });
+		expect(upgraded.status).toBe(201);
+		expect(upgraded.body.baseBranch).toBe("feature/unpublished");
+		expect(upgraded.body.settings).toEqual({});
 
-		const published = join(testHome, "default-base-published");
-		await git("worktree", "add", "-q", "-b", "feature/published", published);
-		await git("update-ref", "refs/remotes/origin/feature/published", "feature/published");
-		const fromPublished = await session("Published", { cwd: published });
-		const kept = await upgrade(OWNER, { fromNarratorId: fromPublished, settings: remote });
-		expect(kept.status).toBe(201);
-		expect(kept.body.baseBranch).toBe("feature/published");
-
-		// Chosen by a person: taken as is, with no origin check (work start fetches it or fails
-		// with its own error when work is created).
+		// Chosen by a person: taken as is.
 		const chosen = await session("Chosen", { cwd: await detachedWorktree() });
 		const taken = await upgrade(OWNER, {
 			fromNarratorId: chosen,

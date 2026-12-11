@@ -2673,8 +2673,6 @@
 		"server/services/task-source/__tests__/outline-views.test.ts": 2969,
 		"server/services/task-source/__tests__/spec-task-source.test.ts": 1136,
 		"server/services/teams/__tests__/team-checkin-brief.test.ts": 907,
-		"server/services/teams/__tests__/team-git-write.test.ts": 5427,
-		"server/services/teams/__tests__/team-hosting.test.ts": 2778,
 		"server/services/teams/__tests__/team-overlap.test.ts": 6735,
 		"server/services/teams/__tests__/team-status-members.test.ts": 2662,
 		"server/services/teams/__tests__/team-status.test.ts": 2666,

@@ -92,7 +92,7 @@ export const teamToolParameters = z.object({
 		.max(TEAM_BRANCH_MAX_LENGTH)
 		.optional()
 		.describe(
-			"work.create: the branch the item starts from (exactly as it is now, never fetched) and merges back into, instead of the team's base: a local branch, origin/<branch> (as last fetched: git fetch origin first), or another work item's branch to stack on it (that item, while unfinished, is added to dependsOn). Not a tag, commit id or HEAD. work.update: move an unfinished item to another base (off a stacked branch, the dependency the stacking added is dropped); only the record changes, so have its worker git merge the new base.",
+			"work.create: the branch the item starts from (its commit now, never fetched) and merges back into, instead of the team's base: a local branch, origin/<branch> (as last fetched: git fetch origin first when you need the latest), or another work item's branch to stack on it (that item, while unfinished, is added to dependsOn). Not a tag, commit id or HEAD. work.update: move an unfinished item to another base (off a stacked branch, the dependency the stacking added is dropped); only the record changes, so have its worker git merge the new base.",
 		),
 	verdict: z
 		.enum(TEAM_REVIEW_VERDICTS)
@@ -300,6 +300,13 @@ async function run(input: TeamInput, ctx: ToolContext): Promise<ToolResult> {
 			const stackedOn = input.base ? workItemOnBranch(item.teamId, item.baseRef) : null;
 			return result({
 				item: view,
+				// Where its branch started, so an old start (an origin/<branch> not fetched lately)
+				// shows.
+				startedFrom: {
+					base: item.start.from,
+					commit: item.start.commit.slice(0, 12),
+					committedAt: item.start.committedAt,
+				},
 				...(stackedOn ? { stackedOn: stackedOn.id } : {}),
 				nextAction:
 					(stackedOn
@@ -600,12 +607,12 @@ export const teamTool: ToolDefinition = {
 	name: TEAM_TOOL_NAME,
 	description:
 		"Team coordinator only: manage the team's work items, brief, decisions and check-ins. " +
-		"work.list lists items (with dependsOn and blockedBy, the dependencies not merged yet, and pullRequest when the server opened one for the item earlier); work.create makes an item with its own branch and worktree from the team's base branch, or from base: exactly another branch as it is (never fetched), origin/<branch> (git fetch first) or another item's branch to stack on it, optionally with dependsOn: items it waits for to merge, a reminder only (it may start at any time; when a merge leaves it waiting for nothing, you get a note); " +
+		"work.list lists items (with dependsOn and blockedBy, the dependencies not merged yet, and pullRequest when the server opened one for the item earlier); work.create makes an item with its own branch and worktree from the commit the team's base branch, or base, names now (never fetched: for origin/<branch>, git fetch first when you need the latest; the result reports the start commit and its time): base is another branch, origin/<branch> or another item's branch to stack on it, optionally with dependsOn: items it waits for to merge, a reminder only (it may start at any time; when a merge leaves it waiting for nothing, you get a note); " +
 		"work.update replaces a queued item's dependsOn, or moves an unfinished item to another base (record only: its worker merges the new base in); " +
 		"work.review records one advisory review round (verdict, findings, a short summary of them, reviewer) for people to read; it never changes the item's state; " +
 		"work.ready marks an item done, no review required (refused while its worktree has uncommitted changes; in a repository with knowledge/index.md, a branch that changed code a knowledge node anchors without updating that node, or added a source file no node anchors, is still marked, with warnings.knowledge listing them for the worker to fix); " +
 		"work.merged records that you or a worker merged the item into its base with git or gh (item; commit, by default the item's branch tip, for a squash merge the squash commit; pr, a number or URL): the commit must be in the local base branch or origin/<base> of the project repository, else it is refused with TEAM_WORK_ITEM_NOT_IN_BASE (git fetch first), as is a commit the branch already had when the item was created; " +
-		"work.sync tells the item's worker to merge the base into its branch with a merge commit (never on the server, never a rebase); it brings in origin/<base> or the local base, as the team's settings say (an item with its own base: exactly that branch, never fetched); " +
+		"work.sync tells the item's worker to merge the base into its branch with a merge commit (never on the server, never a rebase); it brings in the commit the item's base names now (never fetched); " +
 		"work.cancel stops tracking an item; cleanup removes a cancelled or merged item's worktree (never its branch) and always asks a person; " +
 		"brief reads or replaces the team brief every subagent follows; decision records a decision taken on people's behalf; " +
 		"checkin schedules one wake-up of this session after N minutes; " +

@@ -36,27 +36,26 @@ export const TEAM_DISBAND_NOTE_SOURCE = "team_disband";
 export const TEAM_BRANCH_MAX_LENGTH = 200;
 
 /**
- * Where a team's new work items start (and what `work.sync` brings in):
- * - `remote`: `origin/<base>`, fetched into the remote-tracking ref only (never the local branch
- *   or any working tree);
- * - `local`: the local `<base>` branch as it is.
- * Unset on the team falls back to the project's default, then to `remote` when origin is on
- * GitHub and `local` otherwise ({@link TeamDetail.workStartDefault}).
+ * Keys of team settings that were removed: the coordinator's suggested limits (P5),
+ * `mergeNeedsPerson` (agents merge with git or gh) and `workStart` (P3b: work starts from the
+ * base's current commit, and the coordinator fetches origin itself). An old client may still send
+ * them, so they are accepted and dropped; stored copies are left out of what is read and removed on
+ * the next settings write.
  */
-export const TEAM_WORK_START_MODES = ["remote", "local"] as const;
-export type TeamWorkStart = (typeof TEAM_WORK_START_MODES)[number];
+export const TEAM_REMOVED_SETTINGS = [
+	"coordinatorLimits",
+	"mergeNeedsPerson",
+	"workStart",
+] as const;
 
-/** Team-level settings. Every field is optional; absent means the default. */
+/**
+ * Team-level settings. No setting is read now; the removed keys
+ * ({@link TEAM_REMOVED_SETTINGS}) are only accepted from old clients and dropped.
+ */
 export interface TeamSettings {
-	/**
-	 * The coordinator's old suggested limits (P2, removed in P5). Kept so stored settings still
-	 * read and old clients can still send it; nothing reads it now.
-	 */
-	coordinatorLimits?: Record<string, number>;
-	/** Kept so stored settings still read; nothing reads it now (agents merge with git or gh). */
-	mergeNeedsPerson?: boolean;
-	/** Where new work items start; absent follows the project default ({@link TeamWorkStart}). */
-	workStart?: TeamWorkStart;
+	coordinatorLimits?: unknown;
+	mergeNeedsPerson?: unknown;
+	workStart?: unknown;
 }
 
 /**
@@ -91,12 +90,6 @@ export interface TeamSummary {
 export interface TeamDetail extends TeamSummary {
 	brief: string;
 	settings: TeamSettings;
-	/**
-	 * Where new work items start when the team sets nothing: the project's default, else `remote`
-	 * when origin is on GitHub and `local` otherwise. Null while the repository's origin is still
-	 * being looked at.
-	 */
-	workStartDefault?: TeamWorkStart | null;
 }
 
 export interface TeamListResponse {
@@ -546,11 +539,6 @@ export const TEAM_EXCLUSIVE_PATH_MAX_LENGTH = 200;
  * Nothing is filled in automatically.
  */
 export interface TeamProjectSettings {
-	/**
-	 * Where new work items of this project's teams start unless a team says otherwise
-	 * ({@link TeamWorkStart}); absent: `remote` when origin is on GitHub, else `local`.
-	 */
-	workStart?: TeamWorkStart;
 	/**
 	 * Path globs (relative to the repository root, `**` for any depth) only their lock's holder
 	 * (one agent a coordinator assigns, `team_path_locks`) may change with its file writes; with no
