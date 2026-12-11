@@ -56,6 +56,26 @@ describe("draw.io XML regression fixes", () => {
 		]);
 		expect(followUp.ok).toBe(true);
 	});
+
+	test("unwraps draw.io UserObject and object wrappers so shape links do not break autosave", () => {
+		const wrapped = [
+			'<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>',
+			'<UserObject id="2" label="Docs" link="https://example.com">',
+			'<mxCell vertex="1" parent="1"><mxGeometry x="10" y="20" width="100" height="40" as="geometry"/></mxCell>',
+			"</UserObject>",
+			'<object id="3" label="Meta">',
+			'<mxCell vertex="1" parent="1"><mxGeometry x="140" y="20" width="100" height="40" as="geometry"/></mxCell>',
+			"</object>",
+			"</root></mxGraphModel>",
+		].join("");
+		const normalized = normalizeToMxfile(wrapped);
+		expect(normalized.ok).toBe(true);
+		if (!normalized.ok) return;
+		expect(normalized.xml).toContain('id="2"');
+		expect(normalized.xml).toContain('value="Docs"');
+		expect(normalized.xml).toContain('id="3"');
+		expect(normalized.xml).toContain('value="Meta"');
+	});
 });
 
 describe("draw.io restore preserves unversioned manual edits", () => {

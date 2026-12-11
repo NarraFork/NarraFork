@@ -701,6 +701,27 @@ function collectFragmentCells(nodes: XmlNode[]): Result<MxCell[]> {
 	return succeed(cells);
 }
 
+function unwrapUserObject(node: XmlNode): Result<XmlNode> {
+	const innerCells = node.children.filter((grandchild) => grandchild.tag === "mxCell");
+	if (innerCells.length !== 1 || node.children.length !== 1) {
+		return fail(`<${node.tag}> must wrap exactly one <mxCell> element.`);
+	}
+	const inner = innerCells[0];
+	const wrapperAttrs = attrMapFrom(node.attrs);
+	const innerAttrMap = attrMapFrom(inner.attrs);
+	const mergedAttrs: Array<[string, string]> = [...inner.attrs];
+	if (wrapperAttrs.id !== undefined && innerAttrMap.id === undefined) {
+		mergedAttrs.unshift(["id", wrapperAttrs.id]);
+	}
+	if (wrapperAttrs.label !== undefined && innerAttrMap.value === undefined) {
+		mergedAttrs.push(["value", wrapperAttrs.label]);
+	}
+	return succeed({
+		...inner,
+		attrs: mergedAttrs,
+	});
+}
+
 function collectGraphCells(graph: XmlNode): Result<MxCell[]> {
 	for (const child of graph.children) {
 		if (child.tag !== "root") {
@@ -715,13 +736,17 @@ function collectGraphCells(graph: XmlNode): Result<MxCell[]> {
 	if (root.text.trim()) return fail("Unexpected text inside <root>.");
 	const cells: MxCell[] = [];
 	for (const child of root.children) {
-		if (child.tag !== "mxCell") {
-			return fail(
-				`Unsupported element <${child.tag}> inside <root>; only <mxCell> is supported ` +
-					"(<UserObject> wrappers must be converted to plain mxCell attributes).",
-			);
+		let cellNode = child;
+		if (child.tag === "UserObject" || child.tag === "object") {
+			const unwrapped = unwrapUserObject(child);
+			if (unwrapped.ok === false || !unwrapped.value) {
+				return fail(unwrapped.error ?? `Invalid <${child.tag}> wrapper`);
+			}
+			cellNode = unwrapped.value;
+		} else if (child.tag !== "mxCell") {
+			return fail(`Unsupported element <${child.tag}> inside <root>; only <mxCell> is supported.`);
 		}
-		const parsed = parseCell(child);
+		const parsed = parseCell(cellNode);
 		if (parsed.ok === false || !parsed.value) return fail(parsed.error ?? "Invalid cell");
 		cells.push(parsed.value);
 	}
