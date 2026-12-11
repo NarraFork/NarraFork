@@ -96,7 +96,7 @@ import { AppError } from "../../lib/errors";
 import { hotSafe } from "../../lib/hot-safe";
 import type { Locale } from "../../lib/i18n";
 import { logger } from "../../lib/logger";
-import { getTeamAwarenessLabels } from "../../lib/prompts/team-awareness-notes";
+import { getTeamAwarenessLabels, quoteData } from "../../lib/prompts/team-awareness-notes";
 import { getTeamOverlapLabels, oneLine } from "../../lib/prompts/team-coordinator-notes";
 import { canReadNarrator, canWriteNarrator, type NarratorPrincipal } from "../narrator-acl";
 import { canReadProject } from "../project-acl";
@@ -322,7 +322,12 @@ export function storeChangedPaths(
 		.returning({ id: teamWorkItems.id, projectId: teamWorkItems.projectId })
 		.all();
 	const row = rows[0];
-	if (row) invalidateProjectOverlaps(row.projectId);
+	if (row) {
+		invalidateProjectOverlaps(row.projectId);
+		// Whoever stored them (the sweep, or `work.ready` with the head it fixes), the next pass
+		// records the project's new pairs: an index rebuilt for a read in between does not.
+		job.pairBacklog.add(row.projectId);
+	}
 	return Boolean(row);
 }
 
@@ -524,8 +529,8 @@ interface NoticeLine {
 	/** The other item's team: the recipient's own for a pair of one team. */
 	otherTeamId: string;
 	paths: string[];
-	/** A pair of one team: whether a worker of either item was told too. */
-	workerTold?: boolean;
+	/** The pair's workers queued a notice too (distinct ones; none when they share one). */
+	workers?: string[];
 }
 
 /**
@@ -591,7 +596,11 @@ const job = hotSafe("narrafork.teams.overlap", () => ({
 	computing: new Map<string, Promise<OverlapIndex>>(),
 	/** Projects whose stored paths changed since their index was built. */
 	stale: new Set<string>(),
-	/** Projects with new pairs not recorded yet (over the per-pass cap). */
+	/**
+	 * Projects whose new pairs the next pass records: stored paths changed (a refresh or
+	 * `work.ready`), or more new pairs than one pass records. Kept apart from `stale`, which a
+	 * rebuild for a read consumes; at most one entry per project.
+	 */
 	pairBacklog: new Set<string>(),
 	/** Recipient narrator id → when it was last told. */
 	lastNoticeAt: new Map<string, number>(),
@@ -1182,9 +1191,10 @@ export async function recordNewOverlapPairs(
 				at,
 			});
 		});
-		const workerTold = a.worker !== b.worker && Boolean(a.worker || b.worker);
-		const ab = { itemId: a.id, otherItemId: b.id, otherTeamId: b.teamId, paths, workerTold };
-		const ba = { itemId: b.id, otherItemId: a.id, otherTeamId: a.teamId, paths, workerTold };
+		const workers =
+			a.worker === b.worker ? [] : [a.worker, b.worker].filter((id): id is string => id !== null);
+		const ab = { itemId: a.id, otherItemId: b.id, otherTeamId: b.teamId, paths, workers };
+		const ba = { itemId: b.id, otherItemId: a.id, otherTeamId: a.teamId, paths, workers };
 		queueNotice(a.teamId, "coordinator", a.teamId, ab);
 		if (b.teamId !== a.teamId) queueNotice(b.teamId, "coordinator", b.teamId, ba);
 		if (a.worker !== b.worker) {
@@ -1301,6 +1311,9 @@ function fitNotice(
 	return [...body, ...tail].join("\n");
 }
 
+/** Peer-written text for a label that puts the quotes itself: `quoteData` without them. */
+const quotedInside = (value: string, max = 80) => quoteData(value, max).slice(1, -1);
+
 function noticeItems(lines: readonly NoticeLine[]) {
 	const ids = [...new Set(lines.flatMap((line) => [line.itemId, line.otherItemId]))];
 	return new Map(
@@ -1334,7 +1347,7 @@ export async function renderOverlapNotice(
 	const t = getTeamOverlapLabels(locale);
 	const own = getTeamAwarenessLabels(locale);
 	const items = noticeItems(lines);
-	const title = (id: string) => oneLine(items.get(id)?.title ?? id);
+	const title = (id: string) => items.get(id)?.title ?? id;
 	const cross = lines.filter((line) => line.otherTeamId !== teamId);
 	const same = lines.filter((line) => line.otherTeamId === teamId);
 	const named = await namedTeamsFor(
@@ -1342,14 +1355,18 @@ export async function renderOverlapNotice(
 		cross.map((line) => line.otherTeamId),
 	);
 	const entries: Array<{ text: string; counts: boolean }> = [];
-	if (cross.length > 0) entries.push({ text: t.noticeHeading, counts: false });
+	if (cross.length > 0) {
+		entries.push({ text: t.noticeHeading, counts: false });
+		entries.push({ text: own.dataNote, counts: false });
+	}
 	for (const line of cross) {
 		const other = named.get(line.otherTeamId);
 		entries.push({
+			// These labels put the quotes; the text inside them is escaped like `quoteData`'s.
 			text: t.noticeLine(
-				title(line.itemId),
-				other ? oneLine(other.title) : null,
-				other ? oneLine(items.get(line.otherItemId)?.title ?? "") : null,
+				quotedInside(title(line.itemId)),
+				other ? quotedInside(other.title, 60) : null,
+				other ? quotedInside(items.get(line.otherItemId)?.title ?? "") : null,
 				line.paths.map(samplePath).join(t.separator),
 			),
 			counts: true,
@@ -1365,9 +1382,21 @@ export async function renderOverlapNotice(
 			),
 			counts: true,
 		});
+	// Whether a worker is told, the way the delivery decides it: a worker the pair queued (one of
+	// two distinct ones) that is not archived, in an active team. At most 2 reads per worker.
+	const eligible = new Map<string, boolean>();
+	const told = (worker: string) => {
+		let active = eligible.get(worker);
+		if (active === undefined) {
+			active = workerNoticeState(worker, teamId).active;
+			eligible.set(worker, active);
+		}
+		return active;
+	};
+	const workersTold = same.some((line) => (line.workers ?? []).some(told));
 	const tail = [
 		...(cross.length > 0 ? [t.noticeAdvice] : []),
-		...(same.length > 0 ? [own.teamAdvice(same.some((line) => line.workerTold))] : []),
+		...(same.length > 0 ? [own.teamAdvice(workersTold)] : []),
 	];
 	return fitNotice(entries, tail, (count) => own.moreOverlaps(count, true), dropped);
 }
@@ -1389,25 +1418,28 @@ export async function renderWorkerOverlapNotice(
 		teamId,
 		lines.map((line) => line.otherTeamId),
 	);
-	const { workerLabels } = await import("./team-work-briefing");
-	const workers = await workerLabels(
+	// Point the worker at whom its Send reaches: the other worker, else its coordinator.
+	const { sendReaches, workerAgents } = await import("./team-work-briefing");
+	const workers = await workerAgents(
 		teamId,
 		lines.flatMap((line) => {
 			const worker = items.get(line.otherItemId)?.worker;
 			return line.otherTeamId === teamId && worker && worker !== workerId ? [worker] : [];
 		}),
+		workerId,
 	);
+	const parentReachable = await sendReaches(workerId, teamId);
 	const entries: Array<{ text: string; counts: boolean }> = [
 		{ text: t.workerHeading, counts: false },
 	];
 	for (const line of lines) {
 		const other = items.get(line.otherItemId);
-		const branch = other?.branch ? oneLine(other.branch, 100) : null;
-		const title = oneLine(other?.title ?? "");
+		const branch = other?.branch ?? null;
+		const title = other?.title ?? "";
 		const team = named.get(line.otherTeamId);
 		entries.push({
 			text: t.workerLine(
-				oneLine(items.get(line.itemId)?.title ?? line.itemId),
+				items.get(line.itemId)?.title ?? line.itemId,
 				line.otherTeamId === teamId
 					? {
 							kind: "mine",
@@ -1417,14 +1449,19 @@ export async function renderWorkerOverlapNotice(
 							hadWorker: Boolean(other?.worker),
 						}
 					: team
-						? { kind: "other", team: oneLine(team.title, 60), title, branch }
+						? { kind: "other", team: team.title, title, branch }
 						: { kind: "hidden" },
 				line.paths.map(samplePath).join(t.separator),
 			),
 			counts: true,
 		});
 	}
-	return fitNotice(entries, [t.workerAdvice], (count) => t.moreOverlaps(count, false), dropped);
+	return fitNotice(
+		entries,
+		[t.workerAdvice(parentReachable)],
+		(count) => t.moreOverlaps(count, false),
+		dropped,
+	);
 }
 
 async function defaultNotify(input: OverlapNoticeInput): Promise<void> {

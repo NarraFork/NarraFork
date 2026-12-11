@@ -27,6 +27,7 @@ import { activeDatabaseBackend, db } from "../../db";
 import { narrators, projectTeams, teamWorkItems } from "../../db/schema";
 import type { Locale } from "../../lib/i18n";
 import {
+	type AwarenessAgent,
 	type AwarenessItem,
 	type AwarenessLockHolder,
 	getTeamAwarenessLabels,
@@ -136,11 +137,39 @@ function storedTopLevels(itemId: string): { dirs: string[]; more: number } {
 	};
 }
 
-/** Workers that may still be reached (not archived), as `label (id)`; labels in `teamId`'s scope. */
-export async function workerLabels(
+let reachesForTests: ((source: string, target: string) => boolean) | null = null;
+
+/** Replace the Send check (tests: a real communication group takes users and registrations). */
+export function setSendReachesForTests(
+	reaches: ((source: string, target: string) => boolean) | null,
+): void {
+	reachesForTests = reaches;
+}
+
+/** Whether Send from `source` reaches `target`: the check Send itself makes (a few indexed reads). */
+export async function sendReaches(source: string, target: string): Promise<boolean> {
+	if (reachesForTests) return reachesForTests(source, target);
+	try {
+		const { assertCommunicationSendAuthorizedTx } = await import(
+			"../narrator-communication/access"
+		);
+		assertCommunicationSendAuthorizedTx(db, source, target);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Workers that are not archived, with their label in `teamId`'s scope and whether Send from
+ * `from` reaches them (a worker moved out of the communication group stays on its item but is
+ * unreachable). At most as many as asked for; the callers ask for at most 20.
+ */
+export async function workerAgents(
 	teamId: string,
 	ids: readonly string[],
-): Promise<Map<string, string>> {
+	from: string,
+): Promise<Map<string, AwarenessAgent>> {
 	const unique = [...new Set(ids)];
 	if (unique.length === 0) return new Map();
 	const live = db
@@ -150,12 +179,12 @@ export async function workerLabels(
 		.limit(unique.length)
 		.all();
 	const { resolveAgentLabel } = await import("../subagent-label");
-	const labels = new Map<string, string>();
+	const agents = new Map<string, AwarenessAgent>();
 	for (const { id } of live) {
 		const label = await resolveAgentLabel(teamId, id).catch(() => "");
-		labels.set(id, label && label !== id ? `${oneLine(label, 60)} (${id})` : id);
+		agents.set(id, { label: label || id, id, reachable: await sendReaches(from, id) });
 	}
-	return labels;
+	return agents;
 }
 
 async function lockLines(
@@ -205,9 +234,12 @@ export async function teamWorkBriefing(input: {
 	const listed = [...mine, ...others].slice(0, BRIEFING_ITEMS_MAX);
 	const fetched = mine.length + others.length;
 	const capped = mine.length > BRIEFING_ITEMS_MAX || others.length > BRIEFING_ITEMS_MAX;
-	const workers = await workerLabels(
+	// The new worker is not created yet; it will be a subagent of the coordinator, in its
+	// communication group: what Send from the coordinator reaches, the worker's Send reaches.
+	const workers = await workerAgents(
 		input.teamId,
 		listed.flatMap((item) => (item.teamId === input.teamId && item.worker ? [item.worker] : [])),
+		input.teamId,
 	);
 	const itemLines: string[] = [];
 	for (const item of listed) {
@@ -215,8 +247,8 @@ export async function teamWorkBriefing(input: {
 		if (item.teamId === input.teamId)
 			ref = {
 				kind: "mine",
-				title: oneLine(item.title),
-				branch: item.branch ? oneLine(item.branch, 100) : null,
+				title: item.title,
+				branch: item.branch,
 				worker: item.worker ? (workers.get(item.worker) ?? null) : null,
 				hadWorker: item.worker !== null,
 			};
@@ -225,9 +257,9 @@ export async function teamWorkBriefing(input: {
 			if (!team) continue;
 			ref = {
 				kind: "other",
-				team: oneLine(team.title, 60),
-				title: oneLine(item.title),
-				branch: item.branch ? oneLine(item.branch, 100) : null,
+				team: team.title,
+				title: item.title,
+				branch: item.branch,
 			};
 		}
 		const { dirs, more } = storedTopLevels(item.id);
