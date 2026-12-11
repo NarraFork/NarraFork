@@ -12,6 +12,7 @@ import {
 } from "@shared/composer-document";
 import type { FileReference, FileReferenceCandidate } from "@shared/file-reference";
 import { MAX_NARRATOR_DRAFT_CHARS } from "@shared/narrator-limits";
+import { MAX_EDIT_TEXT_FILES_PER_MESSAGE } from "@shared/text-file-types";
 import { useQueryClient } from "@tanstack/react-query";
 import {
 	forwardRef,
@@ -2322,7 +2323,11 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 					onKeyDown={handleKeyDown}
 					onPasteFiles={onPasteImages}
 					pasteAttachmentChars={pasteAttachmentChars}
-					canPasteAttachment={() => !hasUnconfirmedLegacyAttachments()}
+					canPasteAttachment={() =>
+						!hasUnconfirmedLegacyAttachments() &&
+						documentRef.current.assets.filter((asset) => asset.kind === "textFile").length <
+							MAX_EDIT_TEXT_FILES_PER_MESSAGE
+					}
 					onOpenQuote={setQuoteDetail}
 					onOpenFile={(reference) => revealQuotedFile(dock, reference)}
 					onOpenAttachment={(asset) => {
