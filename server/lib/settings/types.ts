@@ -691,6 +691,14 @@ export interface NarraForkSettings {
 	clientFingerprint?: {
 		installationId?: string;
 		claudeDeviceId?: string;
+		/**
+		 * Claude Code CLI version presented by the "claude-code" User-Agent mode and
+		 * the official Anthropic billing block (`cc_version`). Absent or invalid means
+		 * the built-in default (`DEFAULT_CLAUDE_CLI_VERSION` in lib/user-agent.ts).
+		 * Exists so a relay that starts demanding a newer CLI can be satisfied from
+		 * the settings page without waiting for a release.
+		 */
+		claudeCliVersion?: string;
 	};
 	/** How credential files (e.g. credentials.json) are stored. See lib/secret-store.ts. */
 	secrets?: {

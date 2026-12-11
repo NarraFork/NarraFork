@@ -4,19 +4,49 @@ import { APP_VERSION } from "./version";
 
 export const ORIGINATOR = "narrafork";
 /**
- * Claude Code CLI version mimicked by the "claude-code" User-Agent mode.
+ * Built-in Claude Code CLI version mimicked by the "claude-code" User-Agent mode.
  *
  * Must stay in sync with the `cc_version` reported in the Anthropic billing
- * block (see CC_CLI_VERSION in agent/anthropic-provider.ts): a request whose
- * User-Agent and billing block disagree does not match any real CLI release.
+ * block: a request whose User-Agent and billing block disagree does not match
+ * any real CLI release. Both read {@link getClaudeCliVersion}, never this
+ * constant directly, so an operator override applies to both at once.
  *
- * Transcribed from the `VERSION` constant embedded in the official
- * `claude-cli` 2.1.251 binary. The npm package stopped shipping `cli.js`
- * around 2.1.227 and now only wraps a per-platform native executable, so this
- * value is verified against strings extracted from that binary rather than
- * from readable package sources.
+ * 2.1.280 is the minimum some relays now demand ("Claude Code 2.1.251 does not
+ * support this model; version 2.1.280 or newer is required").
  */
-export const CLAUDE_CLI_VERSION = "2.1.251";
+export const DEFAULT_CLAUDE_CLI_VERSION = "2.1.280";
+
+/** Shape of a Claude Code CLI release number, e.g. `2.1.280`. */
+const CLAUDE_CLI_VERSION_PATTERN = /^\d+\.\d+\.\d+$/;
+
+/** Whether a string is a usable Claude Code CLI version (`major.minor.patch`). */
+export function isValidClaudeCliVersion(value: unknown): value is string {
+	return typeof value === "string" && CLAUDE_CLI_VERSION_PATTERN.test(value.trim());
+}
+
+/**
+ * Reader for the operator-configured version. Bound by the settings module once
+ * it has loaded (see settings/index.ts), the same late-binding pattern
+ * `_bindSettings` uses: this module is imported by settings/types.ts, so it must
+ * not import the settings singleton itself.
+ */
+let configuredClaudeCliVersion: () => string | undefined = () => undefined;
+
+/** @internal Bind the settings-backed version reader. */
+export function _bindClaudeCliVersionReader(reader: () => string | undefined): void {
+	configuredClaudeCliVersion = reader;
+}
+
+/**
+ * The Claude Code CLI version to present right now: the configured
+ * `clientFingerprint.claudeCliVersion` when it is a valid release number, else
+ * {@link DEFAULT_CLAUDE_CLI_VERSION}. Read per request, so a settings change
+ * applies to the next request without a restart.
+ */
+export function getClaudeCliVersion(): string {
+	const configured = configuredClaudeCliVersion();
+	return isValidClaudeCliVersion(configured) ? configured.trim() : DEFAULT_CLAUDE_CLI_VERSION;
+}
 // Managed Codex client version used only for outbound protocol emulation.
 // Keep the User-Agent prefix/suffix and originator aligned when updating it.
 const CODEX_CLI_VERSION = "0.159.2";
@@ -180,7 +210,7 @@ export function getCodexUserAgent(): string {
  * Uses the official Claude CLI version number for compatibility.
  */
 export function getClaudeCliUserAgent(): string {
-	return `claude-cli/${CLAUDE_CLI_VERSION} (external, cli)`;
+	return `claude-cli/${getClaudeCliVersion()} (external, cli)`;
 }
 
 /**
