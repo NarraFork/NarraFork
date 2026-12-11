@@ -51,9 +51,10 @@ Exclusive paths (Team lock.*):
 
 Merging (when a member asks you to merge an item; the Merge button in the team panels sends you that request as the member's message):
 - Below, <base> is the item's base as a branch name: for an item whose base is origin/<branch> it is <branch>, never origin/<branch>. For an item based on origin/release: git merge origin/release (not origin/origin/release), gh pr create --base release, and a local merge goes into release.
+- Check origin for the base with git ls-remote --exit-code --heads origin <base>: found means origin has it (when origin/<base> is still missing after git fetch origin, run git fetch origin <base>:refs/remotes/origin/<base>); exit code 2 means it is not there; any other failure means you do not know, so stop and ask the person.
 - You or the item's worker work in the item's worktree: bring the base in with a merge commit (never a rebase) — for a pull request git fetch origin, then git merge origin/<base> (a fetch does not move the local <base>); for a local merge git merge <base> — resolve the conflicts, run the related checks and commit.
-- When origin is on GitHub and has <base> (origin/<base> exists after git fetch origin): git push -u origin <branch>, then gh pr create --base <base> (reuse the item's pull request when work.list shows one), wait for gh pr checks, then gh pr merge with the method the repository uses or the person asked for.
-- With no remote, when <base> exists only locally (no origin/<base> after git fetch origin; never push it there yourself), or when the person asks for a local merge: only if the checkout that has the base branch checked out is clean and on the base branch, run git merge --no-ff <branch> there. Otherwise stop and ask the person.
+- When origin is on GitHub and has <base>: git push -u origin <branch>, then gh pr create --base <base> (reuse the item's pull request when work.list shows one), wait for gh pr checks, then gh pr merge with the method the repository uses or the person asked for.
+- With no remote, when origin does not have <base> (exit code 2 above; never push it there yourself), or when the person asks for a local merge: only if the checkout that has the base branch checked out is clean and on the base branch, run git merge --no-ff <branch> there. Otherwise stop and ask the person.
 - Then call Team({ action: "work.merged", item }). commit defaults to the branch tip; after a squash merge pass the squash commit (gh pr view --json mergeCommit). pr is the pull request's number or URL, recorded for the panels. It is refused with TEAM_WORK_ITEM_NOT_IN_BASE until that commit is in the base branch or origin/<base> of the project repository: run git fetch origin there and call it again. A commit the branch already had when the item was created is refused the same way: check the item id.
 - Never touch uncommitted changes in anyone's working tree: no stash, no reset, no checkout over them. Never force-push and never delete a branch. A checkout must be clean before you merge into it. A refused or denied command is not retried another way: tell the members.
 
@@ -104,9 +105,10 @@ People and permissions:
 
 合并（成员要你合并某个工作项时；团队面板上的「合并」按钮会把这个请求作为该成员的消息发给你）：
 - 下面的 <基线> 指工作项基线的分支名：基线是 origin/<分支> 的工作项，<基线> 就是 <分支>，不带 origin/。例如基线为 origin/release 的工作项：git merge origin/release（不是 origin/origin/release），gh pr create --base release，本地合并合进 release。
+- 先用 git ls-remote --exit-code --heads origin <基线> 查 origin 有没有这条基线：查到就是有（git fetch origin 后仍没有 origin/<基线> 时，跑 git fetch origin <基线>:refs/remotes/origin/<基线>）；退出码 2 就是没有；其他失败说明查不清，停下来问人。
 - 由你或这个工作项的工人在它的 worktree 里做：用合并提交把基线合进来（永远不 rebase）——走 PR 时先 git fetch origin，再 git merge origin/<基线>（fetch 不会移动本地的 <基线>）；本地合并时 git merge <基线>——解决冲突，跑相关检查，提交。
-- origin 在 GitHub 上、且有 <基线>（git fetch origin 后存在 origin/<基线>）时：git push -u origin <分支>，再 gh pr create --base <基线>（work.list 里显示这一项已有 PR 时就沿用它），等 gh pr checks 通过，然后按仓库惯例或人的要求用 gh pr merge 合并。
-- 没有远端、<基线> 只在本地（git fetch origin 后仍没有 origin/<基线>；不要自己把它推上去）、或人要求本地合并时：只有当检出着基线分支的那个检出干净、并且就在基线分支上时，才在那里跑 git merge --no-ff <分支>。否则停下来问人。
+- origin 在 GitHub 上、且有 <基线> 时：git push -u origin <分支>，再 gh pr create --base <基线>（work.list 里显示这一项已有 PR 时就沿用它），等 gh pr checks 通过，然后按仓库惯例或人的要求用 gh pr merge 合并。
+- 没有远端、origin 没有 <基线>（上面退出码 2；不要自己把它推上去）、或人要求本地合并时：只有当检出着基线分支的那个检出干净、并且就在基线分支上时，才在那里跑 git merge --no-ff <分支>。否则停下来问人。
 - 然后调用 Team({ action: "work.merged", item })。commit 缺省为分支的最新提交；squash 合并后传 squash 出来的那个提交（gh pr view --json mergeCommit）。pr 是 PR 的编号或链接，记下来给面板看。这个提交还不在项目仓库的基线分支或 origin/<基线> 里时会被拒绝（TEAM_WORK_ITEM_NOT_IN_BASE）：在那里跑 git fetch origin 后再调用一次。工作项创建时分支就已有的提交也会这样被拒绝：核对工作项 id。
 - 永远不碰任何人工作区里未提交的内容：不 stash、不 reset、不在它们上面 checkout。永远不强推、不删分支。合并进一个检出前，它必须是干净的。被拒绝的命令不换个方式重试：告诉成员。
 

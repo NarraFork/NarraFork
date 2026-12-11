@@ -191,16 +191,22 @@ describe("team lead prompt", () => {
 		expect(en).not.toMatch(/dependenc[^.]*refused/i);
 	});
 
-	test("a base that exists only locally is merged locally, never pushed to origin", () => {
-		expect(getTeamLeadPrompt("en")).toContain(
-			"when <base> exists only locally (no origin/<base> after git fetch origin; never push it there yourself)",
-		);
-		expect(getTeamLeadPrompt("en")).toContain(
-			"When origin is on GitHub and has <base> (origin/<base> exists after git fetch origin)",
-		);
-		expect(getTeamLeadPrompt("zh-CN")).toContain(
-			"<基线> 只在本地（git fetch origin 后仍没有 origin/<基线>",
-		);
+	test("origin is asked for the exact base before a local merge; never pushed there", () => {
+		const en = getTeamLeadPrompt("en");
+		for (const phrase of [
+			"git ls-remote --exit-code --heads origin <base>",
+			"git fetch origin <base>:refs/remotes/origin/<base>",
+			"any other failure means you do not know, so stop and ask the person",
+			"when origin does not have <base> (exit code 2 above; never push it there yourself)",
+		])
+			expect(en).toContain(phrase);
+		const zh = getTeamLeadPrompt("zh-CN");
+		for (const phrase of [
+			"git ls-remote --exit-code --heads origin <基线>",
+			"其他失败说明查不清，停下来问人",
+			"origin 没有 <基线>（上面退出码 2；不要自己把它推上去）",
+		])
+			expect(zh).toContain(phrase);
 	});
 
 	test("Q4: exclusive paths are write-time locks the coordinator assigns", () => {
