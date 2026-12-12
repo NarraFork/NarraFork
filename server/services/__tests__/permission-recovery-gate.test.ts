@@ -1,7 +1,8 @@
 import { afterAll, afterEach, describe, expect, mock, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
-import { cleanDb, getFileTestDb } from "../../../tests/setup";
+import { cleanDb } from "../../../tests/setup";
+import { getWorkerTestDb } from "../../../tests/worker-test-db";
 import {
 	narratorMessageRefs,
 	narratorMessages,
@@ -18,7 +19,7 @@ import {
 import { toolRegistry } from "../../lib/agent/tool-registry";
 import type { AgentConfig, PermissionHandlerOptions } from "../../lib/agent/types";
 
-const { db, sqlite, dispose } = getFileTestDb();
+const { db, sqlite, disposeWorkerDb } = getWorkerTestDb();
 const realDb = { ...(await import("../../db")) };
 const realService = { ...(await import("../narrator-service")) };
 mock.module("../../db", () => ({ ...realDb, db, sqlite }));
@@ -61,12 +62,12 @@ afterEach(() => {
 	cleanDb(sqlite);
 	controller = new AbortController();
 });
-afterAll(() => {
+afterAll(async () => {
 	mock.module("../../db", () => realDb);
 	mock.module("../narrator-service", () => realService);
 	mock.module("../../lib/agent/provider", () => realProvider);
 	mock.restore();
-	dispose();
+	await disposeWorkerDb();
 });
 
 async function seed() {

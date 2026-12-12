@@ -148,16 +148,14 @@ describe("buildReflectionFallbackMessage", () => {
 		expect(message).toContain("original task status is preserved");
 	});
 
-	// The dominant real failure since a strongly aligned reviewer model: the gate's own
-	// notice was read as ordinary conversation, so it explained instead of deciding. The
-	// card must say that, not fold it into an unnamed "did not produce a decision".
-	test("a reviewer that replied without deciding is named as such", () => {
-		const message = buildReflectionFallbackMessage(
-			"Danger reflection",
-			"the model replied without calling a decision tool",
-		);
-		expect(message).toContain("read the injected request as ordinary conversation");
-		expect(message).not.toContain("no usable decision");
+	test("只报告未决策的事实，不猜测模型的动机", () => {
+		const summary = "the model replied without calling a decision tool";
+		const en = buildReflectionFallbackMessage("Danger reflection", summary);
+		const zh = buildReflectionFallbackMessage("Danger reflection", summary, "zh-CN");
+		expect(en).toContain("without calling a decision tool");
+		expect(en).not.toContain("ordinary conversation");
+		expect(zh).toContain("未调用决策工具");
+		expect(zh).not.toContain("普通对话");
 	});
 
 	test("an empty reviewer response and an exhausted retry chain stay distinguishable", () => {

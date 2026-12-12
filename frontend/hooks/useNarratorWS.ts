@@ -510,7 +510,7 @@ export interface NarratorWSCallbacks {
 		data: PermissionRoutingFields & {
 			requestId: string;
 			toolUseId: string;
-			decision: "allow" | "deny" | "aborted";
+			decision: "allow" | "deny" | "aborted" | "failed";
 			reason?: string;
 		},
 	) => void;
@@ -1193,7 +1193,10 @@ export function useNarratorWS(
 							...coercePermissionRoutingFields(data),
 							requestId: data.requestId as string,
 							toolUseId: data.toolUseId as string,
-							decision: data.decision as "allow" | "deny" | "aborted",
+							decision:
+								data.decision === "deny" && data.failed === true
+									? "failed"
+									: (data.decision as "allow" | "deny" | "aborted"),
 							reason: data.reason as string | undefined,
 						});
 						break;

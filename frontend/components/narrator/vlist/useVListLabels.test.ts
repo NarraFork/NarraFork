@@ -237,7 +237,14 @@ describe("adapter chrome keys — every fallback has an injected translation", (
 			"question_reflection",
 			"task_reflection",
 		] as const;
-		const statuses = ["running", "awaiting_user", "confirmed", "cancelled", "aborted"] as const;
+		const statuses = [
+			"running",
+			"awaiting_user",
+			"confirmed",
+			"cancelled",
+			"aborted",
+			"failed",
+		] as const;
 		for (const kind of kinds) {
 			for (const status of statuses) {
 				const key = `${reflectionTitleKeyPrefix(kind)}Reflection${reflectionTitleKeySuffix(status)}`;

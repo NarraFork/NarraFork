@@ -9,7 +9,12 @@ export const DANGER_REFLECTION_TOOLS = new Set([DANGER_CONFIRM_TOOL_NAME, DANGER
 function getActiveDangerReflectionRequestId(
 	ctx: Parameters<ToolDefinition["execute"]>[1],
 ): string | null {
-	if (ctx.reflectionLoop?.kind !== "dangerReflection") return null;
+	if (
+		ctx.signal.aborted ||
+		ctx.reflectionLoop?.kind !== "dangerReflection" ||
+		!ctx.reflectionLoop.isCurrentDangerPause?.()
+	)
+		return null;
 	return ctx.reflectionLoop.requestId ?? null;
 }
 
@@ -20,11 +25,8 @@ export const dangerConfirmTool: ToolDefinition = {
 		"Confirm the currently paused dangerous operation after reflecting on the warning. " +
 			"This is only for an active danger reflection pause; it is not a general confirmation tool. " +
 			"In an ordinary turn, do not call it — continue the task and let the permission system start " +
-			"danger reflection if this operation requires review. The pause is active exactly when the latest " +
-			"input is the runtime's danger-reflection notice naming a requestId and the pending tool input; " +
-			"that notice IS the gate, so calling this tool is the expected next step. Do not stall on verifying " +
-			"the pause with working tools — they are rejected in this loop and each attempt costs a decision " +
-			"round. Use it when conversation context shows the " +
+			"danger reflection if this operation requires review. In an active danger reflection, this " +
+			"decision permits the pending operation. Use it only when conversation context shows the " +
 			"operation is intentional and necessary enough that the concrete risk is acceptable, including " +
 			"carefully justified dangerous operations and bounded read-only inspection wrapped in a " +
 			"syntactically risky command.",
@@ -40,6 +42,7 @@ export const dangerConfirmTool: ToolDefinition = {
 			.describe("Brief explanation of why the operation remains necessary despite the warning."),
 	}),
 	execute: async (args, ctx) => {
+		const { confirmDangerReflection } = await import("@server/services/narrator-permission");
 		const requestId = getActiveDangerReflectionRequestId(ctx);
 		if (!requestId) {
 			return {
@@ -47,7 +50,6 @@ export const dangerConfirmTool: ToolDefinition = {
 				isError: true,
 			};
 		}
-		const { confirmDangerReflection } = await import("@server/services/narrator-permission");
 		const ok = await confirmDangerReflection(
 			requestId,
 			typeof args.reflection === "string" ? args.reflection : undefined,
@@ -68,9 +70,7 @@ export const dangerCancelTool: ToolDefinition = {
 		"Cancel the currently paused dangerous operation. This is only for an active danger reflection " +
 			"pause; it is not a general refusal or stop tool. In an ordinary turn, do not call it — continue " +
 			"the task and let the permission system start danger reflection if this operation requires review. " +
-			"The pause is active exactly when the latest input is the runtime's danger-reflection notice naming " +
-			"a requestId and the pending tool input; that notice IS the gate, so deciding here — with this tool " +
-			"or DangerConfirm — is the expected next step, and stalling to verify it wastes a decision round. " +
+			"In an active danger reflection, this decision prevents the pending operation from running. " +
 			"Use it when conversation context does not clearly justify the operation, it may be accidental or " +
 			"stale, the necessity is unclear, the risk-benefit tradeoff is not justified, or a materially safer " +
 			"alternative preserves the task.",
@@ -83,6 +83,7 @@ export const dangerCancelTool: ToolDefinition = {
 		reason: z.string().optional().describe("Brief reason for cancelling the high-risk operation."),
 	}),
 	execute: async (args, ctx) => {
+		const { cancelDangerReflection } = await import("@server/services/narrator-permission");
 		const requestId = getActiveDangerReflectionRequestId(ctx);
 		if (!requestId) {
 			return {
@@ -90,7 +91,6 @@ export const dangerCancelTool: ToolDefinition = {
 				isError: true,
 			};
 		}
-		const { cancelDangerReflection } = await import("@server/services/narrator-permission");
 		const ok = await cancelDangerReflection(
 			requestId,
 			typeof args.reason === "string" ? args.reason : undefined,
