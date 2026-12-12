@@ -189,7 +189,9 @@ function capture() {
 	const chunks: { text: string; seq: number }[] = [];
 	return {
 		chunks,
-		onData: (text: string, seq: number) => chunks.push({ text, seq }),
+		onData: (text: string, seq: number) => {
+			chunks.push({ text, seq });
+		},
 		text: () => chunks.map((c) => c.text).join(""),
 		lastSeq: () => chunks.at(-1)?.seq,
 	};
@@ -425,8 +427,12 @@ describe("spawnRemoteSession", () => {
 			{
 				open: openOpts,
 				since: 0,
-				onData: (text) => events.push(`data:${text.includes("not retained") ? "notice" : text}`),
-				onGap: (missing, seq) => events.push(`gap:${missing}@${seq}`),
+				onData: (text) => {
+					events.push(`data:${text.includes("not retained") ? "notice" : text}`);
+				},
+				onGap: (missing, seq) => {
+					events.push(`gap:${missing}@${seq}`);
+				},
 			},
 			exec,
 		);
@@ -686,6 +692,415 @@ describe("spawnRemoteSession", () => {
 		);
 		expect(await runtime.exited).toBeNull();
 		expect(lost).toEqual(["session not found"]);
+	});
+
+	test("backpressure aborts large frames, preserves UTF-8, and ignores late attach output", async () => {
+		const exec = fakeExecutor();
+		exec.state.opened = true;
+		const ready = Promise.withResolvers<void>();
+		let full = false;
+		let unlimited = false;
+		const chunks: string[] = [];
+		const sizes: number[] = [];
+		const readers: SendRpcOptions[] = [];
+		const runtime = spawnRemoteSession(
+			DEVICE,
+			"s1",
+			{
+				since: 0,
+				onData: (text, _seq, bytes) => {
+					if (full && !unlimited) return { retryAfter: ready.promise };
+					chunks.push(text);
+					sizes.push(bytes?.length ?? 0);
+					full = true;
+				},
+			},
+			{
+				...exec,
+				sendRpc: (device, method, params, options) => {
+					if (method === "session.attach" && options) readers.push(options);
+					return exec.sendRpc(device, method, params, options);
+				},
+			},
+		);
+		await until(() => readers.length === 1);
+		// The first frame leaves a UTF-8 carry. The next giant frame must be
+		// replayed without either dropping or duplicating that character.
+		exec.emit(new Uint8Array([0x61, 0xe4]));
+		const rest = new TextEncoder().encode(`中${"z".repeat(70_000)}`).subarray(1);
+		exec.emit(rest);
+		expect(readers[0].signal?.aborted).toBe(true);
+		expect(runtime.consumedSeq).toBe(2);
+		readers[0].onStream?.("session.data", new TextEncoder().encode("late"));
+		expect(runtime.consumedSeq).toBe(2);
+		let ended = false;
+		void runtime.exited.then(() => {
+			ended = true;
+		});
+		exec.exit(7);
+		await Bun.sleep(5);
+		expect(ended).toBe(false);
+		unlimited = true;
+		ready.resolve();
+		expect(await runtime.exited).toBe(7);
+		expect(exec.state.calls.filter((c) => c.method === "session.attach")[1].params.since).toBe(2);
+		expect(chunks.join("")).toBe(`a中${"z".repeat(70_000)}`);
+		expect(sizes.every((size) => size <= 32 * 1024)).toBe(true);
+		expect(exec.state.calls.some((c) => c.method === "session.kill")).toBe(false);
+	});
+
+	test("a partially accepted giant frame resumes exactly at its bounded block", async () => {
+		const exec = fakeExecutor();
+		exec.state.opened = true;
+		const gate = Promise.withResolvers<void>();
+		let accepted = 0;
+		let released = false;
+		const readers: SendRpcOptions[] = [];
+		const runtime = spawnRemoteSession(
+			DEVICE,
+			"s1",
+			{
+				since: 0,
+				onData: (_text, _seq, bytes) => {
+					if (accepted && !released) return { retryAfter: gate.promise };
+					accepted += bytes?.length ?? 0;
+				},
+			},
+			{
+				...exec,
+				sendRpc: (device, method, params, options) => {
+					if (method === "session.attach" && options) readers.push(options);
+					return exec.sendRpc(device, method, params, options);
+				},
+			},
+		);
+		await until(() => exec.state.attachers.size === 1);
+		exec.emit("x".repeat(100_000));
+		expect(runtime.consumedSeq).toBe(32 * 1024);
+		expect(exec.state.attachers.size).toBe(0);
+		eventBus.emit({ type: "device:status", deviceId: DEVICE, status: "online" });
+		await Bun.sleep(5);
+		expect(readers).toHaveLength(1);
+		released = true;
+		gate.resolve();
+		await until(() => runtime.consumedSeq === 100_000);
+		expect(accepted).toBe(100_000);
+		readers[0].onStream?.("session.data", new Uint8Array([120]));
+		readers[0].onStream?.("session.gap", new TextEncoder().encode('{"to":200000}'));
+		expect(runtime.consumedSeq).toBe(100_000);
+		expect(accepted).toBe(100_000);
+		expect(exec.state.calls.filter((c) => c.method === "session.attach")[1].params.since).toBe(
+			32 * 1024,
+		);
+		runtime.detach();
+	});
+
+	for (const stop of ["detach", "kill", "revoked"] as const) {
+		test(`${stop} cancels a capacity pause without reattaching or stopping the shell`, async () => {
+			const exec = fakeExecutor();
+			exec.state.opened = true;
+			const gate = Promise.withResolvers<void>();
+			const runtime = spawnRemoteSession(
+				DEVICE,
+				"s1",
+				{
+					since: 0,
+					onData: () => ({ retryAfter: gate.promise }),
+				},
+				exec,
+			);
+			await until(() => exec.state.attachers.size === 1);
+			exec.emit("blocked");
+			await Bun.sleep(5);
+			if (stop === "revoked") eventBus.emit({ type: "device:revoked", deviceId: DEVICE });
+			else runtime[stop]();
+			if (stop !== "detach") await runtime.exited;
+			gate.resolve();
+			await Bun.sleep(5);
+			expect(runtime.consumedSeq).toBe(0);
+			expect(exec.state.calls.filter((c) => c.method === "session.attach")).toHaveLength(1);
+			expect(exec.state.calls.some((c) => c.method === "session.kill")).toBe(false);
+		});
+	}
+
+	test("gap control and notice pause independently, without replaying accepted control", async () => {
+		const exec = fakeExecutor();
+		exec.state.opened = true;
+		exec.emit("abcdef");
+		exec.state.output = exec.state.output.slice(4);
+		exec.state.firstSeq = 4;
+		const controlGate = Promise.withResolvers<void>();
+		const noticeGate = Promise.withResolvers<void>();
+		let controlReady = false;
+		let noticeReady = false;
+		let controlCalls = 0;
+		const order: string[] = [];
+		const runtime = spawnRemoteSession(
+			DEVICE,
+			"s1",
+			{
+				since: 0,
+				onGap: () => {
+					controlCalls++;
+					if (!controlReady) return { retryAfter: controlGate.promise };
+					order.push("gap");
+				},
+				onData: (text) => {
+					if (text.includes("not retained") && !noticeReady)
+						return { retryAfter: noticeGate.promise };
+					order.push(text.includes("not retained") ? "notice" : text);
+				},
+			},
+			exec,
+		);
+		await until(() => controlCalls === 1);
+		expect(runtime.consumedSeq).toBe(0);
+		controlReady = true;
+		controlGate.resolve();
+		await until(() => runtime.consumedSeq === 4);
+		expect(order).toEqual(["gap"]);
+		expect(controlCalls).toBe(2);
+		noticeReady = true;
+		noticeGate.resolve();
+		await until(() => runtime.consumedSeq === 6);
+		expect(order).toEqual(["gap", "notice", "ef"]);
+		expect(controlCalls).toBe(2);
+		runtime.detach();
+	});
+
+	for (const outcome of ["lost", "incomplete"] as const) {
+		test(`${outcome} waits for terminal control and notice before completing`, async () => {
+			const control = Promise.withResolvers<void>();
+			const notice = Promise.withResolvers<void>();
+			let controlReady = false;
+			let noticeReady = false;
+			let calls = 0;
+			let ended = false;
+			const order: string[] = [];
+			const runtime = spawnRemoteSession(
+				DEVICE,
+				"s1",
+				{
+					since: 0,
+					onRestartInterrupted: () => {
+						calls++;
+						if (!controlReady) return { retryAfter: control.promise };
+						order.push("control");
+					},
+					onData: () => {
+						if (!noticeReady) return { retryAfter: notice.promise };
+						order.push("notice");
+					},
+					onExit: () => {
+						order.push("exit");
+					},
+				},
+				{
+					isDeviceOnline: () => true,
+					sendRpc: async () => ({
+						exitCode: 3,
+						lost: outcome === "lost",
+						outputIncomplete: outcome === "incomplete",
+					}),
+				},
+			);
+			void runtime.exited.then(() => {
+				ended = true;
+			});
+			await until(() => calls === 1);
+			expect(ended).toBe(false);
+			controlReady = true;
+			control.resolve();
+			await until(() => order.length === 1);
+			expect(ended).toBe(false);
+			noticeReady = true;
+			notice.resolve();
+			await runtime.exited;
+			expect(calls).toBe(2);
+			expect(order).toEqual(
+				outcome === "lost" ? ["control", "notice"] : ["control", "notice", "exit"],
+			);
+		});
+	}
+
+	for (const prefixLength of [0, 32 * 1024, 32 * 1024 - 1]) {
+		for (const pauseAtBom of [false, true]) {
+			test(`BOM survives block/replay boundaries (${prefixLength}, pause=${pauseAtBom})`, async () => {
+				const exec = fakeExecutor();
+				exec.state.opened = true;
+				const gate = Promise.withResolvers<void>();
+				let released = !pauseAtBom;
+				let rejected = false;
+				const chunks: string[] = [];
+				const runtime = spawnRemoteSession(
+					DEVICE,
+					"s1",
+					{
+						since: 0,
+						onData: (text) => {
+							if (!released && (prefixLength === 0 || text.includes("\uFEFF"))) {
+								rejected = true;
+								return { retryAfter: gate.promise };
+							}
+							chunks.push(text);
+						},
+					},
+					exec,
+				);
+				await until(() => exec.state.attachers.size === 1);
+				exec.emit(`${"x".repeat(prefixLength)}\uFEFFend`);
+				if (pauseAtBom) {
+					await until(() => rejected);
+					expect(runtime.consumedSeq).toBe(prefixLength ? 32 * 1024 : 0);
+					released = true;
+					gate.resolve();
+				}
+				exec.exit(0);
+				await runtime.exited;
+				expect(chunks.join("")).toBe(
+					`${"x".repeat(prefixLength)}${prefixLength ? "\uFEFF" : ""}end`,
+				);
+			});
+		}
+	}
+
+	for (const where of ["data", "gap", "notice-retry", "restart", "exit"] as const) {
+		test(`throwing ${where} callback stops reading and releases paused work`, async () => {
+			const exec = fakeExecutor();
+			exec.state.opened = true;
+			const gate = Promise.withResolvers<void>();
+			let noticeReady = false;
+			const lost: string[] = [];
+			const runtime = spawnRemoteSession(
+				DEVICE,
+				"s1",
+				{
+					since: 0,
+					onData: () => {
+						if (where === "data") throw new Error("data failed");
+						if (where === "notice-retry") {
+							if (!noticeReady) return { retryAfter: gate.promise };
+							throw new Error("notice-retry failed");
+						}
+					},
+					onGap: () => {
+						if (where === "gap") throw new Error("gap failed");
+					},
+					onRestartInterrupted: () => {
+						if (where === "restart") throw new Error("restart failed");
+					},
+					onExit: () => {
+						if (where === "exit") throw new Error("exit failed");
+					},
+					onLost: (reason) => {
+						lost.push(reason);
+					},
+				},
+				{
+					...exec,
+					sendRpc: (device, method, params, options) => {
+						if (method === "session.attach" && (where === "restart" || where === "exit"))
+							return Promise.resolve({ exitCode: 0, outputIncomplete: where === "restart" });
+						return exec.sendRpc(device, method, params, options);
+					},
+				},
+			);
+			if (where === "data" || where === "gap" || where === "notice-retry") {
+				await until(() => exec.state.attachers.size === 1);
+				if (where === "data") exec.emit("data");
+				else {
+					const reader = [...exec.state.attachers][0];
+					reader.onStream("session.gap", new TextEncoder().encode('{"to":5}'));
+					if (where === "notice-retry") {
+						await Bun.sleep(5);
+						noticeReady = true;
+						gate.resolve();
+					}
+				}
+			}
+			await runtime.exited;
+			expect(lost).toEqual([`${where} failed`]);
+			expect(exec.state.attachers.size).toBe(0);
+		});
+	}
+
+	for (const open of [false, true]) {
+		test(`read readiness delays attach but not runtime.ready (open=${open})`, async () => {
+			const exec = fakeExecutor();
+			exec.state.opened = !open;
+			exec.emit("saved");
+			const gate = Promise.withResolvers<void>();
+			const out = capture();
+			const runtime = spawnRemoteSession(
+				DEVICE,
+				"s1",
+				{
+					since: 2,
+					open: open ? openOpts : undefined,
+					readReady: gate.promise,
+					onData: out.onData,
+				},
+				exec,
+			);
+			await runtime.ready;
+			await Bun.sleep(5);
+			expect(exec.state.calls.filter((c) => c.method === "session.attach")).toHaveLength(0);
+			expect(runtime.consumedSeq).toBe(2);
+			gate.resolve();
+			await until(() => runtime.consumedSeq === 5);
+			expect(out.text()).toBe("ved");
+			expect(exec.state.calls.find((c) => c.method === "session.attach")?.params.since).toBe(2);
+			runtime.detach();
+		});
+	}
+
+	for (const stop of ["detach", "kill", "revoked"] as const) {
+		test(`${stop} cancels read readiness without attaching`, async () => {
+			const exec = fakeExecutor();
+			exec.state.opened = true;
+			const gate = Promise.withResolvers<void>();
+			const runtime = spawnRemoteSession(
+				DEVICE,
+				"s1",
+				{
+					since: 12,
+					readReady: gate.promise,
+				},
+				exec,
+			);
+			await runtime.ready;
+			if (stop === "revoked") eventBus.emit({ type: "device:revoked", deviceId: DEVICE });
+			else runtime[stop]();
+			if (stop !== "detach") await runtime.exited;
+			gate.resolve();
+			await Bun.sleep(5);
+			expect(exec.state.calls.filter((c) => c.method === "session.attach")).toHaveLength(0);
+			expect(runtime.consumedSeq).toBe(12);
+		});
+	}
+
+	test("rejected read readiness ends explicitly without attaching", async () => {
+		const exec = fakeExecutor();
+		exec.state.opened = true;
+		const gate = Promise.withResolvers<void>();
+		const lost: string[] = [];
+		const runtime = spawnRemoteSession(
+			DEVICE,
+			"s1",
+			{
+				since: 0,
+				readReady: gate.promise,
+				onLost: (reason) => {
+					lost.push(reason);
+				},
+			},
+			exec,
+		);
+		await runtime.ready;
+		gate.reject(new Error("consumer unavailable"));
+		expect(await runtime.exited).toBeNull();
+		expect(lost).toEqual(["output read readiness failed: consumer unavailable"]);
+		expect(exec.state.calls.filter((c) => c.method === "session.attach")).toHaveLength(0);
 	});
 
 	test("terminal session ids are stable and valid executor ids", () => {
