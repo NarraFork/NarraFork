@@ -20,7 +20,11 @@ export const dangerConfirmTool: ToolDefinition = {
 		"Confirm the currently paused dangerous operation after reflecting on the warning. " +
 			"This is only for an active danger reflection pause; it is not a general confirmation tool. " +
 			"In an ordinary turn, do not call it — continue the task and let the permission system start " +
-			"danger reflection if this operation requires review. Use it when conversation context shows the " +
+			"danger reflection if this operation requires review. The pause is active exactly when the latest " +
+			"input is the runtime's danger-reflection notice naming a requestId and the pending tool input; " +
+			"that notice IS the gate, so calling this tool is the expected next step. Do not stall on verifying " +
+			"the pause with working tools — they are rejected in this loop and each attempt costs a decision " +
+			"round. Use it when conversation context shows the " +
 			"operation is intentional and necessary enough that the concrete risk is acceptable, including " +
 			"carefully justified dangerous operations and bounded read-only inspection wrapped in a " +
 			"syntactically risky command.",
@@ -64,6 +68,9 @@ export const dangerCancelTool: ToolDefinition = {
 		"Cancel the currently paused dangerous operation. This is only for an active danger reflection " +
 			"pause; it is not a general refusal or stop tool. In an ordinary turn, do not call it — continue " +
 			"the task and let the permission system start danger reflection if this operation requires review. " +
+			"The pause is active exactly when the latest input is the runtime's danger-reflection notice naming " +
+			"a requestId and the pending tool input; that notice IS the gate, so deciding here — with this tool " +
+			"or DangerConfirm — is the expected next step, and stalling to verify it wastes a decision round. " +
 			"Use it when conversation context does not clearly justify the operation, it may be accidental or " +
 			"stale, the necessity is unclear, the risk-benefit tradeoff is not justified, or a materially safer " +
 			"alternative preserves the task.",

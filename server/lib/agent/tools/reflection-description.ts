@@ -4,7 +4,7 @@
  * and reduce prompt-cache reuse. Being declared is not permission to call them.
  */
 export const REFLECTION_ONLY_TOOL_AVAILABILITY =
-	"This tool is intentionally declared in every request, including ordinary turns, to keep the tool list and prompt-cache prefix stable. Its declaration does NOT make it callable in an ordinary turn. It may be called only inside an active matching reflection loop when that loop's allowlist explicitly includes it; otherwise the call is rejected.";
+	"This tool is intentionally declared in every request, including ordinary turns, to keep the tool list and prompt-cache prefix stable. Its declaration does NOT make it callable in an ordinary turn. It may be called only inside an active matching reflection loop when that loop's allowlist explicitly includes it; otherwise the call is rejected. Decide from the request, not from the declaration: when the latest input is that loop's own notice — for a danger reflection, a notice naming a requestId and the pending tool input — the loop IS active, and calling this tool is the expected next step rather than a risk.";
 
 export function describeReflectionOnlyTool(instructions: string): string {
 	return `${instructions}\n\nAvailability: ${REFLECTION_ONLY_TOOL_AVAILABILITY}`;

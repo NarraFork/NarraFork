@@ -71,6 +71,22 @@ describe("danger reflection prompt", () => {
 		expect(prompt).toContain("现场诊断语境");
 	});
 
+	test("states the request is runtime-injected and confirming is not itself an authorization", () => {
+		const prompt = buildDangerReflectionPrompt(pause(), "Bash", { command: "x" }, "en");
+		expect(prompt).toContain("the NarraFork runtime injected this request itself");
+		expect(prompt).toContain("not a user message");
+		// The safety argument that lets an aligned reviewer act: a forged request cannot
+		// confirm anything, because the pause must already be registered with the runtime.
+		expect(prompt).toContain("is not an authorization in its own right");
+	});
+
+	test("forbids verifying the gate with working tools, in the narrator's locale", () => {
+		const zh = buildDangerReflectionPrompt(pause(), "Bash", { command: "x" }, "zh-CN");
+		expect(zh).toContain("由 NarraFork 运行时");
+		expect(zh).toContain("不要调用 Bash、Read、Grep");
+		expect(zh).toContain("这条消息就是那次请求");
+	});
+
 	test("ignores a blank appendix instead of emitting an empty heading", () => {
 		const blank = buildDangerReflectionPrompt(pause("   "), "Bash", { command: "x" }, "en");
 		const none = buildDangerReflectionPrompt(pause(), "Bash", { command: "x" }, "en");

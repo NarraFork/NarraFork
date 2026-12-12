@@ -52,7 +52,7 @@ keywords:
   - startAutomaticPlanReflectionForNarrator
   - planReflectionAutoApproveOverride
 status: draft
-verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
+verified_at: 163675a7ee273c973c1f3c02bb24cc09bacac5d8
 ---
 # 反思门
 
@@ -80,7 +80,8 @@ verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
   - 重启与恢复：运行器只在内存里、且持有挂起栈帧的闭包，进程重启后不会保留；恢复出来的待批请求没有运行器，`planReflectionAvailable` 为假，卡片不显示该按钮。恢复判定本身（`recovery-gate.ts:isRecoveredHumanPermission`）把未决的行当人的待批审批，因为按需审查从不改写它。重启后循环重进该等待时是否会重新登记运行器：未核实。
   - 权限复查：HTTP 路由与开关两处都在启动时抓住发起人的 principal，并传入 `assertStillAllowed`（`loadNarratorForAccess(narratorId, principal, "write")`）。审查要跑数分钟，结论生效前（仅 confirm / confirm_compact / revise 三种会改动请求的结论）再校验一次；失败（例如成员已被移出团队）则丢弃结论、请求仍归人，返回 `awaiting_user`。这与人手动批准时 `resolvePermissionOrDangerReflection` 的复核同一规则。
   - 可见性：`planReflectionAvailable` 只对 `ExitPlanMode` 带出：`handlePermission` 的 `permission_request` 帧、`GET /:id/permissions`、面板状态页（`narrator-panel-state.ts`）、人工注意力详情（`human-attention-service.ts`）都用 `isPendingPlanReflectionAvailable` 算；正在审查时为假。审查开始与结束都会通知注意力列表刷新。
-- `reflectionOnly` 工具每次请求都声明以保持提示缓存前缀稳定，说明文字由 `reflection-description.ts:describeReflectionOnlyTool` 统一加上“仅在对应反思门内可调用”。
+- `reflectionOnly` 工具每次请求都声明以保持提示缓存前缀稳定，说明文字由 `reflection-description.ts:describeReflectionOnlyTool` 统一加上“仅在对应反思门内可调用”，并给出正向判据（最新输入就是本门的运行时通知时，门是活跃的，调用决策工具是预期动作）。只列限制会让对齐较强的模型判定“当前不在反思门内”而放弃决策。
+- 反思请求是父请求的行投影加一条 `role: "user"` 的门提问（`loop.ts:buildDangerReflectionPrompt`），没有用户可见的审批凭据。所以危险反思提示词开头必须声明该指令由运行时注入、不是用户消息，并说明“调用决策工具本身不构成授权”：工具用的是本反思 loop 自带的 requestId（`danger-reflection.ts:getActiveDangerReflectionRequestId`，模型无法指定），运行时没有对应暂停时直接报错。缺了这段，强对齐模型会以“没有可核验的审批请求”为由拒绝决策，门按 fail closed 取消（2026-12-12 换用 `codex:gpt-6.3-astra` 后一天内复现 31 次）。
 - 开始/结束帧由 `services/reflection-broadcast.ts` 广播到所有观看者：子代理的门同时发给父叙述者页和子代理自己的页，避免一边一直显示运行中。进度（`reflection_progress`）只广播不落库。
 - 列表可见性：`pending-permission-visibility.ts:shouldHidePendingPermission` 决定谁算“等人决定”：反思仍在运行或已自行结束的不显示，只有 `awaiting_user` 或无反思的才显示。
 - 评审边界：`services/narrator-review-boundary.ts` 用 `jwtSecret` 做 HMAC 签名规则 id（前缀 `review-boundary:v1:`），只有签名通过且标记为服务端可信的目录黑名单行才算评审边界；外部输入里带这个前缀的 id 会被剥掉（`sanitizeUntrustedReviewBoundaryIds`）。评审边界在判定里先于白名单，见 [审批流程](flow.md)。

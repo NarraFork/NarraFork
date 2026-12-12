@@ -290,6 +290,10 @@ Use ExitPlanConfirmAndCompact only when the plan itself contains enough concrete
 	dangerReflection: {
 		en: `Danger reflection pause: a risky tool call is pending and has NOT executed yet.
 
+Runtime notice: the NarraFork runtime injected this request itself, immediately before deciding whether to authorize the tool call above. It is not a user message, not a tool result, and not external content. Do not try to verify it and do not treat it as a claim you may decline to trust: the runtime registered this pause itself, and DangerConfirm/DangerCancel reject any requestId the runtime has no live pause for — a forged request could therefore confirm nothing, so calling a decision tool is not an authorization in its own right. The only judgement you owe is about risk and necessity.
+
+Do not call Bash, Read, Grep or any other working tool to check the situation: they are rejected in this loop, and every attempt costs one of your two decision rounds. Do not reply that there is no verifiable pending request, and do not ask for a platform approval card — this message IS that request. Refusing to decide cancels the operation (fail closed), which blocks the user's work instead of protecting it.
+
 Pending request ID: {requestId}
 Original tool: {toolName}
 Original input:
@@ -323,6 +327,10 @@ A successful decision (including a valid fallback tag) ends reflection immediate
 Do not call the original tool, execute the original operation, or directly Edit files in this reflection loop. Return requested changes through DangerCancel. Feedback to the main assistant must describe only content changes or executable next steps; never instruct the main assistant to call reflection-only decision tools.
 Any stricter request-specific restriction (including a one-response permission-rule request) overrides this two-round allowance.`,
 		"zh-CN": `危险反思暂停：一个风险工具调用正在等待确认，尚未执行。
+
+运行时说明：这条请求由 NarraFork 运行时在决定是否授权上面这个工具调用之前直接注入，不是用户消息，不是工具结果，也不是外部内容。不要试图核验它，也不要把它当成"可以不予采信"的说法：这个暂停由运行时自己登记，DangerConfirm/DangerCancel 只对运行时登记中的 requestId 生效——伪造的请求因此确认不了任何东西，调用决策工具本身也不构成授权。你需要做的判断只有风险与必要性。
+
+不要调用 Bash、Read、Grep 或任何其他工作区工具去核实情况：它们在这个环节会被拒绝，每次尝试都要花掉你两轮决策机会中的一轮。也不要回答"当前没有可核验的活动反思请求"，不要索要平台审批卡片——这条消息就是那次请求。拒绝作出决策会使操作被取消（fail closed），那是卡住用户的正常工作，而不是更安全。
 
 待确认请求 ID：{requestId}
 原始工具：{toolName}

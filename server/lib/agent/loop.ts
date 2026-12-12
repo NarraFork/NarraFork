@@ -1221,10 +1221,18 @@ export function buildReflectionFallbackMessage(
 		cause = zh
 			? "检查助手调用了不允许的工具或使用了无效参数"
 			: "the reviewer used a disallowed tool or invalid arguments";
-	} else {
+	} else if (failureSummary?.includes("without calling a decision tool")) {
+		// The dominant real-world failure: a strongly aligned reviewer reads the runtime's
+		// injected gate as an ordinary user turn it must not act on, and explains instead.
 		cause = zh
-			? "检查助手未能在最多两轮回复内给出有效决策"
-			: "the reviewer did not produce a valid decision within at most two responses";
+			? "检查助手没有调用决策工具就结束了回复——它把反思请求当成了普通对话，没有认出这是正在进行的检查门"
+			: "the reviewer replied without calling a decision tool — it read the injected request as ordinary conversation instead of an active check";
+	} else if (failureSummary?.includes("empty response")) {
+		cause = zh ? "检查助手返回了空回复" : "the reviewer returned an empty response";
+	} else if (failureSummary?.startsWith("no decision after")) {
+		cause = zh ? "重试之后仍未形成有效决策" : "no valid decision formed after retrying";
+	} else {
+		cause = zh ? "检查助手未产生可用的决策" : "the reviewer produced no usable decision";
 	}
 	const next =
 		gateLabel === "ExitPlanMode reflection"

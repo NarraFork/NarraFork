@@ -144,8 +144,29 @@ describe("buildReflectionFallbackMessage", () => {
 
 	test("unknown cause explains the decision ceiling and preserves task state", () => {
 		const message = buildReflectionFallbackMessage("taskReflection", undefined);
-		expect(message).toContain("at most two responses");
+		expect(message).toContain("no usable decision");
 		expect(message).toContain("original task status is preserved");
+	});
+
+	// The dominant real failure since a strongly aligned reviewer model: the gate's own
+	// notice was read as ordinary conversation, so it explained instead of deciding. The
+	// card must say that, not fold it into an unnamed "did not produce a decision".
+	test("a reviewer that replied without deciding is named as such", () => {
+		const message = buildReflectionFallbackMessage(
+			"Danger reflection",
+			"the model replied without calling a decision tool",
+		);
+		expect(message).toContain("read the injected request as ordinary conversation");
+		expect(message).not.toContain("no usable decision");
+	});
+
+	test("an empty reviewer response and an exhausted retry chain stay distinguishable", () => {
+		expect(
+			buildReflectionFallbackMessage("Danger reflection", "the model returned an empty response"),
+		).toContain("empty response");
+		expect(
+			buildReflectionFallbackMessage("Danger reflection", "no decision after 2 retries: stale"),
+		).toContain("no valid decision formed after retrying");
 	});
 
 	for (const locale of ["en", "zh-CN"] as const) {
