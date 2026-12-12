@@ -903,6 +903,27 @@ export interface NarratorWSCallbacks {
 		nested: SubagentNestedSummary;
 	}) => void;
 	onSubagentWarning?: (subagentNarratorId: string, info: NarratorWarningInfo) => void;
+	onSubagentModelUnavailableWaiting?: (
+		subagentNarratorId: string,
+		info: {
+			message: string;
+			model: string;
+			nugModelId?: string;
+			waitKind?: "credentials" | "quota" | "capacity" | "rate_limit";
+			quotaProvider?: "kimi" | "opencode";
+			quotaBucket?: string;
+			resumeAt?: number;
+		},
+	) => void;
+	onSubagentModelUnavailableRecovered?: (
+		subagentNarratorId: string,
+		info: {
+			model: string;
+			nugModelId?: string;
+			waitKind?: "credentials" | "quota" | "capacity" | "rate_limit";
+			quotaProvider?: "kimi" | "opencode";
+		},
+	) => void;
 	onBackgroundTaskCompleted?: (
 		taskNarratorId: string,
 		toolUseId: string,
@@ -1840,6 +1861,41 @@ export function useNarratorWS(
 							maxRetries: data.maxRetries as number | undefined,
 							delayMs: data.delayMs as number | undefined,
 						});
+						break;
+					case "subagent_model_unavailable_waiting":
+						callbackOwner.callbacks.onSubagentModelUnavailableWaiting?.(
+							data.subagentNarratorId as string,
+							{
+								message: data.message as string,
+								model: data.model as string,
+								nugModelId: data.nugModelId as string | undefined,
+								waitKind: data.waitKind as
+									| "credentials"
+									| "quota"
+									| "capacity"
+									| "rate_limit"
+									| undefined,
+								quotaProvider: data.quotaProvider as "kimi" | "opencode" | undefined,
+								quotaBucket: data.quotaBucket as string | undefined,
+								resumeAt: data.resumeAt as number | undefined,
+							},
+						);
+						break;
+					case "subagent_model_unavailable_recovered":
+						callbackOwner.callbacks.onSubagentModelUnavailableRecovered?.(
+							data.subagentNarratorId as string,
+							{
+								model: data.model as string,
+								nugModelId: data.nugModelId as string | undefined,
+								waitKind: data.waitKind as
+									| "credentials"
+									| "quota"
+									| "capacity"
+									| "rate_limit"
+									| undefined,
+								quotaProvider: data.quotaProvider as "kimi" | "opencode" | undefined,
+							},
+						);
 						break;
 					case "background_task_completed":
 						callbackOwner.callbacks.onBackgroundTaskCompleted?.(

@@ -1639,6 +1639,9 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 							}
 						: old,
 				);
+				if (status !== "waiting") {
+					notifications.hide(`subagent-model-unavailable-${subagentNarratorId}`);
+				}
 				const wasRunning = previous === "working" || previous === "waiting";
 				const running = status === "working" || status === "waiting";
 				if (previous !== undefined && previous !== status && (!wasRunning || !running))
@@ -1663,6 +1666,32 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 								},
 							}
 						: old,
+				);
+			},
+			onSubagentModelUnavailableWaiting: (subagentNarratorId, info) => {
+				const waitKind = providerWaitKind(info);
+				const substatus = waitKind === "quota" ? "quota_exhausted" : "model_unavailable";
+				qc.setQueryData(
+					["narrators", subagentNarratorId],
+					(old: Record<string, unknown> | undefined) =>
+						old
+							? { ...old, status: "waiting", substatus: [substatus], _retryInfo: undefined }
+							: old,
+				);
+				notifications.show({
+					id: `subagent-model-unavailable-${subagentNarratorId}`,
+					title: t("subagentModelUnavailableWaitingTitle"),
+					message: t("subagentModelUnavailableWaitingDesc", { model: info.model }),
+					color: statusRegistry.accentColor(statusRegistry.narratorSubstatus(substatus)),
+					autoClose: false,
+				});
+			},
+			onSubagentModelUnavailableRecovered: (subagentNarratorId) => {
+				notifications.hide(`subagent-model-unavailable-${subagentNarratorId}`);
+				qc.setQueryData(
+					["narrators", subagentNarratorId],
+					(old: Record<string, unknown> | undefined) =>
+						old ? { ...old, status: "working", substatus: [], _retryInfo: undefined } : old,
 				);
 			},
 			// The task LIST is not invalidated here: it is patched in place from

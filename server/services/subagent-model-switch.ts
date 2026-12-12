@@ -14,12 +14,14 @@ import {
 	FOLLOW_DEFAULT_MODEL,
 	getSubagentVisibleModels,
 	normalizeAutoModelValueForSave,
+	resolveEffectiveModel,
 } from "../lib/settings";
 import { broadcastToNarrator } from "../websocket/narrator-ws";
 import { narratorService } from "./narrator-service";
 import { updateNarratorProfileForPlugin } from "./narrator-session";
 import { activeNarrators } from "./narrator-session-state";
 import {
+	assertSubagentModelAvailable,
 	resolveParentNarratorProvider,
 	resolveSubagentModelForRun,
 	resolveSubagentTypePreference,
@@ -89,7 +91,12 @@ export async function planSubagentModelSwitch(
 	if (FOLLOW_PARENT_ALIASES.has(model)) {
 		if (!policySourceIdOf(target))
 			throw new ValidationError("This agent has no registered source whose model it could follow");
-		await resolveSubagentModelForRun({ ...target, model: FOLLOW_PARENT_MODEL }, actingUserId);
+		const policy = await sourcePolicy(target, actingUserId);
+		const resolved = await resolveSubagentModelForRun(
+			{ ...target, model: FOLLOW_PARENT_MODEL },
+			actingUserId,
+		);
+		assertSubagentModelAvailable(resolved.model, policy);
 		return { model: FOLLOW_PARENT_MODEL };
 	}
 	const policy = await sourcePolicy(target, actingUserId);
@@ -115,6 +122,7 @@ export async function planSubagentModelSwitch(
 						`Allowed models: ${listForError(allowed)}`,
 		);
 	}
+	assertSubagentModelAvailable(resolveEffectiveModel(selection.model), policy);
 	return {
 		model: selection.model,
 		...(selection.poolEntry?.reasoningEffort && {

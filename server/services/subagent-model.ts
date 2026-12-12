@@ -1,3 +1,4 @@
+import { isAutoModelValue } from "@shared/auto-model";
 import { FOLLOW_PARENT_MODEL, type SubagentModelInheritance } from "@shared/model-inheritance";
 import type { ReasoningEffort } from "@shared/reasoning-effort";
 import { isSubagentReasoningEffort } from "@shared/subagent-model-policy";
@@ -13,6 +14,7 @@ import {
 	resolveSubagentModelSelectionFromPolicy,
 	type SubagentModelSelection,
 } from "../lib/narrator-custom-traits";
+import { resolveKnownUnavailableNugModel } from "../lib/nug-model-availability";
 import {
 	MAX_POLICY_SOURCE_DEPTH,
 	modelPoolKeyOf,
@@ -21,9 +23,11 @@ import {
 	type RuntimeSourceRow,
 } from "../lib/runtime-source";
 import {
+	expandAllowedPoolForDisplay,
 	FOLLOW_DEFAULT_MODEL,
 	FOLLOW_SUMMARY_MODEL,
 	getAggregation,
+	getSubagentVisibleModels,
 	parseAggModelValue,
 	parseModelId,
 	resolveAggregation,
@@ -141,14 +145,64 @@ export interface SubagentModelChoice {
 	selection?: SubagentModelSelection;
 }
 
+function isModelReferenceKnownUnavailable(model: string): boolean {
+	const concrete = listConcreteModelsForReference(model);
+	if (concrete.length > 0) {
+		return concrete.every((value) => {
+			const provider = parseModelId(value).provider;
+			return !!provider && resolveKnownUnavailableNugModel(value, provider) !== null;
+		});
+	}
+	const provider = parseModelId(model).provider;
+	return !!provider && resolveKnownUnavailableNugModel(model, provider) !== null;
+}
+
+const MAX_AVAILABLE_ALTERNATIVES_IN_ERROR = 20;
+
+/**
+ * Reject launching or switching a subagent onto a NUG model that the local catalog
+ * already knows is unavailable (`available: false`), listing currently available
+ * alternatives so the parent agent can immediately pick another model.
+ */
+export function assertSubagentModelAvailable(
+	effectiveModel: string,
+	policy: EffectiveSubagentModelPolicy,
+): void {
+	const provider = resolveProvider(effectiveModel);
+	const known = resolveKnownUnavailableNugModel(effectiveModel, provider);
+	if (!known) return;
+
+	const rawAlternatives =
+		policy.source !== "none"
+			? expandAllowedPoolForDisplay(policy.models.map((entry) => entry.model)).filter(
+					(model) => !isModelReferenceKnownUnavailable(model),
+				)
+			: getSubagentVisibleModels();
+	const alternatives = rawAlternatives.filter((model) => model !== known.model);
+	const shown = alternatives.slice(0, MAX_AVAILABLE_ALTERNATIVES_IN_ERROR).join(", ");
+	const suffix =
+		alternatives.length > MAX_AVAILABLE_ALTERNATIVES_IN_ERROR
+			? `, … (${alternatives.length - MAX_AVAILABLE_ALTERNATIVES_IN_ERROR} more)`
+			: "";
+	const hint =
+		alternatives.length > 0
+			? ` Choose an available model instead (e.g. ${shown}${suffix}).`
+			: " No alternative available models are currently configured.";
+	throw new ValidationError(
+		`Model "${known.model}" is temporarily unavailable and cannot be used to launch or switch a subagent.${hint}`,
+	);
+}
+
 /**
  * The one model choice for a delegated session, shared by creation and by the
  * re-selection at the start of a later run.
  *
  * - Explicit model: used as is (it must be in the pool when one exists).
- * - Pool: the parent's current model when the pool allows it → the first entry on
- *   the parent's provider → the first entry. The pool entry's metadata is kept.
- * - No pool: a per-type/custom preference pins the child; otherwise it follows
+ * - Pool: the parent's current model when the pool allows it → the first available
+ *   entry on the parent's provider → the first available entry. The pool entry's
+ *   metadata is kept.
+ * - No pool: a per-type/custom preference pins the child (unless known unavailable,
+ *   in which case it falls back to following the parent); otherwise it follows
  *   the parent live (`__parent__`).
  *
  * Returns undefined only when a pool exists and nothing in it can be selected.
@@ -168,25 +222,47 @@ export function selectSubagentModel(input: {
 			const runtime = getNarratorRuntimeModel(input.parentId, parentModel);
 			parentModel = activeModel || (runtime ? `${runtime.provider}:${runtime.model}` : parentModel);
 		}
+		if (!explicitModel && isAutoModelValue(parentModel)) {
+			const exactAutoEntry = policy.models.find((entry) => entry.model === parentModel);
+			if (exactAutoEntry && !isModelReferenceKnownUnavailable(exactAutoEntry.model)) {
+				return {
+					storedModel: exactAutoEntry.model,
+					selection: { model: exactAutoEntry.model, poolEntry: exactAutoEntry },
+				};
+			}
+		}
 		const preferredProvider = resolveParentNarratorProvider(input.parentId, input.parentModel);
 		const parentCandidate =
 			listConcreteModelsForReference(parentModel).find(
+				(model) =>
+					parseModelId(model).provider === preferredProvider &&
+					!isModelReferenceKnownUnavailable(model),
+			) ??
+			listConcreteModelsForReference(parentModel).find(
 				(model) => parseModelId(model).provider === preferredProvider,
-			) ?? parentModel;
+			) ??
+			parentModel;
+		const candidates: string[] = [];
+		if (parentModel !== FOLLOW_PARENT_MODEL) {
+			candidates.push(parentCandidate);
+		}
 		const selection = resolveSubagentModelSelectionFromPolicy({
 			policy,
 			explicitModel,
-			candidates: parentModel === FOLLOW_PARENT_MODEL ? [] : [parentCandidate],
+			candidates,
 			...(!explicitModel && {
 				preferredProvider,
 			}),
 		});
 		return selection ? { storedModel: selection.model, selection } : undefined;
 	}
-	const pinned = explicitModel || input.typePreference;
-	return pinned
-		? { storedModel: pinned, selection: { model: pinned } }
-		: { storedModel: FOLLOW_PARENT_MODEL };
+	if (explicitModel) {
+		return { storedModel: explicitModel, selection: { model: explicitModel } };
+	}
+	if (input.typePreference && !isModelReferenceKnownUnavailable(input.typePreference)) {
+		return { storedModel: input.typePreference, selection: { model: input.typePreference } };
+	}
+	return { storedModel: FOLLOW_PARENT_MODEL };
 }
 
 /**
@@ -262,7 +338,11 @@ export async function resolveSubagentModelInheritance(
 	// When the source has no concrete model ID, following it would only reach the
 	// global default. A configured preference for the pool is the right source instead.
 	const typePref = poolKey ? resolveSubagentTypePreference(poolKey) : undefined;
-	if (!hasConcreteModelId(sourceStoredModel) && typePref) {
+	if (
+		!hasConcreteModelId(sourceStoredModel) &&
+		typePref &&
+		!isModelReferenceKnownUnavailable(typePref)
+	) {
 		const preferred = resolveSubagentModelSelectionFromPolicy({
 			policy,
 			explicitModel: typePref,

@@ -279,6 +279,7 @@ import {
 	runtimeWatchTargets,
 } from "./policy";
 import { preparePrefixRequest, type RequestModelIdentity } from "./prepare-prefix-request";
+import { startSubagentModelUnavailableNotification } from "./subagent-model-unavailable-notify";
 import type { RuntimeRecoveryState, RuntimeRecoveryTransition } from "./transition";
 import { selectRuntimeInterruption, selectRuntimeRecovery } from "./transition";
 
@@ -425,6 +426,7 @@ export async function runAgentLoopUnlocked(
 		prePromptBashCommand,
 	);
 	const mediaFallbackWarningKeys = new Set<string>();
+	const subagentModelUnavailableNotifiedKeys = new Set<string>();
 	const newMediaFallbackWarnings = (warnings: NativeMediaFallbackWarning[]) =>
 		warnings.filter((warning) => {
 			const key = JSON.stringify([warning.model, warning.uploadNarratorId, warning.mediaId]);
@@ -2505,29 +2507,61 @@ export async function runAgentLoopUnlocked(
 					resumeAt: quotaResumeAt,
 				});
 
-				const outcome = await waitForModelAvailabilityOrChange({
-					target: active,
-					isCurrent: () => active.alive && owner.isCurrent(),
-					hasModelChanged: () =>
-						active._modelRefreshVersion !== turnModelRefreshVersion ||
-						active._modelRef !== turnModelRef ||
-						active.model !== turnEffectiveModel ||
-						(active._modelSelectionRef === FOLLOW_PARENT_MODEL &&
-							active._settingsRevision !== getSettingsRevision()) ||
-						(turnModelRef === FOLLOW_DEFAULT_MODEL &&
-							resolveEffectiveModel(turnModelRef, active.provider) !== turnEffectiveModel),
-					subscribe: subscribeSettingsChanges,
-					wait: (signal) =>
-						quotaResumeAt
-							? waitForQuotaReset(quotaResumeAt, signal)
-							: mu.providerId && mu.nugModelId
-								? nugAvailabilityPoller.waitForModelAvailable({
-										providerId: mu.providerId,
-										nugModelId: mu.nugModelId,
-										signal,
-									})
-								: Promise.resolve("aborted"),
-				});
+				const parentNotifyHandle =
+					isSubagent && freshNarrator.parentNarratorId
+						? startSubagentModelUnavailableNotification(
+								{
+									parentNarratorId: freshNarrator.parentNarratorId,
+									subagentNarratorId: narratorId,
+									subagentTitle: freshNarrator.title,
+									model: mu.model,
+									message: mu.message,
+									nugModelId: mu.nugModelId,
+									waitKind: mu.waitKind,
+									quotaProvider: mu.quotaProvider,
+									quotaBucket: mu.quotaBucket,
+									resumeAt: quotaResumeAt,
+									diagnostics: mu.diagnostics,
+									isInitialAttempt: !runState.lastPass,
+									userId: active._currentUserId ?? null,
+									locale,
+								},
+								{
+									isStillWaiting: () =>
+										active.alive && owner.isCurrent() && !active.abortController.signal.aborted,
+									notifiedKeys: subagentModelUnavailableNotifiedKeys,
+								},
+							)
+						: null;
+
+				let outcome: "available" | "changed" | "aborted";
+				try {
+					outcome = await waitForModelAvailabilityOrChange({
+						target: active,
+						isCurrent: () => active.alive && owner.isCurrent(),
+						hasModelChanged: () =>
+							active._modelRefreshVersion !== turnModelRefreshVersion ||
+							active._modelRef !== turnModelRef ||
+							active.model !== turnEffectiveModel ||
+							(active._modelSelectionRef === FOLLOW_PARENT_MODEL &&
+								active._settingsRevision !== getSettingsRevision()) ||
+							(turnModelRef === FOLLOW_DEFAULT_MODEL &&
+								resolveEffectiveModel(turnModelRef, active.provider) !== turnEffectiveModel),
+						subscribe: subscribeSettingsChanges,
+						wait: (signal) =>
+							quotaResumeAt
+								? waitForQuotaReset(quotaResumeAt, signal)
+								: mu.providerId && mu.nugModelId
+									? nugAvailabilityPoller.waitForModelAvailable({
+											providerId: mu.providerId,
+											nugModelId: mu.nugModelId,
+											signal,
+										})
+									: Promise.resolve("aborted"),
+					});
+				} finally {
+					parentNotifyHandle?.onEnded();
+				}
 
 				if (!active.alive || !owner.isCurrent()) return false;
 				if (active.abortController.signal.aborted || outcome === "aborted") {
@@ -2548,6 +2582,7 @@ export async function runAgentLoopUnlocked(
 					waitKind: mu.waitKind,
 					quotaProvider: mu.quotaProvider,
 				});
+				parentNotifyHandle?.onRecovered();
 				await narratorService.updateStatus(narratorId, "working");
 				if (keptPartial) {
 					runState.input.media = undefined;

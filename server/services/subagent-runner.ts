@@ -1,4 +1,4 @@
-import type { SubagentModelInheritance } from "@shared/model-inheritance";
+import { FOLLOW_PARENT_MODEL, type SubagentModelInheritance } from "@shared/model-inheritance";
 import { resolveOptionalExecutionTimeout } from "../lib/agent/execution-timeout";
 import type { ToolCallBinding, ToolUpdateExecutionLease } from "../lib/agent/types";
 import { ValidationError } from "../lib/errors";
@@ -11,6 +11,7 @@ import {
 	expandAllowedPoolForDisplay,
 	normalizeAutoModelValueForSave,
 	resolveDefaultReasoningEffort,
+	resolveEffectiveModel,
 	resolveProvider,
 	settings,
 } from "../lib/settings";
@@ -22,11 +23,12 @@ import { controlRun, startNarratorRun } from "./agent-runtime/run";
 import { backgroundTaskService } from "./background-task-service";
 import { customSubagentService } from "./custom-subagent-service";
 import { narratorService } from "./narrator-service";
-import { withNarratorWorkAdmission } from "./narrator-session-state";
+import { activeNarrators, withNarratorWorkAdmission } from "./narrator-session-state";
 import { registerAndPersistSubagentAlias } from "./subagent-alias";
 import { establishSubagentExecutionSegment } from "./subagent-execution-boundary";
 import { agentMarkdownReference } from "./subagent-label";
 import {
+	assertSubagentModelAvailable,
 	resolveSubagentModelForRun,
 	selectSubagentModel,
 	subagentRunReasoningEffort,
@@ -189,6 +191,16 @@ async function launch(input: RunSubagentInput): Promise<string> {
 				: `No candidate model is in the allowed pool for "${policy.poolKey}" subagents. Allowed models: ${allowed.join(", ")}. Please specify one of these models explicitly.`,
 		);
 	}
+	// Pre-flight: reject known-unavailable NUG models before creating the child narrator
+	// so the parent receives an immediate, actionable error instead of a silently waiting child.
+	if (choice.storedModel !== FOLLOW_PARENT_MODEL) {
+		assertSubagentModelAvailable(resolveEffectiveModel(choice.storedModel), policy);
+	} else if (parent.model && parent.model !== FOLLOW_PARENT_MODEL) {
+		assertSubagentModelAvailable(
+			resolveEffectiveModel(parent.model, activeNarrators.get(parentNarratorId)?.provider),
+			policy,
+		);
+	}
 	const effort = choice.selection?.poolEntry?.reasoningEffort ?? reasoningEffort;
 	let unstartedId: string | undefined;
 	try {
@@ -217,6 +229,7 @@ async function launch(input: RunSubagentInput): Promise<string> {
 		unstartedId = id;
 		input.onCreated?.(id);
 		const resolved = await resolveSubagentModelForRun(subagent, userId, undefined, { signal });
+		assertSubagentModelAvailable(resolved.model, policy);
 		const assigned = await registerAndPersistSubagentAlias(parentNarratorId, id, alias || title, {
 			signal,
 		});
