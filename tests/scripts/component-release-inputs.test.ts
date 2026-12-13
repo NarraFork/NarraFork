@@ -617,7 +617,7 @@ describe("read-only executor build input reuse", () => {
 		[
 			"Go toolchain",
 			".github/workflows/helpers-release.yml",
-			(s: string) => s.replace("go-version: 1.24.13", "go-version: 1.24.14"),
+			(s: string) => s.replace("go-version: 1.26.12", "go-version: 1.26.13"),
 		],
 	] as const)
 		test(`${name} changes require independent component publication`, async () => {
@@ -648,8 +648,8 @@ describe("read-only executor build input reuse", () => {
 		for (const update of [
 			(s: string) =>
 				s.replace(
-					"go-version: 1.24.13",
-					"go-version: 1.24.13\n          go-version-file: attacker.mod",
+					"go-version: 1.26.12",
+					"go-version: 1.26.12\n          go-version-file: attacker.mod",
 				),
 			(s: string) =>
 				s.replace(

@@ -181,7 +181,7 @@ function protectedContextFixture() {
 					if (state.recipeChange && path === "scripts/lib/helper-build.ts")
 						source = source.replace('"-trimpath"', '"-race"');
 					if (state.toolchainChange && path === ".github/workflows/helpers-release.yml")
-						source = source.replace("go-version: 1.24.13", "go-version: 1.25.0");
+						source = source.replace("go-version: 1.26.12", "go-version: 1.25.0");
 				}
 				return source;
 			}

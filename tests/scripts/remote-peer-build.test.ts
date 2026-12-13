@@ -132,7 +132,7 @@ describe("peer protected workflow remains separate from executor", () => {
 	test("executor workflow and recipe retain their original toolchain and distribution identity", () => {
 		const oldWorkflow = readFileSync(".github/workflows/helpers-release.yml", "utf8");
 		const oldRecipe = readFileSync("scripts/lib/helper-build.ts", "utf8");
-		expect(oldWorkflow).toContain("go-version: 1.24.13");
+		expect(oldWorkflow).toContain("go-version: 1.26.12");
 		expect(oldWorkflow).not.toContain("remote-peer");
 		expect(oldRecipe).not.toContain("remote-peer");
 	});

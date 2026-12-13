@@ -206,7 +206,7 @@ NarraFork 侧对应展示：缺口在终端里显示为一行提示（"有 N 字
 2. ✅ 执行器支持 Unix socket：`--listen unix:/绝对路径`，目录须为本用户私有（0700），socket 0600；残留 socket 无人应答才替换，有人应答拒绝启动；之上仍是 direct 模式的 HTTP/WS 与 HMAC 握手。Bun 的 WebSocket 客户端用 `ws+unix://<socket>:/ws/device` 连接。
 3. 构建时交叉编译并嵌入主程序；运行时按摘要解压校验。
    - 3a ✅ 程序来源：`server/lib/local-executor/`——编译后的二进制从生成模块 `embedded-executor` 取出并按 SHA-256 校验；源码运行只为当前平台 `go build`，按源码摘要缓存，源码不变直接复用（实测首次约 6 秒，之后约 6 毫秒）；`bun run start` 的本地运行时有 Go 时嵌入宿主构建。
-   - 3b ✅ 发布构建为各目标平台交叉编译并嵌入：Linux/macOS 的 4 份 Go 构建覆盖 5 个目标（baseline 复用 amd64），Windows 目标暂嵌 null；release 的构建任务安装与发布执行器相同的 Go 1.24.13，发布构建缺 Go 直接失败。
+   - 3b ✅ 发布构建为各目标平台交叉编译并嵌入：Linux/macOS 的 4 份 Go 构建覆盖 5 个目标（baseline 复用 amd64），Windows 目标暂嵌 null；release 的构建任务安装与发布执行器相同的 Go 1.26.12，发布构建缺 Go 直接失败。
 4. ✅ 本地执行器的启停与复用，TS 侧 Unix socket 连接与"执行端点"，第一期会话代码原样复用（`server/lib/local-executor/supervisor.ts`、`endpoint.ts`）。
    - 执行端点：连接表以端点 ID 为键，设备用行 ID，本地执行器用保留 ID `local-executor`；`sendRpc`/在线状态/`device:status` 照常可用，但没有设备行、不进设备列表、agent 工具不能路由到它。握手沿用 direct 模式的 nonce/HMAC，凭据是 `<NARRAFORK_HOME>/executor/token`（0600）。
    - 启停：已有执行器应答就复用（NarraFork 重启后接着用，会话不断）；socket 确实无人监听（ENOENT/ECONNREFUSED）才拉起新的，用 setsid 脱离 NarraFork，与 dtach 相同；掉线后重拉，10 分钟最多 3 次。NarraFork 从不停止它。

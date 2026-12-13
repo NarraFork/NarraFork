@@ -93,7 +93,7 @@
 	},
 	{
 		"name": "Go standard library",
-		"version": "1.24.13 (auxiliary release workflow pin)",
+		"version": "1.26.12 (auxiliary release workflow pin)",
 		"license": "BSD-3-Clause",
 		"author": "The Go Authors",
 		"repository": "https://github.com/golang/go",
