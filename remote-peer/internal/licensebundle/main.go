@@ -65,8 +65,8 @@ func lockedModules(root string) ([]module, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !bytes.Contains(data, []byte("\ngo 1.26.1\n")) {
-		return nil, errors.New("review standard-library materials when changing Go 1.26.1")
+	if !bytes.Contains(data, []byte("\ngo 1.26.12\n")) {
+		return nil, errors.New("review standard-library materials when changing Go 1.26.12")
 	}
 	matches := regexp.MustCompile(`(?m)^\t(\S+) (v\S+)`).FindAllSubmatch(data, -1)
 	var modules []module
@@ -103,15 +103,15 @@ func collect(root, cache, goroot string) ([]source, []module, error) {
 		return nil
 	}
 	for _, file := range []string{"LICENSE", "PATENTS"} {
-		if err := add("Go standard library", "go1.26.1", "https://github.com/golang/go/tree/go1.26.1", goroot, file, "BSD-3-Clause; PATENTS is the additional IP rights grant", 0, 0); err != nil {
+		if err := add("Go standard library", "go1.26.12", "https://github.com/golang/go/tree/go1.26.12", goroot, file, "BSD-3-Clause; PATENTS is the additional IP rights grant", 0, 0); err != nil {
 			return nil, nil, err
 		}
 	}
-	// These are part of the actual Go 1.26.1 standard-library source distribution,
+	// These are part of the actual Go 1.26.12 standard-library source distribution,
 	// not the newer x/* modules locked separately in remote-peer/go.mod.
 	for _, mod := range []module{
 		{"crypto", "v0.46.1-0.20251210140736-7dacc380ba00"},
-		{"net", "v0.47.1-0.20251128220604-7c360367ab7e"},
+		{"net", "v0.47.1-0.20261201172126-b562e04da1c6"},
 		{"sys", "v0.39.0"}, {"text", "v0.32.0"},
 	} {
 		for _, file := range []string{"LICENSE", "PATENTS"} {
@@ -120,10 +120,10 @@ func collect(root, cache, goroot string) ([]source, []module, error) {
 			}
 		}
 	}
-	if err := add("Go standard library: fiat-crypto generated field/scalar arithmetic", "v0.0.9 (Go 1.26.1)", "https://github.com/mit-plv/fiat-crypto", goroot, "src/crypto/internal/fips140/nistec/fiat/README", "BSD-1-Clause", 0, 0); err != nil {
+	if err := add("Go standard library: fiat-crypto generated field/scalar arithmetic", "v0.0.9 (Go 1.26.12)", "https://github.com/mit-plv/fiat-crypto", goroot, "src/crypto/internal/fips140/nistec/fiat/README", "BSD-1-Clause", 0, 0); err != nil {
 		return nil, nil, err
 	}
-	if err := add("Go standard library: fiat-crypto scalar arithmetic", "v0.0.9 (Go 1.26.1)", "https://github.com/mit-plv/fiat-crypto", goroot, "src/crypto/internal/fips140/edwards25519/scalar.go", "BSD-1-Clause", 29, 54); err != nil {
+	if err := add("Go standard library: fiat-crypto scalar arithmetic", "v0.0.9 (Go 1.26.12)", "https://github.com/mit-plv/fiat-crypto", goroot, "src/crypto/internal/fips140/edwards25519/scalar.go", "BSD-1-Clause", 29, 54); err != nil {
 		return nil, nil, err
 	}
 	for _, notice := range []struct {
@@ -135,7 +135,7 @@ func collect(root, cache, goroot string) ([]source, []module, error) {
 		{"SunSoft fdlibm", "src/math/cbrt.go", "LicenseRef-Sun-fdlibm", 10, 17},
 		{"Cephes Math Library", "src/math/atan.go", "LicenseRef-Cephes", 36, 52},
 	} {
-		if err := add("Go standard library math: "+notice.name, "Go 1.26.1 source", "https://github.com/golang/go/tree/go1.26.1/src/math", goroot, notice.file, notice.license, notice.first, notice.last); err != nil {
+		if err := add("Go standard library math: "+notice.name, "Go 1.26.12 source", "https://github.com/golang/go/tree/go1.26.12/src/math", goroot, notice.file, notice.license, notice.first, notice.last); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -186,7 +186,7 @@ func collect(root, cache, goroot string) ([]source, []module, error) {
 
 func render(sources []source, modules []module) ([]byte, error) {
 	var out bytes.Buffer
-	fmt.Fprintf(&out, "NarraFork remote-peer: independent distribution third-party materials\n\nScope: Go 1.26.1 standard library (including its bundled vendor packages) and all %d modules required by remote-peer/go.mod, as locked by go.sum.\nThese components are compiled into the separately downloaded remote-peer, not embedded in the NarraFork main executable.\nTest-only modules appearing only in go.sum (testify and yaml) are not linked or distributed.\nCGO is disabled. BoringSSL, Go build tools, Pion test-wasm/examples/testdata are not part of these six peer binaries.\n\nAll license and notice bodies below are copied verbatim from the installed Go 1.26.1 source or locked module source cache. Exact byte-identical materials are explicitly mapped to their first full-text section, without merging different authors or years. SHA-256 identifies each original body or indicated original source-line excerpt.\nThe additional Go-authored Pion and anet notices accompany the complete Go BSD license; the fiat-crypto notices accompany the standard-library notice.\n\nReview note: Pion interceptor/pkg/twcc/arrival_time_map.go declares MIT but describes an adaptation of Chrome/WebRTC. The module supplies no separate WebRTC notice; this upstream attribution question remains subject to review, not a claim of independently verified legal compliance.\n\n", len(modules))
+	fmt.Fprintf(&out, "NarraFork remote-peer: independent distribution third-party materials\n\nScope: Go 1.26.12 standard library (including its bundled vendor packages) and all %d modules required by remote-peer/go.mod, as locked by go.sum.\nThese components are compiled into the separately downloaded remote-peer, not embedded in the NarraFork main executable.\nTest-only modules appearing only in go.sum (testify and yaml) are not linked or distributed.\nCGO is disabled. BoringSSL, Go build tools, Pion test-wasm/examples/testdata are not part of these six peer binaries.\n\nAll license and notice bodies below are copied verbatim from the installed Go 1.26.12 source or locked module source cache. Exact byte-identical materials are explicitly mapped to their first full-text section, without merging different authors or years. SHA-256 identifies each original body or indicated original source-line excerpt.\nThe additional Go-authored Pion and anet notices accompany the complete Go BSD license; the fiat-crypto notices accompany the standard-library notice.\n\nReview note: Pion interceptor/pkg/twcc/arrival_time_map.go declares MIT but describes an adaptation of Chrome/WebRTC. The module supplies no separate WebRTC notice; this upstream attribution question remains subject to review, not a claim of independently verified legal compliance.\n\n", len(modules))
 	seen := map[[32]byte]int{}
 	for i, source := range sources {
 		digest := sha256.Sum256(source.text)
@@ -233,8 +233,8 @@ func (w *limitedWriter) Write(p []byte) (int, error) {
 
 func main() {
 	cache, err := moduleCache()
-	if err == nil && runtime.Version() != "go1.26.1" {
-		err = errors.New("use the pinned Go 1.26.1 toolchain")
+	if err == nil && runtime.Version() != "go1.26.12" {
+		err = errors.New("use the pinned Go 1.26.12 toolchain")
 	}
 	var data []byte
 	var modules []module

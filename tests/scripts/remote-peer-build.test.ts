@@ -13,7 +13,7 @@ describe("independent remote-peer build recipe", () => {
 	for (const platform of REMOTE_PEER_PLATFORMS)
 		test(`${platform} has exact independent Go toolchain, baseline CPU and deterministic source attribution`, () => {
 			const recipe = remotePeerBuildRecipe(process.cwd(), platform, "/peer-dist", identity);
-			expect(REMOTE_PEER_GO_VERSION).toBe("1.26.1");
+			expect(REMOTE_PEER_GO_VERSION).toBe("1.26.12");
 			expect(recipe.environment).toMatchObject({
 				CGO_ENABLED: "0",
 				GOOS: platform.split("-")[0],
@@ -53,7 +53,7 @@ describe("independent remote-peer build recipe", () => {
 			).toThrow();
 	});
 	test("native version proof binds pin, source, protocol, toolchain and deterministic timestamp", () => {
-		const reported = { ...identity, buildTime: REMOTE_PEER_BUILD_TIME, goVersion: "go1.26.1" };
+		const reported = { ...identity, buildTime: REMOTE_PEER_BUILD_TIME, goVersion: "go1.26.12" };
 		expect(() => assertRemotePeerVersion(JSON.stringify(reported), identity)).not.toThrow();
 		for (const change of [
 			{ version: "0.1.0" },
@@ -116,7 +116,7 @@ describe("peer protected workflow remains separate from executor", () => {
 		expect(matrix.find((item) => item.platform === "darwin-amd64")?.runner).toBe("macos-26-intel");
 		expect(
 			workflow.jobs.build?.steps.find((step) => step.uses?.startsWith("actions/setup-go@"))?.with,
-		).toMatchObject({ "go-version": "1.26.1", "check-latest": false, cache: false });
+		).toMatchObject({ "go-version": "1.26.12", "check-latest": false, cache: false });
 	});
 	test("pins all actions and restores immutable original bundle before publishing", () => {
 		for (const job of Object.values(workflow.jobs))

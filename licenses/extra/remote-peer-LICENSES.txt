@@ -1,19 +1,19 @@
 NarraFork remote-peer: independent distribution third-party materials
 
-Scope: Go 1.26.1 standard library (including its bundled vendor packages) and all 23 modules required by remote-peer/go.mod, as locked by go.sum.
+Scope: Go 1.26.12 standard library (including its bundled vendor packages) and all 23 modules required by remote-peer/go.mod, as locked by go.sum.
 These components are compiled into the separately downloaded remote-peer, not embedded in the NarraFork main executable.
 Test-only modules appearing only in go.sum (testify and yaml) are not linked or distributed.
 CGO is disabled. BoringSSL, Go build tools, Pion test-wasm/examples/testdata are not part of these six peer binaries.
 
-All license and notice bodies below are copied verbatim from the installed Go 1.26.1 source or locked module source cache. Exact byte-identical materials are explicitly mapped to their first full-text section, without merging different authors or years. SHA-256 identifies each original body or indicated original source-line excerpt.
+All license and notice bodies below are copied verbatim from the installed Go 1.26.12 source or locked module source cache. Exact byte-identical materials are explicitly mapped to their first full-text section, without merging different authors or years. SHA-256 identifies each original body or indicated original source-line excerpt.
 The additional Go-authored Pion and anet notices accompany the complete Go BSD license; the fiat-crypto notices accompany the standard-library notice.
 
 Review note: Pion interceptor/pkg/twcc/arrival_time_map.go declares MIT but describes an adaptation of Chrome/WebRTC. The module supplies no separate WebRTC notice; this upstream attribution question remains subject to review, not a claim of independently verified legal compliance.
 
 === Source 1 ===
 Module: Go standard library
-Version: go1.26.1
-Upstream: https://github.com/golang/go/tree/go1.26.1
+Version: go1.26.12
+Upstream: https://github.com/golang/go/tree/go1.26.12
 Source file: LICENSE
 License / notice: BSD-3-Clause; PATENTS is the additional IP rights grant
 Source SHA-256: 911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad
@@ -50,8 +50,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 === Source 2 ===
 Module: Go standard library
-Version: go1.26.1
-Upstream: https://github.com/golang/go/tree/go1.26.1
+Version: go1.26.12
+Upstream: https://github.com/golang/go/tree/go1.26.12
 Source file: PATENTS
 License / notice: BSD-3-Clause; PATENTS is the additional IP rights grant
 Source SHA-256: 96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc
@@ -101,7 +101,7 @@ Verbatim text: see Source 2 (byte-identical original, including attribution).
 
 === Source 5 ===
 Module: Go standard-library vendor/golang.org/x/net
-Version: v0.47.1-0.20251128220604-7c360367ab7e
+Version: v0.47.1-0.20261201172126-b562e04da1c6
 Upstream: https://github.com/golang/net
 Source file: src/vendor/golang.org/x/net/LICENSE
 License / notice: BSD-3-Clause; PATENTS is the additional IP rights grant
@@ -110,7 +110,7 @@ Verbatim text: see Source 1 (byte-identical original, including attribution).
 
 === Source 6 ===
 Module: Go standard-library vendor/golang.org/x/net
-Version: v0.47.1-0.20251128220604-7c360367ab7e
+Version: v0.47.1-0.20261201172126-b562e04da1c6
 Upstream: https://github.com/golang/net
 Source file: src/vendor/golang.org/x/net/PATENTS
 License / notice: BSD-3-Clause; PATENTS is the additional IP rights grant
@@ -155,7 +155,7 @@ Verbatim text: see Source 2 (byte-identical original, including attribution).
 
 === Source 11 ===
 Module: Go standard library: fiat-crypto generated field/scalar arithmetic
-Version: v0.0.9 (Go 1.26.1)
+Version: v0.0.9 (Go 1.26.12)
 Upstream: https://github.com/mit-plv/fiat-crypto
 Source file: src/crypto/internal/fips140/nistec/fiat/README
 License / notice: BSD-1-Clause
@@ -200,7 +200,7 @@ The authors are listed at
 
 === Source 12 ===
 Module: Go standard library: fiat-crypto scalar arithmetic
-Version: v0.0.9 (Go 1.26.1)
+Version: v0.0.9 (Go 1.26.12)
 Upstream: https://github.com/mit-plv/fiat-crypto
 Source file: src/crypto/internal/fips140/edwards25519/scalar.go:29-54 (verbatim source notice)
 License / notice: BSD-1-Clause
@@ -237,8 +237,8 @@ Source SHA-256: 0c4211885ddb2070c2e61d172c1970817a416ce824f955bfc6c37fe830dcd204
 
 === Source 13 ===
 Module: Go standard library math: SunPro fdlibm
-Version: Go 1.26.1 source
-Upstream: https://github.com/golang/go/tree/go1.26.1/src/math
+Version: Go 1.26.12 source
+Upstream: https://github.com/golang/go/tree/go1.26.12/src/math
 Source file: src/math/sqrt.go:12-19 (verbatim source notice)
 License / notice: LicenseRef-Sun-fdlibm
 Source SHA-256: f301cd665c42a9203d6385ca288f0d2b51abb8155063558b14a75e482501f684
@@ -256,8 +256,8 @@ Source SHA-256: f301cd665c42a9203d6385ca288f0d2b51abb8155063558b14a75e482501f684
 
 === Source 14 ===
 Module: Go standard library math: Sun fdlibm exponential
-Version: Go 1.26.1 source
-Upstream: https://github.com/golang/go/tree/go1.26.1/src/math
+Version: Go 1.26.12 source
+Upstream: https://github.com/golang/go/tree/go1.26.12/src/math
 Source file: src/math/exp.go:28-34 (verbatim source notice)
 License / notice: LicenseRef-Sun-fdlibm
 Source SHA-256: 0386866357bd2a404977ca365e17d5ba8ab27650f6e5fdffe5348d9380ff1874
@@ -274,8 +274,8 @@ Source SHA-256: 0386866357bd2a404977ca365e17d5ba8ab27650f6e5fdffe5348d9380ff1874
 
 === Source 15 ===
 Module: Go standard library math: SunSoft fdlibm
-Version: Go 1.26.1 source
-Upstream: https://github.com/golang/go/tree/go1.26.1/src/math
+Version: Go 1.26.12 source
+Upstream: https://github.com/golang/go/tree/go1.26.12/src/math
 Source file: src/math/cbrt.go:10-17 (verbatim source notice)
 License / notice: LicenseRef-Sun-fdlibm
 Source SHA-256: 773323f4b12573d59e6a6cbd9a967b4613f39fc2bb699b477041c808f1503bc1
@@ -293,8 +293,8 @@ Source SHA-256: 773323f4b12573d59e6a6cbd9a967b4613f39fc2bb699b477041c808f1503bc1
 
 === Source 16 ===
 Module: Go standard library math: Cephes Math Library
-Version: Go 1.26.1 source
-Upstream: https://github.com/golang/go/tree/go1.26.1/src/math
+Version: Go 1.26.12 source
+Upstream: https://github.com/golang/go/tree/go1.26.12/src/math
 Source file: src/math/atan.go:36-52 (verbatim source notice)
 License / notice: LicenseRef-Cephes
 Source SHA-256: dcf382b0efb2735ac2a64e0e0a3c98b99d95e059979965aee4f6bddf553a7b7f

@@ -50,7 +50,7 @@ function sourceFixture() {
 			remotePeer: { version, protocolVersion: 1 },
 		}),
 		"remote-peer/go.mod":
-			"module narrafork/remote-peer\n\ngo 1.26.1\nrequire example.com/production v1.0.0\n",
+			"module narrafork/remote-peer\n\ngo 1.26.12\nrequire example.com/production v1.0.0\n",
 		"remote-peer/go.sum": "example.com/production v1.0.0 h1:frozen\n",
 		"remote-peer/cmd/remote-peer/main.go":
 			'package main\nimport "narrafork/remote-peer"\nfunc main() { peer.Run() }\n',
@@ -168,7 +168,7 @@ const plan = (remotePeer: RemotePeerReleasePlan): CiReleasePlan => ({
 	version: "1.2.0",
 	commit,
 	workflowCommit,
-	bunVersion: "1.4.3",
+	bunVersion: "1.4.5",
 	channel: "stable",
 	changelog: { version: "1.2.0", date: "2026-10-28", en: "Release", "zh-CN": "发布" },
 	runId: 123,
@@ -628,7 +628,7 @@ async function publisherFixture() {
 			if (path === `contents/shared/remote-access/frontend-capability.json?ref=${commit}`)
 				throw new Error("HTTP 404");
 			if (path === `contents/package.json?ref=${commit}`)
-				return contents({ version: "1.2.0", packageManager: "bun@1.4.3" });
+				return contents({ version: "1.2.0", packageManager: "bun@1.4.5" });
 			if (path === `contents/changelogs/v1.2.0.json?ref=${commit}`)
 				return contents(proof.p.changelog);
 			if (path === `contents/scripts/lib/ci-release-types.ts?ref=${commit}`)

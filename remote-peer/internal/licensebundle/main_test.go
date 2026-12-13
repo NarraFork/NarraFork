@@ -11,8 +11,8 @@ import (
 )
 
 func TestLicenseAttachmentMatchesLockedOriginalSources(t *testing.T) {
-	if runtime.Version() != "go1.26.1" {
-		t.Fatal("license provenance requires pinned Go 1.26.1")
+	if runtime.Version() != "go1.26.12" {
+		t.Fatal("license provenance requires pinned Go 1.26.12")
 	}
 	root := filepath.Join("..", "..")
 	cache, err := moduleCache()
@@ -75,7 +75,7 @@ func TestLicenseAttachmentMatchesLockedOriginalSources(t *testing.T) {
 	}
 	goFound := false
 	for _, entry := range entries {
-		if entry.Name == "Go standard library (remote-peer)" && entry.Version == "1.26.1" && entry.TextFile == attachment && strings.Contains(entry.DistributedVia, "independent remote-peer") {
+		if entry.Name == "Go standard library (remote-peer)" && entry.Version == "1.26.12" && entry.TextFile == attachment && strings.Contains(entry.DistributedVia, "independent remote-peer") {
 			goFound = true
 		}
 	}
