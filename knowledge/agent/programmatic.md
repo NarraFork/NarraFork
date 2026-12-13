@@ -18,7 +18,7 @@ keywords:
   - createProgrammaticService
   - closeProgrammaticServices
 status: draft
-verified_at: cf135939ebf92132d5a03bc18cf391d612c36614
+verified_at: d5149778b81995ac802b8e62a8a1660120713de6
 ---
 # 程序化执行与沙箱
 
@@ -29,7 +29,7 @@ verified_at: cf135939ebf92132d5a03bc18cf391d612c36614
 - Eval 中的 `tools.Read` 只读纯文本，`limit` ≤200（缺省 100），二进制扩展名（pdf、ipynb、常见图片）被拒；走叙述者现有权限与审计。代码 ≤64KiB；返回值或 `deliver(value, summary)` 结束该次 Eval，不结束叙述者回合。
 - 源码守卫（`source-guard.ts:guardSource`）：在隔离 Worker 内用 Babel 解析，必须整体留在同步函数体内；出现 async、await、import、`Promise` 即拒绝；遍历用迭代而非递归，防止深嵌套攻击。不在服务器主线程解析不可信源码。
 - 隔离驱动必须是 Podman（`driver.policy.kind !== "podman"` 直接拒绝）。容器策略：`--pull=never`（镜像必须已存在，禁止拉取）、`--read-only`、`--network=none`、`--cap-drop=ALL`、`no-new-privileges`、用户 65532、内存 256MiB（swap 同值）、最多 32 个进程、1 核、CPU 5 秒（`podman-driver.ts` 的 `POLICY` 与启动参数）。启动后、发送用户源码前先 `verifyIsolation` 核对实际隔离。
-- 资源上限（`protocol.ts:PROGRAMMATIC_LIMITS`）：源码 64KiB、单次请求 64KiB、响应 256KiB、累计传输 8MiB、单帧 1MiB、最多 100 次调用、墙钟默认 120s 上限 600s、启动 15s、结果 64KiB、日志最多 20 条每条 8KiB、摘要 2000 字符。
+- 资源上限（`protocol.ts:PROGRAMMATIC_LIMITS`）：源码 64KiB、单次请求 64KiB、响应 256KiB、累计传输 8MiB、单帧 1MiB、最多 100 次调用、墙钟默认 120s 上限 600s、启动 15s、结果 64KiB、日志最多 20 条每条 8KiB、摘要 2000 个 UTF-16 单元（与 VM 侧 `note.length` 一致，不用 zod 的码点计数）。
 - 并发：全局默认 2、每用户 1、每团队 1，配置值必须在 1–16；队列 `maxQueued: 0`，超出直接报 `CAPACITY`（`service.ts`）。服务关闭时（`closeProgrammaticServices`，由 `main.ts` 在关停时调用）拒绝新运行。
 - 网关（`gateway.ts`）：沙箱里的调用必须带递增序号，每次调用先 `authorize` 再执行，并产生 request/authorized/completed/failed 审计事件，只记录字节数与哈希，不记录参数内容；超预算或违规为致命错误。`mailbox.ts` 是 Worker 与代理之间基于 SharedArrayBuffer 的请求/响应邮箱；`vm-runtime.ts` 是序列化进 VM 的运行时，依赖预先捕获的内建引用（与工具定义同源序列化，不得引入外部依赖）；`wire.ts` 处理 NDJSON 帧与有界 stderr。
 

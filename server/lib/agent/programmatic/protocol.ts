@@ -153,7 +153,13 @@ const childSchema = z.discriminatedUnion("type", [
 			ok: z.boolean(),
 			value: z.unknown().optional(),
 			delivery: z
-				.object({ summary: z.string().max(PROGRAMMATIC_LIMITS.summaryChars).optional() })
+				.object({
+					// zod 4.6 measures max() in code points; the runtime budget counts UTF-16 units.
+					summary: z
+						.string()
+						.refine((text) => text.length <= PROGRAMMATIC_LIMITS.summaryChars)
+						.optional(),
+				})
 				.strict()
 				.optional(),
 			error: errorSchema.optional(),
