@@ -3316,6 +3316,8 @@ export interface ContextManagementOptions {
 	locale: Locale;
 	getReplyContext?: () => ReplyContext;
 	ensureRequestIdentity?: () => Promise<void>;
+	/** Adopt the durable identity after a lost claim so preparation can start over. */
+	adoptRequestIdentity?: () => Promise<void>;
 	/** Dynamic getter for the current model (supports mid-loop model switching) */
 	getModel: () => string;
 	/** Dynamic getter for the current provider (supports mid-loop model switching) */
@@ -3412,6 +3414,15 @@ export function buildContextManagementHooks(opts: ContextManagementOptions): {
 			warn: (message, fields) => logger.warn(message, fields),
 			stallTimeBetween,
 		});
+		// The narrator's reset flag is only read when a loop starts, so an identity adopted
+		// by this mid-turn rebuild has to travel with the replacement itself.
+		let adoptedIdentity = false;
+		const adoptRequestIdentity = opts.adoptRequestIdentity
+			? async () => {
+					await opts.adoptRequestIdentity?.();
+					adoptedIdentity = true;
+				}
+			: undefined;
 		try {
 			preparation.recordPhase("epoch");
 			const preparedPrefix = await preparePrefixRequest({
@@ -3420,6 +3431,7 @@ export function buildContextManagementHooks(opts: ContextManagementOptions): {
 				preparation,
 				getReplyContext: opts.getReplyContext,
 				ensureRequestIdentity: opts.ensureRequestIdentity,
+				adoptRequestIdentity,
 				getModel,
 				getProvider,
 				signal,
@@ -3465,6 +3477,7 @@ export function buildContextManagementHooks(opts: ContextManagementOptions): {
 						}
 					: {}),
 				...(systemPrompt !== undefined ? { systemPrompt } : {}),
+				...(adoptedIdentity ? { resetUpstreamSession: true } : {}),
 			};
 		} catch (error) {
 			preparation.finish(error);

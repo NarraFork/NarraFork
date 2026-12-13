@@ -1023,6 +1023,9 @@ export interface AgentHistoryReplacement {
 	toolLoading?: import("./tool-loading").ToolLoadingState;
 	/** The same registry candidates used to build `toolLoading`; applied only together with it. */
 	toolCandidates?: readonly ToolDefinition[];
+	/** The rebuild adopted a conversation identity written by someone else; the next
+	 * request must start a new upstream session even when prompt and epoch are unchanged. */
+	resetUpstreamSession?: boolean;
 }
 
 export interface AgentConfig {
@@ -1291,8 +1294,12 @@ export interface AgentConfig {
 	onEvent?: (event: AgentEvent) => void;
 	/** Awaited before every actual provider request, including retries and auxiliary
 	 * reflections. Unlike history hooks, this survives reflection configuration and
-	 * does not require prefix/tool-loading state. Rejection must prevent dispatch. */
-	beforeProviderRequest?: () => Promise<void>;
+	 * does not require prefix/tool-loading state. Rejection must prevent dispatch.
+	 * `{ reprepare }` also prevents dispatch of this prepared request: the loop rebuilds
+	 * it from current history (`rebuildRequestHistory`) on a fresh upstream session and
+	 * asks again; without a rebuild hook, or after repeated losses, it throws `reprepare`. */
+	// biome-ignore lint/suspicious/noConfusingVoidType: Existing admission hooks return Promise<void>, not Promise<undefined>.
+	beforeProviderRequest?: () => Promise<void | { reprepare: unknown }>;
 	/**
 	 * Called before each non-first turn in the agent loop.
 	 * If it returns a rebuilt history, the loop replaces its history and transcript —

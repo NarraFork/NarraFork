@@ -2,6 +2,10 @@ import { parseReplyContext, type ReplyContext } from "@shared/reply-context";
 import type { ModelHistoryPreparation } from "../../lib/model-history-preparation";
 import { getToolMessageWithParams, type Locale } from "../../lib/prompt-i18n";
 import {
+	CONVERSATION_IDENTITY_REPREPARE_ATTEMPTS,
+	isConversationIdentityChanged,
+} from "../narrator-conversation-identity";
+import {
 	currentCompactMessageId,
 	optionalToolDescription,
 	PrefixContextChangedError,
@@ -27,6 +31,11 @@ export interface PreparePrefixRequestOptions<
 	getReplyContext?: () => ReplyContext;
 	/** Persist upstream identity before any prepared request can leave the runtime. */
 	ensureRequestIdentity?: () => Promise<void>;
+	/**
+	 * Adopt the durable identity after a lost claim, so preparation can start over from
+	 * current history. Without it a lost claim is reported to the caller as before.
+	 */
+	adoptRequestIdentity?: () => Promise<void>;
 	getModel: () => string;
 	getProvider: () => string;
 	signal?: AbortSignal;
@@ -70,6 +79,18 @@ export async function preparePrefixRequest<Prompt extends RequestPrefixPrompt>(
 		model: options.getModel(),
 		provider: options.getProvider(),
 	};
+	let identityReprepares = 0;
+	// A lost identity claim means history or identity moved after this preparation read
+	// it. Like a compact boundary change, that is a reason to prepare again, not to fail.
+	const reprepareAfterLostClaim = async (error: unknown): Promise<void> => {
+		if (
+			!isConversationIdentityChanged(error) ||
+			!options.adoptRequestIdentity ||
+			++identityReprepares > CONVERSATION_IDENTITY_REPREPARE_ATTEMPTS
+		)
+			throw error;
+		await options.adoptRequestIdentity();
+	};
 	const readHistory = () => {
 		signal?.throwIfAborted();
 		return narratorService.getModelHistorySinceLastCompact(narratorId, undefined, {
@@ -84,7 +105,12 @@ export async function preparePrefixRequest<Prompt extends RequestPrefixPrompt>(
 			// Compatibility for standalone callers without loading-aware prefix epochs.
 			const sourceMessages = await readHistory();
 			const prompt = await options.buildPrefixPrompt?.(identity, replyContext, options.preparation);
-			await options.ensureRequestIdentity?.();
+			try {
+				await options.ensureRequestIdentity?.();
+			} catch (error) {
+				await reprepareAfterLostClaim(error);
+				continue;
+			}
 			signal?.throwIfAborted();
 			return { ...identity, sourceMessages, prompt };
 		}
@@ -132,7 +158,9 @@ export async function preparePrefixRequest<Prompt extends RequestPrefixPrompt>(
 				sourceMessages,
 			};
 		} catch (error) {
-			if (!(error instanceof PrefixContextChangedError)) throw error;
+			if (!(error instanceof PrefixContextChangedError)) {
+				await reprepareAfterLostClaim(error);
+			}
 			// The next reconciliation reloads the new compact view. An eager read here
 			// would be thrown away before it could guard or build the next request.
 		}
