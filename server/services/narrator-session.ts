@@ -5469,6 +5469,8 @@ export async function recoverPendingQuestionAnswerDeliveries(
 							and(
 								eq(narratorQuestions.narratorId, recipient.id),
 								eq(narratorQuestions.status, "answered"),
+								// 已结案不再唤醒，即使旧记录缺少模型消费回执。
+								isNull(narratorQuestions.resolutionJson),
 								gt(questionRowid, answerCursor),
 								sql`${questionRowid} <= ${questionEnd}`,
 							),
@@ -5572,6 +5574,7 @@ function readQuestionReceiptState(
 				state: narratorBufferedMessages.state,
 				disposition: narratorBufferedMessages.receiptDisposition,
 				questionId: narratorQuestions.id,
+				questionResolved: isNotNull(narratorQuestions.resolutionJson),
 			})
 			.from(narratorMessageRefs)
 			.innerJoin(narratorMessages, eq(narratorMessages.id, narratorMessageRefs.messageId))
@@ -5879,8 +5882,9 @@ async function hasRestorableQuestionAnswer(
 	if (getNarratorMessageRefsPort()) return false;
 	const row = await readQuestionReceiptState(narratorId, messageId);
 	return (
-		!questionReceiptAdopted(row) &&
 		row?.disposition === "active" &&
+		!row.questionResolved &&
+		!questionReceiptAdopted(row) &&
 		(row.state === "queued" || row.state === "materialized")
 	);
 }

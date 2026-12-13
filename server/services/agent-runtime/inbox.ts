@@ -1,11 +1,12 @@
 import { readQuery, readQueryFirst } from "@server/db/worker-read";
 import type { AgentInboxBlockedReason, PendingAgentMessageSummary } from "@shared/agent-inbox";
 import { formatOriginLabel, type MessageOriginOptions } from "@shared/message-origin";
-import { and, asc, desc, eq, gt, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, exists, gt, inArray, isNotNull, sql } from "drizzle-orm";
 import { db } from "../../db";
 import {
 	agentMessageTasks,
 	narratorBufferedMessages as mailbox,
+	narratorQuestions,
 	narrators,
 	narratorToolCalls,
 	users,
@@ -683,18 +684,19 @@ async function findQuestionAnswerWake(
 		eventKind?: string;
 		passive?: boolean;
 	}>(head);
-	if (metadata.questionAnswer)
+	const port = getRuntimeQueuePort();
+	if (port && metadata.questionAnswer)
 		return {
 			messageId: head.recipientMessageId,
 			executionPrincipal: metadata.questionAnswer.executionPrincipal,
 		};
-	const passive =
+	const needsPrefix =
+		metadata.questionAnswer ||
 		(head.kind === "agent_message" &&
 			(metadata.isBroadcast === true || metadata.isBroadcast === 1)) ||
 		(head.kind === "task_notice" && isPassiveTaskNotice(metadata));
-	if (!passive) return;
+	if (!needsPrefix) return;
 	const limit = MAILBOX_LIMITS.agentPending + MAILBOX_LIMITS.noticePending + 1;
-	const port = getRuntimeQueuePort();
 	const prefix = port
 		? await port.mailbox.readWakePrefix(narratorId)
 		: await readQuery(
@@ -705,6 +707,18 @@ async function findQuestionAnswerWake(
 						questionAnswerJson: sql<
 							string | null
 						>`CASE WHEN ${mailbox.kind} = 'task_notice' THEN json_extract(${mailbox.metadataJson}, '$.questionAnswer') ELSE NULL END`,
+						questionResolved: exists(
+							db
+								.select({ id: narratorQuestions.id })
+								.from(narratorQuestions)
+								.where(
+									and(
+										eq(narratorQuestions.narratorId, mailbox.narratorId),
+										eq(narratorQuestions.answerMessageId, mailbox.recipientMessageId),
+										isNotNull(narratorQuestions.resolutionJson),
+									),
+								),
+						).mapWith(Boolean),
 						passive:
 							sql<boolean>`((${mailbox.kind} = 'agent_message' AND COALESCE(json_extract(${mailbox.metadataJson}, '$.isBroadcast'), 0) = 1) OR (${mailbox.kind} = 'task_notice' AND (json_extract(${mailbox.metadataJson}, '$.eventKind') IN ('started', 'cancelled') OR COALESCE(json_extract(${mailbox.metadataJson}, '$.passive'), 0) = 1)))`.mapWith(
 								Boolean,
@@ -724,6 +738,8 @@ async function findQuestionAnswerWake(
 		// This is selection only. The ordinary consumer will still claim the same global head.
 		if (row.kind === "user_input") return;
 		if (row.questionAnswerJson) {
+			// 已结案的通知不能唤醒，也不能挡住后面的待处理答案。
+			if ("questionResolved" in row && row.questionResolved) continue;
 			const answer = JSON.parse(row.questionAnswerJson) as {
 				executionPrincipal?: QuestionAnswerWake["executionPrincipal"];
 			} | null;
