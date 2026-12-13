@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
-  "catalogVersion": "v2:bundled-41efe251906797127565617cead4717580238d8b742d46a6a86b06d48166a4fe",
-  "sourceVersion": "bundled-41efe251906797127565617cead4717580238d8b742d46a6a86b06d48166a4fe",
-  "publishedAt": "2026-12-03T10:29:55+08:00",
+  "catalogVersion": "v2:bundled-65b1ec099a52ffa1bcb5d68d5d454e8c2aefeb6217944a949fde9a4acc11a871",
+  "sourceVersion": "bundled-65b1ec099a52ffa1bcb5d68d5d454e8c2aefeb6217944a949fde9a4acc11a871",
+  "publishedAt": "2026-12-12T11:22:18+08:00",
   "models": [
     {
       "id": "auto-smart",
@@ -13376,6 +13376,95 @@
       }
     },
     {
+      "id": "gpt-6.3-astra",
+      "name": "GPT-6.3 Astra",
+      "family": "gpt",
+      "status": "unverified",
+      "notes": "Codex capability metadata comes from the official rust-v0.177.3 model registry; native limits and USD pricing come from the OpenAI entry in models.dev. The Codex default context window is 272000 with an optional maximum of 872000, while the native API catalog reports a 1050000-token total window. Long-context rates apply to the full request above 272000 prompt tokens, not at the boundary. Fast/Priority is 2x Standard. The client-only ultra and persistent modes are intentionally excluded from model reasoning levels.",
+      "sources": [
+        {
+          "label": "OpenAI Codex rust-v0.177.3 model registry: model ID, Codex context windows, minimum client version and reasoning levels",
+          "url": "https://raw.githubusercontent.com/openai/codex/rust-v0.177.3/codex-rs/models-manager/models.json",
+          "verifiedAt": "2026-12-12T00:00:00Z"
+        },
+        {
+          "label": "models.dev OpenAI GPT-6.3 Astra entry: native limits, modalities and USD pricing including long-context and Fast rates",
+          "url": "https://models.dev/api.json",
+          "verifiedAt": "2026-12-12T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "input_cost_per_token": 0.000008,
+        "cache_read_input_token_cost": 4e-7,
+        "cache_creation_input_token_cost": 0.00001,
+        "output_cost_per_token": 0.00004,
+        "input_cost_per_token_priority": 0.000016,
+        "cache_read_input_token_cost_priority": 8e-7,
+        "cache_creation_input_token_cost_priority": 0.00002,
+        "output_cost_per_token_priority": 0.00008,
+        "input_cost_per_token_above_272k_tokens": 0.000016,
+        "cache_read_input_token_cost_above_272k_tokens": 8e-7,
+        "cache_creation_input_token_cost_above_272k_tokens": 0.00002,
+        "output_cost_per_token_above_272k_tokens": 0.00006,
+        "input_cost_per_token_above_272k_tokens_priority": 0.000032,
+        "cache_read_input_token_cost_above_272k_tokens_priority": 0.0000016,
+        "cache_creation_input_token_cost_above_272k_tokens_priority": 0.00004,
+        "output_cost_per_token_above_272k_tokens_priority": 0.00012,
+        "input_audio_cost_per_token": 0.000008,
+        "long_context_input_token_threshold": 272000,
+        "long_context_input_cost_multiplier": 2,
+        "long_context_output_cost_multiplier": 1.5,
+        "litellm_provider": "openai",
+        "context_window": 1050000,
+        "max_input_tokens": 922000,
+        "max_output_tokens": 128000,
+        "max_tokens": 128000,
+        "mode": "chat",
+        "supported_endpoints": [
+          "/v1/responses"
+        ],
+        "supported_modalities": [
+          "text",
+          "image",
+          "audio"
+        ],
+        "supported_output_modalities": [
+          "text"
+        ],
+        "supports_reasoning": true,
+        "reasoning_effort_levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default_reasoning_effort": "low",
+        "can_disable_reasoning": false,
+        "supports_none_reasoning_effort": false,
+        "supports_low_reasoning_effort": true,
+        "supports_minimal_reasoning_effort": false,
+        "supports_xhigh_reasoning_effort": true,
+        "supports_max_reasoning_effort": true,
+        "supports_vision": true,
+        "supports_audio_input": true,
+        "supports_video_input": false,
+        "supports_native_streaming": true,
+        "supports_response_schema": true,
+        "supports_function_calling": true,
+        "supports_computer_use": true,
+        "supports_web_search": true,
+        "supports_prompt_caching": true,
+        "supports_parallel_function_calling": true,
+        "supports_pdf_input": true,
+        "supports_prompt_cache_breakpoint": true,
+        "supports_system_messages": true,
+        "supports_tool_choice": true,
+        "supports_tool_search": true,
+        "supports_service_tier": true
+      }
+    },
+    {
       "id": "gpt-audio-1.5",
       "name": "gpt-audio-1.5",
       "family": "gpt",
@@ -25497,6 +25586,56 @@
         "supports_audio_input": true
       },
       "modelId": "gpt-6.2-sol"
+    },
+    {
+      "id": "gpt-6.3-astra@codex",
+      "name": "GPT-6.3 Astra (Codex)",
+      "providerKey": "codex",
+      "upstreamModelIds": [
+        "gpt-6.3-astra"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Official Codex rust-v0.177.3 model registry entry for gpt-6.3-astra",
+          "url": "https://raw.githubusercontent.com/openai/codex/rust-v0.177.3/codex-rs/models-manager/models.json",
+          "verifiedAt": "2026-12-12T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "input_cost_per_token": 0.000008,
+        "cache_read_input_token_cost": 4e-7,
+        "cache_creation_input_token_cost": 0.00001,
+        "output_cost_per_token": 0.00004,
+        "input_cost_per_token_priority": 0.000016,
+        "cache_read_input_token_cost_priority": 8e-7,
+        "cache_creation_input_token_cost_priority": 0.00002,
+        "output_cost_per_token_priority": 0.00008,
+        "input_cost_per_token_above_272k_tokens": 0.000016,
+        "cache_read_input_token_cost_above_272k_tokens": 8e-7,
+        "cache_creation_input_token_cost_above_272k_tokens": 0.00002,
+        "output_cost_per_token_above_272k_tokens": 0.00006,
+        "input_cost_per_token_above_272k_tokens_priority": 0.000032,
+        "cache_read_input_token_cost_above_272k_tokens_priority": 0.0000016,
+        "cache_creation_input_token_cost_above_272k_tokens_priority": 0.00004,
+        "output_cost_per_token_above_272k_tokens_priority": 0.00012,
+        "input_audio_cost_per_token": 0.000008,
+        "long_context_input_token_threshold": 272000,
+        "long_context_input_cost_multiplier": 2,
+        "long_context_output_cost_multiplier": 1.5,
+        "context_window": 272000,
+        "max_context_window": 872000,
+        "minimal_client_version": "0.177.0",
+        "reasoning_effort_levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default_reasoning_effort": "low"
+      },
+      "modelId": "gpt-6.3-astra"
     },
     {
       "id": "gpt-oss-120b-medium@antigravity",
