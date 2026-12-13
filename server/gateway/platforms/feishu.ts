@@ -87,7 +87,12 @@ export class FeishuAdapter extends BaseAdapter {
 				appId: this.config.appId,
 				appSecret: this.config.appSecret,
 				appType: lark.AppType.SelfBuild,
-				httpInstance,
+				// The SDK's own defaultHttpInstance no longer satisfies its declared
+				// HttpInstance type under axios >= 1.16 (request's generic return type
+				// changed); at runtime it is the same instance the SDK uses by default.
+				httpInstance: httpInstance as unknown as NonNullable<
+					ConstructorParameters<typeof lark.Client>[0]["httpInstance"]
+				>,
 			}) as unknown as FeishuClientLike;
 
 			// Create WebSocket client for event subscription
