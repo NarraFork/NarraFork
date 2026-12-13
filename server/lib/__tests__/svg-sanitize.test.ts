@@ -88,3 +88,30 @@ describe("sanitizeSvg — preserves legitimate rendering", () => {
 		expect(out).toContain('href="https://ok.example"');
 	});
 });
+
+describe("sanitizeSvg — output stays well-formed XML", () => {
+	it("keeps an escaped ampersand in a stylesheet escaped", () => {
+		const out = sanitizeSvg(
+			'<svg xmlns="http://www.w3.org/2000/svg"><style>text{font-family:"A &amp; B"}</style></svg>',
+		);
+		expect(out).toContain('font-family:"A &amp; B"');
+		expect(out).not.toMatch(/&(?!amp;|lt;|gt;|quot;|#)/);
+	});
+
+	it("keeps the rules of a CDATA-wrapped stylesheet", () => {
+		const out = sanitizeSvg(
+			'<svg xmlns="http://www.w3.org/2000/svg"><style><![CDATA[ .a>.b{fill:red} .c{content:"x & y"} ]]></style></svg>',
+		);
+		expect(out).toContain(".a>.b{fill:red}");
+		expect(out).toContain('content:"x &amp; y"');
+		expect(out).not.toContain("]]>");
+	});
+
+	it("cannot smuggle markup out of a CDATA section", () => {
+		const out = sanitizeSvg(
+			'<svg xmlns="http://www.w3.org/2000/svg"><text><![CDATA[</text><script>alert(1)</script>]]></text></svg>',
+		);
+		expect(out).not.toContain("<script");
+		expect(out).toContain("&lt;/text&gt;&lt;script&gt;");
+	});
+});

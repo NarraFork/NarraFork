@@ -242,8 +242,40 @@ function stripDoctype(svg: string): string {
  * Synchronous and bounded: callers must cap the input size (sanitize-html runs on the
  * server's single JS thread — see the main-thread rules in CLAUDE.md).
  */
+/**
+ * Replace each `<![CDATA[ … ]]>` section with the same text, XML-escaped.
+ *
+ * sanitize-html parses in HTML mode, where a CDATA section is a bogus comment that ends at
+ * its first `>`: a CDATA-wrapped stylesheet (common in exported SVGs) would lose its rules
+ * and leak a stray `]]>`. Escaping `<` and `>` means the unwrapped text can never form a tag.
+ */
+function unwrapCdata(svg: string): string {
+	return svg.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, (_, text: string) =>
+		text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"),
+	);
+}
+
+/**
+ * XML-escape the text of each `<style>` element in sanitize-html's output.
+ *
+ * sanitize-html (2.18+, htmlparser2 12) decodes entities in `<style>` text and serializes it
+ * raw, as HTML would. The result is served as `image/svg+xml`, an XML document, where a bare
+ * `&` is a fatal parse error that blanks the whole preview.
+ */
+function escapeStyleText(svg: string): string {
+	return svg.replace(
+		/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/g,
+		(_, open: string, css: string, close: string) =>
+			open + css.replace(/&/g, "&amp;").replace(/</g, "&lt;") + close,
+	);
+}
+
 export function sanitizeSvg(svg: string): string {
-	return sanitizeHtml(stripDoctype(svg), {
+	return escapeStyleText(sanitizeSvgMarkup(unwrapCdata(stripDoctype(svg))));
+}
+
+function sanitizeSvgMarkup(svg: string): string {
+	return sanitizeHtml(svg, {
 		allowedTags: SVG_TAGS as string[],
 		allowedAttributes: { "*": SVG_ATTRS as string[] },
 		// Scheme allow-list applied to the URL-bearing attributes, so `javascript:` and
