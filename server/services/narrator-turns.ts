@@ -487,3 +487,20 @@ export function recoverInterruptedTurns(): number {
 	})();
 	return running.length;
 }
+
+/**
+ * Whether the narrator's latest run never finished, i.e. whether a continuation still has
+ * something to take up. A session whose last run completed has nothing left, no matter what
+ * `status`/`substatus` it carries afterwards — resuming it can only produce an empty turn.
+ * No recorded run at all stays "unfinished": absence of evidence is not permission to drop a
+ * real recovery.
+ */
+export function lastTurnUnfinished(narratorId: string): boolean {
+	if (!hasTurnSchema()) return true;
+	const row = database.sqlite
+		.prepare(
+			"SELECT status FROM narrator_turns WHERE narrator_id = ? ORDER BY started_at DESC LIMIT 1",
+		)
+		.get(narratorId) as { status: string } | null;
+	return !row || row.status !== "completed";
+}

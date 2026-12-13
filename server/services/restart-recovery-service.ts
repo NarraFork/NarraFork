@@ -18,6 +18,7 @@ import {
 } from "../lib/restart-eligibility";
 import { RuntimeReadConflictError } from "./agent-runtime/read-conflict";
 import { narratorPersistence } from "./narrator-persistence";
+import { lastTurnUnfinished } from "./narrator-turns";
 import {
 	getRecoverySource,
 	getRegisteredRecoverySource,
@@ -621,6 +622,38 @@ export async function removeCarriedOrdinaryManifest(epoch: string): Promise<void
 	await removeManifest(epoch);
 }
 
+/**
+ * Whether this restart left the narrator with work a continuation could take up: its latest
+ * run never finished, or a queued input is still waiting. A session whose last run completed
+ * has nothing left — resuming it runs an empty turn, and that turn leaves the row `working`,
+ * so the NEXT restart resumes it again.
+ */
+async function hasRestartWork(narratorId: string): Promise<boolean> {
+	if (lastTurnUnfinished(narratorId)) return true;
+	const { getBufferedMessagesAsync } = await import("./narrator-buffer");
+	return (await getBufferedMessagesAsync(narratorId)).length > 0;
+}
+
+/** Park a restart target that has nothing to resume instead of leaving it `working`. */
+async function settleResumelessTarget(row: RestartNarrator): Promise<void> {
+	const [{ getRunControl }, { narratorService }] = await Promise.all([
+		import("./agent-runtime/ownership"),
+		import("./narrator-service"),
+	]);
+	// A run started while recovery was reading this row is not ours to park.
+	if (getRunControl(row.id)) return;
+	await narratorService
+		.compareAndSetStatus(row.id, [row.status], "idle", {
+			substatus: parseSubstatus(row.substatus).filter((tag) => tag !== "interrupted"),
+		})
+		.catch((error) =>
+			logger.warn("Could not settle a restart target with nothing to resume", {
+				narratorId: row.id,
+				error: String(error),
+			}),
+		);
+}
+
 export async function restoreCarriedOrdinaryTargets(
 	source: RecoverySource,
 	driven: ReadonlySet<string>,
@@ -661,13 +694,15 @@ export async function restoreCarriedOrdinaryTargets(
 				options.signal?.throwIfAborted();
 				const row = observations.get(target.narratorId);
 				const saved = current.narrators.find((entry) => entry.narratorId === target.narratorId);
+				const resumable = row !== undefined && restartResumable(row);
 				const valid =
-					row &&
+					resumable &&
+					row !== undefined &&
 					row.logicalRunId === target.logicalRunId &&
 					!!target.logicalRunId &&
 					!!saved &&
-					restartResumable(row);
-				if (valid) {
+					(await hasRestartWork(row.id));
+				if (valid && row) {
 					// Restore only this narrator, its own persisted run and original reply options.
 					const resumed = await continueNarrator(
 						row.id,
@@ -683,6 +718,8 @@ export async function restoreCarriedOrdinaryTargets(
 						humanReplyContext?.narratorId === row.id ? humanReplyContext.context : undefined,
 					);
 					if (!resumed.ok) throw new Error("Standalone run recovery did not start");
+				} else if (resumable && row) {
+					await settleResumelessTarget(row);
 				}
 				const original = getRegisteredRecoverySource(source.updateEpoch);
 				if (original)
