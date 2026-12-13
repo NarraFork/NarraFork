@@ -181,7 +181,7 @@ function protectedContextFixture() {
 					if (state.recipeChange && path === "scripts/lib/helper-build.ts")
 						source = source.replace('"-trimpath"', '"-race"');
 					if (state.toolchainChange && path === ".github/workflows/helpers-release.yml")
-						source = source.replace("go-version: 1.24.13", "go-version: 1.25.0");
+						source = source.replace("go-version: 1.26.12", "go-version: 1.25.0");
 				}
 				return source;
 			}
@@ -806,7 +806,7 @@ describe("protected workflow and pinned recipe guards", () => {
 		expect(uses.length).toBeGreaterThan(0);
 		expect(uses.every((value) => /@[0-9a-f]{40}$/.test(value as string))).toBe(true);
 		expect(workflow).not.toContain("bun-version: latest");
-		expect(workflow).toContain("bun-version: 1.4.3");
+		expect(workflow).toContain("bun-version: 1.4.5");
 	});
 	test("native matrix has all six platform runners and original-bundle recovery", () => {
 		for (const platform of HELPER_PLATFORMS) expect(workflow).toContain(`platform: ${platform}`);

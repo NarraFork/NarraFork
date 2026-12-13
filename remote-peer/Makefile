@@ -1,7 +1,7 @@
 # Independent remote-peer builds. Never writes to the main application's dist/.
 # Release callers provide VERSION, COMMIT and BUILD_TIME from their pinned inputs.
 .DEFAULT_GOAL := build
-GO_VERSION := 1.26.1
+GO_VERSION := 1.26.12
 GO := go
 BINARY := narrafork-remote-peer
 PKG := ./cmd/remote-peer

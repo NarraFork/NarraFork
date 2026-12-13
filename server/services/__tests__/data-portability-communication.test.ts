@@ -68,6 +68,28 @@ function alterSnapshot(snapshotPath: string, change: (snapshot: Database) => voi
 		snapshot.close();
 	}
 }
+/**
+ * Give a snapshot table a real column named `rowid`, so that `rowid` no longer
+ * means the row id there. SQLite 3.54 refuses `ALTER TABLE ... ADD COLUMN rowid`,
+ * and archives can still carry such a column, so the table is rebuilt with it.
+ */
+function shadowRowid(snapshot: Database, table: string, value: string) {
+	const { sql } = snapshot
+		.query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?")
+		.get(table) as { sql: string };
+	const dependents = snapshot
+		.query(
+			"SELECT sql FROM sqlite_master WHERE tbl_name = ? AND type IN ('index', 'trigger') AND sql IS NOT NULL",
+		)
+		.all(table) as { sql: string }[];
+	snapshot.run("PRAGMA foreign_keys = OFF");
+	snapshot.run("PRAGMA legacy_alter_table = ON");
+	snapshot.run(`ALTER TABLE "${table}" RENAME TO "${table}__shadowed"`);
+	snapshot.run(sql.replace(/\)\s*$/, ", rowid TEXT)"));
+	snapshot.run(`INSERT INTO "${table}" SELECT *, ? FROM "${table}__shadowed"`, [value]);
+	snapshot.run(`DROP TABLE "${table}__shadowed"`);
+	for (const dependent of dependents) snapshot.run(dependent.sql);
+}
 function pairFixture() {
 	narrator("a");
 	narrator("b");
@@ -301,8 +323,7 @@ describe("data portability · communication forest", () => {
 		peer("a", "b");
 		const preview = await archive();
 		alterSnapshot(preview.snapshotPath, (snapshot) => {
-			snapshot.run("ALTER TABLE narrator_communication_peers ADD COLUMN rowid TEXT");
-			snapshot.run("UPDATE narrator_communication_peers SET rowid = 'archive supplied/rowid'");
+			shadowRowid(snapshot, "narrator_communication_peers", "archive supplied/rowid");
 		});
 		await clearData("sessions");
 		const result = await applyImport(preview.token, { include, importingUserId: "importer" });

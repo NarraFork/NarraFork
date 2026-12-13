@@ -697,6 +697,39 @@ describe("CI release plan trust boundary", () => {
 			await expect(createCiReleasePlan(options(state))).rejects.toThrow();
 		}
 	});
+	test("fresh builds require the control Bun; recovery keeps a sealed plan's original Bun", async () => {
+		const legacyBun = "1.4.3";
+		expect(legacyBun).not.toBe(CI_RELEASE_BUN);
+		const state = fixture();
+		state.pkg.packageManager = `bun@${legacyBun}`;
+		await expect(createCiReleasePlan(options(state))).rejects.toThrow(
+			`requires Bun ${CI_RELEASE_BUN}`,
+		);
+
+		// Index-only repair compiles nothing: it accepts and records the published tag's pin.
+		state.releases = [
+			{
+				databaseId: 1,
+				tagName: "v1.2.0",
+				isDraft: false,
+				isPrerelease: false,
+				publishedAt: null,
+				releaseAssets: { totalCount: 18 },
+			},
+		];
+		const repaired = await createCiReleasePlan({ ...options(state), indexOnly: true });
+		expect(repaired.bunVersion).toBe(legacyBun);
+
+		// A sealed plan from before the upgrade revalidates against the tag's own pin...
+		expect(await revalidateCiReleasePlan(repaired, options(state))).toMatchObject({
+			bunVersion: legacyBun,
+		});
+		// ...and still fails closed if the plan and the tag disagree.
+		await expect(
+			revalidateCiReleasePlan({ ...repaired, bunVersion: CI_RELEASE_BUN }, options(state)),
+		).rejects.toThrow(`Target pins Bun ${legacyBun}`);
+		expect(() => validateCiReleasePlan({ ...repaired, bunVersion: "1.4" })).toThrow();
+	});
 	test("existing draft assets or public release require original bundle", async () => {
 		for (const draft of [true, false]) {
 			const state = fixture();

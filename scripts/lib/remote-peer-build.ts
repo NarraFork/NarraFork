@@ -9,7 +9,7 @@ import {
 import { updateServerChildEnvironment } from "../../shared/update-server-child-env";
 import { runPublicationProcess } from "./ci-publication-runtime";
 
-export const REMOTE_PEER_GO_VERSION = "1.26.1";
+export const REMOTE_PEER_GO_VERSION = "1.26.12";
 export const REMOTE_PEER_BUILD_TIME = "1970-01-01T00:00:00Z";
 export interface RemotePeerBuildIdentity {
 	version: string;

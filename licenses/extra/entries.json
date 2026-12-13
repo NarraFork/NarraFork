@@ -11,7 +11,7 @@
 	},
 	{
 		"name": "Bun runtime",
-		"version": "1.4.3",
+		"version": "1.4.5",
 		"versionSource": "bun-runtime",
 		"license": "MIT",
 		"author": "Oven",
@@ -93,7 +93,7 @@
 	},
 	{
 		"name": "Go standard library",
-		"version": "1.24.13 (auxiliary release workflow pin)",
+		"version": "1.26.12 (auxiliary release workflow pin)",
 		"license": "BSD-3-Clause",
 		"author": "The Go Authors",
 		"repository": "https://github.com/golang/go",
@@ -156,10 +156,10 @@
 	},
 	{
 		"name": "Go standard library (remote-peer)",
-		"version": "1.26.1",
+		"version": "1.26.12",
 		"license": "BSD-3-Clause AND BSD-1-Clause AND LicenseRef-Sun-fdlibm AND LicenseRef-Cephes",
 		"author": "The Go Authors; The fiat-crypto Authors; Sun Microsystems, Inc.; Stephen L. Moshier",
-		"repository": "https://github.com/golang/go/tree/go1.26.1",
+		"repository": "https://github.com/golang/go/tree/go1.26.12",
 		"textFile": "remote-peer-LICENSES.txt",
 		"distributedVia": "Compiled only into the independent remote-peer binaries (remote-peer/go.mod), distributed on demand under remote-peer-v<version> releases; not embedded in the NarraFork main executable.",
 		"note": "Includes verbatim Go LICENSE/PATENTS, its bundled golang.org/x/{crypto,net,sys,text} source materials, fiat-crypto generated field/scalar notices and the Sun fdlibm/Cephes notices in Go math. LicenseRef identifiers preserve upstream wording rather than guessing a standardized license. The remote executor retains its separate Go toolchain disclosure. CGO is disabled; BoringSSL and build tools are not redistributed."

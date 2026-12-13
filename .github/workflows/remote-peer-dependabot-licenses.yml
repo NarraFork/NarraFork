@@ -49,7 +49,7 @@ jobs:
       pull-requests: read
     env:
       CGO_ENABLED: "0"
-      GOTOOLCHAIN: go1.26.1
+      GOTOOLCHAIN: go1.26.12
       HEAD_REF: ${{ github.event.pull_request.head.ref }}
       PR_NUMBER: ${{ github.event.pull_request.number }}
     steps:
@@ -76,7 +76,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version: 1.26.1
+          go-version: 1.26.12
           # No shared cache: this job holds a write token.
           cache: false
           check-latest: false
