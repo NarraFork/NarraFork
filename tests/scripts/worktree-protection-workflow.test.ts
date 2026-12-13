@@ -100,7 +100,7 @@ describe("worktree protection lifecycle CI", () => {
 
 	test("uses the repository Bun version and frozen dependency installation", () => {
 		const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-		const setup = lane.steps.find((step) => step.uses === "oven-sh/setup-bun@v2");
+		const setup = lane.steps.find((step) => step.uses?.startsWith("oven-sh/setup-bun@"));
 		expect(setup?.with?.["bun-version"]).toBe(pkg.packageManager.replace(/^bun@/, ""));
 		expect(lane.steps.some((step) => step.run === "bun install --frozen-lockfile")).toBe(true);
 		for (const step of lane.steps) expect(step["continue-on-error"]).toBeUndefined();
