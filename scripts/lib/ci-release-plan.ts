@@ -42,6 +42,8 @@ const sha = z
 	.length(40)
 	.regex(/^[a-f0-9]{40}$/);
 const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+const BUN_VERSION = /^\d+\.\d+\.\d+$/;
+const BUN_PACKAGE_MANAGER = /^bun@\d+\.\d+\.\d+$/;
 const version = z.string().refine(isValidReleaseVersion);
 const filename = z
 	.string()
@@ -124,7 +126,10 @@ const planSchema = z
 		version,
 		commit: sha,
 		workflowCommit: sha,
-		bunVersion: z.literal(CI_RELEASE_BUN),
+		// The Bun that compiled this release. Fresh builds always record CI_RELEASE_BUN; a
+		// sealed plan from before a Bun upgrade keeps its original version so recovery and
+		// index repair can still verify it against the tag's own pin (see targetIdentity).
+		bunVersion: z.string().regex(BUN_VERSION),
 		channel: z.enum(["stable", "beta"]),
 		changelog: changelogSchema,
 		runId: id,
@@ -518,18 +523,28 @@ export async function readTargetRemoteFrontendCapability(
 	return parseRemoteFrontendCapability(JSON.parse(bytes.toString("utf8")));
 }
 
+/**
+ * Reads the tag's release identity. `bunVersion` is the Bun the tag must pin: the control
+ * runtime's CI_RELEASE_BUN for a fresh build, or a sealed plan's recorded version when the
+ * binaries already exist. Index-only repair compiles nothing and passes undefined, accepting
+ * whatever exact Bun the published tag pinned.
+ */
 async function targetIdentity(
 	run: GhRunner,
 	commit: string,
 	releaseVersion: string,
 	repository: string,
+	bunVersion: string | undefined,
 ) {
 	const pkg = z
 		.object({
 			version: z.literal(releaseVersion),
-			packageManager: z.literal(`bun@${CI_RELEASE_BUN}`),
+			packageManager: z.string().regex(BUN_PACKAGE_MANAGER),
 		})
 		.parse(await readCommittedJson(run, commit, "package.json", repository));
+	const targetBun = pkg.packageManager.slice("bun@".length);
+	if (bunVersion !== undefined && targetBun !== bunVersion)
+		throw new Error(`Target pins Bun ${targetBun}; this release requires Bun ${bunVersion}`);
 	const changelog = changelogSchema.parse(
 		await readCommittedJson(run, commit, `changelogs/v${pkg.version}.json`, repository),
 	);
@@ -539,7 +554,7 @@ async function targetIdentity(
 	marker.parse(
 		await ciApi(run, `contents/scripts/lib/ci-release-types.ts?ref=${commit}`, repository),
 	);
-	return changelog;
+	return { changelog, bunVersion: targetBun };
 }
 
 export async function assertReleaseEnvironment(
@@ -623,7 +638,13 @@ export async function createCiReleasePlan(
 	const commit = await resolveCiTag(run, options.tag, repository);
 	await assertCiMainAncestor(run, commit, repository, defaultBranch);
 	await assertCiMainAncestor(run, dispatch.workflowCommit, repository, defaultBranch);
-	const changelog = await targetIdentity(run, commit, releaseVersion, repository);
+	const { changelog, bunVersion } = await targetIdentity(
+		run,
+		commit,
+		releaseVersion,
+		repository,
+		options.indexOnly ? undefined : CI_RELEASE_BUN,
+	);
 	const remoteFrontend = options.indexOnly
 		? undefined
 		: await readTargetRemoteFrontendCapability(run, commit, repository);
@@ -670,7 +691,7 @@ export async function createCiReleasePlan(
 		version: releaseVersion,
 		commit,
 		...dispatch,
-		bunVersion: CI_RELEASE_BUN,
+		bunVersion,
 		channel: releaseChannel(releaseVersion),
 		changelog,
 		baselines: [],
@@ -709,7 +730,13 @@ export async function revalidateCiReleasePlan(
 	await assertCiMainAncestor(run, plan.commit, repository, defaultBranch);
 	await assertCiMainAncestor(run, plan.workflowCommit, repository, defaultBranch);
 	await assertCiMainAncestor(run, dispatch.workflowCommit, repository, defaultBranch);
-	const changelog = await targetIdentity(run, plan.commit, plan.version, repository);
+	const { changelog } = await targetIdentity(
+		run,
+		plan.commit,
+		plan.version,
+		repository,
+		plan.bunVersion,
+	);
 	if (JSON.stringify(changelog) !== JSON.stringify(plan.changelog))
 		throw new Error("Release changelog changed");
 	if (!options.requireAlreadyPublished) {
