@@ -1785,7 +1785,7 @@
 
     "markdown-table": ["markdown-table@3.0.4", "", {}, "sha512-wiYz4+JrLyb/DqW2hkFJxP7Vd7JuTDm77fvbM8VfEQdmSMqcImWeeRbHwZjBjIFki/VaMK2BhFi7oUUZeM5bqw=="],
 
-    "lmfpd-sdk": ["lmfpd-sdk@0.2.2", "https://registry.npmmirror.com/lmfpd-sdk/-/lmfpd-sdk-0.2.2.tgz", {}, "sha512-Z7/XLSXyTtPgncyaFZ6EKpCJ5t/QcXOj7ZT5+03txW4W44ezunCC7H6A2uaUiM/e/gDL2381obZLGFHicCe9Dg=="],
+    "lmfpd-sdk": ["lmfpd-sdk@0.2.2", "", {}, "sha512-Z7/XLSXyTtPgncyaFZ6EKpCJ5t/QcXOj7ZT5+03txW4W44ezunCC7H6A2uaUiM/e/gDL2381obZLGFHicCe9Dg=="],
 
     "marked": ["marked@18.0.7", "", { "bin": { "marked": "bin/marked.js" } }, "sha512-iDVQ5ldaiKXn6b2JroX5kgRfmwgqolW7NpaEzTl1k/2Zh1njIEN9yniyLV/mOvWwtsE8OGgkjsCYvijuPk1dtA=="],
 
