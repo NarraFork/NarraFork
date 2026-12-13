@@ -250,9 +250,24 @@ function stripDoctype(svg: string): string {
  * and leak a stray `]]>`. Escaping `<` and `>` means the unwrapped text can never form a tag.
  */
 function unwrapCdata(svg: string): string {
-	return svg.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, (_, text: string) =>
-		text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"),
-	);
+	// A single indexOf scan: a lazy regex rescans to the end for every unterminated opener.
+	let out = "",
+		pos = 0;
+	for (;;) {
+		const open = svg.indexOf("<![CDATA[", pos);
+		if (open === -1) break;
+		const close = svg.indexOf("]]>", open + 9);
+		if (close === -1) break;
+		out +=
+			svg.slice(pos, open) +
+			svg
+				.slice(open + 9, close)
+				.replace(/&/g, "&amp;")
+				.replace(/</g, "&lt;")
+				.replace(/>/g, "&gt;");
+		pos = close + 3;
+	}
+	return out + svg.slice(pos);
 }
 
 /**
@@ -263,11 +278,26 @@ function unwrapCdata(svg: string): string {
  * `&` is a fatal parse error that blanks the whole preview.
  */
 function escapeStyleText(svg: string): string {
-	return svg.replace(
-		/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/g,
-		(_, open: string, css: string, close: string) =>
-			open + css.replace(/&/g, "&amp;").replace(/</g, "&lt;") + close,
-	);
+	// Linear like unwrapCdata: each scan resumes after the previous match.
+	let out = "",
+		pos = 0;
+	for (;;) {
+		const open = svg.indexOf("<style", pos);
+		if (open === -1) break;
+		if (/\w/.test(svg.charAt(open + 6))) {
+			out += svg.slice(pos, open + 6);
+			pos = open + 6;
+			continue;
+		}
+		const body = svg.indexOf(">", open) + 1;
+		if (body === 0) break;
+		const close = svg.indexOf("</style>", body);
+		if (close === -1) break;
+		out +=
+			svg.slice(pos, body) + svg.slice(body, close).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+		pos = close;
+	}
+	return out + svg.slice(pos);
 }
 
 export function sanitizeSvg(svg: string): string {

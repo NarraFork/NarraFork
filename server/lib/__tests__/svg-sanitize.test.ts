@@ -115,3 +115,14 @@ describe("sanitizeSvg — output stays well-formed XML", () => {
 		expect(out).toContain("&lt;/text&gt;&lt;script&gt;");
 	});
 });
+
+describe("sanitizeSvg — linear on hostile input", () => {
+	it("handles many unterminated CDATA and style openers quickly", () => {
+		for (const opener of ["<![CDATA[", "<style>"]) {
+			const svg = `<svg xmlns="http://www.w3.org/2000/svg">${opener.repeat(50_000)}</svg>`;
+			const start = performance.now();
+			sanitizeSvg(svg);
+			expect(performance.now() - start).toBeLessThan(2_000);
+		}
+	});
+});
