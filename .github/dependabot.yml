@@ -11,3 +11,14 @@ updates:
     labels:
       - dependencies
       - go
+
+  # remote-executor is a separate Go module. Its module versions are recorded by hand in
+  # licenses/extra/entries.json, so a bump here needs those entries updated in the same PR.
+  - package-ecosystem: gomod
+    directory: /remote-executor
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies
+      - go
