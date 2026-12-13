@@ -95,19 +95,17 @@ describe("owned process lifecycle", () => {
 		expect(await run).toBe(7);
 	});
 
-	test("hybrid mode keeps the source backend and its live filesystem frontend beside Vite", async () => {
+	test("start:dev keeps a non-hot source backend and its live filesystem frontend beside Vite", async () => {
+		const { scripts } = await Bun.file(new URL("../../package.json", import.meta.url)).json();
+		const command = scripts["start:dev"].split(" ") as string[];
+		expect(command.slice(0, 2)).toEqual(["bun", "server/dev-all.ts"]);
 		const h = harness();
-		const run = runDevAll(
-			parseLaunchOptions(["--production", "--frontend-dev"]),
-			{},
-			undefined,
-			h.deps,
-		);
+		const run = runDevAll(parseLaunchOptions(command.slice(2)), {}, undefined, h.deps);
 		await h.backendStarted.promise;
 		expect(h.builds).toHaveLength(0);
 		expect(h.calls).toHaveLength(3);
 		expect(h.calls[0].command).toEqual([process.execPath, "run", "db:migrate"]);
-		expect(h.calls[1].command).toEqual([process.execPath, "run", "--hot", "server/index.ts"]);
+		expect(h.calls[1].command).toEqual([process.execPath, "server/index.ts"]);
 		expect(h.calls[1].env).toMatchObject({ NODE_ENV: "production", NF_SQL_TRACE: "summary" });
 		expect(h.calls[1].env.PORT).toBeUndefined();
 		expect(h.calls[2].env).toMatchObject({ VITE_PORT: "41221", BACKEND_PORT: "7778" });

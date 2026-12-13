@@ -158,7 +158,7 @@
 		"i18n:check": "bun server/scripts/check-i18n.ts",
 		"build:runtime": "bun scripts/build-runtime.ts",
 		"start": "bun server/dev-all.ts --production",
-		"start:dev": "bun server/dev-all.ts --production --frontend-dev",
+		"start:dev": "bun server/dev-all.ts --production --frontend-dev --cold",
 		"test": "bun test --isolate",
 		"test:fast": "bun test",
 		"smoke:dock": "bun scripts/smoke-narrator-dock.ts",

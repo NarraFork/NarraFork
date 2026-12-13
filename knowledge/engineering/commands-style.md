@@ -7,6 +7,7 @@ anchors:
   - biome.json
   - tsconfig.json
   - server/dev-all.ts
+  - tests/server/dev-all.test.ts
   - server/lib/dev-app-url.ts
   - .github/workflows/ci.yml
 keywords:
@@ -34,7 +35,7 @@ keywords:
   - 41221
   - static-checks
 status: draft
-verified_at: d5149778b81995ac802b8e62a8a1660120713de6
+verified_at: fa971aac29734980822d8b432ac711bd43dcb853
 ---
 # 开发命令与代码规范
 
@@ -42,7 +43,7 @@ verified_at: d5149778b81995ac802b8e62a8a1660120713de6
 
 ## 关键规则
 - 开发：`bun run dev:all`（`server/dev-all.ts`）同时起后端和 Vite；后端固定端口 7778（`server/lib/dev-app-url.ts:DEV_ALL_BACKEND_PORT`），Vite 默认 41221（`DEFAULT_DEV_FRONTEND_PORT`，可用 `VITE_PORT` 改），打开的是 Vite 地址。`dev:cold` 不带 `--hot`。
-- 单独起：`bun run dev`（迁移 + `PORT=7778 bun run --hot server/index.ts`）、`bun run dev:frontend`（Vite）。`bun run start` = `dev-all.ts --production`（用冻结的本地运行时），`start:dev` 在此基础上加 `--frontend-dev`（后端源码 + Vite 同时存在）。
+- 单独起：`bun run dev`（迁移 + `PORT=7778 bun run --hot server/index.ts`）、`bun run dev:frontend`（Vite）。`bun run start` = `dev-all.ts --production`（用冻结的本地运行时），`start:dev` 在此基础上加 `--frontend-dev --cold`（源码后端不热更新，后端改动需手动重启；Vite 仍热更新）。
 - 检查：`bunx @biomejs/biome check .`（也可 `bun run check`）、`bunx tsgo --noEmit`（`bun run typecheck`）、`bun run check:tokens`（颜色字面量）、`bun run i18n:check`。CI 的 static-checks 跑 SQLite 迁移资产检查 + biome + check:tokens + i18n:check + `bun scripts/knowledge.ts check`（知识树检查）；类型检查在 build 作业里、前端构建之后（要先生成 `routeTree.gen.ts`）。
 - Biome（`biome.json`）：recommended 规则，tab 缩进，行宽 100，开启 organizeImports；忽略 `server/generated`、`routeTree.gen.ts`、`drizzle` 与 `drizzle-postgres` 的 SQL/元数据 JSON。
 - 路径别名（`tsconfig.json`）：`@server/*`、`@frontend/*`、`@shared/*`；Vite 里 `@frontend`、`@shared` 同样配置。TS 为 strict + `isolatedModules`，tsconfig 覆盖 server、frontend、shared、tests、update-server。

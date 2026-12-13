@@ -39,7 +39,7 @@ bun run build:linux-arm64
 
 `bun run start` 先构建本机单文件运行产物，再从该产物启动后端。
 主程序、Worker、迁移及原生依赖固定在同一次构建中；启动后对源码执行 rebase，不会改变后续新建 Worker 使用的代码。它要求先构建整站前端，并将 `dist/frontend` 嵌入产物。
-`bun run start:dev` 默认不构建冻结后端，而是在 production 模式运行源码后端，同时启动源码 Vite。后端默认 7778 直接读取磁盘上的 `dist/frontend`，因此执行 `bun run build` 后无需重启后端即可看到新前端；Vite 热重载入口为 41221。
+`bun run start:dev` 默认不构建冻结后端，而是在 production 模式运行源码后端（不启用后端热更新，后端源码变更需手动重启），同时启动支持热更新的源码 Vite。后端默认 7778 直接读取磁盘上的 `dist/frontend`，因此执行 `bun run build` 后无需重启后端即可看到新前端；Vite 热重载入口为 41221。
 显式 `dev` / `dev:all` / `dev:cold` 仍是源码开发模式，不提供 `start` 的运行隔离。
 
 `start` 的构建不会发布版本，也不会重启或接管已有服务。迁移由新后端取得实例锁后使用内嵌材料执行，不再在启动前单独运行源码迁移；`start:dev` 则在启动源码后端前执行源码迁移。
