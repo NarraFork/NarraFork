@@ -47,7 +47,7 @@ anchors:
   - shared/media-attachments.ts
   - server/lib/document-preview/
 status: draft
-verified_at: cf135939ebf92132d5a03bc18cf391d612c36614
+verified_at: d5149778b81995ac802b8e62a8a1660120713de6
 ---
 # 文件引用与附件
 

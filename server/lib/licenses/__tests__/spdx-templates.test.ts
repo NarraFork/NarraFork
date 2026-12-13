@@ -86,7 +86,7 @@ describe("templates match canonical installed copies", () => {
 	});
 
 	test("BSD-3-Clause matches upstream", () => {
-		const canonical = readCanonical("node_modules/@protobufjs/inquire/LICENSE");
+		const canonical = readCanonical("node_modules/@protobufjs/aspromise/LICENSE");
 		const rendered = renderSpdxTemplate("BSD-3-Clause", "2016, Daniel Wirtz") ?? "";
 		// Upstream folds "All rights reserved." onto the copyright line.
 		expect(words(rendered)).toBe(words(canonical.replace("Wirtz  All", "Wirtz\nAll")));

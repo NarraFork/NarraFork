@@ -242,8 +242,70 @@ function stripDoctype(svg: string): string {
  * Synchronous and bounded: callers must cap the input size (sanitize-html runs on the
  * server's single JS thread — see the main-thread rules in CLAUDE.md).
  */
+/**
+ * Replace each `<![CDATA[ … ]]>` section with the same text, XML-escaped.
+ *
+ * sanitize-html parses in HTML mode, where a CDATA section is a bogus comment that ends at
+ * its first `>`: a CDATA-wrapped stylesheet (common in exported SVGs) would lose its rules
+ * and leak a stray `]]>`. Escaping `<` and `>` means the unwrapped text can never form a tag.
+ */
+function unwrapCdata(svg: string): string {
+	// A single indexOf scan: a lazy regex rescans to the end for every unterminated opener.
+	let out = "",
+		pos = 0;
+	for (;;) {
+		const open = svg.indexOf("<![CDATA[", pos);
+		if (open === -1) break;
+		const close = svg.indexOf("]]>", open + 9);
+		if (close === -1) break;
+		out +=
+			svg.slice(pos, open) +
+			svg
+				.slice(open + 9, close)
+				.replace(/&/g, "&amp;")
+				.replace(/</g, "&lt;")
+				.replace(/>/g, "&gt;");
+		pos = close + 3;
+	}
+	return out + svg.slice(pos);
+}
+
+/**
+ * XML-escape the text of each `<style>` element in sanitize-html's output.
+ *
+ * sanitize-html (2.18+, htmlparser2 12) decodes entities in `<style>` text and serializes it
+ * raw, as HTML would. The result is served as `image/svg+xml`, an XML document, where a bare
+ * `&` is a fatal parse error that blanks the whole preview.
+ */
+function escapeStyleText(svg: string): string {
+	// Linear like unwrapCdata: each scan resumes after the previous match.
+	let out = "",
+		pos = 0;
+	for (;;) {
+		const open = svg.indexOf("<style", pos);
+		if (open === -1) break;
+		if (/\w/.test(svg.charAt(open + 6))) {
+			out += svg.slice(pos, open + 6);
+			pos = open + 6;
+			continue;
+		}
+		const body = svg.indexOf(">", open) + 1;
+		if (body === 0) break;
+		const close = svg.indexOf("</style>", body);
+		if (close === -1) break;
+		out +=
+			svg.slice(pos, body) + svg.slice(body, close).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+		pos = close;
+	}
+	return out + svg.slice(pos);
+}
+
 export function sanitizeSvg(svg: string): string {
-	return sanitizeHtml(stripDoctype(svg), {
+	return escapeStyleText(sanitizeSvgMarkup(unwrapCdata(stripDoctype(svg))));
+}
+
+function sanitizeSvgMarkup(svg: string): string {
+	return sanitizeHtml(svg, {
 		allowedTags: SVG_TAGS as string[],
 		allowedAttributes: { "*": SVG_ATTRS as string[] },
 		// Scheme allow-list applied to the URL-bearing attributes, so `javascript:` and
