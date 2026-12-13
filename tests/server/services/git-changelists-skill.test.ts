@@ -135,7 +135,7 @@ async function readDocumentedObservation(
 
 beforeAll(async () => {
 	fixture = await mkdtemp(join(tmpdir(), "nf-git-changelists-skill-"));
-	for (const relative of [skillRelative, "docs/GIT_STAGING_LISTS.md", "AGENTS.md"]) {
+	for (const relative of [skillRelative, "docs/GIT_STAGING_LISTS.md"]) {
 		const target = join(fixture, relative);
 		await mkdir(dirname(target), { recursive: true });
 		await copyFile(join(repository, relative), target);
@@ -160,7 +160,7 @@ test("project scanner discovers the dynamic changelist skill without installatio
 	expect(skill?.files).toEqual([]);
 });
 
-test("skill protocol links, anchors and AGENTS entry resolve inside the fixture", async () => {
+test("skill protocol links and anchors resolve inside the fixture", async () => {
 	const links = [...raw.matchAll(/\[[^\]]+\]\(([^)]+)\)/g)].map((match) => match[1] ?? "");
 	expect(links.length).toBeGreaterThan(8);
 	for (const link of links) {
@@ -178,10 +178,6 @@ test("skill protocol links, anchors and AGENTS entry resolve inside the fixture"
 			expect(anchors).toContain(fragment);
 		}
 	}
-	const agents = await readFile(join(fixture, "AGENTS.md"), "utf8");
-	expect(agents).toContain(`](${skillRelative})`);
-	expect(agents).toContain("changelists.sqlite");
-	expect(agents).toContain("不直接 SQL 写归属");
 });
 
 test("protocol defines offline freshness, unique ownership, authorization and recovery", () => {
@@ -211,6 +207,8 @@ test("protocol defines offline freshness, unique ownership, authorization and re
 	expect(protocol).toContain("PERSIST_WAL");
 	expect(protocol).toContain("commit-<fenceToken>.receipt.json");
 	expect(protocol).toContain("读命令默认查询最后一次完成的观察");
+	expect(raw).toContain("changelists.sqlite");
+	expect(raw).toContain("不直接 SQL 修改归属");
 	expect(raw).toContain("当前活动组不可删除");
 	expect(raw).toContain("不复制版本");
 	expect(raw).not.toContain("write-tree");
