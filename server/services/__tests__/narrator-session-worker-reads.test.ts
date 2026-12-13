@@ -79,7 +79,6 @@ describe("session metadata reads are Worker-required", () => {
 			const error = new DbReadError(code, "injected session fault");
 			spyOn(pool, "runReadTask").mockRejectedValue(error);
 			const main = spyOn(sqlite, "prepare");
-			await expect(session.readSessionDeliverTo("n1")).rejects.toBe(error);
 			await expect(session.restorePendingModelOverrides()).rejects.toBe(error);
 			await expect(session.reconcileRunningStatus("n1")).rejects.toBe(error);
 			expect(main).not.toHaveBeenCalled();

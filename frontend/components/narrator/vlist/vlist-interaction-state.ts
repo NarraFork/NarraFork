@@ -21,8 +21,7 @@ export interface VListInteractionState {
 	showEarlier: ReadonlySet<string>;
 	/**
 	 * INDEX-addressed per-row state, for lists whose row ORDINALS are stable:
-	 * the subagent-recovery card's checkboxes (where the set means "deselected"),
-	 * and a `reasoning-steps` element's step rows.
+	 * for example, the step rows of a `reasoning-steps` element.
 	 *
 	 * ⚠️ NOT for the trace that folds a live row list. See `expandedTraceRows`
 	 * and `traceRowFoldChannel`.

@@ -980,6 +980,49 @@ describe("event-driven panel control plane", () => {
 		expect(qc.getQueryData(["narrators", "uncached"])).toBeUndefined();
 	});
 
+	test("subagent model unavailable waiting and recovery update child status and notification", async () => {
+		const show = spyOn(notifications, "show").mockReturnValue("notice");
+		const hide = spyOn(notifications, "hide").mockImplementation((id) => id);
+		restores.push(
+			() => show.mockRestore(),
+			() => hide.mockRestore(),
+		);
+		connected = true;
+		qc.setQueryData(["narrators", "child-unavail"], {
+			id: "child-unavail",
+			status: "working",
+			substatus: [],
+		});
+		await render();
+		await event({
+			type: "subagent_model_unavailable_waiting",
+			subagentNarratorId: "child-unavail",
+			message: "Model temporarily unavailable",
+			model: "nug2:devin:claude-opus-4-6",
+			waitKind: "credentials",
+		});
+		expect(qc.getQueryData(["narrators", "child-unavail"])).toMatchObject({
+			status: "waiting",
+			substatus: ["model_unavailable"],
+		});
+		expect(show.mock.calls.at(-1)?.[0]).toMatchObject({
+			id: "subagent-model-unavailable-child-unavail",
+			title: "subagentModelUnavailableWaitingTitle",
+		});
+
+		await event({
+			type: "subagent_model_unavailable_recovered",
+			subagentNarratorId: "child-unavail",
+			model: "nug2:devin:claude-opus-4-6",
+			waitKind: "credentials",
+		});
+		expect(qc.getQueryData(["narrators", "child-unavail"])).toMatchObject({
+			status: "working",
+			substatus: [],
+		});
+		expect(hide).toHaveBeenCalledWith("subagent-model-unavailable-child-unavail");
+	});
+
 	test("a sparse status never creates a fake complete narrator cache", async () => {
 		connected = true;
 		await render();

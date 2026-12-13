@@ -102,7 +102,15 @@ const taskFieldsSchema = z.object({
 		.nullable()
 		.optional()
 		.describe(
-			"Working directory for the run. Defaults to the project directory for project runs, else the home directory.",
+			"Working directory for the run. Defaults to the project directory for project runs, else the home directory. When `deviceId` names another machine this must be an absolute path on THAT machine, and it is required.",
+		),
+	deviceId: z
+		.string()
+		.max(100)
+		.nullable()
+		.optional()
+		.describe(
+			"Execution device id the run happens on (see the session's available devices). Null/omitted = this server. A remote device requires `cwd` to be an absolute directory on that machine; the device must be online and visible to the task creator.",
 		),
 	projectId: z.string().max(100).nullable().optional().describe("Required for project runContext."),
 	narratorMode: narratorModeEnum
@@ -180,6 +188,7 @@ function summarizeTask(task: TaskRow) {
 		lastStatus: task.lastStatus,
 		...(task.lastError ? { lastError: truncate(task.lastError, 200) } : {}),
 		runContext: normalizeRunContext(task.runContext),
+		deviceId: task.deviceId,
 		permissionMode: task.permissionMode,
 		promptChars: task.prompt.length,
 		...(task.systemPrompt ? { systemPromptChars: task.systemPrompt.length } : {}),
@@ -194,6 +203,7 @@ function detailTask(task: TaskRow) {
 		model: task.model,
 		locale: task.locale,
 		cwd: task.cwd,
+		deviceId: task.deviceId,
 		projectId: task.projectId,
 		narratorMode: task.narratorMode,
 		reuseNarratorId: task.reuseNarratorId,
@@ -247,7 +257,8 @@ export const scheduledTaskTool: ToolDefinition = {
 		"Manage NarraFork scheduled tasks (cron-driven prompts that launch a narrator unattended). " +
 		"Actions: list, get, create, update, enable, disable, delete, run_now (trigger immediately), " +
 		"runs (run history). A task runs on a cron schedule and injects its prompt into a new or " +
-		"reused narrator, either standalone or as a project session. Mutating actions require " +
+		"reused narrator, either standalone or as a project session, on this server or on an " +
+		"execution device. Mutating actions require " +
 		"user approval because a scheduled task keeps executing after this session ends.",
 	parameters: parametersSchema,
 	async execute(args, ctx): Promise<ToolResult> {
@@ -344,7 +355,9 @@ export const scheduledTaskTool: ToolDefinition = {
 					);
 					if (contextError) return fail(contextError);
 
-					const updated = await service.update(id as string, fields);
+					const updated = await service.update(id as string, fields, {
+						actorUserId: ctx.userId ?? undefined,
+					});
 					return jsonOut(`Updated: ${updated.name}`, detailTask(updated));
 				}
 

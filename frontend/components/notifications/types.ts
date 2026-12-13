@@ -10,7 +10,7 @@ export type {
 } from "@shared/notification-center";
 export { NOTIFICATION_CENTER_CHANGED_WS_TYPE } from "@shared/notification-center";
 
-export type NotificationCenterFilter = "all" | "messages" | "permissions";
+export type NotificationCenterFilter = "all" | "messages" | "subagents" | "permissions";
 export type NotificationCenterTab = "attention" | "activity";
 export type NotificationNavigateTarget =
 	| { type: "chat_room"; roomId: string }
@@ -28,6 +28,7 @@ export function listQueryParams(filter: NotificationCenterFilter): {
 	status: "all";
 } {
 	if (filter === "messages") return { kind: "chat_message", status: "all" };
+	if (filter === "subagents") return { kind: "subagent_message", status: "all" };
 	if (filter === "permissions") return { kind: "permission_request", status: "all" };
 	return { status: "all" };
 }

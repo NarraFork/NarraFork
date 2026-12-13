@@ -28,7 +28,7 @@ keywords:
   - db 句柄
   - bun:sqlite
 status: draft
-verified_at: cbf0722e0
+verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
 ---
 # 表结构与 Drizzle
 

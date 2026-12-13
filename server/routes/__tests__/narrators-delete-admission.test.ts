@@ -305,31 +305,6 @@ describe("the narrator itself running", () => {
 	}, 30_000);
 });
 
-describe("a run parked by its hold", () => {
-	test("admits history deletion without aborting the retained run", async () => {
-		const { tryClaimExecution, setExecutionSuspended, isExecutionSuspended } = await import(
-			"../../services/agent-runtime/ownership"
-		);
-		const owner = tryClaimExecution(narratorId, "run");
-		if (!owner) throw new Error("Failed to claim test execution");
-		// A held run parks at its turn boundary: the owner is retained, no turn runs.
-		const session = registerBusyLoop(narratorId, WORKTREE, { stopsOnAbort: false });
-		setExecutionSuspended(owner, true);
-		try {
-			expect(isExecutionSuspended(narratorId)).toBe(true);
-			const response = await del(`/${narratorId}/messages/${generateId()}?skipRevert=1`);
-			// The nonexistent message is reached only after history admission succeeds.
-			expect(response.status).toBe(404);
-			expect(session.abortController.signal.aborted).toBe(false);
-			expect(session._loopRunning).toBe(true);
-			expect(isExecutionSuspended(narratorId)).toBe(true);
-		} finally {
-			setExecutionSuspended(owner, false);
-			owner.release();
-		}
-	}, 30_000);
-});
-
 describe("an idle narrator", () => {
 	test("is admitted without an interrupt", async () => {
 		expect(

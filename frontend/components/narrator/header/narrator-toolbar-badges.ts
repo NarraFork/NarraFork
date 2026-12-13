@@ -22,6 +22,14 @@ export interface NarratorToolbarBadgeCounts {
 	backgroundServices?: number;
 	/** Live browser sessions. */
 	browserSessions: number;
+	/**
+	 * Open draw.io canvases for this narrator.
+	 *
+	 * Optional: every existing test fixture and call site that predates this
+	 * badge builds the counts object without it, and a missing counter must not
+	 * turn into a type error at a hundred unrelated places.
+	 */
+	drawioSessions?: number;
 	/** Unread messages in the human discussion room. */
 	userChatUnread: number;
 	/** Active terminals. */
@@ -65,6 +73,8 @@ export function resolveNarratorToolbarBadge(
 			return format(counts.backgroundTasks, (counts.backgroundWork ?? counts.backgroundTasks) > 0);
 		case "browserSessions":
 			return format(counts.browserSessions);
+		case "drawioSessions":
+			return format(counts.drawioSessions ?? 0);
 		case "userChatUnread":
 			return format(counts.userChatUnread);
 		case "terminals":

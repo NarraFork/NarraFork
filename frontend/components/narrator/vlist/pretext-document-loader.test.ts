@@ -4,6 +4,8 @@ import { rowWithElements } from "@shared/narrator-blocks/message-blocks";
 import {
 	firstScreenPageSizeForLod,
 	loadPretextDocument,
+	loadPretextDocumentAround,
+	loadPretextDocumentNewer,
 	loadPretextDocumentOlder,
 	loadPretextDocumentTail,
 	type PretextDocumentInput,
@@ -254,6 +256,88 @@ describe("loadPretextDocumentOlder", () => {
 				fetchPage: async () => page(4, 7, { hasPrev: true }, {}),
 			}),
 		).rejects.toThrow("exact-layout limit");
+	});
+});
+
+describe("loadPretextDocumentAround & loadPretextDocumentNewer", () => {
+	it("loads a single target-centered window with both hasPrev and hasNext", async () => {
+		const calls: Array<{ aroundSeq?: number; limit: number }> = [];
+		const result = await loadPretextDocumentAround("n1", 20, {
+			firstScreenPageSize: 40,
+			fetchPage: async (_id, opts) => {
+				calls.push({ aroundSeq: opts.aroundSeq, limit: opts.limit });
+				return page(10, 49, { hasPrev: true, hasNext: true }, { messageVersion: 9 });
+			},
+		});
+		expect(calls).toEqual([{ aroundSeq: 20, limit: 40 }]);
+		expect(result.oldestLoadedSeq).toBe(10);
+		expect(result.newestLoadedSeq).toBe(49);
+		expect(result.hasPrev).toBe(true);
+		expect(result.hasNext).toBe(true);
+		expect(result.messageVersion).toBe(9);
+	});
+
+	it("appends a strictly newer page and keeps messageVersion fixed", async () => {
+		const detached: PretextDocumentInput = {
+			messages: [message(10), message(11)],
+			messageVersion: 9,
+			oldestLoadedSeq: 10,
+			newestLoadedSeq: 11,
+			hasPrev: true,
+			hasNext: true,
+		};
+		const calls: Array<{ afterSeq?: number; limit: number }> = [];
+		const next = await loadPretextDocumentNewer("n1", detached, {
+			pageSize: 20,
+			fetchPage: async (_id, opts) => {
+				calls.push({ afterSeq: opts.afterSeq, limit: opts.limit });
+				return page(12, 14, { hasPrev: true, hasNext: false }, { messageVersion: 12 });
+			},
+		});
+		expect(calls).toEqual([{ afterSeq: 11, limit: 20 }]);
+		expect(next.messages.map((item) => item.seq)).toEqual([10, 11, 12, 13, 14]);
+		expect(next.oldestLoadedSeq).toBe(10);
+		expect(next.newestLoadedSeq).toBe(14);
+		expect(next.hasNext).toBe(false);
+		expect(next.messageVersion).toBe(9);
+	});
+
+	it("rejects a newer page that overlaps the loaded window", async () => {
+		const detached: PretextDocumentInput = {
+			messages: [message(10), message(11)],
+			messageVersion: 9,
+			oldestLoadedSeq: 10,
+			newestLoadedSeq: 11,
+			hasPrev: false,
+			hasNext: true,
+		};
+		await expect(
+			loadPretextDocumentNewer("n1", detached, {
+				fetchPage: async () => page(11, 13, { hasNext: true }),
+			}),
+		).rejects.toThrow("overlap");
+	});
+
+	it("stops refreshPretextDocumentWindow at the detached window end instead of walking to tail", async () => {
+		const detached: PretextDocumentInput = {
+			messages: [message(10), message(11), message(12)],
+			messageVersion: 9,
+			oldestLoadedSeq: 10,
+			newestLoadedSeq: 12,
+			hasPrev: true,
+			hasNext: true,
+		};
+		let pageFetches = 0;
+		const refreshed = await refreshPretextDocumentWindow("n1", detached, {
+			locateMessage: async () => ({ seq: 10 }),
+			fetchPage: async () => {
+				pageFetches++;
+				return page(10, 12, { hasPrev: true, hasNext: true }, { messageVersion: 10 });
+			},
+		});
+		expect(pageFetches).toBe(1);
+		expect(refreshed?.hasNext).toBe(true);
+		expect(refreshed?.newestLoadedSeq).toBe(12);
 	});
 });
 

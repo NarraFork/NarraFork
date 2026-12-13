@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { computeFingerprint } from "../../fingerprint";
-import type { AnthropicProviderConfig } from "../../settings";
-import { CLAUDE_CLI_VERSION } from "../../user-agent";
+import { type AnthropicProviderConfig, settings } from "../../settings";
+import { getClaudeCliVersion } from "../../user-agent";
 import { AnthropicProvider } from "../anthropic-provider";
 import type { ChatParams } from "../provider";
 
+const CLAUDE_CLI_VERSION = getClaudeCliVersion();
 const MODEL = "claude-opus-5";
 const SYSTEM_PROMPT = "NarraFork stable cache diagnostic system prompt.";
 const MID_CONVERSATION_SYSTEM = "Stable mid-conversation system guidance.";
@@ -298,6 +299,22 @@ describe("AnthropicProvider final wire-body cache construction", () => {
 		expect(request.headers.get("x-client-request-id")).toMatch(
 			/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
 		);
+	});
+
+	test("a configured CLI version reaches both the User-Agent and cc_version on the next request", async () => {
+		installFetchCapture();
+		const previous = settings.clientFingerprint?.claudeCliVersion;
+		settings.clientFingerprint = { ...settings.clientFingerprint, claudeCliVersion: "2.1.999" };
+		try {
+			const request = await sendAndCapture(
+				new AnthropicProvider(config(true)),
+				"configured version tail",
+			);
+			expect(request.headers.get("user-agent")).toBe("claude-cli/2.1.999 (external, cli)");
+			expect(systemFrom(request.body)[0].text).toContain("cc_version=2.1.999.");
+		} finally {
+			settings.clientFingerprint = { ...settings.clientFingerprint, claudeCliVersion: previous };
+		}
 	});
 
 	test("keeps one session id per conversation across provider rebuilds", async () => {

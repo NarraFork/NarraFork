@@ -1,12 +1,4 @@
-/**
- * The exact text a subagent's result reaches its caller with, on every delivery path of the run
- * service (`agent-runtime/run.ts`): the foreground tool result, a background task's result, the
- * conclusion rewrite of a call no task projects, and a held result released with no live run.
- *
- * A subagent sent without `task` keeps its body unchanged, with the alias selector and a
- * copyable reference to its real session id on every result delivery. Only the model pass is
- * scripted; the run service, publication, task projection and conclusion rewrite are real.
- */
+/** The Agent receipt is a stable selector/reference; only the child's session owns later results. */
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { eq, inArray } from "drizzle-orm";
 import { db } from "../../db";
@@ -21,8 +13,8 @@ import {
 import { generateId } from "../../lib/id";
 import { settings } from "../../lib/settings";
 import * as websocket from "../../websocket/narrator-ws";
-import { getExecutionOwner, getRunControl, setRunHold } from "../agent-runtime/ownership";
-import { controlRun, startNarratorRun } from "../agent-runtime/run";
+import { getExecutionOwner, getRunControl } from "../agent-runtime/ownership";
+import { startNarratorRun } from "../agent-runtime/run";
 import * as completionQueue from "../bg-completion-queue";
 import * as passExecutor from "../narrator-executor";
 import { activeNarrators } from "../narrator-session-state";
@@ -116,7 +108,6 @@ afterEach(async () => {
 	settings.agent.defaultModel = originalDefaultModel;
 	settings.agent.subagentAllowedModels = originalAllowedModels;
 	for (const id of ids) {
-		setRunHold(id, undefined);
 		await drainPendingInjections(id);
 		clearAliasRegistry(id);
 		activeNarrators.delete(id);
@@ -175,7 +166,7 @@ async function agentCall() {
 	return { toolUseId, binding: { toolCallId: callId, attempt: 1, executionSegmentId: segmentId } };
 }
 
-async function launch(background: boolean, signal = new AbortController().signal) {
+async function launch(signal = new AbortController().signal) {
 	const call = await agentCall();
 	const output = await runSubagent({
 		parentNarratorId: parentId,
@@ -189,7 +180,6 @@ async function launch(background: boolean, signal = new AbortController().signal
 		model: MODEL,
 		locale: "en",
 		signal,
-		background,
 		userId: null,
 	});
 	const child = await db.query.narrators.findFirst({
@@ -204,122 +194,42 @@ const toolOutput = async (callId: string) =>
 	(await db.query.narratorToolCalls.findFirst({ where: eq(narratorToolCalls.id, callId) }))
 		?.outputJson;
 
-describe("subagent result text without task (pinned)", () => {
-	test("foreground: the tool result", async () => {
-		replies = ["The race is in refresh().\n\n- evidence: auth.ts:42"];
-		const { output, childId } = await launch(false);
-		expect(output).toBe(
-			`<subagent_id>pin-run</subagent_id>\n\n[Pin run](nf-agent://open?id=${childId})\n\n` +
-				"The race is in refresh().\n\n- evidence: auth.ts:42",
-		);
-		expect(output).not.toContain("nf-agent://open?id=pin-run");
-	});
+const receipt = (id: string, alias = "pin-run") =>
+	`<subagent_id>${alias}</subagent_id>\n\n[Pin run](nf-agent://open?id=${id})`;
 
-	test("a conflicting alias still links to the newly created real session", async () => {
-		replies = ["first", "second"];
-		const first = await launch(false);
-		const second = await launch(false);
-		expect(second.childId).not.toBe(first.childId);
-		expect(second.output).toStartWith("<subagent_id>pin-run-2</subagent_id>\n\n");
-		expect(second.output).toContain(`[Pin run](nf-agent://open?id=${second.childId})`);
-		expect(second.output).not.toContain(`nf-agent://open?id=${first.childId}`);
-		expect(second.output).not.toContain("nf-agent://open?id=pin-run-2");
-	});
-
-	test("background: the task's result and the session's background result", async () => {
-		replies = ["Background answer."];
-		const { output, childId } = await launch(true);
-		expect(output).toBe(
-			`<background_task_id>pin-run</background_task_id>\n\n[Pin run](nf-agent://open?id=${childId})\n\n` +
-				'Background task started. Completion notifies automatically. Watch({ type: "agent", id: "pin-run" }) registers an observation or retrieves the saved result.',
-		);
-		expect(output).not.toContain("nf-agent://open?id=pin-run");
+describe("Agent receipt text", () => {
+	test.each([
+		false,
+		true,
+	])("a local terminal (hasError=%s) leaves the saved launch receipt unchanged", async (hasError) => {
+		const gate = Promise.withResolvers<void>();
+		replies = [{ text: "private terminal body", hasError, gate: gate.promise }];
+		const { output, childId, call } = await launch();
+		try {
+			expect(output).toBe(receipt(childId));
+			// Model the tool executor persisting the receipt it got from Agent.
+			await db
+				.update(narratorToolCalls)
+				.set({ status: "success", outputJson: output })
+				.where(eq(narratorToolCalls.id, call.binding.toolCallId));
+		} finally {
+			gate.resolve();
+		}
 		await until(() => runEnded(childId));
-		await until(
-			async () =>
-				(await db.query.backgroundTasks.findFirst({ where: eq(backgroundTasks.id, childId) }))
-					?.status === "completed",
-		);
-		const task = await db.query.backgroundTasks.findFirst({
-			where: eq(backgroundTasks.id, childId),
-		});
-		expect(task?.output).toBe("Background answer.");
-		const row = await db.query.narrators.findFirst({ where: eq(narrators.id, childId) });
-		expect(row?.backgroundResult).toBe("Background answer.");
-	});
-
-	test("a later run whose destination holds no result yet: the conclusion rewrite", async () => {
-		replies = ["first", "second answer"];
-		const { childId, call } = await launch(false);
-		await until(() => runEnded(childId));
+		expect(await toolOutput(call.binding.toolCallId)).toBe(output);
+		expect(
+			await db.query.backgroundTasks.findFirst({ where: eq(backgroundTasks.id, childId) }),
+		).toBeUndefined();
+		replies = ["later private answer"];
 		const handle = await startNarratorRun({ narratorId: childId, locale: "en", text: "again" });
-		expect(handle.started).toBe(true);
-		await handle.terminal;
-		await until(() => runEnded(childId));
-		expect(await toolOutput(call.binding.toolCallId)).toBe(
-			`<subagent_id>pin-run</subagent_id>\n\n[Pin run](nf-agent://open?id=${childId})\n\nsecond answer`,
-		);
+		expect((await handle.completion).finalText).toBe("later private answer");
+		expect(await toolOutput(call.binding.toolCallId)).toBe(output);
 	});
-
-	test("a failed run: the foreground tool result, and a background task's failure", async () => {
-		replies = [{ text: "Model refused the request.", hasError: true }];
-		const fg = await launch(false);
-		expect(fg.output).toBe(
-			`<subagent_id>pin-run</subagent_id>\n\n[Pin run](nf-agent://open?id=${fg.childId})\n\nModel refused the request.`,
-		);
-		replies = [{ text: "Provider error: overloaded", hasError: true }];
-		const { childId } = await launch(true);
-		await until(() => runEnded(childId));
-		await until(
-			async () =>
-				(await db.query.backgroundTasks.findFirst({ where: eq(backgroundTasks.id, childId) }))
-					?.status === "failed",
-		);
-		const task = await db.query.backgroundTasks.findFirst({
-			where: eq(backgroundTasks.id, childId),
-		});
-		expect(task?.output).toBe("Provider error: overloaded");
-		const row = await db.query.narrators.findFirst({ where: eq(narrators.id, childId) });
-		expect(row?.backgroundResult).toBe("Provider error: overloaded");
-	});
-
-	test("a cancelled run: the caller's interrupt in the foreground, a Stop in the background", async () => {
-		const caller = new AbortController();
-		const first = Promise.withResolvers<void>();
-		replies = [{ text: "", gate: first.promise }];
-		const pending = launch(false, caller.signal);
-		await until(async () => ids.length > 1 && !!getRunControl(ids.at(-1) as string));
-		caller.abort("Caller interrupted in test");
-		first.resolve();
-		const fg = await pending;
-		expect(fg.output).toBe(
-			`<subagent_id>pin-run</subagent_id>\n\n[Pin run](nf-agent://open?id=${fg.childId})\n\nInterrupted: Caller interrupted in test`,
-		);
-		const second = Promise.withResolvers<void>();
-		replies = [{ text: "", gate: second.promise }];
-		const { childId } = await launch(true);
-		await until(() => !!getRunControl(childId));
-		expect(await controlRun(childId, { kind: "cancel", reason: "Stopped in test" })).toBe(true);
-		second.resolve();
-		await until(() => runEnded(childId));
-		await until(
-			async () =>
-				(await db.query.backgroundTasks.findFirst({ where: eq(backgroundTasks.id, childId) }))
-					?.status === "cancelled",
-		);
-		const row = await db.query.narrators.findFirst({ where: eq(narrators.id, childId) });
-		expect(row?.backgroundResult).toBe("Interrupted: Stopped in test");
-	});
-
-	test("a held result released with no live run: delivered as the conclusion", async () => {
-		replies = ["first"];
-		const { childId, call } = await launch(false);
-		await until(() => runEnded(childId));
-		setRunHold(childId, { released: false });
-		expect(await controlRun(childId, { kind: "release" })).toBe(true);
-		// The session has no assistant message of its own (the pass is scripted).
-		expect(await toolOutput(call.binding.toolCallId)).toBe(
-			`<subagent_id>pin-run</subagent_id>\n\n[Pin run](nf-agent://open?id=${childId})\n\n(no output)`,
-		);
+	test("aliases can collide but the link opens the new real session", async () => {
+		const first = await launch();
+		const second = await launch();
+		expect(second.childId).not.toBe(first.childId);
+		expect(first.output).toBe(receipt(first.childId));
+		expect(second.output).toBe(receipt(second.childId, "pin-run-2"));
 	});
 });

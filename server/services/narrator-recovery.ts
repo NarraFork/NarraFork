@@ -17,7 +17,6 @@ import { narratorService } from "./narrator-service";
 import {
 	awaitCompactCompletion,
 	markCompactAsBlocking,
-	readSessionDeliverTo,
 	runCustomCompact,
 } from "./narrator-session";
 import { compactLocks, hasPendingHistoryCompact } from "./narrator-session-state";
@@ -414,25 +413,6 @@ export async function handleTransientError(opts: {
 	};
 	eventBus.emit({ type: "narrator:warning", narratorId, message: error });
 	broadcastToNarrator(narratorId, warningPayload);
-
-	// A run that delivers its result to a tool call also shows the retry on that
-	// call's card (SubagentCard), in the session it delivers to.
-	try {
-		const deliverTo = await readSessionDeliverTo(narratorId);
-		if (deliverTo) {
-			broadcastToNarrator(deliverTo.narratorId, {
-				type: "subagent_warning",
-				narratorId: deliverTo.narratorId,
-				subagentNarratorId: narratorId,
-				message: error,
-				retryCount,
-				maxRetries,
-				delayMs,
-			});
-		}
-	} catch {
-		// Non-critical — don't let lookup failure break retry flow
-	}
 
 	// Abort-aware backoff
 	await abortableSleep(delayMs, signal);

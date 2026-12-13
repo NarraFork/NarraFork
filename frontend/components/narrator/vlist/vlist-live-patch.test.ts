@@ -912,7 +912,7 @@ describe("subagent file changes survive live updates", () => {
 			}
 			expect(read(messages).latestToolCalls).toHaveLength(3);
 			const sparse = assistantWithTools("m1", [{ toolUseId: "tu-parent", toolName: "Agent" }]);
-			messages = upsertLoadedMessage(messages, sparse, false).messages;
+			messages = upsertLoadedMessage(messages, sparse).messages;
 			assertStable();
 			const { fileChanges: _files, ...omitted } = activity;
 			messages = patchSubagentActivitySnapshots(

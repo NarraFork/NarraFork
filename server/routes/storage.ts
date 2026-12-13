@@ -1,4 +1,4 @@
-import { STORAGE_CATEGORY_KEYS } from "@shared/storage-categories";
+import { isStorageCategoryKey, type StorageCategoryKey } from "@shared/storage-categories";
 import { Hono } from "hono";
 import { z } from "zod/v4";
 import { requireAdmin } from "../middleware/auth";
@@ -24,8 +24,25 @@ export const storageRoutes = new Hono();
 storageRoutes.route("/database/history", storageHistoryRoutes);
 
 const scanSelectionSchema = z.object({
-	categories: z.array(z.enum(STORAGE_CATEGORY_KEYS)).min(1).optional(),
+	// Names, not an enum: a page open from before a category was removed may still send it.
+	categories: z.array(z.string().min(1).max(64)).min(1).max(64).optional(),
 });
+
+/**
+ * A scan start/cancel body: `categories` omitted means every category; named categories this
+ * server no longer has are dropped (a stale page), and a selection naming none it has selects
+ * nothing (`none`), never everything. Null for a malformed body.
+ */
+export function parseStorageScanSelection(
+	body: unknown,
+): { categories?: StorageCategoryKey[]; none: boolean } | null {
+	const parsed = scanSelectionSchema.safeParse(body ?? {});
+	if (!parsed.success) return null;
+	const named = parsed.data.categories;
+	if (!named) return { none: false };
+	const categories = named.filter(isStorageCategoryKey);
+	return categories.length > 0 ? { categories, none: false } : { none: true };
+}
 
 /**
  * POST /api/storage/scan/start — Kick off category scans as server-side background work
@@ -35,9 +52,10 @@ const scanSelectionSchema = z.object({
  */
 storageRoutes.post("/scan/start", requireAdmin, async (c) => {
 	const body = await c.req.json().catch(() => ({}));
-	const parsed = scanSelectionSchema.safeParse(body ?? {});
-	if (!parsed.success) return c.json({ error: "Invalid scan request" }, 400);
-	const { started, state } = startStorageScan(parsed.data);
+	const selection = parseStorageScanSelection(body);
+	if (!selection) return c.json({ error: "Invalid scan request" }, 400);
+	if (selection.none) return c.json({ started: false, state: getStorageScanJob() });
+	const { started, state } = startStorageScan({ categories: selection.categories });
 	return c.json({ started, state });
 });
 
@@ -54,12 +72,13 @@ storageRoutes.get("/scan/status", requireAdmin, (c) => {
  */
 storageRoutes.post("/scan/cancel", requireAdmin, async (c) => {
 	const body = await c.req.json().catch(() => ({}));
-	const parsed = scanSelectionSchema.safeParse(body ?? {});
-	if (!parsed.success) return c.json({ error: "Invalid scan request" }, 400);
+	const selection = parseStorageScanSelection(body);
+	if (!selection) return c.json({ error: "Invalid scan request" }, 400);
+	if (selection.none) return c.json({ state: getStorageScanJob() });
 	// Awaited: `abort()` alone leaves the category at `running`, so the response would
 	// report the very status the caller just cancelled. The service waits (briefly,
 	// bounded) for those categories to reach a terminal state before answering.
-	return c.json({ state: await cancelStorageScan(parsed.data) });
+	return c.json({ state: await cancelStorageScan({ categories: selection.categories }) });
 });
 
 /**

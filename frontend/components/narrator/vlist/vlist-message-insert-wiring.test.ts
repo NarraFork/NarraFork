@@ -165,11 +165,11 @@ describe("ask-in-passing canonical document mutations", () => {
 					};
 				},
 			});
-			expect(coordinator.upsertMessage(pending, false, scrolledUp)).toBe(false);
+			expect(coordinator.upsertMessage(pending, scrolledUp)).toBe(false);
 			const before = coordinator.getSnapshot().input;
 			const firstRefresh = coordinator.refreshAskInPassing(scrolledUp);
 			await started.promise;
-			expect(coordinator.upsertMessage(later, false, scrolledUp)).toBe(false);
+			expect(coordinator.upsertMessage(later, scrolledUp)).toBe(false);
 			expect(coordinator.refreshAskInPassing(scrolledUp)).toBe(firstRefresh);
 			deferred.resolve();
 			expect(await firstRefresh).toBe(false);
@@ -179,7 +179,7 @@ describe("ask-in-passing canonical document mutations", () => {
 			expect(rows.map((row) => row.id)).toEqual(canonical.map((row) => row.id));
 			if (eventKind === "resolved") {
 				expect(messageBody(rows.find((row) => row.id === pending.id))[0]?.status).toBe("resolved");
-				coordinator.upsertMessage(pending, false, scrolledUp);
+				coordinator.upsertMessage(pending, scrolledUp);
 				expect(
 					messageBody(
 						coordinator.getSnapshot().input?.messages.find((row) => row.id === pending.id),
@@ -250,7 +250,7 @@ describe("ask-in-passing canonical document mutations", () => {
 				};
 			},
 		});
-		expect(coordinator.upsertMessage(ask, false, getView)).toBe(false);
+		expect(coordinator.upsertMessage(ask, getView)).toBe(false);
 		const oldIndex = coordinator.getSnapshot().index;
 		if (!oldIndex) throw new Error("missing index");
 		refresh = true;
@@ -274,15 +274,15 @@ describe("ask-in-passing canonical document mutations", () => {
 			},
 			[{ type: "ask_in_passing", status: "pending", sourceMessageId: "insert-m10" }],
 		) as unknown as TreeMessage;
-		expect(coordinator.upsertMessage(ask, false, scrolledUp)).toBe(true);
-		expect(coordinator.upsertMessage({ ...ask }, false, scrolledUp)).toBe(true);
+		expect(coordinator.upsertMessage(ask, scrolledUp)).toBe(true);
+		expect(coordinator.upsertMessage({ ...ask }, scrolledUp)).toBe(true);
 		let messages = coordinator.getSnapshot().input?.messages ?? [];
 		expect(messages.filter((m) => m.id === ask.id)).toHaveLength(1);
 		expect(messages.find((m) => m.id === "insert-m11")?.seq).toBe(12);
 		expect(state.fetches).toBe(1);
 		expect(coordinator.removeMessages([ask.id], scrolledUp)).toBe(true);
 		expect(coordinator.removeMessages([ask.id], scrolledUp)).toBe(true);
-		expect(coordinator.upsertMessage(ask, false, scrolledUp)).toBe(true);
+		expect(coordinator.upsertMessage(ask, scrolledUp)).toBe(true);
 		messages = coordinator.getSnapshot().input?.messages ?? [];
 		expect(messages.some((m) => m.id === ask.id)).toBe(false);
 		expect(state.fetches).toBe(1);

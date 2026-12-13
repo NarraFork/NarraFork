@@ -13,11 +13,13 @@ import type { TeamDetail } from "@shared/project-teams";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
+import { useProjectBaseBranches } from "../../hooks/useProjectBaseBranches";
 import { api } from "../../lib/api";
 import type { CreateTeamPayload } from "../../lib/api/teams";
 import { describeApiError } from "../../lib/api-error";
 import { teamSessionLocation } from "../../lib/team-session-link";
 import { TeamCreateFields, useTeamDraft } from "../teams/TeamCreateFields";
+import { newTeamDefaultBase } from "../teams/team-draft";
 import {
 	resolveDirectoryQueryKey,
 	type TeamStartBlock,
@@ -54,7 +56,15 @@ export function CreateTeamFromDirectory({
 	const queryClient = useQueryClient();
 	// No warning outside a router: a caller without one passes `onTeamCreated`.
 	const router = useRouter({ warn: false });
-	const draft = useTeamDraft();
+	// P3a: once the directory resolves to a project, its branches feed the base picker and its
+	// default branch the base; a repository without a project yet keeps the text field.
+	const { branches, defaultBranch } = useProjectBaseBranches(
+		eligibility.ok && "project" in eligibility ? eligibility.project.id : null,
+	);
+	const draft = useTeamDraft({
+		suggestedBaseBranch:
+			defaultBranch === undefined ? undefined : newTeamDefaultBase(defaultBranch),
+	});
 	const create = useMutation({
 		mutationFn: async (payload: CreateTeamPayload) => {
 			const directory = cwd.trim();
@@ -111,7 +121,7 @@ export function CreateTeamFromDirectory({
 						: t("teamStart.newProject", { root: eligibility.repositoryRoot })
 					: t(`teamStart.reason.${eligibility.reason}`)}
 			</Text>
-			<TeamCreateFields draft={draft} autoFocus={false} />
+			<TeamCreateFields draft={draft} autoFocus={false} branches={branches} />
 			{failure && (
 				<Alert color="red" title={tp("teams.create.failed")} data-testid="team-start-error">
 					{failure}

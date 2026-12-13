@@ -13,7 +13,12 @@ let principalAtEvent: unknown;
 const database = {
 	select: () => ({
 		from: () => ({
-			where: () => ({ limit: () => ({ fixture: "narrow narrator registration read" }) }),
+			where: () => ({
+				limit: () =>
+					stored
+						? [{ logicalRunId: "run", raw: JSON.stringify(stored.runtimeRegistrationJson) }]
+						: [],
+			}),
 		}),
 	}),
 	transaction() {
@@ -43,6 +48,7 @@ mock.module("../../db", () => ({
 	...realDatabase,
 	activeDatabaseBackend: "postgres",
 	db: database,
+	postgresRuntime: { client: { db: database } },
 }));
 mock.module("../../db/worker-read", () => ({
 	...realReads,

@@ -4,13 +4,13 @@
  * A bot is a narrator whose audience is a chat room rather than its transcript:
  *
  *   person ── post ──▶ bot room ── admitBotPost ──▶ the bot's next input
- *   person ◀───────── bot room ◀── sendAsBot ◀──── Send({ user }) in the bot
+ *   person ◀───────── bot room ◀── sendNarratorMessageToUser ◀──── Send({ user }) in the bot
  *
  * Inbound, posting in a bot room is typing into the bot's composer: chat-service
  * hands the post to `admitBotPost` and records it only once the bot has taken it, so
  * a bot that can't (its queue is full) is the poster's answer at once, as in the
  * composer. The input is authored by the poster, so the model reads who is speaking
- * from the ordinary sender marker. Outbound is `sendAsBot`, the only way a bot
+ * from the ordinary sender marker. Outbound is `sendNarratorMessageToUser`, the only way a bot
  * speaks: its replies and tool calls stay in the transcript, which is what the
  * monitor shows.
  *
@@ -26,7 +26,7 @@ import { buildAttachedFilesHint } from "@server/lib/attached-files";
 import { copyChatAttachmentToWorktree } from "@server/lib/chat-attachments";
 import { NotFoundError, ValidationError } from "@server/lib/errors";
 import { getUserLanguage, getUserReplyInLanguage } from "@server/lib/i18n";
-import { isBotNarrator } from "@server/lib/narrator-utils";
+import { userSendChannel } from "@server/lib/narrator-utils";
 import type { TextFileRef } from "@server/lib/uploads";
 import { eq, sql } from "drizzle-orm";
 import { postBotMessage } from "./chat-service";
@@ -35,44 +35,37 @@ import { postBotMessage } from "./chat-service";
 // Outbound: Send({ user }) → the person's bot room
 // ─────────────────────────────────────────────────────────────────────────────
 
-export interface BotSendResult {
-	userId: string;
-	username: string;
-	roomId: string;
-	messageId: string;
-}
-
-/**
- * Deliver a bot's message to one person, by username.
- *
- * The bot check is authoritative here, not in the tool schema: the schema only
- * decides what the model is offered, and a stale or hand-built call must not let an
- * ordinary narrator write into people's conversations.
- */
-export async function sendAsBot(input: {
+/** A person is not an agent address. Route by persisted identity, not model-supplied data. */
+export async function sendNarratorMessageToUser(input: {
 	narratorId: string;
 	user: string;
 	message: string;
-}): Promise<BotSendResult> {
-	const bot = await db.query.narrators.findFirst({
+	toolCallId?: string;
+}) {
+	const sender = await db.query.narrators.findFirst({
 		where: eq(narrators.id, input.narratorId),
-		columns: { id: true, traits: true },
+		columns: { id: true, traits: true, type: true },
 	});
-	if (!bot || !isBotNarrator(bot.traits)) {
-		throw new ValidationError("Only bot narrators can send messages to users");
+	const channel = userSendChannel(sender);
+	if (!channel) {
+		throw new ValidationError("Only bots and subagents can send messages to users");
 	}
 	const recipient = await resolveRecipient(input.user);
-	const message = await postBotMessage({
-		narratorId: bot.id,
-		userId: recipient.id,
-		text: input.message,
-	});
+	if (channel === "chat") {
+		await postBotMessage({
+			narratorId: input.narratorId,
+			userId: recipient.id,
+			text: input.message,
+		});
+	} else {
+		const { recordSubagentNotice } = await import("./notification-center-service");
+		recordSubagentNotice({ ...input, userId: recipient.id });
+	}
 	return {
 		userId: recipient.id,
 		username: recipient.username,
-		roomId: message.roomId,
-		messageId: message.id,
-	};
+		channel,
+	} as const;
 }
 
 /**

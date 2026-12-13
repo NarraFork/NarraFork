@@ -16,7 +16,6 @@ import { readQuery } from "../db/worker-read";
 import { ForbiddenError } from "../lib/errors";
 import { controllerOf } from "../lib/runtime-source";
 import type { ControllerAction } from "../lib/validators/runtime-registration";
-import { getRunHold } from "./agent-runtime/ownership";
 import {
 	DELEGATION_DEPTH_LIMIT_MESSAGE,
 	delegationDepthOf,
@@ -46,11 +45,7 @@ export class AgentControlDeniedError extends ForbiddenError {}
  * 1. the target registers the caller as its controller for that action (direct only);
  * 2. the caller's current capability ceiling still allows orchestration, and the caller
  *    is not at the deepest delegation level;
- * 3. the caller's execution principal, if any, may currently write the target;
- * 4. while the user has taken the target over, the controller may not cut into the
- *    user's work: `stop` and `archive` are refused. A Send `doInterrupt` (`steer`) is
- *    still authorized, but its caller delivers the message normally without
- *    interrupting, so the instruction is not lost.
+ * 3. the caller's execution principal, if any, may currently write the target.
  *
  * Returns the target row so callers act on exactly what was authorized.
  */
@@ -92,7 +87,5 @@ export async function authorizeAgentControl(
 		)
 			deny(`The current user may not control agent ${target.id}.`);
 	}
-	if ((request.action === "stop" || request.action === "archive") && getRunHold(target.id))
-		deny(`Agent ${target.id} is taken over by the user; it cannot be interrupted now.`);
 	return target;
 }

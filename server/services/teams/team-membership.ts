@@ -14,6 +14,7 @@ import { TEAM_WORK_ITEM_FINISHED_STATES } from "@shared/project-teams";
 import { and, asc, eq, inArray, isNotNull, notInArray } from "drizzle-orm";
 import { activeDatabaseBackend, db } from "../../db";
 import { narrators, narratorWorktreeResources, projectTeams, teamWorkItems } from "../../db/schema";
+import { isTeamNarrator } from "../../lib/narrator-utils";
 
 /** Most worktrees of one team a permission decision looks at. */
 export const TEAM_WORKTREE_LOOKUP_LIMIT = 64;
@@ -166,8 +167,9 @@ export function isInsideControlDir(dir: string, path: string): boolean {
 }
 
 /**
- * The team brief a team subagent works under, or null (not a team subagent, or no brief).
- * Read on every request of the subagent, so a brief edited mid-run reaches it on its next one.
+ * The team brief a team subagent works under: null when the session is not a team subagent, an
+ * empty string when its team has no brief (it still gets the team's work rules). Read on every
+ * request of the subagent, so a brief edited mid-run reaches it on its next one.
  */
 export function teamBriefForSubagent(row: {
 	type: string;
@@ -181,8 +183,31 @@ export function teamBriefForSubagent(row: {
 		.where(eq(projectTeams.narratorId, row.aclRootNarratorId))
 		.limit(1)
 		.get();
-	const brief = team?.brief.trim();
-	return brief ? brief : null;
+	if (!team) return null;
+	return team.brief.trim();
+}
+
+/**
+ * The team brief a session's system prompt carries: a team subagent's
+ * ({@link teamBriefForSubagent}), or a team coordinator's own (P4: in its system prompt, no longer
+ * in its team status) — an empty string when the team has no brief. Null for any other session.
+ * Read on every request, so an edited brief reaches the session on its next one.
+ */
+export function teamBriefForSession(row: {
+	id: string;
+	type: string;
+	traits?: unknown;
+	aclRootNarratorId?: string | null;
+}): string | null {
+	if (row.type === "subagent") return teamBriefForSubagent(row);
+	if (activeDatabaseBackend !== "sqlite" || !isTeamNarrator(row.traits)) return null;
+	const team = db
+		.select({ brief: projectTeams.brief })
+		.from(projectTeams)
+		.where(eq(projectTeams.narratorId, row.id))
+		.limit(1)
+		.get();
+	return team ? team.brief.trim() : null;
 }
 
 /**

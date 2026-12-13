@@ -1822,6 +1822,9 @@ export async function checkpointPreparedUpdateFence(
 	let snapshot: PlannedUpdateRecoverySnapshot | null = null;
 	for (let round = 1; round <= CHECKPOINT_MAX_ROUNDS; round++) {
 		await waitForFence();
+		// A grant issued before quiescing may convert to ordinary execution after the
+		// initial drain. Now no more grants are outstanding; wait for their receipts.
+		await waitForOrdinaryToolDrain();
 		// Persisting continuations is observable work; do not start another round once the
 		// operator asked to abandon this update.
 		assertUpdateNotCancelled();

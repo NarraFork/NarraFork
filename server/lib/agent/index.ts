@@ -160,6 +160,7 @@ export async function agentGenerateWithMetaResolved(
 	systemInstruction?: string,
 	options?: GenerateOptions,
 	tracking?: Omit<TrackApiRequestOptions, "provider" | "model">,
+	retryOnReasoningRejection = true,
 ): Promise<import("./provider").GenerateMetaResult> {
 	const generate = () =>
 		withReasoningMandatoryFallback(
@@ -172,6 +173,7 @@ export async function agentGenerateWithMetaResolved(
 					systemInstruction,
 					effectiveOptions,
 				),
+			retryOnReasoningRejection,
 		);
 	if (!tracking) return generate();
 	return trackApiRequest(
@@ -291,7 +293,9 @@ function isAbortError(err: unknown): boolean {
 const isSummaryProviderError = isProviderUnavailableError;
 
 /**
- * Broadcast a `summary_model_unavailable` event to all WS clients (debounced).
+ * Broadcast a `summary_model_unavailable` event to admin WS clients (debounced).
+ * Only admins can act on it (the picker sets the instance-wide summary model), and
+ * the raw provider error may echo another user's conversation input.
  * Lazy-imports narrator-ws to avoid circular dependency.
  */
 async function broadcastSummaryUnavailable(model: string, error?: string): Promise<void> {
@@ -299,8 +303,8 @@ async function broadcastSummaryUnavailable(model: string, error?: string): Promi
 	if (now - lastSummaryUnavailableBroadcast < SUMMARY_UNAVAILABLE_DEBOUNCE_MS) return;
 	lastSummaryUnavailableBroadcast = now;
 	try {
-		const { broadcastToAll } = await import("../../websocket/narrator-ws");
-		broadcastToAll({
+		const { broadcastToAdmins } = await import("../../websocket/narrator-ws");
+		broadcastToAdmins({
 			type: "summary_model_unavailable",
 			model,
 			error: error ?? "Provider not available",
@@ -311,7 +315,7 @@ async function broadcastSummaryUnavailable(model: string, error?: string): Promi
 }
 
 /**
- * Broadcast a `summary_model_error` event to all WS clients (debounced).
+ * Broadcast a `summary_model_error` event to admin WS clients (debounced).
  * Used for non-provider errors (API failures, auth errors, etc.) after retries are exhausted.
  */
 async function broadcastSummaryError(model: string, error: string): Promise<void> {
@@ -319,8 +323,8 @@ async function broadcastSummaryError(model: string, error: string): Promise<void
 	if (now - lastSummaryErrorBroadcast < SUMMARY_UNAVAILABLE_DEBOUNCE_MS) return;
 	lastSummaryErrorBroadcast = now;
 	try {
-		const { broadcastToAll } = await import("../../websocket/narrator-ws");
-		broadcastToAll({
+		const { broadcastToAdmins } = await import("../../websocket/narrator-ws");
+		broadcastToAdmins({
 			type: "summary_model_error",
 			model,
 			error,
@@ -328,6 +332,17 @@ async function broadcastSummaryError(model: string, error: string): Promise<void
 	} catch {
 		// WS module not loaded yet — ignore
 	}
+}
+
+/**
+ * Surface a summary-model failure that a caller handled its own retries for
+ * (compaction passes `reportSummaryModelErrors=false`), once those retries are spent.
+ */
+export function reportSummaryModelFailure(model: string, err: unknown): void {
+	if (isAbortError(err)) return;
+	const errMsg = err instanceof Error ? err.message : String(err);
+	if (isSummaryProviderError(err)) void broadcastSummaryUnavailable(model, errMsg);
+	else void broadcastSummaryError(model, errMsg);
 }
 
 /**
@@ -361,8 +376,8 @@ async function withSummaryRetry<T>(
 	reportSummaryModelErrors = true,
 	onRetryProgress?: () => void,
 	onRetryScheduled?: (info: SummaryRetryInfo) => void,
+	maxRetries = getAuxiliaryMaxRetries(),
 ): Promise<T> {
-	const maxRetries = getAuxiliaryMaxRetries();
 	let lastErr: unknown;
 	for (let attempt = 0; attempt <= maxRetries; attempt++) {
 		if (signal?.aborted) {
@@ -491,11 +506,15 @@ export async function summaryGenerate(
 	 * delta callbacks keep their dedicated slots so retries and progress stay
 	 * connected to the caller's request.
 	 */
-	extraOptions?: Partial<Pick<GenerateOptions, "responseFormat" | "onGenerationProgress">>,
+	extraOptions?: Partial<Pick<GenerateOptions, "responseFormat" | "onGenerationProgress">> & {
+		/** An explicit zero leaves transient and reasoning-mandatory retries to the caller. */
+		maxRetries?: number;
+	},
 ): Promise<import("./provider").GenerateMetaResult> {
 	const model = modelOverride?.trim() || settings.agent.summaryModel;
 	// Retries belong to the original invocation, even if the caller reuses its options.
 	const requestTracking = tracking ? { ...tracking, userId: tracking.userId ?? null } : undefined;
+	const { maxRetries, ...generationOverrides } = extraOptions ?? {};
 	const generateOptions: GenerateOptions = {
 		...SUMMARY_GENERATE_OPTIONS,
 		...(signal ? { signal } : {}),
@@ -504,15 +523,24 @@ export async function summaryGenerate(
 		...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
 		// Last, so an explicit per-call constraint is never shadowed by the
 		// fixed auxiliary defaults above.
-		...extraOptions,
+		...generationOverrides,
 	};
 	return withSummaryRetry(
-		() => agentGenerateWithMeta(text, model, systemInstruction, generateOptions, requestTracking),
+		() =>
+			agentGenerateWithMetaResolved(
+				text,
+				resolveProviderAndModel(model),
+				systemInstruction,
+				generateOptions,
+				requestTracking,
+				maxRetries !== 0,
+			),
 		signal,
 		model,
 		reportSummaryModelErrors,
 		onRetryProgress,
 		onRetryScheduled,
+		maxRetries,
 	);
 }
 

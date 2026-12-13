@@ -150,7 +150,6 @@ describe("buildRowToolActions", () => {
 		const actions = buildRowToolActions(live, handlers);
 		actions.onDetachBash?.();
 		expect(seen).toEqual(["bash-1"]);
-		expect(actions.onDetachSubagent).toBeUndefined();
 		for (const meta of [
 			{ ...live, isRunningBash: false },
 			{ ...live, toolUseId: undefined },
@@ -163,7 +162,6 @@ describe("buildRowToolActions", () => {
 	});
 	const allHandlers = (sink: string[]): VListRowHandlers => ({
 		onViewSubagentSession: (id) => sink.push(`view:${id}`),
-		onDetachSubagent: (id) => sink.push(`detach:${id}`),
 		onCancelBackgroundTask: (id) => sink.push(`cancel:${id}`),
 	});
 
@@ -231,14 +229,12 @@ describe("buildRowToolActions", () => {
 			allHandlers([]),
 		);
 		expect(running.onViewSubagentSession).toBeDefined();
-		expect(running.onDetachSubagent).toBeUndefined();
 		expect(running.onCancelBackgroundTask).toBeUndefined();
 
 		const background = buildRowToolActions(
 			{ toolName: "Send", sendTargetNarratorId: "sub-3", isBackground: true },
 			allHandlers([]),
 		);
-		expect(background.onDetachSubagent).toBeUndefined();
 		expect(background.onCancelBackgroundTask).toBeUndefined();
 	});
 
@@ -258,21 +254,12 @@ describe("buildRowToolActions", () => {
 
 	// ── background lifecycle gating ────────────────────────────────────────────
 
-	it("offers detach for a live foreground subagent", () => {
-		const sink: string[] = [];
-		const actions = buildRowToolActions({ subagentNarratorId: "sub-1" }, allHandlers(sink));
-		expect(actions.onCancelBackgroundTask).toBeUndefined();
-		actions.onDetachSubagent?.();
-		expect(sink).toEqual(["detach:sub-1"]);
-	});
-
 	it("offers cancel (not detach) for a live background subagent", () => {
 		const sink: string[] = [];
 		const actions = buildRowToolActions(
 			{ subagentNarratorId: "sub-1", isBackground: true },
 			allHandlers(sink),
 		);
-		expect(actions.onDetachSubagent).toBeUndefined();
 		actions.onCancelBackgroundTask?.();
 		expect(sink).toEqual(["cancel:sub-1"]);
 	});
@@ -282,7 +269,6 @@ describe("buildRowToolActions", () => {
 			{ subagentNarratorId: "sub-1", isTerminal: true },
 			allHandlers([]),
 		);
-		expect(foreground.onDetachSubagent).toBeUndefined();
 		expect(foreground.onCancelBackgroundTask).toBeUndefined();
 
 		const background = buildRowToolActions(
@@ -341,7 +327,6 @@ describe("buildRowToolActions", () => {
 
 	it("hides detach/cancel when only their handlers are missing", () => {
 		const actions = buildRowToolActions({ subagentNarratorId: "sub-1" }, {});
-		expect(actions.onDetachSubagent).toBeUndefined();
 		expect(actions.onCancelBackgroundTask).toBeUndefined();
 	});
 });

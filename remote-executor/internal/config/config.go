@@ -85,6 +85,11 @@ type Config struct {
 	// on a Unix socket instead (a NarraFork on the same machine): its directory
 	// must be private to this user, and TLS does not apply.
 	ListenAddr string `json:"listenAddr"`
+	// ListenFile, with a TCP ListenAddr, receives the address actually bound
+	// once the executor listens ({"address":"127.0.0.1:54321","pid":123}), so a
+	// port of 0 can be used: the local NarraFork on Windows, which has no Unix
+	// sockets to use, reads it to connect. Removed again on a clean shutdown.
+	ListenFile string `json:"listenFile"`
 	// TLSCert is the path to the TLS certificate file (PEM). Required when
 	// ListenAddr does not use a loopback IP literal.
 	TLSCert string `json:"tlsCert"`
@@ -97,6 +102,10 @@ type Config struct {
 	// StateDir holds durable session records (output and exit facts), so a
 	// restarted executor can still serve them. Empty selects DefaultStateDir.
 	StateDir string `json:"stateDir"`
+	// Slot is set by `supervise` for the executors it runs (0 or 1; -1 when not
+	// supervised). Each slot keeps its own session records, so a successor can
+	// start beside a predecessor that still drains (see cmd/narrafork-executor/supervise.go).
+	Slot int `json:"-"`
 }
 
 // DefaultStateDir is the per-user state location for session records:
@@ -126,8 +135,11 @@ func DefaultStateDir() (string, error) {
 	return filepath.Join(home, ".local", "state", "narrafork-executor"), nil
 }
 
-func Load() (*Config, error) {
-	cfg := &Config{ReconnectMaxSeconds: 30}
+func Load() (*Config, error) { return LoadArgs(os.Args[1:]) }
+
+// LoadArgs is Load for a given command line (without the program name).
+func LoadArgs(args []string) (*Config, error) {
+	cfg := &Config{ReconnectMaxSeconds: 30, Slot: -1}
 
 	var configPath string
 	fs := flag.NewFlagSet("narrafork-executor", flag.ContinueOnError)
@@ -144,13 +156,19 @@ func Load() (*Config, error) {
 	insecure := fs.Bool("insecure", false, "Skip reverse-dial TLS certificate verification")
 	caFile := fs.String("ca-file", "", "Additional trusted CA certificate PEM file for reverse wss (incompatible with --insecure)")
 	listenAddr := fs.String("listen", "", "Direct mode: listen on this address (e.g. 127.0.0.1:7900, or unix:/path/to/socket) instead of dialing out")
+	listenFile := fs.String("listen-file", "", "Direct mode over TCP: write the bound address here once listening (for --listen 127.0.0.1:0)")
 	tlsCert := fs.String("tls-cert", "", "Path to TLS certificate PEM file (required unless listen uses a loopback IP literal)")
 	tlsKey := fs.String("tls-key", "", "Path to TLS private key PEM file (required unless listen uses a loopback IP literal)")
 	disableShell := fs.Bool("disable-shell", false, "Disable exec.start and pty.open (git/fs remain; not an OS sandbox)")
 	stateDir := fs.String("state-dir", "", "Directory for durable session records (default: per-user state directory)")
-	if err := fs.Parse(os.Args[1:]); err != nil {
+	slot := fs.Int("slot", -1, "Set by `supervise`: the slot (0 or 1) whose session records this executor keeps")
+	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}
+	if *slot < -1 || *slot > 1 {
+		return nil, fmt.Errorf("slot must be 0 or 1")
+	}
+	cfg.Slot = *slot
 	explicitFlags := make(map[string]bool)
 	fs.Visit(func(f *flag.Flag) { explicitFlags[f.Name] = true })
 
@@ -275,6 +293,9 @@ func Load() (*Config, error) {
 	}
 	if *listenAddr != "" {
 		cfg.ListenAddr = *listenAddr
+	}
+	if *listenFile != "" {
+		cfg.ListenFile = *listenFile
 	}
 	if *tlsCert != "" {
 		cfg.TLSCert = *tlsCert
@@ -592,6 +613,10 @@ func (c *Config) Validate() error {
 	c.ServerURL = strings.TrimSpace(c.ServerURL)
 	c.DeviceRef = strings.TrimSpace(c.DeviceRef)
 	c.ListenAddr = strings.TrimSpace(c.ListenAddr)
+	c.ListenFile = strings.TrimSpace(c.ListenFile)
+	if c.ListenFile != "" && c.ListenAddr == "" {
+		return fmt.Errorf("--listen-file requires --listen")
+	}
 	c.TLSCert = strings.TrimSpace(c.TLSCert)
 	c.TLSKey = strings.TrimSpace(c.TLSKey)
 	c.CAFile = strings.TrimSpace(c.CAFile)
@@ -604,6 +629,17 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("caFile (--ca-file) applies only to reverse wss clients, not direct listeners")
 		}
 		unixPath, isUnix := c.ListenUnixPath()
+		if c.ListenFile != "" {
+			if isUnix {
+				return fmt.Errorf("--listen-file applies to TCP listeners, not unix sockets")
+			}
+			if c.TLSCert != "" {
+				return fmt.Errorf("--listen-file applies to loopback plaintext listeners only")
+			}
+			if !filepath.IsAbs(c.ListenFile) {
+				return fmt.Errorf("--listen-file path %q must be absolute", c.ListenFile)
+			}
+		}
 		if isUnix {
 			if err := validateUnixListen(unixPath, c.TLSCert != "" || c.TLSKey != ""); err != nil {
 				return err
@@ -737,4 +773,21 @@ func splitCsv(v string) []string {
 		}
 	}
 	return out
+}
+
+// ReloadToken re-reads the token file the config was loaded from, so a
+// long-running executor reconnects with a key rotated since it started (an
+// executor that drains beside its successor keeps running across a reinstall).
+// Without a token file, or when it cannot be read, the current token is kept.
+func (c *Config) ReloadToken() error {
+	// "-" is stdin, read once at startup.
+	if c.TokenFile == "" || c.TokenFile == "-" {
+		return nil
+	}
+	token, err := readTokenFile(c.TokenFile)
+	if err != nil {
+		return err
+	}
+	c.Token = token
+	return nil
 }

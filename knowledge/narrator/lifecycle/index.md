@@ -13,7 +13,7 @@ keywords:
   - 会话生命周期
   - ActiveNarrator
 status: draft
-verified_at: 543e7851886485d45cbccbbb6dde48d5bce4b628
+verified_at: bfb98e4e0f19a78da8783b49c444eae13e857448
 ---
 # 会话生命周期
 
@@ -28,7 +28,7 @@ verified_at: 543e7851886485d45cbccbbb6dde48d5bce4b628
 
 ## 怎么配合（按时间顺序）
 1. 创建：`narratorService.create` 组装并插入一行（状态 idle），提交后才发创建事件。
-2. 用户消息到达：`acceptUserMessage` 先把输入放进缓冲邮箱；空闲则认领并开跑，忙则按 `queueMode` 排队。开跑时状态置 `working`。
+2. 用户消息到达：`acceptUserMessage` 先把输入放进缓冲邮箱；空闲则认领并开跑，忙则按 `queueMode` 排队。开跑时状态置 `working`。[定时任务](../../automation/scheduled.md) 复用同一入口，另由宿主传入任务来源。
 3. 一轮执行：`executeAgentLoop` 消费 agent loop 事件，经 `processEvent` 落库、广播；结果归类后由 session 层决定重试、压缩或收尾。权限请求使状态进入 `waiting`。
 4. 收尾或失败：回到 `idle`；异常中断的会话带 `substatus: ["error"]` 回到 `idle`。
 5. 停止/归档：人走普通写 ACL，agent 间调用走 `authorizeAgentControl`；归档成组、事务提交后才发事件。

@@ -5,6 +5,7 @@
  * Needs Go, so it is not a `*.test.ts` file: the remote-executor workflow runs it
  * explicitly with
  *   bun test ./server/services/__tests__/background-bash-local-executor.integration.ts
+ * on Linux and on its Windows runners (Git Bash there).
  */
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
@@ -24,6 +25,7 @@ import { sendRpc } from "../device-connection-service";
 import { backgroundSessionId } from "../remote-session-exec";
 
 const PARENT = "parent-local-bg";
+const windows = process.platform === "win32";
 const supervisor = localExecutorSupervisor();
 
 // The test preload turns the local executor off and restores that after every test.
@@ -99,7 +101,8 @@ test(
 	"a local background command runs in the executor with its environment and exit code",
 	async () => {
 		// Only the executor has LANG: the command gets exactly NarraFork's environment,
-		// which has none, not the executor's (nor a default filled in for it).
+		// which has none, not the executor's (nor, on Unix, a default filled in for it;
+		// Git Bash's login profile sets its own on Windows).
 		const lang = process.env.LANG;
 		process.env.LANG = "executor-lang";
 		try {
@@ -120,9 +123,11 @@ test(
 		});
 		expect(await handle.exited).toBe(7);
 		await until("the output", () => output().includes("value="));
-		expect(output()).toContain(`parent=${executor?.pid}`);
+		// Git Bash's $PPID is an MSYS pid, not the executor's Windows pid.
+		if (!windows) expect(output()).toContain(`parent=${executor?.pid}`);
 		expect(output()).toContain("value=from-narrafork");
-		expect(output()).toContain("lang=.");
+		expect(output()).not.toContain("lang=executor-lang");
+		if (!windows) expect(output()).toContain("lang=.");
 		if (lang !== undefined) process.env.LANG = lang;
 
 		await handle.afterTerminalCommitted?.();

@@ -1,23 +1,4 @@
-/**
- * resumed-background-notice.test.ts — a session the USER continued by hand, whose run
- * still delivers to a caller's tool call, reaches that caller.
- *
- * The continued run ends through the single run finalizer. With no live task row the
- * finalizer rewrites the destination tool call's conclusion AND commits the caller's
- * notice in the same transaction — the rewrite alone is only read on the caller's NEXT
- * turn, and an idle caller has no next turn: nothing would wake it.
- *
- * These contracts fail silently in production:
- *
- *   - not delivering        → an idle caller never acts on the new result
- *   - omitting the result   → readers and the current turn cannot see what finished
- *   - delivering too early  → the woken turn is built from the SUPERSEDED tool result
- *   - waking after a stop   → a turn is spent on work the user just interrupted
- *
- * Nothing here is specific to how the session was created: the destination is the
- * run's registered `deliverTo`.
- */
-
+/** A user-continued session owns its reply, even when old metadata names a caller's tool. */
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
@@ -28,24 +9,19 @@ import {
 	narratorMessages,
 	narrators,
 	narratorToolCalls,
+	runtimePublicationOutbox,
 } from "../../db/schema";
 import { type ProviderAdapter, registerExternalProviderResolver } from "../../lib/agent/provider";
 import { runtimePublication } from "../agent-runtime/publication";
-import { runAtomicWrite } from "../agent-runtime/runtime-write";
-import {
-	backgroundAgentNoticePreview,
-	formatBackgroundCompletionNotifications,
-} from "../bg-completion-queue";
 import * as passExecutor from "../narrator-executor";
 import { closePrefixSnapshotStore } from "../narrator-prefix-snapshots";
-import { projectPendingInjection } from "../parent-injection-queue";
 
 const provider: ProviderAdapter = {
 	formatTools: () => [],
 	buildHistory: async () => ({ history: [] }),
 	injectSystemPrompt: () => {},
 	chat() {
-		throw new Error("Notice test must never call a model");
+		throw new Error("Isolation test must never call a model");
 	},
 	generate: async () => "",
 	generateWithMeta: async () => ({ text: "" }),
@@ -63,90 +39,74 @@ afterAll(async () => {
 	unregisterProvider();
 });
 
-describe("the run finalizer is the only notice producer", () => {
-	it("no started intent or separate announcer exists outside the finalizer", async () => {
+describe("independent runs have no automatic result producer", () => {
+	it("the launcher neither announces a resumed task nor publishes a started notice", async () => {
 		const runner = await Bun.file(new URL("../subagent-runner.ts", import.meta.url)).text();
 		expect(runner).not.toContain('eventKind: "started"');
 		expect(runner).not.toContain("announceResumedBackgroundTask");
 		expect(runner).not.toContain("pushBgCompletionNotification(");
 	});
 
-	/**
-	 * ORDER, invisible when wrong: the notice must commit with the conclusion rewrite,
-	 * never before it, or the woken turn is built from the superseded tool result.
-	 */
-	it("the detached delivery commits the notice inside the conclusion transaction", async () => {
+	it("the finalizer cannot overwrite a caller's tool conclusion or publish its result", async () => {
 		const source = await Bun.file(new URL("../agent-runtime/run.ts", import.meta.url)).text();
-		const start = source.indexOf("async function deliverDetachedResult(");
-		const end = source.indexOf("// === Control ===", start);
-		const body = source.slice(start, end);
-		const conclusion = body.indexOf("await updateToolCallConclusion(");
-		const onPersist = body.indexOf("onPersist: (tx)", conclusion);
-		expect(conclusion).toBeGreaterThan(-1);
-		expect(onPersist).toBeGreaterThan(conclusion);
-		expect(body.indexOf("runtimePublication.commit(", onPersist)).toBeGreaterThan(onPersist);
+		expect(source).not.toContain("deliverDetachedResult(");
+		expect(source).not.toContain("updateToolCallConclusion(");
+		expect(source).not.toContain("runtimePublication.persistResult(");
+		expect(source).not.toContain("runtimePublication.commit(");
 	});
 });
 
 async function seedDestination(time: string) {
-	db.insert(narrators)
-		.values([
-			{ id: "notice-parent", createdAt: time, updatedAt: time },
-			{
-				id: "notice-child",
-				parentNarratorId: "notice-parent",
-				type: "subagent",
-				variant: "subagent:general",
-				model: "noticetest:model",
-				cwd: process.env.HOME,
-				autoContinuationOverride: "off",
-				originToolCallId: "notice-agent-call",
-				createdAt: time,
-				updatedAt: time,
-			},
-		])
-		.run();
-	db.insert(narratorMessages)
-		.values({
-			id: "notice-agent-message",
-			narratorId: "notice-parent",
-			role: "assistant",
-			contentJson: [],
+	await db.insert(narrators).values([
+		{ id: "notice-parent", createdAt: time, updatedAt: time },
+		{
+			id: "notice-child",
+			parentNarratorId: "notice-parent",
+			type: "subagent",
+			variant: "subagent:general",
+			model: "noticetest:model",
+			cwd: process.env.HOME,
+			autoContinuationOverride: "off",
+			originToolCallId: "notice-agent-call",
 			createdAt: time,
-		})
-		.run();
-	db.insert(narratorMessageRefs)
-		.values({
-			id: "notice-agent-ref",
-			narratorId: "notice-parent",
-			messageId: "notice-agent-message",
-			seq: 1,
-		})
-		.run();
-	db.insert(narratorToolCalls)
-		.values({
-			id: "notice-agent-call",
-			narratorId: "notice-parent",
-			messageId: "notice-agent-message",
-			toolUseId: "notice-origin",
-			toolName: "Agent",
-			executionAttempt: 1,
-			executionIdentityVersion: 1,
-			status: "success",
-			outputJson: "PREVIOUS RUN RESULT",
-			createdAt: time,
-		})
-		.run();
+			updatedAt: time,
+		},
+	]);
+	await db.insert(narratorMessages).values({
+		id: "notice-agent-message",
+		narratorId: "notice-parent",
+		role: "assistant",
+		contentJson: [],
+		createdAt: time,
+	});
+	await db.insert(narratorMessageRefs).values({
+		id: "notice-agent-ref",
+		narratorId: "notice-parent",
+		messageId: "notice-agent-message",
+		seq: 1,
+	});
+	await db.insert(narratorToolCalls).values({
+		id: "notice-agent-call",
+		narratorId: "notice-parent",
+		messageId: "notice-agent-message",
+		toolUseId: "notice-origin",
+		toolName: "Agent",
+		executionAttempt: 1,
+		executionIdentityVersion: 1,
+		status: "success",
+		outputJson: "START RECEIPT",
+		createdAt: time,
+	});
 }
 
-describe("a user-continued run delivers its own result once", () => {
+describe("a user-continued run keeps its result in its own session", () => {
 	for (const [status, result] of [
 		["completed", "本轮复核结果：滚动位置正确"],
 		["cancelled", "取消时已完成的结果"],
 		["completed", ""],
 		["completed", "x".repeat(12001)],
 	] as const) {
-		it(`projects this run's ${result.length}-character result and ${status === "completed" ? "wakes once" : "does not wake after stop"}`, async () => {
+		it(`keeps the ${status} run's ${result.length}-character reply without waking or rewriting its caller`, async () => {
 			await closePrefixSnapshotStore();
 			cleanDb(sqlite);
 			runtimePublication.stop();
@@ -154,53 +114,42 @@ describe("a user-continued run delivers its own result once", () => {
 			runtimePublication.setWake(() => {
 				wakes++;
 			});
-			const time = new Date().toISOString();
-			await seedDestination(time);
-			// Seed a previous run so the projection cannot accidentally use its output.
-			runAtomicWrite(db, "test.seedPreviousResult", (tx) =>
-				runtimePublication.persistResult(
-					{
-						producerKind: "agent",
-						taskId: "notice-child",
-						recipientId: "notice-parent",
-						logicalRunId: "previous-notice-run",
-					},
-					"OLD RESULT",
-					tx,
-				),
-			);
-			const execute = spyOn(passExecutor, "executeAgentLoop").mockImplementation(
-				async ({ config }) => {
-					if (status === "cancelled") config.signal.dispatchEvent(new Event("abort"));
-					const now = new Date().toISOString();
-					db.insert(narratorMessages)
-						.values({
-							id: "notice-child-answer",
-							narratorId: "notice-child",
-							role: "assistant",
-							contentJson: [{ type: "text", text: result }],
-							contentText: result,
-							createdAt: now,
-						})
-						.run();
-					return {
-						finalText: result,
-						hasError: false,
-						shouldUpdateTitle: false,
-						completedNaturally: status === "completed",
-						completedAssistantTurn: status === "completed",
-					};
-				},
-			);
+			await seedDestination(new Date().toISOString());
+			const replyPersisted = Promise.withResolvers<void>();
+			const finish = Promise.withResolvers<void>();
+			const execute = spyOn(passExecutor, "executeAgentLoop").mockImplementation(async () => {
+				await db.insert(narratorMessages).values({
+					id: "notice-child-answer",
+					narratorId: "notice-child",
+					role: "assistant",
+					contentJson: [{ type: "text", text: result }],
+					contentText: result,
+					createdAt: new Date().toISOString(),
+				});
+				await db.insert(narratorMessageRefs).values({
+					id: "notice-child-answer-ref",
+					narratorId: "notice-child",
+					messageId: "notice-child-answer",
+					seq: 1,
+				});
+				replyPersisted.resolve();
+				if (status === "cancelled") await finish.promise;
+				return {
+					finalText: result,
+					hasError: false,
+					shouldUpdateTitle: false,
+					completedNaturally: status === "completed",
+					completedAssistantTurn: status === "completed",
+				};
+			});
 			try {
 				const { startNarratorRun, controlRun } = await import("../agent-runtime/run");
-				// The user continues the session from its own page: a NEW run that still
-				// owes its result to the registered destination.
 				const handle = await startNarratorRun({
 					narratorId: "notice-child",
 					locale: "en",
 					text: "continue",
 					principal: null,
+					// A historical delivery binding is not authorization to forward a new reply.
 					binding: {
 						deliverTo: {
 							narratorId: "notice-parent",
@@ -210,45 +159,54 @@ describe("a user-continued run delivers its own result once", () => {
 					},
 				});
 				expect(handle.started).toBe(true);
-				if (status === "cancelled")
-					await controlRun("notice-child", { kind: "cancel", reason: "Stopped by user" });
-				await handle.terminal;
+				if (status === "cancelled") {
+					await replyPersisted.promise;
+					expect(
+						await controlRun("notice-child", { kind: "cancel", reason: "Stopped by user" }),
+					).toBe(true);
+					finish.resolve();
+				}
+				expect(await handle.completion).toMatchObject({
+					finalText: result || "(no output)",
+					hasError: false,
+					interrupted: status === "cancelled",
+				});
 				await runtimePublication.flushRecipient("notice-parent");
 				await runtimePublication.flushRecipient("notice-parent");
-				const rows = db
-					.select()
-					.from(narratorBufferedMessages)
-					.where(eq(narratorBufferedMessages.narratorId, "notice-parent"))
-					.all();
-				expect(rows).toHaveLength(1);
-				if (result) expect(rows[0].text).not.toContain(result);
-				const projected = projectPendingInjection(rows[0]);
-				expect(projected.kind).toBe("bg_agent");
-				if (projected.kind !== "bg_agent") throw new Error("Expected task notice projection");
-				// An empty final text is reported as the finalizer's "(no output)".
-				const boundedResult = result.slice(0, 12000) || "(no output)";
-				if (status === "completed") {
-					expect(projected.task.result ?? "").toBe(boundedResult);
-					expect(projected.task.resultTruncated ?? false).toBe(result.length > 12000);
-					expect(backgroundAgentNoticePreview(projected.task, "zh-CN")).toBe(
-						projected.task.result ?? backgroundAgentNoticePreview(projected.task, "zh-CN"),
-					);
-				}
-				const formatted = formatBackgroundCompletionNotifications([projected.task]);
-				expect(formatted).not.toContain("OLD RESULT");
-				if (result.length > 12000) {
-					expect(formatted).toContain("truncated");
-					expect(formatted).toContain("Watch(");
-				}
-				// The destination's conclusion is this run's, not the superseded one.
-				const call = db
-					.select()
-					.from(narratorToolCalls)
-					.where(eq(narratorToolCalls.id, "notice-agent-call"))
-					.get();
-				expect(JSON.stringify(call?.outputJson)).not.toContain("PREVIOUS RUN RESULT");
-				expect(wakes).toBe(status === "completed" ? 1 : 0);
+				expect(
+					await db
+						.select({ id: narratorBufferedMessages.id })
+						.from(narratorBufferedMessages)
+						.where(eq(narratorBufferedMessages.narratorId, "notice-parent")),
+				).toEqual([]);
+				expect(
+					await db.select({ id: runtimePublicationOutbox.id }).from(runtimePublicationOutbox),
+				).toEqual([]);
+				expect(
+					(
+						await db
+							.select({ output: narratorToolCalls.outputJson })
+							.from(narratorToolCalls)
+							.where(eq(narratorToolCalls.id, "notice-agent-call"))
+					)[0]?.output,
+				).toBe("START RECEIPT");
+				expect(
+					(
+						await db
+							.select({ text: narratorMessages.contentText })
+							.from(narratorMessages)
+							.where(eq(narratorMessages.id, "notice-child-answer"))
+					)[0]?.text,
+				).toBe(result);
+				expect(
+					await db
+						.select({ id: narratorMessages.id })
+						.from(narratorMessages)
+						.where(eq(narratorMessages.narratorId, "notice-parent")),
+				).toEqual([{ id: "notice-agent-message" }]);
+				expect(wakes).toBe(0);
 			} finally {
+				finish.resolve();
 				execute.mockRestore();
 				runtimePublication.setWake(undefined);
 				await closePrefixSnapshotStore();

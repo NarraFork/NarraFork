@@ -3,6 +3,7 @@ import { realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, resolve } from "node:path";
 import { isParentSelector } from "@shared/communication-tool";
+import { matchCustomDangerRule } from "@shared/custom-danger-rules";
 import { isGenUiReadAction } from "@shared/gen-ui-tool-policy";
 import { outlinePlanSubmissionOf } from "@shared/outline-plan-submission";
 import type { ProgressSnapshot } from "@shared/progress-phase";
@@ -96,12 +97,11 @@ import {
 	measureSerializedCharacters,
 	queueContextCharacterRefresh,
 } from "../lib/context-characters";
-import { isOwnCoordinatorOutputPath } from "../lib/coordinator-outputs-path";
 import { AppError, NotFoundError } from "../lib/errors";
 import { eventBus } from "../lib/event-bus";
 import { isSecretPlatformPath } from "../lib/fs-secret-paths";
 import { logger } from "../lib/logger";
-import { isBotNarrator, isPlanModeTrait } from "../lib/narrator-utils";
+import { isPlanModeTrait, userSendChannel } from "../lib/narrator-utils";
 import {
 	type DeviceAccessPolicy,
 	intersectOAuthClientPolicies,
@@ -133,6 +133,15 @@ import {
 	isInsideControlDir,
 	teamWorktreePathsForNarrator,
 } from "./teams/team-membership";
+import {
+	exclusivePathsMayApply,
+	loadTeamPathLockGuard,
+	type PathLockWriteTarget,
+	resolveTeamPathLockDeny,
+	shellWriteTargets,
+	type TeamPathLockGuard,
+	teamPathLockGuardCurrent,
+} from "./teams/team-path-lock-guard";
 import { resolveNarratorRuntimePolicy } from "./trait-layer-service";
 
 export {
@@ -298,6 +307,22 @@ export function extractToolPaths(toolName: string, input: Record<string, unknown
 				input.file_path.length > 0
 				? [input.file_path]
 				: [];
+		case "Drawio": {
+			// `import` reads a workspace document; `export` and `screenshot` write one.
+			// Every other action stays in the canvas store and never touches disk.
+			if (input.action === "import") {
+				return typeof input.path === "string" && input.path.length > 0 ? [input.path] : [];
+			}
+			if (input.action === "export") {
+				return typeof input.path === "string" && input.path.length > 0 ? [input.path] : [];
+			}
+			if (input.action === "screenshot") {
+				return typeof input.file_path === "string" && input.file_path.length > 0
+					? [input.file_path]
+					: [];
+			}
+			return [];
+		}
 		case SHELL_TOOL_NAME: {
 			const paths: string[] = [];
 			if (typeof input.workdir === "string") paths.push(input.workdir);
@@ -309,6 +334,16 @@ export function extractToolPaths(toolName: string, input: Record<string, unknown
 		default:
 			return [];
 	}
+}
+
+function isDrawioFileWrite(input: Record<string, unknown>): boolean {
+	if (input.action === "export") {
+		return typeof input.path === "string" && input.path.length > 0;
+	}
+	if (input.action === "screenshot") {
+		return typeof input.file_path === "string" && input.file_path.length > 0;
+	}
+	return false;
 }
 
 function resolveToolCwd(cwd: string, input: Record<string, unknown>): string {
@@ -390,33 +425,13 @@ function isInsideDecisionTruncateDir(
 	return isInsideTruncateDir(cwd, path);
 }
 
-/**
- * A team coordinator's own saved tool results (Project Teams P2): reading them needs no approval,
- * for that narrator only. Another narrator's saved results get no such rule.
- */
-function isInsideDecisionOwnSavedOutputs(
-	narratorId: string | undefined,
-	cwd: string,
-	path: string,
-	context?: ExecutionTargetContext | null,
-): boolean {
-	if (!narratorId) return false;
-	if (context && (context.backend.kind !== "local" || context.paths.flavor === "spec"))
-		return false;
-	return isOwnCoordinatorOutputPath(narratorId, resolvePath(cwd, path));
-}
-
 /** Paths a read-only call may reach without approval outside its worktree. */
 function isAutoReadablePath(
-	narratorId: string | undefined,
 	cwd: string,
 	path: string,
 	context?: ExecutionTargetContext | null,
 ): boolean {
-	return (
-		isInsideDecisionTruncateDir(cwd, path, context) ||
-		isInsideDecisionOwnSavedOutputs(narratorId, cwd, path, context)
-	);
+	return isInsideDecisionTruncateDir(cwd, path, context);
 }
 
 function getShellScopePaths(
@@ -805,7 +820,14 @@ function resolveReviewBoundaryDeny(
 		(input.action !== "screenshot" || typeof input.file_path !== "string")
 	)
 		return null;
-	if (!WRITE_TOOLS.has(toolName) && toolName !== "Browser" && toolName !== "Agent") return null;
+	if (toolName === "Drawio" && !isDrawioFileWrite(input)) return null;
+	if (
+		!WRITE_TOOLS.has(toolName) &&
+		toolName !== "Browser" &&
+		toolName !== "Drawio" &&
+		toolName !== "Agent"
+	)
+		return null;
 	const targets =
 		toolName === "Agent" && typeof input.workdir === "string" && input.workdir
 			? [resolveDecisionPath(cwd, input.workdir, context)]
@@ -847,7 +869,7 @@ export function resolvePermissionDecision(
 		executionTarget,
 		executionContext,
 		reviewReadOnlyBash = false,
-		narratorId,
+		teamPathLocks,
 	} = opts;
 	const specError = toolSpecPathError(toolName, input);
 	if (specError) {
@@ -915,6 +937,12 @@ export function resolvePermissionDecision(
 	);
 	if (reviewBoundaryReason) {
 		if (meta) meta.blacklistReason = reviewBoundaryReason;
+		return "deny";
+	}
+	// Q4: an exclusive path only its lock's holder may write, whatever the permission mode.
+	const pathLockReason = resolveTeamPathLockDeny(teamPathLocks);
+	if (pathLockReason) {
+		if (meta) meta.blacklistReason = pathLockReason;
 		return "deny";
 	}
 
@@ -1113,8 +1141,9 @@ export function resolvePermissionDecision(
 	// `cleanup` deletes a worktree: a person's decision every time, so a confirmed loss in the
 	// input is always something a person approved; in read-only, dontAsk and plan mode there is
 	// nobody to approve it, and the reason makes the deny hard (no soft plan-mode prompt, no
-	// reflection). Bookkeeping, the team's own worktree creation and a base sync write only the
-	// team's records and resources: allowed outside read-only.
+	// reflection). Bookkeeping (`work.merged` included: it only records a merge the agent made with
+	// git or gh, whose own Bash calls are judged as usual) and the team's own worktree creation
+	// write only the team's records and resources: allowed outside read-only.
 	if (toolName === TEAM_TOOL_NAME) {
 		if (isTeamCleanupCall(toolName, input)) {
 			if (effectiveMode === "readOnly" || effectiveMode === "dontAsk" || planMode) {
@@ -1263,8 +1292,7 @@ export function resolvePermissionDecision(
 				toolPaths.some((path) => !isInsideDecisionWorktree(cwd, path, context));
 			if (
 				!hasExternalPath ||
-				(toolPaths.length > 0 &&
-					toolPaths.every((path) => isAutoReadablePath(narratorId, cwd, path, context)))
+				(toolPaths.length > 0 && toolPaths.every((path) => isAutoReadablePath(cwd, path, context)))
 			) {
 				return "allow";
 			}
@@ -1331,7 +1359,7 @@ export function resolvePermissionDecision(
 	if (
 		hasExternalPath &&
 		isReadOnlyCall(toolName, input) &&
-		toolPaths.every((path) => isAutoReadablePath(narratorId, cwd, path, context))
+		toolPaths.every((path) => isAutoReadablePath(cwd, path, context))
 	) {
 		return "allow";
 	}
@@ -1515,6 +1543,123 @@ export function isTeamWorktreeScopedCall(
 }
 
 /**
+ * Q4: whether a shell operand is a directory (`unknown` when it cannot be stat'ed). Runs while
+ * the call's locks are read, before the decision, and only once some project lists exclusive
+ * paths (`loadTeamPathLocksForCall`).
+ */
+function isDirectoryOrUnknown(path: string, unknown: boolean): boolean {
+	try {
+		return statSync(path).isDirectory();
+	} catch {
+		return unknown;
+	}
+}
+
+/** File tools whose `file_path` (or screenshot file) an exclusive path lock guards. */
+const PATH_LOCK_FILE_TOOLS = new Set(["Write", "Edit", "NotebookEdit", "StructSed"]);
+
+function hostIdentity(path: string): string {
+	try {
+		return canonicalHostPath(path);
+	} catch {
+		return resolve(path);
+	}
+}
+
+/**
+ * Q4: the host paths a call writes, as the exclusive path locks see them (symlinks resolved).
+ * Only writes on this host count: a remote device, a Dynamic Spec path, and reads give none. A
+ * TransferFile download writes its `localPath` here whatever device it reads from (the whole
+ * directory when recursive). A shell command gives its obvious write targets only
+ * (`shellWriteTargets`); a destination directory takes the sources' names.
+ */
+export function pathLockWriteTargets(
+	toolName: string,
+	input: Record<string, unknown>,
+	cwd: string,
+	analysis?: BashAnalysis,
+	context?: ExecutionTargetContext | null,
+): PathLockWriteTarget[] {
+	if (toolName === "TransferFile") {
+		if (input.direction !== "download" || typeof input.localPath !== "string") return [];
+		if (!input.localPath) return [];
+		return [
+			{ path: hostIdentity(resolve(cwd, input.localPath)), subtree: input.recursive === true },
+		];
+	}
+	if (
+		context &&
+		(context.backend.kind !== "local" ||
+			context.target.deviceId !== LOCAL_DEVICE_ID ||
+			context.paths.flavor === "spec")
+	)
+		return [];
+	if (isBashToolName(toolName)) {
+		if (!analysis || typeof input.command !== "string") return [];
+		const root = decisionCwd(cwd, context);
+		const base =
+			typeof input.workdir === "string" && input.workdir ? resolve(root, input.workdir) : root;
+		const targets: PathLockWriteTarget[] = [];
+		// The whole script's redirections, read with POSIX quoting (other shells: per command).
+		const shellType = resolvePermissionShellType();
+		const script = shellType === "bash" || shellType === "posix" ? input.command : undefined;
+		for (const target of shellWriteTargets(analysis.commands, base, homedir(), script).slice(
+			0,
+			64,
+		)) {
+			if (target.into && isDirectoryOrUnknown(target.path, false)) {
+				// Into an existing directory: each source under its name, a whole directory only
+				// when the source is one; the whole destination when a source's name is unknown.
+				for (const entry of target.into)
+					targets.push({
+						path: hostIdentity(resolve(target.path, entry.name)),
+						subtree: isDirectoryOrUnknown(entry.source, true),
+					});
+				if (!target.intoAll) targets.push({ path: hostIdentity(target.path), subtree: true });
+				continue;
+			}
+			targets.push({
+				path: hostIdentity(target.path),
+				subtree:
+					target.subtree ||
+					(target.subtreeIfDirectory === true && isDirectoryOrUnknown(target.path, true)),
+			});
+		}
+		return targets;
+	}
+	const screenshot =
+		toolName === "Browser" &&
+		input.action === "screenshot" &&
+		typeof input.file_path === "string" &&
+		input.file_path.length > 0;
+	if (!PATH_LOCK_FILE_TOOLS.has(toolName) && !screenshot) return [];
+	const paths =
+		screenshot && !PATH_LOCK_FILE_TOOLS.has(toolName)
+			? [resolveDecisionPath(cwd, input.file_path as string, context)]
+			: getToolPolicyPaths(toolName, input, cwd, undefined, context);
+	return paths.map((path) => ({ path: hostIdentity(path), subtree: false }));
+}
+
+/**
+ * Q4: read the exclusive path locks one call's write targets fall under (null: none). While no
+ * project lists exclusive paths (one cached read), the targets are not even resolved.
+ */
+async function loadTeamPathLocksForCall(
+	narratorId: string,
+	toolName: string,
+	input: Record<string, unknown>,
+	cwd: string,
+	analysis: BashAnalysis | undefined,
+	context: ExecutionTargetContext | null | undefined,
+	locale: Locale,
+): Promise<TeamPathLockGuard | null> {
+	if (!(await exclusivePathsMayApply())) return null;
+	const targets = pathLockWriteTargets(toolName, input, cwd, analysis, context);
+	if (targets.length === 0) return null;
+	return loadTeamPathLockGuard({ narratorId, targets, locale });
+}
+
+/**
  * The team allowance inputs of one call: the worktrees this narrator may treat as its own and,
  * for a file write into one of them, that worktree's configured hooks directory. An unreadable
  * hooks configuration withdraws the allowance (the call asks a person).
@@ -1655,8 +1800,6 @@ function resolveMcpToolPermission(
 
 export interface PermissionDecisionOpts {
 	toolName: string;
-	/** The deciding narrator: its own saved tool results are readable without approval. */
-	narratorId?: string;
 	input: Record<string, unknown>;
 	permMode: string;
 	cwd: string;
@@ -1706,6 +1849,12 @@ export interface PermissionDecisionOpts {
 	teamWorktrees?: readonly string[];
 	/** Directories inside those worktrees that are never auto-allowed (configured hooks). */
 	teamWorktreeGuards?: readonly string[];
+	/**
+	 * Q4: the exclusive path locks this call's write targets fall under, read before the decision
+	 * (`loadTeamPathLocksForCall`). A write the writer does not hold the lock of is refused in
+	 * every permission mode.
+	 */
+	teamPathLocks?: TeamPathLockGuard | null;
 }
 
 // ── Command policy helpers ────────────────────────────────
@@ -2062,9 +2211,14 @@ function resolveProtectedPathDeny(
 		executionTarget?.cwd ??
 		toolBaseCwd(backend ?? localBackend, cwd);
 	const targetPaths = executionContext?.paths ?? backend?.paths ?? localPathSemantics;
-	if (WRITE_TOOLS.has(toolName) || toolName === "Browser") {
+	if (WRITE_TOOLS.has(toolName) || toolName === "Browser" || toolName === "Drawio") {
 		const filePath = extractToolPaths(toolName, input)[0] ?? "";
-		if (!filePath || (toolName === "Browser" && input.action !== "screenshot")) return null;
+		if (
+			!filePath ||
+			(toolName === "Browser" && input.action !== "screenshot") ||
+			(toolName === "Drawio" && !isDrawioFileWrite(input))
+		)
+			return null;
 		const absPath = resolveProtectedTargetPath(
 			filePath,
 			cwd,
@@ -3307,7 +3461,73 @@ function classifyShellDanger(
 	return null;
 }
 
-export function classifyDanger(
+/**
+ * 设置里的自定义危险反思规则命中判定。
+ *
+ * 与内置判定并列、不替代它：命中后由 `moreSevereDanger` 取更严重的一条，所以自定义规则
+ * 只能让判定更严。匹配文本对 Bash 是每条子命令，其余工具是工具名。
+ */
+function classifyCustomDanger(
+	toolName: string,
+	input: Record<string, unknown>,
+	bashAnalysis?: BashAnalysis,
+): DangerInfo | null {
+	const rules = settings.agent.dangerReflectionRules;
+	if (!rules?.length) return null;
+	const hit = matchCustomDangerRule(
+		toolName,
+		isBashToolName(toolName) ? customDangerCommandTexts(input, bashAnalysis) : [],
+		rules,
+	);
+	if (!hit) return null;
+	return danger(
+		hit.rule.prompt,
+		["这条判定来自设置里的自定义危险反思规则。", "是否暂停仍由整体反思级别决定。"],
+		[],
+		[`规则: ${hit.rule.pattern}`, `命中: ${hit.text}`],
+		hit.rule.severity,
+	);
+}
+
+/**
+ * 交给自定义规则匹配的文本。
+ *
+ * 每条子命令都给出命令节点本身和含重定向的完整文本两份：`text` 是命令节点自己，
+ * `echo hi > /tmp/x` 在那里看不到重定向目标，写「重定向到某路径」的规则会永远落空；
+ * `fullText` 含重定向，但 PowerShell 下它是整条管道，只靠它会丢掉按管道段匹配的能力。
+ * 交给匹配器两份候选即可兼顾，匹配器本来就取「第一条命中的文本」。
+ * 最后再补上完整原始命令：`{ echo hi; } > x` 这类作用在命令组上的重定向不属于任何一条子命令。
+ */
+function customDangerCommandTexts(
+	input: Record<string, unknown>,
+	bashAnalysis?: BashAnalysis,
+): string[] {
+	const texts: string[] = [];
+	const push = (text: string | undefined) => {
+		if (text && !texts.includes(text)) texts.push(text);
+	};
+	for (const command of bashAnalysis?.commands ?? []) {
+		push(command.text);
+		push(command.fullText);
+	}
+	if (typeof input.command === "string") push(input.command);
+	return texts;
+}
+
+/** 两个判定都可能是 null；取严重度更高的那个，同级保留内置判定。 */
+function moreSevereDanger(a: DangerInfo | null, b: DangerInfo | null): DangerInfo | null {
+	if (!a) return b;
+	if (!b) return a;
+	return dangerSeverityRank(b.severity) > dangerSeverityRank(a.severity) ? b : a;
+}
+
+/**
+ * 只做内置判定。
+ *
+ * 自定义规则只服务危险反思（要按档位判断是否暂停），所以凡是不看档位就直接放行/否决的
+ * 路径都必须走这一份，否则一条「低等级、本意只做提醒」的规则会变成无条件拦截。
+ */
+export function classifyBuiltinDanger(
 	toolName: string,
 	input: Record<string, unknown>,
 	cwd: string,
@@ -3354,6 +3574,47 @@ export function classifyDanger(
 		[gitReviewReason, ...(base?.details ?? [])],
 		severity,
 	);
+}
+
+/** 内置判定与设置里的自定义规则取更严重的一条；自定义规则只能收紧判定。 */
+export function classifyDanger(
+	toolName: string,
+	input: Record<string, unknown>,
+	cwd: string,
+	bashAnalysis?: BashAnalysis,
+	whitelistDirs: WhitelistDir[] = [],
+	commandWhitelist: CommandWhitelistEntry[] = [],
+	skipReadOnlyConfirmations = false,
+	compiledPolicy?: CompiledExecutionPolicy,
+	executionContext?: ExecutionTargetContext | null,
+): DangerInfo | null {
+	const builtin = classifyBuiltinDanger(
+		toolName,
+		input,
+		cwd,
+		bashAnalysis,
+		whitelistDirs,
+		commandWhitelist,
+		skipReadOnlyConfirmations,
+		compiledPolicy,
+		executionContext,
+	);
+	return withCustomDanger(builtin, classifyCustomDanger(toolName, input, bashAnalysis));
+}
+
+/** 取更严重的一条；规则胜出时保留内置判定给出的原因与更安全的替代做法（如 Git 内部状态写入的说明）。 */
+function withCustomDanger(
+	builtin: DangerInfo | null,
+	custom: DangerInfo | null,
+): DangerInfo | null {
+	const winner = moreSevereDanger(builtin, custom);
+	if (!builtin || !custom || winner !== custom) return winner;
+	return {
+		...custom,
+		consequences: [...custom.consequences, builtin.summary, ...builtin.consequences],
+		saferAlternatives: [...custom.saferAlternatives, ...builtin.saferAlternatives],
+		details: [...(custom.details ?? []), ...(builtin.details ?? [])],
+	};
 }
 
 function classifyToolDanger(
@@ -3649,6 +3910,7 @@ export function shouldTriggerDangerReflection(
 
 type PermissionScopeNarrator = RuntimeSourceRow & {
 	id?: string | null;
+	type?: string | null;
 	permissionMode?: string | null;
 	relaxedPlan?: boolean | null;
 	previousPermissionMode?: string | null;
@@ -3850,15 +4112,29 @@ export async function shouldAutoAllowSendWithinScope(
 ): Promise<boolean> {
 	try {
 		if (!caller) return false;
-		// A bot's message to a person is its only voice; asking approval for every reply
-		// would make it mute. Delivery re-reads the bot trait, so a non-bot never gets here
-		// to a successful send.
-		if (input.user !== undefined) return isBotNarrator(caller.traits);
+		// Match dispatch: an empty optional user still addresses an agent. The human
+		// path authorizes the persisted sender and recipient's source ACL on delivery.
+		if (typeof input.user === "string" && input.user.trim()) {
+			return userSendChannel(caller) !== null;
+		}
 		const root = teamRootOf({ ...caller, id: narratorId });
 		const callerIsSubagent = root !== narratorId;
 		const teamParentId = callerIsSubagent ? root : null;
-		const targets = await resolveSendTargetsForPermission(narratorId, caller, input, options);
-		const selectors = sendSelectors(input);
+		let address = input;
+		if (input.resolve !== undefined) {
+			if (
+				typeof input.resolve !== "string" ||
+				sendSelectors(input).length ||
+				input.task !== undefined
+			)
+				return false;
+			const { assignedTaskSender } = await import("./agent-message-task-view");
+			const id = await assignedTaskSender(narratorId, input.resolve, options.signal);
+			if (!id) return false;
+			address = { ...input, id };
+		}
+		const targets = await resolveSendTargetsForPermission(narratorId, caller, address, options);
+		const selectors = sendSelectors(address);
 		const onlyAddressesParent =
 			callerIsSubagent &&
 			!!teamParentId &&
@@ -5511,6 +5787,35 @@ export async function recheckFinalToolExecutionPermission(
 		context,
 	);
 	if (reviewBoundaryReason) finalPermissionDeny(reviewBoundaryReason);
+	// Q4: read again right before the body runs (a holder may have changed since the decision).
+	// A TransferFile endpoint is checked as the download it is, on the local endpoint only.
+	// A state that cannot be read for a write that may fall under one refuses (try again).
+	const lockLocale = activeNarrators.get(check.narratorId)?.locale === "zh-CN" ? "zh-CN" : "en";
+	const pathLockGuard =
+		check.toolName === "TransferFile"
+			? check.endpointOperation === "write" &&
+				(!context || context.target.deviceId === LOCAL_DEVICE_ID)
+				? await loadTeamPathLocksForCall(
+						check.narratorId,
+						check.toolName,
+						check.input,
+						cwd,
+						undefined,
+						null,
+						lockLocale,
+					)
+				: null
+			: await loadTeamPathLocksForCall(
+					check.narratorId,
+					decisionTool,
+					decisionInput,
+					cwd,
+					analysis,
+					context,
+					lockLocale,
+				);
+	const pathLockReason = resolveTeamPathLockDeny(pathLockGuard);
+	if (pathLockReason) finalPermissionDeny(pathLockReason);
 	// Run deny layers before ALL shortcuts (including designated plan-file allowance).
 	if (
 		analysis &&
@@ -5584,7 +5889,6 @@ export async function recheckFinalToolExecutionPermission(
 			? "allow"
 			: resolvePermissionDecision({
 					toolName: decisionTool,
-					narratorId: check.narratorId,
 					input: decisionInput,
 					permMode: mode,
 					cwd,
@@ -5628,6 +5932,9 @@ export async function recheckFinalToolExecutionPermission(
 		}
 		if (finalPermissionSnapshot(check).revision !== before.revision)
 			finalPermissionDeny("authorization changed before the tool body started");
+		// Q4: the touched exclusive paths' holders as read above (nothing read when none touched).
+		if (!teamPathLockGuardCurrent(pathLockGuard))
+			finalPermissionDeny("an exclusive path lock changed before the tool body started");
 	};
 	assertStillCurrent();
 	return { assertStillCurrent };
@@ -6159,13 +6466,22 @@ export async function handlePermission(
 		executionContext,
 		teamAllowance.teamWorktreeGuards,
 	);
+	// Q4: every session, a team's or not, OAuth included.
+	const teamPathLocks = await loadTeamPathLocksForCall(
+		narratorId,
+		toolName,
+		effectiveInput,
+		cwd,
+		bashAnalysis,
+		executionContext,
+		locale,
+	);
 	let decision =
 		toolName === "Send" &&
 		(await shouldAutoAllowSendWithinScope(narratorId, narrator, effectiveInput, { signal }))
 			? "allow"
 			: resolvePermissionDecision({
 					toolName,
-					narratorId,
 					input: effectiveInput,
 					permMode: decisionPermMode,
 					cwd,
@@ -6186,6 +6502,7 @@ export async function handlePermission(
 					notificationPolicy: settings.agent.notificationPolicy,
 					webFetchPolicy: settings.agent.webFetchPolicy,
 					...teamAllowance,
+					teamPathLocks,
 				});
 	logger.debug("Permission decision", {
 		narratorId,
@@ -6245,10 +6562,13 @@ export async function handlePermission(
 		decision === "allow" &&
 		oauthKnowledgeCapability !== "write"
 	) {
+		// 这里对任何非空判定都直接 deny，且不看反思档位。自定义规则按设计只参与反思，
+		// 把「低等级、本意只做提醒」的规则也算进来，会让只读 OAuth 会话连默认放行的
+		// Read 都被拒，所以只查内置判定。
 		const oauthDanger =
 			isBashToolName(toolName) && shellAnalysisError
 				? buildShellAnalysisFailureDanger(toolName, effectiveInput, shellAnalysisError)
-				: classifyDanger(
+				: classifyBuiltinDanger(
 						toolName,
 						effectiveInput,
 						cwd,
@@ -6443,27 +6763,30 @@ export async function handlePermission(
 		decision === "allow" || (decision === "ask" && !!permMeta.gitInternalReviewReason);
 	if (
 		(oauthDangerReflectionCandidate ||
-			(!runtimeConstraint &&
-				bypassReviewCandidate &&
-				effectiveMode === "bypassPermissions" &&
-				// The team's own worktree is no custom directory to reflect on (plan §二.3).
-				!teamWorktreeScoped)) &&
+			(!runtimeConstraint && bypassReviewCandidate && effectiveMode === "bypassPermissions")) &&
 		dangerReflectionLevel !== "off"
 	) {
-		const danger =
-			isBashToolName(toolName) && shellAnalysisError
-				? buildShellAnalysisFailureDanger(toolName, effectiveInput, shellAnalysisError)
-				: classifyDanger(
-						toolName,
-						effectiveInput,
-						cwd,
-						bashAnalysis,
-						[],
-						[],
-						settings.agent.dangerSkipReadOnlyConfirmations,
-						compiledPolicy,
-						executionContext,
-					);
+		// The team's own worktree is no custom directory to reflect on (plan §二.3): skip the
+		// built-in verdict there, but the operator's own rules still apply to those calls.
+		let danger: DangerInfo | null;
+		if (teamWorktreeScoped) {
+			danger = classifyCustomDanger(toolName, effectiveInput, bashAnalysis);
+		} else {
+			danger =
+				isBashToolName(toolName) && shellAnalysisError
+					? buildShellAnalysisFailureDanger(toolName, effectiveInput, shellAnalysisError)
+					: classifyDanger(
+							toolName,
+							effectiveInput,
+							cwd,
+							bashAnalysis,
+							[],
+							[],
+							settings.agent.dangerSkipReadOnlyConfirmations,
+							compiledPolicy,
+							executionContext,
+						);
+		}
 		if (danger && shouldTriggerDangerReflection(danger, dangerReflectionLevel)) {
 			const fingerprint = createDangerFingerprint(
 				toolName,
@@ -6532,7 +6855,7 @@ export async function handlePermission(
 		const baseDanger =
 			isBashToolName(toolName) && shellAnalysisError
 				? buildShellAnalysisFailureDanger(toolName, effectiveInput, shellAnalysisError)
-				: classifyDanger(
+				: classifyBuiltinDanger(
 						toolName,
 						effectiveInput,
 						cwd,
@@ -6543,13 +6866,11 @@ export async function handlePermission(
 						compiledPolicy,
 						executionContext,
 					);
-		const danger = buildPlanModeSoftDenyDanger(
-			toolName,
-			effectiveInput,
-			cwd,
-			baseDanger,
-			executionContext,
-		);
+		// 自定义规则叠加在放宽计划模式的判定之上，低等级规则不能把默认的 medium 拉低。
+		const danger = withCustomDanger(
+			buildPlanModeSoftDenyDanger(toolName, effectiveInput, cwd, baseDanger, executionContext),
+			classifyCustomDanger(toolName, effectiveInput, bashAnalysis),
+		) as DangerInfo;
 		const fingerprint = `plan_mode_soft_deny:${createDangerFingerprint(
 			toolName,
 			effectiveInput,

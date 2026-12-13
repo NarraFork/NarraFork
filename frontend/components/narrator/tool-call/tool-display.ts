@@ -128,6 +128,12 @@ const SCHEDULE_TOOLS = new Set(["ScheduledTask"]);
 const SKILL_TOOLS = new Set(["Skill"]);
 const BROWSER_TOOLS = new Set(["Browser"]);
 /**
+ * The draw.io canvas tool shares the browser card's shape (an action verb plus a
+ * small subject), so it reuses that category rather than introducing a new one
+ * that would need its own colour, icon and layout measurement.
+ */
+const DRAWIO_TOOLS = new Set(["Drawio"]);
+/**
  * ContextAsk reads another subagent's persisted context through the summary
  * model. Its input (`id` + `questions[]`) overlaps with neither Send's message
  * nor AskUserQuestion's option cards, so the generic JSON dump made a collapsed
@@ -174,6 +180,7 @@ export function getCategory(name: string, input?: unknown): ToolCategory {
 	if (SCHEDULE_TOOLS.has(name)) return "schedule";
 	if (SKILL_TOOLS.has(name)) return "skill";
 	if (BROWSER_TOOLS.has(name)) return "browser";
+	if (DRAWIO_TOOLS.has(name)) return "browser";
 	if (KNOWLEDGE_TOOLS.has(name)) return "knowledge";
 	if (OUTLINE_TOOLS.has(name)) return "outline";
 	if (CONTEXT_ASK_TOOLS.has(name)) return "contextAsk";
@@ -360,30 +367,6 @@ function extractStringArrayField(val: unknown, key: string): string[] {
  */
 function contextAskLiveOutputChars(metadata: Record<string, unknown> | undefined): number | null {
 	return parseLiveOutputChars(metadata?._streamingOutput);
-}
-
-/**
- * Live output char count for a running Agent/Await card, or null.
- *
- * Same bare-count convention as ContextAsk (`_streamingOutput` carries plain
- * digits), but sourced from the SHARED parser so every tool reads the payload
- * identically. The server streams it from the subagent's `stream_text` deltas
- * (see narrator-event-handler's `noteSubagentOutputText`).
- *
- * Deliberately NOT gated on terminal status here: a summary has no status
- * input, and the streaming entry's residual count is replaced by the persisted
- * card within a frame of completion — the same trade ContextAsk already makes.
- * (The detail body in `classifyAwait` IS gated, because it receives `status`.)
- */
-function liveOutputChars(metadata: Record<string, unknown> | undefined): number | null {
-	return parseLiveOutputChars(metadata?._streamingOutput);
-}
-
-/** Localized "N chars" fragment for a live output counter, with English fallback. */
-function liveOutputCharsLabel(labels: Record<string, string> | undefined, chars: number): string {
-	return labels?.liveOutputChars
-		? labels.liveOutputChars.replace("{count}", String(chars))
-		: `${chars} chars`;
 }
 
 /** Resolved target label for a ContextAsk call (metadata title wins over input.id). */
@@ -657,10 +640,7 @@ export function getSummary(
 				extractField(input, "subagent_type"),
 				extractField(input, "description"),
 			].filter(Boolean);
-			const base = parts.length > 0 ? parts.join(": ") : toolName;
-			// A running subagent's reply length, ticking on the folded row too.
-			const live = liveOutputChars(metadata);
-			return live != null ? `${base} · ${liveOutputCharsLabel(labels, live)}` : base;
+			return parts.length > 0 ? parts.join(": ") : toolName;
 		}
 		case "watch": {
 			const type = extractField(input, "type") || extractField(metadata, "type") || "task";
@@ -690,17 +670,11 @@ export function getSummary(
 				) ||
 				"unknown";
 			const waitForText = extractField(input, "wait_for_text");
-			const base = waitForText
+			return waitForText
 				? `${awaitType}: ${id} · wait "${short(waitForText, 24)}"`
 				: `${awaitType}: ${id}`;
-			// The awaited child's live output length, same bare-count convention.
-			const live = liveOutputChars(metadata);
-			return live != null ? `${base} · ${liveOutputCharsLabel(labels, live)}` : base;
 		}
 		case "send": {
-			// No live output counter here by design: a Send's result is the REPLY the
-			// other side writes, not text this call streams — the count would measure
-			// someone else's output, which the child's own Agent card already shows.
 			const selectors = communicationSelectors(input);
 			const targets = resolveCommunicationTargets(metadata, metadata?._sendDeliveryTargets);
 			const targetLabels =
@@ -797,6 +771,14 @@ export function getSummary(
 			const selector = extractField(input, "selector");
 			if (url) return `${action || "Browser"}: ${short(url, 45)}`;
 			if (selector) return `${action || "Browser"}: ${short(selector, 40)}`;
+			// Drawio shares this category but names a canvas, not a URL/selector.
+			if (DRAWIO_TOOLS.has(toolName)) {
+				const title = extractField(input, "title");
+				const canvas = extractField(input, "session_id");
+				if (title) return `${action}: ${short(title, 45)}`;
+				if (canvas) return `${action}: ${short(canvas, 20)}`;
+				return action;
+			}
 			return action || "Browser";
 		}
 		case "knowledge":
@@ -852,7 +834,7 @@ const TEAM_TOOL = "Team";
 /** English fallbacks when no labels are injected (tests, bare callers). */
 const TEAM_TOOL_FALLBACK: Record<string, string> = {
 	work_create: "Work item created",
-	work_update: "Dependencies changed",
+	work_update: "Work item updated",
 	work_review: "Review recorded",
 	work_ready: "Marked ready to merge",
 	work_sync: "Base sync",
@@ -905,6 +887,11 @@ function teamToolSummary(input: unknown, labels: Record<string, string> | undefi
 	} else if (action === "decision") {
 		const text = extractField(input, "text");
 		if (text) parts.push(text.replace(/\s+/g, " "));
+	} else if (action === "lock.assign" || action === "lock.release") {
+		const path = extractField(input, "path");
+		if (path) parts.push(path);
+		const holder = action === "lock.assign" ? extractField(input, "holder") : null;
+		if (holder) parts.push(`→ ${holder}`);
 	}
 	return short(parts.join(" · "), 80);
 }

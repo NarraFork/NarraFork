@@ -9,12 +9,17 @@
  * locale (`team-tool-actions.test.ts` holds them together), so one action never reads two ways.
  */
 
-/** The display keys of a Team call: its action, with `brief` split into reading and writing. */
+/**
+ * The display keys of a Team call: its action, with `brief` split into reading and writing.
+ * `work.sync` and `decision` are no longer actions (P6a); they stay so old calls in a
+ * conversation still read as what they did.
+ */
 export const TEAM_TOOL_ACTION_KEYS = [
 	"work.create",
 	"work.update",
 	"work.review",
 	"work.ready",
+	"work.merged",
 	"work.sync",
 	"work.cancel",
 	"work.list",
@@ -23,6 +28,9 @@ export const TEAM_TOOL_ACTION_KEYS = [
 	"checkin",
 	"decision",
 	"cleanup",
+	"lock.assign",
+	"lock.release",
+	"lock.status",
 ] as const;
 export type TeamToolActionKey = (typeof TEAM_TOOL_ACTION_KEYS)[number];
 
@@ -32,10 +40,12 @@ export type TeamToolActionKey = (typeof TEAM_TOOL_ACTION_KEYS)[number];
  */
 export const TEAM_TOOL_ACTION_EVENT_LABEL: Readonly<Record<TeamToolActionKey, string | null>> = {
 	"work.create": "work_created",
-	// work.update only replaces a queued item's dependencies.
-	"work.update": "work_dependencies_changed",
+	// work.update records either work.dependencies_changed or work.base_changed (P3a): its own
+	// wording, matching neither.
+	"work.update": null,
 	"work.review": "work_review",
 	"work.ready": "work_ready",
+	"work.merged": "work_merged",
 	"work.sync": "work_sync",
 	"work.cancel": "work_cancelled",
 	"work.list": null,
@@ -44,6 +54,9 @@ export const TEAM_TOOL_ACTION_EVENT_LABEL: Readonly<Record<TeamToolActionKey, st
 	checkin: "team_checkin",
 	decision: "team_decision",
 	cleanup: "work_cleanup",
+	"lock.assign": "lock_assigned",
+	"lock.release": "lock_released",
+	"lock.status": null,
 };
 
 /** The i18n key under `narrator:teamTool.` (dots are i18next's key separator). */
@@ -58,6 +71,7 @@ export const TEAM_TOOL_ITEM_ACTIONS: ReadonlySet<string> = new Set([
 	"work.update",
 	"work.review",
 	"work.ready",
+	"work.merged",
 	"work.sync",
 	"work.cancel",
 	"cleanup",

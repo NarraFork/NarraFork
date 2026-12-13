@@ -30,14 +30,6 @@ mock.module("@server/services/teams/work-items", () => ({
 	attachWorker,
 	settleFailedStart,
 }));
-// The item has no worker, so the Agent call checks its dependencies first (none here): both
-// checks `task.ts` runs before creating the worker — that every dependency merged, and that each
-// is inside the ref the item's work starts from (git, async).
-mock.module("@server/services/teams/work-item-dependencies", () => ({
-	assertWorkItemStartable: () => {},
-	assertDependenciesReachStart: async () => {},
-}));
-
 const { agentTool } = await import("../task");
 
 afterAll(() => mock.restore());
@@ -59,7 +51,7 @@ function context(): ToolContext {
 		currentToolUseId: "checkpoint-use",
 		toolCallBinding: { toolCallId: "checkpoint-call", attempt: 1 },
 		updateExecutionLease: {
-			kind: "resumable",
+			kind: "ordinary",
 			setNarratorId: () => {},
 			transfer: () => true,
 			release: () => {},
@@ -93,6 +85,7 @@ describe("Agent start settlement and restart checkpoints", () => {
 			expect(result).toMatchObject({
 				output: "Subagent error: model refused start",
 				isError: true,
+				metadata: { subagentLaunch: true },
 			});
 			expect(settleFailedStart).toHaveBeenCalledWith(
 				"checkpoint-team",

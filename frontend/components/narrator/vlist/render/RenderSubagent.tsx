@@ -13,7 +13,7 @@
  *                  SubagentCard, whose rows are UnstyledButtons).
  *   - body         (effectiveExpanded): selfPermission (RenderInlinePermission,
  *                  P11) + prompt toggle/body + pending cards (P10 placeholder) +
- *                  resolveOverride button + result (RenderMarkdown, maxHeight).
+ *                  result (RenderMarkdown, maxHeight).
  *
  * Wrapping text (expanded description, result markdown) is materialized from the
  * SAME pretext flow the measure layer produced so rendered wrapping matches the
@@ -55,7 +55,6 @@ import {
 	IconRobot,
 } from "@tabler/icons-react";
 import type { CSSProperties, ReactNode } from "react";
-import { useSubagentOutputCount } from "../../subagent-output-count-store";
 import {
 	BLOCK_PADDING_X,
 	badgeRowHeight,
@@ -126,22 +125,18 @@ export interface SubagentLabels {
 	prompt?: string;
 	/** Pending-permission section title ("Waiting for permission"). */
 	pendingTitle?: string;
-	/** Resolve-override button label ("Resolve override"). */
-	resolveOverride?: string;
 	/** Waiting-permission badge label (header). */
 	waitingBadge?: string;
+	launchStarted?: string;
+	launchFailed?: string;
 	/** Background badge label. */
 	backgroundBadge?: string;
-	/** "Taken over by user" badge label. */
-	takenOverBadge?: string;
 	/** The row naming the outline task the agent was sent with: `{title}` is the task's link. */
 	delegatedTask?: string;
 	/** The badge of a late result ("Late"): the task changed after the agent was sent. */
 	lateBadge?: string;
 	/** Its tooltip, by why the result is late; `late` when the note gives no reason. */
 	lateReasons?: Partial<Record<OutlineReportLateReason | "late", string>>;
-	/** Live output counter badge: `{count}` chars written so far. */
-	liveOutputChars?: string;
 	/** The model follows the parent's live selection, not a concrete snapshot. */
 	followParent?: string;
 	/** Tooltip on a followed-parent badge. */
@@ -216,14 +211,13 @@ const DEFAULT_LABELS: Required<Omit<SubagentLabels, "timing" | "statusMark">> = 
 	openSession: "Open full session",
 	prompt: "Prompt",
 	pendingTitle: "Waiting for permission",
-	resolveOverride: "Resolve override",
 	waitingBadge: "Awaiting permission",
 	backgroundBadge: "Background",
-	takenOverBadge: "Taken over by user",
+	launchStarted: "Started",
+	launchFailed: "Launch failed",
 	delegatedTask: "Task: {title}",
 	lateBadge: "Late",
 	lateReasons: DEFAULT_LATE_REASONS,
-	liveOutputChars: "{count} chars",
 	followParent: "Follow parent",
 	followTooltip: "Following the parent model",
 	fallbackReason: "The parent's {parentModel} is not in the {pool} pool",
@@ -300,10 +294,6 @@ type ResolvedSubagentLabels = Required<Omit<SubagentLabels, "timing" | "statusMa
 	Pick<SubagentLabels, "timing" | "statusMark">;
 
 interface RenderSubagentProps {
-	narratorId?: string;
-	toolUseId?: string;
-	toolCallId?: string;
-	executionAttempt?: number;
 	measured: MeasuredSubagent;
 	/** Description line text (collapsed truncate / expanded wrap). */
 	description: string;
@@ -312,20 +302,11 @@ interface RenderSubagentProps {
 	/** Extra background badge. */
 	isBackground?: boolean;
 	/**
-	 * Extra "taken over by user" badge: the parent's tool call is parked until the
-	 * user releases the child. The Loader stays — the child really is being worked
-	 * on — so the badge is what says the session is waiting on a PERSON.
-	 */
-	isTakenOver?: boolean;
-	/**
 	 * The outline task the agent was sent with (outline P2 PR 9b): a "Task: <title>" row under the
 	 * description (its height is `measured.delegationRowHeight`), linking the task where an outline
 	 * panel can open it; a late result adds a badge to the fixed badge row.
 	 */
 	delegation?: SubagentDelegation;
-	/** The child's live reply char count — a badge on the fixed header row. */
-	liveOutputChars?: number;
-	liveOutputActive?: boolean;
 	/** Extra model badge. */
 	model?: string;
 	/** Follow/fallback decision when `model` is `__parent__`. */
@@ -364,8 +345,6 @@ interface RenderSubagentProps {
 	nestedTotal?: number;
 	/** Open one helper's own session (where its requests can also be decided). */
 	onOpenNestedSession?: (narratorId: string) => void;
-	/** Resolve-override click. */
-	onResolveOverride?: () => void;
 	/**
 	 * Live permission form node (real InlinePermission / AskUserQuestionBanner) for
 	 * a subagent that is itself requesting permission. When set, the card grows to
@@ -643,16 +622,8 @@ function SubagentModelBadge({
 
 export function RenderSubagent(props: RenderSubagentProps) {
 	const { measured, permissionSlot } = props;
-	const outputCount = useSubagentOutputCount(props.narratorId, props);
 	const labels = { ...DEFAULT_LABELS, ...props.labels };
-	const inner = (
-		<SubagentInner
-			{...props}
-			liveOutputChars={outputCount ? outputCount.count : props.liveOutputChars}
-			liveOutputActive={outputCount?.active}
-			labels={labels}
-		/>
-	);
+	const inner = <SubagentInner {...props} labels={labels} />;
 	const hasPermission = permissionSlot !== undefined;
 
 	// A live permission form is a relative-flow block appended below the absolutely
@@ -778,10 +749,7 @@ function SubagentInner({
 	description,
 	agentType = "agent",
 	isBackground,
-	isTakenOver,
 	delegation,
-	liveOutputChars,
-	liveOutputActive,
 	model,
 	modelInheritance,
 	reasoningEffort,
@@ -795,7 +763,6 @@ function SubagentInner({
 	onTogglePrompt,
 	onToggleFileChanges,
 	onOpenSession,
-	onResolveOverride,
 	nestedAgents = [],
 	nestedTotal,
 	onOpenNestedSession,
@@ -845,14 +812,6 @@ function SubagentInner({
 						{labels.backgroundBadge}
 					</Badge>
 				) : null}
-				{/* Grape matches the `taken_over` narrator substatus colour in
-				    status-registry.ts, so the same state reads the same way on the card
-				    and in the narrator list. */}
-				{isTakenOver ? (
-					<Badge data-testid="subagent-taken-over" size="xs" variant="light" color="grape">
-						{labels.takenOverBadge}
-					</Badge>
-				) : null}
 				{delegation?.late ? <LateBadge late={delegation.late} labels={labels} /> : null}
 				{model ? (
 					<SubagentModelBadge model={model} inheritance={modelInheritance} labels={labels} />
@@ -862,15 +821,17 @@ function SubagentInner({
 						{reasoningEffort}
 					</Badge>
 				) : null}
-				{/* Live reply counter (grey, same fixed badge row): the child's streamed
-				    output char count, ticking while it works. */}
-				{(liveOutputActive ?? active) && typeof liveOutputChars === "number" ? (
-					<Badge data-testid="subagent-output-chars" size="xs" variant="light" color="gray">
-						{withCount(labels.liveOutputChars, liveOutputChars)}
-					</Badge>
-				) : null}
 				<div style={{ flex: 1, minWidth: 0 }} />
-				{active ? (
+				{measured.launchStatus ? (
+					<Badge
+						size="xs"
+						color={measured.launchStatus === "started" ? "blue" : "red"}
+						variant="light"
+						data-subagent-launch-status={measured.launchStatus}
+					>
+						{measured.launchStatus === "started" ? labels.launchStarted : labels.launchFailed}
+					</Badge>
+				) : active ? (
 					<Loader size={STATUS_ICON_SIZE} color="blue" />
 				) : (
 					<SubagentStatusGlyph status={status} />
@@ -956,12 +917,19 @@ function SubagentInner({
 					boxSizing: "border-box",
 				}}
 			>
-				<Group justify="space-between" mb={RECENT_TITLE_MARGIN_BOTTOM} wrap="nowrap">
-					<Text size="xs" c="dimmed" fw={500}>
-						{labels.recentCalls}
-					</Text>
+				<Group
+					justify={rows.length ? "space-between" : "flex-end"}
+					mb={rows.length ? RECENT_TITLE_MARGIN_BOTTOM : 0}
+					wrap="nowrap"
+				>
+					{rows.length > 0 && (
+						<Text size="xs" c="dimmed" fw={500}>
+							{labels.recentCalls}
+						</Text>
+					)}
 					{measured.hasRecentCallsButton ? (
 						<Button
+							disabled={!onOpenSession}
 							size="compact-xs"
 							variant="subtle"
 							onClick={(e) => {
@@ -1155,7 +1123,6 @@ function SubagentInner({
 					fileChanges={fileChanges}
 					onTogglePrompt={onTogglePrompt}
 					onToggleFileChanges={onToggleFileChanges}
-					onResolveOverride={onResolveOverride}
 					viewTargets={viewTargets}
 					viewControls={viewControls}
 				/>
@@ -1198,7 +1165,6 @@ function SubagentBody({
 	fileChanges,
 	onTogglePrompt,
 	onToggleFileChanges,
-	onResolveOverride,
 	viewTargets,
 	viewControls,
 }: {
@@ -1207,7 +1173,6 @@ function SubagentBody({
 	fileChanges?: SubagentFileChangesData;
 	onTogglePrompt?: () => void;
 	onToggleFileChanges?: () => void;
-	onResolveOverride?: () => void;
 	/** The card's viewer bodies (prompt / result) + the shell's view controls. */
 	viewTargets?: readonly VListViewTarget[];
 	viewControls?: VListViewControls;
@@ -1328,39 +1293,6 @@ function SubagentBody({
 			</div>,
 		);
 		top += measured.pendingBlockHeight;
-	}
-
-	// resolveOverride button.
-	if (measured.resolveOverrideHeight > 0) {
-		parts.push(
-			<div
-				key="resolve"
-				style={{
-					position: "absolute",
-					top,
-					left: 0,
-					right: 0,
-					height: measured.resolveOverrideHeight,
-					paddingLeft: BLOCK_PADDING_X,
-					paddingRight: BLOCK_PADDING_X,
-					paddingBottom: BLOCK_PADDING_X,
-					boxSizing: "border-box",
-				}}
-			>
-				<Button
-					size="compact-xs"
-					variant="light"
-					color="yellow"
-					onClick={(e) => {
-						e.stopPropagation();
-						onResolveOverride?.();
-					}}
-				>
-					{labels.resolveOverride}
-				</Button>
-			</div>,
-		);
-		top += measured.resolveOverrideHeight;
 	}
 
 	// File changes: what the child wrote to disk. Rows reuse the recent-call geometry

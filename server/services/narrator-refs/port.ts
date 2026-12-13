@@ -16,6 +16,8 @@ export interface RefOperationOptions {
 	 * enter the client document until real content is appended.
 	 */
 	bumpMessageVersion?: boolean;
+	/** An initial assignment recorded with the first user message; never schedules a turn. */
+	messageTask?: { senderId: string; text: string };
 	/** Tool-loading state committed in the same transaction as the notice and ref. */
 	enabledTools?: string[];
 }

@@ -5,7 +5,7 @@
  * ## Why the bound uses pure-function tests
  *
  * This code decides "give the model another pass". Getting it wrong is not a cosmetic
- * bug: an unbounded loop burns money and holds the parent's tool call open forever. So
+ * bug: an unbounded loop burns money in a session that runs independently. So
  * the bound needs tests that pin the exact pass at which it stops — and driving
  * `runSubagentLoop` to that point would need `mock.module`, which in Bun is process-wide
  * pollution. The repository's established seam for loop decisions is a pure planner
@@ -121,7 +121,7 @@ describe("the bound actually bounds", () => {
 		// The load-bearing case. Every pass calls tools, so the stall counter never fires —
 		// this is the alternation the stall rule alone cannot catch, and it is why a subagent
 		// needs a pass cap the primary narrator does not: a primary session is long-lived and
-		// watched by a human, while this run holds its parent's tool call open the whole time.
+		// watched by a human, while the child may be running unattended.
 		const { plans } = runPasses({ results: [PROGRESS] });
 		const continued = plans.filter((plan) => plan.action === "continue");
 		expect(continued).toHaveLength(MAX_SUBAGENT_CONTINUATION_PASSES);
@@ -324,10 +324,8 @@ describe("when continuation must not happen at all", () => {
 	});
 });
 
-describe("the stop note the parent receives", () => {
-	// A subagent owes its parent a tool_result. The bound stopping a run is not an error
-	// (the work that happened is real), so the ONLY thing distinguishing a bounded stop
-	// from a finished answer is this text.
+describe("the stop note for the child session", () => {
+	// A bounded stop is distinguished from a completed answer in the child transcript.
 	const stalled = {
 		action: "stop" as const,
 		cause: "spec" as const,
@@ -367,7 +365,7 @@ describe("the stop note the parent receives", () => {
 describe("the continuation prompt", () => {
 	test("states that the budget is finite, and what remains", () => {
 		// Without this a subagent has no way to know its self-continuations end, so it may
-		// keep deferring the summary it owes its parent to a pass that never comes.
+		// keep deferring its summary to a pass that never comes.
 		const prompt = buildSubagentContinuationPrompt({
 			cause: "spec",
 			task: DOING,
@@ -768,12 +766,16 @@ describe("persisted continuation reaches the next executor request", () => {
 				parentNarratorId: delegated ? parentNarratorId : null,
 				...(delegated && {
 					policySourceNarratorId: parentNarratorId,
-					runtimeRegistrationJson: delegationRegistration(parentNarratorId, "general"),
+					runtimeRegistrationJson: {
+						...delegationRegistration(parentNarratorId, "general"),
+						historyPlacement: { toolUseId },
+					},
 				}),
 				traits: delegated
 					? withRuntimePolicyTrait(["standalone"], compileDelegationPolicy({ template: "general" }))
 					: ["standalone"],
 				model,
+				cwd: process.env.HOME,
 				autoContinuationOverride: "always",
 				createdAt: now,
 				updatedAt: now,
@@ -851,14 +853,12 @@ describe("persisted continuation reaches the next executor request", () => {
 		);
 		try {
 			expect(process.env.NARRAFORK_TEST).toBe("1");
-			// A delegated run: the ordinary run entry plus a registered result destination.
+			// The child keeps its mounted transcript without a live result destination.
 			const handle = await startNarratorRun({
 				narratorId,
 				locale: "en",
 				text: "",
 				principal: null,
-				binding: { deliverTo: { narratorId: parentNarratorId, toolUseId } },
-				foreground: true,
 			});
 			expect(handle.started).toBe(true);
 			const result = await handle.terminal;
@@ -883,7 +883,8 @@ describe("persisted continuation reaches the next executor request", () => {
 			// A retry must neither grant another Spec continuation nor spend its budget again.
 			expect(injections).toHaveLength(1);
 			const injection = injections[0];
-			expect(injection?.parentToolUseId).toBe(toolUseId);
+			expect(rows.find((row) => row.contentText === prompt)?.parentToolUseId).toBe(toolUseId);
+			expect(injection?.parentToolUseId).toBeNull();
 			const content = injection?.contentText;
 			if (!content) throw new Error("expected the persisted continuation sys row");
 			expect(content).toContain("Self-continuations left");

@@ -20,6 +20,7 @@ import { integrationAuthorityService } from "../integration-authority-service";
 import { integrationResourceBindingService } from "../integration-resource-binding-service";
 import { createOAuthGrant, revokeOAuthGrantForUser } from "../oauth-grant-service";
 import { resolveOAuthNarratorRuntimePolicy } from "../oauth-narrator-runtime-policy";
+import { captureWorkerRejection } from "./narrator-worker-fixture";
 
 const ids = {
 	user: generateId(),
@@ -685,9 +686,11 @@ describe("OAuth narrator runtime policy", () => {
 			bufferedAt: new Date().toISOString(),
 		});
 		await revokeOAuthGrantForUser({ grantId: ids.grant, userId: ids.user });
-		await expect(resolveOAuthNarratorRuntimePolicy(ids.narrator, ids.user)).rejects.toMatchObject({
-			code: "OAUTH_RUNTIME_FORBIDDEN",
-		});
+		// Bun 1.4.3's async matchers can block reentrant messages from this same Worker.
+		// Await the operation outside expect, preserving its real error and all revocation checks.
+		expect(
+			await captureWorkerRejection(resolveOAuthNarratorRuntimePolicy(ids.narrator, ids.user)),
+		).toMatchObject({ code: "OAUTH_RUNTIME_FORBIDDEN" });
 		const buffered = await db.query.narratorBufferedMessages.findMany({
 			where: eq(narratorBufferedMessages.narratorId, ids.narrator),
 		});

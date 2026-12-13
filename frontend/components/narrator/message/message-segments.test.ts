@@ -291,3 +291,54 @@ describe("mergeStreamingSnapshotBlocks", () => {
 		expect(blocks.map((b) => (b.type === "text" ? b.text : ""))).toEqual(["first", "second"]);
 	});
 });
+
+describe("resolveAllToolCallsFromMsg input fallback", () => {
+	test("an empty inputJson on the block never hides the persisted input", () => {
+		const msg = rowWithElements(
+			{
+				role: "assistant",
+				toolCalls: [
+					{
+						id: "tc",
+						messageId: "message",
+						toolUseId: "read",
+						toolName: "Read",
+						status: "success",
+						inputJson: { file_path: "stage_amount.go", offset: 1, limit: 210 },
+					},
+				],
+			},
+			[
+				{
+					type: "tool_use",
+					id: "read",
+					name: "Read",
+					inputJson: {},
+					status: "success",
+					tcId: "tc",
+				},
+			],
+		) as unknown as NarratorMsg;
+		expect(resolveAllToolCallsFromMsg(msg)[0]?.inputJson).toEqual({
+			file_path: "stage_amount.go",
+			offset: 1,
+			limit: 210,
+		});
+	});
+
+	test("an empty block inputJson falls back to the raw block input", () => {
+		const msg = rowWithElements({ role: "assistant" }, [
+			{
+				type: "tool_use",
+				id: "grep",
+				name: "Grep",
+				inputJson: {},
+				input: { pattern: "Scale|invoiceCurrencyScale", path: "invoice_credit_note.go" },
+			},
+		]) as unknown as NarratorMsg;
+		expect(resolveAllToolCallsFromMsg(msg)[0]?.inputJson).toEqual({
+			pattern: "Scale|invoiceCurrencyScale",
+			path: "invoice_credit_note.go",
+		});
+	});
+});

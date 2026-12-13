@@ -466,100 +466,6 @@ function expectRecoveredEnglish(baseline: string) {
 	expect(languageUpdates(last)).toHaveLength(1);
 }
 
-test("HTTP Continue adopts at unfinished Await recovery admission, not at a delayed continuation", async () => {
-	const baseline = await initialChineseTurn();
-	await persistUnfinishedAwait();
-	await englishOwnerPreference();
-	const { watchTool } = await import("../../lib/agent/tools/watch");
-	const release = Promise.withResolvers<void>();
-	releases.add(release.resolve);
-	const wait = spyOn(watchTool, "execute").mockImplementation(async () => {
-		await release.promise;
-		return { output: "Observation registered", metadata: { kind: "watch", status: "watching" } };
-	});
-	const app = await ownerRoutes();
-	const response = await app.request(`/${recipient}/continue`, { method: "POST" });
-	expect(response.status).toBe(200);
-	expect(await response.json()).toMatchObject({ recovering: 1 });
-	await waitUntil(() => wait.mock.calls.length === 1, "recovery Watch registration");
-	expect(wait).toHaveBeenCalledTimes(1);
-	expect(recipientRow().replyContext).toEqual(en);
-	expect(requests).toHaveLength(1);
-	// A second rejected click cannot replace the accepted pair.
-	await db
-		.update(userPreferences)
-		.set({ language: "zh-CN", replyInUserLanguage: false })
-		.where(eq(userPreferences.userId, "user-a"));
-	const rejected = await app.request(`/${recipient}/continue`, { method: "POST" });
-	expect(rejected.status).toBe(400);
-	expect(recipientRow().replyContext).toEqual(en);
-	release.resolve();
-	await idle(2);
-	expectRecoveredEnglish(baseline);
-}, 15_000);
-
-test("recovery without candidates or with a live owner never adopts the human pair", async () => {
-	await initialChineseTurn();
-	const { resumeIncompleteAgentWorkForContinue, startRecoveryWatchBatch } = await import(
-		"../narrator-subagent-recovery"
-	);
-	const input = {
-		narratorId: recipient,
-		locale: "en" as const,
-		replyInUserLanguage: true,
-		userId: "user-a",
-		humanReplyContext: en,
-	};
-	expect(await resumeIncompleteAgentWorkForContinue(input)).toEqual({
-		recovering: false,
-		items: [],
-	});
-	expect(recipientRow().replyContext).toEqual(zh);
-	const { tryClaimExecution } = await import("../agent-runtime/ownership");
-	const owner = tryClaimExecution(recipient, "run");
-	if (!owner) throw new Error("Could not claim fixture owner");
-	try {
-		await expectRejectedMessage(
-			startRecoveryWatchBatch({ ...input, aliases: ["missing"] }),
-			"already running",
-		);
-		expect(recipientRow().replyContext).toEqual(zh);
-	} finally {
-		owner.release();
-	}
-	expect(requests).toHaveLength(1);
-}, 15_000);
-
-test.each([
-	true,
-	false,
-])("recovery Watch registration adopts only explicit human policy (human=%s)", async (human) => {
-	const baseline = await initialChineseTurn();
-	const { startRecoveryWatchBatch } = await import("../narrator-subagent-recovery");
-	await startRecoveryWatchBatch({
-		narratorId: recipient,
-		aliases: ["fixture-missing-agent"],
-		locale: "en",
-		replyInUserLanguage: true,
-		userId: "user-a",
-		...(human ? { humanReplyContext: en } : {}),
-	});
-	// Recovery only registers Watch and releases the parent. A later explicit
-	// continuation (or a real completion notice) starts the next model request.
-	expect(requests).toHaveLength(1);
-	expect(recipientRow().status).toBe("idle");
-	expect(recipientRow().replyContext).toEqual(human ? en : zh);
-	await continueNarrator(recipient, "en", true);
-	await idle(2);
-	if (human) expectRecoveredEnglish(baseline);
-	else {
-		expect(recipientRow().replyContext).toEqual(zh);
-		expect(requests[1].pair).toEqual(zh);
-		expect(requests[1].system).toBe(baseline);
-		expect(languageUpdates(requests[1])).toHaveLength(0);
-	}
-}, 15_000);
-
 test("idle HTTP goal adopts through the mailbox message transaction before its first provider request", async () => {
 	const baseline = await initialChineseTurn();
 	await englishOwnerPreference();
@@ -610,27 +516,8 @@ test("refused outline goal leaves the adopted language and mailbox unchanged", a
 	expect(requests).toHaveLength(1);
 }, 15_000);
 
-function markRecipientDelivering() {
-	seedTool(sender, "external-agent-call", "Agent");
-	const registration = recipientRow().runtimeRegistrationJson;
-	if (!registration?.run) throw new Error("Missing persisted run registration");
-	db.update(narrators)
-		.set({
-			status: "working",
-			runtimeRegistrationJson: {
-				...registration,
-				run: {
-					...registration.run,
-					deliverTo: {
-						narratorId: sender,
-						toolUseId: "external-agent-call-use",
-						toolCallId: "external-agent-call",
-					},
-				},
-			},
-		})
-		.where(eq(narrators.id, recipient))
-		.run();
+function markRecipientWorking() {
+	db.update(narrators).set({ status: "working" }).where(eq(narrators.id, recipient)).run();
 	db.update(narrators).set({ status: "archived" }).where(eq(narrators.id, sender)).run();
 }
 async function waitForRestartManifestCleanup() {
@@ -650,7 +537,7 @@ test("manual restart Continue adopts only after registrations succeed and only f
 		.set({ status: "running", executionAttempt: 1, executionIdentityVersion: 1 })
 		.where(eq(narratorToolCalls.toolUseId, "recovery-await"))
 		.run();
-	markRecipientDelivering();
+	markRecipientWorking();
 	const restart = await import("../restart-recovery-service");
 	const handoff = await import("../recovery-handoff");
 	const coordinator = await import("../update-coordinator");
@@ -662,6 +549,9 @@ test("manual restart Continue adopts only after registrations succeed and only f
 	handoff.resetRecoveryHandoffForTests();
 	coordinator.resetUpdateCoordinationForTests();
 	try {
+		coordinator.registerNarratorLoop(recipient, "en");
+		await restart.prepareSignalRestartRecovery();
+		coordinator.resetUpdateCoordinationForTests();
 		const prepared = await restart.prepareOrdinaryRestartRecovery({
 			narratorIds: new Set(),
 			toolCallIds: new Set(),
@@ -720,7 +610,7 @@ test.each([
 	"cancelled",
 ] as const)("carried restart target adopts only when its own run is accepted (%s)", async (state) => {
 	const baseline = await initialChineseTurn();
-	markRecipientDelivering();
+	markRecipientWorking();
 	const restart = await import("../restart-recovery-service");
 	const handoff = await import("../recovery-handoff");
 	const coordinator = await import("../update-coordinator");
@@ -730,6 +620,9 @@ test.each([
 	handoff.resetRecoveryHandoffForTests();
 	coordinator.resetUpdateCoordinationForTests();
 	try {
+		coordinator.registerNarratorLoop(recipient, "en");
+		await restart.prepareSignalRestartRecovery();
+		coordinator.resetUpdateCoordinationForTests();
 		const prepared = await restart.prepareOrdinaryRestartRecovery({
 			narratorIds: new Set(),
 			toolCallIds: new Set(),

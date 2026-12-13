@@ -88,6 +88,23 @@ describe("the upgrade request", () => {
 		expect(
 			buildUpgradePayload("n1", { name: "Crew", baseBranch: "", brief: "" }, "Feature work"),
 		).toEqual({ fromNarratorId: "n1", name: "Crew" });
+		// P3a: an untouched base suggestion is not sent (the server picks); a typed one is.
+		expect(
+			buildUpgradePayload("n1", {
+				name: "Crew",
+				baseBranch: "feature/x",
+				baseBranchTyped: false,
+				brief: "",
+			}),
+		).toEqual({ fromNarratorId: "n1", name: "Crew" });
+		expect(
+			buildUpgradePayload("n1", {
+				name: "Crew",
+				baseBranch: "feature/x",
+				baseBranchTyped: true,
+				brief: "",
+			}),
+		).toEqual({ fromNarratorId: "n1", name: "Crew", baseBranch: "feature/x" });
 	});
 
 	test("the dialog's draft starts with the title as its value and is checked like a new team", () => {
@@ -119,6 +136,35 @@ describe("the upgrade request", () => {
 		expect(payload).toBeNull();
 		expect(untitled.current.nameError).toBeTruthy();
 		untitled.unmount();
+	});
+
+	test("P3a: the base starts as the suggestion once it is known, until someone types", () => {
+		const client = new QueryClient();
+		let suggestion: string | undefined;
+		const draft = mountHook(
+			() => useTeamDraft({ initialName: "Feature work", suggestedBaseBranch: suggestion }),
+			client,
+		);
+		expect(draft.current.baseBranch).toBe("");
+		// The checkout's branch arrives with the listing: the next render shows it.
+		suggestion = "feature/linked";
+		act(() => draft.current.setName("Feature work, stacked"));
+		expect(draft.current.baseBranch).toBe("feature/linked");
+		expect(draft.current.baseBranchTyped).toBe(false);
+		let payload = null as ReturnType<TeamDraft["submit"]>;
+		act(() => {
+			payload = draft.current.submit();
+		});
+		expect(payload).toEqual({ name: "Feature work, stacked", baseBranch: "feature/linked" });
+		// Typed (even cleared) wins over the suggestion; reset brings the suggestion back.
+		act(() => draft.current.setBaseBranch(""));
+		expect(draft.current.baseBranch).toBe("");
+		act(() => draft.current.setBaseBranch("release"));
+		expect(draft.current.baseBranch).toBe("release");
+		expect(draft.current.baseBranchTyped).toBe(true);
+		act(() => draft.current.reset());
+		expect(draft.current.baseBranch).toBe("feature/linked");
+		draft.unmount();
 	});
 
 	test("refusals are worded per code in both locales; others fall back", async () => {

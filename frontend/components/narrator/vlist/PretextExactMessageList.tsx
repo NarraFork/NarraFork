@@ -14,10 +14,9 @@
 import { useCurrentUser } from "@frontend/hooks/useAuth";
 import { useLocalPref } from "@frontend/hooks/useLocalPref";
 import { useMobileViewport } from "@frontend/hooks/useMobileViewport";
-import { useInterruptNarrator, useResumeRecoverySubagents } from "@frontend/hooks/useNarrator";
+import { useInterruptNarrator } from "@frontend/hooks/useNarrator";
 import { type NarratorWSCallbacks, useNarratorWS } from "@frontend/hooks/useNarratorWS";
 import { useNarratorPermissionsCapability } from "@frontend/hooks/usePlatform";
-import { useSubagentOutputCounts } from "@frontend/hooks/useSubagentOutputCounts";
 import { useNarratorCurrentTask } from "@frontend/hooks/useTaskBoard";
 import { useUserPreferences } from "@frontend/hooks/useUserPreferences";
 import { narratorsApi } from "@frontend/lib/api/narrators";
@@ -27,6 +26,8 @@ import { formatLocaleNumber } from "@frontend/lib/intl-format";
 import { registerIOSScrollToTopTarget } from "@frontend/lib/ios-scroll-to-top";
 import {
 	NARRATOR_COLUMN_GUTTER_PX,
+	NARRATOR_MOBILE_GUTTER_PX,
+	NARRATOR_ROW_GUTTER_PX,
 	narratorColumnPlaceholderStyle,
 	resolveNarratorColumnWidth,
 } from "@frontend/lib/narrator-content-column";
@@ -39,10 +40,15 @@ import {
 import { Anchor, Box, Group, Loader, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { messageBody } from "@shared/narrator-blocks/message-blocks";
+import type { NarratorRound, NarratorRoundsPage } from "@shared/narrator-rounds";
 import { resolveVisibleWindow } from "@shared/pretext-layout";
+import type { MeasuredElement } from "@shared/pretext-layout/prepared-block";
 import { liveTailSignature } from "@shared/pretext-layout/reasoning-live-tail";
+import type { ElementSpec } from "@shared/pretext-layout/segment-adapter";
+import { findLatestTeamStatusKey } from "@shared/pretext-layout/team-status-notice";
 import type { ToolCappedDetail } from "@shared/pretext-layout/tool-detail";
 import { normalizeSubagentToolInputSummary } from "@shared/subagent-tool-summary";
+import { useQueryClient } from "@tanstack/react-query";
 import {
 	forwardRef,
 	lazy,
@@ -108,12 +114,25 @@ import type { InlinePermissionData } from "./measure/measure-permission";
 import type { MeasuredSubagent } from "./measure/measure-subagent";
 import { type MeasuredToolCall, toolCardInnerWidth } from "./measure/measure-tool-call";
 import type { MeasuredCollapsibleTrace } from "./measure/measure-tool-run";
+import { isStreamingKey } from "./measure-cache";
 import type { RenderLod } from "./prepared-block";
 import {
 	ReasoningTranslationVisibilityContext,
 	useReasoningTranslationVisibility,
 } from "./reasoning-translation-visibility";
+import { measureElement } from "./registry";
 import { resolveRenderExtra } from "./render-registry";
+import { formatRoundFoldTitle } from "./round-group-compose";
+import { roundHeadMessageId } from "./round-head-key";
+import type { RoundRailLabels } from "./round-rail/RoundRail";
+import { RoundRail } from "./round-rail/RoundRail";
+import {
+	readRoundFavorites,
+	toggleRoundFavorite as toggleRoundFavoriteSeq,
+	writeRoundFavorites,
+} from "./round-rail/round-rail-favorites";
+import { resolveActiveRoundIndex } from "./round-rail/round-rail-geometry";
+import { narratorRoundsQueryKey, useNarratorRounds } from "./round-rail/useNarratorRounds";
 import { resolveTextExpansionPreference } from "./segment-adapter";
 import { type UsePretextDocumentResult, usePretextDocument } from "./usePretextDocument";
 import { useReasoningTranslationLivePatches } from "./useReasoningTranslationLivePatches";
@@ -130,7 +149,6 @@ import {
 import { useVListTraceBindings } from "./useVListTraceBindings";
 import { useVListWindowRows } from "./useVListWindowRows";
 import { VListContentViewModal } from "./VListContentViewModal";
-import { VListUserMarkers } from "./VListUserMarkers";
 import { useVListAskInPassing } from "./vlist-ask-in-passing-bridge";
 import { askInPassingBlock } from "./vlist-ask-in-passing-sync";
 import { resolveVListBlockTarget, toolUseIdFromBlockId } from "./vlist-block-target";
@@ -172,6 +190,7 @@ import {
 	sourceIdsForItem,
 } from "./vlist-exact-layout";
 import {
+	foldedChildInteractionSig,
 	ownerRequestKey,
 	type RowInteraction,
 	type RowToggles,
@@ -182,6 +201,8 @@ import {
 	rowInteractionSig,
 	rowSelectionBlockIds,
 	sameRowInteraction,
+	TOGGLEABLE_CARD_KINDS,
+	TRACE_KINDS,
 	TRACE_ROW_INTERACTION_KINDS,
 } from "./vlist-exact-row-state";
 import {
@@ -252,6 +273,7 @@ import {
 	type VListInteractionState,
 } from "./vlist-interaction-state";
 import {
+	type JumpScrollAlign,
 	jumpTargetItemIndex,
 	jumpTargetMessageId,
 	jumpTargetScrollTop,
@@ -333,21 +355,11 @@ import {
 } from "./vlist-spec-carryover-actions";
 import { isSpecTaskLiveItem, resolveSpecTaskLiveGate } from "./vlist-spec-task-live";
 import { nextStreamAnimEpoch } from "./vlist-stream-anim-extra";
-import { useSubagentRecoveryDismiss } from "./vlist-subagent-recovery-dismiss";
 import { resolveSwipeAnchorRowIndex } from "./vlist-swipe-anchor";
 import { buildTailMeta, type TailMetaMessage } from "./vlist-tail-meta";
 import { installVListTextDragGuard } from "./vlist-text-drag";
 import { buildToolMetaIndex } from "./vlist-tool-meta";
 import { hostsUnpredictableBlock } from "./vlist-unpredictable-blocks";
-import {
-	collectVListCompactMarkerSemantics,
-	collectVListUserMarkerSemantics,
-	projectVListCompactMarkers,
-	projectVListUserMarkers,
-	resolveVListUserMarkerScrollTop,
-	type VListCompactMarker,
-	type VListUserMarker,
-} from "./vlist-user-markers";
 import { mergePinnedRowIndices, resolvePinnedRowIndices } from "./vlist-virtualization";
 import { createVListVisibleViewport } from "./vlist-visible-viewport";
 import { createVisualStateStore } from "./vlist-visual-state";
@@ -386,7 +398,6 @@ const SEGMENT_GAP = 12;
  * index. Matches the canvas top padding, so the turn reads as the top of a page
  * rather than being flush against the viewport edge.
  */
-const VLIST_USER_MARKER_JUMP_LEAD = PAGE_PADDING;
 const BOTTOM_DISTANCE_EPSILON = 1;
 const STREAMING_PLACEHOLDER_ID = "__streaming__";
 /** Scroll distance from the top within which an upward gesture may auto-load older history. */
@@ -402,6 +413,9 @@ const OLDER_HEADER_HEIGHT = 40;
  */
 const TOOL_RUN_FRAME_BG = "color-mix(in srgb, var(--mantine-color-body) 50%, transparent)";
 const TOOL_RUN_FRAME_BORDER = "1px solid var(--mantine-color-default-border)";
+
+/** 稳定的空轮次表（同 EMPTY_ROUNDS 的理由：不能每帧造新引用）。 */
+const EMPTY_ROUND_RAIL_ROUNDS: readonly NarratorRound[] = [];
 
 type ScrollRef = RefObject<HTMLElement | null> | ((node: HTMLDivElement | null) => void);
 
@@ -466,6 +480,13 @@ type PretextExactMessageListProps = {
 	 * source message id + seq whenever it changes.
 	 */
 	onVisibleMessagesChange?: (last: { id: string; seq: number | null } | null) => void;
+	/**
+	 * 视口顶部那条消息的 seq（导航轨「当前轮」高亮用）。
+	 *
+	 * 与 `onVisibleMessagesChange` 分开：那个报的是**最后**可见的一条，用于未读
+	 * 计数；高亮要的是**最上面**一条。两者同时变化会让人以为是一件事。
+	 */
+	onTopVisibleSeqChange?: (seq: number | null) => void;
 };
 
 /**
@@ -565,12 +586,137 @@ export const PretextExactMessageList = memo(
 				selectedMessageIds: messageSelectedIds,
 				onToggleMessageSelect,
 				onVisibleMessagesChange,
+				onTopVisibleSeqChange,
 			} = props;
+			const { t, i18n } = useTranslation("narrator");
 			const lod = useRenderLod() as RenderLod;
 			// Advanced-animation preference (same key AppRootLayout writes to <html>);
 			// gates the streaming tail's per-grapheme fade-in. Reactive so toggling the
 			// setting takes effect without a reload.
 			const [advancedAnim] = useLocalPref("narrafork_advanced_anim");
+			// 整轮折叠开关（外观设置里的「折叠已完成的轮次」，默认开）。Reactive：
+			// 切换后立刻重建文档，不需要刷新。
+			const [roundFoldingEnabled] = useLocalPref("narrafork_round_folding");
+			/**
+			 * 后端轮次索引：折叠条的**时长唯一来源**。
+			 *
+			 * 不从被折叠元素上取时间 —— 实测那条路走不通：折叠区间里只有用户气泡带
+			 * `createdAt`，工具卡的 data 不带时间戳，最终回复是 markdown（data 就是一个
+			 * 纯字符串）。于是「轮首 → 收尾」两端永远取不齐，折叠条只剩光秃秃的「已处理」。
+			 *
+			 * 后端已经算好了每一轮的 `startedAt / repliedAt`（一条聚合 SQL），直接用它。
+			 */
+			const [roundsSeed, setRoundsSeed] = useState<{
+				narratorId: string;
+				ready: boolean;
+				page?: NarratorRoundsPage;
+			}>(() => ({ narratorId: narratorId ?? "", ready: false }));
+			const activeRoundsSeed =
+				roundsSeed.narratorId === (narratorId ?? "") ? roundsSeed : undefined;
+			const roundIndexEnabled = Boolean(narratorId) && !suspended && !dataSource;
+			const {
+				rounds: indexedRounds,
+				compactions: roundCompactions,
+				hasMore: roundsHasMore,
+				loadOlder: loadOlderRounds,
+			} = useNarratorRounds(narratorId, {
+				enabled: roundIndexEnabled,
+				seedPage: activeRoundsSeed?.page,
+				waitForSeed: !activeRoundsSeed?.ready,
+			});
+			/** 轮首消息 id → 本轮用量（时长 + token）。按 messageId 对：spec 上没有 seq。 */
+			const roundUsageByMessageId = useMemo(() => {
+				const map = new Map<string, { durationMs?: number; tokens?: number }>();
+				for (const round of indexedRounds) {
+					const durationMs =
+						typeof round.startedAt === "number" && typeof round.repliedAt === "number"
+							? round.repliedAt - round.startedAt
+							: undefined;
+					const entry: { durationMs?: number; tokens?: number } = {};
+					if (typeof durationMs === "number" && durationMs > 0) entry.durationMs = durationMs;
+					if (typeof round.tokens === "number" && round.tokens > 0) entry.tokens = round.tokens;
+					if (entry.durationMs !== undefined || entry.tokens !== undefined) {
+						map.set(round.messageId, entry);
+					}
+				}
+				return map;
+			}, [indexedRounds]);
+			/**
+			 * 导航轨的「当前轮」—— 视口顶部那条消息属于哪一轮。
+			 *
+			 * 判据（`resolveActiveRoundIndex`）：`round.seq <= 顶部 seq` 的最后一轮。
+			 * 顶部 seq 由列表在上报 effect 里给（`onTopVisibleSeqChange`），所以这里
+			 * 只需要把「顶部在哪」与「轮次表」合成一个下标。
+			 *
+			 * 判不出时给 -1（轨道一根都不亮），不猜第一轮：猜了会让读者以为自己在
+			 * 第一轮，即使他其实停在别处。
+			 */
+			const [activeRoundSeq, setActiveRoundSeq] = useState<number | null>(null);
+			// 点击导航轨跳转的目标轮 seq：兜底处理贴近底部时 scrollTop 被夹住导致目标轮无法顶到视口顶部的场景，
+			// 一旦用户手动滚动、贴底或切换会话立即清空，交回视口顶部探针。
+			const [jumpedRoundSeq, setJumpedRoundSeq] = useState<number | null>(null);
+			// 视口顶部 seq 的来源有两个：宿主显式给的（只读分享页会传），以及本组件
+			// 自己从 manifest 量的。后者覆盖前者，因为它是本列表真实的可视窗口。
+			const onTopVisibleSeqChangeRef = useRef(onTopVisibleSeqChange);
+			onTopVisibleSeqChangeRef.current = onTopVisibleSeqChange;
+			const reportTopSeq = useCallback((seq: number | null) => {
+				setActiveRoundSeq((current) => (current === seq ? current : seq));
+				onTopVisibleSeqChangeRef.current?.(seq);
+			}, []);
+			const activeRoundIndex = useMemo(
+				() => resolveActiveRoundIndex(indexedRounds, activeRoundSeq ?? undefined),
+				[indexedRounds, activeRoundSeq],
+			);
+			/**
+			 * 轨道用的轮次表：后端索引 + 本地已发但还不进索引的轮。
+			 *
+			 * 不合并的话，导航轨会一直少最后那一根 —— 而那一根正是读者刚发的、最想
+			 * 看到的那一轮。
+			 */
+			const roundRailRounds = useMemo(
+				() => (indexedRounds.length > 0 ? indexedRounds : EMPTY_ROUND_RAIL_ROUNDS),
+				[indexedRounds],
+			);
+			// 收藏：按 narratorId 隔离，读一次即可（同一标签页里只有这条轨道会写）。
+			const [roundFavorites, setRoundFavorites] = useState<Set<string>>(() =>
+				readRoundFavorites(narratorId),
+			);
+			// 换会话要换一整套收藏 —— 上一条会话的收藏绝不能漏到新的上。
+			// biome-ignore lint/correctness/useExhaustiveDependencies: narratorId is the switch signal
+			useEffect(() => {
+				setRoundFavorites(readRoundFavorites(narratorId));
+				setJumpedRoundSeq(null);
+			}, [narratorId]);
+			const toggleRoundFavorite = useCallback(
+				(messageId: string) => {
+					setRoundFavorites((current) => {
+						const next = toggleRoundFavoriteSeq(current, messageId);
+						writeRoundFavorites(narratorId, next);
+						return next;
+					});
+				},
+				[narratorId],
+			);
+			/**
+			 * 导航轨的文案。
+			 *
+			 * 必须在组件里拼（`RoundRail` 的默认标签是英文硬编码）：中文界面下轨道
+			 * 的无障碍名与 tooltip 曾整条是英文 "Round timeline / 30 rounds"，
+			 * 读屏和悬停都看不出这是轮次导航。
+			 */
+			const roundRailLabels = useMemo<RoundRailLabels>(
+				() => ({
+					rail: t("roundRailLabel"),
+					railTitle: (count: number) => t("roundRailTitle", { count }),
+					pendingReply: t("roundRailPendingReply"),
+					favorite: t("roundRailFavorite"),
+					unfavorite: t("roundRailUnfavorite"),
+					emptyRound: t("roundRailEmptyRound"),
+					compacted: t("roundRailCompacted"),
+					cleared: t("roundRailCleared"),
+				}),
+				[t],
+			);
 			/**
 			 * Unified morph driver instead of the keyframe planners. Default OFF — see the key's
 			 * note in `useLocalPref.ts` on why this needs a real browser comparison before it
@@ -929,6 +1075,119 @@ export const PretextExactMessageList = memo(
 			const [heightOverrides, setHeightOverrides] = useState<ReadonlyMap<string, number>>(
 				() => new Map(),
 			);
+			/**
+			 * 整轮折叠条的**盒内预览**集合（轮首 spec 的 key）。
+			 *
+			 * 两级展开的第一级：内容在折叠条盒子里渲染，高度靠实测覆盖。
+			 * 第二级（pinned）见 `roundPinnedOpen`。
+			 */
+			const [roundPreviewOpen, setRoundPreviewOpen] = useState<ReadonlySet<string>>(
+				() => new Set(),
+			);
+			/**
+			 * 已「提升为完整行」的轮（轮首 spec 的 key）。
+			 *
+			 * 这些轮不合成折叠条，整轮回到内联 —— 每个元素都是正常行，拿到完整
+			 * 交互与虚拟化。它是 buildOptions 的输入（会重建文档）。
+			 */
+			const [roundPinnedOpen, setRoundPinnedOpen] = useState<ReadonlySet<string>>(() => new Set());
+			// 换会话时清空折叠展开态与子元素元数据缓存，避免跨会话残留。
+			// biome-ignore lint/correctness/useExhaustiveDependencies: narratorId is the switch signal
+			useEffect(() => {
+				setRoundPreviewOpen(new Set());
+				setRoundPinnedOpen(new Set());
+				foldedChildMetaRef.current.clear();
+			}, [narratorId]);
+			const onToggleRoundPreview = useCallback((roundKey: string) => {
+				if (!roundKey) return;
+				setRoundPreviewOpen((prev) => {
+					const next = new Set(prev);
+					if (next.has(roundKey)) next.delete(roundKey);
+					else next.add(roundKey);
+					return next;
+				});
+			}, []);
+			const onPromoteRound = useCallback((roundKey: string) => {
+				if (!roundKey) return;
+				// 提升时顺带退出预览：否则重建后这一轮虽然内联了，残留的预览记录会
+				// 让它在将来又被折回去时直接以预览态出现。
+				setRoundPreviewOpen((prev) => {
+					if (!prev.has(roundKey)) return prev;
+					const next = new Set(prev);
+					next.delete(roundKey);
+					return next;
+				});
+				setRoundPinnedOpen((prev) => new Set(prev).add(roundKey));
+			}, []);
+			/**
+			 * 折叠配置的**稳定引用**。
+			 *
+			 * 它的每一项都是重建文档的输入，而 `usePretextDocument` 把整个对象放进
+			 * `useMemo` 依赖 —— 每次渲染造一个新字面量会让它判定「变了」→ 重建 →
+			 * 再渲染 → 又是新对象，直接撞上 React #185（Maximum update depth）。
+			 * 三个谓词也一并固定，理由相同。
+			 */
+			const roundFoldOptions = useMemo(
+				() => ({
+					enabled: roundFoldingEnabled,
+					// 子代理的切轮判据不同（它的「用户」消息是父代理派发的任务）。
+					isSubagent,
+					expandedRoundKeys: roundPinnedOpen,
+					previewRoundKeys: roundPreviewOpen,
+					isLiveSpec: (spec: {
+						kind?: string;
+						key?: string;
+						opts?: { streamingContent?: unknown };
+						data?: unknown;
+					}) => {
+						// 流式正文（markdown）的 data 是纯字符串，流式状态记在 opts.streamingContent
+						// 或合成流式行 key 上；必须先检查这两者，否则工具跑完刚出正文就被折起。
+						if (spec.opts?.streamingContent === true) return true;
+						if (typeof spec.key === "string" && isStreamingKey(spec.key)) return true;
+						const data = spec.data as {
+							isStreaming?: unknown;
+							status?: unknown;
+							kind?: unknown;
+						} | null;
+						if (!data || typeof data !== "object") return false;
+						if (data.isStreaming === true) return true;
+						// 待回答的顺路提问（ask-in-passing）把状态记在 `data.kind`；折起来读者就填不了表单。
+						if (spec.kind === "ask-in-passing" && data.kind === "pending") return true;
+						const status = data.status;
+						return (
+							status === "running" ||
+							status === "pending" ||
+							status === "queued" ||
+							status === "initializing"
+						);
+					},
+					readDuration: (spec: { key?: string }) => {
+						const messageId = roundHeadMessageId(spec.key);
+						if (messageId === null) return undefined;
+						return roundUsageByMessageId.get(messageId)?.durationMs;
+					},
+					readTokens: (spec: { key?: string }) => {
+						const messageId = roundHeadMessageId(spec.key);
+						if (messageId === null) return undefined;
+						return roundUsageByMessageId.get(messageId)?.tokens;
+					},
+					buildTitle: ({
+						durationMs,
+						tokens,
+					}: {
+						durationMs: number | undefined;
+						tokens: number | undefined;
+					}) => formatRoundFoldTitle(t("roundFoldDone"), durationMs, tokens),
+				}),
+				[
+					roundFoldingEnabled,
+					isSubagent,
+					roundPinnedOpen,
+					roundPreviewOpen,
+					roundUsageByMessageId,
+					t,
+				],
+			);
 			// Keys whose row currently hosts a dynamic body (assigned during render from
 			// `dynamicRowKeys` below). Read at report time so a reporter that fires after
 			// its row already reverted to the pure-arithmetic form cannot re-introduce a
@@ -988,6 +1247,69 @@ export const PretextExactMessageList = memo(
 				(key: string) => activeInteraction.expanded.get(key),
 				[activeInteraction],
 			);
+			/**
+			 * 按**当前**交互态重测一个被折进来的元素（整轮折叠的盒内预览）。
+			 *
+			 * 为什么需要：`spec.data.folded` 存的是折叠那一刻的 `measured`，那时读者
+			 * 还没打开卡片，快照是收起态。渲染层形态完全取自 `measured.expanded`，
+			 * 于是点击只翻转 `aria-expanded`、高度纹丝不动。
+			 *
+			 * 顶层元素没这个问题 —— 它们每次交互变化都走「重建 → 重测」。折叠内的
+			 * 元素已从顶层序列移走，那条链路覆盖不到，只能在这里补。
+			 *
+			 * 做法是把 adapter 当初用于**这个 key** 的展开判据重新算一遍，并进
+			 * `opts` 再测：`opened`（读者显式选择）与 `lodUserOverride`（显式覆盖档位
+			 * 默认）正是 measure 层读取的两个输入（见 measure-tool-call 的
+			 * `resolveToolCallOpened`）。
+			 *
+			 * 引用必须稳定（ExactRow 的 memo 逐项比较），所以读 ref 而不是列依赖。
+			 */
+			const remeasureFoldedChild = useCallback(
+				(spec: ElementSpec, measured: MeasuredElement): MeasuredElement | undefined => {
+					const state = activeInteractionRef.current;
+					const key = spec.key;
+					if (!key) return undefined;
+					// 只重测「展开态会改变几何」的种类；其余原样返回，避免无谓重算。
+					if (!TOGGLEABLE_CARD_KINDS.has(spec.kind) && !TRACE_KINDS.has(spec.kind)) {
+						return undefined;
+					}
+					const opened = state.expanded.get(key);
+					const lodUserOverride = state.lodUserOverrides.has(key);
+					const showEarlier = state.showEarlier.has(key);
+					const expandedIndices = state.expandedRows.get(key);
+					// 宽度必须用**内容列宽**——`measured` 上没有它（它在 item 层），传 0
+					// 会让换行计算全部退化，测出来的高度是错的。
+					const width = committedContentWidthRef.current;
+					if (!(width > 0)) return undefined;
+					const opts = {
+						...(spec.opts ?? {}),
+						...(opened === undefined ? {} : { opened }),
+						lodUserOverride,
+						...(showEarlier ? { showEarlier: true } : {}),
+						...(expandedIndices && expandedIndices.size > 0 ? { expandedIndices } : {}),
+					};
+					try {
+						const result = measureElement(spec.kind, spec.data, width, lod, opts);
+						return result;
+					} catch {
+						// 测量失败就退回快照：宁可画收起态，也不要让整行渲染崩掉。
+						return undefined;
+					}
+				},
+				[lod],
+			);
+			/**
+			 * 登记一个被折元素。折叠条每次渲染都会走过它的子元素，这里把 measured 与
+			 * collapsesByLod 记下来，补上顶层序列缺失的那份元数据。
+			 *
+			 * 引用必须稳定（ExactRow 的 memo 逐项比较）。
+			 */
+			const registerFoldedChild = useCallback(
+				(key: string, measured: MeasuredElement, collapsesByLod: boolean) => {
+					foldedChildMetaRef.current.set(key, { measured, collapsesByLod });
+				},
+				[],
+			);
 			const resolveLodUserOverride = useCallback(
 				(key: string) => activeInteraction.lodUserOverrides.has(key),
 				[activeInteraction],
@@ -1038,7 +1360,6 @@ export const PretextExactMessageList = memo(
 			// `{_truncated, preview, _hints}` produced an EMPTY header summary — the reason
 			// Edit/Read rows showed just the tool name while their expanded detail (which
 			// fetches the full payload) looked fine.
-			const { t, i18n } = useTranslation("narrator");
 			// Every localized string the vlist paints comes from one place (the vlist
 			// layers themselves import no i18n — see CONTRACT.md §0). `adapterLabels` feeds
 			// the pure adapter's measured card / trace text and exact tool summaries;
@@ -1140,6 +1461,25 @@ export const PretextExactMessageList = memo(
 				new Map(),
 			);
 			const collapsesByLodByKeyRef = useRef<Map<string, boolean>>(new Map());
+			/**
+			 * 折叠内元素的元数据：`key → { measured, collapsesByLod }`。
+			 *
+			 * ⚠️ 为什么需要这张表：整轮折叠把轮中的元素从**顶层序列**移走后，它们同时
+			 * 失去了三样东西，而这三样都按顶层 items 建立 ——
+			 *   - `collapsesByLodByKeyRef`（决定点击写 expanded 还是 lodUserOverrides）
+			 *   - `measuredByKeyRef`（`onToggle` 用它算「现在是什么状态」）
+			 *   - `index.itemByKey`（上面两者共同的查找入口）
+			 *
+			 * 于是点了折进去的卡片会写进一个**重建后读不到**的 key：`aria-expanded`
+			 * 翻了，几何却不变（实测 405 次重测里 `opened` 恒为 undefined）。
+			 *
+			 * 这条通道把它们补回来：折叠条渲染时登记自己的子元素，读写都走这里。
+			 * 用 ref 而非 state —— 它只是查找表，登记本身不该触发重渲染；真正的
+			 * 重渲染由交互状态变化（`setInteraction`）驱动。
+			 */
+			const foldedChildMetaRef = useRef<
+				Map<string, { measured: MeasuredElement; collapsesByLod: boolean }>
+			>(new Map());
 			/**
 			 * Fold transition (see vlist-fold-animation.ts).
 			 *
@@ -1291,7 +1631,7 @@ export const PretextExactMessageList = memo(
 			 *
 			 * Assigned during render (below, once the layout and the window are known) rather
 			 * than closed over here, because this callback is created before either exists. It
-			 * is the same render-time ref assignment `resumeRecoveryRef` uses, and it keeps the
+			 * is a render-time ref assignment, which keeps the
 			 * capture reading the committed values instead of a stale copy.
 			 */
 			const readFoldGeometryRef = useRef<
@@ -1452,11 +1792,11 @@ export const PretextExactMessageList = memo(
 					if (cached) return cached;
 					const toggles: RowToggles = {
 						onToggle: () => {
-							const current = resolveRowOpenState(
-								measuredByKeyRef.current.get(key),
-								activeInteractionRef.current,
-								key,
-							);
+							// 折叠内元素的 measured 只存在于 `foldedChildMetaRef`（它们不在
+							// 顶层索引里），所以先查那边再看顶层。
+							const measuredNow =
+								foldedChildMetaRef.current.get(key)?.measured ?? measuredByKeyRef.current.get(key);
+							const current = resolveRowOpenState(measuredNow, activeInteractionRef.current, key);
 							captureFoldBefore(key);
 							// A per-key OVERRIDE of the level's default fold — NOT an LOD step, and the
 							// distinction is load-bearing.
@@ -1484,16 +1824,20 @@ export const PretextExactMessageList = memo(
 							// Which means this branch must NOT be turned into a real level step (nor
 							// gain one alongside the override) without giving the two controllers a
 							// shared cancel boundary. Pinned by vlist-fold-wiring.test.ts.
-							if (collapsesByLodByKeyRef.current.get(key) === true) {
+							// 折叠内元素不在顶层 map 里，它们的 collapsesByLod 由折叠条登记到
+							// `foldedChildMetaRef`。查不到再退回顶层那张表。
+							const collapsesByLod =
+								foldedChildMetaRef.current.get(key)?.collapsesByLod ??
+								collapsesByLodByKeyRef.current.get(key);
+							if (collapsesByLod === true) {
 								setInteraction((prev) => toggleVListLodUserOverride(prev, key));
 							} else {
 								setInteraction((prev) => setVListExpanded(prev, key, !current));
 							}
 						},
 						onToggleItems: () => {
-							const measured = measuredByKeyRef.current.get(key) as
-								| { header?: { opened?: boolean } }
-								| undefined;
+							const measured = (foldedChildMetaRef.current.get(key)?.measured ??
+								measuredByKeyRef.current.get(key)) as { header?: { opened?: boolean } } | undefined;
 							captureFoldBefore(key);
 							setInteraction((prev) =>
 								setVListExpanded(prev, key, !(measured?.header?.opened ?? false)),
@@ -1621,41 +1965,6 @@ export const PretextExactMessageList = memo(
 				},
 				[captureFoldBefore],
 			);
-
-			// Subagent-recovery card submit. The card's row set tracks DESELECTED indices
-			// (it starts fully selected), so the payload is derived by subtracting them
-			// from the measured row list.
-			//
-			// Same referential-stability requirement as `terminateRunningTool`: this is
-			// handed to EVERY mounted row, and the ExactRow memo compares it identity-wise.
-			// `useMutation`'s result object and `activeInteraction` both change identity on
-			// render, so they are read through refs at call time instead of captured as
-			// dependencies — otherwise a one-row window shift re-renders the whole window.
-			const resumeRecovery = useResumeRecoverySubagents();
-			const resumeRecoveryRef = useRef(resumeRecovery);
-			resumeRecoveryRef.current = resumeRecovery;
-			const handleResumeSubagentRecovery = useCallback(
-				(messageId: string, specKey: string, mode: "notify" | "watch") => {
-					const measured = measuredByKeyRef.current.get(specKey) as
-						| { blocks?: Array<{ data?: { subagents?: Array<{ id?: string }> } }> }
-						| undefined;
-					const rows = measured?.blocks?.[0]?.data?.subagents ?? [];
-					const deselected = new Set(activeInteractionRef.current.expandedRows.get(specKey) ?? []);
-					const subagentIds = rows
-						.map((row, index) => (deselected.has(index) ? null : row?.id))
-						.filter((id): id is string => typeof id === "string" && id.length > 0);
-					if (subagentIds.length === 0) return;
-					const id = narratorIdRef.current;
-					if (!id) return;
-					resumeRecoveryRef.current.mutate({ narratorId: id, messageId, subagentIds, mode });
-				},
-				[],
-			);
-			// Closing the recovery card is the third answer — "leave them stopped". It
-			// deletes the display row server-side, so identity stability matters here for
-			// the same reason as above: every mounted row receives this callback.
-			const dismissSubagentRecovery = useSubagentRecoveryDismiss(narratorId);
-			useSubagentOutputCounts(narratorId);
 
 			// Dynamic Spec notice cards: "View tasks" opens the Spec task board. The panel
 			// owns that panel, and the chunked card reaches it by bubbling a DOM
@@ -2220,6 +2529,12 @@ export const PretextExactMessageList = memo(
 				lod,
 				keepEmptyReasoningLive: isActive,
 				pinLatestSpecTasks: taskBackend !== "outline",
+				// 整轮折叠：已完成的轮折成一条「已处理」。
+				//
+				// ⚠️ 必须是稳定引用（`roundFoldOptions`），不能在 buildOptions 里写字面量：
+				// usePretextDocument 把 roundFold 放进 useMemo 依赖，新对象会每帧都判定
+				// 「配置变了」→ 重建文档 → 再次渲染 → 新对象……即 React #185（无限更新）。
+				roundFold: roundFoldOptions,
 				labels: vlistLabels,
 				labelsRevision,
 				widthBucket: String(Math.round(contentWidth)),
@@ -2285,6 +2600,16 @@ export const PretextExactMessageList = memo(
 				teamWindowReport?.({ oldestAt: teamWindowOldestAt, hasPrev: teamWindowHasPrev });
 			}, [teamWindowReport, teamWindowOldestAt, teamWindowHasPrev]);
 			useEffect(() => {
+				if (pretextDocument.status !== "ready" && pretextDocument.status !== "error") return;
+				const currentId = narratorId ?? "";
+				const page = pretextDocument.document?.rounds;
+				setRoundsSeed((prev) =>
+					prev.narratorId === currentId && prev.ready && prev.page === page
+						? prev
+						: { narratorId: currentId, ready: true, page },
+				);
+			}, [narratorId, pretextDocument.status, pretextDocument.document?.rounds]);
+			useEffect(() => {
 				if (!dataSource?.onWindowChange) return;
 				if (pretextDocument.document) {
 					dataSource.onWindowChange(pretextDocument.document);
@@ -2315,24 +2640,58 @@ export const PretextExactMessageList = memo(
 				userPrefs?.autoLoadOlderMessages,
 				userPrefsLoading,
 			);
-			const { hasPrev, loadingOlder, loadOlder, loadOlderAsync, oldestLoadedSeq, getLastTrimAt } =
-				pretextDocument;
+			const {
+				hasPrev,
+				hasNext,
+				loadingOlder,
+				loadingNewer,
+				loadOlder,
+				loadOlderAsync,
+				loadNewer,
+				loadNewerAsync,
+				loadAroundAsync,
+				loadTailAsync,
+				oldestLoadedSeq,
+				getLastTrimAt,
+			} = pretextDocument;
 			const loadOlderManually = useCallback(() => {
 				loadedTopNarratorRef.current = null;
 				loadOlder();
 			}, [loadOlder]);
+			const loadNewerManually = useCallback(() => {
+				loadNewer();
+			}, [loadNewer]);
 			const hasPrevRef = useRef(hasPrev);
 			hasPrevRef.current = hasPrev;
+			const hasNextRef = useRef(hasNext);
+			hasNextRef.current = hasNext;
+			useEffect(() => {
+				if (!hasNext) return;
+				pinnedToBottomRef.current = false;
+				visibleViewportRef.current.setPinned(false);
+				setPinnedToBottom(false);
+				onAtBottomChange?.(false);
+			}, [hasNext, onAtBottomChange]);
 			const loadingOlderRef = useRef(loadingOlder);
 			loadingOlderRef.current = loadingOlder;
+			const loadingNewerRef = useRef(loadingNewer);
+			loadingNewerRef.current = loadingNewer;
 			const autoLoadEnabledRef = useRef(autoLoadEnabled);
 			autoLoadEnabledRef.current = autoLoadEnabled;
 			const loadOlderRef = useRef(loadOlder);
 			loadOlderRef.current = loadOlder;
-			// Read through refs by the jump loop, which pages upward across awaits and must
+			const loadNewerRef = useRef(loadNewer);
+			loadNewerRef.current = loadNewer;
+			// Read through refs by the jump loop, which pages across awaits and must
 			// see the CURRENT window (not the values captured when the jump started).
 			const loadOlderAsyncRef = useRef(loadOlderAsync);
 			loadOlderAsyncRef.current = loadOlderAsync;
+			const loadNewerAsyncRef = useRef(loadNewerAsync);
+			loadNewerAsyncRef.current = loadNewerAsync;
+			const loadAroundAsyncRef = useRef(loadAroundAsync);
+			loadAroundAsyncRef.current = loadAroundAsync;
+			const loadTailAsyncRef = useRef(loadTailAsync);
+			loadTailAsyncRef.current = loadTailAsync;
 			const oldestLoadedSeqRef = useRef(oldestLoadedSeq);
 			oldestLoadedSeqRef.current = oldestLoadedSeq;
 			// A near-top scroll only auto-loads after recent upward reader movement.
@@ -2429,6 +2788,11 @@ export const PretextExactMessageList = memo(
 			// bubble, while a later delivery-state or edit event still replaces the loaded row.
 			// New mid-window rows fall back to the structural reload; compact markers keep
 			// their existing exact insert fast path.
+			const queryClient = useQueryClient();
+			const invalidateNarratorRounds = useCallback(() => {
+				if (!narratorId || dataSource) return;
+				void queryClient.invalidateQueries({ queryKey: narratorRoundsQueryKey(narratorId) });
+			}, [narratorId, dataSource, queryClient]);
 			const upsertOrReload = useCallback(
 				(message: TreeMessage | undefined) => {
 					// A subagent's row is dual-broadcast here too, but it is never a row of
@@ -2436,7 +2800,10 @@ export const PretextExactMessageList = memo(
 					// yet the revision bump below still counted it, so every subagent message
 					// inflated the "new messages" badge of a parent panel that nothing was
 					// arriving in. Its card is maintained by the live-patch channel instead.
-					if (isForeignSubagentRow(message, !!isSubagent)) return;
+					if (isForeignSubagentRow(message)) return;
+					// 轮次索引随消息追加、编辑、删除而变：索引查询是 staleTime: Infinity
+					// 的缓存快照，由 append / delete / update 三条路径统一显式失效。
+					invalidateNarratorRounds();
 					if (message && upsertMessageRef.current(message)) {
 						appliedMessageRevisionRef.current += 1;
 					} else if (message && askInPassingBlock(message)) {
@@ -2451,7 +2818,7 @@ export const PretextExactMessageList = memo(
 					}
 					bumpMessageRevision();
 				},
-				[bumpMessageRevision, refreshAskInPassingWindow, isSubagent],
+				[bumpMessageRevision, refreshAskInPassingWindow, invalidateNarratorRounds],
 			);
 
 			// A deletion is applied to the loaded window IN PLACE for the same reason an
@@ -2465,6 +2832,7 @@ export const PretextExactMessageList = memo(
 			const removeOrReload = useCallback(
 				(deletedMessageIds: string[]) => {
 					for (const id of deletedMessageIds) forgetAskInPassingRef.current?.(id);
+					invalidateNarratorRounds();
 					if (removeMessagesRef.current(deletedMessageIds)) {
 						// Keep the applied revision in step so the reload gate does not treat this
 						// as still pending — that would surface a false "new messages" affordance
@@ -2473,7 +2841,7 @@ export const PretextExactMessageList = memo(
 					}
 					bumpMessageRevision();
 				},
-				[bumpMessageRevision],
+				[bumpMessageRevision, invalidateNarratorRounds],
 			);
 
 			// The other half of a rollback: the boundary message keeps its blocks up to the
@@ -2500,7 +2868,8 @@ export const PretextExactMessageList = memo(
 					// Same reasoning as `upsertOrReload`: a subagent row's update is not this
 					// document's business, and every one of them used to leave the applied
 					// revision behind the structural one.
-					if (isForeignSubagentRow(message, !!isSubagent)) return;
+					if (isForeignSubagentRow(message)) return;
+					invalidateNarratorRounds();
 					// Same-id updates (including queued → claimed/materialized/failed and
 					// canonical user edits) use the id+seq upsert path. Alias-bearing COW
 					// replacements still use the legacy replacement guard below.
@@ -2526,7 +2895,7 @@ export const PretextExactMessageList = memo(
 					}
 					bumpMessageRevision();
 				},
-				[bumpMessageRevision, refreshAskInPassingWindow, isSubagent],
+				[bumpMessageRevision, refreshAskInPassingWindow, invalidateNarratorRounds],
 			);
 
 			// The exact shell is stable-state only. Subscribe to the existing message
@@ -2703,7 +3072,6 @@ export const PretextExactMessageList = memo(
 			useVListLivePatches(revisionSubscriptionId, {
 				enabled: !!revisionSubscriptionId,
 				messages: pretextDocument.messages,
-				isSubagent: !!isSubagent,
 				applyLivePatch: pretextDocument.applyLivePatch,
 				// A terminal event can race the initial exact-document load: the synthetic
 				// streaming row has the completed output, but the persisted message is not
@@ -3112,6 +3480,12 @@ export const PretextExactMessageList = memo(
 				const keys = new Set<string>();
 				for (const item of semanticItems) {
 					if (!item) continue;
+					// 整轮折叠条处于盒内预览态：它的算术高度只是「头部 + 占位」，真实高度
+					// 只有渲染层量得出来。不进这个集合，预览体就会被算术高度裁掉 —— 那正是
+					// 「点了折叠条打不开」的症状。
+					if (item.spec.kind === "round-group" && item.spec.opts?.open === true) {
+						keys.add(item.spec.key);
+					}
 					// Outline forms are only present while expanded. Removing the slot also
 					// prunes its height override in the same render as the fold.
 					if (outlineAskSlotByKey.has(item.spec.key)) keys.add(item.spec.key);
@@ -3277,8 +3651,43 @@ export const PretextExactMessageList = memo(
 			}, [suspended, seenWindow.end, pretextDocument.manifest]);
 
 			/**
-			 * Identity of the currently committed DOCUMENT (not its geometry).
+			 * 视口**顶部**那条消息的 seq —— 导航轨「当前轮」高亮的数据源。
 			 *
+			 * 用顶部而不是底部/中心：读者正在读的那一轮就是屏幕最上面这一轮，
+			 * 这与 Vantaloom 的 `activeFlowEventId` 判据一致。用底部会让高亮永远
+			 * 停在最后一行，滚动时整条轨道像没反应。
+			 *
+			 * 探针位置取 `scrollTop + PAGE_PADDING + 1`（与 `jumpTargetScrollTop(..., { align: "top", topPadding: PAGE_PADDING })`
+			 * 对齐）：轮次跳转把目标轮首行落到 `scrollTop + PAGE_PADDING`，若直接用 `seenWindow.start`
+			 * （探针在 `scrollTop`），上一轮末尾行往往伸进这段 `PAGE_PADDING` 缝隙里导致高亮仍停在上一轮。
+			 */
+			const activeRoundTopIndex = useMemo(() => {
+				if (!exactLayout || exactLayout.items.length === 0) return seenWindow.start;
+				const probeTop = Math.min(
+					scrollTop + PAGE_PADDING + 1,
+					Math.max(0, exactLayout.totalHeight - 1),
+				);
+				return resolveVisibleWindow(exactLayout, probeTop, Math.max(1, viewportHeight), 0).start;
+			}, [exactLayout, scrollTop, viewportHeight, seenWindow.start]);
+			useEffect(() => {
+				const manifestItems = pretextDocument.manifest?.items ?? [];
+				const firstItem = manifestItems[activeRoundTopIndex] ?? manifestItems[seenWindow.start];
+				// 贴底时高亮最后一轮；若是导航轨显式跳转（含贴底被夹住无法顶到视口顶部的短轮），
+				// 在用户下次手动滚动或贴底前保持高亮用户点选的那一轮。
+				const seq = pinnedToBottom
+					? (manifestItems[manifestItems.length - 1]?.lastSeq ?? firstItem?.firstSeq)
+					: (jumpedRoundSeq ?? firstItem?.firstSeq);
+				reportTopSeq(typeof seq === "number" ? seq : null);
+			}, [
+				activeRoundTopIndex,
+				seenWindow.start,
+				pinnedToBottom,
+				jumpedRoundSeq,
+				pretextDocument.manifest,
+				reportTopSeq,
+			]);
+
+			/**
 			 * `manifest.documentRevision` advances on every structural change — a new message,
 			 * an edit, a live patch, an older page — but NOT on a fold, which only changes
 			 * build options. That is exactly the discriminator the FLIP needs: a capture taken
@@ -4025,7 +4434,6 @@ export const PretextExactMessageList = memo(
 			);
 			const streamingMsg = useVListStreamingMessage(narratorId, {
 				enabled: isActive,
-				isSubagent,
 				committedMessages: pretextDocument.messages,
 				fetchTextDocumentRange: textDocumentRangeReader,
 				onPersistedToolLive,
@@ -4119,8 +4527,9 @@ export const PretextExactMessageList = memo(
 			);
 
 			useEffect(() => {
+				if (pretextDocument.hasNext) return;
 				onTailMetaChange?.(tailMeta as MessageListTailMeta);
-			}, [onTailMetaChange, tailMeta]);
+			}, [onTailMetaChange, pretextDocument.hasNext, tailMeta]);
 			// Surface a DEFERRED structural reload. While the reader is scrolled up we
 			// deliberately withhold the reload (so they are not yanked to the tail), which
 			// means the view is knowingly behind — reporting 0 unread there would tell them
@@ -4154,6 +4563,7 @@ export const PretextExactMessageList = memo(
 			// Freeze row wrapping during resize; only the outer viewport follows the host.
 			// Commit final geometry once after the gesture/quiet period ends.
 			// The observer follows the actual node, not a ref captured once on mount.
+			const hasCustomDataSource = Boolean(dataSource);
 			useLayoutEffect(() => {
 				const node = viewportNode;
 				if (!node) return;
@@ -4162,12 +4572,17 @@ export const PretextExactMessageList = memo(
 				// native-drag slot that dragend will never clear.
 				const stopTextDrag = installVListTextDragGuard(node);
 				const pointerTracker = createPointerDragTracker(() => controller.release());
+				// 桌面叙述者左槽留 32px 给轮轨（窄屏 30px）；聊天室 / 分享页无轮轨仍用 16px。
+				const horizontalGutterPx = () => {
+					if (hasCustomDataSource) return PAGE_PADDING;
+					return mobileViewportRef.current ? NARRATOR_MOBILE_GUTTER_PX : NARRATOR_ROW_GUTTER_PX;
+				};
 				const canMeasure = () => {
 					return (
 						panelVisible &&
 						visibleViewportRef.current.isVisible(node) &&
 						Number.isFinite(node.clientWidth) &&
-						node.clientWidth > PAGE_PADDING * 2
+						node.clientWidth > horizontalGutterPx() * 2
 					);
 				};
 				const controller = createVListResizeController({
@@ -4176,7 +4591,7 @@ export const PretextExactMessageList = memo(
 						const ready = canMeasure();
 						return {
 							width: ready
-								? resolveNarratorColumnWidth(node.clientWidth, PAGE_PADDING, centeredColumn)
+								? resolveNarratorColumnWidth(node.clientWidth, horizontalGutterPx(), centeredColumn)
 								: 0,
 							boxWidth: ready ? node.offsetWidth : 0,
 							height: ready ? node.clientHeight : 0,
@@ -4242,6 +4657,7 @@ export const PretextExactMessageList = memo(
 				viewportNode,
 				centeredColumn,
 				panelVisible,
+				hasCustomDataSource,
 				readViewportView,
 				writeScrollTop,
 				morphScrollOrigin,
@@ -4379,6 +4795,16 @@ export const PretextExactMessageList = memo(
 				if (decision.shouldLoad) loadOlderRef.current();
 			}, []);
 
+			const maybeAutoLoadNewer = useCallback(
+				(distanceFromBottom: number, scrolledDown: boolean) => {
+					if (suspendedRef.current) return;
+					if (!autoLoadEnabledRef.current || !hasNextRef.current || loadingNewerRef.current) return;
+					if (!scrolledDown) return;
+					if (distanceFromBottom <= OLDER_LOAD_TRIGGER_PX) loadNewerRef.current();
+				},
+				[],
+			);
+
 			// Process a scroll frame: update the live scrollTop ref, keep bottom/pinned
 			// state in sync, and ONLY advance scrollTop state (→ re-render) when the
 			// mounted window changes. rAF-coalesced so multiple scroll events per frame
@@ -4402,7 +4828,11 @@ export const PretextExactMessageList = memo(
 				scrollViewportHeightRef.current = liveViewportHeight;
 				scrollTopRef.current = nextTop;
 
-				const atBottom = getDistanceFromBottom(node) <= BOTTOM_DISTANCE_EPSILON;
+				const distanceFromBottom = getDistanceFromBottom(node);
+				// A detached historical slice (`hasNext`) is never at the live bottom of the
+				// conversation, so reaching its bottom edge must not re-pin or hide the
+				// scroll-to-bottom button.
+				const atBottom = !hasNextRef.current && distanceFromBottom <= BOTTOM_DISTANCE_EPSILON;
 				// The bottom moved away from a pinned reader who never scrolled — a row grew
 				// beneath them (the classic case: a pending permission form settling its
 				// height after paint). Keeping the pin here is what stops that growth from
@@ -4433,7 +4863,10 @@ export const PretextExactMessageList = memo(
 					suppressedScrollTopRef.current,
 					nextTop,
 				);
-				if (!isEcho && nextTop !== previousTop) loadedTopNarratorRef.current = null;
+				if (!isEcho && nextTop !== previousTop) {
+					loadedTopNarratorRef.current = null;
+					setJumpedRoundSeq((prev) => (prev === null ? prev : null));
+				}
 				// Classify before React mounts a new band. Only optional cold controllers
 				// subscribe to admission; this never invalidates the body/row element cache.
 				interactionAdmissionRef.current?.observeScroll({
@@ -4486,6 +4919,7 @@ export const PretextExactMessageList = memo(
 				if (effectiveAtBottom) onUnreadCountChange?.(0);
 				onAtBottomChange?.(effectiveAtBottom);
 				maybeAutoLoadOlder(nextTop, effectiveAtBottom);
+				maybeAutoLoadNewer(distanceFromBottom, !isEcho && nextTop > previousTop);
 
 				// Advance scrollTop state only when it changes the mounted window; this is
 				// the sole re-render trigger for scrolling.
@@ -4532,6 +4966,7 @@ export const PretextExactMessageList = memo(
 				narratorId,
 				tailFooter,
 				maybeAutoLoadOlder,
+				maybeAutoLoadNewer,
 				readViewportView,
 				onAtBottomChange,
 				onUnreadCountChange,
@@ -4574,6 +5009,21 @@ export const PretextExactMessageList = memo(
 						visibleViewportRef.current.resume(node, true, writeScrollTop);
 						writeScrollTop(getScrollBottomTarget(node));
 					};
+					// Returning to bottom from a detached historical window reloads the live
+					// tail directly instead of paging through all intermediate history.
+					if (hasNextRef.current) {
+						jumpTokenRef.current += 1;
+						void loadTailAsyncRef
+							.current()
+							.then((ok) => {
+								if (!ok) return;
+								requestAnimationFrame(land);
+							})
+							.catch(() => {
+								// Reload failure is retained on the document snapshot.
+							});
+						return;
+					}
 					if (instant) land();
 					else requestAnimationFrame(land);
 				},
@@ -4589,6 +5039,7 @@ export const PretextExactMessageList = memo(
 				setPinnedToBottom(false);
 			}, [getSmoothFollower]);
 			const handleIOSScrollToTop = useCallback(() => {
+				setJumpedRoundSeq(null);
 				scrollExactListToLoadedTop({
 					jumpTokenRef,
 					detachFromBottom,
@@ -4612,78 +5063,6 @@ export const PretextExactMessageList = memo(
 						viewportRef.current !== viewportNode || viewportNode.scrollTop !== scrollTopRef.current,
 				);
 			}, [viewportNode, handleIOSScrollToTop]);
-
-			// Quick index of user turns beside the scrollbar (parity with the chunked
-			// path's ScrollbarUserMarkers). Positions come from the exact layout's real
-			// document offsets rather than a seq ordinal, so a mark lands on the turn it
-			// points at regardless of how much output surrounds it.
-			//
-			// The fractions are taken against the FULL scrollable height (canvas + tail
-			// footer) so the track shares the scrollbar's coordinate system.
-			const scrollableHeight = (exactLayout?.totalHeight ?? 0) + footerHeight;
-			const userMarkerSemantics = useMemo(
-				() => collectVListUserMarkerSemantics(semanticItems),
-				[semanticItems],
-			);
-			const userMarkers = useMemo(
-				() =>
-					projectVListUserMarkers(userMarkerSemantics, exactLayout?.items ?? [], scrollableHeight),
-				[userMarkerSemantics, exactLayout?.items, scrollableHeight],
-			);
-			// Compact indicators ride the same track: a failed compact stays visible
-			// (red) even when the reader has scrolled far away from the marker row.
-			const compactMarkerSemantics = useMemo(
-				() => collectVListCompactMarkerSemantics(semanticItems),
-				[semanticItems],
-			);
-			const compactMarkers = useMemo(
-				() =>
-					projectVListCompactMarkers(
-						compactMarkerSemantics,
-						exactLayout?.items ?? [],
-						scrollableHeight,
-					),
-				[compactMarkerSemantics, exactLayout?.items, scrollableHeight],
-			);
-			const handleUserMarkerJump = useCallback(
-				(marker: VListUserMarker) => {
-					loadedTopNarratorRef.current = null;
-					// A jump is an explicit reading action: unpin so streaming output cannot
-					// immediately pull the reader back to the tail.
-					getSmoothFollower().cancel();
-					interactionAdmissionRef.current?.markHistoryIntent();
-					pinnedToBottomRef.current = false;
-					visibleViewportRef.current.setPinned(false);
-					setPinnedToBottom(false);
-					writeScrollTop(resolveVListUserMarkerScrollTop(marker.top, VLIST_USER_MARKER_JUMP_LEAD));
-				},
-				[getSmoothFollower, writeScrollTop],
-			);
-			const handleCompactMarkerJump = useCallback(
-				(marker: VListCompactMarker) => {
-					loadedTopNarratorRef.current = null;
-					getSmoothFollower().cancel();
-					interactionAdmissionRef.current?.markHistoryIntent();
-					pinnedToBottomRef.current = false;
-					visibleViewportRef.current.setPinned(false);
-					setPinnedToBottom(false);
-					writeScrollTop(resolveVListUserMarkerScrollTop(marker.top, VLIST_USER_MARKER_JUMP_LEAD));
-				},
-				[getSmoothFollower, writeScrollTop],
-			);
-			const resolveUserMarkerLabel = useCallback(
-				(ordinal: number) =>
-					t("jumpToUserMessage", { ordinal, defaultValue: `Jump to message #${ordinal}` }),
-				[t],
-			);
-			const resolveCompactMarkerLabel = useCallback(
-				(marker: VListCompactMarker) =>
-					t("jumpToCompactMarker", {
-						status: marker.tooltip,
-						defaultValue: "Jump to compact marker",
-					}),
-				[t],
-			);
 
 			const onLodStepRef = useRef(onLodStep);
 			onLodStepRef.current = onLodStep;
@@ -4786,11 +5165,15 @@ export const PretextExactMessageList = memo(
 					targetIds,
 					highlightId,
 					needle,
+					align = "center",
+					roundSeq,
 				}: {
 					domIds: string[];
 					targetIds: string[];
 					highlightId?: string;
 					needle?: string;
+					align?: JumpScrollAlign;
+					roundSeq?: number;
 				}) => {
 					// One jump at a time. A second jump (another search hit clicked while the
 					// first is still paging through history) invalidates the first, which must
@@ -4801,6 +5184,7 @@ export const PretextExactMessageList = memo(
 					// A jump navigates AWAY from the bottom: any chase still gliding towards
 					// it would fight the reveal's scrollIntoView / layout writes.
 					getSmoothFollower().cancel();
+					setJumpedRoundSeq(roundSeq ?? null);
 					// The row that was actually revealed, so the flash lands on the node the
 					// reader is now looking at rather than on a guessed id. Unlike the chunked
 					// path — which arms a 400ms timer and hopes the scroll finished — the flash
@@ -4817,7 +5201,7 @@ export const PretextExactMessageList = memo(
 						setPinnedToBottom(false);
 						// Restrict the reveal to this list, including repeated jumps to a mounted
 						// row. Native scrollIntoView can also scroll the panel/page ancestors.
-						writeScrollTop(jumpTargetScrollTop(node, element));
+						writeScrollTop(jumpTargetScrollTop(node, element, { align, topPadding: PAGE_PADDING }));
 						// Highlight the exact tool row, not its message's earlier text/alias.
 						if (highlightId) highlightRef.current.flash(element);
 						return true;
@@ -4827,18 +5211,39 @@ export const PretextExactMessageList = memo(
 					const revealByLayout = async (messageIds: readonly string[]) => {
 						for (const messageId of messageIds) {
 							if (!messageId) continue;
-							const index = pretextDocumentRef.current.readWindow().index;
+							let index = pretextDocumentRef.current.readWindow().index;
 							const node = viewportRef.current;
 							if (!index || !node) return false;
-							const itemIndex = jumpTargetItemIndex(index, messageId);
+							let itemIndex = jumpTargetItemIndex(index, messageId);
 							if (itemIndex == null) continue;
+							// 若目标消息当前被折进 `round-group`，先将该轮提升为完整行，
+							// 等重建完成后再定位到真正的目标行。
+							if (index.manifest.items[itemIndex]?.kind === "round-group") {
+								const foldedItem = renderItemsRef.current[itemIndex];
+								const roundKey = (foldedItem?.spec.data as { roundKey?: string } | undefined)
+									?.roundKey;
+								if (roundKey) {
+									onPromoteRound(roundKey);
+									await waitAnimationFrame();
+									if (cancelled()) return false;
+									await waitAnimationFrame();
+									if (cancelled()) return false;
+									index = pretextDocumentRef.current.readWindow().index;
+									if (!index) return false;
+									itemIndex = jumpTargetItemIndex(index, messageId);
+									if (itemIndex == null) continue;
+								}
+							}
 							// Already mounted: reveal in place, no intermediate scroll write.
 							const itemKey = index.manifest.items[itemIndex]?.itemKey;
 							const mounted =
 								itemKey &&
 								node.querySelector(`[data-nf-row-key="${CSS.escape(itemKey)}"]`) !== null;
 							if (!mounted) {
-								const targetTop = index.itemStart(itemIndex) - Math.max(0, node.clientHeight / 2);
+								const targetTop =
+									align === "top"
+										? Math.max(0, index.itemStart(itemIndex) - PAGE_PADDING)
+										: index.itemStart(itemIndex) - Math.max(0, node.clientHeight / 2);
 								interactionAdmissionRef.current?.markHistoryIntent();
 								pinnedToBottomRef.current = false;
 								visibleViewportRef.current.setPinned(false);
@@ -4893,12 +5298,16 @@ export const PretextExactMessageList = memo(
 						? [...localIds, resolved.topLevelMessageId]
 						: localIds;
 
+					let jumpedAround = false;
 					for (let expansions = 0; ; expansions++) {
 						const loaded = pretextDocumentRef.current.readWindow();
 						const decision = resolveJumpWindowDecision({
 							targetSeq: resolved.seq,
 							oldestLoadedSeq: loaded.oldestLoadedSeq,
+							newestLoadedSeq: loaded.newestLoadedSeq,
 							hasPrev: loaded.hasPrev,
+							hasNext: loaded.hasNext,
+							canLoadAround: !dataSource?.fetchPage || dataSource.supportsAroundSeq === true,
 							expansions,
 						});
 						if (decision.kind === "in-window") break;
@@ -4916,13 +5325,36 @@ export const PretextExactMessageList = memo(
 							});
 							return false;
 						}
-						// Paging upward while pinned to the bottom would re-snap the canvas to the
-						// tail on every commit (commitPrependLayout's pinned branch), fighting the
-						// jump. A jump is an explicit reading action, so unpin first.
+						// Paging or jumping while pinned to the bottom would re-snap the canvas to
+						// the tail on commit, fighting the jump. A jump is an explicit reading
+						// action, so unpin first.
 						interactionAdmissionRef.current?.markHistoryIntent();
 						pinnedToBottomRef.current = false;
 						visibleViewportRef.current.setPinned(false);
 						setPinnedToBottom(false);
+						if (decision.kind === "jump-around") {
+							if (jumpedAround) {
+								notifications.show({ color: "yellow", message: t("jumpTargetUnavailable") });
+								return false;
+							}
+							jumpedAround = true;
+							const ok = await loadAroundAsyncRef.current(resolved.seq).catch(() => false);
+							if (cancelled()) return false;
+							if (!ok) {
+								notifications.show({ color: "yellow", message: t("jumpTargetUnavailable") });
+								return false;
+							}
+							continue;
+						}
+						if (decision.kind === "expand-newer") {
+							const added = await loadNewerAsyncRef.current().catch(() => 0);
+							if (cancelled()) return false;
+							if (added <= 0 && pretextDocumentRef.current.readWindow().hasNext) {
+								notifications.show({ color: "yellow", message: t("jumpTargetUnavailable") });
+								return false;
+							}
+							continue;
+						}
 						const added = await loadOlderAsyncRef.current().catch(() => 0);
 						if (cancelled()) return false;
 						// A page that prepended nothing while still claiming `hasPrev` would spin
@@ -4943,8 +5375,11 @@ export const PretextExactMessageList = memo(
 					t,
 					getSmoothFollower,
 					writeScrollTop,
+					onPromoteRound,
+					dataSource?.fetchPage,
 					dataSource?.fetchToolDetail,
 					dataSource?.locateMessage,
+					dataSource?.supportsAroundSeq,
 				],
 			);
 
@@ -5096,6 +5531,12 @@ export const PretextExactMessageList = memo(
 			const specTaskLiveGate = useMemo(
 				() => resolveSpecTaskLiveGate(semanticItems, isActive, tailMeta.latestSpecTasksToolUseId),
 				[semanticItems, isActive, tailMeta.latestSpecTasksToolUseId],
+			);
+
+			// The newest team status row: the only one whose approvals are drawn marked.
+			const latestTeamStatusKey = useMemo(
+				() => findLatestTeamStatusKey(semanticItems),
+				[semanticItems],
 			);
 
 			// Collapse capabilities belong to committed specs, not preview measurements.
@@ -5262,11 +5703,14 @@ export const PretextExactMessageList = memo(
 					// An injection bubble speaks FOR somebody; its spec carries the verbatim
 					// model-facing copy (`modelFacing`) plus the speaker/source label, which the
 					// inspector shows so the reader can audit what the agent actually received.
-					// A task notice (a system card) carries the same copy: its rows are the reader's
-					// projection, the model got the text.
+					// A task notice or a team status row (system cards) carries the same copy: its rows
+					// or counts are the reader's projection, the model got the text.
+					const noticeKind =
+						item.spec.kind === "system-text"
+							? (item.spec.data as { kind?: unknown } | null)?.kind
+							: undefined;
 					const taskNotice =
-						item.spec.kind === "system-text" &&
-						(item.spec.data as { kind?: unknown } | null)?.kind === "tasks_notice"
+						noticeKind === "tasks_notice" || noticeKind === "team_status"
 							? (item.spec.data as { modelFacing?: unknown; title?: unknown })
 							: null;
 					const injectionData =
@@ -5448,7 +5892,9 @@ export const PretextExactMessageList = memo(
 								blocks={messageBody(msg)}
 								creator={msg.creator ?? null}
 								initialText={row.initialText}
-								isLastUserMessage={row.messageId === tailMeta.lastUserMessageId}
+								isLastUserMessage={
+									!pretextDocument.hasNext && row.messageId === tailMeta.lastUserMessageId
+								}
 								onEditAndRegenerate={handlers.onEditAndRegenerate}
 								onEditAssistantMessage={handlers.onEditAssistantMessage}
 								onClose={closeEditor}
@@ -5456,7 +5902,14 @@ export const PretextExactMessageList = memo(
 						</Suspense>
 					);
 				},
-				[messagesById, rowHandlers, narratorId, tailMeta.lastUserMessageId, closeEditor],
+				[
+					messagesById,
+					rowHandlers,
+					narratorId,
+					pretextDocument.hasNext,
+					tailMeta.lastUserMessageId,
+					closeEditor,
+				],
 			);
 
 			const originalModalMessage = originalModalMessageId
@@ -5529,8 +5982,14 @@ export const PretextExactMessageList = memo(
 						sourceIds,
 						// Height-neutral live tails and closing cards still advance this
 						// signature, even when the measured object is a cache hit.
-						interactionSig: `${rowInteractionSig(activeInteraction, item.spec.key)}|${contentView.rowSig(item.spec.key)}|${liveTailSignature(item.spec.data)}|${closingRowSig(closingRows, item.spec.key)}`,
+						interactionSig: `${rowInteractionSig(activeInteraction, item.spec.key)}|${contentView.rowSig(item.spec.key)}|${liveTailSignature(item.spec.data)}|${closingRowSig(closingRows, item.spec.key)}${foldedChildInteractionSig(item.spec, activeInteraction)}`,
 						toggles: getRowToggles(item.spec.key),
+						// 整轮折叠里被折进去的元素要各自的 toggles，否则它们点不开。
+						getTogglesForKey: getRowToggles,
+						// 并且要按各自当前的展开态重测几何，否则点开了也不长高。
+						remeasureFoldedChild,
+						// 折子元素不在顶层序列里，元数据要由折叠条登记回来。
+						registerFoldedChild,
 						resolveToolDetailStatus:
 							item.spec.kind === "communication-bubble" ? resolveToolDetailStatus : undefined,
 						renderLabels,
@@ -5564,8 +6023,10 @@ export const PretextExactMessageList = memo(
 						onUnknownHeight: isDynamicRow
 							? getUnknownHeightReporter(item.spec.key, item.contentWidth ?? contentWidth)
 							: undefined,
-						onResumeSubagentRecovery: handleResumeSubagentRecovery,
-						onDismissSubagentRecovery: dismissSubagentRecovery,
+						// 整轮折叠条的两级展开（见 ExactRowProps 的对应说明）。
+						roundPreviewOpen,
+						onToggleRoundPreview,
+						onPromoteRound,
 						specCarryoverActions: resolveSpecCarryoverActions(item, sourceIds, resolveSpecActions),
 						errorNoticeActions: resolveErrorNoticeActions(item, sourceIds, errorNotice.resolve),
 						injectionGuardActions: resolveInterruptGuardActions(
@@ -5585,6 +6046,7 @@ export const PretextExactMessageList = memo(
 							? pretextDocument.streamingMessage?._streamAnimSnapshotEpoch
 							: undefined,
 						specTaskLive: isSpecTaskLiveItem(item, specTaskLiveGate),
+						teamStatusLatest: latestTeamStatusKey !== null && item.spec.key === latestTeamStatusKey,
 						onQuoteJump: quoteJump,
 					};
 					windowRowProjections.push({
@@ -5630,24 +6092,11 @@ export const PretextExactMessageList = memo(
 						overflowAnchor: "none",
 					}}
 					data-pretext-exact-message-list
+					data-round-rail-bounds=""
 					data-vlist-resize-preview={pretextDocument.resizePreview || undefined}
 					data-vlist-resize-measured={pretextDocument.resizeMeasuredCount || undefined}
 					data-vlist-resize-revision={pretextDocument.resizeRevision}
 				>
-					{/* User-turn quick index, pinned to the viewport's right edge. A zero-height
-			    sticky box, so it indexes the document without adding to it. Placed
-			    BEFORE the canvas so its marks paint above the rows. */}
-					<VListUserMarkers
-						markers={userMarkers}
-						compactMarkers={compactMarkers}
-						documentHeight={scrollableHeight}
-						trackHeight={viewportHeight}
-						onJump={handleUserMarkerJump}
-						onJumpCompact={handleCompactMarkerJump}
-						viewportRef={viewportRef}
-						resolveLabel={resolveUserMarkerLabel}
-						resolveCompactLabel={resolveCompactMarkerLabel}
-					/>
 					{/* Full width on purpose: each row centers its own `contentWidth` column
 			    instead of relying on a narrow, centered parent. A centered parent
 			    left the space beside it as bare scroll container with no in-flow
@@ -5655,6 +6104,57 @@ export const PretextExactMessageList = memo(
 			    focus back to the top of the history (same root cause as the
 			    inter-row gaps — see resolveRowHitHeight). */}
 					<div ref={assignContent} style={{ position: "relative", width: "100%" }}>
+						{/* 轮次导航轨：内置在对话列左槽里，放在滚动容器内用 `sticky` + 0 宽 0 高，
+						    不用 `float` 也不外推负 margin（避免被外层 `overflow: hidden` 裁掉），
+						    靠加宽正文左槽（NARRATOR_ROW_GUTTER_PX = 32）给轨道让位。 */}
+						<div
+							data-nf-round-rail-host=""
+							data-nf-round-count={roundRailRounds.length}
+							style={{ display: "none" }}
+						/>
+						{!dataSource && roundRailRounds.length >= 2 ? (
+							<div
+								data-nf-round-rail=""
+								style={{
+									position: "sticky",
+									top: "50%",
+									left: 0,
+									width: 0,
+									height: 0,
+									overflow: "visible",
+									zIndex: 30,
+									pointerEvents: "auto",
+								}}
+							>
+								<div style={{ transform: "translateY(-50%)" }}>
+									<RoundRail
+										rounds={roundRailRounds}
+										activeIndex={activeRoundIndex}
+										onJumpToRound={(round) => {
+											// 跳到该轮首条消息并对齐视口顶部，与「当前轮」的顶部判据一致。
+											void scrollToMessageTarget({
+												domIds: [`msg-${round.messageId}`],
+												targetIds: [round.messageId],
+												highlightId: round.messageId,
+												align: "top",
+												roundSeq: round.seq,
+											}).then((landed) => {
+												if (!landed) {
+													setJumpedRoundSeq((current) => (current === round.seq ? null : current));
+												}
+											});
+										}}
+										favorites={roundFavorites}
+										onToggleFavorite={toggleRoundFavorite}
+										labels={roundRailLabels}
+										tapToOpen={isMobileViewport}
+										compactions={roundCompactions}
+										hasMore={roundsHasMore}
+										onLoadOlder={loadOlderRounds}
+									/>
+								</div>
+							</div>
+						) : null}
 						{hasRenderableLayout && exactLayout ? (
 							<div
 								style={{
@@ -5770,7 +6270,32 @@ export const PretextExactMessageList = memo(
 								{!pretextDocument.error ? <NarratorMessageListSkeleton /> : null}
 							</div>
 						)}
-						{tailFooter ? (
+						{hasNext ? (
+							<div
+								data-pretext-exact-newer-footer
+								style={{
+									width: displayContentWidth,
+									margin: "0 auto",
+									paddingBottom: PAGE_PADDING,
+									height: OLDER_HEADER_HEIGHT + PAGE_PADDING,
+									display: "flex",
+									alignItems: "center",
+									justifyContent: "center",
+								}}
+							>
+								{loadingNewer ? (
+									<Loader size="xs" />
+								) : !autoLoadEnabled ? (
+									<ManualOlderHistoryLoad
+										autoLoadEnabled={false}
+										hasOlder={hasNext}
+										loading={loadingNewer}
+										label={t("loadNewerMessages")}
+										onLoad={loadNewerManually}
+									/>
+								) : null}
+							</div>
+						) : tailFooter ? (
 							<div
 								ref={footerNodeRef}
 								style={{

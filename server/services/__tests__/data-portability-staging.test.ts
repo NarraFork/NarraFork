@@ -19,6 +19,7 @@ const sessionTables = [
 	"narrators",
 	"narrator_communication_nodes",
 	"narrator_communication_peers",
+	"agent_message_tasks",
 	"narrator_messages",
 	"narrator_message_refs",
 	"narrator_tool_calls",

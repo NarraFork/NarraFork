@@ -26,6 +26,8 @@ export interface ScheduledTask {
 	permissionMode: string;
 	locale: ScheduledTaskLocale;
 	runContext: ScheduledTaskRunContext;
+	/** Execution device id; null means this server. */
+	deviceId: string | null;
 	cwd: string | null;
 	projectId: string | null;
 	narratorMode: ScheduledTaskNarratorMode;
@@ -70,6 +72,8 @@ export interface ScheduledTaskInput {
 	permissionMode?: string;
 	locale?: ScheduledTaskLocale;
 	runContext?: ScheduledTaskRunContext;
+	/** Execution device id; null/omitted = this server. Remote device ⇒ `cwd` is required. */
+	deviceId?: string | null;
 	cwd?: string | null;
 	projectId?: string | null;
 	narratorMode?: ScheduledTaskNarratorMode;

@@ -23,7 +23,7 @@ keywords:
   - chat:message
   - chat:unread_changed
   - chat:message_created
-  - sendAsBot
+  - sendNarratorMessageToUser
   - 站内消息
   - 私信
   - 讨论室
@@ -45,7 +45,7 @@ verified_at: d60b87797d4289ae96656b8984462697e20c7bcc
 - seq 在写事务内从 `chat_rooms.next_seq` 领取，不用 `MAX(seq)`；分页读 `LIMIT n+1` 不做 COUNT；房间列表读 `last_message_preview`（120 字符）而非正文；未读用带硬上限的探测（`CHAT_UNREAD_PROBE_LIMIT`）。
 - 固定 seq 区间恢复：`messages?afterSeq=&beforeSeq=` 使用双排他边界，带 afterSeq 时按 ASC、`limit+1`（每页最多 100）返回 `hasNext/nextAfterSeq`；原 before-only 分页兼容。包含软删除 tombstone（正文/附件置空），每页重新 ACL，作者/附件批量有界 Worker 读；seq 与 nextSeq 是范围坐标，不是正文 mutation revision。
 - 房间订阅 ACK：`chat_subscribe` 可带 requestId，服务端即使已订阅仍重新授权，先 join 再 Worker 读 tailSeq 上界，回 `chat:subscribed`；待决 owner 各有独立 ACK，unsubscribe/连接消失使旧意图失效。无权 403/404 转 `chat:subscription_denied` 让所有等待 owner 清旧内容；临时读错只报临时不可用，不能伪装成撤权。
-- bot 房间的发帖就是 bot 的下一次输入：先由 `bot-chat.ts:admitBotPost` 交给 bot，成功后才落库；bot 队列满则立即答复发帖人、消息留在其输入框；同一 bot 的发帖串行化以保证顺序。bot 回话唯一途径是 `sendAsBot`（对应 bot 内的 `Send({ user })`）。
+- bot 房间的发帖就是 bot 的下一次输入：先由 `bot-chat.ts:admitBotPost` 交给 bot，成功后才落库；bot 队列满则立即答复发帖人、消息留在其输入框；同一 bot 的发帖串行化以保证顺序。bot 回话唯一途径是 `sendNarratorMessageToUser` 的 bot 聊天分支（对应 bot 内的 `Send({ user })`）。
 - 转发讨论室内容给叙述者是客户端的显式动作，走叙述者正常输入路径。
 - 推送：`chat-notify.ts` 把 `chat:*` 事件分两路：房间订阅者收完整消息行（`chat:message`），未在查看的成员只收 id + 未读数（`chat:unread_changed`）；失败只记日志，不影响已提交的写入。
 - 附件：每条消息最多 10 个（`CHAT_ATTACHMENTS_PER_MESSAGE_MAX`），草稿最多 30 个，一条消息附件总大小 64MB（`server/lib/chat-attachments.ts`）；路由里另有 `materialize-attachments`。

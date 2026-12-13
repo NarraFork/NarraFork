@@ -127,3 +127,21 @@ export function refreshWindowsPath(): boolean {
 	process.env.PATH = newPath;
 	return true;
 }
+
+/**
+ * One entry per name as Windows compares names (case-insensitively), chosen the
+ * way Node's `child_process.spawn` chooses on Windows: keys sorted, the first of
+ * each name kept. For an environment handed to a program that would otherwise
+ * keep an arbitrary one (the local executor), so a command gets what a direct
+ * spawn would have given it.
+ */
+export function windowsSpawnEnvironment<T extends string | undefined>(
+	env: Record<string, T>,
+): Record<string, T> {
+	const kept = new Map<string, [string, T]>();
+	for (const name of Object.keys(env).sort()) {
+		const folded = name.toUpperCase();
+		if (!kept.has(folded)) kept.set(folded, [name, env[name] as T]);
+	}
+	return Object.fromEntries(kept.values());
+}

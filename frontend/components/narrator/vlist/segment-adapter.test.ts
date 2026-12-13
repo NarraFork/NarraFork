@@ -594,18 +594,15 @@ describe("subagent canonical body adaptation", () => {
 		expect(measured.promptBlockHeight).toBeGreaterThan(0);
 	});
 
-	it("marks streamed result separately and terminal legacy output is not live", async () => {
-		const { createSourceText } = await import("@shared/pretext-layout/source-text");
-		const range = createSourceText("result", { epoch: "output-epoch" }).range;
-		const metadata = { _streamingOutput: "result", _streamingOutputRange: range };
-		const running = data("Agent", { prompt: "finished input" }, "running", metadata);
-		const complete = data("Agent", { prompt: "finished input" }, "success", metadata);
-		expect(running.promptBody?.live).toBe(false);
-		expect(running.resultBody?.live).toBe(true);
-		expect(running.resultBody?.source).toBe("output.main");
-		expect(running.resultBody?.range).toEqual(range);
-		expect(complete.resultBody?.live).toBe(false);
-		expect(complete.resultBody?.id).toBe(running.resultBody?.id);
+	it.each([
+		"running",
+		"success",
+	])("does not promote child stream data to a %s launch tool's output", (status) => {
+		const agent = data("Agent", { prompt: "finished input" }, status, {
+			_streamingOutput: "child reply",
+		});
+		expect(agent.promptBody?.live).toBe(false);
+		expect(agent.resultBody).toBeUndefined();
 	});
 });
 
@@ -1932,95 +1929,20 @@ describe("adaptSegment — subagent card enrichment (height-safe field passthrou
 		expect("reasoningEffort" in data).toBe(false);
 	});
 
-	it("flags a taken-over child from either source (block field or activity snapshot)", () => {
-		// Two channels deliver the same fact and neither is redundant: `_takenOver`
-		// comes from message load + the live patch, `activity.takenOver` from the
-		// reconnect catch-up snapshot.
-		expect(
-			subagentData({ toolName: "Task", status: "running", _takenOver: true }).isTakenOver,
-		).toBe(true);
-		expect(
-			subagentData({
-				toolName: "Task",
-				status: "running",
-				_subagentActivity: { latestToolCalls: [], model: null, takenOver: true },
-			}).isTakenOver,
-		).toBe(true);
-	});
-
-	/**
-	 * The safety gate. Takeover state is cleared inside the subagent loop at several
-	 * points that do NOT broadcast (the handoff branches in narrator-session.ts), so
-	 * a card can hold a stale `true` after its call has already finished. A finished
-	 * call is not blocked on anything, so the badge would be lying about why the
-	 * session is stuck — and a badge that lingers on completed cards is one users
-	 * learn to ignore.
-	 */
-	it("never flags a call that already finished, even with a stale flag", () => {
-		const data = subagentData({ toolName: "Task", status: "success", _takenOver: true });
-		expect("isTakenOver" in data).toBe(false);
-	});
-
-	it("omits the flag entirely when nothing reports a takeover", () => {
-		expect("isTakenOver" in subagentData({ toolName: "Task", status: "running" })).toBe(false);
-	});
-
-	/**
-	 * The live output counter: the server streams the child's reply length as a
-	 * bare numeric `tool_output` payload (the ContextAsk convention), bridged onto
-	 * the card's metadata by `resolveToolMetadata`. It is a header BADGE — painted
-	 * from the cached payload — so the adapter must surface it (and
-	 * `subagentRevision` must key it) only while the child is still working.
-	 */
-	it("carries the child's live output counter while running", () => {
+	it("legacy takeover flags do not paint or revive a control", () => {
 		const data = subagentData({
-			toolName: "Agent",
+			toolName: "Task",
 			status: "running",
-			inputJson: { subagent_type: "explore", description: "dig" },
-			_streamingOutput: "1240",
+			_takenOver: true,
+			_subagentActivity: { takenOver: true, latestToolCalls: [] },
 		});
-		expect(data.liveOutputChars).toBe(1240);
-		// The count rides the header badge — `toolOutputValue` folds the same payload
-		// into the output slot, and it must never become the conclusion body.
-		expect(data.resultText).toBeUndefined();
+		expect(data).not.toHaveProperty("isTakenOver");
+	});
+
+	it("does not treat a legacy child counter as launch output", () => {
+		const data = subagentData({ toolName: "Agent", status: "running", _streamingOutput: "1240" });
 		expect(data.resultBody).toBeUndefined();
-	});
-
-	it("projects the exact Agent tool execution for the keyed run counter", () => {
-		expect(
-			subagentData({ toolName: "Agent", toolUseId: "agent", id: "row-pk", executionAttempt: 3 }),
-		).toMatchObject({ toolUseId: "agent", toolCallId: "row-pk", executionAttempt: 3 });
-		expect(
-			subagentData({
-				toolName: "Agent",
-				toolUseId: "agent",
-				id: "synthetic",
-				tcId: "receipt-pk",
-				executionAttempt: 4,
-			}),
-		).toMatchObject({ toolCallId: "receipt-pk", executionAttempt: 4 });
-		expect(subagentData({ toolName: "Agent", toolUseId: "agent" }).toolCallId).toBeUndefined();
-	});
-
-	it("omits the counter on a terminal card or a non-numeric stream", () => {
-		expect(
-			"liveOutputChars" in
-				subagentData({
-					toolName: "Agent",
-					status: "success",
-					inputJson: {},
-					_streamingOutput: "1240",
-				}),
-		).toBe(false);
-		expect(
-			"liveOutputChars" in
-				subagentData({
-					toolName: "Agent",
-					status: "running",
-					inputJson: {},
-					_streamingOutput: "thinking…",
-				}),
-		).toBe(false);
+		expect(data.resultText).toBeUndefined();
 	});
 
 	it("omits prompt when inputJson carries none (no fabrication)", () => {
@@ -3160,6 +3082,16 @@ describe("adaptSegment — prefer-open AskUserQuestion", () => {
 		expect((askSpec?.opts as { collapsesByLod?: boolean })?.collapsesByLod).toBe(false);
 		// A sibling completed tool still collapses at L3.
 		expect((bashSpec?.opts as { collapsesByLod?: boolean })?.collapsesByLod).toBe(true);
+	});
+
+	it("keepToolCards at L1/L2: completed cards collapse by LOD so the click writes the override", () => {
+		for (const lod of [1, 2] as const) {
+			const specs = adaptSegment(askSeg, { lod, keepToolCards: true });
+			const bashSpec = specs.find((s) => s.key === "tool-tu-bash");
+			const askSpec = specs.find((s) => s.key === "tool-tu-ask");
+			expect((bashSpec?.opts as { collapsesByLod?: boolean })?.collapsesByLod).toBe(true);
+			expect((askSpec?.opts as { collapsesByLod?: boolean })?.collapsesByLod).toBe(false);
+		}
 	});
 
 	it("does not forceExpanded (chevron must stay able to fold)", () => {
@@ -5157,5 +5089,57 @@ describe("adaptSegment — subagent file-change fold", () => {
 			isFileChangesOpen: (key) => key === "tool-someone-else",
 		});
 		expect("fileChangesExpanded" in other).toBe(false);
+	});
+});
+
+// ── 整轮折叠：子代理轮首标记 ────────────────────────────────────────────────
+
+describe("roundStart labelling (整轮折叠)", () => {
+	/**
+	 * 子代理的「用户」消息是父代理派发的任务。它的呈现形态不固定：结构化注入
+	 * 走 `injection-bubble`，只有 originLabel 的老式 Send 行走 `system-text` 来源卡，
+	 * 投影策略还可能让它回落成普通用户气泡。切轮判据不能靠形态反推，所以
+	 * adapter 在产生 spec 时统一打 `roundStart`。
+	 */
+	const subagentTask = (blocks: Array<{ type: string; [key: string]: unknown }>) =>
+		({
+			kind: "message" as const,
+			msg: rowWithElements(
+				{ id: "task-msg", role: "user", origin: "assistant", originLabel: "agentMessage:探索" },
+				blocks as never,
+			),
+		}) as unknown as AdapterSegment;
+
+	it("子代理的 user 消息带上 roundStart", () => {
+		const specs = adaptSegment(subagentTask([{ type: "text", text: "只读代码调查" }]), {
+			lod: 5,
+			isSubagent: true,
+		});
+		expect(specs.length).toBeGreaterThan(0);
+		for (const spec of specs) {
+			expect((spec.data as { roundStart?: boolean }).roundStart).toBe(true);
+		}
+	});
+
+	it("主会话的同类消息不打标记（ForkNarrator / 群聊注入不单独成轮）", () => {
+		const specs = adaptSegment(subagentTask([{ type: "text", text: "forked" }]), { lod: 5 });
+		for (const spec of specs) {
+			expect((spec.data as { roundStart?: boolean }).roundStart).toBeUndefined();
+		}
+	});
+
+	it("子代理的 assistant 消息不打标记（只有轮首需要）", () => {
+		const specs = adaptSegment(
+			{
+				kind: "message",
+				msg: rowWithElements({ id: "reply", role: "assistant" }, [
+					{ type: "text", text: "调查完成" },
+				] as never),
+			},
+			{ lod: 5, isSubagent: true },
+		);
+		for (const spec of specs) {
+			expect((spec.data as { roundStart?: boolean }).roundStart).toBeUndefined();
+		}
 	});
 });

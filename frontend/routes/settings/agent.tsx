@@ -78,6 +78,8 @@ function SettingsAgentPage() {
 				setQuestionReflectionTimeoutMs={is.setQuestionReflectionTimeoutMs}
 				dangerReflectionLevel={is.dangerReflectionLevel}
 				setDangerReflectionLevel={is.setDangerReflectionLevel}
+				dangerReflectionRules={is.dangerReflectionRules}
+				setDangerReflectionRules={is.setDangerReflectionRules}
 				dangerReflectionEnabled={is.dangerReflectionEnabled}
 				setDangerReflectionEnabled={is.setDangerReflectionEnabled}
 				dangerSkipReadOnlyConfirmations={is.dangerSkipReadOnlyConfirmations}
@@ -86,6 +88,8 @@ function SettingsAgentPage() {
 				setAutoContinuationMode={is.setAutoContinuationMode}
 				maxTransientRetries={is.maxTransientRetries}
 				setMaxTransientRetries={is.setMaxTransientRetries}
+				compactMaxRetries={is.compactMaxRetries}
+				setCompactMaxRetries={is.setCompactMaxRetries}
 				maxToolCallsPerResponse={is.maxToolCallsPerResponse}
 				setMaxToolCallsPerResponse={is.setMaxToolCallsPerResponse}
 				silentToolCallThreshold={is.silentToolCallThreshold}

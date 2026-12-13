@@ -175,17 +175,17 @@ export async function collectBuildModules(
 }
 
 /**
- * The executor platform a NarraFork compile target embeds, or null when the
- * target gets none (Windows: local mode is not supported there yet). Baseline
- * x64 targets share the amd64 build, which is built for GOAMD64=v1.
+ * The executor platform a NarraFork compile target embeds, or null for a target
+ * it has no build for. Baseline x64 targets share the amd64 build, which is
+ * built for GOAMD64=v1.
  */
 export function embeddedExecutorPlatform(
 	target: string,
-): { goos: "linux" | "darwin"; goarch: "amd64" | "arm64" } | null {
-	const match = /^bun-(linux|darwin)-(x64|arm64)(?:-baseline)?$/.exec(target);
+): { goos: "linux" | "darwin" | "windows"; goarch: "amd64" | "arm64" } | null {
+	const match = /^bun-(linux|darwin|windows)-(x64|arm64)(?:-baseline)?$/.exec(target);
 	if (!match) return null;
 	return {
-		goos: match[1] as "linux" | "darwin",
+		goos: match[1] as "linux" | "darwin" | "windows",
 		goarch: match[2] === "x64" ? "amd64" : "arm64",
 	};
 }

@@ -1285,6 +1285,13 @@ describe("native media queued rows and manifest editing", () => {
 });
 
 describe("editable native media chip previews", () => {
+	/**
+	 * The session's own identity read is not media: any composer mount makes it (the
+	 * editor reads the account's long-paste threshold), so it must not decide whether
+	 * "no bytes were fetched before the chip was opened" holds.
+	 */
+	const isGlobalIdentityRequest = (url: unknown) =>
+		new URL(String(url), "http://localhost").pathname === "/api/auth/me";
 	async function activateMediaChip(element: Element) {
 		const event = new Event("click", { bubbles: true });
 		Object.defineProperty(event, "detail", { value: 0 });
@@ -1312,6 +1319,9 @@ describe("editable native media chip previews", () => {
 			requestEvidence: { autoPin: "off" },
 			summaryModelAvailable: false,
 		});
+		// The editor also reads the account's long-paste threshold, so a mount makes the
+		// session's identity projection too; `isGlobalIdentityRequest` keeps it out of the
+		// media lane's assertions.
 	});
 	for (const kind of ["audio", "video"] as const) {
 		test(`local ${kind} chip opens native controls without decoding text and revokes its URL on close`, async () => {
@@ -1347,7 +1357,7 @@ describe("editable native media chip previews", () => {
 			expect(document.querySelector("pre")).toBeNull();
 			expect(read).not.toHaveBeenCalled();
 			expect(createUrl).toHaveBeenCalledWith(file);
-			expect(fetchMedia.mock.calls.map(([url]) => String(url))).toEqual([]);
+			expect(fetchMedia.mock.calls.filter(([url]) => !isGlobalIdentityRequest(url))).toEqual([]);
 			const close = document.querySelector('[role="dialog"] button');
 			if (!close) throw new Error("Preview close control missing");
 			await click(close);
@@ -1392,15 +1402,16 @@ describe("editable native media chip previews", () => {
 					composerDocument: layout,
 				}),
 			);
-			expect(fetchMedia.mock.calls.map(([url]) => String(url))).toEqual([]);
+			expect(fetchMedia.mock.calls.filter(([url]) => !isGlobalIdentityRequest(url))).toEqual([]);
 			const open = document.querySelector('[data-composer-asset-id="kept-media"] button');
 			if (!open) throw new Error("Retained media chip missing");
 			await activateMediaChip(open);
-			expect(fetchMedia).not.toHaveBeenCalled();
+			expect(fetchMedia.mock.calls.filter(([url]) => !isGlobalIdentityRequest(url))).toEqual([]);
 			expect(document.querySelector(kind)).toBeNull();
 			await click(button(en.mediaPreviewLoad));
-			expect(fetchMedia).toHaveBeenCalledTimes(1);
-			const [url, options] = fetchMedia.mock.calls[0];
+			const mediaCalls = fetchMedia.mock.calls.filter(([url]) => !isGlobalIdentityRequest(url));
+			expect(mediaCalls).toHaveLength(1);
+			const [url, options] = mediaCalls[0];
 			expect(String(url)).toContain(
 				`/uploads/original-owner/media/retained-${kind}?referencingNarratorId=fork-context`,
 			);
@@ -1451,6 +1462,61 @@ describe("editable native media chip previews", () => {
 			"/api/uploads/original-owner/retained-image?referencingNarratorId=fork-context",
 		);
 		expect(new Headers(options?.headers).get("Authorization")).toBe("Bearer preview-session");
+	});
+});
+
+describe("editable text attachment preview", () => {
+	beforeEach(() => {
+		previousGlobals.set(
+			"localStorage",
+			Object.getOwnPropertyDescriptor(globalThis, "localStorage"),
+		);
+		Object.defineProperty(globalThis, "localStorage", {
+			configurable: true,
+			value: { getItem: (key: string) => (key === "narrafork_token" ? "preview-session" : null) },
+		});
+		// Prompt optimization reads the independent identity-scoped runtime projection.
+		qc.setQueryData(runtimeSettingsQueryOptions().queryKey, {
+			revision: 1,
+			agent: { defaultModel: "", summaryModel: "" },
+			outline: { enabled: false },
+			requestEvidence: { autoPin: "off" },
+			summaryModelAvailable: false,
+		});
+	});
+
+	test("a locally added text attachment opens its content instead of doing nothing", async () => {
+		// A pasted long text exists only in this editor (nothing was saved yet), so a chip
+		// that cannot be opened would leave no way to check it before saving.
+		const content = "pasted log line\n".repeat(400);
+		const file = new File([content], "pasted-text-20261210-030405.txt", { type: "text/plain" });
+		await render(
+			editor({
+				blocks: [],
+				composerDocument: { version: 1, assets: [], paragraphs: [{ children: [] }] },
+			}),
+		);
+		const input = document.querySelector<HTMLInputElement>('input[type="file"]');
+		if (!input) throw new Error("Attachment input missing");
+		Object.defineProperty(input, "files", { configurable: true, value: [file] });
+		await act(async () => {
+			input.dispatchEvent(new Event("change", { bubbles: true }));
+			await flush();
+		});
+		const chip = document.querySelector("[data-composer-asset-id] button");
+		if (!chip) throw new Error("Text attachment chip missing");
+		// Keyboard activation (detail 0) opens directly; a pointer's first click selects.
+		const open = new Event("click", { bubbles: true });
+		Object.defineProperty(open, "detail", { value: 0 });
+		await act(async () => {
+			chip.dispatchEvent(open);
+			await flush();
+		});
+		await act(async () => {
+			await flush();
+		});
+		expect(document.querySelector("pre")?.textContent).toContain("pasted log line");
+		expect(document.body.textContent).toContain("pasted-text-20261210-030405.txt");
 	});
 });
 

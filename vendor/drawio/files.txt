@@ -1,0 +1,102 @@
+# draw.io editor static assets, extracted at build time from the pinned war.
+#
+# Every line is a glob matched against the entry path relative to the war root
+# (`index.html`, `js/app.min.js`, ...). `*` and `?` never cross a `/`; `**` does, and
+# `**/` may also match zero segments. Lines starting with `#` are comments. A line
+# starting with `!` removes matches from the set, and exclusions always win regardless of
+# where they appear.
+#
+# `bun scripts/prepare-drawio-assets.ts` reads this file and writes the subset into
+# `frontend/public/drawio/`, which Vite copies to `dist/frontend/drawio/` and the build
+# embeds. Neither the war nor the extracted subset is committed: the war is a build-time
+# input pinned by `vendor/drawio/version.json`.
+#
+# ---------------------------------------------------------------------------
+# Deliberately NOT extracted (and why), so a 404 during editor bring-up can be traced
+# to a decision instead of a missing line:
+#
+#   templates/**        diagram template gallery (4.9 MB), unused by the embedded editor
+#   img/lib/**          cloud-provider shape icon library (+5.7 MB). app.min.js holds 169
+#                       `img/lib/<library>/<icon>.svg` string constants but requests none
+#                       of them on load, draw or export; only expanding that sidebar
+#                       library would 404. v1 ships no cloud icon library.
+#   mxgraph/src/**      the unminified mxGraph sources; loaded only with `?dev=1`
+#                       (mxBasePath); production uses the bundles below
+#   math4/**            MathJax (2.0 MB); math typesetting is out of scope for v1
+#   js/libavoid-js/**   client-side orthogonal routing, source copy only
+#   js/viewer*.min.js   standalone viewer bundles (~8 MB each); we embed the editor, not
+#                       the viewer
+#   WEB-INF/**, META-INF/**, plugins/**, connect/**, *.war-only servlets
+#   resources/dia_*.txt every UI translation except English and the zh variants
+#   js/api.js, js/embed-static.min.js, js/diagramly/Extensions.js, js/orgchart*,
+#   js/mermaid/*, js/elk/*, js/plantuml/*, js/dropbox/*, js/onedrive/*, js/gliffy/*
+#                       none of these are reachable from the production load chain;
+#                       Mermaid and ELK already ship inside js/extensions.min.js
+#   index.html's sibling pages (clear.html, dropbox.html, export3.html, github.html,
+#   gitlab.html, onedrive3.html, teams.html, vsdxImporter.html) and the service worker
+#                       separate entry points / offline shell, not part of the editor
+!templates/**
+!img/lib/**
+!mxgraph/src/**
+!math4/**
+!js/libavoid-js/**
+!js/viewer.min.js
+!js/viewer-static.min.js
+
+# ===========================================================================
+# REQUIRED: the production load chain. Losing any of these means the editor
+# cannot open at all (see the load chain in index.html -> bootstrap.js ->
+# PreConfig.js -> app.min.js -> PostConfig.js; the three bundles below are
+# loaded by app.min.js itself, not by bootstrap.js).
+# ===========================================================================
+
+# Editor entry points.
+index.html
+favicon.ico
+js/bootstrap.js
+js/main.js
+js/PreConfig.js
+js/PostConfig.js
+
+# Editor bundles: app, extensions (ELK + Mermaid), stencil sets, classic shapes.
+js/app.min.js
+js/extensions.min.js
+js/stencils.min.js
+js/shapes-14-6-5.min.js
+
+# Stylesheets, the default diagram styles they theme, bundled webfont, sidebar
+# thumbnails.
+styles/**/*.css
+styles/*.xml
+styles/fonts/**
+styles/thumb_*.png
+mxgraph/css/**
+
+# mxGraph UI chrome images (dialogs, tooltips, window decorations).
+mxgraph/images/**
+
+# Sidebar thumbnails and UI icons referenced by app.min.js, plus the manifest and
+# touch icon index.html links.
+images/**
+
+# UI translations the editor loads at runtime.
+resources/dia.txt
+resources/dia_zh*.txt
+
+# ===========================================================================
+# OPTIONAL: secondary editor entry points. `open.html` is the "open from URL"
+# landing page the host app may link to; it needs styles/grapheditor.css and
+# js/open.js only.
+# ===========================================================================
+open.html
+js/open.js
+
+# ===========================================================================
+# LICENSES carried by the extracted subset. The war has no root LICENSE, so the
+# Apache-2.0 text is reproduced in licenses/extra/drawio.txt from the upstream
+# repository at the same tag; these three sub-directory notices ship with the
+# files themselves and are extracted so the redistribution stays compliant.
+# ===========================================================================
+img/LICENSE
+shapes/LICENSE
+stencils/LICENSE

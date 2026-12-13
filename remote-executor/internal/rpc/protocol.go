@@ -223,6 +223,11 @@ type HelloFrame struct {
 	// PathRulesUnrestricted distinguishes "no rules configured" from "did not
 	// report", which an empty/omitted array alone cannot express.
 	PathRulesUnrestricted bool `json:"pathRulesUnrestricted,omitempty"`
+	// Draining: this executor no longer takes new sessions and serves only the
+	// ones it holds, while a successor on the same device serves everything
+	// else (Windows upgrades, see `supervise`). NarraFork keeps such a
+	// connection beside the device's current one rather than replacing it.
+	Draining bool `json:"draining,omitempty"`
 }
 
 type HelloAckFrame struct {

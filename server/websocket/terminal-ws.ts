@@ -1,7 +1,7 @@
 import type { ServerWebSocket } from "bun";
 import { AppError, NotFoundError } from "../lib/errors";
 import { eventBus } from "../lib/event-bus";
-import { hotOnce } from "../lib/hot-safe";
+import { hotOnce, hotSafe } from "../lib/hot-safe";
 import { logger } from "../lib/logger";
 import { terminalWsMessageSchema } from "../lib/validators";
 import {
@@ -63,7 +63,8 @@ type TerminalWS = ServerWebSocket<WSData & { channel: "terminal" }>;
 
 // === Connection registry ===
 
-const connections = new Set<TerminalWS>();
+// Shared across --hot evaluations: reused terminal attachments still send through the old module.
+const connections = hotSafe("narrafork.terminalWs.connections", () => new Set<TerminalWS>());
 
 /** Expose connections for heartbeat iteration. */
 export function getTerminalConnections(): Set<TerminalWS> {
@@ -71,7 +72,10 @@ export function getTerminalConnections(): Set<TerminalWS> {
 }
 
 /** Track the last client that sent input per terminal — only this client's resize is honored */
-const lastActiveClient = new Map<string, TerminalWS>();
+const lastActiveClient = hotSafe(
+	"narrafork.terminalWs.lastActiveClient",
+	() => new Map<string, TerminalWS>(),
+);
 
 /** Send a message to all WS clients subscribed to a terminal */
 export function sendToTerminal(terminalId: string, message: TerminalServerMessage): void {

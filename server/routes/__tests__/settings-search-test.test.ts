@@ -168,7 +168,7 @@ describe("settings search test route", () => {
 
 	test("uses a validated draft and authenticated user, without mutating saved configuration", async () => {
 		const saved = JSON.stringify(settings.search);
-		const run = spyOn(probe, "runSearchProbe").mockResolvedValue("Verified results");
+		const run = spyOn(probe, "runScopedSearch").mockResolvedValue("Verified results");
 		try {
 			const response = await post({ ...body, userId: "spoofed" });
 			expect(response.status).toBe(200);
@@ -184,7 +184,7 @@ describe("settings search test route", () => {
 		}
 	});
 	test("rejects invalid budgets and non-admin users before running a probe", async () => {
-		const run = spyOn(probe, "runSearchProbe").mockResolvedValue("unexpected");
+		const run = spyOn(probe, "runScopedSearch").mockResolvedValue("unexpected");
 		try {
 			for (const maxTurns of [0, 11, 1.5])
 				expect((await post({ ...body, channel: { ...channel, maxTurns } })).status).toBe(400);

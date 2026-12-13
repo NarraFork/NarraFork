@@ -14,7 +14,10 @@ import {
 	TextInput,
 	Title,
 } from "@mantine/core";
+import { useDisclosure } from "@mantine/hooks";
+import { normalizeCompactRetryLimit } from "@shared/compact-settings";
 import { DEFAULT_CONTEXT_THRESHOLDS } from "@shared/context-thresholds";
+import type { CustomDangerRule } from "@shared/custom-danger-rules";
 import {
 	REQUEST_EVIDENCE_AUTO_PIN_VALUES,
 	type RequestEvidenceAutoPin,
@@ -24,6 +27,7 @@ import {
 	IconAlertTriangle,
 	IconEye,
 	IconHandStop,
+	IconListDetails,
 	IconPencilCheck,
 	IconPlus,
 	IconShield,
@@ -31,7 +35,7 @@ import {
 	IconTrash,
 } from "@tabler/icons-react";
 import { type UseMutationResult, useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type {
 	AutoContinuationMode,
@@ -49,6 +53,7 @@ import type {
 	PathFlavor,
 } from "../../lib/api/types";
 import { PermissionRuleEditor } from "../permissions/PermissionRuleEditor";
+import { CustomDangerRulesModal } from "./CustomDangerRulesModal";
 
 // biome-ignore lint/suspicious/noExplicitAny: dynamic prefs type
 type AnyPrefs = any;
@@ -97,6 +102,9 @@ export interface AgentSectionProps {
 	setQuestionReflectionTimeoutMs: (v: number) => void;
 	dangerReflectionLevel: DangerReflectionLevel;
 	setDangerReflectionLevel: (v: DangerReflectionLevel) => void;
+	/** 自定义危险反思规则：命中即按规则等级与提示参与判定。 */
+	dangerReflectionRules: CustomDangerRule[];
+	setDangerReflectionRules: (v: CustomDangerRule[]) => void;
 	dangerReflectionEnabled: boolean;
 	setDangerReflectionEnabled: (v: boolean) => void;
 	dangerSkipReadOnlyConfirmations: boolean;
@@ -105,6 +113,8 @@ export interface AgentSectionProps {
 	setAutoContinuationMode: (v: AutoContinuationMode) => void;
 	maxTransientRetries: number;
 	setMaxTransientRetries: (v: number) => void;
+	compactMaxRetries: number;
+	setCompactMaxRetries: (v: number) => void;
 	maxToolCallsPerResponse: number;
 	setMaxToolCallsPerResponse: (v: number) => void;
 	silentToolCallThreshold: number;
@@ -170,6 +180,7 @@ function isRequestEvidenceAutoPin(value: string | null): value is RequestEvidenc
 export function AgentSection(props: AgentSectionProps) {
 	const { t } = useTranslation("settings");
 	const { t: tn } = useTranslation("narrator");
+	const [dangerRulesOpened, dangerRulesHandlers] = useDisclosure(false);
 	const settingsFeatureCapability = useSettingsFeatureCapability();
 	const platform = usePlatform();
 	const serverPathFlavor: PathFlavor = platform === "windows" ? "windows" : "posix";
@@ -179,6 +190,13 @@ export function AgentSection(props: AgentSectionProps) {
 		staleTime: 30_000,
 	});
 	const [dumpWarningOpen, setDumpWarningOpen] = useState(false);
+	// Preserve incomplete input ("" or "-") while typing the unlimited sentinel.
+	const [compactRetryDraft, setCompactRetryDraft] = useState<number | string>(
+		props.compactMaxRetries,
+	);
+	useEffect(() => {
+		setCompactRetryDraft(props.compactMaxRetries);
+	}, [props.compactMaxRetries]);
 
 	// Pinning every request can fill the disk quickly; confirm before switching to it.
 	const handleAutoPinChange = (value: string | null) => {
@@ -447,6 +465,22 @@ export function AgentSection(props: AgentSectionProps) {
 				checked={props.dangerSkipReadOnlyConfirmations}
 				onChange={(e) => props.setDangerSkipReadOnlyConfirmations(e.currentTarget.checked)}
 			/>
+			<Group>
+				<Button
+					variant="light"
+					size="compact-sm"
+					leftSection={<IconListDetails size={14} />}
+					onClick={dangerRulesHandlers.open}
+				>
+					{t("dangerReflectionRulesOpen", { count: props.dangerReflectionRules.length })}
+				</Button>
+			</Group>
+			<CustomDangerRulesModal
+				opened={dangerRulesOpened}
+				onClose={dangerRulesHandlers.close}
+				rules={props.dangerReflectionRules}
+				onChange={props.setDangerReflectionRules}
+			/>
 			<Select
 				label={t("autoContinuationMode")}
 				description={t("autoContinuationModeDesc")}
@@ -468,6 +502,22 @@ export function AgentSection(props: AgentSectionProps) {
 				onChange={(v) => props.setMaxTransientRetries(typeof v === "number" ? v : 10)}
 				min={-1}
 				max={100}
+			/>
+			<NumberInput
+				label={t("compactMaxRetries")}
+				description={t("compactMaxRetriesDesc")}
+				value={compactRetryDraft}
+				onChange={(value) => {
+					setCompactRetryDraft(value);
+					if (value === "" || value === "-") return;
+					const parsed = typeof value === "number" ? value : Number(value);
+					if (Number.isSafeInteger(parsed) && parsed >= -1) {
+						props.setCompactMaxRetries(parsed);
+					}
+				}}
+				onBlur={() => setCompactRetryDraft(normalizeCompactRetryLimit(props.compactMaxRetries))}
+				min={-1}
+				allowDecimal={false}
 			/>
 			<NumberInput
 				label={t("maxToolCallsPerResponse")}

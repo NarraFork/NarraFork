@@ -22,7 +22,6 @@
  *   │  [selfPermission]  Box mx/mb="xs" + InlinePermission (P11 measure-permission)│
  *   │  [prompt]          toggle row + (open → ContentViewer maxHeight:200 🟡)      │
  *   │  [pendingPerms]    title + ToolCallCard × N (P10 — placeholder, see note)   │
- *   │  [resolveOverride] compact-xs button                                        │
  *   │  [resultText]      ContentViewer maxHeight:300 🟡 (markdown)                 │
  *   └────────────────────────────────────────────────────────────────────────────┘
  *
@@ -314,9 +313,6 @@ export const PENDING_PERMISSION_CARD_PLACEHOLDER = 200;
 /** ToolCallCard collapsed header estimate (CONTRACT §4 ≈40-42) for refined mode. */
 export const TOOLCALL_HEADER_ESTIMATE = 42;
 
-// resolveOverride — a single compact-xs button (Box px="xs" pb="xs").
-export const RESOLVE_OVERRIDE_BUTTON_HEIGHT = BUTTON_COMPACT_XS; // 18
-
 // resultText — ContentViewer maxHeight:300 (markdown).
 /** ContentViewer maxHeight cap for the result (🟡). */
 export const RESULT_MAX_HEIGHT = 300;
@@ -338,28 +334,14 @@ export const DIVIDER_HEIGHT = 1;
 export interface SubagentCardData {
 	/** Agent-type badge label (explore/plan/general/agent/send/…). */
 	agentType: string;
+	/** The launch operation's outcome, distinct from its child's lifecycle. */
+	launchStatus?: "started" | "failed";
 	/** Extra "background" badge is shown. Height-neutral (same row). */
 	isBackground?: boolean;
-	/**
-	 * Extra "taken over by user" badge is shown — the parent's call is blocked
-	 * until the user releases the child. Height-neutral (same fixed badge row as
-	 * the background badge), but PAINTED from the cached payload, so it is keyed in
-	 * `subagentRevision`: the takeover patch writes this field alone, with `status`,
-	 * `opts` and `messageVersion` all unmoved.
-	 */
-	isTakenOver?: boolean;
 	/** Extra model badge label. Height-neutral (same row). */
 	model?: string;
 	/** Extra thinking-effort badge label. Height-neutral (same row). */
 	reasoningEffort?: string;
-	/**
-	 * The child's live reply character count, streamed while it works. Painted as
-	 * a badge on the SAME fixed badge row as the model/effort badges, so it is
-	 * height-neutral — but it is painted from the cached payload and the live
-	 * channel writes it alone (status, opts and messageVersion all unmoved), so
-	 * `subagentRevision` must key it or the number freezes at its first value.
-	 */
-	liveOutputChars?: number;
 	/** Description line (collapsed: truncated single line; expanded: wraps). */
 	description: string;
 	/**
@@ -440,8 +422,6 @@ export interface SubagentCardData {
 	pendingPermissions?: InlinePermissionData[];
 	/** Whether the prompt ContentViewer is currently expanded (default false). */
 	promptOpen?: boolean;
-	/** Whether the suspended "resolve override" button is shown. */
-	hasResolveOverride?: boolean;
 	/**
 	 * The card's own lifecycle stamps, feeding the header's timing popover
 	 * (SubagentCard.tsx:623 renders a ToolTimingArea there). HEIGHT-NEUTRAL: the
@@ -483,6 +463,7 @@ export interface SubagentMeasureOpts {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export interface MeasuredSubagent extends MeasuredElement {
+	launchStatus?: SubagentCardData["launchStatus"];
 	/** Resolved expand decision (LOD + opts). */
 	effectiveExpanded: boolean;
 	/** Header block height (always shown). */
@@ -555,8 +536,6 @@ export interface MeasuredSubagent extends MeasuredElement {
 	pendingBlockHeight: number;
 	/** Number of pending cards drawn. */
 	pendingCardCount: number;
-	/** Resolve-override block height; 0 when absent. */
-	resolveOverrideHeight: number;
 
 	// ── Header timing passthrough (never read for layout) ──
 	/** The card's own lifecycle stamps for the header popover. */
@@ -736,13 +715,17 @@ export function measureSubagentCard(
 	const recentRowCount = Math.min(Math.max(0, data.recentCallCount ?? 0), RECENT_MAX_ROWS);
 	const hasRecentCallsButton = data.hasRecentCallsButton === true;
 	let recentCallsHeight = 0;
-	if (recentRowCount > 0) {
+	if (recentRowCount > 0 || hasRecentCallsButton) {
 		const titleRow = hasRecentCallsButton
 			? Math.max(typographyMetrics().line.xs, BUTTON_COMPACT_XS)
 			: typographyMetrics().line.xs;
 		const rowsHeight =
-			recentRowCount * bareRowMetrics().height + (recentRowCount - 1) * RECENT_STACK_GAP;
-		recentCallsHeight = titleRow + RECENT_TITLE_MARGIN_BOTTOM + rowsHeight + BLOCK_PADDING_BOTTOM;
+			recentRowCount > 0
+				? RECENT_TITLE_MARGIN_BOTTOM +
+					recentRowCount * bareRowMetrics().height +
+					(recentRowCount - 1) * RECENT_STACK_GAP
+				: 0;
+		recentCallsHeight = titleRow + rowsHeight + BLOCK_PADDING_BOTTOM;
 	}
 
 	// ── Nested helpers (always shown when the child launched any) ──────────────
@@ -768,7 +751,6 @@ export function measureSubagentCard(
 	let promptBlockHeight = 0;
 	let pendingBlockHeight = 0;
 	let pendingCardCount = 0;
-	let resolveOverrideHeight = 0;
 	let resultMeasured: MeasuredToolBody<ToolCappedDetail> | null = null;
 	let resultBlockHeight = 0;
 
@@ -816,12 +798,6 @@ export function measureSubagentCard(
 			expandedHeight += pendingBlockHeight;
 		}
 
-		// resolveOverride (compact-xs button).
-		if (data.hasResolveOverride) {
-			resolveOverrideHeight = RESOLVE_OVERRIDE_BUTTON_HEIGHT + BLOCK_PADDING_BOTTOM;
-			expandedHeight += resolveOverrideHeight;
-		}
-
 		// Title (legacy attribution is an inline hint on it) + file rows + optional summary.
 		// Every row is single-line and truncating. Clamp seams at zero: summary-only
 		// blocks must not acquire a negative gap when no file rows were returned.
@@ -866,6 +842,7 @@ export function measureSubagentCard(
 		usedWidth: contentWidth,
 		effectiveExpanded,
 		headerHeight,
+		launchStatus: data.launchStatus,
 		descriptionHeight,
 		hasResultPreview,
 		delegationRowHeight,
@@ -894,7 +871,6 @@ export function measureSubagentCard(
 		selfPermissionBlockHeight,
 		pendingBlockHeight,
 		pendingCardCount,
-		resolveOverrideHeight,
 		timing: resolveToolTimingStamps(data.timing ?? {}),
 		// Sliced to the DRAWN rows so the renderer can index it in lockstep with the
 		// names it paints (both are capped at RECENT_MAX_ROWS).

@@ -8,7 +8,11 @@ import { FOLLOW_DEFAULT_MODEL, type ModelOption } from "../../../lib/constants";
 import { followDefaultLabel } from "../../../lib/follow-model-label";
 import { ModelMenuItems } from "./ModelMenuItems";
 import { ModelPriceModal } from "./ModelPriceModal";
-import { MODEL_MENU_POSITIONING } from "./model-menu-selection";
+import {
+	MODEL_MENU_POSITIONING,
+	modelMenuSelection,
+	modelMenuTriggerLabel,
+} from "./model-menu-selection";
 import { useModelMenuCatalog } from "./use-model-menu-catalog";
 
 /**
@@ -35,6 +39,8 @@ export function ModelPickerMenu({
 		enabled: !!settingsData,
 	});
 	const catalog = useModelMenuCatalog(opened);
+	const triggerValue = modelMenuSelection(value, catalog.aggregations).baseValue;
+	const triggerOption = catalog.allModels.find((option) => option.value === triggerValue);
 	const label =
 		value === FOLLOW_DEFAULT_MODEL
 			? followDefaultLabel(t, defaultModelValue)
@@ -42,7 +48,7 @@ export function ModelPickerMenu({
 				? t("followParent")
 				: value === "__summary__"
 					? t("modelGroupSummary")
-					: (summary?.selection.label ?? value);
+					: modelMenuTriggerLabel(value, triggerOption?.label ?? summary?.selection.label ?? value);
 	return (
 		<>
 			<Tooltip label={t("modelTooltip")} disabled={opened}>
@@ -61,8 +67,8 @@ export function ModelPickerMenu({
 							{...inputMenu.targetProps}
 							size="xs"
 							aria-label={t("modelTooltip")}
-							data={[{ value, label }]}
-							value={value}
+							data={[{ value: triggerValue, label }]}
+							value={triggerValue}
 							onChange={() => {}}
 							onMouseDown={(event: React.MouseEvent) => event.preventDefault()}
 							style={{ pointerEvents: "auto", minWidth: 0 }}

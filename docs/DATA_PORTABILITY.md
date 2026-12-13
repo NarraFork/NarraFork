@@ -20,7 +20,7 @@
 
 | 文件 | 内容 |
 |---|---|
-| `snapshot.db` | 固定表清单的原生快照。当前是 `api_requests`、`narrators`、`narrator_messages`、`narrator_message_refs`、`narrator_tool_calls`、`narrator_blocks`、`narrator_text_snapshots`、`folder_git_identity_bindings`。**新增的表不会自动包含** |
+| `snapshot.db` | `SNAPSHOT_TABLES` 固定清单的原生快照，会话数据包括显式消息任务 `agent_message_tasks`；不复制实时收件箱。**新增的表不会自动包含** |
 | `providers.json` | 供应商配置：`customApiProviders`、`nugProviders`、`codex`、`tokendance`、`commandCode`；平台实例 `platformInstances`；逐模型设置 `hiddenModels`、`autoExcludedProviders`、`modelProtocols`、`modelProtocolOverrides`、`customModels`、`modelCatalog`。**不含 Key**：所有 `apiKey` 都是空的 |
 | `provider-keys.sealed.json` | 只在导出供应商时出现。导出的每个供应商的**全部** Key（自定义 API 的多 Key 连同标签、开关、网络身份；NUG、TokenDance、Command Code 各一个），按导出方的归属 id 分组，用导出时设置的口令封装（与凭据迁移同一格式：scrypt + AES-256-GCM，口令至少 10 个字符），见 `server/services/data-portability-keys.ts` |
 | `manifest.json` | `{ version, exportedAt, counts }`。有 `provider-keys.sealed.json` 时 `version` 是 2，否则是 1；导入时校验 `version <= 2` |
@@ -42,6 +42,7 @@
 | 被吞内容排查 `outline_spec_loss_findings` / `outline_spec_loss_scans` | **不导出**。记录的是本机 spec 修订里「旧 Spec 面板保存后可能丢失的内容」和哪些会话查过；spec 表不导出，带过去的行对不上那边的修订，那边的排查会自己重新得出。覆盖本地会话时**不动**这两张表（数据导入不改本机的 spec 行，记录仍然成立，人的处理决定也保留） |
 | 项目 team `project_teams` / `team_work_items` / `team_work_item_dependencies` / `team_work_events` | **不导出**。team 就是它的协调者会话，这四张表记的是本机的 git 分支、worktree 和对它们的操作（项目本身也不导出）；带到别的机器上会指向那边没有的目录。会话行照旧复制，所以协调者会话会被导入，但它的 team 不会：导入后，传入的会话**有没有 `team` trait 以本机有没有 team 行为准**——本机没有 team 行的会话去掉 `team`（在那边是一个普通会话，不带协调者提示词），覆盖本机的协调者时保留 `team`（team 行和它的工作记录不动） |
 | 消息 `narrator_messages` | `INSERT OR IGNORE`（主键相同的消息被复用，保持 fork 共享语义，不覆盖其它会话内容） |
+| 显式消息任务 `agent_message_tasks` | 随会话导出；源消息和回单都用接收方原始消息 ID，不依赖消息行或收件箱存活。只有两个参与会话都在本次导入成功且导入者对两端都有写权限时才恢复，不重发消息，也不建立通信权限。本地有回单时永不替换；相同源 ID 的未完成任务仅在两端、原文和创建时间全匹配且回单未被占用时补回单。旧包缺表时保留本地记录。清空会话（不是清空请求）时一并删除。 |
 | 引用 / 工具调用 | `INSERT OR IGNORE` |
 | 消息块 `narrator_blocks` | `INSERT OR IGNORE`。`body_rows_only = 1` 时正文只在块行里，旧包没有这张表时跳过 |
 | 文本快照 `narrator_text_snapshots` | 会话导出携带完整共享内容库（含 prefix contract、parts、context updates、tools manifest 及其 children）。至少一个会话新增或覆盖时，按 hash `INSERT OR IGNORE` 合并**整包**内容，不按单个会话精确过滤；全跳过或只导入请求时不搬运。旧包缺表时跳过。引用与内容同事务导入，并刷新包内 hash 的 GC 宽限时间（含已有 hash 复用），防止并发 mark/sweep 删掉刚导入的引用 |

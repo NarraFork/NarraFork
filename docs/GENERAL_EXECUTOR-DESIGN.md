@@ -168,7 +168,7 @@ NarraFork 侧对应展示：缺口在终端里显示为一行提示（"有 N 字
 - 设备同时声明 `session.durable.v1` 与 `session.exec.v1` 时，后台 Bash（`task` 与 `service`）改用 `session.open { kind:"exec" }`；前台 Bash 仍走 `exec.start`。旧路径的超时是 RPC 超时（默认 120 秒），会话路径用后台任务自己的超时，执行器端同时强制。
 - 会话 ID 固定为 `nf-bash-<taskId>`；打开前把 `{deviceId, sessionId, timeoutMs, startedAt}` 写进 `background_tasks.executor_session_json`（SQLite 0268、PG 0085）。
 - 输出只在内存里，所以重启接管时从序号 0 重放执行器仍保留的部分（最多 4 MiB，更早的以缺口提示标明）；剩余超时按 `startedAt + timeoutMs` 计算。
-- 停止与释放复用终端的持久清理记录（`executor_session_cleanups`）：取消/超时先写记录再停止读取，不等设备，`session.kill` 等 open 有结果后才发；自然结束在任务终态写入后才释放。执行器对还在启动的会话收到 kill 时记下、进程一起来就停。
+- 停止与释放复用终端的持久清理记录（`executor_session_cleanups`）：取消/超时先写记录再停止读取，不等设备，`session.kill` 等 open 有结果后才发；自然结束在任务终态写入后才释放。执行器对还在启动的会话收到 kill 时记下、进程一起来就停。kill 比 open 先到（open 还没占位）时回 not found，但给该 ID 留 10 分钟墓碑，迟到的 open 被拒（`session was stopped before it started`），不会启动一个没人管的命令。
 - `session.open` 回复丢失时不重发（执行器若已重启会把命令再跑一遍），用 `session.info` 对账：在就接管，不在就记清理意图并报启动未确认。
 - 超时以执行器为准：退出结果带 `timedOut`；NarraFork 自己的计时延后 30 秒兜底，所以重启时已过期限但按时完成的命令仍算完成。
 - NarraFork 关机（含 SIGTERM）只脱离，不停止命令，行保持 running，下次启动重新附着；与远端终端一致。
@@ -211,7 +211,7 @@ NarraFork 侧对应展示：缺口在终端里显示为一行提示（"有 N 字
    - 执行端点：连接表以端点 ID 为键，设备用行 ID，本地执行器用保留 ID `local-executor`；`sendRpc`/在线状态/`device:status` 照常可用，但没有设备行、不进设备列表、agent 工具不能路由到它。握手沿用 direct 模式的 nonce/HMAC，凭据是 `<NARRAFORK_HOME>/executor/token`（0600）。
    - 启停：已有执行器应答就复用（NarraFork 重启后接着用，会话不断）；socket 确实无人监听（ENOENT/ECONNREFUSED）才拉起新的，用 setsid 脱离 NarraFork，与 dtach 相同；掉线后重拉，10 分钟最多 3 次。NarraFork 从不停止它。
    - 执行器给会话状态目录加排他锁，同一注册只有一个进程：第二个在监听之前退出，不会把第一个的运行中会话标成 lost，也不会趁它恢复记录时抢走监听。
-   - 以后：NarraFork 作为 systemd 单元运行时，单元停止会杀掉整个 cgroup（dtach 现在也一样）；届时用 `systemd-run --user --scope` 把执行器放进独立 scope。
+   - ✅ NarraFork 作为 systemd 单元运行时，单元停止会杀掉整个 cgroup：用户单元下用 `systemd-run --user --scope`（systemd 254 起加 `--expand-environment=no`，命令原样传）把执行器放进独立 scope（按路径上最内层的单元判断，委派子组也算；先试探一次，不可用就照旧启动并警告，`server/lib/local-executor/systemd-scope.ts`）；系统单元移不出去，日志提示改 `KillMode=process` 或改用用户单元。
 5. 原地 exec 升级。
    - 5a ✅ 执行器侧：`executor.reexec { program, sha256 }`（特性 `executor.reexec.v1`，仅本机 Unix socket、Linux/macOS）。冻结会话（拒绝新会话；收割闸门让冻结后退出的进程留给新程序收割；读者在两次读之间停下，未读字节留在内核），把 pid、描述符、截止时间写进 `handoff.json`，清掉这些描述符的 close-on-exec 后 execve；新程序从盘上读回输出、接管进程。会话进程改为按 pid 收割（`waitid(WNOWAIT)` + `wait4`）。
    - 5b ✅ NarraFork 侧：复用已在运行的执行器时，若它跑的程序文件的 SHA-256（`process.json` 的 `programSha256`）不是本 NarraFork 的，且它声明 `executor.reexec.v1`，就在后台原地升级：调 `executor.reexec`、等断开、等新程序监听后立即重连，回来了才更新记录；不支持的旧执行器保持原程序直到退出。只在 exec 期间不把断线当成执行器退出。
@@ -220,8 +220,20 @@ NarraFork 侧对应展示：缺口在终端里显示为一行提示（"有 N 字
 8. ✅ 移除 dtach：新本地终端只走本机执行器会话或直连 PTY（不跨重启），dtach 不再是依赖（检测、安装、设置向导都去掉），管理页不能再"恢复并连入"孤儿 socket，启动时不再按 socket 复活已退出的行。更早版本建的 dtach 终端不自动杀掉（里面可能跑着 NarraFork 自己），照常重新接上、查进程、关闭，直到结束；`terminals.dtach_socket` 列保留给它们。
 
 **第三期：Windows ConPTY**——用 `golang.org/x/sys/windows` 薄封装 `CreatePseudoConsole`，进程与 Job 由执行器持有。
+1. ✅ 执行器侧（`remote-executor/internal/winproc/`）：PTY 会话跑在 ConPTY 上，exec 会话 stdin 为 NUL、stdout/stderr 共用一个管道；进程挂起创建、放进自己的 Job 再恢复，kill 与超时停整个 Job，执行器异常退出时 Job 随最后一个句柄结束（kill-on-close，自然退出后清掉），自然退出不杀剩下的后代；Windows 执行器因此声明 `pty`、`session.durable.v1`、`session.exec.v1`、`session.exec.exact.v1`（与磁盘记录）。旧 `pty.open` 也改走 ConPTY。NarraFork 侧仍拒绝 Windows 设备的交互终端。
+2. ✅ 本机执行器在 Windows 上的连接与脱离：执行器监听自己挑的回环端口（`--listen 127.0.0.1:0`），把地址和 pid 写进 `listen.json`（`--listen-file`），NarraFork 读它拨号，仍用 HMAC 握手；经执行器的 `detach` 子命令拉起（无控制台、独立进程组、`CREATE_BREAKAWAY_FROM_JOB` 离开 NarraFork 的 Job，Job 不许脱离时退回不脱离并警告）。supervisor 与程序构建在 Windows 上可用，集成测试在 Windows 原生任务里跑。
+3. ✅ 启用：去掉按平台的开关，Windows 上新的本地终端与后台命令走本机执行器、启动时重连、本地运行时与发布构建都嵌入 Windows 执行器。原地升级 Windows 不支持，执行器保持原程序直到退出（第四期）。
 
-**第四期：升级不中断**——Unix 通过 Unix socket 传递 PTY 主端句柄；Windows 旧版本跑完存量会话后退出。
+**第四期：升级不中断**——Unix 复用第二期的原地 exec；Windows 旧版本跑完存量会话后退出。
+1. ✅ 远端 Linux 设备：升级仍是重跑安装命令，安装脚本把新程序装到原路径后不再直接重启，而是给运行中的执行器发 `SIGUSR2`。执行器启动时记下自己的程序路径，收到信号就按 `executor.reexec` 同样的流程（校验、冻结会话、写 `handoff.json`、execve）换成该路径上现在的程序，pid 与会话都保留；文件没变也照样 exec，让新配置和轮换后的设备密钥生效。会话不能交接（禁用 shell、记录不在盘上、平台不支持）时只记日志、不退出。脚本用 `/proc/<pid>/exe` 确认同一 pid 已经跑着新文件，15 秒内没换成（进程已退出、执行器拒绝、0.9.9 之前的执行器被信号结束）就照旧重启；单元文件或自带 supervisor 的控制脚本有变化、进程启动后改过 drop-in（环境、资源限制只在启动时生效）、服务没在运行时也直接重启。systemd 系统/用户单元与自带 supervisor（`narrafork-executor-ctl upgrade`）都走这条路。信号只有执行器自己的账户或 root 能发，没有新增远程能力。
+2. ✅ macOS（launchd）：plist 没变且任务在运行（`launchctl list` 报出 PID）时同样发 `SIGUSR2`；没有 /proc，改用 lsof 列出进程的 txt 文件 inode，含已安装文件的 inode 即换成功，否则照旧卸载再加载。
+3. Windows：旧版本跑完存量会话后退出。
+   - 3a ✅ 执行器侧 `executor.drain`（特性 `executor.drain.v1`）：停止接新会话（新 ID 的 `session.open` 失败，已持有的 ID 照旧），继续服务已持有的会话，回复持有的会话 ID；全部释放或退出后过期就自行退出。
+   - 3b ✅ NarraFork 侧：Windows 本地执行器程序过期时先在另一个槽位（独立的监听文件、状态目录与日志）拉起新程序，再让旧执行器排空；新工作交给新执行器，旧会话的请求按会话 ID 路由回旧执行器（保留端点 `local-executor-predecessor`，会话行不变），旧执行器退出后忘掉它。`process.json` 记着槽位与前任，NarraFork 重启后照样路由；同时最多两代。
+   - 3c 远端 Windows 设备：服务/计划任务改跑 `narrafork-executor supervise`，由它在两个槽位里运行执行器。
+     - 3c-1 ✅ 执行器侧：`supervise`（升级请求文件 → 让当前执行器排空、确认后在另一槽启动新程序；排空的执行器提前停了而槽里还有记录就重新拉起服务它们；状态记在 `supervisor.json`）；受管执行器按排空标记排空、之后 hello 带 `draining: true`；新执行器对前任持有的会话回 "session held by the previous executor"；重连前重读密钥文件。
+     - 3c-2 ✅ NarraFork 侧：带 `draining` 的连接作为该设备的前任连接（`<设备 ID>~draining`），不替换当前连接；连上即按它的 `session.list` 记下路由，收到 "held by the previous executor" 的会话调用转给前任；前任断开即忘掉路由。执行器侧补上：被重新拉起的前任第一次 hello 就声明排空。
+     - 3c-3 ✅ 安装脚本：新程序回答 `--supervise-version` 时，反连安装注册 `supervise`；已是同一命令行且在运行的 supervise 安装，升级时把运行中的程序改名让开、放入新程序、写升级请求并等 `supervisor.json` 确认（新程序接新工作，或排在仍在排空的前任之后），否则照旧停掉重启。需要发布带 `supervise` 的执行器版本后才生效。
 
 ## 10. 测试
 

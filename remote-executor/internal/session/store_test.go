@@ -21,15 +21,59 @@ func newStoreManager(t *testing.T, dir string, limits Limits) *Manager {
 	if err := m.UseStore(st); err != nil {
 		t.Fatal(err)
 	}
+	// Before the temporary directory is removed: Windows cannot delete files that
+	// are still open (the lock, a running session's segment).
+	t.Cleanup(func() { stopAndRelease(m, st) })
 	return m
 }
 
+// stopAndRelease stops m's sessions, waits for their records to be closed
+// (bounded), and releases the store.
+func stopAndRelease(m *Manager, st *DiskStore) {
+	m.Shutdown()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		running := false
+		for _, info := range m.List() {
+			if info.State == "running" {
+				running = true
+			}
+		}
+		if !running {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	_ = st.Close()
+}
+
 // exitProcess stands for the executor process holding m ending: the operating
-// system releases its state directory lock (nothing else is written by this test).
+// system closes its open segments and releases its state directory lock (nothing
+// else is written by this test). Windows cannot delete a file that is still
+// open, so a later process could not release the record otherwise.
 func exitProcess(t *testing.T, m *Manager) {
 	t.Helper()
+	m.mu.Lock()
+	for _, s := range m.sessions {
+		if s.log != nil {
+			s.log.dropFile()
+		}
+	}
+	m.mu.Unlock()
 	if err := m.store.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// dropFile closes the open segment as the process ending would, without
+// syncing it; nothing more is recorded.
+func (l *sessionLog) dropFile() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.failed = true
+	if l.f != nil {
+		_ = l.f.Close()
+		l.f = nil
 	}
 }
 
@@ -193,7 +237,9 @@ func TestStorageFailureKeepsTheSessionRunning(t *testing.T) {
 	p := open(t, m, "s1")
 	p.emit("first!!!")
 	waitForDisk(t, dir, "s1", 8)
-	if err := os.RemoveAll(filepath.Join(dir, "s1")); err != nil {
+	// A directory where the next segment goes: it cannot be created (removing the
+	// session directory instead is refused on Windows while a segment is open).
+	if err := os.Mkdir(filepath.Join(dir, "s1", segmentName(8)), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	p.emit("second!!") // the next segment cannot be created

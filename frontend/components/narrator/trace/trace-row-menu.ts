@@ -39,8 +39,6 @@ export interface TraceRowHandlers {
 export interface TraceRowSubagentHandlers {
 	/** Open a child narrator's session (subagent + resolved Await-agent rows). */
 	onViewSubagentSession?: (narratorId: string) => void;
-	/** Detach a running subagent to a background task. */
-	onDetachSubagent?: (narratorId: string) => void;
 	/** Detach a running foreground Bash tool call. */
 	onDetachBash?: (toolUseId: string) => void;
 	/** Cancel a background subagent task. */

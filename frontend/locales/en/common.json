@@ -378,8 +378,6 @@
 		"narratorQueued": "Queued",
 		"narratorModelUnavailable": "Waiting for model",
 		"narratorQuotaExhausted": "Waiting for quota",
-		"narratorManualOverride": "Manual Override",
-		"narratorTakenOver": "Taken over",
 		"containerCreated": "Created",
 		"containerRunning": "Running",
 		"containerPaused": "Paused",

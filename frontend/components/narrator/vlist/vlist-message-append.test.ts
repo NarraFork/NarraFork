@@ -24,8 +24,8 @@ function msg(id: string, seq: number, extra: Partial<AppendCandidate> = {}): App
 
 const loaded = [msg("m1", 1), msg("m2", 2), msg("m3", 3)];
 
-function decide(message: AppendCandidate, isSubagent = false) {
-	return resolveMessageAppend({ message, loaded, isSubagent });
+function decide(message: AppendCandidate) {
+	return resolveMessageAppend({ message, loaded });
 }
 
 describe("resolveMessageAppend — what may extend the loaded window", () => {
@@ -58,11 +58,12 @@ describe("resolveMessageAppend — what may extend the loaded window", () => {
 		expect(decide(msg("", 9))).toEqual({ append: false, reason: "no-id" });
 	});
 
-	it("rejects a child message on a parent page, accepts it on a subagent page", () => {
+	it("rejects a child message on every page, a subagent's own included", () => {
 		const child = msg("c1", 9, { parentToolUseId: "tool-1" });
 		expect(decide(child)).toEqual({ append: false, reason: "child-message" });
-		// On its own page a subagent's messages ARE the top level.
-		expect(decide(child, true)).toEqual({ append: true });
+		// A subagent's own page receives its own messages with the pointer stripped; a
+		// tagged one reaching it was written by a subagent it launched (nested).
+		expect(decide(msg("c1", 9, { parentToolUseId: null }))).toEqual({ append: true });
 	});
 
 	it("rejects structural inserts that restructure the document", () => {
@@ -107,26 +108,25 @@ describe("resolveMessageAppend — what may extend the loaded window", () => {
 	});
 
 	it("appends into an empty window", () => {
-		expect(resolveMessageAppend({ message: msg("m1", 1), loaded: [], isSubagent: false })).toEqual({
+		expect(resolveMessageAppend({ message: msg("m1", 1), loaded: [] })).toEqual({
 			append: true,
 		});
 	});
 
 	it("tolerates loaded rows without a seq when finding the tail", () => {
 		const messy = [msg("a", 1), { id: "b", role: "assistant", parentToolUseId: null }, msg("c", 5)];
-		expect(
-			resolveMessageAppend({ message: msg("d", 6), loaded: messy, isSubagent: false }),
-		).toEqual({ append: true });
-		expect(
-			resolveMessageAppend({ message: msg("d", 4), loaded: messy, isSubagent: false }),
-		).toEqual({ append: false, reason: "not-tail" });
+		expect(resolveMessageAppend({ message: msg("d", 6), loaded: messy })).toEqual({ append: true });
+		expect(resolveMessageAppend({ message: msg("d", 4), loaded: messy })).toEqual({
+			append: false,
+			reason: "not-tail",
+		});
 	});
 });
 
 describe("upsertLoadedMessage", () => {
 	it("replaces a same-id row so delivery state is not dropped", () => {
 		const next = msg("m2", 2, { deliveryState: "materialized" });
-		const result = upsertLoadedMessage(loaded, next, false);
+		const result = upsertLoadedMessage(loaded, next);
 		expect(result.changed).toBe(true);
 		expect(result.appended).toBe(false);
 		expect(result.messages).toHaveLength(3);
@@ -135,15 +135,15 @@ describe("upsertLoadedMessage", () => {
 	});
 
 	it("does not add a second row when a catch-up payload repeats id + seq", () => {
-		const result = upsertLoadedMessage(loaded, msg("m2", 2), false);
+		const result = upsertLoadedMessage(loaded, msg("m2", 2));
 		expect(result.messages).toHaveLength(3);
 		expect(result.changed).toBe(true);
 		expect(result.messages.filter((entry) => entry.id === "m2")).toHaveLength(1);
 	});
 
 	it("appends a new tail row and rejects a conflicting occupied seq", () => {
-		expect(upsertLoadedMessage(loaded, msg("m4", 4), false).appended).toBe(true);
-		const conflict = upsertLoadedMessage(loaded, msg("other", 2), false);
+		expect(upsertLoadedMessage(loaded, msg("m4", 4)).appended).toBe(true);
+		const conflict = upsertLoadedMessage(loaded, msg("other", 2));
 		expect(conflict.changed).toBe(false);
 		expect(conflict.reason).toBe("duplicate");
 	});
@@ -151,14 +151,14 @@ describe("upsertLoadedMessage", () => {
 
 describe("appendLoadedMessage", () => {
 	it("returns a new array with the message appended", () => {
-		const result = appendLoadedMessage(loaded, msg("m4", 4), false);
+		const result = appendLoadedMessage(loaded, msg("m4", 4));
 		expect(result.appended).toBe(true);
 		expect(result.messages.map((entry) => entry.id)).toEqual(["m1", "m2", "m3", "m4"]);
 	});
 
 	it("returns the SAME array identity when it must not append", () => {
 		// Identity is the caller's signal to skip the rebuild entirely.
-		const result = appendLoadedMessage(loaded, msg("m2", 2), false);
+		const result = appendLoadedMessage(loaded, msg("m2", 2));
 		expect(result.appended).toBe(false);
 		expect(result.reason).toBe("duplicate");
 		expect(result.messages).toBe(loaded);

@@ -681,45 +681,6 @@ export function useCancelAskInPassing() {
 	});
 }
 
-export function useResumeRecoverySubagents() {
-	const qc = useQueryClient();
-	const { t } = useTranslation("narrator");
-	return useMutation({
-		mutationFn: ({
-			narratorId,
-			messageId,
-			subagentIds,
-			mode,
-		}: {
-			narratorId: string;
-			messageId: string;
-			subagentIds: string[];
-			mode: "notify" | "watch";
-		}) => api.resumeRecoverySubagents(narratorId, { messageId, subagentIds, mode }),
-		onSuccess: (data, { narratorId }) => {
-			qc.invalidateQueries({ queryKey: ["narrators", narratorId, "messages"] });
-			qc.invalidateQueries({ queryKey: ["background-tasks", narratorId] });
-			if (data.skipped.length > 0) {
-				notifications.show({
-					color: "orange",
-					title: t("subagentRecoveryPartial", {
-						resumed: data.resumed,
-						skipped: data.skipped.length,
-					}),
-					message: data.skipped.map((entry) => `${entry.id}: ${entry.reason}`).join("\n"),
-				});
-			}
-		},
-		onError: (error) => {
-			notifications.show({
-				color: "red",
-				title: t("subagentRecoveryFailed"),
-				message: error.message,
-			});
-		},
-	});
-}
-
 export function usePromoteNarrator() {
 	const qc = useQueryClient();
 	return useMutation({
@@ -889,71 +850,6 @@ export function useInterruptNarrator() {
 	return useMutation({
 		mutationFn: ({ id, waitForIdle = false }: { id: string; waitForIdle?: boolean }) =>
 			api.interruptNarrator(id, waitForIdle),
-	});
-}
-
-export function useUpdateSubagentConclusion() {
-	return useMutation({
-		mutationFn: (id: string) => api.updateSubagentConclusion(id),
-	});
-}
-
-export function useTakeoverSubagent() {
-	const qc = useQueryClient();
-	return useMutation({
-		mutationFn: async (id: string) => {
-			// 409 means the run is between passes; it settles within moments.
-			const MAX_ATTEMPTS = 4;
-			const RETRY_DELAY_MS = 400;
-			for (let attempt = 0; ; attempt++) {
-				try {
-					return await api.takeoverSubagent(id);
-				} catch (err) {
-					const isSettling = err instanceof ApiError && err.status === 409;
-					if (!isSettling || attempt >= MAX_ATTEMPTS - 1) throw err;
-					await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
-				}
-			}
-		},
-		// A refusal (e.g. the session delivers no result) also refetches, so the composer
-		// learns what the server knows and offers Stop instead of a takeover that fails.
-		onSettled: (_data, _error, id) => {
-			qc.invalidateQueries({ queryKey: ["narrators", id] });
-		},
-	});
-}
-
-export function useStopTakeoverSubagent() {
-	const qc = useQueryClient();
-	return useMutation({
-		mutationFn: async (id: string): Promise<{ stopped: boolean; deferred?: boolean }> => {
-			// The subagent may momentarily be in the "settling" window (its takeover
-			// interrupt has fired but the loop has not yet reached the suspension
-			// branch). Current servers record a pending stop and return success, but
-			// guard against transient 409s (older servers / extremely short windows)
-			// with a few silent retries so the user never sees a raw error toast.
-			const MAX_ATTEMPTS = 4;
-			const RETRY_DELAY_MS = 400;
-			for (let attempt = 0; ; attempt++) {
-				try {
-					return await api.stopTakeoverSubagent(id);
-				} catch (err) {
-					const isSettling = err instanceof ApiError && err.status === 409;
-					if (!isSettling) throw err;
-					if (attempt >= MAX_ATTEMPTS - 1) {
-						// Window did not clear in time. The server has already recorded
-						// the pending stop, so the takeover will resolve on its own when
-						// the loop suspends; swallow the transient error rather than
-						// surfacing a confusing failure toast.
-						return { stopped: true, deferred: true };
-					}
-					await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
-				}
-			}
-		},
-		onSuccess: (_data, id) => {
-			qc.invalidateQueries({ queryKey: ["narrators", id] });
-		},
 	});
 }
 

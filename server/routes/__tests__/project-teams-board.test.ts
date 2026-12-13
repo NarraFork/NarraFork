@@ -248,7 +248,6 @@ describe("board", () => {
 			workerNarratorId: workerId,
 			headSha: "0123456789abcdef0123456789abcdef01234567",
 			changedPathsJson: Array.from({ length: 200 }, (_, index) => `src/file-${index}.ts`),
-			exclusiveKey: "migrations",
 		});
 		const reviewing = await item("Reviewing", "in_review", {
 			reviewRounds: 1,
@@ -275,7 +274,6 @@ describe("board", () => {
 			reviewRounds: 0,
 			lastReview: null,
 			hasWorktree: false,
-			exclusiveKey: "migrations",
 			createdAt: expect.any(String),
 			updatedAt: expect.any(String),
 			// The worker runs but has made no tool call yet.

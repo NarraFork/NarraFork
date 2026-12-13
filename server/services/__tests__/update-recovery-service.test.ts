@@ -461,9 +461,7 @@ mock.module("../agent-communication", () => ({
 }));
 
 const {
-	buildRecoveredAwaitToolOutput,
 	getPlannedUpdateStartupProtection,
-	resolveAgentExecutionDeadline,
 	restoreNarratorsAfterPlannedUpdate,
 	runContinuationRecoveryGroups,
 	startContinuationClaimRenewal,
@@ -582,94 +580,6 @@ function recoveryItem(
 	};
 }
 
-function seedLegacyAwaitForWatch(record: ToolContinuationRecord, targetId: string) {
-	const now = new Date().toISOString();
-	const messageId = `legacy-message-${record.toolCallId}`;
-	const logicalRunId = `legacy-watch-run-${targetId}`;
-	db.insert(narrators)
-		.values({
-			id: record.narratorId,
-			type: "primary",
-			variant: "primary",
-			runtimeRegistrationJson: {
-				version: 1,
-				run: { logicalRunId: `fixture-${record.narratorId}`, principal: { userId: null } },
-			},
-			createdAt: now,
-			updatedAt: now,
-		})
-		.onConflictDoNothing()
-		.run();
-	db.insert(narrators)
-		.values({
-			id: targetId,
-			type: "subagent",
-			variant: "subagent:general",
-			parentNarratorId: record.narratorId,
-			aclRootNarratorId: record.narratorId,
-			status: "working",
-			logicalRunId,
-			createdAt: now,
-			updatedAt: now,
-		})
-		.onConflictDoNothing()
-		.run();
-	db.insert(narratorMessages)
-		.values({
-			id: messageId,
-			narratorId: record.narratorId,
-			role: "assistant",
-			contentJson: [],
-			createdAt: now,
-		})
-		.run();
-	db.insert(narratorToolCalls)
-		.values({
-			id: record.toolCallId,
-			narratorId: record.narratorId,
-			messageId,
-			toolUseId: record.toolCallId,
-			toolName: "Await",
-			inputJson: {},
-			status: "running",
-			createdAt: now,
-		})
-		.run();
-	toolCallResults.set(record.toolCallId, {
-		id: record.toolCallId,
-		toolUseId: record.toolCallId,
-		messageId,
-		status: "running",
-		outputJson: null,
-	});
-	recoveredWatchTargets.add(targetId);
-	awaitAgentResult = Promise.resolve({
-		id: targetId,
-		label: targetId,
-		status: "running",
-		publicationRun: {
-			producerKind: "agent",
-			taskId: targetId,
-			recipientId: record.narratorId,
-			logicalRunId,
-		},
-	});
-}
-
-async function runningRecoveredWatch() {
-	const deadline = Date.now() + 1_500;
-	for (;;) {
-		const watch = db
-			.select()
-			.from(backgroundTasks)
-			.all()
-			.find((row) => row.command?.startsWith("[watch]") && row.status === "running");
-		if (watch) return watch;
-		if (Date.now() > deadline) throw new Error("Recovered Watch was not registered");
-		await Bun.sleep(5);
-	}
-}
-
 async function prepareRecovery(
 	targets: import("../update-coordinator").NarratorRecoveryTarget[] = [],
 	sources: import("../recovery-handoff").RecoverySource[] = [],
@@ -681,6 +591,14 @@ async function prepareRecovery(
 		if (record.kind !== "foreground_agent" && record.kind !== "background_agent") continue;
 		const subagentId = record.payloadJson?.subagentId;
 		if (typeof subagentId !== "string") continue;
+		if (!toolCallResults.has(record.toolCallId))
+			toolCallResults.set(record.toolCallId, {
+				id: record.toolCallId,
+				toolUseId: record.toolCallId,
+				messageId: item.messageId,
+				status: "running",
+				outputJson: null,
+			});
 		const now = new Date().toISOString();
 		db.insert(narrators)
 			.values({
@@ -792,58 +710,31 @@ function sendAwaitSnapshot(input: {
 }
 
 describe("planned update recovery snapshot", () => {
-	for (const kind of ["foreground_agent", "await_agent", "pending_permission"] as const) {
-		test(`independent legacy narrator starts while ${kind} is unfinished`, async () => {
-			loadMode = "idle";
-			const gate = Promise.withResolvers<void>();
-			const record = continuationRecord(`long-${kind}`, "owner", {
-				kind,
-				payloadJson: { subagentId: "child", targetId: "child" },
-			});
-			continuationRows = [record];
-			recoveryQueue = [recoveryItem(record, "message", 0)];
-			resumedAgentCompletion = gate.promise.then(() => "done");
-			awaitAgentResult = gate.promise.then(() => ({
-				id: "child",
-				status: "completed",
-				formatted: "done",
-			}));
-			executePersistedToolCallImpl = async () => {
-				await gate.promise;
-				return { ok: true, shouldContinue: true };
-			};
-			loadMode = "working";
-			const startup = await prepareRecovery([{ narratorId: "legacy", locale: "en" }]);
-			loadMode = "idle";
-			if (kind === "await_agent") seedLegacyAwaitForWatch(record, "child");
-			const legacyStarted = Promise.withResolvers<void>();
-			onLegacyContinuationStarted = (id) => {
-				if (id === "legacy") legacyStarted.resolve();
-			};
-			const mounting = restoreNarratorsAfterPlannedUpdate(startup);
-			void mounting.then((handle) => handle?.completion).catch(legacyStarted.reject);
-			try {
-				await legacyStarted.promise;
-				if (kind === "await_agent") await (await mounting)?.completion;
-				expect(continueNarratorCalls).toBe(kind === "await_agent" ? 2 : 1);
-				if (kind === "await_agent") {
-					expect(awaitAgentCalls).toHaveLength(1);
-					expect(awaitAgentCalls[0]?.snapshotOnly).toBe(true);
-					expect(
-						db
-							.select()
-							.from(backgroundTasks)
-							.all()
-							.some((row) => row.command?.startsWith("[watch]") && row.status === "running"),
-					).toBe(true);
-				}
-			} finally {
-				gate.resolve();
-				const recovery = await mounting;
-				await recovery?.completion;
-			}
-		});
-	}
+	test("independent narrator starts while pending tool permission is unfinished", async () => {
+		const gate = Promise.withResolvers<void>();
+		const record = continuationRecord("long-permission", "owner", { kind: "pending_permission" });
+		continuationRows = [record];
+		recoveryQueue = [recoveryItem(record, "message", 0)];
+		executePersistedToolCallImpl = async () => {
+			await gate.promise;
+			return { ok: true, shouldContinue: true };
+		};
+		loadMode = "working";
+		const startup = await prepareRecovery([{ narratorId: "independent", locale: "en" }]);
+		loadMode = "idle";
+		const started = Promise.withResolvers<void>();
+		onLegacyContinuationStarted = (id) => {
+			if (id === "independent") started.resolve();
+		};
+		const mounting = restoreNarratorsAfterPlannedUpdate(startup);
+		try {
+			await started.promise;
+			expect(continueNarratorCalls).toBe(1);
+		} finally {
+			gate.resolve();
+			await (await mounting)?.completion;
+		}
+	});
 
 	test("a failed queue mount does not skip independent legacy recovery", async () => {
 		loadMode = "idle";
@@ -876,7 +767,7 @@ describe("planned update recovery snapshot", () => {
 		const startup = await prepareRecovery();
 		try {
 			await expect(restoreNarratorsAfterPlannedUpdate(startup)).rejects.toThrow(
-				"missing subagentId",
+				"tool call no longer exists",
 			);
 			await entered.promise;
 			expect(executePersistedCalls).toBe(1);
@@ -1527,10 +1418,6 @@ describe("planned update continuation scheduling", () => {
 			recoveryItem(write, "message-ordered", 0),
 		];
 		const prepared = await prepareRecovery();
-		const agentStarted = Promise.withResolvers<void>();
-		onAgentContinuationStarted = (id) => {
-			if (id === "child-message") agentStarted.resolve();
-		};
 
 		const recovery = await restoreNarratorsAfterPlannedUpdate(prepared);
 		expect(executePersistedCalls).toBe(1);
@@ -1538,9 +1425,8 @@ describe("planned update continuation scheduling", () => {
 		expect(continueNarratorCalls).toBe(0);
 
 		releaseWrite();
-		await agentStarted.promise;
-		expect(resumedAgentCalls).toHaveLength(1);
 		await recovery?.completion;
+		expect(resumedAgentCalls).toHaveLength(0);
 		expect(continueNarratorCalls).toBe(1);
 		expect(
 			continuationRows.every(
@@ -1594,13 +1480,11 @@ describe("planned update continuation scheduling", () => {
 			await writeStarted;
 			await recovery?.completion;
 			expect(backgroundSettled).toBe(false);
-			expect(resumedAgentCalls).toHaveLength(1);
+			expect(resumedAgentCalls).toHaveLength(0);
 			expect(executePersistedCalls).toBe(1);
 			expect(updatedToolResults).toHaveLength(1);
 			expect(updatedToolResults[0]?.args[1] as Record<string, unknown>).toMatchObject({
-				output:
-					"<background_task_id>background-worker</background_task_id>\n\n[background\\-worker](nf-agent://open?id=child-background)\n\n" +
-					'Background task started. Completion notifies automatically. Watch({ type: "agent", id: "background-worker" }) registers an observation or retrieves the saved result.',
+				output: expect.stringContaining("<subagent_id>background-worker</subagent_id>"),
 				status: "success",
 			});
 			expect(
@@ -1698,7 +1582,7 @@ describe("planned update continuation scheduling", () => {
 		try {
 			const recovery = await restoreNarratorsAfterPlannedUpdate(prepared);
 			await recovery?.completion;
-			expect(resumedAgentCalls).toHaveLength(1);
+			expect(resumedAgentCalls).toHaveLength(0);
 			expect(continueNarratorCalls).toBe(severed ? 1 : 0);
 			expect(continuationRows[0]?.payloadJson?.recoveryPhase).toBe("owner_continuation_started");
 		} finally {
@@ -1758,10 +1642,7 @@ describe("planned update continuation scheduling", () => {
 			lookup.resolve();
 			await recovery?.completion;
 			expect(continueNarratorCalls).toBe(0);
-			expect(resumedAgentCalls).toHaveLength(1);
-			expect((resumedAgentCalls[0]?.cancelSignal as AbortSignal | undefined)?.aborted).not.toBe(
-				true,
-			);
+			expect(resumedAgentCalls).toEqual([]);
 		} finally {
 			lookup.resolve();
 			lookupSpy.mockRestore();
@@ -1826,9 +1707,7 @@ describe("planned update continuation scheduling", () => {
 			for (let i = 0; i < 200 && launches.length === 0; i++) await Bun.sleep(5);
 			expect(launches).toEqual(["new user turn"]);
 			expect(next.abortController.signal.aborted).toBe(false);
-			expect((resumedAgentCalls[0]?.cancelSignal as AbortSignal | undefined)?.aborted).not.toBe(
-				true,
-			);
+			expect(resumedAgentCalls).toEqual([]);
 			const persisted =
 				await realNarratorServiceModule.narratorService.getModelHistorySinceLastCompact("owner");
 			expect(persisted.filter((message) => message.role === "user")).toHaveLength(0);
@@ -1934,9 +1813,7 @@ describe("planned update continuation scheduling", () => {
 			await recovery?.completion;
 			expect(runtimeSpy).not.toHaveBeenCalled();
 			expect(await buffer.getBufferedMessagesAsync("owner")).toHaveLength(gate === "claim" ? 1 : 0);
-			expect((resumedAgentCalls[0]?.cancelSignal as AbortSignal | undefined)?.aborted).not.toBe(
-				true,
-			);
+			expect(resumedAgentCalls).toEqual([]);
 		} finally {
 			statusGate.resolve();
 			await recovery?.completion;
@@ -2040,9 +1917,7 @@ describe("planned update continuation scheduling", () => {
 			if (input !== "queued-bash-interrupt")
 				expect(realNarratorSessionModule.interruptNarrator("owner")).toBe(true);
 			expect(active.abortController.signal.aborted).toBe(true);
-			expect((resumedAgentCalls[0]?.cancelSignal as AbortSignal | undefined)?.aborted).not.toBe(
-				true,
-			);
+			expect(resumedAgentCalls).toEqual([]);
 			if (input !== "plain") {
 				const history =
 					await realNarratorServiceModule.narratorService.getModelHistorySinceLastCompact("owner");
@@ -2158,9 +2033,7 @@ describe("planned update continuation scheduling", () => {
 			expect(toolSpy).toHaveBeenCalledTimes(1);
 			expect(realNarratorSessionModule.interruptNarrator("owner")).toBe(true);
 			expect(bashSignal.aborted).toBe(true);
-			expect((resumedAgentCalls[0]?.cancelSignal as AbortSignal | undefined)?.aborted).not.toBe(
-				true,
-			);
+			expect(resumedAgentCalls).toEqual([]);
 			finishBash.resolve();
 			await finishedRuntime.promise;
 			await runTerminal;
@@ -2424,380 +2297,38 @@ describe("planned update continuation scheduling", () => {
 		}
 	});
 
-	test("preserves an explicit Agent timeout as an absolute execution deadline", () => {
-		const startedAt = Date.parse("2026-07-20T12:00:00.000Z");
-		const resolved = resolveAgentExecutionDeadline({
-			toolInput: { timeout: 30_000 },
-			startedAt,
-		});
-
-		expect(resolved).toEqual({
-			executionDeadlineAt: "2026-07-20T12:00:30.000Z",
-			executionTimeoutMs: 30_000,
-		});
-		expect(
-			resolveAgentExecutionDeadline({
-				runtimeDeadlineAt: "2026-07-20T12:00:12.000Z",
-				runtimeTimeoutMs: 30_000,
-				toolInput: { timeout: 30_000 },
-				startedAt,
-			}),
-		).toEqual({
-			executionDeadlineAt: "2026-07-20T12:00:12.000Z",
-			executionTimeoutMs: 30_000,
-		});
-	});
-
-	test("continues the same Agent run without re-timing it", async () => {
+	test.each([
+		"foreground_agent",
+		"background_agent",
+		"await_agent",
+	] as const)("retired %s closes only its launch/observation slot", async (kind) => {
 		loadMode = "idle";
-		const deadlineAt = new Date(Date.now() + 10_000).toISOString();
-		const record = continuationRecord("tool-agent-deadline", "owner", {
-			kind: "foreground_agent",
-			state: "waiting",
-			payloadJson: {
-				subagentId: "child-deadline",
-				executionDeadlineAt: deadlineAt,
-				executionTimeoutMs: 30_000,
-			},
+		const record = continuationRecord("historical", "owner", {
+			kind,
+			payloadJson: { subagentId: "private-child", targetId: "private-child" },
 		});
 		continuationRows = [record];
-		recoveryQueue = [recoveryItem(record, "message-agent-deadline", 0)];
-		const prepared = await prepareRecovery();
-
-		// The run that was executing before the update (registered by the fixture).
-		const runId = record.payloadJson?.logicalRunId;
-		expect(typeof runId).toBe("string");
-		const recovery = await restoreNarratorsAfterPlannedUpdate(prepared);
-		expect(resumedAgentCalls).toHaveLength(1);
-		// The absolute deadline is a registered fact of that run: recovery re-enters the
-		// run by id and never supplies a fresh timeout that could restart it.
-		expect(resumedAgentCalls[0]).toMatchObject({
-			narratorId: "child-deadline",
-			resumeRunId: runId,
-			recovered: true,
+		recoveryQueue = [recoveryItem(record, "m", 0)];
+		toolCallResults.set(record.toolCallId, {
+			id: record.toolCallId,
+			toolUseId: "legacy-use",
+			messageId: "m",
+			status: "running",
+			outputJson: null,
 		});
-		for (const key of ["timeoutMs", "executionDeadlineAt", "executionTimeoutMs", "binding"])
-			expect(resumedAgentCalls[0]).not.toHaveProperty(key);
-		await recovery?.completion;
-	});
-
-	for (const expired of [false, true]) {
-		test(`M3 pre-registration Agent checkpoint preserves its original absolute deadline, expired=${expired}`, async () => {
-			loadMode = "idle";
-			const deadlineAt = new Date(Date.now() + (expired ? -1000 : 10_000)).toISOString();
-			const record = continuationRecord("legacy-deadline-tool", "owner", {
-				kind: "foreground_agent",
-				state: "waiting",
-				payloadJson: {
-					subagentId: "legacy-deadline-child",
-					executionDeadlineAt: deadlineAt,
-					executionTimeoutMs: 30_000,
-				},
-			});
-			toolCallResults.set(record.toolCallId, {
-				id: record.toolCallId,
-				toolUseId: record.toolCallId,
-				messageId: "legacy-deadline-message",
-				status: "running",
-				outputJson: null,
-			});
-			continuationRows = [record];
-			recoveryQueue = [recoveryItem(record, "legacy-deadline-message", 0)];
-			const prepared = await prepareRecovery();
-			// Simulate an old binary: the logical run/checkpoint exists, no registration yet.
-			await db
-				.update(narrators)
-				.set({ runtimeRegistrationJson: null })
-				.where(eq(narrators.id, "legacy-deadline-child"));
-			const recovery = await restoreNarratorsAfterPlannedUpdate(prepared);
-			expect(resumedAgentCalls).toHaveLength(1);
-			expect(resumedAgentCalls[0]).toMatchObject({
-				resumeRunId: record.payloadJson?.logicalRunId,
-				binding: {
-					principal: { userId: null },
-					deadlineAt,
-					deliverTo: { narratorId: "owner", toolUseId: "legacy-deadline-tool" },
-				},
-			});
-			await recovery?.completion;
-		});
-	}
-
-	test("parent interrupt reaches recovered Agent but leaves the independently registered Watch alive", async () => {
-		loadMode = "idle";
-		const awaitMounted = Promise.withResolvers<void>();
-		onAwaitMounted = awaitMounted.resolve;
-		let finishAgent = (_value: string) => {};
-		resumedAgentCompletion = new Promise<string>((resolve) => {
-			finishAgent = resolve;
-		});
-
-		const agent = continuationRecord("tool-interrupt-agent", "owner", {
-			kind: "foreground_agent",
-			state: "waiting",
-			payloadJson: { subagentId: "child-interrupt" },
-		});
-		const awaitRecord = continuationRecord("tool-interrupt-await", "owner", {
-			kind: "await_agent",
-			state: "waiting",
-			payloadJson: {
-				targetId: "child-interrupt",
-				awaitDeadlineAt: new Date(Date.now() + 60_000).toISOString(),
-			},
-		});
-		seedLegacyAwaitForWatch(awaitRecord, "child-interrupt");
-		continuationRows = [agent, awaitRecord];
-		recoveryQueue = [
-			recoveryItem(agent, "message-interrupt", 0),
-			recoveryItem(awaitRecord, "message-interrupt", 1),
-		];
-		const prepared = await prepareRecovery();
-
-		const recovery = await restoreNarratorsAfterPlannedUpdate(prepared);
-		try {
-			expect(resumedAgentCalls).toHaveLength(1);
-			await awaitMounted.promise;
-			expect(awaitAgentCalls).toHaveLength(1);
-			expect(awaitAgentCalls[0]?.snapshotOnly).toBe(true);
-			const watch = await runningRecoveredWatch();
-			expect(watch?.status).toBe("running");
-			const agentSignal = resumedAgentCalls[0]?.cancelSignal as AbortSignal;
-			expect(agentSignal.aborted).toBe(false);
-			expect(realNarratorSessionModule.interruptNarrator("owner")).toBe(true);
-			expect(agentSignal.aborted).toBe(true);
-			expect(
-				db
-					.select()
-					.from(backgroundTasks)
-					.where(eq(backgroundTasks.id, watch?.id ?? ""))
-					.get()?.status,
-			).toBe("running");
-		} finally {
-			realNarratorSessionModule.interruptNarrator("owner");
-			finishAgent("<subagent_id>child-interrupt</subagent_id>\n\ninterrupted");
-			await recovery?.completion;
-		}
-		expect(continuationRows.find((row) => row.toolCallId === agent.toolCallId)?.state).toBe(
-			"cancelled",
+		resumedAgentCompletion = Promise.resolve("private model answer");
+		const startup = await prepareRecovery();
+		const handle = await restoreNarratorsAfterPlannedUpdate(startup);
+		await handle?.completion;
+		expect(resumedAgentCalls).toEqual([]);
+		expect(awaitAgentCalls).toEqual([]);
+		expect(db.select().from(backgroundTasks).all()).toEqual([]);
+		expect(updatedToolResults).toHaveLength(1);
+		const output = toolCallResults.get(record.toolCallId)?.outputJson;
+		expect(output).not.toContain("private model answer");
+		expect(output).toContain(
+			kind === "await_agent" ? "retired" : "<subagent_id>private-child</subagent_id>",
 		);
-		expect(continuationRows.find((row) => row.toolCallId === awaitRecord.toolCallId)?.state).toBe(
-			"cancelled",
-		);
-		expect(continueNarratorCalls).toBe(0);
-	});
-
-	test("parent interrupt retires pure background parent delivery without aborting its runner", async () => {
-		loadMode = "idle";
-		let finishBackground = (_value: string) => {};
-		let backgroundSettled = false;
-		resumedAgentCompletion = new Promise<string>((resolve) => {
-			finishBackground = resolve;
-		}).then((value) => {
-			backgroundSettled = true;
-			return value;
-		});
-		const background = continuationRecord("tool-interrupt-background-only", "owner", {
-			kind: "background_agent",
-			state: "waiting",
-			payloadJson: {
-				backgroundTaskId: "background-only-task",
-				backgroundTaskAlias: "background-only",
-				subagentId: "background-only-child",
-			},
-		});
-		toolCallResults.set(background.toolCallId, {
-			id: background.toolCallId,
-			toolUseId: "tool-use-interrupt-background-only",
-			messageId: "message-interrupt-background-only",
-			status: "success",
-			outputJson: {
-				_text:
-					"<background_task_id>background-only</background_task_id>\n\nBackground task started.",
-			},
-		});
-		continuationRows = [background];
-		recoveryQueue = [recoveryItem(background, "message-interrupt-background-only", 0)];
-		let releaseResultWrite = () => {};
-		const resultWriteGate = new Promise<void>((resolve) => {
-			releaseResultWrite = resolve;
-		});
-		let markResultWriteReached = () => {};
-		const resultWriteReached = new Promise<void>((resolve) => {
-			markResultWriteReached = resolve;
-		});
-		beforeMarkResultWritten = async (toolCallId) => {
-			if (toolCallId !== background.toolCallId) return;
-			markResultWriteReached();
-			await resultWriteGate;
-		};
-		let releaseCancellation = () => {};
-		cancelInterruptibleGate = new Promise<void>((resolve) => {
-			releaseCancellation = resolve;
-		});
-		let cancellationStarted = () => {};
-		const cancellationStart = new Promise<void>((resolve) => {
-			cancellationStarted = resolve;
-		});
-		markCancelInterruptibleStarted = cancellationStarted;
-		const prepared = await prepareRecovery();
-
-		const recovery = await restoreNarratorsAfterPlannedUpdate(prepared);
-		await resultWriteReached;
-		// A background run is not bound to the parent's attempt: nothing it holds can be
-		// aborted by the parent's interrupt.
-		expect(resumedAgentCalls[0]?.cancelSignal).toBeUndefined();
-		expect(realNarratorSessionModule.interruptNarrator("owner")).toBe(true);
-		await cancellationStart;
-		releaseCancellation();
-		await Bun.sleep(0);
-		expect(continuationRows[0]?.state).toBe("cancelled");
-		releaseResultWrite();
-		await recovery?.completion;
-
-		expect(backgroundSettled).toBe(false);
-		expect(continuationRows[0]?.state).toBe("cancelled");
-		expect(updateCoordinator.consumePlannedUpdateRecoverySnapshot()).toBeNull();
-		finishBackground("<subagent_id>background-only-child</subagent_id>\n\ndone");
-		await resumedAgentCompletion;
-	});
-
-	test("parent interrupt resolves mixed background delivery without failing recovery", async () => {
-		loadMode = "idle";
-		const awaitMounted = Promise.withResolvers<void>();
-		onAwaitMounted = awaitMounted.resolve;
-		let finishBackground = (_value: string) => {};
-		let backgroundSettled = false;
-		resumedAgentCompletion = new Promise<string>((resolve) => {
-			finishBackground = resolve;
-		}).then((value) => {
-			backgroundSettled = true;
-			return value;
-		});
-
-		const background = continuationRecord("tool-interrupt-background-mixed", "owner", {
-			kind: "background_agent",
-			state: "waiting",
-			payloadJson: {
-				backgroundTaskId: "background-mixed-task",
-				backgroundTaskAlias: "background-mixed",
-				subagentId: "background-mixed-child",
-			},
-		});
-		const awaitRecord = continuationRecord("tool-interrupt-await-mixed", "owner", {
-			kind: "await_agent",
-			state: "waiting",
-			payloadJson: {
-				targetId: "foreground-mixed-child",
-				awaitDeadlineAt: new Date(Date.now() + 60_000).toISOString(),
-			},
-		});
-		toolCallResults.set(background.toolCallId, {
-			id: background.toolCallId,
-			toolUseId: "tool-use-interrupt-background-mixed",
-			messageId: "message-interrupt-mixed",
-			status: "success",
-			outputJson: {
-				_text:
-					"<background_task_id>background-mixed</background_task_id>\n\nBackground task started.",
-			},
-		});
-		seedLegacyAwaitForWatch(awaitRecord, "foreground-mixed-child");
-		continuationRows = [background, awaitRecord];
-		recoveryQueue = [
-			recoveryItem(background, "message-interrupt-mixed", 0),
-			recoveryItem(awaitRecord, "message-interrupt-mixed", 1),
-		];
-		let releaseResultWrite = () => {};
-		const resultWriteGate = new Promise<void>((resolve) => {
-			releaseResultWrite = resolve;
-		});
-		let markResultWriteReached = () => {};
-		const resultWriteReached = new Promise<void>((resolve) => {
-			markResultWriteReached = resolve;
-		});
-		beforeMarkResultWritten = async (toolCallId) => {
-			if (toolCallId !== background.toolCallId) return;
-			markResultWriteReached();
-			await resultWriteGate;
-		};
-		let releaseCancellation = () => {};
-		cancelInterruptibleGate = new Promise<void>((resolve) => {
-			releaseCancellation = resolve;
-		});
-		let cancellationStarted = () => {};
-		const cancellationStart = new Promise<void>((resolve) => {
-			cancellationStarted = resolve;
-		});
-		markCancelInterruptibleStarted = cancellationStarted;
-		const prepared = await prepareRecovery();
-
-		const recovery = await restoreNarratorsAfterPlannedUpdate(prepared);
-		try {
-			await resultWriteReached;
-			expect(resumedAgentCalls).toHaveLength(1);
-			await awaitMounted.promise;
-			expect(awaitAgentCalls).toHaveLength(1);
-			// A background continuation has no caller cancellation to inherit.
-			expect(resumedAgentCalls[0]?.cancelSignal).toBeUndefined();
-			expect(awaitAgentCalls[0]?.snapshotOnly).toBe(true);
-			const watch = await runningRecoveredWatch();
-			expect(watch?.status).toBe("running");
-			expect(realNarratorSessionModule.interruptNarrator("owner")).toBe(true);
-			await cancellationStart;
-			expect(
-				db
-					.select()
-					.from(backgroundTasks)
-					.where(eq(backgroundTasks.id, watch?.id ?? ""))
-					.get()?.status,
-			).toBe("running");
-			releaseCancellation();
-			await Bun.sleep(0);
-			expect(continuationRows.find((row) => row.toolCallId === background.toolCallId)?.state).toBe(
-				"cancelled",
-			);
-			expect(continuationRows.find((row) => row.toolCallId === awaitRecord.toolCallId)?.state).toBe(
-				"cancelled",
-			);
-			releaseResultWrite();
-			await recovery?.completion;
-
-			expect(backgroundSettled).toBe(false);
-			expect(continuationRows.find((row) => row.toolCallId === background.toolCallId)?.state).toBe(
-				"cancelled",
-			);
-			expect(continuationRows.find((row) => row.toolCallId === awaitRecord.toolCallId)?.state).toBe(
-				"cancelled",
-			);
-			expect(updateCoordinator.consumePlannedUpdateRecoverySnapshot()).toBeNull();
-		} finally {
-			realNarratorSessionModule.interruptNarrator("owner");
-			releaseCancellation();
-			releaseResultWrite();
-			finishBackground("<subagent_id>background-mixed-child</subagent_id>\n\ndone");
-			await recovery?.completion;
-			await resumedAgentCompletion;
-		}
-	});
-
-	test("recovered Await output matches the uninterrupted tool result shape", () => {
-		expect(
-			buildRecoveredAwaitToolOutput("worker", {
-				id: "child-1",
-				status: "completed",
-				formatted: "Subagent child-1 completed.\n\nResult:\ndone",
-			}),
-		).toEqual({
-			_text: "Subagent child-1 completed.\n\nResult:\ndone",
-			_metadata: {
-				kind: "await",
-				awaitType: "agent",
-				targetId: "worker",
-				resolvedId: "child-1",
-				subagentId: "child-1",
-				status: "completed",
-			},
-		});
 	});
 
 	test("mounts pending permission recovery without waiting for the interactive promise", async () => {
@@ -3051,7 +2582,7 @@ describe("planned update continuation scheduling", () => {
 		process.on("unhandledRejection", onUnhandled);
 		try {
 			await expect(restoreNarratorsAfterPlannedUpdate(prepared)).rejects.toThrow(
-				"missing targetId",
+				"tool call no longer exists",
 			);
 			// Give the rejection a chance to be reported if nothing handled it.
 			await Bun.sleep(10);

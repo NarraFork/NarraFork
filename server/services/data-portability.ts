@@ -20,9 +20,9 @@
  * - 不导出的会话附属表（如 `outline_spec_imports`）：覆盖会话改了 task_backend 时删掉它的行，清空会话时一起清；
  * - 被吞内容排查的两张表（`outline_spec_loss_findings` / `outline_spec_loss_scans`，12c）也不导出：
  *   说的是本机 spec 修订的事（spec 表不导出），覆盖会话不动它们，清空会话时一起清；
- * - team 的四张表（`project_teams` / `team_work_items` / `team_work_item_dependencies` /
- *   `team_work_events`）不导出：它们记的是
- *   本机的 git 分支和 worktree。导入后会话的 `team` trait 以本机有没有 team 行为准
+ * - team 的五张表（`project_teams` / `team_work_items` / `team_work_item_dependencies` /
+ *   `team_work_events` / `team_path_locks`）不导出：它们记的是
+ *   本机的 git 分支、worktree 和独占路径的持有者。导入后会话的 `team` trait 以本机有没有 team 行为准
  *   （`reconcileImportedTeamTraits`）；清空会话时先删 team 表（team 行 RESTRICT 会话删除）；
  * - 改完跑 `bun test --isolate server/services/__tests__/data-portability*.test.ts`。
  * 详见 docs/DATA_PORTABILITY.md。
@@ -815,6 +815,7 @@ const IMPORTED_TABLES = [
 	"narrators",
 	"narrator_communication_nodes",
 	"narrator_communication_peers",
+	"agent_message_tasks",
 	"narrator_messages",
 	"narrator_message_refs",
 	"narrator_tool_calls",
@@ -1113,6 +1114,24 @@ function resolveCommunicationImportPrincipal(userId: string | undefined): Narrat
 	}
 }
 
+/** Unlike single-narrator history, tasks can add work to another narrator's context. Restore
+ * only when both endpoints were imported and are writable; never enqueue an inbox message.
+ * Existing receipts win. An exactly matching open task can learn its missing receipt once. */
+function copyMessageTasks(attachName: string, mapping: string): void {
+	if (!tableColumns(attachName, "agent_message_tasks").length) return; // Pre-task archive.
+	const columns = "source_inbox_id, sender_id, recipient_id, text, created_at, receipt_inbox_id";
+	sqlite.run(`INSERT OR IGNORE INTO main.agent_message_tasks (${columns})
+		SELECT ${columns} FROM ${attachName}.agent_message_tasks
+		WHERE sender_id COLLATE BINARY IN (SELECT narrator_id FROM temp.${mapping} WHERE can_write = 1)
+		  AND recipient_id COLLATE BINARY IN (SELECT narrator_id FROM temp.${mapping} WHERE can_write = 1)
+		ON CONFLICT(source_inbox_id) DO UPDATE SET receipt_inbox_id = excluded.receipt_inbox_id
+		WHERE agent_message_tasks.receipt_inbox_id IS NULL AND excluded.receipt_inbox_id IS NOT NULL
+		  AND agent_message_tasks.sender_id = excluded.sender_id
+		  AND agent_message_tasks.recipient_id = excluded.recipient_id
+		  AND agent_message_tasks.created_at = excluded.created_at AND agent_message_tasks.text = excluded.text
+		  AND NOT EXISTS (SELECT 1 FROM main.agent_message_tasks used WHERE used.receipt_inbox_id = excluded.receipt_inbox_id)`);
+}
+
 /**
  * Runs on the same connection and inside the session import transaction. Only successfully
  * imported sessions are mapped: a coincidentally existing/skipped target id is NOT an endpoint.
@@ -1167,6 +1186,7 @@ function restoreImportedCommunication(
 			);
 		}
 
+		copyMessageTasks(attachName, mapping);
 		const nodeColumns = tableColumns(attachName, "narrator_communication_nodes");
 		const hasNodes = nodeColumns.length > 0;
 		if (hasNodes) {
@@ -2058,6 +2078,7 @@ export async function clearData(target: ClearTarget): Promise<ClearResult> {
 				sqlite.run(
 					`UPDATE benchmark_task_results SET narrator_id = NULL WHERE narrator_id IS NOT NULL`,
 				);
+				sqlite.run(`DELETE FROM agent_message_tasks`);
 				sqlite.run(`DELETE FROM narrator_message_refs`);
 				sqlite.run(`DELETE FROM narrator_tool_calls`);
 				sqlite.run(`DELETE FROM narrator_messages`);
@@ -2071,6 +2092,7 @@ export async function clearData(target: ClearTarget): Promise<ClearResult> {
 				sqlite.run(`DELETE FROM outline_spec_loss_scans`);
 				// Teams are their coordinator sessions: the team row restricts the session delete, and
 				// its work items and events cascade with it. Children first, explicitly.
+				sqlite.run(`DELETE FROM team_path_locks`);
 				sqlite.run(`DELETE FROM team_work_events`);
 				sqlite.run(`DELETE FROM team_work_item_dependencies`);
 				sqlite.run(`DELETE FROM team_work_items`);

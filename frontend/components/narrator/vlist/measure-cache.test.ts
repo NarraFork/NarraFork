@@ -1521,7 +1521,7 @@ describe("extractDataRevision", () => {
 		/**
 		 * A drilled-in SUBAGENT card carries the standalone card's whole live-patch
 		 * exposure INSIDE the fold: `patchSubagentActivity` grows its recent-calls block
-		 * and `subagentConclusionPatch` fills in its result, both without moving
+		 * and launch metadata arrives with the receipt, both without moving
 		 * spec.key, messageVersion or opts. Keyed by folding `subagentRevision` over the
 		 * row's card — without it the fold would serve the height it had when the child
 		 * had made no calls yet, and the rows would be clipped away (the exact failure
@@ -1546,28 +1546,11 @@ describe("extractDataRevision", () => {
 			expect(after).toContain("gn:2");
 		});
 
-		it("a subagent card's live output counter re-keys the fold", async () => {
+		it("a launch receipt re-keys a folded historical Agent card even at the same tool status", async () => {
 			const { extractDataRevision } = await import("./measure-cache");
-			// Height-neutral but PAINTED from the cached payload: the streaming channel
-			// advances the count alone, so without the key component the badge would
-			// freeze at whatever the first measure saw.
-			const before = extractDataRevision(traceWith(agentCard()));
-			const after = extractDataRevision(traceWith(agentCard({ liveOutputChars: 1240 })));
-			expect(after).not.toBe(before);
-			expect(after).toContain("gl:1240");
-		});
-
-		it("a new Agent execution re-keys the row even when its status and geometry are unchanged", async () => {
-			const { extractDataRevision } = await import("./measure-cache");
-			const before = extractDataRevision(
-				traceWith(agentCard({ toolCallId: "pk", executionAttempt: 1 })),
+			expect(extractDataRevision(traceWith(agentCard({ launchStatus: "started" })))).not.toBe(
+				extractDataRevision(traceWith(agentCard())),
 			);
-			expect(
-				extractDataRevision(traceWith(agentCard({ toolCallId: "pk", executionAttempt: 2 }))),
-			).not.toBe(before);
-			expect(
-				extractDataRevision(traceWith(agentCard({ toolCallId: "new-pk", executionAttempt: 1 }))),
-			).not.toBe(before);
 		});
 
 		it("a subagent conclusion landing re-keys the fold (status stays success)", async () => {

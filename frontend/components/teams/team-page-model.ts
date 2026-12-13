@@ -9,20 +9,20 @@
  * Pure: no DOM, no React.
  */
 import {
-	dependencyBlockers,
+	COORDINATOR_OVERRUN_EVENT_PREFIX,
+	pendingDependencies,
+	TEAM_CHANGE_REQUEST_MAX_LENGTH,
 	TEAM_LEVEL_EVENT_KINDS,
 	TEAM_OVERLAP_EVENT_KINDS,
+	TEAM_PATH_LOCK_EVENT_KINDS,
 	TEAM_PERSON_DECISION_EVENT_KINDS,
-	TEAM_RETURN_REASON_MAX_LENGTH,
 	TEAM_WORK_EVENT_KINDS,
 	type TeamActivityEvent,
 	type TeamBoardItem,
 	type TeamPageSummary,
 	type TeamPendingApproval,
-	type TeamPrMergeMethod,
 	type TeamSummary,
 	type TeamWorkDependencyRef,
-	type TeamWorkMergeSummary,
 } from "@shared/project-teams";
 
 /**
@@ -61,6 +61,65 @@ export function cappedCount(count: number, limit: number): string {
 	return count > limit ? `${limit}+` : String(count);
 }
 
+// ── Merge request (P1a) ─────────────────────────────────────────────────────
+
+/** Characters of an item's title in the merge request the 「合并」 button sends. */
+export const MERGE_REQUEST_TITLE_MAX = 200;
+
+/**
+ * The message the 「合并」 button sends the coordinator as the person (an i18n key under
+ * `projects:` with its values): the item's title on one line, its id, its branch when it has one,
+ * and the base. The coordinator merges it (see the coordinator protocol) and records it with
+ * Team work.merged.
+ */
+export function mergeRequestMessage(
+	item: { id: string; title: string; branch: string | null },
+	base: string,
+): { key: string; values: Record<string, string> } {
+	const title = requestTitle(item.title);
+	return item.branch
+		? {
+				key: "teams.page.askMerge.message",
+				values: { title, itemId: item.id, branch: item.branch, base },
+			}
+		: { key: "teams.page.askMerge.messageNoBranch", values: { title, itemId: item.id, base } };
+}
+
+/** An item's title on one line, cut at {@link MERGE_REQUEST_TITLE_MAX}, for a request. */
+function requestTitle(text: string): string {
+	const oneLine = text.replace(/\s+/g, " ").trim();
+	return oneLine.length > MERGE_REQUEST_TITLE_MAX
+		? `${oneLine.slice(0, MERGE_REQUEST_TITLE_MAX - 1)}…`
+		: oneLine;
+}
+
+// ── Change request (P6a) ────────────────────────────────────────────────────
+
+/** What a person typed to have an item changed, trimmed; null when it cannot be sent. */
+export function changeRequestText(text: string): string | null {
+	const trimmed = text.trim();
+	return trimmed && trimmed.length <= TEAM_CHANGE_REQUEST_MAX_LENGTH ? trimmed : null;
+}
+
+/**
+ * The message 「要求修改」 sends the coordinator as the person (an i18n key under `projects:` with
+ * its values), like the merge request: the item's title on one line, its id, its branch when it
+ * has one, and what should change. Nothing else happens: the item keeps its state, and the
+ * coordinator passes the request on to the item's worker.
+ */
+export function reviseRequestMessage(
+	item: { id: string; title: string; branch: string | null },
+	reason: string,
+): { key: string; values: Record<string, string> } {
+	const title = requestTitle(item.title);
+	return item.branch
+		? {
+				key: "teams.page.askRevise.message",
+				values: { title, itemId: item.id, branch: item.branch, reason },
+			}
+		: { key: "teams.page.askRevise.messageNoBranch", values: { title, itemId: item.id, reason } };
+}
+
 // ── Activity ────────────────────────────────────────────────────────────────
 
 /**
@@ -71,12 +130,14 @@ const KNOWN_EVENT_KINDS: ReadonlySet<string> = new Set([
 	...TEAM_LEVEL_EVENT_KINDS,
 	...TEAM_WORK_EVENT_KINDS,
 	...TEAM_OVERLAP_EVENT_KINDS,
+	...TEAM_PATH_LOCK_EVENT_KINDS,
 	...TEAM_PERSON_DECISION_EVENT_KINDS,
 ]);
 
 /** The i18n key (under `teams.event.`) of an event's headline. */
 export function eventLabelKey(kind: string): string {
-	if (kind.startsWith("coordinator.overrun.")) return "overrun";
+	// Old rows only (P2's limits, removed in P5): nothing writes them now.
+	if (kind.startsWith(COORDINATOR_OVERRUN_EVENT_PREFIX)) return "overrun";
 	return KNOWN_EVENT_KINDS.has(kind) ? kind.replace(".", "_") : "other";
 }
 
@@ -142,8 +203,39 @@ export function eventNote(
 				? { key: "dependenciesCleared", values: {} }
 				: { key: "dependencies", values: { count } };
 		}
+		case "work.base_changed": {
+			const to = text(detail.to, 200);
+			const from = text(detail.from, 200);
+			return to && from ? { key: "baseChanged", values: { to, from } } : null;
+		}
 		case "work.unblocked":
 			return { key: "unblocked", values: {} };
+		case "lock.assigned":
+		case "lock.released": {
+			const path = text(detail.pattern, 200);
+			if (!path) return null;
+			if (event.kind === "lock.assigned") return { key: "lockAssigned", values: { path } };
+			const reason =
+				detail.reason === "forced" ||
+				detail.reason === "holder_archived" ||
+				detail.reason === "work_finished" ||
+				detail.reason === "team_archived"
+					? detail.reason
+					: "released";
+			return { key: `lockReleased_${reason}`, values: { path } };
+		}
+		case "lock.violation": {
+			const path = text(detail.pattern, 200);
+			const paths = Array.isArray(detail.paths)
+				? detail.paths
+						.filter((entry): entry is string => typeof entry === "string")
+						.slice(0, 5)
+						.join(", ")
+				: "";
+			return path
+				? { key: "lockViolation", values: { path, paths: text(paths, 400) ?? "" } }
+				: null;
+		}
 		case "work.merge_requested":
 			if (detail.job === "pull_request") return { key: "prRequested", values: {} };
 			if (detail.job === "pr_merge")
@@ -195,6 +287,13 @@ export function eventNote(
 					values: {},
 				};
 			if (detail.detectedBy === "ancestry") return { key: "mergedAncestry", values: {} };
+			// P1a: an agent merged it and recorded it with Team work.merged.
+			if (detail.detectedBy === "agent") {
+				const pr = num(detail.pr);
+				return pr !== null
+					? { key: "mergedPullRequest", values: { pr } }
+					: { key: "mergedAgent", values: {} };
+			}
 			if (detail.detectedBy === "pull_request") {
 				const pr = num(detail.pr);
 				return pr !== null ? { key: "mergedPullRequest", values: { pr } } : null;
@@ -225,7 +324,7 @@ export function eventNote(
 				: { key: "decisionAgent", values: { tool } };
 		}
 		default:
-			if (event.kind.startsWith("coordinator.overrun.")) {
+			if (event.kind.startsWith(COORDINATOR_OVERRUN_EVENT_PREFIX)) {
 				const size = num(detail.size);
 				const limit = num(detail.limit);
 				const tool = text(detail.tool, 60) ?? "";
@@ -250,34 +349,9 @@ export function nextPollDelay(previous: number, changed: boolean): number {
 }
 
 /**
- * The summary's next poll: the quickest while a merge job or a pull request read runs (its end
- * writes no event, yet the card's spinner and 「检查中…」 depend on it; each is bounded), else
- * {@link nextPollDelay}.
- */
-export function summaryPollDelay(
-	previous: number,
-	changed: boolean,
-	summary: TeamPageSummary,
-): number {
-	if ((summary.mergeActivity?.busy ?? 0) > 0) return SUMMARY_POLL_MIN_MS;
-	return nextPollDelay(previous, changed);
-}
-
-/**
- * What the board's cards depend on: work item changes (every one writes an event; counts move
- * with states) and the merge activity that writes none (a job's phase and end, pull request
- * reads, the hosting read). Agent statuses are not in it: cards take those from the summary.
- */
-export function boardSignature(summary: TeamPageSummary | undefined): string {
-	if (!summary) return "";
-	return JSON.stringify([workItemsSignature(summary), summary.mergeActivity?.revision ?? null]);
-}
-
-/**
- * The work item changes alone (a new event, column counts), without the merge activity: what
- * work item sizes and the drawer's diffs depend on (both run git on the server). Merge activity
- * alone (a job's phase or end, a pull request read, the hosting read) moves only the cards and
- * the drawer's merge state, so it refetches those and leaves sizes and diffs be.
+ * What the board's cards, work item sizes and the drawers depend on: work item changes (every one
+ * writes an event; counts move with states). Agent statuses are not in it: cards take those from
+ * the summary.
  */
 export function workItemsSignature(summary: TeamPageSummary | undefined): string {
 	if (!summary) return "";
@@ -288,7 +362,7 @@ export function workItemsSignature(summary: TeamPageSummary | undefined): string
 export function summarySignature(summary: TeamPageSummary | undefined): string {
 	if (!summary) return "";
 	return JSON.stringify([
-		boardSignature(summary),
+		workItemsSignature(summary),
 		summary.runningAgents.map((agent) => [agent.id, agent.status]),
 		summary.coordinatorStatus,
 		summary.runningCount,
@@ -401,12 +475,14 @@ const isOpen = (item: TeamBoardItem) => item.state !== "merged" && item.state !=
 
 /**
  * What waits for this person, in order: the tree's pending calls (oldest first, as listed), then
- * the ready items (oldest change first). Only members decide: an onlooker gets none.
+ * the ready items (oldest change first). Only members decide: an onlooker gets none. An archived
+ * team offers no merge: its 「合并」 would message the coordinator, which revives the team.
  */
 export function attentionEntries(input: {
 	member: boolean;
 	approvals: readonly TeamPendingApproval[];
 	items: readonly TeamBoardItem[];
+	archived?: boolean;
 }): AttentionEntry[] {
 	if (!input.member) return [];
 	const entries: AttentionEntry[] = input.approvals.map(
@@ -418,6 +494,7 @@ export function attentionEntries(input: {
 				item: itemOfApproval(approval, input.items),
 			}) as AttentionEntry,
 	);
+	if (input.archived) return entries;
 	const ready = input.items
 		.filter((item) => item.state === "ready")
 		.sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
@@ -685,8 +762,14 @@ export function rowLine(row: WorkRow, workerStatus: string | null, base: string)
 	}
 	switch (item.state) {
 		case "ready":
+			// P2: ready needs no review, so the line says what the newest round found, if any.
 			return {
-				key: "mergeable",
+				key:
+					item.lastReview === "clear"
+						? "mergeable"
+						: item.lastReview === "blocker"
+							? "mergeableBlocker"
+							: "mergeableUnreviewed",
 				values: { round: Math.max(1, item.reviewRounds) },
 				detail: null,
 				tone: "green",
@@ -726,20 +809,12 @@ export function rowLine(row: WorkRow, workerStatus: string | null, base: string)
 }
 
 /**
- * D: a queued row's line. Waiting on dependencies it reads 「排队 · 等「A」「B」合并」 (the
- * titles when one or two, else 「等 N 项合并」); a cancelled dependency, which never merges,
- * reads 「排队 · 依赖「A」已取消」 until the coordinator removes or replaces it (the drawer warns).
+ * D: a queued row's line. With dependencies still to merge it reads 「排队 · 等「A」「B」合并」
+ * (the titles when one or two, else 「等 N 项合并」): a reminder, not a gate. A cancelled
+ * dependency is not waited for (the drawer shows it struck through).
  */
 export function queuedLine(dependsOn: readonly TeamWorkDependencyRef[] | undefined): RowLine {
-	const blockers = dependencyBlockers(dependsOn);
-	const cancelled = blockers.find((blocker) => blocker.state === "cancelled");
-	if (cancelled)
-		return {
-			key: "queuedBlockedCancelled",
-			values: { title: cancelled.title },
-			detail: null,
-			tone: "hollow",
-		};
+	const blockers = pendingDependencies(dependsOn);
 	const [first, second] = blockers;
 	if (!first) return { key: "queued", values: {}, detail: null, tone: "hollow" };
 	if (blockers.length === 1)
@@ -762,12 +837,6 @@ export function queuedLine(dependsOn: readonly TeamWorkDependencyRef[] | undefin
 		detail: null,
 		tone: "hollow",
 	};
-}
-
-/** A return reason a person typed, trimmed; null when it cannot be sent. */
-export function returnReason(text: string): string | null {
-	const trimmed = text.trim();
-	return trimmed && trimmed.length <= TEAM_RETURN_REASON_MAX_LENGTH ? trimmed : null;
 }
 
 /** Lines a review round's findings show before 「展开」. */
@@ -829,13 +898,10 @@ export function liveActivity(
 }
 
 /** Marks a row and the drawer show besides the state. */
-export type ItemMark = "exclusive" | "worktree";
+export type ItemMark = "worktree";
 
-export function itemMarks(
-	item: Pick<TeamBoardItem, "state" | "exclusiveKey" | "hasWorktree">,
-): ItemMark[] {
+export function itemMarks(item: Pick<TeamBoardItem, "state" | "hasWorktree">): ItemMark[] {
 	const marks: ItemMark[] = [];
-	if (item.exclusiveKey) marks.push("exclusive");
 	// Finished but still holding its worktree: the coordinator can clean it up (and the team
 	// cannot be disbanded until it does).
 	if ((item.state === "merged" || item.state === "cancelled") && item.hasWorktree)
@@ -859,329 +925,10 @@ export function chunkIds(ids: readonly string[], size: number): string[][] {
 	return chunks;
 }
 
-/** Refusal codes of a return with their own wording (`teams.page.drawer.errors.*`). */
-const RETURN_ERROR_CODES = new Set([
-	"TEAM_WORK_ITEM_NOT_RETURNABLE",
-	"TEAM_WORK_ITEM_CHANGED",
-	"TEAM_ARCHIVED",
-]);
-
-/** The i18n key of a failed return, or null for a generic message. */
-export function returnErrorKey(error: unknown): string | null {
-	const code = (error as { data?: { code?: unknown } } | null)?.data?.code;
-	return typeof code === "string" && RETURN_ERROR_CODES.has(code)
-		? `teams.page.drawer.errors.${code}`
-		: null;
-}
-
 /** The coordinator's events and reviews are signed 「协调者」, not by the team (its title). */
 export function isCoordinator(
 	actor: { actorKind: string; actorId: string | null },
 	teamId: string,
 ): boolean {
 	return actor.actorKind === "agent" && actor.actorId === teamId;
-}
-
-// ── M: merging a ready item ─────────────────────────────────────────────────
-
-/** What the merge control of the drawer's bottom bar and the 等你处理 card shows. */
-export interface MergeControlView {
-	/**
-	 * The button's label key under `teams.page.merge.`: the local merge's, or (GitHub) 「发起 PR」,
-	 * 「更新 PR」 after a re-ready, 「重新发起 PR」 when it was closed, and the job's progress.
-	 */
-	label:
-		| "merge"
-		| "merging"
-		| "fastForwarding"
-		| "prepareAgain"
-		| "openPr"
-		| "updatePr"
-		| "reopenPr"
-		| "pushing"
-		| "opening"
-		| "mergingPr";
-	/** A job runs: the button shows its progress. */
-	busy: boolean;
-	enabled: boolean;
-	/** Why the button is disabled (an i18n key), or null. */
-	disabledKey: string | null;
-	/** The newest outcome to show beside it. */
-	panel: TeamWorkMergeSummary["outcome"];
-}
-
-/**
- * The merge control for an item's merge state; null when the item carries none (not ready), or
- * (GitHub) when its open pull request already carries the ready head: then 「查看 PR」 and
- * 「合并 PR」 ({@link pullRequestControl}) take its place.
- */
-export function mergeControl(merge: TeamWorkMergeSummary | undefined): MergeControlView | null {
-	if (!merge) return null;
-	// G: merging the pull request shows on 「合并 PR」 itself.
-	if (merge.mode === "github" && merge.job === "pr_merge" && currentPullRequest(merge)) return null;
-	if (merge.phase !== null || merge.job !== null)
-		return {
-			label: busyLabel(merge),
-			busy: true,
-			enabled: false,
-			disabledKey: null,
-			panel: null,
-		};
-	if (merge.mode === "github") {
-		const pr = currentPullRequest(merge);
-		const open = pr && pr.state !== "CLOSED" && pr.state !== "MERGED";
-		if (open && pr.headMatches) return null;
-		return {
-			// A pull request closed, or merged without this ready head (taken as closed): again.
-			label: !pr
-				? "openPr"
-				: pr.state === "CLOSED" || pr.state === "MERGED"
-					? "reopenPr"
-					: "updatePr",
-			busy: false,
-			enabled: merge.canMerge,
-			disabledKey: merge.disabledReason
-				? `teams.page.merge.disabled.${merge.disabledReason}`
-				: null,
-			panel: merge.outcome,
-		};
-	}
-	return {
-		label: merge.outcome === "prepared" ? "prepareAgain" : "merge",
-		busy: false,
-		enabled: merge.canMerge,
-		disabledKey: merge.disabledReason ? `teams.page.merge.disabled.${merge.disabledReason}` : null,
-		panel: merge.outcome,
-	};
-}
-
-function busyLabel(merge: TeamWorkMergeSummary): MergeControlView["label"] {
-	if (merge.job === "fast_forward") return "fastForwarding";
-	if (merge.job === "pr_merge") return "mergingPr";
-	if (merge.job === "pull_request" || merge.mode === "github")
-		return merge.phase === "opening" ? "opening" : "pushing";
-	return "merging";
-}
-
-/**
- * G: the item's pull request, only when it is in the repository pull requests go to now (the
- * confirmed one, else origin's): one left in a repository origin pointed to before is not, and
- * 「发起 PR」 opens one in the new one. Null when there is none.
- */
-export function currentPullRequest(
-	merge: TeamWorkMergeSummary | undefined,
-): NonNullable<TeamWorkMergeSummary["pr"]> | null {
-	const pr = merge?.mode === "github" ? (merge.pr ?? null) : null;
-	if (!pr) return null;
-	const target = merge?.github?.pinned ?? merge?.github?.target ?? null;
-	return !target || pr.repository.toLowerCase() === target.toLowerCase() ? pr : null;
-}
-
-/**
- * G: the repository the PR buttons name (`owner/repo`; the host too when it is not github.com):
- * the confirmed one, else the one a manager is asked to confirm. Null outside GitHub mode.
- */
-export function pullRequestRepo(merge: TeamWorkMergeSummary | undefined): string | null {
-	const target = merge?.mode === "github" ? (merge.github?.pinned ?? merge.github?.target) : null;
-	if (!target) return null;
-	const [host, ...rest] = target.split("/");
-	return host === "github.com" ? rest.join("/") : target;
-}
-
-/**
- * G: 「发起 PR」 first asks a person who may manage the project to confirm where pull requests go
- * (nothing confirmed yet): the `host/owner/repo` to show, or null when no confirmation is due.
- */
-export function githubConfirmation(merge: TeamWorkMergeSummary | undefined): string | null {
-	const github = merge?.mode === "github" ? merge.github : undefined;
-	return github && !github.pinned && github.canConfirm && github.target ? github.target : null;
-}
-
-/** One status label of a pull request (an i18n key under `teams.page.merge.pr.`). */
-export interface PullRequestLabel {
-	key: string;
-	values: Record<string, string | number>;
-	color: "green" | "red" | "yellow" | "gray" | "blue" | "orange";
-	/** What it is about, for tests and styling. */
-	kind: "checks" | "review" | "state" | "queue" | "read";
-}
-
-/** An http(s) link to put in an `href`, or null for anything else. */
-export function safeHref(link: string | null | undefined): string | null {
-	if (!link) return null;
-	try {
-		const url = new URL(link);
-		return url.protocol === "https:" || url.protocol === "http:" ? url.toString() : null;
-	} catch {
-		return null;
-	}
-}
-
-/** What 「查看 PR」 / 「合并 PR」 show for an item's pull request (null: it has none). */
-export interface PullRequestControlView {
-	number: number;
-	url: string;
-	labels: PullRequestLabel[];
-	/** 「合并 PR」 is shown (the pull request is open and carries the ready head). */
-	showMerge: boolean;
-	mergeEnabled: boolean;
-	/** Why 「合并 PR」 is disabled (an i18n key), or null. */
-	mergeDisabledKey: string | null;
-	/** The methods to pick from (the default first); a menu when there are several. */
-	methods: TeamPrMergeMethod[];
-	busy: boolean;
-	/** The failed checks to list in the drawer. */
-	failures: { name: string; link: string | null }[];
-	error: string | null;
-}
-
-/**
- * The pull request part of the merge control: its link, its status labels — CI (通过 / N 项失败 /
- * N 项进行中 / 无检查), review (需要评审 / 已批准 / 要求修改), conflict / behind / blocked / draft,
- * 已加入合并队列 — and 「合并 PR」, enabled only for CLEAN, HAS_HOOKS or UNSTABLE.
- */
-export function pullRequestControl(
-	merge: TeamWorkMergeSummary | undefined,
-): PullRequestControlView | null {
-	const pr = currentPullRequest(merge);
-	if (!merge || !pr) return null;
-	const labels: PullRequestLabel[] = [];
-	if (pr.state === "CLOSED")
-		labels.push({ key: "closed", values: {}, color: "gray", kind: "state" });
-	else if (pr.state === "MERGED")
-		labels.push({ key: "merged", values: {}, color: "blue", kind: "state" });
-	if (pr.state === null || pr.refreshing)
-		labels.push({ key: "checking", values: {}, color: "gray", kind: "read" });
-	if (pr.state === "OPEN") {
-		if (!pr.headMatches) labels.push({ key: "stale", values: {}, color: "yellow", kind: "state" });
-		const checks = pr.checks;
-		if (checks?.state === "passing")
-			labels.push({ key: "checksPassing", values: {}, color: "green", kind: "checks" });
-		else if (checks?.state === "failing")
-			labels.push({
-				key: "checksFailing",
-				values: { count: checks.fail },
-				color: "red",
-				kind: "checks",
-			});
-		else if (checks?.state === "pending")
-			labels.push({
-				key: "checksPending",
-				values: { count: checks.pending },
-				color: "yellow",
-				kind: "checks",
-			});
-		else if (checks?.state === "none")
-			labels.push({ key: "checksNone", values: {}, color: "gray", kind: "checks" });
-		if (pr.review === "APPROVED")
-			labels.push({ key: "reviewApproved", values: {}, color: "green", kind: "review" });
-		else if (pr.review === "CHANGES_REQUESTED")
-			labels.push({ key: "reviewChanges", values: {}, color: "red", kind: "review" });
-		else if (pr.review === "REVIEW_REQUIRED")
-			labels.push({ key: "reviewRequired", values: {}, color: "yellow", kind: "review" });
-		if (pr.isDraft || pr.mergeState === "DRAFT")
-			labels.push({ key: "draft", values: {}, color: "gray", kind: "state" });
-		else if (pr.mergeState === "DIRTY")
-			labels.push({ key: "dirty", values: {}, color: "red", kind: "state" });
-		else if (pr.mergeState === "BEHIND")
-			labels.push({ key: "behind", values: {}, color: "orange", kind: "state" });
-		else if (pr.mergeState === "BLOCKED")
-			labels.push({ key: "blocked", values: {}, color: "orange", kind: "state" });
-		if (pr.queued) labels.push({ key: "queued", values: {}, color: "blue", kind: "queue" });
-	}
-	const busy = merge.job === "pr_merge";
-	const showMerge = pr.state !== "CLOSED" && pr.state !== "MERGED" && pr.headMatches;
-	const reasonKey = merge.disabledReason
-		? `teams.page.merge.disabled.${merge.disabledReason}`
-		: pr.mergeBlocker
-			? `teams.page.merge.prBlocker.${pr.mergeBlocker}`
-			: null;
-	return {
-		number: pr.number,
-		url: pr.url,
-		labels,
-		showMerge,
-		mergeEnabled: pr.canMergePr && !busy,
-		mergeDisabledKey: pr.canMergePr ? null : reasonKey,
-		methods: pr.methods,
-		busy,
-		failures: pr.checks?.failures ?? [],
-		error: pr.error,
-	};
-}
-
-/** Refusals of a merge request the page words itself (others show the server's text). */
-const MERGE_ERROR_CODES = new Set([
-	"TEAM_WORK_ITEM_NOT_READY",
-	"TEAM_WORK_ITEM_MERGING",
-	"TEAM_WORK_ITEM_WORKER_RUNNING",
-	"TEAM_PR_TARGET_UNCONFIRMED",
-	"TEAM_PR_GH_MISSING",
-	"TEAM_PR_GH_LOGGED_OUT",
-	"TEAM_PR_GH_NO_PERMISSION",
-	"TEAM_PR_REPO_ARCHIVED",
-	"TEAM_PR_GH_UNAVAILABLE",
-	"TEAM_PR_NOT_GITHUB",
-	"TEAM_PR_REMOTE_CHANGED",
-	"TEAM_REMOTE_CONFIG_UNSAFE",
-	"TEAM_PR_PUSH_REJECTED",
-	"TEAM_PR_PUSH_FAILED",
-	"TEAM_PR_BASE_MISMATCH",
-	"TEAM_PR_OPEN_FAILED",
-	"TEAM_PR_NONE",
-	"TEAM_PR_CLOSED",
-	"TEAM_PR_HEAD_STALE",
-	"TEAM_PR_DRAFT",
-	"TEAM_PR_BLOCKED",
-	"TEAM_PR_BEHIND",
-	"TEAM_PR_STATE_UNKNOWN",
-	"TEAM_PR_METHOD_NOT_ALLOWED",
-	"TEAM_PR_MERGE_FAILED",
-	"TEAM_MERGE_BASE_REMOTE",
-	"TEAM_MERGE_NOT_PREPARED",
-	"TEAM_ARCHIVED",
-	"TEAM_MERGE_BASE_MOVED",
-	"TEAM_WORK_ITEM_HEAD_MOVED",
-	"TEAM_WORK_ITEM_HEAD_UNAVAILABLE",
-	"TEAM_MERGE_GIT_TOO_OLD",
-	"TEAM_MERGE_STALE",
-	"TEAM_MERGE_CHECKOUT_BLOCKED",
-	"TEAM_MERGE_CHECKOUT_BUSY",
-	"TEAM_MERGE_FAST_FORWARD_REFUSED",
-	"TEAM_MERGE_IDENTITY_UNKNOWN",
-	"TEAM_MERGE_FAST_FORWARD_INCOMPLETE",
-	"TEAM_MERGE_HOSTING_UNKNOWN",
-	"TEAM_MERGE_TIMEOUT",
-	"TEAM_GIT_HISTORY_ALTERED",
-	"TEAM_GIT_REPLACED_HISTORY",
-	"GIT_WORKSPACE_BUSY",
-]);
-
-/** The i18n key of a merge refusal or failure code, or null for the server's own words. */
-export function mergeErrorKey(code: string | null | undefined): string | null {
-	return code && MERGE_ERROR_CODES.has(code) ? `teams.page.merge.errors.${code}` : null;
-}
-
-/** The code of a failed merge request (an API error), if any. */
-export function mergeRequestCode(error: unknown): string | null {
-	const code = (error as { data?: { code?: unknown } } | null)?.data?.code;
-	return typeof code === "string" ? code : null;
-}
-
-/** Most conflicting files a prefilled 退回 reason names. */
-export const MERGE_CONFLICT_REASON_FILES = 20;
-
-/**
- * The files a prefilled 退回 reason names after a conflict: at most
- * {@link MERGE_CONFLICT_REASON_FILES}, one per line, and whether more were left out.
- */
-export function conflictReasonFiles(
-	conflicts: readonly string[] | undefined,
-	more: boolean | undefined,
-): { files: string; more: boolean } {
-	const list = (conflicts ?? []).slice(0, MERGE_CONFLICT_REASON_FILES);
-	return {
-		files: list.map((file) => `- ${file}`).join("\n"),
-		more: more === true || (conflicts?.length ?? 0) > list.length,
-	};
 }

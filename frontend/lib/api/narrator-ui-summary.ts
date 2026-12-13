@@ -3,6 +3,12 @@ import { getAuthSnapshot, request, subscribeAuth } from "./client";
 export interface NarratorUiSummary {
 	narratorId: string;
 	canWrite: boolean;
+	/**
+	 * The session is a team coordinator the viewer could otherwise drive, but they only read its
+	 * project: messaging it is refused (`TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED`). Absent from an
+	 * older server, which never refused it.
+	 */
+	teamProjectReadOnly?: boolean;
 	activeTerminalCount: number;
 	discussion: { roomId: string | null; unread: number; unreadCapped: boolean };
 }
@@ -38,6 +44,8 @@ export async function getNarratorUiSummary(
 		if (
 			result?.narratorId !== narratorId ||
 			typeof result.canWrite !== "boolean" ||
+			(result.teamProjectReadOnly !== undefined &&
+				typeof result.teamProjectReadOnly !== "boolean") ||
 			!Number.isSafeInteger(result.activeTerminalCount) ||
 			result.activeTerminalCount < 0 ||
 			!result.discussion ||

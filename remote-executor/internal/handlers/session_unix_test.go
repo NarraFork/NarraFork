@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -17,41 +16,6 @@ import (
 	"github.com/narrafork/remote-executor/internal/protocol"
 	"github.com/narrafork/remote-executor/internal/session"
 )
-
-func newSessionHandlers(t *testing.T) (*Handlers, string) {
-	t.Helper()
-	root := t.TempDir()
-	h := New(NewPathGuard([]string{root}), 1<<20)
-	m := session.NewManager(session.DefaultLimits())
-	h.SetSessionManager(m)
-	t.Cleanup(m.Shutdown)
-	return h, root
-}
-
-func waitUntil(t *testing.T, cond func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatal("condition not reached")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-func readPID(t *testing.T, path string) int {
-	t.Helper()
-	var pid int
-	waitUntil(t, func() bool {
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			return false
-		}
-		pid, err = strconv.Atoi(strings.TrimSpace(string(raw)))
-		return err == nil && pid > 0
-	})
-	return pid
-}
 
 func TestSessionPtyInputDedupeAndExit(t *testing.T) {
 	h, root := newSessionHandlers(t)

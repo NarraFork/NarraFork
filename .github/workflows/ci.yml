@@ -87,6 +87,20 @@ jobs:
           bun-version: 1.4.3
       - name: Install dependencies
         run: bun install --frozen-lockfile
+      # The embedded draw.io editor is a whitelisted subset of the pinned war
+      # (vendor/drawio/version.json). Keyed by that file's content so bumping the pin
+      # always misses the cache instead of reusing a tree extracted from another war.
+      # Gated on vendor/drawio/version.json so verifying historical pre-drawio tags still passes.
+      - name: Restore draw.io editor assets
+        if: ${{ hashFiles('vendor/drawio/version.json') != '' }}
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: frontend/public/drawio
+          key: drawio-${{ hashFiles('vendor/drawio/version.json') }}-${{ hashFiles('vendor/drawio/files.txt') }}
+      # Must run before the frontend build: Vite copies frontend/public into dist/frontend.
+      - name: Extract draw.io editor assets
+        if: ${{ hashFiles('vendor/drawio/version.json') != '' }}
+        run: bun run prepare:drawio
       # Vite generates the route tree; a clean checkout must build before typecheck.
       - name: Build frontend
         run: bun run build
@@ -94,6 +108,9 @@ jobs:
         run: |
           test -f dist/frontend/index.html
           test -f frontend/routeTree.gen.ts
+          if [ -f vendor/drawio/version.json ]; then
+            test -f dist/frontend/drawio/index.html
+          fi
       # Root tests import the extension's type-only API; its vscode types live here.
       - name: Install VS Code extension type dependencies
         run: bun install --cwd vscode-extension --frozen-lockfile

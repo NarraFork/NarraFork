@@ -23,7 +23,7 @@
  *   - a team visit that ends with the team disbanded is a visit to the session that stays: its
  *     session tab appears, and a reload registers it too.
  */
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { existsSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
@@ -229,6 +229,13 @@ beforeAll(async () => {
 		timeout: 15_000,
 	});
 }, 90_000);
+
+afterEach(async () => {
+	// Completed pages must not keep polling while the next case is running.
+	for (const context of browser?.browserContexts() ?? []) {
+		if (context !== browser.defaultBrowserContext()) await context.close();
+	}
+});
 
 afterAll(async () => {
 	await browser?.close();

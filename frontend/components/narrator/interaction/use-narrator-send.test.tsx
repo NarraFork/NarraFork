@@ -91,8 +91,6 @@ beforeEach(() => {
 		reconcileBufferedMessages: mock(() => {}),
 		scrollToBottom: mock(() => {}),
 		isActive: true,
-		isSubagent: false,
-		isTakenOver: false,
 		showCompactQueueChoice: false,
 		canRetryLastUserMessage: false,
 		canContinueNarrator: false,
@@ -626,11 +624,8 @@ describe("narrator interrupt send", () => {
 		expect(options.interruptNarrator.mutateAsync).not.toHaveBeenCalled();
 	});
 
-	test.each([
-		false,
-		true,
-	])("idle subagent preserves urgent guidance intent (takenOver=%s)", async (isTakenOver) => {
-		await render({ isActive: false, isSubagent: true, isTakenOver });
+	test("idle session preserves urgent guidance intent", async () => {
+		await render({ isActive: false });
 		await act(async () => actions.handleSend());
 		expect(send).toHaveBeenCalledTimes(1);
 		expect(send.mock.calls[0]?.[4]).toBe(true);
@@ -689,19 +684,6 @@ describe("narrator interrupt send", () => {
 		expect(queue.map((message) => message.id)).toEqual(
 			mode === "tool" ? ["replacement", "existing"] : ["existing", "replacement"],
 		);
-	});
-
-	test.each([
-		false,
-		true,
-	])("subagent uses one durable urgent guidance request (takenOver=%s)", async (isTakenOver) => {
-		await render({ isSubagent: true, isTakenOver });
-		await act(async () => actions.handleSend());
-		expect(send).toHaveBeenCalledTimes(1);
-		expect(send.mock.calls[0]?.[4]).toBe(true);
-		expect(send.mock.calls[0]?.[8]).toBe(true);
-		expect(send.mock.calls[0]?.[9]).toBe("interrupt");
-		expect(options.interruptNarrator.mutateAsync).not.toHaveBeenCalled();
 	});
 });
 

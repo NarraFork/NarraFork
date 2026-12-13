@@ -38,6 +38,7 @@ import { RenderAskUserQuestion, RenderInlinePermission } from "./render/RenderPe
 import { RenderPlanCard } from "./render/RenderPlanCard";
 import { RenderReasoning } from "./render/RenderReasoning";
 import { RenderReviewCard } from "./render/RenderReviewCard";
+import { RenderRoundGroup, type RoundGroupRenderData } from "./render/RenderRoundGroup";
 import { RenderSubagent } from "./render/RenderSubagent";
 import { RenderSubagentRecovery } from "./render/RenderSubagentRecovery";
 import { RenderSystemList } from "./render/RenderSystemList";
@@ -176,12 +177,6 @@ export function resolveRenderExtra(spec: {
 			// is a constant.
 			extra.data = data;
 			break;
-		case "subagent-recovery":
-			// The measured block already carries the full payload; only the live
-			// callbacks come through opts (mutations live outside vlist/).
-			if (spec.opts?.onResume) extra.onResume = spec.opts.onResume;
-			if (spec.opts?.onDismiss) extra.onDismiss = spec.opts.onDismiss;
-			break;
 		case "plan-card":
 			if (typeof data.label === "string") extra.label = data.label;
 			break;
@@ -206,24 +201,22 @@ export function resolveRenderExtra(spec: {
 			if (tails) extra.rowLiveTails = tails;
 			break;
 		}
+		case "round-group":
+			// The title is baked at compose time (it embeds a duration/token value that
+			// must stay readable even when the geometry is served from the measure
+			// cache), so it is forwarded verbatim rather than recomposed here.
+			extra.roundGroupData = data as RoundGroupRenderData;
+			break;
 		case "subagent-card":
-			if ("toolUseId" in data) extra.toolUseId = data.toolUseId;
-			if ("toolCallId" in data) extra.toolCallId = data.toolCallId;
-			if ("executionAttempt" in data) extra.executionAttempt = data.executionAttempt;
 			if ("description" in data) extra.description = data.description;
 			if ("agentType" in data) extra.agentType = data.agentType;
 			if ("model" in data) extra.model = data.model;
 			if ("modelInheritance" in data) extra.modelInheritance = data.modelInheritance;
 			if ("reasoningEffort" in data) extra.reasoningEffort = data.reasoningEffort;
 			if ("isBackground" in data) extra.isBackground = data.isBackground;
-			// The takeover badge is height-neutral but PAINTED, so it must reach the
-			// renderer explicitly — the measure layer keeps only the geometry it needs.
-			if ("isTakenOver" in data) extra.isTakenOver = data.isTakenOver;
 			// The outline task the agent was sent with (P2 PR 9b): its row and the late badge are
 			// painted from here; the measure layer keeps only the row's height.
 			if ("delegation" in data) extra.delegation = data.delegation;
-			// Same paint-only forwarding for the live output counter badge.
-			if ("liveOutputChars" in data) extra.liveOutputChars = data.liveOutputChars;
 			if ("resultPreview" in data) extra.resultPreview = data.resultPreview;
 			if ("resultText" in data) extra.resultText = data.resultText;
 			// RenderSubagent reads the prompt body via `promptText` (not `prompt`).
@@ -426,7 +419,9 @@ export function renderElement(
 					actions={extra.specCarryoverActions as never}
 					errorActions={extra.errorNoticeActions as never}
 					injectionGuardActions={extra.injectionGuardActions as never}
+					onOpenCompact={extra.onOpenCompact as (() => void) | undefined}
 					onToggle={extra.onToggle as (() => void) | undefined}
+					teamStatusLatest={extra.teamStatusLatest === true}
 					headerAction={
 						reference?.narratorId && reference.questionId ? (
 							<QuestionEventAction
@@ -479,14 +474,7 @@ export function renderElement(
 				/>
 			);
 		case "subagent-recovery":
-			return (
-				<RenderSubagentRecovery
-					measured={m}
-					onToggleRow={extra.onToggleRow as ((rowIndex: number) => void) | undefined}
-					onResume={extra.onResume as ((mode: "notify" | "watch") => void) | undefined}
-					onDismiss={extra.onDismiss as (() => void) | undefined}
-				/>
-			);
+			return <RenderSubagentRecovery measured={m} />;
 		case "auxiliary-content":
 		case "tool-call":
 			return (
@@ -588,16 +576,10 @@ export function renderElement(
 			return (
 				<RenderSubagent
 					measured={m}
-					narratorId={extra.narratorId as string | undefined}
-					toolUseId={extra.toolUseId as string | undefined}
-					toolCallId={extra.toolCallId as string | undefined}
-					executionAttempt={extra.executionAttempt as number | undefined}
 					description={(extra.description as string) ?? ""}
 					agentType={extra.agentType as string | undefined}
 					isBackground={extra.isBackground as boolean | undefined}
-					isTakenOver={extra.isTakenOver as boolean | undefined}
 					delegation={extra.delegation as SubagentDelegation | undefined}
-					liveOutputChars={extra.liveOutputChars as number | undefined}
 					model={extra.model as string | undefined}
 					modelInheritance={extra.modelInheritance as SubagentModelInheritance | undefined}
 					reasoningEffort={extra.reasoningEffort as string | undefined}
@@ -616,7 +598,6 @@ export function renderElement(
 					onOpenNestedSession={
 						extra.onOpenNestedSession as ((narratorId: string) => void) | undefined
 					}
-					onResolveOverride={extra.onResolveOverride as (() => void) | undefined}
 					permissionSlot={extra.permissionSlot as React.ReactNode}
 					// Same viewer wiring as the tool card: the prompt / result bodies own
 					// their action bars, so the shell's targets + controls must reach them.
@@ -629,6 +610,19 @@ export function renderElement(
 			// paint (composed by the adapter from the shared usage formatter), so this
 			// kind needs no `extra` at all.
 			return <RenderTurnUsage measured={m} />;
+		case "round-group":
+			// 三态两级展开（见 RenderRoundGroup 文件头）：收起 / 盒内预览（高度靠
+			// onUnknownHeight 实测覆盖）/ 提升为完整行（由 shell 重建完成，不在这里）。
+			return (
+				<RenderRoundGroup
+					data={extra.roundGroupData as RoundGroupRenderData}
+					open={extra.roundGroupOpen === true}
+					onToggle={extra.onToggle as (() => void) | undefined}
+					onPromote={extra.onPromote as (() => void) | undefined}
+				>
+					{extra.children as React.ReactNode}
+				</RenderRoundGroup>
+			);
 		case "team-chip":
 			// Team page only. The open state lives on the measured element; the toggle is the
 			// shell's ordinary per-key fold (`TOGGLEABLE_CARD_KINDS`).

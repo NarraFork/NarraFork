@@ -181,32 +181,24 @@ describe("captured message file references", () => {
 	test("history and stream/reconnect preserve device scopes instead of the current default", async () => {
 		const blocks: StreamingBlock[] = [];
 		const context = { deviceId: "CapturedDevice", cwd: "/repo" };
-		applyStreamingDelta(
-			blocks,
-			{
-				type: "content_block_delta",
-				outputIndex: 0,
-				fileReferenceContext: context,
-				delta: {
-					type: "text_delta",
-					id: "1:0",
-					revision: 1,
-					textOffset: 0,
-					text: "[file](src/a.ts#L2)",
-				},
+		applyStreamingDelta(blocks, {
+			type: "content_block_delta",
+			outputIndex: 0,
+			fileReferenceContext: context,
+			delta: {
+				type: "text_delta",
+				id: "1:0",
+				revision: 1,
+				textOffset: 0,
+				text: "[file](src/a.ts#L2)",
 			},
-			false,
-		);
-		applyStreamingDelta(
-			blocks,
-			{
-				type: "content_block_delta",
-				outputIndex: 0,
-				fileReferenceContext: { deviceId: "ChangedDevice", cwd: "/other" },
-				delta: { type: "text_delta", id: "1:0", revision: 2, textOffset: 19, text: "." },
-			},
-			false,
-		);
+		});
+		applyStreamingDelta(blocks, {
+			type: "content_block_delta",
+			outputIndex: 0,
+			fileReferenceContext: { deviceId: "ChangedDevice", cwd: "/other" },
+			delta: { type: "text_delta", id: "1:0", revision: 2, textOffset: 19, text: "." },
+		});
 		expect(blocks[0]).toMatchObject({ fileReferenceContext: context });
 		const reconnected: StreamingBlock[] = [];
 		applyStreamingSnapshotBlocks(reconnected, JSON.parse(JSON.stringify(blocks)));
@@ -245,22 +237,18 @@ describe("captured message file references", () => {
 		for (const outputIndex of [undefined, 0]) {
 			const blocks: StreamingBlock[] = [];
 			for (const deviceId of ["A", "B"]) {
-				applyStreamingDelta(
-					blocks,
-					{
-						type: "content_block_delta",
-						outputIndex,
-						fileReferenceContext: { deviceId, cwd: "/repo" },
-						delta: {
-							type: "text_delta",
-							id: `lane-${deviceId}`,
-							revision: 1,
-							textOffset: 0,
-							text: "[same](src/a.ts)",
-						},
+				applyStreamingDelta(blocks, {
+					type: "content_block_delta",
+					outputIndex,
+					fileReferenceContext: { deviceId, cwd: "/repo" },
+					delta: {
+						type: "text_delta",
+						id: `lane-${deviceId}`,
+						revision: 1,
+						textOffset: 0,
+						text: "[same](src/a.ts)",
 					},
-					false,
-				);
+				});
 			}
 			expect(blocks).toHaveLength(2);
 			const restored: StreamingBlock[] = [];

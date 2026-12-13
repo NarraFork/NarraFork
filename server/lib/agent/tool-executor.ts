@@ -124,6 +124,8 @@ export interface ToolAdmissionState {
 
 interface ExecuteToolOptions {
 	toolCallBinding?: ToolCallBinding;
+	/** Settled by the parent result writer after persistence or its failure/unwind. Never a child terminal. */
+	agentReceiptSettlement?: Promise<void>;
 	preGrantedPermission?: AllowPermissionResult;
 	/** When true, a permission request raised for this tool must not trigger a
 	 *  user-facing attention notification (e.g. reflection-takeover fallback). */
@@ -174,7 +176,11 @@ function assertAuthorizedExecutionDevice(requested: string | undefined, config: 
 		}
 		return;
 	}
-	const authorized = config.availableDevices?.some((device) => device.id === deviceId) ?? false;
+	// Authorization, not injection: `availableDevices` is the narrower list the model is
+	// told about, and a session's default device may legitimately be outside it (a
+	// project-scoped device is authorized but not injected by default).
+	const devices = config.authorizedDevices ?? config.availableDevices;
+	const authorized = devices?.some((device) => device.id === deviceId) ?? false;
 	if (!authorized) throw new ExecutionTargetAuthorizationError(deviceId, source);
 }
 
@@ -420,14 +426,8 @@ function describeExecutionTargetDrift(
 }
 
 export function classifyToolUpdateExecution(tu: AgentToolUse): UpdateExecutionKind {
-	// Cancellation is a bounded control operation, not a resumable child execution.
-	if (tu.name === "Stop") return "ordinary";
-	if (isBashToolName(tu.name) && tu.input.run_in_background === true) {
-		return "background_bash";
-	}
-	if (tu.name === "Agent" && typeof tu.input.stop !== "string") {
-		return "resumable";
-	}
+	if (isBashToolName(tu.name) && tu.input.run_in_background === true) return "background_bash";
+	// Agent creates a session. Only its own launch receipt must drain, not the new run.
 	return "ordinary";
 }
 
@@ -1364,7 +1364,7 @@ async function executeToolUntraced(
 		if (!parsed.success) {
 			return {
 				output: tool.formatValidationError
-					? tool.formatValidationError(parsed.error)
+					? tool.formatValidationError(parsed.error, effectiveInput)
 					: `Invalid parameters: ${parsed.error.message}`,
 				isError: true,
 				durationMs: Date.now() - start,
@@ -1414,6 +1414,8 @@ async function executeToolUntraced(
 			runtimePolicy: config.runtimePolicy,
 			bot: config.bot,
 			userId: config.userId,
+			scheduledTaskId: config.scheduledTaskId,
+			crossRecallRestricted: config.isCrossRecallRestricted?.(),
 			projectId: config.projectId,
 			requestPermission: (toolName, input, toolUseId) =>
 				config.permissionHandler(toolName, input, toolUseId, {
@@ -1606,8 +1608,6 @@ async function executeToolUntraced(
 						childTu,
 						{
 							...config,
-							// The script reads the file, not the model: its text is never annotated.
-							annotateToolResult: undefined,
 							defaultDeviceId,
 							signal: combinedSignal,
 							permissionHandler: async (...args) => {
@@ -1822,22 +1822,10 @@ async function executeToolUntraced(
 				}
 			}
 
-			const annotationCwd = frozenExecution?.target.cwd ?? config.cwd;
-			// Ran on this server, and the session's own Reads go here too.
-			const annotationLocal =
-				(frozenExecution?.target.deviceId ?? LOCAL_DEVICE_ID) === LOCAL_DEVICE_ID &&
-				(config.defaultDeviceId ?? LOCAL_DEVICE_ID) === LOCAL_DEVICE_ID;
 			// If the tool already truncated its output, pass through as-is.
 			if (result.truncated) {
 				return {
-					output: await annotateToolOutput(config, tu, effectiveInput, finalOutput, result, {
-						cwd: annotationCwd,
-						local: annotationLocal,
-						fullOutputPath:
-							typeof result.metadata?.fullOutputPath === "string"
-								? result.metadata.fullOutputPath
-								: undefined,
-					}),
+					output: finalOutput,
 					isError: result.isError,
 					fatal: result.fatal,
 					durationMs: Date.now() - start,
@@ -1856,14 +1844,7 @@ async function executeToolUntraced(
 			}
 			const truncated = truncateOutput(result.output);
 			return {
-				output: await annotateToolOutput(
-					config,
-					tu,
-					effectiveInput,
-					truncated.content + appendNotice,
-					result,
-					{ cwd: annotationCwd, local: annotationLocal, fullOutputPath: truncated.outputPath },
-				),
+				output: truncated.content + appendNotice,
 				isError: result.isError,
 				fatal: result.fatal,
 				durationMs: Date.now() - start,
@@ -1911,6 +1892,17 @@ async function executeToolUntraced(
 				metadata: executionTargetMetadata(frozenExecution?.target, diskError?.metadata),
 			};
 		} finally {
+			if (
+				tu.name === "Agent" &&
+				options.agentReceiptSettlement &&
+				updateExecutionLease.transfer()
+			) {
+				// The calling tool's durable result is still outstanding even after launch returned.
+				void options.agentReceiptSettlement.then(
+					updateExecutionLease.release,
+					updateExecutionLease.release,
+				);
+			}
 			if (!updateLeaseTransferred) updateExecutionLease.release();
 			if (progressTimer) clearInterval(progressTimer);
 			if (pendingOutputTimer) {
@@ -1953,41 +1945,6 @@ async function executeToolUntraced(
 				attemptClaimed,
 			);
 		}
-	}
-}
-
-/**
- * `AgentConfig.annotateToolResult` over a finished call's text (a team coordinator's soft-limit
- * reminders). The tool has already run; a failing annotator keeps the text unchanged.
- */
-async function annotateToolOutput(
-	config: AgentConfig,
-	tu: AgentToolUse,
-	input: Record<string, unknown>,
-	output: string,
-	result: ToolResult,
-	where: { cwd: string; local: boolean; fullOutputPath?: string },
-): Promise<string> {
-	if (!config.annotateToolResult) return output;
-	try {
-		return (
-			(await config.annotateToolResult({
-				toolName: tu.name,
-				toolUseId: tu.toolUseId,
-				input,
-				output,
-				isError: result.isError ?? false,
-				metadata: result.metadata,
-				...where,
-			})) ?? output
-		);
-	} catch (error) {
-		logger.warn("Tool result annotation failed; the result is kept as it was", {
-			toolUseId: tu.toolUseId,
-			toolName: tu.name,
-			error: String(error),
-		});
-		return output;
 	}
 }
 

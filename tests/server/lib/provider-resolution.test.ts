@@ -7,6 +7,7 @@ import { __setCodexManagerForTests, CodexManager } from "../../../server/lib/cod
 import { AppError } from "../../../server/lib/errors";
 import {
 	bindModelCatalogSettings,
+	getCatalogModelIdsForProvider,
 	replaceModelOverridesForTests,
 	setModelOverride,
 } from "../../../server/lib/model-catalog";
@@ -162,16 +163,19 @@ describe("resolveProvider fallback order", () => {
 	});
 
 	test("catalog 的 Codex 变体动态进入内置列表，无需维护静态模型名", () => {
-		// gpt-5.4-mini 只存在于 catalog，不在兼容用的静态清单中。
-		expect(getBuiltinCodexModels()).toContain("gpt-5.4-mini");
-		expect(resolveProvider("gpt-5.4-mini")).toBe("codex");
-		expect(getBuiltinCodexModels()).not.toContain("gpt-5.4");
+		// 哪些模型算 Codex 由 catalog 当前声明决定；这里只验证声明的每一个都进入内置列表。
+		const declared = getCatalogModelIdsForProvider("codex");
+		expect(declared.length).toBeGreaterThan(0);
+		for (const model of declared) {
+			expect(getBuiltinCodexModels()).toContain(model);
+			expect(resolveProvider(model)).toBe("codex");
+		}
 	});
 
-	test("已退役的内置 Codex 模型不再强制解析为 Codex", () => {
-		for (const model of ["gpt-5.1-codex", "gpt-5.3-codex-spark", "gpt-5.4"]) {
-			expect(resolveProvider(model)).not.toBe("codex");
-		}
+	test("不在内置列表里的 gpt-* 模型不会被强制解析为 Codex", () => {
+		const model = "gpt-0-nf-test-not-codex";
+		expect(getBuiltinCodexModels()).not.toContain(model);
+		expect(resolveProvider(model)).not.toBe("codex");
 	});
 });
 
@@ -581,7 +585,8 @@ describe("getModelContextWindow / getContextThresholds 解析元模型引用", (
 				routingMode: "priority",
 			},
 		];
-		expect(getModelContextWindow("aggpin:deepseek:deepseek-chat", "__agg__")).toBe(64_000);
+		setOwnWindow("deepseek:deepseek-chat", 123_000);
+		expect(getModelContextWindow("aggpin:deepseek:deepseek-chat", "__agg__")).toBe(123_000);
 	});
 
 	test("follow-default 哨兵解析到默认模型的上下文窗口", () => {
@@ -625,25 +630,21 @@ describe("getModelContextWindow / getContextThresholds 解析元模型引用", (
 	});
 
 	test("具体模型不受影响", () => {
-		expect(getModelContextWindow("claude-sonnet-4.6", "anthropic")).toBe(1_000_000);
-		expect(getModelContextWindow("deepseek-chat", "deepseek")).toBe(64_000);
-	});
-
-	test("Claude 4.7/4.8/5 系列与 fable/mythos 内置窗口为 1M", () => {
-		for (const model of [
-			"claude-opus-4-7",
-			"claude-opus-4.7",
-			"claude-opus-4-8",
-			"claude-opus-4.8",
-			"claude-sonnet-4-8",
-			"claude-opus-5",
-			"claude-sonnet-5",
-			"claude-fable-5",
-			"claude-mythos-5",
-			"claude-mythos-preview",
-		]) {
-			expect(getModelContextWindow(model, "anthropic")).toBe(1_000_000);
-		}
+		const concrete = (): Array<number | null> => [
+			getModelContextWindow("claude-sonnet-4.6", "anthropic"),
+			getModelContextWindow("deepseek-chat", "deepseek"),
+		];
+		settings.agent.modelAggregations = [];
+		const before = concrete();
+		settings.agent.modelAggregations = [
+			{
+				id: "aggconcrete",
+				name: "Concrete Agg",
+				models: ["deepseek:deepseek-chat", "anthropic:claude-sonnet-4.6"],
+				routingMode: "priority",
+			},
+		];
+		expect(concrete()).toEqual(before);
 	});
 
 	test("1M 是默认值而非地板：显式配置的更小窗口优先", () => {

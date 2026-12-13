@@ -1,11 +1,15 @@
 package transport
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/coder/websocket"
@@ -96,12 +100,58 @@ func (s *Server) Run(ctx context.Context) error {
 		return err
 	}
 
-	log.Printf("listening for unencrypted loopback direct connections on %s", s.cfg.ListenAddr)
-	err := httpServer.ListenAndServe()
+	listener, err := net.Listen("tcp", s.cfg.ListenAddr)
+	if err != nil {
+		return err
+	}
+	address := listener.Addr().String()
+	log.Printf("listening for unencrypted loopback direct connections on %s", address)
+	if s.cfg.ListenFile != "" {
+		record, err := writeListenFile(s.cfg.ListenFile, address)
+		if err != nil {
+			_ = listener.Close()
+			return fmt.Errorf("listen file: %w", err)
+		}
+		defer removeListenFile(s.cfg.ListenFile, record)
+	}
+	err = httpServer.Serve(listener)
 	if err == http.ErrServerClosed {
 		return nil
 	}
 	return err
+}
+
+// listenRecord is what --listen-file holds.
+type listenRecord struct {
+	Address string `json:"address"`
+	PID     int    `json:"pid"`
+}
+
+// writeListenFile replaces path atomically, so a reader sees the previous
+// record or this one, never a partial one.
+func writeListenFile(path, address string) ([]byte, error) {
+	data, err := json.Marshal(listenRecord{Address: address, PID: os.Getpid()})
+	if err != nil {
+		return nil, err
+	}
+	data = append(data, '\n')
+	tmp := fmt.Sprintf("%s.%d.tmp", path, os.Getpid())
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return nil, err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return nil, err
+	}
+	return data, nil
+}
+
+// removeListenFile removes path if it still describes this listener: a later
+// executor may already have replaced it.
+func removeListenFile(path string, record []byte) {
+	if current, err := os.ReadFile(path); err == nil && bytes.Equal(current, record) {
+		_ = os.Remove(path)
+	}
 }
 
 func (s *Server) handleConn(ctx context.Context, conn *websocket.Conn) {

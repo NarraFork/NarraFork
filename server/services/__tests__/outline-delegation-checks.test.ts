@@ -1,16 +1,9 @@
-/**
- * Delegation as a task (outline P2 PR 9a), the parts around the acceptance: every refusal of
- * `Agent({ task })` (and that it creates nothing), the instructions written from the task tree
- * and their bounds, plans and plan mode, the write path's delegation claim and claim
- * expectations, the lease, continuation while a subagent has the task, a takeover landing between
- * the attachment's read and its write, and the registration field.
- *
- * ISOLATION: the isolated database from `tests/preload.ts`; every case makes its own sessions.
- */
-import { describe, expect, spyOn, test } from "bun:test";
+/** Outline service contracts. An outline address is resolved by prepareOutlineDelegation,
+ * not by the public Agent tool (whose task argument is an ordinary task message). */
+import { describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { db } from "../../db";
-import { backgroundTasks, narrators, outlineTaskClaims } from "../../db/schema";
+import { outlineTaskClaims } from "../../db/schema";
 import { askTool } from "../../lib/agent/tools/outline";
 import type { ToolContext } from "../../lib/agent/types";
 import { settings } from "../../lib/settings";
@@ -19,14 +12,13 @@ import {
 	readRuntimeRegistrationColumn,
 	registerRun,
 } from "../../lib/validators/runtime-registration";
-import * as runModule from "../agent-runtime/run";
-import { narratorService } from "../narrator-service";
+
 import {
 	attachDelegatedReport,
 	classifyDelegatedResult,
 	OUTLINE_DELEGATION_LIMITS,
+	prepareOutlineDelegation,
 	renderDelegationBrief,
-	startingDelegationCount,
 	stripDelegationNote,
 	withDelegationNote,
 } from "../outline/delegation";
@@ -36,53 +28,44 @@ import {
 	OutlineTaskClaimedError,
 	OutlineWriteError,
 } from "../outline/errors";
-import { OUTLINE_TASK_IDLE_LEASE_MS, OUTLINE_TASK_LEASE } from "../outline/model";
+import { OUTLINE_TASK_LEASE } from "../outline/model";
 import { lockOutlineTask } from "../outline/pending";
 import { ensureSessionSpace } from "../outline/spaces";
 import { outlineStore } from "../outline/store";
 import type { OutlineStore, OutlineTaskClaimRow } from "../outline/store/port";
-import { findContinuationCandidates, renewOutlineTaskLeases } from "../outline/tasks";
-import * as writeModule from "../outline/write";
 import { writeOutline } from "../outline/write";
-import { archiveRetiredSubagents, interruptAndArchiveSubagent } from "../subagent-lifecycle";
+import { captureWorkerRejectionThrower } from "./narrator-worker-fixture";
 import {
-	agent,
 	blockOf,
-	children,
 	claimOf,
-	firstUserMessage,
-	gate,
-	installDelegationHarness,
-	model,
+	enableOutlineForTests,
 	rootSession,
-	runEnded,
 	seedTask,
-	taskResult,
 	treeUnder,
-	until,
 	user,
 	write,
 } from "./outline-delegation.fixture";
 
-installDelegationHarness();
+enableOutlineForTests();
 
-/** `Agent({ task })` refused with `text`, and nothing created or changed. */
 async function refused(
 	root: string,
 	owner: string | null,
-	args: Record<string, unknown>,
+	args: { task: string | undefined; takeoverByUser?: boolean },
 	text: string,
-	watch?: string,
+	blockId?: string,
 ) {
-	const before = watch ? await claimOf(watch) : null;
-	const { result } = await agent(root, owner, args);
-	expect(result.isError).toBe(true);
-	expect(result.output).toContain("Agent task error:");
-	expect(result.output).toContain(text);
-	expect(result.output).toContain("No agent was started.");
-	expect(await children(root)).toEqual([]);
-	if (watch) expect(JSON.stringify(await claimOf(watch))).toBe(JSON.stringify(before));
-	return result.output;
+	if (!args.task) throw new Error("Missing test task address");
+	const before = blockId ? await claimOf(blockId) : null;
+	const failure = await captureWorkerRejectionThrower(
+		prepareOutlineDelegation({ ...args, task: args.task, narratorId: root, userId: owner }),
+	);
+	expect(failure).toThrow(text);
+	if (blockId) {
+		const after = await claimOf(blockId);
+		if (before === null) expect(after).toBeNull();
+		else expect(after).toEqual(before);
+	}
 }
 
 function ctxFor(narratorId: string, userId: string): ToolContext {
@@ -96,7 +79,7 @@ function ctxFor(narratorId: string, userId: string): ToolContext {
 	} as unknown as ToolContext;
 }
 
-describe("Agent({ task }): every refusal, and nothing is created", () => {
+describe("prepareOutlineDelegation: refusals do not change claims", () => {
 	test("a spec session, or the outline switched off", async () => {
 		const owner = await user();
 		const spec = await rootSession(owner, { backend: "spec" });
@@ -134,7 +117,7 @@ describe("Agent({ task }): every refusal, and nothing is created", () => {
 		await refused(
 			root,
 			owner,
-			{ task: task.address, takeover_by_user: true },
+			{ task: task.address, takeoverByUser: true },
 			"cannot be combined with takeover_by_user",
 			task.blockId,
 		);
@@ -352,554 +335,8 @@ describe("Agent({ task }): every refusal, and nothing is created", () => {
 	});
 });
 
-describe("a refusal once the agent exists", () => {
-	test("the task taken between the check and the delegation's commit: refused, the new agent archived, never run", async () => {
-		const owner = await user();
-		const root = await rootSession(owner);
-		const other = await rootSession(owner, { title: "Quick session" });
-		const { space, task } = await seedTask(root, owner);
-		const create = narratorService.createSubagent.bind(narratorService);
-		const spy = spyOn(narratorService, "createSubagent").mockImplementation(async (input) => {
-			const created = await create(input);
-			await write(space.id, other, owner, [
-				{ op: "setTask", block: { id: task.blockId }, task: { status: "doing" } },
-			]);
-			return created;
-		});
-		try {
-			const { result, childId } = await agent(root, owner, {
-				task: task.address,
-				run_in_background: true,
-			});
-			expect(result.isError).toBe(true);
-			expect(result.output).toContain('is being done by the session "Quick session"');
-			expect(result.output).not.toContain("Subagent error");
-			const child = await db.query.narrators.findFirst({
-				where: eq(narrators.id, childId as string),
-			});
-			expect(child?.status).toBe("archived");
-			expect(
-				readRuntimeRegistrationColumn(child?.runtimeRegistrationJson)?.delegatedTask,
-			).toBeUndefined();
-			expect(model.passes).not.toContain(childId);
-			expect(await claimOf(task.blockId)).toMatchObject({ holderNarratorId: other, epoch: 1 });
-		} finally {
-			spy.mockRestore();
-		}
-	});
-});
-
-/** Spy on subagent creation to change the outline in the window after the checks. */
-function inTheWindow(
-	change: (input: Parameters<typeof narratorService.createSubagent>[0]) => Promise<void>,
-) {
-	const create = narratorService.createSubagent.bind(narratorService);
-	return spyOn(narratorService, "createSubagent").mockImplementation(async (input) => {
-		const created = await create(input);
-		await change(input);
-		return created;
-	});
-}
-
-async function archived(childId: string | null) {
-	const row = await db.query.narrators.findFirst({ where: eq(narrators.id, childId as string) });
-	expect(row?.status).toBe("archived");
-	expect(
-		readRuntimeRegistrationColumn(row?.runtimeRegistrationJson)?.delegatedTask,
-	).toBeUndefined();
-	expect(model.passes).not.toContain(childId);
-}
-
-describe("the window between the checks and the delegation's commit (review S1, N4)", () => {
-	test("a person cancels the task: refused, the cancel stands", async () => {
-		const owner = await user();
-		const root = await rootSession(owner);
-		const { space, task } = await seedTask(root, owner);
-		const spy = inTheWindow(async () => {
-			await writeOutline({
-				spaceId: space.id,
-				ops: [{ op: "setTask", block: { id: task.blockId }, task: { status: "cancelled" } }],
-				actor: { kind: "human", id: owner },
-				responsibleUserId: owner,
-			});
-		});
-		try {
-			const { result, childId } = await agent(root, owner, { task: task.address });
-			expect(result.isError).toBe(true);
-			expect(result.output).toContain("changed while it was being delegated");
-			expect((await blockOf(task.blockId)).taskJson?.status).toBe("cancelled");
-			expect(await claimOf(task.blockId)).toBeNull();
-			await archived(childId);
-		} finally {
-			spy.mockRestore();
-		}
-	});
-
-	test("the session ticks it done from to do: refused, it stays done", async () => {
-		const owner = await user();
-		const root = await rootSession(owner);
-		const { space, task } = await seedTask(root, owner);
-		const spy = inTheWindow(async () => {
-			await write(space.id, root, owner, [
-				{ op: "setTask", block: { id: task.blockId }, task: { status: "done" } },
-			]);
-		});
-		try {
-			const { result, childId } = await agent(root, owner, { task: task.address });
-			expect(result.isError).toBe(true);
-			expect(result.output).toContain("changed while it was being delegated");
-			expect((await blockOf(task.blockId)).taskJson?.status).toBe("done");
-			await archived(childId);
-		} finally {
-			spy.mockRestore();
-		}
-	});
-
-	test("a person reassigns it to someone: refused, the assignment stands", async () => {
-		const owner = await user();
-		const root = await rootSession(owner);
-		const { space, task } = await seedTask(root, owner);
-		const spy = inTheWindow(async () => {
-			await writeOutline({
-				spaceId: space.id,
-				ops: [{ op: "setTask", block: { id: task.blockId }, task: { assignee: "human:x" } }],
-				actor: { kind: "human", id: owner },
-				responsibleUserId: owner,
-			});
-		});
-		try {
-			const { result, childId } = await agent(root, owner, { task: task.address });
-			expect(result.isError).toBe(true);
-			expect(result.output).toContain("changed while it was being delegated");
-			const block = await blockOf(task.blockId);
-			expect(block.taskJson).toMatchObject({ status: "todo", assignee: "human:x" });
-			expect(await claimOf(task.blockId)).toBeNull();
-			await archived(childId);
-		} finally {
-			spy.mockRestore();
-		}
-	});
-
-	test("a sibling Agent call checking after the commit, before the first run starts: refused (review S4)", async () => {
-		const owner = await user();
-		const root = await rootSession(owner);
-		const { task } = await seedTask(root, owner);
-		const persist = narratorService.persistSubagentUserMessage.bind(narratorService);
-		let sibling: Awaited<ReturnType<typeof agent>> | null = null;
-		const spy = spyOn(narratorService, "persistSubagentUserMessage").mockImplementation(
-			async (...args) => {
-				// The first delegation has committed and not started its run yet.
-				if (!sibling)
-					sibling = await agent(root, owner, { task: task.address, run_in_background: true });
-				return await persist(...args);
-			},
-		);
-		const open = gate();
-		model.script = [{ text: "the only report", gate: open.promise }];
-		try {
-			const first = await agent(root, owner, { task: task.address, run_in_background: true });
-			expect(first.result.isError).toBeFalsy();
-			const second = sibling as unknown as Awaited<ReturnType<typeof agent>>;
-			expect(second.result.isError).toBe(true);
-			expect(second.result.output).toContain("which is still running");
-			expect(second.childId).toBeNull();
-			expect(await claimOf(task.blockId)).toMatchObject({
-				holderNarratorId: first.childId,
-				epoch: 1,
-			});
-			const sub = first.childId as string;
-			await until(() => model.passes.includes(sub), "the first agent's pass");
-			open.resolve();
-			expect(await taskResult(sub)).toContain('status="current"');
-			expect(model.passes.filter((id) => id !== sub)).toEqual([]);
-		} finally {
-			open.resolve();
-			spy.mockRestore();
-		}
-	});
-
-	test("another Agent call of the session took it first: the refusal says so", async () => {
-		const owner = await user();
-		const root = await rootSession(owner);
-		const { space, task } = await seedTask(root, owner);
-		const create = narratorService.createSubagent.bind(narratorService);
-		let sibling: string | null = null;
-		const spy = spyOn(narratorService, "createSubagent").mockImplementation(async (input) => {
-			const created = await create(input);
-			if (!sibling) {
-				sibling = (await create({ ...input, title: "Sibling agent" })).id;
-				await writeOutline(
-					{
-						spaceId: space.id,
-						ops: [{ op: "setTask", block: { id: task.blockId }, task: { status: "doing" } }],
-						actor: { kind: "system", id: "outline-delegate" },
-						responsibleUserId: owner,
-						narratorId: root,
-					},
-					{ delegateClaim: { blockId: task.blockId, holderNarratorId: sibling, epoch: 1 } },
-				);
-			}
-			return created;
-		});
-		try {
-			const { result, childId } = await agent(root, owner, { task: task.address });
-			expect(result.isError).toBe(true);
-			expect(result.output).toContain('was just handed to the session "Sibling agent"');
-			expect(result.output).toContain("by another Agent call of this session");
-			expect(await claimOf(task.blockId)).toMatchObject({ holderNarratorId: sibling, epoch: 1 });
-			await archived(childId);
-		} finally {
-			spy.mockRestore();
-		}
-	});
-});
-
-describe("the in-flight mark (review round 3)", () => {
-	test("set from the commit until the run starts, and cleared on every way out: refused, undone, background start, foreground start", async () => {
-		const owner = await user();
-		const root = await rootSession(owner);
-		expect(startingDelegationCount()).toBe(0);
-
-		// Refused commit: the task was taken in the window.
-		const other = await rootSession(owner, { title: "Other" });
-		const refusedTask = await seedTask(root, owner, "Refused task");
-		const create = inTheWindow(async () => {
-			await write(refusedTask.space.id, other, owner, [
-				{ op: "setTask", block: { id: refusedTask.task.blockId }, task: { status: "doing" } },
-			]);
-		});
-		try {
-			expect((await agent(root, owner, { task: refusedTask.task.address })).result.isError).toBe(
-				true,
-			);
-		} finally {
-			create.mockRestore();
-		}
-		expect(startingDelegationCount()).toBe(0);
-
-		// Undone: the Agent call failed after the commit.
-		const undoneTask = await seedTask(root, owner, "Undone task");
-		const failing = spyOn(narratorService, "persistSubagentUserMessage").mockRejectedValueOnce(
-			new Error("simulated write failure"),
-		);
-		try {
-			expect((await agent(root, owner, { task: undoneTask.task.address })).result.isError).toBe(
-				true,
-			);
-		} finally {
-			failing.mockRestore();
-		}
-		expect(startingDelegationCount()).toBe(0);
-
-		// Background start: marked in the window, cleared once its run started (it still runs).
-		const bgTask = await seedTask(root, owner, "Background task");
-		const persist = narratorService.persistSubagentUserMessage.bind(narratorService);
-		let inWindow = -1;
-		const watching = spyOn(narratorService, "persistSubagentUserMessage").mockImplementation(
-			async (...args) => {
-				inWindow = startingDelegationCount();
-				return await persist(...args);
-			},
-		);
-		const open = gate();
-		model.script = [{ text: "background report", gate: open.promise }];
-		try {
-			const bg = await agent(root, owner, { task: bgTask.task.address, run_in_background: true });
-			expect(inWindow).toBe(1);
-			expect(startingDelegationCount()).toBe(0);
-			const sub = bg.childId as string;
-			await until(() => model.passes.includes(sub), "the background pass");
-			expect(runEnded(sub)).toBe(false);
-			open.resolve();
-			await taskResult(sub);
-
-			// Foreground start: marked in the window, cleared once its run started.
-			inWindow = -1;
-			const fgTask = await seedTask(root, owner, "Foreground task");
-			model.script = [{ text: "foreground report" }];
-			const fg = await agent(root, owner, { task: fgTask.task.address });
-			expect(fg.result.output).toContain('status="current"');
-			expect(inWindow).toBe(1);
-			expect(startingDelegationCount()).toBe(0);
-		} finally {
-			open.resolve();
-			watching.mockRestore();
-		}
-	});
-});
-
-describe("a failure after the delegation's commit (review N1 M18, N2, N6)", () => {
-	test("a task that was to do is to do again; the agent is archived, never run", async () => {
-		const owner = await user();
-		const root = await rootSession(owner);
-		const { task } = await seedTask(root, owner);
-		const spy = spyOn(narratorService, "persistSubagentUserMessage").mockRejectedValueOnce(
-			new Error("simulated write failure"),
-		);
-		try {
-			const { result, childId } = await agent(root, owner, {
-				task: task.address,
-				run_in_background: true,
-			});
-			expect(result.isError).toBe(true);
-			expect(result.output).toContain("simulated write failure");
-			expect((await blockOf(task.blockId)).taskJson?.status).toBe("todo");
-			expect(await claimOf(task.blockId)).toMatchObject({
-				holderNarratorId: null,
-				lastHolderNarratorId: childId,
-				epoch: 1,
-			});
-			const row = await db.query.narrators.findFirst({
-				where: eq(narrators.id, childId as string),
-			});
-			expect(row?.status).toBe("archived");
-			expect(model.passes).not.toContain(childId);
-		} finally {
-			spy.mockRestore();
-		}
-	});
-
-	/** Fail the Agent call after the delegation's commit, once `change` ran in that window. */
-	function failAfterCommit(change: () => Promise<void>) {
-		return spyOn(narratorService, "persistSubagentUserMessage").mockImplementationOnce(async () => {
-			await change();
-			throw new Error("simulated write failure");
-		});
-	}
-	const asPerson = (
-		spaceId: string,
-		owner: string,
-		blockId: string,
-		ops: "todo" | "doing" | "done",
-	) =>
-		writeOutline({
-			spaceId,
-			ops: [{ op: "setTask", block: { id: blockId }, task: { status: ops } }],
-			actor: { kind: "human", id: owner },
-			responsibleUserId: owner,
-		});
-
-	test("a person ticks it done right after the commit: the undo leaves it done (review round 2, nit 1)", async () => {
-		const owner = await user();
-		const root = await rootSession(owner);
-		const { space, task } = await seedTask(root, owner);
-		// The person's tick lands as soon as the delegation's commit is written, before anything
-		// else of the delegation runs; then the Agent call fails.
-		const write = writeModule.writeOutline;
-		const commits = spyOn(writeModule, "writeOutline").mockImplementation(
-			async (input, options) => {
-				const written = await write(input, options);
-				if (options?.delegateClaim) await asPerson(space.id, owner, task.blockId, "done");
-				return written;
-			},
-		);
-		const spy = failAfterCommit(async () => {});
-		try {
-			const { result } = await agent(root, owner, { task: task.address });
-			expect(result.isError).toBe(true);
-			expect((await blockOf(task.blockId)).taskJson?.status).toBe("done");
-		} finally {
-			spy.mockRestore();
-			commits.mockRestore();
-		}
-	});
-
-	test("a person resets it and starts it themselves meanwhile: they keep it (review round 2, nit 2)", async () => {
-		const owner = await user();
-		const root = await rootSession(owner);
-		const { space, task } = await seedTask(root, owner);
-		const spy = failAfterCommit(async () => {
-			await asPerson(space.id, owner, task.blockId, "todo");
-			await asPerson(space.id, owner, task.blockId, "doing");
-		});
-		try {
-			const { result } = await agent(root, owner, { task: task.address });
-			expect(result.isError).toBe(true);
-			expect((await blockOf(task.blockId)).taskJson?.status).toBe("doing");
-			expect(await claimOf(task.blockId)).toMatchObject({ holderUserId: owner, epoch: 2 });
-		} finally {
-			spy.mockRestore();
-		}
-	});
-
-	test("its text edited meanwhile: back to do all the same, the edit kept (review round 2, nit 4)", async () => {
-		const owner = await user();
-		const root = await rootSession(owner);
-		const { space, task } = await seedTask(root, owner);
-		const spy = failAfterCommit(async () => {
-			await writeOutline({
-				spaceId: space.id,
-				ops: [
-					{ op: "update", block: { id: task.blockId }, content: "Fix the refresh race (edited)" },
-				],
-				actor: { kind: "human", id: owner },
-				responsibleUserId: owner,
-			});
-		});
-		try {
-			const { result, childId } = await agent(root, owner, { task: task.address });
-			expect(result.isError).toBe(true);
-			const block = await blockOf(task.blockId);
-			expect(block.taskJson?.status).toBe("todo");
-			expect(block.content).toBe("Fix the refresh race (edited)");
-			expect(await claimOf(task.blockId)).toMatchObject({
-				holderNarratorId: null,
-				lastHolderNarratorId: childId,
-			});
-		} finally {
-			spy.mockRestore();
-		}
-	});
-
-	test("a task the session was doing comes back to it, same generation, on the idle lease", async () => {
-		const owner = await user();
-		const root = await rootSession(owner);
-		const { space, task } = await seedTask(root, owner);
-		await write(space.id, root, owner, [
-			{ op: "setTask", block: { id: task.blockId }, task: { status: "doing" } },
-		]);
-		const spy = spyOn(narratorService, "persistSubagentUserMessage").mockRejectedValueOnce(
-			new Error("simulated write failure"),
-		);
-		try {
-			const { result } = await agent(root, owner, { task: task.address });
-			expect(result.isError).toBe(true);
-			expect((await blockOf(task.blockId)).taskJson?.status).toBe("doing");
-			const claim = (await claimOf(task.blockId)) as OutlineTaskClaimRow;
-			expect(claim).toMatchObject({ holderNarratorId: root, epoch: 2 });
-			expect(Date.parse(claim.expiresAt as string) - Date.now()).toBeGreaterThan(
-				OUTLINE_TASK_IDLE_LEASE_MS - 60_000,
-			);
-		} finally {
-			spy.mockRestore();
-		}
-	});
-
-	test("a run that never starts gives the task back at once, and its task row is settled", async () => {
-		const owner = await user();
-		const root = await rootSession(owner);
-		const { task } = await seedTask(root, owner);
-		const idle = Promise.resolve({
-			started: false,
-			output: "",
-			finalText: "",
-			hasError: false,
-			interrupted: false,
-			timedOut: false,
-		});
-		const spy = spyOn(runModule, "startNarratorRun").mockResolvedValueOnce({
-			started: false,
-			foreground: idle,
-			terminal: idle,
-			completion: idle,
-		});
-		try {
-			const { result, childId } = await agent(root, owner, {
-				task: task.address,
-				run_in_background: true,
-			});
-			expect(result.isError).toBe(true);
-			expect(result.output).toContain("did not start; its task was given back");
-			expect((await blockOf(task.blockId)).taskJson?.status).toBe("todo");
-			expect((await claimOf(task.blockId))?.holderNarratorId).toBeNull();
-			const row = await db.query.backgroundTasks.findFirst({
-				where: eq(backgroundTasks.id, childId as string),
-			});
-			expect(row?.status).not.toBe("running");
-		} finally {
-			spy.mockRestore();
-		}
-	});
-
-	test("a subagent of the session holding the task without running (it never started): delegating again takes it", async () => {
-		const owner = await user();
-		const root = await rootSession(owner);
-		const { space, task } = await seedTask(root, owner);
-		const stale = await narratorService.createSubagent({
-			parentNarratorId: root,
-			subagentType: "general",
-			subagentOriginKind: "standalone",
-			cwd: ".",
-		});
-		await writeOutline(
-			{
-				spaceId: space.id,
-				ops: [{ op: "setTask", block: { id: task.blockId }, task: { status: "doing" } }],
-				actor: { kind: "system", id: "outline-delegate" },
-				responsibleUserId: owner,
-				narratorId: root,
-			},
-			{ delegateClaim: { blockId: task.blockId, holderNarratorId: stale.id, epoch: 1 } },
-		);
-		model.script = [{ text: "picked up" }];
-		const { result, childId } = await agent(root, owner, { task: task.address });
-		expect(result.output).not.toContain("still running");
-		expect(result.output).toContain('status="current"');
-		expect((await claimOf(task.blockId))?.epoch).toBe(2);
-		expect(childId).not.toBe(stale.id);
-	});
-});
-
-describe("archiving a running delegated subagent (review S3)", () => {
-	for (const how of ["archive", "history rollback"] as const) {
-		test(`${how}: the task stays with the session, the report is attached as current`, async () => {
-			const owner = await user();
-			const root = await rootSession(owner);
-			const { space, task } = await seedTask(root, owner);
-			const open = gate();
-			model.script = [{ text: "partial findings", gate: open.promise }];
-			const { childId } = await agent(root, owner, { task: task.address, run_in_background: true });
-			const sub = childId as string;
-			await until(() => model.passes.includes(sub), "the pass");
-			if (how === "archive") expect((await interruptAndArchiveSubagent(sub)).archived).toBe(true);
-			else expect((await archiveRetiredSubagents([sub]))[0]?.archived).toBe(true);
-			open.resolve();
-			await until(() => runEnded(sub), "the run to end");
-			await until(async () => {
-				const under = (await treeUnder(space.id, task.blockId)) as Array<
-					{ content: string } | string
-				>;
-				const last = under.at(-1);
-				return typeof last === "object" && last.content.startsWith("Report");
-			}, "the report");
-			// Still in progress, with the session that sent it: same generation, idle lease.
-			expect((await blockOf(task.blockId)).taskJson?.status).toBe("doing");
-			const claim = (await claimOf(task.blockId)) as OutlineTaskClaimRow;
-			expect(claim).toMatchObject({ holderNarratorId: root, epoch: 1 });
-			expect(Date.parse(claim.expiresAt as string) - Date.now()).toBeGreaterThan(
-				OUTLINE_TASK_IDLE_LEASE_MS - 60_000,
-			);
-			// No "the previous executor's session was archived" note: nothing reopened it.
-			const under = await treeUnder(space.id, task.blockId);
-			expect(JSON.stringify(under)).not.toContain("was archived");
-			expect((await db.query.narrators.findFirst({ where: eq(narrators.id, sub) }))?.status).toBe(
-				"archived",
-			);
-		});
-	}
-
-	test("a subagent sent without task keeps the archive's rule: nothing is handed back", async () => {
-		const owner = await user();
-		const root = await rootSession(owner);
-		const { space, task } = await seedTask(root, owner);
-		const plain = await narratorService.createSubagent({
-			parentNarratorId: root,
-			subagentType: "general",
-			subagentOriginKind: "standalone",
-			cwd: ".",
-		});
-		await write(space.id, plain.id, owner, [
-			{ op: "setTask", block: { id: task.blockId }, task: { status: "doing" } },
-		]);
-		expect((await claimOf(task.blockId))?.holderNarratorId).toBe(plain.id);
-		await interruptAndArchiveSubagent(plain.id);
-		// Still its own: the archive's release (the session-end watcher) lets go of it, as before.
-		expect((await claimOf(task.blockId))?.holderNarratorId).toBe(plain.id);
-	});
-});
-
 describe("plans", () => {
-	test("a step of an approved plan is delegated; two steps in parallel to two agents", async () => {
+	test("steps of an approved plan can be prepared independently without moving any claims", async () => {
 		const owner = await user();
 		const root = await rootSession(owner);
 		const space = await ensureSessionSpace(root);
@@ -945,28 +382,16 @@ describe("plans", () => {
 			responsibleUserId: owner,
 			narratorId: root,
 		});
-		const a = gate();
-		const b = gate();
-		model.script = [
-			{ text: "format read", gate: a.promise },
-			{ text: "parser written", gate: b.promise },
-		];
-		const one = await agent(root, owner, { task: r.results[1]?.address, run_in_background: true });
-		const two = await agent(root, owner, { task: r.results[2]?.address, run_in_background: true });
-		expect(one.result.isError).toBeFalsy();
-		expect(two.result.isError).toBeFalsy();
-		expect(await claimOf(r.results[1]?.blockId as string)).toMatchObject({
-			holderNarratorId: one.childId,
-		});
-		expect(await claimOf(r.results[2]?.blockId as string)).toMatchObject({
-			holderNarratorId: two.childId,
-		});
-		// The plan root's own claim stays the root's.
+		const steps = await Promise.all(
+			r.results
+				.slice(1)
+				.map(({ address }) =>
+					prepareOutlineDelegation({ narratorId: root, userId: owner, task: address }),
+				),
+		);
+		expect(steps.map(({ title }) => title)).toEqual(["Read the format", "Write the parser"]);
+		for (const step of steps) expect(await claimOf(step.blockId)).toBeNull();
 		expect((await claimOf(r.results[0]?.blockId as string))?.holderNarratorId).toBe(root);
-		a.resolve();
-		b.resolve();
-		expect(await taskResult(one.childId as string)).toContain('status="current"');
-		expect(await taskResult(two.childId as string)).toContain('status="current"');
 	});
 });
 
@@ -1044,14 +469,12 @@ describe("the instructions", () => {
 			ending: "completed",
 			principal: owner,
 		});
-		model.script = [{ text: "ok" }];
-		const { childId, result } = await agent(root, owner, {
-			task: task?.address,
+		const { brief } = await prepareOutlineDelegation({
+			narratorId: root,
+			userId: owner,
+			task: task?.address as string,
 			prompt: "Keep the change small.",
 		});
-		expect(result.output).not.toContain("Agent task error");
-		expect(result.isError).toBeFalsy();
-		const brief = await firstUserMessage(childId as string);
 		expect(brief).toContain("# Task: Fix the refresh race");
 		expect(brief).toContain("- See Token design notes and (a block this session cannot read)");
 		expect(brief).toContain("- Decided: Revoke old tokens? → At once");
@@ -1095,10 +518,13 @@ describe("the instructions", () => {
 			})),
 		];
 		const task = (await write(space.id, root, owner, ops)).results[0];
-		model.script = [{ text: "ok" }];
 		const prompt = "p".repeat(20_000);
-		const { childId } = await agent(root, owner, { task: task?.address, prompt });
-		const brief = await firstUserMessage(childId as string);
+		const { brief } = await prepareOutlineDelegation({
+			narratorId: root,
+			userId: owner,
+			task: task?.address as string,
+			prompt,
+		});
 		const withoutPrompt = brief.replace(prompt, "");
 		expect(Buffer.byteLength(withoutPrompt, "utf8")).toBeLessThanOrEqual(
 			OUTLINE_DELEGATION_LIMITS.briefBytes,
@@ -1280,42 +706,7 @@ describe("the write path's delegation claim", () => {
 	});
 });
 
-describe("the lease and continuation while a subagent has the task", () => {
-	test("its keeper renews the delegated claim; the run's end gives it back, same generation; its tree is the root's again", async () => {
-		const owner = await user();
-		const root = await rootSession(owner);
-		const { space, task, step } = await seedTask(root, owner);
-		const open = gate();
-		model.script = [{ text: "report", gate: open.promise }];
-		const { childId } = await agent(root, owner, { task: task.address, run_in_background: true });
-		const sub = childId as string;
-		await until(() => model.passes.includes(sub), "the pass");
-		const later = new Date(Date.now() + 5 * 60_000);
-		expect(await renewOutlineTaskLeases(sub, { now: later })).toBe(1);
-		expect((await claimOf(task.blockId))?.expiresAt).toBe(
-			new Date(later.getTime() + OUTLINE_TASK_LEASE.leaseMs).toISOString(),
-		);
-		const during = await findContinuationCandidates({ narratorId: root, sessionSpaceId: space.id });
-		expect(during.ordered.map((c) => c.blockId)).not.toContain(step.blockId);
-		expect(during.personWork).toEqual([]);
-
-		open.resolve();
-		await taskResult(sub);
-		await until(() => runEnded(sub), "the run to end");
-		await until(
-			async () => (await claimOf(task.blockId))?.holderNarratorId === root,
-			"the claim to come back",
-		);
-		const back = (await claimOf(task.blockId)) as OutlineTaskClaimRow;
-		expect(back.epoch).toBe(1);
-		expect(Date.parse(back.expiresAt as string) - Date.now()).toBeGreaterThan(
-			OUTLINE_TASK_IDLE_LEASE_MS - 60_000,
-		);
-		const after = await findContinuationCandidates({ narratorId: root, sessionSpaceId: space.id });
-		expect(after.ordered.map((c) => c.blockId)).toContain(step.blockId);
-		expect(after.ordered.map((c) => c.blockId)).toContain(task.blockId);
-	});
-
+describe("attachment races", () => {
 	test("a takeover landing between the attachment's read and its write: decided again, late", async () => {
 		const owner = await user();
 		const root = await rootSession(owner);
@@ -1593,20 +984,5 @@ describe("the registration", () => {
 		expect(() =>
 			parseRuntimeRegistration({ version: 1, delegatedTask: { ...delegatedTask, extra: 1 } }),
 		).toThrow();
-	});
-
-	test("a subagent sent without task has none, and its result carries no note", async () => {
-		const owner = await user();
-		const root = await rootSession(owner);
-		model.script = [{ text: "plain result" }];
-		const { result, childId } = await agent(root, owner, { prompt: "look around" });
-		expect(result.output).toMatch(
-			/^<subagent_id>[^<]+<\/subagent_id>\n\n\[[^\n]+\]\(nf-agent:\/\/open\?id=[A-Za-z0-9_-]+\)\n\nplain result$/,
-		);
-		expect(result.output).toContain(`(nf-agent://open?id=${childId})`);
-		const row = await db.query.narrators.findFirst({ where: eq(narrators.id, childId as string) });
-		expect(
-			readRuntimeRegistrationColumn(row?.runtimeRegistrationJson)?.delegatedTask,
-		).toBeUndefined();
 	});
 });

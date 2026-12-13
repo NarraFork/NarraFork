@@ -62,15 +62,12 @@ import {
 	useInterruptNarrator,
 	useNarrator,
 	usePromoteNarrator,
-	useStopTakeoverSubagent,
-	useTakeoverSubagent,
 	useUpdateFastMode,
 	useUpdateModel,
 	useUpdatePermissionMode,
 	useUpdateReasoningEffort,
 	useUpdateReflectionOverrides,
 	useUpdateRelaxedPlan,
-	useUpdateSubagentConclusion,
 } from "../../hooks/useNarrator";
 import { useNarratorExecutionDevices } from "../../hooks/useNarratorExecutionDevices";
 import { readOpeningLod, useNarratorLod } from "../../hooks/useNarratorLod";
@@ -147,7 +144,6 @@ import {
 } from "./background/BackgroundTasksDrawer";
 import { COMPACTING_MARKER_ATTR, CompactSummaryModalCtx } from "./compact/compact-summary-modal";
 import { useCompactSummaryModal } from "./compact/use-compact-summary-modal";
-import { resolveCanTakeover } from "./composer/composer-action-slot";
 import type { FileReferenceScopeValue } from "./composer/FileReferenceScope";
 import type { NarratorComposerHandle, NarratorRemoteDraft } from "./composer/NarratorComposer";
 import { ContentViewerEnvironmentProvider } from "./content/ContentViewer";
@@ -357,9 +353,6 @@ function NarratorPanelBody({
 	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
 	const projectId = ((narrator as any)?.contextProjectId as string | null | undefined) ?? undefined;
 	const createNarratorMutation = useCreateNarrator();
-	const updateConclusionMutation = useUpdateSubagentConclusion();
-	const takeoverMutation = useTakeoverSubagent();
-	const stopTakeoverMutation = useStopTakeoverSubagent();
 	const isWorkspacePreview = workspacePreview === true;
 	useEffect(() => {
 		if (isWorkspacePreview) return;
@@ -710,6 +703,9 @@ function NarratorPanelBody({
 
 	// Shared with the route and terminal access gate.
 	const canOpenTerminals = uiSummaryQuery.isError ? undefined : uiSummaryQuery.data?.canWrite;
+	// A team coordinator whose project the viewer only reads: drivable by ACL, refused by the server.
+	const teamProjectReadOnly =
+		!uiSummaryQuery.isError && uiSummaryQuery.data?.teamProjectReadOnly === true;
 	const activeTerminalCount = uiSummaryQuery.data?.activeTerminalCount ?? 0;
 
 	// --- Message operations ---
@@ -975,6 +971,9 @@ function NarratorPanelBody({
 	// Holding Alt reveals the indicator only while the Alt gesture is enabled: with
 	// it off, Alt is not an LOD modifier at all, so it must not summon LOD UI.
 	const [lodAltGesture] = useLocalPref("narrafork_lod_alt_gesture");
+	// 整轮折叠开关：与档位正交，所以在浮层里单独一行而不是作为一档。
+	// 这里是它唯一的写入点之一（另一处是设置页），两处共享同一个偏好键。
+	const [roundFolding, setRoundFolding] = useLocalPref("narrafork_round_folding");
 	const lodIndicatorPinned = useLodIndicatorTrigger(
 		messageAreaRef,
 		!isWorkspacePreview && lodAltGesture,
@@ -1519,33 +1518,6 @@ function NarratorPanelBody({
 	const isActive =
 		narrator?.status === "working" || narrator?.status === "waiting" || mockStreamActive;
 	const isWaiting = narrator?.status === "waiting";
-	// Takeover: the user is operating this subagent directly while the parent
-	// tool call stays blocked. canTakeover is shown only while the subagent is
-	// running and not already taken over.
-	const isTakenOver = isSubagent && substatus.includes("taken_over");
-	const canTakeover = resolveCanTakeover({
-		isSubagent,
-		isActive,
-		isTakenOver,
-		retryRecoveryAllowsInterrupt,
-		deliversResult: narrator?.deliversResult,
-	});
-	/**
-	 * Whether the composer may offer the cut-in (priority queue) action.
-	 *
-	 * Cutting in means "stop at the next safe tool boundary and take my message
-	 * first", which the server implements by pairing the queued message with a soft
-	 * stop. A taken-over subagent is deliberately excluded from that: the user is
-	 * driving it, so `POST /:id/messages` queues their input with
-	 * `requestSoftStop: false` rather than interrupting the user's own turn. The
-	 * cut-in label and its hold gesture would promise something the server refuses
-	 * to do, so a taken-over subagent gets the ordinary send button instead — the
-	 * message still queues (202) and runs as the next turn.
-	 *
-	 * This is most visible during the takeover "settling" window, where the
-	 * taken_over tag is already written but the DB status is still working.
-	 */
-	const canCutInLine = isActive && !isTakenOver;
 	const hasPlanTrait = Array.isArray(narrator?.traits)
 		? narrator.traits.includes("plan")
 		: !!narrator?.planMode;
@@ -1610,15 +1582,13 @@ function NarratorPanelBody({
 	 *
 	 * Only meaningful while the narrator is idle: a busy narrator's own queue modes
 	 * already govern where the message lands, and a background compact running
-	 * alongside a live turn changes nothing about that decision. Subagents are
-	 * excluded because the server cannot queue them across a compaction (their queue
-	 * needs a foreground runner), so it keeps waiting internally and there is no
-	 * choice to offer.
+	 * alongside a live turn changes nothing about that decision. All sessions use
+	 * the same durable mailbox and drain it after compaction.
 	 *
 	 * Declared next to the compacting flags rather than inline at the button so the
 	 * send handler and the menu cannot disagree about which state the composer is in.
 	 */
-	const showCompactQueueChoice = isCompacting && !isActive && !isSubagent;
+	const showCompactQueueChoice = isCompacting && !isActive;
 	const compactProgressText = isCompacting ? compactProgressLabel(t, compactProgress) : null;
 	const queuePosition = substatus.find((s) => s.startsWith("queue_position:"));
 	const queueDepth = substatus.find((s) => s.startsWith("queue_depth:"));
@@ -1854,10 +1824,6 @@ function NarratorPanelBody({
 	// the panel supplies them and the row menu calls them. Capability gating and
 	// error tolerance mirror SubagentCard (a child may already have finished).
 	const subagentsCapability = useNarratorSubagentsCapability();
-	const canDetachSubagentToBackground =
-		subagentsCapability.supported &&
-		subagentsCapability.background &&
-		subagentsCapability.detachAttach;
 	const canCancelSubagentBackground =
 		subagentsCapability.supported && subagentsCapability.background;
 
@@ -2081,14 +2047,6 @@ function NarratorPanelBody({
 		[openSpecTool, narratorId],
 	);
 
-	const handleDetachSubagent = useCallback(async (subagentNarratorId: string) => {
-		try {
-			await api.detachSubagent(subagentNarratorId);
-		} catch {
-			// The subagent may have already completed.
-		}
-	}, []);
-
 	const handleDetachBash = useCallback(
 		async (toolUseId: string) => {
 			try {
@@ -2153,9 +2111,6 @@ function NarratorPanelBody({
 			onEditAssistantMessage: handleEditAssistantMessage,
 			onRestoreAssistantMessage: handleRestoreAssistantMessage,
 			onViewSubagentSession: handleVlistViewSubagentSession,
-			// Gated on provider capability, mirroring SubagentCard: an unsupported
-			// backend hides the item rather than failing on click.
-			onDetachSubagent: canDetachSubagentToBackground ? handleDetachSubagent : undefined,
 			onDetachBash: handleDetachBash,
 			onCancelBackgroundTask: canCancelSubagentBackground
 				? handleCancelSubagentBackground
@@ -2181,51 +2136,12 @@ function NarratorPanelBody({
 			handleEditAssistantMessage,
 			handleRestoreAssistantMessage,
 			handleVlistViewSubagentSession,
-			canDetachSubagentToBackground,
-			handleDetachSubagent,
 			handleDetachBash,
 			canCancelSubagentBackground,
 			handleCancelSubagentBackground,
 			handleOpenFilePanel,
 			handleOpenKnowledgeEntry,
 			handleOpenSpecFile,
-		],
-	);
-
-	// Memoized so it does not defeat the message list's memo boundary: inline JSX
-	// is a new object on every panel render even when the footer never shows.
-	const updateSubagentConclusion = updateConclusionMutation.mutate;
-	const conclusionUpdatePending = updateConclusionMutation.isPending;
-	const messageListTailFooter = useMemo(
-		() =>
-			isSubagent &&
-			narrator &&
-			narrator.status === "idle" &&
-			!isTakenOver &&
-			substatus.includes("manual_override") &&
-			!isActive ? (
-				<Box ta="center" py="sm">
-					<Button
-						size="compact-sm"
-						variant="light"
-						color="indigo"
-						onClick={() => updateSubagentConclusion(narratorId)}
-						loading={conclusionUpdatePending}
-					>
-						{t("updateConclusion")}
-					</Button>
-				</Box>
-			) : null,
-		[
-			isSubagent,
-			narrator,
-			isTakenOver,
-			substatus,
-			isActive,
-			updateSubagentConclusion,
-			narratorId,
-			conclusionUpdatePending,
-			t,
 		],
 	);
 
@@ -2588,8 +2504,6 @@ function NarratorPanelBody({
 		reconcileBufferedMessages,
 		scrollToBottom,
 		isActive,
-		isSubagent,
-		isTakenOver,
 		showCompactQueueChoice,
 		canRetryLastUserMessage,
 		canContinueNarrator,
@@ -2682,6 +2596,7 @@ function NarratorPanelBody({
 			backgroundWork: tasksWorkCount,
 			backgroundServices: tasksServiceCount,
 			browserSessions: wsState.browserSessionCount,
+			drawioSessions: wsState.drawioSessionCount,
 			userChatUnread,
 			terminals: activeTerminalCount,
 		}),
@@ -2690,6 +2605,7 @@ function NarratorPanelBody({
 			tasksWorkCount,
 			tasksServiceCount,
 			wsState.browserSessionCount,
+			wsState.drawioSessionCount,
 			userChatUnread,
 			activeTerminalCount,
 		],
@@ -3357,7 +3273,6 @@ function NarratorPanelBody({
 															highlightMessageId={highlightMessageId}
 															highlightRequestId={highlightRequestId}
 															highlightNeedle={highlightNeedle}
-															tailFooter={messageListTailFooter}
 														/>
 													</Suspense>
 												</RenderLodCtx.Provider>
@@ -3367,6 +3282,8 @@ function NarratorPanelBody({
 													onSetAsDefault={setAsDefault}
 													onSelectLod={handleSelectLod}
 													pinned={lodIndicatorPinned}
+													roundFolding={roundFolding}
+													onToggleRoundFolding={isWorkspacePreview ? undefined : setRoundFolding}
 												/>
 											</EditingMessageCtx.Provider>
 										</LatestTodosToolUseIdCtx.Provider>
@@ -3491,7 +3408,10 @@ function NarratorPanelBody({
 					<NarratorInteractionArea
 						onModelTraceReturn={isModelTrace ? handleModelTraceReturn : undefined}
 						// Write access to the narrator (the terminal access read answers exactly that).
-						readOnly={canOpenTerminals === false}
+						readOnly={canOpenTerminals === false || teamProjectReadOnly}
+						readOnlyReason={
+							canOpenTerminals !== false && teamProjectReadOnly ? "teamProject" : undefined
+						}
 						common={{ narratorId, narrator, isWorkspacePreview, isMobileViewport }}
 						pendingPermissions={wsState.pendingPermissions}
 						attachedImages={attachedImages}
@@ -3695,21 +3615,15 @@ function NarratorPanelBody({
 							onSend: handleSend,
 							onRetry: handleRetry,
 							onContinue: handleContinue,
-							onTakeover: () => takeoverMutation.mutate(narratorId),
-							onStopTakeover: () => stopTakeoverMutation.mutate(narratorId),
 							queuedMessagesCount: queuedMessages.length,
 							showCompactQueueChoice,
-							canCutInLine,
-							hasCutInMessage: !isTakenOver && !!queuedMessages[0]?.priority,
-							canTakeover,
-							isTakenOver,
+							canCutInLine: isActive,
+							hasCutInMessage: !!queuedMessages[0]?.priority,
 							canRetryLastUserMessage,
 							canContinueNarrator,
 							retryRecoveryAllowsInterrupt,
 							editingMessageState,
 							isSending,
-							takeoverMutationPending: takeoverMutation.isPending,
-							stopTakeoverMutationPending: stopTakeoverMutation.isPending,
 							interruptMutationPending: interruptMutation.isPending,
 							interruptProgress,
 							startInterruptPress,

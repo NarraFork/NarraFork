@@ -6,6 +6,9 @@ export type RuntimeTx = Parameters<Parameters<RuntimeDb["transaction"]>[0]>[0];
 export type RuntimeStoreDb = RuntimeDb | RuntimeTx;
 export type MailboxRow = typeof narratorBufferedMessages.$inferSelect;
 export type MailboxKind = MailboxRow["kind"];
+export type MessageTaskAction =
+	| { kind: "assign"; text: string }
+	| { kind: "resolve"; sourceMessageId: string };
 export type NoticeKind = "agent" | "bash";
 export type MailboxState = MailboxRow["state"];
 export interface PayloadReference {
@@ -28,6 +31,8 @@ export type MailboxInput = InputBase &
 		| {
 				kind: "user_input";
 				requestKey?: string;
+				/** Host-only scheduled input provenance, separate from request deduplication. */
+				scheduledTaskId?: string;
 				priority?: boolean;
 				seq?: number;
 				commandText?: string | null;
@@ -55,6 +60,10 @@ export type MailboxInput = InputBase &
 				recipientMessageId?: string;
 		  }
 	);
+export interface MailboxCancelOptions {
+	/** Explicit inbox discard only: retract task links before recipient materialization/adoption. */
+	discardPendingAgentMessage?: boolean;
+}
 export interface MailboxClaim {
 	id: string;
 	narratorId: string;

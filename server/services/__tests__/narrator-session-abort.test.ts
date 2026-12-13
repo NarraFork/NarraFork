@@ -6,7 +6,6 @@ import {
 import {
 	interruptNarrator,
 	registerPlannedUpdateRecoveryController,
-	resolveToolCallConclusionTiming,
 	shouldFinalizeAbortBeforeRecovery,
 } from "../narrator-session";
 
@@ -36,14 +35,6 @@ describe("shouldFinalizeAbortBeforeRecovery", () => {
 	test("returns false for plan-approval abort handoff", () => {
 		expect(shouldFinalizeAbortBeforeRecovery(true, true, "continue")).toBe(false);
 		expect(shouldFinalizeAbortBeforeRecovery(true, true, "compact")).toBe(false);
-	});
-});
-
-describe("resolveToolCallConclusionTiming", () => {
-	test("refreshes completion timing after retry or continued execution", () => {
-		const timing = resolveToolCallConclusionTiming({ streamStartedAt: 1_000 }, 5_000);
-
-		expect(timing).toEqual({ completedAt: 5_000, durationMs: 4_000 });
 	});
 });
 

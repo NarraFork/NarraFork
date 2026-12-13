@@ -7,7 +7,7 @@ anchors:
   - server/db/schema.ts
   - server/index.ts
 status: draft
-verified_at: 82c474316652cd4915c50b24b341dc22e45665b6
+verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
 ---
 # NarraFork 仓库知识
 
@@ -20,7 +20,7 @@ NarraFork 是一个自托管的 AI 编程协作工作台：用 Bun 运行一个�
 - **叙述者（narrator）**：一个 AI 会话，表 `narrators`。`type` 为 `primary` 或 `subagent`；`variant` 为 `primary` 或 `subagent:<类型>`；`traits`（JSON 数组）叠加属性，如 `standalone`、`ask-in-passing`、`background`、`named`，以及 `bot`（`server/lib/narrator-utils.ts:BOT_TRAIT`，人们通过聊天房间与它对话，房间类型 `dm | narrator | bot`，见 `shared/chat-room-kinds.ts`）。工作目录在 `cwd`，消息存于 `narrator_messages`，经 `narrator_message_refs` 引用，分叉时共享前缀。
 - **子代理（subagent）**：`type="subagent"` 的叙述者，有独立记录，经 `parentNarratorId` 与父叙述者关联；内置类型池 `explore | plan | search | review | general`（`shared/subagent-model-policy.ts:SUBAGENT_POOL_TYPES`），也允许自定义类型。上下文继承方式 `inheritMode` 为 `full | compressed | fresh`。
 - **项目（project）**：表 `projects`，通常对应一个 git 仓库根。叙述者按工作目录自动归入项目：`server/services/project-index.ts` 维护 `narrator_project_links`（`role` 为 `primary | additional`，`source` 为 `cwd | explicit`），目录落在 git 仓库内而没有已有项目时自动建一个 `visibility: "public"` 的项目。“叙述者属于哪个项目”只经 `server/services/narrator-project.ts` 回答，只看主项目。
-- **团队（team）**：表 `project_teams`，以一个“协调者”叙述者为主键（`narratorId`），绑定项目与 `baseBranch`，下挂 `team_work_items`（状态 `queued | in_progress | in_review | ready | merged | cancelled`）和事件；服务在 `server/services/teams/`。注意它不是用户分组，而是“项目内由协调者带子代理推进的工作团队”。
+- **团队（team）**：表 `project_teams`，以一个“协调者”叙述者为主键（`narratorId`），绑定项目与 `baseBranch`，下挂 `team_work_items`（状态 `queued | in_progress | in_review | ready | merged | cancelled`）、事件和独占路径写时锁 `team_path_locks`；服务在 `server/services/teams/`。注意它不是用户分组，而是“项目内由协调者带子代理推进的工作团队”。
 - **工作区（workspace）**：表 `workspaces`（按用户），成员在 `workspace_panels`，面板类型 `narrator | terminal | webview | outline`；`layout` 只存 dockview 排布。前端在 `frontend/components/narrator/workspace/`。
 - **worktree**：叙述者专属的 git worktree，表 `narrator_worktree_resources`（设备、仓库键、`worktreePath`、状态 `preparing | ready | unknown`、归属范围），服务在 `server/services/narrator-worktree-service.ts`。
 - **技能（skill）/ 例程（routine）**：技能是目录里的 `SKILL.md`，来源 `global | project | workspace`（`server/services/skill-service.ts`；全局在 `$NARRAFORK_HOME/skills/`，项目在 `<项目>/.narrafork/skills/`）。例程是内置可开关条目，类型 `command | skill | tool`（`server/lib/builtin-routines.ts`），启用状态写入用户偏好或项目 `chapterSettings`（`server/services/routine-service.ts`）。

@@ -31,13 +31,7 @@ import type {
 	TeamPendingApproval,
 	TeamWorkDiffStat,
 } from "@shared/project-teams";
-import {
-	IconArchive,
-	IconChevronRight,
-	IconFolderCode,
-	IconGitBranch,
-	IconLock,
-} from "@tabler/icons-react";
+import { IconArchive, IconChevronRight, IconFolderCode, IconGitBranch } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -113,7 +107,7 @@ export function WorkItemRow({
 						<Text size="sm" truncate fw={500}>
 							{item.title}
 						</Text>
-						<ItemMarks marks={marks} exclusiveKey={item.exclusiveKey} />
+						<ItemMarks marks={marks} />
 					</Group>
 					<Text size="xs" c="dimmed" truncate data-testid="team-work-line" data-line={line.key}>
 						<Text
@@ -306,21 +300,15 @@ export function TeamWorkEmpty() {
 	);
 }
 
-/** Small marks after a title: the exclusive path lock, a finished item's kept worktree. */
-export function ItemMarks({
-	marks,
-	exclusiveKey,
-}: {
-	marks: ItemMark[];
-	exclusiveKey: string | null;
-}) {
+/** Small marks after a title: a finished item's kept worktree. */
+export function ItemMarks({ marks }: { marks: ItemMark[] }) {
 	const { t } = useTranslation("projects");
 	if (marks.length === 0) return null;
 	return (
 		<Group gap={4} wrap="nowrap" style={{ flexShrink: 0 }}>
 			{marks.map((mark) => {
-				const Icon = mark === "exclusive" ? IconLock : IconFolderCode;
-				const label = t(`teams.page.marks.${mark}`, { key: exclusiveKey ?? "" });
+				const Icon = IconFolderCode;
+				const label = t(`teams.page.marks.${mark}`);
 				return (
 					<Tooltip key={mark} label={label} withinPortal multiline maw={260}>
 						<span data-mark={mark} role="img" aria-label={label} style={{ display: "inline-flex" }}>

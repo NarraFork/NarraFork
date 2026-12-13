@@ -45,8 +45,10 @@ import {
 	narratorMessages as pgMessages,
 	narrators as pgNarrators,
 	narratorMessageRefs as pgRefs,
+	agentMessageTasks as pgTasks,
 	narratorToolCalls as pgToolCalls,
 } from "../../../../server/db/postgres-schema";
+import { TaskAlreadyResolved } from "../../../../server/services/agent-runtime/mailbox-shared";
 import { withPostgres } from "../../../db/pg-test-harness";
 import { getTestDb } from "../../../setup";
 
@@ -205,18 +207,18 @@ test.skipIf(!PG_ENABLED)(
 						updatedAt: OLD,
 					});
 				let serial = 0;
-				const sendDelivery = async (recipient: string, text: string) => {
+				const sendDelivery = async (recipient: string, text: string, senderId = "sender") => {
 					const id = `src-${++serial}`;
 					await db.insert(pgMessages).values({
 						id,
-						narratorId: "sender",
+						narratorId: senderId,
 						role: "assistant",
 						contentJson: [],
 						createdAt: OLD,
 					});
 					await db.insert(pgToolCalls).values({
 						id: `${id}-tool`,
-						narratorId: "sender",
+						narratorId: senderId,
 						messageId: id,
 						toolUseId: `${id}-use`,
 						toolName: "Send",
@@ -227,7 +229,7 @@ test.skipIf(!PG_ENABLED)(
 					});
 					return createAgentMessageDelivery(
 						recipient,
-						{ id: "sender", title: "Sender", label: "sender", type: "general", isParent: false },
+						{ id: senderId, title: senderId, label: senderId, type: "general", isParent: false },
 						`${id}-use`,
 						text,
 						{ toolCallId: `${id}-tool`, attempt: 1 },
@@ -509,6 +511,71 @@ test.skipIf(!PG_ENABLED)(
 					includeFailed: true,
 				});
 				expect(remaining).toHaveLength(0);
+
+				// A task uses the recipient message ID, not the transient mailbox row ID.
+				const assignment = await sendDelivery("parent", "check the release");
+				const sourceMessageId = assignment.recipientMessageId;
+				const assigned = await inbox.enqueueInboxAgent(assignment, assignment.text, {
+					messageTask: { kind: "assign", text: assignment.text },
+				});
+				expect(assigned.status).toBe("accepted");
+				expect(assigned.delivery.id).not.toBe(sourceMessageId);
+				const readTask = () =>
+					db.select().from(pgTasks).where(eq(pgTasks.sourceInboxId, sourceMessageId));
+				expect(await readTask()).toEqual([
+					{
+						sourceInboxId: sourceMessageId,
+						senderId: "sender",
+						recipientId: "parent",
+						text: assignment.text,
+						createdAt: assigned.delivery.bufferedAt,
+						receiptInboxId: null,
+					},
+				]);
+
+				const resolve = { messageTask: { kind: "resolve", sourceMessageId } } as const;
+				const wrongActor = await sendDelivery("sender", "wrong actor", "child");
+				await expect(inbox.enqueueInboxAgent(wrongActor, wrongActor.text, resolve)).rejects.toThrow(
+					"Task not found for this recipient and sender",
+				);
+				const receipt = await sendDelivery("sender", "release checked", "parent");
+				const receiptId = receipt.recipientMessageId;
+				expect((await inbox.enqueueInboxAgent(receipt, receipt.text, resolve)).status).toBe(
+					"accepted",
+				);
+				expect((await inbox.enqueueInboxAgent(receipt, receipt.text, resolve)).status).toBe(
+					"duplicate",
+				);
+
+				// A different, valid execution attempt must not create a second receipt.
+				const { toolCallId } = required(receipt.senderToolCallBinding);
+				await db
+					.update(pgToolCalls)
+					.set({ executionAttempt: 2 })
+					.where(eq(pgToolCalls.id, toolCallId));
+				const retry = createAgentMessageDelivery(
+					"sender",
+					receipt.sender,
+					receipt.fromToolUseId,
+					receipt.text,
+					{
+						toolCallId,
+						attempt: 2,
+					},
+				);
+				const failure = await inbox.enqueueInboxAgent(retry, retry.text, resolve).then(
+					() => null,
+					(error: unknown) => error,
+				);
+				expect(failure).toBeInstanceOf(TaskAlreadyResolved);
+				expect(failure).toMatchObject({ receiptMessageId: receiptId });
+				expect(required((await readTask())[0]).receiptInboxId).toBe(receiptId);
+				expect(
+					await db
+						.select({ id: pgMailbox.recipientMessageId })
+						.from(pgMailbox)
+						.where(eq(pgMailbox.narratorId, "sender")),
+				).toEqual([{ id: receiptId }]);
 
 				// ── The poison gate: the whole exercise never touched SQLite ──
 				expect(sqliteTouches).toBe(0);

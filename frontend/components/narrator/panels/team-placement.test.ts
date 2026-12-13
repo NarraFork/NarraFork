@@ -196,7 +196,7 @@ function teamLayout(): SerializedDockview {
 				id: "ndock-team-item-w1",
 				contentComponent: "team-item",
 				title: "Fix CSV export timezone",
-				params: { panelType: "team-item", itemId: "w1", returning: true, returningRequestId: "h1" },
+				params: { panelType: "team-item", itemId: "w1", revising: true, revisingRequestId: "h1" },
 			},
 		},
 		activeGroup: "g-item",
@@ -220,7 +220,7 @@ describe("team panels in a saved layout", () => {
 		expect(removeTeamPanels(layout)).toBe(layout);
 	});
 
-	test("a work item's 退回 request and title are not persisted; its item id is", () => {
+	test("a work item's 要求修改 request and title are not persisted; its item id is", () => {
 		const stripped = stripIdentityFromLayout(teamLayout());
 		expect(stripped.panels["ndock-team-item-w1"]?.title).toBeUndefined();
 		expect(stripped.panels["ndock-team-item-w1"]?.params).toEqual({

@@ -7,7 +7,9 @@ import {
 	backgroundTasks,
 	runtimeAwaitedTerminalConsumptions as consumptions,
 	narratorBufferedMessages as mailbox,
+	narratorMessages,
 	narrators,
+	runtimePublicationOutbox as outbox,
 } from "../../db/postgres-schema";
 import {
 	createPostgresRuntimePublication,
@@ -99,6 +101,86 @@ import { createPostgresRuntimeQueue } from "./postgres-runtime-queue";
 				expect(
 					await db.select().from(consumptions).where(eq(consumptions.taskId, same.taskId)),
 				).toHaveLength(1);
+
+				// Retired Agent reservations must not turn a restart into result delivery.
+				const childRun = {
+					taskId: "old-agent",
+					recipientId: "parent",
+					producerKind: "agent" as const,
+					logicalRunId: "child-run",
+				};
+				await db.insert(narrators).values({
+					id: "child",
+					type: "subagent",
+					parentNarratorId: "parent",
+					logicalRunId: childRun.logicalRunId,
+					createdAt: now,
+					updatedAt: now,
+				});
+				await db.insert(backgroundTasks).values({
+					id: childRun.taskId,
+					type: "agent",
+					parentNarratorId: "parent",
+					subagentNarratorId: "child",
+					logicalRunId: childRun.logicalRunId,
+					status: "running",
+					startedAt: now,
+					createdAt: now,
+					updatedAt: now,
+				});
+				await queue.outbox.reserveRunSlots(childRun);
+				const [checkpoint] = await db
+					.select({
+						id: narrators.id,
+						logicalRunId: narrators.logicalRunId,
+						status: narrators.status,
+						substatus: narrators.substatus,
+						backgroundStatus: narrators.backgroundStatus,
+						backgroundCompletedAt: narrators.backgroundCompletedAt,
+						lastMessageAt: narrators.lastMessageAt,
+					})
+					.from(narrators)
+					.where(eq(narrators.id, "child"));
+				const staleAgent = {
+					taskId: childRun.taskId,
+					now,
+					eventKind: "completed" as const,
+					text: "private child text",
+					expected: await scanned(childRun.taskId),
+				};
+				await expect(
+					engine.recoverStaleTask({
+						...staleAgent,
+						expectedAgent: { ...checkpoint, logicalRunId: "replaced-run" },
+					}),
+				).rejects.toThrow();
+				expect((await engine.readTaskDetail(childRun.taskId))?.status).toBe("running");
+				await engine.recoverStaleTask({ ...staleAgent, expectedAgent: checkpoint });
+				expect(await engine.readTaskDetail(childRun.taskId)).toMatchObject({
+					status: "completed",
+					output: null,
+					outputBytes: 0,
+				});
+				expect(
+					(
+						await db
+							.select({ status: narrators.backgroundStatus, result: narrators.backgroundResult })
+							.from(narrators)
+							.where(eq(narrators.id, "child"))
+					)[0],
+				).toEqual({ status: "completed", result: null });
+				expect(
+					await db.select({ id: outbox.id }).from(outbox).where(eq(outbox.taskId, childRun.taskId)),
+				).toEqual([]);
+				expect(
+					await db
+						.select({ id: narratorMessages.id })
+						.from(narratorMessages)
+						.where(eq(narratorMessages.narratorId, "parent")),
+				).toEqual([]);
+				expect(
+					await db.select({ id: mailbox.id }).from(mailbox).where(eq(mailbox.noticeKind, "agent")),
+				).toEqual([]);
 
 				// The startup wake page lists only queued actionable task notices, id-paged.
 				const enqueue = (narratorId: string, sourceKey: string, eventKind: string) =>

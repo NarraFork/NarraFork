@@ -19,7 +19,10 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/narrafork/remote-executor/internal/buildinfo"
 	"github.com/narrafork/remote-executor/internal/config"
@@ -30,6 +33,15 @@ import (
 )
 
 func main() {
+	// The local NarraFork on Windows starts its executor through this, so the
+	// executor outlives it (see runDetach).
+	if len(os.Args) > 1 && os.Args[1] == "detach" {
+		if err := runDetach(os.Args[2:], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "editor-stdio" {
 		if err := runEditorStdio(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -43,6 +55,12 @@ func main() {
 		fmt.Println(session.HandoffVersion)
 		return
 	}
+	// Asked by the Windows installer before it registers `supervise`: whether
+	// this program has it, and which revision of its upgrade-request protocol.
+	if len(os.Args) == 2 && os.Args[1] == "--supervise-version" {
+		fmt.Println(superviseVersion)
+		return
+	}
 	if len(os.Args) == 2 && (os.Args[1] == "--version" || os.Args[1] == "version") {
 		fmt.Printf("narrafork-executor %s\n", buildinfo.String())
 		return
@@ -50,6 +68,27 @@ func main() {
 
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
 	log.SetPrefix("[narrafork-executor] ")
+
+	// Runs the executor in two slots, so a Windows device upgrades without
+	// ending its sessions (supervise.go); as the service when the SCM started it.
+	if len(os.Args) > 1 && os.Args[1] == "supervise" {
+		supervise := func(ctx context.Context, ready func()) error {
+			return runSupervise(ctx, ready, os.Args[2:])
+		}
+		handled, err := runAsServiceIfLaunchedBySCM(supervise)
+		if err != nil {
+			log.Fatalf("fatal: %v", err)
+		}
+		if handled {
+			return
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := supervise(ctx, nil); err != nil {
+			log.Fatalf("fatal: %v", err)
+		}
+		return
+	}
 
 	// On Windows, the process may have been launched by the Service Control
 	// Manager rather than from a console. If so it must hand control to the
@@ -79,15 +118,33 @@ to the SCM promptly, which is what `ready` is for: it is closed once serving is
 under way. It is nil for a console run, where nobody is waiting for the signal.
 */
 func run(ctx context.Context, ready func()) error {
+	// Ends serving early: a drained executor (executor.drain) exits by itself.
+	ctx, endRun := context.WithCancel(ctx)
+	defer endRun()
 	// Sessions a previous image of this process handed over (executor.reexec).
 	handoff, err := session.TakeHandoff()
 	if err != nil {
 		log.Printf("WARNING: %v; handed-over sessions are reported lost", err)
 	}
+	// The path this image runs from, recorded before an installer can replace
+	// the file: SIGUSR2 upgrades to whatever is then installed there.
+	program, err := os.Executable()
+	if err != nil {
+		log.Printf("WARNING: cannot tell where this program is installed: %v", err)
+		program = ""
+	}
 	cfg, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("config error: %w", err)
 	}
+	supervised := cfg.Slot >= 0
+	if supervised && cfg.ListenAddr != "" {
+		// Two executors cannot listen on one address; under supervise they
+		// connect out, each with its own connection.
+		return fmt.Errorf("config error: an executor run by supervise connects out; --listen is not supported")
+	}
+	// Under supervise: set once this executor drains (see slots.go).
+	var draining atomic.Bool
 
 	guard := handlers.NewPathGuardWithRules(toGuardRules(cfg.EffectivePathRules()))
 	if guard.Unrestricted() {
@@ -151,6 +208,12 @@ func run(ctx context.Context, ready func()) error {
 		caps.Features = append(caps.Features, handlers.FeatureEditorDurableWriteV1, handlers.FeatureEditorTargetQueueV1)
 	}
 
+	// Stops taking new sessions; nil without sessions (see executor.drain).
+	var drainSessions func() []string
+	// Upgrading in place (an exec that hands running sessions over) needs
+	// sessions recorded on disk and a platform that can exec with them.
+	var reexec handlers.ReexecFunc
+	noReexec := "shell execution is disabled"
 	// Durable sessions belong to this process, not to a connection: they keep
 	// running across reconnects and end only when killed or when we exit.
 	if caps.Pty {
@@ -159,18 +222,55 @@ func run(ctx context.Context, ready func()) error {
 		if err != nil {
 			return err
 		}
+		noReexec = "session records are not on disk"
 		if journaled {
 			caps.Features = append(caps.Features, handlers.FeatureSessionJournalDiskV1)
-			// Upgrading in place is offered to the local NarraFork only: an executor
-			// on another machine is updated by its own installer.
-			if _, local := cfg.ListenUnixPath(); local && session.HandoffSupported {
-				h.SetReexec(newReexec(sessions, filepath.Join(filepath.Dir(stateDir), "handoff.json")))
-				caps.Features = append(caps.Features, handlers.FeatureExecutorReexecV1)
+			noReexec = "this platform cannot hand sessions over"
+			if session.HandoffSupported {
+				reexec = newReexec(sessions, filepath.Join(filepath.Dir(stateDir), "handoff.json"))
+				// The RPC is offered to the local NarraFork only: an executor on
+				// another machine is upgraded by its own installer (SIGUSR2 below).
+				if _, local := cfg.ListenUnixPath(); local {
+					h.SetReexec(reexec)
+					caps.Features = append(caps.Features, handlers.FeatureExecutorReexecV1)
+				}
 			}
 		}
 		h.SetSessionManager(sessions)
+		if supervised {
+			// Sessions the predecessor in the other slot still holds are answered
+			// "held by the previous executor", not "not found" (which means lost).
+			registration, err := registrationDir(cfg)
+			if err != nil {
+				return fmt.Errorf("state directory: %w", err)
+			}
+			peer := otherSlot(cfg.Slot)
+			h.SetPeerSessions(func(id string) bool { return !draining.Load() && peerHolds(registration, peer, id) })
+			// This executor owns the slot now (its store lock): recorded so a
+			// supervisor that stopped before recording it still finds it.
+			if err := writeWorkerIdentity(registration, cfg.Slot, workerIdentity{Pid: os.Getpid(), Created: selfCreated()}); err != nil {
+				log.Printf("WARNING: cannot record this executor for the supervisor: %v", err)
+			}
+		}
+		var exitWhenDrained sync.Once
+		drainSessions = func() []string {
+			held, drained := sessions.Drain()
+			exitWhenDrained.Do(func() {
+				log.Printf("draining: %d sessions held; new sessions go to the successor", len(held))
+				go func() {
+					<-drained
+					// Let a reply that found nothing held reach NarraFork first.
+					time.Sleep(reexecReplyDelay)
+					log.Printf("drained: no sessions left")
+					endRun()
+				}()
+			})
+			return held
+		}
+		h.SetDrain(drainSessions)
 		caps.Features = append(
 			caps.Features,
+			handlers.FeatureExecutorDrainV1,
 			handlers.FeatureSessionDurableV1,
 			handlers.FeatureSessionExecV1,
 			handlers.FeatureSessionExecExactV1,
@@ -188,6 +288,7 @@ func run(ctx context.Context, ready func()) error {
 		ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stop()
 	}
+	watchUpgradeSignal(ctx, program, reexec, noReexec)
 
 	log.Printf("starting executor: version=%s os=%s arch=%s git=%v rg=%v shell=%v cwd=%s",
 		buildinfo.Version, platform.OS, platform.Arch, caps.Git, caps.Ripgrep, caps.Shell, cfg.DefaultCwd)
@@ -209,6 +310,42 @@ func run(ctx context.Context, ready func()) error {
 	} else {
 		// Reverse-dial mode: connect out to the NarraFork server.
 		client := transport.NewClient(cfg, dispatcher, platform, caps)
+		if supervised {
+			registration, err := registrationDir(cfg)
+			if err != nil {
+				return fmt.Errorf("state directory: %w", err)
+			}
+			// Started into a slot already asked to drain (revived to serve its
+			// recorded sessions): the very first hello says so, or NarraFork
+			// would take this executor for the device's current one.
+			marker := drainMarker(registration, cfg.Slot)
+			if readDrainMarker(marker) != "" {
+				draining.Store(true)
+				client.Drain()
+			}
+			// Called again while draining for the sessions still held: the
+			// rest happens once.
+			var startDrain sync.Once
+			go watchDrainMarker(ctx, marker, func() []string {
+				draining.Store(true)
+				var held []string
+				if drainSessions != nil {
+					held = drainSessions()
+				}
+				startDrain.Do(func() {
+					if drainSessions == nil {
+						// Nothing to serve to the end: give the successor the device now.
+						log.Printf("draining: this executor holds no sessions")
+						go func() {
+							time.Sleep(reexecReplyDelay)
+							endRun()
+						}()
+					}
+					client.Drain()
+				})
+				return held
+			})
+		}
 		if err := client.Run(ctx); err != nil && ctx.Err() == nil {
 			return err
 		}
@@ -301,6 +438,16 @@ func discardHandoff(handoff *session.HandoffState) {
 // other's sessions — not even for two servers that both call the device by the
 // same name. The readable device prefix only helps an operator find it.
 func sessionStateDir(cfg *config.Config) (string, error) {
+	registration, err := registrationDir(cfg)
+	if err != nil {
+		return "", err
+	}
+	return slotSessionsDir(registration, cfg.Slot), nil
+}
+
+// registrationDir holds one registration's state: its session records (per
+// slot, see slotSessionsDir) and, under `supervise`, the slots' drain markers.
+func registrationDir(cfg *config.Config) (string, error) {
 	base := cfg.StateDir
 	if base == "" {
 		// A systemd unit with StateDirectory= sets STATE_DIRECTORY; it is a default
@@ -329,5 +476,5 @@ func sessionStateDir(cfg *config.Config) (string, error) {
 		device = "default"
 	}
 	registration := sha256.Sum256([]byte(strings.Join([]string{cfg.ServerURL, cfg.ListenAddr, cfg.DeviceRef}, "\n")))
-	return filepath.Join(base, fmt.Sprintf("%s-%x", device, registration[:8]), "sessions"), nil
+	return filepath.Join(base, fmt.Sprintf("%s-%x", device, registration[:8])), nil
 }

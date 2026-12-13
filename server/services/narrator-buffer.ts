@@ -21,8 +21,8 @@ import type { FileReference, FileReferenceSnapshot } from "@shared/file-referenc
 import type { MediaRef } from "@shared/media-attachments";
 import { MAX_EDIT_TEXT_FILES_PER_MESSAGE, MAX_TEXT_FILE_SIZE } from "@shared/text-file-types";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
-import { db } from "../db";
-import { users as pgUsers } from "../db/postgres-schema";
+import { activeDatabaseBackend, db, postgresRuntime } from "../db";
+import { narratorBufferedMessages as pgMailbox, users as pgUsers } from "../db/postgres-schema";
 import { narratorBufferedMessages as mailbox, narrators, users } from "../db/schema";
 import { readQuery, readQueryFirst } from "../db/worker-read";
 import {
@@ -42,6 +42,7 @@ import { getNarraforkPath } from "../lib/narrafork-home";
 import type { ImageRef } from "../lib/uploads";
 import { MAILBOX_LIMITS } from "./agent-runtime/limits";
 import { boundedError, createMailboxStore, mailboxDedupeKey } from "./agent-runtime/mailbox";
+import { scheduledTaskIdFromMailboxSourceKey } from "./agent-runtime/mailbox-shared";
 import type { MailboxClaim, MailboxRow } from "./agent-runtime/mailbox-types";
 import { RuntimeReadConflictError } from "./agent-runtime/read-conflict";
 import {
@@ -752,7 +753,61 @@ export function mailboxInputRequiresFreshTurn(
 	row: Pick<RuntimeMailboxRow, "metadataJson">,
 ): boolean {
 	const intent = json<StagingMetadata>(row.metadataJson, {}).executionIntent;
-	return !!(intent?.modelOverride || intent?.controlCommand);
+	return !!(intent?.modelOverride || intent?.controlCommand || intent?.scheduledTaskId);
+}
+
+/** A real user's new turn or interrupt, not inline guidance, answers, or a scheduler input. */
+export function mailboxStartsHumanTurn(
+	row: Pick<RuntimeMailboxRow, "kind" | "createdBy" | "metadataJson" | "priority">,
+) {
+	return (
+		row.kind === "user_input" &&
+		Boolean(row.createdBy) &&
+		!mailboxScheduledTaskId(row) &&
+		resolveBufferQueueMode(json<StagingMetadata>(row.metadataJson, {}).queueMode, row.priority) !==
+			"tool"
+	);
+}
+
+export function mailboxScheduledTaskId(row: Pick<RuntimeMailboxRow, "metadataJson">) {
+	const value = json<StagingMetadata>(row.metadataJson, {}).executionIntent?.scheduledTaskId;
+	return typeof value === "string" && value.length > 0 && value.length <= 128 ? value : undefined;
+}
+
+/** Resolve only the exact consumed input's durable, host-written provenance. */
+export async function readScheduledInputReceipt(narratorId: string, messageId: string) {
+	const options = { executionPolicy: "worker-required" as const, maxRows: 1, timeoutMs: 5000 };
+	const filter = (table: typeof mailbox | typeof pgMailbox) =>
+		and(
+			eq(table.narratorId, narratorId),
+			eq(table.recipientMessageId, messageId),
+			eq(table.kind, "user_input"),
+			eq(table.state, "materialized"),
+		);
+	let row: { sourceKey: string | null; userId: string | null } | undefined;
+	if (activeDatabaseBackend === "postgres") {
+		if (!postgresRuntime || postgresRuntime.closed)
+			throw new Error("Scheduled input receipt database unavailable");
+		row = await readQueryFirst(
+			postgresRuntime.client.db
+				.select({ sourceKey: pgMailbox.sourceKey, userId: pgMailbox.createdBy })
+				.from(pgMailbox)
+				.where(filter(pgMailbox))
+				.limit(1),
+			options,
+		);
+	} else {
+		row = await readQueryFirst(
+			db
+				.select({ sourceKey: mailbox.sourceKey, userId: mailbox.createdBy })
+				.from(mailbox)
+				.where(filter(mailbox))
+				.limit(1),
+			options,
+		);
+	}
+	const scheduledTaskId = scheduledTaskIdFromMailboxSourceKey(row?.sourceKey);
+	return scheduledTaskId ? { scheduledTaskId, userId: row?.userId ?? null } : undefined;
 }
 
 export function projectMailboxUserMessage(row: RuntimeMailboxRow): BufferedMessage {
@@ -1147,6 +1202,7 @@ export async function enqueueBufferedMessage(
 			narratorId,
 			kind: "user_input" as const,
 			requestKey,
+			scheduledTaskId: executionIntent?.scheduledTaskId,
 			text: payloadRef ? "" : text,
 			projectedByteSize: bytes,
 			payloadRef,

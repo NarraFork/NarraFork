@@ -26,6 +26,7 @@
 			"!**/.worktrees",
 			"!**/server/generated",
 			"!**/frontend/routeTree.gen.ts",
+			"!**/frontend/public/drawio",
 			"!**/drizzle",
 			"!**/drizzle-postgres/**/*.sql",
 			"!**/drizzle-postgres/meta/*.json"

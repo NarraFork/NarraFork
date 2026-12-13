@@ -6,6 +6,7 @@ import {
 	type MarkNotificationsReadBody,
 	NOTIFICATION_CENTER_CHANGED_WS_TYPE,
 	NOTIFICATION_FANOUT_MAX_RECIPIENTS,
+	NOTIFICATION_KINDS,
 	NOTIFICATION_LIST_DEFAULT_LIMIT,
 	NOTIFICATION_LIST_MAX_LIMIT,
 	NOTIFICATION_PREVIEW_MAX_LENGTH,
@@ -17,6 +18,7 @@ import {
 	type NotificationListItem,
 	type NotificationListPage,
 	type NotificationUnreadCounts,
+	SUBAGENT_NOTICE_MAX_LENGTH,
 } from "@shared/notification-center";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../db";
@@ -127,7 +129,7 @@ export function parseNotificationLink(raw: unknown): NotificationLink {
 }
 
 function isNotificationKind(value: unknown): value is NotificationKind {
-	return value === "chat_message" || value === "permission_request";
+	return NOTIFICATION_KINDS.some((kind) => kind === value);
 }
 
 function chunks<T>(items: T[]): T[][] {
@@ -146,6 +148,7 @@ function boundIds(ids: string[]) {
 }
 
 interface NotificationRow {
+	narrator_id: string | null;
 	id: string;
 	kind: NotificationKind;
 	title: string;
@@ -162,7 +165,7 @@ async function loadWindow(userId: string, now: number): Promise<NotificationRow[
 	return readDbAll<NotificationRow>(
 		db,
 		sql`
-		SELECT id, kind, title, preview, link_json, source_key, status, created_at, read_at
+		SELECT id, kind, narrator_id, title, preview, link_json, source_key, status, created_at, read_at
 		FROM notifications WHERE user_id = ${userId}
 		AND created_at >= ${now - NOTIFICATION_RETENTION_MAX_AGE_MS}
 		ORDER BY created_at DESC, id DESC LIMIT ${NOTIFICATION_RETENTION_MAX_ROWS}
@@ -191,9 +194,46 @@ function rowBase(row: NotificationRow): NotificationListItem {
 	};
 }
 
+/** Unlike chat/permission projections, the notification is the original message.
+ * Admit it with the recipient's *current* source ACL in the write itself; only
+ * report success once a row exists. Replaying the same persisted Send is inert.
+ */
+export function recordSubagentNotice(input: {
+	narratorId: string;
+	userId: string;
+	message: string;
+	toolCallId?: string;
+}): void {
+	if (!input.message.trim() || input.message.length > SUBAGENT_NOTICE_MAX_LENGTH) {
+		throw new ValidationError(
+			`Subagent notifications require 1–${SUBAGENT_NOTICE_MAX_LENGTH} characters.`,
+		);
+	}
+	const id = generateId();
+	const sourceKey = input.toolCallId ?? id;
+	const readable = narratorReadableWhere({ userId: input.userId, isAdmin: false });
+	const [written] = db.values<[string]>(sql`
+		INSERT INTO notifications (id, user_id, kind, narrator_id, title, preview, link_json, source_key, status, created_at)
+		SELECT ${id}, ${users.id}, 'subagent_message', ${narrators.id},
+			substr(coalesce(${narrators.title}, ''), 1, ${NOTIFICATION_TITLE_MAX_LENGTH}), ${input.message},
+			${JSON.stringify({ type: "narrator", narratorId: input.narratorId })}, ${sourceKey}, 'unread', ${Date.now()}
+		FROM ${narrators} JOIN ${users} ON ${users.id} = ${input.userId}
+		WHERE ${narrators.id} = ${input.narratorId} AND ${narrators.type} = 'subagent'
+			AND (${users.role} = 'admin' OR ${readable})
+		ON CONFLICT (user_id, kind, source_key) DO UPDATE SET id = notifications.id
+			WHERE notifications.narrator_id = excluded.narrator_id AND notifications.preview = excluded.preview
+		RETURNING id
+	`);
+	if (!written)
+		throw new ValidationError(
+			"Notification not delivered: check the recipient's access to this session and the Send identity.",
+		);
+	if (written[0] === id) notifyNotificationCenterChanged(input.userId, ["subagent_message"]);
+}
+
 export interface RecordNotificationInput {
 	userId: string;
-	kind: NotificationKind;
+	kind: Exclude<NotificationKind, "subagent_message">;
 	sourceKey: string;
 	title: string;
 	preview: string;
@@ -211,7 +251,12 @@ export async function recordNotifications(inputs: RecordNotificationInput[]): Pr
 	}
 	const touched = new Map<string, Set<NotificationKind>>();
 	for (const input of inputs.slice(0, NOTIFICATION_FANOUT_MAX_RECIPIENTS)) {
-		if (!input || !isId(input.userId) || !isId(input.sourceKey) || !isNotificationKind(input.kind))
+		if (
+			!input ||
+			!isId(input.userId) ||
+			!isId(input.sourceKey) ||
+			(input.kind !== "permission_request" && input.kind !== "chat_message")
+		)
 			continue;
 		try {
 			const link = parseNotificationLink(input.link);
@@ -324,7 +369,11 @@ async function deriveActivities(userId: string, now: number): Promise<Notificati
 			projectTitle: string | null;
 		}
 	>();
-	for (const batch of chunks([...new Set([...tools.values()].map((tool) => tool.narratorId))])) {
+	const sourceNarratorIds = new Set([...tools.values()].map((tool) => tool.narratorId));
+	for (const row of rows) {
+		if (row.kind === "subagent_message" && row.narrator_id) sourceNarratorIds.add(row.narrator_id);
+	}
+	for (const batch of chunks([...sourceNarratorIds])) {
 		const found = await readQuery(
 			db
 				.select({
@@ -383,6 +432,17 @@ async function deriveActivities(userId: string, now: number): Promise<Notificati
 						item.readAt = Number.isFinite(readAt) ? readAt : row.created_at;
 					}
 				}
+			}
+		} else if (row.kind === "subagent_message") {
+			const context = row.narrator_id && contexts.get(row.narrator_id);
+			if (context) {
+				Object.assign(item, context, {
+					title: row.title,
+					preview: row.preview,
+					sourceKey: row.source_key,
+					sourceState: "active",
+					link: { type: "narrator", narratorId: context.narratorId },
+				});
 			}
 		} else if (row.kind === "permission_request") {
 			const tool = tools.get(row.source_key);
@@ -493,6 +553,9 @@ export async function getUnreadCounts(userId: string): Promise<NotificationUnrea
 		(item) => item.kind === "chat_message" && item.sourceState === "active",
 	).length;
 	return {
+		...(unread.some((item) => item.kind === "subagent_message")
+			? { hasUnreadSubagentMessages: true }
+			: {}),
 		unreadConversations: Math.min(conversations, NOTIFICATION_UNREAD_COUNT_CAP),
 		unreadActivities: Math.min(unread.length, NOTIFICATION_UNREAD_COUNT_CAP),
 		conversationsLowerBound: conversations > NOTIFICATION_UNREAD_COUNT_CAP,

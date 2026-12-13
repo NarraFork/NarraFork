@@ -67,7 +67,12 @@ export type AgentMessageConsumption = Pick<
 	| "deliveryId"
 	| "recipientRefId"
 	| "revision"
-> & { senderNarratorId: string; mailboxOnly?: boolean; currentRevisionOnly?: boolean };
+> & {
+	senderNarratorId: string;
+	mailboxOnly?: boolean;
+	currentRevisionOnly?: boolean;
+	questionAnswer?: true;
+};
 
 export interface MailboxDeliveryConsumption {
 	deliveryId: string;
@@ -95,6 +100,19 @@ export function markMailboxDeliveryConsumed(
 }
 export function consumeMailboxDelivery(delivery: MailboxDeliveryConsumption): Promise<void> {
 	return markMailboxDeliveryConsumed(delivery);
+}
+
+/** Only the precise question-input boundary may confirm this kind of receipt. */
+export function consumeQuestionMailboxDelivery(
+	delivery: MailboxDeliveryConsumption & { recipientMessageId: string },
+): Promise<void> {
+	return markAgentMessageConsumed({
+		...delivery,
+		senderNarratorId: "",
+		fromToolUseId: "",
+		mailboxOnly: true,
+		questionAnswer: true,
+	});
 }
 
 const MAX_CONSUMED_CACHE_ENTRIES = 4096;
@@ -126,6 +144,7 @@ export function markAgentMessageConsumed(
 		delivery.deliveryId ?? delivery.recipientMessageId,
 		delivery.revision ?? null,
 		delivery.currentRevisionOnly ? "current" : "original",
+		delivery.questionAnswer === true,
 	]);
 	if (consumedCache.has(key)) {
 		consumedCache.delete(key);
@@ -158,6 +177,7 @@ export function markAgentMessageConsumed(
 			recipientMessageId: delivery.recipientMessageId,
 			...(delivery.deliveryId ? { deliveryId: delivery.deliveryId } : {}),
 			...(delivery.mailboxOnly ? { mailboxOnly: true } : {}),
+			...(delivery.questionAnswer ? { questionAnswer: true } : {}),
 			...(delivery.currentRevisionOnly ? { currentRevisionOnly: true } : {}),
 			...(delivery.recipientRefId ? { recipientRefId: delivery.recipientRefId } : {}),
 			...(delivery.revision != null ? { revision: delivery.revision } : {}),
@@ -244,8 +264,10 @@ async function persistAgentMessageConsumption(
 					.select({
 						deliveryId: narratorBufferedMessages.deliveryId,
 						kind: narratorBufferedMessages.kind,
+						sourceKey: narratorBufferedMessages.sourceKey,
 						narratorId: narratorBufferedMessages.narratorId,
 						refId: narratorBufferedMessages.recipientRefId,
+						originalMessageId: narratorBufferedMessages.recipientMessageId,
 						messageId: narratorBufferedMessages.currentMessageId,
 						revision: narratorBufferedMessages.contentRevision,
 						currentRevision: narratorBufferedMessages.currentRevision,
@@ -273,6 +295,10 @@ async function persistAgentMessageConsumption(
 						})
 					: undefined;
 			if (delivery.deliveryId && !stable) return false;
+			const isQuestionAnswer =
+				stable?.kind === "task_notice" &&
+				stable.sourceKey === `question-answer:${stable.originalMessageId}`;
+			if (isQuestionAnswer !== (delivery.questionAnswer === true)) return false;
 			const writeObservedMailbox = (write: (tx: RuntimeStoreDb) => boolean) =>
 				db.transaction((tx) => {
 					const current = stableQuery(tx).get();
@@ -687,6 +713,7 @@ export async function trackAgentMessageHistory(
 										page.map((message) => message.id),
 									),
 									eq(narratorBufferedMessages.state, "materialized"),
+									sql`COALESCE(${narratorBufferedMessages.sourceKey}, '') <> ('question-answer:' || COALESCE(${narratorBufferedMessages.recipientMessageId}, ''))`,
 									inArray(narratorBufferedMessages.receiptDisposition, ["active", "superseded"]),
 								),
 							)

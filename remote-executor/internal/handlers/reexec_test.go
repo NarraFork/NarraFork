@@ -1,6 +1,10 @@
 package handlers
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/narrafork/remote-executor/internal/protocol"
+)
 
 // Every connection gets its own Handlers; executor.reexec must reach the
 // process-wide implementation from any of them.
@@ -23,5 +27,21 @@ func TestReexecReachesEveryConnection(t *testing.T) {
 	}
 	if _, err := h.ConnectionScoped().ExecutorReexec(map[string]any{"program": "/x"}); err == nil {
 		t.Fatal("a missing digest must be refused")
+	}
+}
+
+// executor.drain, like executor.reexec, is process-wide: any connection reaches it.
+func TestDrainReachesEveryConnection(t *testing.T) {
+	h := New(NewPathGuard(nil), 1<<20)
+	if _, err := h.ConnectionScoped().ExecutorDrain(nil); err == nil {
+		t.Fatal("an executor without drain must refuse it")
+	}
+	h.SetDrain(func() []string { return []string{"a", "b"} })
+	got, err := h.ConnectionScoped().ExecutorDrain(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result, ok := got.(protocol.ExecutorDrainResult); !ok || len(result.Sessions) != 2 {
+		t.Fatalf("drain result = %#v", got)
 	}
 }

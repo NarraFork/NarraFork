@@ -930,6 +930,42 @@ describe("opening selection positioning", () => {
 		await flushFrames();
 		expect(dropdown.scrollTop).toBe(Math.max(0, index * 100 - 90));
 	});
+	test("centers the selected row below the sticky search header", async () => {
+		await render("a:two");
+		const dropdown = prepareGeometry();
+		const header = host.querySelector<HTMLElement>("[data-model-menu-header]");
+		if (!header) throw new Error("Missing search header");
+		Object.defineProperty(header, "offsetHeight", { configurable: true, value: 48 });
+		await flushFrames();
+		expect(dropdown.scrollTop).toBe(186);
+	});
+
+	test("uncovers a focused model row behind the sticky search header and sets scrollPaddingTop", async () => {
+		await render("a:two");
+		const dropdown = prepareGeometry();
+		const header = host.querySelector<HTMLElement>("[data-model-menu-header]");
+		if (!header) throw new Error("Missing search header");
+		Object.defineProperty(header, "offsetHeight", { configurable: true, value: 48 });
+		await flushFrames();
+		expect(dropdown.style.scrollPaddingTop).toBe("48px");
+
+		// Simulate focusing a row positioned behind the sticky header while scrolled down.
+		const target = button("One");
+		dropdown.scrollTop = 200;
+		target.getBoundingClientRect = () => ({ top: 120, height: 32 }) as DOMRect;
+		dropdown.getBoundingClientRect = () => ({ top: 100 }) as DOMRect;
+		target.dispatchEvent(new window.Event("focusin", { bubbles: true }));
+		// visibleTop = 100 + 0 + 48 = 148; row at 120 is 28px under the header -> scrollTop 172.
+		expect(dropdown.scrollTop).toBe(172);
+
+		// Focusing the search input inside the header must not scroll the dropdown.
+		const input = header.querySelector("input");
+		if (!input) throw new Error("Missing search input");
+		input.getBoundingClientRect = () => ({ top: 100, height: 32 }) as DOMRect;
+		input.dispatchEvent(new window.Event("focusin", { bubbles: true }));
+		expect(dropdown.scrollTop).toBe(172);
+	});
+
 	test("does not recenter on catalog updates; recenters on reopening", async () => {
 		await render("a:two");
 		const dropdown = prepareGeometry();
@@ -974,6 +1010,20 @@ describe("opening selection positioning", () => {
 });
 
 describe("model filter input", () => {
+	test.each([
+		"model",
+		"provider",
+	] as const)("keeps the search and view controls in a sticky header in %s mode", async (mode) => {
+		await render("a:one", models, true, true, { mode });
+		const header = host.querySelector<HTMLElement>("[data-model-menu-header]");
+		if (!header) throw new Error("Missing search header");
+		expect(header.style.position).toBe("sticky");
+		expect(["0", "0px"]).toContain(header.style.top);
+		expect(header.style.backgroundColor).toBe("var(--mantine-color-body)");
+		expect(header.querySelector("input")).not.toBeNull();
+		expect(header.querySelectorAll("[data-model-menu-mode]")).toHaveLength(2);
+	});
+
 	// Rendered with providerLabels { a: "Provider A", xiaomi: "Xiaomi" }.
 	const filterModels: ModelOption[] = [
 		{ value: "__default__", label: "Follow default", provider: "__default__" },

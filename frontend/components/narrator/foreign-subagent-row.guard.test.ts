@@ -20,15 +20,15 @@ describe("foreign subagent rows", () => {
 		const shell = await read("./vlist/PretextExactMessageList.tsx");
 		expect(shell).toContain('from "../message/nested-rows"');
 		// onMessage / onUserMessage and onMessageUpdated both route through it.
-		expect(shell.match(/isForeignSubagentRow\(message, !!isSubagent\)/g)?.length).toBe(2);
+		expect(shell.match(/isForeignSubagentRow\(message\)/g)?.length).toBe(2);
 	});
 
 	it("the panel hook never derives this conversation's state from them", async () => {
 		const hook = await read("./useNarratorPanelWS.ts");
 		expect(hook).toContain('from "./message/nested-rows"');
-		expect(hook).toContain("isForeignSubagentRow(wsData.message, !!isSubagent)");
+		expect(hook).toContain("isForeignSubagentRow(wsData.message)");
 		// The guard must precede the assistant-answer side effects it protects.
-		const guard = hook.indexOf("isForeignSubagentRow(wsData.message, !!isSubagent)");
+		const guard = hook.indexOf("isForeignSubagentRow(wsData.message)");
 		const clears = hook.indexOf('if (wsData.message?.role === "assistant")');
 		expect(guard).toBeGreaterThan(-1);
 		expect(clears).toBeGreaterThan(guard);

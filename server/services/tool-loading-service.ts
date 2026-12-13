@@ -3,6 +3,7 @@ import { type RoutineModeConfig, resolveEffectiveToolRoutineMode } from "@shared
 import { eq } from "drizzle-orm";
 import { db } from "../db";
 import { narrators, projects, users } from "../db/schema";
+import { readQueryFirst } from "../db/worker-read";
 import {
 	classifyToolAdditions,
 	rebaselineRequests,
@@ -10,7 +11,11 @@ import {
 } from "../lib/agent/tool-loading";
 import { toolRegistry } from "../lib/agent/tool-registry";
 import type { ToolContext, ToolDefinition } from "../lib/agent/types";
-import { getBuiltinToolNames, getBuiltinToolRoutines } from "../lib/builtin-routines";
+import {
+	getBuiltinRoutine,
+	getBuiltinToolNames,
+	getBuiltinToolRoutines,
+} from "../lib/builtin-routines";
 import { getDisabledToolSet } from "../lib/narrator-custom-traits";
 import { getToolMessageWithParams, type Locale } from "../lib/prompt-i18n";
 import { policySourceIdOf } from "../lib/runtime-source";
@@ -31,6 +36,16 @@ import {
 	resolveNarratorProjectId,
 	resolveNarratorRuntimePolicy,
 } from "./trait-layer-service";
+
+function parseProjectRoutineConfig(raw: unknown): RoutineModeConfig | undefined {
+	try {
+		const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+		const routines = (parsed as { routines?: RoutineModeConfig } | null)?.routines;
+		return routines && typeof routines === "object" ? routines : undefined;
+	} catch {
+		return undefined;
+	}
+}
 
 function toolDescription(tool: ToolDefinition | undefined): string {
 	if (!tool) return "";
@@ -217,13 +232,7 @@ async function resolveLoadCatalog(
 				columns: { chapterSettings: true },
 			})
 		: undefined;
-	let projectConfig: RoutineModeConfig | undefined;
-	try {
-		const raw = project?.chapterSettings;
-		projectConfig = (typeof raw === "string" ? JSON.parse(raw) : raw)?.routines;
-	} catch {
-		/* Same malformed-settings fallback as session assembly. */
-	}
+	const projectConfig = parseProjectRoutineConfig(project?.chapterSettings);
 	const tools = toolRegistry.all();
 	const view: CatalogView = {
 		tools,
@@ -248,6 +257,50 @@ export async function getToolSearchCandidates(
 	context?: ToolContext,
 ): Promise<LoadableToolGroup[]> {
 	return (await resolveLoadCatalog(narratorId, userId, context)).candidates;
+}
+
+/** Guidance only: it neither loads tools nor grants data access to an unattended run. */
+export async function getScheduledRecallHint(options: {
+	projectId: string | null;
+	locale: Locale;
+	canDeclare: (name: string) => boolean;
+	canCall: (name: string) => boolean;
+	signal?: AbortSignal;
+}): Promise<string | undefined> {
+	const routine = getBuiltinRoutine("recall");
+	if (!routine?.tool || !options.canDeclare("Recall")) return;
+	const canDiscover =
+		options.canCall("ToolSearch") && getBuiltinToolNames(routine.tool).every(options.canDeclare);
+	const canRecall = options.canCall("Recall");
+	if (!canDiscover && !canRecall) return;
+	const project = options.projectId
+		? await readQueryFirst(
+				db.query.projects.findMany({
+					where: eq(projects.id, options.projectId),
+					columns: { chapterSettings: true },
+					limit: 1,
+				}),
+				{ executionPolicy: "worker-required", maxRows: 1, signal: options.signal },
+			)
+		: undefined;
+	if (options.projectId && !project) return;
+	const { mode } = resolveEffectiveToolRoutineMode(
+		routine,
+		settings.routines,
+		parseProjectRoutineConfig(project?.chapterSettings),
+	);
+	if (mode === "manual" || (!canRecall && !(mode === "auto" && canDiscover))) return;
+	const zh = options.locale === "zh-CN";
+	// Keep the auto-mode wording stable when ToolSearch adds Recall during this run.
+	const discover =
+		mode === "auto" && canDiscover
+			? zh
+				? '若尚未加载 Recall，先调用 ToolSearch（query: "Recall", limit: 1）。'
+				: 'If Recall is not loaded, first call ToolSearch (query: "Recall", limit: 1). '
+			: "";
+	return zh
+		? `如果本次定时任务需要回顾历史会话，${discover}使用 Recall 的 list_conversations（all_narrators: true）按标题或创建时间分页查找。后续跨会话读取请指定返回的 narrator_id。`
+		: `If this scheduled task needs conversation history, use Recall. ${discover}Use list_conversations (all_narrators: true) to page through conversations by title or creation time, then pass the returned narrator_id for follow-up reads.`;
 }
 
 function localizedGroupDescription(group: LoadableToolGroup, locale: Locale): string {

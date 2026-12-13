@@ -306,7 +306,6 @@ const REALTIME_HISTORY_EVENT_TYPES = new Set([
 	"compact_done",
 	"compact_failed",
 	"segment_compact_hide",
-	"subagent_conclusion_updated",
 	"full_reload",
 ]);
 
@@ -317,7 +316,6 @@ const MESSAGE_VERSION_EVENT_TYPES = new Set([
 	"tool_completed",
 	"messages_deleted",
 	"message_updated",
-	"subagent_conclusion_updated",
 ]);
 
 /** Events that can change top-level manifest coordinates, not just live card fields. */

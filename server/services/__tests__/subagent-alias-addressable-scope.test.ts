@@ -1,5 +1,5 @@
 /**
- * Alias occupancy and Send/Await/Watch resolution share one set: members of this
+ * Alias occupancy and live-session selection share one set: members of this
  * parent that are still addressable (idle, working, waiting). Archived history,
  * however large, is neither selectable nor a reason to refuse a new name.
  */
@@ -21,8 +21,9 @@ const realDb = { ...(await import("../../db")) };
 mock.module("../../db", () => ({ ...realDb, db, sqlite }));
 
 const aliases = await import("../subagent-alias");
-const { resolveSubagentTargets, awaitAgentResultDetailed, resolveAgentLifecycleTarget } =
-	await import("../agent-communication");
+const { resolveSubagentTargets, resolveAgentLifecycleTarget } = await import(
+	"../agent-communication"
+);
 const { resolveAwaitAgentNarratorIds } = await import("../await-agent-resolution");
 
 afterAll(async () => {
@@ -204,27 +205,14 @@ test("an archived unused alias is not resolved and is not occupancy", async () =
 		traits: ["subagent-alias:here"],
 	});
 	db.update(narrators)
-		.set({ isBackground: true, backgroundStatus: "completed", backgroundResult: "done" })
+		.set({ isBackground: true, backgroundStatus: "completed" })
 		.where(eq(narrators.id, "here-agent"))
 		.run();
 	await expect(resolveSubagentTargets({ callerNarratorId: PARENT, id: "gone" })).rejects.toThrow(
 		/No accessible subagent/,
 	);
-	await expect(
-		awaitAgentResultDetailed({
-			callerNarratorId: PARENT,
-			id: "gone",
-			signal: new AbortController().signal,
-		}),
-	).rejects.toThrow(/No accessible subagent/);
 	const targets = await resolveSubagentTargets({ callerNarratorId: PARENT, id: "here" });
 	expect(targets.map((target) => target.id)).toEqual(["here-agent"]);
-	const watched = await awaitAgentResultDetailed({
-		callerNarratorId: PARENT,
-		id: "here",
-		signal: new AbortController().signal,
-	});
-	expect(watched.id).toBe("here-agent");
 
 	const resolved = await resolveAwaitAgentNarratorIds(PARENT, [
 		{ toolUseId: "await-gone", selector: "gone" },

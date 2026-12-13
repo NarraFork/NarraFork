@@ -38,7 +38,7 @@ keywords:
   - 收件箱
   - 排队消息
 status: draft
-verified_at: 2c639f086aef21d60357f1e002e62767938833e8
+verified_at: bfb98e4e0f19a78da8783b49c444eae13e857448
 ---
 # 收件箱与唤醒
 
@@ -51,6 +51,9 @@ verified_at: 2c639f086aef21d60357f1e002e62767938833e8
   - `full`：容量满；`publication_pending`：同接收方同类 outbox 仍有 pending 的通知。
   - `inbox.ts:enqueueInboxAgent` 把 `full` 与 `publication_pending` 统一抛成 `Target message queue is full`。
 - 去重键：Send 用 `["send", 源叙述者, 源工具调用, 尝试号, sourceKey, 接收方]`，尝试号须为正整数；通知用 `sourceKey`；用户输入用 `requestKey`（缺省随机），去重 7 天后过期（`mailbox-shared.ts:mailboxDedupeKey`）。
+- 定时输入仍是 `user_input`。只有调度服务能经内部派发入口提供任务 ID：排队时写 `metadataJson.executionIntent.scheduledTaskId`，SQLite 和 PostgreSQL 共用 `mailboxInputSourceKey` 将 `sourceKey` 写成 `scheduled-task:<任务 ID>`，与 `requestKey` 去重分开。已物化收件回执保留 `sourceKey` 供按输入消息精确重试，见[中断与恢复](../recovery.md)。
+- 定时输入必须启动新的逻辑运行（`mailboxInputRequiresFreshTurn`）；旧运行不得把队首的定时输入认领为本次 pass，释放所有权后再按收件箱准入唤醒。认领时 `sourceKey` 与执行意图中的任务 ID 必须一致；缺用户的定时输入按匿名处理，不借上次运行身份。
+- 定时运行遇到新人工 `turn` 或 `interrupt` 也留给独立运行（`mailboxStartsHumanTurn`）；`tool` 指导和异步提问答案仍可续跑原运行。计划更新恢复若认领到新人工输入，仅保留恢复准入和相关检查，不把旧定时运行的绑定带过去。
 - 体积：正文内联上限 256KB；agent 消息正文 256KB、投影后 512KB；元数据 16KB；task_notice 正文加元数据不得超 4KB；超限抛错，不截断（`mailbox.ts:validate`）。
 - 取队首顺序：`priority` 降序；用户输入按 `seq`，其余按 `arrivalSeq`；同值再按 `arrivalSeq`。只有 `arrivalSeq` 小于该接收方最早 pending outbox 的行才可取，outbox 因此是屏障（`eligibleHeads`）。
 - 认领：`claimInboxHead` 要求已持有执行 owner，token 带进程前缀，epoch 取 owner 的 epoch；谓词只检查全局队首，不跳过队首。
@@ -59,7 +62,7 @@ verified_at: 2c639f086aef21d60357f1e002e62767938833e8
   - 有停靠的运行 → `wakeHeldRun`；已有执行 owner、运行忙、compact 中或撤销准入被拦 → 不唤醒。
   - 叙述者已归档或不存在 → 否。
   - 上次以 `error` 或 `user_interrupt` 结束且队里没有用户输入 → 不唤醒，除非 `resumeStopped` 明确放行。
-  - 队首带 `questionAnswer` → 用其执行主体续跑，无主体则不唤醒。
+  - 队首带 `questionAnswer` → 把持久消息 ID 和执行主体传给与直接答复共用的唤醒入口；启动锁内只允许尚未采用的准确回执触发唤醒，再按原提问工具调用复核任务和主体。已有采用证据的重复回执不新开运行；未采用的 queued 或 materialized 回执仍可用原身份恢复，不重写答案历史。问答回执从通用历史及 after-tools 确认中排除；只有实际送进模型的 `answerEventIds` 可通过专用确认更新引用和邮箱记录，即使实际正文在邮箱通知物化前已随历史送达。
   - 无可唤醒输入时，只有 `eventKind` 不是 started/cancelled 的任务通知才唤醒。
   - 队里有用户输入走 `resumeBufferedMessagesIfIdle`，否则走父级入站续跑。
 - 冷启动：`recoverInboxClaimsOnColdStartup` 把其他进程遗留的 claimed 行放回 queued；无进程标识的旧 token 须该叙述者当前无 owner 才恢复。

@@ -41,6 +41,7 @@ anchors:
   - shared/pretext-layout/source-text.ts
   - shared/pretext-layout/streaming-live-blocks.ts
   - shared/pretext-layout/task-notice.ts
+  - shared/pretext-layout/team-status-notice.ts
   - shared/pretext-layout/text-document-layout.ts
   - shared/pretext-layout/text-document.ts
   - shared/pretext-layout/text-preview.ts
@@ -78,7 +79,7 @@ keywords:
   - KaTeX 几何
   - shared-core.guard
 status: draft
-verified_at: f9721f2d4d01d01efcc9daa5f9b25b3209600de5
+verified_at: 992f23f0410429e007e9eb023156a10d8aa7c00b
 ---
 # 前端排版引擎
 

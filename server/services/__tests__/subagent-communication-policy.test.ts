@@ -19,8 +19,10 @@ describe("communication capability policy", () => {
 		);
 	});
 
-	test("keeps agent observation available when the capability is present", () => {
-		expect(() => assertRuntimeCanAwaitAgent(undeclared)).not.toThrow();
+	test("also rejects agent observation for a session without a declared ceiling", () => {
+		expect(() => assertRuntimeCanAwaitAgent(undeclared)).toThrow(
+			SUBAGENT_AGENT_AWAIT_FORBIDDEN_ERROR,
+		);
 	});
 
 	test("static communication schemas do not encode the current capability ceiling", () => {
@@ -33,10 +35,10 @@ describe("communication capability policy", () => {
 		const watchProperties = zodToJsonSchema(watchTool.parameters).properties as {
 			type: { enum: string[] };
 		};
-		expect(watchProperties.type.enum).toEqual(["terminal", "bash", "agent"]);
+		expect(watchProperties.type.enum).toEqual(["terminal", "bash"]);
 	});
 
-	test("the static agent variant still rejects delegated execution and Await is inert", async () => {
+	test("a stale Watch(agent) call is rejected before resolving the target and Await is inert", async () => {
 		const context = {
 			narratorId: "child",
 			cwd: "/worktree",

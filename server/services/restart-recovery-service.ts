@@ -2,9 +2,9 @@ import { closeSync, openSync, readSync } from "node:fs";
 import { mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { parseReplyContext, type ReplyContext } from "@shared/reply-context";
-import { and, asc, eq, gt, inArray, isNull, or } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull } from "drizzle-orm";
 import { db } from "../db";
-import { backgroundTasks, narrators, narratorToolCalls } from "../db/schema";
+import { narrators, narratorToolCalls } from "../db/schema";
 import { type ReadQueryOptions, readQuery, readQueryFirst } from "../db/worker-read";
 import { hotSafe } from "../lib/hot-safe";
 import { generateId } from "../lib/id";
@@ -16,10 +16,7 @@ import {
 	restartResumable,
 	restartEligible as sharedRestartEligible,
 } from "../lib/restart-eligibility";
-import { runDeliverToOf } from "../lib/runtime-source";
-import type { RunDeliverTo } from "../lib/validators/runtime-registration";
 import { RuntimeReadConflictError } from "./agent-runtime/read-conflict";
-import { runAtomicWrite } from "./agent-runtime/runtime-write";
 import { narratorPersistence } from "./narrator-persistence";
 import {
 	getRecoverySource,
@@ -29,9 +26,7 @@ import {
 	withRecoveryAdvance,
 } from "./recovery-handoff";
 import {
-	assertRestartRecoveryObservation,
 	RESTART_NARRATOR_COLUMNS,
-	RESTART_TASK_COLUMNS,
 	RESTART_TOOL_COLUMNS,
 	type RestartNarrator,
 	type RestartTool,
@@ -98,43 +93,6 @@ async function readRestartCalls(
 	return calls;
 }
 
-async function readDestinationCalls(destinations: RunDeliverTo[], options: RecoveryReadOptions) {
-	const calls: RestartTool[] = [];
-	for (let start = 0; start < destinations.length; start += 100) {
-		const page = await readQuery(
-			db
-				.select(RESTART_TOOL_COLUMNS)
-				.from(narratorToolCalls)
-				.where(
-					or(
-						...destinations
-							.slice(start, start + 100)
-							.map((target) =>
-								target.toolCallId
-									? eq(narratorToolCalls.id, target.toolCallId)
-									: and(
-											eq(narratorToolCalls.narratorId, target.narratorId),
-											eq(narratorToolCalls.toolUseId, target.toolUseId),
-										),
-							),
-					),
-				)
-				.limit(MAX_TARGETS + 1),
-			{ ...options, executionPolicy: "worker-required", maxRows: MAX_TARGETS + 1 },
-		);
-		if (page.length > MAX_TARGETS) throw new Error("Too many restart destination calls");
-		calls.push(...page);
-	}
-	return calls;
-}
-
-function destinationCall(calls: RestartTool[], target: RunDeliverTo) {
-	return calls.find((call) =>
-		target.toolCallId
-			? call.id === target.toolCallId
-			: call.narratorId === target.narratorId && call.toolUseId === target.toolUseId,
-	);
-}
 export const RESTART_EXECUTION_UNKNOWN =
 	"Interrupted by server restart. This tool started executing but its final result was not persisted. " +
 	"The outcome is unknown and side effects may already have occurred. It was not automatically retried; " +
@@ -152,8 +110,6 @@ interface RestartManifest {
 export interface RestartStartupRecovery {
 	manifest: RestartManifest | null;
 	protection: ToolContinuationProtectionSets;
-	/** This cold-start pass only; never persisted or reused for a later explicit hydration. */
-	heldRunIds?: ReadonlySet<string>;
 }
 const processState = hotSafe("restart-recovery", () => ({
 	prepared: false,
@@ -260,30 +216,6 @@ async function removeManifest(epoch: string): Promise<void> {
 	manifestIdentities.delete(epoch);
 }
 
-/**
- * Where the row's current run delivers its result, if anywhere: the one rule for
- * "this session is delegated" (`runDeliverToOf`), never its type or variant.
- */
-async function withDeliverTo<T extends { id: string }>(
-	rows: T[],
-	options: RecoveryReadOptions = {},
-): Promise<Array<T & { deliverTo?: RunDeliverTo }>> {
-	if (!rows.length) return [];
-	const registrations = await readQuery(
-		db.query.narrators.findMany({
-			where: inArray(
-				narrators.id,
-				rows.map((row) => row.id),
-			),
-			columns: { id: true, runtimeRegistrationJson: true },
-			limit: MAX_TARGETS + 1,
-		}),
-		{ ...options, executionPolicy: "worker-required", maxRows: MAX_TARGETS + 1 },
-	);
-	const byId = new Map(registrations.map((row) => [row.id, runDeliverToOf(row)]));
-	return rows.map((row) => ({ ...row, deliverTo: byId.get(row.id) }));
-}
-
 async function loadActiveRows(
 	includeTerminalCandidates = false,
 	options: RecoveryReadOptions = {},
@@ -306,17 +238,13 @@ async function loadRetainedRestartRows(
 ) {
 	if (!previous?.targets.length) return [];
 	const records = await toolContinuationService.listByEpoch(previous.snapshot.updateEpoch, options);
-	const recordTargets = (record: (typeof records)[number]) => [
-		record.narratorId,
-		...(record.kind === "foreground_agent" && typeof record.payloadJson?.subagentId === "string"
-			? [record.payloadJson.subagentId]
-			: []),
-	];
 	const unfinishedOwners = new Set(
-		records.filter((record) => !isToolContinuationOwnerMounted(record)).flatMap(recordTargets),
+		records
+			.filter((record) => !isToolContinuationOwnerMounted(record))
+			.map((record) => record.narratorId),
 	);
 	const cancelledOwners = new Set(
-		records.filter((record) => record.state === "cancelled").flatMap(recordTargets),
+		records.filter((record) => record.state === "cancelled").map((record) => record.narratorId),
 	);
 	const targets = new Map(previous.targets.map((target) => [target.narratorId, target]));
 	const rows = await readQuery(
@@ -375,8 +303,8 @@ export async function prepareSignalRestartRecovery(
 			return target ? [target] : [];
 		}),
 	};
-	// The cold-start scanner adds actual parent owners; a signal snapshot is eligibility evidence,
-	// not a standing instruction to resume every primary narrator on every boot.
+	// Persist the run identities separately: only captured loops and unfinished tools
+	// authorize recovery, never a stored creation relationship.
 	await writeManifest({
 		version: 1,
 		snapshot,
@@ -394,80 +322,6 @@ export function mergeStartupProtection(
 	};
 }
 
-/** A restored user hold protects facts, not permission to automatically execute them. */
-export async function protectHeldRunFacts(
-	protection: ToolContinuationProtectionSets,
-	hydratedRunIds?: ReadonlySet<string>,
-	options: RecoveryReadOptions = {},
-): Promise<Set<string>> {
-	// Share only the snapshot explicitly passed by this cold-start orchestration. A later
-	// standalone caller must still read current durable holds, including newly taken-over runs.
-	const held = hydratedRunIds
-		? new Set(hydratedRunIds)
-		: await import("./agent-runtime/run").then(({ hydrateRunHolds }) => hydrateRunHolds(options));
-	if (held.size > MAX_TARGETS) throw new Error("Too many held restart targets");
-	const destinations = (
-		await withDeliverTo(
-			[...held].map((id) => ({ id })),
-			options,
-		)
-	).flatMap((row) => (row.deliverTo ? [row.deliverTo] : []));
-	for (const id of held) protection.narratorIds.add(id);
-	const ids = [...held];
-	for (let start = 0; start < ids.length; start += 100) {
-		const owners = ids.slice(start, start + 100);
-		for (let after = ""; ; ) {
-			const calls = await readQuery(
-				db
-					.select({ id: narratorToolCalls.id })
-					.from(narratorToolCalls)
-					.where(
-						and(
-							inArray(narratorToolCalls.narratorId, owners),
-							gt(narratorToolCalls.id, after),
-							inArray(narratorToolCalls.status, ["initializing", "pending", "running"]),
-						),
-					)
-					.orderBy(asc(narratorToolCalls.id))
-					.limit(100),
-				{ ...options, executionPolicy: "worker-required", maxRows: 100 },
-			);
-			for (const call of calls) protection.toolCallIds.add(call.id);
-			if (calls.length < 100) break;
-			after = calls[calls.length - 1].id;
-			await new Promise<void>((resolve) => setImmediate(resolve));
-		}
-		for (let after = ""; ; ) {
-			const tasks = await readQuery(
-				db
-					.select({ id: backgroundTasks.id })
-					.from(backgroundTasks)
-					.where(
-						and(
-							gt(backgroundTasks.id, after),
-							eq(backgroundTasks.status, "running"),
-							or(
-								inArray(backgroundTasks.subagentNarratorId, owners),
-								inArray(backgroundTasks.id, owners),
-								inArray(backgroundTasks.parentNarratorId, owners),
-							),
-						),
-					)
-					.orderBy(asc(backgroundTasks.id))
-					.limit(100),
-				{ ...options, executionPolicy: "worker-required", maxRows: 100 },
-			);
-			for (const task of tasks) protection.backgroundTaskIds.add(task.id);
-			if (tasks.length < 100) break;
-			after = tasks[tasks.length - 1].id;
-			await new Promise<void>((resolve) => setImmediate(resolve));
-		}
-	}
-	for (const call of await readDestinationCalls(destinations, options))
-		protection.toolCallIds.add(call.id);
-	return held;
-}
-
 /** Runs under the database instance lock, before generic startup cleanup touches any rows. */
 export async function prepareOrdinaryRestartRecovery(
 	plannedProtection: ToolContinuationProtectionSets,
@@ -480,8 +334,6 @@ export async function prepareOrdinaryRestartRecovery(
 	if (processState.prepared) return empty; // Hot reload must not mount duplicate runtimes.
 	processState.prepared = true;
 	try {
-		const held = await protectHeldRunFacts(empty.protection, undefined, options);
-		empty.heldRunIds = held;
 		const saved = await readManifest();
 		// A v3 planned root already owns this source; never load the ordinary file a second time.
 		const previous = saved && !getRecoverySource(saved.snapshot.updateEpoch) ? saved : null;
@@ -502,120 +354,13 @@ export async function prepareOrdinaryRestartRecovery(
 			if (!active.some((entry) => entry.id === row.id)) active.push(row);
 		}
 		if (active.length > MAX_TARGETS) throw new Error("Too many restart recovery targets");
-		const candidates = [] as Awaited<ReturnType<typeof withDeliverTo<(typeof active)[number]>>>;
-		const origins = new Map(
-			(
-				await toolContinuationService.getByToolCallIds(
-					active.flatMap((row) => {
-						const id = runDeliverToOf(row)?.toolCallId;
-						return id ? [id] : [];
-					}),
-					options,
-				)
-			).map((record) => [record.toolCallId, record]),
+		// Only a snapshot of this narrator's own execution can authorize a restart.
+		// An old Agent destination or task row cannot restart either endpoint.
+		const rows = active.filter(
+			(row) =>
+				!plannedProtection.narratorIds.has(row.id) &&
+				(restartEligible(row) || row.status === "idle"),
 		);
-		for (const row of active
-			.filter((row) => !plannedProtection.narratorIds.has(row.id) && !held.has(row.id))
-			.map((row) => ({ ...row, deliverTo: runDeliverToOf(row) }))) {
-			const origin = row.deliverTo?.toolCallId ? origins.get(row.deliverTo.toolCallId) : null;
-			// A dead process can leave an active status behind after a durable cancellation/delivery.
-			// It is not new ordinary authorization for that same delivering run.
-			if (
-				origin &&
-				isToolContinuationOwnerMounted(origin) &&
-				(origin.state === "cancelled" || origin.kind !== "background_agent") &&
-				origin.payloadJson?.subagentId === row.id &&
-				origin.payloadJson?.logicalRunId === row.logicalRunId
-			)
-				continue;
-			candidates.push(row);
-		}
-		const { getRuntimePublicationService } = await import("./agent-runtime/publication");
-		const publication = getRuntimePublicationService();
-		const publicationRuns = candidates.flatMap((row) =>
-			row.logicalRunId && row.deliverTo
-				? [
-						{
-							producerKind: "agent" as const,
-							taskId: row.id,
-							logicalRunId: row.logicalRunId,
-							recipientId: row.deliverTo.narratorId,
-						},
-					]
-				: [],
-		);
-		const publicationStates = new Map(
-			(await publication.readRunPublicationStates(publicationRuns, options)).map((state, index) => [
-				publicationRuns[index].taskId,
-				state,
-			]),
-		);
-		const initialDestinationCalls = await readDestinationCalls(
-			candidates.flatMap((row) => (row.deliverTo ? [row.deliverTo] : [])),
-			options,
-		);
-		const rows: typeof candidates = [];
-		for (const row of candidates) {
-			const run =
-				row.logicalRunId && row.deliverTo
-					? {
-							producerKind: "agent" as const,
-							taskId: row.id,
-							logicalRunId: row.logicalRunId,
-							recipientId: row.deliverTo.narratorId,
-						}
-					: null;
-			const publicationState = publicationStates.get(row.id) ?? { state: "none" as const };
-			if (publicationState.state !== "settled") {
-				// Idle rows entered this set only through the verified retained manifest.
-				if (restartEligible(row) || row.status === "idle") rows.push(row);
-				continue;
-			}
-			const result = run
-				? await publication.readAgentTerminalResult(run, { includeEventKind: true }, options)
-				: null;
-			// A crash after the terminal transaction but before idle needs delivery only.
-			// The durable terminal evidence is authoritative; never execute the model again,
-			// even when the result snapshot itself can no longer be read.
-			const eventKind = result?.eventKind ?? publicationState.eventKind;
-			const settled = runAtomicWrite(db, "restart.settledNarrator", (tx) => {
-				assertRestartRecoveryObservation(tx, { narrator: narratorObservation(row) });
-				return tx
-					.update(narrators)
-					.set({
-						status: "idle",
-						substatus: JSON.stringify([
-							!eventKind
-								? "interrupted"
-								: eventKind === "failed"
-									? "error"
-									: eventKind === "timed_out"
-										? "timeout"
-										: eventKind === "cancelled"
-											? "interrupted"
-											: "unread",
-						]),
-						...(!result
-							? {
-									errorMessage:
-										"Run had already published its terminal result before restart; the stored result is no longer readable, so it was not rerun.",
-								}
-							: {}),
-					})
-					.where(eq(narrators.id, row.id))
-					.returning()
-					.get();
-			});
-			if (!settled) throw new RuntimeReadConflictError();
-			Object.assign(row, { status: settled.status, substatus: settled.substatus });
-			publication.schedule();
-			// A foreground caller may have crashed before saving its tool result. Preserve
-			// its continuation; run.ts observes this committed snapshot before any model pass.
-			if (row.deliverTo?.toolCallId) {
-				const call = destinationCall(initialDestinationCalls, row.deliverTo);
-				if (call && call.status !== "success" && call.status !== "fail") rows.push(row);
-			}
-		}
 		// A live loop recorded at shutdown also authorizes its own unchanged run, even
 		// when it delivers to nobody. Historical active rows (or rows without a run ID) do not.
 		const recordedRuns = new Map(
@@ -632,21 +377,10 @@ export async function prepareOrdinaryRestartRecovery(
 				.filter((row) => row.logicalRunId && recordedRuns.get(row.id) === row.logicalRunId)
 				.map((row) => row.id),
 		);
-		// A run that delivers its result is resumed; the session it delivers to (and so on
-		// up) is selected too, because it waits for that result exactly once.
-		const delegated = rows.filter((row) => row.deliverTo);
 		const selectedIds = new Set([
 			...explicitIds,
-			...delegated.map((row) => row.id),
 			...rows.filter((row) => unfinishedOwners.has(row.id)).map((row) => row.id),
 		]);
-		for (const row of delegated) {
-			let caller = rows.find((entry) => entry.id === row.deliverTo?.narratorId);
-			while (caller && !selectedIds.has(caller.id)) {
-				selectedIds.add(caller.id);
-				caller = rows.find((entry) => entry.id === caller?.deliverTo?.narratorId);
-			}
-		}
 		if (!selectedIds.size) {
 			if (previous) await removeManifest(previous.snapshot.updateEpoch);
 			return empty;
@@ -666,7 +400,7 @@ export async function prepareOrdinaryRestartRecovery(
 					: undefined;
 				// Caller discovery is not evidence that its independent loop was live. Keep
 				// its continuation, but do not manufacture standalone restart authorization.
-				return saved ? [saved] : row.deliverTo ? [{ narratorId: row.id, locale: "en" }] : [];
+				return saved ? [saved] : [];
 			}),
 		};
 		const manifest: RestartManifest = {
@@ -699,35 +433,6 @@ export async function prepareOrdinaryRestartRecovery(
 		const protection = empty.protection;
 		for (const id of selectedIds) protection.narratorIds.add(id);
 
-		const destinationCalls = await readDestinationCalls(
-			delegated.map((child) => child.deliverTo as RunDeliverTo),
-			options,
-		);
-		const delegatedTasks = delegated.length
-			? await readQuery(
-					db
-						.select(RESTART_TASK_COLUMNS)
-						.from(backgroundTasks)
-						.where(
-							and(
-								eq(backgroundTasks.type, "agent"),
-								or(
-									inArray(
-										backgroundTasks.id,
-										delegated.map((row) => row.id),
-									),
-									inArray(
-										backgroundTasks.subagentNarratorId,
-										delegated.map((row) => row.id),
-									),
-								),
-							),
-						)
-						.limit(MAX_TARGETS + 1),
-					{ ...options, executionPolicy: "worker-required", maxRows: MAX_TARGETS + 1 },
-				)
-			: [];
-		if (delegatedTasks.length > MAX_TARGETS) throw new Error("Too many delegated restart tasks");
 		const interruptedCalls = await readRestartCalls(
 			selected.map((row) => row.id),
 			options,
@@ -735,56 +440,11 @@ export async function prepareOrdinaryRestartRecovery(
 		const continuations = new Map(
 			(
 				await toolContinuationService.getByToolCallIds(
-					[...destinationCalls, ...interruptedCalls].map((call) => call.id),
+					interruptedCalls.map((call) => call.id),
 					options,
 				)
 			).map((record) => [record.toolCallId, record]),
 		);
-		const representedChildren = new Set<string>();
-		for (const child of delegated) {
-			const deliverTo = child.deliverTo as RunDeliverTo;
-			const call = destinationCall(destinationCalls, deliverTo);
-			if (!call || plannedProtection.toolCallIds.has(call.id)) continue;
-			const tasks = delegatedTasks.filter(
-				(task) => task.id === child.id || task.subagentNarratorId === child.id,
-			);
-			if (tasks.length > 1) throw new RuntimeReadConflictError();
-			const task = tasks[0];
-			const background = task?.status === "running";
-			// A historical Agent result is not the owner of a later follow-up run.
-			if (!background && (call.status === "success" || call.status === "fail")) continue;
-			if (!background && !selectedIds.has(call.narratorId)) continue;
-			if (background && task) protection.backgroundTaskIds.add(task.id);
-			await putColdContinuation(
-				{
-					recoveryObservation: {
-						narrator: narratorObservation(child),
-						tool: call,
-						task: task ?? null,
-					},
-					toolCallId: call.id,
-					narratorId: call.narratorId,
-					updateEpoch: snapshot.updateEpoch,
-					kind: background ? "background_agent" : "foreground_agent",
-					payloadJson: {
-						subagentId: child.id,
-						logicalRunId: child.logicalRunId,
-						ordinaryRestart: true,
-						...(background && task
-							? {
-									backgroundTaskId: task.id,
-									backgroundTaskAlias: task.alias,
-									parentNarratorId: call.narratorId,
-								}
-							: {}),
-					},
-				},
-				continuations.get(call.id) ?? null,
-				options,
-			);
-			protection.toolCallIds.add(call.id);
-			representedChildren.add(child.id);
-		}
 		for (const row of selected) {
 			const calls = interruptedCalls.filter((call) => call.narratorId === row.id);
 			if (calls.length > 1_000) throw new Error("Too many interrupted tools for one narrator");
@@ -845,7 +505,7 @@ export async function prepareOrdinaryRestartRecovery(
 				.map((record) => record.narratorId),
 		);
 		for (const row of selected) {
-			if (!row.deliverTo && !queuedOwners.has(row.id) && !explicitIds.has(row.id)) {
+			if (!queuedOwners.has(row.id) && !explicitIds.has(row.id)) {
 				protection.narratorIds.delete(row.id);
 			}
 		}
@@ -859,19 +519,17 @@ export async function prepareOrdinaryRestartRecovery(
 					protection.narratorIds.has(id),
 				),
 			});
-		// Represented children are driven by Agent continuations; standalone children mount independently.
 		logger.info("Prepared ordinary restart recovery", {
 			targetCount: selected.length,
-			agentCount: representedChildren.size,
 			toolCount: protection.toolCallIds.size,
 			automaticResume: automaticResumeEnabled(),
 		});
-		const prepared = { manifest, protection, heldRunIds: held };
+		const prepared = { manifest, protection };
 		if (!automaticResumeEnabled()) {
 			processState.pausedRecovery = prepared;
 			// A disabled recovery has no runtime owner: show an honest interrupted/resting state,
 			// while keeping permission/tool records protected and available for a manual resume.
-			return { manifest, protection: { ...protection, narratorIds: held }, heldRunIds: held };
+			return { manifest, protection: { ...protection, narratorIds: new Set() } };
 		}
 		return prepared;
 	} catch (error) {
@@ -890,13 +548,7 @@ async function putColdContinuation(
 		return;
 	}
 	if (previous.state === "cancelled" || isToolContinuationOwnerMounted(previous)) return;
-	if (
-		previous.updateEpoch === input.updateEpoch &&
-		previous.state === "completed" &&
-		input.kind !== "foreground_agent" &&
-		input.kind !== "background_agent"
-	)
-		return;
+	if (previous.updateEpoch === input.updateEpoch && previous.state === "completed") return;
 	if (previous.updateEpoch !== input.updateEpoch) {
 		const pass = await toolContinuationService.beginOrdinaryColdAdoptionPass(
 			{
@@ -953,21 +605,8 @@ async function putColdContinuation(
 			authorization: pass.authorization,
 			observed: previous,
 		};
-		if (input.kind === "foreground_agent" || input.kind === "background_agent") {
-			const subagentId = input.payloadJson?.subagentId;
-			const logicalRunId = input.payloadJson?.logicalRunId;
-			if (typeof subagentId === "string" && typeof logicalRunId === "string") {
-				const reattached = await toolContinuationService.controlledColdReattachAgent(input, {
-					...evidence,
-					subagentId,
-					logicalRunId,
-				});
-				if (reattached) return;
-			}
-		} else {
-			const taken = await toolContinuationService.controlledColdTakeover(input, evidence);
-			if (taken) return;
-		}
+		const taken = await toolContinuationService.controlledColdTakeover(input, evidence);
+		if (taken) return;
 		if (previous.updateEpoch !== input.updateEpoch || previous.state === "resuming") {
 			throw new Error(`Cold recovery cannot prove execution identity for ${input.toolCallId}`);
 		}
@@ -980,50 +619,6 @@ async function putColdContinuation(
 /** A v3 root owns this source's authorization; the old file cannot run independently. */
 export async function removeCarriedOrdinaryManifest(epoch: string): Promise<void> {
 	await removeManifest(epoch);
-}
-
-/**
- * Narrators whose current run is projected as a live background task row (same logical run).
- * Those runs already own a delivery destination — the task row — and only a delivered terminal
- * settles it, so their recovery must keep delivery enabled.
- */
-async function readProjectedBackgroundRuns(
-	runs: ReadonlyMap<string, string | null>,
-	options: RecoveryReadOptions = {},
-): Promise<Set<string>> {
-	const projected = new Set<string>();
-	const ids = [...runs.keys()];
-	if (!ids.length) return projected;
-	const wanted = new Set(ids);
-	for (let offset = 0; offset < ids.length; offset += 100) {
-		const page = ids.slice(offset, offset + 100);
-		const rows = await readQuery(
-			db
-				.select({
-					id: backgroundTasks.id,
-					subagentNarratorId: backgroundTasks.subagentNarratorId,
-					logicalRunId: backgroundTasks.logicalRunId,
-				})
-				.from(backgroundTasks)
-				.where(
-					and(
-						eq(backgroundTasks.status, "running"),
-						or(
-							inArray(backgroundTasks.id, page),
-							inArray(backgroundTasks.subagentNarratorId, page),
-						),
-					),
-				)
-				.limit(100),
-			{ ...options, executionPolicy: "worker-required", maxRows: 100 },
-		);
-		for (const row of rows) {
-			const narratorId = row.subagentNarratorId ?? row.id;
-			if (!wanted.has(narratorId) || runs.get(narratorId) !== row.logicalRunId) continue;
-			projected.add(narratorId);
-		}
-	}
-	return projected;
 }
 
 export async function restoreCarriedOrdinaryTargets(
@@ -1058,14 +653,6 @@ export async function restoreCarriedOrdinaryTargets(
 		);
 		for (const row of rows) observations.set(row.id, row);
 	}
-	// A run projected as a running background task delivers to its own task row: suppressing
-	// delivery would leave that row (and the narrator's background status) `running` forever,
-	// with no reservation left to ever commit a terminal for it. Such a run keeps delivering;
-	// the publication dedupe key makes a repeated terminal a no-op.
-	const projected = await readProjectedBackgroundRuns(
-		new Map(ids.map((id) => [id, observations.get(id)?.logicalRunId ?? null])),
-		options,
-	);
 	for (const target of targets) {
 		try {
 			await withRecoveryAdvance(source.updateEpoch, async () => {
@@ -1077,12 +664,11 @@ export async function restoreCarriedOrdinaryTargets(
 				const valid =
 					row &&
 					row.logicalRunId === target.logicalRunId &&
-					(!!runDeliverToOf(row) || (!!target.logicalRunId && !!saved)) &&
+					!!target.logicalRunId &&
+					!!saved &&
 					restartResumable(row);
 				if (valid) {
-					// Keep the persisted run/deadline and original reply options. A delegated
-					// run's task/tool call already owns delivery; recovery must not deliver twice —
-					// unless this run IS a live background task, whose row only settles through delivery.
+					// Restore only this narrator, its own persisted run and original reply options.
 					const resumed = await continueNarrator(
 						row.id,
 						(saved?.locale ?? "en") as Locale,
@@ -1091,9 +677,7 @@ export async function restoreCarriedOrdinaryTargets(
 						{
 							resumeRunId: row.logicalRunId ?? undefined,
 							recovered: true,
-							deliver: projected.has(row.id),
 							recoveryObservation: row,
-							cancelSignal: options.signal,
 						},
 						humanReplyContext?.narratorId === row.id ? humanReplyContext.context : undefined,
 					);
@@ -1137,14 +721,7 @@ export async function restoreOrdinaryRestartRecovery(
 			!isToolContinuationOwnerMounted(record) &&
 			(!options.includedNarratorIds || options.includedNarratorIds.has(record.narratorId)),
 	);
-	const driven = new Set(
-		records.flatMap((record) => [
-			record.narratorId,
-			...(typeof record.payloadJson?.subagentId === "string"
-				? [record.payloadJson.subagentId]
-				: []),
-		]),
-	);
+	const driven = new Set(records.map((record) => record.narratorId));
 	const source = getRecoverySource(manifest.snapshot.updateEpoch);
 	if (!source) throw new Error("Ordinary recovery source was not registered during classification");
 	return restoreNarratorsAfterPlannedUpdate(
@@ -1180,7 +757,7 @@ export async function restoreOrdinaryRestartRecovery(
 	);
 }
 
-/** Explicit Continue bypasses only the startup flag, and only for this narrator's subtree. */
+/** Explicit Continue bypasses only the startup flag, and only for this narrator. */
 export async function manuallyResumeRestartRecovery(
 	narratorId: string,
 	humanReplyContext?: ReplyContext,
@@ -1190,21 +767,6 @@ export async function manuallyResumeRestartRecovery(
 	const prepared = processState.pausedRecovery;
 	if (!prepared?.manifest?.targets.some((target) => target.narratorId === narratorId)) return false;
 	const ids = new Set([narratorId]);
-	const rows = await withDeliverTo(
-		prepared.manifest.targets.slice(0, MAX_TARGETS).map((target) => ({ id: target.narratorId })),
-		options,
-	);
-	// The chosen session plus every run that (transitively) delivers to it.
-	for (let changed = true; changed; ) {
-		changed = false;
-		for (const row of rows) {
-			const caller = row.deliverTo?.narratorId;
-			if (caller && ids.has(caller) && !ids.has(row.id)) {
-				ids.add(row.id);
-				changed = true;
-			}
-		}
-	}
 	const handle = await restoreOrdinaryRestartRecovery(prepared, {
 		...options,
 		manual: true,

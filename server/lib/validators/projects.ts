@@ -3,7 +3,6 @@ import {
 	TEAM_EXCLUSIVE_PATH_MAX_LENGTH,
 	TEAM_EXCLUSIVE_PATHS_MAX,
 	TEAM_EXCLUSIVE_PATHS_MAX_BYTES,
-	TEAM_WORK_START_MODES,
 } from "@shared/project-teams";
 import { z } from "zod";
 import {
@@ -59,6 +58,11 @@ const exclusivePathGlobSchema = z
 		const relative = glob.replace(/^(\.\/)+/, "");
 		return relative.endsWith("/") ? `${relative.replace(/\/+$/, "")}/**` : relative;
 	})
+	// `dir/` stored as `dir/**` stays within the limit (a longer glob would never be read back).
+	.refine(
+		(glob) => glob.length <= TEAM_EXCLUSIVE_PATH_MAX_LENGTH,
+		`An exclusive path is at most ${TEAM_EXCLUSIVE_PATH_MAX_LENGTH} characters`,
+	)
 	// Only `*` / `**` segments (`*`, `**`, `**` then `*`, …) would lock every change of the project.
 	.refine(
 		(glob) => glob.split("/").some((segment) => segment.length > 0 && !/^\*+$/.test(segment)),
@@ -67,12 +71,23 @@ const exclusivePathGlobSchema = z
 
 export const teamProjectSettingsSchema = z
 	.object({
-		exclusivePaths: z.array(exclusivePathGlobSchema).max(TEAM_EXCLUSIVE_PATHS_MAX).optional(),
-		/** The default work start of the project's teams (`TeamProjectSettings.workStart`). */
-		workStart: z.enum(TEAM_WORK_START_MODES).optional(),
+		/** Each glob is one lock with its own holder (Q4), so the list is short. */
+		exclusivePaths: z
+			.array(exclusivePathGlobSchema)
+			.max(
+				TEAM_EXCLUSIVE_PATHS_MAX,
+				`At most ${TEAM_EXCLUSIVE_PATHS_MAX} exclusive paths: each is one lock with its own holder, so list only the few places that need one`,
+			)
+			.refine((globs) => new Set(globs).size === globs.length, "Each exclusive path is listed once")
+			.optional(),
 		/**
-		 * G: accepted (a client sends back the `teams` it read) but never written by this route: the
-		 * confirmed GitHub repository is kept as stored (`team-github-pin.ts`, `PUT …/team-github`).
+		 * The old default work start of the project's teams (removed in P3b: work starts from the
+		 * base's current commit). Still accepted so an old client gets no 400; the route drops it.
+		 */
+		workStart: z.unknown().optional(),
+		/**
+		 * The GitHub repository once confirmed for the server's own pull requests (removed). Still
+		 * accepted so an old client that sends back the `teams` it read gets no 400; the route drops it.
 		 */
 		github: z.unknown().optional(),
 	})

@@ -10,17 +10,23 @@ anchors:
   - server/services/narrator-status-version.ts
   - server/services/__tests__/narrator-persistence-background-attention.test.ts
   - server/services/narrator-turns.ts
+  - server/services/__tests__/narrator-block-storage.test.ts
   - server/services/narrator-turn-timing.ts
   - server/services/narrator-timeline.ts
+  - server/services/narrator-rounds.ts
   - server/services/narrator-export.ts
   - server/routes/narrator-timeline.ts
+  - server/routes/narrator-rounds.ts
   - server/lib/validators/narrator-timeline.ts
+  - server/lib/validators/narrator-rounds.ts
   - server/scripts/benchmark-narrator-history.ts
   - server/services/__tests__/narrator-messages-history.test.ts
   - frontend/lib/api/narrator-timeline.ts
+  - frontend/lib/api/narrator-rounds.ts
   - shared/export-turn-range.ts
   - shared/message-origin.ts
   - shared/narrator-timeline.ts
+  - shared/narrator-rounds.ts
 keywords:
   - narrator_turns
   - PRETEXT_DOCUMENT_CHANGED
@@ -31,8 +37,10 @@ keywords:
   - /api/narrators/:id/export-turns
   - /api/narrators/:id/timeline
   - /api/narrators/:id/timeline/turns
+  - /api/narrators/:id/rounds
   - 会话导出
   - 时间线
+  - 轮次导航
   - 消息数
   - originLabel
   - MessageOrigin
@@ -46,9 +54,10 @@ keywords:
   - getNarratorMessageRefsPort
   - admittedMutation
   - partitionTimeline
+  - listNarratorRounds
   - resolveLazyLineage
 status: draft
-verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
+verified_at: bfb98e4e0f19a78da8783b49c444eae13e857448
 ---
 # 消息与引用
 
@@ -58,7 +67,7 @@ verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
 - `narrator_messages`：`role` 为 user/assistant/system/sys/disp；`contentJson` 存 content blocks，`parentToolUseId` 把子代理消息挂到工具调用下，`bodyRevision` 在模型可见内容变化时事务内递增；`bodyFormat` 为 1（旧式整体 JSON）或 2（块格式，见[块存储](blocks.md)）（`server/db/schema.ts:narratorMessages`）。
 - `narrator_message_refs`：叙述者与消息的 junction，`(narratorId, messageId)` 唯一，`seq` 定序，`isCompact=1` 标记压缩点，`segmentCompactId` 指向隐藏该引用的分段压缩摘要，`injectionConsumedAt` 记录注入何时被收件循环采纳。
 - `seq` 由 `narrators.nextSeq` 单调分配：`narrator-refs/seq-store.ts:claimNextRefSeq` 自增并返回旧值；写事务应经 `seq-floor-tx.ts:dbTransactionWithSeqFloor`，先把计数抬到不低于现有最高 seq，且只在事务提交后才把叙述者标记为已修复（回滚不会留下假标记）。
-- 分页以 `refs.seq` 为游标：默认取尾页，`beforeSeq` 取更旧一页，`afterSeq` 升序取更新部分；查 `limit+1` 判断是否还有更多，单页上限 100（`narrator-messages.ts:getPretextDocumentPage`）。已被分段压缩隐藏的引用（`segmentCompactId` 非空）不进入页。页组装期间文档版本变化会抛 `PRETEXT_DOCUMENT_CHANGED`（409）。
+- 分页以 `refs.seq` 为游标：默认取尾页，`beforeSeq` 取更旧一页，`afterSeq` 升序取更新部分；查 `limit+1` 判断是否还有更多，单页上限 100（`narrator-messages.ts:getPretextDocumentPage`）。已被分段压缩隐藏的引用（`segmentCompactId` 非空）不进入页。页组装期间文档版本变化会抛 `PRETEXT_DOCUMENT_CHANGED`（409）。首屏尾页（未传 `beforeSeq`/`afterSeq`）顺带附带 `rounds` 初始索引，避免冷启动多一次 HTTP 请求。
 - 压缩点：查询“最近 compact”用 `isCompact = 1` 的最大 seq（`narrator-messages.ts` 内 `lastCompactRow` 系列查询）；后续上下文只从该点之后加载，见 [上下文与压缩](../context.md)。
 - 变更类方法（删除消息/块、更新压缩摘要、dismiss 各类提示）在 `narratorMessageQueries` 中统一包了 `admittedMutation`（`narrator-messages.ts` 末尾）。
 - 引用存储有 SQLite 与 PostgreSQL 两种实现：`narrator-refs/store.ts:getNarratorMessageRefsPort` 在绑定了 PG 端口时返回它，否则为 `undefined` 走 SQLite 路径（`assertSqliteNarratorOperation` 在 PG 下拒绝仅 SQLite 的操作）。
@@ -67,7 +76,11 @@ verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
 - 消息数：展示值来自精确引用数，详情数单个叙述者，列表只数当前页的 id（一条分组查询）；`narrators.message_count` 只是只增不减的上界，仅供 `sortBy=messageCount` 排序，不回填，更不能冒充 UI 精确计数（`narrator-message-count.ts`）。`readNarratorMessageRefCountSnapshot` 用 worker-required 的单 SQL 同时观察 `{version,count}`；精确版本缓存最多 256 个会话，旧的 number 返回 API 仍保留。
 - 状态帧计数（`narrator-status-version.ts:committedNarratorStatusPatch`）：提交投影内部取 `messageVersion`，不取上界 `messageCount` 列；按会话 id + 提交版本合并在途精确计数，settled 即删除在途项。只有 worker 快照版本与提交版本相等才附可选 `messageCount`；缺行、版本错配或读取失败省略字段，保留客户端原值，禁止回退主线程计数或上界列。完整 status/substatus 与 panel 快照共用此发布路径，list 快照不新增计数；内部 `messageVersion` 不进入状态帧。
 - 回合行：每次 run 一行 `narrator_turns`，开始时插入 `running`，结束时更新为 completed / interrupted / failed；步数、工具调用、用量只在内存累积，运行期间写入的信封带 `turn_id`（`narrator-turns.ts`）。回合暂停时长以 `turn_paused_ms:` / `turn_pause_started_ms:` 前缀的 substatus 标签记录（`narrator-turn-timing.ts`）。
+- 定时回合的来源不同于模型用量：`startTurnForRuntime` 写 `narrator_turns.usage_json.$scheduledRun`（任务 ID、逻辑运行 ID、执行用户），并在同一事务内关联本会话尚未归属的触发输入；`endTurnForRuntime` 写入用量时保留来源。SQLite 用本地同步短写事务；PostgreSQL 通过类型明确的 PG 连接委托命名异步事务段。精确来源读取在 SQLite 走读 Worker、在 PostgreSQL 走异步查询。
+- 模型采用混合或未验证的异步答复时，回合另记服务端 `$crossRecallRestricted`，保留回执与会话内 Recall；跨会话 Recall 限制随原回合重放，不能通过委派绕过。
+- 精确回放经原助手消息的 `turn_id` 查同会话回合，不从序号窗口或最新注册运行借身份。`narrator-block-storage.test.ts` 覆盖 SQLite Worker 路径及相邻消息、其他会话不能命中；见[中断与恢复](../recovery.md)。
 - 时间线（只读）：`GET /api/narrators/:id/timeline/turns`（最新在前，`before` 为 startedAt 游标，单页最多 50 回合）与 `GET /:id/timeline?turnId=`（缺省取最新回合）；每个 agent 每回合一条连续泳道，分段数上限 2000，每源行数 2000，泳道 16，每泳道子代理 20，深度 2；工具/模型耗时行走 worker 池，按 `(narrator_id, created_at)` 键集分页；大输入（> 16 KiB）不解析摘要。读权限在路由自带的闸门里检查（`narrator-timeline.ts`、`routes/narrator-timeline.ts`、`shared/narrator-timeline.ts:partitionTimeline`）。
+- 轮次索引（只读）：`GET /api/narrators/:id/rounds?beforeSeq=&limit=`（单页默认 200、上限 500，返回按 `seq` 升序）。路由自带 PostgreSQL 准入门（`requireSqliteNarratorSurface`）与读权限检查；查询全走 `readQuery` worker 池，绝不读 `content_json`/`turn_usage_json`，回复扫描按 `seq DESC` 游标分批且设 `MAX_ROUND_REPLY_ROWS_SCANNED=5000` 硬上限与超时/取消（`narrator-rounds.ts`、`routes/narrator-rounds.ts`、`shared/narrator-rounds.ts`）。
 - 导出：`GET /api/narrators/:id/export`（Markdown 或 JSON，可选回合范围）流式分页输出，每页一条带索引的范围查询，字节预算由 SQL 强制；懒分叉的祖先历史用 `resolveLazyLineage` 联合读取，不触发回填写；每处截断都在输出里标注，JSON 以 `"complete": true` 收尾，没有它就是不完整（`narrator-export.ts`、`narrators.ts` 的 `/export`、`/export-turns`）。
 - 消息来源：`MessageOrigin` 为 user / system / assistant，`originLabel` 存 `sourceKey` 或 `sourceKey:detail` 的稳定机器标记（如 `autoContinuation`、`forkNarrator`、`agentMessage`），前端渲染时再走 i18n（`shared/message-origin.ts`）。
 - 基准脚本 `server/scripts/benchmark-narrator-history.ts` 对历史查询跑 EXPLAIN 与计时，不是运行时代码。
@@ -75,8 +88,8 @@ verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
 ## 从哪读起
 - `server/services/narrator-refs/port.ts`：引用端口的操作集（append、insertBefore、copyRefs、page）。
 - `server/services/narrator-messages.ts:narratorMessageQueries`：全部消息读写入口。
-- 前端：`lib/api/narrator-timeline.ts` 是时间线客户端。
-- 测试：`narrator-messages-history.test.ts`、`narrator-refs/__tests__/seq-store-contract.test.ts`、`store-selection.test.ts`、`narrator-timeline.test.ts`、`narrator-export.test.ts`。
+- 前端：`lib/api/narrator-timeline.ts` 是时间线客户端，`lib/api/narrator-rounds.ts` 是轮次索引客户端。
+- 测试：`narrator-messages-history.test.ts`、`narrator-refs/__tests__/seq-store-contract.test.ts`、`store-selection.test.ts`、`narrator-timeline.test.ts`、`narrator-rounds.test.ts`、`narrator-rounds-no-large-fields.test.ts`、`narrator-export.test.ts`。
 
 ## 改它时
 - 动历史表的写入：只能经 `narratorStore` / `narratorPersistence`；新增直接写这些表的模块会被 `narrator-history-writers.guard.test.ts` 拦下（要登记为受审计的写入者）。

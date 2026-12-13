@@ -36,55 +36,26 @@ export const TEAM_DISBAND_NOTE_SOURCE = "team_disband";
 export const TEAM_BRANCH_MAX_LENGTH = 200;
 
 /**
- * Suggested limits for the coordinator's own work (plan §二.2, decision T4: all soft — never
- * refused or truncated; P2 appends a reminder to the tool result when one is exceeded).
+ * Keys of team settings that were removed: the coordinator's suggested limits (P5),
+ * `mergeNeedsPerson` (agents merge with git or gh) and `workStart` (P3b: work starts from the
+ * base's current commit, and the coordinator fetches origin itself). An old client may still send
+ * them, so they are accepted and dropped; stored copies are left out of what is read and removed on
+ * the next settings write.
  */
-export interface CoordinatorLimits {
-	/** Lines changed by one Edit/Write (the larger of old and new text). */
-	editLines: number;
-	/** Lines of one newly created file. */
-	newFileLines: number;
-	/** Files changed in one turn. */
-	filesPerTurn: number;
-	/** Lines returned by one Read. */
-	readLines: number;
-	/** Lines returned by one Grep/Glob. */
-	searchLines: number;
-	/** Bytes of one Bash output. */
-	bashOutputBytes: number;
-	/** Context usage share (percent) above which the team status suggests compacting. */
-	contextPercent: number;
-}
-
-export const DEFAULT_COORDINATOR_LIMITS: Readonly<CoordinatorLimits> = Object.freeze({
-	editLines: 30,
-	newFileLines: 60,
-	filesPerTurn: 3,
-	readLines: 300,
-	searchLines: 100,
-	bashOutputBytes: 8 * 1024,
-	contextPercent: 60,
-});
+export const TEAM_REMOVED_SETTINGS = [
+	"coordinatorLimits",
+	"mergeNeedsPerson",
+	"workStart",
+] as const;
 
 /**
- * Where a team's new work items start (and what `work.sync` brings in):
- * - `remote`: `origin/<base>`, fetched into the remote-tracking ref only (never the local branch
- *   or any working tree);
- * - `local`: the local `<base>` branch as it is.
- * Unset on the team falls back to the project's default, then to `remote` when origin is on
- * GitHub and `local` otherwise ({@link TeamDetail.workStartDefault}).
+ * Team-level settings. No setting is read now; the removed keys
+ * ({@link TEAM_REMOVED_SETTINGS}) are only accepted from old clients and dropped.
  */
-export const TEAM_WORK_START_MODES = ["remote", "local"] as const;
-export type TeamWorkStart = (typeof TEAM_WORK_START_MODES)[number];
-
-/** Team-level settings. Every field is optional; absent means the default. */
 export interface TeamSettings {
-	/** Overrides of {@link DEFAULT_COORDINATOR_LIMITS}. */
-	coordinatorLimits?: Partial<CoordinatorLimits>;
-	/** When true, merging back to the base waits for a person (decision T7's opt-out). */
-	mergeNeedsPerson?: boolean;
-	/** Where new work items start; absent follows the project default ({@link TeamWorkStart}). */
-	workStart?: TeamWorkStart;
+	coordinatorLimits?: unknown;
+	mergeNeedsPerson?: unknown;
+	workStart?: unknown;
 }
 
 /**
@@ -93,11 +64,6 @@ export interface TeamSettings {
  * at once never overwrite each other.
  */
 export type TeamSettingsPatch = { [K in keyof TeamSettings]?: TeamSettings[K] | null };
-
-/** The effective coordinator limits of a team. */
-export function effectiveCoordinatorLimits(settings: TeamSettings | null | undefined) {
-	return { ...DEFAULT_COORDINATOR_LIMITS, ...(settings?.coordinatorLimits ?? {}) };
-}
 
 /** What the caller may do with a team: write = member, read = onlooker. */
 export type TeamAccess = "read" | "write";
@@ -124,12 +90,6 @@ export interface TeamSummary {
 export interface TeamDetail extends TeamSummary {
 	brief: string;
 	settings: TeamSettings;
-	/**
-	 * Where new work items start when the team sets nothing: the project's default, else `remote`
-	 * when origin is on GitHub and `local` otherwise. Null while the repository's origin is still
-	 * being looked at.
-	 */
-	workStartDefault?: TeamWorkStart | null;
 }
 
 export interface TeamListResponse {
@@ -163,7 +123,7 @@ export const TEAM_EVENT_DETAIL_MAX_BYTES = 8 * 1024;
 export const TEAM_EVENT_ACTOR_KINDS = ["person", "agent", "system"] as const;
 export type TeamEventActorKind = (typeof TEAM_EVENT_ACTOR_KINDS)[number];
 
-/** Team-level event kinds recorded by P1 (overruns and decisions aside). Later PRs add their own. */
+/** Team-level event kinds recorded by P1 (decisions aside). Later PRs add their own. */
 export const TEAM_LEVEL_EVENT_KINDS = [
 	"team.created",
 	"team.brief",
@@ -173,30 +133,20 @@ export const TEAM_LEVEL_EVENT_KINDS = [
 ] as const;
 export type TeamEventKind =
 	| (typeof TEAM_LEVEL_EVENT_KINDS)[number]
-	| CoordinatorOverrunEventKind
 	| typeof TEAM_DECISION_EVENT_KIND;
 
-// ── P2: coordinator reminders and team status ────────────────────────────────
-
-/** The per-call limits a coordinator's tool call can go over (context use is a status note). */
-export const COORDINATOR_OVERRUN_KINDS = [
-	"editLines",
-	"newFileLines",
-	"filesPerTurn",
-	"readLines",
-	"searchLines",
-	"bashOutputBytes",
-] as const;
-export type CoordinatorOverrunKind = (typeof COORDINATOR_OVERRUN_KINDS)[number];
-
-/** Event kind prefix of a recorded overrun: `coordinator.overrun.<CoordinatorOverrunKind>`. */
-export const COORDINATOR_OVERRUN_EVENT_PREFIX = "coordinator.overrun.";
-export type CoordinatorOverrunEventKind =
-	`${typeof COORDINATOR_OVERRUN_EVENT_PREFIX}${CoordinatorOverrunKind}`;
+// ── P2: team status ─────────────────────────────────────────────────────────
 
 /**
- * A decision the coordinator took on people's behalf (plan §二.14 "决定替人做了要说"), with
- * `detail_json.summary`. The team status lists the latest few; P3's Team tool writes them.
+ * Event kind prefix of an old coordinator limit overrun (`coordinator.overrun.<kind>`, P2). P5
+ * removed the limits: nothing writes these now, but old rows stay in the activity feed.
+ */
+export const COORDINATOR_OVERRUN_EVENT_PREFIX = "coordinator.overrun.";
+
+/**
+ * A decision the coordinator took on people's behalf, with `detail_json.summary`. P6a removed the
+ * Team `decision` action (the coordinator says it in its report): nothing writes these now, but
+ * old rows stay readable in the activity feed.
  */
 export const TEAM_DECISION_EVENT_KIND = "team.decision";
 
@@ -208,23 +158,29 @@ export const TEAM_STATUS_CADENCE_MS = 10 * 60_000;
 // ── P3: work item lifecycle ──────────────────────────────────────────────────
 
 /**
- * The coordinator's `Team` tool actions (plan §二.4). Merging is never the coordinator's: a member
- * merges a ready item from the team page (locally, or through a GitHub pull request, M and G);
- * integration actions (`integrate`) are deferred.
+ * The coordinator's `Team` tool actions (plan §二.4). Merging is the agents' (P1a): the
+ * coordinator or a worker merges with git / gh and reports it with `work.merged`, which the
+ * server checks against the base and records.
  */
 export const TEAM_TOOL_ACTIONS = [
 	"work.list",
 	"work.create",
 	"work.review",
 	"work.ready",
-	"work.sync",
 	"work.cancel",
 	/** D: replace a queued item's dependencies (`dependsOn`). */
 	"work.update",
+	/** P1a: record that an agent merged the item (its commit is checked to be in the base). */
+	"work.merged",
+	/** Q4: give one exclusive path's lock to a running member of the team (or transfer it). */
+	"lock.assign",
+	/** Q4: release one exclusive path's lock this team holds. */
+	"lock.release",
+	/** Q4: list the project's exclusive paths and who holds each. */
+	"lock.status",
 	"brief",
 	"checkin",
 	"cleanup",
-	"decision",
 ] as const;
 export type TeamToolAction = (typeof TEAM_TOOL_ACTIONS)[number];
 
@@ -242,8 +198,6 @@ export const TEAM_DEFAULT_WORK_KIND = "change";
 export const TEAM_WORK_TITLE_MAX_LENGTH = 200;
 /** Longest branch hint (English words naming a work item's branch) `work.create` takes. */
 export const TEAM_WORK_BRANCH_HINT_MAX_LENGTH = 80;
-/** Text budget (UTF-8 bytes) of a decision recorded on people's behalf. */
-export const TEAM_DECISION_MAX_BYTES = 2 * 1024;
 /** Bounds of a check-in delay in minutes: at least five minutes, at most one day. */
 export const TEAM_CHECKIN_MIN_MINUTES = 5;
 export const TEAM_CHECKIN_MAX_MINUTES = 24 * 60;
@@ -260,17 +214,24 @@ export const TEAM_WORK_EVENT_KINDS = [
 	"work.start_failed",
 	"work.review",
 	"work.ready",
-	"work.sync",
 	"work.cancelled",
 	"work.cleanup",
 	"team.checkin",
+	// P6a removed the Team `work.sync` and `decision` actions and the panels' return: the three
+	// kinds below are no longer written, and kept so old rows read.
+	/** A base sync handed to the item's worker. */
+	"work.sync",
 	TEAM_DECISION_EVENT_KIND,
 	/** R: a person sent the item back with a reason (`TEAM_WORK_RETURNED_EVENT_KIND`). */
 	"work.returned",
 	/** D: the coordinator set or replaced an item's dependencies. */
 	"work.dependencies_changed",
+	/** P3a: the coordinator moved an unfinished item to another base (the record only). */
+	"work.base_changed",
 	/** D: the last dependency of a queued item merged; the coordinator was told it can start. */
 	"work.unblocked",
+	// The server's own merge (M) and pull requests (G) are gone (merging is the agents', recorded
+	// with work.merged): the kinds below are no longer written, and kept so old rows read.
 	/** M: a member asked to merge the item (or to fast-forward a prepared merge). */
 	"work.merge_requested",
 	/** M: the merge did not happen (conflicts, the base or the branch moved, a refusal). */
@@ -384,19 +345,15 @@ export interface TeamBoardItem {
 	lastReview: TeamReviewVerdict | null;
 	/** Whether a worktree is still recorded (finished items with one can be cleaned). */
 	hasWorktree: boolean;
-	/** Project-level exclusive lock key, when the item holds one. */
-	exclusiveKey: string | null;
 	createdAt: string;
 	updatedAt: string;
 	/** R: what a working or waiting worker did last; absent or null otherwise. */
 	activity?: TeamWorkerActivity | null;
 	/**
-	 * D: the items this one waits for (at most {@link TEAM_WORK_DEPENDENCIES_MAX}), oldest created
-	 * first (ties by id).
+	 * D: the items this one waits for to merge (a reminder, never a start gate; at most
+	 * {@link TEAM_WORK_DEPENDENCIES_MAX}), oldest created first (ties by id).
 	 */
 	dependsOn?: TeamWorkDependencyRef[];
-	/** M: a ready item's merge state, as the 等你处理 card shows it (absent otherwise). */
-	merge?: TeamWorkMergeSummary;
 }
 
 export interface TeamBoardColumnPage {
@@ -539,29 +496,7 @@ export interface TeamPageSummary {
 	 * {@link TEAM_HELD_WORKTREES_LIMIT} + 1: the team cannot be disbanded until they are cleaned.
 	 */
 	heldWorktreeCount?: number;
-	/**
-	 * Merge work that moves without an event (optional: an older server does not send it). See
-	 * {@link TeamMergeActivity}.
-	 */
-	mergeActivity?: TeamMergeActivity;
 }
-
-/**
- * M/G: what the ready cards' merge state depends on beyond the team's events — a merge job
- * starting, changing phase and ending (a job that succeeds writes nothing when it ends), a pull
- * request read running and what it found (state, checks, review; no event unless it is a
- * transition), and the project's hosting read (「检查中」 until it is). `revision` changes whenever
- * any of them does: the page reads the board again. `busy` counts the jobs and the reads someone
- * asked for running now (the background pass reads quietly): the summary keeps its quickest poll
- * meanwhile (each is bounded: a job by its deadline, a read by gh's timeouts).
- */
-export interface TeamMergeActivity {
-	busy: number;
-	revision: string;
-}
-
-/** Ready items of a team whose pull request reads the merge activity looks at. */
-export const TEAM_MERGE_ACTIVITY_ITEMS = 100;
 
 /** Finished items holding a worktree the summary counts (one more means "more"). */
 export const TEAM_HELD_WORKTREES_LIMIT = 50;
@@ -589,53 +524,35 @@ export const TEAM_OVERLAP_NOTICE_INTERVAL_MS = 10 * 60_000;
  */
 export const TEAM_CHANGED_DIR_SUFFIX = "/";
 
-/** Most exclusive path globs one project lists, and their UTF-8 budget serialized. */
-export const TEAM_EXCLUSIVE_PATHS_MAX = 50;
+/**
+ * Most exclusive path globs one project lists (people edit the list in the project settings;
+ * each glob is one lock with its own holder), and their UTF-8 budget serialized.
+ */
+export const TEAM_EXCLUSIVE_PATHS_MAX = 10;
 export const TEAM_EXCLUSIVE_PATHS_MAX_BYTES = 4 * 1024;
 export const TEAM_EXCLUSIVE_PATH_MAX_LENGTH = 200;
 
 /**
- * The lock key a work item holds while its changes touch the project's exclusive paths: one lock
- * per project (`team_work_items (project_id, exclusive_key)` is unique), taken at `work.ready`,
- * released when the holder is merged or cancelled, or by a person with project manage access.
- */
-export const TEAM_EXCLUSIVE_LOCK_KEY = "paths";
-
-/**
  * Teams settings of a project (`projects.chapter_settings.teams`). Example for NarraFork itself,
- * where only one in-flight branch may add a migration:
+ * where one agent at a time keeps the migrations:
  * `{ "exclusivePaths": ["drizzle/**", "drizzle-postgres/**", "server/db/schema.ts"] }`.
  * Nothing is filled in automatically.
  */
 export interface TeamProjectSettings {
 	/**
-	 * Where new work items of this project's teams start unless a team says otherwise
-	 * ({@link TeamWorkStart}); absent: `remote` when origin is on GitHub, else `local`.
-	 */
-	workStart?: TeamWorkStart;
-	/**
-	 * G: the GitHub repository the project's pull requests go to, as a person with project manage
-	 * permission confirmed it. Written only by `PUT …/team-github` (never the project PATCH).
-	 */
-	github?: TeamGithubTarget;
-	/**
-	 * Path globs (relative to the repository root, `**` for any depth) only one item may change at
-	 * a time. `dir/` is stored as `dir/**`; a bare name without glob characters (`drizzle`) covers
-	 * that file or directory and everything under it.
+	 * Path globs (relative to the repository root, `**` for any depth) only their lock's holder
+	 * (one agent a coordinator assigns, `team_path_locks`) may change with its file writes; with no
+	 * holder, no agent may. At most {@link TEAM_EXCLUSIVE_PATHS_MAX}. `dir/` is stored as `dir/**`;
+	 * a bare name without glob characters (`drizzle`) covers that file or directory and everything
+	 * under it.
 	 */
 	exclusivePaths?: string[];
 }
 
-/** G: a project's confirmed GitHub repository (`host/owner/repo`), who confirmed it and when. */
-export interface TeamGithubTarget {
-	host: string;
-	owner: string;
-	repo: string;
-	confirmedBy: string | null;
-	confirmedAt: string | null;
-}
-
-/** Events written by X. */
+/**
+ * Events written by X. The three `work.exclusive_*` kinds are the old ready-time lock's: no longer
+ * written, still shown in the activity of teams that recorded them.
+ */
 export const TEAM_OVERLAP_EVENT_KINDS = [
 	"work.merged",
 	"work.overlap",
@@ -644,6 +561,20 @@ export const TEAM_OVERLAP_EVENT_KINDS = [
 	"work.exclusive_released",
 ] as const;
 export type TeamOverlapEventKind = (typeof TEAM_OVERLAP_EVENT_KINDS)[number];
+
+/**
+ * Q4: events of the exclusive paths' locks, team-level (no work item), on the holder's team:
+ * a coordinator assigned or transferred one (`lock.assigned`, detail `{ pattern, holder,
+ * previous }`), it was released (`lock.released`, detail `{ pattern, holder, reason }`: the
+ * coordinator, a person (`forced`), or automatically), and a work item's branch changed paths
+ * under a lock its worker does not hold (`lock.violation`, on that item, recorded once per set).
+ */
+export const TEAM_PATH_LOCK_EVENT_KINDS = [
+	"lock.assigned",
+	"lock.released",
+	"lock.violation",
+] as const;
+export type TeamPathLockEventKind = (typeof TEAM_PATH_LOCK_EVENT_KINDS)[number];
 
 /** How much of a work item the reader may see. */
 export type TeamOverlapAccess = "member" | "reader" | "hidden";
@@ -663,7 +594,6 @@ export interface TeamOverlapItemRef {
 	id?: string;
 	state?: TeamWorkItemState;
 	branch?: string | null;
-	exclusiveKey?: string | null;
 }
 
 export interface TeamOverlapEntry {
@@ -674,13 +604,31 @@ export interface TeamOverlapEntry {
 	items: TeamOverlapItemRef[];
 }
 
-export interface TeamExclusiveLockView {
-	key: string;
-	holder: TeamOverlapItemRef;
-	/** The reader may force-release it (project manage access). */
+/**
+ * Q4: who holds one exclusive path, as one person may see it: a reader of the holder's team sees
+ * the team and the holder (alias and id); anyone else only that another team holds it.
+ */
+export interface TeamPathLockHolderView {
+	access: TeamOverlapAccess;
+	teamId?: string;
+	teamName?: string;
+	/** Reader and member: the holder narrator and its alias. */
+	id?: string;
+	label?: string;
+	assignedAt?: string;
+}
+
+/** One exclusive path of a project and its holder (null: nobody holds it). */
+export interface TeamPathLockView {
+	pattern: string;
+	holder: TeamPathLockHolderView | null;
+}
+
+/** `GET /api/projects/:projectId/path-locks`. */
+export interface TeamPathLocksResponse {
+	paths: TeamPathLockView[];
+	/** The reader may force-release a holder (project manage access). */
 	canRelease: boolean;
-	/** The holder's id, for the release call (only when the reader may release it). */
-	holderId?: string;
 }
 
 /** `GET /api/projects/:projectId/team-overlaps`. */
@@ -697,7 +645,6 @@ export interface TeamOverlapResponse {
 	/** Entries not listed (over {@link TEAM_OVERLAP_LIST_LIMIT}). */
 	moreEntries: number;
 	exclusivePaths: string[];
-	locks: TeamExclusiveLockView[];
 }
 
 // ── M1: several people in one team ───────────────────────────────────────────
@@ -820,14 +767,20 @@ export const TEAM_WORK_DIFF_MAX_BYTES = 64 * 1024;
 
 /**
  * Event of a person sending a work item back to its worker with a reason (from in review or
- * ready to in progress). Counted as a review round with a blocker verdict, so the item needs a
- * new clear review before it can be ready again.
+ * ready to in progress), counted as a review round with a blocker verdict. P6a removed the
+ * return: a person asks for changes as a message to the coordinator now. Nothing writes these,
+ * but old rows stay readable in the activity feed and the drawer's review rounds.
  */
 export const TEAM_WORK_RETURNED_EVENT_KIND = "work.returned";
-/** States a person may return an item from. */
-export const TEAM_RETURNABLE_STATES: readonly TeamWorkItemState[] = ["in_review", "ready"];
-/** Characters of a return reason. */
+/** Characters of an old return reason (reading old `work.returned` rows). */
 export const TEAM_RETURN_REASON_MAX_LENGTH = 2000;
+/**
+ * States whose drawer offers its bar of requests to the coordinator (request changes, merge),
+ * each sent as the person's own message.
+ */
+export const TEAM_COORDINATOR_REQUEST_STATES: readonly TeamWorkItemState[] = ["in_review", "ready"];
+/** Characters of the change request a person types in the drawer. */
+export const TEAM_CHANGE_REQUEST_MAX_LENGTH = 2000;
 /**
  * Characters of a review round's findings text (`work.review`'s `summary`). Small enough that
  * the event detail stays under {@link TEAM_EVENT_DETAIL_MAX_BYTES} even when every character
@@ -877,10 +830,11 @@ export interface TeamWorkItemDetail {
 	/** The item's own events, oldest first, at most {@link TEAM_WORK_EVENTS_LIMIT} (the newest). */
 	events: TeamActivityEvent[];
 	eventsMore: boolean;
-	/** The caller may return it now (member, active team, a returnable state). */
-	canReturn: boolean;
-	/** M: merging it back into its base, for a `ready` item (absent otherwise). */
-	merge?: TeamWorkMergeView;
+	/**
+	 * The caller may send the coordinator requests about it now, as their own message (member
+	 * with project write, active team, a state in {@link TEAM_COORDINATOR_REQUEST_STATES}).
+	 */
+	canMessageCoordinator: boolean;
 	/**
 	 * D: items of this team that depend on this one, oldest created first, at most
 	 * {@link TEAM_WORK_DEPENDENTS_LIMIT}.
@@ -896,13 +850,6 @@ export interface TeamWorkFileDiff {
 	truncated: boolean;
 }
 
-/** `POST …/teams/:teamId/work/:itemId/return`. */
-export interface TeamWorkReturnResponse {
-	item: TeamBoardItem;
-	/** Whether the note reached the coordinator (it relays the reason to the worker). */
-	delivered: boolean;
-}
-
 // ── D: dependencies between work items ───────────────────────────────────────
 
 /** Most dependencies one work item may have. */
@@ -911,18 +858,19 @@ export const TEAM_WORK_DEPENDENCIES_MAX = 20;
 export const TEAM_WORK_DEPENDENTS_LIMIT = 50;
 
 /**
- * Injection source of the note a coordinator gets when the last dependency of a queued item
- * merged (woken when idle, like `team_return`).
+ * Injection source of the reminder a coordinator gets when a merge leaves dependents with no
+ * dependency still to merge (one note per merge, woken when idle).
  */
 export const TEAM_UNBLOCKED_NOTE_SOURCE = "team_unblocked";
 
 /**
- * Whether a dependency in this state lets its dependent start: only `merged` does. `ready` does
- * not (the dependent's branch would start from a base without it); `cancelled` blocks until the
- * coordinator removes or replaces it.
+ * Whether a dependency in this state is still to merge: every state but the finished ones. A
+ * merged one is done; a cancelled one never merges, so nothing waits for it (the panels show it
+ * struck through). Dependencies never gate a start: they only decide when the coordinator is
+ * reminded that a dependent's dependencies all landed.
  */
-export function dependencySatisfied(state: TeamWorkItemState): boolean {
-	return state === "merged";
+export function dependencyPending(state: TeamWorkItemState): boolean {
+	return !TEAM_WORK_ITEM_FINISHED_STATES.includes(state);
 }
 
 /** Another work item of the same team, as a dependency or a dependent. */
@@ -930,316 +878,39 @@ export interface TeamWorkDependencyRef {
 	id: string;
 	title: string;
 	state: TeamWorkItemState;
-	/**
-	 * Set (on a dependency, never on a dependent) when it was made from another base branch than
-	 * the dependent: its merge lands in a base the dependent's branch never brings in, so it never
-	 * satisfies the dependency. Only rows written before the check existed can have it; the
-	 * coordinator removes or replaces it.
-	 */
-	baseMismatch?: { dependencyBase: string | null; dependentBase: string | null };
 }
 
-/**
- * Whether a dependency lets its dependent start: merged ({@link dependencySatisfied}) into the
- * dependent's own base.
- */
-export function dependencyResolved(dependency: {
-	state: TeamWorkItemState;
-	baseMismatch?: unknown;
-}): boolean {
-	return dependencySatisfied(dependency.state) && !dependency.baseMismatch;
-}
-
-/** The dependencies an item still waits for (not resolved), in the given order. */
-export function dependencyBlockers<T extends { state: TeamWorkItemState; baseMismatch?: unknown }>(
+/** The dependencies an item still waits for to merge ({@link dependencyPending}), in order. */
+export function pendingDependencies<T extends { state: TeamWorkItemState }>(
 	dependsOn: readonly T[] | undefined,
 ): T[] {
-	return (dependsOn ?? []).filter((dependency) => !dependencyResolved(dependency));
+	return (dependsOn ?? []).filter((dependency) => dependencyPending(dependency.state));
 }
 
-// ── M: merging a work item back into its base ────────────────────────────────
+/** One branch a team's base can be chosen from: a local name, or a remote one (`origin/main`). */
+export interface TeamBaseBranchEntry {
+	name: string;
+	committedAt: string | null;
+}
 
 /**
- * How a ready item is merged:
- * - `local`: NarraFork computes the merge commit in the object store and fast-forwards the base
- *   branch where it is not checked out; where it is, the merge is prepared and a person
- *   fast-forwards that checkout explicitly;
- * - `github`: origin is on GitHub (github.com, or a GitHub Enterprise host gh is logged in to):
- *   the item's branch is pushed, a pull request opened, and merged there through `gh`;
- * - `checking`: the repository's origin is still being looked at.
+ * P3a: `GET /projects/:projectId/teams/branches`, the project repository's branches for the base
+ * pickers of the dialogs that have no session yet (project read). When git fails or is slow the
+ * answer is still 200 with `available: false`: the dialog falls back to a text field, and the
+ * team route checks the typed base itself (`TEAM_BASE_BRANCH_UNRESOLVED`).
  */
-export type TeamMergeMode = "local" | "github" | "checking";
-
-/** What a running merge job is doing. */
-export const TEAM_MERGE_PHASES = [
-	"queued",
-	"checking",
-	"merging",
-	"updating",
-	"fast_forwarding",
-	/** G: pushing the item's head to its branch on GitHub. */
-	"pushing",
-	/** G: finding or opening the pull request. */
-	"opening",
-] as const;
-export type TeamMergePhase = (typeof TEAM_MERGE_PHASES)[number];
-
-/** Why the merge button is disabled for this caller (null: enabled). */
-export const TEAM_MERGE_DISABLED_REASONS = [
-	"not_ready",
-	"team_archived",
-	"merging",
-	"worker_running",
-	"checking",
-	/** G: origin is on GitHub, but gh is not installed (or does not run) on the host. */
-	"gh_missing",
-	/** G: gh is not logged in to that host. */
-	"gh_logged_out",
-	/** G: gh's account may not write to the repository. */
-	"gh_no_permission",
-	/** G: the repository is archived on GitHub. */
-	"gh_repo_archived",
-	/** G: gh could not read the repository (offline, not found, an error). */
-	"gh_unavailable",
-	/** G: no person confirmed the GitHub repository yet, and this caller may not (manage only). */
-	"github_unconfirmed",
-	/** G: origin now resolves to another repository than the one confirmed. */
-	"github_target_changed",
-	/** G: the repository's own configuration redirects origin (a push URL or a rewrite). */
-	"remote_config_unsafe",
-	"base_remote",
-	"git_too_old",
-] as const;
-export type TeamMergeDisabledReason = (typeof TEAM_MERGE_DISABLED_REASONS)[number];
-
-/** Why 「在该目录中快进」 is not offered (only the copyable command is). */
-export const TEAM_FAST_FORWARD_BLOCKERS = [
-	"stale",
-	"not_on_base",
-	"operation_in_progress",
-	"index_locked",
-	"sessions_running",
-	"local_config",
-	"other_repository",
-	"altered_history",
-	"unsafe_path",
-	"unreadable",
-] as const;
-export type TeamFastForwardBlocker = (typeof TEAM_FAST_FORWARD_BLOCKERS)[number];
-
-/** Most conflicting files a `work.merge_failed` event lists. */
-export const TEAM_MERGE_CONFLICTS_MAX = 50;
-
-/** Private ref a prepared merge commit is kept at (out of `git branch`, safe from gc). */
-export const TEAM_MERGE_REF_PREFIX = "refs/narrafork/team-merges/";
-
-/** The newest merge outcome of a ready item since it became ready. */
-export type TeamWorkMergeOutcome =
+export type TeamBaseBranchesResponse = {
+	/** The project's default branch (a new team's default base), when it has one. */
+	defaultBranch: string | null;
+} & (
 	| {
-			kind: "failed";
-			/** `conflict`, or an error code (`TEAM_MERGE_BASE_MOVED`, `TEAM_WORK_ITEM_HEAD_MOVED`, …). */
-			code: string;
-			message: string | null;
-			/** Conflicting files, at most {@link TEAM_MERGE_CONFLICTS_MAX}. */
-			conflicts?: string[];
-			/** More conflicting files than listed. */
-			more?: boolean;
-			at: string;
+			available: true;
+			/** The branch the project's checkout is on; null when detached or unborn. */
+			branch: string | null;
+			/** Most recently committed first, at most `GIT_BRANCH_LIST_LIMIT` each. */
+			local: TeamBaseBranchEntry[];
+			remote: TeamBaseBranchEntry[];
+			truncated: boolean;
 	  }
-	| {
-			kind: "prepared";
-			/** The merge commit, kept at {@link TEAM_MERGE_REF_PREFIX}`<itemId>`. */
-			mergeCommit: string;
-			/** The base commit the merge was computed on. */
-			baseSha: string;
-			/** The checkout the base branch is checked out in. */
-			checkedOutAt: string;
-			at: string;
-			/**
-			 * The newest 「在该目录中快进」 that failed since: the prepared merge stays, so it can be tried
-			 * again (or the command run by hand); the files git named, when it refused.
-			 */
-			fastForwardFailure?: {
-				code: string;
-				message: string | null;
-				files?: string[];
-				blocker?: string;
-				at: string;
-			};
-	  };
-
-/**
- * What a merge job does: `merge` (the local merge), `fast_forward` (a prepared merge in a person's
- * checkout), `pull_request` (G: push the branch and open or update its pull request), `pr_merge`
- * (G: merge the pull request on GitHub).
- */
-export type TeamMergeJobKind = "merge" | "fast_forward" | "pull_request" | "pr_merge";
-
-/** G: how GitHub merges a pull request (`gh pr merge --merge / --squash / --rebase`). */
-export const TEAM_PR_MERGE_METHODS = ["merge", "squash", "rebase"] as const;
-export type TeamPrMergeMethod = (typeof TEAM_PR_MERGE_METHODS)[number];
-
-/** G: GitHub's merge state of a pull request (`mergeStateStatus`). */
-export type TeamPrMergeState =
-	| "CLEAN"
-	| "HAS_HOOKS"
-	| "UNSTABLE"
-	| "BLOCKED"
-	| "BEHIND"
-	| "DIRTY"
-	| "DRAFT"
-	| "UNKNOWN";
-
-/** G: the merge states in which 「合并 PR」 is offered. */
-export const TEAM_PR_MERGEABLE_STATES: readonly TeamPrMergeState[] = [
-	"CLEAN",
-	"HAS_HOOKS",
-	"UNSTABLE",
-];
-
-/** G: why 「合并 PR」 is not offered now (null: it is). */
-export const TEAM_PR_MERGE_BLOCKERS = [
-	/** The pull request's state was not read yet. */
-	"checking",
-	/** The pull request carries an older head: 「更新 PR」 first. */
-	"head_stale",
-	"draft",
-	/** Review, required checks or branch protection. */
-	"blocked",
-	/** The base moved on: GitHub wants the branch brought up to date. */
-	"behind",
-	/** It conflicts with the base. */
-	"dirty",
-	/** GitHub has not computed it yet: try again shortly. */
-	"unknown",
-	/** Already queued for merging. */
-	"queued",
-	"closed",
-	/** The repository allows no merge method gh may use. */
-	"no_method",
-] as const;
-export type TeamPrMergeBlocker = (typeof TEAM_PR_MERGE_BLOCKERS)[number];
-
-/** G: a pull request's checks, summarised (`gh pr checks` buckets). */
-export interface TeamPrChecks {
-	/** `failing` when any failed, else `pending` while any runs, else `passing`; `none` without. */
-	state: "passing" | "failing" | "pending" | "none";
-	pass: number;
-	fail: number;
-	pending: number;
-	skipping: number;
-	total: number;
-	/** At most {@link TEAM_PR_CHECK_FAILURES_MAX} failed checks. */
-	failures: { name: string; link: string | null }[];
-}
-
-/** Most failed checks a pull request's summary names. */
-export const TEAM_PR_CHECK_FAILURES_MAX = 10;
-
-/** G: a ready item's pull request as last read from GitHub (cards read a cache, never gh). */
-export interface TeamWorkPullRequest {
-	number: number;
-	url: string;
-	/** The repository it is in (`host/owner/repo`): always the one pull requests go to now. */
-	repository: string;
-	/** Null until its state was read. */
-	state: "OPEN" | "CLOSED" | "MERGED" | null;
-	isDraft: boolean;
-	/** Whether the pull request carries the item's ready head (else 「更新 PR」). */
-	headMatches: boolean;
-	mergeState: TeamPrMergeState | null;
-	review: "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | null;
-	checks: TeamPrChecks | null;
-	/** GitHub queued the merge (a merge queue, or auto-merge). */
-	queued: boolean;
-	/** When the state was read (ISO), null before. */
-	checkedAt: string | null;
-	/** A read runs now (the drawer polls until it ends). */
-	refreshing: boolean;
-	/** The last read failed: gh's complaint, cut short. */
-	error: string | null;
-	/** The methods the repository allows, the default first. */
-	methods: TeamPrMergeMethod[];
-	/** Whether 「合并 PR」 is offered to this caller now. */
-	canMergePr: boolean;
-	mergeBlocker: TeamPrMergeBlocker | null;
-	/** The caller may ask GitHub for its state now (a member with project write). */
-	canRefresh: boolean;
-}
-
-/** A ready item's merge state as a card shows it. */
-export interface TeamWorkMergeSummary {
-	mode: TeamMergeMode;
-	/** The running job's phase; null when nothing runs. */
-	phase: TeamMergePhase | null;
-	/** What the running job does. */
-	job: TeamMergeJobKind | null;
-	/** The newest outcome's kind since the item became ready (or since the last request). */
-	outcome: "conflict" | "failed" | "prepared" | null;
-	/**
-	 * The caller may press the main action now (a member): 「合并到 {{base}}」 locally, 「发起 PR」 /
-	 * 「更新 PR」 / 「重新发起 PR」 in GitHub mode.
-	 */
-	canMerge: boolean;
-	disabledReason: TeamMergeDisabledReason | null;
-	/** G: the item's pull request (GitHub mode, once one was opened); null otherwise. */
-	pr?: TeamWorkPullRequest | null;
-	/**
-	 * G: where pull requests go: `target` is what origin resolves to now (`host/owner/repo`),
-	 * `pinned` what a person confirmed (null: not yet); `canConfirm` whether this caller may
-	 * confirm it (project manage), which 「发起 PR」 asks for first when nothing is pinned.
-	 */
-	github?: { target: string | null; pinned: string | null; canConfirm: boolean };
-}
-
-/** G: `PUT /projects/:projectId/team-github`: the confirmed repository (null: cleared). */
-export interface TeamGithubPinResponse {
-	pinned: TeamGithubTarget | null;
-	/** What origin resolves to now, when known. */
-	detected: string | null;
-}
-
-/** A ready item's merge state in the drawer. */
-export interface TeamWorkMergeView extends TeamWorkMergeSummary {
-	/** The newest outcome in full (conflict list, the prepared merge). */
-	detail: TeamWorkMergeOutcome | null;
-	/**
-	 * A prepared merge: whether 「在该目录中快进」 is offered, why not, and the command a person can
-	 * run instead.
-	 */
-	fastForward?: {
-		available: boolean;
-		blocker: TeamFastForwardBlocker | null;
-		/** Sessions running in that checkout (outside `.worktrees/`). */
-		runningSessions: number;
-		/** NarraFork terminals open there: a warning only. */
-		terminals: number;
-		/**
-		 * What a person can run there instead (asserts the branch, fast-forwards to the prepared
-		 * commit); null when the checkout is off the base, stale or another repository.
-		 */
-		command: { sh: string; powershell: string; preferred: "sh" | "powershell" } | null;
-		/** The files the fast-forward writes there (prepared base → merge commit), bounded. */
-		files: string[];
-		filesMore: boolean;
-	};
-}
-
-/**
- * `POST …/work/:itemId/merge`, `…/merge/fast-forward` and `…/pr/merge`: accepted, running in the
- * background.
- */
-export interface TeamWorkMergeResponse {
-	itemId: string;
-	job: TeamMergeJobKind;
-	phase: TeamMergePhase;
-}
-
-/** G: `POST …/work/:itemId/pr/refresh`: a read of the pull request started (or already runs). */
-export interface TeamWorkPrRefreshResponse {
-	itemId: string;
-	refreshing: boolean;
-}
-
-/** Injection source of the note a coordinator gets when a merge lands or needs its worker. */
-export const TEAM_MERGE_NOTE_SOURCE = "team_merge";
+	| { available: false; reason: "not_git" | "failed" | "timeout" }
+);

@@ -56,7 +56,11 @@ import {
 } from "../sidecar-body";
 import { isClearedToolOutput } from "../storage-retention";
 import { normalizeSubagentNestedSummary, type SubagentNestedAgent } from "../subagent-nested";
-import { subagentResultText } from "../subagent-result-text";
+import {
+	agentCardSessionId,
+	readAgentLaunchReceipt,
+	subagentResultText,
+} from "../subagent-result-text";
 import { type FileChangeTiming, resolveToolDisplayDurationMs } from "../tool-display-duration";
 
 type ToolTimingRecord = Partial<
@@ -131,13 +135,13 @@ import {
 	STREAMING_MESSAGE_ID,
 } from "./streaming-live-blocks";
 import { contextUpdateKeys, taskNoticeFromBody, taskNoticeFromContextUpdate } from "./task-notice";
+import { teamStatusNoticeFromInjection } from "./team-status-notice";
 import { TEXT_PREVIEW_MAX_CHARS } from "./text-preview";
 import {
 	type ClassifyToolDetailInput,
 	classifyToolDetail,
 	describeToolBody,
 	isTruncated,
-	parseLiveOutputChars,
 	resolveFileDiffStats,
 	type ToolCappedDetail,
 	toolInputFieldRange,
@@ -378,12 +382,6 @@ export interface AdapterToolItem {
 			 * `subagentRevision`.
 			 */
 			fileChanges?: unknown;
-			/**
-			 * The child is currently taken over by the user. Reaches the card through
-			 * the reconnect catch-up snapshot (the live path writes `_takenOver` on the
-			 * block instead), so both sources are consulted — see `resolveTakenOver`.
-			 */
-			takenOver?: boolean;
 			/** Follow/fallback decision for `__parent__` children (height-neutral badge). */
 			modelInheritance?: unknown;
 			/**
@@ -392,12 +390,6 @@ export interface AdapterToolItem {
 			 */
 			nested?: unknown;
 		} | null;
-		/**
-		 * The subagent this call is waiting on is TAKEN OVER by the user, so the call
-		 * is blocked until the user releases it. Server-derived; painted as a badge in
-		 * the card's already-fixed header row.
-		 */
-		_takenOver?: boolean;
 		[key: string]: unknown;
 	};
 }
@@ -422,38 +414,6 @@ export function resolveToolDetailRef(item: AdapterToolItem): AdapterToolDetailRe
 		...(messageId && messageId !== "__streaming__" ? { messageId } : {}),
 		...(typeof attempt === "number" ? { executionAttempt: attempt } : {}),
 	};
-}
-
-/**
- * Whether this call should show the "taken over by user" badge.
- *
- * Two sources, because they cover different moments and neither is redundant:
- *   - `tc._takenOver`               — message load + the live takeover patch
- *   - `_subagentActivity.takenOver` — the reconnect catch-up snapshot
- *
- * GATED ON A NON-TERMINAL STATUS, and that gate is load-bearing rather than
- * cosmetic. Takeover state is cleared inside the subagent loop at several points
- * that do NOT broadcast (see the handoff branches in narrator-session.ts), so a
- * card can hold a stale `true` after its call has already finished. A FINISHED
- * call is never blocked on anything, so its badge would be a lie about why the
- * session is stuck — and "the badge lingers on a completed card" is precisely the
- * failure that would teach users to ignore it.
- */
-function resolveTakenOver(item: AdapterToolItem): boolean {
-	if (isTerminalStatus(item.tc.status)) return false;
-	return item.tc._takenOver === true || item.tc._subagentActivity?.takenOver === true;
-}
-
-/**
- * {@link resolveTakenOver}, exported so the live-patch tests can assert what the
- * card actually PAINTS rather than restating the OR.
- *
- * That distinction is the bug this guards: a release that writes only
- * `_takenOver: false` passes any field-level assertion while this function still
- * returns true, because the activity summary's copy of the flag is untouched.
- */
-export function resolveToolItemTakenOver(item: AdapterToolItem): boolean {
-	return resolveTakenOver(item);
 }
 
 /**
@@ -1006,6 +966,26 @@ function adapterTextExpanded(
 
 export interface AdapterContext {
 	lod: RenderLod;
+	/**
+	 * 这个会话是子代理。
+	 *
+	 * 只为一件事而存在：给「父代理派发任务」的 user 消息打上 `roundStart` 标记。
+	 * 那条消息的呈现形态有三种（用户气泡 / 注入气泡 / 来源卡），下游无法从形态
+	 * 反推它是不是一轮的开始；形态是展示决策，会随投影策略变化，而切轮判据必须
+	 * 稳定。所以判据在产生 spec 的这一层写死。
+	 */
+	isSubagent?: boolean;
+	/**
+	 * 保持每张工具卡独立（不折成 `tool-run-count` 汇总行）。
+	 *
+	 * 整轮折叠开启时由调用方置真。两层折叠会互相吃掉内容：低 LOD 先把一批工具调用
+	 * 压成一条「工具调用 ×N」，整轮折叠再把这批的**汇总行**收进 pill —— 于是读者
+	 * 点开 pill 看到的是一条没有明细的计数行，这一轮的工具过程等于消失。
+	 *
+	 * 置真后每张卡都是独立元素，既进得了折叠区间、也保留自己的展开身份。
+	 * 代价只在点开 pill 的那一刻：折叠着的时候仍是一行常量高度。
+	 */
+	keepToolCards?: boolean;
 	/** Explicit opt-in; absent/false preserves the historical projection. */
 	compactAuxiliaryContent?: boolean;
 	/** Actual question lifecycle from the existing async-question slot, never tool success alone. */
@@ -1038,7 +1018,7 @@ export interface AdapterContext {
 	 *
 	 * `expandedRows` stays for the append-only lists, whose ordinals are already
 	 * stable: a `reasoning-steps` element (step N stays row N however many steps
-	 * follow) and the subagent-recovery card's checkboxes. The shell routes by kind
+	 * follow). The shell routes by kind
 	 * (`traceRowFoldChannel`); an element read
 	 * here must be written there, or the reader's fold lands in a channel nothing
 	 * reads and the row stops opening.
@@ -1938,6 +1918,28 @@ function adaptMessage(
 	visibleBlockIndices: number[] | undefined,
 	ctx: AdapterContext,
 ): ElementSpec[] {
+	const specs = adaptMessageSpecs(msg, visibleBlockIndices, ctx);
+	// 子代理的「用户」消息就是父代理派发的任务 —— 它是一轮的开始。
+	//
+	// 这条消息的呈现形态并不固定（用户气泡 / 注入气泡 / 来源卡，取决于 origin、
+	// 有没有结构化 injection 块、以及投影策略），所以下游没法靠 `kind` 反推。
+	// 形态是展示决策，切轮判据必须稳定，于是把答案写在这一层：谁产生 spec，谁
+	// 知道自己是不是子代理、这是不是一条 user 消息。
+	//
+	// 只标注，不改任何展示字段 —— measure 与 render 都不读这个键。
+	if (ctx.isSubagent === true && msg.role === "user") {
+		for (const spec of specs) {
+			spec.data = { ...(spec.data as Record<string, unknown> | undefined), roundStart: true };
+		}
+	}
+	return specs;
+}
+
+function adaptMessageSpecs(
+	msg: AdapterMessage,
+	visibleBlockIndices: number[] | undefined,
+	ctx: AdapterContext,
+): ElementSpec[] {
 	const specs: ElementSpec[] = [];
 	const blocks = messageBody(msg);
 	const indices = visibleBlockIndices ?? blocks.map((_, i) => i);
@@ -2472,6 +2474,7 @@ function adaptMessage(
 				// Only these existing bodies seal on late mount; a new post-catch-up
 				// text lane still gets its ordinary live first-chunk animation.
 				const snapshotBody = streamingMessage && typeof block._streamAnimSnapshotEpoch === "number";
+				const liveMarkdown = isLiveStreamingBlock(streamingMessage, msg, bi);
 				const lifecycleId = contentBlockLifecycleId(block);
 				specs.push({
 					kind,
@@ -2481,7 +2484,10 @@ function adaptMessage(
 
 					// Missing provenance retains the legacy shape. The render boundary maps
 					// it to explicit null, never inheriting the live narrator's current cwd.
-					...(fileReferenceContext || typeof block.revision === "number" || snapshotBody
+					...(fileReferenceContext ||
+					typeof block.revision === "number" ||
+					snapshotBody ||
+					liveMarkdown
 						? {
 								opts: {
 									...(snapshotBody ? { sealOnMount: true } : {}),
@@ -2489,9 +2495,7 @@ function adaptMessage(
 									...(typeof block.revision === "number"
 										? { contentRevision: block.revision }
 										: {}),
-									...(isLiveStreamingBlock(streamingMessage, msg, bi)
-										? { streamingContent: true }
-										: {}),
+									...(liveMarkdown ? { streamingContent: true } : {}),
 								},
 							}
 						: {}),
@@ -2557,6 +2561,7 @@ const SYSTEM_LABEL_FALLBACKS: Record<string, string> = {
 	// the reader would see the literal "empty" in the bubble.
 	empty: "(empty)",
 	toolDetailsCleared: "Tool-call details cleared",
+	toolSummaryUnavailable: "no call details",
 	specProtectedBadge: "Protected",
 	specGoalAddedBadge: "Goal added",
 	specGoalExistsBadge: "Already tracked",
@@ -2650,17 +2655,7 @@ const SYSTEM_LABEL_FALLBACKS: Record<string, string> = {
 	segmentCompacting: "Segment compacting…",
 	segmentCompacted: "Segment compacted ({count} messages)",
 	subagentRecoveryTitle: "Subagents stopped with an error",
-	subagentRecoveryDescription: "{count} subagent(s) did not finish. Pick the ones to restart.",
-	subagentRecoveryToBackground: "to background",
-	subagentRecoveryResumeAndNotify: "Resume and notify",
-	subagentRecoveryResumeAndWait: "Resume and wait",
-	subagentRecoveryResumeAndWatch: "Resume and observe",
-	subagentRecoveryResolvedWatch:
-		"Restarted {count} subagent(s) and registered observations; results will notify automatically.",
-	subagentRecoveryResolvedNotify:
-		"Restarted {count} subagent(s); the narrator was told to await them.",
-	subagentRecoveryResolvedWait: "Restarted {count} subagent(s) and waited for every result.",
-	subagentRecoveryDismiss: "Dismiss without restarting",
+	subagentRecoveryHistoryResumed: "Restarted {count} subagent(s).",
 	// Reflection notice titles: `${kind}Reflection${Status}` (see
 	// reflectionTitleKeyPrefix / reflectionTitleKeySuffix). The title participates
 	// in the measured height, so it must flow through the adapter, not the render
@@ -2733,8 +2728,11 @@ const SYSTEM_LABEL_FALLBACKS: Record<string, string> = {
 	sidecarSourceTeamUpgrade: "Became a team coordinator",
 	sidecarSourceTeamDisband: "Team disbanded",
 	sidecarSourceTeamReturn: "Work item returned",
-	sidecarSourceTeamUnblocked: "Work item can start",
+	sidecarSourceTeamUnblocked: "Dependencies merged",
 	sidecarSourceTeamMerge: "Work item merge",
+	sidecarSourceTeamOverlap: "Overlapping work",
+	sidecarSourceTeamLock: "Path lock",
+	sidecarSourceTeamCheckin: "Team check-in",
 	// An update of an outline session's views (`context_update` row of `outline.*` parts).
 	contextViewsUpdated: "Context updated: {parts}",
 	contextViewOutlineTasks: "Current tasks",
@@ -2870,12 +2868,19 @@ const INJECTION_SOURCE_LABEL_KEYS: Record<string, string> = {
 	// A session turned into a team coordinator, or its team disbanded and the session kept.
 	team_upgrade: "sidecarSourceTeamUpgrade",
 	team_disband: "sidecarSourceTeamDisband",
-	// A person returned a work item from the team page, with the reason to relay (R).
+	// A person returned a work item from the team page, with the reason to relay (R). Nothing
+	// writes it since P6a (a person asks for changes in a message); old rows keep their label.
 	team_return: "sidecarSourceTeamReturn",
-	// The last dependency of a queued work item merged: it can start now (D).
+	// A merge left work items with no dependency to wait for: one reminder per merge (D, Q2).
 	team_unblocked: "sidecarSourceTeamUnblocked",
 	// A member's merge of a work item landed, or conflicted with the base (M).
 	team_merge: "sidecarSourceTeamMerge",
+	// Two work items touching the same files, within a team or across teams (P6b).
+	team_overlap: "sidecarSourceTeamOverlap",
+	// A path lock a member asked for was held, waited for, or released.
+	team_lock: "sidecarSourceTeamLock",
+	// A check-in the coordinator scheduled for itself came due.
+	team_checkin: "sidecarSourceTeamCheckin",
 	// Loop-control notices: written as rows so a rebuilt request says what the live one did.
 	turn_nudge: "sidecarSourceTurnNudge",
 	broken_call: "sidecarSourceBrokenCall",
@@ -3219,8 +3224,8 @@ function innerPayloadKind(inner: ElementSpec): string {
  * Deliberately an allow-list. Excluded on purpose:
  *   - `compact` / `segment_compact` — notes ABOUT the conversation (history was
  *     truncated here), not utterances within it.
- *   - `ask_in_passing`, `subagent_recovery`, permission / question forms — controls to
- *     operate, not statements to read.
+ *   - `ask_in_passing`, permission / question forms — controls to operate.
+ *   - `subagent_recovery` — a dedicated read-only legacy record.
  *   - `bash_command`, `tool_loaded`, `tool_unloaded` — receipts for the reader's OWN
  *     action, so attributing them to another speaker would be backwards.
  */
@@ -3715,9 +3720,10 @@ function spokenSpeakerLabel(message: SideCarInboundMessage): string {
 }
 
 /**
- * The `system-text` spec of a task notice. Its fold is the generic per-key expansion (the
- * header toggles it): the measure pass reads `opts.expanded`, so the open and folded heights are
- * separate cache entries. A notice with nothing more to show unfolded carries no opts at all.
+ * The `system-text` spec of a task notice or a team status row. Its fold is the generic per-key
+ * expansion (the header toggles it): the measure pass reads `opts.expanded`, so the open and
+ * folded heights are separate cache entries. A notice with nothing more to show unfolded carries
+ * no opts at all.
  */
 function taskNoticeSpec(
 	key: string,
@@ -3795,39 +3801,18 @@ function adaptSystemBlock(
 		};
 	}
 	if (blockType === "subagent_recovery") {
-		// Mirror MessageBubble: pending unless the server already flipped the block
-		// to resolved after the user picked a resume mode.
+		// Old recovery offers are historical records, never actionable on reload.
 		const resolved = block.status === "resolved";
-		const rows = Array.isArray(block.subagents) ? (block.subagents as unknown[]) : [];
-		const resumedCount = typeof block.resumedCount === "number" ? block.resumedCount : rows.length;
-		const key = `${idBase}-sr`;
+		const rows = Array.isArray(block.subagents) ? block.subagents : [];
+		const count = typeof block.resumedCount === "number" ? block.resumedCount : rows.length;
 		return {
 			kind: "subagent-recovery",
-			key,
-			// The row toggle state reuses the generic per-row index set, which starts
-			// EMPTY. The card defaults to "everything selected", so the set tracks
-			// DESELECTED rows rather than selected ones.
-			opts: { deselected: ctx.expandedRows?.(key) ?? [] },
+			key: `${idBase}-sr`,
 			data: {
 				kind: resolved ? "resolved" : "pending",
 				title: sysLabel(ctx, "subagentRecoveryTitle"),
-				description: countLabel(ctx, "subagentRecoveryDescription", rows.length),
 				subagents: rows,
-				summary: countLabel(
-					ctx,
-					block.mode === "watch"
-						? "subagentRecoveryResolvedWatch"
-						: block.mode === "await"
-							? "subagentRecoveryResolvedWait"
-							: "subagentRecoveryResolvedNotify",
-					resumedCount,
-				),
-				notifyLabel: sysLabel(ctx, "subagentRecoveryResumeAndNotify"),
-				waitLabel: sysLabel(ctx, "subagentRecoveryResumeAndWatch"),
-				backgroundBadge: sysLabel(ctx, "subagentRecoveryToBackground"),
-				// Close button (aria-label + tooltip). Height-neutral: it sits inside
-				// the header lane the measure layer already reserves.
-				dismissLabel: sysLabel(ctx, "subagentRecoveryDismiss"),
+				...(resolved ? { summary: countLabel(ctx, "subagentRecoveryHistoryResumed", count) } : {}),
 			},
 		};
 	}
@@ -3879,7 +3864,7 @@ function adaptSystemBlock(
 	}
 	if (SYSTEM_TEXT_SUBTYPES.has(blockType)) {
 		const data = adaptSystemTextData(blockType, block, contentText, ctx, msg.createdAt);
-		return data.kind === "tasks_notice"
+		return data.kind === "tasks_notice" || data.kind === "team_status"
 			? taskNoticeSpec(`${keyBase}-sys`, data, ctx)
 			: { kind: "system-text", key: `${keyBase}-sys`, data };
 	}
@@ -4027,6 +4012,24 @@ function adaptSystemTextData(
 					timeLabel: formatOriginNoticeTime(createdAt),
 					origin: "system",
 					originLabel: source || null,
+					modelFacing: modelFacingText,
+				};
+			}
+			// A coordinator's team status (Project Teams P4) is one folded line, like a tool call:
+			// the counts its body carries (none on an old row), and its text when unfolded.
+			const teamStatus = teamStatusNoticeFromInjection(
+				source,
+				body,
+				modelFacingText,
+				injectionHeadingLabel(ctx, source),
+				ctx.labels,
+			);
+			if (teamStatus) {
+				return {
+					...teamStatus,
+					timeLabel: formatOriginNoticeTime(createdAt),
+					origin: "system",
+					originLabel: source,
 					modelFacing: modelFacingText,
 				};
 			}
@@ -4476,7 +4479,9 @@ function adaptToolItemFull(
 			!isActiveToolItem(item) &&
 			(item.isSubagent
 				? ctx.lod === 1
-				: ctx.lod === 3 || (ctx.lod === 4 && !isRecentToolItem(item, ctx))),
+				: // L1/L2 cards only reach here under `keepToolCards` (round folding); like L3,
+					// the measure layer ignores `opened` there, so the click must write the override.
+					ctx.lod <= 3 || (ctx.lod === 4 && !isRecentToolItem(item, ctx))),
 	};
 	if (item.isSubagent && !isCommunication) {
 		const data = buildSubagentCardData(item, ctx);
@@ -4568,29 +4573,25 @@ function buildSubagentCardData(item: AdapterToolItem, ctx: AdapterContext) {
 	// card with a blank conclusion. `withFullOutput` so a projected/truncated body is
 	// replaced by the real one once the shell fetched it.
 	const metadata = resolveToolMetadata(item.tc);
-	const outputJson = toolOutputValue(withFullOutput(item, ctx), metadata);
+	const outputJson = withFullOutput(item, ctx);
+	const launchSessionId = readAgentLaunchReceipt(outputJson);
+	const sessionId = agentCardSessionId(activity?.subagentNarratorId, metadata, launchSessionId);
 	const resultValue = readLeafText(outputJson) ?? readLeafText(asObject(outputJson)._text);
 	const isActive = !isTerminalStatus(item.tc.status);
-	// The subagent's live reply length, streamed by the server as a bare numeric
-	// `tool_output` payload (the ContextAsk convention) and bridged onto the
-	// metadata by resolveToolMetadata. Height-neutral: painted as a badge on the
-	// fixed header row, so it is keyed in `subagentRevision` instead of measured.
-	const liveOutputChars = isActive
-		? parseLiveOutputChars(asObject(metadata)?._streamingOutput)
-		: null;
-	// A running card's "output" can BE that bare counter — `toolOutputValue` folds
-	// `_streamingOutput` in when no real output exists. The count rides the header
-	// badge, so it must never become the conclusion body (a lone number reading
-	// as the child's result).
-	const resultIsLiveCount =
-		liveOutputChars != null &&
-		resultValue !== undefined &&
-		resultValue.trim() === readLeafText(asObject(metadata)?._streamingOutput)?.trim();
 	const resultContent =
-		(resultValue === undefined && !Array.isArray(outputJson)) || resultIsLiveCount
+		launchSessionId || (resultValue === undefined && !Array.isArray(outputJson))
 			? undefined
 			: subagentResultText(outputJson);
 	const resultText = resultContent || undefined;
+	// Only a launch receipt describes startup; historical conclusions retain their glyph and text.
+	const launchTool = item.tc.toolName === "Agent" || item.tc.toolName === "Task";
+	const isLaunch =
+		launchTool &&
+		(asObject(metadata).subagentLaunch === true ||
+			!!launchSessionId ||
+			(!!agentCardSessionId(undefined, metadata) && !resultText));
+	const launchSucceeded = item.tc.status === "success" || item.tc.status === "completed";
+	const launchStatus = isLaunch && !isActive ? (launchSucceeded ? "started" : "failed") : undefined;
 	// ── Fields carried by the persisted tool call (mirrors SubagentCard.tsx
 	// derivations). prompt/isBackground/agentType live on inputJson.
 	// Send is conversation content and never reaches this subagent constructor.
@@ -4674,10 +4675,6 @@ function buildSubagentCardData(item: AdapterToolItem, ctx: AdapterContext) {
 			? { modelInheritance: activity.modelInheritance }
 			: {}),
 		...(reasoningEffort === undefined ? {} : { reasoningEffort }),
-		...(liveOutputChars != null ? { liveOutputChars } : {}),
-		toolCallId: readNonEmptyString(item.tc, "tcId") ?? readNonEmptyString(item.tc, "id"),
-		executionAttempt:
-			typeof item.tc.executionAttempt === "number" ? item.tc.executionAttempt : undefined,
 		...(prompt === undefined ? {} : { prompt, promptBody }),
 		// The prompt block's own fold state (independent of the card's), so the
 		// measure layer reserves the body only when the reader opened it. The key is
@@ -4702,16 +4699,11 @@ function buildSubagentCardData(item: AdapterToolItem, ctx: AdapterContext) {
 		recentCallNames,
 		recentCallSummaries,
 		recentCallCategories,
-		// Mirrors SubagentCard: the recent-calls header offers "open full
-		// session" only once the activity summary knows the child narrator.
-		// Height-bearing (compact-xs button row > plain xs text row).
-		hasRecentCallsButton: !!nonEmptyTrimmed(activity?.subagentNarratorId),
-		isTerminal: isTerminalStatus(item.tc.status),
+		// Reserve navigation even when only the receipt exists and the child has run no tools.
+		hasRecentCallsButton: !!sessionId,
+		isTerminal: !isActive,
 		isActive,
-		// The user is driving this child directly, so the parent's call is parked
-		// until they stop. Height-neutral (it joins the fixed badge row), but still
-		// keyed in the measure cache — see `subagentRevision`.
-		...(resolveTakenOver(item) ? { isTakenOver: true } : {}),
+		...(launchStatus ? { launchStatus } : {}),
 		// Raw terminal status → render-only status glyph (success/fail/cancelled).
 		// Height-neutral (a single 12px header slot).
 		status: item.tc.status ?? undefined,
@@ -4839,11 +4831,6 @@ function buildToolCardData(
 		inRun: runContext.inRun,
 		isLast: runContext.isLast,
 		category,
-		// An in-flight `Await({type:"agent"})` whose target got taken over never
-		// returns (the takeover short-circuit only applies to a NEW wait), so this
-		// badge is the only thing on screen explaining the stall. Height-neutral: it
-		// joins the fixed header row next to the remote-target badge.
-		...(resolveTakenOver(item) ? { isTakenOver: true } : {}),
 		// ── Header timing / identity passthrough (all height-neutral) ──────────
 		...(item.tc.toolUseId
 			? { toolUseId: item.tc.toolUseId, toolDetailRef: resolveToolDetailRef(item) }
@@ -5553,10 +5540,16 @@ function toolTraceItem(
 	const cleared = item.tc.payloadCleared === true;
 	const summary = toolSummary(item.tc, ctx);
 	const name = item.tc.toolName === "Task" ? "Agent" : item.tc.toolName;
+	// 一条已经结束、却拿不到入参的调用，不该只留一个工具名——那让「成功」和
+	// 「读到了什么」彻底脱钩（issue #743 里的 `Read` / `Grep · Grep`）。只在终态
+	// 说这句，流式阶段仍显示工具名，免得每一帧都闪一次提示。
+	const unlabelledTerminal =
+		(!summary || summary === item.tc.toolName) && isTerminalStatus(item.tc.status);
+	const titleDetail = unlabelledTerminal ? sysLabel(ctx, "toolSummaryUnavailable") : summary;
 	const compactTitle =
 		ctx.compactAuxiliaryContent &&
 		(isCommunicationTool(item.tc) || name === "AskUserQuestion" || name === "ExitPlanMode");
-	const fallbackTitle = summary ? `${name} · ${summary}` : name;
+	const fallbackTitle = titleDetail ? `${name} · ${titleDetail}` : name;
 	const rawTitle = cleared
 		? fallbackTitle
 		: ((!compactTitle ? ctx.resolveToolTitle?.(item.tc) : undefined) ?? fallbackTitle);
@@ -5655,7 +5648,9 @@ function toolTraceItem(
 function adaptToolRun(items: AdapterToolItem[], ctx: AdapterContext): ElementSpec[] {
 	const isSoleSubagent =
 		items.filter((item) => item.isSubagent && !isCommunicationTool(item.tc)).length === 1;
-	if (ctx.lod >= 3) {
+	// `keepToolCards` 让低 LOD 也逐张出卡片 —— 整轮折叠要求这批调用保持可寻址、
+	// 可展开（见该字段的说明）。其余情况沿用历史投影：L≥3 逐张，L≤2 折成计数行。
+	if (ctx.lod >= 3 || ctx.keepToolCards === true) {
 		const compact = ctx.compactAuxiliaryContent;
 		return items.map((item, index) => {
 			// A bubble breaks the surrounding tool frame as well as the low-LOD fold.

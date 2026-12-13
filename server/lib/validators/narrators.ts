@@ -562,9 +562,15 @@ export const updateSegmentCompactSummarySchema = z.object({
 	summary: z.string().min(1).max(100_000),
 });
 
-export const retryFailedCompactSchema = z.object({
-	model: z.string().trim().min(1).max(200).optional(),
-});
+export const retryFailedCompactSchema = z
+	.object({
+		model: z.string().trim().min(1).max(200).optional(),
+		useSessionModel: z.boolean().optional(),
+		expectedAttempt: z.number().int().positive().optional(),
+	})
+	.refine(({ model, useSessionModel }) => !(model && useSessionModel), {
+		message: "Choose either an explicit compact model or the session model",
+	});
 
 // === Narrator title ===
 
@@ -619,16 +625,6 @@ export const askInPassingSchema = z.object({
 				.optional(),
 		})
 		.optional(),
-});
-
-/** Resume error subagents listed on the post-error recovery card. */
-export const subagentRecoverySchema = z.object({
-	messageId: z.string().min(1),
-	subagentIds: z.array(z.string().min(1)).min(1).max(50),
-	// Old clients may still submit "await"; it now only registers Watch.
-	mode: z
-		.enum(["notify", "watch", "await"])
-		.transform((mode) => (mode === "await" ? ("watch" as const) : mode)),
 });
 
 export const askInPassingStartSchema = z.object({

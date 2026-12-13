@@ -23,14 +23,14 @@ keywords:
   - Hook
   - Plugin
 status: draft
-verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
+verified_at: bfb98e4e0f19a78da8783b49c444eae13e857448
 ---
 # 扩展与自动化
 
 这一块是让 NarraFork 自己或外部代码“替用户重复做事”的几套机制，彼此基本独立：
 
 - 内容型扩展：[技能](skills.md)是磁盘上的 SKILL.md 目录，按全局/项目/工作区三类根扫描；[例程](routines.md)是代码内置清单，其中 skill 类例程启用时会落成技能，tool 类例程用 manual/auto/resident 三段式决定工具是否进会话。
-- 触发型自动化：[定时任务](scheduled.md)按 cron 启动叙述者；[钩子](hooks.md)在工具调用、回合结束、需要关注等事件点执行命令或 HTTP，并可阻止 PreToolUse。
+- 触发型自动化：[定时任务](scheduled.md)按 cron 启动叙述者，运行以创建者为执行主体，可用 Recall 回顾历史；[钩子](hooks.md)在工具调用、回合结束、需要关注等事件点执行命令或 HTTP，并可阻止 PreToolUse。
 - 代码型扩展：[插件系统](plugins/index.md)以独立进程、清单声明贡献点、能力代理授权；运行、授权、提供商、贡献点各有子节点；插件可用 Podman 运行器。[基准测试与容器](benchmarks-containers.md)是另一处使用 Podman 的地方（SWE-bench 隔离），容器服务只做检测、安装与 compose 解析。
 - 共同点：持久配置多落在设置文件、项目 chapterSettings 或专用表；管理类接口多要求管理员。
 

@@ -67,7 +67,6 @@ import { db } from "../../db";
 import {
 	narrators,
 	narratorToolCalls,
-	projectTeams,
 	teamWorkEvents,
 	teamWorkItems,
 	users,
@@ -77,12 +76,6 @@ import { ValidationError } from "../../lib/errors";
 import { canManageNarratorAcl, type NarratorPrincipal } from "../narrator-acl";
 import { shouldHidePendingPermission } from "../pending-permission-visibility";
 import { readTeamMembers } from "./team-members";
-import {
-	canManageProjectOf,
-	canMergeInProject,
-	mergeSummaryOf,
-	teamMergeActivity,
-} from "./team-merge";
 import { loadTeamForAccess } from "./team-service";
 import { readDependencies } from "./work-item-dependencies";
 
@@ -340,8 +333,7 @@ export function teamReadyItemCount(teamId: string): number {
 }
 
 /**
- * The top bar: running agents, pending approvals (members only), column counts, last event, and
- * the merge activity that moves without an event.
+ * The top bar: running agents, pending approvals (members only), column counts, last event.
  */
 export async function readTeamPageSummary(
 	teamId: string,
@@ -394,8 +386,6 @@ export async function readTeamPageSummary(
 		coordinatorMessageCount: conversation?.messageCount ?? 0,
 		coordinatorStopReason: conversation?.stopReason ?? null,
 		heldWorktreeCount: held,
-		// A merge job ending, a pull request read: no event, yet the cards change (bounded, no gh).
-		mergeActivity: teamMergeActivity(teamId, projectId),
 	};
 }
 
@@ -414,7 +404,6 @@ const BOARD_ITEM_COLUMNS = {
 	reviewRounds: teamWorkItems.reviewRounds,
 	lastReview: teamWorkItems.lastReview,
 	worktreeResourceId: teamWorkItems.worktreeResourceId,
-	exclusiveKey: teamWorkItems.exclusiveKey,
 	createdAt: teamWorkItems.createdAt,
 	updatedAt: teamWorkItems.updatedAt,
 	worker: {
@@ -435,7 +424,6 @@ type BoardItemRow = {
 	reviewRounds: number;
 	lastReview: TeamBoardItem["lastReview"];
 	worktreeResourceId: string | null;
-	exclusiveKey: string | null;
 	createdAt: string;
 	updatedAt: string;
 	worker: { id: string; title: string | null; status: string } | null;
@@ -455,7 +443,6 @@ function boardItemOf(row: BoardItemRow): TeamBoardItem {
 		reviewRounds: row.reviewRounds,
 		lastReview: row.lastReview,
 		hasWorktree: row.worktreeResourceId !== null,
-		exclusiveKey: row.exclusiveKey,
 		createdAt: row.createdAt,
 		updatedAt: row.updatedAt,
 		activity:
@@ -472,66 +459,6 @@ function boardItemOf(row: BoardItemRow): TeamBoardItem {
 function withDependencies<T extends TeamBoardItem>(items: T[]): T[] {
 	const dependencies = readDependencies(items.map((item) => item.id));
 	return items.map((item) => ({ ...item, dependsOn: dependencies.get(item.id) ?? [] }));
-}
-
-/**
- * M: the ready cards with their merge state (job phase, newest outcome, whether this caller may
- * merge): one indexed outcome read per ready card, no git. Other cards are left as they are.
- */
-function withMerge<T extends TeamBoardItem>(
-	items: T[],
-	teamOf: (item: T) => { teamActive: boolean; baseBranch: string; projectId: string } | null,
-	member: boolean,
-	manager = false,
-): T[] {
-	return items.map((item) => {
-		if (item.state !== "ready") return item;
-		const team = teamOf(item);
-		if (!team) return item;
-		return {
-			...item,
-			merge: mergeSummaryOf({
-				item: {
-					id: item.id,
-					state: item.state,
-					baseRef: item.baseRef,
-					projectId: team.projectId,
-					// Abbreviated on a card: compared by prefix with the pull request's head.
-					headSha: item.headSha,
-				},
-				baseBranch: team.baseBranch,
-				teamActive: team.teamActive,
-				workerRunning: item.worker?.status === "working" || item.worker?.status === "waiting",
-				member,
-				manager,
-			}),
-		};
-	});
-}
-
-/** The teams of some items: active (and coordinator not archived), base, project. */
-function teamFacts(teamIds: readonly string[]) {
-	const facts = new Map<string, { teamActive: boolean; baseBranch: string; projectId: string }>();
-	if (teamIds.length === 0) return facts;
-	for (const row of db
-		.select({
-			id: projectTeams.narratorId,
-			status: projectTeams.status,
-			baseBranch: projectTeams.baseBranch,
-			projectId: projectTeams.projectId,
-			coordinator: narrators.status,
-		})
-		.from(projectTeams)
-		.innerJoin(narrators, eq(narrators.id, projectTeams.narratorId))
-		.where(inArray(projectTeams.narratorId, [...new Set(teamIds)]))
-		.limit(teamIds.length)
-		.all())
-		facts.set(row.id, {
-			teamActive: row.status === "active" && row.coordinator !== "archived",
-			baseBranch: row.baseBranch,
-			projectId: row.projectId,
-		});
-	return facts;
 }
 
 /** One work item of a team as its card shows it (primary key), or null when it is not there. */
@@ -571,13 +498,10 @@ export function readReadyItems(
 		.orderBy(asc(teamWorkItems.updatedAt), asc(teamWorkItems.id))
 		.limit(limit + 1)
 		.all();
-	const items = withDependencies(
-		rows.slice(0, limit).map(({ teamId, ...row }) => ({ ...boardItemOf(row), teamId })),
-	);
-	const facts = teamFacts(items.map((item) => item.teamId));
-	// The caller lists the teams the person is a member of.
 	return {
-		items: withMerge(items, (item) => facts.get(item.teamId) ?? null, true),
+		items: withDependencies(
+			rows.slice(0, limit).map(({ teamId, ...row }) => ({ ...boardItemOf(row), teamId })),
+		),
 		more: rows.length > limit,
 	};
 }
@@ -727,12 +651,7 @@ export async function readTeamBoardColumn(
 		state?: TeamBoardItem["state"];
 	},
 ): Promise<TeamBoardColumnPage> {
-	const { team, coordinator, access } = await loadTeamForAccess(
-		teamId,
-		principal,
-		"read",
-		projectId,
-	);
+	await loadTeamForAccess(teamId, principal, "read", projectId);
 	const columnStates = TEAM_BOARD_COLUMN_STATES[options.column];
 	if (options.state && !columnStates.includes(options.state))
 		throw new ValidationError(`${options.state} is not a state of the ${options.column} column`);
@@ -763,20 +682,7 @@ export async function readTeamBoardColumn(
 		.limit(options.limit + 1)
 		.all();
 	const page = rows.slice(0, options.limit);
-	const teamActive = team.status === "active" && coordinator.status !== "archived";
-	const cards = withDependencies(page.map(boardItemOf));
-	// Merging also needs project write: asked only when the page has a ready card.
-	const mayMerge =
-		access === "write" &&
-		cards.some((card) => card.state === "ready") &&
-		(await canMergeInProject(team.projectId, principal));
-	const manager = mayMerge && (await canManageProjectOf(team.projectId, principal));
-	const items: TeamBoardItem[] = withMerge(
-		cards,
-		() => ({ teamActive, baseBranch: team.baseBranch, projectId: team.projectId }),
-		mayMerge,
-		manager,
-	);
+	const items: TeamBoardItem[] = withDependencies(page.map(boardItemOf));
 	const last = page.at(-1);
 	return {
 		column: options.column,

@@ -9,6 +9,7 @@ import {
 	parseAutoModelValue,
 } from "@shared/auto-model";
 import { orderAutoCandidates } from "@shared/auto-route-strategy";
+import { normalizeCompactRetryLimit } from "@shared/compact-settings";
 import { DEFAULT_CONTEXT_THRESHOLDS } from "@shared/context-thresholds";
 import { ERROR_CATALOG } from "@shared/error-catalog";
 import { modelProfile } from "@shared/model-catalog/profile";
@@ -550,17 +551,19 @@ export function resolveAggregation(aggId: string, stickyProvider?: string): stri
 
 	const candidates = agg.models.filter((model) => !isModelProviderDisabled(model));
 	if (candidates.length === 0) return null;
+	const available = candidates.filter((model) => !isKnownUnavailableNugConcreteModel(model));
+	const pool = available.length > 0 ? available : candidates;
 
 	if (agg.routingMode === "balanced") {
 		// Balanced: the member order sets the round-robin starting sequence, and the
 		// sticky provider keeps a given session pinned to the member it landed on so
 		// its cache/context stays warm across turns.
 		if (stickyProvider) {
-			const stickyMatch = candidates.find((m) => parseModelId(m).provider === stickyProvider);
+			const stickyMatch = pool.find((m) => parseModelId(m).provider === stickyProvider);
 			if (stickyMatch) return stickyMatch;
 		}
 		const idx = aggRoundRobin.get(aggId) ?? 0;
-		const model = candidates[idx % candidates.length];
+		const model = pool[idx % pool.length];
 		aggRoundRobin.set(aggId, idx + 1);
 		return model;
 	}
@@ -570,7 +573,7 @@ export function resolveAggregation(aggId: string, stickyProvider?: string): stri
 	// first" contract holds — reordering members (or re-enabling a higher-priority
 	// one) takes effect on the next request instead of being pinned to whatever the
 	// session happened to use last.
-	return candidates[0];
+	return pool[0];
 }
 
 /**
@@ -947,16 +950,17 @@ export function getVisibleModels(): string[] {
  * subagents should not be offered NUG models explicitly marked unavailable.
  * Unknown cache state remains visible for compatibility with legacy gateways.
  */
+function isKnownUnavailableNugConcreteModel(model: string): boolean {
+	const colon = model.indexOf(":");
+	if (colon <= 0) return false;
+	const prefix = model.slice(0, colon);
+	const config = getNugProviderConfig(prefix);
+	if (!config) return false;
+	return isNugCachedModelAvailable(config.id, model.slice(colon + 1)) === false;
+}
+
 export function getSubagentVisibleModels(): string[] {
-	const concrete = getVisibleModels().filter((model) => {
-		const colon = model.indexOf(":");
-		if (colon <= 0) return true;
-		const prefix = model.slice(0, colon);
-		const config = getNugProviderConfig(prefix);
-		if (!config) return true;
-		const nugModelId = model.slice(colon + 1);
-		return isNugCachedModelAvailable(config.id, nugModelId) !== false;
-	});
+	const concrete = getVisibleModels().filter((model) => !isKnownUnavailableNugConcreteModel(model));
 	// Every auto:<model> some provider serves now, so subagents may name it and pools may hold it.
 	const auto = legacyAutoPrefixInUse() ? [] : listAutoModelIds().map(autoModelValue);
 	return [...auto, ...concrete];
@@ -1522,6 +1526,10 @@ export function getAutoCompactKeepPairs(): number {
 		return DEFAULT_AUTO_COMPACT_KEEP_PAIRS;
 	}
 	return Math.max(1, Math.min(25, Math.floor(configured)));
+}
+
+export function getCompactMaxRetries(): number {
+	return normalizeCompactRetryLimit(s().agent.compactMaxRetries);
 }
 
 /**

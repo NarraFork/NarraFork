@@ -5,7 +5,12 @@ import { join } from "node:path";
 import { z } from "zod/v4";
 import * as localFileChangeRuntime from "../../../services/file-change-runtime";
 import { specVfsService } from "../../../services/spec-vfs-service";
-import { type DiskAssessment, DiskSpaceMonitor, diskSpaceMonitor } from "../../disk-safety";
+import {
+	type DiskAssessment,
+	DiskSpaceError,
+	DiskSpaceMonitor,
+	diskSpaceMonitor,
+} from "../../disk-safety";
 import { DEFAULT_DISK_SAFETY } from "../../disk-safety-config";
 import { logger } from "../../logger";
 import { getNarraforkHome } from "../../narrafork-home";
@@ -281,6 +286,102 @@ describe("tool path coverage and error consistency", () => {
 		} finally {
 			info.mockRestore();
 		}
+	});
+
+	test("a remote-only call never describes the host data directory to the model", async () => {
+		const resolveVolume = mock(async (path: string) => ({ key: path, mountPath: path }));
+		const monitor = new DiskSpaceMonitor({
+			resolveVolume,
+			statVolume: async () => ({ freeBytes: 300 * MB, totalBytes: 10000 * MB }),
+			now: Date.now,
+		});
+		const warn = spyOn(logger, "warn").mockImplementation(() => {});
+		try {
+			const result = await checkToolDiskSafety(
+				"Read",
+				{},
+				{
+					narratorId: "remote-only-home",
+					cwd: "/offsite",
+					locale: "zh-CN",
+					executionTarget: { ...local, backendKind: "remote", deviceId: "device" },
+				},
+				monitor,
+				DEFAULT_DISK_SAFETY,
+				"/remote-only-home",
+			);
+			// Home still holds this instance's history and results, so it stays probed.
+			expect(resolveVolume.mock.calls.map((c) => c[0])).toEqual(["/remote-only-home"]);
+			expect(result.assessments[0]?.level).toBe("warning");
+			// The host volume is not the device the model just used: operator log, not tool text.
+			expect(result.notice).toBe("");
+			const log = warn.mock.calls.find((call) => call[1]?.path === "/remote-only-home");
+			expect(String(log?.[0])).toContain("remote-only");
+			expect(log?.[1]).toMatchObject({ level: "warning", mountPath: "/remote-only-home" });
+		} finally {
+			warn.mockRestore();
+		}
+	});
+
+	test("critical host pressure still refuses a remote-only write", async () => {
+		const monitor = new DiskSpaceMonitor({
+			resolveVolume: async (path: string) => ({ key: path, mountPath: path }),
+			statVolume: async () => ({ freeBytes: 10 * MB, totalBytes: 10000 * MB }),
+			now: Date.now,
+		});
+		await expect(
+			checkToolDiskSafety(
+				"Write",
+				{},
+				{
+					narratorId: "remote-only-critical",
+					cwd: "/offsite",
+					locale: "zh-CN",
+					executionTarget: { ...local, backendKind: "remote", deviceId: "device" },
+				},
+				monitor,
+				DEFAULT_DISK_SAFETY,
+				"/remote-only-critical-home",
+			),
+		).rejects.toThrow(DiskSpaceError);
+	});
+
+	test("a mixed plan still tells the agent about the host data directory", async () => {
+		const monitor = new DiskSpaceMonitor({
+			resolveVolume: async (path: string) => ({ key: path, mountPath: path }),
+			statVolume: async () => ({ freeBytes: 300 * MB, totalBytes: 10000 * MB }),
+			now: Date.now,
+		});
+		const home = "/mixed-home";
+		const result = await checkToolDiskSafety(
+			"TransferFile",
+			{},
+			{
+				narratorId: "mixed-plan",
+				cwd: "/work",
+				locale: "zh-CN",
+				executionPlan: {
+					kind: "multi",
+					primaryKey: "download",
+					endpoints: [
+						{
+							key: "download",
+							operation: "execute",
+							target: { ...local, backendKind: "remote", deviceId: "device" },
+						},
+						{
+							key: "dest",
+							operation: "write",
+							target: { ...local, cwd: home, canonicalPath: home },
+						},
+					],
+				},
+			},
+			monitor,
+			DEFAULT_DISK_SAFETY,
+			home,
+		);
+		expect(result.notice).toContain("磁盘空间警告");
 	});
 
 	test("an unavailable probe is logged with its reason, not injected into the result", async () => {

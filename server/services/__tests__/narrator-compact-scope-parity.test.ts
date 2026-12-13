@@ -6,16 +6,15 @@
  * - Compact boundaries and the display/catch-up history count the session's own turns
  *   (`isTopLevelMessage`: unplaced, or placed under the tool call its run delivers to)
  *   and nothing nested under other calls.
- * - A blocking compact that fails while a run owns the session leaves the terminal to
- *   that run: the finalizer settles status once and delivers once, so the caller's
- *   tool call is neither left pending nor answered twice. An idle session has no
- *   other reporter and records the failure on its own row.
+ * - A blocking compact failure settles on its own run/session. It never rewrites the
+ *   caller's launch receipt, emits a parent notice, or changes the local failure into
+ *   an interruption. Idle failures are likewise recorded only on this session.
  */
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { and, eq, inArray } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
 import {
 	narratorBufferedMessages,
@@ -26,7 +25,6 @@ import {
 	runtimePublicationOutbox,
 } from "../../db/schema";
 import type { ProviderAdapter } from "../../lib/agent/provider";
-import { publicationDedupeKey } from "../agent-runtime/publication-key";
 
 // Prefix/history workers need the same file-backed database as the run/compact paths.
 const { db, sqlite } = await import("../../db");
@@ -119,7 +117,7 @@ function message(
 		.run();
 }
 
-/** The caller's running Agent call the session's run delivers to. */
+/** The caller's completed launch receipt must never be replaced by a child outcome. */
 function callerCall() {
 	message("caller-turn", "assistant", null, CALLER);
 	db.update(narratorMessages)
@@ -134,8 +132,8 @@ function callerCall() {
 			toolUseId: ORIGIN,
 			toolName: "Agent",
 			inputJson: {},
-			outputJson: "PENDING",
-			status: "running",
+			outputJson: "START RECEIPT",
+			status: "success",
 			executionIdentityVersion: 1,
 			executionAttempt: 1,
 			createdAt: NOW,
@@ -143,7 +141,7 @@ function callerCall() {
 		.run();
 }
 
-/** A session whose run registered the caller's call as its destination. */
+/** Legacy history-placement metadata remains readable without authorizing delivery. */
 function seed(shape: Shape) {
 	db.insert(narrators)
 		.values([
@@ -214,7 +212,7 @@ for (const shape of shapes) {
 			scopes[shape.name] = scope;
 		});
 
-		test("a blocking compact failure during a run is settled and delivered once", async () => {
+		test("a blocking compact failure settles locally without changing the caller's receipt", async () => {
 			seed(shape);
 			transcript();
 			narratorContext.generateCompactSummary = async () => {
@@ -247,44 +245,29 @@ for (const shape of shapes) {
 			expect(row?.status).toBe("idle");
 			expect(String(row?.substatus)).toContain("error");
 			expect(String(row?.substatus)).not.toContain("interrupted");
-			// Delivered exactly once to the caller's call, which is no longer pending.
+			// A local failure never rewrites the independent caller's completed start receipt.
 			const output = db
 				.select()
 				.from(narratorToolCalls)
 				.where(eq(narratorToolCalls.id, ORIGIN_ROW))
 				.get()?.outputJson;
-			expect(output).not.toBe("PENDING");
+			expect(output).toBe("START RECEIPT");
 			expect(terminal.logicalRunId).toBeTruthy();
-			const publicationRun = {
-				producerKind: "agent" as const,
-				taskId: ID,
-				recipientId: CALLER,
-				logicalRunId: terminal.logicalRunId ?? "",
-			};
-			// Publishing moves dedupe authority from outbox to mailbox; do not race that timer.
 			await getRuntimePublicationService().flushRecipient(CALLER);
-			const terminals = db
-				.select()
-				.from(runtimePublicationOutbox)
-				.where(eq(runtimePublicationOutbox.logicalRunId, publicationRun.logicalRunId))
-				.all()
-				.filter((entry) => entry.eventKind !== "started" && entry.state !== "reserved");
-			expect(terminals).toHaveLength(0);
-			const terminalKeys = (["completed", "failed", "timed_out", "cancelled"] as const).map(
-				(event) => publicationDedupeKey(publicationRun, event),
-			);
-			const receipts = db
-				.select({ dedupeKey: narratorBufferedMessages.dedupeKey })
-				.from(narratorBufferedMessages)
-				.where(
-					and(
-						eq(narratorBufferedMessages.narratorId, CALLER),
-						inArray(narratorBufferedMessages.dedupeKey, terminalKeys),
-					),
-				)
-				.all();
-			expect(receipts).toHaveLength(1);
-			expect(receipts[0]?.dedupeKey).toBe(publicationDedupeKey(publicationRun, "failed"));
+			expect(
+				db
+					.select({ id: runtimePublicationOutbox.id })
+					.from(runtimePublicationOutbox)
+					.where(eq(runtimePublicationOutbox.logicalRunId, terminal.logicalRunId ?? ""))
+					.all(),
+			).toEqual([]);
+			expect(
+				db
+					.select({ id: narratorBufferedMessages.id })
+					.from(narratorBufferedMessages)
+					.where(eq(narratorBufferedMessages.narratorId, CALLER))
+					.all(),
+			).toEqual([]);
 		});
 
 		test("a blocking compact failure on an idle session is recorded on the session", async () => {
@@ -304,7 +287,7 @@ for (const shape of shapes) {
 			expect(
 				db.select().from(narratorToolCalls).where(eq(narratorToolCalls.id, ORIGIN_ROW)).get()
 					?.outputJson,
-			).toBe("PENDING");
+			).toBe("START RECEIPT");
 		});
 	});
 }

@@ -50,6 +50,14 @@ export interface UsePretextDocumentOptions {
 	enabled?: boolean;
 	/** Stop all document transport while retaining this coordinator/window/anchor. */
 	suspended?: boolean;
+	/**
+	 * 整轮折叠配置。缺省 = 不折叠。
+	 *
+	 * 传进来就参与文档构建：轮折叠会**改变元素序列**（合成 `round-group`），所以
+	 * 它的任何输入变化都必须经 `buildOptions` 触发重建 —— 与 `expandedRows` /
+	 * `isExpanded` 同一契约。
+	 */
+	roundFold?: PretextLayoutBuildOptions["roundFold"];
 	/** DOM readiness is separate from coordinator lifetime: parked panes keep their input. */
 	layoutReady?: boolean;
 	/** Keep the trailing empty reasoning live while the narrator is active. */
@@ -205,8 +213,12 @@ export interface UsePretextDocumentResult {
 	scrollTopCorrectionSmoothFollow?: boolean;
 	/** More (older) messages exist above the loaded window. */
 	hasPrev: boolean;
+	/** More (newer) messages exist below the loaded window (detached historical slice). */
+	hasNext: boolean;
 	/** An older-page fetch is in flight. */
 	loadingOlder: boolean;
+	/** A newer-page fetch is in flight. */
+	loadingNewer: boolean;
 	/**
 	 * Smallest loaded top-level seq, or null when nothing is loaded yet.
 	 *
@@ -216,6 +228,8 @@ export interface UsePretextDocumentResult {
 	 * vlist-jump-window).
 	 */
 	oldestLoadedSeq: number | null;
+	/** Largest loaded top-level seq, or null when nothing is loaded yet. */
+	newestLoadedSeq: number | null;
 	/**
 	 * SYNCHRONOUS read of the currently committed window, straight from the
 	 * coordinator.
@@ -228,7 +242,9 @@ export interface UsePretextDocumentResult {
 	 */
 	readWindow: () => {
 		oldestLoadedSeq: number | null;
+		newestLoadedSeq: number | null;
 		hasPrev: boolean;
+		hasNext: boolean;
 		index?: PretextLayoutIndex;
 	};
 
@@ -253,6 +269,17 @@ export interface UsePretextDocumentResult {
 	 * fails, so the jump loop aborts instead of looping on an unchanged window.
 	 */
 	loadOlderAsync: () => Promise<number>;
+	/** Extend a detached historical window downward by one newer page. */
+	loadNewer: () => void;
+	/** Awaitable downward page step for detached windows; resolves with appended count. */
+	loadNewerAsync: () => Promise<number>;
+	/**
+	 * Replace the loaded window directly with a bounded slice around `targetSeq`
+	 * without loading intermediate or tail pages.
+	 */
+	loadAroundAsync: (targetSeq: number) => Promise<boolean>;
+	/** Jump back to the live newest tail window from a detached historical slice. */
+	loadTailAsync: () => Promise<boolean>;
 	/**
 	 * Apply a live tool / reflection / subagent lifecycle patch to the loaded
 	 * document (no refetch, anchor-preserving). Returns true when it changed
@@ -440,6 +467,9 @@ export function usePretextDocument(
 			resolvePermissionFormPrediction: options.resolvePermissionFormPrediction,
 			resolvePermissionFormHeight: options.resolvePermissionFormHeight,
 			pinLatestSpecTasks: options.pinLatestSpecTasks,
+			// 整轮折叠：改变元素序列，所以必须进 buildOptions（否则折叠状态变了
+			// 文档不重建，展开/收起点了没反应）。
+			roundFold: options.roundFold,
 			// ⚠️ No `latestSpecTasksToolUseId` here, deliberately. The pinned tasks card
 			// is resolved by `buildPretextDocumentLayout` from the exact message list it
 			// lays out, so it needs no build option and cannot go stale: every event that
@@ -484,6 +514,8 @@ export function usePretextDocument(
 			options.recentMessageIds,
 			options.resolveRecentMessageIds,
 			options.lod,
+			// 折叠配置的每一项都改变元素序列（合成与否、折哪一段），必须触发重建。
+			options.roundFold,
 			options.resolveToolCategory,
 			options.resolveToolColor,
 			options.resolveToolSummary,
@@ -913,6 +945,52 @@ export function usePretextDocument(
 			// Reported through the snapshot's retained error; paging stays available.
 		});
 	}, [coordinator, loadOlderAsync]);
+	const loadNewerAsync = useCallback(async () => {
+		if (!coordinator || latestOptionsRef.current.suspended) return 0;
+		const current = coordinator.getSnapshot();
+		if (current.status !== "ready" || !current.hasNext) return 0;
+		if (!current.index) return 0;
+		return coordinator.loadNewer(
+			buildOptions,
+			() => {
+				const view = resolvePretextDocumentView(viewRef.current, options.getCurrentView);
+				return {
+					scrollTop: view.scrollTop,
+					pinnedToBottom: view.pinnedToBottom,
+					viewportHeight: view.viewportHeight,
+				};
+			},
+			() => heightOverridesReaderRef.current?.(),
+		);
+	}, [buildOptions, coordinator, options.getCurrentView]);
+	const loadNewer = useCallback(() => {
+		if (!coordinator || coordinator.getSnapshot().loadingNewer) return;
+		void loadNewerAsync().catch(() => {
+			// Reported through the snapshot's retained error; downward paging stays available.
+		});
+	}, [coordinator, loadNewerAsync]);
+	const loadAroundAsync = useCallback(
+		async (targetSeq: number) => {
+			if (!coordinator || latestOptionsRef.current.suspended) return false;
+			const view = resolvePretextDocumentView(viewRef.current, options.getCurrentView);
+			const next = await coordinator.loadAround(targetSeq, buildOptions, view.viewportHeight);
+			return next.status === "ready" && (next.input?.messages.length ?? 0) > 0;
+		},
+		[buildOptions, coordinator, options.getCurrentView],
+	);
+	const loadTailAsync = useCallback(async () => {
+		if (!coordinator || !narratorId || latestOptionsRef.current.suspended) return false;
+		const view = resolvePretextDocumentView(viewRef.current, options.getCurrentView);
+		const next = await coordinator.load(
+			narratorId,
+			buildOptions,
+			{ ...latestOptionsRef.current.loadOptions, forceTailReload: true },
+			undefined,
+			view.viewportHeight,
+			{ forceReload: true },
+		);
+		return next.status === "ready";
+	}, [buildOptions, coordinator, narratorId, options.getCurrentView]);
 	// The view is read LIVE at patch time (same contract as loadOlder) so a scroll
 	// in flight cannot desync the captured anchor from the applied correction.
 	const applyLivePatch = useCallback<UsePretextDocumentResult["applyLivePatch"]>(
@@ -931,13 +1009,15 @@ export function usePretextDocument(
 		const current = coordinator?.getSnapshot();
 		return {
 			oldestLoadedSeq: current?.input?.oldestLoadedSeq ?? null,
+			newestLoadedSeq: current?.input?.newestLoadedSeq ?? null,
 			hasPrev: current?.hasPrev ?? false,
+			hasNext: current?.hasNext ?? false,
 			index: current?.index,
 		};
 	}, [coordinator]);
 	const appendMessage = useCallback(
 		(message: TreeMessage) =>
-			coordinator?.appendMessage(message, options.isSubagent === true, () => {
+			coordinator?.appendMessage(message, () => {
 				const view = resolvePretextDocumentView(viewRef.current, options.getCurrentView);
 				return {
 					scrollTop: view.scrollTop,
@@ -945,14 +1025,14 @@ export function usePretextDocument(
 					viewportHeight: view.viewportHeight,
 				};
 			}) ?? false,
-		[coordinator, options.getCurrentView, options.isSubagent],
+		[coordinator, options.getCurrentView],
 	);
 	// Same live-view contract as appendMessage: the anchor is captured from the
 	// CURRENT scroll position at insert time, so a scroll in flight cannot desync
 	// it from the correction that follows.
 	const upsertMessage = useCallback(
 		(message: TreeMessage) =>
-			coordinator?.upsertMessage(message, options.isSubagent === true, () => {
+			coordinator?.upsertMessage(message, () => {
 				const view = resolvePretextDocumentView(viewRef.current, options.getCurrentView);
 				return {
 					scrollTop: view.scrollTop,
@@ -960,7 +1040,7 @@ export function usePretextDocument(
 					viewportHeight: view.viewportHeight,
 				};
 			}) ?? false,
-		[coordinator, options.getCurrentView, options.isSubagent],
+		[coordinator, options.getCurrentView],
 	);
 	const refreshAskInPassing = useCallback(
 		() =>
@@ -1080,8 +1160,11 @@ export function usePretextDocument(
 		scrollTopCorrectionKind: snapshot.scrollTopAnchorKind,
 		scrollTopCorrectionSmoothFollow: snapshot.scrollTopSmoothFollow,
 		hasPrev: snapshot.hasPrev ?? false,
+		hasNext: snapshot.hasNext ?? false,
 		loadingOlder: snapshot.loadingOlder ?? false,
+		loadingNewer: snapshot.loadingNewer ?? false,
 		oldestLoadedSeq: snapshot.input?.oldestLoadedSeq ?? null,
+		newestLoadedSeq: snapshot.input?.newestLoadedSeq ?? null,
 		readWindow,
 
 		error: snapshot.error,
@@ -1089,6 +1172,10 @@ export function usePretextDocument(
 		refreshAskInPassing,
 		loadOlder,
 		loadOlderAsync,
+		loadNewer,
+		loadNewerAsync,
+		loadAroundAsync,
+		loadTailAsync,
 		applyLivePatch,
 		setStreamingMessage,
 		appendMessage,

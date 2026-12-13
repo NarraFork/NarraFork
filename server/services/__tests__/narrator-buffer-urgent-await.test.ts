@@ -69,7 +69,7 @@ const provider: ProviderAdapter = {
 					{
 						toolUseId: "urgent-await-tool",
 						name: "Watch",
-						input: { type: "agent", id: child, timeout: 600_000 },
+						input: { type: "bash", id: "parent-running-bash", timeout: 600_000 },
 						outputIndex: 0,
 					},
 				],
@@ -121,7 +121,7 @@ const { getExecutionOwner } = await import("../agent-runtime/ownership");
 const { activeNarrators, withNarratorStartAdmission } = await import("../narrator-session-state");
 const { narratorService } = await import("../narrator-service");
 const { wakeInboxIfEligible } = await import("../agent-runtime/inbox");
-const { getRunControl, getRunHold, setRunHold } = await import("../agent-runtime/ownership");
+const { getRunControl } = await import("../agent-runtime/ownership");
 const { controlRun, startNarratorRun } = await import("../agent-runtime/run");
 
 // Actual route registrations + actual service controls/receipt; only auth and WS presentation
@@ -262,6 +262,15 @@ beforeAll(async () => {
 			},
 		])
 		.run();
+	await db.insert(backgroundTasks).values({
+		id: "parent-running-bash",
+		type: "bash",
+		parentNarratorId: parent,
+		status: "running",
+		startedAt: now,
+		createdAt: now,
+		updatedAt: now,
+	});
 	try {
 		await acceptUserMessage(parent, "start real Watch");
 		await until(() => providerPauses.has(parent), "model paused after Watch registration");
@@ -352,7 +361,7 @@ beforeAll(async () => {
 	} finally {
 		closeNarrator(parent);
 		// The independent observation survived the interrupt. Explicit fixture cleanup
-		// prevents its later child-run notice from waking this parent in unrelated cases.
+		// prevents its later bash notice from waking this parent in unrelated cases.
 		for (const row of db
 			.select()
 			.from(backgroundTasks)
@@ -547,7 +556,7 @@ test("failed or cancelled receipts reject without automatic retry or wake", asyn
 	}
 });
 
-test("taken-over child's model turn is interrupted without ending takeover or its independent Watch", async () => {
+test("interrupting a child's model request preserves the independent Watch and queued inputs", async () => {
 	const now = new Date().toISOString();
 	await db
 		.update(narrators)
@@ -559,14 +568,6 @@ test("taken-over child's model turn is interrupted without ending takeover or it
 			cwd: process.cwd(),
 		})
 		.where(eq(narrators.id, child));
-	sqlite.run(
-		"INSERT INTO narrator_messages (id, narrator_id, role, content_json, created_at) VALUES ('child-owning-message', ?, 'assistant', '[]', ?)",
-		[parent, now],
-	);
-	sqlite.run(
-		"INSERT INTO narrator_tool_calls (id, narrator_id, message_id, tool_use_id, tool_name, status, created_at) VALUES ('child-owning-call', ?, 'child-owning-message', 'child-owning-tool', 'Agent', 'running', ?)",
-		[parent, now],
-	);
 	await db.insert(backgroundTasks).values({
 		id: "child-running-bash",
 		type: "bash",
@@ -576,27 +577,12 @@ test("taken-over child's model turn is interrupted without ending takeover or it
 		createdAt: now,
 		updatedAt: now,
 	});
-	// A delegated session: its run delivers to the parent's Agent call. The user holds it.
-	await db
-		.update(narrators)
-		.set({
-			runtimeRegistrationJson: {
-				version: 1,
-				run: {
-					logicalRunId: "urgent-child-run",
-					deliverTo: { narratorId: parent, toolUseId: "child-owning-tool" },
-				},
-			},
-		})
-		.where(eq(narrators.id, child));
-	await controlRun(child, { kind: "hold" });
 	const startCall = calls.length;
 	const handle = await startNarratorRun({
 		narratorId: child,
 		locale: "en",
 		text: "start child real Watch",
 		principal: null,
-		deliver: false,
 	});
 	expect(handle.started).toBe(true);
 	try {
@@ -629,16 +615,9 @@ test("taken-over child's model turn is interrupted without ending takeover or it
 				.where(eq(backgroundTasks.id, String(childWatch.metadata?.watchId)))
 				.get()?.status,
 		).toBe("running");
-		// Interrupting a held run stops only the current turn: the hold, the run and its
-		// owner stay, and the urgent input is the next turn of the same run.
+		// The interrupt is directed to the current provider request, not to the whole run.
 		expect(run?.cancel.signal.aborted).toBe(false);
-		expect(getRunHold(child)).toBeDefined();
-		await until(
-			() => calls.slice(startCall).length >= 3 && !!getRunControl(child)?.wake,
-			"child parked after queued guidance",
-		);
-		expect(getExecutionOwner(child)).toBe(owner);
-		expect(owner?.isCurrent()).toBe(true);
+		await until(() => calls.slice(startCall).length >= 4, "child adopted both queued inputs");
 		expect(
 			calls
 				.slice(startCall)
@@ -650,8 +629,6 @@ test("taken-over child's model turn is interrupted without ending takeover or it
 			"child older tool guidance",
 		]);
 		expect(await getBufferedMessages(child)).toHaveLength(0);
-		// Releasing the hold ends the same run normally.
-		expect(await controlRun(child, { kind: "release" })).toBe(true);
 		const result = await handle.terminal;
 		expect(result.hasError).toBe(false);
 		expect(result.interrupted).toBe(false);
@@ -659,7 +636,6 @@ test("taken-over child's model turn is interrupted without ending takeover or it
 	} finally {
 		await controlRun(child, { kind: "cancel" });
 		await handle.terminal;
-		setRunHold(child, undefined);
 	}
 }, 10_000);
 

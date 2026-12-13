@@ -1,5 +1,10 @@
-import { Group, SegmentedControl, Slider, Stack, Text, Title } from "@mantine/core";
+import { Group, NumberInput, SegmentedControl, Slider, Stack, Text, Title } from "@mantine/core";
 import type { AppearancePreferenceKey } from "@shared/appearance-preferences";
+import {
+	DEFAULT_PASTE_ATTACHMENT_CHARS,
+	PASTE_ATTACHMENT_CHARS_MAX,
+	PASTE_ATTACHMENT_CHARS_MIN,
+} from "@shared/composer-paste";
 import {
 	DEFAULT_TYPOGRAPHY,
 	setTypography,
@@ -53,6 +58,9 @@ export interface AppearanceSectionProps {
 	setCenteredColumn: (v: boolean) => void;
 	lodAltGesture: boolean;
 	setLodAltGesture: (v: boolean) => void;
+	/** 整轮折叠（已完成的轮折成一条「已处理 Xm Ys」），与详细程度档位独立。 */
+	roundFolding: boolean;
+	setRoundFolding: (v: boolean) => void;
 }
 
 /**
@@ -143,12 +151,15 @@ export function AppearanceSection({
 	setCenteredColumn,
 	lodAltGesture,
 	setLodAltGesture,
+	roundFolding,
+	setRoundFolding,
 }: AppearanceSectionProps) {
 	const { t } = useTranslation("settings");
 	const [bottomSpacingResize, setBottomSpacingResize] = useLocalPref(
 		"narrafork_narrator_bottom_spacing_resize",
 	);
 	const [localFontSize, setLocalFontSize] = useState<number | null>(null);
+	const [localPasteChars, setLocalPasteChars] = useState<number | string | null>(null);
 	const [localBlurInMs, setLocalBlurInMs] = useState<number | null>(null);
 	const [localStreamTokenMs, setLocalStreamTokenMs] = useState<number | null>(null);
 	const { themes: availableThemes, setEnabled: setThemeEnabled } = usePluginAvailableThemes();
@@ -338,6 +349,13 @@ export function AppearanceSection({
 				description={t("lodAltGestureDesc")}
 				checked={lodAltGesture}
 				onChange={(e) => setLodAltGesture(e.currentTarget.checked)}
+			/>
+			<Switch
+				preferenceKey="narrafork_round_folding"
+				label={t("roundFolding")}
+				description={t("roundFoldingDesc")}
+				checked={roundFolding}
+				onChange={(e) => setRoundFolding(e.currentTarget.checked)}
 			/>
 			<Select
 				preferenceKey="compactAuxiliaryContent"
@@ -588,6 +606,51 @@ export function AppearanceSection({
 								{ value: "interrupt", label: t("queueMode_interrupt") },
 							]}
 						/>
+					</Stack>
+				</AppearancePreferenceRow>
+				<AppearancePreferenceRow
+					preferenceKey="composerPasteAttachmentChars"
+					label={t("composerPasteAttachmentChars")}
+				>
+					<Stack gap={4}>
+						<Text size="xs" fw={500} mt={4}>
+							{t("composerPasteAttachmentChars")}
+						</Text>
+						<NumberInput
+							aria-label={t("composerPasteAttachmentChars")}
+							value={
+								localPasteChars ??
+								userPrefs?.composerPasteAttachmentChars ??
+								DEFAULT_PASTE_ATTACHMENT_CHARS
+							}
+							// The raw edit (including "" while the box is being cleared) is what the
+							// field shows; only `null` means "no edit in progress". Saving on every
+							// render would either restore the saved value mid-typing or send a
+							// value the API rejects.
+							onChange={setLocalPasteChars}
+							onBlur={() => {
+								const typed = localPasteChars;
+								setLocalPasteChars(null);
+								// An emptied box is "not an edit", not "0" or the old value.
+								if (typed === null || typed === "") return;
+								const numeric = typeof typed === "number" ? typed : Number(typed);
+								if (!Number.isFinite(numeric)) return;
+								const next = Math.min(
+									PASTE_ATTACHMENT_CHARS_MAX,
+									Math.max(PASTE_ATTACHMENT_CHARS_MIN, Math.round(numeric)),
+								);
+								if (next !== userPrefs?.composerPasteAttachmentChars)
+									updateUserPref.mutate({ composerPasteAttachmentChars: next });
+							}}
+							min={PASTE_ATTACHMENT_CHARS_MIN}
+							max={PASTE_ATTACHMENT_CHARS_MAX}
+							step={500}
+							allowDecimal={false}
+							style={{ maxWidth: 200 }}
+						/>
+						<Text size="xs" c="dimmed">
+							{t("composerPasteAttachmentCharsDesc")}
+						</Text>
 					</Stack>
 				</AppearancePreferenceRow>
 				<Text size="xs" c="dimmed" mt={4}>

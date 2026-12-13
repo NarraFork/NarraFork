@@ -26,12 +26,16 @@
 
 /**
  * Whitelisted input keys, chosen to cover every tool whose row is worth
- * labelling while keeping the payload small (10 keys × 200 chars worst case).
+ * labelling while keeping the payload small (11 keys × 200 chars worst case).
  *
- * Deliberately omitted: `path`/`glob` (only decorate a search summary with
- * `in <dir>`), `wait_for_text`, `task_id`, and anything nested such as
- * `questions[0].header` — a nested read would need `json_each`, i.e. an unbounded
- * walk over the payload this module exists to avoid touching.
+ * `path` IS included: it is the target directory of a Grep/Glob call, and a row
+ * that names only the pattern answers "what did it search for" without answering
+ * "where" — one of the two things a search row has to say.
+ *
+ * Deliberately omitted: `glob` (it narrows a file search but never words the
+ * row on its own), `wait_for_text`, `task_id`, and anything nested such as
+ * `questions[0].header` — a nested read would need `json_each`, i.e. an
+ * unbounded walk over the payload this module exists to avoid touching.
  */
 export const SUBAGENT_SUMMARY_INPUT_KEYS = [
 	"description",
@@ -40,6 +44,7 @@ export const SUBAGENT_SUMMARY_INPUT_KEYS = [
 	"id",
 	"type",
 	"pattern",
+	"path",
 	"url",
 	"mode",
 	"query",

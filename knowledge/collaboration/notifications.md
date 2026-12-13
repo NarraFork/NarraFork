@@ -49,7 +49,7 @@ verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
 三条相对独立的通路：应用内通知中心（持久历史）、"人类注意力"收件箱（需要人处理的实时待办的投影）、以及给钉钉/飞书 webhook 的外部提醒（收件人来自[最近标签页](recent-tabs.md)）。
 
 ## 关键规则
-- 通知中心（`notifications` 表）只有两种 kind：`chat_message` 与 `permission_request`（`shared/notification-center.ts:NotificationKind`）；`(user_id, kind, source_key)` 唯一用于去重；历史有界，保留最多 500 行、30 天（`NOTIFICATION_RETENTION_*`，清理见 `notification-center-maintenance.ts`）。
+- 通知中心（`notifications` 表）有三种 kind：`chat_message`、`permission_request` 和 `subagent_message`。最后一种是子代理显式发给单个用户的站内消息：消息本身存于通知行，写入时与读取时都校验来源会话的读权限，未实际写入不报送达。通知中心内显示完整正文与会话入口，不调用外部 webhook（`shared/notification-center.ts:NotificationKind`）；`(user_id, kind, source_key)` 唯一用于去重；历史有界，保留最多 500 行、30 天（`NOTIFICATION_RETENTION_*`，清理见 `notification-center-maintenance.ts`）。
 - 扇出：`notification-fanout.ts:initNotificationFanout` 监听事件总线：`chat:message_created` 为符合条件的成员写行（成员、非发送者、未静音、未读、仍可读房间；已软删除消息跳过；只对 dm/bot 会话，narrator 讨论室不进通知中心），收件人上限 200；`narrator:permission_request` 同理；`chat:room_read` 同步已读。扇出独立于 WebSocket，失败只记日志、不回滚源写入。
 - 读取走读 Worker（`readQuery`/`readQueryFirst`/`readDbAll`，`worker-required`，不回退主线程）：扇出时的消息/房间/成员/发送者、通知列表与来源、维护轮选用户、注意力收件箱的叙述者/工具调用/问题查询、外部提醒的叙述者与偏好。写在主线程：新行用 `INSERT ... ON CONFLICT DO NOTHING RETURNING id` 判定是否真插入（只有插入了才广播未读变化），已读与删除也用 `RETURNING` 计数，不再读 `changes()`（`notification-center-service.ts:recordNotifications`、`updateReadIds`）。
 - 与角标不同，通知中心不排除正在查看的人，它是事件历史而不是实时角标。

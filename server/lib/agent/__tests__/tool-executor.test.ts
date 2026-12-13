@@ -29,7 +29,6 @@ import {
 import { toolContinuationService } from "../../../services/tool-continuation-service";
 import {
 	beginQuiescingTools,
-	capturePlannedUpdateRecoverySnapshot,
 	failScheduledUpdate,
 	getUpdateCoordinationStatus,
 	resetUpdateCoordinationForTests,
@@ -60,12 +59,13 @@ import {
 	preAdmitToolExecution,
 	sanitizeBrokenInput,
 } from "../tool-executor";
-import { toolRegistry } from "../tool-registry";
+import { resolveToolJsonSchema, toolRegistry } from "../tool-registry";
 import { askUserQuestionTool } from "../tools/ask-user-question";
 import { browserTool } from "../tools/browser";
 import { dangerCancelTool, dangerConfirmTool } from "../tools/danger-reflection";
 import { EXIT_PLAN_CONFIRM_COMPACT_TOOL_NAME } from "../tools/exit-plan-reflection";
 import { knowledgeCreateTool } from "../tools/knowledge-edit";
+import { teamTool } from "../tools/team";
 import {
 	type AgentConfig,
 	type AgentToolUse,
@@ -389,6 +389,52 @@ describe("broken tool input attribution", () => {
 	});
 });
 
+describe("executeTool validation feedback for retired Team actions", () => {
+	test("work.sync and decision get their hint from the executor's own validation; never run", async () => {
+		let ran = 0;
+		toolRegistry.register({
+			...teamTool,
+			name: TEST_TOOL_NAME,
+			execute: async () => {
+				ran++;
+				return { output: "ran" };
+			},
+		});
+		const config = makeConfig(async () => ({ behavior: "allow" }));
+		for (const [input, hint] of [
+			[
+				{ action: "work.sync", item: "w1" },
+				"work.sync was removed: have the item's worker merge its base in with git merge --no-ff",
+			],
+			[{ action: "decision", text: "Kept it." }, "decision was removed: say it in your report"],
+		] as const) {
+			const result = await executeTool(
+				{ toolUseId: `retired-${input.action}`, name: TEST_TOOL_NAME, input },
+				config,
+			);
+			expect(result.isError).toBe(true);
+			const body = JSON.parse(result.output);
+			expect(body.error.code).toBe("INVALID_ARGUMENT");
+			expect(body.nextAction).toContain(hint);
+			expect(body.nextAction).toContain("Nothing was recorded.");
+			// The rejected input is used only to pick the hint, never echoed.
+			expect(result.output).not.toContain(input.action === "decision" ? "Kept it." : "w1");
+		}
+		// Any other invalid action: the plain refusal, no hint.
+		const other = await executeTool(
+			{ toolUseId: "retired-other", name: TEST_TOOL_NAME, input: { action: "work.nope" } },
+			config,
+		);
+		expect(JSON.parse(other.output)).not.toHaveProperty("nextAction");
+		expect(ran).toBe(0);
+		// The advertised schema does not offer them.
+		const schema = JSON.stringify(resolveToolJsonSchema(teamTool));
+		expect(schema).toContain('"work.list"');
+		expect(schema).not.toContain('"work.sync"');
+		expect(schema).not.toContain('"decision"');
+	});
+});
+
 describe("executeTool trusted runtime policy", () => {
 	test("passes the exact server policy to ToolContext and cannot be overwritten by tool input", async () => {
 		const policy = resolveRuntimePolicy([
@@ -508,7 +554,7 @@ describe("executeTool update admission gate", () => {
 			else toolRegistry.unregister("Await");
 		}
 	});
-	test("classifies background Bash and resumable agent routes", () => {
+	test("only background Bash outlives its tool execution", () => {
 		expect(
 			classifyToolUpdateExecution({
 				toolUseId: "classify-bash",
@@ -520,9 +566,9 @@ describe("executeTool update admission gate", () => {
 			classifyToolUpdateExecution({
 				toolUseId: "classify-agent",
 				name: "Agent",
-				input: { run_in_background: false },
+				input: { task: "work" },
 			}),
-		).toBe("resumable");
+		).toBe("ordinary");
 		expect(
 			classifyToolUpdateExecution({
 				toolUseId: "classify-watch",
@@ -532,11 +578,11 @@ describe("executeTool update admission gate", () => {
 		).toBe("ordinary");
 		expect(
 			classifyToolUpdateExecution({
-				toolUseId: "classify-background-agent",
+				toolUseId: "classify-archive",
 				name: "Agent",
-				input: { run_in_background: true },
+				input: { archive: "worker" },
 			}),
-		).toBe("resumable");
+		).toBe("ordinary");
 		expect(
 			classifyToolUpdateExecution({
 				toolUseId: "classify-send-await",
@@ -952,17 +998,17 @@ describe("executeTool update admission gate", () => {
 		expect(executed.sort()).toEqual(["Agent", "Bash", "Watch"]);
 	});
 
-	test("phase two pauses a newly requested background Agent", async () => {
+	test("phase two pauses a new Agent launch before creation", async () => {
 		const continuationRecords: Array<Record<string, unknown>> = [];
 		stubAdmissionPersistence(continuationRecords);
 		let executions = 0;
 		toolRegistry.register({
 			name: "Agent",
-			description: "background Agent phase-two admission",
-			parameters: z.object({ run_in_background: z.boolean().optional() }),
+			description: "Agent launch admission",
+			parameters: z.object({ prompt: z.string() }),
 			execute: async () => {
 				executions++;
-				return { output: "background Agent started" };
+				return { output: "Agent started" };
 			},
 		});
 
@@ -970,9 +1016,9 @@ describe("executeTool update admission gate", () => {
 		beginQuiescingTools();
 		const resultPromise = executeTool(
 			{
-				toolUseId: "phase2-background-agent",
+				toolUseId: "phase2-agent",
 				name: "Agent",
-				input: { run_in_background: true },
+				input: { prompt: "work" },
 			},
 			makeConfig(async () => ({ behavior: "allow" })),
 		);
@@ -982,26 +1028,24 @@ describe("executeTool update admission gate", () => {
 
 		failScheduledUpdate("test update failed");
 		const result = await resultPromise;
-		expect(result.output).toBe("background Agent started");
+		expect(result.output).toBe("Agent started");
 		expect(executions).toBe(1);
 	});
 
-	test("phase-one Agent grant converts to resumable execution after phase two", async () => {
+	test("a phase-one Agent grant still covers its result write after phase two", async () => {
 		const continuationRecords: Array<Record<string, unknown>> = [];
 		stubAdmissionPersistence(continuationRecords);
 		let releasePermission!: () => void;
 		const permissionGate = new Promise<void>((resolve) => {
 			releasePermission = resolve;
 		});
-		let releaseRunnerLease: (() => void) | undefined;
+		const receipt = Promise.withResolvers<void>();
 		toolRegistry.register({
 			name: "Agent",
 			description: "phase-one Agent grant",
-			parameters: z.object({ run_in_background: z.boolean().optional() }),
+			parameters: z.object({ prompt: z.string() }),
 			execute: async (_args, ctx) => {
-				expect(ctx.updateExecutionLease?.kind).toBe("resumable");
-				expect(ctx.updateExecutionLease?.transfer()).toBe(true);
-				releaseRunnerLease = () => ctx.updateExecutionLease?.release();
+				expect(ctx.updateExecutionLease?.kind).toBe("ordinary");
 				return { output: "Agent started" };
 			},
 		});
@@ -1010,12 +1054,13 @@ describe("executeTool update admission gate", () => {
 			{
 				toolUseId: "phase-one-agent",
 				name: "Agent",
-				input: { run_in_background: true },
+				input: { prompt: "work" },
 			},
 			makeConfig(async () => {
 				await permissionGate;
 				return { behavior: "allow" };
 			}),
+			{ agentReceiptSettlement: receipt.promise },
 		);
 		await waitForCondition(() => getUpdateCoordinationStatus().pendingToolStartGrantCount === 1);
 		scheduleUpdate("test-version");
@@ -1034,18 +1079,15 @@ describe("executeTool update admission gate", () => {
 		expect(checkpointStable).toBe(true);
 		expect(continuationRecords).toEqual([]);
 		expect(getUpdateCoordinationStatus()).toMatchObject({
-			pendingOrdinaryExecutionCount: 0,
-			resumableExecutionCount: 1,
+			pendingOrdinaryExecutionCount: 1,
+			resumableExecutionCount: 0,
 			pendingToolStartGrantCount: 0,
 			pausedToolCount: 0,
 		});
-		expect(capturePlannedUpdateRecoverySnapshot().narrators).toContainEqual({
-			narratorId: "narrator-self",
-			locale: "en",
-		});
-		await waitForOrdinaryToolDrain();
-		releaseRunnerLease?.();
-		expect(getUpdateCoordinationStatus().resumableExecutionCount).toBe(0);
+		const drain = waitForOrdinaryToolDrain();
+		receipt.resolve();
+		await drain;
+		expect(getUpdateCoordinationStatus().pendingOrdinaryExecutionCount).toBe(0);
 	});
 
 	test("phase-one grant still executes when phase two closes during permission", async () => {
@@ -1132,40 +1174,23 @@ describe("executeTool update admission gate", () => {
 		expect(getUpdateCoordinationStatus().pendingBackgroundBashCount).toBe(0);
 	});
 
-	test("a running background Agent is resumable and does not block ordinary drain", async () => {
-		let releaseRunnerLease: (() => void) | undefined;
+	test("a failed Agent receipt writer releases ordinary drain without leaking a lease", async () => {
+		const receipt = Promise.withResolvers<void>();
 		toolRegistry.register({
 			name: "Agent",
-			description: "background Agent resumable lease",
-			parameters: z.object({ run_in_background: z.boolean().optional() }),
-			execute: async (_args, ctx) => {
-				expect(ctx.updateExecutionLease?.kind).toBe("resumable");
-				expect(ctx.updateExecutionLease?.transfer()).toBe(true);
-				releaseRunnerLease = () => ctx.updateExecutionLease?.release();
-				return { output: "background Agent started" };
-			},
+			description: "fixture receipt",
+			parameters: z.object({ prompt: z.string() }),
+			execute: async () => ({ output: "fixture receipt" }),
 		});
-
-		const result = await executeTool(
-			{
-				toolUseId: "background-agent-drain",
-				name: "Agent",
-				input: { run_in_background: true },
-			},
+		await executeTool(
+			{ toolUseId: "failed-agent-write", name: "Agent", input: { prompt: "work" } },
 			makeConfig(async () => ({ behavior: "allow" })),
+			{ agentReceiptSettlement: receipt.promise },
 		);
-		expect(result.output).toBe("background Agent started");
-		expect(getUpdateCoordinationStatus()).toMatchObject({
-			pendingOrdinaryExecutionCount: 0,
-			resumableExecutionCount: 1,
-		});
-
-		scheduleUpdate("test-version");
-		beginQuiescingTools();
+		expect(getUpdateCoordinationStatus().pendingOrdinaryExecutionCount).toBe(1);
+		receipt.reject(new Error("write failed"));
 		await waitForOrdinaryToolDrain();
-		expect(getUpdateCoordinationStatus().resumableExecutionCount).toBe(1);
-		releaseRunnerLease?.();
-		expect(getUpdateCoordinationStatus().resumableExecutionCount).toBe(0);
+		expect(getUpdateCoordinationStatus().pendingOrdinaryExecutionCount).toBe(0);
 	});
 });
 
@@ -1725,6 +1750,59 @@ describe("executeTool execution target freeze", () => {
 		expect(result.output).toContain("not authorized for this narrator session");
 		expect(permissionCalled).toBe(false);
 		expect(persisted).toBe(false);
+	});
+
+	test("a project-scoped default device is authorized even when not injected", async () => {
+		setRemoteBackendResolver((deviceId) =>
+			deviceId === remoteBackend.deviceId ? remoteBackend : null,
+		);
+		let permissionCalled = false;
+		const result = await executeTool(
+			{ toolUseId: "tool-target-authorized-default", name: "Read", input: { file_path: "x" } },
+			{
+				...makeConfig(async () => {
+					permissionCalled = true;
+					return { behavior: "allow" };
+				}),
+				defaultDeviceId: remoteBackend.deviceId,
+				// Injection and authorization are separate questions: a project-scoped
+				// device is authorized for the project's sessions but is not named to the
+				// model by default, so it is absent from `availableDevices` while still
+				// being a legal execution target.
+				availableDevices: [],
+				authorizedDevices: [availableRemote],
+			},
+		);
+
+		expect(permissionCalled).toBe(true);
+		expect(result.output).not.toContain("not authorized for this narrator session");
+	});
+
+	test("an authorized set that omits the device still refuses the call", async () => {
+		setRemoteBackendResolver((deviceId) =>
+			deviceId === remoteBackend.deviceId ? remoteBackend : null,
+		);
+		let permissionCalled = false;
+		const result = await executeTool(
+			{
+				toolUseId: "tool-target-authorized-empty",
+				name: "Read",
+				input: { file_path: "x", device: remoteBackend.deviceId },
+			},
+			{
+				...makeConfig(async () => {
+					permissionCalled = true;
+					return { behavior: "allow" };
+				}),
+				// The wider injected list must never substitute for authorization.
+				availableDevices: [availableRemote],
+				authorizedDevices: [],
+			},
+		);
+
+		expect(result.isError).toBe(true);
+		expect(result.output).toContain("not authorized for this narrator session");
+		expect(permissionCalled).toBe(false);
 	});
 
 	test("rejects a stale session default even when its resolver is online", async () => {

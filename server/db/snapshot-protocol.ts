@@ -21,6 +21,8 @@ export const SNAPSHOT_TABLES = {
 		// Explicit NULL roots are durable; peers are restored only after target-side ACL checks.
 		"narrator_communication_nodes",
 		"narrator_communication_peers",
+		// Durable task/receipt history travels with both endpoints, not with the live inbox.
+		"agent_message_tasks",
 		"narrator_messages",
 		"narrator_message_refs",
 		"narrator_tool_calls",

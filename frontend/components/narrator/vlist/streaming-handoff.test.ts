@@ -115,8 +115,11 @@ describe("block identity/revision handoff projection", () => {
 			projectStreamingMessage(streaming, [message([search]), message([], "u", { role: "user" })]),
 		).toBe(streaming);
 		const child = message([search], "child", { parentToolUseId: "agent-tool" });
+		// A tagged row is a subagent's on every page (a subagent page receives its own
+		// rows untagged), so it never covers this page's live lane.
 		expect(projectStreamingMessage(streaming, [child])).toBe(streaming);
-		expect(projectStreamingMessage(streaming, [child], true)).toBeNull();
+		const { parentToolUseId: _parent, ...own } = child;
+		expect(projectStreamingMessage(streaming, [own])).toBeNull();
 	});
 	it("projects NEW unchanged after a full handoff or an unrelated lifecycle patch", () => {
 		const committed = [message([text("old", 2), tool("t1")])];
@@ -205,15 +208,18 @@ describe("pending reasoning display projection", () => {
 		}
 	});
 
-	it("does not mistake child output for the parent's later output, but supports a child page", () => {
+	it("does not mistake child output for the parent's later output, on any page", () => {
 		const committed = [
 			message([empty]),
 			message([text("child", 1)], "child", { parentToolUseId: "agent" }),
 		];
 		expect(isLive(projectPendingReasoning(committed, true)[0])).toBe(true);
+		// A subagent page holds its own rows untagged; a tagged row there is a nested
+		// subagent's and stays off this page's pending lane.
 		const child = [message([empty], "child", { parentToolUseId: "agent" })];
 		expect(projectPendingReasoning(child, true)).toBe(child);
-		expect(isLive(projectPendingReasoning(child, true, true)[0])).toBe(true);
+		const own = [message([empty], "child")];
+		expect(isLive(projectPendingReasoning(own, true)[0])).toBe(true);
 	});
 
 	it("does not revive a synthetic lane already closed by a tool event", () => {

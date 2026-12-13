@@ -22,6 +22,7 @@
 import { narratorsApi } from "@frontend/lib/api/narrators";
 import { notifications } from "@mantine/notifications";
 import { coerceInjectionTarget } from "@shared/pretext-layout/injection-target";
+import type { ElementSpec } from "@shared/pretext-layout/segment-adapter";
 import { memo, type ReactNode, useLayoutEffect, useMemo, useRef } from "react";
 import { QUOTE_ROLE_ATTR } from "../composer/quote-source-attrs";
 import { MessageContextMenuCtx } from "../message/MessageContextMenuCtx";
@@ -29,6 +30,7 @@ import { openCommunicationRecipient } from "./communication-navigation";
 import type { MeasuredSubagent } from "./measure/measure-subagent";
 import { isRunningStatus, type MeasuredToolCall } from "./measure/measure-tool-call";
 import type { MeasuredTraceRow } from "./measure/measure-tool-run";
+import type { MeasuredElement } from "./prepared-block";
 import { CaretFiller } from "./render/caret-filler";
 import type { AskInPassingPendingInteraction } from "./render/RenderAskInPassing";
 import type {
@@ -146,6 +148,42 @@ export interface ExactRowProps {
 	/** Interaction signature for this row's key; changes force a re-render. */
 	interactionSig: string;
 	toggles: RowToggles;
+	/**
+	 * 按元素 key 取 toggles —— 给「整轮折叠」里被折进来的元素用。
+	 *
+	 * 折叠条的行只拿到**自己**的 `toggles`（闭包绑在本行 key 上），而被折进去的
+	 * 工具卡/推理行是别的 key，于是它们拿不到任何展开回调：卡片画出来了，点它却
+	 * 什么也不发生（实测就是这样）。折进来的元素仍然是完整的 `RenderXxx`，只要把
+	 * 它们**各自 key** 的 toggles 交给渲染层，交互就能恢复。
+	 *
+	 * 可选：不给时退回旧的静态渲染（只读预览页没有交互）。
+	 */
+	getTogglesForKey?: (key: string) => RowToggles;
+	/**
+	 * 按**当前**交互态重测一个被折进来的元素。
+	 *
+	 * `spec.data.folded` 里存的是折叠那一刻的 `measured`（收起态）。渲染层的形态
+	 * 完全取自 `measured.expanded`，所以不重测的话，读者点开卡片只会看到
+	 * `aria-expanded` 翻转而高度不变 —— 看起来像「点了没反应」。
+	 *
+	 * 顶层元素靠「交互变化 → 重建 → 重测」保持新鲜；折叠内的元素已经不在顶层序列
+	 * 里，那条链路管不到它们，只能由折叠条在渲染时补这一次。
+	 *
+	 * 返回 undefined 时调用方回退到快照（只读分享页没有测量器）。
+	 */
+	remeasureFoldedChild?: (
+		spec: ElementSpec,
+		measured: MeasuredElement,
+	) => MeasuredElement | undefined;
+	/**
+	 * 登记一个被折元素，让 shell 记得它的 measured 与 collapsesByLod。
+	 *
+	 * 折叠把元素从顶层序列移走，按顶层 items 建的三张表（collapsesByLod /
+	 * measuredByKey / itemByKey）全都查不到它们 —— 于是点击写进一个重建后读不到的
+	 * key，`aria-expanded` 翻了而几何不动。折叠条是它们唯一的渲染路径，由它在渲染
+	 * 时登记，读写就都回到同一条通道上。
+	 */
+	registerFoldedChild?: (key: string, measured: MeasuredElement, collapsesByLod: boolean) => void;
 	resolveToolDetailStatus?: UseVListToolDetailsResult["resolveToolDetailStatus"];
 	/** Localized chrome bundles for the render layer (stable across renders). */
 	renderLabels: VListRenderLabels;
@@ -235,6 +273,17 @@ export interface ExactRowProps {
 	 * blocks); recorded as a per-key override that re-derives the canvas geometry.
 	 */
 	onUnknownHeight?: (height: number) => void;
+	/**
+	 * 整轮折叠条的**盒内预览**集合（轮首 spec 的 key）。
+	 *
+	 * 按 key 而不是数组下标：轮首在窗口向上增长时位置会变，下标会让预览态
+	 * 漂到别的轮上。
+	 */
+	roundPreviewOpen?: ReadonlySet<string>;
+	/** 切换某一轮的盒内预览（收起 ↔ 预览）。 */
+	onToggleRoundPreview?: (roundKey: string) => void;
+	/** 把某一轮从预览「提升为完整行」（整轮回到内联）。 */
+	onPromoteRound?: (roundKey: string) => void;
 	/** Interrupt the narrator, stopping a running shell / MCP tool. */
 	onTerminate?: () => void;
 	/**
@@ -275,13 +324,6 @@ export interface ExactRowProps {
 	 * binding. The row key includes retry suffixes; a tool-use id is not unique.
 	 */
 	resolveRowToolActions?: (rowKey: string) => VListRowToolActions | undefined;
-	/** Submit the subagent-recovery card's selection (mutation lives outside vlist/). */
-	onResumeSubagentRecovery?: (messageId: string, specKey: string, mode: "notify" | "watch") => void;
-	/**
-	 * Close the subagent-recovery card without resuming anything (mutation lives
-	 * outside vlist/). Absent → the card paints no close button at all.
-	 */
-	onDismissSubagentRecovery?: (messageId: string) => void;
 	/**
 	 * Live handlers for a Dynamic Spec notice card's buttons (view tasks / clear
 	 * tasks / reset spec). Present only on those rows; absent → the buttons render
@@ -345,6 +387,11 @@ export interface ExactRowProps {
 	 */
 	specTaskLive?: boolean;
 	/**
+	 * This row is the conversation's newest team status card: only it marks its approvals
+	 * (`findLatestTeamStatusKey`). Height-neutral: a color on one clipped line.
+	 */
+	teamStatusLatest?: boolean;
+	/**
 	 * Quote-strip jump: the shell's cross-page message jump, bound by the shell so
 	 * a reply strip click pages history until the target is covered. Absent → the
 	 * strip renders inert.
@@ -367,6 +414,9 @@ export const ExactRow = memo(
 		itemId,
 		sourceIds,
 		toggles,
+		getTogglesForKey,
+		remeasureFoldedChild,
+		registerFoldedChild,
 		resolveToolDetailStatus,
 		renderLabels,
 		interaction,
@@ -387,14 +437,15 @@ export const ExactRow = memo(
 		onPermissionFormHeight,
 		editorSlot,
 		onUnknownHeight,
+		roundPreviewOpen,
+		onToggleRoundPreview,
+		onPromoteRound,
 		onTerminate,
 		resolveUpdateTimeout,
 		onReflectionTakeOver,
 		getReflectionTakeOver,
 		onTogglePromptForKey,
 		resolveRowToolActions,
-		onResumeSubagentRecovery,
-		onDismissSubagentRecovery,
 		specCarryoverActions,
 		errorNoticeActions,
 		injectionGuardActions,
@@ -407,6 +458,7 @@ export const ExactRow = memo(
 		streamAnimMountEpoch,
 		streamAnimSnapshotEpoch,
 		specTaskLive,
+		teamStatusLatest,
 		onQuoteJump,
 	}: ExactRowProps) {
 		const extra = resolveRenderExtra(item.spec);
@@ -480,6 +532,7 @@ export const ExactRow = memo(
 			if (kind === "injection-bubble") extra.payloadLive = true;
 			if (kind === "tool-call") extra.specTasksLive = true;
 		}
+		if (teamStatusLatest && kind === "system-text") extra.teamStatusLatest = true;
 		// User bubbles: make a text-file attachment clickable when the host owns a
 		// dockview surface. The path itself already rode along as height-neutral
 		// measure data, so this only binds the handler.
@@ -688,23 +741,6 @@ export const ExactRow = memo(
 				);
 			};
 		}
-		// The recovery card owns a checkbox list plus two submit buttons. Its rows
-		// reuse the generic per-row toggle; the submit and the dismiss are mutations
-		// living outside vlist/, injected by the panel.
-		if (kind === "subagent-recovery") {
-			extra.onToggleRow = toggles.onToggleRow;
-			// System cards carry no `-b{n}` suffix, so they never get a RowInteraction.
-			// The owning message comes from the manifest source ids instead.
-			const messageId = sourceIds[0];
-			if (messageId && onResumeSubagentRecovery) {
-				const specKey = item.spec.key;
-				extra.onResume = (mode: "notify" | "watch") =>
-					onResumeSubagentRecovery(messageId, specKey, mode);
-			}
-			if (messageId && onDismissSubagentRecovery) {
-				extra.onDismiss = () => onDismissSubagentRecovery(messageId);
-			}
-		}
 		// Dynamic Spec notice cards (fork carryover / context cleared / goal added)
 		// own real buttons whose mutations live outside vlist/, so the shell injects
 		// them. Without this the buttons paint but do nothing — the chunked path's
@@ -721,9 +757,7 @@ export const ExactRow = memo(
 		if (kind === "review-card" && reviewTruncatedLabel) {
 			extra.truncatedLabel = reviewTruncatedLabel;
 		}
-		// Compact / segment-compact markers: the row itself is the affordance — it
-		// opens the summary modal, or cancels a compaction still in flight. Both live
-		// outside vlist/ (modal + API), so they arrive as bound callbacks.
+		// Compact markers open details and may offer cancellation as a separate action.
 		if (compactActions) {
 			if (compactActions.onOpenCompact) extra.onOpenCompact = compactActions.onOpenCompact;
 			if (compactActions.onCancelCompact) {
@@ -938,6 +972,73 @@ export const ExactRow = memo(
 			() => ({ top, height, immediate: immediateInteraction }),
 			[top, height, immediateInteraction],
 		);
+		// 整轮折叠条（三态两级展开）：折叠进去的元素原样递归渲染成子节点，每个仍是
+		// 自己的 RenderXxx（测量与键都不变）。它们已从顶层序列移除，所以这里是它们
+		// 唯一的渲染路径 —— 也因此没有独立交互表面（要交互就「提升为完整行」）。
+		if (kind === "round-group") {
+			const specData = item.spec.data as
+				| { folded?: readonly unknown[]; roundKey?: string }
+				| undefined;
+			const roundKey = specData?.roundKey ?? "";
+			const folded = specData?.folded;
+			const isPreviewOpen = roundPreviewOpen?.has(roundKey) === true;
+			extra.roundGroupOpen = isPreviewOpen;
+			extra.onToggle =
+				roundKey && onToggleRoundPreview ? () => onToggleRoundPreview(roundKey) : undefined;
+			extra.onPromote = roundKey && onPromoteRound ? () => onPromoteRound(roundKey) : undefined;
+			// 收起态不遍历、不重测、不构建子树：折叠的开销只在点开预览的那一刻发生。
+			if (isPreviewOpen && Array.isArray(folded) && folded.length > 0) {
+				extra.children = (
+					<>
+						{(folded as Array<{ spec: ElementSpec; measured: MeasuredElement }>).map((child) => {
+							// 被折元素用**自己 key** 的 toggles：折叠条这一行的 `toggles`
+							// 闭包绑在折叠条的 key 上，交给子元素只会去翻折叠条自己的状态，
+							// 子卡片看起来完全没反应（实测：工具卡点不开）。
+							const childToggles = getTogglesForKey?.(child.spec.key);
+							const childExtra = resolveRenderExtra(child.spec);
+							injectRenderLabels(child.spec.kind, childExtra, renderLabels);
+							childExtra.narratorId = narratorId;
+							if (child.spec.kind === "communication-bubble" && resolveToolDetailStatus) {
+								childExtra.resolveToolDetailStatus = resolveToolDetailStatus;
+							}
+							if (childToggles) {
+								// 与主路径一致：可折叠卡片种类才接 onToggle（见
+								// `TOGGLEABLE_CARD_KINDS` 的绑定）。其余种类不吃这个键，
+								// 乱给只会让不该点开的东西变成可点。
+								if (TOGGLEABLE_CARD_KINDS.has(child.spec.kind)) {
+									childExtra.onToggle = childToggles.onToggle;
+								}
+								if (TRACE_KINDS.has(child.spec.kind)) {
+									childExtra.onToggleItems = childToggles.onToggleItems;
+									childExtra.onToggleEarlier = childToggles.onToggleEarlier;
+									const foldByKey = traceRowFoldChannel(child.spec.kind) === "key";
+									childExtra.onToggleRow = foldByKey
+										? (rowIndex: number, rowKey?: string) =>
+												childToggles.onToggleRow(rowIndex, rowKey)
+										: (rowIndex: number) => childToggles.onToggleRow(rowIndex);
+								}
+								if (child.spec.kind === "reasoning") {
+									childExtra.onToggleTranslation = childToggles.onToggleTranslation;
+								}
+							}
+							// ⚠️ 几何必须按**当前**展开态重算，不能用 `folded` 里的快照。
+							const remeasured = remeasureFoldedChild?.(child.spec, child.measured);
+							// 登记必须在渲染期同步完成：`onToggle` / `onToggleItems` 在点击时读取。
+							registerFoldedChild?.(
+								child.spec.key,
+								remeasured ?? child.measured,
+								child.spec.opts?.collapsesByLod === true,
+							);
+							return (
+								<div key={child.spec.key}>
+									{renderElement(child.spec.kind, remeasured ?? child.measured, childExtra)}
+								</div>
+							);
+						})}
+					</>
+				);
+			}
+		}
 		const body = editorBody ?? renderElement(kind, item.measured, extra);
 		// A plain content row has no capped box of its own, so its viewer action bar
 		// wraps the whole row body. Never while editing: the editor replaces the row.
@@ -1108,6 +1209,14 @@ export const ExactRow = memo(
 		prev.itemId === next.itemId &&
 		prev.interactionSig === next.interactionSig &&
 		prev.toggles === next.toggles &&
+		// 折叠条靠它给子元素取 toggles；引用变了（换会话 / 关闭交互）必须重渲染，
+		// 否则折进去的工具卡会停在「点不开」的旧状态。
+		prev.getTogglesForKey === next.getTogglesForKey &&
+		prev.remeasureFoldedChild === next.remeasureFoldedChild &&
+		prev.registerFoldedChild === next.registerFoldedChild &&
+		prev.roundPreviewOpen === next.roundPreviewOpen &&
+		prev.onToggleRoundPreview === next.onToggleRoundPreview &&
+		prev.onPromoteRound === next.onPromoteRound &&
 		prev.renderLabels === next.renderLabels &&
 		prev.resolveToolDetailStatus === next.resolveToolDetailStatus &&
 		prev.interaction === next.interaction &&
@@ -1140,8 +1249,6 @@ export const ExactRow = memo(
 		// row would call the previous narrator's handlers.
 		prev.onTogglePromptForKey === next.onTogglePromptForKey &&
 		prev.resolveRowToolActions === next.resolveRowToolActions &&
-		prev.onResumeSubagentRecovery === next.onResumeSubagentRecovery &&
-		prev.onDismissSubagentRecovery === next.onDismissSubagentRecovery &&
 		prev.specCarryoverActions === next.specCarryoverActions &&
 		prev.errorNoticeActions === next.errorNoticeActions &&
 		prev.injectionGuardActions === next.injectionGuardActions &&
@@ -1157,7 +1264,9 @@ export const ExactRow = memo(
 		// surface arrives, and neither moves `measured` (a glyph swap is
 		// height-neutral). Without this term the previous live row keeps spinning
 		// after the turn ends.
-		prev.specTaskLive === next.specTaskLive,
+		prev.specTaskLive === next.specTaskLive &&
+		// A newer status row takes the marked approvals away from this one (height-neutral).
+		prev.teamStatusLatest === next.teamStatusLatest,
 );
 
 /**

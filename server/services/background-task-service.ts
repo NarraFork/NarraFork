@@ -39,8 +39,6 @@ import { db } from "../db";
 import {
 	backgroundTasks,
 	deviceTransferTasks,
-	narratorMessageRefs,
-	narratorMessages,
 	narrators,
 	narratorToolCalls,
 	narratorTurns,
@@ -56,14 +54,10 @@ import { hotSafe } from "../lib/hot-safe";
 import { generateShortId } from "../lib/id";
 import { logger } from "../lib/logger";
 import { parseSubstatus, parseTraits } from "../lib/narrator-utils";
-import { restartHeld, restartResumable } from "../lib/restart-eligibility";
+import { restartResumable } from "../lib/restart-eligibility";
 import { addressableTeamMembersWhere, teamMembersWhere } from "../lib/runtime-source";
 import { escapeLikeNeedle } from "../lib/sql-like";
-import {
-	type RunBindingInput,
-	type RunDeliverTo,
-	readRuntimeRegistrationColumn,
-} from "../lib/validators/runtime-registration";
+import type { RunBindingInput, RunDeliverTo } from "../lib/validators/runtime-registration";
 import type { RuntimeTx } from "./agent-runtime/mailbox-types";
 import type { PgStaleTaskRow } from "./agent-runtime/postgres-runtime-publication";
 import {
@@ -155,13 +149,22 @@ function settledPublicationEvent(status: string): Exclude<PublicationEvent, "sta
 }
 
 /** The narrator facts restart recovery needs beside one scanned background task row. */
+type StaleAgentOutcome = "completed" | "failed" | "cancelled";
 interface StaleNarratorCheckpoint {
+	backgroundStatus: StaleAgentOutcome | "running" | null;
 	id: string;
 	status: string;
 	logicalRunId: string | null;
 	backgroundCompletedAt: string | null;
 	substatus: string | null;
 	lastMessageAt: string | null;
+}
+function hasLegacyAgentTerminal(row: StaleNarratorCheckpoint): boolean {
+	return Boolean(
+		row.logicalRunId &&
+			row.backgroundCompletedAt &&
+			parseSubstatus(row.substatus).includes(`terminal_run:${row.logicalRunId}`),
+	);
 }
 function observeRestartTask(task: BackgroundTaskRecord): RestartTaskObservation {
 	let command = task.command ?? null;
@@ -2085,60 +2088,6 @@ class BackgroundTaskService {
 		if (!task) return false;
 		this.broadcastListStatus(task.parentNarratorId, task.id, opts.status, storedOutput);
 		return true;
-	}
-
-	/**
-	 * Settle one run's task row and narrator background fields with no event, notice, broadcast or
-	 * publication. A run whose delivery is disabled must stay invisible to its caller, yet its own
-	 * projection cannot stay `running`: nothing repairs that afterwards.
-	 *
-	 * The CAS keeps another run's row untouched — a row that was reopened for a later run, or one
-	 * already settled, is left exactly as it is.
-	 */
-	async settleProjectionSilently(
-		narratorId: string,
-		run: PublicationRun,
-		status: "completed" | "failed" | "cancelled",
-		output: string,
-	): Promise<boolean> {
-		const now = new Date().toISOString();
-		const outputBytes = Buffer.byteLength(output, "utf-8");
-		const truncated = outputBytes > MAX_OUTPUT_BYTES;
-		const storedOutput = truncated ? truncateToBytes(output, MAX_OUTPUT_BYTES) : output;
-		const settled = runAtomicWrite(db, "background-task.settleProjectionSilently", (tx) => {
-			const updated = tx
-				.update(backgroundTasks)
-				.set({
-					status,
-					output: storedOutput,
-					outputBytes,
-					outputTruncated: truncated,
-					completedAt: now,
-					updatedAt: now,
-				})
-				.where(
-					and(
-						eq(backgroundTasks.id, narratorId),
-						eq(backgroundTasks.status, "running"),
-						eq(backgroundTasks.logicalRunId, run.logicalRunId),
-					),
-				)
-				.returning({ id: backgroundTasks.id })
-				.get();
-			if (!updated) return undefined;
-			tx.update(narrators)
-				.set({
-					backgroundStatus: status,
-					backgroundResult: storedOutput,
-					backgroundCompletedAt: now,
-					updatedAt: now,
-				})
-				.where(and(eq(narrators.id, narratorId), eq(narrators.logicalRunId, run.logicalRunId)))
-				.run();
-			return updated;
-		});
-		if (settled) backgroundOccupancyStore.refreshNarrator(narratorId);
-		return !!settled;
 	}
 
 	/** Called only inside the exact parent conclusion transaction, before its outbox intent. */
@@ -4578,66 +4527,43 @@ class BackgroundTaskService {
 		return deferred.length;
 	}
 
-	/**
-	 * A `running` agent row whose run already ended normally is not "interrupted by a restart":
-	 * the turn finished in this database and only the projection was never settled (a recovered
-	 * run that ended with delivery disabled). Settle such a row with the outcome the run actually
-	 * produced — its own last answer — instead of replacing that answer with a restart notice.
-	 *
-	 * This serves historical rows and crash-after-end cases only: the run finalizer settles every
-	 * projection it ends itself, so a healthy server never reaches this branch.
-	 */
-	private async classifyStaleAgentRepairs(
-		staleTasks: readonly {
-			id: string;
-			type: string;
-			subagentNarratorId?: string | null;
-			logicalRunId?: string | null;
-		}[],
+	/** Legacy projections can be reconciled from terminal metadata, never from a transcript. */
+	private async staleAgentOutcomes(
+		tasks: readonly RestartTaskObservation[],
 		checkpoints: ReadonlyMap<string, StaleNarratorCheckpoint>,
 		options: RecoveryReadOptions,
-	): Promise<Map<string, { status: "completed"; text: string }>> {
-		const repairs = new Map<string, { status: "completed"; text: string }>();
-		const candidates = staleTasks
-			.filter((task) => task.type === "agent")
-			.map((task) => ({
-				task,
-				narratorId: task.subagentNarratorId ?? task.id,
-			}))
-			.filter(({ task, narratorId }) => {
-				const checkpoint = checkpoints.get(narratorId);
-				if (!checkpoint || checkpoint.logicalRunId !== task.logicalRunId) return false;
-				// A finished turn leaves the session idle; an interrupted projection does not.
-				return checkpoint.status === "idle";
-			});
-		if (!candidates.length) return repairs;
-		for (const { task, narratorId } of candidates) {
-			const checkpoint = checkpoints.get(narratorId);
-			// The session's NEWEST turn, by start order: a later follow-up that never closed its turn
-			// outranks the previous answer, so it can never be reported as that answer.
-			const turn = await this.readLatestTurn(narratorId, options);
-			if (
-				!checkpoint ||
-				!turn ||
-				turn.status !== "completed" ||
-				turn.stopReason !== "end_turn" ||
-				// The same finished turn must be the one that left this session idle.
-				!turn.endedAt ||
-				!checkpoint.lastMessageAt ||
-				Math.abs(Date.parse(checkpoint.lastMessageAt) - Date.parse(turn.endedAt)) > 5_000
-			)
+	): Promise<Map<string, StaleAgentOutcome>> {
+		const outcomes = new Map<string, StaleAgentOutcome>();
+		for (const task of tasks) {
+			if (task.type !== "agent") continue;
+			const checkpoint = checkpoints.get(task.subagentNarratorId ?? task.id);
+			if (!checkpoint || checkpoint.logicalRunId !== task.logicalRunId) continue;
+			if (hasLegacyAgentTerminal(checkpoint)) {
+				const tags = parseSubstatus(checkpoint.substatus);
+				const recorded = checkpoint.backgroundStatus;
+				outcomes.set(
+					task.id,
+					recorded && recorded !== "running"
+						? recorded
+						: tags.includes("timeout") || tags.includes("error")
+							? "failed"
+							: tags.includes("interrupted") || tags.includes("cancelled")
+								? "cancelled"
+								: "completed",
+				);
 				continue;
-			repairs.set(task.id, {
-				status: "completed",
-				text:
-					(await this.readRunLastAnswer(
-						narratorId,
-						await this.readRunHistoryStartSeq(narratorId, options),
-						options,
-					)) ?? "Run ended before restart; its background projection was settled afterwards.",
-			});
+			}
+			if (checkpoint.status !== "idle" || !checkpoint.lastMessageAt) continue;
+			const turn = await this.readLatestTurn(checkpoint.id, options);
+			if (
+				turn?.status === "completed" &&
+				turn.stopReason === "end_turn" &&
+				turn.endedAt &&
+				Math.abs(Date.parse(checkpoint.lastMessageAt) - Date.parse(turn.endedAt)) <= 5_000
+			)
+				outcomes.set(task.id, "completed");
 		}
-		return repairs;
+		return outcomes;
 	}
 
 	/**
@@ -4661,57 +4587,6 @@ class BackgroundTaskService {
 				.limit(1),
 			taskReadOptions(options, 1),
 		);
-	}
-
-	/** Where this session's current run starts in its own history, for scoping its last answer. */
-	private async readRunHistoryStartSeq(
-		narratorId: string,
-		options: RecoveryReadOptions,
-	): Promise<number> {
-		const row = await readQueryFirst(
-			db
-				.select({ runtimeRegistrationJson: narrators.runtimeRegistrationJson })
-				.from(narrators)
-				.where(eq(narrators.id, narratorId))
-				.limit(1),
-			{ ...options, executionPolicy: "worker-required", maxRows: 1 },
-		);
-		const stored = row?.runtimeRegistrationJson as unknown;
-		if (stored === null || stored === undefined) return 0;
-		try {
-			// Worker reads return the raw column text; in-process reads return the parsed object.
-			const parsed = typeof stored === "string" ? JSON.parse(stored) : stored;
-			return readRuntimeRegistrationColumn(parsed)?.run?.historyStartSeq ?? 0;
-		} catch {
-			return 0;
-		}
-	}
-
-	/** The answer this run produced last: an assistant message this run's own history contains. */
-	private async readRunLastAnswer(
-		narratorId: string,
-		afterSeq: number,
-		options: RecoveryReadOptions,
-	): Promise<string | null> {
-		const row = await readQueryFirst(
-			db
-				.select({ text: narratorMessages.contentText })
-				.from(narratorMessageRefs)
-				.innerJoin(narratorMessages, eq(narratorMessages.id, narratorMessageRefs.messageId))
-				.where(
-					and(
-						eq(narratorMessageRefs.narratorId, narratorId),
-						gt(narratorMessageRefs.seq, afterSeq),
-						eq(narratorMessages.narratorId, narratorId),
-						eq(narratorMessages.role, "assistant"),
-					),
-				)
-				.orderBy(desc(narratorMessageRefs.seq))
-				.limit(1),
-			{ ...options, executionPolicy: "worker-required", maxRows: 1 },
-		);
-		const text = row?.text?.trim();
-		return text ? text : null;
 	}
 
 	private async recoverStaleTaskPages(
@@ -4743,10 +4618,6 @@ class BackgroundTaskService {
 			await new Promise<void>((resolve) => setImmediate(resolve));
 			return this.recoverStaleTaskPages(protectedTaskIds, scanned.at(-1)?.id, options, deferred);
 		};
-		// A failed source transaction may have left a same-run terminal checkpoint.
-		// Finish it through the one run finalizer before the generic stale-task path
-		// can replace the answer with a synthetic restart cancellation.
-		const restoredTerminals = new Set<string>();
 		const agentIds = [
 			...new Set(
 				scanned
@@ -4759,6 +4630,7 @@ class BackgroundTaskService {
 			status: narrators.status,
 			logicalRunId: narrators.logicalRunId,
 			backgroundCompletedAt: narrators.backgroundCompletedAt,
+			backgroundStatus: narrators.backgroundStatus,
 			substatus: narrators.substatus,
 			lastMessageAt: narrators.lastMessageAt,
 		};
@@ -4775,37 +4647,13 @@ class BackgroundTaskService {
 				: []
 			).map((row) => [row.id, row]),
 		);
-		// Protection promises that a live continuation will settle the row. That promise only
-		// holds while its run can still be resumed (or a person still holds it): a run whose turn
-		// already ended in this database will never be mounted again, so keeping its row protected
-		// would pin it at `running` forever — the one state no later restart repairs.
+		// Only a resumable session is protected. Do not relaunch a child from an old task row:
+		// a terminal checkpoint or retired takeover marker is not execution authority.
 		const resumableNarratorIds = new Set(
 			[...checkpoints.values()]
-				.filter((row) => restartResumable(row) || restartHeld(row))
+				.filter((row) => restartResumable(row) && !hasLegacyAgentTerminal(row))
 				.map((row) => row.id),
 		);
-		for (const task of scanned) {
-			if (task.type !== "agent" || !task.logicalRunId || protectedTaskIds.has(task.id)) continue;
-			const checkpoint = checkpoints.get(task.subagentNarratorId ?? task.id);
-			if (
-				checkpoint?.logicalRunId !== task.logicalRunId ||
-				!checkpoint.backgroundCompletedAt ||
-				!parseSubstatus(checkpoint.substatus).includes(`terminal_run:${task.logicalRunId}`)
-			)
-				continue;
-			const { startNarratorRun } = await import("./agent-runtime/run");
-			const handle = await startNarratorRun({
-				narratorId: checkpoint.id,
-				locale: "en",
-				text: "",
-				recovered: true,
-				resumeRunId: task.logicalRunId,
-			});
-			if (handle.started) await handle.completion;
-			// A live owner or failed commit retains its reservation/checkpoint; never
-			// fall through and publish a different terminal for the same run.
-			restoredTerminals.add(task.id);
-		}
 		// Durable services survive a planned restart: re-attach to the ones still running,
 		// and settle the ones that ended while no server was watching from their own exit
 		// file instead of the generic "outcome unknown".
@@ -4854,12 +4702,7 @@ class BackgroundTaskService {
 			deferredWatchIds.add(task.id);
 		}
 		const staleTasks = scanned
-			.filter(
-				(task) =>
-					!restoredTerminals.has(task.id) &&
-					!settledServices.has(task.id) &&
-					!deferredWatchIds.has(task.id),
-			)
+			.filter((task) => !settledServices.has(task.id) && !deferredWatchIds.has(task.id))
 			// Only an agent row can be protected — see the note above on why a bash row
 			// has no resume path to protect. A protected row whose run can no longer be
 			// resumed is stale like any other (see `resumableNarratorIds`).
@@ -4910,7 +4753,7 @@ class BackgroundTaskService {
 			}
 		}
 		if (endedIds.length > 0) {
-			const repairs = await this.classifyStaleAgentRepairs(staleTasks, checkpoints, options);
+			const agentOutcomes = await this.staleAgentOutcomes(staleTasks, checkpoints, options);
 			for (const task of staleTasks) {
 				if (task.type === "transfer") continue;
 				const isObservation =
@@ -4918,16 +4761,14 @@ class BackgroundTaskService {
 					typeof task.command === "string" &&
 					(task.command.startsWith(TERMINAL_WATCH_COMMAND_PREFIX) ||
 						task.command.startsWith(WATCH_COMMAND_PREFIX));
-				const repair = repairs.get(task.id);
+				const status =
+					task.type === "agent" ? (agentOutcomes.get(task.id) ?? "cancelled") : "failed";
 				const text =
-					repair?.text ??
-					(isObservation
-						? TERMINAL_WATCH_RESTART_NOTICE
-						: task.type === "bash"
-							? "Execution outcome unknown after restart; the command was not rerun."
-							: "Background task was interrupted by a server restart.");
-				const status = repair?.status ?? (task.type === "bash" ? "failed" : "cancelled");
-				const eventKind = status as "failed" | "cancelled" | "completed";
+					task.type === "agent"
+						? ""
+						: isObservation
+							? TERMINAL_WATCH_RESTART_NOTICE
+							: "Execution outcome unknown after restart; the command was not rerun.";
 
 				// PG path: one named terminal-transition composite owns the CAS and intent.
 				// Never touch the SQLite Drizzle handle on this branch: a successful task update
@@ -4939,16 +4780,17 @@ class BackgroundTaskService {
 					await pub.recoverStaleTask({
 						taskId: task.id,
 						text,
-						eventKind,
+						eventKind: status,
 						now,
 						expected: task as PgStaleTaskRow,
-						...(repair ? { narratorBackgroundStatus: repair.status } : {}),
+						...(task.type === "agent"
+							? { expectedAgent: checkpoints.get(task.subagentNarratorId ?? task.id) ?? null }
+							: {}),
 					});
 					continue;
 				}
 
 				// SQLite path: existing synchronous transaction.
-				const producerKind = task.type as "agent" | "bash";
 				const terminal = runAtomicWrite(
 					db,
 					"background-task.recoverStaleTask",
@@ -4970,19 +4812,40 @@ class BackgroundTaskService {
 								throw new RuntimeReadConflictError();
 							tx.update(narrators)
 								.set({
-									// A settled projection is no longer background work. A run whose turn
-									// actually finished keeps the flag the delivered path leaves behind.
+									// Preserve the historical classification of finished background runs.
 									...(status === "cancelled" ? { isBackground: false } : {}),
 									backgroundStatus: status,
-									backgroundResult: text,
+									backgroundResult: null,
 									backgroundCompletedAt: now,
 									updatedAt: now,
 								})
 								.where(eq(narrators.id, narratorId))
 								.run();
+							// A legacy Agent projection is bookkeeping, not a result destination.
+							tx.update(backgroundTasks)
+								.set({
+									status,
+									output: null,
+									outputBytes: 0,
+									outputTruncated: false,
+									completedAt: now,
+									updatedAt: now,
+								})
+								.where(eq(backgroundTasks.id, task.id))
+								.run();
+							if (task.logicalRunId)
+								runtimePublication.store.releaseUnusedRunSlots(taskPublicationRun(task), tx);
+							return {
+								id: task.id,
+								type: "agent",
+								parentNarratorId: task.parentNarratorId,
+								logicalRunId: task.logicalRunId,
+								status,
+								output: null,
+							};
 						}
 						const source = {
-							producerKind,
+							producerKind: "bash" as const,
 							taskId: task.id,
 							recipientId: task.parentNarratorId,
 						};
@@ -5014,11 +4877,11 @@ class BackgroundTaskService {
 						// row alone instead of throwing, which would roll this repair back.
 						// Publish only what this run still holds a slot for: an already-assigned id whose
 						// reservation was released can never commit, so it settles alone.
-						if (runtimePublication.store.hasReservedSlotFor(run, eventKind, tx))
+						if (runtimePublication.store.hasReservedSlotFor(run, status, tx))
 							runtimePublication.commit(
 								{
 									...run,
-									eventKind,
+									eventKind: status,
 									resultRef: runtimePublication.persistResult(run, text, tx),
 									summary: text,
 								},
@@ -5070,7 +4933,7 @@ class BackgroundTaskService {
 			// unblocks a waiting `Await`, and answering "cancelled" for a transfer that
 			// is merely paused would tell the model the transfer is over. An Await that
 			// waits out its timeout is recoverable; a wrong terminal answer is not.
-			if (task.type === "transfer") continue;
+			if (task.type === "transfer" || task.type === "agent") continue;
 			const recovered =
 				resolveRuntimeQueueBackend() === "postgres"
 					? await this.getById(task.id)

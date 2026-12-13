@@ -79,7 +79,7 @@ export function dividerOf(event: Pick<TeamActivityEvent, "kind" | "detail" | "wo
 		case "work.returned":
 			return { key: "returned", values: {}, tone: "warn" };
 		case "work.merged":
-			return detail.detectedBy === "pull_request" && pr !== null
+			return (detail.detectedBy === "pull_request" || detail.detectedBy === "agent") && pr !== null
 				? { key: "mergedPr", values: { pr }, tone: "ok" }
 				: { key: "merged", values: {}, tone: "ok" };
 		case "work.pr_opened":

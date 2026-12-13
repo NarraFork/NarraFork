@@ -137,6 +137,16 @@ describe("ScheduledTask argument validation", () => {
 		expect(result.isError).toBe(true);
 		expect(result.output).toContain("Invalid ScheduledTask arguments");
 	});
+
+	test("a device id is bounded and must be a string", async () => {
+		// The device itself is validated by the service (visibility + online + directory);
+		// what this pins is that the field exists on the tool's surface at all.
+		for (const deviceId of ["d".repeat(101), 123]) {
+			const result = await run({ action: "update", id: "t1", task: { deviceId } });
+			expect(result.isError).toBe(true);
+			expect(result.output).toContain("Invalid ScheduledTask arguments");
+		}
+	});
 });
 
 describe("ScheduledTask activity summary", () => {

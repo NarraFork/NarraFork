@@ -43,6 +43,6 @@ export const executorProtocolModules = [
 				Object.entries(executor.EXECUTOR_METHODS).map(([method, spec]) => [spec.goName, method]),
 			),
 		} as Record<string, string>,
-		types: [executor.ExecutorReexecParams],
+		types: [executor.ExecutorReexecParams, executor.ExecutorDrainResult],
 	},
 ] as const;

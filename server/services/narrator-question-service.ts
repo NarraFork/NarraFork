@@ -102,6 +102,9 @@ export type AsyncQuestionOrigin = "agent_async" | "user_deferred";
 export interface QuestionExecutionPrincipal {
 	version: 1;
 	userId: string | null;
+	/** Host-provided constraint; an idle wake still proves it against the exact tool turn. */
+	scheduledTaskId?: string;
+	crossRecallRestricted?: true;
 }
 
 export function parseQuestionExecutionPrincipal(value: unknown): QuestionExecutionPrincipal | null {
@@ -113,7 +116,18 @@ export function parseQuestionExecutionPrincipal(value: unknown): QuestionExecuti
 			(typeof snapshot.userId !== "string" || snapshot.userId.length === 0))
 	)
 		return null;
-	return { version: 1, userId: snapshot.userId as string | null };
+	const scheduledTaskId = snapshot.scheduledTaskId;
+	if (
+		scheduledTaskId !== undefined &&
+		(typeof scheduledTaskId !== "string" || !scheduledTaskId || scheduledTaskId.length > 128)
+	)
+		return null;
+	return {
+		version: 1,
+		userId: snapshot.userId as string | null,
+		...(scheduledTaskId ? { scheduledTaskId } : {}),
+		...(snapshot.crossRecallRestricted === true ? { crossRecallRestricted: true } : {}),
+	};
 }
 
 /**

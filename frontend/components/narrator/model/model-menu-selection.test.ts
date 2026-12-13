@@ -17,8 +17,10 @@ import {
 	groupModelOptions,
 	MODEL_MENU_POSITIONING,
 	modelMenuSelection,
+	modelMenuTriggerLabel,
 	modelProviderPrefix,
 	orderModelGroupEntries,
+	revealModelMenuItemBelowHeader,
 	shouldAutoFocusModelFilter,
 } from "./model-menu-selection";
 
@@ -54,6 +56,26 @@ describe("model menu selection", () => {
 			"__agg__:group",
 		);
 		expect(modelMenuSelection("__agg__:group:a:model", []).targetValue).toBe("__agg__:group");
+	});
+});
+
+describe("model menu trigger labels", () => {
+	test.each([
+		["any:gpt-6.1-sol", "GPT 6.1 Sol", "any:GPT 6.1 Sol"],
+		["any:gpt-6.1-sol", "any:gpt-6.1-sol", "any:gpt-6.1-sol"],
+		["a:model:variant", "Model: Variant", "a:Model: Variant"],
+		["auto:gpt-6.1-sol", "GPT 6.1 Sol", "GPT 6.1 Sol"],
+		["auto:gpt-6.1-sol", "auto:gpt-6.1-sol", "gpt-6.1-sol"],
+		["__agg__:group", "Group", "\u26A1 Group"],
+		["__agg__:group:any:gpt-6.1-sol", "Group", "\u26A1 Group"],
+		["__agg__:group:any:gpt-6.1-sol", "__agg__:group:any:gpt-6.1-sol", "\u26A1 group"],
+		["model", "Friendly model", "Friendly model"],
+	])("formats %s using %s", (value, label, expected) => {
+		expect(modelMenuTriggerLabel(value, label)).toBe(expected);
+	});
+
+	test("keeps the raw value when no runtime or catalog label is available", () => {
+		expect(modelMenuTriggerLabel("any:gpt-6.1-sol")).toBe("any:gpt-6.1-sol");
 	});
 });
 
@@ -183,14 +205,40 @@ describe("dropdown-only centering", () => {
 		centerModelMenuSelection(container, item, 48);
 		return container.scrollTop;
 	}
-	test("centers in viewport above sticky search footer", () => {
-		expect(center(1000)).toBe(739);
-		expect(center(700, 300)).toBe(739);
+	test("centers in the viewport below the sticky search header", () => {
+		expect(center(1000)).toBe(691);
+		expect(center(700, 300)).toBe(691);
 	});
 	test("clamps to both scroll boundaries and handles short lists", () => {
 		expect(center(101)).toBe(0);
 		expect(center(3000)).toBe(1600);
 		expect(center(200, 0, 200)).toBe(0);
+	});
+});
+
+describe("keyboard focus below sticky header", () => {
+	function reveal(rowTop: number, scrollTop: number, headerHeight = 48) {
+		const container = {
+			scrollTop,
+			clientTop: 1,
+			getBoundingClientRect: () => ({ top: 100 }),
+		} as HTMLElement;
+		const item = { getBoundingClientRect: () => ({ top: rowTop }) } as HTMLElement;
+		revealModelMenuItemBelowHeader(container, item, headerHeight);
+		return container.scrollTop;
+	}
+
+	test("scrolls up to uncover a focused row hidden behind the sticky header", () => {
+		// visibleTop = 100 + 1 + 48 = 149; rowTop = 120 is 29px under the header.
+		expect(reveal(120, 300)).toBe(271);
+		// Clamps at 0 when the offset exceeds current scrollTop.
+		expect(reveal(101, 20)).toBe(0);
+	});
+
+	test("leaves scrollTop alone when the focused row is already below the header", () => {
+		expect(reveal(149, 300)).toBe(300);
+		expect(reveal(220, 300)).toBe(300);
+		expect(reveal(120, 300, 0)).toBe(300);
 	});
 });
 

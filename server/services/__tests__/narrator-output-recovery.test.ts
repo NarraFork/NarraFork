@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createSqliteMaintenance } from "@server/db/backend/sqlite-maintenance";
@@ -331,7 +331,7 @@ describe("cold recovery output boundary", () => {
 		expect(message(fork.messageId)).toEqual(before);
 	});
 
-	test("shared owner output cleanup preserves the real restart approval and Agent origin", async () => {
+	test("a checkpointed owner preserves its restart approval and historical Agent origin during shared cleanup", async () => {
 		const { prepareOrdinaryRestartRecovery, resetRestartRecoveryForTests } = await import(
 			"../restart-recovery-service"
 		);
@@ -396,6 +396,11 @@ describe("cold recovery output boundary", () => {
 				.update(schema.narratorToolCalls)
 				.set({ status: "pending" })
 				.where(eq(schema.narratorToolCalls.id, probe.id));
+			// Agent already acknowledged the independent child; only the owner's approval is pending.
+			await db
+				.update(schema.narratorToolCalls)
+				.set({ status: "success", outputJson: "Independent child started" })
+				.where(eq(schema.narratorToolCalls.id, origin.id));
 			await db.insert(schema.narrators).values({
 				id: "running-child",
 				type: "subagent",
@@ -424,13 +429,28 @@ describe("cold recovery output boundary", () => {
 				probe.toolUseId,
 				probe.id,
 			);
+			// A snapshot of the owner's own live run authorizes recovery, not its child's origin link.
+			await writeFile(
+				join(directory, "restart-recovery.json"),
+				JSON.stringify({
+					version: 1,
+					snapshot: {
+						version: 2,
+						updateEpoch: "restart-output-owner",
+						capturedAt: now,
+						narrators: [{ narratorId: "owner", locale: "en" }],
+					},
+					targets: [{ narratorId: "owner", logicalRunId: "owner-run" }],
+				}),
+			);
 			const prepared = await prepareOrdinaryRestartRecovery({
 				narratorIds: new Set(),
 				toolCallIds: new Set(),
 				backgroundTaskIds: new Set(),
 			});
 			expect(prepared.protection.toolCallIds.has(probe.id)).toBe(true);
-			expect(prepared.protection.toolCallIds.has(origin.id)).toBe(true);
+			expect(prepared.protection.toolCallIds.has(origin.id)).toBe(false);
+			expect(prepared.protection.narratorIds.has("running-child")).toBe(false);
 			expect(message(saved.id).content).toEqual(
 				content.filter((block) => block.completed !== false),
 			);

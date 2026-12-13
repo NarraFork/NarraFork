@@ -91,6 +91,12 @@ export function isBotNarrator(raw: unknown): boolean {
 	return parseTraits(raw).includes(BOT_TRAIT);
 }
 
+/** Sender eligibility only. Each channel enforces its recipient ACL at delivery. */
+export function userSendChannel(sender?: { traits?: unknown; type?: string | null } | null) {
+	if (isBotNarrator(sender?.traits)) return "chat";
+	return sender?.type === "subagent" ? "notification" : null;
+}
+
 /**
  * Trait marking a team coordinator: the narrator that IS a project team
  * (docs/PROJECT_TEAMS-PLAN.md). Always written together with its `project_teams` row, in one

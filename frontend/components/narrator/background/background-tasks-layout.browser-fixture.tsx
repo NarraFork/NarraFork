@@ -1,5 +1,6 @@
 import "@mantine/core/styles.css";
 import { MantineProvider } from "@mantine/core";
+import type { AskInPassingSession } from "@shared/ask-in-passing-sessions";
 import type { BackgroundTaskListItem } from "@shared/background-task-list";
 import { formatWatchTarget, WATCH_COMMAND_PREFIX } from "@shared/watch-command";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -31,6 +32,13 @@ declare global {
 			pendingCreate: ((failure?: string) => void) | null;
 			browserReads: number;
 			activity: Record<string, ActivityToolRow[]>;
+			/** Mutated by the stubbed session hook so archive/restore re-renders. */
+			askActive: AskInPassingSession[];
+			askArchived: AskInPassingSession[];
+			askActiveTruncated: boolean;
+			askArchivedTruncated: boolean;
+			archivedAsk: string[];
+			restoredAsk: string[];
 		};
 	}
 }
@@ -64,7 +72,10 @@ function task(id: string, overrides: Partial<BackgroundTaskListItem>): Backgroun
 	};
 }
 
-const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+// One clock read for the whole fixture: rows given the same offset must get the same stamp,
+// or a millisecond tick between two calls reorders them in the finished list.
+const NOW = Date.now();
+const ago = (ms: number) => new Date(NOW - ms).toISOString();
 
 /** A watched agent and bash row, their watches, and finished rows from before the panel opened. */
 function watchScenarioTasks(): BackgroundTaskListItem[] {
@@ -110,7 +121,11 @@ function watchScenarioTasks(): BackgroundTaskListItem[] {
 				status: "completed",
 				effectiveStatus: "completed",
 				canCancelActiveWork: false,
-				completedAt: ago(60_000_000),
+				// Distinct from `old-build` below on purpose: two rows finishing in the
+				// same millisecond leave their order to the tie-break, and the assertion
+				// at "running and finished sections…" compares an exact list. Whichever
+				// way the tie broke, the suite only passed by luck.
+				completedAt: ago(59_000_000),
 				output: 'Terminal watch timed out: "PASS" did not appear',
 			},
 		),
@@ -123,6 +138,61 @@ function watchScenarioTasks(): BackgroundTaskListItem[] {
 			completedAt: ago(60_000_000),
 		}),
 	];
+}
+
+/** One ask-in-passing child, with the fields its row renders. */
+function askSession(id: string, overrides: Partial<AskInPassingSession> = {}): AskInPassingSession {
+	return {
+		id,
+		title: `Question ${id}`,
+		status: "idle",
+		substatus: [],
+		parentNarratorId: "parent",
+		createdAt: ago(300_000),
+		updatedAt: ago(120_000),
+		traits: ["ask-in-passing"],
+		permissionMode: "readOnly",
+		canWrite: true,
+		...overrides,
+	};
+}
+
+/**
+ * One running task, one finished task, two live asides (one title-less and
+ * unread) and one archived aside. Enough to prove the two lists stay separate
+ * and that finished work interleaves by end time: the archived aside stopped
+ * 60 s ago, the build 200 s ago.
+ */
+function askScenario() {
+	return {
+		tasks: [
+			task("running-agent", {
+				type: "agent",
+				command: null,
+				title: "Refactor the queue",
+				output: null,
+			}),
+			task("finished-build", {
+				command: "bun run build",
+				status: "completed",
+				effectiveStatus: "completed",
+				canCancelActiveWork: false,
+				exitCode: 0,
+				completedAt: ago(200_000),
+			}),
+		],
+		active: [
+			askSession("ask-live", { title: "Why does the queue retry?", status: "working" }),
+			askSession("ask-unread", { title: null, substatus: ["unread"], updatedAt: ago(140_000) }),
+		],
+		archived: [
+			askSession("ask-archived", {
+				title: "What did the migration order change?",
+				status: "archived",
+				updatedAt: ago(60_000),
+			}),
+		],
+	};
 }
 
 const root = createRoot(document.getElementById("root") as HTMLElement);
@@ -140,14 +210,16 @@ export async function start(
 	chromeless: boolean,
 	canCreate = false,
 	panel: "tasks" | "browser" = "tasks",
-	scenario: "layout" | "watch" = "layout",
+	scenario: "layout" | "watch" | "ask" = "layout",
 ) {
 	await instance.changeLanguage(language);
 	generation++;
 	queryClient.clear();
+	const ask = scenario === "ask" ? askScenario() : undefined;
 	window.backgroundTaskFixture = {
 		tasks:
-			scenario === "watch"
+			ask?.tasks ??
+			(scenario === "watch"
 				? watchScenarioTasks()
 				: [
 						task("command", {}),
@@ -169,7 +241,7 @@ export async function start(
 							canCancelActiveWork: false,
 						}),
 						task("service", { command: "bun run dev", backgroundKind: "service" }),
-					],
+					]),
 		cancelled: [],
 		opened: [],
 		copied: [],
@@ -179,6 +251,12 @@ export async function start(
 		creates: [],
 		pendingCreate: null,
 		browserReads: 0,
+		askActive: ask?.active ?? [],
+		askArchived: ask?.archived ?? [],
+		askActiveTruncated: false,
+		askArchivedTruncated: false,
+		archivedAsk: [],
+		restoredAsk: [],
 		activity: {
 			child: [
 				{

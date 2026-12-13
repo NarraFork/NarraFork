@@ -35,3 +35,21 @@ func (h *Handlers) ExecutorReexec(params map[string]any) (any, error) {
 	}
 	return map[string]any{}, nil
 }
+
+// FeatureExecutorDrainV1 advertises executor.drain.
+const FeatureExecutorDrainV1 = protocol.FeatureExecutorDrainV1
+
+// DrainFunc stops taking sessions and returns the ids still held; the
+// executor exits once it holds none.
+type DrainFunc func() []string
+
+// SetDrain enables executor.drain.
+func (h *Handlers) SetDrain(fn DrainFunc) { h.drain = fn }
+
+// ExecutorDrain handles executor.drain.
+func (h *Handlers) ExecutorDrain(map[string]any) (any, error) {
+	if h.drain == nil {
+		return nil, fmt.Errorf("this executor cannot drain")
+	}
+	return protocol.ExecutorDrainResult{Sessions: h.drain()}, nil
+}

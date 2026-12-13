@@ -65,12 +65,8 @@ if (process.env[CHILD_ENV] !== "1") {
 	const broadcasts: Array<{ target: string; event: Record<string, unknown> }> = [];
 	mock.module("../narrator-executor", () => ({
 		executeAgentLoop: async (options: ExecuteLoopOptions): Promise<ExecuteLoopResult> => {
-			// A finished background child wakes its parent through the ordinary inbox; that
-			// parent pass is outside what these cases measure, so only child runs are kept.
-			if (options.config.narratorId !== "follow-parent-narrator") {
-				configs.push(options.config);
-				executions.push(options);
-			}
+			configs.push(options.config);
+			executions.push(options);
 			await beforeExecution?.(options);
 			return {
 				finalText: "isolated follow-parent result",
@@ -80,11 +76,6 @@ if (process.env[CHILD_ENV] !== "1") {
 				completedNaturally: true,
 			};
 		},
-	}));
-	const realCompletionQueue = { ...(await import("../bg-completion-queue")) };
-	mock.module("../bg-completion-queue", () => ({
-		...realCompletionQueue,
-		pushBgCompletionNotification: () => {},
 	}));
 	const realWebsocket = { ...(await import("../../websocket/narrator-ws")) };
 	mock.module("../../websocket/narrator-ws", () => ({
@@ -112,7 +103,7 @@ if (process.env[CHILD_ENV] !== "1") {
 	const session = await import("../narrator-session");
 	const { getExecutionOwner } = await import("../agent-runtime/ownership");
 	const { hasNarratorAdmissionWork } = await import("../narrator-session-state");
-	const { backgroundTaskService } = await import("../background-task-service");
+	const { getRunControl } = await import("../agent-runtime/ownership");
 	const { resolveSubagentModelForRun } = await import("../subagent-model");
 	const { clearAliasRegistry } = await import("../subagent-alias");
 	const { upsertEncodedTrait, SUBAGENT_MODEL_RESTRICTION_TRAIT_PREFIX } = await import(
@@ -166,7 +157,7 @@ if (process.env[CHILD_ENV] !== "1") {
 		mock.restore();
 	});
 
-	/** A real persisted Agent attempt on the parent that a delegated run can deliver into. */
+	/** A real persisted Agent attempt on the parent that creates and mounts the child transcript. */
 	let agentCalls = 0;
 	async function agentCall(parentId = PARENT) {
 		const n = ++agentCalls;
@@ -254,21 +245,11 @@ if (process.env[CHILD_ENV] !== "1") {
 	}
 
 	async function spawn(
-		options: {
-			model?: string;
-			subagentType?: string;
-			background?: boolean;
-			parentNarratorId?: string;
-		} = {},
+		options: { model?: string; subagentType?: string; parentNarratorId?: string } = {},
 	) {
 		const parentId = options.parentNarratorId ?? PARENT;
-		const previous = new Set(
-			(await db.query.narrators.findMany({ where: eq(narrators.parentNarratorId, parentId) })).map(
-				(row) => row.id,
-			),
-		);
 		const call = await agentCall(parentId);
-		await runSubagent({
+		const receipt = await runSubagent({
 			parentNarratorId: parentId,
 			toolUseId: call.toolUseId,
 			toolCallBinding: call.binding,
@@ -280,17 +261,15 @@ if (process.env[CHILD_ENV] !== "1") {
 			locale: "en",
 			...options,
 		});
-		const rows = await db.query.narrators.findMany({
-			where: eq(narrators.parentNarratorId, parentId),
-			limit: 10,
+		const child = await db.query.narrators.findFirst({
+			where: eq(narrators.originToolCallId, call.binding.toolCallId),
 		});
-		const fresh = rows.filter((row) => !previous.has(row.id));
-		expect(fresh).toHaveLength(1);
-		const child = fresh[0];
-		if (options.background) {
-			const completion = await backgroundTaskService.waitForCompletion(child.id, 3_000);
-			expect(completion.status).toBe("completed");
-		}
+		if (!child) throw new Error("Missing child of the launching Agent attempt");
+		expect(child.parentNarratorId).toBe(parentId);
+		expect(receipt).toContain(`nf-agent://open?id=${child.id}`);
+		expect(receipt).not.toContain("isolated follow-parent result");
+		await getRunControl(child.id)?.terminal;
+		await settled(child.id, 0);
 		return narratorService.getById(child.id);
 	}
 
@@ -312,7 +291,7 @@ if (process.env[CHILD_ENV] !== "1") {
 		for (const start of starts.slice(sinceStart))
 			expect(start).toMatchObject({
 				target: PARENT,
-				event: { model: stored === FOLLOW_PARENT_MODEL ? FOLLOW_PARENT_MODEL : stored },
+				event: { model: stored },
 			});
 		expect(network).not.toHaveBeenCalled();
 	}
@@ -392,17 +371,15 @@ if (process.env[CHILD_ENV] !== "1") {
 			});
 		}
 
-		for (const background of [false, true]) {
-			test(`${background ? "background" : "foreground"}: new spawn and existing continuation follow B`, async () => {
-				const first = await spawn({ background });
-				await assertRun(first.id, A);
-				await narratorService.updateModel(PARENT, B);
-				const second = await spawn({ background });
-				await assertRun(second.id, B);
-				await drive(first.id);
-				await assertRun(first.id, B);
-			});
-		}
+		test(`new spawn and existing continuation follow B`, async () => {
+			const first = await spawn();
+			await assertRun(first.id, A);
+			await narratorService.updateModel(PARENT, B);
+			const second = await spawn();
+			await assertRun(second.id, B);
+			await drive(first.id);
+			await assertRun(first.id, B);
+		});
 
 		for (const pin of ["explicit", "type preference"] as const) {
 			test(`${pin}: parent A -> B leaves the selected child pinned to A`, async () => {
@@ -419,8 +396,7 @@ if (process.env[CHILD_ENV] !== "1") {
 		}
 
 		test("a continued run rebuilds its history from the persisted transcript for the new parent model", async () => {
-			// A real delegation: its first run registers where it delivers, so its turns
-			// placed under that call are its own top-level history.
+			// History placement survives across runs without routing any result to the creator.
 			const child = await spawn();
 			const savedMarker = "PERSISTED_SUBAGENT_TRANSCRIPT";
 			const origin = await db.query.narratorToolCalls.findFirst({
@@ -514,39 +490,37 @@ if (process.env[CHILD_ENV] !== "1") {
 			await assertRun(second.id, B);
 		});
 
-		for (const background of [false, true]) {
-			for (const poolSource of ["settings", "traits"] as const) {
-				test(`${background ? "background" : "foreground"}: ${poolSource} pool's allowed parent model beats its first entry and type preference`, async () => {
-					settings.agent.subagentModels.explore = B;
-					if (poolSource === "settings") {
-						settings.agent.subagentAllowedModels.explore = [C, A, B];
-					} else {
-						const traits = upsertEncodedTrait([], SUBAGENT_MODEL_RESTRICTION_TRAIT_PREFIX, {
-							version: 1,
-							pools: {
-								explore: [{ model: C, reasoningEffort: "max" }, { model: A }, { model: B }],
-							},
-						});
-						await db.update(narrators).set({ traits }).where(eq(narrators.id, PARENT));
-					}
-					const child = await spawn({ subagentType: "explore", background });
-					await assertRun(child.id, A, A);
-					await narratorService.updateModel(PARENT, B);
-					// Same provider as the parent's new model: the pinned child keeps its model.
-					await drive(child.id, "resume");
-					await assertRun(child.id, A, A);
-					const explicit = await spawn({ subagentType: "explore", background, model: C });
-					await assertRun(explicit.id, C, C);
-					if (poolSource === "traits") {
-						expect(configs.at(-1)?.reasoningEffort).toBe("max");
-					}
-					await expect(
-						await captureWorkerRejectionThrower(
-							spawn({ subagentType: "explore", model: "anthropic:not-allowed" }),
-						),
-					).toThrow("No candidate model");
-				});
-			}
+		for (const poolSource of ["settings", "traits"] as const) {
+			test(`${poolSource} pool's allowed parent model beats its first entry and type preference`, async () => {
+				settings.agent.subagentModels.explore = B;
+				if (poolSource === "settings") {
+					settings.agent.subagentAllowedModels.explore = [C, A, B];
+				} else {
+					const traits = upsertEncodedTrait([], SUBAGENT_MODEL_RESTRICTION_TRAIT_PREFIX, {
+						version: 1,
+						pools: {
+							explore: [{ model: C, reasoningEffort: "max" }, { model: A }, { model: B }],
+						},
+					});
+					await db.update(narrators).set({ traits }).where(eq(narrators.id, PARENT));
+				}
+				const child = await spawn({ subagentType: "explore" });
+				await assertRun(child.id, A, A);
+				await narratorService.updateModel(PARENT, B);
+				// Same provider as the parent's new model: the pinned child keeps its model.
+				await drive(child.id, "resume");
+				await assertRun(child.id, A, A);
+				const explicit = await spawn({ subagentType: "explore", model: C });
+				await assertRun(explicit.id, C, C);
+				if (poolSource === "traits") {
+					expect(configs.at(-1)?.reasoningEffort).toBe("max");
+				}
+				await expect(
+					await captureWorkerRejectionThrower(
+						spawn({ subagentType: "explore", model: "anthropic:not-allowed" }),
+					),
+				).toThrow("No candidate model");
+			});
 		}
 
 		test("pool default skips a disallowed parent and global default without an inheritance warning", async () => {
@@ -560,7 +534,7 @@ if (process.env[CHILD_ENV] !== "1") {
 			});
 		});
 
-		test("legacy follow result is reported to the card and fallback is explained to the parent", async () => {
+		test("legacy follow selection and fallback remain available to the activity card", async () => {
 			const { getRecentSubagentModelInheritance, formatSubagentModelFallbackNote } = await import(
 				"../subagent-model"
 			);
@@ -758,56 +732,53 @@ if (process.env[CHILD_ENV] !== "1") {
 			expect((await narratorService.getById(newId)).model).toBe(B);
 		});
 
-		for (const background of [false, true]) {
-			test(`${background ? "background" : "foreground"}: a following subagent's own following subagent runs on the root's live model`, async () => {
-				// Only a worker orchestrates; its helper is the second level.
-				const child = await spawn({ subagentType: "worker" });
-				expect(child.model).toBe(FOLLOW_PARENT_MODEL);
-				const grandchild = await spawn({ parentNarratorId: child.id, background });
-				expect(grandchild.model).toBe(FOLLOW_PARENT_MODEL);
-				expect(grandchild.status).toBe("idle");
-				expect(configs.at(-1)).toMatchObject({ narratorId: grandchild.id, model: A });
+		test(`a following subagent's own following subagent runs on the root's live model`, async () => {
+			// Only a worker orchestrates; its helper is the second level.
+			const child = await spawn({ subagentType: "worker" });
+			expect(child.model).toBe(FOLLOW_PARENT_MODEL);
+			const grandchild = await spawn({ parentNarratorId: child.id });
+			expect(grandchild.model).toBe(FOLLOW_PARENT_MODEL);
+			expect(grandchild.status).toBe("idle");
+			expect(configs.at(-1)).toMatchObject({ narratorId: grandchild.id, model: A });
 
-				await narratorService.updateModel(PARENT, B);
-				await drive(grandchild.id);
-				expect(configs.at(-1)).toMatchObject({ narratorId: grandchild.id, model: B });
-				expect((await resolveSubagentModelForRun(grandchild)).inheritance).toMatchObject({
-					source: "parent",
-					model: B,
-					parentModel: B,
-				});
+			await narratorService.updateModel(PARENT, B);
+			await drive(grandchild.id);
+			expect(configs.at(-1)).toMatchObject({ narratorId: grandchild.id, model: B });
+			expect((await resolveSubagentModelForRun(grandchild)).inheritance).toMatchObject({
+				source: "parent",
+				model: B,
+				parentModel: B,
 			});
+		});
 
-			test(`${background ? "background" : "foreground"}: a call that fails before its run starts archives the subagent it created`, async () => {
-				const failure = spyOn(narratorService, "persistSubagentUserMessage").mockRejectedValue(
-					new Error("injected failure before the run"),
-				);
-				const call = await agentCall();
-				try {
-					await expect(
-						runSubagent({
-							parentNarratorId: PARENT,
-							toolUseId: call.toolUseId,
-							toolCallBinding: call.binding,
-							subagentType: "general",
-							prompt: "Never runs.",
-							cwd: process.env.HOME as string,
-							title: "never-started worker",
-							signal: new AbortController().signal,
-							locale: "en",
-							background,
-						}),
-					).rejects.toThrow("injected failure before the run");
-				} finally {
-					failure.mockRestore();
-				}
-				const rows = await db.query.narrators.findMany({
-					where: eq(narrators.parentNarratorId, PARENT),
-				});
-				expect(rows).toHaveLength(1);
-				expect(rows[0]?.status).toBe("archived");
-				expect(configs).toHaveLength(0);
+		test(`a call that fails before its run starts archives the subagent it created`, async () => {
+			const failure = spyOn(narratorService, "persistSubagentUserMessage").mockRejectedValue(
+				new Error("injected failure before the run"),
+			);
+			const call = await agentCall();
+			try {
+				await expect(
+					runSubagent({
+						parentNarratorId: PARENT,
+						toolUseId: call.toolUseId,
+						toolCallBinding: call.binding,
+						subagentType: "general",
+						prompt: "Never runs.",
+						cwd: process.env.HOME as string,
+						title: "never-started worker",
+						signal: new AbortController().signal,
+						locale: "en",
+					}),
+				).rejects.toThrow("injected failure before the run");
+			} finally {
+				failure.mockRestore();
+			}
+			const rows = await db.query.narrators.findMany({
+				where: eq(narrators.parentNarratorId, PARENT),
 			});
-		}
+			expect(rows).toHaveLength(1);
+			expect(rows[0]?.status).toBe("archived");
+			expect(configs).toHaveLength(0);
+		});
 	});
 }

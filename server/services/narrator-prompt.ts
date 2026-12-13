@@ -472,14 +472,18 @@ export async function buildEffectiveSystemPrompt(
 	if (options.modelsContext !== undefined) appendPart("models", options.modelsContext);
 	if (options.runtimeHints !== undefined) appendPart("runtime", options.runtimeHints);
 	if (options.communicationSourceNarratorId) {
-		appendPart(
-			"communication",
-			await buildCommunicationContext(
-				options.communicationSourceNarratorId,
-				locale,
-				options.communicationSignal,
-			),
-		);
+		const { buildAgentMessageTaskContext } = await import("./agent-message-task-view");
+		const args = [
+			options.communicationSourceNarratorId,
+			locale,
+			options.communicationSignal,
+		] as const;
+		const [communication, messageTasks] = await Promise.all([
+			buildCommunicationContext(...args),
+			buildAgentMessageTaskContext(...args),
+		]);
+		appendPart("communication", communication);
+		if (messageTasks) appendPart("messageTasks", messageTasks);
 	}
 	const keepParts: string[] = [];
 	const displays: Record<string, unknown> = {};

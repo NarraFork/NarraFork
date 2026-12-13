@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { contextUpdateOf } from "@shared/prefix-context";
 import { cleanDb } from "../../../tests/setup";
 import { db, sqlite } from "../../db";
-import { narrators, users } from "../../db/schema";
+import { agentMessageTasks, narrators, users } from "../../db/schema";
 import type { ProviderAdapter } from "../../lib/agent/provider";
 import { registerExternalProviderResolver } from "../../lib/agent/provider";
 import { settings } from "../../lib/settings";
@@ -70,6 +70,16 @@ test("an already-running model request rebuild reads the latest communication ta
 			updatedAt: now,
 		})
 		.run();
+	db.insert(narrators).values({ id: "first-peer", createdAt: now, updatedAt: now }).run();
+	db.insert(agentMessageTasks)
+		.values({
+			sourceInboxId: "stable-source",
+			senderId: "first-peer",
+			recipientId: id,
+			text: "Inspect the fixture",
+			createdAt: now,
+		})
+		.run();
 	const active = {
 		narratorId: id,
 		conversationId: "communication-boundary-conversation",
@@ -114,6 +124,11 @@ test("an already-running model request rebuild reads the latest communication ta
 	);
 	const execute = spyOn(executor, "executeAgentLoop").mockImplementation(async (options) => {
 		expect(options.config.systemPrompt).toContain('"id":"first-peer"');
+		expect(options.config.systemPrompt).toContain('"sourceMessageId":"stable-source"');
+		expect(options.config.systemPrompt).toContain('"receipt":"pending"');
+		sqlite
+			.query("UPDATE agent_message_tasks SET receipt_inbox_id = ? WHERE source_inbox_id = ?")
+			.run("returned-receipt", "stable-source");
 		connected = false;
 		const rebuilt = await options.config.rebuildRequestHistory?.();
 		if (!rebuilt) throw new Error("Request rebuild hook missing");
@@ -128,6 +143,12 @@ test("an already-running model request rebuild reads the latest communication ta
 		expect(changes).toHaveLength(1);
 		expect(changes[0]?.value).toContain('"id":"replacement-peer"');
 		expect(changes[0]?.value).not.toContain('"id":"first-peer"');
+		const taskUpdate = updates
+			.flatMap((update) => update.changes)
+			.filter((change) => change.key === "messageTasks");
+		expect(taskUpdate).toHaveLength(1);
+		expect(taskUpdate[0]?.value).toContain('"receiptMessageId":"returned-receipt"');
+		expect(taskUpdate[0]?.value).not.toContain('"receipt":"pending"');
 		expect(getExecutionOwner(id)).toBe(owner);
 		return {
 			finalText: "done",

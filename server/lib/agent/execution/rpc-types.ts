@@ -110,6 +110,13 @@ export interface DeviceHelloFrame {
 	pathRules?: Array<{ action: string; path: string }>;
 	/** True when the device reports having no rules configured at all. */
 	pathRulesUnrestricted?: boolean;
+	/**
+	 * The previous executor of a device under `narrafork-executor supervise`,
+	 * during an upgrade: it takes no new sessions and serves the ones it holds
+	 * until they are released. Registered beside the device's connection, not in
+	 * its place (`device-connection-service`).
+	 */
+	draining?: boolean;
 }
 
 /** Server's reply to a hello — accept or reject. */
@@ -170,6 +177,7 @@ export type RpcMethod =
 	| "session.list"
 	| "session.release"
 	| "executor.reexec"
+	| "executor.drain"
 	| "transfer.begin"
 	| "transfer.stat"
 	| "transfer.ack"

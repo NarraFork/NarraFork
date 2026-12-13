@@ -300,7 +300,7 @@ describe("isRecentTabBackgroundActive", () => {
 				isRecentTabBackgroundActive({ ...tab(2), status, substatus: ["unread"] }, true),
 			).toBeFalse();
 		}
-		for (const tag of ["error", "planning", "taken_over", "queued"]) {
+		for (const tag of ["error", "planning", "queued"]) {
 			expect(
 				isRecentTabBackgroundActive(
 					{ ...tab(2), status: "idle", substatus: ["unread", tag] },

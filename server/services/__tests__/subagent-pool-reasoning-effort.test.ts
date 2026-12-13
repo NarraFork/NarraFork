@@ -63,9 +63,7 @@ if (process.env[CHILD_ENV] !== "1") {
 	const broadcasts: Array<{ target: string; event: Record<string, unknown> }> = [];
 	mock.module("../narrator-executor", () => ({
 		executeAgentLoop: async ({ config }: ExecuteLoopOptions): Promise<ExecuteLoopResult> => {
-			// A finished background child wakes its parent through the ordinary inbox; only
-			// the delegated session's runs are what these cases measure.
-			if (config.narratorId !== "reasoning-effort-parent") configs.push(config);
+			configs.push(config);
 			return {
 				finalText: "isolated model result",
 				hasError: false,
@@ -74,12 +72,6 @@ if (process.env[CHILD_ENV] !== "1") {
 				completedNaturally: true,
 			};
 		},
-	}));
-	// Completing a background child must not wake a real primary narrator loop.
-	const realCompletionQueue = { ...(await import("../bg-completion-queue")) };
-	mock.module("../bg-completion-queue", () => ({
-		...realCompletionQueue,
-		pushBgCompletionNotification: () => {},
 	}));
 	const realWebsocket = { ...(await import("../../websocket/narrator-ws")) };
 	mock.module("../../websocket/narrator-ws", () => ({
@@ -113,7 +105,7 @@ if (process.env[CHILD_ENV] !== "1") {
 	const session = await import("../narrator-session");
 	const { getExecutionOwner } = await import("../agent-runtime/ownership");
 	const { hasNarratorAdmissionWork } = await import("../narrator-session-state");
-	const { backgroundTaskService } = await import("../background-task-service");
+	const { getRunControl } = await import("../agent-runtime/ownership");
 	const { upsertEncodedTrait, SUBAGENT_MODEL_RESTRICTION_TRAIT_PREFIX } = await import(
 		"../../lib/narrator-custom-traits"
 	);
@@ -171,7 +163,7 @@ if (process.env[CHILD_ENV] !== "1") {
 		});
 	}
 
-	/** The real persisted Agent attempt a delegation is created by and delivers into. */
+	/** The real persisted Agent attempt a delegation is created by. */
 	async function agentCall() {
 		const now = new Date().toISOString();
 		await db.insert(narratorMessages).values({
@@ -220,7 +212,7 @@ if (process.env[CHILD_ENV] !== "1") {
 		expect(runs()).toBe(before + 1);
 	}
 
-	async function run(effort?: ReasoningEffort, background = false, model: string | null = MODEL) {
+	async function run(effort?: ReasoningEffort, model: string | null = MODEL) {
 		const result = await runSubagent({
 			parentNarratorId: PARENT,
 			toolUseId: TOOL,
@@ -233,7 +225,6 @@ if (process.env[CHILD_ENV] !== "1") {
 			locale: "en",
 			model: model ?? undefined,
 			reasoningEffort: effort,
-			background,
 		});
 		const rows = await db.query.narrators.findMany({
 			where: eq(narrators.parentNarratorId, PARENT),
@@ -241,14 +232,10 @@ if (process.env[CHILD_ENV] !== "1") {
 		});
 		expect(rows).toHaveLength(1);
 		const child = rows[0];
-		if (background) {
-			expect(result).toContain("background");
-			const completion = await backgroundTaskService.waitForCompletion(child.id, 3_000);
-			expect(completion.status).toBe("completed");
-			expect(completion.output).toContain("isolated model result");
-		} else {
-			expect(result).toContain("isolated model result");
-		}
+		expect(result).toContain(`nf-agent://open?id=${child.id}`);
+		expect(result).not.toContain("isolated model result");
+		await getRunControl(child.id)?.terminal;
+		expect(configs.map((config) => config.narratorId)).toEqual([child.id]);
 		return narratorService.getById(child.id);
 	}
 
@@ -265,47 +252,48 @@ if (process.env[CHILD_ENV] !== "1") {
 		expect(configs.filter((config) => config.narratorId === child.id)).toHaveLength(runs);
 		expect(configs.at(-1)).toMatchObject({
 			narratorId: child.id,
-			parentNarratorId: PARENT,
+			userId: null,
 			model: MODEL,
 			reasoningEffort: effective,
 		});
-		// Every run announces the destination's card once, with what that run uses.
+		// Creation is announced once. Later runs use the child session itself.
 		const starts = broadcasts.filter(({ event }) => event.type === "subagent_started");
-		expect(starts).toHaveLength(runs);
-		for (const start of starts)
-			expect(start).toMatchObject({
-				target: PARENT,
-				event: { subagentNarratorId: child.id, toolUseId: TOOL, model: MODEL },
-			});
-		expect(starts.at(-1)?.event.reasoningEffort).toBe(effective);
+		expect(starts).toHaveLength(1);
+		expect(starts[0]).toMatchObject({
+			target: PARENT,
+			event: { subagentNarratorId: child.id, toolUseId: TOOL, model: MODEL },
+		});
 		const messages = await db.query.narratorMessages.findMany({
 			where: eq(narratorMessages.narratorId, child.id),
 			limit: 10,
 		});
 		const userMessages = messages.filter((message) => message.role === "user");
 		expect(userMessages).toHaveLength(runs);
-		// Background bookkeeping may insert a system message before the user row
-		// in SQLite's query order; only user messages carry this transport link.
-		for (const message of userMessages) expect(message.parentToolUseId).toBe(TOOL);
+		// The initial dispatch keeps its mount; later human input stays in the child session.
+		const dispatch = userMessages.filter((message) => message.parentToolUseId === TOOL);
+		expect(dispatch.map((message) => message.contentText)).toEqual([
+			"Return an isolated test result without tools.",
+		]);
+		expect(userMessages.filter((message) => message.parentToolUseId === null)).toHaveLength(
+			runs - 1,
+		);
 		expect(activeNarrators.has(child.id)).toBe(false);
 		expect(network).not.toHaveBeenCalled();
 	}
 
 	describe("runSubagent -> real creation/SQLite -> real executor config and start event", () => {
-		for (const background of [false, true]) {
-			for (const [fixed, explicit] of [
-				["high", "medium"],
-				["none", "high"],
-				["medium", "high"],
-			] as const) {
-				test(`${background ? "background" : "foreground"}: fixed ${fixed} overrides ${explicit}`, async () => {
-					await seedParent("xhigh");
-					settings.agent.subagentModelReasoningEfforts = { general: { [MODEL]: fixed } };
-					const child = await run(explicit, background);
-					expect(creationInputs[0].reasoningEffort).toBe(fixed);
-					await assertChain(child, fixed, fixed);
-				});
-			}
+		for (const [fixed, explicit] of [
+			["high", "medium"],
+			["none", "high"],
+			["medium", "high"],
+		] as const) {
+			test(`fixed ${fixed} overrides ${explicit}`, async () => {
+				await seedParent("xhigh");
+				settings.agent.subagentModelReasoningEfforts = { general: { [MODEL]: fixed } };
+				const child = await run(explicit);
+				expect(creationInputs[0].reasoningEffort).toBe(fixed);
+				await assertChain(child, fixed, fixed);
+			});
 		}
 
 		test("unconfigured pool preserves the explicit tool effort", async () => {
@@ -348,77 +336,61 @@ if (process.env[CHILD_ENV] !== "1") {
 			await assertChain(await run("medium"), "medium", "medium");
 		});
 
-		for (const background of [false, true]) {
-			test(`${background ? "background" : "foreground"} continuation retains saved effort after parent and pool changes`, async () => {
-				await seedParent("medium");
-				settings.agent.subagentModelReasoningEfforts = { general: { [MODEL]: "high" } };
-				const child = await run("medium", background);
-				await assertChain(child, "high", "high");
-				settings.agent.subagentModelReasoningEfforts = { general: { [MODEL]: "none" } };
-				await db.update(narrators).set({ reasoningEffort: "low" }).where(eq(narrators.id, PARENT));
-				await continueChild(child.id, "Continue the same isolated task.");
-				await assertChain(await narratorService.getById(child.id), "high", "high", 2);
-			});
-		}
+		test(`continuation retains saved effort after parent and pool changes`, async () => {
+			await seedParent("medium");
+			settings.agent.subagentModelReasoningEfforts = { general: { [MODEL]: "high" } };
+			const child = await run("medium");
+			await assertChain(child, "high", "high");
+			settings.agent.subagentModelReasoningEfforts = { general: { [MODEL]: "none" } };
+			await db.update(narrators).set({ reasoningEffort: "low" }).where(eq(narrators.id, PARENT));
+			await continueChild(child.id, "Continue the same isolated task.");
+			await assertChain(await narratorService.getById(child.id), "high", "high", 2);
+		});
 
-		for (const background of [false, true]) {
-			test(`${background ? "background" : "foreground"} inherited model uses the newly selected pool entry's fixed effort`, async () => {
-				const nextModel = "anthropic:claude-opus-4-20250514";
-				await seedParent("xhigh");
-				settings.agent.subagentAllowedModels.general = [MODEL, nextModel];
-				settings.agent.subagentModelReasoningEfforts = {
-					general: { [MODEL]: "high", [nextModel]: "none" },
-				};
-				const child = await run("medium", background, null);
-				expect(child.model).toBe(MODEL);
-				expect(child.reasoningEffort).toBe("high");
-				expect(creationInputs[0]).toMatchObject({
-					model: MODEL,
-					reasoningEffort: "high",
-				});
-				expect(configs.at(-1)).toMatchObject({ model: MODEL, reasoningEffort: "high" });
-				// Legacy children (or an explicit manual selection) can still follow the parent.
-				await narratorService.updateModel(child.id, FOLLOW_PARENT_MODEL);
-				await narratorService.updateModel(PARENT, nextModel);
-				await continueChild(
-					child.id,
-					"Continue with the new parent's model and its fixed pool effort.",
-				);
-				const childConfigs = configs.filter((config) => config.narratorId === child.id);
-				expect(childConfigs).toHaveLength(2);
-				expect(childConfigs.at(-1)?.model).toBe(nextModel);
-				expect(childConfigs.at(-1)?.reasoningEffort).toBe("none");
-				const starts = broadcasts.filter(
-					({ event }) => event.type === "subagent_started" && event.subagentNarratorId === child.id,
-				);
-				// Created once, then re-announced by the continued run with its new model.
-				expect(starts).toHaveLength(2);
-				expect(starts[0]?.event).toMatchObject({
-					model: MODEL,
-					reasoningEffort: "high",
-				});
-				expect(starts[1]).toMatchObject({
-					target: PARENT,
-					event: {
-						model: FOLLOW_PARENT_MODEL,
-						reasoningEffort: "none",
-						modelInheritance: { model: nextModel },
-					},
-				});
-				// The following child's card learns the newly resolved model and fixed effort
-				// from the session's own runtime-model update.
-				const settingsUpdates = broadcasts.filter(
-					({ target, event }) => target === child.id && event.type === "model_settings_changed",
-				);
-				expect(settingsUpdates.at(-1)?.event).toMatchObject({
-					model: nextModel,
-					reasoningEffort: "none",
-				});
-				expect((await narratorService.getById(child.id)).model).toBe(FOLLOW_PARENT_MODEL);
-				expect(activeNarrators.has(child.id)).toBe(false);
-				expect(network).not.toHaveBeenCalled();
+		test(`inherited model uses the newly selected pool entry's fixed effort`, async () => {
+			const nextModel = "anthropic:claude-opus-4-20250514";
+			await seedParent("xhigh");
+			settings.agent.subagentAllowedModels.general = [MODEL, nextModel];
+			settings.agent.subagentModelReasoningEfforts = {
+				general: { [MODEL]: "high", [nextModel]: "none" },
+			};
+			const child = await run("medium", null);
+			expect(child.model).toBe(MODEL);
+			expect(child.reasoningEffort).toBe("high");
+			expect(creationInputs[0]).toMatchObject({
+				model: MODEL,
+				reasoningEffort: "high",
 			});
-		}
+			expect(configs.at(-1)).toMatchObject({ model: MODEL, reasoningEffort: "high" });
+			// Legacy children (or an explicit manual selection) can still follow the parent.
+			await narratorService.updateModel(child.id, FOLLOW_PARENT_MODEL);
+			await narratorService.updateModel(PARENT, nextModel);
+			await continueChild(
+				child.id,
+				"Continue with the new parent's model and its fixed pool effort.",
+			);
+			const childConfigs = configs.filter((config) => config.narratorId === child.id);
+			expect(childConfigs).toHaveLength(2);
+			expect(childConfigs.at(-1)?.model).toBe(nextModel);
+			expect(childConfigs.at(-1)?.reasoningEffort).toBe("none");
+			const starts = broadcasts.filter(
+				({ event }) => event.type === "subagent_started" && event.subagentNarratorId === child.id,
+			);
+			expect(starts).toHaveLength(1);
+			expect(starts[0]?.event).toMatchObject({ model: MODEL, reasoningEffort: "high" });
+			// The following child's card learns the newly resolved model and fixed effort
+			// from the session's own runtime-model update.
+			const settingsUpdates = broadcasts.filter(
+				({ target, event }) => target === child.id && event.type === "model_settings_changed",
+			);
+			expect(settingsUpdates.at(-1)?.event).toMatchObject({
+				model: nextModel,
+				reasoningEffort: "none",
+			});
+			expect((await narratorService.getById(child.id)).model).toBe(FOLLOW_PARENT_MODEL);
+			expect(activeNarrators.has(child.id)).toBe(false);
+			expect(network).not.toHaveBeenCalled();
+		});
 
 		test("continuation with null effort follows changed global default, not new parent pool", async () => {
 			await seedParent();

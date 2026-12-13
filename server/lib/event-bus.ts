@@ -2,7 +2,10 @@ import { EventEmitter } from "node:events";
 import type { BackgroundTaskType } from "@shared/background-task-list";
 import type { ChatRoomKind } from "@shared/chat-room-kinds";
 import type { GitStagingListsChanged } from "@shared/git-workspace-events";
-import type { NOTIFICATION_CENTER_CHANGED_WS_TYPE } from "@shared/notification-center";
+import type {
+	NOTIFICATION_CENTER_CHANGED_WS_TYPE,
+	NotificationKind,
+} from "@shared/notification-center";
 import type { PublicationRun } from "../services/agent-runtime/publication-outbox";
 import type { NarratorServerMessage } from "../websocket/narrator-ws-types";
 import type { ApiRequestDiagnostics } from "./agent/types";
@@ -83,7 +86,7 @@ export type NarraForkEvent =
 			type: typeof NOTIFICATION_CENTER_CHANGED_WS_TYPE;
 			userId: string;
 			/** Optional kind hints only; never titles/previews/ids of rows. */
-			kinds?: Array<"chat_message" | "permission_request">;
+			kinds?: NotificationKind[];
 	  }
 	// Fast-mode facts changed after commit; listeners synchronously discard cached facts.
 	| { type: "narrator:fast_mode_changed"; narratorId: string }
@@ -225,6 +228,17 @@ export type NarraForkEvent =
 	| { type: "browser:session_closed"; sessionId: string; narratorId: string }
 	| { type: "browser:session_updated"; sessionId: string; narratorId: string }
 	| { type: "browser:session_visual_change"; sessionId: string; narratorId: string }
+	// draw.io canvas session lifecycle
+	| { type: "drawio:session_created"; sessionId: string; narratorId: string; title: string }
+	| {
+			type: "drawio:session_changed";
+			sessionId: string;
+			narratorId: string;
+			revision: number;
+			updatedBy: "agent" | "user" | "restore";
+			changedCellIds?: string[];
+	  }
+	| { type: "drawio:session_closed"; sessionId: string; narratorId: string }
 	// Terminal lifecycle
 	| {
 			type: "terminal:created";
@@ -309,6 +323,12 @@ export type NarraForkEvent =
 	 */
 	| { type: "trait-layer:changed"; layer: "user" | "project"; ownerId: string }
 	| { type: "device:status"; deviceId: string; status: "online" | "offline" }
+	/**
+	 * Calls about some of this endpoint's sessions now go elsewhere, or no longer
+	 * do (the local executor's draining predecessor, Windows upgrades): whoever
+	 * waits for such a session to be reachable should look again.
+	 */
+	| { type: "device:session_routes"; deviceId: string }
 	| { type: "device:token-rotated"; deviceId: string }
 	| { type: "device:revoked"; deviceId: string }
 	// File transfer lifecycle. NOTE: these three events are emitted but have never

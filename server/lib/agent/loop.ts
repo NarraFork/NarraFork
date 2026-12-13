@@ -1006,16 +1006,20 @@ export function buildDangerReflectionPrompt(
 ): string {
 	const reflectionLevel = pause.reflectionLevel ?? "standard";
 	const basePrompt = getPrompt("dangerReflection", locale)
-		.replaceAll("{requestId}", pause.requestId)
-		.replaceAll("{toolName}", toolName)
-		.replaceAll("{inputJson}", JSON.stringify(input, null, 2))
-		.replaceAll("{severity}", pause.danger.severity)
-		.replaceAll("{reflectionLevel}", formatDangerReflectionLevelForPrompt(reflectionLevel, locale))
-		.replaceAll("{levelGuidance}", buildDangerReflectionLevelGuidance(reflectionLevel, locale))
-		.replaceAll("{summary}", pause.danger.summary)
-		.replaceAll("{detailsSection}", formatDangerDetails(pause.danger.details, locale))
-		.replaceAll("{consequencesList}", bulletList(pause.danger.consequences))
-		.replaceAll("{alternativesList}", bulletList(pause.danger.saferAlternatives));
+		.replaceAll("{requestId}", () => pause.requestId)
+		.replaceAll("{toolName}", () => toolName)
+		.replaceAll("{inputJson}", () => JSON.stringify(input, null, 2))
+		.replaceAll("{severity}", () => pause.danger.severity)
+		.replaceAll("{reflectionLevel}", () =>
+			formatDangerReflectionLevelForPrompt(reflectionLevel, locale),
+		)
+		.replaceAll("{levelGuidance}", () =>
+			buildDangerReflectionLevelGuidance(reflectionLevel, locale),
+		)
+		.replaceAll("{summary}", () => pause.danger.summary)
+		.replaceAll("{detailsSection}", () => formatDangerDetails(pause.danger.details, locale))
+		.replaceAll("{consequencesList}", () => bulletList(pause.danger.consequences))
+		.replaceAll("{alternativesList}", () => bulletList(pause.danger.saferAlternatives));
 	const appendPrompt = pause.appendPrompt?.trim();
 	if (!appendPrompt) return basePrompt;
 	// Appended last, after the level guidance and the mandatory tool-call contract, so caller
@@ -2755,9 +2759,12 @@ export async function executePersistedToolAfterReflections(
 	}
 	if (options.preFrozenTarget) {
 		const deviceId = options.preFrozenTarget.deviceId;
+		// Same split as execution authorization: a frozen target was authorized before
+		// injection narrowed the list the model sees.
+		const recoverableDevices = config.authorizedDevices ?? config.availableDevices;
 		if (
 			(deviceId === "local" && config.allowLocalExecution === false) ||
-			(deviceId !== "local" && !config.availableDevices?.some((device) => device.id === deviceId))
+			(deviceId !== "local" && !recoverableDevices?.some((device) => device.id === deviceId))
 		) {
 			return {
 				output: "Recovery refused: frozen device is no longer authorized",
@@ -3798,6 +3805,17 @@ async function* agentLoopInMetadataSnapshot(
 		let activeRequestDump: ApiRequestDumpCollector | undefined;
 		let pendingGuidanceYield: Promise<boolean> | undefined;
 		let drainCheckpointTools: (() => AsyncGenerator<AgentEvent>) | undefined;
+		const agentReceipts = new Map<AgentToolUse, () => void>();
+		// Advancing past the yield acknowledges the parent's result persistence. Consumer
+		// return/throw ends this attempt too; the checkpoint still verifies durable coverage.
+		async function* publishToolResult(...args: Parameters<typeof toolResultEvent>) {
+			try {
+				yield toolResultEvent(...args);
+			} finally {
+				agentReceipts.get(args[0])?.();
+				agentReceipts.delete(args[0]);
+			}
+		}
 		try {
 			// Delivery is de-duplicated only within one model turn. If persistence failed,
 			// the still-pending state may be attached again on the next turn.
@@ -4052,10 +4070,12 @@ async function* agentLoopInMetadataSnapshot(
 						return Reflect.get(target, key, receiver);
 					},
 				});
+				const agentReceipt = tu.name === "Agent" ? Promise.withResolvers<void>() : undefined;
+				if (agentReceipt) agentReceipts.set(tu, agentReceipt.resolve);
 				const execution = settleToolExecutionResult(
-					executeToolAfterReflections(tu, invocationConfig, requestRows(), locale).then(
-						withDurableToolMedia,
-					),
+					executeToolAfterReflections(tu, invocationConfig, requestRows(), locale, {
+						executeOptions: { agentReceiptSettlement: agentReceipt?.promise },
+					}).then(withDurableToolMedia),
 				);
 				earlyExecMap.set(tu.toolUseId, execution);
 				ownedToolExecutions.add(execution);
@@ -4262,7 +4282,7 @@ async function* agentLoopInMetadataSnapshot(
 					if (settled.updatedInput && tu.name !== "AskUserQuestion")
 						tu.input = settled.updatedInput;
 					await processToolResultInjections(tu, settled);
-					yield toolResultEvent(tu, settled);
+					yield* publishToolResult(tu, settled);
 					if (settled.fatal) return settled;
 				}
 				return undefined;
@@ -4277,7 +4297,7 @@ async function* agentLoopInMetadataSnapshot(
 					if (settled.updatedInput && tu.name !== "AskUserQuestion")
 						tu.input = settled.updatedInput;
 					await processToolResultInjections(tu, settled);
-					yield toolResultEvent(tu, settled);
+					yield* publishToolResult(tu, settled);
 				}
 			}
 
@@ -4302,6 +4322,8 @@ async function* agentLoopInMetadataSnapshot(
 					)
 						continue;
 					detachedToolResults.add(tu.toolUseId);
+					const settleReceipt = agentReceipts.get(tu);
+					agentReceipts.delete(tu);
 					// The executor still owns its IO, leases and after snapshot. Keep its
 					// final result alive without holding up interruption or emitting into
 					// a stream that may already belong to the narrator's next run.
@@ -4314,7 +4336,8 @@ async function* agentLoopInMetadataSnapshot(
 								toolCallId: executionBindings.get(tu)?.toolCallId,
 								error: String(error),
 							});
-						});
+						})
+						.finally(settleReceipt);
 				}
 			}
 
@@ -4359,7 +4382,7 @@ async function* agentLoopInMetadataSnapshot(
 				for (const tu of toolUses) {
 					if (earlyExecMap.has(tu.toolUseId) || yieldedToolResults.has(tu.toolUseId)) continue;
 					yieldedToolResults.add(tu.toolUseId);
-					yield toolResultEvent(tu, {
+					yield* publishToolResult(tu, {
 						output: locale === "zh-CN" ? "工具执行已取消。" : "Tool execution cancelled.",
 						isError: true,
 						durationMs: 0,
@@ -5397,16 +5420,21 @@ async function* agentLoopInMetadataSnapshot(
 							);
 						}
 					}
+					const questionReceipts = config.getQuestionModelReceipts?.() ?? [];
 					const questionInput = projectQuestionModelInput(
 						hostHistory ?? (await projectRows(requestRows())),
 						requestContent,
 						[],
-						config.getQuestionModelReceipts?.() ?? [],
+						questionReceipts,
 					);
 					// This is adoption by the recipient loop, not persistence, wake admission,
 					// or upstream response success. An interrupted/preparation-failed pass never
 					// reaches it. Receipt failures cannot retract input or cause redelivery.
 					if (!attemptAbort.signal.aborted) {
+						// Authority checks are not acknowledgement callbacks: a failed check
+						// must prevent this provider request rather than be logged and ignored.
+						await config.beforeQuestionModelInput?.(questionInput.answerEventIds);
+						attemptAbort.signal.throwIfAborted();
 						const callbacks = pendingInputConsumptions.splice(0);
 						callbacks.unshift(() =>
 							config.onModelInputConsumed?.(
@@ -7821,7 +7849,7 @@ async function* agentLoopInMetadataSnapshot(
 				if (sr.broken) brokenToolUseIds.add(tu.toolUseId);
 				if (sr.updatedInput && tu.name !== "AskUserQuestion") tu.input = sr.updatedInput;
 				await processToolResultInjections(tu, sr);
-				yield toolResultEvent(tu, sr);
+				yield* publishToolResult(tu, sr);
 				if (sr.fatal) {
 					yield { type: "error", message: sr.output };
 					return;
@@ -7881,7 +7909,7 @@ async function* agentLoopInMetadataSnapshot(
 				for (const tu of guidanceTools) {
 					if (yieldedToolResults.has(tu.toolUseId)) continue;
 					yieldedToolResults.add(tu.toolUseId);
-					yield toolResultEvent(
+					yield* publishToolResult(
 						tu,
 						settledResults.get(tu.toolUseId) ?? {
 							output: getToolMessage("cancelledForInterrupt", locale),
@@ -8028,7 +8056,7 @@ async function* agentLoopInMetadataSnapshot(
 						prevToolsExecMs += result.durationMs;
 
 						yieldedToolResults.add(tu.toolUseId);
-						yield toolResultEvent(tu, result, {
+						yield* publishToolResult(tu, result, {
 							durationMs,
 							...(durationMs !== result.durationMs
 								? { metadata: { ...result.metadata, execDurationMs: result.durationMs } }
@@ -8114,7 +8142,7 @@ async function* agentLoopInMetadataSnapshot(
 							// event; an abort drain at the next group boundary must not replay
 							// a result that was already delivered to persistence/UI.
 							yieldedToolResults.add(tu.toolUseId);
-							yield toolResultEvent(tu, effectiveResult);
+							yield* publishToolResult(tu, effectiveResult);
 						}
 						if (effectiveResult.durationMs > maxParallelMs)
 							maxParallelMs = effectiveResult.durationMs;
@@ -8184,7 +8212,7 @@ async function* agentLoopInMetadataSnapshot(
 
 						if (!yieldedToolResults.has(remainingTool.toolUseId)) {
 							yieldedToolResults.add(remainingTool.toolUseId);
-							yield toolResultEvent(remainingTool, result);
+							yield* publishToolResult(remainingTool, result);
 						}
 						if (result.fatal && !fatalOutput) fatalOutput = result.output;
 					}
@@ -8263,6 +8291,9 @@ async function* agentLoopInMetadataSnapshot(
 			activeRequestDump = undefined;
 			throw error;
 		} finally {
+			// Close abandoned writers on early generator exit. A late detached write owns
+			// its own receipt and must not be released when this turn ends.
+			for (const settle of agentReceipts.values()) settle();
 			try {
 				await pendingGuidanceYield;
 			} finally {

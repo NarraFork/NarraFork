@@ -68,6 +68,7 @@ const pins = {
 	bun: "oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6",
 	upload: "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
 	download: "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093",
+	cache: "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830",
 };
 const roots: string[] = [];
 afterEach(() => {
@@ -221,6 +222,11 @@ describe("generic CI workflow", () => {
 							"Upload remote UI for isolated browser tests",
 						].includes(valueStep.name ?? "")) ||
 					(id === "tests" && valueStep.name === "Download remote UI for isolated browser tests");
+				const isDeclaredDrawioAsset =
+					id === "build" &&
+					["Restore draw.io editor assets", "Extract draw.io editor assets"].includes(
+						valueStep.name ?? "",
+					);
 				expect(valueStep.if).toBe(
 					isReport
 						? expression("always()")
@@ -228,7 +234,9 @@ describe("generic CI workflow", () => {
 							? expression("failure() || cancelled()")
 							: isDeclaredRemoteAsset
 								? expression("hashFiles('shared/remote-access/frontend-capability.json') != ''")
-								: undefined,
+								: isDeclaredDrawioAsset
+									? expression("hashFiles('vendor/drawio/version.json') != ''")
+									: undefined,
 				);
 				if (valueStep.uses) {
 					expect(valueStep.uses).toMatch(/^[\w-]+\/[\w-]+@[a-f0-9]{40}$/);

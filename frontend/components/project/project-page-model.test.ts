@@ -49,7 +49,6 @@ const item = (id: string): TeamBoardItem => ({
 	reviewRounds: 1,
 	lastReview: "clear",
 	hasWorktree: true,
-	exclusiveKey: null,
 	createdAt: "2026-11-25T00:00:00.000Z",
 	updatedAt: "2026-11-25T00:00:00.000Z",
 });

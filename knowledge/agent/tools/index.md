@@ -30,7 +30,7 @@ keywords:
   - 工具名规则
   - tool-load-markers
 status: draft
-verified_at: 9400a828b
+verified_at: bfb98e4e0f19a78da8783b49c444eae13e857448
 ---
 # 工具体系
 
@@ -42,6 +42,7 @@ verified_at: 9400a828b
 - core 包括 ToolSearch、Bash、Read/Write/Edit/Glob/Grep、StructView/StructSed、WebSearch/WebFetch、计划模式、子代理（`agentTool`，线上名 `Agent`）、Stop/Watch/Send、Team、Skill、知识库与大纲读取、设备/目录/worktree 切换，以及各类反思确认工具（danger/exit-plan/task）。
 - `OPTIONAL_TOOLS` 是默认不加载的集合：Eval、Terminal、ShareFile、GenUI、ImageGen、Notification、Recall、Browser、ForkNarrator、ScheduledTask、各种 *Admin 工具、知识库编辑、Pack、PluginInstall、OutlineEdit、Pipeline 工具等（`tools/index.ts:OPTIONAL_TOOLS`）。
 - 三种加载模式 `manual` / `auto` / `resident`（`shared/routine-modes.ts`）：manual 只有 `/load` 才进会话；resident 新会话预加载；auto 不预加载，但能被 ToolSearch 发现并按组加载。ToolSearch 只检索已授权的 auto 工具；MCP 命中只加载该工具，内置命中加载其 routine 组；`limit` 1–5，默认 3，query 1–512 字符，整体 10s 超时；排序用有界 BM25（`tool-search-index.ts`）。
+- 定时运行可按当前模式收到 Recall 提示（`getScheduledRecallHint`）：`auto` 通过已可用的 ToolSearch 发现，`resident` 只有 Recall 可调用才提示。提示不预装工具，也不放宽能力限制或审批。
 - 前缀保持（`tool-loading.ts`）：在一个上下文纪元（最近一次 compact 之后）内，请求的 `tools` 数组固定，会话中途加载的工具以协议原生形式插入历史：`anthropic_tool_addition`、`anthropic_deferred_tail`、`openai_additional_tools`、`kimi_system_tools`，否则 `custom_injection`（把 schema 写进加载通知）。模型卡未声明模式时按模型名取默认（claude、gpt、deepseek、kimi 各有默认，其余 `custom_injection`）。目标协议无法追加时，下次请求以新的缓存基线重新声明，对话保留（ToolSearch 输出里的 note）。卸载不会缩减声明，执行器会拒绝已卸载的工具。
 - 并行与串行：Read/Grep/WebFetch/Watch/Send 等只读类工具可并行，Stop、Pipeline、计划模式、设备/目录切换、Worktree、Team 等是串行屏障（`shared/tool-parallel-groups.ts`）。
 - 知识库管理员类会话（Knowledge Steward）会在 toolFilter 中拒绝 WebSearch/WebFetch（`KNOWLEDGE_KIND_DENY_CORE`）。
@@ -58,6 +59,7 @@ verified_at: 9400a828b
 - [文件工具](file-tools.md)：Read / Write / Edit / Glob / Grep / 结构化编辑。
 - [命令与终端工具](shell.md)：Bash、后台任务、Watch、Stop、Terminal 工具（Await 已退役）。
 - [浏览器与网页](web.md)：Browser、WebFetch、WebSearch。
+- [draw.io 画布工具](drawio.md)：Drawio、共享画布、版本恢复、离线编辑器资源与无头截图。
 - [与人交互的工具](interaction.md)：Notification、Send、ShareFile、GenUI。
 - [流程与协作工具](workflow.md)：计划模式、定时任务、技能、知识包、团队、worktree 与设备切换、回忆、生图。
 - [管理工具](admin.md)：让会话管理 NarraFork 自身的工具：各类 *Admin、插件安装、引导设置。

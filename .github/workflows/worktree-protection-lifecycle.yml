@@ -84,7 +84,7 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Verify lifecycle, compatibility, and real process cleanup
         run: >-
-          bun test --isolate
+          bun test --isolate --timeout=30000
           server/lib/platform-path.test.ts
           server/lib/agent/execution/__tests__/path-semantics.test.ts
           server/services/tree-snapshot-paths.test.ts

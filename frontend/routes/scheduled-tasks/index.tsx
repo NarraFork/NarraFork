@@ -29,6 +29,7 @@ import {
 	IconChevronRight,
 	IconClock,
 	IconFolder,
+	IconFolderOpen,
 	IconHistory,
 	IconMessage,
 	IconPencil,
@@ -39,7 +40,9 @@ import {
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { DeviceDirectoryModal } from "../../components/common/DeviceDirectoryPicker";
 import { DirectoryPicker } from "../../components/common/DirectoryPicker";
+import { deviceSelectData, LOCAL_DEVICE } from "../../components/common/device-directory-options";
 import { useAllModels } from "../../hooks/useModels";
 import { useProjects } from "../../hooks/useProjects";
 import {
@@ -51,7 +54,9 @@ import {
 	useToggleScheduledTask,
 	useUpdateScheduledTask,
 } from "../../hooks/useScheduledTasks";
-import type { ScheduledTask, ScheduledTaskInput } from "../../lib/api";
+import { useWorkspaceDevices } from "../../hooks/useWorkspaceContext";
+import { api, type ScheduledTask, type ScheduledTaskInput } from "../../lib/api";
+import { REMOTE_BUILD } from "../../lib/build-target";
 import { FOLLOW_DEFAULT_MODEL } from "../../lib/constants";
 import {
 	type CronPresetState,
@@ -76,6 +81,8 @@ interface TaskDraft {
 	permissionMode: string;
 	locale: Locale;
 	runContext: "standalone" | "project";
+	/** Execution device id; `LOCAL_DEVICE` means this server. */
+	deviceId: string;
 	cwd: string;
 	projectId: string;
 	narratorMode: "new" | "reuse";
@@ -93,6 +100,7 @@ const EMPTY_DRAFT: TaskDraft = {
 	permissionMode: "bypassPermissions",
 	locale: "zh-CN",
 	runContext: "standalone",
+	deviceId: LOCAL_DEVICE,
 	cwd: "",
 	projectId: "",
 	narratorMode: "new",
@@ -112,6 +120,7 @@ function draftFromTask(task: ScheduledTask): TaskDraft {
 		locale: task.locale,
 		// The server reads legacy chapter tasks as project tasks.
 		runContext: task.runContext === "standalone" ? "standalone" : "project",
+		deviceId: task.deviceId ?? LOCAL_DEVICE,
 		cwd: task.cwd ?? "",
 		projectId: task.projectId ?? "",
 		narratorMode: task.narratorMode,
@@ -179,6 +188,8 @@ function ScheduledTasksPage() {
 			permissionMode: draft.permissionMode,
 			locale: draft.locale,
 			runContext: draft.runContext,
+			// Null, not "local": the server keeps one representation for this server.
+			deviceId: draft.deviceId === LOCAL_DEVICE ? null : draft.deviceId,
 			cwd: draft.cwd.trim() || null,
 			projectId: isProject ? draft.projectId || null : null,
 			narratorMode: draft.narratorMode,
@@ -207,7 +218,21 @@ function ScheduledTasksPage() {
 	}, [deletingTask, deleteMutation, closeDelete]);
 
 	const projectModeValid = draft.runContext !== "project" || !!draft.projectId;
-	const saveDisabled = !draft.name.trim() || !draft.prompt.trim() || !cronExpr || !projectModeValid;
+	// A remote run has no honest default directory: this server's paths do not exist there.
+	const deviceTargetValid = draft.deviceId === LOCAL_DEVICE || !!draft.cwd.trim();
+	const saveDisabled =
+		!draft.name.trim() ||
+		!draft.prompt.trim() ||
+		!cronExpr ||
+		!projectModeValid ||
+		!deviceTargetValid;
+
+	// Device names for the task rows. Same source as the pickers, resolved once per page.
+	const devicesQuery = useWorkspaceDevices(null, !REMOTE_BUILD);
+	const deviceNames = useMemo(
+		() => new Map((devicesQuery.data?.devices ?? []).map((device) => [device.id, device.name])),
+		[devicesQuery.data],
+	);
 
 	return (
 		<Container size="md" py="lg">
@@ -243,6 +268,9 @@ function ScheduledTasksPage() {
 						<TaskRow
 							key={task.id}
 							task={task}
+							deviceName={
+								task.deviceId ? (deviceNames.get(task.deviceId) ?? task.deviceId) : undefined
+							}
 							onEdit={() => startEdit(task)}
 							onDelete={() => {
 								setDeletingTask(task);
@@ -336,6 +364,7 @@ function ScheduledTasksPage() {
 
 function TaskRow({
 	task,
+	deviceName,
 	onEdit,
 	onDelete,
 	onToggle,
@@ -346,6 +375,8 @@ function TaskRow({
 	running,
 }: {
 	task: ScheduledTask;
+	/** Resolved execution-device name; undefined when the task runs on this server. */
+	deviceName?: string;
 	onEdit: () => void;
 	onDelete: () => void;
 	onToggle: (enabled: boolean) => void;
@@ -438,6 +469,11 @@ function TaskRow({
 								<Badge size="sm" variant="outline" color="indigo">
 									{task.runContext === "standalone" ? t("ctxStandalone") : t("ctxProject")}
 								</Badge>
+								{deviceName ? (
+									<Badge size="sm" variant="outline" color="grape">
+										{deviceName}
+									</Badge>
+								) : null}
 							</Group>
 							<Text size="xs" c="dimmed" ff="monospace">
 								{task.cronExpr}
@@ -535,6 +571,17 @@ function TaskFormModal({
 	const { t: tc } = useTranslation("common");
 	const { data: projects = [] } = useProjects();
 	const { groupedModels, modelOptionsFilter } = useAllModels();
+	const [remoteBrowserOpen, setRemoteBrowserOpen] = useState(false);
+
+	// Device list is scoped to the project when the run belongs to one: a project device
+	// is only routable from sessions in that project, so it must not be offered otherwise.
+	const deviceProjectId = draft.runContext === "project" ? draft.projectId || null : null;
+	const devicesQuery = useWorkspaceDevices(deviceProjectId, opened && !REMOTE_BUILD);
+	const remoteDevices = (devicesQuery.data?.devices ?? []).filter(
+		(device) => device.id !== LOCAL_DEVICE,
+	);
+	const selectedDevice = remoteDevices.find((device) => device.id === draft.deviceId);
+	const isRemoteDevice = draft.deviceId !== LOCAL_DEVICE;
 
 	const patch = useCallback(
 		(p: Partial<TaskDraft>) => setDraft((d) => ({ ...d, ...p })),
@@ -543,6 +590,25 @@ function TaskFormModal({
 	const patchPreset = useCallback(
 		(p: Partial<CronPresetState>) => setPreset((s) => ({ ...s, ...p })),
 		[setPreset],
+	);
+
+	/**
+	 * Switching the device resets the directory.
+	 *
+	 * A local path does not exist on another machine and a remote path does not exist
+	 * here, so carrying the value across the switch would save a target the run must then
+	 * skip on every tick.
+	 */
+	const handleDeviceChange = useCallback(
+		(nextDeviceId: string) => {
+			if (nextDeviceId === LOCAL_DEVICE) {
+				patch({ deviceId: nextDeviceId, cwd: "" });
+				return;
+			}
+			const device = remoteDevices.find((entry) => entry.id === nextDeviceId);
+			patch({ deviceId: nextDeviceId, cwd: device?.defaultCwd?.trim() ?? "" });
+		},
+		[patch, remoteDevices],
 	);
 
 	const weekdayOptions = [
@@ -722,14 +788,68 @@ function TaskFormModal({
 							disabled={projects.length === 0}
 						/>
 					)}
-					<DirectoryPicker
-						label={t("cwd")}
-						description={t(draft.runContext === "project" ? "cwdProjectDesc" : "cwdDesc")}
-						placeholder="/home/user/project"
-						leftSection={<IconFolder size={16} />}
-						value={draft.cwd}
-						onChange={(v) => patch({ cwd: v })}
-					/>
+					{/* Device first: it decides what the directory below even means. A remote
+					    build cannot reach a device picker, so it keeps the local field only. */}
+					{!REMOTE_BUILD && (
+						<Select
+							label={t("executionDevice")}
+							description={t("executionDeviceHint")}
+							data={deviceSelectData(remoteDevices, {
+								local: t("executionDeviceLocal"),
+								offline: t("executionDeviceOffline"),
+							})}
+							value={draft.deviceId}
+							onChange={(v) => handleDeviceChange(v ?? LOCAL_DEVICE)}
+							allowDeselect={false}
+							comboboxProps={{ withinPortal: true, position: "bottom-start", zIndex: 320 }}
+						/>
+					)}
+					{isRemoteDevice ? (
+						<Stack gap={6}>
+							<TextInput
+								label={t("cwd")}
+								description={t("cwdRemoteHint", {
+									device: selectedDevice?.name ?? draft.deviceId,
+								})}
+								placeholder={selectedDevice?.defaultCwd ?? t("cwdPlaceholder")}
+								leftSection={<IconFolder size={16} />}
+								value={draft.cwd}
+								onChange={(e) => {
+									const v = e.currentTarget.value;
+									patch({ cwd: v });
+								}}
+								error={draft.cwd.trim() ? undefined : t("cwdRemoteRequired")}
+							/>
+							<Group gap="xs">
+								<Button
+									size="compact-xs"
+									variant="light"
+									leftSection={<IconFolderOpen size={14} />}
+									onClick={() => setRemoteBrowserOpen(true)}
+								>
+									{t("browseRemoteDirectory")}
+								</Button>
+								{selectedDevice?.defaultCwd ? (
+									<Button
+										size="compact-xs"
+										variant="subtle"
+										onClick={() => patch({ cwd: selectedDevice.defaultCwd ?? "" })}
+									>
+										{t("useDeviceDefaultDirectory")}
+									</Button>
+								) : null}
+							</Group>
+						</Stack>
+					) : (
+						<DirectoryPicker
+							label={t("cwd")}
+							description={t(draft.runContext === "project" ? "cwdProjectDesc" : "cwdDesc")}
+							placeholder={t("cwdPlaceholder")}
+							leftSection={<IconFolder size={16} />}
+							value={draft.cwd}
+							onChange={(v) => patch({ cwd: v })}
+						/>
+					)}
 				</Stack>
 
 				{/* Narrator options */}
@@ -830,6 +950,33 @@ function TaskFormModal({
 					</Button>
 				</Group>
 			</Stack>
+
+			{/* The shared device browser — the same component the new-session dialog uses,
+			    so the remote listing behaves identically here. */}
+			{isRemoteDevice ? (
+				<DeviceDirectoryModal
+					opened={remoteBrowserOpen}
+					onClose={() => setRemoteBrowserOpen(false)}
+					title={t("browseRemoteDirectoryTitle", {
+						device: selectedDevice?.name ?? draft.deviceId,
+					})}
+					deviceId={draft.deviceId}
+					deviceLabel={selectedDevice?.name ?? draft.deviceId}
+					initialPath={draft.cwd.trim() || undefined}
+					listDirectory={(path, opts) =>
+						api.browseWorkspaceDirectory(draft.deviceId, path, {
+							showHidden: opts.showHidden,
+							projectId: deviceProjectId,
+						})
+					}
+					queryKey={["scheduledTaskDeviceBrowse", draft.deviceId, deviceProjectId]}
+					onSelect={(path) => {
+						patch({ cwd: path });
+						setRemoteBrowserOpen(false);
+					}}
+					onCancel={() => setRemoteBrowserOpen(false)}
+				/>
+			) : null}
 		</Modal>
 	);
 }

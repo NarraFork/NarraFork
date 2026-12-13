@@ -10,7 +10,7 @@ import { isReasoningBlock } from "@shared/pretext-layout/reasoning-segments";
 import { resolveLiveBlockIndex } from "@shared/pretext-layout/streaming-live-blocks";
 import { isReasoningTranslationBoundary } from "@shared/reasoning-translation";
 import type { StreamingBlock } from "../message/message-segments";
-import { isNestedRow } from "../message/nested-rows";
+import { isForeignSubagentRow, isNestedRow } from "../message/nested-rows";
 import { blockSupersedes, contentBlockIdentity } from "../streaming/streaming-block-supersede";
 import { collectPersistedToolUseIds } from "./streaming-tool-chunks";
 
@@ -25,18 +25,18 @@ export interface HandoffMessage extends MessageBodySource {
 }
 
 /**
- * A row that is not part of this page's conversation: a nested row, or on a parent
- * page a row a subagent wrote.
+ * A row that is not part of this page's conversation: a nested row, or a row a
+ * subagent of this page's narrator wrote (`isForeignSubagentRow`).
  */
-function offPage(message: HandoffMessage, isSubagent: boolean): boolean {
-	return (!isSubagent && !!message.parentToolUseId) || isNestedRow(message);
+function offPage(message: HandoffMessage): boolean {
+	return isForeignSubagentRow(message) || isNestedRow(message);
 }
 
-function currentTurn(messages: readonly HandoffMessage[], isSubagent: boolean): HandoffMessage[] {
+function currentTurn(messages: readonly HandoffMessage[]): HandoffMessage[] {
 	const turn: HandoffMessage[] = [];
 	for (let index = messages.length - 1; index >= 0; index--) {
 		const message = messages[index];
-		if (!message || message.id === "__streaming__" || offPage(message, isSubagent)) continue;
+		if (!message || message.id === "__streaming__" || offPage(message)) continue;
 		if (message.role === "user") break;
 		if (message.role === "assistant") turn.push(message);
 	}
@@ -47,21 +47,16 @@ function currentTurn(messages: readonly HandoffMessage[], isSubagent: boolean): 
 export function projectStreamingMessage(
 	streaming: TreeMessage | null,
 	committed: readonly HandoffMessage[],
-	isSubagent = false,
 ): TreeMessage | null {
 	if (!streaming) return null;
-	const persisted = currentTurn(committed, isSubagent).flatMap(
+	const persisted = currentTurn(committed).flatMap(
 		(message) => messageBody(message) as readonly BaseContentBlock[],
 	);
 	// Modern ids are global, not turn coordinates. A user can interject while an
 	// earlier assistant block is still active, so index the whole loaded document.
 	const versions = new Map<string, BaseContentBlock>();
 	for (const message of committed) {
-		if (
-			message.id === "__streaming__" ||
-			message.role !== "assistant" ||
-			offPage(message, isSubagent)
-		)
+		if (message.id === "__streaming__" || message.role !== "assistant" || offPage(message))
 			continue;
 		for (const block of messageBody(message) as readonly BaseContentBlock[]) {
 			const identity = contentBlockIdentity(block);
@@ -111,7 +106,7 @@ export function projectStreamingDocument(
 	streaming: TreeMessage | null,
 ): readonly TreeMessage[] {
 	if (!streaming) return committed;
-	const projected = projectStreamingMessage(streaming, committed, true);
+	const projected = projectStreamingMessage(streaming, committed);
 	if (!projected) return committed;
 	const liveBlocks = messageBody(projected);
 	const byId = new Map(
@@ -185,12 +180,11 @@ export function projectStreamingDocument(
 export function projectPendingReasoning(
 	messages: readonly TreeMessage[],
 	active: boolean,
-	isSubagent = false,
 ): readonly TreeMessage[] {
 	if (!active) return messages;
 	for (let index = messages.length - 1; index >= 0; index--) {
 		const message = messages[index];
-		if (!message || offPage(message, isSubagent)) continue;
+		if (!message || offPage(message)) continue;
 		if (message.role !== "assistant") return messages;
 		const blocks = messageBody(message);
 		if (message.toolCalls?.length) return messages;

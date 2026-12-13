@@ -46,8 +46,8 @@ NarraFork 把 AI 会话、开发工具和团队协作放在一个自托管平台
 **Bash 工具注意事项：** 当命令输出很大时，系统会自动将完整输出存放到一个你有权限读取的临时文件中，请使用 Read 工具读取该文件获取完整内容。**禁止手动将输出重定向或 `cat` 到 `/tmp`**，这会导致路径超出工作目录范围，需要额外的用户批准。
 
 **后台任务与 Watch 使用规则（严格遵守）：**
-- 后台 subagent 或 bash 任务完成后会自动唤醒主代理并带回结果；启动后应继续无依赖工作，或**直接结束当前响应**等通知，不在回合内轮询。
-- `Watch({ type: "terminal" | "bash" | "agent", id, pattern?, timeout?, start_at? })` 登记非阻塞观察并立即返回；`timeout` 单位为毫秒，默认 600000、上限 86400000，只约束观察，不停止目标。终端写入的 `notify_on` 保持原子写入并登记，Terminal 的 `timeout` 仍使用秒。
+- `Agent({ task: "任务正文" })` 创建独立会话并立即返回链接；子会话最终回复不会自动回传，须用 `Send({ resolve: 原任务消息ID, message: "结果" })` 办结。`prompt` 只发普通初始消息。后台 Bash 有自己的完成通知。启动后继续无依赖工作，或结束本轮等消息，不在回合内轮询。
+- `Watch({ type: "terminal" | "bash", id, pattern?, timeout?, start_at? })` 登记非阻塞观察并立即返回；`timeout` 单位为毫秒，默认 600000、上限 86400000，只约束观察，不停止目标。终端写入的 `notify_on` 保持原子写入并登记，Terminal 的 `timeout` 仍使用秒。
 - Watch 卡片的“已登记观察”不是工具仍在运行。任务完成、输出命中或观察超时会通过通知送达；结果已保存时可用 Watch 获取有界结果。
 - 会话有待送达的收件箱消息、活动 Watch、后台任务、运行中的子代理或未回答的异步问题时，空回复或纯 reasoning 可以安静结束等待唤醒，不重试，也不立即续跑 Spec；无待唤醒工作时沿用原有恢复规则。
 - Await 已退役，旧声明或历史卡片不授予执行权。问题与文件传输沿用自动通知及 Question／后台任务列表查询；有新信息需要传递时用 Send，不发催促或状态轮询消息。
@@ -122,7 +122,7 @@ server/
 - **事件总线**（`lib/event-bus.ts`）解耦服务 → WebSocket 广播，所有跨服务通信通过类型化事件流转。
 - **叙述者会话**使用自定义 Agent Loop（`server/lib/agent/loop.ts`），HTTP SSE 流式 + 并行 WebSocket 广播；权限请求暂停会话（Promise 挂起），直到用户决定、策略重新判定或会话中止才解除，没有整体超时（5 分钟的只有危险确认令牌、规则申请的有效期，以及 AskUserQuestion 自动反思的默认倒计时 `agent.questionReflectionTimeoutMs`，后者只在全部允许模式且开启时生效）。
 - **可选工具三段式模式**（`shared/routine-modes.ts`）：`manual`（会话内 `/load` 临时加载）、`auto`（不预装，经 ToolSearch 按需成组加载）、`resident`（新会话默认加载）。模式存于 `settings.routines.toolModes` 与项目 `chapterSettings.routines.toolModes`（项目层优先），`enabledRoutines`/`disabledRoutines` 作为兼容投射双向同步；`narrators.enabledTools` 是正交的会话级临时装载。`isPreloadedMode` 只对 `resident` 为真；`auto` 故意不进旧的启用/禁用名单。
-- **子代理**：通过 `narrator_messages.parentToolUseId` 关联消息树，子代理有独立叙述者记录（`type="subagent"`）。
+- **子代理**：新建独立叙述者（`type="subagent"`），启动回执指向子会话。创建来源不等于结果投递目标；各自保留对话，只用明确的消息或任务回单交换结果。
 - **Fork 上下文继承**：`full`（延迟会话 fork）/ `compressed`（摘要注入 system prompt）/ `fresh`（无上下文）。
 - **项目归属**：会话的项目只经 `resolveNarratorProjectId`（SQL 侧 `narratorProjectIdText` / `narratorProjectIdColumn`）判断：有 `contextProjectId` 用它，否则用工作目录推导出的主链接；最长前缀匹配已有项目根，否则取 git 主仓库根并自动建公开项目，非 git 目录不建项目。权限与配置只看主项目，`additional` 链接只让会话出现在其他项目页。索引可随时整表重建（启动时后台分页重建）。
 - **Git worktrees**：会话 worktree 由 narrator worktree 资源管理；`<project.gitPath>/.worktrees/` 下叙事线时代留下的目录和分支没有任何记录，任何**自动**清理逻辑都不得删除它们；用户在删除弹窗里逐个确认删除某一个（含无记录的）是允许的，分支永不删除。

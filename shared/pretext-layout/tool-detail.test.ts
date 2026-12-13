@@ -1175,7 +1175,7 @@ describe("classifyToolDetail — await", () => {
 		});
 		expect(metaIdentities(d)).toEqual(["live-id"]);
 	});
-	it("shows the awaited child's live output counter while running", () => {
+	it("does not project the retired child output counter into an Await result", () => {
 		const d = classifyToolDetail({
 			previewId: "classifier-fixture",
 			toolName: "Await",
@@ -1185,9 +1185,7 @@ describe("classifyToolDetail — await", () => {
 			outputJson: undefined,
 			metadata: { _streamingOutput: "512" },
 		});
-		const body = sectionBody(d, "result") as ToolStructuredDetail;
-		expect(body.kind).toBe("structured");
-		expect(body.bodyLines).toEqual(["512 chars"]);
+		expect(JSON.stringify(d)).not.toContain("512");
 	});
 	it("never paints the counter once the wait is terminal", () => {
 		const d = classifyToolDetail({

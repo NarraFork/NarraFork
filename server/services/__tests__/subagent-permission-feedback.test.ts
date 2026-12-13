@@ -1,8 +1,7 @@
 /**
  * Approval/denial feedback text typed against a permission request.
  *
- * Every session — delegated (its run delivers to a tool call), ordinary, or held by
- * the user — takes the same path: the text is kept in `pendingFeedback`, the live
+ * Every session — independent subagent, legacy subagent or primary — takes the same path: the text is kept in `pendingFeedback`, the live
  * turn's `_feedbackSoftStop` is armed, and the run adopts it at its next safe
  * boundary as the approver's own `role: "user"` turn. These tests assert that final
  * position (the next pass's prompt and the persisted row), not which function ran.
@@ -79,28 +78,21 @@ const { resolvePermission } = await import("../narrator-permission");
 const { activeNarrators, pendingFeedback, pendingPermissions } = await import(
 	"../narrator-session-state"
 );
-const { getExecutionOwner, setRunControl, setRunHold, tryClaimExecution } = await import(
+const { getExecutionOwner, setRunControl, tryClaimExecution } = await import(
 	"../agent-runtime/ownership"
 );
 type ActiveNarrator = import("../narrator-session-state").ActiveNarrator;
-type Subject = "delegated" | "ordinary" | "held";
-/**
- * A live turn of the subject session; a delegated (or held) one also has the run the
- * run service mounts, with its registered destination.
- */
-function liveTurn(subject: Subject): ActiveNarrator {
-	if (subject !== "ordinary") {
-		const owner = tryClaimExecution(SUBJECT_ID, "run");
-		if (!owner) throw new Error("expected a free execution slot");
-		setRunControl(owner, {
-			startedAt: Date.now(),
-			cancel: new AbortController(),
-			timedOut: false,
-			terminal: new Promise(() => {}),
-			deliverTo: { narratorId: PARENT_ID, toolUseId: SPAWNING_TOOL_USE_ID },
-		});
-	}
-	if (subject === "held") setRunHold(SUBJECT_ID, { released: false });
+type Subject = "delegated" | "ordinary" | "legacy";
+/** Permission feedback is addressed to the active session, never the originating tool. */
+function liveTurn(): ActiveNarrator {
+	const owner = tryClaimExecution(SUBJECT_ID, "run");
+	if (!owner) throw new Error("expected a free execution slot");
+	setRunControl(owner, {
+		startedAt: Date.now(),
+		cancel: new AbortController(),
+		timedOut: false,
+		terminal: new Promise(() => {}),
+	});
 	const active = {
 		narratorId: SUBJECT_ID,
 		alive: true,
@@ -113,7 +105,6 @@ function liveTurn(subject: Subject): ActiveNarrator {
 }
 function endLiveTurn(): void {
 	getExecutionOwner(SUBJECT_ID)?.release();
-	setRunHold(SUBJECT_ID, undefined);
 	activeNarrators.delete(SUBJECT_ID);
 }
 const { getModelHistorySinceLastCompact } = (await import("../narrator-service")).narratorService;
@@ -141,8 +132,8 @@ function now(): string {
 
 /**
  * Seed the narrator rows and the pending tool-call row a permission decision writes
- * back to. A delegated subject carries the run registration (`deliverTo`); an
- * ordinary one carries none. Nothing under test is told what kind it is.
+ * back to. A delegated subject has a transcript mount; a legacy row still records
+ * that mount in the old delivery field. Nothing under test is told what kind it is.
  */
 async function seedSubject(subject: Subject): Promise<void> {
 	// `createdBy` is a real FK: the approver has to exist for the feedback row to
@@ -166,7 +157,9 @@ async function seedSubject(subject: Subject): Promise<void> {
 	const delegated = subject !== "ordinary";
 	await db.insert(narrators).values({
 		id: SUBJECT_ID,
-		...(delegated ? { variant: "subagent:general", parentNarratorId: PARENT_ID } : {}),
+		...(delegated
+			? { type: "subagent" as const, variant: "subagent:general", parentNarratorId: PARENT_ID }
+			: {}),
 		model: TEST_MODEL,
 		cwd: process.env.HOME,
 		autoContinuationOverride: "off",
@@ -174,10 +167,15 @@ async function seedSubject(subject: Subject): Promise<void> {
 			? {
 					runtimeRegistrationJson: {
 						version: 1,
-						run: {
-							logicalRunId: "feedback-run",
-							deliverTo: { narratorId: PARENT_ID, toolUseId: SPAWNING_TOOL_USE_ID },
-						},
+						controller: { narratorId: PARENT_ID, actions: ["steer"] },
+						...(subject === "legacy"
+							? {
+									run: {
+										logicalRunId: "feedback-run",
+										deliverTo: { narratorId: PARENT_ID, toolUseId: SPAWNING_TOOL_USE_ID },
+									},
+								}
+							: { historyPlacement: { toolUseId: SPAWNING_TOOL_USE_ID } }),
 					},
 				}
 			: {}),
@@ -272,13 +270,13 @@ afterEach(async () => {
 	clearPersistedFeedbackFixture();
 });
 
-const SUBJECTS: Subject[] = ["delegated", "ordinary", "held"];
+const SUBJECTS: Subject[] = ["delegated", "ordinary", "legacy"];
 
 describe("approval feedback takes one path for every session", () => {
 	for (const subject of SUBJECTS) {
 		test(`${subject}: the text is kept for the run and arms its next safe stop`, async () => {
 			await seedSubject(subject);
-			const active = liveTurn(subject);
+			const active = liveTurn();
 			const permission = registerPendingPermission();
 
 			expect(
@@ -301,7 +299,6 @@ describe("approval feedback takes one path for every session", () => {
 
 		test(`${subject}: the next pass is sent the approver's text as a persisted user turn`, async () => {
 			await seedSubject(subject);
-			if (subject === "held") setRunHold(SUBJECT_ID, { released: false });
 			const executor = await import("../narrator-executor");
 			const requests: string[] = [];
 			const { spyOn } = await import("bun:test");
@@ -334,8 +331,6 @@ describe("approval feedback takes one path for every session", () => {
 					(await db.query.narrators.findFirst({ where: eq(narrators.id, SUBJECT_ID) }))
 						?.runtimeRegistrationJson?.run?.principal,
 				).toEqual({ userId: APPROVER_ID });
-				// The user lets go of a held run, so the run ends instead of parking.
-				if (subject === "held") setRunHold(SUBJECT_ID, { released: true });
 				return { finalText: "ok", hasError: false, shouldUpdateTitle: false };
 			});
 			try {
@@ -345,7 +340,6 @@ describe("approval feedback takes one path for every session", () => {
 					locale: "en",
 					text: "start",
 					principal: STARTER_ID,
-					deliver: false,
 				});
 				expect(handle.started).toBe(true);
 				expect(await handle.terminal).toMatchObject({ hasError: false });
@@ -369,16 +363,17 @@ describe("approval feedback takes one path for every session", () => {
 				(row) => row.role === "user" && row.contentText === "记得同时更新迁移",
 			);
 			expect(userRow?.createdBy).toBe(APPROVER_ID);
-			// Placement follows the run's registered destination, not the session kind.
-			expect(userRow?.parentToolUseId ?? null).toBe(
+			// The old assistant row is unchanged; the new feedback belongs to the child session.
+			expect(rows.find((row) => row.id === "feedback-assistant-message")?.parentToolUseId).toBe(
 				subject === "ordinary" ? null : SPAWNING_TOOL_USE_ID,
 			);
+			expect(userRow?.parentToolUseId).toBeNull();
 		});
 	}
 
 	test("an empty or whitespace-only feedback text delivers nothing at all", async () => {
 		await seedSubject("delegated");
-		const active = liveTurn("delegated");
+		const active = liveTurn();
 		active._currentUserId = STARTER_ID;
 		const permission = registerPendingPermission();
 

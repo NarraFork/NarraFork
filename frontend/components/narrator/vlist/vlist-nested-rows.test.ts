@@ -70,43 +70,42 @@ describe("nested-rows helpers", () => {
 		// The same row is dual-broadcast to both pages: the subagent keeps it as one of its
 		// own top-level rows, and the parent receives it tagged with `parentToolUseId` — not
 		// nested, because a subagent's rows are never nested under its parent's row.
-		expect(isForeignSubagentRow(row("plain", 3, { parentToolUseId: "run" }), false)).toBe(true);
-		// The subagent's own page receives that same row with the pointer stripped, so its
-		// pages must keep treating it as an ordinary row.
-		expect(isForeignSubagentRow(row("plain", 3, { parentToolUseId: "run" }), true)).toBe(false);
-		expect(isForeignSubagentRow(row("plain", 3), true)).toBe(false);
+		expect(isForeignSubagentRow(row("plain", 3, { parentToolUseId: "run" }))).toBe(true);
+		// The subagent's own page receives that same row with the pointer stripped, so the
+		// tag alone decides: a tagged row reaching a SUBAGENT page is one written by a
+		// subagent it launched (nested), and is foreign there too.
 		// Ordinary rows and legacy inline replies (nested under a parent ROW) stay part of
 		// the conversation that holds them.
-		expect(isForeignSubagentRow(row("plain", 3), false)).toBe(false);
-		expect(isForeignSubagentRow(row("plain", 3, { parentToolUseId: "" }), false)).toBe(false);
-		expect(isForeignSubagentRow(undefined, false)).toBe(false);
+		expect(isForeignSubagentRow(row("plain", 3))).toBe(false);
+		expect(isForeignSubagentRow(row("plain", 3, { parentToolUseId: "" }))).toBe(false);
+		expect(isForeignSubagentRow(undefined)).toBe(false);
 	});
 });
 
 describe("document operations", () => {
 	it("a nested row is never appended at the tail", () => {
-		const result = appendLoadedMessage(document(), nested("c3"), true);
+		const result = appendLoadedMessage(document(), nested("c3"));
 		expect(result).toMatchObject({ appended: false, reason: "child-message" });
 	});
 
 	it("upsert places a new nested row after its parent's nested rows", () => {
-		const result = upsertLoadedMessage(document(), nested("c3"), false);
+		const result = upsertLoadedMessage(document(), nested("c3"));
 		expect(result.changed).toBe(true);
 		expect(ids(result.messages)).toEqual(["before", "p", "c1", "c2", "c3", "after"]);
-		const orphan = upsertLoadedMessage(document(), nested("x", "missing"), false);
+		const orphan = upsertLoadedMessage(document(), nested("x", "missing"));
 		expect(orphan).toMatchObject({ changed: false, reason: "child-message" });
 	});
 
 	it("upsert of a parent keeps the rows nested under it", () => {
 		const loaded = document();
-		const result = upsertLoadedMessage(loaded, parent(), false);
+		const result = upsertLoadedMessage(loaded, parent());
 		expect(ids(result.messages)).toEqual(ids(loaded));
 		expect(result.messages[2]).toBe(loaded[2]);
 	});
 
 	it("an append's tail check ignores nested rows' seqs", () => {
 		const loaded = [parent(), { ...nested("c1"), seq: 9 }];
-		expect(appendLoadedMessage(loaded, row("next", 3), false).appended).toBe(true);
+		expect(appendLoadedMessage(loaded, row("next", 3)).appended).toBe(true);
 	});
 
 	it("a mid-window insert never lands between a row and its nested rows", () => {

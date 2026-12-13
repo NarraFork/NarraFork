@@ -763,6 +763,74 @@ test("plain-text paste keeps whitespace/HTML literal and Shift+Enter; composing 
 	}
 }, 15_000);
 
+test("a paste above the threshold becomes a text attachment instead of inline text", async () => {
+	const page = await open();
+	try {
+		const paste = (text: string) =>
+			page.evaluate((value) => {
+				const transfer = new DataTransfer();
+				transfer.setData("text/plain", value);
+				document.querySelector('[role="textbox"]')?.dispatchEvent(
+					new ClipboardEvent("paste", {
+						clipboardData: transfer,
+						bubbles: true,
+						cancelable: true,
+					}),
+				);
+			}, text);
+		await page.click('[role="textbox"]');
+		// The shared default threshold (5000) applies when the owner passes none.
+		await paste("x".repeat(5_001));
+		await settle(page);
+		const long = await snapshot(page);
+		expect(long.pasteCalls).toBe(1);
+		expect(long.pasted).toHaveLength(1);
+		expect(long.pasted[0]).toMatch(/^pasted-text-\d{8}-\d{6}-\d{3}\.txt$/);
+		expect(long.pastedContents).toEqual(["text/plain|5001"]);
+		// The document stays untouched: the attachment is the owner's to insert at the caret.
+		expect(long.document?.paragraphs[0].children).toEqual([]);
+
+		// Exactly at the threshold is still body text (strictly greater converts).
+		await page.evaluate(() =>
+			(window as unknown as FixtureWindow).fixture.pasteAttachmentChars(10),
+		);
+		await paste("1234567890");
+		await settle(page);
+		const atThreshold = await snapshot(page);
+		expect(atThreshold.pasteCalls).toBe(1);
+		expect(atThreshold.document?.paragraphs[0].children).toEqual([
+			{ type: "text", text: "1234567890" },
+		]);
+
+		// 0 turns the conversion off even for a paste far above the default.
+		await page.evaluate(() => (window as unknown as FixtureWindow).fixture.pasteAttachmentChars(0));
+		await paste("y".repeat(6_000));
+		await settle(page);
+		const disabled = await snapshot(page);
+		expect(disabled.pasteCalls).toBe(1);
+		// Asserted on the text projection: adjacent text runs may merge into one node.
+		expect(disabled.document && legacyComposerDocumentText(disabled.document).text).toBe(
+			`1234567890${"y".repeat(6_000)}`,
+		);
+
+		// An owner that cannot take the attachment right now keeps the paste as body text.
+		await page.evaluate(() => {
+			const { fixture } = window as unknown as FixtureWindow;
+			fixture.pasteAttachmentChars(10);
+			fixture.acceptPasteAttachment(false);
+		});
+		await paste("z".repeat(20));
+		await settle(page);
+		const refused = await snapshot(page);
+		expect(refused.pasteCalls).toBe(1);
+		expect(refused.document && legacyComposerDocumentText(refused.document).text).toBe(
+			`1234567890${"y".repeat(6_000)}${"z".repeat(20)}`,
+		);
+	} finally {
+		await close(page);
+	}
+}, 15_000);
+
 for (const width of [1440, 390])
 	test(`${width}px: images reserve 64px before decoding, internal scrolling`, async () => {
 		const page = await open();

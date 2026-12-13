@@ -2,13 +2,15 @@ import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from "
 import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
 import { db, sqlite } from "../../db";
-import { executorSessionCleanups, terminals } from "../../db/schema";
+import { backgroundTasks, executorSessionCleanups, narrators, terminals } from "../../db/schema";
 import { eventBus } from "../../lib/event-bus";
 import { LOCAL_EXECUTOR_ENDPOINT_ID } from "../../lib/local-executor/endpoint";
 import * as supervisorModule from "../../lib/local-executor/supervisor";
 import { logger } from "../../lib/logger";
 import { settings } from "../../lib/settings";
 import { BufferManager } from "../../terminal/buffer-manager";
+import { HeldOutputBudget, HeldOutputQueue } from "../../terminal/held-output";
+import { backgroundTaskService } from "../background-task-service";
 import type { SendRpcOptions } from "../device-connection-service";
 import * as deviceConnections from "../device-connection-service";
 import * as deviceService from "../device-service";
@@ -122,7 +124,297 @@ afterAll(() => {
 	authorize.mockRestore();
 });
 
+function barrier() {
+	let release!: () => void;
+	const promise = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	return { promise, release };
+}
+
+/** Observe the actual service queue, without replacing admission or accounting. */
+function captureHeldQueue(beforeAdmission?: (budget: HeldOutputBudget) => void) {
+	let queue: HeldOutputQueue | undefined;
+	let budget: HeldOutputBudget | undefined;
+	const createQueue = HeldOutputBudget.prototype.createQueue;
+	const spy = spyOn(HeldOutputBudget.prototype, "createQueue").mockImplementation(function (
+		this: HeldOutputBudget,
+	) {
+		budget = this;
+		queue = createQueue.call(this);
+		beforeAdmission?.(this);
+		return queue;
+	});
+	return {
+		spy,
+		get queue() {
+			if (!queue) throw new Error("service did not create a held-output queue");
+			return queue;
+		},
+		get budget() {
+			if (!budget) throw new Error("service did not use a held-output budget");
+			return budget;
+		},
+	};
+}
+
+const encode = (text: string) => new TextEncoder().encode(text);
+const attaches = () => calls.filter((call) => call.method === "session.attach");
+const gapNotice = (missing: number) =>
+	`\r\n\x1b[2m[NarraFork: ${missing} bytes of output were not retained by the device]\x1b[0m\r\n`;
+
+/** Send just over one terminal's budget; callbacks after abort must be ignored. */
+function saturateWithData() {
+	const stream = attaches().at(-1)?.options?.onStream;
+	const chunk = encode(`${"x".repeat(32 * 1024 - 2)}\r\n`);
+	for (let i = 0; i < 13; i++) stream?.("session.data", chunk);
+	return chunk;
+}
+
+async function startHeldTerminal() {
+	insertTerminal("t-durable", { deviceId: "dev-1", executorSessionId: "nf-term-t-durable" });
+	await terminalService.recoverOnStartup();
+	await until(() => attachStream !== undefined);
+	attachStream?.("session.gap", encode(JSON.stringify({ from: 0, to: 40 })));
+}
+
+async function expectSavedOutput(text: string, streamSeq: number) {
+	const saved = new BufferManager("t-durable");
+	const expected = new BufferManager("t-legacy");
+	try {
+		expect(await saved.loadFromDisk()).toBe(true);
+		expected.append(text, streamSeq);
+		expect(await saved.getContents()).toBe(await expected.getContents());
+		expect(saved.restoredStreamSeq).toBe(streamSeq);
+	} finally {
+		await saved.dispose();
+		await expected.dispose();
+	}
+}
+
 describe("remote terminals backed by executor sessions", () => {
+	test("capacity aborts only the reader and replays from the last admitted byte", async () => {
+		const gate = barrier();
+		const held = captureHeldQueue();
+		const handling = spyOn(terminalWatches, "interruptTextWatchesForGap").mockImplementation(
+			() => gate.promise,
+		);
+		try {
+			await startHeldTerminal();
+			const reader = attaches()[0];
+			const noticeCost = gapNotice(40).length * 2 + 128;
+			const chunk = saturateWithData();
+			const chunkCost = chunk.length * 3 + 128;
+			const workCost = 128;
+			const accepted = Math.floor((1024 * 1024 - workCost - noticeCost) / chunkCost);
+			expect(held.queue.snapshot()).toEqual({
+				bytes: workCost + noticeCost + accepted * chunkCost,
+				items: 2 + accepted,
+			});
+			expect(held.queue.snapshot().bytes).toBeLessThanOrEqual(1024 * 1024);
+			expect(held.queue.snapshot().items).toBeLessThanOrEqual(1024);
+			expect(reader.options?.signal?.aborted).toBe(true);
+			expect(attaches()).toHaveLength(1);
+			expect(row("t-durable")?.status).toBe("running");
+			expect(calls.some((call) => call.method === "session.kill")).toBe(false);
+			gate.release();
+			await until(() => attaches().length === 2);
+			const since = 40 + accepted * chunk.length;
+			expect(attaches()[1].params.since).toBe(since);
+			// The stale transport can still invoke its callback after cancellation.
+			reader.options?.onStream?.("session.data", encode("STALE"));
+			const tail = "REPLAYED_EXACTLY_ONCE\r\n";
+			attachStream?.("session.data", encode(tail));
+			await terminalService.shutdownAll();
+			await expectSavedOutput(
+				gapNotice(40) + new TextDecoder().decode(chunk).repeat(accepted) + tail,
+				since + encode(tail).length,
+			);
+			expect(held.queue.snapshot()).toEqual({ bytes: 0, items: 0 });
+			expect(held.budget.snapshot()).toEqual({ bytes: 0, items: 0 });
+		} finally {
+			gate.release();
+			handling.mockRestore();
+			held.spy.mockRestore();
+		}
+	});
+
+	test("retention lost during capacity pause fails a watch before the gap notice and tail", async () => {
+		const gate = barrier();
+		const originalGap = terminalWatches.interruptTextWatchesForGap;
+		let gapCalls = 0;
+		let watchId: string | undefined;
+		let frozenStatus: string | undefined;
+		let restoreFinish = () => {};
+		let settledBeforeNotice = false;
+		const handling = spyOn(terminalWatches, "interruptTextWatchesForGap").mockImplementation(
+			async (id, buffer, missing) => {
+				if (++gapCalls === 1) return gate.promise;
+				await originalGap(id, buffer, missing);
+				// The watch freezes synchronously; its durable publication may finish later.
+				expect(frozenStatus).toBe("failed");
+				const contents = await buffer.getContents();
+				expect(contents).not.toContain("777 bytes");
+				expect(contents).not.toContain("MATCH_AFTER_LOSS");
+				settledBeforeNotice = true;
+			},
+		);
+		try {
+			await startHeldTerminal();
+			saturateWithData();
+			expect(attaches()[0].options?.signal?.aborted).toBe(true);
+			gate.release();
+			await until(() => attaches().length === 2);
+			const buffer = terminalService.getActiveBuffer("t-durable");
+			if (!buffer) throw new Error("no active buffer");
+			terminalWatches.resumeTerminalWatchesForTests();
+			db.insert(narrators)
+				.values({
+					id: "held-watch",
+					variant: "primary",
+					status: "idle",
+					createdAt: now,
+					updatedAt: now,
+				})
+				.run();
+			const marker = await buffer.markCursorRow();
+			if (!marker) throw new Error("no watch marker");
+			const watch = await terminalWatches.startTerminalWatch({
+				narratorId: "held-watch",
+				terminalId: "t-durable",
+				terminalName: "T",
+				pattern: "MATCH_AFTER_LOSS",
+				timeoutMs: 60_000,
+				buffer,
+				marker,
+				start: { kind: "offset", offset: 0 },
+			});
+			if (watch.status !== "started") throw new Error(watch.message);
+			watchId = watch.taskId;
+			const finish = watch.observation.finish;
+			watch.observation.finish = (result) => {
+				frozenStatus = result.status;
+				return finish(result);
+			};
+			restoreFinish = () => {
+				watch.observation.finish = finish;
+			};
+			const since = Number(attaches()[1].params.since);
+			attachStream?.("session.gap", encode(JSON.stringify({ from: since, to: since + 777 })));
+			attachStream?.("session.data", encode("MATCH_AFTER_LOSS\r\n"));
+			await until(() => settledBeforeNotice);
+			await until(
+				() =>
+					db.select().from(backgroundTasks).where(eq(backgroundTasks.id, watch.taskId)).get()
+						?.status === "failed",
+			);
+			await terminalService.shutdownAll();
+			const saved = new BufferManager("t-durable");
+			try {
+				expect(await saved.loadFromDisk()).toBe(true);
+				const contents = await saved.getContents();
+				expect(contents.indexOf("777 bytes")).toBeLessThan(contents.indexOf("MATCH_AFTER_LOSS"));
+				expect(contents).toContain("MATCH_AFTER_LOSS");
+				expect(saved.restoredStreamSeq).toBe(since + 777 + encode("MATCH_AFTER_LOSS\r\n").length);
+				expect(
+					db.select().from(backgroundTasks).where(eq(backgroundTasks.id, watchId)).get()?.status,
+				).toBe("failed");
+			} finally {
+				await saved.dispose();
+			}
+		} finally {
+			gate.release();
+			restoreFinish();
+			handling.mockRestore();
+		}
+	});
+
+	for (const action of ["kill", "shutdown", "delete"] as const) {
+		test(`${action} while capacity-paused releases the queue and never reattaches`, async () => {
+			const gate = barrier();
+			const held = captureHeldQueue();
+			const handling = spyOn(terminalWatches, "interruptTextWatchesForGap").mockImplementation(
+				() => gate.promise,
+			);
+			try {
+				await saveSnapshot("t-durable", "BEFORE", 6);
+				await startHeldTerminal();
+				saturateWithData();
+				expect(attaches()[0].options?.signal?.aborted).toBe(true);
+				expect(held.queue.snapshot().items).toBeGreaterThan(0);
+				if (action === "kill") await terminalService.kill("t-durable");
+				else if (action === "shutdown") await terminalService.shutdownAll();
+				else await terminalService.releaseDeletedTerminals(["t-durable"]);
+				expect(held.queue.disposed).toBe(true);
+				expect(held.queue.snapshot()).toEqual({ bytes: 0, items: 0 });
+				expect(held.budget.snapshot()).toEqual({ bytes: 0, items: 0 });
+				gate.release();
+				goOnline();
+				// Let resolved capacity and gap continuations run, without a timing-based sleep.
+				await new Promise<void>((resolve) => setImmediate(resolve));
+				expect(attaches()).toHaveLength(1);
+				if (action === "shutdown") {
+					expect(calls.some((call) => call.method === "session.kill")).toBe(false);
+					await expectSavedOutput("BEFORE", 6);
+				}
+			} finally {
+				gate.release();
+				handling.mockRestore();
+				held.spy.mockRestore();
+			}
+		});
+	}
+
+	test("tiny gap controls hit the item budget and replay in FIFO order", async () => {
+		const gate = barrier();
+		const held = captureHeldQueue();
+		const missingSeen: number[] = [];
+		const handling = spyOn(terminalWatches, "interruptTextWatchesForGap").mockImplementation(
+			async (_id, _buffer, missing) => {
+				missingSeen.push(missing);
+				if (missingSeen.length === 1) await gate.promise;
+			},
+		);
+		try {
+			await startHeldTerminal();
+			const first = attaches()[0];
+			for (let i = 1; i <= 520; i++) {
+				first.options?.onStream?.(
+					"session.gap",
+					encode(JSON.stringify({ to: 40 + (i * (i + 1)) / 2 })),
+				);
+			}
+			expect(first.options?.signal?.aborted).toBe(true);
+			expect(held.queue.snapshot().items).toBe(1024);
+			expect(held.queue.snapshot().bytes).toBeLessThan(1024 * 1024);
+			// The leased first work and its notice count, followed by 511 work/notice pairs.
+			const admittedGaps = 511;
+			const lastSeq = 40 + (admittedGaps * (admittedGaps + 1)) / 2;
+			gate.release();
+			await until(() => attaches().length === 2);
+			expect(attaches()[1].params.since).toBe(lastSeq);
+			attachStream?.("session.gap", encode(JSON.stringify({ to: lastSeq + 999 })));
+			attachStream?.("session.data", encode("CONTROL_TAIL\r\n"));
+			await until(() => missingSeen.length === admittedGaps + 2);
+			await terminalService.shutdownAll();
+			expect(missingSeen).toEqual([
+				40,
+				...Array.from({ length: admittedGaps }, (_, i) => i + 1),
+				999,
+			]);
+			await expectSavedOutput(
+				`${[40, ...Array.from({ length: admittedGaps }, (_, i) => i + 1), 999]
+					.map(gapNotice)
+					.join("")}CONTROL_TAIL\r\n`,
+				lastSeq + 999 + encode("CONTROL_TAIL\r\n").length,
+			);
+			expect(held.budget.snapshot()).toEqual({ bytes: 0, items: 0 });
+		} finally {
+			gate.release();
+			handling.mockRestore();
+			held.spy.mockRestore();
+		}
+	});
 	test("startup recovery resumes reading at the snapshot's position and keeps the row running", async () => {
 		insertTerminal("t-durable", { deviceId: "dev-1", executorSessionId: "nf-term-t-durable" });
 		await saveSnapshot("t-durable", "hello", 5);
@@ -351,17 +643,166 @@ describe("remote terminals backed by executor sessions", () => {
 		await source.dispose();
 
 		await terminalService.recoverOnStartup();
-		await until(() => attachStream !== undefined);
-		attachStream?.("session.data", new TextEncoder().encode("READY\r\n"));
-		await Bun.sleep(30);
+		// Recovery can finish registering the terminal without starting an unreadable stream.
+		expect(attaches()).toHaveLength(0);
 		const buffer = terminalService.getActiveBuffer("t-durable");
 		if (!buffer) throw new Error("no buffer");
 		expect(await buffer.getContents()).not.toContain("READY");
-		// Recovery gives up the watch nobody resumed; the output then reaches the buffer.
 		terminalWatches.closeRestoredWatchAnchors();
-		await Bun.sleep(10);
+		await until(() => attachStream !== undefined);
+		attachStream?.("session.data", new TextEncoder().encode("READY\r\n"));
 		expect(await buffer.getContents()).toContain("READY");
 	});
+
+	test("a globally blocked first drain resumes after its last text watch disappears", async () => {
+		const fillers: HeldOutputQueue[] = [];
+		const held = captureHeldQueue((budget) => {
+			if (fillers.length) return;
+			// Saturate the real shared item budget with small controls, not large payloads.
+			const noop = () => Promise.resolve();
+			for (let i = 0; i < 8; i++) {
+				const queue = new HeldOutputQueue(budget);
+				fillers.push(queue);
+				for (let j = 0; j < 1024; j++) {
+					if (queue.tryPushWork(noop)) throw new Error("global fixture unexpectedly blocked");
+				}
+			}
+		});
+		try {
+			insertTerminal("t-durable", {
+				deviceId: "dev-1",
+				executorSessionId: "nf-term-t-durable",
+			});
+			await terminalService.recoverOnStartup();
+			await until(() => attachStream !== undefined);
+			const buffer = terminalService.getActiveBuffer("t-durable");
+			if (!buffer) throw new Error("no active buffer");
+			terminalWatches.resumeTerminalWatchesForTests();
+			db.insert(narrators)
+				.values({
+					id: "held-watch",
+					variant: "primary",
+					status: "idle",
+					createdAt: now,
+					updatedAt: now,
+				})
+				.run();
+			const marker = await buffer.markCursorRow();
+			if (!marker) throw new Error("no watch marker");
+			const watch = await terminalWatches.startTerminalWatch({
+				narratorId: "held-watch",
+				terminalId: "t-durable",
+				terminalName: "T",
+				pattern: "NEVER_MATCH",
+				timeoutMs: 60_000,
+				buffer,
+				marker,
+				start: { kind: "offset", offset: 0 },
+			});
+			if (watch.status !== "started") throw new Error(watch.message);
+			const text = "RETRIED_WITHOUT_WATCH\r\n";
+			attachStream?.("session.data", encode(text));
+			expect(attaches()[0].options?.signal?.aborted).toBe(true);
+			expect(held.queue.snapshot()).toEqual({ bytes: 0, items: 0 });
+			expect(held.budget.snapshot()).toEqual({ bytes: 8192 * 128, items: 8192 });
+			expect(await backgroundTaskService.cancel(watch.taskId)).toBe(true);
+			expect(terminalWatches.hasTextWatches("t-durable", buffer)).toBe(false);
+			for (const queue of fillers) queue.dispose();
+			await until(() => attaches().length === 2);
+			expect(attaches()[1].params.since).toBe(0);
+			attachStream?.("session.data", encode(text));
+			await until(() => held.queue.snapshot().items === 0);
+			expect(await buffer.getContents()).toContain("RETRIED_WITHOUT_WATCH");
+			expect(held.budget.snapshot()).toEqual({ bytes: 0, items: 0 });
+			await terminalService.shutdownAll();
+			await expectSavedOutput(text, encode(text).length);
+		} finally {
+			for (const queue of fillers) queue.dispose();
+			held.spy.mockRestore();
+		}
+	});
+
+	for (const readyInSnapshot of [true, false]) {
+		test(`gap-free replay checks READY in the ${readyInSnapshot ? "snapshot" : "first batch"} before scrollback eviction`, async () => {
+			const gate = barrier();
+			const held = captureHeldQueue();
+			const originalCheck = terminalWatches.checkTextWatchesNow;
+			const checked: string[] = [];
+			const checkNow = spyOn(terminalWatches, "checkTextWatchesNow").mockImplementation(
+				async (id, buffer) => {
+					checked.push(await buffer.getContents());
+					if (checked.length === 1) await gate.promise;
+					await originalCheck(id, buffer);
+				},
+			);
+			try {
+				const snapshot = readyInSnapshot ? "$ READY" : "$ ";
+				await saveSnapshot("t-durable", snapshot, encode(snapshot).length);
+				insertTerminal("t-durable", {
+					deviceId: "dev-1",
+					executorSessionId: "nf-term-t-durable",
+				});
+				await terminalService.recoverOnStartup();
+				await until(() => attachStream !== undefined);
+				const buffer = terminalService.getActiveBuffer("t-durable");
+				if (!buffer) throw new Error("no active buffer");
+				terminalWatches.resumeTerminalWatchesForTests();
+				db.insert(narrators)
+					.values({
+						id: "held-watch",
+						variant: "primary",
+						status: "idle",
+						createdAt: now,
+						updatedAt: now,
+					})
+					.run();
+				const marker = await buffer.markCursorRow();
+				if (!marker) throw new Error("no watch marker");
+				const watch = await terminalWatches.startTerminalWatch({
+					narratorId: "held-watch",
+					terminalId: "t-durable",
+					terminalName: "T",
+					pattern: "READY",
+					timeoutMs: 60_000,
+					buffer,
+					marker,
+					start: { kind: "offset", offset: 0 },
+				});
+				if (watch.status !== "started") throw new Error(watch.message);
+				const replay = `${readyInSnapshot ? "" : "READY"}\r\n${Array.from({ length: 5_100 }, (_, i) => `line ${i}\r\n`).join("")}`;
+				const bytes = encode(replay);
+				// One synchronous transport callback, no session.gap and no opportunity for a timer check.
+				attachStream?.("session.data", bytes);
+				await until(() => checked.length === 1);
+				expect(held.queue.snapshot()).toEqual({
+					bytes: 128 + bytes.length * 3 + Math.ceil(bytes.length / (32 * 1024)) * 128,
+					items: 1 + Math.ceil(bytes.length / (32 * 1024)),
+				});
+				expect(checked[0]).toBe(snapshot);
+				gate.release();
+				await until(
+					() =>
+						db.select().from(backgroundTasks).where(eq(backgroundTasks.id, watch.taskId)).get()
+							?.status === "completed",
+				);
+				await until(() => held.queue.snapshot().items === 0);
+				const contents = await buffer.getContents();
+				expect(contents).toContain("line 5099");
+				expect(contents).not.toContain("READY");
+				expect(checked.some((text) => text.includes("READY") && !text.includes("line 5099"))).toBe(
+					true,
+				);
+				expect(held.budget.snapshot()).toEqual({ bytes: 0, items: 0 });
+				expect(attaches()).toHaveLength(1);
+				await terminalService.shutdownAll();
+				await expectSavedOutput(snapshot + replay, encode(snapshot).length + bytes.length);
+			} finally {
+				gate.release();
+				checkNow.mockRestore();
+				held.spy.mockRestore();
+			}
+		});
+	}
 
 	test("a gap reported while output is held is handled after the output before it", async () => {
 		const seen: string[] = [];
@@ -548,6 +989,24 @@ describe("remote terminals backed by executor sessions", () => {
 		// Without the bytes the chunk stays whole.
 		expect(outputPieces(text, end, undefined, 80)).toEqual([{ text, streamSeq: end }]);
 	});
+
+	for (const startSeq of [0, 100]) {
+		test(`a byte-order mark at stream position ${startSeq} permits bounded output pieces`, async () => {
+			const { outputPieces } = await import("../terminal-service");
+			const bytes = encode(`\ufeff${"\n".repeat(32_765)}`);
+			expect(bytes.length).toBe(32 * 1024);
+			// The logical stream omits only its initial BOM, not one at a replay boundary.
+			const text = new TextDecoder("utf-8", { ignoreBOM: startSeq !== 0 }).decode(bytes);
+			const end = startSeq + bytes.length;
+			const pieces = outputPieces(text, end, bytes, 80);
+			expect(pieces.length).toBeGreaterThan(1);
+			expect(pieces.map((piece) => piece.text).join("")).toBe(text);
+			for (const piece of pieces) {
+				expect(piece.text.split("\n").length - 1).toBeLessThanOrEqual(1_000);
+			}
+			expect(pieces.at(-1)?.streamSeq).toBe(end);
+		});
+	}
 
 	test("a byte-order mark at a piece boundary does not keep the chunk whole", async () => {
 		const { outputPieces } = await import("../terminal-service");

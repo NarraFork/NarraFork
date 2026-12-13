@@ -6,9 +6,8 @@
  *    people talking to one bot must never share a room.
  * 2. **A bot room is closed like a DM.** Reading is membership; posting additionally
  *    needs the right to DRIVE the bot, because a post becomes its next input.
- * 3. **The bot speaks only through Send({ user }).** Only a bot narrator is offered the
- *    target and only a bot narrator can use it; its message is attributed to the bot,
- *    not to a stand-in account.
+ * 3. **The bot speaks only through Send({ user }).** Only bots write to their bot rooms;
+ *    a subagent posts a separate notification, never a chat message or a permission request.
  * 4. **A person's post reaches the bot authored by that person**, quotes and files
  *    included, as literal text, in the room's order — and only a post the bot took is
  *    recorded. The bot's own messages are never fed back to it.
@@ -23,7 +22,7 @@ import { afterAll, beforeAll, describe, expect, mock, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { and, eq, isNull } from "drizzle-orm";
-import { db } from "../../db";
+import { db, sqlite } from "../../db";
 import { chatAttachments, chatMessages, chatRooms, narrators, users } from "../../db/schema";
 import { sendTool } from "../../lib/agent/tools/send";
 import type { ToolContext } from "../../lib/agent/types";
@@ -72,7 +71,7 @@ mock.module("../narrator-session", () => ({
 	},
 }));
 
-const { sendAsBot } = await import("../bot-chat");
+const { sendNarratorMessageToUser } = await import("../bot-chat");
 const {
 	assertCanRead,
 	buildBotRoomKey,
@@ -387,9 +386,9 @@ describe("Send({ user })", () => {
 	const ctx = (narratorId: string) =>
 		({ narratorId, currentToolUseId: generateId(), locale: "en" }) as ToolContext;
 
-	test("statically advertises the bot-only target without granting access", () => {
+	test("distinguishes bot chat from the subagent's one-way notification", () => {
 		const props = sendTool.rawJsonSchema?.properties as Record<string, { description: string }>;
-		expect(props.user.description).toContain("Bot only");
+		expect(props.user.description).toContain("one-way in-app notification");
 	});
 
 	test("delivers into the person's conversation, found by username", async () => {
@@ -434,7 +433,7 @@ describe("Send({ user })", () => {
 	});
 
 	test("accepts an @mention and any letter case", async () => {
-		const sent = await sendAsBot({
+		const sent = await sendNarratorMessageToUser({
 			narratorId: openBot,
 			user: `@${aliceName.toUpperCase()}`,
 			message: "ok",
@@ -445,7 +444,7 @@ describe("Send({ user })", () => {
 	test("refuses an unknown person", async () => {
 		await expect(
 			await captureWorkerRejection(
-				sendAsBot({ narratorId: openBot, user: `nobody-${TAG}`, message: "hi" }),
+				sendNarratorMessageToUser({ narratorId: openBot, user: `nobody-${TAG}`, message: "hi" }),
 			),
 		).toBeInstanceOf(NotFoundError);
 	});
@@ -453,7 +452,11 @@ describe("Send({ user })", () => {
 	test("reaches only people who can open the bot, without opening a room for others", async () => {
 		await expect(
 			await captureWorkerRejection(
-				sendAsBot({ narratorId: privateBot, user: aliceName, message: "Your session expired" }),
+				sendNarratorMessageToUser({
+					narratorId: privateBot,
+					user: aliceName,
+					message: "Your session expired",
+				}),
 			),
 		).toBeInstanceOf(ForbiddenError);
 		const phantom = await db.query.chatRooms.findFirst({
@@ -465,7 +468,93 @@ describe("Send({ user })", () => {
 	test("refuses a narrator that is not a bot, even with a hand-built call", async () => {
 		const result = await sendTool.execute({ user: aliceName, message: "hi" }, ctx(plainNarrator));
 		expect(result.isError).toBe(true);
-		expect(result.output).toContain("Only bot narrators");
+		expect(result.output).toContain("Only bots and subagents");
+	});
+
+	test("a subagent delivers only the addressed body, with live source ACL and honest write failures", async () => {
+		const { listNotifications, getUnreadCounts, onNotificationCenterChanged } = await import(
+			"../notification-center-service"
+		);
+		const root = await makeNarrator({
+			title: "Shared parent",
+			traits: [],
+			visibility: "public",
+			writeAudience: "owner",
+		});
+		const recipient = await makeUser("notice-reader");
+		const child = generateId();
+		const now = new Date().toISOString();
+		await db.insert(narrators).values({
+			id: child,
+			title: "Review",
+			type: "subagent",
+			aclRootNarratorId: root,
+			createdAt: now,
+			updatedAt: now,
+		});
+		const message = `One finding for you:\n${"1234567890".repeat(20)}`;
+		const call = { ...ctx(child), toolCallBinding: { toolCallId: generateId(), attempt: 1 } };
+		const send = (text: string, context = call) =>
+			sendTool.execute({ user: recipient.username, message: text }, context);
+		const events: unknown[] = [];
+		const off = onNotificationCenterChanged((event) => {
+			if (event.userId === recipient.id) events.push(event);
+		});
+		try {
+			expect((await send(message)).output).toContain("notification center");
+			expect((await send(message)).output).toContain("notification center"); // replay, not another notice
+			const inbox = async () => (await listNotifications({ userId: recipient.id })).items;
+			expect(await inbox()).toMatchObject([
+				{
+					kind: "subagent_message",
+					sourceState: "active",
+					preview: message,
+					link: { type: "narrator", narratorId: child },
+				},
+			]);
+			expect(await getUnreadCounts(recipient.id)).toMatchObject({
+				unreadActivities: 1,
+				unreadConversations: 0,
+				hasUnreadSubagentMessages: true,
+			});
+			expect(events).toHaveLength(1);
+			expect(events[0]).toMatchObject({ userId: recipient.id, kinds: ["subagent_message"] });
+			expect((await listNotifications({ userId: bob, kind: "subagent_message" })).items).toEqual(
+				[],
+			);
+			expect((await send("x".repeat(513))).isError).toBe(true);
+			sqlite.run(
+				"CREATE TEMP TRIGGER fail_test_notice BEFORE INSERT ON notifications WHEN NEW.kind = 'subagent_message' BEGIN SELECT RAISE(ABORT, 'test notification write failed'); END",
+			);
+			try {
+				const failed = await send("Store failure");
+				expect(failed.isError).toBe(true);
+				expect(failed.metadata?.targets).toBeUndefined();
+			} finally {
+				sqlite.run("DROP TRIGGER temp.fail_test_notice");
+			}
+			await db.update(narrators).set({ visibility: "private" }).where(eq(narrators.id, root));
+			expect(
+				(
+					await send("No longer shared", {
+						...call,
+						toolCallBinding: { toolCallId: generateId(), attempt: 1 },
+					})
+				).isError,
+			).toBe(true);
+			expect(await inbox()).toMatchObject([
+				{
+					sourceState: "gone",
+					title: "",
+					preview: "",
+					link: { type: "unavailable" },
+					narratorId: null,
+				},
+			]);
+			expect(events).toHaveLength(1);
+		} finally {
+			off();
+		}
 	});
 
 	test("cannot be mixed with agent targets or an interrupt", async () => {
@@ -481,12 +570,16 @@ describe("Send({ user })", () => {
 		expect(interrupting.isError).toBe(true);
 	});
 
-	test("never asks for approval from a bot, and is not auto-allowed for others", async () => {
+	test("auto-allows direct human targets for bots and subagents, not ordinary primaries or blank targets", async () => {
 		const input = { user: aliceName, message: "hi" };
 		expect(await shouldAutoAllowSendWithinScope(openBot, { traits: [BOT_TRAIT] }, input)).toBe(
 			true,
 		);
 		expect(await shouldAutoAllowSendWithinScope(plainNarrator, { traits: [] }, input)).toBe(false);
+		expect(await shouldAutoAllowSendWithinScope("child", { type: "subagent" }, input)).toBe(true);
+		expect(await shouldAutoAllowSendWithinScope("child", { type: "subagent" }, { user: " " })).toBe(
+			false,
+		);
 	});
 });
 
@@ -715,8 +808,8 @@ describe("bot narrators", () => {
 		expect(
 			runtimeBasePrompt({ systemPrompt: "PERSONA", traits: [BOT_TRAIT] }, "zh-CN", policy),
 		).toContain("Bot 模式");
-		expect(runtimeBasePrompt({ systemPrompt: "PERSONA", traits: [] }, "en", policy)).toBe(
-			"PERSONA",
-		);
+		const ordinary = runtimeBasePrompt({ systemPrompt: "PERSONA", traits: [] }, "en", policy);
+		expect(ordinary?.startsWith("PERSONA")).toBe(true);
+		expect(ordinary).not.toContain("Bot mode:");
 	});
 });

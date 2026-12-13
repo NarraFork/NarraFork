@@ -287,7 +287,93 @@ export type SideCarBody =
 			items: OutlineAnswerNoticeItem[];
 			/** Questions the delivery counts without naming. */
 			more?: number;
-	  };
+	  }
+	/**
+	 * A team coordinator's team status (`team_status`, Project Teams P4), beside its model-facing
+	 * text (which the producer wrote; no template renders it). Counts only, so the transcript can
+	 * fold the row to one line ("in progress 3 · approvals 1 · overlaps 2"); the full text unfolds.
+	 * Small by construction (≤ 200 bytes as JSON): {@link boundTeamStatusBody}.
+	 */
+	| SideCarTeamStatusBody;
+
+/** Open work item states a team status counts, in the order the folded row names them. */
+export const TEAM_STATUS_BODY_STATES = ["queued", "in_progress", "in_review", "ready"] as const;
+export type TeamStatusBodyState = (typeof TEAM_STATUS_BODY_STATES)[number];
+
+/** The counts of a team status row (`SideCarBody` kind `teamStatus`). */
+export interface SideCarTeamStatusBody {
+	kind: "teamStatus";
+	/** Open work items by state (a state with none is left out). */
+	items: Partial<Record<TeamStatusBodyState, number>>;
+	/** Finished work items (merged or cancelled). */
+	finished?: number;
+	/** Tool calls of the team tree waiting for a person's approval. */
+	approvals: number;
+	/** Files this team's open items share with other open items. */
+	overlaps: number;
+	/** People with access to the team (members and onlookers found). */
+	people: number;
+	/** The team's base branch (at most {@link TEAM_STATUS_BODY_BASE_CHARS} characters). */
+	base: string;
+}
+
+/**
+ * Team status counts are exact up to this; anything above reads as "1000+" in the row's text and
+ * in its folded line alike (the producer's reads stop at one past it).
+ */
+export const TEAM_STATUS_COUNT_CAP = 1000;
+/** A count in a team status body is at most this: one past the cap, meaning "more than the cap". */
+export const TEAM_STATUS_BODY_COUNT_MAX = TEAM_STATUS_COUNT_CAP + 1;
+
+/** A team status count as the row and its folded line show it: "1000+" above the cap. */
+export function teamStatusCountText(count: number): string {
+	return count > TEAM_STATUS_COUNT_CAP ? `${TEAM_STATUS_COUNT_CAP}+` : String(count);
+}
+/** The base branch a team status body carries, at most this many characters (an ellipsis marks a cut). */
+export const TEAM_STATUS_BODY_BASE_CHARS = 32;
+
+function boundCount(value: unknown): number {
+	return typeof value === "number" && Number.isFinite(value) && value > 0
+		? Math.min(TEAM_STATUS_BODY_COUNT_MAX, Math.floor(value))
+		: 0;
+}
+
+/**
+ * A team status body with every count a bounded non-negative integer and the base clipped: what
+ * the producer writes and what is read back, so a row is always small and safe to render.
+ */
+export function boundTeamStatusBody(value: {
+	items?: unknown;
+	finished?: unknown;
+	approvals?: unknown;
+	overlaps?: unknown;
+	people?: unknown;
+	base?: unknown;
+}): SideCarTeamStatusBody {
+	const raw =
+		value.items && typeof value.items === "object" && !Array.isArray(value.items)
+			? (value.items as Record<string, unknown>)
+			: {};
+	const items: Partial<Record<TeamStatusBodyState, number>> = {};
+	for (const state of TEAM_STATUS_BODY_STATES) {
+		const count = boundCount(raw[state]);
+		if (count > 0) items[state] = count;
+	}
+	const finished = boundCount(value.finished);
+	const base = typeof value.base === "string" ? value.base.replace(/\s+/g, " ").trim() : "";
+	return {
+		kind: "teamStatus",
+		items,
+		...(finished > 0 ? { finished } : {}),
+		approvals: boundCount(value.approvals),
+		overlaps: boundCount(value.overlaps),
+		people: boundCount(value.people),
+		base:
+			base.length > TEAM_STATUS_BODY_BASE_CHARS
+				? `${base.slice(0, TEAM_STATUS_BODY_BASE_CHARS - 2)}…`
+				: base,
+	};
+}
 
 /** Every `kind` value, for runtime validation of persisted JSON. */
 const SIDECAR_BODY_KINDS = new Set([
@@ -301,6 +387,7 @@ const SIDECAR_BODY_KINDS = new Set([
 	"asyncQuestionAnswers",
 	"outlineTasks",
 	"outlineAnswers",
+	"teamStatus",
 ]);
 
 /**
@@ -359,6 +446,8 @@ export function coerceSideCarBody(value: unknown): SideCarBody | undefined {
 				...(more > 0 ? { more } : {}),
 			};
 		}
+		case "teamStatus":
+			return boundTeamStatusBody(body);
 		case "outlineAnswers": {
 			if (!Array.isArray(body.items)) return undefined;
 			const items = boundOutlineAnswerNoticeItems(body.items);
@@ -490,6 +579,8 @@ export const SIDECAR_PRESENTATION_FALLBACKS: Readonly<Record<string, string>> = 
 	outlineTaskMore: "{n} more not listed",
 	outlineAnswersHeading: "{who} answered {n} question(s)",
 	outlineAnswersSomeone: "Someone",
+	// Team status (`teamStatus`): the transcript draws its own row (`team-status-notice.ts`).
+	teamStatusHeading: "Team status",
 	// Generic.
 	empty: "(empty)",
 };
@@ -851,6 +942,11 @@ function projectSideCarBody(
 				lines,
 			};
 		}
+
+		case "teamStatus":
+			// Drawn as a folded row in the transcript (`pretext-layout/team-status-notice.ts`), which
+			// unfolds to the row's model text; a reader without it gets the heading alone.
+			return { headline: label(labels, "teamStatusHeading"), lines: [] };
 	}
 }
 
@@ -1037,8 +1133,9 @@ export function renderSideCarBodyToText(
 
 		case "outlineTasks":
 		case "outlineAnswers":
+		case "teamStatus":
 			// Its model-facing text is written by its producer (the outline task prompts, the
-			// answer delivery) and stored with the row; no template renders it.
+			// answer delivery, the team status) and stored with the row; no template renders it.
 			return "";
 	}
 }

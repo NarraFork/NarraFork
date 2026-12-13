@@ -12,8 +12,18 @@ import { protocolType } from "./registry";
  */
 export const EXECUTOR_REEXEC_FEATURE = "executor.reexec.v1";
 
+/**
+ * `executor.drain`: the executor stops taking new sessions, keeps serving the
+ * ones it holds, and exits once it holds none (each released, or expired after
+ * it exited). How a Windows executor, which cannot exec in place, makes way for
+ * a newer one without ending sessions: the successor takes the new work while
+ * this one finishes its own.
+ */
+export const EXECUTOR_DRAIN_FEATURE = "executor.drain.v1";
+
 export const EXECUTOR_FEATURES = {
 	FeatureExecutorReexecV1: EXECUTOR_REEXEC_FEATURE,
+	FeatureExecutorDrainV1: EXECUTOR_DRAIN_FEATURE,
 } as const;
 
 export const ExecutorReexecParams = protocolType(
@@ -28,9 +38,26 @@ export const ExecutorReexecParams = protocolType(
 		),
 );
 
+export const ExecutorDrainResult = protocolType(
+	"ExecutorDrainResult",
+	z
+		.object({
+			sessions: z
+				.array(z.string())
+				.describe(
+					"Ids of the sessions the executor still holds, running or exited and not yet released. It exits once this would be empty.",
+				),
+		})
+		.describe(
+			"The executor refuses new sessions from now on (session.open fails) and exits once it holds none. Idempotent.",
+		),
+);
+
 /** Method → parameter / result types. Results without a type are `{}`. */
 export const EXECUTOR_METHODS = {
 	"executor.reexec": { goName: "MethodExecutorReexec", params: ExecutorReexecParams },
+	"executor.drain": { goName: "MethodExecutorDrain", result: ExecutorDrainResult },
 } as const;
 
 export type ExecutorReexecParams = z.infer<typeof ExecutorReexecParams>;
+export type ExecutorDrainResult = z.infer<typeof ExecutorDrainResult>;

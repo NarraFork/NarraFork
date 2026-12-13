@@ -492,6 +492,9 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/db/schema.ts": ["drizzleDialect", "json1"],
 	// Recall dispatches through the search/read ports; dialect-specific access stays there.
 	"server/lib/db-worker/recall-conversation-query.ts": ["driver"],
+	// Shared Recall authority SQL is compiled per backend; on SQLite the handle is
+	// only passed into the worker-required read bridge, never used for inline reads.
+	"server/services/search/recall-authority.ts": ["drizzleDialect", "handle"],
 	"server/lib/db-resilience.ts": ["driver", "sqliteCli", "pragma", "sqliteCatalog", "errorCode"],
 	// Finite diagnostic categories still depend on the engine's error identity, never driver text.
 	"server/lib/db-worker/failure.ts": ["errorCode"],
@@ -529,6 +532,7 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 		"rowid",
 		"insertOr",
 		"errorCode",
+		"collate",
 		// Session model remap filters the imported ids with json_each over a JSON parameter.
 		"json1",
 	],
@@ -681,7 +685,6 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	// The open-task read names the partial index's own predicate (`json_extract` of the task
 	// status) so SQLite uses it; the PostgreSQL store spells the same predicate with `#>>`.
 	"server/services/outline/store/sqlite-store.ts": ["json1"],
-	"server/services/parent-injection-queue.ts": ["json1"],
 	// SQLite-gated project indexing uses connection change counters only to invalidate
 	// per-pass caches; a PostgreSQL implementation must provide its own revision signal.
 	"server/services/project-index.ts": ["handle", "sessionFn"],

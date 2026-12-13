@@ -1,9 +1,10 @@
-import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { join } from "node:path";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod/v4";
 import { cleanDb } from "../../../tests/setup";
 import {
+	fileChangeExecutionSegments,
 	fileChangeOperations,
 	narratorMessageRefs,
 	narratorMessages,
@@ -851,6 +852,10 @@ describe("真实工具行执行绑定", () => {
 
 	test("实际Agent工具经runner创建子代理时保留ctx主键", async () => {
 		await seedNarrator();
+		await db
+			.update(narrators)
+			.set({ model: "test:model", cwd: testHome })
+			.where(eq(narrators.id, "n"));
 		const binding = await seedRow("agent-source");
 		await seedRow("older", "n", "other-agent-message");
 		const input = {
@@ -858,41 +863,95 @@ describe("真实工具行执行绑定", () => {
 			subagent_type: "general",
 			description: "origin child",
 		};
+		await db.insert(fileChangeExecutionSegments).values({
+			id: "agent-source-segment",
+			narratorId: "n",
+			sourceToolCallId: binding.toolCallId,
+			sourceExecutionAttempt: binding.attempt,
+			createdAt: now,
+		});
 		await db
 			.update(narratorToolCalls)
-			.set({ toolName: "Agent", inputJson: input })
-			.where(eq(narratorToolCalls.id, "agent-source"));
+			.set({ toolName: "Agent", inputJson: input, executionSegmentId: "agent-source-segment" })
+			.where(eq(narratorToolCalls.id, binding.toolCallId));
+		const otherBefore = await db.query.narratorToolCalls.findFirst({
+			where: eq(narratorToolCalls.id, "older"),
+		});
 		const { agentTool } = await import("../../lib/agent/tools/task");
+		const { getRunControl } = await import("../agent-runtime/ownership");
+		const { readSubagentExecutionBoundary } = await import("../subagent-execution-boundary");
 		const previous = toolRegistry.get("Agent");
 		toolRegistry.register(agentTool);
-		// A text-only child turn makes this a real spawn/return path without external I/O.
-		providerTurn = 10;
+		const childEntered = Promise.withResolvers<void>();
+		const releaseChild = Promise.withResolvers<void>();
+		// Only model I/O is controlled: the real runner must acknowledge before this turn ends.
+		const chat = spyOn(provider, "chat").mockImplementation(async function* (params) {
+			params.onRequestStart?.();
+			childEntered.resolve();
+			await releaseChild.promise;
+			yield { text: "done" };
+		});
+		let childRun: ReturnType<typeof getRunControl>;
 		try {
-			const result = await executeTool(
-				{
-					toolUseId: "call_0",
-					name: "Agent",
-					input,
-				},
-				config(),
-				{ toolCallBinding: binding },
-			);
-			const children = await db.query.narrators.findMany({
-				where: eq(narrators.parentNarratorId, "n"),
+			const result = await executeTool({ toolUseId: "call_0", name: "Agent", input }, config(), {
+				toolCallBinding: binding,
 			});
 			if (result.isError) throw new Error(result.output);
 			expect(result.isError).not.toBe(true);
+			const children = await db.query.narrators.findMany({
+				where: eq(narrators.parentNarratorId, "n"),
+			});
 			expect(children).toHaveLength(1);
-			expect(children[0].originToolCallId).toBe("agent-source");
-			const originRow = await db.query.narratorToolCalls.findFirst({
-				where: eq(narratorToolCalls.id, "agent-source"),
+			const child = children[0];
+			childRun = getRunControl(child.id);
+			expect(childRun).toBeDefined();
+			expect(child.originToolCallId).toBe(binding.toolCallId);
+			expect(result.output).toContain(`nf-agent://open?id=${child.id}`);
+			expect(result.output).not.toContain("done");
+			expect(result.metadata).toMatchObject({ subagentNarratorId: child.id });
+			expect(await readSubagentExecutionBoundary(child.id, child.logicalRunId)).toEqual({
+				sourceToolCallId: binding.toolCallId,
+				executionAttempt: binding.attempt,
+				executionIdentityVersion: 1,
+				executionSegmentId: "agent-source-segment",
 			});
-			const otherRow = await db.query.narratorToolCalls.findFirst({
-				where: eq(narratorToolCalls.id, "older"),
+			// The normal result consumer persists the receipt into this exact attempt, not latest(call_0).
+			await processEvent(
+				{
+					type: "tool_result",
+					toolName: "Agent",
+					toolUseId: "call_0",
+					toolCallBinding: binding,
+					...result,
+					isError: result.isError ?? false,
+				},
+				context(),
+			);
+			const receiptRow = await db.query.narratorToolCalls.findFirst({
+				where: eq(narratorToolCalls.id, binding.toolCallId),
 			});
-			expect(originRow?.resultMessageId).not.toBeNull();
-			expect(otherRow?.resultMessageId).toBeNull();
+			expect(receiptRow).toMatchObject({
+				status: "success",
+				outputJson: { _text: result.output, _metadata: result.metadata },
+				executionAttempt: binding.attempt,
+				resultMessageId: null,
+			});
+			await childEntered.promise;
+			releaseChild.resolve();
+			expect(await childRun?.terminal).toMatchObject({ hasError: false, finalText: "done" });
+			// Child completion cannot replace the receipt or write through the reused provider id.
+			expect(
+				await db.query.narratorToolCalls.findFirst({
+					where: eq(narratorToolCalls.id, binding.toolCallId),
+				}),
+			).toEqual(receiptRow);
+			expect(
+				await db.query.narratorToolCalls.findFirst({ where: eq(narratorToolCalls.id, "older") }),
+			).toEqual(otherBefore);
 		} finally {
+			releaseChild.resolve();
+			await childRun?.terminal;
+			chat.mockRestore();
 			toolRegistry.unregister("Agent");
 			if (previous) toolRegistry.register(previous);
 		}

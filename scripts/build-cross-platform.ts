@@ -178,8 +178,14 @@ async function runBuildStep(command: string[]): Promise<{ exitCode: number }> {
 	});
 }
 
-// Step 1: Build frontend with Vite
+// Step 1: Prepare draw.io editor assets and build frontend with Vite
 if (!skipFrontend) {
+	console.log("→ Preparing draw.io editor assets...");
+	const drawio = await runBuildStep([process.execPath, "scripts/prepare-drawio-assets.ts"]);
+	if (drawio.exitCode !== 0) {
+		console.error("❌ draw.io asset preparation failed");
+		process.exit(1);
+	}
 	console.log("→ Building frontend...");
 	const vite = await runBuildStep([
 		process.execPath,
@@ -214,6 +220,16 @@ if (!skipFrontend) {
 if (!existsSync(join(FRONTEND_DIR, "index.html"))) {
 	throw new Error("Frontend assets are missing. Run bun run build first.");
 }
+// The embedded diagram canvas is extracted before the frontend build and copied into the
+// bundle by Vite, so a release without it would open an editor that cannot draw. Vite
+// silently omits a missing public asset tree, which is why this is checked separately.
+if (!existsSync(join(FRONTEND_DIR, "drawio", "index.html"))) {
+	throw new Error(
+		"The draw.io editor assets are missing from the frontend build. " +
+			"Run bun run prepare:drawio before bun run build (the build embeds " +
+			`${relative(ROOT, join(FRONTEND_DIR, "drawio"))}).`,
+	);
+}
 const buildInfo = {
 	version: VERSION,
 	commit: commitHash,
@@ -235,7 +251,7 @@ for (const [name, source] of await collectBuildModules(
 }
 
 // Step 5b: Build the local executor each selected target embeds (one Go build per
-// platform; Windows targets embed none). A release cannot ship without it.
+// platform). A release cannot ship without it.
 const EXECUTOR_BUILD_DIR = join(generatedDir, "executor-binaries");
 const embeddedExecutorModules = new Map<string, string>();
 {

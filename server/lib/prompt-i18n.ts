@@ -94,7 +94,7 @@ export {
 } from "./prompts/setup-assistant";
 export type { BuiltinSubagentType, SubagentType } from "./prompts/subagents";
 export {
-	getRunDeliveryHint,
+	getSubagentCommunicationHint,
 	getSubagentPrompt,
 } from "./prompts/subagents";
 export {
@@ -103,4 +103,8 @@ export {
 	getPlanModeSystemReminder,
 	getReplyLanguageInstruction,
 } from "./prompts/system-reminders";
-export { getTeamBriefSection, getTeamLeadPrompt } from "./prompts/team-lead";
+export {
+	getCoordinatorBriefSection,
+	getTeamBriefSection,
+	getTeamLeadPrompt,
+} from "./prompts/team-lead";

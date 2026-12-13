@@ -90,7 +90,10 @@ interface CacheEntry {
  */
 function isCacheable(input: PretextDocumentInput): boolean {
 	return (
-		input.messages.length > 0 && Number.isInteger(input.messageVersion) && input.messageVersion >= 0
+		!input.hasNext &&
+		input.messages.length > 0 &&
+		Number.isInteger(input.messageVersion) &&
+		input.messageVersion >= 0
 	);
 }
 
@@ -171,6 +174,11 @@ export function createPretextDocumentCache(
 
 		write(snapshot) {
 			if (!snapshot.narratorId) return;
+			if (snapshot.input.hasNext) {
+				// A detached historical slice is not a tail snapshot; skip caching without
+				// evicting any previously cached tail for this narrator.
+				return;
+			}
 			if (!isCacheable(snapshot.input)) {
 				// An unusable snapshot must not leave a stale predecessor behind: the
 				// narrator may have just been compacted, reset or deleted.

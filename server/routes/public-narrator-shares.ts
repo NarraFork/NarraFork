@@ -181,10 +181,12 @@ publicNarratorShareRoutes.get("/:shareId/pretext-document", async (c) => {
 	const auth = c.get("publicShare");
 	const afterSeqRaw = c.req.query("afterSeq");
 	const beforeSeqRaw = c.req.query("beforeSeq");
+	const aroundSeqRaw = c.req.query("aroundSeq");
 	const limitRaw = c.req.query("limit");
 	const messageVersionRaw = c.req.query("messageVersion");
 	const afterSeq = afterSeqRaw != null ? Number.parseInt(afterSeqRaw, 10) : undefined;
 	const beforeSeq = beforeSeqRaw != null ? Number.parseInt(beforeSeqRaw, 10) : undefined;
+	const aroundSeq = aroundSeqRaw != null ? Number.parseInt(aroundSeqRaw, 10) : undefined;
 	const requestedLimit = limitRaw != null ? Number.parseInt(limitRaw, 10) : undefined;
 	const expectedMessageVersion =
 		messageVersionRaw != null ? Number.parseInt(messageVersionRaw, 10) : undefined;
@@ -195,6 +197,7 @@ publicNarratorShareRoutes.get("/:shareId/pretext-document", async (c) => {
 	const result = await narratorService.getPretextDocumentPage(auth.narratorId, {
 		afterSeq: afterSeq != null && !Number.isNaN(afterSeq) ? afterSeq : undefined,
 		beforeSeq: beforeSeq != null && !Number.isNaN(beforeSeq) ? beforeSeq : undefined,
+		aroundSeq: aroundSeq != null && !Number.isNaN(aroundSeq) ? aroundSeq : undefined,
 		limit,
 		messageVersion:
 			expectedMessageVersion != null && !Number.isNaN(expectedMessageVersion)

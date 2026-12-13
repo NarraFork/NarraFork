@@ -20,7 +20,7 @@ export function restartWatchPrincipal(value: unknown): { userId: string | null }
 }
 
 export type ResumableWatchTarget = WatchTarget & { timeoutMs: number } & (
-		| { type: "bash" | "agent"; runId: string }
+		| { type: "bash"; runId: string }
 		| { type: "terminal" }
 	);
 
@@ -38,9 +38,9 @@ export function restartResumableWatch(
 	createdAt: string,
 	now = Date.now(),
 ): target is ResumableWatchTarget {
-	if (!target || target.timeoutMs == null) return false;
+	if (!target || target.timeoutMs == null || target.type === "agent") return false;
 	if (target.pattern && target.type !== "terminal") return false;
-	// Without a run binding a later run of the same Bash task or agent could be mistaken
+	// Without a run binding a later run of the same Bash task could be mistaken
 	// for the observed one. A terminal is its own binding: a restart never reuses its id.
 	if (target.type !== "terminal" && !target.runId) return false;
 	const deadlineAt = Date.parse(createdAt) + target.timeoutMs;

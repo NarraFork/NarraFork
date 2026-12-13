@@ -28,7 +28,6 @@ describe("model_unavailable is not an attention color", () => {
 	test("no attention state shares a hue with waiting-for-model", () => {
 		const attentionStates = [
 			getEffectiveNarratorDisplay("waiting", []),
-			getEffectiveNarratorDisplay("idle", ["manual_override"]),
 			getEffectiveNarratorDisplay("idle", ["interrupted"]),
 			getEffectiveNarratorDisplay("idle", ["error"]),
 		];

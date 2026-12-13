@@ -1,4 +1,5 @@
 import { type AppearanceValues, isAccountAppearanceValues } from "@shared/appearance-preferences";
+import { DEFAULT_PASTE_ATTACHMENT_CHARS } from "@shared/composer-paste";
 import {
 	DEFAULT_TYPOGRAPHY,
 	LEGACY_LINE_HEIGHT_RANGE,
@@ -118,6 +119,8 @@ const DEFAULTS = {
 	enterQueueMode: "turn" as const,
 	// Queue behavior bound to the Ctrl/Cmd+Enter key
 	ctrlEnterQueueMode: "tool" as const,
+	// Long plain-text pastes become text attachments above this many characters.
+	composerPasteAttachmentChars: DEFAULT_PASTE_ATTACHMENT_CHARS,
 	// Gateway
 	gatewayConfig: "{}",
 	// Sidebar navigation layout
@@ -212,6 +215,7 @@ const INSERT_COLUMNS = [
 	"commands",
 	"queue_mode",
 	"ctrl_enter_queue_mode",
+	"composer_paste_attachment_chars",
 	"setup_wizard_completed",
 	"gateway_config",
 	"nav_layout",
@@ -449,6 +453,7 @@ const UI_PREFERENCE_COLUMNS = {
 	notifyFeishuEnabled: userPreferences.notifyFeishuEnabled,
 	enterQueueMode: userPreferences.enterQueueMode,
 	ctrlEnterQueueMode: userPreferences.ctrlEnterQueueMode,
+	composerPasteAttachmentChars: userPreferences.composerPasteAttachmentChars,
 	navLayout: userPreferences.navLayout,
 	narratorToolbarLayout: userPreferences.narratorToolbarLayout,
 	hiddenPluginOverlays: userPreferences.hiddenPluginOverlays,
@@ -802,6 +807,7 @@ userPreferencesRoutes.patch("/", async (c) => {
 		   commands = COALESCE(?, commands),
 		   queue_mode = COALESCE(?, queue_mode),
 		   ctrl_enter_queue_mode = COALESCE(?, ctrl_enter_queue_mode),
+		   composer_paste_attachment_chars = COALESCE(?, composer_paste_attachment_chars),
 		   setup_wizard_completed = COALESCE(?, setup_wizard_completed),
 		   gateway_config = COALESCE(?, gateway_config),
 		   nav_layout = COALESCE(?, nav_layout),
@@ -856,6 +862,7 @@ userPreferencesRoutes.patch("/", async (c) => {
 				commandsJson ?? "[]",
 				d.enterQueueMode ?? DEFAULTS.enterQueueMode,
 				d.ctrlEnterQueueMode ?? DEFAULTS.ctrlEnterQueueMode,
+				d.composerPasteAttachmentChars ?? DEFAULTS.composerPasteAttachmentChars,
 				d.setupWizardCompleted ? 1 : 0,
 				gatewayConfigJson ?? DEFAULTS.gatewayConfig,
 				navLayoutJson ?? DEFAULTS.navLayout,
@@ -908,6 +915,7 @@ userPreferencesRoutes.patch("/", async (c) => {
 				commandsJson,
 				d.enterQueueMode ?? null,
 				d.ctrlEnterQueueMode ?? null,
+				d.composerPasteAttachmentChars ?? null,
 				d.setupWizardCompleted != null ? (d.setupWizardCompleted ? 1 : 0) : null,
 				gatewayConfigJson,
 				navLayoutJson,

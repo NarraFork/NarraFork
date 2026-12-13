@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -571,4 +573,75 @@ func TestLoopbackServerStartsWithoutTLS(t *testing.T) {
 	defer rc()
 	performDirectHandshake(t, rpcCtx, conn, token)
 	// Reaching here means the loopback listener accepted the connection.
+}
+
+// With port 0 the bound address is only known once listening: it is written to
+// the listen file (with this process's pid), and removed again on shutdown.
+func TestListenFileRecordsTheBoundAddress(t *testing.T) {
+	const token = "rdev_listen_file"
+	listenFile := filepath.Join(t.TempDir(), "listen.json")
+	cfg := &config.Config{
+		ListenAddr: "127.0.0.1:0",
+		ListenFile: listenFile,
+		DeviceRef:  "direct-device",
+		Token:      token,
+		AllowRoots: []string{t.TempDir()},
+		DefaultCwd: t.TempDir(),
+	}
+	h := handlers.New(handlers.NewPathGuard(cfg.AllowRoots), 1<<20)
+	server := NewServer(cfg, rpc.NewDispatcher(h), rpc.Platform{OS: "linux", Arch: "amd64"}, rpc.Capabilities{})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- server.Run(ctx) }()
+
+	var record listenRecord
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		data, err := os.ReadFile(listenFile)
+		if err == nil && json.Unmarshal(data, &record) == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			t.Fatalf("no listen file: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if record.PID != os.Getpid() || strings.HasSuffix(record.Address, ":0") {
+		t.Fatalf("listen record = %+v", record)
+	}
+	dialCtx, dc := context.WithTimeout(context.Background(), 3*time.Second)
+	defer dc()
+	conn, _, err := websocket.Dial(dialCtx, fmt.Sprintf("ws://%s/ws/device", record.Address), &websocket.DialOptions{
+		CompressionMode: websocket.CompressionDisabled,
+	})
+	if err != nil {
+		t.Fatalf("dial the recorded address: %v", err)
+	}
+	performDirectHandshake(t, dialCtx, conn, token)
+	conn.CloseNow()
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if _, err := os.Stat(listenFile); !os.IsNotExist(err) {
+		t.Fatalf("listen file left after shutdown: %v", err)
+	}
+}
+
+// A listen file another executor has since replaced is left alone.
+func TestRemoveListenFileKeepsAnotherExecutorsRecord(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "listen.json")
+	mine, err := writeListenFile(path, "127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"address":"127.0.0.1:2","pid":1}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	removeListenFile(path, mine)
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("the newer record was removed: %v", err)
+	}
 }

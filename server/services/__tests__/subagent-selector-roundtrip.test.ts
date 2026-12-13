@@ -1,16 +1,16 @@
 /**
  * subagent-selector-roundtrip.test.ts — every label we print is a label we accept.
  *
- * The hazard this closes is asymmetry, not formatting. Now that Await/Send/
- * TeamStatus/notifications all name agents by alias, the model reads a label and
+ * The hazard this closes is asymmetry, not formatting. Now that Send,
+ * TeamStatus and session views all name agents by alias, the model reads a label and
  * passes THAT back as a selector. Any path that resolves selectors by exact id
  * would then fail on the very name it just printed — and fail in the worst way,
  * as "no accessible subagent found" for an agent that plainly exists.
  *
  * So this walks the four label forms `agentLabelFromNarrator` can produce
  * (registry alias, trait alias, title slug, short id) and asserts each resolves
- * back to the same narrator through the shared resolver that Send, Await,
- * ContextAsk and TeamStatus all use.
+ * back to the same narrator through the shared resolver used by Send and
+ * the task/session views.
  */
 
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
@@ -28,7 +28,7 @@ afterAll(() => fixture.close());
 const realDbModule = { ...(await import("../../db")) };
 mock.module("../../db", () => ({ db, sqlite }));
 
-const { resolveSubagentTargets, awaitAgentResultDetailed } = await import("../agent-communication");
+const { resolveSubagentTargets } = await import("../agent-communication");
 const { agentLabelFromNarrator } = await import("../subagent-label");
 const { clearAgentLabelMemo } = await import("../subagent-label");
 const {
@@ -151,9 +151,9 @@ describe("recovered subagents retain their original selectors", () => {
 
 		await db
 			.update(narrators)
-			.set({ isBackground: true, backgroundStatus: "completed", backgroundResult: "audit result" })
+			.set({ isBackground: true, backgroundStatus: "completed" })
 			.where(eq(narrators.id, NANOID));
-		// Exercise the resolver used by Await/Send with both warm and cold registries.
+		// Exercise session selection with both warm and cold registries.
 		for (const cold of [false, true]) {
 			if (cold) clearAliasRegistry(PARENT);
 			const targets = await resolveSubagentTargets({
@@ -161,29 +161,6 @@ describe("recovered subagents retain their original selectors", () => {
 				id: "normal-stage-audit",
 			});
 			expect(targets.map((target) => target.id)).toEqual([NANOID]);
-			// The early target-resolved notice carries the title too, so a running
-			// card can headline the session name before the wait returns.
-			let notifiedTitle: string | null | undefined;
-			const result = await awaitAgentResultDetailed({
-				callerNarratorId: PARENT,
-				id: "normal-stage-audit",
-				signal: new AbortController().signal,
-				onTargetResolved: (_id, title) => {
-					notifiedTitle = title;
-				},
-			});
-			expect(notifiedTitle).toBe("核实法线实际调用阶段");
-			expect(result.formatted).toContain(`[核实法线实际调用阶段](nf-agent://open?id=${NANOID})`);
-			expect(result.formatted).not.toContain("nf-agent://open?id=normal-stage-audit");
-			expect(result).toMatchObject({
-				id: NANOID,
-				label: "normal-stage-audit",
-				// The session's display title rides the result so the card can
-				// headline the name rather than the slug.
-				title: "核实法线实际调用阶段",
-				status: "completed",
-				output: "audit result",
-			});
 			expect(await roundTrip(NANOID)).toEqual({
 				label: "normal-stage-audit",
 				resolvedIds: [NANOID],

@@ -2,6 +2,10 @@ import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
 import type { PendingAgentMessagesPage } from "@shared/agent-inbox";
+import {
+	type AskInPassingSession,
+	emptyAskInPassingSessions,
+} from "@shared/ask-in-passing-sessions";
 import { resolveBufferQueueMode } from "@shared/buffer-queue-mode";
 import { type ComposerDocument, composerQuoteBlock } from "@shared/composer-document";
 import { FILE_CHANGE_LIMITS, isFileHistoryEnabledForDevice } from "@shared/file-change-protocol";
@@ -11,7 +15,6 @@ import {
 	fileReferenceMessageForDisplay,
 } from "@shared/file-reference";
 import { MAX_MEDIA_ATTACHMENTS, type MediaRef } from "@shared/media-attachments";
-import { formatOriginLabel } from "@shared/message-origin";
 import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
 import type { OutlinePlanDecisionResponse } from "@shared/outline-api";
 import type { NarratorCurrentTaskResponse } from "@shared/outline-task-board";
@@ -22,7 +25,6 @@ import {
 	MAX_NARRATOR_ATTACHMENT_BYTES,
 	MAX_STAGED_ATTACHMENTS_TOTAL_BYTES,
 } from "@shared/text-file-types";
-import { isAbsoluteForFlavor, normalizeWorkspacePathFlavor } from "@shared/workspace-directories";
 import {
 	aliasedTable,
 	and,
@@ -38,6 +40,7 @@ import {
 	isNull,
 	lt,
 	ne,
+	notInArray,
 	or,
 	type SQLWrapper,
 	sql,
@@ -64,7 +67,6 @@ import {
 } from "../db/schema";
 import { readQuery, readQueryFirst } from "../db/worker-read";
 import { localBackend } from "../lib/agent/execution/local-backend";
-import { resolveBackend } from "../lib/agent/execution/registry";
 import { getFileReferenceSnapshots } from "../lib/agent/file-reference-projection";
 import { decodeFileBytes, looksBinary } from "../lib/agent/tools/encoding";
 import { takeOverExitPlanReflection } from "../lib/agent/tools/exit-plan-reflection";
@@ -120,6 +122,7 @@ import {
 	AppError,
 	catalogError,
 	NotFoundError,
+	TeamCoordinatorProjectWriteError,
 	ValidationError,
 	zodValidationError,
 } from "../lib/errors";
@@ -186,11 +189,12 @@ import {
 } from "../lib/prompt-i18n";
 import { runPromptOptimize } from "../lib/prompts/prompt-optimize-run";
 import { saveRequestRecording } from "../lib/request-recorder";
-import { policySourceIdOf, runDeliverToOf } from "../lib/runtime-source";
+import { policySourceIdOf } from "../lib/runtime-source";
 import {
 	FOLLOW_DEFAULT_MODEL,
 	getQueueDuringCompaction,
 	normalizeAutoModelValueForSave,
+	resolveEffectiveModel,
 	settings,
 } from "../lib/settings";
 import {
@@ -242,7 +246,6 @@ import {
 	sessionExportDownloadQuerySchema,
 	sessionExportToSchema,
 	setNarratorGitIdentitySchema,
-	subagentRecoverySchema,
 	suggestAnswersSchema,
 	updateBlacklistCmdSchema,
 	updateBlacklistDirSchema,
@@ -273,7 +276,6 @@ import {
 import { outlinePlanDecisionSchema } from "../lib/validators/outline";
 import { validateSubagentModelRestrictionInput } from "../lib/validators/subagent-models";
 import { requireAdmin } from "../middleware/auth";
-import { isExecutionSuspended } from "../services/agent-runtime/ownership";
 import {
 	assertUserSubmissionReplay,
 	type SubmissionAttachment,
@@ -282,6 +284,7 @@ import {
 } from "../services/agent-runtime/user-submission";
 import { coerceAskQuestions } from "../services/ask-user-question-coerce";
 import { generateAskUserQuestionAnswers } from "../services/ask-user-question-reflection";
+import { lastServedProvider } from "../services/auto-sticky-source";
 import {
 	hasBrokenModelMigrationUndo,
 	migrateBrokenModelNarrators,
@@ -322,6 +325,10 @@ import {
 	resolveRemoteBrowsePath,
 	resolveRemoteBrowseTarget,
 } from "../services/device-transfer-service";
+import {
+	resolveCreationDevice,
+	resolveRemoteCreationCwd,
+} from "../services/execution-device-target";
 import { normalizePathKey, type PathFlavor, pathKeyContains } from "../services/execution-policy";
 import {
 	assertFileHistoryEnabledForDevice,
@@ -381,6 +388,7 @@ import {
 	retryBufferedMessage,
 	updateBufferedMessageMode,
 } from "../services/narrator-buffer";
+import { queueLiveCompactModel } from "../services/narrator-compact";
 import { readCommittedComposerDocument } from "../services/narrator-composer-document";
 import { getNarratorContextComposition } from "../services/narrator-context-composition";
 import {
@@ -435,6 +443,7 @@ import {
 	requireSqliteLazyRefsBackfill,
 	resolveLazyLineage,
 } from "../services/narrator-refs-backfill";
+import { listNarratorRounds } from "../services/narrator-rounds";
 import { previewNarratorScopedForToolUses } from "../services/narrator-scoped-revert";
 import {
 	handleBashCommand,
@@ -469,13 +478,11 @@ import {
 	isNarratorActive,
 	isRefusedOutlineGoal,
 	normalizeRollbackBlockIndexForMessage,
-	readSessionDeliverTo,
 	reconcileRunningStatus,
 	reExecuteDeniedToolCall,
 	refreshCompactContextPercentAfter,
 	reorderBufferedMessages,
 	reprocessAllPendingPermissions,
-	resolveNarratorDefaultDeviceRequest,
 	resolveOptionalToolState,
 	resolvePermissionOrDangerReflection,
 	resolveSessionDevices,
@@ -517,13 +524,6 @@ import {
 	updateNarratorGrant,
 } from "../services/narrator-sharing";
 import {
-	buildRecoveryNotifyPrompt,
-	markRecoveryCardResolved,
-	resumeIncompleteAgentWorkForContinue,
-	resumeRecoverySubagents,
-	startRecoveryWatchBatch,
-} from "../services/narrator-subagent-recovery";
-import {
 	assertNarratorSurfaceObservation,
 	narratorSurfaceReadOptions,
 } from "../services/narrator-surface-reads";
@@ -557,8 +557,12 @@ import {
 	resolveSubagentModelForRun,
 	resolveSubagentModelInheritance,
 } from "../services/subagent-model";
-import { broadcastSubagentTakeoverChanged } from "../services/subagent-takeover-broadcast";
 import { resolveTaskBackend, taskSourceForNarrator } from "../services/task-source";
+import {
+	assertCanDriveTeamCoordinator,
+	canDriveTeamCoordinator,
+	isOwnQueuedInput,
+} from "../services/teams/coordinator-drive-access";
 import { readDecisionTarget, recordTeamPersonDecision } from "../services/teams/team-decisions";
 import { personActor, runAsTeamStatusActor } from "../services/teams/team-records";
 import { getToolEditPreview } from "../services/tool-edit-preview";
@@ -577,6 +581,7 @@ import {
 	getNarratorPresenceBatch,
 } from "../websocket/narrator-ws";
 import { registerNarratorCommunicationRoutes } from "./narrator-communication";
+import { narratorDrawioRoutes } from "./narrator-drawio";
 import { fileReferenceRoutes } from "./narrator-file-references";
 import { narratorManualResourceRoutes } from "./narrator-manual-resources";
 import { narratorWorkspaceContextRoutes } from "./narrator-workspace-context";
@@ -1013,6 +1018,8 @@ function unarchiveAsCaller(c: Context, id: string) {
 
 narratorRoutes.use("/:id/buffer/:mid/edit", async (c, next) => {
 	await requireNarratorAccess(c, c.req.param("id"), "write");
+	// Refused before any lease work; the general gate below repeats it.
+	await assertCanDriveTeamCoordinator(c.req.param("id"), narratorPrincipalOf(c));
 	if (c.req.method === "DELETE") return next();
 	return withBufferEditRequestDeadline(
 		c.req.raw,
@@ -1031,6 +1038,7 @@ narratorRoutes.use("/:id/buffer/:mid", async (c, next) => {
 	const id = c.req.param("id");
 	const messageId = c.req.param("mid");
 	await requireNarratorAccess(c, id, "write");
+	await assertCanDriveTeamCoordinator(id, narratorPrincipalOf(c));
 	const rawToken = c.req.header("X-Buffer-Edit-Token");
 	const parsed =
 		rawToken === undefined ? undefined : bufferEditLeaseSchema.safeParse({ token: rawToken });
@@ -1203,6 +1211,66 @@ const NARRATOR_ID_GATE_EXEMPT_SEGMENTS = new Set([
 // its target is authorized separately in `resolveSessionLocation`.
 const READ_ONLY_WRITE_SUBPATHS = new Set(["leave", "file-references/resolve", "session-export-to"]);
 
+/**
+ * Writes on a team coordinator that do not need project write (see
+ * `services/teams/coordinator-drive-access.ts`). Every other write on a coordinator — a message,
+ * a queued input, a retry, an edit, a resume, an answered question, a setting or a rollback —
+ * makes it act on the project, so it needs project write besides the narrator write grant.
+ * These never make it act: the viewer's own composer draft and unread mark, `interrupt`, which
+ * only stops it (a safety action), and `archive` / `unarchive`, which stop it or bring it back
+ * idle without starting a round — the team's own archive routes need only the coordinator grant
+ * too, and the archive dialog interrupts before it archives, so refusing the second half would
+ * leave the coordinator stopped but not archived. Whole sub-paths, for the same reason as
+ * {@link READ_ONLY_WRITE_SUBPATHS}. Withdrawing one's own queued input is the other exception,
+ * see {@link withdrawsOwnQueuedInput}.
+ */
+const COORDINATOR_UNGATED_WRITE_SUBPATHS = new Set([
+	"draft",
+	"draft/restore",
+	"mark-read",
+	"interrupt",
+	"archive",
+	"unarchive",
+]);
+
+/**
+ * Actions on a coordinator's pending request that only stop an automatic review or its countdown
+ * and leave the request pending for a person: they never decide it nor start a review, so they
+ * need the narrator write grant only. Whole action names after `/permissions/:requestId/`.
+ */
+const COORDINATOR_UNGATED_DECISION_ACTIONS = new Set([
+	"disarm-question-reflection",
+	"stop-question-reflection",
+	"stop-reflection",
+	"stop-plan-reflection",
+	"stop-task-reflection",
+]);
+
+/**
+ * `DELETE /:id/buffer/:mid` of a message the caller queued themselves: withdrawing it before it is
+ * sent never makes the coordinator act. Read only after the coordinator gate refused, so other
+ * requests never pay for it. A message whose sender is not recorded, or someone else's, stays
+ * refused; clearing the whole queue (`DELETE /:id/buffer`) is not an exception either.
+ */
+async function withdrawsOwnQueuedInput(
+	c: Context,
+	narratorId: string,
+	subPath: string,
+): Promise<boolean> {
+	if (c.req.method !== "DELETE") return false;
+	const messageId = /^buffer\/([^/]+)$/.exec(subPath)?.[1];
+	const userId = narratorPrincipalOf(c).userId;
+	if (!messageId || !userId) return false;
+	let decoded: string;
+	try {
+		decoded = decodeURIComponent(messageId);
+	} catch {
+		// Malformed escapes: not an id anyone queued, so the refusal stands (not a 500).
+		return false;
+	}
+	return isOwnQueuedInput(narratorId, decoded, userId);
+}
+
 // Search traverses lazy inherited refs. Keep the refusal ahead of the general ACL/work admission
 // middleware so PG never reaches the legacy SQLite lineage query first. The pretext tail page is
 // a normal read; its service only calls the backfill helper for an older-window request.
@@ -1249,6 +1317,13 @@ narratorRoutes.use("/:id/*", async (c, next) => {
 			? ("read" as const)
 			: ("write" as const);
 	await requireNarratorAccess(c, id, need);
+	if (
+		need === "write" &&
+		!COORDINATOR_UNGATED_WRITE_SUBPATHS.has(subPath) &&
+		!(await canDriveTeamCoordinator(id, narratorPrincipalOf(c))) &&
+		!(await withdrawsOwnQueuedInput(c, id, subPath))
+	)
+		throw new TeamCoordinatorProjectWriteError();
 	// Legacy rollback cannot reinterpret historical trees under a new cwd. Scoped plans
 	// instead bind recorded file identities and recheck the current write boundary on
 	// preview and apply, so a prior workspace switch alone must not disable them.
@@ -1287,7 +1362,10 @@ narratorRoutes.use("/:id", async (c, next) => {
 	const id = c.req.param("id");
 	if (!id || NARRATOR_ID_GATE_EXEMPT_SEGMENTS.has(id)) return next();
 	await requireNarratorAccess(c, id, c.req.method === "GET" ? "read" : "write");
-	return c.req.method === "GET" ? next() : withNarratorWorkAdmission(id, next);
+	if (c.req.method === "GET") return next();
+	// Changing a coordinator's settings steers its next rounds: project write too.
+	await assertCanDriveTeamCoordinator(id, narratorPrincipalOf(c));
+	return withNarratorWorkAdmission(id, next);
 });
 
 registerNarratorCommunicationRoutes(narratorRoutes);
@@ -1326,11 +1404,13 @@ narratorRoutes.get("/:id/context-composition", async (c) => {
 narratorRoutes.use("/permissions/:requestId/*", async (c, next) => {
 	const requestId = c.req.param("requestId");
 	if (!requestId) return next();
-	await requireOwningNarratorAccess(
-		c,
-		() => resolveDecisionNarratorId(requestId, { signal: c.req.raw.signal }),
-		"write",
-	);
+	const narratorId = await resolveDecisionNarratorId(requestId, { signal: c.req.raw.signal });
+	await requireOwningNarratorAccess(c, async () => narratorId, "write");
+	// Deciding a coordinator's request (or starting a review that decides it) resumes its round:
+	// project write, as for a message. Stopping a review or its countdown does not.
+	const action = /\/permissions\/[^/]+\/(.+)$/.exec(c.req.path)?.[1];
+	if (narratorId && !(action && COORDINATOR_UNGATED_DECISION_ACTIONS.has(action)))
+		await assertCanDriveTeamCoordinator(narratorId, narratorPrincipalOf(c));
 	return next();
 });
 
@@ -1916,64 +1996,6 @@ function standaloneNarratorCwd(
 }
 
 /**
- * Which device a new session starts on.
- *
- * Only devices this caller can already see through the project axis (plus the OAuth
- * allowlist) — the same list its tools are authorized against — and a remote one has to
- * be online: creating a session on a device that cannot run anything would leave it
- * stuck from its first tool call.
- */
-async function resolveCreationDevice(
-	userId: string,
-	projectId: string | null | undefined,
-	requested: string,
-): Promise<string> {
-	const devices = (await resolveSessionDevices(projectId ?? null, userId)) ?? [];
-	const resolved = resolveNarratorDefaultDeviceRequest(requested, devices, { allowLocal: true });
-	return resolved ?? "local";
-}
-
-/**
- * Validate a creation directory on a remote device.
- *
- * The path belongs to that machine, so it is checked in that machine's grammar and by
- * that machine's own filesystem call — resolving it here would both misjudge a Windows
- * path as relative and silently accept a directory that only exists on the server.
- * There is deliberately no fallback to the device default directory: the session would
- * then start somewhere the user did not pick.
- */
-async function resolveRemoteCreationCwd(
-	deviceId: string,
-	requestedCwd: string | undefined,
-): Promise<string> {
-	let backend: ReturnType<typeof resolveBackend>;
-	try {
-		backend = resolveBackend({ requested: deviceId });
-	} catch {
-		throw new ValidationError(`Device is offline: ${deviceId}`);
-	}
-	const flavor = normalizeWorkspacePathFlavor(backend.pathFlavor);
-	const requested = requestedCwd?.trim();
-	if (!requested)
-		throw new ValidationError("Choose a working directory for the selected execution device");
-	if (!isAbsoluteForFlavor(requested, flavor))
-		throw new ValidationError("Working directory must be an absolute path on that device");
-	const normalized = backend.paths.normalize(requested);
-	let isDirectory = false;
-	let resolvedPath: string | undefined;
-	try {
-		const stat = await backend.statFile(normalized);
-		isDirectory = stat?.isDirectory === true;
-		resolvedPath = stat?.resolvedPath;
-	} catch (err) {
-		throw new ValidationError(err instanceof Error ? err.message : String(err));
-	}
-	if (!isDirectory)
-		throw new ValidationError("Working directory does not exist or is not accessible");
-	return resolvedPath ?? normalized;
-}
-
-/**
  * The caller must be able to see the device at all.
  *
  * An unknown id gets the same answer as an unauthorized one, so this cannot be used to
@@ -2394,8 +2416,6 @@ narratorRoutes.get("/:id", async (c) => {
 	return c.json({
 		...publicNarratorResponse(narrator, hasDraft),
 		...fastMode,
-		// Takeover holds a delivered result; without a destination the UI offers Stop.
-		deliversResult: Boolean(runDeliverToOf(narrator)),
 		// Legacy clients remain compatible; Git facts are loaded by the opt-in endpoint.
 		gitSummary: null,
 		navigationSummary,
@@ -3348,22 +3368,11 @@ narratorRoutes.post("/:id/messages", async (c) => {
 		// in-memory check is authoritative: it catches the case where the DB status
 		// went stale to idle while the loop was still draining, which would otherwise
 		// let this message start a second concurrent loop instead of being buffered.
-		let narratorBusy =
-			!isExecutionSuspended(id) &&
-			(narrator.status === "working" || narrator.status === "waiting" || isLoopRunning(id));
-
-		// An idle narrator whose context is being compacted takes the same queue path as a
-		// busy one, so the turn runs against the summary that is about to replace its
-		// history rather than racing it (a compact resets the upstream session). This is a
-		// QUEUE, not a wait: the request returns 202 immediately and the message becomes a
-		// cancellable, editable queued card. `drainQueuedMessagesAfterCompact` consumes it
-		// when the compact settles — including on failure or cancel, so nothing is stranded.
-		//
-		// `priority` (already folded into `queueBehindCompaction`) is the user's explicit
-		// "don't wait for the compact" cut-in: it keeps the pre-existing concurrent
-		// behaviour where the compact runs on in the background and the new turn uses the
-		// current history.
-		if (queueBehindCompaction) narratorBusy = true;
+		const narratorBusy =
+			narrator.status === "working" ||
+			narrator.status === "waiting" ||
+			isLoopRunning(id) ||
+			queueBehindCompaction;
 
 		if (queuedNewCommand && !narratorBusy) {
 			const currentCwd = narrator.cwd ?? undefined;
@@ -3587,53 +3596,12 @@ narratorRoutes.post("/:id/continue", async (c) => {
 	const replyInUserLanguage = await getUserReplyInLanguage(userId);
 	const humanReplyContext = { locale, replyInUserLanguage };
 
-	// A run parked between turns (held by the user, or a delivering run waiting for
-	// the work it started) keeps its execution owner while executing nothing, so the
-	// status is idle and the guard above admits the click. That owner is the one that
-	// must continue: a fresh loop or the subagent-recovery stage cannot claim it and
-	// would reject the click as "already running". Continue is therefore delivered as
-	// input to that same run — exactly what a typed message does — and wakes it.
-	if (isExecutionSuspended(id)) {
-		const accepted = await acceptUserMessage(id, getToolMessage("userContinue", locale), {
-			humanReplyContext,
-			locale,
-			replyInUserLanguage,
-			userId,
-		});
-		await dismissRecoveryMessage();
-		return c.json({
-			ok: true,
-			...(accepted.buffered ? { buffered: true } : {}),
-			deletedMessageIds: recoveryMessageId ? [recoveryMessageId] : [],
-		});
-	}
-
 	const { manuallyResumeRestartRecovery } = await import("../services/restart-recovery-service");
 	if (await manuallyResumeRestartRecovery(id, humanReplyContext)) {
 		await dismissRecoveryMessage();
 		return c.json({
 			ok: true,
 			recovering: true,
-			deletedMessageIds: recoveryMessageId ? [recoveryMessageId] : [],
-		});
-	}
-
-	// Seamless subagent recovery: when the latest assistant turn still holds
-	// unfinished Agent / Await work, re-drive it first. The recovery flow owns the
-	// continuation from there (it calls continueNarrator itself once every tool
-	// result is written back), so we must not continue twice.
-	const recovery = await resumeIncompleteAgentWorkForContinue({
-		narratorId: id,
-		locale,
-		replyInUserLanguage,
-		userId,
-		humanReplyContext,
-	});
-	if (recovery.recovering) {
-		await dismissRecoveryMessage();
-		return c.json({
-			ok: true,
-			recovering: recovery.items.length,
 			deletedMessageIds: recoveryMessageId ? [recoveryMessageId] : [],
 		});
 	}
@@ -3651,101 +3619,6 @@ narratorRoutes.post("/:id/continue", async (c) => {
 		...result,
 		deletedMessageIds: recoveryMessageId ? [recoveryMessageId] : [],
 	});
-});
-
-// Resume error subagents listed on the recovery card inserted after a narrator error.
-// mode "notify": restart them and tell the model that normal completion will notify.
-// mode "watch": restart them and register non-blocking Watch calls, then return.
-// Legacy "await" requests normalize to "watch"; no blocking tool is synthesized.
-narratorRoutes.post("/:id/subagent-recovery", async (c) => {
-	const id = c.req.param("id");
-	const narrator = await narratorService.getById(id, undefined, { signal: c.req.raw.signal });
-	// Reconcile FIRST, then judge. The recovery card is shown precisely when a turn
-	// died, and a subagent's permission gate used to mirror `working` onto this
-	// narrator afterwards — leaving a status with no runtime owner that rejected this
-	// request forever. Reconciling before the check repairs such a zombie status and
-	// admits the click, while a genuinely running narrator is still refused.
-	if (await reconcileRunningStatus(id)) {
-		narrator.status = (
-			await narratorService.getById(id, undefined, { signal: c.req.raw.signal })
-		).status;
-	}
-	if (narrator.status === "working" || narrator.status === "waiting" || isLoopRunning(id)) {
-		throw new ValidationError("Cannot recover subagents while the narrator is already running");
-	}
-	// A run parked between turns keeps its execution owner, so neither a synthetic Watch
-	// turn nor a fresh user turn can be written for it. The restarted agents report to
-	// that same run through their completion notices; the run is told so as queued input.
-	const parked = isExecutionSuspended(id);
-
-	const body = subagentRecoverySchema.parse(await c.req.json());
-	const userId = c.get("user").sub;
-	const locale = await getUserLanguage(userId);
-	const replyInUserLanguage = await getUserReplyInLanguage(userId);
-
-	const { resumed, skipped, conflict } = await resumeRecoverySubagents({
-		narratorId: id,
-		subagentIds: body.subagentIds,
-		locale,
-		userId,
-	});
-
-	await markRecoveryCardResolved({
-		narratorId: id,
-		messageId: body.messageId,
-		mode: body.mode,
-		resumedAliases: resumed,
-		retrySubagentIds: skipped.map((entry) => entry.id),
-	});
-
-	if (resumed.length === 0) {
-		if (conflict) throw conflict;
-		return c.json({ ok: true, mode: body.mode, resumed: 0, skipped });
-	}
-
-	if (parked) {
-		await acceptUserMessage(id, buildRecoveryNotifyPrompt(resumed.map((alias) => ({ alias }))), {
-			humanReplyContext: { locale, replyInUserLanguage },
-			locale,
-			replyInUserLanguage,
-			userId,
-		});
-		if (conflict) throw conflict;
-		return c.json({ ok: true, mode: "notify", resumed: resumed.length, skipped });
-	}
-
-	if (body.mode === "watch") {
-		await startRecoveryWatchBatch({
-			narratorId: id,
-			aliases: resumed,
-			locale,
-			replyInUserLanguage,
-			userId,
-			humanReplyContext: { locale, replyInUserLanguage },
-		});
-		if (conflict) throw conflict;
-		return c.json({ ok: true, mode: "watch", resumed: resumed.length, skipped });
-	}
-
-	// notify: a `sys` message would be skipped by getLastContinuableTopLevelMessage
-	// (it only accepts user/assistant), so the prompt must enter history as a real
-	// user turn. sendMessage starts the loop itself — no continueNarrator after it.
-	// `origin: "system"` keeps the attribution honest despite the user role.
-	const prompt = buildRecoveryNotifyPrompt(resumed.map((alias) => ({ alias })));
-	await sendMessage(
-		id,
-		prompt,
-		undefined,
-		locale,
-		replyInUserLanguage,
-		null,
-		userId,
-		undefined,
-		null,
-		{ origin: "system", originLabel: formatOriginLabel("recovery") },
-	);
-	if (conflict) throw conflict;
-	return c.json({ ok: true, mode: "notify", resumed: resumed.length, skipped });
 });
 
 // Allow and re-execute a denied tool call from the latest assistant turn.
@@ -4715,10 +4588,12 @@ narratorRoutes.get("/:id/pretext-document", async (c) => {
 	const id = c.req.param("id");
 	const afterSeqRaw = c.req.query("afterSeq");
 	const beforeSeqRaw = c.req.query("beforeSeq");
+	const aroundSeqRaw = c.req.query("aroundSeq");
 	const limitRaw = c.req.query("limit");
 	const messageVersionRaw = c.req.query("messageVersion");
 	const afterSeq = afterSeqRaw != null ? Number.parseInt(afterSeqRaw, 10) : undefined;
 	const beforeSeq = beforeSeqRaw != null ? Number.parseInt(beforeSeqRaw, 10) : undefined;
+	const aroundSeq = aroundSeqRaw != null ? Number.parseInt(aroundSeqRaw, 10) : undefined;
 	const requestedLimit = limitRaw != null ? Number.parseInt(limitRaw, 10) : undefined;
 	const expectedMessageVersion =
 		messageVersionRaw != null ? Number.parseInt(messageVersionRaw, 10) : undefined;
@@ -4729,6 +4604,7 @@ narratorRoutes.get("/:id/pretext-document", async (c) => {
 	const result = await narratorService.getPretextDocumentPage(id, {
 		afterSeq: afterSeq != null && !Number.isNaN(afterSeq) ? afterSeq : undefined,
 		beforeSeq: beforeSeq != null && !Number.isNaN(beforeSeq) ? beforeSeq : undefined,
+		aroundSeq: aroundSeq != null && !Number.isNaN(aroundSeq) ? aroundSeq : undefined,
 		limit,
 		signal: c.req.raw.signal,
 		messageVersion:
@@ -4747,8 +4623,29 @@ narratorRoutes.get("/:id/pretext-document", async (c) => {
 		narratorSurfaceReadOptions({ signal: c.req.raw.signal }),
 	);
 	if (!narratorMeta) throw new NotFoundError("Narrator", id);
+	const isInitialTail =
+		beforeSeq === undefined && afterSeq === undefined && aroundSeq === undefined;
+	let rounds: Awaited<ReturnType<typeof listNarratorRounds>> | undefined;
+	if (isInitialTail) {
+		try {
+			rounds = await listNarratorRounds(id, {
+				limit: 200,
+				signal: c.req.raw.signal,
+				timeoutMs: 1_500,
+			});
+		} catch (error) {
+			if (c.req.raw.signal.aborted) throw error;
+			logger.warn("Initial pretext-document round index omitted", {
+				narratorId: id,
+				error: String(error),
+			});
+		}
+	}
 	// Envelopes + blocks (§8.1); the page says so (`protocol: 2`).
-	return c.json(toBlockPage(result));
+	return c.json({
+		...toBlockPage(result),
+		...(rounds ? { rounds } : {}),
+	});
 });
 
 // Resolve a message id to the document coordinate the exact-layout list jumps to.
@@ -5027,17 +4924,20 @@ narratorRoutes.get("/:id/compact/:messageId/live", async (c) => {
 	};
 	const outputOffset = parseOffset("outputOffset");
 	const thinkingOffset = parseOffset("thinkingOffset");
-	const detail = await narratorService.getCompactSummary(narratorId, messageId);
-	if (detail.status !== "compacting") {
+	const streamVersion =
+		c.req.query("streamVersion") === undefined ? undefined : parseOffset("streamVersion");
+	await requireNarratorAccess(c, narratorId, "read");
+	if (liveCompactProgress.get(messageId)?.narratorId !== narratorId) {
 		return c.json({ error: "Compact is no longer running", code: "COMPACT_NOT_RUNNING" }, 409);
 	}
 
 	return streamSSE(c, async (stream) => {
-		const queue: LiveCompactStreamEvent[] = [];
+		type StreamEvent = Readonly<LiveCompactStreamEvent>;
+		const queue: StreamEvent[] = [];
 		let wake: (() => void) | undefined;
 		let finished = false;
 		let stopped = false;
-		const enqueue = (event: LiveCompactStreamEvent) => {
+		const enqueue = (event: StreamEvent) => {
 			if (event.kind === "delta") {
 				const previous = queue.at(-1);
 				if (
@@ -5045,9 +4945,8 @@ narratorRoutes.get("/:id/compact/:messageId/live", async (c) => {
 					previous.channel === event.channel &&
 					previous.delta.length + event.delta.length <= 32_000
 				) {
-					previous.delta += event.delta;
-					previous.outputChars = event.outputChars;
-					previous.thinkingChars = event.thinkingChars;
+					// Subscribers share the broadcast event; replace only the local queue entry.
+					queue[queue.length - 1] = { ...event, delta: previous.delta + event.delta };
 					wake?.();
 					return;
 				}
@@ -5059,7 +4958,7 @@ narratorRoutes.get("/:id/compact/:messageId/live", async (c) => {
 		};
 		const unsubscribe = subscribeLiveCompactProgress(
 			messageId,
-			{ output: outputOffset, thinking: thinkingOffset },
+			{ output: outputOffset, thinking: thinkingOffset, streamVersion },
 			enqueue,
 		);
 		if (!unsubscribe) {
@@ -5069,7 +4968,7 @@ narratorRoutes.get("/:id/compact/:messageId/live", async (c) => {
 			});
 			return;
 		}
-		const keepAlive = setInterval(() => {
+		const heartbeat = () => {
 			const current = liveCompactProgress.get(messageId);
 			if (!current) return;
 			enqueue({
@@ -5077,13 +4976,17 @@ narratorRoutes.get("/:id/compact/:messageId/live", async (c) => {
 				outputChars: current.outputChars,
 				thinkingChars: current.thinkingChars,
 			});
-		}, 15_000);
+		};
+		heartbeat();
+		const keepAlive = setInterval(heartbeat, 15_000);
 		const abort = () => {
 			stopped = true;
 			wake?.();
 			wake = undefined;
 		};
 		c.req.raw.signal.addEventListener("abort", abort, { once: true });
+		stream.onAbort(abort);
+		if (c.req.raw.signal.aborted) abort();
 		try {
 			while (!stopped) {
 				if (queue.length === 0) {
@@ -5154,29 +5057,50 @@ export function buildRetryFailedCompactResponse(
 narratorRoutes.post("/:id/compact/:messageId/retry", async (c) => {
 	const narratorId = c.req.param("id");
 	const messageId = c.req.param("messageId");
-	await narratorService.getById(narratorId, undefined, { signal: c.req.raw.signal });
+	const body = retryFailedCompactSchema.parse(await c.req.json().catch(() => ({})));
+	const signal = c.req.raw.signal;
+	const narrator = await narratorService.getById(narratorId, undefined, { signal });
+	const userId = c.get("user").sub;
+	const active = activeNarrators.get(narratorId);
+	const model = body.useSessionModel
+		? (active?.model ??
+			(
+				await resolveSubagentModelForRun(narrator, userId, await lastServedProvider(narratorId), {
+					signal,
+				})
+			).model)
+		: body.model
+			? resolveEffectiveModel(body.model)
+			: undefined;
+	if (model) {
+		const queued = queueLiveCompactModel(narratorId, messageId, model, body.expectedAttempt);
+		if (queued) return c.json({ ok: true, messageId, queued: true, ...queued });
+	}
 	if (isCompactInProgress(narratorId)) {
 		return c.json({ ok: false, reason: "compact_in_progress" }, 409);
 	}
 	const detail = await narratorService.getCompactSummary(narratorId, messageId);
-	if (!detail.canRetry) {
+	if (
+		!detail.canRetry ||
+		(body.expectedAttempt && body.expectedAttempt !== detail.attempts.at(-1)?.attempt)
+	) {
 		return c.json({ ok: false, reason: "compact_not_retryable" }, 409);
 	}
-	const body = retryFailedCompactSchema.parse(await c.req.json().catch(() => ({})));
-	const locale = await getUserLanguage(c.get("user").sub);
+	const locale = await getUserLanguage(userId);
 	const result = await retryFailedCompact(
 		narratorId,
 		locale,
 		messageId,
-		body.model,
-		c.get("user").sub,
+		model,
+		userId,
+		detail.attempts.at(-1)?.attempt,
 	);
 	result.promise.catch((err) => {
 		logger.error("Failed compact retry failed", {
 			narratorId,
 			messageId: result.messageId ?? messageId,
 			requestedMessageId: messageId,
-			model: body.model,
+			model,
 			error: String(err),
 		});
 	});
@@ -5455,19 +5379,6 @@ narratorRoutes.delete("/:id/interrupt-task-guard-messages/:messageId", async (c)
 	return c.json({ ok: true, deletedMessageIds: [messageId] });
 });
 
-// Dismiss the post-error subagent recovery card ("leave them stopped")
-narratorRoutes.delete("/:id/subagent-recovery-messages/:messageId", async (c) => {
-	const narratorId = c.req.param("id");
-	const messageId = c.req.param("messageId");
-	await narratorService.dismissSubagentRecoveryMessage(narratorId, messageId);
-	broadcastToNarrator(narratorId, {
-		type: "messages_deleted",
-		narratorId,
-		deletedMessageIds: [messageId],
-	});
-	return c.json({ ok: true, deletedMessageIds: [messageId] });
-});
-
 // Dismiss a single error system message
 narratorRoutes.delete("/:id/error-messages/:messageId", async (c) => {
 	const narratorId = c.req.param("id");
@@ -5599,8 +5510,13 @@ narratorRoutes.post("/:id/segment-compact", async (c) => {
 narratorRoutes.get("/:id/segment-compact/:messageId", async (c) => {
 	const narratorId = c.req.param("id");
 	const messageId = c.req.param("messageId");
-	const summary = await narratorService.getSegmentCompactSummary(narratorId, messageId);
-	return c.json({ summary });
+	const signal = c.req.raw.signal;
+	const detail = await narratorService
+		.readSegmentCompactSummaryDetail(narratorId, messageId, signal)
+		.finally(async () => {
+			if (!signal.aborted) await requireNarratorAccess(c, narratorId, "read");
+		});
+	return c.json(detail);
 });
 
 // Delete segment compact (undo)
@@ -5636,22 +5552,14 @@ narratorRoutes.post("/:id/interrupt", async (c) => {
 	// the runBashFirst pre-prompt flow), so the loop-level abort below cannot
 	// reach the underlying process on its own.
 	let interrupted = interruptManualBash(id);
-	// Stop ends the current turn of any session. A run the user holds stays held: its
-	// stopped turn returns to the hold (only the run's own cancellation ends a hold).
-	// A held run parked between turns has no turn in flight, so nothing changes.
-	const { getRunControl, getRunHold } = await import("../services/agent-runtime/ownership");
-	const parked = !!getRunControl(id)?.wake;
-	if (!parked && interruptNarrator(id)) interrupted = true;
-	if (!interrupted && !parked && !getRunHold(id)) {
-		// A detached run with no live turn here is stopped through its task.
+	if (interruptNarrator(id)) interrupted = true;
+	if (!interrupted) {
+		// A running child between turns may only be reachable through its task.
 		const { cancelBackgroundTask } = await import("../services/narrator-subagent");
 		interrupted = await cancelBackgroundTask(id);
 	}
-	// Fallback: if no active loop found but DB status is still working/waiting,
-	// the narrator is a zombie (loop ended without updating status, e.g. after
-	// hot reload or unhandled error). Force-reset to interrupted. A held run is
-	// never a zombie: overwriting its status would erase `taken_over`.
-	if (!interrupted && !parked && !getRunHold(id)) {
+	// Repair an orphaned working row when neither a live turn nor a task could stop it.
+	if (!interrupted) {
 		const narrator = await narratorService.getById(id, undefined, { signal: c.req.raw.signal });
 		if (narrator.status === "working" || narrator.status === "waiting") {
 			await narratorService.updateStatus(id, "idle", { substatus: ["interrupted"] });
@@ -5683,155 +5591,6 @@ narratorRoutes.post("/:id/tools/:toolUseId/detach", async (c) => {
 		return c.json({ error: "Bash is not running in foreground mode" }, 409);
 	}
 	return c.json({ detached: true, ...detached });
-});
-
-// Detach a foreground subagent to background mode (zero-interrupt)
-narratorRoutes.post("/:id/detach", async (c) => {
-	const id = c.req.param("id");
-	const { controlRun } = await import("../services/agent-runtime/run");
-	if (!(await controlRun(id, { kind: "detach" }))) {
-		return c.json({ error: "Subagent is not running in foreground mode" }, 400);
-	}
-	return c.json({ detached: true });
-});
-
-/** How long a takeover waits for a run caught between passes to reappear. */
-const TAKEOVER_OWNER_WAIT_MS = 1_500;
-const TAKEOVER_OWNER_POLL_MS = 50;
-
-/**
- * Take over a running run WITHOUT stopping what it is doing.
- *
- * Taking over is a claim on the RESULT, not on the current turn: the user says
- * "this conclusion goes through me before it reaches its destination". The turn in
- * flight runs to its natural end; the run then parks in `idle[taken_over]` instead
- * of delivering (the run service's hold), keeping its owner, destination and
- * deadline. Stop during a hold ends only the current turn (`POST /:id/interrupt`).
- * Any session whose run delivers somewhere can be held, however it was created.
- */
-narratorRoutes.post("/:id/takeover", async (c) => {
-	const id = c.req.param("id");
-	const narrator = await narratorService.getById(id, undefined, { signal: c.req.raw.signal });
-	const { readSessionDeliverTo } = await import("../services/narrator-session");
-	const deliverTo = await readSessionDeliverTo(id);
-	if (!deliverTo) return c.json({ error: "This session does not deliver a result" }, 400);
-	if (narrator.status !== "working" && narrator.status !== "waiting") {
-		return c.json({ error: "Subagent is not running" }, 400);
-	}
-	const { getRunControl } = await import("../services/agent-runtime/ownership");
-	const owned = () => Boolean(getRunControl(id)) || isLoopRunning(id);
-	// The DB says working/waiting but no run owns it: either a run caught between
-	// passes (it reappears within moments) or a zombie row whose writer is gone.
-	for (let waited = 0; !owned() && waited < TAKEOVER_OWNER_WAIT_MS; ) {
-		await Bun.sleep(TAKEOVER_OWNER_POLL_MS);
-		waited += TAKEOVER_OWNER_POLL_MS;
-	}
-	let status: "idle" | "working" | "waiting" = narrator.status;
-	const zombie = !owned();
-	if (zombie) {
-		// Work owned without a run (a recovery stage, a pending permission) is not a
-		// zombie: it still asks for a retry.
-		const { isNarratorRuntimeBusy } = await import("../services/narrator-session-state");
-		if (isNarratorRuntimeBusy(id)) {
-			return c.json({ error: "Subagent is between turns; retry shortly" }, 409);
-		}
-	}
-	const { controlRun } = await import("../services/agent-runtime/run");
-	await controlRun(id, { kind: "hold" });
-	if (zombie) {
-		// A zombie would refuse every takeover forever, leaving Stop as the only way
-		// out. Repair it to idle only after the hold exists, so a waiting parent sees
-		// `taken_over` instead of a settled result: the user's next message then runs
-		// as a held turn, exactly like a hold that survived a restart.
-		const { reconcileRunningStatus } = await import("../services/narrator-session");
-		if (await reconcileRunningStatus(id)) status = "idle";
-	}
-	// Display adapters for the destination's panel chip and tool card.
-	broadcastToNarrator(deliverTo.narratorId, {
-		type: "subagent_status_changed",
-		narratorId: deliverTo.narratorId,
-		subagentNarratorId: id,
-		status,
-		substatus: [...parseSubstatus(narrator.substatus), "taken_over"],
-	});
-	await broadcastSubagentTakeoverChanged({
-		parentNarratorId: deliverTo.narratorId,
-		subagentNarratorId: id,
-		takenOver: true,
-	});
-	return c.json({ takenOver: true });
-});
-
-// Let go of a hold. A parked result is delivered to the run's destination now; a
-// turn still in flight delivers when its run ends — exactly once either way.
-narratorRoutes.post("/:id/stop-takeover", async (c) => {
-	const id = c.req.param("id");
-	const [{ readSessionDeliverTo }, { getRunControl, getRunHold }, { controlRun }] =
-		await Promise.all([
-			import("../services/narrator-session"),
-			import("../services/agent-runtime/ownership"),
-			import("../services/agent-runtime/run"),
-		]);
-	if (!getRunHold(id)) return c.json({ error: "Subagent is not taken over" }, 400);
-	const run = getRunControl(id);
-	const deliverTo = run?.deliverTo ?? (await readSessionDeliverTo(id));
-	const deferred = !!run && !run.wake;
-	// Restored/legacy holds may have no delivery registration. Releasing the hold
-	// must still work; historical parentage alone does not grant result delivery.
-	await controlRun(id, { kind: "release" });
-	if (deliverTo) {
-		await broadcastSubagentTakeoverChanged({
-			parentNarratorId: deliverTo.narratorId,
-			subagentNarratorId: id,
-			takenOver: false,
-			toolUseId: deliverTo.toolUseId,
-		});
-	}
-	return c.json({ stopped: true, deferred });
-});
-
-// Push a session's current conclusion to the tool call its run delivers to. A held
-// run is released (its result delivered once); otherwise the delivered conclusion
-// is refreshed with what the user produced since.
-narratorRoutes.post("/:id/update-conclusion", async (c) => {
-	const id = c.req.param("id");
-	const narrator = await narratorService.getById(id, undefined, { signal: c.req.raw.signal });
-	const {
-		getSubagentFinalText,
-		prepareSubagentConclusionReference,
-		readSessionDeliverTo,
-		updateToolCallConclusion,
-	} = await import("../services/narrator-session");
-	const deliverTo = await readSessionDeliverTo(id);
-	if (!deliverTo) return c.json({ error: "Cannot find parent tool_use" }, 400);
-	const { getRunHold } = await import("../services/agent-runtime/ownership");
-	if (getRunHold(id)) {
-		const { controlRun } = await import("../services/agent-runtime/run");
-		await controlRun(id, { kind: "release" });
-		return c.json({ ok: true, toolUseId: deliverTo.toolUseId, outcome: "released_blocked_parent" });
-	}
-	const finalText = await getSubagentFinalText(id);
-	const hasError = narrator.substatus?.includes("error") ?? false;
-	const reference = await prepareSubagentConclusionReference(
-		id,
-		deliverTo.narratorId,
-		deliverTo.toolUseId,
-		deliverTo.toolCallId,
-	);
-	await updateToolCallConclusion({
-		subagentId: id,
-		parentNarratorId: deliverTo.narratorId,
-		toolUseId: deliverTo.toolUseId,
-		finalText,
-		hasError,
-		messageId: reference.messageId,
-		toolCallId: reference.toolCallId,
-	});
-	return c.json({
-		ok: true,
-		toolUseId: deliverTo.toolUseId,
-		outcome: "updated_existing_conclusion",
-	});
 });
 
 // User left the narrator page — reset interrupted status to idle
@@ -6547,6 +6306,7 @@ narratorRoutes.patch("/:id/handle", async (c) => {
 
 narratorRoutes.route("/", narratorWorkspaceContextRoutes);
 narratorRoutes.route("/", narratorManualResourceRoutes);
+narratorRoutes.route("/", narratorDrawioRoutes);
 narratorRoutes.get("/:id/permission-rule-requests", async (c) => {
 	const { listPermissionRuleRequests } = await import(
 		"../services/permission-rule-request-service"
@@ -6595,15 +6355,12 @@ narratorRoutes.delete("/:id", async (c) => {
 
 // Mark narrator as read (clear unread substatus)
 // Error sessions are preserved because only unread substatus can transition.
-// A run that delivers to a caller is skipped — its done/error status is that run's
-// outcome and must be preserved for follow-up Send.
 narratorRoutes.patch("/:id/mark-read", async (c) => {
 	const id = c.req.param("id");
 	const narrator = await narratorService.getById(id, undefined, { signal: c.req.raw.signal });
-	if (await readSessionDeliverTo(id)) return c.json({ ok: true });
 	const currentSubstatus = parseSubstatus(narrator.substatus);
 	if (narrator.status === "idle" && currentSubstatus.includes("unread") && !narrator.errorMessage) {
-		// Only remove the unread tag. Other tags (e.g. compacting/suspended/manual_override)
+		// Only remove the unread tag. Other tags (e.g. compacting/suspended)
 		// can coexist with unread and must not be clobbered by a read acknowledgement.
 		await narratorService.removeSubstatus(id, "unread");
 	}
@@ -7038,6 +6795,221 @@ narratorRoutes.delete("/:id/ask-in-passing/:messageId", async (c) => {
 	return c.json({ ok: true });
 });
 
+/**
+ * Child rows of one ask-in-passing group.
+ *
+ * `limit + 1` rather than a count query: the panel only ever shows the newest
+ * 20 and needs to know whether anything was left out, which one extra row
+ * answers without a second scan.
+ */
+function rankedAskInPassingSessionRows(
+	hostId: string,
+	excludedIds: readonly string[],
+	principal: NarratorPrincipal,
+	archived: boolean,
+	signal: AbortSignal,
+) {
+	return readQuery(
+		db
+			.select({
+				id: narrators.id,
+				title: narrators.title,
+				status: narrators.status,
+				substatus: narrators.substatus,
+				parentNarratorId: narrators.parentNarratorId,
+				createdAt: narrators.createdAt,
+				updatedAt: narrators.updatedAt,
+				traits: narrators.traits,
+				permissionMode: narrators.permissionMode,
+				// The ACL columns ride along so write capability can be decided for the
+				// row without reading it a second time.
+				ownerUserId: narrators.ownerUserId,
+				visibility: narrators.visibility,
+				writeAudience: narrators.writeAudience,
+				type: narrators.type,
+				aclRootNarratorId: narrators.aclRootNarratorId,
+				contextProjectId: narrators.contextProjectId,
+			})
+			.from(narrators)
+			.where(
+				and(
+					eq(narrators.isAskInPassing, true),
+					askInPassingGroupMatches(narrators, hostId),
+					listableSessions(narrators, archived),
+					narratorReadableWhere(principal),
+					// The host is never a child of its own group, and neither is the
+					// session being viewed: a child asked FROM an aside lists its group,
+					// which would otherwise include itself.
+					notInArray(narrators.id, [...excludedIds]),
+				),
+			)
+			.orderBy(desc(narrators.updatedAt), desc(narrators.id))
+			.limit(ASK_IN_PASSING_CHILD_ROWS_PER_PARENT + 1),
+		{
+			signal,
+			diagnosticSource: "narrators.ask-in-passing.sessions",
+			maxRows: ASK_IN_PASSING_CHILD_ROWS_PER_PARENT * 2 + 2,
+		},
+	);
+}
+
+function askInPassingSessionResponse(
+	row: Awaited<ReturnType<typeof rankedAskInPassingSessionRows>>[number],
+	canWrite: boolean,
+): AskInPassingSession {
+	return {
+		id: row.id,
+		title: row.title,
+		status: row.status,
+		substatus: parseSubstatus(row.substatus),
+		parentNarratorId: row.parentNarratorId,
+		createdAt: row.createdAt,
+		updatedAt: row.updatedAt,
+		// Same redaction as the session list: internal bookkeeping (draft bodies,
+		// recovery watermarks) must not reach a client just because it asked here.
+		traits: redactInternalTraits(row.traits),
+		permissionMode: row.permissionMode,
+		canWrite,
+	};
+}
+
+/** One section: the rows the client will see, and whether anything was left out. */
+function askInPassingSessionPage(rows: Awaited<ReturnType<typeof rankedAskInPassingSessionRows>>) {
+	return {
+		// The extra row queried past the cap is a truncation signal, not a row.
+		rows: rows.slice(0, ASK_IN_PASSING_CHILD_ROWS_PER_PARENT),
+		truncated: rows.length > ASK_IN_PASSING_CHILD_ROWS_PER_PARENT,
+	};
+}
+
+/**
+ * How many write probes may be in flight at once.
+ *
+ * A probe for a row the caller does not own resolves the row's project through a
+ * worker read, and the pool keeps only a small window of ordinary reads. Probing
+ * the whole section at once could fill that window with one panel opening and get
+ * the list itself rejected, so the probes go out in bounded batches.
+ */
+const ASK_IN_PASSING_WRITE_PROBE_BATCH = 4;
+
+/**
+ * Which of these children the caller may archive or restore.
+ *
+ * Decided with `canWriteNarrator` — the rule the archive endpoint applies — so a
+ * row never offers an action the server would refuse. A probe that cannot finish
+ * (worker pressure, aborted request) answers "not writable": that hides a button
+ * instead of failing the whole list, and the endpoint still enforces write, so the
+ * fallback can only under-offer.
+ */
+async function askInPassingWritableIds(
+	rows: Awaited<ReturnType<typeof rankedAskInPassingSessionRows>>,
+	principal: NarratorPrincipal,
+	signal: AbortSignal,
+): Promise<Map<string, boolean>> {
+	const verdicts = new Map<string, boolean>();
+	for (let start = 0; start < rows.length; start += ASK_IN_PASSING_WRITE_PROBE_BATCH) {
+		signal.throwIfAborted();
+		const batch = rows.slice(start, start + ASK_IN_PASSING_WRITE_PROBE_BATCH);
+		const settled = await Promise.allSettled(
+			batch.map((row) => canWriteNarrator(row, principal, { signal })),
+		);
+		settled.forEach((result, index) => {
+			verdicts.set(batch[index].id, result.status === "fulfilled" && result.value);
+		});
+	}
+	return verdicts;
+}
+
+/**
+ * GET /api/narrators/:id/ask-in-passing
+ *
+ * The ask-in-passing sessions of this conversation, live and archived.
+ *
+ * They already existed as children in the session list, but that grouping is
+ * invisible from inside a conversation — the only way back to an aside was to
+ * scroll its transcript card, which is exactly what a reader asking "what did I
+ * ask about this?" cannot do. The background-tasks panel is where a session's
+ * side work lives, so it reads them from here.
+ *
+ * Both lists share the session list's 20-per-parent budget and report truncation
+ * instead of paging: a group that big is already unreadable as a list.
+ */
+narratorRoutes.get("/:id/ask-in-passing", async (c) => {
+	const narratorId = c.req.param("id");
+	const principal = narratorPrincipalOf(c);
+	const signal = c.req.raw.signal;
+
+	// A group is owned by the session the FIRST question was asked in. Asking in
+	// passing from an aside records that host in `askInPassingGroupId`, so a
+	// nested session must list its group rather than report an empty group of one.
+	const source = await readQueryFirst(
+		db
+			.select({
+				isAskInPassing: narrators.isAskInPassing,
+				askInPassingGroupId: narrators.askInPassingGroupId,
+				parentNarratorId: narrators.parentNarratorId,
+			})
+			.from(narrators)
+			.where(eq(narrators.id, narratorId))
+			.limit(1),
+		{
+			signal,
+			diagnosticSource: "narrators.ask-in-passing.host",
+			maxRows: 1,
+			shortRead: true,
+		},
+	);
+	const hostId = source?.isAskInPassing
+		? (source.askInPassingGroupId ?? source.parentNarratorId ?? narratorId)
+		: narratorId;
+
+	// Reading a child does not imply reading the conversation it was asked in.
+	// When the group root is out of reach the answer is an empty list, not its
+	// children: their titles restate questions from a session this caller cannot
+	// open. (For a top-level host the `/:id/*` gate already checked exactly this
+	// row, so the extra read is skipped.)
+	if (hostId !== narratorId) {
+		const hostReadable = await readQueryFirst(
+			db
+				.select({ id: narrators.id })
+				.from(narrators)
+				.where(and(eq(narrators.id, hostId), narratorReadableWhere(principal)))
+				.limit(1),
+			{
+				signal,
+				diagnosticSource: "narrators.ask-in-passing.host-access",
+				maxRows: 1,
+				shortRead: true,
+			},
+		);
+		if (!hostReadable) return c.json(emptyAskInPassingSessions());
+	}
+
+	const [activeRows, archivedRows] = await Promise.all([
+		rankedAskInPassingSessionRows(hostId, [hostId, narratorId], principal, false, signal),
+		rankedAskInPassingSessionRows(hostId, [hostId, narratorId], principal, true, signal),
+	]);
+	const activePage = askInPassingSessionPage(activeRows);
+	const archivedPage = askInPassingSessionPage(archivedRows);
+	// Reading a child does not imply writing to it, and the archive endpoint gates on
+	// write — so each row carries its own answer instead of letting the panel offer a
+	// button that must fail. Only the rows actually returned are probed.
+	const canWriteById = await askInPassingWritableIds(
+		[...activePage.rows, ...archivedPage.rows],
+		principal,
+		signal,
+	);
+	const sessions = (rows: typeof activePage.rows) =>
+		rows.map((row) => askInPassingSessionResponse(row, canWriteById.get(row.id) === true));
+
+	return c.json({
+		active: sessions(activePage.rows),
+		archived: sessions(archivedPage.rows),
+		activeTruncated: activePage.truncated,
+		archivedTruncated: archivedPage.truncated,
+	});
+});
+
 // === Promote ask-in-passing narrator ===
 // Unlocks the narrator (drops the ask-in-passing label); never broadens its execution policy.
 narratorRoutes.post("/:id/promote", async (c) => {
@@ -7352,12 +7324,12 @@ narratorRoutes.post("/:id/questions/:questionId/ignore", async (c) => {
  */
 async function prepareDecision(c: Context, requestId: string) {
 	const target = await readDecisionTarget(requestId);
-	const assertStillAllowed = () =>
-		requireOwningNarratorAccess(
-			c,
-			() => resolveDecisionNarratorId(requestId, { signal: c.req.raw.signal }),
-			"write",
-		);
+	const assertStillAllowed = async () => {
+		const narratorId = await resolveDecisionNarratorId(requestId, { signal: c.req.raw.signal });
+		await requireOwningNarratorAccess(c, async () => narratorId, "write");
+		// Re-checked after any restart-recovery wait, with the narrator grant above.
+		if (narratorId) await assertCanDriveTeamCoordinator(narratorId, narratorPrincipalOf(c));
+	};
 	await assertStillAllowed();
 	return { target, assertStillAllowed };
 }
@@ -7518,6 +7490,8 @@ narratorRoutes.post("/permissions/:requestId/reflect-plan", async (c) => {
 		const narratorId = await resolveDecisionNarratorId(requestId);
 		if (!narratorId) throw new NotFoundError("Narrator", "unknown");
 		await loadNarratorForAccess(narratorId, principal, "write");
+		// The verdict resumes a coordinator's round: its project write is re-checked too.
+		await assertCanDriveTeamCoordinator(narratorId, principal);
 	};
 	void reflectPendingExitPlanMode(requestId, { assertStillAllowed }).catch((err) => {
 		logger.warn("Plan reflection request failed", {
@@ -8137,6 +8111,17 @@ narratorRoutes.get("/:id/permission-file-preview", async (c) => {
 		toolName: toolCall.toolName,
 		inputJson: toolCall.inputJson,
 	});
+});
+
+// Like the inbox, this view is private to readers of the named narrator. Never accept
+// sender or recipient filters that could expand the endpoint's scope.
+narratorRoutes.get("/:id/message-tasks", async (c) => {
+	const id = c.req.param("id");
+	// Reserved collection segments skip the router's generic /:id/* gate.
+	if (!getAuthorizedNarrator(c, id, "read")) await requireNarratorAccess(c, id, "read");
+	const { listAgentMessageTasks } = await import("../services/agent-message-task-view");
+	c.header("Cache-Control", "private, no-store");
+	return c.json(await listAgentMessageTasks(id, c.req.query("cursor"), c.req.raw.signal));
 });
 
 // === Background task routes ===

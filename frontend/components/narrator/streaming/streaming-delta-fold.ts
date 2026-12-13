@@ -37,10 +37,12 @@ function nonNegativeInteger(value: unknown): number | undefined {
 export function applyStreamingDelta(
 	blocks: StreamingBlock[],
 	event: StreamDeltaEvent | undefined,
-	isSubagent: boolean,
 ): StreamDeltaResult {
-	if (!event || event.type !== "content_block_delta" || (!isSubagent && event.subagentToolUseId))
-		return NOT_APPLIED;
+	// `subagentToolUseId` marks a delta from a subagent running UNDER this page's
+	// narrator. The narrator's own deltas never carry it — a subagent's own page
+	// receives them with the tag stripped (`narrator-dual-broadcast`) — so the tag is
+	// foreign on every page, a subagent's included (its nested subagents' deltas).
+	if (!event || event.type !== "content_block_delta" || event.subagentToolUseId) return NOT_APPLIED;
 	const delta = event.delta;
 	if (
 		!delta ||

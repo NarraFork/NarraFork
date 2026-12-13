@@ -28,7 +28,7 @@ import { isToolEditReference, type ToolEditReference } from "../tool-call/tool-e
  *
  * - `chat`     — the primary narrator panel (a cluster's protagonist).
  * - `terminal` — a terminal; narrator-bound in the dock, config-bound in a workspace.
- * - `details` / `spec` / `git` / `browser` / `tasks` / `search` — singleton narrator resources.
+ * - `details` / `spec` / `git` / `browser` / `drawio` / `tasks` / `search` — singleton narrator resources.
  * - `userchat` — the human discussion room beside this narrator (people talking to
  *   each other; its content never enters the narrator's context unless someone
  *   forwards it explicitly).
@@ -54,6 +54,7 @@ export type PanelKind =
 	| "spec"
 	| "git"
 	| "browser"
+	| "drawio"
 	| "tasks"
 	| "search"
 	| "userchat"
@@ -93,6 +94,14 @@ export type ResourcePanelKind = Exclude<
 export interface NarratorBoundPanelParams {
 	panelType: Exclude<PanelKind, "subagent" | "webview">;
 	narratorId: string;
+	/**
+	 * `drawio` only: which canvas this tab shows.
+	 *
+	 * Per-panel rather than global, because two canvas tabs may sit on two
+	 * different diagrams. Absent → the panel opens its empty state and lets the
+	 * reader pick or create one.
+	 */
+	drawioSessionId?: string;
 }
 
 /** Params carried by a multi-instance subagent session panel. */
@@ -269,15 +278,15 @@ export interface OutlinePanelParams extends OutlinePanelState {
 /**
  * Params carried by a team work item panel (multi-instance: one panel per item of the
  * coordinator's team). `itemId` is resource identity and survives serialization; the team is
- * the page's (`TeamSessionProvider`), never stored. `returning` is a one-shot request (opened
- * from a card's 退回: the reason opens at once), stripped before a layout is persisted.
+ * the page's (`TeamSessionProvider`), never stored. `revising` is a one-shot request (opened
+ * from a card's 要求修改: the text opens at once), stripped before a layout is persisted.
  */
 export interface TeamItemPanelParams {
 	panelType: "team-item";
 	itemId: string;
-	returning?: boolean;
-	/** Distinguishes one 退回 request from the next on an already open panel. */
-	returningRequestId?: string;
+	revising?: boolean;
+	/** Distinguishes one 要求修改 request from the next on an already open panel. */
+	revisingRequestId?: string;
 }
 
 /**
@@ -335,6 +344,7 @@ export const PANEL_COMPONENT: Record<PanelKind, string> = {
 	spec: "spec",
 	git: "git",
 	browser: "browser",
+	drawio: "drawio",
 	tasks: "tasks",
 	search: "search",
 	userchat: "userchat",
@@ -369,6 +379,7 @@ export const PANEL_DEFAULT_TITLE: Record<PanelKind, string> = {
 	spec: "Spec",
 	git: "Git",
 	browser: "Browser",
+	drawio: "draw.io",
 	tasks: "Tasks",
 	search: "Search",
 	userchat: "Discussion",

@@ -22,6 +22,8 @@ const baseFields = {
 	permissionMode: permissionModeSchema.optional(),
 	locale: localeSchema.optional(),
 	runContext: runContextEnum.optional(),
+	/** Execution device id; null/omitted = this server. Remote device ⇒ `cwd` is required. */
+	deviceId: z.string().max(100).optional().nullable(),
 	cwd: z.string().max(4096).optional().nullable(),
 	projectId: z.string().max(100).optional().nullable(),
 	narratorMode: narratorModeEnum.optional(),

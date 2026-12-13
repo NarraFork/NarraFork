@@ -454,7 +454,7 @@ describe("buffered knowledge hint reaches the resumed executor input", () => {
 		const toolUseId = generateId();
 		const toolCallId = generateId();
 		const messageId = generateId();
-		// A delegated run must have a real persisted delivery slot, including its exact row id.
+		// An old Agent call remains provenance only; a resumed child must not rewrite it.
 		await db.insert(narratorMessages).values({
 			id: messageId,
 			narratorId: parentNarratorId,
@@ -490,7 +490,7 @@ describe("buffered knowledge hint reaches the resumed executor input", () => {
 			model,
 			cwd: process.env.HOME,
 			autoContinuationOverride: "off",
-			// A delegated session: its run delivers to the creating call.
+			// Legacy input: preserve the old transcript mount, never reactivate result delivery.
 			runtimeRegistrationJson: {
 				version: 1,
 				run: {
@@ -500,6 +500,9 @@ describe("buffered knowledge hint reaches the resumed executor input", () => {
 			},
 			createdAt: nowIso(),
 			updatedAt: nowIso(),
+		});
+		const originBefore = await db.query.narratorToolCalls.findFirst({
+			where: eq(narratorToolCalls.id, toolCallId),
 		});
 		const text = `BUFFERED_REQUEST_MARKER inspect ${keyword}`;
 		const userId = authorized ? clearedUserId : unclearedUserId;
@@ -511,12 +514,21 @@ describe("buffered knowledge hint reaches the resumed executor input", () => {
 		});
 		await enqueueBufferedMessage(narratorId, text, undefined, null, userId);
 		// What the model is sent: the host-built history (not the rows it was built from).
-		const requests: Array<{ userText: string; history: unknown }> = [];
+		const requests: Array<{
+			userText: string;
+			history: unknown;
+			narratorId: string;
+			userId: string | null | undefined;
+			model: string;
+		}> = [];
 		const executor = spyOn(narratorExecutor, "executeAgentLoop").mockImplementation(
 			async (input) => {
 				requests.push({
 					userText: input.userText,
 					history: structuredClone(sentHistory(input.history)),
+					narratorId: input.config.narratorId,
+					userId: input.config.userId,
+					model: input.config.model,
 				});
 				return { finalText: "done", hasError: false, shouldUpdateTitle: false };
 			},
@@ -544,12 +556,25 @@ describe("buffered knowledge hint reaches the resumed executor input", () => {
 				await new Promise((resolve) => setTimeout(resolve, 5));
 			}
 			expect(requests).toHaveLength(drainInExecutor ? 2 : 1);
+			expect(requests.every((request) => request.narratorId === narratorId)).toBe(true);
 			const request = requests[requests.length - 1];
+			expect(request).toMatchObject({ narratorId, userId, model });
+			expect(
+				await db.query.narratorToolCalls.findFirst({ where: eq(narratorToolCalls.id, toolCallId) }),
+			).toEqual(originBefore);
+			const child = await narratorService.getById(narratorId);
+			expect(child.runtimeRegistrationJson?.historyPlacement).toEqual({ toolUseId });
+			expect(child.runtimeRegistrationJson?.run?.principal).toEqual({ userId });
+			expect(child.runtimeRegistrationJson?.run).not.toHaveProperty("deliverTo");
 			// The queued message and its hint are persisted rows: the history carries both.
 			expect(request.userText).toBe("");
 			const historyText = historyStrings(request.history);
 			const rows = await narratorService.getModelHistorySinceLastCompact(narratorId);
-			expect(rows.find((row) => row.role === "user")?.contentText).toBe(text);
+			expect(rows.find((row) => row.role === "user")).toMatchObject({
+				contentText: text,
+				createdBy: userId,
+				parentToolUseId: null,
+			});
 			// Prefix context updates are also sys rows; identify the knowledge hint by its block.
 			const hints = rows.filter(
 				(row) =>
@@ -562,7 +587,7 @@ describe("buffered knowledge hint reaches the resumed executor input", () => {
 			const hint = hints[0];
 			if (authorized) {
 				expect(hint?.contentText).toContain(secretEntryId);
-				expect(hint?.parentToolUseId).toBe(toolUseId);
+				expect(hint?.parentToolUseId).toBeNull();
 				expect(hint?.contentText).not.toContain("<sender");
 				expect(historyText).toContain(modelText);
 				expect(historyText).toContain(hint?.contentText ?? "");
@@ -579,6 +604,8 @@ describe("buffered knowledge hint reaches the resumed executor input", () => {
 				expect(historyText).toContain(modelText);
 				expect(JSON.stringify(request).match(/BUFFERED_REQUEST_MARKER/g)).toHaveLength(1);
 				expect(JSON.stringify(request)).not.toContain(secretEntryId);
+				expect(JSON.stringify(request)).not.toContain(`Classified charging procedure ${TAG}`);
+				expect(JSON.stringify(request)).not.toContain("the confidential procedure body");
 			}
 		} finally {
 			executor.mockRestore();

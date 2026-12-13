@@ -696,6 +696,38 @@
 			"prevId": "4c8df1ee-e212-497f-b798-8e4df0878f06",
 			"version": "7",
 			"snapshotDigest": "1015e0f37e4244442fb64ebbeb3458c562897a67991345fcef66faa35fa185f4"
+		},
+		{
+			"idx": 87,
+			"tag": "0087_scheduled_task_device",
+			"id": "fc716f91-9280-4fba-8263-6eee7ad88f04",
+			"prevId": "8b958c5e-584f-4329-9345-37753e276342",
+			"version": "7",
+			"snapshotDigest": "bd0f43d47b3afb17d06b8ef17c73714a0f6f28a24f4325d2e0caf1e165796b2a"
+		},
+		{
+			"idx": 88,
+			"tag": "0088_agent_message_tasks",
+			"id": "1e698ee5-0c52-4e74-a0e7-522cb88164df",
+			"prevId": "fc716f91-9280-4fba-8263-6eee7ad88f04",
+			"version": "7",
+			"snapshotDigest": "6ee5e0cd80c0758980052b38fe2d4ddf1b982d8fa61774afd17247f7fe0df6bd"
+		},
+		{
+			"idx": 89,
+			"tag": "0089_team_path_locks",
+			"id": "9319aa82-d7c5-4052-bcae-ec6301dd9c5a",
+			"prevId": "1e698ee5-0c52-4e74-a0e7-522cb88164df",
+			"version": "7",
+			"snapshotDigest": "b00a1a700613763f23547911e71403f3bb957e7e9fdaebc602dc16249e07dc7b"
+		},
+		{
+			"idx": 90,
+			"tag": "0090_composer_paste_attachment_chars",
+			"id": "cb83a7fa-2759-4fc6-bf3f-1821bac10ed6",
+			"prevId": "9319aa82-d7c5-4052-bcae-ec6301dd9c5a",
+			"version": "7",
+			"snapshotDigest": "5269138b180443792f071438cc39c9be73b29d72aa163fe59aa52c610d9222ce"
 		}
 	]
 }

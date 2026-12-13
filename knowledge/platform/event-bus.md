@@ -17,7 +17,7 @@ keywords:
   - auth:changed
   - 事件广播
 status: draft
-verified_at: 2c639f086aef21d60357f1e002e62767938833e8
+verified_at: c21d74fff16aad3b8372c5d10716691ccadb123b
 ---
 # 事件总线
 

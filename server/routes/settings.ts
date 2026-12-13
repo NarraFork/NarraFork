@@ -2,6 +2,12 @@ import { existsSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { BRAND_ICON_COLOR_PATTERN, BRAND_NAME_MAX_LENGTH } from "@shared/branding";
 import {
+	MAX_CUSTOM_DANGER_NAME_CHARS,
+	MAX_CUSTOM_DANGER_PATTERN_CHARS,
+	MAX_CUSTOM_DANGER_PROMPT_CHARS,
+	MAX_CUSTOM_DANGER_RULES,
+} from "@shared/custom-danger-rules";
+import {
 	noProxyRulesSchema,
 	proxyOverrideSchema,
 	proxyUrlSchema as webFetchProxyUrlSchema,
@@ -84,6 +90,7 @@ import { isLegacyTokenDancePrefixAllowed } from "../lib/settings/tokendance-pref
 import { updateSourceSettingsSchema } from "../lib/settings/update-source";
 import { settingsUpdateLock } from "../lib/settings/write-lock";
 import { mergeSpeechSettingsPatch, redactSpeechSettings } from "../lib/speech-settings";
+import { DEFAULT_CLAUDE_CLI_VERSION, isValidClaudeCliVersion } from "../lib/user-agent";
 import {
 	blacklistDirEntrySchema,
 	codexTierOrderSchema,
@@ -499,6 +506,19 @@ export const updateSettingsSchema = z
 				permissionRuleAutoApprove: z.boolean(),
 				questionReflectionTimeoutMs: z.number().int().min(10000).max(3600000),
 				dangerReflectionLevel: dangerReflectionLevelSchema,
+				dangerReflectionRules: z
+					.array(
+						z.object({
+							id: z.string().min(1).max(128),
+							name: z.string().max(MAX_CUSTOM_DANGER_NAME_CHARS).optional(),
+							pattern: z.string().min(1).max(MAX_CUSTOM_DANGER_PATTERN_CHARS),
+							severity: z.enum(["low", "medium", "high", "critical"]),
+							prompt: z.string().min(1).max(MAX_CUSTOM_DANGER_PROMPT_CHARS),
+							enabled: z.boolean(),
+						}),
+					)
+					.max(MAX_CUSTOM_DANGER_RULES)
+					.optional(),
 				dangerReflectionEnabled: z.boolean(),
 				dangerSkipReadOnlyConfirmations: z.boolean(),
 				autoContinuationMode: z.enum(["always", "blockStop", "protectedOnly", "off"]),
@@ -583,6 +603,7 @@ export const updateSettingsSchema = z
 					})
 					.optional(),
 				autoCompactKeepPairs: z.number().int().min(1).max(25).optional(),
+				compactMaxRetries: z.number().int().min(-1),
 				queueDuringCompaction: z.boolean().optional(),
 				browserProxy: proxyOverrideSchema,
 				notificationPolicy: z.object({ allowSend: z.boolean().optional() }).optional(),
@@ -749,6 +770,14 @@ export const updateSettingsSchema = z
 		clientFingerprint: z
 			.object({
 				installationId: z.string().uuid().optional(),
+				// "" clears the override and falls back to the built-in default.
+				claudeCliVersion: z
+					.string()
+					.trim()
+					.refine((value) => value === "" || isValidClaudeCliVersion(value), {
+						message: "Claude Code CLI version must look like 2.1.280",
+					})
+					.optional(),
 			})
 			.partial()
 			.optional(),
@@ -975,6 +1004,28 @@ function publicAuthSettings(auth: NarraForkSettings["auth"]) {
 	return rest;
 }
 
+/**
+ * The fingerprint group as the settings page should read it.
+ *
+ * The disk loader merges the settings file without applying the PATCH schema, so a
+ * hand-edited file can carry a version that is not a string. The request path already
+ * falls back for such a value; report the same state here (absent) so the page shows the
+ * built-in default instead of a value the wire never uses — and never hands a non-string
+ * to the editor, which would fail to render.
+ */
+function normalizeClientFingerprintForResponse(
+	fingerprint: NarraForkSettings["clientFingerprint"],
+): NarraForkSettings["clientFingerprint"] {
+	if (!fingerprint || typeof fingerprint !== "object") return undefined;
+	const { claudeCliVersion, ...rest } = fingerprint as Record<string, unknown>;
+	return {
+		...rest,
+		...(isValidClaudeCliVersion(claudeCliVersion)
+			? { claudeCliVersion: claudeCliVersion.trim() }
+			: {}),
+	} as NarraForkSettings["clientFingerprint"];
+}
+
 async function buildSettingsResponse(
 	source: NarraForkSettings,
 	extra?: { serverRestarting?: boolean; newUrl?: string; admin?: boolean },
@@ -1038,6 +1089,10 @@ async function buildSettingsResponse(
 		vnet: maskVNetSettings(source.vnet),
 		speech: redactSpeechSettings(source.speech),
 		search: maskSearchSettings(source.search),
+		clientFingerprint: normalizeClientFingerprintForResponse(source.clientFingerprint),
+		// The built-in CLI version, so the settings page can show what an empty
+		// `clientFingerprint.claudeCliVersion` falls back to.
+		defaultClaudeCliVersion: DEFAULT_CLAUDE_CLI_VERSION,
 		// Executable-plugin providers, grouped per provider prefix. Read straight from
 		// the in-memory registry; no plugin process is started to build this.
 		pluginProviderModelsGrouped: listPluginProviderModelGroups(pluginProviderRegistry),
@@ -1798,6 +1853,10 @@ settingsRoutes.patch("/", requireAdmin, async (c) => {
 
 		// Deep merge from an isolated snapshot so validation/migration cannot mutate the singleton.
 		const merged = structuredClone(current) as NarraForkSettings;
+		// An emptied version field means "use the built-in default". Remember it here and
+		// drop the key after the merge below, which would otherwise carry the old value
+		// forward from `current`.
+		const clearClaudeCliVersion = validated.clientFingerprint?.claudeCliVersion === "";
 		for (const key of Object.keys(validated) as Array<keyof typeof validated>) {
 			const val = validated[key];
 			if (
@@ -1856,6 +1915,9 @@ settingsRoutes.patch("/", requireAdmin, async (c) => {
 				// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
 				(merged as any)[key] = val;
 			}
+		}
+		if (clearClaudeCliVersion && merged.clientFingerprint) {
+			delete merged.clientFingerprint.claudeCliVersion;
 		}
 
 		const oauthExternalWebSocketChanged =

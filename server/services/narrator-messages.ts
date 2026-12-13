@@ -67,6 +67,7 @@ import {
 	COMPACT_SUMMARY_BUDGET_EXCEEDED,
 	type CompactSummaryReadResult,
 	storedCompactDetail,
+	storedSegmentCompactDetail,
 } from "../lib/db-worker/compact-summary-query";
 import { DISPLAY_PAGE_LIMITS } from "../lib/db-worker/display-page-protocol";
 import { runReadTask, WorkersUnavailableError } from "../lib/db-worker/pool";
@@ -102,14 +103,11 @@ import {
 	type LoadModelHistoryOptions,
 	loadModelHistorySource,
 } from "./agent-runtime/model-history-source";
-import { isRunHeldForDisplay, listRunHolds } from "./agent-runtime/ownership";
 import {
 	AWAIT_AGENT_RESOLVED_FIELD,
 	type AwaitAgentResolution,
 	attachAwaitAgentNarratorIds,
-	attachTakenOverFlags,
 	resolveAwaitAgentIdsForToolCalls,
-	TAKEN_OVER_FIELD,
 } from "./await-agent-resolution";
 import { liveCompactProgress } from "./compact-live-state";
 import { resolveNarratorMessageOnlyRevert } from "./file-history-policy";
@@ -2522,17 +2520,6 @@ export interface SubagentActivity {
 	 */
 	fileChanges?: SubagentFileChanges;
 	/**
-	 * The child is currently TAKEN OVER by the user, so the parent's tool call is
-	 * blocked until the user stops it (the run hold in `agent-runtime/ownership.ts`).
-	 *
-	 * Carried on the activity snapshot because that snapshot is the reconnect
-	 * catch-up channel: without it a client that reconnects mid-takeover would keep
-	 * showing a plain "running" card, which is exactly the stalled-and-silent state
-	 * the flag exists to surface. Absent (rather than `false`) in the normal case so
-	 * the payload does not grow for every card.
-	 */
-	takenOver?: boolean;
-	/**
 	 * The helpers this subagent launched itself (its one nested level), so the card on the
 	 * primary's page shows them and which one waits for a person. Absent when it has none.
 	 * Height-AFFECTING on the client: the card lists these rows.
@@ -2686,14 +2673,6 @@ async function buildSubagentActivities(
 			...(fileChangesByNarrator.has(owner.subagentNarratorId)
 				? { fileChanges: fileChangesByNarrator.get(owner.subagentNarratorId) }
 				: {}),
-			// Synchronous in-memory read (no query); omitted when false so the common
-			// snapshot stays the same size it was.
-			//
-			// `…ForDisplay`, not `isTakenOver`: after the user stops a takeover on a
-			// still-working subagent the release is DEFERRED to its loop end, and the
-			// takeover set stays populated on purpose. Reading the raw set here re-lit
-			// the badge on every page load in that window.
-			...(isRunHeldForDisplay(owner.subagentNarratorId) ? { takenOver: true } : {}),
 			...(nestedByNarrator.has(owner.subagentNarratorId)
 				? { nested: nestedByNarrator.get(owner.subagentNarratorId) }
 				: {}),
@@ -3268,9 +3247,8 @@ async function buildTreeFromTopLevelRefs(
 	// A still-waiting Await knows its target only as a selector; resolve it so the
 	// row can open the child's session before the wait returns.
 	const awaitAgentIds = await resolveAwaitAgentIdsForMessages([...topMessages, ...childMessages]);
-	const result = attachTakenOverFlags(
-		await attachSendTargetDetails(attachAwaitAgentNarratorIds(enriched, awaitAgentIds)),
-		collectTakenOverToolUseIds(activities, awaitAgentIds),
+	const result = await attachSendTargetDetails(
+		attachAwaitAgentNarratorIds(enriched, awaitAgentIds),
 	);
 	assertDisplayReadActive(signal, deadlineAt);
 	const elapsedMs = Math.round(performance.now() - started);
@@ -3287,37 +3265,6 @@ async function buildTreeFromTopLevelRefs(
 			projectionMs: Math.round(performance.now() - summarizedAt),
 		});
 	return result;
-}
-
-/**
- * The tool calls on this page whose target subagent is currently taken over.
- *
- * Reuses facts ALREADY in hand — no extra query:
- *   - `activities`   → an Agent/Task/Send card's child narrator id
- *   - `awaitAgentIds`→ a running `Await({type:"agent"})`'s resolved child id
- *
- * Takeover authority is the in-memory Set (the run hold in `agent-runtime/ownership.ts`), so the
- * membership test is synchronous. A finished Await needs no flag: its output
- * already states `taken_over` in words.
- *
- * Uses the DISPLAY list, which excludes subagents whose release is merely
- * deferred to their loop end — see `isTakeoverReleasePending`.
- */
-function collectTakenOverToolUseIds(
-	activities: ReadonlyMap<string, SubagentActivity>,
-	awaitAgentIds: ReadonlyMap<string, AwaitAgentResolution>,
-): Set<string> {
-	const flagged = new Set<string>();
-	const takenOver = new Set(listRunHolds().filter(isRunHeldForDisplay));
-	if (takenOver.size === 0) return flagged;
-	for (const [toolUseId, activity] of activities) {
-		const child = activity.subagentNarratorId;
-		if (child && takenOver.has(child)) flagged.add(toolUseId);
-	}
-	for (const [toolUseId, child] of awaitAgentIds) {
-		if (takenOver.has(child.id)) flagged.add(toolUseId);
-	}
-	return flagged;
 }
 
 /**
@@ -3361,12 +3308,7 @@ async function resolveAwaitAgentIdsForMessages(
  * import cycle with `narrator-service` (importing it from a test would evaluate
  * that cycle and fail at module init).
  */
-export {
-	AWAIT_AGENT_RESOLVED_FIELD,
-	attachAwaitAgentNarratorIds,
-	attachTakenOverFlags,
-	TAKEN_OVER_FIELD,
-};
+export { AWAIT_AGENT_RESOLVED_FIELD, attachAwaitAgentNarratorIds };
 
 function toolMessageRefExists(narratorId: string | AnyColumn): SQL<boolean> {
 	// Keep the outer table qualification literal. Drizzle strips Column qualifiers
@@ -3483,14 +3425,25 @@ function getToolCallDetailTx(
 // ── narratorMessages object ────────────────────────────────────────────────
 
 function withLiveCompactDetail(
+	narratorId: string,
 	messageId: string,
 	detail: CompactMessageDetail,
 ): CompactMessageDetail {
 	const live = detail.status === "compacting" ? liveCompactProgress.get(messageId) : undefined;
-	if (!live) return detail;
+	if (
+		!live ||
+		live.narratorId !== narratorId ||
+		(detail.attempt !== undefined && live.attempt !== detail.attempt)
+	) {
+		return detail;
+	}
 	return {
 		...detail,
 		model: live.model || detail.model,
+		attempt: live.attempt ?? detail.attempt,
+		pendingModel: live.pendingModel,
+		canChangeModel: live.canChangeModel,
+		streamVersion: live.streamVersion,
 		startedAt: live.startedAt,
 		finishedAt: undefined,
 		reasoningEffort: live.reasoningEffort,
@@ -3501,6 +3454,31 @@ function withLiveCompactDetail(
 		outputTruncated: live.outputTruncated,
 		thinkingTruncated: live.thinkingTruncated,
 	};
+}
+
+async function readSqliteCompactSummaryDetail(
+	narratorId: string,
+	messageId: string,
+	signal: AbortSignal,
+	segment?: boolean,
+): Promise<CompactMessageDetail> {
+	const sqlite = modelHistoryDatabase.sqlite;
+	if (!sqlite.filename || sqlite.filename === ":memory:" || sqlite.inTransaction) {
+		throw new WorkersUnavailableError("requires_committed_file");
+	}
+	const result = await runReadTask<CompactSummaryReadResult>(
+		sqlite.filename,
+		{ kind: "compactSummary", narratorId, messageId, fromBlocks: blockReadsEnabled(), segment },
+		{ timeoutMs: 10_000, signal },
+	).catch((err: unknown) => {
+		if (err instanceof Error && "code" in err && err.code === COMPACT_SUMMARY_BUDGET_EXCEEDED) {
+			throw new AppError(err.message, 413, COMPACT_SUMMARY_BUDGET_EXCEEDED);
+		}
+		throw err;
+	});
+	signal.throwIfAborted();
+	if ("notFound" in result) throw new NotFoundError(result.notFound, messageId);
+	return withLiveCompactDetail(narratorId, messageId, result.detail);
 }
 
 const narratorMessageQueriesUnlocked = {
@@ -4321,6 +4299,7 @@ const narratorMessageQueriesUnlocked = {
 		opts: {
 			afterSeq?: number;
 			beforeSeq?: number;
+			aroundSeq?: number;
 			limit?: number;
 			messageVersion?: number;
 			signal?: AbortSignal;
@@ -4329,14 +4308,24 @@ const narratorMessageQueriesUnlocked = {
 		const deadlineAt = Date.now() + 10_000;
 		assertDisplayReadActive(opts.signal, deadlineAt);
 		const limit = Math.min(Math.max(Math.trunc(opts.limit ?? 100), 1), 100);
+		const hasAroundSeq =
+			opts.afterSeq == null &&
+			opts.beforeSeq == null &&
+			opts.aroundSeq != null &&
+			Number.isFinite(opts.aroundSeq);
+		const aroundTarget = hasAroundSeq ? Math.trunc(opts.aroundSeq as number) : undefined;
+		const aroundBeforeLimit = hasAroundSeq ? Math.min(20, Math.floor(limit / 4)) : 0;
+		const aroundAfterLimit = hasAroundSeq ? Math.max(1, limit - aroundBeforeLimit) : 0;
 		// A lazy fork only materialized the refs after its parent's last compact.
-		// Reading older than `beforeSeq` means reading rows BELOW it, so the backfill
-		// must cover the whole requested page — and it must happen BEFORE the
-		// messageVersion snapshot below: materializing refs bumps the version, and
-		// the page's own consistency check would otherwise fire on the backfill it
-		// itself triggered.
+		// Reading older than `beforeSeq` (or around `aroundSeq`) means reading rows
+		// BELOW it, so the backfill must cover the whole requested page — and it must
+		// happen BEFORE the messageVersion snapshot below: materializing refs bumps
+		// the version, and the page's own consistency check would otherwise fire on
+		// the backfill it itself triggered.
 		if (opts.beforeSeq != null && Number.isFinite(opts.beforeSeq)) {
 			await ensureRefsCoverSeq(narratorId, Math.trunc(opts.beforeSeq as number) - limit);
+		} else if (aroundTarget != null) {
+			await ensureRefsCoverSeq(narratorId, aroundTarget - aroundBeforeLimit);
 		}
 		// The version check below is an optimistic-concurrency guard, and on a live
 		// narrator it loses often: every committed block, tool completion and child
@@ -4409,6 +4398,32 @@ const narratorMessageQueriesUnlocked = {
 			}
 
 			const loadWindow = async () => {
+				if (aroundTarget != null) {
+					const [olderRows, newerRows] = await Promise.all([
+						db
+							.select({ messageId: narratorMessageRefs.messageId, seq: narratorMessageRefs.seq })
+							.from(narratorMessageRefs)
+							.where(and(...baseConditions, lt(narratorMessageRefs.seq, aroundTarget)))
+							.orderBy(desc(narratorMessageRefs.seq))
+							.limit(aroundBeforeLimit + 1),
+						db
+							.select({ messageId: narratorMessageRefs.messageId, seq: narratorMessageRefs.seq })
+							.from(narratorMessageRefs)
+							.where(and(...baseConditions, gte(narratorMessageRefs.seq, aroundTarget)))
+							.orderBy(asc(narratorMessageRefs.seq))
+							.limit(aroundAfterLimit + 1),
+					]);
+					const hasOlderAround = olderRows.length > aroundBeforeLimit;
+					const hasNewerAround = newerRows.length > aroundAfterLimit;
+					const olderSlice = hasOlderAround ? olderRows.slice(0, aroundBeforeLimit) : olderRows;
+					olderSlice.reverse();
+					const newerSlice = hasNewerAround ? newerRows.slice(0, aroundAfterLimit) : newerRows;
+					return {
+						pageRows: [...olderSlice, ...newerSlice],
+						hasMoreInDirection: hasNewerAround,
+						hasOlderAround,
+					};
+				}
 				const refRows = await db
 					.select({ messageId: narratorMessageRefs.messageId, seq: narratorMessageRefs.seq })
 					.from(narratorMessageRefs)
@@ -4420,9 +4435,9 @@ const narratorMessageQueriesUnlocked = {
 				// Descending queries return newest-first; flip to the ascending order the
 				// exact-layout builder always consumes.
 				if (!ascending) pageRows.reverse();
-				return { pageRows, hasMoreInDirection };
+				return { pageRows, hasMoreInDirection, hasOlderAround: false };
 			};
-			const { pageRows, hasMoreInDirection } = await loadWindow();
+			const { pageRows, hasMoreInDirection, hasOlderAround } = await loadWindow();
 			// Most version bumps on a live narrator rewrite bodies in place (a block
 			// commit, a tool result, a child row's parent bump) and leave the page's
 			// ordered top-level ids untouched. Such a page is not torn: its content is
@@ -4445,6 +4460,7 @@ const narratorMessageQueriesUnlocked = {
 				const current = await loadWindow();
 				if (
 					current.hasMoreInDirection !== hasMoreInDirection ||
+					current.hasOlderAround !== hasOlderAround ||
 					!sameTransportWindow(pageRows, current.pageRows)
 				)
 					throw drift();
@@ -4462,7 +4478,9 @@ const narratorMessageQueriesUnlocked = {
 				const hasPrevBelowEmptyWindow =
 					opts.beforeSeq != null && Number.isFinite(opts.beforeSeq)
 						? await hasUnmaterializedRefsBelow(narratorId, Math.trunc(opts.beforeSeq))
-						: false;
+						: aroundTarget != null
+							? await hasUnmaterializedRefsBelow(narratorId, aroundTarget)
+							: false;
 				return {
 					messages: [],
 					minSeq: null,
@@ -4504,7 +4522,10 @@ const narratorMessageQueriesUnlocked = {
 			// the lazy-aware probe keeps hasPrev true until the lineage is exhausted.
 			const probeUnmaterializedBelow = async (): Promise<boolean> =>
 				minSeq != null && (await hasUnmaterializedRefsBelow(narratorId, minSeq));
-			if (ascending) {
+			if (aroundTarget != null) {
+				hasPrev = hasOlderAround || (await probeUnmaterializedBelow());
+				hasNext = hasMoreInDirection;
+			} else if (ascending) {
 				// Ascending page after `afterSeq`: more-in-direction means newer rows
 				// remain; probe once (indexed LIMIT 1) for anything older than the window.
 				hasNext = hasMoreInDirection;
@@ -4753,17 +4774,13 @@ const narratorMessageQueriesUnlocked = {
 		]);
 		attachSubagentActivities(topMsgs, topActivities);
 		const awaitAgentIds = await resolveAwaitAgentIdsForMessages([...topMsgs, ...childMsgs]);
-		const takenOverToolUseIds = collectTakenOverToolUseIds(topActivities, awaitAgentIds);
-		const tree = attachTakenOverFlags(
-			attachAwaitAgentNarratorIds(
-				enrichToolUseBlocks(
-					filterExitPlanBeforePlanCompact(
-						truncateToolIO(buildMessageTree([...topMsgs, ...childMsgs])),
-					),
+		const tree = attachAwaitAgentNarratorIds(
+			enrichToolUseBlocks(
+				filterExitPlanBeforePlanCompact(
+					truncateToolIO(buildMessageTree([...topMsgs, ...childMsgs])),
 				),
-				awaitAgentIds,
 			),
-			takenOverToolUseIds,
+			awaitAgentIds,
 		);
 
 		const newTopToolUseIdSet = new Set(newTopToolUseIds);
@@ -4785,12 +4802,9 @@ const narratorMessageQueriesUnlocked = {
 		return {
 			topLevel: await attachSendTargetDetails(tree),
 			orphanChildren: await attachSendTargetDetails(
-				attachTakenOverFlags(
-					attachAwaitAgentNarratorIds(
-						enrichToolUseBlocks(truncateToolIO(orphanChildren)),
-						awaitAgentIds,
-					),
-					takenOverToolUseIds,
+				attachAwaitAgentNarratorIds(
+					enrichToolUseBlocks(truncateToolIO(orphanChildren)),
+					awaitAgentIds,
 				),
 			),
 			subagentActivities,
@@ -4828,24 +4842,34 @@ const narratorMessageQueriesUnlocked = {
 		if (modelHistoryDatabase.activeDatabaseBackend !== "sqlite") {
 			return narratorMessageQueriesUnlocked.getCompactSummary(narratorId, messageId);
 		}
-		const sqlite = modelHistoryDatabase.sqlite;
-		if (!sqlite.filename || sqlite.filename === ":memory:" || sqlite.inTransaction) {
-			throw new WorkersUnavailableError("requires_committed_file");
+		return readSqliteCompactSummaryDetail(narratorId, messageId, signal);
+	},
+
+	async readSegmentCompactSummaryDetail(
+		narratorId: string,
+		messageId: string,
+		signal: AbortSignal,
+	) {
+		signal.throwIfAborted();
+		if (modelHistoryDatabase.activeDatabaseBackend === "sqlite") {
+			return readSqliteCompactSummaryDetail(narratorId, messageId, signal, true);
 		}
 
-		const result = await runReadTask<CompactSummaryReadResult>(
-			sqlite.filename,
-			{ kind: "compactSummary", narratorId, messageId, fromBlocks: blockReadsEnabled() },
-			{ timeoutMs: 10_000, signal },
-		).catch((err: unknown) => {
-			if (err instanceof Error && "code" in err && err.code === COMPACT_SUMMARY_BUDGET_EXCEEDED) {
-				throw new AppError(err.message, 413, COMPACT_SUMMARY_BUDGET_EXCEEDED);
-			}
-			throw err;
-		});
+		const msg = fillBody(
+			await db.query.narratorMessages.findFirst({
+				where: and(
+					eq(narratorMessages.id, messageId),
+					eq(narratorMessages.narratorId, narratorId),
+					eq(narratorMessages.role, "user"),
+				),
+				...bodyColumns({ id: true, contentJson: true, createdAt: true }),
+			}),
+		);
 		signal.throwIfAborted();
-		if ("notFound" in result) throw new NotFoundError(result.notFound, messageId);
-		return withLiveCompactDetail(messageId, result.detail);
+		if (!msg) throw new NotFoundError("Message", messageId);
+		const detail = storedSegmentCompactDetail(msg.contentJson, msg.createdAt);
+		if (!detail) throw new NotFoundError("CompactSummary", messageId);
+		return withLiveCompactDetail(narratorId, messageId, detail);
 	},
 
 	async getCompactSummary(narratorId: string, messageId: string) {
@@ -4944,6 +4968,7 @@ const narratorMessageQueriesUnlocked = {
 				(msg.tokensIn != null ? (msg.contextPercent ?? undefined) : undefined);
 
 			return withLiveCompactDetail(
+				narratorId,
 				messageId,
 				storedCompactDetail(compactBlock, { contextPercentBefore, contextPercentAfter, canRetry }),
 			);

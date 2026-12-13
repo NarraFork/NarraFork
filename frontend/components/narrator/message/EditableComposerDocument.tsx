@@ -1,4 +1,5 @@
 import { usePromptOptimize } from "@frontend/hooks/usePromptOptimize";
+import { useUserPreferences } from "@frontend/hooks/useUserPreferences";
 import { readBoundedBlob } from "@frontend/lib/bounded-blob";
 import { REMOTE_BUILD } from "@frontend/lib/build-target";
 import { ActionIcon, Box, Button, Group, Modal, Stack, Text, Tooltip } from "@mantine/core";
@@ -69,8 +70,16 @@ export interface EditableComposerDocumentProps {
 }
 
 /** One controller for historical and queued user edits; resources survive deletion/undo. */
+function countTextFiles(document: ComposerDocument | undefined) {
+	return document?.assets.filter((asset) => asset.kind === "textFile").length ?? 0;
+}
+
 export function EditableComposerDocument(props: EditableComposerDocumentProps) {
 	const { t } = useTranslation("narrator");
+	// Editing a message keeps the same paste rule as sending one: a huge paste becomes a
+	// text attachment there too, instead of a caret jump inside the edited document.
+	const { data: userPreferences } = useUserPreferences();
+	const pasteAttachmentChars = userPreferences?.composerPasteAttachmentChars;
 	const initial = useRef(props);
 	const latest = useRef(props);
 	latest.current = props;
@@ -97,20 +106,26 @@ export function EditableComposerDocument(props: EditableComposerDocumentProps) {
 	const [fullscreen, setFullscreen] = useState(false);
 	const [quoteDetail, setQuoteDetail] = useState<ComposerQuote | null>(null);
 	const [mediaPreviewId, setMediaPreviewId] = useState<string>();
+	const [textPreviewId, setTextPreviewId] = useState<string>();
 	const previewAsset = document?.assets.find((asset) => asset.id === mediaPreviewId);
 	const previewResource = previewAsset ? session?.bindings.get(previewAsset.id) : undefined;
+	const textPreviewAsset = document?.assets.find((asset) => asset.id === textPreviewId);
+	const textPreviewResource = textPreviewAsset
+		? session?.bindings.get(textPreviewAsset.id)
+		: undefined;
 	// The nested viewer owns Escape before fullscreen's document listener sees it.
 	useEffect(() => {
-		if (!mediaPreviewId) return;
+		if (!mediaPreviewId && !textPreviewId) return;
 		const close = (event: globalThis.KeyboardEvent) => {
 			if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
 			event.preventDefault();
 			event.stopPropagation();
 			setMediaPreviewId(undefined);
+			setTextPreviewId(undefined);
 		};
 		window.addEventListener("keydown", close, true);
 		return () => window.removeEventListener("keydown", close, true);
-	}, [mediaPreviewId]);
+	}, [mediaPreviewId, textPreviewId]);
 	// 原地 position: fixed 全屏(保住光标/撤销栈);中和祖先层叠上下文,
 	// 否则全屏框会画在 AppShell 导航栏/顶栏之下。
 	const fullscreenBoxRef = useRef<HTMLDivElement>(null);
@@ -428,6 +443,14 @@ export function EditableComposerDocument(props: EditableComposerDocumentProps) {
 				onClose={() => setQuoteDetail(null)}
 				onJump={(quote) => revealComposerQuote(dock, quote, editor.current?.getElement() ?? null)}
 			/>
+			{textPreviewAsset && textPreviewResource instanceof File && (
+				<ComposerTextAttachmentPreview
+					key={textPreviewAsset.id}
+					file={textPreviewResource}
+					name={textPreviewAsset.name}
+					onClose={() => setTextPreviewId(undefined)}
+				/>
+			)}
 			{previewAsset &&
 				previewResource &&
 				(previewAsset.kind === "audio" || previewAsset.kind === "video") &&
@@ -492,14 +515,24 @@ export function EditableComposerDocument(props: EditableComposerDocumentProps) {
 					props.onKeyDown?.(event);
 				}}
 				onPasteFiles={(files) => void addFiles(files)}
+				pasteAttachmentChars={pasteAttachmentChars}
+				canPasteAttachment={() =>
+					!latest.current.disabled &&
+					!inserting.current &&
+					countTextFiles(editor.current?.getDocument() ?? session?.document) < MAX_QUEUED_TEXT_FILES
+				}
 				onOpenQuote={setQuoteDetail}
 				onOpenFile={(reference) => {
 					if (fileScope.openFile) fileScope.openFile(reference);
 					else revealQuotedFile(dock, reference);
 				}}
 				onOpenAttachment={(asset) => {
-					if ((asset.kind === "audio" || asset.kind === "video") && session?.bindings.has(asset.id))
-						setMediaPreviewId(asset.id);
+					const binding = session?.bindings.get(asset.id);
+					if (!binding) return;
+					if (asset.kind === "audio" || asset.kind === "video") setMediaPreviewId(asset.id);
+					// A text attachment added in this editor exists only here (a long paste, for
+					// one), so the reader must be able to check its content before saving.
+					else if (asset.kind === "textFile" && binding instanceof File) setTextPreviewId(asset.id);
 				}}
 				onOpenImage={(asset) => {
 					const resource = resources.get(asset.id);

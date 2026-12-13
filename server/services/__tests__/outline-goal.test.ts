@@ -416,7 +416,6 @@ describe("the queue consumers run it", () => {
 			text: "start",
 			locale: "en",
 			principal: owner,
-			foreground: true,
 		});
 		expect((await run.terminal).hasError).toBe(false);
 		// The first pass, then exactly one more for the goal: continuation is off.

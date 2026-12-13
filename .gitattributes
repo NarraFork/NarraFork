@@ -3,5 +3,9 @@
 drizzle/** text eol=lf
 drizzle-postgres/** text eol=lf
 
+# Schema snapshots are generated; SQL migrations and journals remain reviewable.
+drizzle/meta/*_snapshot.json linguist-generated=true
+drizzle-postgres/meta/current_snapshot.json linguist-generated=true
+
 # Generated Go is compared byte for byte by `generate-executor-protocol.ts --check` and gofmt -l.
 remote-executor/internal/protocol/*_gen.go text eol=lf

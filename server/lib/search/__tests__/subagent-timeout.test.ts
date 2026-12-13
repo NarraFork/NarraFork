@@ -10,8 +10,8 @@ let fallbackCalls = 0;
 const originalFetch = globalThis.fetch;
 const snapshot = structuredClone(settings);
 
-mock.module("../../../services/subagent-runner", () => ({
-	runSubagent: async (input: { signal: AbortSignal }) => {
+mock.module("../subagent-probe", () => ({
+	runScopedSearch: async (_channel: unknown, input: { signal: AbortSignal }) => {
 		started.resolve();
 		try {
 			await new Promise<never>((_resolve, reject) => {

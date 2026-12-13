@@ -211,17 +211,6 @@ const blockedEntries: Array<[string, () => Promise<unknown>]> = [
 				locale: "en",
 			}),
 	],
-	[
-		"publish child",
-		() =>
-			session.updateToolCallConclusion({
-				subagentId: CHILD,
-				parentNarratorId: ROOT,
-				toolUseId: "tool",
-				finalText: "done",
-				hasError: false,
-			}),
-	],
 ];
 
 describe("exclusive revert blocks every service entry before writes", () => {
@@ -953,10 +942,9 @@ test("complete finally remains busy after _loopRunning and alive clear", async (
 	expect(state.hasNarratorAdmissionWork(ROOT)).toBe(false);
 });
 
-test("interrupt waits for background child publication without changing parent normal busy", async () => {
+test("parent revert neither waits for a running child nor lets it mutate the reserved parent", async () => {
 	const entered = deferred();
 	const publish = deferred();
-	// A background child run of this root: the revert must cancel the run itself.
 	const owner = ownership.tryClaimExecution(CHILD, "run");
 	if (!owner) throw new Error("Missing child run owner");
 	runOwners.push(owner);
@@ -970,25 +958,21 @@ test("interrupt waits for background child publication without changing parent n
 	const work = state.withNarratorWorkAdmission(CHILD, async () => {
 		entered.resolve();
 		await publish.promise;
-		await deliverInjection(ROOT, { source: "test", content: "child publication" });
+		await expect(
+			await captureWorkerRejection(
+				deliverInjection(ROOT, { source: "test", content: "child publication" }),
+			),
+		).toMatchObject(rejection);
 	});
 	await entered.promise;
 	expect(state.isNarratorRuntimeBusy(ROOT)).toBe(false);
-	await expect(await captureWorkerRejection(acquire())).toMatchObject({
-		code: "NARRATOR_REVERT_BUSY",
-	});
-	const aborted = new Promise<void>((resolve) =>
-		controller.signal.addEventListener("abort", () => resolve(), { once: true }),
-	);
-	const exclusive = acquire(true);
-	await aborted;
+	const release = await acquire();
+	expect(controller.signal.aborted).toBe(false);
 	expect(state.isNarratorRevertAdmissionBlocked(ROOT)).toBe(true);
 	publish.resolve();
 	await work;
-	await exclusive;
-	expect((await db.select().from(narratorMessages))[0]?.contentText).toBe("child publication");
-	// This fixture installs a control without a run finalizer; its publication work
-	// has finished, so end the fixture owner before afterEach waits for real runs.
+	expect(await db.select().from(narratorMessages)).toHaveLength(0);
+	release();
 	owner.release();
 });
 
@@ -1027,6 +1011,9 @@ test("reverting the primary leaves a background subagent running", async () => {
 	const child = state.withNarratorWorkAdmission(CHILD, async () => {
 		entered.resolve();
 		await finish.promise;
+		await state.withNarratorWorkAdmission(CHILD, async () => {
+			expect(state.isNarratorRevertAdmissionBlocked(CHILD)).toBe(false);
+		});
 	});
 	await entered.promise;
 	const signal = new AbortController();
@@ -1044,12 +1031,11 @@ test("reverting the primary leaves a background subagent running", async () => {
 		expect(granted.timedOut).toBe(false);
 		if (!granted.release) throw new Error("Revert admission was not granted");
 		expect(state.isNarratorRevertAdmissionBlocked(ROOT)).toBe(true);
-		let continued = false;
-		await state.withNarratorWorkAdmission(CHILD, async () => {
-			continued = true;
-			expect(state.isNarratorRevertAdmissionBlocked(CHILD)).toBe(false);
-		});
-		expect(continued).toBe(true);
+		await expect(
+			await captureWorkerRejection(state.withNarratorStartAdmission(CHILD, async () => {})),
+		).toMatchObject(rejection);
+		finish.resolve();
+		await child;
 		granted.release();
 	} finally {
 		signal.abort(new Error("test cleanup"));

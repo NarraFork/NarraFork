@@ -2,21 +2,18 @@ import { PROJECT_TEAM_CARDS_LIMIT, type TeamCard } from "@shared/project-overvie
 import type {
 	TeamActivityPage,
 	TeamApprovalsResponse,
+	TeamBaseBranchesResponse,
 	TeamBoardColumn,
 	TeamBoardColumnPage,
 	TeamDetail,
-	TeamGithubPinResponse,
 	TeamListResponse,
 	TeamMembersResponse,
 	TeamPageSummary,
-	TeamPrMergeMethod,
+	TeamPathLocksResponse,
 	TeamRunningResponse,
 	TeamSettingsPatch,
 	TeamWorkFileDiff,
 	TeamWorkItemDetail,
-	TeamWorkMergeResponse,
-	TeamWorkPrRefreshResponse,
-	TeamWorkReturnResponse,
 	TeamWorkStatsResponse,
 } from "@shared/project-teams";
 import { TEAM_CONVERSATION_EVENT_KINDS } from "@shared/project-teams";
@@ -71,6 +68,11 @@ export const teamsApi = {
 				limit: PROJECT_TEAM_CARDS_LIMIT,
 			})}`,
 		),
+	/** P3a: the project repository's branches for a new team's base picker (project read). */
+	getTeamBaseBranches: (projectId: string, signal?: AbortSignal) =>
+		request<TeamBaseBranchesResponse>(`/projects/${encodeURIComponent(projectId)}/teams/branches`, {
+			signal,
+		}),
 	createProjectTeam: (projectId: string, payload: CreateTeamPayload) =>
 		request<TeamDetail>(`/projects/${encodeURIComponent(projectId)}/teams`, {
 			method: "POST",
@@ -156,48 +158,13 @@ export const teamsApi = {
 		request<TeamWorkFileDiff>(
 			`${teamBase(projectId, teamId)}/work/${encodeURIComponent(itemId)}/diff${query({ path })}`,
 		),
-	/** Send a work item in review or ready back to work with a reason (members). */
-	returnTeamWorkItem: (projectId: string, teamId: string, itemId: string, reason: string) =>
-		request<TeamWorkReturnResponse>(
-			`${teamBase(projectId, teamId)}/work/${encodeURIComponent(itemId)}/return`,
-			{ method: "POST", body: JSON.stringify({ reason }) },
-		),
-	/** Merge a ready work item into its base (members): accepted, runs in the background. */
-	mergeTeamWorkItem: (projectId: string, teamId: string, itemId: string) =>
-		request<TeamWorkMergeResponse>(
-			`${teamBase(projectId, teamId)}/work/${encodeURIComponent(itemId)}/merge`,
-			{ method: "POST" },
-		),
-	/** G: merge a ready item's pull request on GitHub (members): accepted, runs in the background. */
-	mergeTeamPullRequest: (
-		projectId: string,
-		teamId: string,
-		itemId: string,
-		method: TeamPrMergeMethod | undefined,
-	) =>
-		request<TeamWorkMergeResponse>(
-			`${teamBase(projectId, teamId)}/work/${encodeURIComponent(itemId)}/pr/merge`,
-			{ method: "POST", body: JSON.stringify(method ? { method } : {}) },
-		),
-	/** G: the GitHub repository the project's pull requests go to (confirmed, and detected). */
-	getTeamGithub: (projectId: string) =>
-		request<TeamGithubPinResponse>(`/projects/${encodeURIComponent(projectId)}/team-github`),
-	/** G: confirm (`host/owner/repo`) or, with null, clear it (project managers). */
-	setTeamGithub: (projectId: string, target: string | null) =>
-		request<TeamGithubPinResponse>(`/projects/${encodeURIComponent(projectId)}/team-github`, {
-			method: target ? "PUT" : "DELETE",
-			...(target ? { body: JSON.stringify({ target }) } : {}),
-		}),
-	/** G: read a ready item's pull request from GitHub now (unless read in the last 20 s). */
-	refreshTeamPullRequest: (projectId: string, teamId: string, itemId: string) =>
-		request<TeamWorkPrRefreshResponse>(
-			`${teamBase(projectId, teamId)}/work/${encodeURIComponent(itemId)}/pr/refresh`,
-			{ method: "POST" },
-		),
-	/** Fast-forward a prepared merge in the checkout its base is checked out in (members). */
-	fastForwardTeamWorkItem: (projectId: string, teamId: string, itemId: string) =>
-		request<TeamWorkMergeResponse>(
-			`${teamBase(projectId, teamId)}/work/${encodeURIComponent(itemId)}/merge/fast-forward`,
-			{ method: "POST" },
+	/** Q4: the project's exclusive paths and their holders (project read). */
+	getPathLocks: (projectId: string) =>
+		request<TeamPathLocksResponse>(`/projects/${encodeURIComponent(projectId)}/path-locks`),
+	/** Q4: a project manager releases one exclusive path's holder. */
+	releasePathLock: (projectId: string, pattern: string) =>
+		request<{ released: boolean; pattern: string }>(
+			`/projects/${encodeURIComponent(projectId)}/path-locks/release`,
+			{ method: "POST", body: JSON.stringify({ pattern }) },
 		),
 };

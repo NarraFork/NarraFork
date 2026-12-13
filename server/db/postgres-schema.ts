@@ -1378,6 +1378,7 @@ export const userPreferences = pgTable("user_preferences", {
 	graphViewports: text("graph_viewports").notNull().default("{}"),
 	enterQueueMode: text("queue_mode").notNull().default("turn"),
 	ctrlEnterQueueMode: text("ctrl_enter_queue_mode").notNull().default("tool"),
+	composerPasteAttachmentChars: integer("composer_paste_attachment_chars").notNull().default(5000),
 	setupWizardCompleted: boolean("setup_wizard_completed").notNull().default(false),
 	gatewayConfig: text("gateway_config").notNull().default("{}"),
 	navLayout: text("nav_layout").notNull().default("{}"),
@@ -2358,6 +2359,33 @@ export const narratorBufferedMessages = pgTable(
 		index("idx_nbm_ref").on(table.narratorId, table.recipientRefId),
 		index("idx_nbm_reserved").on(table.narratorId, table.recipientMessageId),
 		index("idx_nbm_source").on(table.sourceNarratorId, table.sourceToolCallId, table.sourceAttempt),
+	],
+);
+
+export const agentMessageTasks = pgTable(
+	"agent_message_tasks",
+	{
+		sourceInboxId: text("source_inbox_id").primaryKey().notNull(),
+		senderId: text("sender_id")
+			.notNull()
+			.references((): PgColumn => narrators.id, { onDelete: "cascade" }),
+		recipientId: text("recipient_id")
+			.notNull()
+			.references((): PgColumn => narrators.id, { onDelete: "cascade" }),
+		text: text("text").notNull(),
+		createdAt: text("created_at").notNull(),
+		receiptInboxId: text("receipt_inbox_id"),
+	},
+	(table) => [
+		uniqueIndex("idx_amt_receipt").on(table.receiptInboxId),
+		index("idx_amt_sender").on(table.senderId, table.createdAt, table.sourceInboxId),
+		index("idx_amt_recipient").on(table.recipientId, table.createdAt, table.sourceInboxId),
+		index("idx_amt_open_sender")
+			.on(table.senderId, table.createdAt, table.sourceInboxId)
+			.where(sql.raw('"receipt_inbox_id" IS NULL')),
+		index("idx_amt_open_recipient")
+			.on(table.recipientId, table.createdAt, table.sourceInboxId)
+			.where(sql.raw('"receipt_inbox_id" IS NULL')),
 	],
 );
 
@@ -4068,6 +4096,7 @@ export const scheduledTasks = pgTable(
 		permissionMode: text("permission_mode").notNull().default("bypassPermissions"),
 		locale: text("locale").notNull().default("en"),
 		runContext: text("run_context").notNull().default("standalone"),
+		deviceId: text("device_id"),
 		cwd: text("cwd"),
 		projectId: text("project_id").references((): PgColumn => projects.id, { onDelete: "set null" }),
 		narratorMode: text("narrator_mode").notNull().default("new"),
@@ -4617,7 +4646,6 @@ export const teamWorkItems = pgTable(
 		lastReview: text("last_review"),
 		changedPathsJson: jsonText("changed_paths_json"),
 		changedPathsAtSha: text("changed_paths_at_sha"),
-		exclusiveKey: text("exclusive_key"),
 		outlineSpaceId: text("outline_space_id"),
 		outlineBlockId: text("outline_block_id"),
 		createdBy: text("created_by").references((): PgColumn => users.id, { onDelete: "set null" }),
@@ -4627,9 +4655,6 @@ export const teamWorkItems = pgTable(
 	(table) => [
 		index("idx_team_work_items_team_state").on(table.teamId, table.state, table.id),
 		index("idx_team_work_items_project_state").on(table.projectId, table.state, table.id),
-		uniqueIndex("uq_team_work_items_exclusive")
-			.on(table.projectId, table.exclusiveKey)
-			.where(sql.raw('"exclusive_key" IS NOT NULL')),
 		index("idx_team_work_items_worktree").on(table.worktreeResourceId),
 		index("idx_team_work_items_worker").on(table.workerNarratorId),
 		index("idx_team_work_items_created_by").on(table.createdBy),
@@ -4653,6 +4678,30 @@ export const teamWorkItems = pgTable(
 			columns: [table.worktreeResourceId],
 			foreignColumns: [narratorWorktreeResources.id],
 		}).onDelete("set null"),
+	],
+);
+
+export const teamPathLocks = pgTable(
+	"team_path_locks",
+	{
+		projectId: text("project_id")
+			.notNull()
+			.references((): PgColumn => projects.id, { onDelete: "cascade" }),
+		pattern: text("pattern").notNull(),
+		holderNarratorId: text("holder_narrator_id")
+			.notNull()
+			.references((): PgColumn => narrators.id, { onDelete: "cascade" }),
+		teamId: text("team_id")
+			.notNull()
+			.references((): PgColumn => projectTeams.narratorId, { onDelete: "cascade" }),
+		assignedBy: text("assigned_by"),
+		assignedAt: text("assigned_at").notNull(),
+	},
+	(table) => [
+		index("idx_team_path_locks_holder").on(table.holderNarratorId),
+		index("idx_team_path_locks_team").on(table.teamId),
+		check("ck_team_path_locks_pattern_length", sql.raw('length("pattern") between 1 and 200')),
+		primaryKey({ columns: [table.projectId, table.pattern] }),
 	],
 );
 
@@ -4721,8 +4770,8 @@ export const teamWorkEvents = pgTable(
 );
 // biome-ignore format: coverage is parsed as strict JSON by parity tooling.
 export const POSTGRES_SCHEMA_COVERAGE = {
-  "tableCount": 151,
-  "columnCount": 1985,
+  "tableCount": 153,
+  "columnCount": 1998,
   "tables": [
     {
       "exportName": "permissionRuleRequests",
@@ -12502,6 +12551,17 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "defaultExpression": "\"tool\""
         },
         {
+          "property": "composerPasteAttachmentChars",
+          "name": "composer_paste_attachment_chars",
+          "kind": "integer",
+          "pgType": "integer",
+          "notNull": true,
+          "primary": false,
+          "unique": false,
+          "defaultValue": "5_000",
+          "defaultExpression": "5000"
+        },
+        {
           "property": "setupWizardCompleted",
           "name": "setup_wizard_completed",
           "kind": "integer",
@@ -18237,6 +18297,132 @@ export const POSTGRES_SCHEMA_COVERAGE = {
             "sourceAttempt"
           ],
           "unique": false
+        }
+      ],
+      "checks": [],
+      "checkDefinitions": [],
+      "foreignKeys": [],
+      "uniqueConstraints": [],
+      "primaryKeys": []
+    },
+    {
+      "exportName": "agentMessageTasks",
+      "name": "agent_message_tasks",
+      "columns": [
+        {
+          "property": "sourceInboxId",
+          "name": "source_inbox_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": true,
+          "unique": false
+        },
+        {
+          "property": "senderId",
+          "name": "sender_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false,
+          "references": {
+            "table": "narrators",
+            "column": "id",
+            "onDelete": "cascade",
+            "constraintName": "agent_message_tasks_sender_id_narrators_id_fk"
+          },
+          "emitAsTableConstraint": false
+        },
+        {
+          "property": "recipientId",
+          "name": "recipient_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false,
+          "references": {
+            "table": "narrators",
+            "column": "id",
+            "onDelete": "cascade",
+            "constraintName": "agent_message_tasks_recipient_id_narrators_id_fk"
+          },
+          "emitAsTableConstraint": false
+        },
+        {
+          "property": "text",
+          "name": "text",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "createdAt",
+          "name": "created_at",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "receiptInboxId",
+          "name": "receipt_inbox_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_amt_receipt",
+          "columns": [
+            "receiptInboxId"
+          ],
+          "unique": true
+        },
+        {
+          "name": "idx_amt_sender",
+          "columns": [
+            "senderId",
+            "createdAt",
+            "sourceInboxId"
+          ],
+          "unique": false
+        },
+        {
+          "name": "idx_amt_recipient",
+          "columns": [
+            "recipientId",
+            "createdAt",
+            "sourceInboxId"
+          ],
+          "unique": false
+        },
+        {
+          "name": "idx_amt_open_sender",
+          "columns": [
+            "senderId",
+            "createdAt",
+            "sourceInboxId"
+          ],
+          "unique": false,
+          "predicate": "\"receipt_inbox_id\" IS NULL"
+        },
+        {
+          "name": "idx_amt_open_recipient",
+          "columns": [
+            "recipientId",
+            "createdAt",
+            "sourceInboxId"
+          ],
+          "unique": false,
+          "predicate": "\"receipt_inbox_id\" IS NULL"
         }
       ],
       "checks": [],
@@ -28070,6 +28256,15 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "defaultExpression": "\"standalone\""
         },
         {
+          "property": "deviceId",
+          "name": "device_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
           "property": "cwd",
           "name": "cwd",
           "kind": "text",
@@ -31272,15 +31467,6 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false
         },
         {
-          "property": "exclusiveKey",
-          "name": "exclusive_key",
-          "kind": "text",
-          "pgType": "text",
-          "notNull": false,
-          "primary": false,
-          "unique": false
-        },
-        {
           "property": "outlineSpaceId",
           "name": "outline_space_id",
           "kind": "text",
@@ -31353,15 +31539,6 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false
         },
         {
-          "name": "uq_team_work_items_exclusive",
-          "columns": [
-            "projectId",
-            "exclusiveKey"
-          ],
-          "unique": true,
-          "predicate": "\"exclusive_key\" IS NOT NULL"
-        },
-        {
           "name": "idx_team_work_items_worktree",
           "columns": [
             "worktreeResourceId"
@@ -31410,6 +31587,122 @@ export const POSTGRES_SCHEMA_COVERAGE = {
       "foreignKeys": [],
       "uniqueConstraints": [],
       "primaryKeys": []
+    },
+    {
+      "exportName": "teamPathLocks",
+      "name": "team_path_locks",
+      "columns": [
+        {
+          "property": "projectId",
+          "name": "project_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false,
+          "references": {
+            "table": "projects",
+            "column": "id",
+            "onDelete": "cascade",
+            "constraintName": "team_path_locks_project_id_projects_id_fk"
+          },
+          "emitAsTableConstraint": false
+        },
+        {
+          "property": "pattern",
+          "name": "pattern",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "holderNarratorId",
+          "name": "holder_narrator_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false,
+          "references": {
+            "table": "narrators",
+            "column": "id",
+            "onDelete": "cascade",
+            "constraintName": "team_path_locks_holder_narrator_id_narrators_id_fk"
+          },
+          "emitAsTableConstraint": false
+        },
+        {
+          "property": "teamId",
+          "name": "team_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false,
+          "references": {
+            "table": "projectTeams",
+            "column": "narratorId",
+            "onDelete": "cascade",
+            "constraintName": "team_path_locks_team_id_project_teams_narrator_id_fk"
+          },
+          "emitAsTableConstraint": false
+        },
+        {
+          "property": "assignedBy",
+          "name": "assigned_by",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "assignedAt",
+          "name": "assigned_at",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_team_path_locks_holder",
+          "columns": [
+            "holderNarratorId"
+          ],
+          "unique": false
+        },
+        {
+          "name": "idx_team_path_locks_team",
+          "columns": [
+            "teamId"
+          ],
+          "unique": false
+        }
+      ],
+      "checks": [
+        "ck_team_path_locks_pattern_length"
+      ],
+      "checkDefinitions": [
+        {
+          "name": "ck_team_path_locks_pattern_length",
+          "expression": "length(\"pattern\") between 1 and 200"
+        }
+      ],
+      "foreignKeys": [],
+      "uniqueConstraints": [],
+      "primaryKeys": [
+        {
+          "columns": [
+            "projectId",
+            "pattern"
+          ]
+        }
+      ]
     },
     {
       "exportName": "teamWorkItemDependencies",

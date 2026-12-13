@@ -142,8 +142,6 @@ export interface UseNarratorSendOptions {
 	// Scroll + narrator/session state derived in the panel.
 	scrollToBottom: (instant?: boolean) => void;
 	isActive: boolean;
-	isSubagent: boolean;
-	isTakenOver: boolean;
 	showCompactQueueChoice: boolean;
 	canRetryLastUserMessage: boolean;
 	canContinueNarrator: boolean;

@@ -9,7 +9,6 @@ import {
 	narratorMessages,
 	narrators,
 	narratorToolCalls,
-	runtimePublicationOutbox,
 } from "../../db/schema";
 import * as reads from "../../db/worker-read";
 import * as pool from "../../lib/db-worker/pool";
@@ -17,7 +16,6 @@ import { getNarraforkPath } from "../../lib/narrafork-home";
 import {
 	beginRecoveryDiscovery,
 	finishRecoveryDiscovery,
-	getRegisteredRecoverySource,
 	resetRecoveryHandoffForTests,
 } from "../recovery-handoff";
 import { captureWorkerRejection } from "./narrator-worker-fixture";
@@ -151,6 +149,13 @@ async function seedTool(
 	});
 }
 
+/** Authorize exactly the captured loops, not their creation relationships. */
+async function snapshotRuns(...ids: string[]) {
+	for (const id of ids) coordinator.registerNarratorLoop(id, "en");
+	await recovery.prepareSignalRestartRecovery();
+	coldReset();
+}
+
 async function seedAgent(background = false) {
 	await seedNarrator("parent", {
 		variant: "primary",
@@ -216,23 +221,6 @@ beforeEach(async () => {
 			const row = await db.query.narrators.findFirst({ where: eq(narrators.id, narratorId) });
 			if (!run?.recovered || (row?.logicalRunId && run.resumeRunId !== row.logicalRunId))
 				freshRuns.push(narratorId);
-			// Simulate the run boundary: a run that delivers and has no running task row
-			// rewrites its registered destination tool call once; a task row receives it otherwise.
-			const deliverTo = await session.readSessionDeliverTo(narratorId);
-			const task = await db.query.backgroundTasks.findFirst({
-				where: eq(backgroundTasks.subagentNarratorId, narratorId),
-			});
-			if (deliverTo?.toolCallId && run?.deliver !== false && task?.status !== "running") {
-				const origin = await tool(deliverTo.toolCallId);
-				if (origin) {
-					await narratorPersistence.updateToolCallResultIfActive(
-						origin.toolUseId,
-						{ status: "success", output: "Recovered child result", completedAt: Date.now() },
-						origin.messageId,
-						origin.id,
-					);
-				}
-			}
 			return { ok: true, terminal: Promise.resolve("Recovered child result") };
 		},
 	);
@@ -246,9 +234,6 @@ beforeEach(async () => {
 afterEach(async () => {
 	await drainCommunicationWork();
 	await backgroundOccupancyStore.drain();
-	const { listRunHolds, setRunHold } =
-		require("../agent-runtime/ownership") as typeof import("../agent-runtime/ownership");
-	for (const id of listRunHolds()) setRunHold(id, undefined);
 	expect(freshRuns).toEqual([]);
 	process.argv = [...originalArgs];
 	coordinator.resetUpdateCoordinationForTests();
@@ -293,25 +278,19 @@ function expectReadConflict(error: unknown) {
 }
 
 describe("restart classification Worker observations", () => {
-	test.each([
-		false,
-		true,
-	])("same-epoch cold %s revalidates the observed continuation in its write", async (agent) => {
-		if (agent) await seedAgent();
-		else {
-			await seedNarrator("owner");
-			await seedTool("approval", "owner", { status: "pending" });
-		}
-		await recovery.prepareSignalRestartRecovery();
+	test("same-epoch cold permission recovery revalidates its continuation", async () => {
+		await seedNarrator("owner");
+		await seedTool("approval", "owner", { status: "pending" });
+		await snapshotRuns("owner");
 		const manifest = JSON.parse(await readFile(getNarraforkPath("restart-recovery.json"), "utf8"));
-		const toolCallId = agent ? "agent-call" : "approval";
+		const toolCallId = "approval";
 		await toolContinuationService.upsert({
 			toolCallId,
-			narratorId: agent ? "parent" : "owner",
+			narratorId: "owner",
 			updateEpoch: manifest.snapshot.updateEpoch,
-			kind: agent ? "foreground_agent" : "pending_permission",
+			kind: "pending_permission",
 			state: "paused",
-			payloadJson: agent ? { subagentId: "child", logicalRunId: "run-child" } : {},
+			payloadJson: {},
 		});
 		coldReset();
 		const { narratorToolContinuations } = await import("../../db/schema");
@@ -322,23 +301,13 @@ describe("restart classification Worker observations", () => {
 				.set({ state: "resuming", claimToken: "replacement-owner" })
 				.run();
 		};
-		if (agent) {
-			const original = toolContinuationService.controlledColdReattachAgent;
-			spyOn(toolContinuationService, "controlledColdReattachAgent").mockImplementation(
-				(input, evidence) => {
-					mutate();
-					return original(input, evidence);
-				},
-			);
-		} else {
-			const original = toolContinuationService.controlledColdTakeover;
-			spyOn(toolContinuationService, "controlledColdTakeover").mockImplementation(
-				(input, evidence) => {
-					mutate();
-					return original(input, evidence);
-				},
-			);
-		}
+		const original = toolContinuationService.controlledColdTakeover;
+		spyOn(toolContinuationService, "controlledColdTakeover").mockImplementation(
+			(input, evidence) => {
+				mutate();
+				return original(input, evidence);
+			},
+		);
 		expectReadConflict(
 			await captureWorkerRejection(recovery.prepareOrdinaryRestartRecovery(emptyProtection())),
 		);
@@ -366,6 +335,7 @@ describe("restart classification Worker observations", () => {
 			claimToken: "old-token",
 			deadlineAt: new Date(Date.now() + 60_000).toISOString(),
 		});
+		await snapshotRuns("owner");
 		const original = reads.readQuery;
 		let fired = false;
 		spyOn(reads, "readQuery").mockImplementation((async (query, options) => {
@@ -416,6 +386,7 @@ describe("restart classification Worker observations", () => {
 		await seedNarrator("owner");
 		for (let index = 0; index < 12; index++)
 			await seedTool(`approval-${index}`, "owner", { status: "pending" });
+		await snapshotRuns("owner");
 		const probe = spyOn(reads, "readQueryFirst");
 		const prepared = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
 		expect(prepared.protection.toolCallIds.size).toBe(12);
@@ -459,6 +430,7 @@ describe("restart classification Worker observations", () => {
 	])("pending continuation rejects changed narrator %s", async (field) => {
 		await seedNarrator("owner");
 		await seedTool("approval", "owner", { status: "pending" });
+		await snapshotRuns("owner");
 		const fired = interleaveActiveNarrator(() => {
 			db.update(narrators)
 				.set(
@@ -486,6 +458,7 @@ describe("restart classification Worker observations", () => {
 	])("unknown-result repair rejects changed tool %s", async (field) => {
 		await seedNarrator("owner");
 		await seedTool("started", "owner", { executionStartedAt: now });
+		await snapshotRuns("owner");
 		const original = reads.readQuery;
 		let fired = false;
 		spyOn(reads, "readQuery").mockImplementation((async (query, options) => {
@@ -519,77 +492,15 @@ describe("restart classification Worker observations", () => {
 	test.each([
 		false,
 		true,
-	])("Agent classification guards task existence and status (existing=%s)", async (existing) => {
-		await seedAgent(existing);
-		const original = reads.readQuery;
-		let fired = false;
-		spyOn(reads, "readQuery").mockImplementation((async (query, options) => {
-			const result = await original(query as Parameters<typeof reads.readQuery>[0], options);
-			if (!fired && query.toSQL().sql.includes('from "background_tasks"')) {
-				fired = true;
-				if (existing)
-					db.update(backgroundTasks)
-						.set({ status: "completed" })
-						.where(eq(backgroundTasks.id, "background-child"))
-						.run();
-				else
-					db.insert(backgroundTasks)
-						.values({
-							id: "new-task",
-							type: "agent",
-							status: "running",
-							parentNarratorId: "parent",
-							subagentNarratorId: "child",
-							logicalRunId: "run-child",
-							startedAt: now,
-							createdAt: now,
-							updatedAt: now,
-						})
-						.run();
-			}
-			return result;
-		}) as typeof reads.readQuery);
-		expectReadConflict(
-			await captureWorkerRejection(recovery.prepareOrdinaryRestartRecovery(emptyProtection())),
-		);
-		expect(fired).toBe(true);
+	])("old Agent destination and task row cannot authorize a cold restart (background=%s)", async (background) => {
+		await seedAgent(background);
+		const initial = await tool("agent-call");
+		const prepared = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
+		expect(prepared.manifest).toBeNull();
+		expect(await tool("agent-call")).toEqual(initial);
 		expect(await toolContinuationService.getByToolCallId("agent-call")).toBeNull();
-	});
-
-	test("renewal-only narrator and task timestamps do not conflict", async () => {
-		await seedAgent(true);
-		const original = reads.readQuery;
-		spyOn(reads, "readQuery").mockImplementation((async (query, options) => {
-			const result = await original(query as Parameters<typeof reads.readQuery>[0], options);
-			db.update(narrators).set({ updatedAt: new Date().toISOString() }).run();
-			db.update(backgroundTasks).set({ updatedAt: new Date().toISOString() }).run();
-			return result;
-		}) as typeof reads.readQuery);
-		await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
-		expect((await toolContinuationService.getByToolCallId("agent-call"))?.kind).toBe(
-			"background_agent",
-		);
-	});
-
-	test("settled-run repair does not overwrite a changed narrator", async () => {
-		await seedNarrator("owner");
-		const { getRuntimePublicationService } = await import("../agent-runtime/publication");
-		spyOn(getRuntimePublicationService(), "readRunPublicationStates").mockResolvedValue([
-			{ state: "settled", eventKind: "completed" },
-		]);
-		const fired = interleaveActiveNarrator(() => {
-			db.update(narrators)
-				.set({ status: "waiting", logicalRunId: "new-run" })
-				.where(eq(narrators.id, "owner"))
-				.run();
-		});
-		expectReadConflict(
-			await captureWorkerRejection(recovery.prepareOrdinaryRestartRecovery(emptyProtection())),
-		);
-		fired();
-		expect((await db.query.narrators.findFirst({ where: eq(narrators.id, "owner") }))?.status).toBe(
-			"waiting",
-		);
+		expect(await recovery.restoreOrdinaryRestartRecovery(prepared)).toBeNull();
+		expect(runs).toEqual([]);
 	});
 
 	test("Worker failure is not empty success and a later retry is admitted", async () => {
@@ -664,126 +575,22 @@ describe("ordinary restart eligibility and tool disposition", () => {
 });
 
 describe("ordinary restart with real persisted recovery records", () => {
-	test("an empty startup hold snapshot skips the second scan, but standalone hydration stays fresh", async () => {
-		await seedNarrator("later-held", { runtimeRegistrationJson: null });
-		const runtime = await import("../agent-runtime/run");
-		const hydration = spyOn(runtime, "hydrateRunHolds");
-		const prepared = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
-		expect(prepared.heldRunIds).toEqual(new Set());
-		expect(hydration).toHaveBeenCalledTimes(1);
-		expect(await recovery.protectHeldRunFacts(emptyProtection(), prepared.heldRunIds)).toEqual(
-			new Set(),
-		);
-		expect(hydration).toHaveBeenCalledTimes(1);
-
-		await db
-			.update(narrators)
-			.set({ substatus: '["taken_over"]' })
-			.where(eq(narrators.id, "later-held"));
-		const fresh = emptyProtection();
-		expect(await recovery.protectHeldRunFacts(fresh)).toEqual(new Set(["later-held"]));
-		expect(fresh.narratorIds.has("later-held")).toBe(true);
-		expect(prepared.heldRunIds).toEqual(new Set());
-		expect(hydration).toHaveBeenCalledTimes(2);
-	});
-
-	test("failed hold hydration is not cached and can be retried", async () => {
-		await seedNarrator("held-retry", {
-			runtimeRegistrationJson: null,
-			substatus: '["taken_over"]',
-		});
-		const runtime = await import("../agent-runtime/run");
-		const hydration = spyOn(runtime, "hydrateRunHolds");
-		hydration.mockRejectedValueOnce(new Error("temporary hold read failure"));
-		await expect(recovery.protectHeldRunFacts(emptyProtection())).rejects.toThrow(
-			"temporary hold read failure",
-		);
-		expect(await recovery.protectHeldRunFacts(emptyProtection())).toEqual(new Set(["held-retry"]));
-		expect(hydration).toHaveBeenCalledTimes(2);
-	});
-
-	test("M5 full startup preserves a held background task and pending permission without notifying its caller", async () => {
+	test("an independent run cannot adopt an existing agent task row with the same session id", async () => {
 		await seedAgent(true);
-		await seedTool("held-permission", "child", {
-			status: "pending",
-			permissionSuggestions: [
-				{ type: "danger_reflection", requestId: "held-approval", status: "awaiting_user" },
-			],
-		});
 		await db
-			.update(narrators)
-			.set({ substatus: '["taken_over"]' })
-			.where(eq(narrators.id, "child"));
-		const { runtimePublication } = await import("../agent-runtime/publication");
-		runtimePublication.stop();
-		const runtime = await import("../agent-runtime/run");
-		const hydration = spyOn(runtime, "hydrateRunHolds");
-		const prepared = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
-		expect(prepared.manifest).toBeNull();
-		expect(prepared.heldRunIds).toEqual(new Set(["child"]));
-		expect(prepared.protection.narratorIds.has("child")).toBe(true);
-		expect(prepared.protection.backgroundTaskIds.has("background-child")).toBe(true);
-		expect(prepared.protection.toolCallIds.has("held-permission")).toBe(true);
-		Reflect.deleteProperty(globalThis, Symbol.for("narrafork.narrator.initialized"));
-		try {
-			await session.recoverOnStartup(prepared.protection, { heldRunIds: prepared.heldRunIds });
-			expect(hydration).toHaveBeenCalledTimes(1);
-			expect(
-				(
-					await db.query.backgroundTasks.findFirst({
-						where: eq(backgroundTasks.id, "background-child"),
-					})
-				)?.status,
-			).toBe("running");
-			expect(await tool("held-permission")).toMatchObject({
-				status: "pending",
-				permissionSuggestions: [
-					{ type: "danger_reflection", requestId: "held-approval", status: "awaiting_user" },
-				],
-			});
-			expect(await db.select().from(runtimePublicationOutbox)).toHaveLength(0);
-			expect(started()).toEqual([]);
-		} finally {
-			Reflect.deleteProperty(globalThis, Symbol.for("narrafork.narrator.initialized"));
-		}
-	});
-
-	test("M4 terminal persisted before idle is recovered as delivery, not a new model run", async () => {
-		await seedAgent(true);
-		const { getRuntimePublicationService, runtimePublication } = await import(
-			"../agent-runtime/publication"
-		);
-		runtimePublication.stop();
-		const pub = getRuntimePublicationService();
-		const run = (
-			await pub.startRun({
-				narratorId: "child",
-				resumeRunId: "run-child",
-				binding: {
-					deliverTo: {
-						narratorId: "parent",
-						toolUseId: "use-agent-call",
-						toolCallId: "agent-call",
-					},
-				},
-			})
-		).publication;
-		if (!run) throw new Error("Missing recovery fixture Agent publication");
-		await pub.commitAgentTerminal({
-			run,
-			eventKind: "completed",
-			text: "durable crash answer",
-			summary: "crashed before idle",
+			.update(backgroundTasks)
+			.set({ id: "child" })
+			.where(eq(backgroundTasks.id, "background-child"));
+		const { getRuntimePublicationService } = await import("../agent-runtime/publication");
+		const run = await getRuntimePublicationService().startRun({ narratorId: "child", binding: {} });
+		expect(run.binding.logicalRunId).not.toBe("run-child");
+		expect(run.publication).toBeUndefined();
+		const [task] = await db.select().from(backgroundTasks);
+		expect(task?.logicalRunId).toBe("run-child");
+		const child = await db.query.narrators.findFirst({ where: eq(narrators.id, "child") });
+		expect(child?.runtimeRegistrationJson?.historyPlacement).toEqual({
+			toolUseId: "use-agent-call",
 		});
-		const prepared = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
-		expect(prepared.manifest).toBeNull();
-		expect((await db.query.narrators.findFirst({ where: eq(narrators.id, "child") }))?.status).toBe(
-			"idle",
-		);
-		await recovery.restoreOrdinaryRestartRecovery(prepared);
-		expect(started()).toEqual([]);
-		expect((await pub.readAgentTerminalResult(run))?.output).toBe("durable crash answer");
-		expect(await db.select().from(runtimePublicationOutbox)).toHaveLength(1);
 	});
 
 	test("publishes validated previous targets before an early bounded continuation read fails", async () => {
@@ -827,6 +634,7 @@ describe("ordinary restart with real persisted recovery records", () => {
 	test("publishes newly selected targets before output repair can fail", async () => {
 		await seedNarrator("parent", { type: "primary", variant: "primary", status: "idle" });
 		await seedNarrator("child", { parentNarratorId: "parent" });
+		await snapshotRuns("child");
 		const outputRecovery = await import("../narrator-output-recovery");
 		const error = new Error("output repair failed");
 		spyOn(outputRecovery, "cleanupIncompleteNarratorOutput").mockRejectedValue(error);
@@ -836,7 +644,7 @@ describe("ordinary restart with real persisted recovery records", () => {
 				onTargetsDiscovered: (ids) => discovered.push(...ids),
 			}),
 		).rejects.toThrow(error.message);
-		expect(discovered).toEqual(["child"]);
+		expect([...new Set(discovered)]).toEqual(["child"]);
 		expect(await session.failUnownedStartupRecovery(discovered, error)).toBe(1);
 		expect(
 			(await db.query.narrators.findFirst({ where: eq(narrators.id, "child") }))?.errorMessage,
@@ -863,6 +671,7 @@ describe("ordinary restart with real persisted recovery records", () => {
 
 	test("ordinary same-epoch external manifest edits reject a new handoff before changing the gate", async () => {
 		await seedNarrator("child");
+		await snapshotRuns("child");
 		const prepared = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
 		if (!prepared.manifest) throw new Error("Missing ordinary manifest");
 		const foreign = {
@@ -887,6 +696,7 @@ describe("ordinary restart with real persisted recovery records", () => {
 		process.argv.push(recovery.NO_AUTO_RESUME_FLAG);
 		await seedNarrator("chosen");
 		await seedNarrator("remaining");
+		await snapshotRuns("chosen", "remaining");
 		const prepared = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
 		await db.update(narrators).set({ status: "idle", substatus: JSON.stringify(["interrupted"]) });
 		const handle = await recovery.restoreOrdinaryRestartRecovery(prepared, {
@@ -947,12 +757,11 @@ describe("ordinary restart with real persisted recovery records", () => {
 			const { getPlannedUpdateStartupProtection } = await import("../update-recovery-service");
 			const startup = await getPlannedUpdateStartupProtection();
 			const record = await toolContinuationService.getByToolCallId("agent-call");
-			expect(record?.kind).toBe(background ? "background_agent" : "foreground_agent");
+			expect(record?.kind).toBe("foreground_agent");
 			expect(record?.updateEpoch).toBe("old-source");
 			expect(record?.claimToken).toBeNull();
-			expect(startup.protection.narratorIds.has("child")).toBe(true);
-			if (background)
-				expect(startup.protection.backgroundTaskIds.has("background-child")).toBe(true);
+			expect(startup.protection.narratorIds.has("child")).toBe(false);
+			expect(startup.protection.backgroundTaskIds.size).toBe(0);
 			const ordinary = await recovery.prepareOrdinaryRestartRecovery(startup.protection);
 			expect(ordinary.manifest).toBeNull();
 			expect(runs).toEqual([]);
@@ -1010,232 +819,27 @@ describe("ordinary restart with real persisted recovery records", () => {
 		);
 	});
 
-	test("active foreground child resumes its logical run and settles its parent exactly once", async () => {
-		await seedAgent();
+	test.each([
+		false,
+		true,
+	])("captured child resumes without restarting its caller or rewriting its launch card (background=%s)", async (background) => {
+		await seedAgent(background);
+		const initial = await tool("agent-call");
+		await snapshotRuns("child");
 		const prepared = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
-		expect(prepared.protection.narratorIds).toEqual(new Set(["parent", "child"]));
-		expect(prepared.protection.toolCallIds.has("agent-call")).toBe(true);
-		const record = await toolContinuationService.getByToolCallId("agent-call");
-		expect(record?.kind).toBe("foreground_agent");
-		expect(record?.payloadJson?.logicalRunId).toBe("run-child");
-		const handle = await recovery.restoreOrdinaryRestartRecovery(prepared);
-		expect(handle).not.toBeNull();
-		await handle?.completion;
-		// Child and parent recover through the same entry: the child's run delivers to the
-		// waiting call once, then the parent continues from that result.
-		expect(started()).toEqual(["child", "parent"]);
-		expect(runs[0]?.run?.resumeRunId).toBe("run-child");
-		expect(runs[0]?.run?.deliver).not.toBe(false);
-		expect((await tool("agent-call"))?.status).toBe("success");
-		expect(executedTools).toBe(0);
-		const repeated = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
-		expect(repeated.manifest).toBeNull();
-		expect(await recovery.restoreOrdinaryRestartRecovery(repeated)).toBeNull();
-		expect(runs).toHaveLength(2);
-	});
-
-	test("a session with no parent that registers deliverTo recovers exactly like a delegated one", async () => {
-		await seedAgent();
-		// Same registration, no creation relationship: no parent, no origin, ordinary type.
-		await db
-			.update(narrators)
-			.set({
-				type: "primary",
-				variant: "primary",
-				parentNarratorId: null,
-				originToolCallId: null,
-				subagentOriginKind: null,
-			})
-			.where(eq(narrators.id, "child"));
-		// A session with neither parent nor registration is not selected.
-		await seedNarrator("plain", {
-			type: "primary",
-			variant: "primary",
-			runtimeRegistrationJson: null,
-		});
-		const prepared = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
-		expect(prepared.protection.narratorIds).toEqual(new Set(["parent", "child"]));
-		expect(prepared.manifest?.targets.map((target) => target.narratorId).sort()).toEqual([
-			"child",
-			"parent",
-		]);
-		const record = await toolContinuationService.getByToolCallId("agent-call");
-		expect(record?.kind).toBe("foreground_agent");
-		expect(record?.payloadJson?.subagentId).toBe("child");
+		expect(prepared.protection.narratorIds).toEqual(new Set(["child"]));
 		await (await recovery.restoreOrdinaryRestartRecovery(prepared))?.completion;
-		// The run delivers once, then the session it delivers to continues from it.
-		expect(started()).toEqual(["child", "parent"]);
-		expect(runs[0]?.run?.resumeRunId).toBe("run-child");
-		expect((await tool("agent-call"))?.status).toBe("success");
-		expect(executedTools).toBe(0);
-	});
-
-	test("background Agent preserves its existing task and does not rerun the parent", async () => {
-		await seedAgent(true);
-		const prepared = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
-		expect(prepared.protection.backgroundTaskIds).toEqual(new Set(["background-child"]));
-		const record = await toolContinuationService.getByToolCallId("agent-call");
-		expect(record?.kind).toBe("background_agent");
-		expect(record?.payloadJson?.backgroundTaskId).toBe("background-child");
-		await (await recovery.restoreOrdinaryRestartRecovery(prepared))?.completion;
-		// Only the child's run continues; it is not bound to a caller attempt, and its
-		// result goes to its still-running task row, not into the start result.
 		expect(started()).toEqual(["child"]);
-		expect(runs[0]?.run?.cancelSignal).toBeUndefined();
-		expect((await db.select().from(backgroundTasks)).map((row) => row.id)).toEqual([
-			"background-child",
-		]);
-		expect((await tool("agent-call"))?.outputJson).toBe(backgroundStartOutput);
-		expect(executedTools).toBe(0);
-	});
-
-	test("an ordinary cold boot adopts only actual old planned Agent and approval executions", async () => {
-		await seedAgent();
-		await seedTool("approval", "child", { status: "pending", permissionStartedAt: now });
-		await seedTool("started-write", "child", { executionStartedAt: now });
-		await seedNarrator("independent");
-		for (const [toolCallId, narratorId, kind, payloadJson] of [
-			[
-				"agent-call",
-				"parent",
-				"foreground_agent",
-				{ subagentId: "child", logicalRunId: "run-child" },
-			],
-			["approval", "child", "pending_permission", {}],
-			["started-write", "child", "deferred_tool", {}],
-		] as const) {
-			await toolContinuationService.create({
-				toolCallId,
-				narratorId,
-				kind,
-				payloadJson,
-				updateEpoch: "old-planned",
-				state: "waiting",
-			});
-			await toolContinuationService.claim(toolCallId, {
-				claimToken: `dead-${toolCallId}`,
-				deadlineAt: "2099-01-01T00:00:00.000Z",
-			});
-		}
-		let finishApproval!: () => void;
-		const approval = new Promise<void>((resolve) => {
-			finishApproval = resolve;
-		});
-		let reportApprovalMounted!: () => void;
-		const approvalMounted = new Promise<void>((resolve) => {
-			reportApprovalMounted = resolve;
-		});
-		spyOn(session, "executePersistedToolCall").mockImplementation(async (input) => {
-			expect(input.toolCallId).toBe("approval");
-			executedTools++;
-			reportApprovalMounted();
-			await approval;
-			const call = await tool("approval");
-			if (!call) throw new Error("Missing approval");
-			await narratorPersistence.updateToolCallResultIfActive(
-				call.toolUseId,
-				{
-					status: "success",
-					output: "Approved",
-					completedAt: Date.now(),
-				},
-				call.messageId,
-				call.id,
-			);
-			return { ok: true, shouldContinue: true } as never;
-		});
-		beginRecoveryDiscovery();
-		const prepared = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
-		finishRecoveryDiscovery();
-		expect(prepared.manifest?.snapshot.updateEpoch).toMatch(/^restart-/);
-		expect(getRegisteredRecoverySource("old-planned")).toBeUndefined();
-		for (const id of ["agent-call", "approval"]) {
-			expect((await toolContinuationService.getByToolCallId(id))?.updateEpoch).toBe(
-				prepared.manifest?.snapshot.updateEpoch,
-			);
-		}
-		expect((await tool("started-write"))?.errorMessage).toBe(recovery.RESTART_EXECUTION_UNKNOWN);
-		const mounted = await recovery.restoreOrdinaryRestartRecovery(prepared);
-		await approvalMounted;
-		expect(runs.some((input) => input.narratorId === "independent")).toBe(true);
-		expect(executedTools).toBe(1);
-		finishApproval();
-		await mounted?.completion;
-		expect((await tool("approval"))?.status).toBe("success");
-		expect(
-			(await toolContinuationService.getByToolCallId("approval"))?.payloadJson?.recoveryStatus,
-		).not.toBe("failed");
-		expect(runs.filter((input) => input.narratorId === "child")).toHaveLength(1);
-		expect(runs.find((input) => input.narratorId === "child")?.run?.resumeRunId).toBe("run-child");
-		expect(await db.select({ id: narrators.id }).from(narrators)).toHaveLength(3);
-	});
-
-	for (const state of ["cancelled", "owner_started"] as const) {
-		test(`old planned ${state} Agent cannot revive its stale active child during ordinary recovery`, async () => {
-			await seedAgent();
-			await seedNarrator("independent");
-			await toolContinuationService.create({
-				toolCallId: "agent-call",
-				narratorId: "parent",
-				updateEpoch: "old-planned",
-				kind: "foreground_agent",
-				state: state === "cancelled" ? "cancelled" : "completed",
-				payloadJson: {
-					subagentId: "child",
-					logicalRunId: "run-child",
-					...(state === "owner_started" ? { recoveryPhase: "owner_continuation_started" } : {}),
-				},
-			});
-			const previous = await toolContinuationService.getByToolCallId("agent-call");
-			beginRecoveryDiscovery();
-			const prepared = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
-			finishRecoveryDiscovery();
-			await (await recovery.restoreOrdinaryRestartRecovery(prepared))?.completion;
-			expect(runs.map((input) => input.narratorId)).toEqual(["independent"]);
-			expect(await toolContinuationService.getByToolCallId("agent-call")).toEqual(previous);
-		});
-	}
-
-	test("a delivered old planned background Agent still recovers its running child without reviving the parent", async () => {
-		await seedAgent(true);
-		await toolContinuationService.create({
-			toolCallId: "agent-call",
-			narratorId: "parent",
-			updateEpoch: "old-planned",
-			kind: "background_agent",
-			state: "completed",
-			payloadJson: {
-				subagentId: "child",
-				logicalRunId: "run-child",
-				backgroundTaskId: "background-child",
-				recoveryPhase: "owner_continuation_started",
-			},
-		});
-		const original = await toolContinuationService.getByToolCallId("agent-call");
-		beginRecoveryDiscovery();
-		const prepared = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
-		finishRecoveryDiscovery();
-		await (await recovery.restoreOrdinaryRestartRecovery(prepared))?.completion;
-		// Only the child's own run continues; the parent is not revived.
-		expect(runs).toHaveLength(1);
-		expect(runs[0]).toMatchObject({
-			narratorId: "child",
-			run: { resumeRunId: "run-child", recovered: true },
-		});
-		expect(executedTools).toBe(0);
-		expect(await toolContinuationService.getByToolCallId("agent-call")).toEqual(original);
-		expect(
-			(
-				await db.query.backgroundTasks.findFirst({
-					where: eq(backgroundTasks.id, "background-child"),
-				})
-			)?.status,
-		).toBe("running");
+		expect(runs[0]?.run).toMatchObject({ recovered: true, resumeRunId: "run-child" });
+		expect(runs[0]?.run?.binding?.deliverTo).toBeUndefined();
+		expect(await tool("agent-call")).toEqual(initial);
+		expect((await db.select().from(backgroundTasks)).length).toBe(background ? 1 : 0);
 	});
 
 	test("a started side-effect tool gets an explicit unknown result without being executed", async () => {
 		await seedNarrator("standalone");
 		await seedTool("started-write", "standalone", { toolName: "Write", executionStartedAt: now });
+		await snapshotRuns("standalone");
 		const prepared = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
 		const repaired = await tool("started-write");
 		expect(repaired?.status).toBe("fail");
@@ -1252,6 +856,7 @@ describe("ordinary restart with real persisted recovery records", () => {
 		await seedNarrator("standalone");
 		await seedTool("approval", "standalone", { status: "pending", permissionStartedAt: now });
 		await seedTool("deferred", "standalone", { status: "initializing" });
+		await snapshotRuns("standalone");
 		const prepared = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
 		expect(prepared.protection.toolCallIds).toEqual(new Set(["approval", "deferred"]));
 		const approval = await toolContinuationService.getByToolCallId("approval");
@@ -1278,6 +883,7 @@ describe("ordinary restart with real persisted recovery records", () => {
 			executionIdentityVersion: 0,
 			executionStartedAt: now,
 		});
+		await snapshotRuns("owner");
 		const prepared = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
 		expect(prepared.protection.toolCallIds).toEqual(new Set(["real"]));
 		expect(await toolContinuationService.getByToolCallId("history")).toBeNull();
@@ -1314,6 +920,7 @@ describe("ordinary restart with real persisted recovery records", () => {
 			);
 			return { ok: true, shouldContinue: true } as never;
 		});
+		await snapshotRuns("approval-child", "streaming-child");
 		const prepared = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
 		const handle = await recovery.restoreOrdinaryRestartRecovery(prepared);
 		try {
@@ -1350,10 +957,10 @@ describe("ordinary restart with real persisted recovery records", () => {
 			runtimeRegistrationJson: null,
 		});
 		const prepared = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
-		expect(prepared.manifest?.targets.map((row) => row.narratorId)).toEqual(["active-legacy"]);
+		expect(prepared.manifest).toBeNull();
 		expect(prepared.protection.toolCallIds.size).toBe(0);
 		await (await recovery.restoreOrdinaryRestartRecovery(prepared))?.completion;
-		expect(started()).toEqual(["active-legacy"]);
+		expect(started()).toEqual([]);
 		expect((await tool("legacy-success"))?.outputJson).toBe("kept");
 		expect((await tool("legacy-fail"))?.outputJson).toBe("kept failure");
 		expect(executedTools).toBe(0);
@@ -1365,6 +972,7 @@ describe("ordinary restart with real persisted recovery records", () => {
 			.update(narratorToolCalls)
 			.set({ status: "success", outputJson: "Historical result" })
 			.where(eq(narratorToolCalls.id, "agent-call"));
+		await snapshotRuns("child");
 		let prepared = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
 		expect(
 			prepared.manifest?.snapshot.narrators.some((target) => target.narratorId === "parent"),
@@ -1376,7 +984,7 @@ describe("ordinary restart with real persisted recovery records", () => {
 		await (await recovery.restoreOrdinaryRestartRecovery(prepared))?.completion;
 		expect(started()).toEqual(["child"]);
 		// The call already has its result: the child's later run must not deliver into it.
-		expect(runs[0]?.run?.deliver).toBe(false);
+		expect(runs[0]?.run?.binding?.deliverTo).toBeUndefined();
 		expect((await tool("agent-call"))?.outputJson).toBe("Historical result");
 		expect(executedTools).toBe(0);
 	});
@@ -1398,6 +1006,7 @@ describe("ordinary restart with real persisted recovery records", () => {
 		await seedAgent();
 		await seedTool("approval", "child", { status: "pending" });
 		await seedTool("started", "child", { executionStartedAt: now });
+		await snapshotRuns("child");
 		const prepared = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
 		expect(prepared.protection.toolCallIds.has("approval")).toBe(true);
 		expect((await tool("started"))?.status).toBe("fail");
@@ -1415,6 +1024,7 @@ describe("ordinary restart with real persisted recovery records", () => {
 		for (const id of ["done", "cancelled", "archived", "taken-over", "new-run"]) {
 			await seedNarrator(id);
 		}
+		await snapshotRuns("paused", "done", "cancelled", "archived", "taken-over", "new-run");
 		const first = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
 		const approvalId = (await toolContinuationService.getByToolCallId("approval"))?.id;
 		await recovery.restoreOrdinaryRestartRecovery(first);
@@ -1483,6 +1093,7 @@ describe("ordinary restart with real persisted recovery records", () => {
 	test("signal preparation preserves terminal result epoch until its idle owner receives continuation", async () => {
 		await seedNarrator("result-owner");
 		await seedTool("finished", "result-owner", { status: "initializing" });
+		await snapshotRuns("result-owner");
 		const first = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
 		await toolContinuationService.claim("finished", {
 			claimToken: "result-claim",
@@ -1521,9 +1132,8 @@ describe("ordinary restart with real persisted recovery records", () => {
 		expect(executedTools).toBe(0);
 	});
 
-	test("cancelled continuations override interrupted tags, including foreground children, without dropping opt-out pauses", async () => {
+	test("cancelled continuations do not drop independently paused runs", async () => {
 		process.argv.push(recovery.NO_AUTO_RESUME_FLAG);
-		await seedAgent();
 		await seedNarrator("cancelled-owner");
 		await seedTool("cancelled-tool", "cancelled-owner", { status: "pending" });
 		await seedNarrator("paused-owner");
@@ -1531,10 +1141,10 @@ describe("ordinary restart with real persisted recovery records", () => {
 		await seedNarrator("streaming-only");
 		await seedNarrator("mixed-owner");
 		await seedTool("mixed-cancelled", "mixed-owner", { status: "pending" });
+		await snapshotRuns("cancelled-owner", "paused-owner", "streaming-only", "mixed-owner");
 		const first = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
 		const epoch = first.manifest?.snapshot.updateEpoch;
 		if (!epoch) throw new Error("Missing cancellation test epoch");
-		await toolContinuationService.cancelInterruptibleForNarrator("parent", epoch);
 		await toolContinuationService.cancelInterruptibleForNarrator("cancelled-owner", epoch);
 		await toolContinuationService.cancelInterruptibleForNarrator("mixed-owner", epoch);
 		await seedTool("mixed-pending", "mixed-owner", { status: "pending" });
@@ -1546,10 +1156,6 @@ describe("ordinary restart with real persisted recovery records", () => {
 			state: "waiting",
 			payloadJson: { ordinaryRestart: true },
 		});
-		expect((await toolContinuationService.getByToolCallId("agent-call"))?.state).toBe("cancelled");
-		expect(
-			(await toolContinuationService.getByToolCallId("agent-call"))?.payloadJson?.subagentId,
-		).toBe("child");
 		await db.update(narrators).set({ status: "idle", substatus: '["interrupted"]' });
 		await recovery.prepareSignalRestartRecovery();
 		const signal = JSON.parse(await readFile(getNarraforkPath("restart-recovery.json"), "utf8"));
@@ -1574,6 +1180,7 @@ describe("ordinary restart with real persisted recovery records", () => {
 	test("signal does not retain an idle owner after its continuation was already delivered", async () => {
 		await seedNarrator("delivered");
 		await seedTool("delivered-tool", "delivered", { status: "initializing" });
+		await snapshotRuns("delivered");
 		const first = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
 		const epoch = first.manifest?.snapshot.updateEpoch;
 		if (!epoch) throw new Error("Missing delivered owner epoch");
@@ -1669,7 +1276,7 @@ describe("ordinary restart with real persisted recovery records", () => {
 		expect(first.protection.narratorIds.has("unlisted")).toBe(false);
 		Reflect.deleteProperty(globalThis, Symbol.for("narrafork.narrator.initialized"));
 		try {
-			await session.recoverOnStartup(first.protection, { heldRunIds: first.heldRunIds });
+			await session.recoverOnStartup(first.protection);
 		} finally {
 			Reflect.deleteProperty(globalThis, Symbol.for("narrafork.narrator.initialized"));
 		}
@@ -1678,14 +1285,14 @@ describe("ordinary restart with real persisted recovery records", () => {
 		expect(runs.find((entry) => entry.narratorId === "primary")).toMatchObject({
 			locale: "zh-CN",
 			...replyOptions,
-			run: { resumeRunId: "run-primary", recovered: true, deliver: false },
+			run: { resumeRunId: "run-primary", recovered: true },
 		});
 		expect((await tool("primary-saved"))?.outputJson).toBe("Saved result");
 		expect(await tool("primary-started")).toMatchObject({
 			status: "fail",
 			outputJson: recovery.RESTART_EXECUTION_UNKNOWN,
 		});
-		expect((await tool("agent-call"))?.outputJson).toBe("Recovered child result");
+		expect((await tool("agent-call"))?.outputJson).toBe(recovery.RESTART_EXECUTION_UNKNOWN);
 		expect(await Bun.file(getNarraforkPath("restart-recovery.json")).exists()).toBe(false);
 
 		// Model launch is mocked: register its still-live primary loop for the next real signal capture.
@@ -1709,11 +1316,11 @@ describe("ordinary restart with real persisted recovery records", () => {
 			expect(entry).toMatchObject({
 				locale: "zh-CN",
 				...replyOptions,
-				run: { resumeRunId: "run-primary", recovered: true, deliver: false },
+				run: { resumeRunId: "run-primary", recovered: true },
 			});
 		}
 		expect((await tool("primary-saved"))?.outputJson).toBe("Saved result");
-		expect((await tool("agent-call"))?.outputJson).toBe("Recovered child result");
+		expect((await tool("agent-call"))?.outputJson).toBe(recovery.RESTART_EXECUTION_UNKNOWN);
 		expect(executedTools).toBe(0);
 	});
 
@@ -1788,7 +1395,7 @@ describe("ordinary restart with real persisted recovery records", () => {
 				narratorId: "primary",
 				locale: "zh-CN",
 				...options,
-				run: { resumeRunId: "run-primary", recovered: true, deliver: false },
+				run: { resumeRunId: "run-primary", recovered: true },
 			},
 		]);
 		expect(executedTools).toBe(0);
@@ -1813,7 +1420,7 @@ describe("ordinary restart with real persisted recovery records", () => {
 				locale: "zh-CN",
 				userId: "manual-user",
 				replyInUserLanguage: true,
-				run: { resumeRunId: "run-primary", recovered: true, deliver: false },
+				run: { resumeRunId: "run-primary", recovered: true },
 			},
 		]);
 		expect(await recovery.manuallyResumeRestartRecovery("primary")).toBe(false);
@@ -1865,7 +1472,7 @@ describe("ordinary restart with real persisted recovery records", () => {
 				narratorId: "primary",
 				locale: "zh-CN",
 				...options,
-				run: { resumeRunId: "run-primary", recovered: true, deliver: false },
+				run: { resumeRunId: "run-primary", recovered: true },
 			},
 		]);
 		expect(await Bun.file(getNarraforkPath("restart-recovery.json")).exists()).toBe(false);
@@ -1907,7 +1514,7 @@ describe("ordinary restart with real persisted recovery records", () => {
 		expect(coordinator.getUpdateCoordinationStatus().operation).toBe("update");
 	});
 
-	test("explicit manual continue resumes only the chosen subtree with --no-auto-resume", async () => {
+	test("explicit manual continue resumes only the chosen session with --no-auto-resume", async () => {
 		process.argv.push(recovery.NO_AUTO_RESUME_FLAG);
 		await seedNarrator("chosen");
 		await seedNarrator("descendant", {
@@ -1917,6 +1524,7 @@ describe("ordinary restart with real persisted recovery records", () => {
 			}),
 		});
 		await seedNarrator("unrelated");
+		await snapshotRuns("chosen", "descendant", "unrelated");
 		const prepared = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
 		expect(prepared.protection.narratorIds.size).toBe(0);
 		// Startup's generic cleanup may rest these rows; the durable manifest still authorizes Continue.
@@ -1925,11 +1533,8 @@ describe("ordinary restart with real persisted recovery records", () => {
 		expect(await recovery.manuallyResumeRestartRecovery("missing")).toBe(false);
 		expect(runs).toEqual([]);
 		expect(await recovery.manuallyResumeRestartRecovery("chosen")).toBe(true);
-		expect(started().sort()).toEqual(["chosen", "descendant"]);
-		expect(runs.map((entry) => entry.run?.resumeRunId).sort()).toEqual([
-			"run-chosen",
-			"run-descendant",
-		]);
+		expect(started()).toEqual(["chosen"]);
+		expect(runs[0]?.run?.resumeRunId).toBe("run-chosen");
 		expect(executedTools).toBe(0);
 		// Manual entry returns after mounting; wait for its real background manifest transaction.
 		let remaining: string[] = [];
@@ -1939,18 +1544,19 @@ describe("ordinary restart with real persisted recovery records", () => {
 				await readFile(getNarraforkPath("restart-recovery.json"), "utf8"),
 			);
 			remaining = manifest.targets.map((target: { narratorId: string }) => target.narratorId);
-			if (remaining.length === 1) break;
+			if (remaining.length === 2) break;
 			await new Promise((resolve) => setTimeout(resolve, 5));
 		} while (Date.now() < deadline);
-		expect(remaining).toEqual(["unrelated"]);
+		expect(remaining.sort()).toEqual(["descendant", "unrelated"]);
 		expect(await recovery.manuallyResumeRestartRecovery("chosen")).toBe(false);
-		expect(runs).toHaveLength(2);
+		expect(runs).toHaveLength(1);
 	});
 
 	test("idle children without interrupted tags retain eligibility for undelivered persisted results", async () => {
 		process.argv.push(recovery.NO_AUTO_RESUME_FLAG);
 		await seedNarrator("result-owner");
 		await seedTool("finished", "result-owner", { status: "initializing" });
+		await snapshotRuns("result-owner");
 		const first = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
 		const epoch = first.manifest?.snapshot.updateEpoch;
 		if (!epoch) throw new Error("Missing initial restart manifest");
@@ -1989,10 +1595,9 @@ describe("ordinary restart with real persisted recovery records", () => {
 		process.argv.push(recovery.NO_AUTO_RESUME_FLAG);
 		await seedAgent();
 		await seedTool("child-approval", "child", { status: "pending" });
+		await snapshotRuns("child");
 		const prepared = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
-		expect((await toolContinuationService.getByToolCallId("agent-call"))?.kind).toBe(
-			"foreground_agent",
-		);
+		expect(await toolContinuationService.getByToolCallId("agent-call")).toBeNull();
 		await db.update(narrators).set({ status: "idle", substatus: JSON.stringify(["interrupted"]) });
 		spyOn(session, "executePersistedToolCall").mockImplementation(async (input) => {
 			executedTools++;
@@ -2016,8 +1621,8 @@ describe("ordinary restart with real persisted recovery records", () => {
 		expect(started()).toEqual(["child"]);
 		expect(runs[0]?.run?.resumeRunId).toBe("run-child");
 		expect(executedTools).toBe(1);
-		expect((await tool("agent-call"))?.status).toBe("success");
-		expect((await toolContinuationService.getByToolCallId("agent-call"))?.state).toBe("paused");
+		expect((await tool("agent-call"))?.status).toBe("running");
+		expect(await toolContinuationService.getByToolCallId("agent-call")).toBeNull();
 		expect(
 			(await toolContinuationService.getByToolCallId("child-approval"))?.payloadJson?.recoveryPhase,
 		).toBe("owner_continuation_started");
@@ -2026,6 +1631,7 @@ describe("ordinary restart with real persisted recovery records", () => {
 	test("cold recovery reconciles a terminal tool result before an expired execution claim", async () => {
 		await seedNarrator("result-owner");
 		await seedTool("finished", "result-owner", { status: "initializing" });
+		await snapshotRuns("result-owner");
 		const first = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
 		await toolContinuationService.claim("finished", {
 			claimToken: "expired-execution",
@@ -2070,6 +1676,7 @@ describe("ordinary restart with real persisted recovery records", () => {
 		await seedAgent();
 		await seedTool("approval", "child", { status: "pending" });
 		await seedTool("started", "child", { executionStartedAt: now });
+		await snapshotRuns("child");
 		const first = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
 		const approvalId = (await toolContinuationService.getByToolCallId("approval"))?.id;
 		const completedAt = (await tool("started"))?.completedAt;
@@ -2081,7 +1688,7 @@ describe("ordinary restart with real persisted recovery records", () => {
 		expect((await toolContinuationService.getByToolCallId("approval"))?.id).toBe(approvalId);
 		expect(
 			await toolContinuationService.listByEpoch(second.manifest?.snapshot.updateEpoch ?? ""),
-		).toHaveLength(2);
+		).toHaveLength(1);
 		expect((await tool("started"))?.completedAt).toBe(completedAt);
 		expect((await tool("started"))?.outputJson).toBe(recovery.RESTART_EXECUTION_UNKNOWN);
 		expect(await recovery.restoreOrdinaryRestartRecovery(second)).toBeNull();

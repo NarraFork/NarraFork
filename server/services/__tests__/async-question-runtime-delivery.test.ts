@@ -128,7 +128,7 @@ async function captureQuestionRequests(
 				permissionHandler: async () => ({ behavior: "allow" }),
 				getQuestionModelReceipts: () => [
 					...receipts,
-					...Array.from(running._questionAnswerModelReceipts ?? [], ([id, text]) => ({ id, text })),
+					...(running._questionAnswerModelReceipts?.values() ?? []),
 				],
 				getAfterToolsInjections: async () => {
 					const input = await drainInjectionsIntoHistory(running, "en");
@@ -175,24 +175,19 @@ async function captureQuestionRequests(
 }
 
 async function fillNoticeInbox(prefix: string) {
-	const { runtimeInbox } = await import("../agent-runtime/inbox");
+	// Question receipts share the historical "agent" notice budget, not Bash's.
+	// Fill that budget through its real producer, with persisted human events;
+	// retired bg_agent completions are not valid blockers or drainable input.
 	for (let i = 0; i < MAILBOX_LIMITS.noticePending; i++) {
-		const result = runtimeInbox.enqueue({
-			kind: "task_notice",
-			noticeKind: "agent",
-			narratorId,
-			sourceKey: `${prefix}-${i}`,
-			text: "older notice",
-			projectedByteSize: 100,
-			metadata: {
-				producerKind: "agent",
-				eventKind: "completed",
-				taskId: `${prefix}-task-${i}`,
-				logicalRunId: `${prefix}-run-${i}`,
-			},
-		});
-		expect(result.status).toBe("accepted");
+		const messageId = `${prefix}-answer-${i}`;
+		const text = persistAnswer(messageId, `Older question answer ${i}`, i + 2);
+		const result = await scheduleQuestionAnswerDelivery(narratorId, messageId, text, undefined);
+		expect(result).toEqual({ ready: true, started: false });
 	}
+	db.update(narrators)
+		.set({ nextSeq: MAILBOX_LIMITS.noticePending + 1 })
+		.where(eq(narrators.id, narratorId))
+		.run();
 }
 
 async function waitForAnswerAdoption(answerId: string) {
@@ -243,7 +238,11 @@ function active(): ActiveNarrator {
 		_todoReminderCompletedToolCount: 0,
 	} as ActiveNarrator;
 }
-function persistAnswer(id = "answer", text = "receipt contains the selected original option") {
+function persistAnswer(
+	id = "answer",
+	text = "receipt contains the selected original option",
+	seq = 1,
+) {
 	db.insert(narratorMessages)
 		.values({
 			id,
@@ -256,7 +255,7 @@ function persistAnswer(id = "answer", text = "receipt contains the selected orig
 		})
 		.run();
 	db.insert(narratorMessageRefs)
-		.values({ id: `ref-${id}`, narratorId, messageId: id, seq: 1 })
+		.values({ id: `ref-${id}`, narratorId, messageId: id, seq })
 		.run();
 	return text;
 }
@@ -619,6 +618,10 @@ describe("async question receipt runtime adoption", () => {
 		expect(answerParts[0]?.text).toContain("Memory");
 		expect(answerParts[0]?.text).toContain("Redis");
 		expect(running._runPersonActed).toBe(true);
+		// Draining/acknowledging ordinary notices is not evidence this answer reached
+		// the provider. Only the model-input loop supplies the exact event ID.
+		expect(delivery()[0]).toMatchObject({ state: "materialized", currentAdoptedAt: null });
+		await consumeQuestionAnswerModelReceipts(narratorId, new Set([answerId]));
 		expect(await waitForAnswerAdoption(answerId)).toMatchObject({
 			deliveryId: accepted[0]?.deliveryId,
 			state: "materialized",

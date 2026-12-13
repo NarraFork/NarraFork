@@ -1,7 +1,10 @@
 import { ERROR_CATALOG } from "@shared/error-catalog";
 import { HUMAN_ATTENTION_CHANGED_WS_TYPE } from "@shared/human-attention";
 import type { CatchUpCursor } from "@shared/narrator-catch-up";
-import { NOTIFICATION_CENTER_CHANGED_WS_TYPE } from "@shared/notification-center";
+import {
+	NOTIFICATION_CENTER_CHANGED_WS_TYPE,
+	type NotificationKind,
+} from "@shared/notification-center";
 import {
 	TEXT_DOCUMENT_PACKET_BYTES,
 	TEXT_DOCUMENT_PAGE_CHARS,
@@ -24,12 +27,19 @@ import { toolInputStreamSource } from "../services/tool-input-stream-source";
 export const MAX_NARRATOR_SUBSCRIPTIONS_PER_CONNECTION =
 	NARRATOR_WS_MAX_SUBSCRIPTIONS_PER_CONNECTION;
 
+import {
+	DRAWIO_MAX_CHANGED_CELL_IDS,
+	DRAWIO_WS_SESSION_CHANGED,
+	DRAWIO_WS_SESSION_COUNT,
+	DRAWIO_WS_SESSION_CREATED,
+} from "@shared/drawio";
 import type { GitWorkspaceClientMessage } from "@shared/git-workspace-events";
 import { and, count as countFn, eq, inArray, isNull } from "drizzle-orm";
 import { db } from "../db";
 import { narrators, narratorToolCalls, terminals, users } from "../db/schema";
 import { updateBashTimeout } from "../lib/agent/tools/bash";
 import { listSessions as listBrowserSessions } from "../lib/browser/session";
+import { countSessions } from "../lib/drawio/session";
 import { AppError, ForbiddenError } from "../lib/errors";
 import { eventBus } from "../lib/event-bus";
 import { hotOnce, hotSafe } from "../lib/hot-safe";
@@ -52,7 +62,7 @@ import type {
 import { resolveCommand } from "../services/command-service";
 import { editorFileSubscriptions } from "../services/editor-file-subscription";
 import { canReadNarrator, canWriteNarrator, NARRATOR_ACL_COLUMNS } from "../services/narrator-acl";
-import { getStreamingSnapshot, getSubagentOutputCounts } from "../services/narrator-event-handler";
+import { getStreamingSnapshot } from "../services/narrator-event-handler";
 import {
 	handleBlockAllSkillsCommand,
 	handleBlockSkillCommand,
@@ -94,6 +104,10 @@ import {
 	type VerifiedPublicShare,
 } from "../services/public-narrator-share-service";
 import { reasoningTranslationScheduler } from "../services/reasoning-translation-runtime";
+import {
+	canDriveTeamCoordinator,
+	isOwnQueuedInput,
+} from "../services/teams/coordinator-drive-access";
 import { readDecisionTarget, recordTeamPersonDecision } from "../services/teams/team-decisions";
 import {
 	bufferRealtimeMessage,
@@ -1123,7 +1137,11 @@ async function authorizeNarratorFrame(
 			// would only report "not found", and returning true here would mean a future
 			// registry that this resolver does not know about is silently unauthorized.
 			if (!ownerNarratorId) return false;
-			return await authorizeNarratorId(ownerNarratorId, principal, "write");
+			// Deciding a team coordinator's request resumes it: project write too, as on HTTP.
+			return (
+				(await authorizeNarratorId(ownerNarratorId, principal, "write")) &&
+				(await canDriveTeamCoordinator(ownerNarratorId, principal))
+			);
 		} catch (err) {
 			logger.warn("Narrator WS decision frame authorization failed", {
 				requestId,
@@ -1138,7 +1156,16 @@ async function authorizeNarratorFrame(
 	if (!narratorId) return true;
 
 	try {
-		return await authorizeNarratorId(narratorId, principal, needsWrite ? "write" : "read");
+		if (!needsWrite) return await authorizeNarratorId(narratorId, principal, "read");
+		if (!(await authorizeNarratorId(narratorId, principal, "write"))) return false;
+		// Queued input makes a team coordinator act on its project: project write too, as on the
+		// HTTP gate (`coordinator-drive-access.ts`). Withdrawing one's own queued input only makes
+		// it do less, so the narrator write grant is enough for that; clearing the whole queue
+		// (`cancel_buffer`) may withdraw other people's and stays refused.
+		if (await canDriveTeamCoordinator(narratorId, principal)) return true;
+		return (
+			msg.type === "remove_buffer" && (await isOwnQueuedInput(narratorId, msg.messageId, userId))
+		);
 	} catch (err) {
 		// Fail closed: a failed check must never be read as approval.
 		logger.warn("Narrator WS frame authorization failed", {
@@ -1441,6 +1468,25 @@ function sendRuntimeSnapshot(ws: NarratorWS, narratorIds: string[], requestId?: 
 				return;
 			}
 		}
+
+		// draw.io 会话数量可能来自磁盘懒加载，因此单独异步补发，绝不阻塞
+		// 这条同步的快照路径；`safeSend` 自己处理已关闭的连接。
+		void countSessions(id)
+			.then((drawioCount) => {
+				if (drawioCount <= 0) return;
+				safeSend(
+					ws,
+					withSubscriptionRequestId(
+						{
+							type: DRAWIO_WS_SESSION_COUNT,
+							narratorId: id,
+							count: drawioCount,
+						},
+						requestId,
+					),
+				);
+			})
+			.catch(() => {});
 	}
 }
 
@@ -1458,7 +1504,6 @@ function sendStreamingSnapshot(ws: NarratorWS, narratorIds: string[], requestId?
 						provider: snap?.provider,
 						streamingBlocks: snap?.streamingBlocks ?? [],
 						toolChunks: [...(snap?.toolChunks.values() ?? [])],
-						subagentOutputCounts: getSubagentOutputCounts(id),
 					},
 					requestId,
 				),
@@ -1828,7 +1873,7 @@ const notificationCenterPending = hotSafe(
 		new Map<
 			string,
 			{
-				kinds?: Set<"chat_message" | "permission_request">;
+				kinds?: Set<NotificationKind>;
 				timer?: ReturnType<typeof setTimeout>;
 			}
 		>(),
@@ -1851,10 +1896,7 @@ function flushNotificationCenterBroadcast(userId: string): void {
 	broadcastToUser(userId, frame);
 }
 
-function scheduleNotificationCenterBroadcast(
-	userId: string,
-	kinds?: Array<"chat_message" | "permission_request">,
-): void {
+function scheduleNotificationCenterBroadcast(userId: string, kinds?: NotificationKind[]): void {
 	if (!userId) return;
 	let pending = notificationCenterPending.get(userId);
 	if (!pending) {
@@ -1997,6 +2039,40 @@ function debouncedBrowserSessionCount(narratorId: string) {
 	);
 }
 
+// === draw.io session lifecycle listeners ===
+
+const pendingDrawioBroadcasts = new Map<string, ReturnType<typeof setTimeout>>();
+
+/**
+ * draw.io 会话数量。
+ *
+ * `countSessions` 会懒加载磁盘上的会话，因此是异步的；广播保持非阻塞，
+ * 失败只记 debug——徽标数字不该让任何请求或连接变慢。
+ */
+function broadcastDrawioSessionCount(narratorId: string): void {
+	void countSessions(narratorId)
+		.then((count) => {
+			broadcastToNarrator(narratorId, {
+				type: DRAWIO_WS_SESSION_COUNT,
+				narratorId,
+				count,
+			});
+		})
+		.catch(() => {});
+}
+
+function debouncedDrawioSessionCount(narratorId: string) {
+	const existing = pendingDrawioBroadcasts.get(narratorId);
+	if (existing) clearTimeout(existing);
+	pendingDrawioBroadcasts.set(
+		narratorId,
+		setTimeout(() => {
+			pendingDrawioBroadcasts.delete(narratorId);
+			broadcastDrawioSessionCount(narratorId);
+		}, 100),
+	);
+}
+
 // === Browser session visual change listener ===
 
 const pendingBrowserVisualBroadcasts = new Map<string, ReturnType<typeof setTimeout>>();
@@ -2049,6 +2125,34 @@ if (hotOnce("narrafork.narratorWs.listenersRegistered")) {
 
 	eventBus.on("browser:session_visual_change", (event) => {
 		debouncedBrowserVisualChange(event.narratorId, event.sessionId);
+	});
+
+	eventBus.on("drawio:session_created", (event) => {
+		broadcastToNarrator(event.narratorId, {
+			type: DRAWIO_WS_SESSION_CREATED,
+			narratorId: event.narratorId,
+			sessionId: event.sessionId,
+			title: event.title,
+		});
+		debouncedDrawioSessionCount(event.narratorId);
+	});
+
+	eventBus.on("drawio:session_changed", (event) => {
+		const changed = event.changedCellIds;
+		broadcastToNarrator(event.narratorId, {
+			type: DRAWIO_WS_SESSION_CHANGED,
+			narratorId: event.narratorId,
+			sessionId: event.sessionId,
+			revision: event.revision,
+			updatedBy: event.updatedBy,
+			...(changed && changed.length > 0
+				? { changedCellIds: changed.slice(0, DRAWIO_MAX_CHANGED_CELL_IDS) }
+				: {}),
+		});
+	});
+
+	eventBus.on("drawio:session_closed", (event) => {
+		debouncedDrawioSessionCount(event.narratorId);
 	});
 
 	// === Narrator WS broadcast (peripheral services emit this to decouple) ===

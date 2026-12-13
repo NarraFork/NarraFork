@@ -8,7 +8,7 @@
  *   N-R2-2  a block a person deleted after a partial import stays deleted, and so does what was
  *           under it: the import resumes instead of failing for good;
  *   N-R2-5  the turn-end note is decided before the pre-idle drain and written after the
- *           takeover-vs-terminal arbitration, nothing awaited between those two;
+ *           idle transition; only the drain's continue branch may await between them;
  *   N-R2-6  checkboxes on the behavior page do not use up the candidate scan;
  *   N-R2-7  a plugin SOP update in the middle of the fence during the import does not leave the
  *           moved text behind to be imported again (glued) after a restart;
@@ -268,27 +268,33 @@ describe("N-R2-2: a person deletes a block a partial import wrote (probe R2-2)",
 });
 
 describe("N-R2-5: the turn-end note and the pre-idle drain", () => {
-	test("the drain and the takeover-vs-terminal arbitration stay back to back", () => {
+	test("the final drain resumes queued work before transitioning idle and delivering the note", () => {
 		const source = readFileSync(
 			join(import.meta.dir, "../../agent-runtime/orchestrator.ts"),
 			"utf8",
 		);
 		const decide = source.indexOf("const turnEndNote = await decideOutlineTurnEndNote(active, {");
 		const drain = source.indexOf("const bgCompletionAfterIdle = await", decide);
-		const finalizing = source.indexOf("} else run.finalizing = true;", drain);
-		const idle = source.indexOf("await narratorService.compareAndSetStatus(", finalizing);
+		const queued = source.indexOf("if (bgCompletionAfterIdle) {", drain);
+		const resume = source.indexOf("continue;", queued);
+		const idle = source.indexOf("await narratorService.compareAndSetStatus(", resume);
 		const deliver = source.indexOf("await deliverOutlineTurnEndNote(active, turnEndNote)", idle);
 		expect(decide).toBeGreaterThan(0);
 		expect(drain).toBeGreaterThan(decide);
-		expect(finalizing).toBeGreaterThan(drain);
-		expect(idle).toBeGreaterThan(finalizing);
+		expect(queued).toBeGreaterThan(drain);
+		expect(resume).toBeGreaterThan(queued);
+		expect(idle).toBeGreaterThan(resume);
 		expect(deliver).toBeGreaterThan(idle);
-		// Between the drain and the arbitration: only the drain's own continue branch.
-		const between = source.slice(drain, finalizing);
+		// Only the drain and its own continue branch may await before the direct idle write.
+		const between = source.slice(drain, idle);
 		expect(between).not.toContain("TurnEndNote");
-		expect(between.match(/\bawait\b/g)?.length).toBe(3);
-		// Written only when the run settled terminal (not when it parked on a hold).
-		expect(source.slice(drain, deliver)).toContain("terminal = false;");
+		expect(between.match(/\bawait\b/g)?.length).toBe(2);
+		expect(source.slice(queued, resume)).toContain(
+			'await narratorService.updateStatus(narratorId, "working");',
+		);
+		// Managed runs leave their public idle write to the terminal finalizer.
+		expect(between).toMatch(/if \(!run\) \{\s*$/);
+		expect(source.slice(idle, deliver)).toContain("if (turnEndNote)");
 		expect(source).not.toContain("maybeDeliverOutlineTurnEndNote(");
 	});
 

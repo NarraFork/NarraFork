@@ -104,6 +104,7 @@ async function loadedTopHarness(itemCount = 40, narratorId = "loaded-top") {
 		suspendedRef: { current: false },
 		jumpTokenRef,
 		loadedTopNarratorRef,
+		setJumpedRoundSeq: () => {},
 		viewportRef: { current: node },
 		pinnedToBottomRef,
 		textReadingDetachedRef,
@@ -173,7 +174,13 @@ async function loadedTopHarness(itemCount = 40, narratorId = "loaded-top") {
 			olderHistoryIntentAtRef,
 			writeScrollTop,
 		});
-	const liveBindings = { ...bindings, writeScrollTop, readViewportView };
+	const liveBindings = {
+		...bindings,
+		writeScrollTop,
+		readViewportView,
+		hasNextRef: { current: false },
+		loadTailAsyncRef: { current: async () => true },
+	};
 	const readCurrentView = shellScrollCallback<
 		() => {
 			scrollTop: number;
@@ -197,7 +204,9 @@ async function loadedTopHarness(itemCount = 40, narratorId = "loaded-top") {
 		...liveBindings,
 		scrollRafRef: { current: 0 },
 		BOTTOM_DISTANCE_EPSILON: 1,
+		hasNextRef: { current: false },
 		maybeAutoLoadOlder: () => {},
+		maybeAutoLoadNewer: () => {},
 		olderHistoryIntentAtRef,
 		onUnreadCountChange: undefined,
 		onAtBottomChange: undefined,
@@ -382,6 +391,9 @@ describe("loaded-history scroll-to-top action", () => {
 				},
 				narratorId: "loaded-top",
 				dataSource: undefined,
+				onPromoteRound: () => {},
+				PAGE_PADDING: 16,
+				renderItemsRef: { current: [] },
 				t: (key: string) => key,
 			});
 			const pendingJump = jump({ domIds: ["missing"], targetIds: ["missing"] });
@@ -498,6 +510,9 @@ describe("loaded-history scroll-to-top action", () => {
 					messageIdFromTarget: (id: string) => id,
 					resolveJumpTargetSeq: async () => null,
 					dataSource: undefined,
+					onPromoteRound: () => {},
+					PAGE_PADDING: 16,
+					renderItemsRef: { current: [] },
 					t: (key: string) => key,
 				});
 				expect(await jump({ domIds: ["missing"], targetIds: ["missing"] })).toBe(false);
@@ -716,9 +731,9 @@ describe("loaded-history scroll-to-top action", () => {
 		}
 	});
 
-	it("releases the loaded-top intent for marker and bottom navigation", async () => {
+	it("releases the loaded-top intent for bottom navigation", async () => {
 		const { getScrollBottomTarget } = await import("./vlist-exact-scroll");
-		for (const name of ["handleUserMarkerJump", "handleCompactMarkerJump", "scrollToBottom"]) {
+		for (const name of ["scrollToBottom"]) {
 			const harness = await loadedTopHarness();
 			harness.toTop();
 			const navigate = shellScrollCallback<(target: { top: number } | boolean) => void>(
@@ -727,11 +742,9 @@ describe("loaded-history scroll-to-top action", () => {
 				{
 					...harness.bindings,
 					getScrollBottomTarget,
-					resolveVListUserMarkerScrollTop: (top: number) => top,
-					VLIST_USER_MARKER_JUMP_LEAD: 0,
 				},
 			);
-			navigate(name === "scrollToBottom" ? true : { top: 12 });
+			navigate(true);
 			expect(harness.bindings.loadedTopNarratorRef.current).toBeNull();
 			harness.correction(24, "item");
 			expect(harness.node.scrollTop).toBe(24);
@@ -1022,7 +1035,9 @@ describe("upward scroll intent loads older history without a wheel event", () =>
 			source.indexOf("const revealMounted = () =>"),
 			source.indexOf("const revealByLayout = async"),
 		);
-		expect(reveal).toContain("writeScrollTop(jumpTargetScrollTop(node, element))");
+		expect(reveal).toContain(
+			"writeScrollTop(jumpTargetScrollTop(node, element, { align, topPadding: PAGE_PADDING }))",
+		);
 		expect(reveal).not.toContain("element.scrollIntoView(");
 	});
 });

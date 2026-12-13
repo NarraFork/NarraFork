@@ -9,7 +9,7 @@ import {
 import { isBashToolName } from "../lib/agent/tool-name";
 import { backgroundTaskService } from "./background-task-service";
 import type { RuntimePermissionConstraint } from "./narrator-permission";
-import { resolveTaskAlias } from "./subagent-alias";
+import { findSubagentIdsBySelector, resolveTaskAlias } from "./subagent-alias";
 
 /** Resolve control authority from the tracked task, never from input.device or session cwd. */
 export async function resolveOwnedStopTask(narratorId: string, input: Record<string, unknown>) {
@@ -21,6 +21,23 @@ export async function resolveOwnedStopTask(narratorId: string, input: Record<str
 		throw new Error("Invalid Stop parameters: provide task type and a non-blank id.");
 	const id = input.id.trim();
 	const resolvedId = resolveTaskAlias(narratorId, id);
+	if (input.type === "agent") {
+		const matches = await findSubagentIdsBySelector(narratorId, resolvedId, {
+			membership: "addressable",
+		});
+		if (matches.length > 1) throw new Error(`Agent ${id} is ambiguous; use the full session ID.`);
+		if (matches.length === 1)
+			return {
+				type: "agent" as const,
+				id: matches[0],
+				subagentNarratorId: matches[0],
+				toolCallId: null,
+				executionAttempt: null,
+				toolUseId: null,
+			};
+		// Older callers may still name a historical task rather than a session. Its
+		// pointer identifies the target; the separate controller check grants authority.
+	}
 	let task = await backgroundTaskService.getById(resolvedId);
 	if (!task && resolvedId === id) task = await backgroundTaskService.getByAlias(id, narratorId);
 	if (!task) throw new Error(`Background task ${id} does not exist.`);

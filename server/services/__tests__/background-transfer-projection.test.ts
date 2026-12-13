@@ -135,20 +135,9 @@ async function projectionOf(transferTaskId: string) {
 
 async function flush(): Promise<void> {
 	await backgroundOccupancyStore.flush();
-	for (let i = 0; i < 8; i++) await new Promise<void>((resolve) => setImmediate(resolve));
-}
-
-/**
- * `createTransferTask` queues its list delta without awaiting it. Under CI load
- * that frame can land after the test has already cleared `broadcasts`, and then
- * it looks like the progress broadcast bumped the list version.
- */
-async function waitForListDelta(): Promise<void> {
-	for (let i = 0; i < 50; i++) {
-		if (broadcasts.some((entry) => entry.message.type === "background_task_list_delta")) return;
-		await flush();
-	}
-	throw new Error("timed out waiting for the transfer projection list delta");
+	// Occupancy dispatches subscribers on setImmediate; they then track list frames.
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	await backgroundTaskService.drainBashCollectors();
 }
 
 describe("transfer projection lifecycle", () => {
@@ -419,10 +408,9 @@ describe("live progress reaches the list without touching the delta sequence", (
 			transferTaskId: transferId,
 			title: "upload → app.apk",
 		});
-		await waitForListDelta();
-		const versionsBefore = broadcasts
-			.filter((b) => b.message.type === "background_task_list_delta")
-			.map((b) => b.message.version);
+		await flush();
+		const versionBefore = backgroundTaskService.getListVersion(PARENT);
+		expect(versionBefore).toBeGreaterThan(0);
 
 		broadcasts.length = 0;
 		await backgroundTaskService.broadcastTransferProgress(transferId, {
@@ -438,7 +426,7 @@ describe("live progress reaches the list without touching the delta sequence", (
 		expect(broadcasts.filter((b) => b.message.type === "background_task_list_delta")).toHaveLength(
 			0,
 		);
-		expect(versionsBefore.length).toBeGreaterThan(0);
+		expect(backgroundTaskService.getListVersion(PARENT)).toBe(versionBefore);
 	});
 
 	test("progress for a transfer with no projection is a silent no-op", async () => {

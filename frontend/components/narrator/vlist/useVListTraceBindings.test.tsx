@@ -408,11 +408,9 @@ describe("useVListTraceBindings", () => {
 
 	test("drilled card opens the current child and lifecycle capabilities follow live meta", () => {
 		const open = mock((_id: string) => {});
-		const detach = mock((_id: string) => {});
 		const cancel = mock((_id: string) => {});
 		let input = frame([group("agent", [traceItem("agent", "agent", "Agent")], [0]), group("old")], {
 			onViewSubagentSession: open,
-			onDetachSubagent: detach,
 			onCancelBackgroundTask: cancel,
 		});
 		const first = render(input);
@@ -431,15 +429,12 @@ describe("useVListTraceBindings", () => {
 			act(() => host.querySelector<HTMLButtonElement>("button")?.click());
 			expect(open).toHaveBeenLastCalledWith("new-child");
 			if (meta.isTerminal) {
-				expect(actions?.onDetachSubagent).toBeUndefined();
 				expect(actions?.onCancelBackgroundTask).toBeUndefined();
 			} else if (meta.isBackground) {
-				expect(actions?.onDetachSubagent).toBeUndefined();
 				actions?.onCancelBackgroundTask?.();
 				expect(cancel).toHaveBeenLastCalledWith("new-child");
 			} else {
-				actions?.onDetachSubagent?.();
-				expect(detach).toHaveBeenLastCalledWith("new-child");
+				expect(actions?.onCancelBackgroundTask).toBeUndefined();
 			}
 		}
 	});

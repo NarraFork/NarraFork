@@ -343,9 +343,8 @@ const teamFileChanges = new Map<string, Map<string, Set<string>>>();
 const deliveredMessages: DeliveredMessage[] = [];
 let deliveryHook: ((targetId: string) => Promise<string | undefined>) | undefined;
 
-// Stop(agent) cancels through the task handle (its registered abort controller is the
-// run's cancel signal) or, with no live task, the run control itself. Both cancellers
-// are observed: `cancelled` (task handle) and `cancelledAgents` (run control).
+// Stop(agent) validates the controller and cancels the session's live run directly.
+// Historical task handles never own that cancellation; observe both paths separately.
 const liveRuns = new Set<string>();
 mock.module("@server/services/agent-runtime/run", () => ({
 	...realAgentRuntimeRunModule,
@@ -1033,9 +1032,10 @@ describe("Stop tool", () => {
 	});
 
 	for (const selector of ["agent-task", "agent-alias"]) {
-		test(`agent stop resolves ${selector} and cancels the validated child narrator`, async () => {
+		test(`agent stop resolves historical ${selector} but cancels only the controlled live session`, async () => {
 			seedAgentTask();
-			// The run registers its cancel signal as the task's abort controller.
+			liveRuns.add("child-agent");
+			// A historical task controller is not the independent session's run controller.
 			const runCancel = new AbortController();
 			abortControllers.set("agent-task", runCancel);
 			const result = await stopTool.execute(
@@ -1044,10 +1044,11 @@ describe("Stop tool", () => {
 			);
 			expect(result.isError).toBeFalsy();
 			expect(result.output).toContain("cancelled");
-			expect(cancelled).toEqual(["agent-task"]);
-			expect(runCancel.signal.aborted).toBe(true);
-			expect(cancelledAgents).toEqual([]);
-			expect(tasks.get("agent-task")?.status).toBe("cancelled");
+			expect(cancelled).toEqual([]);
+			expect(runCancel.signal.aborted).toBe(false);
+			expect(cancelledAgents).toEqual(["cancel:child-agent"]);
+			expect(liveRuns.has("child-agent")).toBe(false);
+			expect(tasks.get("agent-task")?.status).toBe("running");
 		});
 	}
 

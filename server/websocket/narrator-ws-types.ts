@@ -8,10 +8,18 @@ import type {
 	BackgroundTaskListDelta,
 	BackgroundTaskProgressFrame,
 } from "@shared/background-task-list";
+import type {
+	DrawioSessionChangedMessage,
+	DrawioSessionCountMessage,
+	DrawioSessionCreatedMessage,
+} from "@shared/drawio";
 import type { NativeMediaFallbackWarning } from "@shared/media-attachments";
 import type { SubagentModelInheritance } from "@shared/model-inheritance";
 import type { CatchUpCursor } from "@shared/narrator-catch-up";
-import type { NOTIFICATION_CENTER_CHANGED_WS_TYPE } from "@shared/notification-center";
+import type {
+	NOTIFICATION_CENTER_CHANGED_WS_TYPE,
+	NotificationKind,
+} from "@shared/notification-center";
 import type { TextDocumentStreamUpdate } from "@shared/pretext-layout/text-document";
 import type { ProgressPhase } from "@shared/progress-phase";
 import type { NarratorWsSubscriptionLimitError, RecentTabsDelta } from "@shared/recent-tabs";
@@ -102,12 +110,16 @@ export type NarratorServerMessage =
 	/** Per-user activity invalidation; no titles, previews or source identifiers. */
 	| {
 			type: typeof NOTIFICATION_CENTER_CHANGED_WS_TYPE;
-			kinds?: Array<"chat_message" | "permission_request">;
+			kinds?: NotificationKind[];
 	  }
 	| RecentTabsDelta
 	| NarratorWsSubscriptionLimitError
 	| RecentTabsSnapshotMessage
 	| NarratorListStateSnapshotMessage
+	// draw.io canvas session lifecycle (see shared/drawio.ts)
+	| DrawioSessionCreatedMessage
+	| DrawioSessionChangedMessage
+	| DrawioSessionCountMessage
 	| { type: "message"; narratorId: string; message: unknown }
 	| { type: "stream_event"; narratorId: string; event: unknown }
 	| { type: "permission_request"; narratorId: string; request: unknown }
@@ -477,8 +489,6 @@ export type NarratorServerMessage =
 			narratorId: string;
 			toolUseId: string;
 			output: string;
-			/** Present only for the exact Agent destination of a child logical run. */
-			subagentOutputCount?: import("@shared/subagent-output-counts").SubagentOutputCount;
 			parentToolUseId?: string;
 	  }
 	// 看门狗检测到 bash/shell 进程运行 ≥60s 时推送，前端据此显示终止按钮
@@ -593,6 +603,7 @@ export type NarratorServerMessage =
 			type: "compact_progress";
 			narratorId: string;
 			messageId: string;
+			attempt?: number;
 			/**
 			 * Which count the label should feature. Absent on payloads from an older
 			 * server, which normalizes to `output` (the previous single-phase
@@ -605,6 +616,8 @@ export type NarratorServerMessage =
 			isSegment?: boolean;
 			mode?: "blocking" | "background";
 			model?: string;
+			pendingModel?: string | null;
+			canChangeModel?: boolean;
 			reasoningEffort?: string;
 			startedAt?: string;
 			/**
@@ -1018,8 +1031,6 @@ export type NarratorServerMessage =
 	| {
 			type: "streaming_snapshot";
 			narratorId: string;
-			/** Authoritative live Agent counts, including [] to clear a disconnected terminal run. */
-			subagentOutputCounts?: import("@shared/subagent-output-counts").SubagentOutputCount[];
 			model?: string;
 			provider?: string;
 			streamingBlocks: Array<
@@ -1112,12 +1123,6 @@ export type NarratorServerMessage =
 			reasoningEffort?: string | null;
 	  }
 	| {
-			type: "subagent_suspended";
-			narratorId: string;
-			subagentNarratorId: string;
-			toolUseId: string;
-	  }
-	| {
 			type: "subagent_status_changed";
 			narratorId: string;
 			subagentNarratorId: string;
@@ -1125,32 +1130,10 @@ export type NarratorServerMessage =
 			substatus?: string[];
 	  }
 	/**
-	 * The user took over (or released) a subagent — the PARENT's waiting card must
-	 * say so.
-	 *
-	 * Distinct from `subagent_status_changed` (which carries the same fact in its
-	 * substatus) because that frame is consumed by the PANEL subscription, whose job
-	 * is the narrator row's status chip. This one belongs to the MESSAGE layer: it
-	 * patches the blocked Agent/Task or in-flight Await card, which is the only place
-	 * a reader can see WHY the session stopped moving.
-	 *
-	 * `toolUseId` is best-effort: when the spawning tool_use cannot be resolved the
-	 * frame still ships, and the client falls back to matching the card by
-	 * `subagentNarratorId`. Dropping the frame instead would silently lose the
-	 * indicator in exactly the edge cases that are hardest to debug.
-	 */
-	| {
-			type: "subagent_takeover_changed";
-			narratorId: string;
-			subagentNarratorId: string;
-			toolUseId?: string;
-			takenOver: boolean;
-	  }
-	/**
 	 * The helpers a first-level subagent launched changed (one started, changed status or
 	 * asks for or got a permission decision). Sent to the ACL root's page, where that
-	 * subagent is a card; `nested` replaces the card's helper rows. Like the takeover
-	 * frame, `toolUseId` is best-effort and the client may match by `subagentNarratorId`.
+	 * subagent is a card; `nested` replaces the card's helper rows. `toolUseId` is
+	 * best-effort and the client may match by `subagentNarratorId`.
 	 */
 	| {
 			type: "subagent_nested_changed";
@@ -1194,16 +1177,6 @@ export type NarratorServerMessage =
 			nugModelId?: string;
 			waitKind?: "credentials" | "quota" | "capacity" | "rate_limit";
 			quotaProvider?: "kimi" | "opencode";
-	  }
-	| {
-			type: "subagent_conclusion_updated";
-			narratorId: string;
-			subagentNarratorId: string;
-			toolUseId: string;
-			output: string;
-			hasError: boolean;
-			completedAt?: number;
-			durationMs?: number;
 	  }
 	| { type: "sync_ok"; narratorId: string; version: number }
 	// ── Message protocol v2 (docs/BLOCK_STORAGE-DESIGN.md §8.2) ─────────────────
@@ -1302,17 +1275,6 @@ export type NarratorServerMessage =
 			fromType: string;
 			text: string;
 			isBroadcast: boolean;
-	  }
-	| {
-			type: "subagent_detached";
-			narratorId: string;
-			subagentNarratorId: string;
-			toolUseId: string;
-	  }
-	| {
-			type: "subagent_attached";
-			narratorId: string;
-			subagentNarratorId: string;
 	  }
 	| {
 			/**

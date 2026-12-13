@@ -1,16 +1,10 @@
-import { isTeamMember, runDeliverToOf, teamRootOf } from "@server/lib/runtime-source";
-import {
-	formatWatchTarget,
-	WATCH_DEADLINE_OUTPUT_PREFIX,
-	type WatchTargetType,
-} from "@shared/watch-command";
+import { formatWatchTarget, WATCH_DEADLINE_OUTPUT_PREFIX } from "@shared/watch-command";
 import type { ToolContext, ToolResult } from "../lib/agent/types";
-import { isRuntimeToolAllowed, runtimeWatchTargets } from "./agent-runtime/policy";
+import { type RuntimeWatchTarget, runtimeWatchTargets } from "./agent-runtime/policy";
 import { prepareBackgroundBashResult } from "./background-bash-result";
 import { type BackgroundTaskRecord, backgroundTaskService } from "./background-task-service";
 import { assertOAuthNarratorRuntimeActive } from "./oauth-narrator-runtime-policy";
 import { resolveTaskAlias } from "./subagent-alias";
-import { agentLabelFromNarrator } from "./subagent-label";
 import { TERMINAL_WATCH_COMMAND_PREFIX, WATCH_COMMAND_PREFIX } from "./terminal-watch-constants";
 import {
 	claimRestoredWatchAnchor,
@@ -35,7 +29,7 @@ import {
 import { subscribeWatchSource } from "./watch-source";
 
 export interface TaskWatchInput {
-	type: "bash" | "agent";
+	type: "bash";
 	id: string;
 	pattern?: string;
 	timeout: number;
@@ -90,7 +84,6 @@ function registeredResult(
 			watchAlias: observation.alias,
 			status: "watching",
 			...(reused ? { reused: true } : {}),
-			...(input.type === "agent" ? { subagentId: id } : {}),
 		},
 	};
 }
@@ -135,9 +128,6 @@ async function finishTargetObservation(
 /** Deadlines and pattern matches are per condition; registration already merges repeats. */
 const COALESCED_END_EXCLUDED = new Set(["timeout", "found", "text_matched"]);
 
-/** Lifecycle outcomes are not read from the agent's committed result. */
-const AGENT_LIFECYCLE_STATUSES = new Set(["superseded", "taken_over", "unavailable", "timeout"]);
-
 /** Keep waiting past the shared waiter's own budget: each observation owns its deadline. */
 async function untilSettled(
 	wait: (timeoutMs: number) => Promise<TargetResult>,
@@ -166,8 +156,6 @@ interface ObserveTargetOptions {
 	sourceKey: string;
 	wait: (timeoutMs: number, signal: AbortSignal) => Promise<TargetResult>;
 	deadlineOutput: () => string | null;
-	/** Re-validate a shared result for this watcher before it is published. */
-	accept?: (result: TargetResult) => Promise<TargetResult>;
 	sourceNotifies?: (result: TargetResult) => boolean;
 }
 
@@ -176,7 +164,7 @@ async function observeTarget(opts: ObserveTargetOptions): Promise<ToolResult> {
 	const fail = (error: unknown) =>
 		observation.finish({
 			status: "failed",
-			output: `Watch could not observe ${input.type === "agent" ? "agent" : "Bash"} ${label}: ${String(error)}. The target was not stopped.`,
+			output: `Watch could not observe Bash ${label}: ${String(error)}. The target was not stopped.`,
 		});
 	const reachDeadline = async () => {
 		try {
@@ -216,13 +204,12 @@ async function observeTarget(opts: ObserveTargetOptions): Promise<ToolResult> {
 	}
 	void (async () => {
 		try {
-			const shared = await subscribeWatchSource(
+			const result = await subscribeWatchSource(
 				opts.sourceKey,
 				(signal) => untilSettled((timeoutMs) => opts.wait(timeoutMs, signal), signal),
 				observation.signal,
 			);
-			if (!shared) return;
-			const result = opts.accept ? await opts.accept(shared) : shared;
+			if (!result) return;
 			await checkObservationAuthorization(ctx, input.type);
 			await finishTargetObservation(
 				observation,
@@ -241,11 +228,11 @@ async function observeTarget(opts: ObserveTargetOptions): Promise<ToolResult> {
 
 async function checkObservationAuthorization(
 	ctx: WatchActor,
-	type: WatchTargetType,
+	type: RuntimeWatchTarget,
 ): Promise<void> {
 	// Re-resolve the live principal, not the already-returned tool's signal/workspace lease.
 	const policy = await resolveNarratorRuntimePolicy(ctx.narratorId, ctx.userId ?? null);
-	if (!isRuntimeToolAllowed(policy, "Watch") || !runtimeWatchTargets(policy).includes(type)) {
+	if (!runtimeWatchTargets(policy).includes(type)) {
 		throw new Error("Observation access was revoked.");
 	}
 	const runtime = await assertOAuthNarratorRuntimeActive(ctx.narratorId, ctx.userId);
@@ -253,7 +240,8 @@ async function checkObservationAuthorization(
 		throw new Error("Observation access was revoked.");
 }
 export async function watchTask(input: TaskWatchInput, ctx: ToolContext): Promise<ToolResult> {
-	if (input.type === "agent") return watchAgent(input, ctx);
+	if (input.type !== "bash")
+		return { output: "Only Bash tasks can be observed here.", isError: true };
 	const task = await readBashTarget(ctx.narratorId, input.id);
 	const label = task.alias ?? task.id;
 	if (
@@ -262,7 +250,7 @@ export async function watchTask(input: TaskWatchInput, ctx: ToolContext): Promis
 		)
 	) {
 		return {
-			output: `No watch was registered: ${JSON.stringify(label)} is an observation handle, not an execution target. Use the original terminal, Bash task or agent ID. Use this handle with Stop to cancel it, or TeamStatus({ action: "get_task", target_id: ${JSON.stringify(label)} }) to inspect it.`,
+			output: `No watch was registered: ${JSON.stringify(label)} is an observation handle, not an execution target. Use the original terminal or Bash task ID. Use this handle with Stop to cancel it, or TeamStatus({ action: "get_task", target_id: ${JSON.stringify(label)} }) to inspect it.`,
 			metadata: {
 				kind: "watch",
 				type: "bash",
@@ -318,96 +306,11 @@ function observeBashTask(
 	});
 }
 
-async function watchAgent(input: TaskWatchInput, ctx: ToolContext): Promise<ToolResult> {
-	const { awaitAgentResultDetailed } = await import("./agent-communication");
-	const snapshot = await awaitAgentResultDetailed({
-		callerNarratorId: ctx.narratorId,
-		id: input.id,
-		userId: ctx.userId,
-		signal: ctx.signal,
-		snapshotOnly: true,
-	});
-	const { id, label } = snapshot;
-	if (snapshot.status !== "running") {
-		ctx.signal.throwIfAborted();
-		await checkObservationAuthorization(ctx, input.type);
-		return {
-			output: await resultText("agent", label, snapshot),
-			metadata: {
-				kind: "watch",
-				type: "agent",
-				id,
-				targetId: input.id,
-				status: snapshot.status,
-				subagentId: id,
-			},
-		};
-	}
-	return observeAgentRun(
-		input,
-		ctx,
-		{ id, label, title: snapshot.title },
-		snapshot.publicationRun?.recipientId ?? ctx.narratorId,
-		snapshot.publicationRun?.logicalRunId,
-	);
-}
-
-async function observeAgentRun(
-	input: TaskWatchInput,
-	ctx: WatchActor,
-	target: { id: string; label: string; title?: string | null },
-	recipientId: string,
-	expectedRunId: string | undefined,
-	adopt?: AdoptedWatchRow,
-): Promise<ToolResult> {
-	const { id, label } = target;
-	const { waitForSubagentResult } = await import("./agent-communication");
-	const { narratorService } = await import("./narrator-service");
-	// Committed reads verify the target against its team root, so watchers that share a
-	// root and recipient share one waiter; each still re-checks its own access below.
-	const teamRoot = teamRootOf(await narratorService.getById(id));
-	const runKey = `agent ${JSON.stringify(id)} run ${JSON.stringify(expectedRunId ?? null)}`;
-	return observeTarget({
-		input,
-		ctx,
-		id,
-		label,
-		adopt,
-		title: `watch agent ${target.title ?? label}`,
-		command: formatWatchTarget({
-			type: "agent",
-			id,
-			runId: expectedRunId ?? null,
-			timeoutMs: input.timeout,
-		}),
-		runKey,
-		conditionKey: runKey,
-		sourceKey: `${runKey} to ${JSON.stringify(recipientId)} root ${JSON.stringify(teamRoot)}`,
-		wait: (timeoutMs, signal) =>
-			waitForSubagentResult({
-				subagentId: id,
-				recipientId,
-				expectedRunId,
-				reportTakenOver: true,
-				watchOwnerNarratorId: teamRoot,
-				timeoutMs,
-				signal,
-			}),
-		deadlineOutput: () => "Subagent is still running.",
-		accept: async (result) => {
-			if (AGENT_LIFECYCLE_STATUSES.has(result.status)) return result;
-			if (!isTeamMember(await narratorService.getById(id), ctx.narratorId))
-				throw new Error("Observation access was revoked.");
-			return result;
-		},
-	});
-}
-
 /**
  * Re-attach a lifecycle watch to the same target after a restart, keeping its original
  * deadline. Returns false when the target is gone, re-bound to another run, no longer
- * owned by the watcher, or (Bash/agent) no longer running; the caller then ends the row
- * as interrupted. A Bash task or agent ended by the restart publishes a `cancelled`
+ * owned by the watcher, or (Bash) no longer running; the caller then ends the row
+ * as interrupted. A Bash task ended by the restart publishes a `cancelled`
  * notice, which never wakes its recipient, so the interruption notice must still be
  * what tells the waiting session to look. A terminal's ending is reported by the watch
  * itself, so an exited or detached terminal is re-attached and reported as such.
@@ -427,7 +330,6 @@ export async function resumeWatchAfterRestart(
 	// would, so a user-level revocation still applies and a later collaborator's policy
 	// is never borrowed. A row that does not record it is never re-attached.
 	if (!row.principal) return false;
-	const { narratorService } = await import("./narrator-service");
 	const actor: WatchActor = {
 		narratorId: row.parentNarratorId,
 		signal: new AbortController().signal,
@@ -436,45 +338,17 @@ export async function resumeWatchAfterRestart(
 	await checkObservationAuthorization(actor, target.type);
 	if (target.type === "terminal")
 		return resumeTerminalWatch(row, target.id, target.pattern, adopt, timeout);
+	const task = await backgroundTaskService.getById(target.id);
+	if (
+		!task ||
+		task.type !== "bash" ||
+		task.parentNarratorId !== row.parentNarratorId ||
+		task.logicalRunId !== target.runId ||
+		task.status !== "running"
+	)
+		return false;
 	const input: TaskWatchInput = { type: target.type, id: target.id, timeout };
-	let result: ToolResult;
-	if (target.type === "bash") {
-		const task = await backgroundTaskService.getById(target.id);
-		if (
-			!task ||
-			task.type !== "bash" ||
-			task.parentNarratorId !== row.parentNarratorId ||
-			task.logicalRunId !== target.runId ||
-			task.status !== "running"
-		)
-			return false;
-		result = await observeBashTask(task, input, actor, adopt);
-	} else {
-		const { awaitAgentResultDetailed } = await import("./agent-communication");
-		const narrator = await narratorService.getById(target.id);
-		if (!narrator || narrator.logicalRunId !== target.runId) return false;
-		if (!isTeamMember(narrator, row.parentNarratorId)) return false;
-		const snapshot = await awaitAgentResultDetailed({
-			callerNarratorId: row.parentNarratorId,
-			id: target.id,
-			userId: actor.userId,
-			signal: actor.signal,
-			snapshotOnly: true,
-		});
-		if (snapshot.status !== "running") return false;
-		result = await observeAgentRun(
-			input,
-			actor,
-			{
-				id: narrator.id,
-				label: agentLabelFromNarrator(narrator, row.parentNarratorId),
-				title: narrator.title,
-			},
-			runDeliverToOf(narrator)?.narratorId ?? row.parentNarratorId,
-			target.runId,
-			adopt,
-		);
-	}
+	const result = await observeBashTask(task, input, actor, adopt);
 	// A duplicate leftover row merges into an earlier re-attached observation of the same
 	// condition; only the row that owns the live observation counts as re-attached.
 	return result.metadata?.status === "watching" && result.metadata.watchId === row.id;

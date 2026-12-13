@@ -10,6 +10,7 @@ import {
 	NARRATOR_ACL_COLUMNS,
 	type NarratorPrincipal,
 } from "./narrator-acl";
+import { canDriveTeamCoordinator } from "./teams/coordinator-drive-access";
 
 const UI_SUMMARY_MAX_BYTES = 2 * 1024;
 
@@ -63,10 +64,14 @@ export async function getNarratorUiSummary(
 	const unread = room
 		? await probeRoomUnreadForUser(room.id, principal.userId, options)
 		: { count: 0, capped: false };
+	// A team coordinator also needs project write to be messaged; asked only of someone who may
+	// otherwise drive it, so a reader costs nothing more.
+	const teamProjectReadOnly = canWrite && !(await canDriveTeamCoordinator(narratorId, principal));
 	signal?.throwIfAborted();
 	const summary = {
 		narratorId,
 		canWrite,
+		teamProjectReadOnly,
 		activeTerminalCount: terminalCounts[0]?.count ?? 0,
 		discussion: {
 			roomId: room?.id ?? null,

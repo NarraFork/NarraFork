@@ -5,8 +5,6 @@ package handlers
 
 import (
 	"fmt"
-	"os"
-	"os/exec"
 	"strings"
 	"sync"
 
@@ -16,11 +14,6 @@ import (
 // StreamFunc is invoked by streaming methods (exec) to push output chunks back
 // to the server. channel is "stdout" or "stderr".
 type StreamFunc func(channel string, chunk []byte)
-
-type ptySession struct {
-	ptmx *os.File
-	cmd  *exec.Cmd
-}
 
 // Handlers holds executor state (path guard + limits). PTY sessions are scoped
 // to one transport connection so a reconnect cannot access or replace an old
@@ -37,8 +30,13 @@ type Handlers struct {
 	// sessions is process-wide and shared by every connection (unlike
 	// ptySessions above, which belongs to one connection).
 	sessions *session.Manager
+	// peerHolds tells whether the other executor on this device (a draining
+	// predecessor, see SetPeerSessions) holds a session id.
+	peerHolds func(id string) bool
 	// reexec replaces the program in place (executor.reexec); nil when not offered.
 	reexec ReexecFunc
+	// drain hands new sessions to a successor (executor.drain); nil when not offered.
+	drain DrainFunc
 }
 
 func New(guard *PathGuard, maxRpcBytes int64) *Handlers {
@@ -66,6 +64,8 @@ func (h *Handlers) ConnectionScoped() *Handlers {
 	scoped.editor = h.editor
 	scoped.sessions = h.sessions
 	scoped.reexec = h.reexec
+	scoped.drain = h.drain
+	scoped.peerHolds = h.peerHolds
 	return scoped
 }
 

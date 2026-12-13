@@ -1,25 +1,13 @@
-/**
- * Continuing a delegated session after its first run: every entry (user follow-up, Send
- * wake, retry, denied-tool retry, edit, recovery) is the ordinary session entry, and its
- * run delivers to the destination the session registered — exactly once, through the
- * one run finalizer. There is no separate "resume" engine, manual-override runner, or
- * suspended-runner hand-off: a user hold is a run hold (`controlRun`), and input wakes
- * that same run. The model pass and explicit restore-result faults are scripted;
- * database, run service, publication and the session entries are real.
- *
- * Replaces the deleted resumeSubagent / subagent-manual-override contract tests. Each
- * behavioural guarantee those tests carried is kept below against the unified entries.
- */
+/** Subsequent entries use the normal session path, even for a child with a historical Agent result. */
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { modelInputText, rowsAsHistory } from "../../../tests/fixtures/model-input";
-import { cleanDb, readTestMessageContent } from "../../../tests/setup";
+import { cleanDb } from "../../../tests/setup";
 import {
 	backgroundTasks,
-	narratorBufferedMessages,
 	narratorMessageRefs,
 	narratorMessages,
 	narrators,
@@ -38,9 +26,7 @@ const { settings } = await import("../../lib/settings");
 const executor = await import("../narrator-executor");
 const runModule = await import("../agent-runtime/run");
 const { controlRun, startNarratorRun } = runModule;
-const { getExecutionOwner, getRunControl, getRunHold, setRunHold } = await import(
-	"../agent-runtime/ownership"
-);
+const { getExecutionOwner, getRunControl } = await import("../agent-runtime/ownership");
 const { enqueueInboxAgent, wakeInboxIfEligible } = await import("../agent-runtime/inbox");
 const { createAgentMessageDelivery } = await import("../agent-message-delivery");
 const session = await import("../narrator-session");
@@ -93,7 +79,6 @@ afterEach(async () => {
 	for (const id of [PARENT, CHILD]) {
 		getExecutionOwner(id)?.release();
 		activeNarrators.delete(id);
-		setRunHold(id, undefined);
 	}
 	mock.restore();
 	cleanDb(sqlite);
@@ -273,36 +258,32 @@ async function settle(condition: () => boolean) {
 
 for (const shape of shapes) {
 	describe(`follow-up of a ${shape.name}`, () => {
-		test("a follow-up run no caller waits for delivers once, through a task row", async () => {
+		test("a follow-up is a new local run, never a background task or parent result", async () => {
 			seed(shape);
 			scriptPasses();
 			script = [async () => ({ finalText: "second answer" })];
 			await session.acceptUserMessage(CHILD, "follow up", { locale: "en", userId: null });
 			await settle(() => passes.length === 1 && !getExecutionOwner(CHILD));
-			await settle(() => task()?.status === "completed");
-			expect(task()).toMatchObject({ parentNarratorId: PARENT, toolUseId: ORIGIN });
-			expect(String(task()?.output).match(/second answer/g)).toHaveLength(1);
+			expect(task()).toBeUndefined();
 			// The call's result was delivered by the first run and is never rewritten.
 			expect(toolOutput()).toBe("FIRST RESULT");
 			expect(passes[0]).toContain("follow up");
-			// The follow-up is a turn of this session, placed under the same destination.
 			const turn = db
 				.select()
 				.from(narratorMessages)
 				.where(eq(narratorMessages.contentText, "follow up"))
 				.get();
-			expect(turn?.parentToolUseId).toBe(ORIGIN);
-			// Exactly one terminal publication for the new run.
-			// Nothing is left owed for the new run: its terminal was published, once.
-			const owed = db
-				.select()
-				.from(runtimePublicationOutbox)
-				.all()
-				.filter((row) => row.taskId === CHILD && row.state === "reserved");
-			expect(owed).toHaveLength(0);
+			expect(turn?.narratorId).toBe(CHILD);
+			expect(
+				db
+					.select()
+					.from(runtimePublicationOutbox)
+					.where(eq(runtimePublicationOutbox.taskId, CHILD))
+					.all(),
+			).toEqual([]);
 		});
 
-		test("a Send wake of the ended session runs as a background task Stop can reach", async () => {
+		test("Send wakes an independent run which its own Stop can reach", async () => {
 			seed(shape);
 			await seedSendContact(shape);
 			const gate = Promise.withResolvers<void>();
@@ -324,14 +305,16 @@ for (const shape of shapes) {
 			await enqueueInboxAgent(delivery, delivery.text, { createdBy: null, userId: null });
 			expect(await wakeInboxIfEligible(CHILD)).toBe(true);
 			await settle(() => passes.length === 1);
-			expect(task()?.status).toBe("running");
-			expect(task()?.logicalRunId).toBe(getRunControl(CHILD)?.logicalRunId);
-			expect(db.select().from(narrators).where(eq(narrators.id, CHILD)).get()).toMatchObject({
-				isBackground: true,
-				backgroundStatus: "running",
-			});
-			gate.resolve();
-			await settle(() => task()?.status === "completed");
+			const run = getRunControl(CHILD);
+			if (!run) throw new Error("The Send did not start the target session");
+			try {
+				expect(run.logicalRunId).toBeTruthy();
+				expect(task()).toBeUndefined();
+				expect(await controlRun(CHILD, { kind: "stop" })).toBe(true);
+			} finally {
+				gate.resolve();
+			}
+			expect((await run.terminal).interrupted).toBe(true);
 			expect(toolOutput()).toBe("FIRST RESULT");
 		});
 
@@ -374,7 +357,7 @@ for (const shape of shapes) {
 			expect(readFileSync(path, "utf8")).toBe("kept file bytes\n");
 		});
 
-		test("a confirmed edit returns its history advisory and uses the registered runtime destination", async () => {
+		test("a confirmed edit returns its history advisory and runs with the editing principal", async () => {
 			seed(shape);
 			db.insert(users)
 				.values({
@@ -420,11 +403,10 @@ for (const shape of shapes) {
 				revertPlan,
 			});
 			await settle(() => passes.length === 1 && !getExecutionOwner(CHILD));
-			await settle(() => task()?.status === "completed");
 			expect(start).toHaveBeenCalledTimes(1);
 			expect(start.mock.calls[0][0]).toMatchObject({ narratorId: CHILD, principal: "edit-actor" });
 			expect(passes[0]).toContain("confirmed edited task");
-			expect(task()).toMatchObject({ parentNarratorId: PARENT, toolUseId: ORIGIN });
+			expect(task()).toBeUndefined();
 			expect(toolOutput()).toBe("FIRST RESULT");
 		});
 
@@ -531,143 +513,31 @@ describe("a revert reserves the session against every entry", () => {
 	});
 });
 
-describe("a held run (user takeover) is continued in place", () => {
-	test("input wakes the same held run; release then delivers its result once", async () => {
-		seed();
-		scriptPasses();
-		script = [async () => ({ finalText: "turn one" }), async () => ({ finalText: "turn two" })];
-		await controlRun(CHILD, { kind: "hold" });
-		const handle = await startNarratorRun({ narratorId: CHILD, locale: "en", text: "go" });
-		// The first turn ends at the hold: nothing is delivered yet.
-		await settle(() => passes.length === 1);
-		await settle(() => getExecutionOwner(CHILD) !== undefined && toolOutput() === "FIRST RESULT");
-		// The user's input wakes THAT run; no second run starts.
-		await session.acceptUserMessage(CHILD, "keep going", { locale: "en", userId: null });
+test("a late abort of the prior run cannot cancel its successor", async () => {
+	seed();
+	const gate = Promise.withResolvers<void>();
+	scriptPasses();
+	script = [
+		async () => ({ finalText: "turn one" }),
+		async () => {
+			await gate.promise;
+			return { finalText: "turn two" };
+		},
+	];
+	const first = await startNarratorRun({ narratorId: CHILD, locale: "en", text: "go" });
+	const stale = getRunControl(CHILD)?.cancel;
+	if (!stale) throw new Error("Expected the first run controller");
+	const oldRun = await first.completion;
+	const second = await startNarratorRun({ narratorId: CHILD, locale: "en", text: "next" });
+	try {
 		await settle(() => passes.length === 2);
-		expect(passes[1]).toContain("keep going");
-		expect(toolOutput()).toBe("FIRST RESULT");
-		await controlRun(CHILD, { kind: "release" });
-		const terminal = await handle.terminal;
-		expect(terminal.finalText).toContain("turn two");
-		await settle(() => String(task()?.output).includes("turn two"));
-		expect(String(task()?.output)).not.toContain("turn one");
-		expect(getRunHold(CHILD)).toBeUndefined();
-	});
-
-	test("a parent Send wakes the parked held run itself: same run, one row, mailbox drained", async () => {
-		seed();
-		await seedSendContact();
-		scriptPasses();
-		script = [async () => ({ finalText: "turn one" }), async () => ({ finalText: "turn two" })];
-		await controlRun(CHILD, { kind: "hold" });
-		const handle = await startNarratorRun({
-			narratorId: CHILD,
-			locale: "en",
-			text: "go",
-			binding: {
-				deliverTo: { narratorId: PARENT, toolUseId: ORIGIN, toolCallId: ORIGIN_ROW, attempt: 1 },
-				principal: { userId: null },
-			},
-		});
-		await settle(() => passes.length === 1 && !!getRunControl(CHILD)?.wake);
-		const owner = getExecutionOwner(CHILD);
-		const run = getRunControl(CHILD);
-		const logicalRunId = run?.logicalRunId;
-		expect(owner).toBeDefined();
-		expect(logicalRunId).toBeTruthy();
-		const starts = spyOn(runModule, "startNarratorRun");
-		// The parent's Send: a receipted tool call of the parent session.
-		const text = "parent says: also check the edge case";
-		sendCall();
-		const delivery = createAgentMessageDelivery(
-			CHILD,
-			{ id: PARENT, title: "Parent", label: "parent", type: "primary", isParent: true },
-			"send-use",
-			text,
-			{ toolCallId: "send-call", attempt: 1 },
-		);
-		await enqueueInboxAgent(delivery, delivery.text, { createdBy: null, userId: null });
-		expect(await wakeInboxIfEligible(CHILD)).toBe(true);
-		await settle(() => passes.length === 2);
-		// The same logical run and the same owner executed the woken pass.
-		expect(passes[1]).toContain(text);
-		expect(getExecutionOwner(CHILD)).toBe(owner);
-		expect(getRunControl(CHILD)).toBe(run);
-		expect(getRunControl(CHILD)?.logicalRunId).toBe(logicalRunId);
-		expect(starts).not.toHaveBeenCalled();
-		// Exactly one row in the child session, nothing left queued.
-		const rows = db
-			.select()
-			.from(narratorMessages)
-			.where(eq(narratorMessages.narratorId, CHILD))
-			.all()
-			.filter((row) => JSON.stringify(readTestMessageContent(sqlite, row.id)).includes(text));
-		expect(rows).toHaveLength(1);
-		await settle(() => !!getRunControl(CHILD)?.wake);
-		const queued = db
-			.select()
-			.from(narratorBufferedMessages)
-			.where(eq(narratorBufferedMessages.narratorId, CHILD))
-			.all()
-			.filter((row) => row.state === "queued");
-		expect(queued).toHaveLength(0);
-		await controlRun(CHILD, { kind: "release" });
-		expect((await handle.terminal).logicalRunId).toBe(logicalRunId);
-	});
-
-	test("a late abort of the parked turn's controller cannot reach the resumed turn", async () => {
-		seed();
-		const signals: AbortSignal[] = [];
-		const secondGate = Promise.withResolvers<void>();
-		const spy = spyOn(executor, "executeAgentLoop").mockImplementation(async (options) => {
-			passes.push(modelInputText(options));
-			if (options.config.signal) signals.push(options.config.signal);
-			if (passes.length === 2) await secondGate.promise;
-			const finalText = passes.length === 1 ? "turn one" : "turn two";
-			message(`reply-${passes.length}`, "assistant", finalText, ORIGIN);
-			return { finalText, hasError: false, shouldUpdateTitle: false };
-		});
-		await controlRun(CHILD, { kind: "hold" });
-		const handle = await startNarratorRun({ narratorId: CHILD, locale: "en", text: "go" });
-		await settle(() => passes.length === 1 && !!getRunControl(CHILD)?.wake);
-		// The controller the parked turn ran under, kept by some late callback.
-		const stale = activeNarrators.get(CHILD)?.abortController;
-		expect(stale).toBeDefined();
-		await session.acceptUserMessage(CHILD, "keep going", { locale: "en", userId: null });
-		await settle(() => passes.length === 2);
-		stale?.abort("late abort of the old turn");
-		await new Promise((resolve) => setTimeout(resolve, 10));
-		expect(signals[1]?.aborted).toBe(false);
-		expect(activeNarrators.get(CHILD)?.abortController.signal.aborted).toBe(false);
+		stale.abort("late abort of prior run");
 		expect(getRunControl(CHILD)?.cancel.signal.aborted).toBe(false);
-		secondGate.resolve();
-		await settle(() => !!getRunControl(CHILD)?.wake);
-		await controlRun(CHILD, { kind: "release" });
-		const terminal = await handle.terminal;
-		expect(terminal.interrupted).toBe(false);
-		expect(terminal.finalText).toContain("turn two");
-		spy.mockRestore();
-	});
-
-	test("Stop during a hold stops only the current turn; the run stays held", async () => {
-		seed();
-		const gate = Promise.withResolvers<void>();
-		scriptPasses();
-		script = [
-			async () => {
-				await gate.promise;
-				return { finalText: "stopped turn" };
-			},
-		];
-		await controlRun(CHILD, { kind: "hold" });
-		const handle = await startNarratorRun({ narratorId: CHILD, locale: "en", text: "go" });
-		await settle(() => passes.length === 1);
-		expect(await controlRun(CHILD, { kind: "stop" })).toBe(true);
+	} finally {
 		gate.resolve();
-		await settle(() => getRunHold(CHILD) !== undefined);
-		// Still held, still owed to the caller: nothing delivered.
-		expect(toolOutput()).toBe("FIRST RESULT");
-		await controlRun(CHILD, { kind: "cancel", reason: "test end" });
-		await handle.terminal;
-	});
+	}
+	const result = await second.completion;
+	expect(result.logicalRunId).not.toBe(oldRun.logicalRunId);
+	expect(result).toMatchObject({ interrupted: false, finalText: "turn two" });
+	expect(toolOutput()).toBe("FIRST RESULT");
 });

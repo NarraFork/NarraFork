@@ -407,7 +407,7 @@ describe("PretextExactMessageList", () => {
 		// subagent running beside the parent inflated a badge scrolling could never clear.
 		// Both realtime entry points must decline it, or one path silently keeps counting.
 		const source = shellModule("PretextExactMessageList.tsx");
-		expect(source.match(/isForeignSubagentRow\(message, !!isSubagent\)/g)?.length).toBe(2);
+		expect(source.match(/isForeignSubagentRow\(message\)/g)?.length).toBe(2);
 	});
 
 	it("prefers the synchronous live scroll view when capturing a rebuild anchor", () => {

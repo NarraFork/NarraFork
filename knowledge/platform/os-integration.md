@@ -30,7 +30,7 @@ keywords:
   - powerOffCommand
   - HKCU Software Classes narrafork
 status: draft
-verified_at: cf135939ebf92132d5a03bc18cf391d612c36614
+verified_at: 2f55df0b326aa4c72c6fb7a187ee7484f6d1a51c
 ---
 
 # 操作系统集成
@@ -49,6 +49,7 @@ verified_at: cf135939ebf92132d5a03bc18cf391d612c36614
 - 协议客户端是 Windows 专用短命进程：`server/index.ts` 在 `./main` 之前分流（`parseRevealActivation(argv)`），不碰设置、数据库、端口；释放控制台、向服务端认领路径（5 秒超时，`rejectUnauthorized: false` 因为回环自签证书）、`AllowSetForegroundWindow` 后拉起 explorer，失败只记 warn，最后 `exit(0)`（`reveal-protocol-client.ts`）。
 - 关闭后钩子：`registerPostShutdownHook(key, hook|null)`，同 key 覆盖，所以热重载不会叠加（用 `hotSafe` 存）；`runPostShutdownHooks` 共用一个 10 秒期限，永不 reject，抛错或超时只记日志（`post-shutdown-hooks.ts`）。
 - 钩子只在 `main.ts` 的管理员关闭处理里、且 `canRunCleanShutdownHooks`（优雅关闭结果 `clean` 且原因与请求原因一致）时运行；当前唯一注册者是无人值守模式（见 [无人值守模式](unattended-mode.md)）。
+- Windows 环境变量名不分大小写：`win-env.ts:expandWindowsEnvironmentVariables` 不分大小写展开 `%NAME%`；`windowsSpawnEnvironment` 把同名（不分大小写）的多份变量收成一份，取法同 Node 的 `child_process.spawn`（键排序后取第一个），交给本机执行器的环境用它，命令拿到的与直接启动时一样。
 - 关机命令 `resolvePowerOffPlan`：自定义命令优先（Windows `cmd.exe /c`，其余 `/bin/sh -c`，空、超 500 字符或含控制字符判为 `invalid-custom-command`）；否则 Windows 用 `%SystemRoot%\System32\shutdown.exe /s /t 0` 的绝对路径（避免 PATH 里的 MSYS 垫片吞掉请求）；macOS `osascript` 的 System Events；Linux 依次 `systemctl poweroff`、`shutdown -h now`；其他平台 `unsupported-platform`。
 - `runPowerOff` 永不抛错，总预算默认 8 秒按候选数均分；退出码 0 即成功，超时先杀再记；全部失败时返回尝试记录并记 warn。它只回答“用什么命令、成没成功”，何时关机由无人值守服务决定。
 

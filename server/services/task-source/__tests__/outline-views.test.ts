@@ -1095,7 +1095,6 @@ describe("an outline session's run", () => {
 			text: "Work on it",
 			locale: "en",
 			principal: owner,
-			foreground: true,
 		});
 		expect((await run.terminal).hasError).toBe(false);
 		return passes;

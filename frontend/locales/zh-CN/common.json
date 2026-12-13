@@ -378,8 +378,6 @@
 		"narratorQueued": "排队中",
 		"narratorModelUnavailable": "等待模型恢复",
 		"narratorQuotaExhausted": "等待额度恢复",
-		"narratorManualOverride": "手动接管",
-		"narratorTakenOver": "用户接管中",
 		"containerCreated": "已创建",
 		"containerRunning": "运行中",
 		"containerPaused": "已暂停",

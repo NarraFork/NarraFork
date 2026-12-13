@@ -17,6 +17,7 @@ import type { BunSQLDatabase } from "drizzle-orm/bun-sql";
 import { alias } from "drizzle-orm/pg-core";
 import { withPgRetry } from "../../db/pg-retry";
 import {
+	agentMessageTasks,
 	narratorMessages as messages,
 	narrators,
 	narratorToolCalls,
@@ -327,6 +328,15 @@ export function createPostgresNarratorMessageRefsPort(db: BunSQLDatabase): Narra
 				...(beforeMessageId === undefined ? {} : { beforeMessageId }),
 				bumpMessageVersion: options?.bumpMessageVersion !== false,
 			});
+			if (options?.messageTask) {
+				await tx.insert(agentMessageTasks).values({
+					sourceInboxId: persisted.message.id,
+					senderId: options.messageTask.senderId,
+					recipientId: message.narratorId,
+					text: options.messageTask.text,
+					createdAt: persisted.message.createdAt,
+				});
+			}
 			if (options?.enabledTools) {
 				await tx
 					.update(narrators)

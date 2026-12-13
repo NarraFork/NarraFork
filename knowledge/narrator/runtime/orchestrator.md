@@ -38,7 +38,7 @@ keywords:
   - 跟随父会话模型
   - RuntimePolicy
 status: draft
-verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
+verified_at: bfb98e4e0f19a78da8783b49c444eae13e857448
 ---
 # 调度与执行
 
@@ -47,7 +47,10 @@ verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
 ## 关键规则
 - 所有权：`tryClaimExecution` 是同步 CAS，已有 owner 返回 null；owner 的 `release()` 只在自己仍是当前 owner 时生效，晚到的收尾不能释放新执行（`ownership.ts`）。种类只有 `run` 与 `tool-replay`。
 - 启动结果：`startNarratorRun` 在 `acceptingRuns` 为 false 时返回 `notStartedReason: "admission_closed"`；owner 已被占返回 `"owned"`。`stopNarratorRunAdmission` 同时冻结检查点停止准入（`run.ts`）。
-- 执行主体：优先 `req.principal`，其次 `binding.principal`，再次会话的当前用户或注册的主体；仍为 undefined 则不启动并记警告（`executeRun`）。
+- 执行主体：优先 `req.principal`，其次 `binding.principal`，再次会话的当前用户或注册的主体；仍为 undefined 则不启动并记警告（`executeRun`）。定时派发通过[收件箱](mailbox.md)另起运行，在 `binding.scheduledTaskId` 记录服务端任务来源；宿主自动续跑、恢复及定时委派保留绑定，主会话中独立的新交互不会继承此前的定时来源。模型不能从输入字段伪造任务来源；精确回放按[恢复规则](../recovery.md)判断。
+- 定时回合在请求模型前，用 `startTurnForRuntime` 持久化宿主提供的 `$scheduledRun` 来源；缺少逻辑运行 ID 或回合来源未能落库时停止，不执行模型。该记录用于精确回放，不从历史文本还原。
+- `beforeQuestionModelInput` 在模型收到实际异步答复前复核未采用回执的主体/定时来源；混合或无法验证时 CAS 写入同一逻辑运行、更新 live 绑定并记录精确回合，只禁止跨会话 Recall。持久化失败不发请求；回合重入、委派和工具重放保留限制。
+- 定时运行遇到真正的新人工 `turn` 或 `interrupt` 队首，返回 `separateHumanInput`；`executeRun` 结束旧逻辑运行并允许收件箱另起运行，不复用旧权限。`tool` 指导和异步问题答案是原运行的延续，不触发此分支。
 - 取消与期限：`RunControl.cancel` 是整次运行的取消；调用方信号只取消其精确调用；`deadlineAt` 为绝对期限，到期置 `timedOut` 并取消，恢复与 detach 不重置。
 - 控制动作（`controlRun`）：
   - `stop`：停当前回合；有 hold 则运行保持，无 hold 则同时取消整次运行；`run.wake` 存在（停靠中）返回 false。

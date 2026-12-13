@@ -1,7 +1,7 @@
 /**
  * 数据可移植性 · 项目 team（docs/PROJECT_TEAMS-PLAN.md P1）。
  *
- * team 的四张表（含工作项依赖）不导出（记的是本机的 git 分支和 worktree）：
+ * team 的五张表（含工作项依赖和独占路径的持有者）不导出（记的是本机的 git 分支、worktree 和锁）：
  * - 导出的快照里没有它们；
  * - 导入后会话的 `team` trait 以本机有没有 team 行为准：新会话去掉、覆盖本机协调者时保留；
  * - 清空会话先清 team 表（team 行 RESTRICT 会话删除），不报外键错。
@@ -86,6 +86,12 @@ function insertTeam(id: string, withLiveItem = false) {
 			VALUES (?, ?, ?, ?)`,
 			[`wi-next-${id}`, `wi-${id}`, id, NOW],
 		);
+		// The coordinator holds one exclusive path of the project.
+		sqlite.run(
+			`INSERT INTO team_path_locks (project_id, pattern, holder_narrator_id, team_id, assigned_by, assigned_at)
+			VALUES (?, ?, ?, ?, ?, ?)`,
+			[PROJECT, `drizzle-${id}/**`, id, id, id, NOW],
+		);
 	}
 }
 
@@ -94,6 +100,7 @@ async function exportZip(): Promise<ArrayBuffer> {
 }
 
 beforeEach(() => {
+	sqlite.run("DELETE FROM team_path_locks");
 	sqlite.run("DELETE FROM team_work_events");
 	sqlite.run("DELETE FROM team_work_item_dependencies");
 	sqlite.run("DELETE FROM team_work_items");
@@ -116,6 +123,7 @@ describe("data portability · project teams", () => {
 			"team_work_items",
 			"team_work_item_dependencies",
 			"team_work_events",
+			"team_path_locks",
 		])
 			expect(exported).not.toContain(table);
 		insertNarrator("n-lead", ["team"]);
@@ -132,6 +140,7 @@ describe("data portability · project teams", () => {
 		expect(tables).not.toContain("project_teams");
 		expect(tables).not.toContain("team_work_items");
 		expect(tables).not.toContain("team_work_item_dependencies");
+		expect(tables).not.toContain("team_path_locks");
 	});
 
 	test("导入的新会话没有本机 team 行：去掉 team trait，其它 trait 保留", async () => {
@@ -162,6 +171,7 @@ describe("data portability · project teams", () => {
 		expect(count("team_work_items")).toBe(2);
 		expect(count("team_work_item_dependencies")).toBe(1);
 		expect(count("team_work_events")).toBe(1);
+		expect(count("team_path_locks")).toBe(1);
 	});
 
 	test("不相关的本机会话不被导入改动", async () => {
@@ -179,6 +189,7 @@ describe("data portability · project teams", () => {
 		insertNarrator("n-clear", ["team"]);
 		insertTeam("n-clear", true);
 		expect(count("team_work_item_dependencies")).toBe(1);
+		expect(count("team_path_locks")).toBe(1);
 		const result = await clearData("sessions");
 		expect(result.deleted.sessions).toBe(1);
 		for (const table of [
@@ -187,6 +198,7 @@ describe("data portability · project teams", () => {
 			"team_work_items",
 			"team_work_item_dependencies",
 			"team_work_events",
+			"team_path_locks",
 		])
 			expect(count(table)).toBe(0);
 		// The project itself is not session data.

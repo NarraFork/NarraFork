@@ -58,14 +58,21 @@ export function NotificationListItem({ item, onActivate }: NotificationListItemP
 					<Text size="sm" fw={unread ? 600 : 400} lineClamp={1}>
 						{item.title ||
 							t(
-								item.kind === "chat_message"
-									? "notificationKindChat"
-									: "notificationKindPermission",
+								item.kind === "subagent_message"
+									? "notificationSubagentMessages"
+									: item.kind === "chat_message"
+										? "notificationKindChat"
+										: "notificationKindPermission",
 							)}
 					</Text>
 				</Group>
 				{item.preview && (
-					<Text size="sm" c="dimmed" lineClamp={2}>
+					<Text
+						size="sm"
+						c="dimmed"
+						lineClamp={item.kind === "subagent_message" ? undefined : 2}
+						style={item.kind === "subagent_message" ? { whiteSpace: "pre-wrap" } : undefined}
+					>
 						{item.preview}
 					</Text>
 				)}

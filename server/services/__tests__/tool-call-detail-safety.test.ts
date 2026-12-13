@@ -5,26 +5,17 @@ import { Hono } from "hono";
 import { testEnvironment } from "../../../tests/preload";
 import { db, sqlite } from "../../db";
 import {
-	narratorBufferedMessages,
 	narratorMessageRefs,
 	narratorMessages,
 	narrators,
 	narratorToolCalls,
-	runtimePublicationOutbox,
 	users,
 } from "../../db/schema";
 import * as readPool from "../../lib/db-worker/pool";
 import { AppError, NotFoundError } from "../../lib/errors";
 import { generateId } from "../../lib/id";
-import { delegationRegistration } from "../../lib/validators/runtime-registration";
 import { narratorRoutes } from "../../routes/narrators";
-import { getRunHold, setRunHold } from "../agent-runtime/ownership";
-import { runtimePublication } from "../agent-runtime/publication";
-import { publicationDedupeKey } from "../agent-runtime/publication-key";
-import { controlRun } from "../agent-runtime/run";
-import { narratorPersistence } from "../narrator-persistence";
 import { narratorService } from "../narrator-service";
-import { narratorStore } from "../narrator-store";
 import { readCommittedToolDetail } from "../narrator-tool-detail";
 import * as subagentFileChanges from "../subagent-file-changes";
 
@@ -1041,171 +1032,9 @@ describe("committed tool detail reads", () => {
 	});
 });
 
-describe("subagent conclusion routes retain exact parent bindings", () => {
-	function fixture() {
-		const own = narrator();
-		const parent = tool(own.id, "reused-conclusion-provider", { toolName: "Agent" });
-		const other = tool(own.id, parent.toolUseId, { toolName: "Agent" });
-		const foreign = tool(narrator().id, parent.toolUseId, { toolName: "Agent" });
-		const subagent = child(own, parent);
-		// The spawning call is the registered delivery target, pinned to its exact row.
-		db.update(narrators)
-			.set({
-				aclRootNarratorId: own.id,
-				status: "idle",
-				runtimeRegistrationJson: {
-					...delegationRegistration(own.id, "general"),
-					historyPlacement: { toolUseId: parent.toolUseId },
-					run: {
-						logicalRunId: generateId(),
-						deliverTo: { narratorId: own.id, toolUseId: parent.toolUseId, toolCallId: parent.id },
-					},
-				},
-			})
-			.where(eq(narrators.id, subagent.id))
-			.run();
-		let resultMessageId = "";
-		for (const role of ["user", "assistant"] as const) {
-			const messageId = generateId();
-			db.insert(narratorMessages)
-				.values({
-					id: messageId,
-					narratorId: subagent.id,
-					parentToolUseId: parent.toolUseId,
-					role,
-					contentText: "first conclusion",
-					contentJson: [{ type: "text", text: "first conclusion" }],
-					createdAt: now,
-				})
-				.run();
-			db.insert(narratorMessageRefs)
-				.values({
-					id: generateId(),
-					narratorId: subagent.id,
-					messageId,
-					seq: role === "user" ? 1 : 2,
-				})
-				.run();
-			if (role === "assistant") resultMessageId = messageId;
-		}
-		return { own, parent, other, foreign, subagent, resultMessageId };
-	}
-
-	function output(toolCallId: string) {
-		return db.query.narratorToolCalls
-			.findFirst({ where: eq(narratorToolCalls.id, toolCallId), columns: { outputJson: true } })
-			.sync()?.outputJson;
-	}
-
-	for (const shared of [false, true]) {
-		test(`two manual updates target only the spawning row with duplicate IDs (shared=${shared})`, async () => {
-			const f = fixture();
-			const initial = output(f.parent.id);
-			if (shared) share(f.parent.messageId, narrator(f.own.ownerUserId).id);
-			const app = appFor(f.own.ownerUserId);
-			let firstReference:
-				| Awaited<ReturnType<typeof narratorPersistence.resolveSubagentConclusionReference>>
-				| undefined;
-			for (const text of ["first conclusion", "second conclusion"]) {
-				db.update(narratorMessages)
-					.set({ contentText: text, contentJson: [{ type: "text", text }] })
-					.where(eq(narratorMessages.id, f.resultMessageId))
-					.run();
-				const response = await app.request(`/api/narrators/${f.subagent.id}/update-conclusion`, {
-					method: "POST",
-				});
-				expect(response.status).toBe(200);
-				expect(await response.json()).toMatchObject({ outcome: "updated_existing_conclusion" });
-				const reference = await narratorPersistence.resolveSubagentConclusionReference(
-					f.subagent.id,
-					f.own.id,
-					f.parent.toolUseId,
-				);
-				expect(JSON.stringify(output(reference.toolCallId))).toContain(text);
-				if (firstReference) expect(reference).toEqual(firstReference);
-				firstReference = reference;
-				if (shared) {
-					expect(reference.toolCallId).not.toBe(f.parent.id);
-					expect(reference.messageId).not.toBe(f.parent.messageId);
-					expect(output(f.parent.id)).toEqual(initial);
-				}
-				expect(output(f.other.id)).toEqual(initial);
-				expect(output(f.foreign.id)).toEqual(initial);
-			}
-		});
-	}
-
-	for (const failure of ["binding", "write"]) {
-		test(`stop takeover retains the hold after ${failure} failure, then retries after COW`, async () => {
-			const f = fixture();
-			share(f.parent.messageId, narrator(f.own.ownerUserId).id);
-			const run = runtimePublication.startRun({
-				narratorId: f.subagent.id,
-				binding: {
-					deliverTo: {
-						narratorId: f.own.id,
-						toolUseId: f.parent.toolUseId,
-						toolCallId: f.parent.id,
-					},
-				},
-			}).publication!;
-			await controlRun(f.subagent.id, { kind: "hold" });
-			if (failure === "binding") removeRef(f.parent.messageId, f.own.id);
-			else spyOn(narratorStore, "settleTool").mockRejectedValueOnce(new Error("write failed"));
-			const app = appFor(f.own.ownerUserId);
-			const failed = await app.request(`/api/narrators/${f.subagent.id}/stop-takeover`, {
-				method: "POST",
-			});
-			expect(failed.status).toBe(failure === "binding" ? 400 : 500);
-			expect(getRunHold(f.subagent.id)).toBeDefined();
-			expect((await narratorService.getById(f.subagent.id)).substatus).toContain("taken_over");
-			if (failure === "binding") share(f.parent.messageId, f.own.id);
-			const retried = await app.request(`/api/narrators/${f.subagent.id}/stop-takeover`, {
-				method: "POST",
-			});
-			expect(retried.status).toBe(200);
-			expect(await retried.json()).toEqual({ stopped: true, deferred: false });
-			expect(getRunHold(f.subagent.id)).toBeUndefined();
-			expect((await narratorService.getById(f.subagent.id)).substatus).not.toContain("taken_over");
-			// The released result is published exactly once for the run that was held.
-			const published = db
-				.select({ eventKind: runtimePublicationOutbox.eventKind })
-				.from(runtimePublicationOutbox)
-				.where(
-					and(
-						eq(runtimePublicationOutbox.taskId, f.subagent.id),
-						eq(runtimePublicationOutbox.logicalRunId, run.logicalRunId),
-					),
-				)
-				.all();
-			const delivered = db
-				.select({ id: narratorBufferedMessages.id })
-				.from(narratorBufferedMessages)
-				.where(eq(narratorBufferedMessages.dedupeKey, publicationDedupeKey(run, "completed")))
-				.all();
-			expect([...published, ...delivered.map(() => ({ eventKind: "completed" }))]).toEqual([
-				{ eventKind: "completed" },
-			]);
-			const reference = await narratorPersistence.resolveSubagentConclusionReference(
-				f.subagent.id,
-				f.own.id,
-				f.parent.toolUseId,
-			);
-			expect(reference.toolCallId).not.toBe(f.parent.id);
-			expect(JSON.stringify(output(reference.toolCallId))).toContain("first conclusion");
-			for (const row of [f.parent, f.other, f.foreign])
-				expect(output(row.id)).toEqual({ content: "allowed output" });
-		});
-	}
-});
-
 afterEach(() => {
 	mock.restore();
-	for (const narratorId of createdNarrators) setRunHold(narratorId, undefined);
 	if (createdNarrators.length > 0) {
-		db.delete(runtimePublicationOutbox)
-			.where(inArray(runtimePublicationOutbox.taskId, createdNarrators))
-			.run();
 		db.update(narrators)
 			.set({ parentNarratorId: null, forkMessageId: null })
 			.where(inArray(narrators.id, createdNarrators))

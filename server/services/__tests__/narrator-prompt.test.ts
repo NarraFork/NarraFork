@@ -4,7 +4,7 @@ import * as fsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { contextChanges } from "@shared/prefix-context";
-import { getDynamicSpecSystemReminder, getRunDeliveryHint } from "../../lib/prompt-i18n";
+import { getDynamicSpecSystemReminder, getSubagentCommunicationHint } from "../../lib/prompt-i18n";
 import { MAX_PROJECT_INSTRUCTIONS_BYTES } from "../../lib/read-file-capped";
 import { buildEffectiveSystemPrompt } from "../narrator-prompt";
 
@@ -371,34 +371,12 @@ describe("plan mode designated plan file state", () => {
 });
 
 describe("subagent communication guidance", () => {
-	test("delegates agent dependencies to the parent", () => {
-		const {
-			compileDelegationPolicy,
-			resolveRuntimePolicy,
-			runtimeInteractionHint,
-		} = require("../agent-runtime/policy");
-		const policy = resolveRuntimePolicy([compileDelegationPolicy({ template: "general" })]);
-		const en =
-			runtimeInteractionHint(policy, "en") +
-			getRunDeliveryHint("en", { narratorId: "caller" }, { narratorId: "caller" });
-		const zh =
-			runtimeInteractionHint(policy, "zh-CN") +
-			getRunDeliveryHint("zh-CN", { narratorId: "caller" }, { narratorId: "caller" });
-
-		// Send never waits, so there is no await flag left to forbid.
-		expect(en).not.toContain("await=true");
-		expect(en).toContain("Do not use Watch(agent)");
-		expect(en).toContain("caller is waiting");
-		expect(zh).toContain("不得使用 Watch(agent)");
-		expect(zh).toContain("调用方正在等待");
-	});
-
-	test("background guidance permits asynchronous parent progress reports", () => {
-		const en = getRunDeliveryHint("en", { narratorId: "recipient" });
-		const zh = getRunDeliveryHint("zh-CN", { narratorId: "recipient" });
-
-		expect(en).toContain('Send({ id: "recipient"');
-		expect(zh).toContain('Send({ id: "recipient"');
+	test("both locales require explicit task receipts instead of final-reply delivery", () => {
+		for (const locale of ["en", "zh-CN"] as const) {
+			const hint = getSubagentCommunicationHint(locale);
+			expect(hint).toContain("Send");
+			expect(hint).toContain("resolve");
+		}
 	});
 });
 

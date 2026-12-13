@@ -2,6 +2,7 @@ import { afterAll, beforeEach, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
 import {
+	backgroundTasks,
 	runtimeAwaitedTerminalConsumptions as consumptions,
 	narratorBufferedMessages as mailboxRows,
 	narratorMessageRefs,
@@ -22,16 +23,16 @@ const mailbox = createMailboxStore(db);
 let publisher = createPublicationOutbox(db);
 const time = "2026-10-02T00:00:00.000Z";
 const run: PublicationRun = {
-	producerKind: "agent",
+	producerKind: "bash",
 	taskId: "task",
 	logicalRunId: "run",
 	recipientId: "parent",
 };
-function commit(source = run, eventKind: "started" | "completed" = "completed") {
+function commit(source = run) {
 	return publisher.commitIntent({
 		...source,
-		eventKind,
-		resultRef: "source:result",
+		eventKind: "completed",
+		resultRef: "background_task:task:run",
 		summary: "result",
 	});
 }
@@ -47,7 +48,7 @@ beforeEach(() => {
 });
 afterAll(async () => await closeRuntimeTestDb(sqlite));
 
-test("Await before deferred commit is durable across store recreation, reservation retry and mailbox GC", () => {
+test("Bash consumption before deferred commit is durable across store recreation, reservation retry and mailbox GC", () => {
 	publisher.reserveRunSlots(run);
 	publisher.consumeAwaitedTerminal(run);
 	publisher.consumeAwaitedTerminal(run);
@@ -56,30 +57,24 @@ test("Await before deferred commit is durable across store recreation, reservati
 	publisher = createPublicationOutbox(db);
 	publisher.reserveRunSlots(run);
 	expect(commit()).toEqual({ status: "duplicate", arrivalSeq: null, deliveryId: null });
-	expect(publisher.transferNext("parent", "agent").status).toBe("empty");
+	expect(publisher.transferNext("parent", "bash").status).toBe("empty");
 	db.delete(mailboxRows).run();
 	expect(commit().status).toBe("duplicate");
 	expect(db.select().from(outboxRows).all()).toHaveLength(0);
 });
 
-test.each([
-	"agent",
-	"bash",
-] as const)("Await cancels pending/claimed %s terminal only, preserving started, Send, later run and other recipient", (producerKind) => {
-	const source = { ...run, producerKind };
-	const later = { ...source, logicalRunId: "later" };
-	const other = { ...source, recipientId: "other" };
-	publisher.reserveRunSlots(source, { started: true });
+test("Bash consumption cancels its claimed terminal only, preserving Send, later run and other recipient", () => {
+	const later = { ...run, logicalRunId: "later" };
+	const other = { ...run, recipientId: "other" };
+	publisher.reserveRunSlots(run);
 	publisher.reserveRunSlots(later);
 	publisher.reserveRunSlots(other);
-	commit(source, "started");
-	commit(source);
+	commit();
 	commit(later);
 	commit(other);
-	publisher.transferNext("parent", producerKind);
-	publisher.transferNext("parent", producerKind);
-	publisher.transferNext("parent", producerKind);
-	publisher.transferNext("other", producerKind);
+	publisher.transferNext("parent", "bash");
+	publisher.transferNext("parent", "bash");
+	publisher.transferNext("other", "bash");
 	mailbox.enqueue({
 		kind: "agent_message",
 		narratorId: "parent",
@@ -91,7 +86,7 @@ test.each([
 		projectedByteSize: 4,
 	});
 	const claims = mailbox.claimBatch("parent", { token: "t", epoch: "e" });
-	publisher.consumeAwaitedTerminal(source);
+	publisher.consumeAwaitedTerminal(run);
 	const rows = db.select().from(mailboxRows).all();
 	expect(rows.filter((row) => row.state === "cancelled")).toHaveLength(1);
 	const cancelled = rows.find((row) => row.state === "cancelled");
@@ -108,10 +103,15 @@ test.each([
 		}),
 	).toThrow("Stale mailbox claim");
 	expect(called).toBe(false);
-	expect(rows.filter((row) => row.state !== "cancelled")).toHaveLength(4);
+	expect(rows.filter((row) => row.state !== "cancelled")).toHaveLength(3);
+	expect(rows.find((row) => row.sourceKey === "send")).toMatchObject({
+		kind: "agent_message",
+		text: "send",
+		state: "claimed",
+	});
 });
 
-test("receipt identity is the exact four-tuple and suppresses every terminal outcome", () => {
+test("Bash receipt identity includes task, run and recipient and suppresses every terminal outcome", () => {
 	publisher.reserveRunSlots(run);
 	publisher.consumeAwaitedTerminal(run);
 	for (const eventKind of ["completed", "failed", "timed_out", "cancelled"] as const) {
@@ -120,7 +120,6 @@ test("receipt identity is the exact four-tuple and suppresses every terminal out
 		).toBe("duplicate");
 	}
 	for (const other of [
-		{ ...run, producerKind: "bash" as const },
 		{ ...run, taskId: "other-task" },
 		{ ...run, logicalRunId: "other-run" },
 		{ ...run, recipientId: "other" },
@@ -130,56 +129,35 @@ test("receipt identity is the exact four-tuple and suppresses every terminal out
 	}
 });
 
-test("pending outbox terminal is removed without touching started publication", () => {
-	publisher.reserveRunSlots(run, { started: true });
-	commit(run, "started");
-	commit();
-	publisher.consumeAwaitedTerminal(run);
-	expect(
-		db
-			.select()
-			.from(outboxRows)
-			.all()
-			.map((row) => row.eventKind),
-	).toEqual(["started"]);
-	publisher.transferNext("parent", "agent");
-	expect(db.select().from(mailboxRows).all()).toHaveLength(1);
-});
-
-test("Await consumption does not alter the producer's durable result", () => {
-	const text = "complete producer result";
-	db.insert(narratorMessages)
+test("Bash consumption does not alter the producer's durable output", () => {
+	db.insert(backgroundTasks)
 		.values({
-			id: "result-source",
-			narratorId: "other",
-			role: "assistant",
-			contentText: text,
-			contentJson: [{ type: "text", text }],
+			id: run.taskId,
+			parentNarratorId: run.recipientId,
+			logicalRunId: run.logicalRunId,
+			type: "bash",
+			status: "completed",
+			command: "true",
+			output: "complete producer result",
+			startedAt: time,
+			completedAt: time,
 			createdAt: time,
+			updatedAt: time,
 		})
 		.run();
 	publisher.reserveRunSlots(run);
-	publisher.commitIntent({
-		...run,
-		eventKind: "completed",
-		resultRef: "message:result-source",
-		summary: "short summary",
-	});
-	const before = db
-		.select()
-		.from(narratorMessages)
-		.where(eq(narratorMessages.id, "result-source"))
-		.get();
+	commit();
+	const before = db.select().from(backgroundTasks).where(eq(backgroundTasks.id, run.taskId)).get();
 	publisher.consumeAwaitedTerminal(run);
-	expect(
-		db.select().from(narratorMessages).where(eq(narratorMessages.id, "result-source")).get(),
-	).toEqual(before);
+	expect(db.select().from(backgroundTasks).where(eq(backgroundTasks.id, run.taskId)).get()).toEqual(
+		before,
+	);
 });
 
-test("materialized UI history and its receipt survive Await", () => {
+test("materialized Bash UI history and its receipt survive consumption", () => {
 	publisher.reserveRunSlots(run);
 	commit();
-	publisher.transferNext("parent", "agent");
+	publisher.transferNext("parent", "bash");
 	const claimed = mailbox.claimBatch("parent", { token: "t", epoch: "e" })[0];
 	if (!claimed) throw new Error("missing claim");
 	mailbox.materialize(
@@ -208,7 +186,7 @@ test("materialized UI history and its receipt survive Await", () => {
 	expect(db.select().from(narratorMessages).all()).toHaveLength(1);
 });
 
-test("consumption rolls back atomically and cleanup follows only recipient lifetime", () => {
+test("Bash consumption rolls back atomically and cleanup follows only recipient lifetime", () => {
 	publisher.reserveRunSlots(run);
 	expect(() =>
 		db.transaction((tx) => {

@@ -14,6 +14,42 @@ function msg(contentJson: ContentBlock[], id = "m1", seq = 1): NarratorMsg {
 	return rowWithElements({ id, seq, role: "assistant" }, contentJson) as unknown as NarratorMsg;
 }
 
+describe("Agent launch session identity", () => {
+	const receipt =
+		"<subagent_id>friendly</subagent_id>\n\n[Inspect \\[x\\]](nf-agent://open?id=real-id)";
+	it("uses the launch link, not the callable alias or a link quoted in an old result", () => {
+		expect(
+			deriveToolMeta(toolBlock({ name: "Agent", outputJson: receipt }))?.subagentNarratorId,
+		).toBe("real-id");
+		for (const outputJson of [
+			"<subagent_id>friendly</subagent_id>",
+			`${receipt}\n\nA historical conclusion.`,
+			"See [Other](nf-agent://open?id=other)",
+		]) {
+			expect(
+				deriveToolMeta(toolBlock({ name: "Agent", outputJson }))?.subagentNarratorId,
+			).toBeUndefined();
+		}
+		expect(
+			deriveToolMeta(toolBlock({ name: "Bash", outputJson: receipt }))?.subagentNarratorId,
+		).toBeUndefined();
+	});
+	it("reads the real session id from the matching tool call before the block has output", () => {
+		const row = {
+			...msg([toolBlock({ name: "Agent" })]),
+			toolCalls: [
+				{
+					toolUseId: "tu-1",
+					toolName: "Agent",
+					status: "success",
+					outputJson: { _text: receipt, _metadata: { subagentNarratorId: "canonical" } },
+				},
+			],
+		} as unknown as NarratorMsg;
+		expect(buildToolMetaIndex([row]).get("tu-1")?.subagentNarratorId).toBe("canonical");
+	});
+});
+
 describe("Outline Ask question source", () => {
 	const inputJson = {
 		questions: [{ question: "Parent?", items: [{ question: "Child?" }] }, { question: "Other?" }],
@@ -696,5 +732,48 @@ describe("buildToolMetaIndex", () => {
 			{ id: "m2", seq: 2, role: "assistant" } as unknown as NarratorMsg,
 		]);
 		expect(index.size).toBe(0);
+	});
+});
+
+describe("menu metadata survives an empty inputJson", () => {
+	it("derives the path from the block's input when inputJson is {}", () => {
+		const meta = deriveToolMeta(
+			toolBlock({
+				name: "Read",
+				inputJson: {},
+				input: { file_path: "src/main.ts" },
+				status: "success",
+			}),
+		);
+		expect(meta?.filePath).toBe("src/main.ts");
+		expect(meta?.isReadTool).toBe(true);
+	});
+
+	it("derives it for a history block that carries no tool row at all", () => {
+		const index = buildToolMetaIndex([
+			msg([
+				{
+					type: "tool_use",
+					id: "tu-history",
+					name: "Read",
+					inputJson: {},
+					input: { file_path: "src/history.ts" },
+					status: "success",
+				} as unknown as ContentBlock,
+			]),
+		]);
+		expect(index.get("tu-history")?.filePath).toBe("src/history.ts");
+	});
+
+	it("still prefers a populated inputJson over the raw block input", () => {
+		const meta = deriveToolMeta(
+			toolBlock({
+				name: "Read",
+				inputJson: { file_path: "src/fresh.ts" },
+				input: { file_path: "src/stale.ts" },
+				status: "success",
+			}),
+		);
+		expect(meta?.filePath).toBe("src/fresh.ts");
 	});
 });

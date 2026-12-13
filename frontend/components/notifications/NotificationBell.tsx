@@ -41,6 +41,7 @@ export function NotificationBell() {
 			? null
 			: (conversationLabel ?? reviewLabel);
 	const reviewBadge = !hasAttention && !attentionPending && !conversationLabel && !!reviewLabel;
+	const noticeDot = !label && !attentionPending && counts.data?.hasUnreadSubagentMessages;
 	const badgeAria = [
 		label
 			? t(
@@ -51,7 +52,7 @@ export function NotificationBell() {
 							: "notificationConversationBadge",
 					{ count: label },
 				)
-			: t("notificationCenterTooltip"),
+			: t(noticeDot ? "notificationSubagentUnread" : "notificationCenterTooltip"),
 		unknown ? t("notificationCountUnknown") : null,
 	]
 		.filter(Boolean)
@@ -63,9 +64,9 @@ export function NotificationBell() {
 				    descender space around the inline-flex ActionIcon and parks the bell
 				    higher than sibling header icons. Flex shrinks the root to the button. */}
 				<Indicator
-					disabled={!label && !unknown}
+					disabled={!label && !unknown && !noticeDot}
 					label={label ?? (unknown ? "?" : undefined)}
-					size={16}
+					size={noticeDot ? 8 : 16}
 					color={hasAttention ? "yellow" : reviewBadge ? "indigo" : "gray"}
 					offset={2}
 					withBorder

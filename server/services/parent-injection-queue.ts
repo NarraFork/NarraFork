@@ -1,7 +1,7 @@
 import { watchCommandTargetType } from "@shared/watch-command";
 import { and, eq, sql } from "drizzle-orm";
 import { db } from "../db";
-import { backgroundTasks, narratorMessageRefs, narratorMessages, narrators } from "../db/schema";
+import { backgroundTasks, narratorMessageRefs } from "../db/schema";
 import { queueContextCharacterRefresh } from "../lib/context-characters";
 import { hotSafe } from "../lib/hot-safe";
 import { generateId } from "../lib/id";
@@ -128,7 +128,7 @@ export async function migrateLegacyParentInjections(narratorId: string): Promise
 			if (!entry.message.delivery?.senderToolCallBinding)
 				persistUnboundLegacyAgentMessage(narratorId, entry);
 			else await pushPendingInjection(narratorId, entry);
-		} else await migrateLegacyTaskNotice(narratorId, entry);
+		} else if (entry.kind === "bg_bash") await migrateLegacyTaskNotice(narratorId, entry);
 		entries.shift();
 		const snapshots = legacyCompletions.get(narratorId);
 		if (snapshots) {
@@ -230,52 +230,9 @@ export function projectPendingInjection(
 				},
 			};
 		}
-		const narrator = db
-			.select({ title: narrators.title })
-			.from(narrators)
-			.where(eq(narrators.id, metadata.taskId))
-			.get();
-		// Older resumed runs used a conclusion prefix to suppress their result.
-		// Keep those immutable snapshots readable just like ordinary completions.
-		const legacyConclusion = metadata.resultRef?.startsWith("conclusion:") ?? false;
-		const resultRef = legacyConclusion
-			? metadata.resultRef?.slice("conclusion:".length)
-			: metadata.resultRef;
-		const originalSnapshot = resultRef?.startsWith("message-original:") ?? false;
-		const resultMessageId = originalSnapshot
-			? resultRef?.slice("message-original:".length)
-			: resultRef?.startsWith("message:")
-				? resultRef.slice(8)
-				: undefined;
-		// Preserve the idle consumer's bounded long result without reading an unbounded source field.
-		const result =
-			resultMessageId && status !== "started"
-				? db
-						.select({
-							text: originalSnapshot
-								? sql<
-										string | null
-									>`CASE WHEN ${narratorMessages.originalContentJson} IS NULL THEN substr(${narratorMessages.contentText}, 1, 12001) WHEN length(CAST(${narratorMessages.originalContentJson} AS BLOB)) <= 98304 THEN substr(json_extract(${narratorMessages.originalContentJson}, '$[0].text'), 1, 12001) ELSE NULL END`
-								: sql<string>`substr(${narratorMessages.contentText}, 1, 12001)`,
-						})
-						.from(narratorMessages)
-						.where(eq(narratorMessages.id, resultMessageId))
-						.get()?.text
-				: undefined;
-		return {
-			kind: "bg_agent",
-			task: {
-				id: metadata.taskId,
-				alias: task?.alias ?? null,
-				title: task?.title ?? narrator?.title ?? metadata.taskId,
-				status,
-				resultPreview: row.text,
-				result: result?.slice(0, 12000),
-				resultTruncated: !!result && result.length > 12000,
-				resultMessageId,
-				userId: metadata.userId ?? peekTaskNoticeUser(metadata.taskId),
-			},
-		};
+		// Cold startup cancels historical agent notices. Never dereference one in a
+		// parent projection, even if a pre-upgrade caller supplies an old claim.
+		throw new Error("Agent publications are no longer deliverable");
 	}
 	const delivery = inboxDelivery(row);
 	const metadata = inboxMetadata<InboxAgentMetadata>(row);

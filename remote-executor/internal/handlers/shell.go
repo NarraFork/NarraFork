@@ -26,12 +26,7 @@ func loginShell(command string) (string, []string) {
 func commandEnv(freshEnv bool, params map[string]any) []string {
 	var env []string
 	if freshEnv {
-		env = []string{
-			"HOME=" + os.Getenv("HOME"),
-			"PATH=" + os.Getenv("PATH"),
-			"TERM=" + orDefault(os.Getenv("TERM"), "xterm-256color"),
-			"LANG=" + orDefault(os.Getenv("LANG"), "en_US.UTF-8"),
-		}
+		env = freshBaseEnv()
 	} else {
 		env = os.Environ()
 	}
@@ -43,6 +38,46 @@ func commandEnv(freshEnv bool, params map[string]any) []string {
 		}
 	}
 	return env
+}
+
+// windowsBaseVars are kept in a fresh environment on Windows: without them
+// many programs (PowerShell among them) cannot find the system, the user's
+// profile or a temporary directory.
+var windowsBaseVars = []string{
+	"SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC", "PATHEXT", "PATH",
+	"USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
+	"PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "COMMONPROGRAMFILES",
+	"TEMP", "TMP", "USERNAME", "USERDOMAIN", "COMPUTERNAME",
+	"PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "OS",
+}
+
+// freshBaseEnv is the minimal environment of freshEnv mode.
+func freshBaseEnv() []string {
+	if runtime.GOOS == "windows" {
+		env := []string{}
+		for _, name := range windowsBaseVars {
+			if v, ok := os.LookupEnv(name); ok {
+				env = append(env, name+"="+v)
+			}
+		}
+		return env
+	}
+	return []string{
+		"HOME=" + os.Getenv("HOME"),
+		"PATH=" + os.Getenv("PATH"),
+		"TERM=" + orDefault(os.Getenv("TERM"), "xterm-256color"),
+		"LANG=" + orDefault(os.Getenv("LANG"), "en_US.UTF-8"),
+	}
+}
+
+// interactiveShell is the argv of a terminal's shell when the caller names
+// none: a login shell, or PowerShell on Windows.
+func interactiveShell() []string {
+	if runtime.GOOS == "windows" {
+		return []string{"powershell.exe", "-NoLogo"}
+	}
+	shell, _ := loginShell("")
+	return []string{shell, "-l"}
 }
 
 // commandEnvWith is commandEnv for already-decoded params. With exact, the

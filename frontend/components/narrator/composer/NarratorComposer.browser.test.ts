@@ -500,6 +500,39 @@ test("real File previews survive failed sends, then successful commit releases t
 	}
 }, 20_000);
 
+test("a long plain-text paste becomes a text attachment chip instead of body text", async () => {
+	const page = await open();
+	try {
+		await page.click('[role="textbox"]');
+		await page.evaluate(
+			(value) => (window as unknown as FixtureWindow).fixture.pasteText(value),
+			"x".repeat(5_001),
+		);
+		// The attachment arrives through the real ingest queue, then the caret bookmark.
+		await page.waitForSelector("[data-inline-composer] [data-composer-asset-id]");
+		await settle(page);
+		const long = await snapshot(page);
+		expect(long.text).toBe("");
+		expect(long.files).toHaveLength(1);
+		expect(long.files[0]).toMatch(/^pasted-text-\d{8}-\d{6}-\d{3}\.txt$/);
+		expect(long.missing).toBe(false);
+		// One attachment atom and no text node: the paste never entered the document.
+		expect(
+			long.document?.paragraphs.flatMap((paragraph) => paragraph.children.map((node) => node.type)),
+		).toEqual(["attachment"]);
+
+		// A short paste still lands in the document, without another attachment.
+		await page.click('[role="textbox"]');
+		await page.evaluate(() => (window as unknown as FixtureWindow).fixture.pasteText("short"));
+		await settle(page);
+		const short = await snapshot(page);
+		expect(short.text).toBe("short");
+		expect(short.files).toHaveLength(1);
+	} finally {
+		await close(page);
+	}
+}, 20_000);
+
 function textDocument(text: string): ComposerDocument {
 	return { version: 1, paragraphs: [{ children: [{ type: "text", text }] }], assets: [] };
 }
@@ -2149,22 +2182,18 @@ test("reduced motion and viewport changes settle to a valid layout without retai
 }, 15_000);
 
 test.each([
-	[390, 400, false],
-	[390, 500, false],
-	[390, 500, true],
-	[280, 500, true],
+	[390, 400],
+	[390, 500],
+	[280, 500],
 ])(
-	"short/narrow viewport reserves only visible content and keeps controls reachable (%s×%s, takeover=%s)",
-	async (width, height, takeover) => {
+	"short/narrow viewport reserves only visible content and keeps controls reachable (%s×%s)",
+	async (width, height) => {
 		const page = await open();
 		try {
-			await page.setViewport({ width: Number(width), height: Number(height) });
+			await page.setViewport({ width, height });
 			await page.evaluate(
-				({ doc, takeover }) => {
-					(window as unknown as FixtureWindow).fixture.takeover(Boolean(takeover));
-					(window as unknown as FixtureWindow).fixture.load(doc);
-				},
-				{ doc: longLayoutDocument, takeover },
+				(doc) => (window as unknown as FixtureWindow).fixture.load(doc),
+				longLayoutDocument,
 			);
 			await layoutSettled(page);
 			const result = await page.$eval("[data-inline-composer]", (root) => {
@@ -2189,7 +2218,7 @@ test.each([
 						.map((button) => button.textContent || button.getAttribute("aria-label")),
 				};
 			});
-			expect(result.content).toBeLessThanOrEqual(Number(height) * 0.3 + 1);
+			expect(result.content).toBeLessThanOrEqual(height * 0.3 + 1);
 			expect(Math.abs(result.height - result.content - result.controls - 14)).toBeLessThanOrEqual(
 				1,
 			);

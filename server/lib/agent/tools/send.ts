@@ -1,16 +1,15 @@
 import { cleanAssistantText } from "@shared/citations";
+import { SUBAGENT_NOTICE_MAX_LENGTH } from "@shared/notification-center";
 import { z } from "zod/v4";
 import type { ToolContext, ToolDefinition, ToolResult } from "../types";
 
-/**
- * Statically declared, but authorized only for bot narrators at execution time.
- * The current bot protocol belongs in prompt context.
- */
 const USER_TARGET_DESCRIPTION =
-	"Bot only — your voice to people: the username of the person to message (the name in " +
-	"their sender marker). Delivers `message` into your chat with them, the only text of yours " +
-	"they ever see (Markdown renders, up to 32,000 characters). Use it alone: no agent " +
-	"targets, replyTo, doInterrupt, resume or model.";
+	"Username of one person. Bots post to the person's bot chat (Markdown, up to 32,000 characters). " +
+	`Subagents send a one-way in-app notification (plain text, up to ${SUBAGENT_NOTICE_MAX_LENGTH} characters) only to someone who can read this session. ` +
+	"Ordinary primary sessions cannot send to users. Do not combine with agent targets, task, resolve, doInterrupt, resume or model.";
+
+const INTERRUPT_DESCRIPTION =
+	"Interrupt an active child subagent after queuing the message. Use only for an urgent correction that requires stopping current work, never for status polling.";
 
 const SHOW_TO_USER_DESCRIPTION =
 	"Agent messages only. The person watching this session skims it in an overview where an " +
@@ -19,19 +18,17 @@ const SHOW_TO_USER_DESCRIPTION =
 	"of results. Leave it unset for routine coordination such as assigning or adjusting work. " +
 	"It changes only how the message is displayed: every message stays expandable, and " +
 	"delivery, permissions and the text the recipient reads are the same either way. " +
-	"Ignored for Send({ user }), which always posts to the person's chat.";
+	"Ignored for Send({ user }), which is addressed to the person directly.";
+
+const TASK_DESCRIPTION =
+	"Task to assign to the recipient. Its original receiving message ID is the task ID. An assignment is not a repeat-until-done instruction.";
+const RESOLVE_DESCRIPTION =
+	"Original receiving message ID of your assigned task. Send a single completion receipt to its original sender; retries never create another receipt.";
 
 const RESUME_DESCRIPTION =
-	"Direct child subagents only: restart a target whose last turn ended with an error. Agent " +
-	"messages alone never restart such a subagent (Send then reports status `blocked` and the " +
-	"message stays queued); set resume=true to deliver this message and start it again. " +
-	"It cannot override a stop the user made.";
-
+	"Legacy explicit restart request for a direct child. A new ordinary message already wakes an idle or stopped subagent.";
 const MODEL_DESCRIPTION =
-	"Direct child subagents only: switch each target's model when this Send is newly accepted " +
-	'(use "parent" to follow your own model again). Subject to the same allowed subagent model ' +
-	"pool as the Agent call; a running subagent switches at its next model request. Combine with " +
-	"resume=true to retry a subagent that failed on its previous model.";
+	'Direct child subagents only: switch the model with a newly accepted message ("parent" follows the delegator).';
 
 function buildRawJsonSchema(): Record<string, unknown> {
 	const properties: Record<string, unknown> = {
@@ -57,13 +54,12 @@ function buildRawJsonSchema(): Record<string, unknown> {
 			type: "array",
 			items: { type: "string" },
 		},
+		task: { description: TASK_DESCRIPTION, type: "string" },
+		resolve: { description: RESOLVE_DESCRIPTION, type: "string" },
 		message: { description: "Message to send to the target session(s).", type: "string" },
 		show_to_user: { description: SHOW_TO_USER_DESCRIPTION, type: "boolean" },
 		doInterrupt: {
-			description:
-				"Interrupt an active foreground child subagent after queuing the message. Use only " +
-				"for an urgent correction that requires stopping current work, never for status polling. " +
-				"Interrupting a worker subagent also cancels the helper agents it launched.",
+			description: INTERRUPT_DESCRIPTION,
 			type: "boolean",
 		},
 	};
@@ -75,7 +71,9 @@ function buildRawJsonSchema(): Record<string, unknown> {
 	return {
 		type: "object",
 		properties,
-		required: ["message"],
+		// Provider tool schemas require a plain top-level object. Dispatch enforces
+		// the cross-field requirement (message or task) for every provider.
+		required: [],
 		additionalProperties: false,
 	};
 }
@@ -83,33 +81,9 @@ function buildRawJsonSchema(): Record<string, unknown> {
 export const sendTool: ToolDefinition = {
 	name: "Send",
 	description:
-		"Send a message to one or more currently reachable sessions: all delegation levels in your " +
-		"communication group, or your exact explicitly connected peers. Connections are not transitive " +
-		"and grant no control or history access. Use full narrator IDs when titles or aliases are " +
-		"ambiguous or the bounded communication list is truncated; an omitted ID is checked directly. " +
-		'Subagents may report progress to the narrator that launched them via "parent" (or "main"), ' +
-		"but ordinary Send to parent/main also requires current communication reachability. " +
-		"Ordinary asynchronous messages may mix parent and sibling targets, other group members and " +
-		"exact peers in one call; aliases for the same recipient are deduplicated. " +
-		"Interrupt/resume/model still require the target's existing controller grant; communication " +
-		"reachability does not expand ContextAsk, Stop or TeamStatus. " +
-		"Foreground reports are durably queued until the parent's safe input boundary; they do not start a second parent loop or guarantee immediate reading. Each target is accepted independently after whole-call authorization; partial failures preserve successful deliveries. " +
-		"Every message wakes its recipient and costs it a turn, so send one only when it carries " +
-		"something the recipient needs in order to act: new information, a changed requirement, a " +
-		'concrete correction, a finding, or a blocker. Acknowledgements, thanks, "still working" ' +
-		"updates and status checks carry none of that, so leave them unsent; to learn what another " +
-		"agent knows or is doing, use ContextAsk. Results notify automatically; Watch registers a " +
-		"non-blocking observation and returns immediately. An observation timeout is not a reason to message the agent. Put everything the recipient needs into one " +
-		"message rather than several short ones. " +
-		"The person watching this session skims agent messages as one-line summaries. When a " +
-		"message is one they would want to read in full (a finding, a conclusion, a decision, a " +
-		"blocker, a hand-off of results), set show_to_user: true; routine coordination leaves it " +
-		"unset. It affects display only. " +
-		"Messages have a 256 KiB UTF-8 body limit; larger content must use a file reference or summary. " +
-		"Set doInterrupt=true only when the current work must stop immediately; never use it merely " +
-		"because a short wait timed out or you are impatient. " +
-		"Send never waits for an answer: a recipient answers with its own Send, which arrives as a " +
-		"message and wakes you when idle. After sending, continue other work or end your turn.",
+		"Send an ordinary asynchronous message to reachable sessions. You can mix parent and sibling targets, group members and explicitly connected peers. Use a full narrator ID for ambiguous aliases. Connections are not transitive and do not grant control or history access. " +
+		"Messages are queued at a safe input boundary; they do not start a second parent loop or guarantee immediate reading. A new direct message wakes an eligible stopped subagent. Duplicate receipts do not wake it again. Each target is accepted independently after whole-call authorization. " +
+		"Use task to assign work and resolve to send its one completion receipt. A recipient reports its own results explicitly via Send; do not expect a child's final answer to be forwarded. Send only actionable messages, not progress checks or acknowledgements. Use show_to_user: true to display a finding or decision in full. Use ContextAsk for a read-only question about an accessible session's existing context. Send never waits for a reply. Agent messages have a 256 KiB UTF-8 body limit.",
 	parameters: z.object({
 		id: z
 			.string()
@@ -135,17 +109,12 @@ export const sendTool: ToolDefinition = {
 			.describe(
 				"Target session titles, aliases, handles, or unique ID prefixes. Ambiguous names are rejected.",
 			),
-		message: z.string().describe("Message to send to the target session(s)."),
+		message: z.string().optional().describe("Message to send to the target session(s)."),
+		task: z.string().optional().describe(TASK_DESCRIPTION),
+		resolve: z.string().optional().describe(RESOLVE_DESCRIPTION),
 		show_to_user: z.boolean().optional().describe(SHOW_TO_USER_DESCRIPTION),
 		user: z.string().optional().describe(USER_TARGET_DESCRIPTION),
-		doInterrupt: z
-			.boolean()
-			.optional()
-			.describe(
-				"Interrupt an active foreground child subagent after queuing the message. Use only " +
-					"for an urgent correction that requires stopping current work, never for status polling. " +
-					"Interrupting a worker subagent also cancels the helper agents it launched.",
-			),
+		doInterrupt: z.boolean().optional().describe(INTERRUPT_DESCRIPTION),
 		resume: z.boolean().optional().describe(RESUME_DESCRIPTION),
 		model: z.string().optional().describe(MODEL_DESCRIPTION),
 	}),
@@ -157,15 +126,25 @@ export const sendTool: ToolDefinition = {
 			name?: string;
 			names?: string[];
 			message?: string;
+			task?: string;
+			resolve?: string;
 			show_to_user?: boolean;
 			user?: string;
 			doInterrupt?: boolean;
 			resume?: boolean;
 			model?: string;
 		};
-		// Weak models fill optional strings with ""; only a non-empty user selects bot mode.
-		if (raw.user?.trim()) return sendToUser(raw, ctx);
-		if (!raw.message?.trim()) {
+		// Weak models fill optional strings with ""; only a non-empty user selects a human recipient.
+		if (raw.user?.trim()) {
+			if (raw.task !== undefined || raw.resolve !== undefined)
+				return {
+					output: "Send error: user cannot be combined with task or resolve.",
+					isError: true,
+				};
+			return sendToUser(raw, ctx);
+		}
+		const message = raw.message?.trim() ? raw.message : raw.task;
+		if (!message?.trim()) {
 			return { output: "Error: message is required.", isError: true };
 		}
 		if (!ctx.currentToolUseId) {
@@ -182,7 +161,9 @@ export const sendTool: ToolDefinition = {
 				ids: raw.ids,
 				name: raw.name,
 				names: raw.names,
-				message: raw.message,
+				message,
+				task: raw.task,
+				resolve: raw.resolve,
 				showToUser: raw.show_to_user ?? false,
 				doInterrupt: raw.doInterrupt,
 				resume: raw.resume,
@@ -242,11 +223,7 @@ export const sendTool: ToolDefinition = {
 	},
 };
 
-/**
- * A bot's message to one person. Separate from agent messaging on purpose: there is no
- * session to wake, no delivery receipt to track and no reply to wait for — the message
- * is recorded in the person's chat with the bot, and they answer when they choose.
- */
+/** A direct message to a human never creates an agent delivery receipt or wakes a session. */
 async function sendToUser(
 	raw: {
 		user?: string;
@@ -283,14 +260,18 @@ async function sendToUser(
 	const message = cleanAssistantText(raw.message ?? "").text;
 	if (!message.trim()) return { output: "Error: message is required.", isError: true };
 	try {
-		const { sendAsBot } = await import("@server/services/bot-chat");
-		const result = await sendAsBot({
+		const { sendNarratorMessageToUser } = await import("@server/services/bot-chat");
+		const result = await sendNarratorMessageToUser({
 			narratorId: ctx.narratorId,
 			user: raw.user,
 			message,
+			toolCallId: ctx.toolCallBinding?.toolCallId,
 		});
 		return {
-			output: `Delivered to ${result.username}. A reply, if any, arrives as their next message.`,
+			output:
+				result.channel === "notification"
+					? `Delivered to ${result.username}'s notification center. No reply is expected.`
+					: `Delivered to ${result.username}. A reply, if any, arrives as their next message.`,
 			metadata: {
 				kind: "send",
 				// No `id`: a person is not a session, so the card shows a plain chip

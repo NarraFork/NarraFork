@@ -24,7 +24,7 @@ const mailbox = createMailboxStore(db);
 const publisher = createPublicationOutbox(db);
 const time = "2026-09-09T00:00:00.000Z";
 function run(key = "run"): PublicationRun {
-	return { producerKind: "agent", taskId: "task", logicalRunId: key, recipientId: "recipient" };
+	return { producerKind: "bash", taskId: "task", logicalRunId: key, recipientId: "recipient" };
 }
 function intent(
 	key = "run",
@@ -39,7 +39,7 @@ function fill() {
 	for (let i = 0; i < L.noticePending; i++)
 		mailbox.enqueue({
 			kind: "task_notice",
-			noticeKind: "agent",
+			noticeKind: "bash",
 			narratorId: "recipient",
 			sourceKey: `old-${i}`,
 			text: "old",
@@ -58,6 +58,50 @@ beforeEach(() => {
 afterAll(async () => await closeRuntimeTestDb(sqlite));
 
 describe("transactional publication outbox", () => {
+	test("legacy agent result becomes a bodyless dedupe receipt without waking the parent", () => {
+		const legacy = { ...run(), producerKind: "agent" as const };
+		publisher.reserveRunSlots(legacy);
+		const intent = {
+			...legacy,
+			eventKind: "completed" as const,
+			summary: "private result",
+			resultRef: "message:private",
+		};
+		const receipt = publisher.commitIntent(intent);
+		expect(publisher.transferNext("recipient", "agent")).toEqual({ status: "transferred" });
+		expect(mailbox.claimBatch("recipient", { token: "t", epoch: "e" })).toEqual([]);
+		expect(db.select().from(narratorBufferedMessages).get()).toMatchObject({
+			state: "cancelled",
+			text: "",
+			metadataJson: null,
+			byteSize: 0,
+		});
+		expect(db.select().from(runtimePublicationOutbox).all()).toHaveLength(0);
+		expect(publisher.commitIntent(intent)).toEqual({ ...receipt, status: "duplicate" });
+	});
+	test("cold startup retires already-queued agent notices without disturbing Bash", () => {
+		for (const noticeKind of ["agent", "bash"] as const)
+			mailbox.enqueue({
+				kind: "task_notice",
+				noticeKind,
+				narratorId: "recipient",
+				sourceKey: noticeKind,
+				text: "old body",
+				projectedByteSize: 8,
+			});
+		mailbox.recoverForeignProcessClaims("replacement");
+		expect(
+			mailbox.claimBatch("recipient", { token: "t", epoch: "e" }).map((row) => row.noticeKind),
+		).toEqual(["bash"]);
+		expect(
+			db
+				.select()
+				.from(narratorBufferedMessages)
+				.where(eq(narratorBufferedMessages.noticeKind, "agent"))
+				.get(),
+		).toMatchObject({ state: "cancelled", text: "" });
+	});
+
 	test.each([
 		"pending",
 		"queued",
@@ -66,7 +110,7 @@ describe("transactional publication outbox", () => {
 	] as const)("existing publication identity wins over regenerated oversized summary (%s)", (state) => {
 		reserve("dedupe-first");
 		const first = publisher.commitIntent(intent("dedupe-first"));
-		if (state !== "pending") publisher.transferNext("recipient", "agent");
+		if (state !== "pending") publisher.transferNext("recipient", "bash");
 		if (state === "cancelled") mailbox.cancel(first.deliveryId as string, "cancelled");
 		if (state === "materialized") {
 			const row = mailbox.claimBatch("recipient", { token: "t", epoch: "e" })[0];
@@ -160,7 +204,7 @@ describe("transactional publication outbox", () => {
 		});
 		reserve("finished");
 		expect(publisher.commitIntent(intent("finished")).arrivalSeq).toBe(2);
-		expect(publisher.transferNext("recipient", "agent").status).toBe("transferred");
+		expect(publisher.transferNext("recipient", "bash").status).toBe("transferred");
 		expect(
 			mailbox.claimBatch("recipient", { token: "t", epoch: "e" }).map((row) => row.kind),
 		).toEqual(["agent_message", "task_notice"]);
@@ -201,14 +245,14 @@ describe("transactional publication outbox", () => {
 				.run();
 			publisher.commitIntent(intent("blocked"), tx);
 		});
-		expect(publisher.transferNext("recipient", "agent").status).toBe("full");
+		expect(publisher.transferNext("recipient", "bash").status).toBe("full");
 		expect(db.select({ title: narrators.title }).from(narrators).get()?.title).toBe(
 			"terminal result",
 		);
 		const restarted = createPublicationOutbox(db);
 		expect(await restarted.listPending()).toHaveLength(1);
 		mailbox.cancel((await mailbox.list("recipient"))[0]?.deliveryId as string, "free capacity");
-		expect(restarted.transferNext("recipient", "agent").status).toBe("transferred");
+		expect(restarted.transferNext("recipient", "bash").status).toBe("transferred");
 		expect(restarted.commitIntent(intent("blocked")).status).toBe("duplicate");
 		expect(await restarted.listPending()).toHaveLength(0);
 		expect(taskExecutions).toBe(1);
@@ -225,16 +269,16 @@ describe("transactional publication outbox", () => {
 		expect(
 			mailbox.enqueue({
 				kind: "task_notice",
-				noticeKind: "agent",
+				noticeKind: "bash",
 				narratorId: "recipient",
 				sourceKey: "bypass",
 				text: "late",
 				projectedByteSize: 4,
 			}).status,
 		).toBe("publication_pending");
-		const transferred = publisher.transferNext("recipient", "agent");
+		const transferred = publisher.transferNext("recipient", "bash");
 		expect(transferred).toMatchObject({ status: "transferred", deliveryId: early.deliveryId });
-		expect(publisher.transferNext("recipient", "agent").status).toBe("full");
+		expect(publisher.transferNext("recipient", "bash").status).toBe("full");
 		expect(await mailbox.getByDelivery(late.deliveryId as string)).toBeUndefined();
 		expect(mailbox.claimBatch("recipient", { token: "t", epoch: "e" }).length).toBeGreaterThan(0);
 	});
@@ -265,10 +309,10 @@ describe("transactional publication outbox", () => {
 		const started = publisher.commitIntent(intent(logicalRunId, "started"));
 		const completed = publisher.commitIntent(intent(logicalRunId));
 		expect(started.deliveryId).not.toBe(completed.deliveryId);
-		expect(publisher.transferNext("recipient", "agent").deliveryId).toBe(
+		expect(publisher.transferNext("recipient", "bash").deliveryId).toBe(
 			started.deliveryId as string,
 		);
-		expect(publisher.transferNext("recipient", "agent").deliveryId).toBe(
+		expect(publisher.transferNext("recipient", "bash").deliveryId).toBe(
 			completed.deliveryId as string,
 		);
 		expect(publisher.commitIntent(intent(logicalRunId)).status).toBe("duplicate");
@@ -283,7 +327,7 @@ describe("transactional publication outbox", () => {
 	test("cancelled transferred delivery remains duplicate after lost confirmation", async () => {
 		reserve("receipt");
 		const result = publisher.commitIntent(intent("receipt"));
-		publisher.transferNext("recipient", "agent");
+		publisher.transferNext("recipient", "bash");
 		mailbox.cancel(result.deliveryId as string, "recipient discarded");
 		expect(publisher.commitIntent(intent("receipt")).status).toBe("duplicate");
 		expect((await mailbox.getByDelivery(result.deliveryId as string))?.state).toBe("cancelled");
@@ -294,7 +338,7 @@ describe("transactional publication outbox", () => {
 			expect(publisher.reserveRunSlots(run(`capacity-${i}`)).status).toBe("reserved");
 		expect(publisher.reserveRunSlots(run("overflow")).status).toBe("full");
 		expect(publisher.commitIntent(intent("capacity-0")).status).toBe("committed");
-		expect(publisher.transferNext("recipient", "agent").status).toBe("transferred");
+		expect(publisher.transferNext("recipient", "bash").status).toBe("transferred");
 		expect(publisher.reserveRunSlots(run("overflow")).status).toBe("reserved");
 	});
 	test("lost transfer acknowledgement and same-run reservation recovery cannot allocate new slots", async () => {
@@ -302,13 +346,13 @@ describe("transactional publication outbox", () => {
 		const committed = publisher.commitIntent(intent("delivered"));
 		expect(() =>
 			db.transaction((tx) => {
-				publisher.transferNext("recipient", "agent", tx);
+				publisher.transferNext("recipient", "bash", tx);
 				throw new Error("commit lost");
 			}),
 		).toThrow("commit lost");
 		expect(await mailbox.getByDelivery(committed.deliveryId as string)).toBeUndefined();
 		expect(await publisher.listPending()).toHaveLength(1);
-		publisher.transferNext("recipient", "agent");
+		publisher.transferNext("recipient", "bash");
 		const before = db.select().from(runtimePublicationOutbox).all().length;
 		reserve("delivered");
 		expect(db.select().from(runtimePublicationOutbox).all()).toHaveLength(before);
@@ -417,7 +461,7 @@ describe("transactional publication outbox", () => {
 		expect(await publisher.listPending()).toHaveLength(0);
 		publisher.commitIntent(intent("invalid"));
 		db.delete(narrators).where(eq(narrators.id, "recipient")).run();
-		expect(publisher.transferNext("recipient", "agent").status).toBe("recipient_failed");
+		expect(publisher.transferNext("recipient", "bash").status).toBe("recipient_failed");
 		expect(await publisher.listPending()).toHaveLength(0);
 		expect(
 			db

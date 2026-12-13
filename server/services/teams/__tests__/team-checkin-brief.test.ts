@@ -10,9 +10,10 @@ import { eq, sql } from "drizzle-orm";
 import { db, sqlite } from "../../../db";
 import { teamWorkEvents } from "../../../db/schema";
 import { eventBus } from "../../../lib/event-bus";
+import { getSubagentCommunicationHint } from "../../../lib/prompts/subagents";
 import { getTeamBriefSection } from "../../../lib/prompts/team-lead";
 import { runtimeBasePrompt } from "../../agent-runtime/orchestrator";
-import { resolveRuntimePolicy } from "../../agent-runtime/policy";
+import { resolveRuntimePolicy, runtimeInteractionHint } from "../../agent-runtime/policy";
 import { teamBriefForSubagent } from "../team-membership";
 import {
 	type CheckinClock,
@@ -357,7 +358,7 @@ describe("check-in and the coordinator's lifecycle", () => {
 });
 
 describe("team brief in subagent prompts", () => {
-	test("appended to every team subagent's prompt, deterministically; nobody else gets it", () => {
+	test("the work rules and the brief follow every team subagent's prompt; nobody else gets them", () => {
 		updateBrief({
 			coordinatorId: LEAD,
 			text: "Never edit drizzle/ by hand.",
@@ -369,21 +370,51 @@ describe("team brief in subagent prompts", () => {
 		const brief = teamBriefForSubagent(worker);
 		expect(brief).toBe("Never edit drizzle/ by hand.");
 		expect(teamBriefForSubagent(helper)).toBe(brief);
-		const prompt = runtimeBasePrompt({ systemPrompt: "WORKER" }, "en", policy, brief);
-		expect(prompt).toBe(`WORKER\n\n${getTeamBriefSection("en", brief)}`);
-		expect(prompt).toContain("Never edit drizzle/ by hand.");
-		expect(
-			runtimeBasePrompt({ systemPrompt: "WORKER" }, "en", policy, teamBriefForSubagent(worker)),
-		).toBe(prompt);
-		expect(runtimeBasePrompt({ systemPrompt: "WORKER" }, "zh-CN", policy, brief)).toContain(
-			"团队简报",
+		const prompt = runtimeBasePrompt({ ...worker, systemPrompt: "WORKER" }, "en", policy, brief);
+		expect(prompt).toBe(
+			`WORKER\n\n${getTeamBriefSection("en", brief)}\n${getSubagentCommunicationHint("en")}\n${runtimeInteractionHint(policy, "en")}`,
 		);
+		expect(prompt).toContain("Send({ resolve:");
+		expect(prompt).toContain("Never edit drizzle/ by hand.");
+		// P2: the fixed work rules come first, then the team's own brief.
+		expect(prompt).toContain("Team work rules: you work for a team coordinator.");
+		expect(prompt).toContain("no drive-by refactors");
+		expect(prompt).toContain("bun scripts/knowledge.ts affected");
+		expect(prompt).toContain("never force-push and never delete a branch");
+		expect(prompt?.indexOf("Team work rules")).toBeLessThan(prompt?.indexOf("Team brief:") ?? -1);
+		expect(
+			runtimeBasePrompt(
+				{ ...helper, systemPrompt: "WORKER" },
+				"en",
+				policy,
+				teamBriefForSubagent(helper),
+			),
+		).toBe(prompt);
+		expect(
+			runtimeBasePrompt({ ...worker, systemPrompt: "WORKER" }, "zh-CN", policy, brief),
+		).toContain("团队工作规则");
+		expect(
+			runtimeBasePrompt({ ...worker, systemPrompt: "WORKER" }, "zh-CN", policy, brief),
+		).toContain("团队简报");
 		// Not a team subagent: no brief.
 		expect(teamBriefForSubagent({ type: "subagent", aclRootNarratorId: "p3c-other" })).toBeNull();
 		expect(teamBriefForSubagent({ type: "primary", aclRootNarratorId: null })).toBeNull();
-		expect(runtimeBasePrompt({ systemPrompt: "OTHER" }, "en", policy, null)).toBe("OTHER");
-		// An empty brief adds nothing.
+		const ordinary = runtimeBasePrompt({ systemPrompt: "OTHER" }, "en", policy, null);
+		expect(ordinary).toBe(`OTHER\n\n${runtimeInteractionHint(policy, "en")}`);
+		expect(ordinary).not.toContain("Never edit drizzle/ by hand.");
+		expect(ordinary).not.toContain("Send({ resolve:");
+		expect(ordinary).not.toContain("Team work rules");
+		// An empty brief: the team subagent still gets the work rules, without a brief heading.
 		updateBrief({ coordinatorId: LEAD, text: "  ", actor: agent });
-		expect(teamBriefForSubagent(worker)).toBeNull();
+		expect(teamBriefForSubagent(worker)).toBe("");
+		const rulesOnly = runtimeBasePrompt(
+			{ ...worker, systemPrompt: "WORKER" },
+			"en",
+			policy,
+			teamBriefForSubagent(worker),
+		);
+		expect(rulesOnly).toContain("Team work rules");
+		expect(rulesOnly).not.toContain("Team brief:");
+		expect(getTeamBriefSection("en", "")).toBe(getTeamBriefSection("en", "  "));
 	});
 });

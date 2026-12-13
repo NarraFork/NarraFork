@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from "bun:
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { ParsedStreamEvent } from "@shared/agent-protocol/types";
+import { eq } from "drizzle-orm";
 import { rowsAsHistory } from "../../../tests/fixtures/model-input";
 import { testEnvironment } from "../../../tests/preload";
 import { narrators } from "../../db/schema";
@@ -14,13 +15,13 @@ const { closePrefixSnapshotStore } = await import("../narrator-prefix-snapshots"
 // Preserve the service/persistence initialization order used by the real session host.
 await import("../narrator-service");
 const { narratorPersistence } = await import("../narrator-persistence");
-const { processEvent, getStreamingSnapshot, getSubagentOutputCounts, clearStreamingSnapshot } =
-	await import("../narrator-event-handler");
+const { processEvent, getStreamingSnapshot, clearStreamingSnapshot } = await import(
+	"../narrator-event-handler"
+);
 const session = await import("../narrator-session");
 const { activeNarrators } = await import("../narrator-session-state");
 const ownership = await import("./ownership");
-const { controlRun, startNarratorRun } = await import("./run");
-const inbox = await import("./inbox");
+const { startNarratorRun } = await import("./run");
 const { handleNarratorWS, getNarratorConnections } = await import("../../websocket/narrator-ws");
 const { registerExternalProviderResolver } = await import("../../lib/agent/provider");
 const { settings } = await import("../../lib/settings");
@@ -66,7 +67,6 @@ afterEach(async () => {
 	for (const id of ids) {
 		clearStreamingSnapshot(id);
 		activeNarrators.delete(id);
-		ownership.setRunHold(id, undefined);
 	}
 	ids.clear();
 	rmSync(cwd, { recursive: true, force: true });
@@ -116,9 +116,13 @@ async function registeredPair() {
 	await db.insert(narrators).values(
 		[parent, child].map((id): typeof narrators.$inferInsert => ({
 			id,
-			title: id,
-			type: "primary" as const,
-			variant: "primary",
+			type: id === child ? "subagent" : "primary",
+			variant: id === child ? "subagent:general" : "primary",
+			...(id === child && {
+				parentNarratorId: parent,
+				policySourceNarratorId: parent,
+				aclRootNarratorId: parent,
+			}),
 			traits: ["standalone"],
 			model: "countlifecycle:base",
 			autoContinuationOverride: "off",
@@ -192,109 +196,58 @@ async function registeredPair() {
 		toolCallId: receipt.toolCallId,
 		executionAttempt: receipt.attempt,
 	});
-	return {
-		child,
-		parent,
-		frames,
-		binding: {
-			principal: { userId: null },
-			deliverTo: {
-				narratorId: parent,
-				toolUseId: "count-agent",
-				toolCallId: receipt.toolCallId,
-				attempt: receipt.attempt,
+	await db
+		.update(narrators)
+		.set({
+			originToolCallId: receipt.toolCallId,
+			runtimeRegistrationJson: {
+				version: 1,
+				controller: { narratorId: parent, actions: ["stop"] },
+				historyPlacement: { toolUseId: "count-agent" },
 			},
-		},
-	};
+		})
+		.where(eq(narrators.id, child));
+	return { child, parent, frames, childFrames: await subscribe(child) };
 }
 
-test("real executeRun, hold and fresh model pass keep the same run's committed reply count", async () => {
+function expectNoParentOutput(frames: Record<string, unknown>[]) {
+	expect(
+		frames.filter(
+			(frame) => frame.type === "tool_output" || frame.subagentOutputCount !== undefined,
+		),
+	).toEqual([]);
+}
+
+test("streamed child text is visible in the child session, not the launching tool", async () => {
 	const pair = await registeredPair();
-	const first = Promise.withResolvers<void>();
-	const second = Promise.withResolvers<void>();
-	const firstReturn = Promise.withResolvers<void>();
-	const secondReturn = Promise.withResolvers<void>();
-	releases.push(firstReturn.resolve, secondReturn.resolve);
-	let requests = 0;
+	const streamed = Promise.withResolvers<void>();
+	const gate = Promise.withResolvers<void>();
+	releases.push(gate.resolve);
 	chat = async function* (params) {
 		params.onRequestStart?.();
-		if (++requests === 1) {
-			yield { text: "first" };
-			first.resolve();
-			await firstReturn.promise;
-		} else if (requests === 2) {
-			yield { text: "second" };
-			second.resolve();
-			await secondReturn.promise;
-		} else throw new Error("Unexpected extra model request");
+		yield { text: "private child reply" };
+		streamed.resolve();
+		await gate.promise;
 	};
 	const handle = await startNarratorRun({
 		narratorId: pair.child,
 		locale: "en",
 		text: "work",
 		principal: null,
-		binding: pair.binding,
-		foreground: true,
-		deliver: false,
+		skipModelReselect: true,
 	});
 	handles.push(handle);
-	await first.promise;
-	const run = ownership.getRunControl(pair.child);
-	const logicalRunId = run?.logicalRunId;
-	if (!run || !logicalRunId) throw new Error("Expected an admitted live logical run");
-	const epoch = ownership.getExecutionOwner(pair.child)?.epoch;
-	expect(getSubagentOutputCounts(pair.parent)[0]?.count).toBe(5);
-	const parked = Promise.withResolvers<void>();
-	const realProbe = inbox.hasInboxKind;
-	const probe = spyOn(inbox, "hasInboxKind").mockImplementation(async (...args) => {
-		const result = await realProbe(...args);
-		if (args[0] === pair.child && ownership.getRunControl(pair.child)?.wake) parked.resolve();
-		return result;
-	});
-	try {
-		expect(await controlRun(pair.child, { kind: "hold" })).toBe(true);
-		firstReturn.resolve();
-		await parked.promise;
-		expect(ownership.isExecutionSuspended(pair.child)).toBe(true);
-		expect(getSubagentOutputCounts(pair.parent)[0]?.count).toBe(5);
-		await session.acceptUserMessage(pair.child, "next model pass", {
-			locale: "en",
-			userId: null,
-			executionIntent: { modelOverride: { model: "countlifecycle:next", mode: "temporary" } },
-		});
-		await second.promise;
-		expect(ownership.getRunControl(pair.child)).toBe(run);
-		expect(ownership.getExecutionOwner(pair.child)?.epoch).not.toBe(epoch);
-		expect(getSubagentOutputCounts(pair.parent)).toEqual([
-			{
-				childNarratorId: pair.child,
-				logicalRunId,
-				toolUseId: "count-agent",
-				toolCallId: pair.binding.deliverTo.toolCallId,
-				attempt: pair.binding.deliverTo.attempt,
-				count: 11,
-				active: true,
-			},
-		]);
-		expect(
-			pair.frames.filter(
-				(frame) =>
-					frame.type === "tool_output" &&
-					(frame.subagentOutputCount as { active?: boolean } | undefined)?.active === false,
-			),
-		).toEqual([]);
-		await controlRun(pair.child, { kind: "release" });
-		secondReturn.resolve();
-		expect((await handle.completion).hasError).toBe(false);
-		expect(getSubagentOutputCounts(pair.parent)).toEqual([]);
-	} finally {
-		probe.mockRestore();
-		firstReturn.resolve();
-		secondReturn.resolve();
-	}
+	await streamed.promise;
+	expect(getStreamingSnapshot(pair.child)?.streamingBlocks).toBeDefined();
+	expectNoParentOutput(pair.frames);
+	gate.resolve();
+	expect((await handle.completion).finalText).toContain("private child reply");
+	expect(JSON.stringify(pair.childFrames)).toContain("private child reply");
+	expect(JSON.stringify(pair.frames)).not.toContain("private child reply");
+	expectNoParentOutput(pair.frames);
 }, 15_000);
 
-test("real close captures the old run before abort and its delayed cleanup preserves a later run", async () => {
+test("delayed cleanup of a closed child cannot abort the next independent run", async () => {
 	const pair = await registeredPair();
 	const first = Promise.withResolvers<void>();
 	const second = Promise.withResolvers<void>();
@@ -324,9 +277,7 @@ test("real close captures the old run before abort and its delayed cleanup prese
 		locale: "en",
 		text: "first run",
 		principal: null,
-		binding: pair.binding,
-		foreground: true,
-		deliver: false,
+		skipModelReselect: true,
 	});
 	handles.push(firstHandle);
 	await first.promise;
@@ -344,19 +295,9 @@ test("real close captures the old run before abort and its delayed cleanup prese
 			cleanupDone.resolve();
 		}
 	});
-	const realGetRun = ownership.getRunControl;
-	const readsAfterAbort: boolean[] = [];
-	const read = spyOn(ownership, "getRunControl").mockImplementation((id) => {
-		if (id === pair.child) readsAfterAbort.push(oldSession.abortController.signal.aborted);
-		return realGetRun(id);
-	});
 	try {
 		session.closeNarrator(pair.child);
-		read.mockRestore();
-		expect(readsAfterAbort.length).toBeGreaterThan(0);
-		expect(readsAfterAbort[0]).toBe(false);
 		expect(oldSession.abortController.signal.aborted).toBe(true);
-		expect(getSubagentOutputCounts(pair.parent)).toEqual([]);
 		await cleanupEntered.promise;
 		await firstHandle.completion;
 		const nextHandle = await startNarratorRun({
@@ -364,9 +305,6 @@ test("real close captures the old run before abort and its delayed cleanup prese
 			locale: "en",
 			text: "next run",
 			principal: null,
-			binding: pair.binding,
-			foreground: true,
-			deliver: false,
 		});
 		handles.push(nextHandle);
 		await second.promise;
@@ -374,16 +312,12 @@ test("real close captures the old run before abort and its delayed cleanup prese
 		expect(newRunId).not.toBe(oldRunId);
 		cleanupReturn.resolve();
 		await cleanupDone.promise;
-		expect(getSubagentOutputCounts(pair.parent)[0]).toMatchObject({
-			logicalRunId: newRunId,
-			count: 8,
-			active: true,
-		});
+		expect(ownership.getRunControl(pair.child)?.logicalRunId).toBe(newRunId);
+		expect(ownership.getRunControl(pair.child)?.cancel.signal.aborted).toBe(false);
 		secondReturn.resolve();
-		await nextHandle.completion;
-		expect(getSubagentOutputCounts(pair.parent)).toEqual([]);
+		expect((await nextHandle.completion).finalText).toContain("new body");
+		expectNoParentOutput(pair.frames);
 	} finally {
-		read.mockRestore();
 		cleanupReturn.resolve();
 		secondReturn.resolve();
 		cleanup.mockRestore();

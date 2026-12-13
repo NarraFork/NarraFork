@@ -62,7 +62,6 @@ const TOOL_HANDLERS = [
 	"onOpenKnowledgeEntry",
 	"onOpenSpecFile",
 	"onViewSubagentSession",
-	"onDetachSubagent",
 	"onDetachBash",
 	"onCancelBackgroundTask",
 	"onOpenFilePanel",
@@ -131,9 +130,8 @@ function projectHandlers(
 	if (meta?.toolName === "Bash" && meta.isRunningBash && meta.toolUseId) {
 		projected.onDetachBash = handlers.onDetachBash;
 	}
-	if (meta?.subagentNarratorId && !meta.isTerminal) {
-		if (meta.isBackground) projected.onCancelBackgroundTask = handlers.onCancelBackgroundTask;
-		else projected.onDetachSubagent = handlers.onDetachSubagent;
+	if (meta?.subagentNarratorId && meta.isBackground && !meta.isTerminal) {
+		projected.onCancelBackgroundTask = handlers.onCancelBackgroundTask;
 	}
 	return projected;
 }
@@ -247,7 +245,6 @@ function bindGroup(narratorId: string, rows: Map<string, BoundRow>): TraceGroupB
 						narratorId={narratorId}
 						toolDetailRef={toolDetailRef}
 						onViewSubagentSession={handlers.onViewSubagentSession}
-						onDetachSubagent={handlers.onDetachSubagent}
 						onDetachBash={handlers.onDetachBash}
 						onCancelBackgroundTask={handlers.onCancelBackgroundTask}
 						onOpenFilePanel={handlers.onOpenFilePanel}

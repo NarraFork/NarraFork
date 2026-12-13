@@ -35,7 +35,6 @@ const realMessageSelectionModule = { ...(await import("../message/MessageSelecti
 const closeSwipeMock = mock(() => {});
 const clipboardCopyMock = mock((_value: string) => {});
 const viewSubagentSessionMock = mock((_narratorId: string) => {});
-const detachSubagentMock = mock((_narratorId: string) => {});
 const cancelBackgroundTaskMock = mock((_narratorId: string) => {});
 let platformMock: "windows" | "macos" | "linux" = "linux";
 
@@ -155,7 +154,6 @@ interface RenderOpts {
 	/** Omit to render with no message-level actions at all. */
 	withMessageActions?: boolean;
 	onViewSubagentSession?: (narratorId: string) => void;
-	onDetachSubagent?: (narratorId: string) => void;
 	onDetachBash?: (toolUseId: string) => void;
 	onCancelBackgroundTask?: (narratorId: string) => void;
 }
@@ -183,7 +181,6 @@ async function renderRow(opts: RenderOpts = {}) {
 						narratorId={opts.narratorId}
 						toolDetailRef={opts.toolDetailRef}
 						onViewSubagentSession={opts.onViewSubagentSession}
-						onDetachSubagent={opts.onDetachSubagent}
 						onDetachBash={opts.onDetachBash}
 						onCancelBackgroundTask={opts.onCancelBackgroundTask}
 					>
@@ -220,7 +217,6 @@ beforeEach(() => {
 	closeSwipeMock.mockClear();
 	clipboardCopyMock.mockClear();
 	viewSubagentSessionMock.mockClear();
-	detachSubagentMock.mockClear();
 	cancelBackgroundTaskMock.mockClear();
 	platformMock = "linux";
 	// Any network call from a folded row is a bug — a trace has 10+ rows.
@@ -557,25 +553,16 @@ describe("TraceRowInteraction — subagent session gating (no per-row query)", (
 	});
 });
 
-/**
- * Regression suite for the reported bug: at low LOD a subagent card folds into a
- * trace row, and those rows used to resolve a child narrator ONLY from
- * `awaitAgentNarratorId`. Agent / Task / Send subagents therefore lost all three
- * subagent items the expanded SubagentCard offers. Gating below mirrors
- * SubagentCard.tsx's menu exactly.
- */
 describe("TraceRowInteraction — Bash detachment", () => {
 	test("dispatches live Bash to its tool id and not a child narrator", async () => {
 		const detach = mock((_id: string) => {});
 		await renderRow({
 			tool: { toolName: "Bash", toolUseId: "bash-1", isRunningBash: true },
 			onDetachBash: detach,
-			onDetachSubagent: detachSubagentMock,
 		});
 		expect(menuLabels()).toContain("detachToBackground");
 		clickMenuItem("detachToBackground");
 		expect(detach).toHaveBeenCalledWith("bash-1");
-		expect(detachSubagentMock).not.toHaveBeenCalled();
 	});
 	test("hides detach for inactive Bash, absent callback, and Agent/Send rows", async () => {
 		for (const tool of [
@@ -606,17 +593,9 @@ describe("TraceRowInteraction — subagent card items (Agent / Task / Send rows)
 		expect(viewSubagentSessionMock).toHaveBeenCalledWith("sub-3");
 	});
 
-	test("offers detach while the subagent runs in the foreground", async () => {
-		await renderRow({ tool: running, onDetachSubagent: detachSubagentMock });
-		expect(menuLabels()).toContain("detachToBackground");
-		clickMenuItem("detachToBackground");
-		expect(detachSubagentMock).toHaveBeenCalledWith("sub-3");
-	});
-
 	test("offers cancel instead of detach once it is a background task", async () => {
 		await renderRow({
 			tool: { ...running, isBackground: true },
-			onDetachSubagent: detachSubagentMock,
 			onCancelBackgroundTask: cancelBackgroundTaskMock,
 		});
 		const labels = menuLabels();
@@ -629,7 +608,6 @@ describe("TraceRowInteraction — subagent card items (Agent / Task / Send rows)
 	test("hides both lifecycle items once the call is terminal", async () => {
 		await renderRow({
 			tool: { ...running, isTerminal: true },
-			onDetachSubagent: detachSubagentMock,
 			onCancelBackgroundTask: cancelBackgroundTaskMock,
 		});
 		const labels = menuLabels();
@@ -646,7 +624,6 @@ describe("TraceRowInteraction — subagent card items (Agent / Task / Send rows)
 	test("hides lifecycle items when no child narrator resolved yet", async () => {
 		await renderRow({
 			tool: { toolName: "Agent", toolUseId: "tu-1" },
-			onDetachSubagent: detachSubagentMock,
 			onCancelBackgroundTask: cancelBackgroundTaskMock,
 		});
 		const labels = menuLabels();
