@@ -279,6 +279,32 @@ describe("service tier snapshots at real provider request boundaries", () => {
 		expect(requests).toHaveLength(0);
 	});
 
+	test("a later-round rebuild that adopted an identity starts a fresh upstream session", async () => {
+		for (const adopted of [false, true]) {
+			requests.length = 0;
+			chat = async function* () {
+				if (requests.length === 1) {
+					yield { toolUses: [{ toolUseId: "identity-round", name: TOOL, input: {} }] };
+					return;
+				}
+				yield { text: "done" };
+			};
+			await drain(
+				config({
+					rebuildRequestHistory: async () => ({
+						history: [],
+						rows: [],
+						...(adopted ? { resetUpstreamSession: true } : {}),
+					}),
+				}),
+			);
+			expect(requests.map(({ params }) => params.resetUpstreamSession === true)).toEqual([
+				false,
+				adopted,
+			]);
+		}
+	});
+
 	test("resolver failure fails closed outside provider retry handling", async () => {
 		const events: AgentEvent[] = [];
 		let resolutions = 0;

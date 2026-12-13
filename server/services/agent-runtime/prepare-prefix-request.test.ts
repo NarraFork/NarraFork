@@ -477,6 +477,22 @@ describe("lost identity claims are prepared again", () => {
 		expect(adopts).toBe(3);
 	});
 
+	test("a mid-turn rebuild that adopted an identity asks the loop for a fresh upstream session", async () => {
+		const narratorId = await narrator();
+		for (const lost of [false, true]) {
+			let claims = 0;
+			const hooks = buildContextManagementHooks({
+				...base(narratorId),
+				ensureRequestIdentity: async () => {
+					if (lost && ++claims === 1) throw lostClaim();
+				},
+				adoptRequestIdentity: async () => {},
+			});
+			const replacement = await hooks.rebuildRequestHistory();
+			expect(replacement.resetUpstreamSession).toBe(lost ? true : undefined);
+		}
+	});
+
 	test("other claim failures are not retried", async () => {
 		const narratorId = await narrator();
 		let adopts = 0;

@@ -1961,7 +1961,7 @@ export async function runAgentLoopUnlocked(
 					} catch (error) {
 						// The prepared request predates a history/identity write. Ask the loop to
 						// rebuild it from current history (which adopts and claims again).
-						if (isConversationIdentityChanged(error)) return { reprepare: true };
+						if (isConversationIdentityChanged(error)) return { reprepare: error };
 						throw error;
 					}
 				},

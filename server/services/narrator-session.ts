@@ -3414,6 +3414,15 @@ export function buildContextManagementHooks(opts: ContextManagementOptions): {
 			warn: (message, fields) => logger.warn(message, fields),
 			stallTimeBetween,
 		});
+		// The narrator's reset flag is only read when a loop starts, so an identity adopted
+		// by this mid-turn rebuild has to travel with the replacement itself.
+		let adoptedIdentity = false;
+		const adoptRequestIdentity = opts.adoptRequestIdentity
+			? async () => {
+					await opts.adoptRequestIdentity?.();
+					adoptedIdentity = true;
+				}
+			: undefined;
 		try {
 			preparation.recordPhase("epoch");
 			const preparedPrefix = await preparePrefixRequest({
@@ -3422,7 +3431,7 @@ export function buildContextManagementHooks(opts: ContextManagementOptions): {
 				preparation,
 				getReplyContext: opts.getReplyContext,
 				ensureRequestIdentity: opts.ensureRequestIdentity,
-				adoptRequestIdentity: opts.adoptRequestIdentity,
+				adoptRequestIdentity,
 				getModel,
 				getProvider,
 				signal,
@@ -3468,6 +3477,7 @@ export function buildContextManagementHooks(opts: ContextManagementOptions): {
 						}
 					: {}),
 				...(systemPrompt !== undefined ? { systemPrompt } : {}),
+				...(adoptedIdentity ? { resetUpstreamSession: true } : {}),
 			};
 		} catch (error) {
 			preparation.finish(error);

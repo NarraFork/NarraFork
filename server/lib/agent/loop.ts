@@ -3658,7 +3658,12 @@ async function* agentLoopInMetadataSnapshot(
 			replacement.toolLoading?.epochMarkerId !== config.toolLoading?.epochMarkerId;
 		const sameSystemPrompt =
 			replacement.systemPrompt === undefined || replacement.systemPrompt === config.systemPrompt;
-		if (epochChanged || !sameSystemPrompt || options.sameUpstreamSession === false)
+		if (
+			epochChanged ||
+			!sameSystemPrompt ||
+			options.sameUpstreamSession === false ||
+			replacement.resetUpstreamSession
+		)
 			resetUpstreamSessionOnNextRequest = true;
 		// The builder's array is the receipt identity; the system prompt goes into a copy.
 		sourceInputHistory = replacement.history;

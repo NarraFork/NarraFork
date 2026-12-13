@@ -1023,6 +1023,9 @@ export interface AgentHistoryReplacement {
 	toolLoading?: import("./tool-loading").ToolLoadingState;
 	/** The same registry candidates used to build `toolLoading`; applied only together with it. */
 	toolCandidates?: readonly ToolDefinition[];
+	/** The rebuild adopted a conversation identity written by someone else; the next
+	 * request must start a new upstream session even when prompt and epoch are unchanged. */
+	resetUpstreamSession?: boolean;
 }
 
 export interface AgentConfig {
