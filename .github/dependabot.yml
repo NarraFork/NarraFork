@@ -12,23 +12,6 @@ updates:
       - dependencies
       - go
 
-  # Main application (bun.lock at the repository root). Minor and patch bumps are
-  # grouped into one weekly PR; majors stay separate so each gets its own review.
-  # The license manifest is derived from node_modules, so these PRs need no extra sync.
-  - package-ecosystem: bun
-    directory: /
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
-    groups:
-      bun-minor-and-patch:
-        update-types:
-          - minor
-          - patch
-    labels:
-      - dependencies
-      - javascript
-
   # remote-executor is a separate Go module. Its module versions are recorded by hand in
   # licenses/extra/entries.json, so a bump here needs those entries updated in the same PR.
   - package-ecosystem: gomod
@@ -39,18 +22,3 @@ updates:
     labels:
       - dependencies
       - go
-
-  # Workflow actions are pinned to commit SHAs; Dependabot keeps the pins and their
-  # version comments current.
-  - package-ecosystem: github-actions
-    directory: /
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
-    groups:
-      github-actions:
-        patterns:
-          - "*"
-    labels:
-      - dependencies
-      - github-actions
