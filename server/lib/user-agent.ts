@@ -49,7 +49,7 @@ export function getClaudeCliVersion(): string {
 }
 // Managed Codex client version used only for outbound protocol emulation.
 // Keep the User-Agent prefix/suffix and originator aligned when updating it.
-const CODEX_CLI_VERSION = "0.159.2";
+const CODEX_CLI_VERSION = "0.177.3";
 export const ORIGINATOR_CODEX = "codex-tui";
 
 /**

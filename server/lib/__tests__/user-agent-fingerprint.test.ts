@@ -19,6 +19,12 @@ import {
 
 const INSTALLATION_ID = "11111111-1111-4111-8111-111111111111";
 
+test("managed Codex identity matches the official 0.177.3 release", () => {
+	const ua = getHttpCodexUserAgent();
+	expect(ua.startsWith("codex-tui/0.177.3 (")).toBe(true);
+	expect(ua.endsWith(") unknown (codex-tui; 0.177.3)")).toBe(true);
+});
+
 describe("buildCodexEmulationHeaders", () => {
 	test("includes stable codex identity headers", () => {
 		const headers = buildCodexEmulationHeaders({ installationId: INSTALLATION_ID });

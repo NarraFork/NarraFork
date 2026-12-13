@@ -48,7 +48,7 @@ NarraFork 的 Codex WebSocket 传输基于 Responses WebSocket。
   里注入该 token；只有 HTTP 路径才把它作为请求头发送
 - 系统提示词作为 `input` 开头的 `developer` 消息发送，不写入顶层 `instructions`，以便缓存。官方客户端也在非 Lite 模式下使用这种布局。
 - **不发送** `x-openai-internal-codex-responses-lite`：官方客户端仅在模型目录设置 `ModelInfo.use_responses_lite` 时才发送此头，并把顶层工具改放到 `input` 中的 `additional_tools`，同时禁用并行工具调用。NarraFork 保留顶层 `tools`，以支持 `web_search` / `image_generation` 等 hosted 工具；`stripResponsesLiteHeader` 也会移除 `extraHeaders` 中的此头。
-- 请求体：`{ type: "response.create", ...ResponsesRequestBody }`，包含稳定的 `client_metadata`、`prompt_cache_key`、`tool_choice: "auto"`、`parallel_tool_calls: false`、`reasoning.summary: "auto"`（非 lite 形态省略 `reasoning.context`，与 codex-rs 0.159.2 一致）与 `text.verbosity: "low"`，`client_metadata` 含会话稳定的 `x-codex-window-id`，以及拿到 turn state 之后的 `x-codex-turn-state`
+- 请求体：`{ type: "response.create", ...ResponsesRequestBody }`，包含稳定的 `client_metadata`、`prompt_cache_key`、`tool_choice: "auto"`、`parallel_tool_calls: false`、`reasoning.summary: "auto"`（非 lite 形态省略 `reasoning.context`，与 codex-rs 0.177.3 一致）与 `text.verbosity: "low"`，`client_metadata` 含会话稳定的 `x-codex-window-id`，以及拿到 turn state 之后的 `x-codex-turn-state`
 - 增量续写复用判定（`requestWithoutInput`）**排除 `client_metadata`**：该字段带有随请求变化的运行时值
   （尤其是 `x-codex-turn-state`），若参与比较，首个响应之后的每个请求都会被判定为「不同请求」，
   从而静默退化成全量重发并丢失 prompt cache。codex-rs 的
