@@ -28,6 +28,18 @@ import { getDefaultLocalFileChangeRuntime } from "./file-change-runtime";
 import { workspaceContextService } from "./workspace-context-service";
 import { withProtectionReservation } from "./worktree-lifecycle-guard";
 
+/**
+ * bun:test waits synchronously on a pending promise in `.rejects`, which ticks the event loop inside
+ * the fixture WebSocket callback. uWS then re-enters its frame parser for the same socket, and Bun
+ * 1.4.4+ fails that connection. Settling first keeps the assertion off the nested tick.
+ */
+async function expectSettled(promise: Promise<unknown>) {
+	await promise.then(
+		() => undefined,
+		() => undefined,
+	);
+	return expect(promise);
+}
 const hash = (value: Uint8Array | string) => createHash("sha256").update(value).digest("hex");
 let root: string, workspace: string, target: string;
 let fixture: Awaited<ReturnType<typeof nativeEditorFixture>>;
@@ -281,7 +293,9 @@ test("lost apply reply stays unknown until original executor proof; no second ap
 	const reads = spyOn(backend, "editorObservation");
 	fixture.dropSuccess();
 	try {
-		await expect(saved.commit()).rejects.toMatchObject({ code: "WRITE_RECONCILE_REQUIRED" });
+		await (await expectSettled(saved.commit())).rejects.toMatchObject({
+			code: "WRITE_RECONCILE_REQUIRED",
+		});
 		// Only the before observation: a commit receipt, not a 20 MiB re-read, is the proof.
 		expect(reads).toHaveBeenCalledTimes(1);
 	} finally {
@@ -327,8 +341,10 @@ test("lost apply reply stays unknown until original executor proof; no second ap
 			.where(eq(fileChangeOperations.id, operation.id))
 			.run();
 	}
-	await expect(
-		queryEditorOperation({ ...actor, userId: "wrong-owner" }, saved.upload.operationId),
+	await (
+		await expectSettled(
+			queryEditorOperation({ ...actor, userId: "wrong-owner" }, saved.upload.operationId),
+		)
 	).rejects.toMatchObject({ code: "EDITOR_OPERATION_UNKNOWN" });
 	expect(await service.operation(actor, saved.upload.operationId)).toMatchObject({
 		status: "saved",
@@ -367,7 +383,9 @@ test("UTF16 BOM/mixed EOL saves exact raw bytes, with immutable SQLite snapshot 
 		},
 	});
 	revoked = true;
-	await expect(service.operation(actor, result.operationId)).rejects.toThrow("revoked");
+	await (await expectSettled(service.operation(actor, result.operationId))).rejects.toThrow(
+		"revoked",
+	);
 });
 
 test("readonly and pre-dispatch cancellation never reach executor apply", async () => {
@@ -375,7 +393,7 @@ test("readonly and pre-dispatch cancellation never reach executor apply", async 
 		saved = await stage(doc, "forbidden");
 	await chmod(target, 0o444);
 	try {
-		await expect(saved.commit()).rejects.toThrow();
+		await (await expectSettled(saved.commit())).rejects.toThrow();
 		expect(fixture.applies).toBe(0);
 		expect(await readFile(target, "utf8")).toBe("before");
 	} finally {
@@ -385,24 +403,26 @@ test("readonly and pre-dispatch cancellation never reach executor apply", async 
 		{ path: target, deviceId: fixture.deviceId, origin: "legacy", protocol: "raw-v2" },
 		"write",
 	);
-	await expect(
-		executeEditorDocumentFileChange({
-			requestId: randomUUID(),
-			resourceKey: "cancelled",
-			workspaceRevision: 0,
-			remote: binding.writeTarget,
-			cwd: workspace,
-			canonicalPath: target,
-			lexicalPath: target,
-			userId: actor.userId,
-			narratorId: actor.narratorId,
-			signal: AbortSignal.abort(),
-			input: { hashKind: "raw-sha256", snapshotRevision: 1 },
-			authorize: async () => {},
-			construct: () => {
-				throw new Error("must not construct");
-			},
-		}),
+	await (
+		await expectSettled(
+			executeEditorDocumentFileChange({
+				requestId: randomUUID(),
+				resourceKey: "cancelled",
+				workspaceRevision: 0,
+				remote: binding.writeTarget,
+				cwd: workspace,
+				canonicalPath: target,
+				lexicalPath: target,
+				userId: actor.userId,
+				narratorId: actor.narratorId,
+				signal: AbortSignal.abort(),
+				input: { hashKind: "raw-sha256", snapshotRevision: 1 },
+				authorize: async () => {},
+				construct: () => {
+					throw new Error("must not construct");
+				},
+			}),
+		)
 	).rejects.toThrow();
 	expect(fixture.applies).toBe(0);
 });
@@ -413,30 +433,32 @@ test("expected absence cannot replace a concurrently created target", async () =
 		{ path: target, deviceId: fixture.deviceId, origin: "legacy", protocol: "raw-v2" },
 		"write",
 	);
-	await expect(
-		executeEditorDocumentFileChange({
-			requestId: randomUUID(),
-			resourceKey: "expected-absence",
-			workspaceRevision: 0,
-			remote: binding.writeTarget,
-			cwd: workspace,
-			lexicalPath: target,
-			canonicalPath: target,
-			userId: actor.userId,
-			narratorId: actor.narratorId,
-			signal: new AbortController().signal,
-			input: { hashKind: "raw-sha256", snapshotRevision: 1 },
-			authorize: async () => {},
-			construct: async (before) => {
-				expect(before.bytes).toBeNull();
-				await writeFile(target, "racer");
-				return {
-					nextBytes: Buffer.from("forbidden"),
-					result: { hash: hash("forbidden"), bytes: 9 },
-					lineStats: null,
-				};
-			},
-		}),
+	await (
+		await expectSettled(
+			executeEditorDocumentFileChange({
+				requestId: randomUUID(),
+				resourceKey: "expected-absence",
+				workspaceRevision: 0,
+				remote: binding.writeTarget,
+				cwd: workspace,
+				lexicalPath: target,
+				canonicalPath: target,
+				userId: actor.userId,
+				narratorId: actor.narratorId,
+				signal: new AbortController().signal,
+				input: { hashKind: "raw-sha256", snapshotRevision: 1 },
+				authorize: async () => {},
+				construct: async (before) => {
+					expect(before.bytes).toBeNull();
+					await writeFile(target, "racer");
+					return {
+						nextBytes: Buffer.from("forbidden"),
+						result: { hash: hash("forbidden"), bytes: 9 },
+						lineStats: null,
+					};
+				},
+			}),
+		)
 	).rejects.toThrow();
 	expect(await readFile(target, "utf8")).toBe("racer");
 });
@@ -460,26 +482,28 @@ test("cancellation after sealed stage but before apply has positive no-dispatch 
 		};
 	});
 	try {
-		await expect(
-			executeEditorDocumentFileChange({
-				requestId: randomUUID(),
-				resourceKey: "cancel-before-apply",
-				workspaceRevision: 0,
-				remote: binding.writeTarget,
-				cwd: workspace,
-				lexicalPath: target,
-				canonicalPath: target,
-				userId: actor.userId,
-				narratorId: actor.narratorId,
-				signal: controller.signal,
-				input: { hashKind: "raw-sha256", snapshotRevision: 1 },
-				authorize: async () => {},
-				construct: () => ({
-					nextBytes: Buffer.from("forbidden"),
-					result: { hash: hash("forbidden"), bytes: 9 },
-					lineStats: null,
+		await (
+			await expectSettled(
+				executeEditorDocumentFileChange({
+					requestId: randomUUID(),
+					resourceKey: "cancel-before-apply",
+					workspaceRevision: 0,
+					remote: binding.writeTarget,
+					cwd: workspace,
+					lexicalPath: target,
+					canonicalPath: target,
+					userId: actor.userId,
+					narratorId: actor.narratorId,
+					signal: controller.signal,
+					input: { hashKind: "raw-sha256", snapshotRevision: 1 },
+					authorize: async () => {},
+					construct: () => ({
+						nextBytes: Buffer.from("forbidden"),
+						result: { hash: hash("forbidden"), bytes: 9 },
+						lineStats: null,
+					}),
 				}),
-			}),
+			)
 		).rejects.toThrow();
 	} finally {
 		fault.mockRestore();
@@ -508,28 +532,30 @@ test("permission revoked after staging is rechecked before real executor dispatc
 		};
 	});
 	try {
-		await expect(
-			executeEditorDocumentFileChange({
-				requestId: randomUUID(),
-				resourceKey: "revoked-before-apply",
-				workspaceRevision: 0,
-				remote: binding.writeTarget,
-				cwd: workspace,
-				lexicalPath: target,
-				canonicalPath: target,
-				userId: actor.userId,
-				narratorId: actor.narratorId,
-				signal: new AbortController().signal,
-				input: { hashKind: "raw-sha256", snapshotRevision: 1 },
-				authorize: async () => {
-					if (!authorized) throw new Error("editor permission revoked");
-				},
-				construct: () => ({
-					nextBytes: Buffer.from("forbidden"),
-					result: { hash: hash("forbidden"), bytes: 9 },
-					lineStats: null,
+		await (
+			await expectSettled(
+				executeEditorDocumentFileChange({
+					requestId: randomUUID(),
+					resourceKey: "revoked-before-apply",
+					workspaceRevision: 0,
+					remote: binding.writeTarget,
+					cwd: workspace,
+					lexicalPath: target,
+					canonicalPath: target,
+					userId: actor.userId,
+					narratorId: actor.narratorId,
+					signal: new AbortController().signal,
+					input: { hashKind: "raw-sha256", snapshotRevision: 1 },
+					authorize: async () => {
+						if (!authorized) throw new Error("editor permission revoked");
+					},
+					construct: () => ({
+						nextBytes: Buffer.from("forbidden"),
+						result: { hash: hash("forbidden"), bytes: 9 },
+						lineStats: null,
+					}),
 				}),
-			}),
+			)
 		).rejects.toThrow("permission revoked");
 	} finally {
 		fault.mockRestore();
@@ -555,7 +581,7 @@ test("an executor without editor.target-queue.v1 never dispatches", async () => 
 		};
 	});
 	try {
-		await expect(saved.commit()).rejects.toThrow("editor.target-queue.v1");
+		await (await expectSettled(saved.commit())).rejects.toThrow("editor.target-queue.v1");
 	} finally {
 		legacy.mockRestore();
 	}
@@ -624,19 +650,23 @@ test("production Host wrapper retains workspace revision and retirement admissio
 	});
 	try {
 		await ready;
-		await expect(
-			workspaceContextService.switch(
-				actor.narratorId,
-				{ expectedRevision: 0, requestId: "switch", target: { deviceId: "local", cwd: root } },
-				{ origin: "http", userId: actor.userId },
-			),
+		await (
+			await expectSettled(
+				workspaceContextService.switch(
+					actor.narratorId,
+					{ expectedRevision: 0, requestId: "switch", target: { deviceId: "local", cwd: root } },
+					{ origin: "http", userId: actor.userId },
+				),
+			)
 		).rejects.toMatchObject({ code: "WORKSPACE_CONTEXT_BUSY" });
-		await expect(
-			withProtectionReservation(
-				[{ deviceId: "local", path: workspace }],
-				"fixture retirement",
-				async () => {},
-			),
+		await (
+			await expectSettled(
+				withProtectionReservation(
+					[{ deviceId: "local", path: workspace }],
+					"fixture retirement",
+					async () => {},
+				),
+			)
 		).rejects.toThrow();
 		expect(await readFile(target, "utf8")).toBe("before");
 	} finally {
