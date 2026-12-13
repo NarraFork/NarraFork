@@ -70,18 +70,26 @@ describe("local glob worker budgets", () => {
 		}
 		const realSetTimeout = globalThis.setTimeout;
 		const realClearTimeout = globalThis.clearTimeout;
-		let fireDeadline: (() => void) | undefined;
 		let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+		let closesAtDeadline: number | undefined;
 		// A fast no-match scan may legitimately finish before 1ms. Control only
 		// watchdog delivery; the worker, filesystem scan and termination stay real.
+		// The deadline fires in a microtask: after `run` has posted the scan, but before
+		// any task can deliver the worker's reply. Firing it later from the test let a
+		// fast scan win, and its retire plus the stale deadline counted two closes.
 		const schedule = spyOn(globalThis, "setTimeout").mockImplementation(((
 			callback: (...args: unknown[]) => void,
 			delay = 0,
 			...args: unknown[]
 		) => {
 			if (delay !== 1) return realSetTimeout(callback, delay, ...args);
-			fireDeadline = () => callback(...args);
 			deadlineTimer = realSetTimeout(callback, 60_000, ...args);
+			queueMicrotask(() => {
+				callback(...args);
+				// Count at the deadline, before the Promise's finally cleanup can mask
+				// a watchdog that rejects but leaves its worker running.
+				closesAtDeadline = close.mock.calls.length;
+			});
 			return deadlineTimer;
 		}) as typeof setTimeout);
 		const clear = spyOn(globalThis, "clearTimeout");
@@ -94,14 +102,8 @@ describe("local glob worker budgets", () => {
 				maxBytes: 1024,
 				timeoutMs: 1,
 			});
-			await eventually(() => fireDeadline !== undefined);
-			expect(fireDeadline).toBeDefined();
-			if (!fireDeadline) throw new Error("Glob did not register its deadline");
-			fireDeadline();
-			// Assert at the deadline, before the Promise's finally cleanup can mask
-			// a watchdog that rejects but leaves its worker running.
-			expect(close).toHaveBeenCalledTimes(1);
 			await expect(pending).rejects.toThrow("Glob scan timed out after 1ms");
+			expect(closesAtDeadline).toBe(1);
 			expect(terminate).toHaveBeenCalledTimes(1);
 			expect(clear).toHaveBeenCalledWith(deadlineTimer);
 		} finally {
