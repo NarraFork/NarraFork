@@ -9,6 +9,7 @@
 import { describe, expect, it } from "bun:test";
 import {
 	isScrubCancelled,
+	isScrubTap,
 	nearestTickIndex,
 	pickerCardTop,
 	RAIL_BOTTOM_GAP_PX,
@@ -20,6 +21,8 @@ import {
 	resolveActiveRoundIndex,
 	SCRUB_CANCEL_DISTANCE_PX,
 	SCRUB_CARD_GAP_PX,
+	SCRUB_TAP_MAX_MS,
+	SCRUB_TAP_SLOP_PX,
 	scrubCardTop,
 	scrubEdgeDirection,
 	scrubEdgeIntervalMs,
@@ -191,5 +194,23 @@ describe("resolveActiveRoundIndex", () => {
 	it("空轮次表 / 没有位置 → -1", () => {
 		expect(resolveActiveRoundIndex([], 10)).toBe(-1);
 		expect(resolveActiveRoundIndex(rounds, undefined)).toBe(-1);
+	});
+});
+
+describe("isScrubTap", () => {
+	it("几乎没动、很快抬起 → 轻点", () => {
+		expect(isScrubTap(0, 0, 0)).toBe(true);
+		expect(isScrubTap(3, -4, SCRUB_TAP_MAX_MS)).toBe(true);
+	});
+
+	it("动过轻点范围或按得久 → 不是轻点（是拖动 / 按住看预览）", () => {
+		expect(isScrubTap(0, SCRUB_TAP_SLOP_PX + 1, 50)).toBe(false);
+		expect(isScrubTap(0, 0, SCRUB_TAP_MAX_MS + 1)).toBe(false);
+	});
+
+	it("坐标或时间不可用 → 不算轻点", () => {
+		expect(isScrubTap(Number.NaN, 0, 10)).toBe(false);
+		expect(isScrubTap(0, 0, Number.NaN)).toBe(false);
+		expect(isScrubTap(0, 0, -1)).toBe(false);
 	});
 });

@@ -213,6 +213,72 @@ describe("RoundRail 触屏拖动（DOM）", () => {
 		act(() => root.unmount());
 	});
 
+	it("轻点（没动、很快抬起）不跳，补发的 click 照旧点开列表，触屏能在列表里收藏", () => {
+		const { dom, container, root, railButton, tickY, pointer } = setup();
+		const jumped: string[] = [];
+		const toggled: string[] = [];
+		act(() => {
+			root.render(
+				<RoundRail
+					rounds={[1, 2, 3, 4, 5].map(round)}
+					activeIndex={0}
+					onJumpToRound={(r) => jumped.push(r.messageId)}
+					favorites={new Set()}
+					onToggleFavorite={(id) => toggled.push(id)}
+					tapToOpen
+				/>,
+			);
+		});
+
+		pointer("pointerdown", tickY(2));
+		pointer("pointerup", tickY(2) + 2, { clientX: 12 });
+		expect(jumped).toEqual([]);
+		expect(railButton().getAttribute("data-round-rail-scrubbing")).toBeNull();
+
+		act(() => {
+			railButton().dispatchEvent(
+				Object.assign(new dom.window.Event("click", { bubbles: true }), {
+					detail: 1,
+					clientY: tickY(2),
+				}),
+			);
+		});
+		expect(container.querySelector("[role='listbox']")).not.toBeNull();
+		expect(jumped).toEqual([]);
+
+		const favorite = container.querySelector<HTMLButtonElement>("button[aria-pressed]");
+		expect(favorite).not.toBeNull();
+		act(() => {
+			favorite?.dispatchEvent(new dom.window.Event("click", { bubbles: true, cancelable: true }));
+		});
+		expect(toggled.length).toBe(1);
+		expect(jumped).toEqual([]);
+
+		act(() => root.unmount());
+	});
+
+	it("拖开再拖回原处松手：仍按拖动处理，跳到手指下那一轮", () => {
+		const { root, tickY, pointer } = setup();
+		const jumped: string[] = [];
+		act(() => {
+			root.render(
+				<RoundRail
+					rounds={[1, 2, 3, 4, 5].map(round)}
+					activeIndex={0}
+					onJumpToRound={(r) => jumped.push(r.messageId)}
+					favorites={new Set()}
+					tapToOpen
+				/>,
+			);
+		});
+		pointer("pointerdown", tickY(2));
+		pointer("pointermove", tickY(4));
+		pointer("pointermove", tickY(2));
+		pointer("pointerup", tickY(2));
+		expect(jumped).toEqual(["m3"]);
+		act(() => root.unmount());
+	});
+
 	it("鼠标按下不进入拖动（桌面仍是悬停 + 点击）", () => {
 		const { root, railButton, tickY, pointer } = setup();
 		act(() => {

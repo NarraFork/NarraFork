@@ -10,7 +10,8 @@
  *   - 鼠标：划进轨道即出摘要卡（不用点），指着第 k 根 → 第 k 轮落在卡片正中；
  *   - 触屏 / 触控笔：按住轨道上下拖 = 鼠标悬停移动，实时出摘要卡（卡片放在手指
  *     上方，避开拇指）；松手跳到那一轮，往右拖离轨道再松手取消；拖出窗口上下沿
- *     持续翻页。点一下等于按下立刻松手：跳到点到的那一轮；
+ *     持续翻页。轻点（没动、很快抬起）和鼠标点击同样处理：窄屏弹列表（收藏开关
+ *     在列表里），宽屏点哪根跳哪根；
  *   - 键盘 / 辅助技术：激活轨道展开就地列表。
  *
  * DOM 边界：本文件属于 `render/` 之外的组件层，**量的是自己的视口尺寸**
@@ -23,6 +24,7 @@ import { IconBookmark } from "@tabler/icons-react";
 import * as React from "react";
 import {
 	isScrubCancelled,
+	isScrubTap,
 	nearestTickIndex,
 	pickerCardTop,
 	placeRoundCompactions,
@@ -208,8 +210,8 @@ export function RoundRail({
 	labels?: Partial<RoundRailLabels>;
 	className?: string;
 	/**
-	 * 窄屏：**鼠标**点轨道弹滚动列表，而不是点哪根跳哪根。触屏 / 触控笔不看它，
-	 * 一律走按住拖动预览、松手跳转；键盘激活总是弹列表。
+	 * 窄屏：点轨道（鼠标点击或触屏轻点）弹滚动列表，而不是点哪根跳哪根。触屏按住拖动
+	 * 不看它，一律实时预览、松手跳转；键盘激活总是弹列表。
 	 */
 	tapToOpen?: boolean;
 	/** 压缩边界（seq 升序）：在所在位置的两根横条之间画一道黄线。 */
@@ -245,7 +247,15 @@ export function RoundRail({
 	});
 	const hoverCardRef = React.useRef<HTMLDivElement>(null);
 	// 触屏拖动：按下的那根手指。`y` 是最新位置，越界翻页的定时器读它。
-	const scrubRef = React.useRef<{ pointerId: number; y: number } | null>(null);
+	const scrubRef = React.useRef<{
+		pointerId: number;
+		y: number;
+		startX: number;
+		startY: number;
+		startedAt: number;
+		/** 手指曾经离开按下点超过轻点范围：之后再回原处也不算轻点。 */
+		moved: boolean;
+	} | null>(null);
 	const [scrubbing, setScrubbing] = React.useState(false);
 	const [scrubCancel, setScrubCancel] = React.useState(false);
 	const scrubEdgeTimerRef = React.useRef<number | null>(null);
@@ -447,6 +457,26 @@ export function RoundRail({
 	}, []);
 	React.useEffect(() => clearScrubEdgeTimer, [clearScrubEdgeTimer]);
 
+	// 拖动中的 touch 事件不能冒泡到消息列表：列表把「手指往下拖」当成用户在往上翻，
+	// 会解除贴底跟随；取消的拖动又不滚动，贴底就再也回不来。只能挂原生监听，
+	// React 的合成事件在根上才分发，拦不住列表挂在滚动容器上的原生监听。
+	React.useEffect(() => {
+		if (!showRail) return;
+		const rail = railRef.current;
+		if (!rail) return;
+		const stopWhileScrubbing = (event: TouchEvent) => {
+			if (scrubRef.current) event.stopPropagation();
+		};
+		rail.addEventListener("touchstart", stopWhileScrubbing, { passive: true });
+		rail.addEventListener("touchmove", stopWhileScrubbing, { passive: true });
+		rail.addEventListener("touchend", stopWhileScrubbing, { passive: true });
+		return () => {
+			rail.removeEventListener("touchstart", stopWhileScrubbing);
+			rail.removeEventListener("touchmove", stopWhileScrubbing);
+			rail.removeEventListener("touchend", stopWhileScrubbing);
+		};
+	}, [showRail]);
+
 	/** 越界翻页一步：窗口挪一格，悬停落在窗口最靠边的那根上（就是手指正对着的边）。 */
 	const scrubEdgeStep = React.useCallback(
 		(direction: -1 | 1) => {
@@ -491,6 +521,7 @@ export function RoundRail({
 		const scrub = scrubRef.current;
 		if (!scrub) return;
 		scrub.y = clientY;
+		if (!isScrubTap(clientX - scrub.startX, clientY - scrub.startY, 0)) scrub.moved = true;
 		cancelHoverClose();
 		const railRect = railRef.current?.getBoundingClientRect();
 		setScrubCancel(railRect ? isScrubCancelled(clientX, railRect.right) : false);
@@ -512,12 +543,29 @@ export function RoundRail({
 		scheduleScrubEdge();
 	};
 
-	const finishScrub = (commit: boolean, clientX?: number) => {
-		if (!scrubRef.current) return;
+	const finishScrub = (commit: boolean, clientX?: number, clientY?: number) => {
+		const scrub = scrubRef.current;
+		if (!scrub) return;
 		scrubRef.current = null;
 		clearScrubEdgeTimer();
 		setScrubbing(false);
 		setScrubCancel(false);
+		// 轻点（没动、很快抬起）：不在这里跳，交给随后补发的 click —— 窄屏照旧点开列表
+		//（收藏开关只在列表里），宽屏点哪根跳哪根。
+		const tap =
+			commit &&
+			!scrub.moved &&
+			clientX !== undefined &&
+			clientY !== undefined &&
+			isScrubTap(
+				clientX - scrub.startX,
+				clientY - scrub.startY,
+				performance.now() - scrub.startedAt,
+			);
+		if (tap) {
+			setHoverSeq(null);
+			return;
+		}
 		// 触屏松手后浏览器还会补发一次 click：它不该再被当成「点轨道」。
 		suppressClickUntilRef.current = performance.now() + SCRUB_CLICK_SUPPRESS_MS;
 		const railRect = railRef.current?.getBoundingClientRect();
@@ -605,7 +653,14 @@ export function RoundRail({
 					} catch {
 						// 某些环境（测试 DOM / 已松开的指针）不支持捕获：不影响拖动本身。
 					}
-					scrubRef.current = { pointerId: event.pointerId, y: event.clientY };
+					scrubRef.current = {
+						pointerId: event.pointerId,
+						y: event.clientY,
+						startX: event.clientX,
+						startY: event.clientY,
+						startedAt: performance.now(),
+						moved: false,
+					};
 					setScrubbing(true);
 					updateScrub(event.clientX, event.clientY);
 				}}
@@ -624,7 +679,7 @@ export function RoundRail({
 				}}
 				onPointerUp={(event) => {
 					if (scrubRef.current?.pointerId !== event.pointerId) return;
-					finishScrub(true, event.clientX);
+					finishScrub(true, event.clientX, event.clientY);
 				}}
 				onPointerCancel={(event) => {
 					// 系统手势接管（来电、边缘返回等）：不跳转。
@@ -734,6 +789,9 @@ export function RoundRail({
 										alignItems: "center",
 										gap: 3,
 										flexShrink: 0,
+										// 行高钉死在横条高度：收藏圆点（更高）只往外溢出，不把后面的横条挤下去，
+										// 否则窗口按固定节距算出的位置和实际露出的横条对不上。
+										height: TICK_HEIGHT_PX,
 									}}
 								>
 									{compactBefore ? <CompactionLine edge="top" items={compactBefore} /> : null}
@@ -1173,6 +1231,36 @@ function compactionLabel(
  * 摘要卡顶边（相对容器）：鼠标悬停时中线对准那根横条；触屏拖动时放在手指上方
  * （放不下再放下方）。都夹进视口。
  */
+/** 元素在屏幕上真正能露出来的纵向范围：窗口 ∩ 所有会裁剪溢出的祖先。 */
+function visibleVerticalBounds(element: HTMLElement): { top: number; bottom: number } {
+	let top = 0;
+	let bottom = window.innerHeight;
+	if (typeof window.getComputedStyle !== "function") return { top, bottom };
+	for (
+		let node = element.parentElement;
+		node && node !== document.body && node !== document.documentElement;
+		node = node.parentElement
+	) {
+		let clips = false;
+		try {
+			const style = window.getComputedStyle(node);
+			clips = [style.overflowY, style.overflowX, style.overflow].some(
+				(value) => value !== undefined && value !== "" && value !== "visible",
+			);
+		} catch {
+			clips = false;
+		}
+		if (!clips) continue;
+		const rect = node.getBoundingClientRect();
+		if (!Number.isFinite(rect.top) || !Number.isFinite(rect.bottom)) continue;
+		top = Math.max(top, rect.top);
+		bottom = Math.min(bottom, rect.bottom);
+	}
+	// 极端情况下交集为空（祖先整个滚出窗口）：退回窗口范围，至少别算出倒挂的边界。
+	if (bottom - top < 16) return { top: 0, bottom: window.innerHeight };
+	return { top, bottom };
+}
+
 function cardTopForRow(
 	container: HTMLElement | null,
 	tick: HTMLElement | null | undefined,
@@ -1183,8 +1271,10 @@ function cardTopForRow(
 	const containerRect = container.getBoundingClientRect();
 	const tickRect = tick.getBoundingClientRect();
 	const anchorY = tickRect.top + tickRect.height / 2;
-	const minTop = 8;
-	const maxBottom = window.innerHeight - 8;
+	// 卡片画在消息滚动区里，会被它裁掉：可用范围取浏览器窗口与各层裁剪祖先的交集。
+	const bounds = visibleVerticalBounds(container);
+	const minTop = bounds.top + 8;
+	const maxBottom = bounds.bottom - 8;
 	const top = scrubbing
 		? scrubCardTop(anchorY, cardHeight, SCRUB_CARD_GAP_PX, minTop, maxBottom)
 		: pickerCardTop(anchorY, cardHeight, minTop, maxBottom);

@@ -141,6 +141,20 @@ export function scrubEdgeIntervalMs(distancePx: number): number {
 	return Math.round(clamp(140 - distance * 2, 40, 140));
 }
 
+/** 按下到松开的位移上限：之内都算「没动」。 */
+export const SCRUB_TAP_SLOP_PX = 8;
+/** 按下到松开的时长上限：之内且没动 = 轻点（不是按住看预览）。 */
+export const SCRUB_TAP_MAX_MS = 300;
+
+/**
+ * 这次触屏按下是不是一次轻点：手指几乎没动、很快抬起。轻点保留原来的「点开列表」，
+ * 列表里有收藏开关，触屏用户只能从那里收藏 / 取消收藏某一轮。
+ */
+export function isScrubTap(dx: number, dy: number, elapsedMs: number): boolean {
+	if (!Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isFinite(elapsedMs)) return false;
+	return Math.hypot(dx, dy) <= SCRUB_TAP_SLOP_PX && elapsedMs >= 0 && elapsedMs <= SCRUB_TAP_MAX_MS;
+}
+
 /** 松手时手指已往右拖离轨道足够远 → 取消这次跳转。 */
 export function isScrubCancelled(clientX: number, railRight: number): boolean {
 	return Number.isFinite(clientX) && clientX > railRight + SCRUB_CANCEL_DISTANCE_PX;
