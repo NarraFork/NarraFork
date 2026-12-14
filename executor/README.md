@@ -232,7 +232,7 @@ Machine-wide (needs an elevated shell):
 ```powershell
 $bin = 'C:\Program Files\NarraFork\narrafork-executor.exe'
 $binPath = '"' + $bin + '" --config "C:\ProgramData\NarraFork\executor.json" --token-file "C:\ProgramData\NarraFork\device-token"'
-New-Service -Name NarraForkExecutor -BinaryPathName $binPath -DisplayName 'NarraFork Executor' -StartupType Automatic
+New-Service -Name NarraForkExecutor -BinaryPathName $binPath -DisplayName 'NarraFork Remote Executor' -StartupType Automatic
 # Restart after a crash, the SCM equivalent of systemd's Restart=always
 sc.exe failure NarraForkExecutor reset= 86400 actions= restart/5000/restart/5000/restart/60000
 Start-Service -Name NarraForkExecutor

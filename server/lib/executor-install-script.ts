@@ -606,7 +606,9 @@ function supervisorControlScript(input: ResolvedInput): string[] {
 	const stateDir = `${input.configDir}/${SUPERVISOR_STATE_SUBDIR}`;
 	return [
 		"#!/bin/sh",
-		"# NarraFork executor supervisor.",
+		// Keep this text byte-stable across releases: upgrades compare the installed
+		// file with the new one and only hand sessions off in place when they match.
+		"# NarraFork remote executor supervisor.",
 		"#",
 		"# Installed because this machine has no service manager (no running systemd).",
 		"# Keeps one executor alive, restarts it with backoff, bounds its own log.",
@@ -1143,10 +1145,13 @@ function buildUnixScript(input: ResolvedInput): string {
 				`  ${sudo}useradd --system --no-create-home --shell /usr/sbin/nologin ${serviceName} || true`,
 				`fi`,
 				`${sudo}chown -R ${serviceName}:${serviceName} ${q(input.configDir)}`,
+				// The unit text must stay byte-stable (Description keeps the old
+				// "Remote Executor" name): an unchanged unit upgrades in place, a changed
+				// one restarts the service and drops running sessions.
 				'UNIT_BEFORE=$(cat "$SERVICE_PATH" 2>/dev/null || true)',
 				`${sudo}tee "$SERVICE_PATH" >/dev/null <<'UNIT'`,
 				"[Unit]",
-				"Description=NarraFork Executor",
+				"Description=NarraFork Remote Executor",
 				"Wants=network-online.target",
 				"After=network-online.target",
 				"",
@@ -1187,10 +1192,13 @@ function buildUnixScript(input: ResolvedInput): string {
 				`mkdir -p "$SERVICE_DIR"`,
 				`SERVICE_PATH="$SERVICE_DIR/${serviceName}.service"`,
 				`echo "Installing user systemd unit at $SERVICE_PATH"`,
+				// The unit text must stay byte-stable (Description keeps the old
+				// "Remote Executor" name): an unchanged unit upgrades in place, a changed
+				// one restarts the service and drops running sessions.
 				'UNIT_BEFORE=$(cat "$SERVICE_PATH" 2>/dev/null || true)',
 				`cat > "$SERVICE_PATH" <<UNIT`,
 				"[Unit]",
-				"Description=NarraFork Executor",
+				"Description=NarraFork Remote Executor",
 				"Wants=network-online.target",
 				"After=network-online.target",
 				"",
@@ -1795,7 +1803,7 @@ function buildWindowsScript(input: ResolvedInput): string {
 					`  Unregister-ScheduledTask -TaskName ${q(serviceName)} -Confirm:$false -ErrorAction SilentlyContinue`,
 					"}",
 					"$binPath = '\"' + $binary + '\" ' + $runArgs",
-					`New-Service -Name ${q(serviceName)} -BinaryPathName $binPath -DisplayName 'NarraFork Executor' -StartupType Automatic | Out-Null`,
+					`New-Service -Name ${q(serviceName)} -BinaryPathName $binPath -DisplayName 'NarraFork Remote Executor' -StartupType Automatic | Out-Null`,
 					// Restart on failure, matching Restart=always in the systemd unit. Without
 					// this the SCM gives up after the first crash and the device silently stays
 					// offline until someone notices.

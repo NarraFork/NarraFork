@@ -12,7 +12,7 @@
 ;   sudo loginctl enable-linger "$USER"
 
 [Unit]
-Description=NarraFork Executor (user)
+Description=NarraFork Remote Executor (user)
 Documentation=https://github.com/narrafork/narrafork
 Wants=network-online.target
 After=network-online.target

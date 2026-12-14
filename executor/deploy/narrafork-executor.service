@@ -1,5 +1,5 @@
 [Unit]
-Description=NarraFork Executor
+Description=NarraFork Remote Executor
 Documentation=https://github.com/narrafork/narrafork
 Wants=network-online.target
 After=network-online.target
