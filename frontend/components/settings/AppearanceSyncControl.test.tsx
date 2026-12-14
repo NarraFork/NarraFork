@@ -348,8 +348,12 @@ describe("Appearance sync controls", () => {
 		const keys = [...container.querySelectorAll("[data-appearance-sync]")].map((button) =>
 			button.getAttribute("data-appearance-sync"),
 		);
+		// `narrafork_round_folding` is retired: registered only so synced accounts still validate.
 		const expected = APPEARANCE_KEYS.filter(
-			(key) => !["narrafork_mock_stream", "narrafork_unified_morph"].includes(key),
+			(key) =>
+				!["narrafork_mock_stream", "narrafork_unified_morph", "narrafork_round_folding"].includes(
+					key,
+				),
 		);
 		expect([...keys].sort()).toEqual([...expected].sort());
 		expect(new Set(keys).size).toBe(keys.length);
