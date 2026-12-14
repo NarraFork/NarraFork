@@ -1,5 +1,5 @@
 // Package rpc defines the wire protocol between the NarraFork server and this
-// remote executor. It mirrors server/lib/agent/execution/rpc-types.ts exactly.
+// executor (local or on a device). It mirrors server/lib/agent/execution/rpc-types.ts exactly.
 // Keep the two in sync and bump ProtocolVersion on any breaking change.
 package rpc
 
