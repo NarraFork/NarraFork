@@ -11,7 +11,10 @@ import { blockAssets } from "../../shared/narrator-blocks/plan";
 import type { BlockDraft } from "../../shared/narrator-blocks/storage";
 import { withPostgres } from "../../tests/db/pg-test-harness";
 import { createPrefixSnapshotStore, type PrefixSnapshotStore } from "./narrator-prefix-snapshots";
-import { openPrefixSnapshotSqlite } from "./narrator-prefix-snapshots-worker";
+import {
+	openPrefixSnapshotSqlite,
+	openPrefixSnapshotStoreSqlite,
+} from "./narrator-prefix-snapshots-worker";
 
 const schema = `CREATE TABLE narrator_text_snapshots (
  sha256 TEXT PRIMARY KEY, text TEXT NOT NULL, byte_size INTEGER NOT NULL, created_at TEXT NOT NULL
@@ -63,6 +66,46 @@ test("the worker connection does not hold the main database's write lock through
 	}
 	expect(() => openPrefixSnapshotSqlite(`${path}.missing`)).toThrow(
 		"Prefix snapshot database is missing",
+	);
+});
+
+test("a separate store keeps every snapshot write out of the main database", async () => {
+	const { db, path } = await fixture();
+	db.run(
+		"CREATE TABLE narrator_block_assets (block_id TEXT, asset_id TEXT, role TEXT, PRIMARY KEY (block_id, asset_id))",
+	);
+	const storePath = join(resolve(path, ".."), "snapshots-prefix-snapshots.db");
+	const store = createPrefixSnapshotStore({ backend: "sqlite", path, storePath });
+	cleanups.unshift(() => store.close());
+	const { hash, jsonHash } = await roundtrip(store);
+	expect(db.query("SELECT count(*) AS n FROM narrator_text_snapshots").get()).toEqual({ n: 0 });
+	const separate = openPrefixSnapshotStoreSqlite(storePath, path);
+	try {
+		expect(
+			separate
+				.query("SELECT sha256 FROM narrator_text_snapshots ORDER BY sha256")
+				.all()
+				.map((row) => (row as { sha256: string }).sha256),
+		).toEqual([hash, jsonHash].sort());
+		// The application database is only attached, for the collector's reference scans.
+		expect(
+			separate
+				.query("SELECT name FROM pragma_database_list ORDER BY seq")
+				.all()
+				.map((row) => (row as { name: string }).name),
+		).toEqual(["main", "app"]);
+		// FULL (2): a store commit is on disk before the main database may reference it.
+		expect(separate.query("PRAGMA synchronous").get()).toEqual({ synchronous: 2 });
+	} finally {
+		separate.close();
+	}
+	expect(() => openPrefixSnapshotStoreSqlite(storePath, `${path}.missing`)).toThrow(
+		"Prefix snapshot database is missing",
+	);
+	const same = createPrefixSnapshotStore({ backend: "sqlite", path, storePath: path });
+	cleanups.unshift(() => same.close());
+	await expect(same.putPrefixText("x")).rejects.toThrow(
+		"Prefix snapshot store must be a separate file",
 	);
 });
 

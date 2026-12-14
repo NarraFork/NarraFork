@@ -1,3 +1,4 @@
+import { prefixSnapshotStorePath } from "../db/prefix-snapshot-store";
 import type { ToolDefinitionSnapshot } from "../lib/agent/tool-loading";
 import { compiledWorkerSpecifiers, connectCompiledWorker } from "../lib/compiled-worker";
 import { AppError } from "../lib/errors";
@@ -43,6 +44,14 @@ export interface PrefixSnapshotStore {
 		options?: PrefixSnapshotGcOptions,
 		signal?: AbortSignal,
 	): Promise<PrefixSnapshotGcResult>;
+	/**
+	 * Separate-store mode: copy up to `limit` rows of the main database's old snapshot table
+	 * into the store and return their hashes. The caller deletes them from the main database.
+	 * Returns [] once nothing is left, and always without a separate store.
+	 */
+	drainLegacyPrefixSnapshots(limit?: number, signal?: AbortSignal): Promise<string[]>;
+	/** Merge an export archive's snapshot rows into the store, with a fresh publication grace. */
+	importPrefixSnapshotArchive(archivePath: string, signal?: AbortSignal): Promise<number>;
 	/** Stops admission, cancels worker operations and drains existing publication scopes. */
 	close(): Promise<void>;
 }
@@ -114,6 +123,15 @@ function validPrefixResult(operation: PrefixSnapshotOperation, value: unknown): 
 			return Array.isArray(value) && value.every((item) => row(item) && hash(item.sha256));
 		case "lease":
 			return value === true;
+		case "drainLegacy":
+			// Old rows are deleted by exact key, so any bounded key is accepted here.
+			return (
+				Array.isArray(value) &&
+				value.length <= 64 &&
+				value.every((item) => typeof item === "string" && item.length > 0 && item.length <= 256)
+			);
+		case "importArchive":
+			return size(value);
 		case "collect":
 			return (
 				row(value) &&
@@ -503,6 +521,9 @@ export function createPrefixSnapshotStore(
 			}
 			return result;
 		},
+		drainLegacyPrefixSnapshots: (limit = 32, signal) => run<string[]>("drainLegacy", limit, signal),
+		importPrefixSnapshotArchive: (archivePath, signal) =>
+			run<number>("importArchive", archivePath, signal),
 		async close() {
 			closed = true;
 			cache.clear();
@@ -528,6 +549,12 @@ const state = hotSafe("narrator.prefixSnapshots.v2", () => ({
 	maintenance: undefined as (() => Promise<void>) | undefined,
 	closing: undefined as Promise<void> | undefined,
 	permanent: false,
+	/** Set once a drain slice finds the main database's old snapshot table empty. */
+	legacyDrained: false,
+	/** Open holdPrefixSnapshotCollection() holds; no collection step runs while any is open. */
+	collectionHolds: 0,
+	/** The collection step in flight, so a new hold can wait for it to finish. */
+	collecting: undefined as Promise<unknown> | undefined,
 }));
 function checkDefaultOwner(): void {
 	// Old hot-reload owners cannot prove native handle retirement. Reusing their key is
@@ -545,7 +572,13 @@ async function defaultStore(): Promise<PrefixSnapshotStore> {
 					if (!activePostgresReadUrl) throw new Error("Prefix snapshot PostgreSQL URL unavailable");
 					return createPrefixSnapshotStore({ backend: "postgres", url: activePostgresReadUrl });
 				}
-				return createPrefixSnapshotStore({ backend: "sqlite", path: sqlite.filename });
+				// Snapshot rows live in their own file so the worker never takes the main
+				// database's write lock (db/prefix-snapshot-store.ts).
+				return createPrefixSnapshotStore({
+					backend: "sqlite",
+					path: sqlite.filename,
+					storePath: prefixSnapshotStorePath(sqlite.filename),
+				});
 			})
 			.catch((error) => {
 				if (!state.closing) state.store = undefined;
@@ -626,11 +659,68 @@ export async function cleanupPrefixSnapshots(
 	options: PrefixSnapshotGcOptions = {},
 	signal?: AbortSignal,
 ): Promise<PrefixSnapshotGcResult> {
-	return (await defaultStore()).cleanupPrefixSnapshots(options, signal);
+	// "done" makes maintenance wait its full interval before asking again.
+	if (state.collectionHolds > 0) return { phase: "done", visited: 0, deleted: 0 };
+	const step = (async () => (await defaultStore()).cleanupPrefixSnapshots(options, signal))();
+	state.collecting = step;
+	try {
+		return await step;
+	} finally {
+		if (state.collecting === step) state.collecting = undefined;
+	}
 }
+
+/**
+ * Keep prefix collection out until the returned release is called.
+ *
+ * A session export copies the main database first and the snapshot store after it
+ * (db/snapshot-builder-worker.ts). If sessions were cleared in between and a sweep then
+ * reclaimed their content, the export would carry messages whose snapshots it lacks. While a
+ * hold is open no collection step runs; taking one first waits for a step already in flight.
+ */
+export async function holdPrefixSnapshotCollection(): Promise<() => void> {
+	state.collectionHolds = (state.collectionHolds || 0) + 1;
+	let released = false;
+	const release = () => {
+		if (released) return;
+		released = true;
+		state.collectionHolds = Math.max(0, (state.collectionHolds || 0) - 1);
+	};
+	await state.collecting?.catch(() => undefined);
+	return release;
+}
+export async function importPrefixSnapshotArchive(
+	archivePath: string,
+	signal?: AbortSignal,
+): Promise<number> {
+	return (await defaultStore()).importPrefixSnapshotArchive(archivePath, signal);
+}
+
+/** Old rows moved per maintenance tick. They can be MiB each; the copy runs inside SQLite. */
+const LEGACY_DRAIN_SLICE = 32;
+
+/**
+ * One bounded slice of moving the main database's old snapshot rows into the separate store.
+ * The worker copies them; this (main) thread, which owns main-database writes, then deletes
+ * the copies it was told about. Returns how many moved; 0 means the old table is empty.
+ */
+export async function drainLegacyPrefixSnapshots(signal?: AbortSignal): Promise<number> {
+	const store = await defaultStore();
+	const moved = await store.drainLegacyPrefixSnapshots(LEGACY_DRAIN_SLICE, signal);
+	if (!moved.length) return 0;
+	signal?.throwIfAborted();
+	const [{ db }, { narratorTextSnapshots }, { inArray }] = await Promise.all([
+		import("../db"),
+		import("../db/schema"),
+		import("drizzle-orm"),
+	]);
+	await db.delete(narratorTextSnapshots).where(inArray(narratorTextSnapshots.sha256, moved));
+	return moved.length;
+}
+
 /** Testable scheduling seam; stopping awaits cancellation of this GC request only. */
 export function createPrefixSnapshotMaintenance(
-	collect: (signal: AbortSignal) => Promise<PrefixSnapshotGcResult>,
+	collect: (signal: AbortSignal) => Promise<Pick<PrefixSnapshotGcResult, "phase">>,
 	options: { intervalMs?: number; startDelayMs?: number } = {},
 ): () => Promise<void> {
 	const controller = new AbortController();
@@ -663,9 +753,15 @@ export function createPrefixSnapshotMaintenance(
 /** Called once by application startup; each tick submits only one bounded worker slice. */
 export function startPrefixSnapshotMaintenance(): () => Promise<void> {
 	checkDefaultOwner();
-	state.maintenance ??= createPrefixSnapshotMaintenance((signal) =>
-		cleanupPrefixSnapshots({}, signal),
-	);
+	state.maintenance ??= createPrefixSnapshotMaintenance(async (signal) => {
+		// Finish moving old rows out of the main database first; the collector sweeps nothing
+		// while any remain. A slice that moved rows asks for the next tick straight away.
+		if (!state.legacyDrained) {
+			if (await drainLegacyPrefixSnapshots(signal)) return { phase: "sweep" };
+			state.legacyDrained = true;
+		}
+		return cleanupPrefixSnapshots({}, signal);
+	});
 	const stop = state.maintenance;
 	return async () => {
 		await stop();

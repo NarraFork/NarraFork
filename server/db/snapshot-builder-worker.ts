@@ -10,6 +10,8 @@
  */
 
 import { Database } from "bun:sqlite";
+import { existsSync } from "node:fs";
+import { prefixSnapshotStorePath } from "./prefix-snapshot-store";
 import {
 	DB_SNAPSHOT_KINDS_ENV,
 	DB_SNAPSHOT_OUTPUT_ENV,
@@ -65,6 +67,28 @@ function build(): SnapshotBuildResult {
 					out?.run(`INSERT INTO main.${table} SELECT * FROM src.${table}`);
 				}
 			})();
+			// Prefix snapshots now live in their own file next to the main database. The archive
+			// format is unchanged: they join the main database's (old, draining) rows in the same
+			// table. The old table's primary key skips rows present in both during the drain.
+			const store = prefixSnapshotStorePath(source);
+			if (copied.includes("narrator_text_snapshots") && existsSync(store)) {
+				out.run("ATTACH DATABASE ? AS store", [store]);
+				try {
+					const hasTable = out
+						.query(
+							"SELECT 1 AS present FROM store.sqlite_master WHERE type = 'table' AND name = 'narrator_text_snapshots'",
+						)
+						.get();
+					if (hasTable)
+						out.run(
+							`INSERT INTO main.narrator_text_snapshots (sha256, text, byte_size, created_at)
+							 SELECT s.sha256, s.text, s.byte_size, s.created_at FROM store.narrator_text_snapshots s
+							 WHERE NOT EXISTS (SELECT 1 FROM src.narrator_text_snapshots o WHERE o.sha256 = s.sha256)`,
+						);
+				} finally {
+					out.run("DETACH DATABASE store");
+				}
+			}
 		} finally {
 			out.run("DETACH DATABASE src");
 		}

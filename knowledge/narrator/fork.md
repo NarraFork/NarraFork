@@ -15,6 +15,7 @@ anchors:
   - server/services/narrator-prefix-state.test.ts
   - server/services/narrator-prefix-snapshot-values.ts
   - server/services/narrator-prefix-snapshots-worker.ts
+  - server/db/prefix-snapshot-store.ts
   - server/services/narrator-refs-backfill.ts
 keywords:
   - ForkNarrator
@@ -33,7 +34,7 @@ keywords:
   - 分叉
   - narrafork.prefix-tools.v1
 status: draft
-verified_at: 543e7851886485d45cbccbbb6dde48d5bce4b628
+verified_at: a30d277a93ad7f636624aee03ae5b4d4cf30b9d7
 ---
 # 分叉与前缀快照
 
@@ -50,6 +51,8 @@ verified_at: 543e7851886485d45cbccbbb6dde48d5bce4b628
 - 深度上限：祖先数 +1 超过 `FORK_NARRATOR_MAX_DEPTH = 8` 时拒绝（沿 `parent_narrator_id` 走，步数有界，每步经读 Worker `worker-required` 读取，读失败即报错，`fork-narrator-depth.ts`），防止模型无人值守地逐层分叉。
 - 前缀 = 基线（contract、各命名 part、tools 的哈希）+ 后续 `context_update` 的按 key 替换（值为 null 表示移除）（`shared/prefix-context.ts`:`PrefixSnapshot`、`contextChanges`、`applyContextChanges`）。`narrator-prefix-state.ts` 把历史里的基线与更新合并为当前 `PrefixState`，带进程内缓存；压缩来源边界变化或 `body_revision` 变化会使缓存失效，普通助手正文编辑不会（`narrator-prefix-state.test.ts`）。
 - 快照读写（put/get 文本、JSON、工具定义，64 位十六进制哈希）都在 Worker 池里完成，带队列字节上限 64MiB 与结果校验（`narrator-prefix-snapshots.ts`）；GC 分阶段扫描 assets/messages/blocks/manifests 引用并清理未被引用且超过 24 小时宽限期的快照（`narrator-prefix-snapshot-gc.ts:PrefixSnapshotCollector`，`PREFIX_SNAPSHOT_GRACE_MS`）。
+- SQLite 下快照行存在主库旁的独立文件 `narrafork-prefix-snapshots.db`（`db/prefix-snapshot-store.ts:prefixSnapshotStorePath`），只有快照 worker 写它；worker 把主库以 `app` 名 ATTACH，只读它做 GC 的引用扫描。这样快照写入（常是 MiB 级）不再占主库的写锁、不再撑大主库 WAL。worker 连接上只能跑自动提交语句：`BEGIN IMMEDIATE` 会把主库也一起锁上。该连接用 `synchronous = FULL`：两个文件的检查点没有先后，主库的引用（新消息、迁移时删旧行）只在 worker 回报之后提交，所以快照行必须先落盘。
+- 旧库主库里的 `narrator_text_snapshots` 行：读到未命中时按需拷进独立文件；维护循环先跑 `drainLegacyPrefixSnapshots`，worker 每次拷 32 行，主线程再从主库删掉这些行。旧表还有行时，GC 一轮不删任何东西（清单可能还在旧表里，子快照会被误判为孤儿）。PostgreSQL 后端不变，快照仍在同一个库。
 
 - 懒继承：`full`/`compressed` 分叉复制窗口之前，若父会话在该窗口之下仍有引用（被压缩点跳过或被 500 条上限截掉），子会话记 `refsInheritedFrom`（父 ID）与 `refsBackfillCursor`（已复制窗口的起始 seq），旧历史不立刻复制（`narrator-service.ts` forkNarrator 事务内）。需要时 `narrator-refs-backfill.ts:ensureRefsCoverSeq` 按窗口（400 引用）把祖先历史物化到子会话：祖先链深度上限 32，环报 `HISTORY_REFS_LINEAGE_CYCLE`，超预算报 `HISTORY_REFS_BUDGET_EXCEEDED`，其余失败均为 409 `HISTORY_REFS_*`（`INCOMPLETE`、`NO_PROGRESS`、`TIMEOUT`）；默认总时限 10 秒（最大 30 秒）、20000 行、1000 页，且不可在事务内等待。只支持 SQLite（`requireSqliteLazyRefsBackfill`）。
 - 删除一个会话前，`materializeChildrenOf` 先让仍借用其引用的子会话物化能保留的部分并断开链接（子会话超过 1000 个则报错），否则自引用外键会使删除失败（`narrator-service.ts` 删除流程）。

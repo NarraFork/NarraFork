@@ -425,12 +425,21 @@ export async function exportData(
 		if (needsSnapshot) {
 			// 只把导入需要的表复制进快照，且整段 O(数据量) 的工作放在子进程里，
 			// 不让 INSERT…SELECT / VACUUM 占住服务器的单一线程。
-			await buildSnapshotInSubprocess({
-				sourcePath: getDbPath(),
-				outputPath: snapshotPath,
-				requests: selection.requests,
-				sessions: selection.sessions,
-			});
+			// Sessions read the main database first and the prefix snapshot store after it;
+			// no collection may reclaim content between the two reads.
+			const releaseCollection = selection.sessions
+				? await (await import("./narrator-prefix-snapshots")).holdPrefixSnapshotCollection()
+				: undefined;
+			try {
+				await buildSnapshotInSubprocess({
+					sourcePath: getDbPath(),
+					outputPath: snapshotPath,
+					requests: selection.requests,
+					sessions: selection.sessions,
+				});
+			} finally {
+				releaseCollection?.();
+			}
 		}
 
 		const collected = selection.providers
@@ -1364,6 +1373,17 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 	const attachName = `imp_${randomBytes(4).toString("hex")}`;
 	sqlite.run(`ATTACH DATABASE ? AS ${attachName}`, [preview.snapshotPath]);
 	try {
+		if (
+			{ ...ALL_DATA_KINDS, ...options.include }.sessions &&
+			tableColumns(attachName, "narrator_text_snapshots").includes("sha256")
+		) {
+			// Prefix snapshots live in their own file (db/prefix-snapshot-store.ts), written only
+			// by the snapshot worker. Merge them there first, each with a fresh publication grace,
+			// so the messages committed below never reference content the store lacks. Rows a
+			// skipped or rolled-back session no longer needs are collected after that grace.
+			const { importPrefixSnapshotArchive } = await import("./narrator-prefix-snapshots");
+			await importPrefixSnapshotArchive(preview.snapshotPath);
+		}
 		// 覆盖列同样取交集（快照与主库可能列数不同）
 		const incomingNarratorColumns = tableColumns(attachName, "narrators");
 		const narratorColumns = tableColumns("main", "narrators").filter(
@@ -1537,22 +1557,7 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 				backfillNarratorAliasSelectors(sqlite, { ownTransaction: false });
 				copyTable(attachName, "folder_git_identity_bindings");
 				removeInvalidFolderIdentityBindings(baselines.get("folder_git_identity_bindings") ?? 0);
-				if (
-					counts.sessionsInserted + counts.sessionsOverwritten > 0 &&
-					tableColumns(attachName, "narrator_text_snapshots").includes("sha256")
-				) {
-					// Shared content store: copy complete manifests and their children without
-					// parsing potentially large JSON bodies on the application thread.
-					copyTable(attachName, "narrator_text_snapshots");
-					// A collector may already have marked roots before this import. Renew the
-					// publication grace in the SAME transaction, including reused orphan hashes;
-					// INSERT OR IGNORE alone would leave their old timestamps sweepable.
-					sqlite.run(
-						`UPDATE main.narrator_text_snapshots SET created_at = MAX(created_at, ?)
-						 WHERE sha256 IN (SELECT sha256 FROM ${attachName}.narrator_text_snapshots)`,
-						[new Date().toISOString()],
-					);
-				}
+				// Prefix snapshot rows were merged into their own store before this transaction.
 			}
 
 			// 3) 请求历史最后：它同时引用会话与消息，必须在两者就位后插入

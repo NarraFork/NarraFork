@@ -29,6 +29,7 @@ import { resolve } from "node:path";
 import { getNarraforkHome } from "../lib/narrafork-home";
 import { instrumentSqliteConnection } from "../lib/sql-trace";
 import { installImmediateTransactionDefault } from "./immediate-transactions";
+import { prefixSnapshotStorePath } from "./prefix-snapshot-store";
 
 export function getDbDir(): string {
 	return getNarraforkHome();
@@ -77,10 +78,16 @@ function realNarraforkHome(): string {
  * `NODE_ENV=test` is set by `bun test` itself and is absent under `bun run`/compiled
  * binaries, which makes it the one signal a stale checkout cannot drop.
  */
-function assertNotRealDatabaseInTests(dbPath: string): void {
+export function assertNotRealDatabaseInTests(dbPath: string): void {
 	if (process.env.NODE_ENV !== "test") return;
 	const realDbPath = resolve(realNarraforkHome(), "narrafork.db");
-	if (canonicalPath(dbPath) !== normalizedPath(realDbPath)) return;
+	// The prefix snapshot store beside it is real user data too (db/prefix-snapshot-store.ts).
+	const target = canonicalPath(dbPath);
+	if (
+		target !== normalizedPath(realDbPath) &&
+		target !== normalizedPath(prefixSnapshotStorePath(realDbPath))
+	)
+		return;
 	throw new Error(
 		`Refusing to open the real NarraFork database from a test process: ${realDbPath}. ` +
 			"Tests must run against an isolated NARRAFORK_HOME (see tests/preload.ts).",
