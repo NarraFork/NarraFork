@@ -1,5 +1,5 @@
 /**
- * Remote executor install script generation.
+ * Install script generation for the executor on a device.
  *
  * The device settings page hands the operator a script with the real server URL,
  * device slug, platform and expected digest already filled in, so enrollment does
@@ -34,7 +34,7 @@ import {
 	executorInstalledFilename,
 	executorPublishedFilename,
 	getExecutorPlatformInfo,
-} from "@shared/remote-executor";
+} from "@shared/executor";
 import { DEVICE_PROTOCOL_VERSION } from "./agent/execution/rpc-types";
 import { ValidationError } from "./errors";
 import { BUILD_EXECUTOR_DISTRIBUTION } from "./version";
@@ -606,6 +606,8 @@ function supervisorControlScript(input: ResolvedInput): string[] {
 	const stateDir = `${input.configDir}/${SUPERVISOR_STATE_SUBDIR}`;
 	return [
 		"#!/bin/sh",
+		// Keep this text byte-stable across releases: upgrades compare the installed
+		// file with the new one and only hand sessions off in place when they match.
 		"# NarraFork remote executor supervisor.",
 		"#",
 		"# Installed because this machine has no service manager (no running systemd).",
@@ -1143,6 +1145,9 @@ function buildUnixScript(input: ResolvedInput): string {
 				`  ${sudo}useradd --system --no-create-home --shell /usr/sbin/nologin ${serviceName} || true`,
 				`fi`,
 				`${sudo}chown -R ${serviceName}:${serviceName} ${q(input.configDir)}`,
+				// The unit text must stay byte-stable (Description keeps the old
+				// "Remote Executor" name): an unchanged unit upgrades in place, a changed
+				// one restarts the service and drops running sessions.
 				'UNIT_BEFORE=$(cat "$SERVICE_PATH" 2>/dev/null || true)',
 				`${sudo}tee "$SERVICE_PATH" >/dev/null <<'UNIT'`,
 				"[Unit]",
@@ -1187,6 +1192,9 @@ function buildUnixScript(input: ResolvedInput): string {
 				`mkdir -p "$SERVICE_DIR"`,
 				`SERVICE_PATH="$SERVICE_DIR/${serviceName}.service"`,
 				`echo "Installing user systemd unit at $SERVICE_PATH"`,
+				// The unit text must stay byte-stable (Description keeps the old
+				// "Remote Executor" name): an unchanged unit upgrades in place, a changed
+				// one restarts the service and drops running sessions.
 				'UNIT_BEFORE=$(cat "$SERVICE_PATH" 2>/dev/null || true)',
 				`cat > "$SERVICE_PATH" <<UNIT`,
 				"[Unit]",
@@ -1292,7 +1300,7 @@ function buildUnixScript(input: ResolvedInput): string {
 
 	return [
 		"#!/bin/sh",
-		"# NarraFork remote executor installer",
+		"# NarraFork executor installer",
 		`# Device: ${input.deviceName} (${input.deviceSlug})`,
 		`# Platform: ${input.platform} · Executor v${input.executorVersion}`,
 		"#",
@@ -1561,7 +1569,7 @@ function buildWindowsScript(input: ResolvedInput): string {
 	const reverse = input.connectionMode === "reverse";
 
 	return [
-		"# NarraFork remote executor installer (PowerShell)",
+		"# NarraFork executor installer (PowerShell)",
 		`# Device: ${input.deviceName} (${input.deviceSlug})`,
 		`# Platform: ${input.platform} · Executor v${input.executorVersion}`,
 		"#",

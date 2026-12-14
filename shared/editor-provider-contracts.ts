@@ -6,7 +6,7 @@
  * on the host. Phase 6-9 flags stay false until their handler and tests ship.
  *
  * The request/response types below are mirrored in
- * remote-executor/internal/rpc/editor_contracts.go and pinned by the shared
+ * executor/internal/rpc/editor_contracts.go and pinned by the shared
  * fixture editor-provider-contracts.golden.json (decoded strictly by Go and
  * type/enum-checked by TS). Raw read and durable write are individually negotiated;
  * watch remains unavailable until its handler and tests ship.

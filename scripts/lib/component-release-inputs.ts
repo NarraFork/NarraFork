@@ -368,7 +368,13 @@ function recipeSlice(source: string, roots: string[]): unknown {
 		const imported = record(node);
 		if (
 			typeof imported.source === "string" &&
-			!["node:fs/promises", "node:path", "../../shared/remote-executor"].includes(imported.source)
+			![
+				"node:fs/promises",
+				"node:path",
+				"../../shared/executor",
+				// Executor tags cut before the executor/ rename.
+				"../../shared/remote-executor",
+			].includes(imported.source)
 		)
 			throw new Error("Unknown executor recipe dependency");
 		selected.set(name, canonical(node));
@@ -481,6 +487,25 @@ function workflowRecipe(source: string): unknown {
 	return { runner: build["runs-on"], matrix, steps, defaults: workflow.defaults };
 }
 
+/**
+ * Where the executor sources live at a given commit. The component was renamed from
+ * remote-executor/ to executor/ (and shared/remote-executor.ts to shared/executor.ts);
+ * published executor tags from before the rename keep the old layout, and the release
+ * control code on main still has to read them.
+ */
+export const EXECUTOR_SOURCE_LAYOUTS = [
+	{ directory: "executor", contract: "shared/executor.ts" },
+	{ directory: "remote-executor", contract: "shared/remote-executor.ts" },
+] as const;
+export type ExecutorSourceLayout = (typeof EXECUTOR_SOURCE_LAYOUTS)[number];
+export async function executorSourceLayout(
+	commit: string,
+	exists: (path: string) => boolean | Promise<boolean>,
+): Promise<ExecutorSourceLayout> {
+	for (const layout of EXECUTOR_SOURCE_LAYOUTS)
+		if (await exists(`${layout.directory}/go.mod`)) return layout;
+	throw new Error(`Missing executor source directory at ${commit}`);
+}
 /** Small lexical Go scan: import statements only, not strings/comments in function bodies. */
 function goTokens(source: string): string[] {
 	return (
@@ -510,31 +535,25 @@ async function buildInputs(
 	commit: string,
 	protocolVersion: number,
 ): Promise<string> {
-	const files = await reader.files(commit, "remote-executor");
-	for (const path of [
-		"go.work",
-		"go.work.sum",
-		"remote-executor/go.work",
-		"remote-executor/go.work.sum",
-	]) {
+	const layout = await executorSourceLayout(commit, async (path) =>
+		Boolean(await reader.find(commit, path)),
+	);
+	const dir = layout.directory;
+	const files = await reader.files(commit, dir);
+	for (const path of ["go.work", "go.work.sum", `${dir}/go.work`, `${dir}/go.work.sum`]) {
 		if (await reader.find(commit, path)) throw new Error("Unsupported executor workspace input");
 	}
 	if (
-		[...files.keys()].some(
-			(path) => path === "remote-executor/vendor" || path.startsWith("remote-executor/vendor/"),
-		)
+		[...files.keys()].some((path) => path === `${dir}/vendor` || path.startsWith(`${dir}/vendor/`))
 	)
 		throw new Error("Unsupported executor vendored inputs");
 	const inputs = new Map<string, string>();
 	for (const name of ["go.mod", "go.sum"])
-		inputs.set(
-			`remote-executor/${name}`,
-			(await reader.text(commit, `remote-executor/${name}`)) as string,
-		);
-	const module = inputs.get("remote-executor/go.mod")?.match(/^module\s+(\S+)/m)?.[1];
-	if (!module || /(?:=>\s*[./]|^replace\s*\()/m.test(inputs.get("remote-executor/go.mod") ?? ""))
+		inputs.set(`${dir}/${name}`, (await reader.text(commit, `${dir}/${name}`)) as string);
+	const module = inputs.get(`${dir}/go.mod`)?.match(/^module\s+(\S+)/m)?.[1];
+	if (!module || /(?:=>\s*[./]|^replace\s*\()/m.test(inputs.get(`${dir}/go.mod`) ?? ""))
 		throw new Error("Unsupported executor local module replacement");
-	const pending = ["remote-executor/cmd/narrafork-executor"];
+	const pending = [`${dir}/cmd/narrafork-executor`];
 	const visited = new Set<string>();
 	while (pending.length) {
 		const directory = pending.pop() as string;
@@ -549,9 +568,9 @@ async function buildInputs(
 			const text = await reader.blob(entry);
 			inputs.set(path, text);
 			for (const dependency of goImports(text)) {
-				if (dependency === module) pending.push("remote-executor");
+				if (dependency === module) pending.push(dir);
 				else if (dependency.startsWith(`${module}/`))
-					pending.push(`remote-executor/${dependency.slice(module.length + 1)}`);
+					pending.push(`${dir}/${dependency.slice(module.length + 1)}`);
 			}
 			for (const directive of text.matchAll(/^\s*\/\/go:embed\s+([^\n]+)/gm)) {
 				const patterns = directive[1]?.match(/"(?:\\.|[^"\\])*"|`[^`]*`|[^\s]+/g) ?? [];
@@ -588,7 +607,7 @@ async function buildInputs(
 			if (posix.dirname(path) === directory && /\.(s|S|c|h|cc|cpp|m|syso)$/.test(path))
 				inputs.set(path, `sha256:${sha256(await reader.rawBlob(entry))}`);
 	}
-	const protocolTokens = goTokens(inputs.get("remote-executor/internal/rpc/protocol.go") ?? "");
+	const protocolTokens = goTokens(inputs.get(`${dir}/internal/rpc/protocol.go`) ?? "");
 	const protocolAt = protocolTokens.findIndex(
 		(token, index) => token === "const" && protocolTokens[index + 1] === "ProtocolVersion",
 	);
@@ -603,7 +622,7 @@ async function buildInputs(
 	)
 		throw new Error("Executor source protocol does not match component pin");
 	const helper = (await reader.text(commit, "scripts/lib/helper-build.ts")) as string;
-	const contract = (await reader.text(commit, "shared/remote-executor.ts")) as string;
+	const contract = (await reader.text(commit, layout.contract)) as string;
 	inputs.set(
 		"executor-recipe",
 		JSON.stringify(recipeSlice(helper, ["buildExecutorPlatform", "executorPlatform"])),
@@ -738,16 +757,25 @@ export async function compareExecutorRecipeIdentity(options: {
 			if (cancel) signal.removeEventListener("abort", cancel);
 		}
 	};
+	// Tags cut before the executor/ rename keep shared/remote-executor.ts; read whichever exists.
+	const readContract = async (commit: string) => {
+		try {
+			return await read(commit, EXECUTOR_SOURCE_LAYOUTS[0].contract);
+		} catch (error) {
+			try {
+				return await read(commit, EXECUTOR_SOURCE_LAYOUTS[1].contract);
+			} catch {
+				throw error;
+			}
+		}
+	};
 	const recipe = async (commit: string) =>
 		JSON.stringify([
 			recipeSlice(await read(commit, "scripts/lib/helper-build.ts"), [
 				"buildExecutorPlatform",
 				"executorPlatform",
 			]),
-			recipeSlice(await read(commit, "shared/remote-executor.ts"), [
-				"EXECUTOR_PLATFORMS",
-				"executorPublishedFilename",
-			]),
+			recipeSlice(await readContract(commit), ["EXECUTOR_PLATFORMS", "executorPublishedFilename"]),
 			workflowRecipe(await read(commit, ".github/workflows/helpers-release.yml")),
 		]);
 	if ((await recipe(options.commit)) !== (await recipe(options.controlCommit)))

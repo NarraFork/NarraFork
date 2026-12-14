@@ -28,6 +28,7 @@ import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { getNarraforkHome } from "../lib/narrafork-home";
 import { instrumentSqliteConnection } from "../lib/sql-trace";
+import { installImmediateTransactionDefault } from "./immediate-transactions";
 import { prefixSnapshotStorePath } from "./prefix-snapshot-store";
 
 export function getDbDir(): string {
@@ -118,6 +119,10 @@ export function openDatabase(dbPath?: string): Database {
 	conn.run("PRAGMA mmap_size = 268435456");
 	// Auto-checkpoint when the WAL reaches ~1000 pages (~4 MB) to bound its growth.
 	conn.run("PRAGMA wal_autocheckpoint = 1000");
+	// Write transactions default to BEGIN IMMEDIATE: a deferred read-then-write section fails with
+	// SQLITE_BUSY_SNAPSHOT the moment another connection commits in between, and busy_timeout
+	// cannot help there. See immediate-transactions.ts.
+	installImmediateTransactionDefault(conn);
 	// Opt-in per-statement timing (NF_SQL_TRACE); a no-op returning `conn` when disabled.
 	return instrumentSqliteConnection(conn);
 }

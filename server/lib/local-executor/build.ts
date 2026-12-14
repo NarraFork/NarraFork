@@ -50,7 +50,7 @@ const SKIPPED_DIRS = new Set(["dist", "testdata", ".git", "node_modules"]);
  * platform: the cache key of a source build.
  */
 export async function executorSourceDigest(root: string, platform: GoPlatform): Promise<string> {
-	const base = join(root, "remote-executor");
+	const base = join(root, "executor");
 	const files: string[] = [];
 	const pending = [base];
 	for (let dir = pending.pop(); dir; dir = pending.pop()) {
@@ -117,7 +117,7 @@ export async function buildExecutor(options: ExecutorBuildOptions): Promise<void
 	const dir = join(options.output, "..");
 	await mkdir(dir, { recursive: true });
 	const temporary = `${options.output}.${process.pid}.${Date.now()}.tmp`;
-	const pkg = "github.com/narrafork/remote-executor/internal/buildinfo";
+	const pkg = "github.com/narrafork/executor/internal/buildinfo";
 	const proc = Bun.spawn(
 		[
 			options.go ?? "go",
@@ -135,7 +135,7 @@ export async function buildExecutor(options: ExecutorBuildOptions): Promise<void
 			"./cmd/narrafork-executor",
 		],
 		{
-			cwd: join(options.root, "remote-executor"),
+			cwd: join(options.root, "executor"),
 			env: {
 				...process.env,
 				CGO_ENABLED: "0",

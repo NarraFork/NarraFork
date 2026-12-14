@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CiReleasePlan } from "../../scripts/lib/ci-release-types";
 import type { HelperReleasePlan } from "../../scripts/lib/helper-release-control";
+import { EXECUTOR_MANIFEST_FILENAME } from "../../shared/executor";
 import { HELPER_MANIFEST_FILENAME } from "../../shared/helper-distribution";
-import { EXECUTOR_MANIFEST_FILENAME } from "../../shared/remote-executor";
 
 const originalPlan = await import("../../scripts/lib/ci-release-plan");
 const originalGithub = await import("../../scripts/lib/github-release");

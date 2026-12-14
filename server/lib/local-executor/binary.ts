@@ -135,7 +135,7 @@ async function resolveOnce(deps: LocalExecutorDeps): Promise<LocalExecutorBinary
 		}
 	}
 	const root = deps.root ?? SOURCE_ROOT;
-	if (!(await isRegularFile(join(root, "remote-executor", "go.mod"))))
+	if (!(await isRegularFile(join(root, "executor", "go.mod"))))
 		return { status: "unavailable", reason: "executor sources are not present" };
 	const go = deps.go === undefined ? Bun.which("go") : deps.go;
 	if (!go)

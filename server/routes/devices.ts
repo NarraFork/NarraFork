@@ -1,4 +1,4 @@
-import { listExecutorPlatformInfo } from "@shared/remote-executor";
+import { listExecutorPlatformInfo } from "@shared/executor";
 import { type Context, Hono } from "hono";
 import { DEVICE_PROTOCOL_VERSION } from "../lib/agent/execution/rpc-types";
 import { ForbiddenError, NotFoundError, ValidationError } from "../lib/errors";

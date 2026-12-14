@@ -377,6 +377,10 @@ const SQLITE_ONLY_MODULES: ReadonlyMap<string, string> = new Map([
 		"the SQLite connection chokepoint itself (PRAGMA set + real-database test guard)",
 	],
 	[
+		"server/db/immediate-transactions.ts",
+		"makes `bun:sqlite` and Drizzle bun-sqlite transactions BEGIN IMMEDIATE, a SQLite write-lock rule a server-managed engine does not share",
+	],
+	[
 		"server/db/backend/sqlite-lifecycle.ts",
 		"the SQLite lifecycle adapter: instance lock over a local file, WAL, `application_id` marker, `sqlite3 .recover` — a second backend reports `notApplicable` instead of reimplementing it",
 	],
@@ -458,6 +462,7 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/db/backend/sqlite-lifecycle.ts": ["driver", "connectionModule", "sqliteCli"],
 	"server/db/backend/sqlite-maintenance.ts": ["driver", "pragma", "errorCode", "vacuum"],
 	"server/db/connection.ts": ["driver", "pragma"],
+	"server/db/immediate-transactions.ts": ["driver"],
 	"server/db/alias-selector-backfill.ts": ["driver"],
 	"server/db/data-backfills.ts": ["driver", "sqliteCatalog", "json1"],
 	"server/db/ensure-columns.ts": ["driver", "drizzleDialect", "pragma", "sqliteCatalog"],

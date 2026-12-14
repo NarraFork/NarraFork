@@ -1902,7 +1902,7 @@
 	"fileEditor.receiptNotApplied": "The previous upload was confirmed not applied. The retained draft is unchanged.",
 	"fileEditor.receiptFailed": "The previous save was not applied: {{message}}",
 	"fileEditor.readOnly": "Read-only",
-	"fileEditor.durable_executor_unavailable": "Upgrade the remote executor to enable durable editor saves. This file remains read-only.",
+	"fileEditor.durable_executor_unavailable": "Upgrade the executor on this device to enable durable editor saves. This file remains read-only.",
 	"fileEditor.missingContext": "This file needs a narrator context to open safely.",
 	"fileEditor.search": "Find / replace",
 	"fileEditor.searchInvalidRegex": "Invalid regular expression",

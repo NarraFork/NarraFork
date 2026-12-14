@@ -4,7 +4,7 @@ import {
 	EXECUTOR_PLATFORMS,
 	type ExecutorPlatform,
 	executorPublishedFilename,
-} from "@shared/remote-executor";
+} from "@shared/executor";
 import { ValidationError } from "../errors";
 import {
 	buildExecutorInstallOneLiner,

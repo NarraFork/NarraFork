@@ -18,7 +18,7 @@
  * thing that reflects how the key will really travel.
  */
 
-import { isExecutorPlatform } from "@shared/remote-executor";
+import { isExecutorPlatform } from "@shared/executor";
 import { type Context, Hono } from "hono";
 import { getClientIp } from "../lib/client-ip";
 import { RateLimitError, ValidationError } from "../lib/errors";

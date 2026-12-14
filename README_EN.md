@@ -60,7 +60,7 @@ Open a subagent's conversation directly to send messages, add requirements, or t
 
 ### Connect Remote Execution Devices
 
-![Installing the remote executor on a target machine](docs/images/remote-executor-install.png)
+![Installing the remote executor on a target machine](docs/images/executor-install.png)
 
 Connect your computer or server so agents can read and write files and run commands on the designated machine without switching workspaces back and forth.
 
@@ -170,7 +170,7 @@ See [Release Guidelines](docs/RELEASE.md) for commands, component version rules,
 frontend/         React frontend, workspace UI, and browser interactions
 server/           HTTP / WebSocket services, agent framework, and business logic
 shared/           Types and protocols shared by frontend and backend
-remote-executor/  Remote execution devices
+executor/         Go executor, shared by the local executor and remote devices
 vscode-extension/ VS Code extension
 scripts/          Development, build, and release scripts
 ```

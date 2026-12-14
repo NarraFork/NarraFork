@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { EXECUTOR_PLATFORMS, executorPublishedFilename } from "../../../shared/executor";
 import {
 	EXECUTOR_RELEASE_VERSION,
 	getHelperAssetName,
@@ -15,7 +16,6 @@ import {
 	type HelperManifest,
 	type HelperPlatform,
 } from "../../../shared/helper-distribution";
-import { EXECUTOR_PLATFORMS, executorPublishedFilename } from "../../../shared/remote-executor";
 import { DEVICE_PROTOCOL_VERSION } from "../agent/execution/rpc-types";
 import {
 	ensureExecutorBinary,

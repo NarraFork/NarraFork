@@ -1,9 +1,9 @@
 import { BUILD_GITHUB_REPOSITORY } from "./build-repository";
 import componentVersions from "./component-versions.json";
+import { EXECUTOR_PLATFORMS, type ExecutorManifest } from "./executor";
+import { EXECUTOR_VERSION_RE, parseExecutorManifest } from "./executor-manifest";
 import { isValidGitHubRepository } from "./github-repository";
 import { isValidReleaseVersion } from "./release-version";
-import { EXECUTOR_PLATFORMS, type ExecutorManifest } from "./remote-executor";
-import { EXECUTOR_VERSION_RE, parseExecutorManifest } from "./remote-executor-manifest";
 
 // Pure distribution contract: no filesystem, environment, settings or network access.
 export const HELPER_CATALOG_VERSION = "1.0.0";

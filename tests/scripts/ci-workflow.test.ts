@@ -379,7 +379,7 @@ describe("generic CI workflow", () => {
 
 	test("Linux executor Go tests install and verify real ripgrep before the unchanged full suite", () => {
 		const auxiliary = Bun.YAML.parse(
-			readFileSync(join(repository, ".github/workflows/remote-executor.yml"), "utf8"),
+			readFileSync(join(repository, ".github/workflows/executor.yml"), "utf8"),
 		) as Workflow;
 		const linux = auxiliary.jobs["executor-go"];
 		const install = linux.steps.find(
@@ -414,7 +414,7 @@ describe("generic CI workflow", () => {
 
 	test("executor dry-run uses the shared component pin instead of a fabricated CI version", () => {
 		const auxiliary = Bun.YAML.parse(
-			readFileSync(join(repository, ".github/workflows/remote-executor.yml"), "utf8"),
+			readFileSync(join(repository, ".github/workflows/executor.yml"), "utf8"),
 		) as Workflow;
 		const releaseChecks = Object.values(auxiliary.jobs).flatMap((value) =>
 			value.steps.filter((entry) => entry.name === "Verify executor release pipeline"),
@@ -426,7 +426,7 @@ describe("generic CI workflow", () => {
 
 	test("the executor Go job fails when the generated protocol is stale", () => {
 		const auxiliary = Bun.YAML.parse(
-			readFileSync(join(repository, ".github/workflows/remote-executor.yml"), "utf8"),
+			readFileSync(join(repository, ".github/workflows/executor.yml"), "utf8"),
 		) as Workflow;
 		const steps = auxiliary.jobs["executor-go"].steps;
 		const install = steps.findIndex(
@@ -452,7 +452,7 @@ describe("generic CI workflow", () => {
 	test("every auxiliary root typecheck prepares generated routes and extension types first", () => {
 		const checked: string[] = [];
 		for (const name of [
-			"remote-executor.yml",
+			"executor.yml",
 			"file-revert-cross-platform.yml",
 			"plugin-platform-acceptance.yml",
 		]) {
@@ -483,7 +483,7 @@ describe("generic CI workflow", () => {
 			}
 		}
 		expect(checked).toEqual([
-			"remote-executor.yml:integration-typescript",
+			"executor.yml:integration-typescript",
 			"file-revert-cross-platform.yml:file-revert",
 			"plugin-platform-acceptance.yml:contract-tests",
 		]);

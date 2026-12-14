@@ -1177,7 +1177,7 @@ async function initializeDatabaseStartup(): Promise<void> {
 	// Start WebSocket heartbeat (ping/pong) to detect stale connections
 	startHeartbeat();
 
-	// Wire the remote-executor backend resolver + device lifecycle listeners.
+	// Wire the device executor backend resolver + device lifecycle listeners.
 	initDeviceConnectionService();
 	// Wire the file-transfer chunk-frame receiver.
 	initDeviceTransferService();

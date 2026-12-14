@@ -381,7 +381,7 @@ export class RemoteProviderAdapter implements ProviderAdapter {
 			request: { mode: "prompt", text, ...(systemInstruction ? { systemInstruction } : {}) },
 			options,
 		});
-		// The remote-executor protocol carries no schema constraint, so a
+		// The executor protocol carries no schema constraint, so a
 		// requested responseFormat is reported as degraded rather than dropped.
 		if (!options?.responseFormat || result.responseFormatDegraded) return result;
 		return {

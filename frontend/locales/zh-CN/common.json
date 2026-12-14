@@ -344,7 +344,7 @@
 	"licensesColAuthor": "作者",
 	"licensesViewText": "协议原文",
 	"licensesGroupBundled": "内置组件",
-	"licensesGroupBundledDescription": "编译进发布二进制的组件：Bun 运行时、原生辅助二进制，以及 Go 远程执行器及其依赖模块。",
+	"licensesGroupBundledDescription": "编译进发布二进制的组件：Bun 运行时、原生辅助二进制，以及 Go 执行器（内嵌为本地执行器、也发布给设备使用）及其依赖模块。",
 	"licensesGroupRuntime": "运行时依赖",
 	"licensesGroupRuntimeDescription": "从应用依赖可达的软件包（含传递依赖），全部随发布产物分发。",
 	"licensesGroupDevelopment": "开发依赖",

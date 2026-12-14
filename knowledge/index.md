@@ -29,13 +29,13 @@ NarraFork 是一个自托管的 AI 编程协作工作台：用 Bun 运行一个�
 
 ## 进程与目录地图
 
-**进程。** 主进程是 `server/index.ts`：同一个可执行文件按参数分流——普通情况 `runServer()` 起 HTTP/WebSocket 服务（`server/serve.ts`）；Windows 编译版双击进入图形化管理器（`server/manager/`，管理器再以 `--serve` 拉起服务子进程）；还有若干只读/隔离子进程模式（数据库完整性探测、导出快照构建、文件变更物理审计、文件监听 worker、插件运行时 worker）。开发时 `bun run dev:all`（`server/dev-all.ts`）再起一个 Vite 进程（前端 41221，后端 7778）。独立于主进程的还有更新服务器 `update-server/`（自带 `Bun.serve`）和远程执行器（Go）。
+**进程。** 主进程是 `server/index.ts`：同一个可执行文件按参数分流——普通情况 `runServer()` 起 HTTP/WebSocket 服务（`server/serve.ts`）；Windows 编译版双击进入图形化管理器（`server/manager/`，管理器再以 `--serve` 拉起服务子进程）；还有若干只读/隔离子进程模式（数据库完整性探测、导出快照构建、文件变更物理审计、文件监听 worker、插件运行时 worker）。开发时 `bun run dev:all`（`server/dev-all.ts`）再起一个 Vite 进程（前端 41221，后端 7778）。独立于主进程的还有更新服务器 `update-server/`（自带 `Bun.serve`）和 Go 执行器（`executor/`，本机作为本地执行器由服务端拉起，远程设备上独立安装）。
 
 **目录。**
 - `server/`：后端。`routes/`（Hono 路由）、`services/`（业务）、`lib/agent/`（Agent Loop、提供商、工具、执行后端）、`db/`（schema、迁移、FTS、PG）、`websocket/`、`terminal/`、`gateway/`（IM 网关）、`manager/`、`builtin-plugins/`、`scripts/`。
 - `frontend/`：React 前端（Vite 构建到 `dist/frontend/`）；`frontend/remote/` 是“远程访问”构建的入口。
 - `shared/`：前后端及脚本共用的类型、协议、纯函数（约 240 个顶层条目），如 `pretext-layout/`、`remote-access/`、`update-index.ts`、`nav-layout.ts`。
-- `remote-executor/`：Go 写的轻量远程执行器（`cmd/narrafork-executor`），部署在另一台机器上，让叙述者的文件/命令工具在那里执行；服务端一侧的设备表是 `remote_devices`，后端抽象在 `server/lib/agent/execution/`。
+- `executor/`：Go 写的执行器（`cmd/narrafork-executor`，旧目录名 `remote-executor/`），管真实进程、终端、文件与 Git 原语。同一个程序有两种用法：内嵌在 NarraFork 可执行文件里、由服务端在本机拉起的本地执行器（`server/lib/local-executor/`）；安装在另一台机器上、让叙述者的文件/命令工具在那里执行的设备执行器（设备表 `remote_devices`）。后端抽象在 `server/lib/agent/execution/`。
 - `remote-peer/`：Go 写的远程访问对端（WebRTC，`peer.go`、`cmd/remote-peer`）；`remote-coordinator/`、`remote-host/`（TS）、`remote-prototype/` 属于远程访问基础设施/原型，协议在 `shared/remote-access/`。
 - `update-server/`：更新服务器（Hono）。
 - `vscode-extension/`：VS Code / code-server 扩展，只通过 HTTP 连接本机运行的 NarraFork 后端。
@@ -54,6 +54,7 @@ NarraFork 是一个自托管的 AI 编程协作工作台：用 Bun 运行一个�
 - [协作](collaboration/index.md)：项目、团队、聊天、通知与注意力、分享、IM 网关。
 - [知识](kb/index.md)：团队知识库、大纲，以及这棵仓库知识树本身。
 - [扩展与自动化](automation/index.md)：技能、例程与可选工具、定时任务、插件系统、钩子、基准测试与容器。
+- [执行器](executor/index.md)：Go 写的执行器程序：本机的本地执行器和设备上的执行器是同一个程序；入口、协议与特性协商、版本与发布。
 - [远程与设备](remote/index.md)：远程设备执行、远程访问、VS Code 插件。
 - [前端](frontend/index.md)：React 19 + Mantine 应用：框架与路由、数据流、国际化、会话界面、组件与主题。
 - [工程与发布](engineering/index.md)：开发命令与代码规范、测试、构建、发布与更新、第三方许可。

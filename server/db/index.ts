@@ -49,6 +49,7 @@ import { createSqliteLifecycle, type SqliteLifecycle } from "./backend/sqlite-li
 import { createSqliteMaintenance } from "./backend/sqlite-maintenance";
 import { getDbPath } from "./connection";
 import { applySqliteDataBackfills } from "./data-backfills";
+import { withImmediateDrizzleTransactions } from "./immediate-transactions";
 import {
 	closePostgresRuntime as closePinnedPostgresRuntime,
 	createPostgresMaintenanceRefusals,
@@ -72,7 +73,10 @@ import * as schema from "./schema";
 const databaseConfig = resolveDatabaseBackendConfig(process.env, settings.database);
 export const activeDatabaseBackend = databaseConfig.backend;
 
-const createMainDb = (client: Database) => drizzle({ client, schema: { ...schema, ...relations } });
+// Drizzle's bun-sqlite session asks the native handle for `.deferred()` explicitly, so the
+// connection-level IMMEDIATE default does not reach it; the Drizzle handle gets its own.
+const createMainDb = (client: Database) =>
+	withImmediateDrizzleTransactions(drizzle({ client, schema: { ...schema, ...relations } }));
 type MainDb = ReturnType<typeof createMainDb>;
 
 /**

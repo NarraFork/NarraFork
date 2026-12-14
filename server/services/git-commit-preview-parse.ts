@@ -1,6 +1,6 @@
 /**
  * Pure Git-output parsing for the commit preview, shared by the local Git
- * service and the remote-executor adapter so both backends answer identically.
+ * service and the device executor adapter so both backends answer identically.
  *
  * Every listing is `-z` (NUL-delimited): paths are then never quoted or
  * octal-escaped, and a record cut by an output budget is detectable and dropped
