@@ -270,6 +270,21 @@ describe("read-only large file panels", () => {
 		expect(context.target.canonicalPath).toBe("/work/real/file.ts");
 	});
 
+	test("editor authorization keeps a stored version readable after its workspace is deleted", async () => {
+		const f = fixture({ remote: true, defaultCwd: null });
+		f.scope.workspaceDirectories = { [f.id]: { cwd: "/work/gone", pathFlavor: "posix" } };
+		const context = await authorizeEditorReferenceContext(
+			"n",
+			"visitor",
+			"file.ts",
+			f.id,
+			"read",
+			f.deps,
+		);
+		expect(context.target.cwd).toBe("/work/gone");
+		expect(context.target.canonicalPath).toBe("/work/gone/file.ts");
+	});
+
 	for (const remote of [false, true]) {
 		test(`metadata and UTF-8 pages are bounded (${remote ? "remote" : "local"})`, async () => {
 			const f = fixture({ remote });

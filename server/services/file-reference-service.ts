@@ -138,10 +138,14 @@ function remoteWorkspaceCwd(scope: FileReferenceScope, backend: ExecutionBackend
  *
  * A directory switch stores the spelling the user chose, which may be a symlink; a
  * canonical file path would never be "inside" that spelling.
+ *
+ * The directory itself may be gone: a stored conflict version stays readable after
+ * deletion, and the executor still resolves the path from its allowed root, so only
+ * the runtime generation must hold here.
  */
 async function remoteWorkspaceIdentity(backend: ExecutionBackend, cwd: string): Promise<string> {
 	const identity = await backend.resolvePathIdentity(cwd);
-	if (!identity.exists || identity.runtimeGeneration !== backend.runtimeGeneration)
+	if (identity.runtimeGeneration !== backend.runtimeGeneration)
 		throw failure("IDENTITY_CHANGED", "Working directory identity is unavailable", 409);
 	return identity.canonicalPath;
 }
