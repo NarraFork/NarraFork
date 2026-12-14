@@ -210,6 +210,80 @@ describe("Agent task tool", () => {
 		);
 		expect(result.metadata).toEqual({ subagentLaunch: true, subagentNarratorId: "child-id" });
 	});
+
+	// A Windows server driving a Linux device: the subagent must run in the parent's
+	// directory on the device, in POSIX grammar, and keep the server directory apart.
+	test("a remote session's subagent records the device directory", async () => {
+		runCalls.length = 0;
+		const { posixPathSemantics } = await import("../../execution/path-semantics");
+		const remote = {
+			kind: "remote",
+			deviceId: "linux-box",
+			paths: posixPathSemantics,
+			pathFlavor: "posix",
+			defaultCwd: "/home/me/project",
+		} as unknown as import("../../execution/backend").ExecutionBackend;
+		const ctx: ToolContext = {
+			narratorId: "parent-narrator",
+			cwd: "C:/Users/me/work",
+			defaultDeviceId: "linux-box",
+			resolveBackend: () => remote,
+			signal: new AbortController().signal,
+			locale: "en",
+			currentToolUseId: "agent-tool-use-remote",
+			toolCallBinding: { toolCallId: "agent-row-remote", attempt: 1 },
+			updateExecutionLease: {
+				kind: "ordinary",
+				setNarratorId: mock(() => {}),
+				transfer: mock(() => true),
+				release: mock(() => {}),
+			},
+			requestPermission: async () => ({ behavior: "allow" }),
+		};
+
+		const result = await agentTool.execute(
+			{ prompt: "work on the device", description: "remote child", subagent_type: "general" },
+			ctx,
+		);
+
+		expect(result.isError).toBeFalsy();
+		expect(runCalls[0]).toMatchObject({
+			cwd: "/home/me/project",
+			device: {
+				deviceId: "linux-box",
+				cwd: "/home/me/project",
+				pathFlavor: "posix",
+				localCwd: "C:/Users/me/work",
+			},
+		});
+	});
+
+	test("a local session's subagent records no device directory", async () => {
+		runCalls.length = 0;
+		const ctx: ToolContext = {
+			narratorId: "parent-narrator",
+			cwd: "/worktree",
+			signal: new AbortController().signal,
+			locale: "en",
+			currentToolUseId: "agent-tool-use-local",
+			toolCallBinding: { toolCallId: "agent-row-local", attempt: 1 },
+			updateExecutionLease: {
+				kind: "ordinary",
+				setNarratorId: mock(() => {}),
+				transfer: mock(() => true),
+				release: mock(() => {}),
+			},
+			requestPermission: async () => ({ behavior: "allow" }),
+		};
+
+		await agentTool.execute(
+			{ prompt: "work here", description: "local child", subagent_type: "general" },
+			ctx,
+		);
+
+		expect(runCalls[0]).toMatchObject({ cwd: "/worktree" });
+		expect(runCalls[0]).not.toHaveProperty("device");
+	});
 });
 
 describe("Agent archive / unarchive commands", () => {

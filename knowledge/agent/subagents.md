@@ -74,7 +74,7 @@ keywords:
   - subagent_nested_changed
   - FORK_NARRATOR_MAX_DEPTH
 status: draft
-verified_at: 992f23f0410429e007e9eb023156a10d8aa7c00b
+verified_at: ae7c9e6685d33c60738fe863d1ebb391940d3c5d
 ---
 # 子代理
 
@@ -87,6 +87,7 @@ verified_at: 992f23f0410429e007e9eb023156a10d8aa7c00b
 - ForkNarrator 是另一条递归通道：fork 链最多 8 层祖先（`FORK_NARRATOR_MAX_DEPTH`），沿父链遍历有步数上限，每步在读 Worker 上查一行（`worker-required`，30s 超时）（`fork-narrator-depth.ts:narratorForkDepth`）。
 - 自定义子代理：`~/.narrafork/subagents/<name>/SUBAGENT.md`，frontmatter 加 markdown 正文；字段含描述、`toolAccess`（`readOnly` / `general` / `custom`）、自定义工具列表、默认模型（空串表示继承父级）、提示词（`custom-subagent-service.ts`）。
 - Agent 工具参数：`subagent_type`（缺省为 `general`；创建团队工作项时缺省 `worker`）、`model`、`reasoning_effort`、`workdir`、`alias`（会话内唯一，缺省由描述生成）、`task`（任务正文；办结用 `Send({ resolve: 原任务消息ID, message: "结果" })`）或 `prompt`（普通初始消息）、`isolation: "worktree"`（仅团队协调者，为工作项建分支与 worktree）。
+- 远程设备上的会话：子代理的目录属于那台设备。`execution/subagent-directory.ts:resolveRemoteSubagentDirectory` 以会话后端绑定的设备目录为基准、按设备的路径语法解析 `workdir`（与 Bash 的 `workdir` 相同），设备目录未知时要求绝对路径，设备不可用时报错而不回退本机。`runSubagent` 的 `device` 把设备目录和父会话的本机目录一起写进子代理的 `workspaceDirectories`，并以该设备为子代理的 `defaultDeviceId`；没有这份记录时子代理会落到设备默认目录，Windows 服务器还会把 `/srv/app` 解析成 `C:/srv/app`。团队工作项的 worktree 在服务器本机，不记设备目录。
 - `Agent` 把宿主提供的定时来源及执行主体传给 `runSubagent`，登记在子代理运行绑定中。委派不会新增 Recall 权限；已准入的定时跨会话读取仍检查任务创建者及父会话受众，见 [定时任务](../automation/scheduled.md)。
 - 资源回收（`subagent-resources.ts`）：子代理被归档或删除时，关闭它创建的所有运行中终端和启动的浏览器会话；一次运行结束且没有待处理工作（helper 仍在工作、或已排队的输入）时，关闭此刻打开的浏览器会话，终端保留（dev server、REPL 可跨轮使用）。主叙述者不受影响，所有函数尽力而为、不抛错；单次最多关闭 50 个终端。
 - `subagent-lifecycle.ts:interruptAndArchiveSubagent`：先取消运行再标记归档，不抛错，保证删除历史不会因副作用失败。

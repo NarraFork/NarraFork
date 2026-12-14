@@ -1,4 +1,5 @@
 import { FOLLOW_PARENT_MODEL, type SubagentModelInheritance } from "@shared/model-inheritance";
+import { type WorkspacePathFlavor, withDeviceDirectory } from "@shared/workspace-directories";
 import { resolveOptionalExecutionTimeout } from "../lib/agent/execution-timeout";
 import type { ToolCallBinding, ToolUpdateExecutionLease } from "../lib/agent/types";
 import { ValidationError } from "../lib/errors";
@@ -95,6 +96,18 @@ export interface RunSubagentInput {
 	 */
 	appendix?: string;
 	cwd: string;
+	/**
+	 * Set when the parent runs on a remote device: `cwd` is then that device's directory
+	 * (in its own grammar) and `localCwd` the parent's directory on this server. Both are
+	 * recorded on the child so it runs where the parent asked, not in the device default.
+	 */
+	device?: {
+		deviceId: string;
+		cwd: string;
+		pathFlavor: WorkspacePathFlavor;
+		localCwd: string;
+		localPathFlavor: WorkspacePathFlavor;
+	};
 	title?: string;
 	signal: AbortSignal;
 	locale: string;
@@ -220,6 +233,17 @@ async function launch(input: RunSubagentInput): Promise<string> {
 			subagentType,
 			title,
 			cwd,
+			...(input.device && {
+				defaultDeviceId: input.device.deviceId,
+				workspaceDirectories: withDeviceDirectory(
+					withDeviceDirectory({}, "local", {
+						cwd: input.device.localCwd,
+						pathFlavor: input.device.localPathFlavor,
+					}),
+					input.device.deviceId,
+					{ cwd: input.device.cwd, pathFlavor: input.device.pathFlavor },
+				),
+			}),
 			systemPrompt,
 			model: choice.storedModel,
 			reasoningEffort: effort,

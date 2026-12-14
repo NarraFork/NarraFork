@@ -5,6 +5,9 @@ import { isCheckpointStop } from "../../../services/agent-runtime/checkpoint-sto
 import { logger } from "../../logger";
 import { resolvePath } from "../../platform-path";
 import { expandAllowedPoolForDisplay, getSubagentVisibleModels, settings } from "../../settings";
+import { localPathSemantics } from "../execution/path-semantics";
+import { resolveRemoteSubagentDirectory } from "../execution/subagent-directory";
+import { getToolBackend } from "../execution/tool-backend";
 import type { AgentConfig, ToolContext, ToolDefinition, ToolResult } from "../types";
 import { looseNumber, normalizeNumber } from "./number-param";
 
@@ -415,8 +418,16 @@ async function launchSession(
 	let { description } = raw;
 	const timeout = normalizeNumber(raw.timeout, { min: 0, max: Number.MAX_SAFE_INTEGER });
 
-	// Resolve effective cwd: use workdir if provided, otherwise parent's cwd
-	let resolvedWorkdir = workdir ? resolvePath(ctx.cwd, workdir) : ctx.cwd;
+	// Resolve effective cwd: use workdir if provided, otherwise parent's cwd.
+	// On a remote device the directory follows that device's path grammar, not this
+	// server's: a Windows server must not turn a Linux device's `/srv/app` into `C:/srv/app`.
+	const remote = resolveRemoteSubagentDirectory(() => getToolBackend(ctx), {
+		cwd: ctx.cwd,
+		defaultDeviceId: ctx.defaultDeviceId,
+		workdir,
+	});
+	if (remote && "error" in remote) return { output: remote.error, isError: true };
+	let resolvedWorkdir = remote ? remote.cwd : workdir ? resolvePath(ctx.cwd, workdir) : ctx.cwd;
 
 	const toolUseId = ctx.currentToolUseId;
 	if (!toolUseId) {
@@ -561,6 +572,19 @@ async function launchSession(
 			prompt,
 			title: description || undefined,
 			cwd: resolvedWorkdir,
+			// A team work item's worktree lives on this server; only an ordinary call on a
+			// remote session records the device directory the subagent runs in.
+			...(remote && !workItem
+				? {
+						device: {
+							deviceId: remote.deviceId,
+							cwd: remote.cwd,
+							pathFlavor: remote.pathFlavor,
+							localCwd: ctx.cwd,
+							localPathFlavor: localPathSemantics.flavor === "windows" ? "windows" : "posix",
+						},
+					}
+				: {}),
 			signal: ctx.signal,
 			updateExecutionLease,
 			locale: ctx.locale,
