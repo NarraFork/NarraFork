@@ -1880,7 +1880,7 @@ export interface PermissionDecisionOpts {
 	teamPathLocks?: TeamPathLockGuard | null;
 	/**
 	 * For `Agent` on a session that runs on a remote device: the device directories the call
-	 * compares (`loadSubagentDecisionDirectory`). Absent for a local session.
+	 * compares (`loadSubagentDecision`). Absent for a local session.
 	 */
 	subagentDirectory?: SubagentDecisionDirectory | null;
 }
@@ -5912,19 +5912,14 @@ export async function recheckFinalToolExecutionPermission(
 	}
 	// The dedicated receipt grants only this rule insertion, never generic Write/Bash.
 	// All latest deny layers and hard capability ceilings above still precede it.
-	const subagentDirectory = await loadSubagentDecisionDirectory(
-		check.narratorId,
-		decisionTool,
-		decisionInput,
-		cwd,
-	);
+	const subagent = await loadSubagentDecision(check.narratorId, decisionTool, decisionInput, cwd);
 	const decision =
 		dedicatedRuleApproval || sendInScope
 			? "allow"
 			: resolvePermissionDecision({
 					toolName: decisionTool,
-					input: decisionInput,
-					subagentDirectory,
+					input: subagent.input,
+					subagentDirectory: subagent.directory,
 					permMode: mode,
 					cwd,
 					bashAnalysis: analysis,
@@ -6045,53 +6040,58 @@ async function blockCatastrophicCommand(input: {
 }
 
 /**
- * `subagentDecisionDirectory` for this narrator's session, so an `Agent` approval on a remote
- * device compares the directories the subagent will really use. Null for a local session, for
- * any other tool, and when the session's directory cannot be read (the server's directory is
- * then compared, as before).
+ * The worktree a coordinator's Agent workdir delegates into: one of its team's unclaimed work
+ * items, matched the way the launch matches it (`workItemAtWorktree`, which follows symlinks
+ * and spellings), as recorded. The launch runs that item's worker there, on this server.
  */
-/**
- * Whether a coordinator's Agent workdir is one of its team's unclaimed work item worktrees.
- * The launch matches the same way (`workItemAtWorktree` on the server spelling) and then
- * runs the worker on this server, so its approval must follow this server's rules too.
- */
-async function isUnclaimedTeamWorktree(narratorId: string, serverPath: string): Promise<boolean> {
+async function unclaimedTeamWorktree(
+	narratorId: string,
+	serverPath: string,
+): Promise<string | null> {
 	const { coordinatedTeamId } = await import("./teams/team-membership");
 	const teamId = coordinatedTeamId(narratorId);
-	if (!teamId) return false;
-	const { workItemAtWorktree } = await import("./teams/work-items");
+	if (!teamId) return null;
+	const { workItemAtWorktree, worktreePathOf } = await import("./teams/work-items");
 	const item = await workItemAtWorktree(teamId, serverPath);
-	return !!item && !item.workerNarratorId;
+	if (!item || item.workerNarratorId) return null;
+	return worktreePathOf(item) ?? serverPath;
 }
 
-/** The device directory an `Agent` approval compares against; null means this server's rules. */
-export async function loadSubagentDecisionDirectory(
+/**
+ * What an `Agent` approval compares: the directory the subagent will really run in. A team work
+ * item's worktree is judged as recorded, with this server's rules (team allowance, directory
+ * whitelist, the session's server directory), whatever spelling named it. Otherwise a remote
+ * session's subagent is judged against the device directory; a local one keeps the call as is.
+ */
+export async function loadSubagentDecision(
 	narratorId: string,
 	toolName: string,
 	input: Record<string, unknown>,
 	cwd: string,
-): Promise<SubagentDecisionDirectory | null> {
-	if (toolName !== "Agent") return null;
+): Promise<{ directory: SubagentDecisionDirectory | null; input: Record<string, unknown> }> {
+	const unchanged = { directory: null, input };
+	if (toolName !== "Agent") return unchanged;
+	const workdir = typeof input.workdir === "string" && input.workdir ? input.workdir : undefined;
 	try {
+		const worktree = workdir
+			? await unclaimedTeamWorktree(narratorId, resolvePath(cwd, workdir))
+			: null;
+		if (worktree) return { directory: null, input: { ...input, workdir: worktree } };
 		const { workspaceContextService } = await import("./workspace-context-service");
 		const session = await workspaceContextService.get(narratorId, { allowMissingDirectory: true });
-		if (session.deviceId === LOCAL_DEVICE_ID) return null;
-		const workdir = typeof input.workdir === "string" && input.workdir ? input.workdir : undefined;
-		// A team work item's worker runs on this server: judge it with the server's paths,
-		// team allowance and directory whitelist, exactly as for a local coordinator.
-		if (workdir && (await isUnclaimedTeamWorktree(narratorId, resolvePath(cwd, workdir))))
-			return null;
-		return subagentDecisionDirectory(
+		if (session.deviceId === LOCAL_DEVICE_ID) return unchanged;
+		const directory = subagentDecisionDirectory(
 			() => bindSessionWorkspaceCwd(resolveBackend({ requested: session.deviceId }), session),
 			session,
 			workdir,
 		);
+		return { directory, input };
 	} catch (error) {
-		logger.warn("Agent permission could not read the session's device directory", {
+		logger.warn("Agent permission could not read the subagent's directory", {
 			narratorId,
 			error: error instanceof Error ? error.message : String(error),
 		});
-		return null;
+		return unchanged;
 	}
 }
 
@@ -6562,20 +6562,15 @@ export async function handlePermission(
 		executionContext,
 		locale,
 	);
-	const subagentDirectory = await loadSubagentDecisionDirectory(
-		narratorId,
-		toolName,
-		effectiveInput,
-		cwd,
-	);
+	const subagent = await loadSubagentDecision(narratorId, toolName, effectiveInput, cwd);
 	let decision =
 		toolName === "Send" &&
 		(await shouldAutoAllowSendWithinScope(narratorId, narrator, effectiveInput, { signal }))
 			? "allow"
 			: resolvePermissionDecision({
 					toolName,
-					input: effectiveInput,
-					subagentDirectory,
+					input: subagent.input,
+					subagentDirectory: subagent.directory,
 					permMode: decisionPermMode,
 					cwd,
 					bashAnalysis,

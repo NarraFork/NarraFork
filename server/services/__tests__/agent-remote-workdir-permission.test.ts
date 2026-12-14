@@ -7,7 +7,7 @@
 import { describe, expect, mock, test } from "bun:test";
 import { posixPathSemantics } from "../../lib/agent/execution/path-semantics";
 import type { SubagentDecisionDirectory } from "../../lib/agent/execution/subagent-directory";
-import { loadSubagentDecisionDirectory, resolvePermissionDecision } from "../narrator-permission";
+import { loadSubagentDecision, resolvePermissionDecision } from "../narrator-permission";
 
 const serverCwd = "/srv/narrafork/sessions/one";
 
@@ -93,10 +93,13 @@ describe("Agent approval on a remote device", () => {
 	});
 });
 
-// A workdir that is one of the coordinator's unclaimed team worktrees starts its worker on this
-// server (task.ts matches it the same way), so the approval falls back to this server's rules.
-describe("a remote coordinator's team worktree is judged on this server", () => {
-	async function load(workItem: { workerNarratorId: string | null } | null) {
+// A workdir that names one of the coordinator's unclaimed team worktrees starts its worker on this
+// server, in the worktree as recorded (task.ts matches it the same way, through symlinks), so the
+// approval judges that directory with this server's rules.
+describe("a coordinator's team worktree is judged as the launch will run it", () => {
+	const worktree = "/srv/narrafork/teams/item-1";
+
+	async function load(workdir: string, workItem: { workerNarratorId: string | null } | null) {
 		const workspace = "@server/services/workspace-context-service";
 		const membership = "@server/services/teams/team-membership";
 		const items = "@server/services/teams/work-items";
@@ -120,15 +123,16 @@ describe("a remote coordinator's team worktree is judged on this server", () => 
 				looked.push(path);
 				return workItem;
 			},
+			worktreePathOf: () => worktree,
 		}));
 		try {
-			const directory = await loadSubagentDecisionDirectory(
+			const decision = await loadSubagentDecision(
 				"coordinator",
 				"Agent",
-				explore("../../teams/item-1"),
+				explore(workdir),
 				serverCwd,
 			);
-			return { directory, looked };
+			return { ...decision, looked };
 		} finally {
 			mock.module(workspace, () => real.workspace);
 			mock.module(membership, () => real.membership);
@@ -136,16 +140,37 @@ describe("a remote coordinator's team worktree is judged on this server", () => 
 		}
 	}
 
+	function decideWith(
+		loaded: Awaited<ReturnType<typeof load>>,
+		permMode: string,
+	): ReturnType<typeof resolvePermissionDecision> {
+		return resolvePermissionDecision({
+			toolName: "Agent",
+			input: loaded.input,
+			permMode,
+			cwd: serverCwd,
+			subagentDirectory: loaded.directory,
+		});
+	}
+
 	test("an unclaimed work item's worktree uses this server's paths and approval", async () => {
-		const { directory, looked } = await load({ workerNarratorId: null });
-		expect(looked).toEqual(["/srv/narrafork/teams/item-1"]);
-		expect(directory).toBeNull();
-		// Outside the session's server directory: a read-only coordinator still asks.
-		expect(decide(explore("../../teams/item-1"), "readOnly")).toBe("ask");
+		const loaded = await load("../../teams/item-1", { workerNarratorId: null });
+		expect(loaded.looked).toEqual([worktree]);
+		expect(loaded.directory).toBeNull();
+		// Outside the session's server directory: a read-only coordinator is asked.
+		expect(decideWith(loaded, "readOnly")).toBe("ask");
+	});
+
+	test("a symlink inside the session's directory is judged as the worktree it names", async () => {
+		const loaded = await load("item-link", { workerNarratorId: null });
+		expect(loaded.looked).toEqual([`${serverCwd}/item-link`]);
+		expect(loaded.input.workdir).toBe(worktree);
+		expect(decideWith(loaded, "readOnly")).toBe("ask");
 	});
 
 	test("a claimed item's worktree stays a device directory", async () => {
-		const { directory } = await load({ workerNarratorId: "worker-1" });
-		expect(directory?.deviceId).toBe("linux-box");
+		const loaded = await load("../../teams/item-1", { workerNarratorId: "worker-1" });
+		expect(loaded.directory?.deviceId).toBe("linux-box");
+		expect(loaded.input.workdir).toBe("../../teams/item-1");
 	});
 });
