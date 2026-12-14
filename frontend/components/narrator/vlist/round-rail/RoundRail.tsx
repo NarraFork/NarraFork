@@ -448,20 +448,23 @@ export function RoundRail({
 	React.useEffect(() => clearScrubEdgeTimer, [clearScrubEdgeTimer]);
 
 	/** 越界翻页一步：窗口挪一格，悬停落在窗口最靠边的那根上（就是手指正对着的边）。 */
-	const scrubEdgeStep = React.useCallback((direction: -1 | 1) => {
-		const state = wheelStateRef.current;
-		const list = roundsRef.current;
-		const start = Math.min(state.maxStart, Math.max(0, state.start + direction));
-		if (start !== state.start) {
-			const seq = list[start]?.seq;
-			if (seq !== undefined) setRailStartSeq(seq);
-			setWheelFrozenAt(state.activeIndex);
-		}
-		const shown = Math.min(state.capacity, list.length);
-		const edgeIndex = direction < 0 ? start : start + shown - 1;
-		const target = list[Math.min(list.length - 1, Math.max(0, edgeIndex))];
-		if (target) setScrubHover(target.seq);
-	}, [setScrubHover]);
+	const scrubEdgeStep = React.useCallback(
+		(direction: -1 | 1) => {
+			const state = wheelStateRef.current;
+			const list = roundsRef.current;
+			const start = Math.min(state.maxStart, Math.max(0, state.start + direction));
+			if (start !== state.start) {
+				const seq = list[start]?.seq;
+				if (seq !== undefined) setRailStartSeq(seq);
+				setWheelFrozenAt(state.activeIndex);
+			}
+			const shown = Math.min(state.capacity, list.length);
+			const edgeIndex = direction < 0 ? start : start + shown - 1;
+			const target = list[Math.min(list.length - 1, Math.max(0, edgeIndex))];
+			if (target) setScrubHover(target.seq);
+		},
+		[setScrubHover],
+	);
 
 	// 普通函数而非 hook：定时器链只读 ref 和稳定的 `scrubEdgeStep`，旧闭包也不会读到过期状态。
 	function scheduleScrubEdge() {

@@ -80,8 +80,9 @@ describe("RoundRail 触屏拖动（DOM）", () => {
 				?.match(/translateY\(([^)]+)px\)/)?.[1];
 			return value ? Math.round(-Number.parseFloat(value) / TICK_PITCH_PX) : 0;
 		};
-		(dom.HTMLElement.prototype as unknown as { getBoundingClientRect: () => Rect })
-			.getBoundingClientRect = function (this: HTMLElement): Rect {
+		(
+			dom.HTMLElement.prototype as unknown as { getBoundingClientRect: () => Rect }
+		).getBoundingClientRect = function (this: HTMLElement): Rect {
 			const ticks = strip();
 			if (!ticks) return rect(0, 0);
 			const shown = ticks.children.length > 0 ? Math.min(24, ticks.children.length) : 0;
@@ -107,18 +108,15 @@ describe("RoundRail 触屏拖动（DOM）", () => {
 			clientY: number,
 			options: { clientX?: number; pointerType?: string; pointerId?: number } = {},
 		) => {
-			const event = Object.assign(
-				new dom.window.Event(type, { bubbles: true, cancelable: true }),
-				{
-					pointerType: options.pointerType ?? "touch",
-					pointerId: options.pointerId ?? 1,
-					isPrimary: true,
-					clientX: options.clientX ?? 10,
-					clientY,
-					button: 0,
-					buttons: 1,
-				},
-			);
+			const event = Object.assign(new dom.window.Event(type, { bubbles: true, cancelable: true }), {
+				pointerType: options.pointerType ?? "touch",
+				pointerId: options.pointerId ?? 1,
+				isPrimary: true,
+				clientX: options.clientX ?? 10,
+				clientY,
+				button: 0,
+				buttons: 1,
+			});
 			act(() => {
 				railButton().dispatchEvent(event);
 			});
