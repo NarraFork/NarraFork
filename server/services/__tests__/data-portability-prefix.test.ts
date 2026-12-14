@@ -8,10 +8,12 @@ import { queryModelHistory, sqliteHistoryQuery } from "../agent-runtime/model-hi
 import { applyImport, clearData, exportData, previewImport } from "../data-portability";
 import { PrefixSnapshotCollector } from "../narrator-prefix-snapshot-gc";
 import {
+	cleanupPrefixSnapshots,
 	closePrefixSnapshotStore,
 	drainLegacyPrefixSnapshots,
 	getPrefixJson,
 	getPrefixText,
+	holdPrefixSnapshotCollection,
 	putPrefixJson,
 	putPrefixText,
 	putPrefixToolDefinitions,
@@ -449,4 +451,34 @@ test("an export taken mid-drain carries rows from both files once", async () => 
 	} finally {
 		incoming.close();
 	}
+});
+
+test("a collection hold keeps sweeps out until it is released", async () => {
+	await putPrefixText("held orphan");
+	store.run("UPDATE narrator_text_snapshots SET created_at = ?", [oldTime]);
+	const release = await holdPrefixSnapshotCollection();
+	try {
+		for (let step = 0; step < 50; step += 1) {
+			const result = await cleanupPrefixSnapshots();
+			expect(result).toEqual({ phase: "done", visited: 0, deleted: 0 });
+		}
+		expect(count("narrator_text_snapshots")).toBe(1);
+	} finally {
+		release();
+		release();
+	}
+	for (let step = 0; step < 50; step += 1)
+		if ((await cleanupPrefixSnapshots()).phase === "done") break;
+	expect(count("narrator_text_snapshots")).toBe(0);
+});
+
+test("a session export releases its collection hold once the copy is done", async () => {
+	await putPrefixText("export orphan");
+	store.run("UPDATE narrator_text_snapshots SET created_at = ?", [oldTime]);
+	const { zipPath } = await exportData(selection);
+	expect(zipPath).toBeTruthy();
+	// A hold left open would stop collection for good.
+	for (let step = 0; step < 50; step += 1)
+		if ((await cleanupPrefixSnapshots()).phase === "done") break;
+	expect(count("narrator_text_snapshots")).toBe(0);
 });

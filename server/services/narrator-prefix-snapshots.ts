@@ -551,6 +551,10 @@ const state = hotSafe("narrator.prefixSnapshots.v2", () => ({
 	permanent: false,
 	/** Set once a drain slice finds the main database's old snapshot table empty. */
 	legacyDrained: false,
+	/** Open holdPrefixSnapshotCollection() holds; no collection step runs while any is open. */
+	collectionHolds: 0,
+	/** The collection step in flight, so a new hold can wait for it to finish. */
+	collecting: undefined as Promise<unknown> | undefined,
 }));
 function checkDefaultOwner(): void {
 	// Old hot-reload owners cannot prove native handle retirement. Reusing their key is
@@ -655,7 +659,35 @@ export async function cleanupPrefixSnapshots(
 	options: PrefixSnapshotGcOptions = {},
 	signal?: AbortSignal,
 ): Promise<PrefixSnapshotGcResult> {
-	return (await defaultStore()).cleanupPrefixSnapshots(options, signal);
+	// "done" makes maintenance wait its full interval before asking again.
+	if (state.collectionHolds > 0) return { phase: "done", visited: 0, deleted: 0 };
+	const step = (async () => (await defaultStore()).cleanupPrefixSnapshots(options, signal))();
+	state.collecting = step;
+	try {
+		return await step;
+	} finally {
+		if (state.collecting === step) state.collecting = undefined;
+	}
+}
+
+/**
+ * Keep prefix collection out until the returned release is called.
+ *
+ * A session export copies the main database first and the snapshot store after it
+ * (db/snapshot-builder-worker.ts). If sessions were cleared in between and a sweep then
+ * reclaimed their content, the export would carry messages whose snapshots it lacks. While a
+ * hold is open no collection step runs; taking one first waits for a step already in flight.
+ */
+export async function holdPrefixSnapshotCollection(): Promise<() => void> {
+	state.collectionHolds = (state.collectionHolds || 0) + 1;
+	let released = false;
+	const release = () => {
+		if (released) return;
+		released = true;
+		state.collectionHolds = Math.max(0, (state.collectionHolds || 0) - 1);
+	};
+	await state.collecting?.catch(() => undefined);
+	return release;
 }
 export async function importPrefixSnapshotArchive(
 	archivePath: string,

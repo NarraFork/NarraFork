@@ -94,6 +94,8 @@ test("a separate store keeps every snapshot write out of the main database", asy
 				.all()
 				.map((row) => (row as { name: string }).name),
 		).toEqual(["main", "app"]);
+		// FULL (2): a store commit is on disk before the main database may reference it.
+		expect(separate.query("PRAGMA synchronous").get()).toEqual({ synchronous: 2 });
 	} finally {
 		separate.close();
 	}

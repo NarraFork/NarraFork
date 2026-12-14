@@ -91,6 +91,11 @@ export function openPrefixSnapshotStoreSqlite(storePath: string, mainPath: strin
 	assertNotRealDatabaseInTests(mainPath);
 	// The store file itself is created on first use.
 	const db = openDatabase(storePath);
+	// Every commit here is synced before the worker reports it. The main database's references
+	// (new messages, and the drain's delete of the old rows) are committed only after that
+	// report, and the two files are not checkpointed in order: with NORMAL a power loss could
+	// keep the main database's change and lose the store row it depends on.
+	db.run("PRAGMA synchronous = FULL");
 	db.run("PRAGMA busy_timeout = 50");
 	db.run("PRAGMA cache_size = -4096");
 	db.run(PREFIX_SNAPSHOT_STORE_DDL);

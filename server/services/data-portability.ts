@@ -425,12 +425,21 @@ export async function exportData(
 		if (needsSnapshot) {
 			// 只把导入需要的表复制进快照，且整段 O(数据量) 的工作放在子进程里，
 			// 不让 INSERT…SELECT / VACUUM 占住服务器的单一线程。
-			await buildSnapshotInSubprocess({
-				sourcePath: getDbPath(),
-				outputPath: snapshotPath,
-				requests: selection.requests,
-				sessions: selection.sessions,
-			});
+			// Sessions read the main database first and the prefix snapshot store after it;
+			// no collection may reclaim content between the two reads.
+			const releaseCollection = selection.sessions
+				? await (await import("./narrator-prefix-snapshots")).holdPrefixSnapshotCollection()
+				: undefined;
+			try {
+				await buildSnapshotInSubprocess({
+					sourcePath: getDbPath(),
+					outputPath: snapshotPath,
+					requests: selection.requests,
+					sessions: selection.sessions,
+				});
+			} finally {
+				releaseCollection?.();
+			}
 		}
 
 		const collected = selection.providers
