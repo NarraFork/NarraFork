@@ -166,7 +166,7 @@
 	},
 	{
 		"name": "github.com/coder/websocket (remote-peer)",
-		"version": "1.8.15",
+		"version": "1.8.16",
 		"license": "ISC",
 		"author": "Coder",
 		"repository": "https://github.com/coder/websocket",
