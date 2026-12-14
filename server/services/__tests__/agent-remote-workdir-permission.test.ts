@@ -4,10 +4,10 @@
  * session's directory on this server, which on a Linux server can read like a device path, is
  * never the base.
  */
-import { describe, expect, test } from "bun:test";
+import { describe, expect, mock, test } from "bun:test";
 import { posixPathSemantics } from "../../lib/agent/execution/path-semantics";
 import type { SubagentDecisionDirectory } from "../../lib/agent/execution/subagent-directory";
-import { resolvePermissionDecision } from "../narrator-permission";
+import { loadSubagentDecisionDirectory, resolvePermissionDecision } from "../narrator-permission";
 
 const serverCwd = "/srv/narrafork/sessions/one";
 
@@ -90,5 +90,62 @@ describe("Agent approval on a remote device", () => {
 
 	test("no workdir: nothing to compare", () => {
 		expect(decide(explore(), "default", device(null, null))).toBe("allow");
+	});
+});
+
+// A workdir that is one of the coordinator's unclaimed team worktrees starts its worker on this
+// server (task.ts matches it the same way), so the approval falls back to this server's rules.
+describe("a remote coordinator's team worktree is judged on this server", () => {
+	async function load(workItem: { workerNarratorId: string | null } | null) {
+		const workspace = "@server/services/workspace-context-service";
+		const membership = "@server/services/teams/team-membership";
+		const items = "@server/services/teams/work-items";
+		const real = {
+			workspace: { ...(await import(workspace)) },
+			membership: { ...(await import(membership)) },
+			items: { ...(await import(items)) },
+		};
+		const looked: string[] = [];
+		mock.module(workspace, () => ({
+			...real.workspace,
+			workspaceContextService: {
+				...real.workspace.workspaceContextService,
+				get: async () => ({ deviceId: "linux-box", cwd: "/home/me/project", pathFlavor: "posix" }),
+			},
+		}));
+		mock.module(membership, () => ({ ...real.membership, coordinatedTeamId: () => "team-1" }));
+		mock.module(items, () => ({
+			...real.items,
+			workItemAtWorktree: async (_teamId: string, path: string) => {
+				looked.push(path);
+				return workItem;
+			},
+		}));
+		try {
+			const directory = await loadSubagentDecisionDirectory(
+				"coordinator",
+				"Agent",
+				explore("../../teams/item-1"),
+				serverCwd,
+			);
+			return { directory, looked };
+		} finally {
+			mock.module(workspace, () => real.workspace);
+			mock.module(membership, () => real.membership);
+			mock.module(items, () => real.items);
+		}
+	}
+
+	test("an unclaimed work item's worktree uses this server's paths and approval", async () => {
+		const { directory, looked } = await load({ workerNarratorId: null });
+		expect(looked).toEqual(["/srv/narrafork/teams/item-1"]);
+		expect(directory).toBeNull();
+		// Outside the session's server directory: a read-only coordinator still asks.
+		expect(decide(explore("../../teams/item-1"), "readOnly")).toBe("ask");
+	});
+
+	test("a claimed item's worktree stays a device directory", async () => {
+		const { directory } = await load({ workerNarratorId: "worker-1" });
+		expect(directory?.deviceId).toBe("linux-box");
 	});
 });

@@ -5916,6 +5916,7 @@ export async function recheckFinalToolExecutionPermission(
 		check.narratorId,
 		decisionTool,
 		decisionInput,
+		cwd,
 	);
 	const decision =
 		dedicatedRuleApproval || sendInScope
@@ -6049,19 +6050,41 @@ async function blockCatastrophicCommand(input: {
  * any other tool, and when the session's directory cannot be read (the server's directory is
  * then compared, as before).
  */
-async function loadSubagentDecisionDirectory(
+/**
+ * Whether a coordinator's Agent workdir is one of its team's unclaimed work item worktrees.
+ * The launch matches the same way (`workItemAtWorktree` on the server spelling) and then
+ * runs the worker on this server, so its approval must follow this server's rules too.
+ */
+async function isUnclaimedTeamWorktree(narratorId: string, serverPath: string): Promise<boolean> {
+	const { coordinatedTeamId } = await import("./teams/team-membership");
+	const teamId = coordinatedTeamId(narratorId);
+	if (!teamId) return false;
+	const { workItemAtWorktree } = await import("./teams/work-items");
+	const item = await workItemAtWorktree(teamId, serverPath);
+	return !!item && !item.workerNarratorId;
+}
+
+/** The device directory an `Agent` approval compares against; null means this server's rules. */
+export async function loadSubagentDecisionDirectory(
 	narratorId: string,
 	toolName: string,
 	input: Record<string, unknown>,
+	cwd: string,
 ): Promise<SubagentDecisionDirectory | null> {
 	if (toolName !== "Agent") return null;
 	try {
 		const { workspaceContextService } = await import("./workspace-context-service");
 		const session = await workspaceContextService.get(narratorId, { allowMissingDirectory: true });
+		if (session.deviceId === LOCAL_DEVICE_ID) return null;
+		const workdir = typeof input.workdir === "string" && input.workdir ? input.workdir : undefined;
+		// A team work item's worker runs on this server: judge it with the server's paths,
+		// team allowance and directory whitelist, exactly as for a local coordinator.
+		if (workdir && (await isUnclaimedTeamWorktree(narratorId, resolvePath(cwd, workdir))))
+			return null;
 		return subagentDecisionDirectory(
 			() => bindSessionWorkspaceCwd(resolveBackend({ requested: session.deviceId }), session),
 			session,
-			typeof input.workdir === "string" && input.workdir ? input.workdir : undefined,
+			workdir,
 		);
 	} catch (error) {
 		logger.warn("Agent permission could not read the session's device directory", {
@@ -6543,6 +6566,7 @@ export async function handlePermission(
 		narratorId,
 		toolName,
 		effectiveInput,
+		cwd,
 	);
 	let decision =
 		toolName === "Send" &&
