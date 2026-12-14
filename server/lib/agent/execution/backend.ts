@@ -260,6 +260,13 @@ export interface ExecParams {
 	env?: Record<string, string | undefined>;
 	signal?: AbortSignal;
 	/**
+	 * Wall-clock budget of a foreground command, which the caller enforces itself.
+	 * A remote backend sizes its one-shot executor deadline to it (never below
+	 * `devices.rpcTimeoutMs`), so the executor does not kill the command first.
+	 * Background commands give theirs in `backgroundSession.timeoutMs` instead.
+	 */
+	timeoutMs?: number;
+	/**
 	 * Run as a durable background service that may outlive this server process: output goes
 	 * to a log file instead of pipes and a manifest allows a restarted server to re-attach.
 	 * Only the local Unix backend honours it; other backends ignore it and run normally.
