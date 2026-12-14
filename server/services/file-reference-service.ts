@@ -133,6 +133,19 @@ function remoteWorkspaceCwd(scope: FileReferenceScope, backend: ExecutionBackend
 	return recordedDeviceDirectory(scope, backend.deviceId)?.cwd ?? backend.defaultCwd ?? null;
 }
 
+/**
+ * The workspace identity the editor compares canonical file paths against.
+ *
+ * A directory switch stores the spelling the user chose, which may be a symlink; a
+ * canonical file path would never be "inside" that spelling.
+ */
+async function remoteWorkspaceIdentity(backend: ExecutionBackend, cwd: string): Promise<string> {
+	const identity = await backend.resolvePathIdentity(cwd);
+	if (!identity.exists || identity.runtimeGeneration !== backend.runtimeGeneration)
+		throw failure("IDENTITY_CHANGED", "Working directory identity is unavailable", 409);
+	return identity.canonicalPath;
+}
+
 function failure(code: string, message: string, status = 400): AppError {
 	return new AppError(message, status, `FILE_REFERENCE_${code}`);
 }
@@ -1108,8 +1121,8 @@ export async function authorizeEditorReferenceContext(
 	path: string,
 	deviceId = "local",
 	need: "read" | "write" = "read",
+	deps: FileReferenceDependencies = productionDependencies,
 ) {
-	const deps = productionDependencies;
 	const scope = await deps.loadScope(narratorId, userId, need);
 	if (
 		scope.runtimePolicy &&
@@ -1135,9 +1148,11 @@ export async function authorizeEditorReferenceContext(
 		(deviceId === "local" ? backend.kind !== "local" : backend.kind !== "remote")
 	)
 		throw failure("IDENTITY_CHANGED", "Execution backend identity mismatch", 409);
-	const cwd = backend.kind === "remote" ? remoteWorkspaceCwd(scope, backend) : scope.cwd;
-	if (!cwd || !backend.paths.isAbsolute(cwd))
+	const recordedCwd = backend.kind === "remote" ? remoteWorkspaceCwd(scope, backend) : scope.cwd;
+	if (!recordedCwd || !backend.paths.isAbsolute(recordedCwd))
 		throw failure("INVALID_TARGET", "Execution device has no absolute working directory");
+	const cwd =
+		backend.kind === "remote" ? await remoteWorkspaceIdentity(backend, recordedCwd) : recordedCwd;
 	const context = await createExecutionTargetContext({
 		backend,
 		target: {
