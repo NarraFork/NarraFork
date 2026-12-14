@@ -549,15 +549,18 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/services/agent-runtime/model-history-source.ts": ["driver"],
 	"server/services/agent-runtime/model-history-query.ts": ["driver"],
 	"server/services/agent-runtime/model-history-worker.ts": ["driver", "pragma"],
-	// Dual-backend snapshot worker: these capabilities belong to its SQLite branch.
+	// Dual-backend snapshot worker: these capabilities belong to its SQLite branch. The catalog
+	// probe finds the main database's old snapshot table while it drains into the separate store.
 	"server/services/narrator-prefix-snapshots-worker.ts": [
 		"driver",
 		"connectionModule",
 		"pragma",
 		"errorCode",
+		"sqliteCatalog",
 	],
 	// 固定表清单的构建同样放在独立进程：`INSERT … SELECT` 与 `VACUUM` 都是 O(数据量) 的同步操作。
-	"server/db/snapshot-builder-worker.ts": ["driver", "pragma", "vacuum"],
+	// 目录查询用来确认独立的前缀快照文件里有这张表。
+	"server/db/snapshot-builder-worker.ts": ["driver", "pragma", "vacuum", "sqliteCatalog"],
 	"server/services/narrator-display-page-reader.ts": ["driver"],
 	"server/lib/db-worker/display-page-query.ts": ["driver"],
 	"server/lib/db-worker/compact-summary-query.ts": ["driver"],

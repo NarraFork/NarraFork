@@ -709,11 +709,12 @@ export async function drainLegacyPrefixSnapshots(signal?: AbortSignal): Promise<
 	const moved = await store.drainLegacyPrefixSnapshots(LEGACY_DRAIN_SLICE, signal);
 	if (!moved.length) return 0;
 	signal?.throwIfAborted();
-	const { sqlite } = await import("../db");
-	sqlite.run(
-		`DELETE FROM narrator_text_snapshots WHERE sha256 IN (${moved.map(() => "?").join(",")})`,
-		moved,
-	);
+	const [{ db }, { narratorTextSnapshots }, { inArray }] = await Promise.all([
+		import("../db"),
+		import("../db/schema"),
+		import("drizzle-orm"),
+	]);
+	await db.delete(narratorTextSnapshots).where(inArray(narratorTextSnapshots.sha256, moved));
 	return moved.length;
 }
 
