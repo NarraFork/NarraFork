@@ -11,6 +11,7 @@ import {
 	normalizeWorkspacePathFlavor,
 	parseWorkspaceDirectoryMap,
 	readDeviceDirectory,
+	recordedDeviceDirectory,
 	type WorkspaceDirectoryEntry,
 	type WorkspaceDirectoryMap,
 	type WorkspacePathFlavor,
@@ -154,39 +155,12 @@ function devicePathFlavor(row: WorkspaceRow, deviceId: string): WorkspacePathFla
 	}
 }
 
-/**
- * The directory recorded for one device, including the lazy legacy fallback.
- *
- * Rows written before `workspaceDirectories` existed keep their effective
- * directory in `cwd`, owned by whichever device `defaultDeviceId` names. Older
- * remote rows never overwrote `cwd` (the column tracked the local directory), but
- * their committed `workspaceContext` carries the directory they actually ran in,
- * so that is preferred when it belongs to the same device.
- *
- * Anything else means "this device has no directory yet" — which the switch path
- * turns into an explicit prompt instead of silently reusing another device's path.
- */
+/** The directory recorded for one device, in the device's own path grammar. */
 function resolveDeviceDirectory(
 	row: WorkspaceRow,
 	deviceId: string,
 ): WorkspaceDirectoryEntry | null {
-	const recorded = readDeviceDirectory(
-		parseWorkspaceDirectoryMap(row.workspaceDirectories),
-		deviceId,
-	);
-	if (recorded) return recorded;
-	if ((row.defaultDeviceId ?? "local") !== deviceId) return null;
-	// `cwd` only ever tracked the *local* directory before this map existed. A remote
-	// device's legacy directory lives in its committed context, never in `cwd`.
-	const cwd = (
-		row.workspaceContext?.deviceId === deviceId
-			? row.workspaceContext.cwd
-			: deviceId === "local"
-				? row.cwd
-				: null
-	)?.trim();
-	if (!cwd) return null;
-	return { cwd, pathFlavor: devicePathFlavor(row, deviceId) };
+	return recordedDeviceDirectory(row, deviceId, () => devicePathFlavor(row, deviceId));
 }
 
 /** Every directory recorded for this narrator, including the legacy current one. */

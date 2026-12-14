@@ -49,6 +49,8 @@ function fixture(
 	options: {
 		remote?: boolean;
 		windows?: boolean;
+		/** The executor's reported default directory; `null` for one that reports none. */
+		defaultCwd?: string | null;
 		readTimeoutMs?: number;
 		searchTimeoutMs?: number;
 	} = {},
@@ -100,7 +102,7 @@ function fixture(
 		kind: options.remote ? ("remote" as const) : ("local" as const),
 		paths,
 		pathFlavor: paths.flavor,
-		defaultCwd: cwd,
+		defaultCwd: options.defaultCwd === undefined ? cwd : options.defaultCwd,
 		get runtimeGeneration() {
 			return generation;
 		},
@@ -237,6 +239,16 @@ describe("read-only large file panels", () => {
 		expect(f.access[0].deadlineAt).toBeGreaterThan(before);
 		expect(f.access[1].signal).toBe(f.access[0].signal);
 		expect(f.access[1].deadlineAt).toBe(f.access[0].deadlineAt);
+	});
+
+	test("a remote device without a default cwd uses the directory recorded for it", async () => {
+		const f = fixture({ remote: true, defaultCwd: null });
+		f.scope.workspaceDirectories = { [f.id]: { cwd: "/work", pathFlavor: "posix" } };
+		const info = await f.service.filePanelInfo("n", "visitor", {
+			deviceId: f.id,
+			path: "/work/file.ts",
+		});
+		expect(info.size).toBe(Buffer.byteLength("alpha\nbeta"));
 	});
 
 	for (const remote of [false, true]) {

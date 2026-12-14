@@ -995,6 +995,61 @@ describe("authenticated Git management", () => {
 		expect((await summary())?.branch).toBeNull();
 		expect(probes).toBe(2);
 	});
+	test("a remote device without a default cwd probes the directory recorded for it", async () => {
+		const deviceId = generateId();
+		await db.insert(remoteDevices).values({
+			id: deviceId,
+			name: "Remote",
+			slug: deviceId,
+			tokenHash: deviceId,
+			tokenPrefix: "fixture",
+			createdBy: owner,
+			scope: "global",
+			ownerScope: "private",
+			createdAt: now(),
+			updatedAt: now(),
+		});
+		await db
+			.update(narrators)
+			.set({
+				defaultDeviceId: deviceId,
+				workspaceDirectories: {
+					[deviceId]: { cwd: "/remote/session", pathFlavor: "posix" },
+				},
+			})
+			.where(eq(narrators.id, narratorId));
+		const probed: string[] = [];
+		const backend = {
+			...localBackend,
+			deviceId,
+			kind: "remote",
+			paths: localBackend.paths,
+			pathFlavor: localBackend.pathFlavor,
+			runtimeGeneration: 1,
+			defaultCwd: "/remote/device-default",
+			supportsGitWorkspace: true,
+			async gitWorkspace(input: { cwd: string; operation: string }) {
+				probed.push(input.cwd);
+				return {
+					state: "ready",
+					rootPath: "/remote/session",
+					repositoryPath: "/remote/session/.git",
+					branch: "remote-main",
+				};
+			},
+			resolvePathIdentity: async (path: string) => ({
+				lexicalPath: path,
+				canonicalPath: path,
+				exists: true,
+				runtimeGeneration: 1,
+			}),
+		} as unknown as ExecutionBackend;
+		setRemoteBackendResolver(() => backend);
+		const ws = await workspace();
+		expect(ws.state).toBe("ready");
+		expect(ws.cwd).toBe("/remote/session");
+		expect(probed).toEqual(["/remote/session"]);
+	});
 });
 
 describe("branch management routes", () => {

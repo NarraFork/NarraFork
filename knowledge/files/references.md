@@ -47,7 +47,7 @@ anchors:
   - shared/media-attachments.ts
   - server/lib/document-preview/
 status: draft
-verified_at: d5149778b81995ac802b8e62a8a1660120713de6
+verified_at: 00cb221fa
 ---
 # 文件引用与附件
 
@@ -63,7 +63,7 @@ verified_at: d5149778b81995ac802b8e62a8a1660120713de6
 - 暂存限额：每个叙述者最多 32 个待发附件、合计 2GiB、单文件 1GiB，上传超时 30 分钟，暂存 TTL 6 小时（`attachment-staging.ts`、`shared/text-file-types.ts`）。
 - `/api/uploads` 只负责读取：头像（登录用户都可读）、叙述者图片与媒体（按叙述者访问权限校验）（`routes/uploads.ts`）。
 
-- 引用快照在模型侧的投影：`file-reference-projection.ts` 冻结并解析消息里的引用快照、投影为模型文本；`file-reference-input.ts` 解析请求里的引用输入；`file-reference-context.ts`（服务端）与 `shared/file-reference-context.ts` 决定引用相对哪个设备/cwd 解析，远程设备且无已知 cwd 时不拿宿主 cwd 凑数。
+- 引用快照在模型侧的投影：`file-reference-projection.ts` 冻结并解析消息里的引用快照、投影为模型文本；`file-reference-input.ts` 解析请求里的引用输入；`file-reference-context.ts`（服务端）与 `shared/file-reference-context.ts` 决定引用相对哪个设备/cwd 解析。远程设备优先用 `recordedDeviceDirectory` 记录的该设备目录，没有记录时才用设备 `defaultCwd`；两者都不是该设备的绝对路径就报 `INVALID_TARGET`，从不拿宿主 cwd 凑数。
 - 图片引用：图片类引用单独限 25MiB 与固定的 MIME 白名单（`shared/file-reference-image.ts`，`previewFileReferenceImage`）。
 - 附件提示文本：`attached-files.ts` 生成“已附文件”提示（`buildAttachedFilesHint`，旧格式只为识别已持久化消息）；旧版叙述者附件放在 worktree 的 `.narrafork/attached/`，`legacy-file-attachments.ts` 负责把旧文件复制回 worktree（拒绝符号链接和超限文件）。
 - 音视频媒体：`media-uploads.ts` 按魔数/扩展名/MP4 结构校验（`validateMediaBytes`，单文件上限 `MAX_MEDIA_FILE_SIZE` 100MiB，前端上传校验上限 128MiB 在 `frontend/lib/api/media-upload-validation.ts`），存到叙述者上传目录；`narrator-media-access.ts` 证明“某叙述者历史确实引用了这个上传”（分叉/COW 副本据此让读者看到源叙述者的上传），查询有 SQL 预筛、墙钟和行数上限、按用户的并发闸门，超限一律拒绝。
