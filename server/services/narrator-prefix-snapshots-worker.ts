@@ -14,12 +14,12 @@ import {
 } from "./narrator-prefix-snapshot-gc";
 import { isPrefixToolsManifest, PREFIX_TOOLS_FORMAT } from "./narrator-prefix-snapshot-values";
 
+/**
+ * SQLite `path` is the main database: messages, blocks and asset rows (the GC's references).
+ * With `storePath`, snapshot rows live in that separate file instead (see
+ * db/prefix-snapshot-store.ts); without it they live in the main database's table.
+ */
 export type PrefixSnapshotBackend =
-	/**
-	 * `path` is the main database: messages, blocks and asset rows (the GC's references).
-	 * With `storePath`, snapshot rows live in that separate file instead (see
-	 * db/prefix-snapshot-store.ts); without it they live in the main database's table.
-	 */
 	| { backend: "sqlite"; path: string; storePath?: string }
 	| { backend: "postgres"; url: string };
 export type PrefixSnapshotOperation =
@@ -391,7 +391,10 @@ async function execute(request: PrefixSnapshotRequest): Promise<unknown> {
 		let metadata = await readMetadata();
 		if (metadata.length < new Set(hashes).size && legacyTable) {
 			const found = new Set(metadata.map((row) => row.sha256));
-			await adoptLegacy(request, hashes.filter((hash) => !found.has(hash)));
+			await adoptLegacy(
+				request,
+				hashes.filter((hash) => !found.has(hash)),
+			);
 			metadata = await readMetadata();
 		}
 		const sizes = new Map(metadata.map((row) => [row.sha256, Number(row.byte_size)]));
