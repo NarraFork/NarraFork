@@ -106,6 +106,14 @@ export const narratorWsMessageSchema = z.discriminatedUnion("type", [
 			subscriptionId: z.string().min(1).max(128),
 		})
 		.strict(),
+	z.strictObject({
+		type: z.literal("round_previews_request"),
+		narratorId: z.string().min(1).max(128),
+		requestId: z.string().min(1).max(128),
+		// `toSeq < fromSeq` 由处理函数回空结果，不在这里拒（判别联合里不挂 refine）。
+		fromSeq: z.int().min(0),
+		toSeq: z.int().min(0),
+	}),
 	z.object({ type: z.literal("pong") }),
 	z
 		.object({

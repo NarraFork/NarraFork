@@ -534,6 +534,46 @@ describe("frame authorization", () => {
 		expect(observer.sent.some((m) => m.type === "presence_update")).toBe(true);
 	});
 
+	it("refuses round summary text on a private narrator", async () => {
+		seedNarrator("private-previews", "private");
+		const { ws, sent } = openWs({ userId: STRANGER });
+
+		await handleNarratorWS.message(ws, {
+			type: "round_previews_request",
+			narratorId: "private-previews",
+			requestId: "rp-1",
+			fromSeq: 0,
+			toSeq: 10,
+		});
+		await new Promise((resolve) => setTimeout(resolve, 20));
+
+		// Silently dropped, like the other read frames: no reply that would confirm the id.
+		expect(sent).toEqual([]);
+	});
+
+	it("answers round summary text for the owner", async () => {
+		seedNarrator("owned-previews", "private");
+		const { ws, sent } = openWs({ userId: OWNER });
+		sent.length = 0;
+
+		await handleNarratorWS.message(ws, {
+			type: "round_previews_request",
+			narratorId: "owned-previews",
+			requestId: "rp-2",
+			fromSeq: 0,
+			toSeq: 10,
+		});
+
+		expect(
+			await waitForSent(
+				sent,
+				(m) =>
+					(m.type === "round_previews" || m.type === "round_previews_error") &&
+					m.requestId === "rp-2",
+			),
+		).toBe(true);
+	});
+
 	it("refuses to change a running tool's timeout on a read-only narrator", async () => {
 		// `update_timeout` alters how someone else's session behaves and echoes a frame
 		// to its subscribers, so read access must not be enough.

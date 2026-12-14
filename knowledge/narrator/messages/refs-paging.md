@@ -55,6 +55,8 @@ keywords:
   - admittedMutation
   - partitionTimeline
   - listNarratorRounds
+  - listNarratorRoundPreviews
+  - round_previews_request
   - resolveLazyLineage
 status: draft
 verified_at: fcbf4e8292f84b1dccc51e35317649af3e8f9bca
@@ -80,7 +82,8 @@ verified_at: fcbf4e8292f84b1dccc51e35317649af3e8f9bca
 - 模型采用混合或未验证的异步答复时，回合另记服务端 `$crossRecallRestricted`，保留回执与会话内 Recall；跨会话 Recall 限制随原回合重放，不能通过委派绕过。
 - 精确回放经原助手消息的 `turn_id` 查同会话回合，不从序号窗口或最新注册运行借身份。`narrator-block-storage.test.ts` 覆盖 SQLite Worker 路径及相邻消息、其他会话不能命中；见[中断与恢复](../recovery.md)。
 - 时间线（只读）：`GET /api/narrators/:id/timeline/turns`（最新在前，`before` 为 startedAt 游标，单页最多 50 回合）与 `GET /:id/timeline?turnId=`（缺省取最新回合）；每个 agent 每回合一条连续泳道，分段数上限 2000，每源行数 2000，泳道 16，每泳道子代理 20，深度 2；工具/模型耗时行走 worker 池，按 `(narrator_id, created_at)` 键集分页；大输入（> 16 KiB）不解析摘要。读权限在路由自带的闸门里检查（`narrator-timeline.ts`、`routes/narrator-timeline.ts`、`shared/narrator-timeline.ts:partitionTimeline`）。
-- 轮次索引（只读）：`GET /api/narrators/:id/rounds?beforeSeq=&limit=`（单页默认 200、上限 500，返回按 `seq` 升序）。路由自带 PostgreSQL 准入门（`requireSqliteNarratorSurface`）与读权限检查；查询全走 `readQuery` worker 池，绝不读 `content_json`/`turn_usage_json`（原话 / 回复缩略只取 `content_text` 并在 SQL 侧截到 `ROUND_USER_TEXT_MAX_CHARS`=200 / `ROUND_REPLY_PREVIEW_MAX_CHARS`=240 字），回复扫描按 `seq DESC` 游标分批且设 `MAX_ROUND_REPLY_ROWS_SCANNED=5000` 硬上限与超时/取消（`narrator-rounds.ts`、`routes/narrator-rounds.ts`、`shared/narrator-rounds.ts`）。
+- 轮次索引（只读）：`GET /api/narrators/:id/rounds?beforeSeq=&limit=`（单页默认 200、上限 500，返回按 `seq` 升序）。路由自带 PostgreSQL 准入门（`requireSqliteNarratorSurface`）与读权限检查；查询全走 `readQuery` worker 池，绝不读 `content_json`/`turn_usage_json`（原话 / 回复缩略只取 `content_text` 并在 SQL 侧截到 `ROUND_USER_TEXT_MAX_CHARS`=80 / `ROUND_REPLY_PREVIEW_MAX_CHARS`=120 字，随 `pretext-document` 首屏下发，必须短），回复扫描按 `seq DESC` 游标分批且设 `MAX_ROUND_REPLY_ROWS_SCANNED=5000` 硬上限与超时/取消（`narrator-rounds.ts`、`routes/narrator-rounds.ts`、`shared/narrator-rounds.ts`）。
+- 摘要卡长文本（只读）：`/ws/narrator` 上的 `round_previews_request`（`narratorId`、`requestId`、`fromSeq`、`toSeq`）→ `round_previews` / `round_previews_error`。按轮首 `seq` 范围最多取 `ROUND_PREVIEW_WINDOW_MAX_ROUNDS`=64 轮，原话 / 回复截到 `ROUND_PREVIEW_USER_TEXT_MAX_CHARS`=200 / `ROUND_PREVIEW_REPLY_MAX_CHARS`=240 字，复用索引的判据与回复扫描、不查压缩边界（`narrator-rounds.ts:listNarratorRoundPreviews`）。读权限走 `authorizeNarratorFrame`（帧在 `NARRATOR_FRAME_READ_TYPES`，无权静默丢弃）；PostgreSQL 后端、读失败、每连接在途超过 `ROUND_PREVIEWS_MAX_IN_FLIGHT`=4 都回错误帧；公开分享连接直接回错误帧（`websocket/round-previews-ws.ts`）。
 - 导出：`GET /api/narrators/:id/export`（Markdown 或 JSON，可选回合范围）流式分页输出，每页一条带索引的范围查询，字节预算由 SQL 强制；懒分叉的祖先历史用 `resolveLazyLineage` 联合读取，不触发回填写；每处截断都在输出里标注，JSON 以 `"complete": true` 收尾，没有它就是不完整（`narrator-export.ts`、`narrators.ts` 的 `/export`、`/export-turns`）。
 - 消息来源：`MessageOrigin` 为 user / system / assistant，`originLabel` 存 `sourceKey` 或 `sourceKey:detail` 的稳定机器标记（如 `autoContinuation`、`forkNarrator`、`agentMessage`），前端渲染时再走 i18n（`shared/message-origin.ts`）。
 - 基准脚本 `server/scripts/benchmark-narrator-history.ts` 对历史查询跑 EXPLAIN 与计时，不是运行时代码。

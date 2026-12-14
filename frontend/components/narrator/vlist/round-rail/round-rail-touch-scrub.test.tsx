@@ -400,4 +400,41 @@ describe("RoundRail 触屏拖动（DOM）", () => {
 		expect(jumped).toEqual([`m${shownSeq}`]);
 		act(() => root.unmount());
 	});
+
+	it("摘要卡用按窗口取来的长文本，没取到的轮退回短文本；出卡时报告这一屏", () => {
+		const { root, tickY, pointer, card } = setup();
+		const rounds = [1, 2, 3, 4, 5].map(round);
+		const windows: number[][] = [];
+		const getPreview = (r: NarratorRound) =>
+			r.seq === 3
+				? { seq: 3, messageId: "m3", userText: "long-user-3", replyPreview: "long-reply-3" }
+				: undefined;
+		act(() => {
+			root.render(
+				<RoundRail
+					rounds={rounds}
+					activeIndex={0}
+					onJumpToRound={() => {}}
+					favorites={new Set()}
+					getPreview={getPreview}
+					onPreviewWindow={(shown) => windows.push(shown.map((r) => r.seq))}
+				/>,
+			);
+		});
+		// 没出卡之前不取。
+		expect(windows).toEqual([]);
+
+		pointer("pointerdown", tickY(2));
+		expect(card()?.textContent).toContain("long-user-3");
+		expect(card()?.textContent).toContain("long-reply-3");
+		expect(card()?.textContent).not.toContain("round-3-text");
+		expect(windows[0]).toEqual([1, 2, 3, 4, 5]);
+
+		pointer("pointermove", tickY(4));
+		expect(card()?.textContent).toContain("round-5-text");
+		expect(card()?.textContent).toContain("reply-5");
+
+		pointer("pointercancel", tickY(4));
+		act(() => root.unmount());
+	});
 });

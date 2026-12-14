@@ -10,14 +10,20 @@
  */
 
 import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
-import { ROUND_REPLY_PREVIEW_MAX_CHARS, ROUND_USER_TEXT_MAX_CHARS } from "@shared/narrator-rounds";
+import {
+	ROUND_PREVIEW_REPLY_MAX_CHARS,
+	ROUND_PREVIEW_USER_TEXT_MAX_CHARS,
+	ROUND_PREVIEW_WINDOW_MAX_ROUNDS,
+	ROUND_REPLY_PREVIEW_MAX_CHARS,
+	ROUND_USER_TEXT_MAX_CHARS,
+} from "@shared/narrator-rounds";
 import { cleanDb, getTestDb } from "../../../tests/setup";
 
 const { db, sqlite } = getTestDb();
 const realDbModule = { ...(await import("../../db")) };
 mock.module("../../db", () => ({ ...realDbModule, db, sqlite }));
 
-const { listNarratorRounds } = await import("../narrator-rounds");
+const { listNarratorRounds, listNarratorRoundPreviews } = await import("../narrator-rounds");
 const { narratorMessages, narratorMessageRefs, narrators } = await import("../../db/schema");
 const { generateId } = await import("../../lib/id");
 
@@ -664,5 +670,83 @@ describe("listNarratorRounds", () => {
 		const snippet = routeSource.slice(Math.max(0, blockIdx - 400), blockIdx + 120);
 		expect(snippet).toContain("timeoutMs: 1_500");
 		expect(snippet).toContain("if (c.req.raw.signal.aborted) throw error;");
+	});
+});
+
+describe("listNarratorRoundPreviews", () => {
+	test("摘要卡长文本比索引长，索引仍是短文本", async () => {
+		insertMessage({
+			role: "user",
+			origin: "user",
+			text: "问".repeat(ROUND_PREVIEW_USER_TEXT_MAX_CHARS + 50),
+			createdAt: "2026-01-01T00:00:00.000Z",
+			seq: 1,
+		});
+		insertMessage({
+			role: "assistant",
+			text: "答".repeat(ROUND_PREVIEW_REPLY_MAX_CHARS + 50),
+			createdAt: "2026-01-01T00:00:05.000Z",
+			seq: 2,
+		});
+
+		const { rounds } = await listNarratorRounds(NARRATOR, { limit: 50 });
+		expect(Array.from(rounds[0]!.userText)).toHaveLength(ROUND_USER_TEXT_MAX_CHARS + 1);
+		expect(Array.from(rounds[0]!.replyPreview ?? "")).toHaveLength(
+			ROUND_REPLY_PREVIEW_MAX_CHARS + 1,
+		);
+
+		const previews = await listNarratorRoundPreviews(NARRATOR, { fromSeq: 1, toSeq: 1 });
+		expect(previews).toHaveLength(1);
+		expect(previews[0]!.seq).toBe(1);
+		expect(previews[0]!.messageId).toBe(rounds[0]!.messageId);
+		expect(Array.from(previews[0]!.userText)).toHaveLength(ROUND_PREVIEW_USER_TEXT_MAX_CHARS + 1);
+		expect(previews[0]!.userText.endsWith("…")).toBe(true);
+		expect(Array.from(previews[0]!.replyPreview ?? "")).toHaveLength(
+			ROUND_PREVIEW_REPLY_MAX_CHARS + 1,
+		);
+		// 预览对象只带文本，不带用时 / token。
+		expect(previews[0]!).not.toHaveProperty("tokens");
+		expect(previews[0]!).not.toHaveProperty("startedAt");
+	});
+
+	test("只取 [fromSeq, toSeq] 内的轮首，且回复不会越过下一轮", async () => {
+		for (let i = 0; i < 5; i++) {
+			insertMessage({
+				role: "user",
+				origin: "user",
+				text: `第${i}轮`,
+				createdAt: `2026-01-01T00:0${i}:00.000Z`,
+				seq: i * 10 + 1,
+			});
+			insertMessage({
+				role: "assistant",
+				text: `回复${i}`,
+				createdAt: `2026-01-01T00:0${i}:05.000Z`,
+				seq: i * 10 + 2,
+			});
+		}
+		const previews = await listNarratorRoundPreviews(NARRATOR, { fromSeq: 11, toSeq: 31 });
+		expect(previews.map((p) => p.seq)).toEqual([11, 21, 31]);
+		expect(previews.map((p) => p.userText)).toEqual(["第1轮", "第2轮", "第3轮"]);
+		expect(previews.map((p) => p.replyPreview)).toEqual(["回复1", "回复2", "回复3"]);
+	});
+
+	test("范围倒置 → 空；超过窗口上限只留靠近 toSeq 的那些", async () => {
+		expect(await listNarratorRoundPreviews(NARRATOR, { fromSeq: 5, toSeq: 1 })).toEqual([]);
+
+		const total = ROUND_PREVIEW_WINDOW_MAX_ROUNDS + 6;
+		for (let i = 1; i <= total; i++) {
+			insertMessage({
+				role: "user",
+				origin: "user",
+				text: `轮${i}`,
+				createdAt: NOW,
+				seq: i,
+			});
+		}
+		const previews = await listNarratorRoundPreviews(NARRATOR, { fromSeq: 1, toSeq: total });
+		expect(previews).toHaveLength(ROUND_PREVIEW_WINDOW_MAX_ROUNDS);
+		expect(previews[0]!.seq).toBe(total - ROUND_PREVIEW_WINDOW_MAX_ROUNDS + 1);
+		expect(previews[previews.length - 1]!.seq).toBe(total);
 	});
 });

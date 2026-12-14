@@ -19,7 +19,11 @@
  * `PretextExactMessageList` 外壳读自己 clientHeight 同一类，不受零测量铁律约束。
  */
 
-import type { NarratorRound, NarratorRoundCompaction } from "@shared/narrator-rounds";
+import type {
+	NarratorRound,
+	NarratorRoundCompaction,
+	NarratorRoundPreview,
+} from "@shared/narrator-rounds";
 import { IconBookmark } from "@tabler/icons-react";
 import * as React from "react";
 import {
@@ -199,6 +203,8 @@ export function RoundRail({
 	compactions = NO_COMPACTIONS,
 	hasMore = false,
 	onLoadOlder,
+	getPreview,
+	onPreviewWindow,
 }: {
 	rounds: readonly NarratorRound[];
 	/** 当前在看的轮（`resolveActiveRoundIndex` 的结果）；-1 = 还没判出。 */
@@ -219,6 +225,12 @@ export function RoundRail({
 	/** 还有更早的轮没取：窗口滚到顶 / 列表滚到顶时调 `onLoadOlder`。 */
 	hasMore?: boolean;
 	onLoadOlder?: () => void;
+	/**
+	 * 摘要卡用的长文本（按窗口另取，见 `useRoundPreviews`）；没有 → 用索引里的短文本。
+	 */
+	getPreview?: (round: NarratorRound) => NarratorRoundPreview | undefined;
+	/** 悬停 / 拖动出摘要卡时，报告轨道这一屏有哪些轮，好让上层去取它们的长文本。 */
+	onPreviewWindow?: (rounds: readonly NarratorRound[]) => void;
 }) {
 	const labels = React.useMemo<RoundRailLabels>(
 		() => ({ ...DEFAULT_LABELS, ...labelsProp }),
@@ -621,11 +633,32 @@ export function RoundRail({
 
 	const hoverIndex = hoverSeq === null ? -1 : rounds.findIndex((r) => r.seq === hoverSeq);
 	const shownHover = hoverIndex >= 0 ? rounds[hoverIndex] : undefined;
+	const shownPreview = shownHover ? getPreview?.(shownHover) : undefined;
+	const shownHoverCard = React.useMemo(
+		() =>
+			shownHover && shownPreview
+				? {
+						...shownHover,
+						userText: shownPreview.userText || shownHover.userText,
+						replyPreview: shownPreview.replyPreview ?? shownHover.replyPreview,
+					}
+				: shownHover,
+		[shownHover, shownPreview],
+	);
+
+	// 摘要卡出来了：把这一屏的轮报给上层去取长文本（上层按 seq 去重，重复报无妨）。
+	// 窗口在悬停中翻动（滚轮 / 拖到边缘）时，新的一屏也要报。
+	const previewing = hoverSeq !== null && !open;
+	React.useEffect(() => {
+		if (!previewing || !onPreviewWindow) return;
+		const windowRounds = rounds.slice(nextStart, nextStart + capacity);
+		if (windowRounds.length > 0) onPreviewWindow(windowRounds);
+	}, [previewing, onPreviewWindow, rounds, nextStart, capacity]);
 
 	// 在 layout effect 中测量悬停卡片位置，避免在 render 期调用 getBoundingClientRect 触发同步回流。
-	// 卡片高度随内容变（原话 / 回复缩略都是多行），每次换轮都重量一次。
+	// 卡片高度随内容变（原话 / 回复缩略都是多行），每次换轮、长文本到达都重量一次。
 	React.useLayoutEffect(() => {
-		if (!shownHover || open) return;
+		if (!shownHoverCard || open) return;
 		const container = containerRef.current;
 		const left = railRef.current ? railRef.current.getBoundingClientRect().width + 6 : 22;
 		const containerLeft = container ? container.getBoundingClientRect().left : 0;
@@ -640,7 +673,7 @@ export function RoundRail({
 			if (prev.left === left && prev.top === top && prev.width === width) return prev;
 			return { left, top, width };
 		});
-	}, [shownHover, hoverIndex, open, scrubbing]);
+	}, [shownHoverCard, hoverIndex, open, scrubbing]);
 
 	if (!showRail) return null;
 
@@ -867,7 +900,7 @@ export function RoundRail({
 					}}
 				>
 					<RoundCard
-						round={shownHover}
+						round={shownHoverCard ?? shownHover}
 						compactedBefore={compactionLabel(placement.beforeRound.get(shownHover.seq), labels)}
 						compactedAfter={
 							hoverIndex === rounds.length - 1
