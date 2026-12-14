@@ -48,13 +48,13 @@ import {
 } from "../lib/agent/execution/path-semantics";
 import { localBackend, resolveBackend } from "../lib/agent/execution/registry";
 import {
-	type SubagentDecisionDirectory,
-	subagentDecisionDirectory,
-} from "../lib/agent/execution/subagent-directory";
-import {
 	FS_READ_ATOMIC_RESOLVED_PATH_FEATURE,
 	FS_STAT_RESOLVED_PATH_FEATURE,
 } from "../lib/agent/execution/rpc-types";
+import {
+	type SubagentDecisionDirectory,
+	subagentDecisionDirectory,
+} from "../lib/agent/execution/subagent-directory";
 import {
 	getPendingPlanReflectionRunner,
 	type PendingPlanReflectionRunner,
