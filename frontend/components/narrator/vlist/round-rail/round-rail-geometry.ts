@@ -98,6 +98,54 @@ export function pickerCardTop(
 	return clamp(top, minTop, maxTop);
 }
 
+/** 触屏拖动时，摘要卡和手指之间留的空（px）。 */
+export const SCRUB_CARD_GAP_PX = 28;
+/** 触屏拖动时，手指往右离开轨道超过这么远松手 = 取消（不跳转）。 */
+export const SCRUB_CANCEL_DISTANCE_PX = 64;
+
+/**
+ * 触屏拖动时摘要卡的顶边（视口坐标）。
+ *
+ * 和鼠标悬停不同，手指按在轨道上时拇指会挡住手指下方和右下方，卡片居中对准
+ * 横条正好被手盖住。所以先放在手指**上方**；上方放不下才放下方；两边都放不下
+ * （卡片比半屏还高）才退回居中夹边。
+ */
+export function scrubCardTop(
+	anchorY: number,
+	cardHeight: number,
+	gap: number,
+	minTop: number,
+	maxBottom: number,
+): number {
+	const above = anchorY - gap - cardHeight;
+	if (above >= minTop) return above;
+	const below = anchorY + gap;
+	if (below + cardHeight <= maxBottom) return below;
+	return pickerCardTop(anchorY, cardHeight, minTop, maxBottom);
+}
+
+/**
+ * 触屏拖动时手指是否越过了轨道窗口的上 / 下边：-1 往前翻、1 往后翻、0 在窗口里。
+ * 轨道只露一个窗口的横条，手指拖出窗口上下沿就持续翻，长会话里窗口外的轮才够得着。
+ */
+export function scrubEdgeDirection(y: number, top: number, bottom: number): -1 | 0 | 1 {
+	if (!Number.isFinite(y)) return 0;
+	if (y < top) return -1;
+	if (y > bottom) return 1;
+	return 0;
+}
+
+/** 越界自动翻页的间隔（ms）：离边越远翻得越快，40–140ms 之间。 */
+export function scrubEdgeIntervalMs(distancePx: number): number {
+	const distance = Number.isFinite(distancePx) ? Math.max(0, distancePx) : 0;
+	return Math.round(clamp(140 - distance * 2, 40, 140));
+}
+
+/** 松手时手指已往右拖离轨道足够远 → 取消这次跳转。 */
+export function isScrubCancelled(clientX: number, railRight: number): boolean {
+	return Number.isFinite(clientX) && clientX > railRight + SCRUB_CANCEL_DISTANCE_PX;
+}
+
 /**
  * 视口顶部那条消息属于哪一轮 —— 返回 `rounds` 里的下标，-1 = 判不出。
  *

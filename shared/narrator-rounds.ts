@@ -23,16 +23,21 @@
  */
 export const ROUND_USER_ORIGINS = [null, "user"] as const;
 
-/** 用户原话在索引里保留多少字（SQL 侧截断，绝不回传整段正文）。 */
-export const ROUND_USER_TEXT_MAX_CHARS = 80;
+/**
+ * 用户原话在索引里保留多少字（SQL 侧截断，绝不回传整段正文）。
+ *
+ * 摘要卡要能让人认出「是哪一轮」，80 字常常只够一句开场白；200 字约四五行，
+ * 仍是列表接口能承受的量（单页上限 500 轮）。
+ */
+export const ROUND_USER_TEXT_MAX_CHARS = 200;
 
 /**
  * 回复缩略在索引里保留多少字。
  *
- * 比原话短：它只是让读者确认「这一轮 AI 答了什么」，不是用来读的。真正的正文
- * 在点开、跳过去之后由消息列表按需加载。
+ * 它只是让读者确认「这一轮 AI 答了什么」，不是用来读的。真正的正文在点开、
+ * 跳过去之后由消息列表按需加载。摘要卡给它五行，240 字刚好填满。
  */
-export const ROUND_REPLY_PREVIEW_MAX_CHARS = 120;
+export const ROUND_REPLY_PREVIEW_MAX_CHARS = 240;
 
 /**
  * 导航轨里的一轮。

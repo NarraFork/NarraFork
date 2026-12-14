@@ -10,6 +10,7 @@
  */
 
 import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
+import { ROUND_REPLY_PREVIEW_MAX_CHARS, ROUND_USER_TEXT_MAX_CHARS } from "@shared/narrator-rounds";
 import { cleanDb, getTestDb } from "../../../tests/setup";
 
 const { db, sqlite } = getTestDb();
@@ -262,8 +263,8 @@ describe("listNarratorRounds", () => {
 		expect(rounds[0]!).not.toHaveProperty("tokens");
 	});
 
-	test("用户原话在 SQL/JS 侧截断到 80 字并加省略号", async () => {
-		const long = "字".repeat(200);
+	test("用户原话在 SQL/JS 侧截断到 ROUND_USER_TEXT_MAX_CHARS 字并加省略号", async () => {
+		const long = "字".repeat(ROUND_USER_TEXT_MAX_CHARS + 100);
 		insertMessage({
 			role: "user",
 			origin: "user",
@@ -272,8 +273,8 @@ describe("listNarratorRounds", () => {
 			seq: 1,
 		});
 		const { rounds } = await listNarratorRounds(NARRATOR, { limit: 50 });
-		// 80 字 + 省略号
-		expect(Array.from(rounds[0]!.userText)).toHaveLength(81);
+		// 上限字数 + 省略号
+		expect(Array.from(rounds[0]!.userText)).toHaveLength(ROUND_USER_TEXT_MAX_CHARS + 1);
 		expect(rounds[0]!.userText.endsWith("…")).toBe(true);
 	});
 
@@ -303,7 +304,7 @@ describe("listNarratorRounds", () => {
 	});
 
 	test("回复缩略在 SQL 侧截断，且没回复时字段不存在", async () => {
-		const long = "答".repeat(400);
+		const long = "答".repeat(ROUND_REPLY_PREVIEW_MAX_CHARS + 200);
 		insertMessage({
 			role: "user",
 			origin: "user",
@@ -319,15 +320,15 @@ describe("listNarratorRounds", () => {
 		});
 		const { rounds } = await listNarratorRounds(NARRATOR, { limit: 50 });
 		// 截断到 ROUND_REPLY_PREVIEW_MAX_CHARS 字，不回传整段正文。回复缩略有它自己的
-		// 上限（120），不能再被套用户原话的 80 字上限 —— 否则截到 80 又加一个省略号。
+		// 上限，不能再被套用户原话的上限 —— 否则截到原话上限又加一个省略号。
 		const preview = rounds[0]!.replyPreview ?? "";
-		expect(Array.from(preview).length).toBe(121);
+		expect(Array.from(preview).length).toBe(ROUND_REPLY_PREVIEW_MAX_CHARS + 1);
 		expect(preview.endsWith("…")).toBe(true);
 		expect(preview.startsWith("答")).toBe(true);
 	});
 
-	test("回复缩略：折白后不足 120 字不加省略号", async () => {
-		// 100 个非空白字符 + 末尾换行 —— 折叠后 100 字，没到 120 上限，不能出省略号。
+	test("回复缩略：折白后不足上限不加省略号", async () => {
+		// 100 个非空白字符 + 末尾换行 —— 折叠后 100 字，没到上限，不能出省略号。
 		const text = `${"答".repeat(100)}\n\n\n`;
 		insertMessage({
 			role: "user",

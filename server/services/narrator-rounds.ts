@@ -100,7 +100,7 @@ export async function listNarratorRounds(
 	 * 步骤一：取轮首（真人用户消息）。
 	 *
 	 * `content_text` 走 `substr` 截断，最后在 JS 侧收敛空白 —— SQL 里做多空白合并
-	 * 会让查询失去索引友好性，而一行 80 字的正则成本可以忽略。
+	 * 会让查询失去索引友好性，而一行几百字的正则成本可以忽略。
 	 */
 	const startRows = await readQuery<
 		Array<{
