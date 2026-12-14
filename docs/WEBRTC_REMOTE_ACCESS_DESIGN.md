@@ -23,7 +23,7 @@
 | 配对与授权 | 本地管理员配对 + B 自己的业务登录 | 官方发现权限不成为 B 管理员权限 |
 | 全功能资源 | 小资源先显式 blob；流式资源后设计 SW 桥 | 不把替换 fetch 误认为覆盖 img、video、iframe 和下载 |
 
-继续采用已做浏览器互操作验证的 Go/Pion v4；依赖锁定于 `remote-peer/go.mod/go.sum`，不使用浮动版本。Go 辅助进程不复用 remote-executor 的命令执行协议和权限。
+继续采用已做浏览器互操作验证的 Go/Pion v4；依赖锁定于 `remote-peer/go.mod/go.sum`，不使用浮动版本。Go 辅助进程不复用执行器（`executor/`）的命令执行协议和权限。
 
 ### 2.1 Go 组件独立分发
 
@@ -279,7 +279,7 @@ Bun 子集测试使用 `bun test --isolate`；静态检查 `bunx tsgo --noEmit`�
 
 规范：RFC 8445（ICE，§2/§2.1/§2.2）、RFC 8827（信令信任与 DataChannel DTLS，§4.3/§6.5）、RFC 8831（DataChannel、消息与调度，§6.6）、W3C WebRTC / WebRTC Stats（接口、缓冲和候选统计）、Pion WebRTC v4 官方 API 文档（纯 Go RTC、DataChannel、SCTP 缓冲设置）。这些依据支持协议能力，不替代本项目兼容性实测。
 
-现状证据：[API client](frontend/lib/api/client.ts)、[WS URL](frontend/lib/ws.ts)、[Service Worker](frontend/src-sw.ts)、[服务入口](server/main.ts)、[终端 WS](server/websocket/terminal-ws.ts)、[现有 Go 模块](remote-executor/go.mod)、[构建说明](docs/BUILD.md)、[许可证要求](docs/LICENSES.md)、[测试说明](docs/TESTING.md)。开发机 Bun 1.4.2 无 RTCPeerConnection；Go 1.26.1 可用。这些版本是本次环境事实，不是全部用户环境的保证。
+现状证据：[API client](frontend/lib/api/client.ts)、[WS URL](frontend/lib/ws.ts)、[Service Worker](frontend/src-sw.ts)、[服务入口](server/main.ts)、[终端 WS](server/websocket/terminal-ws.ts)、[现有 Go 模块](executor/go.mod)、[构建说明](docs/BUILD.md)、[许可证要求](docs/LICENSES.md)、[测试说明](docs/TESTING.md)。开发机 Bun 1.4.2 无 RTCPeerConnection；Go 1.26.1 可用。这些版本是本次环境事实，不是全部用户环境的保证。
 
 ## 16. 设计审视报告
 

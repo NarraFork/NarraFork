@@ -15,6 +15,7 @@ import {
 import { join, resolve } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { EXECUTOR_MANIFEST_FILENAME, executorPublishedFilename } from "../../shared/executor";
 import {
 	getHelperAssetName,
 	HELPER_CATALOG_VERSION,
@@ -29,10 +30,6 @@ import {
 	parseHelperManifest,
 } from "../../shared/helper-distribution";
 import {
-	EXECUTOR_MANIFEST_FILENAME,
-	executorPublishedFilename,
-} from "../../shared/remote-executor";
-import {
 	isRemotePeerPlatform,
 	REMOTE_PEER_MANIFEST_FILENAME,
 	REMOTE_PEER_PLATFORMS,
@@ -43,7 +40,7 @@ import { parseRemotePeerReleaseManifest } from "../../shared/remote-peer-manifes
 import { updateServerChildEnvironment } from "../../shared/update-server-child-env";
 import { createPublicationGhRunner, runPublicationProcess } from "./ci-publication-runtime";
 import { assertCiMainAncestor, assertReleaseEnvironment, parseCiId } from "./ci-release-plan";
-import { compareExecutorRecipeIdentity } from "./component-release-inputs";
+import { compareExecutorRecipeIdentity, EXECUTOR_SOURCE_LAYOUTS } from "./component-release-inputs";
 import { buildExecutorManifest } from "./executor-manifest";
 import { type GhRunner, runGh, validateGitHubRepository } from "./github-release";
 import { validateHelperArtifactZip } from "./helper-artifact";
@@ -205,11 +202,23 @@ export async function planHelperRelease(
 	readGit(root, ["merge-base", "--is-ancestor", commit, `refs/remotes/origin/${defaultBranch}`]);
 	await assertCiMainAncestor(run, commit, repository, defaultBranch);
 	const version = kind === "helpers" ? HELPER_CATALOG_VERSION : tag.slice(`${kind}-v`.length);
-	const protocolPath =
-		kind === "remote-peer" ? "remote-peer/protocol.go" : "remote-executor/internal/rpc/protocol.go";
-	const protocol = readGit(root, ["show", `${commit}:${protocolPath}`]).match(
-		/\bProtocolVersion\s*=\s*(\d+)/,
-	);
+	const readProtocol = (): string => {
+		if (kind === "remote-peer") return readGit(root, ["show", `${commit}:remote-peer/protocol.go`]);
+		// Executor tags cut before the executor/ rename keep their sources in remote-executor/.
+		const [current, legacy] = EXECUTOR_SOURCE_LAYOUTS.map(
+			(layout) => `${commit}:${layout.directory}/internal/rpc/protocol.go`,
+		) as [string, string];
+		try {
+			return readGit(root, ["show", current]);
+		} catch (error) {
+			try {
+				return readGit(root, ["show", legacy]);
+			} catch {
+				throw error;
+			}
+		}
+	};
+	const protocol = readProtocol().match(/\bProtocolVersion\s*=\s*(\d+)/);
 	if (!protocol) throw new Error("Missing executor protocol version");
 	const protocolVersion = Number(protocol[1]);
 	if (!Number.isSafeInteger(protocolVersion) || protocolVersion <= 0)

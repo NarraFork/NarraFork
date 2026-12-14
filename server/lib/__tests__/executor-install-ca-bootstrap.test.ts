@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { EXECUTOR_PLATFORMS, executorPublishedFilename } from "@shared/remote-executor";
+import { EXECUTOR_PLATFORMS, executorPublishedFilename } from "@shared/executor";
 import { generate } from "selfsigned";
 import {
 	buildExecutorInstallOneLiner,

@@ -60,7 +60,7 @@ NarraFork 不为每个会话单独存储一份 JSONL，而是将消息存入数�
 
 ### 连接远程执行设备
 
-![在目标机器上安装远程执行器](docs/images/remote-executor-install.png)
+![在目标机器上安装远程执行器](docs/images/executor-install.png)
 
 连接你的电脑或服务器，让 Agent 直接在指定机器上读写文件、运行命令，无需来回切换工作台。
 
@@ -170,7 +170,7 @@ bun run test
 frontend/         React 前端、工作区界面与浏览器交互
 server/           HTTP / WebSocket 服务、Agent 框架与业务逻辑
 shared/           前后端共享类型与协议
-remote-executor/  远程执行设备
+executor/         Go 执行器：本地执行器与远程设备共用
 vscode-extension/ VS Code 扩展
 scripts/          开发、构建与发布脚本
 ```

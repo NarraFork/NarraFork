@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
+import { EXECUTOR_VERSION_RE } from "../../shared/executor-manifest";
 import { isValidGitHubRepository } from "../../shared/github-repository";
 import {
 	type HelperDistributionDependencies,
@@ -12,7 +13,6 @@ import {
 	parseRemoteFrontendCapability,
 	type RemoteFrontendCapability,
 } from "../../shared/remote-access/application";
-import { EXECUTOR_VERSION_RE } from "../../shared/remote-executor-manifest";
 import { parseRecoveryManifestVersions } from "../../shared/update-identity";
 import { updateServerChildEnvironment } from "../../shared/update-server-child-env";
 import { CI_PLATFORM_ARTIFACT_LIMIT } from "./ci-release-io";

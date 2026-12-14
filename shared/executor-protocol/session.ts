@@ -3,7 +3,7 @@
  *
  * TypeScript takes its types from these schemas (`z.infer`); the executor's Go
  * structs are generated from them by `scripts/generate-executor-protocol.ts`
- * into `remote-executor/internal/protocol/`. Change a field here, regenerate,
+ * into `executor/internal/protocol/`. Change a field here, regenerate,
  * and both sides change together; CI fails when the Go output is stale.
  *
  * Sequence numbers are byte offsets since the session started; `session.attach`

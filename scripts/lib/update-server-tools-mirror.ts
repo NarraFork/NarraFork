@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, rm, statfs } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { EXECUTOR_MANIFEST_FILENAME } from "../../shared/executor";
 import {
 	HELPER_BINARY_MAX_BYTES,
 	HELPER_MANIFEST_FILENAME,
@@ -18,7 +19,6 @@ import {
 	validateMirrorJobTimeoutMs,
 } from "../../shared/mirror-relay";
 import { isValidReleaseVersion } from "../../shared/release-version";
-import { EXECUTOR_MANIFEST_FILENAME } from "../../shared/remote-executor";
 import { REMOTE_PEER_MANIFEST_FILENAME } from "../../shared/remote-peer";
 import { parseRemotePeerReleaseManifest } from "../../shared/remote-peer-manifest";
 import { downloadReleaseAsset, hashReleaseFile, timeReleasePhase } from "./ci-release-io";

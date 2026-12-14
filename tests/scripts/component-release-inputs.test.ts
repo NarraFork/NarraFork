@@ -19,6 +19,11 @@ import {
 import { type GhRunner, publishGitHubRelease } from "../../scripts/lib/github-release";
 import { EXECUTOR_LICENSE_FILES, HELPER_LICENSE_FILES } from "../../scripts/lib/helper-release";
 import {
+	EXECUTOR_MANIFEST_FILENAME,
+	EXECUTOR_PLATFORMS,
+	executorPublishedFilename,
+} from "../../shared/executor";
+import {
 	createHelperDistributionDependencies,
 	getHelperAssetName,
 	HELPER_MANIFEST_FILENAME,
@@ -27,11 +32,6 @@ import {
 	HELPER_TOOL_VERSIONS,
 	HELPER_TOOLS,
 } from "../../shared/helper-distribution";
-import {
-	EXECUTOR_MANIFEST_FILENAME,
-	EXECUTOR_PLATFORMS,
-	executorPublishedFilename,
-} from "../../shared/remote-executor";
 
 const repository = "ForkOwner/fork-repo";
 const targetCommit = "b".repeat(40);
@@ -57,18 +57,18 @@ const baseFiles = (): SourceFiles =>
 		],
 		["package.json", '{"version":"0.9.2"}'],
 		["server/lib/agent/execution/rpc-types.ts", "export const DEVICE_PROTOCOL_VERSION = 1;\n"],
-		["remote-executor/go.mod", "module github.com/narrafork/remote-executor\n\ngo 1.24.0\n"],
-		["remote-executor/go.sum", "dependency v1.0.0 h1:hash\n"],
+		["executor/go.mod", "module github.com/narrafork/executor\n\ngo 1.24.0\n"],
+		["executor/go.sum", "dependency v1.0.0 h1:hash\n"],
 		[
-			"remote-executor/cmd/narrafork-executor/main.go",
-			'package main\nimport "github.com/narrafork/remote-executor/internal/rpc"\nfunc main(){println(rpc.ProtocolVersion)}\n',
+			"executor/cmd/narrafork-executor/main.go",
+			'package main\nimport "github.com/narrafork/executor/internal/rpc"\nfunc main(){println(rpc.ProtocolVersion)}\n',
 		],
-		["remote-executor/internal/rpc/protocol.go", "package rpc\nconst ProtocolVersion = 1\n"],
-		["remote-executor/internal/testgit/helpers.go", "package testgit\n// test-only helper\n"],
-		["remote-executor/cmd/narrafork-executor/main_test.go", "package main\n// tests\n"],
-		["remote-executor/README.md", "Documentation"],
+		["executor/internal/rpc/protocol.go", "package rpc\nconst ProtocolVersion = 1\n"],
+		["executor/internal/testgit/helpers.go", "package testgit\n// test-only helper\n"],
+		["executor/cmd/narrafork-executor/main_test.go", "package main\n// tests\n"],
+		["executor/README.md", "Documentation"],
 		["scripts/lib/helper-build.ts", readFileSync("scripts/lib/helper-build.ts", "utf8")],
-		["shared/remote-executor.ts", readFileSync("shared/remote-executor.ts", "utf8")],
+		["shared/executor.ts", readFileSync("shared/executor.ts", "utf8")],
 		[
 			".github/workflows/helpers-release.yml",
 			readFileSync(".github/workflows/helpers-release.yml", "utf8"),
@@ -243,7 +243,7 @@ function fixture(
 }
 
 function loadActualExecutor(files: SourceFiles, tag?: string): void {
-	for (const path of files.keys()) if (path.startsWith("remote-executor/")) files.delete(path);
+	for (const path of files.keys()) if (path.startsWith("executor/")) files.delete(path);
 	let entries = 0;
 	let bytes = 0;
 	const add = (path: string, value: Buffer) => {
@@ -262,11 +262,10 @@ function loadActualExecutor(files: SourceFiles, tag?: string): void {
 			.trim();
 		if (frozen !== componentCommit)
 			throw new Error("Actual executor tag moved from the verified 0.9.1 commit");
-		const paths = execFileSync(
-			"git",
-			["ls-tree", "-r", "--name-only", frozen, "--", "remote-executor"],
-			{ timeout: 30_000, maxBuffer: 1024 * 1024 },
-		)
+		const paths = execFileSync("git", ["ls-tree", "-r", "--name-only", frozen, "--", "executor"], {
+			timeout: 30_000,
+			maxBuffer: 1024 * 1024,
+		})
 			.toString()
 			.trim()
 			.split("\n");
@@ -274,7 +273,7 @@ function loadActualExecutor(files: SourceFiles, tag?: string): void {
 		for (const path of [
 			...paths.filter((path) => path.endsWith(".go") || /\/go\.(mod|sum)$/.test(path)),
 			"scripts/lib/helper-build.ts",
-			"shared/remote-executor.ts",
+			"shared/executor.ts",
 			".github/workflows/helpers-release.yml",
 		])
 			add(
@@ -294,7 +293,7 @@ function loadActualExecutor(files: SourceFiles, tag?: string): void {
 					add(path, readFileSync(path));
 			}
 		};
-		visit("remote-executor");
+		visit("executor");
 	}
 }
 
@@ -351,23 +350,17 @@ describe("read-only executor build input reuse", () => {
 	test("binary production embed resources preserve exact byte identity", async () => {
 		const embed = (files: SourceFiles) => {
 			files.set(
-				"remote-executor/cmd/narrafork-executor/main.go",
-				`${files.get("remote-executor/cmd/narrafork-executor/main.go")}\n//go:embed image.bin\nvar image []byte\n`,
+				"executor/cmd/narrafork-executor/main.go",
+				`${files.get("executor/cmd/narrafork-executor/main.go")}\n//go:embed image.bin\nvar image []byte\n`,
 			);
-			files.set(
-				"remote-executor/cmd/narrafork-executor/image.bin",
-				Buffer.from([0, 255, 128, 192]),
-			);
+			files.set("executor/cmd/narrafork-executor/image.bin", Buffer.from([0, 255, 128, 192]));
 		};
 		await expect(
 			collectComponentReleaseEvidence(fixture(embed, embed).options),
 		).resolves.toBeDefined();
 		const changed = fixture((files) => {
 			embed(files);
-			files.set(
-				"remote-executor/cmd/narrafork-executor/image.bin",
-				Buffer.from([0, 255, 128, 193]),
-			);
+			files.set("executor/cmd/narrafork-executor/image.bin", Buffer.from([0, 255, 128, 193]));
 		}, embed);
 		await expect(collectComponentReleaseEvidence(changed.options)).rejects.toThrow(
 			"build inputs changed",
@@ -528,13 +521,13 @@ describe("read-only executor build input reuse", () => {
 		const f = fixture((files) => {
 			files.set("package.json", '{"version":"0.9.3"}');
 			files.set("frontend/app.ts", "app-only");
-			files.set("remote-executor/README.md", "Changed docs");
+			files.set("executor/README.md", "Changed docs");
 			files.set(
-				"remote-executor/internal/testgit/helpers.go",
+				"executor/internal/testgit/helpers.go",
 				"package testgit\nfunc DifferentHelper(){}\n",
 			);
 			files.set(
-				"remote-executor/cmd/narrafork-executor/main_test.go",
+				"executor/cmd/narrafork-executor/main_test.go",
 				"package main\n// different tests\n",
 			);
 			files.set(
@@ -590,20 +583,12 @@ describe("read-only executor build input reuse", () => {
 	for (const [name, path, update] of [
 		[
 			"production Go",
-			"remote-executor/cmd/narrafork-executor/main.go",
+			"executor/cmd/narrafork-executor/main.go",
 			(s: string) => `${s}\nfunc Changed(){}\n`,
 		],
-		[
-			"Go module",
-			"remote-executor/go.mod",
-			(s: string) => `${s}\nrequire example.org/dep v2.0.0\n`,
-		],
-		["Go sums", "remote-executor/go.sum", (s: string) => `${s}\nchanged\n`],
-		[
-			"RPC protocol",
-			"remote-executor/internal/rpc/protocol.go",
-			(s: string) => s.replace("= 1", "= 2"),
-		],
+		["Go module", "executor/go.mod", (s: string) => `${s}\nrequire example.org/dep v2.0.0\n`],
+		["Go sums", "executor/go.sum", (s: string) => `${s}\nchanged\n`],
+		["RPC protocol", "executor/internal/rpc/protocol.go", (s: string) => s.replace("= 1", "= 2")],
 		[
 			"executor flags",
 			"scripts/lib/helper-build.ts",
@@ -629,16 +614,16 @@ describe("read-only executor build input reuse", () => {
 	test("production embed assets are compared, unrelated package resources excluded", async () => {
 		const embed = (files: SourceFiles) => {
 			files.set(
-				"remote-executor/cmd/narrafork-executor/main.go",
-				`${files.get("remote-executor/cmd/narrafork-executor/main.go")}\n//go:embed resources/*.txt\nvar resource string\n`,
+				"executor/cmd/narrafork-executor/main.go",
+				`${files.get("executor/cmd/narrafork-executor/main.go")}\n//go:embed resources/*.txt\nvar resource string\n`,
 			);
-			files.set("remote-executor/cmd/narrafork-executor/resources/input.txt", "embedded");
+			files.set("executor/cmd/narrafork-executor/resources/input.txt", "embedded");
 		};
 		const unchanged = fixture(embed, embed);
 		await expect(collectComponentReleaseEvidence(unchanged.options)).resolves.toBeDefined();
 		const changed = fixture((files) => {
 			embed(files);
-			files.set("remote-executor/cmd/narrafork-executor/resources/input.txt", "changed");
+			files.set("executor/cmd/narrafork-executor/resources/input.txt", "changed");
 		}, embed);
 		await expect(collectComponentReleaseEvidence(changed.options)).rejects.toThrow(
 			"build inputs changed",
@@ -744,13 +729,37 @@ describe("read-only executor build input reuse", () => {
 			true,
 		);
 	});
+	test("executor tags from before the executor/ rename are still read", async () => {
+		// Published tags keep remote-executor/ and shared/remote-executor.ts.
+		const legacy = (files: SourceFiles) => {
+			for (const [path, text] of [...files]) {
+				const moved = path.startsWith("executor/")
+					? `remote-executor/${path.slice("executor/".length)}`
+					: path === "shared/executor.ts"
+						? "shared/remote-executor.ts"
+						: undefined;
+				if (!moved) continue;
+				files.delete(path);
+				files.set(
+					moved,
+					typeof text === "string"
+						? text.replaceAll(
+								"github.com/narrafork/executor",
+								"github.com/narrafork/remote-executor",
+							)
+						: text,
+				);
+			}
+		};
+		await expect(
+			collectComponentReleaseEvidence(fixture(legacy, legacy).options),
+		).resolves.toBeDefined();
+		await expect(
+			collectComponentReleaseEvidence(fixture(() => {}, legacy).options),
+		).rejects.toThrow("Executor build inputs changed");
+	});
 	test("nested executor workspace inputs fail closed", async () => {
-		for (const path of [
-			"go.work",
-			"go.work.sum",
-			"remote-executor/go.work",
-			"remote-executor/go.work.sum",
-		]) {
+		for (const path of ["go.work", "go.work.sum", "executor/go.work", "executor/go.work.sum"]) {
 			const f = fixture((files) => files.set(path, "go 1.24.0\nuse .\n"));
 			await expect(collectComponentReleaseEvidence(f.options)).rejects.toThrow("workspace input");
 		}
@@ -758,17 +767,17 @@ describe("read-only executor build input reuse", () => {
 	test("the module root import is a production package, not an ignored dependency", async () => {
 		const root = (files: SourceFiles) => {
 			files.set(
-				"remote-executor/cmd/narrafork-executor/main.go",
-				'package main\nimport ("github.com/narrafork/remote-executor"; "github.com/narrafork/remote-executor/internal/rpc")\nfunc main(){println(executor.Root, rpc.ProtocolVersion)}\n',
+				"executor/cmd/narrafork-executor/main.go",
+				'package main\nimport ("github.com/narrafork/executor"; "github.com/narrafork/executor/internal/rpc")\nfunc main(){println(executor.Root, rpc.ProtocolVersion)}\n',
 			);
-			files.set("remote-executor/root.go", "package executor\nconst Root = 1\n");
+			files.set("executor/root.go", "package executor\nconst Root = 1\n");
 		};
 		await expect(
 			collectComponentReleaseEvidence(fixture(root, root).options),
 		).resolves.toBeDefined();
 		const changed = fixture((files) => {
 			root(files);
-			files.set("remote-executor/root.go", "package executor\nconst Root = 2\n");
+			files.set("executor/root.go", "package executor\nconst Root = 2\n");
 		}, root);
 		await expect(collectComponentReleaseEvidence(changed.options)).rejects.toThrow(
 			"build inputs changed",
@@ -836,7 +845,7 @@ describe("read-only executor build input reuse", () => {
 		const f = fixture((files) => {
 			for (let i = 0; i < 9; i++)
 				files.set(
-					`remote-executor/cmd/narrafork-executor/input${i}.go`,
+					`executor/cmd/narrafork-executor/input${i}.go`,
 					`package main\n//${i}${"x".repeat(2 * 1024 * 1024 - 40)}\n`,
 				);
 		});

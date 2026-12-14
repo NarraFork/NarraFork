@@ -5,6 +5,11 @@ import { mkdir, open, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	EXECUTOR_MANIFEST_FILENAME,
+	EXECUTOR_PLATFORMS,
+	executorPublishedFilename,
+} from "../shared/executor";
+import {
 	getHelperAssetName,
 	HELPER_CATALOG_VERSION,
 	HELPER_MANIFEST_FILENAME,
@@ -22,11 +27,6 @@ import {
 	mirrorAssetsForTarget,
 	parseMirrorAvailability,
 } from "../shared/independent-update-mirror";
-import {
-	EXECUTOR_MANIFEST_FILENAME,
-	EXECUTOR_PLATFORMS,
-	executorPublishedFilename,
-} from "../shared/remote-executor";
 import { mergeUpdateIndex, type UpdateIndexRelease } from "../shared/update-index";
 import { createApp } from "../update-server/app";
 import { getConfig, initConfig } from "../update-server/lib/config";

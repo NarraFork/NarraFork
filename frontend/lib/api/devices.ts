@@ -1,10 +1,10 @@
-import type { ExecutorPathRule } from "@shared/executor-path-rules";
 import type {
 	ExecutorInstallTarget,
 	ExecutorManifest,
 	ExecutorPlatform,
 	ExecutorPlatformInfo,
-} from "@shared/remote-executor";
+} from "@shared/executor";
+import type { ExecutorPathRule } from "@shared/executor-path-rules";
 import { request } from "./client";
 
 export type { ExecutorPathRule };

@@ -1,5 +1,6 @@
 import { chmod, copyFile, lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { type ExecutorPlatform, executorPublishedFilename } from "../../shared/executor";
 import {
 	getHelperAssetName,
 	HELPER_BINARY_MAX_BYTES,
@@ -8,7 +9,6 @@ import {
 	type HelperPlatform,
 	type HelperTool,
 } from "../../shared/helper-distribution";
-import { type ExecutorPlatform, executorPublishedFilename } from "../../shared/remote-executor";
 import { prepareRipgrepHelpers, verifyRipgrepArchitecture } from "../prepare-ripgrep-helpers";
 import { downloadHelperAsset, runHelperCommand } from "./helper-assets";
 import { windowsArm64ZstdCommand } from "./zstd-windows-arm64";
@@ -184,13 +184,13 @@ export async function buildExecutorPlatform(
 			"-trimpath",
 			"-buildvcs=false",
 			"-ldflags",
-			`-s -w -X github.com/narrafork/remote-executor/internal/buildinfo.Version=${version} -X github.com/narrafork/remote-executor/internal/buildinfo.Commit=${commit} -X github.com/narrafork/remote-executor/internal/buildinfo.BuildTime=1970-01-01T00:00:00Z`,
+			`-s -w -X github.com/narrafork/executor/internal/buildinfo.Version=${version} -X github.com/narrafork/executor/internal/buildinfo.Commit=${commit} -X github.com/narrafork/executor/internal/buildinfo.BuildTime=1970-01-01T00:00:00Z`,
 			"-o",
 			binary,
 			"./cmd/narrafork-executor",
 		],
 		{
-			cwd: join(root, "remote-executor"),
+			cwd: join(root, "executor"),
 			env: {
 				...process.env,
 				CGO_ENABLED: "0",

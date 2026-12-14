@@ -1,7 +1,7 @@
 /**
  * The local executor end to end, with the real program built from source.
  *
- * Needs Go, so it is not a `*.test.ts` file: the remote-executor workflow (which
+ * Needs Go, so it is not a `*.test.ts` file: the executor workflow (which
  * has Go) runs it explicitly with
  *   bun test ./server/lib/local-executor/__tests__/supervisor.integration.ts
  * on Linux and on its Windows runners (loopback transport, detached start).

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { EXECUTOR_MANIFEST_FILENAME } from "../../shared/executor";
 import { isValidGitHubRepository } from "../../shared/github-repository";
 import {
 	HELPER_MANIFEST_FILENAME,
@@ -16,7 +17,6 @@ import {
 } from "../../shared/independent-update-mirror";
 import { MAX_MIRROR_UPLOAD_CONCURRENCY, mirrorTransferTimeoutMs } from "../../shared/mirror-relay";
 import { isValidReleaseVersion } from "../../shared/release-version";
-import { EXECUTOR_MANIFEST_FILENAME } from "../../shared/remote-executor";
 import { REMOTE_PEER_MANIFEST_FILENAME } from "../../shared/remote-peer";
 import {
 	parseRemotePeerReleaseManifest,

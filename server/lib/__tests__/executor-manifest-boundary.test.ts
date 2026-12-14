@@ -2,13 +2,13 @@ import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { inArray } from "drizzle-orm";
 import { Hono } from "hono";
-import type { HelperSource } from "../../../shared/helper-distribution";
 import {
 	EXECUTOR_MANIFEST_FILENAME,
 	EXECUTOR_PLATFORMS,
 	type ExecutorPlatform,
 	executorPublishedFilename,
-} from "../../../shared/remote-executor";
+} from "../../../shared/executor";
+import type { HelperSource } from "../../../shared/helper-distribution";
 import { db } from "../../db";
 import { remoteDevices } from "../../db/schema";
 import { deviceRoutes } from "../../routes/devices";

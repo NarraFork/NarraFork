@@ -164,14 +164,14 @@ function protectedContextFixture() {
 		}
 		if (args[0] === "show" && args[1] === `${commit}:package.json`)
 			return JSON.stringify({ version: state.packageVersion });
-		if (args[0] === "show" && args[1] === `${commit}:remote-executor/internal/rpc/protocol.go`)
+		if (args[0] === "show" && args[1] === `${commit}:executor/internal/rpc/protocol.go`)
 			return `const ProtocolVersion = ${state.protocolVersion}\n`;
 		if (args[0] === "show") {
 			const [sourceCommit, path] = (args[1] ?? "").split(":");
 			if (
 				[
 					"scripts/lib/helper-build.ts",
-					"shared/remote-executor.ts",
+					"shared/executor.ts",
 					".github/workflows/helpers-release.yml",
 				].includes(path ?? "")
 			) {
@@ -332,7 +332,7 @@ describe("new executor trusted-control recipe parity", () => {
 		for (const sha of [commit, f.environment.GITHUB_SHA])
 			for (const path of [
 				"scripts/lib/helper-build.ts",
-				"shared/remote-executor.ts",
+				"shared/executor.ts",
 				".github/workflows/helpers-release.yml",
 			])
 				expect(f.state.gitCalls).toContainEqual(["show", `${sha}:${path}`]);
@@ -392,7 +392,7 @@ const logs = [];
 const log = console.log;
 console.log = (...args) => logs.push(args.join(" "));
 const artifact = Buffer.from("executor version ${componentVersions.executor.version}");
-const isArtifact = (path) => /remote-executor[/\\\\]dist[/\\\\]narrafork-executor-linux-amd64$/.test(String(path));
+const isArtifact = (path) => /executor[/\\\\]dist[/\\\\]narrafork-executor-linux-amd64$/.test(String(path));
 mock.module("node:fs", () => ({ ...fs,
  existsSync: (path) => isArtifact(path) || exists(path),
  statSync: (path) => isArtifact(path) ? {size: artifact.length} : stat(path),
