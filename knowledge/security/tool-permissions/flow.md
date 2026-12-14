@@ -37,7 +37,7 @@ keywords:
   - 待批权限
   - 应急批准
 status: draft
-verified_at: 992f23f0410429e007e9eb023156a10d8aa7c00b
+verified_at: aa85099f1395964135423961bb4d3bbef84bcbb3
 ---
 # 审批流程
 
@@ -51,6 +51,7 @@ Agent 每次调用工具前都经过 `narrator-permission.ts:handlePermission`�
 - 各模式的处理：`bypassPermissions` 放行；`dontAsk` 拒绝所有需要询问的；`readOnly` 拒绝写；`acceptEdits` 自动放行编辑类。
 - `ExitPlanMode`、`AskUserQuestion` 始终询问（`ALWAYS_ASK_TOOLS`）；异步提问和只撤回的提问不需要审批。
 - 路由类工具必须带冻结的执行目标上下文，缺失或校验失败即 deny（`handlePermission` 的 `freezePermissionExecutionContext` 段）；工具调用记录有歧义或缺失也 deny。
+- `Agent` 不是路由类工具，没有冻结上下文。会话在远程设备上时，`loadSubagentDecisionDirectory` 从会话的工作区上下文取设备目录，按设备语法算出子代理将用的目录（`execution/subagent-directory.ts:subagentDecisionDirectory`，与工具本身同一算法），判定和审批提示都比这对目录；目录无法确定时按「不同目录」处理。首次判定与启动前复核（`recheckFinalToolExecutionPermission`）取同一结果。团队工作项 worktree 的放行仍按服务器路径比较，因为 worktree 在服务器上。
 - 权限请求记录在 `narrator_tool_calls`（含 `permissionDecidedBy`、`permissionDecisionReason`），不另设表。叙述者被中止时，待批请求按 `permissionDecidedBy: "aborted"` 记失败并 deny。
 - 挂起中的请求没有整体超时：`handlePermission` 末段的 Promise 只由用户决定、策略重算或叙述者中止解除；代码注释说明等待是持久的，检查点会把它存成 `pending_permission` 续接，替换进程后按存下的输入重新提供。CLAUDE.md 里“5 分钟超时”不适用于普通权限请求；5 分钟 TTL 只属于危险确认令牌和规则申请，见 [反思门](reflection.md)、[规则与执行策略](rules.md)，问题反思的倒计时也在反思门里。
 - 受保护路径：`lib/fs-secret-paths.ts:isSecretPlatformPath`（NarraFork 数据目录里的密钥与私有请求录制等）在判定里直接 deny；`isSecretUserPath` 另拒绝用户主目录下的 `.ssh`、`.aws`、`.gnupg`、`.kube`。两者都同时按字面路径与真实路径（符号链接解析后）判断；同一份名单也被 `routes/fs.ts` 与 git 工作区访问等复用。

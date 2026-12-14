@@ -27,7 +27,7 @@ keywords:
   - executionTargetsJson
   - SwitchDevice
 status: draft
-verified_at: ae7c9e6685d33c60738fe863d1ebb391940d3c5d
+verified_at: aa85099f1395964135423961bb4d3bbef84bcbb3
 ---
 # 执行后端
 
@@ -52,7 +52,7 @@ verified_at: ae7c9e6685d33c60738fe863d1ebb391940d3c5d
 - `server/lib/agent/execution/backend.ts`：接口。
 - `registry.ts`、`tool-backend.ts`：选择规则。
 - `local-backend.ts`：本机实现。
-- `subagent-directory.ts`：远程会话里 Agent 子代理在设备上的目录（设备语法，不用宿主 `node:path`）。
+- `subagent-directory.ts`：远程会话里 Agent 子代理在设备上的目录（设备语法，不用宿主 `node:path`），以及审批比较用的同一对目录（`subagentDecisionDirectory`）。
 - 测试：`execution/__tests__/registry.test.ts`、`path-semantics.test.ts`、`device-auth.test.ts`、`durable-service.test.ts`、`subagent-directory.test.ts`
 - `server/lib/tool-execution-target-projection.ts`：工具调用记录的执行目标有两份（结构化的 `executionTargetsJson` 计划，和更早的平铺列 `executionDeviceId`/`executionCwd`…），`toolCallWithExecutionTargets` 是把它们还原成 API 形状（`ApiExecutionTarget`）的唯一入口，按叙述者的消息视图与全局执行日志都走它，`selectionSource` 取 `explicit` / `session_default` / `local_default`。
 - 设备侧：`server/services/device-connection-service.ts` 把远程设备注册成后端并注入解析器；设备令牌互证见 `device-auth.ts`。
