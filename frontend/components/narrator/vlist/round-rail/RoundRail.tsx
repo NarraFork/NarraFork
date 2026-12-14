@@ -253,8 +253,10 @@ export function RoundRail({
 		startX: number;
 		startY: number;
 		startedAt: number;
-		/** 手指曾经离开按下点超过轻点范围：之后再回原处也不算轻点。 */
+		/** 手指曾经离开按下点超过轻点范围、或预览换过轮：之后再回原处也不算轻点。 */
 		moved: boolean;
+		/** 按下时预览的那一轮；预览一旦换轮就是在拖，松手要跳，不能当轻点弹列表。 */
+		startSeq: number | null;
 	} | null>(null);
 	const [scrubbing, setScrubbing] = React.useState(false);
 	const [scrubCancel, setScrubCancel] = React.useState(false);
@@ -483,6 +485,8 @@ export function RoundRail({
 			const state = wheelStateRef.current;
 			const list = roundsRef.current;
 			const start = Math.min(state.maxStart, Math.max(0, state.start + direction));
+			// 越界翻过页就一定是在拖，松手要跳。
+			if (scrubRef.current) scrubRef.current.moved = true;
 			if (start !== state.start) {
 				const seq = list[start]?.seq;
 				if (seq !== undefined) setRailStartSeq(seq);
@@ -520,8 +524,15 @@ export function RoundRail({
 	const updateScrub = (clientX: number, clientY: number) => {
 		const scrub = scrubRef.current;
 		if (!scrub) return;
-		scrub.y = clientY;
+		moveScrub(clientX, clientY);
 		if (!isScrubTap(clientX - scrub.startX, clientY - scrub.startY, 0)) scrub.moved = true;
+		if (scrub.startSeq !== null && hoverSeqRef.current !== scrub.startSeq) scrub.moved = true;
+	};
+
+	const moveScrub = (clientX: number, clientY: number) => {
+		const scrub = scrubRef.current;
+		if (!scrub) return;
+		scrub.y = clientY;
 		cancelHoverClose();
 		const railRect = railRef.current?.getBoundingClientRect();
 		setScrubCancel(railRect ? isScrubCancelled(clientX, railRect.right) : false);
@@ -660,9 +671,11 @@ export function RoundRail({
 						startY: event.clientY,
 						startedAt: performance.now(),
 						moved: false,
+						startSeq: null,
 					};
 					setScrubbing(true);
 					updateScrub(event.clientX, event.clientY);
+					if (scrubRef.current) scrubRef.current.startSeq = hoverSeqRef.current;
 				}}
 				onPointerMove={(event) => {
 					if (scrubRef.current) {

@@ -279,6 +279,37 @@ describe("RoundRail 触屏拖动（DOM）", () => {
 		act(() => root.unmount());
 	});
 
+	it("拖得很短但预览已换轮：按拖动处理，松手跳转，不弹列表", () => {
+		const { dom, container, root, railButton, tickY, pointer } = setup();
+		const jumped: string[] = [];
+		act(() => {
+			root.render(
+				<RoundRail
+					rounds={[1, 2, 3, 4, 5].map(round)}
+					activeIndex={0}
+					onJumpToRound={(r) => jumped.push(r.messageId)}
+					favorites={new Set()}
+					tapToOpen
+				/>,
+			);
+		});
+		// 节距 10px：往下 6px 已越过中线，预览换到下一轮，但位移仍在轻点范围内。
+		pointer("pointerdown", tickY(2));
+		pointer("pointermove", tickY(2) + 6);
+		pointer("pointerup", tickY(2) + 6);
+		expect(jumped).toEqual(["m4"]);
+		act(() => {
+			railButton().dispatchEvent(
+				Object.assign(new dom.window.Event("click", { bubbles: true }), {
+					detail: 1,
+					clientY: tickY(3),
+				}),
+			);
+		});
+		expect(container.querySelector("[role='listbox']")).toBeNull();
+		act(() => root.unmount());
+	});
+
 	it("鼠标按下不进入拖动（桌面仍是悬停 + 点击）", () => {
 		const { root, railButton, tickY, pointer } = setup();
 		act(() => {
