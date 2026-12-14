@@ -260,9 +260,10 @@ export interface ExecParams {
 	env?: Record<string, string | undefined>;
 	signal?: AbortSignal;
 	/**
-	 * Wall-clock budget of a foreground command, which the caller enforces itself.
-	 * A remote backend sizes its one-shot executor deadline to it (never below
-	 * `devices.rpcTimeoutMs`), so the executor does not kill the command first.
+	 * Longest wall-clock budget a foreground command can reach, which the caller
+	 * enforces itself (including any extension while it runs). A remote backend
+	 * sizes its one-shot executor deadline to it (never below `devices.rpcTimeoutMs`),
+	 * so the executor does not kill the command first.
 	 * Background commands give theirs in `backgroundSession.timeoutMs` instead.
 	 */
 	timeoutMs?: number;

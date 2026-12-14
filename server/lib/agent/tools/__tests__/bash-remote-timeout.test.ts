@@ -52,8 +52,11 @@ function context(backend: ExecutionBackend): ToolContext {
 	};
 }
 
+// The longest a foreground timeout can be extended to while the command runs.
+const MAX_FOREGROUND_TIMEOUT_MS = 86_400_000;
+
 describe("foreground Bash on a remote device", () => {
-	test("hands the tool's timeout to the backend", async () => {
+	test("hands the backend the longest timeout the command can be extended to", async () => {
 		const seen: ExecParams[] = [];
 		const result = await bashTool.execute(
 			{ command: "sleep 135", timeout: 200_000 },
@@ -61,12 +64,12 @@ describe("foreground Bash on a remote device", () => {
 		);
 		expect(result.isError).toBeFalsy();
 		expect(seen).toHaveLength(1);
-		expect(seen[0]?.timeoutMs).toBe(200_000);
+		expect(seen[0]?.timeoutMs).toBe(MAX_FOREGROUND_TIMEOUT_MS);
 	});
 
-	test("hands the default timeout when none is given", async () => {
+	test("hands the same cap when the default timeout applies", async () => {
 		const seen: ExecParams[] = [];
 		await bashTool.execute({ command: "true" }, context(remoteBackend(seen)));
-		expect(seen[0]?.timeoutMs).toBe(120_000);
+		expect(seen[0]?.timeoutMs).toBe(MAX_FOREGROUND_TIMEOUT_MS);
 	});
 });
