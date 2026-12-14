@@ -71,6 +71,13 @@ describe("RoundRail 触屏拖动（DOM）", () => {
 		globalThis.requestAnimationFrame = raf;
 		(dom.window as unknown as { requestAnimationFrame: typeof raf }).requestAnimationFrame = raf;
 		const container = dom.document.getElementById("root")!;
+		// linkedom 没有 scrollIntoView / focus 的实现：列表打开时会把当前轮滚进视野并聚焦。
+		const proto = dom.HTMLElement.prototype as unknown as {
+			scrollIntoView?: () => void;
+			focus?: () => void;
+		};
+		proto.scrollIntoView = () => {};
+		if (typeof proto.focus !== "function") proto.focus = () => {};
 
 		// 量尺寸：按当前 translateY 算出每根横条在屏幕上的位置。
 		const strip = () => container.querySelector<HTMLElement>("span[style*='translateY']");
