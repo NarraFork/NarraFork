@@ -187,7 +187,7 @@ export const REVIEW_READ_ONLY_BASH_DESCRIPTION =
 interface BashExecution {
 	start(
 		signal: AbortSignal,
-		options?: Pick<ExecParams, "durableService" | "backgroundSession">,
+		options?: Pick<ExecParams, "durableService" | "backgroundSession" | "timeoutMs">,
 	): Promise<ExecHandle>;
 	cancelUndispatched(): void;
 }
@@ -235,6 +235,7 @@ async function prepareBashExecution(
 				cwd,
 				signal,
 				env: env ?? undefined,
+				...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
 				...(options?.durableService ? { durableService: options.durableService } : {}),
 				...(options?.backgroundSession ? { backgroundSession: options.backgroundSession } : {}),
 			});
@@ -527,7 +528,9 @@ export const bashTool: ToolDefinition = {
 				if (ctx.signal.aborted) forwardAbort();
 				let handle: ExecHandle;
 				try {
-					handle = await execution.start(processAbort.signal);
+					// The tool's own timer below enforces the deadline; a remote backend sizes
+					// its executor deadline to it so the executor does not kill the command first.
+					handle = await execution.start(processAbort.signal, { timeoutMs });
 				} catch (error) {
 					ctx.signal.removeEventListener("abort", forwardAbort);
 					throw error;

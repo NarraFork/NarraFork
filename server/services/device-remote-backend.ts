@@ -98,6 +98,38 @@ function remotePathsEqual(left: string, right: string, platform?: DevicePlatform
 	return pathsEqualForOS(left, right, platform?.os ?? "posix");
 }
 
+/** How long past the caller's own deadline the executor waits to kill a one-shot command. */
+export const REMOTE_EXEC_DEADLINE_GRACE_MS = 5_000;
+/** The RPC deadline adds this to the executor's, so the executor reports its own timeout first. */
+const REMOTE_EXEC_RPC_SLACK_MS = 10_000;
+/** Longest deadline a timer (and so an RPC) can hold, minus the RPC slack. */
+const MAX_REMOTE_EXEC_DEADLINE_MS = 2_147_483_647 - REMOTE_EXEC_RPC_SLACK_MS;
+
+/**
+ * The executor-side deadline of a one-shot `exec.start`.
+ *
+ * The Bash tool enforces a command's deadline itself (it can be extended or the command
+ * moved to the background while it runs), so the executor's is only a backstop and must
+ * not fire first. It covers the caller's budget plus a short grace and never drops below
+ * `devices.rpcTimeoutMs`. A background command with no budget (timeout 0) gets the
+ * longest deadline a timer can hold. Callers that give no budget keep `rpcTimeoutMs`.
+ */
+export function remoteExecDeadlineMs(params: ExecParams, rpcTimeoutMs: unknown): number {
+	const base =
+		typeof rpcTimeoutMs === "number" && Number.isFinite(rpcTimeoutMs) && rpcTimeoutMs > 0
+			? Math.floor(rpcTimeoutMs)
+			: 120_000;
+	const budget = params.backgroundSession
+		? (params.backgroundSession.timeoutMs ?? Number.POSITIVE_INFINITY)
+		: params.timeoutMs;
+	if (budget === undefined || Number.isNaN(budget) || budget <= 0)
+		return Math.min(base, MAX_REMOTE_EXEC_DEADLINE_MS);
+	return Math.min(
+		Math.max(base, budget + REMOTE_EXEC_DEADLINE_GRACE_MS),
+		MAX_REMOTE_EXEC_DEADLINE_MS,
+	);
+}
+
 export interface RemoteBackendOptions {
 	connectionGeneration: number;
 	platform?: DevicePlatform;
@@ -148,7 +180,8 @@ class RemoteExecHandle implements ExecHandle {
 			},
 			{
 				signal: this.abort.signal,
-				timeoutMs: timeoutMs + 10_000, // allow the executor to enforce its own timeout first
+				// Allow the executor to enforce its own timeout first.
+				timeoutMs: timeoutMs + REMOTE_EXEC_RPC_SLACK_MS,
 				expectedConnectionGeneration: connectionGeneration,
 				onStream: (_channel, chunk) => {
 					for (const cb of this.dataCbs) cb(chunk);
@@ -688,7 +721,9 @@ export class RemoteBackend implements ExecutionBackend {
 	async execCommand(params: ExecParams): Promise<ExecHandle> {
 		if (params.backgroundSession && this.supportsDurableExecSessions)
 			return this.startBackgroundSession(params, params.backgroundSession);
-		const timeoutMs = settings.devices?.rpcTimeoutMs ?? 120_000;
+		// One request-bound exec.start: a foreground command, or a background one on an
+		// executor without durable sessions. Its deadline follows the command's own budget.
+		const timeoutMs = remoteExecDeadlineMs(params, settings.devices?.rpcTimeoutMs);
 		return new RemoteExecHandle(
 			this.deviceId,
 			this.connectionGeneration,
