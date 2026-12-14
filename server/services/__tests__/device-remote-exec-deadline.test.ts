@@ -32,14 +32,16 @@ const generation = spyOn(deviceConnections, "getDeviceConnectionGeneration").moc
 	() => 1,
 );
 
-const originalDevices = settings.devices;
+const originalRpcTimeoutMs = settings.devices?.rpcTimeoutMs;
 
 beforeEach(() => {
 	calls.length = 0;
-	settings.devices = { ...originalDevices, rpcTimeoutMs: 120_000 };
+	// Absent settings fall back to the same 120s default.
+	if (settings.devices) settings.devices.rpcTimeoutMs = 120_000;
 });
 afterEach(() => {
-	settings.devices = originalDevices;
+	if (settings.devices && originalRpcTimeoutMs !== undefined)
+		settings.devices.rpcTimeoutMs = originalRpcTimeoutMs;
 });
 afterAll(() => {
 	sendRpc.mockRestore();
