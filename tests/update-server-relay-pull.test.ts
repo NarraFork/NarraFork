@@ -6,6 +6,11 @@ import { join } from "node:path";
 import { assertServerVerified, MirrorRelayStage } from "../scripts/lib/mirror-relay-stage";
 import { mirrorPublishedMainRelease } from "../scripts/lib/update-server-main-mirror";
 import {
+	EXECUTOR_MANIFEST_FILENAME,
+	EXECUTOR_PLATFORMS,
+	executorPublishedFilename,
+} from "../shared/executor";
+import {
 	type MirrorSnapshot,
 	mirrorAssetsForTarget,
 	parseMirrorSnapshot,
@@ -18,11 +23,6 @@ import {
 	relayReadyDirectory,
 	relayReadyPath,
 } from "../shared/mirror-relay";
-import {
-	EXECUTOR_MANIFEST_FILENAME,
-	EXECUTOR_PLATFORMS,
-	executorPublishedFilename,
-} from "../shared/remote-executor";
 import { UPDATE_INDEX_PLATFORMS } from "../shared/update-index-types";
 import { WebDavClient } from "../shared/webdav-transport";
 import { createApp } from "../update-server/app";

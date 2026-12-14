@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { EXECUTOR_MANIFEST_FILENAME, EXECUTOR_PLATFORMS } from "@shared/remote-executor";
+import { EXECUTOR_MANIFEST_FILENAME, EXECUTOR_PLATFORMS } from "@shared/executor";
 import { Hono } from "hono";
 import { buildExecutorManifest } from "../scripts/lib/executor-manifest";
 import { buildAppErrorResponse } from "../server/lib/app-error-response";

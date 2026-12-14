@@ -6,12 +6,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { EXECUTOR_PLATFORMS, type ExecutorPlatform, isExecutorPlatform } from "../shared/executor";
 import { EXECUTOR_RELEASE_VERSION } from "../shared/helper-distribution";
-import {
-	EXECUTOR_PLATFORMS,
-	type ExecutorPlatform,
-	isExecutorPlatform,
-} from "../shared/remote-executor";
 import { resolveBuildGitHubRepository } from "./lib/build-repository";
 import { validateGitHubRepository } from "./lib/github-release";
 

@@ -56,7 +56,7 @@ test("real executor process -> authenticated WS RPC -> authorized raw service; n
 		const realHome = dirname(testEnvironment.realNarraforkHome);
 		const build = await safeSpawn({
 			cmd: ["go", "build", "-o", binary, "./cmd/narrafork-executor"],
-			cwd: resolve(import.meta.dir, "../../remote-executor"),
+			cwd: resolve(import.meta.dir, "../../executor"),
 			env: {
 				...process.env,
 				GOCACHE: join(realHome, ".cache/go-build"),

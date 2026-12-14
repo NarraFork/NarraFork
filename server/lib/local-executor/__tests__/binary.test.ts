@@ -19,7 +19,7 @@ async function tempDir(): Promise<string> {
 /** A minimal executor source tree. */
 async function sourceTree(): Promise<string> {
 	const root = await tempDir();
-	const base = join(root, "remote-executor");
+	const base = join(root, "executor");
 	await mkdir(join(base, "cmd/narrafork-executor"), { recursive: true });
 	await mkdir(join(base, "dist"), { recursive: true });
 	await writeFile(join(base, "go.mod"), "module example\n");
@@ -50,17 +50,14 @@ describe("executor source digest", () => {
 		const base = await executorSourceDigest(root, p);
 		expect(await executorSourceDigest(root, p)).toBe(base);
 		// Tests, build output and other files do not change the program.
-		await writeFile(
-			join(root, "remote-executor/cmd/narrafork-executor/main_test.go"),
-			"package main",
-		);
-		await writeFile(join(root, "remote-executor/dist/narrafork-executor"), "old build");
-		await writeFile(join(root, "remote-executor/README.md"), "docs");
+		await writeFile(join(root, "executor/cmd/narrafork-executor/main_test.go"), "package main");
+		await writeFile(join(root, "executor/dist/narrafork-executor"), "old build");
+		await writeFile(join(root, "executor/README.md"), "docs");
 		expect(await executorSourceDigest(root, p)).toBe(base);
 		// A source change, or another platform, does.
 		expect(await executorSourceDigest(root, { goos: "darwin", goarch: "arm64" })).not.toBe(base);
 		await writeFile(
-			join(root, "remote-executor/cmd/narrafork-executor/main.go"),
+			join(root, "executor/cmd/narrafork-executor/main.go"),
 			"package main\nfunc main() { println() }\n",
 		);
 		expect(await executorSourceDigest(root, p)).not.toBe(base);
@@ -145,7 +142,7 @@ describe.if(unixHost)("resolving the local executor", () => {
 		expect(second).toEqual(first);
 		expect(builds).toBe(1);
 		await writeFile(
-			join(root, "remote-executor/cmd/narrafork-executor/main.go"),
+			join(root, "executor/cmd/narrafork-executor/main.go"),
 			"package main\nfunc main() { println() }\n",
 		);
 		const changed = await resolveLocalExecutorBinary({

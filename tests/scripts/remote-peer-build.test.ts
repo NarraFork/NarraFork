@@ -39,7 +39,7 @@ describe("independent remote-peer build recipe", () => {
 			expect(recipe.args.join(" ")).toContain(
 				remotePeerPublishedFilename(identity.version, platform),
 			);
-			expect(recipe.args.join(" ")).not.toContain("remote-executor");
+			expect(recipe.args.join(" ")).not.toContain("executor");
 			expect(recipe.args.join(" ")).not.toContain("native");
 		});
 	test("untrusted versions and source identities cannot inject build arguments", () => {

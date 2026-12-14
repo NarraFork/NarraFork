@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { EXECUTOR_PLATFORMS, executorPublishedFilename } from "./executor";
 import {
 	COMPONENT_VERSIONS,
 	createHelperDistributionDependencies,
@@ -17,7 +18,6 @@ import {
 	parseHelperDistributionDependencies,
 	parseHelperManifest,
 } from "./helper-distribution";
-import { EXECUTOR_PLATFORMS, executorPublishedFilename } from "./remote-executor";
 
 function catalog() {
 	return {

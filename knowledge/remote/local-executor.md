@@ -12,22 +12,22 @@ anchors:
   - server/lib/local-executor/__tests__/supervisor.test.ts
   - server/lib/local-executor/__tests__/supervisor.integration.ts
   - server/services/__tests__/device-connection-local.test.ts
-  - remote-executor/internal/session/store_lock_unix.go
-  - remote-executor/internal/session/store_lock_windows.go
-  - remote-executor/internal/session/handoff.go
-  - remote-executor/internal/session/handoff_exec_unix.go
-  - remote-executor/internal/session/handoff_exec_other.go
-  - remote-executor/internal/handlers/fdreader_unix.go
-  - remote-executor/internal/handlers/readable_*.go
-  - remote-executor/internal/handlers/childwait_*.go
-  - remote-executor/internal/handlers/reexec.go
-  - remote-executor/internal/handlers/reexec_test.go
-  - remote-executor/internal/handlers/handoff_*_test.go
-  - remote-executor/internal/handlers/handoff_unix_test.go
-  - remote-executor/cmd/narrafork-executor/reexec.go
-  - remote-executor/cmd/narrafork-executor/detach*.go
-  - remote-executor/internal/transport/listen.go
-  - remote-executor/cmd/narrafork-executor/reexec_test.go
+  - executor/internal/session/store_lock_unix.go
+  - executor/internal/session/store_lock_windows.go
+  - executor/internal/session/handoff.go
+  - executor/internal/session/handoff_exec_unix.go
+  - executor/internal/session/handoff_exec_other.go
+  - executor/internal/handlers/fdreader_unix.go
+  - executor/internal/handlers/readable_*.go
+  - executor/internal/handlers/childwait_*.go
+  - executor/internal/handlers/reexec.go
+  - executor/internal/handlers/reexec_test.go
+  - executor/internal/handlers/handoff_*_test.go
+  - executor/internal/handlers/handoff_unix_test.go
+  - executor/cmd/narrafork-executor/reexec.go
+  - executor/cmd/narrafork-executor/detach*.go
+  - executor/internal/transport/listen.go
+  - executor/cmd/narrafork-executor/reexec_test.go
   - shared/executor-protocol/executor.ts
 keywords:
   - 本地执行器
@@ -91,12 +91,12 @@ verified_at: c21d74fff16aad3b8372c5d10716691ccadb123b
 ## 从哪读起
 - `server/lib/local-executor/supervisor.ts`：目录、令牌、探测、拉起、看护。
 - `server/services/device-connection-service.ts`：`startLocalExecutorDial`、`registerLocalConnection`、`publishConnection`。
-- `remote-executor/internal/session/store.go`：`NewDiskStore` 的锁。
+- `executor/internal/session/store.go`：`NewDiskStore` 的锁。
 
 ## 改它时
-- 单元测试 `supervisor.test.ts`（注入假进程、假 socket）和 `device-connection-local.test.ts`（Unix socket 上的假执行器走真握手）在常规测试里跑；`supervisor.integration.ts` 用源码构建的真执行器跑拉起、会话、重启后复用、被杀后重拉，需要 Go，所以不叫 `*.test.ts`，由 remote-executor 工作流显式运行（`bun test ./server/lib/local-executor/__tests__/supervisor.integration.ts`，Linux 上和 Windows 原生任务里各跑一次；原地升级那条只在 Unix 跑；并行接替那两条（正常排空、前任被杀后在原槽位重启并回放）在所有平台跑，非 Windows 上隐藏 `executor.reexec.v1`、用 Windows 的监听方式模拟）；Windows 原生任务另跑 `transport` 的 `ListenFile` 测试和 `cmd/narrafork-executor` 的 `WindowsDetach` 测试（辅助进程把自己放进 kill-on-close 的 Job 后经 `detach` 拉起执行器再退出，检查执行器仍在监听；Job 不许脱离时报告 `breakaway: false`）；`background-bash-local-executor.integration.ts`（同一工作流）跑本地后台命令的环境与退出码、停止、重启后重新附着；其中原地升级用同一份源码链接两个版本号得到两个不同程序，检查 pid 不变、新版本应答、两个会话输出完整、退出码照常。
+- 单元测试 `supervisor.test.ts`（注入假进程、假 socket）和 `device-connection-local.test.ts`（Unix socket 上的假执行器走真握手）在常规测试里跑；`supervisor.integration.ts` 用源码构建的真执行器跑拉起、会话、重启后复用、被杀后重拉，需要 Go，所以不叫 `*.test.ts`，由 executor 工作流显式运行（`bun test ./server/lib/local-executor/__tests__/supervisor.integration.ts`，Linux 上和 Windows 原生任务里各跑一次；原地升级那条只在 Unix 跑；并行接替那两条（正常排空、前任被杀后在原槽位重启并回放）在所有平台跑，非 Windows 上隐藏 `executor.reexec.v1`、用 Windows 的监听方式模拟）；Windows 原生任务另跑 `transport` 的 `ListenFile` 测试和 `cmd/narrafork-executor` 的 `WindowsDetach` 测试（辅助进程把自己放进 kill-on-close 的 Job 后经 `detach` 拉起执行器再退出，检查执行器仍在监听；Job 不许脱离时报告 `breakaway: false`）；`background-bash-local-executor.integration.ts`（同一工作流）跑本地后台命令的环境与退出码、停止、重启后重新附着；其中原地升级用同一份源码链接两个版本号得到两个不同程序，检查 pid 不变、新版本应答、两个会话输出完整、退出码照常。
 - 测试里在同一进程重开同一个状态目录模拟重启，要先 `exitProcess`（关掉前一个 store 的锁），见 `store_test.go`。
-- 交接测试（`handoff_unix_test.go`：同进程里用第二个管理器接管同一批描述符和 pid；`handoff_exec_unix_test.go`：测试二进制真的 exec 成自己）检查每个字节恰好一次、退出码、冻结期间的退出、截止时间、放弃交接后恢复。测试名都以 `Handoff` 开头，remote-executor 工作流的 macOS 原生任务按这个名字跑它们。
+- 交接测试（`handoff_unix_test.go`：同进程里用第二个管理器接管同一批描述符和 pid；`handoff_exec_unix_test.go`：测试二进制真的 exec 成自己）检查每个字节恰好一次、退出码、冻结期间的退出、截止时间、放弃交接后恢复。测试名都以 `Handoff` 开头，executor 工作流的 macOS 原生任务按这个名字跑它们。
 - 改交接内容的格式要升 `session.HandoffVersion`：旧程序会拒绝 exec 进格式不同的新程序。
 
 ## 相关

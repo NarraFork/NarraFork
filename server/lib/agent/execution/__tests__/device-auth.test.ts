@@ -2,7 +2,7 @@
  * Cross-language fixed-vector tests for the nonce/HMAC device auth implementation.
  *
  * These vectors are derived with the same Python reference script used to
- * generate the Go constants in remote-executor/internal/rpc/auth_vectors_test.go.
+ * generate the Go constants in executor/internal/rpc/auth_vectors_test.go.
  * Both test suites must agree exactly — a divergence means the two implementations
  * would fail to authenticate against each other.
  *

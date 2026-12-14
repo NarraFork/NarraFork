@@ -517,7 +517,7 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 		type: "number",
 	},
 
-	// ── devices（远端执行器）───────────────────────────────────────────
+	// ── devices（远程设备上的执行器）───────────────────────────────────────────
 	"devices.globalDefaultDeviceId": {
 		desc: "全局默认执行设备 id。为空/null 表示在本地服务器执行。叙述者可用 SwitchDevice 覆盖。",
 		type: "string",
@@ -1076,7 +1076,7 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 
 	// ── update ──────────────────────────────────────────────────────────
 	"update.proxy.mode": {
-		desc: "软件更新、版本说明及 rg/zstd/远程执行器清单与二进制请求的代理策略。缺省或 default 继承全局 proxy；不改变更新来源或 TLS 校验。",
+		desc: "软件更新、版本说明及 rg/zstd/执行器清单与二进制请求的代理策略。缺省或 default 继承全局 proxy；不改变更新来源或 TLS 校验。",
 		type: "string",
 		valid: '"default" | "direct" | "system" | "custom"',
 	},

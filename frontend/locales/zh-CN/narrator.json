@@ -1901,7 +1901,7 @@
 	"fileEditor.receiptNotApplied": "旧上传已确认未提交。保留的草稿未作改变。",
 	"fileEditor.receiptFailed": "旧保存未提交：{{message}}",
 	"fileEditor.readOnly": "只读",
-	"fileEditor.durable_executor_unavailable": "请升级远程 executor 以启用持久化编辑保存。当前文件保持只读。",
+	"fileEditor.durable_executor_unavailable": "请升级此设备上的执行器以启用持久化编辑保存。当前文件保持只读。",
 	"fileEditor.missingContext": "缺少叙述者上下文，无法安全打开此文件。",
 	"fileEditor.search": "查找 / 替换",
 	"fileEditor.searchInvalidRegex": "正则表达式无效",

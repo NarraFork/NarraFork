@@ -87,8 +87,8 @@ verified_at: f40a2e6c9f3dc46bde16d655f8e526057157711c
 - 改 dtach 恢复或关闭语义：`dtach-recovery-probe.test.ts`、`services/__tests__/terminal-startup-recovery.test.ts`；不变量：dtach 终端关闭服务时不杀会话、DB 状态保持 `running`，恢复探测失败保留状态而不是删除。
 - 改缓冲：`buffer-manager.test.ts`（含 "durable read anchors"）；快照锚点的行号依赖快照按行原样恢复 normal 缓冲，改序列化方式要重新验证；订阅回放的读取游标和布局快照有数量/字节上限，别去掉。`streamSeq` 只能记 xterm 已解析的位置，否则重启续读会重复或漏掉输出。
 - 删除叙述者（`narrator-service.ts:remove`）在同一事务里给它带执行器会话的终端行写停止记录（`executor_session_cleanups`，端点为设备或 `local-executor`）再删行，提交后 `terminalService.releaseDeletedTerminals` 停止读取并删缓冲、逐个 `stopExecutorSession`；执行器不在线时记录保留到它回来。
-- 改本机执行器终端：`terminal-executor-session.test.ts` 的 local 分组（创建、恢复、不可用与打开失败时回退、设置关闭、pid）；用真执行器的端到端在 `terminal-local-executor.integration.ts`（需要 Go，由 remote-executor 工作流显式运行）。测试 preload 把 `workspace.localExecutor` 关掉，免得普通测试拉起真执行器进程。
-- 改执行器会话终端：`remote-session.test.ts`（断线续读、输入只执行一次、缺口先于提示、打开回复丢失后接管）、`terminal-executor-session.test.ts`（启动续读、关闭只脱离、离线停止的持久化与重试、退出先落盘再释放、缺口暂存输出在退出前写回、关闭先记停止再标记退出、创建分支）；不变量：执行器会话只在本地最终状态落盘后才释放，清理记录只在执行器确认后删除。协议两端要和 `remote-executor/internal/session/` 一致，见 [设备与远程执行](../remote/devices.md)。
+- 改本机执行器终端：`terminal-executor-session.test.ts` 的 local 分组（创建、恢复、不可用与打开失败时回退、设置关闭、pid）；用真执行器的端到端在 `terminal-local-executor.integration.ts`（需要 Go，由 executor 工作流显式运行）。测试 preload 把 `workspace.localExecutor` 关掉，免得普通测试拉起真执行器进程。
+- 改执行器会话终端：`remote-session.test.ts`（断线续读、输入只执行一次、缺口先于提示、打开回复丢失后接管）、`terminal-executor-session.test.ts`（启动续读、关闭只脱离、离线停止的持久化与重试、退出先落盘再释放、缺口暂存输出在退出前写回、关闭先记停止再标记退出、创建分支）；不变量：执行器会话只在本地最终状态落盘后才释放，清理记录只在执行器确认后删除。协议两端要和 `executor/internal/session/` 一致，见 [设备与远程执行](../remote/devices.md)。
 - 新增终端 REST 路由要经 `terminal-access.ts` 判断权限，不要只看登录。
 
 ## 相关

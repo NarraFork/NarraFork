@@ -1,5 +1,5 @@
 /**
- * Remote executor install script generation.
+ * Install script generation for the executor on a device.
  *
  * The device settings page hands the operator a script with the real server URL,
  * device slug, platform and expected digest already filled in, so enrollment does
@@ -34,7 +34,7 @@ import {
 	executorInstalledFilename,
 	executorPublishedFilename,
 	getExecutorPlatformInfo,
-} from "@shared/remote-executor";
+} from "@shared/executor";
 import { DEVICE_PROTOCOL_VERSION } from "./agent/execution/rpc-types";
 import { ValidationError } from "./errors";
 import { BUILD_EXECUTOR_DISTRIBUTION } from "./version";
@@ -606,7 +606,7 @@ function supervisorControlScript(input: ResolvedInput): string[] {
 	const stateDir = `${input.configDir}/${SUPERVISOR_STATE_SUBDIR}`;
 	return [
 		"#!/bin/sh",
-		"# NarraFork remote executor supervisor.",
+		"# NarraFork executor supervisor.",
 		"#",
 		"# Installed because this machine has no service manager (no running systemd).",
 		"# Keeps one executor alive, restarts it with backoff, bounds its own log.",
@@ -1146,7 +1146,7 @@ function buildUnixScript(input: ResolvedInput): string {
 				'UNIT_BEFORE=$(cat "$SERVICE_PATH" 2>/dev/null || true)',
 				`${sudo}tee "$SERVICE_PATH" >/dev/null <<'UNIT'`,
 				"[Unit]",
-				"Description=NarraFork Remote Executor",
+				"Description=NarraFork Executor",
 				"Wants=network-online.target",
 				"After=network-online.target",
 				"",
@@ -1190,7 +1190,7 @@ function buildUnixScript(input: ResolvedInput): string {
 				'UNIT_BEFORE=$(cat "$SERVICE_PATH" 2>/dev/null || true)',
 				`cat > "$SERVICE_PATH" <<UNIT`,
 				"[Unit]",
-				"Description=NarraFork Remote Executor",
+				"Description=NarraFork Executor",
 				"Wants=network-online.target",
 				"After=network-online.target",
 				"",
@@ -1292,7 +1292,7 @@ function buildUnixScript(input: ResolvedInput): string {
 
 	return [
 		"#!/bin/sh",
-		"# NarraFork remote executor installer",
+		"# NarraFork executor installer",
 		`# Device: ${input.deviceName} (${input.deviceSlug})`,
 		`# Platform: ${input.platform} · Executor v${input.executorVersion}`,
 		"#",
@@ -1561,7 +1561,7 @@ function buildWindowsScript(input: ResolvedInput): string {
 	const reverse = input.connectionMode === "reverse";
 
 	return [
-		"# NarraFork remote executor installer (PowerShell)",
+		"# NarraFork executor installer (PowerShell)",
 		`# Device: ${input.deviceName} (${input.deviceSlug})`,
 		`# Platform: ${input.platform} · Executor v${input.executorVersion}`,
 		"#",
@@ -1795,7 +1795,7 @@ function buildWindowsScript(input: ResolvedInput): string {
 					`  Unregister-ScheduledTask -TaskName ${q(serviceName)} -Confirm:$false -ErrorAction SilentlyContinue`,
 					"}",
 					"$binPath = '\"' + $binary + '\" ' + $runArgs",
-					`New-Service -Name ${q(serviceName)} -BinaryPathName $binPath -DisplayName 'NarraFork Remote Executor' -StartupType Automatic | Out-Null`,
+					`New-Service -Name ${q(serviceName)} -BinaryPathName $binPath -DisplayName 'NarraFork Executor' -StartupType Automatic | Out-Null`,
 					// Restart on failure, matching Restart=always in the systemd unit. Without
 					// this the SCM gives up after the first crash and the device silently stays
 					// offline until someone notices.

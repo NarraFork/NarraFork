@@ -58,7 +58,7 @@ describe("hand-declared bundled entries", () => {
 
 describe("version self-check", () => {
 	test("purego and its runtime-derived attribution match the executor dependency", () => {
-		const goMod = readFileSync(join(REPO_ROOT, "remote-executor", "go.mod"), "utf8");
+		const goMod = readFileSync(join(REPO_ROOT, "executor", "go.mod"), "utf8");
 		const version = goMod.match(/github\.com\/ebitengine\/purego\s+v([^\s]+)/)?.[1];
 		expect(version).toBeDefined();
 		const { entries, texts } = manifest();

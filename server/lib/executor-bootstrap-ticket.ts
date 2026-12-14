@@ -48,7 +48,7 @@ import {
 	type ExecutorPlatform,
 	getExecutorPlatformInfo,
 	isExecutorPlatform,
-} from "@shared/remote-executor";
+} from "@shared/executor";
 import { helperSourceIdentity, normalizeHelperSource } from "../../shared/helper-distribution";
 import { ValidationError } from "./errors";
 import type { ExecutorArtifactBinding } from "./executor-binaries";

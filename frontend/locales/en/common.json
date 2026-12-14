@@ -344,7 +344,7 @@
 	"licensesColAuthor": "Author",
 	"licensesViewText": "License text",
 	"licensesGroupBundled": "Bundled Components",
-	"licensesGroupBundledDescription": "Compiled into the released binaries: the Bun runtime, native helper binaries, and the Go remote executor with its modules.",
+	"licensesGroupBundledDescription": "Compiled into the released binaries: the Bun runtime, native helper binaries, and the Go executor (embedded as the local executor and published for devices) with its modules.",
 	"licensesGroupRuntime": "Runtime Dependencies",
 	"licensesGroupRuntimeDescription": "Packages reachable from the application's dependencies, including transitive ones. All of these ship in the released build.",
 	"licensesGroupDevelopment": "Development Dependencies",

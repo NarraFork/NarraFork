@@ -1,7 +1,7 @@
 ---
 id: remote.devices
 title: 设备与远程执行
-summary: 设备注册与连接、remote-executor、文件传输。
+summary: 设备注册与连接、设备上的执行器（executor）、文件传输。
 anchors:
   - server/services/device-service.ts
   - server/services/device-connection-service.ts
@@ -12,27 +12,27 @@ anchors:
   - server/routes/executor-bootstrap.ts
   - server/lib/agent/execution/device-auth.ts
   - server/lib/agent/execution/rpc-types.ts
-  - remote-executor/cmd/
-  - remote-executor/go.mod
-  - remote-executor/internal/session/
-  - remote-executor/internal/protocol/
+  - executor/cmd/
+  - executor/go.mod
+  - executor/internal/session/
+  - executor/internal/protocol/
   - shared/executor-protocol/
   - scripts/generate-executor-protocol.ts
-  - remote-executor/internal/config/
-  - remote-executor/internal/transport/listen.go
-  - remote-executor/internal/transport/listen_unix.go
-  - remote-executor/internal/transport/listen_windows.go
-  - remote-executor/internal/handlers/session.go
-  - remote-executor/internal/handlers/session_unix.go
-  - remote-executor/internal/handlers/session_windows.go
-  - remote-executor/internal/handlers/pty_windows.go
-  - remote-executor/internal/handlers/shell.go
-  - remote-executor/internal/winproc/
-  - remote-executor/internal/handlers/session_kill_linux.go
-  - remote-executor/internal/handlers/session_kill_other.go
-  - remote-executor/internal/handlers/session_kill_darwin.go
-  - remote-executor/internal/handlers/session_kill_unix_test.go
-  - remote-executor/internal/transport/session_test.go
+  - executor/internal/config/
+  - executor/internal/transport/listen.go
+  - executor/internal/transport/listen_unix.go
+  - executor/internal/transport/listen_windows.go
+  - executor/internal/handlers/session.go
+  - executor/internal/handlers/session_unix.go
+  - executor/internal/handlers/session_windows.go
+  - executor/internal/handlers/pty_windows.go
+  - executor/internal/handlers/shell.go
+  - executor/internal/winproc/
+  - executor/internal/handlers/session_kill_linux.go
+  - executor/internal/handlers/session_kill_other.go
+  - executor/internal/handlers/session_kill_darwin.go
+  - executor/internal/handlers/session_kill_unix_test.go
+  - executor/internal/transport/session_test.go
   - server/services/executor-session-cleanup.ts
   - server/services/remote-session-exec.ts
   - frontend/components/settings/DevicePathRulesEditor.tsx
@@ -56,8 +56,8 @@ anchors:
   - server/lib/helper-distribution-runtime.ts
   - server/lib/validators/devices.ts
   - shared/executor-path-rules.ts
-  - shared/remote-executor-manifest.ts
-  - shared/remote-executor.ts
+  - shared/executor-manifest.ts
+  - shared/executor.ts
   - shared/helper-distribution.ts
   - shared/windows-pe.ts
 keywords:
@@ -67,7 +67,8 @@ keywords:
   - held by the previous executor
   - 远程设备
   - 设备
-  - remote-executor
+  - executor
+  - remote-executor（旧名）
   - 执行器
   - rdev_
   - remote_devices
@@ -101,7 +102,7 @@ verified_at: fcbf4e8292f84b1dccc51e35317649af3e8f9bca
 ---
 # 设备与远程执行
 
-让叙述者的文件与命令工具在另一台机器上执行：该机器运行 Go 写的 `remote-executor`，与服务端建立 WebSocket，服务端经 RPC 调它。设备记录在 `remote_devices` 表。
+让叙述者的文件与命令工具在另一台机器上执行：该机器运行 Go 写的执行器（源码在 `executor/`，和本地执行器是同一个程序），与服务端建立 WebSocket，服务端经 RPC 调它。设备记录在 `remote_devices` 表。
 
 ## 关键规则
 - 两种连接方向（`remote_devices.connectionMode`）：`reverse`（默认，执行器拨入服务端 `/ws/device`）和 `direct`（服务端拨向 `directUrl`，断线按 2s 起翻倍、上限 60s 退避重拨，`device-connection-service.ts`）。两种方向共用同一套 RPC 逻辑（`DeviceTransport`）。
@@ -109,7 +110,7 @@ verified_at: fcbf4e8292f84b1dccc51e35317649af3e8f9bca
 - 握手：服务端与执行器各出 32 字节 nonce，互相发 HMAC 证明（key 由 tokenHash 派生，transcript 含 role），`device-auth.ts` 与 Go 侧共用格式；握手超时 10s；协议版本 `DEVICE_PROTOCOL_VERSION = 1`。`DeviceScopeError` 的码（`device-service.ts:DeviceScopeErrorCode`）：`DEVICE_SCOPE_FORBIDDEN`（`device-service.ts` 的授权检查：设备是别人私有的，或项目范围不匹配，403）；其余在 `terminal-service.ts` 创建远程终端时抛：`DEVICE_OFFLINE`（设备未连接）、`DEVICE_PTY_UNAVAILABLE`（能力未声明 `pty`）、`DEVICE_PLATFORM_UNSUPPORTED`（Windows 设备暂不支持交互终端）、`DEVICE_EXECUTOR_UPGRADE_REQUIRED`（缺 `pty.ready-stream.v1` 特性）。
 - 可用性有两条轴：项目轴（`scope: global|project`，project 设备要求项目精确匹配）和用户轴（`ownerScope: private|shared`，private 只有创建者可用）（`isDeviceAuthorized`）。设备管理（改名、轮换、吊销）仅限管理员或创建者（`canManageDevice`）；列表接口对非管理员只返回自己注册的设备。
 - direct 模式也可以监听 Unix socket：`--listen unix:/绝对路径`（`config.go:ListenUnixPath`/`validateUnixListen`，Windows 不支持，TLS 不适用，令牌和设备号照样必填）。`transport/listen_unix.go:listenUnix` 要求 socket 所在目录是本用户拥有、无组/他人权限的真目录（不存在就建成 0700，已存在但权限宽的拒绝，不替用户改），socket 设为 0600；路径上已有 socket 时先连一下：只有连接被拒（ECONNREFUSED，确实无人监听）才删掉重建；有人应答、或因其他原因连不上（比如活着的数据报 socket 回 EPROTOTYPE、权限、超时）都拒绝启动，不是 socket 的文件也拒绝。`unix:` 后面不是绝对路径时仍按 TCP 的 host:port 解析（如主机名叫 unix 的 `unix:7900`）。之上仍是同一个 HTTP/WS 服务和 HMAC 握手（`listen.go:Server.Run`）。TCP 监听可加 `--listen-file <绝对路径>`（只用于无 TLS 的 TCP，不能配 unix 或 TLS，必须同时有 `--listen`）：绑定后把实际地址和 pid 写进去（配合 `127.0.0.1:0`），正常退出时删掉仍是自己写的那份；Windows 上的本地执行器靠它连接。供本机 NarraFork 连接本地执行器用（第二期，见[本地执行器](local-executor.md)）。连接表以端点 ID 为键：设备用行 ID，本地执行器用保留 ID `local-executor`，没有设备行，握手凭据由它的 supervisor 给出（`device-connection-service.ts:startLocalExecutorDial`）。Windows 升级期间还有一个保留 ID `local-executor-predecessor`（排空中的前任执行器）：发给 `local-executor`、`params.sessionId` 在前任持有名单里的调用改发给它（`routeLocalExecutorCall`、`setLocalExecutorPredecessorSessions`；名单变化发 `device:session_routes`，`sessionEndpointOf` 告诉调用方某会话实际由哪条连接服务）。远程设备在 `supervise` 下升级时同样有前任：反连 hello 带 `draining: true` 的连接登记在 `<设备 ID>~draining`（`remotePredecessorConnectionId`）下，与设备连接并存而不替换它，也不改设备在库里的在线状态；登记后立即向它要 `session.list`，列出的会话之后的调用直接发给它（每台设备最多记 `MAX_REMOTE_PREDECESSOR_ROUTES` 条、ID 不超过 256 字符，超出的不记，调用仍靠设备的 "held" 回答转过去）；没列到的，设备回 "session held by the previous executor"（`HELD_BY_PREDECESSOR_ERROR`）时 `sendRpc` 把这次调用转给前任并记住这条路由（调用方传的连接代数属于设备连接，转发时不带）；前任此时没连着就按离线失败（`DeviceOfflineError`，不记路由，下次仍先问设备，前任走了设备就回 not found）。前任断开时忘掉它的全部路由并发 `device:session_routes`，于是等待中的读者回头再问设备；`disconnectDevice`（吊销）同时断开前任。直连（server 拨执行器）的 hello 不按 draining 处理：`supervise` 不监听。受管执行器启动时槽位已有排空标记（被重新拉起服务记录里的会话）就在第一次 hello 前把 `Client` 设为排空，免得这一次短暂的连接被当成设备的当前连接、挤掉新执行器（`main.go`）。
-- `session.*` 协议只定义一次：`shared/executor-protocol/`（Zod schema，按模块登记进 `executorProtocolRegistry`）。TS 类型用 `z.infer`，`rpc-types.ts` 只是再导出；执行器的 Go 结构体、特性/频道/方法常量由 `scripts/generate-executor-protocol.ts`（`bun run executor:protocol`）经 JSON Schema 生成到 `remote-executor/internal/protocol/*_gen.go` 并 gofmt。可选的整数生成为指针（区分"没给"和 0），`meta({ goType })` 指定 Go 类型（如退出码用 `int`）；Go 端 handler 用 `protocol.Decode` 把请求解进生成类型（未知字段忽略，类型不对报 `invalid params`），`session.Info`、`AttachResult` 就是生成类型的别名。CI 的 remote-executor 工作流跑 `--check`，生成文件过期就失败。以后迁到 Go 的部分也按模块加在这里。
+- `session.*` 协议只定义一次：`shared/executor-protocol/`（Zod schema，按模块登记进 `executorProtocolRegistry`）。TS 类型用 `z.infer`，`rpc-types.ts` 只是再导出；执行器的 Go 结构体、特性/频道/方法常量由 `scripts/generate-executor-protocol.ts`（`bun run executor:protocol`）经 JSON Schema 生成到 `executor/internal/protocol/*_gen.go` 并 gofmt。可选的整数生成为指针（区分"没给"和 0），`meta({ goType })` 指定 Go 类型（如退出码用 `int`）；Go 端 handler 用 `protocol.Decode` 把请求解进生成类型（未知字段忽略，类型不对报 `invalid params`），`session.Info`、`AttachResult` 就是生成类型的别名。CI 的 executor 工作流跑 `--check`，生成文件过期就失败。以后迁到 Go 的部分也按模块加在这里。
 - RPC 方法集由 `rpc-types.ts:RpcMethod` 定义：`fs.*`、`glob`、`grep`、`exec.*`、`git.*`、`pty.*`、`session.*`、`editor.*`、`transfer.*`。执行器通过握手上报 features，服务端按 `deviceHasFeature` 判断某能力是否可用；只有 `pty.open` 和 `session.attach` 能以长连方式调用（`device-connection-service.ts:LONG_LIVED_RPC_METHODS`，不计超时和短 RPC 并发），单设备长连 RPC 上限 256。
 - `session.open { freshEnv }`：PTY 和 exec 都认，以最小环境为底、`env` 叠在上面（调用方给的是完整环境，本机 NarraFork 终端用它，执行器启动时的旧变量不会漏进新 shell）；不带时 `env` 叠在执行器自己的环境上。
 - `SessionInfo.pid`：会话进程运行时报告它在执行器所在机器上的 pid（`manager.go:PIDReporter`，退出后不报）。
@@ -130,9 +131,9 @@ verified_at: fcbf4e8292f84b1dccc51e35317649af3e8f9bca
   - 超时以执行器为准：句柄有 `timedOut()` 时，`monitorBackgroundBash` 自己的计时延后 `EXECUTOR_DEADLINE_GRACE_MS`（30 秒）兜底，执行器报 `timedOut` 就按超时结束并保留输出；重启后接管已过期限的任务也先等执行器的结论，按时完成的仍算完成。
   - NarraFork 关机（包括不保留进程的 SIGTERM）只脱离：`registerShutdownDetach` 登记的任务在 `stopBashCollectors` 里调 `detachForShutdown()`、`BackgroundBashLifecycle.preserveTask`，不停止命令也不写终态，行保持 running，下次启动重新附着；显式 Stop 仍会停止。
   - 重启时 `recoverStaleTaskPages` 对带 `executor_session_json` 的 running bash 行（task 和 service 都算）重新附着（`recoverExecutorSessionTask`），从序号 0 重放执行器仍保留的输出，剩余超时按 `startedAt + timeoutMs` 计算；设备不在线也接管并等待；执行器已没有该会话时任务以失败结束并说明原因。
-- 执行器二进制分发是来源绑定的：`server/lib/executor-binaries.ts` 取清单并校验，`helper-binaries.ts` / `helper-distribution-runtime.ts` 负责下载缓存（同一套也分发 ripgrep 等 CLI 辅助程序），`shared/helper-distribution.ts` 定义目录与组件版本，`shared/remote-executor-manifest.ts` 校验清单；Windows 二进制用 `shared/windows-pe.ts` 校验 PE 架构。
+- 执行器二进制分发是来源绑定的：`server/lib/executor-binaries.ts` 取清单并校验，`helper-binaries.ts` / `helper-distribution-runtime.ts` 负责下载缓存（同一套也分发 ripgrep 等 CLI 辅助程序），`shared/helper-distribution.ts` 定义目录与组件版本，`shared/executor-manifest.ts` 校验清单；Windows 二进制用 `shared/windows-pe.ts` 校验 PE 架构。
 - 路径守卫规则：`remote_devices` 里存的是期望规则，真正的执行在执行器本机配置里，目的是服务端被攻破也不能扩大执行器权限（schema 注释；`PUT /:id/path-rules` 只是下发期望值）。
-- 安装：`POST /api/devices/:id/install-script` 生成一次性短期 ticket 的安装命令（平台为 `linux/darwin/windows` × `amd64/arm64`，`shared/remote-executor.ts:EXECUTOR_PLATFORMS`；ticket 机制见「改它时」）；公开路由 `/api/executor/{install,download,enroll}/:platform` 凭 ticket 工作；`enroll` 兑换 ticket 时轮换设备密钥（旧密钥立即失效），并先检查传输是否安全再消耗 ticket（`executor-bootstrap.ts`）。传输检查三种结果（`executor-enrollment-policy.ts:evaluateEnrollmentTransport`）：https 或回环地址，放行；私网 http，仅当 `settings.devices.allowPlaintextEnrollmentOnPrivateNetwork` 为真才放行（默认 false）；公网 http，永远拒绝。
+- 安装：`POST /api/devices/:id/install-script` 生成一次性短期 ticket 的安装命令（平台为 `linux/darwin/windows` × `amd64/arm64`，`shared/executor.ts:EXECUTOR_PLATFORMS`；ticket 机制见「改它时」）；公开路由 `/api/executor/{install,download,enroll}/:platform` 凭 ticket 工作；`enroll` 兑换 ticket 时轮换设备密钥（旧密钥立即失效），并先检查传输是否安全再消耗 ticket（`executor-bootstrap.ts`）。传输检查三种结果（`executor-enrollment-policy.ts:evaluateEnrollmentTransport`）：https 或回环地址，放行；私网 http，仅当 `settings.devices.allowPlaintextEnrollmentOnPrivateNetwork` 为真才放行（默认 false）；公网 http，永远拒绝。
 - 升级远端执行器：重跑安装命令。Linux 上脚本装好新程序后，若服务在运行、单元文件（自带 supervisor 则是控制脚本）没变、且没有在进程启动之后改过的 drop-in 或 drop-in 目录（`launch_settings_changed` 比较 `DropInPaths` 的 mtime 与 `ExecMainStartTimestamp`，读不到启动时间也算改过；exec 保留原进程的环境与资源限制，这些只有重启才生效），就调 `upgrade_in_place`：给执行器主进程发 `SIGUSR2`，执行器 exec 自己程序路径上现在的文件、交接会话（`cmd/narrafork-executor/upgrade_signal_unix.go`，与 `executor.reexec` 同一个 `newReexec`；路径在启动时用 `os.Executable()` 记下），重新读取配置和密钥；脚本最多等 15 秒看 `/proc/<pid>/exe` 变成新文件（`runs_installed_program`）（安装前它已指向该文件则不发信号），没换成就 `systemctl restart` / `narrafork-executor-ctl restart`。不能交接时执行器只记日志不退出；0.9.9 之前的执行器会被 SIGUSR2 结束，随后照旧重启。macOS（launchd）同样：plist 没变且 `launchctl list com.narrafork.executor` 报出 PID 时发信号，因为没有 /proc，`runs_installed_program` 改比较 lsof 列出的进程 txt 文件 inode 与已安装文件的 inode（`stat -f %i`），没换成就卸载再加载。Windows（`executor-install-script.ts:buildWindowsScript`）：反连安装的服务（system）或计划任务（user）跑 `narrafork-executor supervise --program <程序> --config … --token-file …`（下一条），前提是下载并校验过的新程序回答 `--supervise-version`（`Test-NfSupervise`；旧程序因未知参数失败，就照旧直接跑执行器）；直连安装不用 supervise（它不监听）。重跑安装时，若服务/计划任务正在运行、命令行与这次要注册的完全相同、配置目录里已有 `supervisor.json`、且现有配置的 `serverUrl`/`deviceRef` 与这次要写的相同并且没有 `listenAddr`/`stateDir`（`Test-NfSameRegistration`：执行器的状态目录由这几项决定，运行中的 supervisor 只认启动时那个，换了就要重启；读不了现有配置也算不同），就不停它：把运行中的程序改名让开（`<名>.<时间>.old.exe`，正在运行的映像可以改名），新程序放到原路径，写好（可能已轮换的）密钥和配置后在配置目录写 `upgrade-request`，最多等 60 秒看 `supervisor.json`：请求已被取走且当前槽进程的 `programSha256` 等于新程序的摘要，或报 `pendingUpgrade`（前一次升级的前任还在排空，这次排在它后面），算成功，不重新注册；没等到就删掉请求、停掉服务/计划任务，照旧重新注册并启动（会结束会话）。改名或复制失败就放回原程序、走同样的重启。其余情况（首次安装、从直接跑执行器迁移、命令行或注册目标变了、没在运行）都是停掉、替换、重新注册并启动；每次安装开头删掉不再运行的 `.old.exe`。
 - `narrafork-executor supervise --program <绝对路径> <执行器参数…>`（`cmd/narrafork-executor/supervise.go`，SCM 启动时同样作为服务运行；`narrafork-executor --supervise-version` 打印它面向安装脚本的协议版本 `superviseVersion`，安装脚本据此判断程序有没有 supervise）：在两个槽位里运行 `--program` 指向的程序，加 `--slot 0|1`，其余参数原样传给执行器（`--config` 必填，`--listen` 不支持：两个执行器不能监听同一地址，只用反连；密钥必须用 `--token-file` 给，stdin 只能读一次而每个执行器要自己读）。槽位各有自己的会话记录目录（登记目录下 `sessions` 与 `sessions-1`；不受 supervise 管的执行器用 `sessions`，所以改成受管不丢记录，`slots.go`），配置目录里有 `supervisor.json`（各槽进程的 pid、创建时间、程序 SHA-256、是否排空、当前接新工作的槽、`pendingUpgrade`、`lastError`）、`supervisor.lock`（每个安装只一个 supervisor；登记目录里另有一把同名锁，同一设备、同一状态目录的另一个配置目录起的 supervisor 也被拒绝，不会接管并在停止时杀掉别人的执行器；配置目录就是登记目录时只锁一次（`sameDir`），同一文件锁两次会失败）、`supervisor.log` 和各槽的 `executor-<n>.log`。当前槽的执行器退出就重启（10 分钟内最多 5 次）。升级：安装方在配置目录写 `upgrade-request`，supervisor 往当前槽的排空标记（登记目录下 `drain-<n>`）写 `requested`；受管执行器每秒看一次标记，看到就排空（同 `executor.drain`：不接新会话，持有的照常服务，全部释放后退出），并用 `Client.Drain` 断开重连，之后每次 hello 带 `draining: true`，再把标记改成 `draining` 加上它持有的会话 ID（每行一个，包括没写成记录的会话）确认，之后排空期间每秒按仍持有的会话改写这份列表（释放或过期的会话不再算它持有的）；supervisor 等到确认（或 15 秒）才在另一槽启动新程序，所以旧执行器下一次连接已经声明排空，不会挤掉新执行器的连接。标记先写、升级请求后删，标记就是交接进行中的持久记录：supervisor 中途重启时当前槽有标记就接着交接（`load`），不会让已不接新会话的执行器继续当当前的。新执行器对另一槽标记里列出的或记录里有的会话 ID（`peerHolds`） 回 "session held by the previous executor"（`handlers/session.go:ErrHeldByPredecessor`，open 也拒绝，以免同一会话跑两份；排空中的执行器自己不这样回），区别于表示丢失的 "session not found"。排空的执行器提前停了（崩溃、重启机器）而它的槽里还有会话记录时，supervisor 用当前程序在那个槽重新起一个，标记已在，所以一启动就排空、服务记录里的会话直到释放（最多 3 次，`maxRevivals`）；槽里没有记录了就删掉标记。前任还在排空时再收到升级请求就记 `pendingUpgrade`、等它退出再做（同时最多两代）。supervisor 重启后按 `supervisor.json` 的 pid 和创建时间接着跟踪还在跑的执行器；受管执行器拿到槽位的记录锁后还把自己的 pid 和创建时间写进登记目录的 `worker-<n>.json`，supervisor 起了新执行器、没来得及记下就停了时，重启后靠它认出这个执行器（当前槽有标记而另一槽已有在跑、未排空的执行器，说明交接已完成，直接把那一槽当当前的），不会往被锁住的槽里再起一个；起进程后立即写状态，缩小这个窗口。停止 supervisor（服务）会停掉它的执行器。反连每次握手前重读密钥文件（`config.ReloadToken`），所以排空中的执行器在重装轮换密钥后照样能重连。
 - 文件传输：控制面走 `transfer.*` RPC，数据面走二进制块帧，按偏移流式读写、写 `.part` 文件、可暂停/恢复/取消；任务持久化在 `device_transfer_tasks`，服务重启时进行中的任务被标记为暂停（`TRANSFER_RESTART_PAUSE_NOTICE`）。路由 `/:id/transfer-tasks*`。
@@ -140,7 +141,7 @@ verified_at: fcbf4e8292f84b1dccc51e35317649af3e8f9bca
 ## 从哪读起
 - `server/services/device-connection-service.ts`：连接、握手、`sendRpc`。
 - `server/services/device-remote-backend.ts`：把工具调用翻译成 RPC，经 `setRemoteBackendResolver` 接入 `lib/agent/execution/registry.ts`。
-- `remote-executor/internal/rpc`、`internal/handlers`：Go 侧分发与各方法实现；`remote-executor/README.md` 是安装说明（线索，未逐条核实）。
+- `executor/internal/rpc`、`internal/handlers`：Go 侧分发与各方法实现；`executor/README.md` 是安装说明（线索，未逐条核实）。
 - `server/routes/devices.ts`：管理 API。
 - `server/lib/agent/tools/transfer-file.ts`：`TransferFile` 工具（可后台运行，重启后可恢复）；`transfer-progress.ts` 是进度与完成摘要的纯格式化；`server/lib/crc32c.ts` 与 Go 侧同一 CRC-32C 做分块校验。
 - 前端：`frontend/routes/settings/devices.tsx`；`ExecutorInstallModal.tsx` + `executor-install-command.ts` 生成安装命令（默认基址取浏览器当前 origin，可改，`lib/device-install-url.ts`）；`DevicePathRulesEditor.tsx` 编辑路径规则（`shared/executor-path-rules.ts`：有序 allow/deny 目录前缀，最后一条匹配者生效）；`lib/device-config.ts`、`lib/api/devices.ts`。
@@ -149,12 +150,12 @@ verified_at: fcbf4e8292f84b1dccc51e35317649af3e8f9bca
 ## 改它时
 - 改远端后台 Bash 的会话路径：`device-remote-backend.ts:startBackgroundSession`、`remote-session-exec.ts`、`bash.ts:monitorBackgroundBash` 的 `afterTerminalCommitted` 调用点、`background-task-service.ts:recoverExecutorSessionTask` 要一起看；测试 `services/__tests__/background-bash-executor-session.test.ts`、`terminal/remote-session.test.ts`、Go 侧 `session_exec_unix_test.go`。不变量：会话先绑定到任务行再打开；释放只发生在终态写入之后；停止意图先落库。
 - 改 `session.*` 的参数或结果：只改 `shared/executor-protocol/session.ts`，跑 `bun run executor:protocol` 重新生成 Go，再改两侧用到新字段的代码；不要手改 `*_gen.go`。新加的字段默认可选（旧执行器/旧 NarraFork 不会发），新类型要登记进 `index.ts` 的模块列表，否则生成器报"registered but not in any module"。测试 `tests/scripts/generate-executor-protocol.test.ts`、Go 侧 `internal/protocol/protocol_test.go`。
-- 加一个 RPC 方法：`server/lib/agent/execution/rpc-types.ts:RpcMethod` + Go 侧 `remote-executor/internal/rpc`、`internal/handlers`；新能力要有 `features` 字符串并在服务端用 `deviceHasFeature` 门控，旧执行器才会得到 `DEVICE_EXECUTOR_UPGRADE_REQUIRED` 而不是直接失败（远程终端的 `pty.ready-stream.v1` 是例子，见 `terminal-service.ts`）。
+- 加一个 RPC 方法：`server/lib/agent/execution/rpc-types.ts:RpcMethod` + Go 侧 `executor/internal/rpc`、`internal/handlers`；新能力要有 `features` 字符串并在服务端用 `deviceHasFeature` 门控，旧执行器才会得到 `DEVICE_EXECUTOR_UPGRADE_REQUIRED` 而不是直接失败（远程终端的 `pty.ready-stream.v1` 是例子，见 `terminal-service.ts`）。
 - 改握手或 HMAC 转写格式：`device-auth.ts` 与 Go 侧必须同时改，并升 `DEVICE_PROTOCOL_VERSION`；`server/services/__tests__/device-connection-auth.test.ts`、`device-rpc-lifecycle.test.ts` 会拦。
 - 改授权规则：`isDeviceAuthorized` / `canManageDevice`，对应测试 `device-authorization.test.ts`、`device-session-visibility.test.ts`、`routes/__tests__/device-non-admin-authorization.test.ts`。
 - 改安装流程：`executor-bootstrap.ts`、`executor-bootstrap-ticket.ts`（ticket 有效 10 分钟、同时最多 200 张、`script`/`binary`/`token` 三种动作分别计次，`token` 只能兑换一次）、`executor-enrollment-policy.ts`；测试 `routes/__tests__/executor-bootstrap.test.ts`、`executor-enroll.test.ts`、`device-install-script-url.test.ts`、`server/lib/__tests__/executor-bootstrap-ticket.test.ts`、`executor-enrollment-policy.test.ts`、`executor-install-script.test.ts`、`tests/executor-bootstrap-e2e.test.ts`。
 - 改文件传输：`transfer.*` RPC、`device-transfer-service.ts`、`device-transfer-task-store.ts`、`TransferFile` 工具与 CRC32C 要一起看；测试 `device-transfer-paths.test.ts`、`device-transfer-tasks.test.ts`、`tools/__tests__/transfer-progress.test.ts`。
-- 不能破：令牌明文只在创建/轮换时返回一次（库里只有 SHA-256）；路径守卫的真正执行在执行器本机，服务端只下发期望值；安装时 `enroll` 先检查传输安全再消耗 ticket。Go 侧另有 `.github/workflows/remote-executor.yml` 跑执行器测试。
+- 不能破：令牌明文只在创建/轮换时返回一次（库里只有 SHA-256）；路径守卫的真正执行在执行器本机，服务端只下发期望值；安装时 `enroll` 先检查传输安全再消耗 ticket。Go 侧另有 `.github/workflows/executor.yml` 跑执行器测试。
 
 ## 相关
 - [远程访问](remote-access.md)：浏览器远程访问本服务，与本节点（服务端访问设备）方向相反。
