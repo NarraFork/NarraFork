@@ -469,6 +469,11 @@ func (r *chunkReader) Read(b []byte) (int, error) {
 		select {
 		case chunk, ok := <-r.chunks:
 			if !ok {
+				// After Close the goroutine may already have ended on the
+				// cancelled read; that error is ours, not the pipe's.
+				if r.isClosed() {
+					return 0, io.EOF
+				}
 				if r.err != nil && !errors.Is(r.err, io.EOF) {
 					return 0, r.err
 				}
@@ -482,6 +487,15 @@ func (r *chunkReader) Read(b []byte) (int, error) {
 	n := copy(b, r.rest)
 	r.rest = r.rest[n:]
 	return n, nil
+}
+
+func (r *chunkReader) isClosed() bool {
+	select {
+	case <-r.done:
+		return true
+	default:
+		return false
+	}
 }
 
 // Close ends Read at once and cancels the pipe read, so the reading goroutine
