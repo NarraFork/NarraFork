@@ -102,7 +102,7 @@
 	},
 	{
 		"name": "github.com/bmatcuk/doublestar/v4",
-		"version": "4.7.1",
+		"version": "4.10.7",
 		"license": "MIT",
 		"author": "Bob Matcuk",
 		"repository": "https://github.com/bmatcuk/doublestar",
@@ -111,9 +111,9 @@
 	},
 	{
 		"name": "github.com/coder/websocket",
-		"version": "1.8.12",
+		"version": "1.8.16",
 		"license": "ISC",
-		"author": "Anmol Sethi",
+		"author": "Coder",
 		"repository": "https://github.com/coder/websocket",
 		"textFile": "go-coder-websocket.txt",
 		"distributedVia": "Compiled into the remote executor binaries and the local executor embedded in the NarraFork executables (remote-executor/go.mod)."
@@ -129,7 +129,7 @@
 	},
 	{
 		"name": "golang.org/x/sys",
-		"version": "0.28.0",
+		"version": "0.51.0",
 		"license": "BSD-3-Clause",
 		"author": "The Go Authors",
 		"repository": "https://github.com/golang/sys",
@@ -138,7 +138,7 @@
 	},
 	{
 		"name": "github.com/ebitengine/purego",
-		"version": "0.10.2",
+		"version": "0.11.3",
 		"license": "Apache-2.0",
 		"author": "The Ebitengine Authors",
 		"repository": "https://github.com/ebitengine/purego",
@@ -147,12 +147,12 @@
 	},
 	{
 		"name": "github.com/ebitengine/purego (Go runtime-derived code)",
-		"version": "0.10.2",
+		"version": "0.11.3",
 		"license": "BSD-3-Clause",
 		"author": "The Go Authors",
 		"repository": "https://github.com/ebitengine/purego",
 		"textFile": "go-stdlib.txt",
-		"distributedVia": "Go runtime/cgo code copied by purego and compiled into the macOS remote executor and the local executor embedded in the macOS NarraFork executables; files and attribution are listed in purego v0.10.2 README External Code."
+		"distributedVia": "Go runtime/cgo code copied by purego and compiled into the macOS remote executor and the local executor embedded in the macOS NarraFork executables; files and attribution are listed in purego v0.11.3 README External Code."
 	},
 	{
 		"name": "Go standard library (remote-peer)",
