@@ -47,7 +47,7 @@ verified_at: d5149778b81995ac802b8e62a8a1660120713de6
 - `knowledge/index.md`：顶层主题列表。
 - `scripts/knowledge.ts`：`find | affected | stale | coverage | check` 五个子命令；测试在 `tests/scripts/knowledge.test.ts`。
 - `shared/knowledge-tree.ts`：纯规则（`parseNode`、`anchorMatches`、`isSourceFile`、`isNodeFile`、`indexAnchors`、`knowledgeGaps`），不读盘、不跑 git；测试在 `tests/shared/knowledge-tree.test.ts`。
-- 本树当前的顶层目录：agent、automation、collaboration、data、engineering、files、flows、frontend、git、kb、narrator、platform、remote、security（`kb/` 的节点 id 仍以 `knowledge.` 开头）。
+- 本树当前的顶层目录：agent、automation、collaboration、data、engineering、executor、files、flows、frontend、git、kb、narrator、platform、remote、security（`kb/` 的节点 id 仍以 `knowledge.` 开头）。
 
 ## 改它时
 - 改解析或判定（头部格式、锚点语法、源文件规则，在 `shared/knowledge-tree.ts`；上限与 git 部分在 `scripts/knowledge.ts`）：同步 `tests/scripts/knowledge.test.ts`、`tests/shared/knowledge-tree.test.ts` 与 `knowledge/README.md` 的约定，并让现有节点仍通过 `bun scripts/knowledge.ts check`。共享规则一改，团队 `work.ready` 的检查也跟着变（`server/services/teams/__tests__/work-item-knowledge.test.ts`）。

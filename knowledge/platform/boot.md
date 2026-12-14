@@ -75,7 +75,7 @@ verified_at: f5628c2f02cfe9e06be996d9c27c41c37f302f47
 - 平台标志集中在 `lib/platform.ts`（`IS_WINDOWS/IS_MACOS/IS_LINUX`、`IS_ANDROID`、`IS_PROOT`、`DEV_NULL`、`supportsContainers`、`--wsl=` 标志），业务代码不要自己写 `process.platform` 判断。
 - 依赖检测 `GET /api/dependencies` 刻意挂在会话认证之前（缺 git 时登录前也要能看到状态）；`POST /api/dependencies/:name/install` 仅管理员，名称只允许 `git`、`rg`（dtach 不再是依赖）；检测与按包管理器安装在 `services/dependency-service.ts`，缺 sudo 密码不算服务端故障（`routes/dependencies.ts`）。
 - 数据库启动后段（`main.ts:initializeDatabaseStartup`）：恢复发现结束后，仅在 `automaticResumeEnabled()` 时先挂载叙述者续接恢复，再后台调用 `wakeQueuedTaskNoticeRecipientsOnStartup` 补唤醒收件箱里已入队、但唤醒丢失的任务通知（见 [收件箱与唤醒](../narrator/runtime/mailbox.md)）；失败只记警告。
-- 本地执行器：启动时后台记一行它能否在本机运行（`binary.ts:describeLocalExecutorAvailability`，同时让编译产物带上内嵌的执行器），并在以前拉起过时重连它（`supervisor.ts:resumeLocalExecutorIfStarted`），失败只记警告（见[本地执行器](../remote/local-executor.md)）。
+- 本地执行器：启动时后台记一行它能否在本机运行（`binary.ts:describeLocalExecutorAvailability`，同时让编译产物带上内嵌的执行器），并在以前拉起过时重连它（`supervisor.ts:resumeLocalExecutorIfStarted`），失败只记警告（见[本地执行器](../executor/local-executor.md)）。
 - 数据库完整性检查在端口绑定后后台执行，细节见 [实例锁、完整性与重启恢复](instance-recovery.md)。
 - SQLite 下团队的后台维护经 `main.ts:startTeamDatabaseMaintenance` 逐个挂上（status、coordinator、work、overlap），关闭时统一停；coordinator 一项在后台一次性删掉旧的 `coordinator-outputs/` 落盘目录（P5，见[协调者](../collaboration/teams/coordinator.md)），不阻塞启动；P1b 删掉了服务端合并的私有 ref 清理与 PR 轮询（合并改由代理做，见[合并工作项与基线配置](../collaboration/teams/merge.md)）。
 - 关闭：SIGINT/SIGTERM/SIGHUP 与 `exit` 钩子在 `main.ts` 末尾注册，`hotOnce` 防热重载重复注册；`performGracefulShutdown` 先 `httpLifecycle.stopAccepting()`，再逐步停各生产者。干净关闭标记与锁释放见 [实例锁、完整性与重启恢复](instance-recovery.md)。

@@ -34,8 +34,7 @@ verified_at: cf135939ebf92132d5a03bc18cf391d612c36614
 
 ## 下面有什么
 
-- [设备与远程执行](devices.md)：设备注册与连接、设备上的执行器（executor）、文件传输。
+- [设备与远程执行](devices.md)：设备注册与连接、设备上的执行器（executor）、文件传输。执行器程序本身和本机的用法见[执行器](../executor/index.md)。
 - [远程访问](remote-access.md)：WebRTC 远程访问。
 - [VS Code 插件](vscode.md)：插件结构与和服务端的连接。
-- [本地执行器](local-executor.md)：本机的 Go 执行器，经 Unix socket 连接，作为执行端点（不是设备）供会话代码使用。
 - [虚拟网络中转](vnet.md)：基于 WebSocket 中转的虚拟网络（/ws/vnet），与 WebRTC 远程访问无关。

@@ -100,5 +100,5 @@ verified_at: c21d74fff16aad3b8372c5d10716691ccadb123b
 - 改交接内容的格式要升 `session.HandoffVersion`：旧程序会拒绝 exec 进格式不同的新程序。
 
 ## 相关
-- [设备与远程执行](devices.md)
+- [设备与远程执行](../remote/devices.md)
 - [构建与打包](../engineering/build.md)
