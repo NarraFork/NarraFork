@@ -19,22 +19,18 @@ function backend(fields: {
 	} as unknown as ExecutionBackend;
 }
 
-// The parent session runs on a Linux device; this server is Windows, so the session's
-// own directory here (`cwd`) is a Windows path.
-const serverCwd = "C:/Users/me/narrafork-work";
+// The parent session runs on a Linux device; its directory there is the backend's bound
+// `defaultCwd`. Its directory on this (Windows) server is never consulted.
 const linuxDevice = backend({ kind: "remote", defaultCwd: "/home/me/project" });
 
 function onLinux(workdir?: string) {
-	return resolveRemoteSubagentDirectory(() => linuxDevice, { cwd: serverCwd, workdir });
+	return resolveRemoteSubagentDirectory(() => linuxDevice, { workdir });
 }
 
 describe("resolveRemoteSubagentDirectory", () => {
 	test("a local session keeps the existing local resolution", () => {
 		const local = backend({ kind: "local" });
-		const result = resolveRemoteSubagentDirectory(() => local, {
-			cwd: "/worktree",
-			workdir: "sub",
-		});
+		const result = resolveRemoteSubagentDirectory(() => local, { workdir: "sub" });
 		expect(result).toBeNull();
 	});
 
@@ -66,36 +62,34 @@ describe("resolveRemoteSubagentDirectory", () => {
 			flavor: "windows",
 			defaultCwd: "D:\\repo",
 		});
-		const result = resolveRemoteSubagentDirectory(() => windowsDevice, {
-			cwd: "/home/me",
-			workdir: "src",
-		});
+		const result = resolveRemoteSubagentDirectory(() => windowsDevice, { workdir: "src" });
 		expect(result).toEqual({ deviceId: "win-box", cwd: "D:\\repo\\src", pathFlavor: "windows" });
 	});
 
 	test("an unknown device directory asks for an absolute workdir instead of a server path", () => {
 		const noDefault = backend({ kind: "remote", defaultCwd: null });
-		const relative = resolveRemoteSubagentDirectory(() => noDefault, {
-			cwd: serverCwd,
-			workdir: "sub",
+		const missing = { error: expect.stringContaining("absolute path") };
+		expect(resolveRemoteSubagentDirectory(() => noDefault, {})).toMatchObject(missing);
+		expect(resolveRemoteSubagentDirectory(() => noDefault, { workdir: "sub" })).toMatchObject(
+			missing,
+		);
+		const absolute = resolveRemoteSubagentDirectory(() => noDefault, { workdir: "/srv/x/../y" });
+		expect(absolute).toMatchObject({ cwd: "/srv/y" });
+	});
+
+	test("a device directory in the wrong grammar is not a base", () => {
+		const garbled = backend({ kind: "remote", defaultCwd: "C:/Users/me/work" });
+		expect(resolveRemoteSubagentDirectory(() => garbled, { workdir: "sub" })).toMatchObject({
+			error: expect.stringContaining("absolute path"),
 		});
-		expect(relative).toMatchObject({ error: expect.stringContaining("absolute path") });
-		const absolute = resolveRemoteSubagentDirectory(() => noDefault, {
-			cwd: serverCwd,
-			workdir: "/srv/x",
-		});
-		expect(absolute).toMatchObject({ cwd: "/srv/x" });
 	});
 
 	test("an unavailable remote device is an error, never a local fallback", () => {
 		const offline = () => {
 			throw new Error("device offline");
 		};
-		const remote = resolveRemoteSubagentDirectory(offline, {
-			cwd: serverCwd,
-			defaultDeviceId: "linux-box",
-		});
+		const remote = resolveRemoteSubagentDirectory(offline, { defaultDeviceId: "linux-box" });
 		expect(remote).toMatchObject({ error: expect.stringContaining("device offline") });
-		expect(resolveRemoteSubagentDirectory(offline, { cwd: "/worktree" })).toBeNull();
+		expect(resolveRemoteSubagentDirectory(offline, {})).toBeNull();
 	});
 });

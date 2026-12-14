@@ -422,12 +422,14 @@ async function launchSession(
 	// On a remote device the directory follows that device's path grammar, not this
 	// server's: a Windows server must not turn a Linux device's `/srv/app` into `C:/srv/app`.
 	const remote = resolveRemoteSubagentDirectory(() => getToolBackend(ctx), {
-		cwd: ctx.cwd,
 		defaultDeviceId: ctx.defaultDeviceId,
 		workdir,
 	});
 	if (remote && "error" in remote) return { output: remote.error, isError: true };
-	let resolvedWorkdir = remote ? remote.cwd : workdir ? resolvePath(ctx.cwd, workdir) : ctx.cwd;
+	// Team work items live on this server, so their worktrees are looked up with the
+	// server spelling, never with a device path that merely reads the same.
+	const localWorkdir = workdir ? resolvePath(ctx.cwd, workdir) : ctx.cwd;
+	let resolvedWorkdir = remote ? remote.cwd : localWorkdir;
 
 	const toolUseId = ctx.currentToolUseId;
 	if (!toolUseId) {
@@ -529,7 +531,7 @@ async function launchSession(
 				"@server/services/teams/work-items"
 			);
 			// However the workdir is spelled (a symlink, another case on Windows or macOS).
-			const item = await workItemAtWorktree(teamId, resolvedWorkdir);
+			const item = await workItemAtWorktree(teamId, localWorkdir);
 			if (item && !item.workerNarratorId) {
 				// Dependencies (`dependsOn`) are reminders only: an item starts whatever they are.
 				// The worker runs in the worktree as recorded, so later path checks match it.

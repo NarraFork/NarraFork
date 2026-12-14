@@ -116,6 +116,7 @@ const EXTRACT_SOURCE_COLUMNS = {
 	title: narrators.title,
 	cwd: narrators.cwd,
 	defaultDeviceId: narrators.defaultDeviceId,
+	workspaceDirectories: narrators.workspaceDirectories,
 	reasoningEffort: narrators.reasoningEffort,
 	fastModeOverride: narrators.fastModeOverride,
 	relaxedPlan: narrators.relaxedPlan,
@@ -229,9 +230,12 @@ export async function extractSubagentToPrimary(
 	const id = generateId();
 	const title = opts?.title?.trim() || defaultExtractTitle(source.title, subagentType, locale);
 
+	// The per-device map carries a remote subagent's directory on its device; without it
+	// the extracted session would run in the device default.
 	const workspace = {
 		cwd: source.cwd ?? null,
 		defaultDeviceId: source.defaultDeviceId ?? null,
+		workspaceDirectories: source.workspaceDirectories ?? {},
 	};
 	const admissionTargets = await narratorCreationWorkspaceTarget(workspace);
 	const newNarrator = await withWorkspaceAdmission(admissionTargets, async () => {
@@ -334,6 +338,7 @@ export async function extractSubagentToPrimary(
 							titleSlug: storedTitleSlug(title),
 							cwd: workspace.cwd,
 							defaultDeviceId: source.defaultDeviceId ?? null,
+							workspaceDirectories: workspace.workspaceDirectories,
 							createdAt: now,
 							updatedAt: now,
 						})
