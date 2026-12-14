@@ -258,6 +258,79 @@ describe("Agent task tool", () => {
 		});
 	});
 
+	// A team work item's worktree lives on the server: under a coordinator whose session runs
+	// on a remote device, its worker runs on the server in that worktree, not on the device.
+	test("a remote coordinator's team worker runs on the server", async () => {
+		runCalls.length = 0;
+		const membership = "@server/services/teams/team-membership";
+		const items = "@server/services/teams/work-items";
+		const briefing = "@server/services/teams/team-work-briefing";
+		const real = {
+			membership: { ...(await import(membership)) },
+			items: { ...(await import(items)) },
+			briefing: { ...(await import(briefing)) },
+		};
+		const worktree = "/srv/narrafork/teams/item-1";
+		mock.module(membership, () => ({ ...real.membership, coordinatedTeamId: () => "team-1" }));
+		mock.module(items, () => ({
+			...real.items,
+			workItemAtWorktree: async () => ({
+				id: "item-1",
+				branchName: "work/item-1",
+				workerNarratorId: null,
+			}),
+			worktreePathOf: () => worktree,
+			attachWorker: () => {},
+		}));
+		mock.module(briefing, () => ({ ...real.briefing, teamWorkBriefing: async () => null }));
+		try {
+			const { posixPathSemantics } = await import("../../execution/path-semantics");
+			const remote = {
+				kind: "remote",
+				deviceId: "linux-box",
+				paths: posixPathSemantics,
+				pathFlavor: "posix",
+				defaultCwd: "/home/me/project",
+			} as unknown as import("../../execution/backend").ExecutionBackend;
+			const ctx = (toolUseId: string, allowLocalExecution?: boolean): ToolContext => ({
+				narratorId: "coordinator",
+				cwd: "/srv/narrafork/sessions/coordinator",
+				defaultDeviceId: "linux-box",
+				allowLocalExecution,
+				resolveBackend: () => remote,
+				signal: new AbortController().signal,
+				locale: "en",
+				currentToolUseId: toolUseId,
+				toolCallBinding: { toolCallId: `${toolUseId}-row`, attempt: 1 },
+				updateExecutionLease: {
+					kind: "ordinary",
+					setNarratorId: mock(() => {}),
+					transfer: mock(() => true),
+					release: mock(() => {}),
+				},
+				requestPermission: async () => ({ behavior: "allow" }),
+			});
+			const input = { prompt: "do the item", description: "worker", workdir: worktree };
+
+			const result = await agentTool.execute(input, ctx("agent-team-worker"));
+			expect(result.isError).toBeFalsy();
+			expect(runCalls[0]).toMatchObject({
+				cwd: worktree,
+				device: { deviceId: "local", cwd: worktree, localCwd: worktree },
+			});
+
+			// A session that may not run on the server gets no worker there.
+			runCalls.length = 0;
+			const refused = await agentTool.execute(input, ctx("agent-team-refused", false));
+			expect(refused.isError).toBe(true);
+			expect(runCalls).toHaveLength(0);
+		} finally {
+			mock.module(membership, () => real.membership);
+			mock.module(items, () => real.items);
+			mock.module(briefing, () => real.briefing);
+		}
+	});
+
 	test("a local session's subagent records no device directory", async () => {
 		runCalls.length = 0;
 		const ctx: ToolContext = {

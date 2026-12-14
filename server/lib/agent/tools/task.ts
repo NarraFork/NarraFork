@@ -5,6 +5,7 @@ import { isCheckpointStop } from "../../../services/agent-runtime/checkpoint-sto
 import { logger } from "../../logger";
 import { resolvePath } from "../../platform-path";
 import { expandAllowedPoolForDisplay, getSubagentVisibleModels, settings } from "../../settings";
+import { LOCAL_DEVICE_ID } from "../execution/backend";
 import { localPathSemantics } from "../execution/path-semantics";
 import { resolveRemoteSubagentDirectory } from "../execution/subagent-directory";
 import { getToolBackend } from "../execution/tool-backend";
@@ -36,6 +37,9 @@ const TITLE_DESCRIPTION =
 
 // Use text import so the bundler inlines the file content at build time
 import baseDescription from "./task.txt" with { type: "text" };
+
+const localFlavor: "posix" | "windows" =
+	localPathSemantics.flavor === "windows" ? "windows" : "posix";
 
 /** Build a dynamic model list string from all visible models. */
 function getAvailableModelsList(): string {
@@ -463,6 +467,16 @@ async function launchSession(
 				'Agent error: base is the start of a new work item; use it with isolation "worktree" (or Team work.create).',
 			isError: true,
 		};
+	// A team work item's worktree lives on this server, so its worker runs here even when the
+	// coordinator's session runs on a remote device. A session that may not run here gets none.
+	const serverWorkerRefused =
+		remote && ctx.allowLocalExecution === false
+			? {
+					output:
+						"Agent error: team work items live on the NarraFork server, and this session may not run there.",
+					isError: true,
+				}
+			: null;
 	if (raw.isolation !== undefined || workdir) {
 		const { coordinatedTeamId } = await import("@server/services/teams/team-membership");
 		const teamId = coordinatedTeamId(ctx.narratorId);
@@ -480,6 +494,7 @@ async function launchSession(
 						'Agent error: isolation "worktree" is for team coordinators; use CreateWorktree and workdir instead.',
 					isError: true,
 				};
+			if (serverWorkerRefused) return serverWorkerRefused;
 			const title = (raw.title || description || "").trim();
 			if (!title)
 				return {
@@ -533,6 +548,7 @@ async function launchSession(
 			// However the workdir is spelled (a symlink, another case on Windows or macOS).
 			const item = await workItemAtWorktree(teamId, localWorkdir);
 			if (item && !item.workerNarratorId) {
+				if (serverWorkerRefused) return serverWorkerRefused;
 				// Dependencies (`dependsOn`) are reminders only: an item starts whatever they are.
 				// The worker runs in the worktree as recorded, so later path checks match it.
 				resolvedWorkdir = worktreePathOf(item) ?? resolvedWorkdir;
@@ -574,17 +590,25 @@ async function launchSession(
 			prompt,
 			title: description || undefined,
 			cwd: resolvedWorkdir,
-			// A team work item's worktree lives on this server; only an ordinary call on a
-			// remote session records the device directory the subagent runs in.
-			...(remote && !workItem
+			// A remote session records the directory the subagent runs in: the device's for an
+			// ordinary call, and this server's for a team work item, whose worktree lives here.
+			...(remote
 				? {
-						device: {
-							deviceId: remote.deviceId,
-							cwd: remote.cwd,
-							pathFlavor: remote.pathFlavor,
-							localCwd: ctx.cwd,
-							localPathFlavor: localPathSemantics.flavor === "windows" ? "windows" : "posix",
-						},
+						device: workItem
+							? {
+									deviceId: LOCAL_DEVICE_ID,
+									cwd: resolvedWorkdir,
+									pathFlavor: localFlavor,
+									localCwd: resolvedWorkdir,
+									localPathFlavor: localFlavor,
+								}
+							: {
+									deviceId: remote.deviceId,
+									cwd: remote.cwd,
+									pathFlavor: remote.pathFlavor,
+									localCwd: ctx.cwd,
+									localPathFlavor: localFlavor,
+								},
 					}
 				: {}),
 			signal: ctx.signal,

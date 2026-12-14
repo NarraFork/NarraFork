@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { ExecutionBackend } from "../backend";
 import { posixPathSemantics, windowsPathSemantics } from "../path-semantics";
-import { resolveRemoteSubagentDirectory } from "../subagent-directory";
+import { resolveRemoteSubagentDirectory, subagentDecisionDirectory } from "../subagent-directory";
 
 function backend(fields: {
 	kind: "local" | "remote";
@@ -91,5 +91,60 @@ describe("resolveRemoteSubagentDirectory", () => {
 		const remote = resolveRemoteSubagentDirectory(offline, { defaultDeviceId: "linux-box" });
 		expect(remote).toMatchObject({ error: expect.stringContaining("device offline") });
 		expect(resolveRemoteSubagentDirectory(offline, {})).toBeNull();
+	});
+});
+
+describe("subagentDecisionDirectory", () => {
+	const linux = { deviceId: "linux-box", pathFlavor: "posix" as const };
+
+	test("a local session has nothing of its own to compare", () => {
+		const local = backend({ kind: "local" });
+		const session = { deviceId: "local", pathFlavor: "windows" as const };
+		expect(subagentDecisionDirectory(() => local, session, "sub")).toBeNull();
+	});
+
+	test("compares the device directories the Agent tool will use", () => {
+		const result = subagentDecisionDirectory(() => linuxDevice, linux, "../shared");
+		expect(result?.deviceId).toBe("linux-box");
+		expect(result?.paths.flavor).toBe("posix");
+		expect(result?.base).toBe("/home/me/project");
+		expect(result?.workdir).toBe("/home/me/shared");
+	});
+
+	test("no workdir: only the device directory", () => {
+		const result = subagentDecisionDirectory(() => linuxDevice, linux);
+		expect(result?.base).toBe("/home/me/project");
+		expect(result?.workdir).toBeNull();
+	});
+
+	test("an unknown device directory leaves a relative workdir unknown too", () => {
+		const unknown = backend({ kind: "remote" });
+		const relative = subagentDecisionDirectory(() => unknown, linux, "sub");
+		expect(relative?.base).toBeNull();
+		expect(relative?.workdir).toBeNull();
+		const absolute = subagentDecisionDirectory(() => unknown, linux, "/srv/app");
+		expect(absolute?.workdir).toBe("/srv/app");
+	});
+
+	test("an offline device is not compared as this server", () => {
+		const offline = () => {
+			throw new Error("device offline");
+		};
+		const result = subagentDecisionDirectory(offline, linux, "/home/me/project");
+		expect(result?.base).toBeNull();
+		expect(result?.workdir).toBeNull();
+	});
+
+	test("a Windows device uses its own grammar", () => {
+		const windows = backend({
+			kind: "remote",
+			deviceId: "win-box",
+			flavor: "windows",
+			defaultCwd: "D:\\work\\app",
+		});
+		const session = { deviceId: "win-box", pathFlavor: "windows" as const };
+		const result = subagentDecisionDirectory(() => windows, session, "..\\lib");
+		expect(result?.paths.flavor).toBe("windows");
+		expect(result?.workdir).toBe("D:\\work\\lib");
 	});
 });

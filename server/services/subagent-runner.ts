@@ -97,9 +97,10 @@ export interface RunSubagentInput {
 	appendix?: string;
 	cwd: string;
 	/**
-	 * Set when the parent runs on a remote device: `cwd` is then that device's directory
-	 * (in its own grammar) and `localCwd` the parent's directory on this server. Both are
-	 * recorded on the child so it runs where the parent asked, not in the device default.
+	 * Set when the parent runs on a remote device: `cwd` is then the directory on `deviceId`
+	 * (in its own grammar) and `localCwd` the directory on this server. Both are recorded on
+	 * the child so it runs where the parent asked, not in the device default. A team worker's
+	 * `deviceId` is the server itself, where its work item's worktree lives.
 	 */
 	device?: {
 		deviceId: string;
