@@ -96,6 +96,30 @@ func TestWindowsCloseEndsAReadBlockedOnAHeldPipe(t *testing.T) {
 	}
 }
 
+func TestWindowsReadAfterCloseIsEOFOnceThePipeReadWasCancelled(t *testing.T) {
+	p, err := Start(Options{Args: []string{"powershell.exe", "-NoProfile", "-Command", "Start-Sleep 300"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = p.Kill()
+		p.Wait()
+	}()
+	_ = p.Close()
+	select {
+	case <-p.output.finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the pipe reader still waits on the process")
+	}
+	// The goroutine ended on the cancelled read, so both the closed chunks and
+	// done are ready: Read must still report the Close, not the cancellation.
+	for i := 0; i < 100; i++ {
+		if _, err := p.Read(make([]byte, 16)); err != io.EOF {
+			t.Fatalf("read %d after close = %v", i, err)
+		}
+	}
+}
+
 // running reports whether pid is still running.
 func running(t *testing.T, pid int) bool {
 	t.Helper()
