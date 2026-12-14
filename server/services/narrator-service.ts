@@ -579,6 +579,11 @@ interface CreateSubagentInput {
 	/** Compiled template ceiling; compiled from `subagentType` when omitted. */
 	runtimePolicy?: RuntimePolicyTrait;
 	defaultDeviceId?: string | null;
+	/**
+	 * Per-device directories for a subagent of a remote session. Without them the child's
+	 * `cwd` (a remote path) is read as a local claim and it runs in the device default.
+	 */
+	workspaceDirectories?: WorkspaceDirectoryMap;
 }
 
 /**
@@ -2145,6 +2150,7 @@ export const narratorService = {
 				contextProjectId: parent.contextProjectId,
 				cwd: input.cwd,
 				defaultDeviceId: input.defaultDeviceId ?? parent.defaultDeviceId ?? null,
+				...(input.workspaceDirectories && { workspaceDirectories: input.workspaceDirectories }),
 			};
 			const creationTarget = await narratorCreationWorkspaceTarget(creationWorkspace);
 			return withWorkspaceAdmission(creationTarget, async () => {
@@ -2228,6 +2234,9 @@ export const narratorService = {
 										cwd: creationWorkspace.cwd,
 										contextProjectId: creationWorkspace.contextProjectId,
 										defaultDeviceId: input.defaultDeviceId ?? parent.defaultDeviceId ?? null,
+										...(creationWorkspace.workspaceDirectories && {
+											workspaceDirectories: creationWorkspace.workspaceDirectories,
+										}),
 										// A subagent is part of its parent's work, so its access is DELEGATED to the
 										// root rather than copied: `acl_root_narrator_id` is the only thing consulted
 										// when deciding who may read or drive it. That is what makes a later sharing

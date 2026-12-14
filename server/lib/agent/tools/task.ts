@@ -5,6 +5,9 @@ import { isCheckpointStop } from "../../../services/agent-runtime/checkpoint-sto
 import { logger } from "../../logger";
 import { resolvePath } from "../../platform-path";
 import { expandAllowedPoolForDisplay, getSubagentVisibleModels, settings } from "../../settings";
+import { localPathSemantics } from "../execution/path-semantics";
+import { resolveRemoteSubagentDirectory } from "../execution/subagent-directory";
+import { getToolBackend } from "../execution/tool-backend";
 import type { AgentConfig, ToolContext, ToolDefinition, ToolResult } from "../types";
 import { looseNumber, normalizeNumber } from "./number-param";
 
@@ -415,8 +418,18 @@ async function launchSession(
 	let { description } = raw;
 	const timeout = normalizeNumber(raw.timeout, { min: 0, max: Number.MAX_SAFE_INTEGER });
 
-	// Resolve effective cwd: use workdir if provided, otherwise parent's cwd
-	let resolvedWorkdir = workdir ? resolvePath(ctx.cwd, workdir) : ctx.cwd;
+	// Resolve effective cwd: use workdir if provided, otherwise parent's cwd.
+	// On a remote device the directory follows that device's path grammar, not this
+	// server's: a Windows server must not turn a Linux device's `/srv/app` into `C:/srv/app`.
+	const remote = resolveRemoteSubagentDirectory(() => getToolBackend(ctx), {
+		defaultDeviceId: ctx.defaultDeviceId,
+		workdir,
+	});
+	if (remote && "error" in remote) return { output: remote.error, isError: true };
+	// Team work items live on this server, so their worktrees are looked up with the
+	// server spelling, never with a device path that merely reads the same.
+	const localWorkdir = workdir ? resolvePath(ctx.cwd, workdir) : ctx.cwd;
+	let resolvedWorkdir = remote ? remote.cwd : localWorkdir;
 
 	const toolUseId = ctx.currentToolUseId;
 	if (!toolUseId) {
@@ -518,7 +531,7 @@ async function launchSession(
 				"@server/services/teams/work-items"
 			);
 			// However the workdir is spelled (a symlink, another case on Windows or macOS).
-			const item = await workItemAtWorktree(teamId, resolvedWorkdir);
+			const item = await workItemAtWorktree(teamId, localWorkdir);
 			if (item && !item.workerNarratorId) {
 				// Dependencies (`dependsOn`) are reminders only: an item starts whatever they are.
 				// The worker runs in the worktree as recorded, so later path checks match it.
@@ -561,6 +574,19 @@ async function launchSession(
 			prompt,
 			title: description || undefined,
 			cwd: resolvedWorkdir,
+			// A team work item's worktree lives on this server; only an ordinary call on a
+			// remote session records the device directory the subagent runs in.
+			...(remote && !workItem
+				? {
+						device: {
+							deviceId: remote.deviceId,
+							cwd: remote.cwd,
+							pathFlavor: remote.pathFlavor,
+							localCwd: ctx.cwd,
+							localPathFlavor: localPathSemantics.flavor === "windows" ? "windows" : "posix",
+						},
+					}
+				: {}),
 			signal: ctx.signal,
 			updateExecutionLease,
 			locale: ctx.locale,

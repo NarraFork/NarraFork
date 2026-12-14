@@ -378,6 +378,27 @@ describe("extractSubagentToPrimary", () => {
 		expect(subPolicy.capabilities.askUserQuestion).toBe("disabled");
 	});
 
+	// A remote subagent's directory on its device lives only in the per-device map; the
+	// extracted session must keep it, or it would run in the device default.
+	test("keeps the source's per-device directories", async () => {
+		seedPrimary("parent");
+		seedSubagent("sub", { parentNarratorId: "parent" });
+		const directories = {
+			local: { cwd: "/srv/server-work", pathFlavor: "posix" },
+			"linux-box": { cwd: "/home/me/project/api", pathFlavor: "posix" },
+		};
+		sqlite
+			.prepare("UPDATE narrators SET workspace_directories = ? WHERE id = 'sub'")
+			.run(JSON.stringify(directories));
+
+		const extracted = await extractSubagentToPrimary("sub");
+
+		const stored = sqlite
+			.prepare("SELECT workspace_directories AS dirs FROM narrators WHERE id = ?")
+			.get(extracted.id) as { dirs: string | null };
+		expect(JSON.parse(stored.dirs ?? "null")).toEqual(directories);
+	});
+
 	test("materializes source history as independent copies with parentToolUseId cleared", async () => {
 		seedPrimary();
 		seedSubagent("sub");
