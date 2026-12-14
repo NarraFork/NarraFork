@@ -52,11 +52,16 @@ describe("runAtomicWrite", () => {
 		let thrown: unknown;
 		const started = performance.now();
 		try {
-			db.transaction((tx) => {
-				tx.get(sql.raw(`SELECT count(*) FROM ${TABLE}`));
-				other.run(`INSERT INTO ${TABLE} VALUES (3)`);
-				tx.run(sql.raw(`INSERT INTO ${TABLE} VALUES (4)`));
-			});
+			// Main-database transactions now default to IMMEDIATE (db/immediate-transactions.ts);
+			// ask for the old DEFERRED shape explicitly to show what it did.
+			db.transaction(
+				(tx) => {
+					tx.get(sql.raw(`SELECT count(*) FROM ${TABLE}`));
+					other.run(`INSERT INTO ${TABLE} VALUES (3)`);
+					tx.run(sql.raw(`INSERT INTO ${TABLE} VALUES (4)`));
+				},
+				{ behavior: "deferred" },
+			);
 		} catch (error) {
 			thrown = error;
 		}
