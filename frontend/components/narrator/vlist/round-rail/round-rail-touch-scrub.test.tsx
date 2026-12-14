@@ -317,6 +317,41 @@ describe("RoundRail 触屏拖动（DOM）", () => {
 		act(() => root.unmount());
 	});
 
+	it("按在轨道下沿留白里静止轻点：翻不动页时仍是轻点，click 照旧弹列表", async () => {
+		const { dom, container, root, railButton, tickY, pointer } = setup();
+		const jumped: string[] = [];
+		act(() => {
+			root.render(
+				<RoundRail
+					rounds={[1, 2, 3, 4, 5].map(round)}
+					activeIndex={0}
+					onJumpToRound={(r) => jumped.push(r.messageId)}
+					favorites={new Set()}
+					tapToOpen
+				/>,
+			);
+		});
+		// 最后一根横条下方：越过视口下沿 4px（落在按钮的内边距里），5 轮全在窗口内、翻不动。
+		const belowEdge = tickY(4) + TICK_HEIGHT_PX / 2 + GAP + 4;
+		pointer("pointerdown", belowEdge);
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 150));
+		});
+		pointer("pointerup", belowEdge);
+		expect(jumped).toEqual([]);
+		act(() => {
+			railButton().dispatchEvent(
+				Object.assign(new dom.window.Event("click", { bubbles: true }), {
+					detail: 1,
+					clientY: belowEdge,
+				}),
+			);
+		});
+		expect(container.querySelector("[role='listbox']")).not.toBeNull();
+		expect(jumped).toEqual([]);
+		act(() => root.unmount());
+	});
+
 	it("鼠标按下不进入拖动（桌面仍是悬停 + 点击）", () => {
 		const { root, railButton, tickY, pointer } = setup();
 		act(() => {

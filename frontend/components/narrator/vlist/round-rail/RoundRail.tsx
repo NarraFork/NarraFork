@@ -485,8 +485,8 @@ export function RoundRail({
 			const state = wheelStateRef.current;
 			const list = roundsRef.current;
 			const start = Math.min(state.maxStart, Math.max(0, state.start + direction));
-			// 越界翻过页就一定是在拖，松手要跳。
-			if (scrubRef.current) scrubRef.current.moved = true;
+			// 窗口真翻过页才算拖动；到头翻不动时，按在边沿留白里的静止轻点仍是轻点。
+			if (start !== state.start && scrubRef.current) scrubRef.current.moved = true;
 			if (start !== state.start) {
 				const seq = list[start]?.seq;
 				if (seq !== undefined) setRailStartSeq(seq);
