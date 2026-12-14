@@ -151,7 +151,8 @@ describe("Drizzle transactions", () => {
 	test("an explicit behavior wins", () => {
 		openPair(true);
 		const db = withImmediateDrizzleTransactions(drizzle({ client: main }));
-		expect(() =>
+		let thrown: unknown;
+		try {
 			db.transaction(
 				(tx) => {
 					tx.get(sql`SELECT v FROM t WHERE id = 1`);
@@ -159,8 +160,13 @@ describe("Drizzle transactions", () => {
 					tx.run(sql`UPDATE t SET v = v + 10 WHERE id = 1`);
 				},
 				{ behavior: "deferred" },
-			),
-		).toThrow(/locked/);
+			);
+		} catch (error) {
+			thrown = error;
+		}
+		// Drizzle wraps a raw `tx.run` failure; the SQLite error is its cause.
+		const cause = (thrown as { cause?: unknown } | undefined)?.cause ?? thrown;
+		expect((cause as { code?: string } | undefined)?.code).toBe("SQLITE_BUSY_SNAPSHOT");
 	});
 
 	test("nested tx.transaction is a savepoint", () => {
