@@ -36,7 +36,11 @@ import {
 } from "../lib/agent/bash-analyze";
 import type { ExecutionBackend, TargetPathSemantics } from "../lib/agent/execution/backend";
 import { LOCAL_DEVICE_ID } from "../lib/agent/execution/backend";
-import { resolveBackendPath, toolBaseCwd } from "../lib/agent/execution/path-resolve";
+import {
+	bindSessionWorkspaceCwd,
+	resolveBackendPath,
+	toolBaseCwd,
+} from "../lib/agent/execution/path-resolve";
 import {
 	localPathSemantics,
 	specPathSemantics,
@@ -47,6 +51,10 @@ import {
 	FS_READ_ATOMIC_RESOLVED_PATH_FEATURE,
 	FS_STAT_RESOLVED_PATH_FEATURE,
 } from "../lib/agent/execution/rpc-types";
+import {
+	type SubagentDecisionDirectory,
+	subagentDecisionDirectory,
+} from "../lib/agent/execution/subagent-directory";
 import {
 	getPendingPlanReflectionRunner,
 	type PendingPlanReflectionRunner,
@@ -1182,14 +1190,12 @@ export function resolvePermissionDecision(
 	)
 		return "allow";
 
-	const whitelistDecision = resolveWhitelistDecision(
-		toolName,
-		input,
-		cwd,
-		compiledPolicy,
-		bashAnalysis,
-		context,
-	);
+	// The directory whitelist holds this server's paths: a subagent directory on a remote device
+	// never matches one, however it reads.
+	const whitelistDecision =
+		toolName === "Agent" && opts.subagentDirectory
+			? null
+			: resolveWhitelistDecision(toolName, input, cwd, compiledPolicy, bashAnalysis, context);
 	if (whitelistDecision) return whitelistDecision;
 
 	// MCP tool permission: check server-level defaultBehavior and per-tool overrides
@@ -1224,14 +1230,31 @@ export function resolvePermissionDecision(
 
 	// Agent tool
 	if (toolName === "Agent") {
-		const workdir = input.workdir;
+		const workdir = typeof input.workdir === "string" && input.workdir ? input.workdir : null;
+		const hasWorkdir = workdir !== null;
+		// A remote session's subagent runs on the device: compare in the device's grammar,
+		// against the session's device directory. A directory that cannot be known there is
+		// treated as a different one.
+		const device = opts.subagentDirectory;
+		const paths = device ? device.paths : decisionPaths(context);
 		const resolvedWorkdir =
-			typeof workdir === "string" && workdir ? resolveDecisionPath(cwd, workdir, context) : null;
-		const normalizedCwd = decisionCwd(cwd, context);
+			workdir === null
+				? null
+				: device
+					? device.workdir
+					: resolveDecisionPath(cwd, workdir, context);
+		const normalizedCwd = device ? device.base : decisionCwd(cwd, context);
+		const unknownDir = hasWorkdir && (resolvedWorkdir === null || normalizedCwd === null);
 		const isOutsideCwd =
-			resolvedWorkdir !== null && !decisionPaths(context).contains(normalizedCwd, resolvedWorkdir);
+			unknownDir ||
+			(resolvedWorkdir !== null &&
+				normalizedCwd !== null &&
+				!paths.contains(normalizedCwd, resolvedWorkdir));
 		const isDifferentDir =
-			resolvedWorkdir !== null && !decisionPaths(context).equals(resolvedWorkdir, normalizedCwd);
+			unknownDir ||
+			(resolvedWorkdir !== null &&
+				normalizedCwd !== null &&
+				!paths.equals(resolvedWorkdir, normalizedCwd));
 
 		if (effectiveMode === "readOnly") {
 			if (input.subagent_type !== "explore" && input.subagent_type !== "plan") return "deny";
@@ -1855,6 +1878,11 @@ export interface PermissionDecisionOpts {
 	 * every permission mode.
 	 */
 	teamPathLocks?: TeamPathLockGuard | null;
+	/**
+	 * For `Agent` on a session that runs on a remote device: the device directories the call
+	 * compares (`loadSubagentDecision`). Absent for a local session.
+	 */
+	subagentDirectory?: SubagentDecisionDirectory | null;
 }
 
 // ── Command policy helpers ────────────────────────────────
@@ -5884,12 +5912,14 @@ export async function recheckFinalToolExecutionPermission(
 	}
 	// The dedicated receipt grants only this rule insertion, never generic Write/Bash.
 	// All latest deny layers and hard capability ceilings above still precede it.
+	const subagent = await loadSubagentDecision(check.narratorId, decisionTool, decisionInput, cwd);
 	const decision =
 		dedicatedRuleApproval || sendInScope
 			? "allow"
 			: resolvePermissionDecision({
 					toolName: decisionTool,
-					input: decisionInput,
+					input: subagent.input,
+					subagentDirectory: subagent.directory,
 					permMode: mode,
 					cwd,
 					bashAnalysis: analysis,
@@ -6007,6 +6037,62 @@ async function blockCatastrophicCommand(input: {
 		})
 		.where(and(eq(narratorToolCalls.id, input.toolCallId)));
 	return { behavior: "deny", message: fatalMsg, fatal: true };
+}
+
+/**
+ * The worktree a coordinator's Agent workdir delegates into: one of its team's unclaimed work
+ * items, matched the way the launch matches it (`workItemAtWorktree`, which follows symlinks
+ * and spellings), as recorded. The launch runs that item's worker there, on this server.
+ */
+async function unclaimedTeamWorktree(
+	narratorId: string,
+	serverPath: string,
+): Promise<string | null> {
+	const { coordinatedTeamId } = await import("./teams/team-membership");
+	const teamId = coordinatedTeamId(narratorId);
+	if (!teamId) return null;
+	const { workItemAtWorktree, worktreePathOf } = await import("./teams/work-items");
+	const item = await workItemAtWorktree(teamId, serverPath);
+	if (!item || item.workerNarratorId) return null;
+	return worktreePathOf(item) ?? serverPath;
+}
+
+/**
+ * What an `Agent` approval compares: the directory the subagent will really run in. A team work
+ * item's worktree is judged as recorded, with this server's rules (team allowance, directory
+ * whitelist, the session's server directory), whatever spelling named it. Otherwise a remote
+ * session's subagent is judged against the device directory; a local one keeps the call as is.
+ */
+export async function loadSubagentDecision(
+	narratorId: string,
+	toolName: string,
+	input: Record<string, unknown>,
+	cwd: string,
+): Promise<{ directory: SubagentDecisionDirectory | null; input: Record<string, unknown> }> {
+	const unchanged = { directory: null, input };
+	if (toolName !== "Agent") return unchanged;
+	const workdir = typeof input.workdir === "string" && input.workdir ? input.workdir : undefined;
+	try {
+		const worktree = workdir
+			? await unclaimedTeamWorktree(narratorId, resolvePath(cwd, workdir))
+			: null;
+		if (worktree) return { directory: null, input: { ...input, workdir: worktree } };
+		const { workspaceContextService } = await import("./workspace-context-service");
+		const session = await workspaceContextService.get(narratorId, { allowMissingDirectory: true });
+		if (session.deviceId === LOCAL_DEVICE_ID) return unchanged;
+		const directory = subagentDecisionDirectory(
+			() => bindSessionWorkspaceCwd(resolveBackend({ requested: session.deviceId }), session),
+			session,
+			workdir,
+		);
+		return { directory, input };
+	} catch (error) {
+		logger.warn("Agent permission could not read the subagent's directory", {
+			narratorId,
+			error: error instanceof Error ? error.message : String(error),
+		});
+		return unchanged;
+	}
 }
 
 export async function handlePermission(
@@ -6476,13 +6562,15 @@ export async function handlePermission(
 		executionContext,
 		locale,
 	);
+	const subagent = await loadSubagentDecision(narratorId, toolName, effectiveInput, cwd);
 	let decision =
 		toolName === "Send" &&
 		(await shouldAutoAllowSendWithinScope(narratorId, narrator, effectiveInput, { signal }))
 			? "allow"
 			: resolvePermissionDecision({
 					toolName,
-					input: effectiveInput,
+					input: subagent.input,
+					subagentDirectory: subagent.directory,
 					permMode: decisionPermMode,
 					cwd,
 					bashAnalysis,
@@ -7006,8 +7094,13 @@ export async function handlePermission(
 		decisionReason = parts.join("; ");
 	}
 	if (toolName === "Agent" && typeof input.workdir === "string" && input.workdir) {
-		const resolvedWorkdir = resolvePath(cwd, input.workdir);
-		decisionReason = `Subagent requests custom working directory: ${resolvedWorkdir} (parent cwd: ${cwd})`;
+		const device = subagent.directory;
+		// A team work item's worktree is named as recorded, the directory the worker runs in.
+		const serverWorkdir =
+			typeof subagent.input.workdir === "string" ? subagent.input.workdir : input.workdir;
+		decisionReason = device
+			? `Subagent requests custom working directory on device ${device.deviceId}: ${device.workdir ?? input.workdir} (parent cwd: ${device.base ?? "unknown"})`
+			: `Subagent requests custom working directory: ${resolvePath(cwd, serverWorkdir)} (parent cwd: ${cwd})`;
 	}
 	if (isTeamCleanupCall(toolName, input)) decisionReason = describeTeamCleanup(narratorId, input);
 

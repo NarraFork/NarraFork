@@ -8,8 +8,9 @@
  * grammar, exactly as Bash's `workdir` is. Resolving it with this server's `node:path`
  * turned a Linux device's `/srv/app` into `C:/srv/app` on a Windows server.
  */
-import type { ExecutionBackend } from "./backend";
-import { resolveBackendPath } from "./path-resolve";
+import type { ExecutionBackend, TargetPathSemantics } from "./backend";
+import { LOCAL_DEVICE_ID } from "./backend";
+import { resolveBackendPath, targetPathSemantics } from "./path-resolve";
 
 export type RemoteSubagentDirectory =
 	| { deviceId: string; cwd: string; pathFlavor: "posix" | "windows" }
@@ -47,5 +48,41 @@ export function resolveRemoteSubagentDirectory(
 		deviceId: backend.deviceId,
 		cwd,
 		pathFlavor: backend.paths.flavor === "windows" ? "windows" : "posix",
+	};
+}
+
+/** What an `Agent` permission decision compares on a remote session. */
+export interface SubagentDecisionDirectory {
+	deviceId: string;
+	paths: TargetPathSemantics;
+	/** The session's directory on the device; null when it is unknown. */
+	base: string | null;
+	/** The requested `workdir` on the device; null when it is not given or cannot be known. */
+	workdir: string | null;
+}
+
+/**
+ * The directories an `Agent` approval compares for a session on a remote device, resolved
+ * exactly as the tool resolves them (`resolveRemoteSubagentDirectory`). `Agent` is not a
+ * routed tool, so the permission layer has no frozen device context of its own, and the
+ * session's server directory must not stand in for the device's. Null for a local session.
+ */
+export function subagentDecisionDirectory(
+	resolveSessionBackend: () => ExecutionBackend,
+	session: { deviceId: string; pathFlavor: "posix" | "windows" },
+	workdir?: string,
+): SubagentDecisionDirectory | null {
+	if (session.deviceId === LOCAL_DEVICE_ID) return null;
+	const input = { defaultDeviceId: session.deviceId };
+	const base = resolveRemoteSubagentDirectory(resolveSessionBackend, input);
+	if (base === null) return null;
+	const target = workdir
+		? resolveRemoteSubagentDirectory(resolveSessionBackend, { ...input, workdir })
+		: null;
+	return {
+		deviceId: session.deviceId,
+		paths: targetPathSemantics(session.pathFlavor),
+		base: "error" in base ? null : base.cwd,
+		workdir: target && !("error" in target) ? target.cwd : null,
 	};
 }
