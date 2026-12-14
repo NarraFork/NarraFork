@@ -9,7 +9,7 @@
  * `narrator_message_refs.seq` 与 `narrator_messages.created_at` 两列都能进索引，
  * 一条聚合 SQL 就能同时拿到轮首、回复时间与用时。
  *
- * ⚠️ 三条判据必须与前端 `vlist/round-group.ts` 逐条对应（改一处就要改另一处）：
+ * ⚠️ 三条判据必须与前端 `trace/render-units.ts:isRoundHeadMessage` 对应（改一处就要改另一处）：
  *   1. `role = 'user'`；
  *   2. `origin IS NULL OR origin = 'user'` —— 排除自动续跑 / review 启动 / rebase prompt；
  *   3. `is_compact = 0` —— 排除压缩标记行本身（不把压缩标记当轮首）。

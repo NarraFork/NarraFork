@@ -33,7 +33,6 @@ const ANCILLARY_JUMP_ROW_KINDS: ReadonlySet<string> = new Set([
 	"tool-call-group",
 	"tool-run-count",
 	"activity-trace",
-	"round-group",
 	"turn-usage",
 	"inline-permission",
 	"ask-user-question",

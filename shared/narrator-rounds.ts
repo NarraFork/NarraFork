@@ -2,12 +2,11 @@
  * narrator-rounds.ts — 「一轮」的共享类型与非负约束。
  *
  * 一轮（round）= 一条真人用户消息，到下一个真人用户消息之前的所有内容。
- * 两个消费者必须用同一份定义，否则导航轨列出的轮与折叠切出的轮会漂移：
- *   - 后端 `GET /api/narrators/:id/rounds`（导航轨的索引）；
- *   - 前端 `vlist/round-group.ts`（整轮折叠的切点）。
+ * 后端 `GET /api/narrators/:id/rounds`（导航轨的索引）按这份定义切轮；
+ * 前端 `trace/render-units.ts:isRoundHeadMessage` 保证轮首在低 LOD 下仍是独立的行，
+ * 导航轨才能跳到它。两边判据必须逐条对应。
  *
- * 这里只放类型与常量；两边的判定逻辑各在自己的运行时里实现
- * （SQL 用 WHERE，前端用纯函数），但判据必须逐条对应。
+ * 这里只放类型与常量；判定逻辑各在自己的运行时里实现（SQL 用 WHERE，前端用纯函数）。
  */
 
 /**

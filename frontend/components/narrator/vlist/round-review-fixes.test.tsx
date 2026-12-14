@@ -1,149 +1,22 @@
 /**
- * round-review-fixes.test.tsx — 覆盖 PR #727 评审修复项的回归测试：
- *   1. 折叠段保留子元素的 sourceMessageIds 与 seq 范围（搜索目标不丢失）；
- *   2. 流式回复进行中不提前折叠（`opts.streamingContent` / `__streaming__`）；
- *   3. `jumpTargetScrollTop` 支持 `align: "top"` 而不影响默认 `"center"`；
- *   4. `RoundRail` 桌面键盘激活打开选择器、Escape 恢复焦点、无嵌套 `<button>`、悬停卡可点击跳转；
- *   5. 预览内推理 trace 收起读取 `foldedChildMetaRef`、删除/编辑同步失效轮次缓存、收起态跳过子元素重测。
+ * round-review-fixes.test.tsx — 覆盖 PR #727 评审修复项中导航轨部分的回归测试
+ * （整轮折叠已回退，其折叠相关用例随之删除）：
+ *   1. `jumpTargetScrollTop` 支持 `align: "top"` 而不影响默认 `"center"`；
+ *   2. `RoundRail` 桌面键盘激活打开选择器、Escape 恢复焦点、无嵌套 `<button>`、悬停卡可点击跳转；
+ *   3. 删除/编辑同步失效轮次缓存、轮次高亮探针与顶对齐跳转口径一致。
  */
 
-import { afterAll, afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { rowWithElements } from "@shared/narrator-blocks/message-blocks";
 import type { NarratorRound } from "@shared/narrator-rounds";
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import type { NarratorMsg } from "../narrator-panel-types";
-import { installCanvasStub } from "./measure/test-canvas-stub";
-import { isStreamingKey } from "./measure-cache";
-import { buildPretextDocumentLayout } from "./pretext-document-layout";
-import { formatRoundFoldTitle } from "./round-group-compose";
 import { RoundRail } from "./round-rail/RoundRail";
-import { jumpTargetItemIndex, jumpTargetScrollTop } from "./vlist-jump-target";
-
-const disposeCanvas = installCanvasStub();
-afterAll(() => disposeCanvas());
+import { jumpTargetScrollTop } from "./vlist-jump-target";
 
 const readVlistFile = (name: string) => readFileSync(join(import.meta.dir, name), "utf8");
-
-function makeMsg(
-	id: string,
-	role: "user" | "assistant",
-	seq: number,
-	blocks: unknown[],
-	extra?: Partial<NarratorMsg>,
-): NarratorMsg {
-	return {
-		...rowWithElements(
-			{
-				id,
-				role,
-				origin: role === "user" ? "user" : null,
-				createdAt: `2026-01-01T00:00:0${seq}.000Z`,
-				...extra,
-			},
-			blocks as never,
-		),
-		seq,
-	} as unknown as NarratorMsg;
-}
-
-describe("整轮折叠保留来源元数据与搜索目标（Devin #1）", () => {
-	it("round-group 合并保留折叠内消息的 sourceMessageIds 与 [firstSeq, lastSeq]", () => {
-		const messages: NarratorMsg[] = [
-			makeMsg("u1", "user", 10, [{ type: "text", text: "帮我检查一下" }]),
-			makeMsg("a1-progress", "assistant", 11, [{ type: "text", text: "先看一下日志进度" }]),
-			makeMsg("a1-final", "assistant", 12, [{ type: "text", text: "最终结论：全部正常" }]),
-		];
-
-		const built = buildPretextDocumentLayout(messages, {
-			contentWidth: 640,
-			lod: 4,
-			documentRevision: "rev-1",
-			layoutRevision: "layout-1",
-			widthBucket: "640",
-			roundFold: {
-				enabled: true,
-				buildTitle: ({ durationMs, tokens }) => formatRoundFoldTitle("已处理", durationMs, tokens),
-			},
-		});
-
-		const groupItem = built.manifest.items.find((item) => item.kind === "round-group");
-		expect(groupItem).toBeDefined();
-		expect(groupItem!.sourceMessageIds).toContain("a1-progress");
-		expect(groupItem!.firstSeq).toBe(11);
-		expect(groupItem!.lastSeq).toBe(11);
-
-		// 搜索折叠内的中间进度消息，索引必须能命中该 round-group（而非 undefined 或错位行）
-		const hitIndex = jumpTargetItemIndex(built.index, "a1-progress");
-		expect(hitIndex).toBeDefined();
-		expect(built.manifest.items[hitIndex!]?.kind).toBe("round-group");
-	});
-});
-
-describe("流式回复进行中不提前折叠（Devin #5）", () => {
-	const isLiveSpec = (spec: {
-		key?: string;
-		opts?: { streamingContent?: unknown };
-		data?: unknown;
-	}) => {
-		if (spec.opts?.streamingContent === true) return true;
-		if (typeof spec.key === "string" && isStreamingKey(spec.key)) return true;
-		const data = spec.data as { isStreaming?: unknown; status?: unknown } | null;
-		if (!data || typeof data !== "object") return false;
-		if (data.isStreaming === true) return true;
-		const status = data.status;
-		return (
-			status === "running" ||
-			status === "pending" ||
-			status === "queued" ||
-			status === "initializing"
-		);
-	};
-
-	it("工具完成后正在流式输出最终回复时，不折叠该轮；流式结束后才折叠", () => {
-		const userMsg = makeMsg("u1", "user", 1, [{ type: "text", text: "分析一下" }]);
-		const progressMsg = makeMsg("a-mid", "assistant", 2, [
-			{ type: "text", text: "正在检查中间结果" },
-		]);
-		const liveReply = makeMsg("__streaming__", "assistant", 3, [
-			{ type: "text", text: "正在流式输出的最终回答…" },
-		]);
-
-		const whileStreaming = buildPretextDocumentLayout([userMsg, progressMsg, liveReply], {
-			contentWidth: 640,
-			lod: 4,
-			documentRevision: "rev-stream",
-			layoutRevision: "layout-stream",
-			widthBucket: "640",
-			roundFold: {
-				enabled: true,
-				isLiveSpec,
-				buildTitle: ({ durationMs, tokens }) => formatRoundFoldTitle("已处理", durationMs, tokens),
-			},
-		});
-		expect(whileStreaming.items.some((item) => item.spec.kind === "round-group")).toBe(false);
-
-		const settledReply = makeMsg("a-final", "assistant", 3, [
-			{ type: "text", text: "流式已结束的最终回答。" },
-		]);
-		const afterSettled = buildPretextDocumentLayout([userMsg, progressMsg, settledReply], {
-			contentWidth: 640,
-			lod: 4,
-			documentRevision: "rev-done",
-			layoutRevision: "layout-done",
-			widthBucket: "640",
-			roundFold: {
-				enabled: true,
-				isLiveSpec,
-				buildTitle: ({ durationMs, tokens }) => formatRoundFoldTitle("已处理", durationMs, tokens),
-			},
-		});
-		expect(afterSettled.items.some((item) => item.spec.kind === "round-group")).toBe(true);
-	});
-});
 
 describe("jumpTargetScrollTop 对齐选项（Devin #8）", () => {
 	function makeGeometry(scrollTop: number, targetTopInViewport: number, targetHeight: number) {
@@ -300,23 +173,11 @@ describe("RoundRail 键盘无障碍与 DOM 结构（Devin #6）", () => {
 	});
 });
 
-describe("壳层与行组件接线守卫（Devin #4 / #7 / #8 与收起态零重测）", () => {
-	it("PretextExactMessageList 的 onToggleItems 优先读 foldedChildMetaRef（预览 trace 可收起）", () => {
-		const source = readVlistFile("PretextExactMessageList.tsx");
-		expect(source).toMatch(
-			/onToggleItems:\s*\(\)\s*=>\s*\{\s*const measured = \(foldedChildMetaRef\.current\.get\(key\)\?\.measured\s*\?\?/,
-		);
-	});
-
+describe("壳层接线守卫（Devin #4 / #8）", () => {
 	it("删除与编辑处理器共享 invalidateNarratorRounds（Devin #4）", () => {
 		const source = readVlistFile("PretextExactMessageList.tsx");
 		const matches = source.match(/invalidateNarratorRounds\(\);/g) ?? [];
 		expect(matches.length).toBeGreaterThanOrEqual(3);
-	});
-
-	it("ExactRow 收起态不遍历、不重测 folded 子元素", () => {
-		const source = readVlistFile("ExactRow.tsx");
-		expect(source).toContain("if (isPreviewOpen && Array.isArray(folded) && folded.length > 0)");
 	});
 
 	it("轮次高亮探针按 scrollTop + PAGE_PADDING + 1 与顶对齐跳转口径一致，搜索跳转会清空旧的轮轨覆盖", async () => {
@@ -380,8 +241,6 @@ describe("壳层与行组件接线守卫（Devin #4 / #7 / #8 与收起态零重
 				},
 			},
 			jumpTargetItemIndex: () => undefined,
-			renderItemsRef: { current: [] },
-			onPromoteRound: () => {},
 			waitAnimationFrame: async () => {},
 			messageIdFromTarget: (id: string) => id,
 			resolveJumpTargetSeq: async () => null,
