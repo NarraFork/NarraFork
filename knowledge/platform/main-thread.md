@@ -38,14 +38,14 @@ keywords:
   - MAX_ORDINARY_BODY_BYTES
   - /api/storage/database/vacuum
 status: draft
-verified_at: 543e7851886485d45cbccbbb6dde48d5bce4b628
+verified_at: a30d277a93ad7f636624aee03ae5b4d4cf30b9d7
 ---
 # 主线程性能规则
 
 HTTP/WS、`bun:sqlite`、JSON 序列化与同步 IO 共用一个 JS 线程，任何长同步工作都表现为全部请求无响应。这页记录代码里为此设下的约束和观测手段；规则来源之一是 CLAUDE.md，这里只列在实现中能看到的部分。
 
 ## 关键规则
-- SQLite 锁等待很短：主库连接 `busy_timeout = 250`（毫秒），注释写明理由是同步执行会卡住整个服务；`SQLITE_BUSY` 由应用层 `withDbRetry` 异步退避处理（`server/db/connection.ts`；`withDbRetry` 在 `lib/db-resilience.ts`，默认共 3 次尝试、200ms 起指数退避，只重试锁冲突类错误）。若干辅助库更短（`git-changelist-store.ts` 与 `git-staging-worker.ts` 为 20ms，`tool-input-stream-source-worker.ts` 为 0）。
+- SQLite 锁等待很短：主库连接 `busy_timeout = 250`（毫秒），注释写明理由是同步执行会卡住整个服务；`SQLITE_BUSY` 由应用层 `withDbRetry` 异步退避处理（`server/db/connection.ts`；`withDbRetry` 在 `lib/db-resilience.ts`，默认共 3 次尝试、200ms 起指数退避，只重试锁冲突类错误）。若干辅助库更短（`git-changelist-store.ts` 与 `git-staging-worker.ts` 为 20ms，`tool-input-stream-source-worker.ts` 为 0）。前缀快照 worker 写的是主库旁的独立文件（`db/prefix-snapshot-store.ts`），不再和主线程抢主库写锁。
 - 大范围读走 Worker：`readQuery` 把查询交给只读 Worker 池，并有行数/字节预算（`server/db/worker-read.ts`、`lib/db-worker/read-budget.ts`、`protocol.ts` 的 `SELECT_ROWS_MAX_*`），详见 [Worker 隔离](workers.md)。
 - 完整性检查（`quick_check`/`integrity_check`）不在启动同步路径：由只读子进程在端口绑定后执行（`server/main.ts:initializeDatabaseStartup`、`db/integrity-probe-worker.ts`）。
 - 子进程统一走 `safeSpawn`：默认输出上限 `DEFAULT_MAX_OUTPUT_BYTES`（10 MiB，stdout/stderr 可分别设预算），可设硬超时、看门狗和 AbortSignal，终止原因记录在 `terminationReason`；`stdin` 可传一段字节，写完即关（`server/lib/spawn.ts`）。

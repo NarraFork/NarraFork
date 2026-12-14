@@ -37,7 +37,7 @@ keywords:
   - 待批权限
   - 应急批准
 status: draft
-verified_at: aa85099f1395964135423961bb4d3bbef84bcbb3
+verified_at: a30d277a93ad7f636624aee03ae5b4d4cf30b9d7
 ---
 # 审批流程
 
@@ -54,7 +54,7 @@ Agent 每次调用工具前都经过 `narrator-permission.ts:handlePermission`�
 - `Agent` 不是路由类工具，没有冻结上下文。会话在远程设备上时，`loadSubagentDecision` 从会话的工作区上下文取设备目录，按设备语法算出子代理将用的目录（`execution/subagent-directory.ts:subagentDecisionDirectory`，与工具本身同一算法），判定和审批提示都比这对目录；目录无法确定时按「不同目录」处理。首次判定与启动前复核（`recheckFinalToolExecutionPermission`）取同一结果。workdir 是协调者所在团队某个未认领工作项的 worktree 时（`unclaimedTeamWorktree`，与 `task.ts` 用同一 `workItemAtWorktree` 匹配，会跟随符号链接），worker 会在服务器上那个登记的 worktree 里启动，所以不论会话在本地还是远程，判定都改比登记的 worktree 路径而不是 workdir 的写法，并且整条判定（团队 worktree 放行、目录白名单、服务器目录比较）按服务器规则走。
 - 权限请求记录在 `narrator_tool_calls`（含 `permissionDecidedBy`、`permissionDecisionReason`），不另设表。叙述者被中止时，待批请求按 `permissionDecidedBy: "aborted"` 记失败并 deny。
 - 挂起中的请求没有整体超时：`handlePermission` 末段的 Promise 只由用户决定、策略重算或叙述者中止解除；代码注释说明等待是持久的，检查点会把它存成 `pending_permission` 续接，替换进程后按存下的输入重新提供。CLAUDE.md 里“5 分钟超时”不适用于普通权限请求；5 分钟 TTL 只属于危险确认令牌和规则申请，见 [反思门](reflection.md)、[规则与执行策略](rules.md)，问题反思的倒计时也在反思门里。
-- 受保护路径：`lib/fs-secret-paths.ts:isSecretPlatformPath`（NarraFork 数据目录里的密钥与私有请求录制等）在判定里直接 deny；`isSecretUserPath` 另拒绝用户主目录下的 `.ssh`、`.aws`、`.gnupg`、`.kube`。两者都同时按字面路径与真实路径（符号链接解析后）判断；同一份名单也被 `routes/fs.ts` 与 git 工作区访问等复用。
+- 受保护路径：`lib/fs-secret-paths.ts:isSecretPlatformPath`（NarraFork 数据目录里的密钥、私有请求录制，以及 `narrafork.db*` 与前缀快照文件 `narrafork-prefix-snapshots.db*` 等）在判定里直接 deny；`isSecretUserPath` 另拒绝用户主目录下的 `.ssh`、`.aws`、`.gnupg`、`.kube`。两者都同时按字面路径与真实路径（符号链接解析后）判断；同一份名单也被 `routes/fs.ts` 与 git 工作区访问等复用。
 - OAuth 任务有运行时权限约束，作为硬上限，不继承宽松计划（`handlePermission` 的 `runtimeConstraint`，`recheckFinalToolExecutionPermission` 在执行前最后复核），约束来源见 [OAuth 服务端](../oauth-api/oauth-server.md)。
 
 ## 审批入口

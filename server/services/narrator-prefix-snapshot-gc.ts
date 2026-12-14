@@ -16,6 +16,15 @@ export interface PrefixSnapshotGcResult {
 	visited: number;
 	deleted: number;
 }
+export interface PrefixSnapshotCollectorOptions {
+	/**
+	 * Separate-store mode: the main database's old snapshot table, still being drained into
+	 * the store. Its rows are not marked through manifests here, so a pass that began while it
+	 * held any row sweeps nothing: a manifest still waiting there would otherwise leave its
+	 * already-moved children unmarked.
+	 */
+	legacyTable?: string;
+}
 export type SnapshotQuery = <T>(
 	statement: string,
 	parameters: Array<string | number>,
@@ -28,8 +37,12 @@ export class PrefixSnapshotCollector {
 		cursor: string;
 		second: string;
 		cutoff: string;
+		sweepAllowed: boolean;
 	};
-	constructor(private query: SnapshotQuery) {}
+	constructor(
+		private query: SnapshotQuery,
+		private options: PrefixSnapshotCollectorOptions = {},
+	) {}
 	private async mark(hashes: string[]): Promise<void> {
 		for (let start = 0; start < hashes.length; start += 64) {
 			const batch = hashes.slice(start, start + 64).filter((hash) => /^[a-f0-9]{64}$/.test(hash));
@@ -75,6 +88,13 @@ export class PrefixSnapshotCollector {
 				[],
 			);
 			await this.query("DELETE FROM prefix_snapshot_gc_marks", []);
+			const legacy = this.options.legacyTable;
+			const pending = legacy
+				? await this.query<{ pending: number }>(
+						`SELECT EXISTS (SELECT 1 FROM ${legacy}) AS pending`,
+						[],
+					)
+				: [];
 			this.state = {
 				phase: "assets",
 				cursor: "",
@@ -82,6 +102,7 @@ export class PrefixSnapshotCollector {
 				cutoff: new Date(
 					(options.now ?? Date.now()) - (options.graceMs ?? PREFIX_SNAPSHOT_GRACE_MS),
 				).toISOString(),
+				sweepAllowed: !Number(pending[0]?.pending ?? 0),
 			};
 		}
 		const state = this.state;
@@ -163,7 +184,13 @@ export class PrefixSnapshotCollector {
 					if (Date.now() >= sliceDeadline) break;
 				}
 				if (rows.length < batch && visited === rows.length) next("sweep");
+			} else if (state.phase === "sweep" && !state.sweepAllowed) {
+				next("done");
 			} else if (state.phase === "sweep") {
+				const legacy = this.options.legacyTable;
+				// Recheck at DELETE time too: nothing should refill the old table, but if it does,
+				// stop deleting rather than trust the check made when the pass began.
+				const legacyGuard = legacy ? ` AND NOT EXISTS (SELECT 1 FROM ${legacy})` : "";
 				const rows = await this.query<{ sha256: string; created_at: string }>(
 					"SELECT sha256, created_at FROM narrator_text_snapshots WHERE sha256 > ? ORDER BY sha256 LIMIT ?",
 					[state.cursor, batch],
@@ -172,7 +199,7 @@ export class PrefixSnapshotCollector {
 					if (row.created_at < state.cutoff) {
 						// Recheck publication leases and indexed refs at DELETE time, not just mark time.
 						const removed = await this.query<{ sha256: string }>(
-							"DELETE FROM narrator_text_snapshots WHERE sha256 = ? AND created_at < ? AND NOT EXISTS (SELECT 1 FROM prefix_snapshot_gc_marks WHERE hash = ?) AND NOT EXISTS (SELECT 1 FROM narrator_block_assets WHERE asset_id = ? AND role = 'epoch_snapshot') RETURNING sha256",
+							`DELETE FROM narrator_text_snapshots WHERE sha256 = ? AND created_at < ? AND NOT EXISTS (SELECT 1 FROM prefix_snapshot_gc_marks WHERE hash = ?) AND NOT EXISTS (SELECT 1 FROM narrator_block_assets WHERE asset_id = ? AND role = 'epoch_snapshot')${legacyGuard} RETURNING sha256`,
 							[row.sha256, state.cutoff, row.sha256, row.sha256],
 						);
 						deleted += removed.length;
