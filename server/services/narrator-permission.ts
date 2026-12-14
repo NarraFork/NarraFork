@@ -7094,9 +7094,13 @@ export async function handlePermission(
 		decisionReason = parts.join("; ");
 	}
 	if (toolName === "Agent" && typeof input.workdir === "string" && input.workdir) {
-		decisionReason = subagentDirectory
-			? `Subagent requests custom working directory on device ${subagentDirectory.deviceId}: ${subagentDirectory.workdir ?? input.workdir} (parent cwd: ${subagentDirectory.base ?? "unknown"})`
-			: `Subagent requests custom working directory: ${resolvePath(cwd, input.workdir)} (parent cwd: ${cwd})`;
+		const device = subagent.directory;
+		// A team work item's worktree is named as recorded, the directory the worker runs in.
+		const serverWorkdir =
+			typeof subagent.input.workdir === "string" ? subagent.input.workdir : input.workdir;
+		decisionReason = device
+			? `Subagent requests custom working directory on device ${device.deviceId}: ${device.workdir ?? input.workdir} (parent cwd: ${device.base ?? "unknown"})`
+			: `Subagent requests custom working directory: ${resolvePath(cwd, serverWorkdir)} (parent cwd: ${cwd})`;
 	}
 	if (isTeamCleanupCall(toolName, input)) decisionReason = describeTeamCleanup(narratorId, input);
 
