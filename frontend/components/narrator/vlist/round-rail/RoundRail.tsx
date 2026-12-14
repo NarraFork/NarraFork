@@ -6,19 +6,29 @@
  * 这条轨道按「轮次序数」定位（每轮严格一格），数据来自后端全量轮次索引，
  *   与前端加载了多少消息无关 —— 这就是它能跳到很早就被窗口裁掉的轮的原因。
  *
- * 形态（桌面 / 触屏分流，与 Vantaloom 一致）：
+ * 形态（按指针类型分流）：
  *   - 鼠标：划进轨道即出摘要卡（不用点），指着第 k 根 → 第 k 轮落在卡片正中；
- *   - 触屏 / 键盘：点开就地展开的列表（触屏拖不动这排细横条）。
+ *   - 触屏 / 触控笔：按住轨道上下拖 = 鼠标悬停移动，实时出摘要卡（卡片放在手指
+ *     上方，避开拇指）；松手跳到那一轮，往右拖离轨道再松手取消；拖出窗口上下沿
+ *     持续翻页。轻点（没动、很快抬起）和鼠标点击同样处理：窄屏弹列表（收藏开关
+ *     在列表里），宽屏点哪根跳哪根；
+ *   - 键盘 / 辅助技术：激活轨道展开就地列表。
  *
  * DOM 边界：本文件属于 `render/` 之外的组件层，**量的是自己的视口尺寸**
  * （轨道可用高、横条中心坐标），不参与任何列表元素的高度模型 —— 与
  * `PretextExactMessageList` 外壳读自己 clientHeight 同一类，不受零测量铁律约束。
  */
 
-import type { NarratorRound, NarratorRoundCompaction } from "@shared/narrator-rounds";
+import type {
+	NarratorRound,
+	NarratorRoundCompaction,
+	NarratorRoundPreview,
+} from "@shared/narrator-rounds";
 import { IconBookmark } from "@tabler/icons-react";
 import * as React from "react";
 import {
+	isScrubCancelled,
+	isScrubTap,
 	nearestTickIndex,
 	pickerCardTop,
 	placeRoundCompactions,
@@ -27,6 +37,10 @@ import {
 	railCapacity,
 	railWindowStart,
 	roundIndexAtOrAfter,
+	SCRUB_CARD_GAP_PX,
+	scrubCardTop,
+	scrubEdgeDirection,
+	scrubEdgeIntervalMs,
 	TICK_HEIGHT_PX,
 	TICK_PITCH_PX,
 } from "./round-rail-geometry";
@@ -41,6 +55,16 @@ const LIST_LOAD_OLDER_THRESHOLD_PX = 48;
 const COMPACTION_COLOR = "var(--mantine-color-yellow-6)";
 /** 收藏轮的右侧小点直径（px）。 */
 const FAVORITE_DOT_PX = 5;
+/** 摘要卡宽度：桌面上限 / 窄屏下限（px）。窄屏按可用宽度收窄。 */
+const HOVER_CARD_MAX_WIDTH_PX = 360;
+const HOVER_CARD_MIN_WIDTH_PX = 200;
+/** 量到卡片高度之前用的估计值（px）。 */
+const HOVER_CARD_ESTIMATED_HEIGHT_PX = 120;
+/** 触屏拖动松手后，浏览器紧跟着补发的 click 在这段时间内忽略（ms）。 */
+const SCRUB_CLICK_SUPPRESS_MS = 600;
+/** 摘要卡里原话 / 回复缩略最多显示几行（列表行仍是一行 / 两行）。 */
+const PREVIEW_USER_TEXT_LINES = 4;
+const PREVIEW_REPLY_LINES = 5;
 
 export type RoundRailLabels = {
 	/** 轨道整体的无障碍名（"轮次导航"）。 */
@@ -179,6 +203,8 @@ export function RoundRail({
 	compactions = NO_COMPACTIONS,
 	hasMore = false,
 	onLoadOlder,
+	getPreview,
+	onPreviewWindow,
 }: {
 	rounds: readonly NarratorRound[];
 	/** 当前在看的轮（`resolveActiveRoundIndex` 的结果）；-1 = 还没判出。 */
@@ -189,13 +215,22 @@ export function RoundRail({
 	onToggleFavorite?: (messageId: string) => void;
 	labels?: Partial<RoundRailLabels>;
 	className?: string;
-	/** 触屏 / 窄屏：点轨道任何位置都弹滚动列表（细横条指头点不准，触摸也没有 hover）。 */
+	/**
+	 * 窄屏：点轨道（鼠标点击或触屏轻点）弹滚动列表，而不是点哪根跳哪根。触屏按住拖动
+	 * 不看它，一律实时预览、松手跳转；键盘激活总是弹列表。
+	 */
 	tapToOpen?: boolean;
 	/** 压缩边界（seq 升序）：在所在位置的两根横条之间画一道黄线。 */
 	compactions?: readonly NarratorRoundCompaction[];
 	/** 还有更早的轮没取：窗口滚到顶 / 列表滚到顶时调 `onLoadOlder`。 */
 	hasMore?: boolean;
 	onLoadOlder?: () => void;
+	/**
+	 * 摘要卡用的长文本（按窗口另取，见 `useRoundPreviews`）；没有 → 用索引里的短文本。
+	 */
+	getPreview?: (round: NarratorRound) => NarratorRoundPreview | undefined;
+	/** 悬停 / 拖动出摘要卡时，报告轨道这一屏有哪些轮，好让上层去取它们的长文本。 */
+	onPreviewWindow?: (rounds: readonly NarratorRound[]) => void;
 }) {
 	const labels = React.useMemo<RoundRailLabels>(
 		() => ({ ...DEFAULT_LABELS, ...labelsProp }),
@@ -210,10 +245,35 @@ export function RoundRail({
 	// 无悬停形态（触屏 / 极窄 / 键盘）：点开就地展开的列表。
 	const [open, setOpen] = React.useState(false);
 	const [hoverSeq, setHoverSeq] = React.useState<number | null>(null);
-	const [hoverPos, setHoverPos] = React.useState<{ left: number; top: number }>({
+	// 拖动收尾（松手）时要读「此刻」悬停的是哪一轮，不能等下一次渲染。
+	const hoverSeqRef = React.useRef<number | null>(null);
+	hoverSeqRef.current = hoverSeq;
+	const setScrubHover = React.useCallback((seq: number) => {
+		hoverSeqRef.current = seq;
+		setHoverSeq(seq);
+	}, []);
+	const [hoverPos, setHoverPos] = React.useState<{ left: number; top: number; width: number }>({
 		left: 22,
 		top: 0,
+		width: HOVER_CARD_MAX_WIDTH_PX,
 	});
+	const hoverCardRef = React.useRef<HTMLDivElement>(null);
+	// 触屏拖动：按下的那根手指。`y` 是最新位置，越界翻页的定时器读它。
+	const scrubRef = React.useRef<{
+		pointerId: number;
+		y: number;
+		startX: number;
+		startY: number;
+		startedAt: number;
+		/** 手指曾经离开按下点超过轻点范围、或预览换过轮：之后再回原处也不算轻点。 */
+		moved: boolean;
+		/** 按下时预览的那一轮；预览一旦换轮就是在拖，松手要跳，不能当轻点弹列表。 */
+		startSeq: number | null;
+	} | null>(null);
+	const [scrubbing, setScrubbing] = React.useState(false);
+	const [scrubCancel, setScrubCancel] = React.useState(false);
+	const scrubEdgeTimerRef = React.useRef<number | null>(null);
+	const suppressClickUntilRef = React.useRef(0);
 	const [capacity, setCapacity] = React.useState(24);
 	// 窗口起点按 **seq** 锚定而不是下标：往前翻页时旧轮插在数组头部，下标锚会让
 	// 整列跳走，seq 锚原地不动。初值 MAX → 落在最后一页（最新的轮）。
@@ -288,6 +348,7 @@ export function RoundRail({
 		hoverIndex: -1,
 		open: false,
 		activeIndex: -1,
+		capacity: 24,
 	});
 	const hoverIndexForWheel = hoverSeq === null ? -1 : rounds.findIndex((r) => r.seq === hoverSeq);
 	wheelStateRef.current = {
@@ -296,6 +357,7 @@ export function RoundRail({
 		hoverIndex: hoverIndexForWheel,
 		open,
 		activeIndex,
+		capacity,
 	};
 	const roundsRef = React.useRef(rounds);
 	roundsRef.current = rounds;
@@ -400,6 +462,150 @@ export function RoundRail({
 		[rounds],
 	);
 
+	// ── 触屏拖动 ──
+	const clearScrubEdgeTimer = React.useCallback(() => {
+		if (scrubEdgeTimerRef.current !== null) {
+			window.clearTimeout(scrubEdgeTimerRef.current);
+			scrubEdgeTimerRef.current = null;
+		}
+	}, []);
+	React.useEffect(() => clearScrubEdgeTimer, [clearScrubEdgeTimer]);
+
+	// 拖动中的 touch 事件不能冒泡到消息列表：列表把「手指往下拖」当成用户在往上翻，
+	// 会解除贴底跟随；取消的拖动又不滚动，贴底就再也回不来。只能挂原生监听，
+	// React 的合成事件在根上才分发，拦不住列表挂在滚动容器上的原生监听。
+	React.useEffect(() => {
+		if (!showRail) return;
+		const rail = railRef.current;
+		if (!rail) return;
+		const stopWhileScrubbing = (event: TouchEvent) => {
+			if (scrubRef.current) event.stopPropagation();
+		};
+		rail.addEventListener("touchstart", stopWhileScrubbing, { passive: true });
+		rail.addEventListener("touchmove", stopWhileScrubbing, { passive: true });
+		rail.addEventListener("touchend", stopWhileScrubbing, { passive: true });
+		return () => {
+			rail.removeEventListener("touchstart", stopWhileScrubbing);
+			rail.removeEventListener("touchmove", stopWhileScrubbing);
+			rail.removeEventListener("touchend", stopWhileScrubbing);
+		};
+	}, [showRail]);
+
+	/** 越界翻页一步：窗口挪一格，悬停落在窗口最靠边的那根上（就是手指正对着的边）。 */
+	const scrubEdgeStep = React.useCallback(
+		(direction: -1 | 1) => {
+			const state = wheelStateRef.current;
+			const list = roundsRef.current;
+			const start = Math.min(state.maxStart, Math.max(0, state.start + direction));
+			// 窗口真翻过页才算拖动；到头翻不动时，按在边沿留白里的静止轻点仍是轻点。
+			if (start !== state.start && scrubRef.current) scrubRef.current.moved = true;
+			if (start !== state.start) {
+				const seq = list[start]?.seq;
+				if (seq !== undefined) setRailStartSeq(seq);
+				setWheelFrozenAt(state.activeIndex);
+			}
+			const shown = Math.min(state.capacity, list.length);
+			const edgeIndex = direction < 0 ? start : start + shown - 1;
+			const target = list[Math.min(list.length - 1, Math.max(0, edgeIndex))];
+			if (target) setScrubHover(target.seq);
+		},
+		[setScrubHover],
+	);
+
+	// 普通函数而非 hook：定时器链只读 ref 和稳定的 `scrubEdgeStep`，旧闭包也不会读到过期状态。
+	function scheduleScrubEdge() {
+		if (scrubEdgeTimerRef.current !== null) return;
+		const scrub = scrubRef.current;
+		const rect = viewportRef.current?.getBoundingClientRect();
+		if (!scrub || !rect) return;
+		const direction = scrubEdgeDirection(scrub.y, rect.top, rect.bottom);
+		if (direction === 0) return;
+		const distance = direction < 0 ? rect.top - scrub.y : scrub.y - rect.bottom;
+		scrubEdgeTimerRef.current = window.setTimeout(() => {
+			scrubEdgeTimerRef.current = null;
+			const current = scrubRef.current;
+			const box = viewportRef.current?.getBoundingClientRect();
+			if (!current || !box) return;
+			const dir = scrubEdgeDirection(current.y, box.top, box.bottom);
+			if (dir === 0) return;
+			scrubEdgeStep(dir);
+			scheduleScrubEdge();
+		}, scrubEdgeIntervalMs(distance));
+	}
+
+	const updateScrub = (clientX: number, clientY: number) => {
+		const scrub = scrubRef.current;
+		if (!scrub) return;
+		moveScrub(clientX, clientY);
+		if (!isScrubTap(clientX - scrub.startX, clientY - scrub.startY, 0)) scrub.moved = true;
+		if (scrub.startSeq !== null && hoverSeqRef.current !== scrub.startSeq) scrub.moved = true;
+	};
+
+	const moveScrub = (clientX: number, clientY: number) => {
+		const scrub = scrubRef.current;
+		if (!scrub) return;
+		scrub.y = clientY;
+		cancelHoverClose();
+		const railRect = railRef.current?.getBoundingClientRect();
+		setScrubCancel(railRect ? isScrubCancelled(clientX, railRect.right) : false);
+		const rect = viewportRef.current?.getBoundingClientRect();
+		const direction = rect ? scrubEdgeDirection(clientY, rect.top, rect.bottom) : 0;
+		if (direction === 0) {
+			clearScrubEdgeTimer();
+			const tick = nearestTickAt(clientY);
+			const round = tick >= 0 ? rounds[tick] : undefined;
+			if (round) setScrubHover(round.seq);
+			return;
+		}
+		// 手指刚越过边沿：先把悬停停在边上那根，之后由定时器按距离持续翻。
+		if (scrubEdgeTimerRef.current === null) {
+			const tick = nearestTickAt(clientY);
+			const round = tick >= 0 ? rounds[tick] : undefined;
+			if (round) setScrubHover(round.seq);
+		}
+		scheduleScrubEdge();
+	};
+
+	const finishScrub = (commit: boolean, clientX?: number, clientY?: number) => {
+		const scrub = scrubRef.current;
+		if (!scrub) return;
+		scrubRef.current = null;
+		clearScrubEdgeTimer();
+		setScrubbing(false);
+		setScrubCancel(false);
+		// 轻点（没动、很快抬起）：不在这里跳，交给随后补发的 click —— 窄屏照旧点开列表
+		//（收藏开关只在列表里），宽屏点哪根跳哪根。
+		const tap =
+			commit &&
+			!scrub.moved &&
+			clientX !== undefined &&
+			clientY !== undefined &&
+			isScrubTap(
+				clientX - scrub.startX,
+				clientY - scrub.startY,
+				performance.now() - scrub.startedAt,
+			);
+		if (tap) {
+			setHoverSeq(null);
+			return;
+		}
+		// 触屏松手后浏览器还会补发一次 click：它不该再被当成「点轨道」。
+		suppressClickUntilRef.current = performance.now() + SCRUB_CLICK_SUPPRESS_MS;
+		const railRect = railRef.current?.getBoundingClientRect();
+		const cancelled =
+			!commit ||
+			(railRect !== undefined &&
+				clientX !== undefined &&
+				isScrubCancelled(clientX, railRect.right));
+		const seq = hoverSeqRef.current;
+		const target = seq === null ? undefined : rounds.find((r) => r.seq === seq);
+		if (cancelled || !target) {
+			setHoverSeq(null);
+			return;
+		}
+		jumpTo(target);
+	};
+
 	const shownTicks = Math.min(capacity, rounds.length);
 	const railViewportHeight = shownTicks * TICK_PITCH_PX - (TICK_PITCH_PX - TICK_HEIGHT_PX);
 	const hiddenAbove = nextStart > 0;
@@ -427,14 +633,47 @@ export function RoundRail({
 
 	const hoverIndex = hoverSeq === null ? -1 : rounds.findIndex((r) => r.seq === hoverSeq);
 	const shownHover = hoverIndex >= 0 ? rounds[hoverIndex] : undefined;
+	const shownPreview = shownHover ? getPreview?.(shownHover) : undefined;
+	const shownHoverCard = React.useMemo(
+		() =>
+			shownHover && shownPreview
+				? {
+						...shownHover,
+						userText: shownPreview.userText || shownHover.userText,
+						replyPreview: shownPreview.replyPreview ?? shownHover.replyPreview,
+					}
+				: shownHover,
+		[shownHover, shownPreview],
+	);
+
+	// 摘要卡出来了：把这一屏的轮报给上层去取长文本（上层按 seq 去重，重复报无妨）。
+	// 窗口在悬停中翻动（滚轮 / 拖到边缘）时，新的一屏也要报。
+	const previewing = hoverSeq !== null && !open;
+	React.useEffect(() => {
+		if (!previewing || !onPreviewWindow) return;
+		const windowRounds = rounds.slice(nextStart, nextStart + capacity);
+		if (windowRounds.length > 0) onPreviewWindow(windowRounds);
+	}, [previewing, onPreviewWindow, rounds, nextStart, capacity]);
 
 	// 在 layout effect 中测量悬停卡片位置，避免在 render 期调用 getBoundingClientRect 触发同步回流。
+	// 卡片高度随内容变（原话 / 回复缩略都是多行），每次换轮、长文本到达都重量一次。
 	React.useLayoutEffect(() => {
-		if (!shownHover || open) return;
+		if (!shownHoverCard || open) return;
+		const container = containerRef.current;
 		const left = railRef.current ? railRef.current.getBoundingClientRect().width + 6 : 22;
-		const top = pickerCardTopForRow(containerRef.current, tickRefs.current[hoverIndex], 60);
-		setHoverPos((prev) => (prev.left === left && prev.top === top ? prev : { left, top }));
-	}, [shownHover, hoverIndex, open]);
+		const containerLeft = container ? container.getBoundingClientRect().left : 0;
+		const room = window.innerWidth - containerLeft - left - 8;
+		const width = Number.isFinite(room)
+			? Math.round(Math.max(HOVER_CARD_MIN_WIDTH_PX, Math.min(HOVER_CARD_MAX_WIDTH_PX, room)))
+			: HOVER_CARD_MAX_WIDTH_PX;
+		const measured = hoverCardRef.current?.getBoundingClientRect().height ?? 0;
+		const cardHeight = measured > 0 ? measured : HOVER_CARD_ESTIMATED_HEIGHT_PX;
+		const top = cardTopForRow(container, tickRefs.current[hoverIndex], cardHeight, scrubbing);
+		setHoverPos((prev) => {
+			if (prev.left === left && prev.top === top && prev.width === width) return prev;
+			return { left, top, width };
+		});
+	}, [shownHoverCard, hoverIndex, open, scrubbing]);
 
 	if (!showRail) return null;
 
@@ -447,17 +686,68 @@ export function RoundRail({
 				aria-expanded={open}
 				aria-haspopup="listbox"
 				title={hoverSeq === null ? labels.railTitle(rounds.length) : undefined}
+				data-round-rail-scrubbing={scrubbing ? "1" : undefined}
+				onPointerDown={(event) => {
+					// 触屏 / 触控笔：按住即进入拖动预览（等价于鼠标划进轨道）。
+					if (event.pointerType === "mouse" || open || !event.isPrimary) return;
+					if (scrubRef.current) return;
+					try {
+						// 捕获指针：手指拖出这条细轨道（甚至拖到卡片上）也继续归它管。
+						event.currentTarget.setPointerCapture?.(event.pointerId);
+					} catch {
+						// 某些环境（测试 DOM / 已松开的指针）不支持捕获：不影响拖动本身。
+					}
+					scrubRef.current = {
+						pointerId: event.pointerId,
+						y: event.clientY,
+						startX: event.clientX,
+						startY: event.clientY,
+						startedAt: performance.now(),
+						moved: false,
+						startSeq: null,
+					};
+					setScrubbing(true);
+					updateScrub(event.clientX, event.clientY);
+					if (scrubRef.current) scrubRef.current.startSeq = hoverSeqRef.current;
+				}}
 				onPointerMove={(event) => {
+					if (scrubRef.current) {
+						if (scrubRef.current.pointerId === event.pointerId) {
+							updateScrub(event.clientX, event.clientY);
+						}
+						return;
+					}
 					if (event.pointerType !== "mouse" || open) return;
 					cancelHoverClose();
 					const tick = nearestTickAt(event.clientY);
 					const round = tick >= 0 ? rounds[tick] : undefined;
 					setHoverSeq(round ? round.seq : null);
 				}}
+				onPointerUp={(event) => {
+					if (scrubRef.current?.pointerId !== event.pointerId) return;
+					finishScrub(true, event.clientX, event.clientY);
+				}}
+				onPointerCancel={(event) => {
+					// 系统手势接管（来电、边缘返回等）：不跳转。
+					if (scrubRef.current?.pointerId === event.pointerId) finishScrub(false);
+				}}
+				onLostPointerCapture={(event) => {
+					// 正常松手时 pointerup 已先收尾；走到这里说明捕获被意外夺走。
+					if (scrubRef.current?.pointerId === event.pointerId) finishScrub(false);
+				}}
+				onContextMenu={(event) => {
+					// 安卓长按会弹上下文菜单 / 选词，拖动中不要。
+					if (scrubRef.current) event.preventDefault();
+				}}
 				onPointerLeave={(event) => {
 					if (event.pointerType === "mouse") scheduleHoverClose();
 				}}
 				onClick={(event) => {
+					// 触屏拖动已在松手时处理（跳转或取消），浏览器补发的 click 不再算一次点击。
+					if (performance.now() < suppressClickUntilRef.current) {
+						suppressClickUntilRef.current = 0;
+						return;
+					}
 					// 触屏 / 窄屏，或键盘/辅助技术激活（`event.detail === 0` 且无指针坐标）：
 					// 先走选择器弹层，绝不能把无坐标激活送进 `nearestTickAt(0)` 误跳第一根刻度。
 					if (tapToOpen || event.detail === 0) {
@@ -490,6 +780,12 @@ export function RoundRail({
 					background: "transparent",
 					cursor: "pointer",
 					visibility: open ? "hidden" : "visible",
+					// 在轨道上按住拖动是选轮，不是滚正文：禁掉浏览器的平移 / 缩放手势。
+					touchAction: "none",
+					userSelect: "none",
+					WebkitUserSelect: "none",
+					WebkitTouchCallout: "none",
+					WebkitTapHighlightColor: "transparent",
 				}}
 			>
 				<span
@@ -513,7 +809,8 @@ export function RoundRail({
 							alignItems: "flex-start",
 							gap: TICK_PITCH_PX - TICK_HEIGHT_PX,
 							transform: `translateY(${-nextStart * TICK_PITCH_PX}px)`,
-							transition: "transform 250ms ease",
+							// 拖动中跟手：不做过渡，否则越界翻页时横条位置落后于手指。
+							transition: scrubbing ? "none" : "transform 250ms ease",
 						}}
 					>
 						{rounds.map((round, index) => {
@@ -538,6 +835,9 @@ export function RoundRail({
 										alignItems: "center",
 										gap: 3,
 										flexShrink: 0,
+										// 行高钉死在横条高度：收藏圆点（更高）只往外溢出，不把后面的横条挤下去，
+										// 否则窗口按固定节距算出的位置和实际露出的横条对不上。
+										height: TICK_HEIGHT_PX,
 									}}
 								>
 									{compactBefore ? <CompactionLine edge="top" items={compactBefore} /> : null}
@@ -574,21 +874,33 @@ export function RoundRail({
 				</span>
 			</button>
 
-			{/* 悬停摘要卡：中线对准指着的那根横条，到屏幕边缘夹住，点击直接跳转到该轮。 */}
+			{/* 悬停摘要卡：鼠标时中线对准指着的那根横条，触屏拖动时放在手指上方；
+			    到屏幕边缘夹住，点击直接跳转到该轮。 */}
 			{shownHover && !open ? (
 				<div
-					onPointerEnter={cancelHoverClose}
-					onPointerLeave={scheduleHoverClose}
+					ref={hoverCardRef}
+					data-round-hover-card=""
+					data-round-hover-cancel={scrubCancel ? "1" : undefined}
+					onPointerEnter={(event) => {
+						if (event.pointerType === "mouse") cancelHoverClose();
+					}}
+					onPointerLeave={(event) => {
+						if (event.pointerType === "mouse") scheduleHoverClose();
+					}}
 					style={{
 						position: "absolute",
 						left: hoverPos.left,
 						top: hoverPos.top,
-						width: 280,
+						width: hoverPos.width,
 						zIndex: 50,
+						// 拖动中卡片只是预览，不接指针（捕获已在轨道上）；往右拖离轨道 = 将取消，卡片变淡。
+						pointerEvents: scrubbing ? "none" : undefined,
+						opacity: scrubCancel ? 0.45 : 1,
+						transition: "opacity 120ms ease",
 					}}
 				>
 					<RoundCard
-						round={shownHover}
+						round={shownHoverCard ?? shownHover}
 						compactedBefore={compactionLabel(placement.beforeRound.get(shownHover.seq), labels)}
 						compactedAfter={
 							hoverIndex === rounds.length - 1
@@ -602,6 +914,7 @@ export function RoundRail({
 						onSelect={() => jumpTo(shownHover)}
 						onToggleFavorite={onToggleFavorite}
 						labels={labels}
+						variant="preview"
 					/>
 				</div>
 			) : null}
@@ -680,6 +993,7 @@ function RoundCardBody({
 	onSelect,
 	onToggleFavorite,
 	labels,
+	variant = "row",
 }: {
 	round: NarratorRound;
 	active: boolean;
@@ -689,8 +1003,23 @@ function RoundCardBody({
 	onSelect?: () => void;
 	onToggleFavorite?: (messageId: string) => void;
 	labels: RoundRailLabels;
+	/**
+	 * `row`：列表里的一行，原话一行、回复两行，扫得快；
+	 * `preview`：悬停 / 拖动时的摘要卡，原话与回复都多给几行，用来判断「是不是这一轮」。
+	 */
+	variant?: "row" | "preview";
 }) {
 	const summary = formatRoundMeta(round, labels.pendingReply);
+	const preview = variant === "preview";
+	const userTextStyle: React.CSSProperties = preview
+		? {
+				display: "-webkit-box",
+				WebkitLineClamp: PREVIEW_USER_TEXT_LINES,
+				WebkitBoxOrient: "vertical",
+				overflow: "hidden",
+				overflowWrap: "anywhere",
+			}
+		: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
 	const bodyContent = (
 		<>
 			<span
@@ -698,6 +1027,8 @@ function RoundCardBody({
 				style={{
 					height: 2.5,
 					flexShrink: 0,
+					// 多行卡片里横条对齐第一行文字，而不是整张卡的竖直中线。
+					...(preview ? { alignSelf: "flex-start", marginTop: 9 } : {}),
 					borderRadius: 999,
 					width: active ? 14 : 10,
 					background: active ? "var(--mantine-color-text)" : "var(--mantine-color-dimmed)",
@@ -717,23 +1048,22 @@ function RoundCardBody({
 					style={{
 						fontWeight: 600,
 						fontSize: "var(--mantine-font-size-sm)",
-						overflow: "hidden",
-						textOverflow: "ellipsis",
-						whiteSpace: "nowrap",
+						...userTextStyle,
 					}}
 				>
 					{round.userText || labels.emptyRound}
 				</span>
-				{/* 回复缩略：给出「AI 答了什么」的那一眼。只有两行 —— 它是确认用的，不是用来读的。 */}
+				{/* 回复缩略：给出「AI 答了什么」的那一眼。列表里两行，摘要卡里多几行 —— 足够认出这一轮，仍不是用来读全文的。 */}
 				{round.replyPreview ? (
 					<span
 						style={{
 							fontSize: "var(--mantine-font-size-xs)",
 							color: "var(--mantine-color-dimmed)",
 							display: "-webkit-box",
-							WebkitLineClamp: 2,
+							WebkitLineClamp: preview ? PREVIEW_REPLY_LINES : 2,
 							WebkitBoxOrient: "vertical",
 							overflow: "hidden",
+							overflowWrap: "anywhere",
 						}}
 					>
 						{round.replyPreview}
@@ -943,16 +1273,56 @@ function compactionLabel(
 	return items.some((item) => !item.cleared) ? labels.compacted : labels.cleared;
 }
 
-/** 摘要卡顶边（相对容器）：中线对准那根横条，再夹进视口。 */
-function pickerCardTopForRow(
+/**
+ * 摘要卡顶边（相对容器）：鼠标悬停时中线对准那根横条；触屏拖动时放在手指上方
+ * （放不下再放下方）。都夹进视口。
+ */
+/** 元素在屏幕上真正能露出来的纵向范围：窗口 ∩ 所有会裁剪溢出的祖先。 */
+function visibleVerticalBounds(element: HTMLElement): { top: number; bottom: number } {
+	let top = 0;
+	let bottom = window.innerHeight;
+	if (typeof window.getComputedStyle !== "function") return { top, bottom };
+	for (
+		let node = element.parentElement;
+		node && node !== document.body && node !== document.documentElement;
+		node = node.parentElement
+	) {
+		let clips = false;
+		try {
+			const style = window.getComputedStyle(node);
+			clips = [style.overflowY, style.overflowX, style.overflow].some(
+				(value) => value !== undefined && value !== "" && value !== "visible",
+			);
+		} catch {
+			clips = false;
+		}
+		if (!clips) continue;
+		const rect = node.getBoundingClientRect();
+		if (!Number.isFinite(rect.top) || !Number.isFinite(rect.bottom)) continue;
+		top = Math.max(top, rect.top);
+		bottom = Math.min(bottom, rect.bottom);
+	}
+	// 极端情况下交集为空（祖先整个滚出窗口）：退回窗口范围，至少别算出倒挂的边界。
+	if (bottom - top < 16) return { top: 0, bottom: window.innerHeight };
+	return { top, bottom };
+}
+
+function cardTopForRow(
 	container: HTMLElement | null,
 	tick: HTMLElement | null | undefined,
 	cardHeight: number,
+	scrubbing: boolean,
 ): number {
 	if (!container || !tick) return 0;
 	const containerRect = container.getBoundingClientRect();
 	const tickRect = tick.getBoundingClientRect();
 	const anchorY = tickRect.top + tickRect.height / 2;
-	const top = pickerCardTop(anchorY, cardHeight, 8, window.innerHeight - 8);
+	// 卡片画在消息滚动区里，会被它裁掉：可用范围取浏览器窗口与各层裁剪祖先的交集。
+	const bounds = visibleVerticalBounds(container);
+	const minTop = bounds.top + 8;
+	const maxBottom = bounds.bottom - 8;
+	const top = scrubbing
+		? scrubCardTop(anchorY, cardHeight, SCRUB_CARD_GAP_PX, minTop, maxBottom)
+		: pickerCardTop(anchorY, cardHeight, minTop, maxBottom);
 	return top - containerRect.top;
 }

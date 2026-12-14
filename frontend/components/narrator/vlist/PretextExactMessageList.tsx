@@ -133,6 +133,7 @@ import {
 } from "./round-rail/round-rail-favorites";
 import { resolveActiveRoundIndex } from "./round-rail/round-rail-geometry";
 import { narratorRoundsQueryKey, useNarratorRounds } from "./round-rail/useNarratorRounds";
+import { useRoundPreviews } from "./round-rail/useRoundPreviews";
 import { resolveTextExpansionPreference } from "./segment-adapter";
 import { type UsePretextDocumentResult, usePretextDocument } from "./usePretextDocument";
 import { useReasoningTranslationLivePatches } from "./useReasoningTranslationLivePatches";
@@ -624,6 +625,11 @@ export const PretextExactMessageList = memo(
 				seedPage: activeRoundsSeed?.page,
 				waitForSeed: !activeRoundsSeed?.ready,
 			});
+			// 摘要卡长文本：悬停 / 拖动到轨道某一屏时按窗口经 WebSocket 取，索引只带短文本。
+			const { getPreview: getRoundPreview, requestWindow: requestRoundPreviews } = useRoundPreviews(
+				narratorId,
+				roundIndexEnabled,
+			);
 			/** 轮首消息 id → 本轮用量（时长 + token）。按 messageId 对：spec 上没有 seq。 */
 			const roundUsageByMessageId = useMemo(() => {
 				const map = new Map<string, { durationMs?: number; tokens?: number }>();
@@ -6151,6 +6157,8 @@ export const PretextExactMessageList = memo(
 										compactions={roundCompactions}
 										hasMore={roundsHasMore}
 										onLoadOlder={loadOlderRounds}
+										getPreview={getRoundPreview}
+										onPreviewWindow={requestRoundPreviews}
 									/>
 								</div>
 							</div>

@@ -24,10 +24,14 @@
 import type {
 	NarratorRound,
 	NarratorRoundCompaction,
+	NarratorRoundPreview,
 	NarratorRoundsPage,
 } from "@shared/narrator-rounds";
 import {
 	ROUND_COMPACTIONS_MAX_PER_PAGE,
+	ROUND_PREVIEW_REPLY_MAX_CHARS,
+	ROUND_PREVIEW_USER_TEXT_MAX_CHARS,
+	ROUND_PREVIEW_WINDOW_MAX_ROUNDS,
 	ROUND_REPLY_PREVIEW_MAX_CHARS,
 	ROUND_USER_TEXT_MAX_CHARS,
 } from "@shared/narrator-rounds";
@@ -43,12 +47,20 @@ export const MAX_ROUND_REPLY_ROWS_SCANNED = 5_000;
 
 export interface ListNarratorRoundsOptions {
 	beforeSeq?: number;
+	/** 只取 `seq >= fromSeq` 的轮首（摘要卡按窗口取长文本时用）。 */
+	fromSeq?: number;
 	limit: number;
 	signal?: AbortSignal;
 	/** 单次索引请求总预算（ms）；首屏搭便车调用可传更小预算，避免拖慢会话打开。 */
 	timeoutMs?: number;
 	/** 测试用：覆盖单次请求允许扫描的 assistant 行数上限。 */
 	maxReplyRowsScanned?: number;
+	/** 用户原话截断字数；默认 {@link ROUND_USER_TEXT_MAX_CHARS}（索引用短文本）。 */
+	userTextMaxChars?: number;
+	/** 回复缩略截断字数；默认 {@link ROUND_REPLY_PREVIEW_MAX_CHARS}。 */
+	replyPreviewMaxChars?: number;
+	/** 是否顺带查压缩边界（默认 true；摘要卡长文本不需要）。 */
+	includeCompactions?: boolean;
 }
 
 /** 分批有界查询「轮首 + 该轮最后一条 assistant 的时间/缩略 + 累计 token」。 */
@@ -56,7 +68,12 @@ export async function listNarratorRounds(
 	narratorId: string,
 	options: ListNarratorRoundsOptions,
 ): Promise<NarratorRoundsPage> {
-	const { beforeSeq, limit, signal } = options;
+	const { beforeSeq, fromSeq, limit, signal } = options;
+	const userTextMaxChars = clampChars(options.userTextMaxChars, ROUND_USER_TEXT_MAX_CHARS);
+	const replyPreviewMaxChars = clampChars(
+		options.replyPreviewMaxChars,
+		ROUND_REPLY_PREVIEW_MAX_CHARS,
+	);
 	const maxReplyRows = Math.max(
 		1,
 		Math.trunc(options.maxReplyRowsScanned ?? MAX_ROUND_REPLY_ROWS_SCANNED),
@@ -115,7 +132,7 @@ export async function listNarratorRounds(
 				seq: narratorMessageRefs.seq,
 				messageId: narratorMessages.id,
 				text: sql<string | null>`
-					substr(coalesce(${narratorMessages.contentText}, ''), 1, ${ROUND_USER_TEXT_MAX_CHARS})
+					substr(coalesce(${narratorMessages.contentText}, ''), 1, ${userTextMaxChars})
 				`.as("round_text"),
 				createdAt: narratorMessages.createdAt,
 			})
@@ -130,6 +147,7 @@ export async function listNarratorRounds(
 					// 判据 3：排除压缩标记行本身。
 					eq(narratorMessageRefs.isCompact, 0),
 					typeof beforeSeq === "number" ? lt(narratorMessageRefs.seq, beforeSeq) : undefined,
+					typeof fromSeq === "number" ? gte(narratorMessageRefs.seq, fromSeq) : undefined,
 				),
 			)
 			// 取「最近的一页」：游标向前翻。
@@ -213,7 +231,7 @@ export async function listNarratorRounds(
 					 * 同一套做法。绝不读 `content_json`（列表接口禁止读大字段）。
 					 */
 					preview: sql<string | null>`
-						substr(coalesce(${narratorMessages.contentText}, ''), 1, ${ROUND_REPLY_PREVIEW_MAX_CHARS})
+						substr(coalesce(${narratorMessages.contentText}, ''), 1, ${replyPreviewMaxChars})
 					`.as("reply_preview"),
 					/**
 					 * token 用量取**整型列**，不碰 `turn_usage_json`。
@@ -251,7 +269,7 @@ export async function listNarratorRounds(
 			if (acc.repliedAt === null) acc.repliedAt = reply.createdAt;
 			if (typeof reply.tokens === "number" && reply.tokens > 0) acc.tokens += reply.tokens;
 			if (acc.replyPreview === null) {
-				const text = collapseWhitespace(reply.preview ?? "", ROUND_REPLY_PREVIEW_MAX_CHARS);
+				const text = collapseWhitespace(reply.preview ?? "", replyPreviewMaxChars);
 				if (text.length > 0) acc.replyPreview = text;
 			}
 		}
@@ -279,13 +297,17 @@ export async function listNarratorRounds(
 		return {
 			seq: row.seq,
 			messageId: row.messageId,
-			userText: collapseWhitespace(row.text ?? "", ROUND_USER_TEXT_MAX_CHARS),
+			userText: collapseWhitespace(row.text ?? "", userTextMaxChars),
 			startedAt: toEpochMs(row.createdAt),
 			repliedAt: toEpochMs(acc.repliedAt),
 			...(acc.replyPreview ? { replyPreview: acc.replyPreview } : {}),
 			...(tokens !== undefined ? { tokens } : {}),
 		};
 	});
+
+	if (options.includeCompactions === false) {
+		return { rounds, hasMore, compactions: [] };
+	}
 
 	/**
 	 * 步骤四：本页范围内的压缩边界（`is_compact=1`，走 `idx_narrator_refs_compact_seq`）。
@@ -321,6 +343,43 @@ export async function listNarratorRounds(
 		.reverse();
 
 	return { rounds, hasMore, compactions };
+}
+
+/**
+ * 摘要卡长文本：取轮首 `seq` 落在 `[fromSeq, toSeq]` 内的各轮（最多
+ * {@link ROUND_PREVIEW_WINDOW_MAX_ROUNDS} 轮，超出时保留靠近 `toSeq` 的那些）。
+ *
+ * 与索引同一套判据与回复扫描，只是截断上限换成摘要卡的长度、且不查压缩边界。
+ * 索引随首屏下发、必须短；长文本只在用户悬停 / 拖动到某一屏时才按窗口取。
+ */
+export async function listNarratorRoundPreviews(
+	narratorId: string,
+	options: { fromSeq: number; toSeq: number; signal?: AbortSignal; timeoutMs?: number },
+): Promise<NarratorRoundPreview[]> {
+	const fromSeq = Math.trunc(options.fromSeq);
+	const toSeq = Math.trunc(options.toSeq);
+	if (!Number.isFinite(fromSeq) || !Number.isFinite(toSeq) || toSeq < fromSeq) return [];
+	const page = await listNarratorRounds(narratorId, {
+		fromSeq,
+		beforeSeq: toSeq + 1,
+		limit: ROUND_PREVIEW_WINDOW_MAX_ROUNDS,
+		signal: options.signal,
+		timeoutMs: options.timeoutMs,
+		userTextMaxChars: ROUND_PREVIEW_USER_TEXT_MAX_CHARS,
+		replyPreviewMaxChars: ROUND_PREVIEW_REPLY_MAX_CHARS,
+		includeCompactions: false,
+	});
+	return page.rounds.map((round) => ({
+		seq: round.seq,
+		messageId: round.messageId,
+		userText: round.userText,
+		...(round.replyPreview ? { replyPreview: round.replyPreview } : {}),
+	}));
+}
+
+function clampChars(value: number | undefined, fallback: number): number {
+	if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+	return Math.max(1, Math.min(1_000, Math.trunc(value)));
 }
 
 /**

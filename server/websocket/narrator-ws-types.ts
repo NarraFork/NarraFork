@@ -101,6 +101,7 @@ export type NarratorServerMessage =
 	| import("@shared/git-workspace-events").GitWorkspaceServerMessage
 	| import("@shared/editor-file-events").EditorFileServerMessage
 	| import("@shared/outline-page-events").OutlinePageServerMessage
+	| import("@shared/narrator-rounds").RoundPreviewsServerMessage
 	/** No narrator identifiers or payloads; clients re-fetch their ACL-filtered inbox. */
 	| { type: "human_attention_changed" }
 	/** Delivered only to this account's sockets; clients refetch authorized preferences. */

@@ -8,6 +8,8 @@
 
 import { describe, expect, it } from "bun:test";
 import {
+	isScrubCancelled,
+	isScrubTap,
 	nearestTickIndex,
 	pickerCardTop,
 	RAIL_BOTTOM_GAP_PX,
@@ -17,6 +19,13 @@ import {
 	railCapacity,
 	railWindowStart,
 	resolveActiveRoundIndex,
+	SCRUB_CANCEL_DISTANCE_PX,
+	SCRUB_CARD_GAP_PX,
+	SCRUB_TAP_MAX_MS,
+	SCRUB_TAP_SLOP_PX,
+	scrubCardTop,
+	scrubEdgeDirection,
+	scrubEdgeIntervalMs,
 	TICK_HEIGHT_PX,
 	TICK_PITCH_PX,
 } from "./round-rail-geometry";
@@ -124,6 +133,47 @@ describe("pickerCardTop", () => {
 	});
 });
 
+describe("scrubCardTop（触屏拖动时卡片避开手指）", () => {
+	const H = 120;
+	const GAP = SCRUB_CARD_GAP_PX;
+
+	it("上方放得下 → 卡片底边在手指上方留出间隙", () => {
+		expect(scrubCardTop(500, H, GAP, 8, 900)).toBe(500 - GAP - H);
+	});
+
+	it("上方放不下 → 放到手指下方", () => {
+		expect(scrubCardTop(100, H, GAP, 8, 900)).toBe(100 + GAP);
+	});
+
+	it("上下都放不下 → 退回居中夹边", () => {
+		expect(scrubCardTop(150, 260, GAP, 8, 300)).toBe(pickerCardTop(150, 260, 8, 300));
+	});
+});
+
+describe("scrubEdgeDirection / scrubEdgeIntervalMs / isScrubCancelled", () => {
+	it("手指在窗口上沿之上往前翻，下沿之下往后翻，窗口里不翻", () => {
+		expect(scrubEdgeDirection(90, 100, 300)).toBe(-1);
+		expect(scrubEdgeDirection(310, 100, 300)).toBe(1);
+		expect(scrubEdgeDirection(100, 100, 300)).toBe(0);
+		expect(scrubEdgeDirection(200, 100, 300)).toBe(0);
+		expect(scrubEdgeDirection(Number.NaN, 100, 300)).toBe(0);
+	});
+
+	it("离边越远翻得越快，夹在 40–140ms", () => {
+		expect(scrubEdgeIntervalMs(0)).toBe(140);
+		expect(scrubEdgeIntervalMs(25)).toBe(90);
+		expect(scrubEdgeIntervalMs(200)).toBe(40);
+		expect(scrubEdgeIntervalMs(-5)).toBe(140);
+		expect(scrubEdgeIntervalMs(Number.NaN)).toBe(140);
+	});
+
+	it("往右拖离轨道超过阈值才算取消", () => {
+		expect(isScrubCancelled(40 + SCRUB_CANCEL_DISTANCE_PX, 40)).toBe(false);
+		expect(isScrubCancelled(41 + SCRUB_CANCEL_DISTANCE_PX, 40)).toBe(true);
+		expect(isScrubCancelled(Number.NaN, 40)).toBe(false);
+	});
+});
+
 describe("resolveActiveRoundIndex", () => {
 	const rounds = [{ seq: 10 }, { seq: 20 }, { seq: 30 }];
 
@@ -144,5 +194,23 @@ describe("resolveActiveRoundIndex", () => {
 	it("空轮次表 / 没有位置 → -1", () => {
 		expect(resolveActiveRoundIndex([], 10)).toBe(-1);
 		expect(resolveActiveRoundIndex(rounds, undefined)).toBe(-1);
+	});
+});
+
+describe("isScrubTap", () => {
+	it("几乎没动、很快抬起 → 轻点", () => {
+		expect(isScrubTap(0, 0, 0)).toBe(true);
+		expect(isScrubTap(3, -4, SCRUB_TAP_MAX_MS)).toBe(true);
+	});
+
+	it("动过轻点范围或按得久 → 不是轻点（是拖动 / 按住看预览）", () => {
+		expect(isScrubTap(0, SCRUB_TAP_SLOP_PX + 1, 50)).toBe(false);
+		expect(isScrubTap(0, 0, SCRUB_TAP_MAX_MS + 1)).toBe(false);
+	});
+
+	it("坐标或时间不可用 → 不算轻点", () => {
+		expect(isScrubTap(Number.NaN, 0, 10)).toBe(false);
+		expect(isScrubTap(0, 0, Number.NaN)).toBe(false);
+		expect(isScrubTap(0, 0, -1)).toBe(false);
 	});
 });
