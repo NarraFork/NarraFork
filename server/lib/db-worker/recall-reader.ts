@@ -1036,8 +1036,8 @@ export function* recallOverviewQueries(
 	const anchors: RecallOverviewAnchor[] = [];
 	if (caps.hasIsCompact) {
 		const compactRows = yield* effectiveQuery(
-			`SELECT m.id AS message_id, r.seq, m.created_at, substr(coalesce(m.content_text, ''), 1, 100) AS preview FROM ${refSource} r JOIN narrator_messages m ON m.id = r.message_id JOIN narrator_message_refs cr ON cr.message_id = r.message_id AND cr.narrator_id IN (${lineagePlaceholders}) AND cr.is_compact = 1 WHERE ${refWhere} ORDER BY r.seq DESC LIMIT 10`,
-			[...lineageIds, ...refParams],
+			`SELECT m.id AS message_id, r.seq, m.created_at, substr(coalesce(m.content_text, ''), 1, 100) AS preview FROM ${refSource} r JOIN narrator_messages m ON m.id = r.message_id WHERE ${refWhere} AND EXISTS (SELECT 1 FROM narrator_message_refs cr WHERE cr.message_id = r.message_id AND cr.narrator_id IN (${lineagePlaceholders}) AND cr.is_compact = 1) ORDER BY r.seq DESC LIMIT 10`,
+			[...refParams, ...lineageIds],
 			"seq DESC",
 		);
 		for (const row of compactRows) {
