@@ -2,11 +2,11 @@ import { stat } from "node:fs/promises";
 import { databaseMaintenance, sqlite } from "@server/db";
 import { describeUnsupported, type ReusableSpaceReport } from "@server/db/backend";
 import { getDbPath } from "@server/db/connection";
-import { pauseWalCheckpointer, resumeWalCheckpointer } from "@server/db/wal-checkpointer";
 import {
 	clearLegacyRequestDumpBatch,
 	hasRetainedLegacyRequestDump,
 } from "@server/db/legacy-request-storage";
+import { pauseWalCheckpointer, resumeWalCheckpointer } from "@server/db/wal-checkpointer";
 import { AsyncMutex } from "@server/lib/async-mutex";
 import {
 	resumeDbWorkerPool,
