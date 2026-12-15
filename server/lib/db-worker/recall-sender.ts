@@ -8,10 +8,13 @@ export interface RecallSenderRow {
 	authorNarratorId?: string | null;
 	ownerNarratorId?: string | null;
 	authorTitle?: string | null;
+	isSegmentCompact?: boolean;
 }
 
-const HUMAN_SQL = "(m.role = 'user' AND (m.origin IS NULL OR m.origin = 'user'))";
-const AGENT_SQL = "(m.role = 'assistant' OR (m.role = 'user' AND m.origin = 'assistant'))";
+const SEGMENT_COMPACT_SQL =
+	"EXISTS (SELECT 1 FROM narrator_message_refs scr WHERE scr.segment_compact_id = m.id)";
+const HUMAN_SQL = `(m.role = 'user' AND (m.origin IS NULL OR m.origin = 'user') AND NOT ${SEGMENT_COMPACT_SQL})`;
+const AGENT_SQL = "(m.role = 'assistant' OR m.origin = 'assistant')";
 const SYSTEM_SQL = `(NOT ${HUMAN_SQL} AND NOT ${AGENT_SQL})`;
 
 function nonEmpty(value: string | null | undefined): string | undefined {
@@ -23,11 +26,12 @@ function nonEmpty(value: string | null | undefined): string | undefined {
  * Ownership and role/origin outrank created_by (which can be the triggering human).
  */
 export function projectRecallSender(row: RecallSenderRow): RecallSender {
-	if (row.role === "assistant" || (row.role === "user" && row.origin === "assistant")) {
+	if (row.role === "assistant" || row.origin === "assistant") {
 		const id = nonEmpty(row.authorNarratorId) ?? nonEmpty(row.ownerNarratorId);
 		const name = nonEmpty(row.authorTitle);
 		return { kind: "agent", ...(id ? { id } : {}), ...(name ? { name } : {}) };
 	}
+	if (row.isSegmentCompact) return { kind: "system" };
 	if (row.role === "user" && (row.origin == null || row.origin === "user")) {
 		const id = nonEmpty(row.createdBy);
 		const name = nonEmpty(row.creatorName);

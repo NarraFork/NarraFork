@@ -982,7 +982,7 @@ export function* recallOverviewQueries(
 		refParams,
 	))[0];
 	const kindExpr =
-		"CASE WHEN m.role = 'assistant' OR (m.role = 'user' AND m.origin = 'assistant') THEN 'agent' WHEN m.role = 'user' AND (m.origin IS NULL OR m.origin = 'user') THEN 'human' ELSE 'system' END";
+		"CASE WHEN m.role = 'assistant' OR m.origin = 'assistant' THEN 'agent' WHEN m.role = 'user' AND (m.origin IS NULL OR m.origin = 'user') AND NOT EXISTS (SELECT 1 FROM narrator_message_refs scr WHERE scr.segment_compact_id = m.id) THEN 'human' ELSE 'system' END";
 	const humanIdExpr = caps.hasCreatedBy ? "m.created_by" : "NULL";
 	const agentIdExpr =
 		caps.hasAuthorNarratorId && caps.hasOwnerNarratorId
