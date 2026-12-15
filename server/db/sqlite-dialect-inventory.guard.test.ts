@@ -503,7 +503,7 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	// Shared Recall authority SQL is compiled per backend; on SQLite the handle is
 	// only passed into the worker-required read bridge, never used for inline reads.
 	"server/services/search/recall-authority.ts": ["drizzleDialect", "handle"],
-	"server/lib/db-resilience.ts": ["driver", "sqliteCli", "pragma", "sqliteCatalog", "errorCode"],
+	"server/lib/db-resilience.ts": ["driver", "sqliteCli", "pragma", "sqliteCatalog"],
 	// Finite diagnostic categories still depend on the engine's error identity, never driver text.
 	"server/lib/db-worker/failure.ts": ["errorCode"],
 	"server/lib/db-worker/storage-scan-runner.ts": ["driver", "fts5"],

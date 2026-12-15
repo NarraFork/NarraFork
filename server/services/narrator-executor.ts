@@ -1,7 +1,9 @@
+import { serializeCatalogErrorMessage } from "@shared/error-catalog";
 import type { MediaRef, NativeMediaInput } from "@shared/media-attachments";
 import { isNugPaymentContext } from "@shared/nug-payment";
 import { type AgentConfig, type AgentLoopHistory, agentLoop } from "../lib/agent";
 import type { AgentEvent, ApiRequestDiagnostics } from "../lib/agent/types";
+import { dbBusyErrorFrom } from "../lib/db-busy";
 import { logger } from "../lib/logger";
 import { broadcastToNarrator } from "../websocket/narrator-ws";
 import {
@@ -220,12 +222,16 @@ export async function executeAgentLoop(
 						cause: err,
 					});
 				}
-				// For tool-result events, notify frontend about persistence issues.
+				// For tool-result events, notify frontend about persistence issues. Lock contention
+				// goes out as the localized DB_BUSY catalog error, never the driver text.
 				if (event.type === "tool_result") {
+					const busy = dbBusyErrorFrom(err, "event_persistence");
 					broadcastToNarrator(config.narratorId, {
 						type: "warning",
 						narratorId: config.narratorId,
-						message: `Failed to persist ${event.type}: ${String(err)}`,
+						message: busy
+							? serializeCatalogErrorMessage(busy)
+							: `Failed to persist ${event.type}: ${String(err)}`,
 					});
 				}
 			}

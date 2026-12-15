@@ -851,7 +851,7 @@ export const sqliteOutlineStore: OutlineStore = {
 						tx.insert(outlineLiveUpdates).values(chunk).run();
 					}
 				}),
-			{ label: "outline.appendLiveUpdates", maxRetries: 3 },
+			{ label: "outline.appendLiveUpdates" },
 		);
 	},
 
@@ -871,7 +871,7 @@ export const sqliteOutlineStore: OutlineStore = {
 						tx.insert(outlineLiveUpdates).values(chunk).run();
 					}
 				}),
-			{ label: "outline.replaceLiveUpdates", maxRetries: 3 },
+			{ label: "outline.replaceLiveUpdates" },
 		);
 	},
 
@@ -976,7 +976,7 @@ export const sqliteOutlineStore: OutlineStore = {
 						)
 						.run();
 				}),
-			{ label: "outline.putViewState", maxRetries: 3 },
+			{ label: "outline.putViewState" },
 		);
 	},
 
@@ -1016,7 +1016,7 @@ export const sqliteOutlineStore: OutlineStore = {
 						.where(and(eq(outlineTaskSeen.userId, userId), lt(outlineTaskSeen.seenAt, pruneBefore)))
 						.run();
 				}),
-			{ label: "outline.putTaskSeen", maxRetries: 3 },
+			{ label: "outline.putTaskSeen" },
 		);
 	},
 
@@ -1025,7 +1025,7 @@ export const sqliteOutlineStore: OutlineStore = {
 		try {
 			outcome = await withDbRetry(
 				async () => db.transaction((tx) => applyCommitSection(tx, plan)),
-				{ label: "outline.applyCommit", maxRetries: 3 },
+				{ label: "outline.applyCommit" },
 			);
 		} catch (error) {
 			rethrowAsPortError(error);
@@ -1160,7 +1160,7 @@ export const sqliteOutlineStore: OutlineStore = {
 						.run();
 				}
 			},
-			{ label: "outline.markPendingReported", maxRetries: 3 },
+			{ label: "outline.markPendingReported" },
 		);
 	},
 
@@ -1169,7 +1169,7 @@ export const sqliteOutlineStore: OutlineStore = {
 		try {
 			outcome = await withDbRetry(
 				async () => db.transaction((tx) => applyPendingSection(tx, plan)),
-				{ label: "outline.applyPending", maxRetries: 3 },
+				{ label: "outline.applyPending" },
 			);
 		} catch (error) {
 			rethrowAsPortError(error);
@@ -1193,7 +1193,7 @@ export const sqliteOutlineStore: OutlineStore = {
 					)
 					.returning({ id: outlinePending.id })
 					.all().length > 0,
-			{ label: "outline.decidePending", maxRetries: 3 },
+			{ label: "outline.decidePending" },
 		);
 	},
 
@@ -1259,7 +1259,7 @@ export const sqliteOutlineStore: OutlineStore = {
 				}
 				return marked;
 			},
-			{ label: "outline.markDelegateConfirmationsSeen", maxRetries: 3 },
+			{ label: "outline.markDelegateConfirmationsSeen" },
 		);
 	},
 
@@ -1394,7 +1394,7 @@ export const sqliteOutlineStore: OutlineStore = {
 				}
 				return marked;
 			},
-			{ label: "outline.markQuestionsDelivered", maxRetries: 3 },
+			{ label: "outline.markQuestionsDelivered" },
 		);
 	},
 
@@ -1627,7 +1627,7 @@ export const sqliteOutlineStore: OutlineStore = {
 					)
 					.returning({ id: outlineTaskClaims.taskBlockId })
 					.all().length,
-			{ label: "outline.renewTaskClaims", maxRetries: 3 },
+			{ label: "outline.renewTaskClaims" },
 		);
 	},
 
@@ -1635,7 +1635,6 @@ export const sqliteOutlineStore: OutlineStore = {
 		if (writes.length === 0) return true;
 		return await withDbRetry(async () => db.transaction((tx) => updateClaimsSection(tx, writes)), {
 			label: "outline.updateTaskClaims",
-			maxRetries: 3,
 		});
 	},
 
@@ -1662,7 +1661,7 @@ export const sqliteOutlineStore: OutlineStore = {
 					)
 					.returning({ id: outlineTaskClaims.taskBlockId })
 					.all().length,
-			{ label: "outline.handOverTaskClaims", maxRetries: 3 },
+			{ label: "outline.handOverTaskClaims" },
 		);
 	},
 
@@ -1827,7 +1826,7 @@ export const sqliteOutlineStore: OutlineStore = {
 					}
 					return true;
 				}),
-			{ label: "outline.setInProcess", maxRetries: 3 },
+			{ label: "outline.setInProcess" },
 		);
 	},
 };

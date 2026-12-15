@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import { ERROR_CATALOG } from "@shared/error-catalog";
 import { Hono } from "hono";
 import {
 	buildAppErrorResponse,
 	toDatabaseReadUnavailablePayload,
 	toErrorPayload,
 } from "../app-error-response";
+import { DB_BUSY_RETRY_AFTER_SECONDS, DbBusyError } from "../db-busy";
 import { DATABASE_READ_RETRY_AFTER_SECONDS } from "../db-reader-readiness";
 import { DbReadError } from "../db-worker/errors";
 import { DbReadTaskOverloadedError, WorkersUnavailableError } from "../db-worker/pool";
@@ -132,8 +134,8 @@ describe("database reader HTTP error boundary", () => {
 		"DB_READ_CONSUMER_FAILED",
 		"DB_READ_ABORTED",
 		"DB_READ_UNAVAILABLE_EXTRA",
-		"SQLITE_BUSY",
 		"SQLITE_ERROR",
+		"SQLITE_CONSTRAINT",
 	]) {
 		test(`keeps ${code} behind the generic safe production fallback`, async () => {
 			const { response, body, handled } = await responseFor(
@@ -145,6 +147,49 @@ describe("database reader HTTP error boundary", () => {
 			expect(JSON.stringify(body)).not.toContain("private");
 		});
 	}
+
+	for (const code of ["SQLITE_BUSY", "SQLITE_BUSY_SNAPSHOT", "SQLITE_LOCKED"]) {
+		test(`maps a raw ${code} that escaped every retry to a localizable 503 DB_BUSY`, async () => {
+			const { response, body, handled } = await responseFor(
+				Object.assign(new Error(privateDetail), { code }),
+			);
+			expect(handled).toBe(true);
+			expect(response.status).toBe(503);
+			expect(body).toEqual(toErrorPayload(new DbBusyError()));
+			expect(JSON.stringify(body)).not.toContain("private");
+			expect(response.headers.get("retry-after")).toBe(String(DB_BUSY_RETRY_AFTER_SECONDS));
+		});
+	}
+
+	test("maps a Drizzle-wrapped lock error to DB_BUSY without the statement", async () => {
+		const driver = Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
+		const wrapped = new Error(`Failed query: ${privateDetail}\nparams: private-bind`, {
+			cause: driver,
+		});
+		const { response, body } = await responseFor(wrapped);
+		expect(response.status).toBe(503);
+		expect(body).toMatchObject({ code: "DB_BUSY", messageCode: "DB_BUSY" });
+		expect(JSON.stringify(body)).not.toContain("private");
+		expect(JSON.stringify(body)).not.toContain("locked");
+	});
+
+	test("serves a spent retry budget (DbBusyError) as 503 DB_BUSY with Retry-After", async () => {
+		const error = new DbBusyError({
+			operation: "insertMessageRef",
+			attempts: 9,
+			elapsedMs: 7_900,
+			sqliteCode: "SQLITE_BUSY",
+			cause: new Error(privateDetail),
+		});
+		const { response, body } = await responseFor(error);
+		expect(response.status).toBe(503);
+		expect(response.headers.get("retry-after")).toBe(String(DB_BUSY_RETRY_AFTER_SECONDS));
+		expect(body).toEqual({
+			error: ERROR_CATALOG.DB_BUSY.en,
+			code: "DB_BUSY",
+			messageCode: "DB_BUSY",
+		});
+	});
 
 	test("does not coerce arbitrary code values or expose unknown error messages", async () => {
 		const error = Object.assign(new Error(privateDetail), {
