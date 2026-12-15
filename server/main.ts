@@ -52,6 +52,7 @@ import {
 	getIntegrityCheckShutdownSnapshot,
 	scheduleBackgroundIntegrityCheck,
 } from "./db/integrity-check";
+import { stopWalCheckpointer } from "./db/wal-checkpointer";
 import { registerExternalProviderResolver } from "./lib/agent/provider";
 import { claimBrowserShutdownOwnership } from "./lib/browser/pool";
 import { getCodexManager } from "./lib/codex-manager";
@@ -2431,6 +2432,14 @@ async function performGracefulShutdown(
 			readerBudget,
 			true,
 			budget.globalRemaining(),
+		);
+		// Before the clean-shutdown marker: its TRUNCATE checkpoint fails while the background
+		// checkpointer holds the checkpoint lock. Also restores the main connection's autocheckpoint.
+		await shutdownStep(
+			tracker,
+			"walCheckpointer.stop",
+			() => stopWalCheckpointer(),
+			Math.min(4_000, budget.globalRemaining()),
 		);
 		await shutdownStep(
 			tracker,

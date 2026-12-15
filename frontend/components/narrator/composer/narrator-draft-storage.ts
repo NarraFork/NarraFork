@@ -68,6 +68,29 @@ export interface HydratedNarratorDraft extends ResolvedNarratorDraft {
 	staleLocal?: ResolvedNarratorDraft;
 }
 
+/*
+ * Every draft source id created in this tab (this JS realm). Narrator panels are
+ * keyed by narrator, so each switch remounts the composer with a fresh id; a save
+ * still in flight from the previous mount then reaches the server under an id the
+ * new composer does not own. It is still this tab's typing, mirrored locally on
+ * every keystroke, so it is never a newer version from "another tab or device".
+ */
+const thisTabDraftSourceIds = new Set<string>();
+
+/** A fresh draft source id for one composer mount, remembered as this tab's. */
+export function createNarratorDraftSourceId(): string {
+	const id =
+		globalThis.crypto?.randomUUID?.() ??
+		`draft-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+	thisTabDraftSourceIds.add(id);
+	return id;
+}
+
+/** Whether a draft write came from a composer in this tab (any mount, past or present). */
+export function isThisTabNarratorDraftSource(sourceId: string | null | undefined): boolean {
+	return !!sourceId && thisTabDraftSourceIds.has(sourceId);
+}
+
 function emptyStoredDraft(): StoredNarratorInputDraft {
 	return { text: "", serverRevision: null, serverUpdatedAt: null };
 }
@@ -369,6 +392,8 @@ export function resolveHydratedNarratorDraft(options: {
 	currentFileReferences?: FileReference[];
 	currentComposerDocument?: ComposerDocument;
 	localChangedSinceRequest: boolean;
+	/** The server's newest revision was written by a composer in this tab. */
+	serverWrittenHere?: boolean;
 }): HydratedNarratorDraft {
 	const input = (text: string, refs: unknown, doc: unknown): FileReferenceInput => {
 		const fileReferences = readFileReferences(refs, text);
@@ -406,6 +431,13 @@ export function resolveHydratedNarratorDraft(options: {
 		// Text AND references share one revision; metadata-only changes are edits too.
 		return result(local);
 	}
+	/*
+	 * This tab wrote the newer server revision itself (a save that landed after its
+	 * composer remounted, so the acknowledgement never reached this mirror). The
+	 * mirror was written on every keystroke since, so its unsynced edits are newer
+	 * than that save, not a stale copy to set aside.
+	 */
+	if (options.local.unsynced && options.serverWrittenHere) return result(local);
 	const hasContent = (value: FileReferenceInput) =>
 		!!(value.text || value.fileReferences.length || value.composerDocument?.assets.length);
 	if (

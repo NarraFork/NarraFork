@@ -6,8 +6,9 @@ const MAX_BYTES = 2 * 1024 * 1024 * 1024;
 const CHUNK_BYTES = 1024 * 1024;
 class DigestByteLimitError extends Error {}
 
-// One business request per worker; every read/hash update is at most 1 MiB.
-parentPort?.once("message", async (input: { blob?: Blob; path?: string; maxBytes: number }) => {
+// One request at a time (the pool reuses this thread); every read/hash update is at most 1 MiB.
+// Each request is fully awaited, readers included, before its single reply.
+parentPort?.on("message", async (input: { blob?: Blob; path?: string; maxBytes: number }) => {
 	try {
 		if (!Number.isSafeInteger(input?.maxBytes) || input.maxBytes < 0 || input.maxBytes > MAX_BYTES)
 			throw new DigestByteLimitError("Invalid attachment digest byte budget");
@@ -62,8 +63,6 @@ parentPort?.once("message", async (input: { blob?: Blob; path?: string; maxBytes
 			error: error instanceof Error ? error.message : "Attachment digest failed",
 			tooLarge: error instanceof DigestByteLimitError,
 		});
-	} finally {
-		parentPort?.close();
 	}
 });
 parentPort?.postMessage({ ready: true });

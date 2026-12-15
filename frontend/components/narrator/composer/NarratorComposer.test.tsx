@@ -42,6 +42,7 @@ import {
 	type NarratorRemoteDraft,
 } from "./NarratorComposer";
 import {
+	createNarratorDraftSourceId,
 	getNarratorDraftStorageId,
 	persistNarratorInputDraft,
 	readNarratorInputDraft,
@@ -1983,7 +1984,7 @@ describe("composer rich document contract", () => {
 	test.each([
 		"same-revision save",
 		"newer local clear",
-	] as const)("a redundant layout GET rejection does not undo an acknowledged %s", async (acknowledgement) => {
+	] as const)("the echo of an own layout save neither fetches nor undoes an acknowledged %s", async (acknowledgement) => {
 		await render();
 		const doc = richDocument();
 		const input = composerDocumentText(doc);
@@ -1993,13 +1994,7 @@ describe("composer rich document contract", () => {
 		await elapseDraftDebounce();
 		expect(updateSpy).toHaveBeenCalledTimes(1);
 		const sourceId = updateSpy.mock.calls[0][2] ?? null;
-		const read = deferred<void>();
 		getSpy.mockClear();
-		getSpy.mockReturnValueOnce(
-			read.promise.then(() => {
-				throw new Error("redundant layout request failed");
-			}),
-		);
 		await act(async () =>
 			handle.current?.handleDraftChanged({
 				...initial,
@@ -2010,7 +2005,8 @@ describe("composer rich document contract", () => {
 				sourceId,
 			}),
 		);
-		expect(getSpy).toHaveBeenCalledTimes(1);
+		// The save's own response carries the body: a second read could only fail or lag.
+		expect(getSpy).not.toHaveBeenCalled();
 		await act(async () =>
 			save.resolve({
 				...initial,
@@ -2035,7 +2031,7 @@ describe("composer rich document contract", () => {
 		const revision = acknowledgement === "same-revision save" ? 2 : 3;
 		const local = readNarratorInputDraft("u1", "n1");
 		expect(local.syncedRevision).toBe(revision);
-		await act(async () => read.resolve());
+		expect(getSpy).not.toHaveBeenCalled();
 		expect(host.textContent).not.toContain("draftLoadFailed");
 		expect(host.textContent).not.toContain("replaced by remote");
 		expect(handle.current?.getText()).toBe(text);
@@ -2046,6 +2042,41 @@ describe("composer rich document contract", () => {
 		expect(local.unsynced).toBeUndefined();
 	});
 
+	test("local edits kept over an unseen remote write do not claim to continue it", async () => {
+		await render();
+		updateSpy.mockClear();
+		const doc = richDocument();
+		const remote = composerDocumentText(doc);
+		const read = deferred<Awaited<ReturnType<typeof api.getNarratorDraft>>>();
+		getSpy.mockReturnValueOnce(read.promise);
+		// Announced before the edits began; its body arrives only after them.
+		await act(async () =>
+			handle.current?.handleDraftChanged({
+				...initial,
+				...remote,
+				hasDraft: true,
+				hasComposerDocument: true,
+				revision: 2,
+				sourceId: "other",
+			}),
+		);
+		await act(async () => handle.current?.setText("typed here"));
+		await act(async () =>
+			read.resolve({
+				...initial,
+				...remote,
+				composerDocument: doc,
+				hasDraft: true,
+				revision: 2,
+				sourceId: "other",
+			}),
+		);
+		expect(handle.current?.getText()).toBe("typed here");
+		await elapseDraftDebounce();
+		const save = updateSpy.mock.calls.at(-1);
+		expect(save?.[1]).toBe("typed here");
+		expect(save?.[5]).toBeUndefined();
+	});
 	test("old-server empty summaries ignore a contradictory layout flag without fetching or erroring", async () => {
 		await render();
 		const doc = richDocument();
@@ -2560,6 +2591,135 @@ describe("composer atomic reference contract", () => {
 		expect(host.textContent).toContain("replaced by remote");
 		await clickButton("restore original");
 		expect(handle.current?.getText()).toBe("original");
+	});
+	test("writes continuing the shown revision from another tab are followed silently", async () => {
+		getSpy.mockResolvedValue({ ...initial, hasDraft: true, text: "original" });
+		await render();
+		// Typing moved to another tab: each of its saves had seen the one before.
+		for (const [revision, text] of [
+			[2, "original, cont"],
+			[3, "original, continued"],
+		] as const) {
+			await act(async () =>
+				handle.current?.handleDraftChanged({
+					...initial,
+					hasDraft: true,
+					text,
+					revision,
+					sourceId: "other",
+					continues: true,
+				}),
+			);
+			expect(handle.current?.getText()).toBe(text);
+			expect(host.textContent).not.toContain("replaced by remote");
+		}
+		// A send there cleared it: also a continuation.
+		await act(async () =>
+			handle.current?.handleDraftChanged({
+				...initial,
+				revision: 4,
+				sourceId: "other",
+				continues: true,
+			}),
+		);
+		expect(handle.current?.isTextEmpty()).toBe(true);
+		expect(host.textContent).not.toContain("replaced by remote");
+	});
+	test("a continuing write after a missed revision still offers the version back", async () => {
+		getSpy.mockResolvedValue({ ...initial, hasDraft: true, text: "original" });
+		await render();
+		// Revision 2 never reached this composer: its writer replaced something unseen here.
+		await act(async () =>
+			handle.current?.handleDraftChanged({
+				...initial,
+				hasDraft: true,
+				text: "edited elsewhere",
+				revision: 3,
+				sourceId: "other",
+				continues: true,
+			}),
+		);
+		expect(handle.current?.getText()).toBe("edited elsewhere");
+		expect(host.textContent).toContain("replaced by remote");
+		await clickButton("restore original");
+		expect(handle.current?.getText()).toBe("original");
+	});
+	test("a late save from an earlier composer of this tab keeps newer local typing", async () => {
+		getSpy.mockResolvedValue({ ...initial, hasDraft: true, text: "hel" });
+		await render();
+		updateSpy.mockClear();
+		await act(async () => handle.current?.setText("hello, newer"));
+		// The composer this tab showed before a narrator switch saved an older version late.
+		await act(async () =>
+			handle.current?.handleDraftChanged({
+				...initial,
+				hasDraft: true,
+				text: "hello",
+				revision: 2,
+				sourceId: createNarratorDraftSourceId(),
+			}),
+		);
+		expect(handle.current?.getText()).toBe("hello, newer");
+		expect(host.textContent).not.toContain("stale local set aside");
+		expect(host.textContent).not.toContain("replaced by remote");
+		await elapseDraftDebounce();
+		expect(updateSpy).toHaveBeenCalledTimes(1);
+		expect(updateSpy.mock.calls[0]?.[1]).toBe("hello, newer");
+		// Built on this tab's own write, the save continues it.
+		expect(updateSpy.mock.calls[0]?.[5]).toBe(2);
+	});
+	test("a clean composer follows another composer of this tab without an offer", async () => {
+		getSpy.mockResolvedValue({ ...initial, hasDraft: true, text: "original" });
+		await render();
+		await act(async () =>
+			handle.current?.handleDraftChanged({
+				...initial,
+				hasDraft: true,
+				text: "rewritten here",
+				revision: 2,
+				sourceId: createNarratorDraftSourceId(),
+			}),
+		);
+		expect(handle.current?.getText()).toBe("rewritten here");
+		expect(host.textContent).not.toContain("replaced by remote");
+	});
+	test("typing during the initial body read does not claim the unseen server draft", async () => {
+		const read = deferred<Awaited<ReturnType<typeof api.getNarratorDraft>>>();
+		getSpy.mockReturnValueOnce(read.promise);
+		await render();
+		updateSpy.mockClear();
+		await act(async () => handle.current?.setText("Review the logs"));
+		await act(async () =>
+			read.resolve({
+				...initial,
+				hasDraft: true,
+				text: "Plan the migration",
+				revision: 5,
+				sourceId: "other",
+			}),
+		);
+		expect(handle.current?.getText()).toBe("Review the logs");
+		await elapseDraftDebounce();
+		const save = updateSpy.mock.calls.at(-1);
+		expect(save?.[1]).toBe("Review the logs");
+		// The tab still showing revision 5 keeps its offer to bring it back.
+		expect(save?.[5]).toBeUndefined();
+	});
+	test("a failed clear after a send keeps syncing and retries without the load error", async () => {
+		getSpy.mockResolvedValue({ ...initial, hasDraft: true, text: "sent text" });
+		await render();
+		updateSpy.mockClear();
+		updateSpy.mockRejectedValueOnce(new Error("server busy"));
+		await act(async () => {
+			handle.current?.hideTextForSend();
+			handle.current?.commitDraftAfterSend();
+		});
+		expect(updateSpy).toHaveBeenCalledTimes(1);
+		expect(host.textContent).not.toContain("draftLoadFailed");
+		await elapseDraftDebounce();
+		expect(updateSpy).toHaveBeenCalledTimes(2);
+		expect(updateSpy.mock.calls[1]?.[1]).toBe("");
+		expect(host.textContent).not.toContain("draftLoadFailed");
 	});
 	test("newer reconnect metadata pulls the missed body and follows it when clean", async () => {
 		await render();

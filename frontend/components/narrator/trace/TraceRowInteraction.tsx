@@ -35,6 +35,7 @@ import { useClipboard } from "@frontend/hooks/useClipboard";
 import { usePlatform } from "@frontend/hooks/usePlatform";
 import { useSwipeMenu } from "@frontend/hooks/useSwipeMenu";
 import type { ToolCallDetailRef } from "@frontend/lib/api/narrators";
+import { isTouchContextMenu } from "@frontend/lib/context-menu-input";
 import { MOBILE_VIEWPORT_MEDIA_QUERY } from "@frontend/lib/responsive";
 import { Z } from "@frontend/lib/z-index";
 import { Box, Menu } from "@mantine/core";
@@ -165,11 +166,12 @@ export function TraceRowInteraction({
 		onSwipeRight: isSelected ? handleDeselectBlock : undefined,
 	});
 
-	// Desktop: right-click opens the context menu (suppressed while a native text
-	// selection is active, matching the card paths).
+	// Right-click opens the context menu at any width (a mouse in a narrow window cannot
+	// swipe); a touch long-press and a native text selection are left to the browser,
+	// matching the card paths.
 	const handleContextMenu = useCallback(
 		(e: React.MouseEvent) => {
-			if (!interactive || isMobile) return;
+			if (!interactive || isTouchContextMenu(e)) return;
 			const sel = window.getSelection();
 			if (sel && sel.rangeCount > 0 && !sel.isCollapsed) return;
 			e.preventDefault();
@@ -179,7 +181,7 @@ export function TraceRowInteraction({
 			swipe.setCtxMenuPos({ x, y: e.clientY, flipY });
 			swipe.setCtxMenuOpened(true);
 		},
-		[interactive, isMobile, swipe.setCtxMenuPos, swipe.setCtxMenuOpened],
+		[interactive, swipe.setCtxMenuPos, swipe.setCtxMenuOpened],
 	);
 
 	// Desktop: Ctrl/Cmd+Click toggles this row, Shift+Click range-selects. The

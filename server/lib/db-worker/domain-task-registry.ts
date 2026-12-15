@@ -169,7 +169,7 @@ export async function runDomainReadStream(
 			try {
 				sqlite.close(true);
 			} catch {
-				/* The one-shot owner still waits for native exit. */
+				/* This failure retires the owner; the caller still waits for native exit. */
 			}
 			throw new DbReadError(
 				"DB_READ_SNAPSHOT_CLEANUP_FAILED",

@@ -263,7 +263,7 @@ describe("recent-tabs indexed side paths", () => {
 });
 
 describe("recent-tabs lazy migration", () => {
-	it("migrates the legacy JSON once and shadows only the first 20 tabs", async () => {
+	it("migrates the legacy JSON once and leaves the legacy column as it was", async () => {
 		const legacy = Array.from({ length: 35 }, (_, index) => makeTab(`n-${index}`));
 		seedLegacyTabs(legacy);
 
@@ -273,8 +273,8 @@ describe("recent-tabs lazy migration", () => {
 		const rows = db.select().from(userRecentTabs).all();
 		expect(rows).toHaveLength(35);
 		expect(db.select().from(userRecentTabsMeta).get()?.revision).toBe(0);
-		const shadow = db.select().from(userPreferences).get();
-		expect(JSON.parse(shadow?.recentTabs ?? "[]")).toHaveLength(20);
+		const legacyColumn = db.select().from(userPreferences).get();
+		expect(JSON.parse(legacyColumn?.recentTabs ?? "[]")).toEqual(legacy.map(toLegacyShape));
 	});
 });
 

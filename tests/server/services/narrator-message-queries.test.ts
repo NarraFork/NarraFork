@@ -40,6 +40,7 @@ const { cancelCompact, compactLocks, retryFailedCompact, runCustomCompact } = aw
 	"../../../server/services/narrator-compact"
 );
 const { getNarratorConnections } = await import("../../../server/websocket/narrator-ws");
+const bodies = await import("../../../server/services/narrator-body-writes");
 const originalGenerateCompactSummary = narratorContext.generateCompactSummary.bind(narratorContext);
 
 const BASE_TIME = new Date("2025-01-01T00:00:00.000Z").getTime();
@@ -2115,7 +2116,9 @@ describe("narratorService message query regressions", () => {
 		});
 		expect(marker).toBeDefined();
 		if (!marker) throw new Error("Expected compact marker");
-		const rawContent = marker.contentJson;
+		// The body is read and written through the body layer: a rows-only marker's
+		// content_json is only its lifecycle stub.
+		const rawContent = bodies.readEnvelopeBody(db, marker.id);
 		const block = (Array.isArray(rawContent) ? rawContent[0] : null) as {
 			status: string;
 			attempts?: Array<Record<string, unknown>>;
@@ -2139,10 +2142,11 @@ describe("narratorService message query regressions", () => {
 				},
 			],
 		};
-		db.update(narratorMessages)
-			.set({ contentJson: [newerAttemptBlock], contentText: "[Compacting]" })
-			.where(eq(narratorMessages.id, marker.id))
-			.run();
+		db.transaction((tx) =>
+			bodies.writeEnvelopeBody(tx, marker.id, [newerAttemptBlock], {
+				set: { contentText: "[Compacting]" },
+			}),
+		);
 		resolveSummary({ summary: "must not apply", contextPercent: 9 });
 
 		try {
@@ -2155,9 +2159,8 @@ describe("narratorService message query regressions", () => {
 			where: eq(narratorMessages.id, marker.id),
 		});
 		expect(unchangedMarker?.contentText).toBe("[Compacting]");
-		const unchangedBlock = Array.isArray(unchangedMarker?.contentJson)
-			? unchangedMarker.contentJson[0]
-			: null;
+		const unchangedBody = bodies.readEnvelopeBody(db, marker.id);
+		const unchangedBlock = Array.isArray(unchangedBody) ? unchangedBody[0] : null;
 		expect(unchangedBlock).toMatchObject({ status: "compacting" });
 		const narrator = await db.query.narrators.findFirst({ where: eq(narrators.id, "n1") });
 		expect(narrator).toMatchObject({

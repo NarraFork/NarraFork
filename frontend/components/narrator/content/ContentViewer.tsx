@@ -38,6 +38,7 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { useSwipeMenu } from "../../../hooks/useSwipeMenu";
 import { copyTextToClipboard } from "../../../lib/clipboard";
+import { isTouchContextMenu } from "../../../lib/context-menu-input";
 import { fileLinkTargetFromEvent } from "../../../lib/file-link-target";
 import { APP_HISTORY_SENTINEL, pushHistorySentinel } from "../../../lib/history-state";
 import {
@@ -441,10 +442,12 @@ export const ContentViewer = memo(
 			}
 		}, [isMobile, open]);
 
-		// Desktop: right-click opens context menu (override hook's handler to gate on !isMobile)
+		// Right-click opens the context menu at any width: a mouse in a narrow window cannot
+		// swipe, so this is its only way in. A touch long-press is left to the browser (the
+		// swipe owns the menu there), which is why the hook's own handler is not used.
 		const handleContextMenu = useCallback(
 			(e: React.MouseEvent) => {
-				if (!interactionEnabled || isMobile) return;
+				if (!interactionEnabled || isTouchContextMenu(e)) return;
 				const selection = window.getSelection();
 				if (selection && selection.rangeCount > 0 && !selection.isCollapsed) return;
 				e.preventDefault();
@@ -457,7 +460,7 @@ export const ContentViewer = memo(
 				swipe.setCtxMenuPos({ x, y: e.clientY, flipY });
 				swipe.setCtxMenuOpened(true);
 			},
-			[interactionEnabled, isMobile, swipe.setCtxMenuPos, swipe.setCtxMenuOpened],
+			[interactionEnabled, swipe.setCtxMenuPos, swipe.setCtxMenuOpened],
 		);
 
 		// Desktop: Ctrl/Cmd+Click toggles block, Shift+Click range-selects

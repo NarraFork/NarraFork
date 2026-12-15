@@ -325,6 +325,11 @@ export interface DatabaseStorageBreakdown {
 	mainBytes: number;
 	walBytes: number;
 	shmBytes: number;
+	/**
+	 * The prefix snapshot store file beside the main database, counted in the category total but
+	 * not in `categories`/`objectBytes` (those describe the main file). Absent from older servers.
+	 */
+	prefixSnapshotStore?: { mainBytes: number; walBytes: number; shmBytes: number };
 	pageSize?: number;
 	pageCount?: number;
 	freelistBytes?: number;
@@ -1081,11 +1086,14 @@ export interface TreeMessage {
 	deletedLabel?: string;
 }
 
+/**
+ * One page of `GET /api/narrators`. There is no total: `hasMore` comes from reading one row
+ * past the page.
+ */
 export interface PaginatedNarrators {
 	items: ApiEntity[];
 	hasMore: boolean;
 	nextCursor: string | null;
-	totalCount: number;
 }
 
 export interface PretextDocumentPageResult {

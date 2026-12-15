@@ -12,6 +12,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { isMainThread } from "node:worker_threads";
 import { type ModelCard, type RawMetadata, validateRawMetadata } from "@shared/model-catalog/card";
 import {
 	isEmptyOverride,
@@ -948,7 +949,8 @@ export function setModelCatalogAutoUpdate(value: boolean): CatalogStatus {
 
 let dailyTimer: ReturnType<typeof setInterval> | undefined;
 export function startModelCatalogDailyCheck(): void {
-	if (dailyTimer) return;
+	// The check downloads and may write catalog files and settings: never from a worker thread.
+	if (dailyTimer || !isMainThread) return;
 	const due = () => !lastCheckedAt || Date.now() - Date.parse(lastCheckedAt) >= 86_400_000;
 	dailyTimer = setInterval(() => {
 		if (due()) void checkModelCatalogUpdate();

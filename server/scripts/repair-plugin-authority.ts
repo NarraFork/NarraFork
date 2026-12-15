@@ -10,24 +10,32 @@
  * "Plugin UI capability is not granted for this scope" even though
  * permissions.json still holds the full grants.
  *
- * This script is intentionally dependency-light (bun:sqlite + one pure
- * function) so it can be run by any agent/CLI without booting the server.
+ * This script is intentionally dependency-light (bun:sqlite, one pure
+ * function and the offline connection helper) so it can be run by any
+ * agent/CLI without booting the server.
  *
  * USAGE (run with the NarraFork app CLOSED):
  *   bun run server/scripts/repair-plugin-authority.ts [pluginId]
  *
  *   Defaults to com.whisent.narrator-team when no pluginId is given.
- *   --dry-run prints what would change without writing.
- *   --force-unlock takes the DB lock over a dead lock file (use only when
- *   you are certain no NarraFork instance is running).
+ *   --dry-run prints what would change without writing (reads only, takes no lock).
+ *   --force-unlock takes over the instance lock even when its holder looks
+ *   alive (NARRAFORK_FORCE_UNLOCK=1; use only when you are certain no
+ *   NarraFork instance is running).
+ *
+ * A real run writes through `openOfflineDatabase()`: it takes the data
+ * directory's instance lock, so it refuses while the service is running and the
+ * service cannot start while it writes. A dead holder's lock is cleared the same
+ * way server startup clears it.
  */
 
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
+import { openOfflineDatabase } from "../db/offline-connection";
 import { adaptPluginCapability } from "../lib/integrations/capability-adapters";
+import { getNarraforkHome } from "../lib/narrafork-home";
 
 const DEFAULT_PLUGIN_ID = "com.whisent.narrator-team";
 const AUTHORITY_PREFIX = "plugin-installation:";
@@ -71,35 +79,6 @@ function parseArgs(argv: string[]): ParsedArgs {
 		else if (!arg.startsWith("-")) args.pluginId = arg;
 	}
 	return args;
-}
-
-/** Detect a live NarraFork instance from the lock file so we never write a hot DB. */
-function assertNoLiveInstance(home: string, forceUnlock: boolean): void {
-	const lockPath = join(home, "narrafork.lock");
-	if (!existsSync(lockPath)) return;
-	try {
-		const lock = JSON.parse(readFileSync(lockPath, "utf8")) as { pid?: number };
-		if (!lock.pid) return;
-		const alive = Bun.spawnSync(["tasklist", "/FI", `PID eq ${lock.pid}`], {
-			windowsHide: true,
-		}).stdout.toString();
-		const running = /narrafork|bun/i.test(alive) && alive.includes(String(lock.pid));
-		if (running) {
-			if (forceUnlock) {
-				console.warn(
-					`[repair] WARN: lock pid ${lock.pid} appears alive; --force-unlock taken (proceed at your own risk)`,
-				);
-				return;
-			}
-			console.error(
-				`[repair] ABORT: NarraFork (pid ${lock.pid}) appears to be running and holds the DB lock. ` +
-					"Close the NarraFork app first, then re-run. (Use --force-unlock only if you are certain no instance is running.)",
-			);
-			process.exit(1);
-		}
-	} catch {
-		// Lock unreadable; proceed (best effort).
-	}
 }
 
 function readJson(path: string): Record<string, unknown> {
@@ -248,7 +227,7 @@ function buildPlan(home: string, pluginId: string): Plan {
 	};
 }
 
-function executePlan(home: string, plan: Plan, dryRun: boolean): void {
+function executePlan(db: Database | undefined, plan: Plan): void {
 	if (!plan.installationId || !plan.authorityId) {
 		throw new Error("Plugin has no canonical installation id — nothing to repair");
 	}
@@ -259,9 +238,12 @@ function executePlan(home: string, plan: Plan, dryRun: boolean): void {
 			`Canonical authority is ${plan.authorityState}, not active. This needs a full authorization reset, not a repair.`,
 		);
 	}
+	if (!db) {
+		console.log("[repair] DRY-RUN — no changes written.");
+		return;
+	}
 	const now = new Date().toISOString();
 	const nextRevision = plan.authorityRevision + 1;
-	const db = new Database(join(home, "narrafork.db"));
 	const write = db.transaction(() => {
 		// 1. Canonical authority row.
 		if (!plan.authorityExists) {
@@ -314,9 +296,7 @@ function executePlan(home: string, plan: Plan, dryRun: boolean): void {
 			).run(now, "migrated-to-stable-installation-id", now, legacy.authorityId);
 		}
 	});
-	if (dryRun) {
-		console.log("[repair] DRY-RUN — no changes written.");
-	} else if (plan.authorityExists && plan.existingUnrevokedGrants > 0) {
+	if (plan.authorityExists && plan.existingUnrevokedGrants > 0) {
 		// The canonical authority already carries grants: only retire the legacy
 		// hash-keyed authorities, do not rewrite a healthy authority.
 		console.log(
@@ -336,7 +316,6 @@ function executePlan(home: string, plan: Plan, dryRun: boolean): void {
 	} else {
 		write();
 	}
-	db.close();
 }
 
 function verify(home: string, plan: Plan): void {
@@ -378,12 +357,20 @@ function verify(home: string, plan: Plan): void {
 
 function main(): void {
 	const args = parseArgs(process.argv.slice(2));
-	// NARRAFORK_HOME, not NARRATEFORK_HOME: a typo here silently falls back to
-	// ~/.narrafork, so on an installation with a custom data dir the script would
-	// inspect and repair a DIFFERENT database than the one actually in use — and
+	// The server's own resolution (NARRAFORK_HOME, else ~/.narrafork): a different
+	// one would inspect and repair a DIFFERENT database than the one in use — and
 	// report success either way.
-	const home = process.env.NARRAFORK_HOME?.trim() || join(homedir(), ".narrafork");
-	assertNoLiveInstance(home, args.forceUnlock);
+	const home = getNarraforkHome();
+	// Take the instance lock BEFORE reading the plan, so the service cannot change
+	// the rows between the plan and the write. A dry run only reads.
+	if (args.forceUnlock) process.env.NARRAFORK_FORCE_UNLOCK = "1";
+	let db: Database | undefined;
+	try {
+		db = args.dryRun ? undefined : openOfflineDatabase(join(home, "narrafork.db"));
+	} catch (error) {
+		console.error(`[repair] ABORT: ${error instanceof Error ? error.message : String(error)}`);
+		process.exit(1);
+	}
 	const plan = buildPlan(home, args.pluginId);
 	console.log(`[repair] plugin: ${plan.pluginId}`);
 	console.log(`[repair] installationId (UUID): ${plan.installationId ?? "(none)"}`);
@@ -393,7 +380,11 @@ function main(): void {
 	);
 	console.log(`[repair] grants to write: ${plan.grantsToWrite.length}`);
 	console.log(`[repair] legacy authorities to retire: ${plan.legacyToRevoke.length}`);
-	executePlan(home, plan, args.dryRun);
+	try {
+		executePlan(db, plan);
+	} finally {
+		db?.close();
+	}
 	verify(home, plan);
 	console.log("[repair] DONE");
 }
