@@ -263,11 +263,11 @@ describe("request-local narrator loading", () => {
 	test("getColumns reads only the selected columns and sees a change on the next call", async () => {
 		narrator("n1");
 		const { narratorService } = await import("../narrator-service");
-		sqlite.prepare("UPDATE narrators SET permission_mode = 'plan' WHERE id = 'n1'").run();
+		sqlite.prepare("UPDATE narrators SET permission_mode = 'readOnly' WHERE id = 'n1'").run();
 		const queries = queryTrace(true);
 		expect(await narratorService.getColumns("n1", { permissionMode: true })).toEqual({
 			id: "n1",
-			permissionMode: "plan",
+			permissionMode: "readOnly",
 		});
 		sqlite.prepare("UPDATE narrators SET permission_mode = 'acceptEdits' WHERE id = 'n1'").run();
 		expect(await narratorService.getColumns("n1", { permissionMode: true })).toEqual({
