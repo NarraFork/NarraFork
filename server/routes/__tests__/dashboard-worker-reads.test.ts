@@ -214,14 +214,15 @@ function narrator(id: string, extra: Partial<typeof schema.narrators.$inferInser
 		.run();
 }
 
-async function summary(expected: unknown) {
+/** Ten aggregate reads, the waiting-narrator ids, and the grouped approval count when any wait. */
+async function summary(expected: unknown, reads = 12) {
 	const dispatch = spyOn(pool, "runReadTask");
 	const prepare = spyOn(sqlite, "prepare");
 	const query = spyOn(sqlite, "query");
 	const response = await app.request("/api/dashboard/summary");
 	expect(response.status).toBe(200);
 	expect(await response.json()).toEqual(expected);
-	expect(dispatch).toHaveBeenCalledTimes(11);
+	expect(dispatch).toHaveBeenCalledTimes(reads);
 	for (const [, params, options] of dispatch.mock.calls) {
 		expect(params.kind).toBe("selectRows");
 		if (params.kind === "selectRows")
@@ -241,7 +242,7 @@ async function summary(expected: unknown) {
 }
 
 test("empty database defaults are returned by real worker reads", async () => {
-	await summary(empty);
+	await summary(empty, 11);
 });
 
 test("seeded aggregates preserve user ACLs and own daily usage", async () => {
