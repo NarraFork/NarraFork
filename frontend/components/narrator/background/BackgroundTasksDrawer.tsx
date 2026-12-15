@@ -77,7 +77,7 @@ import {
 } from "./background-task-filter";
 import { finishedTaskEndedAt, mergeFinishedEntries } from "./background-task-finish-order";
 import {
-	MessageTaskChip,
+	MessageTaskCaption,
 	MessageTaskDetails,
 	OtherMessageTasksSection,
 } from "./MessageTasksSection";
@@ -785,13 +785,13 @@ export function BackgroundTasksPanel({
 				)}
 				{rowMessageTasks.length > 0 && (
 					<Box mt={4} data-agent-message-tasks>
-						<MessageTaskChip
+						<MessageTaskCaption
 							tasks={rowMessageTasks}
 							expanded={messageTasksExpanded}
 							onToggle={() => handleToggleMessageTasks(task.id)}
 						/>
 						<Collapse expanded={messageTasksExpanded} keepMounted={false}>
-							<MessageTaskDetails tasks={rowMessageTasks} showPeer={false} />
+							<MessageTaskDetails tasks={rowMessageTasks} showLabel={rowMessageTasks.length > 1} />
 						</Collapse>
 					</Box>
 				)}
@@ -985,12 +985,14 @@ export function BackgroundTasksPanel({
 								{/* Explicit control rather than scroll-driven auto-paging: older
 								    tasks are history, and a user scrolling to read one row should
 								    not pull in pages they did not ask for. */}
-								{(hasNextPage || messageTasks.hasNextPage) && (
+								{/* Older message tasks ride along, but only finished tasks decide
+								    whether the button shows: the other section has its own. */}
+								{hasNextPage && (
 									<Button
 										variant="subtle"
 										size="xs"
 										onClick={handleLoadOlder}
-										loading={isFetchingNextPage || messageTasks.isFetchingNextPage}
+										loading={isFetchingNextPage}
 										fullWidth
 									>
 										{t("backgroundTasks.loadOlder")}

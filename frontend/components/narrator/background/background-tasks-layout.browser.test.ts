@@ -343,25 +343,29 @@ test("message tasks ride on their subagent row; the rest fold into one section b
 			};
 		});
 		await start(page, "en", 420, true);
-		await page.waitForSelector("[data-message-task-chip]");
+		await page.waitForSelector("[data-message-task-caption]");
 
-		// The subagent's two tasks are one chip on its row, folded.
+		// The subagent's two tasks are one caption line on its row, folded: the
+		// task still awaiting a receipt leads, the other is counted.
 		const agentRow = '[data-background-task="agent"]';
-		expect(await page.$$("[data-message-task-chip]")).toHaveLength(1);
-		expect(await page.$eval(`${agentRow} [data-message-task-chip]`, (n) => n.textContent)).toBe(
-			"1 task awaiting receipt",
-		);
+		expect(await page.$$("[data-message-task-caption]")).toHaveLength(1);
+		const caption = () =>
+			page.$eval(`${agentRow} [data-message-task-caption]`, (n) => n.textContent);
+		expect(await caption()).toBe("Sent taskPort the parser+1 moreAwaiting receipt");
 		expect(await page.$(`${agentRow} [data-message-task-details]`)).toBeNull();
+		// Receipt state is a dot and a word, never a badge.
+		expect(await page.$$("[data-agent-message-tasks] .mantine-Badge-root")).toHaveLength(0);
+		expect(await page.$$("[data-message-tasks] .mantine-Badge-root")).toHaveLength(0);
 
-		// The chip unfolds the assignments without opening the subagent session.
-		await page.click(`${agentRow} [data-message-task-chip]`);
+		// The caption unfolds the assignments without opening the subagent session.
+		await page.click(`${agentRow} [data-message-task-caption]`);
 		await settle(page);
 		expect(await page.evaluate(() => window.backgroundTaskFixture.opened)).toEqual([]);
 		const details = await page.$eval(
 			`${agentRow} [data-message-task-details]`,
 			(n) => n.textContent,
 		);
-		expect(details).toContain("Task sent to it");
+		expect(details).toContain("Sent task");
 		expect(details).toContain("Port the parser");
 		expect(details).toContain("Read the spec");
 		expect(details).toContain("to-child-open");
@@ -382,7 +386,7 @@ test("message tasks ride on their subagent row; the rest fold into one section b
 				expanded: n.getAttribute("aria-expanded"),
 			}));
 		expect(await header()).toEqual({
-			text: "Other message tasks · 11 awaiting",
+			text: "Other message tasks · 11 awaiting receipt",
 			expanded: "false",
 		});
 		expect(await page.$("[data-other-message-task]")).toBeNull();
@@ -407,8 +411,8 @@ test("message tasks ride on their subagent row; the rest fold into one section b
 		});
 		await page.waitForFunction(() =>
 			document
-				.querySelector("[data-message-task-chip]")
-				?.textContent?.includes("2 task receipts recorded"),
+				.querySelector("[data-message-task-caption]")
+				?.textContent?.endsWith("Receipt recorded"),
 		);
 		expect((await header()).text).toBe("Other message tasks · 1");
 

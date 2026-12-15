@@ -1,26 +1,99 @@
-import {
-	Badge,
-	Box,
-	Button,
-	Code,
-	Collapse,
-	Group,
-	Stack,
-	Text,
-	UnstyledButton,
-} from "@mantine/core";
+import { Box, Button, Code, Collapse, Group, Stack, Text, UnstyledButton } from "@mantine/core";
 import type { AgentMessageTaskSummary } from "@shared/agent-message-tasks";
-import { IconChevronDown, IconChevronRight, IconMail } from "@tabler/icons-react";
-import { useState } from "react";
+import { IconChevronDown, IconChevronRight } from "@tabler/icons-react";
+import { type ReactNode, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ContentViewer } from "../content/ContentViewer";
 import { countOpenMessageTasks, messageTaskHeadline } from "./message-task-groups";
 
+// Receipt state is a dot and a word in the row's own type scale, not a pill: the
+// row already carries its kind and run status, and a second set of capsules
+// made message tasks louder than the work they describe.
+const OPEN_COLOR = "var(--mantine-color-yellow-5)";
+const RESOLVED_COLOR = "var(--mantine-color-green-5)";
+const OPEN_TEXT = "var(--mantine-color-yellow-4)";
+const RESOLVED_TEXT = "var(--mantine-color-green-4)";
+
+function StatusDot({ open }: { open: boolean }) {
+	return (
+		<Box
+			component="span"
+			aria-hidden
+			style={{
+				width: 6,
+				height: 6,
+				borderRadius: "50%",
+				flexShrink: 0,
+				background: open ? OPEN_COLOR : RESOLVED_COLOR,
+			}}
+		/>
+	);
+}
+
+function StatusWord({ open }: { open: boolean }) {
+	const { t } = useTranslation("narrator");
+	return (
+		<Text
+			component="span"
+			size="xs"
+			style={{ flexShrink: 0, color: open ? OPEN_TEXT : RESOLVED_TEXT }}
+			data-message-task-state={open ? "open" : "resolved"}
+		>
+			{t(open ? "messageTasks.open" : "messageTasks.resolved")}
+		</Text>
+	);
+}
+
+/** One quiet line: dot, who, the assignment's first line, receipt state. */
+function MessageTaskLine({
+	label,
+	headline,
+	open,
+	extra,
+	expanded,
+	onToggle,
+	stopPropagation = false,
+	...rest
+}: {
+	label: string;
+	headline: string;
+	open: boolean;
+	extra?: ReactNode;
+	expanded: boolean;
+	onToggle: () => void;
+	stopPropagation?: boolean;
+	[data: `data-${string}`]: string | boolean | undefined;
+}) {
+	return (
+		<UnstyledButton
+			{...rest}
+			onClick={(event) => {
+				if (stopPropagation) event.stopPropagation();
+				onToggle();
+			}}
+			aria-expanded={expanded}
+			style={{ display: "flex", alignItems: "center", gap: 6, width: "100%", minWidth: 0 }}
+		>
+			<StatusDot open={open} />
+			<Text component="span" size="xs" style={{ flexShrink: 0, maxWidth: "40%" }} truncate>
+				{label}
+			</Text>
+			<Text component="span" size="xs" c="dimmed" truncate style={{ flex: 1, minWidth: 0 }}>
+				{headline}
+			</Text>
+			{extra}
+			<StatusWord open={open} />
+		</UnstyledButton>
+	);
+}
+
 /**
- * Receipt state of a subagent's message tasks, shown on its row. The row header
- * opens the session, so the assignment text toggles from here instead.
+ * A subagent's message tasks as a caption line on its row, in the same place and
+ * weight as its recent tool lines. With several tasks the line names the one
+ * still awaiting a receipt (else the newest) and counts the rest; it unfolds all
+ * of them. The row header opens the session, so the caption stops the click.
  */
-export function MessageTaskChip({
+export function MessageTaskCaption({
 	tasks,
 	expanded,
 	onToggle,
@@ -30,68 +103,58 @@ export function MessageTaskChip({
 	onToggle: () => void;
 }) {
 	const { t } = useTranslation("narrator");
-	const open = countOpenMessageTasks(tasks);
-	const label =
-		open > 0
-			? t("messageTasks.chipOpen", { count: open })
-			: t("messageTasks.chipResolved", { count: tasks.length });
-	const Chevron = expanded ? IconChevronDown : IconChevronRight;
+	const lead = tasks.find((task) => task.receiptMessageId === null) ?? tasks[0];
+	if (!lead) return null;
+	const open = countOpenMessageTasks(tasks) > 0;
+	const more = tasks.length - 1;
 	return (
-		<UnstyledButton
-			onClick={(event) => {
-				event.stopPropagation();
-				onToggle();
-			}}
-			aria-expanded={expanded}
-			data-message-task-chip
-		>
-			<Badge
-				size="xs"
-				variant="light"
-				color={open > 0 ? "yellow" : "green"}
-				leftSection={<IconMail size={10} />}
-				rightSection={<Chevron size={10} />}
-				style={{ cursor: "pointer", textTransform: "none" }}
-			>
-				{label}
-			</Badge>
-		</UnstyledButton>
+		<MessageTaskLine
+			data-message-task-caption
+			label={t(lead.direction === "received" ? "messageTasks.assignedBy" : "messageTasks.assigned")}
+			headline={messageTaskHeadline(lead.text)}
+			open={open}
+			extra={
+				more > 0 ? (
+					<Text component="span" size="xs" c="dimmed" style={{ flexShrink: 0 }}>
+						{t("messageTasks.more", { count: more })}
+					</Text>
+				) : null
+			}
+			expanded={expanded}
+			onToggle={onToggle}
+			stopPropagation
+		/>
 	);
 }
 
 /** Assignment text in a bounded viewer, receipt state, and the stable source ID. */
 export function MessageTaskDetails({
 	tasks,
-	showPeer,
+	showLabel,
 }: {
 	tasks: readonly AgentMessageTaskSummary[];
-	/** On a subagent row the peer is the row itself; elsewhere it must be named. */
-	showPeer: boolean;
+	/** Repeat who sent what when more than one task shares the block. */
+	showLabel: boolean;
 }) {
 	const { t } = useTranslation("narrator");
 	return (
-		<Stack gap={8} mt={6} data-message-task-details>
+		<Stack gap={8} mt={6} pl={12} data-message-task-details>
 			{tasks.map((task) => {
-				const label = showPeer
-					? t(task.direction === "received" ? "messageTasks.from" : "messageTasks.to", {
-							peer: task.peerId,
-						})
-					: t(task.direction === "received" ? "messageTasks.assignedBy" : "messageTasks.assigned");
+				const open = task.receiptMessageId === null;
+				const label = t(
+					task.direction === "received" ? "messageTasks.assignedBy" : "messageTasks.assigned",
+				);
 				return (
 					<Stack key={task.sourceMessageId} gap={2} data-message-task={task.sourceMessageId}>
-						<Group gap={6} wrap="nowrap">
-							<Text size="xs" c="dimmed" fw={600} truncate>
-								{label}
-							</Text>
-							<Badge
-								size="xs"
-								variant="light"
-								color={task.receiptMessageId ? "green" : "yellow"}
-								style={{ flexShrink: 0, textTransform: "none" }}
-							>
-								{t(task.receiptMessageId ? "messageTasks.resolved" : "messageTasks.open")}
-							</Badge>
-						</Group>
+						{showLabel && (
+							<Group gap={6} wrap="nowrap">
+								<StatusDot open={open} />
+								<Text size="xs" c="dimmed" truncate>
+									{label}
+								</Text>
+								<StatusWord open={open} />
+							</Group>
+						)}
 						<ContentViewer
 							bodyId={`message-task:${task.sourceMessageId}`}
 							content={task.text}
@@ -114,42 +177,19 @@ export function MessageTaskDetails({
 function OtherMessageTaskRow({ task }: { task: AgentMessageTaskSummary }) {
 	const { t } = useTranslation("narrator");
 	const [open, setOpen] = useState(false);
-	const Chevron = open ? IconChevronDown : IconChevronRight;
 	return (
-		<Box
-			px="xs"
-			py={6}
-			style={{
-				border: "1px solid var(--mantine-color-default-border)",
-				borderRadius: "var(--mantine-radius-sm)",
-			}}
-			data-other-message-task={task.sourceMessageId}
-		>
-			<UnstyledButton
-				onClick={() => setOpen(!open)}
-				aria-expanded={open}
-				style={{ display: "flex", alignItems: "center", gap: 6, width: "100%", minWidth: 0 }}
-			>
-				<Chevron size={12} style={{ flexShrink: 0 }} />
-				<Text size="xs" fw={600} truncate style={{ flexShrink: 0, maxWidth: "40%" }}>
-					{t(task.direction === "received" ? "messageTasks.from" : "messageTasks.to", {
-						peer: task.peerId,
-					})}
-				</Text>
-				<Text size="xs" c="dimmed" truncate style={{ flex: 1, minWidth: 0 }}>
-					{messageTaskHeadline(task.text)}
-				</Text>
-				<Badge
-					size="xs"
-					variant="light"
-					color={task.receiptMessageId ? "green" : "yellow"}
-					style={{ flexShrink: 0, textTransform: "none" }}
-				>
-					{t(task.receiptMessageId ? "messageTasks.resolved" : "messageTasks.open")}
-				</Badge>
-			</UnstyledButton>
+		<Box pl={18} data-other-message-task={task.sourceMessageId}>
+			<MessageTaskLine
+				label={t(task.direction === "received" ? "messageTasks.from" : "messageTasks.to", {
+					peer: task.peerId,
+				})}
+				headline={messageTaskHeadline(task.text)}
+				open={task.receiptMessageId === null}
+				expanded={open}
+				onToggle={() => setOpen(!open)}
+			/>
 			<Collapse expanded={open} keepMounted={false}>
-				<MessageTaskDetails tasks={[task]} showPeer={false} />
+				<MessageTaskDetails tasks={[task]} showLabel={false} />
 			</Collapse>
 		</Box>
 	);
@@ -189,14 +229,16 @@ export function OtherMessageTasksSection({
 			>
 				<Group gap={6} wrap="nowrap">
 					{collapsed ? <IconChevronRight size={12} /> : <IconChevronDown size={12} />}
-					<IconMail size={12} />
 					<Text size="xs" c="dimmed" fw={600}>
 						{t("messageTasks.otherSection", { count: tasks.length })}
 					</Text>
 					{open > 0 && (
-						<Badge size="xs" variant="light" color="yellow" style={{ textTransform: "none" }}>
-							{t("messageTasks.openCount", { count: open })}
-						</Badge>
+						<Group gap={4} wrap="nowrap">
+							<StatusDot open />
+							<Text size="xs" style={{ color: OPEN_TEXT }}>
+								{t("messageTasks.openCount", { count: open })}
+							</Text>
+						</Group>
 					)}
 				</Group>
 			</UnstyledButton>
@@ -206,7 +248,7 @@ export function OtherMessageTasksSection({
 				</Text>
 			)}
 			<Collapse expanded={!collapsed} keepMounted={false}>
-				<Stack gap={6}>
+				<Stack gap={4}>
 					{tasks.map((task) => (
 						<OtherMessageTaskRow key={task.sourceMessageId} task={task} />
 					))}
