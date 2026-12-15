@@ -956,7 +956,7 @@ async function handleReadToolCall(
 		if (continuations.has(key)) return;
 		continuations.add(key);
 		next.push(
-			`${label}: ${JSON.stringify({ action: "read_tool_call", ...continuationScope(metadata?.narratorId ?? input.narrator_id ?? currentNarratorId, currentNarratorId), tool_call_id: input.tool_call_id, part, offset: page.nextOffset, max_chars: input.max_chars ?? RECALL_LIMITS.defaultPageChars })}`,
+			`${label}: ${JSON.stringify({ action: "read_tool_call", ...continuationScope(targetNarratorId ?? metadata?.narratorId ?? currentNarratorId, currentNarratorId), tool_call_id: input.tool_call_id, part, offset: page.nextOffset, max_chars: input.max_chars ?? RECALL_LIMITS.defaultPageChars })}`,
 		);
 	};
 	addContinuation("Continue input", "input", metadata?.pages?.input);
