@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { rowWithElements } from "../narrator-blocks/message-blocks";
+import { messageBody, rowWithElements } from "../narrator-blocks/message-blocks";
 import {
 	type AdapterActivityInput,
 	type AdapterMessage,
@@ -18,7 +18,7 @@ const toolMsg = assistant("a2", [{ type: "tool_use", id: "t1", name: "Read", inp
 
 function items(status = "success"): AdapterActivityInput[] {
 	return [
-		{ kind: "reasoning", msg: textMsg, blockIndex: 0, block: textMsg.content?.[0] as never },
+		{ kind: "reasoning", msg: textMsg, blockIndex: 0, block: messageBody(textMsg)[0] as never },
 		{
 			kind: "text",
 			msg: textMsg,
