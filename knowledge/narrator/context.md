@@ -50,7 +50,7 @@ keywords:
   - api_conversation_id
   - model_history_revision
 status: draft
-verified_at: 99270a07a656ae4f7d3357d4d9fc9ccf5bb6e8b7
+verified_at: d21eb6def798ac18d13ed49b1559508612a9dced
 ---
 # 上下文与压缩
 
@@ -66,7 +66,7 @@ verified_at: 99270a07a656ae4f7d3357d4d9fc9ccf5bb6e8b7
 - 撤回压缩：`DELETE /:id/compact/:messageId` → `narrator-messages.ts:deleteCompactMessage`，只删本叙述者对该标记的引用（分叉兄弟保留自己的视图），正在进行（compacting）的压缩须先取消，否则 409 `COMPACT_IN_PROGRESS`。
 - 压缩流式进度：`compact-live-state.ts` 在内存中按消息分别缓存思考与输出两个通道的前 200k 字符，每个增量不超过 32k 字符；多个查看器的队列独立。
 - 摘要生成：`narrator-context.ts:narratorContext.generateContextSummary` 取“上次压缩以来”的模型历史，已有 `contextSummary` 时一并带入，避免更早的内容丢失；compressed 分叉用同一个摘要（见 [分叉](fork.md)）。
-- 上下文占用统计：`narrator-context-composition.ts:getNarratorContextComposition` 按类别（system / summary / tools / 历史各段）汇总字符数，`freezeNarratorContextComposition` 在每次请求时冻结输入字符计数，`storeNarratorContextUsage` 存用量快照。历史读取在 `context-composition-history.ts` 中分批并让出事件循环（`CONTEXT_COMPOSITION_LIMITS`：批 64、切片 4ms、响应 256KiB），单次扫描最多 4096 段；PG 后端不可用时返回 503 `CONTEXT_COMPOSITION_UNAVAILABLE`。
+- 上下文占用统计：`narrator-context-composition.ts:getNarratorContextComposition` 按类别（system / summary / tools / 历史各段）汇总字符数，`freezeNarratorContextComposition` 在每次请求时冻结输入字符计数（pins 立即发布）。用量快照（`context_usage_snapshot_json`）在请求期间只留在内存：冻结和流中的 `context_usage` 事件经 `noteNarratorContextUsage` 更新内存里的那份，`getNarratorContextComposition` 优先读它；请求结束（`api_request_end`，`storeNarratorContextUsage` 写最终快照，没有快照时 `flushNarratorContextUsage`）或一次运行结束（orchestrator 的 `finally`）才写库一次。历史读取在 `context-composition-history.ts` 中分批并让出事件循环（`CONTEXT_COMPOSITION_LIMITS`：批 64、切片 4ms、响应 256KiB），单次扫描最多 4096 段；PG 后端不可用时返回 503 `CONTEXT_COMPOSITION_UNAVAILABLE`。
 - ContextAsk：`context-ask-service.ts:contextAskService` 用摘要模型对另一叙述者的历史做分块 map/reduce 回答问题，并发上限 4、输出上限 16000 字符、历史最多 `CONTEXT_ASK_HISTORY_MESSAGE_LIMIT`=400 条。
 
 - 触发阈值：按模型上下文窗口分档——大于 `LARGE_CONTEXT_BOUNDARY`（600000）为 large，否则 standard；阈值取 `settings.agent.contextThresholds[tier]`，缺省 `DEFAULT_CONTEXT_THRESHOLDS`（standard 95%、large 75%）（`lib/settings/provider.ts:getContextThresholds`、`shared/context-thresholds.ts`）。`context_usage` 事件把 `compactStart` 发给前端，并调用 `hooks.onContextUsage`；真正的触发判断在 `narrator-session.ts:buildContextManagementHooks`（测试 `context-usage-compact-guard.test.ts` 注入固定阈值）。

@@ -97,6 +97,18 @@ const sendPage = (message: unknown) =>
 		acknowledge = resolve;
 		postMessage(message);
 	});
+/**
+ * SQLite pages go out without waiting for the parent's ack. The whole read runs inside one read
+ * transaction (one WAL snapshot), and waiting on the main thread between pages kept that snapshot
+ * open for as long as the main thread was busy — holding back every WAL checkpoint meanwhile.
+ * Now the snapshot lasts only as long as the queries themselves. The parent keeps every page it
+ * receives anyway, so not waiting changes when the pages arrive, not how much the parent holds;
+ * the read stays bounded by MODEL_HISTORY_MAX_BYTES. Its acks still arrive and are ignored.
+ */
+const postPage = (message: unknown): Promise<void> => {
+	postMessage(message);
+	return Promise.resolve();
+};
 self.onmessage = async (event: MessageEvent<Request | { type: "ack" }>) => {
 	const request = event.data;
 	if ("type" in request) {
@@ -149,12 +161,12 @@ self.onmessage = async (event: MessageEvent<Request | { type: "ack" }>) => {
 					(await tx.unsafe(postgresHistorySql(statement), parameters as string[])) as T[];
 				return {
 					...(request.previous
-						? await queryModelHistoryDelta(query, request, request.previous, sendPage)
+						? await queryModelHistoryDelta(query, request, request.previous, postPage)
 						: await queryModelHistory(
 								query,
 								request,
-								(rows) => sendPage({ type: "page", rows }),
-								(rows) => sendPage({ type: "tools", rows }),
+								(rows) => postPage({ type: "page", rows }),
+								(rows) => postPage({ type: "tools", rows }),
 							)),
 					signature,
 				};

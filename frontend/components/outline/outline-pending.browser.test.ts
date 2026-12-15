@@ -97,7 +97,6 @@ function api() {
 			items: [{ id: lead, title: "Lead session", type: "primary" }],
 			hasMore: false,
 			nextCursor: null,
-			totalCount: 1,
 		}),
 	);
 	app.route("/api/outline", outlineRoutes);

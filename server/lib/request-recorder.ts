@@ -154,7 +154,7 @@ export class RequestRecorderClient {
 						import.meta.url,
 					),
 					{
-						workerOptions: { workerData: { home: this.home } },
+						workerOptions: { workerData: { home: this.home, diskSafety: diskSafetySettings() } },
 						timeoutMs: this.options.readyTimeoutMs ?? 10_000,
 						sendPing: false,
 					},

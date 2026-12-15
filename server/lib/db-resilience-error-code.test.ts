@@ -3,6 +3,7 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DbBusyError } from "./db-busy";
 import { sqliteErrorCode, withDbRetry } from "./db-resilience";
 import { logger } from "./logger";
 
@@ -173,18 +174,19 @@ test.each([
 	expect(attempts).toBe(1);
 });
 
-test("explicit LOCKED results have at most three complete attempts", async () => {
+test("an attempt cap still ends LOCKED retries with DB_BUSY, not the driver error", async () => {
 	let attempts = 0;
-	await expect(
-		withDbRetry(
-			async () => {
-				attempts++;
-				throw Object.assign(new Error("locked"), { code: "SQLITE_LOCKED_SHAREDCACHE" });
-			},
-			{ retryLegacyMessages: false },
-		),
-	).rejects.toThrow("locked");
+	const outcome = await withDbRetry(
+		async () => {
+			attempts++;
+			throw Object.assign(new Error("locked"), { code: "SQLITE_LOCKED_SHAREDCACHE" });
+		},
+		{ retryLegacyMessages: false, maxAttempts: 3 },
+	).catch((error: unknown) => error);
 	expect(attempts).toBe(3);
+	expect(outcome).toBeInstanceOf(DbBusyError);
+	expect((outcome as DbBusyError).sqliteCode).toBe("SQLITE_LOCKED_SHAREDCACHE");
+	expect((outcome as DbBusyError).attempts).toBe(3);
 });
 
 test("retry diagnostics keep result codes but never driver text, stack or operation paths", async () => {
@@ -193,13 +195,24 @@ test("retry diagnostics keep result codes but never driver text, stack or operat
 	err.stack = `TypeError: ${secret}\n    at /private/worker-entry.ts:7:4`;
 	const warn = spyOn(logger, "warn").mockImplementation(() => {});
 	let attempts = 0;
+	let now = 0;
 	try {
 		const result = await withDbRetry(
 			async () => {
 				if (++attempts === 1) throw err;
 				return "done";
 			},
-			{ label: "/private/request/body", retryLegacyMessages: false },
+			{
+				label: "/private/request/body",
+				retryLegacyMessages: false,
+				clock: {
+					now: () => now,
+					sleep: async (ms) => {
+						now += ms;
+					},
+					random: () => 0,
+				},
+			},
 		);
 		expect(result).toBe("done");
 		expect(attempts).toBe(2);
@@ -208,9 +221,11 @@ test("retry diagnostics keep result codes but never driver text, stack or operat
 			{
 				operation: "db_operation",
 				attempt: 1,
-				maxAttempts: 3,
 				errorType: "TypeError",
 				code: "SQLITE_BUSY",
+				elapsedMs: 0,
+				budgetMs: 8_000,
+				delayMs: 13,
 			},
 		]);
 		const logged = JSON.stringify(warn.mock.calls);

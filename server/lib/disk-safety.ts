@@ -3,7 +3,6 @@ import { realpath, stat, statfs } from "node:fs/promises";
 import { dirname, isAbsolute, resolve, win32 } from "node:path";
 import { DEFAULT_DISK_SAFETY, type DiskSafetySettings } from "./disk-safety-config";
 import { AppError } from "./errors";
-import { settings } from "./settings";
 
 const MB = 1024 * 1024;
 const MAX_PATHS = 512;
@@ -350,8 +349,23 @@ export function isDiskFullError(error: unknown): boolean {
 }
 
 export const diskSpaceMonitor = new DiskSpaceMonitor();
+
+/**
+ * Where `diskSafetySettings()` reads the administrator's `diskSafety` group.
+ *
+ * This module deliberately does not import `./settings`: worker entries reach it (file writes,
+ * image generation, request recording), and importing settings in a worker re-reads and may
+ * rewrite settings.json and starts the settings singleton's timers in that thread. The settings
+ * module binds the live value on the main thread; a worker binds the copy its parent sent.
+ * Unbound, the defaults apply.
+ */
+let readDiskSafety: () => Partial<DiskSafetySettings> | undefined = () => undefined;
+export function bindDiskSafetySettings(read: () => Partial<DiskSafetySettings> | undefined): void {
+	readDiskSafety = read;
+}
+
 export function diskSafetySettings(): DiskSafetySettings {
-	const raw = settings.diskSafety ?? DEFAULT_DISK_SAFETY;
+	const raw = readDiskSafety() ?? DEFAULT_DISK_SAFETY;
 	// Malformed manually edited settings must not produce unlimited waits or disable reserves.
 	const result = { ...DEFAULT_DISK_SAFETY, ...raw };
 	for (const key of Object.keys(DEFAULT_DISK_SAFETY) as (keyof DiskSafetySettings)[]) {
