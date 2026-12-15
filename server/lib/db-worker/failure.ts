@@ -11,6 +11,59 @@ export function isSqliteLockError(error: unknown): boolean {
 	return code !== undefined && /^SQLITE_(BUSY|LOCKED)(_|$)/.test(code);
 }
 
+/** The code reported for a lock failure that carries only the driver's text. */
+export const UNCODED_LOCK_ERROR = "uncoded_lock";
+
+/** Driver text of the two lock results, for errors that lost their code on the way here. */
+const LEGACY_LOCK_TEXT = /database is locked|database table is locked|SQLITE_BUSY|SQLITE_LOCKED/;
+
+/**
+ * The lock code (`SQLITE_BUSY`, `SQLITE_BUSY_SNAPSHOT`, `SQLITE_LOCKED`, …) of a failed
+ * statement, or undefined when the failure is not lock contention.
+ *
+ * Walks a short `cause` chain because Drizzle 0.45 wraps every driver failure in a
+ * `DrizzleQueryError` whose message is `Failed query: <SQL>` and whose `cause` holds the
+ * `SQLiteError` with the code. A wrapper that carries a code of its own decides on its own: a
+ * non-lock code never becomes a lock because some text in it says "locked".
+ *
+ * `legacyMessages` accepts an error with no code anywhere whose text names a lock (an error
+ * rebuilt from a worker message, an older fixture). It returns {@link UNCODED_LOCK_ERROR} then,
+ * never an invented SQLite code.
+ */
+export function sqliteLockCode(
+	error: unknown,
+	options: { legacyMessages?: boolean } = {},
+): string | undefined {
+	let current: unknown = error;
+	for (let depth = 0; depth < 4 && current != null; depth++) {
+		let code: unknown;
+		let message: unknown;
+		let cause: unknown;
+		try {
+			const value = current as { code?: unknown; message?: unknown; cause?: unknown };
+			code = value.code;
+			message = current instanceof Error ? value.message : undefined;
+			cause = value.cause;
+		} catch {
+			// A hostile getter is not a lock.
+			return undefined;
+		}
+		if (typeof code === "string") {
+			return isSqliteLockError(current) ? safeSqliteCode(current) : undefined;
+		}
+		if (
+			options.legacyMessages &&
+			typeof message === "string" &&
+			!message.startsWith("Failed query:") &&
+			LEGACY_LOCK_TEXT.test(message)
+		) {
+			return UNCODED_LOCK_ERROR;
+		}
+		current = cause;
+	}
+	return undefined;
+}
+
 /** Source mode accepts older fixtures; frozen processes never dispatch to an unproven build. */
 export function assertWorkerBuildId(buildId: unknown): void {
 	if (RUNTIME_BUILD_ID !== null && buildId !== RUNTIME_BUILD_ID) {

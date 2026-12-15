@@ -32,7 +32,7 @@ keywords:
   - DatabaseStorageUnsupportedError
   - bun-sql
 status: draft
-verified_at: 0b14898875458c4eeeb92ef0780205596c5c6742
+verified_at: 75bbe4be07294c4ccc7640a1465b56533daf9e34
 ---
 # PostgreSQL 后端
 

@@ -1224,7 +1224,7 @@ async function insertMessageRef(
 					.run();
 				initializeRefSeqFloor(tx, narratorId);
 			}),
-		{ label: "insertMessageRef", maxRetries: 5 },
+		{ label: "insertMessageRef" },
 	);
 }
 
@@ -1296,7 +1296,7 @@ async function appendMessageRef(
 			dbTransactionWithSeqFloor(narratorId, (tx) =>
 				appendMessageRefSync(tx, narratorId, messageId, isCompact),
 			),
-		{ label: "appendMessageRef", maxRetries: 5 },
+		{ label: "appendMessageRef" },
 	);
 }
 
@@ -1378,7 +1378,7 @@ async function writeSubstatus(
 						.get(),
 				);
 			}),
-		{ label: "writeSubstatus", maxRetries: 5 },
+		{ label: "writeSubstatus" },
 	);
 	if (committed) backgroundOccupancyStore.refreshNarrator(narratorId);
 	return committed;
@@ -1650,7 +1650,7 @@ export async function recoverStaleCompactingMessages(
 							}
 							return "preserved" as const;
 						}),
-					{ label: "recoverStaleCompactingMessage", maxRetries: 5 },
+					{ label: "recoverStaleCompactingMessage" },
 				);
 				if (action !== "skipped")
 					for (const id of affectedNarrators) queueContextCharacterRefresh(id);
@@ -1962,7 +1962,7 @@ async function appendPersistedMessage(
 				},
 				{ behavior: "immediate" },
 			),
-		{ label: "appendPersistedMessage", maxRetries: 5 },
+		{ label: "appendPersistedMessage" },
 	);
 	if (message.role !== "disp") queueContextCharacterRefresh(message.narratorId, message.id);
 	return created;
@@ -2153,7 +2153,7 @@ const sqliteNarratorPersistence = {
 					return { ...created, seq };
 				});
 			},
-			{ label: "persistUserMessage", maxRetries: 5 },
+			{ label: "persistUserMessage" },
 		);
 		queueContextCharacterRefresh(narratorId, msgWithSeq.id);
 
@@ -2286,7 +2286,7 @@ const sqliteNarratorPersistence = {
 					);
 					return { ...created, seq };
 				}),
-			{ label: "persistSystemMessage", maxRetries: 5 },
+			{ label: "persistSystemMessage" },
 		);
 		queueContextCharacterRefresh(narratorId, msg.id);
 		if (placement?.messageId || placement?.mailboxClaim) {
@@ -2522,7 +2522,7 @@ const sqliteNarratorPersistence = {
 
 					return { ...msg, seq };
 				}),
-			{ label: "persistCompactingMessage", maxRetries: 5 },
+			{ label: "persistCompactingMessage" },
 		);
 	},
 
@@ -2681,7 +2681,7 @@ const sqliteNarratorPersistence = {
 						...(replacedMessageId ? { oldMessageId: replacedMessageId, replacedMessageId } : {}),
 					};
 				}),
-			{ label: "prepareFailedCompactRetry", maxRetries: 5 },
+			{ label: "prepareFailedCompactRetry" },
 		);
 	},
 
@@ -3474,7 +3474,7 @@ const sqliteNarratorPersistence = {
 					},
 					{ behavior: "immediate" },
 				),
-			{ label: "appendBlockToMessage", maxRetries: 5 },
+			{ label: "appendBlockToMessage" },
 		);
 		// A rolled-back or retried attempt never announces; the committed one does once.
 		if (contentChanged)
@@ -3980,7 +3980,7 @@ const sqliteNarratorPersistence = {
 							.get();
 						return versionNarratorStatusCommit(committed);
 					}),
-				{ label: "updateStatus.write", maxRetries: 5 },
+				{ label: "updateStatus.write" },
 			);
 		};
 		if (requestedSubstatus !== undefined) {
@@ -4096,7 +4096,7 @@ const sqliteNarratorPersistence = {
 										.get(),
 								);
 							}),
-						{ label: "persistErrorSystemMessage", maxRetries: 5 },
+						{ label: "persistErrorSystemMessage" },
 					);
 					// Broadcast only after the transaction has committed, so a
 					// visible error card always has a backing ref the user can
@@ -4205,7 +4205,7 @@ const sqliteNarratorPersistence = {
 							.get();
 						return versionNarratorStatusCommit(committed);
 					}),
-				{ label: "compareAndSetStatus.write", maxRetries: 5 },
+				{ label: "compareAndSetStatus.write" },
 			);
 		};
 		const result =
@@ -5087,7 +5087,7 @@ const sqliteNarratorPersistence = {
 					},
 					{ behavior: "immediate" },
 				),
-			{ label: "updateToolCallResult", maxRetries: 5 },
+			{ label: "updateToolCallResult" },
 		);
 
 		// Announce the terminal state with bounded metadata only. External clients need to see
@@ -5489,7 +5489,7 @@ const sqliteNarratorPersistence = {
 					},
 					{ behavior: "immediate" },
 				),
-			{ label: "patchStepMeta", maxRetries: 5 },
+			{ label: "patchStepMeta" },
 		);
 	},
 

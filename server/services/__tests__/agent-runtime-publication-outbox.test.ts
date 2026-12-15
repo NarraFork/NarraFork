@@ -14,6 +14,8 @@ import {
 	createPublicationOutbox,
 	type PublicationIntent,
 	type PublicationRun,
+	publicationDedupeKey,
+	publicationOutboxEventWhere,
 } from "../agent-runtime/publication-outbox";
 
 import { closeRuntimeTestDb, getRuntimeTestDb as getTestDb } from "./agent-runtime-test-database";
@@ -452,6 +454,50 @@ describe("transactional publication outbox", () => {
 			)
 			.all() as Array<{ detail: string }>;
 		expect(plan.some((row) => row.detail.includes("idx_nbm_quota"))).toBe(true);
+	});
+	test("run lookups address the unique event index, not the unindexed dedupe key", () => {
+		reserve("indexed");
+		reserve("other");
+		const all = ["started", "completed", "failed", "timed_out", "cancelled", "terminal"] as const;
+		type Events = ReadonlyArray<(typeof all)[number]>;
+		const columns = {
+			id: runtimePublicationOutbox.id,
+			dedupeKey: runtimePublicationOutbox.dedupeKey,
+		};
+		const lookup = (events: Events) =>
+			db
+				.select(columns)
+				.from(runtimePublicationOutbox)
+				.where(publicationOutboxEventWhere(run("indexed"), events));
+		const sorted = (rows: Array<{ id: string; dedupeKey: string }>) =>
+			rows.sort((a, b) => a.id.localeCompare(b.id));
+		const byKey = (events: Events) => {
+			const keys = new Set(events.map((event) => publicationDedupeKey(run("indexed"), event)));
+			return sorted(
+				db
+					.select(columns)
+					.from(runtimePublicationOutbox)
+					.all()
+					.filter((row) => keys.has(row.dedupeKey)),
+			);
+		};
+		// The same rows as the dedupe-key lookup, before and after commitIntent rewrites event_kind.
+		expect(lookup(["terminal"]).all()).toHaveLength(1);
+		expect(lookup(["terminal"]).all()).toEqual(byKey(["terminal"]));
+		expect(sorted(lookup(all).all())).toEqual(byKey(all));
+		publisher.commitIntent(intent("indexed"));
+		expect(lookup(["terminal"]).all()).toEqual([]);
+		expect(lookup(["completed"]).all()).toHaveLength(1);
+		expect(lookup(["completed"]).all()).toEqual(byKey(["completed"]));
+		expect(sorted(lookup(all).all())).toEqual(byKey(all));
+		for (const events of [["terminal"], all] as const) {
+			const query = lookup(events).toSQL();
+			const plan = sqlite
+				.query(`EXPLAIN QUERY PLAN ${query.sql}`)
+				.all(...(query.params as string[])) as Array<{ detail: string }>;
+			expect(plan.some((row) => row.detail.includes("idx_runtime_outbox_event"))).toBe(true);
+			expect(plan.some((row) => row.detail.startsWith("SCAN"))).toBe(false);
+		}
 	});
 	test("outbox remains pointers only, bounded pages and permanent recipient failures are visible", async () => {
 		reserve("invalid");

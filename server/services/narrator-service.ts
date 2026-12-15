@@ -2271,7 +2271,7 @@ export const narratorService = {
 							},
 							{ behavior: "immediate" },
 						),
-					{ label: "narrator.createSubagent", maxRetries: 5 },
+					{ label: "narrator.createSubagent" },
 				);
 
 				publishCommunicationChanged([id, input.parentNarratorId]);

@@ -7,17 +7,37 @@
  * of that guard is that a stale checkout or a custom bunfig cannot route around it. One
  * such connection is enough for a test run to write fixtures into real user data.
  *
- * Direct `new Database(...)` calls outside this file are therefore allowed only when
- * they are provably NOT a writable main-DB handle. As of this writing the non-test
- * cases are:
+ * Writable handles on the main database (or the prefix snapshot store beside it) that exist
+ * today, all from `openDatabase()`:
  *
- *   - `lib/db-worker/worker-entry.ts`, `db/integrity-probe-worker.ts`,
- *     `lib/db-resilience.ts` (recovered-copy verification) — main DB or a copy of it,
- *     but opened `{ readonly: true }`, so they cannot mutate anything.
- *   - `lib/project-db.ts`, `services/project-import.ts` — per-project
- *     `<gitPath>/.narrafork/project.db`, a different file from the main database.
- *   - `scripts/approve-all.ts`, `scripts/benchmark-narrator-history.ts` — operator CLI
- *     tools, read-only.
+ *   - `db/backend/sqlite-lifecycle.ts` — the server's own connection.
+ *   - `services/narrator-prefix-snapshots-worker.ts` (the store file, with the main database
+ *     attached for its reference scans) and `services/token-recalculation-worker.ts` — background
+ *     Worker connections beside the server's, each with a short busy timeout.
+ *   - `db/migrate.ts`, `scripts/repair-plugin-authority.ts` — offline operator tools. They open
+ *     through `openOfflineDatabase()` (db/offline-connection.ts), which first takes the data
+ *     directory's instance lock: they refuse while a live service holds it.
+ *   - `scripts/approve-all.ts` — a client of the RUNNING server (it approves through the HTTP
+ *     API), so it writes beside the service: one short-lived `auth_sessions` row per approval
+ *     pass, on a connection it closes at once.
+ *
+ * Direct `new Database(...)` calls outside this file are allowed only when they are provably
+ * NOT a writable main-DB handle. As of this writing the non-test cases are:
+ *
+ *   - Read-only (`{ readonly: true }`) handles on the main database or a copy of it:
+ *     `lib/db-worker/worker-entry.ts`, `db/integrity-probe-worker.ts`,
+ *     `lib/db-resilience.ts` (recovered-copy verification), `db/snapshot-builder-worker.ts`
+ *     (its source; its output is a new export snapshot file), `services/data-portability.ts`
+ *     (snapshot probe), `services/tool-input-stream-source-worker.ts`,
+ *     `services/agent-runtime/model-history-worker.ts`,
+ *     `services/file-change-physical-audit-worker.ts`, and the readers in
+ *     `scripts/approve-all.ts`, `scripts/repair-plugin-authority.ts` and
+ *     `scripts/benchmark-narrator-history.ts`.
+ *   - Other files: the git changelist database (`services/git-changelist-store.ts`,
+ *     `services/git-staging-worker.ts`).
+ *
+ * The top-level `scripts/` directory (outside `server/`) has its own repair and smoke tools;
+ * `scripts/repair-file-history.ts` runs under its own offline maintenance guard.
  *
  * Adding a writable main-DB connection anywhere else needs this guard applied too, not
  * a copy of the PRAGMA block.
@@ -94,6 +114,14 @@ export function assertNotRealDatabaseInTests(dbPath: string): void {
 	);
 }
 
+/** `wal_autocheckpoint` page count every connection from {@link openDatabase} starts with. */
+export const SQLITE_DEFAULT_WAL_AUTOCHECKPOINT_PAGES = 1000;
+/**
+ * `journal_size_limit` for every connection from {@link openDatabase}: once the WAL has been fully
+ * checkpointed and restarts, the next commit truncates the file to this size.
+ */
+export const WAL_JOURNAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024;
+
 /** Open a SQLite connection with standard NarraFork PRAGMA settings. */
 export function openDatabase(dbPath?: string): Database {
 	const target = dbPath ?? getDbPath();
@@ -117,8 +145,13 @@ export function openDatabase(dbPath?: string): Database {
 	conn.run("PRAGMA temp_store = MEMORY");
 	// Memory-map up to 256 MB of the database to cut read() syscalls.
 	conn.run("PRAGMA mmap_size = 268435456");
-	// Auto-checkpoint when the WAL reaches ~1000 pages (~4 MB) to bound its growth.
-	conn.run("PRAGMA wal_autocheckpoint = 1000");
+	// Auto-checkpoint when the WAL reaches ~1000 pages (~4 MB) to bound its growth. The server's
+	// main connection turns this off once the background checkpointer runs (db/wal-checkpointer.ts),
+	// so an ordinary commit never pays for a checkpoint; startup, workers and CLI tools keep it.
+	conn.run(`PRAGMA wal_autocheckpoint = ${SQLITE_DEFAULT_WAL_AUTOCHECKPOINT_PAGES}`);
+	// Without a limit a WAL that once grew large (a long reader held checkpoints back) keeps its
+	// size on disk forever. With one, the first commit after the log restarts truncates it back.
+	conn.run(`PRAGMA journal_size_limit = ${WAL_JOURNAL_SIZE_LIMIT_BYTES}`);
 	// Write transactions default to BEGIN IMMEDIATE: a deferred read-then-write section fails with
 	// SQLITE_BUSY_SNAPSHOT the moment another connection commits in between, and busy_timeout
 	// cannot help there. See immediate-transactions.ts.
