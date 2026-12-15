@@ -603,6 +603,8 @@ async function handleSearch(
 		? [...new Set(input.narrator_ids)]
 		: [input.narrator_id ?? (input.all_narrators ? null : currentNarratorId)];
 	const narratorId = targetNarratorIds.length === 1 ? targetNarratorIds[0] : null;
+	const groupedAll = input.group_by === "conversation" && targetNarratorIds.includes(null);
+	const fetchLimit = groupedAll ? RECALL_LIMITS.maxResults : limit + 1;
 	const lists: { query: string; rows: RecallMessageRow[] }[] = [];
 	for (const query of queries) {
 		signal.throwIfAborted();
@@ -620,7 +622,7 @@ async function handleSearch(
 				rows: await searchStore.searchRecallMessages({
 					text,
 					strategy: globalStrategy(text),
-					limit: limit + 1,
+					limit: target === null ? fetchLimit : limit + 1,
 					narratorId: target,
 					roles: input.roles,
 					origins: input.origins,
@@ -641,7 +643,7 @@ async function handleSearch(
 	signal.throwIfAborted();
 	// Interleave query/target ranks instead of letting the first alternative consume the budget.
 	const unique = new Map<string, SearchResultItem>();
-	for (let rank = 0; rank <= limit; rank++) {
+	for (let rank = 0; rank < fetchLimit; rank++) {
 		for (const entry of lists) {
 			const row = entry.rows[rank];
 			if (!row) continue;
