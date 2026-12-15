@@ -1383,7 +1383,8 @@ async function doRunCustomCompact({
 				.getById(narratorId)
 				.then((row) => row?.compactUsePrimaryModelOverride)
 				.catch(() => undefined);
-	const usePrimaryModel = !explicitModel && resolveCompactUsePrimaryModel(narratorOverride);
+	const usePrimaryModel =
+		!explicitModel && !beforeMessageId && resolveCompactUsePrimaryModel(narratorOverride);
 	const primaryAnchor = usePrimaryModel ? getUsableCachedPrefixAnchor(narratorId) : null;
 	const fallbackSummaryModel = explicitModel || settings.agent.summaryModel;
 	let selectedModel = explicitModel || primaryAnchor?.params.model || settings.agent.summaryModel;

@@ -216,11 +216,11 @@ describe("narratorContext.generatePrimaryModelCompactSummary", () => {
 		expect(chatCalls).toBe(1);
 	});
 
-	test("adds boundary note when beforeMessageId is provided", async () => {
-		let capturedPrompt = "";
+	test("returns null when beforeMessageId is provided so boundary compaction uses the exact slice", async () => {
+		let chatCalls = 0;
 		const adapter = makePrimaryAdapter({
-			onChat: (p) => {
-				capturedPrompt = p.diagnosticFork?.suffix ?? "";
+			onChat: () => {
+				chatCalls += 1;
 			},
 		});
 		rememberCachedPrefixAnchor(
@@ -252,8 +252,7 @@ describe("narratorContext.generatePrimaryModelCompactSummary", () => {
 			{ beforeMessageId: "m2" },
 		);
 
-		expect(result).not.toBeNull();
-		expect(capturedPrompt).toContain("压缩边界");
-		expect(capturedPrompt).toContain("不要调用任何工具");
+		expect(result).toBeNull();
+		expect(chatCalls).toBe(0);
 	});
 });

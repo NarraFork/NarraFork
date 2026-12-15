@@ -360,6 +360,10 @@ export const narratorContext = {
 		contextPercent?: number;
 	} | null> {
 		if (signal?.aborted) throw new DOMException("Compact summary aborted", "AbortError");
+		// Boundary compaction ("Compact before") summarizes an explicit historical slice
+		// before `beforeMessageId`. Replaying the latest cached prefix would include turns
+		// after the cutoff that the session retains verbatim, so fall back to the summary model.
+		if (options?.beforeMessageId) return null;
 		const anchor = options?.anchor ?? getUsableCachedPrefixAnchor(narratorId);
 		if (!anchor) return null;
 
@@ -377,10 +381,10 @@ export const narratorContext = {
 		const latestTaskContext = await taskSource.compactContext(locale).catch(() => null);
 		const compactSuffix = getPrompt("compactSuffix", locale);
 
-		// When compacting the full conversation (no boundary), include any trailing messages
-		// persisted after the anchor request started (such as the latest assistant response).
+		// Include any trailing messages persisted after the anchor request started
+		// (such as the latest assistant response).
 		let trailingSection = "";
-		if (!options?.beforeMessageId && messages.length > 0) {
+		if (messages.length > 0) {
 			const questionIds = questionToolUseIds(messages);
 			const trailingTexts: string[] = [];
 			for (const m of messages) {
@@ -400,12 +404,6 @@ export const narratorContext = {
 			}
 		}
 
-		const boundaryNote = options?.beforeMessageId
-			? locale === "zh-CN"
-				? "注意：只需总结压缩边界之前的对话内容；边界之后最近的几轮对话将原样保留，无需重复。"
-				: "Note: Summarize the conversation up to the compaction boundary; the most recent turns after the boundary will be retained verbatim."
-			: "";
-
 		const noToolsReminder =
 			locale === "zh-CN"
 				? "不要调用任何工具，直接以纯文本输出结构化摘要。"
@@ -417,7 +415,6 @@ export const narratorContext = {
 			senderSummaryInstruction(locale),
 			todoSkipHint,
 			latestTaskContext,
-			boundaryNote,
 			compactSuffix,
 			noToolsReminder,
 		]
