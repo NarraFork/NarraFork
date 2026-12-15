@@ -47,19 +47,61 @@ interface FoldedRowLike {
 	textSource?: { messageId?: string };
 }
 
-/**
- * The row's Markdown source as the reader sees it: inline markers, link syntax and
- * line-leading block markers dropped. A quote is copied from the rendered text, so
- * "finished **successfully**" in the source must read "finished successfully".
- * Underscores and asterisks inside a word (snake_case, 2*3) stay.
- */
-function visibleText(markdown: string): string {
+/** Drop inline Markdown markers from prose (never from code; see `visibleText`). */
+function visibleProse(markdown: string): string {
 	return markdown
 		.replace(/!?\[([^\]]*)\]\((?:<[^>]*>|[^)\s]*)(?:\s+"[^"]*")?\)/gu, "$1")
 		.replace(/<(https?:\/\/[^>\s]+)>/gu, "$1")
 		.replace(/^[ \t]{0,3}(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+|\d+[.)][ \t]+)/gmu, "")
-		.replace(/`+|~~/gu, "")
+		.replace(/~~/gu, "")
 		.replace(/(^|[^\p{L}\p{N}])[*_]+|[*_]+(?=[^\p{L}\p{N}]|$)/gmu, "$1");
+}
+
+/**
+ * The row's Markdown source as the reader sees it: inline markers, link syntax and
+ * line-leading block markers dropped from prose. A quote is copied from the rendered
+ * text, so "finished **successfully**" in the source must read "finished
+ * successfully". Code renders literally, so a code span or fenced block keeps its
+ * contents (`__init__` stays `__init__`) and loses only its backticks or fences.
+ * Underscores and asterisks inside a word (snake_case, 2*3) stay.
+ */
+function visibleText(markdown: string): string {
+	const parts: string[] = [];
+	let prose = "";
+	let fence: string | null = null;
+	for (const line of markdown.split("\n")) {
+		const marker = /^[ \t]{0,3}(`{3,}|~{3,})/u.exec(line)?.[1];
+		if (fence === null && marker) {
+			parts.push(visibleInline(prose));
+			prose = "";
+			fence = marker;
+		} else if (
+			fence !== null &&
+			marker &&
+			marker[0] === fence[0] &&
+			marker.length >= fence.length
+		) {
+			fence = null;
+		} else if (fence !== null) {
+			parts.push(line);
+		} else {
+			prose += `${line}\n`;
+		}
+	}
+	parts.push(visibleInline(prose));
+	return parts.join("\n");
+}
+
+/** Prose with its code spans kept literal. */
+function visibleInline(text: string): string {
+	let out = "";
+	let last = 0;
+	for (const match of text.matchAll(/(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)/gu)) {
+		out += visibleProse(text.slice(last, match.index));
+		out += match[2] ?? "";
+		last = (match.index ?? 0) + match[0].length;
+	}
+	return out + visibleProse(text.slice(last));
 }
 
 /** Whitespace-free, case-folded form, so block boundaries and letter case do not matter. */
@@ -117,7 +159,9 @@ function termsMatch(text: string, needle: string): boolean {
  * wins wherever it sits: the whole needle as one run of words, then every search
  * term (word boundaries intact), then the needle's start with whitespace dropped.
  * So an earlier row with the same words in another order never takes a quote's
- * jump, and a later row that only joins two words never takes a search's.
+ * jump, and a later row that only joins two words never takes a search's. The
+ * same three kinds checked against the Markdown source come last, for a search
+ * that hit only a link's address.
  *
  * Needle-only on purpose: without one there is no evidence the reader wants the
  * folded text rather than the message's visible rows, and the ordinary jump
@@ -132,7 +176,10 @@ export function findFoldedTextJumpRow(
 	const ids = new Set(messageIds.filter(Boolean));
 	if (ids.size === 0) return null;
 	const matchers = [phraseMatches, termsMatch, compactPrefixMatches];
-	const best: (FoldedTextJumpRow | null)[] = matchers.map(() => null);
+	// The rendered text decides first; the Markdown source (a link's address
+	// included, which the search also indexes) is only a fallback, so a source-only
+	// hit never takes a jump that a row's visible text answers.
+	const best: (FoldedTextJumpRow | null)[] = [...matchers, ...matchers].map(() => null);
 	for (const item of items) {
 		if (item.spec.kind !== "activity-trace") continue;
 		const rows = (item.spec.data as { items?: readonly FoldedRowLike[] } | null)?.items;
@@ -145,14 +192,9 @@ export function findFoldedTextJumpRow(
 			const hit = { traceKey: item.spec.key, rowKey: row.key, rowIndex, rowCount: rows.length };
 			if (phraseMatches(text, needle)) return hit;
 			for (const [rank, matches] of matchers.entries()) {
-				if (rank === 0 || best[rank]) continue;
-				// Search terms were matched against the source (a link's URL included),
-				// so they may hit either form.
-				const found =
-					matches === termsMatch
-						? termsMatch(text, needle) || termsMatch(source, needle)
-						: matches(text, needle);
-				if (found) best[rank] = hit;
+				if (!best[rank] && matches(text, needle)) best[rank] = hit;
+				const sourceRank = matchers.length + rank;
+				if (!best[sourceRank] && matches(source, needle)) best[sourceRank] = hit;
 			}
 		}
 	}

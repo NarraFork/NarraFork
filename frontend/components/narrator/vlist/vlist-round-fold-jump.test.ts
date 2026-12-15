@@ -120,6 +120,35 @@ describe("search jump into a finished round's folded text", () => {
 		expect(findFoldedTextJumpRow(rows, ["a1"], "a.test suite")?.rowKey).toBe("text-a1-b2");
 	});
 
+	test("code keeps its literal text, and a link's address is a source-only fallback", () => {
+		const defs = [
+			{ key: "text-a1-b0", bodyText: "We init the module first.", messageId: "a1" },
+			{
+				key: "text-a1-b1",
+				bodyText: "Python calls `__init__` during construction.",
+				messageId: "a1",
+			},
+			{
+				key: "text-a1-b2",
+				bodyText: "See the [Migration guide](https://docs.example.com/migrate).",
+				messageId: "a1",
+			},
+			{
+				key: "text-a1-b3",
+				bodyText: "```py\ndef __repr__(self):\n```\nThen docs.example.com hosts it.",
+				messageId: "a1",
+			},
+		];
+		const rows = [trace(defs)];
+		expect(findFoldedTextJumpRow(rows, ["a1"], "__init__")?.rowKey).toBe("text-a1-b1");
+		expect(findFoldedTextJumpRow(rows, ["a1"], "def __repr__(self):")?.rowKey).toBe("text-a1-b3");
+		// A row that shows the address beats an earlier one that only links to it.
+		expect(findFoldedTextJumpRow(rows, ["a1"], "docs.example.com")?.rowKey).toBe("text-a1-b3");
+		// With no row showing it, the link's address still opens its row.
+		const linkOnly = [trace(defs.slice(0, 3))];
+		expect(findFoldedTextJumpRow(linkOnly, ["a1"], "docs.example.com")?.rowKey).toBe("text-a1-b2");
+	});
+
 	test("leaves the ordinary jump alone without a needle, another message, or no match", () => {
 		expect(findFoldedTextJumpRow(items, ["a1"], undefined)).toBeNull();
 		expect(findFoldedTextJumpRow(items, ["a2"], "Final reply")).toBeNull();
