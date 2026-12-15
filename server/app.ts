@@ -7,6 +7,7 @@ import { db } from "./db";
 import { users } from "./db/schema";
 import { buildAppErrorResponse, toErrorPayload } from "./lib/app-error-response";
 import { normalizeConfiguredOrigins, resolveAllowedCorsOrigin } from "./lib/cors-origin";
+import { dbBusyErrorFrom } from "./lib/db-busy";
 import { getDbReadAbortDiagnostics } from "./lib/db-worker/read-diagnostics";
 import { DiskSpaceError, isDiskFullError } from "./lib/disk-safety";
 import { catalogError } from "./lib/errors";
@@ -594,7 +595,19 @@ app.onError((err, c) => {
 	const storageError = isDiskFullError(err)
 		? new DiskSpaceError("request storage", null, undefined, true)
 		: err;
-	const knownErrorResponse = buildAppErrorResponse(storageError, c);
+	// Lock contention becomes 503 DB_BUSY (`lib/db-busy.ts`); log it with the request it failed,
+	// since the user-facing body names neither the operation nor the driver error.
+	const busy = dbBusyErrorFrom(storageError, "http");
+	if (busy) {
+		logger.warn("Request failed on database lock contention", {
+			...httpRequestLogFields(c),
+			operation: busy.operation,
+			attempts: busy.attempts,
+			elapsedMs: busy.elapsedMs,
+			code: busy.sqliteCode ?? null,
+		});
+	}
+	const knownErrorResponse = buildAppErrorResponse(busy ?? storageError, c);
 	if (knownErrorResponse) return knownErrorResponse;
 	// The client went away (closed the page, switched narrators) and the abort surfaced from
 	// whatever the handler awaited. Not a server fault, and nobody receives this response.

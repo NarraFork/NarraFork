@@ -29,7 +29,7 @@ keywords:
   - 讨论室
   - /messages
 status: draft
-verified_at: d60b87797d4289ae96656b8984462697e20c7bcc
+verified_at: e3ed2e22c2ab0f0d5fec531cd1ab3525b711058f
 ---
 # 聊天与站内消息
 
@@ -40,6 +40,7 @@ verified_at: d60b87797d4289ae96656b8984462697e20c7bcc
   - `dm`：1:1 封闭，`chat_room_members` 就是 ACL；房间键为排序后的两个用户 id 用 ":" 连接（`buildDmKey`）。
   - `narrator`：挂在某个叙述者旁的讨论室，读权限跟随叙述者可见性而非成员关系，成员行只存已读水位。
   - `bot`：某人与 bot 叙述者的对话，像 DM 一样封闭；发帖还要求有驱动该 bot 的权限；房间键 `bot:<narratorId>:<userId>`（`buildBotRoomKey`）。
+- `BotChatComposer` 发帖只提交 Markdown 和唯一上传 ID。正文从去除附件节点的文档生成，不把编辑器的图片位置占位符发给读者，也不改写用户手打的同形文本；输入历史仍保留原富文档。
 - dm 与 bot 是"会话"（`isConversationRoomKind`）：进消息页、其未读计入导航角标与通知中心；narrator 房间的角标属于叙述者工具栏。服务端列表与客户端缓存必须一致使用这个分组。
 - 消息上限：人 8000 字符、bot 32000 字符；一条消息的附件数有上限；空文本且无附件被拒（`chat-service.ts:postMessage`、`CHAT_MESSAGE_MAX_CHARS`、`CHAT_BOT_MESSAGE_MAX_CHARS`）。
 - seq 在写事务内从 `chat_rooms.next_seq` 领取，不用 `MAX(seq)`；分页读 `LIMIT n+1` 不做 COUNT；房间列表读 `last_message_preview`（120 字符）而非正文；未读用带硬上限的探测（`CHAT_UNREAD_PROBE_LIMIT`）。

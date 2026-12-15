@@ -37,7 +37,7 @@ keywords:
   - 待批权限
   - 应急批准
 status: draft
-verified_at: d21eb6def798ac18d13ed49b1559508612a9dced
+verified_at: 6f3a534a0c8dc4db009fd7c143367abfba1ceda2
 ---
 # 审批流程
 
@@ -52,7 +52,7 @@ Agent 每次调用工具前都经过 `narrator-permission.ts:handlePermission`�
 - `ExitPlanMode`、`AskUserQuestion` 始终询问（`ALWAYS_ASK_TOOLS`）；异步提问和只撤回的提问不需要审批。
 - 路由类工具必须带冻结的执行目标上下文，缺失或校验失败即 deny（`handlePermission` 的 `freezePermissionExecutionContext` 段）；工具调用记录有歧义或缺失也 deny。
 - `Agent` 不是路由类工具，没有冻结上下文。会话在远程设备上时，`loadSubagentDecision` 从会话的工作区上下文取设备目录，按设备语法算出子代理将用的目录（`execution/subagent-directory.ts:subagentDecisionDirectory`，与工具本身同一算法），判定和审批提示都比这对目录；目录无法确定时按「不同目录」处理。首次判定与启动前复核（`recheckFinalToolExecutionPermission`）取同一结果。workdir 是协调者所在团队某个未认领工作项的 worktree 时（`unclaimedTeamWorktree`，与 `task.ts` 用同一 `workItemAtWorktree` 匹配，会跟随符号链接），worker 会在服务器上那个登记的 worktree 里启动，所以不论会话在本地还是远程，判定都改比登记的 worktree 路径而不是 workdir 的写法，并且整条判定（团队 worktree 放行、目录白名单、服务器目录比较）按服务器规则走。
-- 权限请求记录在 `narrator_tool_calls`（含 `permissionDecidedBy`、`permissionDecisionReason`），不另设表。叙述者被中止时，待批请求按 `permissionDecidedBy: "aborted"` 记失败并 deny。
+- 权限请求记录在 `narrator_tool_calls`（含 `permissionDecidedBy`、`permissionDecisionReason`），不另设表。挂起（pending）、AskUserQuestion 参数无效的拒绝与规则申请只在输入与账本行已记录的不同时才重写 `inputJson` / `inputChars`（`narrator-permission.ts:changedInputColumns`，比较时忽略 `__geminiThoughtSignature` 等只存在账本里的元数据）；相同时保留原值与这些元数据。执行前的 `persistPermissionResolvedInput` 仍是无条件写入。叙述者被中止时，待批请求按 `permissionDecidedBy: "aborted"` 记失败并 deny。
 - 挂起中的请求没有整体超时：`handlePermission` 末段的 Promise 只由用户决定、策略重算或叙述者中止解除；代码注释说明等待是持久的，检查点会把它存成 `pending_permission` 续接，替换进程后按存下的输入重新提供。CLAUDE.md 里“5 分钟超时”不适用于普通权限请求；5 分钟 TTL 只属于危险确认令牌和规则申请，见 [反思门](reflection.md)、[规则与执行策略](rules.md)，问题反思的倒计时也在反思门里。
 - 受保护路径：`lib/fs-secret-paths.ts:isSecretPlatformPath`（NarraFork 数据目录里的密钥、私有请求录制，以及 `narrafork.db*` 与前缀快照文件 `narrafork-prefix-snapshots.db*` 等）在判定里直接 deny；`isSecretUserPath` 另拒绝用户主目录下的 `.ssh`、`.aws`、`.gnupg`、`.kube`。两者都同时按字面路径与真实路径（符号链接解析后）判断；同一份名单也被 `routes/fs.ts` 与 git 工作区访问等复用。
 - OAuth 任务有运行时权限约束，作为硬上限，不继承宽松计划（`handlePermission` 的 `runtimeConstraint`，`recheckFinalToolExecutionPermission` 在执行前最后复核），约束来源见 [OAuth 服务端](../oauth-api/oauth-server.md)。
@@ -62,7 +62,7 @@ Agent 每次调用工具前都经过 `narrator-permission.ts:handlePermission`�
 - `reflect-plan`：对已挂起的 `ExitPlanMode` 按需启动计划反思，立即返回 `started: true`，不可用时 409；审查结论经 `resolvePermission` 以 `decidedBy: "reflection"` 落到该请求，生效前再复查发起人写权限，协调者的请求还复查项目写权限（见 [反思门](reflection.md)、[团队与成员](../../collaboration/teams/records.md)）。停止自动评审或倒计时的 `stop-*-reflection`、`disarm-question-reflection` 不做决定，协调者上只要会话写权限。`GET /:id/permissions` 对 `ExitPlanMode` 请求附带 `planReflectionAvailable`。
 - approve/deny 路由与 WebSocket 的决定入口（`websocket/narrator-ws.ts`）最终都调用 `resolvePermissionOrDangerReflection(requestId, "allow"|"deny", opts)`：请求挂在待决权限表里就按普通审批解除，挂在危险反思表里则解除反思（反思分支见 [反思门](reflection.md)）。
 - 前端：`hooks/usePermissions.ts` 用 query key `["permissions", narratorId]` 读待审批列表，不轮询；注释称靠 `permission_request` / `permission_resolved` 事件触发失效，`useNarratorPanelWS.ts` 的危险反思开始回调确实会对该 key 调用 `invalidateQueries`，其他事件是否逐一覆盖未核实。
-- `server/scripts/approve-all.ts`（`bun run approve [--watch]`）：前端不可用时的应急脚本。它直接往库里写一条管理员会话（只存令牌哈希，退出时吊销），读出 `narrator_tool_calls` 里待审批的请求，再用该令牌逐个调 `POST /api/narrators/permissions/:id/approve`。它借管理员身份批准所有请求，只用于应急。
+- `server/scripts/approve-all.ts`（`bun run approve [--watch]`）：前端不可用时的应急脚本。它经 `openDatabase` 往库里写一条管理员会话（只存令牌哈希，300 秒过期，本轮结束时吊销，连接用完即关；它要和运行中的服务一起用，所以不拿实例锁），读出 `narrator_tool_calls` 里待审批的请求，再用该令牌逐个调 `POST /api/narrators/permissions/:id/approve`。它借管理员身份批准所有请求，只用于应急。
 
 ## 从哪读起
 - `server/services/narrator-permission.ts:resolvePermissionDecision`（纯判定）与 `handlePermission`（挂起、持久化、广播）；文件很大，按函数名搜索。

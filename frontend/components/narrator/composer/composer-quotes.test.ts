@@ -206,7 +206,8 @@ describe("parseComposerSegments", () => {
 		expect(parseComposerSegments(text, { images: ["a.png"], files: [] })).toEqual([
 			{ type: "text", text: "x > [quote] A\n> y\n[image #1: other.png][image #2: a.png]" },
 			{ type: "attachment", kind: "image", index: 0 },
-			{ type: "text", text: "[image #1: a.png]" },
+			// A pasted copy has a distinct node, but shares the original upload.
+			{ type: "attachment", kind: "image", index: 0 },
 		]);
 	});
 	test("treats escaped look-alikes as literal text and removes the escape", () => {

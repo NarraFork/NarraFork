@@ -7,6 +7,7 @@ import {
 	toolOutputImagePreview,
 } from "@shared/agent-protocol/tool-output";
 import type { ContextUsageSnapshot } from "@shared/context-usage";
+import { ERROR_CATALOG } from "@shared/error-catalog";
 import type { FileReferenceContext } from "@shared/file-reference";
 import { isNugPaymentContext } from "@shared/nug-payment";
 import type { TextDocumentStreamUpdate } from "@shared/pretext-layout/text-document";
@@ -47,6 +48,7 @@ import {
 import { queueContextCharacterRefresh } from "../lib/context-characters";
 import { boundedContextSnapshot } from "../lib/context-usage-snapshot";
 import { updateCustomApiQuotaByPrefix } from "../lib/custom-api-quota-cache";
+import { dbBusyErrorFrom } from "../lib/db-busy";
 import { sqliteErrorCode } from "../lib/db-resilience";
 import { eventBus } from "../lib/event-bus";
 import { hotSafe } from "../lib/hot-safe";
@@ -484,6 +486,14 @@ export interface EventHandlerContext {
  * equality. `includes` would drop a short cause that merely occurs inside the
  * summary ("failed" inside "barrier failed").
  *
+ * Lock contention is the exception to folding the cause. When the cause is a
+ * `DbBusyError` (a `withDbRetry` write that spent its time budget) or a raw lock
+ * error, the message ends in the `DB_BUSY` catalog sentence and the error carries
+ * `messageCode: "DB_BUSY"`, so the narrator shows localized text. The persistence
+ * barrier still stops the run: the write was retried for the whole budget while the
+ * loop waited on it, and replaying the turn could repeat a tool whose result is not
+ * stored.
+ *
  * Thrown by the executor that consumes the agent loop (`narrator-executor`), so
  * it never becomes one of the loop's own `yield { type: "error" }` events.
  */
@@ -560,18 +570,62 @@ function capPublished(text: string): string {
 	return `${text.slice(0, head)}${suffix}`;
 }
 
+/** `String(value)` that never throws (a null-prototype object has no default value). */
+function safeString(value: unknown): string {
+	try {
+		return String(value);
+	} catch {
+		return "";
+	}
+}
+
+/** Cut the summary where an interpolated cause, or a query dump, starts. */
+function withoutInterpolatedCause(message: string, cause: unknown): string {
+	let cut = -1;
+	for (const marker of ["Failed query:", safeString(cause), safeErrorText(cause)]) {
+		const at = marker ? message.indexOf(marker) : -1;
+		if (at > 0 && (cut < 0 || at < cut)) cut = at;
+	}
+	if (cut < 0) return message;
+	const prefix = message
+		.slice(0, cut)
+		.trimEnd()
+		.replace(/(?::\s*)?Error:\s*$/, "")
+		.replace(/[:\s]+$/, "");
+	return prefix.length > 0 ? prefix : "Persistence failed";
+}
+
+/** The stored and broadcast text for a persistence failure. */
+function publishedPersistenceMessage(message: string, cause: unknown, busy: boolean): string {
+	if (busy) {
+		// Lock contention: the catalog sentence, never the driver text or a query dump, even
+		// when the caller already interpolated the cause into its summary.
+		return capPublished(`${withoutInterpolatedCause(message, cause)}: ${ERROR_CATALOG.DB_BUSY.en}`);
+	}
+	const detail = persistenceCauseText(cause);
+	const summary =
+		detail && !isDrizzleQueryDump(detail) && message.includes("Failed query:")
+			? withoutEmbeddedQueryDump(message)
+			: message;
+	// Exact equality only. A short cause that occurs inside the summary is
+	// still a distinct diagnosis and must be kept.
+	const folded = detail && detail !== summary ? `${summary}: ${detail}` : summary;
+	return capPublished(folded);
+}
+
 export class CriticalEventPersistenceError extends Error {
+	/**
+	 * `DB_BUSY` when the cause was lock contention (a `DbBusyError` from `withDbRetry`, or a raw
+	 * lock error from a write with no retry). `serializeCatalogErrorMessage` then stores a
+	 * catalog error, so the narrator's error shows localized text instead of the driver's.
+	 */
+	readonly messageCode?: "DB_BUSY";
+
 	constructor(message: string, options?: ErrorOptions) {
-		const detail = persistenceCauseText(options?.cause);
-		const summary =
-			detail && !isDrizzleQueryDump(detail) && message.includes("Failed query:")
-				? withoutEmbeddedQueryDump(message)
-				: message;
-		// Exact equality only. A short cause that occurs inside the summary is
-		// still a distinct diagnosis and must be kept.
-		const folded = detail && detail !== summary ? `${summary}: ${detail}` : summary;
-		super(capPublished(folded), options);
+		const busy = dbBusyErrorFrom(options?.cause, "event_persistence") !== undefined;
+		super(publishedPersistenceMessage(message, options?.cause, busy), options);
 		this.name = "CriticalEventPersistenceError";
+		if (busy) this.messageCode = "DB_BUSY";
 	}
 }
 

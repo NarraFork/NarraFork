@@ -53,6 +53,30 @@ describe("SQLite maintenance timing", () => {
 		expect(completed[0]).toMatchObject({ logPages: -1, remainingPages: null });
 	});
 
+	test("with the background checkpointer the tick never checkpoints but still optimizes", () => {
+		const { info } = logs();
+		const run = mock((_sql: string) => {});
+		const tick = createWalUpkeepTick(
+			fakeDatabase(() => {
+				throw new Error("the main thread must not checkpoint");
+			}, run),
+			{ checkpoint: false },
+		);
+		for (let i = 0; i < 12; i++) expect(tick).not.toThrow();
+		const completed = completedCalls(info);
+		expect(completed.filter((data) => data?.operation === "wal_checkpoint(PASSIVE)")).toEqual([]);
+		expect(completed.filter((data) => data?.operation === "PRAGMA optimize")).toEqual([
+			expect.objectContaining({ tick: 6, source: "periodic" }),
+			expect.objectContaining({ tick: 12, source: "periodic" }),
+		]);
+		expect(run.mock.calls).toEqual([
+			["PRAGMA analysis_limit = 1000"],
+			["PRAGMA optimize"],
+			["PRAGMA analysis_limit = 1000"],
+			["PRAGMA optimize"],
+		]);
+	});
+
 	test("records WAL positions without calling them new write volume", () => {
 		const { info } = logs();
 		createWalUpkeepTick(fakeDatabase(() => ({ busy: 0, log: 396, checkpointed: 211 })))();

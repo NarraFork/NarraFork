@@ -43,7 +43,7 @@ keywords:
   - MAX_NARRATOR_DRAFT_CHARS
   - getNarratorNavigationSummary
 status: draft
-verified_at: 2c639f086aef21d60357f1e002e62767938833e8
+verified_at: 0b14898875458c4eeeb92ef0780205596c5c6742
 ---
 # 会话外观与状态
 
@@ -56,7 +56,7 @@ verified_at: 2c639f086aef21d60357f1e002e62767938833e8
 - `GET /api/narrators/named?view=suggestions` 专供输入框：worker-required SQL 只投影 id/handle/截到 160 字符的 title/status，限定 primary、named trait 与有效 handle，先应用当前 ACL 再按 `handleFold` 游标取 `limit+1`（默认 20、最多 50）。q 原输入有界，NFC+小写后最多 32 码点；游标 ≤1024 字符并绑定 q，响应 ≤48 KiB。不读取完整 narrator DTO/草稿，不先取 1000 行再裁；原完整 named API 保留，远程策略仍不开放 named。
 - 快速模式：`narrators.fastModeOverride` 三态 inherit / on / off；`inherit` 时子代理跟随根 primary，primary 取当前执行主体或持久化主体的 `userPreferences.fastModeDefault`；结果带 `fastModeSource`（override / primary / user-default / unavailable）。解析器带有界缓存，依赖变化即作废重算，超时 30 秒（`narrator-fast-mode.ts:createNarratorFastModeResolver`；`PATCH /api/narrators/:id/fast-mode`）。
 - 面板状态：`GET /:id/panel-state` 返回待决权限、缓冲邮箱与草稿元数据，权限页/缓冲页用 cursor，整体 4 MiB 字节预算，ExitPlanMode 的待决权限项带 `planReflectionAvailable`（`isPendingPlanReflectionAvailable`，内存态，重启后不存在），超过 250ms 记慢日志（`narrator-panel-state.ts:getNarratorPanelState`）。
-- 草稿：按（用户, 叙述者）一行存 `narrator_drafts`，后写者胜；被覆盖的上一版放进单个撤销槽，`restoreNarratorDraftPrevious` 与当前版对调（`narrator-draft-service.ts`；`GET/PUT /:id/draft`、`POST /:id/draft/restore`；文本上限 `shared/narrator-limits.ts:MAX_NARRATOR_DRAFT_CHARS` = 200000）。
+- 草稿：按（用户, 叙述者）一行存 `narrator_drafts`，后写者胜；单个撤销槽只在另一个编辑器（不同 `sourceId`）覆盖、或写入清空草稿时才换成被替换的那一版，同一编辑器自己的自动保存不动它；`restoreNarratorDraftPrevious` 与当前版对调（`narrator-draft-service.ts`；`GET/PUT /:id/draft`、`POST /:id/draft/restore`；文本上限 `shared/narrator-limits.ts:MAX_NARRATOR_DRAFT_CHARS` = 200000）。
 - 撰写文档：历史消息的撰写文档由 `readCommittedComposerDocument` 经读 worker 读取，且须校验消息仍是该叙述者当前用户消息的当前修订（`GET /:id/messages/:mid/composer-document`）。
 - 导航摘要 `getNarratorNavigationSummary`：子代理/`modeltrace` 会话回溯父会话，只在调用者有读权限时返回父标题，并给出可读的项目 ID，要求 worker 读（`narrator-navigation-summary.ts`）。
 - 手动资源：`POST /api/narrators/:id/background-tasks`（command ≤ 8192 字符、timeoutMs ≤ 24h）与 `/browser-sessions`（仅 http(s)、不含内嵌凭据、ttlMs ≤ 24h）；请求体上限 64 KiB（`validators/manual-narrator-resources.ts`、`routes/narrator-manual-resources.ts`）。

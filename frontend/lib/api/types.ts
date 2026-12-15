@@ -325,6 +325,11 @@ export interface DatabaseStorageBreakdown {
 	mainBytes: number;
 	walBytes: number;
 	shmBytes: number;
+	/**
+	 * The prefix snapshot store file beside the main database, counted in the category total but
+	 * not in `categories`/`objectBytes` (those describe the main file). Absent from older servers.
+	 */
+	prefixSnapshotStore?: { mainBytes: number; walBytes: number; shmBytes: number };
 	pageSize?: number;
 	pageCount?: number;
 	freelistBytes?: number;
