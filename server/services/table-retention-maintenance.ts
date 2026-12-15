@@ -1,6 +1,8 @@
 /**
  * Background retention for append-only tables (audit §9 B3, the retention half of B1, and the
- * B6 orphan sweeps). Windows and limits live in `table-retention-policy.ts`.
+ * B6 orphan sweeps). Default windows and limits live in `table-retention-policy.ts`; the admin's
+ * current windows (`settings.tableRetention`) are read at the start of every tick, so a change
+ * applies from the next tick without a restart.
  *
  * Shape, following `notification-center-maintenance.ts`:
  *   - one interval timer, started after database startup (SQLite only: every rule here reads and
@@ -37,9 +39,9 @@ import {
 } from "../db/schema";
 import { hotSafe, hotTimer, hotTimerClear } from "../lib/hot-safe";
 import { logger } from "../lib/logger";
+import { settings } from "../lib/settings";
 import {
 	scheduledTaskRunCutoff,
-	TABLE_RETENTION,
 	TABLE_RETENTION_INTERVAL_MS,
 	TABLE_RETENTION_KEY_PROBES,
 	TABLE_RETENTION_SHARD_ROWS,
@@ -248,7 +250,7 @@ function scheduledTaskRunsShard(
 		.where(eq(scheduledTaskRuns.taskId, task.id))
 		.orderBy(desc(scheduledTaskRuns.createdAt))
 		.limit(1)
-		.offset(TABLE_RETENTION.scheduledTaskRunsKeepLatest - 1)
+		.offset(c.scheduledTaskRunsKeepLatest - 1)
 		.get();
 	const cutoff = scheduledTaskRunCutoff(c.scheduledTaskRuns, boundary?.createdAt);
 	if (!cutoff) {
@@ -513,7 +515,8 @@ export async function runTableRetentionTick(now = Date.now()): Promise<TableRete
 	state.running = true;
 	const generation = state.generation;
 	const started = performance.now();
-	const cutoffs = tableRetentionCutoffs(now);
+	// One in-memory read per tick: the settings singleton is validated on load and on save.
+	const cutoffs = tableRetentionCutoffs(now, settings.tableRetention);
 	const offset = state.ruleOffset++ % RULE_NAMES.length;
 	const halted = () =>
 		state.stopped ||

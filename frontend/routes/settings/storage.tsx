@@ -7,6 +7,7 @@ import { CredentialTransferCard } from "../../components/settings/CredentialTran
 import { DataPortabilityCard } from "../../components/settings/DataPortabilityCard";
 import { StorageRetentionSection } from "../../components/settings/StorageRetentionSection";
 import { StorageSection } from "../../components/settings/StorageSection";
+import { TableRetentionSection } from "../../components/settings/TableRetentionSection";
 
 export const Route = createFileRoute("/settings/storage")({
 	component: SettingsStoragePage,
@@ -21,6 +22,7 @@ function SettingsStoragePage() {
 		<Stack>
 			<Title order={3}>{t("storageSection")}</Title>
 			<StorageRetentionSection onSettled={refreshStorage} />
+			<TableRetentionSection />
 			<BlockBackfillCard />
 			<StorageSection refreshToken={refreshToken} />
 			<DataPortabilityCard />

@@ -20,6 +20,12 @@ import { normalizeMcpLoadingConfig } from "@shared/mcp-loading-mode";
 import { normalizeProxyUrl } from "@shared/proxy-settings";
 import type { RecordingSettings } from "@shared/request-recording";
 import type { StorageRetentionSettings } from "@shared/storage-retention";
+import {
+	TABLE_RETENTION_SETTING_BOUNDS,
+	TABLE_RETENTION_SETTING_FIELDS,
+	type TableRetentionSettingField,
+	type TableRetentionSettings,
+} from "@shared/table-retention";
 import { z } from "zod";
 import { getBuiltinToolRoutines } from "../builtin-routines";
 import { migrateLegacyCodexOAuth } from "../codex-manager";
@@ -450,6 +456,24 @@ function loadStorageRetentionSettings(value: unknown): StorageRetentionSettings 
 	};
 }
 
+export const tableRetentionPatchSchema = z
+	.strictObject(
+		Object.fromEntries(
+			TABLE_RETENTION_SETTING_FIELDS.map((field) => {
+				const { min, max } = TABLE_RETENTION_SETTING_BOUNDS[field];
+				return [field, z.number().int().min(min).max(max)];
+			}),
+		) as Record<TableRetentionSettingField, z.ZodNumber>,
+	)
+	.partial();
+
+/** Same contract as storage retention: omitted fields take defaults, malformed ones fail closed. */
+function loadTableRetentionSettings(value: unknown): TableRetentionSettings {
+	const parsed = tableRetentionPatchSchema.safeParse(value === undefined ? {} : value);
+	if (!parsed.success) throw new ValidationError("Invalid table retention settings");
+	return { ...DEFAULTS.tableRetention, ...parsed.data };
+}
+
 function loadSettingsFromDisk(): NarraForkSettings {
 	mkdirSync(narraforkDir, { recursive: true, mode: 0o700 });
 	if (process.platform !== "win32") chmodSync(narraforkDir, 0o700);
@@ -477,6 +501,7 @@ function loadSettingsFromDisk(): NarraForkSettings {
 	// Do not let the generic defaults merge conceal an invalid partial speech config.
 	merged.speech = loadSpeechSettings(raw.speech);
 	merged.storageRetention = loadStorageRetentionSettings(raw.storageRetention);
+	merged.tableRetention = loadTableRetentionSettings(raw.tableRetention);
 	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON migration
 	const mergedAny = merged as any;
 
@@ -1059,6 +1084,7 @@ export function saveSettings(newSettings: NarraForkSettings): void {
 	if (!isMainThread) throw new Error("settings.json is written only by the server's main thread");
 	// Reject malformed policies before changing the singleton or any credential/config file.
 	const storageRetention = loadStorageRetentionSettings(newSettings.storageRetention);
+	const tableRetention = loadTableRetentionSettings(newSettings.tableRetention);
 	stripObsoleteSettingsKeys(newSettings as unknown as Record<string, unknown>);
 	normalizeCustomApiProviderSettings(newSettings);
 	syncProviderKeys(newSettings);
@@ -1076,6 +1102,7 @@ export function saveSettings(newSettings: NarraForkSettings): void {
 	withSettingsFileLock(narraforkDir, () => {
 		newSettings.speech = loadSpeechSettings(newSettings.speech);
 		newSettings.storageRetention = storageRetention;
+		newSettings.tableRetention = tableRetention;
 		let disk: unknown = {};
 		if (existsSync(settingsPath)) {
 			try {

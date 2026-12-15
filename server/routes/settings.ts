@@ -83,6 +83,7 @@ import {
 	storageRetentionPatchSchema,
 	stripLegacyRequestDumpKeys,
 	stripObsoleteSettingsKeys,
+	tableRetentionPatchSchema,
 } from "../lib/settings";
 import { buildRuntimeSettings } from "../lib/settings/runtime";
 import { isSensitiveHeaderName } from "../lib/settings/search-header-secrets";
@@ -119,6 +120,7 @@ import {
 	commitProviderPrefixMigration,
 	planProviderPrefixNarratorMigration,
 } from "../services/provider-prefix-migration-service";
+import { tableRetentionDefaults } from "../services/table-retention-policy";
 import { getTokenDanceConnection } from "../services/tokendance-service";
 import { closeAllExternalNarratorConnections } from "../websocket/oauth-connection-registry";
 import { closeVNetConnections } from "../websocket/vnet-ws";
@@ -674,6 +676,7 @@ export const updateSettingsSchema = z
 			.partial()
 			.optional(),
 		storageRetention: storageRetentionPatchSchema.optional(),
+		tableRetention: tableRetentionPatchSchema.optional(),
 		workspace: z
 			.object({ treeSnapshotsEnabled: z.boolean(), localExecutor: z.boolean() })
 			.partial()
@@ -1091,6 +1094,8 @@ async function buildSettingsResponse(
 		speech: redactSpeechSettings(source.speech),
 		search: maskSearchSettings(source.search),
 		clientFingerprint: normalizeClientFingerprintForResponse(source.clientFingerprint),
+		// Background table cleanup windows at their defaults, for the reset/"default" hints.
+		tableRetentionDefaults: tableRetentionDefaults(),
 		// The built-in CLI version, so the settings page can show what an empty
 		// `clientFingerprint.claudeCliVersion` falls back to.
 		defaultClaudeCliVersion: DEFAULT_CLAUDE_CLI_VERSION,
