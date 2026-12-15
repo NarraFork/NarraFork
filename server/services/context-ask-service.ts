@@ -25,7 +25,7 @@ import type { ContextAskMessageSnapshot } from "./narrator-messages";
 import { narratorService } from "./narrator-service";
 import { activeNarrators } from "./narrator-session-state";
 import { registerTaskAlias } from "./subagent-alias";
-import { resolveSubagentModelForRun, type SourceModelRef } from "./subagent-model";
+import { resolveSubagentModelInheritance, type SourceModelRef } from "./subagent-model";
 
 const CONTEXT_ASK_MAX_MODEL_INPUT_TOKENS = 48_000;
 const CONTEXT_ASK_INPUT_RATIO = 0.55;
@@ -348,6 +348,7 @@ async function resolvePrimaryAnchorExpectation(
 		ownerUserId?: string | null;
 		contextSummary?: string | null;
 	},
+	stickyProvider?: string,
 	signal?: AbortSignal,
 ): Promise<CachedPrefixAnchorExpectation | null> {
 	const active = activeNarrators.get(target.id);
@@ -356,18 +357,18 @@ async function resolvePrimaryAnchorExpectation(
 		identity = { model: active.model, provider: active.provider };
 	} else {
 		try {
-			const model =
+			const modelRef =
 				target.model === FOLLOW_PARENT_MODEL
 					? (
-							await resolveSubagentModelForRun(
+							await resolveSubagentModelInheritance(
 								target,
 								target.ownerUserId,
-								undefined,
+								0,
 								signal ? { signal } : {},
 							)
-						).model
-					: resolveEffectiveModel(target.model ?? undefined);
-			identity = { model };
+						).selection.model
+					: (target.model ?? undefined);
+			identity = { model: resolveEffectiveModel(modelRef, stickyProvider) };
 		} catch (error) {
 			if (signal?.aborted) throw error;
 			return null;
@@ -589,9 +590,14 @@ export const contextAskService = {
 		snapshot: Awaited<ReturnType<typeof narratorService.getContextAskHistorySnapshot>>;
 	}): Promise<{ answer: string; contextPercent?: number } | null> {
 		const { input, locale, questions, target, snapshot } = options;
-		const expectation = await resolvePrimaryAnchorExpectation(target, input.signal);
-		if (!expectation) return null;
 		const anchor = this._getCachedPrefixAnchor(target.id);
+		if (!anchor) return null;
+		const expectation = await resolvePrimaryAnchorExpectation(
+			target,
+			anchor.provider,
+			input.signal,
+		);
+		if (!expectation) return null;
 		if (!isCachedPrefixAnchorUsable(anchor, expectation)) return null;
 		// Without write+read on the target, only the persisted messages may be read.
 		if (!(await this._canReplayTargetPrefix(input.callerNarratorId, target.id, input.userId))) {

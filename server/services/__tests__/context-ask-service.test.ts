@@ -3,6 +3,8 @@ import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
 import { eq, inArray } from "drizzle-orm";
 import { db } from "../../db";
 import { aclGrants, narrators, users } from "../../db/schema";
+import { settings } from "../../lib/settings";
+import { AGG_MODEL_PREFIX, resolveAggregation } from "../../lib/settings/provider";
 import { delegationRegistration } from "../../lib/validators/runtime-registration";
 import {
 	CONTEXT_ASK_MAX_CONCURRENCY,
@@ -802,14 +804,17 @@ describe("ContextBrief primary_cached replay authorization", () => {
 		await db.delete(users).where(inArray(users.id, [callerUser, otherUser]));
 	});
 
-	function useAnchor(chat: (params: Record<string, unknown>) => AsyncGenerator<{ text?: string }>) {
+	function installAnchor(
+		chat: (params: Record<string, unknown>) => AsyncGenerator<{ text?: string }>,
+		overrides: { provider?: string; model?: string } = {},
+	) {
 		contextAskService._getCachedPrefixAnchor = mock(() => ({
 			adapter: {
 				supportsDiagnosticFork: () => true,
 				isDiagnosticConnectionCurrent: () => true,
 				chat,
 			} as never,
-			provider: "anthropic",
+			provider: overrides.provider ?? "anthropic",
 			credentialId: "target-credential",
 			capturedAt: Date.now(),
 			contextSummary: null,
@@ -818,7 +823,7 @@ describe("ContextBrief primary_cached replay authorization", () => {
 				conversationId: "conv-target",
 				stickySessionKey: "target",
 				content: "prev",
-				model: "claude-sonnet-4-6",
+				model: overrides.model ?? "claude-sonnet-4-6",
 				cwd: "/tmp",
 				history: [],
 				tools: [],
@@ -836,7 +841,7 @@ describe("ContextBrief primary_cached replay authorization", () => {
 		const chat = mock(async function* () {
 			yield { text: "Primary brief." };
 		});
-		useAnchor(chat);
+		installAnchor(chat);
 		contextAskService._generate = mock(async () => ({ text: "summary" }));
 		const result = await contextAskService.ask({
 			callerNarratorId: callerId,
@@ -856,7 +861,7 @@ describe("ContextBrief primary_cached replay authorization", () => {
 		const chat = mock(async function* () {
 			yield { text: "must not replay" };
 		});
-		useAnchor(chat);
+		installAnchor(chat);
 		contextAskService._generate = mock(async () => ({ text: "Summary-model brief" }));
 		const result = await contextAskService.ask({
 			callerNarratorId: callerId,
@@ -890,7 +895,7 @@ describe("ContextBrief primary_cached replay authorization", () => {
 		const chat = mock(async function* () {
 			yield { text: "Inherited-model primary brief." };
 		});
-		useAnchor(chat);
+		installAnchor(chat);
 		contextAskService._generate = mock(async () => ({ text: "summary" }));
 
 		const autoResult = await contextAskService.ask({
@@ -910,5 +915,52 @@ describe("ContextBrief primary_cached replay authorization", () => {
 		expect(explicitResult.executionMode).toBe("primary_cached");
 		expect(explicitResult.answer).toBe("Inherited-model primary brief.");
 		expect(chat).toHaveBeenCalledTimes(2);
+	});
+
+	test("pins balanced aggregation resolution to the anchor provider without advancing round-robin", async () => {
+		const aggId = "ctx-brief-balanced-sticky";
+		const prevAggs = settings.agent.modelAggregations;
+		const prevCallerModel = "anthropic:claude-sonnet-4-6";
+		settings.agent.modelAggregations = [
+			...(prevAggs ?? []),
+			{
+				id: aggId,
+				name: "Balanced test",
+				models: ["anthropic:claude-sonnet-4-6", "openai:gpt-5.4"],
+				routingMode: "balanced",
+			},
+		];
+		await db
+			.update(narrators)
+			.set({ model: `${AGG_MODEL_PREFIX}${aggId}` })
+			.where(eq(narrators.id, callerId));
+		try {
+			contextAskService._canReplayTargetPrefix = originalCanReplayTargetPrefix;
+			narratorService.getById = originalGetById;
+			narratorService.getContextAskHistorySnapshot = mock(async () =>
+				makeSnapshot([makeMessage(1, "cached"), makeMessage(2, "delta")]),
+			);
+			const chat = mock(async function* () {
+				yield { text: "Sticky balanced primary brief." };
+			});
+			// Anchor lives on the second member ("openai") while the round-robin cursor is at index 0 ("anthropic").
+			installAnchor(chat, { provider: "openai", model: "openai:gpt-5.4" });
+			contextAskService._generate = mock(async () => ({ text: "summary" }));
+
+			const result = await contextAskService.ask({
+				callerNarratorId: callerId,
+				targetNarratorId: inheritingSubagentId,
+				userId: callerUser,
+				mode: "primary_cached",
+			});
+			expect(result.executionMode).toBe("primary_cached");
+			expect(result.answer).toBe("Sticky balanced primary brief.");
+			expect(chat).toHaveBeenCalledTimes(1);
+			// The balanced round-robin cursor must still point to the first slot.
+			expect(resolveAggregation(aggId)).toBe("anthropic:claude-sonnet-4-6");
+		} finally {
+			settings.agent.modelAggregations = prevAggs;
+			await db.update(narrators).set({ model: prevCallerModel }).where(eq(narrators.id, callerId));
+		}
 	});
 });
