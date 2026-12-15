@@ -706,7 +706,7 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/services/session-interchange/export.ts": ["handle"],
 	"server/services/narrator-turns.ts": ["handle", "sqliteCatalog"],
 	// The deleted-session purge shards its deletes on the native connection (SQLite-only).
-	"server/services/narrator-purge.ts": ["handle"],
+	"server/services/narrator-purge.ts": ["handle", "rowid"],
 	// Lazy refs must reject an ambient native transaction before any async page preparation.
 	"server/services/narrator-refs-backfill.ts": ["nativeClient", "blobFn"],
 	"server/services/narrator-service.ts": ["blobFn"],
@@ -773,7 +773,7 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	// Retention runs only on SQLite; `alias` (self-join for child segments) is from sqlite-core.
 	"server/services/table-retention-maintenance.ts": ["drizzleDialect"],
 	// One-time sharded rowid walk that flags pre-column cleared tool outputs (SQLite-only).
-	"server/services/tool-output-cleared-backfill.ts": ["handle"],
+	"server/services/tool-output-cleared-backfill.ts": ["handle", "rowid"],
 	"server/services/token-recalculation-sqlite.ts": ["driver"],
 	"server/lib/db-worker/knowledge-entry-query.ts": ["driver"],
 	"server/lib/db-worker/knowledge-entry-reader.ts": ["driver"],

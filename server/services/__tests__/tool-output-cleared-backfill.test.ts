@@ -7,7 +7,7 @@ import { afterAll, beforeEach, expect, test } from "bun:test";
 import { clearedToolOutput } from "@shared/storage-retention";
 import { cleanDb } from "../../../tests/setup";
 import { db, sqlite } from "../../db";
-import { narratorMessages, narratorToolCalls, narrators, users } from "../../db/schema";
+import { narratorMessages, narrators, narratorToolCalls, users } from "../../db/schema";
 import { generateId } from "../../lib/id";
 import {
 	resetToolOutputClearedBackfillState,
@@ -95,9 +95,7 @@ test("resumes from the saved cursor instead of rescanning", async () => {
 	).rowid;
 	// A cursor already past the row: the resumed walk must not revisit it.
 	sqlite
-		.query(
-			"INSERT INTO maintenance_jobs (job, cursor, complete, updated_at) VALUES (?, ?, 0, ?)",
-		)
+		.query("INSERT INTO maintenance_jobs (job, cursor, complete, updated_at) VALUES (?, ?, 0, ?)")
 		.run(TOOL_OUTPUT_CLEARED_JOB, rowid, now);
 	expect(await runToolOutputClearedTick()).toEqual({ flagged: 0, complete: true });
 	expect(flagged()).toEqual([]);

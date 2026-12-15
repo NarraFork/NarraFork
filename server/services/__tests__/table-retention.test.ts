@@ -51,7 +51,9 @@ function drain(rule: TableRetentionRuleName, limit = 500): number {
 }
 
 function narrator(id: string) {
-	db.insert(narrators).values({ id, createdAt: iso(0), updatedAt: iso(0) }).run();
+	db.insert(narrators)
+		.values({ id, createdAt: iso(0), updatedAt: iso(0) })
+		.run();
 }
 
 beforeEach(async () => {

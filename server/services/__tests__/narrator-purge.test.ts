@@ -118,7 +118,13 @@ test("a delete hides the session at once and leaves its rows to the purge", asyn
 	expect(row?.handleFold).toBeNull();
 	expect(isTombstonedNarrator(row ?? {})).toBe(true);
 	// Missing to every reader, an admin included; its history is still there.
-	await expect(narratorService.getById(id)).rejects.toBeInstanceOf(NotFoundError);
+	// Settle the worker read before matching: `expect(pending).rejects` on a still-pending
+	// worker read did not settle within the test timeout here.
+	const missing = await narratorService.getById(id).then(
+		() => null,
+		(error: unknown) => error,
+	);
+	expect(missing).toBeInstanceOf(NotFoundError);
 	expect(await canReadNarrator(row as never, { userId: owner, isAdmin: true })).toBe(false);
 	expect(await narratorService.getByHandle("purged")).toBeNull();
 	expect(rowCount("narrator_messages", "narrator_id", id)).toBe(3);

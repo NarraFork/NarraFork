@@ -166,9 +166,9 @@ describe("model-history v2 triggers", () => {
 		const fork = forkRevision();
 		expect(bumps(() => block("b1", "m1"))).toBe(false);
 		expect(forkRevision()).toBeGreaterThan(fork);
-		expect(
-			bumps(() => sqlite.run("DELETE FROM narrator_message_refs WHERE id = 'ref-m1'")),
-		).toBe(false);
+		expect(bumps(() => sqlite.run("DELETE FROM narrator_message_refs WHERE id = 'ref-m1'"))).toBe(
+			false,
+		);
 		expect(bumps(() => sqlite.run("DELETE FROM narrator_blocks WHERE id = 'b1'"))).toBe(false);
 	});
 

@@ -373,7 +373,8 @@ describe("task-scoped narrator retention", () => {
 			await scheduledTaskService.runTask(t.id, { manual: true });
 			expect(await exists(previous)).toBe(false);
 			const owned = await db.query.narrators.findMany({
-				where: eq(narrators.scheduledTaskId, t.id),
+				// A deleted session is a tombstone until the background purge removes it.
+				where: and(eq(narrators.scheduledTaskId, t.id), isNull(narrators.deletedAt)),
 				limit: 2,
 			});
 			expect(owned).toHaveLength(1);

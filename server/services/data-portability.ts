@@ -1474,8 +1474,7 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 		// nor brings back one it deleted (that one is being purged). A new row keeps its own
 		// tombstone, and the purge job removes it like any other deleted session.
 		const narratorColumns = tableColumns("main", "narrators").filter(
-			(name) =>
-				name !== "id" && name !== "deleted_at" && incomingNarratorColumns.includes(name),
+			(name) => name !== "id" && name !== "deleted_at" && incomingNarratorColumns.includes(name),
 		);
 		const absentNarratorFks = absentForeignKeyColumns("narrators");
 		const columnAssignments = narratorColumns

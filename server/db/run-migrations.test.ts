@@ -2058,7 +2058,7 @@ describe("already-satisfied drop tolerance (source-built upgrade holes)", () => 
 				(table) => [table, foreignKeys(table)],
 			),
 		);
-		expect(installedTriggerSql(sqlite)).toEqual(currentCanonicalTriggers);
+		expect(installedTriggerSql(sqlite)).toEqual(v3CanonicalTriggers);
 		// Worst case for a source-built machine: not a single recorded hash matches the
 		// released files, so every migration is replayed against its own end state.
 		sqlite.run("DELETE FROM __drizzle_migrations");
@@ -2072,7 +2072,7 @@ describe("already-satisfied drop tolerance (source-built upgrade holes)", () => 
 			realHashes,
 		);
 		expect(stableHistory()).toEqual(historyBefore);
-		expect(installedTriggerSql(sqlite)).toEqual(currentCanonicalTriggers);
+		expect(installedTriggerSql(sqlite)).toEqual(v3CanonicalTriggers);
 		for (const [table, constraints] of foreignKeysBefore) {
 			expect(foreignKeys(table)).toEqual(expect.arrayContaining(constraints));
 		}

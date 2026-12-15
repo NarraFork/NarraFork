@@ -37,7 +37,6 @@ import {
 	narratorMessages,
 	narratorPatches,
 	narrators,
-	narratorToolCalls,
 	narratorWhitelistCmds,
 	narratorWhitelistDirs,
 	terminals,
@@ -48,6 +47,10 @@ import { getPacksExtractRoot } from "../lib/pack-archives";
 import { contentJsonHasImageBlocks, getUploadsDir } from "../lib/uploads";
 import { contentJsonSql, fillBodies } from "./narrator-body-reads";
 import { writeEnvelopeBody } from "./narrator-body-writes";
+// Evaluate narrator-service before narrator-persistence: persistence reaches narrator-service
+// through a cycle, and narrator-service binds persistence methods at load. Without this, a module
+// that imports narrator-purge first (data-portability) loads them out of order.
+import "./narrator-service";
 import { deleteRecipientMessageRefs } from "./narrator-persistence";
 import { materializeChildrenOf } from "./narrator-refs-backfill";
 import { removeUploadDirectoryWithoutMedia } from "./storage-service";
@@ -219,8 +222,7 @@ async function purgeNarrator(narratorId: string, options: { paced?: boolean } = 
 		const result = database.db.transaction((tx) => step(tx, started));
 		if (paced) {
 			const elapsedMs = performance.now() - started;
-			runner.notBefore =
-				performance.now() + Math.min(MAX_PACE_MS, elapsedMs * APPLY_PACE_FACTOR);
+			runner.notBefore = performance.now() + Math.min(MAX_PACE_MS, elapsedMs * APPLY_PACE_FACTOR);
 		}
 		return result;
 	};
@@ -368,16 +370,14 @@ function transferSharedMessage(tx: Tx, narratorId: string, messageId: string): n
 			.set({ narratorId: newOwnerId })
 			.where(eq(narratorMessages.id, messageId))
 			.run();
-	const tools = tx
-		.update(narratorToolCalls)
-		.set({
-			narratorId: newOwnerId,
-			executionOriginToolCallId: sql`coalesce(${narratorToolCalls.executionOriginToolCallId},${narratorToolCalls.id})`,
-		})
-		.where(
-			and(eq(narratorToolCalls.messageId, messageId), eq(narratorToolCalls.narratorId, narratorId)),
+	// Raw statement for the row count; it runs inside `tx` (same connection).
+	const tools = database.sqlite
+		.query(
+			`UPDATE narrator_tool_calls SET narrator_id = ?,
+				execution_origin_tool_call_id = coalesce(execution_origin_tool_call_id, id)
+			WHERE message_id = ? AND narrator_id = ?`,
 		)
-		.run();
+		.run(newOwnerId, messageId, narratorId);
 	return 1 + tools.changes;
 }
 

@@ -391,9 +391,7 @@ test("old packages without output_cleared derive the flag from the cleared marke
 	incoming.close();
 	await applyImport(preview.token, { include: selection, conflictDefault: "skip" });
 	expect(
-		sqlite
-			.query("SELECT id, output_cleared AS cleared FROM narrator_tool_calls ORDER BY id")
-			.all(),
+		sqlite.query("SELECT id, output_cleared AS cleared FROM narrator_tool_calls ORDER BY id").all(),
 	).toEqual([
 		{ id: "cleared", cleared: 1 },
 		{ id: "live", cleared: 0 },

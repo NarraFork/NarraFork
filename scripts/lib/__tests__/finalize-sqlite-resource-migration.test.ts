@@ -945,9 +945,11 @@ test("every real reinstall migration is the canonical wrapper around a trigger-t
 		JSON.parse(
 			read(`drizzle/meta/${String(idx).padStart(4, "0")}_snapshot.json`),
 		) as ResourceMigrationSnapshot;
-	const marker = `DROP TRIGGER IF EXISTS ${MODEL_HISTORY_SQLITE_TRIGGERS[0]};`;
+	// A reinstall opens by dropping the triggers of the contract it reinstalls, whichever
+	// version that was (0218 reinstalls v3; the current contract may be newer).
+	const marker = /^DROP TRIGGER IF EXISTS model_history_v\d+_/;
 	const reinstalls = journal.entries.filter((entry) =>
-		read(`drizzle/${entry.tag}.sql`).startsWith(marker),
+		marker.test(read(`drizzle/${entry.tag}.sql`)),
 	);
 	// Retiring the narrative line rebuilt `narrators` (its chapter FK column went away).
 	expect(reinstalls.map((entry) => entry.tag)).toContain("0218_retire_narrative_line");

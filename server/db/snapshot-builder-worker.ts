@@ -100,9 +100,7 @@ function dropDeletedSessions(out: Database): void {
 			"archived_with_narrator_id",
 			"policy_source_narrator_id",
 			"ask_in_passing_group_id",
-		].map(
-			(column) => `UPDATE main.narrators SET ${column} = NULL WHERE ${column} ${inDropped}`,
-		),
+		].map((column) => `UPDATE main.narrators SET ${column} = NULL WHERE ${column} ${inDropped}`),
 	])
 		out.run(statement);
 	out.run("DROP TABLE temp.dropped_messages");
