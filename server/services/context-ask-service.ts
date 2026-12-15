@@ -17,6 +17,7 @@ import { logger } from "../lib/logger";
 import { getPrompt } from "../lib/prompts/core";
 import { executionPrincipalOf } from "../lib/runtime-source";
 import { getSummaryModelContextWindow, resolveEffectiveModel } from "../lib/settings/provider";
+import { CONTEXT_BRIEF_COMMAND_PREFIX } from "./context-brief-constants";
 import type { NarratorPrincipal } from "./narrator-acl";
 import type { ContextAskMessageSnapshot } from "./narrator-messages";
 import { narratorService } from "./narrator-service";
@@ -30,7 +31,6 @@ const CONTEXT_ASK_MAX_PREVIOUS_TOKENS = 8_000;
 const CONTEXT_ASK_MAX_OUTPUT_TOKENS = 64_000;
 const CONTEXT_BRIEF_PRIMARY_MAX_OUTPUT_TOKENS = 8_192;
 const CONTEXT_BRIEF_PRIMARY_DELTA_MAX_CHARS = 16_000;
-export const CONTEXT_BRIEF_COMMAND_PREFIX = "[context-brief]";
 /** Budget for the primary_cached attempt; when it runs out, auto mode falls back. */
 export const CONTEXT_BRIEF_PRIMARY_TIMEOUT_MS = 180_000;
 /** Summary-model budget: a base plus one step per wave of concurrent map calls. */
@@ -49,6 +49,8 @@ export const CONTEXT_ASK_MAX_OUTPUT_CHARS = 16_000;
 export const CONTEXT_BRIEF_MAX_CONCURRENCY = CONTEXT_ASK_MAX_CONCURRENCY;
 export const CONTEXT_BRIEF_MAX_OUTPUT_CHARS = CONTEXT_ASK_MAX_OUTPUT_CHARS;
 const CONTEXT_ASK_TRUNCATION_MARKER = "\n... [ContextBrief content truncated] ...\n";
+
+export { CONTEXT_BRIEF_COMMAND_PREFIX };
 
 export type ContextBriefMode = "auto" | "primary_cached" | "summary_model";
 export type ContextBriefExecutionMode = "primary_cached" | "summary_model";

@@ -17,6 +17,10 @@ import {
 	contextAskService,
 } from "../../../../services/context-ask-service";
 import {
+	CONTEXT_BRIEF_COMMAND_PREFIX,
+	CONTEXT_BRIEF_RESTART_NOTICE,
+} from "../../../../services/context-brief-constants";
+import {
 	ensureCommunicationNodeTx,
 	insertCommunicationPeerTx,
 	mutateCommunication,
@@ -498,5 +502,20 @@ describe("ContextBrief tool", () => {
 		}
 		expect(row?.status).toBe("timeout");
 		expect(row?.output ?? "").toContain("timed out after 180s");
+	});
+
+	test("a brief interrupted by a restart gets a read-only notice instead of the generic one", async () => {
+		const taskId = `brief_restart_${suffix}`;
+		await backgroundTaskService.createBashTask({
+			id: taskId,
+			parentNarratorId: parentId,
+			command: `${CONTEXT_BRIEF_COMMAND_PREFIX} Context child`,
+			title: "ContextBrief: Context child",
+			principal: { userId: ownerId },
+		});
+		await backgroundTaskService.recoverStaleTasksAfterRestart();
+		const row = await db.select().from(backgroundTasks).where(eq(backgroundTasks.id, taskId)).get();
+		expect(row?.status).toBe("failed");
+		expect(row?.output).toBe(CONTEXT_BRIEF_RESTART_NOTICE);
 	});
 });
