@@ -6,6 +6,7 @@
  */
 
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
 import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
 import { narratorMessages, narrators } from "../../db/schema";
@@ -59,7 +60,7 @@ function adapter(behaviour: { fail?: Error; onChat?: (params: ChatParams) => voi
 
 function rememberAnchor(
 	behaviour: Parameters<typeof adapter>[0],
-	overrides: { model?: string; contextSummary?: string | null } = {},
+	overrides: { model?: string; contextSummary?: string | null; lastMessageId?: string | null } = {},
 ) {
 	return cachedPrefix.rememberCachedPrefixAnchor(
 		narratorId,
@@ -77,7 +78,10 @@ function rememberAnchor(
 		"anthropic",
 		undefined,
 		undefined,
-		{ lastMessageId: "m-4", contextSummary: overrides.contextSummary ?? null },
+		{
+			lastMessageId: overrides.lastMessageId === undefined ? "m-4" : overrides.lastMessageId,
+			contextSummary: overrides.contextSummary ?? null,
+		},
 	);
 }
 
@@ -242,6 +246,90 @@ describe("runCustomCompact with the cached primary-model prefix", () => {
 
 		expect(chatCalls).toBe(0);
 		expect(fallback).toHaveBeenCalledTimes(1);
-		expect((await compactedMarker()).summary).toBe("Summary-model summary with segment summary");
+		const rows = await db.query.narratorMessages.findMany({
+			where: eq(narratorMessages.narratorId, narratorId),
+		});
+		const compactMsg = rows.find(
+			(message) => !message.id.startsWith("m-") && message.id !== marker.message.id,
+		);
+		expect(
+			(await narratorService.getCompactSummary(narratorId, compactMsg?.id ?? "")).summary,
+		).toBe("Summary-model summary with segment summary");
+	});
+
+	test("an idle subagent following its parent's model still uses its cached primary-model anchor", async () => {
+		const childId = "n-primary-compact-flow-child";
+		const now = new Date().toISOString();
+		db.insert(narrators)
+			.values({
+				id: childId,
+				type: "subagent",
+				inheritMode: "fresh",
+				parentNarratorId: narratorId,
+				policySourceNarratorId: narratorId,
+				cwd: "/tmp",
+				model: FOLLOW_PARENT_MODEL,
+				compactUsePrimaryModelOverride: "on",
+				createdAt: now,
+				updatedAt: now,
+			})
+			.run();
+		for (let index = 1; index <= 2; index++) {
+			const role = index % 2 ? "user" : "assistant";
+			const text = `child turn ${index}`;
+			db.insert(narratorMessages)
+				.values({
+					id: `cm-${index}`,
+					narratorId: childId,
+					role,
+					contentText: text,
+					contentJson: [{ type: "text", text }],
+					createdAt: now,
+				})
+				.run();
+			sqlite.run(
+				"INSERT INTO narrator_message_refs (id, narrator_id, message_id, seq) VALUES (?, ?, ?, ?)",
+				[`cr-${index}`, childId, `cm-${index}`, index],
+			);
+		}
+
+		let chatCalls = 0;
+		cachedPrefix.rememberCachedPrefixAnchor(
+			childId,
+			adapter({
+				onChat: () => {
+					chatCalls += 1;
+				},
+			}),
+			{
+				model: resolveEffectiveModel(narratorModel),
+				conversationId: childId,
+				stickySessionKey: "sticky-child",
+				history: [
+					{ role: "system", content: "system" },
+					{ role: "user", content: "child turn 1" },
+					{ role: "assistant", content: "child turn 2" },
+				],
+				tools: [],
+				toolResults: [],
+				content: "",
+				cwd: "/tmp",
+			},
+			"anthropic",
+			undefined,
+			undefined,
+			{ lastMessageId: "cm-2", contextSummary: null },
+		);
+		const fallback = spyOn(narratorContext, "generateCompactSummary").mockResolvedValue({
+			summary: "Summary-model fallback",
+		});
+
+		try {
+			await runCustomCompact(childId, "en", undefined, { mode: "background" });
+			expect(chatCalls).toBe(1);
+			expect(fallback).not.toHaveBeenCalled();
+		} finally {
+			cachedPrefix.forgetCachedPrefixAnchor(childId);
+		}
 	});
 });

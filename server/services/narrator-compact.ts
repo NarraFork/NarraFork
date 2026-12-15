@@ -3,6 +3,7 @@ import {
 	type CompactMessageTrigger,
 	parseCompactMessageBlock,
 } from "@shared/compact-message";
+import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
 import { createThrottledProgressReporter, type ProgressSnapshot } from "@shared/progress-phase";
 import { and, eq } from "drizzle-orm";
 import { db } from "../db";
@@ -56,6 +57,7 @@ import {
 	withNarratorWorkAdmission,
 } from "./narrator-session-state";
 import { narratorStore } from "./narrator-store";
+import { resolveSubagentModelForRun, type SourceModelRef } from "./subagent-model";
 
 /**
  * How long a compact may make NO observable progress before it is aborted.
@@ -666,17 +668,29 @@ async function generateLiveCompactSummary(options: {
  * built on the current compaction summary, by the narrator's current model and provider,
  * with an unchanged credential. `null` sends the compact to the summary model.
  */
-function currentPrimaryCompactAnchor(
+async function currentPrimaryCompactAnchor(
 	narratorId: string,
-	narrator: { model?: string | null; contextSummary?: string | null },
-): CachedPrefixForkAnchor | null {
+	narrator: SourceModelRef & {
+		ownerUserId?: string | null;
+		contextSummary?: string | null;
+	},
+	signal?: AbortSignal,
+): Promise<CachedPrefixForkAnchor | null> {
 	const active = activeNarrators.get(narratorId);
 	let identity: { model: string; provider?: string };
 	if (active?.alive && active.model) {
 		identity = { model: active.model, provider: active.provider };
 	} else {
 		try {
-			identity = { model: resolveEffectiveModel(narrator.model ?? undefined) };
+			const effectiveModel =
+				narrator.model === FOLLOW_PARENT_MODEL
+					? (
+							await resolveSubagentModelForRun(narrator, narrator.ownerUserId, undefined, {
+								signal,
+							})
+						).model
+					: resolveEffectiveModel(narrator.model ?? undefined);
+			identity = { model: effectiveModel };
 		} catch {
 			return null;
 		}
@@ -1414,7 +1428,9 @@ async function doRunCustomCompact({
 	const usePrimaryModel =
 		!!narratorRow && resolveCompactUsePrimaryModel(narratorRow.compactUsePrimaryModelOverride);
 	const primaryAnchor =
-		usePrimaryModel && narratorRow ? currentPrimaryCompactAnchor(narratorId, narratorRow) : null;
+		usePrimaryModel && narratorRow
+			? await currentPrimaryCompactAnchor(narratorId, narratorRow, signal)
+			: null;
 	if (usePrimaryModel && !primaryAnchor) {
 		logger.info(
 			"Primary-model cached compact unavailable (no usable anchor), using summary model",
