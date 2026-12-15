@@ -289,9 +289,13 @@ describe("with compactJson on", () => {
 			r: 1,
 		});
 		expect(pending(marker.id)).toBe(0);
-		const body = bodies.readEnvelopeBody(db, marker.id) as Array<Record<string, unknown>>;
-		expect(body[0]).toMatchObject({ type: "compact", status: "compacted", summary: "summary" });
+		const body = bodies.readEnvelopeBody(db, marker.id);
 		expect(body).toEqual(assembled(marker.id));
+		expect((body as unknown[])[0]).toMatchObject({
+			type: "compact",
+			status: "compacted",
+			summary: "summary",
+		});
 	});
 
 	test("startup recovery finds a rows-only marker left compacting and fails it", async () => {
