@@ -55,7 +55,7 @@ keywords:
   - QueuedMessagesPanel
   - PendingAgentMessagesPanel
 status: draft
-verified_at: 0a00d3eb09979b0e72f2dd739d4811953eeedf19
+verified_at: 54bbf5c1fce0ab1d4f14d2394324fcef857f91b5
 ---
 # 输入框与交互
 
@@ -87,9 +87,10 @@ verified_at: 0a00d3eb09979b0e72f2dd739d4811953eeedf19
 - @ 候选先筛当前账号查询作用域内已加载的 recentTabs，再以 250ms leading/trailing throttle 搜索服务器；最近会话优先、组内活动时间降序，按 ID 去重和保持键盘选中。账号/token/访问代际/查询/源会话变化立即使旧请求失效；本地归属不依赖逐对象 Symbol 或公开字段 proof，合法改名/副标题/运行态 patch 不会抹掉本地候选。远端只返回授权后的有界 top-N 与 hasMore，提示缩小搜索范围，不维护无消费者的游标翻页。
 - RecentTabs 可读不代表可连接。本地候选保持可见但权限未知；未验证候选选择、直接拖入引用和手动连接通过同一候选 API 的精确 `targetId` 查询确认当前源/目标资格，不把目标缺席 top-N 当作拒绝。手动连接使用明确的 viewer 模式，默认 @ 保留执行约束，候选缓存不跨模式复用。已验证的远端 @ 候选不重复查询；异步确认期间不改稿，编辑、选区、焦点或作用域变化取消旧结果，成功后才在原书签位置插入。最终消息准入仍由服务端复核。
 - 内部语义剪贴板只携带附件元数据，不携带文件。粘贴只复用目标草稿中元数据匹配且资源可解析的附件；缺失或冲突附件降为预算内文件名文本，不覆盖现有资源绑定，并独立保留其他语义引用。降级后没有可插入内容时不提交空替换，保留原选区与撤销历史。
+- 同一草稿中复制的图片节点共享一个上传资源；`composerDocumentProjection` 遇到同一图片多次出现时，即使图片全部位于正文前或消息无正文，也按出现顺序写入图片占位符。`composerDocumentTextCandidates` 仍接受此前省略前置图片的投影，文件引用范围与所选投影严格对应。
 - 图片节点可在编辑器内拖动。`InlineComposerEditor:imageClipboardSelection` 只读取与当前附件绑定一致的已加载预览，按原始像素输出自包含的 HTML（不复制私有地址）和纯文本；图文混选按文档顺序保留图片。无法完整取得图片或超出预算时，剪切不删除选区。
 - `image-clipboard.ts:writeComposerImageClipboard` 在可信复制/剪切事件中尝试把第一张图的 PNG 与 HTML、纯文本一起写入系统剪贴板。异步写入不可用或被拒时保留同步写入的格式。
-- 回贴时仅当前编辑器的标记、纯文本和资源绑定均匹配才优先复用原节点语义；否则若剪贴板有文件则走正常文件导入，不把任意外部 HTML 当作附件授权。
+- 回贴时仅当前编辑器的标记、纯文本和资源绑定均匹配才优先复用原节点语义。跨草稿时 `readComposerImagePaste` 从有大小限制的自包含快照中只提取文本、换行和内嵌 PNG，不访问外部地址，不信任 HTML 中的引用或附件 ID。独立 PNG 仅代表首图，不能重复导入。图文整批走正常文件校验，文字分段随插入书签传递，全部图片通过后按原顺序一次插入、一次撤销。普通文件粘贴保持原有路径。
 - 纯文本粘贴超过账号偏好 `composerPasteAttachmentChars` 时不再进正文，而是由编辑器（`InlineComposerEditor` 的 `handlePaste`）生成一个 `pasted-text-<YYYYMMDD-HHmmss-SSS>.txt`（`text/plain`）交给所有者的 `onPasteFiles`，沿用文本附件通道：落盘到 `<cwd>/.narrafork/attached/`，模型侧只拿到 `<attached_files>` 里的路径，要用 Read 才看到内容。阈值与文件名规则在 `shared/composer-paste.ts`（默认 5000，范围 0–200000，`0` 关闭；严格大于才转换，到达阈值仍按正文粘贴）；读偏好的是 `NarratorComposer` 与 `EditableComposerDocument`，编辑器本身只接 `pasteAttachmentChars` prop。所有者不能收文件（无 `onPasteFiles`），或 `canPasteAttachment()` 当下拒绝（附件恢复中、文本文件已达每条消息上限）时退回原来的纯文本插入（仍受文档上限约束）；剪贴板里有文件或内部语义 MIME 时走各自分支，不参与判定。
 - 消息编辑/排队编辑（`EditableComposerDocument`）里本地新加的文本附件（含上面的长文本粘贴）只能在该编辑会话里还原，所以它的 `onOpenAttachment` 用 `session.bindings` 里的 `File` 打开 `ComposerTextAttachmentPreview` 显示有界正文；已保存过的文本附件（绑定是服务端引用而非 `File`）仍然不预览。
 - 每个发送快照有 `clientSubmissionId`；结果未知时保存 ID、时间与摘要并先查 receipt，不保存正文/凭据到这份对账记录。相关 ID 和有界元数据 SHA256 不依赖安全上下文限定的 randomUUID/subtle，因此局域网 HTTP 也能首发和对账；不全局伪造 secure API，附件大文件摘要仍由服务端 Worker 处理。仅明确未接收且仍在七天窗口内才以同 ID 重试；过期必须显式作为新消息发送，已接受的提交不因重新点击而再发送。队列/历史编辑不自动新增或解除联系。

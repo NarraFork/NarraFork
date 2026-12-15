@@ -79,14 +79,15 @@ keywords:
   - team-chip
   - team-event
 status: draft
-verified_at: 0a00d3eb09979b0e72f2dd739d4811953eeedf19
+verified_at: 54bbf5c1fce0ab1d4f14d2394324fcef857f91b5
 ---
 # 消息列表
 
 叙述者面板里的消息区。它是一个"精确虚拟列表"：整段文档在当前 LOD 和宽度下用纯算术预测量，每行绝对定位，高度不靠 DOM 读取。`vlist/` 里既有这套布局内核的前端侧（`measure/`、`render/`），也有把 WebSocket 事件、权限/提问/压缩等交互接进列表的桥接模块。
 
 ## 关键规则
-- `measure-message-bubble.ts:userBodyLayout` 按占位符还原图片位置。带 `composerDocumentSource` 且没有附件占位符时补回前置图片；旧消息的无位置附件和 Markdown 聊天仍使用独立附件行。
+- `measure-message-bubble.ts:userBodyLayout` 按占位符还原图片位置。同一上传编号可以对应多张缩略图，纯图片消息或图片全部置于正文前也不按编号去重。带 `composerDocumentSource` 且没有附件占位符时按上传列表补回前置图片；旧消息的无位置附件和 Markdown 聊天仍使用独立附件行。
+- 历史消息编辑器 `EditableComposerDocument` 接收跨草稿图文快照时，先验证整批图片，再把文字和图片交错插入。若只接受了部分图片，则撤销该批资源绑定，不插入错位的图文。
 - `inlineFlowBlock` 为图片预留 96×64 的缩略图和左右各 4px 间距，按行记录 top 和高度，只有含图行需要增高。`UserInlineFlow` 按测量结果居中绘制；`VListImage` 的 `composerThumbnail` 复用输入框样式，隐藏通用剪贴板文件名，整张缩略图（含名称）都可打开预览。
 - 懒加载边界：`NarratorPanel.tsx` 用 `lazy(() => import("./vlist/PretextExactMessageList"))`；`vlist/vlist-isolation.guard.test.ts` 扫描 `frontend/`，vlist 之外任何文件静态 import vlist 即失败（动态 `import()`、`*.test.*`、`*.browser-fixture.*` 放行）。`PretextExactMessageList.tsx` 文件头自称“experimental/opt-in”，已与此不符（以懒加载与守卫测试为准）。
 - 列表外的缓存失效只能经零依赖 `lib/pretext-document-cache-invalidation.ts` facade，不为清缓存静态 import vlist。未加载 lazy cache 时同步 no-op；cache 真正加载后安装唯一 owner，聊天撤权仍同步失效。HMR dispose 注销 owner/会话监听并清旧缓存；旧 cleanup 只能移除自己的 registration，不能卸掉新 owner（`pretext-document-cache-invalidation.test.ts`），OFF/未加载路径不因此拉取 vlist chunk。
