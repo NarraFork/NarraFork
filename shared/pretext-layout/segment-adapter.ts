@@ -25,7 +25,11 @@ import {
 	limitCommunicationPreview,
 	shouldShowCommunicationBubble,
 } from "../communication-tool";
-import { type FileReference, fileReferenceDisplay } from "../file-reference";
+import {
+	type FileReference,
+	type FileReferenceContext,
+	fileReferenceDisplay,
+} from "../file-reference";
 import { normalizeFileReferenceContext } from "../file-reference-context";
 import { knowledgeExcerpt } from "../knowledge-excerpt";
 import { isSubagentModelInheritance } from "../model-inheritance";
@@ -62,6 +66,7 @@ import {
 	subagentResultText,
 } from "../subagent-result-text";
 import { type FileChangeTiming, resolveToolDisplayDurationMs } from "../tool-display-duration";
+import { formatProgressDuration } from "../tool-progress";
 
 type ToolTimingRecord = Partial<
 	Record<
@@ -610,6 +615,17 @@ export type AdapterSegment =
 
 export type AdapterActivityInput =
 	| {
+			/**
+			 * Assistant text written before a finished round's final reply, folded into
+			 * that round at L1 (see render-units' `foldFinishedRounds`).
+			 */
+			kind: "text";
+			msg: AdapterMessage;
+			blockIndex: number;
+			/** Raw block text; the row renders the block itself (citations projected). */
+			text: string;
+	  }
+	| {
 			kind: "auxiliary";
 			msg: AdapterMessage;
 			blockIndex: number;
@@ -697,7 +713,23 @@ export interface AdapterTraceRowIdentity {
 	toolDetailRef?: AdapterToolDetailRef;
 }
 
+/**
+ * Where a folded assistant-text row's body came from (L1 round fold only).
+ *
+ * Render-only and height-neutral. The body is the same Markdown a standalone text
+ * row renders, so it needs the same two scopes: the owning message id, which a
+ * quote taken from the body anchors to, and the file-reference context captured
+ * with the block, which its relative file links resolve against. Missing
+ * provenance is an explicit null, never the live narrator's current workspace.
+ */
+export interface AdapterTraceTextSource {
+	messageId?: string;
+	fileReferenceContext: FileReferenceContext | null;
+}
+
 interface AdapterTraceItem {
+	/** Folded assistant text only — see `AdapterTraceTextSource`. */
+	textSource?: AdapterTraceTextSource;
 	contentRole?: "auxiliary";
 	sourceStatus?: string | null;
 	title: string;
@@ -833,6 +865,11 @@ interface AdapterTraceItem {
 	pinnedOpen?: boolean;
 }
 
+export interface AdapterRoundFold {
+	/** From the round's opening message to its last one, when both are stamped. */
+	durationMs?: number;
+}
+
 export type AdapterRenderUnit =
 	| { kind: "segment"; seg: AdapterSegment }
 	| {
@@ -840,6 +877,8 @@ export type AdapterRenderUnit =
 			key: string;
 			items: AdapterActivityInput[];
 			sourceMessages: AdapterMessage[];
+			/** The L1 fold of one finished round; absent on every other unit. */
+			roundFold?: AdapterRoundFold;
 	  }
 	/**
 	 * A ready-made element supplied by an opt-in host transform (the team page's chips and
@@ -2599,6 +2638,11 @@ const SYSTEM_LABEL_FALLBACKS: Record<string, string> = {
 	toolCallsCount: "{count}",
 	activityTraceLabel: "Activity",
 	activityTraceCount: "{reasoning} reasoning · {tools} tools",
+	roundFoldLabel: "Process",
+	roundFoldReasoning: "{count} reasoning",
+	roundFoldTools: "{count} tools",
+	roundFoldText: "{count} messages",
+	roundFoldFailures: "{count} failed",
 	reasoningCount: "{count} reasoning steps",
 	toolGeneric: "Tool",
 	compacting: "Compacting context…",
@@ -5780,6 +5824,8 @@ function adaptActivityItems(
 	textBodyPreferences: Record<string, TextBodyPreference>;
 	reasoningCount: number;
 	toolCount: number;
+	/** Folded assistant-text rows (L1 round fold only). */
+	textCount: number;
 	/** Indices (into `traceItems`) of the rows drilled open for a live permission form. */
 	pinnedRowIndices: number[];
 	/**
@@ -5790,6 +5836,7 @@ function adaptActivityItems(
 } {
 	let reasoningCount = 0;
 	let toolCount = 0;
+	let textCount = 0;
 	const traceItems: AdapterTraceItem[] = [];
 	const textBodyPreferences: Record<string, TextBodyPreference> = {};
 	// ⚠️ Expansion is decided per ROW KEY, and the index is recorded as the row is
@@ -5818,6 +5865,39 @@ function adaptActivityItems(
 	const consumedReasoningBlocks = new Set<number>();
 	const pinnedRowIndices: number[] = [];
 	for (const [itemIndex, item] of items.entries()) {
+		if (item.kind === "text") {
+			// Text the narrator wrote between tool calls of a finished round. It reads like
+			// a reasoning step: its first line as the title, the whole text as a markdown
+			// body the reader can open. Finished rounds hold no live content, so the
+			// message id is final and safe to key on.
+			textCount++;
+			const rowKey = `text-${item.msg.id ?? "msg"}-b${item.blockIndex}`;
+			const block = messageBody(item.msg)[item.blockIndex] as AdapterContentBlock | undefined;
+			const bodyLifecycleId = contentBlockLifecycleId(block);
+			// The standalone row's body, not the raw string: citations projected into
+			// Markdown links exactly as `markdownData` does for the L2+ text row.
+			const bodyText = block ? markdownData(block) || item.text : item.text;
+			if (bodyLifecycleId) {
+				textBodyPreferences[rowKey] = {
+					specKey: textExpansionStateKey(traceKey, bodyLifecycleId),
+				};
+			}
+			const expanded = ctx.isRowExpanded?.(traceKey, rowKey) ?? false;
+			if (expanded) expandedIndices.push(traceItems.length);
+			traceItems.push({
+				title: assistantTextRowTitle(item.text),
+				hasIcon: true,
+				iconColor: "blue",
+				key: rowKey,
+				unitId: rowKey,
+				bodyText,
+				textSource: {
+					...(item.msg.id ? { messageId: item.msg.id } : {}),
+					fileReferenceContext: normalizeFileReferenceContext(block?.fileReferenceContext),
+				},
+			});
+			continue;
+		}
 		if (item.kind === "auxiliary") {
 			const rowKey = auxiliaryContentKey(item.msg, item.blockIndex);
 			const data = buildAuxiliaryContentData(item, { labels: ctx.labels });
@@ -6050,8 +6130,46 @@ function adaptActivityItems(
 		textBodyPreferences,
 		reasoningCount,
 		toolCount,
+		textCount,
 		expandedIndices,
 		pinnedRowIndices,
+	};
+}
+
+/** First readable line of a folded text row, without its markdown markers. */
+function assistantTextRowTitle(text: string): string {
+	const firstLine = text.split("\n").find((line) => line.trim().length > 0) ?? "";
+	const plain = firstLine
+		.trim()
+		.replace(/^(#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/, "")
+		.replace(/(\*\*|__|`)/g, "")
+		.trim();
+	return truncateTitle(plain);
+}
+
+/**
+ * Header count of a finished round's fold: only the kinds the round actually has,
+ * then how long the round took. Failures are returned apart, so the renderer can
+ * paint them red.
+ */
+function roundFoldHeader(
+	ctx: AdapterContext,
+	counts: { reasoning: number; tools: number; text: number; failures: number },
+	roundFold: AdapterRoundFold,
+): { count: string; failure?: string } {
+	const parts: string[] = [];
+	const part = (key: string, n: number) => {
+		if (n > 0) parts.push(formatSysLabel(ctx, key, { count: String(n) }));
+	};
+	part("roundFoldReasoning", counts.reasoning);
+	part("roundFoldTools", counts.tools);
+	part("roundFoldText", counts.text);
+	if (roundFold.durationMs != null) parts.push(formatProgressDuration(roundFold.durationMs / 1000));
+	return {
+		count: parts.join(" · "),
+		...(counts.failures > 0
+			? { failure: formatSysLabel(ctx, "roundFoldFailures", { count: String(counts.failures) }) }
+			: {}),
 	};
 }
 
@@ -6092,6 +6210,7 @@ export function adaptActivityUnit(
 	items: AdapterActivityInput[],
 	key: string,
 	ctx: AdapterContext,
+	roundFold?: AdapterRoundFold,
 ): ElementSpec {
 	const activity = adaptActivityItems(items, ctx, key);
 	// A row drilled open for a live permission form must be ON SCREEN, or the request
@@ -6116,6 +6235,21 @@ export function adaptActivityUnit(
 			: sysLabel(ctx, "activityTraceCount")
 					.replace(/\{reasoning\}/g, String(activity.reasoningCount))
 					.replace(/\{tools\}/g, String(activity.toolCount));
+	// A finished round's fold (L1) names what the whole round did instead of the
+	// generic activity counts, and folds whatever its recency, because a round only
+	// finishes when the reader sends the next message.
+	const roundHeader = roundFold
+		? roundFoldHeader(
+				ctx,
+				{
+					reasoning: activity.reasoningCount,
+					tools: activity.toolCount,
+					text: activity.textCount,
+					failures: failureCount,
+				},
+				roundFold,
+			)
+		: null;
 	return {
 		kind: "activity-trace",
 		key,
@@ -6124,18 +6258,23 @@ export function adaptActivityUnit(
 			: {}),
 		data: {
 			items: activity.traceItems,
-			headerLabel: sysLabel(ctx, "activityTraceLabel"),
-			headerCount:
-				ctx.compactAuxiliaryContent && failureCount > 0
+			headerLabel: sysLabel(ctx, roundHeader ? "roundFoldLabel" : "activityTraceLabel"),
+			headerCount: roundHeader
+				? roundHeader.count
+				: ctx.compactAuxiliaryContent && failureCount > 0
 					? `${countLabel} · ${failureCount} ${sysLabel(ctx, "status_fail")}`
 					: countLabel,
+			...(roundHeader?.failure ? { headerFailure: roundHeader.failure } : {}),
 			...(ctx.compactAuxiliaryContent ? { auxiliaryCount, failureCount } : {}),
 		},
 		opts: {
 			// L1 folds history behind the header but keeps the current run's rows on
 			// screen, so live activity stays readable at the simplest level.
 			collapsed:
-				ctx.lod === 1 && !hasPinnedRow && !hasOpenedRow && !isRecentActivityUnit(items, ctx),
+				ctx.lod === 1 &&
+				!hasPinnedRow &&
+				!hasOpenedRow &&
+				(roundFold !== undefined || !isRecentActivityUnit(items, ctx)),
 			itemsOpened: ctx.isExpanded?.(key) ?? false,
 			showEarlier: pinnedRowHidden || openedRowHidden || (ctx.showEarlier?.(key) ?? false),
 			// Derived while the rows were emitted, never resolved a second time — see
@@ -6222,7 +6361,7 @@ export function adaptRenderUnits(
 	for (const unit of units) {
 		const unitFirstIndex = out.length;
 		if (unit.kind === "activity") {
-			out.push(adaptActivityUnit(unit.items, unit.key, ctx));
+			out.push(adaptActivityUnit(unit.items, unit.key, ctx, unit.roundFold));
 			previousCard = undefined;
 		} else if (unit.kind === "element") {
 			out.push(unit.spec);

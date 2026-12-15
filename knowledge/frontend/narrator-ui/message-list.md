@@ -95,7 +95,8 @@ verified_at: e35c1bdc9d4becb6bdd5aabf3d3b12595b2426fe
   - L4：最近两个 assistant run-segment（`trace/run-segments.ts:recentRunSegmentMessageIds`，count=2，在 `PretextExactMessageList.tsx` 调用）里的卡片按各自默认展开态，更早的折叠为头部。
   - L3：所有工具卡片折叠为头部（lodExempt / lodUserOverride 的卡片除外，恒展开）。
   - L2：推理与已完成工具合并成一条活动轨迹（`trace/render-units.ts`），文本完整。
-  - L1：活动轨迹默认折叠；`measure-reasoning.ts` 在 `lod <= 2` 时推理走计数行。RenderLodCtx 注释所说的“L1 长助手文本截断”未核实。
+  - L1：活动轨迹默认折叠（最近的 run 仍展开行）；`measure-reasoning.ts` 在 `lod <= 2` 时推理走计数行。RenderLodCtx 注释所说的“L1 长助手文本截断”未核实。
+  - L1 轮次折叠（无开关，只在 L1）：`groupRenderUnits` 的 `foldFinishedRounds`（`pretext-document-layout.ts` 在 `lod === 1` 时传入）把每个**已结束**的轮次（后面已有新的轮首，所以最新一轮永不折叠）里轮首到最终回复之间的推理、工具和中间的纯文本并成一个活动单元（`roundFold`），轮首和最终回复（该轮最后一个可见内容段）留在原位。中间文本是 `kind: "text"` 的行（标题取首行、正文可展开，蓝色消息图标，行键 `text-<msgId>-b<块>`）；非纯文本内容（图片、文件等）和保留卡片的工具（子代理、AskUserQuestion、最新 tasks.json）照旧留在原位并切开折叠。表头标签「过程」，计数只列出现过的种类（`roundFoldReasoning/Tools/Text`），再加轮首到该轮最后一条消息的用时，失败数作为 `headerFailure` 红色画在计数后；不论是否在最近窗口都默认折叠，展开/收起走普通活动轨迹的 `isExpanded(key)`，左侧不画范围线。形变分组扫描（morph group）在 L1 另跑一次不带轮次折叠的分组，和其他层级保持一致。
 - LOD 存取（`hooks/useNarratorLod.ts`）：每个叙述者各记一个 `narrafork_lod:<id>`；只有“设为默认”才写 `narrafork_lod_default`；打开时先用叙述者自己的，其次全局默认，再次 4。`narrafork_lod_schema`=4（v1→v2 把旧 1–6 迁到 1–5，v3→v4 把曾附加的 L6 收回 5）。
 - 左侧轮次导航轨（`vlist/round-rail/`）：
   - 左侧轮次轨（`round-rail/RoundRail.tsx`）仅在真实叙述者（非自定义 `dataSource` 且非 `suspended`）且 `rounds.length >= 2` 时显示；首屏由 `pretext-document` 搭便车返回初始索引，WS 追加/编辑/删除统一失效刷新；点击跳转按 `align: "top"` 对齐视口顶部，桌面键盘激活（`detail === 0`）打开选择器并管理焦点。
