@@ -14,6 +14,7 @@ import type { MeasuredTraceRow } from "./measure/measure-tool-run";
 import { installCanvasStub } from "./measure/test-canvas-stub";
 import {
 	type AdapterContext,
+	type AdapterMessage,
 	type AdapterSegment,
 	adaptActivityUnit,
 	adaptSegment,
@@ -123,12 +124,12 @@ describe("context_update rows in the transcript", () => {
 
 describe("a context_update row folded into the activity trace", () => {
 	it("resolves to a selection entry, so the row gets its menu and inspector", () => {
-		const msg = rowWithElements(
+		const msg: AdapterMessage = rowWithElements(
 			{ id: "m3", role: "sys", origin: "system", seq: 7, createdAt: "2026-12-15T01:00:00.000Z" },
 			[
 				{ type: "text", text: "Context updated: models, senders" },
 				{ type: "context_update", epochId: "e1", changes: [], snapshotRef: "ref" },
-			] as never,
+			] as { type: string; [key: string]: unknown }[],
 		);
 		const [view] = auxiliaryContentViews(msg);
 		const trace = adaptActivityUnit([{ kind: "auxiliary", msg, ...view }], "trace", {
