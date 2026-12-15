@@ -2,6 +2,7 @@ import type { PgExecutor } from "../../db/pg-fts";
 import type { RecallMessageInput, RecallMessagePage } from "../recall-contract";
 import { DbReadError } from "./errors";
 import {
+	forkAncestryQuery,
 	guardRecallEffectiveRefsQuery,
 	recallEffectiveRefsQueries,
 	unwrapRecallEffectiveRefsRows,
@@ -77,16 +78,18 @@ export function readRecallMessagePg(
 					"DB_READ_BUDGET",
 					"Recall body or metadata exceeds its source budget",
 				);
-			const ownerId =
-				typeof row.senderOwnerNarratorId === "string" && row.senderOwnerNarratorId
-					? row.senderOwnerNarratorId
-					: null;
-			const lineageIds = [
-				...new Set([
-					...(refs.lineageIds.length ? refs.lineageIds : [input.narratorId]),
-					...(ownerId ? [ownerId] : []),
-				]),
-			];
+			let lineageIds = refs.lineageIds.length ? [...refs.lineageIds] : [input.narratorId];
+			if (refs.ownOnly) {
+				const fq = forkAncestryQuery(input.narratorId, true);
+				const fRows = await pg.unsafe(fq.sql, fq.params);
+				verify();
+				if (Array.isArray(fRows)) {
+					const extra = fRows
+						.map((item) => String((item as Record<string, unknown>).id ?? ""))
+						.filter((id) => id.length > 0 && !lineageIds.includes(id));
+					if (extra.length) lineageIds = [...lineageIds, ...extra];
+				}
+			}
 			const lineagePlaceholders = lineageIds.map((_, i) => `$${i + 1}`).join(",");
 			const messageParam = `$${lineageIds.length + 1}`;
 			const tools = await pg.unsafe(
