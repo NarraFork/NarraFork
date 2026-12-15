@@ -47,12 +47,29 @@ interface FoldedRowLike {
 	textSource?: { messageId?: string };
 }
 
-/** Whitespace-free form, the same normalisation the mounted-row ranking uses. */
+/** Whitespace-free, case-folded form, so block boundaries and letter case do not matter. */
 function compactText(text: string): string {
-	return text.replace(/\s+/gu, "");
+	return text.replace(/\s+/gu, "").toLocaleLowerCase();
 }
 
 const NEEDLE_PROBE_CHARS = 32;
+
+/**
+ * Whether `text` shows `needle`. Two shapes of needle reach a jump: an excerpt
+ * (a quote jump), matched as one run of text, and a search query, whose terms the
+ * search found anywhere in the message and in any case, so each term only has to
+ * appear somewhere in the row.
+ */
+function textShowsNeedle(text: string, needle: string): boolean {
+	const body = compactText(text);
+	const probe = compactText(needle).slice(0, NEEDLE_PROBE_CHARS);
+	if (probe.length >= 2 && body.includes(probe)) return true;
+	const terms = needle
+		.split(/\s+/u)
+		.map(compactText)
+		.filter((term) => term.length > 0);
+	return terms.length > 1 && terms.every((term) => body.includes(term));
+}
 
 /**
  * The folded text row of one of `messageIds` whose text shows `needle`.
@@ -66,8 +83,7 @@ export function findFoldedTextJumpRow(
 	messageIds: readonly string[],
 	needle: string | undefined,
 ): FoldedTextJumpRow | null {
-	const probe = needle ? compactText(needle).slice(0, NEEDLE_PROBE_CHARS) : "";
-	if (probe.length < 2) return null;
+	if (!needle || compactText(needle).length < 2) return null;
 	const ids = new Set(messageIds.filter(Boolean));
 	if (ids.size === 0) return null;
 	for (const item of items) {
@@ -77,7 +93,7 @@ export function findFoldedTextJumpRow(
 		for (const [rowIndex, row] of rows.entries()) {
 			const messageId = row.textSource?.messageId;
 			if (!messageId || !ids.has(messageId) || !row.key) continue;
-			if (!compactText(row.bodyText ?? "").includes(probe)) continue;
+			if (!textShowsNeedle(row.bodyText ?? "", needle)) continue;
 			return { traceKey: item.spec.key, rowKey: row.key, rowIndex, rowCount: rows.length };
 		}
 	}

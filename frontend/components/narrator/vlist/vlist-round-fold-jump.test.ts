@@ -41,6 +41,12 @@ describe("search jump into a finished round's folded text", () => {
 		});
 	});
 
+	test("matches a search query in any case, its terms anywhere in the row", () => {
+		expect(findFoldedTextJumpRow(items, ["a1"], "PATCH SRC/CONFIG.TS")?.rowKey).toBe("text-a1-b1");
+		expect(findFoldedTextJumpRow(items, ["a1"], "config patch")?.rowKey).toBe("text-a1-b1");
+		expect(findFoldedTextJumpRow(items, ["a1"], "config missing")).toBeNull();
+	});
+
 	test("leaves the ordinary jump alone without a needle, another message, or no match", () => {
 		expect(findFoldedTextJumpRow(items, ["a1"], undefined)).toBeNull();
 		expect(findFoldedTextJumpRow(items, ["a2"], "Final reply")).toBeNull();
