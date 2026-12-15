@@ -38,6 +38,18 @@ function selectedTables(): { all: string[]; copied: string[] } {
 	};
 }
 
+/**
+ * Record the deleted sessions (`temp.dropped`) in the same read transaction as the table copy, so
+ * pruning applies exactly the tombstones that existed when the rows were copied: a session deleted
+ * after the copy stays in the archive, as it was copied.
+ */
+function captureTombstones(out: Database): void {
+	out.run("CREATE TEMP TABLE dropped (id TEXT PRIMARY KEY)");
+	const columns = out.query("PRAGMA src.table_info(narrators)").all() as { name: string }[];
+	if (!columns.some((column) => column.name === "deleted_at")) return;
+	out.run("INSERT INTO temp.dropped SELECT id FROM src.narrators WHERE deleted_at IS NOT NULL");
+}
+
 /** `IN` a set of ids kept in a temp table. */
 const inDropped = "IN (SELECT id FROM temp.dropped)";
 const inDroppedMessages = "IN (SELECT id FROM temp.dropped_messages)";
@@ -54,11 +66,10 @@ const inDroppedMessages = "IN (SELECT id FROM temp.dropped_messages)";
  * copied tables only (`main`), in this subprocess.
  */
 function dropDeletedSessions(out: Database): void {
-	const columns = out.query("PRAGMA src.table_info(narrators)").all() as { name: string }[];
-	if (!columns.some((column) => column.name === "deleted_at")) return;
-	out.run("CREATE TEMP TABLE dropped (id TEXT PRIMARY KEY)");
-	out.run("INSERT INTO temp.dropped SELECT id FROM src.narrators WHERE deleted_at IS NOT NULL");
-	if (!out.query("SELECT 1 FROM temp.dropped LIMIT 1").get()) return;
+	if (!out.query("SELECT 1 FROM temp.dropped LIMIT 1").get()) {
+		out.run("DROP TABLE temp.dropped");
+		return;
+	}
 	// Keeping one tombstone can make another needed (a chain of forks); a few passes settle it.
 	for (let pass = 0; pass < 16; pass++) {
 		const kept = out.run(
@@ -132,6 +143,7 @@ function build(): SnapshotBuildResult {
 				}
 			})();
 			out.transaction(() => {
+				captureTombstones(out as Database);
 				for (const table of copied) {
 					out?.run(`INSERT INTO main.${table} SELECT * FROM src.${table}`);
 				}

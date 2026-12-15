@@ -130,7 +130,10 @@ function traceToolReads() {
 	return {
 		queries,
 		payloadReads: () =>
-			queries.filter((query) => query.includes('"input_json"') && !query.includes("octet_length")),
+			// A length probe on input_json is discovery; octet_length on output_json is the cleared probe.
+			queries.filter(
+				(query) => query.includes('"input_json"') && !/octet_length\([^)]*input_json/.test(query),
+			),
 	};
 }
 

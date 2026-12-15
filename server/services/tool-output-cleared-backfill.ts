@@ -15,10 +15,9 @@
  * so a restart resumes where it stopped. Rows written after the job starts are written with
  * the right flag, so the walk stops at the highest rowid it saw when it started.
  *
- * Until the job completes, a row cleared before the upgrade reads as not cleared: its output
- * is the marker text itself ("[Tool details cleared]"), so nothing private reappears. SQLite
- * only: PostgreSQL never clears outputs, and imports derive the flag (`data-portability.ts`);
- * older PostgreSQL rows get `TOOL_OUTPUT_CLEARED_BACKFILL_SQL` as a custom migration.
+ * Readers stay correct before the job reaches a row: `clearedToolOutputSql()` also applies the
+ * bounded legacy probe. SQLite only: PostgreSQL never clears outputs, and imports derive the
+ * flag (`data-portability.ts`).
  */
 
 import { legacyClearedToolOutputSql } from "@shared/narrator-blocks/retention";

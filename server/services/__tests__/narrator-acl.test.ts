@@ -270,8 +270,23 @@ describe("list predicate matches single-row decisions", () => {
 		expect(viaSql.has(sharedRead)).toBe(true);
 	});
 
-	test("admins get no restriction rather than an empty result", async () => {
-		expect(narratorReadableWhere(admin())).toBeUndefined();
+	test("admins get no ACL restriction rather than an empty result; only tombstones are hidden", async () => {
+		// Without a deletedAt column there is nothing to filter at all.
+		expect(
+			narratorReadableWhere(admin(), {
+				id: narrators.id,
+				type: narrators.type,
+				aclRootNarratorId: narrators.aclRootNarratorId,
+			}),
+		).toBeUndefined();
+		const where = narratorReadableWhere(admin());
+		expect(where).toBeDefined();
+		const live = await makeNarrator({ ownerUserId: strangerId, visibility: "private" });
+		const rows = await db
+			.select({ id: narrators.id })
+			.from(narrators)
+			.where(and(where, eq(narrators.id, live)));
+		expect(rows).toEqual([{ id: live }]);
 	});
 
 	test("the predicate also works inside a relational query callback", async () => {

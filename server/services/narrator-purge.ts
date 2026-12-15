@@ -22,8 +22,8 @@
  */
 
 import { existsSync, rmSync } from "node:fs";
-import { resolve } from "node:path";
-import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { basename, dirname, resolve } from "node:path";
+import { eq, inArray, sql } from "drizzle-orm";
 import * as database from "../db";
 import {
 	apiRequests,
@@ -150,16 +150,25 @@ export function stopNarratorPurge(): void {
 }
 
 /**
- * Tombstoned sessions with no child session left, oldest delete first. The partial index
- * `idx_narrators_deleted` holds only tombstones, so this never reads a live row.
+ * A tombstone is purged only after every session that depends on it is gone: its child
+ * sessions, and any other tombstone that lazily inherits its pre-compact refs. A deleted
+ * lazy fork can itself be the source of a live fork (A ← B ← C, A and B deleted); B must
+ * hand its history to C before A's messages go, or C's inherited history is lost.
+ */
+const PURGEABLE_TOMBSTONE_SQL = `n.deleted_at IS NOT NULL
+	AND NOT EXISTS (SELECT 1 FROM narrators c WHERE c.parent_narrator_id = n.id)
+	AND NOT EXISTS (SELECT 1 FROM narrators b
+		WHERE b.refs_inherited_from = n.id AND b.deleted_at IS NOT NULL)`;
+
+/**
+ * Purgeable tombstones, oldest delete first. The partial index `idx_narrators_deleted` holds
+ * only tombstones, so this never reads a live row.
  */
 function pickTombstones(limit: number): string[] {
 	const now = Date.now();
 	const rows = database.sqlite
 		.query<{ id: string }, [number]>(
-			`SELECT n.id AS id FROM narrators n
-			 WHERE n.deleted_at IS NOT NULL
-				AND NOT EXISTS (SELECT 1 FROM narrators c WHERE c.parent_narrator_id = n.id)
+			`SELECT n.id AS id FROM narrators n WHERE ${PURGEABLE_TOMBSTONE_SQL}
 			 ORDER BY n.deleted_at, n.id LIMIT ?`,
 		)
 		.all(PICK_BATCH);
@@ -203,8 +212,7 @@ export async function drainNarratorPurge(): Promise<string[]> {
 	for (;;) {
 		const [narratorId] = pickTombstones(1);
 		if (!narratorId) return removed;
-		await purgeNarrator(narratorId, { paced: false });
-		removed.push(narratorId);
+		if (await purgeNarrator(narratorId, { paced: false })) removed.push(narratorId);
 	}
 }
 
@@ -214,49 +222,74 @@ export function setNarratorPurgeAutoRunForTests(enabled: boolean): void {
 	if (!enabled) stopNarratorPurge();
 }
 
-async function purgeNarrator(narratorId: string, options: { paced?: boolean } = {}): Promise<void> {
+/** Purge one tombstone. False when something now depends on it; a later pick retries it. */
+async function purgeNarrator(
+	narratorId: string,
+	options: { paced?: boolean } = {},
+): Promise<boolean> {
 	const paced = options.paced ?? true;
-	const shard = async <T extends { more: boolean }>(step: (tx: Tx, started: number) => T) => {
+	// Each step runs its own short synchronous transaction (written inline at the call site, so
+	// the atomic section is visibly synchronous); this only paces them.
+	const shard = async <T extends { more: boolean }>(step: (started: number) => T) => {
 		if (paced) await applyTurn();
 		const started = performance.now();
-		const result = database.db.transaction((tx) => step(tx, started));
+		const result = step(started);
 		if (paced) {
 			const elapsedMs = performance.now() - started;
 			runner.notBefore = performance.now() + Math.min(MAX_PACE_MS, elapsedMs * APPLY_PACE_FACTOR);
 		}
 		return result;
 	};
+
+	// A session deleted since this one was picked may now depend on it (a child, or a tombstone
+	// still inheriting its refs): leave it for a later pick, which takes the dependent first.
+	const purgeable = database.sqlite
+		.query<{ ok: number }, [string]>(
+			`SELECT 1 AS ok FROM narrators n WHERE n.id = ? AND ${PURGEABLE_TOMBSTONE_SQL}`,
+		)
+		.get(narratorId);
+	if (!purgeable) return false;
 	if (!runner.fresh.has(narratorId)) runner.keepUploads.add(narratorId);
 
-	// Sessions that still borrow this one's pre-compact refs copy what they keep first: the
-	// refs go next, and the self-FK would abort the final delete.
-	await shard((tx) => {
-		tx.update(narrators)
-			.set({ refsInheritedFrom: null })
-			.where(and(eq(narrators.refsInheritedFrom, narratorId), isNotNull(narrators.deletedAt)))
-			.run();
-		return { more: false };
-	});
+	// Live sessions that still borrow this one's pre-compact refs copy what they keep first:
+	// the refs go next, and the self-FK would abort the final delete.
 	await materializeChildrenOf(narratorId);
 
 	// The session's own place in histories. A message it owns that other sessions still read is
 	// then exactly one with a ref left.
-	while ((await shard((tx) => deleteOwnRefs(tx, narratorId))).more);
+	while ((await shard(() => database.db.transaction((tx) => deleteOwnRefs(tx, narratorId)))).more);
 	// Its own requests first, so deleting its messages has none of them to unlink one by one.
-	while ((await shard(() => deleteRows("api_requests", "narrator_id", narratorId))).more);
-	while ((await shard((tx, started) => purgeMessages(tx, narratorId, started))).more);
+	while (
+		(
+			await shard(() =>
+				database.db.transaction(() => deleteRows("api_requests", "narrator_id", narratorId)),
+			)
+		).more
+	);
+	while (
+		(
+			await shard((started) =>
+				database.db.transaction((tx) => purgeMessages(tx, narratorId, started)),
+			)
+		).more
+	);
 	for (const child of BULK_CHILDREN) {
-		const step =
-			child.action === "delete"
-				? () => deleteRows(child.table, child.column, narratorId)
-				: () => clearRows(child.table, child.column, narratorId);
-		while ((await shard(step)).more);
+		while (
+			(
+				await shard(() =>
+					database.db.transaction(() =>
+						child.action === "delete"
+							? deleteRows(child.table, child.column, narratorId)
+							: clearRows(child.table, child.column, narratorId),
+					),
+				)
+			).more
+		);
 	}
 
-	const removed = await shard((tx) => ({
-		more: false,
-		removed: deleteNarratorRow(tx, narratorId),
-	}));
+	const removed = await shard(() =>
+		database.db.transaction((tx) => ({ more: false, removed: deleteNarratorRow(tx, narratorId) })),
+	);
 	if (!removed.removed) throw new Error("Deleted session still has rows that reference it");
 	runner.fresh.delete(narratorId);
 	const keepUploads = runner.keepUploads.delete(narratorId);
@@ -269,6 +302,7 @@ async function purgeNarrator(narratorId: string, options: { paced?: boolean } = 
 	}
 	deleteNarratorPackExtractions(narratorId);
 	logger.info("Deleted session purged", { narratorId });
+	return true;
 }
 
 async function applyTurn(): Promise<void> {
@@ -489,7 +523,13 @@ export function annotateUploadBlocksWithOwner(contentJson: unknown, narratorId: 
  */
 function deleteNarratorPackExtractions(narratorId: string): void {
 	try {
-		const dir = resolve(getPacksExtractRoot(), narratorId);
+		const root = getPacksExtractRoot();
+		const dir = resolve(root, narratorId);
+		// The id may come from an imported archive: only ever remove a direct child of the root.
+		if (dirname(dir) !== root || basename(dir) !== narratorId) {
+			logger.warn("Skipped pack extraction removal outside the packs root", { narratorId });
+			return;
+		}
 		if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
 	} catch (err) {
 		logger.warn("Failed to remove narrator pack extractions", {

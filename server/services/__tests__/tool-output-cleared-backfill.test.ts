@@ -4,6 +4,7 @@
  * the highest rowid it saw when it started.
  */
 import { afterAll, beforeEach, expect, test } from "bun:test";
+import { clearedToolOutputSql } from "@shared/narrator-blocks/retention";
 import { clearedToolOutput } from "@shared/storage-retention";
 import { cleanDb } from "../../../tests/setup";
 import { db, sqlite } from "../../db";
@@ -114,4 +115,23 @@ test("a shard covers exactly its rowid window", () => {
 		flagged: 1,
 	});
 	expect(runToolOutputClearedShard(rowid - 1).flagged).toBe(0);
+});
+
+test("readers treat legacy-marker rows as cleared before the backfill flags them", async () => {
+	addToolCall("a-cleared", marker);
+	addToolCall("b-live", JSON.stringify({ text: "live" }));
+	const cleared = () =>
+		(
+			sqlite
+				.query(
+					`SELECT id FROM narrator_tool_calls t WHERE ${clearedToolOutputSql("t")} ORDER BY id`,
+				)
+				.all() as Array<{ id: string }>
+		).map((row) => row.id);
+	// Not flagged yet: the legacy probe still hides it.
+	expect(flagged()).toEqual([]);
+	expect(cleared()).toEqual(["a-cleared"]);
+	expect((await runToolOutputClearedTick()).complete).toBe(true);
+	expect(flagged()).toEqual(["a-cleared"]);
+	expect(cleared()).toEqual(["a-cleared"]);
 });

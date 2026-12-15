@@ -220,3 +220,37 @@ test("a purge cut off half-way resumes on what is left", async () => {
 	expect(rowCount("narrator_messages", "narrator_id", id)).toBe(0);
 	expect(db.select().from(narrators).where(eq(narrators.id, id)).get()).toBeUndefined();
 });
+
+test("a deleted lazy fork is purged before the deleted source a live fork still inherits through it", async () => {
+	// A ← B ← C: B and C lazily inherit A's first five messages. A and B are deleted, C is kept.
+	const a = addNarrator();
+	const messages = addHistory(a, 5);
+	const b = addNarrator({ refsInheritedFrom: a, refsBackfillCursor: 5 });
+	const c = addNarrator({ refsInheritedFrom: b, refsBackfillCursor: 5 });
+
+	await narratorService.remove(a);
+	await narratorService.remove(b);
+	expect(await drainNarratorPurge()).toEqual([b, a]);
+
+	expect(
+		db
+			.select({ id: narrators.id })
+			.from(narrators)
+			.all()
+			.map((row) => row.id),
+	).toEqual([c]);
+	const refs = db
+		.select({ messageId: narratorMessageRefs.messageId, seq: narratorMessageRefs.seq })
+		.from(narratorMessageRefs)
+		.where(eq(narratorMessageRefs.narratorId, c))
+		.orderBy(narratorMessageRefs.seq)
+		.all();
+	expect(refs.map((ref) => ref.messageId)).toEqual(messages);
+	expect(
+		db
+			.select({ id: narratorMessages.id })
+			.from(narratorMessages)
+			.where(inArray(narratorMessages.id, messages))
+			.all(),
+	).toHaveLength(5);
+});

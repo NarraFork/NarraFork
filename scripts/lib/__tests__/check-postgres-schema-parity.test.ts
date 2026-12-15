@@ -523,8 +523,8 @@ describe("real schema parity", () => {
 		expect(validateCoverage(source, target)).toEqual([]);
 	});
 
-	test("covers 153 tables and 1999 columns", () => {
-		expect(target.tables.length).toBe(153);
+	test("covers 154 tables and 2005 columns", () => {
+		expect(target.tables.length).toBe(154);
 		// 1714 SQLite-derived columns include disk_outcome and the two editor recovery columns,
 		// plus the three PG-only insert_seq identity columns.
 		// The numeric context stats replace the 5-column page cache with pins (3) and stats (4).
@@ -586,7 +586,9 @@ describe("real schema parity", () => {
 		// Write-time path locks add team_path_locks (6) and drop team_work_items.exclusive_key.
 		// The composer's long-paste threshold adds user_preferences.composer_paste_attachment_chars.
 		// Primary-model cached compaction adds narrators.compact_use_primary_model_override.
-		expect(target.tables.reduce((count, table) => count + table.columns.length, 0)).toBe(1999);
+		// Schema prep adds maintenance_jobs (4), narrators.deleted_at and
+		// narrator_tool_calls.output_cleared.
+		expect(target.tables.reduce((count, table) => count + table.columns.length, 0)).toBe(2005);
 		expect(
 			target.tables
 				.find((table) => table.name === "user_recent_tabs")

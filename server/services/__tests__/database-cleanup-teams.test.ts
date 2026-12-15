@@ -54,8 +54,9 @@ function workItem(teamId: string, state: string) {
 	);
 }
 
+// A deleted session is a tombstone until the background purge removes its row.
 const exists = (id: string) =>
-	Boolean(sqlite.prepare(`SELECT 1 FROM narrators WHERE id = ?`).get(id));
+	Boolean(sqlite.prepare(`SELECT 1 FROM narrators WHERE id = ? AND deleted_at IS NULL`).get(id));
 
 beforeAll(() => {
 	sqlite.run(`INSERT INTO projects (id, name, created_at, updated_at) VALUES (?, 'p', ?, ?)`, [

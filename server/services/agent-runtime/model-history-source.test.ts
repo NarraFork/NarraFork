@@ -191,7 +191,8 @@ describe("delta metadata and allocation accounting", () => {
 		expect(changed.counters.preparedBytes).toBe(cold.counters.preparedBytes);
 		expect(changed.counters.reusedBodies).toBe(204);
 		expect(changed.counters.reusedTools).toBe(204);
-		const sizeQueries = changedTrace.calls.filter(({ sql }) => /length\(/.test(sql));
+		// Size queries compute `bytes`; the cleared predicate's bounded probe is not a size scan.
+		const sizeQueries = changedTrace.calls.filter(({ sql }) => /\bAS bytes\b/.test(sql));
 		expect(sizeQueries).toHaveLength(2);
 		expect(
 			sizeQueries.find(({ sql }) => sql.includes("FROM narrator_messages"))?.parameters,
@@ -267,7 +268,7 @@ describe("delta metadata and allocation accounting", () => {
 		expect(measured.counters.preparedBytes).toBe(cold.counters.preparedBytes);
 		expect(measured.counters.reusedBodies).toBe(0);
 		expect(measured.counters.reusedTools).toBe(0);
-		expect(trace.calls.filter(({ sql }) => /length\(/.test(sql))).toHaveLength(2);
+		expect(trace.calls.filter(({ sql }) => /\bAS bytes\b/.test(sql))).toHaveLength(2);
 	});
 
 	test("author metadata is refreshed and deleted tool rows disappear exactly as in a cold read", async () => {

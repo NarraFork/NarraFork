@@ -4,18 +4,22 @@ import { isHistoryClearedContent } from "../storage-retention";
  * Whether a tool call's output was cleared by retention: the explicit
  * `narrator_tool_calls.output_cleared` flag. Every writer that stores the
  * `clearedToolOutput()` marker sets it in the same statement, and every writer that
- * stores any other output resets it, so readers never open `output_json` to find out.
- * `table` qualifies the column (a table name or alias) when a query joins.
+ * stores any other output resets it. Rows cleared before the column existed are flagged by a
+ * background job (`tool-output-cleared-backfill.ts`); until it reaches them, the bounded legacy
+ * probe also counts, so they stay hidden from every reader (retention may have kept their
+ * input). The probe reads only the value's length for anything over 512 bytes, so a flagged or
+ * large row never loads its payload. `table` qualifies the columns when a query joins.
  * The result is a boolean expression on both SQLite (0/1) and PostgreSQL (boolean).
  */
 export function clearedToolOutputSql(table?: string): string {
-	return `(${table ? `${table}.` : ""}output_cleared)`;
+	const q = table ? `${table}.` : "";
+	return `(${q}output_cleared OR ${legacyClearedToolOutputSql(`${q}output_json`)})`;
 }
 
 /**
- * The pre-column probe for the compact JSON emitted by clearedToolOutput(). Only for data
- * that predates `output_cleared`: the one-time migration backfill and imports of older
- * snapshots. The byte-length guard comes first so neither engine loads a large payload:
+ * The pre-column probe for the compact JSON emitted by clearedToolOutput(), for data that
+ * predates `output_cleared`: the background backfill, imports of older snapshots, and readers
+ * (inside `clearedToolOutputSql()`) until the backfill has flagged every such row. The byte-length guard comes first so neither engine loads a large payload:
  * SQLite answers `octet_length` from the record header, PostgreSQL from the TOAST header.
  */
 export function legacyClearedToolOutputSql(column = "output_json"): string {
