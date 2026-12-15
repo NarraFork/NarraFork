@@ -28,6 +28,15 @@ const DEFAULT_FLUSH_INTERVAL_MS = 250;
 /** A burst larger than this is written at once instead of waiting for the timer. */
 const FLUSH_THRESHOLD_BYTES = 64 * 1024;
 
+/**
+ * The flush timer is logger plumbing, not work of the code that logs. Bind the
+ * timer functions once at load so code (and tests) that wrap or count
+ * `globalThis.setTimeout` around a log call never see, delay or collect the
+ * logger's own flush timer.
+ */
+const scheduleFlushTimer: typeof setTimeout = globalThis.setTimeout;
+const cancelFlushTimer: typeof clearTimeout = globalThis.clearTimeout;
+
 function parseLogLevel(value: string | undefined): LogLevel {
 	if (value === "debug" || value === "info" || value === "warn" || value === "error") {
 		return value;
@@ -151,7 +160,7 @@ export class LogFileSink {
 			if (delayMs > 0) return;
 			this.clearTimer();
 		}
-		this.timer = setTimeout(() => {
+		this.timer = scheduleFlushTimer(() => {
 			this.timer = undefined;
 			void this.drainOnce();
 		}, delayMs);
@@ -160,7 +169,7 @@ export class LogFileSink {
 
 	private clearTimer(): void {
 		if (this.timer === undefined) return;
-		clearTimeout(this.timer);
+		cancelFlushTimer(this.timer);
 		this.timer = undefined;
 	}
 

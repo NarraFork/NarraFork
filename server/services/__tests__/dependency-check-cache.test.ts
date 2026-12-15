@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
 import { createCachedDependencyCheck, type DependencyCheckResult } from "../dependency-service";
 
-function result(installed: boolean, packageManager: string | undefined = "apt") {
+/** `null` means "no package manager found"; a default parameter would turn `undefined` into "apt". */
+function result(installed: boolean, packageManager: string | null = "apt") {
 	return {
 		platform: "linux",
-		packageManager,
+		packageManager: packageManager ?? undefined,
 		runtimeEnvironment: { android: false, proot: false, termux: false, containerSupport: true },
 		allRequiredMet: installed,
 		dependencies: [
@@ -40,7 +41,7 @@ test("a fully satisfied answer is reused for the TTL, then probed again", () => 
 
 test("an answer with anything missing is never cached, so a re-check after an install is fresh", () => {
 	let probes = 0;
-	const answers = [result(false), result(true, undefined), result(true)];
+	const answers = [result(false), result(true, null), result(true)];
 	const check = createCachedDependencyCheck(
 		() => answers[Math.min(probes++, 2)],
 		() => 0,

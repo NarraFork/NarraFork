@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { appendFile } from "node:fs/promises";
@@ -49,6 +49,20 @@ test("the flush timer writes buffered lines without an explicit flush", async ()
 	const deadline = Date.now() + 2000;
 	while (!read(path) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
 	expect(read(path)).toBe("timer\n");
+});
+
+test("the flush timer stays out of code that wraps or counts globalThis.setTimeout", async () => {
+	const path = tempLog();
+	const sink = new LogFileSink({ path, maxBytes: 0, maxFiles: 0, buffered: true });
+	const timers = spyOn(globalThis, "setTimeout");
+	try {
+		sink.write("quiet\n");
+		expect(timers).not.toHaveBeenCalled();
+	} finally {
+		timers.mockRestore();
+	}
+	await sink.flush();
+	expect(read(path)).toBe("quiet\n");
 });
 
 test("an error line flushes everything before it synchronously", () => {

@@ -281,6 +281,7 @@ function sandbox(options: {
 			stopOutlineDigestJob: settled,
 			stopSpecImportJob: settled,
 			stopSpecLossScanJob: settled,
+			workspaceChangeSource: { shutdown: settled },
 			persistAllLiveSessions: async () => {
 				trace.push("outline.persist");
 			},
