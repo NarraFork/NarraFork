@@ -159,9 +159,9 @@ function termsMatch(text: string, needle: string): boolean {
  * wins wherever it sits: the whole needle as one run of words, then every search
  * term (word boundaries intact), then the needle's start with whitespace dropped.
  * So an earlier row with the same words in another order never takes a quote's
- * jump, and a later row that only joins two words never takes a search's. The
- * same three kinds checked against the Markdown source come last, for a search
- * that hit only a link's address.
+ * jump, and a later row that only joins two words never takes a search's. A
+ * complete match in the Markdown source (a search that hit a link's address) ranks
+ * after the rendered text's complete matches but before any truncated prefix.
  *
  * Needle-only on purpose: without one there is no evidence the reader wants the
  * folded text rather than the message's visible rows, and the ordinary jump
@@ -175,11 +175,18 @@ export function findFoldedTextJumpRow(
 	if (!needle || compactText(needle).length < 2) return null;
 	const ids = new Set(messageIds.filter(Boolean));
 	if (ids.size === 0) return null;
-	const matchers = [phraseMatches, termsMatch, compactPrefixMatches];
-	// The rendered text decides first; the Markdown source (a link's address
-	// included, which the search also indexes) is only a fallback, so a source-only
-	// hit never takes a jump that a row's visible text answers.
-	const best: (FoldedTextJumpRow | null)[] = [...matchers, ...matchers].map(() => null);
+	// Complete matches first, the rendered text ahead of the Markdown source (a
+	// link's address included, which the search also indexes); the truncated
+	// compact prefix only when nothing complete matched anywhere.
+	const ranks: readonly [(text: string, needle: string) => boolean, "text" | "source"][] = [
+		[phraseMatches, "text"],
+		[termsMatch, "text"],
+		[phraseMatches, "source"],
+		[termsMatch, "source"],
+		[compactPrefixMatches, "text"],
+		[compactPrefixMatches, "source"],
+	];
+	const best: (FoldedTextJumpRow | null)[] = ranks.map(() => null);
 	for (const item of items) {
 		if (item.spec.kind !== "activity-trace") continue;
 		const rows = (item.spec.data as { items?: readonly FoldedRowLike[] } | null)?.items;
@@ -188,13 +195,11 @@ export function findFoldedTextJumpRow(
 			const messageId = row.textSource?.messageId;
 			if (!messageId || !ids.has(messageId) || !row.key) continue;
 			const source = row.bodyText ?? "";
-			const text = visibleText(source);
+			const forms = { text: visibleText(source), source };
 			const hit = { traceKey: item.spec.key, rowKey: row.key, rowIndex, rowCount: rows.length };
-			if (phraseMatches(text, needle)) return hit;
-			for (const [rank, matches] of matchers.entries()) {
-				if (!best[rank] && matches(text, needle)) best[rank] = hit;
-				const sourceRank = matchers.length + rank;
-				if (!best[sourceRank] && matches(source, needle)) best[sourceRank] = hit;
+			if (phraseMatches(forms.text, needle)) return hit;
+			for (const [rank, [matches, form]] of ranks.entries()) {
+				if (!best[rank] && matches(forms[form], needle)) best[rank] = hit;
 			}
 		}
 	}

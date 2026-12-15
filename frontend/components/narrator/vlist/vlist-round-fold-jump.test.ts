@@ -147,6 +147,24 @@ describe("search jump into a finished round's folded text", () => {
 		// With no row showing it, the link's address still opens its row.
 		const linkOnly = [trace(defs.slice(0, 3))];
 		expect(findFoldedTextJumpRow(linkOnly, ["a1"], "docs.example.com")?.rowKey).toBe("text-a1-b2");
+		// Every term in a row's source beats a row that only shares the needle's start.
+		const urls = [
+			trace([
+				{
+					key: "text-a1-b0",
+					bodyText: "Read docs.example.com/reference/migration-v1 first.",
+					messageId: "a1",
+				},
+				{
+					key: "text-a1-b1",
+					bodyText: "The [migration guide](https://docs.example.com/reference/migration-v2).",
+					messageId: "a1",
+				},
+			]),
+		];
+		expect(
+			findFoldedTextJumpRow(urls, ["a1"], "docs.example.com/reference/migration-v2 guide")?.rowKey,
+		).toBe("text-a1-b1");
 	});
 
 	test("leaves the ordinary jump alone without a needle, another message, or no match", () => {
