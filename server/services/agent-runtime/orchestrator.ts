@@ -133,7 +133,10 @@ import {
 	toBufferSummary,
 } from "../narrator-buffer";
 import { runCustomCompact, runPlanCompact } from "../narrator-compact";
-import { freezeNarratorContextComposition } from "../narrator-context-composition";
+import {
+	flushNarratorContextUsage,
+	freezeNarratorContextComposition,
+} from "../narrator-context-composition";
 import {
 	adoptPersistedConversationIdentity,
 	ensureConversationIdentityPersisted,
@@ -3619,6 +3622,14 @@ export async function runAgentLoopUnlocked(
 		}
 	} finally {
 		historyPreparation?.finish();
+		// A request that ended without reporting its end (abort, a throw out of the stream)
+		// left its usage snapshot held in memory; the run's end writes it.
+		await flushNarratorContextUsage(narratorId).catch((error: unknown) =>
+			logger.warn("Failed to write the held context usage snapshot", {
+				narratorId,
+				error: String(error),
+			}),
+		);
 		// The run ended: the session's claims go on the idle lease while it waits for its next
 		// turn, a subagent's pass to its root, and the unfinished team tasks of a run the system
 		// started that ended by itself are given back with a handoff. Detached work joins the

@@ -1354,29 +1354,36 @@ function persistenceReadOptions(options: PersistenceReadOptions = {}) {
 	};
 }
 
+/**
+ * Write a substatus computed from `observed`, the substatus the caller read (off the main
+ * thread). One conditional UPDATE: it applies only while the row still holds exactly that
+ * substatus, so a concurrent change is a {@link RuntimeReadConflictError} rather than being
+ * overwritten, with no second read inside the write transaction. A narrator that did not
+ * exist when read is not written.
+ */
 async function writeSubstatus(
 	narratorId: string,
 	substatus: string[],
+	observed: { substatus: string } | undefined,
 	now = new Date().toISOString(),
-	observed?: NarratorRead,
 ) {
+	if (!observed) return undefined;
 	// Retry on transient SQLite locks so a busy DB never leaves a stale substatus
 	// tag (e.g. "reflecting"/"reasoning") stuck on the narrator forever.
 	const committed = await withDbRetry(
 		async () =>
 			db.transaction((tx) => {
-				assertNarratorRead(tx, narratorId, observed);
-				return versionNarratorStatusCommit(
-					tx
-						.update(narrators)
-						.set({
-							substatus: JSON.stringify(substatus),
-							updatedAt: sql`case when ${narrators.updatedAt} > ${now} then ${narrators.updatedAt} else ${now} end`,
-						})
-						.where(eq(narrators.id, narratorId))
-						.returning(statusPatchColumns)
-						.get(),
-				);
+				const row = tx
+					.update(narrators)
+					.set({
+						substatus: JSON.stringify(substatus),
+						updatedAt: sql`case when ${narrators.updatedAt} > ${now} then ${narrators.updatedAt} else ${now} end`,
+					})
+					.where(and(eq(narrators.id, narratorId), eq(narrators.substatus, observed.substatus)))
+					.returning(statusPatchColumns)
+					.get();
+				if (!row) throw new RuntimeReadConflictError();
+				return versionNarratorStatusCommit(row);
 			}),
 		{ label: "writeSubstatus", maxRetries: 5 },
 	);
@@ -4282,7 +4289,7 @@ const sqliteNarratorPersistence = {
 				options?.preserveTiming === false
 					? substatus
 					: preserveTurnTimingSubstatus(parseSubstatus(row?.substatus), substatus);
-			const committed = await writeSubstatus(narratorId, actualSubstatus, undefined, row);
+			const committed = await writeSubstatus(narratorId, actualSubstatus, row);
 			if (committed)
 				broadcastToNarrator(narratorId, {
 					type: "substatus_change",
@@ -4316,7 +4323,7 @@ const sqliteNarratorPersistence = {
 			const current = parseSubstatus(row?.substatus);
 			if (current.includes(tag)) return current;
 			const updated = [...current, tag];
-			const committed = await writeSubstatus(narratorId, updated, undefined, row);
+			const committed = await writeSubstatus(narratorId, updated, row);
 			if (committed)
 				broadcastToNarrator(narratorId, {
 					type: "substatus_change",
@@ -4351,7 +4358,7 @@ const sqliteNarratorPersistence = {
 			const current = parseSubstatus(row?.substatus);
 			if (!current.includes(tag)) return current;
 			const updated = current.filter((t) => t !== tag);
-			const committed = await writeSubstatus(narratorId, updated, undefined, row);
+			const committed = await writeSubstatus(narratorId, updated, row);
 			if (committed)
 				broadcastToNarrator(narratorId, {
 					type: "substatus_change",
