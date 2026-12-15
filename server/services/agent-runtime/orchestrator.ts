@@ -48,6 +48,7 @@ import { withDbRetry } from "../../lib/db-resilience";
 import { resolveInjectedDevices } from "../../lib/device-injection-trait";
 import { stallTimeBetween } from "../../lib/event-loop-monitor";
 import { logger } from "../../lib/logger";
+import { isMcpToolReconnecting } from "../../lib/mcp/tool-bridge";
 import {
 	historyPreparationFailure,
 	ModelHistoryPreparation,
@@ -118,6 +119,7 @@ import {
 } from "../agent-runtime/inbox";
 import type { ExecutionOwner, RunControl } from "../agent-runtime/ownership";
 import { getRuntimeQueuePort } from "../agent-runtime/runtime-queue-port";
+import { isDeviceReconnecting } from "../device-connection-service";
 import { getAgentFileReferenceContext } from "../file-reference-context";
 import { getStatusSummaryCached, markStatusDirty, peekStatusSummary } from "../git-status-cache";
 import { classifyGitToolRefresh, GitToolRefreshQueue } from "../git-tool-refresh-policy";
@@ -1226,6 +1228,12 @@ export async function runAgentLoopUnlocked(
 				current: new Set(active._enabledOptionalTools),
 				candidates: toolCandidates.filter((tool) => requestToolAllowed(tool, identity)),
 				registryRevision: toolRegistryRevision,
+				// A restart drops MCP servers and devices for a moment. Their tools are not reported
+				// unloaded while they dial back; a real outage still produces the notice later.
+				reconnecting: (name: string) =>
+					name === "SwitchDevice" || name === "TransferFile"
+						? turnSessionDevices.some((device) => !device.online && isDeviceReconnecting(device.id))
+						: isMcpToolReconnecting(name),
 			});
 
 			// Historical transcript mounts are projected only for reading; keep the signed rows intact.

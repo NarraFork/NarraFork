@@ -12,7 +12,7 @@ keywords:
   - 执行所有权
   - 运行时队列
 status: draft
-verified_at: d21eb6def798ac18d13ed49b1559508612a9dced
+verified_at: 84763367950cf8225570c61ec823e0a5a6d8f6a3
 ---
 # 会话运行时
 

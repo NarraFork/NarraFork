@@ -26,7 +26,7 @@ keywords:
   - 只读 worker
   - 增量历史
 status: draft
-verified_at: e35c1bdc9d4becb6bdd5aabf3d3b12595b2426fe
+verified_at: 84763367950cf8225570c61ec823e0a5a6d8f6a3
 ---
 # 模型历史
 
