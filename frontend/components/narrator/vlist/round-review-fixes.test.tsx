@@ -15,6 +15,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { RoundRail } from "./round-rail/RoundRail";
 import { jumpTargetScrollTop } from "./vlist-jump-target";
+import { findFoldedTextJumpRow, openFoldedTextJumpRow } from "./vlist-round-fold-jump";
 
 const readVlistFile = (name: string) => readFileSync(join(import.meta.dir, name), "utf8");
 
@@ -252,6 +253,11 @@ describe("壳层接线守卫（Devin #4 / #8）", () => {
 			toast: { error: () => {} },
 			pretextDocument: { status: "ready" },
 			revealRetryRef: { current: null },
+			// No finished round folds text here, so the folded-text reveal finds nothing.
+			findFoldedTextJumpRow,
+			openFoldedTextJumpRow,
+			renderItemsRef: { current: [] },
+			setInteraction: () => {},
 		};
 		const scrollToMessageTarget = new Function(...Object.keys(bindings), code)(
 			...Object.values(bindings),

@@ -232,6 +232,7 @@ export const VLIST_REGISTRY: Record<VListElementKind, VListMeasureEntry> = {
 				{
 					label: (d as AnyData).headerLabel,
 					count: (d as AnyData).headerCount,
+					failure: (d as AnyData).headerFailure,
 				},
 				l,
 			),

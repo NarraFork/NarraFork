@@ -558,6 +558,10 @@ function traceRevision(d: Record<string, unknown>): string {
 	// renderer PAINTS from the cached payload, so it must be keyed even though the
 	// header row's height is fixed — this is the "0 tools" text that stayed stale.
 	if (typeof d.headerCount === "string") rev += `|th:${d.headerCount}`;
+	// Same for the label and the red failure text: an L1 round fold and the L2 trace
+	// over the same first row share a key but paint different headers.
+	if (typeof d.headerLabel === "string") rev += `|thl:${d.headerLabel}`;
+	if (typeof d.headerFailure === "string") rev += `|thf:${d.headerFailure}`;
 	for (const row of rows) {
 		if (row == null || typeof row !== "object") continue;
 		const r = row as Record<string, unknown>;
@@ -616,6 +620,12 @@ function traceRevision(d: Record<string, unknown>): string {
 		const body = typeof r.bodyText === "string" ? r.bodyText : r.body;
 		if (typeof body === "string") rev += `|tb:${textSignature(body)}`;
 		if (r.sourceRanges === true) rev += "|tsr:1";
+		// A folded text row's scopes are height-neutral but PAINTED from the cached
+		// payload (the body's file links resolve against the captured context).
+		if (r.textSource != null && typeof r.textSource === "object") {
+			const source = r.textSource as { messageId?: unknown; fileReferenceContext?: unknown };
+			rev += `|tfs:${JSON.stringify([source.messageId ?? null, source.fileReferenceContext ?? null])}`;
+		}
 		if (r.shimmer === true) rev += "|tw:1";
 		// A DRILLED-IN row nests a whole tool card, so the trace's height now depends
 		// on that card's own height-bearing fields. `opts.expandedIndices` only tells

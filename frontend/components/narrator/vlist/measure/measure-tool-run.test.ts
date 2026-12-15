@@ -229,6 +229,19 @@ describe("measureActivityTrace (L1/L2)", () => {
 		expect(visible.rows).toHaveLength(10);
 		expect(visible.rows.every((row) => !row.expanded)).toBe(true);
 	});
+	it("a round fold's red failure text rides the header without changing its height", async () => {
+		const { measureActivityTrace } = await liveToolRun();
+		const plain = measureActivityTrace(toolRows(3), 600, { collapsed: true }, { count: "3 tools" });
+		const withFailure = measureActivityTrace(
+			toolRows(3),
+			600,
+			{ collapsed: true },
+			{ label: "Process", count: "3 tools", failure: "1 failed" },
+		);
+		expect(withFailure.header).toMatchObject({ label: "Process", failureText: "1 failed" });
+		expect(plain.header.failureText).toBeUndefined();
+		expect(withFailure.height).toBe(plain.height);
+	});
 	it("L2 (default) → min(N,10) rows and NO header band", async () => {
 		// The band is dropped once the rows are on screen: "Activity · 0 reasoning · 4
 		// tools" above four rows that each name their own tool is a fixed per-turn cost
