@@ -22,6 +22,7 @@ import { rowWithElements } from "@shared/narrator-blocks/message-blocks";
 import { resolveOlderHistoryAutoLoad } from "../history/older-history-auto-load";
 import { installCanvasStub } from "./measure/test-canvas-stub";
 import { sliceBracketedRegion } from "./source-slice";
+import { findFoldedTextJumpRow, openFoldedTextJumpRow } from "./vlist-round-fold-jump";
 
 beforeAll(() => {
 	installCanvasStub();
@@ -142,6 +143,11 @@ async function loadedTopHarness(itemCount = 40, narratorId = "loaded-top") {
 			events.push(`window:${top}`);
 		},
 		requestAnimationFrame: () => 1,
+		// No finished round folds text here, so the folded-text reveal finds nothing.
+		findFoldedTextJumpRow,
+		openFoldedTextJumpRow,
+		renderItemsRef: { current: [] },
+		setInteraction: () => {},
 	};
 	const writeCore = shellScrollCallback<(top: number, advance: boolean) => void>(
 		source,
