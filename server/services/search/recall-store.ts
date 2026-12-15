@@ -10,6 +10,10 @@ import { readRecallToolCallPagePg } from "../../lib/db-worker/recall-tool-page";
 import type {
 	RecallMessageInput,
 	RecallMessagePage,
+	RecallOverviewInput,
+	RecallOverviewResult,
+	RecallToolCallListInput,
+	RecallToolCallListResult,
 	RecallToolCallPageInput,
 } from "../../lib/recall-contract";
 import {
@@ -19,6 +23,8 @@ import {
 	type RecallToolCallDetailInput,
 	type RecallToolCallRow,
 	recallConversationQueries,
+	recallOverviewQueries,
+	recallToolCallListQueries,
 } from "./recall-reader";
 
 function executor(): PgExecutor {
@@ -156,4 +162,74 @@ export async function recallMessage(
 		return result;
 	}
 	return readRecallMessagePg(executor(), input, signal, deadline(options));
+}
+export async function recallToolCallList(
+	input: RecallToolCallListInput,
+	signal?: AbortSignal,
+	options: RecallReadOptions = {},
+): Promise<RecallToolCallListResult> {
+	signal ??= options.signal;
+	createDomainReadParams("recallToolCallList", input);
+	check(signal, options);
+	if (activeDatabaseBackend !== "postgres") {
+		const result = await readDomainTask(sqlite, "recallToolCallList", input, {
+			...options,
+			executionPolicy: "worker-required",
+			signal,
+		});
+		check(signal, options);
+		return result;
+	}
+	const pg = executor(),
+		deadlineAt = deadline(options);
+	const plan = recallToolCallListQueries(input, true);
+	let step = plan.next();
+	while (!step.done) {
+		check(signal, { deadlineAt });
+		const query = step.value;
+		const rows = query.sql.includes("recall_summary_input")
+			? await runRecallPgProjection<Record<string, unknown>[]>(
+					async (taskSignal, taskDeadline) => {
+						check(taskSignal, { deadlineAt: taskDeadline });
+						const fetched = await pg.unsafe(query.sql, query.params);
+						check(taskSignal, { deadlineAt: taskDeadline });
+						return { kind: "summaries", rows: fetched as Record<string, unknown>[] };
+					},
+					signal,
+					deadlineAt,
+				)
+			: await pg.unsafe(query.sql, query.params);
+		check(signal, { deadlineAt });
+		step = plan.next((rows ?? []) as Record<string, unknown>[]);
+	}
+	return step.value;
+}
+export async function recallOverview(
+	input: RecallOverviewInput,
+	signal?: AbortSignal,
+	options: RecallReadOptions = {},
+): Promise<RecallOverviewResult> {
+	signal ??= options.signal;
+	createDomainReadParams("recallOverview", input);
+	check(signal, options);
+	if (activeDatabaseBackend !== "postgres") {
+		const result = await readDomainTask(sqlite, "recallOverview", input, {
+			...options,
+			executionPolicy: "worker-required",
+			signal,
+		});
+		check(signal, options);
+		return result;
+	}
+	const pg = executor(),
+		deadlineAt = deadline(options);
+	const plan = recallOverviewQueries(input, true);
+	let step = plan.next();
+	while (!step.done) {
+		check(signal, { deadlineAt });
+		const rows = await pg.unsafe(step.value.sql, step.value.params);
+		check(signal, { deadlineAt });
+		step = plan.next((rows ?? []) as Record<string, unknown>[]);
+	}
+	return step.value;
 }

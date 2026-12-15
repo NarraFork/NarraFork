@@ -41,6 +41,11 @@ import {
 	recallEffectiveRefsQueries,
 	unwrapRecallEffectiveRefsRows,
 } from "../../lib/db-worker/recall-effective-refs";
+import {
+	buildSenderIdsSql,
+	buildSenderKindsSql,
+	projectRecallSender,
+} from "../../lib/db-worker/recall-sender";
 import { ValidationError } from "../../lib/errors";
 import { narratorReadableSqlFragment } from "../narrator-acl";
 import { narratorProjectIdText } from "../read/acl-sql";
@@ -445,6 +450,17 @@ export function createSqliteSearchStore(
 			sql += alternatives.length ? ` AND (${alternatives.join(" OR ")})` : " AND 0";
 			values.push(...known);
 		}
+		if (query.senderKinds) {
+			const kindSql = buildSenderKindsSql(query.senderKinds);
+			if (kindSql) sql += ` AND ${kindSql}`;
+		}
+		if (query.senderIds) {
+			const ids = buildSenderIdsSql(query.senderIds);
+			if (ids) {
+				sql += ` AND ${ids.sql}`;
+				values.push(...ids.params);
+			}
+		}
 		return { sql, values };
 	}
 
@@ -496,22 +512,33 @@ export function createSqliteSearchStore(
 		const key = `recall:${strategy}:global:${filters.sql}:${order}:${likes}`;
 		const build = () => {
 			const { source, narratorIdColumn, scopeFilter } = recallSource(global);
+			const seqExpr = global
+				? "(SELECT hr.seq FROM narrator_message_refs hr WHERE hr.message_id = m.id AND hr.narrator_id = n.id LIMIT 1) AS seq"
+				: "r.seq AS seq";
+			const senderCols =
+				"m.created_by AS sender_created_by, su.username AS sender_creator_name, m.author_narrator_id AS sender_author_narrator_id, san.title AS sender_author_title";
+			const senderJoins =
+				"LEFT JOIN users su ON su.id = m.created_by LEFT JOIN narrators san ON san.id = COALESCE(m.author_narrator_id, m.narrator_id)";
 			if (strategy === "index") {
 				return `SELECT m.id, ${narratorIdColumn}, m.narrator_id AS owner_narrator_id, m.role, m.origin, m.created_at,
+		        ${seqExpr}, ${senderCols},
 		        n.title AS narrator_title, narrator_messages_fts.rank AS recall_rank,
 		        ${snippetCall("narrator_messages_fts", 0, RECALL_SNIPPET)} AS snippet
 		 FROM narrator_messages_fts
 		 JOIN narrator_messages m ON m.rowid = narrator_messages_fts.rowid
 		 ${source}
+		 ${senderJoins}
 		 WHERE narrator_messages_fts MATCH ? ${likeSql("m.content_text", likes)}${scopeFilter}${filters.sql}
 		 ORDER BY ${order}
 		 LIMIT ?`;
 			}
 			return `SELECT m.id, ${narratorIdColumn}, m.narrator_id AS owner_narrator_id, m.role, m.origin, m.created_at,
+		        ${seqExpr}, ${senderCols},
 		        n.title AS narrator_title,
 		        substr(m.content_text, 1, ?) AS snippet
 		 FROM narrator_messages m
 		 ${source}
+		 ${senderJoins}
 		 WHERE 1 = 1 ${likeSql("m.content_text", likes)}${scopeFilter}${filters.sql}
 		 ORDER BY ${order}
 		 LIMIT ?`;
@@ -1172,18 +1199,47 @@ export function createSqliteSearchStore(
 				refs,
 				recallOrder(query, match === null ? undefined : "recall_rank").replaceAll("m.", ""),
 			);
-			const toRow = (row: RawRow): RecallMessageRow => ({
-				messageId: row.id,
-				narratorId: row.narrator_id,
-				narratorTitle: row.narrator_title ?? null,
-				ownerNarratorId: row.owner_narrator_id,
-				role: row.role,
-				origin: row.origin ?? null,
-				createdAt: row.created_at,
-				snippet: row.snippet || (row.block_snippet ? jsonExcerptText(row.block_snippet) : ""),
-			});
+			const toRow = (row: RawRow): RecallMessageRow => {
+				const sender = projectRecallSender({
+					role: row.role,
+					origin: row.origin ?? null,
+					createdBy: row.sender_created_by ?? null,
+					creatorName: row.sender_creator_name ?? null,
+					authorNarratorId: row.sender_author_narrator_id ?? null,
+					ownerNarratorId: row.owner_narrator_id ?? null,
+					authorTitle: row.sender_author_title ?? row.narrator_title ?? null,
+				});
+				const hitKind =
+					typeof row.block_kind === "string" && row.block_kind ? row.block_kind : undefined;
+				const toolUseId =
+					hitKind === "tool" && typeof row.block_wire_id === "string" && row.block_wire_id
+						? row.block_wire_id
+						: undefined;
+				const toolName =
+					hitKind === "tool" && typeof row.block_subtype === "string" && row.block_subtype
+						? row.block_subtype
+						: undefined;
+				return {
+					messageId: row.id,
+					narratorId: row.narrator_id,
+					narratorTitle: row.narrator_title ?? null,
+					ownerNarratorId: row.owner_narrator_id,
+					role: row.role,
+					origin: row.origin ?? null,
+					sender,
+					...(row.seq != null ? { seq: Number(row.seq) } : {}),
+					...(hitKind ? { hitKind } : {}),
+					...(toolUseId ? { toolUseId } : {}),
+					...(toolName ? { toolName } : {}),
+					createdAt: row.created_at,
+					snippet: row.snippet || (row.block_snippet ? jsonExcerptText(row.block_snippet) : ""),
+				};
+			};
 			if (match !== null && mode.blockOnly()) {
 				const { source, narratorIdColumn, scopeFilter } = recallSource(global);
+				const seqExpr = global
+					? "(SELECT hr.seq FROM narrator_message_refs hr WHERE hr.message_id = m.id AND hr.narrator_id = n.id LIMIT 1) AS seq"
+					: "r.seq AS seq";
 				const where: Bound = {
 					sql: `${scopeFilter}${filters.sql}`,
 					values: [...filters.values],
@@ -1196,11 +1252,18 @@ export function createSqliteSearchStore(
 				const window = textWindowSql(query, query.previewChars, RECALL_SNIPPET);
 				const excerpt = blockExcerptSql(query);
 				const sql = `WITH hits AS (${hits.sql})
-					SELECT m.id, ${narratorIdColumn}, m.narrator_id AS owner_narrator_id, m.role, m.origin, m.created_at, n.title AS narrator_title, hits.r AS recall_rank,
+					SELECT m.id, ${narratorIdColumn}, m.narrator_id AS owner_narrator_id, m.role, m.origin, m.created_at,
+					  ${seqExpr},
+					  m.created_by AS sender_created_by, su.username AS sender_creator_name,
+					  m.author_narrator_id AS sender_author_narrator_id, san.title AS sender_author_title,
+					  bb.kind AS block_kind, bb.subtype AS block_subtype, bb.wire_id AS block_wire_id,
+					  n.title AS narrator_title, hits.r AS recall_rank,
 					  ${window.sql} AS snippet, ${excerpt.sql} AS block_snippet
 					 FROM hits
 					 JOIN narrator_messages m ON m.id = hits.id
 					 ${source}
+					 LEFT JOIN users su ON su.id = m.created_by
+					 LEFT JOIN narrators san ON san.id = COALESCE(m.author_narrator_id, m.narrator_id)
 					 LEFT JOIN narrator_blocks bb ON bb.id = hits.block_id
 					 WHERE 1 = 1 ${where.sql}
 					 ORDER BY ${recallOrder(query, "hits.r")} LIMIT ?`;

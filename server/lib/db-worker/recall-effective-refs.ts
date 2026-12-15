@@ -11,6 +11,8 @@ export interface RecallEffectiveRefs {
 	params: RecallQuery["params"];
 	/** Captured standalone/materialized state: direct indexed refs need no ancestry union. */
 	ownOnly?: boolean;
+	/** Target narrator ID followed by inherited fork ancestor IDs, closest first. */
+	lineageIds: readonly string[];
 }
 const MAX_LINEAGE_DEPTH = 32;
 
@@ -128,5 +130,6 @@ export function* recallEffectiveRefsQueries(
 		)`,
 		params,
 		ownOnly: sources.length === 1,
+		lineageIds: sources.map((source) => source.id),
 	};
 }

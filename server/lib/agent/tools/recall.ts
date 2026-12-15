@@ -1,31 +1,41 @@
 import { searchStore } from "../../../services/search/backend";
 import { globalStrategy, sanitizeQuery } from "../../../services/search/query";
 import type { RecallMessageRow } from "../../../services/search/types";
-import { RECALL_LIMITS } from "../../recall-contract";
+import { RECALL_LIMITS, type RecallSender } from "../../recall-contract";
 import type { ToolContext, ToolDefinition, ToolResult } from "../types";
 import { type RecallArguments, recallParameters } from "./recall-schema";
+
+function formatSender(sender?: RecallSender): string {
+	if (!sender) return "unknown";
+	const label = sender.name || sender.id;
+	if (!label) return sender.kind;
+	return sender.id && sender.name && sender.name !== sender.id
+		? `${sender.kind}:${sender.name}(${sender.id})`
+		: `${sender.kind}:${label}`;
+}
 
 export const recallTool: ToolDefinition = {
 	name: "Recall",
 	description: `Find saved conversation evidence, then read the original source. Do not mistake a search snippet, a preview, an assistant paraphrase, or an automatic approval for the user's own words.
 
-Choose the smallest action:
-- list_conversations: find saved sessions by literal title and conversation creation time (from/to or time_range). Set all_narrators:true. Use the returned narratorId for follow-up. Copy the complete nextCursor as conversation_cursor and retain the returned absolute time bounds and title to page older sessions.
-- search: locate messages with plain keywords. Filters are applied before limit. Query arrays are alternatives, merged into ONE deduplicated result list; limit is the total, default 20/max 50. Use sort:oldest for early requirements, newest for recent statements.
-- read_conversation: browse chronological previews without keywords. By default reads the latest page without tool logs. direction:newer starts at the earliest page. Copy the complete returned {seq,messageId} cursor with direction:older/newer; the ID avoids skipping messages tied on sequence. message_id reads around a known anchor; do not combine anchors with cursors.
-- read_message: read one saved message body by message_id, including block-backed bodies. Previews are not complete bodies. offset/max_chars and nextOffset use Unicode code points, not bytes or UTF-16 units. Attachments and tool outputs are not fabricated as message text.
-- read_tool_call: inspect saved input/output by toolUseId (tool_call_id). Use part:input for questions/arguments and part:output for results; continue each field with its own nextOffset. Question answers retain their decision provenance; reflection/auto is not a human decision.
+Choose the smallest action (progressive retrieval: map -> filter -> read):
+- overview: inspect a conversation map first — message count, time span, participants (with real sender IDs), tool distribution (total/failed), key anchors (compacts, AskUserQuestion, commits), and spawned subagents.
+- list_conversations: find saved sessions by title, scope (all/project/subagents), and time (from/to or time_range). Defaults to sort:recent_activity. Set all_narrators:true for scope:all/project; scope:subagents lists this session's own subagents without all_narrators. Copy nextCursor as conversation_cursor.
+- list_tool_calls: filter tool calls directly by tool_names, tool_statuses, path, query, or time without scanning message bodies. Returns toolUseId, summary, error, and inputChars/outputChars so you can jump straight to read_tool_call.
+- search: locate messages with plain keywords. Filter by sender_kinds (human/agent/system), sender_ids, roles, origins, or time before limit. Supports narrator_ids for targeted multi-conversation search and group_by:"conversation" to prevent one long session from monopolizing results. Tool block hits include toolUseId and toolName.
+- read_conversation: browse chronological previews without keywords. Supports sender_kinds, sender_ids, roles, origins, tool_names (implies include_tool_calls:true), and only_with_tools:true. Copy {seq,messageId} cursor with direction:older/newer.
+- read_message: read complete saved message body by message_id (or batch message_ids, up to 5 sharing the output budget). offset/max_chars use Unicode code points.
+- read_tool_call: inspect saved input/output by toolUseId (tool_call_id, or batch tool_call_ids up to 5). Resolves across fork lineage. Use part:input or part:output and continue with nextOffset.
 
-Recipes (omit placeholder IDs until you have real results):
-Find readable sessions by title in the last week: {action:"list_conversations",all_narrators:true,title:"Release",time_range:"7d"}.
-Find explicit human requirements: {action:"search",query:"requirements",roles:["user"],origins:["user"],sort:"oldest"}.
-Browse the user's original statements: {action:"read_conversation",direction:"newer",roles:["user"],origins:["user"]}.
-Read a located source: {action:"read_message",message_id:"<returned message ID>"}.
-Find tool evidence: {action:"read_conversation",message_id:"<returned message ID>",include_tool_calls:true}, then read_tool_call using its returned toolUseId.
+Recipes:
+Inspect current conversation map: {action:"overview"}.
+Find human requirements: {action:"search",query:"requirements",sender_kinds:["human"],sort:"oldest"}.
+Find failed Bash or file edits: {action:"list_tool_calls",tool_names:["Bash"],tool_statuses:["fail"]}.
+Find sessions in this project: {action:"list_conversations",all_narrators:true,scope:"project",time_range:"7d"}.
+Find this session's subagents: {action:"list_conversations",scope:"subagents"}.
+Batch read hits: {action:"read_message",message_ids:["<id1>","<id2>"]}.
 
-Scope: defaults to this conversation, including inherited fork history. Access to another conversation ALWAYS requires all_narrators:true and may need approval. In scheduled runs and their delegated agents, cross-conversation reads use the task creator's live access and require an unshared private destination. Use list_conversations, then pass a specific narrator_id for search and reads. Outside scheduled runs, legacy search/tool lookup with all_narrators:true and no narrator_id still spans conversations; transcript/message reads default to this conversation. A hit's narratorId is a real history/ref scope for follow-up; ownerNarratorId is provenance and may no longer have that message in its own history.
-
-roles are protocol roles, not authorship. origins are stored provenance: user/assistant/system/unknown. unknown means legacy NULL, not verified human; include it explicitly if investigating older records. Agent reports can be sys/system. Use roles:["user"] AND origins:["user"] for explicitly recorded human input. Search does not promise exhaustive tool-output indexing; read_tool_call is the evidence source. Copy IDs and continuation parameters from results; do not invent them.`,
+Scope: defaults to this conversation, including inherited fork history. Access to another conversation ALWAYS requires all_narrators:true and may need approval (except listing own subagents via scope:"subagents"). Copy IDs and continuation parameters from results; do not invent them.`,
 	parameters: recallParameters,
 	async execute(args, ctx): Promise<ToolResult> {
 		ctx.signal.throwIfAborted();
@@ -38,22 +48,29 @@ roles are protocol roles, not authorship. origins are stored provenance: user/as
 					.map((issue) => `- ${issue.path.join(".") || "arguments"}: ${issue.message}`)
 					.join(
 						"\n",
-					)}\nChoose list_conversations, search, read_conversation, read_message, or read_tool_call; only supply fields for that action.`,
+					)}\nChoose overview, list_conversations, list_tool_calls, search, read_conversation, read_message, or read_tool_call; only supply fields for that action.`,
 			};
 		}
 		const input = parsed.data;
-		if (input.narrator_id && input.narrator_id !== ctx.narratorId && input.all_narrators !== true) {
+		const foreignNarratorIds = (input.narrator_ids ?? []).filter((id) => id !== ctx.narratorId);
+		if (
+			((input.narrator_id && input.narrator_id !== ctx.narratorId) ||
+				foreignNarratorIds.length > 0) &&
+			input.all_narrators !== true
+		) {
+			const target = input.narrator_id ?? foreignNarratorIds[0];
 			return {
 				isError: true,
-				output: `Recall is scoped to the current narrator (${ctx.narratorId}). To access narrator ${input.narrator_id}, explicitly pass all_narrators:true (may require approval). An ID alone never grants access.`,
+				output: `Recall is scoped to the current narrator (${ctx.narratorId}). To access narrator ${target}, explicitly pass all_narrators:true (may require approval). An ID alone never grants access.`,
 			};
 		}
 		const listing = input.action === "list_conversations";
-		if (
-			ctx.crossRecallRestricted &&
-			input.all_narrators === true &&
-			(listing || input.narrator_id !== ctx.narratorId)
-		)
+		const crossTarget =
+			listing ||
+			(input.narrator_id !== undefined && input.narrator_id !== ctx.narratorId) ||
+			foreignNarratorIds.length > 0 ||
+			(input.narrator_id === undefined && !input.narrator_ids?.length);
+		if (ctx.crossRecallRestricted && input.all_narrators === true && crossTarget)
 			return {
 				isError: true,
 				output:
@@ -62,6 +79,7 @@ roles are protocol roles, not authorship. origins are stored provenance: user/as
 		const wideLookup =
 			input.all_narrators === true &&
 			!input.narrator_id &&
+			!input.narrator_ids?.length &&
 			(input.action === "search" || input.action === "read_tool_call");
 		if (ctx.scheduledTaskId && wideLookup)
 			return {
@@ -72,7 +90,9 @@ roles are protocol roles, not authorship. origins are stored provenance: user/as
 		const source = input.narrator_id !== ctx.narratorId ? input.narrator_id : undefined;
 		const times = buildTimeFilter({ from: input.from, to: input.to, timeRange: input.time_range });
 		if (times.isError) return times;
-		if (!listing && !(ctx.scheduledTaskId && source))
+		const needsScheduledAuthority =
+			Boolean(ctx.scheduledTaskId) && (Boolean(source) || foreignNarratorIds.length > 0);
+		if (!listing && !needsScheduledAuthority)
 			return boundedResult(await readHistory(input, ctx, times.filter));
 
 		const { resolveRecallAuthority } = await import("../../../services/search/recall-authority");
@@ -82,6 +102,7 @@ roles are protocol roles, not authorship. origins are stored provenance: user/as
 			userId: ctx.userId,
 			scheduledTaskId: ctx.scheduledTaskId,
 			sourceNarratorId: source,
+			...(foreignNarratorIds.length > 0 ? { pageNarratorIds: foreignNarratorIds } : {}),
 		};
 		await ctx.recheckAuthorization?.();
 		const authority = await resolveRecallAuthority(scope, ctx.signal);
@@ -94,7 +115,11 @@ roles are protocol roles, not authorship. origins are stored provenance: user/as
 		// before publishing it; a revocation invalidates the whole page, not just one row.
 		await ctx.recheckAuthorization?.();
 		const current = await resolveRecallAuthority(
-			{ ...scope, pageNarratorIds: page?.ids },
+			{
+				...scope,
+				pageNarratorIds:
+					page?.ids ?? (foreignNarratorIds.length > 0 ? foreignNarratorIds : undefined),
+			},
 			ctx.signal,
 		);
 		if ("denied" in current) {
@@ -127,6 +152,10 @@ function deniedRecall(reason: "identity" | "destination" | "source"): ToolResult
 function readHistory(input: RecallArguments, ctx: ToolContext, filter?: TimeFilter) {
 	const { narratorId, signal } = ctx;
 	switch (input.action) {
+		case "overview":
+			return handleOverview(input, narratorId, signal);
+		case "list_tool_calls":
+			return handleListToolCalls(input, narratorId, filter, signal);
 		case "read_tool_call":
 			return handleReadToolCall(input, narratorId, signal);
 		case "read_message":
@@ -140,6 +169,148 @@ function readHistory(input: RecallArguments, ctx: ToolContext, filter?: TimeFilt
 	}
 }
 
+async function handleOverview(
+	input: RecallArguments,
+	currentNarratorId: string,
+	signal: AbortSignal,
+): Promise<ToolResult> {
+	const narratorId = input.narrator_id ?? currentNarratorId;
+	const { recallOverview } = await import("../../../services/search/recall-store");
+	const overview = await recallOverview({ narratorId }, signal);
+	signal.throwIfAborted();
+	if (!overview.narrator) return { isError: true, output: `Narrator ${narratorId} was not found.` };
+	const scope = continuationScope(narratorId, currentNarratorId);
+	const lines = [
+		`Overview: ${overview.narrator.title ?? narratorId} [${overview.narrator.id}]`,
+		`Model: ${overview.narrator.model ?? "unknown"}; status: ${overview.narrator.status}; messages: ${overview.messageCount}${overview.narrator.forkedFromMessageId ? `; forkedFromMessage=${overview.narrator.forkedFromMessageId}` : ""}.`,
+		overview.firstMessageAt
+			? `Time span: ${overview.firstMessageAt} .. ${overview.lastMessageAt ?? overview.firstMessageAt}.`
+			: "Time span: no messages yet.",
+	];
+	if (overview.participants.length > 0) {
+		lines.push("\nParticipants:");
+		for (const participant of overview.participants) {
+			lines.push(
+				`- ${formatSender(participant)}  messages=${participant.messageCount}${participant.lastMessageAt ? `  last=${participant.lastMessageAt}` : ""}`,
+			);
+		}
+	}
+	if (overview.toolStats.length > 0) {
+		lines.push("\nTools:");
+		for (const tool of overview.toolStats) {
+			lines.push(
+				`- ${tool.toolName}: ${tool.total} total${tool.failed > 0 ? `, ${tool.failed} failed` : ""}`,
+			);
+		}
+	}
+	if (overview.anchors.length > 0) {
+		lines.push("\nKey anchors:");
+		for (const anchor of overview.anchors) {
+			lines.push(
+				`- [${anchor.kind}] seq=${anchor.seq} message=${anchor.messageId} at ${anchor.createdAt}${anchor.summary ? ` — ${anchor.summary}` : ""}`,
+			);
+		}
+	}
+	if (overview.subagents.length > 0) {
+		lines.push("\nSubagents:");
+		for (const sub of overview.subagents) {
+			lines.push(
+				`- ${sub.narratorId} (${sub.subagentType ?? "subagent"}, ${sub.status}) ${JSON.stringify(sub.title)} msgs=${sub.messageCount} created=${sub.createdAt}`,
+			);
+		}
+	}
+	lines.push(
+		`\nDrill down: ${JSON.stringify({ action: "list_tool_calls", ...scope })} or ${JSON.stringify({ action: "read_conversation", ...scope, sender_kinds: ["human"] })}`,
+	);
+	return {
+		output: lines.join("\n"),
+		title: `Overview: ${overview.narrator.title ?? narratorId}`,
+		metadata: {
+			action: "overview",
+			...overview,
+		},
+	};
+}
+
+async function handleListToolCalls(
+	input: RecallArguments,
+	currentNarratorId: string,
+	timeFilter: TimeFilter | undefined,
+	signal: AbortSignal,
+): Promise<ToolResult> {
+	const narratorId = input.narrator_id ?? currentNarratorId;
+	const limit = input.limit ?? RECALL_LIMITS.defaultResults;
+	const { recallToolCallList } = await import("../../../services/search/recall-store");
+	const result = await recallToolCallList(
+		{
+			narratorId,
+			...(input.tool_names ? { toolNames: input.tool_names } : {}),
+			...(input.tool_statuses ? { toolStatuses: input.tool_statuses } : {}),
+			...(input.path ? { path: input.path } : {}),
+			...(typeof input.query === "string" ? { query: input.query } : {}),
+			...(timeFilter?.from ? { createdFrom: timeFilter.from } : {}),
+			...(timeFilter?.to ? { createdTo: timeFilter.to } : {}),
+			...(input.tool_call_cursor ? { cursor: input.tool_call_cursor } : {}),
+			limit,
+		},
+		signal,
+	);
+	signal.throwIfAborted();
+	if (!result.narrator) return { isError: true, output: `Narrator ${narratorId} was not found.` };
+	const scope = continuationScope(narratorId, currentNarratorId);
+	const filterSummary = [
+		input.tool_names ? `tools=${input.tool_names.join(",")}` : "tools=all",
+		input.tool_statuses ? `status=${input.tool_statuses.join(",")}` : "status=all",
+		...(input.path ? [`path=${JSON.stringify(input.path)}`] : []),
+		...(typeof input.query === "string" ? [`query=${JSON.stringify(input.query)}`] : []),
+	].join("; ");
+	const lines = [
+		`Tool calls in ${result.narrator.title ?? narratorId} [${narratorId}] (${result.items.length} shown, newest first). Filters: ${filterSummary}.${describeTimeFilter(timeFilter)}`,
+	];
+	for (const item of result.items) {
+		lines.push(
+			`- [seq=${item.seq ?? "?"}] [${item.status}] ${item.toolName}: ${item.summary}  toolUseId=${item.toolUseId}  message=${item.messageId}  at ${item.createdAt}  (in=${item.inputChars}c, out=${item.outputChars}c)${item.filePath ? `  path=${item.filePath}` : ""}${item.errorMessage ? `\n  error: ${item.errorMessage}` : ""}`,
+		);
+	}
+	if (result.items.length === 0) {
+		lines.push("No tool calls match these filters.");
+	}
+	if (result.hasMore && result.nextCursor) {
+		lines.push(
+			`\nOlder page: ${JSON.stringify({
+				action: "list_tool_calls",
+				...scope,
+				...(input.tool_names ? { tool_names: input.tool_names } : {}),
+				...(input.tool_statuses ? { tool_statuses: input.tool_statuses } : {}),
+				...(input.path ? { path: input.path } : {}),
+				...(typeof input.query === "string" ? { query: input.query } : {}),
+				...(timeFilter?.from ? { from: timeFilter.from } : {}),
+				...(timeFilter?.to ? { to: timeFilter.to } : {}),
+				tool_call_cursor: result.nextCursor,
+				limit,
+			})}`,
+		);
+	}
+	if (result.items[0]) {
+		lines.push(
+			`Read first tool call: ${JSON.stringify({ action: "read_tool_call", ...scope, tool_call_id: result.items[0].toolUseId })}`,
+		);
+	}
+	return {
+		output: lines.join("\n"),
+		title: `Tool calls: ${result.narrator.title ?? narratorId}`,
+		metadata: {
+			action: "list_tool_calls",
+			narratorId,
+			narratorTitle: result.narrator.title,
+			items: result.items,
+			hasMore: result.hasMore,
+			nextCursor: result.nextCursor,
+			limit,
+		},
+	};
+}
+
 async function handleListConversations(
 	input: RecallArguments,
 	ctx: ToolContext,
@@ -148,22 +319,63 @@ async function handleListConversations(
 ): Promise<{ ids: string[]; result: ToolResult }> {
 	const { listRecallConversations } = await import("../../../services/search/recall-conversations");
 	const limit = input.limit ?? RECALL_LIMITS.defaultResults;
-	const filters = { title: input.title, from: filter?.from, to: filter?.to };
+	const scope = input.scope ?? "all";
+	const sortMode =
+		input.sort ??
+		(input.conversation_cursor && "createdAt" in input.conversation_cursor
+			? "created"
+			: "recent_activity");
+	let projectId: string | null | undefined;
+	if (scope === "project") {
+		const { resolveProjectIdForNarratorId } = await import("../../../services/narrator-project");
+		projectId = await resolveProjectIdForNarratorId(ctx.narratorId, { signal: ctx.signal });
+	}
+	const filters = {
+		title: input.title,
+		from: filter?.from,
+		to: filter?.to,
+		...(input.scope ? { scope: input.scope } : {}),
+		...(input.sort ? { sort: input.sort } : {}),
+	};
 	const rows = await listRecallConversations(
-		{ ...filters, cursor: input.conversation_cursor, limit },
+		{
+			title: input.title,
+			from: filter?.from,
+			to: filter?.to,
+			scope,
+			sort: sortMode,
+			projectId,
+			parentNarratorId: ctx.narratorId,
+			cursor: input.conversation_cursor,
+			limit,
+		},
 		principal,
 		ctx.signal,
 	);
 	const results = rows.slice(0, limit);
 	const last = results.at(-1);
 	const nextCursor =
-		rows.length > limit && last ? { createdAt: last.createdAt, narratorId: last.narratorId } : null;
-	const args = { action: "list_conversations", all_narrators: true, ...filters, limit };
+		rows.length > limit && last
+			? sortMode === "recent_activity"
+				? { activityAt: last.activityAt, narratorId: last.narratorId }
+				: { createdAt: last.createdAt, narratorId: last.narratorId }
+			: null;
+	const args = {
+		action: "list_conversations",
+		...(scope === "subagents" ? {} : { all_narrators: true }),
+		...filters,
+		limit,
+	};
+	const sortLabel = sortMode === "recent_activity" ? "most recently active first" : "newest first";
 	const lines = [
-		`Showing ${results.length} readable conversation(s)${describeTimeFilter(filter)}, newest first.`,
-		...results.map(
-			(row) => `- ${row.createdAt}  narrator=${row.narratorId}  ${JSON.stringify(row.title)}`,
-		),
+		`Showing ${results.length} readable conversation(s) (scope=${scope})${describeTimeFilter(filter)}, ${sortLabel}.`,
+		...results.map((row) => {
+			const timeText =
+				sortMode === "recent_activity"
+					? `active=${row.activityAt}  created=${row.createdAt}`
+					: row.createdAt;
+			return `- ${timeText}  narrator=${row.narratorId}  msgs=${row.messageCount}  status=${row.status}${row.subagentType ? `  subagent=${row.subagentType}` : ""}  ${JSON.stringify(row.title)}`;
+		}),
 	];
 	if (nextCursor)
 		lines.push(`Older page: ${JSON.stringify({ ...args, conversation_cursor: nextCursor })}`);
@@ -179,6 +391,8 @@ async function handleListConversations(
 			metadata: {
 				...filters,
 				action: "list_conversations",
+				scope,
+				sort: sortMode,
 				results,
 				limit,
 				hasMore: nextCursor !== null,
@@ -199,6 +413,11 @@ interface SearchResultItem {
 	ownerNarratorId?: string;
 	role: string;
 	origin: string;
+	sender?: RecallSender;
+	seq?: number;
+	hitKind?: string;
+	toolUseId?: string;
+	toolName?: string;
 	createdAt: string;
 	snippet: string;
 	matchedQueries: string[];
@@ -222,6 +441,7 @@ interface ConversationMessage {
 	seq: number;
 	role: string;
 	origin: string;
+	sender?: RecallSender;
 	text: string;
 	truncated: boolean;
 	createdAt: string;
@@ -329,6 +549,29 @@ function describeTimeFilter(filter: TimeFilter | undefined): string {
 	return parts.length > 0 ? ` ${parts.join(" ")}` : "";
 }
 
+function groupResultsByConversation(
+	candidates: SearchResultItem[],
+	limit: number,
+	maxPerConversation = 3,
+): { results: SearchResultItem[]; groupedTruncated: boolean } {
+	const buckets = new Map<string, SearchResultItem[]>();
+	for (const item of candidates) {
+		const bucket = buckets.get(item.narratorId);
+		if (bucket) bucket.push(item);
+		else buckets.set(item.narratorId, [item]);
+	}
+	const results: SearchResultItem[] = [];
+	const bucketList = [...buckets.values()];
+	for (let round = 0; round < maxPerConversation && results.length < limit; round++) {
+		for (const bucket of bucketList) {
+			if (results.length >= limit) break;
+			const item = bucket[round];
+			if (item) results.push(item);
+		}
+	}
+	return { results, groupedTruncated: candidates.length > results.length };
+}
+
 async function handleSearch(
 	input: RecallArguments,
 	currentNarratorId: string,
@@ -341,8 +584,11 @@ async function handleSearch(
 		),
 	];
 	const limit = input.limit ?? RECALL_LIMITS.defaultResults;
-	const narratorId = input.narrator_id ?? (input.all_narrators ? null : currentNarratorId);
-	const lists: RecallMessageRow[][] = [];
+	const targetNarratorIds: (string | null)[] = input.narrator_ids?.length
+		? [...new Set(input.narrator_ids)]
+		: [input.narrator_id ?? (input.all_narrators ? null : currentNarratorId)];
+	const narratorId = targetNarratorIds.length === 1 ? targetNarratorIds[0] : null;
+	const lists: { query: string; rows: RecallMessageRow[] }[] = [];
 	for (const query of queries) {
 		signal.throwIfAborted();
 		const text = sanitizeQuery(query);
@@ -352,33 +598,39 @@ async function handleSearch(
 				output:
 					"A search query has no keywords after sanitization. Use plain keywords; to browse without keywords, use read_conversation.",
 			};
-		lists.push(
-			await searchStore.searchRecallMessages({
-				text,
-				strategy: globalStrategy(text),
-				limit: limit + 1,
-				narratorId,
-				roles: input.roles,
-				origins: input.origins,
-				sort: input.sort,
-				...(timeFilter?.from ? { createdFrom: timeFilter.from } : {}),
-				...(timeFilter?.to ? { createdTo: timeFilter.to } : {}),
-				previewChars: 300,
-				signal,
-			}),
-		);
+		for (const target of targetNarratorIds) {
+			signal.throwIfAborted();
+			lists.push({
+				query,
+				rows: await searchStore.searchRecallMessages({
+					text,
+					strategy: globalStrategy(text),
+					limit: limit + 1,
+					narratorId: target,
+					roles: input.roles,
+					origins: input.origins,
+					...(input.sender_kinds ? { senderKinds: input.sender_kinds } : {}),
+					...(input.sender_ids ? { senderIds: input.sender_ids } : {}),
+					sort: input.sort,
+					...(timeFilter?.from ? { createdFrom: timeFilter.from } : {}),
+					...(timeFilter?.to ? { createdTo: timeFilter.to } : {}),
+					previewChars: 300,
+					signal,
+				}),
+			});
+		}
 	}
 	signal.throwIfAborted();
-	// Interleave query ranks instead of letting the first alternative consume the budget.
+	// Interleave query/target ranks instead of letting the first alternative consume the budget.
 	const unique = new Map<string, SearchResultItem>();
 	for (let rank = 0; rank <= limit; rank++) {
-		for (let index = 0; index < lists.length; index++) {
-			const row = lists[index][rank];
+		for (const entry of lists) {
+			const row = entry.rows[rank];
 			if (!row) continue;
 			const previous = unique.get(row.messageId);
 			if (previous) {
-				if (!previous.matchedQueries.includes(queries[index]))
-					previous.matchedQueries.push(queries[index]);
+				if (!previous.matchedQueries.includes(entry.query))
+					previous.matchedQueries.push(entry.query);
 				continue;
 			}
 			unique.set(row.messageId, {
@@ -388,9 +640,14 @@ async function handleSearch(
 				...(row.ownerNarratorId ? { ownerNarratorId: row.ownerNarratorId } : {}),
 				role: row.role,
 				origin: row.origin ?? "unknown",
+				...(row.sender ? { sender: row.sender } : {}),
+				...(row.seq != null ? { seq: row.seq } : {}),
+				...(row.hitKind ? { hitKind: row.hitKind } : {}),
+				...(row.toolUseId ? { toolUseId: row.toolUseId } : {}),
+				...(row.toolName ? { toolName: row.toolName } : {}),
 				createdAt: row.createdAt,
 				snippet: row.snippet.replace(/\n/g, " ").slice(0, 300),
-				matchedQueries: [queries[index]],
+				matchedQueries: [entry.query],
 			});
 		}
 	}
@@ -404,35 +661,56 @@ async function handleSearch(
 					: b.createdAt.localeCompare(a.createdAt)) || a.id.localeCompare(b.id),
 		);
 	}
-	const results = candidates.slice(0, limit);
-	const hasMore = candidates.length > limit || lists.some((rows) => rows.length > limit);
+	const groupBy = input.group_by ?? "none";
+	const { results, groupedTruncated } =
+		groupBy === "conversation"
+			? groupResultsByConversation(candidates, limit)
+			: { results: candidates.slice(0, limit), groupedTruncated: candidates.length > limit };
+	const hasMore = groupedTruncated || lists.some((entry) => entry.rows.length > limit);
 	const filters = {
 		roles: input.roles,
 		origins: input.origins,
+		...(input.sender_kinds ? { senderKinds: input.sender_kinds } : {}),
+		...(input.sender_ids ? { senderIds: input.sender_ids } : {}),
+		...(groupBy !== "none" ? { groupBy } : {}),
 		...(timeFilter ? { timeFilter } : {}),
 	};
-	const scope =
-		narratorId === null
+	const scope = input.narrator_ids?.length
+		? `${targetNarratorIds.length} selected conversation(s)`
+		: narratorId === null
 			? "all conversations (explicit cross-narrator scope)"
 			: `conversation ${narratorId}`;
+	const senderSummary =
+		input.sender_kinds || input.sender_ids
+			? ` Sender kinds: ${input.sender_kinds?.join(", ") ?? "all"}; sender IDs: ${input.sender_ids?.join(", ") ?? "all"}.`
+			: "";
 	const lines = [
 		results.length
-			? `Showing ${results.length} matching message(s) in ${scope}${describeTimeFilter(timeFilter)}.`
+			? `Showing ${results.length} matching message(s) in ${scope}${describeTimeFilter(timeFilter)}${groupBy === "conversation" ? " (grouped by conversation)" : ""}.`
 			: `No matching messages in ${scope}${describeTimeFilter(timeFilter)}. This does not mean the conversation has no history.`,
-		`Queries: ${JSON.stringify(queries)}. Total result limit: ${limit}. Roles: ${input.roles?.join(", ") ?? "all"}; origins: ${input.origins?.join(", ") ?? "all (including unknown legacy provenance)"}.`,
+		`Queries: ${JSON.stringify(queries)}. Total result limit: ${limit}. Roles: ${input.roles?.join(", ") ?? "all"}; origins: ${input.origins?.join(", ") ?? "all (including unknown legacy provenance)"}.${senderSummary}`,
 	];
 	for (const result of results) {
+		const senderTag = result.sender ? `  sender=${formatSender(result.sender)}` : "";
+		const seqTag = result.seq != null ? `  seq=${result.seq}` : "";
+		const hitTag = result.toolUseId
+			? `  hit=tool:${result.toolName ?? "tool"}(toolUseId=${result.toolUseId})`
+			: result.hitKind && result.hitKind !== "text"
+				? `  hit=${result.hitKind}`
+				: "";
 		lines.push(
-			`\n- [${result.role}; origin=${result.origin}] message ${result.id}  narrator=${result.narratorId}${result.narratorTitle ? ` (${JSON.stringify(result.narratorTitle)})` : ""}${result.ownerNarratorId && result.ownerNarratorId !== result.narratorId ? `  owner=${result.ownerNarratorId}` : ""}  at ${result.createdAt}\n  ${result.snippet}`,
+			`\n- [${result.role}; origin=${result.origin}] message ${result.id}${seqTag}${senderTag}  narrator=${result.narratorId}${result.narratorTitle ? ` (${JSON.stringify(result.narratorTitle)})` : ""}${result.ownerNarratorId && result.ownerNarratorId !== result.narratorId ? `  owner=${result.ownerNarratorId}` : ""}${hitTag}  at ${result.createdAt}\n  ${result.snippet}`,
 		);
 	}
-	if (results[0])
+	if (results[0]) {
+		const firstToolHit = results.find((item) => item.toolUseId);
 		lines.push(
-			`\nSnippets are previews, not the complete source. Read the first hit: ${JSON.stringify({ action: "read_message", message_id: results[0].id, ...continuationScope(results[0].narratorId, currentNarratorId) })}. Use each hit's IDs to read another.`,
+			`\nSnippets are previews, not the complete source. Read the first hit: ${JSON.stringify({ action: "read_message", message_id: results[0].id, ...continuationScope(results[0].narratorId, currentNarratorId) })}.${firstToolHit ? ` Read matched tool call: ${JSON.stringify({ action: "read_tool_call", tool_call_id: firstToolHit.toolUseId, ...continuationScope(firstToolHit.narratorId, currentNarratorId) })}.` : ""} Use each hit's IDs to read another.`,
 		);
+	}
 	if (hasMore)
 		lines.push(
-			"More matches exist. Narrow query/roles/origins/time, or browse a matching conversation with read_conversation.",
+			"More matches exist. Narrow query/sender_kinds/roles/origins/time, or browse a matching conversation with read_conversation.",
 		);
 	return {
 		output: lines.join("\n"),
@@ -444,6 +722,7 @@ async function handleSearch(
 			hasMore,
 			limit,
 			narratorId,
+			...(input.narrator_ids?.length ? { narratorIds: targetNarratorIds } : {}),
 			...filters,
 		},
 	};
@@ -460,6 +739,8 @@ async function handleReadConversation(
 	signal: AbortSignal,
 ): Promise<ToolResult> {
 	const narratorId = input.narrator_id ?? currentNarratorId;
+	const includeToolCalls =
+		input.include_tool_calls ?? Boolean(input.tool_names?.length || input.only_with_tools);
 	const { recallConversation } = await import("../../../services/search/recall-store");
 	const snapshot = await recallConversation(
 		{
@@ -470,7 +751,11 @@ async function handleReadConversation(
 			cursor: input.cursor,
 			roles: input.roles,
 			origins: input.origins,
-			includeToolCalls: input.include_tool_calls ?? false,
+			...(input.sender_kinds ? { senderKinds: input.sender_kinds } : {}),
+			...(input.sender_ids ? { senderIds: input.sender_ids } : {}),
+			...(input.tool_names ? { toolNames: input.tool_names } : {}),
+			...(input.only_with_tools ? { onlyWithTools: true } : {}),
+			includeToolCalls,
 			...(timeFilter?.from ? { createdFrom: timeFilter.from } : {}),
 			...(timeFilter?.to ? { createdTo: timeFilter.to } : {}),
 		},
@@ -499,6 +784,7 @@ async function handleReadConversation(
 		seq: row.seq,
 		role: row.role,
 		origin: row.origin ?? "unknown",
+		...(row.sender ? { sender: row.sender } : {}),
 		text: row.content_text ?? "",
 		truncated: row.truncated,
 		createdAt: row.created_at,
@@ -506,12 +792,13 @@ async function handleReadConversation(
 	}));
 	const lines = [
 		`Narrator: ${snapshot.narrator.title ?? narratorId} [${narratorId}]`,
-		`Showing ${messages.length} message preview(s), in chronological order. Roles: ${input.roles?.join(", ") ?? "all"}; origins: ${input.origins?.join(", ") ?? "all"}.${describeTimeFilter(timeFilter)}`,
-		`Tool summaries: ${input.include_tool_calls ? "included (target conversation only)" : "omitted; set include_tool_calls:true to investigate tool evidence"}.`,
+		`Showing ${messages.length} message preview(s), in chronological order. Roles: ${input.roles?.join(", ") ?? "all"}; origins: ${input.origins?.join(", ") ?? "all"}.${input.sender_kinds ? ` Sender kinds: ${input.sender_kinds.join(", ")}.` : ""}${input.sender_ids ? ` Sender IDs: ${input.sender_ids.join(", ")}.` : ""}${input.tool_names ? ` Tool filter: ${input.tool_names.join(", ")}.` : ""}${describeTimeFilter(timeFilter)}`,
+		`Tool summaries: ${includeToolCalls ? "included (effective fork lineage)" : "omitted; set include_tool_calls:true to investigate tool evidence"}.`,
 	];
 	for (const message of messages) {
+		const senderSuffix = message.sender ? `; sender=${formatSender(message.sender)}` : "";
 		lines.push(
-			`\n[seq=${message.seq}] ${message.role}; origin=${message.origin} (${message.id}) at ${message.createdAt}:\n  ${message.text.replace(/\n/g, "\n  ")}${message.truncated ? "\n  [Preview truncated; use read_message for the complete source.]" : ""}`,
+			`\n[seq=${message.seq}] ${message.role}; origin=${message.origin}${senderSuffix} (${message.id}) at ${message.createdAt}:\n  ${message.text.replace(/\n/g, "\n  ")}${message.truncated ? "\n  [Preview truncated; use read_message for the complete source.]" : ""}`,
 		);
 		for (const tool of message.toolCalls ?? [])
 			lines.push(
@@ -522,9 +809,13 @@ async function handleReadConversation(
 	const filterArguments = {
 		...(input.roles ? { roles: input.roles } : {}),
 		...(input.origins ? { origins: input.origins } : {}),
+		...(input.sender_kinds ? { sender_kinds: input.sender_kinds } : {}),
+		...(input.sender_ids ? { sender_ids: input.sender_ids } : {}),
+		...(input.tool_names ? { tool_names: input.tool_names } : {}),
+		...(input.only_with_tools ? { only_with_tools: true } : {}),
 		...(timeFilter?.from ? { from: timeFilter.from } : {}),
 		...(timeFilter?.to ? { to: timeFilter.to } : {}),
-		...(input.include_tool_calls ? { include_tool_calls: true } : {}),
+		...(includeToolCalls ? { include_tool_calls: true } : {}),
 	};
 	const pagination = snapshot.pagination;
 	if (pagination.hasOlder && pagination.olderCursor !== null)
@@ -567,10 +858,57 @@ async function handleReadToolCall(
 	signal: AbortSignal,
 ): Promise<ToolResult> {
 	const { recallToolCallPage } = await import("../../../services/search/recall-store");
+	const targetNarratorId = input.narrator_id ?? (input.all_narrators ? null : currentNarratorId);
+	if (input.tool_call_ids?.length) {
+		const ids = [...new Set(input.tool_call_ids)];
+		const perItemMaxChars = Math.max(
+			256,
+			Math.floor((input.max_chars ?? RECALL_LIMITS.defaultPageChars) / ids.length),
+		);
+		const sections: string[] = [];
+		const batchResults: Array<{
+			toolCallId: string;
+			found: boolean;
+			metadata?: Record<string, unknown>;
+		}> = [];
+		for (const toolCallId of ids) {
+			signal.throwIfAborted();
+			const item = await recallToolCallPage(
+				{
+					toolCallId,
+					narratorId: targetNarratorId,
+					part: input.part ?? "both",
+					offset: 0,
+					maxChars: perItemMaxChars,
+				},
+				signal,
+			);
+			if (!item) {
+				sections.push(`=== Tool call ${toolCallId} ===\nNot found in requested scope.`);
+				batchResults.push({ toolCallId, found: false });
+				continue;
+			}
+			sections.push(`=== Tool call ${toolCallId} ===\n${item.output}`);
+			batchResults.push({
+				toolCallId,
+				found: true,
+				metadata: item.metadata as Record<string, unknown> | undefined,
+			});
+		}
+		return {
+			output: sections.join("\n\n"),
+			title: `Tool calls (${ids.length})`,
+			metadata: {
+				action: "read_tool_call",
+				batch: true,
+				results: batchResults,
+			},
+		};
+	}
 	const result = await recallToolCallPage(
 		{
 			toolCallId: input.tool_call_id ?? "",
-			narratorId: input.narrator_id ?? (input.all_narrators ? null : currentNarratorId),
+			narratorId: targetNarratorId,
 			part: input.part ?? "both",
 			offset: input.offset ?? 0,
 			maxChars: input.max_chars ?? RECALL_LIMITS.defaultPageChars,
@@ -637,6 +975,67 @@ async function handleReadMessage(
 ): Promise<ToolResult> {
 	const narratorId = input.narrator_id ?? currentNarratorId;
 	const { recallMessage } = await import("../../../services/search/recall-store");
+	if (input.message_ids?.length) {
+		const ids = [...new Set(input.message_ids)];
+		const perItemMaxChars = Math.max(
+			256,
+			Math.floor((input.max_chars ?? RECALL_LIMITS.defaultPageChars) / ids.length),
+		);
+		const sections: string[] = [];
+		const batchResults: Array<{
+			messageId: string;
+			found: boolean;
+			page?: Record<string, unknown>;
+		}> = [];
+		for (const messageId of ids) {
+			signal.throwIfAborted();
+			const page = await recallMessage(
+				{
+					narratorId,
+					messageId,
+					offset: 0,
+					maxChars: perItemMaxChars,
+				},
+				signal,
+			);
+			if (!page) {
+				sections.push(`=== Message ${messageId} ===\nNot found in conversation ${narratorId}.`);
+				batchResults.push({ messageId, found: false });
+				continue;
+			}
+			const length = Array.from(page.text).length;
+			const itemLines = [
+				`=== Message ${page.messageId} (seq=${page.seq}, ${page.role}, origin=${page.origin ?? "unknown"}${page.sender ? `, sender=${formatSender(page.sender)}` : ""}, at ${page.createdAt}) ===`,
+				`Unicode code points [${page.offset}, ${page.offset + length}) of ${page.totalChars}.`,
+				page.text,
+			];
+			for (const tool of page.toolCalls ?? []) {
+				itemLines.push(
+					`Tool evidence: ${tool.toolName} [${tool.status}] ${tool.summary} (toolUseId=${tool.toolUseId}).`,
+				);
+			}
+			if (page.hasMore && page.nextOffset !== null) {
+				itemLines.push(
+					`Continue: ${JSON.stringify({ action: "read_message", ...continuationScope(narratorId, currentNarratorId), message_id: page.messageId, offset: page.nextOffset, max_chars: perItemMaxChars })}`,
+				);
+			}
+			sections.push(itemLines.join("\n"));
+			const { originLabel: _displayOnlyLabel, ...cleanPage } = page as typeof page & {
+				originLabel?: unknown;
+			};
+			batchResults.push({ messageId, found: true, page: cleanPage });
+		}
+		return {
+			output: sections.join("\n\n"),
+			title: `Messages (${ids.length})`,
+			metadata: {
+				action: "read_message",
+				batch: true,
+				narratorId,
+				results: batchResults,
+			},
+		};
+	}
 	const page = await recallMessage(
 		{
 			narratorId,
@@ -654,7 +1053,7 @@ async function handleReadMessage(
 	const length = Array.from(page.text).length;
 	const lines = [
 		`Message ${page.messageId} in ${page.narratorTitle ?? narratorId} [${narratorId}], seq=${page.seq}, bodyRevision=${page.bodyRevision}.`,
-		`Role: ${page.role}; stored origin: ${page.origin ?? "unknown (legacy provenance, not verified human)"}. Created: ${page.createdAt}.`,
+		`Role: ${page.role}; stored origin: ${page.origin ?? "unknown (legacy provenance, not verified human)"}${page.sender ? `; sender: ${formatSender(page.sender)}` : ""}. Created: ${page.createdAt}.`,
 		`Stored message text, Unicode code points [${page.offset}, ${page.offset + length}) of ${page.totalChars}. Tool outputs and attachment bytes are not part of this text.`,
 		"\n--- Stored message text ---\n",
 		page.text,

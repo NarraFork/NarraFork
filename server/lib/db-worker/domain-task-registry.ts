@@ -44,6 +44,12 @@ const loaders: { [K in SyncDomainReadTaskKind]: () => Promise<DomainReadModule<K
 	recallToolCallPage: async () => ({
 		read: (await import("./recall-reader")).readRecallToolCallPage,
 	}),
+	recallToolCallList: async () => ({
+		read: (await import("./recall-reader")).readRecallToolCallList,
+	}),
+	recallOverview: async () => ({
+		read: (await import("./recall-reader")).readRecallOverview,
+	}),
 	editorOperationEvidence: async () => ({
 		read: (await import("./file-read-snapshots")).readEditorOperationEvidence,
 	}),

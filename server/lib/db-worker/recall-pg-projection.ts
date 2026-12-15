@@ -1,26 +1,42 @@
 import { isNativeModelContextBlock } from "../../../shared/native-injection";
+import { getToolCallSummary } from "../agent/recall-tool-summary";
 import type { ToolResult } from "../agent/types";
 import type {
 	RecallMessageInput,
 	RecallMessagePage,
+	RecallSender,
 	RecallToolCallPageInput,
 } from "../recall-contract";
 import { DbReadError } from "./errors";
+import { projectRecallSender } from "./recall-sender";
 import { projectRecallToolCallRow, type RecallToolPageSource } from "./recall-tool-page";
 
 export const RECALL_PG_SOURCE_BYTES = 40 * 1024 * 1024;
 export const RECALL_PG_RESULT_BYTES = 512 * 1024;
+export interface RecallPgMessageToolSource {
+	toolUseId: string;
+	toolName: string;
+	status: string;
+	summary?: string;
+	inputJson?: string | null;
+}
 export interface RecallPgMessageSource {
 	messageId: string;
 	narratorId: string;
 	narratorTitle: string | null;
 	role: string;
 	origin: string | null;
+	sender?: RecallSender;
+	senderCreatedBy?: string | null;
+	senderCreatorName?: string | null;
+	senderAuthorNarratorId?: string | null;
+	senderOwnerNarratorId?: string | null;
+	senderAuthorTitle?: string | null;
 	createdAt: string;
 	seq: number | string;
 	bodyRevision: number | string;
 	contentJson: string;
-	toolCalls: NonNullable<RecallMessagePage["toolCalls"]>;
+	toolCalls: RecallPgMessageToolSource[];
 }
 export type RecallPgProjectionRequest =
 	| { kind: "message"; input: RecallMessageInput; row: RecallPgMessageSource }
@@ -148,6 +164,34 @@ export function projectRecallPg(
 		}
 	}
 	const hasMore = totalChars > input.offset + parts.length;
+	const sender =
+		row.sender ??
+		projectRecallSender({
+			role: row.role,
+			origin: row.origin ?? null,
+			createdBy: row.senderCreatedBy ?? null,
+			creatorName: row.senderCreatorName ?? null,
+			authorNarratorId: row.senderAuthorNarratorId ?? null,
+			ownerNarratorId: row.senderOwnerNarratorId ?? null,
+			authorTitle: row.senderAuthorTitle ?? row.narratorTitle ?? null,
+		});
+	const toolCalls = row.toolCalls.map((tool) => {
+		let summary = tool.summary ?? tool.toolName;
+		if (typeof tool.inputJson === "string") {
+			try {
+				const parsed = JSON.parse(tool.inputJson);
+				summary = getToolCallSummary(tool.toolName, parsed).slice(0, 80);
+			} catch {
+				summary = tool.toolName;
+			}
+		}
+		return {
+			toolUseId: tool.toolUseId,
+			toolName: tool.toolName,
+			status: tool.status,
+			summary,
+		};
+	});
 	// Explicit projection: never forward origin_label or other raw persisted fields.
 	const result: RecallMessagePage = {
 		messageId: row.messageId,
@@ -155,6 +199,7 @@ export function projectRecallPg(
 		narratorTitle: row.narratorTitle,
 		role: row.role,
 		origin: row.origin ?? null,
+		sender,
 		createdAt: row.createdAt,
 		seq: Number(row.seq),
 		bodyRevision: Number(row.bodyRevision),
@@ -164,7 +209,7 @@ export function projectRecallPg(
 		hasMore,
 		nextOffset: hasMore ? input.offset + parts.length : null,
 		omittedBlocks,
-		toolCalls: row.toolCalls,
+		toolCalls,
 	};
 	if (Buffer.byteLength(JSON.stringify(result)) > RECALL_PG_RESULT_BYTES)
 		throw new DbReadError("DB_READ_BUDGET", "Recall message result exceeds budget");

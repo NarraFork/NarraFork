@@ -6,16 +6,40 @@ import { narrators } from "../../db/schema";
 import { type ReadQueryOptions, readQuery } from "../../db/worker-read";
 import { DbReadError } from "../../lib/db-worker/errors";
 import { logger } from "../../lib/logger";
-import { RECALL_LIMITS } from "../../lib/recall-contract";
+import {
+	RECALL_LIMITS,
+	type RecallConversationScope,
+	type RecallConversationSort,
+} from "../../lib/recall-contract";
 import { type NarratorPrincipal, narratorReadableWhere } from "../narrator-acl";
 
-interface RecallConversationListInput {
+export type RecallConversationCursor =
+	| { createdAt: string; narratorId: string }
+	| { activityAt: string; narratorId: string };
+
+export interface RecallConversationListInput {
 	title?: string;
-	/** Inclusive UTC ISO boundaries in the same format as persisted narrator creation times. */
+	scope?: RecallConversationScope;
+	sort?: RecallConversationSort;
+	projectId?: string | null;
+	parentNarratorId?: string;
+	/** Inclusive UTC ISO boundaries in the same format as persisted timestamps. */
 	from?: string;
 	to?: string;
-	cursor?: { createdAt: string; narratorId: string };
+	cursor?: RecallConversationCursor;
 	limit: number;
+}
+
+export interface RecallConversationListRow {
+	narratorId: string;
+	title: string | null;
+	createdAt: string;
+	lastMessageAt: string | null;
+	activityAt: string;
+	messageCount: number;
+	status: string;
+	type: string;
+	subagentType: string | null;
 }
 
 type NarratorTable = typeof narrators | typeof pgNarrators;
@@ -35,30 +59,66 @@ function conversationPage(
 	const binary = (column: SQLWrapper) => (postgres ? sql`${column} COLLATE "C"` : column);
 	const createdAt = binary(table.createdAt);
 	const narratorId = binary(table.id);
+	const makeLastMessage = () =>
+		sql<
+			string | null
+		>`(SELECT max(m.created_at) FROM narrator_message_refs r JOIN narrator_messages m ON m.id = r.message_id WHERE r.narrator_id = "narrators"."id")`;
+	const makeActivity = () =>
+		binary(sql<string>`coalesce(${makeLastMessage()}, "narrators"."created_at")`);
+	const messageCountSubquery = sql<number>`(SELECT count(*) FROM narrator_message_refs r WHERE r.narrator_id = "narrators"."id")`;
+	const sortMode: RecallConversationSort =
+		input.sort ?? (input.cursor && "activityAt" in input.cursor ? "recent_activity" : "created");
+	const makeSortExpr = () => (sortMode === "recent_activity" ? makeActivity() : createdAt);
+	const cursorTime = input.cursor
+		? "activityAt" in input.cursor
+			? input.cursor.activityAt
+			: input.cursor.createdAt
+		: null;
+	const scope = input.scope ?? "all";
+	const projectExpr = sql<
+		string | null
+	>`coalesce("narrators"."context_project_id", (SELECT npl.project_id FROM narrator_project_links npl WHERE npl.narrator_id = "narrators"."id" AND npl.role = 'primary' LIMIT 1))`;
 	return {
 		columns: {
 			narratorId: sql<string>`${table.id}`,
 			// Normal titles are short, but imported/legacy titles need not obey the UI's cap.
 			title: sql<string | null>`substr(${table.title}, 1, 512)`,
 			createdAt: sql<string>`${table.createdAt}`,
+			lastMessageAt: makeLastMessage(),
+			activityAt: sql<string>`coalesce(${makeLastMessage()}, "narrators"."created_at")`,
+			messageCount: messageCountSubquery,
+			status: sql<string>`${table.status}`,
+			type: sql<string>`${table.type}`,
+			subagentType: sql<string | null>`${table.subagentType}`,
 		},
 		where: and(
-			eq(table.variant, "primary"),
-			eq(table.type, "primary"),
-			eq(table.hiddenFromLists, false),
+			scope === "subagents"
+				? and(
+						eq(table.type, "subagent"),
+						input.parentNarratorId
+							? eq(table.parentNarratorId, input.parentNarratorId)
+							: sql`1 = 0`,
+					)
+				: and(eq(table.variant, "primary"), eq(table.type, "primary")),
+			scope === "project"
+				? input.projectId
+					? eq(projectExpr, input.projectId)
+					: sql`1 = 0`
+				: undefined,
+			scope === "subagents" ? undefined : eq(table.hiddenFromLists, false),
 			// Match search scope, including legacy ModelTrace rows before hidden_from_lists backfill.
 			notLike(sql`coalesce(${table.traits}, '[]')`, '%"modeltrace"%'),
 			narratorReadableWhere(principal, table),
 			input.title
 				? sql`lower(${binary(table.title)}) LIKE ${literalTitlePattern(input.title)} ESCAPE '!'`
 				: undefined,
-			input.from ? gte(createdAt, input.from) : undefined,
-			input.to ? lte(createdAt, input.to) : undefined,
-			input.cursor
-				? sql`(${createdAt}, ${narratorId}) < (${input.cursor.createdAt}, ${input.cursor.narratorId})`
+			input.from ? gte(makeSortExpr(), input.from) : undefined,
+			input.to ? lte(makeSortExpr(), input.to) : undefined,
+			input.cursor && cursorTime
+				? sql`(${makeSortExpr()}, ${narratorId}) < (${cursorTime}, ${input.cursor.narratorId})`
 				: undefined,
 		),
-		order: [desc(createdAt), desc(narratorId)] as const,
+		order: [desc(makeSortExpr()), desc(narratorId)] as const,
 	};
 }
 
@@ -95,7 +155,7 @@ export async function listRecallConversations(
 	input: RecallConversationListInput,
 	principal: NarratorPrincipal,
 	signal: AbortSignal,
-): Promise<{ narratorId: string; title: string | null; createdAt: string }[]> {
+): Promise<RecallConversationListRow[]> {
 	signal.throwIfAborted();
 	if (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > RECALL_LIMITS.maxResults) {
 		throw new RangeError("Invalid Recall conversation page size");
