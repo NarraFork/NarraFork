@@ -92,6 +92,7 @@ NarraFork 把 AI 会话、开发工具和团队协作放在一个自托管平台
 
 - **运行时：** Bun（≥ 1.2），所有脚本通过 `bun run`/`bunx` 执行
 - **禁止使用 `npx`** — 可能解析到错误或缺失的包，始终使用 `bunx` 代替
+- **npm 镜像不进仓库** — `bunfig.toml` 不设 registry（Dependabot 会读它）。本地镜像放 `~/.bunfig.toml` 或 `BUN_CONFIG_REGISTRY`；增删/升级依赖时用 `BUN_CONFIG_REGISTRY=https://registry.npmjs.org bun install …`，否则 `bun.lock` 会写入镜像 tarball URL 被 CI 拒绝
 - **后端：** Hono v4 运行于 Bun.serve()，SQLite 通过 `bun:sqlite`，Drizzle ORM
 - **前端：** React 19 + Mantine v9（暗色主题，indigo 主色），TanStack Router（基于文件），TanStack React Query，@xyflow/react（图可视化），xterm.js（终端），react-i18next（国际化）
 - **AI：** 自定义 Agent Loop 架构（`server/lib/agent/`），支持多提供商：Anthropic API、OpenAI API、Gemini、Codex、NUG（统一网关）；MCP 集成通过 `@modelcontextprotocol/sdk`

@@ -425,6 +425,13 @@ export const narrators = sqliteTable(
 		})
 			.notNull()
 			.default("inherit"),
+		/** 主模型上下文压缩的三态覆盖：inherit = 跟随 settings.agent.compactUsePrimaryModel，
+		 *  on/off = 本会话显式覆盖。 */
+		compactUsePrimaryModelOverride: text("compact_use_primary_model_override", {
+			enum: ["inherit", "on", "off"],
+		})
+			.notNull()
+			.default("inherit"),
 		autoContinuationOverride: text("auto_continuation_override", {
 			enum: ["inherit", "always", "blockStop", "protectedOnly", "off"],
 		})

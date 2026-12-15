@@ -57,6 +57,7 @@ import {
 	narratorToolContinuations,
 } from "../db/schema";
 import { readQuery } from "../db/worker-read";
+import { forgetCachedPrefixAnchor } from "../lib/agent/cached-prefix-fork";
 import { OUTLINE_EDIT_TOOL } from "../lib/agent/tools/outline-names";
 import {
 	measureMessageCharacters,
@@ -5097,12 +5098,16 @@ const narratorMessageQueriesUnlocked = {
 				};
 			},
 		);
+		forgetCachedPrefixAnchor(narratorId);
 		queueContextCharacterRefresh(narratorId);
 		return result;
 	},
 
 	async deleteMessage(narratorId: string, messageId: string, opts?: BlockDeleteOptions) {
 		const result = await deleteMessageRange(narratorId, messageId, true, opts);
+		if (!opts?.preserveConversationId) {
+			forgetCachedPrefixAnchor(narratorId);
+		}
 		return {
 			deletedCount: result.deletedCount,
 			...(result.revertResult ? { revertResult: result.revertResult } : {}),
@@ -5633,6 +5638,7 @@ const narratorMessageQueriesUnlocked = {
 				return copied.messageId;
 			},
 		);
+		forgetCachedPrefixAnchor(narratorId);
 		queueContextCharacterRefresh(narratorId, result);
 		return result;
 	},

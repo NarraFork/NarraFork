@@ -779,6 +779,7 @@ export function useCreateNarrator() {
 			planReflectionAutoApproveOverride?: "inherit" | "on" | "off";
 			dangerReflectionOverride?: "inherit" | "on" | "off" | "light" | "standard" | "strict";
 			questionReflectionOverride?: "inherit" | "on" | "off";
+			compactUsePrimaryModelOverride?: "inherit" | "on" | "off";
 			cwd?: string;
 			/** Execution device the session starts on. Omit/"local" for this server. */
 			deviceId?: string | null;
@@ -1115,6 +1116,7 @@ export function useUpdateReflectionOverrides() {
 			planReflectionAutoApproveOverride?: "inherit" | "on" | "off";
 			dangerReflectionOverride?: "inherit" | "on" | "off" | "light" | "standard" | "strict";
 			questionReflectionOverride?: "inherit" | "on" | "off";
+			compactUsePrimaryModelOverride?: "inherit" | "on" | "off";
 			autoContinuationOverride?: "inherit" | "always" | "blockStop" | "protectedOnly" | "off";
 			tasksReminderIntervalOverride?: number | null;
 		}) => api.updateNarratorReflectionOverrides(id, data),

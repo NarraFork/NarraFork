@@ -1,0 +1,1 @@
+ALTER TABLE "narrators" ADD COLUMN "compact_use_primary_model_override" text DEFAULT 'inherit' NOT NULL;

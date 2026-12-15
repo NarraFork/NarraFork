@@ -50,7 +50,8 @@ export interface TranscriptToolResult {
 }
 
 let rowSequence = 0;
-const nextRowId = () => `loop-row-${++rowSequence}`;
+const LOOP_ROW_ID_PREFIX = "loop-row-";
+const nextRowId = () => `${LOOP_ROW_ID_PREFIX}${++rowSequence}`;
 
 function mediaType(format: string): string {
 	return format.includes("/") ? format : `image/${format === "jpg" ? "jpeg" : format}`;
@@ -113,6 +114,23 @@ export class LoopTranscript {
 		return text || images?.length || media?.length
 			? [...this.#rows, inputRow(text, images, media)]
 			: this.rows;
+	}
+
+	/**
+	 * The last row the host persisted (not one this transcript wrote itself), with its
+	 * `refs.seq` when the host row carried one. Rows carrying a seq are preferred, since
+	 * only stored rows have one. `null` when no host row is present.
+	 */
+	lastHostRow(): { id: string; seq?: number } | null {
+		let fallback: { id: string } | null = null;
+		for (let index = this.#rows.length - 1; index >= 0; index--) {
+			const row = this.#rows[index];
+			if (row.id.startsWith(LOOP_ROW_ID_PREFIX)) continue;
+			const seq = (row as { seq?: unknown }).seq;
+			if (typeof seq === "number" && Number.isFinite(seq)) return { id: row.id, seq };
+			fallback ??= { id: row.id };
+		}
+		return fallback;
 	}
 
 	/** Take over a host's rebuild: its rows are the conversation from here on. */
