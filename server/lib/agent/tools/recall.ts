@@ -604,7 +604,7 @@ async function handleSearch(
 		: [input.narrator_id ?? (input.all_narrators ? null : currentNarratorId)];
 	const narratorId = targetNarratorIds.length === 1 ? targetNarratorIds[0] : null;
 	const groupedAll = input.group_by === "conversation" && targetNarratorIds.includes(null);
-	const fetchLimit = groupedAll ? RECALL_LIMITS.maxResults : limit + 1;
+	const fetchLimit = groupedAll ? RECALL_LIMITS.maxResults + 1 : limit + 1;
 	const lists: { query: string; rows: RecallMessageRow[] }[] = [];
 	for (const query of queries) {
 		signal.throwIfAborted();
