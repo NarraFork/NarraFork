@@ -36,7 +36,7 @@ keywords:
   - SEARCH_INCLUDES
   - Recall
 status: draft
-verified_at: 92e4ec623cb683c57d17f650886b3b331d77903c
+verified_at: 4f13e01534bc513bd010dea52c53cdaed7a9cf6f
 ---
 # 全文搜索
 
@@ -57,7 +57,7 @@ verified_at: 92e4ec623cb683c57d17f650886b3b331d77903c
   - 调用方取消：499 `SEARCH_QUERY_CANCELLED`。
   - worker 其他故障：503 `SEARCH_QUERY_UNAVAILABLE`。
 - 后端按主数据库选择；没有注册实现会抛错而不是回退 SQLite（`search/backend.ts`）。PG 的影子表与触发器由 `pg-fts.ts:ensurePgFts` 幂等创建，漂移可用 `probePgFtsDrift` / `repairPgFts` 检测修复。
-- 系统内部叙述者（`hidden_from_lists`、modeltrace）不参与搜索（`search/scope.ts`）。
+- 系统内部叙述者（`hidden_from_lists`、modeltrace）与已删除的会话（`deleted_at` 非空，后台清理前）不参与搜索（`search/scope.ts`）；Recall 的来源授权也排除墓碑（`recall-authority.ts`）。
 - `knowledge_entries_fts_update` 是带版本标记的触发器（`installVersionedTrigger`，版本 2）：只在 `title`、`current_content`、`current_keywords` 真的变化时重建该条索引，改分类、版本指针或写入相同值不碰 FTS；PG 侧 `pg-fts.ts` 用同样的 `WHEN` 条件镜像。
 - 同一个端口还服务 Agent 的 Recall 工具（`port.ts:searchRecallMessages`，存储端口不决定工具准入；定时任务在工具边界按实时会话 ACL 校验明确范围）；`narratorId` 非空通过该会话的有效 refs 检索继承历史（包括尚未物化的有界 lazy lineage，own ref 优先去重），空值是显式全局能力、每条消息只返回一次。全局结果优先使用 owner 仍存在的 ref，否则选择稳定的实际可搜索历史会话作为 narratorId/title，ownerNarratorId 另保留为来源；无有效 ref 不返回不可续读的命中，原有 owner 隐藏/trace 门禁不放宽。Recall 的 roles/origins/时间过滤在 LIMIT 前覆盖 SQLite index/substring/block-only/legacy 与 PG；origin=user 不含 NULL，unknown 才表示 NULL。排序可选 relevance/newest/oldest，同值按消息 ID 稳定排序；无相关性信号时 relevance 回退最新优先。批量关键词在工具层合为一个去重列表并共享总 limit，不为每个词重复返回整份配额。`search/recall-store.ts` / `recall-reader.ts` 是有界原文与工具证据的读实现，不属于全局搜索页。
 - `search/recall-conversations.ts` 的会话发现独立于消息全文索引：按标题字面子串（ASCII 忽略大小写，其余精确匹配）和会话创建时间过滤，使用同一会话 ACL 谓词在 `LIMIT n+1` 前过滤；SQLite Worker／异步 PG 用 `(createdAt,narratorId)` 稳定翻页。列表标题最多返回 512 字符，标题筛选仍针对原值。PG 用命名异步事务段将 5 秒 SQL 超时限制在本次查询内，不改连接池的默认值。`search/recall-authority.ts` 在定时跨会话读取的前后检查创建者、来源和承载会话受众；无论是否定时，列表出结果前也会复核有限的本页与前瞻项，有一项失权就整页重试，不返回旧结果。

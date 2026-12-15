@@ -61,6 +61,7 @@ import {
 	communicationWritePredicate,
 	currentCommunicationPrincipalTx,
 } from "@server/services/narrator-communication/access";
+import { scheduleNarratorPurge } from "@server/services/narrator-purge";
 import { resetSpecImportStateCache } from "@server/services/outline/spec-import/state";
 import { invalidateTaskBackend } from "@server/services/task-source/backend";
 import { forgetTeamSessions } from "@server/services/teams/team-session-memo";
@@ -1469,8 +1470,12 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 		}
 		// 覆盖列同样取交集（快照与主库可能列数不同）
 		const incomingNarratorColumns = tableColumns(attachName, "narrators");
+		// `deleted_at` is never overwritten: an import neither deletes a session the target keeps
+		// nor brings back one it deleted (that one is being purged). A new row keeps its own
+		// tombstone, and the purge job removes it like any other deleted session.
 		const narratorColumns = tableColumns("main", "narrators").filter(
-			(name) => name !== "id" && incomingNarratorColumns.includes(name),
+			(name) =>
+				name !== "id" && name !== "deleted_at" && incomingNarratorColumns.includes(name),
 		);
 		const absentNarratorFks = absentForeignKeyColumns("narrators");
 		const columnAssignments = narratorColumns
@@ -1704,6 +1709,8 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 				Object.assign(result, transaction());
 				if (result.sessionsInserted > 0 || result.sessionsOverwritten > 0) {
 					eventBus.emit({ type: "narrator:imported" });
+					// An archive keeps a deleted session that a kept one still reads; purge it here.
+					scheduleNarratorPurge();
 				}
 				break;
 			} catch (error) {

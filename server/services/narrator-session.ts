@@ -216,6 +216,7 @@ import { deliverInjection } from "./narrator-injection";
 import { isFirstUserTurn } from "./narrator-message-count";
 import { resolveNarratorProjectId as resolveSharedNarratorProjectId } from "./narrator-project";
 import { buildEffectiveSystemPrompt, taskSectionFor } from "./narrator-prompt";
+import { recoverNarratorPurge } from "./narrator-purge";
 import type { QuestionExecutionPrincipal } from "./narrator-question-service";
 import { getNarratorMessageRefsPort } from "./narrator-refs/store";
 import {
@@ -10499,6 +10500,8 @@ export async function recoverOnStartup(
 		logger.info("Interrupted streaming blocks marked aborted on startup", {
 			count: interruptedBlocks,
 		});
+	// Deleted sessions whose history the previous process had not finished removing.
+	recoverNarratorPurge();
 	const interruptedTurns = recoverInterruptedTurns();
 	if (interruptedTurns)
 		logger.info("Runs cut off by the previous process marked interrupted", {

@@ -25,6 +25,7 @@ const realDbModule = { ...(await import("../../db")) };
 mock.module("../../db", () => ({ db, sqlite }));
 
 const { narratorService } = await import("../narrator-service");
+const { drainNarratorPurge } = await import("../narrator-purge");
 const { narratorMessageQueries } = await import("../narrator-messages");
 const {
 	ensureAllRefsMaterialized,
@@ -839,6 +840,8 @@ describe("detaching lazy forks before their ancestor disappears", () => {
 		});
 
 		await narratorService.remove("parent");
+		// The delete tombstones; the purge job removes the rows.
+		await drainNarratorPurge();
 
 		// Primary forks are independent owners; only actual subagents cascade.
 		expect(await db.query.narrators.findFirst({ where: eq(narrators.id, child.id) })).toMatchObject(

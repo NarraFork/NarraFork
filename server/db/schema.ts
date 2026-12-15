@@ -709,6 +709,14 @@ export const narrators = sqliteTable(
 		),
 		createdAt: text("created_at").notNull(),
 		updatedAt: text("updated_at").notNull(),
+		/**
+		 * Tombstone (ISO time). A delete sets it in one short transaction and the session is gone
+		 * for every user-facing read from then on (`getById`, `narratorReadableWhere`, the ACL
+		 * checks, search); `narrator-purge.ts` then deletes its history in small transactions and
+		 * the row last. Null for every live session. Model-history contract v4 skips revision
+		 * bumps on tombstoned rows, so the purge does not rewrite the dying row per deleted child.
+		 */
+		deletedAt: text("deleted_at"),
 	},
 	(table) => [
 		// NOTE: the "write audience is nested inside the read audience" rule is enforced
@@ -797,6 +805,11 @@ export const narrators = sqliteTable(
 		index("idx_narrators_addressable_parent_created")
 			.on(table.parentNarratorId, table.createdAt, table.id)
 			.where(sql`"parent_narrator_id" IS NOT NULL AND "status" IN ('idle', 'working', 'waiting')`),
+		// The purge job's queue: tombstoned sessions, oldest first. Partial, so it stays as small
+		// as the backlog and costs live-session writes nothing.
+		index("idx_narrators_deleted")
+			.on(table.deletedAt, table.id)
+			.where(sql`"deleted_at" IS NOT NULL`),
 	],
 );
 
