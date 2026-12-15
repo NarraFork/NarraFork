@@ -26,7 +26,7 @@ keywords:
   - 只读 worker
   - 增量历史
 status: draft
-verified_at: e35c1bdc9d4becb6bdd5aabf3d3b12595b2426fe
+verified_at: 93eddc434510bc53949af186902fc50247fde57f
 ---
 # 模型历史
 
@@ -44,7 +44,7 @@ verified_at: e35c1bdc9d4becb6bdd5aabf3d3b12595b2426fe
   - 队列满（上限 32）→ 503；排队超时 → `ModelHistoryTimeoutError`；取消 → 抛取消错误。
   - 旧版热重载遗留 worker 所有权无法证实 → `MODEL_HISTORY_WORKER_RESTART_REQUIRED`。
   - worker 报错只转发固定预算错误文案与标量诊断，PG 驱动错误不带连接信息。
-- 池：并发 2、不复用 worker；SQLite 整读最多重试 3 次，PG 不重试（`loadModelHistorySource`）。
+- 池：并发 2、复用 worker（空闲 60 秒，`MODEL_HISTORY_WORKER_IDLE_MS`），只有干净完成的读取把线程还回池，失败/取消/超时退役；Worker 线程缓存只读连接——SQLite 按路径 + dev/inode 校验（库文件被替换就重开），PG 按 URL，任何错误都先丢弃连接；SQLite 整读最多重试 3 次，PG 不重试（`loadModelHistorySource`）。
 - 一致性：worker 在事务快照内先读签名，再读行；读前读后合同可信性不一致则抛错、不发请求。
 - SQLite 分支在快照内只发页、不等父线程 ACK（`model-history-worker.ts:postPage`），否则父线程忙时读事务会一直钉住 WAL，检查点追不上；字节预算仍限制总量。PG 分支照旧按 ACK 背压。
 - 异步问答从可信历史行生成回执候选，按带作者或原始正文的实际 provider 投影确认 ID；单有持久消息、入箱或物化都不等于模型采用。

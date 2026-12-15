@@ -19,7 +19,8 @@ const CSS_BORDER = [
 	/^\d{1,5}(\.\d{1,4})?(px|em|rem)\s+(solid|dashed|dotted|double|none)\s+(#[0-9a-fA-F]{3,8}|[a-z]+|rgba?\([\d\s,.%/]+\)|hsla?\([\d\s,.%/degturna]+\))$/,
 ];
 
-parentPort?.once("message", async (path: string) => {
+// One path at a time; the pool reuses this thread. sanitize-html keeps no state between calls.
+parentPort?.on("message", async (path: string) => {
 	try {
 		const file = Bun.file(path);
 		if (file.size > SHARE_HTML_MAX_BYTES) throw new Error("HTML preview exceeds 1 MiB");
@@ -83,8 +84,6 @@ parentPort?.once("message", async (path: string) => {
 		parentPort?.postMessage({
 			error: error instanceof Error ? error.message : "HTML preview failed",
 		});
-	} finally {
-		parentPort?.close();
 	}
 });
 parentPort?.postMessage({ ready: true });

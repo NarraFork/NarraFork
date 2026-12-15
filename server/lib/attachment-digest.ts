@@ -10,6 +10,7 @@ import { TaskQueueError } from "./worker-runtime/queue";
 export const ATTACHMENT_DIGEST_MAX_BYTES = 2 * 1024 * 1024 * 1024;
 export const ATTACHMENT_DIGEST_TIMEOUT_MS = 90_000;
 const MAX_QUEUED_BYTES = 64 * 1024 * 1024;
+const ATTACHMENT_DIGEST_IDLE_MS = 30_000;
 
 interface DigestRequest {
 	path?: string;
@@ -41,7 +42,9 @@ function createPool() {
 		maxQueued: 8,
 		maxQueuedBytes: MAX_QUEUED_BYTES,
 		timeoutMs: ATTACHMENT_DIGEST_TIMEOUT_MS,
-		reuse: false,
+		// A thread whose last digest succeeded hashes the next one; any failure retires it.
+		reuse: true,
+		idleTimeoutMs: ATTACHMENT_DIGEST_IDLE_MS,
 		create: createDigestWorker,
 		onTaskComplete: (timing) => {
 			if (timing.totalMs > 1_000)
@@ -127,12 +130,25 @@ async function createDigestWorker(
 		timeoutMs: ATTACHMENT_DIGEST_TIMEOUT_MS,
 		sendPing: false,
 	});
+	// An idle pooled thread must not keep the process alive; a running digest holds a ref.
+	handle.resource.unref();
+	let failed = false;
 	return {
 		get closed() {
-			return handle.closed;
+			return failed || handle.closed;
 		},
 		close: () => handle.close(),
-		run: (request, task) => receiveDigest(handle, request, task.signal),
+		run: async (request, task) => {
+			handle.resource.ref();
+			try {
+				return await receiveDigest(handle, request, task.signal);
+			} catch (error) {
+				failed = true;
+				throw error;
+			} finally {
+				handle.resource.unref();
+			}
+		},
 	};
 }
 

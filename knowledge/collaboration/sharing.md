@@ -39,7 +39,7 @@ keywords:
   - 分享链接
   - preview-info
 status: draft
-verified_at: cf135939ebf92132d5a03bc18cf391d612c36614
+verified_at: 15ac8734e99e0dcdc8020dcc8510e4ae7b414d06
 ---
 # 分享
 
@@ -58,7 +58,7 @@ verified_at: cf135939ebf92132d5a03bc18cf391d612c36614
 文件分享：
 - `server/lib/shares.ts` 的分享登记在进程内存中，带过期定时器，不跨重启保留；服务启动时 `cleanupStaleShares` 清空整个分享目录（该文件内的注释与这一行为一致）。默认过期取 `settings.shares.defaultExpiryHours`，缺省 24 小时；截图预览分享用 7 天。
 - 创建时拒绝私有请求录制路径（`isPrivateRequestRecordingPath`）。创建方有 `share-file`、浏览器与 WebFetch 等工具。
-- `/api/shares/:shareId`（下载）、`/preview-info`、`/preview` 公开挂载，"分享 ID 本身就是密钥"；预览响应带 sandbox CSP、`nosniff`、`no-store`；文本预览源头限流（512KB）、HTML 预览有 1MB 输入上限与超时，渲染在 worker 中（`share-preview-html.ts`）。
+- `/api/shares/:shareId`（下载）、`/preview-info`、`/preview` 公开挂载，"分享 ID 本身就是密钥"；预览响应带 sandbox CSP、`nosniff`、`no-store`；文本预览源头限流（512KB）、HTML 预览有 1MB 输入上限与超时，渲染在 worker 中（`share-preview-html.ts`，池复用、空闲 30 秒，失败或取消的线程退役；`sharePreviewHtmlWorkerStats` 暴露计数）。
 
 ## 前端
 - `frontend/routes/shared.narrators.$shareId.tsx` → `components/public-share/PublicSharedNarratorPage.tsx`：访客页，不用全局查询缓存、不存 localStorage、不续 JWT；凭据生命周期在 `lib/public-share-session.ts`，REST 客户端在 `lib/public-share-api.ts`（`Authorization: Share <令牌>`）。
