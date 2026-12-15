@@ -140,12 +140,12 @@ self.onmessage = async (event: MessageEvent<Request | { type: "ack" }>) => {
 			const query = sqliteHistoryQuery(connection);
 			completed = {
 				...(request.previous
-					? await queryModelHistoryDelta(query, request, request.previous, sendPage)
+					? await queryModelHistoryDelta(query, request, request.previous, postPage)
 					: await queryModelHistory(
 							query,
 							request,
-							(rows) => sendPage({ type: "page", rows }),
-							(rows) => sendPage({ type: "tools", rows }),
+							(rows) => postPage({ type: "page", rows }),
+							(rows) => postPage({ type: "tools", rows }),
 						)),
 				signature,
 			};
@@ -161,12 +161,12 @@ self.onmessage = async (event: MessageEvent<Request | { type: "ack" }>) => {
 					(await tx.unsafe(postgresHistorySql(statement), parameters as string[])) as T[];
 				return {
 					...(request.previous
-						? await queryModelHistoryDelta(query, request, request.previous, postPage)
+						? await queryModelHistoryDelta(query, request, request.previous, sendPage)
 						: await queryModelHistory(
 								query,
 								request,
-								(rows) => postPage({ type: "page", rows }),
-								(rows) => postPage({ type: "tools", rows }),
+								(rows) => sendPage({ type: "page", rows }),
+								(rows) => sendPage({ type: "tools", rows }),
 							)),
 					signature,
 				};
