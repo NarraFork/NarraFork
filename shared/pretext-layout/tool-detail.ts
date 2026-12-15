@@ -4170,7 +4170,6 @@ function classifyContextAsk(
 	const toolCallsTruncated = metadata?.toolCallsTruncated === true;
 
 	const taskAlias = readLeafText(metadata?.taskAlias);
-	const executionMode = readLeafText(metadata?.executionMode);
 
 	const liveChars = isTerminalToolStatus(status)
 		? null
@@ -4179,14 +4178,6 @@ function classifyContextAsk(
 	const badges = chips([
 		chip(questions.length > 0 ? `${questions.length} questions` : "status summary", "indigo"),
 		chip(taskAlias ? `task ${taskAlias}` : undefined, "blue"),
-		chip(
-			executionMode === "primary_cached"
-				? "primary cached"
-				: executionMode === "summary_model"
-					? "summary model"
-					: undefined,
-			"teal",
-		),
 		chip(messageCount != null ? `${messageCount} msgs` : undefined, "gray"),
 		chip(contextPercent != null ? `${contextPercent}% ctx` : undefined, "cyan"),
 		chip(chunkCount != null && chunkCount > 1 ? `${chunkCount} chunks` : undefined, "gray"),

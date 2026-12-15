@@ -144,7 +144,7 @@ describe("classifyContextAsk", () => {
 		expect(body.text).toBe("中文答案。");
 	});
 
-	it("renders ContextBrief envelopes, async taskAlias, and executionMode badges alongside legacy ContextAsk", () => {
+	it("renders ContextBrief envelopes and the async taskAlias alongside legacy ContextAsk", () => {
 		const detail = classifyToolDetail({
 			...baseInput,
 			toolName: "ContextBrief",
@@ -155,11 +155,9 @@ describe("classifyContextAsk", () => {
 				target: { id: "nar_1", title: "model-runtime", status: "working" },
 				questions: ["Q one?"],
 				taskAlias: "contextbrief-model-runtime",
-				executionMode: "primary_cached",
 			},
 		});
 		expect(metaBadgeLabels(detail)).toContain("task contextbrief-model-runtime");
-		expect(metaBadgeLabels(detail)).toContain("primary cached");
 		const body = sectionBodyByLabel(detail, "result") as ToolCappedDetail;
 		expect(body.text).toBe("Primary cached brief.");
 
