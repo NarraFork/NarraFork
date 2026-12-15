@@ -4,6 +4,8 @@ export interface AgentMessageTaskSummary {
 	direction: "received" | "sent";
 	peerId: string;
 	text: string;
+	/** `text` is a preview cut by the list read; the stored assignment is longer. */
+	textTruncated: boolean;
 	receiptMessageId: string | null;
 	createdAt: string;
 }

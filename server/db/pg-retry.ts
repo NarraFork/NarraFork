@@ -19,11 +19,11 @@
  * caller decides whether "already exists" is the outcome it wanted. This function will never
  * turn a conflict into a success.
  *
- * Style continuity with `withDbRetry` (`server/lib/db-resilience.ts`): same `label` /
- * `maxRetries` surface and warn-then-error logging, but with the shorter 50/100/200 ms schedule
- * appropriate to a networked engine, full jitter, and one deliberate difference — `maxRetries`
- * here counts RETRIES AFTER the first attempt (withDbRetry's parameter counts attempts despite
- * its name), so the default 3 yields attempts 1+3 with backoffs 50, 100, 200 ms.
+ * Style continuity with `withDbRetry` (`server/lib/db-resilience.ts`): same `label` surface and
+ * warn-then-error logging. The limits differ: `withDbRetry` retries SQLite lock errors against a
+ * time budget, while `maxRetries` here counts RETRIES AFTER the first attempt with the shorter
+ * 50/100/200 ms full-jitter schedule appropriate to a networked engine, so the default 3 yields
+ * attempts 1+3 with backoffs 50, 100, 200 ms.
  */
 
 import { logger } from "../lib/logger";

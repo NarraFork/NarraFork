@@ -8,7 +8,8 @@ import {
 	unlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { isSqliteLockError, workerFailureDetails } from "./db-worker/failure";
+import { DbBusyError, runInDbRetryScope, safeDbOperationLabel } from "./db-busy";
+import { sqliteLockCode, UNCODED_LOCK_ERROR, workerFailureDetails } from "./db-worker/failure";
 import { logger } from "./logger";
 
 /**
@@ -23,59 +24,186 @@ export function sqliteErrorCode(err: unknown): string | undefined {
 }
 
 /**
- * Retry a database operation with exponential backoff.
- * Retries on transient SQLite errors (busy, locked).
+ * How long `withDbRetry` keeps retrying lock errors, and how it spaces the attempts.
+ *
+ * The budget, not an attempt count, is the limit: a burst of contention from another connection
+ * (a worker, a CLI, an overlapping process during an update handoff) lasts as long as that
+ * connection's transaction, not a fixed number of our attempts. Each attempt on the main
+ * connection can block the JS thread for up to `busy_timeout` (250 ms, `db/connection.ts`); the
+ * waits BETWEEN attempts are async and block nothing.
+ */
+export interface DbRetryPolicy {
+	/** Give up once the next wait would end past this many ms after the first attempt. */
+	readonly budgetMs: number;
+	/** The first wait's ceiling; each later ceiling doubles. */
+	readonly baseDelayMs: number;
+	/** No single wait's ceiling exceeds this. */
+	readonly maxDelayMs: number;
+}
+
+export const DEFAULT_DB_RETRY_POLICY: DbRetryPolicy = {
+	budgetMs: 8_000,
+	baseDelayMs: 25,
+	maxDelayMs: 1_000,
+};
+
+/** Time source and timer for `withDbRetry`; tests inject a fake one. */
+export interface DbRetryClock {
+	now(): number;
+	sleep(ms: number, signal?: AbortSignal): Promise<void>;
+	/** A number in [0, 1). */
+	random(): number;
+}
+
+const realClock: DbRetryClock = {
+	now: () => performance.now(),
+	sleep: (ms, signal) => sleep(ms, signal),
+	random: () => Math.random(),
+};
+
+let defaultClock: DbRetryClock = realClock;
+let defaultPolicy: DbRetryPolicy = DEFAULT_DB_RETRY_POLICY;
+
+/**
+ * Replace the clock and policy that `withDbRetry` uses when a call passes none, for tests that
+ * drive a write path to exhaustion without waiting out the real budget. `null` restores both.
+ */
+export function setDbRetryDefaultsForTests(
+	overrides: { clock?: DbRetryClock; policy?: DbRetryPolicy } | null,
+): void {
+	defaultClock = overrides?.clock ?? realClock;
+	defaultPolicy = overrides?.policy ?? DEFAULT_DB_RETRY_POLICY;
+}
+
+/**
+ * The wait after failed attempt `attempt` (1-based): exponential with "equal jitter", i.e.
+ * uniformly between half and all of `min(maxDelayMs, baseDelayMs * 2^(attempt-1))`. Half is
+ * kept so retries never collapse to zero, the other half is random so two writers that collided
+ * once do not collide again on the same schedule.
+ */
+export function nextDbRetryDelay(
+	attempt: number,
+	policy: DbRetryPolicy = DEFAULT_DB_RETRY_POLICY,
+	random: () => number = Math.random,
+): number {
+	const exponent = Math.min(Math.max(attempt, 1) - 1, 30);
+	const ceiling = Math.min(policy.maxDelayMs, policy.baseDelayMs * 2 ** exponent);
+	const r = Math.min(Math.max(random(), 0), 1);
+	return Math.round(ceiling / 2 + (ceiling / 2) * r);
+}
+
+/**
+ * Run a database operation, retrying it while it fails on lock contention.
+ *
+ * Lock errors are `SQLITE_BUSY*` / `SQLITE_LOCKED*`, raw or wrapped in Drizzle's
+ * `Failed query:` error (`sqliteLockCode`). Anything else is thrown at once, unchanged. Each
+ * attempt must be a whole transaction: a failed attempt has rolled back, so running `fn` again
+ * starts clean.
+ *
+ * Retries wait `nextDbRetryDelay` between attempts until the next wait would pass
+ * `policy.budgetMs` (8 s by default), or `maxAttempts` attempts were made when that is given.
+ * A wait that wakes late, past the budget, ends the loop too: no attempt starts after the deadline.
+ * Then it throws `DbBusyError` (`DB_BUSY`): a catalog error with a localized message, the last
+ * lock error as `cause`. The HTTP handler and the agent loop show that instead of the driver's
+ * "database is locked".
+ *
+ * Each attempt runs in a retry scope (`lib/db-busy.ts`), so lock errors inside it are not counted
+ * again as "outside retry".
  */
 export async function withDbRetry<T>(
 	fn: () => Promise<T>,
 	opts: {
 		label?: string;
-		/** Historical option name: total attempts, including the first execution. */
-		maxRetries?: number;
+		/** Optional cap on attempts, including the first. The time budget applies either way. */
+		maxAttempts?: number;
 		signal?: AbortSignal;
 		/** Existing callers retain text-only compatibility; isolated history requires result codes. */
 		retryLegacyMessages?: boolean;
+		policy?: DbRetryPolicy;
+		clock?: DbRetryClock;
 	} = {},
 ): Promise<T> {
-	const { label = "db_operation", maxRetries = 3, signal, retryLegacyMessages = true } = opts;
-	let lastError: unknown;
+	const {
+		maxAttempts,
+		signal,
+		retryLegacyMessages = true,
+		policy = defaultPolicy,
+		clock = defaultClock,
+	} = opts;
+	const operation = safeDbOperationLabel(opts.label);
+	const startedAt = clock.now();
 
-	for (let attempt = 1; attempt <= maxRetries; attempt++) {
+	for (let attempt = 1; ; attempt++) {
 		signal?.throwIfAborted();
 		try {
-			return await fn();
+			return await runInDbRetryScope({ operation, attempt }, fn);
 		} catch (err) {
-			lastError = err;
-			const msg = err instanceof Error ? err.message : String(err);
 			if (signal?.aborted) throw err;
-			const isRetryable =
-				isSqliteLockError(err) ||
-				(retryLegacyMessages &&
-					sqliteErrorCode(err) === undefined &&
-					(msg.includes("database is locked") || msg.includes("SQLITE_BUSY")));
+			const lockCode = sqliteLockCode(err, { legacyMessages: retryLegacyMessages });
+			if (lockCode === undefined) {
+				try {
+					logger.error("Database operation failed", {
+						operation,
+						attempt,
+						...workerFailureDetails(err, false),
+					});
+				} catch {
+					// Diagnostic failure must not replace the original error.
+				}
+				throw err;
+			}
 
-			const terminal = !isRetryable || attempt === maxRetries;
+			const elapsedMs = Math.round((clock.now() - startedAt) * 100) / 100;
+			const delayMs = nextDbRetryDelay(attempt, policy, () => clock.random());
+			const exhausted =
+				(maxAttempts !== undefined && attempt >= maxAttempts) ||
+				elapsedMs + delayMs > policy.budgetMs;
 			try {
 				const details = {
-					// Labels are internal operation tags, not paths or free-form error text.
-					operation: /^[a-zA-Z0-9_.:-]{1,96}$/.test(label) ? label : "db_operation",
+					operation,
 					attempt,
-					maxAttempts: maxRetries,
-					...workerFailureDetails(err, false),
+					...(maxAttempts !== undefined ? { maxAttempts } : {}),
+					errorType: workerFailureDetails(err, false).errorType,
+					code: lockCode,
+					elapsedMs,
+					budgetMs: policy.budgetMs,
+					...(exhausted ? {} : { delayMs }),
 				};
-				if (terminal) logger.error("Database operation failed", details);
+				if (exhausted) logger.error("Database operation gave up on lock contention", details);
 				else logger.warn("Database operation retrying", details);
 			} catch {
 				// Diagnostic failure must not replace the original error or suppress a retry.
 			}
-			if (terminal) throw err;
-
-			// Exponential backoff: 200ms, 400ms, 800ms
-			await sleep(200 * 2 ** (attempt - 1), signal);
+			const busy = (spentMs: number) =>
+				new DbBusyError({
+					operation,
+					attempts: attempt,
+					elapsedMs: spentMs,
+					sqliteCode: lockCode === UNCODED_LOCK_ERROR ? undefined : lockCode,
+					cause: err,
+				});
+			if (exhausted) throw busy(elapsedMs);
+			await clock.sleep(delayMs, signal);
+			// The wait is a timer on the thread that runs every synchronous SQLite call, so it can
+			// wake well after `delayMs`. Never start another attempt past the deadline.
+			const wokeAtMs = Math.round((clock.now() - startedAt) * 100) / 100;
+			if (wokeAtMs > policy.budgetMs) {
+				try {
+					logger.error("Database operation gave up on lock contention", {
+						operation,
+						attempt,
+						code: lockCode,
+						elapsedMs: wokeAtMs,
+						budgetMs: policy.budgetMs,
+						lateWakeMs: Math.round((wokeAtMs - elapsedMs - delayMs) * 100) / 100,
+					});
+				} catch {
+					// Diagnostic failure must not replace the DB_BUSY error.
+				}
+				throw busy(wokeAtMs);
+			}
 		}
 	}
-
-	throw lastError;
 }
 
 /**

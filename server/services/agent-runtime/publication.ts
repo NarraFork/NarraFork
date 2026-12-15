@@ -128,6 +128,7 @@ import {
 	PublicationStateError,
 	publicationDedupeKey,
 	publicationEventFromDedupeKey,
+	publicationOutboxEventWhere,
 	type RunPublicationStatus,
 } from "./publication-outbox";
 import {
@@ -431,7 +432,7 @@ export function createRuntimePublicationService(database: RuntimeDb) {
 					})
 					.where(
 						and(
-							eq(runtimePublicationOutbox.dedupeKey, publicationDedupeKey(publication, "terminal")),
+							publicationOutboxEventWhere(publication, ["terminal"]),
 							eq(runtimePublicationOutbox.state, "reserved"),
 						),
 					)
@@ -561,7 +562,7 @@ export function createRuntimePublicationService(database: RuntimeDb) {
 		const source = tx
 			.select({ resultRef: runtimePublicationOutbox.resultRef })
 			.from(runtimePublicationOutbox)
-			.where(eq(runtimePublicationOutbox.dedupeKey, publicationDedupeKey(run, "terminal")))
+			.where(publicationOutboxEventWhere(run, ["terminal"]))
 			.get();
 		const consumed = tx
 			.select({ sourceResultRef: runtimeAwaitedTerminalConsumptions.sourceResultRef })
@@ -745,10 +746,16 @@ export function createRuntimePublicationService(database: RuntimeDb) {
 	}
 
 	function pendingSourceQuery(run: PublicationRun) {
-		const keys = (
-			["started", "completed", "failed", "timed_out", "cancelled", "terminal"] as const
-		).map((event) => publicationDedupeKey(run, event));
-		return sql`SELECT EXISTS (SELECT 1 FROM ${runtimePublicationOutbox} WHERE ${inArray(runtimePublicationOutbox.dedupeKey, keys)}) OR EXISTS (SELECT 1 FROM ${narratorBufferedMessages} WHERE ${and(eq(narratorBufferedMessages.narratorId, run.recipientId), inArray(narratorBufferedMessages.dedupeKey, keys), ne(narratorBufferedMessages.state, "cancelled"), or(ne(narratorBufferedMessages.state, "materialized"), isNull(narratorBufferedMessages.adoptedAt)))}) AS pending`;
+		const events = [
+			"started",
+			"completed",
+			"failed",
+			"timed_out",
+			"cancelled",
+			"terminal",
+		] as const;
+		const keys = events.map((event) => publicationDedupeKey(run, event));
+		return sql`SELECT EXISTS (SELECT 1 FROM ${runtimePublicationOutbox} WHERE ${publicationOutboxEventWhere(run, events)}) OR EXISTS (SELECT 1 FROM ${narratorBufferedMessages} WHERE ${and(eq(narratorBufferedMessages.narratorId, run.recipientId), inArray(narratorBufferedMessages.dedupeKey, keys), ne(narratorBufferedMessages.state, "cancelled"), or(ne(narratorBufferedMessages.state, "materialized"), isNull(narratorBufferedMessages.adoptedAt)))}) AS pending`;
 	}
 
 	async function notifyTransfer(recipientId: string, deliveryId?: string) {

@@ -496,7 +496,11 @@ test("history retry count is bounded and cancellation during backoff does not sp
 		"self.onmessage=()=>postMessage({type:'error',message:'Model history read-only worker failed',code:'SQLITE_BUSY'});postMessage({type:'ready'});",
 	);
 	const worker = intercept((RealWorker) => new RealWorker(url));
-	await expect(load()).rejects.toMatchObject({ code: "SQLITE_BUSY" });
+	await expect(load()).rejects.toMatchObject({
+		code: "DB_BUSY",
+		sqliteCode: "SQLITE_BUSY",
+		attempts: 3,
+	});
 	expect(worker).toHaveBeenCalledTimes(3);
 	noSlots();
 	const controller = new AbortController();

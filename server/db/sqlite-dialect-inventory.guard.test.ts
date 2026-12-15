@@ -393,7 +393,10 @@ const SQLITE_ONLY_MODULES: ReadonlyMap<string, string> = new Map([
 		"server/db/legacy-request-storage.ts",
 		"finishes SQLite migration 0207's deferred column drops and clears its retained dumps",
 	],
-	["server/db/migrate.ts", "the `bun run db:migrate` entry point: opens the file and applies SQL"],
+	[
+		"server/db/offline-connection.ts",
+		"the writable connection of offline tools (`bun run db:migrate`, repair scripts): the instance lock over a local file, then `openDatabase`",
+	],
 	["server/db/ensure-columns.ts", "patches columns on SQLite databases from older versions"],
 	[
 		"server/db/alias-selector-backfill.ts",
@@ -499,7 +502,7 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/db/wal-checkpoint-loop.ts": ["driver", "pragma"],
 	"server/db/wal-checkpoint-subprocess.ts": ["driver", "pragma"],
 	"server/db/migrate-narrator-drafts.ts": ["driver"],
-	"server/db/migrate.ts": ["connectionModule"],
+	"server/db/offline-connection.ts": ["connectionModule"],
 	// Deferred half of SQLite migration 0207; rowid batches clear dumps in one ordered pass.
 	"server/db/legacy-request-storage.ts": ["driver", "pragma", "sqliteCatalog", "rowid"],
 	"server/db/run-migrations.ts": [
@@ -521,7 +524,7 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	// Shared Recall authority SQL is compiled per backend; on SQLite the handle is
 	// only passed into the worker-required read bridge, never used for inline reads.
 	"server/services/search/recall-authority.ts": ["drizzleDialect", "handle"],
-	"server/lib/db-resilience.ts": ["driver", "sqliteCli", "pragma", "sqliteCatalog", "errorCode"],
+	"server/lib/db-resilience.ts": ["driver", "sqliteCli", "pragma", "sqliteCatalog"],
 	// Finite diagnostic categories still depend on the engine's error identity, never driver text.
 	"server/lib/db-worker/failure.ts": ["errorCode"],
 	"server/lib/db-worker/storage-scan-runner.ts": ["driver", "fts5"],
