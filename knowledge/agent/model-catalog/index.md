@@ -18,7 +18,7 @@ keywords:
   - modelProtocols
   - catalog.json
 status: draft
-verified_at: 2c639f086aef21d60357f1e002e62767938833e8
+verified_at: d154cdfbc846d697f536b157d71b9e7faccdf145
 ---
 # 模型目录与来源
 

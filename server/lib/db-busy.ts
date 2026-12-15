@@ -1,0 +1,303 @@
+/**
+ * "The database is busy" as a typed error, and a record of where lock errors still happen.
+ *
+ * WHY
+ * ---
+ * A write that loses the SQLite write lock to another connection fails with the driver text
+ * "database is locked" (or, behind Drizzle, `Failed query: <SQL>`). Before this module that text
+ * went straight to the user: as an HTTP 500, as the narrator's error message, as a tool row's
+ * output. It names neither what failed nor what to do, and the Drizzle form leaks the statement.
+ *
+ * Three things live here:
+ *
+ *   - {@link DbBusyError}: what `withDbRetry` (`lib/db-resilience.ts`) throws once its time
+ *     budget for lock errors is spent, and what the HTTP handler and the agent loop turn any
+ *     remaining raw lock error into. It is a catalog error (`DB_BUSY`), so every surface shows
+ *     localized text and never the driver's.
+ *   - The retry scope: `withDbRetry` runs each attempt inside it, so a lock error raised in a
+ *     transaction can tell whether a retry loop will handle it.
+ *   - {@link recordDbLockError}: a counter and a rate-limited structured log of lock errors
+ *     OUTSIDE any retry scope, with the code, the wait and the call site, so the owner can see
+ *     which writes still hit the lock. Retried attempts are logged by `withDbRetry` itself.
+ *
+ * Nothing here retries, waits or touches a connection; the time budget is the retry loop's.
+ */
+import { AsyncLocalStorage } from "node:async_hooks";
+import { ERROR_CATALOG } from "@shared/error-catalog";
+import { sqliteLockCode } from "./db-worker/failure";
+import { AppError } from "./errors";
+import { logger } from "./logger";
+
+/** Seconds a client should wait before retrying a request that failed with `DB_BUSY`. */
+export const DB_BUSY_RETRY_AFTER_SECONDS = 2;
+
+/** Operation tags are internal identifiers, never paths or free-form error text. */
+const SAFE_OPERATION = /^[a-zA-Z0-9_.:-]{1,96}$/;
+
+export function safeDbOperationLabel(label: string | undefined): string {
+	return label && SAFE_OPERATION.test(label) ? label : "db_operation";
+}
+
+/**
+ * A database operation kept failing on lock contention and gave up.
+ *
+ * The write it wraps was rolled back (each attempt is a whole transaction), so nothing
+ * half-saved remains and the caller may try again later. `message` is the catalog's English
+ * sentence, never the driver text; the original error is kept on `cause` for logs only.
+ */
+export class DbBusyError extends AppError {
+	/** The internal operation tag, e.g. `insertMessageRef`. */
+	readonly operation: string;
+	/** Attempts made, including the first. */
+	readonly attempts: number;
+	/** Time from the first attempt to giving up. */
+	readonly elapsedMs: number;
+	/** The SQLite lock code of the last failure, e.g. `SQLITE_BUSY`. */
+	readonly sqliteCode: string | undefined;
+
+	constructor(
+		options: {
+			operation?: string;
+			attempts?: number;
+			elapsedMs?: number;
+			sqliteCode?: string;
+			cause?: unknown;
+		} = {},
+	) {
+		const entry = ERROR_CATALOG.DB_BUSY;
+		super(entry.en, entry.status, entry.code, { messageCode: "DB_BUSY" });
+		this.name = "DbBusyError";
+		this.operation = safeDbOperationLabel(options.operation);
+		this.attempts = options.attempts ?? 1;
+		this.elapsedMs = options.elapsedMs ?? 0;
+		this.sqliteCode = options.sqliteCode;
+		if (options.cause !== undefined) {
+			Object.defineProperty(this, "cause", {
+				value: options.cause,
+				enumerable: false,
+				configurable: true,
+				writable: true,
+			});
+		}
+	}
+}
+
+export function isDbBusyError(error: unknown): error is DbBusyError {
+	return error instanceof DbBusyError;
+}
+
+// ─── Retry scope ──────────────────────────────────────────────────────────────
+
+export interface DbRetryScope {
+	readonly operation: string;
+	readonly attempt: number;
+}
+
+const retryScope = new AsyncLocalStorage<DbRetryScope>();
+
+/** Run one retry attempt so lock errors inside it are known to be handled by a retry loop. */
+export function runInDbRetryScope<T>(scope: DbRetryScope, fn: () => T): T {
+	return retryScope.run(scope, fn);
+}
+
+/** The retry attempt the current code runs in, if any. */
+export function currentDbRetryScope(): DbRetryScope | undefined {
+	return retryScope.getStore();
+}
+
+// ─── Lock errors outside a retry loop ─────────────────────────────────────────
+
+/** Where a lock error outside a retry loop was observed. */
+export type DbLockErrorSource =
+	/** A main-database transaction (`db/immediate-transactions.ts`). */
+	| "transaction"
+	/** Reached the global HTTP error handler. */
+	| "http"
+	/** Ended an agent run (`agent-runtime/orchestrator.ts`). */
+	| "agent_loop"
+	/** Failed a narrator event write (`narrator-event-handler.ts`, `narrator-executor.ts`). */
+	| "event_persistence";
+
+export interface DbLockErrorStat {
+	source: DbLockErrorSource;
+	site: string;
+	code: string;
+	count: number;
+	lastAt: number;
+	maxWaitMs: number | null;
+}
+
+interface StatEntry extends DbLockErrorStat {
+	lastLoggedAt: number;
+	suppressed: number;
+}
+
+/** Bounded so a pathological stream of distinct sites cannot grow memory without limit. */
+const MAX_STAT_KEYS = 256;
+/** Each (source, site, code) logs its first error, then at most once per interval. */
+export const DB_LOCK_LOG_INTERVAL_MS = 60_000;
+
+const stats = new Map<string, StatEntry>();
+/** Errors already counted, so a boundary does not count again what a transaction counted. */
+const recorded = new WeakSet<object>();
+
+/** Frames that are database plumbing rather than the code that asked for the write. */
+const PLUMBING_FRAME =
+	/node_modules|drizzle-orm|server[\\/]lib[\\/]db-busy\.ts|server[\\/]lib[\\/]db-resilience\.ts|server[\\/]db[\\/]immediate-transactions\.ts|server[\\/]lib[\\/]sql-trace\.ts/;
+const REPO_FRAME = /(?:^|[\\/(\s])((?:server|shared)[\\/][\w./\\-]{1,160}\.tsx?):(\d{1,6})/;
+
+/**
+ * The first repository frame in a stack that is not database plumbing, as
+ * `server/services/x.ts:123`. Only the repository-relative path of our own source survives;
+ * anything else (a compiled binary's virtual path, a missing stack) reads `unknown`.
+ */
+export function dbCallSiteFromStack(stack: string | undefined): string {
+	if (!stack) return "unknown";
+	for (const line of stack.split("\n").slice(0, 40)) {
+		if (!line.includes(":") || PLUMBING_FRAME.test(line)) continue;
+		const match = REPO_FRAME.exec(line);
+		if (match) return `${match[1].replaceAll("\\", "/")}:${match[2]}`;
+	}
+	return "unknown";
+}
+
+function markRecorded(error: unknown): void {
+	let current: unknown = error;
+	for (let depth = 0; depth < 4 && current && typeof current === "object"; depth++) {
+		recorded.add(current);
+		current = (current as { cause?: unknown }).cause;
+	}
+}
+
+function wasRecorded(error: unknown): boolean {
+	let current: unknown = error;
+	for (let depth = 0; depth < 4 && current && typeof current === "object"; depth++) {
+		if (recorded.has(current)) return true;
+		current = (current as { cause?: unknown }).cause;
+	}
+	return false;
+}
+
+function stackOf(error: unknown): string | undefined {
+	try {
+		let current: unknown = error;
+		for (let depth = 0; depth < 4 && current; depth++) {
+			const stack = (current as { stack?: unknown }).stack;
+			if (typeof stack === "string" && dbCallSiteFromStack(stack) !== "unknown") return stack;
+			current = (current as { cause?: unknown }).cause;
+		}
+	} catch {
+		// Diagnostics never throw.
+	}
+	return undefined;
+}
+
+/**
+ * Count and log a lock error that no retry loop is handling. A no-op for anything that is not a
+ * lock error, for an error inside a `withDbRetry` attempt (that loop logs its own attempts), and
+ * for an error already recorded by an inner layer.
+ *
+ * Logs carry the source, the call site, the SQLite code, the attempt (always 1: nothing
+ * retries here) and the time waited, never the driver text, the statement or its parameters.
+ * Never throws.
+ */
+export function recordDbLockError(
+	error: unknown,
+	context: { source: DbLockErrorSource; waitMs?: number; now?: number },
+): void {
+	try {
+		if (currentDbRetryScope() !== undefined || wasRecorded(error)) return;
+		const code = sqliteLockCode(error, { legacyMessages: true });
+		if (!code) return;
+		markRecorded(error);
+		const site = dbCallSiteFromStack(stackOf(error) ?? new Error().stack);
+		const now = context.now ?? Date.now();
+		const waitMs =
+			context.waitMs !== undefined && Number.isFinite(context.waitMs)
+				? Math.round(context.waitMs * 100) / 100
+				: null;
+		let statSite = site;
+		if (!stats.has(`${context.source}|${statSite}|${code}`) && stats.size >= MAX_STAT_KEYS)
+			statSite = "overflow";
+		const key = `${context.source}|${statSite}|${code}`;
+		let entry = stats.get(key);
+		if (!entry) {
+			entry = {
+				source: context.source,
+				site: statSite,
+				code,
+				count: 0,
+				lastAt: now,
+				maxWaitMs: null,
+				lastLoggedAt: Number.NEGATIVE_INFINITY,
+				suppressed: 0,
+			};
+			stats.set(key, entry);
+		}
+		entry.count++;
+		entry.lastAt = now;
+		if (waitMs !== null) entry.maxWaitMs = Math.max(entry.maxWaitMs ?? 0, waitMs);
+		if (now - entry.lastLoggedAt < DB_LOCK_LOG_INTERVAL_MS) {
+			entry.suppressed++;
+			return;
+		}
+		const suppressedSinceLastLog = entry.suppressed;
+		entry.lastLoggedAt = now;
+		entry.suppressed = 0;
+		logger.warn("Database lock error outside retry", {
+			source: entry.source,
+			site: entry.site,
+			code,
+			attempt: 1,
+			waitMs,
+			count: entry.count,
+			suppressedSinceLastLog,
+		});
+	} catch {
+		// A diagnostic failure must not replace the original error.
+	}
+}
+
+/** Lock errors seen outside a retry loop since start, most frequent first. */
+export function getDbLockErrorStats(): DbLockErrorStat[] {
+	return [...stats.values()]
+		.map(({ source, site, code, count, lastAt, maxWaitMs }) => ({
+			source,
+			site,
+			code,
+			count,
+			lastAt,
+			maxWaitMs,
+		}))
+		.sort((a, b) => b.count - a.count);
+}
+
+export function resetDbLockErrorStatsForTests(): void {
+	stats.clear();
+}
+
+/**
+ * The user-facing form of a database lock failure: the error itself when it already is a
+ * {@link DbBusyError}, a new one (with the raw error as `cause`, recorded under `source`) when
+ * it is a raw lock error, and undefined for anything else.
+ */
+export function dbBusyErrorFrom(
+	error: unknown,
+	source: DbLockErrorSource,
+): DbBusyError | undefined {
+	if (error instanceof DbBusyError) return error;
+	let found: DbBusyError | undefined;
+	let current: unknown = error;
+	for (let depth = 0; depth < 4 && current && typeof current === "object"; depth++) {
+		if (current instanceof DbBusyError) {
+			found = current;
+			break;
+		}
+		current = (current as { cause?: unknown }).cause;
+	}
+	if (found) return found;
+	const code = sqliteLockCode(error, { legacyMessages: true });
+	if (!code) return undefined;
+	recordDbLockError(error, { source });
+	return new DbBusyError({ operation: source, sqliteCode: code, cause: error });
+}

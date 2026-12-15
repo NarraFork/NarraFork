@@ -128,6 +128,9 @@ function installVersionedTrigger(
 /** Bump when the envelope FTS update trigger's definition changes. */
 const NARRATOR_MESSAGES_FTS_UPDATE_VERSION = 2;
 
+/** Bump when the knowledge entry FTS update trigger's definition changes. */
+const KNOWLEDGE_ENTRIES_FTS_UPDATE_VERSION = 2;
+
 /** Characters of one block's text the block index keeps (tool results are capped earlier). */
 export const BLOCK_INDEX_MAX_CHARS = 256 * 1024;
 
@@ -759,14 +762,25 @@ export function ensureFts(
 				VALUES (NEW.rowid, NEW.title, NEW.current_content, NEW.current_keywords);
 			END
 		`);
-		sqlite.run(`
-			CREATE TRIGGER IF NOT EXISTS knowledge_entries_fts_update AFTER UPDATE ON knowledge_entries BEGIN
+		// v2: only a change to an indexed column re-indexes the entry. v1 fired on every column,
+		// so a classification, version bump or timestamp re-tokenized the whole current_content.
+		installVersionedTrigger(
+			sqlite,
+			"knowledge_entries_fts_update",
+			KNOWLEDGE_ENTRIES_FTS_UPDATE_VERSION,
+			(marker) => `
+			CREATE TRIGGER knowledge_entries_fts_update
+			AFTER UPDATE OF title, current_content, current_keywords ON knowledge_entries
+			WHEN OLD.title IS NOT NEW.title OR OLD.current_content IS NOT NEW.current_content
+				OR OLD.current_keywords IS NOT NEW.current_keywords BEGIN
+				${marker}
 				INSERT INTO knowledge_entries_fts(knowledge_entries_fts, rowid, title, current_content, current_keywords)
 				VALUES ('delete', OLD.rowid, OLD.title, OLD.current_content, OLD.current_keywords);
 				INSERT INTO knowledge_entries_fts(rowid, title, current_content, current_keywords)
 				VALUES (NEW.rowid, NEW.title, NEW.current_content, NEW.current_keywords);
 			END
-		`);
+		`,
+		);
 		sqlite.run(`
 			CREATE TRIGGER IF NOT EXISTS knowledge_entries_fts_delete AFTER DELETE ON knowledge_entries BEGIN
 				INSERT INTO knowledge_entries_fts(knowledge_entries_fts, rowid, title, current_content, current_keywords)

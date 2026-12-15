@@ -1,5 +1,6 @@
 import { parentPort, workerData } from "node:worker_threads";
-import { canWriteOptionalDiskData } from "./disk-safety";
+import { bindDiskSafetySettings, canWriteOptionalDiskData } from "./disk-safety";
+import type { DiskSafetySettings } from "./disk-safety-config";
 import { AppError } from "./errors";
 import { logger } from "./logger";
 import {
@@ -8,12 +9,14 @@ import {
 	type RecorderReply,
 } from "./request-recorder-protocol";
 import { RequestRecorderStore } from "./request-recorder-store";
-import { settings } from "./settings";
 import { TaskQueue } from "./worker-runtime/queue";
 
-const store = new RequestRecorderStore((workerData as { home: string }).home, () =>
-	canWriteOptionalDiskData((workerData as { home: string }).home),
-);
+const init = workerData as { home: string; diskSafety?: DiskSafetySettings };
+// The parent's diskSafety values, sent at start and on every `configure`. Never the settings
+// module: loading it here would re-read (and maybe rewrite) settings.json in this thread.
+let diskSafety = init.diskSafety;
+bindDiskSafetySettings(() => diskSafety);
+const store = new RequestRecorderStore(init.home, () => canWriteOptionalDiskData(init.home));
 // The sender's 64 inflight frames bound the domain mailbox; maintenance occupies at most one
 // additional entry. The common queue owns FIFO admission instead of an unbounded Promise tail.
 const ordered = new TaskQueue({
@@ -120,7 +123,7 @@ parentPort?.on("message", (message: RecorderMessage | { cancel: number }) => {
 				const started = performance.now();
 				try {
 					if (message.op.type === "configure" && message.op.diskSafety)
-						settings.diskSafety = { ...message.op.diskSafety };
+						diskSafety = { ...message.op.diskSafety };
 					if (message.op.type === "detail") {
 						// Detail starts after prior captures, but reads do not block subsequent frames.
 						query(message);

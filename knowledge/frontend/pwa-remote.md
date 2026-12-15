@@ -37,7 +37,7 @@ keywords:
   - injectSpaBaseHref
   - base href
 status: draft
-verified_at: e379608cd1cd4cad5fdff4b46dfd504d451d387d
+verified_at: d21eb6def798ac18d13ed49b1559508612a9dced
 ---
 # PWA 与远程前端
 

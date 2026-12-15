@@ -384,6 +384,32 @@ describe("VList row controller admission — actual DOM", () => {
 		expect(bodyUnmounts).toBe(0);
 	});
 
+	test("a mouse right-click opens the menu in a narrow window, where it cannot swipe", async () => {
+		mobile = true;
+		await renderRows();
+		const box = boxes()[0];
+		let event: Event | undefined;
+		await act(async () => {
+			event = dispatch(box, "contextmenu", { clientX: 200, clientY: 160, pointerType: "mouse" });
+		});
+		expect(event?.defaultPrevented).toBe(true);
+		expect(menuItem("copy")).toBeTruthy();
+	});
+
+	test("a touch long-press is left to the browser at any width", async () => {
+		for (const narrow of [true, false]) {
+			mobile = narrow;
+			await renderRows();
+			const box = boxes()[0];
+			let event: Event | undefined;
+			await act(async () => {
+				event = dispatch(box, "contextmenu", { clientX: 200, clientY: 160, pointerType: "touch" });
+			});
+			expect(event?.defaultPrevented).toBe(false);
+			expect(document.querySelectorAll(".mantine-Menu-item")).toHaveLength(0);
+		}
+	});
+
 	test("first native touch swipe force-admits the menu and preserves closing items", async () => {
 		mobile = true;
 		await renderRows();

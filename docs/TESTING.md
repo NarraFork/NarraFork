@@ -13,6 +13,17 @@
 - `bunfig.toml` 不支持 `isolate` 键，只能通过 CLI 传入；`--parallel` 隐含 `--isolate`，不要与 `--no-isolate` 并用。
 - 隔离不是万能：它救不了"文件路径写错"这类问题（见下方"源码文本守卫"）。
 
+## 复用的 Worker 与 `expect(promise).rejects`
+
+`await expect(promise).rejects/resolves` 在 bun test 里由嵌套事件循环等待。若 `promise` 要等一个**已经在运行**的 Worker（池里复用的线程、之前收过消息的线程）回消息，这个嵌套等待收不到那条消息，测试会一直挂到超时（或等到某个计时器把循环唤醒，于是拿到的是超时错误而不是 Worker 的错误）。新建的 Worker 不受影响，所以同样的写法在一次性 Worker 下能过，改成复用后才挂。
+
+诊断特征：复用池的错误路径测试在 5 秒超时、之后的测试连锁失败（spy 没还原、池被 `afterEach` 关闭）。等待复用 Worker 的失败时改用普通 `await`：
+
+```ts
+const failed = await read().catch((error: unknown) => error);
+expect(failed).toMatchObject({ code: "..." });
+```
+
 ## 源码文本守卫（`readFileSync` 类测试）
 
 约 250+ 个测试文件用 `readFileSync` / `Bun.file` 把**源码当纯文本**读进来做断言（其中约 20 个显式命名 `*.guard.test.ts`）。存在的理由是真实的：`NarratorPanel` 这类组件挂着 query、WS 订阅和滚动容器，单元测试挂载不起来；而"某段代码**不存在**"（如 vlist 之外不得静态 import vlist）本就是模块图性质，运行时观察不到。

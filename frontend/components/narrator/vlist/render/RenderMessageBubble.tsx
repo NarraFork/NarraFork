@@ -24,6 +24,7 @@ import {
 	FileReferenceScopeProvider,
 	useFileReferenceScope,
 } from "../../composer/FileReferenceScope";
+import { COMPOSER_IMAGE_HEIGHT, COMPOSER_IMAGE_MARGIN } from "../../composer/image-caption";
 import { revealComposerQuote, revealQuotedFile } from "../../composer/quote-jump";
 import { QUOTE_ROLE_ATTR } from "../../composer/quote-source-attrs";
 import { useNarratorDockContext } from "../../dock/NarratorDockContext";
@@ -43,7 +44,7 @@ import {
 	USER_INLINE_CHIP_MARGIN,
 	USER_QUOTE_CHIP_HEIGHT,
 	type UserInlineAtom,
-	type UserInlineFragment,
+	type UserInlineLine,
 } from "../measure/measure-message-bubble";
 import type { MeasuredElement, PreparedCodeBlock, PreparedFixedBlock } from "../prepared-block";
 import { typographyMetrics } from "../pretext-fonts";
@@ -679,8 +680,8 @@ const CHIP_STYLE = {
 
 /**
  * An interleaved body: text and chips at the positions the measure pass laid out, one
- * absolutely positioned line at a time. Quote chips jump to their source; attachment
- * chips open the image viewer or the file.
+ * absolutely positioned line at a time. Quote chips jump to their source and file
+ * chips open the file. Rows with images use the composer's taller thumbnail box.
  */
 function UserInlineFlow({
 	block,
@@ -700,11 +701,28 @@ function UserInlineFlow({
 	const { t } = useTranslation("narrator");
 	const dock = useNarratorDockContext();
 	const data = block.data ?? {};
-	const lines = Array.isArray(data.lines) ? (data.lines as UserInlineFragment[][]) : [];
+	const lines = Array.isArray(data.lines) ? (data.lines as UserInlineLine[]) : [];
 	const atoms = Array.isArray(data.atoms) ? (data.atoms as UserInlineAtom[]) : [];
 	const lineHeight = typeof data.lineHeight === "number" ? data.lineHeight : 20;
-	const chipTop = Math.max(0, (lineHeight - USER_INLINE_CHIP_HEIGHT) / 2);
 	const renderAtom = (atom: UserInlineAtom, width: number) => {
+		if (atom.kind === "image") {
+			const { attachment } = atom;
+			return (
+				<VListImage
+					composerThumbnail
+					media={{
+						previewUrl: attachment.previewUrl ?? undefined,
+						imageId: attachment.imageId ?? undefined,
+						filename: attachment.filename ?? undefined,
+						uploadNarratorId: attachment.uploadNarratorId ?? undefined,
+						fetchUrl: attachment.fetchUrl ?? undefined,
+					}}
+					narratorId={narratorId}
+					maxHeight={COMPOSER_IMAGE_HEIGHT}
+					displayWidth={Math.max(1, width - COMPOSER_IMAGE_MARGIN * 2)}
+				/>
+			);
+		}
 		const label = (
 			<span
 				style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}
@@ -753,28 +771,6 @@ function UserInlineFlow({
 			);
 		}
 		const attachment = atom.attachment;
-		if (atom.kind === "image") {
-			return (
-				<span style={style} title={attachment.filename ?? undefined}>
-					<span style={{ flexShrink: 0, display: "flex" }}>
-						<VListImage
-							media={{
-								previewUrl: attachment.previewUrl ?? undefined,
-								imageId: attachment.imageId ?? undefined,
-								filename: attachment.filename ?? undefined,
-								uploadNarratorId: attachment.uploadNarratorId ?? undefined,
-								fetchUrl: attachment.fetchUrl ?? undefined,
-							}}
-							narratorId={narratorId}
-							maxHeight={14}
-							displayWidth={14}
-							displayHeight={14}
-						/>
-					</span>
-					{label}
-				</span>
-			);
-		}
 		const filename = attachment.filename ?? "";
 		const open =
 			attachment.fetchUrl && onFetchAttachment
@@ -809,23 +805,30 @@ function UserInlineFlow({
 				height: block.height,
 			}}
 		>
-			{lines.map((fragments, lineIndex) => (
+			{lines.map(({ fragments, top: rowTop, height }, lineIndex) => (
 				<div
 					// biome-ignore lint/suspicious/noArrayIndexKey: lines are a stable ordered list
 					key={lineIndex}
-					style={{ position: "absolute", top: lineIndex * lineHeight, left: 0, height: lineHeight }}
+					style={{ position: "absolute", top: rowTop, left: 0, height }}
 				>
 					{fragments.map((fragment, index) => {
 						const atom = fragment.atom === undefined ? undefined : atoms[fragment.atom];
+						const image = atom?.kind === "image";
+						const fragmentHeight = image
+							? COMPOSER_IMAGE_HEIGHT
+							: atom
+								? USER_INLINE_CHIP_HEIGHT
+								: lineHeight;
+						const margin = image ? COMPOSER_IMAGE_MARGIN : atom ? USER_INLINE_CHIP_MARGIN : 0;
 						return (
 							<div
 								// biome-ignore lint/suspicious/noArrayIndexKey: fragments are a stable ordered list
 								key={index}
 								style={{
 									position: "absolute",
-									left: fragment.x + (atom ? USER_INLINE_CHIP_MARGIN : 0),
-									top: atom ? chipTop : 0,
-									height: atom ? USER_INLINE_CHIP_HEIGHT : lineHeight,
+									left: fragment.x + margin,
+									top: Math.max(0, (height - fragmentHeight) / 2),
+									height: fragmentHeight,
 									whiteSpace: "pre",
 									font: typographyMetrics().font.body,
 									color: "var(--mantine-color-text)",

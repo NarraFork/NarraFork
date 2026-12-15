@@ -142,9 +142,22 @@ export function BotChatComposer({ narratorId, roomId, replyTo, onSent }: BotChat
 			})
 		)
 			return;
+		// Chat stores Markdown and unique uploads, not positional markers. Project the
+		// authored nodes without attachments so typed look-alikes need no unescaping.
+		// Keep the complete projection above for editor history and its reference ranges.
+		const body = (
+			document?.assets.length
+				? composerDocumentText({
+						...document,
+						assets: [],
+						paragraphs: document.paragraphs.map(({ children }) => ({
+							children: children.filter((node) => node.type !== "attachment"),
+						})),
+					}).text
+				: text
+		).trim();
 		// The room's limits, checked before anything is uploaded: the server would refuse
 		// the post anyway, after the files had already gone up.
-		const body = text.trim();
 		if (body.length > CHAT_MESSAGE_MAX_CHARS) {
 			fail(t("messageTooLong", { count: CHAT_MESSAGE_MAX_CHARS }));
 			return;

@@ -52,6 +52,7 @@ test("stable cursor pages contain only sent or received tasks, regardless of whe
 		peerId: sender,
 		receiptMessageId: "receipt-34",
 		text: "Task view-34",
+		textTruncated: false,
 		createdAt: now,
 	});
 	expect(first.tasks[1]?.direction).toBe("sent");
@@ -62,6 +63,7 @@ test("stable cursor pages contain only sent or received tasks, regardless of whe
 	expect(new Set(ids).size).toBe(36);
 	expect(ids).not.toContain("not-a-participant");
 	expect(next.tasks.at(-1)?.text.length).toBe(1025);
+	expect(next.tasks.at(-1)?.textTruncated).toBe(true);
 	const other = await listAgentMessageTasks(stranger, first.nextCursor);
 	expect(other.tasks.every((t) => t.sourceMessageId === "not-a-participant")).toBe(true);
 });

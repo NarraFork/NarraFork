@@ -56,6 +56,7 @@
 	"AUTH_REQUIRED": "Sign in to continue",
 	"TOKEN_EXPIRED": "Your session expired. Sign in again.",
 	"DATABASE_READ_UNAVAILABLE": "The database is busy. Try again in a few seconds.",
+	"DB_BUSY": "The database is busy, so this action could not be completed. Try again in a few seconds.",
 	"TOKEN_INVALID": "Your sign-in is no longer valid. Sign in again.",
 	"SESSION_REVOKED": "Your session was revoked. Sign in again.",
 	"SESSION_REQUIRED": "This action requires signing in directly, not an API token",

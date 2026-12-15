@@ -67,7 +67,8 @@ const STATE_KEYS: Readonly<Record<string, readonly string[]>> = {
 	reasoning: ["translatedText", "translationGeneration", "translationParts"],
 	thinking: ["translatedText", "translationGeneration", "translationParts"],
 	review_feedback: ["applied"],
-	compact: ["status", "attempts", "mode", "error"],
+	// The context occupancy before and after is a label on the card: the model never reads it.
+	compact: ["status", "attempts", "mode", "error", "contextPercentBefore", "contextPercentAfter"],
 	segment_compact: ["status", "error"],
 	// The card's model text is the envelope's content text; these only drive its controls.
 	subagent_recovery: ["status", "mode", "resumedCount", "subagents"],
@@ -87,8 +88,11 @@ function stateKeys(element: RawElement): readonly string[] {
 	return [...(STATE_KEYS[type] ?? []), ...CARD_STATE_KEYS];
 }
 
-/** An element without its reader-only fields, and those fields (null when none). */
-function separateState(element: unknown): [unknown, Record<string, unknown> | null] {
+/**
+ * An element without its reader-only fields, and those fields (null when none): what a
+ * block's `payload` and `state` hold of it.
+ */
+export function separateState(element: unknown): [unknown, Record<string, unknown> | null] {
 	const value = record(element);
 	if (!value) return [element, null];
 	let fields: Record<string, unknown> | null = null;

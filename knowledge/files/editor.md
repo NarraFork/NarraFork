@@ -64,6 +64,7 @@ verified_at: 15ac8734e99e0dcdc8020dcc8510e4ae7b414d06
 ## 关键规则
 - 路由挂在 `/api/narrators` 下（`app.ts`）：`/capabilities`、`/info`、`/page`、`/archive`、草稿锚点 `/draft-anchors`、创建文档、`/:docId/raw-reads`、`/content`、`/uploads`（`PUT .../chunks/:seq`、`/seal`、`/commit`、`DELETE`）（`routes/editor-documents.ts`）。
 - 编码、解码、哈希在 Worker 线程里做，任务队列满返回 429 `EDITOR_BUSY`，超时 408；Worker 不可用不会回退主线程（`editor-document-jobs.ts` 的 `EditorDocumentJobs`/`admissionError`，另有 `editor-document-stream-worker.ts` 处理原始流）。
+- 后端编辑器文档任务（`editor-document-jobs.ts`）用复用的 Worker 池（空闲 30 秒）：只有 `result`/`error` 应答后干净的线程还回池，错误应答、退出、取消即退役；`raw-seal` 借用 FD，用 `fresh` 独占线程并在关 FD 前观察到退出。
 - 限额（`shared/editor-document.ts`）：文件 20MiB，传输 64MiB，元数据 32KiB，会话空闲 10 分钟，上传空闲 10s，IO 超时 30s，每会话 32 个上传，全局会话 16384（每用户 4096），并发操作 1024（每用户 128），临时空间每用户 512MiB、全局 2GiB。
 - 保存带基线哈希：磁盘内容已变则 409 `STALE_WRITE` 并保留冲突版本；位于可写根之外或需确认时先 409 `NEEDS_CONFIRMATION`，确认令牌 60s 有效（`EditorDocumentService.commitActive`）。
 - 写入结果不确定（`EditorFileChangeUncertainError`）时返回 `WRITE_RECONCILE_REQUIRED`，需要对账，不重试写入。

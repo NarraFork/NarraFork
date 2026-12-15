@@ -145,6 +145,12 @@ const skillCache = new Map<string, CachedSkill>();
 
 const SKILL_SUMMARY_REFRESH_TTL_MS = 15_000;
 const SKILL_DIRECTORY_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+/**
+ * A cache hit records its access at most this often per root. Every skill listing reads each
+ * root, so touching the row on each read made a read path write the row (with its JSON
+ * columns) for an expiry measured in days.
+ */
+const SKILL_DIRECTORY_CACHE_TOUCH_INTERVAL_MS = 60_000;
 const SKILL_CACHE_CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
 const MAX_SKILLS_PER_ROOT = 200;
 const MAX_SKILL_DESCRIPTION_CHARS = 1_000;
@@ -815,11 +821,25 @@ function nextExpiry(nowMs: number): string {
 	return new Date(nowMs + SKILL_DIRECTORY_CACHE_MAX_AGE_MS).toISOString();
 }
 
-async function touchRootCache(id: string, nowIso: string, expiresAt: string): Promise<void> {
+/** Record a cache hit, unless the row recorded one within the touch interval. */
+async function touchRootCache(
+	cache: { id: string; lastAccessedAt: string; expiresAt: string },
+	nowMs: number,
+): Promise<{ lastAccessedAt: string; expiresAt: string }> {
+	const touchedMs = Date.parse(cache.lastAccessedAt);
+	if (
+		Number.isFinite(touchedMs) &&
+		nowMs >= touchedMs &&
+		nowMs - touchedMs < SKILL_DIRECTORY_CACHE_TOUCH_INTERVAL_MS
+	)
+		return { lastAccessedAt: cache.lastAccessedAt, expiresAt: cache.expiresAt };
+	const lastAccessedAt = new Date(nowMs).toISOString();
+	const expiresAt = nextExpiry(nowMs);
 	await db
 		.update(skillDirectoryCaches)
-		.set({ lastAccessedAt: nowIso, expiresAt })
-		.where(eq(skillDirectoryCaches.id, id));
+		.set({ lastAccessedAt, expiresAt })
+		.where(eq(skillDirectoryCaches.id, cache.id));
+	return { lastAccessedAt, expiresAt };
 }
 
 async function upsertRootCache(
@@ -900,14 +920,13 @@ async function loadRootSkillSummaries(
 	const fresh = Number.isFinite(scannedAtMs) && nowMs - scannedAtMs < SKILL_SUMMARY_REFRESH_TTL_MS;
 
 	if (!options.forceRefresh && existing && existingSkills && fresh) {
-		await touchRootCache(existing.id, nowIso, expiresAt);
+		const touched = await touchRootCache(existing, nowMs);
 		return {
 			skills: existingSkills,
 			meta: {
 				...root,
 				scannedAt: existing.scannedAt,
-				lastAccessedAt: nowIso,
-				expiresAt,
+				...touched,
 				cacheHit: true,
 				refreshed: false,
 				cacheable: true,
@@ -932,10 +951,10 @@ async function loadRootSkillSummaries(
 		existingSkills &&
 		signaturesEqual(existingSignature, signature)
 	) {
+		// The signature is the stored one: only the scan time moves (it can be ~120 KB).
 		await db
 			.update(skillDirectoryCaches)
 			.set({
-				signatureJson: signature,
 				scannedAt: nowIso,
 				lastAccessedAt: nowIso,
 				expiresAt,

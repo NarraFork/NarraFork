@@ -318,6 +318,9 @@ function sandbox(options: {
 			await shutdownDbWorkerPool({ permanent: true });
 			trace.push("reader.closed");
 		},
+		stopWalCheckpointer: async () => {
+			trace.push("walCheckpointer.stop");
+		},
 		closePrefixSnapshotStore: async () => {
 			trace.push("prefixSnapshots.close");
 		},
@@ -777,6 +780,9 @@ test("late teardown buffered writes and communication reads finish before reader
 		expect(trace.indexOf("outline.replay.done")).toBeLessThan(trace.indexOf("outline.close"));
 		expect(trace.indexOf("outline.close")).toBeLessThan(closed);
 		expect(trace.indexOf("reader.closed")).toBeLessThan(trace.indexOf("prefixSnapshots.close"));
+		// The background checkpointer stops before the clean marker's TRUNCATE checkpoint.
+		expect(trace.indexOf("reader.closed")).toBeLessThan(trace.indexOf("walCheckpointer.stop"));
+		expect(trace.indexOf("walCheckpointer.stop")).toBeLessThan(trace.indexOf("clean"));
 		expect(trace.indexOf("prefixSnapshots.close")).toBeLessThan(trace.indexOf("postgres.close"));
 		expect(trace.indexOf("prefixSnapshots.close")).toBeLessThan(trace.indexOf("clean"));
 	} finally {

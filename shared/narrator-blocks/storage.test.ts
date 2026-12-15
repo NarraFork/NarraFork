@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { DecodableMessage } from "./decode";
-import { assembleContent, matchBlocks, splitEnvelope } from "./storage";
+import { assembleContent, isStateOnlyChange, matchBlocks, splitEnvelope } from "./storage";
 
 function message(
 	role: DecodableMessage["role"],
@@ -128,6 +128,18 @@ describe("block storage codec", () => {
 		const [compact] = splitEnvelope(SHAPES["running compact marker"]).blocks;
 		expect(compact.payload.raw[0]).toEqual({ type: "compact", summary: "" });
 		expect(compact.phase).toBe("open");
+	});
+
+	test("a compact's context occupancy is card state, not body", () => {
+		const marker = { type: "compact", status: "compacted", summary: "s" };
+		const labelled = { ...marker, contextPercentBefore: 80, contextPercentAfter: 20 };
+		const [block] = splitEnvelope(message("system", [labelled])).blocks;
+		expect(block.payload.raw[0]).toEqual({ type: "compact", summary: "s" });
+		expect(block.state).toEqual({
+			raw: [{ status: "compacted", contextPercentBefore: 80, contextPercentAfter: 20 }],
+		});
+		expect(block.modelText).toBeNull();
+		expect(isStateOnlyChange([marker], [labelled])).toBe(true);
 	});
 
 	test("keys stay put when the step grows, so rows keep their identity", () => {
