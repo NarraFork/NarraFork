@@ -1100,7 +1100,7 @@ export function syncEnvelope(
 			ordinal,
 			current,
 			phase,
-			id: current?.id ?? newRowId(message.narratorId, draft.key, mode),
+			id: current?.id ?? newRowId(row.narratorId, draft.key, mode),
 		};
 	});
 
@@ -1243,7 +1243,7 @@ function syncTail(
 			ordinal: tail,
 			current,
 			phase: draft.phase,
-			id: current?.id ?? newRowId(message.narratorId, key, "streaming"),
+			id: current?.id ?? newRowId(row.narratorId, key, "streaming"),
 		},
 		attempt,
 	);
