@@ -1405,13 +1405,15 @@ describe("pooled history worker reuse", () => {
 		const calls: string[] = [];
 		const spy = spyOn(workerGlobal, "Worker").mockImplementation((specifier, options) => {
 			const instance = new RealWorker(specifier, options);
-			const ref = instance.ref.bind(instance);
-			const unref = instance.unref.bind(instance);
-			spyOn(instance, "ref").mockImplementation(() => {
+			// Bun Workers support ref/unref at runtime; the DOM Worker type does not declare them.
+			const refs = instance as unknown as { ref(): void; unref(): void };
+			const ref = refs.ref.bind(instance);
+			const unref = refs.unref.bind(instance);
+			spyOn(refs, "ref").mockImplementation(() => {
 				calls.push("ref");
 				ref();
 			});
-			spyOn(instance, "unref").mockImplementation(() => {
+			spyOn(refs, "unref").mockImplementation(() => {
 				calls.push("unref");
 				unref();
 			});

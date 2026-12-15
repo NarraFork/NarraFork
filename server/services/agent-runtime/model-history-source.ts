@@ -366,7 +366,9 @@ function createHistoryPool(): WorkerPool<HistoryRead, HistoryReadResult> {
 			}
 			const { worker, handle } = connected;
 			// An idle pooled thread must not keep the process alive; a running read holds a ref.
-			worker.unref();
+			// Bun Workers support ref/unref; the DOM Worker type does not declare them.
+			const refs = worker as unknown as { ref(): void; unref(): void };
+			refs.unref();
 			let failed = false;
 			return {
 				get closed() {
@@ -374,7 +376,7 @@ function createHistoryPool(): WorkerPool<HistoryRead, HistoryReadResult> {
 				},
 				close: () => handle.close(),
 				run: async ({ backend, narratorId, options, versioned, progress, previous }, task) => {
-					worker.ref();
+					refs.ref();
 					try {
 						return await streamHistory(
 							worker,
@@ -391,7 +393,7 @@ function createHistoryPool(): WorkerPool<HistoryRead, HistoryReadResult> {
 						failed = true;
 						throw error;
 					} finally {
-						worker.unref();
+						refs.unref();
 					}
 				},
 			};

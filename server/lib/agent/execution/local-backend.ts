@@ -105,7 +105,9 @@ async function globWorker(
 	}
 	const worker = handle.resource;
 	// An idle pooled thread must not keep the process alive; a running scan holds a ref.
-	worker.unref();
+	// Bun Workers support ref/unref; the DOM Worker type does not declare them.
+	const refs = worker as unknown as { ref(): void; unref(): void };
+	refs.unref();
 	// Only a scan that answered with matches returns this thread to the pool.
 	let failed = false;
 	return {
@@ -117,7 +119,7 @@ async function globWorker(
 			URL.revokeObjectURL(url);
 		},
 		run(request, { signal }) {
-			worker.ref();
+			refs.ref();
 			return new Promise<GlobMatches>((resolveResult, reject) => {
 				const finish = (result?: GlobMatches, error?: unknown) => {
 					clearTimeout(timer);
@@ -125,7 +127,7 @@ async function globWorker(
 					worker.onmessage = null;
 					worker.onerror = null;
 					worker.removeEventListener("close", exited);
-					worker.unref();
+					refs.unref();
 					if (result) resolveResult(result);
 					else {
 						failed = true;
