@@ -83,6 +83,10 @@ const RAW_BODY_ACCESS: Record<string, { count: number; why: string }> = {
 		count: 2,
 		why: "PG compact epoch-only projection, whose column is the body",
 	},
+	"server/services/context-update-detail.ts": {
+		count: 2,
+		why: "PG-only size check and read of one notice row bounded at 64 KiB, whose column is the body",
+	},
 	"server/lib/db-worker/recall-pg-message-reader.ts": {
 		count: 2,
 		why: "PG-only bounded raw TEXT body/byte admission; JSON codec projection runs in an isolated Worker (escaped NUL is not jsonb-compatible)",

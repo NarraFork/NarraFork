@@ -45,6 +45,7 @@ import { Box } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
 import type { FileTarget } from "@shared/file-reference";
 import { type ReactNode, useCallback, useState } from "react";
+import type { InspectContent } from "../content/content-inspect";
 import { useRenderInteractive } from "../lod/RenderLodCtx";
 import type { MessageContextMenuActions } from "../message/MessageContextMenuCtx";
 import {
@@ -111,8 +112,9 @@ export interface VListRowInteractionProps {
 	 * that speak FOR somebody (a system injection) rather than run a tool. Present →
 	 * an inspect item opens the generic ContentInspector with this exact text; absent
 	 * → the item is hidden. Independent of `toolUseId` (which drives the tool dump).
+	 * With `contextUpdate`, the inspector reads that row's full text when it opens.
 	 */
-	inspectContent?: { title: string; text: string };
+	inspectContent?: InspectContent;
 	/** Row body (the pure renderer's output). */
 	children: ReactNode;
 	/**
