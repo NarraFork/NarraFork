@@ -954,7 +954,8 @@ export function narratorReadableSqlFragment(
 ): { sql: string } | null {
 	if (isAdmin) return null;
 	// Built from the same two helpers the Drizzle predicate uses, so the two surfaces
-	// cannot drift. A tombstoned row, or one judged on a tombstoned root, is never readable. Every `?` is the requesting user id; callers must bind exactly
+	// cannot drift. A tombstoned row, or one judged on a tombstoned root, is never readable.
+	// Every `?` is the requesting user id; callers must bind exactly
 	// `narratorReadableSqlParamCount()` of them (search derives the count from the text
 	// rather than hard-coding it, which keeps later parameters from shifting).
 	return {
