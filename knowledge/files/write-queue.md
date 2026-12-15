@@ -85,6 +85,7 @@ Write/Edit/StructSed/GenUI 等改文件的工具、编辑器保存和回退都�
 - 改历史状态或写入结果枚举：`shared/file-change-protocol.ts`、`file-change-apply-result.ts`、证据表、回退对 `unknown` 的处理一起改。
 - 改队列限额：回退事务、编辑器保存、技能创建共用同一队列；`file-write-queue.test.ts` 覆盖 FIFO、取消、超时、热重载共享。
 - `file-change-runtime.test.ts`、`file-change-runtime-default.test.ts` 守着“本机不发布 blob、不读内容、重放受阻”的约束；改 `historyEnabled` 判定前先读它们。
+- 磁盘安全阈值由 `disk-safety.ts:diskSafetySettings()` 读取并夹紧：主线程读设置单例绑定的实时 `settings.diskSafety`，Worker 读父线程传入的副本（请求录制 Worker 从 `workerData` 和 `configure` 取，生图落盘 Worker 随请求带），未绑定时用 `DEFAULT_DISK_SAFETY`。该模块不 import 设置，好让写盘 Worker 不加载设置单例。
 - 磁盘安全探测（`server/lib/agent/disk-safety.ts`）只覆盖本机卷：HOME 始终参与探测与 critical 阻断（远端调用的历史与结果也存在本机），但纯远端调用不把主机数据目录的低空间写进工具结果，只留 `remote-home:` 节流日志；远端设备自身磁盘是已知缺口，别拿主机读数去提示模型。
 - 不变量：磁盘结果与历史状态互相独立；历史准备失败不能让写入失败；同一 attempt 不重试变更。
 

@@ -1957,6 +1957,18 @@ export function publishNarratorCreated(narrator: typeof narrators.$inferSelect):
 	});
 }
 
+/** A narrator row as the relational query returns it, every column read. */
+type NarratorRow = typeof narrators.$inferSelect;
+
+/** A `columns:` selection over `narrators` for {@link narratorService.getColumns}. */
+export type NarratorColumnSelection = { readonly [K in keyof NarratorRow]?: true };
+
+/** What {@link narratorService.getColumns} returns: the selected columns and `id`. */
+export type NarratorColumns<C extends NarratorColumnSelection> = Pick<
+	NarratorRow,
+	Extract<keyof C, keyof NarratorRow> | "id"
+>;
+
 export const narratorService = {
 	// ── Core CRUD ──────────────────────────────────────────────────────────────
 
@@ -2280,7 +2292,7 @@ export const narratorService = {
 							},
 							{ behavior: "immediate" },
 						),
-					{ label: "narrator.createSubagent", maxRetries: 5 },
+					{ label: "narrator.createSubagent" },
 				);
 
 				publishCommunicationChanged([id, input.parentNarratorId]);
@@ -2653,6 +2665,26 @@ export const narratorService = {
 			);
 		}
 		return narrator;
+	},
+
+	/**
+	 * {@link getById} for internal callers that need a few columns, not the wide row: only
+	 * `columns` (and `id`) cross from the read worker and get decoded, so a hot path that
+	 * needs no prompt, summary or usage snapshot does not copy and parse them. Always a
+	 * fresh read: a configuration change is seen by the next call. Same NotFoundError.
+	 */
+	async getColumns<const C extends NarratorColumnSelection>(
+		id: string,
+		columns: C,
+		readBudget: NarratorSurfaceReadBudget = {},
+	): Promise<NarratorColumns<C>> {
+		const selection: NarratorColumnSelection = { ...columns, id: true };
+		const narrator = await readQueryFirst(
+			db.query.narrators.findMany({ limit: 1, columns: selection, where: eq(narrators.id, id) }),
+			narratorSurfaceReadOptions(readBudget),
+		);
+		if (!narrator) throw new NotFoundError("Narrator", id);
+		return narrator as unknown as NarratorColumns<C>;
 	},
 
 	// ── Named narrators (handle-based @mention targets) ─────────────────────────

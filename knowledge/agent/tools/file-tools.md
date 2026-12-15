@@ -41,7 +41,7 @@ keywords:
   - 结构化编辑
   - line-endings
 status: draft
-verified_at: 25b3d54fc7e185f252f9162708ee7e97103faa7b
+verified_at: d154cdfbc846d697f536b157d71b9e7faccdf145
 ---
 # 文件工具
 
@@ -57,7 +57,7 @@ verified_at: 25b3d54fc7e185f252f9162708ee7e97103faa7b
 - Grep：基于 ripgrep，输出模式 `content` / `files_with_matches`（默认）/ `count`，`head_limit` + `offset` 分页，原始输出上限 10MB 后截断并提示收窄范围；`path` 为 `spec://` 时搜索规格虚拟文件。
 - StructView（`struct-view/`）：只读结构视图，模式有 outline、extract、print、enclosing、api、imports、tree、refs、calls、report、landmarks、interface、usages、find、stash；只有 `find` 是仓库级（`REPO_MODES`），其他需要 `file_path`。文件上限 4MB、输出上限 60000 字符（`constants.ts`）。
 - StructSed（`struct-sed/`）：按符号（`Class.method`、`name#2`）或行/正则地址做 replace / substitute / delete / insert / append / copy / move；可经 stash 跨文件搬运代码而不经过对话，`delete` 可用 `from_stash` 作范围；文件上限 2,000,000 字节，预览最多 80 行（`commands.ts`）。
-- 结构解析内核 `structural/`：先注册 tree-sitter 提供者，再注册启发式提供者作为兜底，`resolveProvider` 按注册顺序选择（`structural/index.ts`）；tree-sitter 语法包按需下载（`grammar-store.ts`）。
+- 结构解析内核 `structural/`：先注册 tree-sitter 提供者，再注册启发式提供者作为兜底，`resolveProvider` 按注册顺序选择（`structural/index.ts`）；tree-sitter 语法包按需下载（`grammar-store.ts`，缓存目录取自 `getNarraforkHome()` 而非设置模块，结构分析 Worker 因此不加载设置单例）。
 
 ## 从哪读起
 - `server/lib/agent/tools/edit.ts:findReplaceMatch`、`replace`

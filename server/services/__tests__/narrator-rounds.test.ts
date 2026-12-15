@@ -132,6 +132,50 @@ describe("listNarratorRounds", () => {
 		expect(rounds[1]).toMatchObject({ seq: 4, userText: "再加测试" });
 	});
 
+	test("索引和悬停预览优先显示用户正文，纯引用或超长引用退回标签，不泄露锚点", async () => {
+		const quote = `> [quote] 录制实际数据量 @@m:abcd\n> ${"引用".repeat(120)}\n>\n> 下一行\n\n`;
+		const cases = [
+			[`${quote}请修复  预览`, "请修复 预览"],
+			[`之前\n${quote}之后`, "之前 之后"],
+			[`${quote}> [quote] 第二处 @@t:tool1\n> 第二段\n\n检查这里`, "检查这里"],
+			[quote, "录制实际数据量"],
+			[`> [quote] 片段 @@t:tool1\n> ${"字".repeat(2000)}\n\n结尾`, "片段"],
+			["> 普通 Markdown 引用\n\n原文", "> 普通 Markdown 引用 原文"],
+			["> [quote] 字面量\n不是引用", "> [quote] 字面量 不是引用"],
+		];
+		for (const [i, [text]] of cases.entries()) {
+			insertMessage({ seq: i + 1, role: "user", text, createdAt: NOW });
+		}
+		const { rounds } = await listNarratorRounds(NARRATOR, { limit: 20 });
+		const previews = await listNarratorRoundPreviews(NARRATOR, { fromSeq: 1, toSeq: cases.length });
+		for (const rows of [rounds, previews]) {
+			expect(rows.map((row) => row.userText)).toEqual(cases.map(([, expected]) => expected));
+		}
+	});
+
+	test("第二个引用头被截断时保留首个标签，完整的字面量标题仍显示", async () => {
+		const first = "> [quote] First @@m:first1\n> ";
+		const second = "> [quote] Second @@m:second1";
+		for (const [i, limit] of [
+			ROUND_USER_TEXT_MAX_CHARS,
+			ROUND_PREVIEW_USER_TEXT_MAX_CHARS,
+		].entries()) {
+			const filler = "字".repeat(limit + 1024 - first.length - second.length - 2);
+			const prefix = `${first}${filler}\n\n${second}`;
+			insertMessage({
+				role: "user",
+				seq: i + 1,
+				createdAt: NOW,
+				text: `${prefix}\n> 第二段\n\n请比较`,
+			});
+			insertMessage({ role: "user", seq: i + 3, createdAt: NOW, text: prefix });
+		}
+		const { rounds } = await listNarratorRounds(NARRATOR, { limit: 10 });
+		const previews = await listNarratorRoundPreviews(NARRATOR, { fromSeq: 1, toSeq: 4 });
+		expect(rounds.map((row) => row.userText)).toEqual(["First", "First", second, "First"]);
+		expect(previews.map((row) => row.userText)).toEqual(["请比较", "First", second, second]);
+	});
+
 	test("⚠️ origin=system 的 role=user 不切轮", async () => {
 		insertMessage({
 			role: "user",

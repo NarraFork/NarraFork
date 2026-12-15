@@ -4,6 +4,7 @@ import { lstat, open, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parentPort } from "node:worker_threads";
 import type { FileChangeBlobRef, FileChangeState } from "../../shared/file-change-protocol";
+import { resolveLocalPathIdentity } from "../lib/agent/execution/local-path-identity";
 import { FileChangeBlobStore } from "./file-change-blob-store";
 import { localDirectoryIdentity, localObjectIdentity } from "./file-change-local-io";
 
@@ -82,11 +83,12 @@ if (port) {
 
 async function canonicalPath(path: string, signal: AbortSignal): Promise<string> {
 	signal.throwIfAborted();
-	// Match backend semantics for Bun's POSIX backslash realpath bug without loading
-	// the backend/settings dependency graph in every ordinary fingerprint worker.
+	// Match backend semantics for Bun's POSIX backslash realpath bug. The helper is the backend's
+	// own, kept in a module that does not load the backend or settings graph into this worker.
 	if (process.platform !== "win32" && path.includes("\\")) {
-		const { localBackend } = await import("../lib/agent/execution/local-backend");
-		return (await localBackend.resolvePathIdentity(path, { signal })).canonicalPath;
+		const { canonicalPath } = await resolveLocalPathIdentity(path);
+		signal.throwIfAborted();
+		return canonicalPath;
 	}
 	return realpath(path);
 }

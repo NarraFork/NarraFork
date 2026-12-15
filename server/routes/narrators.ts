@@ -143,9 +143,11 @@ import { readMessageLanguagePreferences } from "../lib/message-language-read";
 import { buildRuntimeModelSummary } from "../lib/model-runtime";
 import {
 	getAuthorizedNarrator,
+	getAuthorizedNarratorGate,
 	narratorPrincipalOf,
 	requireAccessToNarratorRow,
 	requireNarratorAccess,
+	requireNarratorGateAccess,
 	requireOwningNarratorAccess,
 } from "../lib/narrator-access";
 import { resolveNarratorAudiences } from "../lib/narrator-audiences";
@@ -1018,7 +1020,7 @@ function unarchiveAsCaller(c: Context, id: string) {
 }
 
 narratorRoutes.use("/:id/buffer/:mid/edit", async (c, next) => {
-	await requireNarratorAccess(c, c.req.param("id"), "write");
+	await requireNarratorGateAccess(c, c.req.param("id"), "write");
 	// Refused before any lease work; the general gate below repeats it.
 	await assertCanDriveTeamCoordinator(c.req.param("id"), narratorPrincipalOf(c));
 	if (c.req.method === "DELETE") return next();
@@ -1038,7 +1040,7 @@ narratorRoutes.use("/:id/buffer/:mid", async (c, next) => {
 	if (c.req.method !== "PATCH") return next();
 	const id = c.req.param("id");
 	const messageId = c.req.param("mid");
-	await requireNarratorAccess(c, id, "write");
+	await requireNarratorGateAccess(c, id, "write");
 	await assertCanDriveTeamCoordinator(id, narratorPrincipalOf(c));
 	const rawToken = c.req.header("X-Buffer-Edit-Token");
 	const parsed =
@@ -1317,7 +1319,7 @@ narratorRoutes.use("/:id/*", async (c, next) => {
 		c.req.method === "GET" || READ_ONLY_WRITE_SUBPATHS.has(subPath)
 			? ("read" as const)
 			: ("write" as const);
-	await requireNarratorAccess(c, id, need);
+	await requireNarratorGateAccess(c, id, need);
 	if (
 		need === "write" &&
 		!COORDINATOR_UNGATED_WRITE_SUBPATHS.has(subPath) &&
@@ -1387,7 +1389,7 @@ narratorRoutes.get("/:id/submissions/:clientSubmissionId", async (c) => {
 narratorRoutes.route("/:id/file-references", fileReferenceRoutes);
 narratorRoutes.route("/:id/request-recordings", requestRecordingRoutes);
 
-// The /:id/* middleware above enforces requireNarratorAccess(..., "read").
+// The /:id/* middleware above enforces requireNarratorGateAccess(..., "read").
 narratorRoutes.get("/:id/context-composition", async (c) => {
 	return c.json(await getNarratorContextComposition(c.req.param("id"), c.req.raw.signal));
 });
@@ -1696,8 +1698,8 @@ narratorRoutes.get("/", async (c) => {
 	//
 	// The visibility predicate is pushed into SQL rather than applied to the fetched
 	// page: filtering afterwards would break `LIMIT limit + 1` as the "hasMore"
-	// signal and make `totalCount` count narrators the caller cannot see. Returns
-	// undefined for admins, which `and(...)` treats as no extra restriction.
+	// signal. Returns undefined for admins, which `and(...)` treats as no extra
+	// restriction.
 	const principal = narratorPrincipalOf(c);
 	// Only the session lists render child rows. Filtered requests must match each row independently.
 	const grouped =
@@ -1760,7 +1762,7 @@ narratorRoutes.get("/", async (c) => {
 		const viewedIds = getNarratorIdsWithPresence();
 		if (viewedIds.size === 0) {
 			// No narrators have viewers — return empty result
-			return c.json({ items: [], hasMore: false, nextCursor: null, totalCount: 0 });
+			return c.json({ items: [], hasMore: false, nextCursor: null });
 		}
 		conditions.push(sql`${narrators.id} IN ${[...viewedIds]}`);
 	}
@@ -1802,23 +1804,17 @@ narratorRoutes.get("/", async (c) => {
 
 	const whereClause = cursorWhere ? and(baseWhere, cursorWhere) : baseWhere;
 
-	const [list, countResult] = await Promise.all([
-		readQuery(
-			db
-				.select(narratorListColumns)
-				.from(narrators)
-				.where(whereClause)
-				.orderBy(orderFn(column), orderFn(narrators.id))
-				.limit(limit + 1),
-			{ ...readOptions, diagnosticSource: "narrators.list.page", maxRows: limit + 1 },
-		),
-		readQuery(db.select({ count: sql<number>`count(*)` }).from(narrators).where(baseWhere), {
-			...readOptions,
-			diagnosticSource: "narrators.list.total",
-			maxRows: 1,
-		}),
-	]);
-	const totalCount = countResult[0]?.count ?? 0;
+	// One page plus one row decides `hasMore`. No total: a `count(*)` with the permission
+	// EXISTS walked every visible primary session on each list request, and no client shows it.
+	const list = await readQuery(
+		db
+			.select(narratorListColumns)
+			.from(narrators)
+			.where(whereClause)
+			.orderBy(orderFn(column), orderFn(narrators.id))
+			.limit(limit + 1),
+		{ ...readOptions, diagnosticSource: "narrators.list.page", maxRows: limit + 1 },
+	);
 
 	const hasMore = list.length > limit;
 	const rawItems = hasMore ? list.slice(0, limit) : list;
@@ -1957,7 +1953,7 @@ narratorRoutes.get("/", async (c) => {
 		}),
 	}));
 
-	return c.json({ items, hasMore, nextCursor, totalCount });
+	return c.json({ items, hasMore, nextCursor });
 });
 
 /**
@@ -2410,7 +2406,7 @@ narratorRoutes.get("/:id", async (c) => {
 					.then((result) => result.inheritance)
 					.catch(() => undefined)
 			: undefined;
-	await requireNarratorAccess(c, id, "read");
+	await requireNarratorGateAccess(c, id, "read");
 	const elapsedMs = Math.round(performance.now() - started);
 	if (elapsedMs >= 250)
 		logger.warn("Slow narrator detail hydration", { narratorId: id, elapsedMs, messageCount });
@@ -2441,7 +2437,7 @@ narratorRoutes.get("/:id", async (c) => {
 narratorRoutes.get("/:id/git/summary", async (c) => {
 	const id = c.req.param("id");
 	const narrator =
-		getAuthorizedNarrator(c, id, "read") ?? (await requireNarratorAccess(c, id, "read"));
+		getAuthorizedNarratorGate(c, id, "read") ?? (await requireNarratorGateAccess(c, id, "read"));
 	const summary = await getNarratorGitSummary(
 		id,
 		narrator.workspaceRevision,
@@ -2451,7 +2447,7 @@ narratorRoutes.get("/:id/git/summary", async (c) => {
 		if (c.req.raw.signal.aborted) throw catalogError("GIT_REQUEST_CANCELLED");
 		throw error;
 	});
-	await requireNarratorAccess(c, id, "read");
+	await requireNarratorGateAccess(c, id, "read");
 	return c.json(summary);
 });
 
@@ -2463,7 +2459,7 @@ narratorRoutes.get("/:id/git/summary", async (c) => {
  */
 narratorRoutes.get("/:id/tasks/current", async (c) => {
 	const id = c.req.param("id");
-	getAuthorizedNarrator(c, id, "read") ?? (await requireNarratorAccess(c, id, "read"));
+	getAuthorizedNarratorGate(c, id, "read") ?? (await requireNarratorGateAccess(c, id, "read"));
 	const source = await taskSourceForNarrator(id);
 	// One read of the tasks; an unreadable source shows nothing rather than failing the bar.
 	const view = await source.statusBar(c.get("user").sub).catch(() => null);
@@ -2491,7 +2487,7 @@ narratorRoutes.get("/:id/panel-state", async (c) => {
 		},
 		{ signal: c.req.raw.signal },
 	);
-	await requireNarratorAccess(c, id, "read");
+	await requireNarratorGateAccess(c, id, "read");
 	return c.json(result);
 });
 
@@ -2558,6 +2554,7 @@ narratorRoutes.put("/:id/draft", async (c) => {
 		parsed.data.sourceId,
 		parsed.data.fileReferences,
 		parsed.data.composerDocument,
+		parsed.data.baseRevision,
 	);
 
 	broadcastToUser(userId, {
@@ -2571,6 +2568,7 @@ narratorRoutes.put("/:id/draft", async (c) => {
 		updatedAt: update.updatedAt,
 		updatedBy: update.updatedBy,
 		sourceId: update.sourceId,
+		continues: update.continues,
 	});
 	await syncNarratorDraftToRecentTabs(userId, id, {
 		promote: !update.previousHasDraft && update.hasDraft,
@@ -2611,6 +2609,7 @@ narratorRoutes.post("/:id/draft/restore", async (c) => {
 		updatedAt: update.updatedAt,
 		updatedBy: update.updatedBy,
 		sourceId: update.sourceId,
+		continues: update.continues,
 	});
 	await syncNarratorDraftToRecentTabs(userId, id, {
 		promote: !update.previousHasDraft && update.hasDraft,
@@ -4621,7 +4620,7 @@ narratorRoutes.get("/:id/pretext-document", async (c) => {
 	// (rebuilding unpinned pages on drift). A second comparison here only reopened a
 	// window in which any unrelated write on a live narrator turned a good page into
 	// a 409, so this read is just the existence check.
-	await requireNarratorAccess(c, id, "read");
+	await requireNarratorGateAccess(c, id, "read");
 	const narratorMeta = await readQueryFirst(
 		db.query.narrators.findMany({ limit: 1, where: eq(narrators.id, id), columns: { id: true } }),
 		narratorSurfaceReadOptions({ signal: c.req.raw.signal }),
@@ -4858,7 +4857,7 @@ narratorRoutes.get("/:id/tool-calls/:toolUseId/file-edit-preview", async (c) => 
 	const preview = await getToolEditPreview(row, c.req.raw.signal);
 	// Blob/git IO yields: a revoked narrator ACL or message ref must not leak a
 	// response that was authorized before that asynchronous read began.
-	await requireNarratorAccess(c, c.req.param("id"), "read");
+	await requireNarratorGateAccess(c, c.req.param("id"), "read");
 	await narratorService.getToolCallPreviewMetadata(c.req.param("id"), row.toolUseId, {
 		toolCallId: row.id,
 		messageId: row.messageId,
@@ -4871,7 +4870,7 @@ narratorRoutes.get("/:id/tool-calls/:toolUseId/file-edit-preview", async (c) => 
 // repeat, so callers may pin the actual tool row or containing message.
 narratorRoutes.get("/:id/tool-calls/:toolUseId/input-document", async (c) => {
 	const narratorId = c.req.param("id");
-	await requireNarratorAccess(c, narratorId, "read");
+	await requireNarratorGateAccess(c, narratorId, "read");
 	const reference = parseHistoricalWriteDocumentReference(c.req.query());
 	const ref = await toolInputStreamSource.ensureWriteDocumentSource(
 		narratorId,
@@ -4879,7 +4878,7 @@ narratorRoutes.get("/:id/tool-calls/:toolUseId/input-document", async (c) => {
 		reference,
 		c.req.raw.signal,
 	);
-	await requireNarratorAccess(c, narratorId, "read");
+	await requireNarratorGateAccess(c, narratorId, "read");
 	c.header("Cache-Control", "no-store");
 	return c.json(ref);
 });
@@ -4895,7 +4894,7 @@ narratorRoutes.get("/:id/text-documents/:refId", async (c) => {
 		c.req.raw.signal,
 	);
 	// The existing /:id/* gate applies first; re-check ACL after async disk reads.
-	await requireNarratorAccess(c, narratorId, "read");
+	await requireNarratorGateAccess(c, narratorId, "read");
 	c.header("Cache-Control", "no-store");
 	return c.json(range);
 });
@@ -4930,7 +4929,7 @@ narratorRoutes.get("/:id/compact/:messageId/live", async (c) => {
 	const thinkingOffset = parseOffset("thinkingOffset");
 	const streamVersion =
 		c.req.query("streamVersion") === undefined ? undefined : parseOffset("streamVersion");
-	await requireNarratorAccess(c, narratorId, "read");
+	await requireNarratorGateAccess(c, narratorId, "read");
 	if (liveCompactProgress.get(messageId)?.narratorId !== narratorId) {
 		return c.json({ error: "Compact is no longer running", code: "COMPACT_NOT_RUNNING" }, 409);
 	}
@@ -5025,7 +5024,7 @@ narratorRoutes.get("/:id/compact/:messageId", async (c) => {
 	const detail = await narratorService
 		.readCompactSummaryDetail(narratorId, messageId, signal)
 		.finally(async () => {
-			if (!signal.aborted) await requireNarratorAccess(c, narratorId, "read");
+			if (!signal.aborted) await requireNarratorGateAccess(c, narratorId, "read");
 		});
 	return c.json(detail);
 });
@@ -5038,7 +5037,7 @@ narratorRoutes.get("/:id/context-updates/:messageId", async (c) => {
 		return c.json(await readContextUpdateDetail(narratorId, c.req.param("messageId"), signal));
 	} finally {
 		// Rechecked after the read, as for the compact detail: access may have changed.
-		if (!signal.aborted) await requireNarratorAccess(c, narratorId, "read");
+		if (!signal.aborted) await requireNarratorGateAccess(c, narratorId, "read");
 	}
 });
 
@@ -5530,7 +5529,7 @@ narratorRoutes.get("/:id/segment-compact/:messageId", async (c) => {
 	const detail = await narratorService
 		.readSegmentCompactSummaryDetail(narratorId, messageId, signal)
 		.finally(async () => {
-			if (!signal.aborted) await requireNarratorAccess(c, narratorId, "read");
+			if (!signal.aborted) await requireNarratorGateAccess(c, narratorId, "read");
 		});
 	return c.json(detail);
 });
@@ -7201,7 +7200,7 @@ narratorRoutes.post("/:id/questions/:questionId/supplement", async (c) => {
 	const userId = c.get("user").sub;
 	const locale = (await getUserLanguage(userId)) as Locale;
 	// Last await before deciding: the gate ran before the body arrived.
-	await requireNarratorAccess(c, narratorId, "write");
+	await requireNarratorGateAccess(c, narratorId, "write");
 	const result = await supplementAsyncQuestion(questionId, {
 		signal: c.req.raw.signal,
 		narratorId,
@@ -7245,7 +7244,7 @@ narratorRoutes.post("/:id/questions/:questionId/answer", async (c) => {
 
 	const locale = (await getUserLanguage(userId)) as Locale;
 	// Last await before deciding: the gate ran before the body arrived.
-	await requireNarratorAccess(c, narratorId, "write");
+	await requireNarratorGateAccess(c, narratorId, "write");
 	const result = await answerAsyncQuestion(questionId, {
 		signal: c.req.raw.signal,
 		narratorId,
@@ -7283,7 +7282,7 @@ narratorRoutes.post("/:id/questions/:questionId/dismiss", async (c) => {
 
 	const locale = (await getUserLanguage(userId)) as Locale;
 	// Last await before deciding (the gate ran before the request was read).
-	await requireNarratorAccess(c, narratorId, "write");
+	await requireNarratorGateAccess(c, narratorId, "write");
 	const result = await dismissAsyncQuestion(questionId, {
 		userId,
 		locale,
@@ -7321,7 +7320,7 @@ narratorRoutes.post("/:id/questions/:questionId/ignore", async (c) => {
 
 	const locale = (await getUserLanguage(userId)) as Locale;
 	// Last await before deciding (the gate ran before the request was read).
-	await requireNarratorAccess(c, narratorId, "write");
+	await requireNarratorGateAccess(c, narratorId, "write");
 	const result = await ignoreAsyncQuestion(questionId, {
 		userId,
 		locale,
@@ -8142,7 +8141,7 @@ narratorRoutes.get("/:id/permission-file-preview", async (c) => {
 narratorRoutes.get("/:id/message-tasks", async (c) => {
 	const id = c.req.param("id");
 	// Reserved collection segments skip the router's generic /:id/* gate.
-	if (!getAuthorizedNarrator(c, id, "read")) await requireNarratorAccess(c, id, "read");
+	if (!getAuthorizedNarratorGate(c, id, "read")) await requireNarratorGateAccess(c, id, "read");
 	const { listAgentMessageTasks } = await import("../services/agent-message-task-view");
 	c.header("Cache-Control", "private, no-store");
 	return c.json(await listAgentMessageTasks(id, c.req.query("cursor"), c.req.raw.signal));

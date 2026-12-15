@@ -631,6 +631,25 @@ test("legacy addImages/addTextFiles keep category filtering, GIF bypass and sync
 	expect(notify).not.toHaveBeenCalled();
 });
 
+test("a mixed clipboard selection rejects the whole batch if one image exceeds the ingest budget", async () => {
+	const cancel = mock(() => {});
+	captureInsertion = () => ({ restore: () => true, cancel });
+	const insert = mock(() => true);
+	onAcceptedFiles = insert;
+	await render();
+	const large = png();
+	Object.defineProperty(large, "size", { value: panelTypes.MAX_IMAGE_SIZE + 1 });
+	await act(async () => {
+		expect(
+			await hook.handleComposerPasteImages([png(), large], ["before", "between", "after"]),
+		).toEqual([]);
+	});
+	expect(cancel).toHaveBeenCalledTimes(1);
+	expect(insert).not.toHaveBeenCalled();
+	expect(resize).not.toHaveBeenCalled();
+	expect(notify).toHaveBeenCalledTimes(1);
+});
+
 test("oversized files are rejected before resizing while non-image types follow existing upload policy", async () => {
 	const largeImage = png("large.png");
 	Object.defineProperty(largeImage, "size", { value: panelTypes.MAX_IMAGE_SIZE + 1 });

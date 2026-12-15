@@ -80,6 +80,8 @@ beforeAll(async () => {
 		completed: true,
 		outputIndex: 2,
 	});
+	// The step's flat text, which the substring path and snippets read, is written at its seal.
+	await narratorStore.sealStepMeta(step.id, {});
 	blockSync.flushChangedEnvelopes();
 	// The store queues the blocks' search text; the index job writes it.
 	await blockIndex.drainBlockIndexQueue(async (params) => runBlockIndexQueueSlice(sqlite, params));

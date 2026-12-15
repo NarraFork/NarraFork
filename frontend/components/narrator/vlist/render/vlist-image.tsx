@@ -32,6 +32,8 @@ import { isRemoteInlineImage } from "@frontend/lib/remote-resource-policy";
 import { resolveRemoteRequestRule } from "@shared/remote-access/request-policy";
 import { useCallback, useEffect, useState } from "react";
 import { useImageViewer } from "../../../common/image-viewer-context";
+import composerStyles from "../../composer/InlineComposerEditor.module.css";
+import { imageCaption } from "../../composer/image-caption";
 import { MAX_INLINE_IMAGE_SOURCE_CHARS } from "../../composer/image-clipboard";
 import { RemoteUnsupported } from "../../RemoteUnsupported";
 
@@ -343,6 +345,7 @@ interface VListImageProps {
 	 */
 	displayWidth?: number;
 	displayHeight?: number;
+	composerThumbnail?: boolean;
 }
 
 /**
@@ -356,6 +359,7 @@ export function VListImage({
 	maxHeight,
 	displayWidth,
 	displayHeight,
+	composerThumbnail,
 }: VListImageProps) {
 	const uploadCapability = useUploadCapability();
 	const openImageViewer = useImageViewer();
@@ -368,6 +372,39 @@ export function VListImage({
 	const { src, error, onLoadError } = useResolvedImageSrc(media, narratorId, supported);
 	const filename = media.filename ?? "image";
 	const usable = src != null && !error;
+	if (composerThumbnail) {
+		const caption = imageCaption(media.filename);
+		return (
+			<button
+				type="button"
+				className={`${composerStyles.atom} ${composerStyles.imageAtom}`}
+				disabled={!usable}
+				aria-label={filename}
+				title={caption || undefined}
+				onClick={(event) => {
+					if (!usable || window.getSelection?.()?.isCollapsed === false) return;
+					event.stopPropagation();
+					openImageViewer({ src, filename, alt: filename });
+				}}
+				style={{
+					width: displayWidth,
+					height: maxHeight,
+					padding: 0,
+					margin: 0,
+					cursor: usable ? "pointer" : "default",
+				}}
+			>
+				<span className={composerStyles.thumbnail}>
+					{usable ? (
+						<img src={src} alt={filename} onError={onLoadError} loading="lazy" />
+					) : REMOTE_BUILD && error ? (
+						<RemoteUnsupported />
+					) : null}
+					{caption && <span className={composerStyles.imageLabel}>{caption}</span>}
+				</span>
+			</button>
+		);
+	}
 	// Same predicate the callers use to decide whether to pass the box at all
 	// (readExactDisplayBox), so the two sides cannot disagree about which mode
 	// this paint is in.

@@ -1021,6 +1021,8 @@ export const narratorsApi = {
 		sourceId?: string,
 		fileReferences?: FileReference[],
 		composerDocument?: ComposerDocument,
+		/** The server revision this write builds on, so other editors can tell it continues theirs. */
+		baseRevision?: number,
 	) =>
 		request<{
 			ok: boolean;
@@ -1035,7 +1037,7 @@ export const narratorsApi = {
 			sourceId: string | null;
 		}>(`/narrators/${id}/draft`, {
 			method: "PUT",
-			body: JSON.stringify({ text, sourceId, fileReferences, composerDocument }),
+			body: JSON.stringify({ text, sourceId, fileReferences, composerDocument, baseRevision }),
 		}),
 	/** Swap the draft with the server's undo slot (the version the last write replaced). */
 	restoreNarratorDraftPrevious: (id: string, sourceId?: string) =>

@@ -2306,13 +2306,19 @@
 		"tryAgain": "Check your input and try again."
 	},
 	"messageTasks": {
-		"title": "Message tasks",
 		"sourceId": "Source message ID",
 		"from": "From {{peer}}",
 		"to": "To {{peer}}",
+		"assigned": "Sent task",
+		"assignedBy": "Received task",
 		"open": "Awaiting receipt",
 		"resolved": "Receipt recorded",
-		"latest": "Back to latest",
+		"more_one": "+{{count}} more",
+		"more_other": "+{{count}} more",
+		"otherSection_one": "Other message tasks · {{count}}",
+		"otherSection_other": "Other message tasks · {{count}}",
+		"openCount_one": "{{count}} awaiting receipt",
+		"openCount_other": "{{count}} awaiting receipt",
 		"older": "Older message tasks",
 		"error": "Couldn't load message tasks"
 	},
