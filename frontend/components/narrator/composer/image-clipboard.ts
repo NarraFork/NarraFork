@@ -107,6 +107,48 @@ export async function fetchImageBlob({
 	return new Blob([blob], { type: "image/png" });
 }
 
+function imageCanvas(image: HTMLImageElement): HTMLCanvasElement {
+	const pixels = image.naturalWidth * image.naturalHeight;
+	if (!Number.isFinite(pixels) || pixels <= 0 || pixels > MAX_IMAGE_CLIPBOARD_PIXELS) {
+		throw new Error("Image dimensions too large");
+	}
+	const canvas = document.createElement("canvas");
+	canvas.width = image.naturalWidth;
+	canvas.height = image.naturalHeight;
+	const ctx = canvas.getContext("2d");
+	if (!ctx) throw new Error("Canvas is not supported");
+	ctx.drawImage(image, 0, 0);
+	return canvas;
+}
+
+/** Copy/cut can only fill DataTransfer synchronously. Rasterize the live preview, never its URL. */
+export function clipboardImageDataUrl(image: HTMLImageElement): string | null {
+	if (!image.complete) return null;
+	try {
+		const data = imageCanvas(image).toDataURL("image/png");
+		return data.startsWith("data:image/png;base64,") && data.length <= MAX_INLINE_IMAGE_SOURCE_CHARS
+			? data
+			: null;
+	} catch {
+		// Tainted, failed or oversized previews can't be copied as pixels.
+		return null;
+	}
+}
+
+/** Upgrade the synchronous event payload without ever retrying over a later copy or editing on completion. */
+export async function writeComposerImageClipboard(png: string, html: string, plain: string) {
+	if (!canUseImageClipboard()) return;
+	const bytes = atob(png.slice("data:image/png;base64,".length));
+	const buffer = new Uint8Array(bytes.length);
+	for (let i = 0; i < bytes.length; i++) buffer[i] = bytes.charCodeAt(i);
+	const item = new ClipboardItem({
+		"text/html": new Blob([html], { type: "text/html" }),
+		"image/png": new Blob([buffer], { type: "image/png" }),
+		"text/plain": new Blob([plain], { type: "text/plain" }),
+	});
+	await navigator.clipboard.write([item]);
+}
+
 async function imageBlobToPng(blob: Blob): Promise<Blob> {
 	const objectUrl = URL.createObjectURL(blob);
 	try {
@@ -116,16 +158,7 @@ async function imageBlobToPng(blob: Blob): Promise<Blob> {
 			img.onerror = () => reject(new Error("Failed to load image"));
 			img.src = objectUrl;
 		});
-		const pixels = image.naturalWidth * image.naturalHeight;
-		if (!Number.isFinite(pixels) || pixels <= 0 || pixels > MAX_IMAGE_CLIPBOARD_PIXELS) {
-			throw new Error("Image dimensions too large");
-		}
-		const canvas = document.createElement("canvas");
-		canvas.width = image.naturalWidth;
-		canvas.height = image.naturalHeight;
-		const ctx = canvas.getContext("2d");
-		if (!ctx) throw new Error("Canvas is not supported");
-		ctx.drawImage(image, 0, 0);
+		const canvas = imageCanvas(image);
 		const pngBlob = await new Promise<Blob>((resolve, reject) => {
 			canvas.toBlob((blob) => {
 				if (blob) resolve(blob);

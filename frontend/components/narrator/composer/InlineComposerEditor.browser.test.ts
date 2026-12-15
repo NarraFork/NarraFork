@@ -76,6 +76,13 @@ beforeAll(async () => {
 		port: 0,
 		async fetch(request) {
 			const path = new URL(request.url).pathname;
+			if (path === "/api/test-image.gif")
+				return new Response(
+					Buffer.from("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", "base64"),
+					{
+						headers: { "content-type": "image/gif" },
+					},
+				);
 			if (path === "/api/test-image") {
 				return new Response(
 					Buffer.from(
@@ -151,7 +158,7 @@ async function focusedEditor(page: Page) {
 }
 async function chord(
 	page: Page,
-	key: "a" | "z" | "Z" | "Enter",
+	key: "a" | "c" | "x" | "v" | "z" | "Z" | "Enter",
 	...modifiers: ("Control" | "Shift")[]
 ) {
 	for (const modifier of modifiers) await page.keyboard.down(modifier);
@@ -242,6 +249,280 @@ test("narrator atom preserves identity and undo without secure crypto APIs; HTML
 		await close(page);
 	}
 });
+
+const imageBody = '[data-composer-asset-id="image-1"] > button';
+async function selectImage(page: Page) {
+	await load(page, attached);
+	await page.evaluate(() => (window as unknown as FixtureWindow).fixture.fileImageResource());
+	await page.waitForSelector(`${imageBody} img`);
+	await page.click(imageBody);
+	await focusedEditor(page);
+	expect((await snapshot(page)).nativeSelection.type).toBe("node");
+}
+
+for (const key of ["c", "x"] as const) {
+	test(`selected image survives real Ctrl+${key} and Ctrl+V at another caret`, async () => {
+		const page = await open();
+		try {
+			await selectImage(page);
+			await chord(page, key, "Control");
+			await page.keyboard.press("Home");
+			await chord(page, "v", "Control");
+			await settle(page);
+			const doc = (await snapshot(page)).document;
+			expect(doc?.paragraphs[0].children[0]).toMatchObject({
+				type: "attachment",
+				assetId: imageAsset.id,
+			});
+			expect(doc?.assets).toEqual([imageAsset]);
+			expect(await page.$$(imageBody)).toHaveLength(key === "c" ? 2 : 1);
+			await chord(page, "z", "Control");
+			if (key === "x") await chord(page, "z", "Control");
+			expect((await snapshot(page)).document).toEqual(attached);
+		} finally {
+			await close(page);
+		}
+	}, 15_000);
+}
+
+async function pasteOutsideEditor(page: Page) {
+	await page.evaluate(() => {
+		const target = document.createElement("div");
+		target.id = "external-editor";
+		target.contentEditable = "true";
+		document.body.prepend(target);
+		target.focus();
+	});
+	await chord(page, "v", "Control");
+	return page.$eval("#external-editor", async (target) => {
+		const image = target.querySelector("img");
+		await image?.decode();
+		return { html: target.innerHTML, text: target.textContent, width: image?.naturalWidth };
+	});
+}
+
+for (const key of ["c", "x"] as const) {
+	test(`Ctrl+${key} writes portable system PNG + HTML, reuses local assets and imports in a new draft`, async () => {
+		const page = await open();
+		const context = page.browserContext();
+		try {
+			await context.overridePermissions(new URL(page.url()).origin, [
+				"clipboard-read",
+				"clipboard-write",
+				"clipboard-sanitized-write",
+			]);
+			await page.evaluate(() => navigator.clipboard.writeText("clear previous image"));
+			await selectImage(page);
+			await chord(page, key, "Control");
+			await page.waitForFunction(
+				async () => (await navigator.clipboard.read())[0]?.types.includes("image/png"),
+				{ timeout: 3000 },
+			);
+			const clipboard = await page.evaluate(async () => {
+				const [item] = await navigator.clipboard.read();
+				const bitmap = await createImageBitmap(await item.getType("image/png"));
+				return {
+					width: bitmap.width,
+					plain: await (await item.getType("text/plain")).text(),
+					html: await (await item.getType("text/html")).text(),
+				};
+			});
+			expect(clipboard.width).toBe(1);
+			expect(clipboard.plain).toBe("pixel.png");
+			expect(clipboard.html).toMatch(/<img [^>]*src="data:image\/png;base64,/);
+			expect(clipboard.html).not.toMatch(/blob:|\/api\//);
+			await page.keyboard.press("Home");
+			await chord(page, "v", "Control");
+			await settle(page);
+			const local = await snapshot(page);
+			expect(local.pasteCalls).toBe(0);
+			expect(local.document?.paragraphs[0].children[0]).toMatchObject({
+				type: "attachment",
+				assetId: imageAsset.id,
+			});
+			await chord(page, "z", "Control");
+			if (key === "x") await chord(page, "z", "Control");
+			expect((await snapshot(page)).document).toEqual(attached);
+			const external = await pasteOutsideEditor(page);
+			expect(external.width).toBe(1);
+			expect(external.html).toContain("data:image/png;base64,");
+			await page.evaluate((value) => {
+				const fixture = (window as unknown as FixtureWindow).fixture;
+				fixture.restoreSilently(value);
+				fixture.selection(0);
+			}, empty);
+			await focusedEditor(page);
+			await chord(page, "v", "Control");
+			const other = await snapshot(page);
+			expect(other.pasteCalls).toBe(1);
+			expect(other.pastedContents).toEqual([expect.stringMatching(/^image\/png\|[1-9]\d*$/)]);
+		} finally {
+			await context.clearPermissionOverrides();
+			await close(page);
+		}
+	}, 15_000);
+}
+
+test("mixed copy rasterizes a private GIF preview, escapes text and preserves the local selection", async () => {
+	const page = await open();
+	try {
+		const mixed: ComposerDocument = {
+			...attached,
+			paragraphs: [
+				{ children: [{ type: "text", text: "<img> & " }, ...attached.paragraphs[0].children] },
+			],
+			assets: [{ ...imageAsset, name: "test.gif", mimeType: "image/gif" }],
+		};
+		await load(page, mixed);
+		await page.evaluate(() =>
+			(window as unknown as FixtureWindow).fixture.resources([
+				["image-1", "/api/test-image.gif?private=secret"],
+			]),
+		);
+		await page.waitForFunction(() => !!document.querySelector("img")?.naturalWidth);
+		await page.click(imageBody);
+		await focusedEditor(page);
+		await chord(page, "a", "Control");
+		await chord(page, "c", "Control");
+		const external = await pasteOutsideEditor(page);
+		expect(external.width).toBe(1);
+		expect(external.html).toContain("data:image/png;base64,");
+		expect(external.html).not.toMatch(/private|secret|\/api\//);
+		expect(external.text).toBe("<img> & Before  after");
+		await page.evaluate(() => (window as unknown as FixtureWindow).fixture.selection(0));
+		await focusedEditor(page);
+		await chord(page, "v", "Control");
+		await settle(page);
+		expect((await snapshot(page)).pasteCalls).toBe(0);
+		expect(await page.$$(imageBody)).toHaveLength(2);
+	} finally {
+		await close(page);
+	}
+}, 15_000);
+
+for (const mode of ["unavailable", "denied"] as const) {
+	test(`cut keeps portable HTML and undo with async clipboard ${mode}`, async () => {
+		const page = await open();
+		try {
+			await selectImage(page);
+			await page.evaluate((mode) => {
+				if (mode === "unavailable")
+					Object.defineProperty(window, "isSecureContext", { value: false });
+				else
+					Object.defineProperty(navigator.clipboard, "write", {
+						value: async () => {
+							throw new DOMException("Denied", "NotAllowedError");
+						},
+					});
+			}, mode);
+			await chord(page, "x", "Control");
+			expect((await snapshot(page)).document?.assets).toEqual([]);
+			await chord(page, "z", "Control");
+			expect((await snapshot(page)).document).toEqual(attached);
+			expect((await pasteOutsideEditor(page)).width).toBe(1);
+		} finally {
+			await close(page);
+		}
+	}, 15_000);
+}
+
+test("same-name replacement cannot reuse the previous image binding", async () => {
+	const page = await open();
+	try {
+		await selectImage(page);
+		const payload = await page.evaluate(() => (window as unknown as FixtureWindow).fixture.copy());
+		await page.evaluate(() => (window as unknown as FixtureWindow).fixture.fileImageResource());
+		await settle(page);
+		await page.evaluate((payload) => {
+			const fixture = (window as unknown as FixtureWindow).fixture;
+			fixture.selection(0);
+			fixture.paste(payload);
+		}, payload);
+		expect((await snapshot(page)).document?.paragraphs[0].children[0]).toEqual({
+			type: "text",
+			text: "pixel.pngBefore ",
+		});
+	} finally {
+		await close(page);
+	}
+}, 15_000);
+
+test("an oversized preview cannot be cut or reuse an old clipboard image", async () => {
+	const page = await open();
+	try {
+		await selectImage(page);
+		const payload = await page.evaluate((selector) => {
+			const fixture = (window as unknown as FixtureWindow).fixture;
+			fixture.copy();
+			Object.defineProperty(document.querySelector(`${selector} img`), "naturalWidth", {
+				value: 32_000_001,
+			});
+			return fixture.copy(true);
+		}, imageBody);
+		expect(payload["text/html"]).toBeUndefined();
+		expect((await snapshot(page)).document).toEqual(attached);
+	} finally {
+		await close(page);
+	}
+}, 15_000);
+
+test("a stripped custom clipboard format restores only this editor's copied image, not a matching name", async () => {
+	const page = await open();
+	try {
+		await selectImage(page);
+		await page.evaluate(() => {
+			const fixture = (window as unknown as FixtureWindow).fixture;
+			const data = fixture.copy(true);
+			fixture.selection(0);
+			fixture.paste({ "text/plain": data["text/plain"], "text/html": data["text/html"] });
+			fixture.paste({
+				"text/plain": data["text/plain"],
+				"text/html": '<span data-composer-image="fake">pixel.png</span>',
+			});
+		});
+		await settle(page);
+		expect((await snapshot(page)).document?.paragraphs[0].children).toMatchObject([
+			{ type: "attachment", assetId: imageAsset.id },
+			{ type: "text", text: "pixel.pngBefore  after" },
+		]);
+	} finally {
+		await close(page);
+	}
+}, 15_000);
+
+test("dragging a selected image moves the same node and undoes in one step", async () => {
+	const page = await open();
+	try {
+		await selectImage(page);
+		const { x, y, left } = await page.$eval(imageBody, (body) => {
+			const rect = body.getBoundingClientRect();
+			const paragraph = body.closest("p");
+			if (!paragraph) throw new Error("Image outside paragraph");
+			return {
+				x: rect.left + rect.width / 2,
+				y: rect.top + rect.height / 2,
+				left: paragraph.getBoundingClientRect().left,
+			};
+		});
+		await page.mouse.move(x, y);
+		await page.mouse.down();
+		await page.mouse.move(left + 1, y, { steps: 12 });
+		await page.mouse.up();
+		await settle(page);
+		const state = await snapshot(page);
+		expect(state.document?.paragraphs[0].children).toEqual([
+			attached.paragraphs[0].children[1],
+			{ type: "text", text: "Before  after" },
+		]);
+		expect(state.document?.assets).toEqual([imageAsset]);
+		expect(state.opened).toBe(0);
+		expect(state.pasteCalls).toBe(0);
+		await chord(page, "z", "Control");
+		expect((await snapshot(page)).document).toEqual(attached);
+	} finally {
+		await close(page);
+	}
+}, 15_000);
 
 test("semantic attachment paste uses only matching target resources and preserves mixed references and undo", async () => {
 	const source = await open();
