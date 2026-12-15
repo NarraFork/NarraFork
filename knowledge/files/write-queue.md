@@ -41,7 +41,7 @@ anchors:
   - server/services/struct-sed-remote-change.ts
   - server/routes/fs.ts
 status: draft
-verified_at: d154cdfbc846d697f536b157d71b9e7faccdf145
+verified_at: 3682bce78f1b2b7edd83f785e1b609942587910b
 ---
 # 文件写入与变更记录
 

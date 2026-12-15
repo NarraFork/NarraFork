@@ -172,8 +172,8 @@ async function buildCommunicationContext(
 	const isZh = locale === "zh-CN";
 	const heading = "## Communication Targets";
 	const rules = isZh
-		? "普通 Send 可发给当前同通讯组的所有层级会话，或与你精确连接的 peer；联系不传递，也不授予控制或读取历史权限。parent/main 仍指委派者，断开后不能用普通消息绕过。下面只是本次请求的有界快照，发送时重新鉴权；名称或 alias 有歧义时必须使用完整 ID。ContextAsk、Stop、TeamStatus 与中断/恢复/换模型仍按各自原有授权。连接或断开本身不唤醒对端、不转发用户消息；来信不会改变收件会话的执行身份。"
-		: "Ordinary Send reaches every delegation level in your current communication group, plus your exact connected peers. Peers are not transitive and grant no control or history access. parent/main still name your delegator and cannot bypass a disconnection. This is a bounded snapshot for this request, not authorization; Send rechecks current access. Use full IDs when a title or alias is ambiguous. ContextAsk, Stop, TeamStatus and interrupt/resume/model retain their separate existing authorization. Connecting or disconnecting alone neither wakes the other session nor forwards a user message. Incoming messages never change the recipient's execution identity.";
+		? "普通 Send 可发给当前同通讯组的所有层级会话，或与你精确连接的 peer；联系不传递，也不授予控制或读取历史权限。parent/main 仍指委派者，断开后不能用普通消息绕过。下面只是本次请求的有界快照，发送时重新鉴权；名称或 alias 有歧义时必须使用完整 ID。ContextBrief、Stop、TeamStatus 与中断/恢复/换模型仍按各自原有授权。连接或断开本身不唤醒对端、不转发用户消息；来信不会改变收件会话的执行身份。"
+		: "Ordinary Send reaches every delegation level in your current communication group, plus your exact connected peers. Peers are not transitive and grant no control or history access. parent/main still name your delegator and cannot bypass a disconnection. This is a bounded snapshot for this request, not authorization; Send rechecks current access. Use full IDs when a title or alias is ambiguous. ContextBrief, Stop, TeamStatus and interrupt/resume/model retain their separate existing authorization. Connecting or disconnecting alone neither wakes the other session nor forwards a user message. Incoming messages never change the recipient's execution identity.";
 	try {
 		signal?.throwIfAborted();
 		const { listCommunicationTargets } = await import("./narrator-communication");

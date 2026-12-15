@@ -30,7 +30,7 @@ keywords:
   - 工具名规则
   - tool-load-markers
 status: draft
-verified_at: bfb98e4e0f19a78da8783b49c444eae13e857448
+verified_at: 3682bce78f1b2b7edd83f785e1b609942587910b
 ---
 # 工具体系
 

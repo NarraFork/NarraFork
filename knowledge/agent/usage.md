@@ -72,7 +72,7 @@ keywords:
   - credential-totals
   - unpricedRequestCount
 status: draft
-verified_at: 4fcd365e36b30f12ce4089371ba1b81ff90870f6
+verified_at: 3682bce78f1b2b7edd83f785e1b609942587910b
 ---
 # 用量与费用
 
