@@ -47,6 +47,21 @@ interface FoldedRowLike {
 	textSource?: { messageId?: string };
 }
 
+/**
+ * The row's Markdown source as the reader sees it: inline markers, link syntax and
+ * line-leading block markers dropped. A quote is copied from the rendered text, so
+ * "finished **successfully**" in the source must read "finished successfully".
+ * Underscores and asterisks inside a word (snake_case, 2*3) stay.
+ */
+function visibleText(markdown: string): string {
+	return markdown
+		.replace(/!?\[([^\]]*)\]\((?:<[^>]*>|[^)\s]*)(?:\s+"[^"]*")?\)/gu, "$1")
+		.replace(/<(https?:\/\/[^>\s]+)>/gu, "$1")
+		.replace(/^[ \t]{0,3}(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+|\d+[.)][ \t]+)/gmu, "")
+		.replace(/`+|~~/gu, "")
+		.replace(/(^|[^\p{L}\p{N}])[*_]+|[*_]+(?=[^\p{L}\p{N}]|$)/gmu, "$1");
+}
+
 /** Whitespace-free, case-folded form, so block boundaries and letter case do not matter. */
 function compactText(text: string): string {
 	return text.replace(/\s+/gu, "").toLocaleLowerCase();
@@ -97,6 +112,7 @@ function termsMatch(text: string, needle: string): boolean {
  * The folded text row of one of `messageIds` that shows `needle`.
  *
  * Two shapes of needle reach a jump: a quote excerpt and a search query. Rows are
+ * compared as rendered text (Markdown markers dropped, as a quote was copied) and
  * ranked by how strongly they show it, and the first row of the strongest kind
  * wins wherever it sits: the whole needle as one run of words, then every search
  * term (word boundaries intact), then the needle's start with whitespace dropped.
@@ -124,11 +140,19 @@ export function findFoldedTextJumpRow(
 		for (const [rowIndex, row] of rows.entries()) {
 			const messageId = row.textSource?.messageId;
 			if (!messageId || !ids.has(messageId) || !row.key) continue;
-			const text = row.bodyText ?? "";
+			const source = row.bodyText ?? "";
+			const text = visibleText(source);
 			const hit = { traceKey: item.spec.key, rowKey: row.key, rowIndex, rowCount: rows.length };
 			if (phraseMatches(text, needle)) return hit;
 			for (const [rank, matches] of matchers.entries()) {
-				if (rank > 0 && !best[rank] && matches(text, needle)) best[rank] = hit;
+				if (rank === 0 || best[rank]) continue;
+				// Search terms were matched against the source (a link's URL included),
+				// so they may hit either form.
+				const found =
+					matches === termsMatch
+						? termsMatch(text, needle) || termsMatch(source, needle)
+						: matches(text, needle);
+				if (found) best[rank] = hit;
 			}
 		}
 	}

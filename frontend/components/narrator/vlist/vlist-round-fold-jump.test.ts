@@ -87,6 +87,39 @@ describe("search jump into a finished round's folded text", () => {
 		expect(findFoldedTextJumpRow(rows, ["a1"], "TypeScript\nupgrade")?.rowKey).toBe("text-a1-b0");
 	});
 
+	test("a quote matches the rendered text, not the Markdown markers in the source", () => {
+		const rows = [
+			trace([
+				{
+					key: "text-a1-b0",
+					bodyText: "Successfully finished the migration for the production database.",
+					messageId: "a1",
+				},
+				{
+					key: "text-a1-b1",
+					bodyText: "The production database migration finished **successfully**.",
+					messageId: "a1",
+				},
+				{
+					key: "text-a1-b2",
+					bodyText:
+						"## Next\n- Run `bun test` on [the suite](<https://a.test/x>) for snake_case_names",
+					messageId: "a1",
+				},
+			]),
+		];
+		expect(
+			findFoldedTextJumpRow(rows, ["a1"], "The production database migration finished successfully")
+				?.rowKey,
+		).toBe("text-a1-b1");
+		expect(
+			findFoldedTextJumpRow(rows, ["a1"], "Next Run bun test on the suite for snake_case_names")
+				?.rowKey,
+		).toBe("text-a1-b2");
+		// A search term may still hit a link's address in the source.
+		expect(findFoldedTextJumpRow(rows, ["a1"], "a.test suite")?.rowKey).toBe("text-a1-b2");
+	});
+
 	test("leaves the ordinary jump alone without a needle, another message, or no match", () => {
 		expect(findFoldedTextJumpRow(items, ["a1"], undefined)).toBeNull();
 		expect(findFoldedTextJumpRow(items, ["a2"], "Final reply")).toBeNull();
