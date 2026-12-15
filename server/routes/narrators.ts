@@ -1697,8 +1697,8 @@ narratorRoutes.get("/", async (c) => {
 	//
 	// The visibility predicate is pushed into SQL rather than applied to the fetched
 	// page: filtering afterwards would break `LIMIT limit + 1` as the "hasMore"
-	// signal and make `totalCount` count narrators the caller cannot see. Returns
-	// undefined for admins, which `and(...)` treats as no extra restriction.
+	// signal. Returns undefined for admins, which `and(...)` treats as no extra
+	// restriction.
 	const principal = narratorPrincipalOf(c);
 	// Only the session lists render child rows. Filtered requests must match each row independently.
 	const grouped =
@@ -1761,7 +1761,7 @@ narratorRoutes.get("/", async (c) => {
 		const viewedIds = getNarratorIdsWithPresence();
 		if (viewedIds.size === 0) {
 			// No narrators have viewers — return empty result
-			return c.json({ items: [], hasMore: false, nextCursor: null, totalCount: 0 });
+			return c.json({ items: [], hasMore: false, nextCursor: null });
 		}
 		conditions.push(sql`${narrators.id} IN ${[...viewedIds]}`);
 	}
@@ -1803,23 +1803,17 @@ narratorRoutes.get("/", async (c) => {
 
 	const whereClause = cursorWhere ? and(baseWhere, cursorWhere) : baseWhere;
 
-	const [list, countResult] = await Promise.all([
-		readQuery(
-			db
-				.select(narratorListColumns)
-				.from(narrators)
-				.where(whereClause)
-				.orderBy(orderFn(column), orderFn(narrators.id))
-				.limit(limit + 1),
-			{ ...readOptions, diagnosticSource: "narrators.list.page", maxRows: limit + 1 },
-		),
-		readQuery(db.select({ count: sql<number>`count(*)` }).from(narrators).where(baseWhere), {
-			...readOptions,
-			diagnosticSource: "narrators.list.total",
-			maxRows: 1,
-		}),
-	]);
-	const totalCount = countResult[0]?.count ?? 0;
+	// One page plus one row decides `hasMore`. No total: a `count(*)` with the permission
+	// EXISTS walked every visible primary session on each list request, and no client shows it.
+	const list = await readQuery(
+		db
+			.select(narratorListColumns)
+			.from(narrators)
+			.where(whereClause)
+			.orderBy(orderFn(column), orderFn(narrators.id))
+			.limit(limit + 1),
+		{ ...readOptions, diagnosticSource: "narrators.list.page", maxRows: limit + 1 },
+	);
 
 	const hasMore = list.length > limit;
 	const rawItems = hasMore ? list.slice(0, limit) : list;
@@ -1958,7 +1952,7 @@ narratorRoutes.get("/", async (c) => {
 		}),
 	}));
 
-	return c.json({ items, hasMore, nextCursor, totalCount });
+	return c.json({ items, hasMore, nextCursor });
 });
 
 /**

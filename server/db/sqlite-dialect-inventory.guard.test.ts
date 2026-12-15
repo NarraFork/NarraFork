@@ -617,6 +617,9 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/services/integration-authority-service.ts": ["errorCode", "handle"],
 	"server/services/narrator-messages.ts": ["handle", "glob", "indexHint", "drizzleDialect"],
 	"server/services/narrator-panel-state.ts": ["json1"],
+	// The dashboard's grouped approval count aliases the tool-call table as getPendingPermissions
+	// does (narrator-messages.ts), with the SQLite builder's `alias`.
+	"server/services/pending-permission-count.ts": ["drizzleDialect"],
 	"server/services/subagent-nested.ts": ["json1"],
 	"server/services/narrator-persistence.ts": ["handle", "rowid", "indexHint"],
 	// Visible translation reads format-2 block history; PG envelopes are still legacy-format.
