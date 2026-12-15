@@ -1585,7 +1585,7 @@ export async function runAgentLoopUnlocked(
 			active.contextSummary =
 				!reconciled.systemPrompt ||
 				!freshNarrator.contextSummary ||
-				active.systemPrompt.includes(freshNarrator.contextSummary)
+				active.systemPrompt?.includes(freshNarrator.contextSummary)
 					? (freshNarrator.contextSummary ?? null)
 					: null;
 

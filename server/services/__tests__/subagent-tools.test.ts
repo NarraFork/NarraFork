@@ -127,7 +127,7 @@ describe("resolveToolFilter", () => {
 	});
 
 	test("persisted subagent allowlists naming legacy ContextAsk still grant ContextBrief", () => {
-		const policy = resolveRuntimePolicy([{ tools: ["Read", "ContextAsk"] }]);
+		const policy = resolveRuntimePolicy([{ version: 1, tools: ["Read", "ContextAsk"] }]);
 		expect(policy.tools.builtin).toEqual(["Read", "ContextBrief"]);
 	});
 

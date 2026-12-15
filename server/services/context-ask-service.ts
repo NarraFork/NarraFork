@@ -276,7 +276,7 @@ function collectTrailingEntries(
 	if (anchor.lastMessageSeq != null) {
 		subset = messages.filter((m) => m.seq > (anchor.lastMessageSeq as number));
 	} else {
-		const anchorLastId = anchor.lastMessageId ?? anchor.params.history.at(-1)?.id ?? null;
+		const anchorLastId = anchor.lastMessageId ?? null;
 		if (anchorLastId) {
 			const idx = messages.findIndex((m) => m.id === anchorLastId);
 			if (idx < 0) {

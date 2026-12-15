@@ -5510,7 +5510,6 @@ async function* agentLoopInMetadataSnapshot(
 									info?.validateDiagnosticCredential,
 									{
 										contextSummary: config.contextSummary ?? null,
-										lastMessageId: questionInput.history.at(-1)?.id ?? null,
 									},
 								);
 							}

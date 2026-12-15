@@ -315,9 +315,9 @@ function intersect(current: "all" | string[], declared: readonly string[] | unde
  * read tools (plus Browser, gated to its read actions) and MCP to read-only.
  */
 function normalizeLegacyBuiltinTools(
-	tools: "all" | readonly string[] | undefined,
-): "all" | readonly string[] | undefined {
-	if (!tools || tools === "all" || !tools.includes("ContextAsk")) return tools;
+	tools: readonly string[] | undefined,
+): readonly string[] | undefined {
+	if (!tools || !tools.includes("ContextAsk")) return tools;
 	return [...new Set(tools.map((name) => (name === "ContextAsk" ? "ContextBrief" : name)))];
 }
 
