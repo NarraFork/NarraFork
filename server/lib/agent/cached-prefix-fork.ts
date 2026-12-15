@@ -1,15 +1,8 @@
-import {
-	type ApiRequestHandle,
-	type ApiRequestKind,
-	finishApiRequest,
-	startApiRequest,
-} from "../api-request-tracker";
+import type { ApiRequestHandle, ApiRequestKind } from "../api-request-tracker";
 import { ValidationError } from "../errors";
 import { hotSafe } from "../hot-safe";
 import { generateId } from "../id";
 import { logger } from "../logger";
-import { buildUsageDataFromSnapshot } from "../usage-tracking";
-import { ProviderInvalidStateError } from "./error-handling";
 import type { ChatParams, ParsedStreamEvent, ProviderAdapter } from "./provider";
 
 const INCOMPLETE_FORK_STOP_REASONS = new Set([
@@ -397,10 +390,13 @@ export async function runCachedPrefixFork(
 	let usage: ParsedStreamEvent["usage"];
 	let contextPercent: number | undefined;
 	let metering: ParsedStreamEvent["metering"];
+	const { ProviderInvalidStateError } = await import("./error-handling");
+	let apiRequestTracker: typeof import("../api-request-tracker") | null = null;
 	let apiRequestHandle: ApiRequestHandle | null = null;
 
 	if (options.recordApiRequest !== false) {
-		apiRequestHandle = startApiRequest({
+		apiRequestTracker = await import("../api-request-tracker");
+		apiRequestHandle = apiRequestTracker.startApiRequest({
 			narratorId: options.narratorId,
 			userId: options.userId ?? null,
 			provider: anchor.provider,
@@ -471,28 +467,31 @@ export async function runCachedPrefixFork(
 		errorMessage = error instanceof Error ? error.message : String(error);
 		throw error;
 	} finally {
-		if (apiRequestHandle) {
+		if (apiRequestHandle && apiRequestTracker) {
 			const finishedAt = Date.now();
 			const durationMs = finishedAt - startedAt;
 			const ttftMs = firstContentAt !== undefined ? firstContentAt - startedAt : null;
 			const decodeMs = firstContentAt !== undefined ? finishedAt - firstContentAt : null;
-			await finishApiRequest(apiRequestHandle, {
-				usage: buildUsageDataFromSnapshot(usage),
-				credentialId: credentialId ?? null,
-				ttftMs,
-				durationMs,
-				decodeMs,
-				contextPercent: contextPercent ?? null,
-				meterUsage: metering?.usage ?? null,
-				meterUnit: metering?.unit ?? null,
-				errorMessage,
-			}).catch((err) => {
-				logger.warn("Failed to record cached prefix fork API request", {
-					narratorId: options.narratorId,
-					kind: options.kind,
-					error: String(err),
+			const { buildUsageDataFromSnapshot } = await import("../usage-tracking");
+			await apiRequestTracker
+				.finishApiRequest(apiRequestHandle, {
+					usage: buildUsageDataFromSnapshot(usage),
+					credentialId: credentialId ?? null,
+					ttftMs,
+					durationMs,
+					decodeMs,
+					contextPercent: contextPercent ?? null,
+					meterUsage: metering?.usage ?? null,
+					meterUnit: metering?.unit ?? null,
+					errorMessage,
+				})
+				.catch((err) => {
+					logger.warn("Failed to record cached prefix fork API request", {
+						narratorId: options.narratorId,
+						kind: options.kind,
+						error: String(err),
+					});
 				});
-			});
 		}
 	}
 }
