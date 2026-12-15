@@ -38,6 +38,7 @@ verified_at: 009e34c8aefe678428a09efc39aae18795fd504e
 - 提交结果：`committed`；`duplicate`（收件箱已有同键、槽位已不是 reserved、终态已被 Await 消费，或接收方已删除）。
 - 已被 Await 消费的终态：删除 outbox 中的终态行，把收件箱里同键通知置 `cancelled`，原因为 `Terminal result consumed by Await`；回执主键是四元组（种类、任务、运行、接收方）。该取消是良性跳过，其他 claim 错误照常失败（`mailbox-shared.ts:isAwaitedTerminalConsumption`）。
 - 转移（`transferNext`）：取接收方同种类 pending 中 `arrivalSeq` 最小者；接收方已删除则置 failed（`Recipient permanently deleted`）；收件箱通知容量满返回 `full`；否则写入 `task_notice` 并删 outbox 行。
+- 接收方已删除的行（failed、pending，以及生产者也已不在的 reserved/started）没有别的删除路径（`collectFailed`、`failRecipient` 没有调用方），由 SQLite 的后台保留作业在闲置 1 天后清掉（见[只增表的保留清理](../../data/table-retention.md)）。
 - 投递调度（`schedule`）：定时器每次处理一页（100 行），有进展且重试次数 < 5 则继续，退避 `min(50·2^retry, 1000)` ms；失败只记警告并重试。
 - 结果快照：终态文本存为消息 `publication-result:<logicalRunId>`（`disp` 角色），预览上限 12000 字符、64KB；`sourceResultRef` 指向实际助手消息或 `background_task:...`；读取按精确运行，不读 actor 的最新结果。解码体积上限 128KB，输出 12000 字符并附截断标记（`publication-result.ts`）。
 - 原子写：SQLite 段必须同步，返回 Promise 会回滚并抛错；唯一约束冲突统一成 `WriteConflictError`，PG 的 40001/40P01/55P03 原样抛出由整段重试处理（`runtime-write.ts`）。
