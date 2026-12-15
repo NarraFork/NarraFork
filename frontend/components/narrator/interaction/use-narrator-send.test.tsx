@@ -66,6 +66,7 @@ beforeEach(() => {
 		captureAttachmentInsertion: mock(() => undefined),
 		insertAcceptedFiles: mock(() => false),
 		getDocument: () => undefined,
+		hasPendingAttachmentLayout: () => false,
 		hasMissingAssets: () => false,
 		getFileReferences: () => [reference],
 		isTextEmpty: () => false,
@@ -408,6 +409,20 @@ describe("structured send snapshots", () => {
 		await render();
 		await act(async () => actions.handleSend());
 		expect(send).not.toHaveBeenCalled();
+	});
+	test("queue actions recheck unresolved attachment layout without a panel rerender", async () => {
+		let pending = true;
+		Object.assign(options.composerRef.current ?? {}, { hasPendingAttachmentLayout: () => pending });
+		await render();
+		await act(async () => actions.handleSendWithModeRef.current("interrupt"));
+		expect(send).not.toHaveBeenCalled();
+		expect(options.clearAttachedFilesAndDraft).not.toHaveBeenCalled();
+		expect(notify).toHaveBeenCalledWith(
+			expect.objectContaining({ message: "composerRestoringAssets" }),
+		);
+		pending = false;
+		await act(async () => actions.handleSendWithModeRef.current("interrupt"));
+		expect(send).toHaveBeenCalledTimes(1);
 	});
 	test("forwarding preserves layout and never uploads the operator's staged files", async () => {
 		const { doc, projection, images, textFiles } = richDraft();

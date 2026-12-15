@@ -162,6 +162,21 @@ beforeAll(async () => {
 					roomId: "fixture-room",
 					...(await request.json()),
 				});
+			if (path === "/api/narrators/persist-a/messages" && request.method === "POST") {
+				if (request.headers.get("content-type")?.includes("application/json"))
+					return Response.json(await request.json());
+				const form = await request.formData();
+				return Response.json({
+					message: form.get("message"),
+					images: await Promise.all(
+						form
+							.getAll("images")
+							.map(async (file) =>
+								file instanceof File ? Array.from(new Uint8Array(await file.arrayBuffer())) : null,
+							),
+					),
+				});
+			}
 			const persistent = path.match(/^\/api\/narrators\/(persist-[^/]+)\/(draft|panel-state)$/);
 			if (persistent) {
 				const key = `${user ?? "fixture-user"}:${persistent[1]}`;
@@ -2548,6 +2563,78 @@ async function copyLeadingImage(page: Page) {
 	expect(ids[0]).toBe(ids[1]);
 }
 
+// Hold the server body until the native IndexedDB restore has won the race.
+async function reloadWithLayoutHeld(page: Page) {
+	const release = Promise.withResolvers<boolean>();
+	const layout = Promise.withResolvers<void>();
+	await page.setRequestInterception(true);
+	page.on("request", async (request) => {
+		if (request.method() === "GET" && request.url().endsWith("/persist-a/draft")) {
+			layout.resolve();
+			if (!(await release.promise)) return request.respond({ status: 500 });
+		}
+		await request.continue();
+	});
+	await page.reload({ waitUntil: "domcontentloaded" });
+	await layout.promise;
+	await waitAttachmentOwner(page, "persist-a");
+	return release.resolve;
+}
+
+for (const success of [true, false]) {
+	test(`Enter and Send keep restored files until draft layout ${success ? "loads" : "fails"} after typing`, async () => {
+		const page = await openPersistentAttachments();
+		try {
+			const stored = await persistFirstImage(page);
+			const doc = (await snapshot(page)).document;
+			if (!doc) throw new Error("Missing image draft");
+			doc.paragraphs[0].children.push({ type: "text", text: "x".repeat(20_000) });
+			const saved = page.waitForResponse(
+				(response) =>
+					response.url().endsWith("/persist-a/draft") &&
+					response.request().method() === "PUT" &&
+					response.ok(),
+			);
+			await loadDocument(page, doc);
+			await saved;
+			const release = await reloadWithLayoutHeld(page);
+			expect((await snapshot(page)).files).toEqual([stored[0].name]);
+			await waitImageCount(page, 0);
+			let posts = 0;
+			page.on("request", (request) => {
+				if (request.method() === "POST" && request.url().endsWith("/persist-a/messages")) posts++;
+			});
+			await page.click('[role="textbox"]');
+			await page.keyboard.type("One more detail");
+			expect((await snapshot(page)).document?.assets).toEqual([]);
+			await page.keyboard.press("Enter");
+			await settle(page);
+			expect(posts).toBe(0);
+			await page.click('aria/Send[role="button"]');
+			await settle(page);
+			expect(posts).toBe(0);
+			expect((await snapshot(page)).text).toBe("One more detail");
+			expect(
+				await page.evaluate(() => (window as unknown as FixtureWindow).fixture.storedAttachments()),
+			).toEqual(stored);
+			release(success);
+			await waitImageCount(page, 1);
+			expect((await snapshot(page)).document?.assets).toEqual(doc.assets);
+			const sent = page.waitForResponse((response) =>
+				response.url().endsWith("/persist-a/messages"),
+			);
+			await page.click('aria/Send[role="button"]');
+			const body = await (await sent).json();
+			expect(body.message).toContain("One more detail");
+			expect(body.images).toEqual([stored[0].bytes]);
+			expect(posts).toBe(1);
+			await waitStoredCount(page, 0);
+		} finally {
+			await closePersistentAttachments(page);
+		}
+	}, 20_000);
+}
+
 test("duplicating a leading image near the draft limit autosaves both occurrences and reloads exact references", async () => {
 	const page = await openPersistentAttachments();
 	try {
@@ -2581,17 +2668,8 @@ test("duplicating a leading image near the draft limit autosaves both occurrence
 		expect(persisted.text).toBe(text);
 		expect(persisted.fileReferences).toEqual(fileReferences);
 		expect(persisted.composerDocument).toEqual(draft);
-		// Hold the server body until the native IndexedDB restore has won the race.
-		const release = Promise.withResolvers<void>();
-		await page.setRequestInterception(true);
-		page.on("request", async (request) => {
-			if (request.method() === "GET" && request.url().endsWith("/persist-a/draft"))
-				await release.promise;
-			await request.continue();
-		});
-		await page.reload({ waitUntil: "domcontentloaded" });
-		await waitAttachmentOwner(page, "persist-a");
-		release.resolve();
+		const release = await reloadWithLayoutHeld(page);
+		release(true);
 		await waitImageCount(page, 2);
 		const restored = await snapshot(page);
 		expect(restored.text).toBe(text);

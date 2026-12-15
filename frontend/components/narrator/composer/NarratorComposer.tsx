@@ -186,6 +186,8 @@ export interface NarratorComposerHandle {
 	/** Current raw textarea value (untrimmed). */
 	getText(): string;
 	getDocument(): ComposerDocument | undefined;
+	/** Restored files still waiting for a server layout or legacy insertion. */
+	hasPendingAttachmentLayout(): boolean;
 	hasMissingAssets(): boolean;
 	captureAttachmentSelection(): void;
 	captureAttachmentInsertion(
@@ -2130,6 +2132,16 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 				captureAttachmentInsertion,
 				insertAcceptedFiles,
 				getDocument: () => inputStateRef.current.composerDocument,
+				hasPendingAttachmentLayout: () => {
+					// A completed (or failed) read still leaves a gap before legacy insertion.
+					// Once membership is authoritative, excluded files are intentional deletions.
+					if (authoritativeAssetsRef.current !== null) return false;
+					const { images, textFiles, media } = attachmentStateRef.current;
+					const ids = new Set(documentRef.current.assets.map((asset) => asset.id));
+					return [...images, ...textFiles, ...media].some(
+						(file) => !ids.has(getComposerAssetId(file)),
+					);
+				},
 				hasMissingAssets: () =>
 					missingComposerAssets(documentRef.current, resourceCacheRef.current),
 				isTextEmpty: () =>

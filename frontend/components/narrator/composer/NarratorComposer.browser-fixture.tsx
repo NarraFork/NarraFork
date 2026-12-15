@@ -28,6 +28,7 @@ import type { ComposerEditSnapshot } from "../interaction/queued-attachment-edit
 import type { AskSelectionInput } from "../interaction/use-ask-selection-in-passing";
 import { useComposerAttachments } from "../interaction/use-composer-attachments";
 import { useComposerFileIngest } from "../interaction/use-composer-file-ingest";
+import { useNarratorSend } from "../interaction/use-narrator-send";
 import { EditableComposerDocument } from "../message/EditableComposerDocument";
 import {
 	clearDraftImageAttachments,
@@ -185,6 +186,30 @@ function PanelBoundary({
 			composer.current?.insertAcceptedFiles(files, bookmark) ?? false,
 	});
 	ingestFiles = ingest.ingestFiles;
+	// Persistent scenarios exercise the same send and post-acceptance cleanup as NarratorPanel.
+	const send = useNarratorSend({
+		...defaults,
+		narratorId,
+		currentUser: { id: userId },
+		narrator: null,
+		fetchedNarrator: null,
+		attachedImages: images,
+		attachedTextFiles: textFiles,
+		attachmentsHydrating,
+		attachmentsRestoreFailed: persisted.attachmentsRestoreFailed,
+		clearAttachedFilesAndDraft: persisted.clearAttachedFilesAndDraft,
+		setQueuedMessages: noop,
+		reconcileBufferedMessages: noop,
+		scrollToBottom: noop,
+		setNarratorWorking: noop,
+		navigateToNarrator: noop,
+		registerSubmitToNarrator: undefined,
+		createNarrator: { mutateAsync: async () => ({ id: narratorId }) },
+		interruptNarrator: { mutateAsync: async () => ({}) },
+		normalizeBooleanOverride: () => "inherit",
+		normalizeDangerReflectionOverride: () => "inherit",
+		t: i18n.getFixedT("en", "narrator"),
+	});
 	return (
 		<div
 			data-narrator-panel
@@ -239,7 +264,11 @@ function PanelBoundary({
 					attachedImages={images}
 					attachedTextFiles={textFiles}
 					onAttachmentsChange={changeFiles}
-					isSending={isSending}
+					isSending={isSending || send.isSending}
+					onSend={persistentAttachments ? send.handleSend : defaults.onSend}
+					onSendWithMode={
+						persistentAttachments ? send.composerSendWithMode : defaults.onSendWithMode
+					}
 					onAskSelection={askSelection}
 				/>
 			</div>
