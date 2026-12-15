@@ -1,4 +1,5 @@
 import { normalizeLocale } from "@shared/i18n-locales";
+import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
 import { eq } from "drizzle-orm";
 import { db } from "../db";
 import { narrators, users } from "../db/schema";
@@ -24,6 +25,7 @@ import type { ContextAskMessageSnapshot } from "./narrator-messages";
 import { narratorService } from "./narrator-service";
 import { activeNarrators } from "./narrator-session-state";
 import { registerTaskAlias } from "./subagent-alias";
+import { resolveSubagentModelForRun, type SourceModelRef } from "./subagent-model";
 
 const CONTEXT_ASK_MAX_MODEL_INPUT_TOKENS = 48_000;
 const CONTEXT_ASK_INPUT_RATIO = 0.55;
@@ -340,19 +342,34 @@ function buildPrimaryCachedSuffix(options: {
  * current compaction summary, so a compacted, reverted or re-modelled target falls back
  * to the summary model. `null` when the target's model cannot be resolved here.
  */
-function resolvePrimaryAnchorExpectation(target: {
-	id: string;
-	model?: string | null;
-	contextSummary?: string | null;
-}): CachedPrefixAnchorExpectation | null {
+async function resolvePrimaryAnchorExpectation(
+	target: SourceModelRef & {
+		id: string;
+		ownerUserId?: string | null;
+		contextSummary?: string | null;
+	},
+	signal?: AbortSignal,
+): Promise<CachedPrefixAnchorExpectation | null> {
 	const active = activeNarrators.get(target.id);
 	let identity: { model: string; provider?: string };
 	if (active?.alive && active.model) {
 		identity = { model: active.model, provider: active.provider };
 	} else {
 		try {
-			identity = { model: resolveEffectiveModel(target.model ?? undefined) };
-		} catch {
+			const model =
+				target.model === FOLLOW_PARENT_MODEL
+					? (
+							await resolveSubagentModelForRun(
+								target,
+								target.ownerUserId,
+								undefined,
+								signal ? { signal } : {},
+							)
+						).model
+					: resolveEffectiveModel(target.model ?? undefined);
+			identity = { model };
+		} catch (error) {
+			if (signal?.aborted) throw error;
 			return null;
 		}
 	}
@@ -572,7 +589,7 @@ export const contextAskService = {
 		snapshot: Awaited<ReturnType<typeof narratorService.getContextAskHistorySnapshot>>;
 	}): Promise<{ answer: string; contextPercent?: number } | null> {
 		const { input, locale, questions, target, snapshot } = options;
-		const expectation = resolvePrimaryAnchorExpectation(target);
+		const expectation = await resolvePrimaryAnchorExpectation(target, input.signal);
 		if (!expectation) return null;
 		const anchor = this._getCachedPrefixAnchor(target.id);
 		if (!isCachedPrefixAnchorUsable(anchor, expectation)) return null;

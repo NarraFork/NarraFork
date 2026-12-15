@@ -1,7 +1,9 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, test } from "bun:test";
+import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
 import { eq, inArray } from "drizzle-orm";
 import { db } from "../../db";
 import { aclGrants, narrators, users } from "../../db/schema";
+import { delegationRegistration } from "../../lib/validators/runtime-registration";
 import {
 	CONTEXT_ASK_MAX_CONCURRENCY,
 	CONTEXT_ASK_MAX_OUTPUT_CHARS,
@@ -727,8 +729,9 @@ describe("ContextBrief primary_cached replay authorization", () => {
 	const otherUser = `brief-other-user-${suffix}`;
 	const callerId = `brief-caller-${suffix}`;
 	const ownedTargetId = `brief-owned-${suffix}`;
+	const inheritingSubagentId = `brief-inherit-${suffix}`;
 	const foreignTargetId = `brief-foreign-${suffix}`;
-	const ids = [callerId, ownedTargetId, foreignTargetId];
+	const ids = [callerId, ownedTargetId, inheritingSubagentId, foreignTargetId];
 
 	beforeAll(async () => {
 		const now = new Date().toISOString();
@@ -742,10 +745,32 @@ describe("ContextBrief primary_cached replay authorization", () => {
 			})),
 		);
 		await db.insert(narrators).values([
-			{ id: callerId, title: "Caller", ownerUserId: callerUser, createdAt: now, updatedAt: now },
+			{
+				id: callerId,
+				title: "Caller",
+				model: "claude-sonnet-4-6",
+				ownerUserId: callerUser,
+				createdAt: now,
+				updatedAt: now,
+			},
 			{
 				id: ownedTargetId,
 				title: "Owned",
+				ownerUserId: callerUser,
+				createdAt: now,
+				updatedAt: now,
+			},
+			{
+				id: inheritingSubagentId,
+				title: "Inheriting subagent",
+				type: "subagent",
+				variant: "subagent:general",
+				subagentType: "general",
+				parentNarratorId: callerId,
+				aclRootNarratorId: callerId,
+				policySourceNarratorId: callerId,
+				runtimeRegistrationJson: delegationRegistration(callerId, "general"),
+				model: FOLLOW_PARENT_MODEL,
 				ownerUserId: callerUser,
 				createdAt: now,
 				updatedAt: now,
@@ -854,5 +879,36 @@ describe("ContextBrief primary_cached replay authorization", () => {
 			);
 		expect(String(explicit)).toContain("Primary cached ContextBrief is unavailable");
 		expect(chat).not.toHaveBeenCalled();
+	});
+
+	test("replays the cached prefix for an idle model-inheriting subagent (__parent__)", async () => {
+		contextAskService._canReplayTargetPrefix = originalCanReplayTargetPrefix;
+		narratorService.getById = originalGetById;
+		narratorService.getContextAskHistorySnapshot = mock(async () =>
+			makeSnapshot([makeMessage(1, "cached"), makeMessage(2, "delta")]),
+		);
+		const chat = mock(async function* () {
+			yield { text: "Inherited-model primary brief." };
+		});
+		useAnchor(chat);
+		contextAskService._generate = mock(async () => ({ text: "summary" }));
+
+		const autoResult = await contextAskService.ask({
+			callerNarratorId: callerId,
+			targetNarratorId: inheritingSubagentId,
+			userId: callerUser,
+		});
+		expect(autoResult.executionMode).toBe("primary_cached");
+		expect(autoResult.answer).toBe("Inherited-model primary brief.");
+
+		const explicitResult = await contextAskService.ask({
+			callerNarratorId: callerId,
+			targetNarratorId: inheritingSubagentId,
+			userId: callerUser,
+			mode: "primary_cached",
+		});
+		expect(explicitResult.executionMode).toBe("primary_cached");
+		expect(explicitResult.answer).toBe("Inherited-model primary brief.");
+		expect(chat).toHaveBeenCalledTimes(2);
 	});
 });
