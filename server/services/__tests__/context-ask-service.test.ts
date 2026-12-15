@@ -10,6 +10,7 @@ import { narratorService } from "../narrator-service";
 const originalGetById = narratorService.getById;
 const originalGetSnapshot = narratorService.getContextAskHistorySnapshot;
 const originalGenerate = contextAskService._generate;
+const originalGetModelTraceRequest = contextAskService._getModelTraceRequest;
 
 function makeTarget(contextSummary: string | null = null) {
 	return {
@@ -51,6 +52,7 @@ afterEach(() => {
 	narratorService.getById = originalGetById;
 	narratorService.getContextAskHistorySnapshot = originalGetSnapshot;
 	contextAskService._generate = originalGenerate;
+	contextAskService._getModelTraceRequest = originalGetModelTraceRequest;
 	mock.restore();
 });
 
@@ -108,7 +110,7 @@ describe("contextAskService", () => {
 		expect(calls[0].tracking).toEqual({
 			narratorId: "parent-1",
 			userId: "caller-user",
-			kind: "context_ask",
+			kind: "context_brief",
 		});
 		expect(calls[0].maxOutputTokens).toBe(64_000);
 	});
@@ -125,7 +127,7 @@ describe("contextAskService", () => {
 			locale: "zh-CN",
 		});
 
-		expect(result.answer).toContain("没有可供 ContextAsk 读取的持久化上下文");
+		expect(result.answer).toContain("没有可供 ContextBrief 读取的持久化上下文");
 		expect(result.chunkCount).toBe(0);
 		expect(generate).not.toHaveBeenCalled();
 	});
@@ -204,7 +206,7 @@ describe("contextAskService", () => {
 			targetNarratorId: "child-1",
 		});
 		expect(capped.answer.length).toBeLessThanOrEqual(CONTEXT_ASK_MAX_OUTPUT_CHARS);
-		expect(capped.answer).toContain("ContextAsk content truncated");
+		expect(capped.answer).toContain("ContextBrief content truncated");
 
 		contextAskService._generate = mock(async () => ({ text: "" }));
 		await expect(
@@ -275,5 +277,123 @@ describe("contextAskService", () => {
 		expect(result.answer).toBe("answer");
 		// Without onProgress, no onTextDelta handler is wired (stays undefined).
 		expect(deltaHandlerReceived).toBeUndefined();
+	});
+
+	test("reuses target primary model prompt cache via diagnosticFork with trailing freshness delta", async () => {
+		narratorService.getById = mock(async () => makeTarget("Compact v1"));
+		narratorService.getContextAskHistorySnapshot = mock(async () =>
+			makeSnapshot([
+				makeMessage(1, "Older turn already in cache"),
+				makeMessage(2, "Fresh assistant reply after last request"),
+			]),
+		);
+		const capturedParams: Array<Record<string, unknown>> = [];
+		const fakeAdapter = {
+			supportsDiagnosticFork: () => true,
+			isDiagnosticConnectionCurrent: () => true,
+			async *chat(params: Record<string, unknown>) {
+				capturedParams.push(params);
+				yield { type: "text" as const, content: "Primary cached " };
+				yield { type: "text" as const, content: "brief answer." };
+				yield { type: "done" as const };
+			},
+		};
+		contextAskService._getModelTraceRequest = mock(() => ({
+			adapter: fakeAdapter as never,
+			provider: "anthropic",
+			credentialId: "cred-1",
+			contextSummary: "Compact v1",
+			lastMessageSeq: 1,
+			params: {
+				conversationId: "conv-child-1",
+				stickySessionKey: "child-1",
+				content: "prev user",
+				model: "claude-sonnet-4-6",
+				cwd: "/tmp",
+				history: [{ role: "user", content: "Older turn already in cache" }],
+				tools: [{ name: "Read", description: "Read file", inputSchema: {} }],
+				toolResults: [],
+				maxOutputTokens: 32_000,
+			},
+		}));
+		const summaryGenerateMock = mock(async () => ({ text: "should not fall back" }));
+		contextAskService._generate = summaryGenerateMock;
+
+		const progress: number[] = [];
+		const result = await contextAskService.ask({
+			callerNarratorId: "parent-1",
+			targetNarratorId: "child-1",
+			questions: ["What is the latest reply?"],
+			locale: "en",
+			onProgress: (chars) => progress.push(chars),
+		});
+
+		expect(result.executionMode).toBe("primary_cached");
+		expect(result.answer).toBe("Primary cached brief answer.");
+		expect(summaryGenerateMock).not.toHaveBeenCalled();
+		expect(capturedParams).toHaveLength(1);
+		const params = capturedParams[0];
+		expect(params.diagnostic).toBe(true);
+		expect(params.resetUpstreamSession).toBe(true);
+		expect(params.transportSessionKey).not.toBe("child-1");
+		expect(params.transportSessionKey).not.toBe("conv-child-1");
+		// Preserves original tools array for prompt-cache prefix compatibility.
+		expect(params.tools).toEqual([{ name: "Read", description: "Read file", inputSchema: {} }]);
+		// Bounds maxOutputTokens below the 64k summary default.
+		expect(params.maxOutputTokens).toBe(8_192);
+		const suffix = (params.diagnosticFork as { suffix: string }).suffix;
+		expect(suffix).toContain("Do NOT call any tools");
+		expect(suffix).toContain("Fresh assistant reply after last request");
+		expect(suffix).toContain("What is the latest reply?");
+		expect(progress).toEqual([15, 28]);
+	});
+
+	test("falls back automatically to summary_model when cached anchor is stale after compact or fails", async () => {
+		narratorService.getById = mock(async () => makeTarget("Compact v2 (newer)"));
+		narratorService.getContextAskHistorySnapshot = mock(async () =>
+			makeSnapshot([makeMessage(1, "New turn")]),
+		);
+		const chatSpy = mock(async function* () {
+			yield { type: "text" as const, content: "should not run" };
+		});
+		contextAskService._getModelTraceRequest = mock(() => ({
+			adapter: {
+				supportsDiagnosticFork: () => true,
+				isDiagnosticConnectionCurrent: () => true,
+				chat: chatSpy,
+			} as never,
+			provider: "anthropic",
+			contextSummary: "Compact v1 (stale)",
+			params: {
+				conversationId: "conv-child-1",
+				stickySessionKey: "child-1",
+				content: "prev",
+				model: "claude-sonnet-4-6",
+				cwd: "/tmp",
+				history: [],
+				tools: [],
+				toolResults: [],
+			},
+		}));
+		contextAskService._generate = mock(async () => ({ text: "Fallback summary answer" }));
+
+		const result = await contextAskService.ask({
+			callerNarratorId: "parent-1",
+			targetNarratorId: "child-1",
+			questions: ["Status?"],
+		});
+
+		expect(result.executionMode).toBe("summary_model");
+		expect(result.answer).toBe("Fallback summary answer");
+		expect(chatSpy).not.toHaveBeenCalled();
+
+		// Explicit mode="primary_cached" rejects when anchor is unavailable/stale.
+		await expect(
+			contextAskService.ask({
+				callerNarratorId: "parent-1",
+				targetNarratorId: "child-1",
+				mode: "primary_cached",
+			}),
+		).rejects.toThrow("Primary cached ContextBrief is unavailable");
 	});
 });

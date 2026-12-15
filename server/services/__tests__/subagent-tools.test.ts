@@ -32,7 +32,7 @@ function makeMcpTool(serverId: string, toolName: string): ToolDefinition {
 
 const readTool = makeTool("Read");
 const grepTool = makeTool("Grep");
-const contextAskTool = makeTool("ContextAsk");
+const contextAskTool = makeTool("ContextBrief");
 const askUserQuestionTool = makeTool("AskUserQuestion");
 const mcpReadTool = makeMcpTool("configured", "read");
 const mcpWriteTool = makeMcpTool("configured", "write");

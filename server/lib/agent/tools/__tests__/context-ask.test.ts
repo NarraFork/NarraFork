@@ -1,20 +1,28 @@
 import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
-import { inArray } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { db } from "../../../../db";
-import { narratorMessageRefs, narrators } from "../../../../db/schema";
+import {
+	backgroundTasks,
+	narratorBufferedMessages,
+	narratorMessageRefs,
+	narrators,
+} from "../../../../db/schema";
+import { backgroundTaskService } from "../../../../services/background-task-service";
 import { contextAskService } from "../../../../services/context-ask-service";
 import { delegationRegistration } from "../../../validators/runtime-registration";
 import type { ToolContext } from "../../types";
-import { contextAskTool } from "../context-ask";
+import { contextBriefTool } from "../context-ask";
 
 const suffix = Date.now().toString(36);
 const parentId = `context-parent-${suffix}`;
 const childId = `context-child-${suffix}`;
+const grandchildId = `context-grandchild-${suffix}`;
 const siblingId = `context-sibling-${suffix}`;
 const outsideParentId = `context-outside-parent-${suffix}`;
 const outsideChildId = `context-outside-child-${suffix}`;
-const narratorIds = [parentId, childId, siblingId, outsideParentId, outsideChildId];
+const narratorIds = [parentId, childId, grandchildId, siblingId, outsideParentId, outsideChildId];
 const originalAsk = contextAskService.ask;
+const originalStartAsync = contextAskService.startAsync;
 
 /** Relations a delegation stores when it is created. */
 function delegated(parent: string, pool = "general") {
@@ -24,9 +32,10 @@ function delegated(parent: string, pool = "general") {
 	};
 }
 
-function makeCtx(narratorId: string): ToolContext {
+function makeCtx(narratorId: string, parentNarratorId?: string): ToolContext {
 	return {
 		narratorId,
+		parentNarratorId,
 		cwd: process.cwd(),
 		signal: new AbortController().signal,
 		locale: "en",
@@ -49,9 +58,19 @@ beforeAll(async () => {
 			id: childId,
 			title: "Context child",
 			type: "subagent",
-			variant: "subagent:explore",
+			variant: "subagent:worker",
 			parentNarratorId: parentId,
-			...delegated(parentId, "explore"),
+			...delegated(parentId, "worker"),
+			createdAt: now,
+			updatedAt: now,
+		},
+		{
+			id: grandchildId,
+			title: "Context grandchild",
+			type: "subagent",
+			variant: "subagent:explore",
+			parentNarratorId: childId,
+			...delegated(childId, "explore"),
 			createdAt: now,
 			updatedAt: now,
 		},
@@ -88,19 +107,132 @@ beforeAll(async () => {
 
 afterEach(() => {
 	contextAskService.ask = originalAsk;
+	contextAskService.startAsync = originalStartAsync;
 	mock.restore();
 });
 
 afterAll(async () => {
+	await db
+		.delete(narratorBufferedMessages)
+		.where(inArray(narratorBufferedMessages.narratorId, narratorIds));
+	await db.delete(backgroundTasks).where(inArray(backgroundTasks.parentNarratorId, narratorIds));
 	await db.delete(narrators).where(inArray(narrators.id, narratorIds));
 });
 
-describe("ContextAsk tool", () => {
-	test("queries one accessible child without modifying the target history", async () => {
+describe("ContextBrief tool", () => {
+	test("starts an async brief for an accessible child without modifying the target history", async () => {
 		const refsBefore = await db
 			.select({ id: narratorMessageRefs.id })
 			.from(narratorMessageRefs)
 			.where(inArray(narratorMessageRefs.narratorId, [childId]));
+		const startAsyncMock = mock(async (input) => ({
+			taskId: "brief_test1",
+			alias: "contextbrief-context-child",
+			target: input.target,
+			targetLabel: input.targetLabel,
+			questions: input.questions ?? [],
+			status: "running" as const,
+		}));
+		contextAskService.startAsync = startAsyncMock;
+
+		const result = await contextBriefTool.execute(
+			{ id: childId, questions: ["Which files changed?"] },
+			makeCtx(parentId),
+		);
+		const refsAfter = await db
+			.select({ id: narratorMessageRefs.id })
+			.from(narratorMessageRefs)
+			.where(inArray(narratorMessageRefs.narratorId, [childId]));
+
+		expect(result.isError).toBeFalsy();
+		expect(result.output).toContain("ContextBrief started for Context child");
+		expect(result.output).toContain("contextbrief-context-child");
+		expect(result.output).toContain("mailbox");
+		expect(result.metadata).toMatchObject({
+			kind: "context_brief",
+			status: "running",
+			taskId: "brief_test1",
+			taskAlias: "contextbrief-context-child",
+			target: { id: childId },
+			questions: ["Which files changed?"],
+		});
+		expect(refsAfter).toEqual(refsBefore);
+		expect(startAsyncMock).toHaveBeenCalledWith(
+			expect.objectContaining({
+				callerNarratorId: parentId,
+				target: expect.objectContaining({ id: childId }),
+			}),
+		);
+	});
+
+	test("allows a subagent to brief its parent/primary narrator via parent, main, @parent, @main, and exact ID", async () => {
+		const targets: string[] = [];
+		contextAskService.startAsync = mock(async (input) => {
+			targets.push(input.target.id);
+			return {
+				taskId: `brief_${targets.length}`,
+				alias: `brief-${targets.length}`,
+				target: input.target,
+				targetLabel: input.targetLabel,
+				questions: input.questions ?? [],
+				status: "running" as const,
+			};
+		});
+
+		for (const selector of ["parent", "main", "@parent", "@main", parentId, "Context parent"]) {
+			const res = await contextBriefTool.execute({ id: selector }, makeCtx(childId, parentId));
+			expect(res.isError).toBeFalsy();
+		}
+		expect(targets).toEqual([parentId, parentId, parentId, parentId, parentId, parentId]);
+
+		// Level-2 helper: "parent" resolves to immediate parent (childId), "main" resolves to root primary (parentId).
+		targets.length = 0;
+		const helperParent = await contextBriefTool.execute(
+			{ id: "parent" },
+			makeCtx(grandchildId, childId),
+		);
+		const helperMain = await contextBriefTool.execute(
+			{ id: "main" },
+			makeCtx(grandchildId, childId),
+		);
+		expect(helperParent.isError).toBeFalsy();
+		expect(helperMain.isError).toBeFalsy();
+		expect(targets).toEqual([childId, parentId]);
+
+		// Primary narrator has no parent session to brief.
+		const primaryParent = await contextBriefTool.execute({ id: "parent" }, makeCtx(parentId));
+		expect(primaryParent.isError).toBe(true);
+		expect(primaryParent.output).toContain("no parent session");
+	});
+
+	test("allows a subagent to brief a sibling but rejects self and cross-team targets without leaking titles", async () => {
+		contextAskService.startAsync = mock(async (input) => ({
+			taskId: "brief_sib",
+			alias: "brief-sib",
+			target: input.target,
+			targetLabel: input.targetLabel,
+			questions: input.questions ?? [],
+			status: "running" as const,
+		}));
+
+		const sibling = await contextBriefTool.execute({ id: childId }, makeCtx(siblingId, parentId));
+		expect(sibling.isError).toBeFalsy();
+
+		const self = await contextBriefTool.execute({ id: siblingId }, makeCtx(siblingId, parentId));
+		expect(self.isError).toBe(true);
+		expect(self.output).toContain("cannot brief their own context");
+
+		const outside = await contextBriefTool.execute({ id: outsideChildId }, makeCtx(parentId));
+		const missing = await contextBriefTool.execute({ id: "nonexistent-id" }, makeCtx(parentId));
+		expect(outside.isError).toBe(true);
+		// A foreign exact id is the same reply as a missing session, with no title.
+		expect(outside.output).toBe(
+			String(missing.output).replaceAll("nonexistent-id", outsideChildId),
+		);
+		expect(outside.output).not.toContain("Outside child");
+	});
+
+	test("delivers completed async brief result to the caller mailbox as a task_notice and supports Stop cancellation", async () => {
 		contextAskService.ask = mock(async (input) => ({
 			answer: "The child changed server/a.ts.",
 			target: { id: input.targetNarratorId, title: "Context child", status: "working" },
@@ -111,111 +243,63 @@ describe("ContextAsk tool", () => {
 			sourceTruncated: false,
 			toolCallsTruncated: false,
 			chunkCount: 1,
-			contextPercent: 10,
+			executionMode: "primary_cached" as const,
 		}));
 
-		const result = await contextAskTool.execute(
+		const started = await contextBriefTool.execute(
 			{ id: childId, questions: ["Which files changed?"] },
 			makeCtx(parentId),
 		);
-		const refsAfter = await db
-			.select({ id: narratorMessageRefs.id })
-			.from(narratorMessageRefs)
-			.where(inArray(narratorMessageRefs.narratorId, [childId]));
+		expect(started.isError).toBeFalsy();
+		const taskId = (started.metadata as { taskId: string }).taskId;
+		const taskAlias = (started.metadata as { taskAlias: string }).taskAlias;
 
-		expect(result.isError).toBeFalsy();
-		expect(result.output).toContain("server/a.ts");
-		expect(result.metadata).toMatchObject({
-			kind: "context_ask",
-			target: { id: childId },
-			questions: ["Which files changed?"],
-		});
-		expect(refsAfter).toEqual(refsBefore);
-		expect(contextAskService.ask).toHaveBeenCalledWith(
-			expect.objectContaining({
-				callerNarratorId: parentId,
-				targetNarratorId: childId,
-			}),
-		);
-	});
+		// Wait briefly for the background brief promise to publish to the mailbox.
+		let row = await db.select().from(backgroundTasks).where(eq(backgroundTasks.id, taskId)).get();
+		for (let i = 0; i < 40 && row?.status === "running"; i++) {
+			await Bun.sleep(15);
+			row = await db.select().from(backgroundTasks).where(eq(backgroundTasks.id, taskId)).get();
+		}
+		expect(row?.status).toBe("completed");
+		expect(row?.output).toContain("The child changed server/a.ts.");
 
-	test("streams cumulative character progress through ctx.emitOutput", async () => {
+		let notices = await db
+			.select()
+			.from(narratorBufferedMessages)
+			.where(eq(narratorBufferedMessages.narratorId, parentId));
+		for (let i = 0; i < 40 && notices.length === 0; i++) {
+			await Bun.sleep(15);
+			notices = await db
+				.select()
+				.from(narratorBufferedMessages)
+				.where(eq(narratorBufferedMessages.narratorId, parentId));
+		}
+		expect(
+			notices.some(
+				(n) =>
+					n.kind === "task_notice" &&
+					(n.text.includes("server/a.ts") || n.text.includes(taskAlias)),
+			),
+		).toBe(true);
+
+		// Verify Stop / cancel aborts an in-flight brief cleanly.
+		let abortedInFlight = false;
 		contextAskService.ask = mock(async (input) => {
-			// Simulate the summary model streaming deltas across requests.
-			input.onProgress?.(2);
-			input.onProgress?.(5);
-			input.onProgress?.(11);
-			return {
-				answer: "done",
-				target: { id: input.targetNarratorId, title: "Context child", status: "working" },
-				questions: input.questions ?? [],
-				messageCount: 1,
-				hasMore: false,
-				sourceBytes: 8,
-				sourceTruncated: false,
-				toolCallsTruncated: false,
-				chunkCount: 1,
-			};
+			await new Promise<void>((_, reject) => {
+				input.signal?.addEventListener(
+					"abort",
+					() => {
+						abortedInFlight = true;
+						reject(new DOMException("aborted", "AbortError"));
+					},
+					{ once: true },
+				);
+			});
+			throw new Error("unreachable");
 		});
-
-		const emitted: string[] = [];
-		const ctx = makeCtx(parentId);
-		ctx.emitOutput = (output: string) => emitted.push(output);
-
-		const result = await contextAskTool.execute({ id: childId }, ctx);
-
-		expect(result.isError).toBeFalsy();
-		// Raw cumulative counts forwarded verbatim (UI renders the label).
-		expect(emitted).toEqual(["2", "5", "11"]);
-		expect(contextAskService.ask).toHaveBeenCalledWith(
-			expect.objectContaining({ onProgress: expect.any(Function) }),
-		);
-	});
-
-	test("does not pass onProgress when ctx.emitOutput is absent", async () => {
-		contextAskService.ask = mock(async (input) => {
-			expect(input.onProgress).toBeUndefined();
-			return {
-				answer: "done",
-				target: { id: input.targetNarratorId, title: "Context child", status: "working" },
-				questions: input.questions ?? [],
-				messageCount: 1,
-				hasMore: false,
-				sourceBytes: 8,
-				sourceTruncated: false,
-				toolCallsTruncated: false,
-				chunkCount: 1,
-			};
-		});
-
-		const result = await contextAskTool.execute({ id: childId }, makeCtx(parentId));
-		expect(result.isError).toBeFalsy();
-	});
-
-	test("allows a subagent to query a sibling but rejects self and cross-team targets", async () => {
-		contextAskService.ask = mock(async (input) => ({
-			answer: "Sibling context",
-			target: { id: input.targetNarratorId, title: "Context child", status: "idle" },
-			questions: input.questions ?? [],
-			messageCount: 1,
-			hasMore: false,
-			sourceBytes: 32,
-			sourceTruncated: false,
-			toolCallsTruncated: false,
-			chunkCount: 1,
-		}));
-
-		const sibling = await contextAskTool.execute({ id: childId }, makeCtx(siblingId));
-		expect(sibling.isError).toBeFalsy();
-
-		const self = await contextAskTool.execute({ id: siblingId }, makeCtx(siblingId));
-		expect(self.isError).toBe(true);
-		expect(self.output).toContain("cannot target themselves");
-
-		const outside = await contextAskTool.execute({ id: outsideChildId }, makeCtx(parentId));
-		expect(outside.isError).toBe(true);
-		// A foreign exact id is the same reply as a missing session, with no title.
-		expect(outside.output).toContain(`No accessible subagent found for "${outsideChildId}"`);
-		expect(outside.output).not.toContain("Outside child");
+		const slow = await contextBriefTool.execute({ id: childId }, makeCtx(parentId));
+		const slowTaskId = (slow.metadata as { taskId: string }).taskId;
+		await backgroundTaskService.cancel(slowTaskId);
+		expect(abortedInFlight).toBe(true);
 	});
 });

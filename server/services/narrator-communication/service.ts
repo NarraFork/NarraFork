@@ -14,10 +14,12 @@ import { eventBus } from "../../lib/event-bus";
 import type { NarratorPrincipal } from "../narrator-acl";
 import {
 	assertCommunicationAccessTx,
+	assertCommunicationReadAuthorizedTx,
 	assertCommunicationSendAuthorizedTx,
 	currentCommunicationPrincipalTx,
 } from "./access";
 import {
+	assertCommunicationReadAuthorizedPg,
 	assertCommunicationSendAuthorizedPg,
 	assertUserCommunicationAdmissionPg,
 	withCommunicationPgTransaction,
@@ -124,6 +126,25 @@ async function assertCommunicationEndpointAuthorized(
 
 export function assertCommunicationSendAuthorized(source: string, target: string): Promise<void> {
 	return assertCommunicationEndpointAuthorized(source, target, false);
+}
+
+/** Read-only context inspection authorization (supports archived targets and does not require write access on target). */
+export async function assertCommunicationReadAuthorized(
+	source: string,
+	target: string,
+	allowArchived = true,
+): Promise<void> {
+	if (activeDatabaseBackend === "postgres") {
+		if (!postgresRuntime || postgresRuntime.closed)
+			throw new AppError("Communication unavailable", 503, "COMMUNICATION_UNAVAILABLE");
+		await withCommunicationPgTransaction(postgresRuntime.client.db, (tx) =>
+			assertCommunicationReadAuthorizedPg(tx, source, target, allowArchived),
+		);
+		return;
+	}
+	db.transaction((tx) => {
+		assertCommunicationReadAuthorizedTx(tx, source, target, allowArchived);
+	});
 }
 
 /** An exact archived ID may be reported as a per-target failure, never enqueued. */

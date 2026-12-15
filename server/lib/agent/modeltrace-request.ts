@@ -8,6 +8,9 @@ export interface ModelTraceRequest {
 	provider: string;
 	credentialId?: string;
 	validateCredential?: () => boolean;
+	/** Optional snapshot metadata used to detect compact staleness and tail deltas. */
+	contextSummary?: string | null;
+	lastMessageSeq?: number | null;
 	params: Pick<
 		ChatParams,
 		| "conversationId"
@@ -39,6 +42,7 @@ export function rememberModelTraceRequest(
 	provider: string,
 	credentialId?: string,
 	validateCredential?: () => boolean,
+	meta?: { contextSummary?: string | null; lastMessageSeq?: number | null },
 ): void {
 	requests.delete(narratorId);
 	requests.set(narratorId, {
@@ -46,6 +50,8 @@ export function rememberModelTraceRequest(
 		provider,
 		credentialId,
 		validateCredential,
+		...(meta?.contextSummary !== undefined ? { contextSummary: meta.contextSummary } : {}),
+		...(meta?.lastMessageSeq !== undefined ? { lastMessageSeq: meta.lastMessageSeq } : {}),
 		params: {
 			conversationId: params.conversationId,
 			stickySessionKey: params.stickySessionKey,

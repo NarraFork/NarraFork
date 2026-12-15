@@ -613,7 +613,7 @@ const RELAXED_PLAN_READ_ONLY_TOOLS = new Set([
 	"Watch",
 	"Stop",
 	"ShareFile",
-	"ContextAsk",
+	"ContextBrief",
 	"LearningGuide",
 	"StartPipeline",
 	"ExtractPipeline",

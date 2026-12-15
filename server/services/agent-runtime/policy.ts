@@ -56,7 +56,7 @@ const READ_TOOLS = Object.freeze([
 	"Watch",
 	"Stop",
 	"Question",
-	"ContextAsk",
+	"ContextBrief",
 	"Send",
 	// Only show passes a read-only execution policy; create remains gated.
 	"GenUI",
@@ -179,7 +179,7 @@ const SEARCH_TOOLS = Object.freeze([
 	"TeamStatus",
 	"Watch",
 	"Question",
-	"ContextAsk",
+	"ContextBrief",
 	"Send",
 ]);
 

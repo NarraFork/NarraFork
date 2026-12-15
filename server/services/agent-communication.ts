@@ -26,6 +26,7 @@ import { controlRun } from "./agent-runtime/run";
 import { backgroundTaskService } from "./background-task-service";
 import {
 	assertArchivedCommunicationTargetVisible,
+	assertCommunicationReadAuthorized,
 	assertCommunicationSendAuthorized,
 	listCommunicationTargets,
 } from "./narrator-communication";
@@ -491,6 +492,127 @@ async function resolveOneTarget(
 	const target = await narratorService.getById(candidates[0].id);
 	assertTargetAllowed(target, scope);
 	return target;
+}
+
+async function isDelegationAncestor(caller: Narrator, targetId: string): Promise<boolean> {
+	const seen = new Set<string>([caller.id]);
+	let current: Narrator | null = caller;
+	for (let depth = 0; depth < 8 && current; depth++) {
+		const nextId = controllerOf(current)?.narratorId ?? current.parentNarratorId ?? null;
+		if (!nextId || seen.has(nextId)) return false;
+		if (nextId === targetId) return true;
+		seen.add(nextId);
+		current = await narratorService.getById(nextId).catch(() => null);
+	}
+	return false;
+}
+
+async function resolveRootPrimaryAncestor(caller: Narrator): Promise<Narrator | null> {
+	const seen = new Set<string>([caller.id]);
+	let current: Narrator | null = caller;
+	let ancestor: Narrator | null = null;
+	for (let depth = 0; depth < 8 && current; depth++) {
+		const nextId = controllerOf(current)?.narratorId ?? current.parentNarratorId ?? null;
+		if (!nextId || seen.has(nextId)) break;
+		seen.add(nextId);
+		const parent = await narratorService.getById(nextId).catch(() => null);
+		if (!parent) break;
+		ancestor = parent;
+		current = parent;
+	}
+	return ancestor;
+}
+
+function parentMatchesSelector(parent: Narrator, selector: string): boolean {
+	const trimmed = selector.trim();
+	if (!trimmed) return false;
+	const lower = trimmed.toLowerCase();
+	if (parent.title.trim().toLowerCase() === lower) return true;
+	if (trimmed.length >= 4 && parent.id.startsWith(trimmed)) return true;
+	return false;
+}
+
+/**
+ * Resolve one read-only target session for ContextBrief.
+ * Supports:
+ * - parent/main selectors (`parent`, `main`, `@parent`, `@main`) for subagents
+ * - direct children, siblings, own helpers, and delegation ancestors (including archived)
+ * - explicit communication-graph peers authorized for read access
+ * Self-targeting is always rejected, and unauthorized exact IDs return the same generic error as missing IDs.
+ */
+export async function resolveContextBriefTarget(input: {
+	callerNarratorId: string;
+	id: string;
+}): Promise<Narrator> {
+	const selector = input.id.trim();
+	if (!selector) {
+		throw new Error("A target session id or name is required");
+	}
+	const scope = await getCommunicationScope(input.callerNarratorId);
+	if (isParentSelector(selector)) {
+		const normalized = selector.toLowerCase();
+		const wantsMain = normalized === "main" || normalized === "@main";
+		const directParentId = scope.callerIsSubagent
+			? scope.teamParentId
+			: scope.caller.type === "subagent"
+				? scope.caller.parentNarratorId
+				: null;
+		if (!directParentId) {
+			throw new Error("This narrator has no parent session to brief");
+		}
+		if (wantsMain) {
+			const rootAncestor = await resolveRootPrimaryAncestor(scope.caller);
+			if (rootAncestor) return rootAncestor;
+		}
+		return narratorService.getById(directParentId);
+	}
+
+	const byId = await narratorService.getById(selector).catch(() => null);
+	if (byId?.id === selector) {
+		if (byId.id === scope.caller.id) {
+			throw new Error("Narrators cannot brief their own context");
+		}
+		const root = teamRootOf(byId);
+		const inReachableTeam = root !== byId.id && reachableTeamIds(scope).includes(root);
+		if (inReachableTeam || (await isDelegationAncestor(scope.caller, byId.id))) {
+			return byId;
+		}
+		const peerAuthorized = await assertCommunicationReadAuthorized(scope.caller.id, byId.id, true)
+			.then(() => true)
+			.catch(() => false);
+		if (peerAuthorized) {
+			return byId;
+		}
+		// A foreign id is the same answer as a missing one. Naming the session
+		// would tell the caller that the id exists and what it is called.
+		throw new Error(`No accessible session found for "${selector}"`);
+	}
+
+	const live = await addressableMatches(selector, scope);
+	const archived = await findArchivedMatches(selector, scope);
+	const candidates = new Map<string, { id: string; title: string; status: string }>();
+	for (const item of live) {
+		candidates.set(item.id, { id: item.id, title: item.title, status: item.status });
+	}
+	for (const item of archived) {
+		if (!candidates.has(item.id)) {
+			candidates.set(item.id, { id: item.id, title: item.title, status: item.status });
+		}
+	}
+	if (scope.callerIsSubagent && !candidates.has(scope.teamParentId)) {
+		const parent = await narratorService.getById(scope.teamParentId).catch(() => null);
+		if (parent && parentMatchesSelector(parent, selector)) {
+			candidates.set(parent.id, { id: parent.id, title: parent.title, status: parent.status });
+		}
+	}
+	const matched = [...candidates.values()];
+	if (matched.length === 1) {
+		return narratorService.getById(matched[0].id);
+	}
+	if (matched.length === 0) {
+		throw new Error(`No accessible session found for "${selector}"`);
+	}
+	throw ambiguousTargetError(selector, [...live, ...archived], scope);
 }
 
 export async function resolveSubagentTargets(input: ResolveTargetsInput): Promise<Narrator[]> {
