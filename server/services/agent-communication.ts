@@ -494,21 +494,6 @@ async function resolveOneTarget(
 	return target;
 }
 
-async function isDelegationAncestor(caller: Narrator, targetId: string): Promise<boolean> {
-	const seen = new Set<string>([caller.id]);
-	let current: Narrator | null = caller;
-	for (let depth = 0; depth < 8 && current; depth++) {
-		const nextId: string | null =
-			controllerOf(current)?.narratorId ??
-			(current.type === "subagent" ? current.parentNarratorId : null);
-		if (!nextId || seen.has(nextId)) return false;
-		if (nextId === targetId) return true;
-		seen.add(nextId);
-		current = await narratorService.getById(nextId).catch(() => null);
-	}
-	return false;
-}
-
 async function resolveRootPrimaryAncestor(caller: Narrator): Promise<Narrator | null> {
 	const seen = new Set<string>([caller.id]);
 	let current: Narrator | null = caller;
@@ -536,13 +521,21 @@ function parentMatchesSelector(parent: Narrator, selector: string): boolean {
 	return false;
 }
 
+/** Upper bound on per-candidate read checks while resolving one ContextBrief name. */
+const CONTEXT_BRIEF_MAX_CANDIDATE_CHECKS = 32;
+
 /**
  * Resolve one read-only target session for ContextBrief.
  * Supports:
  * - parent/main selectors (`parent`, `main`, `@parent`, `@main`) for subagents
  * - direct children, siblings, own helpers, and delegation ancestors (including archived)
- * - explicit communication-graph peers authorized for read access
- * Self-targeting is always rejected, and unauthorized exact IDs return the same generic error as missing IDs.
+ * - explicit communication-graph peers
+ * Every resolved target, whichever path found it, must pass
+ * {@link assertCommunicationReadAuthorized} for the caller: the same communication
+ * forest/peer reachability, ACL and policy ceiling a Send is held to, with read on the
+ * target instead of write. A split subtree therefore cannot brief its former parent or
+ * ancestors. Self-targeting is always rejected, and every unauthorized target returns
+ * the same generic error as a missing one, without its title.
  */
 export async function resolveContextBriefTarget(input: {
 	callerNarratorId: string;
@@ -553,6 +546,19 @@ export async function resolveContextBriefTarget(input: {
 		throw new Error("A target session id or name is required");
 	}
 	const scope = await getCommunicationScope(input.callerNarratorId);
+	const notFound = () => new Error(`No accessible session found for "${selector}"`);
+	const isReadable = (targetId: string): Promise<boolean> =>
+		assertCommunicationReadAuthorized(scope.caller.id, targetId, true).then(
+			() => true,
+			() => false,
+		);
+	const authorized = async (target: Narrator | null): Promise<Narrator> => {
+		// A foreign id is the same answer as a missing one. Naming the session
+		// would tell the caller that the id exists and what it is called.
+		if (!target || !(await isReadable(target.id))) throw notFound();
+		return target;
+	};
+
 	if (isParentSelector(selector)) {
 		const normalized = selector.toLowerCase();
 		const wantsMain = normalized === "main" || normalized === "@main";
@@ -566,9 +572,9 @@ export async function resolveContextBriefTarget(input: {
 		}
 		if (wantsMain) {
 			const rootAncestor = await resolveRootPrimaryAncestor(scope.caller);
-			if (rootAncestor) return rootAncestor;
+			if (rootAncestor) return authorized(rootAncestor);
 		}
-		return narratorService.getById(directParentId);
+		return authorized(await narratorService.getById(directParentId).catch(() => null));
 	}
 
 	const byId = await narratorService.getById(selector).catch(() => null);
@@ -576,47 +582,35 @@ export async function resolveContextBriefTarget(input: {
 		if (byId.id === scope.caller.id) {
 			throw new Error("Narrators cannot brief their own context");
 		}
-		const root = teamRootOf(byId);
-		const inReachableTeam = root !== byId.id && reachableTeamIds(scope).includes(root);
-		if (inReachableTeam || (await isDelegationAncestor(scope.caller, byId.id))) {
-			return byId;
-		}
-		const peerAuthorized = await assertCommunicationReadAuthorized(scope.caller.id, byId.id, true)
-			.then(() => true)
-			.catch(() => false);
-		if (peerAuthorized) {
-			return byId;
-		}
-		// A foreign id is the same answer as a missing one. Naming the session
-		// would tell the caller that the id exists and what it is called.
-		throw new Error(`No accessible session found for "${selector}"`);
+		return authorized(byId);
 	}
 
 	const live = await addressableMatches(selector, scope);
 	const archived = await findArchivedMatches(selector, scope);
-	const candidates = new Map<string, { id: string; title: string }>();
-	for (const item of live) {
-		candidates.set(item.id, { id: item.id, title: item.title ?? item.id });
-	}
-	for (const item of archived) {
-		if (!candidates.has(item.id)) {
-			candidates.set(item.id, { id: item.id, title: item.title ?? item.id });
-		}
+	const candidates = new Map<string, { id: string; title?: string | null; traits?: unknown }>();
+	for (const item of [...live, ...archived]) {
+		if (!candidates.has(item.id)) candidates.set(item.id, item);
 	}
 	if (scope.callerIsSubagent && !candidates.has(scope.teamParentId)) {
 		const parent = await narratorService.getById(scope.teamParentId).catch(() => null);
 		if (parent && parentMatchesSelector(parent, selector)) {
-			candidates.set(parent.id, { id: parent.id, title: parent.title ?? parent.id });
+			candidates.set(parent.id, parent);
 		}
 	}
-	const matched = [...candidates.values()];
-	if (matched.length === 1) {
-		return narratorService.getById(matched[0].id);
+	if (candidates.size > CONTEXT_BRIEF_MAX_CANDIDATE_CHECKS) {
+		throw new Error(`Too many sessions match "${selector}"; use an exact session id or alias`);
 	}
-	if (matched.length === 0) {
-		throw new Error(`No accessible session found for "${selector}"`);
+	// Only readable candidates count, so neither the match count nor an ambiguity
+	// listing reveals a session the caller may not read.
+	const readable: Array<{ id: string; title?: string | null; traits?: unknown }> = [];
+	for (const candidate of candidates.values()) {
+		if (await isReadable(candidate.id)) readable.push(candidate);
 	}
-	throw ambiguousTargetError(selector, [...live, ...archived], scope);
+	if (readable.length === 1) {
+		return authorized(await narratorService.getById(readable[0].id).catch(() => null));
+	}
+	if (readable.length === 0) throw notFound();
+	throw ambiguousTargetError(selector, readable, scope);
 }
 
 export async function resolveSubagentTargets(input: ResolveTargetsInput): Promise<Narrator[]> {

@@ -2,13 +2,22 @@ import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bu
 import { eq, inArray } from "drizzle-orm";
 import { db } from "../../../../db";
 import {
+	aclGrants,
 	backgroundTasks,
 	narratorBufferedMessages,
+	narratorCommunicationNodes,
+	narratorCommunicationPeers,
 	narratorMessageRefs,
 	narrators,
+	users,
 } from "../../../../db/schema";
 import { backgroundTaskService } from "../../../../services/background-task-service";
 import { contextAskService } from "../../../../services/context-ask-service";
+import {
+	ensureCommunicationNodeTx,
+	insertCommunicationPeerTx,
+	mutateCommunication,
+} from "../../../../services/narrator-communication";
 import { delegationRegistration } from "../../../validators/runtime-registration";
 import type { ToolContext } from "../../types";
 import { contextBriefTool } from "../context-ask";
@@ -21,6 +30,9 @@ const siblingId = `context-sibling-${suffix}`;
 const outsideParentId = `context-outside-parent-${suffix}`;
 const outsideChildId = `context-outside-child-${suffix}`;
 const forkedPrimaryId = `context-forked-primary-${suffix}`;
+const foreignPeerId = `context-foreign-peer-${suffix}`;
+const ownerId = `context-owner-${suffix}`;
+const otherUserId = `context-other-${suffix}`;
 const narratorIds = [
 	parentId,
 	childId,
@@ -29,6 +41,7 @@ const narratorIds = [
 	outsideParentId,
 	outsideChildId,
 	forkedPrimaryId,
+	foreignPeerId,
 ];
 const originalAsk = contextAskService.ask;
 const originalStartAsync = contextAskService.startAsync;
@@ -54,7 +67,17 @@ function makeCtx(narratorId: string, parentNarratorId?: string): ToolContext {
 
 beforeAll(async () => {
 	const now = new Date().toISOString();
-	await db.insert(narrators).values([
+	await db.insert(users).values([
+		{ id: ownerId, username: ownerId, passwordHash: "unused", role: "user", createdAt: now },
+		{
+			id: otherUserId,
+			username: otherUserId,
+			passwordHash: "unused",
+			role: "user",
+			createdAt: now,
+		},
+	]);
+	const rows: Array<typeof narrators.$inferInsert> = [
 		{
 			id: parentId,
 			title: "Context parent",
@@ -120,7 +143,32 @@ beforeAll(async () => {
 			createdAt: now,
 			updatedAt: now,
 		},
-	]);
+		{
+			id: foreignPeerId,
+			title: "Foreign peer",
+			type: "primary",
+			variant: "primary",
+			ownerUserId: otherUserId,
+			createdAt: now,
+			updatedAt: now,
+		},
+	];
+	await db.insert(narrators).values(
+		rows.map((row) => ({
+			ownerUserId: ownerId,
+			visibility: "private",
+			// Subagents are judged by their root primary's ACL.
+			...(row.type === "subagent"
+				? { aclRootNarratorId: row.id === outsideChildId ? outsideParentId : parentId }
+				: {}),
+			...row,
+		})),
+	);
+	// The communication forest a delegation creates: subagents hang under their delegator.
+	for (const row of rows) {
+		const delegator = row.type === "subagent" ? (row.parentNarratorId ?? null) : null;
+		ensureCommunicationNodeTx(db, row.id, delegator);
+	}
 });
 
 afterEach(() => {
@@ -130,11 +178,19 @@ afterEach(() => {
 });
 
 afterAll(async () => {
+	await db.delete(aclGrants).where(eq(aclGrants.scopeId, foreignPeerId));
+	await db
+		.delete(narratorCommunicationPeers)
+		.where(inArray(narratorCommunicationPeers.endpointLo, narratorIds));
+	await db
+		.delete(narratorCommunicationNodes)
+		.where(inArray(narratorCommunicationNodes.narratorId, narratorIds));
 	await db
 		.delete(narratorBufferedMessages)
 		.where(inArray(narratorBufferedMessages.narratorId, narratorIds));
 	await db.delete(backgroundTasks).where(inArray(backgroundTasks.parentNarratorId, narratorIds));
 	await db.delete(narrators).where(inArray(narrators.id, narratorIds));
+	await db.delete(users).where(inArray(users.id, [ownerId, otherUserId]));
 });
 
 describe("ContextBrief tool", () => {
@@ -257,6 +313,101 @@ describe("ContextBrief tool", () => {
 		);
 		expect(forkToOrigin.isError).toBe(true);
 		expect(forkToOrigin.output).not.toContain("Outside parent");
+	});
+
+	test("a subagent split out of the communication group cannot brief its former parent or ancestors", async () => {
+		const targets: string[] = [];
+		contextAskService.startAsync = mock(async (input) => {
+			targets.push(input.target.id);
+			return {
+				taskId: `brief_split_${targets.length}`,
+				alias: `brief-split-${targets.length}`,
+				target: input.target,
+				targetLabel: input.targetLabel,
+				questions: input.questions ?? [],
+				status: "running" as const,
+			};
+		});
+		const principal = { userId: ownerId, isAdmin: false };
+		const childNode = await db
+			.select({ version: narratorCommunicationNodes.version })
+			.from(narratorCommunicationNodes)
+			.where(eq(narratorCommunicationNodes.narratorId, childId))
+			.get();
+		await mutateCommunication(childId, principal, {
+			kind: "split",
+			version: childNode?.version ?? 1,
+		});
+		try {
+			const missing = await contextBriefTool.execute(
+				{ id: "nonexistent-id" },
+				makeCtx(childId, parentId),
+			);
+			for (const selector of ["parent", "main", "@parent", parentId, "Context parent"]) {
+				const res = await contextBriefTool.execute({ id: selector }, makeCtx(childId, parentId));
+				expect(res.isError).toBe(true);
+				expect(res.output).toBe(String(missing.output).replaceAll("nonexistent-id", selector));
+			}
+			// The grandchild moved with the split subtree: its "main" ancestor is out of reach,
+			// while its direct parent (the split root) still is.
+			const helperMain = await contextBriefTool.execute(
+				{ id: "main" },
+				makeCtx(grandchildId, childId),
+			);
+			expect(helperMain.isError).toBe(true);
+			const helperParent = await contextBriefTool.execute(
+				{ id: "parent" },
+				makeCtx(grandchildId, childId),
+			);
+			expect(helperParent.isError).toBeFalsy();
+			// The former parent cannot brief the split subagent either.
+			const fromParent = await contextBriefTool.execute({ id: childId }, makeCtx(parentId));
+			expect(fromParent.isError).toBe(true);
+			expect(targets).toEqual([childId]);
+		} finally {
+			const node = await db
+				.select({ version: narratorCommunicationNodes.version })
+				.from(narratorCommunicationNodes)
+				.where(eq(narratorCommunicationNodes.narratorId, childId))
+				.get();
+			await mutateCommunication(childId, principal, {
+				kind: "restore",
+				version: node?.version ?? 2,
+			});
+		}
+		const restored = await contextBriefTool.execute({ id: "parent" }, makeCtx(childId, parentId));
+		expect(restored.isError).toBeFalsy();
+	});
+
+	test("an explicit peer is readable only while the caller's user holds read on it", async () => {
+		contextAskService.startAsync = mock(async (input) => ({
+			taskId: "brief_peer",
+			alias: "brief-peer",
+			target: input.target,
+			targetLabel: input.targetLabel,
+			questions: input.questions ?? [],
+			status: "running" as const,
+		}));
+		insertCommunicationPeerTx(db, parentId, foreignPeerId, { userId: ownerId, source: "manual" });
+		const grantId = `context-grant-${suffix}`;
+		await db.insert(aclGrants).values({
+			id: grantId,
+			principalType: "user",
+			principalId: ownerId,
+			scopeType: "narrator",
+			scopeId: foreignPeerId,
+			capability: "read",
+			createdAt: new Date().toISOString(),
+		});
+		const granted = await contextBriefTool.execute({ id: foreignPeerId }, makeCtx(parentId));
+		expect(granted.isError).toBeFalsy();
+
+		await db.delete(aclGrants).where(eq(aclGrants.id, grantId));
+		const revoked = await contextBriefTool.execute({ id: foreignPeerId }, makeCtx(parentId));
+		const missing = await contextBriefTool.execute({ id: "nonexistent-id" }, makeCtx(parentId));
+		expect(revoked.isError).toBe(true);
+		expect(revoked.output).toBe(String(missing.output).replaceAll("nonexistent-id", foreignPeerId));
+		expect(revoked.output).not.toContain("Foreign peer");
 	});
 
 	test("delivers completed async brief result to the caller mailbox as a task_notice and supports Stop cancellation", async () => {
