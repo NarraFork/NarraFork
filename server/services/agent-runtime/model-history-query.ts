@@ -4,7 +4,7 @@ import { assembleContent } from "@shared/narrator-blocks/storage";
 import { bodyBytesSql, bodySql } from "../../lib/narrator-bodies";
 import { ModelHistoryBudget } from "./model-history-json";
 
-/** Portable bounded marker probe: retention writes this exact compact JSON tombstone. */
+/** Retention flags cleared rows in `output_cleared`; the payload is never opened to decide. */
 export const MODEL_HISTORY_TOOL_CLEARED_SQL = clearedToolOutputSql();
 export const MODEL_HISTORY_TOOL_INPUT_SQL = `CASE WHEN ${MODEL_HISTORY_TOOL_CLEARED_SQL}
 	THEN NULL ELSE input_json END`;

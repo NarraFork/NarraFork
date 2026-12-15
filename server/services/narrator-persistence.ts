@@ -5047,6 +5047,7 @@ const sqliteNarratorPersistence = {
 							.update(narratorToolCalls)
 							.set({
 								outputJson: result.output ?? null,
+								outputCleared: false,
 								outputChars: measureSerializedCharacters(
 									result.output ?? result.errorMessage ?? null,
 								),
@@ -5195,6 +5196,7 @@ const sqliteNarratorPersistence = {
 				.update(narratorToolCalls)
 				.set({
 					outputJson: result.output ?? null,
+					outputCleared: false,
 					outputChars: measureSerializedCharacters(result.output ?? result.errorMessage ?? null),
 					status: result.status,
 					errorMessage: result.errorMessage ?? null,

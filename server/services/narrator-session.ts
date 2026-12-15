@@ -6816,6 +6816,7 @@ function disposeInactiveNarratorSession(narratorId: string, active: ActiveNarrat
 export const TOOL_CALL_RERUN_RESET_FIELDS = {
 	status: "initializing" as const,
 	outputJson: null,
+	outputCleared: false,
 	outputChars: 0,
 	errorMessage: null,
 	permissionDenyMessage: null,
@@ -9169,6 +9170,7 @@ async function markInterruptedToolCallsForMessageUnlocked(
 			status: "fail",
 			errorMessage: "Narrator interrupted by user",
 			outputJson: getToolMessage("interruptedByUser", locale),
+			outputCleared: false,
 			outputChars: measureSerializedCharacters(getToolMessage("interruptedByUser", locale)),
 			completedAt: new Date().toISOString(),
 		})
@@ -9201,6 +9203,7 @@ async function cleanupOrphanedToolCallsUnlocked(narratorId: string, locale: Loca
 			status: "fail",
 			errorMessage: "Narrator interrupted by user",
 			outputJson: getToolMessage("interruptedByUser", locale),
+			outputCleared: false,
 			outputChars: measureSerializedCharacters(getToolMessage("interruptedByUser", locale)),
 			completedAt: new Date().toISOString(),
 		})
@@ -10280,6 +10283,7 @@ export async function recoverStaleToolCallsOnStartup(
 									status: "fail" as const,
 									errorMessage: restartMessage,
 									outputJson: getToolMessage("interruptedByServerRestart"),
+									outputCleared: false,
 									outputChars: measureSerializedCharacters(
 										getToolMessage("interruptedByServerRestart"),
 									),
