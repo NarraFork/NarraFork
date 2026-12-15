@@ -962,7 +962,7 @@ export const databaseCleanupService = {
 						const result = sqlite
 							.prepare(
 								`UPDATE narrator_tool_calls
-							 SET input_json = NULL, output_json = NULL
+							 SET input_json = NULL, output_json = NULL, output_cleared = FALSE
 							 WHERE created_at <= ?
 								 AND is_file_history_checkpoint = 0
 								 AND (input_json IS NOT NULL OR output_json IS NOT NULL)`,

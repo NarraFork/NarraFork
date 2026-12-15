@@ -28,7 +28,7 @@ keywords:
   - hideFileHistoryCheckpoints
   - 工具调用记录
 status: draft
-verified_at: cf135939ebf92132d5a03bc18cf391d612c36614
+verified_at: bf66df2e4d42b6b057f6fff9a7f808ea47782eae
 ---
 
 # 工具执行日志

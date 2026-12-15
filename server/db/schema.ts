@@ -1590,6 +1590,14 @@ export const narratorToolCalls = sqliteTable(
 		inputChars: integer("input_chars").notNull().default(0),
 		outputChars: integer("output_chars").notNull().default(0),
 		/**
+		 * True when retention replaced `output_json` with the `clearedToolOutput()` marker.
+		 * Set in the same statement as that write and reset by every other output write, so
+		 * "is this payload cleared" never reads `output_json` (which can be megabytes).
+		 * Rows cleared before the column existed are flagged by a one-time backfill
+		 * (`TOOL_OUTPUT_CLEARED_BACKFILL_SQL`); snapshots without the column derive it on import.
+		 */
+		outputCleared: integer("output_cleared", { mode: "boolean" }).notNull().default(false),
+		/**
 		 * Actual execution target frozen before permission/execution.
 		 * "local" means the NarraFork server; a remote value is remote_devices.id.
 		 * null is reserved for legacy rows whose target cannot be reconstructed safely.

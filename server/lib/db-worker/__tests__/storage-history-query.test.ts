@@ -3,7 +3,11 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { clearedToolOutput, historyClearedText } from "@shared/storage-retention";
+import {
+	clearedToolOutput,
+	historyClearedText,
+	isClearedToolOutput,
+} from "@shared/storage-retention";
 import { runEphemeralReadTask } from "../pool";
 import type { StorageHistoryBodyResult } from "../protocol";
 import { runStorageHistoryBody, runStorageHistoryRead } from "../storage-history-query";
@@ -22,7 +26,8 @@ beforeEach(() => {
 		CREATE TABLE narrator_block_sync_queue (message_id TEXT);
 		CREATE TABLE narrator_tool_calls (id TEXT PRIMARY KEY, message_id TEXT, model_revision INTEGER DEFAULT 0,
 		created_at TEXT, status TEXT DEFAULT 'success', is_file_history_checkpoint INTEGER DEFAULT 0,
-		tool_name TEXT DEFAULT 'Bash', result_message_id TEXT, input_json TEXT, output_json TEXT);
+		tool_name TEXT DEFAULT 'Bash', result_message_id TEXT, input_json TEXT, output_json TEXT,
+		output_cleared INTEGER NOT NULL DEFAULT 0);
 		CREATE TABLE narrator_tool_continuations (id TEXT PRIMARY KEY, narrator_id TEXT,
 		tool_call_id TEXT, state TEXT, payload_json TEXT);
 		CREATE TABLE narrators (id TEXT PRIMARY KEY, parent_narrator_id TEXT,
@@ -39,9 +44,11 @@ function tool(
 	checkpoint = 0,
 	status = "success",
 ) {
+	// Retention flags its marker in the same write; candidate queries read only the flag.
+	const cleared = isClearedToolOutput(JSON.parse(output)) ? 1 : 0;
 	db.query(
-		"INSERT INTO narrator_tool_calls (id, message_id, created_at, input_json, output_json, is_file_history_checkpoint, status) VALUES (?, 'm', ?, ?, ?, ?, ?)",
-	).run(id, date, input, output, checkpoint, status);
+		"INSERT INTO narrator_tool_calls (id, message_id, created_at, input_json, output_json, is_file_history_checkpoint, status, output_cleared) VALUES (?, 'm', ?, ?, ?, ?, ?, ?)",
+	).run(id, date, input, output, checkpoint, status, cleared);
 }
 function message(id: string, content: unknown[], date = old) {
 	db.query(

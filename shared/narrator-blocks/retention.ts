@@ -1,14 +1,36 @@
 import { isHistoryClearedContent } from "../storage-retention";
 
 /**
- * Portable, bounded probe for the compact JSON emitted by clearedToolOutput().
- * No JSON parser is allowed to walk an uncleared multi-MiB output just to test its marker.
+ * Whether a tool call's output was cleared by retention: the explicit
+ * `narrator_tool_calls.output_cleared` flag. Every writer that stores the
+ * `clearedToolOutput()` marker sets it in the same statement, and every writer that
+ * stores any other output resets it, so readers never open `output_json` to find out.
+ * `table` qualifies the column (a table name or alias) when a query joins.
+ * The result is a boolean expression on both SQLite (0/1) and PostgreSQL (boolean).
  */
-export function clearedToolOutputSql(column = "output_json"): string {
-	const prefix = `substr(CAST(${column} AS TEXT), 1, 512)`;
-	return `coalesce((${prefix} LIKE '{"!_text":"[Tool details cleared]","!_payloadClearedAt":"%' ESCAPE '!'
-		OR ${prefix} LIKE '{"!_payloadClearedAt":"%","!_text":"[Tool details cleared]"}' ESCAPE '!'), FALSE)`;
+export function clearedToolOutputSql(table?: string): string {
+	return `(${table ? `${table}.` : ""}output_cleared)`;
 }
+
+/**
+ * The pre-column probe for the compact JSON emitted by clearedToolOutput(). Only for data
+ * that predates `output_cleared`: the one-time migration backfill and imports of older
+ * snapshots. The byte-length guard comes first so neither engine loads a large payload:
+ * SQLite answers `octet_length` from the record header, PostgreSQL from the TOAST header.
+ */
+export function legacyClearedToolOutputSql(column = "output_json"): string {
+	const prefix = `substr(CAST(${column} AS TEXT), 1, 512)`;
+	return `coalesce((octet_length(${column}) <= 512 AND (${prefix} LIKE '{"!_text":"[Tool details cleared]","!_payloadClearedAt":"%' ESCAPE '!'
+		OR ${prefix} LIKE '{"!_payloadClearedAt":"%","!_text":"[Tool details cleared]"}' ESCAPE '!')), FALSE)`;
+}
+
+/**
+ * One-time backfill of `output_cleared` for rows cleared before the column existed. Runs in
+ * the migration that adds the column (both dialects) and when `ensureColumns` adds it, so
+ * readers never see an unflagged cleared row. Idempotent.
+ */
+export const TOOL_OUTPUT_CLEARED_BACKFILL_SQL = `UPDATE narrator_tool_calls
+	SET output_cleared = TRUE WHERE output_cleared = FALSE AND output_json IS NOT NULL AND ${legacyClearedToolOutputSql()}`;
 
 /** New human text after retention keeps the old execution ledger out of replay. */
 export function isHistoryProtectedContent(value: unknown): boolean {
