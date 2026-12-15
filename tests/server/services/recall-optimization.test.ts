@@ -418,3 +418,107 @@ test("permission allows Recall list_conversations with scope subagents without p
 		}),
 	).toBe("ask");
 });
+
+test("scoped multi-query CJK+ASCII search avoids global FTS scan and stays fast with unrelated noise", async () => {
+	// Seed many unrelated conversations saturated with high-frequency "USER" tokens.
+	fixture.db
+		.insert(narrators)
+		.values({
+			id: "target-cjk-perf",
+			title: "验证修复并打包换版",
+			type: "primary",
+			status: "active",
+			createdAt: "2026-07-02T00:00:00.000Z",
+			updatedAt: "2026-07-02T00:00:00.000Z",
+		})
+		.run();
+	fixture.db
+		.insert(narratorMessages)
+		.values({
+			id: "m-target-cjk",
+			narratorId: "target-cjk-perf",
+			role: "user",
+			origin: "user",
+			contentJson: "[]",
+			contentText: "请确认用户名USER和账号USER的权限配置",
+			createdAt: "2026-07-02T00:01:00.000Z",
+			bodyFormat: 2,
+		})
+		.run();
+	fixture.db
+		.insert(narratorMessageRefs)
+		.values({
+			id: "ref-target-cjk",
+			narratorId: "target-cjk-perf",
+			messageId: "m-target-cjk",
+			seq: 1,
+		})
+		.run();
+	fixture.db
+		.insert(narratorBlocks)
+		.values({
+			id: "blk-target-cjk",
+			messageId: "m-target-cjk",
+			ordinal: 0,
+			kind: "output",
+			payload: JSON.stringify({ text: "请确认用户名USER和账号USER的权限配置" }),
+			createdAt: "2026-07-02T00:01:00.000Z",
+		})
+		.run();
+
+	fixture.sqlite.transaction(() => {
+		for (let c = 0; c < 40; c++) {
+			const nid = `noise-conv-${c}`;
+			fixture.db
+				.insert(narrators)
+				.values({
+					id: nid,
+					title: `Noise ${c}`,
+					type: "primary",
+					status: "active",
+					createdAt: "2026-07-01T00:00:00.000Z",
+					updatedAt: "2026-07-01T00:00:00.000Z",
+				})
+				.run();
+			for (let i = 0; i < 20; i++) {
+				const mid = `m-noise-${c}-${i}`;
+				fixture.db
+					.insert(narratorMessages)
+					.values({
+						id: mid,
+						narratorId: nid,
+						role: "assistant",
+						origin: "assistant",
+						contentJson: "[]",
+						contentText: `USER=root username=noise_${c}_${i} user_id=${i} 和 用户名 账号`,
+						createdAt: "2026-07-01T00:00:00.000Z",
+						bodyFormat: 2,
+					})
+					.run();
+				fixture.db
+					.insert(narratorMessageRefs)
+					.values({ id: `ref-noise-${c}-${i}`, narratorId: nid, messageId: mid, seq: i + 1 })
+					.run();
+			}
+		}
+	})();
+
+	const start = performance.now();
+	const res = await run(
+		{
+			action: "search",
+			query: ["USER@", "用户名USER", "用户名 USER", "USER 和", "账号USER"],
+			roles: ["user"],
+		},
+		"target-cjk-perf",
+	);
+	const elapsedMs = performance.now() - start;
+	expect(res.isError).not.toBe(true);
+	const results = (res.metadata as { results: Array<{ id: string; matchedQueries: string[] }> })
+		.results;
+	expect(results.map((r) => r.id)).toEqual(["m-target-cjk"]);
+	expect(results[0]?.matchedQueries).toEqual(
+		expect.arrayContaining(["USER@", "用户名USER", "用户名 USER", "USER 和", "账号USER"]),
+	);
+	expect(elapsedMs).toBeLessThan(1000);
+});

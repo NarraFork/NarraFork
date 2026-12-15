@@ -606,6 +606,7 @@ async function handleSearch(
 	const groupedAll = input.group_by === "conversation" && targetNarratorIds.includes(null);
 	const fetchLimit = groupedAll ? RECALL_LIMITS.maxResults + 1 : limit + 1;
 	const lists: { query: string; rows: RecallMessageRow[] }[] = [];
+	const queryCache = new Map<string, RecallMessageRow[]>();
 	for (const query of queries) {
 		signal.throwIfAborted();
 		const text = sanitizeQuery(query);
@@ -617,27 +618,32 @@ async function handleSearch(
 			};
 		for (const target of targetNarratorIds) {
 			signal.throwIfAborted();
-			lists.push({
-				query,
-				rows: await searchStore.searchRecallMessages({
-					text,
-					strategy: globalStrategy(text),
-					limit: target === null ? fetchLimit : limit + 1,
-					narratorId: target,
-					roles: input.roles,
-					origins: input.origins,
-					...(input.sender_kinds ? { senderKinds: input.sender_kinds } : {}),
-					...(input.sender_ids ? { senderIds: input.sender_ids } : {}),
-					sort:
-						input.sort === "newest" || input.sort === "oldest" || input.sort === "relevance"
-							? input.sort
-							: undefined,
-					...(timeFilter?.from ? { createdFrom: timeFilter.from } : {}),
-					...(timeFilter?.to ? { createdTo: timeFilter.to } : {}),
-					previewChars: 300,
-					signal,
-				}),
+			const cacheKey = `${text.toLowerCase()}\0${target ?? ""}`;
+			const cachedRows = queryCache.get(cacheKey);
+			if (cachedRows) {
+				lists.push({ query, rows: cachedRows });
+				continue;
+			}
+			const rows = await searchStore.searchRecallMessages({
+				text,
+				strategy: globalStrategy(text),
+				limit: target === null ? fetchLimit : limit + 1,
+				narratorId: target,
+				roles: input.roles,
+				origins: input.origins,
+				...(input.sender_kinds ? { senderKinds: input.sender_kinds } : {}),
+				...(input.sender_ids ? { senderIds: input.sender_ids } : {}),
+				sort:
+					input.sort === "newest" || input.sort === "oldest" || input.sort === "relevance"
+						? input.sort
+						: undefined,
+				...(timeFilter?.from ? { createdFrom: timeFilter.from } : {}),
+				...(timeFilter?.to ? { createdTo: timeFilter.to } : {}),
+				previewChars: 300,
+				signal,
 			});
+			queryCache.set(cacheKey, rows);
+			lists.push({ query, rows });
 		}
 	}
 	signal.throwIfAborted();

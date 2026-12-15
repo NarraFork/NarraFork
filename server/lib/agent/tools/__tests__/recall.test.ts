@@ -150,6 +150,23 @@ test("batch alternatives share a total budget, deduplicate hits and preserve mat
 	expect(result.output).toContain("Total result limit: 2");
 });
 
+test("batch search deduplicates queries that sanitize to the same text while preserving provenance", async () => {
+	search.mockResolvedValue([hit("m1")]);
+	const result = await run({
+		action: "search",
+		query: ["USER@", "USER", "user!"],
+		limit: 5,
+	});
+	expect(search).toHaveBeenCalledTimes(1);
+	const metadata = result.metadata as {
+		results: { id: string; matchedQueries: string[] }[];
+	};
+	expect(metadata.results[0]).toMatchObject({
+		id: "m1",
+		matchedQueries: ["USER@", "USER", "user!"],
+	});
+});
+
 test("search uses global scope only when explicitly requested without a target", async () => {
 	await run({ action: "search", query: "request", all_narrators: true });
 	expect(search.mock.calls[0]?.[0].narratorId).toBeNull();

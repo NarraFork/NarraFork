@@ -1235,55 +1235,145 @@ export function createSqliteSearchStore(
 					snippet: row.snippet || (row.block_snippet ? jsonExcerptText(row.block_snippet) : ""),
 				};
 			};
+			if (query.narratorId !== null && refs) {
+				const scopedNarratorId = query.narratorId;
+				const { indexed, short } = globalQueryTerms(query.text);
+				const indexedLikes = indexed.map(rawContains);
+				const shortLikes = short.map(rawContains);
+				const allLikes = [...indexedLikes, ...shortLikes];
+				const effectiveLikes = allLikes.length ? allLikes : [rawContains(query.text)];
+				const useBlockScan = match !== null && mode.blockOnly() && indexedLikes.length > 0;
+				const rankExpr = useBlockScan ? "CASE WHEN m.body_format = 1 THEN 1 ELSE 0 END" : "NULL";
+				const order =
+					useBlockScan && query.sort !== "newest" && query.sort !== "oldest"
+						? `${rankExpr} ASC, m.created_at DESC, m.id ASC`
+						: recallOrder(query);
+				const outerRankOrder =
+					useBlockScan && query.sort !== "newest" && query.sort !== "oldest"
+						? "recall_rank ASC, created_at DESC, id ASC"
+						: recallOrder(query).replaceAll("m.", "");
+				const refFrom = refs.ownOnly
+					? `FROM narrator_message_refs r
+						 JOIN narrator_messages m ON m.id = r.message_id
+						 JOIN narrators n ON n.id = r.narrator_id ${narratorScopeSql()}`
+					: `FROM effective_recall_refs r
+						 JOIN narrator_messages m ON m.id = r.message_id
+						 JOIN narrators n ON n.id = (SELECT narrator_id FROM recall_ref_sources WHERE depth = 0) ${narratorScopeSql()}`;
+				const refWhere = refs.ownOnly
+					? "r.narrator_id = ? AND (SELECT valid FROM recall_lineage_guard)"
+					: "1 = 1";
+				const refParams: Array<string | number> = refs.ownOnly ? [scopedNarratorId] : [];
+				const blockTermPred = indexedLikes
+					.map(
+						() =>
+							"(coalesce(b.model_text, '') LIKE ? OR coalesce(b.payload, '') LIKE ? OR EXISTS (SELECT 1 FROM narrator_tool_calls tc WHERE tc.block_id = b.id AND tc.output_json LIKE ?))",
+					)
+					.join(" AND ");
+				const blockTermParams = indexedLikes.flatMap((like) => [like, like, like]);
+				const textMatchSql = useBlockScan
+					? `${likeSql("m.content_text", shortLikes.length)} AND ((${indexedLikes.map(() => "m.content_text LIKE ?").join(" AND ")}) OR (m.body_format != 1 AND EXISTS (SELECT 1 FROM narrator_blocks b WHERE b.message_id = m.id AND ${blockTermPred})))`
+					: likeSql("m.content_text", effectiveLikes.length);
+				const textMatchParams = useBlockScan
+					? [...shortLikes, ...indexedLikes, ...blockTermParams]
+					: effectiveLikes;
+				const window = textWindowSql(query, query.previewChars, RECALL_SNIPPET);
+				const excerpt = blockExcerptSql(query);
+				const blockIdSelect = useBlockScan
+					? `, CASE WHEN m.body_format != 1 THEN (SELECT b.id FROM narrator_blocks b WHERE b.message_id = m.id AND ${blockTermPred} ORDER BY b.ordinal ASC LIMIT 1) END AS block_id`
+					: ", NULL AS block_id";
+				const snippetSql = useBlockScan
+					? `${window.sql} AS snippet, ${excerpt.sql} AS block_snippet`
+					: match !== null
+						? `COALESCE(${window.sql}, substr(m.content_text, 1, ?)) AS snippet, NULL AS block_snippet`
+						: "substr(m.content_text, 1, ?) AS snippet, NULL AS block_snippet";
+				const snippetParams = useBlockScan
+					? [...window.values, ...excerpt.values]
+					: match !== null
+						? [...window.values, query.previewChars]
+						: [query.previewChars];
+				const sql = `WITH hits AS (
+					SELECT m.id, n.id AS narrator_id, n.title AS narrator_title,
+					  m.narrator_id AS owner_narrator_id, m.role, m.origin, m.created_at,
+					  r.seq AS seq, m.created_by, m.author_narrator_id, m.content_text, m.body_format,
+					  ${rankExpr} AS recall_rank
+					 ${refFrom}
+					 WHERE ${refWhere}${filters.sql} ${textMatchSql}
+					 ORDER BY ${order} LIMIT ?
+				), enriched AS (
+					SELECT m.*${blockIdSelect} FROM hits m
+				)
+				SELECT m.id, m.narrator_id, m.owner_narrator_id, m.role, m.origin, m.created_at,
+				  m.seq, m.recall_rank,
+				  m.created_by AS sender_created_by, su.username AS sender_creator_name,
+				  m.author_narrator_id AS sender_author_narrator_id, san.title AS sender_author_title,
+				  bb.kind AS block_kind, bb.subtype AS block_subtype, bb.wire_id AS block_wire_id,
+				  m.narrator_title,
+				  ${snippetSql}
+				 FROM enriched m
+				 LEFT JOIN users su ON su.id = m.created_by
+				 LEFT JOIN narrators san ON san.id = COALESCE(m.author_narrator_id, m.owner_narrator_id)
+				 LEFT JOIN narrator_blocks bb ON bb.id = m.block_id
+				 ORDER BY ${outerRankOrder.replaceAll("created_at", "m.created_at").replaceAll("id ASC", "m.id ASC").replaceAll("recall_rank", "m.recall_rank")}`;
+				const params: Array<string | number> = [
+					...refParams,
+					...filters.values,
+					...textMatchParams,
+					query.limit,
+					...(useBlockScan ? blockTermParams : []),
+					...snippetParams,
+				];
+				const guarded = guardRecallEffectiveRefsQuery(refs, sql, params, outerRankOrder);
+				const rows = await execute(guarded.sql, guarded.params, options);
+				return unwrapRecallEffectiveRefsRows(rows).map(toRow);
+			}
 			if (match !== null && mode.blockOnly()) {
 				const { source, narratorIdColumn, scopeFilter } = recallSource(global);
-				const seqExpr = global
-					? "(SELECT hr.seq FROM narrator_message_refs hr WHERE hr.message_id = m.id AND hr.narrator_id = n.id LIMIT 1) AS seq"
-					: "r.seq AS seq";
+				const seqExpr =
+					"(SELECT hr.seq FROM narrator_message_refs hr WHERE hr.message_id = m.id AND hr.narrator_id = n.id LIMIT 1) AS seq";
 				const where: Bound = {
 					sql: `${scopeFilter}${filters.sql}`,
 					values: [...filters.values],
 				};
 				const hits = blockOnlyHits(query, {
-					join: { sql: source, values: [] },
+					join: NONE,
 					blockWhere: where,
 					legacyWhere: where,
 				});
 				const window = textWindowSql(query, query.previewChars, RECALL_SNIPPET);
 				const excerpt = blockExcerptSql(query);
-				const sql = `WITH hits AS (${hits.sql})
-					SELECT m.id, ${narratorIdColumn}, m.narrator_id AS owner_narrator_id, m.role, m.origin, m.created_at,
-					  ${seqExpr},
+				const sql = `WITH hits AS (${hits.sql}),
+					top AS (
+						SELECT m.id, ${narratorIdColumn}, n.title AS narrator_title,
+						  m.narrator_id AS owner_narrator_id, m.role, m.origin, m.created_at,
+						  m.created_by, m.author_narrator_id, m.content_text,
+						  hits.block_id, hits.r AS recall_rank
+						 FROM hits
+						 JOIN narrator_messages m ON m.id = hits.id
+						 ${source}
+						 WHERE 1 = 1 ${where.sql}
+						 ORDER BY ${recallOrder(query, "hits.r")} LIMIT ?
+					)
+					SELECT m.id, m.narrator_id, m.owner_narrator_id, m.role, m.origin, m.created_at,
+					  ${seqExpr.replace("n.id", "m.narrator_id")},
 					  m.created_by AS sender_created_by, su.username AS sender_creator_name,
 					  m.author_narrator_id AS sender_author_narrator_id, san.title AS sender_author_title,
 					  bb.kind AS block_kind, bb.subtype AS block_subtype, bb.wire_id AS block_wire_id,
-					  n.title AS narrator_title, hits.r AS recall_rank,
+					  m.narrator_title, m.recall_rank,
 					  ${window.sql} AS snippet, ${excerpt.sql} AS block_snippet
-					 FROM hits
-					 JOIN narrator_messages m ON m.id = hits.id
-					 ${source}
+					 FROM top m
 					 LEFT JOIN users su ON su.id = m.created_by
-					 LEFT JOIN narrators san ON san.id = COALESCE(m.author_narrator_id, m.narrator_id)
-					 LEFT JOIN narrator_blocks bb ON bb.id = hits.block_id
-					 WHERE 1 = 1 ${where.sql}
-					 ORDER BY ${recallOrder(query, "hits.r")} LIMIT ?`;
+					 LEFT JOIN narrators san ON san.id = COALESCE(m.author_narrator_id, m.owner_narrator_id)
+					 LEFT JOIN narrator_blocks bb ON bb.id = m.block_id
+					 ORDER BY ${recallOrder(query, "m.recall_rank")}`;
 				const params = [
 					...hits.values,
-					...window.values,
-					...excerpt.values,
 					...where.values,
 					query.limit,
+					...window.values,
+					...excerpt.values,
 				];
-				const guarded = refs
-					? guardRecallEffectiveRefsQuery(
-							refs,
-							sql,
-							params,
-							recallOrder(query, "recall_rank").replaceAll("m.", ""),
-						)
-					: { sql, params };
-				const rows = await execute(guarded.sql, guarded.params, options);
-				return (refs ? unwrapRecallEffectiveRefsRows(rows) : rows).map(toRow);
+				const rows = await execute(sql, params, options);
+				return rows.map(toRow);
 			}
 			const rows: RawRow[] =
 				match === null
