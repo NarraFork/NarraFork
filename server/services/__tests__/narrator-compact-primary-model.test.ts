@@ -16,6 +16,7 @@ import { resetActiveUpstreamSession } from "../narrator-session-state";
 
 function makePrimaryAdapter(options?: {
 	text?: string;
+	events?: ParsedStreamEvent[];
 	throwError?: Error;
 	onChat?: (params: ChatParams) => void;
 }): ProviderAdapter {
@@ -30,6 +31,10 @@ function makePrimaryAdapter(options?: {
 		async *chat(params: ChatParams): AsyncGenerator<ParsedStreamEvent> {
 			options?.onChat?.(params);
 			if (options?.throwError) throw options.throwError;
+			if (options?.events) {
+				for (const event of options.events) yield event;
+				return;
+			}
 			yield { reasoning: "analyzing prefix" };
 			yield { text: options?.text ?? "## Compact Summary\nPrimary-model high-quality summary." };
 			yield {

@@ -425,11 +425,9 @@ export async function runCachedPrefixFork(
 			if (event.metering) metering = event.metering;
 
 			if (event.invalidState) {
-				throw new ProviderInvalidStateError(
-					event.invalidState.reason,
-					event.invalidState.message,
-					{ diagnostics: event.invalidState.diagnostics },
-				);
+				throw new ProviderInvalidStateError(event.invalidState.reason, event.invalidState.message, {
+					diagnostics: event.invalidState.diagnostics,
+				});
 			}
 			if (event.silentDisconnect) {
 				throw new ProviderInvalidStateError(
