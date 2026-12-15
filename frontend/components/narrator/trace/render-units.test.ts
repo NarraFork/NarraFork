@@ -408,40 +408,40 @@ describe("communication remains chronological conversation content", () => {
 		return msg;
 	}
 
-	test.each([true, false])(
-		"communication handoff deduplicates across boundaries (fold=%s)",
-		(enabled) => {
-			const persisted = communicationMessage("persisted");
-			const live = communicationMessage("__streaming__", "running");
-			for (const messages of [
-				[persisted, userMessage("boundary"), live],
-				[live, userMessage("boundary"), persisted],
-			]) {
-				const units = groupRenderUnits(segmentMessages(messages), enabled);
-				const tools = units.flatMap((unit) =>
-					unit.kind === "segment" && unit.seg.kind === "tool-run" ? unit.seg.items : [],
-				);
-				expect(tools).toHaveLength(1);
-				expect(tools[0]?.msg.id).toBe("persisted");
-				expect(tools[0]?.tc.status).toBe("success");
-				expect(units.some((unit) => unit.kind === "activity")).toBe(false);
-			}
-		},
-	);
-
-	test.each([true, false])(
-		"persisted retries are not mistaken for live twins (fold=%s)",
-		(enabled) => {
-			const units = groupRenderUnits(
-				segmentMessages([communicationMessage("retry-one"), communicationMessage("retry-two")]),
-				enabled,
-			);
+	test.each([
+		true,
+		false,
+	])("communication handoff deduplicates across boundaries (fold=%s)", (enabled) => {
+		const persisted = communicationMessage("persisted");
+		const live = communicationMessage("__streaming__", "running");
+		for (const messages of [
+			[persisted, userMessage("boundary"), live],
+			[live, userMessage("boundary"), persisted],
+		]) {
+			const units = groupRenderUnits(segmentMessages(messages), enabled);
 			const tools = units.flatMap((unit) =>
 				unit.kind === "segment" && unit.seg.kind === "tool-run" ? unit.seg.items : [],
 			);
-			expect(tools.map((item) => item.msg.id)).toEqual(["retry-one", "retry-two"]);
-		},
-	);
+			expect(tools).toHaveLength(1);
+			expect(tools[0]?.msg.id).toBe("persisted");
+			expect(tools[0]?.tc.status).toBe("success");
+			expect(units.some((unit) => unit.kind === "activity")).toBe(false);
+		}
+	});
+
+	test.each([
+		true,
+		false,
+	])("persisted retries are not mistaken for live twins (fold=%s)", (enabled) => {
+		const units = groupRenderUnits(
+			segmentMessages([communicationMessage("retry-one"), communicationMessage("retry-two")]),
+			enabled,
+		);
+		const tools = units.flatMap((unit) =>
+			unit.kind === "segment" && unit.seg.kind === "tool-run" ? unit.seg.items : [],
+		);
+		expect(tools.map((item) => item.msg.id)).toEqual(["retry-one", "retry-two"]);
+	});
 
 	test("mixed completed tool groups exempt only Send and TeamStatus send/broadcast", () => {
 		const items = toolRunItems(["success", "success", "success", "success", "success", "success"]);
