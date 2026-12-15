@@ -779,7 +779,6 @@ export async function loadModelHistorySource(
 		return backend.backend === "sqlite"
 			? await withDbRetry(read, {
 					label: "model_history_read",
-					maxRetries: 3,
 					signal: options.signal,
 					retryLegacyMessages: false,
 				})

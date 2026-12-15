@@ -43,6 +43,7 @@ import type { ToolDefinition } from "../../lib/agent/types";
 import { buildAttachedFilesHint } from "../../lib/attached-files";
 import { normalizeBooleanOverride, resolveBooleanOverride } from "../../lib/boolean-override";
 import { queueContextCharacterRefresh } from "../../lib/context-characters";
+import { dbBusyErrorFrom } from "../../lib/db-busy";
 import { withDbRetry } from "../../lib/db-resilience";
 import { resolveInjectedDevices } from "../../lib/device-injection-trait";
 import { stallTimeBetween } from "../../lib/event-loop-monitor";
@@ -142,6 +143,7 @@ import {
 import { currentCompactMessageId } from "../narrator-epochs";
 import {
 	clearStreamingSnapshot,
+	CriticalEventPersistenceError,
 	type EventHandlerContext,
 	type EventHooks,
 	persistDetachedToolResult,
@@ -3552,7 +3554,13 @@ export async function runAgentLoopUnlocked(
 		if (active.abortController.signal.aborted) {
 			runState.wasInterrupted = true;
 		} else {
-			const errorMsg = serializeCatalogErrorMessage(err);
+			// Lock contention ends the run with the localized DB_BUSY catalog error rather than the
+			// driver text; a persistence-barrier error already carries that code itself.
+			const errorMsg = serializeCatalogErrorMessage(
+				err instanceof CriticalEventPersistenceError
+					? err
+					: (dbBusyErrorFrom(err, "agent_loop") ?? err),
+			);
 			logger.error("Narrator loop error", {
 				...historyPreparationFailure(err),
 				narratorId,
@@ -3565,7 +3573,7 @@ export async function runAgentLoopUnlocked(
 							substatus: ["error"],
 							errorMessage: errorMsg,
 						}),
-					{ label: "runAgentLoop.updateErrorStatus", maxRetries: 5 },
+					{ label: "runAgentLoop.updateErrorStatus" },
 				);
 			} catch (statusErr) {
 				logger.error("Failed to persist narrator error status", {

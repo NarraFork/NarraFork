@@ -268,6 +268,17 @@ export const ERROR_CATALOG = {
 		code: "DATABASE_READ_UNAVAILABLE",
 		en: "The database is busy. Try again in a few seconds.",
 	},
+	/**
+	 * A write kept losing the SQLite write lock to another connection until its retry budget
+	 * ran out (`DbBusyError`, `server/lib/db-busy.ts`). The write was rolled back, so nothing
+	 * half-saved remains; trying again later is safe. Replaces the driver's
+	 * "database is locked" text, which named neither what failed nor what to do.
+	 */
+	DB_BUSY: {
+		status: 503,
+		code: "DB_BUSY",
+		en: "The database is busy, so this action could not be completed. Try again in a few seconds.",
+	},
 	TOKEN_INVALID: {
 		status: 401,
 		code: "UNAUTHORIZED",
