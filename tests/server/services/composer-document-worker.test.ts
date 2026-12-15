@@ -127,7 +127,7 @@ test("returns no stale body after an edit", async () => {
 test("propagates Worker failures and turn cancellation without falling back", async () => {
 	const scope = fixture();
 	const query = spyOn(sqlite, "query");
-	const worker = spyOn(pool, "runTrackedEphemeralReadTask");
+	const worker = spyOn(pool, "runTrackedPooledStreamTask");
 	const controller = new AbortController();
 	for (const error of [
 		new pool.WorkersUnavailableError("creation_failed"),

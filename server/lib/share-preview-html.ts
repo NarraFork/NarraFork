@@ -19,14 +19,17 @@ export function shareHtmlWorkerSpecifiers(
 		compiled,
 	);
 }
+const SHARE_HTML_IDLE_MS = 30_000;
 function createPool() {
 	return new WorkerPool<string, string>({
 		concurrency: 2,
 		maxQueued: 0,
 		maxQueuedBytes: 0,
 		timeoutMs: SHARE_HTML_TIMEOUT_MS,
-		// The existing worker accepts exactly one path, then closes its parent port.
-		reuse: false,
+		// A thread whose last preview succeeded serves the next path; a failure, timeout or
+		// cancellation retires it.
+		reuse: true,
+		idleTimeoutMs: SHARE_HTML_IDLE_MS,
 		create: createHtmlWorker,
 	});
 }
@@ -39,13 +42,17 @@ export function closeSharePreviewHtmlWorkers(): Promise<void> {
 	);
 }
 
+export function sharePreviewHtmlWorkerStats() {
+	return htmlWorkers.pool.stats;
+}
+
 /** Explicit test isolation only; production close must not implicitly recreate the pool. */
 export async function resetSharePreviewHtmlWorkersForTests(): Promise<void> {
 	await closeSharePreviewHtmlWorkers();
 	htmlWorkers.pool = createPool();
 }
 
-/** Public endpoint: two one-shot workers, no waiting queue; startup shares the total budget. */
+/** Public endpoint: two pooled workers, no waiting queue; startup shares the total budget. */
 export async function renderShareHtml(path: string, externalSignal: AbortSignal): Promise<string> {
 	externalSignal.throwIfAborted();
 	const signal = AbortSignal.any([externalSignal, AbortSignal.timeout(SHARE_HTML_TIMEOUT_MS)]);
@@ -77,26 +84,38 @@ async function createHtmlWorker(context: WorkerTaskContext): Promise<PoolWorker<
 		signal: context.signal,
 		deadlineAt: context.deadlineAt,
 		timeoutMs: SHARE_HTML_TIMEOUT_MS,
-		// The worker reports ready after installing its one-shot path handler. A startup ping
-		// would consume that handler as a business request, so only await its active handshake.
+		// The worker reports ready after installing its path handler. A startup ping would be
+		// taken as a business request, so only await its active handshake.
 		sendPing: false,
 	});
+	// An idle pooled thread must not keep the process alive; a running preview holds a ref.
+	handle.resource.unref();
+	let failed = false;
 	return {
 		get closed() {
-			return handle.closed;
+			return failed || handle.closed;
 		},
 		close: () => handle.close(),
-		run: (path, task) =>
-			receive(
-				handle,
-				task.signal,
-				(message) => {
-					if (message.ready === true) return;
-					if (typeof message.html === "string") return { value: message.html };
-					throw new AppError(message.error ?? "HTML preview failed", 422, "SHARE_PREVIEW_FAILED");
-				},
-				() => handle.resource.postMessage(path),
-			),
+		run: async (path, task) => {
+			handle.resource.ref();
+			try {
+				return await receive(
+					handle,
+					task.signal,
+					(message) => {
+						if (message.ready === true) return;
+						if (typeof message.html === "string") return { value: message.html };
+						throw new AppError(message.error ?? "HTML preview failed", 422, "SHARE_PREVIEW_FAILED");
+					},
+					() => handle.resource.postMessage(path),
+				);
+			} catch (error) {
+				failed = true;
+				throw error;
+			} finally {
+				handle.resource.unref();
+			}
+		},
 	};
 }
 
