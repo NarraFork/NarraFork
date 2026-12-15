@@ -36,7 +36,7 @@ keywords:
   - SEARCH_INCLUDES
   - Recall
 status: draft
-verified_at: 0b14898875458c4eeeb92ef0780205596c5c6742
+verified_at: 92e4ec623cb683c57d17f650886b3b331d77903c
 ---
 # 全文搜索
 

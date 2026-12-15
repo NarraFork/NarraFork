@@ -276,6 +276,9 @@ export const projects = sqliteTable(
 	},
 	(table) => [
 		uniqueIndex("uq_projects_root_key").on(table.rootKey).where(sql`"root_key" IS NOT NULL`),
+		// FK covering index for user deletion (releaseUserForeignKeys nulls the owner) and
+		// the "projects I own" ACL branch.
+		index("idx_projects_owner_user").on(table.ownerUserId),
 	],
 );
 
@@ -762,7 +765,6 @@ export const narrators = sqliteTable(
 		// 一个模型只有一个 ModelTrace 舱；SQLite 的唯一索引允许多个 NULL。
 		uniqueIndex("idx_narrators_modeltrace_key").on(table.modeltraceKey),
 		index("idx_narrators_context_project").on(table.contextProjectId),
-		index("idx_narrators_oauth_owner").on(table.oauthOwnerGrantId),
 		uniqueIndex("idx_narrators_oauth_provision").on(
 			table.oauthOwnerGrantId,
 			table.oauthProvisionKey,
@@ -882,6 +884,8 @@ export const narratorGrants = sqliteTable(
 		createdAt: text("created_at").notNull(),
 	},
 	(table) => [
+		// Leads with narrator_id, so it is also the FK covering index for narrator deletion
+		// (ON DELETE CASCADE) and serves every per-narrator grant listing.
 		uniqueIndex("idx_narrator_grant_unique").on(
 			table.narratorId,
 			table.principalType,
@@ -890,8 +894,6 @@ export const narratorGrants = sqliteTable(
 		// The hot path: "does this user hold a grant on this narrator" (point lookup),
 		// and the EXISTS subquery in the list predicate.
 		index("idx_narrator_grant_principal").on(table.principalType, table.principalId),
-		// FK covering index for narrator deletion (ON DELETE CASCADE).
-		index("idx_narrator_grant_narrator").on(table.narratorId),
 		// FK covering index for user deletion.
 		index("idx_narrator_grant_granted_by").on(table.grantedBy),
 	],
@@ -1160,7 +1162,6 @@ export const remoteDevices = sqliteTable(
 		uniqueIndex("idx_remote_devices_slug").on(table.slug),
 		index("idx_remote_devices_status").on(table.status),
 		index("idx_remote_devices_project").on(table.projectId),
-		index("idx_remote_devices_oauth_owner").on(table.oauthOwnerGrantId),
 		uniqueIndex("idx_remote_devices_oauth_provision").on(
 			table.oauthOwnerGrantId,
 			table.oauthProvisionKey,
@@ -1514,7 +1515,6 @@ export const narratorMessages = sqliteTable(
 	(table) => [
 		index("idx_messages_narrator").on(table.narratorId, table.createdAt),
 		index("idx_messages_parent_tool_use_lookup").on(table.parentToolUseId, table.createdAt),
-		index("idx_messages_parent_tool_use").on(table.narratorId, table.parentToolUseId),
 		index("idx_messages_toplevel").on(table.narratorId, table.parentToolUseId, table.createdAt),
 		// FK covering indexes for the users parent: deleting a user would otherwise scan
 		// this (largest) table once per removed row.
@@ -2569,7 +2569,6 @@ export const userPluginThemes = sqliteTable(
 	},
 	(table) => [
 		uniqueIndex("idx_user_plugin_themes_unique").on(table.userId, table.pluginId, table.themeId),
-		index("idx_user_plugin_themes_user").on(table.userId),
 	],
 );
 
@@ -2694,6 +2693,8 @@ export const narratorGitIdentityBindings = sqliteTable(
 		uniqueIndex("idx_narrator_git_identity_unique").on(table.narratorId, table.userId),
 		// FK covering index for user deletion and identity cleanup.
 		index("idx_narrator_git_identity_user").on(table.userId),
+		// FK covering index for identity deletion (ON DELETE CASCADE).
+		index("idx_narrator_git_identity_identity").on(table.identityId),
 	],
 );
 
@@ -2798,7 +2799,12 @@ export const recentTabArchiveMarks = sqliteTable(
 		folderId: text("folder_id"),
 		archivedAt: text("archived_at").notNull(),
 	},
-	(table) => [uniqueIndex("idx_recent_tab_archive_mark").on(table.userId, table.narratorId)],
+	(table) => [
+		uniqueIndex("idx_recent_tab_archive_mark").on(table.userId, table.narratorId),
+		// FK covering index for narrator deletion (ON DELETE CASCADE); the unique index
+		// leads with user_id and cannot serve it.
+		index("idx_recent_tab_archive_mark_narrator").on(table.narratorId),
+	],
 );
 
 // === folder_git_identity_bindings ===
@@ -2827,6 +2833,8 @@ export const folderGitIdentityBindings = sqliteTable(
 	(table) => [
 		uniqueIndex("idx_folder_git_identity_unique").on(table.folderId, table.userId),
 		index("idx_folder_git_identity_user").on(table.userId),
+		// FK covering index for identity deletion (ON DELETE CASCADE).
+		index("idx_folder_git_identity_identity").on(table.identityId),
 	],
 );
 
@@ -3368,7 +3376,6 @@ export const narratorFileSnapshots = sqliteTable(
 		createdAt: text("created_at").notNull(),
 	},
 	(table) => [
-		index("idx_file_snapshots_narrator").on(table.narratorId),
 		index("idx_file_snapshots_device").on(table.deviceId),
 		uniqueIndex("idx_file_snapshots_narrator_device_file").on(
 			table.narratorId,
@@ -3619,6 +3626,8 @@ export const volumeSnapshots = sqliteTable(
 	(table) => [
 		index("idx_volume_snapshots_project").on(table.projectId),
 		index("idx_volume_snapshots_source_resource").on(table.sourceWorktreeResourceId),
+		// FK covering index for user deletion (ON DELETE SET NULL).
+		index("idx_volume_snapshots_created_by").on(table.createdBy),
 	],
 );
 
@@ -3641,6 +3650,8 @@ export const volumeSnapshotApplications = sqliteTable(
 	(table) => [
 		index("idx_snapshot_applications_snapshot").on(table.snapshotId),
 		index("idx_snapshot_applications_target_resource").on(table.targetWorktreeResourceId),
+		// FK covering index for user deletion (ON DELETE SET NULL).
+		index("idx_snapshot_applications_applied_by").on(table.appliedBy),
 	],
 );
 
@@ -3952,20 +3963,21 @@ export const credentialUsageTotals = sqliteTable(
 	(table) => [
 		// The natural key. A unique index (rather than a composite primary key)
 		// keeps the row addressable by a single id, matching every other table.
+		//
+		// Its (provider, credential_id) prefix also serves both queries in
+		// getCredentialUsageTotals (SQL aggregate + capped per-model breakdown) and the
+		// provider-wide group-by, all of which lead with an equality on provider, so a
+		// separate (provider, credential_id) index would only duplicate it.
+		//
+		// No index on lastSeenAt alone: every read path already filters by
+		// provider (+ credentialId) first, so the scanned rows are bounded by the model
+		// count and a lastSeenAt index would only add write amplification to a table
+		// written once per API request.
 		uniqueIndex("idx_credential_usage_totals_key").on(
 			table.provider,
 			table.credentialId,
 			table.model,
 		),
-		// Serves both queries in getCredentialUsageTotals (SQL aggregate + capped
-		// per-model breakdown) and the provider-wide group-by, all of which lead
-		// with an equality on provider.
-		//
-		// No index on lastSeenAt alone: every read path already filters by
-		// provider (+ credentialId) first, so the composite above covers the
-		// ORDER BY and a lastSeenAt index would only add write amplification to a
-		// table written once per API request.
-		index("idx_credential_usage_totals_credential").on(table.provider, table.credentialId),
 	],
 );
 
@@ -4114,7 +4126,6 @@ export const runtimePublicationOutbox = sqliteTable(
 			table.state,
 			table.arrivalSeq,
 		),
-		index("idx_runtime_outbox_recipient").on(table.recipientId),
 		index("idx_runtime_outbox_state").on(table.state, table.id),
 	],
 );
@@ -4497,6 +4508,9 @@ export const fileAttributions = sqliteTable(
 			table.changedAt,
 		),
 		index("idx_file_attr_narrator").on(table.narratorId),
+		// FK covering index for user deletion (ON DELETE SET NULL). Partial: user_id is set
+		// only for human editor saves, so agent and external rows skip this b-tree.
+		index("idx_file_attr_user").on(table.userId).where(sql`"user_id" IS NOT NULL`),
 		index("idx_file_attr_workspace").on(table.workspacePath, table.changedAt),
 		uniqueIndex("idx_file_attr_effect").on(table.effectId),
 		index("idx_file_attr_operation").on(table.operationId),
@@ -4656,7 +4670,11 @@ export const fileChangeScopeRecoveries = sqliteTable(
 		fencingTokenBefore: integer("fencing_token_before").notNull(),
 		createdAt: text("created_at").notNull(),
 	},
-	(table) => [index("idx_fc_scope_recovery_scope").on(table.scopeId, table.createdAt)],
+	(table) => [
+		index("idx_fc_scope_recovery_scope").on(table.scopeId, table.createdAt),
+		// FK covering index for user deletion (ON DELETE SET NULL).
+		index("idx_fc_scope_recovery_user").on(table.recoveredByUserId),
+	],
 );
 
 // Metadata only. Raw bodies live in file-change-blobs; expired rows remain as
@@ -4749,7 +4767,6 @@ export const fileChangeExecutionSegments = sqliteTable(
 	(table) => [
 		index("idx_fc_segment_source").on(table.sourceToolCallId, table.sourceExecutionAttempt),
 		index("idx_fc_segment_parent").on(table.parentSegmentId),
-		index("idx_fc_segment_narrator").on(table.narratorId),
 		index("idx_fc_segment_input").on(table.narratorId, table.sourceInputId),
 	],
 );
@@ -4833,6 +4850,12 @@ export const fileChangeOperations = sqliteTable(
 		index("idx_fc_operation_pending").on(table.settlement, table.updatedAt, table.id),
 		index("idx_fc_operation_task").on(table.backgroundTaskId, table.attempt),
 		index("idx_fc_operation_parent").on(table.parentOperationId),
+		// FK covering indexes for user and project deletion (ON DELETE SET NULL): without
+		// them each deleted parent row scans this unpruned journal. Not partial: the offline
+		// history repair tool (scripts/lib/file-history-repair-data-schema.ts) rejects partial
+		// indexes on the history tables.
+		index("idx_fc_operation_owner_user").on(table.ownerUserId),
+		index("idx_fc_operation_project").on(table.projectId),
 	],
 );
 
@@ -5025,6 +5048,8 @@ export const revertOperations = sqliteTable(
 		index("idx_revert_operation_plan_blob").on(table.planBlobDigest),
 		index("idx_revert_operation_selector_blob").on(table.selectorBlobDigest),
 		index("idx_revert_operation_history_blob").on(table.historyManifestBlobDigest),
+		// FK covering index for project deletion (ON DELETE SET NULL).
+		index("idx_revert_operation_project").on(table.projectId),
 	],
 );
 
@@ -5099,6 +5124,10 @@ export const revertOperationFiles = sqliteTable(
 		index("idx_revert_file_desired_blob").on(table.desiredBlobDigest),
 		index("idx_revert_file_observed_blob").on(table.observedAfterBlobDigest),
 		index("idx_revert_file_compensation_blob").on(table.compensationAfterBlobDigest),
+		// FK covering index for the parent-key check on a file_change_scopes delete. Nothing
+		// deletes scopes today; without it, the first retention pass would scan this table
+		// once per deleted scope.
+		index("idx_revert_file_scope").on(table.scopeId),
 	],
 );
 
@@ -5188,7 +5217,6 @@ export const knowledgeCollections = sqliteTable(
 	},
 	(table) => [
 		uniqueIndex("idx_kc_project_slug").on(table.projectId, table.slug),
-		index("idx_kc_project").on(table.projectId),
 		// FK covering index for user deletion.
 		index("idx_kc_owner_user").on(table.ownerUserId),
 	],
@@ -5236,7 +5264,6 @@ export const knowledgeEntries = sqliteTable(
 	},
 	(table) => [
 		uniqueIndex("idx_ke_collection_slug").on(table.collectionId, table.slug),
-		index("idx_ke_collection").on(table.collectionId),
 		index("idx_ke_status").on(table.status),
 		// Covers listEntries: filter by collection_id, sort by updated_at DESC.
 		index("idx_ke_collection_updated").on(table.collectionId, table.updatedAt),
@@ -5270,7 +5297,6 @@ export const knowledgeRevisions = sqliteTable(
 	},
 	(table) => [
 		uniqueIndex("idx_kr_entry_version").on(table.entryId, table.version),
-		index("idx_kr_entry").on(table.entryId),
 		// FK covering index for user deletion.
 		index("idx_kr_author_user").on(table.authorUserId),
 	],
@@ -5319,7 +5345,6 @@ export const knowledgeInjectionEvents = sqliteTable(
 			table.personalEntryId,
 		),
 		index("idx_kie_personal_entry").on(table.personalEntryId),
-		index("idx_kie_narrator_cycle").on(table.narratorId, table.compactSeq),
 		index("idx_kie_entry").on(table.entryId),
 		// FK covering indexes: both parents (narrator_messages / narrator_tool_calls) are
 		// deleted in bulk during rollback, and each deleted row would otherwise scan this table.
@@ -5376,7 +5401,6 @@ export const knowledgeDrafts = sqliteTable(
 	},
 	(table) => [
 		index("idx_kd_entry_author").on(table.entryId, table.authorUserId),
-		index("idx_kd_entry").on(table.entryId),
 		index("idx_kd_author").on(table.authorUserId),
 		// FK covering index for knowledge-collection deletion.
 		index("idx_kd_target_collection").on(table.targetCollectionId),
@@ -5456,9 +5480,6 @@ export const knowledgeSubmissions = sqliteTable(
 		createdAt: text("created_at").notNull(),
 	},
 	(table) => [
-		index("idx_ks_entry").on(table.entryId),
-		index("idx_ks_status").on(table.status),
-		index("idx_ks_submitter").on(table.submitterUserId),
 		// Covers listSubmissions sort (created_at DESC) under entry/status filters.
 		index("idx_ks_entry_created").on(table.entryId, table.createdAt),
 		index("idx_ks_status_created").on(table.status, table.createdAt),
@@ -5665,7 +5686,6 @@ export const knowledgeEntryLinks = sqliteTable(
 			table.toEntryId,
 			table.linkType,
 		),
-		index("idx_kelink_from").on(table.fromEntryId), // forward: from's out-links
 		index("idx_kelink_to").on(table.toEntryId), // reverse: to's in-links ("who links to me")
 		// FK covering indexes for user / revision deletion.
 		index("idx_kelink_created_by_user").on(table.createdByUserId),
@@ -5714,7 +5734,6 @@ export const knowledgePacks = sqliteTable(
 	},
 	(table) => [
 		uniqueIndex("idx_kpack_project_slug").on(table.projectId, table.slug),
-		index("idx_kpack_project").on(table.projectId),
 		index("idx_kpack_entry").on(table.entryId),
 		index("idx_kpack_status").on(table.status),
 		// FK covering index for user deletion.
@@ -5751,7 +5770,6 @@ export const knowledgePackActivations = sqliteTable(
 		releasedAt: text("released_at"),
 	},
 	(table) => [
-		index("idx_kpackact_narrator").on(table.narratorId),
 		index("idx_kpackact_pack").on(table.packId),
 		index("idx_kpackact_narrator_pack_status").on(table.narratorId, table.packId, table.status),
 	],
@@ -6689,7 +6707,6 @@ export const scheduledTasks = sqliteTable(
 		updatedAt: text("updated_at").notNull(),
 	},
 	(table) => [
-		index("idx_scheduled_tasks_enabled").on(table.enabled),
 		index("idx_scheduled_tasks_next_run").on(table.enabled, table.nextRunAt),
 		index("idx_scheduled_tasks_project").on(table.projectId),
 		// FK covering indexes for user / narrator deletion.
@@ -7102,7 +7119,9 @@ export const oauthAuthorizationCodes = sqliteTable(
 	},
 	(table) => [
 		uniqueIndex("idx_oauth_authorization_codes_code_hash").on(table.codeHash),
-		index("idx_oauth_authorization_codes_client").on(table.clientId),
+		// FK covering index for client deletion (ON DELETE CASCADE). The public `client_id`
+		// string is only compared on the row already found by its hash, never searched by,
+		// so it has no index of its own.
 		index("idx_oauth_authorization_codes_oauth_client").on(table.oauthClientId),
 		index("idx_oauth_authorization_codes_grant").on(table.grantId),
 		index("idx_oauth_authorization_codes_user").on(table.userId),
@@ -7161,7 +7180,9 @@ export const oauthAccessTokens = sqliteTable(
 	(table) => [
 		uniqueIndex("idx_oauth_access_tokens_token_hash").on(table.tokenHash),
 		uniqueIndex("idx_oauth_access_tokens_refresh_hash").on(table.refreshTokenHash),
-		index("idx_oauth_access_tokens_client").on(table.clientId),
+		// FK covering index for client deletion (ON DELETE CASCADE). The public `client_id`
+		// string is only compared on the row already found by its hash, never searched by,
+		// so it has no index of its own.
 		index("idx_oauth_access_tokens_oauth_client").on(table.oauthClientId),
 		index("idx_oauth_access_tokens_grant_revoked").on(table.grantId, table.revokedAt),
 		index("idx_oauth_access_tokens_refresh_family").on(table.refreshFamilyId, table.revokedAt),

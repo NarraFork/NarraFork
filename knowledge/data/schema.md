@@ -30,7 +30,7 @@ keywords:
   - db 句柄
   - bun:sqlite
 status: draft
-verified_at: 3efbfaad56b2205b75d1f9dc72002948d0960805
+verified_at: 92e4ec623cb683c57d17f650886b3b331d77903c
 ---
 # 表结构与 Drizzle
 
@@ -70,6 +70,7 @@ SQLite 表结构的唯一来源是 `server/db/schema.ts`（Drizzle `sqliteTable`
 ## 改它时
 - 加表或加列：只改 `schema.ts`，其余按上面「加一个字段的步骤」；迁移文件、`postgres-schema.ts` 都是生成物，不手改。
 - 加表还要同步导入导出：`SNAPSHOT_TABLES`、`applyImport` 的 `copyTable`、`clearData`（`data-portability.test.ts` 等会拦住缺漏的一部分，不是全部）。
+- 加外键：子列要有以它开头的索引（单列或复合索引的首列都行），否则删父行时 SQLite 对每个被删行全表扫描子表。已有更长的索引以同样的列开头时，不要再加只含前缀列的索引，它不服务任何新查询、只多一份写入；唯一索引、以及靠 `INDEXED BY … ORDER BY rowid` 按单列索引的 rowid 顺序翻页的索引（如 `idx_toolcalls_message`、`idx_question_events_question_rowid`）除外。文件历史表（`scripts/lib/file-history-repair-data-schema.ts:HISTORY_COLUMNS` 里的表）不能加部分索引，离线修复工具会拒绝。
 - `server/db/__tests__/sqlite-backend-baseline.test.ts` 要求 schema 模块导出的表都是 SQLite 方言、迁移 journal 的 dialect 是 sqlite；schema 里混进别的方言的表定义会失败。
 - 新写 SQLite 专有 SQL（`json_extract`、`MATCH`、`INSERT OR REPLACE`、PRAGMA 等）时，`server/db/sqlite-dialect-inventory.guard.test.ts` 会报出未登记的文件和能力；要么移植，要么在其 `DIALECT_INVENTORY` 登记。
 - `tests/sqlite-template.ts:sqliteTemplateKey` 对 `drizzle/*.sql`、journal 和 `server/db/`、`server/db/backend/` 下非测试 `.ts` 取哈希来缓存测试库模板：改这些文件会自动重建模板，不需要手动清理。
