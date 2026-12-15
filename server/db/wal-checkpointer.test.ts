@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { logger } from "../lib/logger";
@@ -279,6 +279,48 @@ describe("background checkpointer", () => {
 		expect(checkpointCalls(mainCheckpoints.mock.calls)).toEqual([]);
 		mainCheckpoints.mockRestore();
 	});
+
+	test("an exit handler's synchronous stop kills a running emergency subprocess", async () => {
+		const pidFile = join(root, "fallback.pid");
+		const script = join(root, "exit-with-fallback.ts");
+		const sleeper = `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 60_000);`;
+		writeFileSync(
+			script,
+			[
+				`import { existsSync } from "node:fs";`,
+				`import { openDatabase } from ${JSON.stringify(join(import.meta.dir, "connection.ts"))};`,
+				`import * as checkpointer from ${JSON.stringify(join(import.meta.dir, "wal-checkpointer.ts"))};`,
+				`const db = openDatabase(${JSON.stringify(path)});`,
+				`checkpointer.startWalCheckpointer({`,
+				`	dbPath: ${JSON.stringify(path)},`,
+				`	connection: () => db,`,
+				`	timings: { fallbackLimitBytes: 0, fallbackCheckMs: 60_000, restartMinMs: 60_000 },`,
+				`	connectWorker: () => Promise.reject(new Error("thread unavailable")),`,
+				`	fallbackCommand: () => [process.execPath, "-e", ${JSON.stringify(sleeper)}],`,
+				`});`,
+				`while (!checkpointer.walCheckpointerStatus().restartScheduled) await Bun.sleep(10);`,
+				`void checkpointer.runWalCheckpointFallback();`,
+				`while (!existsSync(${JSON.stringify(pidFile)})) await Bun.sleep(10);`,
+				// What the lifecycle's exit handler does: a synchronous stop, then the process ends.
+				`checkpointer.stopWalCheckpointerNow();`,
+				`process.exit(0);`,
+			].join("\n"),
+		);
+		const parent = Bun.spawn([process.execPath, script], { stdout: "ignore", stderr: "pipe" });
+		const exitCode = await parent.exited;
+		expect(exitCode, await new Response(parent.stderr).text()).toBe(0);
+		const pid = Number(readFileSync(pidFile, "utf8"));
+		expect(pid).toBeGreaterThan(0);
+		const alive = () => {
+			try {
+				process.kill(pid, 0);
+				return true;
+			} catch {
+				return false;
+			}
+		};
+		await waitFor(() => !alive(), 10_000);
+	}, 60_000);
 
 	test("a crashed thread lets the fallback run and is restarted; a healthy one never does", async () => {
 		startWalCheckpointer({

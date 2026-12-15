@@ -408,8 +408,25 @@ export function stopWalCheckpointerNow(): WorkerHandle<Worker> | undefined {
 	}
 	state.handle = undefined;
 	void handle?.close().catch(() => {});
-	void state.fallbackHandle?.close().catch(() => {});
+	killFallbackNow();
 	return handle;
+}
+
+/**
+ * Kill a running emergency checkpoint subprocess at once. `WorkerHandle.close()` defers its stop to
+ * a microtask, which never runs when this is called from an exit handler; a subprocess, unlike the
+ * thread, would outlive the server and keep the database open. `close()` still confirms the exit
+ * for callers that can wait.
+ */
+function killFallbackNow(): void {
+	const fallback = state.fallbackHandle;
+	if (!fallback) return;
+	try {
+		fallback.resource.kill("SIGKILL");
+	} catch {
+		// Already gone.
+	}
+	void fallback.close().catch(() => {});
 }
 
 /** {@link stopWalCheckpointerNow}, then wait until the thread has really exited. */
@@ -440,7 +457,7 @@ export async function pauseWalCheckpointer(): Promise<void> {
 	const handle = state.handle;
 	state.handle = undefined;
 	const fallback = state.fallbackRunning;
-	void state.fallbackHandle?.close().catch(() => {});
+	killFallbackNow();
 	await starting;
 	await handle?.close();
 	await fallback;
