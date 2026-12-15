@@ -134,7 +134,10 @@ import {
 	toBufferSummary,
 } from "../narrator-buffer";
 import { runCustomCompact, runPlanCompact } from "../narrator-compact";
-import { freezeNarratorContextComposition } from "../narrator-context-composition";
+import {
+	flushNarratorContextUsage,
+	freezeNarratorContextComposition,
+} from "../narrator-context-composition";
 import {
 	adoptPersistedConversationIdentity,
 	ensureConversationIdentityPersisted,
@@ -370,6 +373,46 @@ export async function executeRuntimeRetry(
 		? { kind: "replay", keptPartial, resetUpstreamSession: true }
 		: { kind: "failed", error: transition.error };
 }
+
+/**
+ * What a pass reads of its narrator at its start: identity, model choice and the per-session
+ * overrides it resolves once per pass. Not the prompt or compaction summary (the prefix builder
+ * reads those per request) nor the usage snapshot, workspace context or other wide columns.
+ * Re-read every pass, so a settings change applies from the next one.
+ */
+export const PASS_NARRATOR_COLUMNS = {
+	type: true,
+	traits: true,
+	title: true,
+	parentNarratorId: true,
+	model: true,
+	reasoningEffort: true,
+	policySourceNarratorId: true,
+	runtimeRegistrationJson: true,
+	permissionMode: true,
+	previousPermissionMode: true,
+	relaxedPlan: true,
+	planReflectionAutoApproveOverride: true,
+	behaviorFenceIntervalOverride: true,
+	behaviorFenceAttachOverride: true,
+	tasksReminderIntervalOverride: true,
+} as const;
+
+/**
+ * What the prefix builder reads of its narrator before every provider request: the stored
+ * prompt and compaction summary, and what {@link runtimeBasePrompt}, `userSendChannel` and
+ * `teamBriefForSession` decide from. Fresh per request, so an edited prompt or a plan-mode
+ * change reaches the very next request.
+ */
+export const PREFIX_NARRATOR_COLUMNS = {
+	type: true,
+	traits: true,
+	aclRootNarratorId: true,
+	systemPrompt: true,
+	contextSummary: true,
+	permissionMode: true,
+	relaxedPlan: true,
+} as const;
 
 /**
  * The session’s stored base prompt plus communication and capability rules for its role.
@@ -990,7 +1033,7 @@ export async function runAgentLoopUnlocked(
 
 			// Rebuild system prompt each iteration so AGENTS.md/CLAUDE.md changes are picked up.
 			const modelVersionBeforeLoad = active._modelRefreshVersion;
-			const freshNarrator = await narratorService.getById(narratorId);
+			const freshNarrator = await narratorService.getColumns(narratorId, PASS_NARRATOR_COLUMNS);
 			isSubagent = freshNarrator.type === "subagent";
 			// A team coordinator (Project Teams P2): the team status is a history row written
 			// before this pass reads its history, at run start and after a compaction. Never in
@@ -1277,7 +1320,7 @@ export async function runAgentLoopUnlocked(
 				active.abortController.signal.throwIfAborted();
 				// A compact racing this read is retried by the shared request preparer.
 				const compactMessageId = await currentCompactMessageId(narratorId);
-				const current = await narratorService.getById(narratorId);
+				const current = await narratorService.getColumns(narratorId, PREFIX_NARRATOR_COLUMNS);
 				const currentOAuth = await assertOAuthNarratorRuntimeActive(
 					narratorId,
 					active._currentUserId,
@@ -3587,6 +3630,14 @@ export async function runAgentLoopUnlocked(
 		}
 	} finally {
 		historyPreparation?.finish();
+		// A request that ended without reporting its end (abort, a throw out of the stream)
+		// left its usage snapshot held in memory; the run's end writes it.
+		await flushNarratorContextUsage(narratorId).catch((error: unknown) =>
+			logger.warn("Failed to write the held context usage snapshot", {
+				narratorId,
+				error: String(error),
+			}),
+		);
 		// The run ended: the session's claims go on the idle lease while it waits for its next
 		// turn, a subagent's pass to its root, and the unfinished team tasks of a run the system
 		// started that ended by itself are given back with a handoff. Detached work joins the

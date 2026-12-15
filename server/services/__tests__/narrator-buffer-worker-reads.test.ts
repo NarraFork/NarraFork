@@ -401,6 +401,29 @@ test.each([
 	gate.restore();
 });
 
+test("a substatus write is one UPDATE conditional on the substatus the Worker read", async () => {
+	db.update(narrators).set({ substatus: '["remove"]' }).where(eq(narrators.id, "actor")).run();
+	const prepare = sqlite.prepare.bind(sqlite);
+	const statements: string[] = [];
+	const probe = spyOn(sqlite, "prepare").mockImplementation(
+		(...args: Parameters<typeof sqlite.prepare>) => {
+			statements.push(args[0]);
+			return prepare(...args);
+		},
+	);
+	try {
+		expect(await persistence.addSubstatus("actor", "added")).toEqual(["remove", "added"]);
+	} finally {
+		probe.mockRestore();
+	}
+	const updates = statements.filter((sql) => /^update "narrators" set "substatus"/i.test(sql));
+	expect(updates).toHaveLength(1);
+	expect(updates[0]).toContain('"narrators"."substatus" = ?');
+	expect(db.select().from(narrators).where(eq(narrators.id, "actor")).get()?.substatus).toBe(
+		'["remove","added"]',
+	);
+});
+
 test("ordinary and missing-row substatus decisions retain their behavior", async () => {
 	expect(await persistence.addSubstatus("actor", "tag")).toContain("tag");
 	expect(await persistence.removeSubstatus("actor", "tag")).not.toContain("tag");

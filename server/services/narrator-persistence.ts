@@ -86,10 +86,15 @@ import { backgroundOccupancyStore } from "./background-occupancy-store";
 import {
 	CLEARED_TOOL_OUTPUT_SQL,
 	contentByAttempt,
+	deferStepText,
+	defersStepText,
 	flushQueuedSince,
+	isEnvelopeQueued,
 	newEnvelopeColumns,
 	patchEnvelopeState,
+	patchReasoningState,
 	type SyncMode,
+	sealEnvelopeNow,
 	syncEnvelopeNow,
 	syncQueueMark,
 } from "./narrator-block-sync";
@@ -1354,29 +1359,36 @@ function persistenceReadOptions(options: PersistenceReadOptions = {}) {
 	};
 }
 
+/**
+ * Write a substatus computed from `observed`, the substatus the caller read (off the main
+ * thread). One conditional UPDATE: it applies only while the row still holds exactly that
+ * substatus, so a concurrent change is a {@link RuntimeReadConflictError} rather than being
+ * overwritten, with no second read inside the write transaction. A narrator that did not
+ * exist when read is not written.
+ */
 async function writeSubstatus(
 	narratorId: string,
 	substatus: string[],
+	observed: { substatus: string } | undefined,
 	now = new Date().toISOString(),
-	observed?: NarratorRead,
 ) {
+	if (!observed) return undefined;
 	// Retry on transient SQLite locks so a busy DB never leaves a stale substatus
 	// tag (e.g. "reflecting"/"reasoning") stuck on the narrator forever.
 	const committed = await withDbRetry(
 		async () =>
 			db.transaction((tx) => {
-				assertNarratorRead(tx, narratorId, observed);
-				return versionNarratorStatusCommit(
-					tx
-						.update(narrators)
-						.set({
-							substatus: JSON.stringify(substatus),
-							updatedAt: sql`case when ${narrators.updatedAt} > ${now} then ${narrators.updatedAt} else ${now} end`,
-						})
-						.where(eq(narrators.id, narratorId))
-						.returning(statusPatchColumns)
-						.get(),
-				);
+				const row = tx
+					.update(narrators)
+					.set({
+						substatus: JSON.stringify(substatus),
+						updatedAt: sql`case when ${narrators.updatedAt} > ${now} then ${narrators.updatedAt} else ${now} end`,
+					})
+					.where(and(eq(narrators.id, narratorId), eq(narrators.substatus, observed.substatus)))
+					.returning(statusPatchColumns)
+					.get();
+				if (!row) throw new RuntimeReadConflictError();
+				return versionNarratorStatusCommit(row);
 			}),
 		{ label: "writeSubstatus" },
 	);
@@ -3313,12 +3325,20 @@ const sqliteNarratorPersistence = {
 							tx.query.narratorMessages
 								.findFirst({
 									where: eq(narratorMessages.id, messageId),
-									...bodyColumns({ id: true, contentJson: true, parentToolUseId: true }),
+									...bodyColumns({
+										id: true,
+										contentJson: true,
+										parentToolUseId: true,
+										bodyFormat: true,
+									}),
 								})
 								.sync(),
 						);
 						if (!existing) throw new NotFoundError("Assistant message", messageId);
 						if (isHistoryProtectedContent(existing.contentJson)) return undefined;
+						// Rows a sync queued before this write may lag the body read above; only rows
+						// known to stand for it may be synced for the changed item alone.
+						const rowsCurrent = !isEnvelopeQueued(messageId);
 						if (block.type === "tool_use") {
 							const adopted = sqlite
 								.query<
@@ -3450,21 +3470,29 @@ const sqliteNarratorPersistence = {
 						// One item changed: its block row (and the tool's ledger binding) follows.
 						const stamp = { attemptId: options?.attemptId };
 						if (content !== current) {
+							// A block-format step's flat text and character segments are written once,
+							// at its seal (P3f): a checkpoint rewrites neither.
+							const deferred = defersStepText(existing.bodyFormat);
 							const textParts: string[] = [];
-							for (const entry of content)
-								if (entry.type === "text" && typeof entry.text === "string")
-									textParts.push(entry.text);
-							const contentText = textParts.join("\n");
-							writeEnvelopeBody(tx, messageId, content, {
-								set: {
-									contextCharsJson: measureMessageCharacters("assistant", content),
-									contentText: contentText || null,
-								},
+							if (!deferred)
+								for (const entry of content)
+									if (entry.type === "text" && typeof entry.text === "string")
+										textParts.push(entry.text);
+							const set = deferred
+								? undefined
+								: {
+										contextCharsJson: measureMessageCharacters("assistant", content),
+										contentText: textParts.join("\n") || null,
+									};
+							const written = writeEnvelopeBody(tx, messageId, content, {
+								set,
 								mode: "streaming",
 								stamp,
 								rows: writeLedgerRow,
+								previous: rowsCurrent ? current : undefined,
 							});
-							contentChanged = true;
+							if (written && deferred) deferStepText(messageId);
+							contentChanged = !deferred;
 						} else {
 							writeLedgerRow();
 							syncEnvelopeNow(messageId, "streaming", stamp);
@@ -3546,6 +3574,15 @@ const sqliteNarratorPersistence = {
 		expected?: { id?: string; text: string },
 	) {
 		// A translation is block state: no body revision (§5.4).
+		const apply = (block: Record<string, unknown>): boolean => {
+			if (expected && block.text !== expected.text) return false;
+			if (block.translatedText === translatedText) return false;
+			block.translatedText = translatedText;
+			return true;
+		};
+		// An item named by its id is patched on its own block (P3f).
+		const patched = expected?.id ? patchReasoningState(messageId, expected.id, apply) : undefined;
+		if (patched !== undefined) return patched;
 		return patchEnvelopeState(messageId, (content) => {
 			const index = expected?.id
 				? content.findIndex(
@@ -3556,10 +3593,7 @@ const sqliteNarratorPersistence = {
 				: reasoningIndex;
 			const block = content[index] as Record<string, unknown> | undefined;
 			if (!block || block.type !== "reasoning") return null;
-			if (expected && block.text !== expected.text) return null;
-			if (block.translatedText === translatedText) return null;
-			block.translatedText = translatedText;
-			return content;
+			return apply(block) ? content : null;
 		});
 	},
 
@@ -3572,20 +3606,15 @@ const sqliteNarratorPersistence = {
 	): boolean {
 		if (!isReasoningTranslationId(elementId)) return false;
 		if (!getValidReasoningTranslationParts(source, part.generation, [part]).length) return false;
-		return patchEnvelopeState(messageId, (content) => {
-			const block = content.find(
-				(entry) =>
-					(entry as { type?: unknown; id?: unknown } | null)?.type === "reasoning" &&
-					(entry as { id?: unknown }).id === elementId,
-			) as (ReasoningTranslationFields & { text?: unknown; translatedText?: unknown }) | undefined;
+		type Reasoning = ReasoningTranslationFields & { text?: unknown; translatedText?: unknown };
+		const apply = (block: Reasoning): boolean => {
 			if (
-				!block ||
 				block.text !== source ||
 				block.translatedText ||
 				(block.translationGeneration !== undefined &&
 					block.translationGeneration !== part.generation)
 			)
-				return null;
+				return false;
 			const existing = getValidReasoningTranslationParts(
 				source,
 				part.generation,
@@ -3597,11 +3626,23 @@ const sqliteNarratorPersistence = {
 					(range) => range.id === part.id || (range.start < part.end && part.start < range.end),
 				)
 			)
-				return null;
+				return false;
 			block.translationGeneration = part.generation;
 			block.translationParts = [...existing, part].sort((a, b) => a.start - b.start);
-			return content;
-		});
+			return true;
+		};
+		// Patched on the item's own block (P3f), or through the whole body where that cannot be.
+		return (
+			patchReasoningState(messageId, elementId, (element) => apply(element as Reasoning)) ??
+			patchEnvelopeState(messageId, (content) => {
+				const block = content.find(
+					(entry) =>
+						(entry as { type?: unknown; id?: unknown } | null)?.type === "reasoning" &&
+						(entry as { id?: unknown }).id === elementId,
+				) as Reasoning | undefined;
+				return block && apply(block) ? content : null;
+			})
+		);
 	},
 
 	/**
@@ -4282,7 +4323,7 @@ const sqliteNarratorPersistence = {
 				options?.preserveTiming === false
 					? substatus
 					: preserveTurnTimingSubstatus(parseSubstatus(row?.substatus), substatus);
-			const committed = await writeSubstatus(narratorId, actualSubstatus, undefined, row);
+			const committed = await writeSubstatus(narratorId, actualSubstatus, row);
 			if (committed)
 				broadcastToNarrator(narratorId, {
 					type: "substatus_change",
@@ -4316,7 +4357,7 @@ const sqliteNarratorPersistence = {
 			const current = parseSubstatus(row?.substatus);
 			if (current.includes(tag)) return current;
 			const updated = [...current, tag];
-			const committed = await writeSubstatus(narratorId, updated, undefined, row);
+			const committed = await writeSubstatus(narratorId, updated, row);
 			if (committed)
 				broadcastToNarrator(narratorId, {
 					type: "substatus_change",
@@ -4351,7 +4392,7 @@ const sqliteNarratorPersistence = {
 			const current = parseSubstatus(row?.substatus);
 			if (!current.includes(tag)) return current;
 			const updated = current.filter((t) => t !== tag);
-			const committed = await writeSubstatus(narratorId, updated, undefined, row);
+			const committed = await writeSubstatus(narratorId, updated, row);
 			if (committed)
 				broadcastToNarrator(narratorId, {
 					type: "substatus_change",
@@ -5479,30 +5520,35 @@ const sqliteNarratorPersistence = {
 		// The step is complete: items it left incomplete are interrupted, not streaming.
 		// 这一步是 assistant_message 的封口写：一次 BUSY 会把整个 loop 判死，
 		// 与其它写路径一样交给带退避的 withDbRetry。
-		await withDbRetry(
+		// The seal also writes the flat text and segments the step's checkpoints left to it.
+		const settled = await withDbRetry(
 			async () =>
 				db.transaction(
 					(tx) => {
 						const queueMark = syncQueueMark();
-						updateEnvelope(tx, messageId, updates, { mode: "sealed" });
+						const narratorId = updateEnvelope(tx, messageId, updates, { mode: "sealed" });
 						flushQueuedSince(queueMark);
+						return narratorId;
 					},
 					{ behavior: "immediate" },
 				),
 			{ label: "patchStepMeta" },
 		);
+		if (settled) queueContextCharacterRefresh(settled, messageId);
 	},
 
 	/** Seal a step's blocks without changing its metadata (a kept partial after a stop). */
 	sealStepBlocks(messageId: string): void {
-		db.transaction(
+		const settled = db.transaction(
 			() => {
 				const queueMark = syncQueueMark();
-				syncEnvelopeNow(messageId, "sealed");
+				const narratorId = sealEnvelopeNow(messageId);
 				flushQueuedSince(queueMark);
+				return narratorId;
 			},
 			{ behavior: "immediate" },
 		);
+		if (settled) queueContextCharacterRefresh(settled, messageId);
 	},
 
 	/** Put a sealed step's tool_use blocks into the model's call order. */

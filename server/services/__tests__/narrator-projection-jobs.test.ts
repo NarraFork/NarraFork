@@ -130,6 +130,21 @@ const column = (messageId: string) =>
 		.prepare("SELECT content_json AS c, body_rows_only AS r FROM narrator_messages WHERE id = ?")
 		.get(messageId) as { c: string; r: number };
 
+/** A cleared compact marker: rows-only, its column only what `compact_pending` reads. */
+function expectMarkerStub(markerId: string): void {
+	expect(column(markerId)).toEqual({
+		c: JSON.stringify([
+			{ type: "compact", status: "compacted", attempts: [{ status: "completed" }] },
+		]),
+		r: 1,
+	});
+	expect(
+		sqlite.prepare("SELECT compact_pending AS p FROM narrator_messages WHERE id = ?").get(markerId),
+	).toEqual({ p: 0 });
+	expect(bodies.readEnvelopeBody(db, markerId)).toEqual(assembled(markerId));
+	expect((assembled(markerId)[0] as { summary?: string }).summary).toBe("summary");
+}
+
 function assembled(messageId: string): unknown[] {
 	const rows = sqlite
 		.prepare("SELECT payload, state FROM narrator_blocks WHERE message_id = ? ORDER BY ordinal")
@@ -211,7 +226,7 @@ describe("automatic single-copy upgrade", () => {
 		await startupSettled();
 		expect(reads).toBeGreaterThan(0);
 		for (const id of [inputId, stepId]) expect(column(id)).toEqual({ c: "[]", r: 1 });
-		expect(column(markerId).r).toBe(0);
+		expectMarkerStub(markerId);
 		const after = readerBodies();
 		after.delete(fresh.id);
 		expect(after).toEqual(before);
@@ -219,7 +234,7 @@ describe("automatic single-copy upgrade", () => {
 		afterHistory.delete(fresh.id);
 		expect(afterHistory).toEqual(history);
 		expect(revisions().filter((row) => row.id !== fresh.id)).toEqual(bumps);
-		expect(backfill.blockBackfillStatus().clear).toMatchObject({ complete: true, processed: 2 });
+		expect(backfill.blockBackfillStatus().clear).toMatchObject({ complete: true, processed: 3 });
 	});
 
 	test("the first upgraded backend resumes old paused jobs and clears projections without a frontend visit", async () => {
@@ -236,7 +251,7 @@ describe("automatic single-copy upgrade", () => {
 			expect(job).toMatchObject({ complete: true, paused: false });
 		expect(status.restore?.paused).toBe(true);
 		for (const id of [inputId, stepId]) expect(column(id)).toEqual({ c: "[]", r: 1 });
-		expect(column(markerId).r).toBe(0);
+		expectMarkerStub(markerId);
 		expect(readerBodies()).toEqual(before);
 		expect(reloadSettings().narratorBlocks.singleCopyBackfillResumeVersion).toBe(1);
 	});
@@ -348,7 +363,7 @@ describe("automatic single-copy upgrade", () => {
 		expect(cursors[0]).toBe(interrupted?.cursor ?? -1);
 		expect(column(stepId)).toEqual({ c: "[]", r: 1 });
 		expect(assembled(stepId)).toEqual(JSON.parse(original));
-		expect(backfill.blockBackfillStatus().clear).toMatchObject({ complete: true, processed: 2 });
+		expect(backfill.blockBackfillStatus().clear).toMatchObject({ complete: true, processed: 3 });
 	});
 
 	test("a completed pre-upgrade clear is rearmed on startup after a deliberate restore", async () => {
@@ -362,7 +377,7 @@ describe("automatic single-copy upgrade", () => {
 		backfill.startBlockBackfill(inline, read);
 		await startupSettled();
 		expect(column(inputId)).toEqual({ c: "[]", r: 1 });
-		expect(backfill.blockBackfillStatus().clear).toMatchObject({ complete: true, processed: 2 });
+		expect(backfill.blockBackfillStatus().clear).toMatchObject({ complete: true, processed: 3 });
 	});
 
 	test("undecodable legacy content retains its original projection during automatic upgrade", async () => {
@@ -383,7 +398,7 @@ describe("automatic single-copy upgrade", () => {
 });
 
 describe("clear", () => {
-	test("drops verified projections; compact markers keep theirs; nothing reads differently", async () => {
+	test("drops verified projections; compact markers keep a lifecycle stub; nothing reads differently", async () => {
 		const { inputId, stepId, markerId } = await conversation();
 		await backfilled();
 		const before = readerBodies();
@@ -394,7 +409,7 @@ describe("clear", () => {
 		expect(started.clear?.paused).toBe(false);
 		await settled();
 		for (const id of [inputId, stepId]) expect(column(id)).toEqual({ c: "[]", r: 1 });
-		expect(column(markerId).r).toBe(0);
+		expectMarkerStub(markerId);
 		expect(readerBodies()).toEqual(before);
 		expect(await modelBodies()).toEqual(history);
 		// A state-only write: no revision moved, nothing waits on a sync.
@@ -403,7 +418,7 @@ describe("clear", () => {
 			n: 0,
 		});
 		const status = backfill.blockBackfillStatus();
-		expect(status.clear).toMatchObject({ complete: true, processed: 2 });
+		expect(status.clear).toMatchObject({ complete: true, processed: 3 });
 		expect(status.rowsOnly).toBe(true);
 		// Rows-only envelopes keep block reads on.
 		settings.narratorBlocks.read = false;
@@ -489,6 +504,89 @@ describe("clear", () => {
 		expect(backfill.blockBackfillStatus().clear).toMatchObject({ paused: true, complete: false });
 		expect(await backfill.runProjectionSlice(read)).toBe(false);
 	});
+
+	test("a queued envelope past the inline verify budget is handed to the clear job", async () => {
+		await cleared();
+		expect(backfill.blockBackfillStatus().clear).toMatchObject({ complete: true });
+		// Larger than one turn's inline budget: the sync builds its rows and leaves the
+		// projection for the clear job to verify off the main thread.
+		const text = "x".repeat(300 * 1024);
+		const body = [{ type: "text", text }];
+		db.transaction((tx) =>
+			bodies.insertEnvelopeQueued(tx, {
+				id: "big-copy",
+				narratorId: "n1",
+				role: "assistant",
+				bodyFormat: 2,
+				contentJson: body,
+				contentText: text,
+				createdAt: NOW,
+			}),
+		);
+		sqlite.transaction(() => blockSync.flushChangedEnvelopes())();
+		expect(column("big-copy")).toEqual({ c: JSON.stringify(body), r: 0 });
+		expect(assembled("big-copy")).toEqual(body);
+		expect(backfill.blockBackfillStatus().clear).toMatchObject({ complete: false });
+		await settled();
+		expect(column("big-copy")).toEqual({ c: "[]", r: 1 });
+		expect(bodies.readEnvelopeBody(db, "big-copy")).toEqual(body);
+		expect(backfill.blockBackfillStatus().clear).toMatchObject({ complete: true });
+	});
+
+	test("a hand-off during a clear slice is not carried past by that slice", async () => {
+		await cleared();
+		const text = "z".repeat(300 * 1024);
+		const body = [{ type: "text", text }];
+		db.transaction((tx) =>
+			bodies.insertEnvelopeQueued(tx, {
+				id: "big-copy",
+				narratorId: "n1",
+				role: "assistant",
+				bodyFormat: 2,
+				contentJson: body,
+				contentText: text,
+				createdAt: NOW,
+			}),
+		);
+		// The slice is read while the copy still waits on its sync, so it skips it; the sync
+		// then hands it off before the slice is applied.
+		const gate = Promise.withResolvers<void>();
+		let reads = 0;
+		backfill.startProjectionJob("clear", async (params) => {
+			const slice = await read(params);
+			if (reads++ === 0) await gate.promise;
+			return slice;
+		});
+		while (reads === 0) await Bun.sleep(2);
+		sqlite.transaction(() => blockSync.flushChangedEnvelopes())();
+		expect(column("big-copy").r).toBe(0);
+		gate.resolve();
+		await settled();
+		expect(column("big-copy")).toEqual({ c: "[]", r: 1 });
+		expect(bodies.readEnvelopeBody(db, "big-copy")).toEqual(body);
+		expect(backfill.blockBackfillStatus().clear).toMatchObject({ complete: true });
+	});
+
+	test("a stopped clear job is not resumed by a hand-off", async () => {
+		await cleared();
+		backfill.stopProjectionJobs();
+		const text = "y".repeat(300 * 1024);
+		db.transaction((tx) =>
+			bodies.insertEnvelopeQueued(tx, {
+				id: "big-copy",
+				narratorId: "n1",
+				role: "assistant",
+				bodyFormat: 2,
+				contentJson: [{ type: "text", text }],
+				contentText: text,
+				createdAt: NOW,
+			}),
+		);
+		sqlite.transaction(() => blockSync.flushChangedEnvelopes())();
+		await settled();
+		expect(column("big-copy").r).toBe(0);
+		expect(backfill.blockBackfillStatus().clear).toMatchObject({ paused: true });
+	});
 });
 
 describe("restore", () => {
@@ -510,7 +608,7 @@ describe("restore", () => {
 		expect(await modelBodies()).toEqual(history);
 		expect(revisions()).toEqual(bumps);
 		const status = backfill.blockBackfillStatus();
-		expect(status.restore).toMatchObject({ complete: true, processed: 2 });
+		expect(status.restore).toMatchObject({ complete: true, processed: 3 });
 		expect(status.rowsOnly).toBe(false);
 		settings.narratorBlocks.read = false;
 		expect(scans.blockReadsEnabled()).toBe(false);

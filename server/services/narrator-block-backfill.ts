@@ -21,9 +21,11 @@
  * convert/verify/reindex complete; `restore` remains available for explicit rollback:
  *
  *   - `clear` drops the `content_json` projection of every verified block-format envelope
- *     whose rows assemble to it exactly, leaving it rows-only (`body_rows_only`); compact
- *     markers keep theirs. Only with `narratorBlocks.compactJson` in effect and convert and
- *     verify complete.
+ *     whose rows assemble to it exactly, leaving it rows-only (`body_rows_only`); a compact
+ *     marker keeps a stub of its lifecycle (`rowsOnlyColumn`), a retention fence all of it.
+ *     Only with `narratorBlocks.compactJson` in effect and convert and verify complete.
+ *     Envelopes the sync queue builds from their column drop it there (`syncQueuedEnvelope`);
+ *     one past its inline budget is handed back here (`deferProjectionClear`).
  *   - `restore` writes rows-only envelopes' projections back from their rows, so the
  *     switch can be turned off and block reads with it. Only with the switch off.
  *
@@ -60,6 +62,8 @@ import { hasRowsOnlyBodies } from "../lib/narrator-bodies";
 import { saveSettings, settings } from "../lib/settings";
 import { noteRowsOnlyEnvelopes, rowsOnlyEnvelopesExist } from "./narrator-block-scans";
 import {
+	DROP_PROJECTION_SQL,
+	onDeferredProjectionClear,
 	reindexEnvelope,
 	resyncFromColumn,
 	rowsOnlyWrites,
@@ -240,6 +244,13 @@ const projection = hotSafe("narrator-block-backfill:projection", () => ({
 	 * wrote back. A whole pass that wrote none stops the job.
 	 */
 	pass: { fromStart: false, restored: 0 },
+	/** What the clear job last started reading with: a hand-off resumes it the same way. */
+	clearRead: undefined as ProjectionReader | undefined,
+	/**
+	 * The lowest cursor a hand-off asked the clear job to resume at (`deferProjectionClear`)
+	 * since the current slice was read: that read may have skipped the envelope as queued.
+	 */
+	clearRewind: undefined as number | undefined,
 }));
 const legacyProjectionRunner = projection.inFlight === undefined;
 projection.epoch ??= 0;
@@ -864,6 +875,7 @@ export function startProjectionJob(
 
 /** Shared by the automatic post-backfill upgrade and explicit rollback maintenance. */
 function beginProjectionJob(job: ProjectionJob, read: ProjectionReader): void {
+	if (job === "clear") projection.clearRead = read;
 	cancelProjectionTurn();
 	for (const name of PROJECTION_JOBS) jobState(name);
 	pauseProjection(job === "clear" ? "restore" : "clear");
@@ -898,8 +910,37 @@ function stillRunning(job: ProjectionJob): boolean {
 	return activeProjection() === job && !projectionBlocked(job);
 }
 
+/**
+ * A synced envelope whose projection was too large to verify inline (`dropSyncedProjection`):
+ * the clear job, finished or not, resumes at it so the db-worker verifies it. A slice read
+ * meanwhile cannot carry the job past it (`clearRewind`). A clear that was stopped, or
+ * cannot run, is left as it is; its next start reaches the envelope.
+ */
+function deferProjectionClear(messageId: string): void {
+	if (projectionBlocked("clear") || activeProjection() === "restore") return;
+	const clear = jobState("clear");
+	if (clear.paused) return;
+	const row = database.sqlite
+		.prepare("SELECT rowid FROM narrator_messages WHERE id = ?")
+		.get(messageId) as { rowid: number } | null;
+	if (!row) return;
+	projection.clearRewind = Math.min(projection.clearRewind ?? row.rowid - 1, row.rowid - 1);
+	if (clear.complete || clear.cursor >= row.rowid)
+		database.sqlite
+			.prepare(
+				`UPDATE narrator_block_backfill SET complete = 0, cursor = min(cursor, ?), updated_at = ?
+				 WHERE job = 'clear'`,
+			)
+			.run(row.rowid - 1, new Date().toISOString());
+	startProjectionRunner(projection.clearRead ?? workerProjectionReader);
+}
+
+onDeferredProjectionClear(deferProjectionClear);
+
 async function clearSlice(read: ProjectionReader): Promise<void> {
 	const job = jobState("clear");
+	// Hand-offs so far are committed: this read sees them.
+	projection.clearRewind = undefined;
 	const slice = await read({
 		kind: "blockProjectionSlice",
 		job: "clear",
@@ -914,15 +955,13 @@ async function clearSlice(read: ProjectionReader): Promise<void> {
 	const cleared = database.sqlite.transaction(() => {
 		// Only as read: not rewritten, not waiting on its sync, still with its projection.
 		const clear = database.sqlite.prepare(
-			`UPDATE narrator_messages SET content_json = '[]', body_rows_only = 1,
-				state_revision = state_revision + 1
-			 WHERE id = ? AND body_format = 2 AND body_rows_only = 0 AND body_revision = ?
-				AND state_revision = ?
+			`${DROP_PROJECTION_SQL} AND body_revision = ? AND state_revision = ?
 				AND NOT EXISTS (SELECT 1 FROM narrator_block_sync_queue WHERE message_id = ?)`,
 		);
 		let count = 0;
 		for (const envelope of slice.envelopes)
 			count += clear.run(
+				envelope.column ?? "[]",
 				envelope.id,
 				envelope.bodyRevision,
 				envelope.stateRevision,
@@ -936,7 +975,13 @@ async function clearSlice(read: ProjectionReader): Promise<void> {
 			recordDiagnostic(id, "mismatch", "block rows did not assemble to content_json");
 			resyncFromColumn(id);
 		}
-		advance("clear", slice.lastRowid, count, slice.done);
+		// A hand-off since this slice was read: its envelope may have been skipped as queued,
+		// or written past the slice's end, so resume at it instead of past it.
+		const rewind = projection.clearRewind;
+		projection.clearRewind = undefined;
+		if (rewind !== undefined && (rewind < slice.lastRowid || slice.done))
+			advance("clear", Math.min(rewind, slice.lastRowid), count, false);
+		else advance("clear", slice.lastRowid, count, slice.done);
 		return count;
 	})();
 	if (cleared) noteRowsOnlyEnvelopes(true);

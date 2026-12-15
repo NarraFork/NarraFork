@@ -770,6 +770,41 @@ export async function loadNarratorForAccess(
 	return row;
 }
 
+/**
+ * What the router's `/:id/*` gate reads: the access columns plus `workspaceRevision`, the
+ * one scalar a gated read handler (the Git summary) takes from the gate's snapshot. Never a
+ * prompt, summary, usage snapshot or registration: the gate runs on every narrator request.
+ */
+export const NARRATOR_GATE_COLUMNS = {
+	...NARRATOR_ACL_COLUMNS,
+	workspaceRevision: true,
+} as const;
+
+/**
+ * {@link loadNarratorForAccess} reading only {@link NARRATOR_GATE_COLUMNS}, for a check whose
+ * caller does not need the narrator itself. Same errors, same freshness (no cache): a sharing
+ * or project change decides the very next request.
+ */
+export async function loadNarratorGateForAccess(
+	narratorId: string,
+	principal: NarratorPrincipal,
+	need: NarratorAccessNeed,
+	readOptions?: ReadQueryOptions,
+) {
+	readOptions?.signal?.throwIfAborted();
+	const row = await readQueryFirst(
+		db.query.narrators.findMany({
+			limit: 1,
+			columns: NARRATOR_GATE_COLUMNS,
+			where: eq(narrators.id, narratorId),
+		}),
+		{ timeoutMs: 30_000, ...readOptions, executionPolicy: "worker-required", maxRows: 1 },
+	);
+	if (!row) throw new NotFoundError("Narrator", narratorId);
+	await assertNarratorAccess(row, principal, need, readOptions);
+	return row;
+}
+
 // ── SQL push-down ───────────────────────────────────────────────────────────
 //
 // The list predicate exists in two surfaces (Drizzle and raw SQL for full-text

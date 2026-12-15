@@ -37,7 +37,7 @@ keywords:
   - 待批权限
   - 应急批准
 status: draft
-verified_at: 75bbe4be07294c4ccc7640a1465b56533daf9e34
+verified_at: 6f3a534a0c8dc4db009fd7c143367abfba1ceda2
 ---
 # 审批流程
 

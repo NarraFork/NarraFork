@@ -874,7 +874,7 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 		valid: "true / false，默认 true",
 	},
 	"narratorBlocks.compactJson": {
-		desc: "块格式消息默认只在块表保存一份正文（content_json 写 []，body_rows_only 置 1），compact 标记保留兼容投影。只在 SQLite 且 write、read 都开启时生效；旧投影经后台转换、校验和重建索引后自动清理。关闭仅用于显式回滚，新消息恢复兼容投影，既有块正文保持不变。默认 true。",
+		desc: "块格式消息默认只在块表保存一份正文（content_json 写 []，body_rows_only 置 1），compact 标记在列里只留 compact_pending 读取的生命周期存根。只在 SQLite 且 write、read 都开启时生效；旧投影经后台转换、校验和重建索引后自动清理，同步队列从列建行的信封（批量复制、revert、快照导入）建好行后即清理。关闭仅用于显式回滚，新消息恢复兼容投影，既有块正文保持不变。默认 true。",
 		type: "boolean",
 		valid: "true / false，默认 true",
 	},

@@ -92,7 +92,10 @@ function observeGit(onProbe?: () => void) {
 	const status = spyOn(management, "getGitWorkspaceStatus").mockResolvedValue(STATUS);
 	const authorize = spyOn(access, "authorizeGitTarget");
 	const ready = spyOn(access, "requireReadyGitTarget");
-	const aclReads = spyOn(acl, "loadNarratorForAccess");
+	// Full-row and access-column (gate) loads both re-read the narrator's ACL.
+	const fullReads = spyOn(acl, "loadNarratorForAccess");
+	const gateReads = spyOn(acl, "loadNarratorGateForAccess");
+	const aclReads = () => fullReads.mock.calls.length + gateReads.mock.calls.length;
 	return {
 		command,
 		status,
@@ -134,11 +137,11 @@ describe("deferred Git summary with production router order", () => {
 		});
 		expect(io.probes()).toHaveLength(1);
 		expect(io.branches()).toHaveLength(1);
-		const reads = io.aclReads.mock.calls.length;
+		const reads = io.aclReads();
 		const hot = await app.request(`${BASE}/summary?fresh=1&workspaceKey=ignored-display-key`);
 		expect(hot.status).toBe(200);
 		expect(await hot.json()).toMatchObject({ revision: 0, branch: "main" });
-		expect(io.aclReads.mock.calls.length).toBeGreaterThanOrEqual(reads + 3);
+		expect(io.aclReads()).toBeGreaterThanOrEqual(reads + 3);
 		expect(io.probes()).toHaveLength(1);
 		expect(io.branches()).toHaveLength(1);
 		expect(io.authorize).not.toHaveBeenCalled();

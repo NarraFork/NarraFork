@@ -88,8 +88,11 @@ function stateKeys(element: RawElement): readonly string[] {
 	return [...(STATE_KEYS[type] ?? []), ...CARD_STATE_KEYS];
 }
 
-/** An element without its reader-only fields, and those fields (null when none). */
-function separateState(element: unknown): [unknown, Record<string, unknown> | null] {
+/**
+ * An element without its reader-only fields, and those fields (null when none): what a
+ * block's `payload` and `state` hold of it.
+ */
+export function separateState(element: unknown): [unknown, Record<string, unknown> | null] {
 	const value = record(element);
 	if (!value) return [element, null];
 	let fields: Record<string, unknown> | null = null;

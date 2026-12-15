@@ -172,6 +172,8 @@ function preparationBarrier(expectedIds: string[]) {
 		throw new Error("controlled preparation failure");
 	};
 	spyOn(narratorService, "getById").mockImplementation(hold);
+	// A pass reads its narrator's columns, not the whole row.
+	spyOn(narratorService, "getColumns").mockImplementation(hold);
 	// A run started without a prepared session constructs it first.
 	spyOn(sessionModule, "ensureNarrator").mockImplementation(hold);
 	return {

@@ -24,7 +24,7 @@ keywords:
   - 自动压缩
   - 上下文超长
 status: draft
-verified_at: 0b14898875458c4eeeb92ef0780205596c5c6742
+verified_at: 9ff957112d566f4c141b55d94571c7c7ca60f590
 ---
 # 一次上下文压缩
 
