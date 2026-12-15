@@ -204,7 +204,7 @@ export function snapshotToolDefinitions(
 
 export type PrefixToolInput = Pick<
 	ReconcileEpochInput,
-	"managed" | "current" | "candidates" | "registryRevision" | "prompt"
+	"managed" | "current" | "candidates" | "registryRevision" | "prompt" | "reconnecting"
 >;
 
 export interface ReconciledEpoch {
@@ -223,6 +223,13 @@ export interface ReconcileEpochInput {
 	current: Iterable<string>;
 	candidates?: readonly ToolDefinition[];
 	registryRevision?: string;
+	/**
+	 * Whether a declared tool that is missing now is only waiting for its source to come
+	 * back (an MCP server or device reconnecting after a restart). Such a tool keeps its declaration
+	 * and its place in the availability list, and gets no `tool_unloaded` notice: a
+	 * reconnect within the grace period then needs no `tool_loaded` notice either.
+	 */
+	reconnecting?: (toolName: string) => boolean;
 	model: string;
 	provider: string;
 	prompt?: {
@@ -285,12 +292,16 @@ function currentPromptParts(
 	current: ReadonlySet<string>,
 	epoch?: ToolLoadingEpoch,
 	previous?: ReadonlyMap<string, string>,
+	reconnecting: readonly string[] = [],
 ): PromptPart[] {
-	const requested = candidates
-		.filter(
-			(tool) => !tool.reflectionOnly && (!input.managed.has(tool.name) || current.has(tool.name)),
-		)
-		.map((tool) => tool.name);
+	const requested = [
+		...candidates
+			.filter(
+				(tool) => !tool.reflectionOnly && (!input.managed.has(tool.name) || current.has(tool.name)),
+			)
+			.map((tool) => tool.name),
+		...reconnecting,
+	].filter((name, index, names) => names.indexOf(name) === index);
 	const { allowed, blocked } = classifyToolAdditions(epoch, requested);
 	const availability = [
 		`Currently available tools: ${allowed.sort().join(", ")}`,
@@ -441,7 +452,14 @@ async function reconcilePrefix(input: ReconcileEpochInput): Promise<ReconciledEp
 	// Snapshot additions at their load boundary. Already published tools never follow
 	// a registry replacement; removed definitions remain in the immutable base.
 	const state = deriveToolLoadingState(messages, managed, current, epoch, candidates);
-	const drift = toolLoadingDrift(messages, state);
+	const rawDrift = toolLoadingDrift(messages, state);
+	// A tool whose MCP server or device is still reconnecting is not unloaded: it stays declared, and
+	// coming back needs no notice. Notices are the model's latest input, so writing them for a
+	// restart's transient disconnects made a session answer its own tool churn.
+	const reconnecting = rawDrift.unloads.filter((name) => input.reconnecting?.(name) ?? false);
+	const drift = reconnecting.length
+		? { ...rawDrift, unloads: rawDrift.unloads.filter((name) => !reconnecting.includes(name)) }
+		: rawDrift;
 	const additionsPolicy = classifyToolAdditions(epoch, drift.loads);
 	const byName = new Map(candidates.map((tool) => [tool.name, tool]));
 	const additions: ToolDefinitionSnapshot[] = [];
@@ -498,7 +516,15 @@ async function reconcilePrefix(input: ReconcileEpochInput): Promise<ReconciledEp
 	if (!input.prompt || !epoch.prefix) return { changed, opened, epoch };
 	const reduced = await loadPrefixState({ ...epoch, prefix: epoch.prefix }, messages, signal);
 	epoch = { ...epoch, prefixState: reduced.keepalive };
-	const parts = currentPromptParts(input, messages, candidates, current, epoch, reduced.parts);
+	const parts = currentPromptParts(
+		input,
+		messages,
+		candidates,
+		current,
+		epoch,
+		reduced.parts,
+		reconnecting,
+	);
 	const changes = contextChanges(reduced.parts, parts);
 	if (changes.length) {
 		const modelText = renderContextUpdate(changes);

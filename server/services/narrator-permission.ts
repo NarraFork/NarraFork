@@ -1330,10 +1330,11 @@ export function resolvePermissionDecision(
 	if (effectiveMode === "bypassPermissions") return "allow";
 	if (effectiveMode === "dontAsk") return "deny";
 
-	// Recall: self-scoped reads are always safe (read-only on own conversation).
+	// Recall: self-scoped reads and listing own subagents are always safe (read-only).
 	// Cross-narrator reads (all_narrators) require approval outside bypass mode.
 	if (toolName === "Recall") {
 		if (input.all_narrators !== true) return "allow";
+		if (input.action === "list_conversations" && input.scope === "subagents") return "allow";
 		return "ask";
 	}
 
@@ -1518,6 +1519,7 @@ const READ_ONLY_TOOLS = [
 	"Glob",
 	"StructView",
 	"ShareFile",
+	"ContextBrief",
 	"ContextAsk",
 	"Watch",
 	"KnowledgeSearch",

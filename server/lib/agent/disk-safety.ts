@@ -20,7 +20,7 @@ const READ_ONLY_TOOLS = new Set([
 	"StructView",
 	"WebSearch",
 	"WebFetch",
-	"ContextAsk",
+	"ContextBrief",
 	"TeamStatus",
 	"Watch",
 	"Recall",

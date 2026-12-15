@@ -18,11 +18,11 @@ keywords:
   - 缓存前缀
   - 主模型压缩
 status: draft
-verified_at: 3efbfaad56b2205b75d1f9dc72002948d0960805
+verified_at: 3682bce78f1b2b7edd83f785e1b609942587910b
 ---
 # 缓存前缀分叉
 
-`loop.ts` 每次主模型请求开始时，把冻结的请求参数、适配器、提供商与凭证记成一个「锚点」；之后用 `diagnosticFork` 把同一前缀加一段后缀，经独立的 `transportSessionKey` 重放，命中提示缓存，又不改动父会话的上游状态。目前的使用方是 [ModelTrace](modeltrace.md) 的 `--fork` 与[主模型压缩](../flows/compaction.md)。
+`loop.ts` 每次主模型请求开始时，把冻结的请求参数、适配器、提供商与凭证记成一个「锚点」；之后用 `diagnosticFork` 把同一前缀加一段后缀，经独立的 `transportSessionKey` 重放，命中提示缓存，又不改动父会话的上游状态。目前的使用方是 [ModelTrace](modeltrace.md) 的 `--fork`、[主模型压缩](../flows/compaction.md)和 ContextBrief 的 primary_cached 模式（`context-ask-service.ts`，见[上下文与压缩](../narrator/context.md)）。
 
 ## 关键规则
 - 存储：`hotSafe("modeltrace.requests")`，每个叙述者一条，最多 64 条（沿用旧键，热重载保留锚点）；反思循环的请求不记录。
@@ -34,6 +34,7 @@ verified_at: 3efbfaad56b2205b75d1f9dc72002948d0960805
 - 可用性 `isCachedPrefixAnchorUsable(anchor, expect)`：必须有上述必需字段（`hasCachedPrefixAnchorFields`）、凭证仍有效；`expect.model` / `provider` 严格相等；`expect` 带了 `contextSummary` 键（即使为 null）时，锚点摘要必须一致。
 - 取尾部 `selectMessagesAfterCachedPrefix(anchor, history)`：按 `lastMessageId` 定位，不按时间或 seq；id 为 null 返回整段历史，找不到或缺字段返回 null（调用方回退）。
 - 失效：上游会话重置统一走 `narrator-session-state.ts:resetActiveUpstreamSession`，它先 `forgetCachedPrefixAnchor`（叙述者不活跃也执行）；消息编辑/删除、压缩摘要编辑等写入点也各自遗忘。
+- ContextBrief 自己按目标当前模型/提供商/摘要组 `expect` 调 `isCachedPrefixAnchorUsable`，以 `selectMessagesAfterCachedPrefix` 取尾部，把锚点传给 `runCachedPrefixFork`（`narratorId` 填调用方，用于计费）。
 - ModelTrace 仍用 `requireCachedPrefixAnchor`，只要求凭证未变，旧锚点照常可用，行为不受新字段影响。
 
 ## 从哪读起

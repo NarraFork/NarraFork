@@ -1,6 +1,6 @@
 Create an independent subagent session for work that benefits from its own context. Agent returns the new session's link and alias, not its eventual answer. Work on something else or end your turn; the session's final reply stays there.
 
-Use `task` for a self-contained assignment in plain text. When the recipient finishes, it explicitly sends a receipt using `Send({ resolve: sourceMessageId, message: "result" })`. Use `prompt` for a plain initial message (or extra context with a task); it does not create a task. Neither form reads or assigns an Outline node. Follow up using Send; use ContextAsk to inspect existing context without waking the session.
+Use `task` for a self-contained assignment in plain text. When the recipient finishes, it explicitly sends a receipt using `Send({ resolve: sourceMessageId, message: "result" })`. Use `prompt` for a plain initial message (or extra context with a task); it does not create a task. Neither form reads or assigns an Outline node. Follow up using Send; use ContextBrief to inspect existing context asynchronously without waking the session.
 
 Choose a type:
 - explore: read-only codebase exploration across many files. Ask for specific findings and paths, not file dumps.

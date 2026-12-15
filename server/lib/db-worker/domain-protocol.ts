@@ -1,5 +1,11 @@
 import type { readPublicationTerminalResultTask } from "../../services/agent-runtime/publication-reader";
-import { RECALL_ORIGINS, RECALL_ROLES } from "../recall-contract";
+import {
+	RECALL_LIMITS,
+	RECALL_ORIGINS,
+	RECALL_ROLES,
+	RECALL_SENDER_KINDS,
+	RECALL_TOOL_STATUSES,
+} from "../recall-contract";
 import type { ComposerDocumentMetadata, ComposerDocumentParams } from "./composer-document-query";
 import { DbReadError } from "./errors";
 import type { readEditorOperationEvidence, readRevertPlan } from "./file-read-snapshots";
@@ -9,7 +15,9 @@ import type { ReadBudgetMeter } from "./read-budget";
 import type {
 	readRecallConversation,
 	readRecallMessage,
+	readRecallOverview,
 	readRecallToolCallDetail,
+	readRecallToolCallList,
 	readRecallToolCallPage,
 } from "./recall-reader";
 import type { ToolDetailMetadata, ToolDetailSnapshotParams } from "./tool-detail-query";
@@ -43,6 +51,14 @@ interface SyncDomainReadTaskMap {
 	recallToolCallPage: {
 		params: Parameters<typeof readRecallToolCallPage>[1];
 		result: ReturnType<typeof readRecallToolCallPage>;
+	};
+	recallToolCallList: {
+		params: Parameters<typeof readRecallToolCallList>[1];
+		result: ReturnType<typeof readRecallToolCallList>;
+	};
+	recallOverview: {
+		params: Parameters<typeof readRecallOverview>[1];
+		result: ReturnType<typeof readRecallOverview>;
 	};
 	editorOperationEvidence: {
 		params: Parameters<typeof readEditorOperationEvidence>[1];
@@ -213,6 +229,10 @@ export const DOMAIN_READ_DEFINITIONS: { [K in DomainReadTaskKind]: DomainDefinit
 							"cursor",
 							"roles",
 							"origins",
+							"senderKinds",
+							"senderIds",
+							"toolNames",
+							"onlyWithTools",
 							"createdFrom",
 							"createdTo",
 							"includeToolCalls",
@@ -232,12 +252,22 @@ export const DOMAIN_READ_DEFINITIONS: { [K in DomainReadTaskKind]: DomainDefinit
 					value.length <= choices.length &&
 					value.every((item) => typeof item === "string" && choices.includes(item)) &&
 					new Set(value).size === value.length);
+			const idList = (value: unknown, max: number) =>
+				value === undefined ||
+				(Array.isArray(value) &&
+					value.length > 0 &&
+					value.length <= max &&
+					value.every((item) => boundedId(item)));
 			const date = (value: unknown) =>
 				value === undefined ||
 				(typeof value === "string" && value.length <= 40 && Number.isFinite(Date.parse(value)));
 			return (
 				enums(input.roles, RECALL_ROLES) &&
 				enums(input.origins, RECALL_ORIGINS) &&
+				enums(input.senderKinds, RECALL_SENDER_KINDS) &&
+				idList(input.senderIds, RECALL_LIMITS.maxSenderIds) &&
+				idList(input.toolNames, RECALL_LIMITS.maxToolNames) &&
+				(input.onlyWithTools === undefined || typeof input.onlyWithTools === "boolean") &&
 				(input.direction === undefined ||
 					["older", "newer", "around"].includes(String(input.direction))) &&
 				(input.cursor === undefined ||
@@ -295,6 +325,77 @@ export const DOMAIN_READ_DEFINITIONS: { [K in DomainReadTaskKind]: DomainDefinit
 			Number.isInteger(input.maxChars) &&
 			Number(input.maxChars) >= 1 &&
 			Number(input.maxChars) <= 20000,
+	},
+	recallToolCallList: {
+		maxInputBytes: 4096,
+		maxResultBytes: 2 * 1024 * 1024,
+		maxArrayItems: 10000,
+		validate: (input) => {
+			if (
+				!record(input) ||
+				Object.keys(input).some(
+					(key) =>
+						![
+							"narratorId",
+							"toolNames",
+							"toolStatuses",
+							"path",
+							"query",
+							"createdFrom",
+							"createdTo",
+							"limit",
+							"cursor",
+						].includes(key),
+				) ||
+				!boundedId(input.narratorId) ||
+				!Number.isInteger(input.limit) ||
+				Number(input.limit) < 1 ||
+				Number(input.limit) > 50
+			)
+				return false;
+			const idList = (value: unknown, max: number) =>
+				value === undefined ||
+				(Array.isArray(value) &&
+					value.length > 0 &&
+					value.length <= max &&
+					value.every((item) => boundedId(item)));
+			const enums = (value: unknown, choices: readonly string[]) =>
+				value === undefined ||
+				(Array.isArray(value) &&
+					value.length > 0 &&
+					value.length <= choices.length &&
+					value.every((item) => typeof item === "string" && choices.includes(item)) &&
+					new Set(value).size === value.length);
+			const date = (value: unknown) =>
+				value === undefined ||
+				(typeof value === "string" && value.length <= 40 && Number.isFinite(Date.parse(value)));
+			return (
+				idList(input.toolNames, RECALL_LIMITS.maxToolNames) &&
+				enums(input.toolStatuses, RECALL_TOOL_STATUSES) &&
+				(input.path === undefined || boundedId(input.path)) &&
+				(input.query === undefined ||
+					(typeof input.query === "string" &&
+						input.query.length > 0 &&
+						Buffer.byteLength(input.query) <= 1024 &&
+						!input.query.includes("\0"))) &&
+				date(input.createdFrom) &&
+				date(input.createdTo) &&
+				(input.cursor === undefined ||
+					(record(input.cursor) &&
+						Object.keys(input.cursor).length === 2 &&
+						typeof input.cursor.createdAt === "string" &&
+						input.cursor.createdAt.length > 0 &&
+						input.cursor.createdAt.length <= 64 &&
+						boundedId(input.cursor.id)))
+			);
+		},
+	},
+	recallOverview: {
+		maxInputBytes: 1024,
+		maxResultBytes: 512 * 1024,
+		maxArrayItems: 10000,
+		validate: (input) =>
+			record(input) && Object.keys(input).length === 1 && boundedId(input.narratorId),
 	},
 	editorOperationEvidence: {
 		maxInputBytes: 2048,
