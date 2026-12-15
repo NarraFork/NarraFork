@@ -244,9 +244,9 @@ const projection = hotSafe("narrator-block-backfill:projection", () => ({
 	 * wrote back. A whole pass that wrote none stops the job.
 	 */
 	pass: { fromStart: false, restored: 0 },
+	/** What the clear job last started reading with: a hand-off resumes it the same way. */
+	clearRead: undefined as ProjectionReader | undefined,
 }));
-/** What the clear job last started reading with: a hand-off resumes it the same way. */
-let clearRead: ProjectionReader = workerProjectionReader;
 const legacyProjectionRunner = projection.inFlight === undefined;
 projection.epoch ??= 0;
 projection.inFlight ??= false;
@@ -870,7 +870,7 @@ export function startProjectionJob(
 
 /** Shared by the automatic post-backfill upgrade and explicit rollback maintenance. */
 function beginProjectionJob(job: ProjectionJob, read: ProjectionReader): void {
-	if (job === "clear") clearRead = read;
+	if (job === "clear") projection.clearRead = read;
 	cancelProjectionTurn();
 	for (const name of PROJECTION_JOBS) jobState(name);
 	pauseProjection(job === "clear" ? "restore" : "clear");
@@ -883,6 +883,26 @@ function beginProjectionJob(job: ProjectionJob, read: ProjectionReader): void {
 		)
 		.run(new Date().toISOString(), job);
 	startProjectionRunner(read);
+}
+
+/** Stop whichever projection job runs, where it is; starting it again resumes it. */
+export function stopProjectionJobs(): BlockBackfillStatus {
+	cancelProjectionTurn();
+	if (hasSchema()) for (const job of PROJECTION_JOBS) pauseProjection(job);
+	return blockBackfillStatus();
+}
+
+/** The projection job that was started and has not finished, if any. */
+function activeProjection(): ProjectionJob | undefined {
+	return PROJECTION_JOBS.find((job) => {
+		const current = jobState(job);
+		return !current.complete && !current.paused;
+	});
+}
+
+/** After a read: the job was not stopped meanwhile, and still has what it needs. */
+function stillRunning(job: ProjectionJob): boolean {
+	return activeProjection() === job && !projectionBlocked(job);
 }
 
 /**
@@ -905,30 +925,10 @@ function deferProjectionClear(messageId: string): void {
 				 WHERE job = 'clear'`,
 			)
 			.run(row.rowid - 1, new Date().toISOString());
-	startProjectionRunner(clearRead);
+	startProjectionRunner(projection.clearRead ?? workerProjectionReader);
 }
 
 onDeferredProjectionClear(deferProjectionClear);
-
-/** Stop whichever projection job runs, where it is; starting it again resumes it. */
-export function stopProjectionJobs(): BlockBackfillStatus {
-	cancelProjectionTurn();
-	if (hasSchema()) for (const job of PROJECTION_JOBS) pauseProjection(job);
-	return blockBackfillStatus();
-}
-
-/** The projection job that was started and has not finished, if any. */
-function activeProjection(): ProjectionJob | undefined {
-	return PROJECTION_JOBS.find((job) => {
-		const current = jobState(job);
-		return !current.complete && !current.paused;
-	});
-}
-
-/** After a read: the job was not stopped meanwhile, and still has what it needs. */
-function stillRunning(job: ProjectionJob): boolean {
-	return activeProjection() === job && !projectionBlocked(job);
-}
 
 async function clearSlice(read: ProjectionReader): Promise<void> {
 	const job = jobState("clear");
