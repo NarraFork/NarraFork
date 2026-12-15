@@ -44,7 +44,8 @@ function boundedDetail(keys: string[], text: string): ContextUpdateDetail {
 		: { keys, text, truncated: false };
 }
 
-const HOST_ROLES = ["sys", "system"];
+const HOST_ROLES = ["sys", "system"] as const;
+const isHostRole = (role: string) => (HOST_ROLES as readonly string[]).includes(role);
 
 /**
  * The stored body of host row `messageId` in `narratorId`'s history, after its size check. Not
@@ -70,7 +71,7 @@ async function readHostRowBody(narratorId: string, messageId: string): Promise<u
 			)
 			.limit(1);
 		if (!size) throw new NotFoundError("Message", messageId);
-		if (!HOST_ROLES.includes(size.role) || size.bytes > CONTEXT_UPDATE_ROW_MAX_BYTES)
+		if (!isHostRole(size.role) || size.bytes > CONTEXT_UPDATE_ROW_MAX_BYTES)
 			throw new NotFoundError("ContextUpdate", messageId);
 		const [row] = await pgDb
 			.select({ contentJson: pg.narratorMessages.contentJson })
@@ -89,7 +90,7 @@ async function readHostRowBody(narratorId: string, messageId: string): Promise<u
 	if (!ref) throw new NotFoundError("Message", messageId);
 	const hostRow = and(
 		eq(narratorMessages.id, messageId),
-		inArray(narratorMessages.role, HOST_ROLES),
+		inArray(narratorMessages.role, [...HOST_ROLES]),
 	);
 	const [size] = await db
 		.select({ bytes: envelopeStoredBytesSql() })
