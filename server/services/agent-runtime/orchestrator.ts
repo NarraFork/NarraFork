@@ -370,6 +370,46 @@ export async function executeRuntimeRetry(
 }
 
 /**
+ * What a pass reads of its narrator at its start: identity, model choice and the per-session
+ * overrides it resolves once per pass. Not the prompt or compaction summary (the prefix builder
+ * reads those per request) nor the usage snapshot, workspace context or other wide columns.
+ * Re-read every pass, so a settings change applies from the next one.
+ */
+export const PASS_NARRATOR_COLUMNS = {
+	type: true,
+	traits: true,
+	title: true,
+	parentNarratorId: true,
+	model: true,
+	reasoningEffort: true,
+	policySourceNarratorId: true,
+	runtimeRegistrationJson: true,
+	permissionMode: true,
+	previousPermissionMode: true,
+	relaxedPlan: true,
+	planReflectionAutoApproveOverride: true,
+	behaviorFenceIntervalOverride: true,
+	behaviorFenceAttachOverride: true,
+	tasksReminderIntervalOverride: true,
+} as const;
+
+/**
+ * What the prefix builder reads of its narrator before every provider request: the stored
+ * prompt and compaction summary, and what {@link runtimeBasePrompt}, `userSendChannel` and
+ * `teamBriefForSession` decide from. Fresh per request, so an edited prompt or a plan-mode
+ * change reaches the very next request.
+ */
+export const PREFIX_NARRATOR_COLUMNS = {
+	type: true,
+	traits: true,
+	aclRootNarratorId: true,
+	systemPrompt: true,
+	contextSummary: true,
+	permissionMode: true,
+	relaxedPlan: true,
+} as const;
+
+/**
  * The session’s stored base prompt plus communication and capability rules for its role.
  * A bot's channel is a relation too: its audience reads only what it sends them, so
  * the protocol follows the persona rather than replacing it.
@@ -988,7 +1028,7 @@ export async function runAgentLoopUnlocked(
 
 			// Rebuild system prompt each iteration so AGENTS.md/CLAUDE.md changes are picked up.
 			const modelVersionBeforeLoad = active._modelRefreshVersion;
-			const freshNarrator = await narratorService.getById(narratorId);
+			const freshNarrator = await narratorService.getColumns(narratorId, PASS_NARRATOR_COLUMNS);
 			isSubagent = freshNarrator.type === "subagent";
 			// A team coordinator (Project Teams P2): the team status is a history row written
 			// before this pass reads its history, at run start and after a compaction. Never in
@@ -1275,7 +1315,7 @@ export async function runAgentLoopUnlocked(
 				active.abortController.signal.throwIfAborted();
 				// A compact racing this read is retried by the shared request preparer.
 				const compactMessageId = await currentCompactMessageId(narratorId);
-				const current = await narratorService.getById(narratorId);
+				const current = await narratorService.getColumns(narratorId, PREFIX_NARRATOR_COLUMNS);
 				const currentOAuth = await assertOAuthNarratorRuntimeActive(
 					narratorId,
 					active._currentUserId,

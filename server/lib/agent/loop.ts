@@ -2330,7 +2330,7 @@ type PlanReflectionOverrideLoader = (
 
 /**
  * Test seam for the ExitPlanMode reflection gate's decision-time DB reload.
- * Production always uses narratorService.getById; tests inject a loader to pin
+ * Production reads the one column with narratorService.getColumns; tests inject a loader to pin
  * the "pass-start snapshot vs live override" split without a real database.
  */
 let planReflectionOverrideLoader: PlanReflectionOverrideLoader | null = null;
@@ -2349,7 +2349,7 @@ async function loadLivePlanReflectionAutoApproveOverride(
 		planReflectionOverrideLoader ??
 		(async (id) => {
 			const { narratorService } = await import("../../services/narrator-service");
-			return narratorService.getById(id);
+			return narratorService.getColumns(id, { planReflectionAutoApproveOverride: true });
 		});
 	try {
 		const row = await loader(narratorId);
