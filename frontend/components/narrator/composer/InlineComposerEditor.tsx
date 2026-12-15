@@ -894,18 +894,18 @@ export const InlineComposerEditor = forwardRef<
 			handlePaste: (view, event) => {
 				if (propsRef.current.disabled) return true;
 				const files = Array.from(event.clipboardData?.files ?? []);
-				let semantic = event.clipboardData?.getData(COMPOSER_CLIPBOARD_MIME);
+				let semantic = event.clipboardData?.getData?.(COMPOSER_CLIPBOARD_MIME);
 				const copied = copiedImage.current;
 				// The optional standalone PNG duplicates only the first image. Prefer the complete
 				// snapshot, but never let arbitrary HTML swallow a normal file batch.
 				const html =
 					!files.length || (files.length === 1 && files[0].type === "image/png")
-						? (event.clipboardData?.getData("text/html") ?? "")
+						? (event.clipboardData?.getData?.("text/html") ?? "")
 						: "";
 				const localImage =
 					copied &&
 					html.includes(`data-composer-image="${copied.marker}"`) &&
-					event.clipboardData?.getData("text/plain").replace(/\r\n?/g, "\n") === copied.plain &&
+					event.clipboardData?.getData?.("text/plain").replace(/\r\n?/g, "\n") === copied.plain &&
 					[...copied.bindings].every(
 						([id, resource]) => propsRef.current.resources?.get(id) === resource,
 					);
@@ -968,7 +968,7 @@ export const InlineComposerEditor = forwardRef<
 						// Invalid/custom editor JSON never grants reference authority; fall back to text.
 					}
 				}
-				const text = (event.clipboardData?.getData("text/plain") ?? "").replace(/\r\n?/g, "\n");
+				const text = (event.clipboardData?.getData?.("text/plain") ?? "").replace(/\r\n?/g, "\n");
 				event.preventDefault();
 				if (!text) return true;
 				// Content, not a sentence: the owner turns it into a text attachment at the

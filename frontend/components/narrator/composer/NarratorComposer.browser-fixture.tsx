@@ -1,4 +1,5 @@
 import "@mantine/core/styles.css";
+import { BotChatComposer } from "@frontend/components/chat/BotChatComposer";
 import { ImageViewerContext } from "@frontend/components/common/image-viewer-context";
 import { seedCurrentUser } from "@frontend/hooks/useCurrentUser";
 import { api } from "@frontend/lib/api";
@@ -262,6 +263,15 @@ function ScopedFixture() {
 	switchAccount = setUserId;
 	const [selection, setSelection] = useState<FileReferenceEditorSelection | null>(null);
 	updateSourceSelection = setSelection;
+	if (narratorId === "bot-room")
+		return (
+			<BotChatComposer
+				narratorId="fixture-bot"
+				roomId="fixture-room"
+				replyTo={null}
+				onSent={noop}
+			/>
+		);
 	if (narratorId === "history-edit")
 		return (
 			<EditableComposerDocument

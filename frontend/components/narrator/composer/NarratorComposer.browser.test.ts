@@ -2,9 +2,14 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { type ComposerDocument, composerDocumentText } from "@shared/composer-document";
+import {
+	type ComposerDocument,
+	composerDocumentText,
+	legacyComposerDocumentText,
+} from "@shared/composer-document";
 import type { CommunicationCandidates } from "@shared/narrator-communication";
 import { foldHandle } from "@shared/narrator-handle";
+import { MAX_NARRATOR_DRAFT_CHARS } from "@shared/narrator-limits";
 import puppeteer, { type Browser, type Page } from "puppeteer-core";
 import { heightTransitionStepLimit } from "./height-transition-sampling.test-support";
 import type * as Fixture from "./NarratorComposer.browser-fixture";
@@ -148,6 +153,15 @@ beforeAll(async () => {
 			}
 			const user = request.headers.get("authorization")?.replace(/^Bearer fixture-auth:/, "");
 			if (path === "/api/auth/me" && user) return Response.json({ id: user });
+			if (path === "/api/chat/rooms/fixture-room/attachments" && request.method === "POST")
+				return Response.json({ id: "uploaded-image" });
+			if (path === "/api/chat/rooms/fixture-room/messages" && request.method === "POST")
+				return Response.json({
+					id: "posted",
+					seq: 1,
+					roomId: "fixture-room",
+					...(await request.json()),
+				});
 			const persistent = path.match(/^\/api\/narrators\/(persist-[^/]+)\/(draft|panel-state)$/);
 			if (persistent) {
 				const key = `${user ?? "fixture-user"}:${persistent[1]}`;
@@ -2516,6 +2530,123 @@ test("a nonempty initial rich draft uses matching panel metadata and exactly one
 		await closePersistentAttachments(page);
 	}
 }, 20_000);
+
+async function copyLeadingImage(page: Page) {
+	await page.click('[data-composer-atom="attachment"] > button');
+	await page.waitForFunction(
+		() => document.activeElement === document.querySelector('[role="textbox"]'),
+	);
+	await page.keyboard.down("Control");
+	await page.keyboard.press("c");
+	await page.keyboard.press("Home");
+	await page.keyboard.press("v");
+	await page.keyboard.up("Control");
+	await waitImageCount(page, 2);
+	const ids = await page.$$eval('[data-composer-atom="attachment"]', (nodes) =>
+		nodes.map((node) => node.getAttribute("data-composer-asset-id")),
+	);
+	expect(ids[0]).toBe(ids[1]);
+}
+
+test("duplicating a leading image near the draft limit autosaves both occurrences and reloads exact references", async () => {
+	const page = await openPersistentAttachments();
+	try {
+		await persistFirstImage(page);
+		const doc = (await snapshot(page)).document;
+		if (!doc) throw new Error("Missing image draft");
+		doc.paragraphs[0].children.push(
+			{
+				type: "fileReference",
+				id: "ref-node",
+				reference: { id: "ref", deviceId: "local", label: "app.ts", path: "/work/app.ts" },
+			},
+			{ type: "text", text: "x".repeat(MAX_NARRATOR_DRAFT_CHARS - 30) },
+		);
+		await loadDocument(page, doc);
+		const saved = page.waitForResponse(
+			async (response) =>
+				response.url().endsWith("/persist-a/draft") &&
+				response.request().method() === "PUT" &&
+				response.ok() &&
+				(await response.json()).composerDocument?.paragraphs[0].children.length === 4,
+		);
+		await copyLeadingImage(page);
+		const draft = (await snapshot(page)).document;
+		if (!draft) throw new Error("Missing duplicated draft");
+		expect(composerDocumentText(draft).text.length).toBeGreaterThan(MAX_NARRATOR_DRAFT_CHARS);
+		const { text, fileReferences } = legacyComposerDocumentText(draft);
+		expect(text.length).toBeLessThanOrEqual(MAX_NARRATOR_DRAFT_CHARS);
+		expect(fileReferences[0].inputRange).toEqual([0, "#file:app.ts".length]);
+		const persisted = await (await saved).json();
+		expect(persisted.text).toBe(text);
+		expect(persisted.fileReferences).toEqual(fileReferences);
+		expect(persisted.composerDocument).toEqual(draft);
+		// Hold the server body until the native IndexedDB restore has won the race.
+		const release = Promise.withResolvers<void>();
+		await page.setRequestInterception(true);
+		page.on("request", async (request) => {
+			if (request.method() === "GET" && request.url().endsWith("/persist-a/draft"))
+				await release.promise;
+			await request.continue();
+		});
+		await page.reload({ waitUntil: "domcontentloaded" });
+		await waitAttachmentOwner(page, "persist-a");
+		release.resolve();
+		await waitImageCount(page, 2);
+		const restored = await snapshot(page);
+		expect(restored.text).toBe(text);
+		expect(restored.document).toEqual(draft);
+		expect(restored.missing).toBe(false);
+	} finally {
+		await closePersistentAttachments(page);
+	}
+}, 20_000);
+
+for (const literal of ["", "keep [image #1: image.png] and \\[file #2: note.txt]"]) {
+	test(`bot room posts one upload without generated placeholders (${literal ? "typed look-alikes" : "images only"})`, async () => {
+		const page = await openPersistentAttachments();
+		try {
+			await page.evaluate(() =>
+				(window as unknown as FixtureWindow).fixture.switchToNarrator("bot-room"),
+			);
+			await page.waitForSelector('[data-narrator-composer="bot-chat:fixture-room"]');
+			await settle(page);
+			await page.evaluate(async () => {
+				const canvas = document.createElement("canvas");
+				canvas.width = canvas.height = 1;
+				const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve));
+				if (!png) throw new Error("Could not encode test image");
+				const transfer = new DataTransfer();
+				transfer.items.add(new File([png], "image.png", { type: "image/png" }));
+				document.querySelector('[role="textbox"]')?.dispatchEvent(
+					new ClipboardEvent("paste", {
+						bubbles: true,
+						cancelable: true,
+						clipboardData: transfer,
+					}),
+				);
+			});
+			await waitImageCount(page, 1);
+			await copyLeadingImage(page);
+			await page.keyboard.press("End");
+			if (literal) await page.keyboard.sendCharacter(literal);
+			await settle(page);
+			const posted = page.waitForRequest(
+				(request) =>
+					request.method() === "POST" &&
+					request.url().endsWith("/chat/rooms/fixture-room/messages"),
+			);
+			await page.click("button.mantine-Button-root");
+			expect(JSON.parse((await posted).postData() ?? "{}")).toEqual({
+				text: literal,
+				replyToMessageId: null,
+				attachmentIds: ["uploaded-image"],
+			});
+		} finally {
+			await closePersistentAttachments(page);
+		}
+	}, 15_000);
+}
 
 test("real IndexedDB draft images survive narrator remounts and a page reload with stable bytes and fresh URLs", async () => {
 	const page = await openPersistentAttachments();

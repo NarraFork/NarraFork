@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { notifications } from "@mantine/notifications";
-import { type ComposerDocument, composerDocumentText } from "@shared/composer-document";
+import {
+	type ComposerDocument,
+	composerDocumentText,
+	legacyComposerDocumentText,
+} from "@shared/composer-document";
+import { MAX_NARRATOR_DRAFT_CHARS } from "@shared/narrator-limits";
 import type { SavedRecording } from "@shared/request-recording";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createInstance, type TFunction } from "i18next";
@@ -212,6 +217,31 @@ describe("structured send snapshots", () => {
 		});
 		return { doc, projection, images, textFiles };
 	}
+	test("send reprojects an over-budget draft with both image positions and shifted reference ranges", async () => {
+		const { images, doc } = richDraft();
+		const asset = doc.assets[0];
+		doc.assets = [asset];
+		doc.paragraphs[0].children = [
+			{ type: "attachment", id: "first", assetId: asset.id },
+			{ type: "attachment", id: "copy", assetId: asset.id },
+			{ type: "fileReference", id: "file-node", reference },
+			{ type: "text", text: "x".repeat(MAX_NARRATOR_DRAFT_CHARS - 32) },
+		];
+		const draft = legacyComposerDocumentText(doc);
+		const projection = composerDocumentText(doc);
+		expect(draft.text.length).toBeLessThanOrEqual(MAX_NARRATOR_DRAFT_CHARS);
+		expect(projection.text.length).toBeGreaterThan(MAX_NARRATOR_DRAFT_CHARS);
+		Object.assign(options.composerRef.current ?? {}, {
+			getText: () => draft.text,
+			getFileReferences: () => draft.fileReferences,
+		});
+		await render({ attachedImages: [images[1]] });
+		await act(async () => actions.handleSend());
+		expect(send.mock.calls[0]?.[1]).toBe(projection.text);
+		expect(send.mock.calls[0]?.[2]).toEqual([images[1]]);
+		expect(send.mock.calls[0]?.[7]).toEqual(projection.fileReferences);
+		expect(send.mock.calls[0]?.[10]?.composerDocument).toEqual(doc);
+	});
 	function mediaDraft(mediaOnly = false) {
 		const media = [
 			new File([new Uint8Array([0, 128, 255])], "voice.wav", { type: "audio/wav" }),

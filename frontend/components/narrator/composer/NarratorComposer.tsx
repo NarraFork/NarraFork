@@ -83,6 +83,7 @@ import {
 	fileReferenceKeyAction,
 	getFileReferenceQuery,
 	readFileReferences,
+	readInputComposerDocument,
 	rememberFileReference,
 	sameFileReferenceInput,
 } from "./file-reference-input";
@@ -463,8 +464,18 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 		const resourceCacheRef = useRef(new Map<string, File>());
 		const resourceOwnerRef = useRef(currentDraftScope);
 		const authoritativeAssetsRef = useRef<Set<string> | null>(null);
+		// IndexedDB can beat the server for large drafts without a local text mirror. Until
+		// the layout arrives, neither adopt one chip per File nor let typing discard those Files.
+		const awaitingAttachmentLayout =
+			!!currentUserId &&
+			!localDraftOnly &&
+			draftSyncState === "loading" &&
+			attachedImages.length + attachedTextFiles.length + attachedMedia.length > 0;
 		const attachmentRecoveryRef = useRef({ attachmentsHydrating, attachmentsRestoreFailed });
-		attachmentRecoveryRef.current = { attachmentsHydrating, attachmentsRestoreFailed };
+		attachmentRecoveryRef.current = {
+			attachmentsHydrating: attachmentsHydrating || awaitingAttachmentLayout,
+			attachmentsRestoreFailed,
+		};
 		const hasUnconfirmedLegacyAttachments = useCallback(
 			() =>
 				authoritativeAssetsRef.current === null &&
@@ -540,6 +551,16 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 		/** Synchronous ref updates make restore→send in the same tick atomic. */
 		const applyInput = useCallback((next: FileReferenceInput) => {
 			const nextDocument = importComposerInput(next);
+			// Placeholders can push an otherwise valid draft past the server's text limit.
+			// Keep the acknowledged snapshot and local comparisons in the same projection;
+			// send reprojects the full document, including repeated image positions.
+			if (
+				!isDraftWithinSyncLimit(next.text) &&
+				readInputComposerDocument(next.composerDocument, next.text, next.fileReferences)
+			) {
+				const { text, fileReferences } = legacyComposerDocumentText(nextDocument);
+				next = { text, fileReferences, composerDocument: nextDocument };
+			}
 			inputStateRef.current = next;
 			inputRef.current = next.text;
 			documentRef.current = nextDocument;
@@ -689,10 +710,11 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 				)
 					return;
 				applyInput(composerInputFromDocument(next));
-				if (!hasUnconfirmedLegacyAttachments())
+				if (!hasUnconfirmedLegacyAttachments()) {
 					declareDocumentAssets(next.assets.map((asset) => asset.id));
+					syncAttachedFiles(next);
+				}
 				inputHistory.reset();
-				syncAttachedFiles(next);
 			},
 			[
 				applyInput,
@@ -766,6 +788,7 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 		// Legacy/local hydration only. New uploads are inserted through per-batch bookmarks.
 		// Late hydration must never replace the user's current selection.
 		useEffect(() => {
+			if (awaitingAttachmentLayout) return;
 			let cancelled = false;
 			queueMicrotask(() => {
 				if (cancelled) return;
@@ -818,7 +841,14 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 			return () => {
 				cancelled = true;
 			};
-		}, [attachedImages, attachedTextFiles, attachedMedia, applyInput, sendingRef]);
+		}, [
+			attachedImages,
+			attachedTextFiles,
+			attachedMedia,
+			applyInput,
+			sendingRef,
+			awaitingAttachmentLayout,
+		]);
 
 		// Prompt optimization hook
 		const optimizeHook = usePromptOptimize({
