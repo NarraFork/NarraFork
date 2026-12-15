@@ -613,6 +613,30 @@ export {
 } from "../prefix-context";
 
 /**
+ * The current-tasks view summary a `context_update` row stored (`display["outline.tasks"]`):
+ * null when the view was removed, undefined when the row has none it can show.
+ */
+function contextUpdateTasksView(
+	blocks: readonly ContextUpdateBlockLike[],
+): OutlineTasksViewDisplay | null | undefined {
+	const update = blocks.find((block) => block.type === "context_update");
+	const display = update?.display;
+	if (!display || typeof display !== "object" || Array.isArray(display)) return undefined;
+	if (!(OUTLINE_TASKS_VIEW_KEY in display)) return undefined;
+	return coerceOutlineTasksViewDisplay(
+		(display as Record<string, unknown>)[OUTLINE_TASKS_VIEW_KEY],
+	);
+}
+
+/**
+ * True when a `context_update` row shows as the current-tasks notice
+ * ({@link taskNoticeFromContextUpdate}) rather than as one line naming its parts.
+ */
+export function hasContextUpdateTaskNotice(blocks: readonly ContextUpdateBlockLike[]): boolean {
+	return contextUpdateTasksView(blocks) !== undefined;
+}
+
+/**
  * The task notice of a `context_update` row that changed the outline current-tasks view, from
  * the summary the server stored beside it (`display["outline.tasks"]`). Null for any other row,
  * and for a row written before summaries existed (it keeps its one-line notice).
@@ -625,13 +649,7 @@ export function taskNoticeFromContextUpdate(
 	viewsTitle: string | null,
 	labels: Labels,
 ): TaskNoticeData | null {
-	const update = blocks.find((block) => block.type === "context_update");
-	const display = update?.display;
-	if (!display || typeof display !== "object" || Array.isArray(display)) return null;
-	if (!(OUTLINE_TASKS_VIEW_KEY in display)) return null;
-	const view = coerceOutlineTasksViewDisplay(
-		(display as Record<string, unknown>)[OUTLINE_TASKS_VIEW_KEY],
-	);
+	const view = contextUpdateTasksView(blocks);
 	if (view === undefined) return null;
 	const keys = contextUpdateKeys(blocks) ?? [OUTLINE_TASKS_VIEW_KEY];
 	const only = keys.length === 1 && keys[0] === OUTLINE_TASKS_VIEW_KEY;

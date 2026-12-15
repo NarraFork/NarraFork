@@ -41,6 +41,7 @@ import { Anchor, Box, Group, Loader, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { messageBody } from "@shared/narrator-blocks/message-blocks";
 import type { NarratorRound, NarratorRoundsPage } from "@shared/narrator-rounds";
+import { contextUpdateNoticeText } from "@shared/prefix-context";
 import { resolveVisibleWindow } from "@shared/pretext-layout";
 import { liveTailSignature } from "@shared/pretext-layout/reasoning-live-tail";
 import { findLatestTeamStatusKey } from "@shared/pretext-layout/team-status-notice";
@@ -321,6 +322,7 @@ import {
 	shouldSurfaceDeferredReload,
 } from "./vlist-reload-policy";
 import { indexWithHeightOverrides } from "./vlist-resize-preview";
+import { findFoldedTextJumpRow, openFoldedTextJumpRow } from "./vlist-round-fold-jump";
 import {
 	buildRowCtxActions,
 	buildRowToolActions,
@@ -4966,9 +4968,47 @@ export const PretextExactMessageList = memo(
 						if (highlightId) highlightRef.current.flash(element);
 						return true;
 					};
+					// A hit inside assistant text that a finished round folded away at L1:
+					// open the fold path (trace, earlier range, row, full body) and land on the
+					// text row itself, not on the Process header that hides it.
+					const revealFoldedText = async (messageIds: readonly string[]) => {
+						const target = findFoldedTextJumpRow(renderItemsRef.current, messageIds, needle);
+						if (!target) return false;
+						const spec = renderItemsRef.current.find(
+							(item) => item.spec.key === target.traceKey,
+						)?.spec;
+						setInteraction((prev) => openFoldedTextJumpRow(prev, target, spec));
+						const rowSelector = `[data-nf-row-key="${CSS.escape(target.traceKey)}"] [data-nf-trace-row="${CSS.escape(target.rowKey)}"]`;
+						// The rebuild commits on the next frame; the trace may also need a scroll
+						// to be mounted at all. A few frames cover both.
+						for (let attempt = 0; attempt < 4; attempt++) {
+							await waitAnimationFrame();
+							if (cancelled()) return false;
+							const node = viewportRef.current;
+							if (!node) return false;
+							const row = node.querySelector<HTMLElement>(rowSelector);
+							interactionAdmissionRef.current?.markHistoryIntent();
+							pinnedToBottomRef.current = false;
+							visibleViewportRef.current.setPinned(false);
+							setPinnedToBottom(false);
+							if (row) {
+								writeScrollTop(jumpTargetScrollTop(node, row, { align, topPadding: PAGE_PADDING }));
+								if (highlightId) highlightRef.current.flash(row);
+								return true;
+							}
+							const index = pretextDocumentRef.current.readWindow().index;
+							const traceItem = index?.itemByKey(target.traceKey);
+							if (index && traceItem) {
+								writeScrollTop(Math.max(0, index.itemStart(traceItem.index) - PAGE_PADDING));
+							}
+						}
+						return false;
+					};
 					// Scroll to a message that HAS a layout item, then let the mounted-window
 					// recomputation (one frame) produce the node the flash needs.
 					const revealByLayout = async (messageIds: readonly string[]) => {
+						if (await revealFoldedText(messageIds)) return true;
+						if (cancelled()) return false;
 						for (const messageId of messageIds) {
 							if (!messageId) continue;
 							const index = pretextDocumentRef.current.readWindow().index;
@@ -5466,16 +5506,34 @@ export const PretextExactMessageList = memo(
 								: null;
 					const modelFacing =
 						typeof injectionData?.modelFacing === "string" ? injectionData.modelFacing : "";
+					// A host context update holds only the names of the parts it changed: the
+					// inspector reads what the model got from the server when it opens. Its row is
+					// an auxiliary row, the current-tasks notice, or plain system text (legacy mode).
+					const contextUpdate =
+						narratorId &&
+						(item.spec.kind === "auxiliary-content" || item.spec.kind === "system-text") &&
+						(msg?.role === "sys" || msg?.role === "system")
+							? contextUpdateNoticeText(messageBody(msg))
+							: null;
 					const inspectContent =
-						modelFacing.trim().length > 0
+						contextUpdate !== null
 							? {
-									text: modelFacing,
+									text: modelFacing.trim() ? modelFacing : contextUpdate,
 									title:
 										(typeof injectionData?.speaker === "string" && injectionData.speaker.trim()) ||
-										(typeof injectionData?.source === "string" && injectionData.source) ||
-										"injection",
+										contextUpdate,
+									contextUpdate: { narratorId, messageId },
 								}
-							: undefined;
+							: modelFacing.trim().length > 0
+								? {
+										text: modelFacing,
+										title:
+											(typeof injectionData?.speaker === "string" &&
+												injectionData.speaker.trim()) ||
+											(typeof injectionData?.source === "string" && injectionData.source) ||
+											"injection",
+									}
+								: undefined;
 					const next: RowInteraction = {
 						blockId: target.blockId,
 						messageId,

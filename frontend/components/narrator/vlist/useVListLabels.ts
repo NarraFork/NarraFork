@@ -495,6 +495,11 @@ export function useVListLabels(): VListLabels {
 				reasoning: "{reasoning}",
 				tools: "{tools}",
 			}),
+			roundFoldLabel: t("roundFoldLabel"),
+			roundFoldReasoning: t("roundFoldReasoning", { count: COUNT_PLACEHOLDER }),
+			roundFoldTools: t("roundFoldTools", { count: COUNT_PLACEHOLDER }),
+			roundFoldText: t("roundFoldText", { count: COUNT_PLACEHOLDER }),
+			roundFoldFailures: t("roundFoldFailures", { count: COUNT_PLACEHOLDER }),
 			toolGeneric: t("toolGeneric"),
 			// ── post-error subagent recovery card ───────────────────────────────────
 			subagentRecoveryTitle: t("subagentRecoveryTitle"),
@@ -799,6 +804,7 @@ export function useVListLabels(): VListLabels {
 			sidecarSourceBrokenCall: t("sidecar.sources.broken_call"),
 			sidecarSourceContinuePrompt: t("sidecar.sources.continue_prompt"),
 			sidecarSourceWorkspaceChanged: t("sidecar.sources.workspace_changed"),
+			sidecarSourceContextUpdate: t("sidecar.sources.context_update"),
 		}),
 		[t, tCommon],
 	);
