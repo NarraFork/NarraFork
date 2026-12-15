@@ -36,7 +36,7 @@ keywords:
   - agent.defaultNarratorWriteAudience
   - terminalAccessAllowed
 status: draft
-verified_at: 4f13e01534bc513bd010dea52c53cdaed7a9cf6f
+verified_at: 189a9d3b88e668efc0f78116ea9b650e586d13eb
 ---
 # 访问控制
 
