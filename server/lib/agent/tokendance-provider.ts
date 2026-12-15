@@ -329,6 +329,9 @@ export class TokenDanceProvider implements ProviderAdapter {
 			conversationId: `${params.conversationId}:tokendance:${this.sessionScope}`,
 			transportSessionKey: scope(params.transportSessionKey),
 			stickySessionKey: scope(params.stickySessionKey),
+			// A borrowed cache key (an aside's) is the host's conversation id, so it gets the
+			// same scope the host's own id gets above, or the two never share a cache.
+			promptCacheKey: scope(params.promptCacheKey),
 		});
 	}
 	async generate(text: string, model: string) {
