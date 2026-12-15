@@ -370,7 +370,7 @@ describe("a step's flat text is written at its seal", () => {
 });
 
 describe("a reasoning translation is patched on its own row", () => {
-	async function translated(narratorId: string, shortcuts: boolean) {
+	async function translated(narratorId: string, shortcuts: boolean, rowsOnly = true) {
 		const opened = await narratorStore.openStep(narratorId, { uuid: "u", session_id: "s" });
 		const text = "Weighing the plums.";
 		for (const item of [
@@ -380,6 +380,7 @@ describe("a reasoning translation is patched on its own row", () => {
 		] as Item[])
 			await narratorStore.writeStepItem(opened.id, narratorId, item);
 		await narratorStore.sealStepMeta(opened.id, {});
+		settings.narratorBlocks.compactJson = rowsOnly;
 		fast.enabled = shortcuts;
 		try {
 			const part = {
@@ -417,5 +418,14 @@ describe("a reasoning translation is patched on its own row", () => {
 		expect(fast.state - states).toBe(2);
 		expect(quick).toEqual(full);
 		expect(JSON.stringify(quick.blocks[1])).toContain("Pesando las ciruelas.");
+	});
+
+	test("with rows-only writes off it takes the whole-body patch, which restores the column", async () => {
+		const states = fast.state;
+		const quick = await translated("n1", true, false);
+		const full = await translated("n2", false, false);
+		expect(fast.state - states).toBe(0);
+		expect(quick).toEqual(full);
+		expect(quick.envelope).toMatchObject({ body_rows_only: 0 });
 	});
 });

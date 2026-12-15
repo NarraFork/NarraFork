@@ -1505,16 +1505,18 @@ function writeBlockStates(messageId: string, drafts: BlockDraft[], wasRowsOnly: 
  * `mutate` gets the item as readers read it (a copy) and patches it in place, returning
  * whether it changed anything. Taken only on a rows-only envelope whose rows are current
  * (not queued, none retired, not retention-protected), and only for a change of the
- * item's reader-only fields: anything else returns undefined, and the caller writes
- * through `patchEnvelopeState`, which then does what it always did. Otherwise returns
- * whether it wrote.
+ * item's reader-only fields, while rows-only writes are on: anything else returns
+ * undefined, and the caller writes through `patchEnvelopeState`, which then does what it
+ * always did. Otherwise returns whether it wrote.
  */
 export function patchReasoningState(
 	messageId: string,
 	elementId: string,
 	mutate: (element: Record<string, unknown>) => boolean,
 ): boolean | undefined {
-	if (!blockSyncFastPaths.enabled || !hasBlockSchema()) return undefined;
+	// With rows-only writes off, `patchEnvelopeState` gives a rows-only envelope its
+	// projection back: that write is the whole-body one.
+	if (!blockSyncFastPaths.enabled || !rowsOnlyWrites()) return undefined;
 	return database.sqlite.transaction((): boolean | undefined => {
 		const row = envelopeRow(messageId);
 		if (!row || row.bodyFormat !== 2 || !row.rowsOnly || retiredRows.size > 0) return undefined;
