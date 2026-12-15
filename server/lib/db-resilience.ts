@@ -453,11 +453,24 @@ export function optimizeDatabase(
 /** How often the periodic WAL/statistics upkeep runs. */
 export const WAL_UPKEEP_INTERVAL_MS = 5 * 60 * 1000;
 
-/** Best-effort five-minute checkpoint; every sixth tick also refreshes statistics. */
-export function createWalUpkeepTick(sqlite: Database): () => void {
+/**
+ * Best-effort five-minute checkpoint; every sixth tick also refreshes statistics.
+ *
+ * `checkpoint: false` when the background checkpointer (`db/wal-checkpointer.ts`) owns the WAL:
+ * the tick then only refreshes statistics, and the main thread runs no checkpoint of its own.
+ */
+export function createWalUpkeepTick(
+	sqlite: Database,
+	options: { checkpoint?: boolean } = {},
+): () => void {
+	const checkpoint = options.checkpoint ?? true;
 	let ticks = 0;
 	return () => {
 		const tick = ++ticks;
+		if (!checkpoint) {
+			if (tick % 6 === 0) optimizeDatabase(sqlite, { source: "periodic", tick });
+			return;
+		}
 		const operation = "wal_checkpoint(PASSIVE)";
 		const startedAt = new Date().toISOString();
 		logger.info("SQLite maintenance started", {

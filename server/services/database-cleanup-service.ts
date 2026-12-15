@@ -7,6 +7,7 @@ import {
 	hasRetainedLegacyRequestDump,
 } from "@server/db/legacy-request-storage";
 import { prefixSnapshotStorePath } from "@server/db/prefix-snapshot-store";
+import { pauseWalCheckpointer, resumeWalCheckpointer } from "@server/db/wal-checkpointer";
 import { AsyncMutex } from "@server/lib/async-mutex";
 import {
 	resumeDbWorkerPool,
@@ -1078,6 +1079,9 @@ export const databaseCleanupService = {
 						await pauseTokenRecalculationWorkers();
 						await pauseModelHistorySourceWorkers();
 						await shutdownDbWorkerPool({ pause: true });
+						// This window runs its own TRUNCATE checkpoints, which fail while the background
+						// checkpointer holds the checkpoint lock. Resolves once that thread has exited.
+						await pauseWalCheckpointer();
 						const beforeSizes = await getDatabaseFileSizes();
 						const beforeBytes = totalDatabaseBytes(beforeSizes);
 						// Pragmas only. A full object scan here would read every table just to keep one number,
@@ -1174,6 +1178,7 @@ export const databaseCleanupService = {
 							Promise.resolve().then(resumeDbWorkerPool),
 							Promise.resolve().then(resumeModelHistorySourceWorkers),
 							Promise.resolve().then(resumeTokenRecalculationWorkers),
+							Promise.resolve().then(resumeWalCheckpointer),
 						]);
 						resumeFailures = resumed.flatMap((result) =>
 							result.status === "rejected" ? [result.reason] : [],
