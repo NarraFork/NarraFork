@@ -80,6 +80,8 @@ export interface RuntimeHistoryOptions {
 		registryRevision?: string;
 		/** A reconciled epoch. Property presence suppresses the legacy compact query, even if empty. */
 		epoch?: ToolLoadingEpoch;
+		/** Tools gone only while their MCP server or device reconnects; no unload notice yet. */
+		reconnecting?: (toolName: string) => boolean;
 	};
 }
 

@@ -10,6 +10,7 @@ anchors:
   - server/lib/agent/tool-search-index.ts
   - server/lib/agent/tool-name.ts
   - server/services/tool-loading-service.ts
+  - server/services/narrator-epochs.ts
   - shared/routine-modes.ts
   - server/lib/agent/tools/learning-guide.ts
   - server/lib/agent/tools/number-param.ts
@@ -43,7 +44,7 @@ verified_at: 3682bce78f1b2b7edd83f785e1b609942587910b
 - `OPTIONAL_TOOLS` 是默认不加载的集合：Eval、Terminal、ShareFile、GenUI、ImageGen、Notification、Recall、Browser、ForkNarrator、ScheduledTask、各种 *Admin 工具、知识库编辑、Pack、PluginInstall、OutlineEdit、Pipeline 工具等（`tools/index.ts:OPTIONAL_TOOLS`）。
 - 三种加载模式 `manual` / `auto` / `resident`（`shared/routine-modes.ts`）：manual 只有 `/load` 才进会话；resident 新会话预加载；auto 不预加载，但能被 ToolSearch 发现并按组加载。ToolSearch 只检索已授权的 auto 工具；MCP 命中只加载该工具，内置命中加载其 routine 组；`limit` 1–5，默认 3，query 1–512 字符，整体 10s 超时；排序用有界 BM25（`tool-search-index.ts`）。
 - 定时运行可按当前模式收到 Recall 提示（`getScheduledRecallHint`）：`auto` 通过已可用的 ToolSearch 发现，`resident` 只有 Recall 可调用才提示。提示不预装工具，也不放宽能力限制或审批。
-- 前缀保持（`tool-loading.ts`）：在一个上下文纪元（最近一次 compact 之后）内，请求的 `tools` 数组固定，会话中途加载的工具以协议原生形式插入历史：`anthropic_tool_addition`、`anthropic_deferred_tail`、`openai_additional_tools`、`kimi_system_tools`，否则 `custom_injection`（把 schema 写进加载通知）。模型卡未声明模式时按模型名取默认（claude、gpt、deepseek、kimi 各有默认，其余 `custom_injection`）。目标协议无法追加时，下次请求以新的缓存基线重新声明，对话保留（ToolSearch 输出里的 note）。卸载不会缩减声明，执行器会拒绝已卸载的工具。
+- 前缀保持（`tool-loading.ts`）：在一个上下文纪元（最近一次 compact 之后）内，请求的 `tools` 数组固定，会话中途加载的工具以协议原生形式插入历史：`anthropic_tool_addition`、`anthropic_deferred_tail`、`openai_additional_tools`、`kimi_system_tools`，否则 `custom_injection`（把 schema 写进加载通知）。模型卡未声明模式时按模型名取默认（claude、gpt、deepseek、kimi 各有默认，其余 `custom_injection`）。目标协议无法追加时，下次请求以新的缓存基线重新声明，对话保留（ToolSearch 输出里的 note）。卸载不会缩减声明，执行器会拒绝已卸载的工具。加载/卸载通知由 `narrator-epochs.ts:reconcileEpoch` 在请求准备时按漂移补写；MCP 服务器或会话设备正在重连（重启后 2 分钟宽限，见 [MCP 集成](../mcp.md)、[设备与远程执行](../../remote/devices.md)）时，它的工具不写卸载通知、仍列在可用工具里，回来了也不写加载通知；宽限过后仍不在才写卸载通知。
 - 并行与串行：Read/Grep/WebFetch/Watch/Send 等只读类工具可并行，Stop、Pipeline、计划模式、设备/目录切换、Worktree、Team 等是串行屏障（`shared/tool-parallel-groups.ts`）。
 - 知识库管理员类会话（Knowledge Steward）会在 toolFilter 中拒绝 WebSearch/WebFetch（`KNOWLEDGE_KIND_DENY_CORE`）。
 
