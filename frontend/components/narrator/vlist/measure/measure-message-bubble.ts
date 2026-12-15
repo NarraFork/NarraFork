@@ -38,6 +38,11 @@ import {
 	parseComposerSegments,
 } from "../../composer/composer-quotes";
 import {
+	COMPOSER_IMAGE_HEIGHT,
+	COMPOSER_IMAGE_MARGIN,
+	COMPOSER_IMAGE_WIDTH,
+} from "../../composer/image-caption";
+import {
 	accumulateFrame,
 	DEFAULT_RENDER_LOD,
 	type ElementFrame,
@@ -235,6 +240,8 @@ export interface MeasureMessageInput {
 	hasHeader?: boolean;
 	/** User bubbles: image / text_file attachments stacked above the body text. */
 	attachments?: readonly MeasureUserAttachment[];
+	/** Leading composer images have no placeholder in the stored projection. */
+	composerDocumentSource?: { messageId: string; revision: number };
 	/**
 	 * Slash command the user typed. When present the bubble switches to the
 	 * command form: `commandText` on its own line and `text` (the server-side
@@ -514,11 +521,13 @@ export interface UserInlineFragment {
 	atom?: number;
 }
 
-/**
- * Where a user body's quotes and attachments go. With every one of them ahead of the
- * typed text or after it, they stack as rows (the historical look, and the tidier one).
- * Only when one sits between pieces of text does the body become an inline flow.
- */
+export interface UserInlineLine {
+	top: number;
+	height: number;
+	fragments: UserInlineFragment[];
+}
+
+/** Preserve composer image positions; legacy attachments keep their original rows. */
 interface UserBodyLayout {
 	leadingAttachments: MeasureUserAttachment[];
 	leadingQuotes: ComposerQuote[];
@@ -552,6 +561,16 @@ function userBodyLayout(input: MeasureMessageInput): UserBodyLayout {
 	for (const segment of segments)
 		if (segment.type === "attachment")
 			placed.add((segment.kind === "image" ? images : files)[segment.index]);
+	// The composer omits placeholders if all images precede the body. Reconstruct
+	// that prefix for authored drafts only, not for legacy, chat or tool images.
+	if (input.composerDocumentSource && images.length && !placed.size) {
+		segments.unshift(
+			...images.map((image, index): ComposerTextSegment => {
+				placed.add(image);
+				return { type: "attachment", kind: "image", index };
+			}),
+		);
+	}
 	const quoteCount = segments.filter((segment) => segment.type === "quote").length;
 	// Nothing positional beyond the historical quote prefix: keep the exact old body.
 	if (!placed.size && quoteCount === prefix.quotes.length) return legacy;
@@ -563,7 +582,7 @@ function userBodyLayout(input: MeasureMessageInput): UserBodyLayout {
 	const middle = segments.some(
 		(segment, index) => segment.type !== "text" && index > first && index < last,
 	);
-	if (middle) {
+	if (middle || images.some((image) => placed.has(image))) {
 		return {
 			...legacy,
 			leadingAttachments: unplaced,
@@ -642,7 +661,7 @@ function inlineFlowBlock(
 			];
 			atoms.push({
 				kind: segment.kind,
-				label: inlineChipLabel(attachment.filename ?? ""),
+				label: segment.kind === "image" ? "" : inlineChipLabel(attachment.filename ?? ""),
 				attachment,
 			});
 		}
@@ -650,23 +669,45 @@ function inlineFlowBlock(
 	});
 	// Trailing blank lines carry nothing to paint, matching the rows layout's trimEnd.
 	while (paragraphs.length > 1 && !paragraphs[paragraphs.length - 1].length) paragraphs.pop();
-	const lines: UserInlineFragment[][] = [];
+	const lines: UserInlineLine[] = [];
+	let height = 0;
+	const addLine = (fragments: UserInlineFragment[]) => {
+		const hasImage = fragments.some(
+			({ atom }) => atom !== undefined && atoms[atom].kind === "image",
+		);
+		const lineHeight = hasImage
+			? Math.max(metrics.line.body, COMPOSER_IMAGE_HEIGHT)
+			: metrics.line.body;
+		lines.push({ top: height, height: lineHeight, fragments });
+		height += lineHeight;
+	};
+	// RichInline needs a nonempty token. Subtract its advance so the fixed frame
+	// plus margins takes exactly the same space regardless of font or filename.
+	const imageWidth = Math.min(innerWidth, COMPOSER_IMAGE_WIDTH + COMPOSER_IMAGE_MARGIN * 2);
+	const imageToken = "x";
+	const imageExtra = atoms.some((atom) => atom.kind === "image")
+		? imageWidth - measureNaturalWidth(prepareWithSegments(imageToken, metrics.font.xs))
+		: 0;
 	let used = 0;
 	for (const paragraph of paragraphs) {
 		if (!paragraph.length) {
-			lines.push([]);
+			addLine([]);
 			continue;
 		}
-		const items: RichInlineItem[] = paragraph.map((piece) =>
-			"text" in piece
-				? { text: piece.text, font: metrics.font.body, break: "normal", extraWidth: 0 }
-				: {
-						text: atoms[piece.atom].label,
-						font: metrics.font.xs,
-						break: "never",
-						extraWidth: USER_INLINE_CHIP_CHROME + USER_INLINE_CHIP_MARGIN * 2,
-					},
-		);
+		const items = paragraph.map((piece): RichInlineItem => {
+			if ("text" in piece)
+				return { text: piece.text, font: metrics.font.body, break: "normal", extraWidth: 0 };
+			const atom = atoms[piece.atom];
+			return {
+				text: atom.kind === "image" ? imageToken : atom.label,
+				font: metrics.font.xs,
+				break: "never",
+				extraWidth:
+					atom.kind === "image"
+						? imageExtra
+						: USER_INLINE_CHIP_CHROME + USER_INLINE_CHIP_MARGIN * 2,
+			};
+		});
 		const flow = prepareRichInline(items);
 		let cursor: Parameters<typeof layoutNextRichInlineLineRange>[2];
 		for (;;) {
@@ -685,7 +726,7 @@ function inlineFlowBlock(
 				);
 				x += fragment.occupiedWidth;
 			}
-			lines.push(fragments);
+			addLine(fragments);
 			used = Math.max(used, Math.ceil(line.width));
 			cursor = range.end;
 		}
@@ -694,7 +735,7 @@ function inlineFlowBlock(
 		kind: "fixed",
 		tag: "user-inline-flow",
 		marginTop,
-		height: Math.max(1, lines.length) * metrics.line.body,
+		height: Math.max(metrics.line.body, height),
 		displayWidth: Math.max(1, Math.min(innerWidth, used)),
 		data: { lines, atoms, lineHeight: metrics.line.body },
 		contentLeft: 0,
@@ -794,11 +835,11 @@ function measureUserMessage(input: MeasureMessageInput, contentWidth: number): M
 				inlineFlowBlock(
 					layout.inline,
 					{
-						images: attachments.filter((attachment) => attachment.type === "image"),
-						files: attachments.filter((attachment) => attachment.type === "text_file"),
+						images: attachments.filter((item) => item.type === "image"),
+						files: attachments.filter((item) => item.type === "text_file"),
 					},
 					innerWidth,
-					blocks.length === 0 ? 0 : USER_ATTACHMENT_GAP,
+					blocks.length ? USER_ATTACHMENT_GAP : 0,
 				),
 			);
 		}
