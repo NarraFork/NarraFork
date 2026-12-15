@@ -24,7 +24,6 @@ import {
 	renderContextUpdate,
 } from "@shared/prefix-context";
 import { and, eq, inArray, sql } from "drizzle-orm";
-import * as database from "../db";
 import { db } from "../db";
 import * as pg from "../db/postgres-schema";
 import { narratorMessageRefs, narratorMessages } from "../db/schema";
@@ -52,8 +51,9 @@ const isHostRole = (role: string) => (HOST_ROLES as readonly string[]).includes(
  * found when the row is not in that history, is not a host row, or is larger than a notice row.
  */
 async function readHostRowBody(narratorId: string, messageId: string): Promise<unknown> {
-	// Read at call time through the namespace: SQLite test suites mock `../db` without it.
-	const pgDb = database.postgresRuntime?.client.db;
+	// Read at call time: SQLite test suites mock `../db` without `postgresRuntime`.
+	const { postgresRuntime } = await import("../db");
+	const pgDb = postgresRuntime?.client.db;
 	if (pgDb) {
 		const [size] = await pgDb
 			.select({
