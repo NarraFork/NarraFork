@@ -23,7 +23,7 @@ import { join } from "node:path";
 // mechanism bash-analyze.ts uses to reach this grammar.
 import embeddedBashWasm from "tree-sitter-bash/tree-sitter-bash.wasm" with { type: "file" };
 import { logger } from "../../logger";
-import { narraforkDir } from "../../settings";
+import { getNarraforkHome } from "../../narrafork-home";
 import {
 	GRAMMAR_MANIFEST,
 	GRAMMAR_PACKAGE_VERSION,
@@ -34,7 +34,7 @@ import {
 import { verifyStructuralGrammar } from "./worker-client";
 
 /** Cache directory for downloaded grammar wasm files. */
-export const GRAMMAR_DIR = join(narraforkDir, "grammars");
+export const GRAMMAR_DIR = join(getNarraforkHome(), "grammars");
 
 /**
  * Embedded grammar assets, by language id.
