@@ -22,6 +22,7 @@ const realDbModule = { ...(await import("../../db")) };
 mock.module("../../db", () => ({ ...realDbModule, db, sqlite }));
 // Preserve the existing service -> persistence import order across their cycle.
 const { narratorService } = await import("../narrator-service");
+const { drainNarratorPurge } = await import("../narrator-purge");
 const {
 	narratorPersistence,
 	snapshotMutableForkMessagesTx,
@@ -586,6 +587,8 @@ for (const detached of [false, true]) {
 			.where(eq(narrators.id, "legacy-shared"));
 		if (detached) {
 			await narratorService.remove("intermediate");
+			// The delete tombstones; the purge job removes the rows.
+			await drainNarratorPurge();
 			expect(
 				db
 					.select({ parent: narrators.parentNarratorId })

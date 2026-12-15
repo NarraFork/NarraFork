@@ -1,0 +1,216 @@
+/**
+ * Deleting a session tombstones it at once and the purge job removes its rows in shards
+ * (narrator-purge.ts): what is hidden right after the delete, what the purge keeps for other
+ * sessions, and that a purge interrupted half-way resumes on what is left.
+ */
+import { afterAll, beforeEach, expect, mock, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { eq, inArray } from "drizzle-orm";
+import { cleanDb } from "../../../tests/setup";
+import {
+	apiRequests,
+	narratorMessageRefs,
+	narratorMessages,
+	narrators,
+	narratorToolCalls,
+	narratorTurns,
+	users,
+} from "../../db/schema";
+import { NotFoundError } from "../../lib/errors";
+import { generateId } from "../../lib/id";
+import { setUploadsDirForTests } from "../../lib/uploads";
+import { getNarratorWorkerTestDb } from "./narrator-worker-fixture";
+
+const dbFixture = getNarratorWorkerTestDb();
+const { db, sqlite } = dbFixture;
+await dbFixture.ready;
+const realDbModule = { ...(await import("../../db")) };
+mock.module("../../db", () => ({ ...realDbModule, db, sqlite }));
+const { narratorService } = await import("../narrator-service");
+const { drainNarratorPurge } = await import("../narrator-purge");
+const { canReadNarrator, isTombstonedNarrator } = await import("../narrator-acl");
+const home = mkdtempSync(join(tmpdir(), "nf-purge-"));
+setUploadsDirForTests(home);
+const now = new Date().toISOString();
+const owner = "purge-owner";
+
+beforeEach(() => {
+	cleanDb(sqlite);
+	db.insert(users).values({ id: owner, username: owner, passwordHash: "x", createdAt: now }).run();
+});
+afterAll(async () => {
+	setUploadsDirForTests(null);
+	mock.module("../../db", () => realDbModule);
+	mock.restore();
+	cleanDb(sqlite);
+	rmSync(home, { recursive: true, force: true });
+	await dbFixture.close();
+});
+
+function addNarrator(values: Partial<typeof narrators.$inferInsert> = {}) {
+	const id = generateId();
+	db.insert(narrators)
+		.values({ id, ownerUserId: owner, cwd: home, createdAt: now, updatedAt: now, ...values })
+		.run();
+	return id;
+}
+
+/** `count` messages owned and referenced by `narratorId`, each with a tool call and a request. */
+function addHistory(narratorId: string, count: number): string[] {
+	const ids: string[] = [];
+	sqlite.transaction(() => {
+		for (let seq = 0; seq < count; seq++) {
+			const id = generateId();
+			ids.push(id);
+			db.insert(narratorMessages)
+				.values({
+					id,
+					narratorId,
+					role: "user",
+					contentJson: [{ type: "text", text: `m${seq}` }],
+					contentText: `m${seq}`,
+					createdAt: now,
+				})
+				.run();
+			db.insert(narratorMessageRefs)
+				.values({ id: generateId(), narratorId, messageId: id, seq })
+				.run();
+			db.insert(narratorToolCalls)
+				.values({
+					id: generateId(),
+					narratorId,
+					messageId: id,
+					toolName: "Read",
+					toolUseId: generateId(),
+					status: "success",
+					createdAt: now,
+				})
+				.run();
+			db.insert(apiRequests)
+				.values({ id: generateId(), narratorId, messageId: id, createdAt: now })
+				.run();
+		}
+	})();
+	return ids;
+}
+
+function rowCount(table: string, column: string, id: string): number {
+	return (
+		sqlite.query(`SELECT count(*) AS n FROM ${table} WHERE ${column} = ?`).get(id) as {
+			n: number;
+		}
+	).n;
+}
+
+test("a delete hides the session at once and leaves its rows to the purge", async () => {
+	const id = addNarrator({ handle: "Purged", handleFold: "purged", traits: ["named"] });
+	addHistory(id, 3);
+	db.insert(narratorTurns)
+		.values({ id: generateId(), narratorId: id, status: "completed", startedAt: now })
+		.run();
+
+	await narratorService.remove(id);
+
+	const row = db.select().from(narrators).where(eq(narrators.id, id)).get();
+	expect(row?.deletedAt).toBeString();
+	expect(row?.handleFold).toBeNull();
+	expect(isTombstonedNarrator(row ?? {})).toBe(true);
+	// Missing to every reader, an admin included; its history is still there.
+	await expect(narratorService.getById(id)).rejects.toBeInstanceOf(NotFoundError);
+	expect(await canReadNarrator(row as never, { userId: owner, isAdmin: true })).toBe(false);
+	expect(await narratorService.getByHandle("purged")).toBeNull();
+	expect(rowCount("narrator_messages", "narrator_id", id)).toBe(3);
+	// A second delete of the same session is a no-op.
+	await narratorService.remove(id);
+
+	expect(await drainNarratorPurge()).toEqual([id]);
+	expect(db.select().from(narrators).where(eq(narrators.id, id)).get()).toBeUndefined();
+	for (const [table, column] of [
+		["narrator_messages", "narrator_id"],
+		["narrator_message_refs", "narrator_id"],
+		["narrator_tool_calls", "narrator_id"],
+		["api_requests", "narrator_id"],
+		["narrator_turns", "narrator_id"],
+	] as const)
+		expect(rowCount(table, column, id)).toBe(0);
+});
+
+test("the purge removes a history larger than a shard and keeps what another session reads", async () => {
+	const source = addNarrator();
+	const reader = addNarrator();
+	const messages = addHistory(source, 700);
+	// The reader shares the first ten messages (a fork's refs).
+	for (const [seq, messageId] of messages.slice(0, 10).entries())
+		db.insert(narratorMessageRefs)
+			.values({ id: generateId(), narratorId: reader, messageId, seq })
+			.run();
+
+	await narratorService.remove(source);
+	expect(await drainNarratorPurge()).toEqual([source]);
+
+	const kept = db
+		.select({ id: narratorMessages.id, owner: narratorMessages.narratorId })
+		.from(narratorMessages)
+		.where(inArray(narratorMessages.id, messages))
+		.all();
+	expect(kept).toHaveLength(10);
+	expect(new Set(kept.map((row) => row.owner))).toEqual(new Set([reader]));
+	// Their tool rows moved with them, without execution authority.
+	const tools = db
+		.select({
+			owner: narratorToolCalls.narratorId,
+			origin: narratorToolCalls.executionOriginToolCallId,
+		})
+		.from(narratorToolCalls)
+		.where(inArray(narratorToolCalls.messageId, messages.slice(0, 10)))
+		.all();
+	expect(tools).toHaveLength(10);
+	for (const tool of tools) {
+		expect(tool.owner).toBe(reader);
+		expect(tool.origin).not.toBeNull();
+	}
+	expect(rowCount("narrator_message_refs", "narrator_id", reader)).toBe(10);
+	expect(rowCount("api_requests", "narrator_id", source)).toBe(0);
+});
+
+test("subagents are deleted with their parent and purged before it; a fork survives", async () => {
+	const parent = addNarrator();
+	const sub = addNarrator({
+		type: "subagent",
+		parentNarratorId: parent,
+		aclRootNarratorId: parent,
+	});
+	const fork = addNarrator({ parentNarratorId: parent });
+	addHistory(sub, 2);
+
+	await narratorService.remove(parent);
+	const rows = db
+		.select({
+			id: narrators.id,
+			deletedAt: narrators.deletedAt,
+			parent: narrators.parentNarratorId,
+		})
+		.from(narrators)
+		.all();
+	expect(rows.find((row) => row.id === sub)?.deletedAt).toBeString();
+	expect(rows.find((row) => row.id === fork)).toMatchObject({ deletedAt: null, parent: null });
+
+	expect(await drainNarratorPurge()).toEqual([sub, parent]);
+	expect(db.select({ id: narrators.id }).from(narrators).all()).toEqual([{ id: fork }]);
+});
+
+test("a purge cut off half-way resumes on what is left", async () => {
+	const id = addNarrator();
+	addHistory(id, 300);
+	await narratorService.remove(id);
+	// As if a previous process had removed part of the history and stopped.
+	sqlite.run(
+		`DELETE FROM narrator_message_refs WHERE rowid IN (
+			SELECT rowid FROM narrator_message_refs WHERE narrator_id = '${id}' LIMIT 120)`,
+	);
+	expect(await drainNarratorPurge()).toEqual([id]);
+	expect(rowCount("narrator_messages", "narrator_id", id)).toBe(0);
+	expect(db.select().from(narrators).where(eq(narrators.id, id)).get()).toBeUndefined();
+});

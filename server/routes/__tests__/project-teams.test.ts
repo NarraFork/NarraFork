@@ -33,6 +33,7 @@ const { aclGrants, narrators, projects, projectTeams, teamWorkEvents, teamWorkIt
 	await import("../../db/schema");
 const { generateId } = await import("../../lib/id");
 const { narratorService } = await import("../../services/narrator-service");
+const { drainNarratorPurge } = await import("../../services/narrator-purge");
 const { createTeam, readTeamBrief, startTeamStatusSync } = await import(
 	"../../services/teams/team-service"
 );
@@ -544,6 +545,8 @@ describe("archive and delete", () => {
 
 		await db.update(teamWorkItems).set({ state: "cancelled" }).where(eq(teamWorkItems.id, item));
 		await narratorService.remove(team.id);
+		// The delete tombstones; the purge job removes the rows.
+		await drainNarratorPurge();
 		expect(
 			await db.query.narrators.findFirst({ where: eq(narrators.id, team.id) }),
 		).toBeUndefined();
