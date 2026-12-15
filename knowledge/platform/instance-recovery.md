@@ -59,7 +59,7 @@ keywords:
   - 更新交接
   - 异常关闭
 status: draft
-verified_at: fbb6331364624ec7e1e5c94536de523e7b42b682
+verified_at: 009e34c8aefe678428a09efc39aae18795fd504e
 ---
 # 实例锁、完整性与重启恢复
 
@@ -67,6 +67,7 @@ verified_at: fbb6331364624ec7e1e5c94536de523e7b42b682
 
 ## 关键规则
 - 单实例锁：`narrafork.lock` 在数据库同目录，文件存在即占用；只有**确证**持有者仍存活且是同一进程才拒绝启动，其余（进程不存在、pid 被复用、启动时间不符、跨重启、僵尸、无法判定）一律当作陈旧锁清掉（`instance-lock.ts:classifyLockHolder`、`acquireInstanceLock`）。无法判定时清锁但记 error 日志。
+- 服务之外写主库的运维工具（`bun run db:migrate`、`repair-plugin-authority.ts`）也拿同一把锁（`db/offline-connection.ts:openOfflineDatabase`）：服务在跑时它们拒绝写，它们写的期间服务也起不来。
 - 身份依据是 `(bootId, pid, 内核进程启动时刻)`，不是裸 pid；非 Linux 的 bootId 由 `Date.now()-uptime()` 推出，比较带 600s 容差（`bootSessionsDiffer`）。同 pid 同 boot 视为自己（热重载复用）。
 - 环境变量 `NARRAFORK_ALLOW_MULTIPLE=1` 跳过加锁，`NARRAFORK_FORCE_UNLOCK=1` 强制接管存活持有者；冲突时抛 `InstanceLockedError`。释放只删 token 与 pid 都匹配的锁文件，进程 `exit` 时也会释放。
 - 「维护权」比启动更严：`getInstanceMaintenanceAuthority` 只在锁是全新获得（或已验证接管）且 token 仍属本进程时允许，覆盖变量、未验证复用、清锁后获得一律拒绝；冷启动接管续接记录前由 `tool-continuation-service.ts:assertColdInstanceAuthority` 检查。

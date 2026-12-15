@@ -44,7 +44,7 @@ keywords:
   - narrafork-test-
   - HTMLElement.prototype
 status: draft
-verified_at: d5149778b81995ac802b8e62a8a1660120713de6
+verified_at: 009e34c8aefe678428a09efc39aae18795fd504e
 ---
 # 测试
 
