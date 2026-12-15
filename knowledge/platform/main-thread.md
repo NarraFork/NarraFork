@@ -38,7 +38,7 @@ keywords:
   - MAX_ORDINARY_BODY_BYTES
   - /api/storage/database/vacuum
 status: draft
-verified_at: a30d277a93ad7f636624aee03ae5b4d4cf30b9d7
+verified_at: 15ac8734e99e0dcdc8020dcc8510e4ae7b414d06
 ---
 # 主线程性能规则
 
@@ -47,6 +47,7 @@ HTTP/WS、`bun:sqlite`、JSON 序列化与同步 IO 共用一个 JS 线程，任
 ## 关键规则
 - SQLite 锁等待很短：主库连接 `busy_timeout = 250`（毫秒），注释写明理由是同步执行会卡住整个服务；`SQLITE_BUSY` 由应用层 `withDbRetry` 异步退避处理（`server/db/connection.ts`；`withDbRetry` 在 `lib/db-resilience.ts`，默认共 3 次尝试、200ms 起指数退避，只重试锁冲突类错误）。若干辅助库更短（`git-changelist-store.ts` 与 `git-staging-worker.ts` 为 20ms，`tool-input-stream-source-worker.ts` 为 0）。前缀快照 worker 写的是主库旁的独立文件（`db/prefix-snapshot-store.ts`），不再和主线程抢主库写锁。主库写事务默认 `BEGIN IMMEDIATE`（`server/db/immediate-transactions.ts`），锁冲突在 BEGIN 时等 `busy_timeout`，不会在读完再写时直接以 `SQLITE_BUSY_SNAPSHOT` 失败。
 - 大范围读走 Worker：`readQuery` 把查询交给只读 Worker 池，并有行数/字节预算（`server/db/worker-read.ts`、`lib/db-worker/read-budget.ts`、`protocol.ts` 的 `SELECT_ROWS_MAX_*`），详见 [Worker 隔离](workers.md)。
+- 日志写入不在调用栈上同步落盘：主线程 `logger` 批量异步追加，只有 error 与退出时同步刷（`lib/logger.ts:LogFileSink`）。文件监听在 parcel 子进程里，主线程只收去抖后的路径批次（`services/workspace-change-source.ts`）。
 - 完整性检查（`quick_check`/`integrity_check`）不在启动同步路径：由只读子进程在端口绑定后执行（`server/main.ts:initializeDatabaseStartup`、`db/integrity-probe-worker.ts`）。
 - 子进程统一走 `safeSpawn`：默认输出上限 `DEFAULT_MAX_OUTPUT_BYTES`（10 MiB，stdout/stderr 可分别设预算），可设硬超时、看门狗和 AbortSignal，终止原因记录在 `terminationReason`；`stdin` 可传一段字节，写完即关（`server/lib/spawn.ts`）。
 - WebSocket 背压：部分通道在 `getBufferedAmount()` 超阈值时关闭连接让客户端重连并重新快照，而不是继续堆积（`git-workspace-ws.ts` 256KiB、`outline-page-ws.ts`、`oauth-connection-registry.ts`，关闭码 1013）。叙述者流式输出的合并节流在 `narrator-ws.ts`，本页未逐项核实。

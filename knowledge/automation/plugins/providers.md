@@ -31,7 +31,7 @@ keywords:
   - configWrites
   - 模型提供商插件
 status: draft
-verified_at: f25f06621e8425c5828c8a0657d941686cb742ee
+verified_at: 15ac8734e99e0dcdc8020dcc8510e4ae7b414d06
 ---
 # 提供商插件
 

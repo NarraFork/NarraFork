@@ -47,7 +47,7 @@ keywords:
   - NIM_MODIFY
   - 托盘图标
 status: draft
-verified_at: f5628c2f02cfe9e06be996d9c27c41c37f302f47
+verified_at: 15ac8734e99e0dcdc8020dcc8510e4ae7b414d06
 ---
 # 启动与进程
 
@@ -71,14 +71,14 @@ verified_at: f5628c2f02cfe9e06be996d9c27c41c37f302f47
 - Windows 保留端口：启动时用带超时的 `netsh` 读取排除段（`lib/windows-excluded-ports.ts`），选端口时整段跳过而不是逐个探测；读取失败按「未知」放行。
 - 自动打开浏览器 `openFrontendOnce(url)`（`lib/open-frontend.ts`）：管理器托管（`NARRAFORK_MANAGER_MANAGED=1`）的服务不打开；`server.openBrowser` 为 `off` 时只在用户显式请求时打开；同一地址每进程只开一次，换了地址（端口被占或局域网回落）会再开新地址；`app` 模式以应用窗口打开。
 - 启动状态页的响应头 `x-narrafork-starting`、日志标记 `STARTUP_PAGE_LOG`（`shared/startup-status.ts`）：页面靠响应头消失知道服务已起来，Windows 管理器靠日志标记提前打开页面。
-- 日志（`lib/logger.ts`）：写 `NARRAFORK_HOME/server.log`，JSON 行；`NARRAFORK_LOG_LEVEL` 选级别（默认 info），`NARRAFORK_LOG_MAX_BYTES`（默认 50 MiB）、`NARRAFORK_LOG_MAX_FILES`（默认 5）控制轮转。
+- 日志（`lib/logger.ts`）：写 `NARRAFORK_HOME/server.log`，JSON 行；`NARRAFORK_LOG_LEVEL` 选级别（默认 info），`NARRAFORK_LOG_MAX_BYTES`（默认 50 MiB）、`NARRAFORK_LOG_MAX_FILES`（默认 5）控制轮转。主线程上按批异步追加（`LogFileSink`：最多每 250ms 或攒满 64KiB 写一次），error 级别同步落盘（连同之前缓冲的行），`exit` 钩子 `flushLogsSync` 同步写出剩余行，崩溃前最后几行不丢；Worker 线程或 `NARRAFORK_LOG_SYNC=1` 时逐行同步写。
 - 平台标志集中在 `lib/platform.ts`（`IS_WINDOWS/IS_MACOS/IS_LINUX`、`IS_ANDROID`、`IS_PROOT`、`DEV_NULL`、`supportsContainers`、`--wsl=` 标志），业务代码不要自己写 `process.platform` 判断。
-- 依赖检测 `GET /api/dependencies` 刻意挂在会话认证之前（缺 git 时登录前也要能看到状态）；`POST /api/dependencies/:name/install` 仅管理员，名称只允许 `git`、`rg`（dtach 不再是依赖）；检测与按包管理器安装在 `services/dependency-service.ts`，缺 sudo 密码不算服务端故障（`routes/dependencies.ts`）。
+- 依赖检测 `GET /api/dependencies` 刻意挂在会话认证之前（缺 git 时登录前也要能看到状态）；`POST /api/dependencies/:name/install` 仅管理员，名称只允许 `git`、`rg`（dtach 不再是依赖）；检测与按包管理器安装在 `services/dependency-service.ts`，缺 sudo 密码不算服务端故障（`routes/dependencies.ts`）。检测结果在全部依赖已安装时缓存 60s（`createCachedDependencyCheck`），有缺失不缓存，安装前后清缓存。
 - 数据库启动后段（`main.ts:initializeDatabaseStartup`）：恢复发现结束后，仅在 `automaticResumeEnabled()` 时先挂载叙述者续接恢复，再后台调用 `wakeQueuedTaskNoticeRecipientsOnStartup` 补唤醒收件箱里已入队、但唤醒丢失的任务通知（见 [收件箱与唤醒](../narrator/runtime/mailbox.md)）；失败只记警告。
 - 本地执行器：启动时后台记一行它能否在本机运行（`binary.ts:describeLocalExecutorAvailability`，同时让编译产物带上内嵌的执行器），并在以前拉起过时重连它（`supervisor.ts:resumeLocalExecutorIfStarted`），失败只记警告（见[本地执行器](../executor/local-executor.md)）。
 - 数据库完整性检查在端口绑定后后台执行，细节见 [实例锁、完整性与重启恢复](instance-recovery.md)。
 - SQLite 下团队的后台维护经 `main.ts:startTeamDatabaseMaintenance` 逐个挂上（status、coordinator、work、overlap），关闭时统一停；coordinator 一项在后台一次性删掉旧的 `coordinator-outputs/` 落盘目录（P5，见[协调者](../collaboration/teams/coordinator.md)），不阻塞启动；P1b 删掉了服务端合并的私有 ref 清理与 PR 轮询（合并改由代理做，见[合并工作项与基线配置](../collaboration/teams/merge.md)）。
-- 关闭：SIGINT/SIGTERM/SIGHUP 与 `exit` 钩子在 `main.ts` 末尾注册，`hotOnce` 防热重载重复注册；`performGracefulShutdown` 先 `httpLifecycle.stopAccepting()`，再逐步停各生产者。干净关闭标记与锁释放见 [实例锁、完整性与重启恢复](instance-recovery.md)。
+- 关闭：SIGINT/SIGTERM/SIGHUP 与 `exit` 钩子在 `main.ts` 末尾注册，`hotOnce` 防热重载重复注册；`performGracefulShutdown` 先 `httpLifecycle.stopAccepting()`，再逐步停各生产者（含 `workspaceChangeSource.shutdown`，停掉工作区 watcher）。干净关闭标记与锁释放见 [实例锁、完整性与重启恢复](instance-recovery.md)。
 
 ## 从哪读起
 - `server/index.ts`：角色分流。
