@@ -22,9 +22,12 @@ import {
 	requireReadyGitTarget,
 } from "../services/git-workspace-access";
 import {
+	defaultGitWatchChanges,
 	GitWorkspaceWatchPool,
+	probeGitWatch,
 	projectGitSnapshot,
 	settleGitStagingWatch,
+	WATCH_INTERVAL_MS,
 } from "../services/git-workspace-watch";
 
 interface Socket {
@@ -54,7 +57,15 @@ interface Subscription {
 	retryTimer?: ReturnType<typeof setTimeout>;
 }
 const sockets = new Map<Socket, Map<string, Subscription>>();
-const pool = new GitWorkspaceWatchPool();
+// Local workspaces probe on file/Git change events with a slow safety poll while the
+// change source is live for them; everything else keeps the regular poll.
+const pool = new GitWorkspaceWatchPool(
+	probeGitWatch,
+	WATCH_INTERVAL_MS,
+	undefined,
+	{},
+	defaultGitWatchChanges,
+);
 // One metadata listener; no Git probe or fact-cache invalidation is needed for a list rename.
 eventBus.on("git:staging_lists_changed", (change) => {
 	for (const entries of sockets.values())

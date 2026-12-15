@@ -562,6 +562,13 @@ type EventOfType<T extends NarraForkEventType> = Extract<NarraForkEvent, { type:
 
 type EventHandler<T extends NarraForkEventType> = (event: EventOfType<T>) => void;
 
+/**
+ * The logger reads NARRAFORK_LOG_LEVEL once at startup, so this matches its debug
+ * gate. Checking it first avoids copying every emitted event for a debug line that
+ * the logger would drop anyway.
+ */
+const DEBUG_EVENT_LOGGING = process.env.NARRAFORK_LOG_LEVEL === "debug";
+
 class NarraForkEventBus {
 	private emitter = new EventEmitter();
 
@@ -576,7 +583,7 @@ class NarraForkEventBus {
 	]);
 
 	emit(event: NarraForkEvent): void {
-		if (!NarraForkEventBus.SILENT_EVENTS.has(event.type)) {
+		if (DEBUG_EVENT_LOGGING && !NarraForkEventBus.SILENT_EVENTS.has(event.type)) {
 			logger.debug("Event emitted", { eventType: event.type, ...event });
 		}
 		// Manually iterate listeners with try-catch so one failure doesn't break others
