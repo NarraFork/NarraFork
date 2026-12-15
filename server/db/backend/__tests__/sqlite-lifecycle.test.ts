@@ -102,7 +102,7 @@ let migratedBytes: Uint8Array | undefined;
  * than the cold migration itself start from this copy, and `start()` still runs its full sequence
  * (hash check, column patching, FTS, clean marker) over it.
  */
-async function newSeededLifecycle() {
+async function newSeededLifecycle(options: Parameters<typeof newLifecycle>[0] = {}) {
 	if (!migratedBytes) {
 		const { runMigrations } = await import("../../run-migrations");
 		const template = new Database(":memory:");
@@ -111,7 +111,7 @@ async function newSeededLifecycle() {
 		template.close();
 	}
 	writeFileSync(join(home, "narrafork.db"), migratedBytes);
-	return newLifecycle();
+	return newLifecycle(options);
 }
 
 /** Reset the globalThis-pinned lifecycle state so each test starts as a "first" startup. */
@@ -464,5 +464,41 @@ describe("connection access", () => {
 		// The tick must be safe to invoke and must never throw — it runs inside a timer callback,
 		// where an unhandled throw takes the process down.
 		expect(() => plan.value.tick()).not.toThrow();
+	}, 120_000);
+});
+
+describe("background WAL checkpoints", () => {
+	beforeEach(() => {
+		resetHotState();
+	});
+
+	test("upkeep moves checkpoints off the main connection and teardown gives them back", async () => {
+		const { stopWalCheckpointer, walCheckpointerStatus } = await import("../../wal-checkpointer");
+		const lifecycle = await newSeededLifecycle({ backgroundCheckpoints: true });
+		await lifecycle.start();
+		const pages = () =>
+			lifecycle.connection
+				.query<{ wal_autocheckpoint: number }, []>("PRAGMA wal_autocheckpoint")
+				.get()?.wal_autocheckpoint;
+		try {
+			// Startup keeps SQLite's own bound: a large migration cannot grow the WAL before the
+			// checkpointer thread exists.
+			expect(pages()).toBe(1000);
+			const upkeep = lifecycle.startBackgroundUpkeep();
+			expect(upkeep.supported).toBe(true);
+			if (!upkeep.supported) return;
+			expect(upkeep.value.description).toContain("background thread");
+			expect(pages()).toBe(0);
+			expect(walCheckpointerStatus().enabled).toBe(true);
+			// The upkeep tick no longer checkpoints on the main thread; it must still never throw.
+			expect(() => upkeep.value.tick()).not.toThrow();
+
+			expect(lifecycle.finishCleanly().supported).toBe(true);
+			expect(walCheckpointerStatus().enabled).toBe(false);
+			expect(pages()).toBe(1000);
+		} finally {
+			// Waits for the thread's real exit.
+			await stopWalCheckpointer();
+		}
 	}, 120_000);
 });

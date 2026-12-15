@@ -319,16 +319,34 @@ function isComposerContentNode(node: ComposerInlineNode): boolean {
 	);
 }
 
+// Uploads are unique per asset, so the upload list cannot reconstruct copied occurrences.
+function hasRepeatedImage(doc: ComposerDocument): boolean {
+	const images = new Set(
+		doc.assets.filter((asset) => asset.kind === "image").map((asset) => asset.id),
+	);
+	if (!images.size) return false;
+	const seen = new Set<string>();
+	for (const paragraph of doc.paragraphs) {
+		for (const node of paragraph.children) {
+			if (node.type !== "attachment" || !images.has(node.assetId)) continue;
+			if (seen.has(node.assetId)) return true;
+			seen.add(node.assetId);
+		}
+	}
+	return false;
+}
+
 /**
  * Model-visible projection, positions measured on the final UTF-16 string.
  *
  * Quotes and attachments before the first typed content keep the historical layout: quote
  * blocks as a leading prefix, attachments without any text. Once one of them follows typed
  * content its position carries meaning, so quotes are emitted where they stand and every
- * attachment gets a numbered placeholder at its position.
+ * attachment gets a numbered placeholder at its position. Repeated images also need
+ * placeholders when they all lead, since they share a single upload.
  */
 export function composerDocumentProjection(doc: ComposerDocument) {
-	return projectComposerDocument(doc, escapeComposerText);
+	return projectComposerDocument(doc, escapeComposerText, hasRepeatedImage(doc));
 }
 
 /** Projection from before audio/video placeholder escaping; for persisted rows only. */
@@ -341,6 +359,7 @@ export function preMediaComposerDocumentProjection(doc: ComposerDocument) {
 function projectComposerDocument(
 	doc: ComposerDocument,
 	escapeText: (value: string) => string,
+	preserveImageCopies = false,
 ): {
 	text: string;
 	fileReferences: FileReference[];
@@ -395,9 +414,9 @@ function projectComposerDocument(
 			spans.push({ paragraph: p, node: n, start: blockStart, end: text.length });
 			return;
 		}
-		if (node.type === "attachment" && placeholders) {
+		if (node.type === "attachment" && (placeholders || preserveImageCopies)) {
 			const asset = assets.get(node.assetId);
-			if (asset) {
+			if (asset && (placeholders || asset.kind === "image")) {
 				const placeholderKind: ComposerAttachmentPlaceholderKind =
 					asset.kind === "image" ? "image" : asset.kind === "textFile" ? "file" : asset.kind;
 				text += composerAttachmentPlaceholder(
@@ -462,9 +481,18 @@ export function legacyComposerDocumentText(doc: ComposerDocument): {
 	return { text, fileReferences, spans };
 }
 
-/** Both projections a stored document may legitimately be paired with, current first. */
+/** Current first, then compatible version-1 projections with their own exact reference ranges. */
 export function composerDocumentTextCandidates(doc: ComposerDocument) {
-	const current = composerDocumentProjection(doc);
+	const repeated = hasRepeatedImage(doc);
+	const current = projectComposerDocument(doc, escapeComposerText, repeated);
+	const candidates = [current];
+	if (repeated) {
+		// Before copy positions were preserved, leading images were omitted but typed
+		// look-alikes were escaped and interleaved quotes retained their positions.
+		const previous = projectComposerDocument(doc, escapeComposerText);
+		if (previous.text !== current.text) candidates.push(previous);
+	}
 	const legacy = legacyComposerDocumentText(doc);
-	return current.text === legacy.text ? [current] : [current, legacy];
+	if (!candidates.some(({ text }) => text === legacy.text)) candidates.push(legacy);
+	return candidates;
 }

@@ -541,7 +541,7 @@ export const sqliteKnowledgeWriteStore: KnowledgeWriteStore = {
 	async appendRevision(input: AppendRevisionWrite): Promise<{ version: number }> {
 		const version = await withDbRetry(
 			async () => db.transaction((tx) => appendRevisionSection(tx, input)),
-			{ label: "knowledge.addRevision", maxRetries: 5 },
+			{ label: "knowledge.addRevision" },
 		);
 		return { version };
 	},
@@ -822,14 +822,13 @@ export const sqliteKnowledgeWriteStore: KnowledgeWriteStore = {
 	async approveStandalonePublish(input: ApproveStandalonePublishWrite): Promise<void> {
 		await withDbRetry(async () => db.transaction((tx) => approveStandaloneSection(tx, input)), {
 			label: "knowledge.approveStandalone",
-			maxRetries: 5,
 		});
 	},
 
 	async commitMergedRevision(input: CommitMergedRevisionWrite): Promise<{ version: number }> {
 		const version = await withDbRetry(
 			async () => db.transaction((tx) => commitMergedRevisionSection(tx, input)),
-			{ label: "knowledge.commitMergedRevision", maxRetries: 5 },
+			{ label: "knowledge.commitMergedRevision" },
 		);
 		return { version };
 	},

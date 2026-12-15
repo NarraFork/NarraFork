@@ -5,17 +5,25 @@
  * Usage:
  *   bun run approve          — approve once and exit
  *   bun run approve --watch  — poll every 2s and auto-approve new requests
+ *
+ * Unlike the offline repair scripts, this one is a client of the RUNNING server: the approvals
+ * go through its HTTP API, so it cannot refuse to run while the service holds the instance lock.
+ * Its only database writes are one short-lived `auth_sessions` row per approval pass (insert,
+ * then revoke). They go through `openDatabase()` — the 250 ms busy timeout, BEGIN IMMEDIATE and
+ * the test-database guard the server's own connections use — and each connection is closed at
+ * once, so the script never keeps a second write connection open beside the service.
  */
 import { Database } from "bun:sqlite";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { getDbPath, openDatabase } from "../db/connection";
 import { generateId } from "../lib/id";
 import { getNarraforkHome } from "../lib/narrafork-home";
 import { generateSessionToken, hashSessionToken } from "../lib/session-token-hash";
 
 const narraforkDir = getNarraforkHome();
 const settingsPath = resolve(narraforkDir, "settings.json");
-const dbPath = resolve(narraforkDir, "narrafork.db");
+const dbPath = getDbPath();
 
 const watchMode = process.argv.includes("--watch") || process.argv.includes("-w");
 const POLL_INTERVAL_MS = 2000;
@@ -45,9 +53,8 @@ const SCRIPT_SESSION_TTL_SECONDS = 300;
  * stores only the token's hash), and return the token plus a way to revoke it.
  */
 function openAdminSession(): { token: string; revoke: () => void } {
-	const sqlite = new Database(dbPath);
+	const sqlite = openDatabase(dbPath);
 	try {
-		sqlite.exec("PRAGMA busy_timeout = 200");
 		const admin = sqlite
 			.prepare("SELECT id, token_version FROM users WHERE role = 'admin' LIMIT 1")
 			.get() as { id: string; token_version: number } | null;
@@ -76,16 +83,16 @@ function openAdminSession(): { token: string; revoke: () => void } {
 		return {
 			token,
 			revoke: () => {
-				const db = new Database(dbPath);
+				let db: Database | undefined;
 				try {
-					db.exec("PRAGMA busy_timeout = 200");
+					db = openDatabase(dbPath);
 					db.prepare(
 						"UPDATE auth_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
 					).run(Math.floor(Date.now() / 1000), id);
 				} catch {
 					// Best effort: the session expires on its own within minutes.
 				} finally {
-					db.close();
+					db?.close();
 				}
 			},
 		};
