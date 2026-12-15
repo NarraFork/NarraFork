@@ -7,6 +7,7 @@ anchors:
   - server/services/narrator-body-*.ts
   - server/lib/narrator-bodies.ts
   - server/lib/narrator-body-length.ts
+  - server/lib/db-worker/block-backfill-query.ts
   - server/services/__tests__/narrator-block-page.test.ts
   - frontend/lib/block-protocol.ts
   - shared/narrator-blocks/
@@ -32,8 +33,11 @@ keywords:
   - writeEnvelopeBody
   - decodeBlockPage
   - assembledBodyLengthSql
+  - rowsOnlyColumn
+  - projectionVerdict
+  - compact_pending
 status: draft
-verified_at: 0b14898875458c4eeeb92ef0780205596c5c6742
+verified_at: 163675a7ee273c973c1f3c02bb24cc09bacac5d8
 ---
 # 块存储
 
@@ -45,7 +49,9 @@ verified_at: 0b14898875458c4eeeb92ef0780205596c5c6742
 - 新信封格式：`newEnvelopeFormat()` 在 `settings.narratorBlocks.write` 关闭或没有块表时返回 1，否则启动同步扫描并返回 2。`rowsOnlyWrites()` 仅在 SQLite 且 `compactJson`、`write`、`read` 都开时为真，此时新块格式正文只存在块行里（rows-only）。
 - 同步队列已核对实现：触发器把块格式信封的变更写入 `narrator_block_sync_queue`；写事务开头 `syncQueueMark()` 取队列最大 rowid，结束前 `flushQueuedSince(mark)` 同步并删除此后新入队的条目（`narrator-block-sync.ts`，`seq-floor-tx.ts:dbTransactionWithSeqFloor` 调用）；定时 `runSweep` → `drainQueue` 在限时预算内清其余积压。触发器本身的 SQL 未逐条核对。
 - 搜索索引：块行因正文或工具账本变化被排进 `narrator_block_index_queue`（带 `version`，旧读结果不会覆盖新变化），由 `narrator-block-index.ts` 的后台任务在 worker 里算文本、短事务写入，不在写事务内分词。
-- 后台任务（`narrator-block-backfill.ts`，进度存 `narrator_block_backfill`，可暂停，仅 SQLite）：`convert` 给旧信封补块行并最后把它置为格式 2，`verify` 校验块行能还原存储内容并记入诊断，`reindex` 重写块搜索索引文本，三者按此顺序；`clear` 丢弃已验证信封的 `content_json` 投影（压缩标记保留），`restore` 把投影写回，供回滚。读由 worker 完成，主线程只在信封自读取后未变时才应用。
+- 后台任务（`narrator-block-backfill.ts`，进度存 `narrator_block_backfill`，可暂停，仅 SQLite）：`convert` 给旧信封补块行并最后把它置为格式 2，`verify` 校验块行能还原存储内容并记入诊断，`reindex` 重写块搜索索引文本，三者按此顺序；`clear`（三者完成且开关生效时自动启动）丢弃已验证信封的 `content_json` 投影，`restore` 把投影写回，供回滚。读由 worker 完成，主线程只在信封自读取后未变时才应用。
+- 只存行信封的列由 `narrator-bodies.ts:rowsOnlyColumn` 决定：一般为 `[]`；compact 标记留 `[{type, status, attempts:[{status}]}]` 存根，恰是 `compact_pending` 生成列读取的路径，使生成列、启动恢复与 fork 排除不用改 schema；只有保留期栅栏（`keepsProjection`）保留完整投影。
+- 由同步队列从列建行的信封（`insertEnvelopeQueued` 批量复制、revert 预编译改写、快照导入）在 `syncQueuedEnvelope` 建好行后，同一事务里经 `dropSyncedProjection` 变为只存行；判断与 `clear` 共用 `block-backfill-query.ts:projectionVerdict` 和 `DROP_PROJECTION_SQL`（推进 `state_revision`，不 bump、不入队）。内联校验每个同步轮次最多 `INLINE_VERIFY_BYTES`（256 KiB），超出的经 `narrator-block-backfill.ts:deferProjectionClear` 让 `clear` 作业在 db-worker 里校验。
 - 读写正文统一走 `narrator-body-reads.ts`（`fillBodies`）与 `narrator-body-writes.ts`（`insertEnvelope`、`writeEnvelopeBody`），不要直接读 `content_json`。
 - 服务端正文长度与来源判定：`lib/narrator-bodies.ts` 判断块存储是否可用并给出读取 SQL，`lib/narrator-body-length.ts:assembledBodyLengthSql` 在 SQL 里度量块格式信封的长度。
 - 页输出：`narrator-block-page.ts`（`toBlockPage`、`toEnvelopes`）产出块协议 v2 的页；前端 `lib/block-protocol.ts`（`decodeBlockPage` / `decodeBlockMessage` / `decodeBlockFrame`）把页和 WS 帧还原成文档行。
@@ -60,7 +66,8 @@ verified_at: 0b14898875458c4eeeb92ef0780205596c5c6742
 - 新增块 kind 或改块格式：同改 `shared/narrator-blocks/`、`frontend/lib/block-protocol.ts` 的解码与 `narrator-block-sync.ts` 的同步，并留意 `schema.ts` 里的 CHECK 约束（kind/phase/subtype 等）；`narrator-block-page.test.ts` 覆盖页输出。
 - 块的 payload/state 拆分由 `shared/narrator-blocks/storage.ts` 的 `STATE_KEYS` 决定；压缩标记的 `contextPercentBefore` / `contextPercentAfter` 属于 state（只是卡片标签，模型不读），改它们走 `patchEnvelopeState`，不触发正文同步。改 `STATE_KEYS` 后，已有行在审计/回填时会因键序不同被重新同步一次（有 warn 日志）。
 - 改同步队列或扫描：`narrator-block-sync-cost.test.ts`、`narrator-block-state.test.ts` 覆盖成本与状态；写事务仍须带 `syncQueueMark` / `flushQueuedSince`。
-- 改回填/投影任务：`narrator-block-backfill.test.ts`；读必须留在 worker，主线程只做短事务写。
+- 改回填/投影任务：`narrator-block-backfill.test.ts`、`narrator-projection-jobs.test.ts`；读必须留在 worker，主线程只做短事务写。
+- 改只存行的列或 compact 标记的存根：`narrator-rows-only.test.ts` 逐形状比对存根与完整投影的 `compact_pending`；改 `compact_pending` 生成列本身需要迁移。
 - 改块表结构：按 CLAUDE.md 先改 `schema.ts` 再生成迁移，并同步 `data-portability.ts`。
 
 ## 相关
