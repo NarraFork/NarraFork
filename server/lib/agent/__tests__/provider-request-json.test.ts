@@ -191,7 +191,12 @@ test("Responses strip-and-retry reuses the already serialized large tool fragmen
 test("large catalogs reach actual HTTP wire builders concurrently with live signals and heartbeats", async () => {
 	const originalFetch = globalThis.fetch;
 	const wires: string[] = [];
+	const cancelled = new Error("cancelled caller");
+	// Declared before fetch can run; cancels one caller as soon as any body reaches the wire.
+	let controllers: AbortController[] = [];
 	globalThis.fetch = (async (_url, init) => {
+		// Native fragments made encoding fast enough that a wall-clock abort could miss it.
+		controllers[3]?.abort(cancelled);
 		init?.signal?.throwIfAborted();
 		wires.push(String(init?.body));
 		return new Response("stub upstream", { status: 400 });
@@ -215,7 +220,7 @@ test("large catalogs reach actual HTTP wire builders concurrently with live sign
 		[new GeminiProvider(CONFIG), "gemini-2.5-pro"],
 		[new GeminiInteractionsProvider(CONFIG), "gemini-2.5-pro"],
 	];
-	const controllers = clients.map(() => new AbortController());
+	controllers = clients.map(() => new AbortController());
 	const start = performance.now();
 	const initialRss = process.memoryUsage().rss;
 	let peakRss = initialRss;
@@ -229,7 +234,6 @@ test("large catalogs reach actual HTTP wire builders concurrently with live sign
 		heartbeats++;
 		peakRss = Math.max(peakRss, process.memoryUsage().rss);
 	}, 5);
-	const abortTimer = setTimeout(() => controllers[3].abort(new Error("cancelled caller")), 20);
 	try {
 		const results = await Promise.allSettled(
 			clients.map(([provider, model], i) =>
@@ -245,7 +249,8 @@ test("large catalogs reach actual HTTP wire builders concurrently with live sign
 		);
 		expect(results.every((result) => result.status === "rejected")).toBe(true);
 		expect(wires).toHaveLength(3);
-		expect(heartbeats).toBeGreaterThan(10);
+		// The loop stays live for the whole run: at least one 5 ms heartbeat per 50 ms.
+		expect(heartbeats).toBeGreaterThanOrEqual(Math.floor((performance.now() - start) / 50));
 		console.info("provider-wire-load", {
 			callers: clients.length,
 			tools: definitions.length,
@@ -257,7 +262,6 @@ test("large catalogs reach actual HTTP wire builders concurrently with live sign
 		});
 	} finally {
 		clearInterval(timer);
-		clearTimeout(abortTimer);
 		globalThis.fetch = originalFetch;
 	}
 	// Parse only after the heartbeat measurement: the upstream, not our event loop, parses the body.
