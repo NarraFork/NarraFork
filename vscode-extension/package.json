@@ -68,7 +68,7 @@
 		"package": "bun ../scripts/package-vscode-extension.ts"
 	},
 	"devDependencies": {
-		"@types/node": "^22.10.2",
+		"@types/node": "^26.6.12",
 		"@types/vscode": "^1.85.0",
 		"typescript": "^5.9.3"
 	}
