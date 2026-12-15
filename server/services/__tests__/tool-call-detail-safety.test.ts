@@ -952,8 +952,8 @@ describe("committed tool detail reads", () => {
 		const own = narrator();
 		const other = user();
 		const stored = tool(own.id, "acl-changed-detail");
-		const read = readPool.runTrackedEphemeralReadTask;
-		spyOn(readPool, "runTrackedEphemeralReadTask").mockImplementation(
+		const read = readPool.runTrackedPooledStreamTask;
+		spyOn(readPool, "runTrackedPooledStreamTask").mockImplementation(
 			<T>(...args: Parameters<typeof read>) => {
 				const handle = read<T>(...args);
 				return {
@@ -976,7 +976,7 @@ describe("committed tool detail reads", () => {
 		const own = narrator();
 		const stored = tool(own.id, "worker-failure");
 		const trace = traceToolReads();
-		const worker = spyOn(readPool, "runTrackedEphemeralReadTask");
+		const worker = spyOn(readPool, "runTrackedPooledStreamTask");
 		const authorize = mock(async () => {});
 		for (const error of [
 			new readPool.WorkersUnavailableError("creation_failed"),

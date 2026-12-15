@@ -40,7 +40,7 @@ afterEach(async () => {
 	for (const url of urls.splice(0)) URL.revokeObjectURL(url);
 });
 
-describe("bounded one-shot local glob owner", () => {
+describe("bounded pooled local glob owner", () => {
 	test("construction fails closed without invoking Bun.Glob.scan on the host", async () => {
 		const scan = spyOn(Bun.Glob.prototype, "scan");
 		const create = spyOn(WorkerHandle, "bunThread").mockImplementation(() => {

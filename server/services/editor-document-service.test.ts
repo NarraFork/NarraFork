@@ -493,14 +493,19 @@ describe("large editor objects and real durable pipeline", () => {
 			{ sourceBytes: opened.metadata.sourceBytes + 1 },
 			{ utf8Bytes: opened.metadata.utf8Bytes + 1 },
 		];
-		for (const change of changes)
-			await expect(
-				jobs.run(actor.userId, {
-					action: "content",
-					sourcePath: target,
-					metadata: { ...opened.metadata, ...change },
-				}),
-			).rejects.toMatchObject({ code: "EDITOR_SOURCE_CHANGED", statusCode: 409 });
+		for (const change of changes) {
+			// The metadata read left its worker warm in the pool. Not `expect(...).rejects`: bun test
+			// waits for that in a nested event loop that does not deliver that worker's reply.
+			const content = jobs.run(actor.userId, {
+				action: "content",
+				sourcePath: target,
+				metadata: { ...opened.metadata, ...change },
+			});
+			expect(await content.catch((error: unknown) => error)).toMatchObject({
+				code: "EDITOR_SOURCE_CHANGED",
+				statusCode: 409,
+			});
+		}
 	});
 	for (const change of ["encoding", "eol", "deleted", "symlink"] as const) {
 		test(`source content rejects ${change} changes after metadata capture`, async () => {

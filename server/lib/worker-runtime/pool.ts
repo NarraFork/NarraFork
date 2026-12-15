@@ -229,6 +229,17 @@ export class WorkerPool<Request, Result> {
 		return warming;
 	}
 
+	/**
+	 * Retire every idle worker now, observing actual exit; running tasks, queued admission and
+	 * later borrowing are unaffected (a later task simply creates a fresh worker).
+	 */
+	retireIdle(): Promise<void> {
+		const idle = [...this.slots].filter((slot) => !slot.busy && !slot.closing);
+		// Claim synchronously so no borrower can take a worker that is about to stop.
+		for (const slot of idle) slot.busy = true;
+		return Promise.all(idle.map((slot) => this.retire(slot))).then(() => {});
+	}
+
 	close(reason: unknown = new WorkerPoolError("WORKER_POOL_CLOSED")): Promise<void> {
 		if (this.closing) return this.closing;
 		this.closed = true;
