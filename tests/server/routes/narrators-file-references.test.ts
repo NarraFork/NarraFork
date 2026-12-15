@@ -230,6 +230,8 @@ function fixture(
 		// This file isolates file-reference routes; communication registration has its own suite.
 		registerNarratorCommunicationRoutes: () => {},
 		requireNarratorAccess: acl,
+		// The `/:id/*` gate reads only the access columns; same ACL decision.
+		requireNarratorGateAccess: acl,
 		// The team-coordinator gate: "session" coordinates no team, so it always passes here
 		// (the gate itself is covered by narrators-team-coordinator-write.test.ts).
 		canDriveTeamCoordinator: async () => true,

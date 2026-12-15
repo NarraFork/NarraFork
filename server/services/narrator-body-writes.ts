@@ -10,7 +10,7 @@
  *
  *   - `insertEnvelope` (`insertEnvelopeIfAbsent`): a new envelope with its body; its rows
  *     are built in the same transaction. `insertEnvelopeQueued` leaves a bulk copy's rows
- *     to the sync queue, which builds them from the complete column;
+ *     to the sync queue, which builds them from the complete column and then drops it;
  *   - `writeEnvelopeBody`: replace an envelope's body, with the other columns that change
  *     with it; `updateEnvelope` for a set of columns that may include it;
  *   - `readEnvelope` / `readEnvelopeBody`: what a read-modify-write starts from, read as
@@ -88,7 +88,8 @@ export function insertEnvelopeIfAbsent(
  * Insert an envelope whose rows the sync queue builds later, from the body stored with it
  * (its `content_json` projection stays complete until then): for a bulk copy (an
  * extraction of a whole history), whose inline sync would hold the main thread. The
- * insert queues it; readers read the column until the sweep has built its rows.
+ * insert queues it; readers read the column until the sweep has built its rows, which
+ * then drops the column as `storedProjection` would have (`syncQueuedEnvelope`).
  */
 export function insertEnvelopeQueued(tx: BodyTx, values: NewEnvelope): void {
 	tx.insert(narratorMessages)

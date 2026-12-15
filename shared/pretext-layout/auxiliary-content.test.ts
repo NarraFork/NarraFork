@@ -510,3 +510,90 @@ describe("auxiliary content projection", () => {
 		expect((plain.data as { watch?: boolean }).watch).toBeUndefined();
 	});
 });
+
+describe("host context_update rows", () => {
+	function contextUpdate(notice: string, display?: Record<string, unknown>) {
+		return message(
+			[
+				{ type: "text", text: notice },
+				{
+					type: "context_update",
+					epochId: "e1",
+					changes: [],
+					snapshotRef: "ref",
+					...(display ? { display } : {}),
+				},
+			],
+			{ origin: "system" },
+		);
+	}
+
+	test("fold into one auxiliary row that names the parts", () => {
+		const msg = contextUpdate("Context updated: models, senders");
+		const [view, ...rest] = auxiliaryContentViews(msg);
+		expect(rest).toEqual([]);
+		expect(view).toMatchObject({ blockIndex: 0, sourceIndices: [0, 1], source: "context_update" });
+		const specs = adaptSegment({ kind: "message", msg }, { lod: 3, compactAuxiliaryContent: true });
+		expect(specs.map((spec) => spec.kind)).toEqual(["auxiliary-content"]);
+		expect(specs[0].key).toBe(auxiliaryContentKey(msg, 0));
+		expect(specs[0].data).toMatchObject({
+			toolName: "Context updated",
+			summary: "models, senders",
+			category: "generic",
+			source: "context_update",
+			modelFacing: "Context updated: models, senders",
+		});
+		expect(
+			buildAuxiliaryContentData(view, {
+				labels: { sidecarSourceContextUpdate: "上下文已更新", contextViewOutlineTasks: "当前任务" },
+			}),
+		).toMatchObject({ toolName: "上下文已更新" });
+	});
+
+	test("is a trace row at low LOD, with the identity the inspector reads", () => {
+		const msg = contextUpdate("Context updated: models, senders");
+		const [view] = auxiliaryContentViews(msg);
+		const trace = adaptActivityUnit([{ kind: "auxiliary", msg, ...view }], "trace", {
+			lod: 2,
+			compactAuxiliaryContent: true,
+		});
+		const row = (trace.data as { items: Record<string, unknown>[] }).items[0];
+		expect(row.key).toBe(auxiliaryContentKey(msg, 0));
+		expect(row.identity).toMatchObject({
+			messageId: "message",
+			auxiliary: true,
+			source: "context_update",
+			modelFacing: "Context updated: models, senders",
+		});
+	});
+
+	test("outline view parts read in the reader's words", () => {
+		const [view] = auxiliaryContentViews(contextUpdate("Context updated: outline.behavior, tools"));
+		expect(
+			buildAuxiliaryContentData(view, {
+				labels: { contextViewOutlineBehavior: "行为边界" },
+				includeDetail: true,
+			}),
+		).toMatchObject({ summary: "行为边界, tools" });
+	});
+
+	test("a row that shows the current-tasks notice keeps the notice", () => {
+		const view = {
+			doing: [{ address: "outline://k/Qp93LkaA", title: "Retry" }],
+			waiting: [],
+			next: [],
+		};
+		const msg = contextUpdate("Context updated: outline.tasks", { "outline.tasks": view });
+		expect(auxiliaryContentViews(msg)).toEqual([]);
+	});
+
+	test("other rows, and the legacy mode, are unchanged", () => {
+		expect(
+			auxiliaryContentViews(message([{ type: "text", text: "Context updated: models" }])),
+		).toEqual([]);
+		const msg = contextUpdate("Context updated: models");
+		expect(auxiliaryContentViews({ ...msg, role: "assistant" })).toEqual([]);
+		const specs = adaptSegment({ kind: "message", msg }, { lod: 3 });
+		expect(specs.map((spec) => spec.kind)).toEqual(["system-text"]);
+	});
+});

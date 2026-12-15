@@ -35,6 +35,8 @@ const { createContextCharacterService } = await import("../narrator-context-comp
 let integrationService: ReturnType<typeof createContextCharacterService> | undefined;
 mock.module("../narrator-context-composition", () => ({
 	storeNarratorContextUsage: async () => {},
+	noteNarratorContextUsage: async () => {},
+	flushNarratorContextUsage: async () => {},
 	freezeNarratorContextComposition: async () => null,
 	invalidateContextCharacterCache: async (id: string, messageId?: string) => {
 		refreshes.push(id);

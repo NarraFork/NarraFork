@@ -60,10 +60,11 @@ import type { EnvelopeRole } from "@shared/narrator-blocks/types";
 import * as database from "../db";
 import { removeBlockIndexText } from "../db/fts";
 import { measureMessageCharacters, queueContextCharacterRefresh } from "../lib/context-characters";
+import { projectionVerdict } from "../lib/db-worker/block-backfill-query";
 import { hotSafe } from "../lib/hot-safe";
 import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
-import { bodySql, keepsProjection, readBodies } from "../lib/narrator-bodies";
+import { bodySql, keepsProjection, readBodies, rowsOnlyColumn } from "../lib/narrator-bodies";
 import { settings } from "../lib/settings";
 import { blockIdForElement, reassignBlockIdForElement } from "./narrator-block-ids";
 import {
@@ -110,23 +111,31 @@ export function rowsOnlyWrites(): boolean {
 
 /**
  * The `content_json` and `body_rows_only` an envelope of `bodyFormat` is stored with for
- * `content`: `[]` and 1 when its body is kept only in its rows (`rowsOnlyWrites`, a
- * block-format envelope that is not a compact marker), the body itself and 0 otherwise.
+ * `content`: `rowsOnlyColumn` (`[]`, a compact marker's lifecycle stub) and 1 when its body
+ * is kept only in its rows (`rowsOnlyWrites`, a block-format envelope that is not a
+ * retention fence), the body itself and 0 otherwise.
  */
 export function storedProjection(
 	bodyFormat: number | null | undefined,
 	content: unknown,
 ): { contentJson: unknown; bodyRowsOnly: 0 | 1 } {
 	const rowsOnly =
-		bodyFormat === 2 &&
-		Array.isArray(content) &&
-		!isHistoryProtectedContent(content) &&
-		!keepsProjection(content) &&
-		rowsOnlyWrites();
+		bodyFormat === 2 && Array.isArray(content) && !keepsProjection(content) && rowsOnlyWrites();
 	if (!rowsOnly) return { contentJson: content, bodyRowsOnly: 0 };
 	noteRowsOnlyEnvelopes(true);
-	return { contentJson: [], bodyRowsOnly: 1 };
+	return { contentJson: rowsOnlyColumn(content), bodyRowsOnly: 1 };
 }
+
+/**
+ * Drop a verified envelope's `content_json` projection, leaving it rows-only (P3b): the
+ * first parameter is what the column keeps (`rowsOnlyColumn`), the second the envelope.
+ * A state-only write (`state_revision`): the model's view and the rows stay as they are, so
+ * nothing is bumped or queued (trigger contract v3). The clear job narrows it further to the
+ * revisions it read.
+ */
+export const DROP_PROJECTION_SQL = `UPDATE narrator_messages SET content_json = ?, body_rows_only = 1,
+	state_revision = state_revision + 1
+	WHERE id = ? AND body_format = 2 AND body_rows_only = 0`;
 
 /** Columns every newly written envelope gets: its format and its run (§3.6). */
 export function newEnvelopeColumns(narratorId: string): {
@@ -1285,6 +1294,7 @@ function noteSlowSync(messageId: string, kind: string, elapsedMs: number, blocks
  * since its rows were built when its rows are its body (rows-only), or when its column still
  * hashes to what they were built from (`blocks_content_hash`): then only its ledger can have
  * moved (`syncLedger`). Anything else is a full sync, from the column it was hashed from.
+ * Either way, an envelope that kept its column then drops it (`dropSyncedProjection`).
  */
 function syncQueuedEnvelope(messageId: string): void {
 	const row = database.sqlite
@@ -1305,8 +1315,65 @@ function syncQueuedEnvelope(messageId: string): void {
 		return;
 	}
 	const hash = contentHash(row.contentJson);
-	if (hash === row.syncedHash && syncLedger(row)) return;
-	syncEnvelope(messageId, "keep", {}, parse(row.contentJson), { contentHash: hash });
+	if (hash !== row.syncedHash || !syncLedger(row))
+		syncEnvelope(messageId, "keep", {}, parse(row.contentJson), { contentHash: hash });
+	dropSyncedProjection(messageId, row.contentJson);
+}
+
+/**
+ * Column bytes (`content_json` length) one synchronous turn verifies inline before dropping
+ * projections (`dropSyncedProjection`): the check reads every block back and serializes both
+ * copies on the main thread. Past it, the clear job verifies in the db-worker instead.
+ */
+const INLINE_VERIFY_BYTES = 256 * 1024;
+let inlineVerifyLeft = INLINE_VERIFY_BYTES;
+let inlineVerifyRefill: ReturnType<typeof setTimeout> | undefined;
+
+function takeInlineVerify(bytes: number): boolean {
+	if (bytes > inlineVerifyLeft) return false;
+	inlineVerifyLeft -= bytes;
+	inlineVerifyRefill ??= setTimeout(() => {
+		inlineVerifyLeft = INLINE_VERIFY_BYTES;
+		inlineVerifyRefill = undefined;
+	}, 0);
+	return true;
+}
+
+let deferProjectionClear: ((messageId: string) => void) | undefined;
+
+/**
+ * Where a synced envelope goes whose projection is past the inline budget: the projection
+ * jobs register the clear job (`narrator-block-backfill`), which verifies it in the
+ * db-worker and drops it only as it read it.
+ */
+export function onDeferredProjectionClear(handler: (messageId: string) => void): void {
+	deferProjectionClear = handler;
+}
+
+/**
+ * After a queued envelope's rows were built from its column (a bulk copy, a revert's
+ * prepared rewrite, a snapshot import), leave it rows-only like any envelope the store
+ * writes (P3b): its next small change then writes only the rows it touches instead of the
+ * whole projection again. Only as the clear job would: rows-only writes in effect, not a
+ * retention fence, and its rows assembling to the column exactly (`projectionVerdict`). In
+ * the sync's own transaction, so neither revision can move in between, and the caller
+ * takes it off the queue next. A projection past the turn's inline budget
+ * (`INLINE_VERIFY_BYTES`) is handed to the clear job instead; anything else keeps its
+ * projection, for the clear job.
+ */
+function dropSyncedProjection(messageId: string, json: string): void {
+	if (!rowsOnlyWrites()) return;
+	if (!takeInlineVerify(json.length)) {
+		deferProjectionClear?.(messageId);
+		return;
+	}
+	const stored = parse(json);
+	if (!Array.isArray(stored)) return;
+	if (projectionVerdict(database.sqlite, messageId, stored) !== "drop") return;
+	const dropped = database.sqlite
+		.prepare(DROP_PROJECTION_SQL)
+		.run(JSON.stringify(rowsOnlyColumn(stored)), messageId).changes;
+	if (dropped) noteRowsOnlyEnvelopes(true);
 }
 
 /**

@@ -1,5 +1,6 @@
 import { DB_INTEGRITY_WORKER_FLAG } from "./db/integrity-protocol";
 import { DB_SNAPSHOT_WORKER_FLAG } from "./db/snapshot-protocol";
+import { WAL_CHECKPOINT_SUBPROCESS_FLAG } from "./db/wal-checkpointer-protocol";
 import { captureManagerTokenFromEnv } from "./lib/manager-token";
 import { neutralizeAmbientProxyEnv } from "./lib/net/proxy-env";
 import { parseRevealActivation } from "./lib/reveal-protocol";
@@ -33,6 +34,10 @@ if (process.argv[2] === "changelists") {
 	// Read-only integrity probe subprocess. Must be checked before anything else: importing ./main
 	// (or the watcher worker) would open the database read-write and take the instance lock.
 	await import("./db/integrity-probe-worker");
+} else if (process.argv.includes(WAL_CHECKPOINT_SUBPROCESS_FLAG)) {
+	// Emergency WAL checkpoint subprocess (the checkpointer thread is down and the WAL is past its
+	// hard limit). Like the probe, it must be dispatched before ./main opens the database.
+	await import("./db/wal-checkpoint-subprocess");
 } else if (process.argv.includes(DB_SNAPSHOT_WORKER_FLAG)) {
 	// 导出快照构建子进程：只读源库、只写目标库，同样必须在 ./main 之前分流。
 	await import("./db/snapshot-builder-worker");

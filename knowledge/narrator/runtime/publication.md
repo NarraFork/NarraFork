@@ -24,7 +24,7 @@ keywords:
   - 发布槽位
   - source_after
 status: draft
-verified_at: 2f55df0b3
+verified_at: 009e34c8aefe678428a09efc39aae18795fd504e
 ---
 # 输出发布
 
@@ -32,6 +32,7 @@ verified_at: 2f55df0b3
 
 ## 关键规则
 - 身份：`PublicationRun = {producerKind(agent|bash), taskId, logicalRunId, recipientId}`；去重键为 `["publication", 种类, taskId, logicalRunId, 事件, 接收方]`（`publication-key.ts`）。事件为 started/completed/failed/timed_out/cancelled。
+- outbox 行的 `dedupe_key` 每次写入都由行自己的五列推出（插入时生成，`commitIntent` 把 `event_kind` 与 `dedupe_key` 一起改），但这一列没有索引、表也不清理。所以按运行查 outbox 一律用这五列走唯一索引 `idx_runtime_outbox_event`：SQLite 用 `publication-outbox.ts:publicationOutboxEventWhere`（`startRun` 写 `source_after`、`persistResult` 读结果起点、`hasPendingSource` 探测），PG 用 `postgres-runtime-publication.ts` 里的 `outboxEventWhere`；收件箱 `narrator_buffered_messages` 仍按 `(narrator_id, dedupe_key)` 查，那里有索引。测试 `agent-runtime-publication-outbox.test.ts` 断言查询计划用了该索引。
 - 槽位：启动时 `reserveRunSlots` 预留 `terminal`（有 started 通知则再加 `started`）；终态提交时占用预留槽并删掉 started 槽。没有可用的预留槽时：接收方仍存在则抛 `Publication requires a startup reservation`；接收方已删除（非 started 事件）则按 `duplicate` 处理。
 - 槽位上限：每接收方 1000、全局 10000；超出返回 `full`，`reserve` 抛 `Task publication capacity is full`。
 - 提交结果：`committed`；`duplicate`（收件箱已有同键、槽位已不是 reserved、终态已被 Await 消费，或接收方已删除）。
@@ -54,6 +55,7 @@ SQLite 段以 `BEGIN IMMEDIATE` 开启：段内先读再写，DEFERRED 时首次
 ## 改它时
 - 发布操作两个后端各一份：`publication.ts` 与 `postgres-runtime-publication.ts`，事务内原语来自 `postgres-runtime-queue.ts`；改规则要两边同步。
 - 新增事件种类要同时改 `PublicationEvent`、`publicationEvent()`、`commitIntent` 的校验与 `publicationEventFromDedupeKey`。
+- 不要按 `dedupe_key` 查 outbox（全表扫描）；要么用上面的五列条件，要么先加索引（需要迁移）。改写 outbox 行的 `event_kind` 时必须同时改 `dedupe_key`，否则五列查询与去重键不再一致。
 - `publication.ts`、`publication-outbox.ts`、`publication-reader.ts` 登记在 `server/db/sqlite-dialect-inventory.guard.test.ts`，新增方言用法须同步。
 
 ## 相关

@@ -81,7 +81,10 @@ import {
 } from "@shared/pretext-layout/row-metrics";
 // Type-only: the row identity the adapter attaches and the renderer consumes.
 // A type import adds no runtime dependency and stays clear of the measure math.
-import type { AdapterTraceRowIdentity } from "@shared/pretext-layout/segment-adapter";
+import type {
+	AdapterTraceRowIdentity,
+	AdapterTraceTextSource,
+} from "@shared/pretext-layout/segment-adapter";
 import { getTypographyRevision } from "@shared/pretext-layout/typography";
 import {
 	accumulateFrame,
@@ -332,6 +335,12 @@ export interface TraceItemData {
 	 */
 	identity?: AdapterTraceRowIdentity;
 	/**
+	 * Folded assistant text (L1 round fold): the body's owning message and captured
+	 * file-reference context. Pure passthrough like `identity`; the renderer scopes
+	 * the Markdown body with it.
+	 */
+	textSource?: AdapterTraceTextSource;
+	/**
 	 * LOD-independent identity of this row's content. Pure passthrough like
 	 * `identity` — the measure layer never reads it. It exists so a folded row and
 	 * the full card the same content becomes at L3+ can be paired across a level
@@ -385,6 +394,11 @@ export interface CollapsibleTraceData {
 	headerLabel?: string;
 	/** Header count text (height-neutral; renderer only). */
 	headerCount?: string;
+	/**
+	 * Failures named after the count, painted red (height-neutral: it shares the
+	 * header's single nowrap line). Only a finished round's L1 fold sets it.
+	 */
+	headerFailure?: string;
 }
 
 /** Prop-driven fold / expand state (upstream resolves this from LOD). */
@@ -436,6 +450,8 @@ export interface MeasuredTraceHeader {
 	/** Header label / count (renderer). */
 	label: string;
 	count: string;
+	/** Red failure text after the count (renderer only; see `headerFailure`). */
+	failureText?: string;
 	variant: TraceVariant;
 }
 
@@ -551,6 +567,8 @@ export interface MeasuredTraceRow {
 	} | null;
 	/** Selection / context-menu coordinates (renderer only; height-neutral). */
 	identity?: AdapterTraceRowIdentity;
+	/** Folded assistant text's message and file scope (renderer only; height-neutral). */
+	textSource?: AdapterTraceTextSource;
 	/**
 	 * LOD-independent identity of this row's content (renderer only; height-neutral).
 	 * Matches the `unitId` of the full card the same content renders as at L3+, so
@@ -840,6 +858,7 @@ export function measureCollapsibleTrace(
 		label: data.headerLabel ?? "",
 		count: data.headerCount ?? "",
 		...(failureCount > 0 ? { failureCount } : {}),
+		...(data.headerFailure ? { failureText: data.headerFailure } : {}),
 		variant,
 	};
 
@@ -938,6 +957,7 @@ export function measureCollapsibleTrace(
 			drillHeader,
 			// Passthrough only — never used above in any height computation.
 			identity: item.identity,
+			...(item.textSource ? { textSource: item.textSource } : {}),
 			unitId: item.unitId,
 			...(item.pinnedOpen === true ? { pinnedOpen: true } : {}),
 		};
@@ -966,6 +986,8 @@ export function measureCollapsibleTrace(
 export interface TraceHeaderLabels {
 	label?: string;
 	count?: string;
+	/** Red failure text after the count (see `CollapsibleTraceData.headerFailure`). */
+	failure?: string;
 }
 
 /**
@@ -1041,6 +1063,7 @@ export function measureActivityTrace(
 			variant: "activity",
 			headerLabel: labels.label,
 			headerCount: labels.count,
+			...(labels.failure ? { headerFailure: labels.failure } : {}),
 		},
 		contentWidth,
 		{ ...expandState, collapseItems },
