@@ -96,15 +96,22 @@ async function globWorker(
 		throw error;
 	}
 	const worker = handle.resource;
+	// An idle pooled thread must not keep the process alive; a running scan holds a ref.
+	// Bun Workers support ref/unref; the DOM Worker type does not declare them.
+	const refs = worker as unknown as { ref(): void; unref(): void };
+	refs.unref();
+	// Only a scan that answered with matches returns this thread to the pool.
+	let failed = false;
 	return {
 		get closed() {
-			return handle.closed;
+			return failed || handle.closed;
 		},
 		async close() {
 			await handle.close();
 			URL.revokeObjectURL(url);
 		},
 		run(request, { signal }) {
+			refs.ref();
 			return new Promise<GlobMatches>((resolveResult, reject) => {
 				const finish = (result?: GlobMatches, error?: unknown) => {
 					clearTimeout(timer);
@@ -112,8 +119,12 @@ async function globWorker(
 					worker.onmessage = null;
 					worker.onerror = null;
 					worker.removeEventListener("close", exited);
+					refs.unref();
 					if (result) resolveResult(result);
-					else reject(error);
+					else {
+						failed = true;
+						reject(error);
+					}
 				};
 				const abort = () => finish(undefined, signal.reason ?? new Error("Glob scan aborted"));
 				const exited = () => finish(undefined, new Error("Glob worker exited"));
@@ -158,7 +169,11 @@ const globOwner = hotSafe(
 			concurrency: 4,
 			maxQueued: 32,
 			maxQueuedBytes: 1024 * 1024,
-			reuse: false,
+			// The @-file popover scans on every debounced keystroke: a warm thread serves them.
+			// The inline scanner keeps no state between requests; a failed or timed-out scan
+			// retires its thread.
+			reuse: true,
+			idleTimeoutMs: 30_000,
 			create: globWorker,
 		}),
 );
@@ -166,6 +181,10 @@ const globOwner = hotSafe(
 /** Stops admission synchronously and waits for pending startup and actual Worker exits. */
 export function closeLocalGlobWorkers(): Promise<void> {
 	return globOwner.close(new Error("Local glob workers are closed"));
+}
+/** Test isolation: the next scan starts a fresh thread; admission stays open. */
+export function retireIdleLocalGlobWorkersForTests(): Promise<void> {
+	return globOwner.retireIdle();
 }
 
 const FILE_READ_CHUNK_BYTES = 64 * 1024;
@@ -643,7 +662,7 @@ export class LocalBackend implements ExecutionBackend {
 		if (![maxResults, maxBytes, timeoutMs].every((n) => Number.isSafeInteger(n) && n > 0)) {
 			throw new RangeError("Glob limits must be positive safe integers");
 		}
-		// Bun's glob can scan without yielding: it remains one isolated, disposable Worker.
+		// Bun's glob can scan without yielding: it runs in an isolated pooled Worker, retired on timeout.
 		// Account only field lengths, never serialize a path/query merely for admission.
 		return globOwner.run(
 			{

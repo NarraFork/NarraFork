@@ -145,6 +145,11 @@ export interface RunReadTaskOptions {
 	dedupeKey?: string;
 	/** Consumption must settle before the worker is allowed to send another block. */
 	onChunk?: (chunk: import("./protocol").SelectChunk) => void | Promise<void>;
+	/**
+	 * Checks a terminal result before its reader can serve another task. A throw rejects the
+	 * task and retires the reader (a protocol mismatch says nothing good about its state).
+	 */
+	onResult?: (result: unknown) => void;
 }
 interface ReadRequest {
 	poolDiagnostic: ReadPoolTaskDiagnostics;
@@ -156,6 +161,7 @@ interface ReadRequest {
 	callerSignal?: AbortSignal;
 	onProgress?: RunReadTaskOptions["onProgress"];
 	onChunk?: RunReadTaskOptions["onChunk"];
+	onResult?: RunReadTaskOptions["onResult"];
 	fresh: boolean;
 	taskClass: "normal" | "short";
 	profile: ReadPoolProfile;
@@ -623,9 +629,29 @@ class ReadWorker implements PoolWorker<ReadRequest, unknown>, ReaderOwner {
 		if (message.type === "result") {
 			if (active.consumeSequence !== undefined)
 				active.cancel(new DbReadError("DB_READ_PROTOCOL", "Result arrived before chunk ACK"));
-			else active.finish(undefined, message.result);
+			else {
+				try {
+					request.onResult?.(message.result);
+				} catch (error) {
+					// Retire before settling: the pool must not lend this reader to the next task.
+					this.failed = true;
+					active.finish(
+						error instanceof Error
+							? error
+							: new DbReadError("DB_READ_PROTOCOL", "Invalid database read result"),
+					);
+					return;
+				}
+				active.finish(undefined, message.result);
+			}
 		} else {
-			if (message.code === "DB_READ_SNAPSHOT_CLEANUP_FAILED") this.failed = true;
+			// A domain stream that failed for any reason (SQLITE_BUSY included) may have stopped
+			// mid-protocol: its reader is retired rather than lent to the next stream.
+			if (
+				message.code === "DB_READ_SNAPSHOT_CLEANUP_FAILED" ||
+				isDomainReadStreamTask(request.params)
+			)
+				this.failed = true;
 			try {
 				logger.warn("Database read worker query failed", {
 					entry: "db-read-worker",
@@ -1071,19 +1097,42 @@ export function runTrackedEphemeralReadTask<T>(
 	params: DbReadTaskParams,
 	options: RunReadTaskOptions = {},
 ): TrackedEphemeralReadTask<T> {
+	return runTrackedReadTask<T>(dbPath, params, options, true);
+}
+/**
+ * Domain streams borrow a reusable reader. A clean completion (every frame ACKed, snapshot
+ * released) returns that reader to the pool; failure, cancellation or timeout retire it, and
+ * `released` then waits for that thread's actual exit.
+ */
+export function runTrackedPooledStreamTask<T>(
+	dbPath: string,
+	params: DbReadTaskParams,
+	options: RunReadTaskOptions = {},
+): TrackedEphemeralReadTask<T> {
+	return runTrackedReadTask<T>(dbPath, params, options, false);
+}
+function runTrackedReadTask<T>(
+	dbPath: string,
+	params: DbReadTaskParams,
+	options: RunReadTaskOptions,
+	fresh: boolean,
+): TrackedEphemeralReadTask<T> {
 	const owners = new Set<ReaderOwner>();
 	const result = options.dedupeKey
 		? Promise.reject<T>(
 				new DbReadError("DB_READ_INVALID", "Owned ephemeral reads cannot share executions"),
 			)
-		: runReadTaskInternal<T>(dbPath, params, options, true, false, owners);
+		: runReadTaskInternal<T>(dbPath, params, options, fresh, false, owners);
 	const released = result
 		.then(
 			() => undefined,
 			() => undefined,
 		)
 		.then(async () => {
-			await Promise.all([...owners].map((owner) => owner.exited));
+			// One-shot owners always exit. A pooled owner is waited for only once it was retired;
+			// a clean one is idle in the pool and stays alive for the next read.
+			const retired = fresh ? [...owners] : [...owners].filter((owner) => owner.closed);
+			await Promise.all(retired.map((owner) => owner.exited));
 		});
 	return { result, released };
 }
@@ -1145,8 +1194,8 @@ async function runReadTaskInternal<T>(
 		if (!isTaskKind(params.kind))
 			throw new DbReadError("DB_READ_INVALID", "Unknown database read task kind");
 		const stream = isDomainReadStreamTask(params);
-		if (stream && (!fresh || !exitTracker || compatibleEphemeral))
-			throw new DbReadError("DB_READ_INVALID", "Domain streams require a tracked one-shot worker");
+		if (stream && (!exitTracker || compatibleEphemeral || profile !== "pool"))
+			throw new DbReadError("DB_READ_INVALID", "Domain streams require a tracked reader");
 		const scheduling = classifyReadTask(params, options.schedulingHint);
 		const disabled = workersDisabled(profile);
 		if (disabled) throw new WorkersUnavailableError(disabled);
@@ -1225,6 +1274,7 @@ async function runReadTaskInternal<T>(
 			sqlDiagnostic,
 			onProgress: options.onProgress,
 			onChunk: options.onChunk,
+			onResult: options.onResult,
 			fresh,
 			taskClass: scheduling.taskClass,
 			profile,

@@ -363,7 +363,7 @@ describe("cached-prefix-fork", () => {
 		expect(getCachedPrefixAnchor(id)).toBe(second);
 	});
 
-	test("records stopReason, invalidState, and attemptedToolCall from stream events", async () => {
+	test("records stopReason and attemptedToolCall, and rejects truncated forks", async () => {
 		const id = TEST_IDS[1];
 		const anchor = rememberCachedPrefixAnchor(
 			id,
@@ -410,16 +410,16 @@ describe("cached-prefix-fork", () => {
 			undefined,
 			SOURCE,
 		);
-		const truncatedResult = await runCachedPrefixFork({
-			narratorId: id,
-			anchor: truncatedAnchor,
-			kind: "context_brief",
-			prompt: "Brief me",
-			recordApiRequest: false,
-		});
-		expect(truncatedResult.stopReason).toBe("max_tokens");
-		expect(truncatedResult.invalidState?.reason).toBe("max_tokens");
-		expect(truncatedResult.attemptedToolCall).toBe(false);
+		// Truncated forks are rejected outright instead of returning partial text.
+		await expect(
+			runCachedPrefixFork({
+				narratorId: id,
+				anchor: truncatedAnchor,
+				kind: "context_brief",
+				prompt: "Brief me",
+				recordApiRequest: false,
+			}),
+		).rejects.toThrow("max tokens");
 	});
 
 	test("tryCachedPrefixFork returns null when no usable anchor exists", async () => {

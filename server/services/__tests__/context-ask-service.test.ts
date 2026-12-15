@@ -609,7 +609,7 @@ describe("contextAskService", () => {
 				() => null,
 				(error: unknown) => error,
 			);
-		expect(String(explicitTruncated)).toContain("output token limit");
+		expect(String(explicitTruncated)).toContain("incomplete stop reason: max_tokens");
 
 		// Text preamble followed by a tool call: auto falls back, explicit fails.
 		contextAskService._getCachedPrefixAnchor = mock(() =>

@@ -199,17 +199,21 @@ test("readonly connection keeps busy_timeout zero and packet budget is not the 1
 	const locked = new Database(path);
 	try {
 		locked.run("BEGIN EXCLUSIVE");
-		await expect(
-			runtime.stream(
-				path,
-				identity,
-				async () => {
-					throw new Error("must not receive data under lock");
-				},
-				controller().signal,
-				500,
-			),
-		).rejects.toMatchObject({ code: "TEXT_DOCUMENT_WORKER_FAILED" });
+		// The first stream left its thread warm in the pool. Not `expect(...).rejects`: bun test
+		// waits for that in a nested event loop that does not deliver a reply from an
+		// already-running (pooled) worker, so only the 500 ms budget would end the read.
+		const stream = runtime.stream(
+			path,
+			identity,
+			async () => {
+				throw new Error("must not receive data under lock");
+			},
+			controller().signal,
+			500,
+		);
+		expect(await stream.catch((error: unknown) => error)).toMatchObject({
+			code: "TEXT_DOCUMENT_WORKER_FAILED",
+		});
 	} finally {
 		locked.run("ROLLBACK");
 		locked.close();
@@ -538,4 +542,34 @@ test("HMR retains the real owner and old untracked shape fails closed without lo
 	} finally {
 		globals[key] = saved;
 	}
+});
+
+test("a completed stream returns its thread for the next read; a refused read retires it", async () => {
+	const { runtime, path, text } = await fixture("reuse".repeat(4000));
+	observeWorkers();
+	const read = async (row = identity) => {
+		let received = "";
+		await runtime.stream(
+			path,
+			row,
+			async (chunk) => {
+				received += chunk;
+			},
+			controller().signal,
+			10_000,
+		);
+		return received;
+	};
+	expect(await read()).toBe(text);
+	expect(await read()).toBe(text);
+	expect(handles).toHaveLength(1);
+	// Not `expect(...).rejects`: bun test waits for that in a nested event loop that does not
+	// deliver a reply from an already-running (pooled) worker.
+	const refused = read({ ...identity, toolCallId: "missing" });
+	expect(await refused.catch((error: unknown) => error)).toMatchObject({
+		code: "TEXT_DOCUMENT_NOT_FOUND",
+	});
+	await handles[0].exited;
+	expect(await read()).toBe(text);
+	expect(handles).toHaveLength(2);
 });
