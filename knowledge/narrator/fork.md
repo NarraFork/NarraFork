@@ -17,6 +17,7 @@ anchors:
   - server/services/narrator-prefix-snapshots-worker.ts
   - server/db/prefix-snapshot-store.ts
   - server/services/narrator-refs-backfill.ts
+  - server/services/context-update-detail.ts
 keywords:
   - ForkNarrator
   - inheritMode
@@ -34,7 +35,7 @@ keywords:
   - 分叉
   - narrafork.prefix-tools.v1
 status: draft
-verified_at: a30d277a93ad7f636624aee03ae5b4d4cf30b9d7
+verified_at: e35c1bdc9d4becb6bdd5aabf3d3b12595b2426fe
 ---
 # 分叉与前缀快照
 
@@ -50,6 +51,7 @@ verified_at: a30d277a93ad7f636624aee03ae5b4d4cf30b9d7
 - 工具 `ForkNarrator`（`mode: fresh | fork`，`inheritMode: full | compressed`，默认 full）经 `forkStandaloneFromTool` 创建：子会话继承到“发起该调用的那一步之前”，因为那一步可能仍在流式追加（`callingToolCallId` → `getMessageIdBeforeToolCallStep`）。`worktreeSource` / `commitSha` 已废弃，传入即报错，文件系统资源改用 CreateWorktree。初始消息以 `origin: "assistant"` 异步发送，不等待。
 - 深度上限：祖先数 +1 超过 `FORK_NARRATOR_MAX_DEPTH = 8` 时拒绝（沿 `parent_narrator_id` 走，步数有界，每步经读 Worker `worker-required` 读取，读失败即报错，`fork-narrator-depth.ts`），防止模型无人值守地逐层分叉。
 - 前缀 = 基线（contract、各命名 part、tools 的哈希）+ 后续 `context_update` 的按 key 替换（值为 null 表示移除）（`shared/prefix-context.ts`:`PrefixSnapshot`、`contextChanges`、`applyContextChanges`）。`narrator-prefix-state.ts` 把历史里的基线与更新合并为当前 `PrefixState`，带进程内缓存；压缩来源边界变化或 `body_revision` 变化会使缓存失效，普通助手正文编辑不会（`narrator-prefix-state.test.ts`）。
+- 上下文更新行只存键名和 `snapshotRef`，给模型的全文在快照里（`{changes, modelText}`）。读者的检查器经 `GET /api/narrators/:id/context-updates/:messageId`（`server/services/context-update-detail.ts:readContextUpdateDetail`）取：先按 `narrator_message_refs` 确认该行在这个会话的历史里，行超过 `CONTEXT_UPDATE_ROW_MAX_BYTES` 不读，快照由前缀存储的 worker 读，快照已被回收报 404，返回文本截到 `CONTEXT_UPDATE_DETAIL_MAX_CHARS`（`prefix-epochs.test.ts`）。PostgreSQL 后端经 `postgresRuntime` 读这一行：正文是旧形态的 `content_json` 文本列，按它和 `content_text` 的 `octet_length` 判大小，快照存储在两种后端都是独立的 SQLite 文件（`context-update-detail.pg.test.ts`，需 `PG_INTEGRATION=1`）。
 - 快照读写（put/get 文本、JSON、工具定义，64 位十六进制哈希）都在 Worker 池里完成，带队列字节上限 64MiB 与结果校验（`narrator-prefix-snapshots.ts`）；GC 分阶段扫描 assets/messages/blocks/manifests 引用并清理未被引用且超过 24 小时宽限期的快照（`narrator-prefix-snapshot-gc.ts:PrefixSnapshotCollector`，`PREFIX_SNAPSHOT_GRACE_MS`）。
 - SQLite 下快照行存在主库旁的独立文件 `narrafork-prefix-snapshots.db`（`db/prefix-snapshot-store.ts:prefixSnapshotStorePath`），只有快照 worker 写它；worker 把主库以 `app` 名 ATTACH，只读它做 GC 的引用扫描。这样快照写入（常是 MiB 级）不再占主库的写锁、不再撑大主库 WAL。worker 连接上只能跑自动提交语句：`BEGIN IMMEDIATE` 会把主库也一起锁上。该连接用 `synchronous = FULL`：两个文件的检查点没有先后，主库的引用（新消息、迁移时删旧行）只在 worker 回报之后提交，所以快照行必须先落盘。
 - 旧库主库里的 `narrator_text_snapshots` 行：读到未命中时按需拷进独立文件；维护循环先跑 `drainLegacyPrefixSnapshots`，worker 每次拷 32 行，主线程再从主库删掉这些行。旧表还有行时，GC 一轮不删任何东西（清单可能还在旧表里，子快照会被误判为孤儿）。PostgreSQL 后端不变，快照仍在同一个库。

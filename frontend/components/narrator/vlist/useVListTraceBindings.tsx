@@ -69,7 +69,13 @@ const TOOL_HANDLERS = [
 const BOUND_HANDLERS = [...MESSAGE_HANDLERS, ...TOOL_HANDLERS];
 
 interface RowProjection {
-	auxiliary?: { title: string; text: string; target?: InjectionTarget };
+	auxiliary?: {
+		title: string;
+		text: string;
+		target?: InjectionTarget;
+		/** A host context update row: the inspector reads its full text from this message. */
+		contextUpdateMessageId?: string;
+	};
 	identity: TraceRowIdentity | null;
 	toolDetailRef: ToolCallDetailRef | undefined;
 	toolMeta: VListToolMeta | undefined;
@@ -104,6 +110,7 @@ function sameProjection(a: RowProjection, b: RowProjection): boolean {
 		sameIdentity(a.identity, b.identity) &&
 		a.auxiliary?.title === b.auxiliary?.title &&
 		a.auxiliary?.text === b.auxiliary?.text &&
+		a.auxiliary?.contextUpdateMessageId === b.auxiliary?.contextUpdateMessageId &&
 		JSON.stringify(a.auxiliary?.target) === JSON.stringify(b.auxiliary?.target) &&
 		sameToolMeta(a.toolMeta, b.toolMeta) &&
 		a.toolDetailRef?.toolCallId === b.toolDetailRef?.toolCallId &&
@@ -186,12 +193,17 @@ function projectRow(
 				executionAttempt: detailRef.executionAttempt,
 			}
 		: undefined;
+	const contextUpdate =
+		adapterIdentity?.auxiliary === true && adapterIdentity.source === "context_update";
 	const auxiliary =
 		adapterIdentity?.auxiliary === true
 			? {
-					title: adapterIdentity.source || "message",
+					// A context update's notice ("Context updated: a, b") names it better than its tag.
+					title:
+						(contextUpdate && adapterIdentity.modelFacing) || adapterIdentity.source || "message",
 					text: adapterIdentity.modelFacing || "",
 					target: coerceInjectionTarget(adapterIdentity.target),
+					...(contextUpdate ? { contextUpdateMessageId: adapterIdentity.messageId } : {}),
 				}
 			: undefined;
 	const handlers = projectHandlers(identity, toolMeta, rowHandlers);
@@ -229,7 +241,20 @@ function bindGroup(narratorId: string, rows: Map<string, BoundRow>): TraceGroupB
 							copyText={identity.copyText}
 							actions={contentActions}
 							inspectContent={
-								auxiliary.text ? { title: auxiliary.title, text: auxiliary.text } : undefined
+								auxiliary.text
+									? {
+											title: auxiliary.title,
+											text: auxiliary.text,
+											...(auxiliary.contextUpdateMessageId && narratorId
+												? {
+														contextUpdate: {
+															narratorId,
+															messageId: auxiliary.contextUpdateMessageId,
+														},
+													}
+												: {}),
+										}
+									: undefined
 							}
 						>
 							{rowBody}

@@ -2551,6 +2551,7 @@
 			"broken_call": "Invalid tool call",
 			"continue_prompt": "Continue",
 			"workspace_changed": "Workspace changed",
+			"context_update": "Context updated",
 			"outline_answer": "Answers to your questions"
 		},
 		"cadence": {
@@ -2622,7 +2623,10 @@
 		"title": "What the model saw",
 		"inspect": "Inspect what the model saw",
 		"copy": "Copy",
-		"copied": "Copied"
+		"copied": "Copied",
+		"loading": "Loading what the model saw…",
+		"loadFailed": "Could not load the full text. Showing the row's notice instead.",
+		"truncated": "The text is long, so only its start is shown."
 	},
 	"toolCallInspector": {
 		"title": "Tool Call Inspector",
