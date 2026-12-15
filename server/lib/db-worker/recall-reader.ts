@@ -347,8 +347,11 @@ export function* recallConversationQueries(
 		const toolClause = input.toolNames?.length
 			? ` AND tc.tool_name IN (${input.toolNames.map(() => "?").join(",")})`
 			: "";
+		const ownerPredicate = caps.hasOwnerNarratorId
+			? `(tc.narrator_id IN (${lineagePlaceholders}) OR tc.narrator_id = m.narrator_id)`
+			: `tc.narrator_id IN (${lineagePlaceholders})`;
 		where.push(
-			`EXISTS (SELECT 1 FROM narrator_tool_calls tc WHERE tc.message_id = m.id AND tc.narrator_id IN (${lineagePlaceholders})${toolClause})`,
+			`EXISTS (SELECT 1 FROM narrator_tool_calls tc WHERE tc.message_id = m.id AND ${ownerPredicate}${toolClause})`,
 		);
 		params.push(...lineageIds);
 		if (input.toolNames?.length) params.push(...input.toolNames);
@@ -527,12 +530,21 @@ export function* recallConversationQueries(
 	);
 	if (!shouldIncludeTools) return result;
 	const ids = result.rows.map((row) => row.id);
+	const toolOwnerIds = [
+		...new Set([
+			...lineageIds,
+			...rows
+				.map((row) => row.sender_owner_narrator_id)
+				.filter((value): value is string => typeof value === "string" && value.length > 0),
+		]),
+	];
+	const toolOwnerPlaceholders = toolOwnerIds.map(() => "?").join(",");
 	const toolNameFilter = input.toolNames?.length
 		? ` AND tool_name IN (${input.toolNames.map(() => "?").join(",")})`
 		: "";
-	const toolScope = `FROM narrator_tool_calls WHERE narrator_id IN (${lineagePlaceholders}) AND message_id IN (${ids.map(() => "?").join(",")})${toolNameFilter}`;
+	const toolScope = `FROM narrator_tool_calls WHERE narrator_id IN (${toolOwnerPlaceholders}) AND message_id IN (${ids.map(() => "?").join(",")})${toolNameFilter}`;
 	const toolScopeParams: RecallQuery["params"] = [
-		...lineageIds,
+		...toolOwnerIds,
 		...ids,
 		...(input.toolNames ?? []),
 	];
@@ -688,11 +700,16 @@ export function readRecallMessage(
 		}
 		const text = Array.from(modelTextFromContentBlocks(blocks));
 		const end = Math.min(text.length, input.offset + input.maxChars);
+		const ownerId =
+			typeof rawRow.senderOwnerNarratorId === "string" && rawRow.senderOwnerNarratorId
+				? rawRow.senderOwnerNarratorId
+				: null;
+		const toolOwnerIds = [...new Set([...lineageIds, ...(ownerId ? [ownerId] : [])])];
 		const rawTools = database
 			.query(
-				`SELECT tool_use_id AS toolUseId, tool_name AS toolName, status, ${sqliteToolSummarySelects()} FROM narrator_tool_calls WHERE narrator_id IN (${lineageIds.map(() => "?").join(",")}) AND message_id = ? ORDER BY created_at, id LIMIT 10001`,
+				`SELECT tool_use_id AS toolUseId, tool_name AS toolName, status, ${sqliteToolSummarySelects()} FROM narrator_tool_calls WHERE narrator_id IN (${toolOwnerIds.map(() => "?").join(",")}) AND message_id = ? ORDER BY created_at, id LIMIT 10001`,
 			)
-			.all(...lineageIds, input.messageId) as Record<string, unknown>[];
+			.all(...toolOwnerIds, input.messageId) as Record<string, unknown>[];
 		if (rawTools.length > 10000)
 			throw new DbReadError("DB_READ_BUDGET", "Recall message tool count exceeds budget");
 		const tools: NonNullable<RecallMessagePage["toolCalls"]> = rawTools.map((tool) => ({
@@ -766,8 +783,12 @@ export function* recallToolCallListQueries(
 	const refs = yield* recallEffectiveRefsQueries(input.narratorId, postgres);
 	const lineageIds = refs.lineageIds.length ? refs.lineageIds : [input.narratorId];
 	const refSource = refs.ownOnly ? "narrator_message_refs" : "effective_recall_refs";
+	const lineagePlaceholders = lineageIds.map(() => "?").join(",");
+	const ownerPredicate = caps.hasOwnerNarratorId
+		? `(tc.narrator_id IN (${lineagePlaceholders}) OR tc.narrator_id = m.narrator_id)`
+		: `tc.narrator_id IN (${lineagePlaceholders})`;
 	const where: string[] = [
-		`tc.narrator_id IN (${lineageIds.map(() => "?").join(",")})`,
+		ownerPredicate,
 		...(refs.ownOnly ? ["r.narrator_id = ?", "(SELECT valid FROM recall_lineage_guard)"] : []),
 	];
 	const params: RecallQuery["params"] = [
@@ -836,7 +857,7 @@ export function* recallToolCallListQueries(
 	const summarySelect = postgres
 		? "CASE WHEN coalesce(octet_length(tc.input_json::text), 0) <= 65536 THEN tc.input_json::text END AS recall_summary_input, coalesce(octet_length(tc.input_json::text), 0) > 65536 AS recall_summary_oversized"
 		: sqliteToolSummarySelects("tc");
-	const selectSql = `SELECT tc.id, tc.tool_use_id, tc.tool_name, tc.status, tc.message_id, r.seq, tc.created_at, tc.duration_ms, substr(tc.error_message, 1, 240) AS error_message, ${pathCol}, coalesce(length(tc.input_json${postgres ? "::text" : ""}), 0) AS input_chars, coalesce(length(tc.output_json${postgres ? "::text" : ""}), 0) AS output_chars, ${summarySelect} FROM narrator_tool_calls tc JOIN ${refSource} r ON r.message_id = tc.message_id WHERE ${where.join(" AND ")} ORDER BY tc.created_at DESC, tc.id DESC LIMIT ?`;
+	const selectSql = `SELECT tc.id, tc.tool_use_id, tc.tool_name, tc.status, tc.message_id, r.seq, tc.created_at, tc.duration_ms, substr(tc.error_message, 1, 240) AS error_message, ${pathCol}, coalesce(length(tc.input_json${postgres ? "::text" : ""}), 0) AS input_chars, coalesce(length(tc.output_json${postgres ? "::text" : ""}), 0) AS output_chars, ${summarySelect} FROM narrator_tool_calls tc JOIN ${refSource} r ON r.message_id = tc.message_id JOIN narrator_messages m ON m.id = r.message_id WHERE ${where.join(" AND ")} ORDER BY tc.created_at DESC, tc.id DESC LIMIT ?`;
 	const guarded = guardRecallEffectiveRefsQuery(
 		refs,
 		selectSql,
@@ -990,8 +1011,11 @@ export function* recallOverviewQueries(
 		messageCount: Number(row.message_count ?? 0),
 		lastMessageAt: (row.last_message_at as string | null) ?? null,
 	}));
+	const toolOwnerPredicate = caps.hasOwnerNarratorId
+		? `(tc.narrator_id IN (${lineagePlaceholders}) OR tc.narrator_id = m.narrator_id)`
+		: `tc.narrator_id IN (${lineagePlaceholders})`;
 	const toolStatRows = yield* effectiveQuery(
-		`SELECT tc.tool_name, count(*) AS total, sum(CASE WHEN tc.status = 'fail' THEN 1 ELSE 0 END) AS failed FROM narrator_tool_calls tc JOIN ${refSource} r ON r.message_id = tc.message_id WHERE ${refWhere} AND tc.narrator_id IN (${lineagePlaceholders}) GROUP BY tc.tool_name ORDER BY total DESC, tc.tool_name ASC LIMIT ${RECALL_LIMITS.maxOverviewTools}`,
+		`SELECT tc.tool_name, count(*) AS total, sum(CASE WHEN tc.status = 'fail' THEN 1 ELSE 0 END) AS failed FROM narrator_tool_calls tc JOIN ${refSource} r ON r.message_id = tc.message_id JOIN narrator_messages m ON m.id = r.message_id WHERE ${refWhere} AND ${toolOwnerPredicate} GROUP BY tc.tool_name ORDER BY total DESC, tc.tool_name ASC LIMIT ${RECALL_LIMITS.maxOverviewTools}`,
 		[...refParams, ...lineageIds],
 		"total DESC, tool_name ASC",
 	);
@@ -1021,7 +1045,7 @@ export function* recallOverviewQueries(
 		}
 	}
 	const askRows = yield* effectiveQuery(
-		`SELECT tc.tool_use_id, tc.message_id, r.seq, tc.created_at, ${postgres ? "NULL AS question_header" : "substr(CASE WHEN json_valid(tc.input_json) THEN json_extract(tc.input_json, '$.questions[0].header') END, 1, 100) AS question_header"} FROM narrator_tool_calls tc JOIN ${refSource} r ON r.message_id = tc.message_id WHERE ${refWhere} AND tc.narrator_id IN (${lineagePlaceholders}) AND tc.tool_name = 'AskUserQuestion' ORDER BY r.seq DESC, tc.created_at DESC LIMIT 10`,
+		`SELECT tc.tool_use_id, tc.message_id, r.seq, tc.created_at, ${postgres ? "NULL AS question_header" : "substr(CASE WHEN json_valid(tc.input_json) THEN json_extract(tc.input_json, '$.questions[0].header') END, 1, 100) AS question_header"} FROM narrator_tool_calls tc JOIN ${refSource} r ON r.message_id = tc.message_id JOIN narrator_messages m ON m.id = r.message_id WHERE ${refWhere} AND ${toolOwnerPredicate} AND tc.tool_name = 'AskUserQuestion' ORDER BY r.seq DESC, tc.created_at DESC LIMIT 10`,
 		[...refParams, ...lineageIds],
 		"seq DESC, created_at DESC",
 	);

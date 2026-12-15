@@ -77,7 +77,16 @@ export function readRecallMessagePg(
 					"DB_READ_BUDGET",
 					"Recall body or metadata exceeds its source budget",
 				);
-			const lineageIds = refs.lineageIds.length ? refs.lineageIds : [input.narratorId];
+			const ownerId =
+				typeof row.senderOwnerNarratorId === "string" && row.senderOwnerNarratorId
+					? row.senderOwnerNarratorId
+					: null;
+			const lineageIds = [
+				...new Set([
+					...(refs.lineageIds.length ? refs.lineageIds : [input.narratorId]),
+					...(ownerId ? [ownerId] : []),
+				]),
+			];
 			const lineagePlaceholders = lineageIds.map((_, i) => `$${i + 1}`).join(",");
 			const messageParam = `$${lineageIds.length + 1}`;
 			const tools = await pg.unsafe(

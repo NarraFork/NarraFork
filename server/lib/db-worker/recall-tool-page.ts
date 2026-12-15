@@ -259,22 +259,22 @@ export function readRecallToolCallPage(
 					}
 				}
 				const refs = step.value;
-				const ancestors = refs.lineageIds.slice(1);
-				if (ancestors.length > 0) {
-					const placeholders = ancestors.map(() => "?").join(",");
-					const matchStmt = database.prepare(
-						`${refs.cte} SELECT tc.id FROM narrator_tool_calls tc JOIN effective_recall_refs r ON r.message_id = tc.message_id WHERE tc.tool_use_id = ? AND tc.narrator_id IN (${placeholders}) LIMIT 1`,
-					);
-					let matched: { id: string } | null;
-					try {
-						matched = matchStmt.get(...refs.params, input.toolCallId, ...ancestors) as {
-							id: string;
-						} | null;
-					} finally {
-						matchStmt.finalize();
-					}
-					if (matched) row = loadDirect("WHERE tc.id = ? LIMIT 1", [matched.id]);
+				const refSource = refs.ownOnly ? "narrator_message_refs" : "effective_recall_refs";
+				const matchSql = `${refs.cte} SELECT tc.id FROM narrator_tool_calls tc JOIN ${refSource} r ON r.message_id = tc.message_id JOIN narrator_messages m ON m.id = r.message_id WHERE tc.tool_use_id = ? AND tc.narrator_id = m.narrator_id${refs.ownOnly ? " AND r.narrator_id = ? AND (SELECT valid FROM recall_lineage_guard)" : ""} LIMIT 1`;
+				const matchStmt = database.prepare(matchSql);
+				let matched: { id: string } | null;
+				try {
+					matched = matchStmt.get(
+						...refs.params,
+						input.toolCallId,
+						...(refs.ownOnly ? [input.narratorId] : []),
+					) as {
+						id: string;
+					} | null;
+				} finally {
+					matchStmt.finalize();
 				}
+				if (matched) row = loadDirect("WHERE tc.id = ? LIMIT 1", [matched.id]);
 			}
 		}
 		if (!row) return null;
@@ -389,33 +389,31 @@ export async function readRecallToolCallPagePg(
 				}
 				if (lineageOk && step.done) {
 					const refs = step.value;
-					const ancestors = refs.lineageIds.slice(1);
-					if (ancestors.length > 0) {
-						const placeholders = ancestors.map(() => "?").join(",");
-						const ancestorSource = `WITH matched AS MATERIALIZED (
-							SELECT tc.id FROM narrator_tool_calls tc JOIN effective_recall_refs r ON r.message_id = tc.message_id
-							WHERE tc.tool_use_id = ? AND tc.narrator_id IN (${placeholders}) LIMIT 1
-						), source AS MATERIALIZED (
-							SELECT ${COLUMNS}, tc.input_json::text AS input_json, tc.output_json::text AS output_json,
-							q.questions_json::text AS questions_json, q.answers_json::text AS answers_json,
-							${sizeExpression} + 1024 AS source_bytes, ${metadataBytes} AS metadata_bytes ${FROM}
-							JOIN matched ON matched.id = tc.id
-						), admitted AS MATERIALIZED (
-							SELECT * FROM source WHERE source_bytes <= ${SOURCE_BYTES} AND metadata_bytes <= ${RESULT_BYTES}
-						) SELECT admitted.*, source.source_bytes, source.metadata_bytes
-						FROM source LEFT JOIN admitted ON admitted.id = source.id`;
-						const guarded = guardRecallEffectiveRefsQuery(refs, ancestorSource, [
-							input.toolCallId,
-							...ancestors,
-						]);
-						let idx = 0;
-						const ancestorRows = await pg.unsafe(
-							guarded.sql.replace(/\?/g, () => `$${++idx}`),
-							guarded.params,
-						);
-						taskCheck();
-						row = unwrapRecallEffectiveRefsRows(ancestorRows as Record<string, unknown>[])[0];
-					}
+					const refSource = refs.ownOnly ? "narrator_message_refs" : "effective_recall_refs";
+					const ancestorSource = `WITH matched AS MATERIALIZED (
+						SELECT tc.id FROM narrator_tool_calls tc JOIN ${refSource} r ON r.message_id = tc.message_id
+						JOIN narrator_messages m ON m.id = r.message_id
+						WHERE tc.tool_use_id = ? AND tc.narrator_id = m.narrator_id${refs.ownOnly ? " AND r.narrator_id = ? AND (SELECT valid FROM recall_lineage_guard)" : ""} LIMIT 1
+					), source AS MATERIALIZED (
+						SELECT ${COLUMNS}, tc.input_json::text AS input_json, tc.output_json::text AS output_json,
+						q.questions_json::text AS questions_json, q.answers_json::text AS answers_json,
+						${sizeExpression} + 1024 AS source_bytes, ${metadataBytes} AS metadata_bytes ${FROM}
+						JOIN matched ON matched.id = tc.id
+					), admitted AS MATERIALIZED (
+						SELECT * FROM source WHERE source_bytes <= ${SOURCE_BYTES} AND metadata_bytes <= ${RESULT_BYTES}
+					) SELECT admitted.*, source.source_bytes, source.metadata_bytes
+					FROM source LEFT JOIN admitted ON admitted.id = source.id`;
+					const guarded = guardRecallEffectiveRefsQuery(refs, ancestorSource, [
+						input.toolCallId,
+						...(refs.ownOnly ? [input.narratorId] : []),
+					]);
+					let idx = 0;
+					const ancestorRows = await pg.unsafe(
+						guarded.sql.replace(/\?/g, () => `$${++idx}`),
+						guarded.params,
+					);
+					taskCheck();
+					row = unwrapRecallEffectiveRefsRows(ancestorRows as Record<string, unknown>[])[0];
 				}
 			}
 			if (!row) return null;
