@@ -38,10 +38,11 @@ anchors:
   - server/services/revert-planner-local-access.ts
   - server/services/revert-planner-service.ts
   - server/services/revert-transaction-manifest-worker.ts
+  - server/services/revert-selection-completeness.ts
   - server/services/revert-transaction-worker-protocol.ts
   - server/services/revert-transaction-worker.ts
 status: draft
-verified_at: cf135939ebf92132d5a03bc18cf391d612c36614
+verified_at: d154cdfbc846d697f536b157d71b9e7faccdf145
 ---
 # 回退与文件历史
 
@@ -59,7 +60,7 @@ verified_at: cf135939ebf92132d5a03bc18cf391d612c36614
 - Tree 快照（整树内容哈希、Bash 观测、编辑预览、写入认领）不在本节点，见 [Tree 快照](tree-snapshots.md)。
 
 - 远程设备的历史是另一套：`narrator_file_snapshots` 存每个 (叙述者, 设备, 路径) 的“首次写前原文”（`file-snapshot-service.ts:ensureFileSnapshot`，已有则不覆盖），`file-state-rebuild.ts` 从快照出发回放成功的 Write/Edit 工具调用重建当前内容，回放与记录不一致抛 `ReplayDivergedError`；本机设备（`local`）不走它（`isFileHistoryEnabledForDevice`）。调用点之一是 `GET /api/narrators/:id/permission-file-preview`（`routes/narrators.ts`）：启用历史的设备用 `rebuildDeviceFileState` 算当前内容，其余设备另行安全读取。回退事务能否用这套快照恢复远程文件：未核实。
-- 后端分工：预览编排与历史选择只有 SQLite 实现（`revert-planner-service.ts`、`revert-selection-service.ts`，后者含 `rowid` 键集扫描与 worker 侧收集器）；计划与日志存储另有 PG 对应实现（`postgres-revert-plan-store.ts`、`postgres-revert-journal-store.ts`），但上层编排仍为 SQLite。`file-change-reversal.ts` 把已落的 effect 转成反向操作输入（v3 用操作日志序号排序，旧记录保留记录顺序）。清单校验在 Worker 里（`revert-transaction-manifest-worker.ts`、`revert-transaction-worker-protocol.ts`、`revert-transaction-worker.ts`）。
+- 后端分工：预览编排与历史选择只有 SQLite 实现（`revert-planner-service.ts`、`revert-selection-service.ts`，后者含 `rowid` 键集扫描与 worker 侧收集器）；计划与日志存储另有 PG 对应实现（`postgres-revert-plan-store.ts`、`postgres-revert-journal-store.ts`），但上层编排仍为 SQLite。`file-change-reversal.ts` 把已落的 effect 转成反向操作输入（v3 用操作日志序号排序，旧记录保留记录顺序）。清单校验在 Worker 里（`revert-transaction-manifest-worker.ts`、`revert-transaction-worker-protocol.ts`、`revert-transaction-worker.ts`）；Worker 用的快照完整性判定 `isSnapshotSelectionComplete` 在纯模块 `revert-selection-completeness.ts`（选择服务再导出），不把选择服务及其设置/读池依赖带进 Worker。
 - 前端：`frontend/lib/revert-result.ts` 把回退应用响应整理成文件级结果（最多展示 12 个文件细节），`revert-warnings.ts` 把服务端返回的结构化建议码与计数翻成本地化文案，供回退对话框、删除预览页和 toast 共用。
 
 ## 从哪读起
