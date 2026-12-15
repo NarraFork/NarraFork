@@ -705,6 +705,8 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/services/narrator-export.ts": ["handle"],
 	"server/services/session-interchange/export.ts": ["handle"],
 	"server/services/narrator-turns.ts": ["handle", "sqliteCatalog"],
+	// The deleted-session purge shards its deletes on the native connection (SQLite-only).
+	"server/services/narrator-purge.ts": ["handle"],
 	// Lazy refs must reject an ambient native transaction before any async page preparation.
 	"server/services/narrator-refs-backfill.ts": ["nativeClient", "blobFn"],
 	"server/services/narrator-service.ts": ["blobFn"],
