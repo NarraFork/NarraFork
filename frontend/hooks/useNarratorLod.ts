@@ -16,9 +16,8 @@ const storageKey = (narratorId: string) => `narrafork_lod:${narratorId}`;
  * v1 was a 1..6 scale. v2 dropped the old L3 (the "tool calls ×N summary block"
  * level, which read as neither folded nor detailed) and renumbered to 1..5.
  * v3 appended an L6 ("all rounds expanded").
- * v4 removes that appended L6 again: round folding is now an independent switch
- * (`narrafork_round_folding`) rather than a step on the scale, so the scale is
- * back to upstream's five steps and a stored 6 has to come down to 5.
+ * v4 removes that appended L6 again, so the scale is back to upstream's five
+ * steps and a stored 6 has to come down to 5.
  */
 const SCHEMA_KEY = "narrafork_lod_schema";
 const SCHEMA_VERSION = 4;

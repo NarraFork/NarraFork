@@ -88,9 +88,9 @@ describe("LOD scale parity (two definitions, one scale)", () => {
 		}
 	});
 
-	test("与上游一致的 1..5（整轮折叠不再是最高档）", () => {
+	test("与上游一致的 1..5（没有附加的第 6 档）", () => {
 		// 曾经为了「不折整轮」在第 6 档硬加了一个全展开档，结果档位比上游多一档、
-		// 且 L5 想折叠没得折。折叠现在是独立开关，档位回到上游的 1..5。
+		// 档位回到上游的 1..5，不能再加回去。
 		expect(frontendMax()).toBe(5);
 		expect(sharedUnionMax()).toBe(5);
 	});

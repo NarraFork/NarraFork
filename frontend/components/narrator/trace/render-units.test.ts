@@ -945,14 +945,14 @@ describe("groupRenderUnits (L1/L2 unified activity fold)", () => {
 	});
 });
 
-// ── 整轮折叠：轮首不能被吸进 activity 单元 ──────────────────────────────────
+// ── 轮首不能被吸进 activity 单元 ──────────────────────────────────
 
-describe("轮首保持独立 segment（整轮折叠前提）", () => {
+describe("轮首保持独立 segment（导航轨跳转前提）", () => {
 	/**
 	 * 子代理派发任务的那条 user 消息带一个结构化 `system_injection` 块。
 	 * `compactAuxiliaryContent` 会把它视作 auxiliary 内容 —— 于是一条**用户消息**
-	 * 被拆成 activity 的一部分，顶层 spec 序列里再也没有轮首，整轮折叠与导航轨
-	 * 同时失效（实测：LOD ≤2 的子代理会话里连气泡都消失了）。
+	 * 被拆成 activity 的一部分，顶层 spec 序列里再也没有轮首，导航轨
+	 * 跳不到它（实测：LOD ≤2 的子代理会话里连气泡都消失了）。
 	 */
 	const taskRow = (): NarratorMsg =>
 		rowWithElements(

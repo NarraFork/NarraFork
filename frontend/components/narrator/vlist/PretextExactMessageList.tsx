@@ -42,9 +42,7 @@ import { notifications } from "@mantine/notifications";
 import { messageBody } from "@shared/narrator-blocks/message-blocks";
 import type { NarratorRound, NarratorRoundsPage } from "@shared/narrator-rounds";
 import { resolveVisibleWindow } from "@shared/pretext-layout";
-import type { MeasuredElement } from "@shared/pretext-layout/prepared-block";
 import { liveTailSignature } from "@shared/pretext-layout/reasoning-live-tail";
-import type { ElementSpec } from "@shared/pretext-layout/segment-adapter";
 import { findLatestTeamStatusKey } from "@shared/pretext-layout/team-status-notice";
 import type { ToolCappedDetail } from "@shared/pretext-layout/tool-detail";
 import { normalizeSubagentToolInputSummary } from "@shared/subagent-tool-summary";
@@ -114,16 +112,12 @@ import type { InlinePermissionData } from "./measure/measure-permission";
 import type { MeasuredSubagent } from "./measure/measure-subagent";
 import { type MeasuredToolCall, toolCardInnerWidth } from "./measure/measure-tool-call";
 import type { MeasuredCollapsibleTrace } from "./measure/measure-tool-run";
-import { isStreamingKey } from "./measure-cache";
 import type { RenderLod } from "./prepared-block";
 import {
 	ReasoningTranslationVisibilityContext,
 	useReasoningTranslationVisibility,
 } from "./reasoning-translation-visibility";
-import { measureElement } from "./registry";
 import { resolveRenderExtra } from "./render-registry";
-import { formatRoundFoldTitle } from "./round-group-compose";
-import { roundHeadMessageId } from "./round-head-key";
 import type { RoundRailLabels } from "./round-rail/RoundRail";
 import { RoundRail } from "./round-rail/RoundRail";
 import {
@@ -191,7 +185,6 @@ import {
 	sourceIdsForItem,
 } from "./vlist-exact-layout";
 import {
-	foldedChildInteractionSig,
 	ownerRequestKey,
 	type RowInteraction,
 	type RowToggles,
@@ -202,8 +195,6 @@ import {
 	rowInteractionSig,
 	rowSelectionBlockIds,
 	sameRowInteraction,
-	TOGGLEABLE_CARD_KINDS,
-	TRACE_KINDS,
 	TRACE_ROW_INTERACTION_KINDS,
 } from "./vlist-exact-row-state";
 import {
@@ -595,17 +586,8 @@ export const PretextExactMessageList = memo(
 			// gates the streaming tail's per-grapheme fade-in. Reactive so toggling the
 			// setting takes effect without a reload.
 			const [advancedAnim] = useLocalPref("narrafork_advanced_anim");
-			// 整轮折叠开关（外观设置里的「折叠已完成的轮次」，默认开）。Reactive：
-			// 切换后立刻重建文档，不需要刷新。
-			const [roundFoldingEnabled] = useLocalPref("narrafork_round_folding");
 			/**
-			 * 后端轮次索引：折叠条的**时长唯一来源**。
-			 *
-			 * 不从被折叠元素上取时间 —— 实测那条路走不通：折叠区间里只有用户气泡带
-			 * `createdAt`，工具卡的 data 不带时间戳，最终回复是 markdown（data 就是一个
-			 * 纯字符串）。于是「轮首 → 收尾」两端永远取不齐，折叠条只剩光秃秃的「已处理」。
-			 *
-			 * 后端已经算好了每一轮的 `startedAt / repliedAt`（一条聚合 SQL），直接用它。
+			 * 后端轮次索引：导航轨的数据源（每一轮的首条消息、seq 与摘要）。
 			 */
 			const [roundsSeed, setRoundsSeed] = useState<{
 				narratorId: string;
@@ -630,23 +612,6 @@ export const PretextExactMessageList = memo(
 				narratorId,
 				roundIndexEnabled,
 			);
-			/** 轮首消息 id → 本轮用量（时长 + token）。按 messageId 对：spec 上没有 seq。 */
-			const roundUsageByMessageId = useMemo(() => {
-				const map = new Map<string, { durationMs?: number; tokens?: number }>();
-				for (const round of indexedRounds) {
-					const durationMs =
-						typeof round.startedAt === "number" && typeof round.repliedAt === "number"
-							? round.repliedAt - round.startedAt
-							: undefined;
-					const entry: { durationMs?: number; tokens?: number } = {};
-					if (typeof durationMs === "number" && durationMs > 0) entry.durationMs = durationMs;
-					if (typeof round.tokens === "number" && round.tokens > 0) entry.tokens = round.tokens;
-					if (entry.durationMs !== undefined || entry.tokens !== undefined) {
-						map.set(round.messageId, entry);
-					}
-				}
-				return map;
-			}, [indexedRounds]);
 			/**
 			 * 导航轨的「当前轮」—— 视口顶部那条消息属于哪一轮。
 			 *
@@ -1081,119 +1046,6 @@ export const PretextExactMessageList = memo(
 			const [heightOverrides, setHeightOverrides] = useState<ReadonlyMap<string, number>>(
 				() => new Map(),
 			);
-			/**
-			 * 整轮折叠条的**盒内预览**集合（轮首 spec 的 key）。
-			 *
-			 * 两级展开的第一级：内容在折叠条盒子里渲染，高度靠实测覆盖。
-			 * 第二级（pinned）见 `roundPinnedOpen`。
-			 */
-			const [roundPreviewOpen, setRoundPreviewOpen] = useState<ReadonlySet<string>>(
-				() => new Set(),
-			);
-			/**
-			 * 已「提升为完整行」的轮（轮首 spec 的 key）。
-			 *
-			 * 这些轮不合成折叠条，整轮回到内联 —— 每个元素都是正常行，拿到完整
-			 * 交互与虚拟化。它是 buildOptions 的输入（会重建文档）。
-			 */
-			const [roundPinnedOpen, setRoundPinnedOpen] = useState<ReadonlySet<string>>(() => new Set());
-			// 换会话时清空折叠展开态与子元素元数据缓存，避免跨会话残留。
-			// biome-ignore lint/correctness/useExhaustiveDependencies: narratorId is the switch signal
-			useEffect(() => {
-				setRoundPreviewOpen(new Set());
-				setRoundPinnedOpen(new Set());
-				foldedChildMetaRef.current.clear();
-			}, [narratorId]);
-			const onToggleRoundPreview = useCallback((roundKey: string) => {
-				if (!roundKey) return;
-				setRoundPreviewOpen((prev) => {
-					const next = new Set(prev);
-					if (next.has(roundKey)) next.delete(roundKey);
-					else next.add(roundKey);
-					return next;
-				});
-			}, []);
-			const onPromoteRound = useCallback((roundKey: string) => {
-				if (!roundKey) return;
-				// 提升时顺带退出预览：否则重建后这一轮虽然内联了，残留的预览记录会
-				// 让它在将来又被折回去时直接以预览态出现。
-				setRoundPreviewOpen((prev) => {
-					if (!prev.has(roundKey)) return prev;
-					const next = new Set(prev);
-					next.delete(roundKey);
-					return next;
-				});
-				setRoundPinnedOpen((prev) => new Set(prev).add(roundKey));
-			}, []);
-			/**
-			 * 折叠配置的**稳定引用**。
-			 *
-			 * 它的每一项都是重建文档的输入，而 `usePretextDocument` 把整个对象放进
-			 * `useMemo` 依赖 —— 每次渲染造一个新字面量会让它判定「变了」→ 重建 →
-			 * 再渲染 → 又是新对象，直接撞上 React #185（Maximum update depth）。
-			 * 三个谓词也一并固定，理由相同。
-			 */
-			const roundFoldOptions = useMemo(
-				() => ({
-					enabled: roundFoldingEnabled,
-					// 子代理的切轮判据不同（它的「用户」消息是父代理派发的任务）。
-					isSubagent,
-					expandedRoundKeys: roundPinnedOpen,
-					previewRoundKeys: roundPreviewOpen,
-					isLiveSpec: (spec: {
-						kind?: string;
-						key?: string;
-						opts?: { streamingContent?: unknown };
-						data?: unknown;
-					}) => {
-						// 流式正文（markdown）的 data 是纯字符串，流式状态记在 opts.streamingContent
-						// 或合成流式行 key 上；必须先检查这两者，否则工具跑完刚出正文就被折起。
-						if (spec.opts?.streamingContent === true) return true;
-						if (typeof spec.key === "string" && isStreamingKey(spec.key)) return true;
-						const data = spec.data as {
-							isStreaming?: unknown;
-							status?: unknown;
-							kind?: unknown;
-						} | null;
-						if (!data || typeof data !== "object") return false;
-						if (data.isStreaming === true) return true;
-						// 待回答的顺路提问（ask-in-passing）把状态记在 `data.kind`；折起来读者就填不了表单。
-						if (spec.kind === "ask-in-passing" && data.kind === "pending") return true;
-						const status = data.status;
-						return (
-							status === "running" ||
-							status === "pending" ||
-							status === "queued" ||
-							status === "initializing"
-						);
-					},
-					readDuration: (spec: { key?: string }) => {
-						const messageId = roundHeadMessageId(spec.key);
-						if (messageId === null) return undefined;
-						return roundUsageByMessageId.get(messageId)?.durationMs;
-					},
-					readTokens: (spec: { key?: string }) => {
-						const messageId = roundHeadMessageId(spec.key);
-						if (messageId === null) return undefined;
-						return roundUsageByMessageId.get(messageId)?.tokens;
-					},
-					buildTitle: ({
-						durationMs,
-						tokens,
-					}: {
-						durationMs: number | undefined;
-						tokens: number | undefined;
-					}) => formatRoundFoldTitle(t("roundFoldDone"), durationMs, tokens),
-				}),
-				[
-					roundFoldingEnabled,
-					isSubagent,
-					roundPinnedOpen,
-					roundPreviewOpen,
-					roundUsageByMessageId,
-					t,
-				],
-			);
 			// Keys whose row currently hosts a dynamic body (assigned during render from
 			// `dynamicRowKeys` below). Read at report time so a reporter that fires after
 			// its row already reverted to the pure-arithmetic form cannot re-introduce a
@@ -1252,69 +1104,6 @@ export const PretextExactMessageList = memo(
 			const resolveExpanded = useCallback(
 				(key: string) => activeInteraction.expanded.get(key),
 				[activeInteraction],
-			);
-			/**
-			 * 按**当前**交互态重测一个被折进来的元素（整轮折叠的盒内预览）。
-			 *
-			 * 为什么需要：`spec.data.folded` 存的是折叠那一刻的 `measured`，那时读者
-			 * 还没打开卡片，快照是收起态。渲染层形态完全取自 `measured.expanded`，
-			 * 于是点击只翻转 `aria-expanded`、高度纹丝不动。
-			 *
-			 * 顶层元素没这个问题 —— 它们每次交互变化都走「重建 → 重测」。折叠内的
-			 * 元素已从顶层序列移走，那条链路覆盖不到，只能在这里补。
-			 *
-			 * 做法是把 adapter 当初用于**这个 key** 的展开判据重新算一遍，并进
-			 * `opts` 再测：`opened`（读者显式选择）与 `lodUserOverride`（显式覆盖档位
-			 * 默认）正是 measure 层读取的两个输入（见 measure-tool-call 的
-			 * `resolveToolCallOpened`）。
-			 *
-			 * 引用必须稳定（ExactRow 的 memo 逐项比较），所以读 ref 而不是列依赖。
-			 */
-			const remeasureFoldedChild = useCallback(
-				(spec: ElementSpec, measured: MeasuredElement): MeasuredElement | undefined => {
-					const state = activeInteractionRef.current;
-					const key = spec.key;
-					if (!key) return undefined;
-					// 只重测「展开态会改变几何」的种类；其余原样返回，避免无谓重算。
-					if (!TOGGLEABLE_CARD_KINDS.has(spec.kind) && !TRACE_KINDS.has(spec.kind)) {
-						return undefined;
-					}
-					const opened = state.expanded.get(key);
-					const lodUserOverride = state.lodUserOverrides.has(key);
-					const showEarlier = state.showEarlier.has(key);
-					const expandedIndices = state.expandedRows.get(key);
-					// 宽度必须用**内容列宽**——`measured` 上没有它（它在 item 层），传 0
-					// 会让换行计算全部退化，测出来的高度是错的。
-					const width = committedContentWidthRef.current;
-					if (!(width > 0)) return undefined;
-					const opts = {
-						...(spec.opts ?? {}),
-						...(opened === undefined ? {} : { opened }),
-						lodUserOverride,
-						...(showEarlier ? { showEarlier: true } : {}),
-						...(expandedIndices && expandedIndices.size > 0 ? { expandedIndices } : {}),
-					};
-					try {
-						const result = measureElement(spec.kind, spec.data, width, lod, opts);
-						return result;
-					} catch {
-						// 测量失败就退回快照：宁可画收起态，也不要让整行渲染崩掉。
-						return undefined;
-					}
-				},
-				[lod],
-			);
-			/**
-			 * 登记一个被折元素。折叠条每次渲染都会走过它的子元素，这里把 measured 与
-			 * collapsesByLod 记下来，补上顶层序列缺失的那份元数据。
-			 *
-			 * 引用必须稳定（ExactRow 的 memo 逐项比较）。
-			 */
-			const registerFoldedChild = useCallback(
-				(key: string, measured: MeasuredElement, collapsesByLod: boolean) => {
-					foldedChildMetaRef.current.set(key, { measured, collapsesByLod });
-				},
-				[],
 			);
 			const resolveLodUserOverride = useCallback(
 				(key: string) => activeInteraction.lodUserOverrides.has(key),
@@ -1467,25 +1256,6 @@ export const PretextExactMessageList = memo(
 				new Map(),
 			);
 			const collapsesByLodByKeyRef = useRef<Map<string, boolean>>(new Map());
-			/**
-			 * 折叠内元素的元数据：`key → { measured, collapsesByLod }`。
-			 *
-			 * ⚠️ 为什么需要这张表：整轮折叠把轮中的元素从**顶层序列**移走后，它们同时
-			 * 失去了三样东西，而这三样都按顶层 items 建立 ——
-			 *   - `collapsesByLodByKeyRef`（决定点击写 expanded 还是 lodUserOverrides）
-			 *   - `measuredByKeyRef`（`onToggle` 用它算「现在是什么状态」）
-			 *   - `index.itemByKey`（上面两者共同的查找入口）
-			 *
-			 * 于是点了折进去的卡片会写进一个**重建后读不到**的 key：`aria-expanded`
-			 * 翻了，几何却不变（实测 405 次重测里 `opened` 恒为 undefined）。
-			 *
-			 * 这条通道把它们补回来：折叠条渲染时登记自己的子元素，读写都走这里。
-			 * 用 ref 而非 state —— 它只是查找表，登记本身不该触发重渲染；真正的
-			 * 重渲染由交互状态变化（`setInteraction`）驱动。
-			 */
-			const foldedChildMetaRef = useRef<
-				Map<string, { measured: MeasuredElement; collapsesByLod: boolean }>
-			>(new Map());
 			/**
 			 * Fold transition (see vlist-fold-animation.ts).
 			 *
@@ -1798,11 +1568,11 @@ export const PretextExactMessageList = memo(
 					if (cached) return cached;
 					const toggles: RowToggles = {
 						onToggle: () => {
-							// 折叠内元素的 measured 只存在于 `foldedChildMetaRef`（它们不在
-							// 顶层索引里），所以先查那边再看顶层。
-							const measuredNow =
-								foldedChildMetaRef.current.get(key)?.measured ?? measuredByKeyRef.current.get(key);
-							const current = resolveRowOpenState(measuredNow, activeInteractionRef.current, key);
+							const current = resolveRowOpenState(
+								measuredByKeyRef.current.get(key),
+								activeInteractionRef.current,
+								key,
+							);
 							captureFoldBefore(key);
 							// A per-key OVERRIDE of the level's default fold — NOT an LOD step, and the
 							// distinction is load-bearing.
@@ -1830,20 +1600,16 @@ export const PretextExactMessageList = memo(
 							// Which means this branch must NOT be turned into a real level step (nor
 							// gain one alongside the override) without giving the two controllers a
 							// shared cancel boundary. Pinned by vlist-fold-wiring.test.ts.
-							// 折叠内元素不在顶层 map 里，它们的 collapsesByLod 由折叠条登记到
-							// `foldedChildMetaRef`。查不到再退回顶层那张表。
-							const collapsesByLod =
-								foldedChildMetaRef.current.get(key)?.collapsesByLod ??
-								collapsesByLodByKeyRef.current.get(key);
-							if (collapsesByLod === true) {
+							if (collapsesByLodByKeyRef.current.get(key) === true) {
 								setInteraction((prev) => toggleVListLodUserOverride(prev, key));
 							} else {
 								setInteraction((prev) => setVListExpanded(prev, key, !current));
 							}
 						},
 						onToggleItems: () => {
-							const measured = (foldedChildMetaRef.current.get(key)?.measured ??
-								measuredByKeyRef.current.get(key)) as { header?: { opened?: boolean } } | undefined;
+							const measured = measuredByKeyRef.current.get(key) as
+								| { header?: { opened?: boolean } }
+								| undefined;
 							captureFoldBefore(key);
 							setInteraction((prev) =>
 								setVListExpanded(prev, key, !(measured?.header?.opened ?? false)),
@@ -2535,12 +2301,6 @@ export const PretextExactMessageList = memo(
 				lod,
 				keepEmptyReasoningLive: isActive,
 				pinLatestSpecTasks: taskBackend !== "outline",
-				// 整轮折叠：已完成的轮折成一条「已处理」。
-				//
-				// ⚠️ 必须是稳定引用（`roundFoldOptions`），不能在 buildOptions 里写字面量：
-				// usePretextDocument 把 roundFold 放进 useMemo 依赖，新对象会每帧都判定
-				// 「配置变了」→ 重建文档 → 再次渲染 → 新对象……即 React #185（无限更新）。
-				roundFold: roundFoldOptions,
 				labels: vlistLabels,
 				labelsRevision,
 				widthBucket: String(Math.round(contentWidth)),
@@ -3486,12 +3246,6 @@ export const PretextExactMessageList = memo(
 				const keys = new Set<string>();
 				for (const item of semanticItems) {
 					if (!item) continue;
-					// 整轮折叠条处于盒内预览态：它的算术高度只是「头部 + 占位」，真实高度
-					// 只有渲染层量得出来。不进这个集合，预览体就会被算术高度裁掉 —— 那正是
-					// 「点了折叠条打不开」的症状。
-					if (item.spec.kind === "round-group" && item.spec.opts?.open === true) {
-						keys.add(item.spec.key);
-					}
 					// Outline forms are only present while expanded. Removing the slot also
 					// prunes its height override in the same render as the fold.
 					if (outlineAskSlotByKey.has(item.spec.key)) keys.add(item.spec.key);
@@ -5217,29 +4971,11 @@ export const PretextExactMessageList = memo(
 					const revealByLayout = async (messageIds: readonly string[]) => {
 						for (const messageId of messageIds) {
 							if (!messageId) continue;
-							let index = pretextDocumentRef.current.readWindow().index;
+							const index = pretextDocumentRef.current.readWindow().index;
 							const node = viewportRef.current;
 							if (!index || !node) return false;
-							let itemIndex = jumpTargetItemIndex(index, messageId);
+							const itemIndex = jumpTargetItemIndex(index, messageId);
 							if (itemIndex == null) continue;
-							// 若目标消息当前被折进 `round-group`，先将该轮提升为完整行，
-							// 等重建完成后再定位到真正的目标行。
-							if (index.manifest.items[itemIndex]?.kind === "round-group") {
-								const foldedItem = renderItemsRef.current[itemIndex];
-								const roundKey = (foldedItem?.spec.data as { roundKey?: string } | undefined)
-									?.roundKey;
-								if (roundKey) {
-									onPromoteRound(roundKey);
-									await waitAnimationFrame();
-									if (cancelled()) return false;
-									await waitAnimationFrame();
-									if (cancelled()) return false;
-									index = pretextDocumentRef.current.readWindow().index;
-									if (!index) return false;
-									itemIndex = jumpTargetItemIndex(index, messageId);
-									if (itemIndex == null) continue;
-								}
-							}
 							// Already mounted: reveal in place, no intermediate scroll write.
 							const itemKey = index.manifest.items[itemIndex]?.itemKey;
 							const mounted =
@@ -5381,7 +5117,6 @@ export const PretextExactMessageList = memo(
 					t,
 					getSmoothFollower,
 					writeScrollTop,
-					onPromoteRound,
 					dataSource?.fetchPage,
 					dataSource?.fetchToolDetail,
 					dataSource?.locateMessage,
@@ -5988,14 +5723,8 @@ export const PretextExactMessageList = memo(
 						sourceIds,
 						// Height-neutral live tails and closing cards still advance this
 						// signature, even when the measured object is a cache hit.
-						interactionSig: `${rowInteractionSig(activeInteraction, item.spec.key)}|${contentView.rowSig(item.spec.key)}|${liveTailSignature(item.spec.data)}|${closingRowSig(closingRows, item.spec.key)}${foldedChildInteractionSig(item.spec, activeInteraction)}`,
+						interactionSig: `${rowInteractionSig(activeInteraction, item.spec.key)}|${contentView.rowSig(item.spec.key)}|${liveTailSignature(item.spec.data)}|${closingRowSig(closingRows, item.spec.key)}`,
 						toggles: getRowToggles(item.spec.key),
-						// 整轮折叠里被折进去的元素要各自的 toggles，否则它们点不开。
-						getTogglesForKey: getRowToggles,
-						// 并且要按各自当前的展开态重测几何，否则点开了也不长高。
-						remeasureFoldedChild,
-						// 折子元素不在顶层序列里，元数据要由折叠条登记回来。
-						registerFoldedChild,
 						resolveToolDetailStatus:
 							item.spec.kind === "communication-bubble" ? resolveToolDetailStatus : undefined,
 						renderLabels,
@@ -6029,10 +5758,6 @@ export const PretextExactMessageList = memo(
 						onUnknownHeight: isDynamicRow
 							? getUnknownHeightReporter(item.spec.key, item.contentWidth ?? contentWidth)
 							: undefined,
-						// 整轮折叠条的两级展开（见 ExactRowProps 的对应说明）。
-						roundPreviewOpen,
-						onToggleRoundPreview,
-						onPromoteRound,
 						specCarryoverActions: resolveSpecCarryoverActions(item, sourceIds, resolveSpecActions),
 						errorNoticeActions: resolveErrorNoticeActions(item, sourceIds, errorNotice.resolve),
 						injectionGuardActions: resolveInterruptGuardActions(
