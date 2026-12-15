@@ -55,7 +55,7 @@ keywords:
   - QueuedMessagesPanel
   - PendingAgentMessagesPanel
 status: draft
-verified_at: e3ed2e22c2ab0f0d5fec531cd1ab3525b711058f
+verified_at: 395f18597c94f880837f743f3c0292ee5cffd92a
 ---
 # 输入框与交互
 
@@ -68,7 +68,7 @@ verified_at: e3ed2e22c2ab0f0d5fec531cd1ab3525b711058f
 - `InlineComposerEditor` 初始化不能只相信逻辑签名：imperative `setDocument/restore` 可能在 `useEditor` 尚返回 null 时已更新 latestRef/signature，但之后创建的真实 doc 仍是初始值。每个新 Editor 实例在接收输入前用一次 `useLayoutEffect` 对比真实 doc 与逻辑签名，必要时将 latestRef 补回真实 view；不重放可能滞后的 controlled prop、不等 onCreate，以免 legacy 恢复后的首次键入丢掉原文本。
 - `@` 建议只在编辑器真实可见且聚焦、mentionQuery 非 null、非命令/历史模式时启用远端候选查询；关闭、隐藏或换搜索立即脱离旧查询、取消旧读且不显示旧结果，不预读完整 named 列表。会话候选的远端读取走下述精确引用候选路径，不并行启动旧 named 建议查询；服务端轻量建议投影的独立契约见[会话外观与状态](../../narrator/lifecycle/session-surface.md)。
 - 未发送附件：图片/文本文件/媒体以 Blob 存 IndexedDB `narrafork-draft-image-attachments`（v3，`draft-image-attachments.ts`）：单文件 ≤20MB，保留 3 天，总量 ≤100MB，记录数 ≤20（中断发送保留的记录 ≤8）；写入同时触发淘汰，读取不续期。
-- 持久化附件比服务端草稿先恢复时，先等布局返回，再收编没有对应富文档的旧附件。归属未确认时不因输入清空已恢复的文件，避免把同图多次出现的布局覆盖成单个节点。
+- 持久化附件比服务端草稿先恢复时，先等布局返回，再收编没有对应富文档的旧附件。归属未确认时不因输入清空已恢复的文件，避免把同图多次出现的布局覆盖成单个节点。`handleSendWithMode` 在创建发送快照前检查 `hasPendingAttachmentLayout`：归属未确认且仍有文件未进入文档时，提示正在恢复并阻止发送，包括服务端读取结束到旧附件收编完成之间的间隙。
 - 可发送判定（`composer-send-gate.ts:hasSendableComposerContent`）：有非空白文本，或有任一附件（图片、文本文件、媒体、文件引用）即可；纯附件草稿是完整一轮。
 - 引用选中文本不是独立字段：作为规范 blockquote 存在于输入文本里（`composer-quotes.ts`，预览取前 36 字符），草稿、队列编辑、失败恢复都当普通文本。
 - 发送（`interaction/use-narrator-send.ts:handleSendWithMode`）按叙述者状态分支：
