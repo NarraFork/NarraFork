@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { isParentSelector } from "@shared/communication-tool";
 import { matchCustomDangerRule } from "@shared/custom-danger-rules";
 import { isGenUiReadAction } from "@shared/gen-ui-tool-policy";
@@ -280,6 +281,17 @@ async function refreshPermissionContextCharacters(
 		throw error;
 	});
 	queueContextCharacterRefresh(narratorId, row?.messageId);
+}
+
+/**
+ * The input columns a permission state write sets: none while the input is still the one the
+ * handler received, which is the one the call's ledger row was recorded with. Setting it again
+ * would serialize a possibly large Write/Edit payload twice and rewrite it unchanged, and
+ * queue a context-character refresh for nothing.
+ */
+function changedInputColumns(received: Record<string, unknown>, input: Record<string, unknown>) {
+	if (input === received || isDeepStrictEqual(input, received)) return null;
+	return { inputJson: input, inputChars: measureSerializedCharacters(input) };
 }
 
 export function isInsideWorktree(cwd: string, filePath: string): boolean {
@@ -4876,6 +4888,7 @@ async function validateOrRepairAskUserQuestionInput(
 	toolUseId: string,
 	input: Record<string, unknown>,
 	permissionToolCallId: string,
+	received: Record<string, unknown>,
 ): Promise<{ deny: PermissionResult } | { repairedInput: Record<string, unknown> }> {
 	const tool = toolRegistry.get("AskUserQuestion");
 
@@ -4885,19 +4898,19 @@ async function validateOrRepairAskUserQuestionInput(
 			toolUseId,
 			message,
 		});
+		const inputColumns = changedInputColumns(received, input);
 		await db
 			.update(narratorToolCalls)
 			.set({
 				status: "fail",
-				inputJson: input,
-				inputChars: measureSerializedCharacters(input),
+				...inputColumns,
 				errorMessage: message,
 				permissionDecidedBy: "auto",
 				permissionDecidedAt: new Date().toISOString(),
 				permissionDecisionReason: "invalid_ask_user_question_input",
 			})
 			.where(and(eq(narratorToolCalls.id, permissionToolCallId)));
-		await refreshPermissionContextCharacters(narratorId, permissionToolCallId);
+		if (inputColumns) await refreshPermissionContextCharacters(narratorId, permissionToolCallId);
 		return { deny: { behavior: "deny", message, rawMessage: true } };
 	};
 
@@ -6405,6 +6418,7 @@ export async function handlePermission(
 			toolUseId,
 			effectiveInput,
 			permissionToolCallId,
+			input,
 		);
 		if ("deny" in askResult) return askResult.deny;
 		effectiveInput = askResult.repairedInput;
@@ -6722,18 +6736,18 @@ export async function handlePermission(
 			summary: danger.summary,
 		});
 
+		const inputColumns = changedInputColumns(input, effectiveInput);
 		await db
 			.update(narratorToolCalls)
 			.set({
 				status: "pending",
-				inputJson: effectiveInput,
-				inputChars: measureSerializedCharacters(effectiveInput),
+				...inputColumns,
 				permissionStartedAt: now,
 				permissionDecisionReason: `Danger reflection: ${danger.summary}`,
 				permissionSuggestions: suggestions,
 			})
 			.where(eq(narratorToolCalls.id, requestId));
-		await refreshPermissionContextCharacters(narratorId, requestId);
+		if (inputColumns) await refreshPermissionContextCharacters(narratorId, requestId);
 		await narratorService.updateStatus(narratorId, "waiting", {
 			substatus: ["reflecting"],
 		});
@@ -7113,17 +7127,17 @@ export async function handlePermission(
 		decisionReason = getToolMessage("planModeSoftDenyAskReason", locale);
 	}
 
+	const inputColumns = changedInputColumns(input, effectiveInput);
 	await db
 		.update(narratorToolCalls)
 		.set({
 			status: "pending",
-			inputJson: effectiveInput,
-			inputChars: measureSerializedCharacters(effectiveInput),
+			...inputColumns,
 			permissionStartedAt: new Date().toISOString(),
 			...(decisionReason ? { permissionDecisionReason: decisionReason } : {}),
 		})
 		.where(eq(narratorToolCalls.id, toolCallId));
-	await refreshPermissionContextCharacters(narratorId, toolCallId);
+	if (inputColumns) await refreshPermissionContextCharacters(narratorId, toolCallId);
 	const pendingExecutionTarget = snapshotExecutionTarget(initialExecutionTarget);
 	if (isRoutedPermissionTool(toolName) && !pendingExecutionTarget) {
 		return {
@@ -7344,6 +7358,7 @@ async function handlePermissionRuleRequest(args: {
 	}
 	const id = binding.toolCallId;
 	const input = prepared.input as Record<string, unknown>;
+	const inputColumns = changedInputColumns(args.input, input);
 	const routing = permissionRoutingIdentity(narratorId, wsTarget, parentToolUseId);
 	const risk: DangerInfo = {
 		severity: "high",
@@ -7364,8 +7379,7 @@ async function handlePermissionRuleRequest(args: {
 			.update(narratorToolCalls)
 			.set({
 				status: "pending",
-				inputJson: input,
-				inputChars: measureSerializedCharacters(input),
+				...inputColumns,
 				permissionStartedAt: new Date().toISOString(),
 				permissionDecisionReason: `Permission rule request: ${input.reason}`,
 				permissionSuggestions: [
@@ -7382,7 +7396,7 @@ async function handlePermissionRuleRequest(args: {
 				],
 			})
 			.where(eq(narratorToolCalls.id, id));
-		await refreshPermissionContextCharacters(narratorId, id);
+		if (inputColumns) await refreshPermissionContextCharacters(narratorId, id);
 	} catch (error) {
 		failPermissionRuleRequest(prepared.requestId, String(error));
 		return { behavior: "deny", message: "Permission rule request persistence failed" };
