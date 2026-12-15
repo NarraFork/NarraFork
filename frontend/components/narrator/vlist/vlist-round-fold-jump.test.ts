@@ -62,6 +62,31 @@ describe("search jump into a finished round's folded text", () => {
 		expect(findFoldedTextJumpRow(rows, ["a1"], "upgrade typescript")?.rowKey).toBe("text-a1-b3");
 	});
 
+	test("every search term beats a later row that only joins words or repeats the start", () => {
+		const rows = [
+			trace([
+				{ key: "text-a1-b0", bodyText: "TypeScript upgrade is ready.", messageId: "a1" },
+				{ key: "text-a1-b1", bodyText: "Schedule an upgrade type script.", messageId: "a1" },
+			]),
+		];
+		expect(findFoldedTextJumpRow(rows, ["a1"], "upgrade typescript")?.rowKey).toBe("text-a1-b0");
+		const long = [
+			trace([
+				{
+					key: "text-a1-b0",
+					bodyText: "Migration done, tests pass, release notes later.",
+					messageId: "a1",
+				},
+				{ key: "text-a1-b1", bodyText: "Migration done tests pass release notes", messageId: "a1" },
+			]),
+		];
+		expect(
+			findFoldedTextJumpRow(long, ["a1"], "migration done tests pass release notes later")?.rowKey,
+		).toBe("text-a1-b0");
+		// A quote whose selection crossed a line break still finds its row.
+		expect(findFoldedTextJumpRow(rows, ["a1"], "TypeScript\nupgrade")?.rowKey).toBe("text-a1-b0");
+	});
+
 	test("leaves the ordinary jump alone without a needle, another message, or no match", () => {
 		expect(findFoldedTextJumpRow(items, ["a1"], undefined)).toBeNull();
 		expect(findFoldedTextJumpRow(items, ["a2"], "Final reply")).toBeNull();

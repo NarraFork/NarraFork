@@ -59,8 +59,18 @@ function wordText(text: string): string {
 	return text.replace(/\s+/gu, " ").toLocaleLowerCase();
 }
 
-/** The needle as one run of text (a quote excerpt, or a search query typed as a phrase). */
-function excerptMatches(text: string, needle: string): boolean {
+/** The whole needle as one run of words (a quote, or a search typed as a phrase). */
+function phraseMatches(text: string, needle: string): boolean {
+	const phrase = wordText(needle).trim();
+	return phrase.length >= 2 && wordText(text).includes(phrase);
+}
+
+/**
+ * The needle's start with all whitespace dropped: a quote whose selection crossed
+ * a line or block break the row's text spells differently. The loosest match, so
+ * it only decides when nothing better does.
+ */
+function compactPrefixMatches(text: string, needle: string): boolean {
 	const probe = compactText(needle).slice(0, NEEDLE_PROBE_CHARS);
 	return probe.length >= 2 && compactText(text).includes(probe);
 }
@@ -86,10 +96,12 @@ function termsMatch(text: string, needle: string): boolean {
 /**
  * The folded text row of one of `messageIds` that shows `needle`.
  *
- * Two shapes of needle reach a jump: a quote excerpt and a search query. A row
- * showing the needle as one run of text wins over any row that only has its terms
- * scattered, wherever the two sit, so an earlier row with the same words in another
- * order never takes a quote's or a phrase's jump from the row that holds it.
+ * Two shapes of needle reach a jump: a quote excerpt and a search query. Rows are
+ * ranked by how strongly they show it, and the first row of the strongest kind
+ * wins wherever it sits: the whole needle as one run of words, then every search
+ * term (word boundaries intact), then the needle's start with whitespace dropped.
+ * So an earlier row with the same words in another order never takes a quote's
+ * jump, and a later row that only joins two words never takes a search's.
  *
  * Needle-only on purpose: without one there is no evidence the reader wants the
  * folded text rather than the message's visible rows, and the ordinary jump
@@ -103,7 +115,8 @@ export function findFoldedTextJumpRow(
 	if (!needle || compactText(needle).length < 2) return null;
 	const ids = new Set(messageIds.filter(Boolean));
 	if (ids.size === 0) return null;
-	let termHit: FoldedTextJumpRow | null = null;
+	const matchers = [phraseMatches, termsMatch, compactPrefixMatches];
+	const best: (FoldedTextJumpRow | null)[] = matchers.map(() => null);
 	for (const item of items) {
 		if (item.spec.kind !== "activity-trace") continue;
 		const rows = (item.spec.data as { items?: readonly FoldedRowLike[] } | null)?.items;
@@ -113,11 +126,13 @@ export function findFoldedTextJumpRow(
 			if (!messageId || !ids.has(messageId) || !row.key) continue;
 			const text = row.bodyText ?? "";
 			const hit = { traceKey: item.spec.key, rowKey: row.key, rowIndex, rowCount: rows.length };
-			if (excerptMatches(text, needle)) return hit;
-			if (!termHit && termsMatch(text, needle)) termHit = hit;
+			if (phraseMatches(text, needle)) return hit;
+			for (const [rank, matches] of matchers.entries()) {
+				if (rank > 0 && !best[rank] && matches(text, needle)) best[rank] = hit;
+			}
 		}
 	}
-	return termHit;
+	return best.find((hit) => hit !== null) ?? null;
 }
 
 /** Open the trace, its earlier range when needed, the row, and the row's full body. */
