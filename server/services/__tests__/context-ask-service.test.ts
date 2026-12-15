@@ -554,6 +554,91 @@ describe("contextAskService", () => {
 		expect(third.executionMode).toBe("primary_cached");
 	});
 
+	test("rejects truncated or tool-calling primary_cached responses instead of reporting success", async () => {
+		narratorService.getById = mock(async () => makeTarget("Compact v1"));
+		narratorService.getContextAskHistorySnapshot = mock(async () =>
+			makeSnapshot([makeMessage(1, "cached"), makeMessage(2, "delta")]),
+		);
+		contextAskService._generate = mock(async () => ({ text: "Complete summary fallback" }));
+
+		const makeIncompleteAnchor = (chat: () => AsyncGenerator<Record<string, unknown>>) => ({
+			adapter: {
+				supportsDiagnosticFork: () => true,
+				isDiagnosticConnectionCurrent: () => true,
+				chat,
+			} as never,
+			provider: "anthropic",
+			capturedAt: Date.now(),
+			contextSummary: "Compact v1",
+			lastMessageId: "m-1",
+			params: {
+				conversationId: "conv-child-1",
+				stickySessionKey: "child-1",
+				content: "prev",
+				model: "claude-sonnet-4-6",
+				cwd: "/tmp",
+				history: [],
+				tools: [],
+				toolResults: [],
+			},
+		});
+
+		// Output hit max_tokens after emitting partial text: auto falls back, explicit fails.
+		contextAskService._getCachedPrefixAnchor = mock(() =>
+			makeIncompleteAnchor(async function* () {
+				yield { text: "Partial answer cut off mid-sentence" };
+				yield { stopReason: "max_tokens" };
+			}),
+		);
+		const autoTruncated = await contextAskService.ask({
+			callerNarratorId: "parent-1",
+			targetNarratorId: "child-1",
+		});
+		expect(autoTruncated.executionMode).toBe("summary_model");
+		expect(autoTruncated.answer).toBe("Complete summary fallback");
+
+		const explicitTruncated = await contextAskService
+			.ask({
+				callerNarratorId: "parent-1",
+				targetNarratorId: "child-1",
+				mode: "primary_cached",
+			})
+			.then(
+				() => null,
+				(error: unknown) => error,
+			);
+		expect(String(explicitTruncated)).toContain("output token limit");
+
+		// Text preamble followed by a tool call: auto falls back, explicit fails.
+		contextAskService._getCachedPrefixAnchor = mock(() =>
+			makeIncompleteAnchor(async function* () {
+				yield { text: "Let me inspect the repository first." };
+				yield {
+					toolUses: [{ id: "tu-1", name: "Read", input: { file_path: "README.md" } }],
+					stopReason: "tool_use",
+				};
+			}),
+		);
+		const autoToolCall = await contextAskService.ask({
+			callerNarratorId: "parent-1",
+			targetNarratorId: "child-1",
+		});
+		expect(autoToolCall.executionMode).toBe("summary_model");
+		expect(autoToolCall.answer).toBe("Complete summary fallback");
+
+		const explicitToolCall = await contextAskService
+			.ask({
+				callerNarratorId: "parent-1",
+				targetNarratorId: "child-1",
+				mode: "primary_cached",
+			})
+			.then(
+				() => null,
+				(error: unknown) => error,
+			);
+		expect(String(explicitToolCall)).toContain("attempted a tool call");
+	});
+
 	test("gives the primary attempt and the summary fallback separate budgets", async () => {
 		narratorService.getById = mock(async () => makeTarget("Compact v1"));
 		narratorService.getContextAskHistorySnapshot = mock(async () =>

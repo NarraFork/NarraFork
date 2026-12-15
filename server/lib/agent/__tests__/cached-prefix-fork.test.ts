@@ -363,6 +363,65 @@ describe("cached-prefix-fork", () => {
 		expect(getCachedPrefixAnchor(id)).toBe(second);
 	});
 
+	test("records stopReason, invalidState, and attemptedToolCall from stream events", async () => {
+		const id = TEST_IDS[1];
+		const anchor = rememberCachedPrefixAnchor(
+			id,
+			makeAdapter({
+				events: [
+					{ text: "Let me check..." },
+					{
+						toolUses: [{ id: "tu-1", name: "Read", input: { file_path: "a.ts" } }],
+						stopReason: "tool_use",
+					},
+				],
+			}),
+			makeParams(),
+			"anthropic",
+			undefined,
+			undefined,
+			SOURCE,
+		);
+		const toolResult = await runCachedPrefixFork({
+			narratorId: id,
+			anchor,
+			kind: "context_brief",
+			prompt: "Brief me",
+			recordApiRequest: false,
+		});
+		expect(toolResult.text).toBe("Let me check...");
+		expect(toolResult.attemptedToolCall).toBe(true);
+		expect(toolResult.stopReason).toBe("tool_use");
+
+		const truncatedAnchor = rememberCachedPrefixAnchor(
+			id,
+			makeAdapter({
+				events: [
+					{ text: "Partial summary" },
+					{
+						stopReason: "max_tokens",
+						invalidState: { reason: "max_tokens", message: "hit max tokens" },
+					},
+				],
+			}),
+			makeParams(),
+			"anthropic",
+			undefined,
+			undefined,
+			SOURCE,
+		);
+		const truncatedResult = await runCachedPrefixFork({
+			narratorId: id,
+			anchor: truncatedAnchor,
+			kind: "context_brief",
+			prompt: "Brief me",
+			recordApiRequest: false,
+		});
+		expect(truncatedResult.stopReason).toBe("max_tokens");
+		expect(truncatedResult.invalidState?.reason).toBe("max_tokens");
+		expect(truncatedResult.attemptedToolCall).toBe(false);
+	});
+
 	test("tryCachedPrefixFork returns null when no usable anchor exists", async () => {
 		const result = await tryCachedPrefixFork({
 			narratorId: "non-existent-narrator-id",

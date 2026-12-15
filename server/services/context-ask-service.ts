@@ -11,6 +11,7 @@ import {
 	runCachedPrefixFork,
 	selectMessagesAfterCachedPrefix,
 } from "../lib/agent/cached-prefix-fork";
+import { isCompletionLimitReason } from "../lib/agent/error-handling";
 import { estimateTokens } from "../lib/agent/estimate-tokens";
 import { generateId, generateShortId } from "../lib/id";
 import { logger } from "../lib/logger";
@@ -530,6 +531,31 @@ async function publishTaskOutcomeWithRetry(
 	}
 }
 
+function incompletePrimaryCachedReason(
+	result: Awaited<ReturnType<typeof runCachedPrefixFork>>,
+): string | null {
+	if (result.attemptedToolCall) {
+		return "Primary cached ContextBrief attempted a tool call instead of answering directly";
+	}
+	if (result.invalidState) {
+		return `Primary cached ContextBrief ended in invalid state (${result.invalidState.reason})`;
+	}
+	const stopReason = result.stopReason?.trim();
+	if (stopReason) {
+		const normalized = stopReason.toLowerCase();
+		if (normalized === "tool_use" || normalized === "tool_calls") {
+			return `Primary cached ContextBrief stopped for tool use (${stopReason})`;
+		}
+		if (isCompletionLimitReason(normalized)) {
+			return `Primary cached ContextBrief hit output token limit (${stopReason})`;
+		}
+		if (normalized === "refusal" || normalized === "content_filter") {
+			return `Primary cached ContextBrief stopped with ${stopReason}`;
+		}
+	}
+	return null;
+}
+
 export const contextAskService = {
 	_generate: summaryGenerate,
 	_getCachedPrefixAnchor: getCachedPrefixAnchor as (
@@ -598,6 +624,10 @@ export const contextAskService = {
 			});
 		} finally {
 			release();
+		}
+		const incompleteReason = incompletePrimaryCachedReason(result);
+		if (incompleteReason) {
+			throw new Error(incompleteReason);
 		}
 		const text = result.text.trim();
 		if (!text) return null;

@@ -125,6 +125,9 @@ export interface CachedPrefixForkResult {
 	credentialId?: string;
 	usage?: ParsedStreamEvent["usage"];
 	contextPercent?: number;
+	stopReason?: string;
+	invalidState?: ParsedStreamEvent["invalidState"];
+	attemptedToolCall?: boolean;
 }
 
 // Retain only recent requests, not another copy of each conversation's large payload.
@@ -387,6 +390,9 @@ export async function runCachedPrefixFork(
 	let usage: ParsedStreamEvent["usage"];
 	let contextPercent: number | undefined;
 	let metering: ParsedStreamEvent["metering"];
+	let stopReason: string | undefined;
+	let invalidState: ParsedStreamEvent["invalidState"];
+	let attemptedToolCall = false;
 	let apiRequestHandle: ApiRequestHandle | null = null;
 
 	if (options.recordApiRequest !== false) {
@@ -412,6 +418,11 @@ export async function runCachedPrefixFork(
 				contextPercent = event.contextUsagePercentage;
 			}
 			if (event.metering) metering = event.metering;
+			if (event.stopReason) stopReason = event.stopReason;
+			if (event.invalidState) invalidState = event.invalidState;
+			if ((event.toolUses && event.toolUses.length > 0) || event.toolUseChunk) {
+				attemptedToolCall = true;
+			}
 
 			if (event.reasoning) {
 				if (firstContentAt === undefined) firstContentAt = Date.now();
@@ -425,6 +436,10 @@ export async function runCachedPrefixFork(
 			}
 		}
 		signal.throwIfAborted();
+		const normalizedStopReason = stopReason?.trim().toLowerCase();
+		if (normalizedStopReason === "tool_use" || normalizedStopReason === "tool_calls") {
+			attemptedToolCall = true;
+		}
 		return {
 			text,
 			reasoning,
@@ -433,6 +448,9 @@ export async function runCachedPrefixFork(
 			credentialId,
 			usage,
 			contextPercent,
+			stopReason,
+			invalidState,
+			attemptedToolCall,
 		};
 	} catch (error) {
 		errorMessage = error instanceof Error ? error.message : String(error);
