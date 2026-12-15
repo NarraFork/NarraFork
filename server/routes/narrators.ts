@@ -319,6 +319,7 @@ import {
 	liveCompactProgress,
 	subscribeLiveCompactProgress,
 } from "../services/compact-live-state";
+import { readContextUpdateDetail } from "../services/context-update-detail";
 import { dependencyService } from "../services/dependency-service";
 import {
 	browseRemoteDirectory,
@@ -5024,6 +5025,18 @@ narratorRoutes.get("/:id/compact/:messageId", async (c) => {
 			if (!signal.aborted) await requireNarratorAccess(c, narratorId, "read");
 		});
 	return c.json(detail);
+});
+
+// What a host `context_update` row told the model: its snapshot's text, for the inspector.
+narratorRoutes.get("/:id/context-updates/:messageId", async (c) => {
+	const narratorId = c.req.param("id");
+	const signal = c.req.raw.signal;
+	try {
+		return c.json(await readContextUpdateDetail(narratorId, c.req.param("messageId"), signal));
+	} finally {
+		// Rechecked after the read, as for the compact detail: access may have changed.
+		if (!signal.aborted) await requireNarratorAccess(c, narratorId, "read");
+	}
 });
 
 export function buildRetryFailedCompactResponse(

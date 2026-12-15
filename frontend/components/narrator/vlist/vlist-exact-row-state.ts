@@ -24,6 +24,7 @@
 
 import type { PlanTreeAction } from "@shared/outline-plan-tree";
 import type { ToolCappedDetail, ToolSectionsDetail } from "@shared/pretext-layout/tool-detail";
+import { type InspectContent, sameInspectContent } from "../content/content-inspect";
 import type { MessageContextMenuActions } from "../message/MessageContextMenuCtx";
 import { makeMessageBlockSelectionId } from "../message/MessageSelectionCtx";
 import type { TraceRowIdentity } from "../trace/trace-row-identity";
@@ -461,8 +462,7 @@ export function sameRowInteraction(a: RowInteraction, b: RowInteraction): boolea
 		!!a.onViewOriginal === !!b.onViewOriginal &&
 		// The inspector's content is derived from the spec; a different injection body
 		// must not inherit a neighbour's "what the model saw" text.
-		a.inspectContent?.text === b.inspectContent?.text &&
-		a.inspectContent?.title === b.inspectContent?.title &&
+		sameInspectContent(a.inspectContent, b.inspectContent) &&
 		// Selection is painted state; a flip must repaint the row.
 		a.selected === b.selected
 	);
@@ -555,9 +555,10 @@ export interface RowInteraction {
 	/**
 	 * Verbatim model-facing content for the "what the model saw" inspector, carried
 	 * by injection-bubble rows (which speak FOR somebody). Read off `spec.data`'s
-	 * `modelFacing`, with the speaker/source label as the inspector's title.
+	 * `modelFacing`, with the speaker/source label as the inspector's title. A context
+	 * update row also names itself, so the inspector reads its full text on open.
 	 */
-	inspectContent?: { title: string; text: string };
+	inspectContent?: InspectContent;
 	/** Message-level selection (chat rooms): outline + modifier-click toggle. */
 	selected?: boolean;
 	onToggleSelect?: (opts: { shiftKey: boolean }) => void;
