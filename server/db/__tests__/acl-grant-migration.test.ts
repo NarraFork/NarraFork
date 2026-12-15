@@ -68,6 +68,8 @@ async function databaseBeforeUnification(): Promise<Database> {
 	db.run("DROP TABLE IF EXISTS acl_grants");
 	db.run("DROP TABLE IF EXISTS acl_events");
 	db.run("DROP INDEX IF EXISTS idx_projects_owner");
+	// Added later (0275) on the column this rewind removes.
+	db.run("DROP INDEX IF EXISTS idx_projects_owner_user");
 	db.run("ALTER TABLE projects DROP COLUMN visibility");
 	db.run("ALTER TABLE projects DROP COLUMN owner_user_id");
 	db.run("ALTER TABLE knowledge_collections DROP COLUMN inherit_project_gate");

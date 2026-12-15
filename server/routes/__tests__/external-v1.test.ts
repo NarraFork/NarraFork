@@ -2097,6 +2097,7 @@ describe("External v1 layered message detail", () => {
 				toolName,
 				inputJson: { file_path: `/private/${secret}`, content: secret },
 				outputJson: marker,
+				outputCleared: true,
 				status: "success",
 				createdAt: new Date().toISOString(),
 			});

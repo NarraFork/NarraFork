@@ -6,7 +6,8 @@
  * counts. Its `content_json` still counts too (the compatibility projection), and flipping the
  * format alone counts for nothing. Block rows of a legacy envelope never count. A tool
  * block's phase follows its newest ledger attempt. v3: a state-only write (it moves
- * `state_revision`) neither counts nor queues a sync (§5.4).
+ * `state_revision`) neither counts nor queues a sync (§5.4). v4: a tombstoned holder
+ * (`narrators.deleted_at`) is never bumped.
  */
 
 import { beforeEach, describe, expect, test } from "bun:test";
@@ -146,6 +147,29 @@ describe("model-history v2 triggers", () => {
 		expect(
 			bumps(() => sqlite.run("UPDATE narrators SET title = 'Unrelated' WHERE id = 'other'")),
 		).toBe(false);
+	});
+
+	test("v4: a deleted (tombstoned) holder is never bumped; a live reader still is", () => {
+		// The purge job deletes a tombstone's history row by row; none of it may write the
+		// tombstone's own row, while a session that still reads a message keeps counting.
+		envelope("m1", 2, "assistant");
+		sqlite.run(
+			"INSERT INTO narrator_message_refs (id, narrator_id, message_id, seq) VALUES ('ref-fork-m1', 'fork', 'm1', 1)",
+		);
+		sqlite.run("UPDATE narrators SET deleted_at = ? WHERE id = 'n1'", [NOW]);
+		const forkRevision = () =>
+			(
+				sqlite
+					.prepare("SELECT model_history_revision AS r FROM narrators WHERE id = 'fork'")
+					.get() as { r: number }
+			).r;
+		const fork = forkRevision();
+		expect(bumps(() => block("b1", "m1"))).toBe(false);
+		expect(forkRevision()).toBeGreaterThan(fork);
+		expect(bumps(() => sqlite.run("DELETE FROM narrator_message_refs WHERE id = 'ref-m1'"))).toBe(
+			false,
+		);
+		expect(bumps(() => sqlite.run("DELETE FROM narrator_blocks WHERE id = 'b1'"))).toBe(false);
 	});
 
 	test("a legacy envelope counts its body and ignores block rows", () => {

@@ -70,7 +70,7 @@ keywords:
   - KnowledgeAdmin
   - 关键词注入
 status: draft
-verified_at: cf135939ebf92132d5a03bc18cf391d612c36614
+verified_at: 92e4ec623cb683c57d17f650886b3b331d77903c
 ---
 # 团队知识库
 

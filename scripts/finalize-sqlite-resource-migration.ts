@@ -9,7 +9,7 @@ import {
 	modelHistoryReinstall,
 	modelHistoryTriggerSuffix,
 	modelHistoryTriggerTables,
-	renderModelHistoryRevisionSql,
+	renderModelHistoryContractSql,
 	splitGeneratedModelHistoryTriggers,
 } from "./lib/generated-model-history-triggers";
 
@@ -560,7 +560,7 @@ function modelHistoryParts(
 			prefix: reinstall.prefix,
 			schemaSql: sql.slice(reinstall.prefix.length, sql.length - reinstall.suffix.length),
 			suffix: reinstall.suffix,
-			contract: MODEL_HISTORY_REVISION_CONTRACT,
+			contract: reinstall.contract,
 			reinstall: true,
 		};
 	return { prefix: "", schemaSql: sql, suffix: "", reinstall: false };
@@ -618,7 +618,12 @@ function validateTargetDDL(
 		if (modelHistory.reinstall) {
 			// Replay where the contract is installed: SQLite refuses a rebuild's RENAME while a
 			// trigger still names the dropped table, so this proves the prefix clears them all.
-			actual.exec(renderModelHistoryRevisionSql("sqlite"));
+			actual.exec(
+				renderModelHistoryContractSql(
+					"sqlite",
+					modelHistory.contract ?? MODEL_HISTORY_REVISION_CONTRACT,
+				),
+			);
 			actual.exec(modelHistory.prefix);
 		}
 		for (const statement of statements) {

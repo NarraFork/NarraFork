@@ -47,7 +47,7 @@ keywords:
   - NIM_MODIFY
   - 托盘图标
 status: draft
-verified_at: 12c9cc10f3702d6ed2ac9e2c810741ee24bab99e
+verified_at: 92e4ec623cb683c57d17f650886b3b331d77903c
 ---
 # 启动与进程
 
@@ -78,6 +78,7 @@ verified_at: 12c9cc10f3702d6ed2ac9e2c810741ee24bab99e
 - 本地执行器：启动时后台记一行它能否在本机运行（`binary.ts:describeLocalExecutorAvailability`，同时让编译产物带上内嵌的执行器），并在以前拉起过时重连它（`supervisor.ts:resumeLocalExecutorIfStarted`），失败只记警告（见[本地执行器](../executor/local-executor.md)）。
 - 数据库完整性检查在端口绑定后后台执行，细节见 [实例锁、完整性与重启恢复](instance-recovery.md)。
 - SQLite 下团队的后台维护经 `main.ts:startTeamDatabaseMaintenance` 逐个挂上（status、coordinator、work、overlap），关闭时统一停；coordinator 一项在后台一次性删掉旧的 `coordinator-outputs/` 落盘目录（P5，见[协调者](../collaboration/teams/coordinator.md)），不阻塞启动；P1b 删掉了服务端合并的私有 ref 清理与 PR 轮询（合并改由代理做，见[合并工作项与基线配置](../collaboration/teams/merge.md)）。
+- SQLite 下同一分支还启动只增表的保留作业（`startTableRetentionMaintenance`，每分钟一轮小分片删除，见[只增表的保留清理](../data/table-retention.md)）；关闭时和通知中心维护一起停（`stopTableRetentionMaintenance`）。
 - 关闭：SIGINT/SIGTERM/SIGHUP 与 `exit` 钩子在 `main.ts` 末尾注册，`hotOnce` 防热重载重复注册；`performGracefulShutdown` 先 `httpLifecycle.stopAccepting()`，再逐步停各生产者（含 `workspaceChangeSource.shutdown`，停掉工作区 watcher）；读 worker 池关闭后有一步 `walCheckpointer.stop`（最多 4 秒），停掉 WAL 检查点线程并恢复主连接自动检查点，再关前缀快照库。干净关闭标记与锁释放见 [实例锁、完整性与重启恢复](instance-recovery.md)。
 
 ## 从哪读起

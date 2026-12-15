@@ -60,7 +60,7 @@ verified_at: 76114b51c90c7bb12378a51b128d09bf040230bc
 - 旧库主库里的 `narrator_text_snapshots` 行：读到未命中时按需拷进独立文件；维护循环先跑 `drainLegacyPrefixSnapshots`，worker 每次拷 32 行，主线程再从主库删掉这些行。旧表还有行时，GC 一轮不删任何东西（清单可能还在旧表里，子快照会被误判为孤儿）。PostgreSQL 后端不变，快照仍在同一个库。
 
 - 懒继承：`full`/`compressed` 分叉复制窗口之前，若父会话在该窗口之下仍有引用（被压缩点跳过或被 500 条上限截掉），子会话记 `refsInheritedFrom`（父 ID）与 `refsBackfillCursor`（已复制窗口的起始 seq），旧历史不立刻复制（`narrator-service.ts` forkNarrator 事务内）。需要时 `narrator-refs-backfill.ts:ensureRefsCoverSeq` 按窗口（400 引用）把祖先历史物化到子会话：祖先链深度上限 32，环报 `HISTORY_REFS_LINEAGE_CYCLE`，超预算报 `HISTORY_REFS_BUDGET_EXCEEDED`，其余失败均为 409 `HISTORY_REFS_*`（`INCOMPLETE`、`NO_PROGRESS`、`TIMEOUT`）；默认总时限 10 秒（最大 30 秒）、20000 行、1000 页，且不可在事务内等待。只支持 SQLite（`requireSqliteLazyRefsBackfill`）。
-- 删除一个会话前，`materializeChildrenOf` 先让仍借用其引用的子会话物化能保留的部分并断开链接（子会话超过 1000 个则报错），否则自引用外键会使删除失败（`narrator-service.ts` 删除流程）。
+- 删除一个会话只写墓碑；后台清理（`narrator-purge.ts`）在删它的 ref 之前先 `materializeChildrenOf`，让仍借用其引用的活子会话物化能保留的部分并断开链接（子会话超过 1000 个则报错，清理稍后重试），已删除的借用者直接断开；否则自引用外键会使最后的删除失败。主会话分叉在墓碑事务里就脱离父会话，它仍读的消息在清理时移交给它。
 - 工具定义快照：每次写入组装一个清单（格式 `narrafork.prefix-tools.v1`，元素为 64 位十六进制哈希），内容寻址去重；清单读取经 `createPrefixToolSnapshots`（`narrator-prefix-tool-snapshots.ts`），清单与对象冻结校验在 `narrator-prefix-snapshot-values.ts`；worker 线程（`narrator-prefix-snapshots-worker.ts`）支持 SQLite 与 PostgreSQL 两种后端，不得导入 `db/index`。
 
 ## 从哪读起

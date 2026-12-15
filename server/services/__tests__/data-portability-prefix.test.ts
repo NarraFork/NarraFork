@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { clearedToolOutput } from "@shared/storage-retention";
 import { sqlite } from "../../db";
 import { prefixSnapshotStorePath } from "../../db/prefix-snapshot-store";
 import { latestToolLoadingEpoch } from "../../lib/agent/tool-loading";
@@ -367,6 +368,35 @@ test("old packages without snapshots/new narrator columns use defaults and prese
 			});
 		}
 	}
+});
+
+test("old packages without output_cleared derive the flag from the cleared marker", async () => {
+	narrator();
+	message("call", 1, { type: "text", text: "tool calls" }, false, "assistant");
+	const marker = JSON.stringify(clearedToolOutput(oldTime));
+	const tool = (id: string, output: string) =>
+		sqlite.run(
+			"INSERT INTO narrator_tool_calls (id, narrator_id, message_id, tool_use_id, tool_name, output_json, status, created_at) VALUES (?, 'owner', 'call', ?, 'Bash', ?, 'success', ?)",
+			[id, `use-${id}`, output, oldTime],
+		);
+	tool("cleared", marker);
+	tool("live", JSON.stringify({ text: "ordinary output" }));
+	// Starts like the marker but is far larger than anything retention writes.
+	tool("lookalike", `${marker.slice(0, -2)}${"x".repeat(1024)}"}`);
+	const bytes = await archive();
+	await clearData("sessions");
+	const preview = await previewImport(bytes, "legacy-cleared.zip");
+	const incoming = new Database(preview.snapshotPath);
+	incoming.run("ALTER TABLE narrator_tool_calls DROP COLUMN output_cleared");
+	incoming.close();
+	await applyImport(preview.token, { include: selection, conflictDefault: "skip" });
+	expect(
+		sqlite.query("SELECT id, output_cleared AS cleared FROM narrator_tool_calls ORDER BY id").all(),
+	).toEqual([
+		{ id: "cleared", cleared: 1 },
+		{ id: "live", cleared: 0 },
+		{ id: "lookalike", cleared: 0 },
+	]);
 });
 
 test("clearing sessions releases roots but does not synchronously erase shared snapshots or requests", async () => {

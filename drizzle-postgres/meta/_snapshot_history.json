@@ -736,6 +736,14 @@
 			"prevId": "cb83a7fa-2759-4fc6-bf3f-1821bac10ed6",
 			"version": "7",
 			"snapshotDigest": "d4b392d0a926306ff6424fffb0503f93e00f9c9aec443309e2e9073bdf5fef3e"
+		},
+		{
+			"idx": 92,
+			"tag": "0092_schema-prep",
+			"id": "b81c9133-4603-4023-8209-b1c3a639493d",
+			"prevId": "575dce34-91fd-48af-bcf3-bd2046c492a8",
+			"version": "7",
+			"snapshotDigest": "a59c576be4c494bcc61e9980bb45feefb608126dc1a1094b7732d7031b772322"
 		}
 	]
 }

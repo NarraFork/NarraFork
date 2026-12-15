@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
-import { clearedToolOutput } from "@shared/storage-retention";
+import { clearedToolOutput, isClearedToolOutput } from "@shared/storage-retention";
 import { and, eq, inArray } from "drizzle-orm";
 import { Hono } from "hono";
 import { testEnvironment } from "../../../tests/preload";
@@ -81,6 +81,7 @@ function tool(
 			toolName: opts?.toolName ?? "Write",
 			inputJson: opts?.inputJson ?? { content: "allowed input" },
 			outputJson: opts?.outputJson ?? { content: "allowed output" },
+			outputCleared: isClearedToolOutput(opts?.outputJson),
 			executionIdentityVersion: 1,
 			status: "success",
 			createdAt: now,
@@ -129,7 +130,10 @@ function traceToolReads() {
 	return {
 		queries,
 		payloadReads: () =>
-			queries.filter((query) => query.includes('"input_json"') && !query.includes("octet_length")),
+			// A length probe on input_json is discovery; octet_length on output_json is the cleared probe.
+			queries.filter(
+				(query) => query.includes('"input_json"') && !/octet_length\([^)]*input_json/.test(query),
+			),
 	};
 }
 
@@ -940,7 +944,7 @@ describe("committed tool detail reads", () => {
 				new AbortController().signal,
 				async () => {
 					db.update(narratorToolCalls)
-						.set({ inputJson: null, outputJson: clearedToolOutput(now) })
+						.set({ inputJson: null, outputJson: clearedToolOutput(now), outputCleared: true })
 						.where(eq(narratorToolCalls.id, stored.id))
 						.run();
 				},

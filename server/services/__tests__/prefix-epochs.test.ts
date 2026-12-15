@@ -36,6 +36,7 @@ import { workspaceContextService } from "../workspace-context-service";
 // The normal test preload supplies an isolated on-disk SQLite database. Do not
 // replace the DB module: the history/snapshot workers must see the same database.
 const { narratorService } = await import("../narrator-service");
+const { drainNarratorPurge } = await import("../narrator-purge");
 const { loadContextUpdate, PrefixContextChangedError, reconcileEpoch } = await import(
 	"../narrator-epochs"
 );
@@ -688,6 +689,8 @@ describe("unified prefix epochs with real SQLite history", () => {
 			(await history(narratorId)).map((row) => row.id),
 		);
 		await narratorService.remove(narratorId);
+		// The delete tombstones; the purge job removes the rows.
+		await drainNarratorPurge();
 		const now = Date.now() + 2 * 24 * 60 * 60 * 1000;
 		for (let step = 0; ; step++) {
 			expect(step).toBeLessThan(1000);

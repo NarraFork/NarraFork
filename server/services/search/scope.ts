@@ -23,6 +23,8 @@ export function scopeKey(scope: MessageSearchScope = FULL_MESSAGE_SCOPE): string
 function narratorClauses(scope: MessageSearchScope): string[] {
 	const clauses: string[] = [
 		// 系统内部叙述者（ModelTrace 舱）不参与搜索；traits 判断保留给尚未回填的历史行。
+		// A deleted session (tombstone, `narrator-purge.ts`) is invisible until it is purged.
+		"n.deleted_at IS NULL",
 		"n.hidden_from_lists = 0",
 		`COALESCE(n.traits, '[]') NOT LIKE '%"modeltrace"%'`,
 	];

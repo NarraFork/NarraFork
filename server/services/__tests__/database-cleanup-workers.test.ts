@@ -71,7 +71,8 @@ beforeEach(async () => {
 			id TEXT PRIMARY KEY, parent_narrator_id TEXT, type TEXT DEFAULT 'primary',
 			variant TEXT DEFAULT 'primary', traits TEXT, title TEXT, status TEXT,
 			message_count INTEGER DEFAULT 0, created_at TEXT, updated_at TEXT,
-			last_message_at TEXT, is_background INTEGER DEFAULT 0, background_status TEXT
+			last_message_at TEXT, is_background INTEGER DEFAULT 0, background_status TEXT,
+			deleted_at TEXT
 		);
 		CREATE TABLE terminals (id TEXT PRIMARY KEY, narrator_id TEXT, status TEXT);
 		CREATE INDEX idx_terminals_narrator ON terminals (narrator_id);

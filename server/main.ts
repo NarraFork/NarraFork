@@ -210,7 +210,15 @@ import {
 	getStorageHistoryShutdownSnapshot,
 	stopStorageHistoryRetention,
 } from "./services/storage-history-runtime";
+import {
+	startTableRetentionMaintenance,
+	stopTableRetentionMaintenance,
+} from "./services/table-retention-maintenance";
 import { terminalService } from "./services/terminal-service";
+import {
+	startToolOutputClearedBackfill,
+	stopToolOutputClearedBackfill,
+} from "./services/tool-output-cleared-backfill";
 import { UNATTENDED_SHUTDOWN_REASON, unattendedMode } from "./services/unattended-mode";
 import { markUpdateRestarting } from "./services/update-coordinator";
 import {
@@ -1640,6 +1648,13 @@ async function initializeDatabaseStartup(): Promise<void> {
 		retireLegacyChapterResources().catch((err) => {
 			logger.warn("Legacy chapter resource cleanup failed", { error: String(err) });
 		});
+		// Retention for append-only tables (audit logs, expired OAuth credentials, scheduled run
+		// history, rows of deleted narrators): small sharded deletes on an interval. SQLite only:
+		// it reads and writes through the SQLite handle. Not once shutdown has begun.
+		if (httpLifecycle.accepting) startTableRetentionMaintenance();
+		// One-time background walk that flags tool outputs cleared before `output_cleared`
+		// existed; sharded, resumable, SQLite only. A no-op once its cursor is complete.
+		if (httpLifecycle.accepting) startToolOutputClearedBackfill();
 		// Re-derive which project every session belongs to, in bounded background pages.
 		void scheduleProjectIndexRebuild();
 		// Model aggregations become auto:/provider values; batched, logs and retries on failure.
@@ -2081,6 +2096,8 @@ async function performGracefulShutdown(
 		]);
 		const fanoutStop = stopNotificationFanout();
 		const notificationMaintenanceStop = stopNotificationCenterMaintenance();
+		const tableRetentionStop = stopTableRetentionMaintenance();
+		const toolOutputClearedStop = stopToolOutputClearedBackfill();
 		const notificationBackgroundStop = stopNotificationBackgroundWork({
 			deadlineAt: ownerDeadlineAt,
 		});
@@ -2098,6 +2115,8 @@ async function performGracefulShutdown(
 			outlineTaskLeasesStop,
 			fanoutStop,
 			notificationMaintenanceStop,
+			tableRetentionStop,
+			toolOutputClearedStop,
 			notificationBackgroundStop,
 		])
 			void Promise.resolve(stopping).catch(() => {});

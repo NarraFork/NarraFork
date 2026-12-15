@@ -217,6 +217,7 @@ import { deliverInjection } from "./narrator-injection";
 import { isFirstUserTurn } from "./narrator-message-count";
 import { resolveNarratorProjectId as resolveSharedNarratorProjectId } from "./narrator-project";
 import { buildEffectiveSystemPrompt, taskSectionFor } from "./narrator-prompt";
+import { recoverNarratorPurge } from "./narrator-purge";
 import type { QuestionExecutionPrincipal } from "./narrator-question-service";
 import { getNarratorMessageRefsPort } from "./narrator-refs/store";
 import {
@@ -6817,6 +6818,7 @@ function disposeInactiveNarratorSession(narratorId: string, active: ActiveNarrat
 export const TOOL_CALL_RERUN_RESET_FIELDS = {
 	status: "initializing" as const,
 	outputJson: null,
+	outputCleared: false,
 	outputChars: 0,
 	errorMessage: null,
 	permissionDenyMessage: null,
@@ -9171,6 +9173,7 @@ async function markInterruptedToolCallsForMessageUnlocked(
 			status: "fail",
 			errorMessage: "Narrator interrupted by user",
 			outputJson: getToolMessage("interruptedByUser", locale),
+			outputCleared: false,
 			outputChars: measureSerializedCharacters(getToolMessage("interruptedByUser", locale)),
 			completedAt: new Date().toISOString(),
 		})
@@ -9203,6 +9206,7 @@ async function cleanupOrphanedToolCallsUnlocked(narratorId: string, locale: Loca
 			status: "fail",
 			errorMessage: "Narrator interrupted by user",
 			outputJson: getToolMessage("interruptedByUser", locale),
+			outputCleared: false,
 			outputChars: measureSerializedCharacters(getToolMessage("interruptedByUser", locale)),
 			completedAt: new Date().toISOString(),
 		})
@@ -10282,6 +10286,7 @@ export async function recoverStaleToolCallsOnStartup(
 									status: "fail" as const,
 									errorMessage: restartMessage,
 									outputJson: getToolMessage("interruptedByServerRestart"),
+									outputCleared: false,
 									outputChars: measureSerializedCharacters(
 										getToolMessage("interruptedByServerRestart"),
 									),
@@ -10497,6 +10502,8 @@ export async function recoverOnStartup(
 		logger.info("Interrupted streaming blocks marked aborted on startup", {
 			count: interruptedBlocks,
 		});
+	// Deleted sessions whose history the previous process had not finished removing.
+	recoverNarratorPurge();
 	const interruptedTurns = recoverInterruptedTurns();
 	if (interruptedTurns)
 		logger.info("Runs cut off by the previous process marked interrupted", {
