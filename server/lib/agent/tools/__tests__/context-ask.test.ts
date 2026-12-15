@@ -20,7 +20,16 @@ const grandchildId = `context-grandchild-${suffix}`;
 const siblingId = `context-sibling-${suffix}`;
 const outsideParentId = `context-outside-parent-${suffix}`;
 const outsideChildId = `context-outside-child-${suffix}`;
-const narratorIds = [parentId, childId, grandchildId, siblingId, outsideParentId, outsideChildId];
+const forkedPrimaryId = `context-forked-primary-${suffix}`;
+const narratorIds = [
+	parentId,
+	childId,
+	grandchildId,
+	siblingId,
+	outsideParentId,
+	outsideChildId,
+	forkedPrimaryId,
+];
 const originalAsk = contextAskService.ask;
 const originalStartAsync = contextAskService.startAsync;
 
@@ -99,6 +108,15 @@ beforeAll(async () => {
 			variant: "subagent:explore",
 			parentNarratorId: outsideParentId,
 			...delegated(outsideParentId, "explore"),
+			createdAt: now,
+			updatedAt: now,
+		},
+		{
+			id: forkedPrimaryId,
+			title: "Forked primary",
+			type: "primary",
+			variant: "primary",
+			parentNarratorId: outsideParentId,
 			createdAt: now,
 			updatedAt: now,
 		},
@@ -230,6 +248,15 @@ describe("ContextBrief tool", () => {
 			String(missing.output).replaceAll("nonexistent-id", outsideChildId),
 		);
 		expect(outside.output).not.toContain("Outside child");
+
+		// A forked primary narrator stores its origin in parentNarratorId, not as a delegation.
+		// It must not gain implicit ContextBrief access to its fork origin.
+		const forkToOrigin = await contextBriefTool.execute(
+			{ id: outsideParentId },
+			makeCtx(forkedPrimaryId),
+		);
+		expect(forkToOrigin.isError).toBe(true);
+		expect(forkToOrigin.output).not.toContain("Outside parent");
 	});
 
 	test("delivers completed async brief result to the caller mailbox as a task_notice and supports Stop cancellation", async () => {

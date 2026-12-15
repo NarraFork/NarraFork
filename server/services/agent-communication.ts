@@ -499,7 +499,8 @@ async function isDelegationAncestor(caller: Narrator, targetId: string): Promise
 	let current: Narrator | null = caller;
 	for (let depth = 0; depth < 8 && current; depth++) {
 		const nextId: string | null =
-			controllerOf(current)?.narratorId ?? current.parentNarratorId ?? null;
+			controllerOf(current)?.narratorId ??
+			(current.type === "subagent" ? current.parentNarratorId : null);
 		if (!nextId || seen.has(nextId)) return false;
 		if (nextId === targetId) return true;
 		seen.add(nextId);
@@ -514,7 +515,8 @@ async function resolveRootPrimaryAncestor(caller: Narrator): Promise<Narrator | 
 	let ancestor: Narrator | null = null;
 	for (let depth = 0; depth < 8 && current; depth++) {
 		const nextId: string | null =
-			controllerOf(current)?.narratorId ?? current.parentNarratorId ?? null;
+			controllerOf(current)?.narratorId ??
+			(current.type === "subagent" ? current.parentNarratorId : null);
 		if (!nextId || seen.has(nextId)) break;
 		seen.add(nextId);
 		const parent: Narrator | null = await narratorService.getById(nextId).catch(() => null);
