@@ -21,9 +21,10 @@
  * convert/verify/reindex complete; `restore` remains available for explicit rollback:
  *
  *   - `clear` drops the `content_json` projection of every verified block-format envelope
- *     whose rows assemble to it exactly, leaving it rows-only (`body_rows_only`); compact
- *     markers keep theirs. Only with `narratorBlocks.compactJson` in effect and convert and
- *     verify complete.
+ *     whose rows assemble to it exactly, leaving it rows-only (`body_rows_only`); a compact
+ *     marker keeps a stub of its lifecycle (`rowsOnlyColumn`), a retention fence all of it.
+ *     Only with `narratorBlocks.compactJson` in effect and convert and verify complete.
+ *     Envelopes the sync queue builds from their column drop it there (`syncQueuedEnvelope`).
  *   - `restore` writes rows-only envelopes' projections back from their rows, so the
  *     switch can be turned off and block reads with it. Only with the switch off.
  *
@@ -60,6 +61,7 @@ import { hasRowsOnlyBodies } from "../lib/narrator-bodies";
 import { saveSettings, settings } from "../lib/settings";
 import { noteRowsOnlyEnvelopes, rowsOnlyEnvelopesExist } from "./narrator-block-scans";
 import {
+	DROP_PROJECTION_SQL,
 	reindexEnvelope,
 	resyncFromColumn,
 	rowsOnlyWrites,
@@ -914,15 +916,13 @@ async function clearSlice(read: ProjectionReader): Promise<void> {
 	const cleared = database.sqlite.transaction(() => {
 		// Only as read: not rewritten, not waiting on its sync, still with its projection.
 		const clear = database.sqlite.prepare(
-			`UPDATE narrator_messages SET content_json = '[]', body_rows_only = 1,
-				state_revision = state_revision + 1
-			 WHERE id = ? AND body_format = 2 AND body_rows_only = 0 AND body_revision = ?
-				AND state_revision = ?
+			`${DROP_PROJECTION_SQL} AND body_revision = ? AND state_revision = ?
 				AND NOT EXISTS (SELECT 1 FROM narrator_block_sync_queue WHERE message_id = ?)`,
 		);
 		let count = 0;
 		for (const envelope of slice.envelopes)
 			count += clear.run(
+				envelope.column ?? "[]",
 				envelope.id,
 				envelope.bodyRevision,
 				envelope.stateRevision,

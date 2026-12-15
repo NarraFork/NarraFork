@@ -41,8 +41,8 @@ const RAW_BODY_ACCESS: Record<string, { count: number; why: string }> = {
 	// The body layer.
 	"server/services/narrator-body-writes.ts": { count: 6, why: "body writes" },
 	"server/services/narrator-block-sync.ts": {
-		count: 7,
-		why: "dual-write audit, resync, queued column hash and three bounded retention-marker probes",
+		count: 8,
+		why: "dual-write audit, resync, queued column hash, dropping a verified projection and three bounded retention-marker probes",
 	},
 	"server/services/storage-history-mutations.ts": {
 		count: 1,
@@ -60,7 +60,7 @@ const RAW_BODY_ACCESS: Record<string, { count: number; why: string }> = {
 	"server/services/narrator-block-scans.ts": { count: 5, why: "scans: column fallback" },
 	"server/services/narrator-block-targets.ts": { count: 2, why: "legacy envelopes' ids" },
 	"server/services/narrator-block-backfill.ts": {
-		count: 5,
+		count: 4,
 		why: "legacy envelope conversion, projection clear/restore",
 	},
 	"server/lib/db-worker/block-backfill-query.ts": {

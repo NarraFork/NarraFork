@@ -1,7 +1,9 @@
 /**
- * Rows-only envelopes (docs/BLOCK_STORAGE-DESIGN.md §10.4, P3b): `content_json` holds `[]`,
- * `body_rows_only = 1`, and every reader, sync and state write goes to the block rows —
- * also while a ledger change has the envelope queued, and also with the read switch off.
+ * Rows-only envelopes (docs/BLOCK_STORAGE-DESIGN.md §10.4, P3b): `content_json` holds `[]`
+ * (a compact marker a lifecycle stub), `body_rows_only = 1`, and every reader, sync and
+ * state write goes to the block rows — also while a ledger change has the envelope queued,
+ * and also with the read switch off. Envelopes the sync queue builds from their column
+ * become rows-only once it has.
  */
 
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
@@ -16,7 +18,10 @@ mock.module("../../db", () => ({ ...realDbModule, db, sqlite }));
 // narrator-service must be imported before narrator-persistence (pre-existing cycle).
 const { narratorService } = await import("../narrator-service");
 const { narratorStore } = await import("../narrator-store");
-const { narratorPersistence } = await import("../narrator-persistence");
+const { narratorPersistence, recoverStaleCompactingMessages } = await import(
+	"../narrator-persistence"
+);
+const { rowsOnlyColumn } = await import("../../lib/narrator-bodies");
 const { settings } = await import("../../lib/settings");
 const blockSync = await import("../narrator-block-sync");
 const scans = await import("../narrator-block-scans");
@@ -85,6 +90,20 @@ const column = (messageId: string) =>
 	sqlite
 		.prepare("SELECT content_json AS c, body_rows_only AS r FROM narrator_messages WHERE id = ?")
 		.get(messageId) as { c: string; r: number };
+
+const pending = (messageId: string) =>
+	(
+		sqlite
+			.prepare("SELECT compact_pending AS p FROM narrator_messages WHERE id = ?")
+			.get(messageId) as { p: number }
+	).p;
+
+const stateRevision = (messageId: string) =>
+	(
+		sqlite
+			.prepare("SELECT state_revision AS s FROM narrator_messages WHERE id = ?")
+			.get(messageId) as { s: number }
+	).s;
 
 /** What the clearing job does to one envelope: its projection goes, its rows stay. */
 function makeRowsOnly(messageId: string): void {
@@ -183,6 +202,30 @@ describe("rows-only envelopes", () => {
 		expect(assembled(stepId)).toEqual(body);
 	});
 
+	test("a queued copy keeps its projection while rows-only writes are off", () => {
+		const { compactJson } = settings.narratorBlocks;
+		settings.narratorBlocks.compactJson = false;
+		try {
+			const body = [{ type: "text", text: "copied in bulk" }];
+			db.transaction((tx) =>
+				bodies.insertEnvelopeQueued(tx, {
+					id: "copy",
+					narratorId: "n1",
+					role: "assistant",
+					bodyFormat: 2,
+					contentJson: body,
+					contentText: "copied in bulk",
+					createdAt: NOW,
+				}),
+			);
+			sqlite.transaction(() => blockSync.flushChangedEnvelopes())();
+			expect(column("copy")).toEqual({ c: JSON.stringify(body), r: 0 });
+			expect(assembled("copy")).toEqual(body);
+		} finally {
+			settings.narratorBlocks.compactJson = compactJson;
+		}
+	});
+
 	test("with the read switch off, they are still read from their rows", async () => {
 		const { inputId, stepId } = await conversation();
 		const body = assembled(stepId);
@@ -227,21 +270,162 @@ describe("with compactJson on", () => {
 		]);
 	});
 
-	test("compact markers keep their projection, so their lifecycle stays visible", async () => {
+	test("compact markers are rows-only with a stub of their lifecycle in the column", async () => {
 		await narratorStore.appendInput("n1", "before the compact");
 		const marker = await narratorPersistence.persistCompactingMessage("n1");
-		expect(column(marker.id).r).toBe(0);
-		expect(
-			sqlite
-				.prepare("SELECT compact_pending AS p FROM narrator_messages WHERE id = ?")
-				.get(marker.id),
-		).toEqual({ p: 1 });
-		await narratorPersistence.finalizeCompactingMessage(marker.id, "n1", "summary");
-		expect(column(marker.id).r).toBe(0);
-		expect(JSON.parse(column(marker.id).c)[0]).toMatchObject({
-			type: "compact",
-			summary: "summary",
+		expect(column(marker.id)).toEqual({
+			c: JSON.stringify([
+				{ type: "compact", status: "compacting", attempts: [{ status: "running" }] },
+			]),
+			r: 1,
 		});
+		expect(pending(marker.id)).toBe(1);
+		await narratorPersistence.finalizeCompactingMessage(marker.id, "n1", "summary");
+		// The summary lives in the rows only; the column keeps what compact_pending reads.
+		expect(column(marker.id)).toEqual({
+			c: JSON.stringify([
+				{ type: "compact", status: "compacted", attempts: [{ status: "completed" }] },
+			]),
+			r: 1,
+		});
+		expect(pending(marker.id)).toBe(0);
+		const body = bodies.readEnvelopeBody(db, marker.id) as Array<Record<string, unknown>>;
+		expect(body[0]).toMatchObject({ type: "compact", status: "compacted", summary: "summary" });
+		expect(body).toEqual(assembled(marker.id));
+	});
+
+	test("startup recovery finds a rows-only marker left compacting and fails it", async () => {
+		const marker = await narratorPersistence.persistCompactingMessage("n1");
+		expect(pending(marker.id)).toBe(1);
+		expect(await recoverStaleCompactingMessages("restarted")).toEqual({
+			preserved: 1,
+			deleted: 0,
+		});
+		expect(pending(marker.id)).toBe(0);
+		expect(column(marker.id).r).toBe(1);
+		expect(assembled(marker.id)[0]).toMatchObject({ type: "compact", status: "failed" });
+	});
+
+	test("a marker's stub reads as its projection does for compact_pending", () => {
+		const shapes: unknown[] = [
+			{ type: "compact", status: "compacting", attempts: [{ status: "running", attempt: 1 }] },
+			{ type: "compact", status: "compacted", attempts: [{ status: "completed" }] },
+			{
+				type: "compact",
+				status: "failed",
+				attempts: [{ status: "running" }, { status: "failed" }],
+			},
+			{
+				type: "compact",
+				status: "compacted",
+				attempts: [{ status: "completed" }, { status: "running" }],
+			},
+			{ type: "compact", status: "running", summary: "legacy" },
+			{ type: "compact", status: "compacting", attempts: [] },
+			{ type: "compact", status: "compacted", attempts: ["running"] },
+			{ type: "compact", attempts: [{ status: "running" }] },
+			{ type: "compact", status: "compacted", attempts: { status: "running" } },
+			{ type: "segment_compact", status: "compacting" },
+			{ type: "text", text: "not a marker" },
+		];
+		sqlite.run(
+			"INSERT INTO narrator_messages (id, narrator_id, role, content_json, created_at) VALUES ('probe', 'n1', 'system', '[]', ?)",
+			[NOW],
+		);
+		const probe = (content: unknown) => {
+			sqlite.run("UPDATE narrator_messages SET content_json = ? WHERE id = 'probe'", [
+				JSON.stringify(content),
+			]);
+			return pending("probe");
+		};
+		const verdicts = shapes.map((first) => {
+			const content = [first, { type: "text", text: "after" }];
+			return [probe(content), probe(rowsOnlyColumn(content))];
+		});
+		for (const [full, stub] of verdicts) expect(stub).toBe(full);
+		expect(verdicts.map(([full]) => full)).toEqual([1, 0, 0, 1, 1, 1, 0, 1, 0, 0, 0]);
+	});
+
+	test("a queued copy is rows-only once the queue has built its rows", () => {
+		const body = [
+			{ type: "text", text: "copied in bulk" },
+			{ type: "text", text: "with a second part" },
+		];
+		db.transaction((tx) =>
+			bodies.insertEnvelopeQueued(tx, {
+				id: "copy",
+				narratorId: "n1",
+				role: "assistant",
+				bodyFormat: 2,
+				contentJson: body,
+				contentText: "copied in bulk",
+				createdAt: NOW,
+			}),
+		);
+		expect(column("copy")).toEqual({ c: JSON.stringify(body), r: 0 });
+		const before = stateRevision("copy");
+		sqlite.transaction(() => blockSync.flushChangedEnvelopes())();
+		expect(column("copy")).toEqual({ c: "[]", r: 1 });
+		expect(assembled("copy")).toEqual(body);
+		expect(bodies.readEnvelopeBody(db, "copy")).toEqual(body);
+		// Dropping the column is a state-only write: nothing is queued again.
+		expect(stateRevision("copy")).toBe(before + 1);
+		expect(sqlite.prepare("SELECT count(*) AS n FROM narrator_block_sync_queue").get()).toEqual({
+			n: 0,
+		});
+		expect(scans.rowsOnlyEnvelopesExist()).toBe(true);
+	});
+
+	test("a body rewritten in the column outside the store is rows-only again after its sync", async () => {
+		const { inputId } = await conversation();
+		const rewritten = [{ type: "text", text: "reverted" }];
+		// What a revert's prepared statement does: the column holds the body again.
+		sqlite.run(
+			"UPDATE narrator_messages SET content_json = ?, content_text = 'reverted', body_rows_only = 0 WHERE id = ?",
+			[JSON.stringify(rewritten), inputId],
+		);
+		expect(bodies.readEnvelopeBody(db, inputId)).toEqual(rewritten);
+		sqlite.transaction(() => blockSync.flushChangedEnvelopes())();
+		expect(column(inputId)).toEqual({ c: "[]", r: 1 });
+		expect(assembled(inputId)).toEqual(rewritten);
+		expect(bodies.readEnvelopeBody(db, inputId)).toEqual(rewritten);
+	});
+
+	test("a queued compact marker keeps only its lifecycle stub", () => {
+		const marker = [
+			{
+				type: "compact",
+				status: "compacting",
+				attempts: [{ attempt: 1, model: "m", status: "running", startedAt: NOW }],
+			},
+		];
+		db.transaction((tx) =>
+			bodies.insertEnvelopeQueued(tx, {
+				id: "marker",
+				narratorId: "n1",
+				role: "system",
+				bodyFormat: 2,
+				contentJson: marker,
+				contentText: "[Compacting]",
+				createdAt: NOW,
+			}),
+		);
+		expect(pending("marker")).toBe(1);
+		sqlite.transaction(() => blockSync.flushChangedEnvelopes())();
+		expect(column("marker")).toEqual({ c: JSON.stringify(rowsOnlyColumn(marker)), r: 1 });
+		expect(pending("marker")).toBe(1);
+		expect(assembled("marker")).toEqual(marker);
+	});
+
+	test("a retention fence keeps its projection through a queued sync", async () => {
+		const { inputId } = await conversation();
+		const fence = [{ type: "text", text: "kept", historyToolsSuppressed: true }];
+		sqlite.run("UPDATE narrator_messages SET content_json = ?, body_rows_only = 0 WHERE id = ?", [
+			JSON.stringify(fence),
+			inputId,
+		]);
+		sqlite.transaction(() => blockSync.flushChangedEnvelopes())();
+		expect(column(inputId)).toEqual({ c: JSON.stringify(fence), r: 0 });
 	});
 
 	test("a copy of a shared rows-only envelope is rows-only and holds the same body", async () => {
