@@ -61,7 +61,7 @@ parentPort.on("message", async (message) => {
  } catch (error) {
   const code = error && typeof error.documentCode === "string" ? error.documentCode : "TEXT_DOCUMENT_WORKER_FAILED";
   parentPort.postMessage({ type: "error", code });
- } finally { if (database) database.close(); parentPort.close(); }
+ } finally { if (database) database.close(); started = false; }
 });
 `;
 
@@ -73,12 +73,17 @@ async function createSession(
 		deadlineAt: Math.min(Date.now() + 5000, context.deadlineAt),
 		workerOptions: { eval: true },
 	});
+	// An idle pooled thread must not keep the process alive; a running stream holds a ref.
+	worker.unref();
+	// Only a stream that reached `done` (every page ACKed, its connection closed) is reusable.
+	let failed = false;
 	return {
 		get closed() {
-			return handle.closed;
+			return failed || handle.closed;
 		},
 		close: () => handle.close(),
 		run: async (request) => {
+			worker.ref();
 			let offset = 0;
 			let inFlight = false;
 			let settled = false;
@@ -155,18 +160,25 @@ async function createSession(
 						fail();
 					}
 				});
+			} catch (error) {
+				failed = true;
+				throw error;
 			} finally {
 				settled = true;
 				worker.off("message", receive);
 				worker.off("error", fail);
 				worker.off("messageerror", fail);
 				worker.off("exit", fail);
+				worker.unref();
 			}
 		},
 	};
 }
 
-/** A stream owns its one-shot worker until done/error/cancel AND observed actual exit. */
+/**
+ * A stream owns its worker until done; error/cancel/timeout retire it and observe actual exit.
+ * A clean `done` returns the thread (which reopens the database per stream) to the pool.
+ */
 export class HistoricalWriteWorkerRuntime {
 	private pool?: WorkerPool<HistoricalRead, void>;
 	private closed = false;
@@ -184,7 +196,8 @@ export class HistoricalWriteWorkerRuntime {
 			concurrency: 1,
 			maxQueued: 15,
 			maxQueuedBytes: 256 * 1024,
-			reuse: false,
+			reuse: true,
+			idleTimeoutMs: 30_000,
 			create: createSession,
 		});
 		try {

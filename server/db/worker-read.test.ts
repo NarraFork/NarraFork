@@ -189,7 +189,11 @@ describe("registered domain streaming", () => {
 			bytes: payload.byteLength,
 			chunks: parts.length,
 		});
-		expect(getDbWorkerPoolStats().tracked).toBe(0);
+		// A clean stream returns its reader to the pool: the next stream reuses that thread.
+		expect(getDbWorkerPoolStats().tracked).toBe(1);
+		const again = await consumeReadDomainTask(sqlite, "composerDocument", input, () => {});
+		expect(again.bytes).toBe(payload.byteLength);
+		expect(getDbWorkerPoolStats().tracked).toBe(1);
 	});
 
 	test.each([

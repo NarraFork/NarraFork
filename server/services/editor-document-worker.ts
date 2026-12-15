@@ -23,8 +23,8 @@ import {
 	type EditorRawSeal,
 } from "../../shared/editor-document";
 import { EditorStreamCodec } from "../../shared/editor-stream-codec";
-// The settings-free core: this worker is a fresh thread per job, and loading settings (with the
-// model catalog) only to encode bytes cost ~170 ms per editor operation.
+// The settings-free core: loading settings (with the model catalog) only to encode bytes cost
+// ~170 ms per worker start.
 import {
 	decodeFileBytesAs,
 	detectFileEncoding,
@@ -513,7 +513,9 @@ export async function runEditorWorker(
 }
 if (parentPort) {
 	const port = parentPort;
-	port.once("message", async (request: EditorWorkerRequest) => {
+	// The pool reuses this thread: one request at a time, each fully awaited before its reply,
+	// so nothing (an open handle, a pending read) outlives the reply. No module state is kept.
+	port.on("message", async (request: EditorWorkerRequest) => {
 		try {
 			const result = await runEditorWorker(request);
 			if (result.kind === "prepared") {
@@ -530,8 +532,6 @@ if (parentPort) {
 						? "EDITOR_SOURCE_CHANGED"
 						: undefined,
 			});
-		} finally {
-			port.close();
 		}
 	});
 	// No request (including cleanup) may be dispatched by the parent before this.

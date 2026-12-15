@@ -26,6 +26,7 @@ export function editorWorkerSpecifierCandidates(
 	);
 }
 const WORKER_READY_TIMEOUT_MS = 5_000;
+const EDITOR_WORKER_IDLE_MS = 30_000;
 const timeoutError = () =>
 	new AppError("Editor task cancelled or timed out", 408, "EDITOR_TIMEOUT");
 const closedError = () => new AppError("Editor IO is closed", 503, "EDITOR_CLOSED");
@@ -55,25 +56,46 @@ function editorPermit(
 	};
 }
 
-/** A one-shot worker replies, closes its port, then exits. No reply permits replay. */
+type EditorWorkerReply = { result?: EditorWorkerResult; error?: string; code?: string };
+const editorWorkerFailed = () =>
+	new AppError("Editor worker exited without a result", 500, "EDITOR_WORKER_FAILED");
+
+/**
+ * A pooled worker answers each request with exactly one `{ result }` or `{ error }` reply and
+ * stays alive for the next. Only a successful reply returns it to the pool: an error reply,
+ * crash, exit or cancellation retires it, and nothing is ever replayed.
+ */
 class EditorJobWorker {
-	constructor(private readonly handle: WorkerHandle<Worker>) {}
+	private failed = false;
+	constructor(private readonly handle: WorkerHandle<Worker>) {
+		// An idle pooled thread must not keep the process alive.
+		handle.resource.unref();
+	}
 	get closed() {
-		return this.handle.closed;
+		return this.failed || this.handle.closed;
 	}
 	async run(request: EditorWorkerRequest, context: WorkerTaskContext): Promise<EditorWorkerResult> {
 		const worker = this.handle.resource;
-		let response: { result?: EditorWorkerResult; error?: string; code?: string } | undefined;
-		const receive = (message: typeof response) => {
-			response = message;
+		let settle:
+			| { resolve(reply: EditorWorkerReply): void; reject(error: unknown): void }
+			| undefined;
+		// Only a reply settles a job; other frames cannot be mistaken for one.
+		const receive = (message: EditorWorkerReply) => {
+			if (message && typeof message === "object" && ("result" in message || "error" in message))
+				settle?.resolve(message);
 		};
+		const exited = () => settle?.reject(editorWorkerFailed());
 		worker.on("message", receive);
+		worker.once("exit", exited);
+		worker.once("error", exited);
+		worker.ref();
 		try {
 			context.signal.throwIfAborted();
-			worker.postMessage(request);
-			const code = await this.handle.exited;
-			if (code !== 0 || !response)
-				throw new AppError("Editor worker exited without a result", 500, "EDITOR_WORKER_FAILED");
+			const response = await new Promise<EditorWorkerReply>((resolve, reject) => {
+				settle = { resolve, reject };
+				if (this.handle.closed) return exited();
+				worker.postMessage(request);
+			});
 			if (response.error || !response.result)
 				throw new AppError(
 					response.error ?? "Editor worker failed",
@@ -81,8 +103,14 @@ class EditorJobWorker {
 					response.code === "EDITOR_SOURCE_CHANGED" ? response.code : "EDITOR_INVALID_CONTENT",
 				);
 			return response.result;
+		} catch (error) {
+			this.failed = true;
+			throw error;
 		} finally {
 			worker.off("message", receive);
+			worker.off("exit", exited);
+			worker.off("error", exited);
+			worker.unref();
 		}
 	}
 	async close() {
@@ -121,7 +149,10 @@ export class EditorDocumentJobs {
 			concurrency: 4,
 			// The business IO queue already owns scheduling. This only caps physical workers.
 			maxQueued: 0,
-			reuse: false,
+			// Every open document asks for its disk state every 15 s, plus each open/save: a warm
+			// thread serves them instead of one spawn (~14 ms, zod/iconv/chardet) per request.
+			reuse: true,
+			idleTimeoutMs: EDITOR_WORKER_IDLE_MS,
 			create: async ({ signal }) => {
 				try {
 					const { handle } = await connectCompiledWorker(
@@ -213,7 +244,13 @@ export class EditorDocumentJobs {
 			async (admitted) => {
 				const run = (input: EditorWorkerRequest) =>
 					this.pool
-						.run(input, { signal: admitted, deadlineAt: Number.POSITIVE_INFINITY })
+						.run(input, {
+							signal: admitted,
+							deadlineAt: Number.POSITIVE_INFINITY,
+							// A borrowed parent FD gets a dedicated thread whose exit is observed
+							// before the descriptor is closed.
+							fresh: input.action === "raw-seal",
+						})
 						.catch((error) => {
 							if (admitted.aborted)
 								throw this.shutdown.signal.aborted ? closedError() : timeoutError();

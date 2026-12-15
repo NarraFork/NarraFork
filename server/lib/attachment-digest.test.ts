@@ -123,6 +123,18 @@ test("empty content and multi-chunk binary content use the raw bytes", async () 
 	expect(await digestAttachment(new File([bytes], "multi-chunk.bin"))).toBe(expected);
 });
 
+test("a clean digest returns its Worker for the next request; a failed one retires it", async () => {
+	expect(await digestAttachment(new Blob(["abc"]))).toBe(ABC);
+	expect(await digestAttachment(new Blob([]), { maxBytes: 0 })).toBe(EMPTY);
+	expect(spawns).toHaveBeenCalledTimes(1);
+	expect(attachmentDigestWorkerStats()).toMatchObject({ workers: 1, idle: 1, reused: 1 });
+	await rejected(digestAttachment(join(directory, "missing.bin")));
+	expect(typeof (await handles[0]?.exited)).toBe("number");
+	expect(attachmentDigestWorkerStats()).toMatchObject({ workers: 0 });
+	expect(await digestAttachment(new Blob(["abc"]))).toBe(ABC);
+	expect(spawns).toHaveBeenCalledTimes(2);
+});
+
 test("a path is read only in the Worker and byte limits are enforced before hashing", async () => {
 	const path = join(directory, "over-limit.bin");
 	await writeFile(path, "abc");
