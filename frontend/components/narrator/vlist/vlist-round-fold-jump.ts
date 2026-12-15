@@ -64,7 +64,10 @@ function textShowsNeedle(text: string, needle: string): boolean {
 	const body = compactText(text);
 	const probe = compactText(needle).slice(0, NEEDLE_PROBE_CHARS);
 	if (probe.length >= 2 && body.includes(probe)) return true;
+	// The same cleaning the search applies before splitting its terms
+	// (`sanitizeQuery` in server/services/search/query.ts).
 	const terms = needle
+		.replace(/['"*(){}[\]^~@:;!&|,<>\\]/g, "")
 		.split(/\s+/u)
 		.map(compactText)
 		.filter((term) => term.length > 0);

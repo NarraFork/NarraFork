@@ -45,6 +45,7 @@ describe("search jump into a finished round's folded text", () => {
 		expect(findFoldedTextJumpRow(items, ["a1"], "PATCH SRC/CONFIG.TS")?.rowKey).toBe("text-a1-b1");
 		expect(findFoldedTextJumpRow(items, ["a1"], "config patch")?.rowKey).toBe("text-a1-b1");
 		expect(findFoldedTextJumpRow(items, ["a1"], "config missing")).toBeNull();
+		expect(findFoldedTextJumpRow(items, ["a1"], '"Patch" (config)')?.rowKey).toBe("text-a1-b1");
 	});
 
 	test("leaves the ordinary jump alone without a needle, another message, or no match", () => {
