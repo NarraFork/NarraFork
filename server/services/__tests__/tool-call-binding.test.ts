@@ -394,6 +394,35 @@ describe("真实工具行执行绑定", () => {
 		expect(executed).toHaveLength(1);
 	});
 
+	test("a pending request leaves the recorded input alone when the handler kept it", async () => {
+		await seedNarrator("n", "default");
+		const binding = await seedRow();
+		// The row can hold more than the arguments the handler sees (a provider's reserved
+		// metadata). Re-setting the handler's unchanged copy rewrote a large input for nothing.
+		const recorded = { __geminiThoughtSignature: "sig" };
+		await db
+			.update(narratorToolCalls)
+			.set({ inputJson: recorded, inputChars: 7 })
+			.where(eq(narratorToolCalls.id, "row"));
+		const permission = handlePermission(
+			"n",
+			new AbortController().signal,
+			"TestBoundAsk",
+			{},
+			"call_0",
+			testHome,
+			"en",
+			undefined,
+			{ toolCallBinding: binding },
+		);
+		await untilPending("row");
+		expect(
+			await db.query.narratorToolCalls.findFirst({ where: eq(narratorToolCalls.id, "row") }),
+		).toMatchObject({ status: "pending", inputJson: recorded, inputChars: 7 });
+		await resolvePermission("row", "deny");
+		expect((await permission).behavior).toBe("deny");
+	});
+
 	test("结果与权限只更新对应PK，不更新其他消息/叙述者同ID", async () => {
 		await seedNarrator();
 		await seedNarrator("other");

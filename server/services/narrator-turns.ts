@@ -440,6 +440,27 @@ export async function endTurnForRuntime(
 }
 
 /**
+ * Startup, before `recoverInterruptedTurns`: the last assistant envelope of every turn the
+ * previous process left `running`, the step it may have cut off before its seal.
+ */
+export function runningTurnEnvelopes(): string[] {
+	if (!hasTurnSchema()) return [];
+	const running = database.sqlite
+		.prepare("SELECT id, narrator_id AS narratorId FROM narrator_turns WHERE status = 'running'")
+		.all() as Array<{ id: string; narratorId: string }>;
+	const lastStep = database.sqlite.prepare(
+		`SELECT m.id FROM narrator_message_refs r
+		 JOIN narrator_messages m ON m.id = r.message_id
+		 WHERE r.narrator_id = ? AND m.turn_id = ? AND m.role = 'assistant'
+		 ORDER BY r.seq DESC LIMIT 1`,
+	);
+	return running.flatMap((turn) => {
+		const step = lastStep.get(turn.narratorId, turn.id) as { id: string } | null;
+		return step ? [step.id] : [];
+	});
+}
+
+/**
  * Startup: nothing runs yet, so a turn still `running` was cut off by the previous
  * process. It ends `interrupted` at its last envelope (or its start, when it wrote none).
  */

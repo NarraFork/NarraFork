@@ -1,4 +1,4 @@
-import { openDatabase } from "./connection";
+import { openOfflineDatabase } from "./offline-connection";
 import { resolveDatabaseBackendConfig, runPostgresMigrationsOnce } from "./postgres-runtime";
 import { runMigrations } from "./run-migrations";
 
@@ -20,9 +20,10 @@ if (databaseConfig.backend === "postgres") {
 	}
 }
 
-const sqlite = openDatabase();
-
 try {
+	// Migrations run outside the server: refuse while a live service holds the instance lock, and
+	// hold it ourselves so the service cannot start mid-migration (released on exit).
+	const sqlite = openOfflineDatabase();
 	const result = await runMigrations(sqlite);
 	if (result.source === "embedded") {
 		console.log(`Using embedded migrations: ${result.folder}`);

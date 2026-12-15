@@ -278,6 +278,24 @@ function runWhere(run: PublicationRun) {
 		eq(outbox.recipientId, run.recipientId),
 	);
 }
+/**
+ * The outbox rows a dedupe-key lookup would find, addressed through `idx_runtime_outbox_event`.
+ * Every write keeps `dedupe_key` equal to publicationDedupeKey(row's own five columns) — the
+ * inserts derive it and commitIntent rewrites event_kind and dedupe_key together — so this
+ * matches exactly the same rows. `dedupe_key` has no index and the table is never pruned:
+ * an `eq(dedupeKey, …)` lookup inside a run start/end write transaction is a full scan.
+ */
+export function publicationOutboxEventWhere(
+	run: PublicationRun,
+	eventKinds: ReadonlyArray<PublicationEvent | "terminal">,
+) {
+	return and(
+		runWhere(run),
+		eventKinds.length === 1
+			? eq(outbox.eventKind, eventKinds[0])
+			: inArray(outbox.eventKind, [...eventKinds]),
+	);
+}
 function assertRun(run: PublicationRun) {
 	if (run.producerKind !== "agent" && run.producerKind !== "bash")
 		throw new Error("Invalid publication producer identity");

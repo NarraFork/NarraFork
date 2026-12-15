@@ -27,9 +27,15 @@
  * ISOLATION: the SQLite backend runs against `tests/preload`'s isolated NarraFork home. No real
  * database is touched, and no worker is spawned unless the pool is available in this environment.
  */
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { getDbPath } from "../../../db/connection";
+import {
+	PREFIX_SNAPSHOT_STORE_DDL,
+	prefixSnapshotStorePath,
+} from "../../../db/prefix-snapshot-store";
 import {
 	type DatabaseStoragePort,
 	type DatabaseStorageReport,
@@ -529,6 +535,44 @@ describe("the SQLite adapter reports where the scan actually runs", () => {
 		delete process.env.NARRAFORK_DB_WORKER;
 		expect(sqliteDatabaseStoragePort.capabilities.offRequestThreadScan).toBe(true);
 	});
+
+	test("counts the prefix snapshot store file beside the main database", async () => {
+		const storePath = prefixSnapshotStorePath(getDbPath());
+		const created = !existsSync(storePath);
+		if (created) {
+			// A valid, empty store (the worker creates the same file on first use), so the measured
+			// size is non-zero and nothing that later opens it finds junk.
+			const store = new Database(storePath);
+			store.run(PREFIX_SNAPSHOT_STORE_DDL);
+			store.close();
+		}
+		try {
+			const size = (path: string) => (existsSync(path) ? statSync(path).size : 0);
+			const report = await sqliteDatabaseStoragePort.scanBreakdown();
+			const details = report.details as {
+				mainBytes: number;
+				walBytes: number;
+				shmBytes: number;
+				prefixSnapshotStore: { mainBytes: number; walBytes: number; shmBytes: number };
+			};
+			const store = details.prefixSnapshotStore;
+			expect(store.mainBytes).toBe(size(storePath));
+			expect(store.mainBytes).toBeGreaterThan(0);
+			expect(store.walBytes).toBe(size(`${storePath}-wal`));
+			expect(store.shmBytes).toBe(size(`${storePath}-shm`));
+			// The category total is the whole file set: the main file's and the store's.
+			expect(report.sizeBytes).toBe(
+				details.mainBytes +
+					details.walBytes +
+					details.shmBytes +
+					store.mainBytes +
+					store.walBytes +
+					store.shmBytes,
+			);
+		} finally {
+			if (created) rmSync(storePath, { force: true });
+		}
+	}, 120_000);
 
 	test("still measures with workers disabled, degrading rather than failing", async () => {
 		// A dedicated ephemeral worker runs the serial scan when the shared pool is disabled.

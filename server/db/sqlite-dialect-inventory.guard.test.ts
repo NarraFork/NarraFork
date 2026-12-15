@@ -393,7 +393,10 @@ const SQLITE_ONLY_MODULES: ReadonlyMap<string, string> = new Map([
 		"server/db/legacy-request-storage.ts",
 		"finishes SQLite migration 0207's deferred column drops and clears its retained dumps",
 	],
-	["server/db/migrate.ts", "the `bun run db:migrate` entry point: opens the file and applies SQL"],
+	[
+		"server/db/offline-connection.ts",
+		"the writable connection of offline tools (`bun run db:migrate`, repair scripts): the instance lock over a local file, then `openDatabase`",
+	],
 	["server/db/ensure-columns.ts", "patches columns on SQLite databases from older versions"],
 	[
 		"server/db/alias-selector-backfill.ts",
@@ -406,6 +409,22 @@ const SQLITE_ONLY_MODULES: ReadonlyMap<string, string> = new Map([
 	["server/db/fts.ts", "FTS5 virtual tables and triggers, which Drizzle cannot express"],
 	["server/db/migrate-narrator-drafts.ts", "one-time SQLite data migration"],
 	["server/db/integrity-probe-worker.ts", "read-only `PRAGMA integrity_check` subprocess"],
+	[
+		"server/db/wal-checkpointer.ts",
+		"owns the background WAL checkpointer thread and the main connection's `wal_autocheckpoint`",
+	],
+	[
+		"server/db/wal-checkpointer-worker.ts",
+		"the background WAL checkpointer thread: its own main-database connection running `wal_checkpoint(PASSIVE)`",
+	],
+	[
+		"server/db/wal-checkpoint-subprocess.ts",
+		"emergency `wal_checkpoint(PASSIVE)` subprocess for when the checkpointer thread is down",
+	],
+	[
+		"server/db/wal-checkpoint-loop.ts",
+		"when to checkpoint the WAL: `PRAGMA data_version` polls and `wal_checkpoint(PASSIVE)`",
+	],
 	[
 		"server/db/snapshot-builder-worker.ts",
 		"固定表清单的快照构建子进程：ATTACH 源库后逐表 `INSERT … SELECT` 拷贝，再 `VACUUM` 压实；两者都是 SQLite 专属且 O(数据量) 的同步操作",
@@ -477,8 +496,13 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/services/resource-protection-index.ts": ["driver", "handle"],
 	"server/db/integrity-check.ts": ["connectionModule", "sqliteCli"],
 	"server/db/integrity-probe-worker.ts": ["driver", "pragma"],
+	// WAL checkpoints off the main thread: the supervisor, its thread, and the polling policy.
+	"server/db/wal-checkpointer.ts": ["driver", "pragma"],
+	"server/db/wal-checkpointer-worker.ts": ["driver", "connectionModule", "pragma"],
+	"server/db/wal-checkpoint-loop.ts": ["driver", "pragma"],
+	"server/db/wal-checkpoint-subprocess.ts": ["driver", "pragma"],
 	"server/db/migrate-narrator-drafts.ts": ["driver"],
-	"server/db/migrate.ts": ["connectionModule"],
+	"server/db/offline-connection.ts": ["connectionModule"],
 	// Deferred half of SQLite migration 0207; rowid batches clear dumps in one ordered pass.
 	"server/db/legacy-request-storage.ts": ["driver", "pragma", "sqliteCatalog", "rowid"],
 	"server/db/run-migrations.ts": [
@@ -500,7 +524,7 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	// Shared Recall authority SQL is compiled per backend; on SQLite the handle is
 	// only passed into the worker-required read bridge, never used for inline reads.
 	"server/services/search/recall-authority.ts": ["drizzleDialect", "handle"],
-	"server/lib/db-resilience.ts": ["driver", "sqliteCli", "pragma", "sqliteCatalog", "errorCode"],
+	"server/lib/db-resilience.ts": ["driver", "sqliteCli", "pragma", "sqliteCatalog"],
 	// Finite diagnostic categories still depend on the engine's error identity, never driver text.
 	"server/lib/db-worker/failure.ts": ["errorCode"],
 	"server/lib/db-worker/storage-scan-runner.ts": ["driver", "fts5"],
@@ -617,6 +641,9 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/services/integration-authority-service.ts": ["errorCode", "handle"],
 	"server/services/narrator-messages.ts": ["handle", "glob", "indexHint", "drizzleDialect"],
 	"server/services/narrator-panel-state.ts": ["json1"],
+	// The dashboard's grouped approval count aliases the tool-call table as getPendingPermissions
+	// does (narrator-messages.ts), with the SQLite builder's `alias`.
+	"server/services/pending-permission-count.ts": ["drizzleDialect"],
 	"server/services/subagent-nested.ts": ["json1"],
 	"server/services/narrator-persistence.ts": ["handle", "rowid", "indexHint"],
 	// Visible translation reads format-2 block history; PG envelopes are still legacy-format.

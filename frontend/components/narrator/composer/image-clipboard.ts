@@ -107,6 +107,61 @@ export async function fetchImageBlob({
 	return new Blob([blob], { type: "image/png" });
 }
 
+function imageCanvas(image: HTMLImageElement): HTMLCanvasElement {
+	const pixels = image.naturalWidth * image.naturalHeight;
+	if (!Number.isFinite(pixels) || pixels <= 0 || pixels > MAX_IMAGE_CLIPBOARD_PIXELS) {
+		throw new Error("Image dimensions too large");
+	}
+	const canvas = document.createElement("canvas");
+	canvas.width = image.naturalWidth;
+	canvas.height = image.naturalHeight;
+	const ctx = canvas.getContext("2d");
+	if (!ctx) throw new Error("Canvas is not supported");
+	ctx.drawImage(image, 0, 0);
+	return canvas;
+}
+
+/** Copy/cut can only fill DataTransfer synchronously. Rasterize the live preview, never its URL. */
+export function clipboardImageDataUrl(image: HTMLImageElement): string | null {
+	if (!image.complete) return null;
+	try {
+		const data = imageCanvas(image).toDataURL("image/png");
+		return data.startsWith("data:image/png;base64,") && data.length <= MAX_INLINE_IMAGE_SOURCE_CHARS
+			? data
+			: null;
+	} catch {
+		// Tainted, failed or oversized previews can't be copied as pixels.
+		return null;
+	}
+}
+
+/** Check the PNG signature and IHDR before giving untrusted inline bytes to image ingestion. */
+export function clipboardPngFile(png: string): File {
+	const prefix = "data:image/png;base64,";
+	if (png.length > MAX_INLINE_IMAGE_SOURCE_CHARS || !png.startsWith(prefix))
+		throw new Error("Invalid clipboard image URL");
+	const bytes = atob(png.slice(prefix.length));
+	if (!bytes.startsWith("\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR") || bytes.length < 33)
+		throw new Error("Invalid clipboard PNG");
+	const buffer = new Uint8Array(bytes.length);
+	for (let i = 0; i < bytes.length; i++) buffer[i] = bytes.charCodeAt(i);
+	const header = new DataView(buffer.buffer);
+	const pixels = header.getUint32(16) * header.getUint32(20);
+	if (!pixels || pixels > MAX_IMAGE_CLIPBOARD_PIXELS) throw new Error("Invalid PNG dimensions");
+	return new File([buffer], "image.png", { type: "image/png" });
+}
+
+/** Upgrade the synchronous event payload without ever retrying over a later copy or editing on completion. */
+export async function writeComposerImageClipboard(png: string, html: string, plain: string) {
+	if (!canUseImageClipboard()) return;
+	const item = new ClipboardItem({
+		"text/html": new Blob([html], { type: "text/html" }),
+		"image/png": clipboardPngFile(png),
+		"text/plain": new Blob([plain], { type: "text/plain" }),
+	});
+	await navigator.clipboard.write([item]);
+}
+
 async function imageBlobToPng(blob: Blob): Promise<Blob> {
 	const objectUrl = URL.createObjectURL(blob);
 	try {
@@ -116,16 +171,7 @@ async function imageBlobToPng(blob: Blob): Promise<Blob> {
 			img.onerror = () => reject(new Error("Failed to load image"));
 			img.src = objectUrl;
 		});
-		const pixels = image.naturalWidth * image.naturalHeight;
-		if (!Number.isFinite(pixels) || pixels <= 0 || pixels > MAX_IMAGE_CLIPBOARD_PIXELS) {
-			throw new Error("Image dimensions too large");
-		}
-		const canvas = document.createElement("canvas");
-		canvas.width = image.naturalWidth;
-		canvas.height = image.naturalHeight;
-		const ctx = canvas.getContext("2d");
-		if (!ctx) throw new Error("Canvas is not supported");
-		ctx.drawImage(image, 0, 0);
+		const canvas = imageCanvas(image);
 		const pngBlob = await new Promise<Blob>((resolve, reject) => {
 			canvas.toBlob((blob) => {
 				if (blob) resolve(blob);

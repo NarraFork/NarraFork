@@ -428,6 +428,23 @@ describe("one-time conversion of legacy workspace groups", () => {
 			.run();
 		expect(await layout()).toEqual(["[ws:Legacy]", "m1>ws"]);
 	});
+
+	it("reads the legacy JSON column once and never writes it back", async () => {
+		const legacy = JSON.stringify([{ type: "narrator", id: "m1", title: "m1", lastVisitedAt: 1 }]);
+		db.update(userPreferences).set({ recentTabs: legacy }).run();
+		expect(await layout()).toEqual(["m1"]);
+		await addNarratorTabs("a", "b");
+		await pinRecentTab(USER, "narrator:a", true);
+		await removeRecentTab(USER, "narrator", "m1");
+		expect(await layout()).toEqual(["*a", "b"]);
+		// The migration and every later mutation leave the wide preferences row alone.
+		const pref = db
+			.select({ recentTabs: userPreferences.recentTabs, updatedAt: userPreferences.updatedAt })
+			.from(userPreferences)
+			.where(eq(userPreferences.userId, USER))
+			.get();
+		expect(pref).toEqual({ recentTabs: legacy, updatedAt: NOW });
+	});
 });
 
 describe("review regressions", () => {

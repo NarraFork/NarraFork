@@ -25,12 +25,16 @@
  *     `{ behavior: "deferred" }` still wins.
  *   - Nested calls are unaffected: SQLite and Drizzle both turn a transaction inside a transaction
  *     into a SAVEPOINT regardless of the requested behaviour.
+ *   - A lock error thrown by a default (`conn.transaction(fn)(...)` / `db.transaction(fn)`)
+ *     transaction outside any `withDbRetry` attempt is counted and logged with its call site
+ *     (`lib/db-busy.ts`), then rethrown unchanged.
  *
  * Installed once, at the two chokepoints: `openDatabase()` for every writable main-DB connection
  * and `createMainDb()` for the Drizzle handle. Read-only worker connections never go through
  * `openDatabase()` and are untouched (IMMEDIATE would fail on a read-only connection).
  */
 import type { Database } from "bun:sqlite";
+import { recordDbLockError } from "../lib/db-busy";
 
 type AnyFn = (...args: never[]) => unknown;
 type NativeTransaction = AnyFn & {
@@ -41,6 +45,22 @@ type NativeTransaction = AnyFn & {
 
 const INSTALLED = Symbol.for("narrafork.immediateTransactions");
 
+/**
+ * Run one transaction and count a lock failure that no retry loop handles
+ * (`lib/db-busy.ts` `recordDbLockError`: code, wait and call site, rate-limited). The error is
+ * rethrown unchanged; nothing here retries. Both installers below go through this, so every
+ * main-database transaction is covered without touching its call site.
+ */
+function observingLockErrors<T>(run: () => T): T {
+	const started = performance.now();
+	try {
+		return run();
+	} catch (error) {
+		recordDbLockError(error, { source: "transaction", waitMs: performance.now() - started });
+		throw error;
+	}
+}
+
 /** Make `conn.transaction(fn)(...)` run as BEGIN IMMEDIATE. Idempotent. */
 export function installImmediateTransactionDefault<T extends Database>(conn: T): T {
 	const target = conn as unknown as Record<PropertyKey, unknown>;
@@ -49,7 +69,7 @@ export function installImmediateTransactionDefault<T extends Database>(conn: T):
 	target.transaction = (fn: AnyFn) => {
 		const tx = native(fn);
 		const immediate = tx.immediate;
-		return Object.assign((...args: never[]) => immediate(...args), {
+		return Object.assign((...args: never[]) => observingLockErrors(() => immediate(...args)), {
 			deferred: tx.deferred,
 			immediate,
 			exclusive: tx.exclusive,
@@ -70,7 +90,9 @@ export function withImmediateDrizzleTransactions<D extends HasTransaction>(db: D
 	if (target[INSTALLED]) return db;
 	const original = db.transaction.bind(db) as (fn: never, config?: TransactionConfig) => unknown;
 	target.transaction = (fn: never, config?: TransactionConfig) =>
-		original(fn, { ...config, behavior: config?.behavior ?? "immediate" });
+		observingLockErrors(() =>
+			original(fn, { ...config, behavior: config?.behavior ?? "immediate" }),
+		);
 	target[INSTALLED] = true;
 	return db;
 }

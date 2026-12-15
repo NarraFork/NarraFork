@@ -69,7 +69,7 @@ keywords:
   - installationId
   - UPDATE_SOURCE_CHANGED
 status: draft
-verified_at: d154cdfbc846d697f536b157d71b9e7faccdf145
+verified_at: a09cffb094e243258448a6d2eec68da8fa0296f9
 ---
 # 设置与数据目录
 

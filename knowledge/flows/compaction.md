@@ -24,7 +24,7 @@ keywords:
   - 自动压缩
   - 上下文超长
 status: draft
-verified_at: 83e2424661337667518a244a4073b2b666e9d915
+verified_at: 9ff957112d566f4c141b55d94571c7c7ca60f590
 ---
 # 一次上下文压缩
 
@@ -46,7 +46,7 @@ verified_at: 83e2424661337667518a244a4073b2b666e9d915
 9. 之后的请求怎么读：`model-history-query.ts` 查最近一个 `is_compact = 1` 的 `seq` 作为游标，只读 `seq` 大于它、未被分段压缩隐藏、非 `disp` 的消息；摘要不在消息里，而是随 `contextSummary` 进入 `buildSystemPrompt`。见 [模型历史](../narrator/runtime/model-history.md)、[提示词与注入](../narrator/prompts.md)。
 10. 运行中的循环：下一次请求前，`rebuildRequestHistory` / `onBeforeTurn` 钩子重建历史与系统提示词（并 `clearActiveHistoryCompactPending`）；本轮已发出的请求不受影响。
 11. 排队消息：压缩期间用户输入只入队；每次压缩退出（成功、失败、取消、超时）都调 `drainQueuedMessagesAfterCompact` 重查队列并唤醒，见 [一轮对话](turn.md) 的排队分支。
-12. 撤回或编辑：`DELETE /:id/compact/:messageId` 只删本叙述者对该标记的引用；编辑摘要后 `refreshCompactContextPercentAfter` 重新测占用。
+12. 撤回或编辑：`DELETE /:id/compact/:messageId` 只删本叙述者对该标记的引用；编辑摘要后 `refreshCompactContextPercentAfter` 重新测占用。压缩前后占用（`contextPercentBefore/After`）经 `narrator-persistence.ts:setCompactContextPercent` 以块 state 补丁写入，不改正文版本、不进同步队列。
 
 ## 清除上下文与懒继承历史
 

@@ -42,7 +42,7 @@ anchors:
   - server/services/revert-transaction-worker-protocol.ts
   - server/services/revert-transaction-worker.ts
 status: draft
-verified_at: d154cdfbc846d697f536b157d71b9e7faccdf145
+verified_at: a09cffb094e243258448a6d2eec68da8fa0296f9
 ---
 # 回退与文件历史
 
@@ -55,6 +55,7 @@ verified_at: d154cdfbc846d697f536b157d71b9e7faccdf145
 - 整体状态 `committed | partial | failed | cancelled | executing`；全部文件校验通过后才提交历史（消息改写与 COW），否则 `historyCommitted` 为 false，已测得的文件结果保留（`run`、`commitHistory`）。
 - 并发限制：同时执行数不得超过 `captureConcurrency`（2），超出 `BUSY`；默认总超时 60s，超时/取消后响应最多再等 30s 清理，真实 IO 未结束就返回 `IO_PENDING`（`execute`）。
 - 阻塞条件：叙述者有 `initializing/pending/running` 的工具调用、叙述者忙或另一预览在跑（`revert-blockers.ts:collectRevertBlockers`）。
+- 提交历史的预编译语句把改写后的正文写回 `content_json`（`body_rows_only` 置 0），块行由同步队列重建；`narratorBlocks.compactJson` 生效时，同步建好行后在同一事务里把它变回只存行（`narrator-block-sync.ts:dropSyncedProjection`）。
 - 消息改写/COW 单行不得超过 4MiB（`historyCowBytes`），选择上限见 `REVERT_SELECTION_LIMITS`（子叙述者 1000、超时 30s）。
 - 仅启用文件历史的设备才能恢复文件；否则带 `skipRevert` 的路径只改消息（`file-history-policy.ts:resolveNarratorMessageOnlyRevert`，未启用时显式要求恢复报 409 `FILE_HISTORY_DISABLED`）。
 - Tree 快照（整树内容哈希、Bash 观测、编辑预览、写入认领）不在本节点，见 [Tree 快照](tree-snapshots.md)。

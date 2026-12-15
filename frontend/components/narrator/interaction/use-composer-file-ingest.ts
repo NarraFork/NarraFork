@@ -23,7 +23,12 @@ export const COMPOSER_FILE_INGEST_TIMEOUT_MS = 5000;
 /** Browsers repeat dragover while a drag hovers the zone; silence this long means it left. */
 export const COMPOSER_DRAG_IDLE_MS = 1000;
 /** Structural contract: ingestion must not depend on the editor implementation. */
-export type AttachmentInsertionBookmark = { restore(): boolean; cancel(): void };
+export type AttachmentInsertionBookmark = {
+	restore(): boolean;
+	cancel(): void;
+	/** One plain text segment on either side of every image, carried with this FIFO batch. */
+	imagePasteText?: readonly string[];
+};
 export type AttachmentInsertionOrigin = "picker" | "paste" | "drop" | "direct";
 export interface UseComposerFileIngestOptions {
 	updateAttachedImages: React.Dispatch<React.SetStateAction<File[]>>;
@@ -283,9 +288,10 @@ export function useComposerFileIngest(options: UseComposerFileIngestOptions) {
 			files: File[],
 			origin: AttachmentInsertionOrigin,
 			only?: ClassifiedFile["kind"],
+			imagePasteText?: readonly string[],
 		) => Promise<File[]>
 	>(() => Promise.resolve([]));
-	ingestRef.current = (files, origin, only) => {
+	ingestRef.current = (files, origin, only, imagePasteText) => {
 		resetDrag();
 		// Capture now, not after resize or after earlier FIFO batches finish. Even an
 		// empty picker event consumes and cancels the pre-picker bookmark.
@@ -360,7 +366,14 @@ export function useComposerFileIngest(options: UseComposerFileIngestOptions) {
 				message: unsupported.join(", "),
 				color: "yellow",
 			});
-		if (!accepted.length) {
+		// A partial batch cannot be matched to the original text positions. Reject it atomically.
+		if (
+			!accepted.length ||
+			(imagePasteText &&
+				(accepted.length !== files.length ||
+					imagePasteText.length !== files.length + 1 ||
+					!bookmark))
+		) {
 			bookmark?.cancel();
 			return Promise.resolve([]);
 		}
@@ -369,7 +382,10 @@ export function useComposerFileIngest(options: UseComposerFileIngestOptions) {
 				generation: scopeRef.current.generation,
 				files: accepted,
 				controller: new AbortController(),
-				bookmark,
+				bookmark:
+					imagePasteText && bookmark
+						? { restore: () => bookmark.restore(), cancel: () => bookmark.cancel(), imagePasteText }
+						: bookmark,
 				resolve,
 			}),
 		);
@@ -391,7 +407,8 @@ export function useComposerFileIngest(options: UseComposerFileIngestOptions) {
 	const addMedia = useCallback((files: File[]) => ingestRef.current(files, "direct", "media"), []);
 	// Legacy name, intentionally accepts images, text files and native media.
 	const handleComposerPasteImages = useCallback(
-		(files: File[]) => ingestRef.current(files, "paste"),
+		(files: File[], imagePasteText?: readonly string[]) =>
+			ingestRef.current(files, "paste", undefined, imagePasteText),
 		[],
 	);
 	const handleFileInputChange = useCallback((event: React.ChangeEvent<HTMLInputElement>) => {
