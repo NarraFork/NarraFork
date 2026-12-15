@@ -21,9 +21,9 @@ import {
 } from "../../db/immediate-transactions";
 import { currentDbRetryScope, DbBusyError } from "../db-busy";
 import {
-	DEFAULT_DB_RETRY_POLICY,
 	type DbRetryClock,
 	type DbRetryPolicy,
+	DEFAULT_DB_RETRY_POLICY,
 	nextDbRetryDelay,
 	withDbRetry,
 } from "../db-resilience";
@@ -188,27 +188,29 @@ describe("withDbRetry lock budget", () => {
 		}
 	});
 
-	test.each(["SQLITE_BUSY", "SQLITE_BUSY_SNAPSHOT", "SQLITE_BUSY_TIMEOUT", "SQLITE_LOCKED"])(
-		"retries a Drizzle-wrapped %s by its cause's code",
-		async (code) => {
-			const logs = quietLogs();
-			const { clock } = fakeClock();
-			let attempts = 0;
-			try {
-				const result = await withDbRetry(
-					async () => {
-						if (++attempts === 1) throw drizzleWrapped(busy(code));
-						return attempts;
-					},
-					{ clock, retryLegacyMessages: false },
-				);
-				expect(result).toBe(2);
-				expect(logs.warn.mock.calls[0][1]).toMatchObject({ code });
-			} finally {
-				logs.restore();
-			}
-		},
-	);
+	test.each([
+		"SQLITE_BUSY",
+		"SQLITE_BUSY_SNAPSHOT",
+		"SQLITE_BUSY_TIMEOUT",
+		"SQLITE_LOCKED",
+	])("retries a Drizzle-wrapped %s by its cause's code", async (code) => {
+		const logs = quietLogs();
+		const { clock } = fakeClock();
+		let attempts = 0;
+		try {
+			const result = await withDbRetry(
+				async () => {
+					if (++attempts === 1) throw drizzleWrapped(busy(code));
+					return attempts;
+				},
+				{ clock, retryLegacyMessages: false },
+			);
+			expect(result).toBe(2);
+			expect(logs.warn.mock.calls[0][1]).toMatchObject({ code });
+		} finally {
+			logs.restore();
+		}
+	});
 
 	test("a wrapped non-lock failure is thrown at once, unchanged", async () => {
 		const logs = quietLogs();

@@ -142,8 +142,8 @@ import {
 } from "../narrator-conversation-identity";
 import { currentCompactMessageId } from "../narrator-epochs";
 import {
-	clearStreamingSnapshot,
 	CriticalEventPersistenceError,
+	clearStreamingSnapshot,
 	type EventHandlerContext,
 	type EventHooks,
 	persistDetachedToolResult,
