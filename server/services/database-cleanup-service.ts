@@ -2,11 +2,11 @@ import { stat } from "node:fs/promises";
 import { databaseMaintenance, sqlite } from "@server/db";
 import { describeUnsupported, type ReusableSpaceReport } from "@server/db/backend";
 import { getDbPath } from "@server/db/connection";
-import { prefixSnapshotStorePath } from "@server/db/prefix-snapshot-store";
 import {
 	clearLegacyRequestDumpBatch,
 	hasRetainedLegacyRequestDump,
 } from "@server/db/legacy-request-storage";
+import { prefixSnapshotStorePath } from "@server/db/prefix-snapshot-store";
 import { AsyncMutex } from "@server/lib/async-mutex";
 import {
 	resumeDbWorkerPool,
