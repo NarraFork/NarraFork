@@ -1017,6 +1017,11 @@ export interface AgentHistoryReplacement {
 	rows: readonly import("./provider").DbMessage[];
 	mediaFallbackWarnings?: NativeMediaFallbackWarning[];
 	systemPrompt?: string;
+	/**
+	 * The compaction summary `systemPrompt` was rendered with (`null`: none). Read only
+	 * together with `systemPrompt`; omitted means the host does not know it.
+	 */
+	contextSummary?: string | null;
 	/** Persisted input rows the rebuilt history carries. */
 	replayedInjectionMessageIds?: readonly string[];
 	/** Loading state of the rebuilt history; the `tools` array is re-derived from it. */
@@ -1045,6 +1050,11 @@ export interface AgentConfig {
 	provider: string;
 	cwd: string;
 	systemPrompt?: string;
+	/**
+	 * The compaction summary `systemPrompt` was rendered with (`null`: none; omitted:
+	 * unknown). Recorded on the cached-prefix anchor so forks can detect a stale prefix.
+	 */
+	contextSummary?: string | null;
 	/** Host telemetry for the actual provider-formatted tool payload; failures are non-fatal. */
 	onToolsCharacters?: (toolsChars: number) => void | Promise<void>;
 	locale?: string;

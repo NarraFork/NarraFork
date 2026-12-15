@@ -4,9 +4,12 @@ import {
 	forgetCachedPrefixAnchor,
 	getCachedPrefixAnchor,
 	getUsableCachedPrefixAnchor,
+	isCachedPrefixAnchorUsable,
+	noteCachedPrefixAnchorUsage,
 	rememberCachedPrefixAnchor,
 	requireCachedPrefixAnchor,
 	runCachedPrefixFork,
+	selectMessagesAfterCachedPrefix,
 	tryCachedPrefixFork,
 } from "../cached-prefix-fork";
 import type { ChatParams, ParsedStreamEvent, ProviderAdapter } from "../provider";
@@ -65,7 +68,17 @@ function makeParams(overrides?: Partial<ChatParams>): ChatParams {
 	};
 }
 
-const TEST_IDS = ["cpf-test-1", "cpf-test-2", "cpf-test-3", "cpf-test-4", "cpf-test-5"] as const;
+const TEST_IDS = [
+	"cpf-test-1",
+	"cpf-test-2",
+	"cpf-test-3",
+	"cpf-test-4",
+	"cpf-test-5",
+	"cpf-test-6",
+	"cpf-test-7",
+	"cpf-test-8",
+] as const;
+const SOURCE = { lastMessageId: "m2", lastMessageSeq: 2, contextSummary: null };
 
 afterEach(() => {
 	for (const id of TEST_IDS) {
@@ -143,7 +156,15 @@ describe("cached-prefix-fork", () => {
 	test("rejects anchors whose credential rotated or provider lacks diagnostic support", () => {
 		const id = TEST_IDS[2];
 		let valid = true;
-		rememberCachedPrefixAnchor(id, makeAdapter(), makeParams(), "openai", "cred-1", () => valid);
+		rememberCachedPrefixAnchor(
+			id,
+			makeAdapter(),
+			makeParams(),
+			"openai",
+			"cred-1",
+			() => valid,
+			SOURCE,
+		);
 		expect(getUsableCachedPrefixAnchor(id)).not.toBeNull();
 
 		valid = false;
@@ -156,6 +177,9 @@ describe("cached-prefix-fork", () => {
 			makeAdapter({ supportsDiagnosticFork: false }),
 			makeParams(),
 			"gemini",
+			undefined,
+			undefined,
+			SOURCE,
 		);
 		expect(getUsableCachedPrefixAnchor(id2)).toBeNull();
 		expect(() => requireCachedPrefixAnchor(id2)).toThrow(/cannot safely fork/i);
@@ -203,6 +227,140 @@ describe("cached-prefix-fork", () => {
 		expect(seenParams?.stickySessionKey).toBe("sticky-session-1");
 		expect(seenParams?.transportSessionKey).not.toBe("sticky-session-1");
 		expect(seenParams?.transportSessionKey).not.toBe("conv-test-1");
+	});
+
+	test("treats anchors missing history fields (hot-reloaded legacy shape) as unusable", () => {
+		const id = TEST_IDS[5];
+		// Captured without a source, as ModelTrace-era anchors were.
+		const legacy = rememberCachedPrefixAnchor(id, makeAdapter(), makeParams(), "openai");
+		expect(isCachedPrefixAnchorUsable(legacy)).toBe(false);
+		// ModelTrace keeps working on the same anchor: it needs only the request prefix.
+		expect(requireCachedPrefixAnchor(id)).toBe(legacy);
+
+		const current = rememberCachedPrefixAnchor(
+			id,
+			makeAdapter(),
+			makeParams(),
+			"openai",
+			undefined,
+			undefined,
+			SOURCE,
+		);
+		expect(isCachedPrefixAnchorUsable(current)).toBe(true);
+		const withoutCapturedAt = { ...current } as Partial<typeof current>;
+		delete withoutCapturedAt.capturedAt;
+		expect(isCachedPrefixAnchorUsable(withoutCapturedAt as typeof current)).toBe(false);
+	});
+
+	test("rejects anchors built for another model, provider or compaction summary", () => {
+		const id = TEST_IDS[6];
+		rememberCachedPrefixAnchor(id, makeAdapter(), makeParams(), "openai", undefined, undefined, {
+			lastMessageId: "m2",
+			contextSummary: "summary v1",
+		});
+		expect(
+			getUsableCachedPrefixAnchor(id, {
+				model: "openai:gpt-5.4",
+				provider: "openai",
+				contextSummary: "summary v1",
+			}),
+		).not.toBeNull();
+		expect(getUsableCachedPrefixAnchor(id, { model: "openai:gpt-5.5" })).toBeNull();
+		expect(getUsableCachedPrefixAnchor(id, { provider: "codex" })).toBeNull();
+		expect(getUsableCachedPrefixAnchor(id, { contextSummary: "summary v2" })).toBeNull();
+		expect(getUsableCachedPrefixAnchor(id, { contextSummary: null })).toBeNull();
+
+		// A host that did not report the summary is stale for any caller that checks it.
+		rememberCachedPrefixAnchor(id, makeAdapter(), makeParams(), "openai", undefined, undefined, {
+			lastMessageId: "m2",
+		});
+		expect(getUsableCachedPrefixAnchor(id)).not.toBeNull();
+		expect(getUsableCachedPrefixAnchor(id, { contextSummary: null })).toBeNull();
+
+		// An empty summary is the same as none.
+		rememberCachedPrefixAnchor(id, makeAdapter(), makeParams(), "openai", undefined, undefined, {
+			lastMessageId: null,
+			contextSummary: "",
+		});
+		expect(getUsableCachedPrefixAnchor(id, { contextSummary: null })).not.toBeNull();
+	});
+
+	test("selects the messages persisted after the prefix by id, never by timestamp", () => {
+		const id = TEST_IDS[7];
+		// Model-history rows carry id and seq but no createdAt.
+		const history = [
+			{ id: "m1", seq: 1, role: "user" },
+			{ id: "m2", seq: 2, role: "assistant" },
+			{ id: "m3", seq: 3, role: "assistant" },
+			{ id: "m4", seq: 4, role: "user" },
+		];
+		const anchor = rememberCachedPrefixAnchor(
+			id,
+			makeAdapter(),
+			makeParams(),
+			"openai",
+			undefined,
+			undefined,
+			SOURCE,
+		);
+		expect(selectMessagesAfterCachedPrefix(anchor, history)?.map((m) => m.id)).toEqual([
+			"m3",
+			"m4",
+		]);
+		// A boundary compact marker shifts later seqs; order still comes from the history.
+		expect(
+			selectMessagesAfterCachedPrefix(
+				anchor,
+				history.map((m) => ({ ...m, seq: m.seq + 1 })),
+			)?.map((m) => m.id),
+		).toEqual(["m3", "m4"]);
+		// The prefix's last message was reverted or deleted: the anchor no longer applies.
+		expect(selectMessagesAfterCachedPrefix(anchor, [history[0], history[2]])).toBeNull();
+
+		const empty = rememberCachedPrefixAnchor(
+			id,
+			makeAdapter(),
+			makeParams(),
+			"openai",
+			undefined,
+			undefined,
+			{ lastMessageId: null },
+		);
+		expect(selectMessagesAfterCachedPrefix(empty, history)).toHaveLength(4);
+		const legacy = rememberCachedPrefixAnchor(id, makeAdapter(), makeParams(), "openai");
+		expect(selectMessagesAfterCachedPrefix(legacy, history)).toBeNull();
+	});
+
+	test("records reported usage only on the anchor that is still current", () => {
+		const id = TEST_IDS[0];
+		const first = rememberCachedPrefixAnchor(
+			id,
+			makeAdapter(),
+			makeParams(),
+			"openai",
+			undefined,
+			undefined,
+			SOURCE,
+		);
+		noteCachedPrefixAnchorUsage(id, first, { promptTokens: 1200, contextWindow: 200_000 });
+		expect(first.promptTokens).toBe(1200);
+		expect(first.contextWindow).toBe(200_000);
+		noteCachedPrefixAnchorUsage(id, first, { promptTokens: 0 });
+		expect(first.promptTokens).toBe(1200);
+
+		const second = rememberCachedPrefixAnchor(
+			id,
+			makeAdapter(),
+			makeParams(),
+			"openai",
+			undefined,
+			undefined,
+			SOURCE,
+		);
+		noteCachedPrefixAnchorUsage(id, first, { promptTokens: 9999 });
+		expect(first.promptTokens).toBe(1200);
+		expect(second.promptTokens).toBeUndefined();
+		expect(getCachedPrefixAnchor(id)).toBe(second);
 	});
 
 	test("tryCachedPrefixFork returns null when no usable anchor exists", async () => {

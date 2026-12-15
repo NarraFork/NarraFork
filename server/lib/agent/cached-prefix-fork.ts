@@ -47,6 +47,48 @@ export interface CachedPrefixForkAnchor {
 	/** Wall-clock timestamp (ms) when this upstream request started. */
 	capturedAt: number;
 	params: CachedPrefixAnchorParams;
+	/**
+	 * Id of the last persisted message the request's history was projected from.
+	 * `null`: the prefix carried no persisted message (everything in the current
+	 * history comes after it). `undefined` only on anchors captured before this field
+	 * existed (hot reload); {@link isCachedPrefixAnchorUsable} rejects those.
+	 */
+	lastMessageId?: string | null;
+	/**
+	 * `narrator_message_refs.seq` of {@link lastMessageId} at capture, when the host rows
+	 * carried it. Informational: a boundary compact marker can shift later refs' seq.
+	 */
+	lastMessageSeq?: number;
+	/**
+	 * Compaction summary the request's system prompt was built on: `null` means none.
+	 * `undefined` means the host did not report it; a caller that checks staleness
+	 * (passes `contextSummary` to {@link isCachedPrefixAnchorUsable}) treats it as stale.
+	 */
+	contextSummary?: string | null;
+	/** Prompt tokens the provider reported for this request (the whole prefix), once known. */
+	promptTokens?: number;
+	/** Context window the provider reported (or the configured one) for this request. */
+	contextWindow?: number;
+}
+
+/** What the host knows about the persisted conversation a request was built from. */
+export interface CachedPrefixAnchorSource {
+	lastMessageId: string | null;
+	lastMessageSeq?: number;
+	contextSummary?: string | null;
+}
+
+/** Current narrator state an anchor must still match to be forked. */
+export interface CachedPrefixAnchorExpectation {
+	/** The narrator's current effective model; a different anchor model is unusable. */
+	model?: string;
+	/** The narrator's current effective routing provider. */
+	provider?: string;
+	/**
+	 * The narrator's current compaction summary. When the key is present (even with
+	 * `null`), the anchor must have been built on the same summary.
+	 */
+	contextSummary?: string | null;
 }
 
 export interface BuildCachedPrefixForkParamsOptions {
@@ -97,14 +139,24 @@ export function rememberCachedPrefixAnchor(
 	provider: string,
 	credentialId?: string,
 	validateCredential?: () => boolean,
-): void {
+	source?: CachedPrefixAnchorSource,
+): CachedPrefixForkAnchor {
 	anchors.delete(narratorId);
-	anchors.set(narratorId, {
+	const anchor: CachedPrefixForkAnchor = {
 		adapter,
 		provider,
 		credentialId,
 		validateCredential,
 		capturedAt: Date.now(),
+		...(source
+			? {
+					lastMessageId: source.lastMessageId,
+					...(source.lastMessageSeq !== undefined ? { lastMessageSeq: source.lastMessageSeq } : {}),
+					...(source.contextSummary !== undefined
+						? { contextSummary: normalizeContextSummary(source.contextSummary) }
+						: {}),
+				}
+			: {}),
 		params: {
 			conversationId: params.conversationId,
 			stickySessionKey: params.stickySessionKey,
@@ -124,10 +176,35 @@ export function rememberCachedPrefixAnchor(
 			serviceTier: params.serviceTier,
 			metadata: params.metadata ? { ...params.metadata } : undefined,
 		},
-	});
+	};
+	anchors.set(narratorId, anchor);
 	if (anchors.size > MAX_ANCHORS) {
 		const oldest = anchors.keys().next().value;
 		if (oldest !== undefined) anchors.delete(oldest);
+	}
+	return anchor;
+}
+
+function normalizeContextSummary(value: string | null | undefined): string | null | undefined {
+	if (value === undefined) return undefined;
+	return value ? value : null;
+}
+
+/**
+ * Record what the provider reported for the anchor's request. Ignored once the anchor
+ * has been replaced or forgotten, so a late usage event cannot annotate a newer prefix.
+ */
+export function noteCachedPrefixAnchorUsage(
+	narratorId: string,
+	anchor: CachedPrefixForkAnchor,
+	usage: { promptTokens?: number; contextWindow?: number },
+): void {
+	if (anchors.get(narratorId) !== anchor) return;
+	if (usage.promptTokens !== undefined && Number.isFinite(usage.promptTokens)) {
+		if (usage.promptTokens > 0) anchor.promptTokens = usage.promptTokens;
+	}
+	if (usage.contextWindow !== undefined && Number.isFinite(usage.contextWindow)) {
+		if (usage.contextWindow > 0) anchor.contextWindow = usage.contextWindow;
 	}
 }
 
@@ -150,10 +227,42 @@ export function assertCachedPrefixCredential(anchor: CachedPrefixForkAnchor): vo
 	}
 }
 
+/**
+ * Whether an anchor carries every field a history-aware consumer needs. Anchors kept
+ * across a hot reload from before these fields existed are treated as unusable.
+ */
+export function hasCachedPrefixAnchorFields(anchor: CachedPrefixForkAnchor): boolean {
+	const value = anchor as Partial<CachedPrefixForkAnchor>;
+	return (
+		!!value.adapter &&
+		typeof value.provider === "string" &&
+		typeof value.capturedAt === "number" &&
+		Number.isFinite(value.capturedAt) &&
+		!!value.params &&
+		Array.isArray(value.params.history) &&
+		typeof value.params.model === "string" &&
+		(value.lastMessageId === null || typeof value.lastMessageId === "string")
+	);
+}
+
+/**
+ * Whether an anchor can be forked now for a consumer that also reads the conversation
+ * persisted after it (compaction, ContextBrief, Reflection). Rejects anchors that lack
+ * the history fields, whose provider cannot fork, whose connection or credential moved,
+ * or that no longer match the narrator's current model or compaction summary.
+ */
 export function isCachedPrefixAnchorUsable(
 	anchor: CachedPrefixForkAnchor | undefined,
+	expect?: CachedPrefixAnchorExpectation,
 ): anchor is CachedPrefixForkAnchor {
-	if (!anchor?.params.conversationId) return false;
+	if (!anchor || !hasCachedPrefixAnchorFields(anchor)) return false;
+	if (!anchor.params.conversationId) return false;
+	if (expect?.model !== undefined && anchor.params.model !== expect.model) return false;
+	if (expect?.provider !== undefined && anchor.provider !== expect.provider) return false;
+	if (expect && Object.hasOwn(expect, "contextSummary")) {
+		if (anchor.contextSummary === undefined) return false;
+		if (anchor.contextSummary !== normalizeContextSummary(expect.contextSummary)) return false;
+	}
 	if (!anchor.adapter.supportsDiagnosticFork?.(anchor.params.model, anchor.credentialId)) {
 		return false;
 	}
@@ -165,9 +274,31 @@ export function isCachedPrefixAnchorUsable(
 	}
 }
 
-export function getUsableCachedPrefixAnchor(narratorId: string): CachedPrefixForkAnchor | null {
+export function getUsableCachedPrefixAnchor(
+	narratorId: string,
+	expect?: CachedPrefixAnchorExpectation,
+): CachedPrefixForkAnchor | null {
 	const anchor = getCachedPrefixAnchor(narratorId);
-	return isCachedPrefixAnchorUsable(anchor) ? anchor : null;
+	return isCachedPrefixAnchorUsable(anchor, expect) ? anchor : null;
+}
+
+/**
+ * The messages of `history` (oldest first, the current post-compaction history) that
+ * the anchor's request did not carry: everything strictly after its last persisted
+ * message. Returns `null` when that message is no longer in the history (reverted,
+ * deleted or compacted away), so the anchor must not be used.
+ */
+export function selectMessagesAfterCachedPrefix<T extends { readonly id: string }>(
+	anchor: CachedPrefixForkAnchor,
+	history: readonly T[],
+): T[] | null {
+	if (anchor.lastMessageId === undefined) return null;
+	if (anchor.lastMessageId === null) return history.slice();
+	const index = history.findIndex((message) => message.id === anchor.lastMessageId);
+	if (index < 0) return null;
+	// Order comes from the history itself: `seq` may legitimately shift (a compact marker
+	// inserted at a boundary moves later refs), so it is recorded but not compared.
+	return history.slice(index + 1);
 }
 
 export function requireCachedPrefixAnchor(narratorId: string): CachedPrefixForkAnchor {
