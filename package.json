@@ -52,7 +52,7 @@
 		"drizzle-orm": "^0.45.2",
 		"flowtoken": "^1.0.40",
 		"gray-matter": "^4.0.3",
-		"hono": "^4.13.26",
+		"hono": "^5.0.1",
 		"https-proxy-agent": "^9.0.0",
 		"i18next": "^25.10.10",
 		"i18next-browser-languagedetector": "^8.2.1",
