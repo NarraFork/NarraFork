@@ -46,7 +46,7 @@ beforeEach(() => {
 function add(
 	id: string,
 	createdAt: string,
-	options: Partial<Omit<typeof narrators.$inferInsert, "id" | "createdAt" | "updatedAt">> = {},
+	options: Partial<Omit<typeof narrators.$inferInsert, "id" | "createdAt">> = {},
 ) {
 	db.insert(narrators)
 		.values({ id, createdAt, updatedAt: TIED, visibility: "public", ...options })
@@ -156,7 +156,9 @@ test("supports scope (project, subagents) and recent_activity sorting with messa
 			updatedAt: OLD,
 		})
 		.run();
-	add("parent", OLD, { title: "Parent", contextProjectId: "proj-1" });
+	const LATEST = "2026-10-02T00:00:00.000Z";
+	// A finished turn bumps updated_at (updateStats), which recent_activity orders by.
+	add("parent", OLD, { title: "Parent", contextProjectId: "proj-1", updatedAt: LATEST });
 	add("other-proj", NEW, { title: "Other" });
 	add("sub-1", TIED, {
 		title: "Subagent One",
@@ -167,7 +169,6 @@ test("supports scope (project, subagents) and recent_activity sorting with messa
 		aclRootNarratorId: "parent",
 		hiddenFromLists: true,
 	});
-	const LATEST = "2026-10-02T00:00:00.000Z";
 	db.insert(narratorMessages)
 		.values({
 			id: "m-latest",
@@ -192,6 +193,18 @@ test("supports scope (project, subagents) and recent_activity sorting with messa
 		activityAt: LATEST,
 		messageCount: 1,
 	});
+
+	// from/to bound the creation time even when the page is ordered by activity.
+	expect(
+		(await list({ limit: 5, sort: "recent_activity", from: NEW })).map((row) => row.narratorId),
+	).toEqual(["other-proj"]);
+	const next = await list({
+		limit: 1,
+		sort: "recent_activity",
+		cursor: { activityAt: LATEST, narratorId: "parent" },
+	});
+	expect(next.map((row) => row.narratorId)).toEqual(["other-proj"]);
+	expect(next[0]).toMatchObject({ lastMessageAt: null, activityAt: TIED, messageCount: 0 });
 
 	// scope: "project" returns only conversations in proj-1
 	const projRows = await list({ limit: 5, scope: "project", projectId: "proj-1" });

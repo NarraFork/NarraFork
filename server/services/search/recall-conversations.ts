@@ -1,8 +1,11 @@
-import { and, desc, eq, gte, lte, notLike, type SQLWrapper, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, lte, notLike, type SQLWrapper, sql } from "drizzle-orm";
 import type { BunSQLDatabase } from "drizzle-orm/bun-sql";
 import { activeDatabaseBackend, db, postgresRuntime } from "../../db";
-import { narrators as pgNarrators } from "../../db/postgres-schema";
-import { narrators } from "../../db/schema";
+import {
+	narratorMessageRefs as pgNarratorMessageRefs,
+	narrators as pgNarrators,
+} from "../../db/postgres-schema";
+import { narratorMessageRefs, narrators } from "../../db/schema";
 import { type ReadQueryOptions, readQuery } from "../../db/worker-read";
 import { DbReadError } from "../../lib/db-worker/errors";
 import { logger } from "../../lib/logger";
@@ -50,6 +53,11 @@ function literalTitlePattern(title: string): string {
 	return `%${literal}%`;
 }
 
+/**
+ * Page query over `narrators` alone. `recent_activity` orders by `updated_at`, which every
+ * finished turn bumps and `idx_narrators_variant_updated` serves; message metadata is read
+ * afterwards for the page's ids only (`pageMessageStats`), never per candidate row.
+ */
 function conversationPage(
 	table: NarratorTable,
 	input: RecallConversationListInput,
@@ -59,16 +67,9 @@ function conversationPage(
 	const binary = (column: SQLWrapper) => (postgres ? sql`${column} COLLATE "C"` : column);
 	const createdAt = binary(table.createdAt);
 	const narratorId = binary(table.id);
-	const makeLastMessage = () =>
-		sql<
-			string | null
-		>`(SELECT max(m.created_at) FROM narrator_message_refs r JOIN narrator_messages m ON m.id = r.message_id WHERE r.narrator_id = "narrators"."id")`;
-	const makeActivity = () =>
-		binary(sql<string>`coalesce(${makeLastMessage()}, "narrators"."created_at")`);
-	const messageCountSubquery = sql<number>`(SELECT count(*) FROM narrator_message_refs r WHERE r.narrator_id = "narrators"."id")`;
 	const sortMode: RecallConversationSort =
 		input.sort ?? (input.cursor && "activityAt" in input.cursor ? "recent_activity" : "created");
-	const makeSortExpr = () => (sortMode === "recent_activity" ? makeActivity() : createdAt);
+	const sortExpr = sortMode === "recent_activity" ? binary(table.updatedAt) : createdAt;
 	const cursorTime = input.cursor
 		? "activityAt" in input.cursor
 			? input.cursor.activityAt
@@ -84,9 +85,7 @@ function conversationPage(
 			// Normal titles are short, but imported/legacy titles need not obey the UI's cap.
 			title: sql<string | null>`substr(${table.title}, 1, 512)`,
 			createdAt: sql<string>`${table.createdAt}`,
-			lastMessageAt: makeLastMessage(),
-			activityAt: sql<string>`coalesce(${makeLastMessage()}, "narrators"."created_at")`,
-			messageCount: messageCountSubquery,
+			activityAt: sql<string>`${table.updatedAt}`,
 			status: sql<string>`${table.status}`,
 			type: sql<string>`${table.type}`,
 			subagentType: sql<string | null>`${table.subagentType}`,
@@ -112,14 +111,53 @@ function conversationPage(
 			input.title
 				? sql`lower(${binary(table.title)}) LIKE ${literalTitlePattern(input.title)} ESCAPE '!'`
 				: undefined,
-			input.from ? gte(makeSortExpr(), input.from) : undefined,
-			input.to ? lte(makeSortExpr(), input.to) : undefined,
+			// from/to always bound the creation time, whichever order the page uses.
+			input.from ? gte(createdAt, input.from) : undefined,
+			input.to ? lte(createdAt, input.to) : undefined,
 			input.cursor && cursorTime
-				? sql`(${makeSortExpr()}, ${narratorId}) < (${cursorTime}, ${input.cursor.narratorId})`
+				? sql`(${sortExpr}, ${narratorId}) < (${cursorTime}, ${input.cursor.narratorId})`
 				: undefined,
 		),
-		order: [desc(makeSortExpr()), desc(narratorId)] as const,
+		order: [desc(sortExpr), desc(narratorId)] as const,
 	};
+}
+
+type PageRow = Omit<RecallConversationListRow, "lastMessageAt" | "messageCount">;
+
+/**
+ * Exact ref count and newest message time for one page's ids: one grouped count over the
+ * refs index plus one newest-seq probe per narrator, bounded by the page size.
+ */
+function pageMessageStats(
+	refs: typeof narratorMessageRefs | typeof pgNarratorMessageRefs,
+	ids: string[],
+) {
+	return {
+		columns: {
+			narratorId: sql<string>`${refs.narratorId}`,
+			messageCount: sql<number>`count(*)`,
+			lastMessageAt: sql<
+				string | null
+			>`(SELECT lm.created_at FROM narrator_message_refs lr JOIN narrator_messages lm ON lm.id = lr.message_id WHERE lr.narrator_id = "narrator_message_refs"."narrator_id" ORDER BY lr.seq DESC LIMIT 1)`,
+		},
+		where: inArray(refs.narratorId, ids),
+		groupBy: refs.narratorId,
+	};
+}
+
+function withMessageStats(
+	rows: PageRow[],
+	stats: { narratorId: string; messageCount: number | string; lastMessageAt: string | null }[],
+): RecallConversationListRow[] {
+	const byId = new Map(stats.map((row) => [row.narratorId, row]));
+	return rows.map((row) => {
+		const stat = byId.get(row.narratorId);
+		return {
+			...row,
+			lastMessageAt: stat?.lastMessageAt ?? null,
+			messageCount: Number(stat?.messageCount ?? 0),
+		};
+	});
 }
 
 type PgTransaction = Parameters<Parameters<BunSQLDatabase["transaction"]>[0]>[0];
@@ -138,7 +176,7 @@ function listPostgresPage(
 		// Scope the statement deadline to this PG transaction, not the pooled connection.
 		await tx.execute(sql`SET LOCAL statement_timeout = '5s'`);
 		signal.throwIfAborted();
-		return readQuery(
+		const rows = await readQuery(
 			tx
 				.select(page.columns)
 				.from(pgNarrators)
@@ -146,6 +184,23 @@ function listPostgresPage(
 				.orderBy(...page.order)
 				.limit(limit),
 			options,
+		);
+		if (!rows.length) return [];
+		signal.throwIfAborted();
+		const stats = pageMessageStats(
+			pgNarratorMessageRefs,
+			rows.map((row) => row.narratorId),
+		);
+		return withMessageStats(
+			rows,
+			await readQuery(
+				tx
+					.select(stats.columns)
+					.from(pgNarratorMessageRefs)
+					.where(stats.where)
+					.groupBy(stats.groupBy),
+				options,
+			),
 		);
 	}
 	return pgDb.transaction((tx) => readPageSection(tx));
@@ -201,5 +256,15 @@ export async function listRecallConversations(
 		options,
 	);
 	signal.throwIfAborted();
-	return rows;
+	if (!rows.length) return [];
+	const stats = pageMessageStats(
+		narratorMessageRefs,
+		rows.map((row) => row.narratorId),
+	);
+	const statRows = await readQuery(
+		db.select(stats.columns).from(narratorMessageRefs).where(stats.where).groupBy(stats.groupBy),
+		{ ...options, diagnosticSource: "recall.list-conversations.messages" },
+	);
+	signal.throwIfAborted();
+	return withMessageStats(rows, statRows);
 }
