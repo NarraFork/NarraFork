@@ -1483,6 +1483,8 @@ export async function runAgentLoopUnlocked(
 					...built,
 					compactMessageId,
 					summaryChars: built.usedCompactSummary ? (current.contextSummary?.length ?? 0) : 0,
+					// The summary this prompt was rendered with, recorded on cached-prefix anchors.
+					contextSummary: built.usedCompactSummary ? (current.contextSummary ?? null) : null,
 				};
 			};
 			historyPreparation.recordPhase("epoch");
@@ -2045,6 +2047,7 @@ export async function runAgentLoopUnlocked(
 							}
 						: undefined,
 				systemPrompt: active.systemPrompt ?? undefined,
+				contextSummary: prefixPrompt.contextSummary,
 				onToolsCharacters: (toolsChars) => storeRuntimeCharacters({ toolsChars }),
 				freezeContextComposition: (counts, requestId, startedAt, signal) =>
 					freezeNarratorContextComposition(

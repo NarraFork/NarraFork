@@ -18,7 +18,7 @@ keywords:
   - 凭证池
   - server/lib/agent
 status: draft
-verified_at: baa90b20842e4d5280efcd8b80cfcbd72a49596b
+verified_at: 3efbfaad56b2205b75d1f9dc72002948d0960805
 ---
 # 代理运行时
 
@@ -43,5 +43,6 @@ verified_at: baa90b20842e4d5280efcd8b80cfcbd72a49596b
 - [程序化执行与沙箱](programmatic.md)：程序化工具调用、沙箱与 VM 运行时。
 - [用量与费用](usage.md)：api_requests、token 记账、费用、请求录制；额度见供应商额度节点。
 - [模型目录与来源](model-catalog/index.md)：模型卡分层解析、目录更新与本地覆盖、来源组、auto 模型列表。
+- [缓存前缀分叉](cached-prefix-fork.md)：主模型最近一次请求的冻结前缀锚点，供 ModelTrace 与主模型压缩重放命中缓存。
 - [模型鉴别（ModelTrace）](modeltrace.md)：向上游发数数挑战、本地检测器打分，判断模型是否货真价实（/modeltrace）。
 - [供应商余额与额度](provider-quota.md)：各供应商（Codex、Kimi、DeepSeek、OpenCode Go、NUG、TokenDance、中转站等）的余额与套餐额度查询、缓存、展示，以及额度墙等待。

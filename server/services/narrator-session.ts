@@ -799,6 +799,9 @@ export async function executeQueuedNewCommand(
 					questionReflectionOverride: normalizeOptionalBooleanOverride(
 						sourceNarrator.questionReflectionOverride,
 					),
+					compactUsePrimaryModelOverride: normalizeOptionalBooleanOverride(
+						sourceNarrator.compactUsePrimaryModelOverride,
+					),
 					cwd: active.cwd,
 					ownerUserId,
 				},
@@ -3346,6 +3349,8 @@ export interface ContextManagementOptions {
 		contract: string;
 		parts: import("../../shared/prefix-context").PromptPart[];
 		compactMessageId?: string | null;
+		/** The compaction summary the prompt was rendered with (`null`: none). */
+		contextSummary?: string | null;
 	}>;
 	/** Compatibility path for callers not yet supplying named prompt parts. */
 	rebuildSystemPrompt?: (preparation?: ModelHistoryPreparation) => Promise<string | null>;
@@ -3476,7 +3481,15 @@ export function buildContextManagementHooks(opts: ContextManagementOptions): {
 							...(result.toolCandidates ? { toolCandidates: result.toolCandidates } : {}),
 						}
 					: {}),
-				...(systemPrompt !== undefined ? { systemPrompt } : {}),
+				...(systemPrompt !== undefined
+					? {
+							systemPrompt,
+							// Known only when the prompt came from the prefix builder.
+							...(prefixPrompt && prefixPrompt.contextSummary !== undefined
+								? { contextSummary: prefixPrompt.contextSummary }
+								: {}),
+						}
+					: {}),
 				...(adoptedIdentity ? { resetUpstreamSession: true } : {}),
 			};
 		} catch (error) {

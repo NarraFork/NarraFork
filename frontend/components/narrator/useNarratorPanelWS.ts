@@ -1339,8 +1339,11 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 				);
 			},
 			onReflectionOverridesChanged: (overrides) => {
+				const defined = Object.fromEntries(
+					Object.entries(overrides).filter(([, value]) => value !== undefined),
+				);
 				qc.setQueryData(["narrators", narratorId], (old: Record<string, unknown> | undefined) =>
-					old ? { ...old, ...overrides } : old,
+					old ? { ...old, ...defined } : old,
 				);
 			},
 			onContextUsage: (percentage, pTokens, ctxWindow, isEst, compactStart, snapshot) => {
