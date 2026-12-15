@@ -184,6 +184,38 @@ describe("narratorContext.generatePrimaryModelCompactSummary", () => {
 		expect(result).toBeNull();
 	});
 
+	test("falls back immediately without retrying when diagnostic fork rejects hosted tools", async () => {
+		let chatCalls = 0;
+		const adapter = makePrimaryAdapter({
+			onChat: () => {
+				chatCalls += 1;
+			},
+			throwError: new Error("A diagnostic fork cannot replay upstream-hosted tools"),
+		});
+		rememberCachedPrefixAnchor(
+			TEST_NARRATOR_ID,
+			adapter,
+			makeAnchorParams(),
+			"openai",
+			"cred-primary",
+			() => true,
+		);
+		spies.push(
+			spyOn(narratorService, "getById").mockResolvedValue({
+				id: TEST_NARRATOR_ID,
+				contextSummary: null,
+			} as never),
+		);
+
+		const result = await narratorContext.generatePrimaryModelCompactSummary(
+			TEST_NARRATOR_ID,
+			"en",
+			[{ id: "m1", role: "user", contentText: "Hello" }],
+		);
+		expect(result).toBeNull();
+		expect(chatCalls).toBe(1);
+	});
+
 	test("adds boundary note when beforeMessageId is provided", async () => {
 		let capturedPrompt = "";
 		const adapter = makePrimaryAdapter({

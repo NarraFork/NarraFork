@@ -474,7 +474,11 @@ export const narratorContext = {
 				}
 				retryPolicy.onRequestFailure?.();
 				if (retryPolicy.shouldChangeModel?.()) throw err;
-				if (isCompactContextOverflowError(err) || err instanceof ValidationError) {
+				if (
+					isCompactContextOverflowError(err) ||
+					err instanceof ValidationError ||
+					!isRetryableError(err)
+				) {
 					logger.warn("Primary-model cached compact unavailable, falling back to summary model", {
 						narratorId,
 						model: anchor.params.model,
