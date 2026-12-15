@@ -440,6 +440,58 @@ test("message tasks ride on their subagent row; the rest fold into one section b
 	}
 }, 20_000);
 
+test("older message tasks stay reachable when every loaded task sits on a subagent row", async () => {
+	if (!browser || !server) throw new Error("Fixture unavailable");
+	const page = await browser.newPage();
+	try {
+		await page.goto(server.url.origin, { waitUntil: "networkidle0" });
+		await page.waitForFunction(() => !!(window as unknown as FixtureWindow).fixture);
+		await page.evaluate(() => {
+			localStorage.clear();
+			const base = { createdAt: "2026-01-01T00:00:00.000Z", textTruncated: false };
+			(window as MessageTaskFixtureWindow).messageTaskFixture = {
+				latest: [
+					{
+						...base,
+						sourceMessageId: "to-child",
+						direction: "sent",
+						peerId: "child",
+						text: "Port the parser",
+						receiptMessageId: null,
+					},
+				],
+				older: [
+					{
+						...base,
+						sourceMessageId: "to-sibling",
+						direction: "sent",
+						peerId: "sibling-9",
+						text: "Old sibling work",
+						receiptMessageId: "receipt-0",
+					},
+				],
+				reads: [],
+			};
+		});
+		await start(page, "en", 420, true);
+		await page.waitForSelector("[data-message-task-caption]");
+		// No other-section header yet, but the next page is one click away.
+		expect(await page.$("[data-message-tasks-toggle]")).toBeNull();
+		await page.click("[data-message-tasks-older]");
+		await page.waitForSelector("[data-message-tasks-toggle]");
+		expect(
+			await page.evaluate(() => (window as MessageTaskFixtureWindow).messageTaskFixture?.reads),
+		).toEqual([null, "older"]);
+		expect(await page.$("[data-message-tasks-older]")).toBeNull();
+	} finally {
+		await page.evaluate(() => {
+			localStorage.clear();
+			(window as MessageTaskFixtureWindow).messageTaskFixture = undefined;
+		});
+		await page.close();
+	}
+}, 15_000);
+
 test("running and finished sections, icon kind filters, search, remembered collapse, and watches", async () => {
 	if (!browser || !server) throw new Error("Fixture unavailable");
 	const page = await browser.newPage();

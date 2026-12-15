@@ -218,7 +218,20 @@ export function OtherMessageTasksSection({
 	onLoadOlder: () => void;
 }) {
 	const { t } = useTranslation("narrator");
-	if (!tasks.length && !isError) return null;
+	const olderButton = hasNextPage ? (
+		<Button
+			size="compact-xs"
+			variant="subtle"
+			onClick={onLoadOlder}
+			data-message-tasks-older
+			loading={isFetchingNextPage}
+		>
+			{t("messageTasks.older")}
+		</Button>
+	) : null;
+	// Every loaded task may sit on a subagent row while older pages remain; the
+	// button is then the only way to reach them, so it stands alone.
+	if (!tasks.length && !isError) return olderButton;
 	const open = countOpenMessageTasks(tasks);
 	return (
 		<Stack gap={6} data-message-tasks>
@@ -252,17 +265,7 @@ export function OtherMessageTasksSection({
 					{tasks.map((task) => (
 						<OtherMessageTaskRow key={task.sourceMessageId} task={task} />
 					))}
-					{hasNextPage && (
-						<Button
-							size="compact-xs"
-							variant="subtle"
-							onClick={onLoadOlder}
-							data-message-tasks-older
-							loading={isFetchingNextPage}
-						>
-							{t("messageTasks.older")}
-						</Button>
-					)}
+					{olderButton}
 				</Stack>
 			</Collapse>
 		</Stack>
