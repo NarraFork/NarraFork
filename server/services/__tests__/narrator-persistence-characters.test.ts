@@ -155,6 +155,9 @@ describe("character statistics at actual persistence boundaries", () => {
 		});
 		expect(toolId).toBeDefined();
 		if (!toolId) throw new Error("Tool row missing");
+		// A block-format step's segments are owed to its seal (P3f): checkpoints write none.
+		expect(charsOf(partial.id)).toBeNull();
+		await narratorPersistence.patchStepMeta(partial.id, {});
 		expect(charsOf(partial.id)).toEqual({
 			segments: [
 				{ category: "assistant", chars: 11 },
@@ -301,6 +304,8 @@ describe("character statistics at actual persistence boundaries", () => {
 		expect(messageRefreshes).toEqual([{ narratorId: "n1", messageId: msg.id }]);
 		messageRefreshes.length = 0;
 		await narratorPersistence.appendBlockToMessage(msg.id, "n1", { type: "text", text: "new" });
+		// The checkpoint's segments are written, and announced, at the step's seal (P3f).
+		await narratorPersistence.patchStepMeta(msg.id, {});
 		await flushRefreshes();
 		expect(messageRefreshes).toEqual([{ narratorId: "n1", messageId: msg.id }]);
 	});
@@ -531,6 +536,8 @@ test("actual new-session persistence and queued invalidation prepare full reques
 		input,
 	});
 	if (!toolId) throw new Error("real tool persistence missing");
+	// The step ends (assistant_message) before its tool's result and the next request.
+	await narratorPersistence.patchStepMeta(assistant.id, {});
 	await narratorPersistence.updateToolCallResult(
 		"real-call",
 		{ output: "result", status: "success" },
@@ -560,6 +567,7 @@ test("actual new-session persistence and queued invalidation prepare full reques
 		text: "later output",
 		revision: 1,
 	});
+	await narratorPersistence.patchStepMeta(output.id, {});
 	const secondPin = await integrationService.freezeForRequest(
 		"n1",
 		counts,
@@ -626,6 +634,7 @@ test("fork waits for owner-only shared-message notifications and rejects a later
 		input: { command: "pwd" },
 	});
 	if (!toolId) throw new Error("shared tool persistence missing");
+	await narratorPersistence.patchStepMeta(assistant.id, {});
 	await narratorPersistence.updateToolCallResult(
 		"shared-boundary-call",
 		{ output: "before", status: "success" },

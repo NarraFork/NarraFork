@@ -24,10 +24,14 @@ import { and, eq, type SQL } from "drizzle-orm";
 import { activeDatabaseBackend, type db, sqlite } from "../db";
 import { narratorMessages } from "../db/schema";
 import {
+	assistantFlatText,
 	type BlockStamp,
 	CLEARED_TOOL_OUTPUT_SQL,
 	isEnvelopeHistoryProtected,
+	keepsBlockPlan,
+	owesStepText,
 	type SyncMode,
+	sealEnvelopeNow,
 	storedProjection,
 	syncCopiedEnvelope,
 	syncEnvelopeNow,
@@ -48,6 +52,11 @@ export interface BodySync {
 	allowHistoryRewrite?: boolean;
 	/** Internal retention write, not a new human body. */
 	retentionClear?: boolean;
+	/**
+	 * A streaming checkpoint's body before it changed only its last item (the body it read,
+	 * rows-only and not queued): the rows are then synced for that item alone (`syncTail`).
+	 */
+	previous?: readonly unknown[];
 }
 
 /**
@@ -106,17 +115,19 @@ function built(row: Envelope, values: NewEnvelope, sync: InsertSync): Envelope {
  * Update an envelope's columns (none is fine) and rebuild its rows: through
  * `writeEnvelopeBody` when they include its body; otherwise in place, the rows then
  * rebuilt from its body as read (a role or text the blocks derive from may have moved,
- * or `mode` seals what streamed).
+ * or `mode` seals what streamed: `sealEnvelopeNow`, which also writes the flat text the
+ * step's checkpoints left to the seal). Returns the narrator whose context characters a
+ * seal changed, or null.
  */
 export function updateEnvelope(
 	tx: BodyTx,
 	messageId: string,
 	set: Partial<NewEnvelope>,
 	sync: BodySync = {},
-): void {
+): string | null {
 	if (Object.hasOwn(set, "contentJson")) {
 		writeEnvelopeBody(tx, messageId, set.contentJson, { ...sync, set });
-		return;
+		return null;
 	}
 	if (!sync.allowHistoryRewrite && isEnvelopeHistoryProtected(messageId)) {
 		const {
@@ -131,7 +142,10 @@ export function updateEnvelope(
 	}
 	if (Object.keys(set).length)
 		tx.update(narratorMessages).set(set).where(eq(narratorMessages.id, messageId)).run();
+	if (sync.mode === "sealed")
+		return sealEnvelopeNow(messageId, sync.stamp, { replan: !keepsBlockPlan(Object.keys(set)) });
 	syncEnvelopeNow(messageId, sync.mode, sync.stamp);
+	return null;
 }
 
 /**
@@ -198,6 +212,17 @@ export function writeEnvelopeBody(
 			}
 		}
 	}
+	// A write that measures the body but leaves its flat text (a kept partial's cleanup, the
+	// seal's tool reorder) also writes the flat text a step's checkpoints left owed: it clears
+	// the marker that says so.
+	if (
+		options.set &&
+		Object.hasOwn(options.set, "contextCharsJson") &&
+		!Object.hasOwn(options.set, "contentText") &&
+		Array.isArray(content) &&
+		owesStepText(messageId)
+	)
+		options = { ...options, set: { ...options.set, contentText: assistantFlatText(content) } };
 	const target = eq(narratorMessages.id, messageId);
 	const bodyFormat =
 		options.set?.bodyFormat ??
@@ -214,7 +239,9 @@ export function writeEnvelopeBody(
 		.get();
 	if (!written) return false;
 	options.rows?.();
-	syncEnvelopeNow(messageId, options.mode, options.stamp, content);
+	syncEnvelopeNow(messageId, options.mode, options.stamp, content, {
+		previous: options.previous,
+	});
 	return true;
 }
 

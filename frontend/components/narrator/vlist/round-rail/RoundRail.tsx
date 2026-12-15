@@ -55,9 +55,8 @@ const LIST_LOAD_OLDER_THRESHOLD_PX = 48;
 const COMPACTION_COLOR = "var(--mantine-color-yellow-6)";
 /** 收藏轮的右侧小点直径（px）。 */
 const FAVORITE_DOT_PX = 5;
-/** 摘要卡宽度：桌面上限 / 窄屏下限（px）。窄屏按可用宽度收窄。 */
+/** 窄面板内还要扣除轨道和滚动条的空间。 */
 const HOVER_CARD_MAX_WIDTH_PX = 360;
-const HOVER_CARD_MIN_WIDTH_PX = 200;
 /** 量到卡片高度之前用的估计值（px）。 */
 const HOVER_CARD_ESTIMATED_HEIGHT_PX = 120;
 /** 触屏拖动松手后，浏览器紧跟着补发的 click 在这段时间内忽略（ms）。 */
@@ -252,11 +251,6 @@ export function RoundRail({
 		hoverSeqRef.current = seq;
 		setHoverSeq(seq);
 	}, []);
-	const [hoverPos, setHoverPos] = React.useState<{ left: number; top: number; width: number }>({
-		left: 22,
-		top: 0,
-		width: HOVER_CARD_MAX_WIDTH_PX,
-	});
 	const hoverCardRef = React.useRef<HTMLDivElement>(null);
 	// 触屏拖动：按下的那根手指。`y` 是最新位置，越界翻页的定时器读它。
 	const scrubRef = React.useRef<{
@@ -369,6 +363,10 @@ export function RoundRail({
 			const state = wheelStateRef.current;
 			// 选择器列表开着时它自己滚（原生 overflow），不劫持。
 			if (state.open) return;
+			// 极矮面板里的卡片滚动优先于换轮。
+			const card = hoverCardRef.current;
+			if (card && card.contains(event.target as Node) && card.scrollHeight > card.clientHeight)
+				return;
 			// 修饰键滚轮留给浏览器缩放 / 正文的细节层级切换。
 			if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
 			const list = roundsRef.current;
@@ -655,24 +653,48 @@ export function RoundRail({
 		if (windowRounds.length > 0) onPreviewWindow(windowRounds);
 	}, [previewing, onPreviewWindow, rounds, nextStart, capacity]);
 
-	// 在 layout effect 中测量悬停卡片位置，避免在 render 期调用 getBoundingClientRect 触发同步回流。
-	// 卡片高度随内容变（原话 / 回复缩略都是多行），每次换轮、长文本到达都重量一次。
+	// 先按实际窗格定宽，再量折行后的高度。窗口缩放、分屏拖动和异步长文本都会改变它。
 	React.useLayoutEffect(() => {
-		if (!shownHoverCard || open) return;
 		const container = containerRef.current;
-		const left = railRef.current ? railRef.current.getBoundingClientRect().width + 6 : 22;
-		const containerLeft = container ? container.getBoundingClientRect().left : 0;
-		const room = window.innerWidth - containerLeft - left - 8;
-		const width = Number.isFinite(room)
-			? Math.round(Math.max(HOVER_CARD_MIN_WIDTH_PX, Math.min(HOVER_CARD_MAX_WIDTH_PX, room)))
-			: HOVER_CARD_MAX_WIDTH_PX;
-		const measured = hoverCardRef.current?.getBoundingClientRect().height ?? 0;
-		const cardHeight = measured > 0 ? measured : HOVER_CARD_ESTIMATED_HEIGHT_PX;
-		const top = cardTopForRow(container, tickRefs.current[hoverIndex], cardHeight, scrubbing);
-		setHoverPos((prev) => {
-			if (prev.left === left && prev.top === top && prev.width === width) return prev;
-			return { left, top, width };
-		});
+		const card = hoverCardRef.current;
+		if (!shownHoverCard || open || !container || !card) return;
+		const pane = container.closest<HTMLElement>("[data-round-rail-bounds]");
+		const position = () => {
+			const tick = tickRefs.current[hoverIndex];
+			if (!tick) return;
+			const zoom = container.currentCSSZoom || 1;
+			const origin = container.getBoundingClientRect();
+			const bounds = visibleBounds(container);
+			const left = (railRef.current?.getBoundingClientRect().width ?? 0) / zoom + 6;
+			const room = (bounds.right - origin.left) / zoom - left - 8;
+			const width = Math.min(HOVER_CARD_MAX_WIDTH_PX, Math.max(0, room));
+			const maxHeight = Math.max(0, (bounds.bottom - bounds.top) / zoom - 16);
+			card.style.left = `${left}px`;
+			card.style.width = `${width}px`;
+			card.style.maxHeight = `${maxHeight}px`;
+			// 只有卡片确实比面板高时才裁切，正常卡片保留阴影。
+			card.style.overflowY = card.scrollHeight > card.clientHeight ? "auto" : "visible";
+			const height = card.getBoundingClientRect().height / zoom || HOVER_CARD_ESTIMATED_HEIGHT_PX;
+			const anchor = tick.getBoundingClientRect();
+			// DOMRect 是视口坐标，绝对定位的 top/left 是容器内未缩放的 CSS 像素。
+			const y = (anchor.top + anchor.height / 2 - origin.top) / zoom;
+			const min = (bounds.top - origin.top) / zoom + 8;
+			const max = min + maxHeight;
+			const top = scrubbing
+				? scrubCardTop(y, height, SCRUB_CARD_GAP_PX, min, max)
+				: pickerCardTop(y, height, min, max);
+			card.style.top = `${top}px`;
+		};
+		position();
+		const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(position);
+		observer?.observe(card);
+		observer?.observe(container);
+		if (pane) observer?.observe(pane);
+		window.addEventListener("resize", position);
+		return () => {
+			observer?.disconnect();
+			window.removeEventListener("resize", position);
+		};
 	}, [shownHoverCard, hoverIndex, open, scrubbing]);
 
 	if (!showRail) return null;
@@ -878,6 +900,7 @@ export function RoundRail({
 			    到屏幕边缘夹住，点击直接跳转到该轮。 */}
 			{shownHover && !open ? (
 				<div
+					key={shownHover.messageId}
 					ref={hoverCardRef}
 					data-round-hover-card=""
 					data-round-hover-cancel={scrubCancel ? "1" : undefined}
@@ -889,9 +912,7 @@ export function RoundRail({
 					}}
 					style={{
 						position: "absolute",
-						left: hoverPos.left,
-						top: hoverPos.top,
-						width: hoverPos.width,
+						overscrollBehavior: "contain",
 						zIndex: 50,
 						// 拖动中卡片只是预览，不接指针（捕获已在轨道上）；往右拖离轨道 = 将取消，卡片变淡。
 						pointerEvents: scrubbing ? "none" : undefined,
@@ -1273,56 +1294,32 @@ function compactionLabel(
 	return items.some((item) => !item.cleared) ? labels.compacted : labels.cleared;
 }
 
-/**
- * 摘要卡顶边（相对容器）：鼠标悬停时中线对准那根横条；触屏拖动时放在手指上方
- * （放不下再放下方）。都夹进视口。
- */
-/** 元素在屏幕上真正能露出来的纵向范围：窗口 ∩ 所有会裁剪溢出的祖先。 */
-function visibleVerticalBounds(element: HTMLElement): { top: number; bottom: number } {
-	let top = 0;
-	let bottom = window.innerHeight;
-	if (typeof window.getComputedStyle !== "function") return { top, bottom };
+/** 窗口与所有裁剪祖先的交集；轨道右边是卡片可用空间。 */
+function visibleBounds(element: HTMLElement) {
+	const bounds = { top: 0, bottom: window.innerHeight, right: window.innerWidth };
+	if (typeof window.getComputedStyle !== "function") return bounds;
 	for (
 		let node = element.parentElement;
-		node && node !== document.body && node !== document.documentElement;
+		node && node !== document.body;
 		node = node.parentElement
 	) {
-		let clips = false;
-		try {
-			const style = window.getComputedStyle(node);
-			clips = [style.overflowY, style.overflowX, style.overflow].some(
-				(value) => value !== undefined && value !== "" && value !== "visible",
-			);
-		} catch {
-			clips = false;
-		}
-		if (!clips) continue;
+		const style = window.getComputedStyle(node);
+		const pane = node.hasAttribute("data-round-rail-bounds");
+		const clipsY = pane || (style.overflowY && style.overflowY !== "visible");
+		const clipsX = pane || (style.overflowX && style.overflowX !== "visible");
+		if (!clipsY && !clipsX) continue;
 		const rect = node.getBoundingClientRect();
-		if (!Number.isFinite(rect.top) || !Number.isFinite(rect.bottom)) continue;
-		top = Math.max(top, rect.top);
-		bottom = Math.min(bottom, rect.bottom);
+		const zoom = node.currentCSSZoom || 1;
+		if (clipsY) {
+			const top = rect.top + node.clientTop * zoom;
+			bounds.top = Math.max(bounds.top, top);
+			bounds.bottom = Math.min(bounds.bottom, top + node.clientHeight * zoom);
+		}
+		if (clipsX)
+			bounds.right = Math.min(
+				bounds.right,
+				rect.left + (node.clientLeft + node.clientWidth) * zoom,
+			);
 	}
-	// 极端情况下交集为空（祖先整个滚出窗口）：退回窗口范围，至少别算出倒挂的边界。
-	if (bottom - top < 16) return { top: 0, bottom: window.innerHeight };
-	return { top, bottom };
-}
-
-function cardTopForRow(
-	container: HTMLElement | null,
-	tick: HTMLElement | null | undefined,
-	cardHeight: number,
-	scrubbing: boolean,
-): number {
-	if (!container || !tick) return 0;
-	const containerRect = container.getBoundingClientRect();
-	const tickRect = tick.getBoundingClientRect();
-	const anchorY = tickRect.top + tickRect.height / 2;
-	// 卡片画在消息滚动区里，会被它裁掉：可用范围取浏览器窗口与各层裁剪祖先的交集。
-	const bounds = visibleVerticalBounds(container);
-	const minTop = bounds.top + 8;
-	const maxBottom = bounds.bottom - 8;
-	const top = scrubbing
-		? scrubCardTop(anchorY, cardHeight, SCRUB_CARD_GAP_PX, minTop, maxBottom)
-		: pickerCardTop(anchorY, cardHeight, minTop, maxBottom);
-	return top - containerRect.top;
+	return bounds;
 }

@@ -10,7 +10,9 @@
  *     order, then by type in place), so attempt ids, lineage and timestamps survive a
  *     checkpoint or an edit, and a removed block's id never passes to a neighbour;
  *   - a row is written only when what it stores changed, so a streaming checkpoint of one
- *     item writes that one block;
+ *     item writes that one block; one that changed only the envelope's last item also plans
+ *     only that block (`syncTail`), and a step's seal turns its open rows in place
+ *     (`sealEnvelopeNow`), where the rows are known to be current (P3f);
  *   - each tool block becomes the `block_id` of its ledger attempts, and the assets and
  *     the block search index follow the rows.
  *
@@ -33,8 +35,11 @@ import {
 	adoptedLedger,
 	blockAssets,
 	type PlanLedgerRow,
+	type PlannedBlock,
 	parseStored as parse,
+	planBlock,
 	planEnvelopeBlocks,
+	splitPlannedEnvelope,
 } from "@shared/narrator-blocks/plan";
 import {
 	clearedToolOutputSql,
@@ -48,11 +53,13 @@ import {
 	isStateOnlyChange,
 	type MatchableBlock,
 	matchBlocks,
+	separateState,
 	splitEnvelope,
 } from "@shared/narrator-blocks/storage";
 import type { EnvelopeRole } from "@shared/narrator-blocks/types";
 import * as database from "../db";
 import { removeBlockIndexText } from "../db/fts";
+import { measureMessageCharacters, queueContextCharacterRefresh } from "../lib/context-characters";
 import { projectionVerdict } from "../lib/db-worker/block-backfill-query";
 import { hotSafe } from "../lib/hot-safe";
 import { generateId } from "../lib/id";
@@ -67,7 +74,7 @@ import {
 	unqueueBlockIndex,
 } from "./narrator-block-index";
 import { blockReadsEnabled, noteRowsOnlyEnvelopes } from "./narrator-block-scans";
-import { activeTurnId } from "./narrator-turns";
+import { activeTurnId, runningTurnEnvelopes } from "./narrator-turns";
 
 /** How incomplete output and reasoning are read: still streaming, sealed, or as they were. */
 export type SyncMode = "streaming" | "sealed" | "keep";
@@ -244,12 +251,241 @@ export function syncEnvelopeNow(
 	mode: SyncMode = "keep",
 	stamp: BlockStamp = {},
 	content?: unknown,
+	options: { previous?: readonly unknown[] } = {},
 ): void {
 	if (!hasBlockSchema()) return;
-	syncEnvelope(messageId, mode, stamp, content);
+	syncEnvelope(messageId, mode, stamp, content, { previous: options.previous });
 	database.sqlite
 		.prepare("DELETE FROM narrator_block_sync_queue WHERE message_id = ?")
 		.run(messageId);
+}
+
+/**
+ * Whether the envelope's sync is owed already: a write the caller did not make queued it
+ * (a ledger change, a raw rewrite). Its rows may then lag what readers read, so a writer
+ * that would rely on them standing for the body it read (`syncTail`, `sealEnvelopeNow`,
+ * `patchReasoningState`) takes the full path instead.
+ */
+export function isEnvelopeQueued(messageId: string): boolean {
+	if (!hasBlockSchema()) return false;
+	return !!database.sqlite
+		.prepare("SELECT 1 FROM narrator_block_sync_queue WHERE message_id = ?")
+		.get(messageId);
+}
+
+/**
+ * The writes that take a shortcut when the rows are known to be current (P3f): a streaming
+ * checkpoint's tail sync, a seal in place, a reasoning item's state patch. Counted for tests
+ * and benchmarks; `enabled` false makes each take its full path (the equivalence tests).
+ */
+export const blockSyncFastPaths = hotSafe("narrator-block-sync:fast-paths", () => ({
+	enabled: true,
+	tail: 0,
+	seal: 0,
+	state: 0,
+}));
+
+// === A step's flat text (P3f) ===
+
+/**
+ * Envelopes a streaming checkpoint left their flat text to, and when (ms). Only a hint for
+ * the sweep's catch-all (`settleIdleStepText`): the marker itself is in the row
+ * (`context_chars_json IS NULL`), so a restart finds what a crash left (`recoverBlockStorage`).
+ */
+const pendingStepText = hotSafe(
+	"narrator-block-sync:pending-step-text",
+	() => new Map<string, number>(),
+);
+/** A step no checkpoint has written for this long has its flat text written by the sweep. */
+const STEP_TEXT_IDLE_MS = 30_000;
+
+/**
+ * Whether a streaming checkpoint of an envelope of this format leaves its flat text
+ * (`content_text`) and character segments (`context_chars_json`) to the step's seal instead
+ * of rewriting both on every item: block-format envelopes, whose rows the step's readers
+ * read (§5.2: search, the flat-text preview and the context meter follow at the seal).
+ * Legacy-format envelopes and PostgreSQL keep writing them per checkpoint.
+ */
+export function defersStepText(bodyFormat: number | null | undefined): boolean {
+	return bodyFormat === 2 && database.activeDatabaseBackend === "sqlite" && hasBlockSchema();
+}
+
+/**
+ * Inside a checkpoint's transaction: mark the envelope's flat text as owed to the seal. The
+ * marker is `context_chars_json` NULL (written once per step; readers already read NULL as
+ * no segments), so the checkpoint itself rewrites neither column.
+ */
+export function deferStepText(messageId: string): void {
+	database.sqlite
+		.prepare(
+			"UPDATE narrator_messages SET context_chars_json = NULL WHERE id = ? AND context_chars_json IS NOT NULL",
+		)
+		.run(messageId);
+	pendingStepText.set(messageId, Date.now());
+}
+
+/** An assistant body's flat text, as its checkpoints wrote it: its text items, one per line. */
+export function assistantFlatText(content: readonly unknown[]): string | null {
+	const parts: string[] = [];
+	for (const element of content) {
+		const entry = elementRecord(element);
+		if (entry?.type === "text" && typeof entry.text === "string") parts.push(entry.text);
+	}
+	return parts.join("\n") || null;
+}
+
+/**
+ * SQL (over `narrator_messages`): an assistant step whose checkpoints left its flat text
+ * owed. Its `content_text` lags the body until the seal, so a reader of the latest step's
+ * text reads it from the body (`assistantFlatText`). An envelope converted from history
+ * whose character stats were never filled matches too, owing nothing: its body is its
+ * text all the same.
+ */
+export const STEP_TEXT_OWED_SQL = `(narrator_messages.role = 'assistant'
+	AND narrator_messages.body_format = 2 AND narrator_messages.context_chars_json IS NULL)`;
+
+/** Whether a step's checkpoints left this envelope's flat text owed to its seal. */
+export function owesStepText(messageId: string): boolean {
+	if (database.activeDatabaseBackend !== "sqlite" || !hasBlockSchema()) return false;
+	return !!database.sqlite
+		.prepare(
+			`SELECT 1 FROM narrator_messages WHERE id = ? AND context_chars_json IS NULL
+				AND role = 'assistant' AND body_format = 2`,
+		)
+		.get(messageId);
+}
+
+/**
+ * Write the flat text and character segments a step's checkpoints left owed (a no-op for
+ * an envelope that owes none), from the body as readers read it, inside the caller's
+ * transaction. Returns the narrator whose context characters then need a refresh, or null
+ * when nothing was written.
+ */
+function settleStepText(messageId: string): string | null {
+	pendingStepText.delete(messageId);
+	if (database.activeDatabaseBackend !== "sqlite" || !hasBlockSchema()) return null;
+	const row = database.sqlite
+		.prepare(
+			`SELECT narrator_id AS narratorId, role, body_format AS bodyFormat FROM narrator_messages
+			 WHERE id = ? AND context_chars_json IS NULL`,
+		)
+		.get(messageId) as { narratorId: string; role: string; bodyFormat: number } | null;
+	if (!row || row.role !== "assistant" || row.bodyFormat !== 2) return null;
+	// Retention owns a protected envelope's derived columns.
+	if (isEnvelopeHistoryProtected(messageId)) return null;
+	const body = envelopeBody(messageId);
+	if (!Array.isArray(body)) return null;
+	database.sqlite
+		.prepare("UPDATE narrator_messages SET content_text = ?, context_chars_json = ? WHERE id = ?")
+		.run(
+			assistantFlatText(body),
+			JSON.stringify(measureMessageCharacters("assistant", body)),
+			messageId,
+		);
+	return row.narratorId;
+}
+
+/**
+ * The catch-all for a step whose seal never came (a writer that stopped without one): an
+ * envelope no checkpoint has written for `STEP_TEXT_IDLE_MS` gets its flat text now. A later
+ * checkpoint of the same step marks it again.
+ */
+function settleIdleStepText(): void {
+	if (!pendingStepText.size) return;
+	const cutoff = Date.now() - STEP_TEXT_IDLE_MS;
+	const idle = [...pendingStepText].filter(([, at]) => at <= cutoff).map(([id]) => id);
+	for (const messageId of idle) {
+		const narratorId = database.sqlite.transaction(() => settleStepText(messageId)).immediate();
+		if (narratorId) queueContextCharacterRefresh(narratorId, messageId);
+	}
+}
+
+/**
+ * Startup: the steps a crash cut off before their seal (its open items, and the last
+ * envelope of every run it left running) get the flat text their checkpoints owed. Runs
+ * before the open items are marked interrupted and before the runs are closed.
+ */
+function settleInterruptedStepText(): number {
+	const candidates = new Set(
+		(
+			database.sqlite
+				.prepare(
+					`SELECT DISTINCT message_id AS id FROM narrator_blocks
+					 WHERE phase = 'open' AND kind IN ('output', 'reasoning')`,
+				)
+				.all() as Array<{ id: string }>
+		).map((row) => row.id),
+	);
+	for (const id of runningTurnEnvelopes()) candidates.add(id);
+	let settled = 0;
+	database.sqlite
+		.transaction(() => {
+			for (const id of candidates) if (settleStepText(id)) settled++;
+		})
+		.immediate();
+	return settled;
+}
+
+/** Envelope columns the blocks derive from; a seal that changes one re-plans them. */
+const DERIVED_FROM = ["role", "origin", "parentToolUseId", "provider", "contentText", "bodyFormat"];
+
+/** Whether a write of these columns leaves every block as it was planned. */
+export function keepsBlockPlan(columns: Iterable<string>): boolean {
+	for (const column of columns) if (DERIVED_FROM.includes(column)) return false;
+	return true;
+}
+
+/**
+ * Seal a step's envelope (the step ended: `assistant_message`, or a kept partial after a
+ * stop) and take it off the queue: its output and reasoning items still streaming become
+ * interrupted, as a sealing sync makes them, and the flat text and character segments its
+ * checkpoints left to the seal are written (`settleStepText`). Returns the narrator whose
+ * context characters then need a refresh, or null.
+ *
+ * A sealing sync differs from the streaming one its rows were last built by only in that
+ * phase (`splitEnvelope`'s `streaming`): every other column, asset and binding plans the
+ * same. So where the rows are known to be current (rows-only, not queued, none retired) the
+ * seal is one UPDATE of the open rows instead of a re-plan of the whole body
+ * (`narrator-block-sync-tail.test.ts` checks both give the same rows). Elsewhere it is the
+ * full sealing sync, as it is when the caller changed a column the blocks derive from
+ * (`replan`).
+ */
+export function sealEnvelopeNow(
+	messageId: string,
+	stamp: BlockStamp = {},
+	options: { replan?: boolean } = {},
+): string | null {
+	if (!hasBlockSchema()) return null;
+	// Taken before the flat text is written, which queues the envelope: an assistant's rows
+	// never derive from that column (the decoder's flat-text fallback has no position).
+	const queued = isEnvelopeQueued(messageId);
+	const narratorId = settleStepText(messageId);
+	const row = envelopeRow(messageId);
+	if (
+		blockSyncFastPaths.enabled &&
+		!options.replan &&
+		row?.bodyFormat === 2 &&
+		row.rowsOnly &&
+		retiredRows.size === 0 &&
+		!queued &&
+		!isEnvelopeHistoryProtected(messageId)
+	) {
+		for (const watch of syncWatches) watch.add(messageId);
+		const sealed = database.sqlite
+			.prepare(
+				`UPDATE narrator_blocks SET phase = 'aborted', revision = revision + 1,
+					completed_at = coalesce(completed_at, ?)
+				 WHERE message_id = ? AND phase = 'open' AND kind IN ('output', 'reasoning')
+				 RETURNING id`,
+			)
+			.all(new Date().toISOString(), messageId) as Array<{ id: string }>;
+		for (const block of sealed) queueBlockIndex(block.id);
+		blockSyncFastPaths.seal++;
+	} else syncEnvelope(messageId, "sealed", stamp);
+	database.sqlite
+		.prepare("DELETE FROM narrator_block_sync_queue WHERE message_id = ?")
+		.run(messageId);
+	return narratorId;
 }
 
 /**
@@ -343,6 +579,7 @@ function runSweep(): void {
 		const started = performance.now();
 		const { synced, more } = drainQueue(SWEEP_BUDGET_MS);
 		if (synced) logger.debug("Synced queued block rows", { synced, more });
+		settleIdleStepText();
 		if (more)
 			next = Math.max(
 				SWEEP_BACKLOG_DELAY_MS,
@@ -368,10 +605,13 @@ export function stopBlockSyncSweep(): void {
 
 /**
  * Startup: nothing streams yet, so items an earlier process left `open` were interrupted
- * (§5.3); then drain what it left queued, and keep draining from here on.
+ * (§5.3), and the steps it cut off get the flat text their checkpoints left to a seal that
+ * never came (P3f); then drain what it left queued, and keep draining from here on.
  */
 export function recoverBlockStorage(): number {
 	if (!hasBlockSchema()) return 0;
+	const settled = settleInterruptedStepText();
+	if (settled) logger.info("Wrote the flat text of interrupted steps", { settled });
 	const interrupted = database.sqlite
 		.prepare(
 			`UPDATE narrator_blocks SET phase = 'aborted', revision = revision + 1,
@@ -569,6 +809,18 @@ function ledgerRows(messageId: string): LedgerRow[] {
 		.all(messageId) as LedgerRow[];
 }
 
+/** `ledgerRows` of only these calls, in the same order. */
+function ledgerRowsOf(messageId: string, toolUseIds: readonly string[]): LedgerRow[] {
+	return database.sqlite
+		.prepare(
+			`SELECT ${LEDGER_COLUMNS}
+			 FROM narrator_tool_calls WHERE message_id = ? AND is_internal = 0
+				AND tool_use_id IN (${toolUseIds.map(() => "?").join(", ")})
+			 ORDER BY tool_use_id, execution_attempt, created_at, id`,
+		)
+		.all(messageId, ...toolUseIds) as LedgerRow[];
+}
+
 /** A tool block's `ledger_revision`: its adopted attempt and that attempt's model revision. */
 function ledgerRevisionOf(attempt: LedgerRow | { id: string; modelRevision: number } | undefined) {
 	return attempt ? `${attempt.id}:${attempt.modelRevision}` : null;
@@ -610,110 +862,22 @@ function envelopeBody(messageId: string): unknown {
 	return row ? readBodies(database.sqlite, [row]).get(messageId) : undefined;
 }
 
+/** A block about to be written: its plan, its place, and the row it continues (if any). */
+interface BlockPlan extends PlannedBlock {
+	ordinal: number;
+	current: BlockRow | undefined;
+	phase: string;
+	id: string;
+}
+
 /**
- * Bring one envelope's block rows in line with its content, inside the caller's
- * transaction: `given` when the writer passes the body it wrote; otherwise the body as
- * readers read it, which is `content_json` while a write outside the store is queued and
- * the rows themselves once they are current (a ledger change re-derives a tool block's
- * phase from them). A no-op for legacy-format envelopes and for content that is not an
- * array.
- *
- * Records the hash of the column text the rows now stand for (`blocks_content_hash`):
- * `options.contentHash` when the caller hashed the column, the hash of `given` as the store
- * serializes it otherwise; none when the content was read from the rows.
+ * Write one planned block: insert it, update the row it continues where anything it stores
+ * changed, and derive what follows from it and its adopted attempt (assets, ledger binding,
+ * search index). The full sync and the tail sync both write every block through this, so a
+ * block is stored the same way whichever planned it.
  */
-export function syncEnvelope(
-	messageId: string,
-	mode: SyncMode = "keep",
-	stamp: BlockStamp = {},
-	given?: unknown,
-	options: { reindex?: boolean; contentHash?: string | null } = {},
-): void {
-	const started = performance.now();
-	for (const watch of syncWatches) watch.add(messageId);
-	const row = envelopeRow(messageId);
-	if (!row || row.bodyFormat !== 2) return;
-	// Stale streaming/checkpoint callbacks may still carry a pre-retention body.
-	if (
-		given !== undefined &&
-		isEnvelopeHistoryProtected(messageId) &&
-		!isHistoryProtectedContent(given)
-	)
-		return;
-	const content = given === undefined ? envelopeBody(messageId) : given;
-	if (!Array.isArray(content)) return;
-	const hash =
-		options.contentHash !== undefined
-			? options.contentHash
-			: given !== undefined && !row.rowsOnly
-				? contentHash(JSON.stringify(given))
-				: null;
-
-	const message = {
-		id: row.id,
-		narratorId: row.narratorId,
-		role: row.role,
-		contentText: row.contentText,
-		parentToolUseId: row.parentToolUseId,
-		messageUuid: row.messageUuid,
-		origin: row.origin,
-		provider: row.provider,
-	};
-	const adopted = isHistoryProtectedContent(content) ? [] : adoptedLedger(ledgerRows(messageId));
-	const attempts = new Map(adopted.map((attempt) => [attempt.toolUseId, attempt]));
-	const planned = planEnvelopeBlocks({ ...message, contentJson: content }, adopted, {
-		streaming: mode === "streaming",
-	});
-
-	const existing = database.sqlite
-		.prepare(
-			`SELECT id, ordinal, kind, subtype, phase, wire_id AS wireId, model_text AS modelText,
-				payload, state, revision, model_chars AS modelChars, ledger_revision AS ledgerRevision
-			 FROM narrator_blocks WHERE message_id = ? ORDER BY ordinal`,
-		)
-		.all(messageId) as BlockRow[];
-	const live = existing.filter((block) => !retiredRows.has(block.id));
-	const continued = matchBlocks(
-		keyed(message, live),
-		planned.blocks.map((block) => ({ key: block.draft.key, payload: block.payload })),
-	);
-
+function blockWriter(messageId: string, stamp: BlockStamp, reindex: boolean) {
 	const now = new Date().toISOString();
-	const kept = new Set<string>();
-	const plans = planned.blocks.map((block, ordinal) => {
-		const { draft } = block;
-		const at = continued[ordinal];
-		const current = at === undefined ? undefined : live[at];
-		if (current) kept.add(current.id);
-		let phase = draft.phase;
-		// Only a sealing write turns an item still streaming into an interrupted one.
-		if (
-			mode === "keep" &&
-			current?.phase === "open" &&
-			phase === "aborted" &&
-			(draft.kind === "output" || draft.kind === "reasoning")
-		)
-			phase = "open";
-		return {
-			...block,
-			ordinal,
-			current,
-			phase,
-			id: current?.id ?? newRowId(message.narratorId, draft.key, mode),
-		};
-	});
-
-	const removed = existing.filter((block) => !kept.has(block.id));
-	const deleteBlock = database.sqlite.prepare("DELETE FROM narrator_blocks WHERE id = ?");
-	for (const block of removed) {
-		dropBlockIndex(block.id);
-		deleteBlock.run(block.id);
-	}
-	// Ordinals are unique per envelope: park every moving row before placing any.
-	const park = database.sqlite.prepare("UPDATE narrator_blocks SET ordinal = ? WHERE id = ?");
-	for (const plan of plans)
-		if (plan.current && plan.current.ordinal !== plan.ordinal) park.run(-1 - plan.ordinal, plan.id);
-
 	const insert = database.sqlite.prepare(
 		`INSERT INTO narrator_blocks (id, message_id, ordinal, kind, subtype, phase, revision, wire_id,
 			attempt_id, model_chars, byte_size, created_at, completed_at, model_text, payload, state,
@@ -740,11 +904,10 @@ export function syncEnvelope(
 		`UPDATE narrator_tool_calls SET block_id = ?
 		 WHERE message_id = ? AND tool_use_id = ? AND is_internal = 0 AND block_id IS NOT ?`,
 	);
-	for (const plan of plans) {
+	return (plan: BlockPlan, attempt: LedgerRow | undefined): void => {
 		const { draft, payload, state, byteSize, current } = plan;
 		const chars = plan.modelChars;
 		// A tool block's ledger columns follow its adopted attempt; nothing else reads it.
-		const attempt = draft.kind === "tool" && draft.wireId ? attempts.get(draft.wireId) : undefined;
 		const ledgerRevision = ledgerRevisionOf(attempt);
 		const ledgerMoved = draft.kind === "tool" && current?.ledgerRevision !== ledgerRevision;
 		const bodyChanged =
@@ -801,7 +964,7 @@ export function syncEnvelope(
 		} else if (ledgerMoved) setLedgerRevision.run(ledgerRevision, plan.id);
 		// What follows from the block and its attempt: only for a block that changed, or whose
 		// attempt moved. Only then is the attempt's result read.
-		const derive = !current || changed || ledgerMoved || !!options.reindex;
+		const derive = !current || changed || ledgerMoved || reindex;
 		if (derive) {
 			clearAssets.run(plan.id);
 			const output =
@@ -816,16 +979,295 @@ export function syncEnvelope(
 		// Searchable once it stops streaming (§4.6): a step's open items are not indexed yet.
 		if (plan.phase === "open") dropBlockIndex(plan.id);
 		else if (derive) queueBlockIndex(plan.id);
-	}
-	database.sqlite
-		.prepare("UPDATE narrator_messages SET body_bytes = ? WHERE id = ? AND body_bytes <> ?")
-		.run(planned.bodyBytes, messageId, planned.bodyBytes);
+	};
+}
+
+/** An envelope's columns as the codec reads them. */
+function decodableOf(row: EnvelopeRow): Omit<DecodableMessage, "contentJson"> {
+	return {
+		id: row.id,
+		narratorId: row.narratorId,
+		role: row.role,
+		contentText: row.contentText,
+		parentToolUseId: row.parentToolUseId,
+		messageUuid: row.messageUuid,
+		origin: row.origin,
+		provider: row.provider,
+	};
+}
+
+/** What a sync records once its rows are written: the body's size and the column's hash. */
+function recordEnvelope(messageId: string, bodyBytes: number | null, hash: string | null): void {
+	if (bodyBytes === null)
+		database.sqlite
+			.prepare(
+				`UPDATE narrator_messages SET body_bytes = (SELECT coalesce(sum(byte_size), 0)
+					FROM narrator_blocks WHERE message_id = ?1)
+				 WHERE id = ?1 AND body_bytes <> (SELECT coalesce(sum(byte_size), 0)
+					FROM narrator_blocks WHERE message_id = ?1)`,
+			)
+			.run(messageId);
+	else
+		database.sqlite
+			.prepare("UPDATE narrator_messages SET body_bytes = ? WHERE id = ? AND body_bytes <> ?")
+			.run(bodyBytes, messageId, bodyBytes);
 	database.sqlite
 		.prepare(
 			"UPDATE narrator_messages SET blocks_content_hash = ? WHERE id = ? AND blocks_content_hash IS NOT ?",
 		)
 		.run(hash, messageId, hash);
+}
+
+/**
+ * Bring one envelope's block rows in line with its content, inside the caller's
+ * transaction: `given` when the writer passes the body it wrote; otherwise the body as
+ * readers read it, which is `content_json` while a write outside the store is queued and
+ * the rows themselves once they are current (a ledger change re-derives a tool block's
+ * phase from them). A no-op for legacy-format envelopes and for content that is not an
+ * array.
+ *
+ * Records the hash of the column text the rows now stand for (`blocks_content_hash`):
+ * `options.contentHash` when the caller hashed the column, the hash of `given` as the store
+ * serializes it otherwise; none when the content was read from the rows.
+ *
+ * `options.previous` is the body the rows held before a streaming write that changed only
+ * its last item (see `syncTail`): then only that item's block is planned and written.
+ */
+export function syncEnvelope(
+	messageId: string,
+	mode: SyncMode = "keep",
+	stamp: BlockStamp = {},
+	given?: unknown,
+	options: {
+		reindex?: boolean;
+		contentHash?: string | null;
+		previous?: readonly unknown[];
+	} = {},
+): void {
+	const started = performance.now();
+	for (const watch of syncWatches) watch.add(messageId);
+	const row = envelopeRow(messageId);
+	if (!row || row.bodyFormat !== 2) return;
+	// Stale streaming/checkpoint callbacks may still carry a pre-retention body.
+	if (
+		given !== undefined &&
+		isEnvelopeHistoryProtected(messageId) &&
+		!isHistoryProtectedContent(given)
+	)
+		return;
+	const content = given === undefined ? envelopeBody(messageId) : given;
+	if (!Array.isArray(content)) return;
+	if (
+		blockSyncFastPaths.enabled &&
+		mode === "streaming" &&
+		given !== undefined &&
+		options.previous &&
+		!options.reindex &&
+		options.contentHash === undefined
+	) {
+		const blocks = syncTail(row, content, options.previous, stamp);
+		if (blocks !== undefined) {
+			blockSyncFastPaths.tail++;
+			noteSlowSync(messageId, "tail", performance.now() - started, blocks);
+			return;
+		}
+	}
+	const hash =
+		options.contentHash !== undefined
+			? options.contentHash
+			: given !== undefined && !row.rowsOnly
+				? contentHash(JSON.stringify(given))
+				: null;
+
+	const message = decodableOf(row);
+	const adopted = isHistoryProtectedContent(content) ? [] : adoptedLedger(ledgerRows(messageId));
+	const attempts = new Map(adopted.map((attempt) => [attempt.toolUseId, attempt]));
+	const planned = planEnvelopeBlocks({ ...message, contentJson: content }, adopted, {
+		streaming: mode === "streaming",
+	});
+
+	const existing = database.sqlite
+		.prepare(
+			`SELECT id, ordinal, kind, subtype, phase, wire_id AS wireId, model_text AS modelText,
+				payload, state, revision, model_chars AS modelChars, ledger_revision AS ledgerRevision
+			 FROM narrator_blocks WHERE message_id = ? ORDER BY ordinal`,
+		)
+		.all(messageId) as BlockRow[];
+	const live = existing.filter((block) => !retiredRows.has(block.id));
+	const continued = matchBlocks(
+		keyed(message, live),
+		planned.blocks.map((block) => ({ key: block.draft.key, payload: block.payload })),
+	);
+
+	const kept = new Set<string>();
+	const plans: BlockPlan[] = planned.blocks.map((block, ordinal) => {
+		const { draft } = block;
+		const at = continued[ordinal];
+		const current = at === undefined ? undefined : live[at];
+		if (current) kept.add(current.id);
+		let phase: string = draft.phase;
+		// Only a sealing write turns an item still streaming into an interrupted one.
+		if (
+			mode === "keep" &&
+			current?.phase === "open" &&
+			phase === "aborted" &&
+			(draft.kind === "output" || draft.kind === "reasoning")
+		)
+			phase = "open";
+		return {
+			...block,
+			ordinal,
+			current,
+			phase,
+			id: current?.id ?? newRowId(row.narratorId, draft.key, mode),
+		};
+	});
+
+	const removed = existing.filter((block) => !kept.has(block.id));
+	const deleteBlock = database.sqlite.prepare("DELETE FROM narrator_blocks WHERE id = ?");
+	for (const block of removed) {
+		dropBlockIndex(block.id);
+		deleteBlock.run(block.id);
+	}
+	// Ordinals are unique per envelope: park every moving row before placing any.
+	const park = database.sqlite.prepare("UPDATE narrator_blocks SET ordinal = ? WHERE id = ?");
+	for (const plan of plans)
+		if (plan.current && plan.current.ordinal !== plan.ordinal) park.run(-1 - plan.ordinal, plan.id);
+
+	const write = blockWriter(messageId, stamp, !!options.reindex);
+	for (const plan of plans)
+		write(
+			plan,
+			plan.draft.kind === "tool" && plan.draft.wireId ? attempts.get(plan.draft.wireId) : undefined,
+		);
+	recordEnvelope(messageId, planned.bodyBytes, hash);
 	noteSlowSync(messageId, "envelope", performance.now() - started, plans.length);
+}
+
+/** Split options of a streaming sync. */
+const STREAMING = { streaming: true } as const;
+
+function elementRecord(value: unknown): Record<string, unknown> | undefined {
+	return value && typeof value === "object" && !Array.isArray(value)
+		? (value as Record<string, unknown>)
+		: undefined;
+}
+
+/**
+ * A streaming checkpoint's sync when only the envelope's last block can have changed: the
+ * writer appended an item at the end, or rewrote one inside the last block (a text or
+ * reasoning item's next revision), and hands over the body the rows held before (`previous`).
+ * Every block before the last is then the same elements under the same codec key, so the
+ * full sync would find each of their rows unchanged (`matchBlocks` continues them in place)
+ * and write only the last block: an insert when the write opened a block, an update of the
+ * last row otherwise. This plans and writes that one block, and reads the ledger of only the
+ * calls it holds, instead of planning, serializing and re-matching the whole body.
+ *
+ * Taken only where the rows are known to stand for `previous`: a rows-only envelope (its rows
+ * are its body, which the writer read) whose sync was not owed before this write (nothing
+ * else changed its rows or ledger meanwhile), with no row retired. Every check below that
+ * fails returns undefined, and the caller runs the full sync, which writes the same rows
+ * (`narrator-block-sync-tail.test.ts` replays checkpoints through both). Returns how many
+ * blocks the envelope has.
+ */
+function syncTail(
+	row: EnvelopeRow,
+	content: unknown[],
+	previous: readonly unknown[],
+	stamp: BlockStamp,
+): number | undefined {
+	if (row.role !== "assistant" || !row.rowsOnly || retiredRows.size > 0) return undefined;
+	if (isHistoryProtectedContent(content) || isHistoryProtectedContent(previous as unknown[]))
+		return undefined;
+	const message = decodableOf(row);
+	// Keys and element groups do not depend on the ledger: it only sets a call's phase and
+	// result, and redacts a cleared call's elements without changing their type or id.
+	const before = splitEnvelope(
+		{ ...message, contentJson: previous as unknown[] },
+		STREAMING,
+	).blocks;
+	const after = splitEnvelope({ ...message, contentJson: content }, STREAMING).blocks;
+	const tail = after.length - 1;
+	const appended = after.length === before.length + 1;
+	if (tail < 0 || (!appended && after.length !== before.length)) return undefined;
+	let start = 0;
+	for (let index = 0; index < tail; index++) {
+		const was = before[index];
+		const now = after[index];
+		const size = now.payload.raw.length;
+		if (was.key !== now.key || was.kind !== now.kind || was.payload.raw.length !== size)
+			return undefined;
+		for (const end = start + size; start < end; start++)
+			if (content[start] !== previous[start]) return undefined;
+	}
+	const key = after[tail].key;
+	if (appended) {
+		// A new block that continues no earlier row, and the earlier blocks hold all there was.
+		if (start !== previous.length || before.some((block) => block.key === key)) return undefined;
+	} else if (before[tail].key !== key || before[tail].kind !== after[tail].kind) return undefined;
+
+	// The rows stand for `previous` block by block, in place. An earlier output or reasoning
+	// block must also be in the phase a streaming sync gives it (a sealed one is aborted).
+	const rows = database.sqlite
+		.prepare(
+			`SELECT id, ordinal, kind, phase, wire_id AS wireId
+			 FROM narrator_blocks WHERE message_id = ? ORDER BY ordinal`,
+		)
+		.all(row.id) as Array<Pick<BlockRow, "id" | "ordinal" | "kind" | "phase" | "wireId">>;
+	if (rows.length !== before.length) return undefined;
+	for (const [index, stored] of rows.entries()) {
+		const draft = before[index];
+		if (stored.ordinal !== index || stored.kind !== draft.kind || stored.wireId !== draft.wireId)
+			return undefined;
+		if (
+			index < tail &&
+			(stored.kind === "output" || stored.kind === "reasoning") &&
+			stored.phase !== after[index].phase
+		)
+			return undefined;
+	}
+
+	// The calls the last block's elements name; no other attempt can change it.
+	const ids = new Set<string>();
+	for (let index = start; index < content.length; index++) {
+		const element = elementRecord(content[index]);
+		if (!element) continue;
+		for (const field of ["id", "toolUseId", "tool_use_id"])
+			if (typeof element[field] === "string") ids.add(element[field] as string);
+	}
+	const adopted = ids.size ? adoptedLedger(ledgerRowsOf(row.id, [...ids])) : [];
+	const { drafts, outputs } = adopted.length
+		? splitPlannedEnvelope({ ...message, contentJson: content }, adopted, STREAMING)
+		: { drafts: after, outputs: new Map<string, unknown>() };
+	if (drafts.length !== after.length || drafts[tail].key !== key) return undefined;
+	const draft = drafts[tail];
+	const planned = planBlock(draft, outputs);
+	const current = appended
+		? undefined
+		: (database.sqlite
+				.prepare(
+					`SELECT id, ordinal, kind, subtype, phase, wire_id AS wireId, model_text AS modelText,
+						payload, state, revision, model_chars AS modelChars, ledger_revision AS ledgerRevision
+					 FROM narrator_blocks WHERE id = ?`,
+				)
+				.get(rows[tail].id) as BlockRow);
+	const attempt =
+		draft.kind === "tool" && draft.wireId
+			? adopted.find((call) => call.toolUseId === draft.wireId)
+			: undefined;
+	const write = blockWriter(row.id, stamp, false);
+	write(
+		{
+			...planned,
+			ordinal: tail,
+			current,
+			phase: draft.phase,
+			id: current?.id ?? newRowId(row.narratorId, key, "streaming"),
+		},
+		attempt,
+	);
+	recordEnvelope(row.id, null, null);
+	return after.length;
 }
 
 /** At most one line a minute, for a single envelope's sync past `SLOW_SYNC_MS`. */
@@ -1121,6 +1563,81 @@ function writeBlockStates(messageId: string, drafts: BlockDraft[], wasRowsOnly: 
 		database.sqlite
 			.prepare("UPDATE narrator_messages SET body_bytes = body_bytes + ? WHERE id = ?")
 			.run(delta, messageId);
+}
+
+/**
+ * `patchEnvelopeState` for one reasoning item named by its element id, written on its block
+ * alone: the row holding the item is found by the id in its payload, the item's reader-only
+ * fields are patched in that row's `state`, and the envelope's `state_revision` and
+ * `body_bytes` move with it. Nothing else of the body is read, cloned or serialized.
+ *
+ * `mutate` gets the item as readers read it (a copy) and patches it in place, returning
+ * whether it changed anything. Taken only on a rows-only envelope whose rows are current
+ * (not queued, none retired, not retention-protected), and only for a change of the
+ * item's reader-only fields, while rows-only writes are on: anything else returns
+ * undefined, and the caller writes through `patchEnvelopeState`, which then does what it
+ * always did. Otherwise returns whether it wrote.
+ */
+export function patchReasoningState(
+	messageId: string,
+	elementId: string,
+	mutate: (element: Record<string, unknown>) => boolean,
+): boolean | undefined {
+	// With rows-only writes off, `patchEnvelopeState` gives a rows-only envelope its
+	// projection back: that write is the whole-body one.
+	if (!blockSyncFastPaths.enabled || !rowsOnlyWrites()) return undefined;
+	return database.sqlite.transaction((): boolean | undefined => {
+		const row = envelopeRow(messageId);
+		if (!row || row.bodyFormat !== 2 || !row.rowsOnly || retiredRows.size > 0) return undefined;
+		if (isEnvelopeQueued(messageId) || isEnvelopeHistoryProtected(messageId)) return undefined;
+		// A stored element's id as `JSON.stringify` writes it; a string value holding the same
+		// characters is escaped and cannot match.
+		const candidates = database.sqlite
+			.prepare(
+				`SELECT id, payload, state FROM narrator_blocks
+				 WHERE message_id = ? AND instr(payload, ?) > 0 ORDER BY ordinal`,
+			)
+			.all(messageId, `"id":${JSON.stringify(elementId)}`) as Array<{
+			id: string;
+			payload: string;
+			state: string | null;
+		}>;
+		for (const block of candidates) {
+			const raw = elementRecord(parse(block.payload))?.raw;
+			if (!Array.isArray(raw)) return undefined;
+			const index = raw.findIndex((element) => {
+				const entry = elementRecord(element);
+				return entry?.type === "reasoning" && entry.id === elementId;
+			});
+			if (index < 0) continue;
+			const stored = elementRecord(parse(block.state))?.raw;
+			const states: unknown[] = Array.isArray(stored) ? [...stored] : raw.map(() => null);
+			if (states.length !== raw.length) return undefined;
+			const fields = elementRecord(states[index]) ?? null;
+			const element = { ...elementRecord(raw[index]), ...fields };
+			if (!mutate(element)) return false;
+			const [rest, next] = separateState(element);
+			// Only reader-only fields may move; anything else is a body change.
+			if (JSON.stringify(rest) !== JSON.stringify(raw[index])) return undefined;
+			if (JSON.stringify(next) === JSON.stringify(fields)) return false;
+			states[index] = next;
+			const state = states.some(Boolean) ? JSON.stringify({ raw: states }) : null;
+			const delta = utf8(state) - utf8(block.state);
+			database.sqlite
+				.prepare("UPDATE narrator_blocks SET state = ?, byte_size = byte_size + ? WHERE id = ?")
+				.run(state, delta, block.id);
+			database.sqlite
+				.prepare(
+					`UPDATE narrator_messages SET state_revision = state_revision + 1,
+						body_bytes = body_bytes + ? WHERE id = ?`,
+				)
+				.run(delta, messageId);
+			for (const watch of syncWatches) watch.add(messageId);
+			blockSyncFastPaths.state++;
+			return true;
+		}
+		return undefined;
+	})();
 }
 
 /**
