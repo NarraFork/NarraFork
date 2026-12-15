@@ -219,6 +219,8 @@ export function createFragmentEncoder(options: FragmentEncoderOptions): RequestB
 	): Promise<string[]> => {
 		if (
 			!Array.isArray(value) ||
+			// The array's own toJSON replaces it entirely; the walker calls it once.
+			hasToJSON(value) ||
 			(transform && transform(value) !== value) ||
 			// An element's toJSON receives its index as key; keep the whole-array path.
 			value.some(hasToJSON)

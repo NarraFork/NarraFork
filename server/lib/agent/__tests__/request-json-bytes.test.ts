@@ -56,10 +56,16 @@ describe("request body bytes equal the previous encoder", () => {
 		});
 
 		test(`native-media diagnostic transform, single values of ${big} characters`, async () => {
-			for (const body of [geminiBody(30, big), oddValuesBody(big)]) {
-				const dump = await createNativeMediaDumpEncoder()(body, "unused wire");
-				expect(dump).toBe(await createLegacyRequestBodyEncoder(redactNativeMediaNode)(body));
-			}
+			const media = geminiBody(30, big);
+			const dump = await createNativeMediaDumpEncoder()(media, "unused wire");
+			expect(dump).toBe(await createLegacyRequestBodyEncoder(redactNativeMediaNode)(media));
+			expect(dump).not.toBe(JSON.stringify(media));
+			// A body without native media keeps the wire bytes; the transform itself still matches.
+			const odd = oddValuesBody(big);
+			expect(await createNativeMediaDumpEncoder()(odd, "wire")).toBe("wire");
+			expect(await createRequestBodyEncoder(redactNativeMediaNode)(odd)).toBe(
+				await createLegacyRequestBodyEncoder(redactNativeMediaNode)(odd),
+			);
 		});
 	}
 

@@ -253,6 +253,8 @@ export function oddValuesBody(bigChars: number): Record<string, unknown> {
 		date,
 		dates: [date, date],
 		flat: [AWKWARD_TEXT, payload(bigChars, 1), 1, null],
+		// A root array's own toJSON replaces the whole array (and receives the walker's "" key).
+		hooked: Object.assign([1, payload(bigChars, 3)], { toJSON: (key: string) => [7, key] }),
 		text: payload(bigChars, 2),
 		zero: -0,
 		nothing: null,
