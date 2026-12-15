@@ -799,6 +799,9 @@ export async function executeQueuedNewCommand(
 					questionReflectionOverride: normalizeOptionalBooleanOverride(
 						sourceNarrator.questionReflectionOverride,
 					),
+					compactUsePrimaryModelOverride: normalizeOptionalBooleanOverride(
+						sourceNarrator.compactUsePrimaryModelOverride,
+					),
 					cwd: active.cwd,
 					ownerUserId,
 				},

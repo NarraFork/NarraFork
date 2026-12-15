@@ -263,6 +263,9 @@ export const narrators = pgTable(
 			.default("inherit"),
 		dangerReflectionOverride: text("danger_reflection_override").notNull().default("inherit"),
 		questionReflectionOverride: text("question_reflection_override").notNull().default("inherit"),
+		compactUsePrimaryModelOverride: text("compact_use_primary_model_override")
+			.notNull()
+			.default("inherit"),
 		autoContinuationOverride: text("auto_continuation_override").notNull().default("inherit"),
 		behaviorFenceIntervalOverride: integer("behavior_fence_interval_override"),
 		tasksReminderIntervalOverride: integer("tasks_reminder_interval_override"),
@@ -4771,7 +4774,7 @@ export const teamWorkEvents = pgTable(
 // biome-ignore format: coverage is parsed as strict JSON by parity tooling.
 export const POSTGRES_SCHEMA_COVERAGE = {
   "tableCount": 153,
-  "columnCount": 1998,
+  "columnCount": 1999,
   "tables": [
     {
       "exportName": "permissionRuleRequests",
@@ -6172,6 +6175,17 @@ export const POSTGRES_SCHEMA_COVERAGE = {
         {
           "property": "questionReflectionOverride",
           "name": "question_reflection_override",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false,
+          "defaultValue": "\"inherit\"",
+          "defaultExpression": "\"inherit\""
+        },
+        {
+          "property": "compactUsePrimaryModelOverride",
+          "name": "compact_use_primary_model_override",
           "kind": "text",
           "pgType": "text",
           "notNull": true,

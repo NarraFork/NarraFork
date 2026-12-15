@@ -1334,6 +1334,8 @@
 	"contextThresholdsDesc": "配置压缩的触发时机，按模型上下文窗口大小分两档。",
 	"autoCompactKeepPairs": "自动压缩保留轮数",
 	"autoCompactKeepPairsDesc": "自动压缩后保留在压缩摘要之后的最近 user/assistant 对话轮数；每轮保留一对 user/assistant 消息。",
+	"compactUsePrimaryModel": "使用主模型压缩上下文",
+	"compactUsePrimaryModelDesc": "复用主模型最近一次请求的提示词缓存前缀分支来生成高质量压缩摘要；不可用时自动回退到摘要模型。也可在会话上下文菜单中按会话单独开关。",
 	"queueDuringCompaction": "压缩期间排队发送",
 	"queueDuringCompactionDesc": "叙述者正在进行上下文压缩时，新发送的消息进入队列（可编辑、可取消），压缩完成后自动开始该轮次；关闭时立即发送，与压缩并发。无论开关如何，都可以在发送菜单中选择立即执行，不等待压缩完成。默认开启。",
 	"contextThresholdsStandard": "标准 (≤600k)",

@@ -9,6 +9,11 @@ import { db } from "../db";
 import { narratorMessages } from "../db/schema";
 import { readQuery } from "../db/worker-read";
 import { reportSummaryModelFailure } from "../lib/agent";
+import {
+	type CachedPrefixForkAnchor,
+	forgetCachedPrefixAnchor,
+	getUsableCachedPrefixAnchor,
+} from "../lib/agent/cached-prefix-fork";
 import { AppError } from "../lib/errors";
 import { logger } from "../lib/logger";
 import { parseSubstatus } from "../lib/narrator-utils";
@@ -20,6 +25,7 @@ import {
 	getSummaryModelContextWindowDetail,
 	type ModelContextWindowSource,
 	parseModelId,
+	resolveCompactUsePrimaryModel,
 	resolveDefaultReasoningEffort,
 	resolveEffectiveModel,
 	resolveProvider,
@@ -518,6 +524,9 @@ async function generateLiveCompactSummary(options: {
 	messages: Parameters<typeof narratorContext.generateCompactSummary>[2];
 	signal?: AbortSignal;
 	model: string;
+	usePrimaryModel?: boolean;
+	primaryAnchor?: CachedPrefixForkAnchor | null;
+	beforeMessageId?: string;
 	progress: CompactProgressReporter;
 	onProgress?: () => void;
 	userId?: string | null;
@@ -533,6 +542,8 @@ async function generateLiveCompactSummary(options: {
 	};
 	let retryCount = 0;
 	let model = options.model;
+	let tryPrimary = Boolean(options.usePrimaryModel);
+	let primaryAnchor = options.primaryAnchor ?? undefined;
 	while (true) {
 		let resolvedModel: string | undefined;
 		const attempt = new AbortController();
@@ -563,6 +574,45 @@ async function generateLiveCompactSummary(options: {
 		};
 		retryPolicy.onRequestFinish = () => progress.setStallHandler(requestNotStarted);
 		try {
+			if (tryPrimary) {
+				tryPrimary = false;
+				const anchor = primaryAnchor ?? getUsableCachedPrefixAnchor(options.narratorId);
+				primaryAnchor = undefined;
+				if (anchor) {
+					resolvedModel = anchor.params.model;
+					const contextWindowSource = getSummaryModelContextWindowDetail(resolvedModel).source;
+					options.onModelChange(resolvedModel, contextWindowSource);
+					progress.setModel(resolvedModel, contextWindowSource);
+					const primaryResult = await narratorContext.generatePrimaryModelCompactSummary(
+						options.narratorId,
+						options.locale,
+						options.messages,
+						attemptSignal,
+						progress.onTextDelta,
+						progress.onReasoningDelta,
+						options.onProgress,
+						({ error }) => {
+							progress.beginRequest();
+							progress.reportRetry(++retryCount, error);
+						},
+						options.userId,
+						retryPolicy,
+						{ anchor, beforeMessageId: options.beforeMessageId },
+					);
+					if (primaryResult) {
+						attemptSignal.throwIfAborted();
+						return primaryResult;
+					}
+					// Primary-model fork returned null (overflow or anchor invalidated):
+					// reset draft and fall back cleanly to the configured summary model.
+					progress.resetDraft(true);
+				} else {
+					logger.info(
+						"Primary-model cached compact unavailable (no usable anchor), falling back to summary model",
+						{ narratorId: options.narratorId },
+					);
+				}
+			}
 			resolvedModel = model ? resolveEffectiveModel(model) : configuredSummaryModel();
 			const contextWindowSource = getSummaryModelContextWindowDetail(resolvedModel).source;
 			options.onModelChange(resolvedModel, contextWindowSource);
@@ -593,6 +643,7 @@ async function generateLiveCompactSummary(options: {
 				reportSummaryModelFailure(resolvedModel ?? model ?? "", error);
 				throw error;
 			}
+			tryPrimary = false;
 			model = pending;
 			options.onModelChange(model);
 			progress.resetDraft(true);
@@ -1325,7 +1376,17 @@ async function doRunCustomCompact({
 	options,
 	hooks,
 }: DoRunCustomCompactArgs): Promise<boolean> {
-	let selectedModel = options?.model?.trim() || settings.agent.summaryModel;
+	const explicitModel = options?.model?.trim() || "";
+	const narratorOverride = explicitModel
+		? undefined
+		: await narratorService
+				.getById(narratorId)
+				.then((row) => row?.compactUsePrimaryModelOverride)
+				.catch(() => undefined);
+	const usePrimaryModel = !explicitModel && resolveCompactUsePrimaryModel(narratorOverride);
+	const primaryAnchor = usePrimaryModel ? getUsableCachedPrefixAnchor(narratorId) : null;
+	const fallbackSummaryModel = explicitModel || settings.agent.summaryModel;
+	let selectedModel = explicitModel || primaryAnchor?.params.model || settings.agent.summaryModel;
 	const replacementFields = compactReplacementFields(options);
 	const isRetry = options?.preparedRetryMessage != null;
 	logger.info("Starting custom compact", {
@@ -1442,7 +1503,10 @@ async function doRunCustomCompact({
 			locale,
 			messages,
 			signal,
-			model: selectedModel,
+			model: fallbackSummaryModel,
+			usePrimaryModel,
+			primaryAnchor,
+			beforeMessageId,
 			progress: compactProgress,
 			onProgress: hooks?.beat,
 			userId: options?.userId,
@@ -1493,6 +1557,7 @@ async function doRunCustomCompact({
 				);
 			}
 			resetActiveUpstreamSession(narratorId, { persistedIdentityCleared: true });
+			forgetCachedPrefixAnchor(narratorId);
 			// Do not let another background compact consume the old in-memory history.
 			markActiveHistoryCompactPending(narratorId, committed.seq ?? null);
 			return committed;
@@ -2086,7 +2151,10 @@ async function runPlanCompactUnlocked(narratorId: string, planText: string): Pro
 		const committed = await narratorService.persistPlanMessage(narratorId, planText);
 		// Every caller (normal loop, denied retry and persisted recovery) observes the
 		// durable clear and live CAS baseline together; no lock-free caller reset.
-		if (committed) resetActiveUpstreamSession(narratorId, { persistedIdentityCleared: true });
+		if (committed) {
+			resetActiveUpstreamSession(narratorId, { persistedIdentityCleared: true });
+			forgetCachedPrefixAnchor(narratorId);
+		}
 		return committed;
 	});
 	if (compactMsg) {

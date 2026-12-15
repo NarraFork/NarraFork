@@ -3810,6 +3810,7 @@ const sqliteNarratorPersistence = {
 			planReflectionAutoApproveOverride?: BooleanOverride;
 			dangerReflectionOverride?: DangerReflectionOverride;
 			questionReflectionOverride?: BooleanOverride;
+			compactUsePrimaryModelOverride?: BooleanOverride;
 			autoContinuationOverride?: AutoContinuationOverride;
 			tasksReminderIntervalOverride?: number | null;
 		},

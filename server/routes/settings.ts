@@ -605,6 +605,7 @@ export const updateSettingsSchema = z
 				autoCompactKeepPairs: z.number().int().min(1).max(25).optional(),
 				compactMaxRetries: z.number().int().min(-1),
 				queueDuringCompaction: z.boolean().optional(),
+				compactUsePrimaryModel: z.boolean().optional(),
 				browserProxy: proxyOverrideSchema,
 				notificationPolicy: z.object({ allowSend: z.boolean().optional() }).optional(),
 				webFetchPolicy: z

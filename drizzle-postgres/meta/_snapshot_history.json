@@ -728,6 +728,14 @@
 			"prevId": "9319aa82-d7c5-4052-bcae-ec6301dd9c5a",
 			"version": "7",
 			"snapshotDigest": "5269138b180443792f071438cc39c9be73b29d72aa163fe59aa52c610d9222ce"
+		},
+		{
+			"idx": 91,
+			"tag": "0091_add-compact-use-primary-model-override",
+			"id": "575dce34-91fd-48af-bcf3-bd2046c492a8",
+			"prevId": "cb83a7fa-2759-4fc6-bf3f-1821bac10ed6",
+			"version": "7",
+			"snapshotDigest": "d4b392d0a926306ff6424fffb0503f93e00f9c9aec443309e2e9073bdf5fef3e"
 		}
 	]
 }

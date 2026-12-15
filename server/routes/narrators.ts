@@ -66,6 +66,7 @@ import {
 	users,
 } from "../db/schema";
 import { readQuery, readQueryFirst } from "../db/worker-read";
+import { forgetCachedPrefixAnchor } from "../lib/agent/cached-prefix-fork";
 import { localBackend } from "../lib/agent/execution/local-backend";
 import { getFileReferenceSnapshots } from "../lib/agent/file-reference-projection";
 import { decodeFileBytes, looksBinary } from "../lib/agent/tools/encoding";
@@ -3399,6 +3400,9 @@ narratorRoutes.post("/:id/messages", async (c) => {
 					narrator.dangerReflectionOverride,
 				),
 				questionReflectionOverride: normalizeBooleanOverride(narrator.questionReflectionOverride),
+				compactUsePrimaryModelOverride: normalizeBooleanOverride(
+					narrator.compactUsePrimaryModelOverride,
+				),
 				autoContinuationOverride: normalizeAutoContinuationOverride(
 					narrator.autoContinuationOverride,
 				),
@@ -5474,6 +5478,7 @@ narratorRoutes.post("/:id/clear-context", async (c) => {
 		? await narratorService.clearContextBefore(narratorId, beforeMessageId)
 		: await narratorService.clearContext(narratorId);
 	resetActiveUpstreamSession(narratorId);
+	forgetCachedPrefixAnchor(narratorId);
 	broadcastToNarrator(narratorId, { type: "message", narratorId, message: msg });
 	broadcastToNarrator(narratorId, { type: "compact_done", narratorId });
 	// On a full context clear (no anchor), the Dynamic Spec tasks.json is left
@@ -6175,6 +6180,7 @@ narratorRoutes.patch("/:id/reflection-overrides", async (c) => {
 		planReflectionAutoApproveOverride?: BooleanOverride;
 		dangerReflectionOverride?: DangerReflectionOverride;
 		questionReflectionOverride?: BooleanOverride;
+		compactUsePrimaryModelOverride?: BooleanOverride;
 		autoContinuationOverride?: AutoContinuationOverride;
 		tasksReminderIntervalOverride?: number | null;
 	} = {};
@@ -6188,6 +6194,12 @@ narratorRoutes.patch("/:id/reflection-overrides", async (c) => {
 		updates.questionReflectionOverride = parseBooleanOverride(
 			input.questionReflectionOverride,
 			"questionReflectionOverride",
+		);
+	}
+	if (Object.hasOwn(input, "compactUsePrimaryModelOverride")) {
+		updates.compactUsePrimaryModelOverride = parseBooleanOverride(
+			input.compactUsePrimaryModelOverride,
+			"compactUsePrimaryModelOverride",
 		);
 	}
 	if (Object.hasOwn(input, "dangerReflectionOverride")) {
@@ -6223,6 +6235,7 @@ narratorRoutes.patch("/:id/reflection-overrides", async (c) => {
 	if (
 		!updates.planReflectionAutoApproveOverride &&
 		!updates.questionReflectionOverride &&
+		!updates.compactUsePrimaryModelOverride &&
 		!updates.dangerReflectionOverride &&
 		!updates.autoContinuationOverride &&
 		!Object.hasOwn(updates, "tasksReminderIntervalOverride")
