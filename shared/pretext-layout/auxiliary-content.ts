@@ -2,6 +2,7 @@ import { COMMUNICATION_PREVIEW_MAX_CHARS, limitCommunicationPreview } from "../c
 import { knowledgeExcerpt } from "../knowledge-excerpt";
 import { blockAtIndex, type MessageWithBody, messageBody } from "../narrator-blocks/message-blocks";
 import { contextBlockViews, injectionBlockViews } from "../native-injection";
+import { type ContextUpdateBlockLike, contextUpdateKeys } from "../prefix-context";
 import {
 	readSideCarBody,
 	type SideCarBody,
@@ -14,6 +15,7 @@ import {
 	watchNoticeIdentity,
 } from "../watch-command";
 import type { InjectionTarget } from "./injection-target";
+import { hasContextUpdateTaskNotice } from "./task-notice";
 import type { ToolDetailData, ToolStructuredEntry } from "./tool-detail";
 
 export interface AuxiliaryBlock {
@@ -95,6 +97,7 @@ const SOURCE_LABELS: Record<string, string> = {
 	subagent_message: "Agent",
 	team_message: "Agent",
 	agent_message: "Agent",
+	context_update: "Context updated",
 };
 const SOURCE_LABEL_KEYS: Record<string, string> = {
 	bg_bash: "sidecarSourceBgBash",
@@ -111,6 +114,12 @@ const SOURCE_LABEL_KEYS: Record<string, string> = {
 	knowledge_hint: "sidecarSourceKnowledgeBaseHint",
 	subagent_message: "sidecarSourceSubagentMessage",
 	team_message: "sidecarSourceTeamMessage",
+	context_update: "sidecarSourceContextUpdate",
+};
+/** Reader names of the outline view parts a `context_update` row can name; other keys show as is. */
+const CONTEXT_PART_LABELS: Record<string, [key: string, fallback: string]> = {
+	"outline.tasks": ["contextViewOutlineTasks", "Current tasks"],
+	"outline.behavior": ["contextViewOutlineBehavior", "Behavior boundary"],
 };
 
 function text(value: unknown): string {
@@ -176,6 +185,8 @@ export function auxiliaryContentViews(
 			source: view.block.type === "knowledge_hint" ? "knowledge_hint" : text(view.block.source),
 		});
 	}
+	const contextUpdate = contextUpdateProjection(msg, blocks, visible);
+	if (contextUpdate) result.push(contextUpdate);
 	// Attribution is authoritative; no sender/type guessing from legacy prose.
 	if (
 		communication &&
@@ -190,6 +201,43 @@ export function auxiliaryContentViews(
 		}
 	}
 	return result.sort((a, b) => a.blockIndex - b.blockIndex);
+}
+
+/**
+ * A host `context_update` row ("Context updated: a, b") as one auxiliary row: its notice text
+ * and the update block fold together. The full model text stays in the row's prefix snapshot
+ * and is read on demand by the inspector. A row that shows as the current-tasks notice keeps
+ * that notice instead.
+ */
+function contextUpdateProjection(
+	msg: AuxiliaryMessage,
+	blocks: readonly AuxiliaryBlock[],
+	visible: ReadonlySet<number> | undefined,
+): AuxiliaryContentProjection | null {
+	if (msg.role !== "sys" && msg.role !== "system") return null;
+	const rows = blocks as readonly ContextUpdateBlockLike[];
+	const keys = contextUpdateKeys(rows);
+	if (!keys || hasContextUpdateTaskNotice(rows)) return null;
+	const blockIndex = blocks.findIndex((block) => block.type === "context_update");
+	if (blockIndex < 0 || (visible && !visible.has(blockIndex))) return null;
+	const noticeIndex = blocks.findIndex((block) => block.type === "text");
+	return {
+		block: { ...blocks[blockIndex], keys, text: text(blocks[noticeIndex]?.text) },
+		blockIndex,
+		sourceIndices: [noticeIndex, blockIndex].filter(
+			(index) => index >= 0 && (!visible || visible.has(index)),
+		),
+		source: "context_update",
+	};
+}
+
+/** The part names of a projected `context_update` row, in the reader's words where known. */
+function contextUpdatePartNames(block: AuxiliaryBlock, labels?: Record<string, string>): string[] {
+	const keys = Array.isArray(block.keys) ? block.keys.filter((key) => typeof key === "string") : [];
+	return keys.map((key) => {
+		const known = CONTEXT_PART_LABELS[key];
+		return known ? (labels?.[known[0]] ?? known[1]) : key;
+	});
 }
 
 function sourceCategory(source: string): string {
@@ -408,6 +456,11 @@ export function buildAuxiliaryContentData(
 				: body;
 			content = sideCarBodyToPlainText(source, displayBody, opts.labels);
 		}
+	} else if (source === "context_update") {
+		// Names only: what each part now says is in the snapshot, read by the inspector.
+		const parts = contextUpdatePartNames(block, opts.labels);
+		summary = short(parts.join(", "));
+		if (opts.includeDetail) content = parts.map((part) => `- ${part}`).join("\n");
 	} else {
 		summary ||= body?.kind === "prose" ? short(body.text) : short(block.text);
 		if (opts.includeDetail)

@@ -2698,6 +2698,7 @@ const SYSTEM_LABEL_FALLBACKS: Record<string, string> = {
 	sidecarSourceBrokenCall: "Invalid tool call",
 	sidecarSourceContinuePrompt: "Continue",
 	sidecarSourceWorkspaceChanged: "Workspace changed",
+	sidecarSourceContextUpdate: "Context updated",
 	// Periodic task-digest subtitle: carries the cadence ("every N tool calls") so a
 	// routine digest reads differently from a turn-end continuation in the header.
 	cadenceEveryNTools: "every {n} tool calls",

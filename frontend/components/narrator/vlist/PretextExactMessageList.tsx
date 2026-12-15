@@ -41,6 +41,7 @@ import { Anchor, Box, Group, Loader, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { messageBody } from "@shared/narrator-blocks/message-blocks";
 import type { NarratorRound, NarratorRoundsPage } from "@shared/narrator-rounds";
+import { contextUpdateNoticeText } from "@shared/prefix-context";
 import { resolveVisibleWindow } from "@shared/pretext-layout";
 import { liveTailSignature } from "@shared/pretext-layout/reasoning-live-tail";
 import { findLatestTeamStatusKey } from "@shared/pretext-layout/team-status-notice";
@@ -5466,16 +5467,34 @@ export const PretextExactMessageList = memo(
 								: null;
 					const modelFacing =
 						typeof injectionData?.modelFacing === "string" ? injectionData.modelFacing : "";
+					// A host context update holds only the names of the parts it changed: the
+					// inspector reads what the model got from the server when it opens. Its row is
+					// an auxiliary row, the current-tasks notice, or plain system text (legacy mode).
+					const contextUpdate =
+						narratorId &&
+						(item.spec.kind === "auxiliary-content" || item.spec.kind === "system-text") &&
+						(msg?.role === "sys" || msg?.role === "system")
+							? contextUpdateNoticeText(messageBody(msg))
+							: null;
 					const inspectContent =
-						modelFacing.trim().length > 0
+						contextUpdate !== null
 							? {
-									text: modelFacing,
+									text: modelFacing.trim() ? modelFacing : contextUpdate,
 									title:
 										(typeof injectionData?.speaker === "string" && injectionData.speaker.trim()) ||
-										(typeof injectionData?.source === "string" && injectionData.source) ||
-										"injection",
+										contextUpdate,
+									contextUpdate: { narratorId, messageId },
 								}
-							: undefined;
+							: modelFacing.trim().length > 0
+								? {
+										text: modelFacing,
+										title:
+											(typeof injectionData?.speaker === "string" &&
+												injectionData.speaker.trim()) ||
+											(typeof injectionData?.source === "string" && injectionData.source) ||
+											"injection",
+									}
+								: undefined;
 					const next: RowInteraction = {
 						blockId: target.blockId,
 						messageId,

@@ -3,7 +3,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
-import { contextUpdateOf, renderContextUpdate } from "@shared/prefix-context";
+import {
+	CONTEXT_UPDATE_DETAIL_MAX_CHARS,
+	contextUpdateOf,
+	renderContextUpdate,
+} from "@shared/prefix-context";
 import { serializeWorkspaceContext } from "@shared/workspace-context";
 import { eq } from "drizzle-orm";
 import { z } from "zod/v4";
@@ -36,6 +40,7 @@ const { loadContextUpdate, PrefixContextChangedError, reconcileEpoch } = await i
 	"../narrator-epochs"
 );
 const { narratorStore } = await import("../narrator-store");
+const { readContextUpdateDetail } = await import("../context-update-detail");
 const { narratorPersistence } = await import("../narrator-persistence");
 const { buildRuntimeHistory } = await import("../agent-runtime/history");
 const originalProviders = settings.anthropicProviders;
@@ -327,6 +332,25 @@ describe("unified prefix epochs with real SQLite history", () => {
 				?.contentText?.includes(content),
 		).toBe(true);
 		expect(changed.systemPrompt).toBe(baseline.systemPrompt);
+		// The inspector gets the text the model got, from the snapshot, cut for the reader.
+		const detail = await readContextUpdateDetail(
+			narratorId,
+			persisted.message.id,
+			new AbortController().signal,
+		);
+		expect(detail.keys).toEqual(["instructions.project"]);
+		expect(detail.truncated).toBe(true);
+		expect(detail.text).toBe(
+			renderContextUpdate([{ key: "instructions.project", value: content }]).slice(
+				0,
+				CONTEXT_UPDATE_DETAIL_MAX_CHARS,
+			),
+		);
+		// Only through a narrator whose history holds the row.
+		const other = await fixture();
+		await expect(
+			readContextUpdateDetail(other.narratorId, persisted.message.id, new AbortController().signal),
+		).rejects.toThrow();
 	});
 
 	test("registry revisions, elapsed cache age and empty managed sets never rotate the baseline", async () => {
