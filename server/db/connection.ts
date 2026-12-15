@@ -94,6 +94,14 @@ export function assertNotRealDatabaseInTests(dbPath: string): void {
 	);
 }
 
+/** `wal_autocheckpoint` page count every connection from {@link openDatabase} starts with. */
+export const SQLITE_DEFAULT_WAL_AUTOCHECKPOINT_PAGES = 1000;
+/**
+ * `journal_size_limit` for every connection from {@link openDatabase}: once the WAL has been fully
+ * checkpointed and restarts, the next commit truncates the file to this size.
+ */
+export const WAL_JOURNAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024;
+
 /** Open a SQLite connection with standard NarraFork PRAGMA settings. */
 export function openDatabase(dbPath?: string): Database {
 	const target = dbPath ?? getDbPath();
@@ -117,8 +125,13 @@ export function openDatabase(dbPath?: string): Database {
 	conn.run("PRAGMA temp_store = MEMORY");
 	// Memory-map up to 256 MB of the database to cut read() syscalls.
 	conn.run("PRAGMA mmap_size = 268435456");
-	// Auto-checkpoint when the WAL reaches ~1000 pages (~4 MB) to bound its growth.
-	conn.run("PRAGMA wal_autocheckpoint = 1000");
+	// Auto-checkpoint when the WAL reaches ~1000 pages (~4 MB) to bound its growth. The server's
+	// main connection turns this off once the background checkpointer runs (db/wal-checkpointer.ts),
+	// so an ordinary commit never pays for a checkpoint; startup, workers and CLI tools keep it.
+	conn.run(`PRAGMA wal_autocheckpoint = ${SQLITE_DEFAULT_WAL_AUTOCHECKPOINT_PAGES}`);
+	// Without a limit a WAL that once grew large (a long reader held checkpoints back) keeps its
+	// size on disk forever. With one, the first commit after the log restarts truncates it back.
+	conn.run(`PRAGMA journal_size_limit = ${WAL_JOURNAL_SIZE_LIMIT_BYTES}`);
 	// Write transactions default to BEGIN IMMEDIATE: a deferred read-then-write section fails with
 	// SQLITE_BUSY_SNAPSHOT the moment another connection commits in between, and busy_timeout
 	// cannot help there. See immediate-transactions.ts.

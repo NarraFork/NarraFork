@@ -407,6 +407,18 @@ const SQLITE_ONLY_MODULES: ReadonlyMap<string, string> = new Map([
 	["server/db/migrate-narrator-drafts.ts", "one-time SQLite data migration"],
 	["server/db/integrity-probe-worker.ts", "read-only `PRAGMA integrity_check` subprocess"],
 	[
+		"server/db/wal-checkpointer.ts",
+		"owns the background WAL checkpointer thread, the main connection's `wal_autocheckpoint`, and the hard-limit `wal_checkpoint` fallback",
+	],
+	[
+		"server/db/wal-checkpointer-worker.ts",
+		"the background WAL checkpointer thread: its own main-database connection running `wal_checkpoint(PASSIVE)`",
+	],
+	[
+		"server/db/wal-checkpoint-loop.ts",
+		"when to checkpoint the WAL: `PRAGMA data_version` polls and `wal_checkpoint(PASSIVE)`",
+	],
+	[
 		"server/db/snapshot-builder-worker.ts",
 		"固定表清单的快照构建子进程：ATTACH 源库后逐表 `INSERT … SELECT` 拷贝，再 `VACUUM` 压实；两者都是 SQLite 专属且 O(数据量) 的同步操作",
 	],
@@ -477,6 +489,10 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/services/resource-protection-index.ts": ["driver", "handle"],
 	"server/db/integrity-check.ts": ["connectionModule", "sqliteCli"],
 	"server/db/integrity-probe-worker.ts": ["driver", "pragma"],
+	// WAL checkpoints off the main thread: the supervisor, its thread, and the polling policy.
+	"server/db/wal-checkpointer.ts": ["driver", "pragma"],
+	"server/db/wal-checkpointer-worker.ts": ["driver", "connectionModule", "pragma"],
+	"server/db/wal-checkpoint-loop.ts": ["driver", "pragma"],
 	"server/db/migrate-narrator-drafts.ts": ["driver"],
 	"server/db/migrate.ts": ["connectionModule"],
 	// Deferred half of SQLite migration 0207; rowid batches clear dumps in one ordered pass.

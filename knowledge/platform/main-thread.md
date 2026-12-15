@@ -22,6 +22,11 @@ anchors:
   - server/lib/event-loop-monitor.test.ts
   - server/services/__tests__/cpu-profiler.test.ts
   - server/lib/read-fanout-diagnostics.test.ts
+  - server/db/wal-checkpointer.ts
+  - server/db/wal-checkpointer-worker.ts
+  - server/db/wal-checkpoint-loop.ts
+  - server/db/wal-checkpointer-protocol.ts
+  - server/db/wal-checkpointer.test.ts
 keywords:
   - 主线程阻塞
   - busy_timeout
@@ -38,7 +43,7 @@ keywords:
   - MAX_ORDINARY_BODY_BYTES
   - /api/storage/database/vacuum
 status: draft
-verified_at: a30d277a93ad7f636624aee03ae5b4d4cf30b9d7
+verified_at: e35c1bdc9d4becb6bdd5aabf3d3b12595b2426fe
 ---
 # 主线程性能规则
 
@@ -47,6 +52,7 @@ HTTP/WS、`bun:sqlite`、JSON 序列化与同步 IO 共用一个 JS 线程，任
 ## 关键规则
 - SQLite 锁等待很短：主库连接 `busy_timeout = 250`（毫秒），注释写明理由是同步执行会卡住整个服务；`SQLITE_BUSY` 由应用层 `withDbRetry` 异步退避处理（`server/db/connection.ts`；`withDbRetry` 在 `lib/db-resilience.ts`，默认共 3 次尝试、200ms 起指数退避，只重试锁冲突类错误）。若干辅助库更短（`git-changelist-store.ts` 与 `git-staging-worker.ts` 为 20ms，`tool-input-stream-source-worker.ts` 为 0）。前缀快照 worker 写的是主库旁的独立文件（`db/prefix-snapshot-store.ts`），不再和主线程抢主库写锁。主库写事务默认 `BEGIN IMMEDIATE`（`server/db/immediate-transactions.ts`），锁冲突在 BEGIN 时等 `busy_timeout`，不会在读完再写时直接以 `SQLITE_BUSY_SNAPSHOT` 失败。
 - 大范围读走 Worker：`readQuery` 把查询交给只读 Worker 池，并有行数/字节预算（`server/db/worker-read.ts`、`lib/db-worker/read-budget.ts`、`protocol.ts` 的 `SELECT_ROWS_MAX_*`），详见 [Worker 隔离](workers.md)。
+- WAL 检查点不在主线程：主连接 `wal_autocheckpoint = 0`，否则 SQLite 会在跨过 1000 页的那次提交里同步做检查点。后台检查点线程（`db/wal-checkpointer-worker.ts`，主线程侧 `db/wal-checkpointer.ts`）开自己的只读连接，每秒读一次 `PRAGMA data_version`；有新提交且 WAL 自上次检查点长了 4 MiB，或距上次检查点满 10 秒，就跑一次 PASSIVE（`db/wal-checkpoint-loop.ts`）。所有连接设 `journal_size_limit = 64 MiB`，WAL 重新开始后第一次提交把文件截回这个大小。兜底：线程不健康（没有句柄或心跳超过 60 秒）且 WAL ≥ 128 MiB 时，主线程每 15 秒最多跑一次 PASSIVE，这只是把 SQLite 原有的上界留着，不是把检查点搬回主线程；线程崩溃后按 1 秒到 5 分钟指数退避重启。测试环境（`NARRAFORK_TEST=1`）不开这个线程，主连接保留自动检查点（`db/index.ts`）。
 - 完整性检查（`quick_check`/`integrity_check`）不在启动同步路径：由只读子进程在端口绑定后执行（`server/main.ts:initializeDatabaseStartup`、`db/integrity-probe-worker.ts`）。
 - 子进程统一走 `safeSpawn`：默认输出上限 `DEFAULT_MAX_OUTPUT_BYTES`（10 MiB，stdout/stderr 可分别设预算），可设硬超时、看门狗和 AbortSignal，终止原因记录在 `terminationReason`；`stdin` 可传一段字节，写完即关（`server/lib/spawn.ts`）。
 - WebSocket 背压：部分通道在 `getBufferedAmount()` 超阈值时关闭连接让客户端重连并重新快照，而不是继续堆积（`git-workspace-ws.ts` 256KiB、`outline-page-ws.ts`、`oauth-connection-registry.ts`，关闭码 1013）。叙述者流式输出的合并节流在 `narrator-ws.ts`，本页未逐项核实。
@@ -65,6 +71,7 @@ HTTP/WS、`bun:sqlite`、JSON 序列化与同步 IO 共用一个 JS 线程，任
 ## 改它时
 - 新增长耗时能力前先定输入/输出字节上限、超时、取消和分页方式（CLAUDE.md 的要求）；子进程一律走 `safeSpawn` 并设输出预算，不要自行收集完整 stdout 再截断（相关测试：`server/lib/spawn-stream.test.ts`、`spawn-kill.test.ts`）。
 - 新增高频 WebSocket 输出：参照 `git-workspace-ws.ts` 的 `getBufferedAmount` 阈值 + 关闭码 1013 做背压，不要每个 chunk 广播累计字符串。
+- 新增长时间读事务（尤其在事务里 `await`）会让检查点追不上、WAL 一直长：在快照里只做同步读，跨 `await` 前先结束事务；model-history worker 的 SQLite 分支因此不在事务内等父线程 ACK。
 - 调整 SQLite 锁等待：`connection.ts` 的 `busy_timeout` 不要提到秒级，冲突用应用层 `withDbRetry`；注意辅助库各有自己的值。
 - 改诊断入口：`diagnostics.test.ts`（路由）、`cpu-profiler.test.ts`、`event-loop-monitor.test.ts`；`/api/diagnostics/cpu-profile` 在 `http-dispatcher.ts` 里被特判为关闭 Bun 请求超时，路径变了要同步。
 - Worker 失败不得回退主线程的守卫见 [Worker 隔离](workers.md)。

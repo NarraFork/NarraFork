@@ -145,6 +145,7 @@ test("eval/Blob text, namespace aliases and Reflect cannot grant a file-wide con
 
 // Static coverage evidence, never a runtime registry or business protocol dispatch table.
 const entryOwners: Record<(typeof COMPILED_WORKER_ENTRIES)[number], readonly string[]> = {
+	"db/wal-checkpointer-worker.ts": ["db/wal-checkpointer.ts"],
 	"lib/db-worker/worker-entry.ts": ["lib/db-worker/pool.ts"],
 	"lib/db-worker/recall-pg-projection-worker.ts": ["lib/db-worker/recall-pg-projection-client.ts"],
 	"lib/fs-scan-worker/fs-scan-worker-entry.ts": ["lib/fs-scan-worker/client.ts"],
@@ -248,8 +249,10 @@ test("all registered entry, trusted-eval and process families have explicit comm
 		const text = ownerText(entryOwners[entry]);
 		expect(text.includes(entry), entry).toBe(true);
 		expect(/\bconnectCompiled(?:Bun)?Worker(?:\s*\(|\s*\)\s*\()/.test(text), entry).toBe(true);
-		// Startup is a resource/lifecycle channel, not a fabricated CPU job queue.
-		if (entry !== "lib/startup-status/worker.ts") expect(admission.test(text), entry).toBe(true);
+		// Startup status and the WAL checkpointer are single long-lived resource/lifecycle channels,
+		// not fabricated CPU job queues: nothing is submitted to them, so there is nothing to admit.
+		if (entry !== "lib/startup-status/worker.ts" && entry !== "db/wal-checkpointer-worker.ts")
+			expect(admission.test(text), entry).toBe(true);
 		expect(text.includes("inlineFallback"), entry).toBe(false);
 	}
 	for (const { kind, owners, marker } of evalOwners) {

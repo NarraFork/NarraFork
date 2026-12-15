@@ -45,7 +45,7 @@ keywords:
   - /admin/storage
   - invalidateStorageCache
 status: draft
-verified_at: f5628c2f02cfe9e06be996d9c27c41c37f302f47
+verified_at: e35c1bdc9d4becb6bdd5aabf3d3b12595b2426fe
 ---
 # 存储管理与清理
 
@@ -57,7 +57,7 @@ verified_at: f5628c2f02cfe9e06be996d9c27c41c37f302f47
 - 数据库清理目标只有三种：`archivedSessions`、`staleSessions`（默认 90 天）、`toolCallPayloads`（默认 180 天）。`/database/preview` 先预览，`/database/cleanup` 才执行（`database-cleanup-service.ts`）。
 - 会话清理有阻断原因：运行中的终端、后台任务、非归档/非陈旧状态、近期活动、团队仍有活跃工作项（`database-cleanup-utils.ts:DatabaseCleanupBlockedReasonCode`）。
 - `toolCallPayloads` 走 `storage-history-service`：预览缓存 5 分钟（`PREVIEW_TTL_MS`），执行是异步作业（`/database/cleanup` 返回 202 与 job），而不是在请求里同步删。
-- `POST /api/storage/database/vacuum` 是显式的服务级维护窗口：同步执行，期间普通 HTTP/WS/Agent 活动可能暂停。`vacuumDatabase` 在进程内维护锁下先暂停 token 重算与 model-history worker、排空读 worker 池，截断式 checkpoint，再 VACUUM，之后恢复。后端不支持回收时抛 501 `DATABASE_VACUUM_UNSUPPORTED`。
+- `POST /api/storage/database/vacuum` 是显式的服务级维护窗口：同步执行，期间普通 HTTP/WS/Agent 活动可能暂停。`vacuumDatabase` 在进程内维护锁下先暂停 token 重算与 model-history worker、排空读 worker 池、暂停 WAL 检查点线程，截断式 checkpoint，再 VACUUM，之后恢复。后端不支持回收时抛 501 `DATABASE_VACUUM_UNSUPPORTED`。
 - 变更类操作之后调用 `storageService.invalidateStorageCache()`。
 - 孤儿上传目录清理（`storage-service.ts:cleanupOrphanedUploads`）：会话 ID 与“哪些会话的消息引用了图片”都在读 Worker 上按 ID 分页读取（每页 256，`worker-required`）；引用判断在 SQL 里做（`storage/upload-reference-predicate.ts:uploadReferencePredicate`，SQLite 用 json1、PG 用 jsonb），只有 owner ID 越过 Worker 边界。删目录前再按主键查一次会话是否存在（`narratorExistsNow`），分页读之后新建的会话保留目录。
 - 聊天附件清理（`storage-service.ts:cleanupOrphanedChatAttachments`）：过期草稿的删除语句自带草稿条件（`message_id IS NULL` 且超期），读之后被消息认领的草稿不删，只删实际删掉的行对应的文件；房间目录删除前按主键复查房间（`chatRoomExistsNow`）；没有行的附件文件若仍在发布中（`isChatAttachmentPublishing`）或删除前查到已入库（`chatAttachmentRecordedNow`）则保留。

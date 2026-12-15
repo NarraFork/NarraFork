@@ -702,3 +702,24 @@ test("cancelling after a real page releases the SQLite snapshot before the next 
 	noSlots();
 	expect(db.query("PRAGMA wal_checkpoint(TRUNCATE)").get()).toMatchObject({ busy: 0 });
 });
+
+test("a SQLite read never waits for the parent while it holds its WAL snapshot", async () => {
+	// Waiting for an ack between pages kept the read transaction open for as long as the main
+	// thread was busy, and every WAL checkpoint had to wait for it. Swallowing every ack proves the
+	// worker no longer depends on one: the read still completes, from one snapshot, and releases it.
+	for (let index = 1; index < 405; index++) insert(index);
+	let swallowed = 0;
+	intercept((RealWorker, args) => {
+		const worker = new RealWorker(...args);
+		const post = worker.postMessage.bind(worker);
+		spyOn(worker, "postMessage").mockImplementation((message: unknown) => {
+			if ((message as { type?: string } | null)?.type === "ack") swallowed++;
+			else post(message);
+		});
+		return worker;
+	});
+	const source = await load();
+	expect(source.messages).toHaveLength(405);
+	expect(swallowed).toBeGreaterThan(1);
+	expect(db.query("PRAGMA wal_checkpoint(TRUNCATE)").get()).toMatchObject({ busy: 0 });
+});
