@@ -1,5 +1,6 @@
 import type { ErrorResponsePayload } from "@shared/error-catalog";
 import type { Context } from "hono";
+import { DB_BUSY_RETRY_AFTER_SECONDS, dbBusyErrorFrom } from "./db-busy";
 import {
 	DATABASE_READ_RETRY_AFTER_SECONDS,
 	isDatabaseReadUnavailable,
@@ -64,6 +65,14 @@ export function buildAppErrorResponse(error: unknown, c: Context): Response | nu
 	if (error instanceof RateLimitError) {
 		c.header("Retry-After", String(error.retryAfterSeconds));
 		return c.json({ ...toErrorPayload(error), retryAfterSeconds: error.retryAfterSeconds }, 429);
+	}
+	// A write that lost the SQLite lock: either `withDbRetry` spent its budget (`DbBusyError`) or
+	// a raw lock error escaped a path with no retry (counted as such, `lib/db-busy.ts`). Both
+	// are 503 DB_BUSY with a localized message; the driver text and the statement stay in logs.
+	const busy = dbBusyErrorFrom(error, "http");
+	if (busy) {
+		c.header("Retry-After", String(DB_BUSY_RETRY_AFTER_SECONDS));
+		return c.json(toErrorPayload(busy), 503);
 	}
 	if (isDatabaseReadUnavailable(error)) {
 		c.header("Retry-After", String(DATABASE_READ_RETRY_AFTER_SECONDS));

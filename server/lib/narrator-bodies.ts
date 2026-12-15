@@ -5,8 +5,9 @@
  * A block-format envelope (`body_format = 2`) keeps its body as block rows, which
  * readers assemble. `content_json` holds the same content while both are written, and is
  * still the body of legacy envelopes; a rows-only envelope (`body_rows_only = 1`, P3b)
- * keeps `[]` there and its rows are its only copy. A reader selects `bodySql(alias)` where
- * it used to select `content_json`, and `readBodies` fills in what that left out:
+ * keeps `[]` there (a compact marker a stub, `rowsOnlyColumn`) and its rows are its only
+ * copy. A reader selects `bodySql(alias)` where it used to select `content_json`, and
+ * `readBodies` fills in what that left out:
  *
  *   - `bodySql` is NULL for an envelope whose rows hold its body — a rows-only one always,
  *     any other block-format one once its rows are current — and `content_json`
@@ -75,14 +76,43 @@ export function hasBlockStorage(db: Database): boolean {
 }
 
 /**
- * Whether a block-format body keeps its `content_json` projection with rows-only writes on:
- * a compact marker (compact, plan, clear, segment compact), whose lifecycle is read from
- * the column (the `compact_pending` column behind startup recovery and fork exclusion),
- * or a retention fence, which late/checkpoint writers must check without reading a large body.
+ * Whether a block-format body keeps its complete `content_json` projection with rows-only
+ * writes on: a retention fence, which late/checkpoint writers must check without reading a
+ * large body. Compact markers are rows-only too, with a stub of their lifecycle in the
+ * column (`rowsOnlyColumn`).
  */
 export function keepsProjection(content: unknown[]): boolean {
-	const type = (content[0] as { type?: unknown } | undefined)?.type;
-	return type === "compact" || type === "segment_compact" || isHistoryProtectedContent(content);
+	return isHistoryProtectedContent(content);
+}
+
+/**
+ * What `content_json` holds for a rows-only envelope whose body is `content` (P3b): `[]`,
+ * except for a history compact marker (its first element is a `compact`), which keeps a
+ * stub of exactly what the `compact_pending` generated column reads: the element's `type`,
+ * its `status`, and the `status` of its last attempt. That column, its partial index and
+ * the readers behind it (startup recovery, fork exclusion) then see the marker's lifecycle
+ * as before, while a lifecycle step or a state patch writes a few bytes to the column
+ * instead of the whole marker with its summary. The stub is no body: a rows-only envelope
+ * is read from its rows.
+ */
+export function rowsOnlyColumn(content: unknown[]): unknown[] {
+	const first = content[0];
+	if (!isRecord(first) || first.type !== "compact") return [];
+	const stub: Record<string, unknown> = { type: first.type };
+	if (first.status !== undefined) stub.status = first.status;
+	if (Array.isArray(first.attempts)) {
+		const last = first.attempts.at(-1);
+		// `$[0].attempts[#-1].status`: null for an empty list or a last attempt without one.
+		stub.attempts =
+			first.attempts.length === 0
+				? []
+				: [isRecord(last) && last.status !== undefined ? { status: last.status } : {}];
+	}
+	return [stub];
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
 /**

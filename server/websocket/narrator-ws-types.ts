@@ -583,6 +583,8 @@ export type NarratorServerMessage =
 			updatedAt: string | null;
 			updatedBy: string | null;
 			sourceId: string | null;
+			/** The writer had seen the revision it replaced (see NarratorDraftUpdate.continues). */
+			continues?: boolean;
 	  }
 	| { type: "relaxed_plan_changed"; narratorId: string; relaxedPlan: boolean }
 	| {

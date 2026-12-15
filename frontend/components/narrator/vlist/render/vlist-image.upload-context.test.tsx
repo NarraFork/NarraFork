@@ -86,6 +86,29 @@ async function load(media: VListImageRef, narratorId: string) {
 	return requests[0].url;
 }
 
+test("the filename and the image open the same resolved preview", async () => {
+	const opened: string[] = [];
+	await act(async () => {
+		root.render(
+			<ImageViewerContext.Provider value={{ open: ({ src }) => opened.push(src) }}>
+				<VListImage
+					media={{ imageId: "img", filename: "chart.png" }}
+					narratorId="panel"
+					maxHeight={64}
+					displayWidth={96}
+					composerThumbnail
+				/>
+			</ImageViewerContext.Provider>,
+		);
+	});
+	const label = container.querySelector<HTMLElement>("button > span > span");
+	expect(label?.textContent).toBe("chart.png");
+	label?.click();
+	container.querySelector("img")?.click();
+	expect(opened).toEqual(["blob:image", "blob:image"]);
+	expect(requests).toHaveLength(1);
+});
+
 describe("VListImage upload lane", () => {
 	test("an image of the panel's own narrator is fetched without a reference context", async () => {
 		const url = await load({ imageId: "img", filename: "a.png" }, "panel");

@@ -38,6 +38,7 @@ const {
 	runSegmentCompact,
 } = await import("../narrator-compact");
 const { narratorService } = await import("../narrator-service");
+const bodies = await import("../narrator-body-writes");
 const { narratorContext } = await import("../narrator-context");
 const { settings, getSummaryModelContextWindowDetail } = await import("../../lib/settings");
 const catalog = await import("../../lib/model-catalog");
@@ -236,7 +237,9 @@ describe("compact metadata lookup failure cleanup", () => {
 		});
 		const marker = markers.find((message) => message.id !== "m-metadata");
 		expect(marker).toBeDefined();
-		const blocks = Array.isArray(marker?.contentJson) ? marker.contentJson : [];
+		// A rows-only marker's column is not its body: read it through the body layer.
+		const body = marker ? bodies.readEnvelopeBody(db, marker.id) : undefined;
+		const blocks = Array.isArray(body) ? body : [];
 		const detail = isSegment
 			? (blocks[0] as { status: string; error?: string })
 			: await narratorService.getCompactSummary(narratorId, marker?.id ?? "");

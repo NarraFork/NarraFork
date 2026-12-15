@@ -730,6 +730,7 @@ export interface NarratorWSCallbacks {
 		updatedAt: string | null;
 		updatedBy: string | null;
 		sourceId: string | null;
+		continues?: boolean;
 	}) => void;
 	onRelaxedPlanChanged?: (relaxedPlan: boolean) => void;
 	onReflectionOverridesChanged?: (overrides: {
@@ -1494,6 +1495,7 @@ export function useNarratorWS(
 							updatedAt: typeof data.updatedAt === "string" ? data.updatedAt : null,
 							updatedBy: typeof data.updatedBy === "string" ? data.updatedBy : null,
 							sourceId: typeof data.sourceId === "string" ? data.sourceId : null,
+							...(data.continues === true ? { continues: true } : {}),
 						});
 						break;
 					case "relaxed_plan_changed":

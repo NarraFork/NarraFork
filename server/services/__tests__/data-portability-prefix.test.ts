@@ -244,20 +244,46 @@ test("requests-only imports leave snapshot storage untouched", async () => {
 	expect(count("narrator_text_snapshots")).toBe(0);
 });
 
-test("an all-skip session import merges content only, which the collector later reclaims", async () => {
+test("an all-skip session import leaves the snapshot store untouched", async () => {
 	await seedPrefix();
 	const total = count("narrator_text_snapshots");
 	const bytes = await archive();
 	await clearData("sessions");
 	store.run("DELETE FROM narrator_text_snapshots");
 	narrator();
-	const preview = await previewImport(bytes, "prefix.zip");
+	let preview = await previewImport(bytes, "prefix.zip");
 	const result = await applyImport(preview.token, { include: selection, conflictDefault: "skip" });
 	expect(result.sessionsSkipped).toBe(1);
-	// The merge runs before the session transaction, so it cannot know nothing was taken.
+	expect(result.sessionsInserted + result.sessionsOverwritten).toBe(0);
+	// Every session was skipped, so nothing references the archive's content: no merge.
+	expect(count("narrator_text_snapshots")).toBe(0);
+	expect(count("narrator_messages")).toBe(0);
+	// The same archive with an overwrite does write the session, so its content comes first.
+	preview = await previewImport(bytes, "prefix.zip");
+	const overwritten = await applyImport(preview.token, {
+		include: selection,
+		conflictDefault: "overwrite",
+	});
+	expect(overwritten.sessionsOverwritten).toBe(1);
 	expect(count("narrator_text_snapshots")).toBe(total);
-	await collect();
-	await collect();
+	await recover();
+});
+
+test("a session the importing user may not overwrite does not pull snapshots in", async () => {
+	await seedPrefix();
+	const bytes = await archive();
+	await clearData("sessions");
+	store.run("DELETE FROM narrator_text_snapshots");
+	narrator();
+	const preview = await previewImport(bytes, "prefix.zip");
+	// An importing user that no longer exists resolves to no principal: every existing
+	// session is skipped whatever the conflict decision says.
+	const result = await applyImport(preview.token, {
+		include: selection,
+		conflictDefault: "overwrite",
+		importingUserId: "missing-user",
+	});
+	expect(result.sessionsSkipped).toBe(1);
 	expect(count("narrator_text_snapshots")).toBe(0);
 });
 

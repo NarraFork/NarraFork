@@ -76,7 +76,7 @@ describe("per-user narrator drafts", () => {
 			revision: 1,
 			previousHasDraft: false,
 		});
-		const { previousHasDraft: _previous, ...state } = saved;
+		const { previousHasDraft: _previous, continues: _continues, ...state } = saved;
 		expect(await getNarratorDraft("rich-user", "rich-narrator")).toEqual(state);
 		expect(await getNarratorDraftMetadata("rich-user", "rich-narrator")).toEqual({
 			hasDraft: false,
@@ -290,6 +290,45 @@ describe("per-user narrator drafts", () => {
 		});
 	});
 
+	test("an editor's own autosaves leave the undo slot alone; a clear replaces it", async () => {
+		await seedUser("user-a");
+		await seedNarrator("narrator-1");
+		const slot = () => {
+			const row = sqlite.prepare("SELECT previous_json AS p FROM narrator_drafts").get() as {
+				p: string | null;
+			};
+			return row.p;
+		};
+		await updateNarratorDraft("user-a", "narrator-1", "from the other tab", "source-a");
+		// Another editor's write replaces content: the overwritten version is kept.
+		await updateNarratorDraft("user-a", "narrator-1", "mine", "source-b");
+		const kept = slot();
+		expect(kept).toContain("from the other tab");
+		// Typing in that editor autosaves again and again (a legacy client omits its source);
+		// none of those saves copies the previous version into the slot.
+		for (const [text, source] of [
+			["mine, more", "source-b"],
+			["mine, more and more", undefined],
+			["mine, final", "source-b"],
+		] as const) {
+			const saved = await updateNarratorDraft("user-a", "narrator-1", text, source);
+			expect(saved).toMatchObject({ text, hasPrevious: true });
+			expect(slot()).toBe(kept);
+		}
+		expect(await restoreNarratorDraftPrevious("user-a", "narrator-1", "source-b")).toMatchObject({
+			text: "from the other tab",
+		});
+		expect(await restoreNarratorDraftPrevious("user-a", "narrator-1", "source-b")).toMatchObject({
+			text: "mine, final",
+		});
+		// Emptying the draft (a send or a clear) replaces content, even from the same editor.
+		const cleared = await updateNarratorDraft("user-a", "narrator-1", "", "source-b");
+		expect(cleared).toMatchObject({ hasDraft: false, hasPrevious: true });
+		expect(await restoreNarratorDraftPrevious("user-a", "narrator-1", "source-b")).toMatchObject({
+			text: "mine, final",
+		});
+	});
+
 	test("overwriting an empty draft leaves no undo slot", async () => {
 		await seedUser("user-a");
 		await seedNarrator("narrator-1");
@@ -346,6 +385,28 @@ describe("per-user narrator drafts", () => {
 		// An explicit new sourceId still reassigns it.
 		const reassigned = await updateNarratorDraft("user-a", "narrator-1", "third", "source-b");
 		expect(reassigned).toMatchObject({ sourceId: "source-b" });
+	});
+
+	test("reports whether a write continues the revision it replaced", async () => {
+		await seedUser("user-a");
+		await seedNarrator("narrator-1");
+		const draft = (text: string, sourceId?: string, base?: number) =>
+			updateNarratorDraft("user-a", "narrator-1", text, sourceId, undefined, undefined, base);
+
+		// The first write of an editor that saw the empty draft continues it.
+		expect(await draft("a1", "tab-a", 0)).toMatchObject({ revision: 1, continues: true });
+		// The same editor's later autosaves continue its own chain, even from a lagging base.
+		expect(await draft("a2", "tab-a", 0)).toMatchObject({ revision: 2, continues: true });
+		// Switching to another tab that had seen revision 2 continues it too.
+		expect(await draft("a2 b", "tab-b", 2)).toMatchObject({ revision: 3, continues: true });
+		// A tab resuming from an older base overwrites a version it never saw.
+		expect(await draft("stale", "tab-a", 2)).toMatchObject({ revision: 4, continues: false });
+		// A writer that does not say what it saw is never assumed to continue.
+		expect(await draft("unknown", "tab-c")).toMatchObject({ revision: 5, continues: false });
+		expect(await draft("legacy")).toMatchObject({ revision: 6, continues: false });
+		expect(await restoreNarratorDraftPrevious("user-a", "narrator-1", "tab-c")).toMatchObject({
+			continues: false,
+		});
 	});
 });
 

@@ -226,6 +226,8 @@ export const updateNarratorDraftSchema = z.object({
 	fileReferences: fileReferencesSchema.optional(),
 	composerDocument: composerDocumentSchema,
 	sourceId: z.string().min(1).max(120).optional(),
+	/** The revision the writer last saw; lets other editors tell continuation from overwrite. */
+	baseRevision: z.number().int().nonnegative().optional(),
 });
 
 export const restoreNarratorDraftSchema = z.object({

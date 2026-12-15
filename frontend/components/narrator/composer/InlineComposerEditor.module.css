@@ -263,6 +263,14 @@
 	justify-content: center;
 }
 
+.thumbnail[data-drag-handle] {
+	cursor: grab;
+}
+
+.thumbnail[data-drag-handle]:active {
+	cursor: grabbing;
+}
+
 .thumbnail img {
 	width: 100%;
 	height: 100%;

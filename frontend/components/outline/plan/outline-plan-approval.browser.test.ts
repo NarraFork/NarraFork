@@ -81,7 +81,6 @@ function api() {
 			items: [{ id: lead, title: "Lead session", type: "primary" }],
 			hasMore: false,
 			nextCursor: null,
-			totalCount: 1,
 		}),
 	);
 	// The decision route: the same service the app's route calls.

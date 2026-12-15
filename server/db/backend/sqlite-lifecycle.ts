@@ -72,6 +72,7 @@ import {
 	shouldAttemptAutomaticRepair,
 } from "../integrity-state";
 import { runMigrations } from "../run-migrations";
+import { startWalCheckpointer, stopWalCheckpointerNow } from "../wal-checkpointer";
 import { SQLITE_BACKEND_ID } from "./backend-ids";
 import { type CapabilityResult, notApplicable, supported, supportedVoid } from "./capability";
 import type {
@@ -113,6 +114,15 @@ export interface SqliteLifecycleOptions {
 	 * pages is allowed. Safe to re-run; required backfills must throw to prevent unsafe startup.
 	 */
 	readonly applyDataBackfills?: (connection: Database) => void | Promise<void>;
+	/**
+	 * Move WAL checkpoints off the main thread once background upkeep starts (see
+	 * `db/wal-checkpointer.ts`): the main connection gets `wal_autocheckpoint = 0` and a worker
+	 * thread checkpoints instead. Startup itself (migrations, backfills, FTS) keeps SQLite's
+	 * autocheckpoint, so a large migration cannot grow the WAL before the thread exists.
+	 *
+	 * Off by default; the server turns it on outside tests. Tests that need it opt in.
+	 */
+	readonly backgroundCheckpoints?: boolean;
 }
 
 export interface SqliteLifecycle extends DatabaseLifecyclePort, DatabaseUpkeepPort {
@@ -331,6 +341,10 @@ export function createSqliteLifecycle(options: SqliteLifecycleOptions = {}): Sql
 			clearInterval(state.walCheckpointTimer);
 			state.walCheckpointTimer = undefined;
 		}
+		// Backstop for paths that cannot await (exit handler, the sync shutdown tail). The graceful
+		// shutdown already awaited the thread's exit before this runs. Also gives the main connection
+		// its autocheckpoint back, so it is never left with no checkpointer at all.
+		if (options.backgroundCheckpoints) stopWalCheckpointerNow();
 	}
 
 	function finishCleanly(): CapabilityResult<void> {
@@ -365,10 +379,13 @@ export function createSqliteLifecycle(options: SqliteLifecycleOptions = {}): Sql
 		if (!current) {
 			return notApplicable("SQLite upkeep needs an open connection; start() has not run");
 		}
+		const minutes = Math.round(WAL_UPKEEP_INTERVAL_MS / 60_000);
 		return supported<BackgroundUpkeepPlan>({
 			intervalMs: WAL_UPKEEP_INTERVAL_MS,
-			tick: createWalUpkeepTick(current),
-			description: `WAL checkpoint every ${Math.round(WAL_UPKEEP_INTERVAL_MS / 60_000)}m, planner statistics every 6th tick`,
+			tick: createWalUpkeepTick(current, { checkpoint: !options.backgroundCheckpoints }),
+			description: options.backgroundCheckpoints
+				? `WAL checkpoints on a background thread, planner statistics every ${minutes * 6}m`
+				: `WAL checkpoint every ${minutes}m, planner statistics every 6th tick`,
 		});
 	}
 
@@ -380,6 +397,11 @@ export function createSqliteLifecycle(options: SqliteLifecycleOptions = {}): Sql
 		state.walCheckpointTimer = hotTimer(HOT_TIMER_KEY, () =>
 			setInterval(plan.value.tick, plan.value.intervalMs),
 		);
+		if (options.backgroundCheckpoints) {
+			// Idempotent across --hot reloads: the running thread stays, and the PRAGMA is re-applied to
+			// whichever connection start() opened this time.
+			startWalCheckpointer({ dbPath: getDbPath(), connection: () => state.sqlite });
+		}
 		return plan;
 	}
 

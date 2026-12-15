@@ -26,7 +26,7 @@ keywords:
   - 只读 worker
   - 增量历史
 status: draft
-verified_at: cf135939ebf92132d5a03bc18cf391d612c36614
+verified_at: e35c1bdc9d4becb6bdd5aabf3d3b12595b2426fe
 ---
 # 模型历史
 
@@ -46,6 +46,7 @@ verified_at: cf135939ebf92132d5a03bc18cf391d612c36614
   - worker 报错只转发固定预算错误文案与标量诊断，PG 驱动错误不带连接信息。
 - 池：并发 2、不复用 worker；SQLite 整读最多重试 3 次，PG 不重试（`loadModelHistorySource`）。
 - 一致性：worker 在事务快照内先读签名，再读行；读前读后合同可信性不一致则抛错、不发请求。
+- SQLite 分支在快照内只发页、不等父线程 ACK（`model-history-worker.ts:postPage`），否则父线程忙时读事务会一直钉住 WAL，检查点追不上；字节预算仍限制总量。PG 分支照旧按 ACK 背压。
 - 异步问答从可信历史行生成回执候选，按带作者或原始正文的实际 provider 投影确认 ID；单有持久消息、入箱或物化都不等于模型采用。
 - 修订触发器：由 `model-history-revision-sql.ts` 渲染，改消息、工具调用、ref、块或作者名都会递增 `narrators.model_history_revision`；仅 `state_revision` 变化的写入不递增（v3）。v1、v2 文本已冻结，不可改。
 
