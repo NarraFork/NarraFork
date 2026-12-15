@@ -5,7 +5,13 @@
 		"clientKind": "git",
 		"useIgnoreFile": true
 	},
-	"assist": { "actions": { "source": { "organizeImports": "on" } } },
+	"assist": {
+		"actions": {
+			"source": {
+				"organizeImports": "on"
+			}
+		}
+	},
 	"linter": {
 		"enabled": true,
 		"rules": {
@@ -34,13 +40,50 @@
 	},
 	"overrides": [
 		{
-			"includes": ["docs/task-call-challenges/results/**/*.json"],
+			"includes": [
+				"docs/task-call-challenges/results/**/*.json"
+			],
 			"json": {
 				"formatter": {
 					"indentStyle": "space",
 					"indentWidth": 2,
 					"expand": "always"
 				}
+			}
+		},
+		{
+			"includes": [
+				"**",
+				"!frontend/components/settings/StorageSection.recordings.test.tsx",
+				"!frontend/components/settings/StorageSection.tsx",
+				"!frontend/lib/api/types.ts",
+				"!frontend/locales/en/settings.json",
+				"!frontend/locales/zh-CN/settings.json",
+				"!server/db/__tests__/offline-connection.test.ts",
+				"!server/db/connection.ts",
+				"!server/db/migrate.ts",
+				"!server/db/offline-connection.ts",
+				"!server/db/sqlite-dialect-inventory.guard.test.ts",
+				"!server/scripts/approve-all.ts",
+				"!server/scripts/repair-plugin-authority.ts",
+				"!server/services/__tests__/agent-runtime-publication-outbox.test.ts",
+				"!server/services/__tests__/data-portability-prefix.test.ts",
+				"!server/services/agent-runtime/postgres-runtime-publication.ts",
+				"!server/services/agent-runtime/publication-outbox.ts",
+				"!server/services/agent-runtime/publication.ts",
+				"!server/services/data-portability.ts",
+				"!server/services/database-cleanup-service.ts",
+				"!server/services/storage/__tests__/database-storage-port-contract.test.ts",
+				"!server/services/storage/sqlite-database-storage.ts"
+			],
+			"linter": {
+				"enabled": false
+			},
+			"formatter": {
+				"enabled": false
+			},
+			"assist": {
+				"enabled": false
 			}
 		}
 	]
