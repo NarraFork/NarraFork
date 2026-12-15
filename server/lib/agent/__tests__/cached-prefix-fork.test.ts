@@ -23,20 +23,21 @@ function makeAdapter(options?: {
 		{
 			usage: {
 				inputTokens: 1200,
-				outputTokens: 80,
-				cacheReadTokens: 1000,
-				cacheCreationTokens: 50,
+				completionTokens: 80,
+				cachedInputTokens: 1000,
+				cacheCreationInputTokens: 50,
 			},
 			contextUsagePercentage: 42,
 		},
 	];
 	return {
-		name: "openai",
 		supportsDiagnosticFork: () => options?.supportsDiagnosticFork ?? true,
 		formatTools: () => [],
-		buildHistory: () => ({ history: [] }),
+		buildHistory: async () => ({ history: [] }),
 		injectSystemPrompt: () => {},
 		generate: async () => "",
+		generateWithMeta: async () => ({ text: "" }),
+		generateWithHistory: async () => "",
 		async *chat(params: ChatParams): AsyncGenerator<ParsedStreamEvent> {
 			options?.onChat?.(params);
 			for (const event of events) {
@@ -57,12 +58,14 @@ function makeParams(overrides?: Partial<ChatParams>): ChatParams {
 		],
 		tools: [{ name: "Read", description: "read a file", parameters: {} }],
 		toolResults: [],
-		systemPrompt: "You are a helpful assistant.",
+		signal: new AbortController().signal,
+		content: "",
+		cwd: "/tmp",
 		...overrides,
 	};
 }
 
-const TEST_IDS = ["cpf-test-1", "cpf-test-2", "cpf-test-3", "cpf-test-4", "cpf-test-5"];
+const TEST_IDS = ["cpf-test-1", "cpf-test-2", "cpf-test-3", "cpf-test-4", "cpf-test-5"] as const;
 
 afterEach(() => {
 	for (const id of TEST_IDS) {
@@ -72,7 +75,7 @@ afterEach(() => {
 
 describe("cached-prefix-fork", () => {
 	test("stores a frozen snapshot immune to source and fork mutations", () => {
-		const id = TEST_IDS[0]!;
+		const id = TEST_IDS[0];
 		const adapter = makeAdapter();
 		const params = makeParams();
 		rememberCachedPrefixAnchor(id, adapter, params, "openai", "cred-1", () => true);
@@ -87,8 +90,10 @@ describe("cached-prefix-fork", () => {
 		expect(anchor?.params.tools).toHaveLength(1);
 		expect(anchor?.credentialId).toBe("cred-1");
 
+		if (!anchor) throw new Error("expected anchor");
+
 		// Mutate fork params built from anchor
-		const forkParams = buildCachedPrefixForkParams(anchor!, {
+		const forkParams = buildCachedPrefixForkParams(anchor, {
 			prompt: "Compact now",
 			transportSessionKey: "fork-transport-1",
 			signal: new AbortController().signal,
@@ -98,7 +103,7 @@ describe("cached-prefix-fork", () => {
 	});
 
 	test("buildCachedPrefixForkParams preserves prefix, sets diagnosticFork, and isolates transport", () => {
-		const id = TEST_IDS[1]!;
+		const id = TEST_IDS[1];
 		const adapter = makeAdapter();
 		rememberCachedPrefixAnchor(id, adapter, makeParams(), "openai", "cred-1", () => true);
 		const anchor = requireCachedPrefixAnchor(id);
@@ -136,7 +141,7 @@ describe("cached-prefix-fork", () => {
 	});
 
 	test("rejects anchors whose credential rotated or provider lacks diagnostic support", () => {
-		const id = TEST_IDS[2]!;
+		const id = TEST_IDS[2];
 		let valid = true;
 		rememberCachedPrefixAnchor(id, makeAdapter(), makeParams(), "openai", "cred-1", () => valid);
 		expect(getUsableCachedPrefixAnchor(id)).not.toBeNull();
@@ -145,7 +150,7 @@ describe("cached-prefix-fork", () => {
 		expect(getUsableCachedPrefixAnchor(id)).toBeNull();
 		expect(() => requireCachedPrefixAnchor(id)).toThrow(/credential/i);
 
-		const id2 = TEST_IDS[3]!;
+		const id2 = TEST_IDS[3];
 		rememberCachedPrefixAnchor(
 			id2,
 			makeAdapter({ supportsDiagnosticFork: false }),
@@ -157,7 +162,7 @@ describe("cached-prefix-fork", () => {
 	});
 
 	test("runCachedPrefixFork streams deltas, normalizes cached usage, and passes diagnosticFork", async () => {
-		const id = TEST_IDS[4]!;
+		const id = TEST_IDS[4];
 		let seenParams: ChatParams | undefined;
 		const adapter = makeAdapter({
 			onChat: (p) => {
@@ -174,6 +179,7 @@ describe("cached-prefix-fork", () => {
 			narratorId: id,
 			kind: "compact",
 			prompt: "Generate a compact summary.",
+			recordApiRequest: false,
 			onTextDelta: (d) => textDeltas.push(d),
 			onReasoningDelta: (d) => reasoningDeltas.push(d),
 			onProgress: () => {
@@ -186,7 +192,7 @@ describe("cached-prefix-fork", () => {
 		expect(result.model).toBe("openai:gpt-5.4");
 		expect(result.provider).toBe("openai");
 		expect(result.contextPercent).toBe(42);
-		expect(result.usage?.cacheReadTokens).toBe(1000);
+		expect(result.usage?.cachedInputTokens).toBe(1000);
 		expect(textDeltas).toEqual(["Summary part 1. ", "Summary part 2."]);
 		expect(reasoningDeltas).toEqual(["thinking..."]);
 		expect(progressCalls).toBeGreaterThan(0);

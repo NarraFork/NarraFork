@@ -15,19 +15,20 @@ function makePrimaryAdapter(options?: {
 	onChat?: (params: ChatParams) => void;
 }): ProviderAdapter {
 	return {
-		name: "anthropic",
 		supportsDiagnosticFork: () => true,
 		formatTools: () => [],
-		buildHistory: () => ({ history: [] }),
+		buildHistory: async () => ({ history: [] }),
 		injectSystemPrompt: () => {},
 		generate: async () => "",
+		generateWithMeta: async () => ({ text: "" }),
+		generateWithHistory: async () => "",
 		async *chat(params: ChatParams): AsyncGenerator<ParsedStreamEvent> {
 			options?.onChat?.(params);
 			if (options?.throwError) throw options.throwError;
 			yield { reasoning: "analyzing prefix" };
 			yield { text: options?.text ?? "## Compact Summary\nPrimary-model high-quality summary." };
 			yield {
-				usage: { inputTokens: 8000, outputTokens: 200, cacheReadTokens: 7800 },
+				usage: { inputTokens: 8000, completionTokens: 200, cachedInputTokens: 7800 },
 				contextUsagePercentage: 18,
 			};
 		},
@@ -46,6 +47,9 @@ function makeAnchorParams(): ChatParams {
 		],
 		tools: [{ name: "Read", description: "read", parameters: {} }],
 		toolResults: [],
+		signal: new AbortController().signal,
+		content: "",
+		cwd: "/tmp",
 	};
 }
 
@@ -91,7 +95,8 @@ describe("narratorContext.generatePrimaryModelCompactSummary", () => {
 			"cred-primary",
 			() => true,
 		);
-		const anchor = getCachedPrefixAnchor(TEST_NARRATOR_ID)!;
+		const anchor = getCachedPrefixAnchor(TEST_NARRATOR_ID);
+		if (!anchor) throw new Error("expected anchor");
 
 		spies.push(
 			spyOn(narratorService, "getById").mockResolvedValue({
