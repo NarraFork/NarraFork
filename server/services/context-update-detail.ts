@@ -9,6 +9,10 @@
  * {@link CONTEXT_UPDATE_ROW_MAX_BYTES} (a notice row is a line of text, a small block and a
  * summary bounded at source); the snapshot is read by the prefix store's worker; the text sent
  * back is cut at {@link CONTEXT_UPDATE_DETAIL_MAX_CHARS}.
+ *
+ * On the PostgreSQL backend the row is read from PostgreSQL (`postgresRuntime`), where bodies
+ * are stored in the legacy shape (one `content_json` text column), so it is sized by that
+ * column and the notice text; the prefix snapshot store is its own SQLite file on both backends.
  */
 
 import {
@@ -19,8 +23,10 @@ import {
 	contextUpdateOf,
 	renderContextUpdate,
 } from "@shared/prefix-context";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
+import * as database from "../db";
 import { db } from "../db";
+import * as pg from "../db/postgres-schema";
 import { narratorMessageRefs, narratorMessages } from "../db/schema";
 import { NotFoundError } from "../lib/errors";
 import { bodyColumns, envelopeStoredBytesSql, fillBody } from "./narrator-body-reads";
@@ -38,17 +44,41 @@ function boundedDetail(keys: string[], text: string): ContextUpdateDetail {
 		: { keys, text, truncated: false };
 }
 
+const HOST_ROLES = ["sys", "system"];
+
 /**
- * The detail of the host `context_update` row `messageId` in `narratorId`'s history. Not found
- * when the row is not in that history, is not a host `context_update` row, is larger than a
- * notice row can be, or its snapshot is gone.
+ * The stored body of host row `messageId` in `narratorId`'s history, after its size check. Not
+ * found when the row is not in that history, is not a host row, or is larger than a notice row.
  */
-export async function readContextUpdateDetail(
-	narratorId: string,
-	messageId: string,
-	signal: AbortSignal,
-): Promise<ContextUpdateDetail> {
-	signal.throwIfAborted();
+async function readHostRowBody(narratorId: string, messageId: string): Promise<unknown> {
+	// Read at call time through the namespace: SQLite test suites mock `../db` without it.
+	const pgDb = database.postgresRuntime?.client.db;
+	if (pgDb) {
+		const [size] = await pgDb
+			.select({
+				role: pg.narratorMessages.role,
+				bytes: sql<number>`(coalesce(octet_length(${pg.narratorMessages.contentJson}), 0)
+					+ coalesce(octet_length(${pg.narratorMessages.contentText}), 0))`.mapWith(Number),
+			})
+			.from(pg.narratorMessageRefs)
+			.innerJoin(pg.narratorMessages, eq(pg.narratorMessages.id, pg.narratorMessageRefs.messageId))
+			.where(
+				and(
+					eq(pg.narratorMessageRefs.narratorId, narratorId),
+					eq(pg.narratorMessageRefs.messageId, messageId),
+				),
+			)
+			.limit(1);
+		if (!size) throw new NotFoundError("Message", messageId);
+		if (!HOST_ROLES.includes(size.role) || size.bytes > CONTEXT_UPDATE_ROW_MAX_BYTES)
+			throw new NotFoundError("ContextUpdate", messageId);
+		const [row] = await pgDb
+			.select({ contentJson: pg.narratorMessages.contentJson })
+			.from(pg.narratorMessages)
+			.where(eq(pg.narratorMessages.id, messageId))
+			.limit(1);
+		return row?.contentJson;
+	}
 	const ref = await db.query.narratorMessageRefs.findFirst({
 		where: and(
 			eq(narratorMessageRefs.narratorId, narratorId),
@@ -59,7 +89,7 @@ export async function readContextUpdateDetail(
 	if (!ref) throw new NotFoundError("Message", messageId);
 	const hostRow = and(
 		eq(narratorMessages.id, messageId),
-		inArray(narratorMessages.role, ["sys", "system"]),
+		inArray(narratorMessages.role, HOST_ROLES),
 	);
 	const [size] = await db
 		.select({ bytes: envelopeStoredBytesSql() })
@@ -74,9 +104,24 @@ export async function readContextUpdateDetail(
 			...bodyColumns({ id: true, contentJson: true }),
 		}),
 	);
+	return row?.contentJson;
+}
+
+/**
+ * The detail of the host `context_update` row `messageId` in `narratorId`'s history. Not found
+ * when the row is not in that history, is not a host `context_update` row, is larger than a
+ * notice row can be, or its snapshot is gone.
+ */
+export async function readContextUpdateDetail(
+	narratorId: string,
+	messageId: string,
+	signal: AbortSignal,
+): Promise<ContextUpdateDetail> {
 	signal.throwIfAborted();
-	const blocks = Array.isArray(row?.contentJson)
-		? (row.contentJson as Array<{ type: string; text?: string | null }>)
+	const contentJson = await readHostRowBody(narratorId, messageId);
+	signal.throwIfAborted();
+	const blocks = Array.isArray(contentJson)
+		? (contentJson as Array<{ type: string; text?: string | null }>)
 		: [];
 	const keys = contextUpdateKeys(blocks);
 	const update = contextUpdateOf(blocks.find((block) => block?.type === "context_update"));
