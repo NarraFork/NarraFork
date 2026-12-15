@@ -1606,8 +1606,9 @@ export const narratorToolCalls = sqliteTable(
 		 * True when retention replaced `output_json` with the `clearedToolOutput()` marker.
 		 * Set in the same statement as that write and reset by every other output write, so
 		 * "is this payload cleared" never reads `output_json` (which can be megabytes).
-		 * Rows cleared before the column existed are flagged by a one-time backfill
-		 * (`TOOL_OUTPUT_CLEARED_BACKFILL_SQL`); snapshots without the column derive it on import.
+		 * Rows cleared before the column existed are flagged by a one-time background backfill
+		 * (`tool-output-cleared-backfill.ts`, cursor in `maintenance_jobs`); snapshots without the
+		 * column derive it on import.
 		 */
 		outputCleared: integer("output_cleared", { mode: "boolean" }).notNull().default(false),
 		/**
@@ -2012,6 +2013,19 @@ export const narratorBlockBackfill = sqliteTable(
 		),
 	],
 );
+
+// === maintenance_jobs ===
+/**
+ * Durable cursors for one-time background data jobs that are not block-storage jobs: a job walks
+ * its table by rowid in small shards, saves `cursor` after each shard and sets `complete` once it
+ * passes the high-water mark it captured at start. Local maintenance state: not exported.
+ */
+export const maintenanceJobs = sqliteTable("maintenance_jobs", {
+	job: text("job").primaryKey(),
+	cursor: integer("cursor").notNull().default(0),
+	complete: integer("complete", { mode: "boolean" }).notNull().default(false),
+	updatedAt: text("updated_at").notNull(),
+});
 
 // === narrator_block_diagnostics (§10.3) ===
 /** Envelopes a block job could not reconcile: rows that differed, or content it could not read. */

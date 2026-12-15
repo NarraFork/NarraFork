@@ -772,6 +772,8 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/services/subagent-file-changes.ts": ["drizzleDialect", "indexHint"],
 	// Retention runs only on SQLite; `alias` (self-join for child segments) is from sqlite-core.
 	"server/services/table-retention-maintenance.ts": ["drizzleDialect"],
+	// One-time sharded rowid walk that flags pre-column cleared tool outputs (SQLite-only).
+	"server/services/tool-output-cleared-backfill.ts": ["handle"],
 	"server/services/token-recalculation-sqlite.ts": ["driver"],
 	"server/lib/db-worker/knowledge-entry-query.ts": ["driver"],
 	"server/lib/db-worker/knowledge-entry-reader.ts": ["driver"],

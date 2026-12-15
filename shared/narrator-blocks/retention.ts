@@ -25,9 +25,10 @@ export function legacyClearedToolOutputSql(column = "output_json"): string {
 }
 
 /**
- * One-time backfill of `output_cleared` for rows cleared before the column existed. Runs in
- * the migration that adds the column (both dialects) and when `ensureColumns` adds it, so
- * readers never see an unflagged cleared row. Idempotent.
+ * One-time backfill of `output_cleared` for rows cleared before the column existed, as one
+ * statement. Used when `ensureColumns` adds the column, and as the custom PostgreSQL migration.
+ * On SQLite the normal path is the sharded background job (`tool-output-cleared-backfill.ts`).
+ * Idempotent.
  */
 export const TOOL_OUTPUT_CLEARED_BACKFILL_SQL = `UPDATE narrator_tool_calls
 	SET output_cleared = TRUE WHERE output_cleared = FALSE AND output_json IS NOT NULL AND ${legacyClearedToolOutputSql()}`;
