@@ -67,7 +67,8 @@ const STATE_KEYS: Readonly<Record<string, readonly string[]>> = {
 	reasoning: ["translatedText", "translationGeneration", "translationParts"],
 	thinking: ["translatedText", "translationGeneration", "translationParts"],
 	review_feedback: ["applied"],
-	compact: ["status", "attempts", "mode", "error"],
+	// The context occupancy before and after is a label on the card: the model never reads it.
+	compact: ["status", "attempts", "mode", "error", "contextPercentBefore", "contextPercentAfter"],
 	segment_compact: ["status", "error"],
 	// The card's model text is the envelope's content text; these only drive its controls.
 	subagent_recovery: ["status", "mode", "resumedCount", "subagents"],

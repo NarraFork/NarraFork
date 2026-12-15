@@ -2546,19 +2546,17 @@ const sqliteNarratorPersistence = {
 			typeof patch.after === "number" && Number.isFinite(patch.after) ? patch.after : undefined;
 		if (before == null && after == null) return null;
 		return db.transaction((tx) => {
-			const msg = fillBody(
-				tx.query.narratorMessages
-					.findFirst({
-						...bodyColumns({ id: true, contentJson: true }),
-						where: and(
-							eq(narratorMessages.id, messageId),
-							eq(narratorMessages.narratorId, narratorId),
-							eq(narratorMessages.role, "system"),
-						),
-					})
-					.sync(),
-			);
-			if (!msg) return null;
+			const owned = tx.query.narratorMessages
+				.findFirst({
+					where: and(
+						eq(narratorMessages.id, messageId),
+						eq(narratorMessages.narratorId, narratorId),
+						eq(narratorMessages.role, "system"),
+					),
+					columns: { id: true },
+				})
+				.sync();
+			if (!owned) return null;
 			const ref = tx.query.narratorMessageRefs
 				.findFirst({
 					where: and(
@@ -2570,20 +2568,22 @@ const sqliteNarratorPersistence = {
 				.sync();
 			if (!ref) return null;
 
-			const blocks = Array.isArray(msg.contentJson) ? msg.contentJson : [];
-			const index = blocks.findIndex((block) => parseCompactMessageBlock(block) != null);
-			if (index < 0) return null;
-			const nextBlocks = [...blocks];
-			nextBlocks[index] = {
-				...(blocks[index] as Record<string, unknown>),
-				...(before != null ? { contextPercentBefore: before } : {}),
-				...(after != null ? { contextPercentAfter: after } : {}),
-			};
-			const written = writeEnvelopeBody(tx, messageId, nextBlocks, {
-				set: { contextCharsJson: measureMessageCharacters("system", nextBlocks) },
-				where: eq(narratorMessages.narratorId, narratorId),
+			// The percents are compact state (`STATE_KEYS.compact`): a state-only write, so no
+			// model-history revision, no sync queue entry and no re-planned body (§5.4). A
+			// history-protected marker is declined, as a body write declines it.
+			let marker = false;
+			patchEnvelopeState(messageId, (blocks) => {
+				const index = blocks.findIndex((block) => parseCompactMessageBlock(block) != null);
+				if (index < 0) return null;
+				marker = true;
+				blocks[index] = {
+					...(blocks[index] as Record<string, unknown>),
+					...(before != null ? { contextPercentBefore: before } : {}),
+					...(after != null ? { contextPercentAfter: after } : {}),
+				};
+				return blocks;
 			});
-			if (!written) return null;
+			if (!marker) return null;
 			const updated = readEnvelope(tx, messageId);
 			return updated ? { ...updated, seq: ref.seq } : null;
 		});
