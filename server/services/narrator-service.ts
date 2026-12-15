@@ -90,6 +90,7 @@ import {
 	redactDraftTraits,
 	subagentVariant,
 	TEAM_TRAIT,
+	withPromptCacheKeyTrait,
 } from "../lib/narrator-utils";
 import { normalizeLegacyPermissionMode, resolveInitialRelaxedPlan } from "../lib/permission-modes";
 import { getHome } from "../lib/platform";
@@ -1366,7 +1367,9 @@ async function forkTraits(parent: typeof narrators.$inferSelect): Promise<string
 		"standalone",
 		...parseTraits(parent.traits).filter((trait) => !excluded.has(trait)),
 	];
-	return traits;
+	// A borrowed prompt cache key belongs to the aside that was given it; a fork is its own
+	// conversation (the ask-in-passing route sets the key its aside should use).
+	return withPromptCacheKeyTrait(traits, null);
 }
 
 /**

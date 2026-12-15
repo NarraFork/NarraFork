@@ -104,6 +104,7 @@ import {
 	isSubagentVariant,
 	parseSubstatus,
 	parseTraits,
+	promptCacheKeyFromTraits,
 	redactDraftTraits,
 } from "../lib/narrator-utils";
 import { normalizeLegacyPlanPreviousPermissionMode } from "../lib/permission-modes";
@@ -7099,6 +7100,7 @@ async function reExecuteDeniedToolCallUnlocked(
 						narrator.planReflectionAutoApproveOverride,
 					),
 					conversationId: active.conversationId,
+					promptCacheKey: promptCacheKeyFromTraits(narrator.traits),
 					beforeProviderRequest: async () => {
 						const { ensureConversationIdentityPersisted } = await import(
 							"./narrator-conversation-identity"

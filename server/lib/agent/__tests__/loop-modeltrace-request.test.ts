@@ -127,3 +127,26 @@ test("an anchor without persisted rows starts the following history at its begin
 	// The host did not report a summary: forks that check staleness treat it as stale.
 	expect(snapshot?.contextSummary).toBeUndefined();
 });
+
+test("an aside's borrowed prompt cache key reaches the request and its anchor", async () => {
+	for await (const _event of agentLoop(
+		{ ...config(), conversationId: "aside-session-id", promptCacheKey: "host-session-id" },
+		"aside question",
+		{ rows: [] },
+	)) {
+		// One request.
+	}
+	// The wire session stays the aside's own; only the cache routing key is borrowed.
+	expect(outbound?.conversationId).toBe("aside-session-id");
+	expect(outbound?.promptCacheKey).toBe("host-session-id");
+	// A cached-prefix fork of the aside replays the same cache key.
+	expect(getModelTraceRequest(id)?.params.promptCacheKey).toBe("host-session-id");
+});
+
+test("an ordinary narrator sends no separate prompt cache key", async () => {
+	for await (const _event of agentLoop(config(), "parent question", { rows: [] })) {
+		// One request.
+	}
+	expect(outbound).not.toHaveProperty("promptCacheKey");
+	expect(getModelTraceRequest(id)?.params).not.toHaveProperty("promptCacheKey");
+});
