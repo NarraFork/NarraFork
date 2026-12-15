@@ -22,7 +22,7 @@ keywords:
   - 监控视图
   - 聊天房间
 status: draft
-verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
+verified_at: 3682bce78f1b2b7edd83f785e1b609942587910b
 ---
 # Bot 叙述者
 

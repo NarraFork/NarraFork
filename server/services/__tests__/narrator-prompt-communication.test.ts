@@ -50,7 +50,7 @@ test("every request rebuild replaces the communication part without changing the
 		"communication",
 	]);
 	expect(next.prompt).toContain("Peers are not transitive");
-	expect(next.prompt).toContain("ContextAsk, Stop, TeamStatus");
+	expect(next.prompt).toContain("ContextBrief, Stop, TeamStatus");
 });
 
 test("read or ACL failure replaces rather than retains an earlier sensitive list", async () => {
