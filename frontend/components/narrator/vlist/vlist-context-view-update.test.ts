@@ -6,10 +6,21 @@
  */
 import { beforeAll, describe, expect, it } from "bun:test";
 import { rowWithElements } from "@shared/narrator-blocks/message-blocks";
+import { auxiliaryContentViews } from "@shared/pretext-layout/auxiliary-content";
 import en from "../../../locales/en/narrator.json";
 import zh from "../../../locales/zh-CN/narrator.json";
+import type { NarratorMsg } from "../narrator-panel-types";
+import type { MeasuredTraceRow } from "./measure/measure-tool-run";
 import { installCanvasStub } from "./measure/test-canvas-stub";
-import { type AdapterContext, type AdapterSegment, adaptSegment } from "./segment-adapter";
+import {
+	type AdapterContext,
+	type AdapterMessage,
+	type AdapterSegment,
+	adaptActivityUnit,
+	adaptSegment,
+} from "./segment-adapter";
+import { resolveTraceRowIdentity } from "./vlist-exact-row-state";
+import { buildSelectionIndex } from "./vlist-selection";
 
 beforeAll(() => {
 	installCanvasStub();
@@ -108,5 +119,30 @@ describe("context_update rows in the transcript", () => {
 		);
 		// The stored row is untouched.
 		expect(stored.contentJson[0]).toEqual({ type: "text", text: "Context updated: outline.tasks" });
+	});
+});
+
+describe("a context_update row folded into the activity trace", () => {
+	it("resolves to a selection entry, so the row gets its menu and inspector", () => {
+		const msg: AdapterMessage = rowWithElements(
+			{ id: "m3", role: "sys", origin: "system", seq: 7, createdAt: "2026-12-15T01:00:00.000Z" },
+			[
+				{ type: "text", text: "Context updated: models, senders" },
+				{ type: "context_update", epochId: "e1", changes: [], snapshotRef: "ref" },
+			] as { type: string; [key: string]: unknown }[],
+		);
+		const [view] = auxiliaryContentViews(msg);
+		const trace = adaptActivityUnit([{ kind: "auxiliary", msg, ...view }], "trace", {
+			lod: 2,
+			compactAuxiliaryContent: true,
+		});
+		const item = (trace.data as { items: Array<Pick<MeasuredTraceRow, "identity">> }).items[0];
+		const identity = resolveTraceRowIdentity(
+			{ identity: item?.identity } as MeasuredTraceRow,
+			buildSelectionIndex([msg as unknown as NarratorMsg]),
+			new Map(),
+		);
+		expect(identity).toMatchObject({ messageId: "m3", blockIndex: 0 });
+		expect(identity?.copyText).toBe("Context updated: models, senders");
 	});
 });

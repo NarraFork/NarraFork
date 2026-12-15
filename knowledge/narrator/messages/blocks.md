@@ -37,7 +37,7 @@ keywords:
   - projectionVerdict
   - compact_pending
 status: draft
-verified_at: e35c1bdc9
+verified_at: 163675a7ee273c973c1f3c02bb24cc09bacac5d8
 ---
 # 块存储
 
@@ -64,6 +64,7 @@ verified_at: e35c1bdc9
 ## 改它时
 - 读写 `content_json` 正文：必须走 `narrator-body-reads.ts` / `narrator-body-writes.ts`；`narrator-body-access.guard.test.ts` 与前端 `lib/narrator-body-access.guard.test.ts` 按文件计数访问点：服务端要求登记的计数与现状一致，前端要求计数只降不升。
 - 新增块 kind 或改块格式：同改 `shared/narrator-blocks/`、`frontend/lib/block-protocol.ts` 的解码与 `narrator-block-sync.ts` 的同步，并留意 `schema.ts` 里的 CHECK 约束（kind/phase/subtype 等）；`narrator-block-page.test.ts` 覆盖页输出。
+- 块的 payload/state 拆分由 `shared/narrator-blocks/storage.ts` 的 `STATE_KEYS` 决定；压缩标记的 `contextPercentBefore` / `contextPercentAfter` 属于 state（只是卡片标签，模型不读），改它们走 `patchEnvelopeState`，不触发正文同步。改 `STATE_KEYS` 后，已有行在审计/回填时会因键序不同被重新同步一次（有 warn 日志）。
 - 改同步队列或扫描：`narrator-block-sync-cost.test.ts`、`narrator-block-state.test.ts` 覆盖成本与状态；写事务仍须带 `syncQueueMark` / `flushQueuedSince`。
 - 改回填/投影任务：`narrator-block-backfill.test.ts`、`narrator-projection-jobs.test.ts`；读必须留在 worker，主线程只做短事务写。
 - 改只存行的列或 compact 标记的存根：`narrator-rows-only.test.ts` 逐形状比对存根与完整投影的 `compact_pending`；改 `compact_pending` 生成列本身需要迁移。

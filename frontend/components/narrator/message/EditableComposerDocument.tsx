@@ -23,6 +23,7 @@ import { useFullscreenEscape } from "../../../lib/fullscreen-escape";
 import { Z } from "../../../lib/z-index";
 import { useImageViewer } from "../../common/image-viewer-context";
 import { ComposerTextAttachmentPreview } from "../composer/ComposerTextAttachmentPreview";
+import { withImagePasteText } from "../composer/composer-image-paste";
 import { composerOptimizeTarget } from "../composer/composer-optimize-target";
 import type { ComposerQuote } from "../composer/composer-quotes";
 import { useFileReferenceScope } from "../composer/FileReferenceScope";
@@ -270,7 +271,7 @@ export function EditableComposerDocument(props: EditableComposerDocumentProps) {
 			latest.current.onChange(undefined);
 		}
 	};
-	const addFiles = async (files: File[]) => {
+	const addFiles = async (files: File[], imagePasteText?: readonly string[]) => {
 		if (!session || latest.current.disabled || inserting.current) return;
 		inserting.current = true;
 		setAddingFiles(true);
@@ -367,6 +368,11 @@ export function EditableComposerDocument(props: EditableComposerDocumentProps) {
 				additions.nodes.push(...added.nodes);
 				additions.assets.push(...added.assets);
 			}
+			if (imagePasteText && additions.nodes.length + 1 !== imagePasteText.length) {
+				// Never shift text onto the wrong image after a size/count rejection.
+				for (const asset of additions.assets) session.bindings.delete(asset.id);
+				return;
+			}
 			if (!mounted.current || latest.current.disabled || !additions.nodes.length) return;
 			setResources((previous) => {
 				const next = new Map(previous);
@@ -378,7 +384,10 @@ export function EditableComposerDocument(props: EditableComposerDocumentProps) {
 			});
 			// Unlock the same controller before its guarded insertion command; no timeout/bookmark race.
 			flushSync(() => setAddingFiles(false));
-			editor.current?.insertNodes(additions.nodes, additions.assets);
+			editor.current?.insertNodes(
+				withImagePasteText(additions.nodes, imagePasteText),
+				additions.assets,
+			);
 		} finally {
 			inserting.current = false;
 			if (mounted.current) {
@@ -514,7 +523,7 @@ export function EditableComposerDocument(props: EditableComposerDocumentProps) {
 					if (fullscreen && event.key === "Enter" && !event.ctrlKey && !event.metaKey) return;
 					props.onKeyDown?.(event);
 				}}
-				onPasteFiles={(files) => void addFiles(files)}
+				onPasteFiles={addFiles}
 				pasteAttachmentChars={pasteAttachmentChars}
 				canPasteAttachment={() =>
 					!latest.current.disabled &&

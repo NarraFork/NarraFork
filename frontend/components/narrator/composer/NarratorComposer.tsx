@@ -53,6 +53,7 @@ import { useImageViewer } from "../../common/image-viewer-context";
 import { useNarratorDockContext } from "../dock/NarratorDockContext";
 import { enterOwnedByTarget } from "../interaction/enter-ownership";
 import type { AskSelectionInput } from "../interaction/use-ask-selection-in-passing";
+import type { AttachmentInsertionBookmark } from "../interaction/use-composer-file-ingest";
 import { useEditorPanelVisible } from "../narrator-panel-visibility";
 import { CommandParamHelper } from "./CommandParamHelper";
 import { type CommandItem, CommandPopover } from "./CommandPopover";
@@ -65,6 +66,7 @@ import {
 	missingComposerAssets,
 } from "./composer-document-adapter";
 import { getComposerFileOrder } from "./composer-file-order";
+import { withImagePasteText } from "./composer-image-paste";
 import { composerOptimizeTarget } from "./composer-optimize-target";
 import {
 	type ComposerQuote,
@@ -81,6 +83,7 @@ import {
 	fileReferenceKeyAction,
 	getFileReferenceQuery,
 	readFileReferences,
+	readInputComposerDocument,
 	rememberFileReference,
 	sameFileReferenceInput,
 } from "./file-reference-input";
@@ -183,15 +186,14 @@ export interface NarratorComposerHandle {
 	/** Current raw textarea value (untrimmed). */
 	getText(): string;
 	getDocument(): ComposerDocument | undefined;
+	/** Restored files still waiting for a server layout or legacy insertion. */
+	hasPendingAttachmentLayout(): boolean;
 	hasMissingAssets(): boolean;
 	captureAttachmentSelection(): void;
 	captureAttachmentInsertion(
 		origin: "picker" | "paste" | "drop" | "direct",
 	): ReturnType<InlineComposerEditorHandle["captureSelectionBookmark"]> | undefined;
-	insertAcceptedFiles(
-		files: File[],
-		bookmark?: ReturnType<InlineComposerEditorHandle["captureSelectionBookmark"]>,
-	): boolean;
+	insertAcceptedFiles(files: File[], bookmark?: AttachmentInsertionBookmark): boolean;
 	/** True when both text and file references are empty (other attachments are panel-owned). */
 	isTextEmpty(): boolean;
 	/** True when `target` is this composer's textarea element. */
@@ -229,7 +231,7 @@ export interface NarratorComposerProps {
 	ctrlEnterMode: "turn" | "tool" | "interrupt";
 	onSendWithMode: (mode: "turn" | "tool" | "interrupt") => void | Promise<void>;
 	onTextFlagsChange: (has: boolean) => void;
-	onPasteImages?: (files: File[]) => void;
+	onPasteImages?: (files: File[], imagePasteText?: readonly string[]) => void;
 	attachedImages?: File[];
 	attachedTextFiles?: File[];
 	attachedMedia?: File[];
@@ -464,8 +466,18 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 		const resourceCacheRef = useRef(new Map<string, File>());
 		const resourceOwnerRef = useRef(currentDraftScope);
 		const authoritativeAssetsRef = useRef<Set<string> | null>(null);
+		// IndexedDB can beat the server for large drafts without a local text mirror. Until
+		// the layout arrives, neither adopt one chip per File nor let typing discard those Files.
+		const awaitingAttachmentLayout =
+			!!currentUserId &&
+			!localDraftOnly &&
+			draftSyncState === "loading" &&
+			attachedImages.length + attachedTextFiles.length + attachedMedia.length > 0;
 		const attachmentRecoveryRef = useRef({ attachmentsHydrating, attachmentsRestoreFailed });
-		attachmentRecoveryRef.current = { attachmentsHydrating, attachmentsRestoreFailed };
+		attachmentRecoveryRef.current = {
+			attachmentsHydrating: attachmentsHydrating || awaitingAttachmentLayout,
+			attachmentsRestoreFailed,
+		};
 		const hasUnconfirmedLegacyAttachments = useCallback(
 			() =>
 				authoritativeAssetsRef.current === null &&
@@ -541,6 +553,16 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 		/** Synchronous ref updates make restore→send in the same tick atomic. */
 		const applyInput = useCallback((next: FileReferenceInput) => {
 			const nextDocument = importComposerInput(next);
+			// Placeholders can push an otherwise valid draft past the server's text limit.
+			// Keep the acknowledged snapshot and local comparisons in the same projection;
+			// send reprojects the full document, including repeated image positions.
+			if (
+				!isDraftWithinSyncLimit(next.text) &&
+				readInputComposerDocument(next.composerDocument, next.text, next.fileReferences)
+			) {
+				const { text, fileReferences } = legacyComposerDocumentText(nextDocument);
+				next = { text, fileReferences, composerDocument: nextDocument };
+			}
 			inputStateRef.current = next;
 			inputRef.current = next.text;
 			documentRef.current = nextDocument;
@@ -690,10 +712,11 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 				)
 					return;
 				applyInput(composerInputFromDocument(next));
-				if (!hasUnconfirmedLegacyAttachments())
+				if (!hasUnconfirmedLegacyAttachments()) {
 					declareDocumentAssets(next.assets.map((asset) => asset.id));
+					syncAttachedFiles(next);
+				}
 				inputHistory.reset();
-				syncAttachedFiles(next);
 			},
 			[
 				applyInput,
@@ -705,10 +728,7 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 		);
 
 		const insertAcceptedFiles = useCallback(
-			(
-				files: File[],
-				bookmark?: ReturnType<InlineComposerEditorHandle["captureSelectionBookmark"]>,
-			) => {
+			(files: File[], bookmark?: AttachmentInsertionBookmark) => {
 				const editor = editorRef.current;
 				if (files.length && hasUnconfirmedLegacyAttachments()) {
 					bookmark?.cancel();
@@ -747,7 +767,7 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 					assetId: getComposerAssetId(file),
 				}));
 				try {
-					editor.insertNodes(nodes, assets);
+					editor.insertNodes(withImagePasteText(nodes, bookmark.imagePasteText), assets);
 					const used = new Set(editor.getDocument().assets.map((asset) => asset.id));
 					if (!assets.every((asset) => used.has(asset.id)))
 						throw new Error(t("fileReferences.addFailed"));
@@ -770,6 +790,7 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 		// Legacy/local hydration only. New uploads are inserted through per-batch bookmarks.
 		// Late hydration must never replace the user's current selection.
 		useEffect(() => {
+			if (awaitingAttachmentLayout) return;
 			let cancelled = false;
 			queueMicrotask(() => {
 				if (cancelled) return;
@@ -822,7 +843,14 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 			return () => {
 				cancelled = true;
 			};
-		}, [attachedImages, attachedTextFiles, attachedMedia, applyInput, sendingRef]);
+		}, [
+			attachedImages,
+			attachedTextFiles,
+			attachedMedia,
+			applyInput,
+			sendingRef,
+			awaitingAttachmentLayout,
+		]);
 
 		// Prompt optimization hook
 		const optimizeHook = usePromptOptimize({
@@ -2104,6 +2132,16 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 				captureAttachmentInsertion,
 				insertAcceptedFiles,
 				getDocument: () => inputStateRef.current.composerDocument,
+				hasPendingAttachmentLayout: () => {
+					// A completed (or failed) read still leaves a gap before legacy insertion.
+					// Once membership is authoritative, excluded files are intentional deletions.
+					if (authoritativeAssetsRef.current !== null) return false;
+					const { images, textFiles, media } = attachmentStateRef.current;
+					const ids = new Set(documentRef.current.assets.map((asset) => asset.id));
+					return [...images, ...textFiles, ...media].some(
+						(file) => !ids.has(getComposerAssetId(file)),
+					);
+				},
 				hasMissingAssets: () =>
 					missingComposerAssets(documentRef.current, resourceCacheRef.current),
 				isTextEmpty: () =>

@@ -115,7 +115,7 @@ const transport: RemoteBusinessTransport = {
 				gitPath: "/fixture",
 			});
 		if (pathname === "/api/narrators")
-			return Response.json({ items: [narrator], hasMore: false, nextCursor: null, totalCount: 1 });
+			return Response.json({ items: [narrator], hasMore: false, nextCursor: null });
 		if (pathname === "/api/narrators/nnnnnnnnnnnnnnnnnnnnn") return Response.json(narrator);
 		if (pathname === "/api/narrators/nnnnnnnnnnnnnnnnnnnnn/messages" && method === "POST")
 			return Response.json({ ok: true });

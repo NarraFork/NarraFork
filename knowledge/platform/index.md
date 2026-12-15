@@ -17,7 +17,7 @@ keywords:
   - 优雅关闭
   - 性能规则
 status: draft
-verified_at: 543e7851886485d45cbccbbb6dde48d5bce4b628
+verified_at: e35c1bdc9d4becb6bdd5aabf3d3b12595b2426fe
 ---
 # 运行平台
 

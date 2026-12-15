@@ -13,7 +13,7 @@ import { readQuery } from "../db/worker-read";
 import { narratorPrincipalOf } from "../lib/narrator-access";
 import { projectPrincipalOf } from "../lib/project-access";
 import { narratorReadableWhere } from "../services/narrator-acl";
-import { narratorService } from "../services/narrator-service";
+import { countPendingPermissions } from "../services/pending-permission-count";
 import { projectReadableWhere } from "../services/project-acl";
 
 export const dashboardRoutes = new Hono();
@@ -148,8 +148,8 @@ dashboardRoutes.get("/summary", async (c) => {
 	};
 
 	// ── Attention: permission count ───────────────────────────────────────
-	// N+1 pattern: query waiting narrators, then call getPendingPermissions per narrator.
-	// Waiting narrators are typically very few; limit 50 as a safety cap.
+	// The first 50 waiting narrators (a safety cap), then one grouped read that counts the
+	// pending approvals each of them shows, child-session approvals included.
 	const waitingNarrators = await readQuery(
 		db
 			.select({ id: narrators.id })
@@ -159,11 +159,10 @@ dashboardRoutes.get("/summary", async (c) => {
 		{ ...readOptions, maxRows: 50 },
 	);
 
-	let permissionCount = 0;
-	for (const n of waitingNarrators) {
-		const permissions = await narratorService.getPendingPermissions(n.id);
-		permissionCount += permissions.length;
-	}
+	const permissionCount = await countPendingPermissions(
+		waitingNarrators.map((n) => n.id),
+		readOptions,
+	);
 
 	// ── Attention: failed narrator count ──────────────────────────────────
 	const [failedResult] = await readQuery(

@@ -10,7 +10,9 @@ import { createContext, useContext } from "react";
  *  L4 (default): only the most recent two assistant run-segments expanded; earlier collapsed to headers
  *  L3: all tool cards collapsed to headers
  *  L2: reasoning and completed tool calls merge into a visible activity trace; full text
- *  L1 (simplest): the merged activity trace starts collapsed; long assistant text is clamped
+ *  L1 (simplest): the merged activity trace starts collapsed; long assistant text is clamped;
+ *      each finished round folds everything before its final reply, the text between
+ *      tool calls included, into one row (`trace/render-units.ts` foldFinishedRounds)
  *
  * The scale has exactly five steps, matching upstream. A sixth "all rounds
  * expanded" step was tried and removed (see `useNarratorLod.ts` schema v4).

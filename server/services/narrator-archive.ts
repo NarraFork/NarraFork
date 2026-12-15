@@ -155,7 +155,7 @@ async function transitionAdmittedGroup(
 				return [updatedParent, ...updatedChildren];
 			});
 		},
-		{ label: "transitionNarratorArchiveGroup", maxRetries: 5 },
+		{ label: "transitionNarratorArchiveGroup" },
 	);
 
 	// Only committed changes are observable by clients and status listeners.
