@@ -94,6 +94,14 @@ Scope: defaults to this conversation, including inherited fork history. Access t
 		const source = input.narrator_id !== ctx.narratorId ? input.narrator_id : undefined;
 		const times = buildTimeFilter({ from: input.from, to: input.to, timeRange: input.time_range });
 		if (times.isError) return times;
+		const subagentSelfListing = listing && input.scope === "subagents" && !ctx.scheduledTaskId;
+		if (subagentSelfListing) {
+			const page = await handleListConversations(input, ctx, times.filter, {
+				userId: ctx.userId ?? "",
+				isAdmin: !ctx.userId,
+			});
+			return boundedResult(page.result);
+		}
 		const needsScheduledAuthority =
 			Boolean(ctx.scheduledTaskId) && (Boolean(source) || foreignNarratorIds.length > 0);
 		if (!listing && !needsScheduledAuthority)
