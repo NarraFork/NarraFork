@@ -495,6 +495,11 @@ export function useVListLabels(): VListLabels {
 				reasoning: "{reasoning}",
 				tools: "{tools}",
 			}),
+			roundFoldLabel: t("roundFoldLabel"),
+			roundFoldReasoning: t("roundFoldReasoning", { count: COUNT_PLACEHOLDER }),
+			roundFoldTools: t("roundFoldTools", { count: COUNT_PLACEHOLDER }),
+			roundFoldText: t("roundFoldText", { count: COUNT_PLACEHOLDER }),
+			roundFoldFailures: t("roundFoldFailures", { count: COUNT_PLACEHOLDER }),
 			toolGeneric: t("toolGeneric"),
 			// ── post-error subagent recovery card ───────────────────────────────────
 			subagentRecoveryTitle: t("subagentRecoveryTitle"),

@@ -558,6 +558,10 @@ function traceRevision(d: Record<string, unknown>): string {
 	// renderer PAINTS from the cached payload, so it must be keyed even though the
 	// header row's height is fixed — this is the "0 tools" text that stayed stale.
 	if (typeof d.headerCount === "string") rev += `|th:${d.headerCount}`;
+	// Same for the label and the red failure text: an L1 round fold and the L2 trace
+	// over the same first row share a key but paint different headers.
+	if (typeof d.headerLabel === "string") rev += `|thl:${d.headerLabel}`;
+	if (typeof d.headerFailure === "string") rev += `|thf:${d.headerFailure}`;
 	for (const row of rows) {
 		if (row == null || typeof row !== "object") continue;
 		const r = row as Record<string, unknown>;

@@ -43,6 +43,7 @@ import {
 	IconChevronDown,
 	IconChevronRight,
 	IconDots,
+	IconMessage,
 	IconTool,
 } from "@tabler/icons-react";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -412,7 +413,8 @@ function RenderMeasuredToolRun({
 }: RenderToolRunProps & { bodyHeightReporters?: ReadonlyMap<string, (height: number) => void> }) {
 	if (measured.itemCount === 0) return null;
 	const { header, toggle, rows, variant } = measured;
-	const headerColor = header.failureCount ? "red" : variantHeaderColor(variant);
+	const headerColor =
+		header.failureCount || header.failureText ? "red" : variantHeaderColor(variant);
 
 	return (
 		<div style={{ position: "relative", width: measured.contentWidth, height: measured.height }}>
@@ -463,6 +465,14 @@ function RenderMeasuredToolRun({
 					<p className={ROW_TEXT_CLASS} style={{ color: DIMMED, flexShrink: 0, opacity: 0.5 }}>
 						{header.count}
 					</p>
+					{header.failureText ? (
+						<p
+							className={ROW_TEXT_CLASS}
+							style={{ color: "var(--mantine-color-red-text)", flexShrink: 0 }}
+						>
+							{`· ${header.failureText}`}
+						</p>
+					) : null}
 				</div>
 			) : null}
 
@@ -1187,6 +1197,8 @@ function DefaultRowIcon({ row }: { row: MeasuredTraceRow }) {
 	}
 	// Reasoning-step rows carry no category (grape icon color) → brain glyph.
 	if (row.iconColor === "grape") return <IconBrain size={ROW_INNER_ICON} />;
+	// Assistant text folded into a finished round (L1) → message glyph.
+	if (row.iconColor === "blue") return <IconMessage size={ROW_INNER_ICON} />;
 	return <IconTool size={ROW_INNER_ICON} />;
 }
 

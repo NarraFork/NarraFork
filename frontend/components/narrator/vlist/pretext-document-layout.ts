@@ -218,6 +218,11 @@ export function activityUnitKey(
 	if (first?.kind === "auxiliary" && first.msg) {
 		return `activity-a:${auxiliaryContentKey(first.msg, first.blockIndex ?? 0)}`;
 	}
+	// A finished round's fold (L1) can open on the text written before its first tool.
+	// Finished rounds never hold live content, so the message id is already final.
+	if (first?.kind === "text" && first.msg.id) {
+		return `activity-x:${first.msg.id}-b${first.blockIndex}`;
+	}
 	if (first?.kind === "tool") {
 		const toolUseId = first.tc?.toolUseId;
 		if (toolUseId) {
@@ -447,7 +452,12 @@ export function buildPretextDocumentLayout(
 		keepToolUseIds:
 			latestSpecTasksToolUseId != null ? new Set([latestSpecTasksToolUseId]) : undefined,
 	};
-	const renderUnits = groupRenderUnits(segments, options.lod <= 2, groupingOptions);
+	// L1 additionally folds each finished round's process into one unit, leaving the
+	// round's opening message and final reply on screen (see `planRoundFold`).
+	const renderUnits = groupRenderUnits(segments, options.lod <= 2, {
+		...groupingOptions,
+		foldFinishedRounds: options.lod === 1,
+	});
 	const groupedUnits: AdapterRenderUnit[] = renderUnits.map((unit, index) =>
 		unit.kind === "activity"
 			? {
@@ -455,6 +465,7 @@ export function buildPretextDocumentLayout(
 					key: activityUnitKey(unit, index),
 					items: unit.items as unknown as AdapterActivityInput[],
 					sourceMessages: unit.sourceMessages as unknown as AdapterMessage[],
+					...(unit.roundFold ? { roundFold: unit.roundFold } : {}),
 				}
 			: { kind: "segment", seg: unit.seg as unknown as AdapterSegment },
 	);
@@ -478,13 +489,15 @@ export function buildPretextDocumentLayout(
 	 * over the same segments, and its output is used ONLY to label specs, never to
 	 * render.
 	 *
-	 * At L1/L2 `renderUnits` already is that exact folded result. Reuse it for this
+	 * At L2 `renderUnits` already is that exact folded result. Reuse it for this
 	 * read-only membership scan instead of allocating a second identical group tree.
+	 * L1 cannot reuse it: its finished rounds fold into one unit each, which no other
+	 * level shares, so the scan regroups without the round fold.
 	 */
 	const morphGroupIdByUnitId = new Map<string, string>();
 	{
 		const foldedUnits =
-			options.lod <= 2 ? renderUnits : groupRenderUnits(segments, true, groupingOptions);
+			options.lod === 2 ? renderUnits : groupRenderUnits(segments, true, groupingOptions);
 		for (const [index, unit] of foldedUnits.entries()) {
 			if (unit.kind !== "activity") continue;
 			// A group of one has nothing to co-admit, and labelling it would only make the
@@ -492,6 +505,8 @@ export function buildPretextDocumentLayout(
 			if (unit.items.length < 2) continue;
 			const groupId = `mg-${unit.sourceMessages[0]?.id ?? "unknown"}-${index}`;
 			for (const item of unit.items) {
+				// Only the L1 round fold carries text rows, and it is never scanned here.
+				if (item.kind === "text") continue;
 				if (item.kind === "auxiliary" && item.msg) {
 					morphGroupIdByUnitId.set(auxiliaryContentKey(item.msg, item.blockIndex ?? 0), groupId);
 					continue;

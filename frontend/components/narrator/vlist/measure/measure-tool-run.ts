@@ -385,6 +385,11 @@ export interface CollapsibleTraceData {
 	headerLabel?: string;
 	/** Header count text (height-neutral; renderer only). */
 	headerCount?: string;
+	/**
+	 * Failures named after the count, painted red (height-neutral: it shares the
+	 * header's single nowrap line). Only a finished round's L1 fold sets it.
+	 */
+	headerFailure?: string;
 }
 
 /** Prop-driven fold / expand state (upstream resolves this from LOD). */
@@ -436,6 +441,8 @@ export interface MeasuredTraceHeader {
 	/** Header label / count (renderer). */
 	label: string;
 	count: string;
+	/** Red failure text after the count (renderer only; see `headerFailure`). */
+	failureText?: string;
 	variant: TraceVariant;
 }
 
@@ -840,6 +847,7 @@ export function measureCollapsibleTrace(
 		label: data.headerLabel ?? "",
 		count: data.headerCount ?? "",
 		...(failureCount > 0 ? { failureCount } : {}),
+		...(data.headerFailure ? { failureText: data.headerFailure } : {}),
 		variant,
 	};
 
@@ -966,6 +974,8 @@ export function measureCollapsibleTrace(
 export interface TraceHeaderLabels {
 	label?: string;
 	count?: string;
+	/** Red failure text after the count (see `CollapsibleTraceData.headerFailure`). */
+	failure?: string;
 }
 
 /**
@@ -1041,6 +1051,7 @@ export function measureActivityTrace(
 			variant: "activity",
 			headerLabel: labels.label,
 			headerCount: labels.count,
+			...(labels.failure ? { headerFailure: labels.failure } : {}),
 		},
 		contentWidth,
 		{ ...expandState, collapseItems },
