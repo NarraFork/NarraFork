@@ -6,6 +6,7 @@
 
 import { beforeAll, describe, expect, it } from "bun:test";
 import { MantineProvider } from "@mantine/core";
+import { composerDocumentText, parseComposerDocument } from "@shared/composer-document";
 import { rowWithElements } from "@shared/narrator-blocks/message-blocks";
 import { type AdapterSegment, adaptSegment } from "@shared/pretext-layout/segment-adapter";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -99,6 +100,30 @@ describe("interleaved user message (virtual list)", () => {
 			expect(image.closest("button")?.getAttribute("style")).toContain("height:64px");
 		}
 		expect(root.innerHTML).toMatch(/first.*<img .*middle.*<img .*last/s);
+	});
+
+	it("projects two leading copies of one upload through the adapter, with or without text", () => {
+		for (const suffix of ["", "正文"]) {
+			const doc = parseComposerDocument({
+				version: 1,
+				assets: [{ id: "a", kind: "image", name: "image.png", size: 42, mimeType: "image/png" }],
+				paragraphs: [
+					{
+						children: [
+							{ type: "attachment", id: "original", assetId: "a" },
+							{ type: "attachment", id: "copy", assetId: "a" },
+							...(suffix ? [{ type: "text", text: suffix }] : []),
+						],
+					},
+				],
+			});
+			const { text } = composerDocumentText(doc);
+			expect(text).toBe(`[image #1: image.png][image #1: image.png]${suffix}`);
+			const root = renderUser(text, doc.assets[0].name, 390);
+			expect(root.querySelectorAll('img[alt="image.png"]').length).toBe(2);
+			expect(root.textContent).not.toContain("[image #");
+			if (suffix) expect(root.innerHTML).toMatch(/<img .*<img .*正文/s);
+		}
 	});
 
 	it("uses the composer frame for image-only messages without a positional placeholder", () => {
