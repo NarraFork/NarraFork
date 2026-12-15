@@ -1189,11 +1189,28 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 								composerDocument: resolved.staleLocal.composerDocument,
 							},
 						});
-					lastSyncedDraftRef.current = {
+					const serverInput = {
 						text: serverText,
 						fileReferences: serverFileReferences,
 						composerDocument: readComposerDocument(draft.composerDocument),
 					};
+					lastSyncedDraftRef.current = serverInput;
+					/*
+					 * Input kept over a server version this composer never showed (typed while
+					 * the body loaded, or unsynced edits over another tab's or device's write):
+					 * the next save replaces it unseen, so it must not claim to continue it.
+					 */
+					keptOverUnseenRef.current =
+						localDraft.serverRevision !== draft.revision &&
+						!isThisTabNarratorDraftSource(draft.sourceId) &&
+						!sameFileReferenceInput(
+							{
+								text: resolved.text,
+								fileReferences: resolved.fileReferences ?? [],
+								composerDocument: resolved.composerDocument,
+							},
+							serverInput,
+						);
 					lastDraftRevisionRef.current = draft.revision;
 					lastDraftUpdatedAtRef.current = draft.updatedAt;
 					persistNarratorInputDraft(

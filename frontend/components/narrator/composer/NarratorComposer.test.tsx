@@ -2683,6 +2683,28 @@ describe("composer atomic reference contract", () => {
 		expect(handle.current?.getText()).toBe("rewritten here");
 		expect(host.textContent).not.toContain("replaced by remote");
 	});
+	test("typing during the initial body read does not claim the unseen server draft", async () => {
+		const read = deferred<Awaited<ReturnType<typeof api.getNarratorDraft>>>();
+		getSpy.mockReturnValueOnce(read.promise);
+		await render();
+		updateSpy.mockClear();
+		await act(async () => handle.current?.setText("Review the logs"));
+		await act(async () =>
+			read.resolve({
+				...initial,
+				hasDraft: true,
+				text: "Plan the migration",
+				revision: 5,
+				sourceId: "other",
+			}),
+		);
+		expect(handle.current?.getText()).toBe("Review the logs");
+		await elapseDraftDebounce();
+		const save = updateSpy.mock.calls.at(-1);
+		expect(save?.[1]).toBe("Review the logs");
+		// The tab still showing revision 5 keeps its offer to bring it back.
+		expect(save?.[5]).toBeUndefined();
+	});
 	test("a failed clear after a send keeps syncing and retries without the load error", async () => {
 		getSpy.mockResolvedValue({ ...initial, hasDraft: true, text: "sent text" });
 		await render();

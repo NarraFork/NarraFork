@@ -1657,6 +1657,26 @@ describe("send ownership across narrator switches", () => {
 			expect(options.composerRef.current?.clearTextAndDraft).not.toHaveBeenCalled();
 		});
 
+		test("a cleared draft with references does not claim to continue the send", async () => {
+			getDraft.mockImplementation(async () => ({
+				...draftState(serverText, 4),
+				fileReferences: [
+					{ id: "added-later", deviceId: "device", path: "/work/a.ts", label: "a.ts" },
+				],
+			}));
+			const { request, pending } = await sendThenSwitch("delivered-refs");
+			await act(async () => {
+				request.resolve({ buffered: true, id: "accepted" });
+				await pending;
+			});
+			await act(async () => {
+				await Promise.resolve();
+			});
+			expect(putDraft).toHaveBeenCalledTimes(1);
+			// Only text was compared: open views keep offering what may have been added.
+			expect(putDraft.mock.calls[0]?.[5]).toBeUndefined();
+		});
+
 		test("a draft edited since the send is kept", async () => {
 			serverText = "typed on another device";
 			const { request, pending } = await sendThenSwitch("delivered-edited");

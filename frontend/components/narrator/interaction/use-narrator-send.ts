@@ -234,8 +234,14 @@ async function clearDeliveredDraft(record: ComposerSendRecord) {
 	try {
 		const draft = await api.getNarratorDraft(narratorId, AbortSignal.timeout(15_000));
 		if ((draft.hasDraft && draft.text.trim() !== sent) || typedSince()) return;
-		// The base revision marks the clear as continuing the sent text, so open views
-		// follow it without a "replaced by another tab or device" offer.
+		/*
+		 * Only text is compared with the send, so only a text-only draft is surely what
+		 * was sent: its clear claims to continue it (the base revision), and open views
+		 * follow without a "replaced by another tab or device" offer. A draft holding
+		 * references or attachments may carry ones added after the send, so its clear
+		 * claims nothing and those views keep offering it back.
+		 */
+		const textOnly = !draft.fileReferences?.length && !draft.composerDocument?.assets.length;
 		const cleared = draft.hasDraft
 			? await api.updateNarratorDraft(
 					narratorId,
@@ -243,7 +249,7 @@ async function clearDeliveredDraft(record: ComposerSendRecord) {
 					DELIVERED_SEND_DRAFT_SOURCE,
 					[],
 					undefined,
-					draft.revision,
+					textOnly ? draft.revision : undefined,
 				)
 			: draft;
 		if (typedSince()) return;
