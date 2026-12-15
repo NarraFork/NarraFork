@@ -3483,9 +3483,15 @@ async function readSqliteCompactSummaryDetail(
 	return withLiveCompactDetail(narratorId, messageId, result.detail);
 }
 
-/** A message that carries flat text: content_text, or the text an unsealed step still owes. */
+/**
+ * A message that carries flat text: content_text, or an unsealed step with a text block.
+ * The block check keeps a textless step out of a reader's limit: an envelope converted
+ * from history can look owed (its character stats were never filled) with no text at all.
+ */
 function carriesTextSql() {
-	return sql`(${narratorMessages.contentText} IS NOT NULL OR ${sql.raw(STEP_TEXT_OWED_SQL)})`;
+	return sql`(${narratorMessages.contentText} IS NOT NULL OR (${sql.raw(STEP_TEXT_OWED_SQL)}
+		AND EXISTS (SELECT 1 FROM narrator_blocks WHERE narrator_blocks.message_id = narrator_messages.id
+			AND narrator_blocks.kind = 'output')))`;
 }
 
 /** Whether a row's flat text is still owed to its step's seal (select as `textOwed`). */

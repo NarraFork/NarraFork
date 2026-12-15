@@ -321,6 +321,30 @@ describe("a step's flat text is written at its seal", () => {
 		expect(recent[0]).not.toHaveProperty("textOwed");
 	});
 
+	test("a converted textless step with no stats does not use up a reader's limit", async () => {
+		const { narratorService } = await import("../narrator-service");
+		const first = await step();
+		await narratorStore.sealStepMeta(first, {});
+		for (const call of ["c1", "c2", "c3"]) {
+			const opened = await narratorStore.openStep("n1", { uuid: call, session_id: "s" });
+			await narratorStore.writeStepItem(opened.id, "n1", {
+				type: "tool_use",
+				id: call,
+				name: "Read",
+				input: { file_path: `/${call}.md` },
+			});
+			await narratorStore.sealStepMeta(opened.id, {});
+			// As a history conversion leaves it: block format, stats never filled.
+			sqlite.run("UPDATE narrator_messages SET context_chars_json = NULL WHERE id = ?", [
+				opened.id,
+			]);
+		}
+		const recent = await narratorService.getRecentMessages("n1", 2);
+		expect(recent.map((message) => [message.id, message.contentText])).toEqual([
+			[first, "Plums\nand pears"],
+		]);
+	});
+
 	test("a kept partial's seal writes them too", async () => {
 		const id = await step();
 		narratorStore.sealStep(id);

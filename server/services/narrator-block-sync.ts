@@ -328,7 +328,9 @@ export function assistantFlatText(content: readonly unknown[]): string | null {
 /**
  * SQL (over `narrator_messages`): an assistant step whose checkpoints left its flat text
  * owed. Its `content_text` lags the body until the seal, so a reader of the latest step's
- * text reads it from the body (`assistantFlatText`).
+ * text reads it from the body (`assistantFlatText`). An envelope converted from history
+ * whose character stats were never filled matches too, owing nothing: its body is its
+ * text all the same.
  */
 export const STEP_TEXT_OWED_SQL = `(narrator_messages.role = 'assistant'
 	AND narrator_messages.body_format = 2 AND narrator_messages.context_chars_json IS NULL)`;
