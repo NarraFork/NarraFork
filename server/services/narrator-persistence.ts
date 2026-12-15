@@ -5701,6 +5701,7 @@ const sqliteNarratorPersistence = {
 
 			return { refs, insertSeq };
 		});
+		forgetCachedPrefixAnchor(narratorId);
 
 		const msg = readEnvelope(db, id);
 		if (!msg) throw new NotFoundError("Message", id);
@@ -5774,7 +5775,7 @@ const sqliteNarratorPersistence = {
 
 		const prefix = status === "failed" ? "[Segment Compact Failed]" : "[Segment Compact]";
 
-		return db.transaction((tx) => {
+		const result = db.transaction((tx) => {
 			const written = writeEnvelopeBody(tx, messageId, [block], {
 				set: {
 					contextCharsJson: measureMessageCharacters("user", [block]),
@@ -5820,6 +5821,8 @@ const sqliteNarratorPersistence = {
 
 			return { ...updated, seq: ref?.seq };
 		});
+		if (result) forgetCachedPrefixAnchor(narratorId);
+		return result;
 	},
 
 	async getSegmentCompactHiddenMessages(narratorId: string, segmentCompactId: string) {

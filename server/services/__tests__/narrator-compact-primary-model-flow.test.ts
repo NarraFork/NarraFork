@@ -217,4 +217,31 @@ describe("runCustomCompact with the cached primary-model prefix", () => {
 		}
 		expect(fallback).toHaveBeenCalledTimes(2);
 	});
+
+	test("segment compaction forgets the cached prefix anchor even when its last message survives", async () => {
+		let chatCalls = 0;
+		rememberAnchor(
+			{
+				onChat: () => {
+					chatCalls += 1;
+				},
+			},
+			{ lastMessageId: "m-3" },
+		);
+		const marker = await narratorService.persistSegmentCompactMarker(narratorId, ["m-1", "m-2"]);
+		await narratorService.finalizeSegmentCompact(
+			marker.message.id,
+			narratorId,
+			"Segment summary replacing m-1 and m-2",
+		);
+		const fallback = spyOn(narratorContext, "generateCompactSummary").mockResolvedValue({
+			summary: "Summary-model summary with segment summary",
+		});
+
+		await runCustomCompact(narratorId, "en", "m-4", { mode: "background" });
+
+		expect(chatCalls).toBe(0);
+		expect(fallback).toHaveBeenCalledTimes(1);
+		expect((await compactedMarker()).summary).toBe("Summary-model summary with segment summary");
+	});
 });
