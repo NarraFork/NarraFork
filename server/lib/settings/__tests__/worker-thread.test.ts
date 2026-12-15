@@ -14,9 +14,12 @@ afterEach(() => {
 	for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true });
 });
 
-async function loadInWorker(
-	home: string,
-): Promise<{ saveError: string | null; proxyMode: string | null }> {
+interface WorkerResult {
+	saveError: string | null;
+	proxyMode: string | null;
+}
+
+async function loadInWorker(home: string): Promise<WorkerResult> {
 	const worker = new Worker(new URL("./worker-thread.fixture.ts", import.meta.url), {
 		env: { ...process.env, NARRAFORK_HOME: home },
 	});

@@ -53,10 +53,8 @@ async function moduleGraph(entry: string): Promise<Bun.BuildMetafile> {
 function importChain(meta: Bun.BuildMetafile, entry: string, target: string): string[] | null {
 	const edges = new Map<string, string[]>();
 	for (const [from, input] of Object.entries(meta.inputs)) {
-		edges.set(
-			modulePath(from),
-			input.imports.map((edge) => modulePath(edge.path)),
-		);
+		const targets = input.imports.map((edge) => modulePath(edge.path));
+		edges.set(modulePath(from), targets);
 	}
 	const start = modulePath(entry);
 	const previous = new Map<string, string | null>([[start, null]]);
@@ -80,15 +78,13 @@ async function settingsChain(entry: string): Promise<string[] | null> {
 	return importChain(await moduleGraph(entry), entry, SETTINGS_MODULE);
 }
 
+async function expectNoSettings(entry: string): Promise<void> {
+	expect(await settingsChain(entry)).toBeNull();
+}
+
 describe("worker entries stay out of the settings module", () => {
 	for (const entry of COMPILED_WORKER_ENTRIES) {
-		test(
-			entry,
-			async () => {
-				expect(await settingsChain(join(ROOT, "server", entry))).toBeNull();
-			},
-			60_000,
-		);
+		test(entry, () => expectNoSettings(join(ROOT, "server", entry)), 60_000);
 	}
 
 	test("the guard sees settings reached through a module and through a dynamic import", async () => {
