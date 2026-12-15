@@ -1238,20 +1238,50 @@ export function createSqliteSearchStore(
 			if (query.narratorId !== null && refs) {
 				const scopedNarratorId = query.narratorId;
 				const { indexed, short } = globalQueryTerms(query.text);
-				const indexedLikes = indexed.map(rawContains);
-				const shortLikes = short.map(rawContains);
-				const allLikes = [...indexedLikes, ...shortLikes];
-				const effectiveLikes = allLikes.length ? allLikes : [rawContains(query.text)];
-				const useBlockScan = match !== null && mode.blockOnly() && indexedLikes.length > 0;
-				const rankExpr = useBlockScan ? "CASE WHEN m.body_format = 1 THEN 1 ELSE 0 END" : "NULL";
-				const order =
-					useBlockScan && query.sort !== "newest" && query.sort !== "oldest"
-						? `${rankExpr} ASC, m.created_at DESC, m.id ASC`
-						: recallOrder(query);
-				const outerRankOrder =
-					useBlockScan && query.sort !== "newest" && query.sort !== "oldest"
-						? "recall_rank ASC, created_at DESC, id ASC"
-						: recallOrder(query).replaceAll("m.", "");
+				const allTerms = [...indexed, ...short];
+				const effectiveTerms = allTerms.length ? allTerms : [query.text];
+				const useBlockScan = match !== null && mode.blockOnly() && indexed.length > 0;
+				const literalMatch = (expr: string, term: string): Bound => {
+					const lower = term.toLowerCase();
+					const upper = term.toUpperCase();
+					const hasNonAsciiCase =
+						Array.from(term).some((ch) => ch.charCodeAt(0) > 0x7f) && lower !== upper;
+					if (!hasNonAsciiCase) {
+						return { sql: `instr(lower(${expr}), ?) > 0`, values: [lower] };
+					}
+					const title = term[0] ? term[0].toUpperCase() + term.slice(1).toLowerCase() : term;
+					const variants = [...new Set([lower, upper, term, title])];
+					return {
+						sql: `(${variants.map((_, i) => (i === 0 ? `instr(lower(${expr}), ?) > 0` : `instr(${expr}, ?) > 0`)).join(" OR ")})`,
+						values: variants,
+					};
+				};
+				const literalAll = (expr: string, terms: string[]): Bound => {
+					if (!terms.length) return { sql: "1 = 1", values: [] };
+					const parts = terms.map((t) => literalMatch(expr, t));
+					return {
+						sql: parts.map((p) => p.sql).join(" AND "),
+						values: parts.flatMap((p) => p.values),
+					};
+				};
+				const useRelevance =
+					match !== null &&
+					indexed.length > 0 &&
+					query.sort !== "newest" &&
+					query.sort !== "oldest";
+				const relevanceTerms = indexed.map((t) => t.toLowerCase());
+				const rankExpr = useRelevance
+					? `(${useBlockScan ? "CASE WHEN m.body_format = 1 THEN 100000 ELSE 0 END" : "0"} + CASE WHEN instr(lower(m.content_text), ?) > 0 THEN -1000 ELSE 0 END${relevanceTerms.map(() => " - ((length(m.content_text) - length(replace(lower(m.content_text), ?, ''))) / ?)").join("")})`
+					: "NULL";
+				const rankParams: Array<string | number> = useRelevance
+					? [query.text.toLowerCase(), ...relevanceTerms.flatMap((t) => [t, Math.max(1, t.length)])]
+					: [];
+				const order = useRelevance
+					? "recall_rank ASC, m.created_at DESC, m.id ASC"
+					: recallOrder(query);
+				const outerRankOrder = useRelevance
+					? "recall_rank ASC, created_at DESC, id ASC"
+					: recallOrder(query).replaceAll("m.", "");
 				const refFrom = refs.ownOnly
 					? `FROM narrator_message_refs r
 						 JOIN narrator_messages m ON m.id = r.message_id
@@ -1263,23 +1293,21 @@ export function createSqliteSearchStore(
 					? "r.narrator_id = ? AND (SELECT valid FROM recall_lineage_guard)"
 					: "1 = 1";
 				const refParams: Array<string | number> = refs.ownOnly ? [scopedNarratorId] : [];
-				const blockTermPred = indexedLikes
-					.map(
-						() =>
-							"(coalesce(b.model_text, '') LIKE ? OR coalesce(b.payload, '') LIKE ? OR EXISTS (SELECT 1 FROM narrator_tool_calls tc WHERE tc.block_id = b.id AND tc.output_json LIKE ?))",
-					)
-					.join(" AND ");
-				const blockTermParams = indexedLikes.flatMap((like) => [like, like, like]);
+				const blockTextExpr = `(coalesce(b.model_text, '') || ' ' || CASE WHEN b.kind = 'tool' THEN coalesce(b.subtype, '') || ' ' || coalesce((SELECT group_concat(value, ' ') FROM json_tree(b.payload) WHERE type IN ('text', 'integer', 'real')), '') || ' ' || coalesce((SELECT tc.output_json FROM narrator_tool_calls tc WHERE tc.block_id = b.id ORDER BY tc.created_at DESC LIMIT 1), '') ELSE coalesce(json_extract(b.payload, '$.text'), '') END)`;
+				const blockPred = literalAll(blockTextExpr, indexed);
+				const shortPred = literalAll("m.content_text", short);
+				const legacyIndexedPred = literalAll("m.content_text", indexed);
+				const envelopePred = literalAll("m.content_text", effectiveTerms);
 				const textMatchSql = useBlockScan
-					? `${likeSql("m.content_text", shortLikes.length)} AND ((${indexedLikes.map(() => "m.content_text LIKE ?").join(" AND ")}) OR (m.body_format != 1 AND EXISTS (SELECT 1 FROM narrator_blocks b WHERE b.message_id = m.id AND ${blockTermPred})))`
-					: likeSql("m.content_text", effectiveLikes.length);
+					? `AND (${shortPred.sql}) AND ((m.body_format = 1 AND ${legacyIndexedPred.sql}) OR (m.body_format != 1 AND EXISTS (SELECT 1 FROM narrator_blocks b WHERE b.message_id = m.id AND ${blockPred.sql})))`
+					: `AND (${envelopePred.sql})`;
 				const textMatchParams = useBlockScan
-					? [...shortLikes, ...indexedLikes, ...blockTermParams]
-					: effectiveLikes;
+					? [...shortPred.values, ...legacyIndexedPred.values, ...blockPred.values]
+					: envelopePred.values;
 				const window = textWindowSql(query, query.previewChars, RECALL_SNIPPET);
 				const excerpt = blockExcerptSql(query);
 				const blockIdSelect = useBlockScan
-					? `, CASE WHEN m.body_format != 1 THEN (SELECT b.id FROM narrator_blocks b WHERE b.message_id = m.id AND ${blockTermPred} ORDER BY b.ordinal ASC LIMIT 1) END AS block_id`
+					? `, CASE WHEN m.body_format != 1 THEN (SELECT b.id FROM narrator_blocks b WHERE b.message_id = m.id AND ${blockPred.sql} ORDER BY b.ordinal ASC LIMIT 1) END AS block_id`
 					: ", NULL AS block_id";
 				const snippetSql = useBlockScan
 					? `${window.sql} AS snippet, ${excerpt.sql} AS block_snippet`
@@ -1315,11 +1343,12 @@ export function createSqliteSearchStore(
 				 LEFT JOIN narrator_blocks bb ON bb.id = m.block_id
 				 ORDER BY ${outerRankOrder.replaceAll("created_at", "m.created_at").replaceAll("id ASC", "m.id ASC").replaceAll("recall_rank", "m.recall_rank")}`;
 				const params: Array<string | number> = [
+					...rankParams,
 					...refParams,
 					...filters.values,
 					...textMatchParams,
 					query.limit,
-					...(useBlockScan ? blockTermParams : []),
+					...(useBlockScan ? blockPred.values : []),
 					...snippetParams,
 				];
 				const guarded = guardRecallEffectiveRefsQuery(refs, sql, params, outerRankOrder);

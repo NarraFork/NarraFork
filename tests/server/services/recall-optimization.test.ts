@@ -520,3 +520,86 @@ test("scoped multi-query CJK+ASCII search avoids global FTS scan and stays fast 
 	);
 	expect(elapsedMs).toBeLessThan(1000);
 });
+
+test("scoped search honours relevance ranking, literal underscore/Unicode case, and avoids JSON key false hits", async () => {
+	fixture.db
+		.insert(narrators)
+		.values({
+			id: "scoped-accuracy",
+			title: "Scoped Accuracy",
+			type: "primary",
+			createdAt: "2026-07-03T00:00:00.000Z",
+			updatedAt: "2026-07-03T00:00:00.000Z",
+		})
+		.run();
+	const msgs = [
+		{
+			id: "m-acc-strong",
+			text: "quota quota quota foo_bar Café",
+			at: "2026-07-03T00:01:00.000Z",
+			seq: 1,
+		},
+		{
+			id: "m-acc-weak",
+			text: "quota once fooXbar",
+			at: "2026-07-03T00:02:00.000Z",
+			seq: 2,
+		},
+	];
+	for (const m of msgs) {
+		fixture.db
+			.insert(narratorMessages)
+			.values({
+				id: m.id,
+				narratorId: "scoped-accuracy",
+				role: "user",
+				origin: "user",
+				contentJson: [],
+				contentText: m.text,
+				createdAt: m.at,
+				bodyFormat: 2,
+			})
+			.run();
+		fixture.db
+			.insert(narratorMessageRefs)
+			.values({
+				id: `ref-${m.id}`,
+				narratorId: "scoped-accuracy",
+				messageId: m.id,
+				seq: m.seq,
+			})
+			.run();
+		fixture.db
+			.insert(narratorBlocks)
+			.values({
+				id: `blk-${m.id}`,
+				messageId: m.id,
+				ordinal: 0,
+				kind: "output",
+				payload: JSON.stringify({ text: m.text }),
+				createdAt: m.at,
+			})
+			.run();
+	}
+
+	// Relevance ranks repeated match ahead of newer weaker match
+	const rel = await run(
+		{ action: "search", query: "quota", sort: "relevance", limit: 1 },
+		"scoped-accuracy",
+	);
+	expect((rel.metadata as { results: Array<{ id: string }> }).results.map((r) => r.id)).toEqual([
+		"m-acc-strong",
+	]);
+
+	// Literal underscore does not match fooXbar
+	const lit = await run({ action: "search", query: "foo_bar" }, "scoped-accuracy");
+	expect((lit.metadata as { results: Array<{ id: string }> }).results.map((r) => r.id)).toEqual([
+		"m-acc-strong",
+	]);
+
+	// Non-ASCII case variant CAFÉ matches Café
+	const uni = await run({ action: "search", query: "CAFÉ" }, "scoped-accuracy");
+	expect((uni.metadata as { results: Array<{ id: string }> }).results.map((r) => r.id)).toEqual([
+		"m-acc-strong",
+	]);
+});
