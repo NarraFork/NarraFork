@@ -133,7 +133,7 @@ test("raw and Zod schemas agree on optional boolean display intent", () => {
 	expect(description).toContain("delivery, permissions");
 	// The tool description itself names the flag, so it is seen without opening the schema.
 	expect(sendTool.description).toContain("show_to_user: true");
-	expect(sendTool.description).toContain("ContextAsk");
+	expect(sendTool.description).toContain("ContextBrief");
 });
 
 // Models that fill every optional parameter with "" (observed via a completions

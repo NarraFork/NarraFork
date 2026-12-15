@@ -3,7 +3,7 @@ import type { ToolDefinition } from "../types";
 import { askUserQuestionTool } from "./ask-user-question";
 import { bashTool } from "./bash";
 import { browserTool } from "./browser";
-import { contextAskTool } from "./context-ask";
+import { contextBriefTool } from "./context-ask";
 import { dangerCancelTool, dangerConfirmTool } from "./danger-reflection";
 import { drawioTool } from "./drawio";
 import { editTool } from "./edit";
@@ -141,7 +141,7 @@ const coreProvider: ToolProvider = {
 			agentTool,
 			stopTool,
 			watchTool,
-			contextAskTool,
+			contextBriefTool,
 			sendTool,
 			teamStatusTool,
 			teamTool,

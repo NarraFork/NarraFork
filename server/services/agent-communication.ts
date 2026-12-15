@@ -26,6 +26,7 @@ import { controlRun } from "./agent-runtime/run";
 import { backgroundTaskService } from "./background-task-service";
 import {
 	assertArchivedCommunicationTargetVisible,
+	assertCommunicationReadAuthorized,
 	assertCommunicationSendAuthorized,
 	listCommunicationTargets,
 } from "./narrator-communication";
@@ -491,6 +492,125 @@ async function resolveOneTarget(
 	const target = await narratorService.getById(candidates[0].id);
 	assertTargetAllowed(target, scope);
 	return target;
+}
+
+async function resolveRootPrimaryAncestor(caller: Narrator): Promise<Narrator | null> {
+	const seen = new Set<string>([caller.id]);
+	let current: Narrator | null = caller;
+	let ancestor: Narrator | null = null;
+	for (let depth = 0; depth < 8 && current; depth++) {
+		const nextId: string | null =
+			controllerOf(current)?.narratorId ??
+			(current.type === "subagent" ? current.parentNarratorId : null);
+		if (!nextId || seen.has(nextId)) break;
+		seen.add(nextId);
+		const parent: Narrator | null = await narratorService.getById(nextId).catch(() => null);
+		if (!parent) break;
+		ancestor = parent;
+		current = parent;
+	}
+	return ancestor;
+}
+
+function parentMatchesSelector(parent: Narrator, selector: string): boolean {
+	const trimmed = selector.trim();
+	if (!trimmed) return false;
+	const lower = trimmed.toLowerCase();
+	if ((parent.title ?? "").trim().toLowerCase() === lower) return true;
+	if (trimmed.length >= 4 && parent.id.startsWith(trimmed)) return true;
+	return false;
+}
+
+/** Upper bound on per-candidate read checks while resolving one ContextBrief name. */
+const CONTEXT_BRIEF_MAX_CANDIDATE_CHECKS = 32;
+
+/**
+ * Resolve one read-only target session for ContextBrief.
+ * Supports:
+ * - parent/main selectors (`parent`, `main`, `@parent`, `@main`) for subagents
+ * - direct children, siblings, own helpers, and delegation ancestors (including archived)
+ * - explicit communication-graph peers
+ * Every resolved target, whichever path found it, must pass
+ * {@link assertCommunicationReadAuthorized} for the caller: the same communication
+ * forest/peer reachability, ACL and policy ceiling a Send is held to, with read on the
+ * target instead of write. A split subtree therefore cannot brief its former parent or
+ * ancestors. Self-targeting is always rejected, and every unauthorized target returns
+ * the same generic error as a missing one, without its title.
+ */
+export async function resolveContextBriefTarget(input: {
+	callerNarratorId: string;
+	id: string;
+}): Promise<Narrator> {
+	const selector = input.id.trim();
+	if (!selector) {
+		throw new Error("A target session id or name is required");
+	}
+	const scope = await getCommunicationScope(input.callerNarratorId);
+	const notFound = () => new Error(`No accessible session found for "${selector}"`);
+	const isReadable = (targetId: string): Promise<boolean> =>
+		assertCommunicationReadAuthorized(scope.caller.id, targetId, true).then(
+			() => true,
+			() => false,
+		);
+	const authorized = async (target: Narrator | null): Promise<Narrator> => {
+		// A foreign id is the same answer as a missing one. Naming the session
+		// would tell the caller that the id exists and what it is called.
+		if (!target || !(await isReadable(target.id))) throw notFound();
+		return target;
+	};
+
+	if (isParentSelector(selector)) {
+		const normalized = selector.toLowerCase();
+		const wantsMain = normalized === "main" || normalized === "@main";
+		const directParentId = scope.callerIsSubagent
+			? scope.teamParentId
+			: scope.caller.type === "subagent"
+				? scope.caller.parentNarratorId
+				: null;
+		if (!directParentId) {
+			throw new Error("This narrator has no parent session to brief");
+		}
+		if (wantsMain) {
+			const rootAncestor = await resolveRootPrimaryAncestor(scope.caller);
+			if (rootAncestor) return authorized(rootAncestor);
+		}
+		return authorized(await narratorService.getById(directParentId).catch(() => null));
+	}
+
+	const byId = await narratorService.getById(selector).catch(() => null);
+	if (byId?.id === selector) {
+		if (byId.id === scope.caller.id) {
+			throw new Error("Narrators cannot brief their own context");
+		}
+		return authorized(byId);
+	}
+
+	const live = await addressableMatches(selector, scope);
+	const archived = await findArchivedMatches(selector, scope);
+	const candidates = new Map<string, { id: string; title?: string | null; traits?: unknown }>();
+	for (const item of [...live, ...archived]) {
+		if (!candidates.has(item.id)) candidates.set(item.id, item);
+	}
+	if (scope.callerIsSubagent && !candidates.has(scope.teamParentId)) {
+		const parent = await narratorService.getById(scope.teamParentId).catch(() => null);
+		if (parent && parentMatchesSelector(parent, selector)) {
+			candidates.set(parent.id, parent);
+		}
+	}
+	if (candidates.size > CONTEXT_BRIEF_MAX_CANDIDATE_CHECKS) {
+		throw new Error(`Too many sessions match "${selector}"; use an exact session id or alias`);
+	}
+	// Only readable candidates count, so neither the match count nor an ambiguity
+	// listing reveals a session the caller may not read.
+	const readable: Array<{ id: string; title?: string | null; traits?: unknown }> = [];
+	for (const candidate of candidates.values()) {
+		if (await isReadable(candidate.id)) readable.push(candidate);
+	}
+	if (readable.length === 1) {
+		return authorized(await narratorService.getById(readable[0].id).catch(() => null));
+	}
+	if (readable.length === 0) throw notFound();
+	throw ambiguousTargetError(selector, readable, scope);
 }
 
 export async function resolveSubagentTargets(input: ResolveTargetsInput): Promise<Narrator[]> {

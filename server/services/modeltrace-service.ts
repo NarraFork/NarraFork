@@ -891,7 +891,11 @@ function asPrincipal(user: string | NarratorPrincipal): NarratorPrincipal {
 	return typeof user === "string" ? { userId: user, isAdmin: false } : user;
 }
 
-async function requireReadWriteAccess(sourceId: string, principal: NarratorPrincipal) {
+/**
+ * Who may replay a narrator's frozen upstream request (its cached prefix, with its
+ * adapter and credential). Shared with ContextBrief's primary_cached mode.
+ */
+export async function requireReadWriteAccess(sourceId: string, principal: NarratorPrincipal) {
 	const { assertNarratorAccess, loadNarratorForAccess } = await import("./narrator-acl");
 	const source = await loadNarratorForAccess(sourceId, principal, "write");
 	// Write audiences and visibility are separate axes. Replaying the frozen

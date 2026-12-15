@@ -695,6 +695,7 @@
 	"usageHistoryKind_modeltrace": "ModelTrace",
 	"usageHistoryKind_narrator": "Narrator",
 	"usageHistoryKind_compact": "Compact",
+	"usageHistoryKind_context_brief": "Context brief",
 	"usageHistoryKind_context_ask": "Context ask",
 	"usageHistoryKind_fork_summary": "Fork summary",
 	"usageHistoryKind_title": "Title",
