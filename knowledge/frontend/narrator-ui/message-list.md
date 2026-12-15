@@ -4,6 +4,8 @@ title: 消息列表
 summary: 虚拟列表、细节级别、滚动、消息与内容渲染、Markdown、流式输出。
 anchors:
   - shared/agent-reference.ts
+  - frontend/components/narrator/composer/image-caption.ts
+  - frontend/components/narrator/composer/composer-quotes.ts
   - frontend/components/narrator/vlist/measure/
   - frontend/components/narrator/vlist/render/R*.tsx
   - frontend/components/narrator/vlist/render/[!R]*
@@ -38,6 +40,7 @@ anchors:
   - frontend/hooks/useLodAnchor.ts
   - frontend/hooks/useLodIndicatorTrigger.ts
   - frontend/hooks/useShikiTokens.ts
+  - frontend/lib/context-menu-input.ts
   - frontend/lib/file-link-target.ts
   - frontend/lib/markdown-anchor-scroll.ts
   - frontend/lib/narrator-content-column.ts
@@ -77,13 +80,16 @@ keywords:
   - team-chip
   - team-event
 status: draft
-verified_at: fcbf4e8292f84b1dccc51e35317649af3e8f9bca
+verified_at: 9cccdaf25d7773ae5dfec697b9541c1ff663ade9
 ---
 # 消息列表
 
 叙述者面板里的消息区。它是一个"精确虚拟列表"：整段文档在当前 LOD 和宽度下用纯算术预测量，每行绝对定位，高度不靠 DOM 读取。`vlist/` 里既有这套布局内核的前端侧（`measure/`、`render/`），也有把 WebSocket 事件、权限/提问/压缩等交互接进列表的桥接模块。
 
 ## 关键规则
+- `measure-message-bubble.ts:userBodyLayout` 按占位符还原图片位置。同一上传编号可以对应多张缩略图，纯图片消息或图片全部置于正文前也不按编号去重。带 `composerDocumentSource` 且没有附件占位符时按上传列表补回前置图片；旧消息的无位置附件和 Markdown 聊天仍使用独立附件行。
+- 历史消息编辑器 `EditableComposerDocument` 接收跨草稿图文快照时，先验证整批图片，再把文字和图片交错插入。若只接受了部分图片，则撤销该批资源绑定，不插入错位的图文。
+- `inlineFlowBlock` 为图片预留 96×64 的缩略图和左右各 4px 间距，按行记录 top 和高度，只有含图行需要增高。`UserInlineFlow` 按测量结果居中绘制；`VListImage` 的 `composerThumbnail` 复用输入框样式，隐藏通用剪贴板文件名，整张缩略图（含名称）都可打开预览。
 - 懒加载边界：`NarratorPanel.tsx` 用 `lazy(() => import("./vlist/PretextExactMessageList"))`；`vlist/vlist-isolation.guard.test.ts` 扫描 `frontend/`，vlist 之外任何文件静态 import vlist 即失败（动态 `import()`、`*.test.*`、`*.browser-fixture.*` 放行）。`PretextExactMessageList.tsx` 文件头自称“experimental/opt-in”，已与此不符（以懒加载与守卫测试为准）。
 - 列表外的缓存失效只能经零依赖 `lib/pretext-document-cache-invalidation.ts` facade，不为清缓存静态 import vlist。未加载 lazy cache 时同步 no-op；cache 真正加载后安装唯一 owner，聊天撤权仍同步失效。HMR dispose 注销 owner/会话监听并清旧缓存；旧 cleanup 只能移除自己的 registration，不能卸掉新 owner（`pretext-document-cache-invalidation.test.ts`），OFF/未加载路径不因此拉取 vlist chunk。
 - 尾部摘要（`vlist/vlist-tail-meta.ts:buildTailMeta`，供重试/继续按钮与状态栏）从末尾往前找最后一条真实消息，跳过流式占位、错误卡、隐藏 epoch 标记，以及宿主写的非回合行（团队升级/解散说明、重建工具声明通知，`continue-tail.ts:isNonTurnHostRow`，见[中断与恢复](../../narrator/recovery.md)）。
@@ -100,8 +106,9 @@ verified_at: fcbf4e8292f84b1dccc51e35317649af3e8f9bca
 - LOD 存取（`hooks/useNarratorLod.ts`）：每个叙述者各记一个 `narrafork_lod:<id>`；只有“设为默认”才写 `narrafork_lod_default`；打开时先用叙述者自己的，其次全局默认，再次 4。`narrafork_lod_schema`=4（v1→v2 把旧 1–6 迁到 1–5，v3→v4 把曾附加的 L6 收回 5）。
 - 左侧轮次导航轨（`vlist/round-rail/`）：
   - 左侧轮次轨（`round-rail/RoundRail.tsx`）仅在真实叙述者（非自定义 `dataSource` 且非 `suspended`）且 `rounds.length >= 2` 时显示；首屏由 `pretext-document` 搭便车返回初始索引，WS 追加/编辑/删除统一失效刷新；点击跳转按 `align: "top"` 对齐视口顶部，桌面键盘激活（`detail === 0`）打开选择器并管理焦点。
-  - 轨道按指针类型分流：鼠标划过即出摘要卡、点哪根跳哪根（`tapToOpen` 让窄屏下的点击改为弹列表）；触屏 / 触控笔按住上下拖动实时出摘要卡（卡片放在手指上方，`round-rail-geometry.ts:scrubCardTop`），松手跳转，往右拖离轨道超过 `SCRUB_CANCEL_DISTANCE_PX` 再松手取消，拖出窗口上下沿按距离持续翻页（`scrubEdgeDirection` / `scrubEdgeIntervalMs`）；轨道设 `touch-action: none`，拖动不滚正文，拖动中的 touch 事件不冒泡给消息列表（否则会解除贴底跟随），拖动松手后补发的 click 忽略。触屏轻点（`isScrubTap`：位移 ≤8px 且 ≤300ms）不在松手时跳，交给 click：窄屏照旧弹列表，收藏开关只在列表里。横条行高钉死为 `TICK_HEIGHT_PX`，收藏圆点只外溢，窗口按固定节距算的位置才与实际一致；摘要卡上下夹边取窗口与裁剪祖先（消息滚动区）的交集。
+  - 轨道按指针类型分流：鼠标划过即出摘要卡、点哪根跳哪根（`tapToOpen` 让窄屏下的点击改为弹列表）；触屏 / 触控笔按住上下拖动实时出摘要卡（卡片放在手指上方，`round-rail-geometry.ts:scrubCardTop`），松手跳转，往右拖离轨道超过 `SCRUB_CANCEL_DISTANCE_PX` 再松手取消，拖出窗口上下沿按距离持续翻页（`scrubEdgeDirection` / `scrubEdgeIntervalMs`）；轨道设 `touch-action: none`，拖动不滚正文，拖动中的 touch 事件不冒泡给消息列表（否则会解除贴底跟随），拖动松手后补发的 click 忽略。触屏轻点（`isScrubTap`：位移 ≤8px 且 ≤300ms）不在松手时跳，交给 click：窄屏照旧弹列表，收藏开关只在列表里。横条行高钉死为 `TICK_HEIGHT_PX`，收藏圆点只外溢，窗口按固定节距算的位置才与实际一致；摘要卡按窗口和各裁剪祖先（含消息滚动区）的可见交集定宽，折行后再量高；视口坐标按 CSS 缩放换算到轨道内，分屏变化或长文本到达时重新夹边。仅当卡片高于可用空间时允许卡片内部滚动；切到另一轮时从头显示，同轮异步补充内容或改宽不重置滚动位置。
   - 摘要卡（`RoundCard` 的 `preview` 形态）原话最多 4 行、回复缩略最多 5 行，宽度最多 360px、窄屏按可用宽度收窄；列表行仍是一行 / 两行。索引只带短文本，摘要卡的长文本在出卡时按轨道当前这一屏经 WebSocket 取（`round-rail/round-previews.ts:RoundPreviewLoader`、`useRoundPreviews.ts`，轨道的 `getPreview` / `onPreviewWindow`）：按 seq 缓存、在途去重；缓存项记下取时的短文本与回复时间，变了就作废重取；失败 / 超时（8s）/ 没连上时卡片用短文本，失败的轮冷却 15s 再试。
+  - `round-rail.browser.test.ts` 在初次测量和缩放窗格后等待目标刻度进入可见范围且轨道平移动画结束，确认预览序号后才断言边界与点击目标。
 - LOD 手势（`vlist/vlist-lod-gesture.ts`）：Alt+滚轮（deltaY>0 降一级，否则升一级；`narrafork_lod_alt_gesture` 关闭时返回 null，不拦截滚动）、双指捏合（比例 >1.2 升、<1/1.2 降）；两次步进至少间隔 140ms。指示器 `lod/lod-indicator.ts`：按住 Alt 常驻，手势触发则短暂显示后淡出，指针在其上时不淡出。
 - 结构性变更（新消息、编辑、删除、压缩完成）触发整窗重载，规则在 `vlist-reload-policy.ts`：
   - 读者在底部：重载；合并窗口 `EXACT_RELOAD_COALESCE_MS`=120ms，从第一个待处理修订起最迟 `EXACT_RELOAD_MAX_DELAY_MS`=1000ms 必须提交。
@@ -121,9 +128,11 @@ verified_at: fcbf4e8292f84b1dccc51e35317649af3e8f9bca
   - 芯片（L3 及以上；L1/L2 的活动轨迹已是一行一调用，重切会破坏交接稳定的键）：相邻 tool-run 里连续、同一动作（`@shared/team-tool-actions:teamToolActionKey`：`input.action`，被截断的输入从 `preview` 读，`brief` 分读/写）的已结束 `Team` 调用合成一个 `team-chip`（「建立工作项 ×7」）。“已结束”是紧凑行的终态集合（`@shared/tool-row-status` 的 `TERMINAL_TOOL_ROW_STATUSES`，标记取 `resolveToolRowStatusMark`：failed/timeout 红色、cancelled/denied/aborted 灰色，取消不画绿勾）；运行中、流式（`__streaming__`）、等权限（`resolveHasPendingPermission`）或状态未知的调用永不进芯片，保持卡片并把组切开。芯片键 `team-chip-<成员身份>`（成员身份是 `toolUseId`，同一 id 在文档里第 n 次重复时加 `#n`）；展开状态在每个成员的键上查，芯片取持有显式状态的（最后一个）成员的键、以它的值为准，都没有时取最后一个成员的键——所以加载更早一页、实时追加或 `trimHead` 砍掉头部都不会把已展开的芯片合上，在新键上折叠也确实合上。芯片在 `TOGGLEABLE_CARD_KINDS` 里，走外壳普通的 `expanded[key]` 折叠；展开时芯片后面紧跟它折叠的原 tool-run，即普通工具卡片。
   - 分隔线（各级别）：事件插在第一个开始时间严格晚于它的单元之前（同一时刻排在消息后），单元时间取首条源消息的 `createdAt`；中间没有时间的单元沿用前一个单元的时间，只有末尾的（流式行）算 +∞，开头的取第一个已知时间；`hasPrev`（由协调器每次构建填入）时早于首个已加载单元的事件留给那一页。
   - 两种行都是固定一行（`measure/measure-team-row.ts`：芯片 `traceMetrics().headerBandHeight`，分隔线 `countLineHeight`，随字号缩放），绘制在 `render/RenderTeamRow.tsx`。来源归属：芯片归其调用的消息，分隔线归前一个单元，seq 保持单调。清单身份（`documentRevision`）带上 `~team:<修订号>`，测量一律用 `team-conversation-transform.ts:measureRevisionOf` 去掉它的修订号（构建与 `vlist-resize-preview.ts` 都是），事件到来或缩放预览不重量整篇，芯片/分隔线的 `data.text` 自己进缓存键。只在协调者自己的顶层列表启用（`PretextExactMessageList` 核对上下文的 `narratorId` 且非子代理）。列表经 `onWindowChange` 报告最旧已加载消息与 `hasPrev`，事件读取按它分页（见[团队面板与审批](../../collaboration/teams/page.md)）。测试：`team-conversation-transform.test.ts`、`render/RenderTeamRow.test.tsx`、`team-conversation.browser.test.ts`（Chromium，`NF_TEST_CHROMIUM_PATH`）。
+- 宿主的上下文更新行（`role: "sys"`，正文「Context updated: models, senders」加一个只带键名和 `snapshotRef` 的 `context_update` 块）：开启「压缩辅助内容」（默认）时，`shared/pretext-layout/auxiliary-content.ts:auxiliaryContentViews` 把它投影成一条 `context_update` 辅助内容行（标题「上下文已更新」，摘要是部分名，`outline.*` 按读者语言），L3 及以上是类工具卡片头、L4 最近/L5 展开为部分列表，L1/L2 并入活动轨迹成一行；会显示「当前任务」提醒的行（`task-notice.ts:hasContextUpdateTaskNotice`）保持提醒卡，关闭压缩时保持原来的系统文本行。右键「查看模型所见」：行本身只有键名，`ContentInspector` 收到 `contextUpdate`（`content/content-inspect.ts`）后在打开时经 `GET /api/narrators/:id/context-updates/:messageId` 读快照全文，加载中或失败时显示行里的提示文字，超过 `CONTEXT_UPDATE_DETAIL_MAX_CHARS` 截断并注明；元素行在 `PretextExactMessageList` 按消息体（`prefix-context.ts:contextUpdateNoticeText`）识别，轨迹行在 `useVListTraceBindings` 按身份的 `source` 识别。测试：`auxiliary-content.test.ts` 的 host context_update rows。
 - 子代理行与事件的归属只看标记（`message/nested-rows.ts:isForeignSubagentRow`）：带 `parentToolUseId` 的行、带 `subagentToolUseId` 的增量、带父指针的工具事件与快照工具块，在**任何**页面上都属于该页叙述者派出的子代理，只更新对应卡片的活动摘要（`useVListLivePatches`），不进本页的消息、流式块（`streaming-delta-fold.ts`、`useVListStreamingMessage.ts`）、交接（`streaming-handoff.ts`）或追加（`vlist-message-append.ts`）。子代理自己的页面也一样：服务端发给子代理本页的副本会剥掉这些标记（`server/websocket/narrator-dual-broadcast.ts`），HTTP 分页把本会话的落点置空（`isTopLevelMessage`），所以子代理页上出现的带标记数据只可能来自它自己派出的嵌套子代理。不要再按 `isSubagent` 豁免——那会把二级子代理的思考和工具调用画进一级子代理的会话。
 - 嵌套行是扁平的（`message/nested-rows.ts`：有 `parentMessageId` 即嵌套，只通过父工具调用读取）；WS 事件对已加载行的不可变更新在 `message/message-tree-utils.ts`，分页查询缓存的删除裁剪在 `message/messages-query-cache.ts`。
 - Markdown：`markdown/MarkdownContent.tsx`（remark-math 等动态加载）、代码高亮缓存 `highlight-cache.ts`（上限 64 条 / 1MB，单段可缓存 ≤20000 字符，文件面板上限 200000）；本地文件链接由 `remark-local-file-links.ts` 只对显式 `file:`/`nf-file:`/盘符目标改写，不从正文或行内代码推断。
+- 行菜单（消息行 `vlist/VListRowInteraction.tsx`、折叠轨迹行 `trace/TraceRowInteraction.tsx`、内容块 `content/ContentViewer.tsx`，三处同一套）有两个入口：右键，和触屏左滑（`hooks/useSwipeMenu.ts`）。右键不看屏宽，只看这次 `contextmenu` 是不是触屏长按（`lib/context-menu-input.ts:isTouchContextMenu`：先看事件的 `pointerType`，只有 `touch` 算；没有就看 Chromium 的 `sourceCapabilities.firesTouchEvents`；再没有就看页面上一次 `pointerdown` 是不是 1.5 秒内的触屏）。触屏长按交给浏览器（选字），不拦也不开菜单；鼠标、触控笔（不能左滑）和键盘菜单键在任何宽度都开菜单。以前按 `MOBILE_VIEWPORT_MEDIA_QUERY` 拦，窄窗口里的鼠标既不能右键也不能左滑，菜单完全打不开。Ctrl/Shift 点击多选和选中时的左移偏移仍按屏宽。测试：`lib/context-menu-input.test.ts`，`VListRowInteraction.admission.test.tsx` 的窄屏鼠标右键与触屏长按两条。
 
 ## 从哪读起
 - `vlist/PretextExactMessageList.tsx`（近 6000 行外壳）：滚动坐标系、可见窗口、WS 接线。

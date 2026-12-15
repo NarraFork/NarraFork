@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { notifications } from "@mantine/notifications";
-import { type ComposerDocument, composerDocumentText } from "@shared/composer-document";
+import {
+	type ComposerDocument,
+	composerDocumentText,
+	legacyComposerDocumentText,
+} from "@shared/composer-document";
+import { MAX_NARRATOR_DRAFT_CHARS } from "@shared/narrator-limits";
 import type { SavedRecording } from "@shared/request-recording";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createInstance, type TFunction } from "i18next";
@@ -61,6 +66,7 @@ beforeEach(() => {
 		captureAttachmentInsertion: mock(() => undefined),
 		insertAcceptedFiles: mock(() => false),
 		getDocument: () => undefined,
+		hasPendingAttachmentLayout: () => false,
 		hasMissingAssets: () => false,
 		getFileReferences: () => [reference],
 		isTextEmpty: () => false,
@@ -212,6 +218,31 @@ describe("structured send snapshots", () => {
 		});
 		return { doc, projection, images, textFiles };
 	}
+	test("send reprojects an over-budget draft with both image positions and shifted reference ranges", async () => {
+		const { images, doc } = richDraft();
+		const asset = doc.assets[0];
+		doc.assets = [asset];
+		doc.paragraphs[0].children = [
+			{ type: "attachment", id: "first", assetId: asset.id },
+			{ type: "attachment", id: "copy", assetId: asset.id },
+			{ type: "fileReference", id: "file-node", reference },
+			{ type: "text", text: "x".repeat(MAX_NARRATOR_DRAFT_CHARS - 32) },
+		];
+		const draft = legacyComposerDocumentText(doc);
+		const projection = composerDocumentText(doc);
+		expect(draft.text.length).toBeLessThanOrEqual(MAX_NARRATOR_DRAFT_CHARS);
+		expect(projection.text.length).toBeGreaterThan(MAX_NARRATOR_DRAFT_CHARS);
+		Object.assign(options.composerRef.current ?? {}, {
+			getText: () => draft.text,
+			getFileReferences: () => draft.fileReferences,
+		});
+		await render({ attachedImages: [images[1]] });
+		await act(async () => actions.handleSend());
+		expect(send.mock.calls[0]?.[1]).toBe(projection.text);
+		expect(send.mock.calls[0]?.[2]).toEqual([images[1]]);
+		expect(send.mock.calls[0]?.[7]).toEqual(projection.fileReferences);
+		expect(send.mock.calls[0]?.[10]?.composerDocument).toEqual(doc);
+	});
 	function mediaDraft(mediaOnly = false) {
 		const media = [
 			new File([new Uint8Array([0, 128, 255])], "voice.wav", { type: "audio/wav" }),
@@ -378,6 +409,20 @@ describe("structured send snapshots", () => {
 		await render();
 		await act(async () => actions.handleSend());
 		expect(send).not.toHaveBeenCalled();
+	});
+	test("queue actions recheck unresolved attachment layout without a panel rerender", async () => {
+		let pending = true;
+		Object.assign(options.composerRef.current ?? {}, { hasPendingAttachmentLayout: () => pending });
+		await render();
+		await act(async () => actions.handleSendWithModeRef.current("interrupt"));
+		expect(send).not.toHaveBeenCalled();
+		expect(options.clearAttachedFilesAndDraft).not.toHaveBeenCalled();
+		expect(notify).toHaveBeenCalledWith(
+			expect.objectContaining({ message: "composerRestoringAssets" }),
+		);
+		pending = false;
+		await act(async () => actions.handleSendWithModeRef.current("interrupt"));
+		expect(send).toHaveBeenCalledTimes(1);
 	});
 	test("forwarding preserves layout and never uploads the operator's staged files", async () => {
 		const { doc, projection, images, textFiles } = richDraft();
@@ -1605,9 +1650,31 @@ describe("send ownership across narrator switches", () => {
 			expect(getDraft.mock.calls[0]?.[0]).toBe("n");
 			expect(putDraft).toHaveBeenCalledTimes(1);
 			expect(putDraft.mock.calls[0]?.slice(0, 2)).toEqual(["n", ""]);
+			// It continues the revision it read, so open views follow without a conflict offer.
+			expect(putDraft.mock.calls[0]?.[5]).toBe(4);
 			// The stale request must not touch the narrator now on screen.
 			expect(queue.map((entry) => entry.id)).toEqual(["existing"]);
 			expect(options.composerRef.current?.clearTextAndDraft).not.toHaveBeenCalled();
+		});
+
+		test("a cleared draft with references does not claim to continue the send", async () => {
+			getDraft.mockImplementation(async () => ({
+				...draftState(serverText, 4),
+				fileReferences: [
+					{ id: "added-later", deviceId: "device", path: "/work/a.ts", label: "a.ts" },
+				],
+			}));
+			const { request, pending } = await sendThenSwitch("delivered-refs");
+			await act(async () => {
+				request.resolve({ buffered: true, id: "accepted" });
+				await pending;
+			});
+			await act(async () => {
+				await Promise.resolve();
+			});
+			expect(putDraft).toHaveBeenCalledTimes(1);
+			// Only text was compared: open views keep offering what may have been added.
+			expect(putDraft.mock.calls[0]?.[5]).toBeUndefined();
 		});
 
 		test("a draft edited since the send is kept", async () => {

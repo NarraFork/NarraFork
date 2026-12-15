@@ -3,6 +3,7 @@ import {
 	applyContextChanges,
 	type ContextUpdate,
 	contextChanges,
+	contextUpdateNoticeText,
 	contextUpdateOf,
 	renderContextUpdate,
 	renderPrefixPrompt,
@@ -169,5 +170,17 @@ describe("workspace context serialization", () => {
 				{ key: "workspace", value: text },
 			]);
 		}
+	});
+});
+
+describe("context_update notice rows", () => {
+	test("the notice text names a host row only", () => {
+		const update = { type: "context_update", changes: [], snapshotRef: "ref" };
+		expect(
+			contextUpdateNoticeText([{ type: "text", text: "Context updated: models" }, update]),
+		).toBe("Context updated: models");
+		expect(contextUpdateNoticeText([{ type: "text", text: "Context updated: models" }])).toBeNull();
+		expect(contextUpdateNoticeText([{ type: "text", text: "Something else" }, update])).toBeNull();
+		expect(contextUpdateNoticeText([update])).toBeNull();
 	});
 });

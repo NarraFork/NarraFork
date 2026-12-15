@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { ERROR_CATALOG, serializeCatalogErrorMessage } from "@shared/error-catalog";
 import type { AgentEvent } from "../../lib/agent/types";
+import { DbBusyError } from "../../lib/db-busy";
 import { CriticalEventPersistenceError } from "../narrator-event-handler";
 import {
 	createContractClock,
@@ -168,12 +170,12 @@ describe("CriticalEventPersistenceError surfaces its cause", () => {
 	// reaches the reader is the job of the executor/orchestrator seams, which this
 	// file does not drive.
 	test("includes the underlying cause in the message", () => {
-		const cause = new Error("SQLITE_BUSY: database is locked");
+		const cause = new Error("UNIQUE constraint failed: narrator_tool_calls.id");
 		const error = new CriticalEventPersistenceError("Tool result could not be persisted", {
 			cause,
 		});
 		expect(error.message).toBe(
-			"Tool result could not be persisted: SQLITE_BUSY: database is locked",
+			"Tool result could not be persisted: UNIQUE constraint failed: narrator_tool_calls.id",
 		);
 		// The cause stays reachable structurally too; the message duplication is
 		// additive, not a replacement.
@@ -240,7 +242,7 @@ describe("CriticalEventPersistenceError surfaces its cause", () => {
 	});
 
 	test("publishes the driver error behind a query dump, not the statement", () => {
-		const driver = new Error("SQLITE_BUSY: database is locked");
+		const driver = new Error("UNIQUE constraint failed: t.id");
 		const wrapped = new Error(
 			`Failed query: UPDATE t SET secret = ?\nparams: ${"p".repeat(5_000)}`,
 			{ cause: driver },
@@ -249,7 +251,7 @@ describe("CriticalEventPersistenceError surfaces its cause", () => {
 			cause: wrapped,
 		});
 		expect(error.message).toBe(
-			"Tool result could not be persisted: SQLITE_BUSY: database is locked",
+			"Tool result could not be persisted: UNIQUE constraint failed: t.id",
 		);
 		expect(error.message).not.toContain("params:");
 		expect(error.message).not.toContain("secret");
@@ -258,7 +260,7 @@ describe("CriticalEventPersistenceError surfaces its cause", () => {
 	});
 
 	test("strips a query dump the caller already interpolated into the summary", () => {
-		const driver = new Error("SQLITE_BUSY: database is locked");
+		const driver = new Error("UNIQUE constraint failed: t.id");
 		const wrapped = new Error("Failed query: UPDATE t SET secret = ?\nparams: sekret", {
 			cause: driver,
 		});
@@ -267,10 +269,46 @@ describe("CriticalEventPersistenceError surfaces its cause", () => {
 			{ cause: wrapped },
 		);
 		expect(error.message).toBe(
-			"Failed to atomically commit EnterPlanMode: SQLITE_BUSY: database is locked",
+			"Failed to atomically commit EnterPlanMode: UNIQUE constraint failed: t.id",
 		);
 		expect(error.message).not.toContain("params:");
 		expect(error.message).not.toContain("sekret");
+	});
+
+	// Lock contention is the one cause whose driver text is NOT published: it names neither
+	// what failed nor what to do. The localized DB_BUSY sentence and code replace it.
+	test.each([
+		["coded", Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" })],
+		["uncoded driver text", new Error("SQLITE_BUSY: database is locked")],
+		[
+			"behind a query dump",
+			new Error("Failed query: UPDATE t SET secret = ?\nparams: sekret", {
+				cause: Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY_SNAPSHOT" }),
+			}),
+		],
+		["a spent retry budget", new DbBusyError({ operation: "updateToolCallResult" })],
+	])("a %s lock cause publishes DB_BUSY instead of the driver text", (_label, cause) => {
+		const error = new CriticalEventPersistenceError(
+			`Failed to atomically commit EnterPlanMode: ${String(cause)}`,
+			{ cause },
+		);
+		expect(error.messageCode).toBe("DB_BUSY");
+		expect(error.message).toBe(
+			`Failed to atomically commit EnterPlanMode: ${ERROR_CATALOG.DB_BUSY.en}`,
+		);
+		for (const text of ["locked", "SQLITE", "params:", "sekret"])
+			expect(error.message).not.toContain(text);
+		expect(JSON.parse(serializeCatalogErrorMessage(error))).toMatchObject({
+			type: "catalog_error",
+			messageCode: "DB_BUSY",
+		});
+	});
+
+	test("a non-lock cause carries no DB_BUSY code", () => {
+		const error = new CriticalEventPersistenceError("Tool result could not be persisted", {
+			cause: Object.assign(new Error("disk I/O error"), { code: "SQLITE_IOERR" }),
+		});
+		expect(error.messageCode).toBeUndefined();
 	});
 });
 

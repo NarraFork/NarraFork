@@ -20,6 +20,7 @@ import type { HumanAttentionPage } from "@shared/human-attention";
 import type { MediaRef } from "@shared/media-attachments";
 import type { ModelTraceOptions } from "@shared/modeltrace-result";
 import type { NarratorNavigationSummary, NarratorPanelState } from "@shared/narrator-panel-state";
+import type { ContextUpdateDetail } from "@shared/prefix-context";
 import {
 	TEXT_DOCUMENT_PACKET_BYTES,
 	TEXT_DOCUMENT_PAGE_CHARS,
@@ -1020,6 +1021,8 @@ export const narratorsApi = {
 		sourceId?: string,
 		fileReferences?: FileReference[],
 		composerDocument?: ComposerDocument,
+		/** The server revision this write builds on, so other editors can tell it continues theirs. */
+		baseRevision?: number,
 	) =>
 		request<{
 			ok: boolean;
@@ -1034,7 +1037,7 @@ export const narratorsApi = {
 			sourceId: string | null;
 		}>(`/narrators/${id}/draft`, {
 			method: "PUT",
-			body: JSON.stringify({ text, sourceId, fileReferences, composerDocument }),
+			body: JSON.stringify({ text, sourceId, fileReferences, composerDocument, baseRevision }),
 		}),
 	/** Swap the draft with the server's undo slot (the version the last write replaced). */
 	restoreNarratorDraftPrevious: (id: string, sourceId?: string) =>
@@ -2032,6 +2035,12 @@ export const narratorsApi = {
 		}),
 	getCompactSummary: (narratorId: string, messageId: string, signal?: AbortSignal) =>
 		request<CompactMessageDetail>(`/narrators/${narratorId}/compact/${messageId}`, { signal }),
+	/** What a host `context_update` row told the model (its snapshot's text), for the inspector. */
+	getContextUpdateDetail: (narratorId: string, messageId: string, signal?: AbortSignal) =>
+		request<ContextUpdateDetail>(
+			`/narrators/${encodeURIComponent(narratorId)}/context-updates/${encodeURIComponent(messageId)}`,
+			{ signal },
+		),
 	streamCompactSummary: (
 		narratorId: string,
 		messageId: string,

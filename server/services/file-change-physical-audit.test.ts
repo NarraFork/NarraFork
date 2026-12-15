@@ -408,7 +408,7 @@ if (process.argv.includes(flag)) {
 						build.onResolve(
 							{
 								filter:
-									/^\.\/(?:serve|manager\/main|db\/integrity-probe-worker|db\/snapshot-builder-worker|lib\/watcher\/parcel-watcher-worker|lib\/reveal-protocol-client|services\/git-changelist-cli)$/,
+									/^\.\/(?:serve|manager\/main|db\/integrity-probe-worker|db\/snapshot-builder-worker|db\/wal-checkpoint-subprocess|lib\/watcher\/parcel-watcher-worker|lib\/reveal-protocol-client|services\/git-changelist-cli)$/,
 							},
 							(args) => ({ path: args.path, namespace: "forbidden-app" }),
 						);

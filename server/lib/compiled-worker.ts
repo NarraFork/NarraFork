@@ -31,6 +31,7 @@ import { WorkerCleanupError, WorkerHandle } from "./worker-runtime/lifecycle";
  * not followed by the bundler, so a worker missing here is absent from the binary.
  */
 export const COMPILED_WORKER_ENTRIES = [
+	"db/wal-checkpointer-worker.ts",
 	"lib/db-worker/worker-entry.ts",
 	"lib/db-worker/recall-pg-projection-worker.ts",
 	"lib/fs-scan-worker/fs-scan-worker-entry.ts",

@@ -31,6 +31,13 @@ export interface NarratorDraftState {
 
 export interface NarratorDraftUpdate extends NarratorDraftState {
 	previousHasDraft: boolean;
+	/**
+	 * The writer had already seen the revision this write replaced: it is the same
+	 * editor continuing its own chain, or its base revision was current. Editors
+	 * still showing the replaced revision lost nothing they had not seen and can
+	 * follow silently; only a write from a stale base overwrote something unseen.
+	 */
+	continues: boolean;
 }
 
 /**
@@ -206,9 +213,11 @@ export async function getNarratorDraftMetadata(
 /**
  * Last-writer-wins save. A draft is a per-user scratchpad, so "conflicts" are
  * always the same person racing their own other tab or a stale base — rejecting
- * the write forced that person to arbitrate against themselves. The overwritten
- * version lands in the undo slot whenever it had content and actually changed,
- * so the replaced version stays recoverable (see restoreNarratorDraftPrevious).
+ * the write forced that person to arbitrate against themselves. A replacing write
+ * moves the version it overwrote into the undo slot, so that version stays
+ * recoverable (see restoreNarratorDraftPrevious): a write from another editor (a
+ * stale tab, the send that clears the draft) or one that empties the draft. The
+ * editor's own autosaves continue the edit it wrote and leave the slot as it is.
  */
 export async function updateNarratorDraft(
 	userId: string,
@@ -217,6 +226,7 @@ export async function updateNarratorDraft(
 	sourceId?: string,
 	fileReferences?: FileReference[],
 	composerDocument?: ComposerDocument,
+	baseRevision?: number,
 ): Promise<NarratorDraftUpdate> {
 	composerDocument = parseOptionalComposerDocument(composerDocument);
 	validateComposerProjection(composerDocument, text, fileReferences);
@@ -243,17 +253,25 @@ export async function updateNarratorDraft(
 			storedText.trim() || storedReferences.length || composerDocument?.assets.length
 				? composerDocument
 				: undefined;
-		// Keep the undo slot unless this write replaces real content with something
-		// different; an unchanged re-save must not bury the recoverable version.
-		const contentChanged =
+		const hasDraft =
+			!!storedText.trim() || storedReferences.length > 0 || !!storedComposerDocument?.assets.length;
+		// The undo slot changes only when this write replaces real content with something
+		// different: an unchanged re-save must not bury the recoverable version, and an
+		// autosave (every ~800 ms while typing) copying the whole previous version into the
+		// slot only ever kept the text from one save earlier.
+		const contentChanged = () =>
 			storedText !== current.text ||
 			JSON.stringify(storedReferences) !== JSON.stringify(current.fileReferences) ||
 			JSON.stringify(storedComposerDocument ?? null) !==
 				JSON.stringify(current.composerDocument ?? null);
-		const previousJson =
-			current.hasDraft && contentChanged && previous
+		const fromAnotherEditor = sourceId !== undefined && sourceId !== current.sourceId;
+		const continues =
+			sourceId !== undefined &&
+			(!fromAnotherEditor || (baseRevision !== undefined && baseRevision >= current.revision));
+		const replacedJson =
+			previous && current.hasDraft && (!hasDraft || fromAnotherEditor) && contentChanged()
 				? snapshotRow(previous)
-				: (previous?.previousJson ?? null);
+				: null;
 		const fields = {
 			text: storedText,
 			fileReferencesJson,
@@ -261,22 +279,20 @@ export async function updateNarratorDraft(
 			sourceId: storedSourceId,
 			revision: nextRevision,
 			updatedAt: now,
-			previousJson,
 		};
+		const set = replacedJson === null ? fields : { ...fields, previousJson: replacedJson };
 		await db
 			.insert(narratorDrafts)
-			.values({ id: generateId(), userId, narratorId, ...fields })
+			.values({ id: generateId(), userId, narratorId, ...set })
 			.onConflictDoUpdate({
 				target: [narratorDrafts.userId, narratorDrafts.narratorId],
-				set: fields,
+				set,
 			});
 
 		return {
 			previousHasDraft: current.hasDraft,
-			hasDraft:
-				!!storedText.trim() ||
-				storedReferences.length > 0 ||
-				!!storedComposerDocument?.assets.length,
+			continues,
+			hasDraft,
 			text: storedText,
 			fileReferences: storedReferences,
 			composerDocument: storedComposerDocument,
@@ -284,7 +300,7 @@ export async function updateNarratorDraft(
 			updatedAt: now,
 			updatedBy: userId,
 			sourceId: storedSourceId,
-			hasPrevious: !!previousJson,
+			hasPrevious: !!(replacedJson ?? previous?.previousJson),
 		};
 	});
 }
@@ -327,6 +343,8 @@ export async function restoreNarratorDraftPrevious(
 			: [];
 		return {
 			previousHasDraft: current.hasDraft,
+			// A restore brings back a version other editors may never have shown.
+			continues: false,
 			hasDraft:
 				!!snapshot.text.trim() ||
 				fileReferences.length > 0 ||

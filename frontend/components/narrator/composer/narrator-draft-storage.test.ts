@@ -489,6 +489,25 @@ describe("narrator draft hydration resolution", () => {
 			}),
 		).toEqual({ text: "newer elsewhere", staleLocal: { text: "typed on the old tab" } });
 	});
+
+	test("keeps unsynced edits over a newer revision this tab wrote itself", () => {
+		// A save from before a narrator switch landed after the composer remounted.
+		expect(
+			resolveHydratedNarratorDraft({
+				local: {
+					text: "hello, newer",
+					serverRevision: 1,
+					serverUpdatedAt: "updated-1",
+					unsynced: true,
+				},
+				serverText: "hello",
+				serverRevision: 2,
+				currentInput: "hello, newer",
+				localChangedSinceRequest: false,
+				serverWrittenHere: true,
+			}),
+		).toEqual({ text: "hello, newer" });
+	});
 });
 
 const ref: FileReference = {

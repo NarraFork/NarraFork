@@ -164,3 +164,60 @@ test("provider classification is pinned without reading history", async () => {
 	expect(pin?.totals.find((segment) => segment.category === "user")?.chars).toBe(14);
 	expect((await service.get("n")).totalChars).toBe(30);
 });
+
+function storedUsage(): string | null {
+	return (
+		database
+			.query("SELECT context_usage_snapshot_json AS json FROM narrators WHERE id = 'n'")
+			.get() as { json: string | null }
+	).json;
+}
+
+test("a request writes its usage snapshot once, at its end, and get reads the held one meanwhile", async () => {
+	message("question", 1, [{ category: "user", chars: 8 }]);
+	const pin = await service.freezeForRequest(
+		"n",
+		{ totalChars: 100, systemChars: 3, toolsChars: 2 },
+		"request-4",
+		"2026-10-05T00:00:00Z",
+	);
+	// The pin is published; the estimate is held, not written onto the narrator row.
+	expect(storedUsage()).toBeNull();
+	const shown = await service.get("n");
+	expect(shown.generation).toBe(pin?.generation ?? null);
+	expect(shown.usage?.requestId).toBe("request-4");
+	const reported = {
+		...(shown.usage as NonNullable<typeof shown.usage>),
+		source: "usage" as const,
+		percentage: 12,
+		contextWindow: 1000,
+		occupiedTokens: 120,
+	};
+	await service.storeUsage("n", reported);
+	expect(storedUsage()).toBeNull();
+	expect((await service.get("n")).usage?.percentage).toBe(12);
+	await service.storeFinalUsage("n", { ...reported, percentage: 13 });
+	expect(JSON.parse(storedUsage() ?? "null")).toMatchObject({
+		requestId: "request-4",
+		percentage: 13,
+	});
+	// Nothing is held after the end: the column is authoritative again.
+	database.run("UPDATE narrators SET context_usage_snapshot_json = NULL WHERE id = 'n'");
+	expect((await service.get("n")).usage).toBeNull();
+});
+
+test("a run end writes what a request left held, once", async () => {
+	message("question", 1, [{ category: "user", chars: 8 }]);
+	await service.freezeForRequest(
+		"n",
+		{ totalChars: 100, systemChars: 3, toolsChars: 2 },
+		"request-5",
+		"2026-10-05T00:00:00Z",
+	);
+	expect(storedUsage()).toBeNull();
+	await service.flushUsage("n");
+	expect(JSON.parse(storedUsage() ?? "null")).toMatchObject({ requestId: "request-5" });
+	database.run("UPDATE narrators SET context_usage_snapshot_json = NULL WHERE id = 'n'");
+	await service.flushUsage("n");
+	expect(storedUsage()).toBeNull();
+});

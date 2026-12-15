@@ -2100,8 +2100,9 @@ describe("recent-tabs route contracts", () => {
 		expect(preferences.recentTabs).toHaveLength(20);
 		expect(preferences.recentTabs[0]?.id).toBe("n-0");
 
-		const shadow = db.select().from(userPreferences).get();
-		expect(JSON.parse(shadow?.recentTabs ?? "[]")).toHaveLength(20);
+		// The legacy column is only read for migration, never rewritten.
+		const legacyColumn = db.select().from(userPreferences).get();
+		expect(JSON.parse(legacyColumn?.recentTabs ?? "[]")).toHaveLength(30);
 		expect(db.select().from(userRecentTabs).all()).toHaveLength(30);
 	});
 

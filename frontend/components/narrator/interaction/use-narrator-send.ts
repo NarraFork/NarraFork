@@ -234,8 +234,23 @@ async function clearDeliveredDraft(record: ComposerSendRecord) {
 	try {
 		const draft = await api.getNarratorDraft(narratorId, AbortSignal.timeout(15_000));
 		if ((draft.hasDraft && draft.text.trim() !== sent) || typedSince()) return;
+		/*
+		 * Only text is compared with the send, so only a text-only draft is surely what
+		 * was sent: its clear claims to continue it (the base revision), and open views
+		 * follow without a "replaced by another tab or device" offer. A draft holding
+		 * references or attachments may carry ones added after the send, so its clear
+		 * claims nothing and those views keep offering it back.
+		 */
+		const textOnly = !draft.fileReferences?.length && !draft.composerDocument?.assets.length;
 		const cleared = draft.hasDraft
-			? await api.updateNarratorDraft(narratorId, "", DELIVERED_SEND_DRAFT_SOURCE, [])
+			? await api.updateNarratorDraft(
+					narratorId,
+					"",
+					DELIVERED_SEND_DRAFT_SOURCE,
+					[],
+					undefined,
+					textOnly ? draft.revision : undefined,
+				)
 			: draft;
 		if (typedSince()) return;
 		persistNarratorInputDraft(userId, narratorId, "", cleared.revision, cleared.updatedAt, [], {
@@ -772,6 +787,12 @@ export function useNarratorSend(options: UseNarratorSendOptions): UseNarratorSen
 	 */
 	const handleSendWithMode = async (mode: "turn" | "tool" | "interrupt") => {
 		if (!composerVisible || !isCurrentSendScope() || blockWhileIngesting()) return;
+		// IndexedDB can finish before the composer adopts the files. Accepting a text-only
+		// snapshot here would also clear those unsent files from the draft.
+		if (composerRef.current?.hasPendingAttachmentLayout?.()) {
+			notifications.show({ color: "yellow", message: t("composerRestoringAssets") });
+			return;
+		}
 		const composerText = composerRef.current?.getText() ?? "";
 		const liveDocument = composerRef.current?.getDocument?.();
 		const document = liveDocument ? parseComposerDocument(liveDocument) : undefined;

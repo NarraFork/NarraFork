@@ -55,19 +55,21 @@ keywords:
   - QueuedMessagesPanel
   - PendingAgentMessagesPanel
 status: draft
-verified_at: 084e7700393f549ab1f32936d6d7d49f79f9a7ad
+verified_at: 163675a7ee273c973c1f3c02bb24cc09bacac5d8
 ---
 # 输入框与交互
 
 面板底部的输入区：`NarratorInteractionArea` 把排队消息面板、他人 Agent 待处理消息面板、上传进度、状态栏（权限模式/模型/快速模式/反思开关等）和 `NarratorComposerRow` 拼在一起。输入框编辑器内核是基于 ProseMirror（`@tiptap/pm`）的 `InlineComposerEditor`，内容模型是 `@shared/composer-document` 的 `ComposerDocument`。
 
 ## 关键规则
-- 草稿以服务端为准：`NarratorComposer.tsx` 在输入后防抖 800ms（`INPUT_DRAFT_SYNC_DEBOUNCE_MS`）调 `api.updateNarratorDraft`；超过 `MAX_NARRATOR_DRAFT_CHARS`（200000，`shared/narrator-limits.ts`）直接抛错不同步；账号/叙述者作用域不符或尚未从服务端读到修订号时也抛错。
+- 草稿以服务端为准：`NarratorComposer.tsx` 在输入后防抖 800ms（`INPUT_DRAFT_SYNC_DEBOUNCE_MS`）调 `api.updateNarratorDraft`；若富文档与当前文本、引用范围匹配，但占位符使投影超过 `MAX_NARRATOR_DRAFT_CHARS`（200000，`shared/narrator-limits.ts`），草稿用 `legacyComposerDocumentText` 的文本和对应引用范围同步，保留完整富文档，发送时再按实际位置投影。仍超限则拒绝同步；账号/叙述者作用域不符或尚未从服务端读到修订号时也抛错。
 - 本地镜像（`narrator-draft-storage.ts`）：key 为 `narrafork_draft_<len>:<userId>:<narratorId>`（用户 id 带长度前缀防碰撞），经 session-store 写入；只镜像不超过 `MAX_LOCAL_DRAFT_MIRROR_CHARS`=16000 的草稿，更长的仍同步到服务端但不落本地。本机未同步草稿若落后于服务端，会作为 `staleLocal` 提供给用户选择，不会自动覆盖。
+- 远端草稿与冲突提示（`NarratorComposer.tsx:handleDraftChanged`）：`sourceId` 每次挂载新建，但都登记在本标签页的 `narrator-draft-storage.ts:createNarratorDraftSourceId` 注册表里（`isThisTabNarratorDraftSource`）；面板按 narratorId 重新挂载，所以切换叙述者后旧挂载晚到的保存仍算本标签页，有本地未同步输入时保留本地、不显示 `stale`，hydration 也用 `serverWrittenHere` 保留本地。自动保存把已知修订号作为 `baseRevision` 发给服务端（本地输入盖过了从未显示的他处正文时不带，含 hydration 期间键入；离开会话后才被接受的发送，清空只在服务端草稿是纯文本时才带），`draft_changed` 回带 `continues`；干净的输入框跟随「从本处所显示修订号起连续接续」的写入（`continuedThroughRef`）或本标签页的写入时不弹「其他标签页或设备更新了此草稿」，只有写入方没见过被替换版本（基线过旧、漏收中间修订、旧服务端无 `continues`）才提供恢复。自己保存的摘要回声（只带 `hasComposerDocument`）直接忽略，不再补读正文，避免读失败/重连补读预算把同步错误地暂停。发送后的清空保存失败只回到 `ready` 由自动保存重试，不再显示「无法读取服务端草稿」（`draftLoadFailed` 只表示读取失败）。
 - 初始草稿 hydration 与 PanelWS 显式共用挂载级 `readScope`，首次 panel meta 只由 Composer 消费，不再由 initial reconciliation 重复转发成第二次正文读取；本地已确认草稿与 meta 同版直接复用，`hasDraft=false` tombstone 不读正文，否则最多一次。hydration/正文读取期间只保留最高 revision 的后续 meta，结束后最多 3 次补读、每轮 15 秒预算，超时/预算不足显示可重试错误，不无限追远端编辑；身份改变取消旧读，仍保留本地未同步输入/引用/富文本文档冲突语义。
 - `InlineComposerEditor` 初始化不能只相信逻辑签名：imperative `setDocument/restore` 可能在 `useEditor` 尚返回 null 时已更新 latestRef/signature，但之后创建的真实 doc 仍是初始值。每个新 Editor 实例在接收输入前用一次 `useLayoutEffect` 对比真实 doc 与逻辑签名，必要时将 latestRef 补回真实 view；不重放可能滞后的 controlled prop、不等 onCreate，以免 legacy 恢复后的首次键入丢掉原文本。
 - `@` 建议只在编辑器真实可见且聚焦、mentionQuery 非 null、非命令/历史模式时启用远端候选查询；关闭、隐藏或换搜索立即脱离旧查询、取消旧读且不显示旧结果，不预读完整 named 列表。会话候选的远端读取走下述精确引用候选路径，不并行启动旧 named 建议查询；服务端轻量建议投影的独立契约见[会话外观与状态](../../narrator/lifecycle/session-surface.md)。
 - 未发送附件：图片/文本文件/媒体以 Blob 存 IndexedDB `narrafork-draft-image-attachments`（v3，`draft-image-attachments.ts`）：单文件 ≤20MB，保留 3 天，总量 ≤100MB，记录数 ≤20（中断发送保留的记录 ≤8）；写入同时触发淘汰，读取不续期。
+- 持久化附件比服务端草稿先恢复时，先等布局返回，再收编没有对应富文档的旧附件。归属未确认时不因输入清空已恢复的文件，避免把同图多次出现的布局覆盖成单个节点。`handleSendWithMode` 在创建发送快照前检查 `hasPendingAttachmentLayout`：归属未确认且仍有文件未进入文档时，提示正在恢复并阻止发送，包括服务端读取结束到旧附件收编完成之间的间隙。
 - 可发送判定（`composer-send-gate.ts:hasSendableComposerContent`）：有非空白文本，或有任一附件（图片、文本文件、媒体、文件引用）即可；纯附件草稿是完整一轮。
 - 引用选中文本不是独立字段：作为规范 blockquote 存在于输入文本里（`composer-quotes.ts`，预览取前 36 字符），草稿、队列编辑、失败恢复都当普通文本。
 - 发送（`interaction/use-narrator-send.ts:handleSendWithMode`）按叙述者状态分支：
@@ -87,6 +89,10 @@ verified_at: 084e7700393f549ab1f32936d6d7d49f79f9a7ad
 - @ 候选先筛当前账号查询作用域内已加载的 recentTabs，再以 250ms leading/trailing throttle 搜索服务器；最近会话优先、组内活动时间降序，按 ID 去重和保持键盘选中。账号/token/访问代际/查询/源会话变化立即使旧请求失效；本地归属不依赖逐对象 Symbol 或公开字段 proof，合法改名/副标题/运行态 patch 不会抹掉本地候选。远端只返回授权后的有界 top-N 与 hasMore，提示缩小搜索范围，不维护无消费者的游标翻页。
 - RecentTabs 可读不代表可连接。本地候选保持可见但权限未知；未验证候选选择、直接拖入引用和手动连接通过同一候选 API 的精确 `targetId` 查询确认当前源/目标资格，不把目标缺席 top-N 当作拒绝。手动连接使用明确的 viewer 模式，默认 @ 保留执行约束，候选缓存不跨模式复用。已验证的远端 @ 候选不重复查询；异步确认期间不改稿，编辑、选区、焦点或作用域变化取消旧结果，成功后才在原书签位置插入。最终消息准入仍由服务端复核。
 - 内部语义剪贴板只携带附件元数据，不携带文件。粘贴只复用目标草稿中元数据匹配且资源可解析的附件；缺失或冲突附件降为预算内文件名文本，不覆盖现有资源绑定，并独立保留其他语义引用。降级后没有可插入内容时不提交空替换，保留原选区与撤销历史。
+- 同一草稿中复制的图片节点共享一个上传资源；`composerDocumentProjection` 遇到同一图片多次出现时，即使图片全部位于正文前或消息无正文，也按出现顺序写入图片占位符。`composerDocumentTextCandidates` 仍接受此前省略前置图片的投影，文件引用范围与所选投影严格对应。
+- 图片节点可在编辑器内拖动。`InlineComposerEditor:imageClipboardSelection` 只读取与当前附件绑定一致的已加载预览，按原始像素输出自包含的 HTML（不复制私有地址）和纯文本；图文混选按文档顺序保留图片。无法完整取得图片或超出预算时，剪切不删除选区。
+- `image-clipboard.ts:writeComposerImageClipboard` 在可信复制/剪切事件中尝试把第一张图的 PNG 与 HTML、纯文本一起写入系统剪贴板。异步写入不可用或被拒时保留同步写入的格式。
+- 回贴时仅当前编辑器的标记、纯文本和资源绑定均匹配才优先复用原节点语义。跨草稿时 `readComposerImagePaste` 从有大小限制的自包含快照中只提取文本、换行和内嵌 PNG，不访问外部地址，不信任 HTML 中的引用或附件 ID。独立 PNG 仅代表首图，不能重复导入。图文整批走正常文件校验，文字分段随插入书签传递，全部图片通过后按原顺序一次插入、一次撤销。仅有文件、没有 `getData` 的粘贴事件仍走正常文件导入。
 - 纯文本粘贴超过账号偏好 `composerPasteAttachmentChars` 时不再进正文，而是由编辑器（`InlineComposerEditor` 的 `handlePaste`）生成一个 `pasted-text-<YYYYMMDD-HHmmss-SSS>.txt`（`text/plain`）交给所有者的 `onPasteFiles`，沿用文本附件通道：落盘到 `<cwd>/.narrafork/attached/`，模型侧只拿到 `<attached_files>` 里的路径，要用 Read 才看到内容。阈值与文件名规则在 `shared/composer-paste.ts`（默认 5000，范围 0–200000，`0` 关闭；严格大于才转换，到达阈值仍按正文粘贴）；读偏好的是 `NarratorComposer` 与 `EditableComposerDocument`，编辑器本身只接 `pasteAttachmentChars` prop。所有者不能收文件（无 `onPasteFiles`），或 `canPasteAttachment()` 当下拒绝（附件恢复中、文本文件已达每条消息上限）时退回原来的纯文本插入（仍受文档上限约束）；剪贴板里有文件或内部语义 MIME 时走各自分支，不参与判定。
 - 消息编辑/排队编辑（`EditableComposerDocument`）里本地新加的文本附件（含上面的长文本粘贴）只能在该编辑会话里还原，所以它的 `onOpenAttachment` 用 `session.bindings` 里的 `File` 打开 `ComposerTextAttachmentPreview` 显示有界正文；已保存过的文本附件（绑定是服务端引用而非 `File`）仍然不预览。
 - 每个发送快照有 `clientSubmissionId`；结果未知时保存 ID、时间与摘要并先查 receipt，不保存正文/凭据到这份对账记录。相关 ID 和有界元数据 SHA256 不依赖安全上下文限定的 randomUUID/subtle，因此局域网 HTTP 也能首发和对账；不全局伪造 secure API，附件大文件摘要仍由服务端 Worker 处理。仅明确未接收且仍在七天窗口内才以同 ID 重试；过期必须显式作为新消息发送，已接受的提交不因重新点击而再发送。队列/历史编辑不自动新增或解除联系。

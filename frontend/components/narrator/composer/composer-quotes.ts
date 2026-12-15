@@ -4,6 +4,7 @@ import {
 	unescapeComposerText,
 } from "@shared/composer-document";
 import type { FileReference } from "@shared/file-reference";
+import { MAX_EDIT_IMAGES_PER_MESSAGE } from "@shared/text-file-types";
 import type { FileReferenceInput } from "./file-reference-input";
 
 /**
@@ -202,7 +203,8 @@ export type ComposerTextSegment =
 
 /**
  * A sent message's projection, back in document order: quote blocks wherever they start a
- * line, and attachment placeholders that name a real attachment (first occurrence only).
+ * line, and attachment placeholders that name a real attachment. Copied image nodes can
+ * share a single upload; bound repeat previews even for hand-crafted messages.
  * Anything else, including look-alike placeholders, stays literal text, with the escapes the
  * projection added to typed look-alikes removed.
  */
@@ -219,6 +221,7 @@ export function parseComposerSegments(
 		else segments.push({ type: "text", text: value });
 	};
 	const used = new Set<string>();
+	let repeatedImages = 0;
 	let quotes = 0;
 	let pos = 0;
 	let textStart = 0;
@@ -245,9 +248,10 @@ export function parseComposerSegments(
 				const key = `${kind}:${index}`;
 				if (
 					index < names.length &&
-					!used.has(key) &&
+					(!used.has(key) || (kind === "image" && repeatedImages < MAX_EDIT_IMAGES_PER_MESSAGE)) &&
 					composerAttachmentPlaceholderName(names[index] ?? "") === match[3]
 				) {
+					if (used.has(key)) repeatedImages++;
 					used.add(key);
 					pushText(text.slice(textStart, pos));
 					segments.push({ type: "attachment", kind, index });

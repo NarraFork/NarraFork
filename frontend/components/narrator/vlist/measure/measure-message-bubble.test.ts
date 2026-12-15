@@ -182,7 +182,7 @@ describe("measureMessageBubble — user", () => {
 		expect(bodyHeight).toBe(c.BODY_LINE_HEIGHT * 3);
 	});
 
-	it("stacks attachments placed after all text below the body", async () => {
+	it("keeps trailing composer images in the text flow", async () => {
 		const { measureMessageBubble } = await import("./measure-message-bubble");
 		const r = measureMessageBubble(
 			{
@@ -192,10 +192,8 @@ describe("measureMessageBubble — user", () => {
 			},
 			440,
 		);
-		expect(r.blocks.map((block) => (block.kind === "fixed" ? block.tag : block.kind))).toEqual([
-			"code",
-			"user-image",
-		]);
+		expect(r.blocks).toHaveLength(1);
+		expect(r.blocks[0]).toMatchObject({ tag: "user-inline-flow", height: 64 });
 	});
 
 	it("flows interleaved quotes and attachments inline with the text", async () => {
@@ -214,14 +212,11 @@ describe("measureMessageBubble — user", () => {
 			(candidate) => candidate.kind === "fixed" && candidate.tag === "user-inline-flow",
 		);
 		if (block?.kind !== "fixed") throw new Error("Expected an inline flow block");
-		const flow = block as unknown as {
-			data: { lines: Array<Array<{ text?: string; atom?: number }>>; atoms: unknown[] };
-		};
+		const lines = block.data?.lines as import("./measure-message-bubble").UserInlineLine[];
 		expect(r.blocks).toHaveLength(1);
-		expect(flow.data.atoms).toHaveLength(3);
-		// One line: quote, text, quote, text, image — the projection's line padding is gone.
-		expect(flow.data.lines).toHaveLength(1);
-		expect(flow.data.lines[0].map((fragment) => fragment.text ?? fragment.atom)).toEqual([
+		expect(block.data?.atoms).toHaveLength(3);
+		expect(lines).toHaveLength(1);
+		expect(lines[0].fragments.map((fragment) => fragment.text ?? fragment.atom)).toEqual([
 			0,
 			"怎样算？",
 			1,
@@ -229,12 +224,50 @@ describe("measureMessageBubble — user", () => {
 			2,
 		]);
 		const c = await liveMessageConstants();
+		expect(lines[0].fragments.at(-1)?.width).toBe(104);
 		expect(r.height).toBe(
-			c.USER_BUBBLE_PADDING * 2 +
-				c.USER_HEADER_HEIGHT +
-				c.USER_HEADER_BODY_GAP +
-				c.BODY_LINE_HEIGHT,
+			c.USER_BUBBLE_PADDING * 2 + c.USER_HEADER_HEIGHT + c.USER_HEADER_BODY_GAP + 64,
 		);
+	});
+
+	it("wraps composer thumbnails as atomic frames and grows only the affected lines", async () => {
+		const { measureMessageBubble } = await import("./measure-message-bubble");
+		const { BODY_LINE_HEIGHT } = await liveMessageConstants();
+		const image = { type: "image", filename: "image.png", imageId: "i" };
+		const text = "first\n[image #1: image.png][image #1: image.png]\nlast";
+		for (const [width, heights] of [
+			[232, [BODY_LINE_HEIGHT, 64, BODY_LINE_HEIGHT]],
+			[231, [BODY_LINE_HEIGHT, 64, 64, BODY_LINE_HEIGHT]],
+		] as const) {
+			const bubble = measureMessageBubble({ role: "user", text, attachments: [image] }, width);
+			const block = bubble.blocks[0];
+			if (block?.kind !== "fixed") throw new Error("Missing flow");
+			const lines = block.data?.lines as import("./measure-message-bubble").UserInlineLine[];
+			expect(lines.map((l) => l.height)).toEqual([...heights]);
+			let top = 0;
+			for (const line of lines) {
+				expect(line.top).toBe(top);
+				top += line.height;
+			}
+			expect(block.height).toBe(top);
+		}
+	});
+
+	it("uses composer thumbnails even when leading images have no text placeholder", async () => {
+		const { measureMessageBubble } = await import("./measure-message-bubble");
+		for (const text of ["", "hello"]) {
+			const bubble = measureMessageBubble(
+				{
+					role: "user",
+					text,
+					composerDocumentSource: { messageId: "a", revision: 1 },
+					attachments: [{ type: "image", filename: "image.png" }],
+				},
+				390,
+			);
+			expect(bubble.blocks).toHaveLength(1);
+			expect(bubble.blocks[0]).toMatchObject({ tag: "user-inline-flow", height: 64 });
+		}
 	});
 
 	it("shows sent quotes as chips and leaves the typed body", async () => {

@@ -1,4 +1,5 @@
 import "@mantine/core/styles.css";
+import { BotChatComposer } from "@frontend/components/chat/BotChatComposer";
 import { ImageViewerContext } from "@frontend/components/common/image-viewer-context";
 import { seedCurrentUser } from "@frontend/hooks/useCurrentUser";
 import { api } from "@frontend/lib/api";
@@ -23,9 +24,12 @@ import { createRef, useCallback, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { I18nextProvider, initReactI18next } from "react-i18next";
+import type { ComposerEditSnapshot } from "../interaction/queued-attachment-edit";
 import type { AskSelectionInput } from "../interaction/use-ask-selection-in-passing";
 import { useComposerAttachments } from "../interaction/use-composer-attachments";
 import { useComposerFileIngest } from "../interaction/use-composer-file-ingest";
+import { useNarratorSend } from "../interaction/use-narrator-send";
+import { EditableComposerDocument } from "../message/EditableComposerDocument";
 import {
 	clearDraftImageAttachments,
 	getComposerAssetId,
@@ -182,6 +186,30 @@ function PanelBoundary({
 			composer.current?.insertAcceptedFiles(files, bookmark) ?? false,
 	});
 	ingestFiles = ingest.ingestFiles;
+	// Persistent scenarios exercise the same send and post-acceptance cleanup as NarratorPanel.
+	const send = useNarratorSend({
+		...defaults,
+		narratorId,
+		currentUser: { id: userId },
+		narrator: null,
+		fetchedNarrator: null,
+		attachedImages: images,
+		attachedTextFiles: textFiles,
+		attachmentsHydrating,
+		attachmentsRestoreFailed: persisted.attachmentsRestoreFailed,
+		clearAttachedFilesAndDraft: persisted.clearAttachedFilesAndDraft,
+		setQueuedMessages: noop,
+		reconcileBufferedMessages: noop,
+		scrollToBottom: noop,
+		setNarratorWorking: noop,
+		navigateToNarrator: noop,
+		registerSubmitToNarrator: undefined,
+		createNarrator: { mutateAsync: async () => ({ id: narratorId }) },
+		interruptNarrator: { mutateAsync: async () => ({}) },
+		normalizeBooleanOverride: () => "inherit",
+		normalizeDangerReflectionOverride: () => "inherit",
+		t: i18n.getFixedT("en", "narrator"),
+	});
 	return (
 		<div
 			data-narrator-panel
@@ -236,12 +264,23 @@ function PanelBoundary({
 					attachedImages={images}
 					attachedTextFiles={textFiles}
 					onAttachmentsChange={changeFiles}
-					isSending={isSending}
+					isSending={isSending || send.isSending}
+					onSend={persistentAttachments ? send.handleSend : defaults.onSend}
+					onSendWithMode={
+						persistentAttachments ? send.composerSendWithMode : defaults.onSendWithMode
+					}
 					onAskSelection={askSelection}
 				/>
 			</div>
 		</div>
 	);
+}
+let historySnapshot: ComposerEditSnapshot | undefined;
+export function editedMessage() {
+	return {
+		document: historySnapshot?.composerDocument,
+		files: historySnapshot?.newImages.map((file) => file.name),
+	};
 }
 function ScopedFixture() {
 	const [narratorId, setNarratorId] = useState(
@@ -253,6 +292,26 @@ function ScopedFixture() {
 	switchAccount = setUserId;
 	const [selection, setSelection] = useState<FileReferenceEditorSelection | null>(null);
 	updateSourceSelection = setSelection;
+	if (narratorId === "bot-room")
+		return (
+			<BotChatComposer
+				narratorId="fixture-bot"
+				roomId="fixture-room"
+				replyTo={null}
+				onSent={noop}
+			/>
+		);
+	if (narratorId === "history-edit")
+		return (
+			<EditableComposerDocument
+				text=""
+				fileReferences={[]}
+				attachments={[]}
+				onChange={(value) => {
+					historySnapshot = value;
+				}}
+			/>
+		);
 	return (
 		<FileReferenceScopeProvider
 			value={{

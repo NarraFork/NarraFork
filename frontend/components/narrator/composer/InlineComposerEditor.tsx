@@ -66,8 +66,16 @@ import {
 import { useTranslation } from "react-i18next";
 import { AgentReferenceOpenerContext } from "../markdown/AgentReferenceLink";
 import { composerNodeId } from "./composer-document-adapter";
+import { readComposerImagePaste } from "./composer-image-paste";
 import { fileReferenceToken } from "./file-reference-input";
 import classes from "./InlineComposerEditor.module.css";
+import { imageCaption } from "./image-caption";
+import {
+	clipboardImageDataUrl,
+	MAX_IMAGE_CLIPBOARD_BLOB_BYTES,
+	MAX_INLINE_IMAGE_SOURCE_CHARS,
+	writeComposerImageClipboard,
+} from "./image-clipboard";
 import { pastedTextFile } from "./paste-attachment";
 import { useComposerLayout } from "./use-composer-layout";
 
@@ -128,7 +136,7 @@ export interface InlineComposerEditorProps {
 	onKeyDown?: (event: KeyboardEvent<HTMLDivElement>) => void;
 	onFocus?: () => void;
 	onBlur?: () => void;
-	onPasteFiles?: (files: File[]) => void;
+	onPasteFiles?: (files: File[], imagePasteText?: readonly string[]) => void;
 	/**
 	 * Plain-text pastes longer than this many characters become a text attachment
 	 * instead of inline text; 0 disables that and the shared default applies when
@@ -274,16 +282,76 @@ export function editorBodyPositions(doc: ProseMirrorNode) {
 	};
 }
 
+function clipboardAtomText(value: AtomNode, assets: ReadonlyMap<string, ComposerAsset>): string {
+	if (value.type === "quote") return `${value.label}: ${value.text}`;
+	if (value.type === "narratorReference") return composerNarratorReferenceText(value);
+	if (value.type === "fileReference") return fileReferenceToken(value.reference);
+	return assets.get(value.assetId)?.name ?? "[attachment]";
+}
+
 function clipboardText(slice: Slice, assets: ReadonlyMap<string, ComposerAsset>): string {
 	return slice.content.textBetween(0, slice.content.size, "\n", (node) => {
 		if (node.type.name === "hardBreak") return "\n";
-		const value = node.attrs.value as AtomNode | undefined;
-		if (value?.type === "quote") return `${value.label}: ${value.text}`;
-		if (value?.type === "narratorReference") return composerNarratorReferenceText(value);
-		if (value?.type === "fileReference") return fileReferenceToken(value.reference);
-		if (value?.type === "attachment") return assets.get(value.assetId)?.name ?? "[attachment]";
-		return "";
+		return clipboardAtomText(node.attrs.value, assets);
 	});
+}
+
+// File-backed previews use ephemeral blob URLs. Only copy pixels rendered for the current binding.
+const previewResources = new WeakMap<HTMLImageElement, File | string>();
+
+function imageClipboardSelection(
+	view: EditorView,
+	selection: ComposerDocument,
+	resources: InlineComposerEditorProps["resources"],
+) {
+	const assets = new Map(selection.assets.map((asset) => [asset.id, asset]));
+	const bindings = new Map<string, File | string>();
+	const sources = new Map<string, string>();
+	const span = view.dom.ownerDocument.createElement("span");
+	const marker = composerNodeId();
+	span.dataset.composerImage = marker;
+	span.style.whiteSpace = "pre-wrap";
+	let remaining = MAX_INLINE_IMAGE_SOURCE_CHARS;
+	for (const [index, paragraph] of selection.paragraphs.entries()) {
+		if (index) span.append("\n");
+		for (const node of paragraph.children) {
+			if (node.type === "text" || node.type === "break") {
+				span.append(node.type === "break" ? "\n" : node.text);
+				continue;
+			}
+			const label = clipboardAtomText(node, assets);
+			if (node.type !== "attachment" || assets.get(node.assetId)?.kind !== "image") {
+				span.append(label);
+				continue;
+			}
+			const id = node.assetId;
+			let src = sources.get(id);
+			if (!src) {
+				const resource = resources?.get(id);
+				if (
+					!resource ||
+					(typeof resource !== "string" && resource.size > MAX_IMAGE_CLIPBOARD_BLOB_BYTES)
+				)
+					return null;
+				const preview = view.dom.querySelector<HTMLImageElement>(
+					`[data-composer-asset-id="${CSS.escape(id)}"] img`,
+				);
+				if (!preview || previewResources.get(preview) !== resource) return null;
+				const data = clipboardImageDataUrl(preview);
+				if (!data) return null;
+				src = data;
+				sources.set(id, data);
+				bindings.set(id, resource);
+			}
+			remaining -= src.length;
+			if (remaining < 0) return null;
+			const image = span.ownerDocument.createElement("img");
+			image.alt = label;
+			image.src = src;
+			span.append(image);
+		}
+	}
+	return { marker, bindings, html: span.outerHTML, png: sources.values().next().value };
 }
 
 /** Re-key occurrences without letting clipboard metadata create or modify any resource binding. */
@@ -407,7 +475,10 @@ function ComposerAtomView({ node, selected, editor, getPos }: NodeViewProps) {
 	const missing = value.type === "attachment" && !resource && !restoring;
 	const select = () => {
 		const position = getPos();
-		if (typeof position === "number") editor.chain().focus().setNodeSelection(position).run();
+		if (typeof position !== "number") return;
+		editor.commands.setNodeSelection(position);
+		// A keyboard copy immediately after the click must target the editor, not the button.
+		editor.view.focus();
 	};
 	const remove = () => {
 		if (context.disabled) return;
@@ -487,7 +558,7 @@ function ComposerAtomView({ node, selected, editor, getPos }: NodeViewProps) {
 					title={value.type === "quote" ? value.text.slice(0, 600) : label}
 					aria-label={label}
 					onPointerDown={(event) => {
-						event.preventDefault();
+						if (!image || event.pointerType !== "mouse" || context.disabled) event.preventDefault();
 						pointerType.current = event.pointerType;
 						gesture.current = {
 							type: event.pointerType,
@@ -529,12 +600,19 @@ function ComposerAtomView({ node, selected, editor, getPos }: NodeViewProps) {
 					}}
 				>
 					{image ? (
-						<span className={classes.thumbnail}>
+						<span
+							className={classes.thumbnail}
+							data-drag-handle={context.disabled ? undefined : ""}
+						>
 							{source && !failed ? (
 								<img
 									key={source}
+									ref={(element) => {
+										if (element && resource) previewResources.set(element, resource);
+									}}
 									src={source}
 									alt={label}
+									draggable={false}
 									onError={() => setFailedSource(source)}
 								/>
 							) : restoring ? (
@@ -542,9 +620,11 @@ function ComposerAtomView({ node, selected, editor, getPos }: NodeViewProps) {
 							) : (
 								<IconPhoto size={22} />
 							)}
-							<span className={classes.imageLabel}>
-								{restoring ? t("attachments.restoring") : label}
-							</span>
+							{(restoring || imageCaption(label)) && (
+								<span className={classes.imageLabel}>
+									{restoring ? t("attachments.restoring") : label}
+								</span>
+							)}
 						</span>
 					) : (
 						<>
@@ -596,7 +676,7 @@ function atomExtension(name: AtomNode["type"]) {
 		inline: true,
 		atom: true,
 		selectable: true,
-		draggable: false,
+		draggable: name === "attachment",
 		addAttributes: () => ({ value: { default: null } }),
 		// Only programmatic semantic inserts create atoms. External HTML is never imported.
 		parseHTML: () => [],
@@ -659,6 +739,13 @@ export const InlineComposerEditor = forwardRef<
 			},
 		);
 	};
+	// Async clipboard drops custom MIME. Only the originating editor can resolve this marker.
+	const copiedImage = useRef<{
+		marker: string;
+		plain: string;
+		json: string;
+		bindings: Map<string, File | string>;
+	} | null>(null);
 	const copySelection = (view: EditorView, event: ClipboardEvent, cut = false): boolean => {
 		if (!event.clipboardData || view.state.selection.empty) return false;
 		try {
@@ -669,8 +756,29 @@ export const InlineComposerEditor = forwardRef<
 			const document = parseComposerDocument(
 				readEditorDocument(view.state.schema.topNodeType.create(null, content), assetsRef.current),
 			);
-			event.clipboardData.setData("text/plain", clipboardText(slice, assetsRef.current));
-			event.clipboardData.setData(COMPOSER_CLIPBOARD_MIME, JSON.stringify(document));
+			const plain = clipboardText(slice, assetsRef.current);
+			const json = JSON.stringify(document);
+			copiedImage.current = null;
+			const hasImage = document.assets.some((asset) => asset.kind === "image");
+			// Never let native node serialization copy a private preview URL.
+			if (hasImage) event.preventDefault();
+			event.clipboardData.setData("text/plain", plain);
+			try {
+				event.clipboardData.setData(COMPOSER_CLIPBOARD_MIME, json);
+			} catch (error) {
+				if (!hasImage) throw error;
+			}
+			if (hasImage) {
+				const image = imageClipboardSelection(view, document, propsRef.current.resources);
+				// No complete, portable snapshot: leave the selection intact even on cut.
+				if (!image?.png) return true;
+				event.clipboardData.setData("text/html", image.html);
+				copiedImage.current = { marker: image.marker, bindings: image.bindings, plain, json };
+				// The synchronous HTML already carries all pixels, even on HTTP, immediate
+				// paste or permission denial. Async completion never deletes a later selection.
+				if (event.isTrusted)
+					void writeComposerImageClipboard(image.png, image.html, plain).catch(() => {});
+			}
 			event.preventDefault();
 			if (cut && !propsRef.current.disabled) {
 				view.dispatch(closeHistory(view.state.tr).deleteSelection().scrollIntoView());
@@ -678,8 +786,8 @@ export const InlineComposerEditor = forwardRef<
 			}
 			return true;
 		} catch {
-			// If a platform refuses custom MIME, leave native plain-text copy available.
-			return false;
+			// Never fall through to native image serialization after a failed clipboard write.
+			return event.defaultPrevented;
 		}
 	};
 	const editor = useEditor({
@@ -706,7 +814,7 @@ export const InlineComposerEditor = forwardRef<
 				underline: false,
 				trailingNode: false,
 				gapcursor: false,
-				dropcursor: false,
+				dropcursor: { color: "var(--mantine-primary-color-filled)", width: 2 },
 			}),
 			atomExtension("quote"),
 			atomExtension("fileReference"),
@@ -786,12 +894,36 @@ export const InlineComposerEditor = forwardRef<
 			handlePaste: (view, event) => {
 				if (propsRef.current.disabled) return true;
 				const files = Array.from(event.clipboardData?.files ?? []);
-				if (files.length) {
+				let semantic = event.clipboardData?.getData?.(COMPOSER_CLIPBOARD_MIME);
+				const copied = copiedImage.current;
+				// The optional standalone PNG duplicates only the first image. Prefer the complete
+				// snapshot, but never let arbitrary HTML swallow a normal file batch.
+				const html =
+					!files.length || (files.length === 1 && files[0].type === "image/png")
+						? (event.clipboardData?.getData?.("text/html") ?? "")
+						: "";
+				const localImage =
+					copied &&
+					html.includes(`data-composer-image="${copied.marker}"`) &&
+					event.clipboardData?.getData?.("text/plain").replace(/\r\n?/g, "\n") === copied.plain &&
+					[...copied.bindings].every(
+						([id, resource]) => propsRef.current.resources?.get(id) === resource,
+					);
+				if (localImage) {
+					semantic = copied.json;
+				} else if (propsRef.current.onPasteFiles && html) {
+					const paste = readComposerImagePaste(html);
+					if (paste) {
+						event.preventDefault();
+						propsRef.current.onPasteFiles(paste.files, paste.text);
+						return true;
+					}
+				}
+				if (files.length && !localImage) {
 					event.preventDefault();
 					propsRef.current.onPasteFiles?.(files);
 					return true;
 				}
-				const semantic = event.clipboardData?.getData(COMPOSER_CLIPBOARD_MIME);
 				if (semantic && semantic.length <= MAX_COMPOSER_DOCUMENT_BYTES) {
 					try {
 						const source = parseComposerDocument(JSON.parse(semantic));
@@ -802,9 +934,16 @@ export const InlineComposerEditor = forwardRef<
 							const slice = new Slice(doc.content, 1, 1);
 							// A fully degraded paste is a no-op, not a deletion of the selection.
 							if (slice.size <= 0) return;
-							const transaction = closeHistory(view.state.tr)
-								.replaceSelection(slice)
-								.scrollIntoView();
+							const transaction = closeHistory(view.state.tr);
+							// Native caret movement (e.g. Home immediately followed by Ctrl+V)
+							// can precede ProseMirror's asynchronous selectionchange notification.
+							const caret = event.isTrusted ? view.dom.ownerDocument.getSelection() : null;
+							if (caret?.isCollapsed && caret.focusNode && view.dom.contains(caret.focusNode)) {
+								const pos = view.posAtDOM(caret.focusNode, caret.focusOffset);
+								if (pos >= 0)
+									transaction.setSelection(TextSelection.near(transaction.doc.resolve(pos)));
+							}
+							transaction.replaceSelection(slice).scrollIntoView();
 							// All pasted resources are already bound; validate the whole document before dispatch.
 							parseComposerDocument(readEditorDocument(transaction.doc, assetsRef.current));
 							return transaction;
@@ -829,7 +968,7 @@ export const InlineComposerEditor = forwardRef<
 						// Invalid/custom editor JSON never grants reference authority; fall back to text.
 					}
 				}
-				const text = (event.clipboardData?.getData("text/plain") ?? "").replace(/\r\n?/g, "\n");
+				const text = (event.clipboardData?.getData?.("text/plain") ?? "").replace(/\r\n?/g, "\n");
 				event.preventDefault();
 				if (!text) return true;
 				// Content, not a sentence: the owner turns it into a text attachment at the
@@ -969,6 +1108,7 @@ export const InlineComposerEditor = forwardRef<
 			);
 		}
 		assetsRef.current = nextAssets;
+		copiedImage.current = null;
 		latestRef.current = parsed;
 		signatureRef.current = JSON.stringify(parsed);
 		clearBookmarks();

@@ -217,12 +217,27 @@ function PanelContent({ descriptor }: { descriptor: PanelWindowDescriptor }) {
 	}
 }
 
-/** Whole-narrator window: the chat surface without a dock around it. */
+/**
+ * Whole-narrator window: the chat surface without a dock around it.
+ *
+ * The header's leading back button gets an explicit target: without `onBack` the
+ * panel falls back to `navigate({ to: ".." })`, which from `/windows/panel` lands on
+ * the empty `/windows` layout. A window has no page it came from, so back means home.
+ */
 function ChatWindow({ narratorId }: { narratorId: string }) {
+	const navigate = useNavigate();
+	const goHome = useCallback(() => {
+		void navigate({ to: "/" });
+	}, [navigate]);
 	return (
 		<NarratorDockContext.Provider value={null}>
 			<PanelBoundary>
-				<NarratorPanel key={narratorId} narratorId={narratorId} onClose={closeWindow} />
+				<NarratorPanel
+					key={narratorId}
+					narratorId={narratorId}
+					onBack={goHome}
+					onClose={closeWindow}
+				/>
 			</PanelBoundary>
 		</NarratorDockContext.Provider>
 	);

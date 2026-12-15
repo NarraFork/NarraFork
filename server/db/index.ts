@@ -137,7 +137,13 @@ if (databaseConfig.backend === "postgres") {
 				`is SQLite; the URL is ignored. Set NF_DATABASE_BACKEND=postgres to opt in.`,
 		);
 	}
-	const lifecycle = createSqliteLifecycle({ applyDataBackfills: applySqliteDataBackfills });
+	const lifecycle = createSqliteLifecycle({
+		applyDataBackfills: applySqliteDataBackfills,
+		// WAL checkpoints run on a background thread instead of inside ordinary commits
+		// (db/wal-checkpointer.ts). Not in tests: hundreds of test files import this singleton, and
+		// each would start a thread; tests that cover the checkpointer start it themselves.
+		backgroundCheckpoints: process.env.NARRAFORK_TEST !== "1",
+	});
 	sqliteLifecycle = lifecycle;
 
 	/**
@@ -168,9 +174,9 @@ if (databaseConfig.backend === "postgres") {
 			} as const)
 		: ({ wasClean: false, isHotReload: false } as const);
 
-	// Periodic WAL checkpoint to bound WAL growth, plus an occasional planner-statistics refresh.
-	// The lifecycle owns the timer in hot-reload-safe state so a --hot cycle cannot accumulate
-	// duplicates.
+	// WAL upkeep (the background checkpointer, or a periodic checkpoint without it) plus an
+	// occasional planner-statistics refresh. The lifecycle owns the timer and the thread in
+	// hot-reload-safe state so a --hot cycle cannot accumulate duplicates.
 	{
 		const upkeep = lifecycle.startBackgroundUpkeep();
 		if (!upkeep.supported) {

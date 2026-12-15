@@ -21,11 +21,8 @@ sqlite.run("PRAGMA foreign_keys = OFF");
 const db = drizzle({ client: sqlite, schema });
 const realDb = { ...(await import("../../db")) };
 mock.module("../../db", () => ({ db, sqlite }));
-const permissions = mock(async (_id: string) => [{}]);
-mock.module("../../services/narrator-service", () => ({
-	narratorService: { getPendingPermissions: permissions },
-}));
 const { dashboardRoutes } = await import("../dashboard");
+const { PENDING_PERMISSION_COUNT_ROWS } = await import("../../services/pending-permission-count");
 const app = new Hono();
 let role: "user" | "admin" = "user";
 app.use("*", async (c, next) => {
@@ -46,7 +43,6 @@ beforeEach(async () => {
 	await pool.resetDbWorkerPoolForTest();
 	cleanDb(sqlite);
 	role = "user";
-	permissions.mockClear();
 });
 afterEach(async () => {
 	mock.restore();
@@ -118,6 +114,8 @@ function seed() {
 			})
 			.run();
 	}
+	pending("wait");
+	pending("secret");
 	for (const status of ["running", "exited"] as const) {
 		db.insert(schema.terminals).values({ id: status, name: status, status, createdAt: now }).run();
 	}
@@ -165,18 +163,76 @@ function seed() {
 	}
 }
 
-async function summary(expected: unknown) {
+let pendingSeq = 0;
+/** One pending tool call on `narratorId`, in a message of that narrator. */
+function pending(
+	narratorId: string,
+	options: {
+		suggestions?: unknown;
+		parentToolUseId?: string;
+		toolName?: string;
+		status?: "pending" | "running";
+	} = {},
+) {
+	const n = pendingSeq++;
+	db.insert(schema.narratorMessages)
+		.values({
+			id: `msg-${n}`,
+			narratorId,
+			role: "assistant",
+			contentJson: [],
+			parentToolUseId: options.parentToolUseId ?? null,
+			createdAt: now,
+		})
+		.run();
+	db.insert(schema.narratorToolCalls)
+		.values({
+			id: `tc-${n}`,
+			narratorId,
+			messageId: `msg-${n}`,
+			toolUseId: `use-${n}`,
+			toolName: options.toolName ?? "Bash",
+			status: options.status ?? "pending",
+			permissionSuggestions: options.suggestions ?? null,
+			createdAt: now,
+		})
+		.run();
+	return { messageId: `msg-${n}`, toolUseId: `use-${n}` };
+}
+
+function narrator(id: string, extra: Partial<typeof schema.narrators.$inferInsert> = {}) {
+	db.insert(schema.narrators)
+		.values({
+			id,
+			status: "waiting",
+			ownerUserId: "alice",
+			visibility: "private",
+			createdAt: now,
+			updatedAt: now,
+			...extra,
+		})
+		.run();
+}
+
+/** Ten aggregate reads, the waiting-narrator ids, and the grouped approval count when any wait. */
+async function summary(expected: unknown, reads = 12) {
 	const dispatch = spyOn(pool, "runReadTask");
 	const prepare = spyOn(sqlite, "prepare");
 	const query = spyOn(sqlite, "query");
 	const response = await app.request("/api/dashboard/summary");
 	expect(response.status).toBe(200);
 	expect(await response.json()).toEqual(expected);
-	expect(dispatch).toHaveBeenCalledTimes(11);
+	expect(dispatch).toHaveBeenCalledTimes(reads);
 	for (const [, params, options] of dispatch.mock.calls) {
 		expect(params.kind).toBe("selectRows");
 		if (params.kind === "selectRows")
-			expect(params.maxRows).toBe(params.sql.includes("limit") ? 50 : 1);
+			expect(params.maxRows).toBe(
+				params.sql.includes('from "narrator_tool_calls"')
+					? PENDING_PERMISSION_COUNT_ROWS
+					: params.sql.includes("limit")
+						? 50
+						: 1,
+			);
 		expect(options?.diagnosticSource).toBe("dashboard.summary");
 		expect(options?.signal).toBeInstanceOf(AbortSignal);
 	}
@@ -186,7 +242,7 @@ async function summary(expected: unknown) {
 }
 
 test("empty database defaults are returned by real worker reads", async () => {
-	await summary(empty);
+	await summary(empty, 11);
 });
 
 test("seeded aggregates preserve user ACLs and own daily usage", async () => {
@@ -204,7 +260,6 @@ test("seeded aggregates preserve user ACLs and own daily usage", async () => {
 		todayTokens: { input: 10, output: 20, reasoning: 3, total: 33 },
 		attention: { permissionCount: 1, failedNarratorCount: 1 },
 	});
-	expect(permissions).toHaveBeenCalledWith("wait");
 });
 
 test("admin scope includes private resources without changing daily usage scope", async () => {
@@ -228,16 +283,8 @@ test("admin scope includes private resources without changing daily usage scope"
 test("waiting narrator IDs stay capped at fifty while the count remains exact", async () => {
 	seed();
 	for (let i = 0; i < 55; i++) {
-		db.insert(schema.narrators)
-			.values({
-				id: `waiting-${i}`,
-				status: "waiting",
-				ownerUserId: "alice",
-				visibility: "private",
-				createdAt: now,
-				updatedAt: now,
-			})
-			.run();
+		narrator(`waiting-${i}`);
+		pending(`waiting-${i}`);
 	}
 	await summary({
 		...empty,
@@ -252,7 +299,41 @@ test("waiting narrator IDs stay capped at fifty while the count remains exact", 
 		todayTokens: { input: 10, output: 20, reasoning: 3, total: 33 },
 		attention: { permissionCount: 50, failedNarratorCount: 1 },
 	});
-	expect(permissions).toHaveBeenCalledTimes(50);
+});
+
+test("one grouped read counts own and visible child approvals like the session view", async () => {
+	seed();
+	// Two more on "wait": one whose reflection is still running (hidden) and one finished.
+	pending("wait", { suggestions: [{ type: "danger_reflection", status: "running" }] });
+	pending("wait", { status: "running" });
+	// A child whose spawning Agent call is in the parent's history counts for the parent.
+	const spawn = pending("wait", { toolName: "Agent", status: "running" });
+	db.insert(schema.narratorMessageRefs)
+		.values({ id: "ref-spawn", narratorId: "wait", messageId: spawn.messageId, seq: 1 })
+		.run();
+	narrator("child", { parentNarratorId: "wait", variant: "subagent", status: "working" });
+	pending("child", { parentToolUseId: spawn.toolUseId });
+	pending("child", {
+		parentToolUseId: spawn.toolUseId,
+		suggestions: [{ type: "plan_reflection", status: "awaiting_user" }],
+	});
+	// A child whose spawning call is not in the parent's history does not.
+	narrator("stray", { parentNarratorId: "wait", variant: "subagent", status: "working" });
+	pending("stray", { parentToolUseId: "use-unknown" });
+
+	await summary({
+		...empty,
+		activeProjectCount: 1,
+		totalProjectCount: 2,
+		workingNarratorCount: 1,
+		waitingNarratorCount: 1,
+		runningTerminalCount: 1,
+		runningContainerCount: 1,
+		enabledScheduledTaskCount: 1,
+		todayCostUsd: 1.25,
+		todayTokens: { input: 10, output: 20, reasoning: 3, total: 33 },
+		attention: { permissionCount: 3, failedNarratorCount: 1 },
+	});
 });
 
 test.each([

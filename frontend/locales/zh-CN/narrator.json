@@ -2302,13 +2302,19 @@
 		"tryAgain": "请检查输入后重试。"
 	},
 	"messageTasks": {
-		"title": "消息任务",
 		"sourceId": "源消息 ID",
 		"from": "来自 {{peer}}",
 		"to": "发给 {{peer}}",
+		"assigned": "派单",
+		"assignedBy": "收到派单",
 		"open": "待回单",
 		"resolved": "已回单",
-		"latest": "返回最新任务",
+		"more_one": "另 {{count}} 条",
+		"more_other": "另 {{count}} 条",
+		"otherSection_one": "其他消息任务 · {{count}}",
+		"otherSection_other": "其他消息任务 · {{count}}",
+		"openCount_one": "{{count}} 条待回单",
+		"openCount_other": "{{count}} 条待回单",
 		"older": "更早的消息任务",
 		"error": "无法读取消息任务"
 	},
@@ -2542,6 +2548,7 @@
 			"broken_call": "无效的工具调用",
 			"continue_prompt": "继续",
 			"workspace_changed": "工作区已切换",
+			"context_update": "上下文已更新",
 			"outline_answer": "提问的回答"
 		},
 		"cadence": {
@@ -2613,7 +2620,10 @@
 		"title": "模型所见内容",
 		"inspect": "查看模型所见",
 		"copy": "复制",
-		"copied": "已复制"
+		"copied": "已复制",
+		"loading": "正在加载模型所见内容…",
+		"loadFailed": "无法加载完整内容，下面显示的是这一行的提示文字。",
+		"truncated": "内容较长，只显示开头部分。"
 	},
 	"toolCallInspector": {
 		"title": "Tool Call 检查器",

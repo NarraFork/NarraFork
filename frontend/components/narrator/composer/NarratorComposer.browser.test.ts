@@ -2,9 +2,14 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { type ComposerDocument, composerDocumentText } from "@shared/composer-document";
+import {
+	type ComposerDocument,
+	composerDocumentText,
+	legacyComposerDocumentText,
+} from "@shared/composer-document";
 import type { CommunicationCandidates } from "@shared/narrator-communication";
 import { foldHandle } from "@shared/narrator-handle";
+import { MAX_NARRATOR_DRAFT_CHARS } from "@shared/narrator-limits";
 import puppeteer, { type Browser, type Page } from "puppeteer-core";
 import { heightTransitionStepLimit } from "./height-transition-sampling.test-support";
 import type * as Fixture from "./NarratorComposer.browser-fixture";
@@ -148,6 +153,30 @@ beforeAll(async () => {
 			}
 			const user = request.headers.get("authorization")?.replace(/^Bearer fixture-auth:/, "");
 			if (path === "/api/auth/me" && user) return Response.json({ id: user });
+			if (path === "/api/chat/rooms/fixture-room/attachments" && request.method === "POST")
+				return Response.json({ id: "uploaded-image" });
+			if (path === "/api/chat/rooms/fixture-room/messages" && request.method === "POST")
+				return Response.json({
+					id: "posted",
+					seq: 1,
+					roomId: "fixture-room",
+					...(await request.json()),
+				});
+			if (path === "/api/narrators/persist-a/messages" && request.method === "POST") {
+				if (request.headers.get("content-type")?.includes("application/json"))
+					return Response.json(await request.json());
+				const form = await request.formData();
+				return Response.json({
+					message: form.get("message"),
+					images: await Promise.all(
+						form
+							.getAll("images")
+							.map(async (file) =>
+								file instanceof File ? Array.from(new Uint8Array(await file.arrayBuffer())) : null,
+							),
+					),
+				});
+			}
 			const persistent = path.match(/^\/api\/narrators\/(persist-[^/]+)\/(draft|panel-state)$/);
 			if (persistent) {
 				const key = `${user ?? "fixture-user"}:${persistent[1]}`;
@@ -955,6 +984,126 @@ test("file and mention queries stop at inline atoms instead of deleting them", a
 		await close(page);
 	}
 });
+for (const [destination, png] of [
+	["persist-b", true],
+	["persist-b", false],
+	["history-edit", false],
+] as const) {
+	test(`real cut into ${destination} preserves ordered text and both images in one undo (standalone PNG: ${png})`, async () => {
+		const page = await open();
+		const context = page.browserContext();
+		const chord = async (key: "a" | "x" | "v" | "z") => {
+			await page.keyboard.down("Control");
+			await page.keyboard.press(key);
+			await page.keyboard.up("Control");
+		};
+		try {
+			await context.overridePermissions(new URL(page.url()).origin, [
+				"clipboard-read",
+				"clipboard-write",
+				"clipboard-sanitized-write",
+			]);
+			await page.evaluate(async (png) => {
+				await navigator.clipboard.writeText("clear previous image");
+				if (!png)
+					Object.defineProperty(navigator.clipboard, "write", {
+						value: async () => {
+							throw new DOMException("Denied", "NotAllowedError");
+						},
+					});
+				const fixture = (window as unknown as FixtureWindow).fixture;
+				fixture.ingestImage();
+				await fixture.awaitFiles();
+				fixture.ingestDifferentImage();
+				await fixture.awaitFiles();
+			}, png);
+			await waitImageCount(page, 2);
+			const pixels = () =>
+				page.evaluate(() =>
+					[
+						...document.querySelectorAll<HTMLImageElement>('[data-composer-atom="attachment"] img'),
+					].map((image) => {
+						const context = document.createElement("canvas").getContext("2d");
+						if (!context) throw new Error("Canvas unavailable");
+						context.drawImage(image, 0, 0);
+						return [...context.getImageData(0, 0, 1, 1).data];
+					}),
+				);
+			const assets = (await snapshot(page)).document?.assets;
+			if (!assets || assets.length !== 2) throw new Error("Missing source images");
+			await loadDocument(page, {
+				version: 1,
+				assets,
+				paragraphs: [
+					{
+						children: [
+							{ type: "text", text: "Before <&> " },
+							{ type: "attachment", id: "first", assetId: assets[0].id },
+							{ type: "break" },
+							{ type: "text", text: "middle" },
+							{ type: "attachment", id: "second", assetId: assets[1].id },
+							{ type: "text", text: " after" },
+						],
+					},
+				],
+			});
+			await waitImageCount(page, 2);
+			const originalPixels = await pixels();
+			expect(originalPixels[0]).not.toEqual(originalPixels[1]);
+			await page.focus('[role="textbox"]');
+			await chord("a");
+			await chord("x");
+			await page.waitForFunction(
+				async (png) => {
+					const [item] = await navigator.clipboard.read();
+					return item?.types.includes("text/html") && item.types.includes("image/png") === png;
+				},
+				{},
+				png,
+			);
+			expect((await snapshot(page)).files).toEqual([]);
+			await page.evaluate(
+				(owner) => (window as unknown as FixtureWindow).fixture.switchToNarrator(owner),
+				destination,
+			);
+			if (destination === "history-edit")
+				await page.waitForFunction(
+					() => !!(window as unknown as FixtureWindow).fixture.editedMessage().document,
+				);
+			else await waitAttachmentOwner(page, destination);
+			await page.focus('[role="textbox"]');
+			await chord("v");
+			await waitImageCount(page, 2);
+			expect(await pixels()).toEqual(originalPixels);
+			const read = () =>
+				page.evaluate((owner) => {
+					const fixture = (window as unknown as FixtureWindow).fixture;
+					return owner === "history-edit" ? fixture.editedMessage() : fixture.snapshot();
+				}, destination);
+			const result = await read();
+			expect(result.files).toEqual(["image.png", "image.png"]);
+			const imported = result.document?.assets;
+			if (!imported || imported.length !== 2) throw new Error("Missing imported images");
+			expect(imported.some((asset) => assets.some((source) => source.id === asset.id))).toBe(false);
+			expect(result.document?.paragraphs[0].children).toMatchObject([
+				{ type: "text", text: "Before <&> " },
+				{ type: "attachment", assetId: imported[0].id },
+				{ type: "break" },
+				{ type: "text", text: "middle" },
+				{ type: "attachment", assetId: imported[1].id },
+				{ type: "text", text: " after" },
+			]);
+			await chord("z");
+			await settle(page);
+			expect((await read()).files).toEqual([]);
+			expect((await read()).document?.paragraphs[0].children ?? []).toEqual([]);
+		} finally {
+			await context.clearPermissionOverrides();
+			await close(page);
+		}
+	}, 20_000);
+}
+
 test("asynchronous real image ingestion restores its mapped insertion bookmark, not a later selection", async () => {
 	const page = await open();
 	try {
@@ -2396,6 +2545,186 @@ test("a nonempty initial rich draft uses matching panel metadata and exactly one
 		await closePersistentAttachments(page);
 	}
 }, 20_000);
+
+async function copyLeadingImage(page: Page) {
+	await page.click('[data-composer-atom="attachment"] > button');
+	await page.waitForFunction(
+		() => document.activeElement === document.querySelector('[role="textbox"]'),
+	);
+	await page.keyboard.down("Control");
+	await page.keyboard.press("c");
+	await page.keyboard.press("Home");
+	await page.keyboard.press("v");
+	await page.keyboard.up("Control");
+	await waitImageCount(page, 2);
+	const ids = await page.$$eval('[data-composer-atom="attachment"]', (nodes) =>
+		nodes.map((node) => node.getAttribute("data-composer-asset-id")),
+	);
+	expect(ids[0]).toBe(ids[1]);
+}
+
+// Hold the server body until the native IndexedDB restore has won the race.
+async function reloadWithLayoutHeld(page: Page) {
+	const release = Promise.withResolvers<boolean>();
+	const layout = Promise.withResolvers<void>();
+	await page.setRequestInterception(true);
+	page.on("request", async (request) => {
+		if (request.method() === "GET" && request.url().endsWith("/persist-a/draft")) {
+			layout.resolve();
+			if (!(await release.promise)) return request.respond({ status: 500 });
+		}
+		await request.continue();
+	});
+	await page.reload({ waitUntil: "domcontentloaded" });
+	await layout.promise;
+	await waitAttachmentOwner(page, "persist-a");
+	return release.resolve;
+}
+
+for (const success of [true, false]) {
+	test(`Enter and Send keep restored files until draft layout ${success ? "loads" : "fails"} after typing`, async () => {
+		const page = await openPersistentAttachments();
+		try {
+			const stored = await persistFirstImage(page);
+			const doc = (await snapshot(page)).document;
+			if (!doc) throw new Error("Missing image draft");
+			doc.paragraphs[0].children.push({ type: "text", text: "x".repeat(20_000) });
+			const saved = page.waitForResponse(
+				(response) =>
+					response.url().endsWith("/persist-a/draft") &&
+					response.request().method() === "PUT" &&
+					response.ok(),
+			);
+			await loadDocument(page, doc);
+			await saved;
+			const release = await reloadWithLayoutHeld(page);
+			expect((await snapshot(page)).files).toEqual([stored[0].name]);
+			await waitImageCount(page, 0);
+			let posts = 0;
+			page.on("request", (request) => {
+				if (request.method() === "POST" && request.url().endsWith("/persist-a/messages")) posts++;
+			});
+			await page.click('[role="textbox"]');
+			await page.keyboard.type("One more detail");
+			expect((await snapshot(page)).document?.assets).toEqual([]);
+			await page.keyboard.press("Enter");
+			await settle(page);
+			expect(posts).toBe(0);
+			await page.click('aria/Send[role="button"]');
+			await settle(page);
+			expect(posts).toBe(0);
+			expect((await snapshot(page)).text).toBe("One more detail");
+			expect(
+				await page.evaluate(() => (window as unknown as FixtureWindow).fixture.storedAttachments()),
+			).toEqual(stored);
+			release(success);
+			await waitImageCount(page, 1);
+			expect((await snapshot(page)).document?.assets).toEqual(doc.assets);
+			const sent = page.waitForResponse((response) =>
+				response.url().endsWith("/persist-a/messages"),
+			);
+			await page.click('aria/Send[role="button"]');
+			const body = await (await sent).json();
+			expect(body.message).toContain("One more detail");
+			expect(body.images).toEqual([stored[0].bytes]);
+			expect(posts).toBe(1);
+			await waitStoredCount(page, 0);
+		} finally {
+			await closePersistentAttachments(page);
+		}
+	}, 20_000);
+}
+
+test("duplicating a leading image near the draft limit autosaves both occurrences and reloads exact references", async () => {
+	const page = await openPersistentAttachments();
+	try {
+		await persistFirstImage(page);
+		const doc = (await snapshot(page)).document;
+		if (!doc) throw new Error("Missing image draft");
+		doc.paragraphs[0].children.push(
+			{
+				type: "fileReference",
+				id: "ref-node",
+				reference: { id: "ref", deviceId: "local", label: "app.ts", path: "/work/app.ts" },
+			},
+			{ type: "text", text: "x".repeat(MAX_NARRATOR_DRAFT_CHARS - 30) },
+		);
+		await loadDocument(page, doc);
+		const saved = page.waitForResponse(
+			async (response) =>
+				response.url().endsWith("/persist-a/draft") &&
+				response.request().method() === "PUT" &&
+				response.ok() &&
+				(await response.json()).composerDocument?.paragraphs[0].children.length === 4,
+		);
+		await copyLeadingImage(page);
+		const draft = (await snapshot(page)).document;
+		if (!draft) throw new Error("Missing duplicated draft");
+		expect(composerDocumentText(draft).text.length).toBeGreaterThan(MAX_NARRATOR_DRAFT_CHARS);
+		const { text, fileReferences } = legacyComposerDocumentText(draft);
+		expect(text.length).toBeLessThanOrEqual(MAX_NARRATOR_DRAFT_CHARS);
+		expect(fileReferences[0].inputRange).toEqual([0, "#file:app.ts".length]);
+		const persisted = await (await saved).json();
+		expect(persisted.text).toBe(text);
+		expect(persisted.fileReferences).toEqual(fileReferences);
+		expect(persisted.composerDocument).toEqual(draft);
+		const release = await reloadWithLayoutHeld(page);
+		release(true);
+		await waitImageCount(page, 2);
+		const restored = await snapshot(page);
+		expect(restored.text).toBe(text);
+		expect(restored.document).toEqual(draft);
+		expect(restored.missing).toBe(false);
+	} finally {
+		await closePersistentAttachments(page);
+	}
+}, 20_000);
+
+for (const literal of ["", "keep [image #1: image.png] and \\[file #2: note.txt]"]) {
+	test(`bot room posts one upload without generated placeholders (${literal ? "typed look-alikes" : "images only"})`, async () => {
+		const page = await openPersistentAttachments();
+		try {
+			await page.evaluate(() =>
+				(window as unknown as FixtureWindow).fixture.switchToNarrator("bot-room"),
+			);
+			await page.waitForSelector('[data-narrator-composer="bot-chat:fixture-room"]');
+			await settle(page);
+			await page.evaluate(async () => {
+				const canvas = document.createElement("canvas");
+				canvas.width = canvas.height = 1;
+				const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve));
+				if (!png) throw new Error("Could not encode test image");
+				const transfer = new DataTransfer();
+				transfer.items.add(new File([png], "image.png", { type: "image/png" }));
+				document.querySelector('[role="textbox"]')?.dispatchEvent(
+					new ClipboardEvent("paste", {
+						bubbles: true,
+						cancelable: true,
+						clipboardData: transfer,
+					}),
+				);
+			});
+			await waitImageCount(page, 1);
+			await copyLeadingImage(page);
+			await page.keyboard.press("End");
+			if (literal) await page.keyboard.sendCharacter(literal);
+			await settle(page);
+			const posted = page.waitForRequest(
+				(request) =>
+					request.method() === "POST" &&
+					request.url().endsWith("/chat/rooms/fixture-room/messages"),
+			);
+			await page.click("button.mantine-Button-root");
+			expect(JSON.parse((await posted).postData() ?? "{}")).toEqual({
+				text: literal,
+				replyToMessageId: null,
+				attachmentIds: ["uploaded-image"],
+			});
+		} finally {
+			await closePersistentAttachments(page);
+		}
+	}, 15_000);
+}
 
 test("real IndexedDB draft images survive narrator remounts and a page reload with stable bytes and fresh URLs", async () => {
 	const page = await openPersistentAttachments();

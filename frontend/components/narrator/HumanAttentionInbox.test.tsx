@@ -1267,7 +1267,6 @@ test("Dashboard uses summaries only and Open inbox opens notification center pen
 			items: [],
 			nextCursor: null,
 			hasMore: false,
-			totalCount: 0,
 		}),
 	);
 	const permissions = track(spyOn(api, "getPendingPermissions"));

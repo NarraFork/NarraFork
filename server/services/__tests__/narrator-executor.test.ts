@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { ERROR_CATALOG, serializeCatalogErrorMessage } from "@shared/error-catalog";
 import type { AgentConfig, AgentEvent } from "../../lib/agent/types";
+import { DbBusyError } from "../../lib/db-busy";
 import { CriticalEventPersistenceError, type EventHandlerContext } from "../narrator-event-handler";
 import { executeAgentLoop } from "../narrator-executor";
 
@@ -602,6 +604,104 @@ describe("executeAgentLoop result handling", () => {
 				},
 			),
 		).rejects.toBe(failure);
+	});
+});
+
+describe("executeAgentLoop database lock contention", () => {
+	const statement = "UPDATE narrator_messages SET content_json = ? WHERE id = 'private-id'";
+
+	function lockFailure(): Error {
+		const driver = Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
+		return new Error(`Failed query: ${statement}\nparams: private-bind`, { cause: driver });
+	}
+
+	async function runWithFailingAssistant(failure: unknown) {
+		return executeAgentLoop(
+			{
+				config: makeConfig(new AbortController().signal),
+				userText: "",
+				history: { rows: [] },
+				eventContext: {} as EventHandlerContext,
+			},
+			{
+				eventSource: makeEventSource([
+					{ type: "assistant_message", text: "partial", toolUses: [] },
+					{ type: "done" },
+				]),
+				processEventFn: async () => {
+					throw failure;
+				},
+			},
+		).catch((error: unknown) => error);
+	}
+
+	test("the loop does not advance while an event's write is still retrying", async () => {
+		let pulled = 0;
+		let release!: () => void;
+		const writeDone = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		async function* source(): AsyncIterable<AgentEvent> {
+			pulled++;
+			yield { type: "assistant_message", text: "hi", toolUses: [] };
+			pulled++;
+			yield { type: "done" };
+		}
+		const pass = executeAgentLoop(
+			{
+				config: makeConfig(new AbortController().signal),
+				userText: "",
+				history: { rows: [] },
+				eventContext: {} as EventHandlerContext,
+			},
+			{
+				eventSource: source(),
+				processEventFn: async (event) => {
+					if (event.type === "assistant_message") await writeDone;
+					return null;
+				},
+			},
+		);
+		for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 1));
+		expect(pulled).toBe(1);
+		release();
+		const result = await pass;
+		expect(pulled).toBe(2);
+		expect(result.completedNaturally).toBe(true);
+	});
+
+	test("a raw lock error stops the run with DB_BUSY, not the driver text or the statement", async () => {
+		const outcome = await runWithFailingAssistant(lockFailure());
+		expect(outcome).toBeInstanceOf(CriticalEventPersistenceError);
+		const failure = outcome as CriticalEventPersistenceError;
+		expect(failure.messageCode).toBe("DB_BUSY");
+		expect(failure.message).toBe(
+			`Assistant content persistence barrier failed: ${ERROR_CATALOG.DB_BUSY.en}`,
+		);
+		const stored = serializeCatalogErrorMessage(failure);
+		expect(JSON.parse(stored)).toMatchObject({ type: "catalog_error", messageCode: "DB_BUSY" });
+		for (const text of ["locked", "Failed query", "private", "narrator_messages"])
+			expect(stored).not.toContain(text);
+	});
+
+	test("a spent retry budget (DbBusyError) stops the run with the same DB_BUSY message", async () => {
+		const outcome = await runWithFailingAssistant(
+			new DbBusyError({ operation: "appendPersistedMessage", cause: lockFailure() }),
+		);
+		expect(outcome).toBeInstanceOf(CriticalEventPersistenceError);
+		expect((outcome as CriticalEventPersistenceError).messageCode).toBe("DB_BUSY");
+		expect(serializeCatalogErrorMessage(outcome)).not.toContain("locked");
+	});
+
+	test("other persistence failures keep their diagnosis and no DB_BUSY code", async () => {
+		const outcome = await runWithFailingAssistant(
+			Object.assign(new Error("UNIQUE constraint failed: narrator_messages.id"), {
+				code: "SQLITE_CONSTRAINT_PRIMARYKEY",
+			}),
+		);
+		expect(outcome).toBeInstanceOf(CriticalEventPersistenceError);
+		expect((outcome as CriticalEventPersistenceError).messageCode).toBeUndefined();
+		expect((outcome as Error).message).toContain("UNIQUE constraint failed");
 	});
 });
 
