@@ -532,10 +532,10 @@ describe("host context_update rows", () => {
 		const msg = contextUpdate("Context updated: models, senders");
 		const [view, ...rest] = auxiliaryContentViews(msg);
 		expect(rest).toEqual([]);
-		expect(view).toMatchObject({ blockIndex: 1, sourceIndices: [0, 1], source: "context_update" });
+		expect(view).toMatchObject({ blockIndex: 0, sourceIndices: [0, 1], source: "context_update" });
 		const specs = adaptSegment({ kind: "message", msg }, { lod: 3, compactAuxiliaryContent: true });
 		expect(specs.map((spec) => spec.kind)).toEqual(["auxiliary-content"]);
-		expect(specs[0].key).toBe(auxiliaryContentKey(msg, 1));
+		expect(specs[0].key).toBe(auxiliaryContentKey(msg, 0));
 		expect(specs[0].data).toMatchObject({
 			toolName: "Context updated",
 			summary: "models, senders",
@@ -558,7 +558,7 @@ describe("host context_update rows", () => {
 			compactAuxiliaryContent: true,
 		});
 		const row = (trace.data as { items: Record<string, unknown>[] }).items[0];
-		expect(row.key).toBe(auxiliaryContentKey(msg, 1));
+		expect(row.key).toBe(auxiliaryContentKey(msg, 0));
 		expect(row.identity).toMatchObject({
 			messageId: "message",
 			auxiliary: true,

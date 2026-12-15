@@ -208,6 +208,9 @@ export function auxiliaryContentViews(
  * and the update block fold together. The full model text stays in the row's prefix snapshot
  * and is read on demand by the inspector. A row that shows as the current-tasks notice keeps
  * that notice instead.
+ *
+ * The row stands at the notice text's index: that is the block the selection index registers
+ * for the message, so a folded trace row resolves to an interaction (menu, inspector).
  */
 function contextUpdateProjection(
 	msg: AuxiliaryMessage,
@@ -218,13 +221,13 @@ function contextUpdateProjection(
 	const rows = blocks as readonly ContextUpdateBlockLike[];
 	const keys = contextUpdateKeys(rows);
 	if (!keys || hasContextUpdateTaskNotice(rows)) return null;
-	const blockIndex = blocks.findIndex((block) => block.type === "context_update");
-	if (blockIndex < 0 || (visible && !visible.has(blockIndex))) return null;
+	const updateIndex = blocks.findIndex((block) => block.type === "context_update");
 	const noticeIndex = blocks.findIndex((block) => block.type === "text");
+	if (noticeIndex < 0 || (visible && !visible.has(noticeIndex))) return null;
 	return {
-		block: { ...blocks[blockIndex], keys, text: text(blocks[noticeIndex]?.text) },
-		blockIndex,
-		sourceIndices: [noticeIndex, blockIndex].filter(
+		block: { ...blocks[updateIndex], keys, text: text(blocks[noticeIndex]?.text) },
+		blockIndex: noticeIndex,
+		sourceIndices: [noticeIndex, updateIndex].filter(
 			(index) => index >= 0 && (!visible || visible.has(index)),
 		),
 		source: "context_update",
