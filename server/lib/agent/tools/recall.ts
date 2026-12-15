@@ -1,6 +1,6 @@
 import { searchStore } from "../../../services/search/backend";
 import { globalStrategy, sanitizeQuery } from "../../../services/search/query";
-import type { RecallMessageRow } from "../../../services/search/types";
+import type { RecallMessageResult } from "../../../services/search/types";
 import { RECALL_LIMITS, type RecallSender } from "../../recall-contract";
 import type { ToolContext, ToolDefinition, ToolResult } from "../types";
 import { type RecallArguments, recallParameters } from "./recall-schema";
@@ -605,8 +605,8 @@ async function handleSearch(
 	const narratorId = targetNarratorIds.length === 1 ? targetNarratorIds[0] : null;
 	const groupedAll = input.group_by === "conversation" && targetNarratorIds.includes(null);
 	const fetchLimit = groupedAll ? RECALL_LIMITS.maxResults + 1 : limit + 1;
-	const lists: { query: string; rows: RecallMessageRow[] }[] = [];
-	const queryCache = new Map<string, RecallMessageRow[]>();
+	const lists: { query: string; rows: RecallMessageResult }[] = [];
+	const queryCache = new Map<string, RecallMessageResult>();
 	for (const query of queries) {
 		signal.throwIfAborted();
 		const text = sanitizeQuery(query);
@@ -738,6 +738,16 @@ async function handleSearch(
 		lines.push(
 			"More matches exist. Narrow query/sender_kinds/roles/origins/time, or browse a matching conversation with read_conversation.",
 		);
+	const scanTruncated = lists.some((entry) => entry.rows.scanTruncated);
+	const unranked = lists.some((entry) => entry.rows.unranked);
+	if (scanTruncated)
+		lines.push(
+			`Search bound reached: only the ${input.sort === "oldest" ? "oldest" : "newest"} part of a conversation's matches (or, for terms under 3 characters, of its messages) was examined. Use longer or more specific keywords, a time range, or read_conversation to reach the rest.`,
+		);
+	if (unranked)
+		lines.push(
+			"A keyword is too common to rank by relevance cheaply; those matches are listed newest first.",
+		);
 	return {
 		output: lines.join("\n"),
 		title: `Recall: ${queries.length === 1 ? queries[0] : `${queries.length} alternatives`}`,
@@ -746,6 +756,8 @@ async function handleSearch(
 			...(queries.length === 1 ? { query: queries[0] } : { queries }),
 			results,
 			hasMore,
+			...(scanTruncated ? { scanTruncated } : {}),
+			...(unranked ? { unranked } : {}),
 			limit,
 			narratorId,
 			...(input.narrator_ids?.length ? { narratorIds: targetNarratorIds } : {}),

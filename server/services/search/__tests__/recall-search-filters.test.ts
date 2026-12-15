@@ -481,7 +481,19 @@ test("scoped lineage and effective-refs CTE both execute in the SQLite Worker wi
 	expect(statements).toHaveLength(2);
 	expect(statements[0]).toContain("WITH RECURSIVE lineage");
 	expect(statements[1]).toContain("effective_recall_refs AS");
-	expect(statements[1]).toContain("recall_query_result AS (WITH hits AS");
+	expect(statements[1]).toContain("recall_query_result AS (WITH probe AS MATERIALIZED");
+	// Candidates come from the block index (inside the scope's rowid span when the query is
+	// common), each checked against the lineage's refs; nothing walks
+	// block payloads or tool outputs to select rows.
+	const candidates = statements[1].slice(
+		statements[1].indexOf("cand AS"),
+		statements[1].indexOf("scanned AS"),
+	);
+	expect(candidates).toContain("narrator_blocks_fts MATCH ?");
+	expect(candidates).toContain("ELSE (SELECT lo FROM span) END");
+	expect(candidates).toContain("JOIN narrator_message_refs rr ON rr.narrator_id = rs.narrator_id");
+	expect(statements[1]).not.toContain("json_tree");
+	expect(candidates).not.toContain("output_json");
 	expect(statements[1]).toContain("recall_lineage_guard.valid AS recall_lineage_valid");
 	controller.abort();
 	await expect(

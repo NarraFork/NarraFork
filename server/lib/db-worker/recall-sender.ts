@@ -11,8 +11,15 @@ export interface RecallSenderRow {
 	isSegmentCompact?: boolean;
 }
 
-const SEGMENT_COMPACT_SQL =
-	"EXISTS (SELECT 1 FROM narrator_message_refs scr WHERE scr.segment_compact_id = m.id)";
+/**
+ * Whether the message aliased `alias` is a segment-compact marker (some ref is hidden by it).
+ * Projections select it so a marker is reported as `system`, as the sender filters treat it.
+ */
+export function segmentCompactSql(alias = "m"): string {
+	return `EXISTS (SELECT 1 FROM narrator_message_refs scr WHERE scr.segment_compact_id = ${alias}.id)`;
+}
+
+const SEGMENT_COMPACT_SQL = segmentCompactSql("m");
 const HUMAN_SQL = `(m.role = 'user' AND coalesce(m.origin, 'user') = 'user' AND NOT ${SEGMENT_COMPACT_SQL})`;
 const AGENT_SQL = "(m.role = 'assistant' OR coalesce(m.origin, '') = 'assistant')";
 const SYSTEM_SQL = `(NOT ${HUMAN_SQL} AND NOT ${AGENT_SQL})`;

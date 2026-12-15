@@ -472,6 +472,17 @@ export interface RecallMessageRow {
 	snippet: string;
 }
 
+/**
+ * Recall's search rows. `scanTruncated` says a scoped search reached its examination bound
+ * (index candidates, or refs on the substring path), so matches beyond it were not seen;
+ * `unranked` says a relevance sort fell back to newest first because a term is too common
+ * index-wide to rank cheaply.
+ */
+export type RecallMessageResult = RecallMessageRow[] & {
+	scanTruncated?: boolean;
+	unranked?: boolean;
+};
+
 export interface KnowledgeSearchRow {
 	id: string;
 	/** Standalone rows use this id with KnowledgeRead, never a global entry id. */

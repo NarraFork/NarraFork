@@ -726,7 +726,7 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	// second backend implements the same `SearchStore` contract and this file stops being the
 	// answer. `search-service.ts`, `knowledge-service.ts` and the Recall tool used to carry these
 	// four capabilities between them; they no longer do.
-	"server/services/search/sqlite-store.ts": ["rowid", "fts5", "json1"],
+	"server/services/search/sqlite-store.ts": ["rowid", "fts5"],
 	"server/services/snapshot-capture-receipts.ts": ["nativeClient", "pragma"],
 	"server/services/storage-scan-queries.ts": [
 		"driver",
