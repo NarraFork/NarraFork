@@ -1,0 +1,63 @@
+import { describe, expect, test } from "bun:test";
+import {
+	createVListInteractionState,
+	isTraceRowExpanded,
+	isVListTextExpanded,
+} from "./vlist-interaction-state";
+import { findFoldedTextJumpRow, openFoldedTextJumpRow } from "./vlist-round-fold-jump";
+
+function trace(rows: { key: string; bodyText?: string; messageId?: string }[]) {
+	return {
+		spec: {
+			key: "fold",
+			kind: "activity-trace",
+			data: {
+				items: rows.map((row) => ({
+					key: row.key,
+					bodyText: row.bodyText ?? null,
+					...(row.messageId ? { textSource: { messageId: row.messageId } } : {}),
+				})),
+			},
+		},
+	};
+}
+
+describe("search jump into a finished round's folded text", () => {
+	const items = [
+		{ spec: { key: "msg-a2", kind: "markdown", data: "Final reply." } },
+		trace([
+			{ key: "r-1", bodyText: "thinking about the config" },
+			{ key: "text-a1-b0", bodyText: "First I will read the config.", messageId: "a1" },
+			{ key: "text-a1-b1", bodyText: "Then I will patch src/config.ts.", messageId: "a1" },
+		]),
+	];
+
+	test("finds the folded row whose text shows the match", () => {
+		expect(findFoldedTextJumpRow(items, ["a1"], "patch src/config.ts")).toEqual({
+			traceKey: "fold",
+			rowKey: "text-a1-b1",
+			rowIndex: 2,
+			rowCount: 3,
+		});
+	});
+
+	test("leaves the ordinary jump alone without a needle, another message, or no match", () => {
+		expect(findFoldedTextJumpRow(items, ["a1"], undefined)).toBeNull();
+		expect(findFoldedTextJumpRow(items, ["a2"], "Final reply")).toBeNull();
+		// Reasoning rows carry no text source, so a match there is not a folded text hit.
+		expect(findFoldedTextJumpRow(items, ["a1"], "thinking about")).toBeNull();
+	});
+
+	test("opens the trace, the row and its full body, and the earlier range when needed", () => {
+		const target = { traceKey: "fold", rowKey: "text-a1-b0", rowIndex: 0, rowCount: 12 };
+		const next = openFoldedTextJumpRow(createVListInteractionState(1), target, items[1]?.spec);
+		expect(next.expanded.get("fold")).toBe(true);
+		expect(next.showEarlier.has("fold")).toBe(true);
+		expect(isTraceRowExpanded(next, "fold", "text-a1-b0")).toBe(true);
+		expect(isVListTextExpanded(next, "fold", "text-a1-b0")).toBe(true);
+		// Opening again changes nothing (never toggles a fold shut).
+		const again = openFoldedTextJumpRow(next, target, items[1]?.spec);
+		expect(isTraceRowExpanded(again, "fold", "text-a1-b0")).toBe(true);
+		expect(again.showEarlier.has("fold")).toBe(true);
+	});
+});

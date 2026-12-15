@@ -36,6 +36,7 @@
 
 import { useTraceRowShimmerKind } from "@frontend/hooks/useTraceRowShimmerKind";
 import { splitTraceRowTitle } from "@frontend/lib/trace-row-title";
+import { normalizeFileReferenceContext } from "@shared/file-reference-context";
 import type { ReasoningTranslationEvidence } from "@shared/pretext-layout/reasoning-translation-sources";
 import { type ToolShimmerKind, TRACE_SHIMMER_CLASS } from "@shared/tool-shimmer";
 import {
@@ -48,6 +49,7 @@ import {
 } from "@tabler/icons-react";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import "../vlist-markdown.css";
+import { FileReferenceScopeProvider } from "../../composer/FileReferenceScope";
 import { TOOL_HEADER_SELECT_ATTR } from "../../message/MessageSelectionCtx";
 import {
 	CARD_HEADER_INNER_ICON,
@@ -1053,6 +1055,20 @@ function TraceRowView({
 	 * geometry independent of the interaction wrapper, which grows a `transform`
 	 * (and thus a containing block of its own) the moment a swipe starts.
 	 */
+	const bodyPreview = row.body ? (
+		<RenderTextPreview
+			textPreviewLabels={textPreviewLabels}
+			onToggleTextExpanded={onToggleTextExpanded}
+			bodyKey={row.key ?? String(row.itemIndex)}
+			measured={row.body}
+			onUnknownHeight={onBodyUnknownHeight}
+			animateStreaming={animateStreaming}
+			sealOnMount
+			animKeyBase={animKeyBase}
+			animScope={animScope}
+		/>
+	) : null;
+
 	const rowBody = (
 		// `overflow: hidden` so the drill-down can be animated CLOSED. The fold controller
 		// animates this block's `height` from the card's down to the summary row's (see
@@ -1095,17 +1111,25 @@ function TraceRowView({
 					}}
 				>
 					{translationSource ? <ReasoningTranslationIndicator target={translationSource} /> : null}
-					<RenderTextPreview
-						textPreviewLabels={textPreviewLabels}
-						onToggleTextExpanded={onToggleTextExpanded}
-						bodyKey={row.key ?? String(row.itemIndex)}
-						measured={row.body}
-						onUnknownHeight={onBodyUnknownHeight}
-						animateStreaming={animateStreaming}
-						sealOnMount
-						animKeyBase={animKeyBase}
-						animScope={animScope}
-					/>
+					{row.textSource ? (
+						// Folded assistant text (L1 round fold) renders the same Markdown a
+						// standalone text row does, so it gets the same two scopes: the owning
+						// message for a quote taken from it (the trace's own message-id
+						// ancestor is its FIRST message, not necessarily this one), and the
+						// file-reference context captured with the block, never the current
+						// workspace. Both height-neutral.
+						<div data-message-id={row.textSource.messageId}>
+							<FileReferenceScopeProvider
+								value={{
+									context: normalizeFileReferenceContext(row.textSource.fileReferenceContext),
+								}}
+							>
+								{bodyPreview}
+							</FileReferenceScopeProvider>
+						</div>
+					) : (
+						bodyPreview
+					)}
 				</div>
 			) : null}
 

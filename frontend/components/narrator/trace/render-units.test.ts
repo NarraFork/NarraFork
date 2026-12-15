@@ -408,40 +408,40 @@ describe("communication remains chronological conversation content", () => {
 		return msg;
 	}
 
-	test.each([
-		true,
-		false,
-	])("communication handoff deduplicates across boundaries (fold=%s)", (enabled) => {
-		const persisted = communicationMessage("persisted");
-		const live = communicationMessage("__streaming__", "running");
-		for (const messages of [
-			[persisted, userMessage("boundary"), live],
-			[live, userMessage("boundary"), persisted],
-		]) {
-			const units = groupRenderUnits(segmentMessages(messages), enabled);
+	test.each([true, false])(
+		"communication handoff deduplicates across boundaries (fold=%s)",
+		(enabled) => {
+			const persisted = communicationMessage("persisted");
+			const live = communicationMessage("__streaming__", "running");
+			for (const messages of [
+				[persisted, userMessage("boundary"), live],
+				[live, userMessage("boundary"), persisted],
+			]) {
+				const units = groupRenderUnits(segmentMessages(messages), enabled);
+				const tools = units.flatMap((unit) =>
+					unit.kind === "segment" && unit.seg.kind === "tool-run" ? unit.seg.items : [],
+				);
+				expect(tools).toHaveLength(1);
+				expect(tools[0]?.msg.id).toBe("persisted");
+				expect(tools[0]?.tc.status).toBe("success");
+				expect(units.some((unit) => unit.kind === "activity")).toBe(false);
+			}
+		},
+	);
+
+	test.each([true, false])(
+		"persisted retries are not mistaken for live twins (fold=%s)",
+		(enabled) => {
+			const units = groupRenderUnits(
+				segmentMessages([communicationMessage("retry-one"), communicationMessage("retry-two")]),
+				enabled,
+			);
 			const tools = units.flatMap((unit) =>
 				unit.kind === "segment" && unit.seg.kind === "tool-run" ? unit.seg.items : [],
 			);
-			expect(tools).toHaveLength(1);
-			expect(tools[0]?.msg.id).toBe("persisted");
-			expect(tools[0]?.tc.status).toBe("success");
-			expect(units.some((unit) => unit.kind === "activity")).toBe(false);
-		}
-	});
-
-	test.each([
-		true,
-		false,
-	])("persisted retries are not mistaken for live twins (fold=%s)", (enabled) => {
-		const units = groupRenderUnits(
-			segmentMessages([communicationMessage("retry-one"), communicationMessage("retry-two")]),
-			enabled,
-		);
-		const tools = units.flatMap((unit) =>
-			unit.kind === "segment" && unit.seg.kind === "tool-run" ? unit.seg.items : [],
-		);
-		expect(tools.map((item) => item.msg.id)).toEqual(["retry-one", "retry-two"]);
-	});
+			expect(tools.map((item) => item.msg.id)).toEqual(["retry-one", "retry-two"]);
+		},
+	);
 
 	test("mixed completed tool groups exempt only Send and TeamStatus send/broadcast", () => {
 		const items = toolRunItems(["success", "success", "success", "success", "success", "success"]);
@@ -1086,6 +1086,45 @@ describe("L1 finished-round fold", () => {
 			"msg:u2",
 			"activity[reasoning,tool]",
 			"msg:a4",
+		]);
+	});
+
+	test("folds each text block as its own row", () => {
+		const twoBlocks = rowWithElements(
+			{
+				id: "a1",
+				narratorId: "narrator-1",
+				parentToolUseId: null,
+				role: "assistant",
+				contentText: null,
+				toolCalls: [{ id: "call-t1", toolUseId: "t1", toolName: "Read", status: "success" }],
+				createdAt: "2026-07-19T00:00:10.000Z",
+			},
+			[
+				{ type: "text", text: "First note." },
+				{ type: "text", text: "Second note." },
+				{ type: "tool_use", id: "t1", name: "Read", input: { file_path: "a.ts" } },
+			],
+		) as NarratorMsg;
+		const units = groupRenderUnits(
+			segmentMessages([
+				userAt("u1", "2026-07-19T00:00:00.000Z"),
+				twoBlocks,
+				assistantText("a2", "All done.", "2026-07-19T00:01:05.000Z"),
+				userAt("u2", "2026-07-19T00:02:00.000Z"),
+			]),
+			true,
+			{ foldFinishedRounds: true },
+		);
+		const fold = units.find((unit) => unit.kind === "activity");
+		if (fold?.kind !== "activity") throw new Error("expected the round fold");
+		expect(
+			fold.items
+				.filter((item) => item.kind === "text")
+				.map((item) => [item.blockIndex, item.kind === "text" ? item.text : ""]),
+		).toEqual([
+			[0, "First note."],
+			[1, "Second note."],
 		]);
 	});
 

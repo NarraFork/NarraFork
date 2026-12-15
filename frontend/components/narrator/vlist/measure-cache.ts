@@ -620,6 +620,12 @@ function traceRevision(d: Record<string, unknown>): string {
 		const body = typeof r.bodyText === "string" ? r.bodyText : r.body;
 		if (typeof body === "string") rev += `|tb:${textSignature(body)}`;
 		if (r.sourceRanges === true) rev += "|tsr:1";
+		// A folded text row's scopes are height-neutral but PAINTED from the cached
+		// payload (the body's file links resolve against the captured context).
+		if (r.textSource != null && typeof r.textSource === "object") {
+			const source = r.textSource as { messageId?: unknown; fileReferenceContext?: unknown };
+			rev += `|tfs:${JSON.stringify([source.messageId ?? null, source.fileReferenceContext ?? null])}`;
+		}
 		if (r.shimmer === true) rev += "|tw:1";
 		// A DRILLED-IN row nests a whole tool card, so the trace's height now depends
 		// on that card's own height-bearing fields. `opts.expandedIndices` only tells

@@ -23,7 +23,6 @@ function items(status = "success"): AdapterActivityInput[] {
 			kind: "text",
 			msg: textMsg,
 			blockIndex: 1,
-			blockIndices: [1],
 			text: "## Plan\n\nLet me check the **file** first.\n\nMore detail.",
 		},
 		{
@@ -61,6 +60,38 @@ describe("L1 round fold adapter", () => {
 			iconColor: "blue",
 			unitId: "text-a1-b1",
 			bodyText: "## Plan\n\nLet me check the **file** first.\n\nMore detail.",
+		});
+	});
+
+	test("renders the block itself: citations projected, message and file scope kept", () => {
+		const cited = assistant("a3", [
+			{
+				type: "text",
+				text: "结论",
+				citations: [{ startIndex: 2, endIndex: 2, sources: [{ url: "https://a.test" }] }],
+				fileReferenceContext: { deviceId: "dev", cwd: "/repo-a" },
+			},
+			{ type: "text", text: "no provenance" },
+		]);
+		const spec = adaptActivityUnit(
+			[
+				{ kind: "text", msg: cited, blockIndex: 0, text: "结论" },
+				{ kind: "text", msg: cited, blockIndex: 1, text: "no provenance" },
+			],
+			"fold",
+			{ lod: 1 },
+			{},
+		);
+		const rows = (spec.data as TraceData).items;
+		expect(rows[0]).toMatchObject({
+			key: "text-a3-b0",
+			bodyText: "结论[1](<https://a.test>)",
+			textSource: { messageId: "a3", fileReferenceContext: { deviceId: "dev", cwd: "/repo-a" } },
+		});
+		// Missing provenance is an explicit null, never the current workspace.
+		expect(rows[1]).toMatchObject({
+			key: "text-a3-b1",
+			textSource: { messageId: "a3", fileReferenceContext: null },
 		});
 	});
 

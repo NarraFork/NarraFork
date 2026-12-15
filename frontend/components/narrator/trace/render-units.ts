@@ -102,26 +102,24 @@ export interface ActivityAuxiliaryInput {
 }
 
 /**
- * One stretch of assistant TEXT folded into a finished round at L1 (see
+ * One assistant TEXT block folded into a finished round at L1 (see
  * `groupRenderUnits`' `foldFinishedRounds`). Only plain text blocks fold this way;
  * any other visible content (images, files, search results) keeps its place.
+ *
+ * One row per SOURCE block, never a join of several: each block carries its own
+ * citations (offsets relative to that block) and its own captured file-reference
+ * context, and the adapter renders the row from the block itself.
  */
 export interface ActivityTextInput {
 	kind: "text";
 	msg: NarratorMsg;
-	/** First block of the stretch — the row's identity. */
 	blockIndex: number;
-	/** Every text block of the stretch, in source order. */
-	blockIndices: number[];
-	/** The stretch's text, blocks joined by a blank line. */
+	/** The block's raw text (the adapter projects citations from the block). */
 	text: string;
 }
 
 export type ActivityInput =
-	| ActivityReasoningInput
-	| ActivityToolInput
-	| ActivityAuxiliaryInput
-	| ActivityTextInput;
+	ActivityReasoningInput | ActivityToolInput | ActivityAuxiliaryInput | ActivityTextInput;
 
 /**
  * Marks an activity unit as the L1 fold of one FINISHED round: everything between
@@ -457,31 +455,25 @@ function toolItemsFromToolRunSegment(
 	}));
 }
 
-/** Text-only content parts fold into a finished round; anything else stays visible. */
-function textItemFromContentPart(
+/**
+ * Text-only content parts fold into a finished round, one row per text block;
+ * anything else stays visible (null).
+ */
+function textItemsFromContentPart(
 	segment: Extract<RenderSegment, { kind: "message" }>,
-): ActivityTextInput | null {
+): ActivityTextInput[] | null {
 	if (segment.msg.role !== "assistant") return null;
 	const blocks = messageBody(segment.msg);
 	const indices = segment.visibleBlockIndices ?? blocks.map((_, i) => i);
-	const texts: string[] = [];
-	const blockIndices: number[] = [];
+	const items: ActivityTextInput[] = [];
 	for (const blockIndex of indices) {
 		const block = blocks[blockIndex];
 		if (!block || block.type !== "text") return null;
 		const text = typeof block.text === "string" ? block.text : "";
 		if (text.trim().length === 0) continue;
-		texts.push(text);
-		blockIndices.push(blockIndex);
+		items.push({ kind: "text", msg: segment.msg, blockIndex, text });
 	}
-	if (blockIndices.length === 0) return null;
-	return {
-		kind: "text",
-		msg: segment.msg,
-		blockIndex: blockIndices[0] as number,
-		blockIndices,
-		text: texts.join("\n\n"),
-	};
+	return items.length > 0 ? items : null;
 }
 
 /**
@@ -774,10 +766,10 @@ export function groupRenderUnits(
 						// the process. The final reply, and any non-text content, stays.
 						const isFinalReply =
 							roundPlan?.finalSegment.get(round) === segIndex && partIndex === lastContentPart;
-						const textItem =
-							foldingRound && !isFinalReply ? textItemFromContentPart(part.segment) : null;
-						if (textItem) {
-							absorb([textItem], [seg.msg], part.segment);
+						const textItems =
+							foldingRound && !isFinalReply ? textItemsFromContentPart(part.segment) : null;
+						if (textItems) {
+							absorb(textItems, [seg.msg], part.segment);
 							continue;
 						}
 						flush();

@@ -25,7 +25,11 @@ import {
 	limitCommunicationPreview,
 	shouldShowCommunicationBubble,
 } from "../communication-tool";
-import { type FileReference, fileReferenceDisplay } from "../file-reference";
+import {
+	type FileReference,
+	type FileReferenceContext,
+	fileReferenceDisplay,
+} from "../file-reference";
 import { normalizeFileReferenceContext } from "../file-reference-context";
 import { knowledgeExcerpt } from "../knowledge-excerpt";
 import { isSubagentModelInheritance } from "../model-inheritance";
@@ -618,7 +622,7 @@ export type AdapterActivityInput =
 			kind: "text";
 			msg: AdapterMessage;
 			blockIndex: number;
-			blockIndices: number[];
+			/** Raw block text; the row renders the block itself (citations projected). */
 			text: string;
 	  }
 	| {
@@ -709,7 +713,23 @@ export interface AdapterTraceRowIdentity {
 	toolDetailRef?: AdapterToolDetailRef;
 }
 
+/**
+ * Where a folded assistant-text row's body came from (L1 round fold only).
+ *
+ * Render-only and height-neutral. The body is the same Markdown a standalone text
+ * row renders, so it needs the same two scopes: the owning message id, which a
+ * quote taken from the body anchors to, and the file-reference context captured
+ * with the block, which its relative file links resolve against. Missing
+ * provenance is an explicit null, never the live narrator's current workspace.
+ */
+export interface AdapterTraceTextSource {
+	messageId?: string;
+	fileReferenceContext: FileReferenceContext | null;
+}
+
 interface AdapterTraceItem {
+	/** Folded assistant text only — see `AdapterTraceTextSource`. */
+	textSource?: AdapterTraceTextSource;
 	contentRole?: "auxiliary";
 	sourceStatus?: string | null;
 	title: string;
@@ -5851,9 +5871,11 @@ function adaptActivityItems(
 			// message id is final and safe to key on.
 			textCount++;
 			const rowKey = `text-${item.msg.id ?? "msg"}-b${item.blockIndex}`;
-			const bodyLifecycleId = contentBlockLifecycleId(
-				messageBody(item.msg)[item.blockIndex] as AdapterContentBlock | undefined,
-			);
+			const block = messageBody(item.msg)[item.blockIndex] as AdapterContentBlock | undefined;
+			const bodyLifecycleId = contentBlockLifecycleId(block);
+			// The standalone row's body, not the raw string: citations projected into
+			// Markdown links exactly as `markdownData` does for the L2+ text row.
+			const bodyText = block ? markdownData(block) || item.text : item.text;
 			if (bodyLifecycleId) {
 				textBodyPreferences[rowKey] = {
 					specKey: textExpansionStateKey(traceKey, bodyLifecycleId),
@@ -5867,7 +5889,11 @@ function adaptActivityItems(
 				iconColor: "blue",
 				key: rowKey,
 				unitId: rowKey,
-				bodyText: item.text,
+				bodyText,
+				textSource: {
+					...(item.msg.id ? { messageId: item.msg.id } : {}),
+					fileReferenceContext: normalizeFileReferenceContext(block?.fileReferenceContext),
+				},
 			});
 			continue;
 		}
