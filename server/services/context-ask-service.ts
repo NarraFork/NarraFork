@@ -1,4 +1,7 @@
 import { normalizeLocale } from "@shared/i18n-locales";
+import { eq } from "drizzle-orm";
+import { db } from "../db";
+import { narrators, users } from "../db/schema";
 import { summaryGenerate } from "../lib/agent";
 import {
 	type CachedPrefixAnchorExpectation,
@@ -12,7 +15,9 @@ import { estimateTokens } from "../lib/agent/estimate-tokens";
 import { generateId, generateShortId } from "../lib/id";
 import { logger } from "../lib/logger";
 import { getPrompt } from "../lib/prompts/core";
+import { executionPrincipalOf } from "../lib/runtime-source";
 import { getSummaryModelContextWindow, resolveEffectiveModel } from "../lib/settings/provider";
+import type { NarratorPrincipal } from "./narrator-acl";
 import type { ContextAskMessageSnapshot } from "./narrator-messages";
 import { narratorService } from "./narrator-service";
 import { activeNarrators } from "./narrator-session-state";
@@ -297,6 +302,51 @@ function resolvePrimaryAnchorExpectation(target: {
 	return { ...identity, contextSummary: target.contextSummary ?? null };
 }
 
+async function principalFor(userId: string): Promise<NarratorPrincipal | null> {
+	const user = await db.query.users.findFirst({
+		where: eq(users.id, userId),
+		columns: { id: true, role: true },
+	});
+	return user ? { userId: user.id, isAdmin: user.role === "admin" } : null;
+}
+
+/**
+ * Whether ContextBrief may replay the target's frozen primary-model request.
+ *
+ * Read access (what ContextBrief's target authorization grants) only covers persisted
+ * messages. Replaying the frozen request sends the target's system prompt, tools and
+ * history with the target's adapter and credential, so it follows ModelTrace's rule
+ * for the same anchor ({@link requireReadWriteAccess}): write and read on the target.
+ * Both the caller's execution principal and the user the request is billed to must
+ * hold it. ModelTrace has no separate credential-owner rule, so neither does this.
+ */
+async function canReplayTargetPrefix(
+	callerNarratorId: string,
+	targetNarratorId: string,
+	userId: string | null | undefined,
+): Promise<boolean> {
+	try {
+		const caller = await db.query.narrators.findFirst({
+			where: eq(narrators.id, callerNarratorId),
+			columns: { ownerUserId: true, runtimeRegistrationJson: true },
+		});
+		const userIds = new Set<string>();
+		const execution = caller ? executionPrincipalOf(caller)?.userId : null;
+		if (execution) userIds.add(execution);
+		if (userId) userIds.add(userId);
+		if (userIds.size === 0) return false;
+		const { requireReadWriteAccess } = await import("./modeltrace-service");
+		for (const id of userIds) {
+			const principal = await principalFor(id);
+			if (!principal) return false;
+			await requireReadWriteAccess(targetNarratorId, principal);
+		}
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 export interface StartAsyncContextBriefInput {
 	callerNarratorId: string;
 	target: {
@@ -393,6 +443,7 @@ export const contextAskService = {
 		narratorId: string,
 	) => CachedPrefixForkAnchor | undefined,
 	_runCachedPrefixFork: runCachedPrefixFork,
+	_canReplayTargetPrefix: canReplayTargetPrefix,
 
 	async _tryPrimaryCached(options: {
 		input: ContextAskInput;
@@ -406,6 +457,10 @@ export const contextAskService = {
 		if (!expectation) return null;
 		const anchor = this._getCachedPrefixAnchor(target.id);
 		if (!isCachedPrefixAnchorUsable(anchor, expectation)) return null;
+		// Without write+read on the target, only the persisted messages may be read.
+		if (!(await this._canReplayTargetPrefix(input.callerNarratorId, target.id, input.userId))) {
+			return null;
+		}
 		// Everything persisted after the anchor's last message; `null` means that message
 		// left the bounded post-compaction snapshot (compacted, reverted, deleted or older
 		// than the window), so the prefix cannot be extended faithfully.

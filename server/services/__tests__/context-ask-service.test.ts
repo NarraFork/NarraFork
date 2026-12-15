@@ -1,4 +1,7 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, test } from "bun:test";
+import { eq, inArray } from "drizzle-orm";
+import { db } from "../../db";
+import { aclGrants, narrators, users } from "../../db/schema";
 import {
 	CONTEXT_ASK_MAX_CONCURRENCY,
 	CONTEXT_ASK_MAX_OUTPUT_CHARS,
@@ -11,10 +14,11 @@ const originalGetById = narratorService.getById;
 const originalGetSnapshot = narratorService.getContextAskHistorySnapshot;
 const originalGenerate = contextAskService._generate;
 const originalGetCachedPrefixAnchor = contextAskService._getCachedPrefixAnchor;
+const originalCanReplayTargetPrefix = contextAskService._canReplayTargetPrefix;
 
-function makeTarget(contextSummary: string | null = null) {
+function makeTarget(contextSummary: string | null = null, id = "child-1") {
 	return {
-		id: "child-1",
+		id,
 		title: "Worker",
 		status: "working",
 		variant: "explore",
@@ -49,7 +53,13 @@ function makeMessage(seq: number, contentText: string) {
 	};
 }
 
+beforeEach(() => {
+	// Replay authorization has its own tests below; the rest exercise the fork itself.
+	contextAskService._canReplayTargetPrefix = mock(async () => true);
+});
+
 afterEach(() => {
+	contextAskService._canReplayTargetPrefix = originalCanReplayTargetPrefix;
 	narratorService.getById = originalGetById;
 	narratorService.getContextAskHistorySnapshot = originalGetSnapshot;
 	contextAskService._generate = originalGenerate;
@@ -477,5 +487,141 @@ describe("contextAskService", () => {
 		});
 		expect(stale.executionMode).toBe("summary_model");
 		expect(stale.answer).toBe("Fallback after missing anchor id");
+	});
+});
+
+describe("ContextBrief primary_cached replay authorization", () => {
+	const suffix = Date.now().toString(36);
+	const callerUser = `brief-caller-user-${suffix}`;
+	const otherUser = `brief-other-user-${suffix}`;
+	const callerId = `brief-caller-${suffix}`;
+	const ownedTargetId = `brief-owned-${suffix}`;
+	const foreignTargetId = `brief-foreign-${suffix}`;
+	const ids = [callerId, ownedTargetId, foreignTargetId];
+
+	beforeAll(async () => {
+		const now = new Date().toISOString();
+		await db.insert(users).values(
+			[callerUser, otherUser].map((id) => ({
+				id,
+				username: id,
+				passwordHash: "unused",
+				role: "user" as const,
+				createdAt: now,
+			})),
+		);
+		await db.insert(narrators).values([
+			{ id: callerId, title: "Caller", ownerUserId: callerUser, createdAt: now, updatedAt: now },
+			{
+				id: ownedTargetId,
+				title: "Owned",
+				ownerUserId: callerUser,
+				createdAt: now,
+				updatedAt: now,
+			},
+			{
+				id: foreignTargetId,
+				title: "Foreign",
+				ownerUserId: otherUser,
+				visibility: "private",
+				createdAt: now,
+				updatedAt: now,
+			},
+		]);
+		// Read is enough for ContextBrief to read persisted messages, not to replay.
+		await db.insert(aclGrants).values({
+			id: `brief-grant-${suffix}`,
+			principalType: "user",
+			principalId: callerUser,
+			scopeType: "narrator",
+			scopeId: foreignTargetId,
+			capability: "read",
+			createdAt: now,
+		});
+	});
+
+	afterAll(async () => {
+		await db.delete(aclGrants).where(eq(aclGrants.scopeId, foreignTargetId));
+		await db.delete(narrators).where(inArray(narrators.id, ids));
+		await db.delete(users).where(inArray(users.id, [callerUser, otherUser]));
+	});
+
+	function useAnchor(chat: (params: Record<string, unknown>) => AsyncGenerator<{ text?: string }>) {
+		contextAskService._getCachedPrefixAnchor = mock(() => ({
+			adapter: {
+				supportsDiagnosticFork: () => true,
+				isDiagnosticConnectionCurrent: () => true,
+				chat,
+			} as never,
+			provider: "anthropic",
+			credentialId: "target-credential",
+			capturedAt: Date.now(),
+			contextSummary: null,
+			lastMessageId: "m-1",
+			params: {
+				conversationId: "conv-target",
+				stickySessionKey: "target",
+				content: "prev",
+				model: "claude-sonnet-4-6",
+				cwd: "/tmp",
+				history: [],
+				tools: [],
+				toolResults: [],
+			},
+		}));
+	}
+
+	test("replays the target's prefix when the caller's user may write and read it", async () => {
+		contextAskService._canReplayTargetPrefix = originalCanReplayTargetPrefix;
+		narratorService.getById = mock(async () => makeTarget(null, ownedTargetId));
+		narratorService.getContextAskHistorySnapshot = mock(async () =>
+			makeSnapshot([makeMessage(1, "cached"), makeMessage(2, "delta")]),
+		);
+		const chat = mock(async function* () {
+			yield { text: "Primary brief." };
+		});
+		useAnchor(chat);
+		contextAskService._generate = mock(async () => ({ text: "summary" }));
+		const result = await contextAskService.ask({
+			callerNarratorId: callerId,
+			targetNarratorId: ownedTargetId,
+			userId: callerUser,
+		});
+		expect(result.executionMode).toBe("primary_cached");
+		expect(chat).toHaveBeenCalledTimes(1);
+	});
+
+	test("falls back to summary_model when the caller's user may only read the target", async () => {
+		contextAskService._canReplayTargetPrefix = originalCanReplayTargetPrefix;
+		narratorService.getById = mock(async () => makeTarget(null, foreignTargetId));
+		narratorService.getContextAskHistorySnapshot = mock(async () =>
+			makeSnapshot([makeMessage(1, "cached"), makeMessage(2, "delta")]),
+		);
+		const chat = mock(async function* () {
+			yield { text: "must not replay" };
+		});
+		useAnchor(chat);
+		contextAskService._generate = mock(async () => ({ text: "Summary-model brief" }));
+		const result = await contextAskService.ask({
+			callerNarratorId: callerId,
+			targetNarratorId: foreignTargetId,
+			userId: callerUser,
+		});
+		expect(result.executionMode).toBe("summary_model");
+		expect(result.answer).toBe("Summary-model brief");
+		expect(chat).not.toHaveBeenCalled();
+		const explicit = await contextAskService
+			.ask({
+				callerNarratorId: callerId,
+				targetNarratorId: foreignTargetId,
+				userId: callerUser,
+				mode: "primary_cached",
+			})
+			.then(
+				() => null,
+				(error: unknown) => error,
+			);
+		expect(String(explicit)).toContain("Primary cached ContextBrief is unavailable");
+		expect(chat).not.toHaveBeenCalled();
 	});
 });
