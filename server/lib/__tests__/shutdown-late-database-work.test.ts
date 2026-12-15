@@ -191,6 +191,12 @@ function sandbox(options: {
 		stopNotificationCenterMaintenance: async () => {
 			trace.push("notificationMaintenance.stop");
 		},
+		stopTableRetentionMaintenance: async () => {
+			trace.push("tableRetention.stop");
+		},
+		stopToolOutputClearedBackfill: async () => {
+			trace.push("toolOutputCleared.stop");
+		},
 		stopNotificationBackgroundWork: (input: { deadlineAt: number }) => {
 			trace.push("notificationBackground.stop");
 			return options.notification?.stop(input) ?? Promise.resolve();

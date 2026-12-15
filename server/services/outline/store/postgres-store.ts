@@ -1806,6 +1806,7 @@ export function createPostgresOutlineStore(db: BunSQLDatabase): OutlineStore {
 		},
 
 		async getNarratorRoots(narratorIds) {
+			// A deleted session (tombstone) reads as gone: its claims are released as deleted.
 			const read = async (ids: readonly string[]): Promise<NarratorStateRow[]> => {
 				const rows: NarratorStateRow[] = [];
 				for (const chunk of chunked([...new Set(ids)])) {
@@ -1818,7 +1819,7 @@ export function createPostgresOutlineStore(db: BunSQLDatabase): OutlineStore {
 								status: narrators.status,
 							})
 							.from(narrators)
-							.where(inArray(narrators.id, chunk))),
+							.where(and(inArray(narrators.id, chunk), isNull(narrators.deletedAt)))),
 					);
 				}
 				return rows;

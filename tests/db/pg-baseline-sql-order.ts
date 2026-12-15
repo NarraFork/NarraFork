@@ -363,7 +363,8 @@ function dataOnly(tokens: readonly Token[]): void {
  * bump integer counters), the numeric context-stats copy of migration 0022 (it upserts one
  * existing table), the model-history v2 reinstall of migration 0029 (it drops the v1
  * triggers and functions; v2 also sets a tool block's phase and queues envelopes for block
- * sync), and the v3 reinstall of migration 0032 (v2's bodies, skipping state-only writes). None of them alter, create or drop a relation or column. Each entry is the
+ * sync), the v3 reinstall of migration 0032 (v2's bodies, skipping state-only writes), and the v4
+ * reinstall of migration 0092 (v3's bodies, skipping tombstoned sessions). None of them alter, create or drop a relation or column. Each entry is the
  * SHA-256 of the statement as written in the SQL file (trimmed, without its terminating
  * semicolon); a single changed character falls back to the generic rejection and requires a
  * fresh review here.
@@ -699,6 +700,157 @@ const REVIEWED_PROCEDURAL_STATEMENTS = new Map<string, string>([
 	],
 	[
 		"cb31b756676a5cda7d00a35e241e806f9acbace1f5f71d3ffa8d0574cc90c4ce",
+		"seed model_history_revision_contracts",
+	],
+	// 0092_schema-prep.sql — model-history contract v4, a versioned reinstall: drops v1/v2
+	// (identical to 0032's, admitted above) and v3, then installs v4. Bodies are v3's except that
+	// a narrator revision bump skips tombstoned sessions (`deleted_at IS NULL`).
+	[
+		"37a2addb94c5cfa0e79443a170fc4254e6873bd1ffee8d623ceb8fc1b5d4cc07",
+		"drop trigger model_history_v3_message",
+	],
+	[
+		"90b6549f56857a9b14531dba8fb4e9bc473255379460af3bc3379c27a2c01f3a",
+		"drop function model_history_v3_message",
+	],
+	[
+		"9400bda05d78c04821e3d05fbf88416672aff313c96a8c8ed4bf486aa8f9a235",
+		"drop trigger model_history_v3_tool",
+	],
+	[
+		"812cf5034248d1959ddb79b675fa9cdfee383e81c81f06305cd84993e43bbfd9",
+		"drop function model_history_v3_tool",
+	],
+	[
+		"233069d8ae7fab8cc520637be6f1502cf1ca977102a455b44f10d8105523166d",
+		"drop trigger model_history_v3_ref",
+	],
+	[
+		"5ad578ede0b9ad77c2964fc5bc1d285319fe24542bcb3d01c2ef38c5d30a330a",
+		"drop function model_history_v3_ref",
+	],
+	[
+		"b00dc2218af2274360f1c45dab6de8850388f352b9ae3cc328559bf5541c2a03",
+		"drop trigger model_history_v3_block",
+	],
+	[
+		"6973ffd0a004e948020aeed6f307e3105d23f7953c53f16b2a5b4c6530cc0fec",
+		"drop function model_history_v3_block",
+	],
+	[
+		"206bdd9634fa5715ec3d4ed44c754e0dbbed658e984c0a52b1cea725216c7097",
+		"drop trigger model_history_v3_tool_phase",
+	],
+	[
+		"61fdc0024c2ccc8a780635f7e3f742c5022eed3690698294e67aaab298c5854f",
+		"drop function model_history_v3_tool_phase",
+	],
+	[
+		"decdd9a7375463482cca59f0c43ff5a54a181b01608f486d0574cd8e02f590a6",
+		"drop trigger model_history_v3_sync_message",
+	],
+	[
+		"857aba3f9b5cbda400e8a213825f47ed2f70614af5247c8b5d07399668f2e181",
+		"drop function model_history_v3_sync_message",
+	],
+	[
+		"17bba519fe2d3ca63096dcc56c2c17106e461f2e086f47bf3722edf7783f5774",
+		"drop trigger model_history_v3_sync_tool",
+	],
+	[
+		"3f17f153bc6db831628234514b9a97fea92a288974a90e59b8fd9979c3f85930",
+		"drop function model_history_v3_sync_tool",
+	],
+	[
+		"7fd38374d15ec58de7931734fb6881baa1fc0e67867dde7dbd2f7dda61e36fa5",
+		"drop trigger model_history_v3_sender",
+	],
+	[
+		"a3873f69192cf23978f7ea695e1139649e33006ac85775152d6379bfff932674",
+		"drop function model_history_v3_sender",
+	],
+	[
+		"2dceb2e446acfa60712907b5725bd230bce23a5ca5a11ccbd9caedadc2a8d624",
+		"drop trigger model_history_v3_narrator",
+	],
+	[
+		"6e5472ff2016ee2f79b45a661f509aaea6a0cbbab3be9ddd3102e1163b89efae",
+		"drop function model_history_v3_narrator",
+	],
+	[
+		"5560ee24cb2e52a91c62b24411e4d45801f879fa2ade19c392dccd0fa28e5fcc",
+		"function model_history_v4_message",
+	],
+	[
+		"338631ae7fe338b49026ddd56d03bc807f8c4bd3dffe8f09e39ea8454e250ac6",
+		"trigger model_history_v4_message",
+	],
+	[
+		"11e50e029899af5f46d0ec451f15686a789c9e673bc3de90b347a0c0e6ec810d",
+		"function model_history_v4_tool",
+	],
+	[
+		"800a74fe924dc319349828a193516f905c0504c2246a3dea54769e9c7ab76281",
+		"trigger model_history_v4_tool",
+	],
+	[
+		"0d096d08d45f5d30ab20471a979c978e2c484011a0aedf3d663d25495ecc6899",
+		"function model_history_v4_ref",
+	],
+	[
+		"dc0d4f95acc8b72cbd7cba82d8858ceca8f04c0d420d18a4a73f87fa7225467d",
+		"trigger model_history_v4_ref",
+	],
+	[
+		"7332be9e162791e4de5189e26aaf5056a1bc6a3d624c6bcc63daad94e02217f1",
+		"function model_history_v4_block",
+	],
+	[
+		"6104554bae59386d8ccfff06ddd85742fdbab7d55efea3f78cf04535db9cb2f7",
+		"trigger model_history_v4_block",
+	],
+	[
+		"f94c426ab02240780c0c85c55e66860c38ff362206b467d9f21f0be16de3d7e7",
+		"function model_history_v4_tool_phase",
+	],
+	[
+		"6d84dad703408ca9fdc62453c8fee4c49b71a9677f37ad96b432592890338388",
+		"trigger model_history_v4_tool_phase",
+	],
+	[
+		"cc903685f0a7e5b4ac79d580be6f2e52a7e94a7a4ddcec67e9725fbdbe233fd7",
+		"function model_history_v4_sync_message",
+	],
+	[
+		"32e107c5fc7ebbf7a6bf5e87827d631b1425c57623aa9783a3892ca08788f118",
+		"trigger model_history_v4_sync_message",
+	],
+	[
+		"b20d4daed935f016776a7543883be39aba88f5f0810855367ccf84cc2d9be289",
+		"function model_history_v4_sync_tool",
+	],
+	[
+		"868d0ae9b96339d40b132dcb810aeffdf650d6499346d30edca3ca684b03540f",
+		"trigger model_history_v4_sync_tool",
+	],
+	[
+		"87cad858ee493f6143625f1ec6a8b63c4b2cb6f9f8f2c3a984a84f98681b5b55",
+		"function model_history_v4_sender",
+	],
+	[
+		"446e15abf0d4b31bbae28b0dc12038bb2f78ae6618ee4aaf9605f93da1a13bae",
+		"trigger model_history_v4_sender",
+	],
+	[
+		"bc5a4e297c47546a9f9a014b3bc59e799d3420fdf3821f5629f5d98a295f8520",
+		"function model_history_v4_narrator",
+	],
+	[
+		"1171c26decb9268e7d2ee3820651e39ae055dbb050a202750c4e8095d6799faf",
+		"trigger model_history_v4_narrator",
+	],
+	[
+		"8f7c642f58974d15a0c707d4afd49504f84ee18ea952098a48ce08426847d6d4",
 		"seed model_history_revision_contracts",
 	],
 ]);

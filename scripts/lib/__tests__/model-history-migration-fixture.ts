@@ -148,3 +148,10 @@ export function modelHistoryStateSnapshot(): ResourceMigrationSnapshot {
 	};
 	return snapshot;
 }
+
+/** The v4 contract's schema: the state schema plus the session tombstone. */
+export function modelHistoryTombstoneSnapshot(): ResourceMigrationSnapshot {
+	const snapshot = modelHistoryStateSnapshot();
+	snapshot.tables.narrators.columns.deleted_at = { name: "deleted_at", type: "text" };
+	return snapshot;
+}

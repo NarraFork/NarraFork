@@ -78,6 +78,8 @@ const DIRECT_WRITERS: Record<string, string> = {
 	"server/websocket/narrator-ws.ts": "question answer receipt",
 	// Session lifecycle, partial cleanup, refs and seq maintenance.
 	"server/services/narrator-service.ts": "fork refs, ownership transfer, purge",
+	"server/services/narrator-purge.ts": "background purge of deleted sessions",
+	"server/services/tool-output-cleared-backfill.ts": "one-time output_cleared flag backfill",
 	"server/services/narrator-session.ts": "partial cleanup, interrupted calls",
 	"server/services/narrator-refs-backfill.ts": "lazy fork ref backfill",
 	"server/services/narrator-refs/seq-store.ts": "ref seq shifting",

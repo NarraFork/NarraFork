@@ -1,5 +1,5 @@
 import type { ScheduledTaskCleanupResult } from "@shared/scheduled-task-cleanup";
-import { and, desc, eq, inArray, lt, lte, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
 import { db } from "../db";
 import {
 	backgroundTasks,
@@ -43,6 +43,7 @@ const cleanupColumns = {
 	lastMessageAt: narrators.lastMessageAt,
 	isBackground: narrators.isBackground,
 	backgroundStatus: narrators.backgroundStatus,
+	deletedAt: narrators.deletedAt,
 };
 type CleanupRow = typeof narrators.$inferSelect;
 type TreeRow = Pick<CleanupRow, keyof typeof cleanupColumns>;
@@ -106,7 +107,8 @@ export async function cleanupScheduledTaskNarrators(
 						await db
 							.select({ createdAt: narrators.createdAt, id: narrators.id })
 							.from(narrators)
-							.where(eq(narrators.scheduledTaskId, taskId))
+							// Tombstoned sessions are already deleted; they never count toward keep-N.
+							.where(and(eq(narrators.scheduledTaskId, taskId), isNull(narrators.deletedAt)))
 							.orderBy(desc(narrators.createdAt), desc(narrators.id))
 							.offset(policy.keepLatestN)
 							.limit(1)
@@ -123,6 +125,7 @@ export async function cleanupScheduledTaskNarrators(
 			.where(
 				and(
 					eq(narrators.scheduledTaskId, taskId),
+					isNull(narrators.deletedAt),
 					cutoff ? lt(narrators.createdAt, cutoff) : undefined,
 					boundary
 						? or(
@@ -178,6 +181,7 @@ export async function cleanupScheduledTaskNarrators(
 					)[0];
 					if (
 						!current ||
+						current.deletedAt ||
 						current.scheduledTaskId !== taskId ||
 						current.ownerUserId !== task.createdBy
 					)
