@@ -15,7 +15,7 @@
  *   3. `is_compact = 0` —— 排除压缩标记行本身（不把压缩标记当轮首）。
  *
  * ⚠️ 绝不 SELECT `content_json`：那是列表接口禁止读取的大字段。用户原话取
- * `content_text`（纯文本列）并在 SQL 侧就截断到 ROUND_USER_TEXT_MAX_CHARS。
+ * `content_text`（纯文本列）的有界前缀；含引用时多读一小段以提取正文，返回长度不变。
  *
  * ⚠️ 所有查询经 `readQuery` 走只读 worker 池，且回复扫描按 `seq DESC` 游标分批、
  * 带单次上限、总行数上限、超时与取消，避免大历史会话在 HTTP 主线程阻塞或 OOM。
@@ -42,6 +42,8 @@ import { readQuery } from "../db/worker-read";
 
 const ROUND_READ_TIMEOUT_MS = 10_000;
 const REPLY_BATCH_SIZE = 500;
+const QUOTE_PREFIX = "> [quote] ";
+const QUOTE_LOOKAHEAD = 1024;
 /** 单次索引请求最多扫描的 assistant 行数（硬上限，防超长工具轮拖垮 worker）。 */
 export const MAX_ROUND_REPLY_ROWS_SCANNED = 5_000;
 
@@ -131,8 +133,12 @@ export async function listNarratorRounds(
 			.select({
 				seq: narratorMessageRefs.seq,
 				messageId: narratorMessages.id,
+				// Only quote-bearing prefixes need room to reach the author's own words.
+				// Bound the lookahead even for multi-page quotes; never load the full message.
 				text: sql<string | null>`
-					substr(coalesce(${narratorMessages.contentText}, ''), 1, ${userTextMaxChars})
+					case when substr(${narratorMessages.contentText}, 1, ${userTextMaxChars + QUOTE_PREFIX.length}) like ${`%${QUOTE_PREFIX}%`}
+					then substr(${narratorMessages.contentText}, 1, ${userTextMaxChars + QUOTE_LOOKAHEAD})
+					else substr(${narratorMessages.contentText}, 1, ${userTextMaxChars}) end
 				`.as("round_text"),
 				createdAt: narratorMessages.createdAt,
 			})
@@ -297,7 +303,7 @@ export async function listNarratorRounds(
 		return {
 			seq: row.seq,
 			messageId: row.messageId,
-			userText: collapseWhitespace(row.text ?? "", userTextMaxChars),
+			userText: roundUserText(row.text ?? "", userTextMaxChars),
 			startedAt: toEpochMs(row.createdAt),
 			repliedAt: toEpochMs(acc.repliedAt),
 			...(acc.replyPreview ? { replyPreview: acc.replyPreview } : {}),
@@ -382,10 +388,35 @@ function clampChars(value: number | undefined, fallback: number): number {
 	return Math.max(1, Math.min(1_000, Math.trunc(value)));
 }
 
+/** Recognize composer blocks before flattening lines. A bounded read may end inside a quote. */
+function roundUserText(text: string, maxChars: number): string {
+	if (!text.includes(QUOTE_PREFIX)) return collapseWhitespace(text, maxChars);
+	const lines = text.split(/\r?\n/);
+	const body: string[] = [];
+	let fallback = "";
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i];
+		if (line.startsWith(QUOTE_PREFIX) && lines[i + 1]?.startsWith(">")) {
+			let end = i + 1;
+			while (lines[end]?.startsWith(">") && !lines[end].startsWith(QUOTE_PREFIX)) end++;
+			if (end > i + 1 && (!lines[end] || lines[end].startsWith(QUOTE_PREFIX))) {
+				fallback ||= line
+					.slice(QUOTE_PREFIX.length)
+					.replace(/ @@[mt]:[A-Za-z0-9_-]{4,}$/, "")
+					.trim();
+				i = end - 1;
+				continue;
+			}
+		}
+		body.push(line);
+	}
+	return collapseWhitespace(body.join("\n").trim() || fallback, maxChars);
+}
+
 /**
  * 空白折叠并截断 —— 导航轨只显示一行，换行会把条目撑高。
  *
- * `text` 已经被 SQL 的 `substr` 截到 `maxChars` 字，所以这里
+ * 普通文本已经被 SQL 的 `substr` 截到 `maxChars` 字，带引用的预读片段则可能更长，因此
  * 不能再靠「长度超过上限才加省略号」来判断是否截过：截断后长度恰好等于上限，
  * 那个条件永远为假，省略号就永远不出现。判据因此改成「是否已经顶到上限」——
  * 恰好等于上限就意味着原文可能更长（也可能正好等长，多一个省略号无害），
