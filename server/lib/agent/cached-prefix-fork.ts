@@ -9,7 +9,17 @@ import { hotSafe } from "../hot-safe";
 import { generateId } from "../id";
 import { logger } from "../logger";
 import { buildUsageDataFromSnapshot } from "../usage-tracking";
+import { ProviderInvalidStateError } from "./error-handling";
 import type { ChatParams, ParsedStreamEvent, ProviderAdapter } from "./provider";
+
+const INCOMPLETE_FORK_STOP_REASONS = new Set([
+	"max_tokens",
+	"max_output_tokens",
+	"length",
+	"model_context_window_exceeded",
+	"refusal",
+	"content_filter",
+]);
 
 export type CachedPrefixAnchorParams = Pick<
 	ChatParams,
@@ -401,6 +411,7 @@ export async function runCachedPrefixFork(
 	}
 
 	let errorMessage: string | null = null;
+	let incompleteStopReason: string | null = null;
 	try {
 		for await (const event of anchor.adapter.chat(params)) {
 			signal.throwIfAborted();
@@ -412,6 +423,24 @@ export async function runCachedPrefixFork(
 				contextPercent = event.contextUsagePercentage;
 			}
 			if (event.metering) metering = event.metering;
+
+			if (event.invalidState) {
+				throw new ProviderInvalidStateError(
+					event.invalidState.reason,
+					event.invalidState.message,
+					{ diagnostics: event.invalidState.diagnostics },
+				);
+			}
+			if (event.silentDisconnect) {
+				throw new ProviderInvalidStateError(
+					"silent_disconnect",
+					"Cached prefix fork stream disconnected before completion",
+					{ providerRetryable: true },
+				);
+			}
+			if (event.stopReason && INCOMPLETE_FORK_STOP_REASONS.has(event.stopReason.toLowerCase())) {
+				incompleteStopReason = event.stopReason;
+			}
 
 			if (event.reasoning) {
 				if (firstContentAt === undefined) firstContentAt = Date.now();
@@ -425,6 +454,12 @@ export async function runCachedPrefixFork(
 			}
 		}
 		signal.throwIfAborted();
+		if (incompleteStopReason) {
+			throw new ProviderInvalidStateError(
+				incompleteStopReason,
+				`Cached prefix fork ended with incomplete stop reason: ${incompleteStopReason}`,
+			);
+		}
 		return {
 			text,
 			reasoning,

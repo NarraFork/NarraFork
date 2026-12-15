@@ -367,6 +367,39 @@ describe("narratorContext.generatePrimaryModelCompactSummary", () => {
 		expect(chatCalls).toBe(1);
 	});
 
+	test("falls back immediately without accepting partial text when provider stops at max_tokens", async () => {
+		let chatCalls = 0;
+		const anchor = remember(
+			makePrimaryAdapter({
+				onChat: () => {
+					chatCalls += 1;
+				},
+				events: [
+					{ text: "Partial summary cut off mid-sent" },
+					{ stopReason: "max_tokens" },
+					{
+						invalidState: {
+							reason: "max_tokens",
+							message: "Upstream returned stop_reason=max_tokens (no error message provided).",
+						},
+					},
+				],
+			}),
+		);
+		stubNarrator();
+		const result = await narratorContext.generatePrimaryModelCompactSummary(
+			TEST_NARRATOR_ID,
+			"en",
+			{
+				anchor,
+				history: HISTORY,
+				beforeMessageId: "m3",
+			},
+		);
+		expect(result).toBeNull();
+		expect(chatCalls).toBe(1);
+	});
+
 	test("falls back immediately without retrying when diagnostic fork rejects hosted tools", async () => {
 		let chatCalls = 0;
 		const anchor = remember(
