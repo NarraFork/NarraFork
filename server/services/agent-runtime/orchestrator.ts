@@ -1232,7 +1232,12 @@ export async function runAgentLoopUnlocked(
 				// unloaded while they dial back; a real outage still produces the notice later.
 				reconnecting: (name: string) =>
 					name === "SwitchDevice" || name === "TransferFile"
-						? turnSessionDevices.some((device) => !device.online && isDeviceReconnecting(device.id))
+						? // The injected list is online-only; a dropped device is judged by the same
+							// visibility rules as if it were still connected.
+							resolveInjectedDevices(
+								turnAuthorizedDevices.map((device) => ({ ...device, online: true })),
+								turnTraits.deviceInjection,
+							).some((device) => isDeviceReconnecting(device.id))
 						: isMcpToolReconnecting(name),
 			});
 

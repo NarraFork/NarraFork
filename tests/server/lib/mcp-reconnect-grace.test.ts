@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { normalizeToolName } from "../../../server/lib/agent/tool-name";
 import { MCP_RECONNECT_GRACE_MS, mcpManager } from "../../../server/lib/mcp/manager";
 import { isMcpToolReconnecting, mcpServerIdOfToolName } from "../../../server/lib/mcp/tool-bridge";
 import { type McpServerConfig, settings } from "../../../server/lib/settings";
@@ -99,6 +100,14 @@ describe("MCP reconnect grace", () => {
 		expect(mcpServerIdOfToolName("mcp__grace_server_x__search")).toBe(other.id);
 		expect(mcpServerIdOfToolName("Read")).toBeUndefined();
 		expect(mcpServerIdOfToolName("mcp__unknown__search")).toBeUndefined();
+
+		// A long server name is cut by the length budget; the kept head still finds its server.
+		const long: McpServerConfig = { ...config, id: "grace-long", name: "x".repeat(60) };
+		settings.mcpServers = [config, long];
+		const shortened = normalizeToolName(`mcp__${"x".repeat(60)}__search`);
+		expect(shortened.length).toBe(64);
+		expect(mcpServerIdOfToolName(shortened)).toBe(long.id);
+		settings.mcpServers = [config, other];
 
 		const now = Date.now();
 		entry("error");

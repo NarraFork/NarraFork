@@ -1,6 +1,10 @@
 import { hasRenderableProgress, type ToolProgressPayload } from "@shared/tool-progress";
 import { z } from "zod/v4";
-import { normalizeToolName, sanitizeToolNameSegment } from "../agent/tool-name";
+import {
+	MAX_TOOL_NAME_LENGTH,
+	normalizeToolName,
+	sanitizeToolNameSegment,
+} from "../agent/tool-name";
 import { toolRegistry } from "../agent/tool-registry";
 import type { ToolContext, ToolDefinition, ToolResult } from "../agent/types";
 import { settings } from "../settings";
@@ -281,8 +285,19 @@ export function mcpServerIdOfToolName(name: string): string | undefined {
 		if (name.startsWith(prefix) && (!match || prefix.length > match.length))
 			match = { id: server.id, length: prefix.length };
 	}
-	return match?.id;
+	if (match || name.length < MAX_TOOL_NAME_LENGTH) return match?.id;
+	// A name at the length budget may have been shortened into its own server prefix
+	// (`normalizeToolName` keeps the head and appends `_<7-char digest>`). Take the server only
+	// when exactly one configured prefix starts with the kept head.
+	const head = name.slice(0, MAX_TOOL_NAME_LENGTH - SHORTENED_NAME_SUFFIX_LENGTH);
+	const owners = servers.filter((server) =>
+		`mcp__${sanitizeToolNameSegment(server.name).toLowerCase()}__`.startsWith(head),
+	);
+	return owners.length === 1 ? owners[0].id : undefined;
 }
+
+/** `_` plus the 7-character digest `normalizeToolName` appends to a shortened name. */
+const SHORTENED_NAME_SUFFIX_LENGTH = 8;
 
 /**
  * Whether an MCP tool is missing only because its server is reconnecting (after a NarraFork
