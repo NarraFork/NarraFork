@@ -306,6 +306,21 @@ describe("a step's flat text is written at its seal", () => {
 		expect(flatText(id)).toEqual(expected(id));
 	});
 
+	test("readers of the latest text read an unsealed step's body", async () => {
+		const { narratorService } = await import("../narrator-service");
+		const id = await step();
+		expect(flatText(id).text).toBeNull();
+		expect(await narratorService.getLatestAssistantTextAndId("n1")).toEqual({
+			id,
+			text: "Plums\nand pears",
+		});
+		const recent = await narratorService.getRecentMessages("n1", 4);
+		expect(recent.map((message) => [message.id, message.contentText])).toEqual([
+			[id, "Plums\nand pears"],
+		]);
+		expect(recent[0]).not.toHaveProperty("textOwed");
+	});
+
 	test("a kept partial's seal writes them too", async () => {
 		const id = await step();
 		narratorStore.sealStep(id);
