@@ -879,16 +879,52 @@ function syncQueuedEnvelope(messageId: string): void {
 }
 
 /**
+ * Column bytes (`content_json` length) one synchronous turn verifies inline before dropping
+ * projections (`dropSyncedProjection`): the check reads every block back and serializes both
+ * copies on the main thread. Past it, the clear job verifies in the db-worker instead.
+ */
+const INLINE_VERIFY_BYTES = 256 * 1024;
+let inlineVerifyLeft = INLINE_VERIFY_BYTES;
+let inlineVerifyRefill: ReturnType<typeof setTimeout> | undefined;
+
+function takeInlineVerify(bytes: number): boolean {
+	if (bytes > inlineVerifyLeft) return false;
+	inlineVerifyLeft -= bytes;
+	inlineVerifyRefill ??= setTimeout(() => {
+		inlineVerifyLeft = INLINE_VERIFY_BYTES;
+		inlineVerifyRefill = undefined;
+	}, 0);
+	return true;
+}
+
+let deferProjectionClear: ((messageId: string) => void) | undefined;
+
+/**
+ * Where a synced envelope goes whose projection is past the inline budget: the projection
+ * jobs register the clear job (`narrator-block-backfill`), which verifies it in the
+ * db-worker and drops it only as it read it.
+ */
+export function onDeferredProjectionClear(handler: (messageId: string) => void): void {
+	deferProjectionClear = handler;
+}
+
+/**
  * After a queued envelope's rows were built from its column (a bulk copy, a revert's
  * prepared rewrite, a snapshot import), leave it rows-only like any envelope the store
  * writes (P3b): its next small change then writes only the rows it touches instead of the
  * whole projection again. Only as the clear job would: rows-only writes in effect, not a
  * retention fence, and its rows assembling to the column exactly (`projectionVerdict`). In
  * the sync's own transaction, so neither revision can move in between, and the caller
- * takes it off the queue next. Anything else keeps its projection, for the clear job.
+ * takes it off the queue next. A projection past the turn's inline budget
+ * (`INLINE_VERIFY_BYTES`) is handed to the clear job instead; anything else keeps its
+ * projection, for the clear job.
  */
 function dropSyncedProjection(messageId: string, json: string): void {
 	if (!rowsOnlyWrites()) return;
+	if (!takeInlineVerify(json.length)) {
+		deferProjectionClear?.(messageId);
+		return;
+	}
 	const stored = parse(json);
 	if (!Array.isArray(stored)) return;
 	if (projectionVerdict(database.sqlite, messageId, stored) !== "drop") return;

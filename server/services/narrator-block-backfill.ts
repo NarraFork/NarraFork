@@ -24,7 +24,8 @@
  *     whose rows assemble to it exactly, leaving it rows-only (`body_rows_only`); a compact
  *     marker keeps a stub of its lifecycle (`rowsOnlyColumn`), a retention fence all of it.
  *     Only with `narratorBlocks.compactJson` in effect and convert and verify complete.
- *     Envelopes the sync queue builds from their column drop it there (`syncQueuedEnvelope`).
+ *     Envelopes the sync queue builds from their column drop it there (`syncQueuedEnvelope`);
+ *     one past its inline budget is handed back here (`deferProjectionClear`).
  *   - `restore` writes rows-only envelopes' projections back from their rows, so the
  *     switch can be turned off and block reads with it. Only with the switch off.
  *
@@ -62,6 +63,7 @@ import { saveSettings, settings } from "../lib/settings";
 import { noteRowsOnlyEnvelopes, rowsOnlyEnvelopesExist } from "./narrator-block-scans";
 import {
 	DROP_PROJECTION_SQL,
+	onDeferredProjectionClear,
 	reindexEnvelope,
 	resyncFromColumn,
 	rowsOnlyWrites,
@@ -243,6 +245,8 @@ const projection = hotSafe("narrator-block-backfill:projection", () => ({
 	 */
 	pass: { fromStart: false, restored: 0 },
 }));
+/** What the clear job last started reading with: a hand-off resumes it the same way. */
+let clearRead: ProjectionReader = workerProjectionReader;
 const legacyProjectionRunner = projection.inFlight === undefined;
 projection.epoch ??= 0;
 projection.inFlight ??= false;
@@ -866,6 +870,7 @@ export function startProjectionJob(
 
 /** Shared by the automatic post-backfill upgrade and explicit rollback maintenance. */
 function beginProjectionJob(job: ProjectionJob, read: ProjectionReader): void {
+	if (job === "clear") clearRead = read;
 	cancelProjectionTurn();
 	for (const name of PROJECTION_JOBS) jobState(name);
 	pauseProjection(job === "clear" ? "restore" : "clear");
@@ -879,6 +884,31 @@ function beginProjectionJob(job: ProjectionJob, read: ProjectionReader): void {
 		.run(new Date().toISOString(), job);
 	startProjectionRunner(read);
 }
+
+/**
+ * A synced envelope whose projection was too large to verify inline (`dropSyncedProjection`):
+ * the clear job, finished or not, resumes at it so the db-worker verifies it. A clear that
+ * was stopped, or cannot run, is left as it is; its next start reaches the envelope.
+ */
+function deferProjectionClear(messageId: string): void {
+	if (projectionBlocked("clear") || activeProjection() === "restore") return;
+	const clear = jobState("clear");
+	if (clear.paused) return;
+	const row = database.sqlite
+		.prepare("SELECT rowid FROM narrator_messages WHERE id = ?")
+		.get(messageId) as { rowid: number } | null;
+	if (!row) return;
+	if (clear.complete || clear.cursor >= row.rowid)
+		database.sqlite
+			.prepare(
+				`UPDATE narrator_block_backfill SET complete = 0, cursor = min(cursor, ?), updated_at = ?
+				 WHERE job = 'clear'`,
+			)
+			.run(row.rowid - 1, new Date().toISOString());
+	startProjectionRunner(clearRead);
+}
+
+onDeferredProjectionClear(deferProjectionClear);
 
 /** Stop whichever projection job runs, where it is; starting it again resumes it. */
 export function stopProjectionJobs(): BlockBackfillStatus {

@@ -504,6 +504,55 @@ describe("clear", () => {
 		expect(backfill.blockBackfillStatus().clear).toMatchObject({ paused: true, complete: false });
 		expect(await backfill.runProjectionSlice(read)).toBe(false);
 	});
+
+	test("a queued envelope past the inline verify budget is handed to the clear job", async () => {
+		await cleared();
+		expect(backfill.blockBackfillStatus().clear).toMatchObject({ complete: true });
+		// Larger than one turn's inline budget: the sync builds its rows and leaves the
+		// projection for the clear job to verify off the main thread.
+		const text = "x".repeat(300 * 1024);
+		const body = [{ type: "text", text }];
+		db.transaction((tx) =>
+			bodies.insertEnvelopeQueued(tx, {
+				id: "big-copy",
+				narratorId: "n1",
+				role: "assistant",
+				bodyFormat: 2,
+				contentJson: body,
+				contentText: text,
+				createdAt: NOW,
+			}),
+		);
+		sqlite.transaction(() => blockSync.flushChangedEnvelopes())();
+		expect(column("big-copy")).toEqual({ c: JSON.stringify(body), r: 0 });
+		expect(assembled("big-copy")).toEqual(body);
+		expect(backfill.blockBackfillStatus().clear).toMatchObject({ complete: false });
+		await settled();
+		expect(column("big-copy")).toEqual({ c: "[]", r: 1 });
+		expect(bodies.readEnvelopeBody(db, "big-copy")).toEqual(body);
+		expect(backfill.blockBackfillStatus().clear).toMatchObject({ complete: true });
+	});
+
+	test("a stopped clear job is not resumed by a hand-off", async () => {
+		await cleared();
+		backfill.stopProjectionJobs();
+		const text = "y".repeat(300 * 1024);
+		db.transaction((tx) =>
+			bodies.insertEnvelopeQueued(tx, {
+				id: "big-copy",
+				narratorId: "n1",
+				role: "assistant",
+				bodyFormat: 2,
+				contentJson: [{ type: "text", text }],
+				contentText: text,
+				createdAt: NOW,
+			}),
+		);
+		sqlite.transaction(() => blockSync.flushChangedEnvelopes())();
+		await settled();
+		expect(column("big-copy").r).toBe(0);
+		expect(backfill.blockBackfillStatus().clear).toMatchObject({ paused: true });
+	});
 });
 
 describe("restore", () => {
