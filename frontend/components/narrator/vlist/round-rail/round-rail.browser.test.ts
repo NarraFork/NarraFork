@@ -24,14 +24,29 @@ test("bottom round preview fits the actual scroll pane after wrapping, zoom and 
 			<div id="root" style="transform:translateY(-50%)"></div>
 		</div><div style="height:900px"></div></main><footer>main</footer>`);
 		await page.addScriptTag({ content: await build.outputs[0].text() });
-		const last = await page.waitForSelector(
-			"button[aria-haspopup] > span > span > span:last-child",
-		);
-		if (!last) throw new Error("Last round missing");
-		const rect = await last.boundingBox();
-		if (!rect) throw new Error("Last round not visible");
-		await page.mouse.move(rect.x + 2, rect.y + rect.height / 2);
-		await page.waitForSelector("[data-round-hover-card]");
+		const hover = async (nth: number) => {
+			// The initial capacity and a pane resize both animate the tick strip. A tick
+			// can already have a bounding box while it is still moving under the pointer.
+			const selector = `button[aria-haspopup] > span > span > span:nth-last-child(${nth})`;
+			await page.waitForFunction(
+				(selector) => {
+					const tick = document.querySelector(selector);
+					const strip = tick?.parentElement;
+					const viewport = strip?.parentElement;
+					if (!tick || !strip || !viewport) return false;
+					const rect = tick.getBoundingClientRect();
+					const bounds = viewport.getBoundingClientRect();
+					return (
+						rect.top >= bounds.top && rect.bottom <= bounds.bottom && !strip.getAnimations().length
+					);
+				},
+				{},
+				selector,
+			);
+			await page.hover(selector);
+			await page.waitForSelector(`[data-round-hover-card] [title="${41 - nth} / 40"]`);
+		};
+		await hover(1);
 		const check = async () => {
 			const gaps = await page.evaluate(async () => {
 				await new Promise<void>((resolve) =>
@@ -60,17 +75,8 @@ test("bottom round preview fits the actual scroll pane after wrapping, zoom and 
 		});
 		await page.waitForFunction(() => {
 			const rail = document.querySelector("button[aria-haspopup]");
-			return rail && rail.clientHeight < 180 && !rail.getAnimations({ subtree: true }).length;
+			return rail && rail.clientHeight < 180;
 		});
-		const hover = async (nth: number) => {
-			const tick = await page.$(
-				`button[aria-haspopup] > span > span > span:nth-last-child(${nth})`,
-			);
-			const box = await tick?.boundingBox();
-			if (!box) throw new Error("Missing tick");
-			await page.mouse.move(box.x + 2, box.y + box.height / 2);
-			await page.waitForSelector(`[data-round-hover-card] [title="${41 - nth} / 40"]`);
-		};
 		await hover(1);
 		const cardSelector = "[data-round-hover-card]";
 		expect(
