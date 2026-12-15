@@ -7106,6 +7106,8 @@ export const oauthAuthorizationCodes = sqliteTable(
 		index("idx_oauth_authorization_codes_oauth_client").on(table.oauthClientId),
 		index("idx_oauth_authorization_codes_grant").on(table.grantId),
 		index("idx_oauth_authorization_codes_user").on(table.userId),
+		// Retention (table-retention-maintenance.ts) deletes expired codes oldest first.
+		index("idx_oauth_authorization_codes_expires").on(table.expiresAt),
 	],
 );
 
@@ -7169,6 +7171,9 @@ export const oauthAccessTokens = sqliteTable(
 		index("idx_oauth_access_tokens_user").on(table.userId),
 		// FK covering index for user deletion.
 		index("idx_oauth_access_tokens_revoked_by_user").on(table.revokedByUserId),
+		// Retention (table-retention-maintenance.ts) finds dead rows by refresh expiry, which is
+		// never earlier than the access expiry; NULL (pre-family rows) is a seek on the same index.
+		index("idx_oauth_access_tokens_refresh_expires").on(table.refreshExpiresAt),
 	],
 );
 

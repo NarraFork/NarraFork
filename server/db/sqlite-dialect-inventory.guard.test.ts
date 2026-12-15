@@ -768,6 +768,8 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/services/subagent-activity.ts": ["json1"],
 	// Only the SQLite branch pins the operation-id seek; PostgreSQL still uses Drizzle's table.
 	"server/services/subagent-file-changes.ts": ["drizzleDialect", "indexHint"],
+	// Retention runs only on SQLite; `alias` (self-join for child segments) is from sqlite-core.
+	"server/services/table-retention-maintenance.ts": ["drizzleDialect"],
 	"server/services/token-recalculation-sqlite.ts": ["driver"],
 	"server/lib/db-worker/knowledge-entry-query.ts": ["driver"],
 	"server/lib/db-worker/knowledge-entry-reader.ts": ["driver"],

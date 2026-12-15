@@ -86,3 +86,4 @@ verified_at: 6be91b47f91f4e5a972de6dc052791a07523f58b
 ## 相关
 - [PostgreSQL 后端](postgres.md)：PG 下统计与 VACUUM 的行为。
 - [数据导入导出](portability.md)
+- [只增表的保留清理](table-retention.md)：系统表（审计、OAuth 凭证、运行记录、已删会话遗留行）的自动保留，不经这里的设置。
