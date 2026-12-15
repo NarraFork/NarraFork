@@ -371,7 +371,7 @@ describe("cached-prefix-fork", () => {
 				events: [
 					{ text: "Let me check..." },
 					{
-						toolUses: [{ id: "tu-1", name: "Read", input: { file_path: "a.ts" } }],
+						toolUses: [{ toolUseId: "tu-1", name: "Read", input: { file_path: "a.ts" } }],
 						stopReason: "tool_use",
 					},
 				],

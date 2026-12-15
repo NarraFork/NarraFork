@@ -616,7 +616,7 @@ describe("contextAskService", () => {
 			makeIncompleteAnchor(async function* () {
 				yield { text: "Let me inspect the repository first." };
 				yield {
-					toolUses: [{ id: "tu-1", name: "Read", input: { file_path: "README.md" } }],
+					toolUses: [{ toolUseId: "tu-1", name: "Read", input: { file_path: "README.md" } }],
 					stopReason: "tool_use",
 				};
 			}),
