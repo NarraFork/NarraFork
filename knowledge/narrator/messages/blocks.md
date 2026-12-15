@@ -25,6 +25,10 @@ keywords:
   - 块格式信封
   - rows-only
   - syncEnvelope
+  - syncTail
+  - sealEnvelopeNow
+  - settleStepText
+  - patchReasoningState
   - flushQueuedSince
   - runSweep
   - fillBodies
@@ -33,7 +37,7 @@ keywords:
   - decodeBlockPage
   - assembledBodyLengthSql
 status: draft
-verified_at: 776dbf07e
+verified_at: e35c1bdc9d4becb6bdd5aabf3d3b12595b2426fe
 ---
 # 块存储
 
@@ -44,6 +48,7 @@ verified_at: 776dbf07e
 - 一个信封的块行与 `content_json` 由 `narrator-block-sync.ts:syncEnvelope` 保持一致，行 id 在重写中保持稳定。同步模式 `streaming` / `sealed` / `keep`。
 - 新信封格式：`newEnvelopeFormat()` 在 `settings.narratorBlocks.write` 关闭或没有块表时返回 1，否则启动同步扫描并返回 2。`rowsOnlyWrites()` 仅在 SQLite 且 `compactJson`、`write`、`read` 都开时为真，此时新块格式正文只存在块行里（rows-only）。
 - 同步队列已核对实现：触发器把块格式信封的变更写入 `narrator_block_sync_queue`；写事务开头 `syncQueueMark()` 取队列最大 rowid，结束前 `flushQueuedSince(mark)` 同步并删除此后新入队的条目（`narrator-block-sync.ts`，`seq-floor-tx.ts:dbTransactionWithSeqFloor` 调用）；定时 `runSweep` → `drainQueue` 在限时预算内清其余积压。触发器本身的 SQL 未逐条核对。
+- 检查点只写变化的块（P3f，设计文档同名节）：块格式（SQLite）的流式检查点不写 `content_text` / `context_chars_json`，第一个检查点把 `context_chars_json` 置 NULL 作为"平文欠着封口"的标记；`sealEnvelopeNow`（`patchStepMeta`、`sealStepBlocks`）调 `settleStepText` 补写两列并刷新上下文字符缓存，清扫对 30 秒无检查点仍欠着的消息兜底，启动恢复对仍有 `open` 块的消息与 `running` 回合的最后一条 assistant 消息补写。检查点只改了最后一项且块行确定就是改写前的正文（只存块行、事务开始时不在同步队列、无退役行）时，`syncEnvelope` 走 `syncTail` 只规划并写最后一个块；同样条件下封口是一条原地 `UPDATE`；按 id 的推理翻译走 `patchReasoningState` 只改那一行的 `state`。其余情况回到完整路径；`blockSyncFastPaths.enabled = false` 关掉全部捷径（等价性测试 `narrator-block-sync-tail.test.ts`）。
 - 搜索索引：块行因正文或工具账本变化被排进 `narrator_block_index_queue`（带 `version`，旧读结果不会覆盖新变化），由 `narrator-block-index.ts` 的后台任务在 worker 里算文本、短事务写入，不在写事务内分词。
 - 后台任务（`narrator-block-backfill.ts`，进度存 `narrator_block_backfill`，可暂停，仅 SQLite）：`convert` 给旧信封补块行并最后把它置为格式 2，`verify` 校验块行能还原存储内容并记入诊断，`reindex` 重写块搜索索引文本，三者按此顺序；`clear` 丢弃已验证信封的 `content_json` 投影（压缩标记保留），`restore` 把投影写回，供回滚。读由 worker 完成，主线程只在信封自读取后未变时才应用。
 - 读写正文统一走 `narrator-body-reads.ts`（`fillBodies`）与 `narrator-body-writes.ts`（`insertEnvelope`、`writeEnvelopeBody`），不要直接读 `content_json`。
@@ -59,6 +64,7 @@ verified_at: 776dbf07e
 - 读写 `content_json` 正文：必须走 `narrator-body-reads.ts` / `narrator-body-writes.ts`；`narrator-body-access.guard.test.ts` 与前端 `lib/narrator-body-access.guard.test.ts` 按文件计数访问点：服务端要求登记的计数与现状一致，前端要求计数只降不升。
 - 新增块 kind 或改块格式：同改 `shared/narrator-blocks/`、`frontend/lib/block-protocol.ts` 的解码与 `narrator-block-sync.ts` 的同步，并留意 `schema.ts` 里的 CHECK 约束（kind/phase/subtype 等）；`narrator-block-page.test.ts` 覆盖页输出。
 - 改同步队列或扫描：`narrator-block-sync-cost.test.ts`、`narrator-block-state.test.ts` 覆盖成本与状态；写事务仍须带 `syncQueueMark` / `flushQueuedSince`。
+- 改检查点、封口或 `planEnvelopeBlocks` 的规划：`narrator-block-sync-tail.test.ts` 要求捷径与完整路径写出逐行相同的结果；`syncTail` 的前提（前面的块元素引用不变、key 不变）若因 codec 改动不再成立，要同步收紧它的检查。
 - 改回填/投影任务：`narrator-block-backfill.test.ts`；读必须留在 worker，主线程只做短事务写。
 - 改块表结构：按 CLAUDE.md 先改 `schema.ts` 再生成迁移，并同步 `data-portability.ts`。
 
