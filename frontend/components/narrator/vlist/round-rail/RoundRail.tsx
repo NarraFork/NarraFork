@@ -900,6 +900,7 @@ export function RoundRail({
 			    到屏幕边缘夹住，点击直接跳转到该轮。 */}
 			{shownHover && !open ? (
 				<div
+					key={shownHover.messageId}
 					ref={hoverCardRef}
 					data-round-hover-card=""
 					data-round-hover-cancel={scrubCancel ? "1" : undefined}

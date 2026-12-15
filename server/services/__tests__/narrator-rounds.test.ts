@@ -153,6 +153,29 @@ describe("listNarratorRounds", () => {
 		}
 	});
 
+	test("第二个引用头被截断时保留首个标签，完整的字面量标题仍显示", async () => {
+		const first = "> [quote] First @@m:first1\n> ";
+		const second = "> [quote] Second @@m:second1";
+		for (const [i, limit] of [
+			ROUND_USER_TEXT_MAX_CHARS,
+			ROUND_PREVIEW_USER_TEXT_MAX_CHARS,
+		].entries()) {
+			const filler = "字".repeat(limit + 1024 - first.length - second.length - 2);
+			const prefix = `${first}${filler}\n\n${second}`;
+			insertMessage({
+				role: "user",
+				seq: i + 1,
+				createdAt: NOW,
+				text: `${prefix}\n> 第二段\n\n请比较`,
+			});
+			insertMessage({ role: "user", seq: i + 3, createdAt: NOW, text: prefix });
+		}
+		const { rounds } = await listNarratorRounds(NARRATOR, { limit: 10 });
+		const previews = await listNarratorRoundPreviews(NARRATOR, { fromSeq: 1, toSeq: 4 });
+		expect(rounds.map((row) => row.userText)).toEqual(["First", "First", second, "First"]);
+		expect(previews.map((row) => row.userText)).toEqual(["请比较", "First", second, second]);
+	});
+
 	test("⚠️ origin=system 的 role=user 不切轮", async () => {
 		insertMessage({
 			role: "user",

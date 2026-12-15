@@ -52,6 +52,35 @@ test("bottom round preview fits the actual scroll pane after wrapping, zoom and 
 		await check();
 		await page.click("[data-round-card-select]");
 		expect(await page.evaluate(() => document.body.dataset.jumped)).toBe("m40");
+
+		// Make both previews overflow, then switch ticks without letting the hover close.
+		await page.evaluate(() => {
+			const pane = document.querySelector("main");
+			if (pane) pane.style.height = "145px";
+		});
+		await page.waitForFunction(() => {
+			const rail = document.querySelector("button[aria-haspopup]");
+			return rail && rail.clientHeight < 180 && !rail.getAnimations({ subtree: true }).length;
+		});
+		const hover = async (nth: number) => {
+			const tick = await page.$(
+				`button[aria-haspopup] > span > span > span:nth-last-child(${nth})`,
+			);
+			const box = await tick?.boundingBox();
+			if (!box) throw new Error("Missing tick");
+			await page.mouse.move(box.x + 2, box.y + box.height / 2);
+			await page.waitForSelector(`[data-round-hover-card] [title="${41 - nth} / 40"]`);
+		};
+		await hover(1);
+		const cardSelector = "[data-round-hover-card]";
+		expect(
+			await page.$eval(cardSelector, (card) => {
+				card.scrollTop = 30;
+				return card.scrollTop;
+			}),
+		).toBeGreaterThan(0);
+		await hover(2);
+		expect(await page.$eval(cardSelector, (card) => card.scrollTop)).toBe(0);
 	} finally {
 		await browser.close();
 	}

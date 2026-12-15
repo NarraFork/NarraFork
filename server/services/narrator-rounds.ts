@@ -137,7 +137,7 @@ export async function listNarratorRounds(
 				// Bound the lookahead even for multi-page quotes; never load the full message.
 				text: sql<string | null>`
 					case when substr(${narratorMessages.contentText}, 1, ${userTextMaxChars + QUOTE_PREFIX.length}) like ${`%${QUOTE_PREFIX}%`}
-					then substr(${narratorMessages.contentText}, 1, ${userTextMaxChars + QUOTE_LOOKAHEAD})
+					then substr(${narratorMessages.contentText}, 1, ${userTextMaxChars + QUOTE_LOOKAHEAD + 1})
 					else substr(${narratorMessages.contentText}, 1, ${userTextMaxChars}) end
 				`.as("round_text"),
 				createdAt: narratorMessages.createdAt,
@@ -391,11 +391,24 @@ function clampChars(value: number | undefined, fallback: number): number {
 /** Recognize composer blocks before flattening lines. A bounded read may end inside a quote. */
 function roundUserText(text: string, maxChars: number): string {
 	if (!text.includes(QUOTE_PREFIX)) return collapseWhitespace(text, maxChars);
-	const lines = text.split(/\r?\n/);
+	// Probe one Unicode character beyond the budget so a complete literal header
+	// stays literal, but a second quote cut off before its body cannot replace the first label.
+	const chars = Array.from(text);
+	const truncated = chars.length > maxChars + QUOTE_LOOKAHEAD;
+	if (truncated) chars.pop();
+	const lines = (truncated ? chars.join("") : text).split(/\r?\n/);
 	const body: string[] = [];
 	let fallback = "";
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i];
+		if (
+			truncated &&
+			fallback &&
+			line &&
+			(line.startsWith(QUOTE_PREFIX) || QUOTE_PREFIX.startsWith(line)) &&
+			(i === lines.length - 1 || (i === lines.length - 2 && !lines[i + 1]))
+		)
+			break;
 		if (line.startsWith(QUOTE_PREFIX) && lines[i + 1]?.startsWith(">")) {
 			let end = i + 1;
 			while (lines[end]?.startsWith(">") && !lines[end].startsWith(QUOTE_PREFIX)) end++;
