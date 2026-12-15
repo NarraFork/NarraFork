@@ -670,9 +670,9 @@ export const contextAskService = {
 				cleanup();
 				if (controller.signal.aborted && !timedOut) return;
 				const formatted = formatContextBriefResultOutput(result, input.targetLabel, locale);
-				await publishTaskOutcomeWithRetry(taskId, () =>
-					backgroundTaskService.markCompleted(taskId, formatted),
-				);
+				await publishTaskOutcomeWithRetry(taskId, async () => {
+					await backgroundTaskService.markCompleted(taskId, formatted);
+				});
 			} catch (error) {
 				cleanup();
 				if (controller.signal.aborted && !timedOut) return;
@@ -684,9 +684,9 @@ export const contextAskService = {
 					: isZh
 						? `ContextBrief（${input.targetLabel}）失败：${error instanceof Error ? error.message : String(error)}`
 						: `ContextBrief for ${input.targetLabel} failed: ${error instanceof Error ? error.message : String(error)}`;
-				await publishTaskOutcomeWithRetry(taskId, () =>
-					backgroundTaskService.markFailed(taskId, errorMessage),
-				);
+				await publishTaskOutcomeWithRetry(taskId, async () => {
+					await backgroundTaskService.markFailed(taskId, errorMessage);
+				});
 			}
 		})();
 

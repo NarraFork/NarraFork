@@ -498,7 +498,8 @@ async function isDelegationAncestor(caller: Narrator, targetId: string): Promise
 	const seen = new Set<string>([caller.id]);
 	let current: Narrator | null = caller;
 	for (let depth = 0; depth < 8 && current; depth++) {
-		const nextId = controllerOf(current)?.narratorId ?? current.parentNarratorId ?? null;
+		const nextId: string | null =
+			controllerOf(current)?.narratorId ?? current.parentNarratorId ?? null;
 		if (!nextId || seen.has(nextId)) return false;
 		if (nextId === targetId) return true;
 		seen.add(nextId);
@@ -512,10 +513,11 @@ async function resolveRootPrimaryAncestor(caller: Narrator): Promise<Narrator | 
 	let current: Narrator | null = caller;
 	let ancestor: Narrator | null = null;
 	for (let depth = 0; depth < 8 && current; depth++) {
-		const nextId = controllerOf(current)?.narratorId ?? current.parentNarratorId ?? null;
+		const nextId: string | null =
+			controllerOf(current)?.narratorId ?? current.parentNarratorId ?? null;
 		if (!nextId || seen.has(nextId)) break;
 		seen.add(nextId);
-		const parent = await narratorService.getById(nextId).catch(() => null);
+		const parent: Narrator | null = await narratorService.getById(nextId).catch(() => null);
 		if (!parent) break;
 		ancestor = parent;
 		current = parent;
@@ -527,7 +529,7 @@ function parentMatchesSelector(parent: Narrator, selector: string): boolean {
 	const trimmed = selector.trim();
 	if (!trimmed) return false;
 	const lower = trimmed.toLowerCase();
-	if (parent.title.trim().toLowerCase() === lower) return true;
+	if ((parent.title ?? "").trim().toLowerCase() === lower) return true;
 	if (trimmed.length >= 4 && parent.id.startsWith(trimmed)) return true;
 	return false;
 }
@@ -590,19 +592,19 @@ export async function resolveContextBriefTarget(input: {
 
 	const live = await addressableMatches(selector, scope);
 	const archived = await findArchivedMatches(selector, scope);
-	const candidates = new Map<string, { id: string; title: string; status: string }>();
+	const candidates = new Map<string, { id: string; title: string }>();
 	for (const item of live) {
-		candidates.set(item.id, { id: item.id, title: item.title, status: item.status });
+		candidates.set(item.id, { id: item.id, title: item.title ?? item.id });
 	}
 	for (const item of archived) {
 		if (!candidates.has(item.id)) {
-			candidates.set(item.id, { id: item.id, title: item.title, status: item.status });
+			candidates.set(item.id, { id: item.id, title: item.title ?? item.id });
 		}
 	}
 	if (scope.callerIsSubagent && !candidates.has(scope.teamParentId)) {
 		const parent = await narratorService.getById(scope.teamParentId).catch(() => null);
 		if (parent && parentMatchesSelector(parent, selector)) {
-			candidates.set(parent.id, { id: parent.id, title: parent.title, status: parent.status });
+			candidates.set(parent.id, { id: parent.id, title: parent.title ?? parent.id });
 		}
 	}
 	const matched = [...candidates.values()];

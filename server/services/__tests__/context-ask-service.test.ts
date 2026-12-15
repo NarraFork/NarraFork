@@ -293,9 +293,9 @@ describe("contextAskService", () => {
 			isDiagnosticConnectionCurrent: () => true,
 			async *chat(params: Record<string, unknown>) {
 				capturedParams.push(params);
-				yield { type: "text" as const, content: "Primary cached " };
-				yield { type: "text" as const, content: "brief answer." };
-				yield { type: "done" as const };
+				yield { text: "Primary cached " };
+				yield { text: "brief answer." };
+				yield { usage: { inputTokens: 100, outputTokens: 12, cachedInputTokens: 90 } };
 			},
 		};
 		contextAskService._getModelTraceRequest = mock(() => ({

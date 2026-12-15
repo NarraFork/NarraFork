@@ -89,7 +89,7 @@ export const contextBriefTool: ToolDefinition = {
 				questions,
 				locale: ctx.locale,
 				userId: ctx.userId,
-				toolUseId: ctx.toolUseId,
+				toolUseId: ctx.currentToolUseId,
 				mode: raw.mode,
 			});
 			const isZh = ctx.locale === "zh-CN";

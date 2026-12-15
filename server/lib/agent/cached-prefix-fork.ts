@@ -122,7 +122,41 @@ export async function runCachedPrefixFork(
 
 	let text = "";
 	let totalOutputChars = 0;
-	let finalUsage: UsageData | undefined;
+	let mergedStreamUsage: Record<string, number | boolean | undefined> | undefined;
+	const toUsageData = (): UsageData | undefined => {
+		if (!mergedStreamUsage) return undefined;
+		const inputTokens =
+			typeof mergedStreamUsage.inputTokens === "number"
+				? mergedStreamUsage.inputTokens
+				: typeof mergedStreamUsage.promptTokens === "number"
+					? mergedStreamUsage.promptTokens
+					: 0;
+		const outputTokens =
+			typeof mergedStreamUsage.outputTokens === "number"
+				? mergedStreamUsage.outputTokens
+				: typeof mergedStreamUsage.completionTokens === "number"
+					? mergedStreamUsage.completionTokens
+					: 0;
+		const cachedInputTokens =
+			typeof mergedStreamUsage.cachedInputTokens === "number"
+				? mergedStreamUsage.cachedInputTokens
+				: undefined;
+		const cacheCreationTokens =
+			typeof mergedStreamUsage.cacheCreationTokens === "number"
+				? mergedStreamUsage.cacheCreationTokens
+				: undefined;
+		const reasoningTokens =
+			typeof mergedStreamUsage.reasoningTokens === "number"
+				? mergedStreamUsage.reasoningTokens
+				: undefined;
+		return {
+			inputTokens,
+			outputTokens,
+			...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
+			...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {}),
+			...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+		};
+	};
 	const safeFinish = async (payload: Parameters<typeof finishApiRequest>[1]) => {
 		try {
 			await finishApiRequest(reqHandle, payload);
@@ -139,22 +173,32 @@ export async function runCachedPrefixFork(
 			if (controller.signal.aborted) {
 				throw new DOMException(`${options.purpose} aborted`, "AbortError");
 			}
-			if (event.type === "text" && event.content) {
-				text += event.content;
-				totalOutputChars += event.content.length;
-				options.onTextDelta?.(event.content, totalOutputChars);
-			} else if (event.type === "usage") {
-				finalUsage = event.usage;
-			} else if (event.type === "done" && event.usage) {
-				finalUsage = event.usage;
-			} else if (event.type === "error") {
-				streamError = event.error || `${options.purpose} cached prefix fork stream error`;
+			if (event.usage) {
+				mergedStreamUsage = { ...mergedStreamUsage, ...event.usage };
+			}
+			if (event.text) {
+				text += event.text;
+				totalOutputChars += event.text.length;
+				options.onTextDelta?.(event.text, totalOutputChars);
+			}
+			if (
+				event.toolUseChunk ||
+				event.toolUses?.length ||
+				event.webSearch ||
+				event.imageGeneration
+			) {
+				streamError = `${options.purpose} cached prefix fork attempted a tool call; no tools were executed`;
+				break;
+			}
+			if (event.invalidState) {
+				streamError =
+					event.invalidState.message || `${options.purpose} cached prefix fork stream error`;
 				break;
 			}
 		}
+		const finalUsage = toUsageData();
 		if (streamError) {
 			await safeFinish({
-				status: "error",
 				usage: finalUsage,
 				errorMessage: streamError,
 			});
@@ -162,7 +206,6 @@ export async function runCachedPrefixFork(
 		}
 		const trimmed = text.trim();
 		await safeFinish({
-			status: trimmed ? "success" : "error",
 			usage: finalUsage,
 			...(trimmed
 				? {}
@@ -178,8 +221,7 @@ export async function runCachedPrefixFork(
 	} catch (error) {
 		if (!streamError) {
 			await safeFinish({
-				status: controller.signal.aborted ? "aborted" : "error",
-				usage: finalUsage,
+				usage: toUsageData(),
 				errorMessage: error instanceof Error ? error.message : String(error),
 			});
 		}
