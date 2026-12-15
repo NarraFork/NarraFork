@@ -145,6 +145,11 @@ export interface RunReadTaskOptions {
 	dedupeKey?: string;
 	/** Consumption must settle before the worker is allowed to send another block. */
 	onChunk?: (chunk: import("./protocol").SelectChunk) => void | Promise<void>;
+	/**
+	 * Checks a terminal result before its reader can serve another task. A throw rejects the
+	 * task and retires the reader (a protocol mismatch says nothing good about its state).
+	 */
+	onResult?: (result: unknown) => void;
 }
 interface ReadRequest {
 	poolDiagnostic: ReadPoolTaskDiagnostics;
@@ -156,6 +161,7 @@ interface ReadRequest {
 	callerSignal?: AbortSignal;
 	onProgress?: RunReadTaskOptions["onProgress"];
 	onChunk?: RunReadTaskOptions["onChunk"];
+	onResult?: RunReadTaskOptions["onResult"];
 	fresh: boolean;
 	taskClass: "normal" | "short";
 	profile: ReadPoolProfile;
@@ -623,9 +629,29 @@ class ReadWorker implements PoolWorker<ReadRequest, unknown>, ReaderOwner {
 		if (message.type === "result") {
 			if (active.consumeSequence !== undefined)
 				active.cancel(new DbReadError("DB_READ_PROTOCOL", "Result arrived before chunk ACK"));
-			else active.finish(undefined, message.result);
+			else {
+				try {
+					request.onResult?.(message.result);
+				} catch (error) {
+					// Retire before settling: the pool must not lend this reader to the next task.
+					this.failed = true;
+					active.finish(
+						error instanceof Error
+							? error
+							: new DbReadError("DB_READ_PROTOCOL", "Invalid database read result"),
+					);
+					return;
+				}
+				active.finish(undefined, message.result);
+			}
 		} else {
-			if (message.code === "DB_READ_SNAPSHOT_CLEANUP_FAILED") this.failed = true;
+			// A domain stream that failed for any reason (SQLITE_BUSY included) may have stopped
+			// mid-protocol: its reader is retired rather than lent to the next stream.
+			if (
+				message.code === "DB_READ_SNAPSHOT_CLEANUP_FAILED" ||
+				isDomainReadStreamTask(request.params)
+			)
+				this.failed = true;
 			try {
 				logger.warn("Database read worker query failed", {
 					entry: "db-read-worker",
@@ -1248,6 +1274,7 @@ async function runReadTaskInternal<T>(
 			sqlDiagnostic,
 			onProgress: options.onProgress,
 			onChunk: options.onChunk,
+			onResult: options.onResult,
 			fresh,
 			taskClass: scheduling.taskClass,
 			profile,

@@ -430,6 +430,18 @@ export async function consumeReadDomainTask<K extends StreamDomainReadTaskKind>(
 		const maxBytes = DOMAIN_STREAM_BYTE_LIMITS[task];
 		let receivedBytes = 0;
 		let receivedChunks = 0;
+		// Runs inside the reader's terminal reply too, so a bad completion retires the reader
+		// before the pool can lend it to another stream.
+		const checkCompletion = (result: unknown) => {
+			if (
+				!result ||
+				typeof result !== "object" ||
+				!Object.hasOwn(result, "metadata") ||
+				(result as { bytes?: unknown }).bytes !== receivedBytes ||
+				(result as { chunks?: unknown }).chunks !== receivedChunks
+			)
+				throw new DbReadError("DB_READ_PROTOCOL", "Invalid domain stream completion");
+		};
 		const handle = runTrackedPooledStreamTask<
 			DomainReadStreamResult<DomainReadTaskMap[K]["result"]>
 		>(path, params, {
@@ -457,6 +469,7 @@ export async function consumeReadDomainTask<K extends StreamDomainReadTaskKind>(
 				receivedBytes += size;
 				receivedChunks++;
 			},
+			onResult: checkCompletion,
 		});
 		const timeout = () =>
 			new DbReadError("DB_READ_TASK_TIMEOUT", "Domain stream exceeded its deadline");
@@ -469,13 +482,7 @@ export async function consumeReadDomainTask<K extends StreamDomainReadTaskKind>(
 				}),
 			]);
 			if (Date.now() >= deadlineAt) throw timeout();
-			if (
-				!result ||
-				!Object.hasOwn(result, "metadata") ||
-				result.bytes !== receivedBytes ||
-				result.chunks !== receivedChunks
-			)
-				throw new DbReadError("DB_READ_PROTOCOL", "Invalid domain stream completion");
+			checkCompletion(result);
 			return result;
 		} finally {
 			clearTimeout(timer);

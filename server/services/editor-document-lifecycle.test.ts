@@ -135,9 +135,12 @@ test("a clean reply returns the editor worker for the next job; an error reply r
 		);
 		expect(launched).toHaveBeenCalledTimes(1);
 		expect(jobs.diagnostics.workers).toMatchObject({ created: 1, reused: 1, workers: 1 });
-		// A directory is not a sealable upload: the worker answers with an error reply.
-		const failed = jobs.run("u", { action: "seal", path: join(path, "..") });
-		await expect(failed).rejects.toBeInstanceOf(Error);
+		// A directory is not a sealable upload: the worker answers with an error reply. Not
+		// `expect(...).rejects`: bun test waits for that in a nested event loop that does not
+		// deliver a reply from an already-running (pooled) worker.
+		const seal = jobs.run("u", { action: "seal", path: join(path, "..") });
+		const failed = await seal.catch((error: unknown) => error);
+		expect(failed).toBeInstanceOf(Error);
 		await within(handles[0].exited);
 		expect(jobs.diagnostics.workers).toMatchObject({ workers: 0, idle: 0 });
 		expect((await jobs.run("u", { action: "seal", path })).kind).toBe("sealed");

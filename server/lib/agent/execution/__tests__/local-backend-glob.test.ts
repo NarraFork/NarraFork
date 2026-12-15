@@ -136,8 +136,13 @@ describe("local glob worker budgets", () => {
 			expect([...(await backend.glob("**/*.ts", { cwd: root, query: "fi" }))]).toEqual(["file.ts"]);
 			expect(create).toHaveBeenCalledTimes(1);
 			const warm = create.mock.results[0]?.value as WorkerHandle<Worker>;
-			// A missing cwd makes the scanner reply with an error: that thread is retired.
-			await expect(backend.glob("**/*", { cwd: join(root, "missing") })).rejects.toThrow("ENOENT");
+			// A missing cwd makes the scanner reply with an error: that thread is retired. Not
+			// `expect(...).rejects`: bun test waits for that in a nested event loop that does not
+			// deliver a reply from an already-running (pooled) worker.
+			const scan = backend.glob("**/*", { cwd: join(root, "missing") });
+			const failed = await scan.catch((error: unknown) => error);
+			expect(failed).toBeInstanceOf(Error);
+			expect(String(failed)).toContain("ENOENT");
 			expect(typeof (await warm.exited)).toBe("number");
 			expect([...(await backend.glob("**/*", { cwd: root }))]).toEqual(["file.ts"]);
 			expect(create).toHaveBeenCalledTimes(2);

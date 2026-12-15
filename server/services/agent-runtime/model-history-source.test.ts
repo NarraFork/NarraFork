@@ -1352,9 +1352,12 @@ describe("pooled history worker reuse", () => {
 			const warm = workers.created[0];
 			// Any frame of the second read: the thread is mid-stream, waiting for its ACK.
 			warm.addEventListener("message", () => controller.abort());
-			await expect(
-				loadModelHistorySource(backend, "owner", { signal: controller.signal }),
-			).rejects.toThrow("cancelled");
+			// Not `expect(...).rejects`: bun test waits for that in a nested event loop that does
+			// not deliver messages from an already-running (pooled) worker.
+			const read = loadModelHistorySource(backend, "owner", { signal: controller.signal });
+			const cancelled = await read.catch((error: unknown) => error);
+			expect(cancelled).toBeInstanceOf(Error);
+			expect(String(cancelled)).toContain("cancelled");
 			expect(modelHistorySourceStats()).toMatchObject({ workers: 0, threads: 0 });
 			expect(db.query("PRAGMA wal_checkpoint(TRUNCATE)").get()).toMatchObject({ busy: 0 });
 			expect((await loadModelHistorySource(backend, "owner")).messages).toHaveLength(205);

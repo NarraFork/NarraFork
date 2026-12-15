@@ -50,8 +50,14 @@ async function dropConnection(): Promise<void> {
 async function sqliteConnection(path: string): Promise<Database> {
 	// The identity check runs before every request: a restored/imported database replaces the
 	// file, and a connection still bound to the old inode would serve stale history.
-	const identity = statSync(path);
+	let identity: { dev: number; ino: number } | undefined;
+	try {
+		identity = statSync(path);
+	} catch {
+		// Let SQLite report a missing/unreadable file itself (SQLITE_CANTOPEN), as before pooling.
+	}
 	if (
+		identity &&
 		cached?.backend === "sqlite" &&
 		cached.path === path &&
 		cached.dev === identity.dev &&
@@ -67,7 +73,14 @@ async function sqliteConnection(path: string): Promise<Database> {
 		connection.close();
 		throw error;
 	}
-	cached = { backend: "sqlite", path, dev: identity.dev, ino: identity.ino, connection };
+	// Without an identity the connection is never matched again: the next request reopens.
+	cached = {
+		backend: "sqlite",
+		path,
+		dev: identity?.dev ?? -1,
+		ino: identity?.ino ?? -1,
+		connection,
+	};
 	return connection;
 }
 async function postgresConnection(url: string): Promise<SQL> {
