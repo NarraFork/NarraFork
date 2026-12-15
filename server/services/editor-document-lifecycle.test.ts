@@ -101,7 +101,7 @@ test("transfer cancellation keeps the editor timeout code while retaining its or
 	await jobs.close();
 });
 
-test("nested IO retains one business permit while real worker uses a one-shot physical pool", async () => {
+test("nested IO retains one business permit while real worker returns to the physical pool", async () => {
 	const { path } = await fixture();
 	const jobs = new EditorDocumentJobs();
 	clean.push(() => jobs.close());
@@ -111,13 +111,46 @@ test("nested IO retains one business permit while real worker uses a one-shot ph
 		expect(result.kind).toBe("sealed");
 		expect(jobs.diagnostics.io.active).toBe(1);
 		expect(jobs.diagnostics.workers.created).toBe(1);
-		expect(jobs.diagnostics.workers.workers).toBe(0);
+		expect(jobs.diagnostics.workers).toMatchObject({ workers: 1, idle: 1 });
 	});
 	expect(jobs.diagnostics.io.active).toBe(0);
 });
 
+test("a clean reply returns the editor worker for the next job; an error reply retires it", async () => {
+	const { path } = await fixture();
+	const thread = WorkerHandle.thread;
+	const handles: WorkerHandle<Worker>[] = [];
+	const launched = spyOn(WorkerHandle, "thread").mockImplementation((...args) => {
+		const handle = thread(...args);
+		handles.push(handle);
+		return handle;
+	});
+	const jobs = new EditorDocumentJobs();
+	try {
+		expect((await jobs.run("u", { action: "disk-state", sourcePath: path })).kind).toBe(
+			"disk-state",
+		);
+		expect((await jobs.run("u", { action: "disk-state", sourcePath: path })).kind).toBe(
+			"disk-state",
+		);
+		expect(launched).toHaveBeenCalledTimes(1);
+		expect(jobs.diagnostics.workers).toMatchObject({ created: 1, reused: 1, workers: 1 });
+		// A directory is not a sealable upload: the worker answers with an error reply.
+		const failed = jobs.run("u", { action: "seal", path: join(path, "..") });
+		await expect(failed).rejects.toBeInstanceOf(Error);
+		await within(handles[0].exited);
+		expect(jobs.diagnostics.workers).toMatchObject({ workers: 0, idle: 0 });
+		expect((await jobs.run("u", { action: "seal", path })).kind).toBe("sealed");
+		expect(launched).toHaveBeenCalledTimes(2);
+	} finally {
+		await jobs.close();
+		launched.mockRestore();
+	}
+	expect(jobs.diagnostics.workers.workers).toBe(0);
+});
+
 for (const mode of ["missing", "not-ready", "crash", "cancel", "close"] as const)
-	test(`real one-shot worker ${mode} never computes inline or replays a dispatched request`, async () => {
+	test(`real pooled worker ${mode} never computes inline or replays a dispatched request`, async () => {
 		const { root } = await fixture();
 		const entry = join(root, `${mode}.ts`);
 		const marker = join(root, "executions");
@@ -619,7 +652,8 @@ test("throwing worker timing sink cannot replace a result or skip its real exit"
 	try {
 		expect((await jobs.run("u", { action: "seal", path })).kind).toBe("sealed");
 		expect(sink).toHaveBeenCalled();
-		expect(jobs.diagnostics.workers.workers).toBe(0);
+		// The clean reply returned the worker to the pool despite the throwing sink.
+		expect(jobs.diagnostics.workers).toMatchObject({ workers: 1, idle: 1 });
 		expect(jobs.diagnostics.io.active).toBe(0);
 	} finally {
 		sink.mockRestore();

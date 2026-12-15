@@ -539,3 +539,30 @@ test("HMR retains the real owner and old untracked shape fails closed without lo
 		globals[key] = saved;
 	}
 });
+
+test("a completed stream returns its thread for the next read; a refused read retires it", async () => {
+	const { runtime, path, text } = await fixture("reuse".repeat(4000));
+	observeWorkers();
+	const read = async (row = identity) => {
+		let received = "";
+		await runtime.stream(
+			path,
+			row,
+			async (chunk) => {
+				received += chunk;
+			},
+			controller().signal,
+			10_000,
+		);
+		return received;
+	};
+	expect(await read()).toBe(text);
+	expect(await read()).toBe(text);
+	expect(handles).toHaveLength(1);
+	await expect(read({ ...identity, toolCallId: "missing" })).rejects.toMatchObject({
+		code: "TEXT_DOCUMENT_NOT_FOUND",
+	});
+	await handles[0].exited;
+	expect(await read()).toBe(text);
+	expect(handles).toHaveLength(2);
+});

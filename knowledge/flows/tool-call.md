@@ -28,7 +28,7 @@ keywords:
   - 审批卡片
   - PreToolUse
 status: draft
-verified_at: 992f23f0410429e007e9eb023156a10d8aa7c00b
+verified_at: 15ac8734e99e0dcdc8020dcc8510e4ae7b414d06
 ---
 # 一次工具调用
 
@@ -50,6 +50,7 @@ verified_at: 992f23f0410429e007e9eb023156a10d8aa7c00b
 13. 前端：`useNarratorWS` 收到 `permission_request`、`tool_result` 等帧，更新工具卡片与审批卡片。见 [数据获取与实时同步](../frontend/data-flow.md)、[工具卡片](../frontend/narrator-ui/tool-cards.md)。
 14. 下一轮：本轮所有 tool_result 就绪后，`loop.ts` 带着它们请求模型，回到 [一轮对话](turn.md) 的步骤 9。
 
+- 历史 Write 参数（落库后的 `input_json`）给前端看时由 `tool-input-stream-source-worker.ts` 在 Worker 里按页读出，一页在途、ACK 后再发；线程复用（空闲 30 秒），只有到 `done` 的流把线程还回池，错误、取消、超时则退役。
 ## 改它时
 - 新增一个工具：`tools/index.ts` 注册（core 或 `OPTIONAL_TOOLS`）、`narrator-permission.ts` 里它的权限分类（`ALWAYS_ALLOW_TOOLS` / `READ_ONLY_TOOLS` / `WRITE_TOOLS` / `ALWAYS_ASK_TOOLS` 等集合）、`shared/tool-parallel-groups.ts` 里它能否并行、工具自己的 `execute`、前端的工具卡片（`frontend/components/narrator/tool-call/`）与 i18n；若是路由类（碰设备文件）还要接 `withDeviceParam` 与执行目标冻结。
 - 新增权限模式或判定分支：`resolvePermissionDecision` 的顺序是语义的一部分（受保护路径与黑名单先于模式放行），同时看 `permission-modes.ts`、审批路由与前端审批卡片。

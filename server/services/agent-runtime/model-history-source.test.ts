@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { logger } from "../../lib/logger";
@@ -26,6 +26,7 @@ import {
 	ModelHistorySourceCache,
 	modelHistorySourceStats,
 	modelHistoryWorkerSpecifiers,
+	resetModelHistoryWorkersForTest,
 } from "./model-history-source";
 
 const connections: Database[] = [];
@@ -73,7 +74,9 @@ function afterFirstSignature(mutate: () => void) {
 function revision(db: Database, id = "owner") {
 	return readSqliteModelHistorySignature(db, id).revision;
 }
-afterEach(() => {
+afterEach(async () => {
+	// Pooled threads outlive a read; each test starts without a warm one (and its connection).
+	await resetModelHistoryWorkersForTest();
 	clearModelHistorySourceCacheForTest();
 	for (const db of connections.splice(0)) db.close();
 	for (const directory of directories.splice(0))
@@ -1252,7 +1255,8 @@ describe("slow history diagnostics and worker admission", () => {
 			releaseRequests[1]();
 			releaseRequests[2]();
 			await Promise.all([first, other, next]);
-			expect(worker).toHaveBeenCalledTimes(3);
+			// The queued read takes the thread the first read returned; no third spawn.
+			expect(worker).toHaveBeenCalledTimes(2);
 			expect(sleep).not.toHaveBeenCalledWith(1);
 			expect(modelHistorySourceStats()).toMatchObject({ workers: 0, queued: 0 });
 			const queuedWarnings = warn.mock.calls.filter(([, data]) => data?.narratorId === "other");
@@ -1267,6 +1271,157 @@ describe("slow history diagnostics and worker admission", () => {
 			timers.restore();
 			warn.mockRestore();
 			clock.mockRestore();
+		}
+	});
+});
+
+describe("pooled history worker reuse", () => {
+	function countWorkers() {
+		const RealWorker = globalThis.Worker;
+		const created: Worker[] = [];
+		const spy = spyOn(workerGlobal, "Worker").mockImplementation((specifier, options) => {
+			const instance = new RealWorker(specifier, options);
+			created.push(instance);
+			return instance;
+		});
+		return { created, restore: () => spy.mockRestore() };
+	}
+
+	test("a clean read returns its thread; the next step's miss reuses it and its connection", async () => {
+		const db = fixture(true);
+		message(db, "first", 0);
+		const workers = countWorkers();
+		try {
+			const backend = { backend: "sqlite" as const, sqlite: db };
+			expect((await loadModelHistorySource(backend, "owner")).messages).toHaveLength(1);
+			expect(modelHistorySourceStats()).toMatchObject({ workers: 0, threads: 1, created: 1 });
+			// A write bumps the revision: a cache miss that, before pooling, spawned a new thread.
+			message(db, "second", 1);
+			const second = await loadModelHistorySource(backend, "owner");
+			expect(second.messages.map((row) => row.id)).toEqual(["first", "second"]);
+			expect(workers.created).toHaveLength(1);
+			expect(modelHistorySourceStats()).toMatchObject({
+				workers: 0,
+				threads: 1,
+				created: 1,
+				reused: 1,
+			});
+			// The warm thread's idle connection holds no snapshot.
+			expect(db.query("PRAGMA wal_checkpoint(TRUNCATE)").get()).toMatchObject({ busy: 0 });
+		} finally {
+			workers.restore();
+		}
+	});
+
+	test("a failed read retires its warm thread; the next read starts a fresh one", async () => {
+		const db = fixture(true);
+		message(db, "first", 0);
+		const workers = countWorkers();
+		try {
+			const backend = { backend: "sqlite" as const, sqlite: db };
+			await loadModelHistorySource(backend, "owner");
+			const warm = workers.created[0];
+			const dispatch = warm.postMessage.bind(warm);
+			spyOn(warm, "postMessage").mockImplementation((value) => {
+				if (value && "narratorId" in value) warm.dispatchEvent(new MessageEvent("messageerror"));
+				else dispatch(value);
+			});
+			message(db, "second", 1);
+			await expect(loadModelHistorySource(backend, "owner")).rejects.toThrow(
+				"worker message failed",
+			);
+			expect(modelHistorySourceStats()).toMatchObject({ workers: 0, threads: 0 });
+			message(db, "third", 2);
+			expect((await loadModelHistorySource(backend, "owner")).messages).toHaveLength(3);
+			expect(workers.created).toHaveLength(2);
+			expect(workers.created[1]).not.toBe(warm);
+		} finally {
+			workers.restore();
+		}
+	});
+
+	test("cancelling a reused thread mid-read retires it instead of returning it to the pool", async () => {
+		const db = fixture(true);
+		message(db, "first", 0);
+		const workers = countWorkers();
+		try {
+			const backend = { backend: "sqlite" as const, sqlite: db };
+			await loadModelHistorySource(backend, "owner");
+			for (let index = 1; index < 205; index++) message(db, `more:${index}`, index);
+			const controller = new AbortController();
+			const warm = workers.created[0];
+			// Any frame of the second read: the thread is mid-stream, waiting for its ACK.
+			warm.addEventListener("message", () => controller.abort());
+			await expect(
+				loadModelHistorySource(backend, "owner", { signal: controller.signal }),
+			).rejects.toThrow("cancelled");
+			expect(modelHistorySourceStats()).toMatchObject({ workers: 0, threads: 0 });
+			expect(db.query("PRAGMA wal_checkpoint(TRUNCATE)").get()).toMatchObject({ busy: 0 });
+			expect((await loadModelHistorySource(backend, "owner")).messages).toHaveLength(205);
+			expect(workers.created).toHaveLength(2);
+		} finally {
+			workers.restore();
+		}
+	});
+
+	test("a database file replaced at the same path is reopened, never read through the old inode", async () => {
+		const db = fixture(true);
+		// Rollback journal: the replacement must not pair with the original file's WAL.
+		db.run("PRAGMA journal_mode = DELETE");
+		message(db, "original", 0);
+		const workers = countWorkers();
+		try {
+			await loadModelHistorySource({ backend: "sqlite", sqlite: db }, "owner");
+			const next = `${db.filename}.next`;
+			db.run(`VACUUM INTO '${next.replaceAll("'", "''")}'`);
+			const copy = new Database(next);
+			copy.run("PRAGMA journal_mode = DELETE");
+			copy
+				.query(
+					"INSERT INTO narrator_messages (id, narrator_id, role, content_json, content_text, created_by) VALUES ('restored', 'owner', 'user', ?, 'restored', 'human')",
+				)
+				.run(JSON.stringify([{ type: "text", text: "restored" }]));
+			copy.run(
+				"INSERT INTO narrator_message_refs (id, narrator_id, message_id, seq) VALUES ('ref:restored', 'owner', 'restored', 1)",
+			);
+			copy.close();
+			renameSync(next, db.filename);
+			const replaced = new Database(db.filename);
+			connections.push(replaced);
+			const source = await loadModelHistorySource({ backend: "sqlite", sqlite: replaced }, "owner");
+			expect(source.messages.map((row) => row.id)).toEqual(["original", "restored"]);
+			// Same warm thread, new connection.
+			expect(workers.created).toHaveLength(1);
+			expect(modelHistorySourceStats()).toMatchObject({ reused: 1, threads: 1 });
+		} finally {
+			workers.restore();
+		}
+	});
+
+	test("an idle pooled thread is unreferenced and a running read references it", async () => {
+		const db = fixture(true);
+		message(db, "first", 0);
+		const RealWorker = globalThis.Worker;
+		const calls: string[] = [];
+		const spy = spyOn(workerGlobal, "Worker").mockImplementation((specifier, options) => {
+			const instance = new RealWorker(specifier, options);
+			const ref = instance.ref.bind(instance);
+			const unref = instance.unref.bind(instance);
+			spyOn(instance, "ref").mockImplementation(() => {
+				calls.push("ref");
+				ref();
+			});
+			spyOn(instance, "unref").mockImplementation(() => {
+				calls.push("unref");
+				unref();
+			});
+			return instance;
+		});
+		try {
+			await loadModelHistorySource({ backend: "sqlite", sqlite: db }, "owner");
+			expect(calls).toEqual(["unref", "ref", "unref"]);
+		} finally {
+			spy.mockRestore();
 		}
 	});
 });

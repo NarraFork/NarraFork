@@ -23,7 +23,7 @@ import { DbReadError, readAborted } from "../lib/db-worker/errors";
 import {
 	runReadTask,
 	runShortReadTask,
-	runTrackedEphemeralReadTask,
+	runTrackedPooledStreamTask,
 	WorkersUnavailableError,
 } from "../lib/db-worker/pool";
 import type {
@@ -430,7 +430,7 @@ export async function consumeReadDomainTask<K extends StreamDomainReadTaskKind>(
 		const maxBytes = DOMAIN_STREAM_BYTE_LIMITS[task];
 		let receivedBytes = 0;
 		let receivedChunks = 0;
-		const handle = runTrackedEphemeralReadTask<
+		const handle = runTrackedPooledStreamTask<
 			DomainReadStreamResult<DomainReadTaskMap[K]["result"]>
 		>(path, params, {
 			...execution,

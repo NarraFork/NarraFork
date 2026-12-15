@@ -62,18 +62,19 @@ afterEach(async () => {
 });
 
 describe("owned ephemeral readers", () => {
-	test("domain reads time out before a delayed worker exit without releasing its ownership", async () => {
+	test("failed domain streams time out before a delayed worker exit without releasing its ownership", async () => {
 		const stopping = Promise.withResolvers<number>();
 		const exit = Promise.withResolvers<number>();
 		class DelayedExitWorker extends EventEmitter {
 			postMessage(message: DbWorkerInbound) {
+				// A failed stream retires its pooled reader; the caller waits for that thread's exit.
 				if (message.type === "task")
 					queueMicrotask(() =>
 						this.emit("message", {
-							type: "result",
+							type: "error",
 							requestId: message.requestId,
-							result: { metadata: { kind: "missing" }, bytes: 0, chunks: 0 },
-							durationMs: 0,
+							message: "Domain stream retained a SQLite snapshot",
+							code: "DB_READ_SNAPSHOT_CLEANUP_FAILED",
 						}),
 					);
 			}
@@ -109,6 +110,53 @@ describe("owned ephemeral readers", () => {
 			expect(trackedBeforeExit).toBe(1);
 		} finally {
 			exit.resolve(0);
+			spawn.mockRestore();
+			setDbWorkerSpecifiersForTest(null);
+		}
+	});
+
+	test("a clean domain stream returns its reader to the pool for the next stream", async () => {
+		const exit = Promise.withResolvers<number>();
+		let spawned = 0;
+		let tasks = 0;
+		let terminated = 0;
+		class ReusableWorker extends EventEmitter {
+			postMessage(message: DbWorkerInbound) {
+				if (message.type !== "task") return;
+				tasks++;
+				queueMicrotask(() =>
+					this.emit("message", {
+						type: "result",
+						requestId: message.requestId,
+						result: { metadata: { kind: "missing" }, bytes: 0, chunks: 0 },
+						durationMs: 0,
+					}),
+				);
+			}
+		}
+		const spawn = spyOn(WorkerHandle, "thread").mockImplementation(() => {
+			spawned++;
+			const worker = new ReusableWorker();
+			queueMicrotask(() => worker.emit("message", { type: "ready" }));
+			return new WorkerHandle(worker as unknown as NodeWorker, exit.promise, () => {
+				terminated++;
+				exit.resolve(0);
+			});
+		});
+		setDbWorkerSpecifiersForTest(["reusable-entry"]);
+		const read = () =>
+			consumeReadDomainTask(
+				db,
+				"composerDocument",
+				{ narratorId: "n1", messageId: "missing", blockReads: false },
+				() => {},
+			);
+		try {
+			expect(await read()).toMatchObject({ metadata: { kind: "missing" }, bytes: 0, chunks: 0 });
+			expect(await read()).toMatchObject({ metadata: { kind: "missing" }, bytes: 0, chunks: 0 });
+			expect({ spawned, tasks, terminated }).toEqual({ spawned: 1, tasks: 2, terminated: 0 });
+			expect(getDbWorkerPoolStats().tracked).toBe(1);
+		} finally {
 			spawn.mockRestore();
 			setDbWorkerSpecifiersForTest(null);
 		}
