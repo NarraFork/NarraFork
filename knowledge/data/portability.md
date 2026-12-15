@@ -34,7 +34,7 @@ keywords:
   - MAX_IMPORT_BYTES
   - 4 GB
 status: draft
-verified_at: 009e34c8aefe678428a09efc39aae18795fd504e
+verified_at: 4f13e01534bc513bd010dea52c53cdaed7a9cf6f
 ---
 # 数据导入导出
 
@@ -44,6 +44,7 @@ verified_at: 009e34c8aefe678428a09efc39aae18795fd504e
 - 选择粒度是 `requests / sessions / providers` 三类（`TransferSelection`，`data-portability.ts:ALL_DATA_KINDS`）。ZIP 含 `snapshot.db`、`providers.json`、`manifest.json`；只选 providers 时不建快照。
 - 导出的表固定写在 `server/db/snapshot-protocol.ts:SNAPSHOT_TABLES`：requests=`api_requests`；sessions=`narrators`、`narrator_messages`、`narrator_message_refs`、`narrator_tool_calls`、`narrator_blocks`、`narrator_text_snapshots`、`recent_tab_archive_marks`、`folder_git_identity_bindings`、`narrator_communication_nodes`、`narrator_communication_peers`、`agent_message_tasks`。新表不会自动进入，必须手工加。
 - 快照在子进程里构建（`snapshot-build.ts`，默认超时 5 分钟），不占主线程；子进程只读源库、只写目标库。
+- 已删除的会话（墓碑）不导出：子进程拷完后在快照里删掉它们及其消息、ref、工具行、块、请求与通讯/任务记录，并清空保留行里指向它们的引用（`snapshot-builder-worker.ts:dropDeletedSessions`）。仍被保留会话读的墓碑（拥有被引用的消息、被继承 ref、或是保留会话的父）以墓碑原样保留，导入端照常后台清理并把消息移交给读者。导入覆盖已有会话时从不写 `deleted_at`；导入后调度清理（`scheduleNarratorPurge`）。
 - 前缀快照不在主库：SQLite 下存在主库旁的 `narrafork-prefix-snapshots.db`（`db/prefix-snapshot-store.ts`）。导出子进程把它的行并进归档的 `narrator_text_snapshots`（与主库里尚未迁走的旧行按主键去重），归档格式不变。子进程先读主库、后读独立文件，所以含会话的导出全程持有 `holdPrefixSnapshotCollection()`：其间 GC 不跑任何一步，免得中途清空的会话的快照被回收、归档里的消息缺内容。导入在会话事务之前，由快照 worker 把归档里的快照并进独立文件，并全部刷新发布宽限期；会话事务里不再写这张表。会话的处理（新增、覆盖、跳过，含导入者无写权限时的跳过）由只读的 `planIncomingSessions` 判定：导入先跑一遍，只有至少一个会话会被写入时才并入快照；全被跳过就不碰独立文件。事务里用同一函数重新判定，若快照没并入却有会话变成可写，就把它当跳过，保证已提交的引用不会指向缺失内容。部分跳过时仍并入归档里的全部快照，没被引用的行过宽限期后由 GC 清掉。
 - 导入只合并 `applyImport` 显式处理的表；普通表由 `copyTable` 用「两库列交集」做 `INSERT OR IGNORE ... SELECT`。因此只在快照有的列不会导入，目标库新增的 NOT NULL 无默认值列会让旧快照导入失败。通讯节点与 peer 由 `restoreImportedCommunication` 单独校验并恢复。
 - 会话 id 冲突在预览阶段联查检出，由调用方选 `overwrite` / `skip`（`ConflictDecision`）；跳过的会话连同其消息、引用、工具调用、块一起不导入（`copyTable` 的 `excludeNarrators`）。

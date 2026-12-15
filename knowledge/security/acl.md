@@ -36,7 +36,7 @@ keywords:
   - agent.defaultNarratorWriteAudience
   - terminalAccessAllowed
 status: draft
-verified_at: d21eb6def798ac18d13ed49b1559508612a9dced
+verified_at: 4f13e01534bc513bd010dea52c53cdaed7a9cf6f
 ---
 # 访问控制
 
@@ -47,7 +47,7 @@ verified_at: d21eb6def798ac18d13ed49b1559508612a9dced
 - 授权是并集：用户授权与角色授权直接合并，没有优先级也没有 deny 规则（`acl-core.ts:loadGrants`）。
 - 祖先链只是「门」，必要不充分：`ScopeCaps` 把 `gate` 与 `own` 分开，`manage` 只存在于 `own`。所以项目的 read 成员过了项目门，仍要满足叙述者自己的 owner/可见范围/授权，别人的 private 会话因此对项目成员不可见。
 - 一切含糊情形按无权限处理：匿名、缺失行、未知枚举值（`acl-core.ts:anonymousCaps`，`narrator-acl.ts` 文件头）。
-- 管理员对所有轴短路放行（`acl-core.ts:adminCaps`，`canReadNarrator`，`canManageNarratorAcl`）。
+- 管理员对所有轴短路放行（`acl-core.ts:adminCaps`，`canReadNarrator`，`canManageNarratorAcl`）。唯一例外是已删除的会话（墓碑，`narrators.deleted_at`）：它自身或其判定根是墓碑时，读写判定对所有人（含管理员）都为否（`isTombstonedNarrator`），列表谓词与 `read/acl-sql.ts` 的读写片段同样排除。
 - 叙述者读权限来源依次为：管理员、owner（`narrators.owner_user_id`）、`visibility` 为 public、通过项目门后 `visibility=project`、叙述者自身的 read 或 write 授权（`narrator-acl.ts:readVerdict`）。write 授权蕴含 read。
 - 写权限（发消息、审批权限请求、改设置等）由 owner、通过项目门后的 `writeAudience` 或 write 授权给出，不看 `visibility`（`writeVerdict`）。项目门同样适用于写。
 - `visibility`（private/project/public）与 `writeAudience`（owner/project/public）是两列，必须嵌套合法：private 只能 owner，project 可到 project，public 可到 public（`shared/narrator-access.ts:WRITE_AUDIENCE_BY_VISIBILITY`）。改 `visibility` 时同一条 UPDATE 里把越界的 `writeAudience` 收窄并单独审计（`narrator-sharing.ts:setNarratorVisibility`）。新建叙述者默认取该可见性允许的最宽写受众（`defaultWriteAudienceForNarrator`）。
