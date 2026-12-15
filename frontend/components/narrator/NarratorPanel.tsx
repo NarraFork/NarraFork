@@ -2877,19 +2877,19 @@ function NarratorPanelBody({
 					});
 				}}
 				onSetAsDefault={() => {
-					updateSettingsMutation.mutate(
-						{
+					void updateSettingsMutation
+						.mutateAsync({
 							agent: { compactUsePrimaryModel: compactUsePrimaryModelEffective },
-						},
-						{
-							onSuccess: () => {
+						})
+						.then(
+							() => {
 								reflectionOverridesMutation.mutate({
 									id: narratorId,
 									compactUsePrimaryModelOverride: "inherit",
 								});
 							},
-						},
-					);
+							() => {},
+						);
 				}}
 				t={t}
 			/>
