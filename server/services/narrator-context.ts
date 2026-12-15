@@ -2,8 +2,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { type SummaryRetryInfo, summaryGenerate } from "../lib/agent";
 import {
 	type CachedPrefixForkAnchor,
-	getUsableCachedPrefixAnchor,
 	runCachedPrefixFork,
+	selectMessagesAfterCachedPrefix,
 } from "../lib/agent/cached-prefix-fork";
 import {
 	auxiliaryRetryDelayMs,
@@ -21,6 +21,7 @@ import { getCompactMaxRetries } from "../lib/settings";
 import {
 	getSummaryModelContextWindowDetail,
 	type ModelContextWindowSource,
+	resolveModelContextWindow,
 } from "../lib/settings/provider";
 import { narratorService } from "./narrator-service";
 import { taskSourceForNarrator } from "./task-source";
@@ -68,7 +69,6 @@ type CompactMessage = Partial<
 	id: string;
 	role: "assistant" | "disp" | "sys" | "system" | "user";
 	contentText: string | null;
-	createdAt?: string | Date | null;
 	toolCalls?: readonly CompactToolCall[] | null;
 };
 
@@ -262,6 +262,59 @@ function splitTextEntryForContextOverflow(entry: CompactEntry): CompactEntry[][]
 	return [[{ ...entry, text: firstText }], [{ ...entry, text: secondText }]];
 }
 
+/** Total requests the primary-model path may send before falling back (never shared). */
+export const PRIMARY_COMPACT_MAX_ATTEMPTS = 2;
+/** Output room kept free when checking that a primary-model fork fits the window. */
+const PRIMARY_COMPACT_OUTPUT_RESERVE_TOKENS = 16_384;
+
+export interface PrimaryCompactSummaryOptions {
+	/** The usable anchor to fork; the caller checks model, credential and summary freshness. */
+	anchor: CachedPrefixForkAnchor;
+	/** Compact only what comes before this message; it and later messages are kept verbatim. */
+	beforeMessageId?: string;
+	/** The current post-compaction model history, oldest first; read when omitted. */
+	history?: readonly CompactMessage[];
+	signal?: AbortSignal;
+	onTextDelta?: CompactSummaryTextDeltaHandler;
+	onReasoningDelta?: CompactSummaryReasoningDeltaHandler;
+	onProgress?: CompactSummaryProgressHandler;
+	onRetryScheduled?: CompactSummaryRetryHandler;
+	userId?: string | null;
+	/** The caller's per-request progress hooks. Its retry budget is never read or charged. */
+	requestHooks?: Omit<CompactSummaryRetryPolicy, "limit" | "used">;
+	/** Requests to send at most; defaults to {@link PRIMARY_COMPACT_MAX_ATTEMPTS}. */
+	maxAttempts?: number;
+}
+
+function compactBoundaryInstruction(locale: Locale): string {
+	return locale === "zh-CN"
+		? "压缩边界：<kept_verbatim_after_compaction> 中列出的消息（其中一部分已经在上方对话里）会在本次压缩后原样保留在上下文中。只总结这些消息中第一条之前的对话；不要总结、引用或复述这些保留的消息，只把它们当作理解前文的参考。"
+		: "Compaction boundary: the messages listed in <kept_verbatim_after_compaction> (some of them already appear in the conversation above) stay in the context verbatim after this compaction. Summarize only the conversation before the first of them. Do not summarize, quote or repeat the kept messages; use them only to understand what came before.";
+}
+
+/**
+ * Whether replaying the anchor's prefix plus `suffix` fits the model's window, from the
+ * prompt tokens the provider reported for the anchor's request. `null` when that count
+ * is unknown; an overflow reported by the provider still falls back immediately.
+ */
+function primaryCompactFit(
+	anchor: CachedPrefixForkAnchor,
+	suffix: string,
+): { fits: boolean; estimatedTokens: number; contextWindow: number } | null {
+	if (!anchor.promptTokens) return null;
+	let contextWindow = anchor.contextWindow;
+	if (!contextWindow) {
+		try {
+			contextWindow = resolveModelContextWindow(anchor.params.model, anchor.provider).contextWindow;
+		} catch {
+			return null;
+		}
+	}
+	const reserve = Math.min(PRIMARY_COMPACT_OUTPUT_RESERVE_TOKENS, Math.floor(contextWindow / 4));
+	const estimatedTokens = anchor.promptTokens + estimateTokens(suffix) + reserve;
+	return { fits: estimatedTokens <= contextWindow, estimatedTokens, contextWindow };
+}
+
 // ── Compact summary generation ────────────────────────────────────────────────
 
 export const narratorContext = {
@@ -336,111 +389,130 @@ export const narratorContext = {
 	/**
 	 * Generate a compact summary by forking the narrator's primary model cached prompt prefix.
 	 *
-	 * Reuses the exact upstream request prefix captured on the latest primary turn so the
-	 * provider serves a prompt-cache hit, while producing a primary-model-quality summary.
-	 * Returns `null` when no usable cached prefix anchor exists, or when the fork cannot run
-	 * (credential rotated, provider rejected fork, or context window overflow), so the caller
-	 * can fall back cleanly to the configured summary model.
+	 * Replays the exact upstream request prefix captured on the latest primary turn so the
+	 * provider serves a prompt-cache hit, and appends what that prefix does not carry: the
+	 * messages persisted after its last message, the compact instructions and, for a
+	 * boundary compact, the messages kept verbatim after the boundary.
+	 *
+	 * Returns `null` so the caller falls back to the configured summary model, with that
+	 * model's full retry budget, whenever the fork cannot produce the summary: the anchor's
+	 * last message is gone from the history, the boundary is not in it, the fork would not
+	 * fit the model's window, or the fork failed (non-retryable or overflow at once, a
+	 * retryable failure after its own small budget of attempts).
 	 */
 	async generatePrimaryModelCompactSummary(
 		narratorId: string,
-		locale: Locale = "en",
-		providedMessages?: CompactMessage[],
-		signal?: AbortSignal,
-		onTextDelta?: CompactSummaryTextDeltaHandler,
-		onReasoningDelta?: CompactSummaryReasoningDeltaHandler,
-		onProgress?: CompactSummaryProgressHandler,
-		onRetryScheduled?: CompactSummaryRetryHandler,
-		userId?: string | null,
-		retryPolicy: CompactSummaryRetryPolicy = { limit: getCompactMaxRetries(), used: 0 },
-		options?: { anchor?: CachedPrefixForkAnchor; beforeMessageId?: string },
+		locale: Locale,
+		options: PrimaryCompactSummaryOptions,
 	): Promise<{
 		summary: string;
 		model: string;
 		contextPercent?: number;
 	} | null> {
+		const { anchor, signal } = options;
 		if (signal?.aborted) throw new DOMException("Compact summary aborted", "AbortError");
-		// Boundary compaction ("Compact before") summarizes an explicit historical slice
-		// before `beforeMessageId`. Replaying the latest cached prefix would include turns
-		// after the cutoff that the session retains verbatim, so fall back to the summary model.
-		if (options?.beforeMessageId) return null;
-		const anchor = options?.anchor ?? getUsableCachedPrefixAnchor(narratorId);
-		if (!anchor) return null;
-
-		const messages = projectAskUserQuestionMessagesForModel(
-			providedMessages ?? (await narratorService.getModelHistorySinceLastCompact(narratorId)),
+		const model = anchor.params.model;
+		const history = projectAskUserQuestionMessagesForModel(
+			options.history ?? (await narratorService.getModelHistorySinceLastCompact(narratorId)),
 		);
+		const afterPrefix = selectMessagesAfterCachedPrefix(anchor, history);
+		if (!afterPrefix) {
+			logger.info("Primary-model cached compact skipped: cached prefix no longer in history", {
+				narratorId,
+				lastMessageId: anchor.lastMessageId,
+			});
+			return null;
+		}
+		let boundaryIndex = history.length;
+		if (options.beforeMessageId) {
+			boundaryIndex = history.findIndex((message) => message.id === options.beforeMessageId);
+			if (boundaryIndex <= 0) {
+				logger.info("Primary-model cached compact skipped: boundary not in cached history", {
+					narratorId,
+					beforeMessageId: options.beforeMessageId,
+				});
+				return null;
+			}
+		}
 		const narrator = await narratorService.getById(narratorId);
-		if (messages.length === 0 && !narrator.contextSummary) {
-			return { summary: "No conversation history.", model: anchor.params.model };
+		if (history.length === 0 && !narrator.contextSummary) {
+			return { summary: "No conversation history.", model };
 		}
 
-		const compactPrompt = getPrompt("compact", locale);
-		const todoSkipHint = getToolMessage("compactTodoSkip", locale);
+		const questionIds = questionToolUseIds(history);
+		const render = (messages: readonly CompactMessage[]) =>
+			messages.flatMap((message) => messageToCompactText(message, questionIds) ?? []);
+		// Messages persisted after the cached prefix that the summary must cover.
+		const trailingTexts = render(history.slice(history.length - afterPrefix.length, boundaryIndex));
+		const trailingSection = trailingTexts.length
+			? `<recent_messages_after_cached_prefix>\n${trailingTexts.join("\n\n")}\n</recent_messages_after_cached_prefix>`
+			: "";
+		let boundarySection = "";
+		if (options.beforeMessageId) {
+			const keptTexts = render(history.slice(boundaryIndex));
+			// Without a visible kept message the model cannot tell where the boundary is.
+			if (keptTexts.length === 0) {
+				logger.info("Primary-model cached compact skipped: kept messages have no text", {
+					narratorId,
+					beforeMessageId: options.beforeMessageId,
+				});
+				return null;
+			}
+			boundarySection = [
+				`<kept_verbatim_after_compaction>\n${keptTexts.join("\n\n")}\n</kept_verbatim_after_compaction>`,
+				compactBoundaryInstruction(locale),
+			].join("\n\n");
+		}
+
 		const taskSource = await taskSourceForNarrator(narratorId);
 		const latestTaskContext = await taskSource.compactContext(locale).catch(() => null);
-		const compactSuffix = getPrompt("compactSuffix", locale);
-
-		// Include any trailing messages persisted after the anchor request started
-		// (such as the latest assistant response).
-		let trailingSection = "";
-		if (messages.length > 0) {
-			const questionIds = questionToolUseIds(messages);
-			const trailingTexts: string[] = [];
-			for (const m of messages) {
-				const ts =
-					m.createdAt instanceof Date
-						? m.createdAt.getTime()
-						: typeof m.createdAt === "string"
-							? Date.parse(m.createdAt)
-							: Number.NaN;
-				if (!Number.isNaN(ts) && ts >= anchor.capturedAt - 1_000) {
-					const text = messageToCompactText(m, questionIds);
-					if (text) trailingTexts.push(text);
-				}
-			}
-			if (trailingTexts.length > 0) {
-				trailingSection = `<recent_messages_after_cached_prefix>\n${trailingTexts.join("\n\n")}\n</recent_messages_after_cached_prefix>`;
-			}
-		}
-
-		const noToolsReminder =
-			locale === "zh-CN"
-				? "不要调用任何工具，直接以纯文本输出结构化摘要。"
-				: "Do not call any tools. Output the structured summary directly as plain text.";
-
 		const forkPrompt = [
 			trailingSection,
-			compactPrompt,
+			getPrompt("compact", locale),
 			senderSummaryInstruction(locale),
-			todoSkipHint,
+			getToolMessage("compactTodoSkip", locale),
 			latestTaskContext,
-			compactSuffix,
-			noToolsReminder,
+			getPrompt("compactSuffix", locale),
+			boundarySection,
+			locale === "zh-CN"
+				? "不要调用任何工具，直接以纯文本输出结构化摘要。"
+				: "Do not call any tools. Output the structured summary directly as plain text.",
 		]
 			.filter(Boolean)
 			.join("\n\n");
 
-		let beginRetry: (() => void) | undefined;
-		while (true) {
-			if (signal?.aborted) {
-				throw new DOMException("Compact summary aborted", "AbortError");
-			}
-			onProgress?.();
-			const requestSignal = retryPolicy.onRequestStart?.() ?? signal;
-			let requestStarted = false;
+		// Compaction usually runs near the window's limit; replaying the whole prefix plus
+		// this suffix would overflow again. Skip straight to the summary model then.
+		const fit = primaryCompactFit(anchor, forkPrompt);
+		if (fit && !fit.fits) {
+			logger.info("Primary-model cached compact skipped: fork would exceed the context window", {
+				narratorId,
+				model,
+				...fit,
+			});
+			return null;
+		}
+
+		const hooks = options.requestHooks;
+		const maxAttempts = Math.max(
+			1,
+			Math.floor(options.maxAttempts ?? PRIMARY_COMPACT_MAX_ATTEMPTS),
+		);
+		for (let attempt = 1; ; attempt++) {
+			if (signal?.aborted) throw new DOMException("Compact summary aborted", "AbortError");
+			options.onProgress?.();
+			const requestSignal = hooks?.onRequestStart?.() ?? signal;
+			let retryDelayMs: number | undefined;
 			try {
-				signal?.throwIfAborted();
 				requestSignal?.throwIfAborted();
-				beginRetry?.();
-				requestStarted = true;
+				const { onTextDelta, onReasoningDelta } = options;
 				const result = await runCachedPrefixFork({
 					narratorId,
 					anchor,
 					kind: "compact",
 					prompt: forkPrompt,
 					signal: requestSignal,
-					userId,
+					userId: options.userId,
 					onTextDelta:
 						onTextDelta &&
 						((delta) => {
@@ -451,49 +523,46 @@ export const narratorContext = {
 						((delta) => {
 							if (!requestSignal?.aborted) void onReasoningDelta(delta);
 						}),
-					onProgress,
+					onProgress: options.onProgress,
 				});
 				requestSignal?.throwIfAborted();
 				if (!result.text?.trim()) {
 					throw new Error("Compact primary model returned empty output");
 				}
-				retryPolicy.onRequestSuccess?.();
-				return {
-					summary: result.text,
-					model: result.model,
-					contextPercent: result.contextPercent,
-				};
+				hooks?.onRequestSuccess?.();
+				return { summary: result.text, model: result.model, contextPercent: result.contextPercent };
 			} catch (failure) {
-				if (!requestStarted) throw failure;
 				const err = requestSignal?.aborted && !signal?.aborted ? requestSignal.reason : failure;
-				if ((err instanceof Error && err.name === "AbortError") || signal?.aborted) {
-					throw err;
-				}
-				retryPolicy.onRequestFailure?.();
-				if (retryPolicy.shouldChangeModel?.()) throw err;
-				if (
-					isCompactContextOverflowError(err) ||
-					err instanceof ValidationError ||
-					!isRetryableError(err)
-				) {
-					logger.warn("Primary-model cached compact unavailable, falling back to summary model", {
+				if ((err instanceof Error && err.name === "AbortError") || signal?.aborted) throw err;
+				hooks?.onRequestFailure?.();
+				// The user picked another model for this compact: let the caller switch to it.
+				if (hooks?.shouldChangeModel?.()) throw err;
+				const retryable =
+					!isCompactContextOverflowError(err) &&
+					!(err instanceof ValidationError) &&
+					isRetryableError(err);
+				const message = err instanceof Error ? err.message : String(err);
+				if (!retryable || attempt >= maxAttempts) {
+					logger.warn("Primary-model cached compact failed, falling back to summary model", {
 						narratorId,
-						model: anchor.params.model,
-						error: err instanceof Error ? err.message : String(err),
+						model,
+						attempts: attempt,
+						retryable,
+						error: message,
 					});
 					return null;
 				}
-				if (!hasCompactRetry(retryPolicy)) throw err;
-				const delayMs =
-					retryPolicy.limit === -1 || isRetryableError(err)
-						? auxiliaryRetryDelayMs(retryPolicy.used)
-						: 0;
-				beginRetry = scheduleCompactRetry(retryPolicy, err, delayMs, onRetryScheduled);
-				if (delayMs > 0) await sleep(delayMs, undefined, { signal });
-				if (retryPolicy.shouldChangeModel?.()) throw err;
+				retryDelayMs = auxiliaryRetryDelayMs(attempt - 1);
+				options.onRetryScheduled?.({
+					attempt,
+					maxRetries: maxAttempts - 1,
+					delayMs: retryDelayMs,
+					error: message,
+				});
 			} finally {
-				retryPolicy.onRequestFinish?.();
+				hooks?.onRequestFinish?.();
 			}
+			if (retryDelayMs) await sleep(retryDelayMs, undefined, { signal });
 		}
 	},
 

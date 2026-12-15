@@ -1335,7 +1335,7 @@
 	"autoCompactKeepPairs": "Auto-compact keep turns",
 	"autoCompactKeepPairsDesc": "Number of recent user/assistant turns to keep after automatic compaction. Each turn keeps a user/assistant pair.",
 	"compactUsePrimaryModel": "Use primary model for compaction",
-	"compactUsePrimaryModelDesc": "Fork the session's cached primary-model prompt prefix to generate higher-quality compaction summaries while reusing prompt cache. Automatically falls back to the configured summary model when no cached prefix is available. Can also be overridden per session in the context menu.",
+	"compactUsePrimaryModelDesc": "Fork the session's cached primary-model prompt prefix to generate higher-quality compaction summaries while reusing prompt cache, for manual and automatic compaction alike. Falls back to the configured summary model when the cached prefix is missing or out of date (model or history changed), when it would not fit the context window, or when the request fails. Can also be overridden per session in the context menu.",
 	"queueDuringCompaction": "Queue messages during compaction",
 	"queueDuringCompactionDesc": "While the narrator is compacting its context, a newly-sent message is queued (editable and cancellable) and its turn starts automatically once the compaction finishes. When off, the message is sent immediately, concurrently with the compaction. Either way, the send menu lets you choose to run immediately without waiting for compaction. On by default.",
 	"contextThresholdsStandard": "Standard (≤600k)",
