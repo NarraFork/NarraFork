@@ -64,42 +64,23 @@ export function buildSenderKindsSql(kinds: readonly RecallSenderKind[]): string 
 	return terms.length ? `(${terms.join(" OR ")})` : null;
 }
 
+/** SQL CASE yielding the sender kind of message `m`, in projectRecallSender's precedence. */
+export function senderKindCaseSql(): string {
+	return `CASE WHEN ${AGENT_SQL} THEN 'agent' WHEN ${HUMAN_SQL} THEN 'human' ELSE 'system' END`;
+}
+
 /**
  * Build SQL predicate and params for sender_ids filter using `?` placeholders.
  * Matches human messages by created_by and agent messages by COALESCE(author_narrator_id, narrator_id).
  */
 export function buildSenderIdsSql(
 	ids: readonly string[],
-	options: {
-		hasCreatedBy?: boolean;
-		hasAuthorNarratorId?: boolean;
-		hasOwnerNarratorId?: boolean;
-	} = {},
 ): { sql: string; params: string[] } | null {
 	if (!ids.length) return null;
 	const unique = [...new Set(ids)];
 	const placeholders = unique.map(() => "?").join(",");
-	const hasCreatedBy = options.hasCreatedBy ?? true;
-	const hasAuthor = options.hasAuthorNarratorId ?? true;
-	const hasOwner = options.hasOwnerNarratorId ?? true;
-	const terms: string[] = [];
-	const params: string[] = [];
-	if (hasCreatedBy) {
-		terms.push(`(${HUMAN_SQL} AND m.created_by IN (${placeholders}))`);
-		params.push(...unique);
-	}
-	if (hasAuthor && hasOwner) {
-		terms.push(
-			`(${AGENT_SQL} AND COALESCE(m.author_narrator_id, m.narrator_id) IN (${placeholders}))`,
-		);
-		params.push(...unique);
-	} else if (hasAuthor) {
-		terms.push(`(${AGENT_SQL} AND m.author_narrator_id IN (${placeholders}))`);
-		params.push(...unique);
-	} else if (hasOwner) {
-		terms.push(`(${AGENT_SQL} AND m.narrator_id IN (${placeholders}))`);
-		params.push(...unique);
-	}
-	if (!terms.length) return { sql: "1 = 0", params: [] };
-	return { sql: `(${terms.join(" OR ")})`, params };
+	return {
+		sql: `((${HUMAN_SQL} AND m.created_by IN (${placeholders})) OR (${AGENT_SQL} AND COALESCE(m.author_narrator_id, m.narrator_id) IN (${placeholders})))`,
+		params: [...unique, ...unique],
+	};
 }

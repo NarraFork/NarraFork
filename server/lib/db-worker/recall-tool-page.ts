@@ -239,61 +239,51 @@ export function readRecallToolCallPage(
 			input.narratorId === null ? [input.toolCallId] : [input.toolCallId, input.narratorId];
 		let row = loadDirect(where, params);
 		if (!row && input.narratorId !== null) {
-			const colsStmt = database.prepare("PRAGMA table_info(narrators)");
-			let hasInheritance = false;
-			try {
-				const names = new Set((colsStmt.all() as { name: string }[]).map((c) => c.name));
-				hasInheritance = names.has("refs_inherited_from") && names.has("refs_backfill_cursor");
-			} finally {
-				colsStmt.finalize();
+			const plan = recallEffectiveRefsQueries(input.narratorId, false);
+			let step = plan.next();
+			while (!step.done) {
+				verify();
+				const stmt = database.prepare(step.value.sql);
+				try {
+					step = plan.next(stmt.all(...step.value.params) as Record<string, unknown>[]);
+				} finally {
+					stmt.finalize();
+				}
 			}
-			if (hasInheritance) {
-				const plan = recallEffectiveRefsQueries(input.narratorId, false);
-				let step = plan.next();
-				while (!step.done) {
-					verify();
-					const stmt = database.prepare(step.value.sql);
-					try {
-						step = plan.next(stmt.all(...step.value.params) as Record<string, unknown>[]);
-					} finally {
-						stmt.finalize();
-					}
+			const refs = step.value;
+			let ancestors = refs.lineageIds.slice(1);
+			if (refs.ownOnly) {
+				const fq = forkAncestryQuery(input.narratorId, false);
+				const fStmt = database.prepare(fq.sql);
+				try {
+					const fRows = fStmt.all(...fq.params) as Record<string, unknown>[];
+					ancestors = fRows
+						.map((item) => String(item.id ?? ""))
+						.filter((id) => id.length > 0 && id !== input.narratorId);
+				} finally {
+					fStmt.finalize();
 				}
-				const refs = step.value;
-				let ancestors = refs.lineageIds.slice(1);
-				if (refs.ownOnly) {
-					const fq = forkAncestryQuery(input.narratorId, false);
-					const fStmt = database.prepare(fq.sql);
-					try {
-						const fRows = fStmt.all(...fq.params) as Record<string, unknown>[];
-						ancestors = fRows
-							.map((item) => String(item.id ?? ""))
-							.filter((id) => id.length > 0 && id !== input.narratorId);
-					} finally {
-						fStmt.finalize();
-					}
+			}
+			if (ancestors.length > 0) {
+				const refSource = refs.ownOnly ? "narrator_message_refs" : "effective_recall_refs";
+				const placeholders = ancestors.map(() => "?").join(",");
+				const matchStmt = database.prepare(
+					`${refs.cte} SELECT tc.id FROM narrator_tool_calls tc JOIN ${refSource} r ON r.message_id = tc.message_id WHERE tc.tool_use_id = ? AND tc.narrator_id IN (${placeholders})${refs.ownOnly ? " AND r.narrator_id = ? AND (SELECT valid FROM recall_lineage_guard)" : ""} LIMIT 1`,
+				);
+				let matched: { id: string } | null;
+				try {
+					matched = matchStmt.get(
+						...refs.params,
+						input.toolCallId,
+						...ancestors,
+						...(refs.ownOnly ? [input.narratorId] : []),
+					) as {
+						id: string;
+					} | null;
+				} finally {
+					matchStmt.finalize();
 				}
-				if (ancestors.length > 0) {
-					const refSource = refs.ownOnly ? "narrator_message_refs" : "effective_recall_refs";
-					const placeholders = ancestors.map(() => "?").join(",");
-					const matchStmt = database.prepare(
-						`${refs.cte} SELECT tc.id FROM narrator_tool_calls tc JOIN ${refSource} r ON r.message_id = tc.message_id WHERE tc.tool_use_id = ? AND tc.narrator_id IN (${placeholders})${refs.ownOnly ? " AND r.narrator_id = ? AND (SELECT valid FROM recall_lineage_guard)" : ""} LIMIT 1`,
-					);
-					let matched: { id: string } | null;
-					try {
-						matched = matchStmt.get(
-							...refs.params,
-							input.toolCallId,
-							...ancestors,
-							...(refs.ownOnly ? [input.narratorId] : []),
-						) as {
-							id: string;
-						} | null;
-					} finally {
-						matchStmt.finalize();
-					}
-					if (matched) row = loadDirect("WHERE tc.id = ? LIMIT 1", [matched.id]);
-				}
+				if (matched) row = loadDirect("WHERE tc.id = ? LIMIT 1", [matched.id]);
 			}
 		}
 		if (!row) return null;

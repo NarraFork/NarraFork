@@ -29,77 +29,27 @@ import {
 	recallEffectiveRefsQueries,
 	unwrapRecallEffectiveRefsRows,
 } from "./recall-effective-refs";
-import { buildSenderIdsSql, buildSenderKindsSql, projectRecallSender } from "./recall-sender";
+import {
+	buildSenderIdsSql,
+	buildSenderKindsSql,
+	projectRecallSender,
+	segmentCompactSql,
+	senderKindCaseSql,
+} from "./recall-sender";
 
 export { readRecallToolCallPage } from "./recall-tool-page";
 
-export interface RecallSchemaCaps {
-	hasCreatedBy: boolean;
-	hasAuthorNarratorId: boolean;
-	hasOwnerNarratorId: boolean;
-	hasUsersTable: boolean;
-	hasToolPaths: boolean;
-	hasIsCompact: boolean;
-	hasNarratorMeta: boolean;
-}
-
-const FULL_SCHEMA_CAPS: RecallSchemaCaps = {
-	hasCreatedBy: true,
-	hasAuthorNarratorId: true,
-	hasOwnerNarratorId: true,
-	hasUsersTable: true,
-	hasToolPaths: true,
-	hasIsCompact: true,
-	hasNarratorMeta: true,
-};
-
-const MINIMAL_SQLITE_CAPS: RecallSchemaCaps = {
-	hasCreatedBy: false,
-	hasAuthorNarratorId: false,
-	hasOwnerNarratorId: false,
-	hasUsersTable: false,
-	hasToolPaths: false,
-	hasIsCompact: false,
-	hasNarratorMeta: false,
-};
-
-function detectSqliteSchemaCaps(database: Database): RecallSchemaCaps {
-	const columns = (table: string) => {
-		const stmt = database.prepare(`PRAGMA table_info(${table})`);
-		try {
-			return new Set((stmt.all() as { name: string }[]).map((row) => row.name));
-		} finally {
-			stmt.finalize();
-		}
-	};
-	const msgCols = columns("narrator_messages");
-	const toolCols = columns("narrator_tool_calls");
-	const refCols = columns("narrator_message_refs");
-	const narCols = columns("narrators");
-	const usersStmt = database.prepare(
-		"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'users' LIMIT 1",
-	);
-	let hasUsersTable = false;
-	try {
-		hasUsersTable = Boolean(usersStmt.get());
-	} finally {
-		usersStmt.finalize();
-	}
-	return {
-		hasCreatedBy: msgCols.has("created_by"),
-		hasAuthorNarratorId: msgCols.has("author_narrator_id"),
-		hasOwnerNarratorId: msgCols.has("narrator_id"),
-		hasUsersTable,
-		hasToolPaths: toolCols.has("resolved_file_path") && toolCols.has("canonical_file_path"),
-		hasIsCompact: refCols.has("is_compact"),
-		hasNarratorMeta:
-			narCols.has("type") &&
-			narCols.has("status") &&
-			narCols.has("created_at") &&
-			narCols.has("parent_narrator_id") &&
-			narCols.has("fork_message_id"),
-	};
-}
+/** Input values list_tool_calls' query matches, as SQLite extracts and PG's projection clips them. */
+const RECALL_QUERY_INPUT_KEYS = [
+	"command",
+	"pattern",
+	"query",
+	"file_path",
+	"path",
+	"url",
+	"question_header",
+	"description",
+] as const;
 
 function escapeLike(value: string): string {
 	return value.replace(/[\\%_]/g, "\\$&");
@@ -287,14 +237,13 @@ type QueryRows = Record<string, unknown>[];
 export function* recallConversationQueries(
 	input: RecallConversationInput,
 	postgres = false,
-	caps: RecallSchemaCaps = postgres ? FULL_SCHEMA_CAPS : MINIMAL_SQLITE_CAPS,
 ): Generator<RecallQuery, RecallConversationSnapshot, QueryRows> {
 	const query = (sql: string, params: RecallQuery["params"] = []): RecallQuery => {
 		let i = 0;
 		return { sql: postgres ? sql.replace(/\?/g, () => `$${++i}`) : sql, params };
 	};
 	const narratorSource = (yield query(
-		`SELECT id, CASE WHEN octet_length(title) <= 262144 THEN title END AS title, CASE WHEN octet_length(model) <= 262144 THEN model END AS model, coalesce(octet_length(title),0) + coalesce(octet_length(model),0) AS source_bytes${caps.hasNarratorMeta ? ", fork_message_id" : ""} FROM narrators WHERE id = ? LIMIT 1`,
+		`SELECT id, CASE WHEN octet_length(title) <= 262144 THEN title END AS title, CASE WHEN octet_length(model) <= 262144 THEN model END AS model, coalesce(octet_length(title),0) + coalesce(octet_length(model),0) AS source_bytes, fork_message_id FROM narrators WHERE id = ? LIMIT 1`,
 		[input.narratorId],
 	))[0];
 	if (narratorSource) budget(Number(narratorSource.source_bytes), 256 * 1024);
@@ -312,7 +261,7 @@ export function* recallConversationQueries(
 	budget(Buffer.byteLength(JSON.stringify(narrator)), 256 * 1024);
 	const refs = yield* recallEffectiveRefsQueries(input.narratorId, postgres);
 	let lineageIds = refs.lineageIds.length ? [...refs.lineageIds] : [input.narratorId];
-	if (refs.ownOnly && caps.hasNarratorMeta && narratorSource.fork_message_id) {
+	if (refs.ownOnly && narratorSource.fork_message_id) {
 		const forkRows = yield forkAncestryQuery(input.narratorId, postgres);
 		const extra = forkRows
 			.map((row) => String(row.id ?? ""))
@@ -341,11 +290,7 @@ export function* recallConversationQueries(
 		if (senderKindsSql) where.push(senderKindsSql);
 	}
 	if (input.senderIds) {
-		const senderIds = buildSenderIdsSql(input.senderIds, {
-			hasCreatedBy: caps.hasCreatedBy,
-			hasAuthorNarratorId: caps.hasAuthorNarratorId,
-			hasOwnerNarratorId: caps.hasOwnerNarratorId,
-		});
+		const senderIds = buildSenderIdsSql(input.senderIds);
 		if (senderIds) {
 			where.push(senderIds.sql);
 			params.push(...senderIds.params);
@@ -369,33 +314,21 @@ export function* recallConversationQueries(
 		where.push("m.created_at <= ?");
 		params.push(input.createdTo);
 	}
-	const senderJoins: string[] = [];
-	const senderColumns: string[] = [];
-	if (caps.hasCreatedBy) {
-		senderColumns.push("m.created_by AS sender_created_by");
-		if (caps.hasUsersTable) {
-			senderJoins.push("LEFT JOIN users su ON su.id = m.created_by");
-			senderColumns.push("su.username AS sender_creator_name");
-		}
-	}
-	if (caps.hasAuthorNarratorId) {
-		senderColumns.push("m.author_narrator_id AS sender_author_narrator_id");
-	}
-	if (caps.hasOwnerNarratorId) {
-		senderColumns.push("m.narrator_id AS sender_owner_narrator_id");
-	}
-	if (caps.hasAuthorNarratorId && caps.hasOwnerNarratorId) {
-		senderJoins.push(
-			"LEFT JOIN narrators san ON san.id = COALESCE(m.author_narrator_id, m.narrator_id)",
-		);
-		senderColumns.push("san.title AS sender_author_title");
-	} else if (caps.hasAuthorNarratorId) {
-		senderJoins.push("LEFT JOIN narrators san ON san.id = m.author_narrator_id");
-		senderColumns.push("san.title AS sender_author_title");
-	}
+	const senderJoins = [
+		"LEFT JOIN users su ON su.id = m.created_by",
+		"LEFT JOIN narrators san ON san.id = COALESCE(m.author_narrator_id, m.narrator_id)",
+	];
+	const senderColumns = [
+		"m.created_by AS sender_created_by",
+		"su.username AS sender_creator_name",
+		"m.author_narrator_id AS sender_author_narrator_id",
+		"m.narrator_id AS sender_owner_narrator_id",
+		"san.title AS sender_author_title",
+		`${segmentCompactSql("m")} AS sender_segment_compact`,
+	];
 	const scope = `FROM ${refSource} r JOIN narrator_messages m ON m.id = r.message_id WHERE ${where.join(" AND ")}`;
 	const selectScope = `FROM ${refSource} r JOIN narrator_messages m ON m.id = r.message_id ${senderJoins.join(" ")} WHERE ${where.join(" AND ")}`;
-	const columns = `m.id, m.role, m.origin, ${postgres ? "substr(m.content_text, 1, 501)" : "substr(CAST(m.content_text AS BLOB), 1, 2004)"} AS content_prefix, ${postgres ? "length(m.content_text) > 500" : "length(CAST(m.content_text AS BLOB)) > 2004"} AS truncated, m.created_at, r.seq${senderColumns.length ? `, ${senderColumns.join(", ")}` : ""}`;
+	const columns = `m.id, m.role, m.origin, ${postgres ? "substr(m.content_text, 1, 501)" : "substr(CAST(m.content_text AS BLOB), 1, 2004)"} AS content_prefix, ${postgres ? "length(m.content_text) > 500" : "length(CAST(m.content_text AS BLOB)) > 2004"} AS truncated, m.created_at, r.seq, ${senderColumns.join(", ")}`;
 	function* effectiveQuery(
 		selectSql: string,
 		tailParams: RecallQuery["params"] = [],
@@ -482,6 +415,7 @@ export function* recallConversationQueries(
 			sender_author_narrator_id,
 			sender_owner_narrator_id,
 			sender_author_title,
+			sender_segment_compact,
 			...row
 		}) => {
 			const chars = Array.from(
@@ -502,6 +436,7 @@ export function* recallConversationQueries(
 					(sender_author_title as string | null | undefined) ??
 					(narrator.title as string | null | undefined) ??
 					null,
+				isSegmentCompact: Boolean(sender_segment_compact),
 			});
 			return {
 				...row,
@@ -601,8 +536,7 @@ export function readRecallConversation(
 	deadlineAt = Date.now() + 30000,
 ): RecallConversationSnapshot {
 	return database.transaction(() => {
-		const caps = detectSqliteSchemaCaps(database);
-		const plan = recallConversationQueries(input, false, caps);
+		const plan = recallConversationQueries(input, false);
 		let step = plan.next();
 		while (!step.done) {
 			check(signal, deadlineAt);
@@ -628,7 +562,6 @@ export function readRecallMessage(
 ): RecallMessagePage | null {
 	check(signal, deadlineAt);
 	return database.transaction(() => {
-		const caps = detectSqliteSchemaCaps(database);
 		const plan = recallEffectiveRefsQueries(input.narratorId);
 		let step = plan.next();
 		while (!step.done) {
@@ -642,7 +575,7 @@ export function readRecallMessage(
 		}
 		const refs = step.value;
 		let lineageIds = refs.lineageIds.length ? [...refs.lineageIds] : [input.narratorId];
-		if (refs.ownOnly && caps.hasNarratorMeta) {
+		if (refs.ownOnly) {
 			const fq = forkAncestryQuery(input.narratorId, false);
 			const fRows = database.query(fq.sql).all(...fq.params) as Record<string, unknown>[];
 			const extra = fRows
@@ -650,29 +583,21 @@ export function readRecallMessage(
 				.filter((id) => id.length > 0 && !lineageIds.includes(id));
 			if (extra.length) lineageIds = [...lineageIds, ...extra];
 		}
-		const senderJoins: string[] = [];
-		const senderCols: string[] = [];
-		if (caps.hasCreatedBy) {
-			senderCols.push("m.created_by AS senderCreatedBy");
-			if (caps.hasUsersTable) {
-				senderJoins.push("LEFT JOIN users su ON su.id = m.created_by");
-				senderCols.push("su.username AS senderCreatorName");
-			}
-		}
-		if (caps.hasAuthorNarratorId) senderCols.push("m.author_narrator_id AS senderAuthorNarratorId");
-		if (caps.hasOwnerNarratorId) senderCols.push("m.narrator_id AS senderOwnerNarratorId");
-		if (caps.hasAuthorNarratorId && caps.hasOwnerNarratorId) {
-			senderJoins.push(
-				"LEFT JOIN narrators san ON san.id = COALESCE(m.author_narrator_id, m.narrator_id)",
-			);
-			senderCols.push("san.title AS senderAuthorTitle");
-		} else if (caps.hasAuthorNarratorId) {
-			senderJoins.push("LEFT JOIN narrators san ON san.id = m.author_narrator_id");
-			senderCols.push("san.title AS senderAuthorTitle");
-		}
+		const senderJoins = [
+			"LEFT JOIN users su ON su.id = m.created_by",
+			"LEFT JOIN narrators san ON san.id = COALESCE(m.author_narrator_id, m.narrator_id)",
+		];
+		const senderCols = [
+			"m.created_by AS senderCreatedBy",
+			"su.username AS senderCreatorName",
+			"m.author_narrator_id AS senderAuthorNarratorId",
+			"m.narrator_id AS senderOwnerNarratorId",
+			"san.title AS senderAuthorTitle",
+			`${segmentCompactSql("m")} AS senderSegmentCompact`,
+		];
 		const rawRow = database
 			.query(
-				`${refs.cte} SELECT m.id AS messageId, n.id AS narratorId, n.title AS narratorTitle, m.role, m.origin, m.created_at AS createdAt, r.seq, ${hasBodyRevisions(database) ? "m.body_revision" : "0"} AS bodyRevision${senderCols.length ? `, ${senderCols.join(", ")}` : ""} FROM effective_recall_refs r JOIN narrator_messages m ON m.id = r.message_id JOIN narrators n ON n.id = ? ${senderJoins.join(" ")} WHERE r.message_id = ? LIMIT 1`,
+				`${refs.cte} SELECT m.id AS messageId, n.id AS narratorId, n.title AS narratorTitle, m.role, m.origin, m.created_at AS createdAt, r.seq, ${hasBodyRevisions(database) ? "m.body_revision" : "0"} AS bodyRevision, ${senderCols.join(", ")} FROM effective_recall_refs r JOIN narrator_messages m ON m.id = r.message_id JOIN narrators n ON n.id = ? ${senderJoins.join(" ")} WHERE r.message_id = ? LIMIT 1`,
 			)
 			.get(...refs.params, input.narratorId, input.messageId) as Record<string, unknown> | null;
 		if (!rawRow) return null;
@@ -731,6 +656,7 @@ export function readRecallMessage(
 				(rawRow.senderAuthorTitle as string | null | undefined) ??
 				(rawRow.narratorTitle as string | null | undefined) ??
 				null,
+			isSegmentCompact: Boolean(rawRow.senderSegmentCompact),
 		});
 		const result: RecallMessagePage = {
 			messageId: String(rawRow.messageId),
@@ -760,7 +686,6 @@ export function readRecallMessage(
 export function* recallToolCallListQueries(
 	input: RecallToolCallListInput,
 	postgres = false,
-	caps: RecallSchemaCaps = FULL_SCHEMA_CAPS,
 ): Generator<RecallQuery, RecallToolCallListResult, QueryRows> {
 	const query = (sql: string, params: RecallQuery["params"] = []): RecallQuery => {
 		let i = 0;
@@ -781,7 +706,7 @@ export function* recallToolCallListQueries(
 	if (!narrator) return { narrator: null, items: [], hasMore: false, nextCursor: null };
 	const refs = yield* recallEffectiveRefsQueries(input.narratorId, postgres);
 	let lineageIds = refs.lineageIds.length ? [...refs.lineageIds] : [input.narratorId];
-	if (refs.ownOnly && caps.hasNarratorMeta) {
+	if (refs.ownOnly) {
 		const forkRows = yield forkAncestryQuery(input.narratorId, postgres);
 		const extra = forkRows
 			.map((row) => String(row.id ?? ""))
@@ -806,24 +731,22 @@ export function* recallToolCallListQueries(
 		params.push(...input.toolStatuses);
 	}
 	if (input.path) {
-		if (!caps.hasToolPaths) return { narrator, items: [], hasMore: false, nextCursor: null };
 		const like = `%${escapeLike(input.path.toLowerCase())}%`;
 		where.push(
 			"(lower(coalesce(tc.resolved_file_path, '')) LIKE ? ESCAPE '\\' OR lower(coalesce(tc.canonical_file_path, '')) LIKE ? ESCAPE '\\')",
 		);
 		params.push(like, like);
 	}
+	let directMatch: string | null = null;
+	const directParams: RecallQuery["params"] = [];
 	if (input.query) {
 		const like = `%${escapeLike(input.query.toLowerCase())}%`;
 		const qTerms = [
 			"lower(tc.tool_name) LIKE ? ESCAPE '\\'",
 			"lower(coalesce(tc.error_message, '')) LIKE ? ESCAPE '\\'",
 		];
-		params.push(like, like);
-		if (caps.hasToolPaths) {
-			qTerms.push("lower(coalesce(tc.resolved_file_path, '')) LIKE ? ESCAPE '\\'");
-			params.push(like);
-		}
+		qTerms.push("lower(coalesce(tc.resolved_file_path, '')) LIKE ? ESCAPE '\\'");
+		params.push(like, like, like);
 		if (!postgres) {
 			qTerms.push(
 				"lower(coalesce(substr(CASE WHEN json_valid(tc.input_json) THEN json_extract(tc.input_json, '$.command') END, 1, 512), '')) LIKE ? ESCAPE '\\'",
@@ -836,13 +759,17 @@ export function* recallToolCallListQueries(
 				"lower(coalesce(substr(CASE WHEN json_valid(tc.input_json) THEN json_extract(tc.input_json, '$.description') END, 1, 512), '')) LIKE ? ESCAPE '\\'",
 			);
 			params.push(like, like, like, like, like, like, like, like);
+			where.push(`(${qTerms.join(" OR ")})`);
 		} else {
-			qTerms.push(
-				"(octet_length(tc.input_json::text) <= 16384 AND lower(coalesce(tc.input_json::text, '')) LIKE ? ESCAPE '\\')",
+			// Whole-text LIKE only prefilters: JSON keys match it too, so rows that only match
+			// that way are kept when one of the SQLite-searched input values matches.
+			directMatch = `(${qTerms.join(" OR ")})`;
+			directParams.push(like, like, like);
+			where.push(
+				`(${directMatch} OR (octet_length(tc.input_json::text) <= 16384 AND lower(coalesce(tc.input_json::text, '')) LIKE ? ESCAPE '\\'))`,
 			);
 			params.push(like);
 		}
-		where.push(`(${qTerms.join(" OR ")})`);
 	}
 	if (input.createdFrom) {
 		where.push("tc.created_at >= ?");
@@ -856,23 +783,29 @@ export function* recallToolCallListQueries(
 		where.push("(tc.created_at, tc.id) < (?, ?)");
 		params.push(input.cursor.createdAt, input.cursor.id);
 	}
-	const pathCol = caps.hasToolPaths
-		? "coalesce(tc.resolved_file_path, tc.canonical_file_path) AS file_path"
-		: "NULL AS file_path";
+	const pathCol = "coalesce(tc.resolved_file_path, tc.canonical_file_path) AS file_path";
 	const summarySelect = postgres
 		? "CASE WHEN coalesce(octet_length(tc.input_json::text), 0) <= 65536 THEN tc.input_json::text END AS recall_summary_input, FALSE AS recall_summary_oversized"
 		: sqliteToolSummarySelects("tc");
-	const selectSql = `SELECT tc.id, tc.tool_use_id, tc.tool_name, tc.status, tc.message_id, r.seq, tc.created_at, tc.duration_ms, substr(tc.error_message, 1, 240) AS error_message, ${pathCol}, coalesce(length(tc.input_json${postgres ? "::text" : ""}), 0) AS input_chars, coalesce(length(tc.output_json${postgres ? "::text" : ""}), 0) AS output_chars, ${summarySelect} FROM narrator_tool_calls tc JOIN ${refSource} r ON r.message_id = tc.message_id WHERE ${where.join(" AND ")} ORDER BY tc.created_at DESC, tc.id DESC LIMIT ?`;
+	const directSelect = directMatch ? `${directMatch} AS recall_direct_match, ` : "";
+	const selectSql = `SELECT tc.id, tc.tool_use_id, tc.tool_name, tc.status, tc.message_id, r.seq, tc.created_at, tc.duration_ms, substr(tc.error_message, 1, 240) AS error_message, ${pathCol}, tc.input_chars, tc.output_chars, ${directSelect}${summarySelect} FROM narrator_tool_calls tc JOIN ${refSource} r ON r.message_id = tc.message_id WHERE ${where.join(" AND ")} ORDER BY tc.created_at DESC, tc.id DESC LIMIT ?`;
 	const guarded = guardRecallEffectiveRefsQuery(
 		refs,
 		selectSql,
-		[...params, input.limit + 1],
+		[...directParams, ...params, input.limit + 1],
 		"created_at DESC, id DESC",
 	);
 	const rows = unwrapRecallEffectiveRefsRows(yield query(guarded.sql, guarded.params));
 	const hasMore = rows.length > input.limit;
 	const pageRows = hasMore ? rows.slice(0, input.limit) : rows;
-	const items: RecallToolCallListItem[] = pageRows.map((row) => ({
+	const needle = input.query?.toLowerCase() ?? "";
+	const matchesInput = (row: Record<string, unknown>) =>
+		Boolean(row.recall_direct_match) ||
+		RECALL_QUERY_INPUT_KEYS.some(
+			(key) => typeof row[key] === "string" && (row[key] as string).toLowerCase().includes(needle),
+		);
+	const kept = directMatch ? pageRows.filter(matchesInput) : pageRows;
+	const items: RecallToolCallListItem[] = kept.map((row) => ({
 		id: String(row.id),
 		toolUseId: String(row.tool_use_id),
 		toolName: String(row.tool_name),
@@ -890,12 +823,14 @@ export function* recallToolCallListQueries(
 		inputChars: Number(row.input_chars ?? 0),
 		outputChars: Number(row.output_chars ?? 0),
 	}));
-	const last = items[items.length - 1];
+	// The cursor follows the scanned rows, so a PG page can hold fewer items than its limit.
+	const last = pageRows[pageRows.length - 1];
 	return {
 		narrator,
 		items,
 		hasMore,
-		nextCursor: hasMore && last ? { createdAt: last.createdAt, id: last.id } : null,
+		nextCursor:
+			hasMore && last ? { createdAt: String(last.created_at), id: String(last.id) } : null,
 	};
 }
 
@@ -906,8 +841,7 @@ export function readRecallToolCallList(
 	deadlineAt = Date.now() + 30000,
 ): RecallToolCallListResult {
 	return database.transaction(() => {
-		const caps = detectSqliteSchemaCaps(database);
-		const plan = recallToolCallListQueries(input, false, caps);
+		const plan = recallToolCallListQueries(input, false);
 		let step = plan.next();
 		while (!step.done) {
 			check(signal, deadlineAt);
@@ -929,15 +863,13 @@ export function readRecallToolCallList(
 export function* recallOverviewQueries(
 	input: RecallOverviewInput,
 	postgres = false,
-	caps: RecallSchemaCaps = FULL_SCHEMA_CAPS,
 ): Generator<RecallQuery, RecallOverviewResult, QueryRows> {
 	const query = (sql: string, params: RecallQuery["params"] = []): RecallQuery => {
 		let i = 0;
 		return { sql: postgres ? sql.replace(/\?/g, () => `$${++i}`) : sql, params };
 	};
-	const metaCols = caps.hasNarratorMeta
-		? "id, title, model, type, status, created_at, parent_narrator_id, fork_message_id"
-		: "id, title, model, 'primary' AS type, 'active' AS status, '' AS created_at, NULL AS parent_narrator_id, NULL AS fork_message_id";
+	const metaCols =
+		"id, title, model, type, status, created_at, parent_narrator_id, fork_message_id";
 	const narratorRow = (yield query(`SELECT ${metaCols} FROM narrators WHERE id = ? LIMIT 1`, [
 		input.narratorId,
 	]))[0];
@@ -965,7 +897,7 @@ export function* recallOverviewQueries(
 	};
 	const refs = yield* recallEffectiveRefsQueries(input.narratorId, postgres);
 	let lineageIds = refs.lineageIds.length ? [...refs.lineageIds] : [input.narratorId];
-	if (refs.ownOnly && caps.hasNarratorMeta && narrator.forkedFromMessageId) {
+	if (refs.ownOnly && narrator.forkedFromMessageId) {
 		const forkRows = yield forkAncestryQuery(input.narratorId, postgres);
 		const extra = forkRows
 			.map((row) => String(row.id ?? ""))
@@ -990,27 +922,13 @@ export function* recallOverviewQueries(
 		`SELECT count(*) AS message_count, min(m.created_at) AS first_at, max(m.created_at) AS last_at FROM ${refSource} r JOIN narrator_messages m ON m.id = r.message_id WHERE ${refWhere}`,
 		refParams,
 	))[0];
-	const kindExpr =
-		"CASE WHEN m.role = 'assistant' OR m.origin = 'assistant' THEN 'agent' WHEN m.role = 'user' AND (m.origin IS NULL OR m.origin = 'user') AND NOT EXISTS (SELECT 1 FROM narrator_message_refs scr WHERE scr.segment_compact_id = m.id) THEN 'human' ELSE 'system' END";
-	const humanIdExpr = caps.hasCreatedBy ? "m.created_by" : "NULL";
-	const agentIdExpr =
-		caps.hasAuthorNarratorId && caps.hasOwnerNarratorId
-			? "coalesce(m.author_narrator_id, m.narrator_id)"
-			: caps.hasAuthorNarratorId
-				? "m.author_narrator_id"
-				: "NULL";
-	const idExpr = `CASE WHEN ${kindExpr} = 'human' THEN ${humanIdExpr} WHEN ${kindExpr} = 'agent' THEN ${agentIdExpr} ELSE NULL END`;
-	const nameJoins: string[] = [];
-	let nameExpr = "NULL";
-	if (caps.hasUsersTable && caps.hasCreatedBy) {
-		nameJoins.push("LEFT JOIN users pu ON pu.id = m.created_by");
-		if (caps.hasAuthorNarratorId || caps.hasOwnerNarratorId) {
-			nameJoins.push(`LEFT JOIN narrators pn ON pn.id = ${agentIdExpr}`);
-			nameExpr = `CASE WHEN ${kindExpr} = 'human' THEN pu.username WHEN ${kindExpr} = 'agent' THEN pn.title ELSE NULL END`;
-		} else {
-			nameExpr = `CASE WHEN ${kindExpr} = 'human' THEN pu.username ELSE NULL END`;
-		}
-	}
+	const kindExpr = senderKindCaseSql();
+	const idExpr = `CASE WHEN ${kindExpr} = 'human' THEN m.created_by WHEN ${kindExpr} = 'agent' THEN coalesce(m.author_narrator_id, m.narrator_id) ELSE NULL END`;
+	const nameJoins = [
+		"LEFT JOIN users pu ON pu.id = m.created_by",
+		"LEFT JOIN narrators pn ON pn.id = coalesce(m.author_narrator_id, m.narrator_id)",
+	];
+	const nameExpr = `CASE WHEN ${kindExpr} = 'human' THEN pu.username WHEN ${kindExpr} = 'agent' THEN pn.title ELSE NULL END`;
 	const participantRows = yield* effectiveQuery(
 		`SELECT ${kindExpr} AS kind, ${idExpr} AS sender_id, max(${nameExpr}) AS sender_name, count(*) AS message_count, max(m.created_at) AS last_message_at FROM ${refSource} r JOIN narrator_messages m ON m.id = r.message_id ${nameJoins.join(" ")} WHERE ${refWhere} GROUP BY 1, 2 ORDER BY message_count DESC, kind ASC LIMIT ${RECALL_LIMITS.maxOverviewParticipants}`,
 		refParams,
@@ -1034,27 +952,29 @@ export function* recallOverviewQueries(
 		failed: Number(row.failed ?? 0),
 	}));
 	const anchors: RecallOverviewAnchor[] = [];
-	if (caps.hasIsCompact) {
-		const compactRows = yield* effectiveQuery(
-			`SELECT m.id AS message_id, r.seq, m.created_at, substr(coalesce(m.content_text, ''), 1, 100) AS preview FROM ${refSource} r JOIN narrator_messages m ON m.id = r.message_id WHERE ${refWhere} AND EXISTS (SELECT 1 FROM narrator_message_refs cr WHERE cr.message_id = r.message_id AND cr.narrator_id IN (${lineagePlaceholders}) AND cr.is_compact = 1) ORDER BY r.seq DESC LIMIT 10`,
-			[...refParams, ...lineageIds],
-			"seq DESC",
-		);
-		for (const row of compactRows) {
-			anchors.push({
-				kind: "compact",
-				messageId: String(row.message_id),
-				seq: Number(row.seq),
-				createdAt: String(row.created_at),
-				summary: String(row.preview || "History compacted")
-					.replace(/\s+/g, " ")
-					.trim()
-					.slice(0, 100),
-			});
-		}
+	const compactRows = yield* effectiveQuery(
+		`SELECT m.id AS message_id, r.seq, m.created_at, substr(coalesce(m.content_text, ''), 1, 100) AS preview FROM ${refSource} r JOIN narrator_messages m ON m.id = r.message_id WHERE ${refWhere} AND EXISTS (SELECT 1 FROM narrator_message_refs cr WHERE cr.message_id = r.message_id AND cr.narrator_id IN (${lineagePlaceholders}) AND cr.is_compact = 1) ORDER BY r.seq DESC LIMIT 10`,
+		[...refParams, ...lineageIds],
+		"seq DESC",
+	);
+	for (const row of compactRows) {
+		anchors.push({
+			kind: "compact",
+			messageId: String(row.message_id),
+			seq: Number(row.seq),
+			createdAt: String(row.created_at),
+			summary: String(row.preview || "History compacted")
+				.replace(/\s+/g, " ")
+				.trim()
+				.slice(0, 100),
+		});
 	}
+	// PG keeps input_json as TEXT that may hold escaped U+0000, so it is never cast to jsonb: a
+	// bounded copy goes to the Recall projection Worker, which returns the summary keys instead.
+	const pgInputText =
+		"CASE WHEN coalesce(octet_length(tc.input_json::text), 0) <= 16384 THEN tc.input_json::text END AS recall_summary_input, FALSE AS recall_summary_oversized";
 	const askRows = yield* effectiveQuery(
-		`SELECT tc.tool_use_id, tc.message_id, r.seq, tc.created_at, ${postgres ? "NULL AS question_header" : "substr(CASE WHEN json_valid(tc.input_json) THEN json_extract(tc.input_json, '$.questions[0].header') END, 1, 100) AS question_header"} FROM narrator_tool_calls tc JOIN ${refSource} r ON r.message_id = tc.message_id WHERE ${refWhere} AND tc.narrator_id IN (${lineagePlaceholders}) AND tc.tool_name = 'AskUserQuestion' ORDER BY r.seq DESC, tc.created_at DESC LIMIT 10`,
+		`SELECT tc.tool_use_id, tc.message_id, r.seq, tc.created_at, ${postgres ? pgInputText : "substr(CASE WHEN json_valid(tc.input_json) THEN json_extract(tc.input_json, '$.questions[0].header') END, 1, 100) AS question_header"} FROM narrator_tool_calls tc JOIN ${refSource} r ON r.message_id = tc.message_id WHERE ${refWhere} AND tc.narrator_id IN (${lineagePlaceholders}) AND tc.tool_name = 'AskUserQuestion' ORDER BY r.seq DESC, tc.created_at DESC LIMIT 10`,
 		[...refParams, ...lineageIds],
 		"seq DESC, created_at DESC",
 	);
@@ -1071,12 +991,20 @@ export function* recallOverviewQueries(
 	const commitFilter = postgres
 		? "octet_length(tc.input_json::text) <= 16384 AND lower(coalesce(tc.input_json::text, '')) LIKE '%git commit%'"
 		: "lower(coalesce(substr(CASE WHEN json_valid(tc.input_json) THEN json_extract(tc.input_json, '$.command') END, 1, 256), '')) LIKE '%git commit%'";
+	// PG prefilters on the bounded input text and keeps only rows whose own command matches.
 	const commitRows = yield* effectiveQuery(
-		`SELECT tc.tool_use_id, tc.message_id, r.seq, tc.created_at, ${postgres ? "'git commit' AS cmd" : "substr(CASE WHEN json_valid(tc.input_json) THEN json_extract(tc.input_json, '$.command') END, 1, 100) AS cmd"} FROM narrator_tool_calls tc JOIN ${refSource} r ON r.message_id = tc.message_id WHERE ${refWhere} AND tc.narrator_id IN (${lineagePlaceholders}) AND tc.tool_name IN ('Bash', 'Shell') AND tc.status = 'success' AND ${commitFilter} ORDER BY r.seq DESC, tc.created_at DESC LIMIT 10`,
+		`SELECT tc.tool_use_id, tc.message_id, r.seq, tc.created_at, ${postgres ? pgInputText : "substr(CASE WHEN json_valid(tc.input_json) THEN json_extract(tc.input_json, '$.command') END, 1, 100) AS cmd"} FROM narrator_tool_calls tc JOIN ${refSource} r ON r.message_id = tc.message_id WHERE ${refWhere} AND tc.narrator_id IN (${lineagePlaceholders}) AND tc.tool_name IN ('Bash', 'Shell') AND tc.status = 'success' AND ${commitFilter} ORDER BY r.seq DESC, tc.created_at DESC LIMIT ${postgres ? 50 : 10}`,
 		[...refParams, ...lineageIds],
 		"seq DESC, created_at DESC",
 	);
+	let commitCount = 0;
 	for (const row of commitRows) {
+		if (postgres) {
+			const command = typeof row.command === "string" ? Array.from(row.command) : [];
+			if (!command.slice(0, 256).join("").toLowerCase().includes("git commit")) continue;
+			row.cmd = command.slice(0, 100).join("");
+		}
+		if (++commitCount > 10) break;
 		anchors.push({
 			kind: "commit",
 			messageId: String(row.message_id),
@@ -1091,22 +1019,20 @@ export function* recallOverviewQueries(
 	}
 	anchors.sort((a, b) => b.seq - a.seq || b.createdAt.localeCompare(a.createdAt));
 	const subagents: RecallOverviewSubagent[] = [];
-	if (caps.hasNarratorMeta) {
-		const subRows = yield query(
-			`SELECT n.id, n.title, n.subagent_type, n.status, n.created_at, (SELECT max(m.created_at) FROM narrator_message_refs r JOIN narrator_messages m ON m.id = r.message_id WHERE r.narrator_id = n.id) AS last_message_at, (SELECT count(*) FROM narrator_message_refs r WHERE r.narrator_id = n.id) AS message_count FROM narrators n WHERE n.parent_narrator_id = ? AND n.type = 'subagent' ORDER BY n.created_at DESC LIMIT ${RECALL_LIMITS.maxOverviewSubagents}`,
-			[input.narratorId],
-		);
-		for (const row of subRows) {
-			subagents.push({
-				narratorId: String(row.id),
-				title: (row.title as string | null) ?? null,
-				subagentType: (row.subagent_type as string | null) ?? null,
-				status: String(row.status ?? "active"),
-				createdAt: String(row.created_at ?? ""),
-				lastMessageAt: (row.last_message_at as string | null) ?? null,
-				messageCount: Number(row.message_count ?? 0),
-			});
-		}
+	const subRows = yield query(
+		`SELECT n.id, n.title, n.subagent_type, n.status, n.created_at, (SELECT max(m.created_at) FROM narrator_message_refs r JOIN narrator_messages m ON m.id = r.message_id WHERE r.narrator_id = n.id) AS last_message_at, (SELECT count(*) FROM narrator_message_refs r WHERE r.narrator_id = n.id) AS message_count FROM narrators n WHERE n.parent_narrator_id = ? AND n.type = 'subagent' ORDER BY n.created_at DESC LIMIT ${RECALL_LIMITS.maxOverviewSubagents}`,
+		[input.narratorId],
+	);
+	for (const row of subRows) {
+		subagents.push({
+			narratorId: String(row.id),
+			title: (row.title as string | null) ?? null,
+			subagentType: (row.subagent_type as string | null) ?? null,
+			status: String(row.status ?? "active"),
+			createdAt: String(row.created_at ?? ""),
+			lastMessageAt: (row.last_message_at as string | null) ?? null,
+			messageCount: Number(row.message_count ?? 0),
+		});
 	}
 	return {
 		narrator,
@@ -1127,8 +1053,7 @@ export function readRecallOverview(
 	deadlineAt = Date.now() + 30000,
 ): RecallOverviewResult {
 	return database.transaction(() => {
-		const caps = detectSqliteSchemaCaps(database);
-		const plan = recallOverviewQueries(input, false, caps);
+		const plan = recallOverviewQueries(input, false);
 		let step = plan.next();
 		while (!step.done) {
 			check(signal, deadlineAt);

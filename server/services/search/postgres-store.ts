@@ -45,6 +45,7 @@ import {
 	buildSenderIdsSql,
 	buildSenderKindsSql,
 	projectRecallSender,
+	segmentCompactSql,
 } from "../../lib/db-worker/recall-sender";
 import { AppError, ValidationError } from "../../lib/errors";
 import { narratorReadableSqlFragment } from "../narrator-acl";
@@ -809,8 +810,7 @@ export function createPostgresSearchStore(client: PgExecutor): SearchStore {
 			const seqExpr = global
 				? "(SELECT hr.seq FROM narrator_message_refs hr WHERE hr.message_id = m.id AND hr.narrator_id = n.id LIMIT 1) AS seq"
 				: "r.seq AS seq";
-			const senderCols =
-				"m.created_by AS sender_created_by, su.username AS sender_creator_name, m.author_narrator_id AS sender_author_narrator_id, san.title AS sender_author_title";
+			const senderCols = `m.created_by AS sender_created_by, su.username AS sender_creator_name, m.author_narrator_id AS sender_author_narrator_id, san.title AS sender_author_title, ${segmentCompactSql("m")} AS sender_segment_compact`;
 			const senderJoins =
 				"LEFT JOIN users su ON su.id = m.created_by LEFT JOIN narrators san ON san.id = COALESCE(m.author_narrator_id, m.narrator_id)";
 			const timeOrder = `m.created_at ${query.sort === "oldest" ? "ASC" : "DESC"}, m.id ASC`;
@@ -829,6 +829,7 @@ export function createPostgresSearchStore(client: PgExecutor): SearchStore {
 					authorNarratorId: str(row, "sender_author_narrator_id"),
 					ownerNarratorId: str(row, "owner_narrator_id"),
 					authorTitle: str(row, "sender_author_title") ?? str(row, "narrator_title"),
+					isSegmentCompact: Boolean(row.sender_segment_compact),
 				}),
 				...(row.seq != null ? { seq: Number(row.seq) } : {}),
 				createdAt: strOr(row, "created_at", ""),

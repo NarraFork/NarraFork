@@ -32,6 +32,7 @@ export interface RecallPgMessageSource {
 	senderAuthorNarratorId?: string | null;
 	senderOwnerNarratorId?: string | null;
 	senderAuthorTitle?: string | null;
+	senderSegmentCompact?: boolean | null;
 	createdAt: string;
 	seq: number | string;
 	bodyRevision: number | string;
@@ -174,6 +175,7 @@ export function projectRecallPg(
 			authorNarratorId: row.senderAuthorNarratorId ?? null,
 			ownerNarratorId: row.senderOwnerNarratorId ?? null,
 			authorTitle: row.senderAuthorTitle ?? row.narratorTitle ?? null,
+			isSegmentCompact: Boolean(row.senderSegmentCompact),
 		});
 	const toolCalls = row.toolCalls.map((tool) => {
 		let summary = tool.summary ?? tool.toolName;

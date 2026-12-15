@@ -8,6 +8,7 @@ import {
 	narratorToolCalls,
 	users,
 } from "../../../server/db/schema";
+import { measureSerializedCharacters } from "../../../server/lib/context-characters";
 import { getNarratorWorkerTestDb } from "../../../server/services/__tests__/narrator-worker-fixture";
 
 const fixture = getNarratorWorkerTestDb();
@@ -170,6 +171,9 @@ fixture.db
 			status: "fail",
 			inputJson: { command: "bun test server/deploy.test.ts" },
 			outputJson: { stderr: "migration lock timeout" },
+			// Writers store these counters with the JSON; list_tool_calls reads them, not the JSON.
+			inputChars: measureSerializedCharacters({ command: "bun test server/deploy.test.ts" }),
+			outputChars: measureSerializedCharacters({ stderr: "migration lock timeout" }),
 			errorMessage: "migration lock timeout",
 			createdAt: T2,
 		},
@@ -602,4 +606,95 @@ test("scoped search honours relevance ranking, literal underscore/Unicode case, 
 	expect((uni.metadata as { results: Array<{ id: string }> }).results.map((r) => r.id)).toEqual([
 		"m-acc-strong",
 	]);
+});
+
+test("segment-compact markers project as system in every Recall read and are not human", async () => {
+	const at = "2026-07-04T00:00:00.000Z";
+	fixture.db
+		.insert(narrators)
+		.values({ id: "segment-session", title: "Segment Session", createdAt: at, updatedAt: at })
+		.run();
+	// The marker is a user row with a NULL origin, exactly as a segment compact writes it.
+	fixture.db
+		.insert(narratorMessages)
+		.values([
+			{
+				id: "m-seg-hidden",
+				narratorId: "segment-session",
+				role: "user",
+				origin: "user",
+				createdBy: "u-alice",
+				contentJson: [{ type: "text", text: "segmentneedle original request" }],
+				contentText: "segmentneedle original request",
+				createdAt: at,
+			},
+			{
+				id: "m-seg-marker",
+				narratorId: "segment-session",
+				role: "user",
+				origin: null,
+				contentJson: [{ type: "text", text: "segmentneedle compacted summary" }],
+				contentText: "segmentneedle compacted summary",
+				createdAt: at,
+			},
+		])
+		.run();
+	fixture.db
+		.insert(narratorMessageRefs)
+		.values([
+			{
+				id: "r-seg-hidden",
+				narratorId: "segment-session",
+				messageId: "m-seg-hidden",
+				seq: 1,
+				segmentCompactId: "m-seg-marker",
+			},
+			{ id: "r-seg-marker", narratorId: "segment-session", messageId: "m-seg-marker", seq: 2 },
+		])
+		.run();
+	for (const [id, text] of [
+		["m-seg-hidden", "segmentneedle original request"],
+		["m-seg-marker", "segmentneedle compacted summary"],
+	] as const) {
+		fixture.db
+			.insert(narratorBlocks)
+			.values({
+				id: `blk-${id}`,
+				messageId: id,
+				ordinal: 0,
+				kind: "input",
+				payload: JSON.stringify({ modelText: text }),
+				createdAt: at,
+			})
+			.run();
+	}
+
+	const conv = await run({ action: "read_conversation" }, "segment-session");
+	const senders = Object.fromEntries(
+		(conv.metadata as { messages: Array<{ id: string; sender?: { kind: string } }> }).messages.map(
+			(m) => [m.id, m.sender?.kind],
+		),
+	);
+	expect(senders).toEqual({ "m-seg-hidden": "human", "m-seg-marker": "system" });
+
+	const msg = await run({ action: "read_message", message_id: "m-seg-marker" }, "segment-session");
+	expect(msg.output).toContain("sender: system");
+
+	const found = await run({ action: "search", query: "segmentneedle" }, "segment-session");
+	const results = (found.metadata as { results: Array<{ id: string; sender?: { kind: string } }> })
+		.results;
+	expect(results.find((r) => r.id === "m-seg-marker")?.sender?.kind).toBe("system");
+
+	const human = await run(
+		{ action: "search", query: "segmentneedle", sender_kinds: ["human"] },
+		"segment-session",
+	);
+	expect((human.metadata as { results: Array<{ id: string }> }).results.map((r) => r.id)).toEqual([
+		"m-seg-hidden",
+	]);
+
+	const overview = await run({ action: "overview" }, "segment-session");
+	const participants = (overview.metadata as { participants: Array<{ kind: string }> })
+		.participants;
+	expect(participants.map((p) => p.kind).sort()).toEqual(["human", "system"]);
 });

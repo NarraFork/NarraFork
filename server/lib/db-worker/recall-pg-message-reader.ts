@@ -9,10 +9,13 @@ import {
 } from "./recall-effective-refs";
 import type { RecallPgMessageSource } from "./recall-pg-projection";
 import { runRecallPgProjection } from "./recall-pg-projection-client";
+import { segmentCompactSql } from "./recall-sender";
 
 const SOURCE_BYTES = 40 * 1024 * 1024;
 const METADATA_BYTES = 128 * 1024;
 const RESULT_BYTES = 512 * 1024;
+/** Tool inputs only feed summaries: past this running total they are dropped, not fetched. */
+const TOOL_INPUT_BYTES = 2 * 1024 * 1024;
 
 /** No JSON casts: PostgreSQL TEXT may contain valid JSON with escaped U+0000. */
 export function readRecallMessagePg(
@@ -45,7 +48,7 @@ export function readRecallMessagePg(
 			SELECT m.id AS "messageId",n.id AS "narratorId",n.title AS "narratorTitle",m.role,m.origin,
 			m.created_by AS "senderCreatedBy", su.username AS "senderCreatorName",
 			m.author_narrator_id AS "senderAuthorNarratorId", m.narrator_id AS "senderOwnerNarratorId",
-			san.title AS "senderAuthorTitle",
+			san.title AS "senderAuthorTitle", ${segmentCompactSql("m")} AS "senderSegmentCompact",
 			m.created_at AS "createdAt",r.seq,m.body_revision AS "bodyRevision",m.content_json AS "contentJson",
 			octet_length(m.content_json)::bigint AS bytes, ${metadata} AS metadata_bytes
 			FROM effective_recall_refs r JOIN narrator_messages m ON m.id=r.message_id
@@ -94,14 +97,19 @@ export function readRecallMessagePg(
 			const messageParam = `$${lineageIds.length + 1}`;
 			const tools = await pg.unsafe(
 				`WITH tool_source AS MATERIALIZED (
-			SELECT tool_use_id AS "toolUseId", tool_name AS "toolName", status,
-			CASE WHEN coalesce(octet_length(input_json::text), 0) <= 65536 THEN input_json::text END AS "inputJson"
+			SELECT tool_use_id AS "toolUseId", tool_name AS "toolName", status, created_at, id,
+			coalesce(octet_length(input_json::text), 0)::bigint AS input_bytes
 			FROM narrator_tool_calls WHERE narrator_id IN (${lineagePlaceholders}) AND message_id=${messageParam} ORDER BY created_at,id LIMIT 10001
 		), totals AS (
 			SELECT count(*) AS count,coalesce(sum((octet_length("toolUseId")::bigint + 2*octet_length("toolName")::bigint + octet_length(status))*6+128),0) AS bytes FROM tool_source
+		), budgeted AS (
+			SELECT tool_source.*, sum(CASE WHEN input_bytes <= 65536 THEN input_bytes ELSE 0 END) OVER (ORDER BY created_at,id ROWS UNBOUNDED PRECEDING) AS input_running
+			FROM tool_source,totals WHERE totals.count<=10000 AND totals.bytes<=${RESULT_BYTES}
 		), admitted AS (
-			SELECT tool_source.* FROM tool_source,totals WHERE totals.count<=10000 AND totals.bytes<=${RESULT_BYTES}
-		) SELECT admitted.*,totals.count,totals.bytes FROM totals LEFT JOIN admitted ON true`,
+			SELECT b."toolUseId", b."toolName", b.status, b.created_at, b.id,
+			CASE WHEN b.input_bytes <= 65536 AND b.input_running <= ${TOOL_INPUT_BYTES} THEN tc.input_json::text END AS "inputJson"
+			FROM budgeted b JOIN narrator_tool_calls tc ON tc.id = b.id
+		) SELECT admitted."toolUseId",admitted."toolName",admitted.status,admitted."inputJson",totals.count,totals.bytes FROM totals LEFT JOIN admitted ON true ORDER BY admitted.created_at,admitted.id`,
 				[...lineageIds, input.messageId],
 			);
 			verify();

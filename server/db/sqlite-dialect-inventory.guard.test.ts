@@ -522,7 +522,7 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/services/search/communication-candidates.ts": ["connectionModule", "rowid", "fts5"],
 	"server/services/agent-runtime/mailbox.ts": ["json1"],
 	"server/lib/db-worker/recall-tool-call-query.ts": ["driver"],
-	"server/lib/db-worker/recall-tool-page.ts": ["driver", "pragma"],
+	"server/lib/db-worker/recall-tool-page.ts": ["driver"],
 	"server/lib/runtime-source.ts": ["json1"],
 	"server/routes/storage.ts": ["vacuum"],
 	// 固定表清单的导入/导出走的是 SQLite 专属路径：快照由 snapshot-builder-worker 子进程生成
@@ -744,7 +744,7 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/services/token-recalculation-sqlite.ts": ["driver"],
 	"server/lib/db-worker/knowledge-entry-query.ts": ["driver"],
 	"server/lib/db-worker/knowledge-entry-reader.ts": ["driver"],
-	"server/lib/db-worker/recall-reader.ts": ["driver", "json1", "pragma", "sqliteCatalog"],
+	"server/lib/db-worker/recall-reader.ts": ["driver", "json1"],
 	"server/services/knowledge/sqlite-read-store.ts": ["handle", "json1"],
 	"server/services/search/recall-store.ts": ["handle"],
 	"server/services/token-recalculation-worker.ts": ["connectionModule", "pragma"],

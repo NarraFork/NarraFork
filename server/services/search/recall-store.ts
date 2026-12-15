@@ -227,7 +227,20 @@ export async function recallOverview(
 	let step = plan.next();
 	while (!step.done) {
 		check(signal, { deadlineAt });
-		const rows = await pg.unsafe(step.value.sql, step.value.params);
+		const query = step.value;
+		// Anchor inputs are parsed by the projection Worker, never on the main thread.
+		const rows = query.sql.includes("recall_summary_input")
+			? await runRecallPgProjection<Record<string, unknown>[]>(
+					async (taskSignal, taskDeadline) => {
+						check(taskSignal, { deadlineAt: taskDeadline });
+						const fetched = await pg.unsafe(query.sql, query.params);
+						check(taskSignal, { deadlineAt: taskDeadline });
+						return { kind: "summaries", rows: fetched as Record<string, unknown>[] };
+					},
+					signal,
+					deadlineAt,
+				)
+			: await pg.unsafe(query.sql, query.params);
 		check(signal, { deadlineAt });
 		step = plan.next((rows ?? []) as Record<string, unknown>[]);
 	}
