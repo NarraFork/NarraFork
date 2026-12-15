@@ -1650,6 +1650,8 @@ describe("send ownership across narrator switches", () => {
 			expect(getDraft.mock.calls[0]?.[0]).toBe("n");
 			expect(putDraft).toHaveBeenCalledTimes(1);
 			expect(putDraft.mock.calls[0]?.slice(0, 2)).toEqual(["n", ""]);
+			// It continues the revision it read, so open views follow without a conflict offer.
+			expect(putDraft.mock.calls[0]?.[5]).toBe(4);
 			// The stale request must not touch the narrator now on screen.
 			expect(queue.map((entry) => entry.id)).toEqual(["existing"]);
 			expect(options.composerRef.current?.clearTextAndDraft).not.toHaveBeenCalled();

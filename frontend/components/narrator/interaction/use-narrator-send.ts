@@ -234,8 +234,17 @@ async function clearDeliveredDraft(record: ComposerSendRecord) {
 	try {
 		const draft = await api.getNarratorDraft(narratorId, AbortSignal.timeout(15_000));
 		if ((draft.hasDraft && draft.text.trim() !== sent) || typedSince()) return;
+		// The base revision marks the clear as continuing the sent text, so open views
+		// follow it without a "replaced by another tab or device" offer.
 		const cleared = draft.hasDraft
-			? await api.updateNarratorDraft(narratorId, "", DELIVERED_SEND_DRAFT_SOURCE, [])
+			? await api.updateNarratorDraft(
+					narratorId,
+					"",
+					DELIVERED_SEND_DRAFT_SOURCE,
+					[],
+					undefined,
+					draft.revision,
+				)
 			: draft;
 		if (typedSince()) return;
 		persistNarratorInputDraft(userId, narratorId, "", cleared.revision, cleared.updatedAt, [], {
