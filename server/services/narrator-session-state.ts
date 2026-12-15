@@ -64,6 +64,7 @@ export interface ActiveNarrator {
 	/** Runtime reasoning effort to apply before the next model request. Null/undefined means use provider default. */
 	reasoningEffort?: ReasoningEffort | null;
 	systemPrompt: string | null;
+	contextSummary?: string | null;
 	events: EventEmitter;
 	alive: boolean;
 	locale: Locale;
