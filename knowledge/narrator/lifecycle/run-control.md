@@ -43,7 +43,7 @@ keywords:
   - archivedWithNarratorId
   - narrator:status_changed
 status: draft
-verified_at: 15ac8734e99e0dcdc8020dcc8510e4ae7b414d06
+verified_at: 3efbfaad56b2205b75d1f9dc72002948d0960805
 ---
 # 运行与停止
 
@@ -63,6 +63,7 @@ verified_at: 15ac8734e99e0dcdc8020dcc8510e4ae7b414d06
 - 删除（`narrator-service.ts:remove`）连同终端行一起删；其中跑在执行器会话里的终端（远程设备或本机执行器），停止记录在同一事务里写入、提交后送达，shell 不会在行删掉后无人管理（见[终端运行时](../../platform/terminal.md)）。
 - 控制：叙述者对另一叙述者的 stop / steer / archive 必须持有目标登记的 controller 授权，且调用方上限允许编排、未到最大委派深度、其执行用户当前对目标有写权限（用户行经读 Worker `worker-required` 读取，读失败则调用报错、不放行）；用户正接管（run hold）时 stop/archive 被拒（`narrator-control.ts:authorizeAgentControl`）。人通过 HTTP 的操作走普通写 ACL，不经此处。
 - 归档：`narrator-archive.ts:transitionNarratorArchiveGroup` 对父会话和满足条件的“顺带提问”子会话（`isAskInPassing`，最多 200 个，超出报错）成组切换 `archived` / `idle`。先做运行时取消（`prepareNarratorArchive`），再在单个事务内改状态，仅提交后才发 `narrator:status_changed` 和 WS `status_change`；归档子会话记 `archivedWithNarratorId`，只有它们会随父会话一起恢复。恢复提交后 `reconcileRestoredSubagentAlias` 只给真正的团队成员登记空闲别名（主会话分叉有 parent 也不写），已占用的名字留给当前的活成员，同一笔写入更新它拥有的 agent 任务别名。
+- 上游会话重置：`narrator-session-state.ts:resetActiveUpstreamSession` 是压缩、计划压缩、撤回/回退、清除上下文的汇合点；它先遗忘该叙述者的缓存前缀锚点（叙述者不活跃也执行），再给活跃会话置下次请求开新上游会话，见[缓存前缀分叉](../../agent/cached-prefix-fork.md)。
 - 所属项目、权限等不在此展开，见各自节点。
 - `TEAM_TRAIT` 定义在无依赖的叶子模块 `shared/team-trait.ts`，`narrator-utils.ts` 与 `shared/project-teams.ts` 都原样转出，`isTeamNarrator` 的判断不变。`narrator-utils.ts` 在 DB 读 worker 的模块图里，不能改从 `shared/project-teams.ts` 导入（`db-worker/__tests__/module-boundary.test.ts` 的白名单只收这个叶子）。
 

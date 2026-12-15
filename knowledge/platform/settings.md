@@ -69,7 +69,7 @@ keywords:
   - installationId
   - UPDATE_SOURCE_CHANGED
 status: draft
-verified_at: a09cffb094e243258448a6d2eec68da8fa0296f9
+verified_at: 3efbfaad56b2205b75d1f9dc72002948d0960805
 ---
 # 设置与数据目录
 
@@ -96,6 +96,7 @@ verified_at: a09cffb094e243258448a6d2eec68da8fa0296f9
 - `installationId`/`claudeDeviceId` 存在 settings 的 `clientFingerprint` 下，首次访问时惰性生成，`regenerateInstallationId` 可轮换（`lib/installation-id.ts`）。
 - 前端设置页：`/settings` 布局（`routes/settings.tsx`）里 `useInstanceSettings` 持有整份实例设置草稿并经 Context 分发给各子页（`settings/agent|server|…`），保存走 `settingsApi.updateSettings`（`lib/api/settings.ts`）；`/admin` 与 `/admin/runtime` 只是重定向到 `/settings/providers`、`/settings/runtime`；非管理员访问管理员页面被重定向到 `/settings/profile`。桌面侧栏吸顶在 `var(--nf-wco-strip-height, 0px)`，高度同样减去它：WCO 下停在外壳的标题栏条下面而不是被盖住。
 - 提供商密钥不落在 settings.json：保存时由 `withoutProviderKeys` 剥离，存入独立密钥库并在加载时回灌（`provider-keys-projection.ts`、`syncProviderKeys`/`hydrateProviderKeys`）；搜索头部密钥同理（`search-header-secrets.ts`）。
+- 会话级三态覆盖（inherit/on/off）存在 `narrators` 行上，由 `provider.ts` 的 `resolve*` 合并实例默认值；例如 `compactUsePrimaryModelOverride` 经 `resolveCompactUsePrimaryModel` 覆盖 `agent.compactUsePrimaryModel`（也在 runtime 白名单里），经 `PATCH /api/narrators/:id/reflection-overrides` 修改，从父会话派生（分叉、子代理提取为主会话）时沿用来源会话的值。
 - 热重载：`reloadSettings` 全有或全无——文件无效时保留运行中配置并记错误；`reloadSettingsIfChanged` 用上次读写的文本比较，跳过自己刚写的内容。
 - 只有服务主线程写 settings.json：Worker 线程里文件缺失不创建、加载迁移不回写，`saveSettings` 直接抛错；每小时的模型目录检查 `startModelCatalogDailyCheck` 也只在主线程启动（`node:worker_threads` 的 `isMainThread`，测试 `__tests__/worker-thread.test.ts`）。Worker 入口本就不该加载设置模块（见 [Worker 隔离](workers.md)），这是兜底。
 - 设置模块加载时把实时的 `settings.diskSafety` 绑给 `disk-safety.ts:bindDiskSafetySettings`；`disk-safety.ts` 自己不 import 设置，Worker 绑定父线程传来的副本。

@@ -66,6 +66,11 @@ import { StreamStaleError } from "../stream-timeout";
 import { buildUsageDataFromSnapshot } from "../usage-tracking";
 import { abortableSleep } from "./abortable-sleep";
 import { analyzeShellCommand } from "./bash-analyze";
+import {
+	type CachedPrefixForkAnchor,
+	noteCachedPrefixAnchorUsage,
+	rememberCachedPrefixAnchor,
+} from "./cached-prefix-fork";
 import { CODEX_REBUILD_HISTORY_RETRY_CODE, isCodexRebuildHistoryRetryError } from "./codex-errors";
 import { diagnosticsFromError, normalizeApiRequestDiagnostics } from "./error-diagnostics";
 import {
@@ -83,7 +88,6 @@ import { buildAdapterHistory, historyTail } from "./history-build";
 import { countInputCharacters } from "./input-characters";
 import { LoopTranscript, type TranscriptImage } from "./loop-transcript";
 import { isMalformedRequestBodyError, summarizeRequestBody } from "./malformed-request";
-import { rememberModelTraceRequest } from "./modeltrace-request";
 import { assertNativeMediaPayload, splitNativeMediaReferences } from "./native-media";
 import { type ContentLane, OutputContentAccumulator } from "./output-content";
 import {
@@ -3670,6 +3674,8 @@ async function* agentLoopInMetadataSnapshot(
 		replayedInjectionMessageIds = new Set(replacement.replayedInjectionMessageIds ?? []);
 		if (replacement.systemPrompt != null) {
 			config.systemPrompt = replacement.systemPrompt;
+			// The summary travels with the prompt it was rendered into; unknown otherwise.
+			config.contextSummary = replacement.contextSummary;
 		}
 		hostHistory = withSystemPrompt(replacement.history);
 		transcript.replace(replacement.rows);
@@ -4425,6 +4431,8 @@ async function* agentLoopInMetadataSnapshot(
 			let requestContextPercent: number | undefined;
 			let upstreamContextPercent: number | undefined;
 			let requestRawContextWindow: number | undefined;
+			/** This attempt's cached-prefix anchor, annotated with the usage it reports. */
+			let requestCachedPrefixAnchor: CachedPrefixForkAnchor | undefined;
 			let inputCharacters: ContextInputCharacters | null = null;
 			let inputComposition: ContextCharCache | null = null;
 			let contextSnapshot: ContextUsageSnapshot | undefined;
@@ -5482,6 +5490,10 @@ async function* agentLoopInMetadataSnapshot(
 						}
 						consumeSearchExecutionTurn();
 					}
+					// The persisted conversation this request carries: forks that also read what
+					// was persisted after it (compaction) start from the next message.
+					const requestHostRow = config.reflectionLoop ? null : transcript.lastHostRow();
+					const requestContextSummary = config.contextSummary;
 					const requestParams: import("./provider").ChatParams = {
 						conversationId: config.conversationId,
 						content: requestContent,
@@ -5501,13 +5513,20 @@ async function* agentLoopInMetadataSnapshot(
 						resetUpstreamSession,
 						onRequestStart: (info) => {
 							if (!config.reflectionLoop) {
-								rememberModelTraceRequest(
+								requestCachedPrefixAnchor = rememberCachedPrefixAnchor(
 									config.narratorId,
 									provider,
 									requestParams,
 									effectiveProvider,
 									info?.credentialId,
 									info?.validateDiagnosticCredential,
+									{
+										lastMessageId: requestHostRow?.id ?? null,
+										...(requestHostRow?.seq !== undefined
+											? { lastMessageSeq: requestHostRow.seq }
+											: {}),
+										contextSummary: requestContextSummary,
+									},
 								);
 							}
 							markRequestStarted(info);
@@ -6203,6 +6222,12 @@ async function* agentLoopInMetadataSnapshot(
 							const contextWindow =
 								parsed.usage.contextWindow ??
 								getModelContextWindow(effectiveModel, effectiveProvider);
+							if (requestCachedPrefixAnchor) {
+								noteCachedPrefixAnchorUsage(config.narratorId, requestCachedPrefixAnchor, {
+									promptTokens: parsed.usage.promptTokens,
+									contextWindow: contextWindow ?? undefined,
+								});
+							}
 							// Guard: only emit context_usage when promptTokens > 0.
 							// Some Anthropic-compatible APIs (e.g. Xiaomi Mimo) send
 							// { input_tokens: 0, output_tokens: 0 } in message_start and

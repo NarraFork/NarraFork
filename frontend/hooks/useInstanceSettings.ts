@@ -118,6 +118,7 @@ export interface InstanceSettingsState {
 	};
 	autoCompactKeepPairs: number;
 	compactMaxRetries: number;
+	compactUsePrimaryModel: boolean;
 	queueDuringCompaction: boolean;
 	agentDefaultReasoningEffort: string;
 	/** Models excluded from receiving a reasoning-effort hint. */
@@ -334,6 +335,7 @@ function makeDefaults(): InstanceSettingsState {
 		contextThresholds: cloneDefaultContextThresholds(),
 		autoCompactKeepPairs: 2,
 		compactMaxRetries: DEFAULT_COMPACT_RETRY_LIMIT,
+		compactUsePrimaryModel: false,
 		queueDuringCompaction: true,
 		agentDefaultReasoningEffort: "",
 		reasoningEffortBlocklist: [],
@@ -442,6 +444,7 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 				contextThresholds: settings.agent?.contextThresholds ?? cloneDefaultContextThresholds(),
 				autoCompactKeepPairs: settings.agent?.autoCompactKeepPairs ?? 2,
 				compactMaxRetries: normalizeCompactRetryLimit(settings.agent?.compactMaxRetries),
+				compactUsePrimaryModel: settings.agent?.compactUsePrimaryModel ?? false,
 				queueDuringCompaction: settings.agent?.queueDuringCompaction ?? true,
 				agentDefaultReasoningEffort: settings.agent?.defaultReasoningEffort ?? "",
 				reasoningEffortBlocklist: settings.agent?.reasoningEffortBlocklist ?? [],
@@ -603,6 +606,7 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 					contextThresholds: state.contextThresholds,
 					autoCompactKeepPairs: state.autoCompactKeepPairs,
 					compactMaxRetries: state.compactMaxRetries,
+					compactUsePrimaryModel: state.compactUsePrimaryModel,
 					queueDuringCompaction: state.queueDuringCompaction,
 					whitelistDirs: state.globalWhitelistDirs,
 					blacklistDirs: state.globalBlacklistDirs,

@@ -3398,6 +3398,9 @@ narratorRoutes.post("/:id/messages", async (c) => {
 					narrator.dangerReflectionOverride,
 				),
 				questionReflectionOverride: normalizeBooleanOverride(narrator.questionReflectionOverride),
+				compactUsePrimaryModelOverride: normalizeBooleanOverride(
+					narrator.compactUsePrimaryModelOverride,
+				),
 				autoContinuationOverride: normalizeAutoContinuationOverride(
 					narrator.autoContinuationOverride,
 				),
@@ -6174,6 +6177,7 @@ narratorRoutes.patch("/:id/reflection-overrides", async (c) => {
 		planReflectionAutoApproveOverride?: BooleanOverride;
 		dangerReflectionOverride?: DangerReflectionOverride;
 		questionReflectionOverride?: BooleanOverride;
+		compactUsePrimaryModelOverride?: BooleanOverride;
 		autoContinuationOverride?: AutoContinuationOverride;
 		tasksReminderIntervalOverride?: number | null;
 	} = {};
@@ -6187,6 +6191,12 @@ narratorRoutes.patch("/:id/reflection-overrides", async (c) => {
 		updates.questionReflectionOverride = parseBooleanOverride(
 			input.questionReflectionOverride,
 			"questionReflectionOverride",
+		);
+	}
+	if (Object.hasOwn(input, "compactUsePrimaryModelOverride")) {
+		updates.compactUsePrimaryModelOverride = parseBooleanOverride(
+			input.compactUsePrimaryModelOverride,
+			"compactUsePrimaryModelOverride",
 		);
 	}
 	if (Object.hasOwn(input, "dangerReflectionOverride")) {
@@ -6222,6 +6232,7 @@ narratorRoutes.patch("/:id/reflection-overrides", async (c) => {
 	if (
 		!updates.planReflectionAutoApproveOverride &&
 		!updates.questionReflectionOverride &&
+		!updates.compactUsePrimaryModelOverride &&
 		!updates.dangerReflectionOverride &&
 		!updates.autoContinuationOverride &&
 		!Object.hasOwn(updates, "tasksReminderIntervalOverride")

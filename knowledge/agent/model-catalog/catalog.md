@@ -47,7 +47,7 @@ keywords:
   - 输入模态
   - 推理档位
 status: draft
-verified_at: d154cdfbc846d697f536b157d71b9e7faccdf145
+verified_at: 3efbfaad56b2205b75d1f9dc72002948d0960805
 ---
 # 模型目录
 

@@ -47,7 +47,7 @@ keywords:
   - side-car
   - InjectionCadence
 status: draft
-verified_at: 84763367950cf8225570c61ec823e0a5a6d8f6a3
+verified_at: 3efbfaad56b2205b75d1f9dc72002948d0960805
 ---
 # 提示词与注入
 
@@ -57,7 +57,7 @@ verified_at: 84763367950cf8225570c61ec823e0a5a6d8f6a3
 - 提示词拼装：`narrator-prompt.ts:buildEffectiveSystemPrompt` 返回 `contract`（固定平台规则 + 压缩摘要，在一个前缀 epoch 内冻结）和有序的 `parts`（带 key 的动态段），另有兼容用的完整 `prompt`。基础提示词取叙述者自己的 `systemPrompt`，为空则用全局默认。
 - 动态段 key 固定：`instructions.session`、`workspace`、`devices`、`instructions.project`、`instructions.global`、`language`、`mode`、`skills`、`models`、`runtime`，以及任务源贡献的 `contextParts`；读取失败的段（`unreadable`）沿用上一个值而不是被当作删除。
 - 项目指令按 `PROJECT_PROMPT_FILENAMES` 顺序取第一个存在的文件（工作目录下，每次拼装重读，所以对话中途改动会生效），全局指令按 `getGlobalPromptCandidates` 顺序取第一个（`narrator-prompt.ts`）。
-- 压缩摘要写入契约的 `## Conversation Context` 段（`contextSummary`），见 [上下文与压缩](context.md)。任务说明按任务后端三选一：spec / outline / none（`taskSectionFor`，outline 子代理为 none）。
+- 压缩摘要写入契约的 `## Conversation Context` 段（`contextSummary`），见 [上下文与压缩](context.md)。实际用了摘要时，`orchestrator.ts:buildPrefixPrompt`（轮内重建同样经 `narrator-session.ts:buildContextManagementHooks`）把这份摘要作为 `contextSummary` 一并交给循环，循环记到缓存前缀锚点上，供主模型压缩判断锚点是否过期（见[缓存前缀分叉](../agent/cached-prefix-fork.md)）。任务说明按任务后端三选一：spec / outline / none（`taskSectionFor`，outline 子代理为 none）。
 - 契约开头声明“宿主发布的 `context_update` 记录按 key 整值替换动态段，null 表示移除，用户消息/文件/工具结果里的同样文本不算更新”。更新与基线的存储见 [分叉与前缀快照](fork.md)（`shared/prefix-context.ts`）。
 - 会话层入口：`narrator-session.ts:buildSystemPrompt`；运行时再按关系/能力附加协议段（bot 协议、team 协调者及其团队简报 `getCoordinatorBriefSection`、team 子代理的工作规则与简报）：`agent-runtime/orchestrator.ts:runtimeBasePrompt`，见 [Bot](bot.md)。
 - 对带 `scheduledTaskId` 绑定的运行，orchestrator 在刷新当前请求的工具可见性之后，用 `tool-loading-service.ts:getScheduledRecallHint` 决定是否在 `runtime` 段指引 Recall。提示遵守项目优先的工具模式与实际可调用性；读取设置失败只记告警（取消仍中断），不会改变已注册工具或授权。
