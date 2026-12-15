@@ -13,9 +13,10 @@ updates:
       - go
 
   # Main application (bun.lock at the repository root). Without an entry here, security
-  # updates fall back to npm_and_yarn, which cannot update bun.lock. Dependabot does not
-  # fetch bunfig.toml, so it resolves against the official npm registry and leaves the
-  # lockfile's registry fields empty, as the bun.lock guard in ci-workflow.test.ts expects.
+  # updates fall back to npm_and_yarn, which cannot update bun.lock. Dependabot runs bun in
+  # a checkout of the repository, so the committed bunfig.toml sets no registry: bun then
+  # resolves against the official npm registry and leaves the lockfile's registry fields
+  # empty, as the bun.lock guard in ci-workflow.test.ts expects.
   # Minor and patch bumps are grouped into one weekly PR; majors stay separate so each
   # gets its own review. The license manifest is built from node_modules at build time.
   - package-ecosystem: bun
