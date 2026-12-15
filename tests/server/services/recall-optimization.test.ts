@@ -427,7 +427,6 @@ test("scoped multi-query CJK+ASCII search avoids global FTS scan and stays fast 
 			id: "target-cjk-perf",
 			title: "验证修复并打包换版",
 			type: "primary",
-			status: "active",
 			createdAt: "2026-07-02T00:00:00.000Z",
 			updatedAt: "2026-07-02T00:00:00.000Z",
 		})
@@ -439,7 +438,7 @@ test("scoped multi-query CJK+ASCII search avoids global FTS scan and stays fast 
 			narratorId: "target-cjk-perf",
 			role: "user",
 			origin: "user",
-			contentJson: "[]",
+			contentJson: [],
 			contentText: "请确认用户名USER和账号USER的权限配置",
 			createdAt: "2026-07-02T00:01:00.000Z",
 			bodyFormat: 2,
@@ -475,7 +474,6 @@ test("scoped multi-query CJK+ASCII search avoids global FTS scan and stays fast 
 					id: nid,
 					title: `Noise ${c}`,
 					type: "primary",
-					status: "active",
 					createdAt: "2026-07-01T00:00:00.000Z",
 					updatedAt: "2026-07-01T00:00:00.000Z",
 				})
@@ -489,7 +487,7 @@ test("scoped multi-query CJK+ASCII search avoids global FTS scan and stays fast 
 						narratorId: nid,
 						role: "assistant",
 						origin: "assistant",
-						contentJson: "[]",
+						contentJson: [],
 						contentText: `USER=root username=noise_${c}_${i} user_id=${i} 和 用户名 账号`,
 						createdAt: "2026-07-01T00:00:00.000Z",
 						bodyFormat: 2,
