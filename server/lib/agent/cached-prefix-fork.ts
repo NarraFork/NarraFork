@@ -3,7 +3,6 @@ import { ValidationError } from "../errors";
 import { hotSafe } from "../hot-safe";
 import { generateId } from "../id";
 import { logger } from "../logger";
-import { ProviderInvalidStateError } from "./error-handling";
 import type { ChatParams, ParsedStreamEvent, ProviderAdapter } from "./provider";
 
 const INCOMPLETE_FORK_STOP_REASONS = new Set([
@@ -397,12 +396,13 @@ export async function runCachedPrefixFork(
 	let stopReason: string | undefined;
 	let invalidState: ParsedStreamEvent["invalidState"];
 	let attemptedToolCall = false;
+	const { ProviderInvalidStateError } = await import("./error-handling");
+	let apiRequestTracker: typeof import("../api-request-tracker") | null = null;
 	let apiRequestHandle: ApiRequestHandle | null = null;
-	let tracker: typeof import("../api-request-tracker") | null = null;
 
 	if (options.recordApiRequest !== false) {
-		tracker = await import("../api-request-tracker");
-		apiRequestHandle = tracker.startApiRequest({
+		apiRequestTracker = await import("../api-request-tracker");
+		apiRequestHandle = apiRequestTracker.startApiRequest({
 			narratorId: options.narratorId,
 			userId: options.userId ?? null,
 			provider: anchor.provider,
@@ -485,13 +485,13 @@ export async function runCachedPrefixFork(
 		errorMessage = error instanceof Error ? error.message : String(error);
 		throw error;
 	} finally {
-		if (apiRequestHandle && tracker) {
-			const { buildUsageDataFromSnapshot } = await import("../usage-tracking");
+		if (apiRequestHandle && apiRequestTracker) {
 			const finishedAt = Date.now();
 			const durationMs = finishedAt - startedAt;
 			const ttftMs = firstContentAt !== undefined ? firstContentAt - startedAt : null;
 			const decodeMs = firstContentAt !== undefined ? finishedAt - firstContentAt : null;
-			await tracker
+			const { buildUsageDataFromSnapshot } = await import("../usage-tracking");
+			await apiRequestTracker
 				.finishApiRequest(apiRequestHandle, {
 					usage: buildUsageDataFromSnapshot(usage),
 					credentialId: credentialId ?? null,

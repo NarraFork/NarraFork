@@ -57,7 +57,7 @@ import {
 	withNarratorWorkAdmission,
 } from "./narrator-session-state";
 import { narratorStore } from "./narrator-store";
-import { resolveSubagentModelForRun, type SourceModelRef } from "./subagent-model";
+import type { SourceModelRef } from "./subagent-model";
 
 /**
  * How long a compact may make NO observable progress before it is aborted.
@@ -682,14 +682,17 @@ async function currentPrimaryCompactAnchor(
 		identity = { model: active.model, provider: active.provider };
 	} else {
 		try {
-			const effectiveModel =
-				narrator.model === FOLLOW_PARENT_MODEL
-					? (
-							await resolveSubagentModelForRun(narrator, narrator.ownerUserId, undefined, {
-								signal,
-							})
-						).model
-					: resolveEffectiveModel(narrator.model ?? undefined);
+			let effectiveModel: string;
+			if (narrator.model === FOLLOW_PARENT_MODEL) {
+				const { resolveSubagentModelForRun } = await import("./subagent-model");
+				effectiveModel = (
+					await resolveSubagentModelForRun(narrator, narrator.ownerUserId, undefined, {
+						signal,
+					})
+				).model;
+			} else {
+				effectiveModel = resolveEffectiveModel(narrator.model ?? undefined);
+			}
 			identity = { model: effectiveModel };
 		} catch {
 			return null;
