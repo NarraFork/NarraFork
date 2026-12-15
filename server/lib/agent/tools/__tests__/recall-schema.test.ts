@@ -101,3 +101,64 @@ test("provider schema stays a root object and exposes integer budgets and proven
 		items: { enum: ["user", "assistant", "system", "unknown"] },
 	});
 });
+
+test("accepts Recall optimization actions and filters", () => {
+	for (const input of [
+		{ action: "overview" },
+		{ action: "overview", narrator_id: "other", all_narrators: true },
+		{ action: "list_conversations", scope: "subagents" },
+		{
+			action: "list_conversations",
+			all_narrators: true,
+			scope: "project",
+			sort: "recent_activity",
+			conversation_cursor: { activityAt: "2026-09-15T12:00:00.000Z", narratorId: "n1" },
+		},
+		{
+			action: "list_tool_calls",
+			tool_names: ["Bash", "Edit"],
+			tool_statuses: ["fail"],
+			path: "src/app.ts",
+			query: "timeout",
+			tool_call_cursor: { createdAt: "2026-09-15T12:00:00.000Z", id: "tc-1" },
+		},
+		{
+			action: "search",
+			query: "requirements",
+			sender_kinds: ["human"],
+			sender_ids: ["alice"],
+			narrator_ids: ["n1", "n2"],
+			all_narrators: true,
+			group_by: "conversation",
+		},
+		{
+			action: "read_conversation",
+			sender_kinds: ["human", "agent"],
+			tool_names: ["Bash"],
+			only_with_tools: true,
+		},
+		{ action: "read_message", message_ids: ["m1", "m2"] },
+		{ action: "read_tool_call", tool_call_ids: ["tc1", "tc2"], part: "output" },
+	]) {
+		expect(recallParameters.safeParse(input).success, JSON.stringify(input)).toBe(true);
+	}
+});
+
+test("rejects conflicting or out-of-bounds Recall optimization arguments", () => {
+	for (const input of [
+		{ action: "overview", query: "not-allowed" },
+		{ action: "list_conversations", scope: "project" },
+		{ action: "list_conversations", all_narrators: true, sort: "oldest" },
+		{ action: "list_tool_calls", query: ["a", "b"] },
+		{ action: "search", query: "x", narrator_id: "n1", narrator_ids: ["n2"], all_narrators: true },
+		{ action: "search", query: "x", sort: "recent_activity" },
+		{ action: "read_message", message_id: "m1", message_ids: ["m2"] },
+		{ action: "read_message", message_ids: ["m1", "m2"], offset: 10 },
+		{ action: "read_message", message_ids: ["m1", "m2", "m3", "m4", "m5", "m6"] },
+		{ action: "read_tool_call", tool_call_id: "t1", tool_call_ids: ["t2"] },
+		{ action: "read_tool_call", tool_call_ids: ["t1"], offset: 10 },
+		{ action: "read_tool_call", tool_call_ids: ["t1", "t2", "t3", "t4", "t5", "t6"] },
+	]) {
+		expect(recallParameters.safeParse(input).success, JSON.stringify(input)).toBe(false);
+	}
+});

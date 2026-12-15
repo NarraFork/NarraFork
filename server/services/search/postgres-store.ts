@@ -41,6 +41,12 @@ import {
 	recallEffectiveRefsQueries,
 	unwrapRecallEffectiveRefsRows,
 } from "../../lib/db-worker/recall-effective-refs";
+import {
+	buildSenderIdsSql,
+	buildSenderKindsSql,
+	projectRecallSender,
+	segmentCompactSql,
+} from "../../lib/db-worker/recall-sender";
 import { AppError, ValidationError } from "../../lib/errors";
 import { narratorReadableSqlFragment } from "../narrator-acl";
 import { narratorProjectIdText } from "../read/acl-sql";
@@ -748,6 +754,7 @@ export function createPostgresSearchStore(client: PgExecutor): SearchStore {
 						params.add(effective.value.params[index++]),
 					),
 					params: [],
+					lineageIds: effective.value.lineageIds,
 				};
 			}
 			const runRecall = async (sql: string, order: string): Promise<Row[]> => {
@@ -789,7 +796,45 @@ export function createPostgresSearchStore(client: PgExecutor): SearchStore {
 				if (query.origins.includes("unknown")) alternatives.push("m.origin IS NULL");
 				filterSuffix += alternatives.length ? ` AND (${alternatives.join(" OR ")})` : " AND FALSE";
 			}
+			if (query.senderKinds) {
+				const kindSql = buildSenderKindsSql(query.senderKinds);
+				if (kindSql) filterSuffix += ` AND ${kindSql}`;
+			}
+			if (query.senderIds) {
+				const ids = buildSenderIdsSql(query.senderIds);
+				if (ids) {
+					let pIdx = 0;
+					filterSuffix += ` AND ${ids.sql.replace(/\?/g, () => params.add(ids.params[pIdx++]))}`;
+				}
+			}
+			const seqExpr = global
+				? "(SELECT hr.seq FROM narrator_message_refs hr WHERE hr.message_id = m.id AND hr.narrator_id = n.id LIMIT 1) AS seq"
+				: "r.seq AS seq";
+			const senderCols = `m.created_by AS sender_created_by, su.username AS sender_creator_name, m.author_narrator_id AS sender_author_narrator_id, san.title AS sender_author_title, ${segmentCompactSql("m")} AS sender_segment_compact`;
+			const senderJoins =
+				"LEFT JOIN users su ON su.id = m.created_by LEFT JOIN narrators san ON san.id = COALESCE(m.author_narrator_id, m.narrator_id)";
 			const timeOrder = `m.created_at ${query.sort === "oldest" ? "ASC" : "DESC"}, m.id ASC`;
+			const mapRecallRow = (row: Row, snippetValue: string): RecallMessageRow => ({
+				messageId: strOr(row, "id", ""),
+				narratorId: strOr(row, "narrator_id", ""),
+				narratorTitle: str(row, "narrator_title"),
+				ownerNarratorId: str(row, "owner_narrator_id") ?? undefined,
+				role: strOr(row, "role", ""),
+				origin: str(row, "origin"),
+				sender: projectRecallSender({
+					role: strOr(row, "role", ""),
+					origin: str(row, "origin"),
+					createdBy: str(row, "sender_created_by"),
+					creatorName: str(row, "sender_creator_name"),
+					authorNarratorId: str(row, "sender_author_narrator_id"),
+					ownerNarratorId: str(row, "owner_narrator_id"),
+					authorTitle: str(row, "sender_author_title") ?? str(row, "narrator_title"),
+					isSegmentCompact: Boolean(row.sender_segment_compact),
+				}),
+				...(row.seq != null ? { seq: Number(row.seq) } : {}),
+				createdAt: strOr(row, "created_at", ""),
+				snippet: snippetValue,
+			});
 			let rows: Row[];
 			if (query.strategy === "index") {
 				const terms = queryTerms(query.text);
@@ -801,51 +846,37 @@ export function createPostgresSearchStore(client: PgExecutor): SearchStore {
 						? `rank_score ASC NULLS LAST, ${timeOrder}`
 						: timeOrder;
 				rows = await runRecall(
-					`SELECT m.id, ${narratorIdColumn}, m.narrator_id AS owner_narrator_id, m.role, m.origin, m.created_at, ${rank} AS rank_score,
+					`SELECT m.id, ${narratorIdColumn}, m.narrator_id AS owner_narrator_id, m.role, m.origin, m.created_at, ${seqExpr}, ${senderCols}, ${rank} AS rank_score,
 						n.title AS narrator_title,
 						${snippet} AS snippet
 					 FROM search_narrator_messages f
 					 JOIN narrator_messages m ON m.id = f.id
 					 ${source}
+					 ${senderJoins}
 					 WHERE ${where}${filterSuffix}
 					 ORDER BY ${order}
 					 LIMIT ${params.add(query.limit)}`,
 					order,
 				);
-				return rows.map((row) => ({
-					messageId: strOr(row, "id", ""),
-					narratorId: strOr(row, "narrator_id", ""),
-					narratorTitle: str(row, "narrator_title"),
-					ownerNarratorId: str(row, "owner_narrator_id") ?? undefined,
-					role: strOr(row, "role", ""),
-					origin: str(row, "origin"),
-					createdAt: strOr(row, "created_at", ""),
-					snippet: markSnippet(str(row, "snippet"), terms, RECALL_SNIPPET),
-				}));
+				return rows.map((row) =>
+					mapRecallRow(row, markSnippet(str(row, "snippet"), terms, RECALL_SNIPPET)),
+				);
 			}
 			const preview = params.add(query.previewChars);
 			const contains = globalClause(["m.content_text"], query.text, params);
 			rows = await runRecall(
-				`SELECT m.id, ${narratorIdColumn}, m.narrator_id AS owner_narrator_id, m.role, m.origin, m.created_at,
+				`SELECT m.id, ${narratorIdColumn}, m.narrator_id AS owner_narrator_id, m.role, m.origin, m.created_at, ${seqExpr}, ${senderCols},
 					n.title AS narrator_title,
 					substr(m.content_text, 1, ${preview}) AS snippet
 				 FROM narrator_messages m
 				 ${source}
+				 ${senderJoins}
 				 WHERE ${contains}${filterSuffix}
 				 ORDER BY ${timeOrder}
 				 LIMIT ${params.add(query.limit)}`,
 				timeOrder,
 			);
-			return rows.map((row) => ({
-				messageId: strOr(row, "id", ""),
-				narratorId: strOr(row, "narrator_id", ""),
-				narratorTitle: str(row, "narrator_title"),
-				ownerNarratorId: str(row, "owner_narrator_id") ?? undefined,
-				role: strOr(row, "role", ""),
-				origin: str(row, "origin"),
-				createdAt: strOr(row, "created_at", ""),
-				snippet: str(row, "snippet") ?? "",
-			}));
+			return rows.map((row) => mapRecallRow(row, str(row, "snippet") ?? ""));
 		},
 
 		async searchKnowledgeEntries(query: KnowledgeSearchQuery): Promise<KnowledgeSearchRow[]> {

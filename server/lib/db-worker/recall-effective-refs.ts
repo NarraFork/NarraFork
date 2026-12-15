@@ -11,6 +11,8 @@ export interface RecallEffectiveRefs {
 	params: RecallQuery["params"];
 	/** Captured standalone/materialized state: direct indexed refs need no ancestry union. */
 	ownOnly?: boolean;
+	/** Target narrator ID followed by inherited fork ancestor IDs, closest first. */
+	lineageIds: readonly string[];
 }
 const MAX_LINEAGE_DEPTH = 32;
 
@@ -128,5 +130,24 @@ export function* recallEffectiveRefsQueries(
 		)`,
 		params,
 		ownOnly: sources.length === 1,
+		lineageIds: sources.map((source) => source.id),
+	};
+}
+
+/**
+ * Walk true fork ancestors (`fork_message_id IS NOT NULL`) for materialized full forks
+ * where `refs_inherited_from` was cleared after ref backfill.
+ */
+export function forkAncestryQuery(narratorId: string, postgres = false): RecallQuery {
+	return {
+		sql: `WITH RECURSIVE fork_chain(id, parent_narrator_id, depth) AS (
+			SELECT id, CASE WHEN fork_message_id IS NOT NULL THEN parent_narrator_id END, 0
+			FROM narrators WHERE id = ${postgres ? "$1" : "?"}
+			UNION ALL
+			SELECT n.id, CASE WHEN n.fork_message_id IS NOT NULL THEN n.parent_narrator_id END, f.depth + 1
+			FROM narrators n JOIN fork_chain f ON n.id = f.parent_narrator_id
+			WHERE f.depth < ${MAX_LINEAGE_DEPTH}
+		) SELECT id FROM fork_chain ORDER BY depth LIMIT ${MAX_LINEAGE_DEPTH + 1}`,
+		params: [narratorId],
 	};
 }

@@ -225,3 +225,70 @@ describe("timeline and Recall", () => {
 		expect(scoped[0].snippet).toBe(">>>tomatoes<<< from the old archive");
 	});
 });
+
+describe("scoped Recall over the block index", () => {
+	const recall = (
+		text: string,
+		extra: Partial<Parameters<typeof store.searchRecallMessages>[0]> = {},
+		target = store,
+	) =>
+		target.searchRecallMessages({
+			text,
+			strategy: text.length >= 3 ? "index" : "substring",
+			limit: 10,
+			narratorId: "n1",
+			previewChars: 200,
+			...extra,
+		});
+
+	beforeAll(async () => {
+		ids.greek = (await narratorStore.appendInput("n1", "Σίσυφος met Saint-Étienne at foo_bar")).id;
+		ids.near = (await narratorStore.appendInput("n1", "fooXbar is not the literal term")).id;
+		ids.strong = (await narratorStore.appendInput("n1", "quota quota quota exceeded")).id;
+		ids.weak = (await narratorStore.appendInput("n1", "quota once, then the rest")).id;
+		blockSync.flushChangedEnvelopes();
+		await blockIndex.drainBlockIndexQueue(async (params) =>
+			runBlockIndexQueueSlice(sqlite, params),
+		);
+	});
+
+	test("tool input values and output are found through the tool block", async () => {
+		const rows = await recall("aubergine");
+		expect(rows.map((row) => row.messageId)).toEqual([ids.step]);
+		expect(rows[0]).toMatchObject({ hitKind: "tool", toolUseId: "c1", toolName: "Grep" });
+		expect(rows[0].snippet).toContain("aubergine");
+		expect(rows.scanTruncated).toBeUndefined();
+	});
+
+	test("matching folds Unicode case (final sigma too) and treats _ literally", async () => {
+		for (const text of ["ΣΊΣΥΦΟΣ", "σίσυφοσ", "SAINT-ÉTIENNE", "saint-étienne", "foo_bar"])
+			expect((await recall(text)).map((row) => row.messageId)).toEqual([ids.greek]);
+		expect((await recall("fooxbar")).map((row) => row.messageId)).toEqual([ids.near]);
+	});
+
+	test("relevance ranks by the index's bm25, newest first otherwise", async () => {
+		expect((await recall("quota")).map((row) => row.messageId)).toEqual([ids.strong, ids.weak]);
+		expect((await recall("quota", { sort: "newest" })).map((row) => row.messageId)).toEqual([
+			ids.weak,
+			ids.strong,
+		]);
+	});
+
+	test("bounds are reported: candidates, the substring window and skipped ranking", async () => {
+		const bounded = createSqliteSearchStore(
+			async (sql, params) =>
+				sqlite.prepare<Record<string, unknown>, typeof params>(sql).all(...params),
+			{
+				blockOnly: () => true,
+				scopedRecallLimits: { candidates: 1, substringScan: 1, rankDocs: 1 },
+			},
+		);
+		const capped = await recall("tomatoes", {}, bounded);
+		expect(capped.scanTruncated).toBe(true);
+		expect(capped.unranked).toBe(true);
+		expect(capped.map((row) => row.messageId)).toEqual([ids.step]);
+		const short = await recall("on", {}, bounded);
+		expect(short.scanTruncated).toBe(true);
+		expect((await recall("on")).scanTruncated).toBeUndefined();
+	});
+});
