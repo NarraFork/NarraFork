@@ -98,6 +98,12 @@ export interface ChatParams extends ProtocolChatParams {
 	 * For narrator loops this is narratorId.
 	 */
 	stickySessionKey?: string;
+	/**
+	 * Another sticky session whose credential to start from when `stickySessionKey` has none yet
+	 * (an aside borrows its host's account, where the cache for its prefix lives). Read only: the
+	 * other session's binding is never changed, and this one binds to whatever it ends up using.
+	 */
+	stickySessionSeed?: string;
 	/** Local transport isolation only; does not change wire session IDs or credential affinity. */
 	transportSessionKey?: string;
 	/**

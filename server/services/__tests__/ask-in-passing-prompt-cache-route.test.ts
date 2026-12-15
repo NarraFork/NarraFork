@@ -9,7 +9,7 @@ import { Hono } from "hono";
 import { cleanDb } from "../../../tests/setup";
 import { narratorMessageRefs, narratorMessages, narrators, users } from "../../db/schema";
 import { AppError } from "../../lib/errors";
-import { promptCacheKeyFromTraits } from "../../lib/narrator-utils";
+import { askInPassingStickySessionSeed, promptCacheKeyFromTraits } from "../../lib/narrator-utils";
 import { getNarratorWorkerTestDb } from "./narrator-worker-fixture";
 
 const fixture = getNarratorWorkerTestDb();
@@ -140,6 +140,9 @@ describe("an aside borrows its source's prompt cache key", () => {
 		const { row: second } = await ask(first.id);
 
 		expect(promptCacheKeyFromTraits(second.traits)).toBe("host-conversation");
+		// Both asides start from the host narrator's account, not from each other's.
+		expect(askInPassingStickySessionSeed(first)).toBe("source");
+		expect(askInPassingStickySessionSeed(second)).toBe("source");
 	});
 
 	test("a source that has sent nothing yet has no cache to share", async () => {
@@ -155,5 +158,6 @@ describe("an aside borrows its source's prompt cache key", () => {
 		const fork = await narratorService.forkNarrator(aside.id, null, { inheritMode: "full" });
 
 		expect(promptCacheKeyFromTraits(fork.traits)).toBeUndefined();
+		expect(askInPassingStickySessionSeed(fork)).toBeUndefined();
 	});
 });
