@@ -40,6 +40,7 @@ anchors:
   - frontend/hooks/useLodAnchor.ts
   - frontend/hooks/useLodIndicatorTrigger.ts
   - frontend/hooks/useShikiTokens.ts
+  - frontend/lib/context-menu-input.ts
   - frontend/lib/file-link-target.ts
   - frontend/lib/markdown-anchor-scroll.ts
   - frontend/lib/narrator-content-column.ts
@@ -79,7 +80,7 @@ keywords:
   - team-chip
   - team-event
 status: draft
-verified_at: 8100815617e04ec9d2a149dbc1cda23515d830a7
+verified_at: 9cccdaf25d7773ae5dfec697b9541c1ff663ade9
 ---
 # 消息列表
 
@@ -131,6 +132,7 @@ verified_at: 8100815617e04ec9d2a149dbc1cda23515d830a7
 - 子代理行与事件的归属只看标记（`message/nested-rows.ts:isForeignSubagentRow`）：带 `parentToolUseId` 的行、带 `subagentToolUseId` 的增量、带父指针的工具事件与快照工具块，在**任何**页面上都属于该页叙述者派出的子代理，只更新对应卡片的活动摘要（`useVListLivePatches`），不进本页的消息、流式块（`streaming-delta-fold.ts`、`useVListStreamingMessage.ts`）、交接（`streaming-handoff.ts`）或追加（`vlist-message-append.ts`）。子代理自己的页面也一样：服务端发给子代理本页的副本会剥掉这些标记（`server/websocket/narrator-dual-broadcast.ts`），HTTP 分页把本会话的落点置空（`isTopLevelMessage`），所以子代理页上出现的带标记数据只可能来自它自己派出的嵌套子代理。不要再按 `isSubagent` 豁免——那会把二级子代理的思考和工具调用画进一级子代理的会话。
 - 嵌套行是扁平的（`message/nested-rows.ts`：有 `parentMessageId` 即嵌套，只通过父工具调用读取）；WS 事件对已加载行的不可变更新在 `message/message-tree-utils.ts`，分页查询缓存的删除裁剪在 `message/messages-query-cache.ts`。
 - Markdown：`markdown/MarkdownContent.tsx`（remark-math 等动态加载）、代码高亮缓存 `highlight-cache.ts`（上限 64 条 / 1MB，单段可缓存 ≤20000 字符，文件面板上限 200000）；本地文件链接由 `remark-local-file-links.ts` 只对显式 `file:`/`nf-file:`/盘符目标改写，不从正文或行内代码推断。
+- 行菜单（消息行 `vlist/VListRowInteraction.tsx`、折叠轨迹行 `trace/TraceRowInteraction.tsx`、内容块 `content/ContentViewer.tsx`，三处同一套）有两个入口：右键，和触屏左滑（`hooks/useSwipeMenu.ts`）。右键不看屏宽，只看这次 `contextmenu` 是不是触屏长按（`lib/context-menu-input.ts:isTouchContextMenu`：先看事件的 `pointerType`，只有 `touch` 算；没有就看 Chromium 的 `sourceCapabilities.firesTouchEvents`；再没有就看页面上一次 `pointerdown` 是不是 1.5 秒内的触屏）。触屏长按交给浏览器（选字），不拦也不开菜单；鼠标、触控笔（不能左滑）和键盘菜单键在任何宽度都开菜单。以前按 `MOBILE_VIEWPORT_MEDIA_QUERY` 拦，窄窗口里的鼠标既不能右键也不能左滑，菜单完全打不开。Ctrl/Shift 点击多选和选中时的左移偏移仍按屏宽。测试：`lib/context-menu-input.test.ts`，`VListRowInteraction.admission.test.tsx` 的窄屏鼠标右键与触屏长按两条。
 
 ## 从哪读起
 - `vlist/PretextExactMessageList.tsx`（近 6000 行外壳）：滚动坐标系、可见窗口、WS 接线。
