@@ -54,28 +54,42 @@ function compactText(text: string): string {
 
 const NEEDLE_PROBE_CHARS = 32;
 
-/**
- * Whether `text` shows `needle`. Two shapes of needle reach a jump: an excerpt
- * (a quote jump), matched as one run of text, and a search query, whose terms the
- * search found anywhere in the message and in any case, so each term only has to
- * appear somewhere in the row.
- */
-function textShowsNeedle(text: string, needle: string): boolean {
-	const body = compactText(text);
+/** Case-folded with whitespace kept (runs collapsed), so a term never spans two words. */
+function wordText(text: string): string {
+	return text.replace(/\s+/gu, " ").toLocaleLowerCase();
+}
+
+/** The needle as one run of text (a quote excerpt, or a search query typed as a phrase). */
+function excerptMatches(text: string, needle: string): boolean {
 	const probe = compactText(needle).slice(0, NEEDLE_PROBE_CHARS);
-	if (probe.length >= 2 && body.includes(probe)) return true;
+	return probe.length >= 2 && compactText(text).includes(probe);
+}
+
+/**
+ * The needle as search terms: each appears somewhere in the row, in any case, the
+ * way the search found the message. Matched with whitespace intact, as the search
+ * does, so "typescript" is not found in "Type Script".
+ */
+function termsMatch(text: string, needle: string): boolean {
 	// The same cleaning the search applies before splitting its terms
 	// (`sanitizeQuery` in server/services/search/query.ts).
 	const terms = needle
 		.replace(/['"*(){}[\]^~@:;!&|,<>\\]/g, "")
 		.split(/\s+/u)
-		.map(compactText)
+		.map((term) => term.toLocaleLowerCase())
 		.filter((term) => term.length > 0);
-	return terms.length > 1 && terms.every((term) => body.includes(term));
+	if (terms.length < 2) return false;
+	const body = wordText(text);
+	return terms.every((term) => body.includes(term));
 }
 
 /**
- * The folded text row of one of `messageIds` whose text shows `needle`.
+ * The folded text row of one of `messageIds` that shows `needle`.
+ *
+ * Two shapes of needle reach a jump: a quote excerpt and a search query. A row
+ * showing the needle as one run of text wins over any row that only has its terms
+ * scattered, wherever the two sit, so an earlier row with the same words in another
+ * order never takes a quote's or a phrase's jump from the row that holds it.
  *
  * Needle-only on purpose: without one there is no evidence the reader wants the
  * folded text rather than the message's visible rows, and the ordinary jump
@@ -89,6 +103,7 @@ export function findFoldedTextJumpRow(
 	if (!needle || compactText(needle).length < 2) return null;
 	const ids = new Set(messageIds.filter(Boolean));
 	if (ids.size === 0) return null;
+	let termHit: FoldedTextJumpRow | null = null;
 	for (const item of items) {
 		if (item.spec.kind !== "activity-trace") continue;
 		const rows = (item.spec.data as { items?: readonly FoldedRowLike[] } | null)?.items;
@@ -96,11 +111,13 @@ export function findFoldedTextJumpRow(
 		for (const [rowIndex, row] of rows.entries()) {
 			const messageId = row.textSource?.messageId;
 			if (!messageId || !ids.has(messageId) || !row.key) continue;
-			if (!textShowsNeedle(row.bodyText ?? "", needle)) continue;
-			return { traceKey: item.spec.key, rowKey: row.key, rowIndex, rowCount: rows.length };
+			const text = row.bodyText ?? "";
+			const hit = { traceKey: item.spec.key, rowKey: row.key, rowIndex, rowCount: rows.length };
+			if (excerptMatches(text, needle)) return hit;
+			if (!termHit && termsMatch(text, needle)) termHit = hit;
 		}
 	}
-	return null;
+	return termHit;
 }
 
 /** Open the trace, its earlier range when needed, the row, and the row's full body. */

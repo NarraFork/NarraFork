@@ -48,6 +48,20 @@ describe("search jump into a finished round's folded text", () => {
 		expect(findFoldedTextJumpRow(items, ["a1"], '"Patch" (config)')?.rowKey).toBe("text-a1-b1");
 	});
 
+	test("an exact run of text beats an earlier row with only the same words", () => {
+		const rows = [
+			trace([
+				{ key: "text-a1-b0", bodyText: "Deploy after the patch.", messageId: "a1" },
+				{ key: "text-a1-b1", bodyText: "Patch before deploy.", messageId: "a1" },
+				{ key: "text-a1-b2", bodyText: "Plan the upgrade for Type Script.", messageId: "a1" },
+				{ key: "text-a1-b3", bodyText: "TypeScript upgrade is ready.", messageId: "a1" },
+			]),
+		];
+		expect(findFoldedTextJumpRow(rows, ["a1"], "Patch before deploy.")?.rowKey).toBe("text-a1-b1");
+		// A term never spans two words of the row.
+		expect(findFoldedTextJumpRow(rows, ["a1"], "upgrade typescript")?.rowKey).toBe("text-a1-b3");
+	});
+
 	test("leaves the ordinary jump alone without a needle, another message, or no match", () => {
 		expect(findFoldedTextJumpRow(items, ["a1"], undefined)).toBeNull();
 		expect(findFoldedTextJumpRow(items, ["a2"], "Final reply")).toBeNull();
