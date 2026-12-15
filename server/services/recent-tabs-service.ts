@@ -737,29 +737,6 @@ function applyRowDiffInTransaction(
 	if (inserts.length > 0) tx.insert(userRecentTabs).values(inserts).run();
 }
 
-function writeLegacyShadowInTransaction(
-	// biome-ignore lint/suspicious/noExplicitAny: Drizzle transaction type is private to the driver.
-	tx: any,
-	userId: string,
-	tabs: PersistedRecentTab[],
-	now: string,
-): void {
-	const recentTabs = JSON.stringify(tabs.slice(0, RECENT_TABS_LEGACY_LIMIT));
-	tx.insert(userPreferences)
-		.values({
-			id: generateId(),
-			userId,
-			recentTabs,
-			createdAt: now,
-			updatedAt: now,
-		})
-		.onConflictDoUpdate({
-			target: userPreferences.userId,
-			set: { recentTabs, updatedAt: now },
-		})
-		.run();
-}
-
 function readMeta(userId: string): { revision: number; foldersMigrated: boolean } | undefined {
 	return db
 		.select({
@@ -847,6 +824,9 @@ function ensureMigratedLocked(userId: string): number {
 		return convertLegacyProjectSectionLocked(userId, revision);
 	}
 
+	// `user_preferences.recent_tabs` is read here once, before the user has a meta row, and
+	// never written again: the rows are the only store. Rewriting the JSON column on every
+	// mutation copied the whole ~114-column preferences row for nothing.
 	const legacy = db
 		.select({ recentTabs: userPreferences.recentTabs })
 		.from(userPreferences)
@@ -868,7 +848,6 @@ function ensureMigratedLocked(userId: string): number {
 				updatedAt: now,
 			})
 			.run();
-		writeLegacyShadowInTransaction(tx, userId, tabs, now);
 	});
 	return 0;
 }
@@ -1063,7 +1042,6 @@ function persistMutationLocked(
 			})
 			.where(eq(userRecentTabsMeta.userId, userId))
 			.run();
-		writeLegacyShadowInTransaction(tx, userId, after, now);
 	});
 
 	const result: RecentTabsMutationResult = {

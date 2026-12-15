@@ -34,6 +34,8 @@
  *     fire `WHEN (title IS NOT NULL)`; the update trigger fires `AFTER UPDATE OF title` when
  *     either side is non-null, deletes the old shadow row, and re-inserts with
  *     `ON CONFLICT DO NOTHING` — the PG spelling of SQLite's `INSERT OR IGNORE`.
+ *   - knowledge_entries: the update trigger fires only when `title`, `current_content` or
+ *     `current_keywords` changes (SQLite's `AFTER UPDATE OF … WHEN … IS NOT …`, v2).
  *   - knowledge_drafts: the shadow `title` is DE-NORMALIZED from the parent entry
  *     (`COALESCE(entry.title, draft.title, '')`), because drafts edit content, not titles.
  *     A separate trigger on `knowledge_entries` (`AFTER UPDATE OF title`) refreshes the
@@ -375,7 +377,13 @@ function triggerDdl(): string[] {
 			EXECUTE FUNCTION "nf_search_narrators_sync"()`,
 		`CREATE OR REPLACE TRIGGER "narrators_fts_delete" AFTER DELETE ON "narrators"
 			FOR EACH ROW WHEN (OLD.title IS NOT NULL) EXECUTE FUNCTION "nf_search_narrators_sync"()`,
-		...mirror(specFor("knowledge_entries")),
+		// As SQLite's v2 trigger: only a change to an indexed column re-indexes the entry, not
+		// a classification, version bump or timestamp.
+		...mirror(specFor("knowledge_entries"), {
+			update: `WHEN (OLD.title IS DISTINCT FROM NEW.title
+				OR OLD.current_content IS DISTINCT FROM NEW.current_content
+				OR OLD.current_keywords IS DISTINCT FROM NEW.current_keywords)`,
+		}),
 		...mirror(specFor("knowledge_drafts")),
 		`CREATE OR REPLACE TRIGGER "knowledge_drafts_fts_entry_title" AFTER UPDATE OF title ON "knowledge_entries"
 			FOR EACH ROW EXECUTE FUNCTION "nf_search_drafts_entry_title_sync"()`,
