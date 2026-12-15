@@ -2195,6 +2195,11 @@ async function performGracefulShutdown(
 				),
 			TOKEN_RECALCULATION_BATCH_TIMEOUT_MS + 5_000,
 		);
+		await step("workspaceChangeSource.shutdown", () =>
+			import("./services/workspace-change-source").then((owner) =>
+				owner.workspaceChangeSource.shutdown(),
+			),
+		);
 		await step("terminalService.shutdownAll", () => terminalService.shutdownAll());
 		if (!options.skipBashProcessKill) {
 			await step("killAllBashProcesses", () =>

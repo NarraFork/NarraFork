@@ -12,6 +12,40 @@ updates:
       - dependencies
       - go
 
+  # Main application (bun.lock at the repository root). Without an entry here, security
+  # updates fall back to npm_and_yarn, which cannot update bun.lock. Dependabot runs bun in
+  # a checkout of the repository, so the committed bunfig.toml sets no registry: bun then
+  # resolves against the official npm registry and leaves the lockfile's registry fields
+  # empty, as the bun.lock guard in ci-workflow.test.ts expects.
+  # Minor and patch bumps are grouped into one weekly PR; majors stay separate so each
+  # gets its own review. The license manifest is built from node_modules at build time.
+  - package-ecosystem: bun
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      bun-minor-and-patch:
+        update-types:
+          - minor
+          - patch
+    labels:
+      - dependencies
+
+  # The VS Code extension keeps its own package.json and bun.lock.
+  - package-ecosystem: bun
+    directory: /vscode-extension
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      vscode-extension-minor-and-patch:
+        update-types:
+          - minor
+          - patch
+    labels:
+      - dependencies
+
   # executor/ is a separate Go module. Its module versions are recorded by hand in
   # licenses/extra/entries.json, so a bump here needs those entries updated in the same PR.
   - package-ecosystem: gomod

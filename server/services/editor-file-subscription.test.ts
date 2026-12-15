@@ -1,7 +1,8 @@
 import { expect, mock, test } from "bun:test";
 import type { EditorFileServerMessage } from "@shared/editor-file-events";
 import { AppError } from "../lib/errors";
-import { EditorFileSubscriptions } from "./editor-file-subscription";
+import { EditorFileSubscriptions, type EditorWatchTarget } from "./editor-file-subscription";
+import type { WorkspaceChangeListener, WorkspaceChangeSourceLike } from "./workspace-change-source";
 
 const flush = async () => {
 	for (let i = 0; i < 40; i++) await Promise.resolve();
@@ -171,4 +172,119 @@ test("burst coalesces to one pending run and authorization concurrency is four",
 	await flush();
 	expect(peak).toBe(4);
 	expect(pool.diagnostics).toEqual({ resources: 0, references: 0, running: 0, timers: 0 });
+});
+
+/** A change-source stand-in: tests drive events and liveness directly. */
+function fakeChanges(initiallyLive = true) {
+	let live = initiallyLive;
+	const subscribers = new Set<{ root: string; listener: WorkspaceChangeListener }>();
+	const source: WorkspaceChangeSourceLike = {
+		subscribe(root, listener) {
+			const entry = { root, listener };
+			subscribers.add(entry);
+			return {
+				root,
+				get live() {
+					return live && subscribers.has(entry);
+				},
+				close: () => {
+					subscribers.delete(entry);
+				},
+			};
+		},
+	};
+	return {
+		source,
+		subscribers,
+		emit(root: string, paths: string[], overflow = false) {
+			for (const entry of subscribers)
+				if (entry.root === root) entry.listener.changed({ root, paths, overflow });
+		},
+		setLive(value: boolean) {
+			live = value;
+		},
+	};
+}
+function eventFixture(
+	changes: ReturnType<typeof fakeChanges>,
+	localPath?: EditorWatchTarget["localPath"],
+) {
+	const pool = new EditorFileSubscriptions(5, changes.source, 60_000);
+	const frames: EditorFileServerMessage[] = [];
+	const stop = pool.subscribe({
+		id: "doc",
+		narratorId: "n",
+		target: {
+			resourceId: "scope",
+			authorize: async () => "runtime",
+			localPath: localPath ?? { root: "/repo", paths: ["/repo/src/a.ts"] },
+		},
+		live: () => true,
+		send: (frame) => {
+			frames.push(frame);
+		},
+	});
+	return { pool, frames, stop };
+}
+const changedFrames = (frames: EditorFileServerMessage[]) =>
+	frames.filter((frame) => frame.type === "editor_file_changed");
+
+test("a live local document is checked on its change events, not on every poll tick", async () => {
+	const changes = fakeChanges();
+	const f = eventFixture(changes);
+	try {
+		await flush();
+		expect(f.frames.map((frame) => frame.type)).toEqual(["editor_file_subscribed"]);
+		// Several 5 ms poll ticks pass: the safety interval (60 s) has not elapsed.
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		await flush();
+		expect(changedFrames(f.frames)).toHaveLength(0);
+		changes.emit("/repo", ["/repo/src/other.ts"]);
+		await flush();
+		expect(changedFrames(f.frames)).toHaveLength(0);
+		changes.emit("/repo", ["/repo/src/a.ts"]);
+		await flush();
+		expect(changedFrames(f.frames)).toEqual([
+			expect.objectContaining({ type: "editor_file_changed", reason: "hint", seq: 2 }),
+		]);
+		changes.emit("/repo", [], true);
+		await flush();
+		expect(changedFrames(f.frames)).toHaveLength(2);
+	} finally {
+		f.stop();
+	}
+	expect(changes.subscribers.size).toBe(0);
+});
+
+test("without live events the document falls back to the regular poll", async () => {
+	const changes = fakeChanges(false);
+	const f = eventFixture(changes);
+	try {
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		await flush();
+		expect(changedFrames(f.frames).length).toBeGreaterThan(0);
+		expect(changedFrames(f.frames)[0]).toMatchObject({ reason: "poll" });
+	} finally {
+		f.stop();
+	}
+});
+
+test("remote documents and paths the watcher ignores never subscribe to change events", async () => {
+	const changes = fakeChanges();
+	for (const localPath of [
+		undefined,
+		{ root: "/repo", paths: ["/repo/node_modules/x/index.js"] },
+		{ root: "/repo", paths: ["/elsewhere/a.ts"] },
+	]) {
+		const pool = new EditorFileSubscriptions(5, changes.source);
+		const stop = pool.subscribe({
+			id: "doc",
+			narratorId: "n",
+			target: { resourceId: "scope", authorize: async () => "runtime", localPath },
+			live: () => true,
+			send: () => {},
+		});
+		expect(changes.subscribers.size).toBe(0);
+		stop();
+	}
 });
