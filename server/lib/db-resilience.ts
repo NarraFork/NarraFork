@@ -102,6 +102,7 @@ export function nextDbRetryDelay(
  *
  * Retries wait `nextDbRetryDelay` between attempts until the next wait would pass
  * `policy.budgetMs` (8 s by default), or `maxAttempts` attempts were made when that is given.
+ * A wait that wakes late, past the budget, ends the loop too: no attempt starts after the deadline.
  * Then it throws `DbBusyError` (`DB_BUSY`): a catalog error with a localized message, the last
  * lock error as `cause`. The HTTP handler and the agent loop show that instead of the driver's
  * "database is locked".
@@ -173,16 +174,34 @@ export async function withDbRetry<T>(
 			} catch {
 				// Diagnostic failure must not replace the original error or suppress a retry.
 			}
-			if (exhausted) {
-				throw new DbBusyError({
+			const busy = (spentMs: number) =>
+				new DbBusyError({
 					operation,
 					attempts: attempt,
-					elapsedMs,
+					elapsedMs: spentMs,
 					sqliteCode: lockCode === UNCODED_LOCK_ERROR ? undefined : lockCode,
 					cause: err,
 				});
-			}
+			if (exhausted) throw busy(elapsedMs);
 			await clock.sleep(delayMs, signal);
+			// The wait is a timer on the thread that runs every synchronous SQLite call, so it can
+			// wake well after `delayMs`. Never start another attempt past the deadline.
+			const wokeAtMs = Math.round((clock.now() - startedAt) * 100) / 100;
+			if (wokeAtMs > policy.budgetMs) {
+				try {
+					logger.error("Database operation gave up on lock contention", {
+						operation,
+						attempt,
+						code: lockCode,
+						elapsedMs: wokeAtMs,
+						budgetMs: policy.budgetMs,
+						lateWakeMs: Math.round((wokeAtMs - elapsedMs - delayMs) * 100) / 100,
+					});
+				} catch {
+					// Diagnostic failure must not replace the DB_BUSY error.
+				}
+				throw busy(wokeAtMs);
+			}
 		}
 	}
 }

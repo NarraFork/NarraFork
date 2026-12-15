@@ -166,6 +166,38 @@ describe("withDbRetry lock budget", () => {
 		}
 	});
 
+	test("a wait that wakes past the budget starts no further attempt", async () => {
+		const logs = quietLogs();
+		const { clock, state } = fakeClock(() => 0);
+		// Synchronous SQLite work on the same thread held the timer: a 13 ms wait woke 5 s later.
+		clock.sleep = async (ms) => {
+			state.sleeps.push(ms);
+			state.now += 5_000;
+		};
+		let attempts = 0;
+		try {
+			const outcome = await withDbRetry(
+				async () => {
+					attempts++;
+					throw busy();
+				},
+				{ clock, policy: { budgetMs: 1_000, baseDelayMs: 25, maxDelayMs: 1_000 } },
+			).catch((error: unknown) => error);
+			expect(outcome).toBeInstanceOf(DbBusyError);
+			expect(outcome).toMatchObject({ attempts: 1, elapsedMs: 5_000, sqliteCode: "SQLITE_BUSY" });
+			expect(attempts).toBe(1);
+			expect(state.sleeps).toEqual([13]);
+			expect(logs.error.mock.calls.at(-1)?.[1]).toMatchObject({
+				attempt: 1,
+				elapsedMs: 5_000,
+				budgetMs: 1_000,
+				lateWakeMs: 4_987,
+			});
+		} finally {
+			logs.restore();
+		}
+	});
+
 	test("succeeds as soon as the lock is gone and runs each attempt in a retry scope", async () => {
 		const logs = quietLogs();
 		const { clock, state } = fakeClock();
