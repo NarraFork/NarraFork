@@ -533,6 +533,40 @@ describe("clear", () => {
 		expect(backfill.blockBackfillStatus().clear).toMatchObject({ complete: true });
 	});
 
+	test("a hand-off during a clear slice is not carried past by that slice", async () => {
+		await cleared();
+		const text = "z".repeat(300 * 1024);
+		const body = [{ type: "text", text }];
+		db.transaction((tx) =>
+			bodies.insertEnvelopeQueued(tx, {
+				id: "big-copy",
+				narratorId: "n1",
+				role: "assistant",
+				bodyFormat: 2,
+				contentJson: body,
+				contentText: text,
+				createdAt: NOW,
+			}),
+		);
+		// The slice is read while the copy still waits on its sync, so it skips it; the sync
+		// then hands it off before the slice is applied.
+		const gate = Promise.withResolvers<void>();
+		let reads = 0;
+		backfill.startProjectionJob("clear", async (params) => {
+			const slice = await read(params);
+			if (reads++ === 0) await gate.promise;
+			return slice;
+		});
+		while (reads === 0) await Bun.sleep(2);
+		sqlite.transaction(() => blockSync.flushChangedEnvelopes())();
+		expect(column("big-copy").r).toBe(0);
+		gate.resolve();
+		await settled();
+		expect(column("big-copy")).toEqual({ c: "[]", r: 1 });
+		expect(bodies.readEnvelopeBody(db, "big-copy")).toEqual(body);
+		expect(backfill.blockBackfillStatus().clear).toMatchObject({ complete: true });
+	});
+
 	test("a stopped clear job is not resumed by a hand-off", async () => {
 		await cleared();
 		backfill.stopProjectionJobs();

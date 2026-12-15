@@ -1795,7 +1795,7 @@ Kimi 的 `kimi_system_tools` 是已存在的另一种原生追加方式，字段
   - `projectionVerdict`（`block-backfill-query.ts`，`clear` 作业的 worker 也用它）：数组正文、不是保留期栅栏（`keepsProjection`）、块组装结果与列完全一致；
   - 写入用同一条 `DROP_PROJECTION_SQL`（`body_format = 2 AND body_rows_only = 0`，推进 `state_revision`，契约 v3 下不 bump、不入队）。`clear` 作业在其后追加 revision 与队列条件；同步自己在事务内，两个 revision 不会在读取与写入之间移动，调用方随后把它移出队列。
   - 不满足的（组装不一致、栅栏）保留投影，留给 `clear` 作业记诊断。
-  - 主线程预算：内联校验要把块读回并把两份正文各序列化一次，每个同步轮次（同一段同步代码，`setTimeout(0)` 后补满）最多校验 `INLINE_VERIFY_BYTES`（256 KiB，按列长度计）。超出预算的信封保留投影，交给 `clear` 作业（`narrator-block-backfill.ts:deferProjectionClear`）：作业已完成则置为未完成、游标退到该信封之前并重新运行，由 db-worker 校验，主线程只按 revision 与队列条件应用；作业被暂停或被阻塞时不动，下次启动时照常处理。
+  - 主线程预算：内联校验要把块读回并把两份正文各序列化一次，每个同步轮次（同一段同步代码，`setTimeout(0)` 后补满）最多校验 `INLINE_VERIFY_BYTES`（256 KiB，按列长度计）。超出预算的信封保留投影，交给 `clear` 作业（`narrator-block-backfill.ts:deferProjectionClear`）：作业已完成则置为未完成、游标退到该信封之前并重新运行，由 db-worker 校验，主线程只按 revision 与队列条件应用；交接时正在读取的切片可能已把该信封当作排队中跳过，所以交接还记下回退点（`clearRewind`），该切片应用时游标不越过它、也不标记完成。作业被暂停或被阻塞时不动，下次启动时照常处理。
 - **compact 标记只留存根**：`rowsOnlyColumn` 决定只存行信封的列：一般为 `'[]'`；首元素为 `compact` 的标记写 `[{type, status, attempts: [{status: 最后一次 attempt 的 status}]}]`，正好是 `compact_pending` 生成列读取的三个路径（`$[0].type`、`$[0].status`、`$[0].attempts[#-1].status`），空 attempts、非对象 attempt、缺 status 等情形都与完整投影求值相同（有测试逐一比对）。
   - 不改 schema：生成列、部分索引 `idx_messages_compact_pending`、启动恢复与 fork 排除照旧只读列；恢复与 finalize 本来就经正文层从行读标记。
   - 标记置 `body_rows_only = 1`，所有读者从行读；存根不是正文。`restore` 作业照旧把完整投影写回。
