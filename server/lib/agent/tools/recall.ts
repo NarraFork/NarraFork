@@ -881,10 +881,10 @@ async function handleReadToolCall(
 	const targetNarratorId = input.narrator_id ?? (input.all_narrators ? null : currentNarratorId);
 	if (input.tool_call_ids?.length) {
 		const ids = [...new Set(input.tool_call_ids)];
-		const perItemMaxChars = Math.max(
-			256,
-			Math.floor((input.max_chars ?? RECALL_LIMITS.defaultPageChars) / ids.length),
-		);
+		const part = input.part ?? "both";
+		const totalBudget = input.max_chars ?? RECALL_LIMITS.defaultPageChars;
+		const fieldsPerItem = part === "both" ? 2 : 1;
+		const perItemMaxChars = Math.max(1, Math.floor(totalBudget / (ids.length * fieldsPerItem)));
 		const sections: string[] = [];
 		const batchResults: Array<{
 			toolCallId: string;
@@ -998,7 +998,7 @@ async function handleReadMessage(
 	if (input.message_ids?.length) {
 		const ids = [...new Set(input.message_ids)];
 		const perItemMaxChars = Math.max(
-			256,
+			1,
 			Math.floor((input.max_chars ?? RECALL_LIMITS.defaultPageChars) / ids.length),
 		);
 		const sections: string[] = [];
