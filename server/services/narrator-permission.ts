@@ -283,14 +283,33 @@ async function refreshPermissionContextCharacters(
 	queueContextCharacterRefresh(narratorId, row?.messageId);
 }
 
+/** Ledger-only keys a provider embeds in a call's recorded input (see narrator-persistence). */
+const RECORDED_ONLY_INPUT_KEYS = ["__geminiThoughtSignature", "__geminiThoughtSignatureSource"];
+
 /**
- * The input columns a permission state write sets: none while the input is still the one the
- * handler received, which is the one the call's ledger row was recorded with. Setting it again
- * would serialize a possibly large Write/Edit payload twice and rewrite it unchanged, and
- * queue a context-character refresh for nothing.
+ * The input columns a permission state write sets: none while the call's ledger row already
+ * records this input (ignoring ledger-only provider metadata, which is kept). Setting it again
+ * would serialize a possibly large Write/Edit payload and rewrite it unchanged, and queue a
+ * context-character refresh for nothing. The comparison is against the stored row, not the
+ * handler's argument: a tool may ask again for the same call with a different payload.
  */
-function changedInputColumns(received: Record<string, unknown>, input: Record<string, unknown>) {
-	if (input === received || isDeepStrictEqual(input, received)) return null;
+async function changedInputColumns(toolCallId: string, input: Record<string, unknown>) {
+	const row = await readQueryFirst(
+		db.query.narratorToolCalls.findMany({
+			limit: 1,
+			where: eq(narratorToolCalls.id, toolCallId),
+			columns: { inputJson: true },
+		}),
+		{ ...narratorSurfaceReadOptions({ timeoutMs: 30_000 }), maxRows: 1 },
+	);
+	const stored = row?.inputJson;
+	if (stored && typeof stored === "object" && !Array.isArray(stored)) {
+		const recorded = { ...(stored as Record<string, unknown>) };
+		for (const key of RECORDED_ONLY_INPUT_KEYS) {
+			if (!(key in input)) delete recorded[key];
+		}
+		if (isDeepStrictEqual(recorded, input)) return null;
+	}
 	return { inputJson: input, inputChars: measureSerializedCharacters(input) };
 }
 
@@ -4888,7 +4907,6 @@ async function validateOrRepairAskUserQuestionInput(
 	toolUseId: string,
 	input: Record<string, unknown>,
 	permissionToolCallId: string,
-	received: Record<string, unknown>,
 ): Promise<{ deny: PermissionResult } | { repairedInput: Record<string, unknown> }> {
 	const tool = toolRegistry.get("AskUserQuestion");
 
@@ -4898,7 +4916,7 @@ async function validateOrRepairAskUserQuestionInput(
 			toolUseId,
 			message,
 		});
-		const inputColumns = changedInputColumns(received, input);
+		const inputColumns = await changedInputColumns(permissionToolCallId, input);
 		await db
 			.update(narratorToolCalls)
 			.set({
@@ -6418,7 +6436,6 @@ export async function handlePermission(
 			toolUseId,
 			effectiveInput,
 			permissionToolCallId,
-			input,
 		);
 		if ("deny" in askResult) return askResult.deny;
 		effectiveInput = askResult.repairedInput;
@@ -6736,7 +6753,7 @@ export async function handlePermission(
 			summary: danger.summary,
 		});
 
-		const inputColumns = changedInputColumns(input, effectiveInput);
+		const inputColumns = await changedInputColumns(requestId, effectiveInput);
 		await db
 			.update(narratorToolCalls)
 			.set({
@@ -7127,7 +7144,7 @@ export async function handlePermission(
 		decisionReason = getToolMessage("planModeSoftDenyAskReason", locale);
 	}
 
-	const inputColumns = changedInputColumns(input, effectiveInput);
+	const inputColumns = await changedInputColumns(toolCallId, effectiveInput);
 	await db
 		.update(narratorToolCalls)
 		.set({
@@ -7358,7 +7375,7 @@ async function handlePermissionRuleRequest(args: {
 	}
 	const id = binding.toolCallId;
 	const input = prepared.input as Record<string, unknown>;
-	const inputColumns = changedInputColumns(args.input, input);
+	const inputColumns = await changedInputColumns(id, input);
 	const routing = permissionRoutingIdentity(narratorId, wsTarget, parentToolUseId);
 	const risk: DangerInfo = {
 		severity: "high",
