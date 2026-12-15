@@ -5,6 +5,7 @@ import { aclGrants, narrators, users } from "../../db/schema";
 import {
 	CONTEXT_ASK_MAX_CONCURRENCY,
 	CONTEXT_ASK_MAX_OUTPUT_CHARS,
+	ContextBriefTimeoutError,
 	contextAskService,
 } from "../context-ask-service";
 import type { ContextAskHistorySnapshot } from "../narrator-messages";
@@ -551,6 +552,87 @@ describe("contextAskService", () => {
 			targetNarratorId: "child-1",
 		});
 		expect(third.executionMode).toBe("primary_cached");
+	});
+
+	test("gives the primary attempt and the summary fallback separate budgets", async () => {
+		narratorService.getById = mock(async () => makeTarget("Compact v1"));
+		narratorService.getContextAskHistorySnapshot = mock(async () =>
+			makeSnapshot([makeMessage(1, "cached"), makeMessage(2, "delta")]),
+		);
+		const hangingChat = mock(async function* (params: { signal?: AbortSignal }) {
+			await new Promise<void>((_, reject) => {
+				params.signal?.addEventListener("abort", () => reject(params.signal?.reason), {
+					once: true,
+				});
+			});
+			yield { text: "never" };
+		});
+		contextAskService._getCachedPrefixAnchor = mock(() => ({
+			adapter: {
+				supportsDiagnosticFork: () => true,
+				isDiagnosticConnectionCurrent: () => true,
+				chat: hangingChat,
+			} as never,
+			provider: "anthropic",
+			capturedAt: Date.now(),
+			contextSummary: "Compact v1",
+			lastMessageId: "m-1",
+			params: {
+				conversationId: "conv-child-1",
+				stickySessionKey: "child-1",
+				content: "prev",
+				model: "claude-sonnet-4-6",
+				cwd: "/tmp",
+				history: [],
+				tools: [],
+				toolResults: [],
+			},
+		}));
+		contextAskService._generate = mock(async () => ({ text: "Fallback after slow primary" }));
+
+		// A primary attempt that runs out of its budget falls back in auto mode.
+		const fallback = await contextAskService.ask({
+			callerNarratorId: "parent-1",
+			targetNarratorId: "child-1",
+			primaryTimeoutMs: 20,
+		});
+		expect(fallback.executionMode).toBe("summary_model");
+		expect(fallback.answer).toBe("Fallback after slow primary");
+
+		// An explicit primary_cached request reports the timeout.
+		const explicit = await contextAskService
+			.ask({
+				callerNarratorId: "parent-1",
+				targetNarratorId: "child-1",
+				mode: "primary_cached",
+				primaryTimeoutMs: 20,
+			})
+			.then(
+				() => null,
+				(error: unknown) => error,
+			);
+		expect(explicit).toBeInstanceOf(ContextBriefTimeoutError);
+
+		// The summary model's own budget yields a timeout error, not a generic failure.
+		contextAskService._generate = mock(
+			(_payload: string, _system: string, _meta: unknown, signal?: AbortSignal) =>
+				new Promise((_, reject) => {
+					signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+				}),
+		) as unknown as typeof contextAskService._generate;
+		const slowSummary = await contextAskService
+			.ask({
+				callerNarratorId: "parent-1",
+				targetNarratorId: "child-1",
+				mode: "summary_model",
+				summaryTimeoutMs: 20,
+			})
+			.then(
+				() => null,
+				(error: unknown) => error,
+			);
+		expect(slowSummary).toBeInstanceOf(ContextBriefTimeoutError);
+		expect((slowSummary as ContextBriefTimeoutError).timeoutMs).toBe(20);
 	});
 });
 

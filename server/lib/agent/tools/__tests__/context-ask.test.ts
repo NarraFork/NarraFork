@@ -12,7 +12,10 @@ import {
 	users,
 } from "../../../../db/schema";
 import { backgroundTaskService } from "../../../../services/background-task-service";
-import { contextAskService } from "../../../../services/context-ask-service";
+import {
+	ContextBriefTimeoutError,
+	contextAskService,
+} from "../../../../services/context-ask-service";
 import {
 	ensureCommunicationNodeTx,
 	insertCommunicationPeerTx,
@@ -479,5 +482,21 @@ describe("ContextBrief tool", () => {
 		const slowTaskId = (slow.metadata as { taskId: string }).taskId;
 		await backgroundTaskService.cancel(slowTaskId);
 		expect(abortedInFlight).toBe(true);
+	});
+
+	test("marks a brief that ran out of its budget as timed out, not failed", async () => {
+		contextAskService.ask = mock(async () => {
+			throw new ContextBriefTimeoutError(180_000);
+		});
+		const started = await contextBriefTool.execute({ id: childId }, makeCtx(parentId));
+		expect(started.isError).toBeFalsy();
+		const taskId = (started.metadata as { taskId: string }).taskId;
+		let row = await db.select().from(backgroundTasks).where(eq(backgroundTasks.id, taskId)).get();
+		for (let i = 0; i < 40 && row?.status === "running"; i++) {
+			await Bun.sleep(15);
+			row = await db.select().from(backgroundTasks).where(eq(backgroundTasks.id, taskId)).get();
+		}
+		expect(row?.status).toBe("timeout");
+		expect(row?.output ?? "").toContain("timed out after 180s");
 	});
 });

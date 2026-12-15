@@ -31,7 +31,14 @@ const CONTEXT_ASK_MAX_OUTPUT_TOKENS = 64_000;
 const CONTEXT_BRIEF_PRIMARY_MAX_OUTPUT_TOKENS = 8_192;
 const CONTEXT_BRIEF_PRIMARY_DELTA_MAX_CHARS = 16_000;
 export const CONTEXT_BRIEF_COMMAND_PREFIX = "[context-brief]";
-export const CONTEXT_BRIEF_DEFAULT_TIMEOUT_MS = 180_000;
+/** Budget for the primary_cached attempt; when it runs out, auto mode falls back. */
+export const CONTEXT_BRIEF_PRIMARY_TIMEOUT_MS = 180_000;
+/** Summary-model budget: a base plus one step per wave of concurrent map calls. */
+const CONTEXT_BRIEF_SUMMARY_BASE_TIMEOUT_MS = 120_000;
+const CONTEXT_BRIEF_SUMMARY_WAVE_TIMEOUT_MS = 60_000;
+export const CONTEXT_BRIEF_SUMMARY_MAX_TIMEOUT_MS = 420_000;
+/** Hard upper bound for one background brief, both attempts included. */
+export const CONTEXT_BRIEF_MAX_TIMEOUT_MS = 600_000;
 const CONTEXT_BRIEF_PUBLISH_RETRY_DELAYS_MS = [250, 1_000, 4_000] as const;
 export const CONTEXT_ASK_MAX_CONCURRENCY = 4;
 /** In-flight primary_cached forks allowed per target narrator (each replays its full context). */
@@ -66,8 +73,51 @@ export interface ContextAskInput {
 	 * model has streamed so far.
 	 */
 	onProgress?: (totalOutputChars: number) => void;
+	/** Budget for the primary_cached attempt (default {@link CONTEXT_BRIEF_PRIMARY_TIMEOUT_MS}). */
+	primaryTimeoutMs?: number;
+	/** Budget for the summary-model map/reduce (default scales with the chunk count). */
+	summaryTimeoutMs?: number;
 }
 export type ContextBriefInput = ContextAskInput;
+
+/** One phase of a brief (primary attempt or summary map/reduce) ran out of its budget. */
+export class ContextBriefTimeoutError extends Error {
+	constructor(readonly timeoutMs: number) {
+		super(`ContextBrief timed out after ${Math.round(timeoutMs / 1000)}s`);
+		this.name = "ContextBriefTimeoutError";
+	}
+}
+
+/** A child signal that aborts with the parent or, with a timeout error, after `timeoutMs`. */
+function startPhaseTimeout(parent: AbortSignal | undefined, timeoutMs: number) {
+	const controller = new AbortController();
+	let timedOut = false;
+	const onParentAbort = () => controller.abort(parent?.reason);
+	if (parent?.aborted) controller.abort(parent.reason);
+	else parent?.addEventListener("abort", onParentAbort, { once: true });
+	const timer = setTimeout(() => {
+		timedOut = true;
+		controller.abort(new ContextBriefTimeoutError(timeoutMs));
+	}, timeoutMs);
+	timer.unref?.();
+	return {
+		signal: controller.signal,
+		timedOut: () => timedOut,
+		dispose: () => {
+			clearTimeout(timer);
+			parent?.removeEventListener("abort", onParentAbort);
+		},
+	};
+}
+
+function summaryTimeoutFor(chunkCount: number): number {
+	const waves = Math.max(1, Math.ceil(chunkCount / CONTEXT_ASK_MAX_CONCURRENCY));
+	// Map waves plus roughly as many reduce rounds.
+	return Math.min(
+		CONTEXT_BRIEF_SUMMARY_MAX_TIMEOUT_MS,
+		CONTEXT_BRIEF_SUMMARY_BASE_TIMEOUT_MS + CONTEXT_BRIEF_SUMMARY_WAVE_TIMEOUT_MS * waves * 2,
+	);
+}
 
 export interface ContextAskResult {
 	answer: string;
@@ -398,7 +448,10 @@ export interface StartAsyncContextBriefInput {
 	userId?: string | null;
 	toolUseId?: string;
 	mode?: ContextBriefMode;
+	/** Overall budget, capped at {@link CONTEXT_BRIEF_MAX_TIMEOUT_MS}. */
 	timeoutMs?: number;
+	primaryTimeoutMs?: number;
+	summaryTimeoutMs?: number;
 }
 
 export interface StartedAsyncContextBrief {
@@ -578,9 +631,14 @@ export const contextAskService = {
 		}
 
 		if (mode === "auto" || mode === "primary_cached") {
+			const primaryTimeoutMs = Math.max(
+				1,
+				input.primaryTimeoutMs ?? CONTEXT_BRIEF_PRIMARY_TIMEOUT_MS,
+			);
+			const phase = startPhaseTimeout(input.signal, primaryTimeoutMs);
 			try {
 				const primaryResult = await this._tryPrimaryCached({
-					input,
+					input: { ...input, signal: phase.signal },
 					locale,
 					questions,
 					target,
@@ -605,12 +663,15 @@ export const contextAskService = {
 					throw new Error("Primary cached ContextBrief is unavailable for this target");
 				}
 			} catch (error) {
-				if (input.signal?.aborted || mode === "primary_cached") {
-					throw error;
+				if (input.signal?.aborted) throw error;
+				if (mode === "primary_cached") {
+					throw phase.timedOut() ? new ContextBriefTimeoutError(primaryTimeoutMs) : error;
 				}
 				logger.warn(
 					`ContextBrief primary_cached failed for ${target.id}, falling back to summary_model: ${error instanceof Error ? error.message : String(error)}`,
 				);
+			} finally {
+				phase.dispose();
 			}
 		}
 
@@ -664,15 +725,20 @@ export const contextAskService = {
 				}
 			: undefined;
 
+		const summaryTimeoutMs = Math.max(
+			1,
+			input.summaryTimeoutMs ?? summaryTimeoutFor(chunks.length),
+		);
+		const summaryPhase = startPhaseTimeout(input.signal, summaryTimeoutMs);
 		const generateAnswer = async (payload: Record<string, unknown>): Promise<string> => {
-			if (input.signal?.aborted) {
+			if (summaryPhase.signal.aborted) {
 				throw new DOMException("ContextAsk aborted", "AbortError");
 			}
 			const result = await this._generate(
 				JSON.stringify(payload),
 				systemPrompt,
 				{ narratorId: input.callerNarratorId, userId: input.userId, kind: "context_brief" },
-				input.signal,
+				summaryPhase.signal,
 				onTextDelta,
 				undefined,
 				CONTEXT_ASK_MAX_OUTPUT_TOKENS,
@@ -685,60 +751,70 @@ export const contextAskService = {
 			return truncateMiddle(answer, CONTEXT_ASK_MAX_OUTPUT_CHARS);
 		};
 
-		let answers = await mapWithConcurrency(
-			chunks,
-			CONTEXT_ASK_MAX_CONCURRENCY,
-			async (chunk, index) =>
-				generateAnswer({
-					...fixedPayload,
-					phase: "source",
-					sourceChunk: {
-						index: index + 1,
-						total: chunks.length,
-						messages: chunk,
-					},
-					accumulatedKind: persistedContext ? "persisted_context_summary" : "none",
-					accumulatedContextOrAnswer: persistedContext || null,
-				}),
-		);
-
-		const reduceFixedPayload = {
-			...fixedPayload,
-			phase: "reduce",
-			sourceChunk: { index: 0, total: 0, messages: [] as string[] },
-			accumulatedKind: "partial_answers",
-			accumulatedContextOrAnswer: null,
-		};
-		const reduceFixedTokens =
-			estimateTokens(systemPrompt) + estimateTokens(JSON.stringify(reduceFixedPayload));
-		const reduceTokenBudget = Math.max(
-			CONTEXT_ASK_MIN_CHUNK_TOKENS,
-			inputBudget - reduceFixedTokens - 256,
-		);
-		let reductionLevel = 0;
-		while (answers.length > 1) {
-			reductionLevel++;
-			const partialEntries = answers.map(
-				(answer, index) => `[partial_answer ${index + 1}/${answers.length}]\n${answer}`,
-			);
-			let groups = splitContextAskEntries(partialEntries, reduceTokenBudget);
-			if (groups.length >= answers.length) {
-				groups = pairContextAskEntries(partialEntries, reduceTokenBudget);
-			}
+		let answers: string[];
+		try {
 			answers = await mapWithConcurrency(
-				groups,
+				chunks,
 				CONTEXT_ASK_MAX_CONCURRENCY,
-				async (group, index) =>
+				async (chunk, index) =>
 					generateAnswer({
-						...reduceFixedPayload,
-						reductionLevel,
+						...fixedPayload,
+						phase: "source",
 						sourceChunk: {
 							index: index + 1,
-							total: groups.length,
-							messages: group,
+							total: chunks.length,
+							messages: chunk,
 						},
+						accumulatedKind: persistedContext ? "persisted_context_summary" : "none",
+						accumulatedContextOrAnswer: persistedContext || null,
 					}),
 			);
+
+			const reduceFixedPayload = {
+				...fixedPayload,
+				phase: "reduce",
+				sourceChunk: { index: 0, total: 0, messages: [] as string[] },
+				accumulatedKind: "partial_answers",
+				accumulatedContextOrAnswer: null,
+			};
+			const reduceFixedTokens =
+				estimateTokens(systemPrompt) + estimateTokens(JSON.stringify(reduceFixedPayload));
+			const reduceTokenBudget = Math.max(
+				CONTEXT_ASK_MIN_CHUNK_TOKENS,
+				inputBudget - reduceFixedTokens - 256,
+			);
+			let reductionLevel = 0;
+			while (answers.length > 1) {
+				reductionLevel++;
+				const partialEntries = answers.map(
+					(answer, index) => `[partial_answer ${index + 1}/${answers.length}]\n${answer}`,
+				);
+				let groups = splitContextAskEntries(partialEntries, reduceTokenBudget);
+				if (groups.length >= answers.length) {
+					groups = pairContextAskEntries(partialEntries, reduceTokenBudget);
+				}
+				answers = await mapWithConcurrency(
+					groups,
+					CONTEXT_ASK_MAX_CONCURRENCY,
+					async (group, index) =>
+						generateAnswer({
+							...reduceFixedPayload,
+							reductionLevel,
+							sourceChunk: {
+								index: index + 1,
+								total: groups.length,
+								messages: group,
+							},
+						}),
+				);
+			}
+		} catch (error) {
+			if (summaryPhase.timedOut() && !input.signal?.aborted) {
+				throw new ContextBriefTimeoutError(summaryTimeoutMs);
+			}
+			throw error;
+		} finally {
+			summaryPhase.dispose();
 		}
 
 		return {
@@ -774,7 +850,11 @@ export const contextAskService = {
 		});
 		const controller = new AbortController();
 		let timedOut = false;
-		const timeoutMs = Math.max(1_000, input.timeoutMs ?? CONTEXT_BRIEF_DEFAULT_TIMEOUT_MS);
+		// Hard upper bound over both attempts; each attempt also has its own budget in ask().
+		const timeoutMs = Math.min(
+			CONTEXT_BRIEF_MAX_TIMEOUT_MS,
+			Math.max(1_000, input.timeoutMs ?? CONTEXT_BRIEF_MAX_TIMEOUT_MS),
+		);
 		const timeoutTimer = setTimeout(() => {
 			timedOut = true;
 			controller.abort();
@@ -799,6 +879,8 @@ export const contextAskService = {
 					userId: input.userId,
 					mode: input.mode,
 					signal: controller.signal,
+					primaryTimeoutMs: input.primaryTimeoutMs,
+					summaryTimeoutMs: input.summaryTimeoutMs,
 				});
 				cleanup();
 				if (controller.signal.aborted && !timedOut) return;
@@ -810,13 +892,21 @@ export const contextAskService = {
 				cleanup();
 				if (controller.signal.aborted && !timedOut) return;
 				const isZh = locale === "zh-CN";
-				const errorMessage = timedOut
-					? isZh
-						? `ContextBrief（${input.targetLabel}）在 ${Math.round(timeoutMs / 1000)} 秒后超时，已中止。`
-						: `ContextBrief for ${input.targetLabel} timed out after ${Math.round(timeoutMs / 1000)}s.`
-					: isZh
-						? `ContextBrief（${input.targetLabel}）失败：${error instanceof Error ? error.message : String(error)}`
-						: `ContextBrief for ${input.targetLabel} failed: ${error instanceof Error ? error.message : String(error)}`;
+				const phaseTimeout = error instanceof ContextBriefTimeoutError ? error.timeoutMs : null;
+				if (timedOut || phaseTimeout !== null) {
+					const seconds = Math.round((timedOut ? timeoutMs : (phaseTimeout ?? timeoutMs)) / 1000);
+					const message = isZh
+						? `ContextBrief（${input.targetLabel}）在 ${seconds} 秒后超时，已中止。`
+						: `ContextBrief for ${input.targetLabel} timed out after ${seconds}s.`;
+					await publishTaskOutcomeWithRetry(taskId, async () => {
+						await backgroundTaskService.markTimedOut(taskId, message);
+					});
+					return;
+				}
+				const reason = error instanceof Error ? error.message : String(error);
+				const errorMessage = isZh
+					? `ContextBrief（${input.targetLabel}）失败：${reason}`
+					: `ContextBrief for ${input.targetLabel} failed: ${reason}`;
 				await publishTaskOutcomeWithRetry(taskId, async () => {
 					await backgroundTaskService.markFailed(taskId, errorMessage);
 				});
