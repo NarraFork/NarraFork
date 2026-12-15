@@ -39,7 +39,7 @@ export const recallParameters = z
 			.enum(RECALL_CONVERSATION_SCOPES)
 			.optional()
 			.describe(
-				"list_conversations only. all (default) lists readable primary conversations; project restricts to this conversation's project; subagents lists subagent conversations spawned from this conversation (no all_narrators needed).",
+				"list_conversations only. all (default) lists readable primary conversations; project restricts to this conversation's project; subagents lists subagent conversations spawned from this conversation (no all_narrators needed; the same live access checks still apply).",
 			),
 		conversation_cursor: z
 			.union([
@@ -66,7 +66,7 @@ export const recallParameters = z
 		narrator_id: reference
 			.optional()
 			.describe(
-				"Target conversation for actions other than list_conversations. Defaults to this conversation. A different ID requires all_narrators:true unless it is a subagent spawned by this conversation. Scheduled cross-conversation search/read_tool_call require this ID.",
+				"Target conversation for actions other than list_conversations. Defaults to this conversation. Any different ID, including a subagent spawned by this conversation, requires all_narrators:true. Scheduled cross-conversation search/read_tool_call require this ID.",
 			),
 		narrator_ids: z
 			.array(reference)
@@ -74,13 +74,13 @@ export const recallParameters = z
 			.max(RECALL_LIMITS.maxNarratorIds)
 			.optional()
 			.describe(
-				"search only. Search a targeted set of conversation IDs (max 20) instead of a single narrator_id or all conversations. Cannot combine with narrator_id. Foreign IDs require all_narrators:true unless they are subagents of this conversation.",
+				"search only. Search a targeted set of conversation IDs (max 20) instead of a single narrator_id or all conversations. Cannot combine with narrator_id. Any ID other than this conversation, subagents included, requires all_narrators:true.",
 			),
 		all_narrators: z
 			.boolean()
 			.optional()
 			.describe(
-				"Explicitly request cross-conversation scope (may require approval). Required for list_conversations unless scope:subagents. This flag and all IDs/cursors are not data authorization. Omit for this conversation, including inherited fork history and spawned subagents.",
+				"Explicitly request cross-conversation scope (may require approval). Required to read any other conversation, spawned subagents included, and for list_conversations unless scope:subagents. This flag and all IDs/cursors are not data authorization. Omit for this conversation, including its inherited fork history.",
 			),
 		sender_kinds: z
 			.array(z.enum(RECALL_SENDER_KINDS))
@@ -245,7 +245,7 @@ export const recallParameters = z
 			.max(64)
 			.optional()
 			.describe(
-				"list_conversations/list_tool_calls/search/read_conversation only. Inclusive lower time bound: ISO timestamp or YYYY-MM-DD. Date-only bounds are UTC.",
+				"list_conversations/list_tool_calls/search/read_conversation only. Inclusive lower time bound: ISO timestamp or YYYY-MM-DD. Date-only bounds are UTC. list_conversations bounds conversation creation time, whatever its sort.",
 			),
 		to: z
 			.string()

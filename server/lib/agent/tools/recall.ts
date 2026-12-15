@@ -24,7 +24,7 @@ export const recallTool: ToolDefinition = {
 
 Choose the smallest action (progressive retrieval: map -> filter -> read):
 - overview: inspect a conversation map first — message count, time span, participants (with real sender IDs), tool distribution (total/failed), key anchors (compacts, AskUserQuestion, commits), and spawned subagents.
-- list_conversations: find saved sessions by title, scope (all/project/subagents), and time (from/to or time_range). Defaults to sort:recent_activity. Set all_narrators:true for scope:all/project; scope:subagents lists this session's own subagents without all_narrators. Copy nextCursor as conversation_cursor.
+- list_conversations: find saved sessions by title, scope (all/project/subagents), and creation time (from/to or time_range). sort:recent_activity (default) orders by last activity, sort:created by creation. Set all_narrators:true for scope:all/project; scope:subagents lists this session's own subagents without the flag, under the same access checks. Copy nextCursor as conversation_cursor.
 - list_tool_calls: filter tool calls directly by tool_names, tool_statuses, path, query, or time without scanning message bodies. Returns toolUseId, summary, error, and inputChars/outputChars so you can jump straight to read_tool_call.
 - search: locate messages with plain keywords. Filter by sender_kinds (human/agent/system), sender_ids, roles, origins, or time before limit. Supports narrator_ids for targeted multi-conversation search and group_by:"conversation" to prevent one long session from monopolizing results. Tool block hits include toolUseId and toolName.
 - read_conversation: browse chronological previews without keywords. Supports sender_kinds, sender_ids, roles, origins, tool_names (implies include_tool_calls:true), and only_with_tools:true. Copy {seq,messageId} cursor with direction:older/newer.
@@ -39,7 +39,7 @@ Find sessions in this project: {action:"list_conversations",all_narrators:true,s
 Find this session's subagents: {action:"list_conversations",scope:"subagents"}.
 Batch read hits: {action:"read_message",message_ids:["<id1>","<id2>"]}.
 
-Scope: defaults to this conversation, including inherited fork history. Access to another conversation ALWAYS requires all_narrators:true and may need approval (except listing own subagents via scope:"subagents"). Copy IDs and continuation parameters from results; do not invent them.`,
+Scope: defaults to this conversation, including inherited fork history. Reading another conversation, a spawned subagent included, ALWAYS requires all_narrators:true and may need approval; only listing own subagents via scope:"subagents" omits the flag. Copy IDs and continuation parameters from results; do not invent them.`,
 	parameters: recallParameters,
 	async execute(args, ctx): Promise<ToolResult> {
 		ctx.signal.throwIfAborted();
@@ -69,12 +69,15 @@ Scope: defaults to this conversation, including inherited fork history. Access t
 			};
 		}
 		const listing = input.action === "list_conversations";
+		// Listing this session's subagents needs no all_narrators flag, but it reads other
+		// conversations' metadata into this history, so it passes the same checks as any listing.
+		const crossRequested = input.all_narrators === true || listing;
 		const crossTarget =
 			listing ||
 			(input.narrator_id !== undefined && input.narrator_id !== ctx.narratorId) ||
 			foreignNarratorIds.length > 0 ||
 			(input.narrator_id === undefined && !input.narrator_ids?.length);
-		if (ctx.crossRecallRestricted && input.all_narrators === true && crossTarget)
+		if (ctx.crossRecallRestricted && crossRequested && crossTarget)
 			return {
 				isError: true,
 				output:
@@ -94,14 +97,6 @@ Scope: defaults to this conversation, including inherited fork history. Access t
 		const source = input.narrator_id !== ctx.narratorId ? input.narrator_id : undefined;
 		const times = buildTimeFilter({ from: input.from, to: input.to, timeRange: input.time_range });
 		if (times.isError) return times;
-		const subagentSelfListing = listing && input.scope === "subagents" && !ctx.scheduledTaskId;
-		if (subagentSelfListing) {
-			const page = await handleListConversations(input, ctx, times.filter, {
-				userId: ctx.userId ?? "",
-				isAdmin: !ctx.userId,
-			});
-			return boundedResult(page.result);
-		}
 		const needsScheduledAuthority =
 			Boolean(ctx.scheduledTaskId) && (Boolean(source) || foreignNarratorIds.length > 0);
 		if (!listing && !needsScheduledAuthority)
