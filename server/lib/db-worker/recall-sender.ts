@@ -13,8 +13,8 @@ export interface RecallSenderRow {
 
 const SEGMENT_COMPACT_SQL =
 	"EXISTS (SELECT 1 FROM narrator_message_refs scr WHERE scr.segment_compact_id = m.id)";
-const HUMAN_SQL = `(m.role = 'user' AND (m.origin IS NULL OR m.origin = 'user') AND NOT ${SEGMENT_COMPACT_SQL})`;
-const AGENT_SQL = "(m.role = 'assistant' OR m.origin = 'assistant')";
+const HUMAN_SQL = `(m.role = 'user' AND coalesce(m.origin, 'user') = 'user' AND NOT ${SEGMENT_COMPACT_SQL})`;
+const AGENT_SQL = "(m.role = 'assistant' OR coalesce(m.origin, '') = 'assistant')";
 const SYSTEM_SQL = `(NOT ${HUMAN_SQL} AND NOT ${AGENT_SQL})`;
 
 function nonEmpty(value: string | null | undefined): string | undefined {
