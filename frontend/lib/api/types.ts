@@ -1086,11 +1086,14 @@ export interface TreeMessage {
 	deletedLabel?: string;
 }
 
+/**
+ * One page of `GET /api/narrators`. There is no total: `hasMore` comes from reading one row
+ * past the page.
+ */
 export interface PaginatedNarrators {
 	items: ApiEntity[];
 	hasMore: boolean;
 	nextCursor: string | null;
-	totalCount: number;
 }
 
 export interface PretextDocumentPageResult {

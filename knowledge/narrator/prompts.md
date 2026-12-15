@@ -47,7 +47,7 @@ keywords:
   - side-car
   - InjectionCadence
 status: draft
-verified_at: 992f23f0410429e007e9eb023156a10d8aa7c00b
+verified_at: d21eb6def798ac18d13ed49b1559508612a9dced
 ---
 # 提示词与注入
 

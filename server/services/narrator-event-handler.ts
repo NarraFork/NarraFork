@@ -68,7 +68,11 @@ import { broadcastToNarrator, type NarratorServerMessage } from "../websocket/na
 import { FileReferenceContextTracker } from "./file-reference-context";
 import { knownBlockIdForElement } from "./narrator-block-ids";
 import { bodyColumns, fillBody } from "./narrator-body-reads";
-import { storeNarratorContextUsage } from "./narrator-context-composition";
+import {
+	flushNarratorContextUsage,
+	noteNarratorContextUsage,
+	storeNarratorContextUsage,
+} from "./narrator-context-composition";
 import { completeAssistantOutput } from "./narrator-output-recovery";
 import { bumpNarratorMessageVersion, narratorPersistence } from "./narrator-persistence";
 import type { EnterPlanModeToolResultCommit } from "./narrator-plan-mode";
@@ -3149,7 +3153,8 @@ export async function processEvent(
 			ctx.setContextUsagePct(event.percentage);
 			const previousUsage = ctx.getTokenUsage() ?? {};
 			const snapshot = boundedContextSnapshot(event.snapshot);
-			if (snapshot) await storeNarratorContextUsage(narratorId, snapshot);
+			// Held until the request's end writes it (one usage write per request).
+			if (snapshot) await noteNarratorContextUsage(narratorId, snapshot);
 			ctx.setTokenUsage({
 				...previousUsage,
 				...(snapshot ? { contextSnapshot: snapshot } : {}),
@@ -3605,6 +3610,8 @@ export async function processEvent(
 				ctx.setTokenUsage({ ...ctx.getTokenUsage(), decodeMs: event.decodeMs });
 			}
 			const snapshot = boundedContextSnapshot(event.contextSnapshot);
+			// The request's one usage write: its last snapshot, or what it held.
+			if (!snapshot) await flushNarratorContextUsage(narratorId);
 			if (snapshot) {
 				await storeNarratorContextUsage(narratorId, snapshot);
 				ctx.setTokenUsage({

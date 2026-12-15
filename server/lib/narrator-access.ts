@@ -13,6 +13,7 @@ import type { Context } from "hono";
 import {
 	assertNarratorAccess,
 	loadNarratorForAccess,
+	loadNarratorGateForAccess,
 	type NarratorAccessNeed,
 	type NarratorAclRow,
 	type NarratorPrincipal,
@@ -77,6 +78,50 @@ export function getAuthorizedNarrator(c: Context, narratorId: string, need: Narr
 	return cached.row;
 }
 
+type NarratorGateRow = Awaited<ReturnType<typeof loadNarratorGateForAccess>>;
+
+/**
+ * {@link requireNarratorAccess} without the narrator: reads only the access columns (and
+ * `workspaceRevision`), never the wide row. For the router's `/:id/*` gate, which runs on
+ * every narrator request, and for handlers that re-check access and throw the row away.
+ * Uncached like its full counterpart: every call reads the current access state.
+ */
+export async function requireNarratorGateAccess(
+	c: Context,
+	narratorId: string,
+	need: NarratorAccessNeed,
+): Promise<NarratorGateRow> {
+	const principal = narratorPrincipalOf(c);
+	const row = await loadNarratorGateForAccess(narratorId, principal, need);
+	c.set("authorizedNarratorGate", { row, need, principal });
+	return row;
+}
+
+/**
+ * The gate snapshot {@link requireNarratorGateAccess} took for this request, under the same
+ * rules as {@link getAuthorizedNarrator}: same id and principal, and a read never stands in
+ * for a write. Request-local; do not use after a write or asynchronous work.
+ */
+export function getAuthorizedNarratorGate(
+	c: Context,
+	narratorId: string,
+	need: NarratorAccessNeed,
+): NarratorGateRow | undefined {
+	const cached = c.get("authorizedNarratorGate") as
+		| { row: NarratorGateRow; need: NarratorAccessNeed; principal: NarratorPrincipal }
+		| undefined;
+	const principal = narratorPrincipalOf(c);
+	if (
+		!cached ||
+		cached.row.id !== narratorId ||
+		cached.principal.userId !== principal.userId ||
+		cached.principal.isAdmin !== principal.isAdmin ||
+		(need === "write" && cached.need !== "write")
+	)
+		return undefined;
+	return cached.row;
+}
+
 /** Same as requireNarratorAccess but for a row the handler already loaded. */
 export async function requireAccessToNarratorRow(
 	c: Context,
@@ -110,5 +155,5 @@ export async function requireOwningNarratorAccess(
 ): Promise<void> {
 	const narratorId = await resolveNarratorId();
 	if (!narratorId) throw new NotFoundError("Narrator", "unknown");
-	await requireNarratorAccess(c, narratorId, need);
+	await requireNarratorGateAccess(c, narratorId, need);
 }

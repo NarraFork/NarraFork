@@ -86,7 +86,6 @@ async function list(path = "?standalone=true&sortOrder=asc") {
 		items: Array<Record<string, unknown>>;
 		hasMore: boolean;
 		nextCursor: string | null;
-		totalCount: number;
 	}>;
 }
 
@@ -165,7 +164,8 @@ describe("auxiliary background count failures", () => {
 		const warn = spyOn(logger, "warn").mockImplementation(() => {});
 
 		const first = await list("?standalone=true&sortOrder=asc&limit=1");
-		expect(first).toMatchObject({ totalCount: 2, hasMore: true });
+		expect(first).toMatchObject({ hasMore: true });
+		expect(first).not.toHaveProperty("totalCount");
 		expect(first.nextCursor).toBeString();
 		expect(first.items).toHaveLength(1);
 		expect(first.items[0]).toMatchObject({
@@ -177,7 +177,7 @@ describe("auxiliary background count failures", () => {
 		});
 		expectUnknownCounts(first.items[0]);
 		const second = await list(`?standalone=true&sortOrder=asc&limit=1&cursor=${first.nextCursor}`);
-		expect(second).toMatchObject({ totalCount: 2, hasMore: false, nextCursor: null });
+		expect(second).toMatchObject({ hasMore: false, nextCursor: null });
 		expect(second.items[0]?.id).toBe(SECOND_ID);
 		expectUnknownCounts(second.items[0]);
 		expect(warn).toHaveBeenCalledWith("Failed to load background counts for narrator list", {

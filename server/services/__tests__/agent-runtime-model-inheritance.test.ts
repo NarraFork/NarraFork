@@ -13,7 +13,9 @@ import type { ActiveNarrator } from "../narrator-session-state";
 const { db, sqlite } = await import("../../db");
 const { closePrefixSnapshotStore } = await import("../narrator-prefix-snapshots");
 const executor = await import("../narrator-executor");
-const { runAgentLoopUnlocked } = await import("../agent-runtime/orchestrator");
+const { PASS_NARRATOR_COLUMNS, runAgentLoopUnlocked } = await import(
+	"../agent-runtime/orchestrator"
+);
 const { narratorService } = await import("../narrator-service");
 const { getExecutionOwner, tryClaimExecution } = await import("../agent-runtime/ownership");
 const { activeNarrators } = await import("../narrator-session-state");
@@ -216,13 +218,19 @@ describe("shared orchestrator inherited runtime model", () => {
 	});
 
 	test("a manual selection during pass snapshot loading cannot be overwritten by the stale row", async () => {
-		const original = narratorService.getById;
-		let reads = 0;
-		spyOn(narratorService, "getById").mockImplementation(async (...args) => {
+		const original = narratorService.getColumns;
+		let written = false;
+		// The pass snapshot is its column read; land the manual selection right after it.
+		spyOn(narratorService, "getColumns").mockImplementation((async (
+			...args: Parameters<typeof original>
+		) => {
 			const row = await original(...args);
-			if (args[0] === CHILD && ++reads === 2) writeModel(CHILD, B);
+			if (args[0] === CHILD && args[1] === PASS_NARRATOR_COLUMNS && !written) {
+				written = true;
+				writeModel(CHILD, B);
+			}
 			return row;
-		});
+		}) as typeof original);
 		let checked = false;
 		const f = fixture(async (_options, active) => {
 			expect(active.model).toBe(B);
