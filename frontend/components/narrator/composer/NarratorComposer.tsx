@@ -97,8 +97,10 @@ import classes from "./NarratorComposer.module.css";
 import {
 	canHydrateNarratorDraftFromMeta,
 	cleanupLegacyNarratorInputStorage,
+	createNarratorDraftSourceId,
 	getNarratorDraftStorageId,
 	isAcknowledgedNarratorDraft,
+	isThisTabNarratorDraftSource,
 	persistNarratorInputDraft,
 	purgeLegacyNarratorInputStorage,
 	readNarratorInputDraft,
@@ -135,13 +137,6 @@ function captureNativeSelectionCheck(doc: Document) {
 	};
 }
 
-function createDraftSourceId(): string {
-	return (
-		globalThis.crypto?.randomUUID?.() ??
-		`draft-${Date.now()}-${Math.random().toString(36).slice(2)}`
-	);
-}
-
 function isDraftWithinSyncLimit(input: string): boolean {
 	return input.length <= MAX_NARRATOR_DRAFT_CHARS;
 }
@@ -173,6 +168,8 @@ export interface NarratorRemoteDraft {
 	updatedAt: string | null;
 	updatedBy: string | null;
 	sourceId: string | null;
+	/** The writer had seen the revision this write replaced (server `continues`). */
+	continues?: boolean;
 }
 
 export type ComposerQueueMode = "turn" | "tool" | "interrupt";
@@ -420,7 +417,9 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 		} | null>(null);
 		const [draftLoadAttempt, setDraftLoadAttempt] = useState(0);
 		const inputRef = useRef(input);
-		const draftSourceIdRef = useRef(createDraftSourceId());
+		// Lazily created once per mount: every id joins this tab's registry.
+		const draftSourceIdRef = useRef("");
+		if (!draftSourceIdRef.current) draftSourceIdRef.current = createNarratorDraftSourceId();
 		const lastSyncedDraftRef = useRef<FileReferenceInput | null>(null);
 		// Unknown local snapshots can detect edits, but cannot serve as acknowledged baselines.
 		const unacknowledgedDraftRef = useRef<{
@@ -428,6 +427,16 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 			unsynced: boolean;
 		} | null>(null);
 		const lastDraftRevisionRef = useRef<number | null>(null);
+		/*
+		 * Highest revision reached from the one shown here by an unbroken run of
+		 * continuing writes (each writer had seen the revision it replaced). Nothing
+		 * up to it overwrote a version unseen by its writer, so following it needs no
+		 * "replaced by another tab or device" offer.
+		 */
+		const continuedThroughRef = useRef<number | null>(null);
+		// Local edits were kept over another tab's or device's write whose body was never
+		// shown here. The next save replaces it unseen, so it must not claim to continue it.
+		const keptOverUnseenRef = useRef(false);
 		// Highest revision announced to this composer, including summaries whose body is still loading.
 		const seenDraftRevisionRef = useRef<number | null>(null);
 		// Revision known when the current unsynced edits began; edits begun before a remote
@@ -951,6 +960,7 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 					draftSourceIdRef.current,
 					refs,
 					readPersistableDocument(composerDocument),
+					keptOverUnseenRef.current ? undefined : lastDraftRevisionRef.current,
 				);
 				if (
 					seq === draftSyncSeqRef.current &&
@@ -964,6 +974,7 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 					};
 					lastDraftRevisionRef.current = result.revision;
 					lastDraftUpdatedAtRef.current = result.updatedAt;
+					keptOverUnseenRef.current = false;
 					// Typing that continued during the save builds on it, not on an older base.
 					unsyncedBaseRevisionRef.current = sameFileReferenceInput(
 						inputStateRef.current,
@@ -1029,6 +1040,8 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 			draftOwnerScopeRef.current = null;
 			seenDraftRevisionRef.current = null;
 			unsyncedBaseRevisionRef.current = null;
+			continuedThroughRef.current = null;
+			keptOverUnseenRef.current = false;
 			if (!currentUserId) {
 				restoreInput("", []);
 				lastDraftRevisionRef.current = null;
@@ -1157,6 +1170,7 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 						localChangedSinceRequest:
 							!sameFileReferenceInput(inputStateRef.current, localDraftAtRequest) ||
 							(!!unacknowledgedDraftRef.current?.unsynced && !localDraft.unsynced),
+						serverWrittenHere: isThisTabNarratorDraftSource(draft.sourceId),
 					});
 					if (resolved.composerDocument || localDraft.composerDocument)
 						restoreRemoteInput(
@@ -1175,11 +1189,28 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 								composerDocument: resolved.staleLocal.composerDocument,
 							},
 						});
-					lastSyncedDraftRef.current = {
+					const serverInput = {
 						text: serverText,
 						fileReferences: serverFileReferences,
 						composerDocument: readComposerDocument(draft.composerDocument),
 					};
+					lastSyncedDraftRef.current = serverInput;
+					/*
+					 * Input kept over a server version this composer never showed (typed while
+					 * the body loaded, or unsynced edits over another tab's or device's write):
+					 * the next save replaces it unseen, so it must not claim to continue it.
+					 */
+					keptOverUnseenRef.current =
+						localDraft.serverRevision !== draft.revision &&
+						!isThisTabNarratorDraftSource(draft.sourceId) &&
+						!sameFileReferenceInput(
+							{
+								text: resolved.text,
+								fileReferences: resolved.fileReferences ?? [],
+								composerDocument: resolved.composerDocument,
+							},
+							serverInput,
+						);
 					lastDraftRevisionRef.current = draft.revision;
 					lastDraftUpdatedAtRef.current = draft.updatedAt;
 					persistNarratorInputDraft(
@@ -1258,7 +1289,14 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 		const commitDraftAfterSend = useCallback(() => {
 			if (draftSyncState === "ready") {
 				setDraftSyncState("loading");
-				void syncDraftNow("", [], null).catch(() => setDraftSyncState("error"));
+				// The clear is an ordinary save: on failure the composer stays empty and
+				// unsynced, so the debounced autosave retries it. "error" means the server
+				// draft could not be read and paused syncing until a manual retry.
+				const scope = draftOwnerScopeRef.current;
+				void syncDraftNow("", [], null).catch(() => {
+					if (draftOwnerScopeRef.current !== scope || hydrationEpochRef.current !== null) return;
+					setDraftSyncState((state) => (state === "loading" ? "ready" : state));
+				});
 			}
 			releaseUnusedResources();
 		}, [draftSyncState, syncDraftNow, releaseUnusedResources]);
@@ -1278,13 +1316,44 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 				const currentRevision = lastDraftRevisionRef.current;
 				if (currentRevision != null && draft.revision < currentRevision) return;
 				seenDraftRevisionRef.current = Math.max(seenDraftRevisionRef.current ?? -1, draft.revision);
+				const fromThisEditor = draft.sourceId === draftSourceIdRef.current;
+				// Another composer of this tab: an earlier mount's save landing late, or a
+				// second view of the same narrator. Never "another tab or device".
+				const fromThisTab = !fromThisEditor && isThisTabNarratorDraftSource(draft.sourceId);
+				if (!fromThisEditor && draft.continues) {
+					const chainBase = Math.max(continuedThroughRef.current ?? -1, currentRevision ?? -1);
+					if (draft.revision - 1 <= chainBase)
+						continuedThroughRef.current = Math.max(chainBase, draft.revision);
+				}
+				/*
+				 * Unsynced edits here are newer than a write from elsewhere in this tab: the
+				 * user is typing here, and that write is an older save (or a view they left).
+				 * Keep them on screen and let the next debounced save supersede the remote.
+				 * Only the bookkeeping advances. "ready" matters when this event discarded
+				 * the in-flight hydration: without it the save would stay gated on "loading".
+				 */
+				const keepLocalEdits = () => {
+					if (!fromThisTab) keptOverUnseenRef.current = true;
+					lastDraftRevisionRef.current = draft.revision;
+					lastDraftUpdatedAtRef.current = draft.updatedAt;
+					setDraftSyncState("ready");
+				};
 				if (draft.hasDraft && draft.hasComposerDocument && !draft.composerDocument) {
+					// The echo of this composer's own save: its PUT response carries the whole
+					// draft. Fetching the body again only added a read whose failure or delay
+					// (a busy server, a reconnect) paused syncing with a false error.
+					if (fromThisEditor) return;
 					if (hydrationEpochRef.current !== null || metaReadRef.current) {
 						if (
 							!pendingDraftMetaRef.current ||
 							draft.revision > pendingDraftMetaRef.current.revision
 						)
 							pendingDraftMetaRef.current = draft;
+						return;
+					}
+					if (fromThisTab && hasUnsyncedLocalInput()) {
+						draftReadEpochRef.current++;
+						keepLocalEdits();
 						return;
 					}
 					const epoch = ++draftReadEpochRef.current;
@@ -1308,7 +1377,14 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 								!readComposerDocument(detail.composerDocument)
 							)
 								throw new Error("Draft detail is missing the announced layout");
-							remoteDraftHandlerRef.current({ ...detail, hasComposerDocument: false });
+							remoteDraftHandlerRef.current({
+								...detail,
+								hasComposerDocument: false,
+								// The summary's continuation applies only to the revision it announced.
+								...(detail.revision === draft.revision && draft.continues
+									? { continues: true }
+									: {}),
+							});
 						})
 						.catch(() => {
 							if (
@@ -1337,19 +1413,15 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 					composerDocument: draft.composerDocument,
 				};
 				const hasLocalUnsyncedChanges = hasUnsyncedLocalInput();
-				const fromThisEditor = draft.sourceId === draftSourceIdRef.current;
 				const unsyncedBase = unsyncedBaseRevisionRef.current ?? currentRevision ?? -1;
-				if (!fromThisEditor && hasLocalUnsyncedChanges && unsyncedBase >= draft.revision) {
-					/*
-					 * The edits began after this revision was announced (typed while its body
-					 * loaded), so they are the newer version: leave them on screen and let the
-					 * next debounced save supersede the remote. Only the bookkeeping advances.
-					 * "ready" matters when this event discarded the in-flight hydration:
-					 * without it the debounced save would stay gated on "loading" forever.
-					 */
-					lastDraftRevisionRef.current = draft.revision;
-					lastDraftUpdatedAtRef.current = draft.updatedAt;
-					setDraftSyncState("ready");
+				if (
+					!fromThisEditor &&
+					hasLocalUnsyncedChanges &&
+					// Edits begun after this revision was announced (typed while its body
+					// loaded) are newer than it, as are edits racing this tab's own saves.
+					(fromThisTab || unsyncedBase >= draft.revision)
+				) {
+					keepLocalEdits();
 					return;
 				}
 				const hasContent = (value: FileReferenceInput) =>
@@ -1366,12 +1438,23 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 						kind: hasLocalUnsyncedChanges ? ("stale" as const) : ("remote" as const),
 						input: inputStateRef.current,
 					};
+					/*
+					 * A clean composer loses nothing its writer had not seen when the write came
+					 * from this tab, or continued (directly or through a run of continuing
+					 * writes) the very revision shown here: typing that moved to another tab,
+					 * or a send there that cleared the draft. Only a write from a stale base,
+					 * one that overwrote a version unseen by its writer, earns the offer back.
+					 */
+					const followsSilently =
+						!hasLocalUnsyncedChanges &&
+						(fromThisTab || draft.revision <= (continuedThroughRef.current ?? -1));
 					restoreRemoteInput(remoteText, remoteRefs, draft.composerDocument);
 					setDisplacedDraft((previous) => {
 						// A write that brings back the set-aside version settles it.
 						if (previous && sameFileReferenceInput(previous.input, remoteInput)) return null;
 						// Keep the earliest version: it is the one this composer actually showed.
 						if (previous) return previous;
+						if (followsSilently) return null;
 						return hasContent(displaced.input) &&
 							!sameFileReferenceInput(displaced.input, remoteInput)
 							? displaced

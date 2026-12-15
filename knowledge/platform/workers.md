@@ -19,6 +19,7 @@ anchors:
   - server/lib/db-reader-readiness.ts
   - server/lib/db-reader-startup.ts
   - server/lib/compiled-worker.guard.test.ts
+  - server/lib/worker-entry-settings.guard.test.ts
   - tests/worker-main-thread-fallback.guard.test.ts
   - server/lib/__tests__/db-reader-readiness.test.ts
   - server/lib/__tests__/db-reader-startup.test.ts
@@ -40,14 +41,16 @@ keywords:
   - inlineFallback
   - Worker 隔离不可降级
 status: draft
-verified_at: e35c1bdc9d4becb6bdd5aabf3d3b12595b2426fe
+verified_at: 93eddc434510bc53949af186902fc50247fde57f
 ---
 # Worker 隔离
 
 重活（数据库读、目录扫描、编译、diff 等）交给 Worker 线程或子进程；任务一旦交给 Worker，Worker 出故障时任务失败，不会回到主线程重跑。
 
 ## 关键规则
-- 共享运行时 `server/lib/worker-runtime/`：`WorkerHandle` 管资源所有权，`close()` 幂等，成功关闭意味着真正观察到退出（`lifecycle.ts`）；`TaskQueue` 做有界准入（总数/字节/每键配额，`short`/`normal` 两类），队列满、超时、关闭分别以 `TASK_QUEUE_FULL/TIMEOUT/CLOSED` 拒绝（`queue.ts`）；`WorkerPool` 在队列之上做 Worker 复用（默认空闲 60 秒）、取消与耗时统计（`pool.ts`）。
+- 共享运行时 `server/lib/worker-runtime/`：`WorkerHandle` 管资源所有权，`close()` 幂等，成功关闭意味着真正观察到退出（`lifecycle.ts`）；`TaskQueue` 做有界准入（总数/字节/每键配额，`short`/`normal` 两类），队列满、超时、关闭分别以 `TASK_QUEUE_FULL/TIMEOUT/CLOSED` 拒绝（`queue.ts`）；`WorkerPool` 在队列之上做 Worker 复用（默认空闲 60 秒）、取消与耗时统计（`pool.ts`）；`retireIdle()` 只停空闲线程并等到真实退出，不关闭准入（测试用来清理复用的线程）。
+- 复用约定（`reuse: true` 的池）：只有干净完成的任务把线程还回池；适配器在任何错误、协议违规、取消或超时后把 `closed` 置真，`WorkerPool` 随即退役该线程并等待退出。空闲线程 `unref()`，运行时 `ref()`，不让空闲池拖住进程退出。按此复用的有：模型历史（空闲 60 秒）、编辑器文档任务、附件摘要、分享 HTML 预览、本地 glob、历史 Write 参数流（各 30 秒）。编辑器 `raw-seal`（借用 FD）仍用 `fresh` 独占线程；gen-ui 编译（隔离不可信输入）与 git 暂存列表仍为每任务一个线程。
+- 数据库域流（`composerDocument`、`toolDetailSnapshot`）经 `runTrackedPooledStreamTask` 借用 `pool` 画像的可复用读线程：所有帧 ACK 且快照已释放、终止回复的字节数与块数也和已收到的一致（`onResult` 在读线程结算前校验）才还回池；任何错误回复（含 `SQLITE_BUSY` 这类普通 SQLite 错误）、终止回复不符、取消或超时都退役该线程，`released` 只等待被退役线程的真实退出（`db-worker/pool.ts`、`worker-read.ts:consumeReadDomainTask`）。
 - 数据库读：`readQuery`（`server/db/worker-read.ts`）把 Drizzle 查询交给 `lib/db-worker/` 的只读池执行。注释与实现一致：任务派发之后失败就向上抛，不会在主连接上重跑同一查询。
 - 派发前才判断「兼容」：内存库、事务内（需要看到未提交数据）等来源在 `executionPolicy: "compatible"` 下仍用主连接；`"worker-required"` 遇到这些来源直接抛 `DB_READ_UNSUPPORTED`（`worker-read.ts:inlineReason/requireSupported`）。需要隔离的调用点应使用 `worker-required`，如 `http-dispatcher.ts` 的 WS 升级读用户。
 - Worker 池被禁用（`NARRAFORK_DB_WORKER=off`、并发为 0、池正在关闭/升级）时 `workersDisabled` 给出原因，调用方得到 `WorkersUnavailableError`；多个服务用它拒绝而非本地执行（如 `services/narrator-messages.ts`、`tool-edit-preview.ts`）。默认并发为 CPU 数夹在 2–4，可由 `NARRAFORK_DB_WORKER_CONCURRENCY` 覆盖（`db-worker/pool.ts:getConfiguredConcurrency`）。
@@ -55,6 +58,7 @@ verified_at: e35c1bdc9d4becb6bdd5aabf3d3b12595b2426fe
 - 读 Worker 就绪门（`lib/db-reader-readiness.ts`）：认证读只走短读 Worker 池、不回主线程，所以启动时探测池一次（超时 30 秒，失败码 `DB_READERS_UNAVAILABLE`/`DB_READERS_TIMEOUT`）；之后 `requiresDatabaseReaders` 判定的路径（`/api`、`/ws`，但 `/api/health`、`/api/gracefully_shutdown` 和少数只读的品牌/许可证 GET 除外）在池不可用时返回 503 `DATABASE_READ_UNAVAILABLE` + `Retry-After: 5`，而不是让每个请求各自失败；PostgreSQL 后端恒为 `not-required`（`http-dispatcher.ts`）。`createDatabaseReaderStartup`（`db-reader-startup.ts`）在就绪前每 5 秒重试，就绪后才执行 `initialize`（`main.ts` 把数据库启动任务挂在它上面）。
 - `/api/health` 带出 `databaseReaders` 状态，读者不可用时返回 503 且 `status: "not_ready"`，所以监控能区分“进程活着”和“读池坏了”（`http-dispatcher.ts`）。
 - 编译产物里的 Worker：入口必须登记在 `COMPILED_WORKER_ENTRIES`（相对 `server/`，以注册表和显式 owner 清单为准），构建脚本展开它作为额外入口；`new Worker` 的路径不会被打包器跟踪，漏登记就进不了二进制。`compiledWorkerSpecifiers` 依次尝试 `./<路径>.js`、`./server/<路径>.js`、`./<文件名>.js`，源码运行只有相对 `import.meta.url` 的一个候选；Windows 的 `~BUN` 虚拟根要用正斜杠字符串而不是 URL（`lib/compiled-worker.ts`）。
+- Worker 入口不得加载设置单例 `server/lib/settings/index.ts`（静态或动态 import 都不行）：它在所在线程里建数据目录、读 settings.json 并可能回写迁移、建提供商密钥库，曾让引入它的一次性 Worker 启动要 120–145 ms、约 22 MB，且每个 Worker 各持一份服务端不会更新的设置副本。Worker 需要的值由父线程放进任务或 `workerData` 传入（如磁盘安全阈值 `diskSafety`）；共享模块里只有纯计算的部分要拆出来给 Worker 用（`local-path-identity.ts`、`revert-selection-completeness.ts`）。守卫 `server/lib/worker-entry-settings.guard.test.ts` 对 `COMPILED_WORKER_ENTRIES` 逐个 `Bun.build` 求依赖图（含动态 import，包外置），碰到设置模块就报出整条 import 链。
 - 模型选项专用 Worker 也登记在编译入口，owner 为 `lib/model-options.ts`：只在菜单实际需求时构建紧凑代际索引，批传输/ACK 背压与队列/时间/字节预算见[来源组与模型列表](../agent/model-catalog/sourcing.md)，创建/运行/预算失败不得回主线程重新计算。
 - WAL 检查点线程（`db/wal-checkpointer-worker.ts`）是常驻单 Worker，不走 `TaskQueue`/`WorkerPool`（编译入口守卫里有豁免）。它挂掉时也不回主线程：WAL ≥ 128 MiB 时由一个短命子进程跑一次 PASSIVE 兜底（有超时、同一时刻一个），详见[主线程性能规则](main-thread.md)。
 - 守卫测试 `tests/worker-main-thread-fallback.guard.test.ts` 用 AST 扫描 `server/frontend/shared/scripts` 等目录（跳过测试文件）：已退役的 `inlineFallback` 等标识不得回到生产代码；Worker 客户端不得 import 或调用重活实现；ORM Worker 错误路径不得执行原查询；大纲 Worker 的 catch 里不得调用 `inlineValues`；脑图冷缓存只用占位而不在 UI 线程测量；Monaco 在暴露编辑器服务前装上严格失败边界；并检查 CLAUDE.md 里该规则的措辞仍在。

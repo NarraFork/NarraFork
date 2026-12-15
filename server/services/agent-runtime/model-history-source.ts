@@ -44,6 +44,8 @@ import {
 } from "./model-history-revision";
 
 export const MODEL_HISTORY_MAX_QUEUE = 32;
+/** A warm thread (and its read-only connection) outlives one step, never an idle minute. */
+export const MODEL_HISTORY_WORKER_IDLE_MS = 60_000;
 const GLOBAL_CACHE_BYTES = 64 * 1024 * 1024;
 const CACHE_ENTRY_BYTES = 1024;
 
@@ -164,6 +166,10 @@ export function modelHistorySourceStats() {
 		cacheBytes: state.cache.retainedBytes,
 		workers: state.pool.stats.active,
 		queued: state.pool.stats.queued,
+		/** Live threads, idle ones included; `workers` counts only running reads. */
+		threads: state.pool.stats.workers,
+		created: state.pool.stats.created,
+		reused: state.pool.stats.reused,
 		lastCounters: state.lastCounters,
 	};
 }
@@ -304,7 +310,11 @@ function createHistoryPool(): WorkerPool<HistoryRead, HistoryReadResult> {
 		concurrency: 2,
 		maxQueued: MODEL_HISTORY_MAX_QUEUE,
 		maxQueuedBytes: 64 * 1024 * 1024,
-		reuse: false,
+		// Every agent step after the first misses the source cache (each write bumps the
+		// revision), so a one-shot thread per read meant one spawn + DB open per step. A thread
+		// that finished cleanly serves the next read; any failed or cancelled read retires it.
+		reuse: true,
+		idleTimeoutMs: MODEL_HISTORY_WORKER_IDLE_MS,
 		async create(context) {
 			checkWorkerEnabled();
 			const progress = state.progress.get(context.requestId);
@@ -355,21 +365,37 @@ function createHistoryPool(): WorkerPool<HistoryRead, HistoryReadResult> {
 				);
 			}
 			const { worker, handle } = connected;
+			// An idle pooled thread must not keep the process alive; a running read holds a ref.
+			// Bun Workers support ref/unref; the DOM Worker type does not declare them.
+			const refs = worker as unknown as { ref(): void; unref(): void };
+			refs.unref();
+			let failed = false;
 			return {
 				get closed() {
-					return handle.closed;
+					return failed || handle.closed;
 				},
 				close: () => handle.close(),
-				run: ({ backend, narratorId, options, versioned, progress, previous }, task) =>
-					streamHistory(
-						worker,
-						backend,
-						narratorId,
-						{ ...options, signal: task.signal },
-						versioned,
-						progress,
-						previous,
-					),
+				run: async ({ backend, narratorId, options, versioned, progress, previous }, task) => {
+					refs.ref();
+					try {
+						return await streamHistory(
+							worker,
+							backend,
+							narratorId,
+							{ ...options, signal: task.signal },
+							versioned,
+							progress,
+							previous,
+						);
+					} catch (error) {
+						// The thread may still be waiting for an ACK or hold a half-read snapshot:
+						// only a read that reached `done` returns it to the pool.
+						failed = true;
+						throw error;
+					} finally {
+						refs.unref();
+					}
+				},
 			};
 		},
 	});

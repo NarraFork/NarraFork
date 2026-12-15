@@ -113,8 +113,10 @@ import { liveCompactProgress } from "./compact-live-state";
 import { resolveNarratorMessageOnlyRevert } from "./file-history-policy";
 import { blockReadsEnabled } from "./narrator-block-scans";
 import {
+	assistantFlatText,
 	CLEARED_TOOL_OUTPUT_SQL,
 	newEnvelopeColumns,
+	STEP_TEXT_OWED_SQL,
 	withRetiredBlocks,
 } from "./narrator-block-sync";
 import {
@@ -3481,6 +3483,40 @@ async function readSqliteCompactSummaryDetail(
 	return withLiveCompactDetail(narratorId, messageId, result.detail);
 }
 
+/**
+ * A message that carries flat text: content_text, or an unsealed step with a text block.
+ * The block check keeps a textless step out of a reader's limit: an envelope converted
+ * from history can look owed (its character stats were never filled) with no text at all.
+ */
+function carriesTextSql() {
+	return sql`(${narratorMessages.contentText} IS NOT NULL OR (${sql.raw(STEP_TEXT_OWED_SQL)}
+		AND EXISTS (SELECT 1 FROM narrator_blocks WHERE narrator_blocks.message_id = narrator_messages.id
+			AND narrator_blocks.kind = 'output')))`;
+}
+
+/** Whether a row's flat text is still owed to its step's seal (select as `textOwed`). */
+function textOwedSql() {
+	return sql<number>`${sql.raw(STEP_TEXT_OWED_SQL)}`;
+}
+
+/**
+ * Read an unsealed step's flat text from its body (its content_text lags until the seal),
+ * and drop the rows that carry none.
+ */
+function withOwedText<
+	R extends { contentText: string | null; contentJson: unknown; textOwed: unknown },
+>(rows: R[]): Array<Omit<R, "textOwed">> {
+	const filled: Array<Omit<R, "textOwed">> = [];
+	for (const { textOwed, ...row } of rows) {
+		const contentText =
+			textOwed && Array.isArray(row.contentJson)
+				? assistantFlatText(row.contentJson)
+				: row.contentText;
+		if (contentText != null) filled.push({ ...row, contentText });
+	}
+	return filled;
+}
+
 const narratorMessageQueriesUnlocked = {
 	async getMessages(narratorId: string, limit = 100, offset = 0) {
 		const refRows = await db
@@ -3905,6 +3941,7 @@ const narratorMessageQueriesUnlocked = {
 				contentJson: contentJsonSql(),
 				contentText: narratorMessages.contentText,
 				createdAt: narratorMessages.createdAt,
+				textOwed: textOwedSql(),
 			})
 			.from(narratorMessageRefs)
 			.innerJoin(narratorMessages, eq(narratorMessageRefs.messageId, narratorMessages.id))
@@ -3912,12 +3949,12 @@ const narratorMessageQueriesUnlocked = {
 				and(
 					eq(narratorMessageRefs.narratorId, narratorId),
 					inArray(narratorMessages.role, ["user", "assistant"]),
-					isNotNull(narratorMessages.contentText),
+					carriesTextSql(),
 				),
 			)
 			.orderBy(narratorMessageRefs.seq)
 			.limit(limit);
-		return fillBodies(rows);
+		return withOwedText(fillBodies(rows));
 	},
 
 	/** The session's own user/assistant turns since its last compact (`isTopLevelMessage`). */
@@ -3994,6 +4031,7 @@ const narratorMessageQueriesUnlocked = {
 				contentJson: contentJsonSql(),
 				contentText: narratorMessages.contentText,
 				createdAt: narratorMessages.createdAt,
+				textOwed: textOwedSql(),
 			})
 			.from(narratorMessageRefs)
 			.innerJoin(narratorMessages, eq(narratorMessageRefs.messageId, narratorMessages.id))
@@ -4001,12 +4039,12 @@ const narratorMessageQueriesUnlocked = {
 				and(
 					eq(narratorMessageRefs.narratorId, narratorId),
 					inArray(narratorMessages.role, ["user", "assistant"]),
-					isNotNull(narratorMessages.contentText),
+					carriesTextSql(),
 				),
 			)
 			.orderBy(sql`${narratorMessageRefs.seq} DESC`)
 			.limit(limit);
-		return fillBodies(rows).reverse();
+		return withOwedText(fillBodies(rows)).reverse();
 	},
 
 	/**
@@ -4039,7 +4077,7 @@ const narratorMessageQueriesUnlocked = {
 				and(
 					eq(narratorMessageRefs.narratorId, narratorId),
 					eq(narratorMessages.role, "assistant"),
-					isNotNull(narratorMessages.contentText),
+					carriesTextSql(),
 					isNull(narratorMessageRefs.segmentCompactId),
 				),
 			)

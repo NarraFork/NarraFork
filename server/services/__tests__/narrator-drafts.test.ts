@@ -76,7 +76,7 @@ describe("per-user narrator drafts", () => {
 			revision: 1,
 			previousHasDraft: false,
 		});
-		const { previousHasDraft: _previous, ...state } = saved;
+		const { previousHasDraft: _previous, continues: _continues, ...state } = saved;
 		expect(await getNarratorDraft("rich-user", "rich-narrator")).toEqual(state);
 		expect(await getNarratorDraftMetadata("rich-user", "rich-narrator")).toEqual({
 			hasDraft: false,
@@ -385,6 +385,28 @@ describe("per-user narrator drafts", () => {
 		// An explicit new sourceId still reassigns it.
 		const reassigned = await updateNarratorDraft("user-a", "narrator-1", "third", "source-b");
 		expect(reassigned).toMatchObject({ sourceId: "source-b" });
+	});
+
+	test("reports whether a write continues the revision it replaced", async () => {
+		await seedUser("user-a");
+		await seedNarrator("narrator-1");
+		const draft = (text: string, sourceId?: string, base?: number) =>
+			updateNarratorDraft("user-a", "narrator-1", text, sourceId, undefined, undefined, base);
+
+		// The first write of an editor that saw the empty draft continues it.
+		expect(await draft("a1", "tab-a", 0)).toMatchObject({ revision: 1, continues: true });
+		// The same editor's later autosaves continue its own chain, even from a lagging base.
+		expect(await draft("a2", "tab-a", 0)).toMatchObject({ revision: 2, continues: true });
+		// Switching to another tab that had seen revision 2 continues it too.
+		expect(await draft("a2 b", "tab-b", 2)).toMatchObject({ revision: 3, continues: true });
+		// A tab resuming from an older base overwrites a version it never saw.
+		expect(await draft("stale", "tab-a", 2)).toMatchObject({ revision: 4, continues: false });
+		// A writer that does not say what it saw is never assumed to continue.
+		expect(await draft("unknown", "tab-c")).toMatchObject({ revision: 5, continues: false });
+		expect(await draft("legacy")).toMatchObject({ revision: 6, continues: false });
+		expect(await restoreNarratorDraftPrevious("user-a", "narrator-1", "tab-c")).toMatchObject({
+			continues: false,
+		});
 	});
 });
 

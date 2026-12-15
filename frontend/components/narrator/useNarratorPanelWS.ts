@@ -204,6 +204,7 @@ export interface UseNarratorPanelWSOptions {
 		updatedAt: string | null;
 		updatedBy: string | null;
 		sourceId: string | null;
+		continues?: boolean;
 	}) => void;
 	/** Reconnect/page-load reconciles carry draft metadata only; the composer fetches the body when newer. */
 	onDraftMeta?: (meta: { hasDraft: boolean; revision: number; updatedAt: string | null }) => void;

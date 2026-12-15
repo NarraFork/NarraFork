@@ -1478,7 +1478,7 @@ Kimi 的 `kimi_system_tools` 是已存在的另一种原生追加方式，字段
 | 阶段 | `body_format = 2` 信封的 `content_json` | 回退方式 |
 |---|---|---|
 | P1–P2 | 写入完整的派生投影 | 关闭 `narratorBlocks.read` 开关，读取方回到 `content_json` |
-| P3 | 继续写派生投影（D8）。P3b 起可开 `narratorBlocks.compactJson`：新行写 `'[]'` 并置 `body_rows_only = 1`（compact 标记除外），旧行由管理员启动的 `clear` 作业清空 | 关闭开关后新行恢复写投影；已清空的由 `restore` 作业从块写回，之后才能关闭 `narratorBlocks.read` |
+| P3 | 继续写派生投影（D8）。P3b 起可开 `narratorBlocks.compactJson`：新行写 `'[]'` 并置 `body_rows_only = 1`（compact 标记只留生命周期存根），旧行由 convert/verify/reindex 之后自动运行的 `clear` 作业清空，同步队列从列建行的信封建好行即清空 | 关闭开关后新行恢复写投影；已清空的由 `restore` 作业从块写回，之后才能关闭 `narratorBlocks.read` |
 
 - 这一列本身不删除。重建带触发器的表需要一次带版本的重装迁移，收益不值得这个代价。
 - 只要存在只存行的信封，读者就一直读块，读开关不生效；回退顺序是关 `compactJson` → 运行 `restore` → 关 `read`。
@@ -1722,7 +1722,7 @@ Kimi 的 `kimi_system_tools` 是已存在的另一种原生追加方式，字段
 ### P3 退役与新能力
 
 **交付**
-1. 新行的 `content_json` 写 `'[]'`；运行清空旧行的作业。compact 标记保留投影，`compact_pending` 及其读取方不变（见 P3b 实现说明）。
+1. 新行的 `content_json` 写 `'[]'`；运行清空旧行的作业。compact 标记在列里只留 `compact_pending` 读取的存根，`compact_pending` 及其读取方不变（见 P3b 补充说明）。
 2. 退役信封级 FTS：删除 `narrator_messages_fts` 及其触发器，搜索只查块级索引。
 3. 解码路径永久保留：读取时现场解码、写时物化、回填作业与 project.db 旧归档导入都用它，跨版本直接升级的实例靠它在后台转换期间照常可用（§10.7）。
 4. 按需开放新能力：
@@ -1736,6 +1736,7 @@ Kimi 的 `kimi_system_tools` 是已存在的另一种原生追加方式，字段
 - P3b：`narratorBlocks.compactJson`（默认关）让新行写 `'[]'`；清空旧行的作业只在回填 verify 之后由管理员显式触发。
 - P3c：退役信封级 FTS（下文）。
 - P3d：删除 v1 页面与 WS 协议、`wsV2` 开关和流式交接的旧启发式；前端改为直接按块渲染，去掉入口处转回 v1 形状的那层（P3d 设计见下文）。旧格式的读取与转换不删（§10.7）。这些都与库里存的是什么无关，所以不必等各实例回填完成；`wsV2` 作为回退开关，在 v2 经过一个正式版本后再删。验收包括 §10.7 的直接升级测试。
+- P3f：检查点只写变化的块：平文与字符段在封口时写一次，检查点只规划最后一个块，封口原地完成，推理翻译按块补丁（下文）。
 
 **P3a 实现说明（正文只经正文层读写）**
 - **正文层**（`server/services/narrator-body-writes.ts`）：写入方把正文交给它，块行由交来的正文建出，不回读 `content_json`，所以列里存什么（P3b）对写入方透明。
@@ -1764,7 +1765,7 @@ Kimi 的 `kimi_system_tools` 是已存在的另一种原生追加方式，字段
   - 块格式、数组正文、不是 compact 标记：存 `'[]'`，标记置 1。
   - 其他情况：存完整投影，标记置 0。开关关闭后，下一次重写就把投影写回。
   - 由队列从列建行的写入（`insertEnvelopeQueued` 批量复制、revert 预编译语句、导入）继续写完整投影，并把标记置 0。
-- **compact 标记保留投影**：首元素类型为 `compact` 或 `segment_compact` 的标记（`keepsProjection`），包括 compact、plan、clear 与段压缩，始终写完整投影。`compact_pending` 生成列、启动恢复与 fork 排除因此不用改。
+- **compact 标记保留投影**：首元素类型为 `compact` 或 `segment_compact` 的标记（`keepsProjection`），包括 compact、plan、clear 与段压缩，始终写完整投影。`compact_pending` 生成列、启动恢复与 fork 排除因此不用改。（已由下文 P3b 补充说明改为存根。）
 - **读取与同步**：
   - `blocksCurrentSql` / `blocksCurrent` 把只存行的信封视为行当前，排队时也一样。账本变化入队期间，读者与无正文的同步都读行，不需要让队列区分写入来源。
   - `writeBlockStates` 对只存行的信封不推迟到队列。
@@ -1785,6 +1786,27 @@ Kimi 的 `kimi_system_tools` 是已存在的另一种原生追加方式，字段
   - `narrator-rows-only.test.ts`：读者、排队、账本、状态写入、审计、读开关，以及开关开启时的写入与 compact 标记。
   - `narrator-projection-jobs.test.ts`：清空与恢复、前置条件、读取后被改写的信封被跳过、中途关开关、两作业互斥。
   - 把开关默认值临时改为开启，跑了相关测试：余下的失败都是测试本身直接读写 `content_json`。
+
+**P3b 补充说明（队列建行的信封与 compact 标记也只存行）**
+- **问题**：开关生效后仍有两类信封在列里背着完整正文，之后每次小改动都要整体重写这份 JSON：
+  - 由同步队列从列建行的写入（`insertEnvelopeQueued` 的子代理提取批量复制、revert 预编译语句的改写与 COW 副本、快照导入整表拷贝）写完整投影并把标记置 0，要等下一次正文写入或下一遍 `clear` 才清掉；在此之前每次账本变化入队，同步都要读一遍整列算哈希。
+  - compact 标记（compact、plan、clear、段压缩）始终写完整投影，生命周期每一步和每次状态补丁都把摘要连同整个标记重写进列。
+- **队列建行后即清空**：`syncQueuedEnvelope` 从列建好（或经账本快路径确认）一个信封的行之后，在同一事务里调用 `dropSyncedProjection`，条件与 `clear` 作业相同，并直接复用它的判断：
+  - `rowsOnlyWrites` 生效（因此 PG 不受影响）；
+  - `projectionVerdict`（`block-backfill-query.ts`，`clear` 作业的 worker 也用它）：数组正文、不是保留期栅栏（`keepsProjection`）、块组装结果与列完全一致；
+  - 写入用同一条 `DROP_PROJECTION_SQL`（`body_format = 2 AND body_rows_only = 0`，推进 `state_revision`，契约 v3 下不 bump、不入队）。`clear` 作业在其后追加 revision 与队列条件；同步自己在事务内，两个 revision 不会在读取与写入之间移动，调用方随后把它移出队列。
+  - 不满足的（组装不一致、栅栏）保留投影，留给 `clear` 作业记诊断。
+  - 主线程预算：内联校验要把块读回并把两份正文各序列化一次，每个同步轮次（同一段同步代码，`setTimeout(0)` 后补满）最多校验 `INLINE_VERIFY_BYTES`（256 KiB，按列长度计）。超出预算的信封保留投影，交给 `clear` 作业（`narrator-block-backfill.ts:deferProjectionClear`）：作业已完成则置为未完成、游标退到该信封之前并重新运行，由 db-worker 校验，主线程只按 revision 与队列条件应用；交接时正在读取的切片可能已把该信封当作排队中跳过，所以交接还记下回退点（`clearRewind`），该切片应用时游标不越过它、也不标记完成。作业被暂停或被阻塞时不动，下次启动时照常处理。
+- **compact 标记只留存根**：`rowsOnlyColumn` 决定只存行信封的列：一般为 `'[]'`；首元素为 `compact` 的标记写 `[{type, status, attempts: [{status: 最后一次 attempt 的 status}]}]`，正好是 `compact_pending` 生成列读取的三个路径（`$[0].type`、`$[0].status`、`$[0].attempts[#-1].status`），空 attempts、非对象 attempt、缺 status 等情形都与完整投影求值相同（有测试逐一比对）。
+  - 不改 schema：生成列、部分索引 `idx_messages_compact_pending`、启动恢复与 fork 排除照旧只读列；恢复与 finalize 本来就经正文层从行读标记。
+  - 标记置 `body_rows_only = 1`，所有读者从行读；存根不是正文。`restore` 作业照旧把完整投影写回。
+  - `segment_compact` 不影响 `compact_pending`，写 `'[]'`。
+  - `keepsProjection` 只剩保留期栅栏（迟到写入要在不读大正文的情况下检查它）。
+  - `clear` 作业也把旧的 compact 标记换成存根（worker 返回 `column`，旧 worker 不返回时按 `'[]'`，而旧 worker 本就跳过 compact 标记）。
+  - 若将来想让列完全为 `'[]'`，需要迁移：把 `compact_pending` 改为普通列（或改为读 compact 块的 `state`），在 compact 生命周期写入点维护，并回填现有行；本轮不改 schema。
+- **`clear` 自动运行**：`startBlockBackfill` 在 convert/verify/reindex 都完成且开关生效时自动启动 `clear`（每次启动一遍），不再需要管理员触发。上面的队列清空覆盖了两次启动之间新产生的队列建行信封。
+- **仍会写完整投影的**：PG、开关关闭时、保留期栅栏、组装不一致的信封。会话导入（session interchange）写的是旧格式（`body_format = 1`），由下次启动的 convert 转换、`clear` 清空。
+- **测试**：`narrator-rows-only.test.ts`（队列复制、列外改写、排队的 compact 标记、栅栏、开关关闭、存根与完整投影的 `compact_pending` 逐形状比对、只存行标记的启动恢复）；`narrator-projection-jobs.test.ts`（`clear` 把 compact 标记换成存根）。
 
 **P3c 实现说明（退役信封级 FTS）**
 - **只读块索引的搜索**：`createSqliteSearchStore` 带 `blockOnly` 模式，默认读 `isEnvelopeIndexRetired`（由 `ensureFts` 在启动时设定）。退役前各路径照旧；退役后全局消息、会话聚合与命中、时间线、Recall 的索引路径只读 `narrator_blocks_fts`：
@@ -1905,6 +1927,31 @@ Kimi 的 `kimi_system_tools` 是已存在的另一种原生追加方式，字段
 **效果**：一个工具结束只读它自己那一次调用、只写它自己的块，与消息里有多少工具、多少代理同时跑无关；分词移到后台、有预算的切片里。
 
 **取舍**：排队中的信封由列读取（已有行为），排队窗口变长不影响正确性；块的派生列（附件、`model_chars`、索引）对非 store 写入最多滞后到下一次清扫；搜索滞后几百毫秒。
+
+### P3f 检查点只写变化的块
+
+**问题**（`db-json-rewrites-2026-12-15.md` §2 第 1、2、6 条，表 #4、#9、#10、#11）
+- 每个检查点（一个文本或推理项的新版本、一个 tool_use、一次状态补丁）都把整条消息的 `content_text`（所有文本项拼接）和 `context_chars_json` 重算重写一遍；`content_text` 变了还会触发信封全文索引整条重建。一个长步骤里这是 O(N²) 的写入量。
+- 块同步虽然只写变化的那一行，但要先重新规划整条正文：每个块序列化一遍、读出全部块行的 payload、再把它们解析拼装后重切一遍做匹配（实测 180 块 / 796 KB 的信封约 2.3ms 一次）。
+- 封口（`assistant_message`）对整条正文再完整规划一次，只为把仍在流式的项标成 `aborted`；推理翻译这类状态补丁要克隆、序列化整条正文两次。
+
+**设计**（不改 schema，不改触发器契约）
+1. 平文与字符段在封口时写一次
+   - 块格式（SQLite）的检查点不再写这两列：第一个检查点把 `context_chars_json` 置为 NULL（每步一次，读方本就把 NULL 当作没有字符段），作为"平文欠着封口"的持久标记。
+   - 封口时补写：`patchStepMeta`（`updateEnvelope` 的 sealed 路径）、停止后保留的半截消息（`sealStepBlocks`）都走 `sealEnvelopeNow`，先按块行拼出的正文写 `content_text` 和 `context_chars_json`，再刷新上下文字符缓存。其它测量正文却不写平文的写入（半截消息清理、封口后的工具重排）遇到标记时顺带写上平文。
+   - 兜底：清扫发现某条消息 30 秒没有检查点仍欠着，就补写；启动恢复在把 `open` 块标成中断之前，对仍有 `open` 块的消息和仍 `running` 的 run 的最后一条 assistant 消息补写。
+   - 旧格式与 PG 保持每个检查点写两列。
+   - 读方核对：解码器只在没有文本元素时才用 `content_text`（无位置，不产生块行），所以块行与模型历史不受影响；搜索、平文预览、上下文字符统计在步骤进行中滞后到封口（§5.2 本来的意图）。
+2. 只同步最后一个块（`syncTail`）
+   - 检查点只改了信封最后一项（追加一项，或改写最后一个块里的项）时，写入者把改写前读到的正文交给同步（`previous`）。前面每个块的元素引用、codec key、元素数都不变，完整同步对它们的结论必然是"原行不变"；于是只对最后一个块切分、读它涉及的工具记录、序列化并写这一行（新块插入，旧块按原 id 更新）。
+   - 只在块行确定就是 `previous` 时走：信封只存块行、事务开始时不在同步队列里（否则账本或正文可能有别人的改动）、没有退役行、不在保留期标记下；块行的数量、序号、kind、`wire_id` 与前面输出/推理块的 phase 都要对得上。任一条件不满足就回到完整同步。
+   - 两次切分仍是整条正文的切分（key 计数依赖前文），但省掉了全部 payload 的序列化、块行 payload 的读取与解析、LCS 匹配。
+3. 原地封口：流式同步与 sealed 同步的规划只差一处——`completed: false` 的输出/推理项从 `open` 变为 `aborted`。块行确定是当前的（同上条件，且调用方没改块派生自的列）时，封口就是一条 `UPDATE … WHERE phase = 'open' AND kind IN ('output','reasoning')`，revision、`completed_at`、索引排队与完整同步相同。
+4. 推理翻译按块补丁（`patchReasoningState`）：按元素 id 在 payload 里 `instr` 找到所在块行，只改这一项的 `state`、`byte_size`，信封只动 `state_revision` 与 `body_bytes`。只有阅读字段变化时才走；否则回到 `patchEnvelopeState`。
+
+**验证**：`narrator-block-sync-tail.test.ts` 把同一串录制的检查点（含中间插入、改写前面的块、账本外部写入后的检查点）在捷径开、关两种情况下各跑一遍，逐行比对块行、附件、账本绑定与信封列；并在每个检查点后对捷径写出的行再跑一次完整同步，要求不变。
+
+**取舍**：步骤进行中，搜索、平文预览和上下文字符统计看不到这一步的新文字，封口后一次补齐；进程崩溃时若某步既没有 `open` 块、又不在 `running` 的 run 里，它的平文要等下次被写入或封口才补（只影响搜索与统计，不影响模型历史）。
 
 ## 12. 风险与成本
 

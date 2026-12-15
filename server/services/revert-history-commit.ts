@@ -907,7 +907,8 @@ export class RevertHistoryCommitService {
 				content_json: rewritten.body,
 				content_text: rewritten.text,
 				context_chars_json: rewritten.contextCharsJson,
-				// The column holds the rewritten body again; the sync queue rebuilds the rows.
+				// The column holds the rewritten body again; the sync queue rebuilds the rows
+				// and, with rows-only writes on, drops the column again (syncQueuedEnvelope).
 				...(stored.message.includes("body_rows_only") ? { body_rows_only: 0 } : {}),
 				...(invalidBoundary ? { tree_hash_after: null, snapshot_commit_sha: null } : {}),
 			};

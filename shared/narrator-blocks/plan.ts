@@ -161,14 +161,14 @@ export function blockAssets(
 }
 
 /**
- * The rows an envelope's content and adopted ledger call for, in ordinal order, with the
- * envelope's `body_bytes` (the sum of their stored sizes).
+ * The blocks an envelope's content and adopted ledger split into, with each call's stored
+ * result, before any of them is serialized: what `planEnvelopeBlocks` plans, block by block.
  */
-export function planEnvelopeBlocks(
+export function splitPlannedEnvelope(
 	envelope: PlanEnvelope,
 	ledger: readonly PlanLedgerRow[],
 	options: { streaming?: boolean } = {},
-): { blocks: PlannedBlock[]; bodyBytes: number } {
+): { drafts: BlockDraft[]; outputs: ReadonlyMap<string, unknown> } {
 	const outputs = new Map(ledger.map((call) => [call.toolUseId, parseStored(call.outputJson)]));
 	const drafts = splitEnvelope(
 		{
@@ -183,20 +183,38 @@ export function planEnvelopeBlocks(
 		},
 		{ streaming: options.streaming },
 	).blocks;
+	return { drafts, outputs };
+}
+
+/** One block as stored: its draft serialized, sized and counted. */
+export function planBlock(draft: BlockDraft, outputs: ReadonlyMap<string, unknown>): PlannedBlock {
+	const payload = JSON.stringify(draft.payload);
+	const state = draft.state === null ? null : JSON.stringify(draft.state);
+	return {
+		draft,
+		payload,
+		state,
+		modelChars: modelChars(draft.canonical),
+		byteSize: utf8Bytes(payload) + utf8Bytes(state ?? "") + utf8Bytes(draft.modelText ?? ""),
+		output: draft.wireId ? outputs.get(draft.wireId) : undefined,
+	};
+}
+
+/**
+ * The rows an envelope's content and adopted ledger call for, in ordinal order, with the
+ * envelope's `body_bytes` (the sum of their stored sizes).
+ */
+export function planEnvelopeBlocks(
+	envelope: PlanEnvelope,
+	ledger: readonly PlanLedgerRow[],
+	options: { streaming?: boolean } = {},
+): { blocks: PlannedBlock[]; bodyBytes: number } {
+	const { drafts, outputs } = splitPlannedEnvelope(envelope, ledger, options);
 	let bodyBytes = 0;
 	const blocks = drafts.map((draft) => {
-		const payload = JSON.stringify(draft.payload);
-		const state = draft.state === null ? null : JSON.stringify(draft.state);
-		const byteSize = utf8Bytes(payload) + utf8Bytes(state ?? "") + utf8Bytes(draft.modelText ?? "");
-		bodyBytes += byteSize;
-		return {
-			draft,
-			payload,
-			state,
-			modelChars: modelChars(draft.canonical),
-			byteSize,
-			output: draft.wireId ? outputs.get(draft.wireId) : undefined,
-		};
+		const block = planBlock(draft, outputs);
+		bodyBytes += block.byteSize;
+		return block;
 	});
 	return { blocks, bodyBytes };
 }
