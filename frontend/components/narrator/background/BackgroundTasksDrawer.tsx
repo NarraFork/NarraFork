@@ -76,7 +76,13 @@ import {
 	watchTargetKey,
 } from "./background-task-filter";
 import { finishedTaskEndedAt, mergeFinishedEntries } from "./background-task-finish-order";
-import { MessageTasksSection } from "./MessageTasksSection";
+import {
+	MessageTaskChip,
+	MessageTaskDetails,
+	OtherMessageTasksSection,
+} from "./MessageTasksSection";
+import { groupMessageTasks, matchesMessageTaskQuery } from "./message-task-groups";
+import { useAgentMessageTasks } from "./useAgentMessageTasks";
 import { useAskInPassingSessions } from "./useAskInPassingSessions";
 import { useBackgroundTaskList } from "./useBackgroundTaskList";
 import { WatchAttachment, WatchTaskRow, type WatchTaskRowTask } from "./WatchTaskRow";
@@ -86,6 +92,8 @@ const TAIL_POLL_INTERVAL_MS = 1_500;
 
 const KIND_FILTER_STORAGE_KEY = "narrafork.backgroundTasks.kinds";
 const FINISHED_COLLAPSED_STORAGE_KEY = "narrafork.backgroundTasks.finishedCollapsed";
+const OTHER_MESSAGE_TASKS_COLLAPSED_STORAGE_KEY =
+	"narrafork.backgroundTasks.otherMessageTasksCollapsed";
 
 const KIND_FILTER_ICONS: Record<BackgroundTaskKindFilter, typeof IconRobot> = {
 	agent: IconRobot,
@@ -436,6 +444,12 @@ export function BackgroundTasksPanel({
 	// session when the user hides bash rows would make the list flicker for no
 	// reason they could predict.
 	const askInPassing = useAskInPassingSessions(narratorId, backgroundTasksSupported);
+	// Message tasks (`Send({task})`) are not processes. Each one rides on the row
+	// of the subagent it went to or came from; the rest share one folded section.
+	const messageTasks = useAgentMessageTasks(narratorId, backgroundTasksSupported);
+	const [expandedMessageTaskRows, setExpandedMessageTaskRows] = useState<ReadonlySet<string>>(
+		() => new Set(),
+	);
 	const openAskInPassing = useOpenAskInPassingNarrator();
 
 	// Kind toggles and the finished section's collapse are remembered per device.
@@ -451,6 +465,11 @@ export function BackgroundTasksPanel({
 	const [finishedCollapsed, setFinishedCollapsed] = useLocalStorage<boolean>({
 		key: FINISHED_COLLAPSED_STORAGE_KEY,
 		defaultValue: false,
+		getInitialValueInEffect: false,
+	});
+	const [otherMessageTasksCollapsed, setOtherMessageTasksCollapsed] = useLocalStorage<boolean>({
+		key: OTHER_MESSAGE_TASKS_COLLAPSED_STORAGE_KEY,
+		defaultValue: true,
 		getInitialValueInEffect: false,
 	});
 	const [query, setQuery] = useState("");
@@ -474,11 +493,28 @@ export function BackgroundTasksPanel({
 		[sections.finished, archivedAskInPassing],
 	);
 	const finishedTruncated = hasNextPage || askInPassing.archivedTruncated;
+	// Grouped against every loaded agent row, not only the filtered ones: a task
+	// whose row the filters hide is hidden with it rather than moved elsewhere.
+	const messageTaskGroups = useMemo(() => {
+		const agentSessionIds = new Set<string>();
+		for (const task of tasks) {
+			if (task.type === "agent" && task.subagentNarratorId && !isWatchTask(task)) {
+				agentSessionIds.add(task.subagentNarratorId);
+			}
+		}
+		return groupMessageTasks(messageTasks.tasks, agentSessionIds);
+	}, [tasks, messageTasks.tasks]);
+	const otherMessageTasks = useMemo(
+		() => messageTaskGroups.other.filter((task) => matchesMessageTaskQuery(task, query)),
+		[messageTaskGroups.other, query],
+	);
 	const nothingAtAll =
 		tasks.length === 0 &&
 		!hasNextPage &&
 		askInPassing.active.length === 0 &&
-		askInPassing.archived.length === 0;
+		askInPassing.archived.length === 0 &&
+		messageTasks.tasks.length === 0 &&
+		!messageTasks.isError;
 	const allTasks = useMemo(() => [...sections.running, ...sections.finished], [sections]);
 	// Watches show on the row they observe even while the Watch filter hides their own rows.
 	const watchesByTarget = useMemo(
@@ -540,6 +576,20 @@ export function BackgroundTasksPanel({
 			return next;
 		});
 	}, []);
+
+	const handleToggleMessageTasks = useCallback((taskId: string) => {
+		setExpandedMessageTaskRows((current) => {
+			const next = new Set(current);
+			if (next.has(taskId)) next.delete(taskId);
+			else next.add(taskId);
+			return next;
+		});
+	}, []);
+
+	const handleLoadOlder = useCallback(() => {
+		if (hasNextPage) fetchNextPage();
+		if (messageTasks.hasNextPage) messageTasks.fetchNextPage();
+	}, [hasNextPage, fetchNextPage, messageTasks]);
 
 	const handleCancel = useCallback(
 		async (taskId: string) => {
@@ -615,6 +665,11 @@ export function BackgroundTasksPanel({
 			task.kind === "agent" && task.subagentNarratorId && isActive
 				? (agentActivity.get(task.subagentNarratorId)?.tools ?? [])
 				: [];
+		const rowMessageTasks =
+			task.kind === "agent" && task.subagentNarratorId
+				? (messageTaskGroups.byAgent.get(task.subagentNarratorId) ?? [])
+				: [];
+		const messageTasksExpanded = expandedMessageTaskRows.has(task.id);
 		const Icon =
 			task.kind === "bash" ? IconTerminal2 : task.kind === "transfer" ? IconTransfer : IconRobot;
 		return (
@@ -728,6 +783,18 @@ export function BackgroundTasksPanel({
 						))}
 					</Stack>
 				)}
+				{rowMessageTasks.length > 0 && (
+					<Box mt={4} data-agent-message-tasks>
+						<MessageTaskChip
+							tasks={rowMessageTasks}
+							expanded={messageTasksExpanded}
+							onToggle={() => handleToggleMessageTasks(task.id)}
+						/>
+						<Collapse expanded={messageTasksExpanded} keepMounted={false}>
+							<MessageTaskDetails tasks={rowMessageTasks} showPeer={false} />
+						</Collapse>
+					</Box>
+				)}
 				<WatchAttachment watches={watches} />
 				{/* Always shown while it exists — a transfer's bar is the row's whole
 					    point, and it must not be hidden behind expanding the row. */}
@@ -777,7 +844,6 @@ export function BackgroundTasksPanel({
 						}}
 					/>
 				)}
-				<MessageTasksSection key={narratorId} narratorId={narratorId} />
 				<Group gap={6} wrap="nowrap" data-background-task-filters>
 					<TextInput
 						size="xs"
@@ -861,6 +927,15 @@ export function BackgroundTasksPanel({
 								)}
 							</>
 						)}
+						<OtherMessageTasksSection
+							tasks={otherMessageTasks}
+							isError={messageTasks.isError}
+							collapsed={otherMessageTasksCollapsed}
+							onToggleCollapsed={() => setOtherMessageTasksCollapsed(!otherMessageTasksCollapsed)}
+							hasNextPage={messageTasks.hasNextPage}
+							isFetchingNextPage={messageTasks.isFetchingNextPage}
+							onLoadOlder={messageTasks.fetchNextPage}
+						/>
 						<Divider
 							labelPosition="left"
 							data-task-section="finished"
@@ -910,12 +985,12 @@ export function BackgroundTasksPanel({
 								{/* Explicit control rather than scroll-driven auto-paging: older
 								    tasks are history, and a user scrolling to read one row should
 								    not pull in pages they did not ask for. */}
-								{hasNextPage && (
+								{(hasNextPage || messageTasks.hasNextPage) && (
 									<Button
 										variant="subtle"
 										size="xs"
-										onClick={fetchNextPage}
-										loading={isFetchingNextPage}
+										onClick={handleLoadOlder}
+										loading={isFetchingNextPage || messageTasks.isFetchingNextPage}
 										fullWidth
 									>
 										{t("backgroundTasks.loadOlder")}

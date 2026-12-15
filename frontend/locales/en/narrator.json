@@ -2305,13 +2305,21 @@
 		"tryAgain": "Check your input and try again."
 	},
 	"messageTasks": {
-		"title": "Message tasks",
 		"sourceId": "Source message ID",
 		"from": "From {{peer}}",
 		"to": "To {{peer}}",
+		"assigned": "Task sent to it",
+		"assignedBy": "Task it sent",
 		"open": "Awaiting receipt",
 		"resolved": "Receipt recorded",
-		"latest": "Back to latest",
+		"chipOpen_one": "{{count}} task awaiting receipt",
+		"chipOpen_other": "{{count}} tasks awaiting receipt",
+		"chipResolved_one": "Task receipt recorded",
+		"chipResolved_other": "{{count}} task receipts recorded",
+		"otherSection_one": "Other message tasks · {{count}}",
+		"otherSection_other": "Other message tasks · {{count}}",
+		"openCount_one": "{{count}} awaiting",
+		"openCount_other": "{{count}} awaiting",
 		"older": "Older message tasks",
 		"error": "Couldn't load message tasks"
 	},

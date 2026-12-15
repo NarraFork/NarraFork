@@ -2302,13 +2302,21 @@
 		"tryAgain": "请检查输入后重试。"
 	},
 	"messageTasks": {
-		"title": "消息任务",
 		"sourceId": "源消息 ID",
 		"from": "来自 {{peer}}",
 		"to": "发给 {{peer}}",
+		"assigned": "派给它的任务",
+		"assignedBy": "它派来的任务",
 		"open": "待回单",
 		"resolved": "已回单",
-		"latest": "返回最新任务",
+		"chipOpen_one": "{{count}} 个任务待回单",
+		"chipOpen_other": "{{count}} 个任务待回单",
+		"chipResolved_one": "任务已回单",
+		"chipResolved_other": "{{count}} 个任务已回单",
+		"otherSection_one": "其他消息任务 · {{count}}",
+		"otherSection_other": "其他消息任务 · {{count}}",
+		"openCount_one": "{{count}} 待回单",
+		"openCount_other": "{{count}} 待回单",
 		"older": "更早的消息任务",
 		"error": "无法读取消息任务"
 	},

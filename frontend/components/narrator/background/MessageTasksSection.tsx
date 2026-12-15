@@ -1,103 +1,228 @@
-import { REMOTE_BUILD } from "@frontend/lib/build-target";
-import { Badge, Button, Code, Divider, Group, Stack, Text } from "@mantine/core";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import {
+	Badge,
+	Box,
+	Button,
+	Code,
+	Collapse,
+	Group,
+	Stack,
+	Text,
+	UnstyledButton,
+} from "@mantine/core";
+import type { AgentMessageTaskSummary } from "@shared/agent-message-tasks";
+import { IconChevronDown, IconChevronRight, IconMail } from "@tabler/icons-react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { api } from "../../../lib/api";
-import { narratorWSManager } from "../../../lib/narrator-ws-manager";
+import { ContentViewer } from "../content/ContentViewer";
+import { countOpenMessageTasks, messageTaskHeadline } from "./message-task-groups";
 
-/** Separate from background processes: a message receipt is not process completion. */
-export function MessageTasksSection({ narratorId }: { narratorId: string }) {
+/**
+ * Receipt state of a subagent's message tasks, shown on its row. The row header
+ * opens the session, so the assignment text toggles from here instead.
+ */
+export function MessageTaskChip({
+	tasks,
+	expanded,
+	onToggle,
+}: {
+	tasks: readonly AgentMessageTaskSummary[];
+	expanded: boolean;
+	onToggle: () => void;
+}) {
 	const { t } = useTranslation("narrator");
-	const [cursor, setCursor] = useState<string | null>(null);
-	const client = useQueryClient();
-	const page = useQuery({
-		queryKey: ["agent-message-tasks", narratorId, cursor],
-		queryFn: ({ signal }) => api.listAgentMessageTasks(narratorId, cursor, signal),
-		enabled: !REMOTE_BUILD,
-		refetchOnMount: "always",
-		gcTime: 30_000,
-	});
-	useEffect(() => {
-		if (REMOTE_BUILD) return;
-		const queryKey = ["agent-message-tasks", narratorId];
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		let disposed = false;
-		// The enclosing background panel already holds a scoped list subscription.
-		// Coalesce mailbox bursts, invalidate all pages, and only refetch visible ones.
-		const changed = () => {
-			if (timer !== undefined) return;
-			timer = setTimeout(async () => {
-				timer = undefined;
-				await client.cancelQueries({ queryKey });
-				if (!disposed) void client.invalidateQueries({ queryKey });
-			}, 100);
-		};
-		const handle = narratorWSManager.addListener(
-			{ narratorIds: [narratorId], types: ["agent_inbox_changed"] },
-			changed,
-		);
-		const offConnection = narratorWSManager.onConnectionChange((connected) => {
-			if (connected) changed();
-		});
-		const offRecovery = narratorWSManager.onControlPlaneRecovery(changed);
-		return () => {
-			disposed = true;
-			clearTimeout(timer);
-			narratorWSManager.removeListener(handle);
-			offConnection();
-			offRecovery();
-		};
-	}, [client, narratorId]);
-	const data = page.data;
-	if (!page.isError && !cursor && !data?.tasks.length) return null;
+	const open = countOpenMessageTasks(tasks);
+	const label =
+		open > 0
+			? t("messageTasks.chipOpen", { count: open })
+			: t("messageTasks.chipResolved", { count: tasks.length });
+	const Chevron = expanded ? IconChevronDown : IconChevronRight;
 	return (
-		<Stack gap="xs" data-message-tasks style={{ overflowWrap: "anywhere" }}>
-			<Divider label={t("messageTasks.title")} labelPosition="left" />
-			{page.isError ? (
-				<Text size="sm" c="red">
-					{t("messageTasks.error")}
-				</Text>
-			) : (
-				data?.tasks.map((task) => (
-					<Stack key={task.sourceMessageId} gap={2}>
-						<Group gap="xs">
-							<Text size="xs" fw={600}>
-								{t(task.direction === "received" ? "messageTasks.from" : "messageTasks.to", {
-									peer: task.peerId,
-								})}
+		<UnstyledButton
+			onClick={(event) => {
+				event.stopPropagation();
+				onToggle();
+			}}
+			aria-expanded={expanded}
+			data-message-task-chip
+		>
+			<Badge
+				size="xs"
+				variant="light"
+				color={open > 0 ? "yellow" : "green"}
+				leftSection={<IconMail size={10} />}
+				rightSection={<Chevron size={10} />}
+				style={{ cursor: "pointer", textTransform: "none" }}
+			>
+				{label}
+			</Badge>
+		</UnstyledButton>
+	);
+}
+
+/** Assignment text in a bounded viewer, receipt state, and the stable source ID. */
+export function MessageTaskDetails({
+	tasks,
+	showPeer,
+}: {
+	tasks: readonly AgentMessageTaskSummary[];
+	/** On a subagent row the peer is the row itself; elsewhere it must be named. */
+	showPeer: boolean;
+}) {
+	const { t } = useTranslation("narrator");
+	return (
+		<Stack gap={8} mt={6} data-message-task-details>
+			{tasks.map((task) => {
+				const label = showPeer
+					? t(task.direction === "received" ? "messageTasks.from" : "messageTasks.to", {
+							peer: task.peerId,
+						})
+					: t(task.direction === "received" ? "messageTasks.assignedBy" : "messageTasks.assigned");
+				return (
+					<Stack key={task.sourceMessageId} gap={2} data-message-task={task.sourceMessageId}>
+						<Group gap={6} wrap="nowrap">
+							<Text size="xs" c="dimmed" fw={600} truncate>
+								{label}
 							</Text>
-							<Badge size="xs" color={task.receiptMessageId ? "green" : "yellow"}>
+							<Badge
+								size="xs"
+								variant="light"
+								color={task.receiptMessageId ? "green" : "yellow"}
+								style={{ flexShrink: 0, textTransform: "none" }}
+							>
 								{t(task.receiptMessageId ? "messageTasks.resolved" : "messageTasks.open")}
 							</Badge>
 						</Group>
-						<Text size="sm" style={{ whiteSpace: "pre-wrap" }}>
-							{task.text}
-						</Text>
-						<Text size="xs" c="dimmed">
-							{task.direction === "received" && !task.receiptMessageId ? (
-								<Code>{`Send({resolve: ${JSON.stringify(task.sourceMessageId)}, message: "…"})`}</Code>
-							) : (
-								<>
-									{t("messageTasks.sourceId")}: <Code>{task.sourceMessageId}</Code>
-								</>
-							)}
+						<ContentViewer
+							bodyId={`message-task:${task.sourceMessageId}`}
+							content={task.text}
+							title={label}
+							markdown
+							contentType="markdown"
+							truncated={task.textTruncated}
+							style={{ maxHeight: 120, overflow: "auto", fontSize: 12 }}
+						/>
+						<Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>
+							{t("messageTasks.sourceId")}: <Code>{task.sourceMessageId}</Code>
 						</Text>
 					</Stack>
-				))
+				);
+			})}
+		</Stack>
+	);
+}
+
+function OtherMessageTaskRow({ task }: { task: AgentMessageTaskSummary }) {
+	const { t } = useTranslation("narrator");
+	const [open, setOpen] = useState(false);
+	const Chevron = open ? IconChevronDown : IconChevronRight;
+	return (
+		<Box
+			px="xs"
+			py={6}
+			style={{
+				border: "1px solid var(--mantine-color-default-border)",
+				borderRadius: "var(--mantine-radius-sm)",
+			}}
+			data-other-message-task={task.sourceMessageId}
+		>
+			<UnstyledButton
+				onClick={() => setOpen(!open)}
+				aria-expanded={open}
+				style={{ display: "flex", alignItems: "center", gap: 6, width: "100%", minWidth: 0 }}
+			>
+				<Chevron size={12} style={{ flexShrink: 0 }} />
+				<Text size="xs" fw={600} truncate style={{ flexShrink: 0, maxWidth: "40%" }}>
+					{t(task.direction === "received" ? "messageTasks.from" : "messageTasks.to", {
+						peer: task.peerId,
+					})}
+				</Text>
+				<Text size="xs" c="dimmed" truncate style={{ flex: 1, minWidth: 0 }}>
+					{messageTaskHeadline(task.text)}
+				</Text>
+				<Badge
+					size="xs"
+					variant="light"
+					color={task.receiptMessageId ? "green" : "yellow"}
+					style={{ flexShrink: 0, textTransform: "none" }}
+				>
+					{t(task.receiptMessageId ? "messageTasks.resolved" : "messageTasks.open")}
+				</Badge>
+			</UnstyledButton>
+			<Collapse expanded={open} keepMounted={false}>
+				<MessageTaskDetails tasks={[task]} showPeer={false} />
+			</Collapse>
+		</Box>
+	);
+}
+
+/**
+ * Message tasks with no subagent row in the panel: work from the parent or a
+ * sibling, or for a subagent whose row is not loaded. Collapsed by default, the
+ * header keeps the count still awaiting a receipt in view.
+ */
+export function OtherMessageTasksSection({
+	tasks,
+	isError,
+	collapsed,
+	onToggleCollapsed,
+	hasNextPage,
+	isFetchingNextPage,
+	onLoadOlder,
+}: {
+	tasks: readonly AgentMessageTaskSummary[];
+	isError: boolean;
+	collapsed: boolean;
+	onToggleCollapsed: () => void;
+	hasNextPage: boolean;
+	isFetchingNextPage: boolean;
+	onLoadOlder: () => void;
+}) {
+	const { t } = useTranslation("narrator");
+	if (!tasks.length && !isError) return null;
+	const open = countOpenMessageTasks(tasks);
+	return (
+		<Stack gap={6} data-message-tasks>
+			<UnstyledButton
+				onClick={onToggleCollapsed}
+				aria-expanded={!collapsed}
+				data-message-tasks-toggle
+			>
+				<Group gap={6} wrap="nowrap">
+					{collapsed ? <IconChevronRight size={12} /> : <IconChevronDown size={12} />}
+					<IconMail size={12} />
+					<Text size="xs" c="dimmed" fw={600}>
+						{t("messageTasks.otherSection", { count: tasks.length })}
+					</Text>
+					{open > 0 && (
+						<Badge size="xs" variant="light" color="yellow" style={{ textTransform: "none" }}>
+							{t("messageTasks.openCount", { count: open })}
+						</Badge>
+					)}
+				</Group>
+			</UnstyledButton>
+			{isError && (
+				<Text size="xs" c="red">
+					{t("messageTasks.error")}
+				</Text>
 			)}
-			<Group gap="xs">
-				{cursor && (
-					<Button size="compact-xs" variant="subtle" onClick={() => setCursor(null)}>
-						{t("messageTasks.latest")}
-					</Button>
-				)}
-				{!page.isError && data?.nextCursor && (
-					<Button size="compact-xs" variant="subtle" onClick={() => setCursor(data.nextCursor)}>
-						{t("messageTasks.older")}
-					</Button>
-				)}
-			</Group>
+			<Collapse expanded={!collapsed} keepMounted={false}>
+				<Stack gap={6}>
+					{tasks.map((task) => (
+						<OtherMessageTaskRow key={task.sourceMessageId} task={task} />
+					))}
+					{hasNextPage && (
+						<Button
+							size="compact-xs"
+							variant="subtle"
+							onClick={onLoadOlder}
+							data-message-tasks-older
+							loading={isFetchingNextPage}
+						>
+							{t("messageTasks.older")}
+						</Button>
+					)}
+				</Stack>
+			</Collapse>
 		</Stack>
 	);
 }

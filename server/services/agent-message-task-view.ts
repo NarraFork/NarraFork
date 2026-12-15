@@ -72,6 +72,7 @@ async function readView(
 				chars.length > previewChars
 					? `${chars.slice(0, previewChars).join("")}…`
 					: String(row.preview),
+			textTruncated: chars.length > previewChars,
 		};
 	});
 }

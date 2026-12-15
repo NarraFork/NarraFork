@@ -71,7 +71,12 @@ const stubs: Record<string, string> = {
 		export const api = {
 			cancelBackgroundTask: async (_parent, id) => window.backgroundTaskFixture.cancelled.push(id),
 			getBackgroundTaskOutputTail: async (_narratorId, taskId) => ({tail:(window.backgroundTaskFixture.tasks.find((task)=>task.id===taskId) ?? window.backgroundTaskFixture.tasks[0]).output,live:true,truncated:false}),
-			listAgentMessageTasks: async (_id, cursor) => ({tasks:cursor ? [] : [{sourceMessageId:'request-123',direction:'received',peerId:'sender-123',text:'Check the fixtures',receiptMessageId:window.fixtureReceipt ?? null,createdAt:'2026-01-01T00:00:00.000Z'}],nextCursor:cursor ? null : 'older'}),
+			listAgentMessageTasks: async (_id, cursor) => {
+				const f = window.messageTaskFixture;
+				if (!f) return {tasks:[],nextCursor:null};
+				f.reads.push(cursor);
+				return cursor ? {tasks:f.older.map((t)=>({...t})),nextCursor:null} : {tasks:f.latest.map((t)=>({...t})),nextCursor:f.older.length ? 'older' : null};
+			},
 			createBackgroundTask: (id, data) => create('task', id, data),
 			createBrowserSession: (id, data) => create('browser', id, data),
 			listBrowserSessions: async () => { window.backgroundTaskFixture.browserReads++; return []; },
@@ -277,39 +282,159 @@ test("narrow headers retain expand, inspect, cancel, output interaction and suba
 	}
 }, 15_000);
 
-test("message tasks expose the stable resolve ID and update a receipt on a mailbox hint", async () => {
+type MessageTaskFixtureWindow = Window & {
+	messageTaskFixture?: {
+		latest: Record<string, unknown>[];
+		older: Record<string, unknown>[];
+		reads: (string | null)[];
+	};
+	messageTaskListener?: () => void;
+};
+
+test("message tasks ride on their subagent row; the rest fold into one section below running work", async () => {
 	if (!browser || !server) throw new Error("Fixture unavailable");
 	const page = await browser.newPage();
+	const errors: string[] = [];
+	page.on("pageerror", (error) => errors.push(String(error)));
 	try {
 		await page.goto(server.url.origin, { waitUntil: "networkidle0" });
 		await page.waitForFunction(() => !!(window as unknown as FixtureWindow).fixture);
-		await start(page, "en", 420, true);
-		await page.waitForSelector("[data-message-tasks] code");
-		const content = () => page.$eval("[data-message-tasks]", (node) => node.textContent);
-		expect(await content()).toContain("Awaiting receipt");
-		expect(await content()).toContain("From sender-123");
-		expect(await content()).toContain("Check the fixtures");
-		expect(await content()).toContain('Send({resolve: "request-123", message: "…"})');
 		await page.evaluate(() => {
-			const fixture = window as Window & {
-				fixtureReceipt?: string;
-				messageTaskListener?: () => void;
+			localStorage.clear();
+			const base = { createdAt: "2026-01-01T00:00:00.000Z", textTruncated: false };
+			(window as MessageTaskFixtureWindow).messageTaskFixture = {
+				latest: [
+					{
+						...base,
+						sourceMessageId: "to-child-open",
+						direction: "sent",
+						peerId: "child",
+						text: "Port the parser\nKeep the old fixtures",
+						receiptMessageId: null,
+					},
+					{
+						...base,
+						sourceMessageId: "from-parent",
+						direction: "received",
+						peerId: "sender-123",
+						text: "\nCheck the fixtures\nThen report back",
+						receiptMessageId: null,
+					},
+					{
+						...base,
+						sourceMessageId: "to-child-done",
+						direction: "sent",
+						peerId: "child",
+						text: "Read the spec",
+						receiptMessageId: "receipt-1",
+					},
+				],
+				older: [
+					{
+						...base,
+						sourceMessageId: "to-sibling",
+						direction: "sent",
+						peerId: "sibling-9",
+						text: "Old sibling work",
+						receiptMessageId: "receipt-0",
+					},
+				],
+				reads: [],
 			};
-			fixture.fixtureReceipt = "receipt-456";
-			fixture.messageTaskListener?.();
+		});
+		await start(page, "en", 420, true);
+		await page.waitForSelector("[data-message-task-chip]");
+
+		// The subagent's two tasks are one chip on its row, folded.
+		const agentRow = '[data-background-task="agent"]';
+		expect(await page.$$("[data-message-task-chip]")).toHaveLength(1);
+		expect(await page.$eval(`${agentRow} [data-message-task-chip]`, (n) => n.textContent)).toBe(
+			"1 task awaiting receipt",
+		);
+		expect(await page.$(`${agentRow} [data-message-task-details]`)).toBeNull();
+
+		// The chip unfolds the assignments without opening the subagent session.
+		await page.click(`${agentRow} [data-message-task-chip]`);
+		await settle(page);
+		expect(await page.evaluate(() => window.backgroundTaskFixture.opened)).toEqual([]);
+		const details = await page.$eval(
+			`${agentRow} [data-message-task-details]`,
+			(n) => n.textContent,
+		);
+		expect(details).toContain("Task sent to it");
+		expect(details).toContain("Port the parser");
+		expect(details).toContain("Read the spec");
+		expect(details).toContain("to-child-open");
+		expect(details).not.toContain("Send({resolve");
+
+		// Everything else sits after the running rows, folded, with its open count.
+		const order = await page.$$eval(
+			"#surface [data-task-section], #surface [data-message-tasks]",
+			(nodes) =>
+				nodes.map((n) =>
+					n.hasAttribute("data-message-tasks") ? "other" : n.getAttribute("data-task-section"),
+				),
+		);
+		expect(order).toEqual(["running", "other", "finished"]);
+		const header = () =>
+			page.$eval("[data-message-tasks-toggle]", (n) => ({
+				text: n.textContent,
+				expanded: n.getAttribute("aria-expanded"),
+			}));
+		expect(await header()).toEqual({
+			text: "Other message tasks · 11 awaiting",
+			expanded: "false",
+		});
+		expect(await page.$("[data-other-message-task]")).toBeNull();
+		await page.click("[data-message-tasks-toggle]");
+		await settle(page);
+		const otherRow = '[data-other-message-task="from-parent"]';
+		const rowText = await page.$eval(otherRow, (n) => n.textContent);
+		expect(rowText).toContain("From sender-123");
+		expect(rowText).toContain("Check the fixtures");
+		expect(rowText).not.toContain("Then report back");
+		await page.click(`${otherRow} button`);
+		await settle(page);
+		expect(await page.$eval(otherRow, (n) => n.textContent)).toContain("Then report back");
+
+		// A mailbox hint refetches; receipts update in place on both surfaces.
+		await page.evaluate(() => {
+			const fixture = (window as MessageTaskFixtureWindow).messageTaskFixture;
+			for (const task of fixture?.latest ?? []) {
+				if (task.receiptMessageId === null) task.receiptMessageId = "receipt-new";
+			}
+			(window as MessageTaskFixtureWindow).messageTaskListener?.();
 		});
 		await page.waitForFunction(() =>
-			document.querySelector("[data-message-tasks]")?.textContent?.includes("Receipt recorded"),
+			document
+				.querySelector("[data-message-task-chip]")
+				?.textContent?.includes("2 task receipts recorded"),
 		);
-		await page.click("[data-message-tasks] button");
-		await page.waitForFunction(() =>
-			document.querySelector("[data-message-tasks]")?.textContent?.includes("Back to latest"),
-		);
-		expect(await content()).not.toContain("request-123");
+		expect((await header()).text).toBe("Other message tasks · 1");
+
+		// Older pages come in through the section's own button.
+		await page.click("[data-message-tasks-older]");
+		await page.waitForSelector('[data-other-message-task="to-sibling"]');
+		expect((await header()).text).toBe("Other message tasks · 2");
+
+		// The search box narrows the other section too.
+		await page.type("[data-background-task-search]", "sibling");
+		await settle(page);
+		expect(await page.$$eval("[data-other-message-task]", (nodes) => nodes.length)).toBe(1);
+
+		// The fold is remembered.
+		await start(page, "en", 420, true);
+		await page.waitForSelector("[data-message-tasks-toggle]");
+		expect((await header()).expanded).toBe("true");
+		expect(errors).toEqual([]);
 	} finally {
+		await page.evaluate(() => {
+			localStorage.clear();
+			(window as MessageTaskFixtureWindow).messageTaskFixture = undefined;
+		});
 		await page.close();
 	}
-}, 15_000);
+}, 20_000);
 
 test("running and finished sections, icon kind filters, search, remembered collapse, and watches", async () => {
 	if (!browser || !server) throw new Error("Fixture unavailable");
