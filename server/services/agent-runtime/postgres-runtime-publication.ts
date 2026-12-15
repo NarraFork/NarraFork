@@ -473,6 +473,34 @@ export interface PgRecoverStaleTaskInput {
 	} | null;
 }
 
+const ALL_OUTBOX_EVENTS = [
+	"started",
+	"completed",
+	"failed",
+	"timed_out",
+	"cancelled",
+	"terminal",
+] as const;
+/**
+ * Outbox rows of one run and event, through `idx_runtime_outbox_event` — the same rows a
+ * `dedupe_key` lookup finds (every write keeps dedupe_key = publicationDedupeKey of the row's
+ * five columns), but `dedupe_key` has no index and the outbox is never pruned.
+ */
+function outboxEventWhere(
+	run: PublicationRun,
+	eventKinds: ReadonlyArray<PublicationEvent | "terminal">,
+) {
+	return and(
+		eq(outbox.producerKind, run.producerKind),
+		eq(outbox.taskId, run.taskId),
+		eq(outbox.logicalRunId, run.logicalRunId),
+		eq(outbox.recipientId, run.recipientId),
+		eventKinds.length === 1
+			? eq(outbox.eventKind, eventKinds[0])
+			: inArray(outbox.eventKind, [...eventKinds]),
+	);
+}
+
 /**
  * A run can publish a terminal only while its reserved slot still exists. A resumed run that
  * ended without delivering releases that reservation, so nothing can commit its terminal
@@ -626,7 +654,7 @@ export function createPostgresRuntimePublication(
 		const source = await tx
 			.select({ resultRef: outbox.resultRef })
 			.from(outbox)
-			.where(eq(outbox.dedupeKey, publicationDedupeKey(run, "terminal")))
+			.where(outboxEventWhere(run, ["terminal"]))
 			.limit(1);
 		const consumed = await tx
 			.select({ sourceResultRef: consumptions.sourceResultRef })
@@ -1161,12 +1189,7 @@ export function createPostgresRuntimePublication(
 						.set({
 							resultRef: `source_after:${topSeq}`,
 						})
-						.where(
-							and(
-								eq(outbox.dedupeKey, publicationDedupeKey(publication, "terminal")),
-								eq(outbox.state, "reserved"),
-							),
-						);
+						.where(and(outboxEventWhere(publication, ["terminal"]), eq(outbox.state, "reserved")));
 				}
 				if (publication && input.taskRow) {
 					if (input.expectedTask?.row) {
@@ -1721,7 +1744,7 @@ export function createPostgresRuntimePublication(
 			const intent = await db
 				.select({ id: outbox.id })
 				.from(outbox)
-				.where(inArray(outbox.dedupeKey, keys))
+				.where(outboxEventWhere(run, ALL_OUTBOX_EVENTS))
 				.limit(1);
 			if (intent[0]) return true;
 			const delivered = await db
@@ -2352,7 +2375,7 @@ export function createPostgresRuntimePublication(
 					const intent = await tx
 						.select({ id: outbox.id })
 						.from(outbox)
-						.where(inArray(outbox.dedupeKey, keys))
+						.where(outboxEventWhere(run, ALL_OUTBOX_EVENTS))
 						.limit(1);
 					if (intent[0]) continue;
 					const delivered = await tx

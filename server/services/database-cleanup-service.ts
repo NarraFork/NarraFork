@@ -6,6 +6,7 @@ import {
 	clearLegacyRequestDumpBatch,
 	hasRetainedLegacyRequestDump,
 } from "@server/db/legacy-request-storage";
+import { prefixSnapshotStorePath } from "@server/db/prefix-snapshot-store";
 import { AsyncMutex } from "@server/lib/async-mutex";
 import {
 	resumeDbWorkerPool,
@@ -132,7 +133,7 @@ const SESSION_OWNED_TABLES: SessionOwnedTableRelation[] = [
 	{ tableName: "gateway_session_mappings", alias: "gsm", narratorColumn: "narrator_id" },
 ];
 
-interface DatabaseFileSizes {
+export interface DatabaseFileSizes {
 	mainBytes: number;
 	walBytes: number;
 	shmBytes: number;
@@ -150,6 +151,13 @@ export interface DatabaseStorageBreakdown {
 	mainBytes: number;
 	walBytes: number;
 	shmBytes: number;
+	/**
+	 * The prefix snapshot store beside the main database (`narrafork-prefix-snapshots.db`): its
+	 * own main, WAL and SHM files. Measured by `stat` only — the store holds one table, so its
+	 * file size is its content. Not part of `categories`, `objectBytes` or `freelistBytes`,
+	 * which describe the main file.
+	 */
+	prefixSnapshotStore: DatabaseFileSizes;
 	pageSize: number;
 	pageCount: number;
 	freelistBytes: number;
@@ -324,8 +332,7 @@ async function fileSizeOrZero(path: string): Promise<number> {
 	}
 }
 
-async function getDatabaseFileSizes(): Promise<DatabaseFileSizes> {
-	const dbPath = getDbPath();
+async function getDatabaseFileSizes(dbPath = getDbPath()): Promise<DatabaseFileSizes> {
 	return {
 		mainBytes: await fileSizeOrZero(dbPath),
 		walBytes: await fileSizeOrZero(`${dbPath}-wal`),
@@ -858,7 +865,10 @@ export const databaseCleanupService = {
 		// It runs concurrently with the object scan, which may outlive a fast worker failure.
 		cleanup.catch(() => {});
 		try {
-			const fileSizes = await getDatabaseFileSizes();
+			const [fileSizes, prefixSnapshotStore] = await Promise.all([
+				getDatabaseFileSizes(),
+				getDatabaseFileSizes(prefixSnapshotStorePath(getDbPath())),
+			]);
 			const [objectStorage, cleanupCandidates] = await Promise.all([
 				runParallelObjectStorageScan({
 					sqlite,
@@ -880,6 +890,7 @@ export const databaseCleanupService = {
 			});
 			return {
 				...fileSizes,
+				prefixSnapshotStore,
 				...storage,
 				cleanupCandidates,
 				legacyRequestDumps: { retained: legacyRequestDumpsRetained() },

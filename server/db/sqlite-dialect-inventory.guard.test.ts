@@ -393,7 +393,10 @@ const SQLITE_ONLY_MODULES: ReadonlyMap<string, string> = new Map([
 		"server/db/legacy-request-storage.ts",
 		"finishes SQLite migration 0207's deferred column drops and clears its retained dumps",
 	],
-	["server/db/migrate.ts", "the `bun run db:migrate` entry point: opens the file and applies SQL"],
+	[
+		"server/db/offline-connection.ts",
+		"the writable connection of offline tools (`bun run db:migrate`, repair scripts): the instance lock over a local file, then `openDatabase`",
+	],
 	["server/db/ensure-columns.ts", "patches columns on SQLite databases from older versions"],
 	[
 		"server/db/alias-selector-backfill.ts",
@@ -478,7 +481,7 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/db/integrity-check.ts": ["connectionModule", "sqliteCli"],
 	"server/db/integrity-probe-worker.ts": ["driver", "pragma"],
 	"server/db/migrate-narrator-drafts.ts": ["driver"],
-	"server/db/migrate.ts": ["connectionModule"],
+	"server/db/offline-connection.ts": ["connectionModule"],
 	// Deferred half of SQLite migration 0207; rowid batches clear dumps in one ordered pass.
 	"server/db/legacy-request-storage.ts": ["driver", "pragma", "sqliteCatalog", "rowid"],
 	"server/db/run-migrations.ts": [

@@ -117,6 +117,32 @@ export function contextUpdateKeys(blocks: readonly ContextUpdateBlockLike[]): st
 }
 
 /**
+ * The notice text of a host `context_update` row ("Context updated: a, b"), or null for any
+ * other row. Takes any block list, so a caller's own block type needs no index signature.
+ */
+export function contextUpdateNoticeText(
+	blocks: readonly { type: string; text?: unknown }[],
+): string | null {
+	if (!blocks.some((block) => block.type === "context_update")) return null;
+	const notice = blocks.find((block) => block.type === "text")?.text;
+	return typeof notice === "string" && notice.startsWith(CONTEXT_UPDATE_NOTICE) ? notice : null;
+}
+
+/** Characters of a `context_update` row's model text the reader's inspector is sent. */
+export const CONTEXT_UPDATE_DETAIL_MAX_CHARS = 256 * 1024;
+
+/**
+ * What a host `context_update` row told the model, for the reader's inspector
+ * (`GET /api/narrators/:id/context-updates/:messageId`): the part keys it named and the
+ * model text of its snapshot, cut at {@link CONTEXT_UPDATE_DETAIL_MAX_CHARS}.
+ */
+export interface ContextUpdateDetail {
+	keys: string[];
+	text: string;
+	truncated: boolean;
+}
+
+/**
  * The prefix as an epoch marker records it: content references only (large bodies are shared
  * snapshots). The marker may also carry small reader-only summaries of the baseline's parts
  * (`EpochRecord.baselineDisplays`, at most {@link CONTEXT_UPDATE_DISPLAY_MAX_BYTES}); those are

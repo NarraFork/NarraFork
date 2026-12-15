@@ -421,3 +421,43 @@ test.each([
 		backfill.mockRestore();
 	}
 });
+
+test("the database card counts the prefix snapshot store beside the main file", async () => {
+	const summary = { count: 0, approxBytes: 0, blockedCount: 0, oldestAt: null };
+	const details = {
+		mainBytes: 4096,
+		walBytes: 0,
+		shmBytes: 0,
+		prefixSnapshotStore: { mainBytes: 8192, walBytes: 2048, shmBytes: 0 },
+		categories: [
+			{
+				key: "sessions",
+				tableCount: 2,
+				rowCount: 3,
+				approxContentBytes: 1024,
+				diskBytes: 2048,
+				indexBytes: 1024,
+				totalBytes: 3072,
+			},
+		],
+		cleanupCandidates: {
+			archivedSessions: summary,
+			staleSessions: { ...summary, retentionDays: 90 },
+			toolCallPayloads: { ...summary, retentionDays: 180 },
+		},
+	} satisfies DatabaseStorageBreakdown;
+	cached.mockResolvedValue({
+		cached: true,
+		data: { ...result, categories: [{ key: "database", sizeBytes: 14_336, details }] },
+	});
+	const i18n = await render();
+	const card = document.querySelector('[data-storage-category="database"]');
+	expect(card?.textContent).toContain(
+		i18n.t("storageDatabasePrefixSnapshotStore", { ns: "settings", size: "10.0 KB" }),
+	);
+	await click(button(en.storageDatabase));
+	const detail = document.querySelector('[data-storage-detail="database"]');
+	expect(detail?.textContent).toContain(en.storageDatabaseUsagePrefixSnapshotStore);
+	expect(detail?.textContent).toContain(en.storageDatabaseUsagePrefixSnapshotStoreStats);
+	expect(detail?.textContent).toContain("10.0 KB");
+});

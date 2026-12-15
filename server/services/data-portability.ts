@@ -1317,6 +1317,58 @@ function restoreImportedCommunication(
 	}
 }
 
+type IncomingSessionStep = "insert" | "overwrite" | "skip";
+
+/**
+ * What the session step will do with each incoming narrator, judged against the destination's
+ * current rows: insert a new id, overwrite an existing one, or skip it (the conflict decision, or
+ * an importing user without write access to the existing session). Read-only. The ACL is
+ * evaluated for every colliding row up front, so an earlier overwrite cannot change the ACL root
+ * used to authorize a later subagent overwrite. An `insert` can still be rejected by another
+ * unique constraint when it runs.
+ */
+function planIncomingSessions(
+	attachName: string,
+	incomingIds: readonly string[],
+	options: ImportOptions,
+	principal: NarratorPrincipal | null,
+): Map<string, IncomingSessionStep> {
+	const writable =
+		principal && !principal.isAdmin ? communicationWritePredicate("n", principal) : null;
+	const writableBeforeImport = writable
+		? new Set(
+				(
+					sqlite
+						.prepare(`SELECT n.id FROM main.narrators n
+						 WHERE n.id IN (SELECT id FROM ${attachName}.narrators) AND (${writable.sql})`)
+						.all(...writable.params) as Array<{ id: string }>
+				).map(({ id }) => id),
+			)
+		: null;
+	const existing = new Set(
+		(
+			sqlite
+				.prepare(
+					`SELECT id FROM main.narrators WHERE id IN (SELECT id FROM ${attachName}.narrators)`,
+				)
+				.all() as Array<{ id: string }>
+		).map((row) => row.id),
+	);
+	const plan = new Map<string, IncomingSessionStep>();
+	for (const id of incomingIds) {
+		if (!existing.has(id)) {
+			plan.set(id, "insert");
+			continue;
+		}
+		const decision = options.conflictById?.[id] ?? options.conflictDefault ?? "skip";
+		const denied =
+			options.importingUserId !== undefined &&
+			(!principal || (writableBeforeImport !== null && !writableBeforeImport.has(id)));
+		plan.set(id, decision === "skip" || denied ? "skip" : "overwrite");
+	}
+	return plan;
+}
+
 /**
  * 按预览 token 执行导入：全程用 SQLite 原生 SQL 合并。
  *
@@ -1373,16 +1425,31 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 	const attachName = `imp_${randomBytes(4).toString("hex")}`;
 	sqlite.run(`ATTACH DATABASE ? AS ${attachName}`, [preview.snapshotPath]);
 	try {
-		if (
+		const archiveHasPrefixSnapshots =
 			{ ...ALL_DATA_KINDS, ...options.include }.sessions &&
-			tableColumns(attachName, "narrator_text_snapshots").includes("sha256")
-		) {
+			tableColumns(attachName, "narrator_text_snapshots").includes("sha256");
+		let prefixSnapshotsMerged = false;
+		if (archiveHasPrefixSnapshots) {
 			// Prefix snapshots live in their own file (db/prefix-snapshot-store.ts), written only
 			// by the snapshot worker. Merge them there first, each with a fresh publication grace,
 			// so the messages committed below never reference content the store lacks. Rows a
-			// skipped or rolled-back session no longer needs are collected after that grace.
-			const { importPrefixSnapshotArchive } = await import("./narrator-prefix-snapshots");
-			await importPrefixSnapshotArchive(preview.snapshotPath);
+			// partly skipped or rolled-back import no longer needs are collected after that grace.
+			// When every incoming session is going to be skipped nothing will reference them, so
+			// the store is left alone; the transaction below then refuses to write any session.
+			const incoming = (
+				sqlite.prepare(`SELECT id FROM ${attachName}.narrators`).all() as Array<{ id: string }>
+			).map((row) => row.id);
+			const plan = planIncomingSessions(
+				attachName,
+				incoming,
+				options,
+				resolveCommunicationImportPrincipal(options.importingUserId),
+			);
+			if ([...plan.values()].some((step) => step !== "skip")) {
+				const { importPrefixSnapshotArchive } = await import("./narrator-prefix-snapshots");
+				await importPrefixSnapshotArchive(preview.snapshotPath);
+				prefixSnapshotsMerged = true;
+			}
 		}
 		// 覆盖列同样取交集（快照与主库可能列数不同）
 		const incomingNarratorColumns = tableColumns(attachName, "narrators");
@@ -1450,28 +1517,19 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 				? resolveCommunicationImportPrincipal(options.importingUserId)
 				: null;
 			if (include.sessions) {
-				const writable =
-					principal && !principal.isAdmin ? communicationWritePredicate("n", principal) : null;
-				// Evaluate all colliding rows against the original ACL; an earlier overwrite must
-				// not change the ACL root used to authorize a later subagent overwrite.
-				const writableBeforeImport = writable
-					? new Set(
-							(
-								sqlite
-									.prepare(`SELECT n.id FROM main.narrators n
-									 WHERE n.id IN (SELECT id FROM ${attachName}.narrators) AND (${writable.sql})`)
-									.all(...writable.params) as Array<{ id: string }>
-							).map(({ id }) => id),
-						)
-					: null;
-				const existing = new Set(
-					(sqlite.prepare(`SELECT id FROM main.narrators`).all() as Array<{ id: string }>).map(
-						(row) => row.id,
-					),
-				);
+				const plan = planIncomingSessions(attachName, incomingIds, options, principal);
+				let withheld = 0;
 				for (const id of incomingIds) {
-					const decision = options.conflictById?.[id] ?? options.conflictDefault ?? "skip";
-					if (!existing.has(id)) {
+					let step = plan.get(id) ?? "skip";
+					// The archive's prefix snapshots were not merged because no session was going to
+					// be written. One that became writable since must not commit references to
+					// content the store does not have. Nothing awaits between that plan and this
+					// transaction when the merge is skipped, so this only keeps the invariant local.
+					if (archiveHasPrefixSnapshots && !prefixSnapshotsMerged && step !== "skip") {
+						step = "skip";
+						withheld += 1;
+					}
+					if (step === "insert") {
 						copyTable(attachName, "narrators", {
 							where: { column: "id", value: id },
 							nullAbsentFks: true,
@@ -1485,11 +1543,7 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 						}
 						continue;
 					}
-					if (
-						decision === "skip" ||
-						(options.importingUserId !== undefined &&
-							(!principal || (writableBeforeImport && !writableBeforeImport.has(id))))
-					) {
+					if (step === "skip") {
 						counts.sessionsSkipped += 1;
 						skipped.push(id);
 						continue;
@@ -1522,6 +1576,11 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 					touchedNarratorIds.push(id);
 				}
 				counts.sessionsRejected = rejected.length;
+				if (withheld > 0) {
+					logger.warn("Import skipped sessions that became writable after its snapshot plan", {
+						count: withheld,
+					});
+				}
 				if (rejected.length > 0) {
 					logger.warn("Import skipped narrators blocked by unique constraints", {
 						count: rejected.length,
