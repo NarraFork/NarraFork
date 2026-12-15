@@ -18,6 +18,9 @@ export const SNAPSHOT_TABLES = {
 	sessions: [
 		// 顺序即建表顺序：消息指向会话，块指向消息。
 		"narrators",
+		// The narrator's system prompt and context-usage snapshot (one row per narrator). An
+		// archive from before this table carries them in the legacy `narrators` columns instead.
+		"narrator_context_blobs",
 		// Explicit NULL roots are durable; peers are restored only after target-side ACL checks.
 		"narrator_communication_nodes",
 		"narrator_communication_peers",

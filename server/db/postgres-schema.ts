@@ -247,11 +247,11 @@ export const narrators = pgTable(
 		contextSystemChars: integer("context_system_chars").notNull().default(0),
 		contextToolsChars: integer("context_tools_chars").notNull().default(0),
 		contextCharRevision: integer("context_char_revision").notNull().default(0),
-		contextUsageSnapshotJson: jsonText("context_usage_snapshot_json"),
-		contextCharCacheJson: jsonText("context_char_cache_json"),
+		legacyContextUsageSnapshotJson: jsonText("context_usage_snapshot_json"),
+		legacyContextCharCacheJson: jsonText("context_char_cache_json"),
 		model: text("model").default("claude-sonnet-4.5"),
 		pendingModelRestore: text("pending_model_restore"),
-		systemPrompt: text("system_prompt"),
+		legacySystemPrompt: text("system_prompt"),
 		permissionMode: text("permission_mode").default("default"),
 		previousPermissionMode: text("previous_permission_mode"),
 		planFileId: text("plan_file_id"),
@@ -701,6 +701,16 @@ export const specProtectedTasks = pgTable(
 export const modelHistoryRevisionContracts = pgTable("model_history_revision_contracts", {
 	id: text("id").primaryKey().notNull(),
 	installedVersion: text("installed_version").notNull(),
+});
+
+export const narratorContextBlobs = pgTable("narrator_context_blobs", {
+	narratorId: text("narrator_id")
+		.primaryKey()
+		.notNull()
+		.references((): PgColumn => narrators.id, { onDelete: "cascade" }),
+	systemPrompt: text("system_prompt"),
+	contextUsageSnapshotJson: jsonText("context_usage_snapshot_json"),
+	contextCharCacheJson: jsonText("context_char_cache_json"),
 });
 
 export const narratorContextPins = pgTable(
@@ -4780,8 +4790,8 @@ export const teamWorkEvents = pgTable(
 );
 // biome-ignore format: coverage is parsed as strict JSON by parity tooling.
 export const POSTGRES_SCHEMA_COVERAGE = {
-  "tableCount": 154,
-  "columnCount": 2005,
+  "tableCount": 155,
+  "columnCount": 2009,
   "tables": [
     {
       "exportName": "permissionRuleRequests",
@@ -6043,7 +6053,7 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "defaultExpression": "0"
         },
         {
-          "property": "contextUsageSnapshotJson",
+          "property": "legacyContextUsageSnapshotJson",
           "name": "context_usage_snapshot_json",
           "kind": "text",
           "mode": "json",
@@ -6053,7 +6063,7 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false
         },
         {
-          "property": "contextCharCacheJson",
+          "property": "legacyContextCharCacheJson",
           "name": "context_char_cache_json",
           "kind": "text",
           "mode": "json",
@@ -6083,7 +6093,7 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false
         },
         {
-          "property": "systemPrompt",
+          "property": "legacySystemPrompt",
           "name": "system_prompt",
           "kind": "text",
           "pgType": "text",
@@ -8650,6 +8660,63 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "kind": "text",
           "pgType": "text",
           "notNull": true,
+          "primary": false,
+          "unique": false
+        }
+      ],
+      "indexes": [],
+      "checks": [],
+      "checkDefinitions": [],
+      "foreignKeys": [],
+      "uniqueConstraints": [],
+      "primaryKeys": []
+    },
+    {
+      "exportName": "narratorContextBlobs",
+      "name": "narrator_context_blobs",
+      "columns": [
+        {
+          "property": "narratorId",
+          "name": "narrator_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": true,
+          "unique": false,
+          "references": {
+            "table": "narrators",
+            "column": "id",
+            "onDelete": "cascade",
+            "constraintName": "narrator_context_blobs_narrator_id_narrators_id_fk"
+          },
+          "emitAsTableConstraint": false
+        },
+        {
+          "property": "systemPrompt",
+          "name": "system_prompt",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "contextUsageSnapshotJson",
+          "name": "context_usage_snapshot_json",
+          "kind": "text",
+          "mode": "json",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "contextCharCacheJson",
+          "name": "context_char_cache_json",
+          "kind": "text",
+          "mode": "json",
+          "pgType": "text",
+          "notNull": false,
           "primary": false,
           "unique": false
         }

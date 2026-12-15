@@ -169,6 +169,7 @@ export function getDatabaseStorageCategory(tableName: string): DatabaseStorageCa
 	if (
 		[
 			"narrators",
+			"narrator_context_blobs",
 			"narrator_messages",
 			"narrator_blocks",
 			"narrator_block_assets",

@@ -33,6 +33,7 @@ import {
 	gatewaySessionMappings,
 	narratorBlacklistCmds,
 	narratorBlacklistDirs,
+	narratorContextBlobs,
 	narratorMessageRefs,
 	narratorMessages,
 	narratorPatches,
@@ -486,6 +487,8 @@ function deleteNarratorRow(tx: Tx, narratorId: string): boolean {
 	tx.delete(narratorBlacklistDirs).where(eq(narratorBlacklistDirs.narratorId, narratorId)).run();
 	tx.delete(narratorWhitelistCmds).where(eq(narratorWhitelistCmds.narratorId, narratorId)).run();
 	tx.delete(narratorBlacklistCmds).where(eq(narratorBlacklistCmds.narratorId, narratorId)).run();
+	// Cascades too; explicit so the one large row goes in this transaction whatever the pragma.
+	tx.delete(narratorContextBlobs).where(eq(narratorContextBlobs.narratorId, narratorId)).run();
 	tx.delete(narrators).where(eq(narrators.id, narratorId)).run();
 	return true;
 }

@@ -51,6 +51,7 @@ import { type ReadQueryOptions, readQuery, readQueryFirst } from "../db/worker-r
 import { NotFoundError } from "../lib/errors";
 import type { AclPrincipal, GrantRow } from "./acl/acl-core";
 import { applyGrant, resolveCaps } from "./acl/acl-core";
+import { decodeNarratorBlobJson, narratorRecordQueryOptions } from "./narrator-context-blobs";
 import { narratorProjectIdColumn, resolveProjectIdForNarratorId } from "./narrator-project";
 import { projectReadVerdict, projectWriteVerdict, resolveProjectGate } from "./project-acl";
 import {
@@ -788,12 +789,16 @@ export async function loadNarratorForAccess(
 ) {
 	readOptions?.signal?.throwIfAborted();
 	const row = await readQueryFirst(
-		db.query.narrators.findMany({ limit: 1, where: eq(narrators.id, narratorId) }),
+		db.query.narrators.findMany({
+			...narratorRecordQueryOptions(),
+			limit: 1,
+			where: eq(narrators.id, narratorId),
+		}),
 		{ timeoutMs: 30_000, ...readOptions, executionPolicy: "worker-required", maxRows: 1 },
 	);
 	if (!row) throw new NotFoundError("Narrator", narratorId);
 	await assertNarratorAccess(row, principal, need, readOptions);
-	return row;
+	return decodeNarratorBlobJson(row);
 }
 
 /**

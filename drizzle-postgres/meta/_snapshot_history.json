@@ -744,6 +744,14 @@
 			"prevId": "575dce34-91fd-48af-bcf3-bd2046c492a8",
 			"version": "7",
 			"snapshotDigest": "a59c576be4c494bcc61e9980bb45feefb608126dc1a1094b7732d7031b772322"
+		},
+		{
+			"idx": 93,
+			"tag": "0093_narrator-context-blobs",
+			"id": "23eeda32-e24a-4473-94b6-b7ed5a436e81",
+			"prevId": "b81c9133-4603-4023-8209-b1c3a639493d",
+			"version": "7",
+			"snapshotDigest": "9d892dc377758babe30201e5dca7b5150fa4114c58a174acd176c9fbb54769c4"
 		}
 	]
 }

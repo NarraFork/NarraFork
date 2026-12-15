@@ -101,6 +101,7 @@ function dropDeletedSessions(out: Database): void {
 		`DELETE FROM main.narrator_communication_peers WHERE endpoint_lo ${inDropped} OR endpoint_hi ${inDropped}`,
 		`DELETE FROM main.recent_tab_archive_marks WHERE narrator_id ${inDropped}`,
 		`DELETE FROM main.api_requests WHERE narrator_id ${inDropped}`,
+		`DELETE FROM main.narrator_context_blobs WHERE narrator_id ${inDropped}`,
 		`UPDATE main.api_requests SET message_id = NULL WHERE message_id ${inDroppedMessages}`,
 		`DELETE FROM main.narrators WHERE id ${inDropped}`,
 		`UPDATE main.narrators SET fork_message_id = NULL WHERE fork_message_id ${inDroppedMessages}`,

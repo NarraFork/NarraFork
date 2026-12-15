@@ -403,6 +403,7 @@ test("main runs every gated startup service through the recovery initializer", (
 		"startNotificationCenterMaintenance()",
 		"startTableRetentionMaintenance()",
 		"startToolOutputClearedBackfill()",
+		"startNarratorContextBlobsBackfill()",
 		'startTeamDatabaseMaintenance("status"',
 	])
 		expect(initializer).toContain(call);

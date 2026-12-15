@@ -29,6 +29,10 @@ import {
 	yieldContextReader,
 } from "./context-composition-history";
 import { readContextSegments } from "./context-composition-projection";
+import {
+	narratorContextBlobSelectSql,
+	writeNarratorContextBlobsQuery,
+} from "./narrator-context-blobs";
 
 /** Post-compact transcripts are shown in one response. This only stops a runaway scan. */
 const SEGMENT_CAP = 4096;
@@ -77,13 +81,18 @@ export function createContextCharacterService(database: Database) {
 }
 
 export function createContextCharacterServiceFromQuery(query: ContextQuery) {
-	const metadata = (id: string) =>
-		query.get<Meta>(
-			`SELECT runtime_registration_json AS "registration", context_system_chars AS "systemChars",
-			 context_summary_chars AS "summaryChars", context_tools_chars AS "toolsChars",
-			 context_usage_snapshot_json AS "usage" FROM narrators WHERE id = ?`,
+	const usageBlob = narratorContextBlobSelectSql(["contextUsageSnapshotJson"]);
+	const metadata = async (id: string) => {
+		const row = await query.get<Omit<Meta, "usage"> & { contextUsageSnapshotJson: string | null }>(
+			`SELECT n.runtime_registration_json AS "registration", n.context_system_chars AS "systemChars",
+			 n.context_summary_chars AS "summaryChars", n.context_tools_chars AS "toolsChars",
+			 ${usageBlob.columns} FROM narrators n ${usageBlob.join} WHERE n.id = ?`,
 			[id],
 		);
+		if (!row) return null;
+		const { contextUsageSnapshotJson: usage, ...rest } = row;
+		return { ...rest, usage } satisfies Meta;
+	};
 
 	async function historySegments(
 		id: string,
@@ -113,10 +122,8 @@ export function createContextCharacterServiceFromQuery(query: ContextQuery) {
 	}
 
 	async function writeSnapshot(id: string, snapshot: ContextUsageSnapshot | null) {
-		await query.run("UPDATE narrators SET context_usage_snapshot_json = ? WHERE id = ?", [
-			snapshot ? JSON.stringify(snapshot) : null,
-			id,
-		]);
+		// The side row, not the wide `narrators` row (`narrator-context-blobs.ts`).
+		await writeNarratorContextBlobsQuery(query, id, { contextUsageSnapshotJson: snapshot });
 	}
 
 	/**
@@ -415,8 +422,8 @@ export async function freezeNarratorContextComposition(
 
 /**
  * Note a provider request's newer usage snapshot (its provider-reported usage). Held in
- * memory and written with the request's last snapshot, so a request writes the wide
- * `narrators` row once instead of on every report.
+ * memory and written with the request's last snapshot, so a request writes its
+ * `narrator_context_blobs` row once instead of on every report.
  */
 export async function noteNarratorContextUsage(
 	narratorId: string,

@@ -393,6 +393,12 @@ import {
 } from "../services/narrator-buffer";
 import { queueLiveCompactModel } from "../services/narrator-compact";
 import { readCommittedComposerDocument } from "../services/narrator-composer-document";
+import {
+	type LegacyNarratorBlobKey,
+	type NarratorContextBlobs,
+	type NarratorRecord,
+	narratorContextBlobExtras,
+} from "../services/narrator-context-blobs";
 import { getNarratorContextComposition } from "../services/narrator-context-composition";
 import {
 	getNarratorDraft,
@@ -1531,7 +1537,7 @@ function publicNarratorResponse<
 		substatus?: unknown;
 		askInPassingGroupId?: unknown;
 		archivedWithNarratorId?: unknown;
-	},
+	} & NarratorContextBlobs & { [K in LegacyNarratorBlobKey]?: never },
 >(narrator: T, hasDraft = false) {
 	const {
 		askInPassingGroupId: _group,
@@ -1556,8 +1562,14 @@ function publicTraitsResponse(traits: unknown): string[] {
 }
 
 const ASK_IN_PASSING_CHILD_ROWS_PER_PARENT = 20;
-const { runtimeRegistrationJson: _runtimeRegistration, ...narratorListColumns } =
-	getTableColumns(narrators);
+const {
+	runtimeRegistrationJson: _runtimeRegistration,
+	legacySystemPrompt: _legacySystemPrompt,
+	legacyContextUsageSnapshotJson: _legacyUsageSnapshot,
+	legacyContextCharCacheJson: _legacyCharCache,
+	...narratorRowListColumns
+} = getTableColumns(narrators);
+const narratorListColumns = { ...narratorRowListColumns, ...narratorContextBlobExtras() };
 
 function askInPassingGroupMatches(
 	table: Record<"askInPassingGroupId" | "parentNarratorId", Column>,
@@ -1641,10 +1653,7 @@ async function askInPassingChildrenByParent(
 	archived: boolean,
 	signal: AbortSignal,
 ) {
-	const byParent = new Map<
-		string,
-		Omit<typeof narrators.$inferSelect, "runtimeRegistrationJson">[]
-	>();
+	const byParent = new Map<string, Omit<NarratorRecord, "runtimeRegistrationJson">[]>();
 	if (!parentIds.length) return byParent;
 	const host = aliasedTable(narrators, "ask_host");
 	const rows = await readQuery(
