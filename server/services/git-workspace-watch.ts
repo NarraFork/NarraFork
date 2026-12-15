@@ -41,6 +41,13 @@ import { GitStatusPageError } from "./git-status-page-protocol";
 import { localGitStatusScopesOverlap } from "./git-status-query";
 import type { GitWorkspaceTarget } from "./git-workspace";
 import { getRemoteGitStatusQueryKey } from "./remote-git-service";
+import {
+	CHANGE_SOURCE_SAFETY_POLL_MS,
+	hasTrackedFilesUnderWatcherExcludes,
+	type WorkspaceChangeSourceLike,
+	type WorkspaceChangeSubscription,
+	workspaceChangeSource,
+} from "./workspace-change-source";
 
 export const WATCH_INTERVAL_MS = 3000;
 export const WATCH_MAX_BYTES = 128 * 1024;
@@ -347,6 +354,23 @@ export interface GitStagingWatchAuthorization {
 	observation(state: GitStagingObservationState): void;
 }
 
+/**
+ * Event-driven probing for local workspaces. While the change source is live for a
+ * root (and its events cover every Git-relevant path), the pool probes on change
+ * events, at most once per regular interval, plus a slow safety poll. Remote
+ * workspaces and roots without live events keep the regular poll.
+ */
+export interface GitWatchChanges {
+	source: WorkspaceChangeSourceLike;
+	/** Resolves false when native events would miss Git-relevant paths of `root`. */
+	covers?(root: string, signal: AbortSignal): Promise<boolean>;
+	safetyPollMs?: number;
+}
+export const defaultGitWatchChanges: GitWatchChanges = {
+	source: workspaceChangeSource,
+	covers: async (root, signal) => !(await hasTrackedFilesUnderWatcherExcludes(root, signal)),
+};
+
 interface Listener {
 	changed(categories: GitWorkspaceCategory[], pages?: GitStatusPagesWatchState): void;
 	snapshot?(snapshot: GitWorkspaceSnapshot): void;
@@ -375,6 +399,12 @@ interface Entry {
 	lastValidatedAt: number;
 	lineStatsUnsupported?: boolean;
 	pagesRetained?: boolean;
+	changes?: WorkspaceChangeSubscription;
+	/** The change source's events cover this workspace (see `GitWatchChanges.covers`). */
+	changesCovered: boolean;
+	/** A change event arrived while a probe was running. */
+	changePending: boolean;
+	lastTickAt: number;
 }
 const snapshotReads = {
 	status: getGitWorkspaceStatus,
@@ -453,6 +483,7 @@ export class GitWorkspaceWatchPool {
 			revalidateIntervalMs?: number;
 			refreshIntervalMs?: number;
 		} = {},
+		private changes?: GitWatchChanges,
 	) {}
 
 	subscribe(
@@ -478,8 +509,12 @@ export class GitWorkspaceWatchPool {
 				refreshing: false,
 				lastRefreshAt: 0,
 				lastValidatedAt: Date.now(),
+				changesCovered: false,
+				changePending: false,
+				lastTickAt: 0,
 			};
 			this.entries.set(key, entry);
+			this.attachChanges(entry);
 		} else if (
 			(target.discoveryRuntimeGeneration ?? target.backend?.runtimeGeneration ?? 0) >
 			(entry.target.discoveryRuntimeGeneration ?? entry.target.backend?.runtimeGeneration ?? 0)
@@ -502,6 +537,8 @@ export class GitWorkspaceWatchPool {
 			clearTimeout(entry.refreshTimer);
 			entry.timer = undefined;
 			entry.refreshTimer = undefined;
+			entry.changePending = false;
+			this.attachChanges(entry);
 			// Old operations keep their slots until cancellation settles.
 		}
 		if (!this.offInvalidated) {
@@ -580,6 +617,8 @@ export class GitWorkspaceWatchPool {
 			entry.listeners.delete(listener);
 			if (entry.listeners.size) return;
 			entry.controller.abort();
+			entry.changes?.close();
+			entry.changes = undefined;
 			this.reads.releasePages?.(entry.target);
 			clearTimeout(entry.timer);
 			clearTimeout(entry.refreshTimer);
@@ -621,6 +660,60 @@ export class GitWorkspaceWatchPool {
 			throw error;
 		}
 		return stop;
+	}
+
+	private attachChanges(entry: Entry): void {
+		entry.changes?.close();
+		entry.changes = undefined;
+		entry.changesCovered = false;
+		const root = entry.target.workspace.rootPath;
+		if (!this.changes || entry.target.backend?.kind !== "local" || !root) return;
+		const controller = entry.controller;
+		const owns = () => entry.controller === controller && !controller.signal.aborted;
+		entry.changes = this.changes.source.subscribe(
+			root,
+			{
+				changed: () => {
+					if (owns()) this.onWorkspaceChanged(entry);
+				},
+				liveChanged: (live) => {
+					// Back to the regular poll now, not after the rest of a safety interval.
+					if (!live && owns() && !entry.running) this.scheduleTick(entry, this.interval);
+				},
+			},
+			{ gitMetadata: true },
+		);
+		const covers = this.changes.covers;
+		if (!covers) {
+			entry.changesCovered = true;
+			return;
+		}
+		void covers(root, controller.signal)
+			.then((covered) => {
+				if (owns()) entry.changesCovered = covered;
+			})
+			.catch(() => {});
+	}
+
+	private eventDriven(entry: Entry): boolean {
+		return entry.changesCovered && !!entry.changes?.live;
+	}
+
+	private onWorkspaceChanged(entry: Entry): void {
+		if (!this.eventDriven(entry)) return;
+		if (entry.running) {
+			entry.changePending = true;
+			return;
+		}
+		// A failing probe keeps its backoff; events never probe more often than the poll did.
+		if (entry.failures) return;
+		this.scheduleTick(entry, Math.max(0, this.interval - (Date.now() - entry.lastTickAt)));
+	}
+
+	private scheduleTick(entry: Entry, delayMs: number): void {
+		clearTimeout(entry.timer);
+		entry.timer = setTimeout(() => void this.tick(entry), delayMs);
+		entry.timer.unref?.();
 	}
 
 	/** An explicit refresh is authorized by the socket before reaching this method. */
@@ -854,7 +947,10 @@ export class GitWorkspaceWatchPool {
 	private async tick(entry: Entry): Promise<void> {
 		if (entry.controller.signal.aborted || entry.running) return;
 		entry.running = true;
+		clearTimeout(entry.timer);
 		entry.timer = undefined;
+		entry.changePending = false;
+		entry.lastTickAt = Date.now();
 		const { controller, target, stagingGeneration } = entry;
 		if (this.active < 4) {
 			this.active++;
@@ -983,16 +1079,21 @@ export class GitWorkspaceWatchPool {
 			const legacyRemote =
 				entry.target.backend?.kind === "remote" && !entry.target.backend.supportsGitWorkspaceWatch;
 			const boundedWorktree = entry.previous?.uncertain.includes("worktree");
-			const interval = legacyRemote
+			const polled = legacyRemote
 				? Math.max(30_000, this.interval)
 				: boundedWorktree
 					? Math.max(this.timing.boundedIntervalMs ?? 30_000, this.interval)
 					: this.interval;
-			entry.timer = setTimeout(
-				() => void this.tick(entry),
-				controller !== entry.controller ? 0 : Math.min(60_000, interval * 2 ** entry.failures),
-			);
-			entry.timer.unref?.();
+			const eventDriven = this.eventDriven(entry);
+			const interval = eventDriven
+				? Math.max(polled, this.changes?.safetyPollMs ?? CHANGE_SOURCE_SAFETY_POLL_MS)
+				: polled;
+			let delay =
+				controller !== entry.controller ? 0 : Math.min(60_000, interval * 2 ** entry.failures);
+			if (eventDriven && entry.changePending && !entry.failures)
+				delay = Math.max(0, this.interval - (Date.now() - entry.lastTickAt));
+			entry.changePending = false;
+			this.scheduleTick(entry, delay);
 		}
 	}
 }
