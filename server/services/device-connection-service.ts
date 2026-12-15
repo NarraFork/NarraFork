@@ -152,10 +152,7 @@ export function isDeviceOnline(deviceId: string): boolean {
 export const DEVICE_RECONNECT_GRACE_MS = 120_000;
 
 /** deviceId → when it was last known connected (ms), kept across a restart via the device row. */
-const lastConnectedAt = hotSafe(
-	"narrafork:deviceLastConnectedAt",
-	() => new Map<string, number>(),
-);
+const lastConnectedAt = hotSafe("narrafork:deviceLastConnectedAt", () => new Map<string, number>());
 
 /**
  * Whether an offline device went away only moments ago (a restart, a network blip), so the

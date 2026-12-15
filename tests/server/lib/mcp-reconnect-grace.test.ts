@@ -1,9 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { MCP_RECONNECT_GRACE_MS, mcpManager } from "../../../server/lib/mcp/manager";
-import {
-	isMcpToolReconnecting,
-	mcpServerIdOfToolName,
-} from "../../../server/lib/mcp/tool-bridge";
+import { isMcpToolReconnecting, mcpServerIdOfToolName } from "../../../server/lib/mcp/tool-bridge";
 import { type McpServerConfig, settings } from "../../../server/lib/settings";
 
 // The grace is a pure function of the manager's per-server state; drive that state directly
