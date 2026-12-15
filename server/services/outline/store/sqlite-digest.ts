@@ -168,7 +168,7 @@ export const sqliteOutlineDigests: OutlineDigestPort = {
 				}
 				return stamped;
 			},
-			{ label: "outline.stampSpaces", maxRetries: 3 },
+			{ label: "outline.stampSpaces" },
 		);
 	},
 
@@ -287,7 +287,7 @@ export const sqliteOutlineDigests: OutlineDigestPort = {
 					})
 					.returning({ id: outlineDigests.id })
 					.all().length > 0,
-			{ label: "outline.insertDigest", maxRetries: 3 },
+			{ label: "outline.insertDigest" },
 		);
 	},
 
@@ -308,7 +308,7 @@ export const sqliteOutlineDigests: OutlineDigestPort = {
 					.get();
 				return stored?.id ?? row.id;
 			},
-			{ label: "outline.replaceDigest", maxRetries: 3 },
+			{ label: "outline.replaceDigest" },
 		);
 	},
 
@@ -368,7 +368,7 @@ export const sqliteOutlineDigests: OutlineDigestPort = {
 				}
 				return marked;
 			},
-			{ label: "outline.markDigestsSeen", maxRetries: 3 },
+			{ label: "outline.markDigestsSeen" },
 		);
 	},
 
@@ -406,7 +406,7 @@ export const sqliteOutlineDigests: OutlineDigestPort = {
 					)
 					.returning({ id: d.id })
 					.all().length,
-			{ label: "outline.deleteDigests", maxRetries: 3 },
+			{ label: "outline.deleteDigests" },
 		);
 	},
 
