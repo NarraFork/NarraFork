@@ -34,6 +34,10 @@ export const CONTEXT_BRIEF_COMMAND_PREFIX = "[context-brief]";
 export const CONTEXT_BRIEF_DEFAULT_TIMEOUT_MS = 180_000;
 const CONTEXT_BRIEF_PUBLISH_RETRY_DELAYS_MS = [250, 1_000, 4_000] as const;
 export const CONTEXT_ASK_MAX_CONCURRENCY = 4;
+/** In-flight primary_cached forks allowed per target narrator (each replays its full context). */
+export const CONTEXT_BRIEF_PRIMARY_MAX_PER_TARGET = 1;
+/** In-flight primary_cached forks allowed per calling narrator. */
+export const CONTEXT_BRIEF_PRIMARY_MAX_PER_CALLER = 2;
 export const CONTEXT_ASK_MAX_OUTPUT_CHARS = 16_000;
 export const CONTEXT_BRIEF_MAX_CONCURRENCY = CONTEXT_ASK_MAX_CONCURRENCY;
 export const CONTEXT_BRIEF_MAX_OUTPUT_CHARS = CONTEXT_ASK_MAX_OUTPUT_CHARS;
@@ -347,6 +351,40 @@ async function canReplayTargetPrefix(
 	}
 }
 
+const primaryInFlightByTarget = new Map<string, number>();
+const primaryInFlightByCaller = new Map<string, number>();
+
+/**
+ * Reserve one primary_cached slot for this caller/target pair, or `null` when either
+ * cap is reached. ContextBrief is parallel-safe and starts in the background, so without
+ * a cap one turn could fan out many full-context requests against the same prefix. A
+ * brief over the cap does not wait: it uses the summary model instead (an explicit
+ * primary_cached request reports it unavailable). The cap is per server process.
+ */
+function tryAcquirePrimarySlot(callerId: string, targetId: string): (() => void) | null {
+	const byTarget = primaryInFlightByTarget.get(targetId) ?? 0;
+	const byCaller = primaryInFlightByCaller.get(callerId) ?? 0;
+	if (
+		byTarget >= CONTEXT_BRIEF_PRIMARY_MAX_PER_TARGET ||
+		byCaller >= CONTEXT_BRIEF_PRIMARY_MAX_PER_CALLER
+	) {
+		return null;
+	}
+	primaryInFlightByTarget.set(targetId, byTarget + 1);
+	primaryInFlightByCaller.set(callerId, byCaller + 1);
+	let released = false;
+	return () => {
+		if (released) return;
+		released = true;
+		const nextTarget = (primaryInFlightByTarget.get(targetId) ?? 1) - 1;
+		if (nextTarget > 0) primaryInFlightByTarget.set(targetId, nextTarget);
+		else primaryInFlightByTarget.delete(targetId);
+		const nextCaller = (primaryInFlightByCaller.get(callerId) ?? 1) - 1;
+		if (nextCaller > 0) primaryInFlightByCaller.set(callerId, nextCaller);
+		else primaryInFlightByCaller.delete(callerId);
+	};
+}
+
 export interface StartAsyncContextBriefInput {
 	callerNarratorId: string;
 	target: {
@@ -476,29 +514,36 @@ export const contextAskService = {
 			targetId: target.id,
 			trailingEntries,
 		});
+		const release = tryAcquirePrimarySlot(input.callerNarratorId, target.id);
+		if (!release) return null;
 		let streamedChars = 0;
-		const result = await this._runCachedPrefixFork({
-			// Billed and logged against the caller; the anchor carries the target's prefix.
-			narratorId: input.callerNarratorId,
-			anchor,
-			prompt: suffix,
-			kind: "context_brief",
-			signal: input.signal,
-			userId: input.userId ?? null,
-			transportSessionKey: `context-brief:${target.id}:${generateId()}`,
-			maxOutputTokens: Math.min(
-				anchor.params.maxOutputTokens ?? CONTEXT_BRIEF_PRIMARY_MAX_OUTPUT_TOKENS,
-				CONTEXT_BRIEF_PRIMARY_MAX_OUTPUT_TOKENS,
-			),
-			...(input.onProgress
-				? {
-						onTextDelta: (delta: string) => {
-							streamedChars += delta.length;
-							input.onProgress?.(streamedChars);
-						},
-					}
-				: {}),
-		});
+		let result: Awaited<ReturnType<typeof runCachedPrefixFork>>;
+		try {
+			result = await this._runCachedPrefixFork({
+				// Billed and logged against the caller; the anchor carries the target's prefix.
+				narratorId: input.callerNarratorId,
+				anchor,
+				prompt: suffix,
+				kind: "context_brief",
+				signal: input.signal,
+				userId: input.userId ?? null,
+				transportSessionKey: `context-brief:${target.id}:${generateId()}`,
+				maxOutputTokens: Math.min(
+					anchor.params.maxOutputTokens ?? CONTEXT_BRIEF_PRIMARY_MAX_OUTPUT_TOKENS,
+					CONTEXT_BRIEF_PRIMARY_MAX_OUTPUT_TOKENS,
+				),
+				...(input.onProgress
+					? {
+							onTextDelta: (delta: string) => {
+								streamedChars += delta.length;
+								input.onProgress?.(streamedChars);
+							},
+						}
+					: {}),
+			});
+		} finally {
+			release();
+		}
 		const text = result.text.trim();
 		if (!text) return null;
 		return {

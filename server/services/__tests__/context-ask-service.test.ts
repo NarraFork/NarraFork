@@ -488,6 +488,70 @@ describe("contextAskService", () => {
 		expect(stale.executionMode).toBe("summary_model");
 		expect(stale.answer).toBe("Fallback after missing anchor id");
 	});
+
+	test("caps in-flight primary_cached forks per target and falls back to the summary model", async () => {
+		narratorService.getById = mock(async () => makeTarget("Compact v1"));
+		narratorService.getContextAskHistorySnapshot = mock(async () =>
+			makeSnapshot([makeMessage(1, "cached"), makeMessage(2, "delta")]),
+		);
+		let releaseFirst: () => void = () => {};
+		const firstBlocked = new Promise<void>((resolve) => {
+			releaseFirst = resolve;
+		});
+		let started: () => void = () => {};
+		const firstStarted = new Promise<void>((resolve) => {
+			started = resolve;
+		});
+		const chat = mock(async function* () {
+			started();
+			await firstBlocked;
+			yield { text: "Primary brief." };
+		});
+		contextAskService._getCachedPrefixAnchor = mock(() => ({
+			adapter: {
+				supportsDiagnosticFork: () => true,
+				isDiagnosticConnectionCurrent: () => true,
+				chat,
+			} as never,
+			provider: "anthropic",
+			capturedAt: Date.now(),
+			contextSummary: "Compact v1",
+			lastMessageId: "m-1",
+			params: {
+				conversationId: "conv-child-1",
+				stickySessionKey: "child-1",
+				content: "prev",
+				model: "claude-sonnet-4-6",
+				cwd: "/tmp",
+				history: [],
+				tools: [],
+				toolResults: [],
+			},
+		}));
+		contextAskService._generate = mock(async () => ({ text: "Summary while busy" }));
+
+		const first = contextAskService.ask({
+			callerNarratorId: "parent-1",
+			targetNarratorId: "child-1",
+		});
+		await firstStarted;
+		const second = await contextAskService.ask({
+			callerNarratorId: "parent-2",
+			targetNarratorId: "child-1",
+		});
+		expect(second.executionMode).toBe("summary_model");
+		expect(second.answer).toBe("Summary while busy");
+		releaseFirst();
+		expect((await first).executionMode).toBe("primary_cached");
+		expect(chat).toHaveBeenCalledTimes(1);
+
+		// The slot is released once the first fork finishes.
+		const third = await contextAskService.ask({
+			callerNarratorId: "parent-2",
+			targetNarratorId: "child-1",
+		});
+		expect(third.executionMode).toBe("primary_cached");
+	});
 });
 
 describe("ContextBrief primary_cached replay authorization", () => {
