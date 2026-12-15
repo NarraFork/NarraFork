@@ -2554,6 +2554,7 @@ narratorRoutes.put("/:id/draft", async (c) => {
 		parsed.data.sourceId,
 		parsed.data.fileReferences,
 		parsed.data.composerDocument,
+		parsed.data.baseRevision,
 	);
 
 	broadcastToUser(userId, {
@@ -2567,6 +2568,7 @@ narratorRoutes.put("/:id/draft", async (c) => {
 		updatedAt: update.updatedAt,
 		updatedBy: update.updatedBy,
 		sourceId: update.sourceId,
+		continues: update.continues,
 	});
 	await syncNarratorDraftToRecentTabs(userId, id, {
 		promote: !update.previousHasDraft && update.hasDraft,
@@ -2607,6 +2609,7 @@ narratorRoutes.post("/:id/draft/restore", async (c) => {
 		updatedAt: update.updatedAt,
 		updatedBy: update.updatedBy,
 		sourceId: update.sourceId,
+		continues: update.continues,
 	});
 	await syncNarratorDraftToRecentTabs(userId, id, {
 		promote: !update.previousHasDraft && update.hasDraft,

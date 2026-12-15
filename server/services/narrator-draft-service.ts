@@ -31,6 +31,13 @@ export interface NarratorDraftState {
 
 export interface NarratorDraftUpdate extends NarratorDraftState {
 	previousHasDraft: boolean;
+	/**
+	 * The writer had already seen the revision this write replaced: it is the same
+	 * editor continuing its own chain, or its base revision was current. Editors
+	 * still showing the replaced revision lost nothing they had not seen and can
+	 * follow silently; only a write from a stale base overwrote something unseen.
+	 */
+	continues: boolean;
 }
 
 /**
@@ -219,6 +226,7 @@ export async function updateNarratorDraft(
 	sourceId?: string,
 	fileReferences?: FileReference[],
 	composerDocument?: ComposerDocument,
+	baseRevision?: number,
 ): Promise<NarratorDraftUpdate> {
 	composerDocument = parseOptionalComposerDocument(composerDocument);
 	validateComposerProjection(composerDocument, text, fileReferences);
@@ -257,6 +265,9 @@ export async function updateNarratorDraft(
 			JSON.stringify(storedComposerDocument ?? null) !==
 				JSON.stringify(current.composerDocument ?? null);
 		const fromAnotherEditor = sourceId !== undefined && sourceId !== current.sourceId;
+		const continues =
+			sourceId !== undefined &&
+			(!fromAnotherEditor || (baseRevision !== undefined && baseRevision >= current.revision));
 		const replacedJson =
 			previous && current.hasDraft && (!hasDraft || fromAnotherEditor) && contentChanged()
 				? snapshotRow(previous)
@@ -280,6 +291,7 @@ export async function updateNarratorDraft(
 
 		return {
 			previousHasDraft: current.hasDraft,
+			continues,
 			hasDraft,
 			text: storedText,
 			fileReferences: storedReferences,
@@ -331,6 +343,8 @@ export async function restoreNarratorDraftPrevious(
 			: [];
 		return {
 			previousHasDraft: current.hasDraft,
+			// A restore brings back a version other editors may never have shown.
+			continues: false,
 			hasDraft:
 				!!snapshot.text.trim() ||
 				fileReferences.length > 0 ||
