@@ -396,4 +396,77 @@ describe("contextAskService", () => {
 			}),
 		).rejects.toThrow("Primary cached ContextBrief is unavailable");
 	});
+
+	test("captures all trailing messages after lastMessageId and rejects anchors whose lastMessageId was compacted away", async () => {
+		narratorService.getById = mock(async () => makeTarget("Compact v1"));
+		narratorService.getContextAskHistorySnapshot = mock(async () =>
+			makeSnapshot([
+				makeMessage(1, "Cached message 1"),
+				makeMessage(2, "Delta A"),
+				makeMessage(3, "Delta B"),
+				makeMessage(4, "Delta C"),
+			]),
+		);
+		const capturedSuffixes: string[] = [];
+		const fakeAdapter = {
+			supportsDiagnosticFork: () => true,
+			isDiagnosticConnectionCurrent: () => true,
+			async *chat(params: { diagnosticFork?: { suffix: string } }) {
+				capturedSuffixes.push(params.diagnosticFork?.suffix ?? "");
+				yield { text: "All deltas seen." };
+			},
+		};
+		contextAskService._getModelTraceRequest = mock(() => ({
+			adapter: fakeAdapter as never,
+			provider: "anthropic",
+			contextSummary: "Compact v1",
+			lastMessageId: "m-1",
+			params: {
+				conversationId: "conv-child-1",
+				stickySessionKey: "child-1",
+				content: "prev",
+				model: "claude-sonnet-4-6",
+				cwd: "/tmp",
+				history: [],
+				tools: [],
+				toolResults: [],
+			},
+		}));
+
+		const fresh = await contextAskService.ask({
+			callerNarratorId: "parent-1",
+			targetNarratorId: "child-1",
+			questions: ["List deltas"],
+		});
+		expect(fresh.executionMode).toBe("primary_cached");
+		expect(capturedSuffixes[0]).toContain("Delta A");
+		expect(capturedSuffixes[0]).toContain("Delta B");
+		expect(capturedSuffixes[0]).toContain("Delta C");
+
+		// If lastMessageId is no longer in the persisted snapshot (e.g., compacted/reverted), fall back.
+		contextAskService._getModelTraceRequest = mock(() => ({
+			adapter: fakeAdapter as never,
+			provider: "anthropic",
+			contextSummary: "Compact v1",
+			lastMessageId: "m-compacted-out",
+			params: {
+				conversationId: "conv-child-1",
+				stickySessionKey: "child-1",
+				content: "prev",
+				model: "claude-sonnet-4-6",
+				cwd: "/tmp",
+				history: [],
+				tools: [],
+				toolResults: [],
+			},
+		}));
+		contextAskService._generate = mock(async () => ({ text: "Fallback after missing anchor id" }));
+		const stale = await contextAskService.ask({
+			callerNarratorId: "parent-1",
+			targetNarratorId: "child-1",
+			questions: ["List deltas"],
+		});
+		expect(stale.executionMode).toBe("summary_model");
+		expect(stale.answer).toBe("Fallback after missing anchor id");
+	});
 });

@@ -1842,6 +1842,7 @@ async function createNarrator(
 			resolveDefaultReasoningEffort(narratorProvider, narratorModel) ??
 			null,
 		systemPrompt: effectiveSystemPrompt,
+		contextSummary: effectiveContextSummary,
 		events,
 		alive: true,
 		locale,

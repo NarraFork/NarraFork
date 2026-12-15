@@ -11,6 +11,7 @@ export interface ModelTraceRequest {
 	/** Optional snapshot metadata used to detect compact staleness and tail deltas. */
 	contextSummary?: string | null;
 	lastMessageSeq?: number | null;
+	lastMessageId?: string | null;
 	params: Pick<
 		ChatParams,
 		| "conversationId"
@@ -42,7 +43,11 @@ export function rememberModelTraceRequest(
 	provider: string,
 	credentialId?: string,
 	validateCredential?: () => boolean,
-	meta?: { contextSummary?: string | null; lastMessageSeq?: number | null },
+	meta?: {
+		contextSummary?: string | null;
+		lastMessageSeq?: number | null;
+		lastMessageId?: string | null;
+	},
 ): void {
 	requests.delete(narratorId);
 	requests.set(narratorId, {
@@ -52,6 +57,7 @@ export function rememberModelTraceRequest(
 		validateCredential,
 		...(meta?.contextSummary !== undefined ? { contextSummary: meta.contextSummary } : {}),
 		...(meta?.lastMessageSeq !== undefined ? { lastMessageSeq: meta.lastMessageSeq } : {}),
+		...(meta?.lastMessageId !== undefined ? { lastMessageId: meta.lastMessageId } : {}),
 		params: {
 			conversationId: params.conversationId,
 			stickySessionKey: params.stickySessionKey,

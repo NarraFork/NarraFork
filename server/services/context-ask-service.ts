@@ -271,11 +271,23 @@ function buildPrimaryCachedSuffix(options: {
 function collectTrailingEntries(
 	messages: ContextAskMessageSnapshot[],
 	anchor: ModelTraceRequest,
-): string[] {
-	const subset =
-		anchor.lastMessageSeq != null
-			? messages.filter((m) => m.seq > (anchor.lastMessageSeq as number))
-			: messages.slice(-2);
+): string[] | null {
+	let subset: ContextAskMessageSnapshot[];
+	if (anchor.lastMessageSeq != null) {
+		subset = messages.filter((m) => m.seq > (anchor.lastMessageSeq as number));
+	} else {
+		const anchorLastId = anchor.lastMessageId ?? anchor.params.history.at(-1)?.id ?? null;
+		if (anchorLastId) {
+			const idx = messages.findIndex((m) => m.id === anchorLastId);
+			if (idx < 0) {
+				// Anchor's last history message is no longer in the persisted snapshot (e.g. post-compact/revert).
+				return messages.length > 0 ? null : [];
+			}
+			subset = messages.slice(idx + 1);
+		} else {
+			subset = messages.slice(-2);
+		}
+	}
 	return subset.map(formatContextAskMessage).filter((entry): entry is string => entry !== null);
 }
 
@@ -389,6 +401,7 @@ export const contextAskService = {
 		});
 		if (!anchor) return null;
 		const trailingEntries = collectTrailingEntries(snapshot.messages, anchor);
+		if (trailingEntries === null) return null;
 		const suffix = buildPrimaryCachedSuffix({
 			locale,
 			questions,

@@ -5508,6 +5508,10 @@ async function* agentLoopInMetadataSnapshot(
 									effectiveProvider,
 									info?.credentialId,
 									info?.validateDiagnosticCredential,
+									{
+										contextSummary: config.contextSummary ?? null,
+										lastMessageId: questionInput.history.at(-1)?.id ?? null,
+									},
 								);
 							}
 							markRequestStarted(info);
