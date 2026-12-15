@@ -502,6 +502,7 @@ export function VListRowInteractionControls({
 						onClose={() => setContentInspectorOpened(false)}
 						title={inspectContent.title}
 						content={inspectContent.text}
+						contextUpdate={inspectContent.contextUpdate}
 					/>
 				</Suspense>
 			)}

@@ -50,7 +50,7 @@ keywords:
   - api_conversation_id
   - model_history_revision
 status: draft
-verified_at: 99270a07a656ae4f7d3357d4d9fc9ccf5bb6e8b7
+verified_at: 3efbfaad56b2205b75d1f9dc72002948d0960805
 ---
 # 上下文与压缩
 
@@ -67,6 +67,7 @@ verified_at: 99270a07a656ae4f7d3357d4d9fc9ccf5bb6e8b7
 - 压缩流式进度：`compact-live-state.ts` 在内存中按消息分别缓存思考与输出两个通道的前 200k 字符，每个增量不超过 32k 字符；多个查看器的队列独立。
 - 摘要生成：`narrator-context.ts:narratorContext.generateContextSummary` 取“上次压缩以来”的模型历史，已有 `contextSummary` 时一并带入，避免更早的内容丢失；compressed 分叉用同一个摘要（见 [分叉](fork.md)）。
 - 上下文占用统计：`narrator-context-composition.ts:getNarratorContextComposition` 按类别（system / summary / tools / 历史各段）汇总字符数，`freezeNarratorContextComposition` 在每次请求时冻结输入字符计数，`storeNarratorContextUsage` 存用量快照。历史读取在 `context-composition-history.ts` 中分批并让出事件循环（`CONTEXT_COMPOSITION_LIMITS`：批 64、切片 4ms、响应 256KiB），单次扫描最多 4096 段；PG 后端不可用时返回 503 `CONTEXT_COMPOSITION_UNAVAILABLE`。
+- 主模型压缩：`settings.agent.compactUsePrimaryModel`（默认 false）可被会话的 `compactUsePrimaryModelOverride`（inherit/on/off）覆盖；开启后用主模型缓存前缀分叉生成摘要，锚点不可用、越界、预估超窗口或两次可重试失败后回退摘要模型（`narrator-context.ts:generatePrimaryModelCompactSummary`，细节见[一次上下文压缩](../flows/compaction.md)）。
 - ContextAsk：`context-ask-service.ts:contextAskService` 用摘要模型对另一叙述者的历史做分块 map/reduce 回答问题，并发上限 4、输出上限 16000 字符、历史最多 `CONTEXT_ASK_HISTORY_MESSAGE_LIMIT`=400 条。
 
 - 触发阈值：按模型上下文窗口分档——大于 `LARGE_CONTEXT_BOUNDARY`（600000）为 large，否则 standard；阈值取 `settings.agent.contextThresholds[tier]`，缺省 `DEFAULT_CONTEXT_THRESHOLDS`（standard 95%、large 75%）（`lib/settings/provider.ts:getContextThresholds`、`shared/context-thresholds.ts`）。`context_usage` 事件把 `compactStart` 发给前端，并调用 `hooks.onContextUsage`；真正的触发判断在 `narrator-session.ts:buildContextManagementHooks`（测试 `context-usage-compact-guard.test.ts` 注入固定阈值）。

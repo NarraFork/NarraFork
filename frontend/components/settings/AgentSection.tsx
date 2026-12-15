@@ -159,6 +159,8 @@ export interface AgentSectionProps {
 	}) => void;
 	autoCompactKeepPairs: number;
 	setAutoCompactKeepPairs: (v: number) => void;
+	compactUsePrimaryModel: boolean;
+	setCompactUsePrimaryModel: (v: boolean) => void;
 	queueDuringCompaction: boolean;
 	setQueueDuringCompaction: (v: boolean) => void;
 	globalWhitelistDirs: DirectoryWhitelistRuleInput[];
@@ -675,6 +677,12 @@ export function AgentSection(props: AgentSectionProps) {
 					allowDecimal={false}
 				/>
 			</Group>
+			<Switch
+				label={t("compactUsePrimaryModel")}
+				description={t("compactUsePrimaryModelDesc")}
+				checked={props.compactUsePrimaryModel}
+				onChange={(e) => props.setCompactUsePrimaryModel(e.currentTarget.checked)}
+			/>
 			<Switch
 				label={t("queueDuringCompaction")}
 				description={t("queueDuringCompactionDesc")}

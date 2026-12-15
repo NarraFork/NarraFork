@@ -20,6 +20,7 @@ import type { HumanAttentionPage } from "@shared/human-attention";
 import type { MediaRef } from "@shared/media-attachments";
 import type { ModelTraceOptions } from "@shared/modeltrace-result";
 import type { NarratorNavigationSummary, NarratorPanelState } from "@shared/narrator-panel-state";
+import type { ContextUpdateDetail } from "@shared/prefix-context";
 import {
 	TEXT_DOCUMENT_PACKET_BYTES,
 	TEXT_DOCUMENT_PAGE_CHARS,
@@ -1110,6 +1111,7 @@ export const narratorsApi = {
 		planReflectionAutoApproveOverride?: "inherit" | "on" | "off";
 		dangerReflectionOverride?: "inherit" | "on" | "off" | "light" | "standard" | "strict";
 		questionReflectionOverride?: "inherit" | "on" | "off";
+		compactUsePrimaryModelOverride?: "inherit" | "on" | "off";
 		autoContinuationOverride?: "inherit" | "always" | "blockStop" | "protectedOnly" | "off";
 		behaviorFenceIntervalOverride?: number | null;
 		behaviorFenceAttachOverride?: "inherit" | "on" | "off";
@@ -2011,6 +2013,7 @@ export const narratorsApi = {
 			planReflectionAutoApproveOverride?: "inherit" | "on" | "off";
 			dangerReflectionOverride?: "inherit" | "on" | "off" | "light" | "standard" | "strict";
 			questionReflectionOverride?: "inherit" | "on" | "off";
+			compactUsePrimaryModelOverride?: "inherit" | "on" | "off";
 			autoContinuationOverride?: "inherit" | "always" | "blockStop" | "protectedOnly" | "off";
 			tasksReminderIntervalOverride?: number | null;
 		},
@@ -2032,6 +2035,12 @@ export const narratorsApi = {
 		}),
 	getCompactSummary: (narratorId: string, messageId: string, signal?: AbortSignal) =>
 		request<CompactMessageDetail>(`/narrators/${narratorId}/compact/${messageId}`, { signal }),
+	/** What a host `context_update` row told the model (its snapshot's text), for the inspector. */
+	getContextUpdateDetail: (narratorId: string, messageId: string, signal?: AbortSignal) =>
+		request<ContextUpdateDetail>(
+			`/narrators/${encodeURIComponent(narratorId)}/context-updates/${encodeURIComponent(messageId)}`,
+			{ signal },
+		),
 	streamCompactSummary: (
 		narratorId: string,
 		messageId: string,

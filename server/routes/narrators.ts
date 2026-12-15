@@ -319,6 +319,7 @@ import {
 	liveCompactProgress,
 	subscribeLiveCompactProgress,
 } from "../services/compact-live-state";
+import { readContextUpdateDetail } from "../services/context-update-detail";
 import { dependencyService } from "../services/dependency-service";
 import {
 	browseRemoteDirectory,
@@ -3398,6 +3399,9 @@ narratorRoutes.post("/:id/messages", async (c) => {
 					narrator.dangerReflectionOverride,
 				),
 				questionReflectionOverride: normalizeBooleanOverride(narrator.questionReflectionOverride),
+				compactUsePrimaryModelOverride: normalizeBooleanOverride(
+					narrator.compactUsePrimaryModelOverride,
+				),
 				autoContinuationOverride: normalizeAutoContinuationOverride(
 					narrator.autoContinuationOverride,
 				),
@@ -5026,6 +5030,18 @@ narratorRoutes.get("/:id/compact/:messageId", async (c) => {
 	return c.json(detail);
 });
 
+// What a host `context_update` row told the model: its snapshot's text, for the inspector.
+narratorRoutes.get("/:id/context-updates/:messageId", async (c) => {
+	const narratorId = c.req.param("id");
+	const signal = c.req.raw.signal;
+	try {
+		return c.json(await readContextUpdateDetail(narratorId, c.req.param("messageId"), signal));
+	} finally {
+		// Rechecked after the read, as for the compact detail: access may have changed.
+		if (!signal.aborted) await requireNarratorAccess(c, narratorId, "read");
+	}
+});
+
 export function buildRetryFailedCompactResponse(
 	requestedMessageId: string,
 	result: {
@@ -6162,6 +6178,7 @@ narratorRoutes.patch("/:id/reflection-overrides", async (c) => {
 		planReflectionAutoApproveOverride?: BooleanOverride;
 		dangerReflectionOverride?: DangerReflectionOverride;
 		questionReflectionOverride?: BooleanOverride;
+		compactUsePrimaryModelOverride?: BooleanOverride;
 		autoContinuationOverride?: AutoContinuationOverride;
 		tasksReminderIntervalOverride?: number | null;
 	} = {};
@@ -6175,6 +6192,12 @@ narratorRoutes.patch("/:id/reflection-overrides", async (c) => {
 		updates.questionReflectionOverride = parseBooleanOverride(
 			input.questionReflectionOverride,
 			"questionReflectionOverride",
+		);
+	}
+	if (Object.hasOwn(input, "compactUsePrimaryModelOverride")) {
+		updates.compactUsePrimaryModelOverride = parseBooleanOverride(
+			input.compactUsePrimaryModelOverride,
+			"compactUsePrimaryModelOverride",
 		);
 	}
 	if (Object.hasOwn(input, "dangerReflectionOverride")) {
@@ -6210,6 +6233,7 @@ narratorRoutes.patch("/:id/reflection-overrides", async (c) => {
 	if (
 		!updates.planReflectionAutoApproveOverride &&
 		!updates.questionReflectionOverride &&
+		!updates.compactUsePrimaryModelOverride &&
 		!updates.dangerReflectionOverride &&
 		!updates.autoContinuationOverride &&
 		!Object.hasOwn(updates, "tasksReminderIntervalOverride")

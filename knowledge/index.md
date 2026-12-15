@@ -7,7 +7,7 @@ anchors:
   - server/db/schema.ts
   - server/index.ts
 status: draft
-verified_at: d5149778b81995ac802b8e62a8a1660120713de6
+verified_at: 3efbfaad56b2205b75d1f9dc72002948d0960805
 ---
 # NarraFork 仓库知识
 

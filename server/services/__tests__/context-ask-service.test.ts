@@ -10,7 +10,7 @@ import { narratorService } from "../narrator-service";
 const originalGetById = narratorService.getById;
 const originalGetSnapshot = narratorService.getContextAskHistorySnapshot;
 const originalGenerate = contextAskService._generate;
-const originalGetModelTraceRequest = contextAskService._getModelTraceRequest;
+const originalGetCachedPrefixAnchor = contextAskService._getCachedPrefixAnchor;
 
 function makeTarget(contextSummary: string | null = null) {
 	return {
@@ -18,6 +18,7 @@ function makeTarget(contextSummary: string | null = null) {
 		title: "Worker",
 		status: "working",
 		variant: "explore",
+		model: "claude-sonnet-4-6",
 		contextSummary,
 	} as Awaited<ReturnType<typeof narratorService.getById>>;
 }
@@ -52,7 +53,7 @@ afterEach(() => {
 	narratorService.getById = originalGetById;
 	narratorService.getContextAskHistorySnapshot = originalGetSnapshot;
 	contextAskService._generate = originalGenerate;
-	contextAskService._getModelTraceRequest = originalGetModelTraceRequest;
+	contextAskService._getCachedPrefixAnchor = originalGetCachedPrefixAnchor;
 	mock.restore();
 });
 
@@ -298,11 +299,13 @@ describe("contextAskService", () => {
 				yield { usage: { inputTokens: 100, outputTokens: 12, cachedInputTokens: 90 } };
 			},
 		};
-		contextAskService._getModelTraceRequest = mock(() => ({
+		contextAskService._getCachedPrefixAnchor = mock(() => ({
 			adapter: fakeAdapter as never,
 			provider: "anthropic",
 			credentialId: "cred-1",
+			capturedAt: Date.now(),
 			contextSummary: "Compact v1",
+			lastMessageId: "m-1",
 			lastMessageSeq: 1,
 			params: {
 				conversationId: "conv-child-1",
@@ -344,6 +347,8 @@ describe("contextAskService", () => {
 		const suffix = (params.diagnosticFork as { suffix: string }).suffix;
 		expect(suffix).toContain("Do NOT call any tools");
 		expect(suffix).toContain("Fresh assistant reply after last request");
+		// Only the messages persisted after the anchor's last message are appended.
+		expect(suffix).not.toContain("Older turn already in cache");
 		expect(suffix).toContain("What is the latest reply?");
 		expect(progress).toEqual([15, 28]);
 	});
@@ -356,14 +361,16 @@ describe("contextAskService", () => {
 		const chatSpy = mock(async function* () {
 			yield { type: "text" as const, content: "should not run" };
 		});
-		contextAskService._getModelTraceRequest = mock(() => ({
+		contextAskService._getCachedPrefixAnchor = mock(() => ({
 			adapter: {
 				supportsDiagnosticFork: () => true,
 				isDiagnosticConnectionCurrent: () => true,
 				chat: chatSpy,
 			} as never,
 			provider: "anthropic",
+			capturedAt: Date.now(),
 			contextSummary: "Compact v1 (stale)",
+			lastMessageId: "m-1",
 			params: {
 				conversationId: "conv-child-1",
 				stickySessionKey: "child-1",
@@ -416,9 +423,10 @@ describe("contextAskService", () => {
 				yield { text: "All deltas seen." };
 			},
 		};
-		contextAskService._getModelTraceRequest = mock(() => ({
+		contextAskService._getCachedPrefixAnchor = mock(() => ({
 			adapter: fakeAdapter as never,
 			provider: "anthropic",
+			capturedAt: Date.now(),
 			contextSummary: "Compact v1",
 			lastMessageId: "m-1",
 			params: {
@@ -444,9 +452,10 @@ describe("contextAskService", () => {
 		expect(capturedSuffixes[0]).toContain("Delta C");
 
 		// If lastMessageId is no longer in the persisted snapshot (e.g., compacted/reverted), fall back.
-		contextAskService._getModelTraceRequest = mock(() => ({
+		contextAskService._getCachedPrefixAnchor = mock(() => ({
 			adapter: fakeAdapter as never,
 			provider: "anthropic",
+			capturedAt: Date.now(),
 			contextSummary: "Compact v1",
 			lastMessageId: "m-compacted-out",
 			params: {

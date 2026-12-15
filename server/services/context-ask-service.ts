@@ -1,17 +1,21 @@
 import { normalizeLocale } from "@shared/i18n-locales";
 import { summaryGenerate } from "../lib/agent";
 import {
-	resolveUsableCachedPrefixAnchor,
+	type CachedPrefixAnchorExpectation,
+	type CachedPrefixForkAnchor,
+	getCachedPrefixAnchor,
+	isCachedPrefixAnchorUsable,
 	runCachedPrefixFork,
+	selectMessagesAfterCachedPrefix,
 } from "../lib/agent/cached-prefix-fork";
 import { estimateTokens } from "../lib/agent/estimate-tokens";
-import { getModelTraceRequest, type ModelTraceRequest } from "../lib/agent/modeltrace-request";
-import { generateShortId } from "../lib/id";
+import { generateId, generateShortId } from "../lib/id";
 import { logger } from "../lib/logger";
 import { getPrompt } from "../lib/prompts/core";
-import { getSummaryModelContextWindow } from "../lib/settings/provider";
+import { getSummaryModelContextWindow, resolveEffectiveModel } from "../lib/settings/provider";
 import type { ContextAskMessageSnapshot } from "./narrator-messages";
 import { narratorService } from "./narrator-service";
+import { activeNarrators } from "./narrator-session-state";
 import { registerTaskAlias } from "./subagent-alias";
 
 const CONTEXT_ASK_MAX_MODEL_INPUT_TOKENS = 48_000;
@@ -268,27 +272,29 @@ function buildPrimaryCachedSuffix(options: {
 	return lines.join("\n");
 }
 
-function collectTrailingEntries(
-	messages: ContextAskMessageSnapshot[],
-	anchor: ModelTraceRequest,
-): string[] | null {
-	let subset: ContextAskMessageSnapshot[];
-	if (anchor.lastMessageSeq != null) {
-		subset = messages.filter((m) => m.seq > (anchor.lastMessageSeq as number));
+/**
+ * What the target's cached prefix must still match to be forked: the target's current
+ * model and routing provider (live session first, persisted model otherwise) and its
+ * current compaction summary, so a compacted, reverted or re-modelled target falls back
+ * to the summary model. `null` when the target's model cannot be resolved here.
+ */
+function resolvePrimaryAnchorExpectation(target: {
+	id: string;
+	model?: string | null;
+	contextSummary?: string | null;
+}): CachedPrefixAnchorExpectation | null {
+	const active = activeNarrators.get(target.id);
+	let identity: { model: string; provider?: string };
+	if (active?.alive && active.model) {
+		identity = { model: active.model, provider: active.provider };
 	} else {
-		const anchorLastId = anchor.lastMessageId ?? null;
-		if (anchorLastId) {
-			const idx = messages.findIndex((m) => m.id === anchorLastId);
-			if (idx < 0) {
-				// Anchor's last history message is no longer in the persisted snapshot (e.g. post-compact/revert).
-				return messages.length > 0 ? null : [];
-			}
-			subset = messages.slice(idx + 1);
-		} else {
-			subset = messages.slice(-2);
+		try {
+			identity = { model: resolveEffectiveModel(target.model ?? undefined) };
+		} catch {
+			return null;
 		}
 	}
-	return subset.map(formatContextAskMessage).filter((entry): entry is string => entry !== null);
+	return { ...identity, contextSummary: target.contextSummary ?? null };
 }
 
 export interface StartAsyncContextBriefInput {
@@ -383,7 +389,10 @@ async function publishTaskOutcomeWithRetry(
 
 export const contextAskService = {
 	_generate: summaryGenerate,
-	_getModelTraceRequest: getModelTraceRequest,
+	_getCachedPrefixAnchor: getCachedPrefixAnchor as (
+		narratorId: string,
+	) => CachedPrefixForkAnchor | undefined,
+	_runCachedPrefixFork: runCachedPrefixFork,
 
 	async _tryPrimaryCached(options: {
 		input: ContextAskInput;
@@ -391,17 +400,20 @@ export const contextAskService = {
 		questions: string[];
 		target: Awaited<ReturnType<typeof narratorService.getById>>;
 		snapshot: Awaited<ReturnType<typeof narratorService.getContextAskHistorySnapshot>>;
-		previousContext: string;
 	}): Promise<{ answer: string; contextPercent?: number } | null> {
-		const { input, locale, questions, target, snapshot, previousContext } = options;
-		const anchor = resolveUsableCachedPrefixAnchor({
-			narratorId: target.id,
-			expectedContextSummary: previousContext,
-			getAnchor: this._getModelTraceRequest,
-		});
-		if (!anchor) return null;
-		const trailingEntries = collectTrailingEntries(snapshot.messages, anchor);
-		if (trailingEntries === null) return null;
+		const { input, locale, questions, target, snapshot } = options;
+		const expectation = resolvePrimaryAnchorExpectation(target);
+		if (!expectation) return null;
+		const anchor = this._getCachedPrefixAnchor(target.id);
+		if (!isCachedPrefixAnchorUsable(anchor, expectation)) return null;
+		// Everything persisted after the anchor's last message; `null` means that message
+		// left the bounded post-compaction snapshot (compacted, reverted, deleted or older
+		// than the window), so the prefix cannot be extended faithfully.
+		const afterPrefix = selectMessagesAfterCachedPrefix(anchor, snapshot.messages);
+		if (!afterPrefix) return null;
+		const trailingEntries = afterPrefix
+			.map(formatContextAskMessage)
+			.filter((entry): entry is string => entry !== null);
 		const suffix = buildPrimaryCachedSuffix({
 			locale,
 			questions,
@@ -409,26 +421,35 @@ export const contextAskService = {
 			targetId: target.id,
 			trailingEntries,
 		});
-		const result = await runCachedPrefixFork({
-			targetNarratorId: target.id,
-			callerNarratorId: input.callerNarratorId,
-			userId: input.userId,
-			purpose: "context-brief",
-			requestKind: "context_brief",
-			suffix,
-			maxOutputTokens: CONTEXT_BRIEF_PRIMARY_MAX_OUTPUT_TOKENS,
+		let streamedChars = 0;
+		const result = await this._runCachedPrefixFork({
+			// Billed and logged against the caller; the anchor carries the target's prefix.
+			narratorId: input.callerNarratorId,
+			anchor,
+			prompt: suffix,
+			kind: "context_brief",
 			signal: input.signal,
-			expectedContextSummary: previousContext,
-			getAnchor: this._getModelTraceRequest,
+			userId: input.userId ?? null,
+			transportSessionKey: `context-brief:${target.id}:${generateId()}`,
+			maxOutputTokens: Math.min(
+				anchor.params.maxOutputTokens ?? CONTEXT_BRIEF_PRIMARY_MAX_OUTPUT_TOKENS,
+				CONTEXT_BRIEF_PRIMARY_MAX_OUTPUT_TOKENS,
+			),
 			...(input.onProgress
 				? {
-						onTextDelta: (_delta: string, cumulativeChars: number) =>
-							input.onProgress?.(cumulativeChars),
+						onTextDelta: (delta: string) => {
+							streamedChars += delta.length;
+							input.onProgress?.(streamedChars);
+						},
 					}
 				: {}),
 		});
-		if (!result) return null;
-		return { answer: truncateMiddle(result.text, CONTEXT_ASK_MAX_OUTPUT_CHARS) };
+		const text = result.text.trim();
+		if (!text) return null;
+		return {
+			answer: truncateMiddle(text, CONTEXT_ASK_MAX_OUTPUT_CHARS),
+			contextPercent: result.contextPercent,
+		};
 	},
 
 	async ask(input: ContextAskInput): Promise<ContextAskResult> {
@@ -464,7 +485,6 @@ export const contextAskService = {
 					questions,
 					target,
 					snapshot,
-					previousContext,
 				});
 				if (primaryResult) {
 					return {

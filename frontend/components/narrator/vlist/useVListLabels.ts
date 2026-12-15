@@ -804,6 +804,7 @@ export function useVListLabels(): VListLabels {
 			sidecarSourceBrokenCall: t("sidecar.sources.broken_call"),
 			sidecarSourceContinuePrompt: t("sidecar.sources.continue_prompt"),
 			sidecarSourceWorkspaceChanged: t("sidecar.sources.workspace_changed"),
+			sidecarSourceContextUpdate: t("sidecar.sources.context_update"),
 		}),
 		[t, tCommon],
 	);

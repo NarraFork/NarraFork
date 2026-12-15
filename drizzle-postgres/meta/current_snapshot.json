@@ -1,6 +1,6 @@
 {
-  "id": "cb83a7fa-2759-4fc6-bf3f-1821bac10ed6",
-  "prevId": "9319aa82-d7c5-4052-bcae-ec6301dd9c5a",
+  "id": "575dce34-91fd-48af-bcf3-bd2046c492a8",
+  "prevId": "cb83a7fa-2759-4fc6-bf3f-1821bac10ed6",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -15656,6 +15656,13 @@
         },
         "question_reflection_override": {
           "name": "question_reflection_override",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'inherit'"
+        },
+        "compact_use_primary_model_override": {
+          "name": "compact_use_primary_model_override",
           "type": "text",
           "primaryKey": false,
           "notNull": true,

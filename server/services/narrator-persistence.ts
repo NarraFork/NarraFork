@@ -43,6 +43,7 @@ import {
 	users,
 } from "../db/schema";
 import { readQueryFirst } from "../db/worker-read";
+import { forgetCachedPrefixAnchor } from "../lib/agent/cached-prefix-fork";
 import { isModelPlanReference } from "../lib/agent/strip-plan-body";
 import type { EpochRecord } from "../lib/agent/tool-loading";
 import type {
@@ -3810,6 +3811,7 @@ const sqliteNarratorPersistence = {
 			planReflectionAutoApproveOverride?: BooleanOverride;
 			dangerReflectionOverride?: DangerReflectionOverride;
 			questionReflectionOverride?: BooleanOverride;
+			compactUsePrimaryModelOverride?: BooleanOverride;
 			autoContinuationOverride?: AutoContinuationOverride;
 			tasksReminderIntervalOverride?: number | null;
 		},
@@ -5855,6 +5857,7 @@ const sqliteNarratorPersistence = {
 				.where(eq(narrators.id, narratorId))
 				.run();
 		});
+		forgetCachedPrefixAnchor(narratorId);
 	},
 
 	async getSegmentCompactSummary(narratorId: string, messageId: string) {
@@ -5909,6 +5912,7 @@ const sqliteNarratorPersistence = {
 				.where(eq(narrators.id, narratorId))
 				.run();
 		});
+		forgetCachedPrefixAnchor(narratorId);
 	},
 };
 

@@ -1039,6 +1039,12 @@ export interface NarraForkSettings {
 		 * with the compact. Either way, an explicit `priority` send cuts in.
 		 */
 		queueDuringCompaction?: boolean;
+		/**
+		 * Use the narrator's primary model for context compaction by forking its cached
+		 * prompt prefix (same cache-reuse path as Reflection and ContextBrief). Falls back
+		 * to `summaryModel` when no usable cached prefix anchor exists. Default false.
+		 */
+		compactUsePrimaryModel?: boolean;
 	};
 	workspace: {
 		/**
