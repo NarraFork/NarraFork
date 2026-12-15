@@ -8,10 +8,12 @@ import {
 	resetRequestJsonWorkersForTests,
 	stringifyRequestBody,
 } from "../request-json";
+import { NATIVE_FRAGMENT_CHARS } from "../request-json-fragments";
 import type { JsonPacketPart } from "../request-json-worker";
 
 const connect = compiledWorkers.connectCompiledWorker;
-const body = () => ({ text: "x".repeat(40_000) });
+// Above the native fragment budget, so the value takes the walker and its worker.
+const body = () => ({ text: "x".repeat(NATIVE_FRAGMENT_CHARS + 1) });
 const owner = () =>
 	Reflect.get(globalThis, Symbol.for("narrafork.requestJson.workers.v1")) as {
 		pool: WorkerPool<JsonPacketPart[], string>;

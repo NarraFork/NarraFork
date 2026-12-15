@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, expect, mock, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
 import {
@@ -28,6 +28,7 @@ mock.module("../../websocket/narrator-ws", () => ({
 }));
 const { sendSubagentMessageDetailed } = await import("../agent-communication");
 const inbox = await import("../agent-runtime/inbox");
+const { drainCommunicationWork } = await import("../agent-runtime/async-work");
 const settingsModule = await import("../../lib/settings");
 const modelSwitch = await import("../subagent-model-switch");
 const { createMailboxStore } = await import("../agent-runtime/mailbox");
@@ -101,6 +102,14 @@ beforeEach(() => {
 			.run();
 	}
 	tryClaimExecution("parent-root", "run");
+});
+// A Send to a working, unowned recipient fires a real, un-awaited `wakeInboxIfEligible`
+// probe that can outlive its test. A second Send to the same recipient while that probe
+// is pending chains a follow-up `wakeInboxIfEligible` call once it settles, so a tail
+// from one test could land inside a later test's `wakeInboxIfEligible` spy and be
+// counted. Every probe and follow-up is tracked communication work: settle it here.
+afterEach(async () => {
+	await drainCommunicationWork();
 });
 afterAll(async () => {
 	for (const id of ids) {

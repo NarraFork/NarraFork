@@ -70,7 +70,7 @@ export function visitNativeMedia(
 }
 
 /** Shallow copy-on-write transform, also usable by the cancellable JSON walker. */
-function redactNativeMediaNode(part: unknown): unknown {
+export function redactNativeMediaNode(part: unknown): unknown {
 	if (!part || typeof part !== "object" || Array.isArray(part)) return part;
 	const item = part as Record<string, unknown>;
 	let result = item;

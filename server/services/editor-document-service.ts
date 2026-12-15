@@ -769,11 +769,25 @@ export class EditorDocumentService {
 		)
 			throw expired();
 		const input = session.input;
-		const resourceId = editorResourceKey(actor, input, session.binding, true);
+		const binding = session.binding;
+		const resourceId = editorResourceKey(actor, input, binding, true);
+		// Change events can only describe this server's own filesystem: remote
+		// devices (a raw source or a non-local device) and paths outside the
+		// authorized roots keep the poll. The paths only match events, never grant.
+		const local =
+			!binding.rawSource &&
+			(binding.deviceId ?? input.deviceId ?? "local") === "local" &&
+			!binding.outsideRoots;
 		// Fresh authorization runs in the four-job shared scheduler, including the
 		// initial ACK. Reading a verified metadata entry itself grants nothing.
 		return {
 			resourceId,
+			...(local && {
+				localPath: {
+					root: binding.cwd,
+					paths: [...new Set([binding.lexicalPath, binding.canonicalPath])],
+				},
+			}),
 			async authorize(signal: AbortSignal) {
 				signal.throwIfAborted();
 				const fresh = await actor.authorize(input, "read", signal);

@@ -246,12 +246,20 @@ describe("generic CI workflow", () => {
 		}
 	});
 
-	test("keeps local mirror selection in Bun config rather than lockfile tarball URLs", () => {
+	test("leaves the npm registry to the default so lockfiles carry no tarball URLs", () => {
+		// Dependabot runs bun install in a checkout of the repository, so a registry committed here
+		// would be written into bun.lock. A local mirror belongs in ~/.bunfig.toml or
+		// BUN_CONFIG_REGISTRY instead.
 		for (const directory of ["", "vscode-extension"]) {
-			const config = Bun.TOML.parse(
-				readFileSync(join(repository, directory, "bunfig.toml"), "utf8"),
-			) as { install: { registry: string } };
-			expect(config.install.registry).toBe("https://registry.npmmirror.com");
+			const bunfig = join(repository, directory, "bunfig.toml");
+			if (existsSync(bunfig)) {
+				const config = Bun.TOML.parse(readFileSync(bunfig, "utf8")) as {
+					install?: Record<string, unknown>;
+				};
+				expect(config.install?.registry, bunfig).toBeUndefined();
+			}
+			const npmrc = join(repository, directory, ".npmrc");
+			if (existsSync(npmrc)) expect(readFileSync(npmrc, "utf8"), npmrc).not.toMatch(/registry/);
 			expect(readFileSync(join(repository, directory, "bun.lock"), "utf8")).not.toMatch(
 				/https:\/\/registry\.(?:npmmirror\.com|npmjs\.org)\//,
 			);
