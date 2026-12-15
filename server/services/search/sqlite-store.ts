@@ -1242,12 +1242,13 @@ export function createSqliteSearchStore(
 				const effectiveTerms = allTerms.length ? allTerms : [query.text];
 				const useBlockScan = match !== null && mode.blockOnly() && indexed.length > 0;
 				const literalMatch = (expr: string, term: string): Bound => {
-					const lower = term.toLowerCase();
 					const foldPairs: Array<[string, string]> = [];
 					const seenUpper = new Set<string>();
+					let foldedTerm = "";
 					for (const ch of term) {
-						if (ch.charCodeAt(0) <= 0x7f) continue;
 						const chLower = ch.toLowerCase();
+						foldedTerm += chLower;
+						if (ch.charCodeAt(0) <= 0x7f) continue;
 						const chUpper = ch.toUpperCase();
 						if (chLower !== chUpper && !seenUpper.has(chUpper)) {
 							seenUpper.add(chUpper);
@@ -1255,7 +1256,7 @@ export function createSqliteSearchStore(
 						}
 					}
 					if (!foldPairs.length) {
-						return { sql: `instr(lower(${expr}), ?) > 0`, values: [lower] };
+						return { sql: `instr(lower(${expr}), ?) > 0`, values: [foldedTerm] };
 					}
 					let foldedExpr = `lower(${expr})`;
 					const values: string[] = [];
@@ -1263,7 +1264,7 @@ export function createSqliteSearchStore(
 						foldedExpr = `replace(${foldedExpr}, ?, ?)`;
 						values.push(u, l);
 					}
-					values.push(lower);
+					values.push(foldedTerm);
 					return { sql: `instr(${foldedExpr}, ?) > 0`, values };
 				};
 				const literalAll = (expr: string, terms: string[]): Bound => {
@@ -1303,7 +1304,7 @@ export function createSqliteSearchStore(
 					? "r.narrator_id = ? AND (SELECT valid FROM recall_lineage_guard)"
 					: "1 = 1";
 				const refParams: Array<string | number> = refs.ownOnly ? [scopedNarratorId] : [];
-				const blockTextExpr = `(coalesce(b.model_text, '') || ' ' || coalesce(b.subtype, '') || ' ' || coalesce((SELECT group_concat(value, ' ') FROM json_tree(b.payload) WHERE type IN ('text', 'integer', 'real') AND key != 'type'), '') || CASE WHEN b.kind = 'tool' THEN ' ' || coalesce((SELECT tc.output_json FROM narrator_tool_calls tc WHERE tc.block_id = b.id ORDER BY tc.created_at DESC LIMIT 1), '') ELSE '' END)`;
+				const blockTextExpr = `(coalesce(b.model_text, '') || ' ' || coalesce(b.subtype, '') || ' ' || coalesce((SELECT group_concat(value, ' ') FROM json_tree(b.payload) WHERE type IN ('text', 'integer', 'real') AND NOT (key = 'type' AND fullkey NOT LIKE '%.input.%')), '') || CASE WHEN b.kind = 'tool' THEN ' ' || coalesce((SELECT tc.output_json FROM narrator_tool_calls tc WHERE tc.block_id = b.id ORDER BY tc.created_at DESC LIMIT 1), '') ELSE '' END)`;
 				const blockPred = literalAll(blockTextExpr, indexed);
 				const shortPred = literalAll("m.content_text", short);
 				const legacyIndexedPred = literalAll("m.content_text", indexed);
@@ -1320,12 +1321,12 @@ export function createSqliteSearchStore(
 					? `, CASE WHEN m.body_format != 1 THEN (SELECT b.id FROM narrator_blocks b WHERE b.message_id = m.id AND ${blockPred.sql} ORDER BY b.ordinal ASC LIMIT 1) END AS block_id`
 					: ", NULL AS block_id";
 				const snippetSql = useBlockScan
-					? `${window.sql} AS snippet, ${excerpt.sql} AS block_snippet`
+					? `${window.sql} AS snippet, COALESCE(${excerpt.sql}, substr(m.content_text, 1, ?)) AS block_snippet`
 					: match !== null
 						? `COALESCE(${window.sql}, substr(m.content_text, 1, ?)) AS snippet, NULL AS block_snippet`
 						: "substr(m.content_text, 1, ?) AS snippet, NULL AS block_snippet";
 				const snippetParams = useBlockScan
-					? [...window.values, ...excerpt.values]
+					? [...window.values, ...excerpt.values, query.previewChars]
 					: match !== null
 						? [...window.values, query.previewChars]
 						: [query.previewChars];
