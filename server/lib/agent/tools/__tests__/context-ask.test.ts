@@ -161,7 +161,7 @@ beforeAll(async () => {
 		},
 	];
 	await db.insert(narrators).values(
-		rows.map((row) => ({
+		rows.map((row): typeof narrators.$inferInsert => ({
 			ownerUserId: ownerId,
 			visibility: "private",
 			// Subagents are judged by their root primary's ACL.
