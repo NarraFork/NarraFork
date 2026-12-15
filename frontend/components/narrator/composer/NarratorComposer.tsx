@@ -53,6 +53,7 @@ import { useImageViewer } from "../../common/image-viewer-context";
 import { useNarratorDockContext } from "../dock/NarratorDockContext";
 import { enterOwnedByTarget } from "../interaction/enter-ownership";
 import type { AskSelectionInput } from "../interaction/use-ask-selection-in-passing";
+import type { AttachmentInsertionBookmark } from "../interaction/use-composer-file-ingest";
 import { useEditorPanelVisible } from "../narrator-panel-visibility";
 import { CommandParamHelper } from "./CommandParamHelper";
 import { type CommandItem, CommandPopover } from "./CommandPopover";
@@ -65,6 +66,7 @@ import {
 	missingComposerAssets,
 } from "./composer-document-adapter";
 import { getComposerFileOrder } from "./composer-file-order";
+import { withImagePasteText } from "./composer-image-paste";
 import { composerOptimizeTarget } from "./composer-optimize-target";
 import {
 	type ComposerQuote,
@@ -188,10 +190,7 @@ export interface NarratorComposerHandle {
 	captureAttachmentInsertion(
 		origin: "picker" | "paste" | "drop" | "direct",
 	): ReturnType<InlineComposerEditorHandle["captureSelectionBookmark"]> | undefined;
-	insertAcceptedFiles(
-		files: File[],
-		bookmark?: ReturnType<InlineComposerEditorHandle["captureSelectionBookmark"]>,
-	): boolean;
+	insertAcceptedFiles(files: File[], bookmark?: AttachmentInsertionBookmark): boolean;
 	/** True when both text and file references are empty (other attachments are panel-owned). */
 	isTextEmpty(): boolean;
 	/** True when `target` is this composer's textarea element. */
@@ -229,7 +228,7 @@ export interface NarratorComposerProps {
 	ctrlEnterMode: "turn" | "tool" | "interrupt";
 	onSendWithMode: (mode: "turn" | "tool" | "interrupt") => void | Promise<void>;
 	onTextFlagsChange: (has: boolean) => void;
-	onPasteImages?: (files: File[]) => void;
+	onPasteImages?: (files: File[], imagePasteText?: readonly string[]) => void;
 	attachedImages?: File[];
 	attachedTextFiles?: File[];
 	attachedMedia?: File[];
@@ -705,10 +704,7 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 		);
 
 		const insertAcceptedFiles = useCallback(
-			(
-				files: File[],
-				bookmark?: ReturnType<InlineComposerEditorHandle["captureSelectionBookmark"]>,
-			) => {
+			(files: File[], bookmark?: AttachmentInsertionBookmark) => {
 				const editor = editorRef.current;
 				if (files.length && hasUnconfirmedLegacyAttachments()) {
 					bookmark?.cancel();
@@ -747,7 +743,7 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 					assetId: getComposerAssetId(file),
 				}));
 				try {
-					editor.insertNodes(nodes, assets);
+					editor.insertNodes(withImagePasteText(nodes, bookmark.imagePasteText), assets);
 					const used = new Set(editor.getDocument().assets.map((asset) => asset.id));
 					if (!assets.every((asset) => used.has(asset.id)))
 						throw new Error(t("fileReferences.addFailed"));

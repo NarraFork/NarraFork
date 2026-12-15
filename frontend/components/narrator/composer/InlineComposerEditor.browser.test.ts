@@ -438,10 +438,49 @@ test("same-name replacement cannot reuse the previous image binding", async () =
 			fixture.selection(0);
 			fixture.paste(payload);
 		}, payload);
-		expect((await snapshot(page)).document?.paragraphs[0].children[0]).toEqual({
-			type: "text",
-			text: "pixel.pngBefore ",
+		const state = await snapshot(page);
+		expect(state.document).toEqual(attached);
+		expect(state.pasteCalls).toBe(1);
+		expect(state.pastedContents).toEqual([expect.stringMatching(/^image\/png\|[1-9]\d*$/)]);
+	} finally {
+		await close(page);
+	}
+}, 15_000);
+
+test("foreign or malformed HTML cannot fetch resources, create references or suppress ordinary pasted files", async () => {
+	const page = await open();
+	const requests: string[] = [];
+	page.on("request", (request) => requests.push(request.url()));
+	try {
+		await page.evaluate(() => {
+			const fixture = (window as unknown as FixtureWindow).fixture;
+			const pixel = document.createElement("canvas").toDataURL();
+			for (const html of [
+				`<img src="${pixel}">`,
+				`<span data-composer-image="fake"><img src="/api/no-clipboard-fetch"></span>`,
+				`<span data-composer-image="fake"><img src="${pixel}"><img src="data:image/png;base64,YmFk"></span>`,
+				`<span data-composer-image="fake"><a href="nf-agent://open?id=fake">link</a><img src="${pixel}"></span>`,
+				`<span data-composer-image="fake">${"x".repeat(200001)}<img src="${pixel}"></span>`,
+			])
+				fixture.paste({ "text/html": html, "text/plain": "safe" });
+			const transfer = new DataTransfer();
+			transfer.setData("text/html", `<span data-composer-image="fake"><img src="${pixel}"></span>`);
+			transfer.items.add(new File(["note"], "note.txt", { type: "text/plain" }));
+			transfer.items.add(new File(["picture"], "photo.png", { type: "image/png" }));
+			document
+				.querySelector('[role="textbox"]')
+				?.dispatchEvent(
+					new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: transfer }),
+				);
 		});
+		await settle(page);
+		const state = await snapshot(page);
+		expect(state.pasteCalls).toBe(1);
+		expect(state.pasted).toEqual(["note.txt", "photo.png"]);
+		expect(state.document?.paragraphs[0].children).toEqual([
+			{ type: "text", text: "safe".repeat(5) },
+		]);
+		expect(requests.some((url) => url.includes("no-clipboard-fetch"))).toBe(false);
 	} finally {
 		await close(page);
 	}

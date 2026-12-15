@@ -23,9 +23,11 @@ import { createRef, useCallback, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { I18nextProvider, initReactI18next } from "react-i18next";
+import type { ComposerEditSnapshot } from "../interaction/queued-attachment-edit";
 import type { AskSelectionInput } from "../interaction/use-ask-selection-in-passing";
 import { useComposerAttachments } from "../interaction/use-composer-attachments";
 import { useComposerFileIngest } from "../interaction/use-composer-file-ingest";
+import { EditableComposerDocument } from "../message/EditableComposerDocument";
 import {
 	clearDraftImageAttachments,
 	getComposerAssetId,
@@ -243,6 +245,13 @@ function PanelBoundary({
 		</div>
 	);
 }
+let historySnapshot: ComposerEditSnapshot | undefined;
+export function editedMessage() {
+	return {
+		document: historySnapshot?.composerDocument,
+		files: historySnapshot?.newImages.map((file) => file.name),
+	};
+}
 function ScopedFixture() {
 	const [narratorId, setNarratorId] = useState(
 		persistentAttachments ? "persist-a" : "fixture-narrator",
@@ -253,6 +262,17 @@ function ScopedFixture() {
 	switchAccount = setUserId;
 	const [selection, setSelection] = useState<FileReferenceEditorSelection | null>(null);
 	updateSourceSelection = setSelection;
+	if (narratorId === "history-edit")
+		return (
+			<EditableComposerDocument
+				text=""
+				fileReferences={[]}
+				attachments={[]}
+				onChange={(value) => {
+					historySnapshot = value;
+				}}
+			/>
+		);
 	return (
 		<FileReferenceScopeProvider
 			value={{

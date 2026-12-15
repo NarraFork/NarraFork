@@ -955,6 +955,126 @@ test("file and mention queries stop at inline atoms instead of deleting them", a
 		await close(page);
 	}
 });
+for (const [destination, png] of [
+	["persist-b", true],
+	["persist-b", false],
+	["history-edit", false],
+] as const) {
+	test(`real cut into ${destination} preserves ordered text and both images in one undo (standalone PNG: ${png})`, async () => {
+		const page = await open();
+		const context = page.browserContext();
+		const chord = async (key: "a" | "x" | "v" | "z") => {
+			await page.keyboard.down("Control");
+			await page.keyboard.press(key);
+			await page.keyboard.up("Control");
+		};
+		try {
+			await context.overridePermissions(new URL(page.url()).origin, [
+				"clipboard-read",
+				"clipboard-write",
+				"clipboard-sanitized-write",
+			]);
+			await page.evaluate(async (png) => {
+				await navigator.clipboard.writeText("clear previous image");
+				if (!png)
+					Object.defineProperty(navigator.clipboard, "write", {
+						value: async () => {
+							throw new DOMException("Denied", "NotAllowedError");
+						},
+					});
+				const fixture = (window as unknown as FixtureWindow).fixture;
+				fixture.ingestImage();
+				await fixture.awaitFiles();
+				fixture.ingestDifferentImage();
+				await fixture.awaitFiles();
+			}, png);
+			await waitImageCount(page, 2);
+			const pixels = () =>
+				page.evaluate(() =>
+					[
+						...document.querySelectorAll<HTMLImageElement>('[data-composer-atom="attachment"] img'),
+					].map((image) => {
+						const context = document.createElement("canvas").getContext("2d");
+						if (!context) throw new Error("Canvas unavailable");
+						context.drawImage(image, 0, 0);
+						return [...context.getImageData(0, 0, 1, 1).data];
+					}),
+				);
+			const assets = (await snapshot(page)).document?.assets;
+			if (!assets || assets.length !== 2) throw new Error("Missing source images");
+			await loadDocument(page, {
+				version: 1,
+				assets,
+				paragraphs: [
+					{
+						children: [
+							{ type: "text", text: "Before <&> " },
+							{ type: "attachment", id: "first", assetId: assets[0].id },
+							{ type: "break" },
+							{ type: "text", text: "middle" },
+							{ type: "attachment", id: "second", assetId: assets[1].id },
+							{ type: "text", text: " after" },
+						],
+					},
+				],
+			});
+			await waitImageCount(page, 2);
+			const originalPixels = await pixels();
+			expect(originalPixels[0]).not.toEqual(originalPixels[1]);
+			await page.focus('[role="textbox"]');
+			await chord("a");
+			await chord("x");
+			await page.waitForFunction(
+				async (png) => {
+					const [item] = await navigator.clipboard.read();
+					return item?.types.includes("text/html") && item.types.includes("image/png") === png;
+				},
+				{},
+				png,
+			);
+			expect((await snapshot(page)).files).toEqual([]);
+			await page.evaluate(
+				(owner) => (window as unknown as FixtureWindow).fixture.switchToNarrator(owner),
+				destination,
+			);
+			if (destination === "history-edit")
+				await page.waitForFunction(
+					() => !!(window as unknown as FixtureWindow).fixture.editedMessage().document,
+				);
+			else await waitAttachmentOwner(page, destination);
+			await page.focus('[role="textbox"]');
+			await chord("v");
+			await waitImageCount(page, 2);
+			expect(await pixels()).toEqual(originalPixels);
+			const read = () =>
+				page.evaluate((owner) => {
+					const fixture = (window as unknown as FixtureWindow).fixture;
+					return owner === "history-edit" ? fixture.editedMessage() : fixture.snapshot();
+				}, destination);
+			const result = await read();
+			expect(result.files).toEqual(["image.png", "image.png"]);
+			const imported = result.document?.assets;
+			if (!imported || imported.length !== 2) throw new Error("Missing imported images");
+			expect(imported.some((asset) => assets.some((source) => source.id === asset.id))).toBe(false);
+			expect(result.document?.paragraphs[0].children).toMatchObject([
+				{ type: "text", text: "Before <&> " },
+				{ type: "attachment", assetId: imported[0].id },
+				{ type: "break" },
+				{ type: "text", text: "middle" },
+				{ type: "attachment", assetId: imported[1].id },
+				{ type: "text", text: " after" },
+			]);
+			await chord("z");
+			await settle(page);
+			expect((await read()).files).toEqual([]);
+			expect((await read()).document?.paragraphs[0].children ?? []).toEqual([]);
+		} finally {
+			await context.clearPermissionOverrides();
+			await close(page);
+		}
+	}, 20_000);
+}
+
 test("asynchronous real image ingestion restores its mapped insertion bookmark, not a later selection", async () => {
 	const page = await open();
 	try {

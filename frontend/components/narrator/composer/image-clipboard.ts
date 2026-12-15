@@ -135,15 +135,28 @@ export function clipboardImageDataUrl(image: HTMLImageElement): string | null {
 	}
 }
 
+/** Check the PNG signature and IHDR before giving untrusted inline bytes to image ingestion. */
+export function clipboardPngFile(png: string): File {
+	const prefix = "data:image/png;base64,";
+	if (png.length > MAX_INLINE_IMAGE_SOURCE_CHARS || !png.startsWith(prefix))
+		throw new Error("Invalid clipboard image URL");
+	const bytes = atob(png.slice(prefix.length));
+	if (!bytes.startsWith("\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR") || bytes.length < 33)
+		throw new Error("Invalid clipboard PNG");
+	const buffer = new Uint8Array(bytes.length);
+	for (let i = 0; i < bytes.length; i++) buffer[i] = bytes.charCodeAt(i);
+	const header = new DataView(buffer.buffer);
+	const pixels = header.getUint32(16) * header.getUint32(20);
+	if (!pixels || pixels > MAX_IMAGE_CLIPBOARD_PIXELS) throw new Error("Invalid PNG dimensions");
+	return new File([buffer], "image.png", { type: "image/png" });
+}
+
 /** Upgrade the synchronous event payload without ever retrying over a later copy or editing on completion. */
 export async function writeComposerImageClipboard(png: string, html: string, plain: string) {
 	if (!canUseImageClipboard()) return;
-	const bytes = atob(png.slice("data:image/png;base64,".length));
-	const buffer = new Uint8Array(bytes.length);
-	for (let i = 0; i < bytes.length; i++) buffer[i] = bytes.charCodeAt(i);
 	const item = new ClipboardItem({
 		"text/html": new Blob([html], { type: "text/html" }),
-		"image/png": new Blob([buffer], { type: "image/png" }),
+		"image/png": clipboardPngFile(png),
 		"text/plain": new Blob([plain], { type: "text/plain" }),
 	});
 	await navigator.clipboard.write([item]);

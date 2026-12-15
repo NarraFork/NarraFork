@@ -66,6 +66,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { AgentReferenceOpenerContext } from "../markdown/AgentReferenceLink";
 import { composerNodeId } from "./composer-document-adapter";
+import { readComposerImagePaste } from "./composer-image-paste";
 import { fileReferenceToken } from "./file-reference-input";
 import classes from "./InlineComposerEditor.module.css";
 import { imageCaption } from "./image-caption";
@@ -135,7 +136,7 @@ export interface InlineComposerEditorProps {
 	onKeyDown?: (event: KeyboardEvent<HTMLDivElement>) => void;
 	onFocus?: () => void;
 	onBlur?: () => void;
-	onPasteFiles?: (files: File[]) => void;
+	onPasteFiles?: (files: File[], imagePasteText?: readonly string[]) => void;
 	/**
 	 * Plain-text pastes longer than this many characters become a text attachment
 	 * instead of inline text; 0 disables that and the shared default applies when
@@ -895,24 +896,30 @@ export const InlineComposerEditor = forwardRef<
 				const files = Array.from(event.clipboardData?.files ?? []);
 				let semantic = event.clipboardData?.getData(COMPOSER_CLIPBOARD_MIME);
 				const copied = copiedImage.current;
-				// Chromium exposes the PNG as a File even alongside HTML. Reuse only the
-				// exact local copy and its still-bound resources; other drafts import the file.
-				const localMarker =
+				// The optional standalone PNG duplicates only the first image. Prefer the complete
+				// snapshot, but never let arbitrary HTML swallow a normal file batch.
+				const html =
+					!files.length || (files.length === 1 && files[0].type === "image/png")
+						? (event.clipboardData?.getData("text/html") ?? "")
+						: "";
+				const localImage =
 					copied &&
-					files.length <= 1 &&
-					(!files.length || files[0].type === "image/png") &&
+					html.includes(`data-composer-image="${copied.marker}"`) &&
 					event.clipboardData?.getData("text/plain").replace(/\r\n?/g, "\n") === copied.plain &&
-					event.clipboardData
-						.getData("text/html")
-						.includes(`data-composer-image="${copied.marker}"`);
-				if (localMarker) {
-					semantic = [...copied.bindings].every(
+					[...copied.bindings].every(
 						([id, resource]) => propsRef.current.resources?.get(id) === resource,
-					)
-						? copied.json
-						: undefined;
+					);
+				if (localImage) {
+					semantic = copied.json;
+				} else if (propsRef.current.onPasteFiles && html) {
+					const paste = readComposerImagePaste(html);
+					if (paste) {
+						event.preventDefault();
+						propsRef.current.onPasteFiles(paste.files, paste.text);
+						return true;
+					}
 				}
-				if (files.length && !(localMarker && semantic)) {
+				if (files.length && !localImage) {
 					event.preventDefault();
 					propsRef.current.onPasteFiles?.(files);
 					return true;
