@@ -156,6 +156,25 @@ afterAll(async () => {
 	}
 });
 
+// Clicks once the element's centre is really on screen. A click inside a
+// Collapse that is still opening can land on whatever sits under the clipped
+// point, so wait until the point hits the element itself.
+async function clickWhenHittable(page: Page, selector: string) {
+	await page.waitForFunction(
+		(sel: string) => {
+			const el = document.querySelector(sel);
+			if (!el) return false;
+			el.scrollIntoView({ block: "nearest" });
+			const r = el.getBoundingClientRect();
+			if (!r.width || !r.height) return false;
+			const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+			return !!hit && el.contains(hit);
+		},
+		{},
+		selector,
+	);
+	await page.click(selector);
+}
 async function settle(page: Page) {
 	await page.evaluate(
 		() =>
@@ -397,9 +416,12 @@ test("message tasks ride on their subagent row; the rest fold into one section b
 		expect(rowText).toContain("From sender-123");
 		expect(rowText).toContain("Check the fixtures");
 		expect(rowText).not.toContain("Then report back");
-		await page.click(`${otherRow} button`);
-		await settle(page);
-		expect(await page.$eval(otherRow, (n) => n.textContent)).toContain("Then report back");
+		await clickWhenHittable(page, `${otherRow} button`);
+		await page.waitForFunction(
+			(sel: string) => document.querySelector(sel)?.textContent?.includes("Then report back"),
+			{},
+			otherRow,
+		);
 
 		// A mailbox hint refetches; receipts update in place on both surfaces.
 		await page.evaluate(() => {
