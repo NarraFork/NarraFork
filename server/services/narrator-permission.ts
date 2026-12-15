@@ -1488,6 +1488,7 @@ const READ_ONLY_TOOLS = [
 	"StructView",
 	"ShareFile",
 	"ContextBrief",
+	"ContextAsk",
 	"Watch",
 	"KnowledgeSearch",
 	"KnowledgeRead",

@@ -317,7 +317,7 @@ function intersect(current: "all" | string[], declared: readonly string[] | unde
 function normalizeLegacyBuiltinTools(
 	tools: readonly string[] | undefined,
 ): readonly string[] | undefined {
-	if (!tools || !tools.includes("ContextAsk")) return tools;
+	if (!tools?.includes("ContextAsk")) return tools;
 	return [...new Set(tools.map((name) => (name === "ContextAsk" ? "ContextBrief" : name)))];
 }
 

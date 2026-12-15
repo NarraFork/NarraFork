@@ -128,6 +128,15 @@ export function assertCommunicationSendAuthorized(source: string, target: string
 	return assertCommunicationEndpointAuthorized(source, target, false);
 }
 
+function runCommunicationReadAuthorizedSync(
+	tx: Parameters<typeof assertCommunicationReadAuthorizedTx>[0],
+	source: string,
+	target: string,
+	allowArchived: boolean,
+): void {
+	assertCommunicationReadAuthorizedTx(tx, source, target, allowArchived);
+}
+
 /** Read-only context inspection authorization (supports archived targets and does not require write access on target). */
 export async function assertCommunicationReadAuthorized(
 	source: string,
@@ -143,7 +152,7 @@ export async function assertCommunicationReadAuthorized(
 		return;
 	}
 	db.transaction((tx) => {
-		assertCommunicationReadAuthorizedTx(tx, source, target, allowArchived);
+		runCommunicationReadAuthorizedSync(tx, source, target, allowArchived);
 	});
 }
 
