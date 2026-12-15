@@ -1582,7 +1582,12 @@ export async function runAgentLoopUnlocked(
 			const initialSystemChars = (active.systemPrompt?.length ?? 0) - runtimeSummaryChars;
 			await storeRuntimeCharacters({ systemChars: initialSystemChars });
 			active._usedCompactSummary = usedCompactSummary;
-			active.contextSummary = freshNarrator.contextSummary ?? null;
+			active.contextSummary =
+				!reconciled.systemPrompt ||
+				!freshNarrator.contextSummary ||
+				active.systemPrompt.includes(freshNarrator.contextSummary)
+					? (freshNarrator.contextSummary ?? null)
+					: null;
 
 			const eventContext: EventHandlerContext = createRuntimeEventContext({
 				getFileReferenceContext: () => getAgentFileReferenceContext(config),
