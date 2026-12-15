@@ -828,9 +828,12 @@ export function* recallToolCallListQueries(
 				"lower(coalesce(substr(CASE WHEN json_valid(tc.input_json) THEN json_extract(tc.input_json, '$.pattern') END, 1, 512), '')) LIKE ? ESCAPE '\\'",
 				"lower(coalesce(substr(CASE WHEN json_valid(tc.input_json) THEN json_extract(tc.input_json, '$.query') END, 1, 512), '')) LIKE ? ESCAPE '\\'",
 				"lower(coalesce(substr(CASE WHEN json_valid(tc.input_json) THEN json_extract(tc.input_json, '$.file_path') END, 1, 512), '')) LIKE ? ESCAPE '\\'",
+				"lower(coalesce(substr(CASE WHEN json_valid(tc.input_json) THEN json_extract(tc.input_json, '$.path') END, 1, 512), '')) LIKE ? ESCAPE '\\'",
+				"lower(coalesce(substr(CASE WHEN json_valid(tc.input_json) THEN json_extract(tc.input_json, '$.url') END, 1, 512), '')) LIKE ? ESCAPE '\\'",
+				"lower(coalesce(substr(CASE WHEN json_valid(tc.input_json) THEN json_extract(tc.input_json, '$.questions[0].header') END, 1, 512), '')) LIKE ? ESCAPE '\\'",
 				"lower(coalesce(substr(CASE WHEN json_valid(tc.input_json) THEN json_extract(tc.input_json, '$.description') END, 1, 512), '')) LIKE ? ESCAPE '\\'",
 			);
-			params.push(like, like, like, like, like);
+			params.push(like, like, like, like, like, like, like, like);
 		} else {
 			qTerms.push(
 				"(octet_length(tc.input_json::text) <= 16384 AND lower(coalesce(tc.input_json::text, '')) LIKE ? ESCAPE '\\')",
@@ -855,7 +858,7 @@ export function* recallToolCallListQueries(
 		? "coalesce(tc.resolved_file_path, tc.canonical_file_path) AS file_path"
 		: "NULL AS file_path";
 	const summarySelect = postgres
-		? "CASE WHEN coalesce(octet_length(tc.input_json::text), 0) <= 65536 THEN tc.input_json::text END AS recall_summary_input, coalesce(octet_length(tc.input_json::text), 0) > 65536 AS recall_summary_oversized"
+		? "CASE WHEN coalesce(octet_length(tc.input_json::text), 0) <= 65536 THEN tc.input_json::text END AS recall_summary_input, FALSE AS recall_summary_oversized"
 		: sqliteToolSummarySelects("tc");
 	const selectSql = `SELECT tc.id, tc.tool_use_id, tc.tool_name, tc.status, tc.message_id, r.seq, tc.created_at, tc.duration_ms, substr(tc.error_message, 1, 240) AS error_message, ${pathCol}, coalesce(length(tc.input_json${postgres ? "::text" : ""}), 0) AS input_chars, coalesce(length(tc.output_json${postgres ? "::text" : ""}), 0) AS output_chars, ${summarySelect} FROM narrator_tool_calls tc JOIN ${refSource} r ON r.message_id = tc.message_id JOIN narrator_messages m ON m.id = r.message_id WHERE ${where.join(" AND ")} ORDER BY tc.created_at DESC, tc.id DESC LIMIT ?`;
 	const guarded = guardRecallEffectiveRefsQuery(
