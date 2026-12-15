@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, inArray, lte, notLike, type SQLWrapper, sql } from "drizzle-orm";
+import { and, desc, eq, gte, lte, notLike, type SQLWrapper, sql } from "drizzle-orm";
 import type { BunSQLDatabase } from "drizzle-orm/bun-sql";
 import { activeDatabaseBackend, db, postgresRuntime } from "../../db";
 import {
@@ -128,20 +128,22 @@ type PageRow = Omit<RecallConversationListRow, "lastMessageAt" | "messageCount">
  * Exact ref count and newest message time for one page's ids: one grouped count over the
  * refs index plus one newest-seq probe per narrator, bounded by the page size.
  */
-function pageMessageStats(
-	refs: typeof narratorMessageRefs | typeof pgNarratorMessageRefs,
-	ids: string[],
-) {
+function pageMessageStats(ids: string[]) {
+	// Qualified by hand: the subquery's own refs alias must not capture the outer column.
+	const narratorId = sql<string>`"narrator_message_refs"."narrator_id"`;
 	return {
 		columns: {
-			narratorId: sql<string>`${refs.narratorId}`,
+			narratorId,
 			messageCount: sql<number>`count(*)`,
 			lastMessageAt: sql<
 				string | null
-			>`(SELECT lm.created_at FROM narrator_message_refs lr JOIN narrator_messages lm ON lm.id = lr.message_id WHERE lr.narrator_id = "narrator_message_refs"."narrator_id" ORDER BY lr.seq DESC LIMIT 1)`,
+			>`(SELECT lm.created_at FROM narrator_message_refs lr JOIN narrator_messages lm ON lm.id = lr.message_id WHERE lr.narrator_id = ${narratorId} ORDER BY lr.seq DESC LIMIT 1)`,
 		},
-		where: inArray(refs.narratorId, ids),
-		groupBy: refs.narratorId,
+		where: sql`${narratorId} IN (${sql.join(
+			ids.map((id) => sql`${id}`),
+			sql`, `,
+		)})`,
+		groupBy: narratorId,
 	};
 }
 
@@ -187,10 +189,7 @@ function listPostgresPage(
 		);
 		if (!rows.length) return [];
 		signal.throwIfAborted();
-		const stats = pageMessageStats(
-			pgNarratorMessageRefs,
-			rows.map((row) => row.narratorId),
-		);
+		const stats = pageMessageStats(rows.map((row) => row.narratorId));
 		return withMessageStats(
 			rows,
 			await readQuery(
@@ -257,10 +256,7 @@ export async function listRecallConversations(
 	);
 	signal.throwIfAborted();
 	if (!rows.length) return [];
-	const stats = pageMessageStats(
-		narratorMessageRefs,
-		rows.map((row) => row.narratorId),
-	);
+	const stats = pageMessageStats(rows.map((row) => row.narratorId));
 	const statRows = await readQuery(
 		db.select(stats.columns).from(narratorMessageRefs).where(stats.where).groupBy(stats.groupBy),
 		{ ...options, diagnosticSource: "recall.list-conversations.messages" },
