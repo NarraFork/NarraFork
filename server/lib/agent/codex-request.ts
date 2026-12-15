@@ -75,9 +75,11 @@ export function applyCodexStableRequestFields(
 	options: {
 		identity: CodexRequestIdentity;
 		reasoningEffort?: string;
+		/** Cache routing key when it differs from the conversation (ChatParams.promptCacheKey). */
+		promptCacheKey?: string;
 	},
 ): void {
-	body.prompt_cache_key = options.identity.conversationId;
+	body.prompt_cache_key = options.promptCacheKey ?? options.identity.conversationId;
 	body.tool_choice = "auto";
 	// Parallel tool calls stay ON. `false` belongs to the responses-lite contract
 	// (see codex-websocket.ts buildHandshakeHeaders), which NarraFork deliberately

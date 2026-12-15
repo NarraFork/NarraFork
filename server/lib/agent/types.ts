@@ -1046,6 +1046,8 @@ export interface AgentConfig {
 		| Promise<import("@shared/context-composition").ContextCharCache | null>;
 	narratorId: string;
 	conversationId: string;
+	/** Sent as the request's prompt cache key in place of `conversationId` (see ChatParams). */
+	promptCacheKey?: string;
 	model: string;
 	provider: string;
 	cwd: string;

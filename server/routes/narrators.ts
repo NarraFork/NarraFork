@@ -166,11 +166,13 @@ import {
 } from "../lib/narrator-custom-traits";
 import {
 	addTrait,
+	askInPassingPromptCacheKey,
 	hasTrait,
 	parseSubstatus,
 	parseTraits,
 	redactInternalTraits,
 	removeTrait,
+	withPromptCacheKeyTrait,
 } from "../lib/narrator-utils";
 import { isPermissionMode, PERMISSION_MODES } from "../lib/permission-modes";
 import { buildPlanFileRelPath } from "../lib/plan-file-path";
@@ -6682,7 +6684,13 @@ narratorRoutes.post("/:id/ask-in-passing", async (c) => {
 	const title = question.replace(/\n.*/s, "").slice(0, 80);
 
 	const source = await db.query.narrators.findFirst({
-		columns: { isAskInPassing: true, askInPassingGroupId: true, parentNarratorId: true },
+		columns: {
+			isAskInPassing: true,
+			askInPassingGroupId: true,
+			parentNarratorId: true,
+			traits: true,
+			apiConversationId: true,
+		},
 		where: eq(narrators.id, id),
 	});
 	const groupId = source?.isAskInPassing
@@ -6700,8 +6708,14 @@ narratorRoutes.post("/:id/ask-in-passing", async (c) => {
 		specCarryover: "clear",
 	});
 
-	// Lock to readOnly + mark as ask-in-passing (user can "promote" later to unlock)
-	const aipTraits = addTrait(parseTraits(newNarrator.traits), "ask-in-passing");
+	// Lock to readOnly + mark as ask-in-passing (user can "promote" later to unlock).
+	// The aside's request repeats the source's prefix, which is cached under the source's
+	// prompt cache key; sending its own fresh key would route it to a cache that never saw
+	// that prefix. Its wire session stays its own (see the fork's apiConversationId).
+	const aipTraits = withPromptCacheKeyTrait(
+		addTrait(parseTraits(newNarrator.traits), "ask-in-passing"),
+		source ? askInPassingPromptCacheKey(source) : null,
+	);
 	await db
 		.update(narrators)
 		.set({

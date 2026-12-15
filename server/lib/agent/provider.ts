@@ -100,6 +100,12 @@ export interface ChatParams extends ProtocolChatParams {
 	stickySessionKey?: string;
 	/** Local transport isolation only; does not change wire session IDs or credential affinity. */
 	transportSessionKey?: string;
+	/**
+	 * Wire prompt cache key (`prompt_cache_key`) when it must differ from
+	 * `conversationId`: an ask-in-passing aside replays its host's prefix, so it routes to
+	 * the host's cache while keeping its own session identity. Defaults to `conversationId`.
+	 */
+	promptCacheKey?: string;
 	/** Diagnostic calls are never allowed to run upstream-hosted tools. */
 	diagnostic?: boolean;
 	/** Opt-in adapters append this after projecting the unchanged anchor request. */

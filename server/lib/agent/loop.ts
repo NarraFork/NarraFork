@@ -5497,6 +5497,7 @@ async function* agentLoopInMetadataSnapshot(
 					const requestContextSummary = config.contextSummary;
 					const requestParams: import("./provider").ChatParams = {
 						conversationId: config.conversationId,
+						...(config.promptCacheKey ? { promptCacheKey: config.promptCacheKey } : {}),
 						content: requestContent,
 						model: effectiveModel,
 						cwd: config.cwd,

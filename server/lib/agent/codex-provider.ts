@@ -39,6 +39,7 @@ import {
 	type OAIMessage,
 	OpenAIProvider,
 	type ResponsesFunctionCallOutputMessage,
+	requestPromptCacheKey,
 	resolveCodexRequestReasoningEffort,
 	stampReasoningSource,
 	withCodexNativeTools,
@@ -910,6 +911,7 @@ export class CodexProvider implements ProviderAdapter {
 				codexInstallationId(credential),
 			),
 			reasoningEffort: resolveCodexRequestReasoningEffort(params.model, params.reasoningEffort),
+			promptCacheKey: requestPromptCacheKey(params),
 		});
 		if (params.serviceTier) {
 			request.service_tier = params.serviceTier;
@@ -917,7 +919,7 @@ export class CodexProvider implements ProviderAdapter {
 
 		applyOpenAIModelMetadata(request, params.model, "codex", params.maxOutputTokens);
 		appendDiagnosticOpenAIInput(request, params, true);
-		if (params.diagnosticFork) request.prompt_cache_key = params.conversationId;
+		if (params.diagnosticFork) request.prompt_cache_key = requestPromptCacheKey(params);
 		return request;
 	}
 
