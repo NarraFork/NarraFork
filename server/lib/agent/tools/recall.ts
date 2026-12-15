@@ -5,7 +5,11 @@ import { RECALL_LIMITS, type RecallSender } from "../../recall-contract";
 import type { ToolContext, ToolDefinition, ToolResult } from "../types";
 import { type RecallArguments, recallParameters } from "./recall-schema";
 
-function formatSender(sender?: RecallSender): string {
+function formatSender(sender?: {
+	kind: RecallSender["kind"];
+	id?: string | null;
+	name?: string | null;
+}): string {
 	if (!sender) return "unknown";
 	const label = sender.name || sender.id;
 	if (!label) return sender.kind;
@@ -320,11 +324,14 @@ async function handleListConversations(
 	const { listRecallConversations } = await import("../../../services/search/recall-conversations");
 	const limit = input.limit ?? RECALL_LIMITS.defaultResults;
 	const scope = input.scope ?? "all";
-	const sortMode =
-		input.sort ??
-		(input.conversation_cursor && "createdAt" in input.conversation_cursor
+	const sortMode: "recent_activity" | "created" =
+		input.sort === "created"
 			? "created"
-			: "recent_activity");
+			: input.sort === "recent_activity"
+				? "recent_activity"
+				: input.conversation_cursor && "createdAt" in input.conversation_cursor
+					? "created"
+					: "recent_activity";
 	let projectId: string | null | undefined;
 	if (scope === "project") {
 		const { resolveProjectIdForNarratorId } = await import("../../../services/narrator-project");
@@ -611,7 +618,10 @@ async function handleSearch(
 					origins: input.origins,
 					...(input.sender_kinds ? { senderKinds: input.sender_kinds } : {}),
 					...(input.sender_ids ? { senderIds: input.sender_ids } : {}),
-					sort: input.sort,
+					sort:
+						input.sort === "newest" || input.sort === "oldest" || input.sort === "relevance"
+							? input.sort
+							: undefined,
 					...(timeFilter?.from ? { createdFrom: timeFilter.from } : {}),
 					...(timeFilter?.to ? { createdTo: timeFilter.to } : {}),
 					previewChars: 300,

@@ -151,7 +151,7 @@ test("supports scope (project, subagents) and recent_activity sorting with messa
 		.values({
 			id: "proj-1",
 			name: "Project One",
-			rootPath: "/tmp/proj-1",
+			gitPath: "/tmp/proj-1",
 			createdAt: OLD,
 			updatedAt: OLD,
 		})

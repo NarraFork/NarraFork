@@ -211,8 +211,10 @@ fixture.db
 		kind: "tool",
 		subtype: "Bash",
 		wireId: "tu-bash-fail",
-		text: "migration lock timeout",
-		payload: JSON.stringify({ command: "bun test server/deploy.test.ts" }),
+		payload: JSON.stringify({
+			command: "bun test server/deploy.test.ts",
+			output: "migration lock timeout",
+		}),
 		createdAt: T2,
 	})
 	.run();
