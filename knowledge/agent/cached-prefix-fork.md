@@ -18,7 +18,7 @@ keywords:
   - 缓存前缀
   - 主模型压缩
 status: draft
-verified_at: 3682bce78f1b2b7edd83f785e1b609942587910b
+verified_at: 76114b51c90c7bb12378a51b128d09bf040230bc
 ---
 # 缓存前缀分叉
 
@@ -31,6 +31,7 @@ verified_at: 3682bce78f1b2b7edd83f785e1b609942587910b
   - `lastMessageSeq`：仅供参考；压缩标记插在边界处会顺延后面的 seq，所以不拿它比对。
   - `contextSummary`：系统提示所基于的压缩摘要，空串归一为 `null`。
   - `promptTokens` / `contextWindow`：用量到达后由 `noteCachedPrefixAnchorUsage` 补上，锚点已被替换则忽略。
+- 锚点保留请求的 `promptCacheKey`（顺便提问借用宿主会话的缓存键时才有，见[分叉与前缀快照](../narrator/fork.md)），重放时沿用同一个键。
 - 可用性 `isCachedPrefixAnchorUsable(anchor, expect)`：必须有上述必需字段（`hasCachedPrefixAnchorFields`）、凭证仍有效；`expect.model` / `provider` 严格相等；`expect` 带了 `contextSummary` 键（即使为 null）时，锚点摘要必须一致。
 - 取尾部 `selectMessagesAfterCachedPrefix(anchor, history)`：按 `lastMessageId` 定位，不按时间或 seq；id 为 null 返回整段历史，找不到或缺字段返回 null（调用方回退）。
 - 失效：上游会话重置统一走 `narrator-session-state.ts:resetActiveUpstreamSession`，它先 `forgetCachedPrefixAnchor`（叙述者不活跃也执行）；消息编辑/删除、压缩摘要编辑等写入点也各自遗忘。
