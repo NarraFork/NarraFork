@@ -535,7 +535,7 @@ test("scoped search honours relevance ranking, literal underscore/Unicode case, 
 	const msgs = [
 		{
 			id: "m-acc-strong",
-			text: "quota quota quota foo_bar Café",
+			text: "quota quota quota foo_bar Saint-Étienne",
 			at: "2026-07-03T00:01:00.000Z",
 			seq: 1,
 		},
@@ -552,8 +552,8 @@ test("scoped search honours relevance ranking, literal underscore/Unicode case, 
 			.values({
 				id: m.id,
 				narratorId: "scoped-accuracy",
-				role: "user",
-				origin: "user",
+				role: "assistant",
+				origin: "assistant",
 				contentJson: [],
 				contentText: m.text,
 				createdAt: m.at,
@@ -576,7 +576,7 @@ test("scoped search honours relevance ranking, literal underscore/Unicode case, 
 				messageId: m.id,
 				ordinal: 0,
 				kind: "output",
-				payload: JSON.stringify({ text: m.text }),
+				payload: JSON.stringify({ raw: [{ type: "text", text: m.text }] }),
 				createdAt: m.at,
 			})
 			.run();
@@ -597,8 +597,8 @@ test("scoped search honours relevance ranking, literal underscore/Unicode case, 
 		"m-acc-strong",
 	]);
 
-	// Non-ASCII case variant CAFÉ matches Café
-	const uni = await run({ action: "search", query: "CAFÉ" }, "scoped-accuracy");
+	// Mixed-case accented SAINT-ÉTIENNE matches Saint-Étienne in raw payload block
+	const uni = await run({ action: "search", query: "SAINT-ÉTIENNE" }, "scoped-accuracy");
 	expect((uni.metadata as { results: Array<{ id: string }> }).results.map((r) => r.id)).toEqual([
 		"m-acc-strong",
 	]);

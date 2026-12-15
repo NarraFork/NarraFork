@@ -1243,18 +1243,28 @@ export function createSqliteSearchStore(
 				const useBlockScan = match !== null && mode.blockOnly() && indexed.length > 0;
 				const literalMatch = (expr: string, term: string): Bound => {
 					const lower = term.toLowerCase();
-					const upper = term.toUpperCase();
-					const hasNonAsciiCase =
-						Array.from(term).some((ch) => ch.charCodeAt(0) > 0x7f) && lower !== upper;
-					if (!hasNonAsciiCase) {
+					const foldPairs: Array<[string, string]> = [];
+					const seenUpper = new Set<string>();
+					for (const ch of term) {
+						if (ch.charCodeAt(0) <= 0x7f) continue;
+						const chLower = ch.toLowerCase();
+						const chUpper = ch.toUpperCase();
+						if (chLower !== chUpper && !seenUpper.has(chUpper)) {
+							seenUpper.add(chUpper);
+							foldPairs.push([chUpper, chLower]);
+						}
+					}
+					if (!foldPairs.length) {
 						return { sql: `instr(lower(${expr}), ?) > 0`, values: [lower] };
 					}
-					const title = term[0] ? term[0].toUpperCase() + term.slice(1).toLowerCase() : term;
-					const variants = [...new Set([lower, upper, term, title])];
-					return {
-						sql: `(${variants.map((_, i) => (i === 0 ? `instr(lower(${expr}), ?) > 0` : `instr(${expr}, ?) > 0`)).join(" OR ")})`,
-						values: variants,
-					};
+					let foldedExpr = `lower(${expr})`;
+					const values: string[] = [];
+					for (const [u, l] of foldPairs) {
+						foldedExpr = `replace(${foldedExpr}, ?, ?)`;
+						values.push(u, l);
+					}
+					values.push(lower);
+					return { sql: `instr(${foldedExpr}, ?) > 0`, values };
 				};
 				const literalAll = (expr: string, terms: string[]): Bound => {
 					if (!terms.length) return { sql: "1 = 1", values: [] };
@@ -1293,7 +1303,7 @@ export function createSqliteSearchStore(
 					? "r.narrator_id = ? AND (SELECT valid FROM recall_lineage_guard)"
 					: "1 = 1";
 				const refParams: Array<string | number> = refs.ownOnly ? [scopedNarratorId] : [];
-				const blockTextExpr = `(coalesce(b.model_text, '') || ' ' || CASE WHEN b.kind = 'tool' THEN coalesce(b.subtype, '') || ' ' || coalesce((SELECT group_concat(value, ' ') FROM json_tree(b.payload) WHERE type IN ('text', 'integer', 'real')), '') || ' ' || coalesce((SELECT tc.output_json FROM narrator_tool_calls tc WHERE tc.block_id = b.id ORDER BY tc.created_at DESC LIMIT 1), '') ELSE coalesce(json_extract(b.payload, '$.text'), '') END)`;
+				const blockTextExpr = `(coalesce(b.model_text, '') || ' ' || coalesce(b.subtype, '') || ' ' || coalesce((SELECT group_concat(value, ' ') FROM json_tree(b.payload) WHERE type IN ('text', 'integer', 'real') AND key != 'type'), '') || CASE WHEN b.kind = 'tool' THEN ' ' || coalesce((SELECT tc.output_json FROM narrator_tool_calls tc WHERE tc.block_id = b.id ORDER BY tc.created_at DESC LIMIT 1), '') ELSE '' END)`;
 				const blockPred = literalAll(blockTextExpr, indexed);
 				const shortPred = literalAll("m.content_text", short);
 				const legacyIndexedPred = literalAll("m.content_text", indexed);
