@@ -588,7 +588,7 @@ function NarratorPanelBody({
 	const questionReflectionGlobal = settingsData?.agent?.questionReflectionEnabled ?? false;
 	const compactUsePrimaryModelGlobal = settingsData?.agent?.compactUsePrimaryModel ?? false;
 	const compactUsePrimaryModelOverride = normalizeBooleanOverride(
-		narrator.compactUsePrimaryModelOverride,
+		narrator?.compactUsePrimaryModelOverride,
 	);
 	const compactUsePrimaryModelEffective =
 		compactUsePrimaryModelOverride === "on"
