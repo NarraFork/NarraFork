@@ -408,11 +408,15 @@ const SQLITE_ONLY_MODULES: ReadonlyMap<string, string> = new Map([
 	["server/db/integrity-probe-worker.ts", "read-only `PRAGMA integrity_check` subprocess"],
 	[
 		"server/db/wal-checkpointer.ts",
-		"owns the background WAL checkpointer thread, the main connection's `wal_autocheckpoint`, and the hard-limit `wal_checkpoint` fallback",
+		"owns the background WAL checkpointer thread and the main connection's `wal_autocheckpoint`",
 	],
 	[
 		"server/db/wal-checkpointer-worker.ts",
 		"the background WAL checkpointer thread: its own main-database connection running `wal_checkpoint(PASSIVE)`",
+	],
+	[
+		"server/db/wal-checkpoint-subprocess.ts",
+		"emergency `wal_checkpoint(PASSIVE)` subprocess for when the checkpointer thread is down",
 	],
 	[
 		"server/db/wal-checkpoint-loop.ts",
@@ -493,6 +497,7 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/db/wal-checkpointer.ts": ["driver", "pragma"],
 	"server/db/wal-checkpointer-worker.ts": ["driver", "connectionModule", "pragma"],
 	"server/db/wal-checkpoint-loop.ts": ["driver", "pragma"],
+	"server/db/wal-checkpoint-subprocess.ts": ["driver", "pragma"],
 	"server/db/migrate-narrator-drafts.ts": ["driver"],
 	"server/db/migrate.ts": ["connectionModule"],
 	// Deferred half of SQLite migration 0207; rowid batches clear dumps in one ordered pass.

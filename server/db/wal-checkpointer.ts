@@ -24,13 +24,15 @@
  *   - a restart with backoff whenever the thread exits while it should be running;
  *   - a hard-limit fallback: every {@link WAL_FALLBACK_CHECK_MS}, if the thread is not healthy
  *     (gone, or no heartbeat for {@link WAL_CHECKPOINTER_STALE_MS}) and the WAL file is past
- *     {@link WAL_FALLBACK_LIMIT_BYTES}, the main thread runs ONE PASSIVE checkpoint itself.
+ *     {@link WAL_FALLBACK_LIMIT_BYTES}, ONE PASSIVE checkpoint runs in a short-lived subprocess
+ *     (`wal-checkpoint-subprocess.ts`), at most one at a time and killed after
+ *     {@link WAL_FALLBACK_TIMEOUT_MS}.
  *
- * The fallback is not the thread's job moved back to the main thread: the thread's job is to keep
- * checkpoints off the commit path. The fallback is the bound that SQLite's autocheckpoint used to
- * provide, kept at a much larger size and only while no thread is doing the work. While the thread
- * is healthy the fallback never runs — even when a long reader holds the WAL past the limit, since
- * a main-thread checkpoint could not get past that reader either.
+ * The fallback never runs on the main thread (CLAUDE.md: work given to a worker never falls back to
+ * the service thread). The main thread only stats the WAL file and spawns the subprocess. A process
+ * does not depend on worker threads, so the WAL stays bounded even when threads cannot be created.
+ * While the thread is healthy the fallback never runs, even when a long reader holds the WAL past
+ * the limit, since no checkpoint could get past that reader.
  *
  * LIFECYCLE
  * ---------
@@ -44,6 +46,7 @@
  */
 
 import type { Database } from "bun:sqlite";
+import { fileURLToPath } from "node:url";
 import type { Worker } from "node:worker_threads";
 import {
 	type ConnectedWorker,
@@ -52,7 +55,8 @@ import {
 } from "../lib/compiled-worker";
 import { hotSafe } from "../lib/hot-safe";
 import { logger } from "../lib/logger";
-import { WorkerCleanupError, type WorkerHandle } from "../lib/worker-runtime/lifecycle";
+import { isCompiledRuntime } from "../lib/runtime-target";
+import { WorkerCleanupError, WorkerHandle } from "../lib/worker-runtime/lifecycle";
 import { SQLITE_DEFAULT_WAL_AUTOCHECKPOINT_PAGES } from "./connection";
 import {
 	WAL_CHECKPOINT_GROWTH_BYTES,
@@ -61,7 +65,13 @@ import {
 	type WalCheckpointOutcome,
 	walFileBytes,
 } from "./wal-checkpoint-loop";
-import type { FromWalCheckpointer, ToWalCheckpointer } from "./wal-checkpointer-protocol";
+import {
+	decodeWalCheckpointReport,
+	type FromWalCheckpointer,
+	type ToWalCheckpointer,
+	WAL_CHECKPOINT_PATH_ENV,
+	WAL_CHECKPOINT_SUBPROCESS_FLAG,
+} from "./wal-checkpointer-protocol";
 
 /** The thread reports at least this often. */
 export const WAL_CHECKPOINTER_HEARTBEAT_MS = 10_000;
@@ -70,10 +80,14 @@ export const WAL_CHECKPOINTER_STALE_MS = 60_000;
 /** How often the main thread looks at the WAL size for the fallback (one `stat`). */
 export const WAL_FALLBACK_CHECK_MS = 15_000;
 /**
- * WAL size past which the main thread checkpoints itself while the thread is not healthy. Above
+ * WAL size past which an emergency subprocess checkpoints while the thread is not healthy. Above
  * `journal_size_limit` (64 MiB), so a file merely kept at that size after a restart never trips it.
  */
 export const WAL_FALLBACK_LIMIT_BYTES = 128 * 1024 * 1024;
+/** An emergency checkpoint subprocess still running after this long is killed. */
+export const WAL_FALLBACK_TIMEOUT_MS = 2 * 60_000;
+/** Bound on what is read from the subprocess's stdout and stderr (the report is one short line). */
+const FALLBACK_OUTPUT_LIMIT_BYTES = 16 * 1024;
 
 export interface WalCheckpointerTimings {
 	readonly pollMs: number;
@@ -83,6 +97,7 @@ export interface WalCheckpointerTimings {
 	readonly staleMs: number;
 	readonly fallbackCheckMs: number;
 	readonly fallbackLimitBytes: number;
+	readonly fallbackTimeoutMs: number;
 	readonly restartMinMs: number;
 	readonly restartMaxMs: number;
 	readonly startupTimeoutMs: number;
@@ -96,6 +111,7 @@ const DEFAULT_TIMINGS: WalCheckpointerTimings = {
 	staleMs: WAL_CHECKPOINTER_STALE_MS,
 	fallbackCheckMs: WAL_FALLBACK_CHECK_MS,
 	fallbackLimitBytes: WAL_FALLBACK_LIMIT_BYTES,
+	fallbackTimeoutMs: WAL_FALLBACK_TIMEOUT_MS,
 	restartMinMs: 1_000,
 	restartMaxMs: 5 * 60_000,
 	startupTimeoutMs: 10_000,
@@ -111,6 +127,8 @@ export interface StartWalCheckpointerOptions {
 	readonly timings?: Partial<WalCheckpointerTimings>;
 	/** Replaces the real thread launch. Tests use it to inject start failures. */
 	readonly connectWorker?: () => Promise<ConnectedWorker>;
+	/** Replaces the emergency subprocess command. Tests run the entry file directly. */
+	readonly fallbackCommand?: () => string[];
 }
 
 interface ResolvedOptions {
@@ -118,12 +136,13 @@ interface ResolvedOptions {
 	readonly connection: () => Database | undefined;
 	readonly timings: WalCheckpointerTimings;
 	readonly connectWorker: () => Promise<ConnectedWorker>;
+	readonly fallbackCommand: () => string[];
 }
 
 export type WalFallbackResult =
 	| {
 			readonly ran: false;
-			readonly reason: "disabled" | "paused" | "healthy" | "below_limit" | "no_connection";
+			readonly reason: "disabled" | "paused" | "healthy" | "below_limit" | "in_flight";
 			readonly walBytes?: number;
 	  }
 	| {
@@ -133,6 +152,7 @@ export type WalFallbackResult =
 			readonly durationMs: number;
 			readonly busy: boolean | null;
 			readonly remainingFrames: number | null;
+			readonly error?: string;
 	  };
 
 interface CheckpointerState {
@@ -146,6 +166,9 @@ interface CheckpointerState {
 	restartTimer: ReturnType<typeof setTimeout> | undefined;
 	restartDelayMs: number;
 	fallbackTimer: ReturnType<typeof setInterval> | undefined;
+	/** The emergency checkpoint subprocess, while one runs. */
+	fallbackHandle: WorkerHandle<Bun.Subprocess<"ignore", "pipe", "pipe">> | undefined;
+	fallbackRunning: Promise<WalFallbackResult> | undefined;
 	lastHeartbeatAt: number;
 	checkpoints: number;
 	lastCheckpoint: WalCheckpointOutcome | undefined;
@@ -163,6 +186,8 @@ const state = hotSafe<CheckpointerState>("narrafork.walCheckpointer.v1", () => (
 	restartTimer: undefined,
 	restartDelayMs: DEFAULT_TIMINGS.restartMinMs,
 	fallbackTimer: undefined,
+	fallbackHandle: undefined,
+	fallbackRunning: undefined,
 	lastHeartbeatAt: 0,
 	checkpoints: 0,
 	lastCheckpoint: undefined,
@@ -189,6 +214,14 @@ function connectRealWorker(timings: WalCheckpointerTimings): Promise<ConnectedWo
 		),
 		{ timeoutMs: timings.startupTimeoutMs },
 	);
+}
+
+function buildFallbackCommand(): string[] {
+	// The compiled binary embeds server/index.ts, which dispatches on the flag; from source, Bun runs
+	// the same entry file, resolved from this module rather than from the process cwd.
+	if (isCompiledRuntime()) return [process.execPath, WAL_CHECKPOINT_SUBPROCESS_FLAG];
+	const entry = fileURLToPath(new URL("../index.ts", import.meta.url));
+	return [process.execPath, entry, WAL_CHECKPOINT_SUBPROCESS_FLAG];
 }
 
 function isHealthy(now = Date.now()): boolean {
@@ -328,16 +361,15 @@ export function startWalCheckpointer(options: StartWalCheckpointerOptions): void
 		connection: options.connection,
 		timings,
 		connectWorker: options.connectWorker ?? (() => connectRealWorker(timings)),
+		fallbackCommand: options.fallbackCommand ?? buildFallbackCommand,
 	};
 	const connection = options.connection();
 	if (connection) disableMainAutocheckpoint(connection);
 	if (state.fallbackTimer) clearInterval(state.fallbackTimer);
 	state.fallbackTimer = setInterval(() => {
-		try {
-			runWalCheckpointFallback();
-		} catch (error) {
+		void runWalCheckpointFallback().catch((error: unknown) => {
 			logger.warn("WAL checkpoint fallback check failed", { error: String(error).slice(0, 500) });
-		}
+		});
 	}, timings.fallbackCheckMs);
 	state.fallbackTimer.unref();
 	if (state.enabled) {
@@ -376,16 +408,21 @@ export function stopWalCheckpointerNow(): WorkerHandle<Worker> | undefined {
 	}
 	state.handle = undefined;
 	void handle?.close().catch(() => {});
+	void state.fallbackHandle?.close().catch(() => {});
 	return handle;
 }
 
 /** {@link stopWalCheckpointerNow}, then wait until the thread has really exited. */
 export async function stopWalCheckpointer(): Promise<void> {
 	const starting = state.starting;
+	const fallback = state.fallbackRunning;
 	const handle = stopWalCheckpointerNow();
 	// A launch still connecting sees the new generation and closes what it gets.
 	await starting;
 	await handle?.close();
+	// The emergency subprocess was killed above; wait for its exit, so the clean-shutdown TRUNCATE
+	// checkpoint does not meet its PASSIVE one.
+	await fallback;
 }
 
 /**
@@ -402,8 +439,11 @@ export async function pauseWalCheckpointer(): Promise<void> {
 	const starting = state.starting;
 	const handle = state.handle;
 	state.handle = undefined;
+	const fallback = state.fallbackRunning;
+	void state.fallbackHandle?.close().catch(() => {});
 	await starting;
 	await handle?.close();
+	await fallback;
 }
 
 /** Undo {@link pauseWalCheckpointer}. Never starts a checkpointer that was not running before. */
@@ -416,55 +456,142 @@ export function resumeWalCheckpointer(): void {
 }
 
 /**
- * The hard-limit fallback. Runs on the main thread from a timer; exported so tests can drive it.
- * See the module header for when it does anything.
+ * The hard-limit fallback, from a timer; exported so tests can drive it. See the module header for
+ * when it does anything. The main thread only stats the WAL and spawns the subprocess.
  */
-export function runWalCheckpointFallback(now = Date.now()): WalFallbackResult {
+export function runWalCheckpointFallback(now = Date.now()): Promise<WalFallbackResult> {
 	const options = state.options;
-	if (!state.enabled || !options) return { ran: false, reason: "disabled" };
-	if (state.paused) return { ran: false, reason: "paused" };
-	if (isHealthy(now)) return { ran: false, reason: "healthy" };
+	if (!state.enabled || !options) return Promise.resolve({ ran: false, reason: "disabled" });
+	if (state.paused) return Promise.resolve({ ran: false, reason: "paused" });
+	if (state.fallbackRunning) return Promise.resolve({ ran: false, reason: "in_flight" });
+	if (isHealthy(now)) return Promise.resolve({ ran: false, reason: "healthy" });
 	const walBytes = walFileBytes(`${options.dbPath}-wal`);
 	if (walBytes < options.timings.fallbackLimitBytes)
-		return { ran: false, reason: "below_limit", walBytes };
-	const connection = options.connection();
-	if (!connection) return { ran: false, reason: "no_connection", walBytes };
+		return Promise.resolve({ ran: false, reason: "below_limit", walBytes });
 	state.fallbackRuns++;
-	const started = performance.now();
-	let row: { busy: number; log: number; checkpointed: number } | null = null;
-	let ok = false;
+	const running = runFallbackSubprocess(options, walBytes);
+	state.fallbackRunning = running;
+	void running.finally(() => {
+		if (state.fallbackRunning === running) state.fallbackRunning = undefined;
+	});
+	return running;
+}
+
+async function readCapped(stream: ReadableStream<Uint8Array>): Promise<string> {
+	const decoder = new TextDecoder();
+	let text = "";
+	let bytes = 0;
+	const reader = stream.getReader();
 	try {
-		row = connection
-			.query<{ busy: number; log: number; checkpointed: number }, []>(
-				"PRAGMA wal_checkpoint(PASSIVE)",
-			)
-			.get();
-		ok = true;
-	} catch (error) {
-		logger.warn("WAL checkpoint fallback failed", { error: String(error).slice(0, 500) });
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			if (bytes >= FALLBACK_OUTPUT_LIMIT_BYTES) continue;
+			const room = FALLBACK_OUTPUT_LIMIT_BYTES - bytes;
+			const chunk = value.byteLength > room ? value.subarray(0, room) : value;
+			bytes += chunk.byteLength;
+			text += decoder.decode(chunk, { stream: true });
+		}
+	} finally {
+		reader.releaseLock();
 	}
-	const durationMs = Math.round((performance.now() - started) * 100) / 100;
-	const remainingFrames =
-		row && row.log >= 0 && row.checkpointed >= 0 ? Math.max(0, row.log - row.checkpointed) : null;
-	logger.warn("WAL checkpoint ran on the main thread: the background checkpointer is unavailable", {
+	return text + decoder.decode();
+}
+
+async function runFallbackSubprocess(
+	options: ResolvedOptions,
+	walBytes: number,
+): Promise<WalFallbackResult> {
+	const started = performance.now();
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let timedOut = false;
+	let handle: WorkerHandle<Bun.Subprocess<"ignore", "pipe", "pipe">> | undefined;
+	let result: WalFallbackResult;
+	try {
+		handle = WorkerHandle.subprocess(options.fallbackCommand(), {
+			stdin: "ignore",
+			stdout: "pipe",
+			stderr: "pipe",
+			windowsHide: true,
+			env: {
+				...process.env,
+				[WAL_CHECKPOINT_PATH_ENV]: options.dbPath,
+				// The subprocess must not re-enter server startup paths that take the instance lock.
+				NARRAFORK_ALLOW_MULTIPLE: "1",
+			},
+		});
+		state.fallbackHandle = handle;
+		const owned = handle;
+		timer = setTimeout(() => {
+			timedOut = true;
+			void owned.close().catch(() => {});
+		}, options.timings.fallbackTimeoutMs);
+		timer.unref();
+		const [stdout, stderr] = await Promise.all([
+			readCapped(owned.resource.stdout),
+			readCapped(owned.resource.stderr),
+		]);
+		const exitCode = await owned.exited.catch(() => null);
+		const report = decodeWalCheckpointReport(stdout);
+		const durationMs = Math.round((performance.now() - started) * 100) / 100;
+		if (report) {
+			const remainingFrames =
+				report.logFrames !== null && report.checkpointedFrames !== null
+					? Math.max(0, report.logFrames - report.checkpointedFrames)
+					: null;
+			result = {
+				ran: true,
+				ok: report.ok,
+				walBytes,
+				durationMs,
+				busy: report.busy,
+				remainingFrames,
+				error: report.error,
+			};
+		} else {
+			result = {
+				ran: true,
+				ok: false,
+				walBytes,
+				durationMs,
+				busy: null,
+				remainingFrames: null,
+				error: timedOut
+					? `timed out after ${options.timings.fallbackTimeoutMs}ms`
+					: `no report (exit ${exitCode}): ${(stderr || stdout).slice(0, 500)}`,
+			};
+		}
+	} catch (error) {
+		result = {
+			ran: true,
+			ok: false,
+			walBytes,
+			durationMs: Math.round((performance.now() - started) * 100) / 100,
+			busy: null,
+			remainingFrames: null,
+			error: `failed to spawn: ${String(error).slice(0, 500)}`,
+		};
+	} finally {
+		if (timer) clearTimeout(timer);
+		if (handle) {
+			// The subprocess holds the database open until it has really exited.
+			await handle.close().catch(() => {});
+			if (state.fallbackHandle === handle) state.fallbackHandle = undefined;
+		}
+	}
+	logger.warn("Emergency WAL checkpoint ran in a subprocess: the checkpointer thread is down", {
 		operation: "wal_checkpoint(PASSIVE)",
 		source: "fallback",
 		walBytes,
 		limitBytes: options.timings.fallbackLimitBytes,
-		durationMs,
-		success: ok,
-		busy: row ? row.busy === 1 : null,
-		remainingPages: remainingFrames,
+		durationMs: result.durationMs,
+		success: result.ok,
+		busy: result.busy,
+		remainingPages: result.remainingFrames,
+		error: result.error,
 		running: !!state.handle,
 	});
-	return {
-		ran: true,
-		ok,
-		walBytes,
-		durationMs,
-		busy: row ? row.busy === 1 : null,
-		remainingFrames,
-	};
+	return result;
 }
 
 export interface WalCheckpointerStatus {
@@ -477,6 +604,7 @@ export interface WalCheckpointerStatus {
 	readonly restarts: number;
 	readonly restartScheduled: boolean;
 	readonly fallbackRuns: number;
+	readonly fallbackRunning: boolean;
 }
 
 export function walCheckpointerStatus(): WalCheckpointerStatus {
@@ -490,6 +618,7 @@ export function walCheckpointerStatus(): WalCheckpointerStatus {
 		restarts: state.restarts,
 		restartScheduled: !!state.restartTimer,
 		fallbackRuns: state.fallbackRuns,
+		fallbackRunning: !!state.fallbackRunning,
 	};
 }
 

@@ -66,6 +66,11 @@ function checkpointerConnection(): Database {
 	return db;
 }
 
+/** The `wal_checkpoint` statements among the SQL a spied connection was asked to run. */
+function checkpointCalls(calls: unknown[][]): string[] {
+	return calls.map(([sql]) => String(sql)).filter((sql) => sql.includes("wal_checkpoint"));
+}
+
 async function waitFor(condition: () => boolean, timeoutMs = 10_000): Promise<void> {
 	const deadline = Date.now() + timeoutMs;
 	while (!condition()) {
@@ -165,6 +170,9 @@ describe("checkpoint loop", () => {
 
 describe("background checkpointer", () => {
 	const fast = { pollMs: 20, intervalMs: 50, heartbeatMs: 50, fallbackCheckMs: 60_000 };
+	// Production spawns server/index.ts with the dispatch flag; tests run the entry file itself.
+	const entry = join(import.meta.dir, "wal-checkpoint-subprocess.ts");
+	const subprocess = () => [process.execPath, entry];
 
 	test("a real thread checkpoints the main database; stopping restores autocheckpoint", async () => {
 		startWalCheckpointer({ dbPath: path, connection: () => main, timings: fast });
@@ -194,12 +202,14 @@ describe("background checkpointer", () => {
 		expect(walCheckpointerStatus()).toMatchObject({ running: true, restarts: 0 });
 	});
 
-	test("with no thread, the main thread checkpoints once the WAL passes the hard limit", async () => {
+	test("with no thread, a subprocess checkpoints once the WAL passes the hard limit", async () => {
 		let attempts = 0;
+		const mainCheckpoints = spyOn(main, "query");
 		startWalCheckpointer({
 			dbPath: path,
 			connection: () => main,
 			timings: { ...fast, fallbackLimitBytes: 512 * 1024, restartMinMs: 60_000 },
+			fallbackCommand: subprocess,
 			connectWorker: () => {
 				attempts++;
 				return Promise.reject(new Error("thread unavailable"));
@@ -209,18 +219,65 @@ describe("background checkpointer", () => {
 		expect(attempts).toBe(1);
 		expect(walCheckpointerStatus()).toMatchObject({ running: false, healthy: false });
 
-		// Below the limit nothing runs on the main thread.
+		// Below the limit nothing runs.
 		write(8);
-		expect(runWalCheckpointFallback()).toMatchObject({ ran: false, reason: "below_limit" });
+		expect(await runWalCheckpointFallback()).toMatchObject({ ran: false, reason: "below_limit" });
 
 		write(256);
-		expect(runWalCheckpointFallback()).toMatchObject({
+		expect(await runWalCheckpointFallback()).toMatchObject({
 			ran: true,
 			ok: true,
 			busy: false,
 			remainingFrames: 0,
 		});
-		expect(walCheckpointerStatus().fallbackRuns).toBe(1);
+		expect(walCheckpointerStatus()).toMatchObject({ fallbackRuns: 1, fallbackRunning: false });
+		// The copy ran in the subprocess: the main connection never checkpointed.
+		expect(checkpointCalls(mainCheckpoints.mock.calls)).toEqual([]);
+		mainCheckpoints.mockRestore();
+	});
+
+	test("the default command reaches the subprocess through server/index.ts", async () => {
+		startWalCheckpointer({
+			dbPath: path,
+			connection: () => main,
+			timings: { ...fast, fallbackLimitBytes: 512 * 1024, restartMinMs: 60_000 },
+			connectWorker: () => Promise.reject(new Error("thread unavailable")),
+		});
+		await waitFor(() => walCheckpointerStatus().restartScheduled);
+		write(256);
+		expect(await runWalCheckpointFallback()).toMatchObject({
+			ran: true,
+			ok: true,
+			remainingFrames: 0,
+		});
+	}, 90_000);
+
+	test("a stuck subprocess is killed, runs one at a time, and never falls back to the main thread", async () => {
+		startWalCheckpointer({
+			dbPath: path,
+			connection: () => main,
+			timings: {
+				...fast,
+				fallbackLimitBytes: 512 * 1024,
+				fallbackTimeoutMs: 300,
+				restartMinMs: 60_000,
+			},
+			connectWorker: () => Promise.reject(new Error("thread unavailable")),
+			fallbackCommand: () => [process.execPath, "-e", "setTimeout(() => {}, 60_000)"],
+		});
+		await waitFor(() => walCheckpointerStatus().restartScheduled);
+		write(256);
+		const mainCheckpoints = spyOn(main, "query");
+
+		const first = runWalCheckpointFallback();
+		expect(await runWalCheckpointFallback()).toMatchObject({ ran: false, reason: "in_flight" });
+		const result = await first;
+		expect(result).toMatchObject({ ran: true, ok: false });
+		expect(result.ran && result.error).toContain("timed out");
+		expect(walCheckpointerStatus().fallbackRunning).toBe(false);
+		// The main connection did not checkpoint in its place.
+		expect(checkpointCalls(mainCheckpoints.mock.calls)).toEqual([]);
+		mainCheckpoints.mockRestore();
 	});
 
 	test("a crashed thread lets the fallback run and is restarted; a healthy one never does", async () => {
@@ -228,20 +285,25 @@ describe("background checkpointer", () => {
 			dbPath: path,
 			connection: () => main,
 			timings: { ...fast, fallbackLimitBytes: 512 * 1024, restartMinMs: 200 },
+			fallbackCommand: subprocess,
 		});
 		await waitFor(() => walCheckpointerStatus().healthy);
 		write(256);
-		// Over the limit, but the thread is doing the work: the main thread stays out of it.
-		expect(runWalCheckpointFallback()).toMatchObject({ ran: false, reason: "healthy" });
+		// Over the limit, but the thread is doing the work: no emergency checkpoint.
+		expect(await runWalCheckpointFallback()).toMatchObject({ ran: false, reason: "healthy" });
 
 		await crashWalCheckpointerForTest();
 		expect(walCheckpointerStatus()).toMatchObject({ enabled: true, running: false });
 		// (The dying thread's connection may itself truncate a fully copied WAL on close.)
 		write(256);
-		expect(runWalCheckpointFallback()).toMatchObject({ ran: true, ok: true, remainingFrames: 0 });
+		expect(await runWalCheckpointFallback()).toMatchObject({
+			ran: true,
+			ok: true,
+			remainingFrames: 0,
+		});
 
 		await waitFor(() => walCheckpointerStatus().restarts === 1 && walCheckpointerStatus().healthy);
-		expect(runWalCheckpointFallback()).toMatchObject({ ran: false, reason: "healthy" });
+		expect(await runWalCheckpointFallback()).toMatchObject({ ran: false, reason: "healthy" });
 	});
 
 	test("pause stops the thread for a maintenance window and resume brings it back", async () => {
@@ -253,7 +315,7 @@ describe("background checkpointer", () => {
 		expect(walCheckpointerStatus()).toMatchObject({ paused: true, running: false });
 		// The window's own TRUNCATE checkpoint has nobody to compete with.
 		expect(main.query("PRAGMA wal_checkpoint(TRUNCATE)").get()).toMatchObject({ busy: 0 });
-		expect(runWalCheckpointFallback()).toMatchObject({ ran: false, reason: "paused" });
+		expect(await runWalCheckpointFallback()).toMatchObject({ ran: false, reason: "paused" });
 
 		resumeWalCheckpointer();
 		await waitFor(() => walCheckpointerStatus().healthy);
@@ -264,6 +326,6 @@ describe("background checkpointer", () => {
 		await pauseWalCheckpointer();
 		resumeWalCheckpointer();
 		expect(walCheckpointerStatus()).toMatchObject({ enabled: false, running: false });
-		expect(runWalCheckpointFallback()).toMatchObject({ ran: false, reason: "disabled" });
+		expect(await runWalCheckpointFallback()).toMatchObject({ ran: false, reason: "disabled" });
 	});
 });

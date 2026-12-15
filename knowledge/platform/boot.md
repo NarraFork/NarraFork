@@ -54,7 +54,7 @@ verified_at: e35c1bdc9d4becb6bdd5aabf3d3b12595b2426fe
 后端是一个 Bun 进程，入口 `server/index.ts` 按命令行标志分流到不同角色；服务角色经 `serve.ts` 动态加载 `main.ts` 完成启动。
 
 ## 关键规则
-- 入口先中和环境里的 HTTP(S)_PROXY、把管理器令牌吸入内存，再分流（`server/index.ts`）。离线 `changelists`、`narrafork://` 激活客户端、数据库完整性探测/快照构建子进程、文件变更审计、watcher、插件运行时等分支都在 `./main` 之前处理，否则会以读写方式打开数据库并占用实例锁（`server/index.ts` 各分支）。
+- 入口先中和环境里的 HTTP(S)_PROXY、把管理器令牌吸入内存，再分流（`server/index.ts`）。离线 `changelists`、`narrafork://` 激活客户端、数据库完整性探测/WAL 应急检查点/快照构建子进程、文件变更审计、watcher、插件运行时等分支都在 `./main` 之前处理，否则会以读写方式打开数据库并占用实例锁（`server/index.ts` 各分支）。
 - 是否进入图形化管理器：平台为 win32，无 `--serve`，且（有 `--manager` 或是编译产物）（`server/manager/launch-mode.ts:shouldRunManager`）。其余情况（含源码 `bun run dev`、管理器拉起的 `--serve` 子进程）走服务模式。管理器服务由 `manager/backend-process.ts` 作为子进程拉起并做健康轮询。
 - 托盘重注册（`manager/win32.ts:addTrayIcon`、`manager/tray-lifecycle.ts`、`manager/main.ts`）：窗口过程收到 `TaskbarCreated`，且不在交接或退出中，才调用 `tray.restore()`。`addTrayIcon` 先 `Shell_NotifyIconW(NIM_MODIFY)`，成功表示通知区图标仍在；失败再 `NIM_ADD`。Windows 10 起主屏 DPI 或分辨率变化也会广播 `TaskbarCreated`，这时图标还在，只发 `NIM_ADD` 会因重复注册失败。`restore()` 失败只追加 `log.trayFailed`，不调用 `showManagerWindow()`。启动后第一次 `tray.restore()` 若 `tray.added` 为假，仍 `showManagerWindow()`。
 - 服务模式先 `waitForPreviousServerShutdown`（重启交接），失败则以启动问题退出，不在旧服务仍在时抢启动（`server/index.ts:runServer`）。
