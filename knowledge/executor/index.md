@@ -25,7 +25,7 @@ keywords:
   - component-versions.json
   - executor-v
 status: draft
-verified_at: 6540fc6844ef3e1dfffe6d9d1833382535f33789
+verified_at: 6a389cb166edc2e6df31567141d379ab7a7f00d6
 ---
 # 执行器
 
