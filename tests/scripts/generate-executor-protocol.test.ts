@@ -35,7 +35,7 @@ describe("executor protocol generator", () => {
 	});
 
 	test("nullable fields become Nullable; other unions are refused", () => {
-		const nullable = { scalar: false, nullable: true };
+		const nullable = { scalar: false, nullable: true } as const;
 		expect(goType({ type: ["string", "null"] })).toEqual({ type: "Nullable[string]", ...nullable });
 		expect(goType({ anyOf: [{ type: "integer", goType: "int" }, { type: "null" }] })).toEqual({
 			type: "Nullable[int]",
