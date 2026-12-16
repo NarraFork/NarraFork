@@ -55,7 +55,7 @@ anchors:
   - shared/editor-provider-contracts.ts
   - shared/editor-stream-codec.ts
 status: draft
-verified_at: 15ac8734e99e0dcdc8020dcc8510e4ae7b414d06
+verified_at: 32897cb4706b1782a43e77f3a0deefc111ab323b
 ---
 # 编辑器文档
 
@@ -86,7 +86,7 @@ verified_at: 15ac8734e99e0dcdc8020dcc8510e4ae7b414d06
 - `server/services/editor-document-jobs.ts`：Worker 池与背压。
 
 ## 改它时
-- 加或改编辑器路由：`routes/editor-documents.ts` + `validators/editor-documents.ts` + `frontend/lib/api/editor-documents.ts` 三处一起；线协议类型在 `shared/editor-document.ts`、`shared/editor-provider-contracts.ts`，前端与远程设备端（device 协议特性 `EDITOR_TARGET_QUEUE_FEATURE`）都读它。
+- 加或改编辑器路由：`routes/editor-documents.ts` + `validators/editor-documents.ts` + `frontend/lib/api/editor-documents.ts` 三处一起；线协议类型在 `shared/editor-document.ts`、`shared/editor-provider-contracts.ts`，前端与远程设备端（device 协议特性 `EDITOR_TARGET_QUEUE_FEATURE`，值来自 `shared/executor-protocol/editor.ts`）都读它。
 - 改限额常量（`shared/editor-document.ts`、`EDITOR_DRAFT_ANCHOR_LIMITS`）：`editor-document-service.test.ts`、`editor-draft-anchor-store.test.ts` 等会断言数字；Worker 池和流 Worker 必须保持“不可用就报错、不回退主线程”。
 - 改保存冲突语义（`STALE_WRITE`、`NEEDS_CONFIRMATION`、`WRITE_RECONCILE_REQUIRED`）：同时改 `routes/fs.ts` 的 `/write`（同一套语义）和前端冲突处理。
 - 保存必须经 `executeEditorFileChange`；本机编辑不产生 blob，远程编辑才发布证据（见 [文件写入与变更记录](write-queue.md)）。
