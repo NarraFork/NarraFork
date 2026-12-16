@@ -378,20 +378,8 @@ async function startLocalBackgroundSession(
 	env: Record<string, string | undefined>,
 	argv: string[],
 ): Promise<ExecHandle | null> {
-	const [
-		{ localExecutorEndpointWithin },
-		{ SESSION_DURABLE_FEATURE, SESSION_EXEC_FEATURE, SESSION_EXEC_EXACT_FEATURE },
-	] = await Promise.all([
-		import("../../local-executor/availability"),
-		import("../../../../shared/executor-protocol"),
-	]);
-	// An executor without the exact feature (one started by an older NarraFork, not
-	// yet upgraded) would run the command through its own login shell and environment.
-	const endpoint = await localExecutorEndpointWithin([
-		SESSION_DURABLE_FEATURE,
-		SESSION_EXEC_FEATURE,
-		SESSION_EXEC_EXACT_FEATURE,
-	]);
+	const { localExecutorEndpointFor } = await import("../../local-executor/routes");
+	const endpoint = await localExecutorEndpointFor("exec.background");
 	if (!endpoint) return null;
 	const [{ startBackgroundExecSession }, { isDefiniteRefusal }] = await Promise.all([
 		import("../../../services/remote-session-exec"),
@@ -474,6 +462,12 @@ class LocalExecHandle implements ExecHandle {
 	}
 }
 
+/**
+ * This machine's backend. Which implementation serves each capability is decided
+ * by the route table (`local-executor/routes.ts`): every capability here is still
+ * at S0 and runs in-process, except background commands, which ask the table for
+ * the local executor first.
+ */
 export class LocalBackend implements ExecutionBackend {
 	readonly deviceId = LOCAL_DEVICE_ID;
 	readonly kind = "local" as const;
