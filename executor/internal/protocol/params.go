@@ -14,8 +14,8 @@ import (
 // ignored. Handlers that reject a malformed value outright check the raw
 // params themselves, as before.
 //
-// Unlike Decode it never fails on a value, so moving a handler from the old
-// stringParam/intParam/boolParam helpers to a generated type keeps its
+// Unlike Decode it never fails on a value; it reads params the way the handlers'
+// earlier map helpers did, so moving a handler onto a generated type keeps its
 // behaviour. It sets fields directly rather than re-encoding JSON, so large
 // base64 payloads are not copied.
 //
@@ -174,7 +174,7 @@ func assign(dst reflect.Value, raw any) bool {
 }
 
 // integer reads a JSON number (float64 after decoding; int and int64 from Go
-// callers) the way intParam did: truncated toward zero.
+// callers), truncated toward zero.
 func integer(raw any) (int64, bool) {
 	switch v := raw.(type) {
 	case float64:

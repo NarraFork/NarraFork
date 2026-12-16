@@ -70,11 +70,6 @@ func (h *Handlers) ConnectionScoped() *Handlers {
 	return scoped
 }
 
-func requiredPathParam(params map[string]any, key string) (string, error) {
-	raw, _ := params[key].(string)
-	return requiredPath(key, raw)
-}
-
 // requiredPath checks the decoded path param named key: present (a value of the
 // wrong type decodes as "") and free of NUL bytes.
 func requiredPath(key, raw string) (string, error) {
@@ -87,12 +82,6 @@ func requiredPath(key, raw string) (string, error) {
 	return raw, nil
 }
 
-// guardedExistingPath validates a path that must already exist.
-func (h *Handlers) guardedExistingPath(params map[string]any, key string) (string, error) {
-	raw, _ := params[key].(string)
-	return h.existingPath(key, raw)
-}
-
 // existingPath validates the decoded path param named key, which must already exist.
 func (h *Handlers) existingPath(key, raw string) (string, error) {
 	path, err := requiredPath(key, raw)
@@ -100,12 +89,6 @@ func (h *Handlers) existingPath(key, raw string) (string, error) {
 		return "", err
 	}
 	return h.guard.CheckExisting(path)
-}
-
-// guardedCreatePath validates a path that may be created by the operation.
-func (h *Handlers) guardedCreatePath(params map[string]any, key string) (string, error) {
-	raw, _ := params[key].(string)
-	return h.createPath(key, raw)
 }
 
 // createPath validates the decoded path param named key, which the operation may create.
@@ -127,53 +110,11 @@ func decodeParams(params map[string]any, out any) protocol.Assigned {
 	return assigned
 }
 
-// intOr reads an optional decoded integer the way intParam did.
+// intOr reads an optional decoded integer, falling back to def when it was
+// absent or not a number.
 func intOr(v *int64, def int64) int64 {
 	if v == nil {
 		return def
 	}
 	return *v
-}
-
-func stringParam(params map[string]any, key string) string {
-	if v, ok := params[key].(string); ok {
-		return v
-	}
-	return ""
-}
-
-func boolParam(params map[string]any, key string) bool {
-	if v, ok := params[key].(bool); ok {
-		return v
-	}
-	return false
-}
-
-// intParam reads a numeric param (JSON numbers decode to float64) with a default.
-func intParam(params map[string]any, key string, def int64) int64 {
-	switch v := params[key].(type) {
-	case float64:
-		return int64(v)
-	case int64:
-		return v
-	case int:
-		return int64(v)
-	default:
-		return def
-	}
-}
-
-// stringSliceParam reads a []string param (JSON arrays decode to []any).
-func stringSliceParam(params map[string]any, key string) []string {
-	raw, ok := params[key].([]any)
-	if !ok {
-		return nil
-	}
-	out := make([]string, 0, len(raw))
-	for _, v := range raw {
-		if s, ok := v.(string); ok {
-			out = append(out, s)
-		}
-	}
-	return out
 }

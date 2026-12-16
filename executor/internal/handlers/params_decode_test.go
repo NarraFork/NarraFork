@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// These pin the param reads that moved from the stringParam/intParam helpers to
+// These pin the param reads that moved from the old map helpers to
 // generated types: absent or wrongly typed values still get the old defaults.
 
 func TestGrepParamsKeepOldDefaultsAndLenientReads(t *testing.T) {
