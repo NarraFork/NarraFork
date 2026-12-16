@@ -3,10 +3,12 @@ import {
 	generatedModelHistoryTriggerContract,
 	hasModelHistoryBlockSchema,
 	hasModelHistoryRevisionSchema,
+	hasModelHistoryRuntimeSchema,
 	hasModelHistorySummarySchema,
 	MODEL_HISTORY_REVISION_CONTRACT,
 	MODEL_HISTORY_REVISION_CONTRACT_V1,
 	MODEL_HISTORY_REVISION_CONTRACT_V4,
+	MODEL_HISTORY_REVISION_CONTRACT_V5,
 	MODEL_HISTORY_TRIGGER_TABLES,
 	modelHistoryReinstall,
 	modelHistoryTriggerSuffix,
@@ -570,7 +572,9 @@ function modelHistoryParts(
 /** Tables whose rebuild would drop, or strand, an installed contract's triggers. */
 function modelHistoryGuardedTables(before: ResourceMigrationSnapshot): readonly string[] {
 	if (!hasModelHistoryRevisionSchema(before, "sqlite")) return [];
-	if (hasModelHistorySummarySchema(before, "sqlite")) return MODEL_HISTORY_TRIGGER_TABLES;
+	if (hasModelHistoryRuntimeSchema(before, "sqlite")) return MODEL_HISTORY_TRIGGER_TABLES;
+	if (hasModelHistorySummarySchema(before, "sqlite"))
+		return modelHistoryTriggerTables(MODEL_HISTORY_REVISION_CONTRACT_V5);
 	return hasModelHistoryBlockSchema(before, "sqlite")
 		? modelHistoryTriggerTables(MODEL_HISTORY_REVISION_CONTRACT_V4)
 		: modelHistoryTriggerTables(MODEL_HISTORY_REVISION_CONTRACT_V1);

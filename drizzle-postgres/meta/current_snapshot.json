@@ -1,6 +1,6 @@
 {
-  "id": "335dc614-9e39-4d25-abbb-5b0b935341d6",
-  "prevId": "e216b676-3b90-404b-94fa-ad172f342856",
+  "id": "8470ae96-d086-4316-a994-083a0d8ea1ca",
+  "prevId": "335dc614-9e39-4d25-abbb-5b0b935341d6",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -13644,6 +13644,46 @@
           "tableTo": "narrator_tool_calls",
           "columnsFrom": [
             "tool_call_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.narrator_runtime": {
+      "name": "narrator_runtime",
+      "schema": "",
+      "columns": {
+        "narrator_id": {
+          "name": "narrator_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "model_history_revision": {
+          "name": "model_history_revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "narrator_runtime_narrator_id_narrators_id_fk": {
+          "name": "narrator_runtime_narrator_id_narrators_id_fk",
+          "tableFrom": "narrator_runtime",
+          "tableTo": "narrators",
+          "columnsFrom": [
+            "narrator_id"
           ],
           "columnsTo": [
             "id"

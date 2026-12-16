@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import type { SQL } from "bun";
+import { modelHistoryRevisionSql } from "../narrator-runtime-counters";
 import {
 	MODEL_HISTORY_PG_TRIGGERS,
 	MODEL_HISTORY_REVISION_CONTRACT,
@@ -47,7 +48,7 @@ export function readSqliteModelHistorySignature(
 	try {
 		const row = sqlite
 			.query<{ revision: number; catalogIdentity: number }, [string]>(`
-			SELECT n.model_history_revision AS revision,
+			SELECT ${modelHistoryRevisionSql("n")} AS revision,
 			 (SELECT schema_version FROM pragma_schema_version) AS "catalogIdentity"
 			 FROM narrators n WHERE n.id = ? LIMIT 1`)
 			.get(narratorId);
@@ -88,7 +89,7 @@ export async function readPostgresModelHistorySignature(
 	options.signal?.throwIfAborted();
 	try {
 		const pending = sql.unsafe(
-			`SELECT n.model_history_revision AS revision,
+			`SELECT ${modelHistoryRevisionSql("n")} AS revision,
 			(SELECT string_agg(oid::text || ':' || xmin::text || ':' || tgenabled::text, ',' ORDER BY tgname)
 			 FROM pg_trigger WHERE NOT tgisinternal AND (${pgTriggerPredicate})) AS "catalogIdentity",
 			(SELECT installed_version FROM model_history_revision_contracts WHERE id = 'model-history') AS contract,

@@ -68,6 +68,7 @@ function alterSnapshot(snapshotPath: string, change: (snapshot: Database) => voi
 beforeEach(async () => {
 	await stopNarratorContextBlobsBackfill();
 	sqlite.run("DELETE FROM narrator_context_blobs");
+	sqlite.run("DELETE FROM narrator_runtime");
 	sqlite.run("DELETE FROM narrators");
 	sqlite.run("DELETE FROM maintenance_jobs");
 	sqlite.run(
@@ -175,4 +176,29 @@ test("the summary travels like the other blobs, and an older side row keeps its 
 	expect(readNarratorContextBlobSync(db, "moved")?.contextSummary).toBe("side summary");
 	expect(readNarratorContextBlobSync(db, "older")?.contextSummary).toBe("legacy summary");
 	expect(readNarratorContextBlobSync(db, "older")?.systemPrompt).toBe("side prompt");
+});
+
+test("the archive carries the runtime revision in the legacy column, and clearing drops runtime rows", async () => {
+	narrator("bumped");
+	narrator("seed");
+	sqlite.run("UPDATE narrators SET model_history_revision = 5 WHERE id IN ('bumped', 'seed')");
+	sqlite.run(
+		"INSERT OR REPLACE INTO narrator_runtime (narrator_id, model_history_revision) VALUES ('bumped', 77)",
+	);
+	const preview = await archive();
+	const snapshot = new Database(preview.snapshotPath, { readonly: true });
+	try {
+		const revision = (id: string) =>
+			snapshot.query("SELECT model_history_revision AS r FROM narrators WHERE id = ?").get(id);
+		expect(revision("bumped")).toEqual({ r: 77 });
+		expect(revision("seed")).toEqual({ r: 5 });
+	} finally {
+		snapshot.close();
+	}
+	// The counter is a local cache key: it stays out of the archive's tables.
+	expect(
+		sqlite.query("SELECT model_history_revision AS r FROM narrators WHERE id = 'bumped'").get(),
+	).toEqual({ r: 5 });
+	await clearData("sessions");
+	expect(sqlite.query("SELECT COUNT(*) AS n FROM narrator_runtime").get()).toEqual({ n: 0 });
 });

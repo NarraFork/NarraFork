@@ -4,6 +4,7 @@ import {
 	postgresContextQuery,
 	sqliteContextQuery,
 } from "./context-composition-history";
+import { modelHistoryRevisionSql } from "./narrator-runtime-counters";
 import {
 	type ActiveNarrator,
 	activeNarrators,
@@ -33,15 +34,16 @@ export function isConversationIdentityChanged(error: unknown): boolean {
 }
 
 /** Two indexed, one-row operations, using the existing cross-backend query adapter.
- * The revision is read as text to preserve PostgreSQL bigint precision. No transaction
+ * The revision is read, and compared, as text to preserve PostgreSQL bigint precision (and
+ * because SQLite gives the side-row-or-legacy expression no integer affinity). No transaction
  * stays open across awaits, and claiming an identity does not rotate a prefix epoch.
  */
 export function createConversationIdentityStore(query: Pick<ContextQuery, "get">) {
 	return {
 		async read(narratorId: string): Promise<ConversationIdentitySnapshot> {
 			const row = await query.get<ConversationIdentitySnapshot>(
-				`SELECT api_conversation_id AS "conversationId",
-				 CAST(model_history_revision AS TEXT) AS revision FROM narrators WHERE id = ?`,
+				`SELECT n.api_conversation_id AS "conversationId",
+				 CAST(${modelHistoryRevisionSql("n")} AS TEXT) AS revision FROM narrators n WHERE n.id = ?`,
 				[narratorId],
 			);
 			if (!row) throw new NotFoundError("Narrator", narratorId);
@@ -54,7 +56,7 @@ export function createConversationIdentityStore(query: Pick<ContextQuery, "get">
 		): Promise<boolean> {
 			const row = await query.get<{ id: string }>(
 				`UPDATE narrators SET api_conversation_id = ?, updated_at = ?
-				 WHERE id = ? AND model_history_revision = ? AND
+				 WHERE id = ? AND CAST(${modelHistoryRevisionSql("narrators")} AS TEXT) = ? AND
 				 ${expected.conversationId === null ? "api_conversation_id IS NULL" : "api_conversation_id = ?"}
 				 RETURNING id`,
 				[
