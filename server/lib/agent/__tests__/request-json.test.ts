@@ -7,6 +7,10 @@ import {
 	resetRequestJsonWorkersForTests,
 	stringifyRequestBody,
 } from "../request-json";
+import { NATIVE_FRAGMENT_CHARS } from "../request-json-fragments";
+
+/** Above the native fragment budget: these values take the walker and its worker. */
+const LARGE = NATIVE_FRAGMENT_CHARS + 1;
 
 describe("bounded request JSON", () => {
 	describe("native worker packet replies", () => {
@@ -24,7 +28,7 @@ describe("bounded request JSON", () => {
 			);
 			try {
 				// Capture a real connection; packets within this case still reuse the same worker.
-				const body = { text: "warmup".repeat(10000) };
+				const body = { text: "warmup".repeat(Math.ceil(LARGE / 6)) };
 				expect(await stringifyRequestBody(body)).toBe(JSON.stringify(body));
 				expect(connection).toHaveBeenCalledTimes(1);
 			} finally {
@@ -50,7 +54,7 @@ describe("bounded request JSON", () => {
 			});
 			try {
 				const body = {
-					text: `${"x".repeat(65535)}\ud83d\ude80\ud800\n\t"\\${"y".repeat(160000)}`,
+					text: `${"x".repeat(65535)}\ud83d\ude80\ud800\n\t"\\${"y".repeat(LARGE)}`,
 				};
 				expect(await stringifyRequestBody(body)).toBe(JSON.stringify(body));
 				expect(requestIds.length).toBeGreaterThan(2);
@@ -87,7 +91,7 @@ describe("bounded request JSON", () => {
 				if (worker.emit("message", reply(message.requestId))) injected++;
 			});
 			try {
-				const failure = await stringifyRequestBody({ text: "x".repeat(100000) }).catch(
+				const failure = await stringifyRequestBody({ text: "x".repeat(LARGE) }).catch(
 					(error: unknown) => error,
 				);
 				expect(failure).toBeInstanceOf(Error);
@@ -106,7 +110,7 @@ describe("bounded request JSON", () => {
 				post({ ...message, parts: [null] });
 			});
 			try {
-				const failure = await stringifyRequestBody({ text: "x".repeat(100000) }).catch(
+				const failure = await stringifyRequestBody({ text: "x".repeat(LARGE) }).catch(
 					(error: unknown) => error,
 				);
 				expect(failure).toBeInstanceOf(Error);
@@ -129,7 +133,7 @@ describe("bounded request JSON", () => {
 				post(message);
 			});
 			try {
-				const body = { text: "control-frame".repeat(10000) };
+				const body = { text: "control-frame".repeat(Math.ceil(LARGE / 13)) };
 				expect(await stringifyRequestBody(body)).toBe(JSON.stringify(body));
 				expect(dispatch.mock.calls.length).toBeGreaterThan(0);
 				expect(readyControls).toBe(dispatch.mock.calls.length);
@@ -163,7 +167,7 @@ describe("bounded request JSON", () => {
 			});
 			const exited = new Promise<number>((resolve) => worker.once("exit", resolve));
 			try {
-				const failure = await stringifyRequestBody({ text: "x".repeat(100000) }).catch(
+				const failure = await stringifyRequestBody({ text: "x".repeat(LARGE) }).catch(
 					(error: unknown) => error,
 				);
 				expect(failure).toBeInstanceOf(Error);
@@ -183,7 +187,7 @@ describe("bounded request JSON", () => {
 			const reason = new Error(`Request JSON worker ${mode}`);
 			const connection = spyOn(compiledWorkers, "connectCompiledWorker").mockRejectedValue(reason);
 			try {
-				const failure = await stringifyRequestBody({ text: "x".repeat(100000) }).catch(
+				const failure = await stringifyRequestBody({ text: "x".repeat(LARGE) }).catch(
 					(error: unknown) => error,
 				);
 				expect(failure).toBe(reason);
@@ -210,6 +214,17 @@ describe("bounded request JSON", () => {
 			floats: new Float32Array([1.5, NaN, Infinity]),
 			buffer: Buffer.from([0, 127, 255]),
 			view: new DataView(new ArrayBuffer(4)),
+		};
+		expect(await stringifyRequestBody(body)).toBe(JSON.stringify(body));
+	});
+
+	test("matches JSON.stringify when single values exceed the native fragment budget", async () => {
+		const text = `${"x".repeat(65535)}\ud83d\ude80\ud800\n\t"\\${"y".repeat(LARGE)}`;
+		const body = {
+			input: [{ type: "message", content: [{ type: "input_text", text }] }, "small", undefined],
+			tools: [{ name: "Read", description: text }],
+			text,
+			nested: { deep: [{ text }] },
 		};
 		expect(await stringifyRequestBody(body)).toBe(JSON.stringify(body));
 	});

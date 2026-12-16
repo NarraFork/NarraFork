@@ -16,6 +16,7 @@ import { drainContextCharacterRefreshes } from "../../lib/context-characters";
 import * as pool from "../../lib/db-worker/pool";
 import { delegationRegistration } from "../../lib/validators/runtime-registration";
 import { compileDelegationPolicy, resolveRuntimePolicy } from "../agent-runtime/policy";
+import { narratorRecordQueryOptions } from "../narrator-context-blobs";
 import {
 	captureWorkerRejection,
 	captureWorkerRejectionThrower,
@@ -448,7 +449,10 @@ describe("extractSubagentToPrimary", () => {
 
 		await extractSubagentToPrimary("sub");
 
-		const source = await db.query.narrators.findFirst({ where: eq(narrators.id, "sub") });
+		const source = await db.query.narrators.findFirst({
+			where: eq(narrators.id, "sub"),
+			...narratorRecordQueryOptions(),
+		});
 		expect(source?.variant).toBe("subagent:explore");
 		expect(source?.systemPrompt).toBe("explore only");
 		expect(source?.permissionMode).toBe("readOnly");

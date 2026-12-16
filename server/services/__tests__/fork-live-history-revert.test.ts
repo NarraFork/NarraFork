@@ -23,6 +23,7 @@ import {
 // Import the service first: persistence and the service have a pre-existing cycle.
 // Dynamic imports preserve this order when Biome sorts the static imports.
 const { narratorService } = await import("../narrator-service");
+const { drainNarratorPurge } = await import("../narrator-purge");
 const { narratorPersistence } = await import("../narrator-persistence");
 const { readEnvelopeBody } = await import("../narrator-body-writes");
 const { claimNarratorRuntime, isNarratorRuntimeBusy } = await import("../narrator-session-state");
@@ -274,6 +275,8 @@ describe("live fork history rollback through real services", () => {
 			releaseSource?.();
 			releaseSource = undefined;
 			await narratorService.remove(parentId);
+			// The delete tombstones; the purge job removes the rows.
+			await drainNarratorPurge();
 			expect(
 				db
 					.select({ origin: narratorToolCalls.executionOriginToolCallId })

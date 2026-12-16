@@ -523,8 +523,8 @@ describe("real schema parity", () => {
 		expect(validateCoverage(source, target)).toEqual([]);
 	});
 
-	test("covers 153 tables and 1998 columns", () => {
-		expect(target.tables.length).toBe(153);
+	test("covers 155 tables and 2009 columns", () => {
+		expect(target.tables.length).toBe(155);
 		// 1714 SQLite-derived columns include disk_outcome and the two editor recovery columns,
 		// plus the three PG-only insert_seq identity columns.
 		// The numeric context stats replace the 5-column page cache with pins (3) and stats (4).
@@ -585,7 +585,12 @@ describe("real schema parity", () => {
 		// Explicit message tasks add six columns without a second completion status.
 		// Write-time path locks add team_path_locks (6) and drop team_work_items.exclusive_key.
 		// The composer's long-paste threshold adds user_preferences.composer_paste_attachment_chars.
-		expect(target.tables.reduce((count, table) => count + table.columns.length, 0)).toBe(1998);
+		// Primary-model cached compaction adds narrators.compact_use_primary_model_override.
+		// Schema prep adds maintenance_jobs (4), narrators.deleted_at and
+		// narrator_tool_calls.output_cleared.
+		// The narrator blob split adds narrator_context_blobs (4); the old narrators columns stay
+		// (renamed legacy* in TypeScript only).
+		expect(target.tables.reduce((count, table) => count + table.columns.length, 0)).toBe(2009);
 		expect(
 			target.tables
 				.find((table) => table.name === "user_recent_tabs")
@@ -713,13 +718,19 @@ describe("real schema parity", () => {
 				.find((table) => table.name === "background_tasks")
 				?.columns.find((column) => column.property === "backgroundKind"),
 		).toMatchObject({ name: "background_kind", notNull: true, defaultExpression: '"task"' });
-		for (const name of ["narrators", "api_requests"]) {
+		for (const name of ["narrator_context_blobs", "api_requests"]) {
 			expect(
 				target.tables
 					.find((table) => table.name === name)
 					?.columns.map((column) => column.property),
 			).toContain("contextUsageSnapshotJson");
 		}
+		// The split keeps the physical narrators column under its legacy TypeScript name.
+		expect(
+			target.tables
+				.find((table) => table.name === "narrators")
+				?.columns.find((column) => column.property === "legacyContextUsageSnapshotJson"),
+		).toMatchObject({ name: "context_usage_snapshot_json" });
 		expect(
 			target.tables
 				.find((table) => table.name === "narrator_worktree_resources")

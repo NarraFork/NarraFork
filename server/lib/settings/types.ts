@@ -11,6 +11,7 @@ import type { RecordingSettings } from "@shared/request-recording";
 import type { SpeechSettings } from "@shared/speech";
 import type { StorageRetentionSettings } from "@shared/storage-retention";
 import type { SubagentModelReasoningEfforts } from "@shared/subagent-model-policy";
+import type { TableRetentionSettings } from "@shared/table-retention";
 import type { TokenDanceCatalogModel } from "@shared/tokendance";
 import type { ToolResultImagesMode } from "@shared/tool-result-images";
 import type { CommandCodeProviderSettings } from "../agent/commandcode-provider";
@@ -1039,6 +1040,12 @@ export interface NarraForkSettings {
 		 * with the compact. Either way, an explicit `priority` send cuts in.
 		 */
 		queueDuringCompaction?: boolean;
+		/**
+		 * Use the narrator's primary model for context compaction by forking its cached
+		 * prompt prefix (same cache-reuse path as Reflection and ContextBrief). Falls back
+		 * to `summaryModel` when no usable cached prefix anchor exists. Default false.
+		 */
+		compactUsePrimaryModel?: boolean;
 	};
 	workspace: {
 		/**
@@ -1056,6 +1063,12 @@ export interface NarraForkSettings {
 	};
 	/** Independent retention policies. A null horizon never expires historical content. */
 	storageRetention: StorageRetentionSettings;
+	/**
+	 * Windows of the background cleanup of append-only tables (audit logs, expired OAuth
+	 * credentials, scheduled task run history). Defaults: `TABLE_RETENTION`; bounds:
+	 * `shared/table-retention.ts`. Read by the maintenance job on every tick.
+	 */
+	tableRetention: TableRetentionSettings;
 	/** Stable block storage; switches remain available for deliberate rollback. */
 	narratorBlocks: {
 		/**

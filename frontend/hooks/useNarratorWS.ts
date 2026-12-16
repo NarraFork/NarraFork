@@ -737,6 +737,7 @@ export interface NarratorWSCallbacks {
 		planReflectionAutoApproveOverride?: "inherit" | "on" | "off";
 		dangerReflectionOverride?: "inherit" | "on" | "off" | "light" | "standard" | "strict";
 		questionReflectionOverride?: "inherit" | "on" | "off";
+		compactUsePrimaryModelOverride?: "inherit" | "on" | "off";
 	}) => void;
 	onCompacting?: (mode?: "blocking" | "background") => void;
 	onCompactProgress?: (progress: CompactProgressEvent) => void;
@@ -1516,6 +1517,11 @@ export function useNarratorWS(
 								| "strict"
 								| undefined,
 							questionReflectionOverride: data.questionReflectionOverride as
+								| "inherit"
+								| "on"
+								| "off"
+								| undefined,
+							compactUsePrimaryModelOverride: data.compactUsePrimaryModelOverride as
 								| "inherit"
 								| "on"
 								| "off"

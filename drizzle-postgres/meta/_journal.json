@@ -638,6 +638,27 @@
 			"when": 1797003349050,
 			"tag": "0090_composer_paste_attachment_chars",
 			"breakpoints": true
+		},
+		{
+			"idx": 91,
+			"version": "7",
+			"when": 1797304217480,
+			"tag": "0091_add-compact-use-primary-model-override",
+			"breakpoints": true
+		},
+		{
+			"idx": 92,
+			"version": "7",
+			"when": 1797341277388,
+			"tag": "0092_schema-prep",
+			"breakpoints": true
+		},
+		{
+			"idx": 93,
+			"version": "7",
+			"when": 1797353725935,
+			"tag": "0093_narrator-context-blobs",
+			"breakpoints": true
 		}
   ]
 }

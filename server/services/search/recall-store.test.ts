@@ -16,8 +16,14 @@ const sqliteDb = {
 	activeDatabaseBackend: "sqlite",
 };
 mock.module("../../db", () => sqliteDb);
-const { recallConversation, recallToolCallDetail, recallMessage, recallToolCallPage } =
-	await import("./recall-store");
+const {
+	recallConversation,
+	recallToolCallDetail,
+	recallMessage,
+	recallToolCallPage,
+	recallToolCallList,
+	recallOverview,
+} = await import("./recall-store");
 afterEach(() => {
 	mock.restore();
 	mock.module("../../db", () => sqliteDb);
@@ -137,7 +143,7 @@ test("PG conversation uses shared filter-before-limit plan and normalized page m
 			return [{ id: "pg", refs_inherited_from: null, refs_backfill_cursor: null }];
 		if (sql.includes("FROM narrators WHERE"))
 			return [{ id: "pg", title: "PG", model: "model", source_bytes: 7 }];
-		if (/SELECT 1 FROM (?:effective_recall_refs|narrator_message_refs)/.test(sql))
+		if (/SELECT 1 FROM (?:effective_recall_refs|narrator_message_refs) r /.test(sql))
 			return sql.includes("(r.seq, r.message_id) <") ? [{}] : [];
 		return [
 			{
@@ -191,7 +197,7 @@ test("PG tool summaries are fetched in 128-row keyset batches with bounded Ask h
 			return [{ id: "pg", refs_inherited_from: null, refs_backfill_cursor: null }];
 		if (sql.includes("FROM narrators WHERE"))
 			return [{ id: "pg", title: "PG", model: "model", source_bytes: 7 }];
-		if (/SELECT 1 FROM (?:effective_recall_refs|narrator_message_refs)/.test(sql)) return [];
+		if (/SELECT 1 FROM (?:effective_recall_refs|narrator_message_refs) r /.test(sql)) return [];
 		if (sql.includes("content_prefix"))
 			return [
 				{
@@ -239,6 +245,88 @@ test("PG tool summaries are fetched in 128-row keyset batches with bounded Ask h
 		expect(call.sql).toContain("recall_summary_oversized");
 	}
 	expect(toolReads[1].params.slice(-2)).toEqual(["2026", "t127"]);
+});
+
+test("PG list_tool_calls keeps JSON-text prefilter hits only when a searched input value matches", async () => {
+	const calls: Array<{ sql: string; params: unknown[] }> = [];
+	const unsafe = pgMock(async (sql: string, params: unknown[]) => {
+		calls.push({ sql, params });
+		if (sql.startsWith("WITH RECURSIVE lineage"))
+			return [{ id: "pg", refs_inherited_from: null, refs_backfill_cursor: null }];
+		if (sql.includes("FROM narrators WHERE"))
+			return [{ id: "pg", title: "PG", model: "model", source_bytes: 7 }];
+		if (sql.includes("fork_chain")) return [];
+		const tool = (id: string, input: unknown, direct = false) => ({
+			id,
+			tool_use_id: `use-${id}`,
+			tool_name: "Bash",
+			status: "success",
+			message_id: "m",
+			seq: 1,
+			created_at: `2026-${id}`,
+			input_chars: 10,
+			output_chars: 20,
+			recall_direct_match: direct,
+			recall_summary_input: JSON.stringify(input),
+			recall_summary_oversized: false,
+		});
+		// Newest first: only the key "command" matches in t3; t2 matches by value; t1 by name.
+		return [
+			tool("3", { description: "list" }),
+			tool("2", { command: "echo command" }),
+			tool("1", { other: 1 }, true),
+		];
+	});
+	mock.module("../../db", () => ({
+		...sqliteDb,
+		activeDatabaseBackend: "postgres",
+		postgresRuntime: { closed: false, executor: { unsafe } },
+	}));
+	const result = await recallToolCallList({ narratorId: "pg", query: "command", limit: 2 });
+	expect(result.items.map((item) => item.id)).toEqual(["2"]);
+	expect(result.items[0]).toMatchObject({ inputChars: 10, outputChars: 20 });
+	expect(result.hasMore).toBe(true);
+	// The cursor follows the scanned page, not the kept items.
+	expect(result.nextCursor).toEqual({ createdAt: "2026-2", id: "2" });
+	const list = calls.find((call) => call.sql.includes("recall_direct_match"));
+	expect(list?.sql).toContain("tc.input_chars, tc.output_chars");
+	expect(list?.sql).not.toContain("coalesce(length(tc.input_json");
+	expect(list?.sql).not.toContain("::json");
+});
+
+test("PG overview reads Ask headers and commit commands through the projection Worker", async () => {
+	const unsafe = pgMock(async (sql: string) => {
+		if (sql.startsWith("WITH RECURSIVE lineage"))
+			return [{ id: "pg", refs_inherited_from: null, refs_backfill_cursor: null }];
+		if (sql.includes("FROM narrators WHERE"))
+			return [{ id: "pg", title: "PG", type: "primary", status: "active", created_at: "2026" }];
+		const anchor = (id: string, seq: number, input: unknown) => ({
+			tool_use_id: id,
+			message_id: "m",
+			seq,
+			created_at: "2026",
+			recall_summary_input: JSON.stringify(input),
+			recall_summary_oversized: false,
+		});
+		if (sql.includes("'AskUserQuestion'"))
+			return [anchor("ask", 3, { questions: [{ header: "Rollout window" }] })];
+		if (sql.includes("'git commit'") || sql.includes("%git commit%"))
+			return [
+				anchor("desc-only", 2, { command: "ls", description: "before git commit" }),
+				anchor("commit", 1, { command: "git commit -m 'ship it'" }),
+			];
+		return [];
+	});
+	mock.module("../../db", () => ({
+		...sqliteDb,
+		activeDatabaseBackend: "postgres",
+		postgresRuntime: { closed: false, executor: { unsafe } },
+	}));
+	const result = await recallOverview({ narratorId: "pg" });
+	expect(result.anchors.map((anchor) => [anchor.kind, anchor.summary])).toEqual([
+		["ask_user_question", "Rollout window"],
+		["commit", "git commit -m 'ship it'"],
+	]);
 });
 
 test("PG message sends bounded raw TEXT to its Worker without JSON casts or origin labels", async () => {
@@ -292,6 +380,10 @@ test("PG message sends bounded raw TEXT to its Worker without JSON casts or orig
 	expect(body?.sql).not.toContain("origin_label");
 	expect(body?.params).toEqual(["pg", null, null, null, "pg", "m"]);
 	expect(result).not.toHaveProperty("originLabel");
+	// Tool inputs are admitted against their own running byte budget before they are fetched.
+	const tools = calls.find((call) => call.sql.includes("tool_source AS MATERIALIZED"));
+	expect(tools?.sql).toContain("input_running <= 2097152");
+	expect(tools?.sql).not.toContain("::json");
 });
 
 test("PG Worker preserves large safe-integer offsets without PostgreSQL int4 slicing", async () => {

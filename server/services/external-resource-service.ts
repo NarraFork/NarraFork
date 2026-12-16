@@ -76,6 +76,7 @@ import {
 	toIntegrationDeviceSummary,
 } from "./integration-resource-service";
 import { blockReadsEnabled } from "./narrator-block-scans";
+import type { LegacyNarratorBlobKey } from "./narrator-context-blobs";
 import {
 	createPreparedNarratorInTransaction,
 	// Reached through `narratorService` rather than by importing `narrator-messages`
@@ -568,7 +569,9 @@ function externalMessageUsage(row: {
 	return Object.keys(usage).length > 0 ? usage : undefined;
 }
 
-function toExternalNarratorDto(row: typeof narrators.$inferSelect): ExternalNarratorDto {
+function toExternalNarratorDto(
+	row: Omit<typeof narrators.$inferSelect, LegacyNarratorBlobKey>,
+): ExternalNarratorDto {
 	return {
 		id: row.id,
 		title: row.title,
@@ -1347,7 +1350,7 @@ export const externalReasoningScan = {
 	findUnscannableReasoningMessages,
 } as const;
 
-const CLEARED_EXTERNAL_TOOL_SQL = sql.raw(clearedToolOutputSql("narrator_tool_calls.output_json"));
+const CLEARED_EXTERNAL_TOOL_SQL = sql.raw(clearedToolOutputSql("narrator_tool_calls"));
 
 /** SQL projection of the whitelisted short input keys; never selects `input_json`. */
 function externalToolTargetSql(): SQL<string | null> {

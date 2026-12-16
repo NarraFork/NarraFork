@@ -1,6 +1,6 @@
 {
-  "id": "cb83a7fa-2759-4fc6-bf3f-1821bac10ed6",
-  "prevId": "9319aa82-d7c5-4052-bcae-ec6301dd9c5a",
+  "id": "23eeda32-e24a-4473-94b6-b7ed5a436e81",
+  "prevId": "b81c9133-4603-4023-8209-b1c3a639493d",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -3040,27 +3040,6 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
-        },
-        "idx_credential_usage_totals_credential": {
-          "name": "idx_credential_usage_totals_credential",
-          "columns": [
-            {
-              "expression": "provider",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "credential_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
         }
       },
       "foreignKeys": {},
@@ -3570,6 +3549,22 @@
             }
           ],
           "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_file_attr_user": {
+          "name": "idx_file_attr_user",
+          "columns": [
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"user_id\" IS NOT NULL",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -4530,21 +4525,6 @@
           "method": "btree",
           "with": {}
         },
-        "idx_fc_segment_narrator": {
-          "name": "idx_fc_segment_narrator",
-          "columns": [
-            {
-              "expression": "narrator_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
         "idx_fc_segment_input": {
           "name": "idx_fc_segment_input",
           "columns": [
@@ -5003,6 +4983,36 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "idx_fc_operation_owner_user": {
+          "name": "idx_fc_operation_owner_user",
+          "columns": [
+            {
+              "expression": "owner_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_fc_operation_project": {
+          "name": "idx_fc_operation_project",
+          "columns": [
+            {
+              "expression": "project_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
@@ -5398,6 +5408,21 @@
             },
             {
               "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_fc_scope_recovery_user": {
+          "name": "idx_fc_scope_recovery_user",
+          "columns": [
+            {
+              "expression": "recovered_by_user_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -5840,6 +5865,21 @@
           "columns": [
             {
               "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_folder_git_identity_identity": {
+          "name": "idx_folder_git_identity_identity",
+          "columns": [
+            {
+              "expression": "identity_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -7387,21 +7427,6 @@
           "method": "btree",
           "with": {}
         },
-        "idx_kc_project": {
-          "name": "idx_kc_project",
-          "columns": [
-            {
-              "expression": "project_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
         "idx_kc_owner_user": {
           "name": "idx_kc_owner_user",
           "columns": [
@@ -7555,21 +7580,6 @@
             },
             {
               "expression": "author_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_kd_entry": {
-          "name": "idx_kd_entry",
-          "columns": [
-            {
-              "expression": "entry_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -7788,21 +7798,6 @@
           "method": "btree",
           "with": {}
         },
-        "idx_ke_collection": {
-          "name": "idx_ke_collection",
-          "columns": [
-            {
-              "expression": "collection_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
         "idx_ke_status": {
           "name": "idx_ke_status",
           "columns": [
@@ -7966,21 +7961,6 @@
             }
           ],
           "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_kelink_from": {
-          "name": "idx_kelink_from",
-          "columns": [
-            {
-              "expression": "from_entry_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -8515,27 +8495,6 @@
           "method": "btree",
           "with": {}
         },
-        "idx_kie_narrator_cycle": {
-          "name": "idx_kie_narrator_cycle",
-          "columns": [
-            {
-              "expression": "narrator_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "compact_seq",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
         "idx_kie_entry": {
           "name": "idx_kie_entry",
           "columns": [
@@ -8816,21 +8775,6 @@
         }
       },
       "indexes": {
-        "idx_kpackact_narrator": {
-          "name": "idx_kpackact_narrator",
-          "columns": [
-            {
-              "expression": "narrator_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
         "idx_kpackact_pack": {
           "name": "idx_kpackact_pack",
           "columns": [
@@ -9038,21 +8982,6 @@
           "method": "btree",
           "with": {}
         },
-        "idx_kpack_project": {
-          "name": "idx_kpack_project",
-          "columns": [
-            {
-              "expression": "project_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
         "idx_kpack_entry": {
           "name": "idx_kpack_entry",
           "columns": [
@@ -9230,21 +9159,6 @@
             }
           ],
           "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_kr_entry": {
-          "name": "idx_kr_entry",
-          "columns": [
-            {
-              "expression": "entry_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -9427,51 +9341,6 @@
         }
       },
       "indexes": {
-        "idx_ks_entry": {
-          "name": "idx_ks_entry",
-          "columns": [
-            {
-              "expression": "entry_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_ks_status": {
-          "name": "idx_ks_status",
-          "columns": [
-            {
-              "expression": "status",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_ks_submitter": {
-          "name": "idx_ks_submitter",
-          "columns": [
-            {
-              "expression": "submitter_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
         "idx_ks_entry_created": {
           "name": "idx_ks_entry_created",
           "columns": [
@@ -9846,6 +9715,45 @@
           "onUpdate": "no action"
         }
       },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.maintenance_jobs": {
+      "name": "maintenance_jobs",
+      "schema": "",
+      "columns": {
+        "job": {
+          "name": "job",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "cursor": {
+          "name": "cursor",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "complete": {
+          "name": "complete",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
@@ -11559,6 +11467,57 @@
       },
       "isRLSEnabled": false
     },
+    "public.narrator_context_blobs": {
+      "name": "narrator_context_blobs",
+      "schema": "",
+      "columns": {
+        "narrator_id": {
+          "name": "narrator_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "system_prompt": {
+          "name": "system_prompt",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "context_usage_snapshot_json": {
+          "name": "context_usage_snapshot_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "context_char_cache_json": {
+          "name": "context_char_cache_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "narrator_context_blobs_narrator_id_narrators_id_fk": {
+          "name": "narrator_context_blobs_narrator_id_narrators_id_fk",
+          "tableFrom": "narrator_context_blobs",
+          "tableTo": "narrators",
+          "columnsFrom": [
+            "narrator_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.narrator_context_pins": {
       "name": "narrator_context_pins",
       "schema": "",
@@ -11815,21 +11774,6 @@
         }
       },
       "indexes": {
-        "idx_file_snapshots_narrator": {
-          "name": "idx_file_snapshots_narrator",
-          "columns": [
-            {
-              "expression": "narrator_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
         "idx_file_snapshots_device": {
           "name": "idx_file_snapshots_device",
           "columns": [
@@ -11956,6 +11900,21 @@
           "columns": [
             {
               "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_narrator_git_identity_identity": {
+          "name": "idx_narrator_git_identity_identity",
+          "columns": [
+            {
+              "expression": "identity_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -12101,21 +12060,6 @@
             },
             {
               "expression": "principal_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_narrator_grant_narrator": {
-          "name": "idx_narrator_grant_narrator",
-          "columns": [
-            {
-              "expression": "narrator_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -12778,27 +12722,6 @@
             },
             {
               "expression": "created_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_messages_parent_tool_use": {
-          "name": "idx_messages_parent_tool_use",
-          "columns": [
-            {
-              "expression": "narrator_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "parent_tool_use_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -13832,6 +13755,13 @@
           "primaryKey": false,
           "notNull": true,
           "default": 0
+        },
+        "output_cleared": {
+          "name": "output_cleared",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         },
         "execution_device_id": {
           "name": "execution_device_id",
@@ -15661,6 +15591,13 @@
           "notNull": true,
           "default": "'inherit'"
         },
+        "compact_use_primary_model_override": {
+          "name": "compact_use_primary_model_override",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'inherit'"
+        },
         "auto_continuation_override": {
           "name": "auto_continuation_override",
           "type": "text",
@@ -15973,6 +15910,12 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true
+        },
+        "deleted_at": {
+          "name": "deleted_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         },
         "insert_seq": {
           "name": "insert_seq",
@@ -16296,21 +16239,6 @@
           "method": "btree",
           "with": {}
         },
-        "idx_narrators_oauth_owner": {
-          "name": "idx_narrators_oauth_owner",
-          "columns": [
-            {
-              "expression": "oauth_owner_grant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
         "idx_narrators_oauth_provision": {
           "name": "idx_narrators_oauth_provision",
           "columns": [
@@ -16459,6 +16387,28 @@
           ],
           "isUnique": false,
           "where": "\"parent_narrator_id\" IS NOT NULL AND \"status\" IN ('idle', 'working', 'waiting')",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_narrators_deleted": {
+          "name": "idx_narrators_deleted",
+          "columns": [
+            {
+              "expression": "deleted_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"deleted_at\" IS NOT NULL",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -16979,21 +16929,6 @@
           "method": "btree",
           "with": {}
         },
-        "idx_oauth_access_tokens_client": {
-          "name": "idx_oauth_access_tokens_client",
-          "columns": [
-            {
-              "expression": "client_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
         "idx_oauth_access_tokens_oauth_client": {
           "name": "idx_oauth_access_tokens_oauth_client",
           "columns": [
@@ -17086,6 +17021,21 @@
           "columns": [
             {
               "expression": "revoked_by_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_oauth_access_tokens_refresh_expires": {
+          "name": "idx_oauth_access_tokens_refresh_expires",
+          "columns": [
+            {
+              "expression": "refresh_expires_at",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -17258,21 +17208,6 @@
           "method": "btree",
           "with": {}
         },
-        "idx_oauth_authorization_codes_client": {
-          "name": "idx_oauth_authorization_codes_client",
-          "columns": [
-            {
-              "expression": "client_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
         "idx_oauth_authorization_codes_oauth_client": {
           "name": "idx_oauth_authorization_codes_oauth_client",
           "columns": [
@@ -17308,6 +17243,21 @@
           "columns": [
             {
               "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_oauth_authorization_codes_expires": {
+          "name": "idx_oauth_authorization_codes_expires",
+          "columns": [
+            {
+              "expression": "expires_at",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -21405,6 +21355,21 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "idx_projects_owner_user": {
+          "name": "idx_projects_owner_user",
+          "columns": [
+            {
+              "expression": "owner_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
@@ -21481,6 +21446,21 @@
             }
           ],
           "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_recent_tab_archive_mark_narrator": {
+          "name": "idx_recent_tab_archive_mark_narrator",
+          "columns": [
+            {
+              "expression": "narrator_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -21898,21 +21878,6 @@
           "columns": [
             {
               "expression": "project_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_remote_devices_oauth_owner": {
-          "name": "idx_remote_devices_oauth_owner",
-          "columns": [
-            {
-              "expression": "oauth_owner_grant_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -22604,6 +22569,21 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "idx_revert_file_scope": {
+          "name": "idx_revert_file_scope",
+          "columns": [
+            {
+              "expression": "scope_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
@@ -23032,6 +23012,21 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "idx_revert_operation_project": {
+          "name": "idx_revert_operation_project",
+          "columns": [
+            {
+              "expression": "project_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
@@ -23388,21 +23383,6 @@
           "method": "btree",
           "with": {}
         },
-        "idx_runtime_outbox_recipient": {
-          "name": "idx_runtime_outbox_recipient",
-          "columns": [
-            {
-              "expression": "recipient_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
         "idx_runtime_outbox_state": {
           "name": "idx_runtime_outbox_state",
           "columns": [
@@ -23725,21 +23705,6 @@
         }
       },
       "indexes": {
-        "idx_scheduled_tasks_enabled": {
-          "name": "idx_scheduled_tasks_enabled",
-          "columns": [
-            {
-              "expression": "enabled",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
         "idx_scheduled_tasks_next_run": {
           "name": "idx_scheduled_tasks_next_run",
           "columns": [
@@ -26603,21 +26568,6 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
-        },
-        "idx_user_plugin_themes_user": {
-          "name": "idx_user_plugin_themes_user",
-          "columns": [
-            {
-              "expression": "user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
         }
       },
       "foreignKeys": {
@@ -27804,6 +27754,21 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "idx_snapshot_applications_applied_by": {
+          "name": "idx_snapshot_applications_applied_by",
+          "columns": [
+            {
+              "expression": "applied_by",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
@@ -27945,6 +27910,21 @@
           "columns": [
             {
               "expression": "source_worktree_resource_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_volume_snapshots_created_by": {
+          "name": "idx_volume_snapshots_created_by",
+          "columns": [
+            {
+              "expression": "created_by",
               "isExpression": false,
               "asc": true,
               "nulls": "last"

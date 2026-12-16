@@ -110,7 +110,6 @@ export const knowledgePacks = sqliteTable(
 	},
 	(table) => [
 		uniqueIndex("idx_kpack_project_slug").on(table.projectId, table.slug),
-		index("idx_kpack_project").on(table.projectId),
 		index("idx_kpack_entry").on(table.entryId),
 		index("idx_kpack_status").on(table.status),
 	],
@@ -143,7 +142,6 @@ export const knowledgePackActivations = sqliteTable(
 		releasedAt: text("released_at"),
 	},
 	(table) => [
-		index("idx_kpackact_narrator").on(table.narratorId),
 		index("idx_kpackact_pack").on(table.packId),
 		uniqueIndex("idx_kpackact_narrator_pack")
 			.on(table.narratorId, table.packId)

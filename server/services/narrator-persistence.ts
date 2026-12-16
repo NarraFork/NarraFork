@@ -43,6 +43,7 @@ import {
 	users,
 } from "../db/schema";
 import { readQueryFirst } from "../db/worker-read";
+import { forgetCachedPrefixAnchor } from "../lib/agent/cached-prefix-fork";
 import { isModelPlanReference } from "../lib/agent/strip-plan-body";
 import type { EpochRecord } from "../lib/agent/tool-loading";
 import type {
@@ -106,6 +107,7 @@ import {
 	updateEnvelope,
 	writeEnvelopeBody,
 } from "./narrator-body-writes";
+import { writeNarratorContextBlobsSync } from "./narrator-context-blobs";
 import { enrichToolUseBlocks, truncateToolIO } from "./narrator-messages";
 import type { RefMessage, RefMessageInput } from "./narrator-refs/port";
 import {
@@ -2725,12 +2727,12 @@ const sqliteNarratorPersistence = {
 					isCompact: 1,
 				})
 				.run();
+			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
 			tx.update(narrators)
 				.set({
 					contextSummary: content,
 					contextSummaryChars: measureSummaryCharacters(content),
 					apiConversationId: null,
-					contextUsageSnapshotJson: null,
 					messageVersion: sql`${narrators.messageVersion} + 1`,
 					updatedAt: now,
 				})
@@ -2768,12 +2770,12 @@ const sqliteNarratorPersistence = {
 					isCompact: 1,
 				})
 				.run();
+			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
 			tx.update(narrators)
 				.set({
 					contextSummary: null,
 					contextSummaryChars: 0,
 					apiConversationId: null,
-					contextUsageSnapshotJson: null,
 					messageVersion: sql`${narrators.messageVersion} + 1`,
 					updatedAt: now,
 				})
@@ -2871,10 +2873,10 @@ const sqliteNarratorPersistence = {
 						isCompact: 1,
 					})
 					.run();
+				writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
 				tx.update(narrators)
 					.set({
 						apiConversationId: null,
-						contextUsageSnapshotJson: null,
 						messageVersion: sql`${narrators.messageVersion} + 1`,
 						updatedAt: now,
 					})
@@ -3052,6 +3054,8 @@ const sqliteNarratorPersistence = {
 				.where(eq(narratorMessageRefs.id, copied.ref.id))
 				.run();
 
+			if (status === "compacted")
+				writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
 			tx.update(narrators)
 				.set({
 					...(status === "compacted"
@@ -3059,7 +3063,6 @@ const sqliteNarratorPersistence = {
 								contextSummary: summary,
 								contextSummaryChars: measureSummaryCharacters(summary),
 								apiConversationId: null,
-								contextUsageSnapshotJson: null,
 							}
 						: {}),
 					messageVersion: sql`${narrators.messageVersion} + 1`,
@@ -3759,10 +3762,10 @@ const sqliteNarratorPersistence = {
 
 	async updateModel(narratorId: string, model: string) {
 		const now = new Date().toISOString();
-		await db
-			.update(narrators)
-			.set({ model, contextUsageSnapshotJson: null, updatedAt: now })
-			.where(eq(narrators.id, narratorId));
+		db.transaction((tx) => {
+			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
+			tx.update(narrators).set({ model, updatedAt: now }).where(eq(narrators.id, narratorId)).run();
+		});
 	},
 
 	async updatePermissionMode(narratorId: string, permissionMode: PermissionMode) {
@@ -3851,6 +3854,7 @@ const sqliteNarratorPersistence = {
 			planReflectionAutoApproveOverride?: BooleanOverride;
 			dangerReflectionOverride?: DangerReflectionOverride;
 			questionReflectionOverride?: BooleanOverride;
+			compactUsePrimaryModelOverride?: BooleanOverride;
 			autoContinuationOverride?: AutoContinuationOverride;
 			tasksReminderIntervalOverride?: number | null;
 		},
@@ -5045,6 +5049,7 @@ const sqliteNarratorPersistence = {
 							.update(narratorToolCalls)
 							.set({
 								outputJson: result.output ?? null,
+								outputCleared: false,
 								outputChars: measureSerializedCharacters(
 									result.output ?? result.errorMessage ?? null,
 								),
@@ -5193,6 +5198,7 @@ const sqliteNarratorPersistence = {
 				.update(narratorToolCalls)
 				.set({
 					outputJson: result.output ?? null,
+					outputCleared: false,
 					outputChars: measureSerializedCharacters(result.output ?? result.errorMessage ?? null),
 					status: result.status,
 					errorMessage: result.errorMessage ?? null,
@@ -5699,6 +5705,7 @@ const sqliteNarratorPersistence = {
 
 			return { refs, insertSeq };
 		});
+		forgetCachedPrefixAnchor(narratorId);
 
 		const msg = readEnvelope(db, id);
 		if (!msg) throw new NotFoundError("Message", id);
@@ -5772,7 +5779,7 @@ const sqliteNarratorPersistence = {
 
 		const prefix = status === "failed" ? "[Segment Compact Failed]" : "[Segment Compact]";
 
-		return db.transaction((tx) => {
+		const result = db.transaction((tx) => {
 			const written = writeEnvelopeBody(tx, messageId, [block], {
 				set: {
 					contextCharsJson: measureMessageCharacters("user", [block]),
@@ -5796,11 +5803,11 @@ const sqliteNarratorPersistence = {
 					.run();
 			}
 
+			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
 			tx.update(narrators)
 				.set({
 					messageVersion: sql`${narrators.messageVersion} + 1`,
 					apiConversationId: null,
-					contextUsageSnapshotJson: null,
 					updatedAt: now,
 				})
 				.where(eq(narrators.id, narratorId))
@@ -5818,6 +5825,8 @@ const sqliteNarratorPersistence = {
 
 			return { ...updated, seq: ref?.seq };
 		});
+		if (result) forgetCachedPrefixAnchor(narratorId);
+		return result;
 	},
 
 	async getSegmentCompactHiddenMessages(narratorId: string, segmentCompactId: string) {
@@ -5891,16 +5900,17 @@ const sqliteNarratorPersistence = {
 				.where(and(eq(narratorMessages.id, messageId), eq(narratorMessages.narratorId, narratorId)))
 				.run();
 
+			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
 			tx.update(narrators)
 				.set({
 					apiConversationId: null,
-					contextUsageSnapshotJson: null,
 					messageVersion: sql`${narrators.messageVersion} + 1`,
 					updatedAt: now,
 				})
 				.where(eq(narrators.id, narratorId))
 				.run();
 		});
+		forgetCachedPrefixAnchor(narratorId);
 	},
 
 	async getSegmentCompactSummary(narratorId: string, messageId: string) {
@@ -5950,11 +5960,13 @@ const sqliteNarratorPersistence = {
 				},
 			});
 
+			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
 			tx.update(narrators)
-				.set({ apiConversationId: null, contextUsageSnapshotJson: null, updatedAt: now })
+				.set({ apiConversationId: null, updatedAt: now })
 				.where(eq(narrators.id, narratorId))
 				.run();
 		});
+		forgetCachedPrefixAnchor(narratorId);
 	},
 };
 

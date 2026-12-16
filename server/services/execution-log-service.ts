@@ -64,7 +64,7 @@ const FACET_WINDOW_ROWS = 20_000;
 
 /** Bounded, JSON-safe extraction of one small input field. Mirrors subagent-activity. */
 const SUMMARY_FIELD_MAX_LENGTH = 160;
-const CLEARED_TOOL_SQL = sql.raw(clearedToolOutputSql("narrator_tool_calls.output_json"));
+const CLEARED_TOOL_SQL = sql.raw(clearedToolOutputSql("narrator_tool_calls"));
 
 function boundedJsonText(path: string) {
 	return sql<string | null>`CASE

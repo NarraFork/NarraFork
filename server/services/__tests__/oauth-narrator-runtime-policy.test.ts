@@ -154,7 +154,7 @@ beforeAll(async () => {
 	await db.insert(narrators).values({
 		id: ids.narrator,
 		permissionMode: "bypassPermissions",
-		systemPrompt: "mutable prompt must not win",
+		legacySystemPrompt: "mutable prompt must not win",
 		contextProjectId: ids.project,
 		defaultDeviceId: ids.device,
 		oauthOwnerGrantId: null,

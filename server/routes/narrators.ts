@@ -19,6 +19,7 @@ import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
 import type { OutlinePlanDecisionResponse } from "@shared/outline-api";
 import type { NarratorCurrentTaskResponse } from "@shared/outline-task-board";
 import type { TeamPersonDecisionEventKind } from "@shared/project-teams";
+import type { ReasoningEffort } from "@shared/reasoning-effort";
 import {
 	MAX_EDIT_IMAGES_PER_MESSAGE,
 	MAX_EDIT_TEXT_FILES_PER_MESSAGE,
@@ -166,11 +167,13 @@ import {
 } from "../lib/narrator-custom-traits";
 import {
 	addTrait,
+	askInPassingPromptCacheKey,
 	hasTrait,
 	parseSubstatus,
 	parseTraits,
 	redactInternalTraits,
 	removeTrait,
+	withPromptCacheKeyTrait,
 } from "../lib/narrator-utils";
 import { isPermissionMode, PERMISSION_MODES } from "../lib/permission-modes";
 import { buildPlanFileRelPath } from "../lib/plan-file-path";
@@ -393,6 +396,12 @@ import {
 } from "../services/narrator-buffer";
 import { queueLiveCompactModel } from "../services/narrator-compact";
 import { readCommittedComposerDocument } from "../services/narrator-composer-document";
+import {
+	type LegacyNarratorBlobKey,
+	type NarratorContextBlobs,
+	type NarratorRecord,
+	narratorContextBlobExtras,
+} from "../services/narrator-context-blobs";
 import { getNarratorContextComposition } from "../services/narrator-context-composition";
 import {
 	getNarratorDraft,
@@ -1531,7 +1540,7 @@ function publicNarratorResponse<
 		substatus?: unknown;
 		askInPassingGroupId?: unknown;
 		archivedWithNarratorId?: unknown;
-	},
+	} & NarratorContextBlobs & { [K in LegacyNarratorBlobKey]?: never },
 >(narrator: T, hasDraft = false) {
 	const {
 		askInPassingGroupId: _group,
@@ -1556,8 +1565,14 @@ function publicTraitsResponse(traits: unknown): string[] {
 }
 
 const ASK_IN_PASSING_CHILD_ROWS_PER_PARENT = 20;
-const { runtimeRegistrationJson: _runtimeRegistration, ...narratorListColumns } =
-	getTableColumns(narrators);
+const {
+	runtimeRegistrationJson: _runtimeRegistration,
+	legacySystemPrompt: _legacySystemPrompt,
+	legacyContextUsageSnapshotJson: _legacyUsageSnapshot,
+	legacyContextCharCacheJson: _legacyCharCache,
+	...narratorRowListColumns
+} = getTableColumns(narrators);
+const narratorListColumns = { ...narratorRowListColumns, ...narratorContextBlobExtras() };
 
 function askInPassingGroupMatches(
 	table: Record<"askInPassingGroupId" | "parentNarratorId", Column>,
@@ -1641,10 +1656,7 @@ async function askInPassingChildrenByParent(
 	archived: boolean,
 	signal: AbortSignal,
 ) {
-	const byParent = new Map<
-		string,
-		Omit<typeof narrators.$inferSelect, "runtimeRegistrationJson">[]
-	>();
+	const byParent = new Map<string, Omit<NarratorRecord, "runtimeRegistrationJson">[]>();
 	if (!parentIds.length) return byParent;
 	const host = aliasedTable(narrators, "ask_host");
 	const rows = await readQuery(
@@ -3398,6 +3410,9 @@ narratorRoutes.post("/:id/messages", async (c) => {
 					narrator.dangerReflectionOverride,
 				),
 				questionReflectionOverride: normalizeBooleanOverride(narrator.questionReflectionOverride),
+				compactUsePrimaryModelOverride: normalizeBooleanOverride(
+					narrator.compactUsePrimaryModelOverride,
+				),
 				autoContinuationOverride: normalizeAutoContinuationOverride(
 					narrator.autoContinuationOverride,
 				),
@@ -5408,7 +5423,7 @@ narratorRoutes.delete("/:id/error-messages/:messageId", async (c) => {
 narratorRoutes.patch("/:id/compact/:messageId", async (c) => {
 	const narratorId = c.req.param("id");
 	const messageId = c.req.param("messageId");
-	const { summary } = await c.req.json();
+	const { summary } = await c.req.json<{ summary?: unknown }>();
 	if (!summary || typeof summary !== "string") throw new ValidationError("summary is required");
 	// A summary shared with a fork is copied on write, so the edit may land on a new row:
 	// re-measure that row, never the original the fork still owns.
@@ -5431,7 +5446,9 @@ narratorRoutes.post("/:id/compact", async (c) => {
 	await narratorService.getById(narratorId, undefined, { signal: c.req.raw.signal });
 	const userId = c.get("user").sub;
 	const locale = await getUserLanguage(userId);
-	const body = await c.req.json().catch(() => ({}));
+	const body: { beforeMessageId?: string | null } = await c.req
+		.json<{ beforeMessageId?: string | null }>()
+		.catch(() => ({}));
 	const beforeMessageId = body.beforeMessageId ?? undefined;
 
 	if (isCompactInProgress(narratorId)) {
@@ -5467,7 +5484,9 @@ narratorRoutes.post("/:id/compact/cancel", async (c) => {
 narratorRoutes.post("/:id/clear-context", async (c) => {
 	const narratorId = c.req.param("id");
 	await narratorService.getById(narratorId, undefined, { signal: c.req.raw.signal });
-	const body = await c.req.json().catch(() => ({}));
+	const body: { beforeMessageId?: string | null } = await c.req
+		.json<{ beforeMessageId?: string | null }>()
+		.catch(() => ({}));
 	const beforeMessageId = body.beforeMessageId ?? undefined;
 	const msg = beforeMessageId
 		? await narratorService.clearContextBefore(narratorId, beforeMessageId)
@@ -5489,7 +5508,7 @@ narratorRoutes.post("/:id/clear-context", async (c) => {
 narratorRoutes.post("/:id/plan", async (c) => {
 	const narratorId = c.req.param("id");
 	await narratorService.getById(narratorId, undefined, { signal: c.req.raw.signal });
-	const { content } = await c.req.json();
+	const { content } = await c.req.json<{ content?: unknown }>();
 	if (!content || typeof content !== "string") throw new ValidationError("content is required");
 	const msg = await narratorService.persistPlanMessage(narratorId, content);
 	return c.json(msg);
@@ -5867,7 +5886,7 @@ narratorRoutes.patch("/:id/model", async (c) => {
 // Update permission mode
 narratorRoutes.patch("/:id/permission-mode", async (c) => {
 	const id = c.req.param("id");
-	const { permissionMode } = await c.req.json();
+	const { permissionMode } = await c.req.json<{ permissionMode?: unknown }>();
 	if (!isPermissionMode(permissionMode)) {
 		throw new ValidationError(`permissionMode must be one of: ${PERMISSION_MODES.join(", ")}`);
 	}
@@ -6103,8 +6122,15 @@ narratorRoutes.post("/:id/plan-mode/exit", async (c) => {
 // Update reasoning effort
 narratorRoutes.patch("/:id/reasoning-effort", async (c) => {
 	const id = c.req.param("id");
-	const { reasoningEffort } = await c.req.json();
-	const validEfforts = ["none", "low", "medium", "high", "xhigh", "max"];
+	const { reasoningEffort } = await c.req.json<{ reasoningEffort?: ReasoningEffort | null }>();
+	const validEfforts: readonly ReasoningEffort[] = [
+		"none",
+		"low",
+		"medium",
+		"high",
+		"xhigh",
+		"max",
+	];
 	if (
 		reasoningEffort !== null &&
 		reasoningEffort !== undefined &&
@@ -6113,7 +6139,7 @@ narratorRoutes.patch("/:id/reasoning-effort", async (c) => {
 		throw new ValidationError(`reasoningEffort must be one of: ${validEfforts.join(", ")} or null`);
 	}
 	await narratorService.getById(id, undefined, { signal: c.req.raw.signal }); // ensure exists
-	await narratorService.updateReasoningEffort(id, reasoningEffort);
+	await narratorService.updateReasoningEffort(id, reasoningEffort ?? null);
 	updateNarratorReasoningEffort(id, reasoningEffort ?? null);
 	return c.json({ ok: true });
 });
@@ -6148,7 +6174,7 @@ narratorRoutes.patch("/:id/fast-mode", async (c) => {
 // Update relaxed plan toggle
 narratorRoutes.patch("/:id/relaxed-plan", async (c) => {
 	const id = c.req.param("id");
-	const { relaxedPlan } = await c.req.json();
+	const { relaxedPlan } = await c.req.json<{ relaxedPlan?: unknown }>();
 	if (typeof relaxedPlan !== "boolean") {
 		throw new ValidationError("relaxedPlan must be a boolean");
 	}
@@ -6174,6 +6200,7 @@ narratorRoutes.patch("/:id/reflection-overrides", async (c) => {
 		planReflectionAutoApproveOverride?: BooleanOverride;
 		dangerReflectionOverride?: DangerReflectionOverride;
 		questionReflectionOverride?: BooleanOverride;
+		compactUsePrimaryModelOverride?: BooleanOverride;
 		autoContinuationOverride?: AutoContinuationOverride;
 		tasksReminderIntervalOverride?: number | null;
 	} = {};
@@ -6187,6 +6214,12 @@ narratorRoutes.patch("/:id/reflection-overrides", async (c) => {
 		updates.questionReflectionOverride = parseBooleanOverride(
 			input.questionReflectionOverride,
 			"questionReflectionOverride",
+		);
+	}
+	if (Object.hasOwn(input, "compactUsePrimaryModelOverride")) {
+		updates.compactUsePrimaryModelOverride = parseBooleanOverride(
+			input.compactUsePrimaryModelOverride,
+			"compactUsePrimaryModelOverride",
 		);
 	}
 	if (Object.hasOwn(input, "dangerReflectionOverride")) {
@@ -6222,6 +6255,7 @@ narratorRoutes.patch("/:id/reflection-overrides", async (c) => {
 	if (
 		!updates.planReflectionAutoApproveOverride &&
 		!updates.questionReflectionOverride &&
+		!updates.compactUsePrimaryModelOverride &&
 		!updates.dangerReflectionOverride &&
 		!updates.autoContinuationOverride &&
 		!Object.hasOwn(updates, "tasksReminderIntervalOverride")
@@ -6671,7 +6705,13 @@ narratorRoutes.post("/:id/ask-in-passing", async (c) => {
 	const title = question.replace(/\n.*/s, "").slice(0, 80);
 
 	const source = await db.query.narrators.findFirst({
-		columns: { isAskInPassing: true, askInPassingGroupId: true, parentNarratorId: true },
+		columns: {
+			isAskInPassing: true,
+			askInPassingGroupId: true,
+			parentNarratorId: true,
+			traits: true,
+			apiConversationId: true,
+		},
 		where: eq(narrators.id, id),
 	});
 	const groupId = source?.isAskInPassing
@@ -6689,8 +6729,14 @@ narratorRoutes.post("/:id/ask-in-passing", async (c) => {
 		specCarryover: "clear",
 	});
 
-	// Lock to readOnly + mark as ask-in-passing (user can "promote" later to unlock)
-	const aipTraits = addTrait(parseTraits(newNarrator.traits), "ask-in-passing");
+	// Lock to readOnly + mark as ask-in-passing (user can "promote" later to unlock).
+	// The aside's request repeats the source's prefix, which is cached under the source's
+	// prompt cache key; sending its own fresh key would route it to a cache that never saw
+	// that prefix. Its wire session stays its own (see the fork's apiConversationId).
+	const aipTraits = withPromptCacheKeyTrait(
+		addTrait(parseTraits(newNarrator.traits), "ask-in-passing"),
+		source ? askInPassingPromptCacheKey(source) : null,
+	);
 	await db
 		.update(narrators)
 		.set({
@@ -7350,7 +7396,7 @@ async function prepareDecision(c: Context, requestId: string) {
 narratorRoutes.post("/permissions/:requestId/approve", async (c) => {
 	const requestId = c.req.param("requestId");
 	const userId = c.get("user").sub;
-	const body = await c.req.json().catch(() => ({}));
+	const body = await c.req.json<Record<string, unknown>>().catch(() => ({}));
 	const parsed = permissionDecisionSchema.safeParse({ decision: "allow", ...body });
 	const { target, assertStillAllowed } = await prepareDecision(c, requestId);
 	const resolved = await resolvePermissionOrDangerReflection(requestId, "allow", {
@@ -7378,7 +7424,7 @@ narratorRoutes.post("/permissions/:requestId/approve", async (c) => {
 narratorRoutes.post("/permissions/:requestId/deny", async (c) => {
 	const requestId = c.req.param("requestId");
 	const userId = c.get("user").sub;
-	const body = await c.req.json().catch(() => ({}));
+	const body = await c.req.json<Record<string, unknown>>().catch(() => ({}));
 	const parsed = permissionDecisionSchema.safeParse({ decision: "deny", ...body });
 	const { target, assertStillAllowed } = await prepareDecision(c, requestId);
 	const resolved = await resolvePermissionOrDangerReflection(requestId, "deny", {
@@ -7526,7 +7572,7 @@ narratorRoutes.post("/permissions/:requestId/disarm-question-reflection", async 
 // question back to the user to answer.
 narratorRoutes.post("/permissions/:requestId/stop-question-reflection", async (c) => {
 	const requestId = c.req.param("requestId");
-	const body = await c.req.json().catch(() => ({}));
+	const body: { reason?: unknown } = await c.req.json<{ reason?: unknown }>().catch(() => ({}));
 	const reason = typeof body.reason === "string" ? body.reason : undefined;
 	const stopped = await takeOverQuestionReflection(requestId, reason);
 	if (!stopped) return c.json({ error: "Question reflection request not found" }, 404);
@@ -7536,7 +7582,7 @@ narratorRoutes.post("/permissions/:requestId/stop-question-reflection", async (c
 // Stop automatic danger reflection but leave the tool permission pending for user decision
 narratorRoutes.post("/permissions/:requestId/stop-reflection", async (c) => {
 	const requestId = c.req.param("requestId");
-	const body = await c.req.json().catch(() => ({}));
+	const body: { reason?: unknown } = await c.req.json<{ reason?: unknown }>().catch(() => ({}));
 	const reason = typeof body.reason === "string" ? body.reason : undefined;
 	const stopped = await stopDangerReflectionLoop(requestId, reason);
 	if (!stopped) return c.json({ error: "Danger reflection request not found" }, 404);
@@ -7546,7 +7592,7 @@ narratorRoutes.post("/permissions/:requestId/stop-reflection", async (c) => {
 // Stop automatic plan reflection and fall back to the normal ExitPlanMode approval request
 narratorRoutes.post("/permissions/:requestId/stop-plan-reflection", async (c) => {
 	const requestId = c.req.param("requestId");
-	const body = await c.req.json().catch(() => ({}));
+	const body: { reason?: unknown } = await c.req.json<{ reason?: unknown }>().catch(() => ({}));
 	const reason = typeof body.reason === "string" ? body.reason : undefined;
 	const stopped = await takeOverExitPlanReflection(requestId, reason);
 	if (!stopped) return c.json({ error: "Plan reflection request not found" }, 404);
@@ -7556,7 +7602,7 @@ narratorRoutes.post("/permissions/:requestId/stop-plan-reflection", async (c) =>
 // Stop automatic task reflection and leave the protected-task change pending for user decision
 narratorRoutes.post("/permissions/:requestId/stop-task-reflection", async (c) => {
 	const requestId = c.req.param("requestId");
-	const body = await c.req.json().catch(() => ({}));
+	const body: { reason?: unknown } = await c.req.json<{ reason?: unknown }>().catch(() => ({}));
 	const reason = typeof body.reason === "string" ? body.reason : undefined;
 	const stopped = await takeOverTaskReflection(requestId, reason);
 	if (!stopped) return c.json({ error: "Task reflection request not found" }, 404);

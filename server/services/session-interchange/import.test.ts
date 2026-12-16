@@ -7,7 +7,7 @@
  */
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
 import type { InterchangeSession } from "@shared/session-interchange/model";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, isNull } from "drizzle-orm";
 import { db } from "../../db";
 import {
 	narratorBufferedMessages,
@@ -705,7 +705,7 @@ describe("importInterchangeSession", () => {
 		const before = await db
 			.select({ id: narrators.id })
 			.from(narrators)
-			.where(eq(narrators.ownerUserId, USER));
+			.where(and(eq(narrators.ownerUserId, USER), isNull(narrators.deletedAt)));
 		const broken = session({ externalId: `broken-${TAG}` });
 		// A duplicate tool_use id violates nothing in the parser but collides on insert
 		// only if the row id is reused; force a failure through an unserializable input.
@@ -718,10 +718,11 @@ describe("importInterchangeSession", () => {
 		await expect(
 			importInterchangeSession(broken, { ownerUserId: USER, source: { format: "claude-code" } }),
 		).rejects.toThrow();
+		// The half-built narrator is deleted: a tombstone until the background purge removes it.
 		const after = await db
 			.select({ id: narrators.id })
 			.from(narrators)
-			.where(eq(narrators.ownerUserId, USER));
+			.where(and(eq(narrators.ownerUserId, USER), isNull(narrators.deletedAt)));
 		expect(after.length).toBe(before.length);
 	});
 });

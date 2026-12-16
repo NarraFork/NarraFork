@@ -6,12 +6,14 @@ import { join, resolve } from "node:path";
 import {
 	MODEL_HISTORY_SQLITE_TRIGGERS,
 	MODEL_HISTORY_V2_SQLITE_TRIGGERS,
+	MODEL_HISTORY_V3_SQLITE_TRIGGERS,
 } from "../../../server/services/agent-runtime/model-history-revision-sql";
 import { generateSqliteMigrations } from "../../generate-sqlite-migrations";
 import {
 	MODEL_HISTORY_REVISION_CONTRACT,
 	MODEL_HISTORY_REVISION_CONTRACT_V1,
 	MODEL_HISTORY_REVISION_CONTRACT_V2,
+	MODEL_HISTORY_REVISION_CONTRACT_V3,
 	modelHistoryReinstall,
 	modelHistoryTriggerSuffix,
 } from "../generated-model-history-triggers";
@@ -21,6 +23,7 @@ import {
 	modelHistoryBlockSnapshot,
 	modelHistorySnapshots,
 	modelHistoryStateSnapshot,
+	modelHistoryTombstoneSnapshot,
 } from "./model-history-migration-fixture";
 
 const repository = resolve(import.meta.dir, "../../..");
@@ -85,17 +88,19 @@ function fixture(dialect: "sqlite" | "postgres") {
 function writeSchema(
 	root: string,
 	dialect: "sqlite" | "postgres",
-	stage: "base" | "revisions" | "blocks" | "state" | "rebuild",
+	stage: "base" | "revisions" | "blocks" | "state" | "tombstone" | "rebuild",
 ) {
 	const snapshots = modelHistorySnapshots();
 	const snapshot =
-		stage === "state" || stage === "rebuild"
-			? modelHistoryStateSnapshot()
-			: stage === "blocks"
-				? modelHistoryBlockSnapshot()
-				: stage === "revisions"
-					? snapshots.after
-					: snapshots.before;
+		stage === "tombstone" || stage === "rebuild"
+			? modelHistoryTombstoneSnapshot()
+			: stage === "state"
+				? modelHistoryStateSnapshot()
+				: stage === "blocks"
+					? modelHistoryBlockSnapshot()
+					: stage === "revisions"
+						? snapshots.after
+						: snapshots.before;
 	// SQLite cannot alter a default in place, so Kit rebuilds the trigger table `narrators`.
 	if (stage === "rebuild")
 		snapshot.tables.narrators.columns.title = {
@@ -139,7 +144,15 @@ test("real SQLite Kit through the official wrapper publishes fields and triggers
 	writeSchema(root, "sqlite", "state");
 	await generateSqliteMigrations(["--name", "model_state"], { root });
 	const stateReinstall = readFileSync(join(folder, "0004_model_state.sql"), "utf8");
-	expect(stateReinstall.endsWith(modelHistoryTriggerSuffix("sqlite"))).toBe(true);
+	expect(
+		stateReinstall.endsWith(
+			modelHistoryTriggerSuffix("sqlite", MODEL_HISTORY_REVISION_CONTRACT_V3),
+		),
+	).toBe(true);
+	writeSchema(root, "sqlite", "tombstone");
+	await generateSqliteMigrations(["--name", "model_tombstone"], { root });
+	const tombstoneReinstall = readFileSync(join(folder, "0005_model_tombstone.sql"), "utf8");
+	expect(tombstoneReinstall.endsWith(modelHistoryTriggerSuffix("sqlite"))).toBe(true);
 	const db = new Database(":memory:");
 	try {
 		db.exec(baseline);
@@ -161,17 +174,23 @@ test("real SQLite Kit through the official wrapper publishes fields and triggers
 		expect(contract()).toEqual([{ v: MODEL_HISTORY_REVISION_CONTRACT_V2 }]);
 		// So is the state-write migration: v2 is dropped, v3 replaces it.
 		db.exec(stateReinstall);
-		expect(triggers()).toEqual([...MODEL_HISTORY_SQLITE_TRIGGERS].sort());
+		expect(triggers()).toEqual([...MODEL_HISTORY_V3_SQLITE_TRIGGERS].sort());
 		expect(triggers().every((name) => name.startsWith("model_history_v3_"))).toBe(true);
+		expect(contract()).toEqual([{ v: MODEL_HISTORY_REVISION_CONTRACT_V3 }]);
+		// And the tombstone migration: v3 is dropped, v4 replaces it.
+		db.exec(tombstoneReinstall);
+		expect(triggers()).toEqual([...MODEL_HISTORY_SQLITE_TRIGGERS].sort());
+		expect(triggers().every((name) => name.startsWith("model_history_v4_"))).toBe(true);
 		expect(contract()).toEqual([{ v: MODEL_HISTORY_REVISION_CONTRACT }]);
 	} finally {
 		db.close();
 	}
-	await generateSqliteMigrations(["--name", "model_state"], { root });
+	await generateSqliteMigrations(["--name", "model_tombstone"], { root });
 	expect(readFileSync(join(folder, "0001_model_base.sql"), "utf8")).toBe(baseline);
 	expect(readFileSync(join(folder, "0002_model_revision.sql"), "utf8")).toBe(generated);
 	expect(readFileSync(join(folder, "0003_model_blocks.sql"), "utf8")).toBe(reinstall);
 	expect(readFileSync(join(folder, "0004_model_state.sql"), "utf8")).toBe(stateReinstall);
+	expect(readFileSync(join(folder, "0005_model_tombstone.sql"), "utf8")).toBe(tombstoneReinstall);
 }, 60_000);
 
 test("real SQLite Kit wraps a rebuild of an installed contract's table in its versioned reinstall", async () => {
@@ -182,16 +201,17 @@ test("real SQLite Kit wraps a rebuild of an installed contract's table in its ve
 		["revisions", "model_revision"],
 		["blocks", "model_blocks"],
 		["state", "model_state"],
+		["tombstone", "model_tombstone"],
 		["rebuild", "model_rebuild"],
 	] as const) {
 		writeSchema(root, "sqlite", stage);
 		await generateSqliteMigrations(["--name", name], { root });
 		migrations.push(readFileSync(join(folder, `000${migrations.length + 1}_${name}.sql`), "utf8"));
 	}
-	const rebuild = migrations[4];
-	const state = modelHistoryStateSnapshot();
-	const wrapper = modelHistoryReinstall(state, state, "sqlite");
-	if (!wrapper) throw new Error("v3 schema must offer a reinstall");
+	const rebuild = migrations[5];
+	const tombstone = modelHistoryTombstoneSnapshot();
+	const wrapper = modelHistoryReinstall(tombstone, tombstone, "sqlite");
+	if (!wrapper) throw new Error("v4 schema must offer a reinstall");
 	expect(rebuild.startsWith(wrapper.prefix)).toBe(true);
 	expect(rebuild.endsWith(wrapper.suffix)).toBe(true);
 	expect(rebuild).toContain("DROP TABLE `narrators`;");
@@ -202,13 +222,13 @@ test("real SQLite Kit wraps a rebuild of an installed contract's table in its ve
 			.query("SELECT name, tbl_name, sql FROM sqlite_master WHERE type='trigger' ORDER BY name")
 			.all();
 	try {
-		for (const migration of migrations.slice(0, 4)) db.exec(migration);
+		for (const migration of migrations.slice(0, 5)) db.exec(migration);
 		db.exec("INSERT INTO narrators(id, title) VALUES ('owner', 'kept')");
 		const kept = db.query("SELECT id, title, model_history_revision FROM narrators").all();
 		db.exec(rebuild);
 		expect(db.query("SELECT id, title, model_history_revision FROM narrators").all()).toEqual(kept);
 		// Byte-identical to a database that installed the contract without any rebuild.
-		for (const migration of migrations.slice(0, 4)) clean.exec(migration);
+		for (const migration of migrations.slice(0, 5)) clean.exec(migration);
 		expect(catalog(db)).toEqual(catalog(clean));
 		expect(catalog(db).map((row) => (row as { name: string }).name)).toEqual(
 			[...MODEL_HISTORY_SQLITE_TRIGGERS].sort(),
@@ -222,7 +242,7 @@ test("real SQLite Kit wraps a rebuild of an installed contract's table in its ve
 	}
 	// History stays immutable: a no-change run only validates the wrapped batch read-only.
 	await generateSqliteMigrations(["--name", "model_rebuild"], { root });
-	expect(readFileSync(join(folder, "0005_model_rebuild.sql"), "utf8")).toBe(rebuild);
+	expect(readFileSync(join(folder, "0006_model_rebuild.sql"), "utf8")).toBe(rebuild);
 }, 60_000);
 
 test("real PG Kit through the official wrapper binds fields and trigger functions to the same convergent snapshot", async () => {
@@ -262,9 +282,23 @@ test("real PG Kit through the official wrapper binds fields and trigger function
 		join(folder, `${state.journal.entries.at(-1)?.tag}.sql`),
 		"utf8",
 	);
-	expect(stateReinstall.endsWith(modelHistoryTriggerSuffix("postgres"))).toBe(true);
+	expect(
+		stateReinstall.endsWith(
+			modelHistoryTriggerSuffix("postgres", MODEL_HISTORY_REVISION_CONTRACT_V3),
+		),
+	).toBe(true);
 	expect(state.journal.entries).toHaveLength(5);
 	expect(state.snapshot.prevId).toBe(blocks.snapshot.id);
+	writeSchema(root, "postgres", "tombstone");
+	await executePostgresMigrations("generate", ["--name", "model_tombstone"], { root });
+	const tombstone = readPgMetadata(folder);
+	const tombstoneReinstall = readFileSync(
+		join(folder, `${tombstone.journal.entries.at(-1)?.tag}.sql`),
+		"utf8",
+	);
+	expect(tombstoneReinstall.endsWith(modelHistoryTriggerSuffix("postgres"))).toBe(true);
+	expect(tombstone.journal.entries).toHaveLength(6);
+	expect(tombstone.snapshot.prevId).toBe(state.snapshot.id);
 	expect(await executePostgresMigrations("generate", [], { root })).toMatchObject({
 		changed: false,
 	});

@@ -1,3 +1,4 @@
+import { describeApiError } from "@frontend/lib/api-error";
 import { REMOTE_BUILD } from "@frontend/lib/build-target";
 import { notifications } from "@mantine/notifications";
 import {
@@ -213,6 +214,24 @@ interface ComposerSendRecord {
 
 /** Source id of the clear written for a send accepted after its composer went away. */
 const DELIVERED_SEND_DRAFT_SOURCE = "delivered-send";
+
+/**
+ * "Result unknown" plus the failure behind it (a cut connection, a gateway error, an
+ * unreadable receipt), so a send that keeps failing the same way says why.
+ */
+export function submissionUnknownMessage(
+	error: SubmissionOutcomeUnknown,
+	t: TFunction,
+): React.ReactNode {
+	if (error.cause === undefined) return t(error.message);
+	const cause = describeApiError(error.cause, t).message;
+	return createElement(
+		"div",
+		null,
+		t(error.message),
+		createElement("div", { style: { marginTop: 4 } }, t("submissionReceipt_cause", { cause })),
+	);
+}
 
 /**
  * Clear the stored draft of a send the server accepted after its composer was
@@ -1111,7 +1130,11 @@ export function useNarratorSend(options: UseNarratorSendOptions): UseNarratorSen
 				retainDetachedFiles(sendRecord);
 				return;
 			}
-			if (err instanceof SubmissionOutcomeUnknown && err.reason === "expired") {
+			// Expired, or unconfirmed under other content: only the user may abandon the old ID.
+			if (
+				err instanceof SubmissionOutcomeUnknown &&
+				(err.reason === "expired" || err.reason === "changed")
+			) {
 				notifications.show({
 					title: t("sendFailed"),
 					color: "yellow",
@@ -1138,11 +1161,12 @@ export function useNarratorSend(options: UseNarratorSendOptions): UseNarratorSen
 								onClick: () => {
 									if (!isCurrentSendScope()) return;
 									if (
-										submissionReconciler.current?.startNewAfterExpiry(
+										submissionReconciler.current?.startNewSubmission(
 											JSON.stringify([userId, narratorId]),
 										)
 									)
-										void handleSendWithMode(mode);
+										// The live handler: files attached while this notice stayed open count.
+										void handleSendWithModeRef.current(mode);
 								},
 							},
 							t("submissionReceipt_sendNew"),
@@ -1162,10 +1186,8 @@ export function useNarratorSend(options: UseNarratorSendOptions): UseNarratorSen
 				title: t("sendFailed"),
 				message:
 					err instanceof SubmissionOutcomeUnknown
-						? t(err.message)
-						: err instanceof Error
-							? err.message
-							: String(err),
+						? submissionUnknownMessage(err, t)
+						: describeApiError(err, t, String(err)).message,
 				color: "red",
 			});
 		} finally {

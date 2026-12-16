@@ -193,6 +193,10 @@ import { backfillIntegrationResourceBindingsOnStartup } from "./services/integra
 import { initKnowledgeNotify } from "./services/knowledge-notify";
 import { materializeLegacyDelegations } from "./services/legacy-delegation-materializer";
 import { setMigrationPgHandle } from "./services/migration-db";
+import {
+	startNarratorContextBlobsBackfill,
+	stopNarratorContextBlobsBackfill,
+} from "./services/narrator-context-blobs-backfill";
 import { backfillOAuthGrantAuthoritiesOnStartup } from "./services/oauth-grant-service";
 import {
 	migrateReservedAutoPrefixOnStartup,
@@ -210,7 +214,15 @@ import {
 	getStorageHistoryShutdownSnapshot,
 	stopStorageHistoryRetention,
 } from "./services/storage-history-runtime";
+import {
+	startTableRetentionMaintenance,
+	stopTableRetentionMaintenance,
+} from "./services/table-retention-maintenance";
 import { terminalService } from "./services/terminal-service";
+import {
+	startToolOutputClearedBackfill,
+	stopToolOutputClearedBackfill,
+} from "./services/tool-output-cleared-backfill";
 import { UNATTENDED_SHUTDOWN_REASON, unattendedMode } from "./services/unattended-mode";
 import { markUpdateRestarting } from "./services/update-coordinator";
 import {
@@ -1640,6 +1652,16 @@ async function initializeDatabaseStartup(): Promise<void> {
 		retireLegacyChapterResources().catch((err) => {
 			logger.warn("Legacy chapter resource cleanup failed", { error: String(err) });
 		});
+		// Retention for append-only tables (audit logs, expired OAuth credentials, scheduled run
+		// history, rows of deleted narrators): small sharded deletes on an interval. SQLite only:
+		// it reads and writes through the SQLite handle. Not once shutdown has begun.
+		if (httpLifecycle.accepting) startTableRetentionMaintenance();
+		// One-time background walk that flags tool outputs cleared before `output_cleared`
+		// existed; sharded, resumable, SQLite only. A no-op once its cursor is complete.
+		if (httpLifecycle.accepting) startToolOutputClearedBackfill();
+		// One-time background walk that moves narrator prompts/context snapshots from the legacy
+		// `narrators` columns into `narrator_context_blobs`; sharded, resumable, SQLite only.
+		if (httpLifecycle.accepting) startNarratorContextBlobsBackfill();
 		// Re-derive which project every session belongs to, in bounded background pages.
 		void scheduleProjectIndexRebuild();
 		// Model aggregations become auto:/provider values; batched, logs and retries on failure.
@@ -2081,6 +2103,9 @@ async function performGracefulShutdown(
 		]);
 		const fanoutStop = stopNotificationFanout();
 		const notificationMaintenanceStop = stopNotificationCenterMaintenance();
+		const tableRetentionStop = stopTableRetentionMaintenance();
+		const toolOutputClearedStop = stopToolOutputClearedBackfill();
+		const narratorContextBlobsStop = stopNarratorContextBlobsBackfill();
 		const notificationBackgroundStop = stopNotificationBackgroundWork({
 			deadlineAt: ownerDeadlineAt,
 		});
@@ -2098,6 +2123,9 @@ async function performGracefulShutdown(
 			outlineTaskLeasesStop,
 			fanoutStop,
 			notificationMaintenanceStop,
+			tableRetentionStop,
+			toolOutputClearedStop,
+			narratorContextBlobsStop,
 			notificationBackgroundStop,
 		])
 			void Promise.resolve(stopping).catch(() => {});
@@ -2194,6 +2222,11 @@ async function performGracefulShutdown(
 					owner.closeTokenRecalculationWorkers(),
 				),
 			TOKEN_RECALCULATION_BATCH_TIMEOUT_MS + 5_000,
+		);
+		await step("workspaceChangeSource.shutdown", () =>
+			import("./services/workspace-change-source").then((owner) =>
+				owner.workspaceChangeSource.shutdown(),
+			),
 		);
 		await step("terminalService.shutdownAll", () => terminalService.shutdownAll());
 		if (!options.skipBashProcessKill) {

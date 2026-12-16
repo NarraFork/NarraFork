@@ -171,6 +171,63 @@ export function isDraftTrait(trait: string): boolean {
 export const NARRATOR_RECOVERY_OFFERED_TRAIT_PREFIX = "recovery-offered:";
 
 /**
+ * Trait prefix carrying the prompt cache key an ask-in-passing aside sends instead of
+ * its own conversation id. The aside replays its host's prefix, and the host's prefix
+ * is cached under the host's key: with its own fresh key the aside was routed to a
+ * cache that never saw it and paid for the whole prefix again.
+ */
+export const NARRATOR_PROMPT_CACHE_KEY_TRAIT_PREFIX = "prompt-cache-key:";
+
+/** Upstream conversation ids are UUIDs; anything longer is not a key we wrote. */
+const PROMPT_CACHE_KEY_MAX_LENGTH = 128;
+
+/** The prompt cache key a narrator's traits pin, if any. */
+export function promptCacheKeyFromTraits(raw: unknown): string | undefined {
+	for (const trait of parseTraits(raw)) {
+		if (!trait.startsWith(NARRATOR_PROMPT_CACHE_KEY_TRAIT_PREFIX)) continue;
+		const key = trait.slice(NARRATOR_PROMPT_CACHE_KEY_TRAIT_PREFIX.length);
+		if (key && key.length <= PROMPT_CACHE_KEY_MAX_LENGTH) return key;
+	}
+	return undefined;
+}
+
+/**
+ * The prompt cache key an aside asked from `source` should send: the key `source`'s own
+ * requests were cached under. That is the key `source` itself borrowed when it is an
+ * aside too (its prefix is its host's), otherwise its upstream conversation id. `null`
+ * when `source` has not sent a request yet, so there is no cache to share.
+ */
+export function askInPassingPromptCacheKey(source: {
+	traits: unknown;
+	apiConversationId: string | null;
+}): string | null {
+	return promptCacheKeyFromTraits(source.traits) ?? source.apiConversationId ?? null;
+}
+
+/** Replace (or, with no key, remove) the prompt cache key a narrator's traits pin. */
+/**
+ * The sticky session an aside borrows its first credential from: its host narrator's. Credential
+ * pools remember which account served each narrator; an aside is a new narrator with no such
+ * entry, and an account other than the host's never saw the cached prefix it repeats.
+ */
+export function askInPassingStickySessionSeed(narrator: {
+	isAskInPassing?: boolean | null;
+	askInPassingGroupId?: string | null;
+}): string | undefined {
+	return narrator.isAskInPassing ? (narrator.askInPassingGroupId ?? undefined) : undefined;
+}
+
+export function withPromptCacheKeyTrait(
+	traits: string[],
+	key: string | null | undefined,
+): string[] {
+	const rest = traits.filter((trait) => !trait.startsWith(NARRATOR_PROMPT_CACHE_KEY_TRAIT_PREFIX));
+	return key && key.length <= PROMPT_CACHE_KEY_MAX_LENGTH
+		? [...rest, `${NARRATOR_PROMPT_CACHE_KEY_TRAIT_PREFIX}${key}`]
+		: rest;
+}
+
+/**
  * Trait prefixes carrying INTERNAL runtime state rather than user- or system-configured
  * tags, and which must never reach a client.
  *
@@ -184,6 +241,7 @@ export const NARRATOR_RECOVERY_OFFERED_TRAIT_PREFIX = "recovery-offered:";
 export const NARRATOR_INTERNAL_TRAIT_PREFIXES = [
 	NARRATOR_DRAFT_TRAIT_PREFIX,
 	NARRATOR_RECOVERY_OFFERED_TRAIT_PREFIX,
+	NARRATOR_PROMPT_CACHE_KEY_TRAIT_PREFIX,
 ] as const;
 
 /** Whether this trait is server-internal bookkeeping that must stay out of responses. */

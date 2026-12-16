@@ -20,14 +20,17 @@ const request: RecallToolCallPageInput = {
 beforeEach(() => {
 	database = new Database(":memory:");
 	// Exact production column names; tool_call_id references the ledger id, NOT tool_use_id.
-	database.exec(`CREATE TABLE narrators(id TEXT PRIMARY KEY, title TEXT);
+	database.exec(`CREATE TABLE narrators(id TEXT PRIMARY KEY, title TEXT, refs_inherited_from TEXT,
+	refs_backfill_cursor INTEGER, parent_narrator_id TEXT, fork_message_id TEXT);
+	CREATE TABLE narrator_message_refs(id TEXT PRIMARY KEY, narrator_id TEXT, message_id TEXT,
+	seq INTEGER, is_compact INTEGER DEFAULT 0, segment_compact_id TEXT);
 	CREATE TABLE narrator_tool_calls(id TEXT PRIMARY KEY, tool_use_id TEXT, tool_name TEXT,
 	status TEXT, duration_ms INTEGER, error_message TEXT, created_at TEXT, narrator_id TEXT,
 	input_json TEXT, output_json TEXT, permission_decided_by TEXT, permission_decided_at TEXT);
 	CREATE TABLE narrator_questions(id TEXT PRIMARY KEY, narrator_id TEXT, tool_call_id TEXT UNIQUE,
 	tool_use_id TEXT, questions_json TEXT, answers_json TEXT, answer_message_id TEXT,
 	decided_by TEXT, decided_at TEXT, status TEXT, origin TEXT, resolution_json TEXT);
-	INSERT INTO narrators VALUES('owner','原会话'),('other','另一会话');
+	INSERT INTO narrators(id, title) VALUES('owner','原会话'),('other','另一会话');
 	INSERT INTO narrator_tool_calls VALUES('ledger','use','Read','success',123,NULL,'2026-07-01',
 	'owner','{"path":"中文🌿.txt"}','{"_text":"你好🌿🌈abc"}',NULL,NULL);`);
 });

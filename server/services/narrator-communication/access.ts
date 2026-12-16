@@ -81,10 +81,38 @@ export function assertCommunicationSendAuthorizedTx(
 		communicationDenied();
 	assertCommunicationReachableTx(tx, sourceId, targetId);
 }
+export function assertCommunicationReadAuthorizedTx(
+	tx: CommunicationExecutor,
+	sourceId: string,
+	targetId: string,
+	allowArchived = true,
+): void {
+	const [source] = tx.all<{ ownerUserId: string | null; runtimeRegistrationJson: unknown }>(
+		sql`SELECT owner_user_id AS ownerUserId, runtime_registration_json AS runtimeRegistrationJson FROM narrators WHERE id = ${sourceId} AND status <> 'archived' AND hidden_from_lists = 0 LIMIT 1`,
+	);
+	if (!source) communicationDenied();
+	const principal = executionPrincipalOf({
+		...source,
+		runtimeRegistrationJson: decodeCommunicationJson(source.runtimeRegistrationJson),
+	});
+	if (!principal?.userId) communicationDenied();
+	const current = currentCommunicationPrincipalTx(tx, principal.userId);
+	assertCommunicationAccessTx(tx, sourceId, current, "write");
+	assertCommunicationAccessTx(tx, targetId, current, "read");
+	assertCommunicationCeilingTx(tx, sourceId, principal.userId, ["ContextBrief", "ContextAsk"]);
+	if (
+		!tx.all(
+			sql`SELECT n.id FROM narrators n WHERE n.id = ${targetId} ${allowArchived ? sql`` : sql`AND n.status <> 'archived'`} AND n.hidden_from_lists = 0 AND ${sql.raw(communicationAuthorityText("n"))} LIMIT 1`,
+		)[0]
+	)
+		communicationDenied();
+	assertCommunicationReachableTx(tx, sourceId, targetId);
+}
 export function assertCommunicationCeilingTx(
 	tx: Pick<CommunicationExecutor, "all">,
 	sourceId: string,
 	userId: string,
+	allowedTools: readonly string[] = ["Send"],
 ): void {
 	const declarations: ReturnType<typeof parseRuntimePolicyTraits> = [];
 	const [user] = tx.all<{ traits: unknown }>(
@@ -109,7 +137,10 @@ export function assertCommunicationCeilingTx(
 		id = row.sourceId;
 	}
 	const policy = resolveRuntimePolicy(declarations);
-	if (policy.tools.builtin !== "all" && !policy.tools.builtin.includes("Send"))
+	if (
+		policy.tools.builtin !== "all" &&
+		!allowedTools.some((tool) => policy.tools.builtin.includes(tool))
+	)
 		communicationDenied();
 }
 /** Used ONCE for missing legacy rows. Restoring an existing node uses immutable originalParent only. */

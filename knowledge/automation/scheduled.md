@@ -36,7 +36,7 @@ keywords:
   - 执行设备
   - 定时
 status: draft
-verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
+verified_at: 92e4ec623cb683c57d17f650886b3b331d77903c
 ---
 # 定时任务
 
@@ -59,6 +59,7 @@ verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
 - 运行时重新解析设备：不存在或离线一律记 `skipped`（不是 `failed`，否则连续失败会被断路器自动禁用任务）；远端缺目录、路径语法不符或目录已消失同样 `skipped`。远端不会回落到本服务器 home 或项目目录。reuse 记住的叙述者在“设备不同”或“同一设备上会话目录与任务目录不同”时都不复用（比较的是运行时解析后的目录，远端 stat 可能把符号链接换成真实目标；用配置原串比较会让每次运行都新建会话），新建并把 `reuseNarratorId` 换成新会话（工具路由按会话工作区解析相对路径，复用旧目录会跑错地方）；`update` 改设备也会直接清空 `reuseNarratorId`。
 - 前端：表单先选设备再选目录，目录控件复用新建会话的 `DeviceDirectoryModal`/`deviceSelectData`/`useWorkspaceDevices`（本地仍用 `DirectoryPicker`）；`REMOTE_BUILD` 下不提供设备选择。列表与详情页显示执行器名称。
 - 运行历史按 `createdAt` 游标分页（`LIMIT n+1`，不做 COUNT）；列表最多 500 条（`listRuns`、`LIST_MAX`）。
+- 运行历史有保留：每个任务最新 1000 条和 30 天内的一定保留，两者之外的由后台保留作业分片删除（见[只增表的保留清理](../data/table-retention.md)）。这与 `cleanupPolicy` 无关，后者删的是任务产出的叙述者。
 - 清理策略是任务级、需显式开启的破坏性保留；每次运行结束后尝试清理，失败只告警；设置 `cleanupPolicy` 与手动 `POST /:id/cleanup` 仅限创建者或管理员（`routes/scheduled-tasks.ts`、`scheduled-task-cleanup.ts`，每次扫描根上限 `TASK_CLEANUP_ROOT_LIMIT=10`）。
 - 路由 `/api/scheduled-tasks`：列表、读取、创建、更新、`/toggle`、`/run`、`/runs`、`/cleanup`、删除。
 

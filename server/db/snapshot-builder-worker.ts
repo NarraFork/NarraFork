@@ -38,6 +38,132 @@ function selectedTables(): { all: string[]; copied: string[] } {
 	};
 }
 
+/**
+ * Record the deleted sessions (`temp.dropped`) in the same read transaction as the table copy, so
+ * pruning applies exactly the tombstones that existed when the rows were copied: a session deleted
+ * after the copy stays in the archive, as it was copied.
+ */
+function captureTombstones(out: Database): void {
+	out.run("CREATE TEMP TABLE dropped (id TEXT PRIMARY KEY)");
+	const columns = out.query("PRAGMA src.table_info(narrators)").all() as { name: string }[];
+	if (!columns.some((column) => column.name === "deleted_at")) return;
+	out.run("INSERT INTO temp.dropped SELECT id FROM src.narrators WHERE deleted_at IS NOT NULL");
+}
+
+/** `IN` a set of ids kept in a temp table. */
+const inDropped = "IN (SELECT id FROM temp.dropped)";
+const inDroppedMessages = "IN (SELECT id FROM temp.dropped_messages)";
+
+/**
+ * Leave deleted sessions (tombstones: `narrators.deleted_at`, removed by the purge job in
+ * `narrator-purge.ts`) out of the archive, with their messages, refs, tool rows and requests.
+ *
+ * A deleted session that a kept one still reads stays, as a tombstone: a message it owns that a
+ * kept session refers to, its pre-compact refs that a kept session inherits, or a kept child
+ * session. The importing side keeps it a tombstone and purges it, which moves what is read to a
+ * reader. References to a dropped session or message from kept rows are cleared, as the purge's
+ * `ON DELETE SET NULL` would. The snapshot has no constraints, so the order is free; it runs on the
+ * copied tables only (`main`), in this subprocess.
+ */
+function dropDeletedSessions(out: Database): void {
+	if (!out.query("SELECT 1 FROM temp.dropped LIMIT 1").get()) {
+		out.run("DROP TABLE temp.dropped");
+		return;
+	}
+	// Keeping one tombstone can make another needed (a chain of forks); a few passes settle it.
+	for (let pass = 0; pass < 16; pass++) {
+		const kept = out.run(
+			`DELETE FROM temp.dropped WHERE id IN (
+				SELECT m.narrator_id FROM main.narrator_messages m
+				JOIN main.narrator_message_refs r ON r.message_id = m.id
+				WHERE m.narrator_id ${inDropped} AND r.narrator_id NOT ${inDropped}
+				UNION SELECT n.refs_inherited_from FROM main.narrators n
+				WHERE n.id NOT ${inDropped} AND n.refs_inherited_from ${inDropped}
+				UNION SELECT n.parent_narrator_id FROM main.narrators n
+				WHERE n.id NOT ${inDropped} AND n.parent_narrator_id ${inDropped}
+			)`,
+		).changes;
+		if (!kept) break;
+	}
+	out.run(
+		`CREATE TEMP TABLE dropped_messages AS
+		 SELECT id FROM main.narrator_messages WHERE narrator_id ${inDropped}`,
+	);
+	for (const statement of [
+		`DELETE FROM main.narrator_message_refs WHERE narrator_id ${inDropped} OR message_id ${inDroppedMessages}`,
+		`DELETE FROM main.narrator_blocks WHERE message_id ${inDroppedMessages}`,
+		`DELETE FROM main.narrator_tool_calls WHERE narrator_id ${inDropped} OR message_id ${inDroppedMessages}`,
+		`DELETE FROM main.narrator_messages WHERE id ${inDroppedMessages}`,
+		`DELETE FROM main.agent_message_tasks WHERE sender_id ${inDropped} OR recipient_id ${inDropped}`,
+		`DELETE FROM main.narrator_communication_nodes WHERE narrator_id ${inDropped}`,
+		`UPDATE main.narrator_communication_nodes SET parent_narrator_id = NULL WHERE parent_narrator_id ${inDropped}`,
+		`UPDATE main.narrator_communication_nodes SET original_parent_narrator_id = NULL WHERE original_parent_narrator_id ${inDropped}`,
+		`DELETE FROM main.narrator_communication_peers WHERE endpoint_lo ${inDropped} OR endpoint_hi ${inDropped}`,
+		`DELETE FROM main.recent_tab_archive_marks WHERE narrator_id ${inDropped}`,
+		`DELETE FROM main.api_requests WHERE narrator_id ${inDropped}`,
+		`DELETE FROM main.narrator_context_blobs WHERE narrator_id ${inDropped}`,
+		`UPDATE main.api_requests SET message_id = NULL WHERE message_id ${inDroppedMessages}`,
+		`DELETE FROM main.narrators WHERE id ${inDropped}`,
+		`UPDATE main.narrators SET fork_message_id = NULL WHERE fork_message_id ${inDroppedMessages}`,
+		...[
+			"parent_narrator_id",
+			"refs_inherited_from",
+			"acl_root_narrator_id",
+			"archived_with_narrator_id",
+			"policy_source_narrator_id",
+			"ask_in_passing_group_id",
+		].map((column) => `UPDATE main.narrators SET ${column} = NULL WHERE ${column} ${inDropped}`),
+	])
+		out.run(statement);
+	out.run("DROP TABLE temp.dropped_messages");
+	out.run("DROP TABLE temp.dropped");
+}
+
+/**
+ * Copy each side row (`narrator_context_blobs`) back into the archive's legacy `narrators`
+ * columns, so an instance from before the split, which reads only those columns, still imports the
+ * system prompt and context caches. Only the snapshot changes, never the live database. A narrator
+ * with a side row takes its values as they are, NULL included; one without keeps its legacy
+ * values. A current importer prefers the side row and clears the legacy columns later.
+ */
+function fillLegacyContextBlobColumns(out: Database): void {
+	// Like the tombstone capture, tolerate a source without these columns (nothing to fill).
+	const columns = (table: string) =>
+		new Set(
+			(out.query(`PRAGMA main.table_info(${table})`).all() as { name: string }[]).map(
+				(column) => column.name,
+			),
+		);
+	const blobColumns = [
+		"system_prompt",
+		"context_usage_snapshot_json",
+		"context_char_cache_json",
+	] as const;
+	const narratorColumns = columns("narrators");
+	const sideColumns = columns("narrator_context_blobs");
+	if (
+		!narratorColumns.has("id") ||
+		!sideColumns.has("narrator_id") ||
+		!blobColumns.every((column) => narratorColumns.has(column) && sideColumns.has(column))
+	)
+		return;
+	// The snapshot's tables come from `CREATE TABLE … AS SELECT` and have no indexes. A build-only
+	// index keeps this one join per narrator a seek instead of a scan; it is dropped again, so the
+	// archive's schema is unchanged.
+	out.run("CREATE INDEX main.snapshot_build_context_blobs ON narrator_context_blobs (narrator_id)");
+	try {
+		out.run(
+			`UPDATE main.narrators SET
+				system_prompt = b.system_prompt,
+				context_usage_snapshot_json = b.context_usage_snapshot_json,
+				context_char_cache_json = b.context_char_cache_json
+			 FROM main.narrator_context_blobs AS b WHERE b.narrator_id = narrators.id`,
+		);
+	} finally {
+		out.run("DROP INDEX main.snapshot_build_context_blobs");
+	}
+}
+
 function build(): SnapshotBuildResult {
 	const source = process.env[DB_SNAPSHOT_SOURCE_ENV]?.trim();
 	const output = process.env[DB_SNAPSHOT_OUTPUT_ENV]?.trim();
@@ -63,10 +189,15 @@ function build(): SnapshotBuildResult {
 				}
 			})();
 			out.transaction(() => {
+				captureTombstones(out as Database);
 				for (const table of copied) {
 					out?.run(`INSERT INTO main.${table} SELECT * FROM src.${table}`);
 				}
 			})();
+			out.transaction(() => dropDeletedSessions(out as Database))();
+			if (copied.includes("narrators") && copied.includes("narrator_context_blobs")) {
+				out.transaction(() => fillLegacyContextBlobColumns(out as Database))();
+			}
 			// Prefix snapshots now live in their own file next to the main database. The archive
 			// format is unchanged: they join the main database's (old, draining) rows in the same
 			// table. The old table's primary key skips rows present in both during the drain.

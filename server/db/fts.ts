@@ -822,7 +822,7 @@ export function ensureFts(
 			END
 		`);
 		// entry title change → refresh de-normalized title on all its drafts. The subquery
-		// resolves rowids via idx_kd_entry (entry_id B-tree), then updates by rowid.
+		// resolves rowids via idx_kd_entry_author (entry_id-leading B-tree), then updates by rowid.
 		if (hasKnowledgeEntries) {
 			sqlite.run(`
 				CREATE TRIGGER IF NOT EXISTS knowledge_drafts_fts_entry_title AFTER UPDATE OF title ON knowledge_entries BEGIN

@@ -8,6 +8,7 @@ import {
 	DEFAULT_RECORDING_REQUEST_BYTES,
 	DEFAULT_RECORDING_RESPONSE_BYTES,
 } from "@shared/request-recording";
+import { tableRetentionDefaults } from "../../services/table-retention-policy";
 import { DEFAULT_CODEX_TIER_ORDER } from "../codex-manager";
 import { DEFAULT_DISK_SAFETY } from "../disk-safety-config";
 import type { FieldDoc, NarraForkSettings } from "./types";
@@ -57,6 +58,7 @@ export const DEFAULTS: NarraForkSettings = {
 		toolCallPayloads: { retentionDays: null, autoCleanup: false },
 		messageHistory: { retentionDays: null, autoCleanup: false },
 	},
+	tableRetention: tableRetentionDefaults(),
 	plugins: {
 		enabled: true,
 	},
@@ -133,6 +135,7 @@ export const DEFAULTS: NarraForkSettings = {
 		autoCompactKeepPairs: 2,
 		compactMaxRetries: DEFAULT_COMPACT_RETRY_LIMIT,
 		queueDuringCompaction: true,
+		compactUsePrimaryModel: false,
 		contextThresholds: cloneDefaultContextThresholds(),
 	},
 	workspace: {
@@ -849,6 +852,11 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 		type: "boolean",
 		valid: "true / false，默认 true",
 	},
+	"agent.compactUsePrimaryModel": {
+		desc: "使用当前会话的主模型进行上下文压缩：通过复用主模型最近一次请求的 prompt 缓存前缀分叉生成摘要，在复用缓存的同时获得主模型的高质量压缩结果。不可复用时自动回退到摘要模型。叙述者可单独覆盖此默认值。",
+		type: "boolean",
+		valid: "true / false，默认 false",
+	},
 
 	// ── workspace ───────────────────────────────────────────────────────
 	"workspace.treeSnapshotsEnabled": {
@@ -901,6 +909,41 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 	"storageRetention.messageHistory.autoCleanup": {
 		desc: "自动清理过期消息正文，默认关闭；保留天数为 null 时不清理。",
 		type: "boolean",
+	},
+	"tableRetention.aclEventsDays": {
+		desc: "后台清理：权限变更审计（acl_events）保留天数，默认 365。下一轮清理（约 1 分钟内）生效。",
+		type: "number",
+		valid: "整数 90..36500",
+	},
+	"tableRetention.integrationAuditDays": {
+		desc: "后台清理：集成审计事件（integration_audit_events）保留天数，默认 180。",
+		type: "number",
+		valid: "整数 90..36500",
+	},
+	"tableRetention.oauthSecurityEventsDays": {
+		desc: "后台清理：OAuth 限流安全事件（oauth_security_events）保留天数，默认 90。",
+		type: "number",
+		valid: "整数 90..36500",
+	},
+	"tableRetention.oauthTokenGraceDays": {
+		desc: "后台清理：OAuth 令牌在访问、刷新、刷新家族三个过期时间都过去后再保留的天数，默认 7。",
+		type: "number",
+		valid: "整数 1..365",
+	},
+	"tableRetention.oauthCodeGraceDays": {
+		desc: "后台清理：OAuth 授权码过期后再保留的天数，默认 1。",
+		type: "number",
+		valid: "整数 1..365",
+	},
+	"tableRetention.scheduledTaskRunsMinDays": {
+		desc: "后台清理：定时任务运行记录至少保留的天数，默认 30；与保留条数同时满足之外的才删。",
+		type: "number",
+		valid: "整数 1..36500",
+	},
+	"tableRetention.scheduledTaskRunsKeepLatest": {
+		desc: "后台清理：每个定时任务一定保留的最新运行记录条数，默认 1000。",
+		type: "number",
+		valid: "整数 10..10000",
 	},
 
 	// ── editor ──────────────────────────────────────────────────────────

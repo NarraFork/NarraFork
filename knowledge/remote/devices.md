@@ -98,7 +98,7 @@ keywords:
   - upgrade_in_place
   - 升级远端执行器
 status: draft
-verified_at: fcbf4e8292f84b1dccc51e35317649af3e8f9bca
+verified_at: 84763367950cf8225570c61ec823e0a5a6d8f6a3
 ---
 # 设备与远程执行
 
@@ -106,6 +106,7 @@ verified_at: fcbf4e8292f84b1dccc51e35317649af3e8f9bca
 
 ## 关键规则
 - 两种连接方向（`remote_devices.connectionMode`）：`reverse`（默认，执行器拨入服务端 `/ws/device`）和 `direct`（服务端拨向 `directUrl`，断线按 2s 起翻倍、上限 60s 退避重拨，`device-connection-service.ts`）。两种方向共用同一套 RPC 逻辑（`DeviceTransport`）。
+- 重连宽限（`device-connection-service.ts:isDeviceReconnecting`，`DEVICE_RECONNECT_GRACE_MS` = 2 分钟）：内存里记每台设备最后在线的时刻（断开时记下；启动时在把残留的 `online` 行改回 `offline` 之前读一遍，当时还是 `online` 的按启动时刻算，其余按 `lastSeenAt`）。离线不到 2 分钟算「正在重连」，这段时间 SwitchDevice/TransferFile 不写卸载通知（见[工具体系](../agent/tools/index.md)）。启动时那次置离线跳过读期间已经拨进来的设备。
 - 令牌：`rdev_` 加随机串，库里只存 SHA-256（`tokenHash`），明文只在创建或轮换时返回一次（`device-service.ts:generateDeviceToken`、`rotateDeviceToken`）。
 - 握手：服务端与执行器各出 32 字节 nonce，互相发 HMAC 证明（key 由 tokenHash 派生，transcript 含 role），`device-auth.ts` 与 Go 侧共用格式；握手超时 10s；协议版本 `DEVICE_PROTOCOL_VERSION = 1`。`DeviceScopeError` 的码（`device-service.ts:DeviceScopeErrorCode`）：`DEVICE_SCOPE_FORBIDDEN`（`device-service.ts` 的授权检查：设备是别人私有的，或项目范围不匹配，403）；其余在 `terminal-service.ts` 创建远程终端时抛：`DEVICE_OFFLINE`（设备未连接）、`DEVICE_PTY_UNAVAILABLE`（能力未声明 `pty`）、`DEVICE_PLATFORM_UNSUPPORTED`（Windows 设备暂不支持交互终端）、`DEVICE_EXECUTOR_UPGRADE_REQUIRED`（缺 `pty.ready-stream.v1` 特性）。
 - 可用性有两条轴：项目轴（`scope: global|project`，project 设备要求项目精确匹配）和用户轴（`ownerScope: private|shared`，private 只有创建者可用）（`isDeviceAuthorized`）。设备管理（改名、轮换、吊销）仅限管理员或创建者（`canManageDevice`）；列表接口对非管理员只返回自己注册的设备。

@@ -74,6 +74,10 @@ import { runAtomicWrite } from "./agent-runtime/runtime-write";
 import { BackgroundBashLifecycle } from "./background-bash-lifecycle";
 import { discardBackgroundBashResult, prepareBackgroundBashResult } from "./background-bash-result";
 import { backgroundOccupancyStore } from "./background-occupancy-store";
+import {
+	CONTEXT_BRIEF_COMMAND_PREFIX,
+	CONTEXT_BRIEF_RESTART_NOTICE,
+} from "./context-brief-constants";
 import { TRANSFER_RESTART_PAUSE_NOTICE } from "./device-transfer-task-store";
 import {
 	observeAgentTask,
@@ -4763,12 +4767,18 @@ class BackgroundTaskService {
 						task.command.startsWith(WATCH_COMMAND_PREFIX));
 				const status =
 					task.type === "agent" ? (agentOutcomes.get(task.id) ?? "cancelled") : "failed";
+				const isContextBrief =
+					task.type === "bash" &&
+					typeof task.command === "string" &&
+					task.command.startsWith(CONTEXT_BRIEF_COMMAND_PREFIX);
 				const text =
 					task.type === "agent"
 						? ""
 						: isObservation
 							? TERMINAL_WATCH_RESTART_NOTICE
-							: "Execution outcome unknown after restart; the command was not rerun.";
+							: isContextBrief
+								? CONTEXT_BRIEF_RESTART_NOTICE
+								: "Execution outcome unknown after restart; the command was not rerun.";
 
 				// PG path: one named terminal-transition composite owns the CAS and intent.
 				// Never touch the SQLite Drizzle handle on this branch: a successful task update

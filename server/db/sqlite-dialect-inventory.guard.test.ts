@@ -705,6 +705,8 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/services/narrator-export.ts": ["handle"],
 	"server/services/session-interchange/export.ts": ["handle"],
 	"server/services/narrator-turns.ts": ["handle", "sqliteCatalog"],
+	// The deleted-session purge shards its deletes on the native connection (SQLite-only).
+	"server/services/narrator-purge.ts": ["handle", "rowid"],
 	// Lazy refs must reject an ambient native transaction before any async page preparation.
 	"server/services/narrator-refs-backfill.ts": ["nativeClient", "blobFn"],
 	"server/services/narrator-service.ts": ["blobFn"],
@@ -768,6 +770,15 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/services/subagent-activity.ts": ["json1"],
 	// Only the SQLite branch pins the operation-id seek; PostgreSQL still uses Drizzle's table.
 	"server/services/subagent-file-changes.ts": ["drizzleDialect", "indexHint"],
+	// Retention runs only on SQLite; `alias` (self-join for child segments) is from sqlite-core.
+	"server/services/table-retention-maintenance.ts": ["drizzleDialect"],
+	// One-time sharded rowid walk that flags pre-column cleared tool outputs (SQLite-only).
+	"server/services/tool-output-cleared-backfill.ts": ["handle", "rowid"],
+	// One-time sharded rowid walk that moves legacy narrator blobs to their side table
+	// (SQLite-only; PostgreSQL moves them in its migration).
+	"server/services/narrator-context-blobs-backfill.ts": ["driver", "handle", "rowid"],
+	// Side-table helpers: the `*Sync`/`*Native` executors are SQLite; `*Query` is portable.
+	"server/services/narrator-context-blobs.ts": ["driver", "drizzleDialect"],
 	"server/services/token-recalculation-sqlite.ts": ["driver"],
 	"server/lib/db-worker/knowledge-entry-query.ts": ["driver"],
 	"server/lib/db-worker/knowledge-entry-reader.ts": ["driver"],
