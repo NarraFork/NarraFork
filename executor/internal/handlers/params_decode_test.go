@@ -160,3 +160,57 @@ func TestFsParamsKeepStrictChecksAndLenientReads(t *testing.T) {
 		t.Fatalf("refused exclusive writes must not create the file: %v", err)
 	}
 }
+
+func TestGitParamsKeepStrictChecksAndLenientReads(t *testing.T) {
+	root, h := newGitFixture(t)
+	commitTestWrite(t, root, "a.txt", "one\n")
+	call := func(operation string, extra map[string]any) (any, error) {
+		params := map[string]any{"cwd": root, "expectedRoot": root, "operation": operation}
+		for key, value := range extra {
+			params[key] = value
+		}
+		return h.GitWorkspace(context.Background(), params)
+	}
+
+	// A non-string identity entry counts as missing.
+	identity := gitTestIdentity()
+	identity["GIT_COMMITTER_EMAIL"] = float64(7)
+	if _, err := call("commit", map[string]any{"identity": identity, "message": "m"}); err == nil ||
+		!strings.Contains(err.Error(), "Git identity is required (GIT_COMMITTER_EMAIL)") {
+		t.Fatalf("non-string identity entry: %v", err)
+	}
+	// files stays strict: a non-string entry is an error, not skipped.
+	if _, err := call("stage", map[string]any{"files": []any{"a.txt", float64(1)}}); err == nil ||
+		!strings.Contains(err.Error(), "invalid relative Git file path") {
+		t.Fatalf("non-string file entry: %v", err)
+	}
+	if _, err := call("stage", map[string]any{"files": []any{"a.txt"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := call("commit", map[string]any{"identity": gitTestIdentity(), "message": "first"}); err != nil {
+		t.Fatal(err)
+	}
+	// Wrongly typed pagination and budgets fall back to their defaults; a
+	// fractional limit is truncated.
+	if _, err := call("log", map[string]any{"limit": "many", "skip": "none", "timeoutMs": "x", "maxBytes": true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := call("log", map[string]any{"limit": 0.5}); err == nil ||
+		!strings.Contains(err.Error(), "invalid Git history pagination") {
+		t.Fatalf("fractional limit below one: %v", err)
+	}
+	if _, err := call("stashDrop", map[string]any{"index": "first"}); err == nil ||
+		!strings.Contains(err.Error(), "invalid stash index") {
+		t.Fatalf("non-number stash index: %v", err)
+	}
+
+	// git.diff skips non-string args instead of failing.
+	commitTestWrite(t, root, "a.txt", "two\n")
+	got, err := h.GitDiff(map[string]any{"cwd": root, "args": []any{float64(3), "--stat"}, "maxBytes": "big"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := got.(map[string]any)["stdout"].(string); !strings.Contains(out, "a.txt") || !strings.Contains(out, "changed") {
+		t.Fatalf("diff --stat: %q", out)
+	}
+}
