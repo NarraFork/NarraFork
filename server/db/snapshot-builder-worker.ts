@@ -127,15 +127,21 @@ function dropDeletedSessions(out: Database): void {
  * values. A current importer prefers the side row and clears the legacy columns later.
  */
 function fillLegacyContextBlobColumns(out: Database): void {
-	const side = (column: string) =>
-		`(SELECT b.${column} FROM main.narrator_context_blobs b WHERE b.narrator_id = main.narrators.id)`;
-	out.run(
-		`UPDATE main.narrators SET
-			system_prompt = ${side("system_prompt")},
-			context_usage_snapshot_json = ${side("context_usage_snapshot_json")},
-			context_char_cache_json = ${side("context_char_cache_json")}
-		 WHERE EXISTS (SELECT 1 FROM main.narrator_context_blobs b WHERE b.narrator_id = main.narrators.id)`,
-	);
+	// The snapshot's tables come from `CREATE TABLE … AS SELECT` and have no indexes. A build-only
+	// index keeps this one join per narrator a seek instead of a scan; it is dropped again, so the
+	// archive's schema is unchanged.
+	out.run("CREATE INDEX main.snapshot_build_context_blobs ON narrator_context_blobs (narrator_id)");
+	try {
+		out.run(
+			`UPDATE main.narrators SET
+				system_prompt = b.system_prompt,
+				context_usage_snapshot_json = b.context_usage_snapshot_json,
+				context_char_cache_json = b.context_char_cache_json
+			 FROM main.narrator_context_blobs AS b WHERE b.narrator_id = narrators.id`,
+		);
+	} finally {
+		out.run("DROP INDEX main.snapshot_build_context_blobs");
+	}
 }
 
 function build(): SnapshotBuildResult {

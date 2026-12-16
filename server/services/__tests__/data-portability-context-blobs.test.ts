@@ -141,6 +141,8 @@ test("the archive also carries side rows in the legacy columns for a pre-split i
 		// A side row's NULL is the value, not a gap to fill from the legacy column.
 		expect(prompt("cleared")).toEqual({ p: null });
 		expect(prompt("unsplit")).toEqual({ p: "legacy prompt" });
+		// The build-only index is gone again: the archive's schema is unchanged.
+		expect(snapshot.query("SELECT name FROM sqlite_master WHERE type = 'index'").all()).toEqual([]);
 	} finally {
 		snapshot.close();
 	}
