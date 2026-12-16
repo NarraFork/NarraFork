@@ -522,7 +522,7 @@ export async function runTableRetentionTick(now = Date.now()): Promise<TableRete
 		generation !== state.generation ||
 		performance.now() - started > TABLE_RETENTION_TICK_BUDGET_MS;
 	try {
-		// One in-memory read per tick. A missing or out-of-bounds field falls back to its default,
+		// One in-memory read per tick. A missing or out-of-bounds field keeps as much as it can,
 		// and anything thrown here still clears `running` below, so a bad value never stalls the job.
 		const cutoffs = tableRetentionCutoffs(now, effectiveTableRetention(settings.tableRetention));
 		for (let r = 0; r < RULE_NAMES.length && !halted(); r++) {

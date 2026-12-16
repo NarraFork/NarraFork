@@ -13,6 +13,7 @@
 
 import {
 	isValidTableRetentionValue,
+	TABLE_RETENTION_SETTING_BOUNDS,
 	TABLE_RETENTION_SETTING_FIELDS,
 	type TableRetentionSettings,
 } from "@shared/table-retention";
@@ -54,18 +55,19 @@ export function tableRetentionDefaults(): TableRetentionSettings {
 }
 
 /**
- * The windows the job applies: each field of `windows` that is in bounds, the default for any
- * that is missing or out of bounds. Settings are validated on load and save, but the live object
- * can still be edited in place (for instance by a reset that then fails to save), and a bad field
- * must not stop the other rules.
+ * The windows the job applies: each field of `windows` that is in bounds, and for any that is
+ * missing or out of bounds the longest window its bounds allow (the most it keeps). Settings are
+ * validated on load and save, so this is a guard: a bad field must not stop the other rules, and
+ * must never make the job delete more than the stored policy would.
  */
 export function effectiveTableRetention(windows: unknown): TableRetentionSettings {
+	const source = windows && typeof windows === "object" ? (windows as Record<string, unknown>) : {};
 	const result = tableRetentionDefaults();
-	if (!windows || typeof windows !== "object") return result;
-	const source = windows as Record<string, unknown>;
 	for (const field of TABLE_RETENTION_SETTING_FIELDS) {
 		const value = source[field];
-		if (isValidTableRetentionValue(field, value)) result[field] = value;
+		result[field] = isValidTableRetentionValue(field, value)
+			? value
+			: TABLE_RETENTION_SETTING_BOUNDS[field].max;
 	}
 	return result;
 }

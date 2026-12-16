@@ -526,7 +526,7 @@ describe("maintenance tick", () => {
 		);
 	});
 
-	test("a missing or out-of-bounds window falls back to its default and never stalls the job", async () => {
+	test("a missing or out-of-bounds window keeps the most it can and never stalls the job", async () => {
 		const acl = (id: string, ageDays: number) =>
 			db
 				.insert(aclEvents)
@@ -538,24 +538,41 @@ describe("maintenance tick", () => {
 					createdAt: iso(-ageDays * DAY),
 				})
 				.run();
+		const integration = (id: string, ageDays: number) =>
+			db
+				.insert(integrationAuditEvents)
+				.values({
+					id,
+					principalType: "user",
+					transport: "http",
+					operationId: "op",
+					outcome: "allowed",
+					createdAt: iso(-ageDays * DAY),
+				})
+				.run();
 		acl("a400", 400);
-		acl("a200", 200);
+		integration("i400", 400);
 		// As a reset that deleted the field in place and then failed to save would leave it.
 		const broken = { ...settings.tableRetention } as Partial<typeof settings.tableRetention>;
 		delete broken.aclEventsDays;
 		broken.oauthTokenGraceDays = -5;
 		settings.tableRetention = broken as typeof settings.tableRetention;
-		expect(effectiveTableRetention(broken)).toEqual(tableRetentionDefaults());
-		expect(effectiveTableRetention(undefined)).toEqual(tableRetentionDefaults());
+		const longest = {
+			...tableRetentionDefaults(),
+			aclEventsDays: TABLE_RETENTION_SETTING_BOUNDS.aclEventsDays.max,
+			oauthTokenGraceDays: TABLE_RETENTION_SETTING_BOUNDS.oauthTokenGraceDays.max,
+		};
+		expect(effectiveTableRetention(broken)).toEqual(longest);
 		startTableRetentionMaintenance();
-		let deleted = 0;
+		const deleted: Record<string, number> = {};
 		for (let i = 0; i < 8; i++) {
 			const tick = await runTableRetentionTick(now);
 			expect(tick.skipped).toBe(false);
-			deleted += tick.deleted.aclEvents ?? 0;
+			for (const [rule, count] of Object.entries(tick.deleted))
+				deleted[rule] = (deleted[rule] ?? 0) + (count ?? 0);
 		}
-		// The default 365 days applied.
-		expect(deleted).toBe(1);
-		expect(remaining("acl_events")).toEqual(["a200"]);
+		// The broken window keeps its rows; the other rules still run.
+		expect(remaining("acl_events")).toEqual(["a400"]);
+		expect(deleted.integrationAudit).toBe(1);
 	});
 });
