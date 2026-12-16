@@ -77,7 +77,11 @@ export function RecentTabPinDivider({
 			onPointerEnter={(e) => e.pointerType === "mouse" && setHovered(true)}
 			onPointerLeave={() => setHovered(false)}
 			onFocus={() => setFocused(true)}
-			onBlur={() => setFocused(false)}
+			onBlur={(event) => {
+				const next = event.relatedTarget;
+				if (next instanceof Node && event.currentTarget.contains(next)) return;
+				setFocused(false);
+			}}
 		>
 			<Divider style={{ flex: 1 }} />
 			<Tooltip label={t("newNarrator")} position="right" withArrow>

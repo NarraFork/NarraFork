@@ -69,7 +69,7 @@ keywords:
   - pendingApprovalCount
   - project_id
 status: draft
-verified_at: 1504c63131700153139d6aa69d567820701af5c0
+verified_at: 3753b319e660de9d51f146f4766ae8e17f7ced18
 ---
 # 最近标签页
 
@@ -107,6 +107,7 @@ verified_at: 1504c63131700153139d6aa69d567820701af5c0
 - 数据导出只带一张相关表：`recent_tab_archive_marks`（归档时记下的文件夹位置，`snapshot-protocol.ts:SNAPSHOT_TABLES.sessions`）；`user_recent_tabs` 本身不导出。
 
 ## 前端
+- `RecentTabPinDivider` 的 `onBlur` 检查 `relatedTarget`：焦点仍在分隔线内时保留清空按钮，避免从「+」按 Tab 切换时提前卸载目标。焦点离开分隔线时才重置焦点状态。
 - `frontend/hooks/useRecentTabs.ts`（分页读、乐观更新、撤销提示、`user:recent_tabs_delta` 帧的合并）与 `useRecentTabsWS.ts`（订阅叙述者状态/标题等列表事件）；`recent-tabs-utils.ts`、`recent-tab-folders.ts`（把平铺列表按文件夹分组成渲染行；排布规则本身在 `shared/recent-tab-layout.ts`，前后端共用）。
 - 列表状态有独立的 `statusEpoch/statusRevision` 水位（`useRecentTabsWS.ts:acceptRecentTabsStatusVersion`）：同 epoch 拒绝更小 revision，相等可用；legacy/非法版本兼容且不改水位。轻量快照先过管理器只读 `isStatusVersionStale`，再过列表域水位，不推进完整状态水位；过期状态不妨碍同帧的独立标题/终端计数更新。完整 `substatus_change` 走 status 路径并标 `stateOnly`（对会话标签更新状态/favicon，但不新发声音/PWA），旧的仅标签帧保留稀疏语义。连接建立清本地水位与通知资格快照，取消关注某会话时移除两者（`useRecentTabsWS.test.ts`）。
 - 去哪：`recent-tabs-utils.ts:recentTabHref`（会话 `/narrators/:id`、项目 `/projects/:id`、团队 `/narrators/:id?team=open&project=:projectId`，即协调者的会话页并铺开团队列，`team-session-link.ts:teamSessionHref`），行的点击、键盘 Enter（行上的 `data-tab-href`，`navRowHref`，都经 `recentTabNavigation` 拆成路径与查询交给路由）和「在窗口中打开」（`recentTabWindowHref`：团队开完整应用的会话页，不是聊天窗口）都按它。团队标签保留自己的类型、计数和固定，只是去处变了。

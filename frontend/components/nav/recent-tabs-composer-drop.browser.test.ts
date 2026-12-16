@@ -155,7 +155,7 @@ afterAll(async () => {
 	}
 });
 
-async function open() {
+async function open(section: "#divider" | "" = "") {
 	if (!browser || !server) throw new Error("Drop fixture unavailable");
 	const page = await browser.newPage();
 	page.setDefaultTimeout(5000);
@@ -178,7 +178,7 @@ async function open() {
 					response.request().method() === "GET" &&
 					response.ok(),
 			),
-			page.goto(server.url.origin),
+			page.goto(server.url.origin + section),
 		]);
 		await page.waitForFunction(() => {
 			const editor = document.querySelector<HTMLElement>('[role="textbox"]');
@@ -262,6 +262,33 @@ async function close(page: Page) {
 	await page.close();
 	expect(errors.get(page)).toEqual([]);
 }
+
+test("Tab reaches clear from new session and Shift+Tab returns without hovering", async () => {
+	const page = await open("#divider");
+	try {
+		const previous = '[data-tab-sort-id="folder:folder-id"]';
+		await page.focus(previous);
+		expect(await page.$("[data-recent-tab-clear]")).toBeNull();
+		await page.keyboard.press("Tab");
+		expect(await page.$("[data-recent-tab-new]:focus")).not.toBeNull();
+		await page.keyboard.press("Tab");
+		expect(await page.$("[data-recent-tab-clear]:focus")).not.toBeNull();
+		await page.keyboard.press("Enter");
+		await page.keyboard.down("Shift");
+		await page.keyboard.press("Tab");
+		await page.keyboard.up("Shift");
+		expect(await page.$("[data-recent-tab-new]:focus")).not.toBeNull();
+		await page.keyboard.press("Enter");
+		const actions = await page.evaluate(
+			() => (window as unknown as FixtureWindow).fixture.dividerActions,
+		);
+		expect(actions).toEqual(["clear", "new"]);
+		await page.focus(previous);
+		expect(await page.$("[data-recent-tab-clear]")).toBeNull();
+	} finally {
+		await close(page);
+	}
+});
 
 for (const { key, narratorId, label } of allowedDrops) {
 	test(`real MouseSensor → RecentTabs bridge → composer inserts ${key} once`, async () => {
