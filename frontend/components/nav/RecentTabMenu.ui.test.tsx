@@ -401,8 +401,28 @@ describe("touch access to the details a row no longer shows", () => {
 	});
 
 	test("the clear button is always shown on touch", async () => {
-		await render(<RecentTabPinDivider clearable onClear={() => {}} touch t={(key) => key} />);
+		await render(
+			<RecentTabPinDivider clearable onClear={() => {}} onNew={() => {}} touch t={(key) => key} />,
+		);
 		expect(container?.querySelector("[data-recent-tab-clear]")).not.toBeNull();
+	});
+
+	test("touch shows the new-session button too, and it opens the dialog", async () => {
+		let opened = 0;
+		await render(
+			<RecentTabPinDivider
+				clearable
+				onClear={() => {}}
+				onNew={() => opened++}
+				touch
+				t={(key) => key}
+			/>,
+		);
+		const button = container?.querySelector("[data-recent-tab-new]") as HTMLElement | null;
+		expect(button).not.toBeNull();
+		expect(button?.getAttribute("aria-label")).toBe("newNarrator");
+		await act(async () => button?.click());
+		expect(opened).toBe(1);
 	});
 
 	test("the hover card offers the everyday actions, so a mouse user needs no right-click", async () => {
@@ -473,15 +493,109 @@ describe("touch access to the details a row no longer shows", () => {
 
 	test("with a mouse, the clear button waits for a hover; nothing to clear shows none", async () => {
 		await render(
-			<RecentTabPinDivider clearable onClear={() => {}} touch={false} t={(key) => key} />,
+			<RecentTabPinDivider
+				clearable
+				onClear={() => {}}
+				onNew={() => {}}
+				touch={false}
+				t={(key) => key}
+			/>,
 		);
 		expect(container?.querySelector("[data-recent-tab-pin-divider]")).not.toBeNull();
 		expect(container?.querySelector("[data-recent-tab-clear]")).toBeNull();
+		// 新建按钮留在 DOM 与 Tab 顺序里，只是隐藏并退出指针命中。
+		const button = container?.querySelector("[data-recent-tab-new]") as HTMLElement | null;
+		expect(button).not.toBeNull();
+		expect(button?.style.opacity).toBe("0");
+		expect(button?.style.pointerEvents).toBe("none");
 
 		await render(
-			<RecentTabPinDivider clearable={false} onClear={() => {}} touch t={(key) => key} />,
+			<RecentTabPinDivider
+				clearable={false}
+				onClear={() => {}}
+				onNew={() => {}}
+				touch
+				t={(key) => key}
+			/>,
 		);
 		expect(container?.querySelector("[data-recent-tab-clear]")).toBeNull();
+	});
+
+	test("with a mouse, hovering the divider reveals the new-session button even with nothing to clear", async () => {
+		await render(
+			<RecentTabPinDivider
+				clearable={false}
+				onClear={() => {}}
+				onNew={() => {}}
+				touch={false}
+				t={(key) => key}
+			/>,
+		);
+		const button = () => container?.querySelector("[data-recent-tab-new]") as HTMLElement | null;
+		expect(button()?.style.opacity).toBe("0");
+		await act(async () => {
+			const event = new Event("pointerover", { bubbles: true });
+			Object.assign(event, { pointerType: "mouse" });
+			container?.querySelector("[data-recent-tab-pin-divider]")?.dispatchEvent(event);
+		});
+		expect(button()?.style.opacity).toBe("1");
+		expect(button()?.style.pointerEvents).not.toBe("none");
+		expect(container?.querySelector("[data-recent-tab-clear]")).toBeNull();
+	});
+
+	test("focus moving inside the divider keeps the clear button mounted until focus leaves", async () => {
+		await render(
+			<RecentTabPinDivider
+				clearable
+				onClear={() => {}}
+				onNew={() => {}}
+				touch={false}
+				t={(key) => key}
+			/>,
+		);
+		const create = container?.querySelector("[data-recent-tab-new]");
+		await act(async () => {
+			create?.dispatchEvent(new Event("focusin", { bubbles: true }));
+		});
+		const clear = container?.querySelector("[data-recent-tab-clear]");
+		expect(clear).toBeTruthy();
+		await act(async () => {
+			const blur = new Event("focusout", { bubbles: true });
+			create?.dispatchEvent(Object.assign(blur, { relatedTarget: clear }));
+		});
+		expect(container?.querySelector("[data-recent-tab-clear]")).toBe(clear);
+		await act(async () => {
+			clear?.dispatchEvent(new Event("focusin", { bubbles: true }));
+			const blur = new Event("focusout", { bubbles: true });
+			clear?.dispatchEvent(Object.assign(blur, { relatedTarget: document.body }));
+		});
+		expect(container?.querySelector("[data-recent-tab-clear]")).toBeNull();
+	});
+
+	test("keyboard focus reveals the new-session button and opens the dialog without a hover", async () => {
+		let opened = 0;
+		await render(
+			<RecentTabPinDivider
+				clearable
+				onClear={() => {}}
+				onNew={() => opened++}
+				touch={false}
+				t={(key) => key}
+			/>,
+		);
+		const button = container?.querySelector("[data-recent-tab-new]") as HTMLElement | null;
+		expect(button?.style.opacity).toBe("0");
+		await act(async () => {
+			button?.dispatchEvent(new Event("focusin", { bubbles: true }));
+		});
+		expect(button?.style.opacity).toBe("1");
+		expect(container?.querySelector("[data-recent-tab-clear]")).not.toBeNull();
+		await act(async () => button?.click());
+		expect(opened).toBe(1);
+		await act(async () => {
+			button?.dispatchEvent(new Event("focusout", { bubbles: true }));
+		});
+		expect(button?.style.opacity).toBe("0");
 	});
 });
 
