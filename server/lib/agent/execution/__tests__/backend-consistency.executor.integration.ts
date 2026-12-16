@@ -51,5 +51,5 @@ describeBackendConsistency(
 		if (!backend) throw new Error("local executor backend is not ready");
 		return backend;
 	},
-	{ timeoutMs: 60_000 },
+	{ timeoutMs: 60_000, shell: process.platform === "win32" ? "powershell" : "posix" },
 );

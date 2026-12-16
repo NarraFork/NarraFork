@@ -11,7 +11,10 @@
  * differ, the case says so and asserts only what they share. Known differences:
  *   - kill: LocalBackend resolves `exited`; ExecutorBackend rejects it (RPC aborted).
  *   - conditionalWriteFileBytes exists only on ExecutorBackend, so it has no case yet.
- * Commands are POSIX shell so they also run under Git Bash on Windows.
+ *   - shell on Windows: the executor always runs PowerShell; LocalBackend picks a shell
+ *     (Git Bash when it finds one), so the same command string can mean different things.
+ * Commands come in two dialects: the executor runs foreground commands in PowerShell on
+ * Windows and in the user's POSIX shell elsewhere, so the cases pick by `shell`.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -22,7 +25,23 @@ import type { ExecHandle, ExecutionBackend } from "../backend";
 export interface BackendConsistencyOptions {
 	/** Per-test timeout; the executor path needs more for its first round trips. */
 	timeoutMs?: number;
+	/** The shell the backend runs foreground commands in. */
+	shell?: "posix" | "powershell";
 }
+
+const COMMANDS = {
+	posix: {
+		outputAndExit: "echo consistency-out; echo consistency-err 1>&2; exit 3",
+		envAndCwd: 'echo "value=$NF_CONSISTENCY"; ls',
+		longRunning: "echo started; exec sleep 60",
+	},
+	powershell: {
+		outputAndExit:
+			"Write-Output consistency-out; [Console]::Error.WriteLine('consistency-err'); exit 3",
+		envAndCwd: 'Write-Output "value=$env:NF_CONSISTENCY"; Get-ChildItem -Name',
+		longRunning: "Write-Output started; Start-Sleep -Seconds 60",
+	},
+} as const;
 
 const bytes = (text: string) => new TextEncoder().encode(text);
 const text = (data: Uint8Array) => new TextDecoder().decode(data);
@@ -45,6 +64,7 @@ export function describeBackendConsistency(
 	options: BackendConsistencyOptions = {},
 ): void {
 	const timeout = options.timeoutMs ?? 15_000;
+	const commands = COMMANDS[options.shell ?? "posix"];
 	describe(`${name} backend consistency`, () => {
 		let root = "";
 		const at = (...parts: string[]) => join(root, ...parts);
@@ -54,7 +74,8 @@ export function describeBackendConsistency(
 			root = realpathSync(mkdtempSync(join(tmpdir(), "nf-backend-consistency-")));
 		});
 		afterAll(() => {
-			rmSync(root, { recursive: true, force: true });
+			// A killed command's process can hold the directory open briefly on Windows.
+			rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
 		});
 
 		describe("fs", () => {
@@ -220,7 +241,7 @@ export function describeBackendConsistency(
 				"a foreground command reports its output and exit code",
 				async () => {
 					const handle = await backend().execCommand({
-						command: "echo consistency-out; echo consistency-err 1>&2; exit 3",
+						command: commands.outputAndExit,
 						cwd: root,
 					});
 					const { code, output } = await collect(handle);
@@ -236,7 +257,7 @@ export function describeBackendConsistency(
 				"a command runs in its cwd with the environment it is given",
 				async () => {
 					const handle = await backend().execCommand({
-						command: 'echo "value=$NF_CONSISTENCY"; ls',
+						command: commands.envAndCwd,
 						cwd: at("search"),
 						env: { NF_CONSISTENCY: "given" },
 					});
@@ -252,7 +273,7 @@ export function describeBackendConsistency(
 				"killing a running command ends it",
 				async () => {
 					const handle = await backend().execCommand({
-						command: "echo started; exec sleep 60",
+						command: commands.longRunning,
 						cwd: root,
 					});
 					let output = "";
