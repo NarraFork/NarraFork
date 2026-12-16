@@ -1,0 +1,281 @@
+/**
+ * Implementation-agnostic cases for an ExecutionBackend (design §7.1).
+ *
+ * The same cases run against every implementation of a capability, so the in-process
+ * TypeScript path and the executor cannot drift apart while both exist:
+ *   - LocalBackend:            backend-consistency.local.test.ts (main CI)
+ *   - local ExecutorBackend:   backend-consistency.executor.integration.ts (executor
+ *                              workflow, real executor built from source)
+ *
+ * Only behaviour the tools rely on is asserted here. Where the two implementations
+ * differ, the case says so and asserts only what they share. Known differences:
+ *   - kill: LocalBackend resolves `exited`; ExecutorBackend rejects it (RPC aborted).
+ *   - conditionalWriteFileBytes exists only on ExecutorBackend, so it has no case yet.
+ * Commands are POSIX shell so they also run under Git Bash on Windows.
+ */
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ExecHandle, ExecutionBackend } from "../backend";
+
+export interface BackendConsistencyOptions {
+	/** Per-test timeout; the executor path needs more for its first round trips. */
+	timeoutMs?: number;
+}
+
+const bytes = (text: string) => new TextEncoder().encode(text);
+const text = (data: Uint8Array) => new TextDecoder().decode(data);
+
+async function collect(handle: ExecHandle): Promise<{ code: number | null; output: string }> {
+	let output = "";
+	const decoder = new TextDecoder();
+	handle.onData((chunk) => {
+		output += decoder.decode(chunk, { stream: true });
+	});
+	const code = await handle.exited;
+	await handle.whenSettled?.catch(() => undefined);
+	await handle.afterTerminalCommitted?.();
+	return { code, output: output + decoder.decode() };
+}
+
+export function describeBackendConsistency(
+	name: string,
+	backend: () => ExecutionBackend,
+	options: BackendConsistencyOptions = {},
+): void {
+	const timeout = options.timeoutMs ?? 15_000;
+	describe(`${name} backend consistency`, () => {
+		let root = "";
+		const at = (...parts: string[]) => join(root, ...parts);
+
+		beforeAll(() => {
+			// The canonical path, so identity checks compare like with like on macOS (/private).
+			root = realpathSync(mkdtempSync(join(tmpdir(), "nf-backend-consistency-")));
+		});
+		afterAll(() => {
+			rmSync(root, { recursive: true, force: true });
+		});
+
+		describe("fs", () => {
+			test(
+				"a written file reads back whole with its stat and existence",
+				async () => {
+					const b = backend();
+					await b.writeFileBytes(at("whole.txt"), bytes("hello consistency"));
+					const read = await b.readFileBytes(at("whole.txt"));
+					expect(text(read.bytes)).toBe("hello consistency");
+					expect(read.truncated).toBe(false);
+					expect(read.totalSize).toBe(17);
+					expect(await b.statFile(at("whole.txt"))).toMatchObject({
+						isFile: true,
+						isDirectory: false,
+						size: 17,
+					});
+					expect(await b.fileExists(at("whole.txt"))).toBe(true);
+				},
+				timeout,
+			);
+
+			test(
+				"a bounded read from an offset reports truncation and the full size",
+				async () => {
+					const b = backend();
+					await b.writeFileBytes(at("bounded.txt"), bytes("0123456789"));
+					const read = await b.readFileBytes(at("bounded.txt"), { offset: 2, maxBytes: 3 });
+					expect(text(read.bytes)).toBe("234");
+					expect(read.truncated).toBe(true);
+					expect(read.totalSize).toBe(10);
+				},
+				timeout,
+			);
+
+			test(
+				"a missing path has no stat and does not exist",
+				async () => {
+					const b = backend();
+					expect(await b.statFile(at("missing.txt"))).toBeNull();
+					expect(await b.fileExists(at("missing.txt"))).toBe(false);
+				},
+				timeout,
+			);
+
+			test(
+				"mkdirp makes nested directories that listDir reports",
+				async () => {
+					const b = backend();
+					await b.mkdirp(at("tree", "a", "b"));
+					await b.writeFileBytes(at("tree", "file.txt"), bytes("x"));
+					const entries = await b.listDir(at("tree"));
+					const shape = entries
+						.map((e) => ({ name: e.name, isDirectory: e.isDirectory }))
+						.sort((x, y) => x.name.localeCompare(y.name));
+					expect(shape).toEqual([
+						{ name: "a", isDirectory: true },
+						{ name: "file.txt", isDirectory: false },
+					]);
+					expect(await b.statFile(at("tree", "a", "b"))).toMatchObject({ isDirectory: true });
+				},
+				timeout,
+			);
+
+			test(
+				"removeFile removes a file and is quiet when it is already gone",
+				async () => {
+					const b = backend();
+					await b.writeFileBytes(at("gone.txt"), bytes("x"));
+					await b.removeFile(at("gone.txt"));
+					expect(await b.fileExists(at("gone.txt"))).toBe(false);
+					await b.removeFile(at("gone.txt"));
+				},
+				timeout,
+			);
+
+			test(
+				"an exclusive write creates once and refuses an existing file",
+				async () => {
+					const b = backend();
+					const path = at("exclusive.txt");
+					const { canonicalPath } = await b.resolvePathIdentity(path);
+					await b.writeFileBytes(path, bytes("first"), {
+						exclusive: true,
+						expectedResolvedPath: canonicalPath,
+					});
+					await expect(
+						b.writeFileBytes(path, bytes("second"), {
+							exclusive: true,
+							expectedResolvedPath: canonicalPath,
+						}),
+					).rejects.toThrow();
+					expect(text((await b.readFileBytes(path)).bytes)).toBe("first");
+				},
+				timeout,
+			);
+
+			test(
+				"an exclusive mkdir reports whether it made the directory",
+				async () => {
+					const b = backend();
+					if (!b.mkdirExclusive) return;
+					const path = at("exclusive-dir");
+					const { canonicalPath } = await b.resolvePathIdentity(path);
+					expect(await b.mkdirExclusive(path, { expectedResolvedPath: canonicalPath })).toBe(true);
+					expect(await b.mkdirExclusive(path, { expectedResolvedPath: canonicalPath })).toBe(false);
+				},
+				timeout,
+			);
+		});
+
+		describe("search", () => {
+			beforeAll(async () => {
+				const b = backend();
+				await b.mkdirp(at("search", "nested"));
+				await b.writeFileBytes(at("search", "one.txt"), bytes("needle here\n"));
+				await b.writeFileBytes(at("search", "nested", "two.txt"), bytes("no match\n"));
+				await b.writeFileBytes(at("search", "nested", "three.md"), bytes("needle too\n"));
+			});
+
+			test(
+				"glob returns matches relative to its cwd",
+				async () => {
+					const matches = await backend().glob("**/*.txt", { cwd: at("search") });
+					const relative = [...matches].map((m) => m.replaceAll("\\", "/")).sort();
+					expect(relative).toEqual(["nested/two.txt", "one.txt"]);
+					expect(matches.truncated ?? false).toBe(false);
+				},
+				timeout,
+			);
+
+			test(
+				"grep lists the files that match and exits 1 when nothing does",
+				async () => {
+					const b = backend();
+					const params = {
+						searchPath: at("search"),
+						cwd: at("search"),
+						outputMode: "files_with_matches" as const,
+						showLineNumbers: false,
+						maxBytes: 64 * 1024,
+						timeoutMs: 10_000,
+					};
+					const hit = await b.grep({ ...params, pattern: "needle" });
+					expect(hit.exitCode).toBe(0);
+					const files = text(hit.stdoutBytes)
+						.split(/\r?\n/)
+						.filter(Boolean)
+						.map((line) => line.replaceAll("\\", "/"))
+						.map((line) => line.slice(line.lastIndexOf("search/") + "search/".length))
+						.sort();
+					expect(files).toEqual(["nested/three.md", "one.txt"]);
+					const miss = await b.grep({ ...params, pattern: "absent-pattern" });
+					expect(miss.exitCode).toBe(1);
+					expect(miss.stdoutBytes.byteLength).toBe(0);
+				},
+				timeout,
+			);
+		});
+
+		describe("exec", () => {
+			test(
+				"a foreground command reports its output and exit code",
+				async () => {
+					const handle = await backend().execCommand({
+						command: "echo consistency-out; echo consistency-err 1>&2; exit 3",
+						cwd: root,
+					});
+					const { code, output } = await collect(handle);
+					expect(code).toBe(3);
+					expect(output).toContain("consistency-out");
+					expect(output).toContain("consistency-err");
+					expect(handle.isExited()).toBe(true);
+				},
+				timeout,
+			);
+
+			test(
+				"a command runs in its cwd with the environment it is given",
+				async () => {
+					const handle = await backend().execCommand({
+						command: 'echo "value=$NF_CONSISTENCY"; ls',
+						cwd: at("search"),
+						env: { NF_CONSISTENCY: "given" },
+					});
+					const { code, output } = await collect(handle);
+					expect(code).toBe(0);
+					expect(output).toContain("value=given");
+					expect(output).toContain("one.txt");
+				},
+				timeout,
+			);
+
+			test(
+				"killing a running command ends it",
+				async () => {
+					const handle = await backend().execCommand({
+						command: "echo started; exec sleep 60",
+						cwd: root,
+					});
+					let output = "";
+					handle.onData((chunk) => {
+						output += text(chunk);
+					});
+					const deadline = Date.now() + 10_000;
+					while (!output.includes("started") && Date.now() < deadline) await Bun.sleep(25);
+					expect(output).toContain("started");
+					await handle.kill();
+					// Known difference: LocalBackend resolves `exited` with the signal's code
+					// (or null); ExecutorBackend rejects it because kill cancels the exec RPC.
+					// Callers treat both as "stopped"; only the ending itself is shared.
+					const ended = await handle.exited.then(
+						(code) => ({ code }),
+						(error: unknown) => ({ error }),
+					);
+					if ("code" in ended) expect(ended.code).not.toBe(0);
+					expect(handle.isExited()).toBe(true);
+					await handle.afterTerminalCommitted?.();
+				},
+				timeout,
+			);
+		});
+	});
+}
