@@ -40,7 +40,8 @@ describe("executor protocol definition", () => {
 		const goNames = executorProtocolModules.flatMap((module) => Object.keys(module.constants));
 		expect(new Set(goNames).size).toBe(goNames.length);
 		expect(new Set(features).size).toBe(features.length);
-		expect([...EXECUTOR_METHOD_NAMES].sort()).toEqual([...names].sort());
+		const registered: string[] = [...EXECUTOR_METHOD_NAMES];
+		expect(registered.sort()).toEqual([...names].sort());
 	});
 
 	test("every method's parameter and result types are generated", () => {
