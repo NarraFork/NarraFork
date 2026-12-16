@@ -19,6 +19,7 @@ import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
 import type { OutlinePlanDecisionResponse } from "@shared/outline-api";
 import type { NarratorCurrentTaskResponse } from "@shared/outline-task-board";
 import type { TeamPersonDecisionEventKind } from "@shared/project-teams";
+import type { ReasoningEffort } from "@shared/reasoning-effort";
 import {
 	MAX_EDIT_IMAGES_PER_MESSAGE,
 	MAX_EDIT_TEXT_FILES_PER_MESSAGE,
@@ -5413,7 +5414,7 @@ narratorRoutes.delete("/:id/error-messages/:messageId", async (c) => {
 narratorRoutes.patch("/:id/compact/:messageId", async (c) => {
 	const narratorId = c.req.param("id");
 	const messageId = c.req.param("messageId");
-	const { summary } = await c.req.json();
+	const { summary } = await c.req.json<{ summary?: unknown }>();
 	if (!summary || typeof summary !== "string") throw new ValidationError("summary is required");
 	// A summary shared with a fork is copied on write, so the edit may land on a new row:
 	// re-measure that row, never the original the fork still owns.
@@ -5436,7 +5437,9 @@ narratorRoutes.post("/:id/compact", async (c) => {
 	await narratorService.getById(narratorId, undefined, { signal: c.req.raw.signal });
 	const userId = c.get("user").sub;
 	const locale = await getUserLanguage(userId);
-	const body = await c.req.json().catch(() => ({}));
+	const body: { beforeMessageId?: string | null } = await c.req
+		.json<{ beforeMessageId?: string | null }>()
+		.catch(() => ({}));
 	const beforeMessageId = body.beforeMessageId ?? undefined;
 
 	if (isCompactInProgress(narratorId)) {
@@ -5472,7 +5475,9 @@ narratorRoutes.post("/:id/compact/cancel", async (c) => {
 narratorRoutes.post("/:id/clear-context", async (c) => {
 	const narratorId = c.req.param("id");
 	await narratorService.getById(narratorId, undefined, { signal: c.req.raw.signal });
-	const body = await c.req.json().catch(() => ({}));
+	const body: { beforeMessageId?: string | null } = await c.req
+		.json<{ beforeMessageId?: string | null }>()
+		.catch(() => ({}));
 	const beforeMessageId = body.beforeMessageId ?? undefined;
 	const msg = beforeMessageId
 		? await narratorService.clearContextBefore(narratorId, beforeMessageId)
@@ -5494,7 +5499,7 @@ narratorRoutes.post("/:id/clear-context", async (c) => {
 narratorRoutes.post("/:id/plan", async (c) => {
 	const narratorId = c.req.param("id");
 	await narratorService.getById(narratorId, undefined, { signal: c.req.raw.signal });
-	const { content } = await c.req.json();
+	const { content } = await c.req.json<{ content?: unknown }>();
 	if (!content || typeof content !== "string") throw new ValidationError("content is required");
 	const msg = await narratorService.persistPlanMessage(narratorId, content);
 	return c.json(msg);
@@ -5872,7 +5877,7 @@ narratorRoutes.patch("/:id/model", async (c) => {
 // Update permission mode
 narratorRoutes.patch("/:id/permission-mode", async (c) => {
 	const id = c.req.param("id");
-	const { permissionMode } = await c.req.json();
+	const { permissionMode } = await c.req.json<{ permissionMode?: unknown }>();
 	if (!isPermissionMode(permissionMode)) {
 		throw new ValidationError(`permissionMode must be one of: ${PERMISSION_MODES.join(", ")}`);
 	}
@@ -6108,8 +6113,15 @@ narratorRoutes.post("/:id/plan-mode/exit", async (c) => {
 // Update reasoning effort
 narratorRoutes.patch("/:id/reasoning-effort", async (c) => {
 	const id = c.req.param("id");
-	const { reasoningEffort } = await c.req.json();
-	const validEfforts = ["none", "low", "medium", "high", "xhigh", "max"];
+	const { reasoningEffort } = await c.req.json<{ reasoningEffort?: ReasoningEffort | null }>();
+	const validEfforts: readonly ReasoningEffort[] = [
+		"none",
+		"low",
+		"medium",
+		"high",
+		"xhigh",
+		"max",
+	];
 	if (
 		reasoningEffort !== null &&
 		reasoningEffort !== undefined &&
@@ -6118,7 +6130,7 @@ narratorRoutes.patch("/:id/reasoning-effort", async (c) => {
 		throw new ValidationError(`reasoningEffort must be one of: ${validEfforts.join(", ")} or null`);
 	}
 	await narratorService.getById(id, undefined, { signal: c.req.raw.signal }); // ensure exists
-	await narratorService.updateReasoningEffort(id, reasoningEffort);
+	await narratorService.updateReasoningEffort(id, reasoningEffort ?? null);
 	updateNarratorReasoningEffort(id, reasoningEffort ?? null);
 	return c.json({ ok: true });
 });
@@ -6153,7 +6165,7 @@ narratorRoutes.patch("/:id/fast-mode", async (c) => {
 // Update relaxed plan toggle
 narratorRoutes.patch("/:id/relaxed-plan", async (c) => {
 	const id = c.req.param("id");
-	const { relaxedPlan } = await c.req.json();
+	const { relaxedPlan } = await c.req.json<{ relaxedPlan?: unknown }>();
 	if (typeof relaxedPlan !== "boolean") {
 		throw new ValidationError("relaxedPlan must be a boolean");
 	}
@@ -7375,7 +7387,7 @@ async function prepareDecision(c: Context, requestId: string) {
 narratorRoutes.post("/permissions/:requestId/approve", async (c) => {
 	const requestId = c.req.param("requestId");
 	const userId = c.get("user").sub;
-	const body = await c.req.json().catch(() => ({}));
+	const body = await c.req.json<Record<string, unknown>>().catch(() => ({}));
 	const parsed = permissionDecisionSchema.safeParse({ decision: "allow", ...body });
 	const { target, assertStillAllowed } = await prepareDecision(c, requestId);
 	const resolved = await resolvePermissionOrDangerReflection(requestId, "allow", {
@@ -7403,7 +7415,7 @@ narratorRoutes.post("/permissions/:requestId/approve", async (c) => {
 narratorRoutes.post("/permissions/:requestId/deny", async (c) => {
 	const requestId = c.req.param("requestId");
 	const userId = c.get("user").sub;
-	const body = await c.req.json().catch(() => ({}));
+	const body = await c.req.json<Record<string, unknown>>().catch(() => ({}));
 	const parsed = permissionDecisionSchema.safeParse({ decision: "deny", ...body });
 	const { target, assertStillAllowed } = await prepareDecision(c, requestId);
 	const resolved = await resolvePermissionOrDangerReflection(requestId, "deny", {
@@ -7551,7 +7563,7 @@ narratorRoutes.post("/permissions/:requestId/disarm-question-reflection", async 
 // question back to the user to answer.
 narratorRoutes.post("/permissions/:requestId/stop-question-reflection", async (c) => {
 	const requestId = c.req.param("requestId");
-	const body = await c.req.json().catch(() => ({}));
+	const body: { reason?: unknown } = await c.req.json<{ reason?: unknown }>().catch(() => ({}));
 	const reason = typeof body.reason === "string" ? body.reason : undefined;
 	const stopped = await takeOverQuestionReflection(requestId, reason);
 	if (!stopped) return c.json({ error: "Question reflection request not found" }, 404);
@@ -7561,7 +7573,7 @@ narratorRoutes.post("/permissions/:requestId/stop-question-reflection", async (c
 // Stop automatic danger reflection but leave the tool permission pending for user decision
 narratorRoutes.post("/permissions/:requestId/stop-reflection", async (c) => {
 	const requestId = c.req.param("requestId");
-	const body = await c.req.json().catch(() => ({}));
+	const body: { reason?: unknown } = await c.req.json<{ reason?: unknown }>().catch(() => ({}));
 	const reason = typeof body.reason === "string" ? body.reason : undefined;
 	const stopped = await stopDangerReflectionLoop(requestId, reason);
 	if (!stopped) return c.json({ error: "Danger reflection request not found" }, 404);
@@ -7571,7 +7583,7 @@ narratorRoutes.post("/permissions/:requestId/stop-reflection", async (c) => {
 // Stop automatic plan reflection and fall back to the normal ExitPlanMode approval request
 narratorRoutes.post("/permissions/:requestId/stop-plan-reflection", async (c) => {
 	const requestId = c.req.param("requestId");
-	const body = await c.req.json().catch(() => ({}));
+	const body: { reason?: unknown } = await c.req.json<{ reason?: unknown }>().catch(() => ({}));
 	const reason = typeof body.reason === "string" ? body.reason : undefined;
 	const stopped = await takeOverExitPlanReflection(requestId, reason);
 	if (!stopped) return c.json({ error: "Plan reflection request not found" }, 404);
@@ -7581,7 +7593,7 @@ narratorRoutes.post("/permissions/:requestId/stop-plan-reflection", async (c) =>
 // Stop automatic task reflection and leave the protected-task change pending for user decision
 narratorRoutes.post("/permissions/:requestId/stop-task-reflection", async (c) => {
 	const requestId = c.req.param("requestId");
-	const body = await c.req.json().catch(() => ({}));
+	const body: { reason?: unknown } = await c.req.json<{ reason?: unknown }>().catch(() => ({}));
 	const reason = typeof body.reason === "string" ? body.reason : undefined;
 	const stopped = await takeOverTaskReflection(requestId, reason);
 	if (!stopped) return c.json({ error: "Task reflection request not found" }, 404);

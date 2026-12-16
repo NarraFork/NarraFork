@@ -298,7 +298,7 @@ knowledgeRoutes.get("/entries/:id/links", async (c) => {
 knowledgeRoutes.post("/entries/:id/links", async (c) => {
 	const fromEntryId = c.req.param("id") ?? "";
 	const parsed = createKnowledgeLinkSchema.safeParse({
-		...(await c.req.json()),
+		...(await c.req.json<Record<string, unknown>>()),
 		fromEntryId,
 	});
 	if (!parsed.success) throw new ValidationError(parsed.error.message);

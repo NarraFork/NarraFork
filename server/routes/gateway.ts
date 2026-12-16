@@ -41,7 +41,9 @@ gatewayRoutes.get("/status", (c) => {
 // ---------------------------------------------------------------------------
 
 gatewayRoutes.post("/reload", async (c) => {
-	const body = await c.req.json().catch(() => ({}));
+	const body: { platforms?: unknown } = await c.req
+		.json<{ platforms?: unknown }>()
+		.catch(() => ({}));
 	const validSet = new Set<string>(GATEWAY_PLATFORMS);
 	const platforms = Array.isArray(body.platforms)
 		? body.platforms.filter((p: unknown) => typeof p === "string" && validSet.has(p))

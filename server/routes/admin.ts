@@ -76,7 +76,7 @@ function assertAnotherAdmin(tx: Parameters<Parameters<typeof db.transaction>[0]>
 adminRoutes.post("/diagnostics/read-fanout/start", async (c) => {
 	c.header("Cache-Control", "no-store");
 	try {
-		const body = await c.req.json().catch(() => null);
+		const body = await c.req.json<Record<string, unknown> | null>().catch(() => null);
 		if (!body || typeof body !== "object" || Array.isArray(body))
 			return c.json({ error: "Expected a JSON object" }, 400);
 		if (body.durationMs !== undefined && typeof body.durationMs !== "number")
@@ -92,7 +92,7 @@ adminRoutes.post("/diagnostics/read-fanout/start", async (c) => {
 adminRoutes.post("/diagnostics/read-fanout/stop", async (c) => {
 	c.header("Cache-Control", "no-store");
 	try {
-		const body = await c.req.json().catch(() => null);
+		const body = await c.req.json<Record<string, unknown> | null>().catch(() => null);
 		if (!body || typeof body !== "object" || typeof body.captureId !== "string")
 			return c.json({ error: "captureId is required" }, 400);
 		return c.json(stopReadFanoutCapture(body.captureId));
@@ -569,7 +569,7 @@ adminRoutes.delete("/terminals/:id", async (c) => {
 });
 
 adminRoutes.post("/terminals/batch-kill", async (c) => {
-	const { ids } = await c.req.json();
+	const { ids } = await c.req.json<{ ids?: unknown }>();
 	if (!Array.isArray(ids) || ids.length === 0 || !ids.every((id) => typeof id === "string")) {
 		throw new AppError("ids must be a non-empty string array", 400, "VALIDATION_ERROR");
 	}
@@ -586,7 +586,7 @@ adminRoutes.post("/terminals/batch-kill", async (c) => {
 });
 
 adminRoutes.post("/terminals/kill-orphan", async (c) => {
-	const { terminalId } = await c.req.json();
+	const { terminalId } = await c.req.json<{ terminalId?: unknown }>();
 	if (!terminalId || typeof terminalId !== "string") {
 		throw new AppError("terminalId is required", 400, "VALIDATION_ERROR");
 	}

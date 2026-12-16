@@ -1106,15 +1106,29 @@ userPreferencesRoutes.post("/recent-tabs/folders/:id/dissolve", async (c) => {
 
 userPreferencesRoutes.patch("/graph-viewports", async (c) => {
 	const userId = c.get("user").sub;
-	const body = await c.req.json();
+	const body = await c.req.json<{
+		projectId?: unknown;
+		viewport?: {
+			x?: unknown;
+			y?: unknown;
+			zoom?: unknown;
+			rulerOrientation?: string;
+			rulerEdge?: string;
+			rulerMainPan?: number | null;
+			rulerCrossPan?: number | null;
+		} | null;
+	} | null>();
 	const projectId = body?.projectId;
 	const viewport = body?.viewport; // { x, y, zoom }
+	const x = viewport?.x;
+	const y = viewport?.y;
+	const zoom = viewport?.zoom;
 	if (
 		typeof projectId !== "string" ||
 		!projectId ||
-		typeof viewport?.x !== "number" ||
-		typeof viewport?.y !== "number" ||
-		typeof viewport?.zoom !== "number"
+		typeof x !== "number" ||
+		typeof y !== "number" ||
+		typeof zoom !== "number"
 	) {
 		throw new ValidationError("Invalid viewport data");
 	}
@@ -1145,13 +1159,13 @@ userPreferencesRoutes.patch("/graph-viewports", async (c) => {
 		viewports[projectId] = {
 			// Preserve existing ruler fields when classic mode saves (only x/y/zoom)
 			...existingVp,
-			x: viewport.x,
-			y: viewport.y,
-			zoom: viewport.zoom,
-			...(viewport.rulerOrientation && { rulerOrientation: viewport.rulerOrientation }),
-			...(viewport.rulerEdge && { rulerEdge: viewport.rulerEdge }),
-			...(viewport.rulerMainPan != null && { rulerMainPan: viewport.rulerMainPan }),
-			...(viewport.rulerCrossPan != null && { rulerCrossPan: viewport.rulerCrossPan }),
+			x,
+			y,
+			zoom,
+			...(viewport?.rulerOrientation && { rulerOrientation: viewport.rulerOrientation }),
+			...(viewport?.rulerEdge && { rulerEdge: viewport.rulerEdge }),
+			...(viewport?.rulerMainPan != null && { rulerMainPan: viewport.rulerMainPan }),
+			...(viewport?.rulerCrossPan != null && { rulerCrossPan: viewport.rulerCrossPan }),
 		};
 
 		sqlite.run(
