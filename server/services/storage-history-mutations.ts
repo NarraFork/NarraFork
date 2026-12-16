@@ -23,6 +23,7 @@ import { logger } from "../lib/logger";
 import { broadcastToNarrator } from "../websocket/narrator-ws";
 import { CLEARED_TOOL_OUTPUT_SQL, isEnvelopeHistoryCleared } from "./narrator-block-sync";
 import { writeEnvelopeBody } from "./narrator-body-writes";
+import { writeNarratorContextBlobsNative } from "./narrator-context-blobs";
 import { withIdleNarratorCleanupAdmission } from "./narrator-session-state";
 import { toolInputStreamSource } from "./tool-input-stream-source";
 
@@ -105,9 +106,14 @@ function clearToolElement(value: unknown, toolUseId: string): unknown {
 function invalidate(ids: string[], clearedAt: string): void {
 	const statement = database.sqlite.prepare(`UPDATE narrators SET
 		message_version = message_version + 1, model_history_revision = model_history_revision + 1,
-		api_conversation_id = NULL, context_usage_snapshot_json = NULL,
-		context_char_cache_json = NULL, updated_at = ? WHERE id = ?`);
-	for (const id of ids) statement.run(clearedAt, id);
+		api_conversation_id = NULL, updated_at = ? WHERE id = ?`);
+	for (const id of ids) {
+		statement.run(clearedAt, id);
+		writeNarratorContextBlobsNative(database.sqlite, id, {
+			contextUsageSnapshotJson: null,
+			contextCharCacheJson: null,
+		});
+	}
 }
 
 /** A worker snapshot is always rechecked inside the short write transaction. */

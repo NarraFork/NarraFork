@@ -1,6 +1,6 @@
 {
-  "id": "b81c9133-4603-4023-8209-b1c3a639493d",
-  "prevId": "575dce34-91fd-48af-bcf3-bd2046c492a8",
+  "id": "23eeda32-e24a-4473-94b6-b7ed5a436e81",
+  "prevId": "b81c9133-4603-4023-8209-b1c3a639493d",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -11465,6 +11465,57 @@
           "value": "(\"endpoint_lo\" COLLATE \"C\") < (\"endpoint_hi\" COLLATE \"C\")"
         }
       },
+      "isRLSEnabled": false
+    },
+    "public.narrator_context_blobs": {
+      "name": "narrator_context_blobs",
+      "schema": "",
+      "columns": {
+        "narrator_id": {
+          "name": "narrator_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "system_prompt": {
+          "name": "system_prompt",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "context_usage_snapshot_json": {
+          "name": "context_usage_snapshot_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "context_char_cache_json": {
+          "name": "context_char_cache_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "narrator_context_blobs_narrator_id_narrators_id_fk": {
+          "name": "narrator_context_blobs_narrator_id_narrators_id_fk",
+          "tableFrom": "narrator_context_blobs",
+          "tableTo": "narrators",
+          "columnsFrom": [
+            "narrator_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.narrator_context_pins": {

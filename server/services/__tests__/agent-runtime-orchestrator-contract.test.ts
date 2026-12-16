@@ -28,6 +28,7 @@ import { createAgentMessageDelivery } from "../agent-message-delivery";
 import * as historyRevision from "../agent-runtime/model-history-revision";
 import { readSqliteModelHistorySignature } from "../agent-runtime/model-history-revision";
 import { MODEL_HISTORY_REVISION_CONTRACT } from "../agent-runtime/model-history-revision-sql";
+import { writeNarratorContextBlobsSync } from "../narrator-context-blobs";
 import type { ExecuteLoopOptions, ExecuteLoopResult } from "../narrator-executor";
 import { narratorService } from "../narrator-service";
 import type { ActiveNarrator } from "../narrator-session-state";
@@ -1725,13 +1726,12 @@ describe("real shared orchestrator profile contract", () => {
 	test("the run entry inherits runtime character hooks and excludes the legacy summary", async () => {
 		const summary = "入口历史摘要😀";
 		db.update(narrators)
-			.set({
-				contextSummary: summary,
-				contextSummaryChars: 0,
-				systemPrompt: "actual entry custom policy",
-			})
+			.set({ contextSummary: summary, contextSummaryChars: 0 })
 			.where(eq(narrators.id, "contract-child"))
 			.run();
+		writeNarratorContextBlobsSync(db, "contract-child", {
+			systemPrompt: "actual entry custom policy",
+		});
 		let systemPrompt = "";
 		backgroundOccupancyStore.refreshNarrator("contract-child");
 		await backgroundOccupancyStore.flush();
@@ -1796,10 +1796,11 @@ describe("real shared orchestrator profile contract", () => {
 		test(`${profile.kind}: final prompt and bound tools character callback reach runtime cache`, async () => {
 			const summary = "持久摘要😀";
 			// The session's own stored base prompt, for either shape.
-			db.update(narrators)
-				.set({ systemPrompt: "actual custom session prompt" })
-				.where(eq(narrators.id, profile.kind === "primary" ? "contract-primary" : "contract-child"))
-				.run();
+			writeNarratorContextBlobsSync(
+				db,
+				profile.kind === "primary" ? "contract-primary" : "contract-child",
+				{ systemPrompt: "actual custom session prompt" },
+			);
 			const h = fixture(profile, [
 				async (options) => {
 					await options.config.onToolsCharacters?.(321);

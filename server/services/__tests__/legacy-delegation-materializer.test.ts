@@ -9,6 +9,7 @@ import { cleanDb, getTestDb } from "../../../tests/setup";
 import { narratorMessages, narrators } from "../../db/schema";
 import { hasRuntimePolicyTrait } from "../../lib/runtime-policy-trait";
 import { readRuntimeRegistrationColumn } from "../../lib/validators/runtime-registration";
+import { readNarratorContextBlobSync } from "../narrator-context-blobs";
 
 const { db, sqlite } = getTestDb();
 const realDbModule = { ...(await import("../../db")) };
@@ -55,7 +56,8 @@ describe("materializeLegacyDelegations", () => {
 			type: "subagent",
 			variant: "subagent:explore",
 			parentNarratorId: "parent",
-			systemPrompt: "Base.\n\n## Conversation Context\n\nold context",
+			// Written before the side table: only the legacy column holds the prompt.
+			legacySystemPrompt: "Base.\n\n## Conversation Context\n\nold context",
 		});
 		await linkedTurn("child", "toolu_first", "2026-10-18T00:00:00.000Z");
 		await linkedTurn("child", "toolu_latest", "2026-10-18T01:00:00.000Z");
@@ -70,7 +72,9 @@ describe("materializeLegacyDelegations", () => {
 		});
 		expect(child?.policySourceNarratorId).toBe("parent");
 		expect(hasRuntimePolicyTrait(child?.traits)).toBe(true);
-		expect(child?.systemPrompt).toBe("Base.");
+		expect(readNarratorContextBlobSync(db, "child")?.systemPrompt).toBe("Base.");
+		// The rewrite moved the prompt to the side table and cleared the legacy column.
+		expect(child?.legacySystemPrompt).toBeNull();
 
 		expect(await materializeLegacyDelegations()).toBe(0);
 	});

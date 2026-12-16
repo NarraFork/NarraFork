@@ -114,6 +114,8 @@ export function withDatabaseMaintenance<T>(work: () => Promise<T>): Promise<T> {
 
 const SESSION_OWNED_TABLES: SessionOwnedTableRelation[] = [
 	{ tableName: "narrator_message_refs", alias: "r", narratorColumn: "narrator_id" },
+	// The system prompt and usage snapshot that used to be sized with the `narrators` row.
+	{ tableName: "narrator_context_blobs", alias: "ncb", narratorColumn: "narrator_id" },
 	{
 		tableName: "narrator_tool_calls",
 		alias: "tc",

@@ -55,7 +55,7 @@ keywords:
   - api_conversation_id
   - model_history_revision
 status: draft
-verified_at: 3682bce78f1b2b7edd83f785e1b609942587910b
+verified_at: 02ee0d3292db09543c92283d67c2420d6ea94f30
 ---
 # 上下文与压缩
 
@@ -71,7 +71,7 @@ verified_at: 3682bce78f1b2b7edd83f785e1b609942587910b
 - 撤回压缩：`DELETE /:id/compact/:messageId` → `narrator-messages.ts:deleteCompactMessage`，只删本叙述者对该标记的引用（分叉兄弟保留自己的视图），正在进行（compacting）的压缩须先取消，否则 409 `COMPACT_IN_PROGRESS`。
 - 压缩流式进度：`compact-live-state.ts` 在内存中按消息分别缓存思考与输出两个通道的前 200k 字符，每个增量不超过 32k 字符；多个查看器的队列独立。
 - 摘要生成：`narrator-context.ts:narratorContext.generateContextSummary` 取“上次压缩以来”的模型历史，已有 `contextSummary` 时一并带入，避免更早的内容丢失；compressed 分叉用同一个摘要（见 [分叉](fork.md)）。
-- 上下文占用统计：`narrator-context-composition.ts:getNarratorContextComposition` 按类别（system / summary / tools / 历史各段）汇总字符数，`freezeNarratorContextComposition` 在每次请求时冻结输入字符计数（pins 立即发布）。用量快照（`context_usage_snapshot_json`）在请求期间只留在内存：冻结和流中的 `context_usage` 事件经 `noteNarratorContextUsage` 更新内存里的那份，`getNarratorContextComposition` 优先读它；请求结束（`api_request_end`，`storeNarratorContextUsage` 写最终快照，没有快照时 `flushNarratorContextUsage`）或一次运行结束（orchestrator 的 `finally`）才写库一次。历史读取在 `context-composition-history.ts` 中分批并让出事件循环（`CONTEXT_COMPOSITION_LIMITS`：批 64、切片 4ms、响应 256KiB），单次扫描最多 4096 段；PG 后端不可用时返回 503 `CONTEXT_COMPOSITION_UNAVAILABLE`。
+- 上下文占用统计：`narrator-context-composition.ts:getNarratorContextComposition` 按类别（system / summary / tools / 历史各段）汇总字符数，`freezeNarratorContextComposition` 在每次请求时冻结输入字符计数（pins 立即发布）。用量快照（`context_usage_snapshot_json`）在请求期间只留在内存：冻结和流中的 `context_usage` 事件经 `noteNarratorContextUsage` 更新内存里的那份，`getNarratorContextComposition` 优先读它；请求结束（`api_request_end`，`storeNarratorContextUsage` 写最终快照，没有快照时 `flushNarratorContextUsage`）或一次运行结束（orchestrator 的 `finally`）才写库一次，写进侧表 `narrator_context_blobs`（经 `narrator-context-blobs.ts:writeNarratorContextBlobsQuery`，SQLite 与 PG 同一套语句），不写宽表 `narrators`（见[表结构](../data/schema.md)）。历史读取在 `context-composition-history.ts` 中分批并让出事件循环（`CONTEXT_COMPOSITION_LIMITS`：批 64、切片 4ms、响应 256KiB），单次扫描最多 4096 段；PG 后端不可用时返回 503 `CONTEXT_COMPOSITION_UNAVAILABLE`。
 - 主模型压缩：`settings.agent.compactUsePrimaryModel`（默认 false）可被会话的 `compactUsePrimaryModelOverride`（inherit/on/off）覆盖；开启后用主模型缓存前缀分叉生成摘要，锚点不可用、越界、预估超窗口或两次可重试失败后回退摘要模型（`narrator-context.ts:generatePrimaryModelCompactSummary`，细节见[一次上下文压缩](../flows/compaction.md)）。
 - ContextBrief（旧名 ContextAsk）的执行在 `context-ask-service.ts:contextAskService.ask`，`mode` 默认 `auto`：先试 primary_cached，再回退摘要模型。
   - primary_cached 复用目标的[缓存前缀分叉](../agent/cached-prefix-fork.md)：锚点要对得上目标当前模型、提供商（活跃会话取内存值，否则解析持久化模型）与 `contextSummary`（`isCachedPrefixAnchorUsable`）；用 `selectMessagesAfterCachedPrefix` 在有界快照里只取锚点 `lastMessageId` 之后的消息拼进只读、禁止调工具的后缀，返回 null（那条消息已被压缩、回退或超出快照）就不用前缀。

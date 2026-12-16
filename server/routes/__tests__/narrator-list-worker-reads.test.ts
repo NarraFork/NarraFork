@@ -27,6 +27,8 @@ const drafts = await import("../../services/narrator-draft-service");
 const { backgroundTaskService } = await import("../../services/background-task-service");
 const { narratorReadableWhere } = await import("../../services/narrator-acl");
 const { countNarratorMessageRefsBatch } = await import("../../services/narrator-message-count");
+const { decodeNarratorBlobJson, narratorContextBlobExtras, WITHOUT_LEGACY_BLOB_COLUMNS } =
+	await import("../../services/narrator-context-blobs");
 const app = new Hono();
 app.use("*", async (c, next) => {
 	c.set("user", { sub: "alice", role: "user", iat: 0, exp: 0 });
@@ -168,12 +170,16 @@ async function inlineBaseline(params: URLSearchParams) {
 		const { v, id } = JSON.parse(Buffer.from(cursor, "base64url").toString());
 		cursorWhere = or(cmp(column, v), and(eq(column, v), cmp(narrators.id, id)));
 	}
-	const list = await db.query.narrators.findMany({
-		columns: { runtimeRegistrationJson: false },
-		where: and(baseWhere, cursorWhere),
-		orderBy: [order(column), order(narrators.id)],
-		limit: limit + 1,
-	});
+	// The context blobs are read from their side table (the legacy columns are not public).
+	const list = (
+		await db.query.narrators.findMany({
+			columns: { runtimeRegistrationJson: false, ...WITHOUT_LEGACY_BLOB_COLUMNS },
+			extras: (n) => narratorContextBlobExtras(n),
+			where: and(baseWhere, cursorWhere),
+			orderBy: [order(column), order(narrators.id)],
+			limit: limit + 1,
+		})
+	).map(decodeNarratorBlobJson);
 	const hasMore = list.length > limit;
 	const page = hasMore ? list.slice(0, limit) : list;
 	const last = page.at(-1);
