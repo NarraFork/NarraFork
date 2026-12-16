@@ -58,7 +58,7 @@ keywords:
   - 首 token 超时
   - tool-output 截断
 status: draft
-verified_at: a58f7f0c894d9f5a651529336afeee76f365b82e
+verified_at: d206ac78e22b2d6a69dd75ec58fe3499b62e87d8
 ---
 # Agent Loop
 
@@ -73,6 +73,7 @@ verified_at: a58f7f0c894d9f5a651529336afeee76f365b82e
 - 工具执行器把宿主配置中的 `scheduledTaskId` 传给 `ToolContext`；定时来源不来自模型参数，也不替代权限判断（`tool-executor.ts:executeToolUntraced`）。
 - 权限请求在循环内串行化（`permissionTail`），避免并发的权限弹窗和危险反思互相竞争；返回 `dangerReflection` 的结果会进入 `resolveDangerReflectionDecision`。
 - 反思循环（危险操作、ExitPlanMode、任务状态变更）由 `runReflectionLoop` 以嵌套的 `agentLoop` 运行，`maxTurns` 被钳在 1–2，复用父请求的行以保持缓存前缀。
+- 反思读到的行：父请求的行（`requestRows`），后接发起被审调用的那一步助手回复（`gateRows` → `loop-transcript.ts:withGatedStep`）。循环要等一步的工具都跑完才把这一步写进 transcript，所以没有这一步时审查者看不到它被要求审的调用，会以“会话里没有发起记录”为由拒绝。这一步里已出结果的调用带真实结果，被审的调用与尚未结束的调用带占位结果（`gatedCallPlaceholder`），每个 tool_use 都有回应，反思提示词才能作为下一条输入。重启恢复路径（`executePersistedToolAfterReflections`）用宿主从数据库重建的历史：那一步在其中，但被审的调用仍是未结束状态，未结束的调用不会投影给模型，所以先在副本上用同一个占位结果把它结掉（`loop-transcript.ts:withOpenCallSettled`），已结束的调用不动。
 - 重试（`loop.ts` 的 `chatRetryCount` 循环）：仅无状态提供商在循环内重试同一次 `provider.chat()`；有状态模型（`usesStatefulModel`）或本轮已有图片生成时 `getMaxChatRetries()` 为 0，由外层运行时重放。重试次数来自 `config.maxTransientRetries`（-1 表示无限），退避上限默认 20s。是否可重试由 `error-handling.ts:isRetryableError` 判定：策略违规（policy violation）与 TokenDance 恢复动作一律不重试，排在自定义重试规则之前。
 - 空响应：默认最多重放 3 次；上游已确认服务过的 `usage_only` / `stop_without_content` 只重放 1 次（`loop.ts:maxEmptyResponseRetriesFor`）。畸形请求重放上限 2 次（`MAX_MALFORMED_REPLAYS`）。
 - 按需计划反思：`executeToolAfterReflections` 在 ExitPlanMode 走「本次不反思」分支（且非反思循环内）时，把 `createPendingPlanReflectionRunner` 生成的运行器按 narrator + tool_use 注册到 `pending-plan-reflection.ts`，审批等待结束即注销（闭包持有本轮 `config`/`rows`）。

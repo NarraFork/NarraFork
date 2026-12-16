@@ -86,7 +86,13 @@ import {
 import { localPathSemantics } from "./execution/path-semantics";
 import { buildAdapterHistory, historyTail } from "./history-build";
 import { countInputCharacters } from "./input-characters";
-import { LoopTranscript, type TranscriptImage } from "./loop-transcript";
+import {
+	LoopTranscript,
+	type TranscriptImage,
+	type TranscriptToolResult,
+	withGatedStep,
+	withOpenCallSettled,
+} from "./loop-transcript";
 import { isMalformedRequestBodyError, summarizeRequestBody } from "./malformed-request";
 import { assertNativeMediaPayload, splitNativeMediaReferences } from "./native-media";
 import { type ContentLane, OutputContentAccumulator } from "./output-content";
@@ -1002,6 +1008,21 @@ function buildDangerReflectionLevelGuidance(
 }
 
 type DangerReflectionPermission = Extract<PermissionResult, { behavior: "dangerReflection" }>;
+
+/**
+ * The result a reflection reads for a call of the step it reviews that has none yet. The
+ * gated call is the one the reflection's prompt asks about; it has not run.
+ */
+export function gatedCallPlaceholder(gated: boolean, locale: Locale): string {
+	if (locale === "zh-CN") {
+		return gated
+			? "尚未执行：这个调用已暂停，等待下面的检查。"
+			: "尚无结果：下面的检查开始时，这个调用还没有完成。";
+	}
+	return gated
+		? "Not run: this call is paused for the review below."
+		: "No result yet: this call had not finished when the review below started.";
+}
 
 export function buildDangerReflectionPrompt(
 	pause: DangerReflectionPermission,
@@ -2718,9 +2739,16 @@ interface ExecuteToolAfterReflectionsOptions {
 export async function executePersistedToolAfterReflections(
 	tu: AgentToolUse,
 	config: AgentConfig,
-	rows: readonly DbMessage[],
+	storedRows: readonly DbMessage[],
 	options: Parameters<typeof executeTool>[2] & { recoveryGate?: PersistedRecoveryGate } = {},
 ): Promise<ToolExecResult> {
+	// The stored call is still open, and open calls never reach the model: answer it with
+	// the gate's placeholder so a reflection on it sees the call it reviews.
+	const rows = withOpenCallSettled(
+		storedRows,
+		tu.toolUseId,
+		gatedCallPlaceholder(true, (config.locale as Locale) ?? "en"),
+	);
 	if (options.recoveryGate?.executionStartedAt) {
 		return {
 			output: "Recovery refused: tool execution already started",
@@ -3146,6 +3174,26 @@ async function* agentLoopInMetadataSnapshot(
 	 */
 	const requestRows = (): DbMessage[] =>
 		transcript.withInput(uncommittedInput.text, uncommittedInput.images, uncommittedInput.media);
+	/**
+	 * The step the model is answering with, from its first call until it joins the
+	 * transcript (only once its tools have run). A reflection gating one of its calls
+	 * must see the step that made the call: without it the reviewer reads a conversation
+	 * in which the call never happened, and may refuse it as untraceable.
+	 */
+	let openStep:
+		| {
+				content: () => ContentBlock[];
+				result: (toolUseId: string) => TranscriptToolResult | undefined;
+		  }
+		| undefined;
+	/** The rows a gate on `toolUseId` starts from: the request's rows, then the open step. */
+	const gateRows = (toolUseId: string): DbMessage[] => {
+		const rows = requestRows();
+		if (!openStep) return rows;
+		return withGatedStep(rows, openStep.content(), openStep.result, (id) =>
+			gatedCallPlaceholder(id === toolUseId, locale),
+		);
+	};
 
 	// Permission checks must be serialized even when tools themselves are parallel-safe.
 	// This prevents concurrent permission prompts / danger reflection loops from racing each other.
@@ -3156,7 +3204,7 @@ async function* agentLoopInMetadataSnapshot(
 			const result = await originalPermissionHandler(toolName, input, toolUseId, options);
 			if (result.behavior !== "dangerReflection") return result;
 
-			return resolveDangerReflectionDecision(config, requestRows(), result, {
+			return resolveDangerReflectionDecision(config, gateRows(toolUseId), result, {
 				toolUseId,
 				name: toolName,
 				input: result.input,
@@ -4085,7 +4133,7 @@ async function* agentLoopInMetadataSnapshot(
 				const agentReceipt = tu.name === "Agent" ? Promise.withResolvers<void>() : undefined;
 				if (agentReceipt) agentReceipts.set(tu, agentReceipt.resolve);
 				const execution = settleToolExecutionResult(
-					executeToolAfterReflections(tu, invocationConfig, requestRows(), locale, {
+					executeToolAfterReflections(tu, invocationConfig, gateRows(tu.toolUseId), locale, {
 						executeOptions: { agentReceiptSettlement: agentReceipt?.promise },
 					}).then(withDurableToolMedia),
 				);
@@ -4270,6 +4318,23 @@ async function* agentLoopInMetadataSnapshot(
 						(block): ContentBlock => ({ type: "redacted_thinking", ...block }),
 					),
 				]);
+			// Gates on this step's calls read the step as it stands when they start.
+			openStep = {
+				content: () => orderedAssistantContent(toolUses),
+				result: (toolUseId) => {
+					const settled = settledResults.get(toolUseId);
+					return (
+						settled && {
+							output: settled.output,
+							isError: settled.isError,
+							broken: settled.broken,
+							images: settled.images,
+							imageRefs: settled.imageRefs,
+							mediaRefs: settled.mediaRefs,
+						}
+					);
+				},
+			};
 			// Track whether the provider reported usage data during this turn
 			let receivedUsage = false;
 			// Per-attempt evidence for the empty-response guard (reset on every retry).
@@ -8262,6 +8327,7 @@ async function* agentLoopInMetadataSnapshot(
 			// The step joins the transcript as the host stores it: every call with its result,
 			// a broken one marked so that every projection leaves it out.
 			transcript.appendStep(orderedAssistantContent(toolUses));
+			openStep = undefined;
 			for (const tu of toolUses) {
 				const result = stepResults.get(tu.toolUseId);
 				if (!result) continue;
