@@ -51,7 +51,7 @@ keywords:
   - terminal watch
   - [watch]
 status: draft
-verified_at: 1b64ad2ffc86d737bc51402ed69d9e002d8be66c
+verified_at: ee19aaa00675121e9180ef049a69ce69614d14df
 ---
 # 命令与终端工具
 

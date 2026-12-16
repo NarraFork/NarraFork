@@ -9,6 +9,7 @@ anchors:
   - server/lib/local-executor/endpoint.ts
   - server/lib/local-executor/availability.ts
   - server/lib/local-executor/routes.ts
+  - server/lib/agent/execution/__tests__/backend-consistency.executor.integration.ts
   - server/services/__tests__/background-bash-local-executor.integration.ts
   - server/lib/local-executor/__tests__/supervisor.test.ts
   - server/lib/local-executor/__tests__/supervisor.integration.ts
@@ -58,7 +59,7 @@ keywords:
   - handoff
   - NARRAFORK_EXECUTOR_HANDOFF
 status: draft
-verified_at: f9d8532a06e2cf343a2544f085edded4ad7b659a
+verified_at: ee19aaa00675121e9180ef049a69ce69614d14df
 ---
 # 本地执行器
 
