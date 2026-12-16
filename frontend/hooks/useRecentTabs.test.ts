@@ -61,6 +61,7 @@ const {
 	recentTabsFlatQueryKey,
 	recentTabsSectionQueryKey: scopedSectionKey,
 	recordRecentTabVisit,
+	fetchRecentTabsSectionPage,
 	refreshRecentTabsAfterReconnect,
 	refreshRecentTabsLoadedWindow,
 	removeRecentTabCascade,
@@ -1675,5 +1676,153 @@ describe("recent tabs optimistic clear", () => {
 		for (const scope of ["all", "inactive_narrators"] as const) {
 			expect(clearLoadedTabs(tabs, scope).map((item) => item.id)).toEqual(["ws-1", "child-1"]);
 		}
+	});
+});
+
+describe("recent tabs snapshots racing a visit's delta", () => {
+	const visit = {
+		baseRevision: 1,
+		revision: 2,
+		operations: [
+			{
+				type: "upsert" as const,
+				key: "narrator:visited",
+				tab: { type: "narrator" as const, id: "visited", title: "Visited", lastVisitedAt: 2 },
+				beforeKey: "narrator:old",
+				afterKey: null,
+			},
+		],
+	};
+	const seed = (qc: QueryClient, revision: number) => {
+		qc.setQueryData(
+			recentTabsSectionQueryKey("projects"),
+			pageData([{ type: "project", id: "p", title: "P", lastVisitedAt: 1 }], revision),
+		);
+		qc.setQueryData(
+			recentTabsSectionQueryKey("work"),
+			pageData([{ type: "narrator", id: "old", title: "Old", lastVisitedAt: 1 }], revision),
+		);
+	};
+	const workIds = (qc: QueryClient) =>
+		qc
+			.getQueryData<RecentTabsInfiniteData>(recentTabsSectionQueryKey("work"))
+			?.pages.flatMap((page) => page.items.map((tab) => tab.id));
+	const revisionOf = (qc: QueryClient, section: "projects" | "work") =>
+		recentTabsDataRevision(qc.getQueryData(recentTabsSectionQueryKey(section)));
+	/** Every page request waits until the test answers it, like a slow response on CI. */
+	function heldPages() {
+		const original = api.getRecentTabsPage;
+		const pending: Array<{
+			section: string;
+			resolve: (page: Awaited<ReturnType<typeof api.getRecentTabsPage>>) => void;
+		}> = [];
+		api.getRecentTabsPage = (section) =>
+			new Promise((resolve) => {
+				pending.push({ section, resolve });
+			});
+		return {
+			pending,
+			async started(count: number) {
+				while (pending.length < count) await Promise.resolve();
+			},
+			restore() {
+				api.getRecentTabsPage = original;
+			},
+		};
+	}
+	const oldWorkPage = {
+		items: [{ type: "narrator" as const, id: "old", title: "Old", lastVisitedAt: 1 }],
+		revision: 1,
+		hasMore: false,
+	};
+
+	test("a section snapshot already past the base holds the delta instead of being a gap", () => {
+		const qc = new QueryClient();
+		seed(qc, 1);
+		// A refetch answered work after the visit was written and projects before it.
+		qc.setQueryData(
+			recentTabsSectionQueryKey("work"),
+			pageData(
+				[
+					{ type: "narrator", id: "visited", title: "Visited", lastVisitedAt: 2 },
+					{ type: "narrator", id: "old", title: "Old", lastVisitedAt: 1 },
+				],
+				2,
+			),
+		);
+
+		expect(applyRecentTabsDelta(qc, visit)).toEqual({ gaps: [], backfill: [] });
+		expect(revisionOf(qc, "projects")).toBe(2);
+		expect(revisionOf(qc, "work")).toBe(2);
+		expect(workIds(qc)).toEqual(["visited", "old"]);
+		// The WS copy of the same delta is then a duplicate, not a gap.
+		expect(applyRecentTabsDelta(qc, visit)).toEqual({ gaps: [], backfill: [] });
+	});
+
+	test("a section behind the base is still a gap even when the other holds the delta", () => {
+		const qc = new QueryClient();
+		seed(qc, 0);
+		qc.setQueryData(recentTabsSectionQueryKey("work"), pageData([], 2));
+		expect(applyRecentTabsDelta(qc, visit)).toEqual({ gaps: ["projects", "work"], backfill: [] });
+	});
+
+	test("an invalidation refetch answered before the visit keeps the visit applied meanwhile", async () => {
+		const qc = new QueryClient();
+		seed(qc, 1);
+		const pages = heldPages();
+		try {
+			const refetch = fetchRecentTabsSectionPage(qc, scope(), "work", undefined);
+			await pages.started(1);
+			expect(applyRecentTabsDelta(qc, visit)).toEqual({ gaps: [], backfill: [] });
+			pages.pending[0].resolve(oldWorkPage);
+			const page = await refetch;
+			expect(page.revision).toBe(2);
+			expect(page.items.map((tab) => tab.id)).toEqual(["visited", "old"]);
+		} finally {
+			pages.restore();
+		}
+	});
+
+	test("an invalidation refetch still takes the server's page when nothing moved meanwhile", async () => {
+		const qc = new QueryClient();
+		// The cache is ahead before the request (a restored server); the server wins.
+		seed(qc, 5);
+		const pages = heldPages();
+		try {
+			const refetch = fetchRecentTabsSectionPage(qc, scope(), "work", undefined);
+			await pages.started(1);
+			pages.pending[0].resolve(oldWorkPage);
+			expect((await refetch).revision).toBe(1);
+		} finally {
+			pages.restore();
+		}
+	});
+
+	test("a loaded-window refresh answered before the visit does not roll it back", async () => {
+		const qc = new QueryClient();
+		seed(qc, 1);
+		const pages = heldPages();
+		try {
+			const refresh = refreshRecentTabsLoadedWindow(qc);
+			await pages.started(2);
+			expect(applyRecentTabsDelta(qc, visit)).toEqual({ gaps: [], backfill: [] });
+			for (const { section, resolve } of pages.pending) {
+				resolve(
+					section === "work"
+						? oldWorkPage
+						: {
+								items: [{ type: "project", id: "p", title: "P", lastVisitedAt: 1 }],
+								revision: 1,
+								hasMore: false,
+							},
+				);
+			}
+			await refresh;
+		} finally {
+			pages.restore();
+		}
+		expect(revisionOf(qc, "projects")).toBe(2);
+		expect(revisionOf(qc, "work")).toBe(2);
+		expect(workIds(qc)).toEqual(["visited", "old"]);
 	});
 });
