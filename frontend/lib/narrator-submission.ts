@@ -18,12 +18,34 @@ interface PendingSubmission {
 	id: string;
 	startedAt: number;
 	fingerprint: string;
+	/**
+	 * The server itself answered this ID with an error and its receipt then proved the
+	 * message was not admitted. Same content still retries under this ID; other content
+	 * may start a new ID, since nothing of this one can arrive later.
+	 */
+	refused?: boolean;
 }
 export class SubmissionOutcomeUnknown extends Error {
-	constructor(public readonly reason: "unknown" | "expired" | "changed" = "unknown") {
-		super(`submissionReceipt_${reason}`);
+	constructor(
+		public readonly reason: "unknown" | "expired" | "changed" = "unknown",
+		options?: { cause?: unknown },
+	) {
+		super(`submissionReceipt_${reason}`, options);
 		this.name = "SubmissionOutcomeUnknown";
 	}
+}
+/**
+ * An error body only NarraFork's own handler writes (every app error carries a `code`).
+ * A gateway 502/504 or a cut connection has none: the request may still be running there.
+ */
+function isServerAnswer(error: unknown): boolean {
+	const failure = error as ReceiptError | undefined;
+	return (
+		typeof failure?.status === "number" &&
+		failure.status >= 500 &&
+		typeof failure.data?.code === "string" &&
+		failure.data.code.length > 0
+	);
 }
 interface ReceiptError {
 	status?: number;
@@ -38,12 +60,17 @@ interface SubmissionStorage {
 /** Only unresolved IDs survive reloads. No body, title, credential, or file bytes are stored. */
 export class NarratorSubmissionReconciler {
 	private pending = new Map<string, PendingSubmission>();
-	private expired = new Map<string, string>();
-	/** Called only by an explicit user action after expiry was established; never a retry. */
-	startNewAfterExpiry(scope: string): boolean {
+	/** IDs whose expiry or unconfirmed earlier content the user was shown. */
+	private abandonable = new Map<string, string>();
+	/**
+	 * Called only by an explicit user action after the user was told the previous
+	 * submission expired or is unconfirmed with other content; never a retry.
+	 */
+	startNewSubmission(scope: string): boolean {
 		const pending = this.read(scope);
-		if (!pending || this.expired.get(scope) !== pending.id) return false;
-		this.expired.delete(scope);
+		if (!pending) return true;
+		if (this.abandonable.get(scope) !== pending.id) return false;
+		this.abandonable.delete(scope);
 		this.write(scope);
 		return true;
 	}
@@ -62,7 +89,8 @@ export class NarratorSubmissionReconciler {
 				if (
 					typeof value.id === "string" &&
 					typeof value.fingerprint === "string" &&
-					Number.isFinite(value.startedAt)
+					Number.isFinite(value.startedAt) &&
+					(value.refused === undefined || typeof value.refused === "boolean")
 				)
 					return value;
 			}
@@ -90,6 +118,10 @@ export class NarratorSubmissionReconciler {
 		canRetry(): boolean;
 	}): Promise<T> {
 		let pending = this.read(options.scope);
+		if (pending?.refused && pending.fingerprint !== options.fingerprint) {
+			this.write(options.scope);
+			pending = undefined;
+		}
 		const reconcile = async (value: PendingSubmission): Promise<T | undefined> => {
 			try {
 				const receipt = await options.receipt(value.id);
@@ -109,7 +141,7 @@ export class NarratorSubmissionReconciler {
 						failure.data?.status === "not_found" &&
 						elapsed >= SUBMISSION_DEDUPE_WINDOW_MS)
 				) {
-					this.expired.set(options.scope, value.id);
+					this.abandonable.set(options.scope, value.id);
 					throw new SubmissionOutcomeUnknown("expired");
 				}
 				// Reserve a minute so a request near the boundary cannot arrive after dedupe expiry.
@@ -120,9 +152,11 @@ export class NarratorSubmissionReconciler {
 					elapsed < 0 ||
 					elapsed >= SUBMISSION_DEDUPE_WINDOW_MS - 60_000
 				)
-					throw new SubmissionOutcomeUnknown();
-				if (value.fingerprint !== options.fingerprint)
+					throw new SubmissionOutcomeUnknown("unknown", { cause: error });
+				if (value.fingerprint !== options.fingerprint) {
+					this.abandonable.set(options.scope, value.id);
 					throw new SubmissionOutcomeUnknown("changed");
+				}
 				if (!options.canRetry()) throw new SubmissionOutcomeUnknown();
 				return undefined;
 			}
@@ -150,9 +184,26 @@ export class NarratorSubmissionReconciler {
 			}
 			if (status === 409) throw error;
 			// Lost response: read once now. A later explicit retry reads again before POST.
-			const accepted = await reconcile(pending);
+			let accepted: T | undefined;
+			try {
+				accepted = await reconcile(pending);
+			} catch (reconcileError) {
+				// The POST's own failure is what the user can act on, not the receipt read.
+				if (
+					reconcileError instanceof SubmissionOutcomeUnknown &&
+					reconcileError.reason === "unknown"
+				)
+					throw new SubmissionOutcomeUnknown("unknown", { cause: error });
+				throw reconcileError;
+			}
 			if (accepted !== undefined) return accepted;
-			throw new SubmissionOutcomeUnknown();
+			// The server answered and its receipt proves nothing was admitted: the outcome is
+			// known. Report the server's own error instead of hiding it behind "unknown".
+			if (isServerAnswer(error)) {
+				this.write(options.scope, { ...pending, refused: true });
+				throw error;
+			}
+			throw new SubmissionOutcomeUnknown("unknown", { cause: error });
 		}
 	}
 }

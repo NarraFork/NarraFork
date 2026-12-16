@@ -10,16 +10,20 @@ import type { SavedRecording } from "@shared/request-recording";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createInstance, type TFunction } from "i18next";
 import { parseHTML } from "linkedom";
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
 import { I18nextProvider } from "react-i18next";
 import { useNarratorCommands } from "../../../hooks/useCommands";
 import { api, type BufferMessageSummary } from "../../../lib/api";
+import { ApiError } from "../../../lib/api/client";
+import { SubmissionOutcomeUnknown } from "../../../lib/narrator-submission";
 import type { CommandItem } from "../composer/CommandPopover";
 import { getComposerAssetId, loadDraftImageAttachments } from "../composer/draft-image-attachments";
 import type { NarratorComposerHandle } from "../composer/NarratorComposer";
 import {
 	snapshotComposerFiles,
+	submissionUnknownMessage,
 	type UseNarratorSendOptions,
 	type UseNarratorSendResult,
 	useNarratorSend,
@@ -1427,11 +1431,14 @@ describe("new narrator attachments", () => {
 		expect(options.clearAttachedFilesAndDraft).not.toHaveBeenCalled();
 		expect(options.navigateToNarrator).not.toHaveBeenCalled();
 		expect(notify).toHaveBeenCalledWith(
-			expect.objectContaining({
-				title: "sendFailed",
-				message: failure === "send" ? "submissionReceipt_unknown" : `fixture ${failure} failed`,
-				color: "red",
-			}),
+			expect.objectContaining({ title: "sendFailed", color: "red" }),
+		);
+		const shown = notify.mock.calls.at(-1)?.[0] as { message: ReactNode };
+		// An unknown outcome names the failure behind it instead of hiding it.
+		expect(renderToStaticMarkup(<section>{shown.message}</section>)).toBe(
+			failure === "send"
+				? '<section><div>submissionReceipt_unknown<div style="margin-top:4px">submissionReceipt_cause</div></div></section>'
+				: `<section>fixture ${failure} failed</section>`,
 		);
 		expect(options.sendingRef.current).toBe(false);
 	});
@@ -1916,5 +1923,24 @@ describe("forwarding never borrows the composer draft", () => {
 		expect(options.clearAttachedFilesAndDraft).not.toHaveBeenCalled();
 		expect(actions.isSending).toBe(false);
 		expect(options.sendingRef.current).toBe(false);
+	});
+});
+
+describe("submission outcome notice", () => {
+	const t = ((key: string, opts?: { cause?: string; defaultValue?: string }) =>
+		key === "submissionReceipt_cause"
+			? `cause=${opts?.cause}`
+			: (opts?.defaultValue ?? key)) as unknown as TFunction;
+	test("names the server's error behind an unknown outcome", () => {
+		const cause = new ApiError("Bad gateway", 502, { error: "Bad gateway" });
+		const message = submissionUnknownMessage(new SubmissionOutcomeUnknown("unknown", { cause }), t);
+		expect(renderToStaticMarkup(<section>{message}</section>)).toBe(
+			'<section><div>submissionReceipt_unknown<div style="margin-top:4px">cause=Bad gateway</div></div></section>',
+		);
+	});
+	test("stays a plain sentence when nothing more is known", () => {
+		expect(submissionUnknownMessage(new SubmissionOutcomeUnknown(), t)).toBe(
+			"submissionReceipt_unknown",
+		);
 	});
 });

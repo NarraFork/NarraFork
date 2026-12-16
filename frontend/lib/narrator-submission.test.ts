@@ -169,11 +169,11 @@ describe("user submission receipt reconciliation", () => {
 		send.mockRejectedValue(unknown());
 		receipt.mockRejectedValue(absent());
 		await expect(reconciler.submit(options)).rejects.toBeInstanceOf(SubmissionOutcomeUnknown);
-		expect(reconciler.startNewAfterExpiry(options.scope)).toBe(false);
+		expect(reconciler.startNewSubmission(options.scope)).toBe(false);
 		now += SUBMISSION_DEDUPE_WINDOW_MS;
 		await expect(reconciler.submit(options)).rejects.toMatchObject({ reason: "expired" });
 		expect(send).toHaveBeenCalledTimes(1);
-		expect(reconciler.startNewAfterExpiry(options.scope)).toBe(true);
+		expect(reconciler.startNewSubmission(options.scope)).toBe(true);
 		send.mockResolvedValue("sent");
 		await reconciler.submit(options);
 		expect(send.mock.calls[0][0]).not.toBe(send.mock.calls[1][0]);
@@ -182,6 +182,84 @@ describe("user submission receipt reconciliation", () => {
 		await expect(other.reconciler.submit(other.options)).rejects.toThrow("forbidden");
 		await other.reconciler.submit(other.options);
 		expect(other.send.mock.calls[0][0]).not.toBe(other.send.mock.calls[1][0]);
+	});
+	test("a server error whose receipt proves non-admission is reported, not looped as unknown", async () => {
+		const { reconciler, options, store, send, receipt } = setup();
+		const serverError = Object.assign(new Error("Database read worker queue is full"), {
+			status: 503,
+			data: { error: "Database read worker queue is full", code: "DATABASE_READ_UNAVAILABLE" },
+		});
+		send.mockRejectedValue(serverError);
+		receipt.mockRejectedValue(absent());
+		// Every click used to say "result unknown" forever while the server kept refusing.
+		await expect(reconciler.submit(options)).rejects.toBe(serverError);
+		await expect(new NarratorSubmissionReconciler(store).submit(options)).rejects.toBe(serverError);
+		const id = send.mock.calls[0][0];
+		// Same content keeps its ID and still checks the receipt before POSTing again.
+		expect(send.mock.calls[1][0]).toBe(id);
+		expect(receipt.mock.calls.map(([value]) => value)).toEqual([id, id, id]);
+		// Edited content is not blocked as "changed": the refused ID can never arrive.
+		send.mockResolvedValue("sent");
+		expect(await reconciler.submit({ ...options, fingerprint: "edited" })).toBe("sent");
+		expect(send.mock.calls[2][0]).not.toBe(id);
+		expect(store.getItem("nf:pending-submission:user/source")).toBeNull();
+	});
+	test("a refused send that the receipt finds accepted is still reconciled, never reposted", async () => {
+		const { reconciler, options, send } = setup();
+		send.mockRejectedValue(
+			Object.assign(new Error("Internal error"), {
+				status: 500,
+				data: { error: "Internal error", code: "INTERNAL_ERROR" },
+			}),
+		);
+		expect(await reconciler.submit(options)).toBe("reconciled");
+		expect(send).toHaveBeenCalledTimes(1);
+	});
+	test("gateway errors and cut connections stay unknown and carry the failure as the cause", async () => {
+		for (const failure of [
+			Object.assign(new Error("Bad gateway"), { status: 502, data: { error: "<html>" } }),
+			unknown(),
+		]) {
+			const { reconciler, options, send, receipt } = setup();
+			send.mockRejectedValue(failure);
+			receipt.mockRejectedValue(absent());
+			const error = await reconciler.submit(options).catch((value: unknown) => value);
+			expect(error).toBeInstanceOf(SubmissionOutcomeUnknown);
+			expect((error as SubmissionOutcomeUnknown).reason).toBe("unknown");
+			expect((error as Error).cause).toBe(failure);
+			// Still unknown: other content stays blocked until the user abandons the old ID.
+			await expect(reconciler.submit({ ...options, fingerprint: "edited" })).rejects.toMatchObject({
+				reason: "changed",
+			});
+			expect(send).toHaveBeenCalledTimes(1);
+		}
+	});
+	test("an unreadable receipt is reported as the cause of an unknown outcome", async () => {
+		const { reconciler, options, send, receipt } = setup();
+		send.mockRejectedValue(unknown());
+		receipt.mockRejectedValue(absent());
+		await expect(reconciler.submit(options)).rejects.toBeInstanceOf(SubmissionOutcomeUnknown);
+		const outage = Object.assign(new Error("unavailable"), { status: 503 });
+		receipt.mockRejectedValue(outage);
+		const error = await reconciler.submit(options).catch((value: unknown) => value);
+		expect((error as SubmissionOutcomeUnknown).reason).toBe("unknown");
+		expect((error as Error).cause).toBe(outage);
+		expect(send).toHaveBeenCalledTimes(1);
+	});
+	test("unconfirmed content can be abandoned only by the user's explicit new send", async () => {
+		const { reconciler, options, send, receipt } = setup();
+		send.mockRejectedValue(unknown());
+		receipt.mockRejectedValue(absent());
+		await expect(reconciler.submit(options)).rejects.toBeInstanceOf(SubmissionOutcomeUnknown);
+		expect(reconciler.startNewSubmission(options.scope)).toBe(false);
+		const edited = { ...options, fingerprint: "edited" };
+		await expect(reconciler.submit(edited)).rejects.toMatchObject({ reason: "changed" });
+		expect(reconciler.startNewSubmission(options.scope)).toBe(true);
+		send.mockResolvedValue("sent");
+		expect(await reconciler.submit(edited)).toBe("sent");
+		expect(send.mock.calls[1][0]).not.toBe(send.mock.calls[0][0]);
+		// With nothing pending there is nothing to abandon.
+		expect(reconciler.startNewSubmission(options.scope)).toBe(true);
 	});
 	test("fingerprints bind content and reference identity, not just display labels", async () => {
 		expect(await submissionFingerprint({ text: "@same", narratorId: "a" })).not.toBe(
