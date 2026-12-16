@@ -174,7 +174,7 @@ func (h *Handlers) untrackedLineCount(g *workspaceGit, path string, remaining *i
 	if err != nil || !samePath(resolved, full) {
 		return 0, false, nil
 	}
-	f, _, err := h.openReadFile(map[string]any{"path": full, "expectedResolvedPath": full})
+	f, _, err := h.openReadFile(full, full)
 	if err != nil {
 		return 0, false, nil
 	}

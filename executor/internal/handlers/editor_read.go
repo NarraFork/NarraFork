@@ -109,7 +109,7 @@ func (h *Handlers) OpenEditorReadFile(path string) (*os.File, os.FileInfo, strin
 	if !info.Mode().IsRegular() {
 		return nil, nil, "", fmt.Errorf("editor read requires a regular non-symlink file")
 	}
-	f, _, err := h.openReadFile(map[string]any{"path": path, "expectedResolvedPath": path})
+	f, _, err := h.openReadFile(path, path)
 	if err != nil {
 		return nil, nil, "", err
 	}
