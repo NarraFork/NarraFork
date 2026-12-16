@@ -54,14 +54,16 @@ describe("executor protocol definition", () => {
 			}
 	});
 
-	test("rpc-types.ts declares frames only and re-exports the payloads", () => {
+	test("rpc-types.ts and protocol.go re-export the frames and payloads", () => {
 		const source = read("server/lib/agent/execution/rpc-types.ts");
-		expect(source).not.toMatch(/export interface \w+(Params|Result|Entry)\b/);
+		expect(source).not.toMatch(/export interface \w+(Params|Result|Entry|Frame)\b/);
 		expect(source).not.toMatch(/export type RpcMethod =\s*\|/);
 		expect(features.filter((feature) => source.includes(JSON.stringify(feature)))).toEqual([]);
 		// The release scripts read these as numeric literals.
 		expect(source).toMatch(/^export const DEVICE_PROTOCOL_VERSION = \d+;$/m);
-		expect(read("executor/internal/rpc/protocol.go")).toMatch(/^const ProtocolVersion = \d+$/m);
+		const goFrames = read("executor/internal/rpc/protocol.go");
+		expect(goFrames).toMatch(/^const ProtocolVersion = \d+$/m);
+		expect(goFrames).not.toMatch(/\bstruct\s*\{/);
 	});
 
 	test("NarraFork code names features through the shared constants", () => {

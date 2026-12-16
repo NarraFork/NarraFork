@@ -8,7 +8,7 @@ import (
 )
 
 func TestCapabilitiesAdvertiseExclusiveCreation(t *testing.T) {
-	bytes, err := json.Marshal(Capabilities{})
+	bytes, err := json.Marshal(AdvertisedCapabilities(Capabilities{}))
 	if err != nil {
 		t.Fatal(err)
 	}

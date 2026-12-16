@@ -14,7 +14,7 @@ import (
 )
 
 func TestCapabilitiesAdvertiseSafePlanReadFeatures(t *testing.T) {
-	encoded, err := json.Marshal(Capabilities{})
+	encoded, err := json.Marshal(AdvertisedCapabilities(Capabilities{}))
 	if err != nil {
 		t.Fatalf("marshal capabilities: %v", err)
 	}
@@ -44,7 +44,7 @@ func TestCapabilitiesAdvertiseSafePlanReadFeatures(t *testing.T) {
 }
 
 func TestCapabilitiesKeepChangeListsLocal(t *testing.T) {
-	encoded, err := json.Marshal(Capabilities{Features: []string{"git.workspace.staging-lists.v1", "git.workspace.staging-files.v2", "git.workspace.staging-files.v3"}})
+	encoded, err := json.Marshal(AdvertisedCapabilities(Capabilities{Features: []string{"git.workspace.staging-lists.v1", "git.workspace.staging-files.v2", "git.workspace.staging-files.v3"}}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestCapabilitiesPreserveLegacyFeaturesDuringRollingUpgrade(t *testing.T) {
 		}
 	}
 
-	encoded, err := json.Marshal(Capabilities{Features: []string{"legacy.feature.v1"}})
+	encoded, err := json.Marshal(AdvertisedCapabilities(Capabilities{Features: []string{"legacy.feature.v1"}}))
 	if err != nil {
 		t.Fatalf("marshal upgraded capabilities: %v", err)
 	}

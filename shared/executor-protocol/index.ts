@@ -3,6 +3,7 @@
  * listed here in the order their Go code is generated; new protocol areas (and
  * backend parts that move to Go) add a module here.
  */
+import * as connection from "./connection";
 import * as editor from "./editor";
 import * as exec from "./exec";
 import * as executor from "./executor";
@@ -14,6 +15,7 @@ import * as search from "./search";
 import * as session from "./session";
 import * as transfer from "./transfer";
 
+export * from "./connection";
 export * from "./editor";
 export * from "./exec";
 export * from "./executor";
@@ -31,6 +33,11 @@ export * from "./transfer";
 
 /** Generated Go files: one per module, with its constants and structs. */
 export const executorProtocolModules = [
+	protocolModule("connection", {
+		constants: connection.CONNECTION_FRAME_TYPES,
+		methods: {},
+		types: connection.CONNECTION_TYPES,
+	}),
 	protocolModule("session", {
 		features: session.SESSION_FEATURES,
 		channels: session.SESSION_CHANNELS,

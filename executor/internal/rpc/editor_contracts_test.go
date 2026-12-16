@@ -205,7 +205,7 @@ func TestEditorCapabilitiesRawSaveOptionalBool(t *testing.T) {
 // Only implemented editor features may be advertised; frozen future contracts
 // alone must not enable write, stage, query, or watch capabilities.
 func TestEditorContractsAdvertiseImplementedFeaturesOnly(t *testing.T) {
-	encoded, err := json.Marshal(Capabilities{})
+	encoded, err := json.Marshal(AdvertisedCapabilities(Capabilities{}))
 	if err != nil {
 		t.Fatal(err)
 	}

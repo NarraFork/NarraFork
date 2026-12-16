@@ -11,7 +11,7 @@ const (
 
 type SystemPingResult struct {
 	// Always true.
-	Ok bool `json:"ok"`
+	OK bool `json:"ok"`
 }
 
 type ExecStartParams struct {
