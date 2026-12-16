@@ -29,6 +29,7 @@ import (
 	"github.com/narrafork/executor/internal/buildinfo"
 	"github.com/narrafork/executor/internal/config"
 	"github.com/narrafork/executor/internal/handlers"
+	"github.com/narrafork/executor/internal/protocol"
 	"github.com/narrafork/executor/internal/rpc"
 	"github.com/narrafork/executor/internal/session"
 	"github.com/narrafork/executor/internal/transport"
@@ -201,13 +202,13 @@ func run(ctx context.Context, ready func()) error {
 		Pty:     handlers.PtySupported() && !cfg.DisableShell,
 		Shell:   !cfg.DisableShell,
 		Features: []string{
-			"transfer.upload-content-identity.v1",
-			"pty.ready-stream.v1",
+			protocol.FeatureTransferUploadContentIdentityV1,
+			protocol.FeaturePtyReadyStreamV1,
 		},
 	}
 
 	if h.EditorEnabled() {
-		caps.Features = append(caps.Features, handlers.FeatureEditorDurableWriteV1, handlers.FeatureEditorTargetQueueV1)
+		caps.Features = append(caps.Features, protocol.FeatureEditorDurableWriteV1, protocol.FeatureEditorTargetQueueV1)
 	}
 
 	// Stops taking new sessions; nil without sessions (see executor.drain).

@@ -17,7 +17,6 @@ import (
 	"github.com/narrafork/executor/internal/handlers"
 )
 
-const FeatureEditorRawReadV1 = "editor.raw-read.v1"
 const editorReadMaxBytes int64 = 20 * 1024 * 1024
 const editorReadChunkBytes int64 = 64 * 1024
 const editorReadDeadline = 30 * time.Second

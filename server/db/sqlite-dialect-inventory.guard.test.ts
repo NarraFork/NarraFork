@@ -869,6 +869,9 @@ function isExempt(posixPath: string): boolean {
 
 function collectSourceFiles(dir: string, out: string[] = []): string[] {
 	for (const entry of readdirSync(dir)) {
+		// Hidden entries hold no production code, and other tests create and delete
+		// dot-prefixed probes (compiled-worker tests) while this scan runs.
+		if (entry.startsWith(".")) continue;
 		const full = join(dir, entry);
 		if (statSync(full).isDirectory()) {
 			if (SKIP_DIR_NAMES.has(entry)) continue;

@@ -1,6 +1,8 @@
-// Package rpc defines the wire protocol between the NarraFork server and this
-// executor (local or on a device). It mirrors server/lib/agent/execution/rpc-types.ts exactly.
-// Keep the two in sync and bump ProtocolVersion on any breaking change.
+// Package rpc carries the wire protocol between the NarraFork server and this
+// executor (local or on a device). Method names, payloads, stream channels and
+// feature names come from package protocol, generated from shared/executor-protocol;
+// the connection frames here mirror server/lib/agent/execution/rpc-types.ts by
+// hand. Keep those in sync and bump ProtocolVersion on any breaking change.
 package rpc
 
 import (
@@ -8,81 +10,13 @@ import (
 	"strings"
 
 	"github.com/narrafork/executor/internal/handlers"
+	"github.com/narrafork/executor/internal/protocol"
 	"github.com/narrafork/executor/internal/wire"
 )
 
 const ProtocolVersion = 1
 
-// FeatureFsStatResolvedPathV1 means fs.stat returns the canonical path approved
-// by PathGuard. It is negotiated independently of the protocol version so old
-// executors can remain connected for tools that do not need canonical paths.
-const FeatureFsStatResolvedPathV1 = "fs.stat.resolved-path.v1"
-
-// FeatureFsReadAtomicResolvedPathV1 means fs.read accepts expectedResolvedPath
-// and verifies the opened file still has that canonical identity before reading.
-const FeatureFsReadAtomicResolvedPathV1 = "fs.read.atomic-resolved-path.v1"
-
-// FeatureFsWriteAtomicResolvedPathV1 means fs.write verifies expectedResolvedPath
-// immediately before writing to the canonical create/existing path.
-const FeatureFsWriteAtomicResolvedPathV1 = "fs.write.atomic-resolved-path.v1"
-
-// FeatureGlobBoundedV1 guarantees cancellation/deadline checks during enumeration
-// (including unmatched entries) and count/byte caps before collecting results.
-const FeatureGlobBoundedV1 = "glob.bounded.v1"
-
-// FeatureFsReadBoundedV1 means fs.read enforces cancellation/deadlines between
-// bounded chunks and revalidates canonical identity and file size before returning.
-const FeatureFsReadBoundedV1 = "fs.read.bounded.v1"
-
-// Positional bounded reads; callers must negotiate this before sending offset.
-const FeatureFsReadOffsetV1 = "fs.read.offset.v1"
-
-// Executor-serialized check-and-replace; not an OS-level CAS against external writers.
-const FeatureFsConditionalWriteV1 = "fs.write.conditional.v1"
-
-// Atomic final-directory mkdir and exclusive initial file creation.
-const FeatureFsMkdirExclusiveV1 = "fs.mkdir.exclusive.v1"
-
-// Stronger additive capability: exclusive mkdir/write bind canonical parent
-// directory handles, rather than re-traversing a checked full pathname.
-const FeatureFsCreateBoundParentV1 = "fs.create.bound-parent.v1"
-
-// FeatureGitWorkspaceV1 covers structured, bounded, cancellable full Git management.
-const FeatureGitWorkspaceV1 = "git.workspace.v1"
-
-// FeatureGitWorkspaceWatchV1 adds bounded metadata-only workspace fingerprints.
-const FeatureGitWorkspaceWatchV1 = "git.workspace.watch.v1"
-
-// FeatureGitWorkspaceStatusV1 guarantees status-only scanning, no line statistics,
-// and early termination at the byte budget or 10000 complete logical records.
-const FeatureGitWorkspaceStatusV1 = "git.workspace.status.v1"
-
-// FeatureGitLineStatsV1 adds the independent, bounded lineStats read operation.
-const FeatureGitLineStatsV1 = "git.workspace.line-stats.v1"
-
-// FeatureGitCommitPreviewV1 adds read-only git.workspace operations commitDetail
-// and commitDiff. They read only the object database, never the working tree.
-// Preview maxBytes includes metadata and JSON escaping. CommitDiff reports
-// outputs.fileStatus=ok/not_found/too_large/invalid; outputs.found=0 is reserved
-// for missing commits. Historical file names must be UTF-8.
-const FeatureGitCommitPreviewV1 = "git.workspace.commit-preview.v1"
-
-// FeatureGitBranchesV1 adds the read-only `branches` operation. It returns the raw
-// for-each-ref and worktree listings in outputs under the keys the server's parser
-// already knows, so a server that predates branch management simply never asks.
-// Older executors lack it and are refused per operation, not per workspace.
-const FeatureGitBranchesV1 = "git.workspace.branches.v1"
-
-// FeatureGitBranchSwitchV1 adds the `checkout` write operation: switch to a local
-// branch, create one from a start point, or check out a remote branch with
-// --track. It runs under the same repository write lock as the other mutations.
-const FeatureGitBranchSwitchV1 = "git.workspace.branch-switch.v1"
-
-// FeatureGitRemoteSyncV1 adds the `push` and `fetch` write operations. Both talk to
-// a configured remote, so an executor started with --disable-shell refuses them:
-// credential helpers and pre-push hooks are external programs. There is no force
-// variant — a non-fast-forward is reported to the user, never overridden.
-const FeatureGitRemoteSyncV1 = "git.workspace.remote-sync.v1"
+// Feature names live in package protocol, generated from shared/executor-protocol.
 
 // ── Frame envelope ────────────────────────────────────────────────────────────
 
@@ -141,23 +75,23 @@ type Capabilities struct {
 func (c Capabilities) MarshalJSON() ([]byte, error) {
 	features := append([]string(nil), c.Features...)
 	for _, required := range []string{
-		FeatureFsStatResolvedPathV1,
-		FeatureFsReadAtomicResolvedPathV1,
-		FeatureFsWriteAtomicResolvedPathV1,
-		FeatureGlobBoundedV1,
-		FeatureFsReadBoundedV1,
-		FeatureFsReadOffsetV1,
-		FeatureFsConditionalWriteV1,
-		FeatureFsMkdirExclusiveV1,
-		FeatureGitWorkspaceV1,
-		FeatureGitWorkspaceWatchV1,
-		FeatureGitWorkspaceStatusV1,
-		FeatureGitLineStatsV1,
-		FeatureGitCommitPreviewV1,
-		FeatureGitBranchesV1,
-		FeatureGitBranchSwitchV1,
-		FeatureGitRemoteSyncV1,
-		FeatureEditorRawReadV1,
+		protocol.FeatureFsStatResolvedPathV1,
+		protocol.FeatureFsReadAtomicResolvedPathV1,
+		protocol.FeatureFsWriteAtomicResolvedPathV1,
+		protocol.FeatureGlobBoundedV1,
+		protocol.FeatureFsReadBoundedV1,
+		protocol.FeatureFsReadOffsetV1,
+		protocol.FeatureFsConditionalWriteV1,
+		protocol.FeatureFsMkdirExclusiveV1,
+		protocol.FeatureGitWorkspaceV1,
+		protocol.FeatureGitWorkspaceWatchV1,
+		protocol.FeatureGitWorkspaceStatusV1,
+		protocol.FeatureGitLineStatsV1,
+		protocol.FeatureGitCommitPreviewV1,
+		protocol.FeatureGitBranchesV1,
+		protocol.FeatureGitBranchSwitchV1,
+		protocol.FeatureGitRemoteSyncV1,
+		protocol.FeatureEditorRawReadV1,
 	} {
 		seen := false
 		for _, feature := range features {
@@ -173,13 +107,13 @@ func (c Capabilities) MarshalJSON() ([]byte, error) {
 	// Never let an arbitrary Features entry advertise unsupported os.Root semantics.
 	filtered := features[:0]
 	for _, feature := range features {
-		if feature != FeatureFsCreateBoundParentV1 && !strings.HasPrefix(feature, "git.workspace.staging-") {
+		if feature != protocol.FeatureFsCreateBoundParentV1 && !strings.HasPrefix(feature, "git.workspace.staging-") {
 			filtered = append(filtered, feature)
 		}
 	}
 	features = filtered
 	if handlers.BoundParentCreationSupported() {
-		features = append(features, FeatureFsCreateBoundParentV1)
+		features = append(features, protocol.FeatureFsCreateBoundParentV1)
 	}
 	return json.Marshal(struct {
 		Git      bool     `json:"git"`
