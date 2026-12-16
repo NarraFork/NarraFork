@@ -2120,11 +2120,15 @@ async function hasRowInsertedBelowAnchor(
 		isNull(narratorMessageRefs.segmentCompactId),
 	];
 	if (anchor.ownTurn) conditions.push(anchor.ownTurn);
+	// CROSS JOIN keeps messages as the outer loop: SQLite seeks the rows written
+	// since the anchor on `(narrator_id, created_at)`, then each one's ref by
+	// `idx_narrator_refs_unique`. Without it, an un-analyzed database can start
+	// from `idx_narrator_refs_seq` and walk every ref below the anchor.
 	const rows = await db
 		.select({ seq: narratorMessageRefs.seq })
 		.from(narratorMessages)
-		.innerJoin(narratorMessageRefs, eq(narratorMessageRefs.messageId, narratorMessages.id))
-		.where(and(...conditions))
+		.crossJoin(narratorMessageRefs)
+		.where(and(eq(narratorMessageRefs.messageId, narratorMessages.id), ...conditions))
 		.limit(1);
 	return rows.length > 0;
 }
@@ -4738,23 +4742,6 @@ const narratorMessageQueriesUnlocked = {
 			return { topLevel: [], orphanChildren: [], subagentActivities, hitLimit: true };
 		}
 
-		// Catch-up only replays rows ABOVE the anchor. A row the server inserted
-		// below it while this client was away (a compact marker placed at its
-		// boundary, which shifts every later seq) can never arrive that way, and its
-		// realtime broadcast went to a socket that no longer existed. Answer with a
-		// full reload instead of an incomplete delta (or an empty `sync_ok`).
-		if (
-			parentAnchorSeq != null &&
-			parentAnchorCreatedAt &&
-			(await hasRowInsertedBelowAnchor(narratorId, {
-				seq: parentAnchorSeq,
-				createdAt: parentAnchorCreatedAt,
-				ownTurn,
-			}))
-		) {
-			return { topLevel: [], orphanChildren: [], subagentActivities, hitLimit: true };
-		}
-
 		const childWhere = combineOrConditions(
 			[...resolvedChildAnchors.values()].map((anchor) => childCatchUpCondition(anchor)),
 		);
@@ -4816,6 +4803,31 @@ const narratorMessageQueriesUnlocked = {
 					.limit(limit + 1)
 			: [];
 
+		// Either stream returning more than `limit` rows means we're past the
+		// catch-up threshold. Short-circuit to a full reload before reading any
+		// large message payloads (content_json / input_json / output_json).
+		if (refRows.length + childRefRows.length > limit) {
+			return { topLevel: [], orphanChildren: [], subagentActivities, hitLimit: true };
+		}
+
+		// Catch-up only replays rows ABOVE the anchor. A row the server inserted
+		// below it while this client was away (a compact marker placed at its
+		// boundary, which shifts every later seq) can never arrive that way, and its
+		// realtime broadcast went to a socket that no longer existed. Answer with a
+		// full reload instead of an incomplete delta (or an empty `sync_ok`). Runs
+		// after the limit check, so the rows written since the anchor are few.
+		if (
+			parentAnchorSeq != null &&
+			parentAnchorCreatedAt &&
+			(await hasRowInsertedBelowAnchor(narratorId, {
+				seq: parentAnchorSeq,
+				createdAt: parentAnchorCreatedAt,
+				ownTurn,
+			}))
+		) {
+			return { topLevel: [], orphanChildren: [], subagentActivities, hitLimit: true };
+		}
+
 		if (refRows.length === 0 && childRefRows.length === 0) {
 			const cursor = buildCatchUpCursor({
 				parentLastMessageId,
@@ -4824,13 +4836,6 @@ const narratorMessageQueriesUnlocked = {
 				childMessages: [],
 			});
 			return { topLevel: [], orphanChildren: [], subagentActivities, hitLimit: false, cursor };
-		}
-
-		// Either stream returning more than `limit` rows means we're past the
-		// catch-up threshold. Short-circuit to a full reload before reading any
-		// large message payloads (content_json / input_json / output_json).
-		if (refRows.length + childRefRows.length > limit) {
-			return { topLevel: [], orphanChildren: [], subagentActivities, hitLimit: true };
 		}
 
 		const allRefRows = [...refRows, ...childRefRows];

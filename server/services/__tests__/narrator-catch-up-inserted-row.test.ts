@@ -7,7 +7,8 @@
  * `sync_ok` and leaves the marker missing from the loaded document.
  */
 
-import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
+import type { SQLQueryBindings } from "bun:sqlite";
+import { afterAll, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { cleanDb } from "../../../tests/setup";
 import { getWorkerTestDb } from "../../../tests/worker-test-db";
 
@@ -66,6 +67,36 @@ function seqOf(messageId: string): number {
 	return row.seq;
 }
 
+/** Every SQL statement `run` executes, with its bindings. */
+async function traceQueries<T>(run: () => Promise<T>) {
+	const queries: Array<{ query: string; params: SQLQueryBindings[] }> = [];
+	const prepare = sqlite.prepare.bind(sqlite);
+	const spy = spyOn(sqlite, "prepare").mockImplementation(
+		<R, P extends SQLQueryBindings | SQLQueryBindings[]>(query: string, bindings?: P) => {
+			const statement = prepare<R, P>(query, bindings);
+			const values = statement.values.bind(statement);
+			statement.values = (...params) => {
+				queries.push({ query, params });
+				return values(...params);
+			};
+			return statement;
+		},
+	);
+	try {
+		return { result: await run(), queries };
+	} finally {
+		spy.mockRestore();
+	}
+}
+
+function queryPlan(query: string, params: SQLQueryBindings[]) {
+	return sqlite
+		.query<{ detail: string }, SQLQueryBindings[]>(`EXPLAIN QUERY PLAN ${query}`)
+		.all(...params)
+		.map((row) => row.detail)
+		.join("\n");
+}
+
 describe("catch-up after a row was inserted below the anchor", () => {
 	test("a compact marker written mid-history while away forces a full reload", async () => {
 		const rows = await history();
@@ -111,5 +142,26 @@ describe("catch-up after a row was inserted below the anchor", () => {
 		});
 		expect(result.hitLimit).toBe(false);
 		expect(result.topLevel.map((row: { id: string }) => row.id)).toEqual([next.id]);
+	});
+
+	test("the probe seeks the rows written since the anchor, not every ref below it", async () => {
+		const rows = await history();
+		await narratorStore.appendInput(ID, "new turn");
+		const { result, queries } = await traceQueries(() =>
+			narratorService.getMessagesAfter(ID, { parentLastMessageId: rows[rows.length - 1] }),
+		);
+		expect(result.hitLimit).toBe(false);
+		const probe = queries.find(
+			(row) =>
+				row.query.includes('cross join "narrator_message_refs"') &&
+				row.query.includes('"created_at" >'),
+		);
+		if (!probe) throw new Error("missing below-anchor probe");
+		const plan = queryPlan(probe.query, probe.params);
+		expect(plan).toMatch(
+			/SEARCH narrator_messages USING (COVERING )?INDEX idx_messages_(narrator|toplevel)/,
+		);
+		expect(plan).toContain("idx_narrator_refs_unique");
+		expect(plan).not.toContain("idx_narrator_refs_seq");
 	});
 });
