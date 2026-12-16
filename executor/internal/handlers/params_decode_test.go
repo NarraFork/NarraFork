@@ -214,3 +214,52 @@ func TestGitParamsKeepStrictChecksAndLenientReads(t *testing.T) {
 		t.Fatalf("diff --stat: %q", out)
 	}
 }
+
+func TestTransferParamsKeepOldDefaultsAndLenientReads(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewWithOptions(NewPathGuard([]string{root}), 64*1024*1024, false)
+	transfers := NewTransfersWithContext(context.Background(), h, nopSender{})
+	defer transfers.Close()
+	ctx := context.Background()
+
+	// A non-number chunkSize falls back to 1 MiB; a contentIdentity with a
+	// non-string field is kept as an invalid identity, not an error.
+	_, err = transfers.Begin(ctx, map[string]any{
+		"transferId": "up", "direction": "upload", "remotePath": filepath.Join(root, "up.bin"),
+		"chunkSize": "big", "totalChunks": float64(1), "fileSize": float64(4), "verify": "none",
+		"contentIdentity": map[string]any{"algorithm": float64(5), "digest": "x"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess := transfers.get("up")
+	if sess == nil || sess.chunkSize != 1024*1024 || sess.totalChunks != 1 || sess.contentIdentity.valid() ||
+		sess.contentIdentity.Digest != "x" {
+		t.Fatalf("upload session: %+v", sess)
+	}
+	if _, err := transfers.Abort(map[string]any{"transferId": "up", "preservePartial": "yes"}); err != nil {
+		t.Fatal(err)
+	}
+
+	src := filepath.Join(root, "down.bin")
+	if err := os.WriteFile(src, []byte("12345678"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Non-number completed chunks are skipped, fractions truncated, and indices
+	// outside 0..totalChunks-1 dropped.
+	_, err = transfers.Begin(ctx, map[string]any{
+		"transferId": "down", "direction": "download", "remotePath": src,
+		"chunkSize": float64(4), "totalChunks": float64(2), "fileSize": float64(8), "verify": "none",
+		"completedChunks": []any{"a", 1.9, float64(-1), float64(5), float64(0)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess = transfers.get("down")
+	if sess == nil || len(sess.received) != 2 || !sess.received[0] || !sess.received[1] {
+		t.Fatalf("download session: %+v", sess)
+	}
+}

@@ -87,7 +87,7 @@ func TestRequiredAbsoluteTransferPathUsesExecutorPlatformSemantics(t *testing.T)
 		paths = []string{`C:\\data\\file.txt`, `\\server\share\file.txt`}
 	}
 	for _, path := range paths {
-		got, err := requiredAbsoluteTransferPath(map[string]any{"path": path}, "path")
+		got, err := requiredAbsoluteTransferPath("path", path)
 		if err != nil {
 			t.Fatalf("platform absolute path %q rejected: %v", path, err)
 		}
