@@ -38,7 +38,7 @@ keywords:
   - 跟随父会话模型
   - RuntimePolicy
 status: draft
-verified_at: a58f7f0c894d9f5a651529336afeee76f365b82e
+verified_at: c738a7f3e195b21ab858a5b03f00f93b915d2f54
 ---
 # 调度与执行
 
@@ -47,6 +47,8 @@ verified_at: a58f7f0c894d9f5a651529336afeee76f365b82e
 ## 关键规则
 - 所有权：`tryClaimExecution` 是同步 CAS，已有 owner 返回 null；owner 的 `release()` 只在自己仍是当前 owner 时生效，晚到的收尾不能释放新执行（`ownership.ts`）。种类只有 `run` 与 `tool-replay`。
 - 启动结果：`startNarratorRun` 在 `acceptingRuns` 为 false 时返回 `notStartedReason: "admission_closed"`；owner 已被占返回 `"owned"`。`stopNarratorRunAdmission` 同时冻结检查点停止准入（`run.ts`）。
+- 起跑日志：每次真正起跑写一行 info「Run started」，`entry` 是请求里的 `RunEntry`（`message`、`queued_message`、`continue`、`recovery`、`restart_recovery`、`update_recovery`、`tool_reexecution`、`retry`、`edit`、`spec_continuation`、`injection`、`question_answer`、`inbox_wake`、`subagent_start`；没给是 `unspecified`），另带 `inboxWake`、`recovered`、空文本标记；没起跑写 debug「Run not started」。`entry` 只用于日志，没有代码按它分支。`narrator-session.ts` 的每个 `runAgentLoop` 入口、`subagent-runner.ts` 和重启/更新恢复都填它，一轮没有可见输入时靠这行查是谁起的。
+- 收件箱门槛：`run.inboxWake` 为真时，第一次排空收件箱（`drainAndPersistPendingInjections`）没交出任何输入就不发模型请求，写 info「Run stopped before its model request: no unread input」后结束（`orchestrator.ts:runAgentLoopUnlocked`）。
 - 执行主体：优先 `req.principal`，其次 `binding.principal`，再次会话的当前用户或注册的主体；仍为 undefined 则不启动并记警告（`executeRun`）。定时派发通过[收件箱](mailbox.md)另起运行，在 `binding.scheduledTaskId` 记录服务端任务来源；宿主自动续跑、恢复及定时委派保留绑定，主会话中独立的新交互不会继承此前的定时来源。模型不能从输入字段伪造任务来源；精确回放按[恢复规则](../recovery.md)判断。
 - 定时回合在请求模型前，用 `startTurnForRuntime` 持久化宿主提供的 `$scheduledRun` 来源；缺少逻辑运行 ID 或回合来源未能落库时停止，不执行模型。该记录用于精确回放，不从历史文本还原。
 - `beforeQuestionModelInput` 在模型收到实际异步答复前复核未采用回执的主体/定时来源；混合或无法验证时 CAS 写入同一逻辑运行、更新 live 绑定并记录精确回合，只禁止跨会话 Recall。持久化失败不发请求；回合重入、委派和工具重放保留限制。

@@ -47,7 +47,7 @@ keywords:
   - side-car
   - InjectionCadence
 status: draft
-verified_at: a58f7f0c894d9f5a651529336afeee76f365b82e
+verified_at: c738a7f3e195b21ab858a5b03f00f93b915d2f54
 ---
 # 提示词与注入
 
@@ -68,7 +68,7 @@ verified_at: a58f7f0c894d9f5a651529336afeee76f365b82e
   - `none`：只写行，下次请求时自然读到；
   - `onNextTurn`：同时把文本返回给运行中的循环，加入它的下一轮缓冲；
   - `interject`：写行并请求运行中循环在下一个工具边界停下来；
-  - `wakeIfIdle`：写行，叙述者空闲则起一轮，忙则退化为 `none`。`wakeIfIdle` 经 `narrator-injection.ts:resolveScheduler` 调 `narrator-session.ts:startInjectionContinuationIfPossible`，后者对空闲叙述者 `runAgentLoop(active, "")`；该函数体内未见子代理分支，源码注释所说“子代理改走 `resumeSubagent`”未核实。
+  - `wakeIfIdle`：写行，叙述者空闲则起一轮，忙则退化为 `none`。`wakeIfIdle` 经 `narrator-injection.ts:resolveScheduler` 调 `narrator-session.ts:startInjectionContinuationIfPossible`，后者对空闲叙述者 `runAgentLoop(active, "")`（`entry` 为 `injection`，带答复主体时为 `question_answer`）。起跑前看历史末尾有没有未答的输入（`hasUnansweredTurnInput`：会话最后一条回复之后有 `user` 或 `sys` 行；跳过非回合宿主行和只报上下文变化的行，即只有 `tool_loaded`/`tool_unloaded`/`context_update` 块的行）；没有就带 `inboxWake: true`，只有收件箱排空交出输入才发请求，否则不请求模型就结束（见[调度与执行](runtime/orchestrator.md)）。这样重试投递、重启后的补唤醒不会让会话对着自己的工具变化回一句「已更新」；该函数体内未见子代理分支，源码注释所说“子代理改走 `resumeSubagent`”未核实。
 - 子代理收件人通过 `subagent` 参数指定放置位置，否则按主叙述者的顶层行写并单次广播。
 
 - 项目指令文件名优先级：`AGENTS.override.md`、`AGENTS.md`、`AGENT.md`、`CLAUDE.md`（`lib/global-prompt-paths.ts:PROJECT_PROMPT_FILENAMES`）；读取走带签名（dev/ino/size/mtime/ctime）的进程内缓存，只缓存指令文件字节，不缓存拼好的提示词（`lib/instruction-file-cache.ts`）。
