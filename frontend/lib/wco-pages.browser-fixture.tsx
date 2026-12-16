@@ -33,6 +33,7 @@ import { ConfirmDialogProvider } from "../components/common/ConfirmDialogProvide
 import { ImageViewerProvider } from "../components/common/ImageViewerProvider";
 import { MobileNavFallback } from "../components/nav/MobileNavButton";
 import { MobileNavContext } from "../components/nav/nav-render-context";
+import { WSConnectionAlert } from "../components/WSConnectionAlert";
 import chatEn from "../locales/en/chat.json";
 import commonEn from "../locales/en/common.json";
 import narratorEn from "../locales/en/narrator.json";
@@ -49,6 +50,7 @@ import {
 	installAuthenticatedAppShellRootLock,
 } from "./safe-area";
 import { WCO_ATTRIBUTE } from "./wco";
+import { removeWSStatus, setWSStatus } from "./ws-status";
 
 const instance = i18next.createInstance();
 await instance.use(initReactI18next).init({
@@ -96,6 +98,8 @@ function Shell() {
 					<div className="nf-wco-main-strip" aria-hidden />
 					<Outlet />
 				</AppShell.Main>
+				{/* The connection banner, last as in AuthenticatedAppLayout. */}
+				<WSConnectionAlert />
 			</MobileNavContext.Provider>
 		</AppShell>
 	);
@@ -276,6 +280,39 @@ export function titlebarControls(): { right: number; region: string }[] {
 			right: Math.round(element.getBoundingClientRect().right),
 			region: getComputedStyle(element).getPropertyValue("-webkit-app-region"),
 		}));
+}
+
+/** Report the real-time connection as lost (shows the connection banner) or back. */
+export function setConnectionLost(lost: boolean): void {
+	if (lost) setWSStatus("fixture", { label: "Fixture", connected: false });
+	else removeWSStatus("fixture");
+}
+
+/** Every menu button (inline or the floating fallback): whether a click at its centre reaches it. */
+export function menuButtons(): { kind: string; right: number; reached: boolean }[] {
+	return [
+		...document.querySelectorAll<HTMLElement>(
+			"[data-mobile-nav-button], [data-mobile-nav-fallback]",
+		),
+	]
+		.filter((element) => element.getBoundingClientRect().width > 0)
+		.map((element) => {
+			const rect = element.getBoundingClientRect();
+			const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+			return {
+				kind: element.hasAttribute("data-mobile-nav-fallback") ? "fallback" : "inline",
+				right: Math.round(rect.right),
+				reached: !!hit && (element === hit || element.contains(hit)),
+			};
+		});
+}
+
+/** The connection banner's box, or null when it is not shown. */
+export function connectionBanner(): { left: number; right: number; bottom: number } | null {
+	const banner = document.querySelector<HTMLElement>("[data-ws-connection-alert]");
+	if (!banner) return null;
+	const rect = banner.getBoundingClientRect();
+	return { left: Math.round(rect.left), right: Math.round(rect.right), bottom: rect.bottom };
 }
 
 /** How often the phone drawer's toggle was pressed. */

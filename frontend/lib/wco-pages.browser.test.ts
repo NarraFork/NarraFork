@@ -819,3 +819,35 @@ test("the page's group squeezed under the window buttons drops below them, and r
 		await page.close();
 	}
 }, 60_000);
+
+/*
+ * On a phone the connection banner sits in the same top strip as each page's title row. It
+ * once spanned the whole width there and covered the menu button, so with the connection
+ * down the drawer could not be opened at all. It now starts right of the button.
+ */
+test("a phone: the connection-lost banner leaves the menu button reachable", async () => {
+	const viewport = { width: 390, height: 844 };
+	for (const path of ["/messages", "/bot", "/settings", OUTLINE_PAGE]) {
+		const { page, errors } = await openAt(path, false, viewport);
+		try {
+			await until(page, `${path} menu`, (f) => f.menuButtons().length === 1);
+			await call(page, (f) => f.setConnectionLost(true));
+			await until(page, `${path} banner`, (f) => f.connectionBanner() !== null);
+			const [menu] = await call(page, (f) => f.menuButtons());
+			const banner = await call(page, (f) => f.connectionBanner());
+			expect({ path, reached: menu?.reached }).toEqual({ path, reached: true });
+			expect(banner?.left ?? 0).toBeGreaterThan(menu?.right ?? viewport.width);
+			expect(banner?.right ?? viewport.width).toBeLessThanOrEqual(viewport.width);
+			const before = await call(page, (f) => f.navToggleCount());
+			await page.click("[data-mobile-nav-button], [data-mobile-nav-fallback]");
+			expect(await call(page, (f) => f.navToggleCount())).toBe(before + 1);
+			// The banner can be closed, and stays closed for this outage.
+			await page.click("[data-ws-connection-alert] .mantine-Alert-closeButton");
+			await until(page, `${path} dismissed`, (f) => f.connectionBanner() === null);
+			await call(page, (f) => f.setConnectionLost(false));
+			expect(errors).toEqual([]);
+		} finally {
+			await page.close();
+		}
+	}
+}, 60_000);

@@ -1463,7 +1463,6 @@ export class NarratorWSManager {
 		for (const entry of this.listeners.values()) entry.statusRevisions.delete(narratorId);
 	}
 
-	/** Force a reconnect (e.g. from the UI reconnect button). */
 	/** Opaque credential identity: equal credential values reuse the same private identity. */
 	getCredentialIdentity(): number | undefined {
 		const token = getToken();
@@ -1489,7 +1488,15 @@ export class NarratorWSManager {
 	getConnectionAuthGeneration(): number | undefined {
 		return this._connected && this.ws ? this.connectionAuthGeneration : undefined;
 	}
-	reconnect(): void {
+	/**
+	 * Force a reconnect (token change, network back, foreground recovery).
+	 *
+	 * `manual` is the user's own request (the connection banner's button): it opens a
+	 * socket even when the browser claims to be offline. `navigator.onLine` is only a
+	 * hint, and some webviews and network setups report `false` while the server is
+	 * reachable; honouring it here made the button do nothing at all.
+	 */
+	reconnect(opts?: { manual?: boolean }): void {
 		this.pendingDispatchQueue = [];
 		this._clearConnectTimeout();
 		clearTimeout(this.reconnectTimer);
@@ -1513,15 +1520,15 @@ export class NarratorWSManager {
 		this.reconnectAttempts = 0;
 		// A manual/foreground reconnect should recover even if an earlier offline
 		// event was observed but its matching online event was missed.
-		this.networkOffline = this._browserReportsOffline();
-		this._doConnect();
+		this.networkOffline = opts?.manual ? false : this._browserReportsOffline();
+		this._doConnect(opts?.manual === true);
 	}
 
 	// -----------------------------------------------------------------------
 	// Internal
 	// -----------------------------------------------------------------------
 
-	private _doConnect(): void {
+	private _doConnect(ignoreOffline = false): void {
 		if (this.cancelled) return;
 		this.reconnectTimer = undefined;
 		this._clearSyncProbe();
@@ -1534,7 +1541,7 @@ export class NarratorWSManager {
 			this.ws = null;
 			safeCloseWs(staleWs);
 		}
-		if (this._isNetworkOffline()) {
+		if (!ignoreOffline && this._isNetworkOffline()) {
 			this.networkOffline = true;
 			this._setConnected(false, false, true);
 			// Do not rely solely on the browser's `online` event. Some browsers and
@@ -1782,6 +1789,11 @@ export class NarratorWSManager {
 		this.reconnectAttempts++;
 		this.reconnectTimer = setTimeout(() => {
 			this.reconnectTimer = undefined;
+			// Re-check the browser instead of trusting the flag an earlier `offline`
+			// event left behind. When the matching `online` event is missed, the
+			// sticky flag kept every probe from opening a socket, so the manager never
+			// recovered by itself and the banner stayed up.
+			if (!this._browserReportsOffline()) this.networkOffline = false;
 			this._doConnect();
 		}, delay);
 	}
@@ -1837,7 +1849,7 @@ export class NarratorWSManager {
 		setWSStatus(WS_STATUS_ID, {
 			label: "Narrator",
 			connected: this._connected || !this._disconnected,
-			reconnect: () => this.reconnect(),
+			reconnect: () => this.reconnect({ manual: true }),
 		});
 	}
 

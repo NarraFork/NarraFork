@@ -1637,6 +1637,52 @@ describe("reconnect resilience", () => {
 		});
 	});
 
+	test("a probe re-checks the browser, so a missed online event does not strand it", () => {
+		withSocketTimers((fire) =>
+			withMockBrowserGlobals(() => {
+				const navigatorState = { onLine: false };
+				const navigatorPatch = patchGlobal("navigator", navigatorState);
+				const manager = new NarratorWSManager();
+				try {
+					manager.connect();
+					expect(MockWebSocket.instances).toHaveLength(0);
+					// The network came back but no `online` event reached the page.
+					navigatorState.onLine = true;
+					fire(1000);
+					expect(MockWebSocket.instances).toHaveLength(1);
+				} finally {
+					manager.disconnect();
+					restoreGlobal(navigatorPatch);
+				}
+			}),
+		);
+	});
+
+	test("the banner's reconnect opens a socket even when the browser claims to be offline", () => {
+		withMockBrowserGlobals(() => {
+			const navigatorPatch = patchGlobal("navigator", { onLine: false });
+			const manager = new NarratorWSManager();
+			try {
+				manager.connect();
+				expect(MockWebSocket.instances).toHaveLength(0);
+				// An automatic reconnect still honours the browser's offline report.
+				manager.reconnect();
+				expect(MockWebSocket.instances).toHaveLength(0);
+				manager.reconnect({ manual: true });
+				expect(MockWebSocket.instances).toHaveLength(1);
+				const ws = MockWebSocket.instances[0];
+				if (!ws) return;
+				ws.readyState = MockWebSocket.OPEN;
+				ws.onopen?.();
+				expect(manager.connected).toBe(true);
+				expect(manager.disconnected).toBe(false);
+			} finally {
+				manager.disconnect();
+				restoreGlobal(navigatorPatch);
+			}
+		});
+	});
+
 	test("continues probing when the browser reports offline and misses online", () => {
 		withMockBrowserGlobals(() => {
 			const navigatorPatch = patchGlobal("navigator", { onLine: false });
