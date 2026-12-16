@@ -31,6 +31,7 @@ import {
 	IconPencil,
 	IconPin,
 	IconPinnedOff,
+	IconPlus,
 	IconWindowMaximize,
 	IconX,
 } from "@tabler/icons-react";
@@ -43,22 +44,28 @@ import { TabGitIdentityMenu } from "./TabGitIdentityMenu";
 
 /**
  * The line between pinned and unpinned rows. Always drawn, so the unpinned list starts at
- * a fixed place whether or not anything is pinned. Its right end clears idle sessions:
- * revealed on hover with a mouse, always visible on touch (which cannot hover).
+ * a fixed place whether or not anything is pinned. Its right end carries the quick actions:
+ * a "+" that opens the new-session dialog for the default directory and, when something
+ * can be cleared, the button that clears idle sessions. Revealed on hover with a mouse,
+ * always visible on touch (which cannot hover); the "+" also reveals on keyboard focus, so
+ * it stays in the tab order while hidden.
  */
 export function RecentTabPinDivider({
 	clearable,
 	onClear,
+	onNew,
 	touch,
 	t,
 }: {
 	clearable: boolean;
 	onClear: () => void;
+	onNew: () => void;
 	touch: boolean;
 	t: (key: string) => string;
 }) {
 	const [hovered, setHovered] = useState(false);
-	const showClear = clearable && (touch || hovered);
+	const [focused, setFocused] = useState(false);
+	const reveal = touch || hovered || focused;
 	return (
 		<Group
 			data-recent-tab-pin-divider
@@ -69,9 +76,31 @@ export function RecentTabPinDivider({
 			my={2}
 			onPointerEnter={(e) => e.pointerType === "mouse" && setHovered(true)}
 			onPointerLeave={() => setHovered(false)}
+			onFocus={() => setFocused(true)}
+			onBlur={(event) => {
+				const next = event.relatedTarget;
+				if (next instanceof Node && event.currentTarget.contains(next)) return;
+				setFocused(false);
+			}}
 		>
 			<Divider style={{ flex: 1 }} />
-			{showClear && (
+			<Tooltip label={t("newNarrator")} position="right" withArrow>
+				<ActionIcon
+					size={20}
+					variant="subtle"
+					color="gray"
+					onPointerEnter={preloadCreateNarratorModal}
+					onFocus={preloadCreateNarratorModal}
+					onClick={onNew}
+					aria-label={t("newNarrator")}
+					data-recent-tab-new
+					// 隐藏时仍留在 DOM 与 Tab 顺序里；聚焦会经 Group 的 onFocus 把它显出来。
+					style={{ opacity: reveal ? 1 : 0, pointerEvents: reveal ? undefined : "none" }}
+				>
+					<IconPlus size={14} />
+				</ActionIcon>
+			</Tooltip>
+			{clearable && reveal && (
 				<Tooltip label={t("clearNarrators")} position="right" withArrow>
 					<ActionIcon
 						size={20}
