@@ -106,6 +106,7 @@ export interface InstanceSettingsState {
 	firstTokenTimeoutMs: number;
 	customRetryRules: Array<{
 		id: string;
+		match?: "error" | "output";
 		domain?: string;
 		statusCode?: number;
 		keyword?: string;

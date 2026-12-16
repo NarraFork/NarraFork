@@ -576,6 +576,7 @@ export const updateSettingsSchema = z
 					.array(
 						z.object({
 							id: z.string().min(1),
+							match: z.enum(["error", "output"]).optional(),
 							domain: z.string().optional(),
 							statusCode: z.number().int().min(100).max(599).optional(),
 							keyword: z.string().optional(),
@@ -2111,36 +2112,50 @@ settingsRoutes.post("/generate-tls", requireAdmin, async (c) => {
 
 const addRetryRuleSchema = z
 	.object({
+		match: z.enum(["error", "output"]).optional(),
 		domain: z.string().min(1).optional(),
 		statusCode: z.number().int().min(100).max(599).optional(),
 		keyword: z.string().min(1).optional(),
 		note: z.string().max(200).optional(),
 	})
-	.refine((d) => d.domain || d.statusCode || d.keyword, {
-		message: "At least one of domain, statusCode, or keyword is required",
-	});
+	.refine(
+		(d) =>
+			d.match === "output" ? !!d.keyword?.trim() : Boolean(d.domain || d.statusCode || d.keyword),
+		{
+			message:
+				"Output rules require a keyword; error rules require at least one of domain, statusCode, or keyword",
+		},
+	);
 
 settingsRoutes.post("/retry-rules", requireAdmin, async (c) => {
 	const body = await c.req.json();
 	const parsed = addRetryRuleSchema.safeParse(body);
 	if (!parsed.success) throw new ValidationError(parsed.error.message);
 
+	// Output rules match the model's own reply text, which carries no error-card
+	// display prefix; only error rules need the prefix normalization below.
+	const isOutputRule = parsed.data.match === "output";
 	// Store the form the matcher compares against: the raw provider message has no
 	// `Error: ` / `[Error] ` display prefix, so a keyword lifted from a rendered
 	// error card must be normalized (see shared/retry-rule-keyword.ts).
-	const normalizedDomain = parsed.data.domain
-		? stripErrorDisplayPrefix(parsed.data.domain) || undefined
-		: undefined;
+	const normalizedDomain =
+		!isOutputRule && parsed.data.domain
+			? stripErrorDisplayPrefix(parsed.data.domain) || undefined
+			: undefined;
 	const normalizedKeyword = parsed.data.keyword
-		? stripErrorDisplayPrefix(parsed.data.keyword) || undefined
+		? (isOutputRule ? parsed.data.keyword.trim() : stripErrorDisplayPrefix(parsed.data.keyword)) ||
+			undefined
 		: undefined;
 	if (!normalizedDomain && !parsed.data.statusCode && !normalizedKeyword) {
-		throw new ValidationError("At least one of domain, statusCode, or keyword is required");
+		throw new ValidationError(
+			"Output rules require a keyword; error rules require at least one of domain, statusCode, or keyword",
+		);
 	}
 
 	const rule = {
 		id: generateShortId(),
 		...parsed.data,
+		match: parsed.data.match,
 		domain: normalizedDomain,
 		keyword: normalizedKeyword,
 		enabled: true,

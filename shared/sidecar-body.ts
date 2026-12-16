@@ -541,6 +541,7 @@ export const SIDECAR_PRESENTATION_FALLBACKS: Readonly<Record<string, string>> = 
 	noticeBrokenCall: "Invalid {toolNames} call removed from context — retry with valid input",
 	noticeContinue: "Asked to continue after an empty reply",
 	noticeWorkspaceChanged: "Working directory changed — continuing in the new workspace",
+	noticeOutputRuleRetry: 'Reply matched output retry rule "{keyword}" — regenerating',
 	// Dynamic Spec digests.
 	tasksCurrent: "Dynamic Spec — {n} open task(s)",
 	tasksEmptyNever: "Dynamic Spec — no tasks created yet",
@@ -708,6 +709,8 @@ function noticeHeadline(
 			return label(labels, "noticeContinue");
 		case "workspace_changed":
 			return label(labels, "noticeWorkspaceChanged");
+		case "output_rule_retry":
+			return labelWith(labels, "noticeOutputRuleRetry", { keyword: params?.keyword ?? "" });
 		default:
 			// An unmapped notice source: the caller's own source label is the best we
 			// can say, and it is already painted beside the headline.
@@ -1162,6 +1165,8 @@ function noticeModelKey(source: string): string {
 			return "noticeContinue";
 		case "workspace_changed":
 			return "noticeWorkspaceChanged";
+		case "output_rule_retry":
+			return "noticeOutputRuleRetry";
 		default:
 			return "";
 	}

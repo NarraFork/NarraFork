@@ -575,6 +575,10 @@ Retry with complete, valid JSON containing all required parameters. If a large i
 		en: "Working directory changed. Continue using the newly installed workspace context; unstarted calls from the previous pass were not executed.",
 		"zh-CN": "工作目录已切换。请在新安装的工作区上下文中继续；上一轮尚未开始的调用没有执行。",
 	},
+	"sidecar.noticeOutputRuleRetry": {
+		en: `[SYSTEM: Your previous reply contained content matching the configured output retry rule ({keyword}) and was discarded. Regenerate your reply without that content.]`,
+		"zh-CN": `[系统提示：你上一次的回复包含命中输出重试规则的内容（{keyword}），该回复已删除。请重新生成回复，不要再输出该内容。]`,
+	},
 
 	// prose — `{source}Heading` prefixes the text; absent ⇒ emitted bare.
 	// Only behavior_fence has one (was: buildBehaviorFenceReminder). A buffered user

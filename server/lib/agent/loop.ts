@@ -82,6 +82,7 @@ import {
 	isModelUnavailableError,
 	isResumableError,
 	isRetryableError,
+	matchOutputRetryRule,
 } from "./error-handling";
 import { localPathSemantics } from "./execution/path-semantics";
 import { buildAdapterHistory, historyTail } from "./history-build";
@@ -457,6 +458,8 @@ function emptyResponseEvidence(signals: EmptyResponseSignals): string {
 /** Rebuilds of a prepared request whose admission lost to a concurrent history write. */
 const MAX_ADMISSION_REPREPARES = 3;
 const MAX_EMPTY_RESPONSE_RETRIES = 3;
+/** Max regenerations for replies that matched a configured output retry rule. */
+const MAX_OUTPUT_RULE_RETRIES = 3;
 
 /**
  * Replay budget for an empty turn the upstream demonstrably SERVED.
@@ -3643,6 +3646,9 @@ async function* agentLoopInMetadataSnapshot(
 	// A high-context dead-turn sequence may compact only once. Reset after a
 	// meaningful response so a later, independent sequence can recover normally.
 	let reasoningOnlyCompactAttempted = false;
+	// Regenerations caused by a user-configured output retry rule. Function scope so
+	// repeated hits across a recovered turn still share one ceiling.
+	let outputRuleRetryCount = 0;
 
 	let resetUpstreamSessionOnNextRequest = !!config.resetUpstreamSessionOnFirstRequest;
 
@@ -4762,6 +4768,7 @@ async function* agentLoopInMetadataSnapshot(
 				chatRetryCount = 0;
 				emptyResponseRetries = 0;
 				reasoningOnlyRetries = 0;
+				outputRuleRetryCount = 0;
 				lastRetryErrorMessage = undefined;
 				lastRetryDiagnostics = undefined;
 			};
@@ -7808,6 +7815,113 @@ async function* agentLoopInMetadataSnapshot(
 					continue turnLoop;
 				}
 
+				// ── Configured model-output retry rules ──
+				// A rule with `match: "output"` discards a reply whose visible text contains
+				// its keyword and regenerates it. Re-sending the identical request usually
+				// reproduces the same broken output (e.g. leaked DSML tool markup), so the
+				// retry carries a side-car notice naming the keyword: it is persisted as an
+				// injection row and folded into this turn's input (or the rebuilt history)
+				// before the next request, making the context differ from the failed attempt.
+				if (
+					!config.reflectionLoop &&
+					!sawErrorEvent &&
+					completionLimitMessage == null &&
+					orphanedToolInputNames().length === 0 &&
+					canReplayInPlace()
+				) {
+					const outputRuleMatch = matchOutputRetryRule(assistantText);
+					if (outputRuleMatch) {
+						const keyword = outputRuleMatch.keyword;
+						const message = `${effectiveProvider}: Model output matched retry rule "${keyword}" — discarding the reply and regenerating`;
+						if (outputRuleRetryCount >= MAX_OUTPUT_RULE_RETRIES) {
+							const diagnostics = normalizeApiRequestDiagnostics({
+								...requestDiagnostics,
+								source: "agent",
+								phase: "response",
+								reason: "output_rule_exhausted",
+								message,
+								responseSnippet: `keyword=${keyword} retries=${outputRuleRetryCount}`,
+								provider: effectiveProvider,
+								model: effectiveModel,
+							});
+							yield* abandonAttemptForReplay(message);
+							logger.warn("Model output matched configured retry rule, retries exhausted", {
+								narratorId: config.narratorId,
+								provider: effectiveProvider,
+								model: effectiveModel,
+								requestId,
+								ruleId: outputRuleMatch.ruleId,
+								keyword,
+								retries: outputRuleRetryCount,
+							});
+							yield {
+								type: "invalid_state",
+								reason: "output_rule_exhausted",
+								message: `${message}; retries exhausted (${MAX_OUTPUT_RULE_RETRIES})`,
+								diagnostics,
+							};
+							return;
+						}
+						outputRuleRetryCount++;
+						const delayMs = Math.min(
+							TRANSIENT_RETRY_BASE_MS * 2 ** (outputRuleRetryCount - 1),
+							backoffCeil,
+						);
+						logger.warn("Model output matched configured retry rule; regenerating", {
+							narratorId: config.narratorId,
+							provider: effectiveProvider,
+							model: effectiveModel,
+							requestId,
+							ruleId: outputRuleMatch.ruleId,
+							keyword,
+							attempt: outputRuleRetryCount,
+							maxRetries: MAX_OUTPUT_RULE_RETRIES,
+							delayMs,
+						});
+						yield {
+							type: "retrying",
+							message,
+							attempt: outputRuleRetryCount,
+							maxRetries: MAX_OUTPUT_RULE_RETRIES,
+							delayMs,
+							diagnostics: requestDiagnostics,
+						};
+						yield* abandonAttemptForReplay(message);
+						queueLoopNotice("output_rule_retry", { keyword });
+						await flushLoopInjections();
+						// The notice belongs to THIS turn's retry, not the next turn: fold the
+						// flushed parts into the current input so the next attempt's `content`
+						// carries it (the turn boundary is the only other splice point).
+						if (pendingInputParts.length > 0) {
+							currentInputParts.push(...pendingInputParts.splice(0));
+						}
+						// Make the persisted notice visible to the in-place retry. Rebuilding
+						// mirrors a turn boundary: the rebuilt history includes the new row and
+						// its messageId is filtered from `content` via replayedInjectionMessageIds.
+						if (config.rebuildRequestHistory) {
+							try {
+								const replacement = await config.rebuildRequestHistory();
+								applyHistoryReplacement(replacement, {
+									sameUpstreamSession:
+										replacement.systemPrompt === undefined ||
+										replacement.systemPrompt === config.systemPrompt,
+								});
+							} catch (err) {
+								logger.warn("Request history rebuild after output-rule retry failed", {
+									narratorId: config.narratorId,
+									error: String(err),
+								});
+							}
+						}
+						await abortableSleep(delayMs, config.signal);
+						if (config.signal.aborted) {
+							yield { type: "error", message: "Aborted" };
+							return;
+						}
+						continue;
+					}
+				}
+
 				// Chat call succeeded — break out of the retry loop
 				break;
 			} // end for (;;) retry loop
@@ -7853,6 +7967,7 @@ async function* agentLoopInMetadataSnapshot(
 			chatRetryCount = 0;
 			reasoningOnlyRetries = 0;
 			reasoningOnlyCompactAttempted = false;
+			outputRuleRetryCount = 0;
 
 			// The input-only fallback is emitted by finishRequest, before its matching end event.
 

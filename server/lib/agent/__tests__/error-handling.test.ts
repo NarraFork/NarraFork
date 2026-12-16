@@ -11,6 +11,8 @@ import {
 	isResumableError,
 	isRetryableError,
 	isRetryableInvalidStateReason,
+	matchesCustomRetryRules,
+	matchOutputRetryRule,
 	ProviderInvalidStateError,
 } from "../error-handling";
 
@@ -1011,5 +1013,33 @@ describe("isModelUnavailableError", () => {
 		expect(isModelUnavailableError(null)).toBe(false);
 		expect(isModelUnavailableError(undefined)).toBe(false);
 		expect(isModelUnavailableError("no available credentials")).toBe(true);
+	});
+});
+
+describe("custom retry rules split by match", () => {
+	test("matchOutputRetryRule matches enabled output rules case-insensitively", () => {
+		const rules = [
+			{ id: "disabled", match: "output" as const, keyword: "bad", enabled: false },
+			{ id: "err", keyword: "bad", enabled: true },
+			{ id: "out", match: "output" as const, keyword: "</｜DSML｜", enabled: true },
+		];
+		expect(matchOutputRetryRule("prefix </｜dsml｜ suffix", rules)).toEqual({
+			ruleId: "out",
+			keyword: "</｜DSML｜",
+		});
+		expect(matchOutputRetryRule("unrelated output", rules)).toBeNull();
+		expect(matchOutputRetryRule("bad", rules)).toBeNull();
+		expect(matchOutputRetryRule("", rules)).toBeNull();
+		expect(matchOutputRetryRule("anything", undefined)).toBeNull();
+	});
+
+	test("matchesCustomRetryRules ignores output rules", () => {
+		const rules = [{ id: "out", match: "output" as const, keyword: "vendor busy", enabled: true }];
+		expect(matchesCustomRetryRules({}, ["vendor busy right now"], undefined, rules)).toBe(false);
+		expect(
+			matchesCustomRetryRules({}, ["vendor busy right now"], undefined, [
+				{ id: "e", keyword: "vendor busy", enabled: true },
+			]),
+		).toBe(true);
 	});
 });
