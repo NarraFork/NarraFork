@@ -127,6 +127,26 @@ function dropDeletedSessions(out: Database): void {
  * values. A current importer prefers the side row and clears the legacy columns later.
  */
 function fillLegacyContextBlobColumns(out: Database): void {
+	// Like the tombstone capture, tolerate a source without these columns (nothing to fill).
+	const columns = (table: string) =>
+		new Set(
+			(out.query(`PRAGMA main.table_info(${table})`).all() as { name: string }[]).map(
+				(column) => column.name,
+			),
+		);
+	const blobColumns = [
+		"system_prompt",
+		"context_usage_snapshot_json",
+		"context_char_cache_json",
+	] as const;
+	const narratorColumns = columns("narrators");
+	const sideColumns = columns("narrator_context_blobs");
+	if (
+		!narratorColumns.has("id") ||
+		!sideColumns.has("narrator_id") ||
+		!blobColumns.every((column) => narratorColumns.has(column) && sideColumns.has(column))
+	)
+		return;
 	// The snapshot's tables come from `CREATE TABLE … AS SELECT` and have no indexes. A build-only
 	// index keeps this one join per narrator a seek instead of a scan; it is dropped again, so the
 	// archive's schema is unchanged.
