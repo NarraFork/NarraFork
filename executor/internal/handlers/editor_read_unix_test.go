@@ -35,7 +35,7 @@ func TestEditorReadFIFOIsNonblocking(t *testing.T) {
 	}
 	// Exercise the reused primitive's O_NONBLOCK path directly (the race after
 	// regular-file lstat reaches this same open). No FIFO writer is present.
-	f, _, err := h.openReadFile(map[string]any{"path": path, "expectedResolvedPath": path})
+	f, _, err := h.openReadFile(path, path)
 	if err == nil {
 		defer f.Close()
 		info, _ := f.Stat()

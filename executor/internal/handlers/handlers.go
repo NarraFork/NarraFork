@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/narrafork/executor/internal/protocol"
 	"github.com/narrafork/executor/internal/session"
 )
 
@@ -69,9 +70,10 @@ func (h *Handlers) ConnectionScoped() *Handlers {
 	return scoped
 }
 
-func requiredPathParam(params map[string]any, key string) (string, error) {
-	raw, ok := params[key].(string)
-	if !ok || raw == "" {
+// requiredPath checks the decoded path param named key: present (a value of the
+// wrong type decodes as "") and free of NUL bytes.
+func requiredPath(key, raw string) (string, error) {
+	if raw == "" {
 		return "", fmt.Errorf("missing %q parameter", key)
 	}
 	if strings.ContainsRune(raw, 0) {
@@ -80,63 +82,39 @@ func requiredPathParam(params map[string]any, key string) (string, error) {
 	return raw, nil
 }
 
-// guardedExistingPath validates a path that must already exist.
-func (h *Handlers) guardedExistingPath(params map[string]any, key string) (string, error) {
-	raw, err := requiredPathParam(params, key)
+// existingPath validates the decoded path param named key, which must already exist.
+func (h *Handlers) existingPath(key, raw string) (string, error) {
+	path, err := requiredPath(key, raw)
 	if err != nil {
 		return "", err
 	}
-	return h.guard.CheckExisting(raw)
+	return h.guard.CheckExisting(path)
 }
 
-// guardedCreatePath validates a path that may be created by the operation.
-func (h *Handlers) guardedCreatePath(params map[string]any, key string) (string, error) {
-	raw, err := requiredPathParam(params, key)
+// createPath validates the decoded path param named key, which the operation may create.
+func (h *Handlers) createPath(key, raw string) (string, error) {
+	path, err := requiredPath(key, raw)
 	if err != nil {
 		return "", err
 	}
-	return h.guard.CheckCreate(raw)
+	return h.guard.CheckCreate(path)
 }
 
-func stringParam(params map[string]any, key string) string {
-	if v, ok := params[key].(string); ok {
-		return v
+// decodeParams reads params into a generated params type; see protocol.DecodeParams.
+func decodeParams(params map[string]any, out any) protocol.Assigned {
+	assigned, err := protocol.DecodeParams(params, out)
+	if err != nil {
+		// Only a programming error (a non-struct target) gets here.
+		panic(err)
 	}
-	return ""
+	return assigned
 }
 
-func boolParam(params map[string]any, key string) bool {
-	if v, ok := params[key].(bool); ok {
-		return v
-	}
-	return false
-}
-
-// intParam reads a numeric param (JSON numbers decode to float64) with a default.
-func intParam(params map[string]any, key string, def int64) int64 {
-	switch v := params[key].(type) {
-	case float64:
-		return int64(v)
-	case int64:
-		return v
-	case int:
-		return int64(v)
-	default:
+// intOr reads an optional decoded integer, falling back to def when it was
+// absent or not a number.
+func intOr(v *int64, def int64) int64 {
+	if v == nil {
 		return def
 	}
-}
-
-// stringSliceParam reads a []string param (JSON arrays decode to []any).
-func stringSliceParam(params map[string]any, key string) []string {
-	raw, ok := params[key].([]any)
-	if !ok {
-		return nil
-	}
-	out := make([]string, 0, len(raw))
-	for _, v := range raw {
-		if s, ok := v.(string); ok {
-			out = append(out, s)
-		}
-	}
-	return out
+	return *v
 }

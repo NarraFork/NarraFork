@@ -24,7 +24,7 @@ type PTYOpenParams struct {
 }
 
 type PTYOpenResult struct {
-	ExitCode *int `json:"exitCode"`
+	ExitCode Nullable[int] `json:"exitCode"`
 }
 
 type PTYWriteParams struct {
