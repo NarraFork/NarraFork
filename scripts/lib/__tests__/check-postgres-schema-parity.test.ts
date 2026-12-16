@@ -523,7 +523,7 @@ describe("real schema parity", () => {
 		expect(validateCoverage(source, target)).toEqual([]);
 	});
 
-	test("covers 155 tables and 2009 columns", () => {
+	test("covers 155 tables and 2010 columns", () => {
 		expect(target.tables.length).toBe(155);
 		// 1714 SQLite-derived columns include disk_outcome and the two editor recovery columns,
 		// plus the three PG-only insert_seq identity columns.
@@ -589,8 +589,9 @@ describe("real schema parity", () => {
 		// Schema prep adds maintenance_jobs (4), narrators.deleted_at and
 		// narrator_tool_calls.output_cleared.
 		// The narrator blob split adds narrator_context_blobs (4); the old narrators columns stay
-		// (renamed legacy* in TypeScript only).
-		expect(target.tables.reduce((count, table) => count + table.columns.length, 0)).toBe(2009);
+		// (renamed legacy* in TypeScript only). The summary move adds
+		// narrator_context_blobs.context_summary.
+		expect(target.tables.reduce((count, table) => count + table.columns.length, 0)).toBe(2010);
 		expect(
 			target.tables
 				.find((table) => table.name === "user_recent_tabs")
