@@ -14,7 +14,11 @@ import { DISABLED_TOOLS_TRAIT_PREFIX, upsertEncodedTrait } from "../../lib/narra
 import { settings } from "../../lib/settings";
 import { handleLoadToolCommand, narratorService } from "../narrator-service";
 import { mcpToolMarker, parseMcpToolMarker } from "../tool-load-markers";
-import { changeLoadedToolGroup, getToolSearchCandidates } from "../tool-loading-service";
+import {
+	buildToolCatalogHint,
+	changeLoadedToolGroup,
+	getToolSearchCandidates,
+} from "../tool-loading-service";
 import { resetTraitLayerCaches } from "../trait-layer-service";
 import { captureWorkerRejection } from "./narrator-worker-fixture";
 
@@ -859,4 +863,16 @@ test("ToolSearch schemas appear on the next request in the same agent turn, then
 	expect(
 		(await db.query.narrators.findFirst({ where: eq(narrators.id, id) }))?.enabledTools,
 	).toEqual([selectedMarker]);
+});
+
+test("buildToolCatalogHint lists every ToolSearch-loadable group once per prompt", async () => {
+	const id = await fixture();
+	const hint = await buildToolCatalogHint({ narratorId: id, locale: "en" });
+	expect(hint).toContain("## Optional tool catalogue");
+	expect(hint).toContain(NAMES[0]);
+	expect(hint).toContain("TeamStatus");
+	// Load state never changes the text, so the prompt part stays stable across loads.
+	expect(await buildToolCatalogHint({ narratorId: id, locale: "en" })).toBe(hint);
+	const zh = await buildToolCatalogHint({ narratorId: id, locale: "zh-CN" });
+	expect(zh).toContain("可选工具目录");
 });

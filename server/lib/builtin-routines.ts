@@ -5,6 +5,8 @@
  * materialize a `SKILL.md` when enabled (see `routine-service`).
  */
 
+import type { ToolRoutineMode } from "../../shared/routine-modes";
+
 export interface BuiltinCommandDef {
 	name: string;
 	prompt: string;
@@ -49,6 +51,8 @@ export interface BuiltinRoutine {
 	 * Defaults to `false` when omitted — requires explicit toggle or `/load`.
 	 */
 	defaultEnabled?: boolean;
+	/** Mode an unconfigured routine gets; omitted means `manual` (or `resident` by defaultEnabled). */
+	defaultMode?: ToolRoutineMode;
 	command?: BuiltinCommandDef;
 	skill?: BuiltinSkillDef;
 	tool?: BuiltinToolDef;
@@ -290,6 +294,115 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 				"Outline edit — write the block outline with markdown outlines: add, replace, move, delete, check off tasks (needs the outline turned on)",
 			descriptionZh:
 				"大纲编辑 — 用 markdown 大纲写块大纲：新增、改写、移动、删除、勾选任务（需开启大纲）",
+		},
+	},
+	// Formerly core tools, discoverable through ToolSearch unless configured otherwise.
+	// They are declared in every request once loaded, and the system prompt lists them
+	// under "Optional tool catalogue".
+	{
+		id: "team_status",
+		type: "tool",
+		category: "tools",
+		defaultMode: "auto",
+		tool: {
+			toolName: "TeamStatus",
+			descriptionEn:
+				"Team status — list background agents and bash tasks, files subagents modified, send messages within the team",
+			descriptionZh: "团队状态 — 列出后台代理与 Bash 任务、子代理改动的文件，在团队内发消息",
+		},
+	},
+	{
+		id: "context_ask",
+		type: "tool",
+		category: "tools",
+		defaultMode: "auto",
+		tool: {
+			toolName: "ContextBrief",
+			descriptionEn:
+				"Asynchronously request a read-only context brief from an accessible session without waking it",
+			descriptionZh: "就可达会话的持久化上下文异步请求只读简报，不唤醒对方",
+		},
+	},
+	{
+		id: "request_permission_rule",
+		type: "tool",
+		category: "tools",
+		defaultMode: "auto",
+		tool: {
+			toolName: "RequestPermissionRule",
+			descriptionEn:
+				"Request a narrator-level directory or command allow/deny permission rule for this session",
+			descriptionZh: "为本会话申请叙述者级的目录/命令权限规则（允许或拒绝）",
+		},
+	},
+	{
+		id: "switch_working_directory",
+		type: "tool",
+		category: "tools",
+		defaultMode: "auto",
+		tool: {
+			toolName: "SwitchWorkingDirectory",
+			descriptionEn: "Switch this session's working directory (workspace revision + requestId)",
+			descriptionZh: "切换本会话的工作目录（需工作区修订号与 requestId）",
+		},
+	},
+	{
+		id: "remote_device",
+		type: "tool",
+		category: "tools",
+		defaultMode: "auto",
+		tool: {
+			toolName: "SwitchDevice",
+			toolNames: ["SwitchDevice", "TransferFile"],
+			descriptionEn:
+				"Remote execution devices — switch the session's default device, transfer files between the server and a remote device",
+			descriptionZh: "远程执行设备 — 切换会话默认设备，在本机与远程设备间传输文件",
+		},
+	},
+	{
+		id: "learning_guide",
+		type: "tool",
+		category: "tools",
+		defaultMode: "auto",
+		tool: {
+			toolName: "LearningGuide",
+			descriptionEn:
+				"Look up NarraFork's built-in learning docs (features, workflows, best practices)",
+			descriptionZh: "查阅 NarraFork 内置学习文档（功能、推荐工作流、最佳实践）",
+		},
+	},
+	{
+		id: "question_manage",
+		type: "tool",
+		category: "tools",
+		defaultMode: "auto",
+		tool: {
+			toolName: "Question",
+			descriptionEn:
+				"Manage your own persistent questions after compact — get, list, resolve, or withdraw them",
+			descriptionZh: "管理你自己的持久化提问 — 查看、列出、确认处理或撤回",
+		},
+	},
+	{
+		id: "stop",
+		type: "tool",
+		category: "tools",
+		defaultMode: "auto",
+		tool: {
+			toolName: "Stop",
+			descriptionEn: "Cancel a running background Bash task or agent owned by this session",
+			descriptionZh: "取消本会话拥有的后台 Bash 任务或代理",
+		},
+	},
+	{
+		id: "web_fetch",
+		type: "tool",
+		category: "tools",
+		defaultMode: "auto",
+		tool: {
+			toolName: "WebFetch",
+			descriptionEn: "Fetch a web page URL and extract its content as readable markdown",
+			descriptionZh: "抓取网页 URL 并把内容提取为可读 markdown",
 		},
 	},
 

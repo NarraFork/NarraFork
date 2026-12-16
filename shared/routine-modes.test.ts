@@ -55,6 +55,22 @@ describe("resolveToolRoutineMode — legacy compatibility", () => {
 		expect(resolveToolRoutineMode(defaultOn, { disabledRoutines: ["terminal"] })).toBe("manual");
 	});
 
+	test("a defaultMode routine is auto until a layer configures it", () => {
+		const autoByDefault = { id: "team_status", defaultMode: "auto" as const };
+		expect(resolveToolRoutineMode(autoByDefault, {})).toBe("auto");
+		expect(resolveToolRoutineMode(autoByDefault, undefined)).toBe("auto");
+		expect(resolveToolRoutineMode(autoByDefault, { toolModes: { team_status: "manual" } })).toBe(
+			"manual",
+		);
+		expect(
+			resolveEffectiveToolRoutineMode(
+				autoByDefault,
+				{},
+				{ toolModes: { team_status: "resident" } },
+			),
+		).toEqual({ mode: "resident", source: "project" });
+	});
+
 	test("an explicit toolModes entry wins over the legacy lists", () => {
 		// This combination is what a stale legacy writer leaves behind; the new
 		// field must be the authority or the UI would show a position the session

@@ -319,6 +319,29 @@ function localizedGroupDescription(group: LoadableToolGroup, locale: Locale): st
 	);
 }
 
+/**
+ * Prompt text listing every tool group ToolSearch can load right now, derived from the
+ * same candidate view ToolSearch searches so it never advertises an unreturnable group.
+ * Load state is deliberately not part of the text, keeping the prompt part stable.
+ */
+export async function buildToolCatalogHint(input: {
+	narratorId: string;
+	userId?: string | null;
+	locale: Locale;
+}): Promise<string> {
+	const candidates = await getToolSearchCandidates(input.narratorId, input.userId ?? null);
+	if (candidates.length === 0) return "";
+	const lines = candidates.map((group) => {
+		const description = localizedGroupDescription(group, input.locale).replace(/\s+/g, " ").trim();
+		return `- ${group.toolNames.join(", ")} — ${description}`;
+	});
+	const header =
+		input.locale === "zh-CN"
+			? "## 可选工具目录\n\n以下工具未在本次请求中声明；用 ToolSearch 按名称或能力搜索并加载，加载后的完整定义会在下一次请求中声明："
+			: "## Optional tool catalogue\n\nThese tools are not declared in this request; use ToolSearch with a name or capability to load a group, and its full definitions are declared on the next request:";
+	return [header, ...lines].join("\n");
+}
+
 export type ToolGroupChangeStatus =
 	| "loaded"
 	/** Loaded; the next request opens a new epoch to declare it (prompt cache discarded). */
