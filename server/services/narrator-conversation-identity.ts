@@ -1,3 +1,4 @@
+import type { SQL } from "bun";
 import { AppError, NotFoundError } from "../lib/errors";
 import {
 	type ContextQuery,
@@ -41,11 +42,11 @@ export function isConversationIdentityChanged(error: unknown): boolean {
  * On PostgreSQL the revision lives on another row (`narrator_runtime`) than the one the claim
  * updates. A READ COMMITTED UPDATE that waits for the narrator row re-reads only that row, so
  * the claim first takes the row lock (every model-history bump holds it until commit) and then
- * checks the revision in a fresh statement, inside one short transaction.
+ * checks the revision in a fresh statement, inside one short transaction (`postgresClaim`).
  */
 export function createConversationIdentityStore(
-	query: Pick<ContextQuery, "get" | "transaction">,
-	dialect: "sqlite" | "postgres" = "sqlite",
+	query: Pick<ContextQuery, "get">,
+	postgresClaim?: IdentityClaimTransaction,
 ) {
 	return {
 		async read(narratorId: string): Promise<ConversationIdentitySnapshot> {
@@ -73,16 +74,22 @@ export function createConversationIdentityStore(
 				expected.revision,
 				...(expected.conversationId === null ? [] : [expected.conversationId]),
 			];
-			if (dialect === "sqlite")
-				return (await query.get<{ id: string }>(statement, bindings)) !== null;
-			let claimed = false;
-			await query.transaction(async (tx) => {
+			if (!postgresClaim) return (await query.get<{ id: string }>(statement, bindings)) !== null;
+			return postgresClaim(async (tx) => {
 				await tx.get("SELECT id FROM narrators WHERE id = ? FOR NO KEY UPDATE", [narratorId]);
-				claimed = (await tx.get<{ id: string }>(statement, bindings)) !== null;
+				return (await tx.get<{ id: string }>(statement, bindings)) !== null;
 			});
-			return claimed;
 		},
 	};
+}
+
+/** Runs a PostgreSQL claim in one transaction on the networked driver (never SQLite). */
+export type IdentityClaimTransaction = (
+	claim: (tx: Pick<ContextQuery, "get">) => Promise<boolean>,
+) => Promise<boolean>;
+
+export function postgresIdentityClaimTransaction(sql: SQL): IdentityClaimTransaction {
+	return (claim) => sql.begin((tx) => claim(postgresContextQuery(tx as unknown as SQL)));
 }
 
 /** Call only inside the narrator's mutation admission. A failed claim never changes
@@ -119,9 +126,10 @@ async function productionStore() {
 	const database = await import("../db");
 	if (database.activeDatabaseBackend === "postgres") {
 		if (!database.postgresRuntime) throw new AppError("PostgreSQL runtime is not connected", 503);
+		const sql = database.postgresRuntime.client.sql;
 		return createConversationIdentityStore(
-			postgresContextQuery(database.postgresRuntime.client.sql),
-			"postgres",
+			postgresContextQuery(sql),
+			postgresIdentityClaimTransaction(sql),
 		);
 	}
 	return createConversationIdentityStore(sqliteContextQuery(database.sqlite));
