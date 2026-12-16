@@ -8,12 +8,14 @@
  * block's phase follows its newest ledger attempt. v3: a state-only write (it moves
  * `state_revision`) neither counts nor queues a sync (§5.4). v4: a tombstoned holder
  * (`narrators.deleted_at`) is never bumped. v5: the compaction summary counts where readers see
- * it, its side row's value or else the legacy `narrators` column.
+ * it, its side row's value or else the legacy `narrators` column. v6: every bump lands on the
+ * narrow `narrator_runtime` row and never rewrites `narrators`.
  */
 
 import { beforeEach, describe, expect, test } from "bun:test";
 import { cleanDb, getTestDb } from "../../../tests/setup";
 import { writeNarratorContextBlobsNative } from "../narrator-context-blobs";
+import { modelHistoryRevisionSql } from "../narrator-runtime-counters";
 import { readSqliteModelHistorySignature } from "./model-history-revision";
 import {
 	MODEL_HISTORY_REVISION_CONTRACT,
@@ -71,7 +73,9 @@ function block(
 
 function revision(): number {
 	return (
-		sqlite.prepare("SELECT model_history_revision AS r FROM narrators WHERE id = 'n1'").get() as {
+		sqlite
+			.prepare(`SELECT ${modelHistoryRevisionSql("n")} AS r FROM narrators n WHERE n.id = 'n1'`)
+			.get() as {
 			r: number;
 		}
 	).r;
@@ -162,7 +166,9 @@ describe("model-history v2 triggers", () => {
 		const forkRevision = () =>
 			(
 				sqlite
-					.prepare("SELECT model_history_revision AS r FROM narrators WHERE id = 'fork'")
+					.prepare(
+						`SELECT ${modelHistoryRevisionSql("n")} AS r FROM narrators n WHERE n.id = 'fork'`,
+					)
 					.get() as { r: number }
 			).r;
 		const fork = forkRevision();
@@ -319,7 +325,9 @@ describe("model-history v2 triggers", () => {
 		const forkRevision = () =>
 			(
 				sqlite
-					.prepare("SELECT model_history_revision AS r FROM narrators WHERE id = 'fork'")
+					.prepare(
+						`SELECT ${modelHistoryRevisionSql("n")} AS r FROM narrators n WHERE n.id = 'fork'`,
+					)
 					.get() as { r: number }
 			).r;
 		const side = (sql: string) => () => sqlite.run(sql);
@@ -380,6 +388,35 @@ describe("model-history v2 triggers", () => {
 				side("UPDATE narrator_context_blobs SET context_summary = 'gone' WHERE narrator_id = 'n1'"),
 			),
 		).toBe(false);
+	});
+
+	test("v6: a bump writes the narrow runtime row, seeded from the legacy column, never narrators", () => {
+		sqlite.run("UPDATE narrators SET model_history_revision = 41 WHERE id = 'n1'");
+		const legacy = () =>
+			(
+				sqlite
+					.prepare("SELECT model_history_revision AS r FROM narrators WHERE id = 'n1'")
+					.get() as {
+					r: number;
+				}
+			).r;
+		const changes = () => (sqlite.prepare("SELECT total_changes() AS c").get() as { c: number }).c;
+		expect(revision()).toBe(41);
+		envelope("m1", 2, "assistant");
+		// The first bump creates the row above the seed; later ones count up from it.
+		expect(revision()).toBeGreaterThan(41);
+		const first = revision();
+		expect(bumps(() => block("b1", "m1"))).toBe(true);
+		expect(revision()).toBeGreaterThan(first);
+		expect(legacy()).toBe(41);
+		// A block bump is the block row, its envelope's body_revision and one runtime upsert.
+		const before = changes();
+		block("b2", "m1");
+		expect(changes() - before).toBe(3);
+		expect(legacy()).toBe(41);
+		sqlite.run("UPDATE narrators SET title = 'renamed' WHERE id = 'n1'");
+		expect(legacy()).toBe(41);
+		expect(readSqliteModelHistorySignature(sqlite, "n1").revision).toBe(String(revision()));
 	});
 
 	test("the installed contract is exactly the rendered trigger set", () => {

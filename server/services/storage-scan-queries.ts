@@ -170,6 +170,7 @@ export function getDatabaseStorageCategory(tableName: string): DatabaseStorageCa
 		[
 			"narrators",
 			"narrator_context_blobs",
+			"narrator_runtime",
 			"narrator_messages",
 			"narrator_blocks",
 			"narrator_block_assets",

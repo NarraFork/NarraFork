@@ -573,8 +573,11 @@ export const narrators = sqliteTable(
 		turnStartedAt: text("turn_started_at"),
 		/** Monotonically increasing counter bumped on every message add/delete/update */
 		messageVersion: integer("message_version").notNull().default(0),
-		/** Durable model-source invalidation, independent of display/WS versions and usage. */
-		modelHistoryRevision: integer("model_history_revision").notNull().default(0),
+		/**
+		 * LEGACY seed of the model-source revision, which now lives in `narrator_runtime` (model
+		 * history contract v6). Never written again; readers take the side row, else this value.
+		 */
+		legacyModelHistoryRevision: integer("model_history_revision").notNull().default(0),
 		/** Monotonically increasing counter bumped when the visible timeline structure changes. */
 		messageStructureVersion: integer("message_structure_version").notNull().default(0),
 		/**
@@ -1392,6 +1395,20 @@ export const narratorContextBlobs = sqliteTable("narrator_context_blobs", {
 		mode: "json",
 	}).$type<ContextCharCache>(),
 	contextSummary: text("context_summary"),
+});
+
+/**
+ * The narrow per-narrator counters, kept off the wide `narrators` row so the bumps that fire
+ * on every streamed block, tool result and appended message rewrite a few bytes instead of
+ * the whole session row. A row is created on the first bump (seeded from the legacy
+ * `narrators` column) and deleted with its narrator.
+ */
+export const narratorRuntime = sqliteTable("narrator_runtime", {
+	narratorId: text("narrator_id")
+		.primaryKey()
+		.references(() => narrators.id, { onDelete: "cascade" }),
+	/** Durable model-source invalidation, bumped by the model-history triggers (contract v6). */
+	modelHistoryRevision: integer("model_history_revision").notNull().default(0),
 });
 
 // === narrator_messages ===

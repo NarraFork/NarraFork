@@ -168,3 +168,21 @@ export function modelHistorySummarySnapshot(): ResourceMigrationSnapshot {
 	};
 	return snapshot;
 }
+
+/** The v6 contract's schema: the summary schema plus the narrow runtime-counter row. */
+export function modelHistoryRuntimeSnapshot(): ResourceMigrationSnapshot {
+	const snapshot = modelHistorySummarySnapshot();
+	snapshot.tables.narrator_runtime = {
+		columns: {
+			narrator_id: { name: "narrator_id", type: "text", primaryKey: true },
+			model_history_revision: {
+				name: "model_history_revision",
+				type: "integer",
+				notNull: true,
+				default: 0,
+			},
+		},
+		foreignKeys: {},
+	};
+	return snapshot;
+}
