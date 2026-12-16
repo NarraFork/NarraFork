@@ -55,7 +55,7 @@ anchors:
   - shared/editor-provider-contracts.ts
   - shared/editor-stream-codec.ts
 status: draft
-verified_at: 32897cb4706b1782a43e77f3a0deefc111ab323b
+verified_at: 6540fc6844ef3e1dfffe6d9d1833382535f33789
 ---
 # 编辑器文档
 

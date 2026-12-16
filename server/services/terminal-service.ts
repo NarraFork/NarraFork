@@ -10,8 +10,8 @@ import { AppError, NotFoundError, ValidationError } from "../lib/errors";
 import { eventBus } from "../lib/event-bus";
 import { hotSafe } from "../lib/hot-safe";
 import { generateId } from "../lib/id";
-import { localExecutorEndpointWithin } from "../lib/local-executor/availability";
 import { LOCAL_EXECUTOR_ENDPOINT_ID } from "../lib/local-executor/endpoint";
+import { localExecutorEndpointFor } from "../lib/local-executor/routes";
 import { logger } from "../lib/logger";
 import { envWithAmbientProxy } from "../lib/net/proxy-env";
 import { getHome, IS_WINDOWS } from "../lib/platform";
@@ -872,9 +872,7 @@ async function createTerminal(opts: CreateTerminalOptions) {
 	// executor (they outlive this process); without it, in a direct PTY (they don't).
 	const useRemote = !!deviceId;
 	const localEndpoint =
-		useRemote || opts.avoidLocalExecutor
-			? null
-			: await localExecutorEndpointWithin([SESSION_DURABLE_FEATURE]);
+		useRemote || opts.avoidLocalExecutor ? null : await localExecutorEndpointFor("terminal");
 	const sessionEndpoint = useRemote ? (durableRemote ? deviceId : null) : localEndpoint;
 	const executorSessionId = sessionEndpoint ? terminalSessionId(id) : null;
 

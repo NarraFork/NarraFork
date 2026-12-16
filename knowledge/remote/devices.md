@@ -5,7 +5,7 @@ summary: 设备注册与连接、设备上的执行器（executor）、文件传
 anchors:
   - server/services/device-service.ts
   - server/services/device-connection-service.ts
-  - server/services/device-remote-backend.ts
+  - server/services/executor-backend.ts
   - server/services/device-transfer-service.ts
   - server/services/device-transfer-task-store.ts
   - server/routes/devices.ts
@@ -98,7 +98,7 @@ keywords:
   - upgrade_in_place
   - 升级远端执行器
 status: draft
-verified_at: 616cdd43028a206b6ada4a4b70e9241b9b6dab74
+verified_at: 6540fc6844ef3e1dfffe6d9d1833382535f33789
 ---
 # 设备与远程执行
 
@@ -125,7 +125,7 @@ verified_at: 616cdd43028a206b6ada4a4b70e9241b9b6dab74
   - 磁盘记录（特性 `session.journal.disk.v1`，`internal/session/store.go`）：每个会话在 `<stateDir>/<设备名>-<注册哈希>/sessions/<id>/` 下有 `meta.json`（原子替换）和按序号命名、每段 ≤1 MiB 的输出分段，只保留最近 4 MiB；分段在切换时 fsync，不逐次 fsync。执行器启动时 `Manager.UseStore` 读回：已退出的照常可读，仍在运行的恢复为 `lost`（attach 先回放已记录输出，结果带 `lost: true`；读者位置超过记录末尾时直接结束），发现时间写回 `meta.json`；释放/TTL/`kill { release }` 删除目录。写盘失败不影响会话：之后不再记输出，但退出事实照记，`meta.json` 标 `outputIncomplete`，`info.storageError` 报告，恢复后 attach 结果带 `outputIncomplete`（读者位置超过记录末尾时直接返回保存的退出），NarraFork 显示"部分输出缺失"；启动时单个记录写不回不影响其他会话恢复。目录默认按平台约定（`config.DefaultStateDir`），`--state-dir` / `NARRAFORK_EXECUTOR_STATE_DIR` / `stateDir` 覆盖；子目录按注册（服务器地址、监听地址、设备名的哈希）区分，同账户下不同服务器的同名设备也互不恢复（`main.go:sessionStateDir`）；系统级 systemd 单元用 `StateDirectory=`，未配置 `stateDir` 时执行器用 `$STATE_DIRECTORY`（`executor-install-script.ts`、`deploy/narrafork-executor.service`）；不可用时只记日志、退回内存。状态目录由 `NewDiskStore` 加排他锁（`.lock`，`store_lock_unix.go`/`store_lock_windows.go`），同一目录只给一个执行器进程；第二个拿不到锁得到 `ErrStoreInUse`，在监听之前退出（`main.go:useSessionStore`），不会把第一个还在运行的会话标成 lost，也不会抢走它的监听；其他存储失败仍退回内存。本机执行器还能原地换程序并接管会话（`executor.reexec`，见[本地执行器](../executor/local-executor.md)）；会话进程按 pid 收割（先 `waitid(WNOWAIT)` 再 `wait4`），不经 `exec.Cmd.Wait`。
   - `session.open { kind: "exec" }`（特性 `session.exec.v1`，与上面同时声明）：不带终端的命令：默认用登录 shell 的 `-c` 运行 `command`；声明 `session.exec.exact.v1` 的执行器在带 `cmd` 时照这个 argv 运行、带 `exactEnv` 时环境只用 `env`（本机执行器由 NarraFork 算好 shell、参数与环境，`shell.go:commandEnvWith`）；stdout 和 stderr 写进同一个只有命令持有写端的管道，stdin 是 `/dev/null`（`session.write` 报错）；命令是新会话首进程（setsid），`session.kill` 直接 SIGKILL（Linux 杀整个会话，含换了进程组的子孙；其他 Unix 杀命令的进程组；不先发可被捕获的 SIGHUP，`killExecSession`）；`timeoutMs` 由执行器自己计时并停止命令，不论有没有人附着，并在退出结果（attach 结果与 `session.info`）里带 `timedOut: true`（`session_unix.go:startExecProcess`、`manager.go:DeadlineReporter`）。
   - `session.kill` 碰上还在启动（已占位、进程未起）的会话时不回 "session not found"，而是记下，进程一起来就停（带 `release` 时随后释放，`manager.go:Kill`/`Open`）。占位发生在任何可能阻塞的工作之前：工作目录（路径守卫、慢挂载）在占位之后、启动函数里才解析（`session.go:resolveSessionCwd`），解析失败照样报错并释放 ID，所以打开迟迟没回答时补发的停止不会被当成"不存在"丢掉。占位期间 `session.info` 和带 `reportStarting` 的重复 `session.open` 都回 "session is still starting"（`manager.go:ErrStarting`；不带它的重复 open 照旧回 "already exists"，供只认这个答复的旧版 NarraFork 接管并照常清理，`session.go:openReporting`），不是 "not found"：NarraFork 在恢复窗口内隔 200ms 再问（`remote-session.ts:isStillStarting`），进程起来后才接管，不会接管一个还没有进程的会话。停止比打开先到（打开还在路上，比如在随后断开的旧连接上、处理器还没占位）时，`session.kill` 照旧回 "session not found"（NarraFork 据此删掉停止记录），但给这个 ID 留墓碑：之后迟到的 `session.open` 回 "session was stopped before it started"（`manager.go:ErrStopped`），不启动进程；墓碑 10 分钟过期、最多 1024 个，满了挤掉最旧的，只记合法 ID，只在内存里（原地 exec 时正在进行的 open 本来就会被拒或随旧进程消失）。NarraFork 的会话 ID 从不复用（`nf-term-<新 terminalId>`、`nf-bash-<taskId>`），所以墓碑只会挡住那个被放弃的打开。
-- 远端后台 Bash 走执行器会话（设备同时声明 `session.durable.v1` 和 `session.exec.v1` 时，`device-remote-backend.ts:startBackgroundSession`；否则仍走随请求结束的 `exec.start`）。`exec.start` 的执行器期限由 `device-remote-backend.ts:remoteExecDeadlineMs` 按命令自己的预算算：前台用 Bash 工具能延长到的上限 24 小时（`ExecParams.timeoutMs`，运行中延长或转后台都在这个范围内），后台用 `backgroundSession.timeoutMs`，再加 `REMOTE_EXEC_DEADLINE_GRACE_MS`（5 秒），不低于 `devices.rpcTimeoutMs`（默认 120 秒）；不限时的后台命令取计时器能表示的最长期限（约 24.8 天）；没给预算的调用方仍用 `rpcTimeoutMs`。RPC 期限比执行器多 10 秒。真正的期限由 Bash 工具自己计时并结束命令，执行器的只是兜底，不能先于它触发。两边共用 `remote-session-exec.ts:startBackgroundExecSession`（绑定、打开、启动未知时写清理记录），本地后台命令在本机执行器上走同一条（端点 `local-executor`，见[执行后端](../agent/execution.md)）：
+- 远端后台 Bash 走执行器会话（设备同时声明 `session.durable.v1` 和 `session.exec.v1` 时，`executor-backend.ts:startBackgroundSession`；否则仍走随请求结束的 `exec.start`）。`exec.start` 的执行器期限由 `executor-backend.ts:remoteExecDeadlineMs` 按命令自己的预算算：前台用 Bash 工具能延长到的上限 24 小时（`ExecParams.timeoutMs`，运行中延长或转后台都在这个范围内），后台用 `backgroundSession.timeoutMs`，再加 `REMOTE_EXEC_DEADLINE_GRACE_MS`（5 秒），不低于 `devices.rpcTimeoutMs`（默认 120 秒）；不限时的后台命令取计时器能表示的最长期限（约 24.8 天）；没给预算的调用方仍用 `rpcTimeoutMs`。RPC 期限比执行器多 10 秒。真正的期限由 Bash 工具自己计时并结束命令，执行器的只是兜底，不能先于它触发。两边共用 `remote-session-exec.ts:startBackgroundExecSession`（绑定、打开、启动未知时写清理记录），本地后台命令在本机执行器上走同一条（端点 `local-executor`，见[执行后端](../agent/execution.md)）：
   - 会话 ID 固定为 `nf-bash-<taskId>`；打开前先把 `{deviceId, sessionId, timeoutMs, startedAt}` 写进 `background_tasks.executor_session_json`（`background-task-service.ts:bindExecutorSession`），打开的回复丢失或超时（`sendRpc` 超时报 `DeviceRpcTimeoutError`，执行器回的错误报 `DeviceRpcError`；超时撤销请求并不撤销执行器已开始的工作，所以和断线一样按"可能已启动"处理，`isUnansweredCall`）时**不重发**（执行器若中途重启，重发会把命令再跑一遍）：等设备回来用 `session.info` 对账，存在就接管，不存在就报"启动未确认"（`remote-session.ts:confirmExecOpen`）；除确定没启动（`isDefiniteRefusal`）外的启动失败都立即投递停止（`startBackgroundExecSession` → `stopExecutorSession`：先写记录再发 `session.kill { release }`，执行器还在启动这个会话时也会记下、进程一起来就停），不等下次重连。PTY 会话的打开超时同样按回复丢失重试，"already exists" 即接管；恢复窗口（`openTimeoutMs`）从第一次没得到回答时才开始算，重试的 RPC 超时以窗口剩余时间为限。
   - 句柄 `remote-session-exec.ts:RemoteSessionExecHandle` 复用 `terminal/remote-session.ts` 的续读（`onBytes` 原样交出字节）；断线只脱离，上线后从已读位置续读；缺口或会话丢失时 `outputIncomplete()` 为真，并在输出里写一行提示。
   - 停止与释放都经共享的持久清理记录（`executor-session-cleanup.ts`，与远程终端共用 `executor_session_cleanups`；发送前看的是服务该会话的那条连接是否在线（`sessionEndpointOf`），一条送不出去不挡同批其他的；重试与对账只要设备自己或它的前任有一条连着就进行（`servingConnectionIds`），所以升级中只有前任连着时也能停掉它持有的会话；远程设备的前任连上或断开（`device:session_routes`）、本地前任上线时也重新对账）：`kill()` 先写记录再停止读取，不等设备确认，但 `session.kill` 要等 open 有了结果才发；自然结束时由 `monitorBackgroundBash` 在任务终态写入成功后调用 `afterTerminalCommitted()` 才释放。
@@ -141,7 +141,7 @@ verified_at: 616cdd43028a206b6ada4a4b70e9241b9b6dab74
 
 ## 从哪读起
 - `server/services/device-connection-service.ts`：连接、握手、`sendRpc`。
-- `server/services/device-remote-backend.ts`：把工具调用翻译成 RPC，经 `setRemoteBackendResolver` 接入 `lib/agent/execution/registry.ts`。
+- `server/services/executor-backend.ts`（`ExecutorBackend`，原 `device-remote-backend.ts` 的 `RemoteBackend`）：把工具调用翻译成 RPC，对任何执行器端点都一样；`device-connection-service.ts:executorBackendFor(端点 ID)` 按连接的 hello 造它，设备的经 `setExecutorBackendResolver` 接入 `lib/agent/execution/registry.ts`（本地执行器端点返回 null）。
 - `executor/internal/rpc`、`internal/handlers`：Go 侧分发与各方法实现；`executor/README.md` 是安装说明（线索，未逐条核实）。
 - `server/routes/devices.ts`：管理 API。
 - `server/lib/agent/tools/transfer-file.ts`：`TransferFile` 工具（可后台运行，重启后可恢复）；`transfer-progress.ts` 是进度与完成摘要的纯格式化；`server/lib/crc32c.ts` 与 Go 侧同一 CRC-32C 做分块校验。
@@ -149,7 +149,7 @@ verified_at: 616cdd43028a206b6ada4a4b70e9241b9b6dab74
 - `server/lib/device-url.ts:isSecureDirectDeviceUrl`：direct 模式的 `directUrl` 只接受 `wss:`，或回环 IP 字面量（127.x / ::1）的 `ws:`（`device-service.ts` 创建时检查）；`executor-install-ca.ts` 处理安装脚本带的 CA 证书（只读公钥证书路径）。
 
 ## 改它时
-- 改远端后台 Bash 的会话路径：`device-remote-backend.ts:startBackgroundSession`、`remote-session-exec.ts`、`bash.ts:monitorBackgroundBash` 的 `afterTerminalCommitted` 调用点、`background-task-service.ts:recoverExecutorSessionTask` 要一起看；测试 `services/__tests__/background-bash-executor-session.test.ts`、`terminal/remote-session.test.ts`、Go 侧 `session_exec_unix_test.go`。不变量：会话先绑定到任务行再打开；释放只发生在终态写入之后；停止意图先落库。
+- 改远端后台 Bash 的会话路径：`executor-backend.ts:startBackgroundSession`、`remote-session-exec.ts`、`bash.ts:monitorBackgroundBash` 的 `afterTerminalCommitted` 调用点、`background-task-service.ts:recoverExecutorSessionTask` 要一起看；测试 `services/__tests__/background-bash-executor-session.test.ts`、`terminal/remote-session.test.ts`、Go 侧 `session_exec_unix_test.go`。不变量：会话先绑定到任务行再打开；释放只发生在终态写入之后；停止意图先落库。
 - 改某个方法的参数或结果：只改 `shared/executor-protocol/` 里对应的模块（如 `session.ts`、`fs.ts`），跑 `bun run executor:protocol` 重新生成 Go，再改两侧用到新字段的代码；不要手改 `*_gen.go`。新加的字段默认可选（旧执行器/旧 NarraFork 不会发），新类型要登记进 `index.ts` 的模块列表，否则生成器报"registered but not in any module"。测试 `tests/scripts/generate-executor-protocol.test.ts`、`tests/scripts/executor-protocol-coverage.test.ts`、Go 侧 `internal/protocol/protocol_test.go`。
 - 加一个 RPC 方法：在 `shared/executor-protocol/` 对应模块的方法表里登记并重新生成，再改 Go 侧 `executor/internal/rpc`（用生成的 `protocol.Method…`）、`internal/handlers`；新能力要有 `features` 字符串并在服务端用 `deviceHasFeature` 门控，旧执行器才会得到 `DEVICE_EXECUTOR_UPGRADE_REQUIRED` 而不是直接失败（远程终端的 `pty.ready-stream.v1` 是例子，见 `terminal-service.ts`）。
 - 改握手或 HMAC 转写格式：`device-auth.ts` 与 Go 侧必须同时改，并升 `DEVICE_PROTOCOL_VERSION`；`server/services/__tests__/device-connection-auth.test.ts`、`device-rpc-lifecycle.test.ts` 会拦。

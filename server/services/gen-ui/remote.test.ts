@@ -26,8 +26,8 @@ mock.module("../device-connection-service", () => ({
 		return method === "fs.mkdirExclusive" ? { created } : {};
 	},
 }));
-const { RemoteBackend } = await import("../device-remote-backend");
-const backend = new RemoteBackend("remote-only", {
+const { ExecutorBackend } = await import("../executor-backend");
+const backend = new ExecutorBackend("remote-only", {
 	connectionGeneration: 42,
 	defaultCwd: "/work",
 	platform: { os: "linux", arch: "amd64" },

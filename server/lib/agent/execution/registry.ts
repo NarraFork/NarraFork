@@ -10,16 +10,16 @@ import type { ExecutionBackend } from "./backend";
 import { LOCAL_DEVICE_ID } from "./backend";
 import { localBackend } from "./local-backend";
 
-/** Factory for a remote backend, injected by the device layer in later phases. */
-export type RemoteBackendResolver = (deviceId: string) => ExecutionBackend | null;
+/** Factory for a device's executor backend, injected by the device layer. */
+export type ExecutorBackendResolver = (deviceId: string) => ExecutionBackend | null;
 
-let remoteResolver: RemoteBackendResolver | null = null;
+let remoteResolver: ExecutorBackendResolver | null = null;
 
 /**
- * Register the remote-backend resolver. Called once during server startup by
- * the device service (phase 2+). No-op wiring in phase 0/1.
+ * Register the resolver of device executor backends. Called once during server
+ * startup by the device connection service.
  */
-export function setRemoteBackendResolver(resolver: RemoteBackendResolver | null): void {
+export function setExecutorBackendResolver(resolver: ExecutorBackendResolver | null): void {
 	remoteResolver = resolver;
 }
 

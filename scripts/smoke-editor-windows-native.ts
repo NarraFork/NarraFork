@@ -38,7 +38,7 @@ await mkdir(workspace, { recursive: true });
 const canonical = await realpath(workspace),
 	target = join(canonical, "target.txt");
 const flavor = windows ? "windows" : "posix";
-// Direct native protocol adapter only. Full authenticated RemoteBackend + SQLite
+// Direct native protocol adapter only. Full authenticated ExecutorBackend + SQLite
 // persistence is independently covered by editor-document-remote-persistence.test.ts.
 const backend = {
 	kind: "remote",
