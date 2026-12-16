@@ -2116,9 +2116,9 @@ async function listSubmissionsForInbox(
  * bounced back with changes requested. Used by the personal-library list to badge each
  * card with its publish state without an extra request per card.
  *
- * One indexed query (idx_ks_submitter) on the caller's own submissions, bounded by LIMIT
- * and excluding the large proposedContent blob. No ACL gate is needed: these are the
- * caller's own submissions.
+ * One indexed query (idx_ks_submitter_author_read, which leads with submitter_user_id) on the
+ * caller's own submissions, bounded by LIMIT and excluding the large proposedContent blob. No
+ * ACL gate is needed: these are the caller's own submissions.
  */
 /**
  * Author-facing verdicts from the last 30 days.

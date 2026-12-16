@@ -22,7 +22,10 @@ import { gatewaySessionMappings, narratorMessages, projects, userPluginThemes } 
 type DbTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 export function releaseUserForeignKeys(tx: DbTransaction, userId: string): void {
-	// 四列都可空且已建索引，置空是 O(匹配行) 而不是全表扫描。
+	// 四列都可空，各有以该列开头的索引（idx_messages_created_by、idx_messages_edited_by、
+	// idx_projects_owner_user、idx_gsm_app_user），置空是 O(匹配行) 而不是全表扫描。
+	// 其余指向 users 的外键由 SQLite 的 ON DELETE 动作处理，它们的子列同样需要索引
+	// （如 file_change_operations.owner_user_id、file_attributions.user_id），见 schema.ts。
 	tx.update(narratorMessages)
 		.set({ createdBy: null })
 		.where(eq(narratorMessages.createdBy, userId))

@@ -191,7 +191,42 @@ function checkByName(name: string): DependencyInfo {
 	);
 }
 
-function checkAll(): DependencyCheckResult {
+/**
+ * A fully satisfied answer (every dependency and a package manager found) is kept
+ * for a minute: each probe runs `git --version` / `rg --version` and, on Windows,
+ * up to three `where` lookups synchronously. An answer with anything missing is
+ * never cached, so a check right after an install (here or in a terminal) is fresh.
+ */
+const CHECK_CACHE_TTL_MS = 60_000;
+
+/** Exposed for tests: the caching rule around a probe. */
+export function createCachedDependencyCheck(
+	probe: () => DependencyCheckResult,
+	now: () => number = Date.now,
+	ttlMs = CHECK_CACHE_TTL_MS,
+) {
+	let cached: { result: DependencyCheckResult; expiresAt: number } | undefined;
+	return {
+		check(): DependencyCheckResult {
+			if (cached && cached.expiresAt > now()) return cached.result;
+			cached = undefined;
+			const result = probe();
+			if (result.packageManager && result.dependencies.every((dependency) => dependency.installed))
+				cached = { result, expiresAt: now() + ttlMs };
+			return result;
+		},
+		/** Drop the cached answer; an install must probe again. */
+		invalidate(): void {
+			cached = undefined;
+		},
+	};
+}
+
+const cachedDependencyCheck = createCachedDependencyCheck(() => probeAll());
+const checkAll = () => cachedDependencyCheck.check();
+const invalidateCheckCache = () => cachedDependencyCheck.invalidate();
+
+function probeAll(): DependencyCheckResult {
 	let deps = [checkGit(), checkRg()];
 	let pm = detectPackageManager();
 	// On Windows the inherited PATH may be stale — if any tool or the package
@@ -317,6 +352,7 @@ async function install(
 	}
 
 	const cmd = commands[pm];
+	invalidateCheckCache();
 
 	// Refuse before spawning rather than letting sudo fail with "no tty present
 	// and no askpass program specified". The command is genuinely unrunnable
@@ -348,6 +384,7 @@ async function install(
 		return { ok: false, error: output || `Install command failed: ${cmd}` };
 	}
 
+	invalidateCheckCache();
 	// Re-check the dependency after installation
 	const checkers: Record<string, () => DependencyInfo> = {
 		git: checkGit,
@@ -357,7 +394,7 @@ async function install(
 	return { ok: true, dependency: dep };
 }
 
-export const dependencyService = { checkAll, install };
+export const dependencyService = { checkAll, install, invalidateCheckCache };
 
 /** Exposed for tests: the command-shape half of the sudo gate. */
 export function commandUsesSudo(cmd: string): boolean {

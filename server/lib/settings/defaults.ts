@@ -133,6 +133,7 @@ export const DEFAULTS: NarraForkSettings = {
 		autoCompactKeepPairs: 2,
 		compactMaxRetries: DEFAULT_COMPACT_RETRY_LIMIT,
 		queueDuringCompaction: true,
+		compactUsePrimaryModel: false,
 		contextThresholds: cloneDefaultContextThresholds(),
 	},
 	workspace: {
@@ -848,6 +849,11 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 		desc: "叙述者正在进行上下文压缩时，新发送的用户消息是否排队等压缩完成后再执行。开启时消息进入队列（可编辑、可取消），压缩结束后自动开始该轮次；关闭时立即发送，与压缩并发。无论开关如何，用户都可以在发送菜单中选择插队立即执行。",
 		type: "boolean",
 		valid: "true / false，默认 true",
+	},
+	"agent.compactUsePrimaryModel": {
+		desc: "使用当前会话的主模型进行上下文压缩：通过复用主模型最近一次请求的 prompt 缓存前缀分叉生成摘要，在复用缓存的同时获得主模型的高质量压缩结果。不可复用时自动回退到摘要模型。叙述者可单独覆盖此默认值。",
+		type: "boolean",
+		valid: "true / false，默认 false",
 	},
 
 	// ── workspace ───────────────────────────────────────────────────────

@@ -99,11 +99,13 @@ import { ModelHistoryPreparation } from "../lib/model-history-preparation";
 import { getBlockedSkills, getDisabledToolSet } from "../lib/narrator-custom-traits";
 import {
 	addTrait,
+	askInPassingStickySessionSeed,
 	isKnowledgeStewardNarrator,
 	isPlanModeTrait,
 	isSubagentVariant,
 	parseSubstatus,
 	parseTraits,
+	promptCacheKeyFromTraits,
 	redactDraftTraits,
 } from "../lib/narrator-utils";
 import { normalizeLegacyPlanPreviousPermissionMode } from "../lib/permission-modes";
@@ -216,6 +218,7 @@ import { deliverInjection } from "./narrator-injection";
 import { isFirstUserTurn } from "./narrator-message-count";
 import { resolveNarratorProjectId as resolveSharedNarratorProjectId } from "./narrator-project";
 import { buildEffectiveSystemPrompt, taskSectionFor } from "./narrator-prompt";
+import { recoverNarratorPurge } from "./narrator-purge";
 import type { QuestionExecutionPrincipal } from "./narrator-question-service";
 import { getNarratorMessageRefsPort } from "./narrator-refs/store";
 import {
@@ -798,6 +801,9 @@ export async function executeQueuedNewCommand(
 					),
 					questionReflectionOverride: normalizeOptionalBooleanOverride(
 						sourceNarrator.questionReflectionOverride,
+					),
+					compactUsePrimaryModelOverride: normalizeOptionalBooleanOverride(
+						sourceNarrator.compactUsePrimaryModelOverride,
 					),
 					cwd: active.cwd,
 					ownerUserId,
@@ -3346,6 +3352,8 @@ export interface ContextManagementOptions {
 		contract: string;
 		parts: import("../../shared/prefix-context").PromptPart[];
 		compactMessageId?: string | null;
+		/** The compaction summary the prompt was rendered with (`null`: none). */
+		contextSummary?: string | null;
 	}>;
 	/** Compatibility path for callers not yet supplying named prompt parts. */
 	rebuildSystemPrompt?: (preparation?: ModelHistoryPreparation) => Promise<string | null>;
@@ -3476,7 +3484,15 @@ export function buildContextManagementHooks(opts: ContextManagementOptions): {
 							...(result.toolCandidates ? { toolCandidates: result.toolCandidates } : {}),
 						}
 					: {}),
-				...(systemPrompt !== undefined ? { systemPrompt } : {}),
+				...(systemPrompt !== undefined
+					? {
+							systemPrompt,
+							// Known only when the prompt came from the prefix builder.
+							...(prefixPrompt && prefixPrompt.contextSummary !== undefined
+								? { contextSummary: prefixPrompt.contextSummary }
+								: {}),
+						}
+					: {}),
 				...(adoptedIdentity ? { resetUpstreamSession: true } : {}),
 			};
 		} catch (error) {
@@ -6803,6 +6819,7 @@ function disposeInactiveNarratorSession(narratorId: string, active: ActiveNarrat
 export const TOOL_CALL_RERUN_RESET_FIELDS = {
 	status: "initializing" as const,
 	outputJson: null,
+	outputCleared: false,
 	outputChars: 0,
 	errorMessage: null,
 	permissionDenyMessage: null,
@@ -7084,6 +7101,8 @@ async function reExecuteDeniedToolCallUnlocked(
 						narrator.planReflectionAutoApproveOverride,
 					),
 					conversationId: active.conversationId,
+					promptCacheKey: promptCacheKeyFromTraits(narrator.traits),
+					stickySessionSeed: askInPassingStickySessionSeed(narrator),
 					beforeProviderRequest: async () => {
 						const { ensureConversationIdentityPersisted } = await import(
 							"./narrator-conversation-identity"
@@ -9156,6 +9175,7 @@ async function markInterruptedToolCallsForMessageUnlocked(
 			status: "fail",
 			errorMessage: "Narrator interrupted by user",
 			outputJson: getToolMessage("interruptedByUser", locale),
+			outputCleared: false,
 			outputChars: measureSerializedCharacters(getToolMessage("interruptedByUser", locale)),
 			completedAt: new Date().toISOString(),
 		})
@@ -9188,6 +9208,7 @@ async function cleanupOrphanedToolCallsUnlocked(narratorId: string, locale: Loca
 			status: "fail",
 			errorMessage: "Narrator interrupted by user",
 			outputJson: getToolMessage("interruptedByUser", locale),
+			outputCleared: false,
 			outputChars: measureSerializedCharacters(getToolMessage("interruptedByUser", locale)),
 			completedAt: new Date().toISOString(),
 		})
@@ -10267,6 +10288,7 @@ export async function recoverStaleToolCallsOnStartup(
 									status: "fail" as const,
 									errorMessage: restartMessage,
 									outputJson: getToolMessage("interruptedByServerRestart"),
+									outputCleared: false,
 									outputChars: measureSerializedCharacters(
 										getToolMessage("interruptedByServerRestart"),
 									),
@@ -10482,6 +10504,8 @@ export async function recoverOnStartup(
 		logger.info("Interrupted streaming blocks marked aborted on startup", {
 			count: interruptedBlocks,
 		});
+	// Deleted sessions whose history the previous process had not finished removing.
+	recoverNarratorPurge();
 	const interruptedTurns = recoverInterruptedTurns();
 	if (interruptedTurns)
 		logger.info("Runs cut off by the previous process marked interrupted", {

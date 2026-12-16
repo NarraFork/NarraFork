@@ -18,7 +18,7 @@ import {
 	projects,
 } from "@server/db/schema";
 import { decodeExecutionLogCursor } from "@server/lib/execution-log-cursor";
-import { clearedToolOutput } from "@shared/storage-retention";
+import { clearedToolOutput, isClearedToolOutput } from "@shared/storage-retention";
 import { cleanDb, getTestDb } from "../../tests/setup";
 import { ExecutionLogService } from "./execution-log-service";
 
@@ -97,6 +97,7 @@ function seedToolCalls(seeds: ToolCallSeed[]) {
 				executionStartedAt: seed.executionStartedAt ?? null,
 				inputJson: seed.inputJson ?? null,
 				outputJson: seed.outputJson ?? null,
+				outputCleared: isClearedToolOutput(seed.outputJson),
 				errorMessage: seed.errorMessage ?? null,
 				executionDeviceId: seed.executionDeviceId ?? null,
 				isFileHistoryCheckpoint: seed.isFileHistoryCheckpoint ?? false,

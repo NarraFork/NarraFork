@@ -27,6 +27,7 @@ export interface RuntimeSettings {
 		contextThresholds?: { standard: { compactStart: number }; large: { compactStart: number } };
 		autoCompactKeepPairs?: number;
 		queueDuringCompaction?: boolean;
+		compactUsePrimaryModel?: boolean;
 		behaviorFenceInterval?: number;
 		tasksReminderInterval?: number;
 		silentToolCallThreshold?: number;

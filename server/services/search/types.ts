@@ -27,7 +27,13 @@
  * porting decision.
  */
 
-import type { RecallOrigin, RecallRole, RecallSort } from "../../lib/recall-contract";
+import type {
+	RecallOrigin,
+	RecallRole,
+	RecallSender,
+	RecallSenderKind,
+	RecallSort,
+} from "../../lib/recall-contract";
 
 /** The user a search runs on behalf of. Never optional: an absent viewer used to mean
  *  "see everything", and a caller that simply forgot would silently reopen a leak. */
@@ -272,6 +278,8 @@ export interface RecallSearchQuery {
 	signal?: AbortSignal;
 	roles?: readonly RecallRole[];
 	origins?: readonly RecallOrigin[];
+	senderKinds?: readonly RecallSenderKind[];
+	senderIds?: readonly string[];
 	/** Defaults to relevance; without index ranks, relevance falls back to newest.
 	 * All modes break ties by message id ascending, index relevance first by newest. */
 	sort?: RecallSort;
@@ -455,9 +463,25 @@ export interface RecallMessageRow {
 	ownerNarratorId?: string;
 	role: string;
 	origin: string | null;
+	sender?: RecallSender;
+	seq?: number;
+	hitKind?: string;
+	toolUseId?: string;
+	toolName?: string;
 	createdAt: string;
 	snippet: string;
 }
+
+/**
+ * Recall's search rows. `scanTruncated` says a scoped search reached its examination bound
+ * (index candidates, or refs on the substring path), so matches beyond it were not seen;
+ * `unranked` says a relevance sort fell back to newest first because a term is too common
+ * index-wide to rank cheaply.
+ */
+export type RecallMessageResult = RecallMessageRow[] & {
+	scanTruncated?: boolean;
+	unranked?: boolean;
+};
 
 export interface KnowledgeSearchRow {
 	id: string;

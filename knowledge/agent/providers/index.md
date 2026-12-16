@@ -19,7 +19,7 @@ keywords:
   - modelProtocols
   - tutorial
 status: draft
-verified_at: 776dbf07e
+verified_at: a58f7f0c894d9f5a651529336afeee76f365b82e
 ---
 # 模型提供商
 

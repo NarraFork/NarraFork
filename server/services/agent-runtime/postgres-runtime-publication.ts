@@ -1551,6 +1551,7 @@ export function createPostgresRuntimePublication(
 						.update(narratorToolCalls)
 						.set({
 							outputJson: conclusion.output,
+							outputCleared: false,
 							outputChars: conclusion.output.length,
 							status: conclusion.status,
 							resultMessageId: conclusion.resultMessageId,

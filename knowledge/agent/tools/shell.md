@@ -25,6 +25,7 @@ anchors:
   - server/services/manual-background-task.ts
   - server/services/stop-task-policy.ts
   - server/services/terminal-watch-constants.ts
+  - server/services/context-brief-constants.ts
   - server/services/terminal-watch-service.ts
   - server/services/watch-service.ts
   - server/services/watch-restart.ts
@@ -50,7 +51,7 @@ keywords:
   - terminal watch
   - [watch]
 status: draft
-verified_at: fcbf4e8292f84b1dccc51e35317649af3e8f9bca
+verified_at: 3682bce78f1b2b7edd83f785e1b609942587910b
 ---
 # 命令与终端工具
 
@@ -86,6 +87,7 @@ verified_at: fcbf4e8292f84b1dccc51e35317649af3e8f9bca
   - terminal 文本观察：只在执行器会话终端上能续接。登记时 `saveDurableAnchor` 把起点（读取游标）交给缓冲（`BufferManager.setDurableAnchor`）并立刻落盘一次；之后每次快照都带上它，关停时 `release` 保留它。存的是匹配器在那次快照时的检查点（`WatchFrameMatcher.checkpoint`：起点在起点行文本里的偏移 `skip`，以及仍当作旧输出的出现次数 `excluded`），不存输入：echo 起点在回显被找到之前没有检查点，这段时间不落盘，所以不回显的输入（密码）不会进快照。重启后 `resumeExecutorSession` 取回快照里的起点（`takeRestoredAnchors` → `registerRestoredWatchAnchors`），在 Watch 挂接前把续读的输出整个暂存（`holdOutputWhile`）；`resumeTerminalWatch` 用 `claimRestoredWatchAnchor` 取到同一行、同一模式的起点，用检查点续上匹配器（`createWatchFrameMatcher(pattern, start, checkpoint)`），从起点那一行重扫——停机前打印但还没检查过的输出也算，起点前的旧文本和已消失又重现之外的旧出现不算——然后 `finishRestoredWatchAnchor` 放行暂存输出。暂存输出写回前先检查一次文本 Watch，之后每写回约 1000 行（`HELD_OUTPUT_CHECK_ROWS`）再检查一次，所以超过 scrollback 的续读也不会把匹配挤掉；续读里的缺口、执行器重启和退出照常由活着的 Watch 处理。没人认领的起点在全部终端 Watch 挂接完后由 `closeRestoredWatchAnchors` 丢弃（之后恢复的终端不再保留），最晚 `RESTORED_WATCH_CLAIM_TIMEOUT_MS`（60 秒）也会放行。没有存下起点（dtach 终端、登记后还没来得及落盘、登记后终端改过布局）时按 interrupted 结束。
   - 挂接复用原行 id 与精确句柄（`restoreTaskAlias`）；重复遗留行并入先挂接的观察时，只有持有活观察的那一行算挂接成功。
   - 挂接失败：行被标为失败并带 `TERMINAL_WATCH_RESTART_NOTICE`（只声称 Watch 没有停止目标，重启本身可能已停止）。
+- 没有续接的 running 后台 Bash 行（Watch 与已结算的服务之外）记为 failed、不重跑，输出是通用的「结果未知，命令未重跑」；命令前缀为 `[context-brief]` 的 ContextBrief 行改用 `CONTEXT_BRIEF_RESTART_NOTICE`（简报只读，目标没有变化，可再请求一次；`context-brief-constants.ts`）。SQLite 与 PG 两条恢复路径用同一段文本（`recoverStaleTaskPages`）。
 - Terminal（可选工具）：动作 `create` / `rename` / `read` / `write` / `list`。`read` 默认增量，只给上次读/写之后的新输出，`last_n_lines` 覆盖增量；`write` 的 `notify_on` 在发送前先建立 Watch 并排除输入回显。终端是不受逐行检查的 shell，是否可用由会话权限模式整体决定。Terminal 不做一次性命令。终端行的查找（按 id、再按名字先 running 后 exited）、访问检查、`list` 与 Watch 的状态读取都在读 Worker 上（`terminal.ts:resolveTerminalId`/`assertTerminalAccess`/`listTerminals`，`worker-required`、30s 超时），Worker 不可用时该动作失败。
 - Terminal 的输入转义：模型把回车写成字面 `\n`、控制键写成 `\x03`，`terminal-escapes.ts:processTerminalEscapes` 转成发给 PTY 的字节。
 - `tools/pipeline.ts` 的 `StartPipeline` / `ExtractPipeline`（可选工具）：开启后，后续可能很长的工具输出按短别名（p1、p2…）捕获，模型只收到 ≤100 字符预览；`ExtractPipeline` 用受限的类 shell 规则（`from`、`cat`、`grep`、`head`、`tail`、`sort`、`uniq`、`cut`）反复查询同一批捕获，连续若干次未使用的工具调用后捕获自动清除。规则引擎见 [Agent Loop](../loop.md) 的流水线一条。

@@ -9,7 +9,7 @@
  * Pinned to globalThis via hotSafe so hot reloads don't orphan live sockets.
  */
 import type { ServerWebSocket } from "bun";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, notInArray } from "drizzle-orm";
 import { db } from "../db";
 import { remoteDevices } from "../db/schema";
 import { readQuery, readQueryFirst } from "../db/worker-read";
@@ -143,6 +143,31 @@ export function getDeviceConnections(): Set<DeviceWS> {
 
 export function isDeviceOnline(deviceId: string): boolean {
 	return connections.has(deviceId);
+}
+
+/**
+ * How long a device that dropped counts as reconnecting. A NarraFork restart drops every
+ * device; they dial back on their own backoff, usually within seconds.
+ */
+export const DEVICE_RECONNECT_GRACE_MS = 120_000;
+
+/** deviceId → when it was last known connected (ms), kept across a restart via the device row. */
+const lastConnectedAt = hotSafe("narrafork:deviceLastConnectedAt", () => new Map<string, number>());
+
+/**
+ * Whether an offline device went away only moments ago (a restart, a network blip), so the
+ * tools that need it are not reported as gone while it dials back.
+ */
+export function isDeviceReconnecting(deviceId: string, now = Date.now()): boolean {
+	if (connections.has(deviceId)) return false;
+	const at = lastConnectedAt.get(deviceId);
+	return at !== undefined && now - at < DEVICE_RECONNECT_GRACE_MS;
+}
+
+/** Test seam: record when a device was last connected. */
+export function noteDeviceLastConnectedForTests(deviceId: string, at: number | undefined): void {
+	if (at === undefined) lastConnectedAt.delete(deviceId);
+	else lastConnectedAt.set(deviceId, at);
 }
 
 export function getConnectedDeviceHello(deviceId: string): DeviceHelloFrame | null {
@@ -859,6 +884,7 @@ function teardownConnection(deviceId: string, transport: DeviceTransport): void 
 	if (conn && conn.transport === transport) {
 		rejectConnectionPending(conn, new DeviceOfflineError(deviceId));
 		connections.delete(deviceId);
+		lastConnectedAt.set(deviceId, Date.now());
 		const predecessorOf = remotePredecessorDevice(deviceId);
 		if (predecessorOf !== null) {
 			// Its sessions are asked of the device again: held still (it comes
@@ -1933,11 +1959,34 @@ export function initDeviceConnectionService(): void {
 		void reconcileDirectDials();
 	});
 
-	// Reset stale online flags left over from a previous process.
-	void db
-		.update(remoteDevices)
-		.set({ status: "offline" })
-		.where(eq(remoteDevices.status, "online"))
+	// Reset stale online flags left over from a previous process. A device that was online
+	// then, or seen shortly before, is reconnecting rather than gone (`isDeviceReconnecting`).
+	const bootAt = Date.now();
+	void readQuery(
+		db.query.remoteDevices.findMany({
+			columns: { id: true, status: true, lastSeenAt: true },
+			where: isNull(remoteDevices.revokedAt),
+		}),
+	)
+		.then((rows) => {
+			for (const row of rows) {
+				if (connections.has(row.id) || lastConnectedAt.has(row.id)) continue;
+				const seen = row.status === "online" ? bootAt : Date.parse(row.lastSeenAt ?? "");
+				if (Number.isFinite(seen)) lastConnectedAt.set(row.id, seen);
+			}
+		})
+		.catch((error) =>
+			logger.warn("Device reconnect grace could not be seeded", { error: String(error) }),
+		)
+		.then(() => {
+			// A device that dialed in while the read ran is live; leave its row alone.
+			const live = [...connections.keys()];
+			const stale = eq(remoteDevices.status, "online");
+			return db
+				.update(remoteDevices)
+				.set({ status: "offline" })
+				.where(live.length ? and(stale, notInArray(remoteDevices.id, live)) : stale);
+		})
 		.then(() => {
 			// Start outbound dials for any direct-mode devices.
 			void reconcileDirectDials();

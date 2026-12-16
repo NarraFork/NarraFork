@@ -13,6 +13,9 @@ anchors:
   - server/websocket/git-workspace-ws.ts
   - server/services/git-workspace-attribution.test.ts
   - server/services/git-workspace-watch.test.ts
+  - server/services/git-workspace-watch-events.test.ts
+  - server/services/workspace-change-source.ts
+  - server/services/workspace-change-source.test.ts
   - server/services/git-workspace-access-scan.test.ts
   - frontend/lib/api/git.ts
   - frontend/lib/git-workspace-subscription.ts
@@ -36,7 +39,7 @@ keywords:
   - 改动归属
   - file_attributions
 status: draft
-verified_at: b32b605a7abe50dae70b50a19ac80a2e426214b3
+verified_at: 15ac8734e99e0dcdc8020dcc8510e4ae7b414d06
 ---
 # 工作区归属与监听
 
@@ -49,6 +52,7 @@ verified_at: b32b605a7abe50dae70b50a19ac80a2e426214b3
 - 非管理员还要过「相关项目」检查：路径祖先或其子孙登记为别人的项目时，必须对该项目有读权限，写权限取交集；被拒绝时目标被抹掉路径和键，只剩 `access_denied`（`redactDeniedTarget`）。`capabilities.write` 为假时写请求直接 403。
 - 改动归属：`collectGitAttributionScopes` 从 `file_attributions` 按设备和工作区路径前缀取候选 cwd（最多 64 个候选、32 个范围），逐个重新探测确认仍属同一工作树（预算 5s，探测结果缓存 30s、256 项），超限则 `truncated`。`redactGitModificationView` 把调用者读不了的叙述者替换为未知角色并去掉工具调用线索，而不是丢弃这些改动。
 - 监听池 `GitWorkspaceWatchPool` 按「设备:workspaceKey」去重，有订阅才探测，最多 128 项、并发探测 4。每 3s 取一次指纹（worktree/index/refs/head/stash）；本地用 `git status`、`rev-parse HEAD`、`stash list`、`diff --cached`，每条命令超时 5s、输出 128KB；输出超限或工作树含目录项时标记 uncertain，worktree 不确定时降到 30s 一次；旧版远程设备无 watch 能力时同样 ≥30s。失败按 2 的幂次退避，上限 60s。
+- 事件驱动（`workspace-change-source.ts`）：本机工作区在原生 watcher 开启（`NARRAFORK_ENABLE_NATIVE_WATCHER=1`，默认关）、根目录在可靠文件系统（Linux 排除 NFS/SMB/CIFS/FUSE/9p 等，Windows 排除 UNC）、`.git` 元数据的非递归 `fs.watch` 正常、且没有被跟踪文件落在 watcher 排除目录（`git ls-files` 检查 `DEFAULT_EXCLUDE_SEGMENTS`/后缀）时，3s 定时探测换成「文件或 `.git` 变化才探测，至少间隔原定时间隔，另有 60s 安全轮询」（`GitWorkspaceWatchPool` 的 `GitWatchChanges`、`eventDriven`）。事件 200ms 去抖、最长 1s 合批、单批超 256 路径记为 overflow；最多 32 个根。任一条件不满足或 watcher 失效（`liveChanged(false)`）就回到原轮询；远程设备与执行器工作区始终轮询。代价：未跟踪且落在排除目录里的新文件在事件模式下最多晚 60s 出现。
 - 指纹变化后：HEAD/refs 变化清发现缓存；失效 git 状态缓存并标脏，1s 节流后重取状态、行统计与状态分页，推送带 `revision` 的快照（文件最多 200 个、JSON 约 128KB，超出折半）；此外每 60s 强制复核一次。`git:workspace_invalidated` 事件（本服务写操作也会发）同样触发标脏。
 - 暂存列表元数据（SQLite/WAL）在每轮探测前先采样，变化发 `git:staging_lists_changed`；这条链路不依赖 git 命令成功（`probeGitWatch`）。细节见 [暂存与变更列表](staging.md)。
 - 推送走叙述者 WebSocket 的 git 订阅（`git-workspace-ws.ts`）：每个订阅先过上面的授权；socket 发送缓冲超过 256KB 就关闭连接（1013）要求重连，不静默丢消息。

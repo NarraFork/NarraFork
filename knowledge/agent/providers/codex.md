@@ -26,7 +26,7 @@ keywords:
   - 浏览器授权
   - codex-websocket
 status: draft
-verified_at: 96749df7295d2c36556034e42b1a4eb5c338be1e
+verified_at: a58f7f0c894d9f5a651529336afeee76f365b82e
 ---
 # Codex
 
@@ -36,7 +36,8 @@ Codex 是内置来源之一（`provider.ts` 的 codex 来源），适配器为 `
 - 配置：`useWebSocket` 缺省 true，`useWebSearch`、`useImageGeneration` 缺省 true，取自 `settings.codex`（`provider.ts` 的 codex 来源）。
 - 传输：WebSocket 传输在 `codex-websocket.ts`；`useWebSocket` 关闭时走 HTTP。
 - WebSocket 工具结果与 OpenAI Responses 共用 `expandResponsesToolResults`：先连续回答本批全部 `function_call`，再发送图片及来源标记，不维护另一套图片交错顺序（`codex-provider.ts`）。
-- 请求身份：稳定请求身份，`x-codex-window-id` 由会话 id 确定性派生，另带 `x-codex-installation-id`，不发 `turn_id`（`codex-request.ts`）。
+- WebSocket 续接判定（`previous_response_id`）比较逐项签名：每项签名是 `{"item":<项 JSON>}` 的 sha256，直接取请求体编码器的元素片段（`encode.items`），同一请求的帧编码复用这些片段；签名按项对象和片段文本做弱引用记忆，文本不同就重算（`codex-websocket.ts`）。
+- 请求身份：稳定请求身份，`x-codex-window-id` 由会话 id 确定性派生，另带 `x-codex-installation-id`，不发 `turn_id`（`codex-request.ts`）。`prompt_cache_key` 取 `ChatParams.promptCacheKey`，没有才用会话 id（`openai-provider.ts:requestPromptCacheKey`，HTTP、WebSocket、`codex-provider.ts` 三处一致）；顺便提问靠它借宿主的缓存键，会话身份头仍是自己的。
 - 错误归类与额度故障转移的外层重试错误 `CodexRebuildHistoryRetryError` 在 `codex-errors.ts`；换账号的选择在 [凭证池与存储](../credentials.md)。
 - 图片生成失败：错误形状在 `shared/codex-image-generation-error.ts`，服务端修复动作在 `services/codex-image-generation-fix.ts`。
 - 前端：`CodexSection` 是设置区块，浏览器授权的状态机在 `codex-browser-auth-state.ts`。

@@ -94,6 +94,17 @@ export interface NarratorAclRow {
 	aclRootNarratorId: string | null;
 	/** The narrator's project; see `resolveNarratorProjectId`. */
 	contextProjectId?: string | null;
+	/**
+	 * Set once the session is deleted (a tombstone the purge job finishes). A tombstoned row,
+	 * or a subagent whose root is tombstoned, is readable and writable by nobody, admins
+	 * included. Optional so a literal row can omit it; every column selection here carries it.
+	 */
+	deletedAt?: string | null;
+}
+
+/** Whether a row read with {@link NARRATOR_ACL_COLUMNS} (or wider) is a deleted session. */
+export function isTombstonedNarrator(row: { deletedAt?: string | null }): boolean {
+	return typeof row.deletedAt === "string";
 }
 
 /**
@@ -113,6 +124,7 @@ export const NARRATOR_ACL_COLUMNS = {
 	type: true,
 	aclRootNarratorId: true,
 	contextProjectId: true,
+	deletedAt: true,
 } as const;
 
 /** Bridge to the kernel's principal shape, which carries the role verbatim. */
@@ -317,10 +329,13 @@ export async function canReadNarrator(
 	readOptions?: ReadQueryOptions,
 ): Promise<boolean> {
 	readOptions?.signal?.throwIfAborted();
+	// A deleted session is gone for everyone, admins included. Its subagents are tombstoned
+	// with it, so the row's own column decides.
+	if (isTombstonedNarrator(row)) return false;
 	if (principal.isAdmin) return true;
 	// A subagent is judged entirely on its root; an undeterminable root denies.
 	const judged = await resolveJudgedRow(row, readOptions);
-	if (!judged) return false;
+	if (!judged || isTombstonedNarrator(judged)) return false;
 	return await readVerdict(judged, principal, singleFacts(judged, principal, readOptions));
 }
 
@@ -384,9 +399,10 @@ export async function canWriteNarrator(
 	readOptions?: ReadQueryOptions,
 ): Promise<boolean> {
 	readOptions?.signal?.throwIfAborted();
+	if (isTombstonedNarrator(row)) return false;
 	if (principal.isAdmin) return true;
 	const judged = await resolveJudgedRow(row, readOptions);
-	if (!judged) return false;
+	if (!judged || isTombstonedNarrator(judged)) return false;
 	return await writeVerdict(judged, principal, singleFacts(judged, principal, readOptions));
 }
 
@@ -427,7 +443,17 @@ export async function judgeNarratorAccessBatch(
 ): Promise<Map<string, { read: boolean; write: boolean }>> {
 	const verdicts = new Map<string, { read: boolean; write: boolean }>();
 	if (principals.length === 0) return verdicts;
+	if (isTombstonedNarrator(row)) {
+		for (const principal of principals)
+			verdicts.set(principal.userId, { read: false, write: false });
+		return verdicts;
+	}
 	const judged = await resolveJudgedRow(row);
+	if (judged && isTombstonedNarrator(judged)) {
+		for (const principal of principals)
+			verdicts.set(principal.userId, { read: false, write: false });
+		return verdicts;
+	}
 	if (!judged) {
 		for (const principal of principals)
 			verdicts.set(principal.userId, { read: principal.isAdmin, write: principal.isAdmin });
@@ -877,7 +903,8 @@ function judgedRowJoinSql(outer: string): string {
  * A Drizzle condition selecting the narrators this principal may read, for use in
  * list/aggregate queries.
  *
- * Returns `undefined` for admins, which composes with `and(...)` as "no extra
+ * For admins it is only the tombstone filter (`deleted_at is null`), or `undefined` when the
+ * caller's table carries no `deletedAt`; `undefined` composes with `and(...)` as "no extra
  * restriction" — callers must not treat that as "deny".
  *
  * One correlated `exists` rather than a join, so a narrator with several grants
@@ -893,10 +920,15 @@ function judgedRowJoinSql(outer: string): string {
  */
 export function narratorReadableWhere(
 	principal: NarratorPrincipal,
-	table: Record<"id" | "type" | "aclRootNarratorId", SQLWrapper> = narrators,
+	table: Record<"id" | "type" | "aclRootNarratorId", SQLWrapper> & {
+		deletedAt?: SQLWrapper;
+	} = narrators,
 ) {
-	if (principal.isAdmin) return undefined;
-	return sql`exists (
+	// A deleted session (tombstone) is in no list, an admin's included. A deleted session's
+	// subagents are tombstoned with it, so the row's own column decides.
+	const live = table.deletedAt ? sql`${table.deletedAt} is null` : undefined;
+	if (principal.isAdmin) return live;
+	const readable = sql`exists (
 		select 1 from narrators jn
 		where jn.id = case
 				when ${table.type} = 'subagent' then ${table.aclRootNarratorId}
@@ -904,6 +936,7 @@ export function narratorReadableWhere(
 			end
 			and ${bindPlaceholders(judgedReadableSql("jn"), principal.userId)}
 	)`;
+	return live ? sql`(${live} and ${readable})` : readable;
 }
 
 /**
@@ -921,13 +954,15 @@ export function narratorReadableSqlFragment(
 ): { sql: string } | null {
 	if (isAdmin) return null;
 	// Built from the same two helpers the Drizzle predicate uses, so the two surfaces
-	// cannot drift. Every `?` is the requesting user id; callers must bind exactly
+	// cannot drift. A tombstoned row, or one judged on a tombstoned root, is never readable.
+	// Every `?` is the requesting user id; callers must bind exactly
 	// `narratorReadableSqlParamCount()` of them (search derives the count from the text
 	// rather than hard-coding it, which keeps later parameters from shifting).
 	return {
 		sql: `EXISTS (
 			SELECT 1 FROM narrators jn
 			WHERE ${judgedRowJoinSql(narratorAlias)}
+				AND ${narratorAlias}.deleted_at IS NULL AND jn.deleted_at IS NULL
 				AND ${judgedReadableSql("jn")}
 		)`,
 	};

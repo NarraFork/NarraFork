@@ -11,17 +11,24 @@ import {
 let db: Database;
 beforeEach(() => {
 	db = new Database(":memory:");
-	db.run("CREATE TABLE narrators(id TEXT PRIMARY KEY,title TEXT,model TEXT)");
 	db.run(
-		"CREATE TABLE narrator_messages(id TEXT PRIMARY KEY,role TEXT,origin TEXT,origin_label TEXT,content_text TEXT,content_json TEXT,created_at TEXT,body_revision INTEGER,state_revision INTEGER,body_format INTEGER,body_rows_only INTEGER,body_bytes INTEGER)",
+		"CREATE TABLE narrators(id TEXT PRIMARY KEY,title TEXT,model TEXT,parent_narrator_id TEXT,fork_message_id TEXT)",
 	);
-	db.run("CREATE TABLE narrator_message_refs(narrator_id TEXT,message_id TEXT,seq INTEGER)");
+	db.run("CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT)");
 	db.run(
-		"CREATE TABLE narrator_tool_calls(id TEXT,tool_use_id TEXT,tool_name TEXT,status TEXT,input_json TEXT,message_id TEXT,narrator_id TEXT,created_at TEXT)",
+		"CREATE TABLE narrator_messages(id TEXT PRIMARY KEY,role TEXT,origin TEXT,origin_label TEXT,content_text TEXT,content_json TEXT,created_at TEXT,body_revision INTEGER,state_revision INTEGER,body_format INTEGER,body_rows_only INTEGER,body_bytes INTEGER,created_by TEXT,author_narrator_id TEXT,narrator_id TEXT)",
+	);
+	db.run(
+		"CREATE TABLE narrator_message_refs(narrator_id TEXT,message_id TEXT,seq INTEGER,is_compact INTEGER DEFAULT 0)",
+	);
+	db.run(
+		"CREATE TABLE narrator_tool_calls(id TEXT,tool_use_id TEXT,tool_name TEXT,status TEXT,input_json TEXT,message_id TEXT,narrator_id TEXT,created_at TEXT,output_json TEXT,input_chars INTEGER DEFAULT 0,output_chars INTEGER DEFAULT 0,resolved_file_path TEXT,canonical_file_path TEXT,duration_ms INTEGER,error_message TEXT)",
 	);
 	db.run("CREATE TABLE narrator_block_sync_queue(message_id TEXT)");
 	db.run("CREATE TABLE narrator_blocks(message_id TEXT,ordinal INTEGER,payload TEXT,state TEXT)");
-	db.run("INSERT INTO narrators VALUES ('n','Title','model'),('other','Other','model')");
+	db.run(
+		"INSERT INTO narrators(id,title,model) VALUES ('n','Title','model'),('other','Other','model')",
+	);
 	db.run("ALTER TABLE narrators ADD COLUMN refs_inherited_from TEXT");
 	db.run("ALTER TABLE narrators ADD COLUMN refs_backfill_cursor INTEGER");
 	db.run("ALTER TABLE narrator_message_refs ADD COLUMN segment_compact_id TEXT");
@@ -35,7 +42,7 @@ function message(
 	origin: string | null = "user",
 	blocks: unknown[] = [{ type: "text", text }],
 ) {
-	db.run("INSERT INTO narrator_messages VALUES (?,?,?,?,?,?,?,3,0,1,0,0)", [
+	db.run("INSERT INTO narrator_messages VALUES (?,?,?,?,?,?,?,3,0,1,0,0,NULL,NULL,'n')", [
 		id,
 		role,
 		origin,
@@ -94,7 +101,7 @@ test("tool summaries are opt-in and target owned, previews expose truncation and
 	message("m", 9, "text");
 	db.run("UPDATE narrator_messages SET content_text=?", [`hello\0${"写😄".repeat(300)}`]);
 	db.run(
-		"INSERT INTO narrator_tool_calls VALUES ('t','use','Read','success','{\"path\":\"/visible.txt\"}','m','n','2026'),('o','private','Read','success','{\"path\":\"/private.txt\"}','m','other','2026')",
+		"INSERT INTO narrator_tool_calls(id,tool_use_id,tool_name,status,input_json,message_id,narrator_id,created_at) VALUES ('t','use','Read','success','{\"path\":\"/visible.txt\"}','m','n','2026'),('o','private','Read','success','{\"path\":\"/private.txt\"}','m','other','2026')",
 	);
 	expect(conversation().tools).toEqual([]);
 	const page = conversation({ includeToolCalls: true });
@@ -104,7 +111,7 @@ test("tool summaries are opt-in and target owned, previews expose truncation and
 	expect(Array.from(page.rows[0].content_text ?? "")).toHaveLength(500);
 	expect(page.rows[0].content_text).toContain("hello\0写😄");
 	db.run(
-		"INSERT INTO narrator_tool_calls VALUES ('ask','ask-use','AskUserQuestion','success',?,'m','n','2026')",
+		"INSERT INTO narrator_tool_calls(id,tool_use_id,tool_name,status,input_json,message_id,narrator_id,created_at) VALUES ('ask','ask-use','AskUserQuestion','success',?,'m','n','2026')",
 		[JSON.stringify({ questions: [{ header: "选择方案", question: "x".repeat(20000) }] })],
 	);
 	expect(

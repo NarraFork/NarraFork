@@ -689,6 +689,7 @@ async function finalizeInterruptedRecoveryParent(
 				status: "fail",
 				errorMessage,
 				outputJson: getToolMessage("interruptedByUser", locale),
+				outputCleared: false,
 				outputChars: measureSerializedCharacters(getToolMessage("interruptedByUser", locale)),
 				completedAt: new Date().toISOString(),
 			})

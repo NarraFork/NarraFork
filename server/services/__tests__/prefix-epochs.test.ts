@@ -36,6 +36,7 @@ import { workspaceContextService } from "../workspace-context-service";
 // The normal test preload supplies an isolated on-disk SQLite database. Do not
 // replace the DB module: the history/snapshot workers must see the same database.
 const { narratorService } = await import("../narrator-service");
+const { drainNarratorPurge } = await import("../narrator-purge");
 const { loadContextUpdate, PrefixContextChangedError, reconcileEpoch } = await import(
 	"../narrator-epochs"
 );
@@ -453,6 +454,27 @@ describe("unified prefix epochs with real SQLite history", () => {
 		).toEqual(["Optional original"]);
 	});
 
+	test("a tool whose server is reconnecting is not reported unloaded", async () => {
+		const { narratorId, input } = await fixture();
+		const loaded = { ...input, current: [optionalTool.name] };
+		await reconcileEpoch(loaded);
+		const notices = async () =>
+			(await history(narratorId))
+				.map((message) => message.contentText ?? "")
+				.filter((text) => text.startsWith("tool_"));
+		const before = await notices();
+		// A restart dropped the server: the tool left the registry but is coming back.
+		const gone = { ...input, current: [] as string[], candidates: [baseTool] };
+		await reconcileEpoch({ ...gone, reconnecting: (name: string) => name === optionalTool.name });
+		expect(await notices()).toEqual(before);
+		// Back within the grace: nothing happened as far as the model is concerned.
+		await reconcileEpoch(loaded);
+		expect(await notices()).toEqual(before);
+		// Still gone once the grace is over: now the unload is real and reported.
+		await reconcileEpoch({ ...gone, reconnecting: () => false });
+		expect(await notices()).toEqual([...before, `tool_unloaded: ${optionalTool.name}`]);
+	});
+
 	test("model switches and successful compact establish new baselines and absorb updates", async () => {
 		const { narratorId, input } = await fixture();
 		const first = await reconcileEpoch(input);
@@ -667,6 +689,8 @@ describe("unified prefix epochs with real SQLite history", () => {
 			(await history(narratorId)).map((row) => row.id),
 		);
 		await narratorService.remove(narratorId);
+		// The delete tombstones; the purge job removes the rows.
+		await drainNarratorPurge();
 		const now = Date.now() + 2 * 24 * 60 * 60 * 1000;
 		for (let step = 0; ; step++) {
 			expect(step).toBeLessThan(1000);

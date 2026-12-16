@@ -954,7 +954,11 @@ export class CodexManager {
 
 	// ==================== Credential Selection ====================
 
-	async acquireContext(sessionKey?: string): Promise<CallContext> {
+	/**
+	 * @param seedSessionKey another session whose account to start from when `sessionKey` has
+	 * none yet (read only; see ChatParams.stickySessionSeed).
+	 */
+	async acquireContext(sessionKey?: string, seedSessionKey?: string): Promise<CallContext> {
 		this.reviveQuotaResetCredentials();
 		this.applyCachedQuotaStates();
 		this.pruneSessionAffinity();
@@ -962,7 +966,11 @@ export class CodexManager {
 		const triedIds = new Set<string>();
 		// Priority mode deliberately follows priority instead of session affinity.
 		const stickyEnabled = this.loadBalancingMode !== "priority" && !!sessionKey;
-		const stickyId = stickyEnabled && sessionKey ? this.sessionAffinity.get(sessionKey) : undefined;
+		const stickyId =
+			stickyEnabled && sessionKey
+				? (this.sessionAffinity.get(sessionKey) ??
+					(seedSessionKey ? this.sessionAffinity.get(seedSessionKey) : undefined))
+				: undefined;
 
 		while (triedIds.size < total) {
 			const entry = this.selectEntry(triedIds, stickyId);

@@ -9,6 +9,7 @@ import {
 	statSync,
 	writeFileSync,
 } from "node:fs";
+import { readFile, rm, stat } from "node:fs/promises";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import {
 	type BufferQueueMode,
@@ -172,10 +173,29 @@ async function rowByIdRuntime(id: string): Promise<RuntimeMailboxRow | undefined
 	if (port) return port.mailbox.getById(id);
 	return rowById(id);
 }
-/** Drop a staging directory that was never accepted into the mailbox (no ownership row exists). */
-function discardUnownedStaging(stagingId: string): void {
+/**
+ * Drop a staging directory that was never accepted into the mailbox (no ownership row exists).
+ * No transaction fences this removal, so the recursive delete runs off the event loop.
+ */
+async function discardUnownedStaging(stagingId: string): Promise<void> {
 	const path = stagingPath(stagingId);
-	if (ownedPath(path)) rmSync(path, { recursive: true, force: true });
+	if (ownedPath(path)) await rm(path, { recursive: true, force: true });
+}
+/** Ownership marker of a staging directory: missing, unreadable/oversized, or its rowId. */
+async function readStagingMarker(
+	marker: string,
+): Promise<{ kind: "missing" } | { kind: "invalid" } | { kind: "owner"; rowId: unknown }> {
+	const info = await stat(marker).catch((error: NodeJS.ErrnoException) => {
+		if (error.code === "ENOENT") return null;
+		throw error;
+	});
+	if (!info) return { kind: "missing" };
+	if (!ownedPath(marker) || info.size > 1024) return { kind: "invalid" };
+	try {
+		return { kind: "owner", rowId: JSON.parse(await readFile(marker, "utf8")).rowId };
+	} catch {
+		return { kind: "invalid" };
+	}
 }
 /** PG mirror of cleanupBufferedTextFiles: same ownership checks through the queue port. */
 async function cleanupStagingPg(port: RuntimeQueuePort, id: string): Promise<void> {
@@ -186,19 +206,15 @@ async function cleanupStagingPg(port: RuntimeQueuePort, id: string): Promise<voi
 	if (!stagingId) return;
 	const path = stagingPath(stagingId);
 	if (!ownedPath(path)) return;
-	const marker = join(path, STAGING_OWNER_FILE);
+	const marker = await readStagingMarker(join(path, STAGING_OWNER_FILE));
 	let ownerId: string | null = row?.id ?? stagingId;
 	let stagingPending = false;
-	if (!existsSync(marker) && (!row || row.kind !== "user_input")) return;
-	if (existsSync(marker)) {
-		if (!ownedPath(marker) || statSync(marker).size > 1024) return;
-		try {
-			const markerOwner = JSON.parse(readFileSync(marker, "utf8")).rowId;
-			if (markerOwner === null) stagingPending = true;
-			else ownerId = markerOwner ?? ownerId;
-		} catch {
-			return;
-		}
+	if (marker.kind === "missing" && (!row || row.kind !== "user_input")) return;
+	if (marker.kind === "invalid") return;
+	if (marker.kind === "owner") {
+		const markerOwner = marker.rowId;
+		if (markerOwner === null) stagingPending = true;
+		else ownerId = (markerOwner as string | undefined) ?? ownerId;
 		if (ownerId !== null && typeof ownerId !== "string") return;
 	}
 	// A null marker is the crash-safe pre-admission state. It is retained until the
@@ -206,7 +222,8 @@ async function cleanupStagingPg(port: RuntimeQueuePort, id: string): Promise<voi
 	if (stagingPending && !row) return;
 	const owner = ownerId ? await port.mailbox.getById(ownerId) : undefined;
 	if (owner && ["queued", "claimed", "failed"].includes(owner.state)) return;
-	rmSync(path, { recursive: true, force: true });
+	// The PG mailbox is the authority here and no SQLite transaction fences the delete.
+	await rm(path, { recursive: true, force: true });
 }
 
 async function resolveStagingOwner(
@@ -242,7 +259,7 @@ export async function reconcileBufferedStaging(
 ): Promise<"removed" | "owned" | "unknown"> {
 	const port = pgQueue();
 	if (!port) {
-		discardUnownedStaging(stagingId);
+		await discardUnownedStaging(stagingId);
 		return "removed";
 	}
 	for (let attempt = 0; attempt < STAGING_RECONCILE_ATTEMPTS; attempt++) {
@@ -262,7 +279,7 @@ export async function reconcileBufferedStaging(
 			}
 		}
 		if (resolution.kind === "absent") {
-			discardUnownedStaging(stagingId);
+			await discardUnownedStaging(stagingId);
 			return "removed";
 		}
 	}
@@ -1300,10 +1317,10 @@ export async function enqueueBufferedMessage(
 			}
 		}
 		if (result.status !== "accepted" && result.status !== "duplicate") {
-			discardUnownedStaging(stagingId);
+			await discardUnownedStaging(stagingId);
 			return { ok: false, bufferedAt: "", id: "", full: true };
 		}
-		if (result.status === "duplicate") discardUnownedStaging(stagingId);
+		if (result.status === "duplicate") await discardUnownedStaging(stagingId);
 		// Dispatch/dirty listeners cannot turn a committed acceptance into rejection.
 		if (result.status === "accepted" && communication) {
 			try {
@@ -1327,7 +1344,7 @@ export async function enqueueBufferedMessage(
 		};
 	} catch (error) {
 		if (!admissionStarted) {
-			discardUnownedStaging(stagingId);
+			await discardUnownedStaging(stagingId);
 		} else if (port) {
 			// The transaction may have rolled back, committed with a lost confirmation, or
 			// committed before the marker write failed. Reconcile against DB authority; an
@@ -1344,7 +1361,7 @@ export async function enqueueBufferedMessage(
 		} else {
 			// SQLite writes the marker inside the same transaction, so an admission error
 			// proves that no mailbox row committed.
-			discardUnownedStaging(stagingId);
+			await discardUnownedStaging(stagingId);
 		}
 		throw error;
 	}

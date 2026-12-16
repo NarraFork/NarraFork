@@ -24,6 +24,7 @@ import { executionPolicyEngine } from "../execution-policy/engine";
 import { executionPolicyRepository } from "../execution-policy/repository";
 import { materializeLegacyDelegations } from "../legacy-delegation-materializer";
 import { authorizeAgentControl } from "../narrator-control";
+import { drainNarratorPurge } from "../narrator-purge";
 import { setPolicySource, setRuntimeRegistration } from "../narrator-runtime-registration";
 import { narratorService } from "../narrator-service";
 import { resolveSubagentModelForRun } from "../subagent-model";
@@ -402,6 +403,8 @@ test("deleting a source removes its delegated children and keeps a survivor rest
 	await setPolicySource(survivor, source);
 	await setTraits(source, withRuntimePolicyTrait([], { version: 1, readOnly: true }));
 	await narratorService.remove(source);
+	// The delete tombstones; the purge job removes the rows.
+	await drainNarratorPurge();
 	const remaining = await db.query.narrators.findMany({
 		where: inArray(narrators.id, [source, child, survivor]),
 		columns: { id: true, policySourceNarratorId: true },
