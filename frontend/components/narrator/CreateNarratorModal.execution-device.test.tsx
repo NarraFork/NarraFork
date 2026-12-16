@@ -109,13 +109,15 @@ mock.module("@mantine/core", () => ({
 		data,
 		value,
 		onChange,
+		error,
 	}: {
 		label?: string;
 		data?: SelectOption[];
 		value?: string;
 		onChange?: (value: string | null) => void;
+		error?: string;
 	}) => (
-		<div data-select={label} data-value={value ?? ""}>
+		<div data-select={label} data-value={value ?? ""} data-error={error ?? ""}>
 			{(data ?? []).map((item) =>
 				item.value ? (
 					<button
@@ -428,7 +430,7 @@ test("favorites stay selectable on a remote device", () => {
 	expect(directoryField()?.getAttribute("data-value")).toBe("C:\\fav\\repo");
 });
 
-test("a project-scoped inherited device carries the source project into creation", () => {
+test("a project-scoped inherited device authorizes through deviceProjectId only", () => {
 	act(() => {
 		root.render(
 			<CreateNarratorModalBody
@@ -437,6 +439,7 @@ test("a project-scoped inherited device carries the source project into creation
 				initialDeviceId="win-box"
 				initialCwd={"C:\\srv\\app"}
 				sourceProjectId="proj-1"
+				sourceProjectCanWrite
 			/>,
 		);
 	});
@@ -444,7 +447,8 @@ test("a project-scoped inherited device carries the source project into creation
 	submit();
 	const payload = create.mock.calls[0]?.[0] as Record<string, unknown>;
 	expect(payload.deviceId).toBe("win-box");
-	expect(payload.contextProjectId).toBe("proj-1");
+	expect(payload.deviceProjectId).toBe("proj-1");
+	expect(payload.contextProjectId).toBeUndefined();
 });
 
 test("a global inherited device does not gain project membership", () => {
@@ -456,6 +460,7 @@ test("a global inherited device does not gain project membership", () => {
 				initialDeviceId="global-box"
 				initialCwd="/srv/global"
 				sourceProjectId="proj-1"
+				sourceProjectCanWrite
 			/>,
 		);
 	});
@@ -463,6 +468,45 @@ test("a global inherited device does not gain project membership", () => {
 	submit();
 	const payload = create.mock.calls[0]?.[0] as Record<string, unknown>;
 	expect(payload.deviceId).toBe("global-box");
+	expect(payload.deviceProjectId).toBeUndefined();
+	expect(payload.contextProjectId).toBeUndefined();
+});
+
+test("a read-only source project disables project devices until an explicit change", () => {
+	act(() => {
+		root.render(
+			<CreateNarratorModalBody
+				opened
+				onClose={() => {}}
+				initialDeviceId="win-box"
+				initialCwd={"C:\\srv\\app"}
+				sourceProjectId="proj-1"
+				sourceProjectCanWrite={false}
+			/>,
+		);
+	});
+	const select = container.querySelector("[data-select]");
+	expect(select?.getAttribute("data-error")).toBe("executionDeviceProjectReadOnlyHint");
+	const projectOption = container.querySelector(
+		'[data-device-option="win-box"]',
+	) as unknown as HTMLButtonElement;
+	expect(projectOption.disabled).toBe(true);
+	const globalOption = container.querySelector(
+		'[data-device-option="global-box"]',
+	) as unknown as HTMLButtonElement;
+	expect(globalOption.disabled).toBe(false);
+	const createButton = () =>
+		[...container.querySelectorAll("button")].find(
+			(element) => element.textContent === "createNarrator",
+		) as unknown as HTMLButtonElement;
+	expect(createButton().disabled).toBe(true);
+	pickDevice("global-box");
+	expect(container.querySelector("[data-select]")?.getAttribute("data-error")).toBe("");
+	expect(createButton().disabled).toBe(false);
+	submit();
+	const payload = create.mock.calls[0]?.[0] as Record<string, unknown>;
+	expect(payload.deviceId).toBe("global-box");
+	expect(payload.deviceProjectId).toBeUndefined();
 	expect(payload.contextProjectId).toBeUndefined();
 });
 

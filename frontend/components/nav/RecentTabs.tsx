@@ -113,7 +113,11 @@ import { createRecentTabHoverStore, type RecentTabHoverStore } from "./recent-ta
  * reload. Importers must reach the logic module directly.
  */
 import { recentTabMenuKey, useRecentTabMenuTarget } from "./recent-tab-menu-target";
-import { newSessionTargetFor, tabSessionDirectory } from "./recent-tab-new-session";
+import {
+	newSessionTargetFor,
+	type TabSessionDirectory,
+	tabSessionDirectory,
+} from "./recent-tab-new-session";
 import { activeTabRemoved, isBackgroundWorkSilencedStatus, isTabActive } from "./recent-tabs-logic";
 import { useRecentTabExternalDrop } from "./useRecentTabExternalDrop";
 import { useRecentTabsDrag } from "./useRecentTabsDrag";
@@ -675,6 +679,7 @@ function ScopedRecentTabList({
 		cwd?: string;
 		deviceId?: string;
 		projectId?: string;
+		projectCanWrite?: boolean;
 		folderId?: string;
 	} | null>(null);
 	const newNarratorTargetRef = useRef(newNarratorTarget);
@@ -901,7 +906,7 @@ function ScopedRecentTabList({
 	const resolveTabTarget = useCallback(
 		async (
 			tabOrNarratorId: RecentTab | string,
-		): Promise<{ cwd: string; deviceId: string } | null> => {
+		): Promise<(TabSessionDirectory & { projectCanWrite?: boolean }) | null> => {
 			try {
 				const narratorId =
 					typeof tabOrNarratorId === "string"
@@ -915,7 +920,22 @@ function ScopedRecentTabList({
 					staleTime: 0,
 					gcTime: PREFETCH_QUERY_GC_TIME_MS,
 				});
-				return tabSessionDirectory(narrator);
+				const directory = tabSessionDirectory(narrator);
+				if (!directory) return null;
+				if (!directory.projectId) return { ...directory, projectCanWrite: undefined };
+				const projectId = directory.projectId;
+				try {
+					const project = (await qc.fetchQuery({
+						queryKey: ["projects", projectId],
+						queryFn: () => api.getProject(projectId),
+						staleTime: 0,
+						gcTime: PREFETCH_QUERY_GC_TIME_MS,
+					})) as { canWrite?: unknown } | null;
+					return { ...directory, projectCanWrite: project?.canWrite === true };
+				} catch {
+					// Fail closed: a project-device choice needs proven write access.
+					return { ...directory, projectCanWrite: false };
+				}
 			} catch {
 				return null;
 			}
@@ -963,6 +983,7 @@ function ScopedRecentTabList({
 				cwd: source.cwd,
 				deviceId: source.deviceId,
 				projectId: source.projectId ?? undefined,
+				projectCanWrite: source.projectCanWrite,
 			};
 			newNarratorTargetRef.current = resolved;
 			setNewNarratorTarget(resolved);
@@ -1594,6 +1615,7 @@ function ScopedRecentTabList({
 							initialCwd={newNarratorTarget?.cwd}
 							initialDeviceId={newNarratorTarget?.deviceId}
 							sourceProjectId={newNarratorTarget?.projectId}
+							sourceProjectCanWrite={newNarratorTarget?.projectCanWrite}
 							// 从文件夹里新建时，弹窗要说清 git 身份跟的是这个文件夹。
 							gitIdentityFolderId={newNarratorTarget?.folderId}
 							onClose={closeNewNarratorHere}

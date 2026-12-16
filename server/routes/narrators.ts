@@ -2101,7 +2101,9 @@ narratorRoutes.post("/", async (c) => {
 	// tri-state override and "inherit" is resolved against the user's
 	// fastModeDefault on every turn, so changing that default also affects
 	// narrators created before the change.
-	const input = { ...parsed.data, model: normalizeAutoModelValueForSave(parsed.data.model) };
+	const { deviceProjectId: requestedDeviceProjectId, ...parsedInput } = parsed.data;
+	const input = { ...parsedInput, model: normalizeAutoModelValueForSave(parsedInput.model) };
+	const deviceProjectId = requestedDeviceProjectId?.trim() || null;
 
 	// For specialized kinds (e.g. knowledge steward), the service preinstalls tools and a
 	// system prompt. Pass the creator's admin status (server-trusted, never from the body)
@@ -2125,10 +2127,16 @@ narratorRoutes.post("/", async (c) => {
 		projectDir = project?.gitPath ?? undefined;
 		expectedProject = { id: input.contextProjectId, gitPath: project?.gitPath };
 	}
+	// A project-scoped device authorizes through its project, but a sidebar session
+	// bound to that device must not silently become project-visible: deviceProjectId
+	// only scopes the device lookup, while contextProjectId keeps project membership.
+	if (deviceProjectId && deviceProjectId !== input.contextProjectId) {
+		await requireProjectAccess(c, deviceProjectId, "write");
+	}
 	// The device comes first: it decides what the directory even means.
 	const deviceId = await resolveCreationDevice(
 		ownerUserId,
-		input.contextProjectId,
+		input.contextProjectId ?? deviceProjectId,
 		input.deviceId?.trim() || "local",
 	);
 	const resolvedCwd =

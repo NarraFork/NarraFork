@@ -113,10 +113,12 @@ export interface CreateNarratorModalProps {
 	 * Source session's effective project, for entry points that inherit a device.
 	 *
 	 * Used to list project-scoped devices and read their directories; submitted as
-	 * `contextProjectId` only when the chosen device is project-scoped, so a global
-	 * device created from the sidebar keeps its existing visibility default.
+	 * `deviceProjectId` only when the chosen device is project-scoped, so a session
+	 * created from the sidebar keeps its existing visibility default.
 	 */
 	sourceProjectId?: string;
+	/** Whether the source project allows creating on its project-scoped devices. */
+	sourceProjectCanWrite?: boolean;
 	/**
 	 * 侧栏文件夹 id：从这个文件夹里新建会话时传入。
 	 *
@@ -218,6 +220,7 @@ export function CreateNarratorModalBody({
 	initialDeviceId,
 	contextProjectId,
 	sourceProjectId,
+	sourceProjectCanWrite,
 	gitIdentityFolderId,
 	onTeamCreated,
 }: CreateNarratorModalProps) {
@@ -260,6 +263,21 @@ export function CreateNarratorModalBody({
 	);
 	const selectedDevice = remoteDevices.find((device) => device.id === deviceId);
 	const isRemoteDevice = deviceId !== LOCAL_DEVICE;
+	// A read-only source project cannot create sessions on its project-scoped devices.
+	// Keep the choices visible but disabled, and explain why the inherited device cannot
+	// be used instead of silently switching the session to another machine.
+	const sourceProjectReadOnly =
+		contextProjectId == null && sourceProjectId != null && sourceProjectCanWrite === false;
+	const remoteDeviceOptions = remoteDevices.map((device) => {
+		const disabled = sourceProjectReadOnly && device.scope === "project";
+		return {
+			...device,
+			disabled,
+			disabledReason: disabled ? t("executionDeviceProjectReadOnly") : undefined,
+		};
+	});
+	const projectDeviceBlocked =
+		sourceProjectReadOnly && isRemoteDevice && selectedDevice?.scope === "project";
 	const [selectedModel, setSelectedModel] = useState("");
 	// The switch starts as a placeholder for "follow agent.defaultStartInPlanMode".
 	// `startInPlanModeTouched` records an immediate user flip so a late-arriving
@@ -503,6 +521,7 @@ export function CreateNarratorModalBody({
 	};
 
 	const handleCreate = () => {
+		if (projectDeviceBlocked) return;
 		// Explicit boolean whenever the switch means something (user flipped it, or
 		// the instance default is showing on it). Omitting `false` would let the
 		// server's `input.startInPlanMode ?? defaultStartInPlanMode` re-impose the
@@ -511,16 +530,18 @@ export function CreateNarratorModalBody({
 			userTouched: startInPlanModeTouched,
 			settingsKnown: planModeSettingsKnown,
 		});
-		// A project-scoped device is authorized through the project; a global or local
-		// device keeps its existing creation defaults (no accidental project membership).
-		const createContextProjectId =
-			contextProjectId ??
-			(isRemoteDevice && selectedDevice?.scope === "project" ? sourceProjectId : undefined);
+		// A project-scoped device is authorized through its project, but that must not
+		// make a sidebar session project-visible: deviceProjectId scopes only the device.
+		const createDeviceProjectId =
+			!contextProjectId && isRemoteDevice && selectedDevice?.scope === "project"
+				? sourceProjectId
+				: undefined;
 		createNarrator.mutate(
 			{
 				...(cwd ? { cwd } : {}),
 				...(isRemoteDevice ? { deviceId } : {}),
-				...(createContextProjectId ? { contextProjectId: createContextProjectId } : {}),
+				...(contextProjectId ? { contextProjectId } : {}),
+				...(createDeviceProjectId ? { deviceProjectId: createDeviceProjectId } : {}),
 				model: selectedModel || FOLLOW_DEFAULT_MODEL,
 				...(sendPlanMode ? { startInPlanMode } : {}),
 				// 自定义标题留空时不传，服务端沿用「首条消息后自动命名」的原逻辑。
@@ -689,10 +710,11 @@ export function CreateNarratorModalBody({
 			<Select
 				label={t("executionDevice")}
 				description={t("executionDeviceHint")}
-				data={deviceSelectData(remoteDevices, {
+				data={deviceSelectData(remoteDeviceOptions, {
 					local: t("executionDeviceLocal"),
 					offline: t("executionDeviceOffline"),
 				})}
+				error={projectDeviceBlocked ? t("executionDeviceProjectReadOnlyHint") : undefined}
 				value={deviceId}
 				onChange={(value) => handleDeviceChange(value ?? LOCAL_DEVICE)}
 				allowDeselect={false}
@@ -996,6 +1018,7 @@ export function CreateNarratorModalBody({
 							loading={createNarrator.isPending}
 							disabled={
 								directoryRequired ||
+								projectDeviceBlocked ||
 								(makeNamed && handleLength(handle.trim()) < MIN_HANDLE_LENGTH) ||
 								(bot && !sessionTitle.trim())
 							}

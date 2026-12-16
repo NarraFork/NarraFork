@@ -1102,6 +1102,8 @@ export const narratorsApi = {
 	},
 	createNarrator: (data: {
 		contextProjectId?: string;
+		/** Project scope authorizing a project-scoped device without project membership. */
+		deviceProjectId?: string;
 		type?: string;
 		model?: string;
 		systemPrompt?: string;

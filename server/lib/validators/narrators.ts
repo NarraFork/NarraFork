@@ -86,6 +86,13 @@ export const createNarratorSchema = z.object({
 	/** 自定义会话标题；留空（或不传）时由首条消息自动命名。 */
 	title: z.string().trim().min(1).max(200).optional(),
 	contextProjectId: z.string().min(1).max(128).nullish(),
+	/**
+	 * Project whose scope authorizes a project-scoped execution device for this
+	 * creation. Unlike `contextProjectId`, it does not bind project membership or
+	 * change the narrator's default visibility (sidebar sessions keep being private
+	 * under "auto"); it only answers which project may use the chosen device.
+	 */
+	deviceProjectId: z.string().trim().min(1).max(128).nullish(),
 	type: z.enum(["primary"]).optional(),
 	model: z.string().optional(),
 	systemPrompt: z.string().max(10000).optional(),

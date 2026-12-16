@@ -35,6 +35,8 @@
 	"executionDeviceHint": "Machine this session's file and command tools run on by default",
 	"executionDeviceLocal": "Local (this server)",
 	"executionDeviceOffline": "offline",
+	"executionDeviceProjectReadOnly": "project read-only",
+	"executionDeviceProjectReadOnlyHint": "This project is read-only, so its project-scoped devices cannot create sessions. Choose another device.",
 	"workingDirectoryRemoteHint": "Absolute path on that device (a path on {{device}}, not on this server)",
 	"workingDirectoryRemoteRequired": "Enter a working directory on that device",
 	"browseRemoteDirectory": "Browse device",
