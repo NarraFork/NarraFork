@@ -48,7 +48,7 @@ keywords:
   - /admin/storage
   - invalidateStorageCache
 status: draft
-verified_at: 8c1a195dd8346d7c3c1cddf92a80303ec972b635
+verified_at: 77f53baecba034f8eaf904e904e591ab5332068d
 ---
 # 存储管理与清理
 
@@ -77,7 +77,7 @@ verified_at: 8c1a195dd8346d7c3c1cddf92a80303ec972b635
 - `server/services/database-cleanup-service.ts`：预览、执行、`vacuumDatabase`。
 - `server/services/storage-service.ts`：非数据库类别的扫描与缓存。
 - `server/db/backend/sqlite-maintenance.ts`：checkpoint / VACUUM 的 SQLite 实现。
-- 前端：`frontend/components/settings/StorageSection.tsx`（路由 `/settings/storage`、`/admin/storage`）、`StorageRetentionSection.tsx`（保留策略）、`BlockBackfillCard.tsx`；数据导入导出的卡片见 [数据导入导出](portability.md)。
+- 前端：`frontend/components/settings/StorageSection.tsx`（路由 `/settings/storage`、`/admin/storage`）、`StorageRetentionSection.tsx`（保留策略）、`TableRetentionSection.tsx`（后台清理窗口，见[只增表的保留清理](table-retention.md)）、`BlockBackfillCard.tsx`；数据导入导出的卡片见 [数据导入导出](portability.md)。
 - `server/services/storage-history-service.ts`、`storage-history-runtime.ts`、`storage-history-mutations.ts`：保留策略的作业、运行时与改写。
 
 ## 改它时
@@ -90,4 +90,4 @@ verified_at: 8c1a195dd8346d7c3c1cddf92a80303ec972b635
 ## 相关
 - [PostgreSQL 后端](postgres.md)：PG 下统计与 VACUUM 的行为。
 - [数据导入导出](portability.md)
-- [只增表的保留清理](table-retention.md)：系统表（审计、OAuth 凭证、运行记录、已删会话遗留行）的自动保留，不经这里的设置。
+- [只增表的保留清理](table-retention.md)：系统表（审计、OAuth 凭证、运行记录、已删会话遗留行）的自动保留，窗口是单独的 `settings.tableRetention`，不经这里的历史保留策略。

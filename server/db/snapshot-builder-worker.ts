@@ -101,6 +101,7 @@ function dropDeletedSessions(out: Database): void {
 		`DELETE FROM main.narrator_communication_peers WHERE endpoint_lo ${inDropped} OR endpoint_hi ${inDropped}`,
 		`DELETE FROM main.recent_tab_archive_marks WHERE narrator_id ${inDropped}`,
 		`DELETE FROM main.api_requests WHERE narrator_id ${inDropped}`,
+		`DELETE FROM main.narrator_context_blobs WHERE narrator_id ${inDropped}`,
 		`UPDATE main.api_requests SET message_id = NULL WHERE message_id ${inDroppedMessages}`,
 		`DELETE FROM main.narrators WHERE id ${inDropped}`,
 		`UPDATE main.narrators SET fork_message_id = NULL WHERE fork_message_id ${inDroppedMessages}`,
@@ -116,6 +117,51 @@ function dropDeletedSessions(out: Database): void {
 		out.run(statement);
 	out.run("DROP TABLE temp.dropped_messages");
 	out.run("DROP TABLE temp.dropped");
+}
+
+/**
+ * Copy each side row (`narrator_context_blobs`) back into the archive's legacy `narrators`
+ * columns, so an instance from before the split, which reads only those columns, still imports the
+ * system prompt and context caches. Only the snapshot changes, never the live database. A narrator
+ * with a side row takes its values as they are, NULL included; one without keeps its legacy
+ * values. A current importer prefers the side row and clears the legacy columns later.
+ */
+function fillLegacyContextBlobColumns(out: Database): void {
+	// Like the tombstone capture, tolerate a source without these columns (nothing to fill).
+	const columns = (table: string) =>
+		new Set(
+			(out.query(`PRAGMA main.table_info(${table})`).all() as { name: string }[]).map(
+				(column) => column.name,
+			),
+		);
+	const blobColumns = [
+		"system_prompt",
+		"context_usage_snapshot_json",
+		"context_char_cache_json",
+	] as const;
+	const narratorColumns = columns("narrators");
+	const sideColumns = columns("narrator_context_blobs");
+	if (
+		!narratorColumns.has("id") ||
+		!sideColumns.has("narrator_id") ||
+		!blobColumns.every((column) => narratorColumns.has(column) && sideColumns.has(column))
+	)
+		return;
+	// The snapshot's tables come from `CREATE TABLE … AS SELECT` and have no indexes. A build-only
+	// index keeps this one join per narrator a seek instead of a scan; it is dropped again, so the
+	// archive's schema is unchanged.
+	out.run("CREATE INDEX main.snapshot_build_context_blobs ON narrator_context_blobs (narrator_id)");
+	try {
+		out.run(
+			`UPDATE main.narrators SET
+				system_prompt = b.system_prompt,
+				context_usage_snapshot_json = b.context_usage_snapshot_json,
+				context_char_cache_json = b.context_char_cache_json
+			 FROM main.narrator_context_blobs AS b WHERE b.narrator_id = narrators.id`,
+		);
+	} finally {
+		out.run("DROP INDEX main.snapshot_build_context_blobs");
+	}
 }
 
 function build(): SnapshotBuildResult {
@@ -149,6 +195,9 @@ function build(): SnapshotBuildResult {
 				}
 			})();
 			out.transaction(() => dropDeletedSessions(out as Database))();
+			if (copied.includes("narrators") && copied.includes("narrator_context_blobs")) {
+				out.transaction(() => fillLegacyContextBlobColumns(out as Database))();
+			}
 			// Prefix snapshots now live in their own file next to the main database. The archive
 			// format is unchanged: they join the main database's (old, draining) rows in the same
 			// table. The old table's primary key skips rows present in both during the drain.

@@ -3,6 +3,8 @@ id: data.schema
 title: 表结构与 Drizzle
 summary: schema.ts、relations、主键与 ID 约定。
 anchors:
+  - server/services/narrator-context-blobs.ts
+  - server/services/narrator-context-blobs-backfill.ts
   - server/db/offline-connection.ts
   - server/db/schema.ts
   - server/db/relations.ts
@@ -30,7 +32,7 @@ keywords:
   - db 句柄
   - bun:sqlite
 status: draft
-verified_at: 8c1a195dd8346d7c3c1cddf92a80303ec972b635
+verified_at: 02ee0d3292db09543c92283d67c2420d6ea94f30
 ---
 # 表结构与 Drizzle
 
@@ -76,7 +78,8 @@ SQLite 表结构的唯一来源是 `server/db/schema.ts`（Drizzle `sqliteTable`
 - 新写 SQLite 专有 SQL（`json_extract`、`MATCH`、`INSERT OR REPLACE`、PRAGMA 等）时，`server/db/sqlite-dialect-inventory.guard.test.ts` 会报出未登记的文件和能力；要么移植，要么在其 `DIALECT_INVENTORY` 登记。
 - `tests/sqlite-template.ts:sqliteTemplateKey` 对 `drizzle/*.sql`、journal 和 `server/db/`、`server/db/backend/` 下非测试 `.ts` 取哈希来缓存测试库模板：改这些文件会自动重建模板，不需要手动清理。
 - 不能破：SQLite 事务回调必须同步——`bun:sqlite` 的 `transaction(fn)` 在 `fn` 返回（即第一个 `await`）时就提交，async 回调会让后续写入落在事务外（`transaction-atomicity-contract.test.ts` 的契约，类型检查拦不住，见上）；`openDatabase` 的 `busy_timeout=250`（见 CLAUDE.md 主线程规则）；写事务默认 IMMEDIATE（`immediate-transactions.test.ts` 用两个连接复现读后写竞态来守），以及测试进程拒绝打开真实 `~/.narrafork` 库。
-- `maintenance_jobs`：非块存储的一次性后台数据任务的游标（`job` 主键、`cursor`、`complete`）。本地维护状态，不进导出快照。目前只有 `tool_output_cleared`。
+- `maintenance_jobs`：非块存储的一次性后台数据任务的游标（`job` 主键、`cursor`、`complete`）。本地维护状态，不进导出快照。目前有 `tool_output_cleared` 和 `narrator_context_blobs`。
+- 叙述者的大字段（系统提示词、上下文用量快照、字符缓存）在侧表 `narrator_context_blobs`（`narrator_id` 主键，外键级联删除），不在宽表 `narrators` 上，免得每次计数/状态 UPDATE 都重写它们。`narrators` 上的同名旧列保留（删列会重建整表），TypeScript 名改为 `legacySystemPrompt` / `legacyContextUsageSnapshotJson` / `legacyContextCharCacheJson`，只有 `services/narrator-context-blobs.ts` 和它的后台迁移碰它们。读：有侧行就用侧行（哪怕是 NULL，按侧行是否存在做 CASE，不用 COALESCE），没有才回退旧列；对外的叙述者字段名与取值不变。关系查询（`db.query.narrators…`，含读 Worker）里 extras 的 `mapWith` 会被 Drizzle 重新别名时丢掉，JSON 字段要过 `decodeNarratorBlobJson`。写（调用方事务内）：先 `INSERT … SELECT … ON CONFLICT DO NOTHING` 用旧列值建侧行，再改给定字段，再把仍非空的旧列置 NULL。创建、分叉、子代理、提取、网关和 ModelTrace 建叙述者都在同一事务写侧行。SQLite 的存量由 `narrator-context-blobs-backfill.ts` 后台按 rowid 每片 32 行搬（每 tick 50ms，游标在 `maintenance_jobs`，导入旧归档后重置）；PostgreSQL 在迁移 0093 的自定义 SQL 里一次搬完。注意：搬完后旧版本程序只看得到空的旧列。
 
 ## 相关
 - [迁移](migrations.md)

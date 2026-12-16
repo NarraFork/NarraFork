@@ -17,6 +17,7 @@ const { applyImport, clearData, exportData, previewImport } = await import("../d
 const selection = { sessions: true, requests: false, providers: false };
 const sessionTables = [
 	"narrators",
+	"narrator_context_blobs",
 	"narrator_communication_nodes",
 	"narrator_communication_peers",
 	"agent_message_tasks",

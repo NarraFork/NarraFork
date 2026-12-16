@@ -19,7 +19,10 @@ beforeEach(() => {
 		id TEXT PRIMARY KEY, type TEXT DEFAULT 'primary', variant TEXT DEFAULT 'primary',
 		parent_narrator_id TEXT, runtime_registration_json TEXT, context_char_revision INTEGER DEFAULT 0, context_system_chars INTEGER DEFAULT 0,
 		context_summary_chars INTEGER DEFAULT 0, context_tools_chars INTEGER DEFAULT 0,
-		context_usage_snapshot_json TEXT);
+		context_usage_snapshot_json TEXT, system_prompt TEXT, context_char_cache_json TEXT);
+	 CREATE TABLE narrator_context_blobs (
+		narrator_id TEXT PRIMARY KEY REFERENCES narrators(id) ON DELETE CASCADE,
+		system_prompt TEXT, context_usage_snapshot_json TEXT, context_char_cache_json TEXT);
 	 CREATE TABLE narrator_message_refs (
 		narrator_id TEXT, message_id TEXT, seq INTEGER, is_compact INTEGER DEFAULT 0, segment_compact_id TEXT);
 	 CREATE INDEX refs_seq ON narrator_message_refs(narrator_id, seq);
@@ -165,13 +168,67 @@ test("provider classification is pinned without reading history", async () => {
 	expect((await service.get("n")).totalChars).toBe(30);
 });
 
+/** The stored snapshot as readers see it: the side row when present, else the legacy column. */
 function storedUsage(): string | null {
+	return (
+		database
+			.query(
+				`SELECT CASE WHEN b.narrator_id IS NOT NULL THEN b.context_usage_snapshot_json
+					ELSE n.context_usage_snapshot_json END AS json
+				FROM narrators n LEFT JOIN narrator_context_blobs b ON b.narrator_id = n.id
+				WHERE n.id = 'n'`,
+			)
+			.get() as { json: string | null }
+	).json;
+}
+
+function legacyUsage(): string | null {
 	return (
 		database
 			.query("SELECT context_usage_snapshot_json AS json FROM narrators WHERE id = 'n'")
 			.get() as { json: string | null }
 	).json;
 }
+
+const CLEAR_STORED_USAGE =
+	"UPDATE narrator_context_blobs SET context_usage_snapshot_json = NULL WHERE narrator_id = 'n'";
+
+test("an unsplit narrator's legacy snapshot is read, and the next write moves it to the side row", async () => {
+	const legacy = {
+		requestId: "legacy-request",
+		startedAt: "2026-10-01T00:00:00Z",
+		source: "usage",
+		percentage: 40,
+		contextWindow: 1000,
+		occupiedTokens: 400,
+		inputCharacters: null,
+		composition: null,
+	};
+	database.run(
+		"UPDATE narrators SET context_usage_snapshot_json = ?, system_prompt = 'p' WHERE id = 'n'",
+		[JSON.stringify(legacy)],
+	);
+	expect((await service.get("n")).usage?.requestId).toBe("legacy-request");
+	message("question", 1, [{ category: "user", chars: 8 }]);
+	await service.freezeForRequest(
+		"n",
+		{ totalChars: 100, systemChars: 3, toolsChars: 2 },
+		"request-legacy",
+		"2026-10-05T00:00:00Z",
+	);
+	await service.flushUsage("n");
+	expect(JSON.parse(storedUsage() ?? "null")).toMatchObject({ requestId: "request-legacy" });
+	expect(legacyUsage()).toBeNull();
+	// The prompt moved with it: the side row was seeded from every legacy column.
+	expect(
+		database
+			.query("SELECT system_prompt AS p FROM narrator_context_blobs WHERE narrator_id = 'n'")
+			.get(),
+	).toEqual({ p: "p" });
+	expect(database.query("SELECT system_prompt AS p FROM narrators WHERE id = 'n'").get()).toEqual({
+		p: null,
+	});
+});
 
 test("a request writes its usage snapshot once, at its end, and get reads the held one meanwhile", async () => {
 	message("question", 1, [{ category: "user", chars: 8 }]);
@@ -202,7 +259,7 @@ test("a request writes its usage snapshot once, at its end, and get reads the he
 		percentage: 13,
 	});
 	// Nothing is held after the end: the column is authoritative again.
-	database.run("UPDATE narrators SET context_usage_snapshot_json = NULL WHERE id = 'n'");
+	database.run(CLEAR_STORED_USAGE);
 	expect((await service.get("n")).usage).toBeNull();
 });
 
@@ -217,7 +274,7 @@ test("a run end writes what a request left held, once", async () => {
 	expect(storedUsage()).toBeNull();
 	await service.flushUsage("n");
 	expect(JSON.parse(storedUsage() ?? "null")).toMatchObject({ requestId: "request-5" });
-	database.run("UPDATE narrators SET context_usage_snapshot_json = NULL WHERE id = 'n'");
+	database.run(CLEAR_STORED_USAGE);
 	await service.flushUsage("n");
 	expect(storedUsage()).toBeNull();
 });

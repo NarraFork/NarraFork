@@ -1933,6 +1933,13 @@
       "when": 1797341269143,
       "tag": "0275_many_wolverine",
       "breakpoints": true
+    },
+    {
+      "idx": 276,
+      "version": "6",
+      "when": 1797353717117,
+      "tag": "0276_harsh_human_torch",
+      "breakpoints": true
     }
   ]
 }

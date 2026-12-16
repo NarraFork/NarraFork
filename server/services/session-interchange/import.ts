@@ -63,6 +63,7 @@ import { backgroundOccupancyStore } from "../background-occupancy-store";
 import { compileDelegationCeiling } from "../custom-subagent-service";
 import { publishCommunicationChanged } from "../narrator-communication/service";
 import { ensureCommunicationNodeTx } from "../narrator-communication/store";
+import { insertNarratorContextBlobsSync, type NarratorRecord } from "../narrator-context-blobs";
 import { bumpNarratorMessageVersion } from "../narrator-persistence";
 import { dbTransactionWithSeqFloor } from "../narrator-refs/seq-floor-tx";
 import { claimNextRefSeq } from "../narrator-refs/seq-store";
@@ -440,7 +441,7 @@ function importTitle(session: InterchangeSession, options: ImportSessionOptions)
 
 /** Insert the subagent narrator row directly: `createSubagent` requires a live, running Agent call. */
 function createImportedSubagent(input: {
-	parent: typeof narrators.$inferSelect;
+	parent: NarratorRecord;
 	originToolCallId: string;
 	historyToolUseId: string;
 	subagentType: string;
@@ -488,6 +489,7 @@ function createImportedSubagent(input: {
 				updatedAt: now,
 			})
 			.run();
+		insertNarratorContextBlobsSync(tx, id, {});
 		// A historical reference is not enough: only this import's own Agent call is a delegator.
 		const delegation = tx
 			.select({ id: narratorToolCalls.id })

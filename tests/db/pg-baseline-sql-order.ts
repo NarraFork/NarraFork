@@ -853,6 +853,12 @@ const REVIEWED_PROCEDURAL_STATEMENTS = new Map<string, string>([
 		"8f7c642f58974d15a0c707d4afd49504f84ee18ea952098a48ce08426847d6d4",
 		"seed model_history_revision_contracts",
 	],
+	// 0093_narrator-context-blobs.sql — copies the legacy narrator blob columns into the new
+	// side table (INSERT … SELECT … ON CONFLICT DO NOTHING). Data only; no relation or column.
+	[
+		"2845a04a607d7f059f435593d2138319df2b5869516e50685403905593dfe3cc",
+		"seed narrator_context_blobs",
+	],
 ]);
 
 /** The exact source text of one statement, as the allow-list digests were computed. */

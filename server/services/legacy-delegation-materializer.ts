@@ -37,6 +37,7 @@ import {
 import { compileDelegationCeiling } from "./custom-subagent-service";
 import { ensureLegacyCommunicationNodeTx } from "./narrator-communication/initialize";
 import { publishCommunicationChanged } from "./narrator-communication/service";
+import { narratorContextBlobExtras, writeNarratorContextBlobsSync } from "./narrator-context-blobs";
 
 const BATCH = 200;
 
@@ -119,11 +120,13 @@ async function materialize(row: LegacyRow): Promise<void> {
 		});
 		if (!row.policySourceNarratorId && parent) set.policySourceNarratorId = parent;
 	}
-	set.systemPrompt = basePrompt(row.systemPrompt);
+	const systemPrompt = basePrompt(row.systemPrompt);
 	if (!hasRuntimePolicyTrait(row.traits))
 		set.traits = withRuntimePolicyTrait(row.traits, await compileDelegationCeiling(template));
 	db.transaction((tx) => {
-		tx.update(narrators).set(set).where(eq(narrators.id, row.id)).run();
+		writeNarratorContextBlobsSync(tx, row.id, { systemPrompt });
+		if (Object.keys(set).length > 0)
+			tx.update(narrators).set(set).where(eq(narrators.id, row.id)).run();
 		ensureLegacyCommunicationNodeTx(tx, {
 			...row,
 			runtimeRegistrationJson: set.runtimeRegistrationJson ?? row.runtimeRegistrationJson,
@@ -154,8 +157,8 @@ export async function materializeLegacyDelegations(ids?: readonly string[]): Pro
 					originToolCallId: true,
 					runtimeRegistrationJson: true,
 					traits: true,
-					systemPrompt: true,
 				},
+				extras: (n) => ({ systemPrompt: narratorContextBlobExtras(n).systemPrompt }),
 				limit: BATCH,
 			});
 			for (const row of rows) {
