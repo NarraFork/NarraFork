@@ -41,14 +41,14 @@ keywords:
   - inlineFallback
   - Worker 隔离不可降级
 status: draft
-verified_at: d44b3e166c586b2a32257ffe95ae247cdb4bb889
+verified_at: eff14b3294dcfd1b8fab3ad818e1a50412a191f0
 ---
 # Worker 隔离
 
 重活（数据库读、目录扫描、编译、diff 等）交给 Worker 线程或子进程；任务一旦交给 Worker，Worker 出故障时任务失败，不会回到主线程重跑。
 
 ## 关键规则
-- 共享运行时 `server/lib/worker-runtime/`：`WorkerHandle` 管资源所有权，`close()` 幂等，成功关闭意味着真正观察到退出（`lifecycle.ts`）；`TaskQueue` 做有界准入（总数/字节/每键配额，`short`/`normal` 两类），队列满、超时、关闭分别以 `TASK_QUEUE_FULL/TIMEOUT/CLOSED` 拒绝（`queue.ts`）；`WorkerPool` 在队列之上做 Worker 复用（默认空闲 60 秒）、取消与耗时统计（`pool.ts`）；`retireIdle()` 只停空闲线程并等到真实退出，不关闭准入（测试用来清理复用的线程）。
+- 共享运行时 `server/lib/worker-runtime/`：`WorkerHandle` 管资源所有权，`close()` 幂等，成功关闭意味着真正观察到退出（`lifecycle.ts`）；`TaskQueue` 做有界准入（总数/字节/每键配额，`short`/`normal` 两类），队列满、超时、关闭分别以 `TASK_QUEUE_FULL/TIMEOUT/CLOSED` 拒绝（`queue.ts`）；`WorkerPool` 在队列之上做 Worker 复用（默认空闲 60 秒）、取消与耗时统计（`pool.ts`）；`retireIdle()` 只停空闲线程并等到真实退出，不关闭准入（测试用来清理复用的线程）。`retireAll()` 还把忙碌线程标为过期：空闲的立即停，忙碌的在任务结束后停、不再借出，准入照常（池跨热重载存活时，用它丢掉加载了旧代码的线程）。
 - 复用约定（`reuse: true` 的池）：只有干净完成的任务把线程还回池；适配器在任何错误、协议违规、取消或超时后把 `closed` 置真，`WorkerPool` 随即退役该线程并等待退出。空闲线程 `unref()`，运行时 `ref()`，不让空闲池拖住进程退出。按此复用的有：模型历史（空闲 60 秒）、编辑器文档任务、附件摘要、分享 HTML 预览、本地 glob、历史 Write 参数流（各 30 秒）。编辑器 `raw-seal`（借用 FD）仍用 `fresh` 独占线程；gen-ui 编译（隔离不可信输入）与 git 暂存列表仍为每任务一个线程。
 - 数据库域流（`composerDocument`、`toolDetailSnapshot`）经 `runTrackedPooledStreamTask` 借用 `pool` 画像的可复用读线程：所有帧 ACK 且快照已释放、终止回复的字节数与块数也和已收到的一致（`onResult` 在读线程结算前校验）才还回池；任何错误回复（含 `SQLITE_BUSY` 这类普通 SQLite 错误）、终止回复不符、取消或超时都退役该线程，`released` 只等待被退役线程的真实退出（`db-worker/pool.ts`、`worker-read.ts:consumeReadDomainTask`）。
 - 数据库读：`readQuery`（`server/db/worker-read.ts`）把 Drizzle 查询交给 `lib/db-worker/` 的只读池执行。注释与实现一致：任务派发之后失败就向上抛，不会在主连接上重跑同一查询。
