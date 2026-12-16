@@ -87,6 +87,7 @@
 	"submissionReceipt_unknown": "提交结果未知，原稿已保留。重试会先核对接收凭据，请勿重新发送重复消息。",
 	"submissionReceipt_expired": "去重期限已过，不会自动重试。请先核实接收状态，再明确发送一条新消息。",
 	"submissionReceipt_changed": "上一提交尚未确认，或已按旧稿接受；当前内容不同。请先核实上一提交，再次发送。",
+	"submissionReceipt_cause": "原因：{{cause}}",
 	"agentReference": {
 		"unknown": "子代理状态未知",
 		"unavailable": "子代理不存在或无权访问"
