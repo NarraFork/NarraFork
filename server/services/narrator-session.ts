@@ -3315,6 +3315,47 @@ export function hasTrailingInjectionRow(messages: readonly ContinuableTopLevelMe
 	return false;
 }
 
+/** Block types of host rows that report a change to the session's own context. */
+const CONTEXT_CHANGE_BLOCK_TYPES: ReadonlySet<string> = new Set([
+	"tool_loaded",
+	"tool_unloaded",
+	"context_update",
+]);
+
+/**
+ * A row that only reports a change to the session's own context: a tool loaded or unloaded, or
+ * a context update. The next request carries it, but it is nothing to answer: a session woken for
+ * it alone answers its own tool churn ("tools updated") with nothing new from anyone.
+ */
+function isContextChangeRow(msg: { role: string; contentJson?: unknown }): boolean {
+	if (msg.role !== "user" && msg.role !== "sys") return false;
+	const elements = Array.isArray(msg.contentJson) ? msg.contentJson : [];
+	let change = false;
+	for (const element of elements) {
+		const type =
+			element && typeof element === "object" ? (element as { type?: unknown }).type : undefined;
+		if (typeof type === "string" && CONTEXT_CHANGE_BLOCK_TYPES.has(type)) change = true;
+		else if (type !== "text") return false;
+	}
+	return change;
+}
+
+/**
+ * Whether the history ends on input the session has not answered yet: a `user` or `sys` row
+ * after its last reply. Host rows that are no turn (`isNonTurnHostMessage`) and context-change
+ * rows (`isContextChangeRow`) are looked past, so they alone never make a wake owe a turn.
+ */
+export function hasUnansweredTurnInput(messages: readonly ContinuableTopLevelMessage[]): boolean {
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const msg = messages[i];
+		if (!msg || msg.parentToolUseId) continue;
+		if (isNonTurnHostMessage(msg) || isContextChangeRow(msg)) continue;
+		if (msg.role === "sys" || msg.role === "user") return true;
+		if (msg.role === "assistant") return false;
+	}
+	return false;
+}
+
 // === Shared context management hooks ===
 
 export interface ContextManagementOptions {
@@ -3850,6 +3891,7 @@ async function feedMessageUnlocked(
 		/** Run relations for a recovered/continued run (see StartNarratorRunRequest). */
 		run?: Pick<
 			import("./agent-runtime/run").StartNarratorRunRequest,
+			| "entry"
 			| "resumeRunId"
 			| "recovered"
 			| "cancelSignal"
@@ -4155,8 +4197,12 @@ async function feedMessageUnlocked(
 						onRegistered: requestedRun.onRegistered,
 					}
 				: requestedRun;
+		const recoveredInput = !!(internalOptions?.run?.recovered || recoveryStart);
 		const terminal = runAgentLoop(active, input.text, input.images, {
 			...run,
+			entry:
+				requestedRun?.entry ??
+				(internalOptions?.bufferedId ? "queued_message" : recoveredInput ? "recovery" : "message"),
 			...(freshHumanInput ? { freshHumanInput: true } : {}),
 			...(scheduledTaskId ? { scheduledTaskId } : {}),
 			...(userId !== undefined ? { principal: userId } : {}),
@@ -5204,6 +5250,7 @@ export async function startSpecContinuationIfPossible(
 
 		await narratorService.updateStatus(narratorId, "working", { setTurnStart: true });
 		runAgentLoop(active, "", undefined, {
+			entry: "spec_continuation",
 			principal: userId,
 			initiatedBy: options.initiatedBy ?? (options.explicitStart !== false ? "person" : "system"),
 			...(options.preferTaskId ? { forTaskId: options.preferTaskId } : {}),
@@ -5870,8 +5917,18 @@ export async function startInjectionContinuationIfPossible(
 		active._ttftMs = undefined;
 		active._turnStartedAt = new Date().toISOString();
 
+		// The wake owes a turn only for something unread. Rows the history already ends on
+		// qualify; otherwise only input the run itself materializes from the inbox does, and a
+		// run that finds none stops before its model request. A wake whose rows another turn
+		// already answered (a delivery retried after a restart, a producer repeating itself)
+		// must not make the session answer nothing.
+		const unread = hasUnansweredTurnInput(
+			await narratorService.getModelHistorySinceLastCompact(narratorId),
+		);
 		await narratorService.updateStatus(narratorId, "working", { setTurnStart: true });
 		runAgentLoop(active, "", undefined, {
+			entry: executionPrincipal ? "question_answer" : "injection",
+			...(unread ? {} : { inboxWake: true }),
 			principal: executionPrincipal?.userId,
 			scheduledTaskId: scheduledAnswer?.origin?.taskId,
 			crossRecallRestricted: scheduledAnswer?.restricted,
@@ -5996,6 +6053,7 @@ export async function startParentInboundContinuationIfPossible(
 
 		await narratorService.updateStatus(narratorId, "working", { setTurnStart: true });
 		runAgentLoop(active, "", undefined, {
+			entry: "inbox_wake",
 			principal: principal.userId,
 			initiatedBy: "system",
 			inboxWake: true,
@@ -6421,6 +6479,7 @@ async function retryLastMessageUnlocked(
 	await narratorService.updateStatus(narratorId, "working", { setTurnStart: true });
 
 	runAgentLoop(active, prompt, imageRefs.length > 0 ? imageRefs : undefined, {
+		entry: "retry",
 		principal: userId === undefined && scheduled ? scheduled.userId : userId,
 		scheduledTaskId: scheduled?.scheduledTaskId,
 		crossRecallRestricted,
@@ -6556,6 +6615,7 @@ async function continueNarratorUnlocked(
 		/** Recovery: re-enter a persisted run (deadline kept) and whether it delivers. */
 		run?: Pick<
 			import("./agent-runtime/run").StartNarratorRunRequest,
+			| "entry"
 			| "resumeRunId"
 			| "recovered"
 			| "cancelSignal"
@@ -6596,6 +6656,7 @@ async function continueNarratorUnlocked(
 	// misreads a preceding tool-call turn as "nothing to replay" and degrades the
 	// continuation into a plain "continue" message that abandons its tool results.
 	const { tail: lastTopLevelMessage, danglingReasoningIds } = resolveContinuationTail(rawMsgs);
+	const continueEntry = run?.entry ?? (run?.recovered || recoveryStart ? "recovery" : "continue");
 	const shouldReplayToolResults = shouldReplayToolResultPacket(lastTopLevelMessage);
 	if (lastTopLevelMessage) {
 		const turn = await readRecallTurnScope(narratorId, lastTopLevelMessage.id);
@@ -6683,7 +6744,7 @@ async function continueNarratorUnlocked(
 				...(continueTiming.preserveTurnStart
 					? { preserveTurnStart: true, turnStartedAt: continueTiming.turnStartedAt }
 					: {}),
-				...(run ? { run } : {}),
+				run: { ...run, entry: continueEntry },
 			},
 		);
 		broadcastToNarrator(narratorId, {
@@ -6720,6 +6781,7 @@ async function continueNarratorUnlocked(
 	recoveryStart?.check();
 	const terminal = runAgentLoop(active, "", undefined, {
 		...run,
+		entry: continueEntry,
 		...(userId !== undefined ? { principal: userId } : {}),
 		recoveryStart,
 		// Continue or Resume a person asked for is theirs; the system resuming a run after a
@@ -7416,6 +7478,7 @@ async function reExecuteDeniedToolCallUnlocked(
 						return { ok: true, shouldContinue: true };
 					}
 					await continueNarrator(narratorId, locale, replyInUserLanguage, replayUserId, {
+						entry: "tool_reexecution",
 						scheduledTaskId: scheduledRun?.taskId,
 						crossRecallRestricted: sourceScope.restricted,
 					});
@@ -8411,6 +8474,7 @@ async function editAndRegenerateUnlocked(
 		projectFileReferenceText(effectivePrompt, selectedReferences),
 		imageRefs.length > 0 ? imageRefs : undefined,
 		{
+			entry: "edit",
 			principal: opts?.userId,
 			media: existingMedia.length > 0 ? existingMedia : undefined,
 			initiatedBy: "person",
