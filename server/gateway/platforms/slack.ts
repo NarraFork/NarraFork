@@ -6,7 +6,8 @@
  */
 
 import { logger } from "../../lib/logger";
-import { createProxyAgent, resolveProxyForUrl } from "../../lib/net/proxy";
+import { outboundFetch } from "../../lib/net/outbound-fetch";
+import { resolveProxyForUrl } from "../../lib/net/proxy";
 import { BaseAdapter } from "../base-adapter";
 import type { GatewayPlatform, InboundMessage, SendResult, SlackConfig } from "../types";
 
@@ -56,14 +57,14 @@ export class SlackAdapter extends BaseAdapter {
 			const { App } = await import("@slack/bolt");
 
 			// Route Slack web-api (REST) traffic through the resolved proxy (this
-			// platform's override, else the global policy). The agent covers every
+			// platform's override, else the global policy). One proxy covers every
 			// Slack host, so it is resolved against the platform's API endpoint;
 			// that keeps `settings.proxy.noProxyRules` effective for this channel
-			// (a matching rule yields no agent at all). NOTE: the `agent`
-			// reliably applies to REST calls (chat.postMessage etc.); Socket Mode's
-			// event WebSocket does NOT honour it — see the warning below.
+			// (a matching rule yields no proxy at all). Bolt 5 dropped the `agent`
+			// option, so the proxy goes in through the web client's `fetch`, which
+			// covers REST calls (chat.postMessage etc.); Socket Mode's event
+			// WebSocket does NOT use it — see the warning below.
 			const proxy = resolveProxyForUrl(SLACK_API_ENDPOINT, this.config.proxy);
-			const agent = await createProxyAgent(proxy);
 			if (proxy) {
 				logger.warn(
 					"[slack] Outbound proxy applies to REST (web-api) only; Socket Mode's event WebSocket is not proxied. In a locked-down network the bot may send but not receive events.",
@@ -73,7 +74,14 @@ export class SlackAdapter extends BaseAdapter {
 				token: this.config.botToken,
 				appToken: this.config.appToken,
 				socketMode: true,
-				...(agent ? { agent } : {}),
+				...(proxy
+					? {
+							clientOptions: {
+								fetch: (url: string | URL, init?: RequestInit) =>
+									outboundFetch(url, init, { proxyUrl: proxy }),
+							},
+						}
+					: {}),
 			}) as unknown as SlackAppLike;
 
 			// Listen for messages
