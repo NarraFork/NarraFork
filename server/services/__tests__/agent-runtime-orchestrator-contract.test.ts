@@ -33,6 +33,7 @@ import {
 	writeNarratorContextBlobsSync,
 } from "../narrator-context-blobs";
 import type { ExecuteLoopOptions, ExecuteLoopResult } from "../narrator-executor";
+import { messageVersionOf } from "../narrator-runtime-counters";
 import { narratorService } from "../narrator-service";
 import type { ActiveNarrator } from "../narrator-session-state";
 
@@ -1774,6 +1775,13 @@ describe("real shared orchestrator profile contract", () => {
 						.where(eq(narrators.id, h.session.narratorId))
 						.get();
 					expect(before?.contextSummaryChars).toBe(6);
+					const version = (id?: string) =>
+						db
+							.select({ v: messageVersionOf(narrators) })
+							.from(narrators)
+							.where(eq(narrators.id, id ?? ""))
+							.get()?.v;
+					const beforeVersion = version(before?.id);
 					expect(options.hooks?.onClearCompactSummary).toBeFunction();
 					await options.hooks?.onClearCompactSummary?.();
 					const after = db
@@ -1783,7 +1791,7 @@ describe("real shared orchestrator profile contract", () => {
 						.get();
 					expect(readNarratorContextBlobSync(db, h.session.narratorId)?.contextSummary).toBeNull();
 					expect(after?.contextSummaryChars).toBe(0);
-					expect(after?.messageVersion).toBe(before?.messageVersion);
+					expect(version(after?.id)).toBe(beforeVersion);
 					return finished;
 				},
 			]);

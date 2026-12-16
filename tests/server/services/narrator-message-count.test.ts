@@ -15,6 +15,7 @@ import {
 	narrators,
 	projects,
 } from "../../../server/db/schema";
+import { messageCountOf } from "../../../server/services/narrator-runtime-counters";
 import { cleanDb, getFileTestDb } from "../../setup";
 
 const { db, sqlite, dispose } = getFileTestDb();
@@ -115,7 +116,8 @@ const storedCount = async () =>
 	(
 		await db.query.narrators.findFirst({
 			where: (n, { eq }) => eq(n.id, "n1"),
-			columns: { messageCount: true },
+			columns: { id: true },
+			extras: (n) => ({ messageCount: messageCountOf(n).as("nrt_message_count") }),
 		})
 	)?.messageCount;
 

@@ -169,7 +169,7 @@ export async function handleWebhookRequest(c: Context): Promise<Response> {
 					status: "idle",
 					model: FOLLOW_DEFAULT_MODEL,
 					permissionMode: gwPermMode,
-					messageCount: 0,
+					legacyMessageCount: 0,
 					totalCostUsd: 0,
 					// webhook 无人值守路径同样显式关闭 priority，不跟随用户默认值。
 					fastModeOverride: "off",
@@ -186,7 +186,7 @@ export async function handleWebhookRequest(c: Context): Promise<Response> {
 					traits: ["standalone"],
 					// A new root session like any other: the outline's while it is switched on.
 					taskBackend: defaultTaskBackendForNewSession(),
-					messageVersion: 0,
+					legacyMessageVersion: 0,
 					// Access control: same reasoning as the IM gateway — the auto-resolved
 					// deployment user owns it, and the session stays readable to the team because
 					// a webhook bot is unattended infrastructure, not private work.

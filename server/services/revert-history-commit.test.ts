@@ -15,6 +15,7 @@ import type { RuntimeDb } from "./agent-runtime/mailbox-types";
 import { createFileChangeIdentity, fileChangeIdentityKey } from "./file-change-identity";
 import type { NarratorAclRow, NarratorPrincipal } from "./narrator-acl";
 import { reconcileQuestionHistoryInTransaction } from "./narrator-question-history";
+import { messageVersionSql, plus, runtimeCounterUpsertText } from "./narrator-runtime-counters";
 import {
 	closeRevertRewriteWorkers,
 	type PreparedRevertHistory,
@@ -154,7 +155,7 @@ function narrator(
 			id,
 			ownerUserId,
 			title: id,
-			messageVersion: 7,
+			legacyMessageVersion: 7,
 			apiConversationId: "upstream",
 			createdAt: time,
 			updatedAt: time,
@@ -236,8 +237,12 @@ function withTools(seq = 1, names = ["a", "b"], narratorId = "root") {
 	const tools = names.map((name) => tool(id, name, "Read", { narratorId }));
 	return { messageId: id, tools };
 }
+/** The message version lives on narrator_runtime (seeded from the legacy column). */
+function bumpVersion(id: string, by = 1) {
+	sqlite.query(runtimeCounterUpsertText([plus("message_version", by)])).run(id);
+}
 function version(id = "root") {
-	return scalar("SELECT message_version AS n FROM narrators WHERE id=?", id);
+	return scalar(`SELECT ${messageVersionSql("narrators")} AS n FROM narrators WHERE id=?`, id);
 }
 function body(id: string) {
 	return query<{ content_json: string }>(
@@ -1489,20 +1494,14 @@ describe("drift, ACL and capability/transaction boundaries", () => {
 		const target = withTools();
 		const fixedSelection = await select({ kind: "tool_calls", toolCallIds: [target.tools[0]] });
 		const unrelated = message(20, [{ type: "text", text: "unrelated" }]);
-		sqlite
-			.query(
-				"UPDATE narrators SET message_version=message_version+1,status='working' WHERE id='root'",
-			)
-			.run();
+		bumpVersion("root");
+		sqlite.query("UPDATE narrators SET status='working' WHERE id='root'").run();
 		let changedDuringPrepare = false;
 		onAuthorize = () => {
 			if (changedDuringPrepare) return;
 			changedDuringPrepare = true;
-			sqlite
-				.query(
-					"UPDATE narrators SET message_version=message_version+1,status='idle' WHERE id='root'",
-				)
-				.run();
+			bumpVersion("root");
+			sqlite.query("UPDATE narrators SET status='idle' WHERE id='root'").run();
 		};
 		apply(await service.prepare({ principal, fixedSelection }));
 		expect(body(unrelated)).toBeDefined();
@@ -1514,11 +1513,8 @@ describe("drift, ACL and capability/transaction boundaries", () => {
 		const target = withTools();
 		const fixedSelection = await select({ kind: "tool_calls", toolCallIds: [target.tools[0]] });
 		const mutation = mutateAfterRead(
-			(text) => text.includes("SELECT id,message_version,fork_message_id FROM narrators"),
-			() =>
-				sqlite
-					.query("UPDATE narrators SET message_version=message_version+1 WHERE id='root'")
-					.run(),
+			(text) => text.includes("n.fork_message_id FROM narrators n"),
+			() => bumpVersion("root"),
 		);
 		try {
 			const token = await service.prepare({ principal, fixedSelection });
@@ -1533,7 +1529,7 @@ describe("drift, ACL and capability/transaction boundaries", () => {
 	test("prepare-to-apply version CAS still rejects even unrelated semantic writes atomically", async () => {
 		const target = withTools();
 		const token = await prepare({ kind: "tool_calls", toolCallIds: [target.tools[0]] });
-		sqlite.query("UPDATE narrators SET message_version=message_version+1 WHERE id='root'").run();
+		bumpVersion("root");
 		expect(() => apply(token)).toThrow("Selected message history changed");
 		expect(body(target.messageId)).toBeDefined();
 		expect(count("narrator_tool_calls")).toBe(2);
@@ -2191,11 +2187,8 @@ describe("materialized Send recipient receipts", () => {
 		narrator("sender");
 		const send = materializeSend();
 		const token = await prepare();
-		sqlite
-			.query(
-				"UPDATE narrators SET title='renamed',message_version=message_version+5 WHERE id='sender'",
-			)
-			.run();
+		sqlite.query("UPDATE narrators SET title='renamed' WHERE id='sender'").run();
+		bumpVersion("sender", 5);
 		apply(token);
 		expect(receipt(send.id)?.receipt_disposition).toBe("recipient_deleted");
 		expect(version("sender")).toBe(13);
@@ -2943,7 +2936,8 @@ describe("bounded preparation and synchronous atomic commit", () => {
 		}
 		// 451 history checks + 32 fixed (owner,ref) recipient-receipt membership batches.
 		expect(checks).toBeLessThanOrEqual(483);
-		expect(mutations).toBe(2001);
+		// 1000 refs + 1000 messages + the narrator row + its narrator_runtime version bump.
+		expect(mutations).toBe(2002);
 		expect(directCounts).toBe(mutations);
 		expect(count("narrator_messages")).toBe(0);
 		expect(count("narrator_message_refs")).toBe(0);

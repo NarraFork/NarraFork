@@ -14,6 +14,7 @@ import { cleanDb, getTestDb } from "../../../tests/setup";
 import { openSchemaCopyAt } from "../../../tests/sqlite-schema-image";
 import * as relations from "../../db/relations";
 import * as schema from "../../db/schema";
+import { messageVersionSql } from "../narrator-runtime-counters";
 
 const directory = mkdtempSync(join(tmpdir(), "nf-history-mutation-test-"));
 const databasePath = join(directory, "history.sqlite");
@@ -510,7 +511,9 @@ describe("atomic storage history retention", () => {
 			"UPDATE narrators SET refs_inherited_from = 'shared', refs_backfill_cursor = ? WHERE id = 'lazy'",
 			[seq + 1],
 		);
-		const before = sqlite.query("SELECT id, message_version AS v FROM narrators").all() as Array<{
+		const before = sqlite
+			.query(`SELECT id, ${messageVersionSql("narrators")} AS v FROM narrators`)
+			.all() as Array<{
 			id: string;
 			v: number;
 		}>;
@@ -522,7 +525,7 @@ describe("atomic storage history retention", () => {
 		for (const row of before) {
 			const n = sqlite
 				.query(
-					"SELECT message_version AS v, api_conversation_id AS api FROM narrators WHERE id = ?",
+					`SELECT ${messageVersionSql("narrators")} AS v, api_conversation_id AS api FROM narrators WHERE id = ?`,
 				)
 				.get(row.id) as { v: number; api: null };
 			expect(n.v).toBeGreaterThan(row.v);

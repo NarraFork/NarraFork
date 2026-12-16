@@ -226,6 +226,7 @@ import {
 	ensureReplyContext,
 	syncActiveReplyContext,
 } from "./narrator-reply-context";
+import { bumpMessageVersionSync } from "./narrator-runtime-counters";
 import { enrichToolUseBlocks, narratorService, truncateToolIO } from "./narrator-service";
 import { generateQuickTitle, setProvisionalTitleFromUserMessage } from "./narrator-title";
 import { resolveContinueTurnTiming } from "./narrator-turn-timing";
@@ -9007,9 +9008,9 @@ async function cleanupPartialMessageUnlocked(partialId: string, narratorId: stri
 			tx.delete(narratorToolCalls).where(eq(narratorToolCalls.messageId, partialId)).run();
 			tx.delete(narratorMessageRefs).where(eq(narratorMessageRefs.messageId, partialId)).run();
 			tx.delete(narratorMessages).where(eq(narratorMessages.id, partialId)).run();
+			bumpMessageVersionSync(tx, narratorId);
 			tx.update(narrators)
 				.set({
-					messageVersion: sql`${narrators.messageVersion} + 1`,
 					messageStructureVersion: sql`${narrators.messageStructureVersion} + 1`,
 					updatedAt: new Date().toISOString(),
 				})

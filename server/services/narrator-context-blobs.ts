@@ -34,6 +34,7 @@ import { type AnyColumn, and, eq, inArray, isNotNull, or, type SQL, sql } from "
 import type { BaseSQLiteDatabase } from "drizzle-orm/sqlite-core";
 import { narratorContextBlobs, narrators } from "../db/schema";
 import type { ContextQuery } from "./context-composition-history";
+import { messageCountOf, messageVersionOf, nextSeqOf } from "./narrator-runtime-counters";
 
 export interface NarratorContextBlobs {
 	systemPrompt: string | null;
@@ -69,11 +70,38 @@ export type LegacyNarratorBlobKey =
 	| "legacyContextSummary";
 
 /**
- * A narrator as services and routes hand it on: the row without its legacy blob columns, with
- * the blobs under their historical names. The shape the API has always returned.
+ * The hot message counters, which live on `narrator_runtime` (narrator-runtime-counters.ts).
+ * A record carries their current values under the historical names.
  */
-export type NarratorRecord = Omit<typeof narrators.$inferSelect, LegacyNarratorBlobKey> &
-	NarratorContextBlobs;
+export interface NarratorCounters {
+	nextSeq: number;
+	messageVersion: number;
+	messageCount: number | null;
+}
+
+export const NARRATOR_COUNTER_FIELDS = [
+	"nextSeq",
+	"messageVersion",
+	"messageCount",
+] as const satisfies readonly (keyof NarratorCounters)[];
+
+/** The `narrators` properties that are legacy seeds of the counters. */
+export type LegacyNarratorCounterKey =
+	| "legacyNextSeq"
+	| "legacyMessageVersion"
+	| "legacyMessageCount";
+
+/**
+ * A narrator as services and routes hand it on: the row without its legacy blob and counter
+ * columns, with the blobs and counters under their historical names. The shape the API has
+ * always returned.
+ */
+export type NarratorRecord = Omit<
+	typeof narrators.$inferSelect,
+	LegacyNarratorBlobKey | LegacyNarratorCounterKey
+> &
+	NarratorContextBlobs &
+	NarratorCounters;
 
 /**
  * Relational-query `columns:` that leaves the legacy blob columns out (exclusion mode). Spread
@@ -84,6 +112,9 @@ export const WITHOUT_LEGACY_BLOB_COLUMNS = {
 	legacyContextUsageSnapshotJson: false,
 	legacyContextCharCacheJson: false,
 	legacyContextSummary: false,
+	legacyNextSeq: false,
+	legacyMessageVersion: false,
+	legacyMessageCount: false,
 } as const;
 
 const SQL_COLUMN: Record<NarratorContextBlobField, string> = {
@@ -107,6 +138,9 @@ type NarratorIdColumns = {
 	legacyContextUsageSnapshotJson: AnyColumn;
 	legacyContextCharCacheJson: AnyColumn;
 	legacyContextSummary: AnyColumn;
+	legacyNextSeq: AnyColumn;
+	legacyMessageVersion: AnyColumn;
+	legacyMessageCount: AnyColumn;
 };
 
 function blobValueSql(n: NarratorIdColumns, field: NarratorContextBlobField): SQL {
@@ -143,7 +177,25 @@ export function narratorContextBlobExtras(n: NarratorIdColumns = narrators) {
 		contextSummary: blobValueSql(n, "contextSummary")
 			.mapWith(narratorContextBlobs.contextSummary)
 			.as("ncb_context_summary") as SQL.Aliased<string | null>,
+		...narratorCounterExtras(n),
 	};
+}
+
+/** The counters as correlated expressions over a `narrators` row (see the blob extras). */
+export function narratorCounterExtras(n: NarratorIdColumns = narrators) {
+	return {
+		nextSeq: nextSeqOf(n).as("nrt_next_seq") as SQL.Aliased<number>,
+		messageVersion: messageVersionOf(n).as("nrt_message_version") as SQL.Aliased<number>,
+		messageCount: messageCountOf(n).as("nrt_message_count") as SQL.Aliased<number | null>,
+	};
+}
+
+/** Relational extras for `fields`, a mix of blob and counter names (others are skipped). */
+export function narratorExtrasFor(n: NarratorIdColumns, fields: readonly string[]) {
+	const all: Record<string, SQL.Aliased> = narratorContextBlobExtras(n);
+	return Object.fromEntries(
+		fields.filter((field) => field in all).map((field) => [field, all[field]]),
+	);
 }
 
 /**
@@ -176,19 +228,34 @@ export function narratorRecordQueryOptions() {
  * A narrator row read with every column, as a {@link NarratorRecord}: the legacy columns become
  * the blob fields of a narrator that has no side row, and are dropped otherwise.
  */
-export function narratorRecordFromRow<R extends Record<LegacyNarratorBlobKey, unknown>>(
+export function narratorRecordFromRow<
+	R extends Record<LegacyNarratorBlobKey | LegacyNarratorCounterKey, unknown>,
+>(
 	row: R,
 	blobs?: NarratorContextBlobs,
-): Omit<R, LegacyNarratorBlobKey> & NarratorContextBlobs {
+	counters?: NarratorCounters,
+): Omit<R, LegacyNarratorBlobKey | LegacyNarratorCounterKey> &
+	NarratorContextBlobs &
+	NarratorCounters {
 	const {
 		legacySystemPrompt,
 		legacyContextUsageSnapshotJson,
 		legacyContextCharCacheJson,
 		legacyContextSummary,
+		legacyNextSeq,
+		legacyMessageVersion,
+		legacyMessageCount,
 		...rest
 	} = row;
 	return {
 		...rest,
+		// The legacy seeds are current only for a narrator whose counters never moved (one just
+		// created); any other caller passes the side values.
+		...(counters ?? {
+			nextSeq: legacyNextSeq as number,
+			messageVersion: legacyMessageVersion as number,
+			messageCount: (legacyMessageCount as number | null) ?? null,
+		}),
 		...(blobs ?? {
 			systemPrompt: (legacySystemPrompt as string | null) ?? null,
 			contextUsageSnapshotJson: (legacyContextUsageSnapshotJson as ContextUsageSnapshot) ?? null,
@@ -249,6 +316,24 @@ export function readNarratorContextBlobsSync(
 				contextSummary: (row.contextSummary as string | null) ?? null,
 			});
 		}
+	}
+	return result;
+}
+
+/** Counters of the given narrators, in the caller's synchronous SQLite handle or transaction. */
+export function readNarratorCountersSync(
+	executor: Pick<SqliteExecutor, "select">,
+	narratorIds: readonly string[],
+): Map<string, NarratorCounters> {
+	const result = new Map<string, NarratorCounters>();
+	const ids = [...new Set(narratorIds)];
+	for (let offset = 0; offset < ids.length; offset += 500) {
+		const rows = executor
+			.select({ id: narrators.id, ...narratorCounterExtras() })
+			.from(narrators)
+			.where(inArray(narrators.id, ids.slice(offset, offset + 500)))
+			.all();
+		for (const { id, ...counters } of rows) result.set(id, counters);
 	}
 	return result;
 }

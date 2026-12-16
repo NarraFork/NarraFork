@@ -1,6 +1,6 @@
 {
-  "id": "a95da1bb-46af-4a34-acec-53f5c6743f00",
-  "prevId": "335dc614-9e39-4d25-abbb-5b0b935341d6",
+  "id": "a58fbd98-f94e-46fe-8841-f092c7656a52",
+  "prevId": "a95da1bb-46af-4a34-acec-53f5c6743f00",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -13674,6 +13674,24 @@
           "primaryKey": false,
           "notNull": true,
           "default": 0
+        },
+        "next_seq": {
+          "name": "next_seq",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "message_version": {
+          "name": "message_version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "message_count": {
+          "name": "message_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {},

@@ -13,6 +13,7 @@ import {
 } from "../../db/schema";
 import { generateId } from "../../lib/id";
 import { logger } from "../../lib/logger";
+import { messageVersionOf } from "../narrator-runtime-counters";
 import * as scopedRevert from "../narrator-scoped-revert";
 import { narratorService } from "../narrator-service";
 import * as snapshotRevert from "../snapshot-revert";
@@ -164,7 +165,12 @@ function messageBlocks(messageId: string) {
 }
 
 function narratorState(narratorId: string) {
-	return db.query.narrators.findFirst({ where: eq(narrators.id, narratorId) }).sync();
+	return db.query.narrators
+		.findFirst({
+			where: eq(narrators.id, narratorId),
+			extras: (n) => ({ messageVersion: messageVersionOf(n).as("nrt_message_version") }),
+		})
+		.sync();
 }
 
 /** File execution is the seam; all message selection, COW and SQL below are real. */

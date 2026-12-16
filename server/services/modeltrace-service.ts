@@ -25,7 +25,7 @@ import { parseTraits } from "@server/lib/narrator-utils";
 import { buildUsageDataFromSnapshot } from "@server/lib/usage-tracking";
 import { normalizeLocale } from "@shared/i18n-locales";
 import type { ModelTraceResultBlock, ModelTraceSampleProgress } from "@shared/modeltrace-result";
-import { and, eq, ne, sql } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import { createRuntimeEventContext } from "./agent-runtime/context";
 import { type ExecutionOwner, tryClaimExecution } from "./agent-runtime/ownership";
 import {
@@ -34,6 +34,7 @@ import {
 	ensureTraceNarrator,
 } from "./modeltrace-store";
 import type { NarratorPrincipal } from "./narrator-acl";
+import { bumpMessageVersionSync } from "./narrator-runtime-counters";
 
 export interface ModelTraceOptions {
 	fork?: boolean;
@@ -215,10 +216,7 @@ async function patchCalibrationCard(id: string, cardId: string, result: ModelTra
 					} else if (!writeEnvelopeBody(tx, cardId, contentJson, { set: { contentText } })) {
 						throw new Error("ModelTrace calibration card cannot be updated");
 					}
-					tx.update(narrators)
-						.set({ messageVersion: sql`${narrators.messageVersion} + 1` })
-						.where(eq(narrators.id, id))
-						.run();
+					bumpMessageVersionSync(tx, id);
 					const persisted = readEnvelope(tx, messageId);
 					if (!persisted) throw new Error("ModelTrace calibration card could not be read back");
 					return { ...persisted, seq: ref.seq, refId: ref.id, children: [] };

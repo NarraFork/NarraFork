@@ -175,7 +175,8 @@ function fillLegacyContextBlobColumns(out: Database): void {
  * Carry each narrator's current model-history revision in the archive's `narrators` column. It
  * lives in `narrator_runtime` (model-history contract v6), which an archive does not carry: the
  * counter only invalidates this instance's caches. The archive keeps the value a reader saw, so
- * an importer seeds from it and never sees an older revision for the same session.
+ * an importer seeds from it and never sees an older revision for the same session. The message
+ * counters (`next_seq`, `message_version`, `message_count`) are carried back the same way.
  */
 function fillLegacyModelHistoryRevision(out: Database): void {
 	const has = (schema: string, table: string, column: string) =>
@@ -192,6 +193,15 @@ function fillLegacyModelHistoryRevision(out: Database): void {
 		 FROM src.narrator_runtime AS rt
 		 WHERE rt.narrator_id = narrators.id AND rt.model_history_revision > narrators.model_history_revision`,
 	);
+	// The message counters moved there too (NULL on the side row: the legacy column is current).
+	for (const column of ["next_seq", "message_version", "message_count"]) {
+		if (!has("main", "narrators", column) || !has("src", "narrator_runtime", column)) continue;
+		out.run(
+			`UPDATE main.narrators SET ${column} = rt.${column}
+			 FROM src.narrator_runtime AS rt
+			 WHERE rt.narrator_id = narrators.id AND rt.${column} IS NOT NULL`,
+		);
+	}
 }
 
 function build(): SnapshotBuildResult {

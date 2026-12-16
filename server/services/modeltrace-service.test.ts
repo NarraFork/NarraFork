@@ -130,6 +130,9 @@ mock.module("@server/db", () => ({
 					},
 				},
 				update: () => ({ set: () => ({ where: () => ({ run: () => {} }) }) }),
+				// The message-version bump is a narrator_runtime upsert with RETURNING.
+				get: () => ["probe", 1],
+				run: () => {},
 			});
 		},
 	},

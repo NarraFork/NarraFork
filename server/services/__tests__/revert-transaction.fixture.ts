@@ -209,7 +209,7 @@ export async function seedFixture(owner: FixtureLifetime) {
 					ownerUserId: "alice",
 					contextProjectId: "project",
 					cwd: workspace,
-					messageVersion: 7,
+					legacyMessageVersion: 7,
 					createdAt: now(),
 					updatedAt: now(),
 				})

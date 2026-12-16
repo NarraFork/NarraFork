@@ -162,13 +162,15 @@ import {
 	decodeNarratorBlobJson,
 	insertNarratorContextBlobsSync,
 	NARRATOR_CONTEXT_BLOB_FIELDS,
-	type NarratorContextBlobField,
+	NARRATOR_COUNTER_FIELDS,
 	type NarratorContextBlobPatch,
 	type NarratorRecord,
 	narratorContextBlobExtras,
+	narratorExtrasFor,
 	narratorRecordFromRow,
 	narratorRecordQueryOptions,
 	readNarratorContextBlobsSync,
+	readNarratorCountersSync,
 	WITHOUT_LEGACY_BLOB_COLUMNS,
 } from "./narrator-context-blobs";
 import { isFormerChapterSessionWithoutDirectory, resolveNarratorSessionCwd } from "./narrator-cwd";
@@ -2640,22 +2642,23 @@ export const narratorService = {
 		readBudget: NarratorSurfaceReadBudget = {},
 	): Promise<NarratorColumns<C>> {
 		const selection: Record<string, true> = { id: true };
-		const blobFields: NarratorContextBlobField[] = [];
+		// Blob fields and message counters live on side tables; they are read as extras.
+		const sideFields: string[] = [];
 		for (const [key, wanted] of Object.entries(columns as NarratorColumnSelection)) {
 			if (!wanted) continue;
-			if ((NARRATOR_CONTEXT_BLOB_FIELDS as readonly string[]).includes(key))
-				blobFields.push(key as NarratorContextBlobField);
+			if (
+				(NARRATOR_CONTEXT_BLOB_FIELDS as readonly string[]).includes(key) ||
+				(NARRATOR_COUNTER_FIELDS as readonly string[]).includes(key)
+			)
+				sideFields.push(key);
 			else selection[key] = true;
 		}
 		const narrator = await readQueryFirst(
 			db.query.narrators.findMany({
 				limit: 1,
 				columns: selection,
-				...(blobFields.length > 0 && {
-					extras: (n) => {
-						const extras = narratorContextBlobExtras(n);
-						return Object.fromEntries(blobFields.map((field) => [field, extras[field]]));
-					},
+				...(sideFields.length > 0 && {
+					extras: (n) => narratorExtrasFor(n, sideFields),
 				}),
 				where: and(eq(narrators.id, id), isNull(narrators.deletedAt)),
 			}),
@@ -2778,7 +2781,10 @@ export const narratorService = {
 					.returning()
 					.all();
 				const blobs = readNarratorContextBlobsSync(tx, [narratorId]);
-				return rows.map((row) => narratorRecordFromRow(row, blobs.get(row.id)));
+				const counters = readNarratorCountersSync(tx, [narratorId]);
+				return rows.map((row) =>
+					narratorRecordFromRow(row, blobs.get(row.id), counters.get(row.id)),
+				);
 			});
 			logger.info("Narrator handle updated", { narratorId, handle: displayHandle });
 			return updated;

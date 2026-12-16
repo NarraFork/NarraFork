@@ -17,6 +17,7 @@ import {
 	insertNarratorContextBlobsSync,
 	writeNarratorContextBlobsSync,
 } from "./narrator-context-blobs";
+import { exactly, writeRuntimeCountersSync } from "./narrator-runtime-counters";
 
 const otherRefs = aliasedTable(narratorMessageRefs, "other_refs");
 
@@ -150,9 +151,9 @@ export async function clearTraceHistory(id: string): Promise<void> {
 			tx.delete(narratorMessages).where(inArray(narratorMessages.id, exclusive)).run();
 		}
 		writeNarratorContextBlobsSync(tx, id, { systemPrompt: null, contextUsageSnapshotJson: null });
+		writeRuntimeCountersSync(tx, id, [exactly("next_seq", 0)]);
 		tx.update(narrators)
 			.set({
-				nextSeq: 0,
 				apiConversationId: null,
 				enabledTools: null,
 				errorMessage: null,
