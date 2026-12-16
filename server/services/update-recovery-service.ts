@@ -726,6 +726,7 @@ async function continueOwnerWhenReady(
 	}
 	const { continueNarrator } = await import("./narrator-session");
 	const continued = await continueNarrator(owner.id, "en", false, undefined, {
+		entry: "update_recovery",
 		resumeRunId: owner.logicalRunId ?? undefined,
 		recovered: true,
 	});
@@ -1463,7 +1464,11 @@ async function restoreLegacyNarrators(
 							target.locale as Locale,
 							target.replyInUserLanguage ?? false,
 							target.userId ?? null,
-							{ resumeRunId: narrator.logicalRunId ?? undefined, recovered: true },
+							{
+								entry: "update_recovery",
+								resumeRunId: narrator.logicalRunId ?? undefined,
+								recovered: true,
+							},
 						);
 						controller.signal.throwIfAborted();
 						if (!continued.ok && !isLoopRunning(target.narratorId)) {

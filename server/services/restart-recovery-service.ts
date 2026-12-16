@@ -675,6 +675,7 @@ export async function restoreCarriedOrdinaryTargets(
 						saved?.replyInUserLanguage ?? false,
 						saved?.userId,
 						{
+							entry: "restart_recovery",
 							resumeRunId: row.logicalRunId ?? undefined,
 							recovered: true,
 							recoveryObservation: row,

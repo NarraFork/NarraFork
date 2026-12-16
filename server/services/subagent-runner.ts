@@ -290,6 +290,7 @@ async function launch(input: RunSubagentInput): Promise<string> {
 		signal.throwIfAborted();
 		const run = await startNarratorRun({
 			narratorId: id,
+			entry: "subagent_start",
 			locale: locale as Locale,
 			text: "",
 			resumeRunId: binding.logicalRunId,

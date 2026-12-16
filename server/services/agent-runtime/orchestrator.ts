@@ -1020,8 +1020,15 @@ export async function runAgentLoopUnlocked(
 				const inboxInput = await drainAndPersistPendingInjections(active);
 				if (requireInboxInput) {
 					requireInboxInput = false;
-					// The last queued receipt may have been discarded after the wake probe.
-					if (!inboxInput) break;
+					// The last queued receipt may have been discarded after the wake probe, or a wake
+					// found nothing unread (an injected row another turn already answered).
+					if (!inboxInput) {
+						logger.info("Run stopped before its model request: no unread input", {
+							narratorId,
+							logicalRunId: run?.logicalRunId,
+						});
+						break;
+					}
 				}
 			}
 
