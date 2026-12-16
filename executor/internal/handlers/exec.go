@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"sync"
 	"time"
+
+	"github.com/narrafork/executor/internal/protocol"
 )
 
 // execDrainDelay bounds inherited output pipes after the command exits or is
@@ -230,9 +232,9 @@ func (b *execStreamBuffer) send(ctx context.Context, stream StreamFunc) {
 			b.abort()
 			return
 		}
-		name := "stdout"
+		name := protocol.ChannelStdout
 		if channel == 1 {
-			name = "stderr"
+			name = protocol.ChannelStderr
 		}
 		stream(name, chunk)
 		b.mu.Lock()

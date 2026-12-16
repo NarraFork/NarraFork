@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/narrafork/executor/internal/handlers"
+	"github.com/narrafork/executor/internal/protocol"
 )
 
 func TestCapabilitiesAdvertiseSafePlanReadFeatures(t *testing.T) {
@@ -24,17 +25,17 @@ func TestCapabilitiesAdvertiseSafePlanReadFeatures(t *testing.T) {
 		t.Fatalf("unmarshal capabilities: %v", err)
 	}
 	for _, feature := range []string{
-		FeatureFsStatResolvedPathV1,
-		FeatureFsReadAtomicResolvedPathV1,
-		FeatureFsWriteAtomicResolvedPathV1,
-		FeatureGlobBoundedV1,
-		FeatureFsReadBoundedV1,
-		FeatureFsReadOffsetV1,
-		FeatureGitWorkspaceV1,
-		FeatureGitWorkspaceWatchV1,
-		FeatureGitWorkspaceStatusV1,
-		FeatureGitLineStatsV1,
-		FeatureGitCommitPreviewV1,
+		protocol.FeatureFsStatResolvedPathV1,
+		protocol.FeatureFsReadAtomicResolvedPathV1,
+		protocol.FeatureFsWriteAtomicResolvedPathV1,
+		protocol.FeatureGlobBoundedV1,
+		protocol.FeatureFsReadBoundedV1,
+		protocol.FeatureFsReadOffsetV1,
+		protocol.FeatureGitWorkspaceV1,
+		protocol.FeatureGitWorkspaceWatchV1,
+		protocol.FeatureGitWorkspaceStatusV1,
+		protocol.FeatureGitLineStatsV1,
+		protocol.FeatureGitCommitPreviewV1,
 	} {
 		if !containsFeature(decoded.Features, feature) {
 			t.Fatalf("updated executor did not advertise %q: %s", feature, encoded)
@@ -69,7 +70,7 @@ func TestCapabilitiesPreserveLegacyFeaturesDuringRollingUpgrade(t *testing.T) {
 	if err := json.Unmarshal(legacyHello, &hello); err != nil {
 		t.Fatalf("decode legacy hello: %v", err)
 	}
-	for _, feature := range []string{FeatureFsStatResolvedPathV1, FeatureGitWorkspaceV1, FeatureGitWorkspaceStatusV1, FeatureGitLineStatsV1, FeatureGitCommitPreviewV1} {
+	for _, feature := range []string{protocol.FeatureFsStatResolvedPathV1, protocol.FeatureGitWorkspaceV1, protocol.FeatureGitWorkspaceStatusV1, protocol.FeatureGitLineStatsV1, protocol.FeatureGitCommitPreviewV1} {
 		if containsFeature(hello.Capabilities.Features, feature) {
 			t.Fatalf("legacy hello must not gain %q during decode", feature)
 		}
@@ -84,9 +85,9 @@ func TestCapabilitiesPreserveLegacyFeaturesDuringRollingUpgrade(t *testing.T) {
 		t.Fatalf("decode upgraded capabilities: %v", err)
 	}
 	if !containsFeature(upgraded.Features, "legacy.feature.v1") ||
-		!containsFeature(upgraded.Features, FeatureFsStatResolvedPathV1) ||
-		!containsFeature(upgraded.Features, FeatureFsReadAtomicResolvedPathV1) ||
-		!containsFeature(upgraded.Features, FeatureFsWriteAtomicResolvedPathV1) {
+		!containsFeature(upgraded.Features, protocol.FeatureFsStatResolvedPathV1) ||
+		!containsFeature(upgraded.Features, protocol.FeatureFsReadAtomicResolvedPathV1) ||
+		!containsFeature(upgraded.Features, protocol.FeatureFsWriteAtomicResolvedPathV1) {
 		t.Fatalf("rolling-upgrade feature set lost entries: %#v", upgraded.Features)
 	}
 }

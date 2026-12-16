@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"fmt"
 
+	"github.com/narrafork/executor/internal/protocol"
 	"github.com/narrafork/executor/internal/winproc"
 )
 
@@ -57,7 +58,7 @@ func (h *Handlers) PtyOpen(ctx context.Context, params map[string]any, onStream 
 	}
 	h.ptySessions[ptyID] = session
 	h.ptyMu.Unlock()
-	onStream("pty_ready", nil)
+	onStream(protocol.ChannelPtyReady, nil)
 
 	sessionDone := make(chan struct{})
 	defer func() {
@@ -88,7 +89,7 @@ func (h *Handlers) PtyOpen(ctx context.Context, params map[string]any, onStream 
 		if n > 0 {
 			chunk := make([]byte, n)
 			copy(chunk, buf[:n])
-			onStream("pty", chunk)
+			onStream(protocol.ChannelPty, chunk)
 		}
 		if readErr != nil {
 			break
