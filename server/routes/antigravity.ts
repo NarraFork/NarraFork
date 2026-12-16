@@ -42,6 +42,7 @@ const configSchema = z
 		defaultModel: z.string().max(200).optional(),
 		defaultThoughtLevel: z.enum(ANTIGRAVITY_THOUGHT_LEVELS).nullable().optional(),
 		autoSwitchAccount: z.boolean().optional(),
+		disableAutoUpdate: z.boolean().optional(),
 		proxy: proxyOverrideSchema.nullable(),
 	})
 	.strict();
@@ -125,7 +126,12 @@ antigravityRoutes.patch("/", boundedBody, async (c) => {
 		}
 		saveSettings(nextSettings);
 		invalidateAgyModelCache();
-		if (data.disabled || data.executablePath !== undefined || data.proxy !== undefined) {
+		if (
+			data.disabled ||
+			data.executablePath !== undefined ||
+			data.proxy !== undefined ||
+			data.disableAutoUpdate !== undefined
+		) {
 			await getAgySessionPool()
 				.disposeAll()
 				.catch(() => undefined);

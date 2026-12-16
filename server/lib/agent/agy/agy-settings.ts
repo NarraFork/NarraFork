@@ -16,6 +16,11 @@ export interface AgyProviderSettings {
 	defaultThoughtLevel?: AgyThoughtLevel | null;
 	/** Silently switch to another enabled saved account when quota is exhausted. */
 	autoSwitchAccount?: boolean;
+	/**
+	 * Keep agy's background updater quiet. Left unset it defaults to on: without the flag
+	 * agy spawns `--bg-updater` every few minutes, which opens a console window on Windows.
+	 */
+	disableAutoUpdate?: boolean;
 	/** Optional per-provider outbound proxy override. Absent/"default" follows global policy. */
 	proxy?: ProxyOverride;
 }

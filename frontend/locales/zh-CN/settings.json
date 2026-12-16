@@ -30,6 +30,7 @@
 		"quotaAccountEmpty": "暂无额度缓存",
 		"quotaActive": "当前",
 		"autoSwitch": "额度耗尽时静默切换已保存账号",
+		"disableAutoUpdate": "禁用 Antigravity 自动更新（避免其更新器每隔几分钟闪出控制台窗口）",
 		"save": "保存 Antigravity 设置",
 		"visibleModels": "可见模型（通过页面底部保存栏提交）",
 		"accounts": "Google 账号",

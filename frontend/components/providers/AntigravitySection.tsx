@@ -35,6 +35,7 @@ interface Config {
 	defaultModel?: string;
 	defaultThoughtLevel?: AntigravityThoughtLevel | null;
 	autoSwitchAccount?: boolean;
+	disableAutoUpdate?: boolean;
 	proxy?: ProxyOverride | null;
 }
 
@@ -318,6 +319,14 @@ export function AntigravitySection({
 				disabled={!data.keyringSupported}
 				checked={config.autoSwitchAccount ?? false}
 				onChange={(event) => setDraft({ ...draft, autoSwitchAccount: event.currentTarget.checked })}
+			/>
+
+			<Switch
+				label={t("disableAutoUpdate")}
+				checked={config.disableAutoUpdate ?? true}
+				onChange={(event) =>
+					setDraft({ ...draft, disableAutoUpdate: event.currentTarget.checked })
+				}
 			/>
 
 			<ProxyOverrideField

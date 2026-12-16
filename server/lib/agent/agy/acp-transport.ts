@@ -135,6 +135,10 @@ export function agyProcessEnvironment(extraEnv?: Record<string, string>): Record
 	env.NO_PROXY = mergedNoProxy;
 	env.no_proxy = mergedNoProxy;
 
+	// On by default: the updater spawns `--bg-updater` every few minutes, and that child
+	// opens a console window on Windows.
+	if (settings.antigravity?.disableAutoUpdate !== false) env.AGY_CLI_DISABLE_AUTO_UPDATE = "1";
+
 	if (extraEnv) {
 		for (const [k, v] of Object.entries(extraEnv)) {
 			env[k] = v;

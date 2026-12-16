@@ -30,6 +30,7 @@
 		"quotaAccountEmpty": "No cached quota",
 		"quotaActive": "Current",
 		"autoSwitch": "Automatically switch saved accounts when the quota runs out",
+		"disableAutoUpdate": "Disable Antigravity automatic updates (stops its updater from flashing a console window)",
 		"save": "Save Antigravity settings",
 		"visibleModels": "Visible models (save with the page-wide save bar)",
 		"accounts": "Google accounts",
