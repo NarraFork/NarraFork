@@ -58,7 +58,7 @@ keywords:
   - 首 token 超时
   - tool-output 截断
 status: draft
-verified_at: 618017b057515bb6cc887b0999c776b9475428bb
+verified_at: f3169cf3f8206da669ae60391dee88b4b48f18f1
 ---
 # Agent Loop
 
@@ -74,7 +74,7 @@ verified_at: 618017b057515bb6cc887b0999c776b9475428bb
 - 权限请求在循环内串行化（`permissionTail`），避免并发的权限弹窗和危险反思互相竞争；返回 `dangerReflection` 的结果会进入 `resolveDangerReflectionDecision`。
 - 反思循环（危险操作、ExitPlanMode、任务状态变更）由 `runReflectionLoop` 以嵌套的 `agentLoop` 运行，`maxTurns` 被钳在 1–2，复用父请求的行以保持缓存前缀。
 - 重试（`loop.ts` 的 `chatRetryCount` 循环）：仅无状态提供商在循环内重试同一次 `provider.chat()`；有状态模型（`usesStatefulModel`）或本轮已有图片生成时 `getMaxChatRetries()` 为 0，由外层运行时重放。重试次数来自 `config.maxTransientRetries`（-1 表示无限），退避上限默认 20s。是否可重试由 `error-handling.ts:isRetryableError` 判定：策略违规（policy violation）与 TokenDance 恢复动作一律不重试，排在自定义重试规则之前。
-- 自定义输出重试规则（`match: "output"`）：`error-handling.ts:matchOutputRetryRule` 用 `keyword` 对模型本轮可见 `assistantText` 做大小写不敏感子串匹配；`matchesCustomRetryRules` 跳过 output 规则，避免它把 API 错误判成可重试。命中仅在非反思循环、无错误事件、`completionLimitMessage == null`、无半截工具输入且 `canReplayInPlace()`（无工具调用/已执行副作用/生图）时生效：发 `retrying`，`abandonAttemptForReplay`（`attempt_discarded`）丢弃这次回复，再 `queueLoopNotice("output_rule_retry", { keyword })` + `flushLoopInjections()` 写入侧车提示行，并把交付的 part 移入当前轮 `currentInputParts`；宿主提供 `rebuildRequestHistory` 时同时 `applyHistoryReplacement` 让新注入行进入请求历史，然后退避重试。上限 `MAX_OUTPUT_RULE_RETRIES`（3），`outputRuleRetryCount` 在成功 turn 与模型切换时复位；用尽后再命中会丢弃回复并发出 `invalid_state`（reason `output_rule_exhausted`，前端 `error-localization.ts` 映射 `outputRuleExhausted`）。侧车文案键为 `noticeOutputRuleRetry`（`shared/sidecar-body.ts`、`lib/sidecar-templates.ts`、`lib/i18n.ts`、`useVListLabels.ts`）。
+- 自定义输出重试规则（`match: "output"`）：`error-handling.ts:matchOutputRetryRule` 用 `keyword` 对模型本轮可见 `assistantText` 做大小写不敏感子串匹配；`matchesCustomRetryRules` 跳过 output 规则，避免它把 API 错误判成可重试。命中仅在非反思循环、无错误事件、`completionLimitMessage == null`、无半截工具输入且 `canReplayInPlace()`（无工具调用/已执行副作用/生图）时生效：发 `retrying`，`abandonAttemptForReplay(message, { retireEmptyStep: true })` 发出带 `retireEmptyStep` 的 `attempt_discarded` 丢弃这次回复，再 `queueLoopNotice("output_rule_retry", { keyword })` + `flushLoopInjections()` 写入侧车提示行，并把交付的 part 移入当前轮 `currentInputParts`；宿主提供 `rebuildRequestHistory` 时同时 `applyHistoryReplacement` 让新注入行进入请求历史，然后退避重试。`retireEmptyStep` 让宿主在写提示前经 `narratorStore.retireDiscardedStep` 删除已空的 partial assistant 行并清空 `partialMessageId`（保留仍有内容/已执行工具的步骤走普通截断），使持久化顺序保持用户输入 → 侧车提示 → 重新生成的回复。上限 `MAX_OUTPUT_RULE_RETRIES`（3），`outputRuleRetryCount` 在成功 turn 与模型切换时复位；用尽后再命中会丢弃回复并发出 `invalid_state`（reason `output_rule_exhausted`，前端 `error-localization.ts` 映射 `outputRuleExhausted`）。侧车文案键为 `noticeOutputRuleRetry`（`shared/sidecar-body.ts`、`lib/sidecar-templates.ts`、`lib/i18n.ts`、`useVListLabels.ts`）。
 - 空响应：默认最多重放 3 次；上游已确认服务过的 `usage_only` / `stop_without_content` 只重放 1 次（`loop.ts:maxEmptyResponseRetriesFor`）。畸形请求重放上限 2 次（`MAX_MALFORMED_REPLAYS`）。
 - 按需计划反思：`executeToolAfterReflections` 在 ExitPlanMode 走「本次不反思」分支（且非反思循环内）时，把 `createPendingPlanReflectionRunner` 生成的运行器按 narrator + tool_use 注册到 `pending-plan-reflection.ts`，审批等待结束即注销（闭包持有本轮 `config`/`rows`）。
 - 运行器 `runPendingExitPlanReflection`：只用审批卡已解析的输入；无法形成决策时交回人工（`handOverExitPlanReflection`），不 fail-closed 驳回；等待先被人工决定或本轮中止时，`discardExitPlanReflection` 丢弃合成 gate、不落库覆盖真实记录；登记的 gate 带 `onDemand: true`，审查过程不写 `narrator_tool_calls` 行（那一行仍是人的待批审批），结论只经 `resolvePermission` 落到该行，详见[反思门](../security/tool-permissions/reflection.md)。
