@@ -110,6 +110,14 @@ export interface CreateNarratorModalProps {
 	/** Explicit project membership; a directory alone never implies a project. */
 	contextProjectId?: string;
 	/**
+	 * Source session's effective project, for entry points that inherit a device.
+	 *
+	 * Used to list project-scoped devices and read their directories; submitted as
+	 * `contextProjectId` only when the chosen device is project-scoped, so a global
+	 * device created from the sidebar keeps its existing visibility default.
+	 */
+	sourceProjectId?: string;
+	/**
 	 * 侧栏文件夹 id：从这个文件夹里新建会话时传入。
 	 *
 	 * 会话自身不写 git 身份 pick，运行时按「会话 → 文件夹 → 全局」解析，所以这里只需
@@ -209,6 +217,7 @@ export function CreateNarratorModalBody({
 	initialCwd,
 	initialDeviceId,
 	contextProjectId,
+	sourceProjectId,
 	gitIdentityFolderId,
 	onTeamCreated,
 }: CreateNarratorModalProps) {
@@ -244,7 +253,8 @@ export function CreateNarratorModalBody({
 	// restores it instead of silently replacing it with the target device's default.
 	const rememberedCwdsRef = useRef<Record<string, string>>({});
 	const [remoteBrowserOpen, setRemoteBrowserOpen] = useState(false);
-	const workspaceDevicesQuery = useWorkspaceDevices(contextProjectId ?? null, opened);
+	const deviceProjectId = contextProjectId ?? sourceProjectId ?? null;
+	const workspaceDevicesQuery = useWorkspaceDevices(deviceProjectId, opened);
 	const remoteDevices = (workspaceDevicesQuery.data?.devices ?? []).filter(
 		(device) => device.id !== LOCAL_DEVICE,
 	);
@@ -476,6 +486,7 @@ export function CreateNarratorModalBody({
 	 */
 	const handleDeviceChange = (nextDeviceId: string) => {
 		if (nextDeviceId === deviceId) return;
+		setPromptEditorOpen(false);
 		rememberedCwdsRef.current[deviceId] = cwd;
 		setDeviceId(nextDeviceId);
 		const remembered = rememberedCwdsRef.current[nextDeviceId];
@@ -500,11 +511,16 @@ export function CreateNarratorModalBody({
 			userTouched: startInPlanModeTouched,
 			settingsKnown: planModeSettingsKnown,
 		});
+		// A project-scoped device is authorized through the project; a global or local
+		// device keeps its existing creation defaults (no accidental project membership).
+		const createContextProjectId =
+			contextProjectId ??
+			(isRemoteDevice && selectedDevice?.scope === "project" ? sourceProjectId : undefined);
 		createNarrator.mutate(
 			{
 				...(cwd ? { cwd } : {}),
 				...(isRemoteDevice ? { deviceId } : {}),
-				...(contextProjectId ? { contextProjectId } : {}),
+				...(createContextProjectId ? { contextProjectId: createContextProjectId } : {}),
 				model: selectedModel || FOLLOW_DEFAULT_MODEL,
 				...(sendPlanMode ? { startInPlanMode } : {}),
 				// 自定义标题留空时不传，服务端沿用「首条消息后自动命名」的原逻辑。
@@ -740,7 +756,7 @@ export function CreateNarratorModalBody({
 		</>
 	);
 
-	const projectPromptSection = (
+	const projectPromptSection = isRemoteDevice ? null : (
 		<Stack gap={6}>
 			<Button variant="light" disabled={!cwd.trim()} onClick={() => setPromptEditorOpen(true)}>
 				{t("projectPromptOpen")}
@@ -989,7 +1005,7 @@ export function CreateNarratorModalBody({
 					</Group>
 				</>
 			)}
-			{promptEditorOpen && cwd.trim() ? (
+			{promptEditorOpen && !isRemoteDevice && cwd.trim() ? (
 				<ProjectPromptModal cwd={cwd} onClose={() => setPromptEditorOpen(false)} />
 			) : null}
 			{isRemoteDevice ? (
@@ -1003,10 +1019,10 @@ export function CreateNarratorModalBody({
 					listDirectory={(path, opts) =>
 						api.browseWorkspaceDirectory(deviceId, path, {
 							showHidden: opts.showHidden,
-							projectId: contextProjectId,
+							projectId: deviceProjectId,
 						})
 					}
-					queryKey={["workspaceDeviceBrowse", deviceId, contextProjectId ?? null]}
+					queryKey={["workspaceDeviceBrowse", deviceId, deviceProjectId]}
 					onSelect={(path) => {
 						setCwd(path);
 						setRemoteBrowserOpen(false);

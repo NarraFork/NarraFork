@@ -46,12 +46,21 @@ const devices = [
 		defaultCwd: "/srv/app",
 		scope: "project" as const,
 	},
+	{
+		id: "global-box",
+		name: "global box",
+		online: true,
+		defaultCwd: "/srv/global",
+		scope: "global" as const,
+	},
 ];
 
 /** Text the mocked directory field will report on its next "type" click. */
 let typedDirectory = "";
 /** Favorites list returned by the mocked hook. */
 let favoriteDirectories: { id: string; path: string; label?: string | null }[] = [];
+/** Project ID the dialog asked workspace devices for. */
+let workspaceDevicesProjectId: string | null | undefined;
 
 mock.module("@mantine/core", () => ({
 	Alert: box,
@@ -184,11 +193,14 @@ mock.module("../../hooks/useGitIdentities", () => ({
 	narratorGitIdentityQueryKey: (id: string) => ["narrator", id, "gitIdentity"],
 }));
 mock.module("../../hooks/useWorkspaceContext", () => ({
-	useWorkspaceDevices: () => ({
-		data: { devices },
-		isLoading: false,
-		error: null,
-	}),
+	useWorkspaceDevices: (projectId?: string | null) => {
+		workspaceDevicesProjectId = projectId;
+		return {
+			data: { devices },
+			isLoading: false,
+			error: null,
+		};
+	},
 }));
 mock.module("../../lib/api", () => ({
 	api: {
@@ -249,6 +261,7 @@ beforeEach(() => {
 	root = createRoot(container);
 	create.mockClear();
 	favoriteDirectories = [];
+	workspaceDevicesProjectId = undefined;
 });
 
 afterEach(() => {
@@ -369,6 +382,12 @@ test("a remote entry point opens on its own device with its filled directory", (
 	});
 	expect(container.querySelector("[data-select]")?.getAttribute("data-value")).toBe("win-box");
 	expect(directoryField()?.getAttribute("data-value")).toBe("C:\\srv\\app");
+	// A sidebar-seeded remote dialog must not offer the local-only prompt editor.
+	expect(
+		[...container.querySelectorAll("button")].some(
+			(element) => element.textContent === "projectPromptOpen",
+		),
+	).toBe(false);
 	submit();
 	const payload = create.mock.calls[0]?.[0] as Record<string, unknown>;
 	expect(payload.deviceId).toBe("win-box");
@@ -407,4 +426,53 @@ test("favorites stay selectable on a remote device", () => {
 	if (!favoriteButton) throw new Error("Favorite button not rendered");
 	act(() => favoriteButton.click());
 	expect(directoryField()?.getAttribute("data-value")).toBe("C:\\fav\\repo");
+});
+
+test("a project-scoped inherited device carries the source project into creation", () => {
+	act(() => {
+		root.render(
+			<CreateNarratorModalBody
+				opened
+				onClose={() => {}}
+				initialDeviceId="win-box"
+				initialCwd={"C:\\srv\\app"}
+				sourceProjectId="proj-1"
+			/>,
+		);
+	});
+	expect(workspaceDevicesProjectId).toBe("proj-1");
+	submit();
+	const payload = create.mock.calls[0]?.[0] as Record<string, unknown>;
+	expect(payload.deviceId).toBe("win-box");
+	expect(payload.contextProjectId).toBe("proj-1");
+});
+
+test("a global inherited device does not gain project membership", () => {
+	act(() => {
+		root.render(
+			<CreateNarratorModalBody
+				opened
+				onClose={() => {}}
+				initialDeviceId="global-box"
+				initialCwd="/srv/global"
+				sourceProjectId="proj-1"
+			/>,
+		);
+	});
+	expect(workspaceDevicesProjectId).toBe("proj-1");
+	submit();
+	const payload = create.mock.calls[0]?.[0] as Record<string, unknown>;
+	expect(payload.deviceId).toBe("global-box");
+	expect(payload.contextProjectId).toBeUndefined();
+});
+
+test("a remote device hides the local-only project prompt editor", () => {
+	render();
+	const promptButton = () =>
+		[...container.querySelectorAll("button")].find(
+			(element) => element.textContent === "projectPromptOpen",
+		);
+	expect(promptButton()).toBeDefined();
+	pickDevice("win-box");
+	expect(promptButton()).toBeUndefined();
 });

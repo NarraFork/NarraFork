@@ -674,6 +674,7 @@ function ScopedRecentTabList({
 		narratorId?: string;
 		cwd?: string;
 		deviceId?: string;
+		projectId?: string;
 		folderId?: string;
 	} | null>(null);
 	const newNarratorTargetRef = useRef(newNarratorTarget);
@@ -956,7 +957,13 @@ function ScopedRecentTabList({
 				return;
 			}
 			// Carry the source session's device too: its path only means something there.
-			const resolved = { narratorId, cwd: source.cwd, deviceId: source.deviceId };
+			// The project lets a project-scoped device pass creation authorization.
+			const resolved = {
+				narratorId,
+				cwd: source.cwd,
+				deviceId: source.deviceId,
+				projectId: source.projectId ?? undefined,
+			};
 			newNarratorTargetRef.current = resolved;
 			setNewNarratorTarget(resolved);
 		},
@@ -1586,6 +1593,7 @@ function ScopedRecentTabList({
 							busy={newNarratorTarget?.narratorId != null && newNarratorTarget.cwd == null}
 							initialCwd={newNarratorTarget?.cwd}
 							initialDeviceId={newNarratorTarget?.deviceId}
+							sourceProjectId={newNarratorTarget?.projectId}
 							// 从文件夹里新建时，弹窗要说清 git 身份跟的是这个文件夹。
 							gitIdentityFolderId={newNarratorTarget?.folderId}
 							onClose={closeNewNarratorHere}

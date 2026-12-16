@@ -18,6 +18,8 @@ export function newSessionTargetFor(tab: RecentTab): NewSessionTarget | null {
 export interface TabSessionDirectory {
 	cwd: string;
 	deviceId: string;
+	/** The source session's effective project, when the caller may read it. */
+	projectId: string | null;
 }
 
 /**
@@ -33,6 +35,7 @@ export function tabSessionDirectory(narrator: unknown): TabSessionDirectory | nu
 		cwd?: unknown;
 		defaultDeviceId?: unknown;
 		workspaceContext?: { cwd?: unknown; deviceId?: unknown } | null;
+		navigationSummary?: { projectId?: unknown } | null;
 	};
 	const context =
 		row.workspaceContext && typeof row.workspaceContext === "object" ? row.workspaceContext : null;
@@ -47,5 +50,9 @@ export function tabSessionDirectory(narrator: unknown): TabSessionDirectory | nu
 		(typeof context?.deviceId === "string" && context.deviceId.trim()) ||
 		(typeof row.defaultDeviceId === "string" && row.defaultDeviceId.trim()) ||
 		LOCAL_DEVICE;
-	return { cwd, deviceId };
+	const projectId =
+		typeof row.navigationSummary?.projectId === "string" && row.navigationSummary.projectId.trim()
+			? row.navigationSummary.projectId
+			: null;
+	return { cwd, deviceId, projectId };
 }

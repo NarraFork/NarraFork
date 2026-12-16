@@ -29,13 +29,14 @@ describe("侧栏新建会话继承的目录与执行设备", () => {
 				defaultDeviceId: "local",
 				workspaceContext: { deviceId: "win-box", cwd: "C:\\repo" },
 			}),
-		).toEqual({ cwd: "C:\\repo", deviceId: "win-box" });
+		).toEqual({ cwd: "C:\\repo", deviceId: "win-box", projectId: null });
 	});
 
 	test("没有工作区上下文时回退到 cwd 与 defaultDeviceId", () => {
 		expect(tabSessionDirectory({ cwd: "/repo", defaultDeviceId: "win-box" })).toEqual({
 			cwd: "/repo",
 			deviceId: "win-box",
+			projectId: null,
 		});
 	});
 
@@ -43,7 +44,18 @@ describe("侧栏新建会话继承的目录与执行设备", () => {
 		expect(tabSessionDirectory({ cwd: "/repo" })).toEqual({
 			cwd: "/repo",
 			deviceId: "local",
+			projectId: null,
 		});
+	});
+
+	test("继承可读的项目 ID，供项目作用域设备通过创建授权", () => {
+		expect(
+			tabSessionDirectory({
+				cwd: "C:\\repo",
+				defaultDeviceId: "win-box",
+				navigationSummary: { projectId: "project-1" },
+			}),
+		).toEqual({ cwd: "C:\\repo", deviceId: "win-box", projectId: "project-1" });
 	});
 
 	test("没有目录时返回 null", () => {
