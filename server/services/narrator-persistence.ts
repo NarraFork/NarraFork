@@ -2727,10 +2727,12 @@ const sqliteNarratorPersistence = {
 					isCompact: 1,
 				})
 				.run();
-			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
+			writeNarratorContextBlobsSync(tx, narratorId, {
+				contextUsageSnapshotJson: null,
+				contextSummary: content,
+			});
 			tx.update(narrators)
 				.set({
-					contextSummary: content,
 					contextSummaryChars: measureSummaryCharacters(content),
 					apiConversationId: null,
 					messageVersion: sql`${narrators.messageVersion} + 1`,
@@ -2770,10 +2772,12 @@ const sqliteNarratorPersistence = {
 					isCompact: 1,
 				})
 				.run();
-			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
+			writeNarratorContextBlobsSync(tx, narratorId, {
+				contextUsageSnapshotJson: null,
+				contextSummary: null,
+			});
 			tx.update(narrators)
 				.set({
-					contextSummary: null,
 					contextSummaryChars: 0,
 					apiConversationId: null,
 					messageVersion: sql`${narrators.messageVersion} + 1`,
@@ -3055,12 +3059,14 @@ const sqliteNarratorPersistence = {
 				.run();
 
 			if (status === "compacted")
-				writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
+				writeNarratorContextBlobsSync(tx, narratorId, {
+					contextUsageSnapshotJson: null,
+					contextSummary: summary,
+				});
 			tx.update(narrators)
 				.set({
 					...(status === "compacted"
 						? {
-								contextSummary: summary,
 								contextSummaryChars: measureSummaryCharacters(summary),
 								apiConversationId: null,
 							}

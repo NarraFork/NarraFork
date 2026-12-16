@@ -248,8 +248,10 @@ export async function clearStorageHistoryCandidate(input: {
 					if (compact && first.type === "compact") {
 						// Resolve the latest *effective* boundary, including refs the lazy holder
 						// still borrows. A newer local compact must keep its unrelated summary.
-						const clearSummary =
-							database.sqlite.prepare(`WITH RECURSIVE lenders(id, ceiling, depth) AS (
+						const holdsBoundary = database.sqlite.prepare<
+							{ held: number },
+							[string, string]
+						>(`WITH RECURSIVE lenders(id, ceiling, depth) AS (
 							SELECT ?, 9223372036854775807, 0 UNION ALL
 							SELECT n.refs_inherited_from, min(l.ceiling, n.refs_backfill_cursor), l.depth + 1
 							FROM narrators n JOIN lenders l ON n.id = l.id
@@ -260,16 +262,18 @@ export async function clearStorageHistoryCandidate(input: {
 							(SELECT r.seq FROM narrator_message_refs r WHERE r.narrator_id = l.id
 							 AND r.seq < l.ceiling AND r.is_compact = 1 ORDER BY r.seq DESC LIMIT 1) AS seq
 							FROM lenders l)
-						UPDATE narrators SET context_summary = ?, context_summary_chars = ? WHERE id = ? AND
+						SELECT 1 AS held WHERE
 							(SELECT message_id FROM boundaries ORDER BY seq DESC LIMIT 1) = ?`);
-						for (const id of currentIds)
-							clearSummary.run(
-								id,
-								historyClearedText(clearedAt).text,
-								historyClearedText(clearedAt).text.length,
-								id,
-								messageId,
-							);
+						const clearedSummary = historyClearedText(clearedAt).text;
+						for (const id of currentIds) {
+							if (!holdsBoundary.get(id, messageId)) continue;
+							writeNarratorContextBlobsNative(database.sqlite, id, {
+								contextSummary: clearedSummary,
+							});
+							database.sqlite
+								.query("UPDATE narrators SET context_summary_chars = ? WHERE id = ?")
+								.run(clearedSummary.length, id);
+						}
 					}
 				} else {
 					const call = database.sqlite

@@ -150,3 +150,29 @@ test("the archive also carries side rows in the legacy columns for a pre-split i
 	expect(legacy("split")).toEqual({ p: null });
 	expect(legacy("cleared")).toEqual({ p: "stale legacy prompt" });
 });
+
+test("the summary travels like the other blobs, and an older side row keeps its legacy summary", async () => {
+	narrator("moved");
+	sqlite.run(
+		"INSERT INTO narrator_context_blobs (narrator_id, context_summary) VALUES ('moved', 'side summary')",
+	);
+	// Split before the summary moved: the side row has none, the legacy column still has it.
+	narrator("older");
+	sideRow("older", "side prompt");
+	sqlite.run("UPDATE narrators SET context_summary = 'legacy summary' WHERE id = 'older'");
+	const preview = await archive();
+	const snapshot = new Database(preview.snapshotPath, { readonly: true });
+	try {
+		const summary = (id: string) =>
+			snapshot.query("SELECT context_summary AS s FROM narrators WHERE id = ?").get(id);
+		expect(summary("moved")).toEqual({ s: "side summary" });
+		expect(summary("older")).toEqual({ s: "legacy summary" });
+	} finally {
+		snapshot.close();
+	}
+	await clearData("sessions");
+	await applyImport(preview.token, { include, importingUserId: "writer" });
+	expect(readNarratorContextBlobSync(db, "moved")?.contextSummary).toBe("side summary");
+	expect(readNarratorContextBlobSync(db, "older")?.contextSummary).toBe("legacy summary");
+	expect(readNarratorContextBlobSync(db, "older")?.systemPrompt).toBe("side prompt");
+});

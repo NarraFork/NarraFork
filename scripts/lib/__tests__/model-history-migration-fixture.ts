@@ -155,3 +155,16 @@ export function modelHistoryTombstoneSnapshot(): ResourceMigrationSnapshot {
 	snapshot.tables.narrators.columns.deleted_at = { name: "deleted_at", type: "text" };
 	return snapshot;
 }
+
+/** The v5 contract's schema: the tombstone schema plus the summary on its side row. */
+export function modelHistorySummarySnapshot(): ResourceMigrationSnapshot {
+	const snapshot = modelHistoryTombstoneSnapshot();
+	snapshot.tables.narrator_context_blobs = {
+		columns: {
+			narrator_id: { name: "narrator_id", type: "text", primaryKey: true },
+			context_summary: { name: "context_summary", type: "text" },
+		},
+		foreignKeys: {},
+	};
+	return snapshot;
+}

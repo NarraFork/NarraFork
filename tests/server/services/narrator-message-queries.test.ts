@@ -20,6 +20,7 @@ import {
 } from "../../../server/db/schema";
 import { logger } from "../../../server/lib/logger";
 import { getNarratorWorkerTestDb } from "../../../server/services/__tests__/narrator-worker-fixture";
+import { readNarratorContextBlobSync } from "../../../server/services/narrator-context-blobs";
 import { cleanDb } from "../../setup";
 
 const fixture = getNarratorWorkerTestDb();
@@ -827,7 +828,7 @@ describe("narratorService message query regressions", () => {
 		await db
 			.update(narrators)
 			.set({
-				contextSummary: "old summary",
+				legacyContextSummary: "old summary",
 				apiConversationId: "old-conversation",
 			})
 			.where(eq(narrators.id, "n1"));
@@ -849,10 +850,8 @@ describe("narratorService message query regressions", () => {
 		});
 		expect(ref?.isCompact).toBe(0);
 		const narrator = await db.query.narrators.findFirst({ where: eq(narrators.id, "n1") });
-		expect(narrator).toMatchObject({
-			contextSummary: "old summary",
-			apiConversationId: "old-conversation",
-		});
+		expect(narrator).toMatchObject({ apiConversationId: "old-conversation" });
+		expect(readNarratorContextBlobSync(db, "n1")?.contextSummary).toBe("old summary");
 		let detail = await narratorService.getCompactSummary("n1", marker.id);
 		expect(detail.status).toBe("failed");
 		expect(detail.canRetry).toBe(true);
@@ -1116,8 +1115,7 @@ describe("narratorService message query regressions", () => {
 			status: "failed",
 			error: "Compact boundary changed while retry was running",
 		});
-		const narrator = await db.query.narrators.findFirst({ where: eq(narrators.id, "n1") });
-		expect(narrator?.contextSummary).toBe("concurrent summary");
+		expect(readNarratorContextBlobSync(db, "n1")?.contextSummary).toBe("concurrent summary");
 		const detail = await narratorService.getCompactSummary("n1", failedMarker.id);
 		expect(detail).toMatchObject({ status: "failed", canRetry: false });
 		expect(detail.attempts.at(-1)).toMatchObject({
@@ -1516,7 +1514,7 @@ describe("narratorService message query regressions", () => {
 		});
 		await db
 			.update(narrators)
-			.set({ contextSummary: "keep summary" })
+			.set({ legacyContextSummary: "keep summary" })
 			.where(eq(narrators.id, "n1"));
 		const marker = await narratorService.persistCompactingMessage("n1", "target", "blocking", {
 			model: "provider:first",
@@ -1563,8 +1561,7 @@ describe("narratorService message query regressions", () => {
 				error: "Compact retry cancelled",
 			}),
 		]);
-		const narrator = await db.query.narrators.findFirst({ where: eq(narrators.id, "n1") });
-		expect(narrator?.contextSummary).toBe("keep summary");
+		expect(readNarratorContextBlobSync(db, "n1")?.contextSummary).toBe("keep summary");
 	});
 
 	it("failed compact keeps only the latest ten attempts and deleting it preserves narrator state", async () => {
@@ -1578,7 +1575,7 @@ describe("narratorService message query regressions", () => {
 		await db
 			.update(narrators)
 			.set({
-				contextSummary: "keep-summary",
+				legacyContextSummary: "keep-summary",
 				apiConversationId: "keep-conversation",
 			})
 			.where(eq(narrators.id, "n1"));
@@ -1603,10 +1600,8 @@ describe("narratorService message query regressions", () => {
 
 		await narratorService.deleteCompactMessage("n1", marker.id);
 		const narrator = await db.query.narrators.findFirst({ where: eq(narrators.id, "n1") });
-		expect(narrator).toMatchObject({
-			contextSummary: "keep-summary",
-			apiConversationId: "keep-conversation",
-		});
+		expect(narrator).toMatchObject({ apiConversationId: "keep-conversation" });
+		expect(readNarratorContextBlobSync(db, "n1")?.contextSummary).toBe("keep-summary");
 		expect(
 			await db.query.narratorMessageRefs.findFirst({
 				where: eq(narratorMessageRefs.messageId, marker.id),
@@ -1991,7 +1986,7 @@ describe("narratorService message query regressions", () => {
 		await db
 			.update(narrators)
 			.set({
-				contextSummary: "keep summary",
+				legacyContextSummary: "keep summary",
 			})
 			.where(eq(narrators.id, "n1"));
 
@@ -2053,10 +2048,7 @@ describe("narratorService message query regressions", () => {
 			connections.delete(fakeWs);
 		}
 		expect(sent.some((message) => message.type === "compact_done")).toBe(false);
-		const narrator = await db.query.narrators.findFirst({ where: eq(narrators.id, "n1") });
-		expect(narrator).toMatchObject({
-			contextSummary: "keep summary",
-		});
+		expect(readNarratorContextBlobSync(db, "n1")?.contextSummary).toBe("keep summary");
 	});
 
 	it("finalize CAS 检查 attempt/status 冲突并拒绝晚到摘要", async () => {
@@ -2077,7 +2069,7 @@ describe("narratorService message query regressions", () => {
 		});
 		await db
 			.update(narrators)
-			.set({ contextSummary: "keep summary" })
+			.set({ legacyContextSummary: "keep summary" })
 			.where(eq(narrators.id, "n1"));
 
 		let resolveSummary!: (value: { summary: string; contextPercent: number }) => void;
@@ -2162,10 +2154,7 @@ describe("narratorService message query regressions", () => {
 		const unchangedBody = bodies.readEnvelopeBody(db, marker.id);
 		const unchangedBlock = Array.isArray(unchangedBody) ? unchangedBody[0] : null;
 		expect(unchangedBlock).toMatchObject({ status: "compacting" });
-		const narrator = await db.query.narrators.findFirst({ where: eq(narrators.id, "n1") });
-		expect(narrator).toMatchObject({
-			contextSummary: "keep summary",
-		});
+		expect(readNarratorContextBlobSync(db, "n1")?.contextSummary).toBe("keep summary");
 	});
 
 	it("getMessagesAfter 通过 parent cursor 补拉父流时不内联子代理 child 正文", async () => {

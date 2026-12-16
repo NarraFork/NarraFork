@@ -138,6 +138,7 @@ import {
 	toBufferSummary,
 } from "../narrator-buffer";
 import { runCustomCompact, runPlanCompact } from "../narrator-compact";
+import { writeNarratorContextBlobsSync } from "../narrator-context-blobs";
 import {
 	flushNarratorContextUsage,
 	freezeNarratorContextComposition,
@@ -1902,14 +1903,13 @@ export async function runAgentLoopUnlocked(
 				onAssistantMessageFinalized: () => runDeferredPlanApproval(active),
 				onClearCompactSummary: async () => {
 					if (!active._usedCompactSummary) return;
-					await db
-						.update(narrators)
-						.set({
-							contextSummary: null,
-							contextSummaryChars: 0,
-							updatedAt: new Date().toISOString(),
-						})
-						.where(eq(narrators.id, narratorId));
+					db.transaction((tx) => {
+						writeNarratorContextBlobsSync(tx, narratorId, { contextSummary: null });
+						tx.update(narrators)
+							.set({ contextSummaryChars: 0, updatedAt: new Date().toISOString() })
+							.where(eq(narrators.id, narratorId))
+							.run();
+					});
 					queueContextCharacterRefresh(narratorId);
 					active._usedCompactSummary = false;
 				},

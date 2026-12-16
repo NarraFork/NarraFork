@@ -7,11 +7,13 @@
  * format alone counts for nothing. Block rows of a legacy envelope never count. A tool
  * block's phase follows its newest ledger attempt. v3: a state-only write (it moves
  * `state_revision`) neither counts nor queues a sync (§5.4). v4: a tombstoned holder
- * (`narrators.deleted_at`) is never bumped.
+ * (`narrators.deleted_at`) is never bumped. v5: the compaction summary counts where readers see
+ * it, its side row's value or else the legacy `narrators` column.
  */
 
 import { beforeEach, describe, expect, test } from "bun:test";
 import { cleanDb, getTestDb } from "../../../tests/setup";
+import { writeNarratorContextBlobsNative } from "../narrator-context-blobs";
 import { readSqliteModelHistorySignature } from "./model-history-revision";
 import {
 	MODEL_HISTORY_REVISION_CONTRACT,
@@ -307,6 +309,77 @@ describe("model-history v2 triggers", () => {
 				),
 			).toBe(true);
 		}
+	});
+
+	test("v5: the summary counts where readers see it, on its side row or its legacy column", () => {
+		envelope("m1", 2, "assistant");
+		sqlite.run(
+			"INSERT INTO narrator_message_refs (id, narrator_id, message_id, seq) VALUES ('ref-fork-m1', 'fork', 'm1', 1)",
+		);
+		const forkRevision = () =>
+			(
+				sqlite
+					.prepare("SELECT model_history_revision AS r FROM narrators WHERE id = 'fork'")
+					.get() as { r: number }
+			).r;
+		const side = (sql: string) => () => sqlite.run(sql);
+		// Unsplit: the legacy column is what readers see.
+		expect(bumps(side("UPDATE narrators SET context_summary = 'legacy' WHERE id = 'n1'"))).toBe(
+			true,
+		);
+		// Moving it to the side row changes nothing a reader sees, in either order.
+		expect(
+			bumps(
+				side(
+					"INSERT INTO narrator_context_blobs (narrator_id, context_summary) VALUES ('n1', 'legacy')",
+				),
+			),
+		).toBe(false);
+		expect(bumps(side("UPDATE narrators SET context_summary = NULL WHERE id = 'n1'"))).toBe(false);
+		// Split: the side value counts, for the owner and for a session holding its message.
+		const fork = forkRevision();
+		expect(
+			bumps(
+				side("UPDATE narrator_context_blobs SET context_summary = 'new' WHERE narrator_id = 'n1'"),
+			),
+		).toBe(true);
+		expect(forkRevision()).toBeGreaterThan(fork);
+		expect(
+			bumps(
+				side("UPDATE narrator_context_blobs SET context_summary = 'new' WHERE narrator_id = 'n1'"),
+			),
+		).toBe(false);
+		// A stray legacy write under a side value is invisible.
+		expect(bumps(side("UPDATE narrators SET context_summary = 'hidden' WHERE id = 'n1'"))).toBe(
+			false,
+		);
+		expect(bumps(side("UPDATE narrators SET context_summary = 'new' WHERE id = 'n1'"))).toBe(false);
+		// Clearing the side value shows the legacy one again; dropping the side row does too.
+		expect(
+			bumps(
+				side("UPDATE narrator_context_blobs SET context_summary = NULL WHERE narrator_id = 'n1'"),
+			),
+		).toBe(false);
+		expect(bumps(side("UPDATE narrators SET context_summary = NULL WHERE id = 'n1'"))).toBe(true);
+		sqlite.run(
+			"UPDATE narrator_context_blobs SET context_summary = 'last' WHERE narrator_id = 'n1'",
+		);
+		expect(bumps(side("DELETE FROM narrator_context_blobs WHERE narrator_id = 'n1'"))).toBe(true);
+		// The writer the app uses moves and clears without a spurious bump.
+		sqlite.run("UPDATE narrators SET context_summary = 'kept' WHERE id = 'n1'");
+		expect(
+			bumps(() => writeNarratorContextBlobsNative(sqlite, "n1", { systemPrompt: "prompt" })),
+		).toBe(false);
+		expect(
+			bumps(() => writeNarratorContextBlobsNative(sqlite, "n1", { contextSummary: null })),
+		).toBe(true);
+		// A tombstoned owner is not bumped.
+		sqlite.run("UPDATE narrators SET deleted_at = ? WHERE id = 'n1'", [NOW]);
+		expect(
+			bumps(
+				side("UPDATE narrator_context_blobs SET context_summary = 'gone' WHERE narrator_id = 'n1'"),
+			),
+		).toBe(false);
 	});
 
 	test("the installed contract is exactly the rendered trigger set", () => {

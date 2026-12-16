@@ -1940,6 +1940,13 @@
       "when": 1797353717117,
       "tag": "0276_harsh_human_torch",
       "breakpoints": true
+    },
+    {
+      "idx": 277,
+      "version": "6",
+      "when": 1797417179662,
+      "tag": "0277_blushing_scarecrow",
+      "breakpoints": true
     }
   ]
 }

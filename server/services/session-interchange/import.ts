@@ -63,7 +63,11 @@ import { backgroundOccupancyStore } from "../background-occupancy-store";
 import { compileDelegationCeiling } from "../custom-subagent-service";
 import { publishCommunicationChanged } from "../narrator-communication/service";
 import { ensureCommunicationNodeTx } from "../narrator-communication/store";
-import { insertNarratorContextBlobsSync, type NarratorRecord } from "../narrator-context-blobs";
+import {
+	insertNarratorContextBlobsSync,
+	type NarratorRecord,
+	writeNarratorContextBlobsSync,
+} from "../narrator-context-blobs";
 import { bumpNarratorMessageVersion } from "../narrator-persistence";
 import { dbTransactionWithSeqFloor } from "../narrator-refs/seq-floor-tx";
 import { claimNextRefSeq } from "../narrator-refs/seq-store";
@@ -420,15 +424,17 @@ function finalizeNarrator(narratorId: string, rows: Insertable[]): void {
 		? ((lastCompact.message.contentJson as Array<{ summary?: string }>)[0]?.summary ?? null)
 		: null;
 	const last = rows.at(-1)?.message.createdAt ?? null;
-	db.update(narrators)
-		.set({
-			messageCount: sql`(SELECT count(*) FROM ${narratorMessageRefs} WHERE ${narratorMessageRefs.narratorId} = ${narratorId})`,
-			lastMessageAt: last,
-			...(summary ? { contextSummary: summary } : {}),
-			updatedAt: new Date().toISOString(),
-		})
-		.where(eq(narrators.id, narratorId))
-		.run();
+	db.transaction((tx) => {
+		if (summary) writeNarratorContextBlobsSync(tx, narratorId, { contextSummary: summary });
+		tx.update(narrators)
+			.set({
+				messageCount: sql`(SELECT count(*) FROM ${narratorMessageRefs} WHERE ${narratorMessageRefs.narratorId} = ${narratorId})`,
+				lastMessageAt: last,
+				updatedAt: new Date().toISOString(),
+			})
+			.where(eq(narrators.id, narratorId))
+			.run();
+	});
 }
 
 function importTitle(session: InterchangeSession, options: ImportSessionOptions): string {

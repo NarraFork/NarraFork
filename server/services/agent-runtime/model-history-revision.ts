@@ -18,7 +18,9 @@ const tableOf = (name: string) => {
 					? "narrator_blocks"
 					: kind === "sender"
 						? "users"
-						: "narrators";
+						: kind.startsWith("summary")
+							? "narrator_context_blobs"
+							: "narrators";
 };
 const sqliteTriggerPredicate = MODEL_HISTORY_SQLITE_TRIGGERS.map(
 	(name) => `(name='${name}' AND tbl_name='${tableOf(name)}')`,

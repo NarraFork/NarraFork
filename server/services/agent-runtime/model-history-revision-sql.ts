@@ -1,11 +1,21 @@
 /** Pure migration input. No runtime DDL and no imports of a live database. */
 /**
- * The contract the runtime trusts: v4 is v3 (a state-only write moves `state_revision` and
- * changes an envelope's body columns without a bump, docs/BLOCK_STORAGE-DESIGN.md §5.4) whose
- * holder bumps skip tombstoned sessions (`narrators.deleted_at`), so the purge of a deleted
- * session (narrator-purge.ts) does not rewrite the dying row once per deleted child.
+ * The contract the runtime trusts: v5 is v4 with the compact summary read where it now lives.
+ * `context_summary` moved to `narrator_context_blobs` (narrator-context-blobs.ts), and readers
+ * see the side row's value, or the legacy `narrators.context_summary` where that is NULL. Each
+ * trigger compares what a reader sees before and after, so a summary change on either table
+ * bumps as a narrator change did, and moving a value between them (backfill, first write)
+ * changes nothing a reader sees and bumps nothing.
  */
-export const MODEL_HISTORY_REVISION_CONTRACT = "model-history-v4";
+export const MODEL_HISTORY_REVISION_CONTRACT = "model-history-v5";
+/**
+ * Frozen: v3 (a state-only write moves `state_revision` and changes an envelope's body columns
+ * without a bump, docs/BLOCK_STORAGE-DESIGN.md §5.4) whose holder bumps skip tombstoned sessions
+ * (`narrators.deleted_at`), so the purge of a deleted session (narrator-purge.ts) does not
+ * rewrite the dying row once per deleted child. The published tombstone migration (0275, PG
+ * 0092) was rendered from it.
+ */
+export const MODEL_HISTORY_REVISION_CONTRACT_V4 = "model-history-v4";
 /** Frozen: the published state-write migration (0216, PG 0032) was rendered from it. */
 export const MODEL_HISTORY_REVISION_CONTRACT_V3 = "model-history-v3";
 /** Frozen: the published block-storage migration (0213, PG 0029) was rendered from it. */
@@ -262,6 +272,23 @@ const V1_PG_TRIGGERS = [
 ] as const;
 
 /** A block's envelope is native, so the block (not `content_json`) is what the model reads. */
+/** v5: the summary on the narrator's side row; NULL (no row, or none there) means the legacy one. */
+function sideSummary(narratorId: string): string {
+	return `(SELECT context_summary FROM narrator_context_blobs WHERE narrator_id = ${narratorId})`;
+}
+function legacySummary(narratorId: string): string {
+	return `(SELECT context_summary FROM narrators WHERE id = ${narratorId})`;
+}
+/** v5: what a reader sees for a side-row summary value. */
+function visibleSummary(side: string, narratorId: string): string {
+	return `COALESCE(${side}, ${legacySummary(narratorId)})`;
+}
+/** v5: a narrator change's bump, fired from the summary's side row; tombstones skipped. */
+function summaryHolderUpdate(narratorId: string): string {
+	return `UPDATE narrators SET model_history_revision = model_history_revision + 1 WHERE (id = ${narratorId} OR id IN (
+			 SELECT r.narrator_id FROM narrator_message_refs r JOIN narrator_messages m ON m.id = r.message_id
+			 WHERE m.narrator_id = ${narratorId} OR m.author_narrator_id = ${narratorId})) AND deleted_at IS NULL;`;
+}
 function nativeEnvelope(messageId: string): string {
 	return `EXISTS (SELECT 1 FROM narrator_messages WHERE id = ${messageId} AND body_format = 2)`;
 }
@@ -284,18 +311,20 @@ function envelopeOwner(messageId: string): string {
  * (patchState), which keeps the block rows in sync itself and changes only reader-only
  * fields of `content_json`. Its body-column change neither bumps nor queues a sync.
  */
-function renderBlockContract(dialect: "sqlite" | "postgres", version: 2 | 3 | 4): string {
+function renderBlockContract(dialect: "sqlite" | "postgres", version: 2 | 3 | 4 | 5): string {
 	const installed =
 		version === 2
 			? MODEL_HISTORY_REVISION_CONTRACT_V2
 			: version === 3
 				? MODEL_HISTORY_REVISION_CONTRACT_V3
-				: MODEL_HISTORY_REVISION_CONTRACT;
+				: version === 4
+					? MODEL_HISTORY_REVISION_CONTRACT_V4
+					: MODEL_HISTORY_REVISION_CONTRACT;
 	const contract = `INSERT INTO model_history_revision_contracts (id, installed_version) VALUES ('model-history', '${installed}') ON CONFLICT (id) DO UPDATE SET installed_version = excluded.installed_version;`;
 	const name = (suffix: string) => `model_history_v${version}_${suffix}`;
-	// v2 and v3 stay byte for byte as published; v4 skips tombstoned holders.
-	const holders = version === 4 ? liveHolderUpdate : holderUpdate;
-	const live = version === 4 ? " AND deleted_at IS NULL" : "";
+	// v2, v3 and v4 stay byte for byte as published; v4 on skips tombstoned holders.
+	const holders = version >= 4 ? liveHolderUpdate : holderUpdate;
+	const live = version >= 4 ? " AND deleted_at IS NULL" : "";
 	const blockBump = (messageIds: string[]) =>
 		`UPDATE narrator_messages SET body_revision = body_revision + 1 WHERE id IN (${messageIds.join(", ")});\n${holders(messageIds, messageIds.map(envelopeOwner))}`;
 	if (dialect === "sqlite") {
@@ -303,6 +332,7 @@ function renderBlockContract(dialect: "sqlite" | "postgres", version: 2 | 3 | 4)
 			...V1_SQLITE_TRIGGERS,
 			...(version >= 3 ? MODEL_HISTORY_V2_SQLITE_TRIGGERS : []),
 			...(version >= 4 ? MODEL_HISTORY_V3_SQLITE_TRIGGERS : []),
+			...(version >= 5 ? MODEL_HISTORY_V4_SQLITE_TRIGGERS : []),
 		].map((trigger) => `DROP TRIGGER IF EXISTS ${trigger};`);
 		const trigger = (name: string, event: string, table: string, body: string, condition = "") => {
 			statements.push(
@@ -425,8 +455,25 @@ function renderBlockContract(dialect: "sqlite" | "postgres", version: 2 | 3 | 4)
 			`UPDATE narrators SET model_history_revision = model_history_revision + 1 WHERE id = NEW.id OR id IN (
 			 SELECT r.narrator_id FROM narrator_message_refs r JOIN narrator_messages m ON m.id = r.message_id
 			 WHERE m.narrator_id = NEW.id OR m.author_narrator_id = NEW.id);`,
-			sqliteChanged(["title", "context_summary"]),
+			version >= 5
+				? `(${sqliteChanged(["title"])}) OR ((${sqliteChanged(["context_summary"])}) AND ${sideSummary("NEW.id")} IS NULL)`
+				: sqliteChanged(["title", "context_summary"]),
 		);
+		if (version >= 5) {
+			// The summary on its side row: a change readers see bumps as a narrator change does.
+			for (const event of ["INSERT", "UPDATE", "DELETE"] as const) {
+				const row = event === "DELETE" ? "OLD" : "NEW";
+				trigger(
+					name(`summary_${event.toLowerCase()}`),
+					`AFTER ${event === "UPDATE" ? "UPDATE OF context_summary" : event}`,
+					"narrator_context_blobs",
+					summaryHolderUpdate(`${row}.narrator_id`),
+					event === "UPDATE"
+						? `${visibleSummary("OLD.context_summary", "OLD.narrator_id")} IS NOT ${visibleSummary("NEW.context_summary", "NEW.narrator_id")}`
+						: `${visibleSummary(`${row}.context_summary`, `${row}.narrator_id`)} IS NOT ${legacySummary(`${row}.narrator_id`)}`,
+				);
+			}
+		}
 		statements.push(contract);
 		return statements.join("\n--> statement-breakpoint\n");
 	}
@@ -434,6 +481,7 @@ function renderBlockContract(dialect: "sqlite" | "postgres", version: 2 | 3 | 4)
 		...V1_PG_TRIGGERS,
 		...(version >= 3 ? MODEL_HISTORY_V2_PG_TRIGGERS : []),
 		...(version >= 4 ? MODEL_HISTORY_V3_PG_TRIGGERS : []),
+		...(version >= 5 ? MODEL_HISTORY_V4_PG_TRIGGERS : []),
 	].flatMap(([trigger, table]) => [
 		`DROP TRIGGER IF EXISTS ${trigger} ON ${table};`,
 		`DROP FUNCTION IF EXISTS ${trigger}();`,
@@ -595,7 +643,11 @@ function renderBlockContract(dialect: "sqlite" | "postgres", version: 2 | 3 | 4)
 		name("narrator"),
 		"narrators",
 		`
-		IF ${pgChanged(["title", "context_summary"])} THEN
+		IF ${
+			version >= 5
+				? `(${pgChanged(["title"])}) OR ((${pgChanged(["context_summary"])}) AND ${sideSummary("NEW.id")} IS NULL)`
+				: pgChanged(["title", "context_summary"])
+		} THEN
 			NEW.model_history_revision := OLD.model_history_revision + 1;
 			UPDATE narrators SET model_history_revision = model_history_revision + 1 WHERE id <> NEW.id AND id IN (
 			 SELECT r.narrator_id FROM narrator_message_refs r JOIN narrator_messages m ON m.id = r.message_id
@@ -604,16 +656,43 @@ function renderBlockContract(dialect: "sqlite" | "postgres", version: 2 | 3 | 4)
 		RETURN NEW;`,
 		"BEFORE UPDATE",
 	);
+	if (version >= 5) {
+		functionAndTrigger(
+			name("summary"),
+			"narrator_context_blobs",
+			`
+		IF TG_OP = 'DELETE' THEN
+			IF ${visibleSummary("OLD.context_summary", "OLD.narrator_id")} IS DISTINCT FROM ${legacySummary("OLD.narrator_id")} THEN
+				${summaryHolderUpdate("OLD.narrator_id")}
+			END IF;
+			RETURN OLD;
+		ELSIF TG_OP = 'INSERT' THEN
+			IF ${visibleSummary("NEW.context_summary", "NEW.narrator_id")} IS DISTINCT FROM ${legacySummary("NEW.narrator_id")} THEN
+				${summaryHolderUpdate("NEW.narrator_id")}
+			END IF;
+		ELSIF ${visibleSummary("OLD.context_summary", "OLD.narrator_id")} IS DISTINCT FROM ${visibleSummary("NEW.context_summary", "NEW.narrator_id")} THEN
+			${summaryHolderUpdate("NEW.narrator_id")}
+		END IF;
+		RETURN NEW;`,
+			"AFTER INSERT OR UPDATE OF context_summary OR DELETE",
+		);
+	}
 	statements.push(contract);
 	return statements.join("\n--> statement-breakpoint\n");
 }
 
 /**
- * The block-storage contracts (v2; v3 for state-only writes; v4, the current one, skipping
- * tombstoned holders). Self-contained: each drops whatever an older contract left (absent on
- * a fresh database) and upserts the contract row, so the same text installs and reinstalls.
+ * The block-storage contracts (v2; v3 for state-only writes; v4 skipping tombstoned holders;
+ * v5, the current one, reading the summary from its side row). Self-contained: each drops
+ * whatever an older contract left (absent on a fresh database) and upserts the contract row,
+ * so the same text installs and reinstalls.
  */
 export function renderModelHistoryRevisionSql(dialect: "sqlite" | "postgres"): string {
+	return renderBlockContract(dialect, 5);
+}
+
+/** Frozen: the published tombstone migration (0275, PG 0092) and its install proof. */
+export function renderModelHistoryRevisionSqlV4(dialect: "sqlite" | "postgres"): string {
 	return renderBlockContract(dialect, 4);
 }
 
@@ -661,13 +740,29 @@ export const MODEL_HISTORY_V3_PG_TRIGGERS = MODEL_HISTORY_V2_PG_TRIGGERS.map(
 	([name, table]) => [name.replace("model_history_v2_", "model_history_v3_"), table] as const,
 );
 
-/** Trigger names of the installed (v4) contract, by dialect (runtime signature checks). */
-export const MODEL_HISTORY_SQLITE_TRIGGERS = MODEL_HISTORY_V2_SQLITE_TRIGGERS.map((name) =>
+/** Trigger names of the v4 contract, by dialect: what a v5 install drops. */
+export const MODEL_HISTORY_V4_SQLITE_TRIGGERS = MODEL_HISTORY_V2_SQLITE_TRIGGERS.map((name) =>
 	name.replace("model_history_v2_", "model_history_v4_"),
 );
-export const MODEL_HISTORY_PG_TRIGGERS = MODEL_HISTORY_V2_PG_TRIGGERS.map(
+export const MODEL_HISTORY_V4_PG_TRIGGERS = MODEL_HISTORY_V2_PG_TRIGGERS.map(
 	([name, table]) => [name.replace("model_history_v2_", "model_history_v4_"), table] as const,
 );
+
+/** Trigger names of the installed (v5) contract, by dialect (runtime signature checks). */
+export const MODEL_HISTORY_SQLITE_TRIGGERS = [
+	...MODEL_HISTORY_V2_SQLITE_TRIGGERS.map((name) =>
+		name.replace("model_history_v2_", "model_history_v5_"),
+	),
+	"model_history_v5_summary_insert",
+	"model_history_v5_summary_update",
+	"model_history_v5_summary_delete",
+];
+export const MODEL_HISTORY_PG_TRIGGERS = [
+	...MODEL_HISTORY_V2_PG_TRIGGERS.map(
+		([name, table]) => [name.replace("model_history_v2_", "model_history_v5_"), table] as const,
+	),
+	["model_history_v5_summary", "narrator_context_blobs"] as const,
+];
 
 /**
  * The versioned reinstall of the current contract around a SQLite table rebuild (Drizzle's
@@ -690,6 +785,20 @@ export function renderModelHistoryReinstallSql(dialect: "sqlite"): {
 	return {
 		before,
 		after: `${before}\n--> statement-breakpoint\n${renderModelHistoryRevisionSql(dialect)}`,
+	};
+}
+
+/** Frozen: the v4 reinstall for rebuilds generated before the summary moved (v5). */
+export function renderModelHistoryReinstallSqlV4(dialect: "sqlite"): {
+	before: string;
+	after: string;
+} {
+	const before = MODEL_HISTORY_V4_SQLITE_TRIGGERS.map(
+		(name) => `DROP TRIGGER IF EXISTS ${name};`,
+	).join("\n--> statement-breakpoint\n");
+	return {
+		before,
+		after: `${before}\n--> statement-breakpoint\n${renderModelHistoryRevisionSqlV4(dialect)}`,
 	};
 }
 
