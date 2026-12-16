@@ -288,6 +288,30 @@ test("a hot reload stops the threads that loaded the old code; later reads get n
 	expect(modelHistorySourceStats()).toMatchObject({ threads: 1, created: 2, reused: 0 });
 });
 
+test("reloads over a pool from code before retireAll stop its idle threads and never throw", async () => {
+	let exited = 0;
+	intercept((RealWorker, args) => {
+		const instance = new RealWorker(...args);
+		instance.addEventListener("close", () => {
+			exited++;
+		});
+		return instance;
+	});
+	await load();
+	const current = Reflect.get(globalThis, Symbol.for("narrator.modelHistorySource.v2"));
+	// The shape a process started on older code carries: no flag, a pool without retireAll.
+	delete current.evaluated;
+	Object.defineProperty(current.pool, "retireAll", { value: undefined, configurable: true });
+	restores.push(() => Reflect.deleteProperty(current.pool, "retireAll"));
+	for (const reload of ["first", "second"])
+		await import(`./model-history-source.ts?${reload}=${crypto.randomUUID()}`);
+	for (let i = 0; i < 200 && exited < 1; i++) await Bun.sleep(5);
+	expect(exited).toBe(1);
+	expect(current.evaluated).toBe(true);
+	insert(1);
+	expect((await load()).messages).toHaveLength(2);
+});
+
 test.each([
 	"SQLITE_BUSY",
 	"SQLITE_LOCKED_SHAREDCACHE",

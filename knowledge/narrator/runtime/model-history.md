@@ -45,7 +45,7 @@ verified_at: ea187644ec5552a970cb1ad1d33a88a68d679f75
   - 旧版热重载遗留 worker 所有权无法证实 → `MODEL_HISTORY_WORKER_RESTART_REQUIRED`。
   - worker 就绪帧报出它信任的合同（`model-history-worker.ts` 的 `ready.contract`），与本进程最新一次求值的合同不同 → `MODEL_HISTORY_WORKER_CODE_CHANGED`（503，提示重启）。源码运行没有构建号，新线程从磁盘加载当时的代码：进程运行中 `git pull` 后，新线程的合同会比本进程迁移到、信任的合同新，签名永远对不上。
   - worker 报错只转发固定预算错误文案与标量诊断，PG 驱动错误不带连接信息。
-- 池：并发 2、复用 worker（空闲 60 秒，`MODEL_HISTORY_WORKER_IDLE_MS`），只有干净完成的读取把线程还回池，失败/取消/超时退役；Worker 线程缓存只读连接——SQLite 按路径 + dev/inode 校验（库文件被替换就重开），PG 按 URL，任何错误都先丢弃连接；SQLite 整读最多重试 3 次，PG 不重试（`loadModelHistorySource`）。Bun `--hot` 重新求值本模块时保留同一个池，但调用 `retireAll()`：已有线程读完就退役，之后的读取都用新加载的线程。
+- 池：并发 2、复用 worker（空闲 60 秒，`MODEL_HISTORY_WORKER_IDLE_MS`），只有干净完成的读取把线程还回池，失败/取消/超时退役；Worker 线程缓存只读连接——SQLite 按路径 + dev/inode 校验（库文件被替换就重开），PG 按 URL，任何错误都先丢弃连接；SQLite 整读最多重试 3 次，PG 不重试（`loadModelHistorySource`）。Bun `--hot` 重新求值本模块时保留同一个池，但调用 `retireAll()`：已有线程读完就退役，之后的读取都用新加载的线程。进程若启动于没有 `retireAll` 的旧代码，保留下来的池只停空闲线程（`retireLoadedWorkers`），它的就绪检查要重启后才带合同比对；求值本身绝不抛错。
 - 一致性：worker 在事务快照内先读签名，再读行；读前读后合同可信性不一致则抛错、不发请求。
 - SQLite 分支在快照内只发页、不等父线程 ACK（`model-history-worker.ts:postPage`），否则父线程忙时读事务会一直钉住 WAL，检查点追不上；字节预算仍限制总量。PG 分支照旧按 ACK 背压。
 - 异步问答从可信历史行生成回执候选，按带作者或原始正文的实际 provider 投影确认 ID；单有持久消息、入箱或物化都不等于模型采用。

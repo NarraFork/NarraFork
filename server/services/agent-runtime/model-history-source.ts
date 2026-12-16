@@ -149,9 +149,27 @@ state.cache = new ModelHistorySourceCache();
 // Bun --hot re-evaluates this module in a live process and keeps the pool, but a pooled thread
 // keeps running the code it loaded. Those threads finish their reads and stop; every later read
 // gets a thread loaded now, checked against the contract this evaluation trusts.
+// A fresh state starts at `false`; state carried over from code older than this flag has none,
+// and is a reload too.
 state.contract = MODEL_HISTORY_REVISION_CONTRACT;
-if (state.evaluated) void state.pool.retireAll().catch(() => {});
+if (state.evaluated !== false) retireLoadedWorkers(state.pool);
 state.evaluated = true;
+
+/**
+ * A pool built by code older than `retireAll` (a process started before it existed) keeps its
+ * own methods and readiness check across reloads: stop its idle threads, and only a restart
+ * gives it the contract check. Never throw while this module evaluates.
+ */
+function retireLoadedWorkers(
+	pool: Partial<Pick<WorkerPool<unknown, unknown>, "retireAll" | "retireIdle">>,
+) {
+	try {
+		const retiring = typeof pool.retireAll === "function" ? pool.retireAll() : pool.retireIdle?.();
+		void retiring?.catch(() => {});
+	} catch {
+		// Reload must go on; the old threads still stop when they idle out.
+	}
+}
 
 /**
  * Whether block-format bodies are read from their rows: with `narratorBlocks.read`, or while
