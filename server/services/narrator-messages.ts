@@ -2093,6 +2093,46 @@ function childCatchUpCondition(anchor: ResolvedChildAnchor): SQL<unknown> {
 	) as SQL<unknown>;
 }
 
+/**
+ * True when a visible top-level row of this narrator was written after the
+ * catch-up anchor but sits below it in seq order.
+ *
+ * New rows normally take the next seq, so anything written after the anchor
+ * sorts after it. A row written later that still sorts before it was placed
+ * mid-history by `claimShiftInsertSlot` (a compact marker at its boundary, a
+ * custom compact before a chosen message). `getMessagesAfter` only replays
+ * `seq > anchor`, so the client cannot learn about such a row from a delta.
+ *
+ * A client that already received the marker live, and still names an older
+ * anchor, also matches; it pays one full reload, which is always correct. The
+ * scan is bounded by `idx_messages_narrator` to the rows written since the
+ * anchor, i.e. what changed while the client was away.
+ */
+async function hasRowInsertedBelowAnchor(
+	narratorId: string,
+	anchor: { seq: number; createdAt: string; ownTurn: SQL | undefined },
+): Promise<boolean> {
+	const conditions = [
+		eq(narratorMessages.narratorId, narratorId),
+		gt(narratorMessages.createdAt, anchor.createdAt),
+		eq(narratorMessageRefs.narratorId, narratorId),
+		lt(narratorMessageRefs.seq, anchor.seq),
+		isNull(narratorMessageRefs.segmentCompactId),
+	];
+	if (anchor.ownTurn) conditions.push(anchor.ownTurn);
+	// CROSS JOIN keeps messages as the outer loop: SQLite seeks the rows written
+	// since the anchor on `(narrator_id, created_at)`, then each one's ref by
+	// `idx_narrator_refs_unique`. Without it, an un-analyzed database can start
+	// from `idx_narrator_refs_seq` and walk every ref below the anchor.
+	const rows = await db
+		.select({ seq: narratorMessageRefs.seq })
+		.from(narratorMessages)
+		.crossJoin(narratorMessageRefs)
+		.where(and(eq(narratorMessageRefs.messageId, narratorMessages.id), ...conditions))
+		.limit(1);
+	return rows.length > 0;
+}
+
 function combineOrConditions(conditions: SQL<unknown>[]): SQL<unknown> | undefined {
 	if (conditions.length === 0) return undefined;
 	if (conditions.length === 1) return conditions[0];
@@ -4608,6 +4648,8 @@ const narratorMessageQueriesUnlocked = {
 		const inputCursor: CatchUpCursor = after;
 
 		let parentAnchorSeq: number | null = null;
+		/** When the client's top-level anchor row was written; see `hasRowInsertedBelowAnchor`. */
+		let parentAnchorCreatedAt: string | null = null;
 		let parentLastMessageId = inputCursor.parentLastMessageId;
 		const baseChildAnchors = new Map<string, CatchUpChildAnchor>();
 
@@ -4633,7 +4675,7 @@ const narratorMessageQueriesUnlocked = {
 			});
 			const parentMessage = await db.query.narratorMessages.findFirst({
 				where: eq(narratorMessages.id, parentLastMessageId),
-				columns: { narratorId: true, parentToolUseId: true },
+				columns: { narratorId: true, parentToolUseId: true, createdAt: true },
 			});
 			if (parentMessage?.parentToolUseId && !isTopLevelMessage(parentMessage, placement)) {
 				const childAnchorMessageId = parentLastMessageId;
@@ -4656,6 +4698,7 @@ const narratorMessageQueriesUnlocked = {
 				}
 			} else if (parentRef) {
 				parentAnchorSeq = parentRef.seq;
+				parentAnchorCreatedAt = parentMessage?.createdAt ?? null;
 				await addOpenAnchorsForMessage(parentLastMessageId);
 			}
 		}
@@ -4760,6 +4803,31 @@ const narratorMessageQueriesUnlocked = {
 					.limit(limit + 1)
 			: [];
 
+		// Either stream returning more than `limit` rows means we're past the
+		// catch-up threshold. Short-circuit to a full reload before reading any
+		// large message payloads (content_json / input_json / output_json).
+		if (refRows.length + childRefRows.length > limit) {
+			return { topLevel: [], orphanChildren: [], subagentActivities, hitLimit: true };
+		}
+
+		// Catch-up only replays rows ABOVE the anchor. A row the server inserted
+		// below it while this client was away (a compact marker placed at its
+		// boundary, which shifts every later seq) can never arrive that way, and its
+		// realtime broadcast went to a socket that no longer existed. Answer with a
+		// full reload instead of an incomplete delta (or an empty `sync_ok`). Runs
+		// after the limit check, so the rows written since the anchor are few.
+		if (
+			parentAnchorSeq != null &&
+			parentAnchorCreatedAt &&
+			(await hasRowInsertedBelowAnchor(narratorId, {
+				seq: parentAnchorSeq,
+				createdAt: parentAnchorCreatedAt,
+				ownTurn,
+			}))
+		) {
+			return { topLevel: [], orphanChildren: [], subagentActivities, hitLimit: true };
+		}
+
 		if (refRows.length === 0 && childRefRows.length === 0) {
 			const cursor = buildCatchUpCursor({
 				parentLastMessageId,
@@ -4768,13 +4836,6 @@ const narratorMessageQueriesUnlocked = {
 				childMessages: [],
 			});
 			return { topLevel: [], orphanChildren: [], subagentActivities, hitLimit: false, cursor };
-		}
-
-		// Either stream returning more than `limit` rows means we're past the
-		// catch-up threshold. Short-circuit to a full reload before reading any
-		// large message payloads (content_json / input_json / output_json).
-		if (refRows.length + childRefRows.length > limit) {
-			return { topLevel: [], orphanChildren: [], subagentActivities, hitLimit: true };
 		}
 
 		const allRefRows = [...refRows, ...childRefRows];
