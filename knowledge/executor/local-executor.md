@@ -57,14 +57,14 @@ keywords:
   - handoff
   - NARRAFORK_EXECUTOR_HANDOFF
 status: draft
-verified_at: c21d74fff16aad3b8372c5d10716691ccadb123b
+verified_at: 1b64ad2ffc86d737bc51402ed69d9e002d8be66c
 ---
 # 本地执行器
 
 通用执行器第二期（`docs/GENERAL_EXECUTOR-DESIGN.md` §9）：NarraFork 在本机跑一个执行器进程，让本地终端和后台命令也用第一期的持久会话，取代了 dtach（新终端不再用 dtach，见[终端运行时](../platform/terminal.md)）。这里讲它怎么启停与连接；程序本身从哪来见[构建与打包](../engineering/build.md)。本地终端（见[终端运行时](../platform/terminal.md)）和本地后台 Bash（见[执行后端](../agent/execution.md)）都走它；启动时只重连以前拉起过的执行器，第一次需要时才拉起。
 
 ## 关键规则
-- 它是一个执行端点，不是设备：连接表（`device-connection-service.ts`）以端点 ID 为键，设备用行 ID，本地执行器用保留 ID `local-executor`（`endpoint.ts:LOCAL_EXECUTOR_ENDPOINT_ID`，设备 ID 是 21 位 nanoid，不会撞）。`sendRpc`、`isDeviceOnline`、`device:status` 事件对它照常可用，第一期的会话代码（`terminal/remote-session.ts`、`executor-session-cleanup.ts`）不用改；但不写 `remote_devices`、不进设备列表，`setRemoteBackendResolver` 对它返回 null，所以 agent 工具不能指定它（`resolveBackend` 抛 `ExecutionTargetError`）。
+- 它是一个执行端点，不是设备：连接表（`device-connection-service.ts`）以端点 ID 为键，设备用行 ID，本地执行器用保留 ID `local-executor`（`endpoint.ts:LOCAL_EXECUTOR_ENDPOINT_ID`，设备 ID 是 21 位 nanoid，不会撞）。`sendRpc`、`isDeviceOnline`、`device:status` 事件对它照常可用，第一期的会话代码（`terminal/remote-session.ts`、`executor-session-cleanup.ts`）不用改；但不写 `remote_devices`、不进设备列表，`setExecutorBackendResolver` 对它返回 null，所以 agent 工具不能指定它（`resolveBackend` 抛 `ExecutionTargetError`）。
 - 连接复用 direct 模式的拨号与 nonce/HMAC 握手（`startLocalExecutorDial`，地址 `ws+unix://<socket>:/ws/device`；Windows 上是 `ws://<listen.json 里的地址>/ws/device`）：凭据来自 supervisor（`LocalExecutorCredential`：deviceRef `local` 与令牌的 SHA-256），不查设备行、不过 OAuth 策略；`reconcileDirectDials` 不停它的拨号，`startDirectDial` 拒绝这个 ID。
 - 目录 `<NARRAFORK_HOME>/executor/`（0700，必须属于本用户，`ensurePrivateDir`）：`executor.sock`、`token`（`nfl_` 开头、0600，建一次后保留，格式不对就换，`ensureLocalExecutorToken`）、`state/`（执行器的会话记录）、`executor.log`（启动新进程时超过 8 MiB 就清空）、`process.json`（本侧拉起的 pid 与程序摘要）。socket 路径超过 103 字节（sun_path）直接报不可用（Windows 不用 socket，不查）。Windows 上目录权限靠用户目录本身的 ACL（0700/0600 只影响只读位），令牌照样只在本用户目录里。
 - `LocalExecutorSupervisor.ensure()`：先拨号等 1.5 秒，以前的 NarraFork 拉起的执行器还活着就复用；连不上时**只有** socket 探测结果是不存在或被拒（ENOENT / ECONNREFUSED）才拉起新的，有东西应答却认证不过、或探测报别的错，都报不可用，不再拉第二个（`probeLocalExecutorSocket`）。并发调用共用一次尝试。

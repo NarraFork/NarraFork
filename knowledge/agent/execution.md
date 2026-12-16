@@ -27,14 +27,14 @@ keywords:
   - executionTargetsJson
   - SwitchDevice
 status: draft
-verified_at: 616cdd43028a206b6ada4a4b70e9241b9b6dab74
+verified_at: 1b64ad2ffc86d737bc51402ed69d9e002d8be66c
 ---
 # 执行后端
 
 文件与命令类工具（Read/Write/Edit/Glob/Grep/Bash/StructView 等）不直接调用 `fs`，而是经 `ExecutionBackend` 接口：一组原子原语（文件字节读写、stat、mkdirp、listDir、glob、grep、`execCommand`、git status/diff）。复杂逻辑（Edit 的替换器链、Read 的分页和上限、Bash 的看门狗）留在 TypeScript 工具层，后端只做 IO 与执行（`backend.ts` 头注释与接口）。
 
 ## 关键规则
-- 两种后端：`localBackend`（服务器本机，id 为 `"local"`）和远程设备后端（`kind: "remote"`，带 `deviceId`、`defaultCwd`、平台信息）。远程后端由 `device-connection-service.ts` 通过 `setRemoteBackendResolver` 注入。
+- 两种后端：`localBackend`（服务器本机，id 为 `"local"`）和远程设备后端（`kind: "remote"`，带 `deviceId`、`defaultCwd`、平台信息）。远程后端由 `device-connection-service.ts` 通过 `setExecutorBackendResolver` 注入。
 - 选择顺序：调用显式 `device` > 会话默认设备（SwitchDevice 或全局默认）> local（`registry.ts:resolveBackend`）。**远程目标未知或离线时抛 `ExecutionTargetError`（`REMOTE_DEVICE_UNAVAILABLE`），绝不回退到本机执行**；不在叙述者授权设备列表内抛 `ExecutionTargetAuthorizationError`（`REMOTE_DEVICE_UNAUTHORIZED`）。本地执行器的端点 `local-executor` 不是设备：设备连接层的解析器对它返回 null，工具不能把它当执行目标（见[本地执行器](../executor/local-executor.md)）。
 - 授权与注入是两件事：`assertAuthorizedExecutionDevice` 用 `config.authorizedDevices`（授权全集）判定，缺省回退 `availableDevices`；`availableDevices` 只是注入给模型看的窄集合（默认只有 global 设备，见 `device-injection-trait.ts`）。项目设备可以是一个会话的默认执行目标而不在注入集里，路由检查必须用授权集，否则第一次工具调用就会被拒（`orchestrator.ts` 同时传两者；恢复路径同理）。
 - 工具通过 `tool-backend.ts:getToolBackend(ctx, device)` 拿后端。执行器注入的 `ctx.resolveBackend` 优先；否则若上下文有冻结的执行目标，则调用不得改成别的设备，试图改写直接报错。
