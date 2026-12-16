@@ -34,6 +34,9 @@ export function RootErrorBoundary({ error, reset }: ErrorComponentProps) {
 	const isDev = import.meta.env.DEV;
 	const computedScheme = useComputedColorScheme("dark");
 	const isDark = computedScheme === "dark";
+	// The router types a thrown value as unknown: anything can be thrown.
+	const message = error instanceof Error ? error.message : "";
+	const stack = error instanceof Error ? error.stack : undefined;
 
 	return (
 		<Center h="100vh">
@@ -42,9 +45,9 @@ export function RootErrorBoundary({ error, reset }: ErrorComponentProps) {
 					{t("somethingWentWrong")}
 				</Title>
 				<Text c="dimmed" mb="xl">
-					{error.message || t("unexpectedError")}
+					{message || t("unexpectedError")}
 				</Text>
-				{isDev && error.stack && (
+				{isDev && stack && (
 					<Box
 						mb="xl"
 						p="sm"
@@ -67,7 +70,7 @@ export function RootErrorBoundary({ error, reset }: ErrorComponentProps) {
 								whiteSpace: "pre-wrap",
 							}}
 						>
-							{error.stack}
+							{stack}
 						</Text>
 					</Box>
 				)}
