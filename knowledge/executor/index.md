@@ -25,7 +25,7 @@ keywords:
   - component-versions.json
   - executor-v
 status: draft
-verified_at: 32897cb4706b1782a43e77f3a0deefc111ab323b
+verified_at: 616cdd43028a206b6ada4a4b70e9241b9b6dab74
 ---
 # 执行器
 
@@ -40,12 +40,12 @@ verified_at: 32897cb4706b1782a43e77f3a0deefc111ab323b
 - 入口 `cmd/narrafork-executor/main.go`：`--version`、`--handoff-version`（原地升级前对方查交接格式号）、`--supervise-version`（Windows 安装器注册 `supervise` 前查）只打印就退出；`supervise` 在两个槽位里轮流跑执行器，让 Windows 设备升级时不断会话；`detach` 是 Windows 上本地执行器脱离 NarraFork 所在 Job 的启动器；其余参数走普通运行（Windows 上若由服务控制管理器启动，交给服务分派）。
 - 协议版本两边各写一份：Go `internal/rpc/protocol.go:ProtocolVersion`，TS `server/lib/agent/execution/rpc-types.ts:DEVICE_PROTOCOL_VERSION`，当前都是 1，`shared/component-versions.json` 的 `executor.protocolVersion` 也是 1。注释要求两边同步、破坏性改动时升版本；两处都必须是数字字面量，发版脚本（`component-release-inputs.ts`）直接从源码读它们，`tests/scripts/executor-protocol-coverage.test.ts` 也检查这一点；未核实有测试比对两边的值。
 - 新功能靠特性名协商，不升协议版本：执行器在 hello 的 `capabilities.features` 里列出自己支持的特性（`main.go` 里按平台、是否开编辑器、是否有盘上会话记录追加），服务端按设备用 `device-service.ts:deviceHasFeature` 查，本机用 `availability.ts:localExecutorEndpointWithin(features)` 查；缺特性时调用方走旧方法或提示升级。
-- 共享协议定义：`shared/executor-protocol/` 用 Zod 定义，模块按 `index.ts:executorProtocolModules` 的顺序生成 Go 代码到 `executor/internal/protocol/*_gen.go`（`bun run executor:protocol`，即 `scripts/generate-executor-protocol.ts`，需要 gofmt）。模块有 `session`、`executor`、`exec`（含 `system.ping`）、`fs`、`search`（glob/grep）、`git`、`pty`、`transfer`、`editor`，执行器的每个方法、特性名和流频道都在这里登记：方法名生成 `protocol.Method…`，特性名生成 `protocol.Feature…`，参数和结果生成结构体。`rpc/dispatch.go` 和 `main.go` 只用这些常量，`rpc-types.ts` 只把类型和特性名再导出（旧名字保留），`RpcMethod` 由共享定义推出；`tests/scripts/executor-protocol-coverage.test.ts` 拦住在别处再手写特性名、方法名或载荷类型。`editor` 模块只登记方法名和特性名，载荷类型仍在 `shared/editor-provider-contracts.ts`（Go 侧镜像 `rpc/editor_contracts.go`，用共享 golden 样例核对）。连接层的帧（hello、请求、流、结果、取消）还在 `internal/rpc/protocol.go` 里手写。除 `session.*` 和 `executor.*` 外，Go 处理器仍从 `map[string]any` 宽松地读参数（类型不对取默认值、浮点截断、按字段有无区分行为），还没有改用生成类型解码，改时要逐个方法族核对这些边界。
+- 共享协议定义：`shared/executor-protocol/` 用 Zod 定义，模块按 `index.ts:executorProtocolModules` 的顺序生成 Go 代码到 `executor/internal/protocol/*_gen.go`（`bun run executor:protocol`，即 `scripts/generate-executor-protocol.ts`，需要 gofmt）。模块有 `connection`、`session`、`executor`、`exec`（含 `system.ping`）、`fs`、`search`（glob/grep）、`git`、`pty`、`transfer`、`editor`，执行器的每个方法、特性名和流频道都在这里登记：方法名生成 `protocol.Method…`，特性名生成 `protocol.Feature…`，参数和结果生成结构体。`rpc/dispatch.go` 和 `main.go` 只用这些常量，`rpc-types.ts` 只把类型和特性名再导出（旧名字保留），`RpcMethod` 由共享定义推出；`tests/scripts/executor-protocol-coverage.test.ts` 拦住在别处再手写特性名、方法名或载荷类型。`editor` 模块只登记方法名和特性名，载荷类型仍在 `shared/editor-provider-contracts.ts`（Go 侧镜像 `rpc/editor_contracts.go`，用共享 golden 样例核对）。连接帧（直连模式的三步认证、hello、hello_ack、请求、流、结果、取消、ping/pong）在 `connection` 模块登记，帧的 `type` 生成 `protocol.Frame…` 常量；`internal/rpc/protocol.go` 只把生成类型起别名（`rpc.HelloFrame = protocol.HelloFrame` 等），`rpc-types.ts` 以旧名字（`DeviceHelloFrame`、`RpcResultFrame` 等）再导出，`RpcRequestFrame` 的 `method` 在 TS 侧收窄成 `RpcMethod`。hello 里补齐必有特性、去掉不该声明的特性由 `rpc.AdvertisedCapabilities` 做，在 `transport/client.go:hello` 发出前调用（以前是 `Capabilities` 的 `MarshalJSON`），只解码不发出的 hello 不受影响。生成器把 `ok`、`os` 写成 `OK`、`OS`，所以能力字段是 `Capabilities.PTY`。`session.*` 和 `executor.*` 用严格的 `protocol.Decode`；其余方法族（exec、fs、search、git、pty、transfer）用 `protocol.DecodeParams` 把参数读进生成类型，沿用旧的宽松规则：类型不对当作没给、浮点截断成整数、数组和 map 里类型不对的元素跳过、未知字段忽略；它返回实际写入的顶层字段（`Assigned`），处理器据此给 schema 里必填但旧代码有默认值的数字（如 grep 的 `maxBytes`、PTY 的 `cols`/`rows`、传输的 `chunkSize`）保留默认值。原本就严格的检查（`fs.read` 的 `offset`、`fs.write` 的 `exclusive`、独占创建的 `timeoutMs` 和 `dataB64`、条件写的 `expectedDataB64` 是否存在、`git.workspace` 的 `files`）仍直接读原始参数，报错不变。可为 null 的字段生成 `protocol.Nullable[T]`（`Present`/`Value`），能区分没给、null 和有值；可选的写成 `omitzero`（没给就不发），必填的没值时发 `null`。`editor` 的读写仍按 `rpc/editor_contracts.go` 严格解码。边界测试在 `internal/handlers/params_decode_test.go` 和 `internal/protocol/nullable_test.go`。
 - 版本：执行器有自己的组件版本，钉在 `shared/component-versions.json` 的 `executor.version`，发布走 `executor-vX.Y.Z` tag 和辅助发布工作流（`helpers-release.yml`）。应用发版时按这个钉住的 tag 比对执行器的构建输入（源文件、`go.mod`/`go.sum`、module 路径等），不一致就报 "Executor build inputs changed"（`component-release-inputs.ts:compareExecutorRecipeIdentity`），所以改了执行器要先升钉住的版本、先发执行器，再发应用。
 
 ## 从哪读起
 - `executor/cmd/narrafork-executor/main.go`：参数、特性列表、会话存储。
-- `executor/internal/rpc/protocol.go`：连接帧和握手能力。
+- `executor/internal/rpc/protocol.go`：协议版本、连接帧的别名、hello 声明的能力（`AdvertisedCapabilities`）。
 - `shared/executor-protocol/index.ts`：共享协议模块。
 
 ## 改它时

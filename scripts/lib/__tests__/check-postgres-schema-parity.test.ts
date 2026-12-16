@@ -523,8 +523,8 @@ describe("real schema parity", () => {
 		expect(validateCoverage(source, target)).toEqual([]);
 	});
 
-	test("covers 155 tables and 2011 columns", () => {
-		expect(target.tables.length).toBe(155);
+	test("covers 156 tables and 2013 columns", () => {
+		expect(target.tables.length).toBe(156);
 		// 1714 SQLite-derived columns include disk_outcome and the two editor recovery columns,
 		// plus the three PG-only insert_seq identity columns.
 		// The numeric context stats replace the 5-column page cache with pins (3) and stats (4).
@@ -592,7 +592,8 @@ describe("real schema parity", () => {
 		// (renamed legacy* in TypeScript only).
 		// Restart-settled notices add runtime_publication_outbox.passive.
 		// The summary move adds narrator_context_blobs.context_summary.
-		expect(target.tables.reduce((count, table) => count + table.columns.length, 0)).toBe(2011);
+		// The runtime split adds narrator_runtime (2); narrators.model_history_revision stays as the seed.
+		expect(target.tables.reduce((count, table) => count + table.columns.length, 0)).toBe(2013);
 		expect(
 			target.tables
 				.find((table) => table.name === "user_recent_tabs")
@@ -695,7 +696,8 @@ describe("real schema parity", () => {
 				?.columns.map((column) => column.property),
 		).toEqual(["id", "installedVersion"]);
 		for (const [tableName, property, name] of [
-			["narrators", "modelHistoryRevision", "model_history_revision"],
+			["narrators", "legacyModelHistoryRevision", "model_history_revision"],
+			["narrator_runtime", "modelHistoryRevision", "model_history_revision"],
 			["narrator_messages", "bodyRevision", "body_revision"],
 			["narrator_tool_calls", "modelRevision", "model_revision"],
 		]) {

@@ -303,7 +303,7 @@ export const narrators = pgTable(
 		isAskInPassing: boolean("is_ask_in_passing").notNull().default(false),
 		turnStartedAt: text("turn_started_at"),
 		messageVersion: integer("message_version").notNull().default(0),
-		modelHistoryRevision: integer("model_history_revision").notNull().default(0),
+		legacyModelHistoryRevision: integer("model_history_revision").notNull().default(0),
 		messageStructureVersion: integer("message_structure_version").notNull().default(0),
 		defaultDeviceId: text("default_device_id"),
 		oauthOwnerGrantId: text("oauth_owner_grant_id").references((): PgColumn => oauthGrants.id, {
@@ -712,6 +712,14 @@ export const narratorContextBlobs = pgTable("narrator_context_blobs", {
 	contextUsageSnapshotJson: jsonText("context_usage_snapshot_json"),
 	contextCharCacheJson: jsonText("context_char_cache_json"),
 	contextSummary: text("context_summary"),
+});
+
+export const narratorRuntime = pgTable("narrator_runtime", {
+	narratorId: text("narrator_id")
+		.primaryKey()
+		.notNull()
+		.references((): PgColumn => narrators.id, { onDelete: "cascade" }),
+	modelHistoryRevision: integer("model_history_revision").notNull().default(0),
 });
 
 export const narratorContextPins = pgTable(
@@ -4792,8 +4800,8 @@ export const teamWorkEvents = pgTable(
 );
 // biome-ignore format: coverage is parsed as strict JSON by parity tooling.
 export const POSTGRES_SCHEMA_COVERAGE = {
-  "tableCount": 155,
-  "columnCount": 2011,
+  "tableCount": 156,
+  "columnCount": 2013,
   "tables": [
     {
       "exportName": "permissionRuleRequests",
@@ -6553,7 +6561,7 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "defaultExpression": "0"
         },
         {
-          "property": "modelHistoryRevision",
+          "property": "legacyModelHistoryRevision",
           "name": "model_history_revision",
           "kind": "integer",
           "pgType": "integer",
@@ -8730,6 +8738,45 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "notNull": false,
           "primary": false,
           "unique": false
+        }
+      ],
+      "indexes": [],
+      "checks": [],
+      "checkDefinitions": [],
+      "foreignKeys": [],
+      "uniqueConstraints": [],
+      "primaryKeys": []
+    },
+    {
+      "exportName": "narratorRuntime",
+      "name": "narrator_runtime",
+      "columns": [
+        {
+          "property": "narratorId",
+          "name": "narrator_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": true,
+          "unique": false,
+          "references": {
+            "table": "narrators",
+            "column": "id",
+            "onDelete": "cascade",
+            "constraintName": "narrator_runtime_narrator_id_narrators_id_fk"
+          },
+          "emitAsTableConstraint": false
+        },
+        {
+          "property": "modelHistoryRevision",
+          "name": "model_history_revision",
+          "kind": "integer",
+          "pgType": "integer",
+          "notNull": true,
+          "primary": false,
+          "unique": false,
+          "defaultValue": "0",
+          "defaultExpression": "0"
         }
       ],
       "indexes": [],

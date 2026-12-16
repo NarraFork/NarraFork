@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"sort"
+
+	"github.com/narrafork/executor/internal/protocol"
 )
 
 const transferManifestVersion = 2
@@ -23,14 +25,11 @@ type transferManifest struct {
 	CompletedChunks []int                   `json:"completedChunks"`
 }
 
-func contentIdentityParam(params map[string]any) transferContentIdentity {
-	raw, ok := params["contentIdentity"].(map[string]any)
-	if !ok {
+func contentIdentityOf(raw *protocol.TransferContentIdentity) transferContentIdentity {
+	if raw == nil {
 		return transferContentIdentity{}
 	}
-	algorithm, _ := raw["algorithm"].(string)
-	digest, _ := raw["digest"].(string)
-	return transferContentIdentity{Algorithm: algorithm, Digest: digest}
+	return transferContentIdentity{Algorithm: raw.Algorithm, Digest: raw.Digest}
 }
 
 func (identity transferContentIdentity) valid() bool {

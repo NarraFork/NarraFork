@@ -103,9 +103,9 @@ type GitWorkspaceResult struct {
 	RootPath       string `json:"rootPath,omitempty"`
 	RepositoryPath string `json:"repositoryPath,omitempty"`
 	// probe: HEAD label; older executors may omit it.
-	Branch *string `json:"branch,omitempty"`
-	Reason string  `json:"reason,omitempty"`
-	Stdout string  `json:"stdout,omitempty"`
+	Branch Nullable[string] `json:"branch,omitzero"`
+	Reason string           `json:"reason,omitempty"`
+	Stdout string           `json:"stdout,omitempty"`
 	// Named bounded raw Git outputs (porcelain and numstat are NUL-delimited). watch returns SHA-256 worktree/index/head/stash fingerprints; uncertainWorktree="true" means the worktree data must be invalidated on every poll, and a truncated watch result invalidates every category.
 	Outputs   map[string]string `json:"outputs,omitempty"`
 	Truncated bool              `json:"truncated,omitempty"`

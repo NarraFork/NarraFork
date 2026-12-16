@@ -171,6 +171,29 @@ function fillLegacyContextBlobColumns(out: Database): void {
 	}
 }
 
+/**
+ * Carry each narrator's current model-history revision in the archive's `narrators` column. It
+ * lives in `narrator_runtime` (model-history contract v6), which an archive does not carry: the
+ * counter only invalidates this instance's caches. The archive keeps the value a reader saw, so
+ * an importer seeds from it and never sees an older revision for the same session.
+ */
+function fillLegacyModelHistoryRevision(out: Database): void {
+	const has = (schema: string, table: string, column: string) =>
+		(out.query(`PRAGMA ${schema}.table_info(${table})`).all() as { name: string }[]).some(
+			(row) => row.name === column,
+		);
+	if (
+		!has("main", "narrators", "model_history_revision") ||
+		!has("src", "narrator_runtime", "model_history_revision")
+	)
+		return;
+	out.run(
+		`UPDATE main.narrators SET model_history_revision = rt.model_history_revision
+		 FROM src.narrator_runtime AS rt
+		 WHERE rt.narrator_id = narrators.id AND rt.model_history_revision > narrators.model_history_revision`,
+	);
+}
+
 function build(): SnapshotBuildResult {
 	const source = process.env[DB_SNAPSHOT_SOURCE_ENV]?.trim();
 	const output = process.env[DB_SNAPSHOT_OUTPUT_ENV]?.trim();
@@ -204,6 +227,9 @@ function build(): SnapshotBuildResult {
 			out.transaction(() => dropDeletedSessions(out as Database))();
 			if (copied.includes("narrators") && copied.includes("narrator_context_blobs")) {
 				out.transaction(() => fillLegacyContextBlobColumns(out as Database))();
+			}
+			if (copied.includes("narrators")) {
+				out.transaction(() => fillLegacyModelHistoryRevision(out as Database))();
 			}
 			// Prefix snapshots now live in their own file next to the main database. The archive
 			// format is unchanged: they join the main database's (old, draining) rows in the same

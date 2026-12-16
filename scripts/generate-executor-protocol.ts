@@ -33,7 +33,7 @@ interface JsonSchema {
 	goType?: string;
 }
 
-const INITIALISMS = new Set(["Id", "Url", "Uri", "Json", "Http", "Pty", "Tcp", "Ip"]);
+const INITIALISMS = new Set(["Id", "Url", "Uri", "Json", "Http", "Pty", "Tcp", "Ip", "Ok", "Os"]);
 
 /** `sessionId` → `SessionID`, `dataB64` → `DataB64`: Go's exported-name conventions. */
 export function goFieldName(name: string): string {
@@ -61,18 +61,22 @@ function nonNull(schema: JsonSchema): JsonSchema | undefined {
 }
 
 /**
- * The Go type for a property, and whether it is a scalar that needs a pointer to be
- * optional. A nullable value is always a pointer (nil encodes as null).
+ * The Go type for a property, whether it is a scalar that needs a pointer to be
+ * optional, and whether it is nullable. A nullable value is a Nullable[T], which keeps
+ * absent, null and a value apart in both directions.
  */
-export function goType(schema: JsonSchema): { type: string; scalar: boolean } {
+export function goType(schema: JsonSchema): { type: string; scalar: boolean; nullable?: true } {
 	const nullable = nonNull(schema);
 	if (nullable) {
-		const inner = goType(nullable).type;
-		return { type: inner.startsWith("*") ? inner : `*${inner}`, scalar: false };
+		const inner = goType(nullable);
+		if (inner.nullable) throw new Error(`nested nullable ${JSON.stringify(schema)}`);
+		return { type: `Nullable[${inner.type}]`, scalar: false, nullable: true };
 	}
 	if (schema.anyOf) throw new Error(`unsupported union ${JSON.stringify(schema)}`);
 	if (schema.$ref) return { type: refName(schema.$ref), scalar: true };
-	if (schema.goType) return { type: schema.goType, scalar: true };
+	// A Go type that already has a zero value for "absent" needs no pointer.
+	if (schema.goType)
+		return { type: schema.goType, scalar: !/^(any|map\[|\[\])/.test(schema.goType) };
 	switch (schema.type) {
 		case "string":
 			return { type: "string", scalar: false };
@@ -106,8 +110,10 @@ function goStruct(name: string, schema: JsonSchema): string {
 	const lines = [...comment(schema.description && `${name}: ${schema.description}`, "")];
 	lines.push(`type ${name} struct {`);
 	for (const [field, property] of Object.entries(schema.properties)) {
-		const { type, scalar } = goType(property);
+		const { type, scalar, nullable } = goType(property);
 		const optional = !required.has(field);
+		// omitempty never omits a struct, so an absent Nullable needs omitzero.
+		const omit = optional ? (nullable ? ",omitzero" : ",omitempty") : "";
 		const enumNote = property.enum
 			? `One of ${property.enum.map((v) => JSON.stringify(v)).join(", ")}.`
 			: property.const !== undefined
@@ -115,7 +121,7 @@ function goStruct(name: string, schema: JsonSchema): string {
 				: "";
 		lines.push(...comment([property.description, enumNote].filter(Boolean).join(" "), "\t"));
 		lines.push(
-			`\t${goFieldName(field)} ${optional && scalar ? "*" : ""}${type} \`json:"${field}${optional ? ",omitempty" : ""}"\``,
+			`\t${goFieldName(field)} ${optional && scalar ? "*" : ""}${type} \`json:"${field}${omit}"\``,
 		);
 	}
 	lines.push("}");

@@ -11,7 +11,7 @@ const (
 
 type SystemPingResult struct {
 	// Always true.
-	Ok bool `json:"ok"`
+	OK bool `json:"ok"`
 }
 
 type ExecStartParams struct {
@@ -29,7 +29,7 @@ type ExecStartParams struct {
 
 // ExecStartResult: How the command ended; its output came as stream frames before this.
 type ExecStartResult struct {
-	ExitCode  *int `json:"exitCode"`
-	TimedOut  bool `json:"timedOut"`
-	Truncated bool `json:"truncated"`
+	ExitCode  Nullable[int] `json:"exitCode"`
+	TimedOut  bool          `json:"timedOut"`
+	Truncated bool          `json:"truncated"`
 }

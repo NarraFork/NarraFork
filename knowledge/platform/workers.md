@@ -41,7 +41,7 @@ keywords:
   - inlineFallback
   - Worker 隔离不可降级
 status: draft
-verified_at: ea187644ec5552a970cb1ad1d33a88a68d679f75
+verified_at: eff14b3294dcfd1b8fab3ad818e1a50412a191f0
 ---
 # Worker 隔离
 

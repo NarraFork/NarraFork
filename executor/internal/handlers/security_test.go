@@ -17,8 +17,8 @@ type securityNopSender struct{}
 func (securityNopSender) SendBinary([]byte) error { return nil }
 func (securityNopSender) BufferedAmount() int     { return 0 }
 
-func TestRequiredPathParamRejectsNulBytes(t *testing.T) {
-	params := map[string]any{
+func TestRequiredPathRejectsNulBytes(t *testing.T) {
+	params := map[string]string{
 		"path":    "/safe/path\x00/../etc/passwd",
 		"clean":   "/normal/path",
 		"withNul": "C:\\Users\x00\\evil",
@@ -26,20 +26,20 @@ func TestRequiredPathParamRejectsNulBytes(t *testing.T) {
 	}
 
 	// NUL-containing paths must be rejected
-	if _, err := requiredPathParam(params, "path"); err == nil {
+	if _, err := requiredPath("path", params["path"]); err == nil {
 		t.Fatal("path with NUL byte should be rejected")
 	} else if !strings.Contains(err.Error(), "NUL") {
 		t.Fatalf("error should mention NUL: %v", err)
 	}
-	if _, err := requiredPathParam(params, "withNul"); err == nil {
+	if _, err := requiredPath("withNul", params["withNul"]); err == nil {
 		t.Fatal("path with NUL byte should be rejected")
 	}
-	if _, err := requiredPathParam(params, "midNul"); err == nil {
+	if _, err := requiredPath("midNul", params["midNul"]); err == nil {
 		t.Fatal("path with embedded NUL byte should be rejected")
 	}
 
 	// Clean path must be accepted
-	if got, err := requiredPathParam(params, "clean"); err != nil || got != "/normal/path" {
+	if got, err := requiredPath("clean", params["clean"]); err != nil || got != "/normal/path" {
 		t.Fatalf("clean path rejected: got=%q err=%v", got, err)
 	}
 }

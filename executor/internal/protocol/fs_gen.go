@@ -45,7 +45,7 @@ type FsStatResult struct {
 	// Canonical path approved by PathGuard. Omitted by executors without fs.stat.resolved-path.v1.
 	ResolvedPath string `json:"resolvedPath,omitempty"`
 	// editorIdentity only: permission bits of a regular file, null otherwise.
-	Mode *int64 `json:"mode,omitempty"`
+	Mode Nullable[int64] `json:"mode,omitzero"`
 	// editorIdentity only (editor.raw-read.v1).
 	CanonicalRoot string `json:"canonicalRoot,omitempty"`
 	// editorIdentity only (editor.raw-read.v1).
@@ -99,7 +99,7 @@ type FsConditionalWriteParams struct {
 	// Base64-encoded new content.
 	DataB64 string `json:"dataB64"`
 	// null requires the file to be absent; a string requires byte equality, including the empty file.
-	ExpectedDataB64 *string `json:"expectedDataB64"`
+	ExpectedDataB64 Nullable[string] `json:"expectedDataB64"`
 	// Canonical path from an earlier fs.stat, approved by policy.
 	ExpectedResolvedPath string `json:"expectedResolvedPath"`
 	// Absent means 30000.

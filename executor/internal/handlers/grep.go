@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/narrafork/executor/internal/protocol"
 )
 
 // grepParams is the decoded, normalised view of a grep RPC request.
@@ -188,36 +190,36 @@ func (h *Handlers) privateFallbackFiles(binary string, gp grepParams) ([]string,
 }
 
 func (h *Handlers) decodeGrepParams(params map[string]any) (grepParams, error) {
+	var p protocol.GrepParams
+	assigned := decodeParams(params, &p)
 	gp := grepParams{
-		pattern:         stringParam(params, "pattern"),
-		outputMode:      stringParam(params, "outputMode"),
-		glob:            stringParam(params, "glob"),
-		fileType:        stringParam(params, "fileType"),
-		showLineNumbers: boolParam(params, "showLineNumbers"),
-		caseInsensitive: boolParam(params, "caseInsensitive"),
-		multiline:       boolParam(params, "multiline"),
-		rawBytes:        boolParam(params, "rawBytes"),
-		maxBytes:        intParam(params, "maxBytes", 10*1024*1024),
-		timeoutMs:       intParam(params, "timeoutMs", 30000),
+		pattern:         p.Pattern,
+		outputMode:      p.OutputMode,
+		glob:            p.Glob,
+		fileType:        p.FileType,
+		showLineNumbers: p.ShowLineNumbers,
+		caseInsensitive: p.CaseInsensitive,
+		multiline:       p.Multiline,
+		rawBytes:        p.RawBytes,
+		maxBytes:        p.MaxBytes,
+		timeoutMs:       p.TimeoutMs,
+	}
+	// Required, but an older caller that left them out still gets the old defaults.
+	if !assigned["maxBytes"] {
+		gp.maxBytes = 10 * 1024 * 1024
+	}
+	if !assigned["timeoutMs"] {
+		gp.timeoutMs = 30000
 	}
 	if gp.maxBytes > h.maxRpcBytes {
 		gp.maxBytes = h.maxRpcBytes
 	}
-	if c, ok := params["contextLines"].(float64); ok {
-		v := int(c)
-		gp.contextLines = &v
-	}
-	if b, ok := params["beforeContext"].(float64); ok {
-		v := int(b)
-		gp.beforeContext = &v
-	}
-	if a, ok := params["afterContext"].(float64); ok {
-		v := int(a)
-		gp.afterContext = &v
-	}
+	gp.contextLines = intPointer(p.ContextLines)
+	gp.beforeContext = intPointer(p.BeforeContext)
+	gp.afterContext = intPointer(p.AfterContext)
 
 	// Validate paths against the allow-root guard.
-	sp := stringParam(params, "searchPath")
+	sp := p.SearchPath
 	if sp != "" {
 		p, err := h.guard.CheckExisting(sp)
 		if err != nil {
@@ -225,7 +227,7 @@ func (h *Handlers) decodeGrepParams(params map[string]any) (grepParams, error) {
 		}
 		gp.searchPath = p
 	}
-	cwd, err := h.guardedExistingPath(params, "cwd")
+	cwd, err := h.existingPath("cwd", p.Cwd)
 	if err != nil {
 		return gp, err
 	}
@@ -367,4 +369,12 @@ func stripZeroCountLines(data []byte) []byte {
 		}
 	}
 	return out.Bytes()
+}
+
+func intPointer(v *int64) *int {
+	if v == nil {
+		return nil
+	}
+	n := int(*v)
+	return &n
 }

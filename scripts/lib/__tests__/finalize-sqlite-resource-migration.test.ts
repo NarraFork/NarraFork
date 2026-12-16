@@ -7,6 +7,7 @@ import {
 	MODEL_HISTORY_SQLITE_TRIGGERS,
 	renderModelHistoryRevisionSql,
 } from "../../../server/services/agent-runtime/model-history-revision-sql";
+import { modelHistoryRevisionSql } from "../../../server/services/narrator-runtime-counters";
 import {
 	appendModelHistoryReinstall,
 	assertResourceMigrationValidated,
@@ -21,6 +22,7 @@ import {
 } from "../generated-model-history-triggers";
 import {
 	modelHistoryBlockSnapshot,
+	modelHistoryRuntimeSnapshot,
 	modelHistorySnapshots,
 	modelHistoryStateSnapshot,
 	modelHistorySummarySnapshot,
@@ -103,10 +105,10 @@ function fixtureDDL(snapshot: ResourceMigrationSnapshot): string {
 		})
 		.join("\n");
 }
-/** A current-contract (v5) database whose narrators still carry a chapter FK, and Drizzle's
+/** A current-contract (v6) database whose narrators still carry a chapter FK, and Drizzle's
  * raw rebuild batch. */
 function narratorRebuildFixture() {
-	const after = modelHistorySummarySnapshot();
+	const after = modelHistoryRuntimeSnapshot();
 	const before = structuredClone(after);
 	before.tables.chapters = {
 		columns: { id: { name: "id", type: "text", primaryKey: true } },
@@ -163,7 +165,7 @@ const historyRows = (db: Database) => ({
 test("a rebuild of a current-contract trigger table is a canonical versioned reinstall", () => {
 	const { before, after, raw } = narratorRebuildFixture();
 	const reinstall = modelHistoryReinstall(before, after, "sqlite");
-	if (!reinstall) throw new Error("v5 fixture must offer a reinstall");
+	if (!reinstall) throw new Error("v6 fixture must offer a reinstall");
 	expect(() => finalizeResourceMigration(raw, before, after)).toThrow("versioned reinstall");
 	const wrapped = appendModelHistoryReinstall(raw, before, after);
 	expect(wrapped.startsWith(reinstall.prefix)).toBe(true);
@@ -204,7 +206,7 @@ test("a rebuild of a current-contract trigger table is a canonical versioned rei
 		const revisions = () =>
 			db
 				.query<{ id: string; model_history_revision: number }, []>(
-					"SELECT id, model_history_revision FROM narrators ORDER BY id",
+					`SELECT id, ${modelHistoryRevisionSql("n")} AS model_history_revision FROM narrators n ORDER BY id`,
 				)
 				.all()
 				.map((row) => row.model_history_revision);
@@ -222,7 +224,7 @@ test("a rebuild of a current-contract trigger table is a canonical versioned rei
 test("a reinstall suffix alone cannot rebuild: SQLite refuses the RENAME while triggers name the table", () => {
 	const { before, after, raw } = narratorRebuildFixture();
 	const reinstall = modelHistoryReinstall(before, after, "sqlite");
-	if (!reinstall) throw new Error("v5 fixture must offer a reinstall");
+	if (!reinstall) throw new Error("v6 fixture must offer a reinstall");
 	const finalized = finalizeResourceMigration(
 		appendModelHistoryReinstall(raw, before, after),
 		before,
@@ -241,7 +243,7 @@ test("a reinstall suffix alone cannot rebuild: SQLite refuses the RENAME while t
 test("model-history reinstall wrappers fail closed unless byte-exact and needed", () => {
 	const { before, after, raw } = narratorRebuildFixture();
 	const reinstall = modelHistoryReinstall(before, after, "sqlite");
-	if (!reinstall) throw new Error("v5 fixture must offer a reinstall");
+	if (!reinstall) throw new Error("v6 fixture must offer a reinstall");
 	const finalized = finalizeResourceMigration(
 		appendModelHistoryReinstall(raw, before, after),
 		before,
@@ -280,15 +282,17 @@ test("model-history reinstall wrappers fail closed unless byte-exact and needed"
 			after,
 		),
 	).toThrow("versioned reinstall");
-	// Only the current (v5) contract, and v4 and v3 until a database moves on, is reinstalled:
+	// Only the current (v6) contract, and v5, v4 and v3 until a database moves on, is reinstalled:
 	// v1 and v2 databases keep refusing rebuilds.
 	const { after: v1 } = modelHistorySnapshots();
 	const v2 = modelHistoryBlockSnapshot();
 	const v3 = modelHistoryStateSnapshot();
 	const v4 = modelHistoryTombstoneSnapshot();
+	const v5 = modelHistorySummarySnapshot();
 	expect(modelHistoryReinstall(v3, v3, "sqlite")?.contract).toBe("model-history-v3");
 	expect(modelHistoryReinstall(v4, v4, "sqlite")?.contract).toBe("model-history-v4");
-	expect(reinstall.contract).toBe("model-history-v5");
+	expect(modelHistoryReinstall(v5, v5, "sqlite")?.contract).toBe("model-history-v5");
+	expect(reinstall.contract).toBe("model-history-v6");
 	expect(modelHistoryReinstall(after, after, "postgres")).toBeUndefined();
 	for (const older of [v1, v2]) {
 		expect(modelHistoryReinstall(older, older, "sqlite")).toBeUndefined();
@@ -303,6 +307,7 @@ test("model-history reinstall wrappers fail closed unless byte-exact and needed"
 	expect(modelHistoryReinstall(v2, v3, "sqlite")).toBeUndefined();
 	expect(modelHistoryReinstall(v3, after, "sqlite")).toBeUndefined();
 	expect(modelHistoryReinstall(v4, after, "sqlite")).toBeUndefined();
+	expect(modelHistoryReinstall(v5, after, "sqlite")).toBeUndefined();
 });
 
 const before: ResourceMigrationSnapshot = {

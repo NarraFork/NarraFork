@@ -92,7 +92,7 @@ type TransferCompleteParams struct {
 }
 
 type TransferCompleteResult struct {
-	Ok bool `json:"ok"`
+	OK bool `json:"ok"`
 	// Final size the receiver observed.
 	FileSize int64  `json:"fileSize"`
 	Error    string `json:"error,omitempty"`

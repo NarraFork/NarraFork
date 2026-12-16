@@ -2208,6 +2208,7 @@ export async function clearData(target: ClearTarget): Promise<ClearResult> {
 				sqlite.run(`DELETE FROM narrator_communication_peers`);
 				sqlite.run(`DELETE FROM narrator_communication_nodes`);
 				sqlite.run(`DELETE FROM narrator_context_blobs`);
+				sqlite.run(`DELETE FROM narrator_runtime`);
 				sqlite.run(`DELETE FROM narrators`);
 				deleted.sessions = Number(before.n);
 			}

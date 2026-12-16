@@ -34,14 +34,15 @@ export interface ProtocolModule {
 }
 
 /**
- * A protocol module. Its Go constants are the feature names, any other constants
- * (such as stream channels), and one `Method…` constant per method.
+ * A protocol module. Its Go constants are the feature names, the stream channels,
+ * any other constants (such as frame types), and one `Method…` constant per method.
  */
 export function protocolModule(
 	name: string,
 	parts: {
 		features?: Readonly<Record<string, string>>;
 		channels?: Readonly<Record<string, string>>;
+		constants?: Readonly<Record<string, string>>;
 		methods: Readonly<Record<string, ProtocolMethod>>;
 		types?: readonly z.ZodObject[];
 	},
@@ -54,6 +55,7 @@ export function protocolModule(
 		constants: {
 			...features,
 			...parts.channels,
+			...parts.constants,
 			...Object.fromEntries(
 				Object.entries(parts.methods).map(([method, spec]) => [spec.goName, method]),
 			),

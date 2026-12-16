@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/narrafork/executor/internal/protocol"
 )
 
 const exclusiveCreateMaxBytes = 2000000
@@ -25,7 +27,11 @@ func BoundParentCreationSupported() bool {
 }
 
 func exclusiveCreateContext(parent context.Context, params map[string]any) (context.Context, context.CancelFunc, error) {
-	timeoutMs := intParam(params, "timeoutMs", exclusiveCreateTimeoutMs)
+	var p protocol.FsMkdirExclusiveParams
+	decodeParams(params, &p)
+	timeoutMs := intOr(p.TimeoutMs, exclusiveCreateTimeoutMs)
+	// The raw check stays strict: a fractional or non-number timeout is an error
+	// here, where the lenient decode would quietly fall back or truncate it.
 	if raw, present := params["timeoutMs"]; present {
 		switch n := raw.(type) {
 		case float64:
@@ -47,8 +53,8 @@ func exclusiveCreateContext(parent context.Context, params map[string]any) (cont
 	return ctx, cancel, nil
 }
 
-func exclusivePathParam(params map[string]any, key string) (string, error) {
-	path, err := requiredPathParam(params, key)
+func exclusivePath(key, raw string) (string, error) {
+	path, err := requiredPath(key, raw)
 	if err != nil {
 		return "", err
 	}
@@ -124,11 +130,13 @@ func openExclusiveParent(ctx context.Context, path string) (_ *os.Root, leaf str
 }
 
 func (h *Handlers) exclusiveCreatePath(params map[string]any) (string, error) {
-	raw, err := exclusivePathParam(params, "path")
+	var p protocol.FsMkdirExclusiveParams
+	decodeParams(params, &p)
+	raw, err := exclusivePath("path", p.Path)
 	if err != nil {
 		return "", err
 	}
-	expected, err := exclusivePathParam(params, "expectedResolvedPath")
+	expected, err := exclusivePath("expectedResolvedPath", p.ExpectedResolvedPath)
 	if err != nil {
 		return "", err
 	}
@@ -159,7 +167,10 @@ func (h *Handlers) fsWriteExclusiveWithParent(parent context.Context, params map
 		return nil, err
 	}
 	defer cancel()
-	raw, ok := params["dataB64"].(string)
+	var p protocol.FsWriteParams
+	// A missing or non-string dataB64 is refused, not written as an empty file.
+	assigned := decodeParams(params, &p)
+	raw, ok := p.DataB64, assigned["dataB64"]
 	if !ok || len(raw) > base64.StdEncoding.EncodedLen(exclusiveCreateMaxBytes) {
 		return nil, fmt.Errorf("invalid or oversized exclusive content")
 	}

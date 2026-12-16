@@ -19,12 +19,20 @@ describe("executor protocol generator", () => {
 		expect(goFieldName("dataB64")).toBe("DataB64");
 		expect(goFieldName("timeoutMs")).toBe("TimeoutMs");
 		expect(goFieldName("SessionIdParams")).toBe("SessionIDParams");
+		expect(goFieldName("ok")).toBe("OK");
+		expect(goFieldName("os")).toBe("OS");
 		expect(goFieldName("outputIncomplete")).toBe("OutputIncomplete");
 	});
 
 	test("JSON Schema types map to Go types; optional scalars become pointers", () => {
 		expect(goType({ type: "integer" })).toEqual({ type: "int64", scalar: true });
 		expect(goType({ type: "integer", goType: "int" })).toEqual({ type: "int", scalar: true });
+		// Types whose zero value already means absent take no pointer.
+		expect(goType({ goType: "any" })).toEqual({ type: "any", scalar: false });
+		expect(goType({ type: "object", goType: "map[string]any" })).toEqual({
+			type: "map[string]any",
+			scalar: false,
+		});
 		expect(goType({ type: "string" })).toEqual({ type: "string", scalar: false });
 		expect(goType({ type: "array", items: { type: "string" } }).type).toBe("[]string");
 		expect(goType({ type: "object", additionalProperties: { type: "string" } }).type).toBe(
@@ -34,14 +42,15 @@ describe("executor protocol generator", () => {
 		expect(() => goType({ type: "object", properties: {} })).toThrow(/registered/);
 	});
 
-	test("nullable fields become pointers; other unions are refused", () => {
-		expect(goType({ type: ["string", "null"] })).toEqual({ type: "*string", scalar: false });
+	test("nullable fields become Nullable; other unions are refused", () => {
+		const nullable = { scalar: false, nullable: true } as const;
+		expect(goType({ type: ["string", "null"] })).toEqual({ type: "Nullable[string]", ...nullable });
 		expect(goType({ anyOf: [{ type: "integer", goType: "int" }, { type: "null" }] })).toEqual({
-			type: "*int",
-			scalar: false,
+			type: "Nullable[int]",
+			...nullable,
 		});
 		expect(goType({ anyOf: [{ $ref: "#/$defs/GitLineStats" }, { type: "null" }] }).type).toBe(
-			"*GitLineStats",
+			"Nullable[GitLineStats]",
 		);
 		expect(() => goType({ anyOf: [{ type: "string" }, { type: "integer" }] })).toThrow();
 	});
@@ -62,8 +71,10 @@ describe("executor protocol generator", () => {
 		expect(source).toContain('Since int64 `json:"since"`');
 		expect(source).toContain('ExitCode *int `json:"exitCode,omitempty"`');
 		expect(source).toContain('Sessions []SessionInfo `json:"sessions"`');
-		// Required but nullable stays a pointer without omitempty: null and absent differ.
-		expect(source).toContain('ExpectedDataB64 *string `json:"expectedDataB64"`');
+		// Nullable keeps absent, null and a value apart; omitzero leaves out an absent optional.
+		expect(source).toContain('ExpectedDataB64 Nullable[string] `json:"expectedDataB64"`');
+		expect(source).toContain('Mode Nullable[int64] `json:"mode,omitzero"`');
+		expect(source).toContain('Branch Nullable[string] `json:"branch,omitzero"`');
 		// Fractional milliseconds from the server must still decode.
 		expect(source).toContain('MtimeMs float64 `json:"mtimeMs"`');
 	});

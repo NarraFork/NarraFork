@@ -768,6 +768,14 @@
 			"prevId": "e216b676-3b90-404b-94fa-ad172f342856",
 			"version": "7",
 			"snapshotDigest": "d883ae7bfd91d960d0a16d7f93e9314a8801254e8b0a9cdccbfa259e352a5af6"
+		},
+		{
+			"idx": 96,
+			"tag": "0096_narrator-runtime",
+			"id": "a95da1bb-46af-4a34-acec-53f5c6743f00",
+			"prevId": "335dc614-9e39-4d25-abbb-5b0b935341d6",
+			"version": "7",
+			"snapshotDigest": "be23d4cc411ba364f142c4d4f94e2517109574dd1f88c691cc0fed4510c497a4"
 		}
 	]
 }
