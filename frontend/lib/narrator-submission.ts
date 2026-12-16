@@ -164,6 +164,16 @@ export class NarratorSubmissionReconciler {
 		if (pending) {
 			const accepted = await reconcile(pending);
 			if (accepted !== undefined) return accepted;
+			// This POST may be admitted with its response lost: until a receipt proves
+			// otherwise again, the ID is unresolved, not refused.
+			if (pending.refused) {
+				pending = {
+					id: pending.id,
+					startedAt: pending.startedAt,
+					fingerprint: pending.fingerprint,
+				};
+				this.write(options.scope, pending);
+			}
 		} else {
 			pending = {
 				id: createSubmissionId(),

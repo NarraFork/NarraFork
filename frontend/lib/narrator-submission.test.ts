@@ -204,6 +204,29 @@ describe("user submission receipt reconciliation", () => {
 		expect(send.mock.calls[2][0]).not.toBe(id);
 		expect(store.getItem("nf:pending-submission:user/source")).toBeNull();
 	});
+	test("a retry of a refused ID is unresolved again until its own receipt proves refusal", async () => {
+		const { options, store, send, receipt } = setup();
+		send.mockRejectedValueOnce(
+			Object.assign(new Error("busy"), { status: 503, data: { code: "DB_BUSY" } }),
+		);
+		receipt.mockRejectedValue(absent());
+		await expect(new NarratorSubmissionReconciler(store).submit(options)).rejects.toThrow("busy");
+		const id = send.mock.calls[0][0];
+		// The retry may be admitted while both its response and receipt are lost.
+		send.mockRejectedValueOnce(unknown());
+		receipt.mockRejectedValueOnce(absent()).mockRejectedValueOnce(unknown());
+		await expect(new NarratorSubmissionReconciler(store).submit(options)).rejects.toMatchObject({
+			reason: "unknown",
+		});
+		expect(send.mock.calls[1][0]).toBe(id);
+		// Edited content must check the original ID first, not start a second message.
+		receipt.mockResolvedValueOnce(accepted);
+		await expect(
+			new NarratorSubmissionReconciler(store).submit({ ...options, fingerprint: "edited" }),
+		).rejects.toMatchObject({ reason: "changed" });
+		expect(receipt.mock.calls.at(-1)?.[0]).toBe(id);
+		expect(send).toHaveBeenCalledTimes(2);
+	});
 	test("a refused send that the receipt finds accepted is still reconciled, never reposted", async () => {
 		const { reconciler, options, send } = setup();
 		send.mockRejectedValue(

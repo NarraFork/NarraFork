@@ -1165,7 +1165,8 @@ export function useNarratorSend(options: UseNarratorSendOptions): UseNarratorSen
 											JSON.stringify([userId, narratorId]),
 										)
 									)
-										void handleSendWithMode(mode);
+										// The live handler: files attached while this notice stayed open count.
+										void handleSendWithModeRef.current(mode);
 								},
 							},
 							t("submissionReceipt_sendNew"),

@@ -181,6 +181,56 @@ describe("submission receipt integration", () => {
 		await act(async () => actions.handleSend());
 		expect(send.mock.calls[2]?.[10]?.clientSubmissionId).not.toBe(id);
 	});
+	test("send-as-new after a changed draft uses files attached while the notice stayed open", async () => {
+		send.mockRejectedValueOnce(new Error("response lost"));
+		receipt.mockRejectedValue(
+			Object.assign(new Error("absent"), {
+				status: 404,
+				data: { status: "not_found", dedupeWindowMs: 604800000 },
+			}),
+		);
+		const composer = options.composerRef.current as NarratorComposerHandle;
+		composer.getFileReferences = () => [];
+		await render();
+		await act(async () => actions.handleSend());
+		const id = send.mock.calls[0]?.[10]?.clientSubmissionId;
+		composer.getText = () => "edited";
+		await act(async () => actions.handleSend());
+		expect(send).toHaveBeenCalledTimes(1);
+		const notice = notify.mock.calls.at(-1)?.[0] as {
+			message: { props: { children: unknown[] } };
+		};
+		const button = notice.message.props.children.at(-1) as { props: { onClick: () => void } };
+		// The user attaches a file before pressing the notice's button.
+		const note = new File(["note"], "note.txt", { type: "text/plain" });
+		const asset = {
+			id: getComposerAssetId(note),
+			kind: "textFile" as const,
+			name: note.name,
+			size: note.size,
+			mimeType: note.type,
+		};
+		const doc: ComposerDocument = {
+			version: 1,
+			assets: [asset],
+			paragraphs: [
+				{
+					children: [
+						{ type: "text", text: "edited " },
+						{ type: "attachment", id: "note-node", assetId: asset.id },
+					],
+				},
+			],
+		};
+		const projection = composerDocumentText(doc);
+		composer.getDocument = () => doc;
+		composer.getText = () => projection.text;
+		await render({ attachedTextFiles: [note] });
+		await act(async () => button.props.onClick());
+		expect(send).toHaveBeenCalledTimes(2);
+		expect(send.mock.calls[1]?.[10]?.clientSubmissionId).not.toBe(id);
+		expect(send.mock.calls[1]?.[3]).toEqual([note]);
+	});
 });
 
 describe("structured send snapshots", () => {
