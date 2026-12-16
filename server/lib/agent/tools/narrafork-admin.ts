@@ -432,7 +432,9 @@ export const narraforkAdminTool: ToolDefinition = {
 				if (!path) {
 					return { output: "Error: 'path' is required for reset_setting.", isError: true };
 				}
-				const current = settingsMod.loadSettings();
+				// Edit a copy: loadSettings() returns the live singleton, and a save that fails (for
+				// instance on the settings file lock) must not leave the field deleted in memory.
+				const current = structuredClone(settingsMod.loadSettings());
 				const currentObj = current as unknown as Record<string, unknown>;
 				const existed = deleteByPathAndClean(currentObj, path);
 				if (!existed) {

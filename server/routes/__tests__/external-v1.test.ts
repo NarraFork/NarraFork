@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CanonicalCapabilityId } from "@shared/integrations/capabilities";
 import { clearedToolOutput } from "@shared/storage-retention";
+import { narratorRecordQueryOptions } from "../../services/narrator-context-blobs";
 
 /**
  * Frozen phase-two contract tests for the OAuth-only External v1 resource API.
@@ -1301,6 +1302,7 @@ describe("External v1 narrator provisioning and policy", () => {
 		expectNoNarratorSecrets(managed.body.narrator);
 		const managedRow = await db.query.narrators.findFirst({
 			where: eq(narrators.id, managed.body.narrator.id),
+			...narratorRecordQueryOptions(),
 		});
 		expect(managedRow).toMatchObject({
 			permissionMode: "readOnly",
@@ -1376,6 +1378,7 @@ describe("External v1 narrator provisioning and policy", () => {
 		expect(appended.response.status).toBe(201);
 		const appendedRow = await db.query.narrators.findFirst({
 			where: eq(narrators.id, appended.body.narrator.id),
+			...narratorRecordQueryOptions(),
 		});
 		expect(appendedRow?.permissionMode).toBe("dontAsk");
 		expect(appendedRow?.systemPrompt).toContain("12345678");

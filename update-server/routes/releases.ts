@@ -151,7 +151,7 @@ export function createReleaseRoutes(storage: StorageBackend) {
 			const version = c.req.param("version") as string;
 			let targetChannel = "stable";
 			try {
-				const body = await c.req.json();
+				const body = await c.req.json<{ channel?: unknown } | null>();
 				if (typeof body?.channel === "string") targetChannel = body.channel;
 			} catch {
 				/* Historical empty body means stable. */

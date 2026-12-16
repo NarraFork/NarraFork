@@ -1,13 +1,22 @@
 /**
  * Retention windows for the append-only tables that nothing else bounds.
  *
- * Every window lives here, so the maintenance job (`table-retention-maintenance.ts`) and its tests
- * read one source. A window is a lower bound on how long a row is kept, never a promise to delete
- * it at that moment: the job removes eligible rows in small shards when it gets to them.
+ * `TABLE_RETENTION` holds the defaults. Every field but `orphanGraceDays` is admin-adjustable
+ * through `settings.tableRetention` (bounds in `shared/table-retention.ts`); the maintenance job
+ * (`table-retention-maintenance.ts`) reads the current settings on every tick. A window is a lower
+ * bound on how long a row is kept, never a promise to delete it at that moment: the job removes
+ * eligible rows in small shards when it gets to them.
  *
  * Tables deliberately NOT covered, and why, are listed in `knowledge/data/table-retention.md`
  * (user-visible history, rows other code still reads, tables bounded elsewhere).
  */
+
+import {
+	isValidTableRetentionValue,
+	TABLE_RETENTION_SETTING_BOUNDS,
+	TABLE_RETENTION_SETTING_FIELDS,
+	type TableRetentionSettings,
+} from "@shared/table-retention";
 
 const DAY_MS = 86_400_000;
 
@@ -33,10 +42,35 @@ export const TABLE_RETENTION = {
 	/**
 	 * Orphan sweeps (`runtime_publication_outbox` by recipient, `file_change_execution_segments` by
 	 * narrator): a row whose narrator no longer exists is touched only after it has been idle this
-	 * long, so a deletion racing an in-flight write never loses that write.
+	 * long, so a deletion racing an in-flight write never loses that write. A race guard, not a
+	 * retention choice, so it is not an admin setting.
 	 */
 	orphanGraceDays: 1,
 } as const;
+
+/** The admin-adjustable windows at their defaults (a fresh object each call). */
+export function tableRetentionDefaults(): TableRetentionSettings {
+	const { orphanGraceDays: _internal, ...windows } = TABLE_RETENTION;
+	return { ...windows };
+}
+
+/**
+ * The windows the job applies: each field of `windows` that is in bounds, and for any that is
+ * missing or out of bounds the longest window its bounds allow (the most it keeps). Settings are
+ * validated on load and save, so this is a guard: a bad field must not stop the other rules, and
+ * must never make the job delete more than the stored policy would.
+ */
+export function effectiveTableRetention(windows: unknown): TableRetentionSettings {
+	const source = windows && typeof windows === "object" ? (windows as Record<string, unknown>) : {};
+	const result = tableRetentionDefaults();
+	for (const field of TABLE_RETENTION_SETTING_FIELDS) {
+		const value = source[field];
+		result[field] = isValidTableRetentionValue(field, value)
+			? value
+			: TABLE_RETENTION_SETTING_BOUNDS[field].max;
+	}
+	return result;
+}
 
 /** Rows per DELETE statement: one statement is one short implicit transaction. */
 export const TABLE_RETENTION_SHARD_ROWS = 500;
@@ -54,19 +88,28 @@ export interface TableRetentionCutoffs {
 	oauthTokens: string;
 	oauthCodes: string;
 	scheduledTaskRuns: string;
+	/** Not a time: how many of each task's newest runs are always kept. */
+	scheduledTaskRunsKeepLatest: number;
 	orphans: string;
 }
 
-/** ISO cutoffs (rows strictly older are eligible). Stored timestamps are `toISOString()` text. */
-export function tableRetentionCutoffs(now: number): TableRetentionCutoffs {
+/**
+ * ISO cutoffs (rows strictly older are eligible). Stored timestamps are `toISOString()` text.
+ * `windows` is the current `settings.tableRetention`; omitted, the defaults apply.
+ */
+export function tableRetentionCutoffs(
+	now: number,
+	windows: TableRetentionSettings = TABLE_RETENTION,
+): TableRetentionCutoffs {
 	const before = (days: number) => new Date(now - days * DAY_MS).toISOString();
 	return {
-		aclEvents: before(TABLE_RETENTION.aclEventsDays),
-		integrationAudit: before(TABLE_RETENTION.integrationAuditDays),
-		oauthSecurityEvents: before(TABLE_RETENTION.oauthSecurityEventsDays),
-		oauthTokens: before(TABLE_RETENTION.oauthTokenGraceDays),
-		oauthCodes: before(TABLE_RETENTION.oauthCodeGraceDays),
-		scheduledTaskRuns: before(TABLE_RETENTION.scheduledTaskRunsMinDays),
+		aclEvents: before(windows.aclEventsDays),
+		integrationAudit: before(windows.integrationAuditDays),
+		oauthSecurityEvents: before(windows.oauthSecurityEventsDays),
+		oauthTokens: before(windows.oauthTokenGraceDays),
+		oauthCodes: before(windows.oauthCodeGraceDays),
+		scheduledTaskRuns: before(windows.scheduledTaskRunsMinDays),
+		scheduledTaskRunsKeepLatest: windows.scheduledTaskRunsKeepLatest,
 		orphans: before(TABLE_RETENTION.orphanGraceDays),
 	};
 }

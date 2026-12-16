@@ -61,6 +61,7 @@ import {
 	communicationWritePredicate,
 	currentCommunicationPrincipalTx,
 } from "@server/services/narrator-communication/access";
+import { resetNarratorContextBlobsBackfill } from "@server/services/narrator-context-blobs-backfill";
 import { scheduleNarratorPurge } from "@server/services/narrator-purge";
 import { resetSpecImportStateCache } from "@server/services/outline/spec-import/state";
 import { invalidateTaskBackend } from "@server/services/task-source/backend";
@@ -824,6 +825,7 @@ function tableColumns(schema: string, table: string): string[] {
 /** 导出包携带的表；其余表（projects/users/…）在目标库的存在性无法由导入保证。 */
 const IMPORTED_TABLES = [
 	"narrators",
+	"narrator_context_blobs",
 	"narrator_communication_nodes",
 	"narrator_communication_peers",
 	"agent_message_tasks",
@@ -1612,6 +1614,25 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 			// 跳过或被唯一约束挡住的会话：子行和指向它的请求都不进来。
 			const excludedNarrators = [...rejected, ...skipped];
 
+			// The context blobs (system prompt, usage snapshot) follow the imported narrator row: a
+			// local side row would shadow the legacy columns just written, so it goes, and the
+			// archive's own side rows come in. An archive from before the side table has none; its
+			// values sit in the legacy `narrators` columns, which readers fall back to and the
+			// background split (`narrator-context-blobs-backfill.ts`) moves later.
+			if (include.sessions && touchedNarratorIds.length > 0) {
+				for (let offset = 0; offset < touchedNarratorIds.length; offset += SQL_PARAM_CHUNK) {
+					const chunk = touchedNarratorIds.slice(offset, offset + SQL_PARAM_CHUNK);
+					sqlite.run(
+						`DELETE FROM main.narrator_context_blobs WHERE narrator_id IN (${chunk
+							.map(() => "?")
+							.join(", ")})`,
+						chunk,
+					);
+				}
+				copyTable(attachName, "narrator_context_blobs", { excludeNarrators: excludedNarrators });
+				resetNarratorContextBlobsBackfill(sqlite);
+			}
+
 			// 2) 消息、引用、工具调用、消息块：按主键追加。
 			//    `body_rows_only = 1` 时正文只在块行里，漏掉块就等于丢了会话内容。
 			if (include.sessions) {
@@ -2186,6 +2207,7 @@ export async function clearData(target: ClearTarget): Promise<ClearResult> {
 				// Exact peers first, then inheritance nodes; never reconnect children during clear.
 				sqlite.run(`DELETE FROM narrator_communication_peers`);
 				sqlite.run(`DELETE FROM narrator_communication_nodes`);
+				sqlite.run(`DELETE FROM narrator_context_blobs`);
 				sqlite.run(`DELETE FROM narrators`);
 				deleted.sessions = Number(before.n);
 			}

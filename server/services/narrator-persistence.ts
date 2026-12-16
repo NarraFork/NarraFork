@@ -107,6 +107,7 @@ import {
 	updateEnvelope,
 	writeEnvelopeBody,
 } from "./narrator-body-writes";
+import { writeNarratorContextBlobsSync } from "./narrator-context-blobs";
 import { enrichToolUseBlocks, truncateToolIO } from "./narrator-messages";
 import type { RefMessage, RefMessageInput } from "./narrator-refs/port";
 import {
@@ -2726,12 +2727,12 @@ const sqliteNarratorPersistence = {
 					isCompact: 1,
 				})
 				.run();
+			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
 			tx.update(narrators)
 				.set({
 					contextSummary: content,
 					contextSummaryChars: measureSummaryCharacters(content),
 					apiConversationId: null,
-					contextUsageSnapshotJson: null,
 					messageVersion: sql`${narrators.messageVersion} + 1`,
 					updatedAt: now,
 				})
@@ -2769,12 +2770,12 @@ const sqliteNarratorPersistence = {
 					isCompact: 1,
 				})
 				.run();
+			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
 			tx.update(narrators)
 				.set({
 					contextSummary: null,
 					contextSummaryChars: 0,
 					apiConversationId: null,
-					contextUsageSnapshotJson: null,
 					messageVersion: sql`${narrators.messageVersion} + 1`,
 					updatedAt: now,
 				})
@@ -2872,10 +2873,10 @@ const sqliteNarratorPersistence = {
 						isCompact: 1,
 					})
 					.run();
+				writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
 				tx.update(narrators)
 					.set({
 						apiConversationId: null,
-						contextUsageSnapshotJson: null,
 						messageVersion: sql`${narrators.messageVersion} + 1`,
 						updatedAt: now,
 					})
@@ -3053,6 +3054,8 @@ const sqliteNarratorPersistence = {
 				.where(eq(narratorMessageRefs.id, copied.ref.id))
 				.run();
 
+			if (status === "compacted")
+				writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
 			tx.update(narrators)
 				.set({
 					...(status === "compacted"
@@ -3060,7 +3063,6 @@ const sqliteNarratorPersistence = {
 								contextSummary: summary,
 								contextSummaryChars: measureSummaryCharacters(summary),
 								apiConversationId: null,
-								contextUsageSnapshotJson: null,
 							}
 						: {}),
 					messageVersion: sql`${narrators.messageVersion} + 1`,
@@ -3760,10 +3762,10 @@ const sqliteNarratorPersistence = {
 
 	async updateModel(narratorId: string, model: string) {
 		const now = new Date().toISOString();
-		await db
-			.update(narrators)
-			.set({ model, contextUsageSnapshotJson: null, updatedAt: now })
-			.where(eq(narrators.id, narratorId));
+		db.transaction((tx) => {
+			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
+			tx.update(narrators).set({ model, updatedAt: now }).where(eq(narrators.id, narratorId)).run();
+		});
 	},
 
 	async updatePermissionMode(narratorId: string, permissionMode: PermissionMode) {
@@ -5801,11 +5803,11 @@ const sqliteNarratorPersistence = {
 					.run();
 			}
 
+			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
 			tx.update(narrators)
 				.set({
 					messageVersion: sql`${narrators.messageVersion} + 1`,
 					apiConversationId: null,
-					contextUsageSnapshotJson: null,
 					updatedAt: now,
 				})
 				.where(eq(narrators.id, narratorId))
@@ -5898,10 +5900,10 @@ const sqliteNarratorPersistence = {
 				.where(and(eq(narratorMessages.id, messageId), eq(narratorMessages.narratorId, narratorId)))
 				.run();
 
+			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
 			tx.update(narrators)
 				.set({
 					apiConversationId: null,
-					contextUsageSnapshotJson: null,
 					messageVersion: sql`${narrators.messageVersion} + 1`,
 					updatedAt: now,
 				})
@@ -5958,8 +5960,9 @@ const sqliteNarratorPersistence = {
 				},
 			});
 
+			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
 			tx.update(narrators)
-				.set({ apiConversationId: null, contextUsageSnapshotJson: null, updatedAt: now })
+				.set({ apiConversationId: null, updatedAt: now })
 				.where(eq(narrators.id, narratorId))
 				.run();
 		});

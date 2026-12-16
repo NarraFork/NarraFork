@@ -193,6 +193,10 @@ import { backfillIntegrationResourceBindingsOnStartup } from "./services/integra
 import { initKnowledgeNotify } from "./services/knowledge-notify";
 import { materializeLegacyDelegations } from "./services/legacy-delegation-materializer";
 import { setMigrationPgHandle } from "./services/migration-db";
+import {
+	startNarratorContextBlobsBackfill,
+	stopNarratorContextBlobsBackfill,
+} from "./services/narrator-context-blobs-backfill";
 import { backfillOAuthGrantAuthoritiesOnStartup } from "./services/oauth-grant-service";
 import {
 	migrateReservedAutoPrefixOnStartup,
@@ -1655,6 +1659,9 @@ async function initializeDatabaseStartup(): Promise<void> {
 		// One-time background walk that flags tool outputs cleared before `output_cleared`
 		// existed; sharded, resumable, SQLite only. A no-op once its cursor is complete.
 		if (httpLifecycle.accepting) startToolOutputClearedBackfill();
+		// One-time background walk that moves narrator prompts/context snapshots from the legacy
+		// `narrators` columns into `narrator_context_blobs`; sharded, resumable, SQLite only.
+		if (httpLifecycle.accepting) startNarratorContextBlobsBackfill();
 		// Re-derive which project every session belongs to, in bounded background pages.
 		void scheduleProjectIndexRebuild();
 		// Model aggregations become auto:/provider values; batched, logs and retries on failure.
@@ -2098,6 +2105,7 @@ async function performGracefulShutdown(
 		const notificationMaintenanceStop = stopNotificationCenterMaintenance();
 		const tableRetentionStop = stopTableRetentionMaintenance();
 		const toolOutputClearedStop = stopToolOutputClearedBackfill();
+		const narratorContextBlobsStop = stopNarratorContextBlobsBackfill();
 		const notificationBackgroundStop = stopNotificationBackgroundWork({
 			deadlineAt: ownerDeadlineAt,
 		});
@@ -2117,6 +2125,7 @@ async function performGracefulShutdown(
 			notificationMaintenanceStop,
 			tableRetentionStop,
 			toolOutputClearedStop,
+			narratorContextBlobsStop,
 			notificationBackgroundStop,
 		])
 			void Promise.resolve(stopping).catch(() => {});

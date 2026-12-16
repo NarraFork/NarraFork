@@ -230,11 +230,13 @@ function createGitRoutes() {
 			if (!workspaceRequest) {
 				if (need === "write") {
 					// Hono caches parsed JSON: each handler still uses its existing Zod schema.
-					const body = await c.req.json().catch((error: unknown) => {
-						if (error instanceof Error && error.name === "BodyLimitError")
-							throw new AppError("Git request body exceeds 1 MiB", 413, "PAYLOAD_TOO_LARGE");
-						return {};
-					});
+					const body: { workspaceKey?: unknown } = await c.req
+						.json<{ workspaceKey?: unknown }>()
+						.catch((error: unknown) => {
+							if (error instanceof Error && error.name === "BodyLimitError")
+								throw new AppError("Git request body exceeds 1 MiB", 413, "PAYLOAD_TOO_LARGE");
+							return {};
+						});
 					assertGitWorkspaceKey(target.workspace, body.workspaceKey);
 					if (target.backend?.kind === "local" && c.req.path.endsWith("/staging-lists/action")) {
 						const action = gitStagingActionSchema.safeParse(body);

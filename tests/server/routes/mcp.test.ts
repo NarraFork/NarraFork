@@ -853,7 +853,12 @@ describe("MCP OAuth routes", () => {
 
 	it("the OAuth redirect keeps the mount prefix the browser runs under, on the same origin only", async () => {
 		const probe = new Hono().post("/", async (c) =>
-			c.text(requestedMcpOAuthRedirectUrl(c, (await c.req.json()).redirectUrl)),
+			c.text(
+				requestedMcpOAuthRedirectUrl(
+					c,
+					(await c.req.json<{ redirectUrl?: unknown }>()).redirectUrl,
+				),
+			),
 		);
 		const ask = async (redirectUrl: unknown) =>
 			(

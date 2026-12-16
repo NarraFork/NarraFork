@@ -377,17 +377,24 @@ export const narrators = sqliteTable(
 		contextSystemChars: integer("context_system_chars").notNull().default(0),
 		contextToolsChars: integer("context_tools_chars").notNull().default(0),
 		contextCharRevision: integer("context_char_revision").notNull().default(0),
-		contextUsageSnapshotJson: text("context_usage_snapshot_json", {
+		/**
+		 * LEGACY: moved to `narrator_context_blobs.context_usage_snapshot_json`. Kept (not dropped:
+		 * SQLite would rebuild the table) and nulled per narrator once its side row exists. Only
+		 * `services/narrator-context-blobs.ts` and its backfill may read or write it.
+		 */
+		legacyContextUsageSnapshotJson: text("context_usage_snapshot_json", {
 			mode: "json",
 		}).$type<ContextUsageSnapshot>(),
-		contextCharCacheJson: text("context_char_cache_json", {
+		/** LEGACY: moved to `narrator_context_blobs`; see `legacyContextUsageSnapshotJson`. */
+		legacyContextCharCacheJson: text("context_char_cache_json", {
 			mode: "json",
 		}).$type<ContextCharCache>(),
 		model: text("model").default("claude-sonnet-4.5"),
 		/** When set, the model should be restored to this value after the current turn completes.
 		 *  Used by temporary model override on slash commands. Cleared after restore. */
 		pendingModelRestore: text("pending_model_restore"),
-		systemPrompt: text("system_prompt"),
+		/** LEGACY: moved to `narrator_context_blobs`; see `legacyContextUsageSnapshotJson`. */
+		legacySystemPrompt: text("system_prompt"),
 		permissionMode: text("permission_mode", {
 			enum: ["default", "acceptEdits", "bypassPermissions", "readOnly", "dontAsk"],
 		}).default("default"),
@@ -1364,6 +1371,25 @@ export const specProtectedTasks = sqliteTable(
 export const modelHistoryRevisionContracts = sqliteTable("model_history_revision_contracts", {
 	id: text("id").primaryKey(),
 	installedVersion: text("installed_version").notNull(),
+});
+
+/**
+ * The large, rarely written per-narrator values, kept off the wide `narrators` row so the
+ * frequent counter/status UPDATEs there stop rewriting them. One row per narrator, written
+ * with the narrator (creation) or lazily on the first write after the split; until then the
+ * readers fall back to the legacy `narrators` columns (`services/narrator-context-blobs.ts`).
+ */
+export const narratorContextBlobs = sqliteTable("narrator_context_blobs", {
+	narratorId: text("narrator_id")
+		.primaryKey()
+		.references(() => narrators.id, { onDelete: "cascade" }),
+	systemPrompt: text("system_prompt"),
+	contextUsageSnapshotJson: text("context_usage_snapshot_json", {
+		mode: "json",
+	}).$type<ContextUsageSnapshot>(),
+	contextCharCacheJson: text("context_char_cache_json", {
+		mode: "json",
+	}).$type<ContextCharCache>(),
 });
 
 // === narrator_messages ===
