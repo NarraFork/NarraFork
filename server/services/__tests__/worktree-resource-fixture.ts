@@ -75,6 +75,8 @@ export function fixtureDatabase() {
 		schema.aclGrants,
 		// Narrator ACL resolves a session's project through its primary link.
 		schema.narratorProjectLinks,
+		// Narrator reads join the side table that holds the system prompt and context caches.
+		schema.narratorContextBlobs,
 	])
 		materialize(table);
 	return { sqlite, database: drizzle({ client: sqlite, schema }) };
