@@ -62,6 +62,7 @@ import {
 	isBotNarrator,
 	isPlanModeTrait,
 	isTeamNarrator,
+	promptCacheKeyFromTraits,
 	redactDraftTraits,
 	userSendChannel,
 } from "../../lib/narrator-utils";
@@ -2033,6 +2034,8 @@ export async function runAgentLoopUnlocked(
 				bot: isBotNarrator(freshNarrator.traits),
 				narratorId,
 				conversationId: active.conversationId,
+				// An ask-in-passing aside replays its host's prefix: route to the host's cache.
+				promptCacheKey: promptCacheKeyFromTraits(freshNarrator.traits),
 				model: resolved.model,
 				provider: resolved.provider,
 				cwd: active.cwd,

@@ -17,6 +17,7 @@ const INCOMPLETE_FORK_STOP_REASONS = new Set([
 export type CachedPrefixAnchorParams = Pick<
 	ChatParams,
 	| "conversationId"
+	| "promptCacheKey"
 	| "stickySessionKey"
 	| "content"
 	| "model"
@@ -165,6 +166,7 @@ export function rememberCachedPrefixAnchor(
 			: {}),
 		params: {
 			conversationId: params.conversationId,
+			...(params.promptCacheKey ? { promptCacheKey: params.promptCacheKey } : {}),
 			stickySessionKey: params.stickySessionKey,
 			content: params.content,
 			model: params.model,

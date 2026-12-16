@@ -58,7 +58,7 @@ keywords:
   - 首 token 超时
   - tool-output 截断
 status: draft
-verified_at: 3682bce78f1b2b7edd83f785e1b609942587910b
+verified_at: 76114b51c90c7bb12378a51b128d09bf040230bc
 ---
 # Agent Loop
 
@@ -79,6 +79,7 @@ verified_at: 3682bce78f1b2b7edd83f785e1b609942587910b
 - 运行器 `runPendingExitPlanReflection`：只用审批卡已解析的输入；无法形成决策时交回人工（`handOverExitPlanReflection`），不 fail-closed 驳回；等待先被人工决定或本轮中止时，`discardExitPlanReflection` 丢弃合成 gate、不落库覆盖真实记录；登记的 gate 带 `onDemand: true`，审查过程不写 `narrator_tool_calls` 行（那一行仍是人的待批审批），结论只经 `resolvePermission` 落到该行，详见[反思门](../security/tool-permissions/reflection.md)。
 - 请求准入（`config.beforeProviderRequest`）：每次实际 provider 请求（含重试）前调用，抛错即不发送；返回 `{ reprepare }` 表示这份请求准备于一次并发历史写入之前，循环以 `rebuildRequestHistory` 重建并强制新上游会话后再问，最多 `MAX_ADMISSION_REPREPARES`（3）次，无重建钩子或用尽则抛出 `reprepare`（编排器放的是原始身份冲突错误）。任何重建的 replacement 带 `resetUpstreamSession` 时，`applyHistoryReplacement` 同样强制新上游会话（来源见[上下文与压缩](../narrator/context.md)的对话身份）。
 - 缓存前缀锚点：非反思循环的每次请求在 `onRequestStart` 里 `rememberCachedPrefixAnchor`，附带 `transcript.lastHostRow()`（最后一条宿主行的 id/seq，跳过 `loop-row-` 前缀的内存行）与 `config.contextSummary`；用量到达后 `noteCachedPrefixAnchorUsage` 补 promptTokens/contextWindow。`applyHistoryReplacement` 带新系统提示时同步替换 `config.contextSummary`。见[缓存前缀分叉](cached-prefix-fork.md)。
+- `config.promptCacheKey` 原样进请求参数（`promptCacheKey`），只有借用宿主缓存键的顺便提问会设，见[分叉与前缀快照](../narrator/fork.md)。
 - 辅助 AI 调用（摘要、标题、反思等）的重试次数被硬限在 10（`error-handling.ts:getAuxiliaryMaxRetries`）。
 - 流水线（Pipeline）：`pipeline-rules.ts` 校验并执行对工具输出的类 shell 管道规则，规则 4096 字符、最多 16 条命令、执行预算 250ms、输出 50000 字符；`pipeline-state.ts` 保存每个叙述者的捕获（最多 64 条），有控制工具集合 `isPipelineControlTool`。
 
