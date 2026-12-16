@@ -617,6 +617,16 @@ export type AgentEvent =
 			 * that need it. A baseline recorded per requestId cannot be mismatched.
 			 */
 			requestId: string;
+			/**
+			 * Retire the now-empty partial assistant step instead of reusing its row.
+			 *
+			 * Set by an output-rule retry: a side-car notice is written right after this
+			 * event, and a reused partial row would keep its earlier seq — leaving the
+			 * notice AFTER the regenerated reply in persisted history. Hosts may ignore
+			 * it; when set they must only drop a step that has no remaining content or
+			 * executed tool call.
+			 */
+			retireEmptyStep?: boolean;
 	  }
 	| {
 			/**

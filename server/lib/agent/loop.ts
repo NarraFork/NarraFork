@@ -5106,13 +5106,22 @@ async function* agentLoopInMetadataSnapshot(
 			 * event BEFORE its own `api_request_start`. Keying the truncation baseline on
 			 * the requestId keeps the two correlated regardless of arrival order.
 			 */
-			function* discardAttemptPersistence(): Generator<AgentEvent> {
-				yield { type: "attempt_discarded", requestId };
+			function* discardAttemptPersistence(options?: {
+				retireEmptyStep?: boolean;
+			}): Generator<AgentEvent> {
+				yield {
+					type: "attempt_discarded",
+					requestId,
+					...(options?.retireEmptyStep ? { retireEmptyStep: true } : {}),
+				};
 			}
 
 			/** Replay teardown: discard what this attempt persisted, then end its request. */
-			function* abandonAttemptForReplay(errorMessage?: string): Generator<AgentEvent> {
-				yield* discardAttemptPersistence();
+			function* abandonAttemptForReplay(
+				errorMessage?: string,
+				options?: { retireEmptyStep?: boolean },
+			): Generator<AgentEvent> {
+				yield* discardAttemptPersistence(options);
 				yield* finishRequest(errorMessage, { finalizeImages: false });
 			}
 
@@ -7844,7 +7853,9 @@ async function* agentLoopInMetadataSnapshot(
 								provider: effectiveProvider,
 								model: effectiveModel,
 							});
-							yield* abandonAttemptForReplay(message);
+							// No assistant step survives the discard: retire the empty partial row
+							// so a later notice/retry cannot inherit its earlier seq position.
+							yield* abandonAttemptForReplay(message, { retireEmptyStep: true });
 							logger.warn("Model output matched configured retry rule, retries exhausted", {
 								narratorId: config.narratorId,
 								provider: effectiveProvider,
@@ -7886,7 +7897,9 @@ async function* agentLoopInMetadataSnapshot(
 							delayMs,
 							diagnostics: requestDiagnostics,
 						};
-						yield* abandonAttemptForReplay(message);
+						// Retire the empty partial row before the notice is appended: reusing it
+						// would leave the notice AFTER the regenerated reply in history.
+						yield* abandonAttemptForReplay(message, { retireEmptyStep: true });
 						queueLoopNotice("output_rule_retry", { keyword });
 						await flushLoopInjections();
 						// The notice belongs to THIS turn's retry, not the next turn: fold the

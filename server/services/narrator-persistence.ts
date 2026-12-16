@@ -5506,6 +5506,52 @@ const sqliteNarratorPersistence = {
 		};
 	},
 
+	/**
+	 * Retire an open assistant step that holds nothing but a discarded attempt.
+	 *
+	 * An output-rule retry appends a side-car notice right after the discard; reusing
+	 * the truncated partial row would keep its earlier seq and place the notice AFTER
+	 * the regenerated reply in persisted history. This drops this narrator's ref (and
+	 * the message row plus its ledger rows when no other ref remains). Refuses to touch
+	 * a row that still carries content, an executed tool call, or a shared snapshot.
+	 */
+	async retireDiscardedStep(narratorId: string, messageId: string): Promise<boolean> {
+		const now = new Date().toISOString();
+		return db.transaction((tx) => {
+			const envelope = readEnvelope(tx, messageId);
+			if (!envelope) return false;
+			const blocks = Array.isArray(envelope.contentJson) ? envelope.contentJson : [];
+			if (blocks.length > 0 || envelope.contentText?.trim()) return false;
+			const refs = tx
+				.select({ id: narratorMessageRefs.id, narratorId: narratorMessageRefs.narratorId })
+				.from(narratorMessageRefs)
+				.where(eq(narratorMessageRefs.messageId, messageId))
+				.limit(1_001)
+				.all();
+			if (refs.length !== 1 || refs[0].narratorId !== narratorId) return false;
+			const calls = tx
+				.select({ status: narratorToolCalls.status })
+				.from(narratorToolCalls)
+				.where(eq(narratorToolCalls.messageId, messageId))
+				.all();
+			if (calls.some((call) => call.status !== "initializing" && call.status !== "pending"))
+				return false;
+			if (calls.length > 0)
+				tx.delete(narratorToolCalls).where(eq(narratorToolCalls.messageId, messageId)).run();
+			tx.delete(narratorMessageRefs).where(eq(narratorMessageRefs.id, refs[0].id)).run();
+			tx.delete(narratorMessages).where(eq(narratorMessages.id, messageId)).run();
+			tx.update(narrators)
+				.set({
+					messageVersion: sql`${narrators.messageVersion} + 1`,
+					messageStructureVersion: sql`${narrators.messageStructureVersion} + 1`,
+					updatedAt: now,
+				})
+				.where(eq(narrators.id, narratorId))
+				.run();
+			return true;
+		});
+	},
+
 	/** Final metadata of a sealed step (upstream id, credential, turn usage). */
 	async patchStepMeta(
 		messageId: string,

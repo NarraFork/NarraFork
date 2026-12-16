@@ -596,7 +596,12 @@ function fill(
 ): string {
 	if (!params) return template;
 	let out = template;
-	for (const [k, v] of Object.entries(params)) out = out.replaceAll(`{${k}}`, String(v));
+	// A callback replacer copies the value LITERALLY: passing it as a replacement
+	// string lets `$&` / `$$` / `$'` expand and misquote user-supplied params such
+	// as an output-rule keyword.
+	for (const [k, v] of Object.entries(params)) {
+		out = out.replaceAll(`{${k}}`, () => String(v));
+	}
 	return out;
 }
 

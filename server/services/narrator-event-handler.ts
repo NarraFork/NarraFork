@@ -1195,6 +1195,7 @@ async function discardAttemptPersistedBlocks(
 	narratorId: string,
 	broadcastTargetId: string,
 	requestId: string,
+	retireEmptyStep = false,
 ): Promise<void> {
 	// The live view is showing content that is about to be deleted, so it has to be
 	// told — clearing only the server-side reconnect snapshot would leave an attached
@@ -1230,18 +1231,41 @@ async function discardAttemptPersistedBlocks(
 			baseline,
 			requestId,
 		);
-		if (!discarded) return;
-		partialId = discarded.messageId;
-		ctx.setPartialMessageId(partialId);
-		for (const toolUseId of discarded.removedToolUseIds) ctx.toolCallIdsMap?.delete(toolUseId);
+		if (discarded) {
+			partialId = discarded.messageId;
+			for (const toolUseId of discarded.removedToolUseIds) ctx.toolCallIdsMap?.delete(toolUseId);
 
-		logger.info("Discarded persisted blocks of a replayed attempt", {
-			narratorId,
-			partialId,
-			baseline,
-			discardedBlocks: discarded.discardedBlocks,
-			retainedExecutedToolCalls: discarded.retainedExecutedCalls,
-		});
+			logger.info("Discarded persisted blocks of a replayed attempt", {
+				narratorId,
+				partialId,
+				baseline,
+				discardedBlocks: discarded.discardedBlocks,
+				retainedExecutedToolCalls: discarded.retainedExecutedCalls,
+			});
+		}
+		if (retireEmptyStep && (await narratorStore.retireDiscardedStep(narratorId, partialId))) {
+			// The rejected step holds nothing worth keeping. Retire it completely so the
+			// side-car notice written next gets its own seq BEFORE the regenerated reply,
+			// and the next block_complete opens a fresh assistant step after that notice.
+			ctx.setPartialMessageId(undefined);
+			logger.info("Retired empty partial step of a discarded attempt", {
+				narratorId,
+				partialId,
+				requestId,
+			});
+			dualBroadcast(ctx, {
+				type: "messages_deleted",
+				narratorId: broadcastTargetId,
+				deletedMessageIds: [partialId],
+			});
+			ctx.sseEmitter?.emit("event", {
+				type: "messages_deleted",
+				data: { narratorId: broadcastTargetId, deletedMessageIds: [partialId] },
+			});
+			return;
+		}
+		if (!discarded) return;
+		ctx.setPartialMessageId(partialId);
 
 		// `streaming_reset` above only drops LIVE streaming blocks. Blocks that already
 		// completed were served to clients from this partial row, so they sit in the
@@ -3576,7 +3600,13 @@ export async function processEvent(
 			// would stack a near-identical copy of the reasoning and tool calls onto the
 			// same assistant message on every replay — the transcript grows while the
 			// outgoing request never changes.
-			await discardAttemptPersistedBlocks(ctx, narratorId, broadcastTargetId, event.requestId);
+			await discardAttemptPersistedBlocks(
+				ctx,
+				narratorId,
+				broadcastTargetId,
+				event.requestId,
+				event.retireEmptyStep === true,
+			);
 			return null;
 		}
 

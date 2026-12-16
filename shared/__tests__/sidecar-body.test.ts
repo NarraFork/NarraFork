@@ -236,6 +236,18 @@ You have completed 20 tool call(s) since your last visible text reply. Before ca
 		expect(sideCarBodyToMarkdown("output_rule_retry", body)).toContain("</｜DSML｜ parameter>");
 	});
 
+	it("interpolates dollar-sign params literally in model text and reader projection", () => {
+		for (const keyword of ["$&", "$$"]) {
+			const body: SideCarBody = { kind: "notice", params: { keyword } };
+			for (const templates of [EN, ZH]) {
+				const text = renderSideCarBodyToText("output_rule_retry", body, templates);
+				expect(text).toContain(keyword);
+				expect(text).not.toContain("{keyword}");
+			}
+			expect(sideCarBodyToMarkdown("output_rule_retry", body)).toContain(keyword);
+		}
+	});
+
 	it("behavior_fence reproduces buildBehaviorFenceReminder", () => {
 		const fence = "Never touch the auth module without approval.";
 		const body: SideCarBody = { kind: "prose", text: fence };

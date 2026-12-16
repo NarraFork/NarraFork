@@ -2873,3 +2873,174 @@ describe("quota and payment frames stay with their own session", () => {
 		expect(self).not.toHaveProperty("isSubagent");
 	});
 });
+
+describe("output-rule retry step retirement", () => {
+	test("retires the rejected partial step before the retry notice, keeping history ordered", async () => {
+		const id = "output-rule-retire-step";
+		const createdAt = new Date().toISOString();
+		await db
+			.insert(narrators)
+			.values({ id, type: "primary", inheritMode: "fresh", createdAt, updatedAt: createdAt });
+		let partialId: string | undefined;
+		const ctx: EventHandlerContext = {
+			...makeMainContext(),
+			narratorId: id,
+			broadcastTargetId: id,
+			model: "test-model",
+			provider: "test-provider",
+			getPartialMessageId: () => partialId,
+			setPartialMessageId: (value) => {
+				partialId = value;
+			},
+		};
+		try {
+			const { narratorStore } = await import("../narrator-store");
+			await narratorStore.appendInput(id, "question");
+			await processEvent(
+				{
+					type: "api_request_start",
+					requestId: "attempt-1",
+					model: "test-model",
+					provider: "test-provider",
+				},
+				ctx,
+			);
+			await processEvent(
+				{
+					type: "block_complete",
+					block: { type: "text", id: "bad-text", text: "broken output" },
+				},
+				ctx,
+			);
+			const rejectedId = partialId as string;
+			expect(rejectedId).toBeDefined();
+			await processEvent(
+				{ type: "attempt_discarded", requestId: "attempt-1", retireEmptyStep: true },
+				ctx,
+			);
+			expect(partialId).toBeUndefined();
+			const rejected = db
+				.select({ id: narratorMessages.id })
+				.from(narratorMessages)
+				.where(eq(narratorMessages.id, rejectedId))
+				.get();
+			expect(rejected).toBeUndefined();
+			expect(
+				broadcastMessages.some(
+					(message) =>
+						(message as { type: string; deletedMessageIds?: string[] }).type ===
+							"messages_deleted" &&
+						(message as { deletedMessageIds?: string[] }).deletedMessageIds?.includes(rejectedId),
+				),
+			).toBe(true);
+
+			await narratorStore.appendNotice(id, "[SYSTEM: regenerate without the keyword]");
+			await processEvent(
+				{
+					type: "api_request_start",
+					requestId: "attempt-2",
+					model: "test-model",
+					provider: "test-provider",
+				},
+				ctx,
+			);
+			await processEvent(
+				{
+					type: "block_complete",
+					block: { type: "text", id: "clean-text", text: "clean answer" },
+				},
+				ctx,
+			);
+			await processEvent(
+				{ type: "assistant_message", text: "clean answer", toolUses: [], messageId: "upstream-2" },
+				ctx,
+			);
+
+			const refs = db
+				.select({
+					seq: narratorMessageRefs.seq,
+					messageId: narratorMessageRefs.messageId,
+					role: narratorMessages.role,
+				})
+				.from(narratorMessageRefs)
+				.innerJoin(narratorMessages, eq(narratorMessageRefs.messageId, narratorMessages.id))
+				.where(eq(narratorMessageRefs.narratorId, id))
+				.orderBy(narratorMessageRefs.seq)
+				.all();
+			expect(refs.map((ref) => ref.role)).toEqual(["user", "sys", "assistant"]);
+			expect(readTestMessageContent(sqlite, refs[1].messageId)).toEqual([
+				{ type: "text", text: "[SYSTEM: regenerate without the keyword]" },
+			]);
+			expect(readTestMessageContent(sqlite, refs[2].messageId)).toEqual([
+				{ type: "text", id: "clean-text", text: "clean answer", completed: true },
+			]);
+		} finally {
+			await db.delete(apiRequests).where(eq(apiRequests.narratorId, id));
+			clearStreamingSnapshot(id);
+			await cleanupFileContextNarrator(id);
+		}
+	});
+
+	test("keeps an open step that still holds content committed before the attempt", async () => {
+		const id = "output-rule-retain-step";
+		const createdAt = new Date().toISOString();
+		await db
+			.insert(narrators)
+			.values({ id, type: "primary", inheritMode: "fresh", createdAt, updatedAt: createdAt });
+		let partialId: string | undefined;
+		const ctx: EventHandlerContext = {
+			...makeMainContext(),
+			narratorId: id,
+			broadcastTargetId: id,
+			model: "test-model",
+			provider: "test-provider",
+			getPartialMessageId: () => partialId,
+			setPartialMessageId: (value) => {
+				partialId = value;
+			},
+		};
+		try {
+			const { narratorStore } = await import("../narrator-store");
+			await narratorStore.appendInput(id, "question");
+			await processEvent(
+				{
+					type: "api_request_start",
+					requestId: "seed-request",
+					model: "test-model",
+					provider: "test-provider",
+				},
+				ctx,
+			);
+			await processEvent(
+				{ type: "block_complete", block: { type: "text", text: "earlier content" } },
+				ctx,
+			);
+			const stepId = partialId as string;
+			await processEvent(
+				{
+					type: "api_request_start",
+					requestId: "retained-attempt",
+					model: "test-model",
+					provider: "test-provider",
+				},
+				ctx,
+			);
+			await processEvent(
+				{ type: "block_complete", block: { type: "text", text: "rejected content" } },
+				ctx,
+			);
+			await processEvent(
+				{ type: "attempt_discarded", requestId: "retained-attempt", retireEmptyStep: true },
+				ctx,
+			);
+			expect(partialId).toBe(stepId);
+			const content = readTestMessageContent(sqlite, stepId);
+			expect(content).toHaveLength(1);
+			expect(content[0]).toMatchObject({ type: "text", text: "earlier content" });
+		} finally {
+			await db.delete(apiRequests).where(eq(apiRequests.narratorId, id));
+			clearStreamingSnapshot(id);
+			await cleanupFileContextNarrator(id);
+		}
+	});
+});

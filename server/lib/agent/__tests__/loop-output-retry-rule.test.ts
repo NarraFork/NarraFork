@@ -119,6 +119,7 @@ describe("output retry rules", () => {
 
 		const discarded = events.filter((event) => event.type === "attempt_discarded");
 		expect(discarded).toHaveLength(1);
+		expect(discarded[0]).toMatchObject({ retireEmptyStep: true });
 
 		const assistant = events.filter((event) => event.type === "assistant_message");
 		expect(assistant).toHaveLength(1);
