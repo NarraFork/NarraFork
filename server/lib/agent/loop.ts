@@ -91,6 +91,7 @@ import {
 	type TranscriptImage,
 	type TranscriptToolResult,
 	withGatedStep,
+	withOpenCallSettled,
 } from "./loop-transcript";
 import { isMalformedRequestBodyError, summarizeRequestBody } from "./malformed-request";
 import { assertNativeMediaPayload, splitNativeMediaReferences } from "./native-media";
@@ -2738,9 +2739,16 @@ interface ExecuteToolAfterReflectionsOptions {
 export async function executePersistedToolAfterReflections(
 	tu: AgentToolUse,
 	config: AgentConfig,
-	rows: readonly DbMessage[],
+	storedRows: readonly DbMessage[],
 	options: Parameters<typeof executeTool>[2] & { recoveryGate?: PersistedRecoveryGate } = {},
 ): Promise<ToolExecResult> {
+	// The stored call is still open, and open calls never reach the model: answer it with
+	// the gate's placeholder so a reflection on it sees the call it reviews.
+	const rows = withOpenCallSettled(
+		storedRows,
+		tu.toolUseId,
+		gatedCallPlaceholder(true, (config.locale as Locale) ?? "en"),
+	);
 	if (options.recoveryGate?.executionStartedAt) {
 		return {
 			output: "Recovery refused: tool execution already started",
@@ -4320,6 +4328,9 @@ async function* agentLoopInMetadataSnapshot(
 							output: settled.output,
 							isError: settled.isError,
 							broken: settled.broken,
+							images: settled.images,
+							imageRefs: settled.imageRefs,
+							mediaRefs: settled.mediaRefs,
 						}
 					);
 				},

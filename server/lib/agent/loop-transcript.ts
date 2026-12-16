@@ -237,3 +237,25 @@ export function withGatedStep(
 	}
 	return transcript.rows;
 }
+
+/**
+ * Stored rows with one still-open call answered by `placeholder`, on a copy. A recovered
+ * gate (a call resumed after a restart) reads the host's rows, where the call it reviews
+ * is open; open calls never reach the model, so without this the reviewer would again
+ * read a conversation in which that call was never made. A settled call is left as it is.
+ */
+export function withOpenCallSettled(
+	rows: readonly DbMessage[],
+	toolUseId: string,
+	placeholder: string,
+): DbMessage[] {
+	for (let index = rows.length - 1; index >= 0; index--) {
+		const call = rows[index].toolCalls?.find((entry) => entry.toolUseId === toolUseId);
+		if (!call) continue;
+		if (call.status === "success" || call.status === "fail") return [...rows];
+		const transcript = new LoopTranscript(rows);
+		transcript.settleTool(toolUseId, { output: placeholder });
+		return transcript.rows;
+	}
+	return [...rows];
+}

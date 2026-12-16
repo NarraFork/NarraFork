@@ -11,7 +11,7 @@ import { AnthropicProvider } from "../anthropic-provider";
 import { GeminiInteractionsProvider } from "../gemini-interactions-provider";
 import { GeminiProvider } from "../gemini-provider";
 import { buildAdapterHistory, historyTail } from "../history-build";
-import { LoopTranscript, withGatedStep } from "../loop-transcript";
+import { LoopTranscript, withGatedStep, withOpenCallSettled } from "../loop-transcript";
 import { OpenAIProvider } from "../openai-provider";
 import { projectHistory } from "../projection";
 import type { DbMessage, ProviderAdapter } from "../provider";
@@ -424,6 +424,39 @@ describe("loop transcript", () => {
 				() => "x",
 			),
 		).toEqual(request);
+	});
+
+	test("a recovered gate's open call is answered on a copy; settled calls stay as stored", async () => {
+		const transcript = new LoopTranscript();
+		transcript.appendInput("check the browser");
+		toolStep(transcript, ["done", "gated"]);
+		transcript.settleTool("done", { output: "found it" });
+		// As a host rebuild after a restart has it: the gated call's ledger entry is open.
+		const stored = transcript.rows.map((row) =>
+			row.toolCalls
+				? {
+						...row,
+						toolCalls: row.toolCalls.map((call) =>
+							call.toolUseId === "gated" ? { ...call, status: "pending" } : call,
+						),
+					}
+				: row,
+		);
+		const hidden = await projectHistory(stored, TARGET);
+		expect(JSON.stringify(hidden.turns)).not.toContain("gated.txt");
+
+		const rows = withOpenCallSettled(stored, "gated", "paused");
+		expect(stored[1]?.toolCalls?.[1]?.status).toBe("pending");
+		const { turns } = await projectHistory(rows, TARGET);
+		expect(JSON.stringify(turns[1])).toContain("gated.txt");
+		expect(turns.at(-1)).toMatchObject({
+			results: [
+				{ wireId: "done", text: "found it" },
+				{ wireId: "gated", text: "paused" },
+			],
+		});
+		expect(withOpenCallSettled(rows, "done", "x")).toEqual(rows);
+		expect(withOpenCallSettled(rows, "missing", "x")).toEqual(rows);
 	});
 
 	test("the input is sent as written, without a sender marker", async () => {
