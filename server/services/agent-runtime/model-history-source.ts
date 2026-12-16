@@ -42,6 +42,7 @@ import {
 	readPostgresModelHistorySignature,
 	readSqliteModelHistorySignature,
 } from "./model-history-revision";
+import { MODEL_HISTORY_REVISION_CONTRACT } from "./model-history-revision-sql";
 
 export const MODEL_HISTORY_MAX_QUEUE = 32;
 /** A warm thread (and its read-only connection) outlives one step, never an idle minute. */
@@ -123,6 +124,9 @@ const state = hotSafe("narrator.modelHistorySource.v2", () => ({
 	hits: 0,
 	signatureReads: 0,
 	lastCounters: null as Readonly<ModelHistoryCounters> | null,
+	evaluated: false,
+	/** The contract the newest evaluation trusts; an older pool closure must not hold its own. */
+	contract: MODEL_HISTORY_REVISION_CONTRACT,
 }));
 // The old client cleared counters before observing exit and retained no handles.
 // Zero legacy counters therefore cannot prove cleanup. Only this one-time owner
@@ -142,6 +146,12 @@ function checkLegacyHistory(): void {
 // Re-evaluation may change source ownership/types; keep admission state, never old source objects.
 state.cache.clear();
 state.cache = new ModelHistorySourceCache();
+// Bun --hot re-evaluates this module in a live process and keeps the pool, but a pooled thread
+// keeps running the code it loaded. Those threads finish their reads and stop; every later read
+// gets a thread loaded now, checked against the contract this evaluation trusts.
+state.contract = MODEL_HISTORY_REVISION_CONTRACT;
+if (state.evaluated) void state.pool.retireAll().catch(() => {});
+state.evaluated = true;
 
 /**
  * Whether block-format bodies are read from their rows: with `narratorBlocks.read`, or while
@@ -331,9 +341,20 @@ function createHistoryPool(): WorkerPool<HistoryRead, HistoryReadResult> {
 							if ((message as { type?: string })?.type !== "ready")
 								throw new Error("Missing ready handshake");
 							assertWorkerBuildId((message as { buildId?: string }).buildId);
+							// A source run has no build id, and a new thread loads whatever is on disk
+							// now: after a `git pull` that can be a newer contract than this process
+							// migrated to and trusts. Its signatures would never agree with ours.
+							if ((message as { contract?: unknown }).contract !== state.contract)
+								throw new AppError(
+									"Model history worker code differs from the running server; restart the server",
+									503,
+									"MODEL_HISTORY_WORKER_CODE_CHANGED",
+								);
 							checkWorkerEnabled();
 							return true;
 						} catch (error) {
+							if (error instanceof AppError && error.code === "MODEL_HISTORY_WORKER_CODE_CHANGED")
+								throw error;
 							logHistoryWorkerFailure("ready", error);
 							throw new AppError(
 								"Model history worker readiness validation failed",

@@ -69,6 +69,8 @@ interface Slot<Request, Result> {
 	idleTimer?: ReturnType<typeof setTimeout>;
 	closing?: Promise<void>;
 	quarantined?: boolean;
+	/** Loaded code that is no longer current: retired when its task ends, never borrowed again. */
+	stale?: boolean;
 	cell?: CapacityCell<Request, Result>;
 }
 
@@ -240,6 +242,21 @@ export class WorkerPool<Request, Result> {
 		return Promise.all(idle.map((slot) => this.retire(slot))).then(() => {});
 	}
 
+	/**
+	 * Retire every worker that exists now: idle ones at once, busy ones as their task ends. Running
+	 * tasks finish where they are, admission stays open, and every later task gets a worker
+	 * started after this call. For a pool that outlives a hot reload, whose old workers keep
+	 * running the code they loaded.
+	 */
+	retireAll(): Promise<void> {
+		const live = [...this.slots];
+		for (const slot of live) slot.stale = true;
+		const idle = live.filter((slot) => !slot.busy && !slot.closing);
+		// Claim synchronously so no borrower can take a worker that is about to stop.
+		for (const slot of idle) slot.busy = true;
+		return Promise.all(idle.map((slot) => this.retire(slot))).then(() => {});
+	}
+
 	close(reason: unknown = new WorkerPoolError("WORKER_POOL_CLOSED")): Promise<void> {
 		if (this.closing) return this.closing;
 		this.closed = true;
@@ -330,7 +347,8 @@ export class WorkerPool<Request, Result> {
 								!this.reuse ||
 								context.signal.aborted ||
 								this.closed ||
-								slot.worker.closed
+								slot.worker.closed ||
+								slot.stale
 							)
 								await this.retire(slot);
 							else this.idle(slot);
@@ -464,7 +482,7 @@ export class WorkerPool<Request, Result> {
 		const { cell } = claim;
 		if (cell.claim?.token !== claim.token) throw new WorkerPoolError("WORKER_POOL_UNAVAILABLE");
 		if (cell.slot) {
-			if (fresh || cell.slot.worker.closed) {
+			if (fresh || cell.slot.worker.closed || cell.slot.stale) {
 				await this.retire(cell.slot);
 				this.check(context);
 			} else {
@@ -521,7 +539,7 @@ export class WorkerPool<Request, Result> {
 			this.check(context);
 			for (const slot of this.slots) {
 				if (slot.busy || slot.closing) continue;
-				if (slot.worker.closed) {
+				if (slot.worker.closed || slot.stale) {
 					void this.retire(slot).catch(() => {});
 					continue;
 				}
@@ -599,6 +617,10 @@ export class WorkerPool<Request, Result> {
 
 	private idle(slot: Slot<Request, Result>): void {
 		if (slot.closing) return;
+		if (slot.stale) {
+			void this.retire(slot).catch(() => {});
+			return;
+		}
 		slot.busy = false;
 		clearTimeout(slot.idleTimer);
 		slot.idleTimer = setTimeout(() => void this.retire(slot).catch(() => {}), this.idleTimeoutMs);
