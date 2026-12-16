@@ -83,6 +83,8 @@ describe("table retention settings", () => {
 		const body = await response.json();
 		expect(body.tableRetention).toEqual(settings.tableRetention);
 		expect(body.tableRetentionDefaults).toEqual(DEFAULTS);
+		// The cleanup job runs on SQLite, which this test uses.
+		expect(body.tableRetentionActive).toBe(true);
 	});
 
 	test("field patches keep the other fields and persist across reload", async () => {

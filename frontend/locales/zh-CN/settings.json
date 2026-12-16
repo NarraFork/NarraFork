@@ -2278,6 +2278,7 @@
 	"storageRetentionLoadFailed": "无法读取保留设置或清理进度。",
 	"tableRetentionTitle": "后台清理",
 	"tableRetentionDescription": "NarraFork 会在后台分批删除这些日志里的旧记录。修改从下一轮清理开始生效，约一分钟内。",
+	"tableRetentionInactive": "后台清理只在 SQLite 数据库上运行。本服务器使用 PostgreSQL，所以这些保留天数不会生效，这里也不能修改。",
 	"tableRetentionField_aclEventsDays": "权限变更审计",
 	"tableRetentionFieldDescription_aclEventsDays": "谁给谁授予或撤销了什么权限，在管理员审计页查看。",
 	"tableRetentionField_integrationAuditDays": "集成审计",

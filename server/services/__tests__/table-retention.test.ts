@@ -30,6 +30,7 @@ import {
 	tableRetentionShards,
 } from "../table-retention-maintenance";
 import {
+	effectiveTableRetention,
 	scheduledTaskRunCutoff,
 	TABLE_RETENTION,
 	tableRetentionCutoffs,
@@ -523,5 +524,38 @@ describe("maintenance tick", () => {
 		expect(remaining("scheduled_task_runs")).toEqual(
 			Array.from({ length: 10 }, (_, i) => `t-${(i + 5).toString().padStart(2, "0")}`),
 		);
+	});
+
+	test("a missing or out-of-bounds window falls back to its default and never stalls the job", async () => {
+		const acl = (id: string, ageDays: number) =>
+			db
+				.insert(aclEvents)
+				.values({
+					id,
+					eventType: "grant_added",
+					scopeType: "project",
+					outcome: "granted",
+					createdAt: iso(-ageDays * DAY),
+				})
+				.run();
+		acl("a400", 400);
+		acl("a200", 200);
+		// As a reset that deleted the field in place and then failed to save would leave it.
+		const broken = { ...settings.tableRetention } as Partial<typeof settings.tableRetention>;
+		delete broken.aclEventsDays;
+		broken.oauthTokenGraceDays = -5;
+		settings.tableRetention = broken as typeof settings.tableRetention;
+		expect(effectiveTableRetention(broken)).toEqual(tableRetentionDefaults());
+		expect(effectiveTableRetention(undefined)).toEqual(tableRetentionDefaults());
+		startTableRetentionMaintenance();
+		let deleted = 0;
+		for (let i = 0; i < 8; i++) {
+			const tick = await runTableRetentionTick(now);
+			expect(tick.skipped).toBe(false);
+			deleted += tick.deleted.aclEvents ?? 0;
+		}
+		// The default 365 days applied.
+		expect(deleted).toBe(1);
+		expect(remaining("acl_events")).toEqual(["a200"]);
 	});
 });

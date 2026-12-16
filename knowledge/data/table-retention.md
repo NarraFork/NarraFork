@@ -28,7 +28,7 @@ keywords:
   - tableRetention
   - 后台清理
 status: draft
-verified_at: 77f53baecba034f8eaf904e904e591ab5332068d
+verified_at: f055643f5c9fd5fc6d83955eaab4ad08be031c69
 ---
 # 只增表的保留清理
 
@@ -44,8 +44,8 @@ verified_at: 77f53baecba034f8eaf904e904e591ab5332068d
 - `settings.tableRetention` 有 7 个整数字段：`aclEventsDays`、`integrationAuditDays`、`oauthSecurityEventsDays`、`oauthTokenGraceDays`、`oauthCodeGraceDays`、`scheduledTaskRunsMinDays`、`scheduledTaskRunsKeepLatest`（`shared/table-retention.ts:TABLE_RETENTION_SETTING_FIELDS`）。默认值由 `tableRetentionDefaults()` 从 `TABLE_RETENTION` 取（去掉 `orphanGraceDays`），`lib/settings/defaults.ts` 用它。
 - 范围（`TABLE_RETENTION_SETTING_BOUNDS`，闭区间）：三个审计表 90..36500 天；OAuth 令牌/授权码宽限 1..365 天；运行记录最短天数 1..36500；每任务保留条数 10..10000（保留边界是主线程上一次 `OFFSET keepLatest - 1` 的索引探测，代价随偏移增长，所以封顶）。令牌宽限下限 1 天就够：重用检测靠的是行要等访问、刷新、家族三个过期都过去才可删，家族过期后出示令牌本来就按过期拒绝，宽限只吸收时钟偏差和在途兑换。
 - `orphanGraceDays` 不开放：它防的是删除会话与在途写入的竞态，不是保留选择。
-- 校验与存储照 `storageRetention` 的做法：`lib/settings/index.ts:tableRetentionPatchSchema`（strict、可部分），读盘时缺省字段补默认、非法值失败（启动报错、热重载保留旧值），`saveSettings` 写前再校验一次。`PATCH /api/settings` 的 `tableRetention` 字段只有管理员能改，按字段合并；`GET /api/settings` 另带 `tableRetentionDefaults`（只在响应里，不落盘）供界面显示默认值。
-- 作业每轮开始读一次 `settings.tableRetention` 算截止（`tableRetentionCutoffs(now, windows)`，保留条数也放在返回对象的 `scheduledTaskRunsKeepLatest` 里），改设置下一轮（约 1 分钟内）生效，不用重启。
+- 校验与存储照 `storageRetention` 的做法：`lib/settings/index.ts:tableRetentionPatchSchema`（strict、可部分），读盘时缺省字段补默认、非法值失败（启动报错、热重载保留旧值），`saveSettings` 写前再校验一次。`PATCH /api/settings` 的 `tableRetention` 字段只有管理员能改，按字段合并；`GET /api/settings` 另带 `tableRetentionDefaults`（只在响应里，不落盘）供界面显示默认值，和 `tableRetentionActive`（后端是 SQLite 时为 true）：PG 上作业不跑，界面把这一节显示为只读并说明原因。
+- 作业每轮开始读一次 `settings.tableRetention`，经 `effectiveTableRetention()` 把缺失或越界的字段换成默认值（内存里的设置对象可能被就地改坏，比如重置后保存失败），再算截止（`tableRetentionCutoffs(now, windows)`，保留条数也放在返回对象的 `scheduledTaskRunsKeepLatest` 里），改设置下一轮（约 1 分钟内）生效，不用重启。
 - 界面：`frontend/components/settings/TableRetentionSection.tsx`，放在 `/settings/storage` 的保留策略区下面；每张表一行（说明、默认值、输入框），改动先留在本地，「保存」只发与当前值不同的字段，「恢复默认」把默认值填进草稿再由保存提交。文案在 `settings` 命名空间的 `tableRetention*` 键。
 
 ### 各表规则

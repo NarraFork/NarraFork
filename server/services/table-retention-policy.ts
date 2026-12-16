@@ -11,7 +11,11 @@
  * (user-visible history, rows other code still reads, tables bounded elsewhere).
  */
 
-import type { TableRetentionSettings } from "@shared/table-retention";
+import {
+	isValidTableRetentionValue,
+	TABLE_RETENTION_SETTING_FIELDS,
+	type TableRetentionSettings,
+} from "@shared/table-retention";
 
 const DAY_MS = 86_400_000;
 
@@ -47,6 +51,23 @@ export const TABLE_RETENTION = {
 export function tableRetentionDefaults(): TableRetentionSettings {
 	const { orphanGraceDays: _internal, ...windows } = TABLE_RETENTION;
 	return { ...windows };
+}
+
+/**
+ * The windows the job applies: each field of `windows` that is in bounds, the default for any
+ * that is missing or out of bounds. Settings are validated on load and save, but the live object
+ * can still be edited in place (for instance by a reset that then fails to save), and a bad field
+ * must not stop the other rules.
+ */
+export function effectiveTableRetention(windows: unknown): TableRetentionSettings {
+	const result = tableRetentionDefaults();
+	if (!windows || typeof windows !== "object") return result;
+	const source = windows as Record<string, unknown>;
+	for (const field of TABLE_RETENTION_SETTING_FIELDS) {
+		const value = source[field];
+		if (isValidTableRetentionValue(field, value)) result[field] = value;
+	}
+	return result;
 }
 
 /** Rows per DELETE statement: one statement is one short implicit transaction. */

@@ -41,6 +41,7 @@ import { hotSafe, hotTimer, hotTimerClear } from "../lib/hot-safe";
 import { logger } from "../lib/logger";
 import { settings } from "../lib/settings";
 import {
+	effectiveTableRetention,
 	scheduledTaskRunCutoff,
 	TABLE_RETENTION_INTERVAL_MS,
 	TABLE_RETENTION_KEY_PROBES,
@@ -515,14 +516,15 @@ export async function runTableRetentionTick(now = Date.now()): Promise<TableRete
 	state.running = true;
 	const generation = state.generation;
 	const started = performance.now();
-	// One in-memory read per tick: the settings singleton is validated on load and on save.
-	const cutoffs = tableRetentionCutoffs(now, settings.tableRetention);
 	const offset = state.ruleOffset++ % RULE_NAMES.length;
 	const halted = () =>
 		state.stopped ||
 		generation !== state.generation ||
 		performance.now() - started > TABLE_RETENTION_TICK_BUDGET_MS;
 	try {
+		// One in-memory read per tick. A missing or out-of-bounds field falls back to its default,
+		// and anything thrown here still clears `running` below, so a bad value never stalls the job.
+		const cutoffs = tableRetentionCutoffs(now, effectiveTableRetention(settings.tableRetention));
 		for (let r = 0; r < RULE_NAMES.length && !halted(); r++) {
 			const name = RULE_NAMES[(offset + r) % RULE_NAMES.length] as TableRetentionRuleName;
 			for (let i = 0; i < TABLE_RETENTION_SHARDS_PER_RULE_PER_TICK && !halted(); i++) {

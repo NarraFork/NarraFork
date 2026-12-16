@@ -22,6 +22,7 @@ import { stripErrorDisplayPrefix } from "@shared/retry-rule-keyword";
 import { updateSettingsKey } from "@shared/update-settings";
 import { Hono } from "hono";
 import { z } from "zod";
+import { activeDatabaseBackend } from "../db";
 import { agentGenerateWithMetaResolved } from "../lib/agent";
 import { serializeDiagnosticError } from "../lib/agent/diagnostic-fetch";
 import { listProviderReadiness, resolveProviderAndModel } from "../lib/agent/provider";
@@ -1096,6 +1097,8 @@ async function buildSettingsResponse(
 		clientFingerprint: normalizeClientFingerprintForResponse(source.clientFingerprint),
 		// Background table cleanup windows at their defaults, for the reset/"default" hints.
 		tableRetentionDefaults: tableRetentionDefaults(),
+		// The cleanup job runs on SQLite only, so on PostgreSQL the windows are stored but unused.
+		tableRetentionActive: activeDatabaseBackend === "sqlite",
 		// The built-in CLI version, so the settings page can show what an empty
 		// `clientFingerprint.claudeCliVersion` falls back to.
 		defaultClaudeCliVersion: DEFAULT_CLAUDE_CLI_VERSION,

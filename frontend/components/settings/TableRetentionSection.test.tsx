@@ -28,6 +28,7 @@ let i18n: I18nInstance;
 let server: {
 	tableRetention: TableRetentionSettings;
 	tableRetentionDefaults: TableRetentionSettings;
+	tableRetentionActive?: boolean;
 	providerReadiness: [];
 };
 const globals = new Map<string, PropertyDescriptor | undefined>();
@@ -239,4 +240,18 @@ test("reset fills the defaults and saves only what differs from the stored value
 	});
 	expect(server.tableRetention).toEqual(DEFAULTS);
 	expect(button(en.tableRetentionReset).disabled).toBe(true);
+});
+
+test("on PostgreSQL the windows are shown read-only with a note", async () => {
+	server.tableRetentionActive = false;
+	await render();
+	expect(document.querySelector("[data-table-retention-inactive]")?.textContent).toBe(
+		en.tableRetentionInactive,
+	);
+	for (const field of ["aclEventsDays", "scheduledTaskRunsKeepLatest"] as const) {
+		expect(input(field).disabled).toBe(true);
+	}
+	expect(button(en.tableRetentionSave).disabled).toBe(true);
+	expect(button(en.tableRetentionReset).disabled).toBe(true);
+	expect(save).not.toHaveBeenCalled();
 });

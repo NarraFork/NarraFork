@@ -40,7 +40,9 @@ export function TableRetentionSection() {
 			setDraft({});
 		},
 	});
-	const unavailable = !current || !defaults;
+	// On PostgreSQL the cleanup job does not run, so the windows would be stored but never applied.
+	const inactive = settings.data?.tableRetentionActive === false;
+	const unavailable = !current || !defaults || inactive;
 
 	const shown = (field: TableRetentionSettingField) => draft[field] ?? current?.[field] ?? "";
 	const invalid = TABLE_RETENTION_SETTING_FIELDS.filter(
@@ -65,6 +67,11 @@ export function TableRetentionSection() {
 					<Text size="xs" c="dimmed">
 						{t("tableRetentionDescription")}
 					</Text>
+					{inactive && (
+						<Text size="xs" c="orange" data-table-retention-inactive>
+							{t("tableRetentionInactive")}
+						</Text>
+					)}
 				</div>
 				{TABLE_RETENTION_SETTING_FIELDS.map((field) => {
 					const { min, max } = TABLE_RETENTION_SETTING_BOUNDS[field];
@@ -129,7 +136,7 @@ export function TableRetentionSection() {
 					>
 						{t("tableRetentionReset")}
 					</Button>
-					{Object.keys(draft).length > 0 && !save.isPending && (
+					{Object.keys(draft).length > 0 && !save.isPending && !inactive && (
 						<Button size="xs" variant="subtle" color="gray" onClick={() => setDraft({})}>
 							{t("tableRetentionDiscard")}
 						</Button>
