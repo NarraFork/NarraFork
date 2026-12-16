@@ -8,13 +8,26 @@
  * Method names, parameter and result shapes, stream channels and feature names
  * are defined once in shared/executor-protocol, which also generates the
  * executor's Go types (scripts/generate-executor-protocol.ts); this file
- * re-exports them under their established names. It still holds the connection
- * frames, which executor/internal/rpc/protocol.go mirrors by hand. Bump
- * DEVICE_PROTOCOL_VERSION on any breaking change; it stays a numeric literal
- * because the release scripts read it from this file.
+ * re-exports them under their established names, connection frames included.
+ * Bump DEVICE_PROTOCOL_VERSION (and ProtocolVersion in executor/internal/rpc/
+ * protocol.go) on any breaking change; it stays a numeric literal because the
+ * release scripts read it from this file.
  */
 
-import type { ExecutorMethod } from "../../../../shared/executor-protocol";
+import type {
+	AuthChallengeFrame,
+	AuthInitFrame,
+	AuthProofFrame,
+	CancelFrame,
+	ExecutorMethod,
+	HelloAckFrame,
+	HelloFrame,
+	PingFrame,
+	PongFrame,
+	RequestFrame,
+	ResultFrame,
+	StreamFrame,
+} from "../../../../shared/executor-protocol";
 
 export const DEVICE_PROTOCOL_VERSION = 1;
 
@@ -44,160 +57,45 @@ export interface EditorRpc {
 	call<T>(method: string, params: object, signal?: AbortSignal): Promise<T>;
 }
 
-// ── Handshake ────────────────────────────────────────────────────────────────
+// ── Connection frames ────────────────────────────────────────────────────────
+// Defined in shared/executor-protocol/connection.ts; re-exported under their
+// established names.
 
-/** Direct mode step 1: executor identifies the device and contributes freshness. */
-export interface DeviceAuthInitFrame {
-	type: "auth_init";
-	authVersion: 1;
-	deviceRef: string;
-	executorNonce: string;
-}
-
-/** Direct mode step 2: server proves possession of the stored token hash K. */
-export interface DeviceAuthChallengeFrame {
-	type: "auth_challenge";
-	authVersion: 1;
-	deviceRef: string;
-	executorNonce: string;
-	serverNonce: string;
-	proof: string;
-}
-
-/** Direct mode step 3: executor proves possession of the plaintext token. */
-export interface DeviceAuthProofFrame {
-	type: "auth_proof";
-	authVersion: 1;
-	deviceRef: string;
-	executorNonce: string;
-	serverNonce: string;
-	proof: string;
-}
-
-/** Reverse mode starts with hello/token. Direct mode sends hello only after the
- * nonce/HMAC exchange succeeds; the server still waits for it before registering. */
-export interface DeviceHelloFrame {
-	type: "hello";
-	protocolVersion: number;
-	/** Device slug or id, used to look up the record. */
-	deviceRef: string;
-	/** Registration token (reverse mode). Omitted in direct mode after the
-	 * nonce/HMAC exchange has mutually authenticated both peers. */
-	token?: string;
-	agentVersion: string;
-	platform: {
-		os: string;
-		arch: string;
-		shellPath?: string;
-		shellType?: string;
-		shellLoginWrap?: boolean;
-	};
-	defaultCwd?: string;
-	capabilities: {
-		git: boolean;
-		ripgrep: boolean;
-		pty: boolean;
-		features?: string[];
-		[key: string]: unknown;
-	};
-	/**
-	 * Ordered path guard rules the executor is enforcing. Report-only: the server
-	 * never sends rules to a device, because the executor's own config is what makes
-	 * the guard survive a compromised server.
-	 *
-	 * Optional and additive, so an executor predating this field simply omits it.
-	 * Absent means "did not report" (show nothing), which `pathRulesUnrestricted`
-	 * disambiguates from "reported an empty list".
-	 */
-	pathRules?: Array<{ action: string; path: string }>;
-	/** True when the device reports having no rules configured at all. */
-	pathRulesUnrestricted?: boolean;
-	/**
-	 * The previous executor of a device under `narrafork-executor supervise`,
-	 * during an upgrade: it takes no new sessions and serves the ones it holds
-	 * until they are released. Registered beside the device's connection, not in
-	 * its place (`device-connection-service`).
-	 */
-	draining?: boolean;
-}
-
-/** Server's reply to a hello — accept or reject. */
-export interface DeviceHelloAckFrame {
-	type: "hello_ack";
-	ok: boolean;
-	/** Reason when ok === false. */
-	error?: string;
-	/** Server-assigned session id (for logging/correlation). */
-	sessionId?: string;
-	/** Effective limits the executor must honour. */
-	limits?: {
-		maxRpcBytes: number;
-		rpcTimeoutMs: number;
-	};
-}
-
-// ── RPC methods ──────────────────────────────────────────────────────────────
+export type {
+	AuthChallengeFrame as DeviceAuthChallengeFrame,
+	AuthInitFrame as DeviceAuthInitFrame,
+	AuthProofFrame as DeviceAuthProofFrame,
+	CancelFrame as RpcCancelFrame,
+	HelloAckFrame as DeviceHelloAckFrame,
+	HelloFrame as DeviceHelloFrame,
+	PingFrame as DevicePingFrame,
+	PongFrame as DevicePongFrame,
+	ResultFrame as RpcResultFrame,
+	StreamFrame as RpcStreamFrame,
+} from "../../../../shared/executor-protocol";
 
 /** Every method the executor answers, from shared/executor-protocol. */
 export type RpcMethod = ExecutorMethod;
 
-export interface RpcRequestFrame {
-	type: "rpc";
-	id: string;
-	method: RpcMethod;
-	params: Record<string, unknown>;
-}
-
-/** Streaming chunk for long-running methods (exec output). Base64 for bytes. */
-export interface RpcStreamFrame {
-	type: "rpc_stream";
-	id: string;
-	/** "stdout" | "stderr" for exec; other methods may omit. */
-	channel?: string;
-	/** Base64-encoded bytes. */
-	chunkB64: string;
-}
-
-export interface RpcResultFrame {
-	type: "rpc_result";
-	id: string;
-	ok: boolean;
-	/** Method-specific result payload (see result interfaces below). */
-	result?: unknown;
-	/** Error message when ok === false. */
-	error?: string;
-}
-
-/** Control frame the server sends to abort an in-flight exec RPC. */
-export interface RpcCancelFrame {
-	type: "rpc_cancel";
-	id: string;
-}
-
-/** Liveness. */
-export interface DevicePingFrame {
-	type: "ping";
-}
-export interface DevicePongFrame {
-	type: "pong";
-}
+/** A request frame; the shared schema leaves `method` a string, narrowed here. */
+export type RpcRequestFrame = Omit<RequestFrame, "method"> & { method: RpcMethod };
 
 export type ServerToDeviceFrame =
-	| DeviceAuthChallengeFrame
-	| DeviceHelloAckFrame
+	| AuthChallengeFrame
+	| HelloAckFrame
 	| RpcRequestFrame
-	| RpcCancelFrame
-	| DevicePingFrame
-	| DevicePongFrame;
+	| CancelFrame
+	| PingFrame
+	| PongFrame;
 
 export type DeviceToServerFrame =
-	| DeviceAuthInitFrame
-	| DeviceAuthProofFrame
-	| DeviceHelloFrame
-	| RpcStreamFrame
-	| RpcResultFrame
-	| DevicePingFrame
-	| DevicePongFrame;
+	| AuthInitFrame
+	| AuthProofFrame
+	| HelloFrame
+	| StreamFrame
+	| ResultFrame
+	| PingFrame
+	| PongFrame;
 
 // ── Method param/result payloads ───────────────────────────────────────────
 //

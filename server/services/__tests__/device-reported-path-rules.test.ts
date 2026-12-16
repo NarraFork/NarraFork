@@ -24,7 +24,7 @@ function hello(overrides: Partial<DeviceHelloFrame> = {}): DeviceHelloFrame {
 		deviceRef: "dev",
 		agentVersion: "0.5.24",
 		platform: { os: "linux", arch: "amd64" },
-		capabilities: { git: true, ripgrep: true, pty: true },
+		capabilities: { git: true, ripgrep: true, pty: true, shell: true },
 		...overrides,
 	};
 }

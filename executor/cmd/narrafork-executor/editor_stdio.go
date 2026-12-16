@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/narrafork/executor/internal/handlers"
+	"github.com/narrafork/executor/internal/protocol"
 	"github.com/narrafork/executor/internal/rpc"
 )
 
@@ -115,7 +116,7 @@ func runEditorStdio(args []string) error {
 		if err = json.Unmarshal(next.line, &req); err != nil {
 			return fmt.Errorf("invalid editor-stdio JSON frame")
 		}
-		if req.Type != "rpc" || len(req.ID) == 0 || len(req.ID) > 256 {
+		if req.Type != protocol.FrameRequest || len(req.ID) == 0 || len(req.ID) > 256 {
 			return fmt.Errorf("invalid editor-stdio request envelope")
 		}
 		allowed := false
@@ -130,7 +131,7 @@ func runEditorStdio(args []string) error {
 		} else {
 			callErr = fmt.Errorf("method unavailable in editor-stdio")
 		}
-		response := rpc.ResultFrame{Type: "rpc_result", ID: req.ID, OK: callErr == nil, Result: result}
+		response := rpc.ResultFrame{Type: protocol.FrameResult, ID: req.ID, OK: callErr == nil, Result: result}
 		if callErr != nil {
 			response.Error = callErr.Error()
 		}

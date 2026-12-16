@@ -19,12 +19,20 @@ describe("executor protocol generator", () => {
 		expect(goFieldName("dataB64")).toBe("DataB64");
 		expect(goFieldName("timeoutMs")).toBe("TimeoutMs");
 		expect(goFieldName("SessionIdParams")).toBe("SessionIDParams");
+		expect(goFieldName("ok")).toBe("OK");
+		expect(goFieldName("os")).toBe("OS");
 		expect(goFieldName("outputIncomplete")).toBe("OutputIncomplete");
 	});
 
 	test("JSON Schema types map to Go types; optional scalars become pointers", () => {
 		expect(goType({ type: "integer" })).toEqual({ type: "int64", scalar: true });
 		expect(goType({ type: "integer", goType: "int" })).toEqual({ type: "int", scalar: true });
+		// Types whose zero value already means absent take no pointer.
+		expect(goType({ goType: "any" })).toEqual({ type: "any", scalar: false });
+		expect(goType({ type: "object", goType: "map[string]any" })).toEqual({
+			type: "map[string]any",
+			scalar: false,
+		});
 		expect(goType({ type: "string" })).toEqual({ type: "string", scalar: false });
 		expect(goType({ type: "array", items: { type: "string" } }).type).toBe("[]string");
 		expect(goType({ type: "object", additionalProperties: { type: "string" } }).type).toBe(

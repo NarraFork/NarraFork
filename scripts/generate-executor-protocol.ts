@@ -33,7 +33,7 @@ interface JsonSchema {
 	goType?: string;
 }
 
-const INITIALISMS = new Set(["Id", "Url", "Uri", "Json", "Http", "Pty", "Tcp", "Ip"]);
+const INITIALISMS = new Set(["Id", "Url", "Uri", "Json", "Http", "Pty", "Tcp", "Ip", "Ok", "Os"]);
 
 /** `sessionId` → `SessionID`, `dataB64` → `DataB64`: Go's exported-name conventions. */
 export function goFieldName(name: string): string {
@@ -74,7 +74,9 @@ export function goType(schema: JsonSchema): { type: string; scalar: boolean; nul
 	}
 	if (schema.anyOf) throw new Error(`unsupported union ${JSON.stringify(schema)}`);
 	if (schema.$ref) return { type: refName(schema.$ref), scalar: true };
-	if (schema.goType) return { type: schema.goType, scalar: true };
+	// A Go type that already has a zero value for "absent" needs no pointer.
+	if (schema.goType)
+		return { type: schema.goType, scalar: !/^(any|map\[|\[\])/.test(schema.goType) };
 	switch (schema.type) {
 		case "string":
 			return { type: "string", scalar: false };

@@ -199,7 +199,7 @@ func run(ctx context.Context, ready func()) error {
 	caps := rpc.Capabilities{
 		Git:     hasBinary("git"),
 		Ripgrep: hasBinary("rg"),
-		Pty:     handlers.PtySupported() && !cfg.DisableShell,
+		PTY:     handlers.PtySupported() && !cfg.DisableShell,
 		Shell:   !cfg.DisableShell,
 		Features: []string{
 			protocol.FeatureTransferUploadContentIdentityV1,
@@ -219,7 +219,7 @@ func run(ctx context.Context, ready func()) error {
 	noReexec := "shell execution is disabled"
 	// Durable sessions belong to this process, not to a connection: they keep
 	// running across reconnects and end only when killed or when we exit.
-	if caps.Pty {
+	if caps.PTY {
 		sessions := session.NewManager(session.DefaultLimits())
 		stateDir, journaled, err := useSessionStore(cfg, sessions, handoff)
 		if err != nil {
