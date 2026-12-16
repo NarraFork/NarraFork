@@ -6,6 +6,7 @@ import { useMobileViewport } from "../hooks/useMobileViewport";
 import {
 	SAFE_AREA_INSET_LEFT,
 	SAFE_AREA_INSET_RIGHT,
+	SAFE_AREA_INSET_TOP,
 	TOP_BANNER_SAFE_AREA_STYLE,
 } from "../lib/safe-area";
 import {
@@ -44,7 +45,11 @@ const DESKTOP_STYLE: CSSProperties = {
 
 const MOBILE_STYLE: CSSProperties = {
 	position: "fixed",
-	...TOP_BANNER_SAFE_AREA_STYLE,
+	// In an installed app's narrow window with Window Controls Overlay the native window
+	// buttons and the page's title-bar row (with the menu button) fill the top strip, so the
+	// banner starts below it. Without the overlay the variable is unset and this is the
+	// usual top inset.
+	top: `calc(8px + ${SAFE_AREA_INSET_TOP} + var(--nf-wco-strip-height, 0px))`,
 	left: `calc(${SAFE_AREA_INSET_LEFT} + ${WS_ALERT_MOBILE_LEFT_CLEARANCE_PX}px)`,
 	right: `calc(${SAFE_AREA_INSET_RIGHT} + 8px)`,
 	zIndex: Z.toast,

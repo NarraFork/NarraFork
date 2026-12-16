@@ -308,11 +308,21 @@ export function menuButtons(): { kind: string; right: number; reached: boolean }
 }
 
 /** The connection banner's box, or null when it is not shown. */
-export function connectionBanner(): { left: number; right: number; bottom: number } | null {
+export function connectionBanner(): {
+	left: number;
+	right: number;
+	top: number;
+	bottom: number;
+} | null {
 	const banner = document.querySelector<HTMLElement>("[data-ws-connection-alert]");
 	if (!banner) return null;
 	const rect = banner.getBoundingClientRect();
-	return { left: Math.round(rect.left), right: Math.round(rect.right), bottom: rect.bottom };
+	return {
+		left: Math.round(rect.left),
+		right: Math.round(rect.right),
+		top: rect.top,
+		bottom: rect.bottom,
+	};
 }
 
 /** How often the phone drawer's toggle was pressed. */
