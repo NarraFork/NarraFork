@@ -44,13 +44,14 @@ const RECONNECT_BASE_DELAY_MS = 1000;
 const RECONNECT_MAX_DELAY_MS = 30_000;
 /** After this many fast retries, we consider the connection "disconnected" (show UI). */
 const DISCONNECTED_THRESHOLD = 3;
-/**
- * Stop reconnecting after this many consecutive failures.
- * With exponential backoff capped at 30s this is roughly 25 minutes.
- */
-const MAX_RECONNECT_ATTEMPTS = 50;
 /** Server close code for "the session token that opened this socket expired". */
 const SESSION_EXPIRED_CLOSE_CODE = 4001;
+/**
+ * The server closes every socket with 1001 when it shuts down, and refuses new ones
+ * with 1012 while it is still shutting down. Both mean "back soon": a restart
+ * (auto-update, manual restart, crash supervisor) is by far the common case.
+ */
+const SERVER_RESTART_CLOSE_CODES = new Set([1001, 1012]);
 /** Close the connection if no server ping is received within this window. */
 const CLIENT_PING_TIMEOUT_MS = 60_000;
 const CONNECT_TIMEOUT_MS = 10_000;
@@ -163,15 +164,20 @@ export class TerminalWSManager {
 			this.ws = null;
 			clearTimeout(this.pingTimeoutTimer);
 			this._connected = false;
-			// 1001 = Going Away — server is shutting down, don't reconnect.
-			if (ev.code === 1001) this._disconnected = true;
+			const serverRestart = SERVER_RESTART_CLOSE_CODES.has(ev.code);
+			if (serverRestart) this._disconnected = true;
 			this.notifyStatus();
 			this.syncGlobalStatus();
-			if (ev.code === 1001) return;
+			// A server restart starts a fresh backoff cycle, the same as the narrator
+			// socket. Returning here instead left the terminal socket dead after every
+			// restart while everything else came back, and its entry kept the global
+			// "connection lost" banner up although the app worked again.
 			// 4001 = the session this socket was opened with ended. Retry immediately
 			// with whatever is in localStorage: after a re-login that is the new token,
 			// otherwise the upgrade fails and the app falls back to its login flow.
-			if (ev.code === SESSION_EXPIRED_CLOSE_CODE) {
+			if (serverRestart || ev.code === SESSION_EXPIRED_CLOSE_CODE) {
+				clearTimeout(this.reconnectTimer);
+				this.reconnectTimer = undefined;
 				this.reconnectAttempts = 0;
 			}
 			this.scheduleReconnect();
@@ -183,21 +189,15 @@ export class TerminalWSManager {
 	}
 
 	private scheduleReconnect() {
-		if (this.disposed) return;
-		if (this.reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
-			// Give up — server is likely down for good.
-			if (!this._disconnected) {
-				this._disconnected = true;
-				this.notifyStatus();
-				this.syncGlobalStatus();
-			}
-			return;
-		}
+		if (this.disposed || this.reconnectTimer !== undefined) return;
 		if (this.reconnectAttempts >= DISCONNECTED_THRESHOLD && !this._disconnected) {
 			this._disconnected = true;
 			this.notifyStatus();
 			this.syncGlobalStatus();
 		}
+		// Never give up for good. The delay saturates at the 30s cap, so a long
+		// server outage still recovers on its own instead of leaving a dead terminal
+		// (and a stuck banner) until the tab happens to be refocused.
 		const delay = Math.min(
 			RECONNECT_BASE_DELAY_MS * 2 ** this.reconnectAttempts,
 			RECONNECT_MAX_DELAY_MS,
@@ -213,13 +213,18 @@ export class TerminalWSManager {
 		}, delay);
 	}
 
-	/** Reset retry counter and reconnect immediately. */
+	/**
+	 * Reset retry counter and reconnect immediately.
+	 *
+	 * `_disconnected` is left as it is: it clears when the new socket opens. Clearing
+	 * it here made every retry look like a recovery, so a dismissed banner came back
+	 * as a "new" outage when the retry failed again.
+	 */
 	resetReconnect() {
 		clearTimeout(this.reconnectTimer);
 		this.reconnectTimer = undefined;
 		clearTimeout(this.pingTimeoutTimer);
 		this.reconnectAttempts = 0;
-		this._disconnected = false;
 		this._connected = false;
 		this.notifyStatus();
 		this.syncGlobalStatus();
@@ -304,10 +309,10 @@ export class TerminalWSManager {
 		const elapsed = this._hiddenAt ? Date.now() - this._hiddenAt : 0;
 		this._hiddenAt = 0;
 
-		// If reconnection was exhausted (ws is null, no pending timer), always
-		// try again when the tab becomes visible — this is the only automatic
-		// recovery path after MAX_RECONNECT_ATTEMPTS.
-		if (!this.ws && !this.reconnectTimer) {
+		// No socket means we are between retries (the backoff saturates at 30s), so
+		// try again right away when the user comes back to the tab instead of leaving
+		// them looking at a dead terminal until the next scheduled attempt.
+		if (!this.ws) {
 			this.resetReconnect();
 			return;
 		}

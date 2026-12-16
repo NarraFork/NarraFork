@@ -92,7 +92,7 @@ test("online replaces a pending socket but preserves an open socket", () => {
 	);
 });
 
-test("resume revives exhausted terminal retries", () => {
+test("coming back to the tab retries at once while backing off after many failures", () => {
 	withSocketTimers((fire) =>
 		withManager((_manager, window) => {
 			for (let attempt = 0; attempt <= 50; attempt++) {
@@ -100,11 +100,62 @@ test("resume revives exhausted terminal retries", () => {
 				if (!socket) throw new Error("Missing socket");
 				socket.readyState = 3;
 				socket.onclose?.({ code: 1006 });
-				fire(Math.min(1000 * 2 ** attempt, 30_000));
+				if (attempt < 50) fire(Math.min(1000 * 2 ** attempt, 30_000));
 			}
+			// The last failure left a capped 30s retry pending and no socket.
 			const count = Socket.instances.length;
 			window.dispatchEvent(new Event("pageshow"));
 			expect(Socket.instances).toHaveLength(count + 1);
+		}),
+	);
+});
+
+for (const code of [1001, 1012]) {
+	test(`a server restart (close ${code}) reconnects instead of leaving the terminal dead`, () => {
+		withSocketTimers((fire) =>
+			withManager((manager) => {
+				Socket.instances[0]?.open();
+				const socket = Socket.instances[0];
+				if (!socket) throw new Error("Missing socket");
+				socket.readyState = 3;
+				socket.onclose?.({ code });
+				expect(manager.disconnected).toBe(true);
+				// Fresh backoff: the first retry comes after the base delay.
+				fire(1000);
+				expect(Socket.instances).toHaveLength(2);
+				Socket.instances[1]?.open();
+				expect(manager.connected).toBe(true);
+				expect(manager.disconnected).toBe(false);
+			}),
+		);
+	});
+}
+
+test("retries never stop: past 50 failures a capped retry is still scheduled", () => {
+	withSocketTimers((fire) =>
+		withManager(() => {
+			for (let attempt = 0; attempt < 60; attempt++) {
+				const socket = Socket.instances.at(-1);
+				if (!socket) throw new Error("Missing socket");
+				socket.readyState = 3;
+				socket.onclose?.({ code: 1006 });
+				fire(Math.min(1000 * 2 ** attempt, 30_000));
+			}
+			expect(Socket.instances).toHaveLength(61);
+		}),
+	);
+});
+
+test("a manual retry keeps the lost state until the new socket opens", () => {
+	withSocketTimers((fire) =>
+		withManager((manager) => {
+			fire(10_000);
+			expect(manager.disconnected).toBe(true);
+			manager.resetReconnect();
+			// Still lost while the retry is under way, so a dismissed banner stays dismissed.
+			expect(manager.disconnected).toBe(true);
+			Socket.instances.at(-1)?.open();
+			expect(manager.disconnected).toBe(false);
 		}),
 	);
 });

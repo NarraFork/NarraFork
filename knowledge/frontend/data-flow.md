@@ -20,6 +20,9 @@ anchors:
   - frontend/lib/api/types.ts
   - frontend/lib/page-lifecycle.ts
   - frontend/lib/ws-status.ts
+  - frontend/lib/ws-status.test.ts
+  - frontend/components/WSConnectionAlert.browser-fixture.tsx
+  - frontend/components/WSConnectionAlert.browser.test.ts
   - frontend/lib/ws-test-utils.ts
 keywords:
   - /ws/narrator
@@ -35,6 +38,8 @@ keywords:
   - catch-up 游标
   - WSConnectionAlert
   - setWSStatus
+  - dismissWSOutage
+  - 断线横幅
   - observePageLifecycle
   - /api/health
   - usePlatform
@@ -42,7 +47,7 @@ keywords:
   - 重连
   - 订阅粒度
 status: draft
-verified_at: 3efbfaad56b2205b75d1f9dc72002948d0960805
+verified_at: 14cdbc08396e2ffb01fa46191477c85f4d73d981
 ---
 # 数据获取与实时同步
 
@@ -54,13 +59,13 @@ verified_at: 3efbfaad56b2205b75d1f9dc72002948d0960805
 - `frontend/lib/api/index.ts:api` 是各领域对象（`projectsApi`、`narratorsApi`、`gitApi`、`knowledgeApi`…）展开合并而成的单一入口，hooks 里统一写 `api.xxx()`。路径经 `apiUrl` 加挂载前缀，不要手写 `/api`。
 - `lib/query-client.ts:queryClient`：`staleTime` 5s、`gcTime` 2min、查询重试 1 次；mutation 默认 `onError` 弹全局错误 toast，mutation 自己渲染错误时设 `meta.suppressErrorToast`；自带 `onError` 的乐观更新需手动调 `reportMutationError` 才会出 toast。
 - `lib/ws.ts:buildWsUrl`：开发态直连 Vite 端口时绕过 Vite 的 WS 代理直接连后端端口；否则按页面 origin + 挂载前缀拼地址。`safeCloseWs` 处理 CONNECTING 状态下关闭的告警。
-- `narrator-ws-manager.ts:narratorWSManager` 是进程内单例：全站只有一条 `/ws/narrator`，按叙述者引用计数订阅，订阅粒度 `list | panel | messages | activity`（一个叙述者只有所有句柄都是 `activity` 时才停在最轻级别），再把消息按 `narratorIds`/`types`/`typePrefixes` 分发给监听器。断线重连指数退避 1s→30s；页面隐藏 ≥60s 回来强制重连；重连时带 catch-up 游标（`@shared/narrator-catch-up`），用来补拉断线期间的消息（补拉流程未核实：游标类型和按叙述者的记录存在，服务端回放路径没追）。聊天房间订阅每帧最多 `CHAT_ROOM_SUBSCRIBE_BATCH_SIZE`=50 个。
+- `narrator-ws-manager.ts:narratorWSManager` 是进程内单例：全站只有一条 `/ws/narrator`，按叙述者引用计数订阅，订阅粒度 `list | panel | messages | activity`（一个叙述者只有所有句柄都是 `activity` 时才停在最轻级别），再把消息按 `narratorIds`/`types`/`typePrefixes` 分发给监听器。断线重连指数退避 1s→30s；`online`/`offline` 事件维护 `networkOffline`，离线时自动重连暂停，但每次退避定时器到点前会再问一次 `navigator.onLine`，漏掉 `online` 事件也不会卡在离线；横幅和面板上的手动重连走 `reconnect({ manual: true })`，忽略浏览器的离线判断直接开新套接字；页面隐藏 ≥60s 回来强制重连；重连时带 catch-up 游标（`@shared/narrator-catch-up`），用来补拉断线期间的消息（补拉流程未核实：游标类型和按叙述者的记录存在，服务端回放路径没追）。聊天房间订阅每帧最多 `CHAT_ROOM_SUBSCRIBE_BATCH_SIZE`=50 个。
 - 小型控制面恢复：`narratorWSManager.onControlPlaneRecovery` 只在合并后的前台恢复选择 `sync` 且连接仍在线时触发；普通帧、心跳不触发，真正重连走 `onConnectionChange`。面板、Agent 收件箱、执行设备和无人值守状态各自对账，不为此增加常态轮询。
 - `useNarratorWS.ts:coerceNarratorStatusPatch` 对 `status_change` 和带主状态的 `substatus_change` 只接收状态白名单：`status`、合法 `substatus`、`turnStartedAt/updatedAt`、`errorMessage/errorRetryable`、`archivedWithNarratorId`、`backgroundWorkActive`、非负安全整数 `messageCount`，另保留 `statusEpoch/statusRevision`。完整子状态帧与主状态帧走同一路径；旧的仅标签 `substatus_change` 仍走稀疏回调。缺省字段不清空，显式 `null` 才清空可空值。面板直接合并缓存；可选精确 `messageCount` 缺省时保留原计数，不能当作零或触发每帧详情读取。完整补丁无需再 GET 详情，旧稀疏状态帧只在跨运行生命周期边界时兜底读取，`working ↔ waiting` 不触发该读取。
 - 状态乱序水位（`narrator-ws-manager.ts`）：同一 socket 接受一个服务进程 epoch；合法版本的完整 status/substatus 帧先拒绝旧 epoch 和小于该会话 live 水位的 revision，相等允许。普通 live 帧推进共享 live 水位；带 `subscriptionRequestId` 的快照只推进实际接收 listener 的水位，不推进共享水位，以免压掉兄弟 listener 尚未收到的 live 帧；未知请求的版本快照直接丢弃。无合法版本的 legacy 帧不制造排序保证，仍兼容分发。新连接清水位和旧分发队列，最后一个会话订阅解除时清对应会话水位。
 - 状态与通知意图分离：管理器丢弃同 epoch 的过期 live `idle+unread` 主状态时，若有字符串 `turnStartedAt` 且非定向快照，会转成本地 `status_notification`，不重放旧状态；RecentTabs 仍须验证当前已接受状态的 epoch/turn 与 `idle+unread` 资格。完整 `substatus_change` 是 `stateOnly` 对账，不作为新的完成声音/PWA 意图；late done 的原 `backgroundWorkActive` 与回合去重不能被更晚的子状态帧替代（见[最近标签页](../collaboration/recent-tabs.md)）。
 - 轻量 `list_state_snapshot` 不推进完整状态水位；`useRecentTabsWS.ts` 用只读 `isStatusVersionStale` 检查共享 live 水位，再以列表域独立水位过滤状态字段（见[最近标签页](../collaboration/recent-tabs.md)），不会用一次列表快照压住面板的完整错误/归档字段。
-- 连接状态：各 WS 管理器用 `ws-status.ts:setWSStatus/removeWSStatus` 登记自己的连接是否在线（可带 `reconnect` 回调），`WSConnectionAlert` 订阅 `getDisconnected()` 在任一连接断开时显示横幅，`useVersionCheck` 也读它。`page-lifecycle.ts:observePageLifecycle` 被叙述者与终端 WS 管理器、git 订阅共用：只看 `visibilitychange` 不够，进入 bfcache（`pagehide`）和标签冻结（`freeze`）可能没有先触发它，所以另听 `pageshow`（`persisted`）与 `resume`，这些是“套接字已死”的确定信号，不依赖可能仍报 `OPEN` 的 `readyState`；事件目标可注入以便测试。
+- 连接状态：各 WS 管理器用 `ws-status.ts:setWSStatus/removeWSStatus` 登记自己的连接是否在线（可带 `reconnect` 回调），`useVersionCheck` 读 `hasDisconnected()`。`ws-status.ts` 给每一段“至少一条断开”的时间编号（`getVisibleOutage`，全部恢复时归零），`WSConnectionAlert` 订阅它：任一连接断开时显示横幅，全部恢复就消失；关闭按钮 `dismissWSOutage` 只藏当前这一段，下次断开再出现。重连按钮 `reconnectDisconnected` 只重连断开的那几条，按下后显示“正在重连…”，连上即消失，5s（`WS_RECONNECT_FEEDBACK_MS`）还没连上就恢复按钮。手机宽度下横幅缩成一行，左边让出 `WS_ALERT_MOBILE_LEFT_CLEARANCE_PX`=64px 给左上角的菜单按钮（390px 宽时各页菜单按钮右沿 40–54px），导航抽屉打开时隐藏；安装版窄窗口开着 Window Controls Overlay 时整体下移一条标题栏高（`--nf-wco-strip-height`），不压原生窗口按钮和标题栏行里的菜单按钮；`WSConnectionAlert.browser.test.ts` 在 320/390/1440 宽、中英文下核对，`wco-pages.browser.test.ts` 在真实页面上核对菜单按钮仍可点。`page-lifecycle.ts:observePageLifecycle` 被叙述者与终端 WS 管理器、git 订阅共用：只看 `visibilitychange` 不够，进入 bfcache（`pagehide`）和标签冻结（`freeze`）可能没有先触发它，所以另听 `pageshow`（`persisted`）与 `resume`，这些是“套接字已死”的确定信号，不依赖可能仍报 `OPEN` 的 `readyState`；事件目标可注入以便测试。
 - 平台与功能可用性：`hooks/usePlatform.ts` 现在只是 `/api/health`（`staleTime`/`gcTime` 无限，一次取回）的投影；多数“能力”是写死的常量（远程构建下 `LOCAL_ONLY` 为不支持），`useDatabaseCapability` 恒返回 `undefined`，不要指望它做运行时协商。
 - 终端 WebSocket 不在该管理器里，见[面板与布局](panels.md)。
 
@@ -74,6 +79,7 @@ verified_at: 3efbfaad56b2205b75d1f9dc72002948d0960805
 - 加一个叙述者 WS 事件类型：服务端广播之外，前端要在 `useNarratorWS.ts`（或对应监听器）里处理，并考虑订阅粒度——只订 `activity` 的界面（如[首页](dashboard.md)）只收到有限的事件集合；管理器的行为由 `lib/narrator-ws-manager.test.ts` 覆盖。
 - 改状态时序：`lib/narrator-status-version.test.ts` 覆盖等时间戳乱序、完整子状态与主状态排序、兄弟 listener 不被定向快照压住、未知请求不能建立 epoch、连接重置与 legacy 兼容；最近标签页列表域另看 `hooks/useRecentTabsWS.test.ts`，不能以轻量快照推进完整状态水位。
 - 直接用 `fetch`/`new WebSocket` 会绕开 `businessTransport`，远程构建下失效；新增被远程构建替换的模块要改 `frontend/build/remote-boundaries.ts` 的映射。
+- 改断线横幅或 `ws-status.ts`：`lib/ws-status.test.ts`（断线编号与关闭只管当前一段）、`components/WSConnectionAlert.browser.test.ts`（布局、重连反馈、关闭、抽屉打开时隐藏）；横幅固定在页面顶部，手机宽度下改位置要确认菜单按钮（`MobileNavButton`/`MobileNavFallback`）没被挡住。
 - 改全局 query 默认值或 mutation 错误处理：`lib/query-client.test.ts`；改 `request` 的错误与令牌清理：`lib/api/client.test.ts`、`lib/api-error.test.ts`；改 URL 拼装：`lib/ws.test.ts`。
 
 ## 相关
