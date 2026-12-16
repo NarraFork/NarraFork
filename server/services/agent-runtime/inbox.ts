@@ -31,7 +31,11 @@ import { ensureReplyContext, syncActiveReplyContext } from "../narrator-reply-co
 import { trackCommunicationWork } from "./async-work";
 import { MAILBOX_LIMITS } from "./limits";
 import { createMailboxStore, mailboxDedupeKey } from "./mailbox";
-import { assertOpenMessageTask, isAwaitedTerminalConsumption } from "./mailbox-shared";
+import {
+	assertOpenMessageTask,
+	isAwaitedTerminalConsumption,
+	isPassiveTaskNotice,
+} from "./mailbox-shared";
 import type { MailboxClaim, MailboxInput, MailboxKind } from "./mailbox-types";
 import { getExecutionOwner, tryClaimExecution } from "./ownership";
 import {
@@ -652,6 +656,8 @@ export async function hasWakeEligibleInboxWork(
 					eq(mailbox.kind, "task_notice"),
 					// Answers use their exact question/tool provenance, never generic notice wake authority.
 					sql`json_extract(${mailbox.metadataJson}, '$.eventKind') NOT IN ('started', 'cancelled', 'question_answer')`,
+					// A passive notice waits for the recipient's next run (see isPassiveTaskNotice).
+					sql`COALESCE(json_extract(${mailbox.metadataJson}, '$.passive'), 0) = 0`,
 				),
 			)
 			.limit(1),
@@ -675,6 +681,7 @@ async function findQuestionAnswerWake(
 		questionAnswer?: { executionPrincipal?: QuestionAnswerWake["executionPrincipal"] };
 		isBroadcast?: boolean | number;
 		eventKind?: string;
+		passive?: boolean;
 	}>(head);
 	if (metadata.questionAnswer)
 		return {
@@ -684,8 +691,7 @@ async function findQuestionAnswerWake(
 	const passive =
 		(head.kind === "agent_message" &&
 			(metadata.isBroadcast === true || metadata.isBroadcast === 1)) ||
-		(head.kind === "task_notice" &&
-			(metadata.eventKind === "started" || metadata.eventKind === "cancelled"));
+		(head.kind === "task_notice" && isPassiveTaskNotice(metadata));
 	if (!passive) return;
 	const limit = MAILBOX_LIMITS.agentPending + MAILBOX_LIMITS.noticePending + 1;
 	const port = getRuntimeQueuePort();
@@ -700,7 +706,7 @@ async function findQuestionAnswerWake(
 							string | null
 						>`CASE WHEN ${mailbox.kind} = 'task_notice' THEN json_extract(${mailbox.metadataJson}, '$.questionAnswer') ELSE NULL END`,
 						passive:
-							sql<boolean>`((${mailbox.kind} = 'agent_message' AND COALESCE(json_extract(${mailbox.metadataJson}, '$.isBroadcast'), 0) = 1) OR (${mailbox.kind} = 'task_notice' AND json_extract(${mailbox.metadataJson}, '$.eventKind') IN ('started', 'cancelled')))`.mapWith(
+							sql<boolean>`((${mailbox.kind} = 'agent_message' AND COALESCE(json_extract(${mailbox.metadataJson}, '$.isBroadcast'), 0) = 1) OR (${mailbox.kind} = 'task_notice' AND (json_extract(${mailbox.metadataJson}, '$.eventKind') IN ('started', 'cancelled') OR COALESCE(json_extract(${mailbox.metadataJson}, '$.passive'), 0) = 1)))`.mapWith(
 								Boolean,
 							),
 					})
@@ -1476,6 +1482,7 @@ export async function wakeQueuedTaskNoticeRecipientsOnStartup(
 							eq(mailbox.kind, "task_notice"),
 							afterId ? gt(mailbox.id, afterId) : undefined,
 							sql`json_extract(${mailbox.metadataJson}, '$.eventKind') NOT IN ('started', 'cancelled')`,
+							sql`COALESCE(json_extract(${mailbox.metadataJson}, '$.passive'), 0) = 0`,
 						),
 					)
 					.orderBy(asc(mailbox.id))

@@ -251,6 +251,12 @@ export interface PublicationIntent extends PublicationRun {
 	/** Pointer into the producer's durable result storage, not the result JSON. */
 	resultRef: string;
 	summary: string;
+	/**
+	 * Deliver without wake authority: the recipient reads the notice on its next run, but
+	 * the notice never starts one. Restart recovery uses it for commands the server bounce
+	 * settled as failed, which are environment events, not results the model is waiting on.
+	 */
+	passive?: boolean;
 }
 export { publicationDedupeKey } from "./publication-key";
 /** Inverse of the event slot in publicationDedupeKey, for delivered mailbox receipts. */
@@ -1137,6 +1143,7 @@ export function createPublicationOutbox(db: RuntimeDb, options: PublicationOutbo
 				resultRef: intent.resultRef,
 				summary: intent.summary,
 				dedupeKey,
+				passive: intent.passive === true,
 				updatedAt: new Date().toISOString(),
 			})
 			.where(and(eq(outbox.id, slot.id), eq(outbox.state, "reserved")))
@@ -1209,6 +1216,7 @@ export function createPublicationOutbox(db: RuntimeDb, options: PublicationOutbo
 							logicalRunId: row.logicalRunId,
 							eventKind: row.eventKind,
 							resultRef: row.resultRef,
+							...(row.passive ? { passive: true } : {}),
 						},
 						L.publicationBytes,
 					);

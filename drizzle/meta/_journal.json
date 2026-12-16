@@ -1940,6 +1940,13 @@
       "when": 1797353717117,
       "tag": "0276_harsh_human_torch",
       "breakpoints": true
+    },
+    {
+      "idx": 277,
+      "version": "6",
+      "when": 1797416579536,
+      "tag": "0277_silly_thundra",
+      "breakpoints": true
     }
   ]
 }
