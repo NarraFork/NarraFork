@@ -181,7 +181,7 @@ BEGIN
 		SELECT id, model_history_revision + 1 FROM narrators
 		WHERE (id IN (OLD.narrator_id) OR id IN
 		(SELECT narrator_id FROM narrator_message_refs WHERE message_id IN (OLD.id)))
-		AND deleted_at IS NULL
+		AND deleted_at IS NULL FOR NO KEY UPDATE
 		ON CONFLICT (narrator_id) DO UPDATE SET model_history_revision = narrator_runtime.model_history_revision + 1; RETURN OLD;
 		ELSIF TG_OP = 'INSERT' THEN
 			NEW.body_revision := NEW.body_revision + 1;
@@ -189,7 +189,7 @@ BEGIN
 		SELECT id, model_history_revision + 1 FROM narrators
 		WHERE (id IN (NEW.narrator_id) OR id IN
 		(SELECT narrator_id FROM narrator_message_refs WHERE message_id IN (NEW.id)))
-		AND deleted_at IS NULL
+		AND deleted_at IS NULL FOR NO KEY UPDATE
 		ON CONFLICT (narrator_id) DO UPDATE SET model_history_revision = narrator_runtime.model_history_revision + 1; RETURN NEW;
 		ELSIF (OLD.id IS DISTINCT FROM NEW.id OR OLD.narrator_id IS DISTINCT FROM NEW.narrator_id OR OLD.sdk_message_uuid IS DISTINCT FROM NEW.sdk_message_uuid OR OLD.parent_tool_use_id IS DISTINCT FROM NEW.parent_tool_use_id OR OLD.role IS DISTINCT FROM NEW.role OR OLD.created_by IS DISTINCT FROM NEW.created_by OR OLD.origin IS DISTINCT FROM NEW.origin OR OLD.origin_label IS DISTINCT FROM NEW.origin_label OR OLD.author_narrator_id IS DISTINCT FROM NEW.author_narrator_id) OR ((OLD.content_json IS DISTINCT FROM NEW.content_json OR OLD.content_text IS DISTINCT FROM NEW.content_text) AND NEW.state_revision IS NOT DISTINCT FROM OLD.state_revision) THEN
 			NEW.body_revision := OLD.body_revision + 1;
@@ -197,7 +197,7 @@ BEGIN
 		SELECT id, model_history_revision + 1 FROM narrators
 		WHERE (id IN (OLD.narrator_id, NEW.narrator_id) OR id IN
 		(SELECT narrator_id FROM narrator_message_refs WHERE message_id IN (OLD.id, NEW.id)))
-		AND deleted_at IS NULL
+		AND deleted_at IS NULL FOR NO KEY UPDATE
 		ON CONFLICT (narrator_id) DO UPDATE SET model_history_revision = narrator_runtime.model_history_revision + 1;
 		END IF;
 		RETURN NEW;
@@ -214,7 +214,7 @@ BEGIN
 		SELECT id, model_history_revision + 1 FROM narrators
 		WHERE (id IN (OLD.narrator_id) OR id IN
 		(SELECT narrator_id FROM narrator_message_refs WHERE message_id IN (OLD.message_id)))
-		AND deleted_at IS NULL
+		AND deleted_at IS NULL FOR NO KEY UPDATE
 		ON CONFLICT (narrator_id) DO UPDATE SET model_history_revision = narrator_runtime.model_history_revision + 1; RETURN OLD;
 		ELSIF TG_OP = 'INSERT' THEN
 			NEW.model_revision := NEW.model_revision + 1;
@@ -222,7 +222,7 @@ BEGIN
 		SELECT id, model_history_revision + 1 FROM narrators
 		WHERE (id IN (NEW.narrator_id) OR id IN
 		(SELECT narrator_id FROM narrator_message_refs WHERE message_id IN (NEW.message_id)))
-		AND deleted_at IS NULL
+		AND deleted_at IS NULL FOR NO KEY UPDATE
 		ON CONFLICT (narrator_id) DO UPDATE SET model_history_revision = narrator_runtime.model_history_revision + 1; RETURN NEW;
 		ELSIF OLD.id IS DISTINCT FROM NEW.id OR OLD.message_id IS DISTINCT FROM NEW.message_id OR OLD.narrator_id IS DISTINCT FROM NEW.narrator_id OR OLD.tool_use_id IS DISTINCT FROM NEW.tool_use_id OR OLD.tool_name IS DISTINCT FROM NEW.tool_name OR OLD.input_json IS DISTINCT FROM NEW.input_json OR OLD.output_json IS DISTINCT FROM NEW.output_json OR OLD.status IS DISTINCT FROM NEW.status OR OLD.execution_attempt IS DISTINCT FROM NEW.execution_attempt OR OLD.created_at IS DISTINCT FROM NEW.created_at THEN
 			NEW.model_revision := OLD.model_revision + 1;
@@ -230,7 +230,7 @@ BEGIN
 		SELECT id, model_history_revision + 1 FROM narrators
 		WHERE (id IN (OLD.narrator_id, NEW.narrator_id) OR id IN
 		(SELECT narrator_id FROM narrator_message_refs WHERE message_id IN (OLD.message_id, NEW.message_id)))
-		AND deleted_at IS NULL
+		AND deleted_at IS NULL FOR NO KEY UPDATE
 		ON CONFLICT (narrator_id) DO UPDATE SET model_history_revision = narrator_runtime.model_history_revision + 1;
 		END IF;
 		RETURN NEW;
@@ -244,15 +244,15 @@ BEGIN
 
 		IF TG_OP = 'DELETE' THEN
 			INSERT INTO narrator_runtime (narrator_id, model_history_revision)
-		SELECT id, model_history_revision + 1 FROM narrators WHERE id = OLD.narrator_id AND deleted_at IS NULL
+		SELECT id, model_history_revision + 1 FROM narrators WHERE id = OLD.narrator_id AND deleted_at IS NULL FOR NO KEY UPDATE
 		ON CONFLICT (narrator_id) DO UPDATE SET model_history_revision = narrator_runtime.model_history_revision + 1; RETURN OLD;
 		ELSIF TG_OP = 'INSERT' THEN
 			INSERT INTO narrator_runtime (narrator_id, model_history_revision)
-		SELECT id, model_history_revision + 1 FROM narrators WHERE id = NEW.narrator_id AND deleted_at IS NULL
+		SELECT id, model_history_revision + 1 FROM narrators WHERE id = NEW.narrator_id AND deleted_at IS NULL FOR NO KEY UPDATE
 		ON CONFLICT (narrator_id) DO UPDATE SET model_history_revision = narrator_runtime.model_history_revision + 1;
 		ELSIF OLD.id IS DISTINCT FROM NEW.id OR OLD.narrator_id IS DISTINCT FROM NEW.narrator_id OR OLD.message_id IS DISTINCT FROM NEW.message_id OR OLD.seq IS DISTINCT FROM NEW.seq OR OLD.is_compact IS DISTINCT FROM NEW.is_compact OR OLD.segment_compact_id IS DISTINCT FROM NEW.segment_compact_id THEN
 			INSERT INTO narrator_runtime (narrator_id, model_history_revision)
-		SELECT id, model_history_revision + 1 FROM narrators WHERE id IN (OLD.narrator_id, NEW.narrator_id) AND deleted_at IS NULL
+		SELECT id, model_history_revision + 1 FROM narrators WHERE id IN (OLD.narrator_id, NEW.narrator_id) AND deleted_at IS NULL FOR NO KEY UPDATE
 		ON CONFLICT (narrator_id) DO UPDATE SET model_history_revision = narrator_runtime.model_history_revision + 1;
 		END IF;
 		RETURN NEW;
@@ -271,7 +271,7 @@ INSERT INTO narrator_runtime (narrator_id, model_history_revision)
 		SELECT id, model_history_revision + 1 FROM narrators
 		WHERE (id IN ((SELECT narrator_id FROM narrator_messages WHERE id = OLD.message_id)) OR id IN
 		(SELECT narrator_id FROM narrator_message_refs WHERE message_id IN (OLD.message_id)))
-		AND deleted_at IS NULL
+		AND deleted_at IS NULL FOR NO KEY UPDATE
 		ON CONFLICT (narrator_id) DO UPDATE SET model_history_revision = narrator_runtime.model_history_revision + 1;
 			END IF;
 			RETURN OLD;
@@ -282,7 +282,7 @@ INSERT INTO narrator_runtime (narrator_id, model_history_revision)
 		SELECT id, model_history_revision + 1 FROM narrators
 		WHERE (id IN ((SELECT narrator_id FROM narrator_messages WHERE id = NEW.message_id)) OR id IN
 		(SELECT narrator_id FROM narrator_message_refs WHERE message_id IN (NEW.message_id)))
-		AND deleted_at IS NULL
+		AND deleted_at IS NULL FOR NO KEY UPDATE
 		ON CONFLICT (narrator_id) DO UPDATE SET model_history_revision = narrator_runtime.model_history_revision + 1;
 			END IF;
 		ELSIF (OLD.payload IS DISTINCT FROM NEW.payload OR OLD.model_text IS DISTINCT FROM NEW.model_text OR OLD.provider_meta IS DISTINCT FROM NEW.provider_meta OR OLD.kind IS DISTINCT FROM NEW.kind OR OLD.subtype IS DISTINCT FROM NEW.subtype OR OLD.ordinal IS DISTINCT FROM NEW.ordinal OR OLD.phase IS DISTINCT FROM NEW.phase OR OLD.message_id IS DISTINCT FROM NEW.message_id) AND NOT (OLD.phase = 'open' AND NEW.phase = 'open') AND (EXISTS (SELECT 1 FROM narrator_messages WHERE id = OLD.message_id AND body_format = 2) OR EXISTS (SELECT 1 FROM narrator_messages WHERE id = NEW.message_id AND body_format = 2)) THEN
@@ -291,7 +291,7 @@ INSERT INTO narrator_runtime (narrator_id, model_history_revision)
 		SELECT id, model_history_revision + 1 FROM narrators
 		WHERE (id IN ((SELECT narrator_id FROM narrator_messages WHERE id = OLD.message_id), (SELECT narrator_id FROM narrator_messages WHERE id = NEW.message_id)) OR id IN
 		(SELECT narrator_id FROM narrator_message_refs WHERE message_id IN (OLD.message_id, NEW.message_id)))
-		AND deleted_at IS NULL
+		AND deleted_at IS NULL FOR NO KEY UPDATE
 		ON CONFLICT (narrator_id) DO UPDATE SET model_history_revision = narrator_runtime.model_history_revision + 1;
 		END IF;
 		RETURN NEW;
@@ -361,7 +361,7 @@ BEGIN
 			INSERT INTO narrator_runtime (narrator_id, model_history_revision)
 		SELECT id, model_history_revision + 1 FROM narrators WHERE id IN (
 			 SELECT r.narrator_id FROM narrator_message_refs r JOIN narrator_messages m ON m.id = r.message_id
-			 WHERE m.created_by IN (OLD.id, NEW.id))
+			 WHERE m.created_by IN (OLD.id, NEW.id)) FOR NO KEY UPDATE
 		ON CONFLICT (narrator_id) DO UPDATE SET model_history_revision = narrator_runtime.model_history_revision + 1;
 		END IF;
 		RETURN NEW;
@@ -377,7 +377,7 @@ BEGIN
 			INSERT INTO narrator_runtime (narrator_id, model_history_revision)
 		SELECT id, model_history_revision + 1 FROM narrators WHERE id = NEW.id OR id IN (
 			 SELECT r.narrator_id FROM narrator_message_refs r JOIN narrator_messages m ON m.id = r.message_id
-			 WHERE m.narrator_id = NEW.id OR m.author_narrator_id = NEW.id)
+			 WHERE m.narrator_id = NEW.id OR m.author_narrator_id = NEW.id) FOR NO KEY UPDATE
 		ON CONFLICT (narrator_id) DO UPDATE SET model_history_revision = narrator_runtime.model_history_revision + 1;
 		END IF;
 		RETURN NEW;
@@ -394,7 +394,7 @@ BEGIN
 				INSERT INTO narrator_runtime (narrator_id, model_history_revision)
 		SELECT id, model_history_revision + 1 FROM narrators WHERE (id = OLD.narrator_id OR id IN (
 			 SELECT r.narrator_id FROM narrator_message_refs r JOIN narrator_messages m ON m.id = r.message_id
-			 WHERE m.narrator_id = OLD.narrator_id OR m.author_narrator_id = OLD.narrator_id)) AND deleted_at IS NULL
+			 WHERE m.narrator_id = OLD.narrator_id OR m.author_narrator_id = OLD.narrator_id)) AND deleted_at IS NULL FOR NO KEY UPDATE
 		ON CONFLICT (narrator_id) DO UPDATE SET model_history_revision = narrator_runtime.model_history_revision + 1;
 			END IF;
 			RETURN OLD;
@@ -403,14 +403,14 @@ BEGIN
 				INSERT INTO narrator_runtime (narrator_id, model_history_revision)
 		SELECT id, model_history_revision + 1 FROM narrators WHERE (id = NEW.narrator_id OR id IN (
 			 SELECT r.narrator_id FROM narrator_message_refs r JOIN narrator_messages m ON m.id = r.message_id
-			 WHERE m.narrator_id = NEW.narrator_id OR m.author_narrator_id = NEW.narrator_id)) AND deleted_at IS NULL
+			 WHERE m.narrator_id = NEW.narrator_id OR m.author_narrator_id = NEW.narrator_id)) AND deleted_at IS NULL FOR NO KEY UPDATE
 		ON CONFLICT (narrator_id) DO UPDATE SET model_history_revision = narrator_runtime.model_history_revision + 1;
 			END IF;
 		ELSIF COALESCE(OLD.context_summary, (SELECT context_summary FROM narrators WHERE id = OLD.narrator_id)) IS DISTINCT FROM COALESCE(NEW.context_summary, (SELECT context_summary FROM narrators WHERE id = NEW.narrator_id)) THEN
 			INSERT INTO narrator_runtime (narrator_id, model_history_revision)
 		SELECT id, model_history_revision + 1 FROM narrators WHERE (id = NEW.narrator_id OR id IN (
 			 SELECT r.narrator_id FROM narrator_message_refs r JOIN narrator_messages m ON m.id = r.message_id
-			 WHERE m.narrator_id = NEW.narrator_id OR m.author_narrator_id = NEW.narrator_id)) AND deleted_at IS NULL
+			 WHERE m.narrator_id = NEW.narrator_id OR m.author_narrator_id = NEW.narrator_id)) AND deleted_at IS NULL FOR NO KEY UPDATE
 		ON CONFLICT (narrator_id) DO UPDATE SET model_history_revision = narrator_runtime.model_history_revision + 1;
 		END IF;
 		RETURN NEW;

@@ -303,12 +303,18 @@ const LEGACY_BUMP =
 /**
  * v6: the same bump, for the same narrators, written to their `narrator_runtime` row. A missing
  * row starts from the legacy column, so the revision a reader sees only ever grows.
+ *
+ * PostgreSQL still takes the narrators rows' update lock first, as the v5 UPDATE did, without
+ * writing a new row version. So a runtime row is only ever locked under its narrator's lock (no
+ * narrators/runtime lock cycle), and a writer that locks the narrator row (the identity claim)
+ * waits out every in-flight bump before it reads the revision in a fresh statement.
  */
-function runtimeBump(update: string): string {
+function runtimeBump(dialect: "sqlite" | "postgres", update: string): string {
 	const match = LEGACY_BUMP.exec(update);
 	if (!match) throw new Error("Not a model-history revision bump");
+	const lock = dialect === "postgres" ? " FOR NO KEY UPDATE" : "";
 	return `INSERT INTO narrator_runtime (narrator_id, model_history_revision)
-		SELECT id, model_history_revision + 1 FROM narrators${match[1]}WHERE ${match[2]}
+		SELECT id, model_history_revision + 1 FROM narrators${match[1]}WHERE ${match[2]}${lock}
 		ON CONFLICT (narrator_id) DO UPDATE SET model_history_revision = narrator_runtime.model_history_revision + 1;`;
 }
 function nativeEnvelope(messageId: string): string {
@@ -348,7 +354,7 @@ function renderBlockContract(dialect: "sqlite" | "postgres", version: 2 | 3 | 4 
 	const name = (suffix: string) => `model_history_v${version}_${suffix}`;
 	// v2 to v5 stay byte for byte as published; v4 on skips tombstoned holders, v6 writes the
 	// revision to the narrow runtime row.
-	const bump = (update: string) => (version >= 6 ? runtimeBump(update) : update);
+	const bump = (update: string) => (version >= 6 ? runtimeBump(dialect, update) : update);
 	const holders = (messageIds: string[], narratorIds: string[]) =>
 		bump((version >= 4 ? liveHolderUpdate : holderUpdate)(messageIds, narratorIds));
 	const live = version >= 4 ? " AND deleted_at IS NULL" : "";
@@ -682,9 +688,12 @@ function renderBlockContract(dialect: "sqlite" | "postgres", version: 2 | 3 | 4 
 			${
 				version >= 6
 					? // The bump goes to the runtime row now, this narrator's included.
-						runtimeBump(`UPDATE narrators SET model_history_revision = model_history_revision + 1 WHERE id = NEW.id OR id IN (
+						runtimeBump(
+							"postgres",
+							`UPDATE narrators SET model_history_revision = model_history_revision + 1 WHERE id = NEW.id OR id IN (
 			 SELECT r.narrator_id FROM narrator_message_refs r JOIN narrator_messages m ON m.id = r.message_id
-			 WHERE m.narrator_id = NEW.id OR m.author_narrator_id = NEW.id);`)
+			 WHERE m.narrator_id = NEW.id OR m.author_narrator_id = NEW.id);`,
+						)
 					: `NEW.model_history_revision := OLD.model_history_revision + 1;
 			UPDATE narrators SET model_history_revision = model_history_revision + 1 WHERE id <> NEW.id AND id IN (
 			 SELECT r.narrator_id FROM narrator_message_refs r JOIN narrator_messages m ON m.id = r.message_id

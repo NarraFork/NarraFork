@@ -42,9 +42,13 @@ async function seed(query: ContextQuery, id: string, identity: string | null = n
 /** The same contract runs against real SQLite and PostgreSQL adapters. Only the
  * scheduling gate is synthetic; every read, successful/failed CAS and clear hits SQL.
  */
-async function identityContract(query: ContextQuery, other: ContextQuery) {
-	const store = createConversationIdentityStore(query);
-	const recoveredStore = createConversationIdentityStore(other);
+async function identityContract(
+	query: ContextQuery,
+	other: ContextQuery,
+	dialect: "sqlite" | "postgres" = "sqlite",
+) {
+	const store = createConversationIdentityStore(query, dialect);
+	const recoveredStore = createConversationIdentityStore(other, dialect);
 	await seed(query, "first");
 	const active = {
 		conversationId: "first-request",
@@ -145,13 +149,18 @@ async function identityContract(query: ContextQuery, other: ContextQuery) {
 		const id = `storage-${failAt}`;
 		await seed(query, id);
 		const failed = { conversationId: "not-sent", _persistedConversationId: null };
-		const broken = createConversationIdentityStore({
+		const brokenQuery: Pick<ContextQuery, "get" | "transaction"> = {
 			async get<T>(statement: string, bindings: Parameters<ContextQuery["get"]>[1]) {
+				if (statement.includes("FOR NO KEY UPDATE")) return query.get<T>(statement, bindings);
 				if ((failAt === "read") === statement.startsWith("SELECT"))
 					return query.get<T>("SELECT id FROM missing_conversation_identity_table", []);
 				return query.get<T>(statement, bindings);
 			},
-		});
+			async transaction(fn) {
+				await fn(brokenQuery as ContextQuery);
+			},
+		};
+		const broken = createConversationIdentityStore(brokenQuery, dialect);
 		await expect(send(id, failed, broken)).rejects.toThrow();
 		expect(failed._persistedConversationId).toBeNull();
 		expect((await store.read(id)).conversationId).toBeNull();
@@ -290,7 +299,31 @@ test("PostgreSQL: first-send identity and revision CAS survive independent conne
 					},
 				),
 			}));
-			await identityContract(postgresContextQuery(client.sql), postgresContextQuery(independent));
+			await identityContract(
+				postgresContextQuery(client.sql),
+				postgresContextQuery(independent),
+				"postgres",
+			);
+			// A history append that holds the narrator row and bumps the runtime row commits while
+			// the claim waits: the claim must see the new revision and lose, not its old snapshot.
+			const pg = postgresContextQuery(client.sql);
+			await seed(pg, "race");
+			const raceStore = createConversationIdentityStore(pg, "postgres");
+			const expected = await raceStore.read("race");
+			let claim: Promise<boolean> | undefined;
+			await independent.begin(async (tx) => {
+				await tx.unsafe("UPDATE narrators SET updated_at = 'publishing' WHERE id = 'race'");
+				await tx.unsafe(
+					`INSERT INTO narrator_runtime (narrator_id, model_history_revision)
+					 SELECT id, model_history_revision + 1 FROM narrators WHERE id = 'race' FOR NO KEY UPDATE
+					 ON CONFLICT (narrator_id) DO UPDATE SET model_history_revision = narrator_runtime.model_history_revision + 1`,
+				);
+				claim = raceStore.claim("race", "raced-request", expected);
+				await Bun.sleep(200);
+			});
+			expect(await claim).toBe(false);
+			expect((await raceStore.read("race")).conversationId).toBeNull();
+			expect((await raceStore.read("race")).revision).not.toBe(expected.revision);
 			await seed(postgresContextQuery(client.sql), "pg-production");
 			const active = {
 				alive: true,
