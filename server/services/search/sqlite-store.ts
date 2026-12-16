@@ -41,6 +41,12 @@ import {
 	recallEffectiveRefsQueries,
 	unwrapRecallEffectiveRefsRows,
 } from "../../lib/db-worker/recall-effective-refs";
+import {
+	buildSenderIdsSql,
+	buildSenderKindsSql,
+	projectRecallSender,
+	segmentCompactSql,
+} from "../../lib/db-worker/recall-sender";
 import { ValidationError } from "../../lib/errors";
 import { narratorReadableSqlFragment } from "../narrator-acl";
 import { narratorProjectIdText } from "../read/acl-sql";
@@ -71,6 +77,7 @@ import {
 	orderSessionAggregates,
 	PREVIEW_CHARS,
 	RECALL_SNIPPET,
+	type RecallMessageResult,
 	type RecallMessageRow,
 	type RecallSearchQuery,
 	type SessionAggregateQuery,
@@ -149,6 +156,12 @@ const SUBSTRING_LEAD = 60;
 /** Ceiling on the hits one details read returns: a page of sessions' worth. */
 const MAX_HIT_DETAILS = 500;
 const BLOCK_EXCERPT_SOURCE_CHARS = 64 * 1024;
+/** Index candidates (blocks or envelopes) one scoped Recall query reads and ranks. */
+export const SCOPED_RECALL_CANDIDATES = 2000;
+/** Refs a scoped Recall query examines when no term reaches the trigram minimum. */
+export const SCOPED_RECALL_SUBSTRING_SCAN = 5000;
+/** Rows a scoped Recall phrase may match index-wide and still be ranked with bm25. */
+export const SCOPED_RECALL_RANK_DOCS = 20_000;
 
 /**
  * Readable text from an excerpt cut out of stored JSON (a tool's input or output): the
@@ -175,9 +188,21 @@ function compareText(a: string, b: string): number {
  */
 export function createSqliteSearchStore(
 	execute: SearchQueryExecutor,
-	mode: { blockOnly: () => boolean } = { blockOnly: isEnvelopeIndexRetired },
+	mode: {
+		blockOnly: () => boolean;
+		/** Tests shrink scoped Recall's bounds to reach them with small fixtures. */
+		scopedRecallLimits?: Partial<Record<"candidates" | "substringScan" | "rankDocs", number>>;
+	} = { blockOnly: isEnvelopeIndexRetired },
 ): SearchStore {
 	const templates = new Map<string, string>();
+	const bound = (value: number | undefined, fallback: number) =>
+		Number.isSafeInteger(value) && (value as number) > 0 ? (value as number) : fallback;
+	const SCOPED_CANDIDATES = bound(mode.scopedRecallLimits?.candidates, SCOPED_RECALL_CANDIDATES);
+	const SCOPED_SUBSTRING_SCAN = bound(
+		mode.scopedRecallLimits?.substringScan,
+		SCOPED_RECALL_SUBSTRING_SCAN,
+	);
+	const SCOPED_RANK_DOCS = bound(mode.scopedRecallLimits?.rankDocs, SCOPED_RECALL_RANK_DOCS);
 
 	function cached(key: string, build: () => string): QueryTemplate {
 		let sql = templates.get(key);
@@ -445,6 +470,17 @@ export function createSqliteSearchStore(
 			sql += alternatives.length ? ` AND (${alternatives.join(" OR ")})` : " AND 0";
 			values.push(...known);
 		}
+		if (query.senderKinds) {
+			const kindSql = buildSenderKindsSql(query.senderKinds);
+			if (kindSql) sql += ` AND ${kindSql}`;
+		}
+		if (query.senderIds) {
+			const ids = buildSenderIdsSql(query.senderIds);
+			if (ids) {
+				sql += ` AND ${ids.sql}`;
+				values.push(...ids.params);
+			}
+		}
 		return { sql, values };
 	}
 
@@ -454,11 +490,10 @@ export function createSqliteSearchStore(
 		return `${rank} IS NULL, ${rank} ASC, m.created_at DESC, m.id ASC`;
 	}
 
-	/** How Recall reaches a message's narrator; see {@link recallStmt}. */
-	function recallSource(global: boolean) {
+	/** How global Recall reaches a message's narrator; see {@link recallStmt}. */
+	function recallSource() {
 		return {
-			source: global
-				? `JOIN narrators n ON n.id = COALESCE(
+			source: `JOIN narrators n ON n.id = COALESCE(
 					(SELECT hr.narrator_id FROM narrator_message_refs hr
 					 WHERE hr.message_id = m.id AND hr.narrator_id = m.narrator_id),
 					(SELECT MIN(n.id) FROM narrator_message_refs hr
@@ -466,66 +501,317 @@ export function createSqliteSearchStore(
 					 WHERE hr.message_id = m.id)
 				) ${narratorScopeSql()}
 				AND EXISTS (SELECT 1 FROM narrators n
-				 WHERE n.id = m.narrator_id ${narratorScopeSql()})`
-				: `JOIN effective_recall_refs r ON r.message_id = m.id
-		 JOIN narrators n ON n.id = (SELECT narrator_id FROM recall_ref_sources WHERE depth = 0) ${narratorScopeSql()}`,
+				 WHERE n.id = m.narrator_id ${narratorScopeSql()})`,
 			narratorIdColumn: "n.id AS narrator_id",
-			scopeFilter: "",
 		};
 	}
 
+	/** What every Recall row reports about its sender; aliases `m`, `su`, `san`. */
+	const RECALL_SENDER_COLUMNS = `m.created_by AS sender_created_by, su.username AS sender_creator_name,
+		m.author_narrator_id AS sender_author_narrator_id, san.title AS sender_author_title,
+		${segmentCompactSql("m")} AS sender_segment_compact`;
+
 	/**
-	 * Recall's statement.
-	 *
-	 * Scoped mode joins the shared effective refs CTE, including lazy inherited history, and
-	 * reports the current target narrator. Global mode selects
-	 * one readable history: prefer the owner's ref, then the smallest searchable ref narrator id.
-	 * The owner remains separately reported and gated, even if rollback removed its own ref.
-	 * Terms match on their own as in global search: `likes` short-term filters follow the
-	 * MATCH, or make up the whole match on the substring path.
+	 * Global Recall's statement: one readable history per message, preferring the owner's ref,
+	 * then the smallest searchable ref narrator id. The owner remains separately reported and
+	 * gated, even if rollback removed its own ref. Terms match on their own as in global
+	 * search: `likes` short-term filters follow the MATCH, or make up the whole match on the
+	 * substring path. Scoped Recall is {@link scopedRecall}.
 	 */
 	function recallStmt(
 		strategy: "index" | "substring",
-		global: boolean,
 		filters: Bound,
 		order: string,
 		likes: number,
-		refs: RecallEffectiveRefs | null,
-		outerOrder: string,
 	): QueryTemplate {
 		const key = `recall:${strategy}:global:${filters.sql}:${order}:${likes}`;
-		const build = () => {
-			const { source, narratorIdColumn, scopeFilter } = recallSource(global);
+		return cached(key, () => {
+			const { source, narratorIdColumn } = recallSource();
+			const seqExpr =
+				"(SELECT hr.seq FROM narrator_message_refs hr WHERE hr.message_id = m.id AND hr.narrator_id = n.id LIMIT 1) AS seq";
+			const senderJoins =
+				"LEFT JOIN users su ON su.id = m.created_by LEFT JOIN narrators san ON san.id = COALESCE(m.author_narrator_id, m.narrator_id)";
 			if (strategy === "index") {
 				return `SELECT m.id, ${narratorIdColumn}, m.narrator_id AS owner_narrator_id, m.role, m.origin, m.created_at,
+		        ${seqExpr}, ${RECALL_SENDER_COLUMNS},
 		        n.title AS narrator_title, narrator_messages_fts.rank AS recall_rank,
 		        ${snippetCall("narrator_messages_fts", 0, RECALL_SNIPPET)} AS snippet
 		 FROM narrator_messages_fts
 		 JOIN narrator_messages m ON m.rowid = narrator_messages_fts.rowid
 		 ${source}
-		 WHERE narrator_messages_fts MATCH ? ${likeSql("m.content_text", likes)}${scopeFilter}${filters.sql}
+		 ${senderJoins}
+		 WHERE narrator_messages_fts MATCH ? ${likeSql("m.content_text", likes)}${filters.sql}
 		 ORDER BY ${order}
 		 LIMIT ?`;
 			}
 			return `SELECT m.id, ${narratorIdColumn}, m.narrator_id AS owner_narrator_id, m.role, m.origin, m.created_at,
+		        ${seqExpr}, ${RECALL_SENDER_COLUMNS},
 		        n.title AS narrator_title,
 		        substr(m.content_text, 1, ?) AS snippet
 		 FROM narrator_messages m
 		 ${source}
-		 WHERE 1 = 1 ${likeSql("m.content_text", likes)}${scopeFilter}${filters.sql}
+		 ${senderJoins}
+		 WHERE 1 = 1 ${likeSql("m.content_text", likes)}${filters.sql}
 		 ORDER BY ${order}
 		 LIMIT ?`;
-		};
-		// Ancestry-dependent templates bypass the fixed-shape cache.
-		if (global) return cached(key, build);
-		if (!refs) throw new Error("Scoped Recall requires effective refs");
-		const guarded = guardRecallEffectiveRefsQuery(refs, build(), [], outerOrder);
+		});
+	}
+
+	function toRecallRow(row: RawRow): RecallMessageRow {
+		const sender = projectRecallSender({
+			role: row.role,
+			origin: row.origin ?? null,
+			createdBy: row.sender_created_by ?? null,
+			creatorName: row.sender_creator_name ?? null,
+			authorNarratorId: row.sender_author_narrator_id ?? null,
+			ownerNarratorId: row.owner_narrator_id ?? null,
+			authorTitle: row.sender_author_title ?? row.narrator_title ?? null,
+			isSegmentCompact: Boolean(row.sender_segment_compact),
+		});
+		const hitKind =
+			typeof row.block_kind === "string" && row.block_kind ? row.block_kind : undefined;
+		const toolUseId =
+			hitKind === "tool" && typeof row.block_wire_id === "string" && row.block_wire_id
+				? row.block_wire_id
+				: undefined;
+		const toolName =
+			hitKind === "tool" && typeof row.block_subtype === "string" && row.block_subtype
+				? row.block_subtype
+				: undefined;
 		return {
-			all: async (options, ...params) =>
-				unwrapRecallEffectiveRefsRows(
-					await execute(guarded.sql, [...guarded.params, ...params], options),
-				),
+			messageId: row.id,
+			narratorId: row.narrator_id,
+			narratorTitle: row.narrator_title ?? null,
+			ownerNarratorId: row.owner_narrator_id,
+			role: row.role,
+			origin: row.origin ?? null,
+			sender,
+			...(row.seq != null ? { seq: Number(row.seq) } : {}),
+			...(hitKind ? { hitKind } : {}),
+			...(toolUseId ? { toolUseId } : {}),
+			...(toolName ? { toolName } : {}),
+			createdAt: row.created_at,
+			snippet:
+				row.snippet ||
+				(row.block_snippet ? jsonExcerptText(row.block_snippet) : (row.fallback_snippet ?? "")),
 		};
+	}
+
+	/**
+	 * `instr` of a term in a text expression, case-insensitively and literally (`%`/`_` are
+	 * plain characters). SQLite's `lower()` folds ASCII only, so every other cased letter of
+	 * the term is folded with nested `replace()` calls, and a Greek final sigma counts as σ.
+	 * Each call reads the whole text, so it is only applied to bounded row sets: the scoped
+	 * substring window, legacy envelopes, and index candidates for short terms.
+	 */
+	function foldedContains(expr: string, term: string): Bound {
+		const pairs = new Map<string, string>();
+		let folded = "";
+		for (const ch of term) {
+			const lower = ch === "ς" ? "σ" : ch.toLowerCase();
+			folded += lower;
+			if (ch.charCodeAt(0) <= 0x7f || lower === "σ") continue;
+			const upper = ch.toUpperCase();
+			if (upper !== lower && upper.length === 1) pairs.set(upper, lower);
+		}
+		if (folded.includes("σ")) {
+			pairs.set("Σ", "σ");
+			pairs.set("ς", "σ");
+		}
+		let sql = `lower(${expr})`;
+		const values: string[] = [];
+		for (const [upper, lower] of pairs) {
+			sql = `replace(${sql}, ?, ?)`;
+			values.push(upper, lower);
+		}
+		return { sql: `instr(${sql}, ?) > 0`, values: [...values, folded] };
+	}
+
+	function foldedContainsAll(expr: string, terms: readonly string[]): Bound {
+		const parts = terms.map((term) => foldedContains(expr, term));
+		return {
+			sql: parts.length ? parts.map((part) => part.sql).join(" AND ") : "1 = 1",
+			values: parts.flatMap((part) => part.values),
+		};
+	}
+
+	/**
+	 * Scoped Recall: the messages of one narrator's effective refs (own refs plus the bounded
+	 * lazy fork lineage) that match the query.
+	 *
+	 * Index path: candidates come from the full-text index (the block index once the envelope
+	 * index has retired, else the envelope index), restricted to the rowid span of the
+	 * scope's blocks or envelopes and joined to the scope before any limit. Candidates are
+	 * taken in rowid order (newest first, oldest first for the oldest sort), at most
+	 * {@link SCOPED_RECALL_CANDIDATES} of them, and ranked by the index's own rank (bm25).
+	 * Case folding (Unicode, including the Greek final sigma) and literal `%`/`_` matching are
+	 * the trigram index's own; a tool block's indexed text is its name, its input JSON and its
+	 * adopted output (`blockIndexText`), so argument values and output are found there and
+	 * nothing reads `output_json` or walks block payloads to select rows. Short terms the
+	 * index cannot check filter the candidates' message text; legacy envelopes (no blocks
+	 * yet) are matched on their text.
+	 *
+	 * Substring path (no term reaches the trigram minimum): the newest (oldest for the oldest
+	 * sort) {@link SCOPED_RECALL_SUBSTRING_SCAN} refs of the scope are examined, matching
+	 * every term in their message text.
+	 *
+	 * Either path sets `scanTruncated` when its bound was reached, so older (or newer)
+	 * matches may exist outside what was examined.
+	 */
+	async function scopedRecall(
+		query: RecallSearchQuery,
+		narratorId: string,
+		refs: RecallEffectiveRefs,
+		filters: Bound,
+		options: { signal?: AbortSignal; operation: string },
+	): Promise<RecallMessageResult> {
+		const { indexed, short } = globalQueryTerms(query.text);
+		const terms = indexed.length + short.length ? [...indexed, ...short] : [query.text];
+		const useIndex = query.strategy === "index" && indexed.length > 0;
+		const blockOnly = useIndex && mode.blockOnly();
+		const direction = query.sort === "oldest" ? "ASC" : "DESC";
+		// A ref of one of the lineage's sources (`recall_ref_sources`, the target at depth 0)
+		// that the source's fork cursor still covers. A message is in scope when it has one;
+		// `effective_recall_refs` additionally keeps only the closest, which only matters for
+		// the seq reported, so candidates are checked one by one through
+		// `idx_narrator_refs_unique` instead of materializing the whole scope.
+		const sourceRef = `(SELECT valid FROM recall_lineage_guard)
+			AND (rs.depth = 0 OR (rr.seq < rs.upper_bound AND rr.segment_compact_id IS NULL))`;
+		const inScope = (messageId: string) => `EXISTS (SELECT 1 FROM recall_ref_sources rs
+			JOIN narrator_message_refs rr ON rr.narrator_id = rs.narrator_id AND rr.message_id = ${messageId}
+			WHERE ${sourceRef})`;
+		const seqOf = (messageId: string) => `(SELECT rr.seq FROM recall_ref_sources rs
+			JOIN narrator_message_refs rr ON rr.narrator_id = rs.narrator_id AND rr.message_id = ${messageId}
+			WHERE ${sourceRef} ORDER BY rs.depth LIMIT 1)`;
+		// Every source ref, for the scope's rowid span (duplicates do not move a min or max).
+		const sourceRefs = `recall_ref_sources rs
+			CROSS JOIN narrator_message_refs rr ON rr.narrator_id = rs.narrator_id`;
+		let ctes: string;
+		let values: Array<string | number>;
+		if (useIndex) {
+			const matchExpr = prefixExpr(indexed.join(" "));
+			const fts = blockOnly ? "narrator_blocks_fts" : "narrator_messages_fts";
+			const shortPred = foldedContainsAll("m.content_text", short);
+			// bm25 counts every row holding each phrase (its IDF), a full doclist read; for a
+			// phrase in more than SCOPED_RECALL_RANK_DOCS rows that read is skipped (CASE is
+			// lazy) and candidates keep their newest-first order.
+			const rank = `CASE WHEN (SELECT n FROM probe) < ${SCOPED_RANK_DOCS} THEN f.rank END`;
+			// A query with fewer index-wide hits than the candidate bound reads them all; a
+			// commoner one is confined to the rowid span of the scope's rows, which costs one
+			// pass over the scope's (covering) indexes.
+			const spanEdge = (edge: "lo" | "hi", open: string) =>
+				`(CASE WHEN (SELECT hit FROM probe) < ${SCOPED_CANDIDATES} THEN ${open} ELSE (SELECT ${edge} FROM span) END)`;
+			const span = blockOnly
+				? `SELECT min(b.rowid) AS lo, max(b.rowid) AS hi FROM probe CROSS JOIN ${sourceRefs}
+					CROSS JOIN narrator_blocks b ON b.message_id = rr.message_id`
+				: `SELECT min(x.rowid) AS lo, max(x.rowid) AS hi FROM probe CROSS JOIN ${sourceRefs}
+					CROSS JOIN narrator_messages x ON x.id = rr.message_id`;
+			const candidates = blockOnly
+				? `SELECT b.message_id AS id, b.id AS block_id, ${rank} AS r
+					 FROM narrator_blocks_fts f
+					 CROSS JOIN narrator_blocks b ON b.rowid = f.rowid
+					 CROSS JOIN narrator_messages m ON m.id = b.message_id`
+				: `SELECT m.id, NULL AS block_id, ${rank} AS r
+					 FROM narrator_messages_fts f
+					 CROSS JOIN narrator_messages m ON m.rowid = f.rowid`;
+			const legacyPred = foldedContainsAll("m.content_text", terms);
+			// Legacy envelopes (no blocks yet) are what `idx_messages_legacy_body` holds.
+			const legacy = blockOnly
+				? `UNION ALL SELECT * FROM (SELECT m.id, NULL AS block_id, NULL AS r
+					 FROM narrator_messages m
+					 WHERE m.body_format = 1 AND ${inScope("m.id")} AND ${legacyPred.sql}${filters.sql}
+					 LIMIT ${SCOPED_CANDIDATES})`
+				: "";
+			ctes = `probe AS MATERIALIZED (SELECT
+					(SELECT count(*) FROM (
+						SELECT 1 FROM ${fts} WHERE ${fts} MATCH ? LIMIT ${SCOPED_CANDIDATES})) AS hit,
+					max(${indexed.map(() => `(SELECT count(*) FROM (SELECT 1 FROM ${fts} WHERE ${fts} MATCH ? LIMIT ${SCOPED_RANK_DOCS}))`).join(", ")}, 0) AS n),
+				span AS (${span} WHERE probe.hit >= ${SCOPED_CANDIDATES} AND ${sourceRef}),
+				cand AS (${candidates}
+				 WHERE ${fts} MATCH ?
+				   AND f.rowid >= ${spanEdge("lo", "-9223372036854775808")}
+				   AND f.rowid <= ${spanEdge("hi", "9223372036854775807")}
+				   AND ${inScope("m.id")} AND ${shortPred.sql}${filters.sql}
+				 ORDER BY f.rowid ${direction} LIMIT ${SCOPED_CANDIDATES}),
+				scanned AS (SELECT count(*) AS n, ${SCOPED_CANDIDATES} AS cap,
+				 (SELECT n FROM probe) >= ${SCOPED_RANK_DOCS} AS unranked FROM cand),
+				hits AS (SELECT id, MIN(r) AS r, block_id FROM (SELECT * FROM cand ${legacy}) GROUP BY id)`;
+			values = [
+				matchExpr,
+				...indexed.map((term) => prefixExpr(term)),
+				matchExpr,
+				...shortPred.values,
+				...filters.values,
+				...(blockOnly ? [...legacyPred.values, ...filters.values] : []),
+			];
+		} else {
+			const pred = foldedContainsAll("m.content_text", terms);
+			// Own refs are read newest first through `idx_narrator_refs_seq`; an inherited
+			// lineage is ordered from its effective refs.
+			const window = refs.ownOnly
+				? `SELECT rr.message_id FROM recall_ref_sources rs CROSS JOIN narrator_message_refs rr
+					ON rr.narrator_id = rs.narrator_id WHERE ${sourceRef}
+					ORDER BY rr.seq ${direction} LIMIT ${SCOPED_SUBSTRING_SCAN}`
+				: `SELECT message_id FROM effective_recall_refs ORDER BY seq ${direction}
+					LIMIT ${SCOPED_SUBSTRING_SCAN}`;
+			ctes = `win AS MATERIALIZED (${window}),
+				scanned AS (SELECT count(*) AS n, ${SCOPED_SUBSTRING_SCAN} AS cap, 0 AS unranked
+				 FROM win),
+				hits AS (SELECT m.id, NULL AS r, NULL AS block_id
+				 FROM win w CROSS JOIN narrator_messages m ON m.id = w.message_id
+				 WHERE ${pred.sql}${filters.sql})`;
+			values = [...pred.values, ...filters.values];
+		}
+		const window = textWindowSql(query, query.previewChars, RECALL_SNIPPET);
+		const excerpt = blockExcerptSql(query);
+		const sql = `WITH ${ctes},
+			top AS (
+				SELECT h.id, h.block_id, h.r AS recall_rank
+				 FROM hits h JOIN narrator_messages m ON m.id = h.id
+				 ORDER BY ${recallOrder(query, "h.r")} LIMIT ?
+			),
+			found AS (
+				SELECT m.id, n.id AS narrator_id, n.title AS narrator_title,
+				  m.narrator_id AS owner_narrator_id, m.role, m.origin, m.created_at,
+				  ${seqOf("m.id")} AS seq, t.recall_rank,
+				  ${RECALL_SENDER_COLUMNS},
+				  bb.kind AS block_kind, bb.subtype AS block_subtype, bb.wire_id AS block_wire_id,
+				  ${window.sql} AS snippet, ${excerpt.sql} AS block_snippet,
+				  substr(m.content_text, 1, ?) AS fallback_snippet
+				 FROM top t
+				 JOIN narrator_messages m ON m.id = t.id
+				 JOIN narrators n ON n.id = ? ${narratorScopeSql()}
+				 LEFT JOIN users su ON su.id = m.created_by
+				 LEFT JOIN narrators san ON san.id = COALESCE(m.author_narrator_id, m.narrator_id)
+				 LEFT JOIN narrator_blocks bb ON bb.id = t.block_id
+			)
+			SELECT found.*, scanned.n AS scanned_rows, scanned.cap AS scan_cap,
+			  scanned.unranked AS scan_unranked
+			 FROM scanned LEFT JOIN found ON 1 = 1`;
+		const params = [
+			...values,
+			query.limit,
+			...window.values,
+			...excerpt.values,
+			query.previewChars,
+			narratorId,
+		];
+		const outerOrder = recallOrder(query, "recall_rank").replaceAll("m.", "");
+		const guarded = guardRecallEffectiveRefsQuery(refs, sql, params, outerOrder);
+		const rows = unwrapRecallEffectiveRefsRows(await execute(guarded.sql, guarded.params, options));
+		const found = rows.filter((row) => row.id != null);
+		const result: RecallMessageResult = found.map(toRecallRow);
+		const stats = rows[0];
+		if (stats && Number(stats.scanned_rows) >= Number(stats.scan_cap)) result.scanTruncated = true;
+		if (
+			stats &&
+			Number(stats.scan_unranked) === 1 &&
+			useIndex &&
+			query.sort !== "newest" &&
+			query.sort !== "oldest"
+		)
+			result.unranked = true;
+		return result;
 	}
 
 	// ─────────────────────────────────────────────────────────────────────────────
@@ -1148,12 +1434,10 @@ export function createSqliteSearchStore(
 			);
 		},
 
-		async searchRecallMessages(query: RecallSearchQuery): Promise<RecallMessageRow[]> {
-			const global = query.narratorId === null;
+		async searchRecallMessages(query: RecallSearchQuery): Promise<RecallMessageResult> {
 			const options = { signal: query.signal, operation: "searchRecallMessages" };
 			const { match, likes } = globalNeedles(query);
 			const filters = recallFilters(query);
-			let refs: RecallEffectiveRefs | null = null;
 			if (query.narratorId !== null) {
 				const plan = recallEffectiveRefsQueries(query.narratorId);
 				const first = plan.next();
@@ -1161,72 +1445,64 @@ export function createSqliteSearchStore(
 				const lineage = await execute(first.value.sql, first.value.params, options);
 				const effective = plan.next(lineage);
 				if (!effective.done) throw new Error("Unexpected additional Recall lineage query");
-				refs = effective.value;
+				return scopedRecall(query, query.narratorId, effective.value, filters, options);
 			}
-			const stmt = recallStmt(
-				match === null ? "substring" : "index",
-				global,
-				filters,
-				recallOrder(query, match === null ? undefined : "rank"),
-				likes.length,
-				refs,
-				recallOrder(query, match === null ? undefined : "recall_rank").replaceAll("m.", ""),
-			);
-			const toRow = (row: RawRow): RecallMessageRow => ({
-				messageId: row.id,
-				narratorId: row.narrator_id,
-				narratorTitle: row.narrator_title ?? null,
-				ownerNarratorId: row.owner_narrator_id,
-				role: row.role,
-				origin: row.origin ?? null,
-				createdAt: row.created_at,
-				snippet: row.snippet || (row.block_snippet ? jsonExcerptText(row.block_snippet) : ""),
-			});
 			if (match !== null && mode.blockOnly()) {
-				const { source, narratorIdColumn, scopeFilter } = recallSource(global);
-				const where: Bound = {
-					sql: `${scopeFilter}${filters.sql}`,
-					values: [...filters.values],
-				};
+				const { source, narratorIdColumn } = recallSource();
+				const seqExpr =
+					"(SELECT hr.seq FROM narrator_message_refs hr WHERE hr.message_id = m.id AND hr.narrator_id = n.id LIMIT 1) AS seq";
+				const where: Bound = { sql: filters.sql, values: [...filters.values] };
 				const hits = blockOnlyHits(query, {
-					join: { sql: source, values: [] },
+					join: NONE,
 					blockWhere: where,
 					legacyWhere: where,
 				});
 				const window = textWindowSql(query, query.previewChars, RECALL_SNIPPET);
 				const excerpt = blockExcerptSql(query);
-				const sql = `WITH hits AS (${hits.sql})
-					SELECT m.id, ${narratorIdColumn}, m.narrator_id AS owner_narrator_id, m.role, m.origin, m.created_at, n.title AS narrator_title, hits.r AS recall_rank,
+				const sql = `WITH hits AS (${hits.sql}),
+					top AS (
+						SELECT m.id, ${narratorIdColumn}, n.title AS narrator_title,
+						  m.narrator_id AS owner_narrator_id, m.role, m.origin, m.created_at,
+						  m.created_by, m.author_narrator_id, m.content_text,
+						  hits.block_id, hits.r AS recall_rank
+						 FROM hits
+						 JOIN narrator_messages m ON m.id = hits.id
+						 ${source}
+						 WHERE 1 = 1 ${where.sql}
+						 ORDER BY ${recallOrder(query, "hits.r")} LIMIT ?
+					)
+					SELECT m.id, m.narrator_id, m.owner_narrator_id, m.role, m.origin, m.created_at,
+					  ${seqExpr.replace("n.id", "m.narrator_id")},
+					  ${RECALL_SENDER_COLUMNS},
+					  bb.kind AS block_kind, bb.subtype AS block_subtype, bb.wire_id AS block_wire_id,
+					  m.narrator_title, m.recall_rank,
 					  ${window.sql} AS snippet, ${excerpt.sql} AS block_snippet
-					 FROM hits
-					 JOIN narrator_messages m ON m.id = hits.id
-					 ${source}
-					 LEFT JOIN narrator_blocks bb ON bb.id = hits.block_id
-					 WHERE 1 = 1 ${where.sql}
-					 ORDER BY ${recallOrder(query, "hits.r")} LIMIT ?`;
+					 FROM top m
+					 LEFT JOIN users su ON su.id = m.created_by
+					 LEFT JOIN narrators san ON san.id = COALESCE(m.author_narrator_id, m.owner_narrator_id)
+					 LEFT JOIN narrator_blocks bb ON bb.id = m.block_id
+					 ORDER BY ${recallOrder(query, "m.recall_rank")}`;
 				const params = [
 					...hits.values,
-					...window.values,
-					...excerpt.values,
 					...where.values,
 					query.limit,
+					...window.values,
+					...excerpt.values,
 				];
-				const guarded = refs
-					? guardRecallEffectiveRefsQuery(
-							refs,
-							sql,
-							params,
-							recallOrder(query, "recall_rank").replaceAll("m.", ""),
-						)
-					: { sql, params };
-				const rows = await execute(guarded.sql, guarded.params, options);
-				return (refs ? unwrapRecallEffectiveRefsRows(rows) : rows).map(toRow);
+				const rows = await execute(sql, params, options);
+				return rows.map(toRecallRow);
 			}
+			const stmt = recallStmt(
+				match === null ? "substring" : "index",
+				filters,
+				recallOrder(query, match === null ? undefined : "rank"),
+				likes.length,
+			);
 			const rows: RawRow[] =
 				match === null
 					? await stmt.all(options, query.previewChars, ...likes, ...filters.values, query.limit)
 					: await stmt.all(options, match, ...likes, ...filters.values, query.limit);
-			return rows.map(toRow);
+			return rows.map(toRecallRow);
 		},
 
 		async searchKnowledgeEntries(query: KnowledgeSearchQuery): Promise<KnowledgeSearchRow[]> {

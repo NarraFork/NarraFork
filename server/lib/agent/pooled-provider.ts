@@ -91,13 +91,18 @@ export function selectProviderKey(
 	exclude?: ReadonlySet<string>,
 	now = Date.now(),
 	isEligible?: (key: ProviderKey) => boolean,
+	seedSession?: string,
 ): ProviderKey | undefined {
 	const stickyKey = session ? `${providerId}\0${session}` : undefined;
 	const keys = getProviderKeyStore().list(providerId);
+	// A session with no binding yet may start from another session's key (read only).
+	const stickyId =
+		(stickyKey ? sticky.get(stickyKey, now) : undefined) ??
+		(seedSession ? sticky.get(`${providerId}\0${seedSession}`, now) : undefined);
 	const chosen = selectPoolEntry(isEligible ? keys.filter(isEligible) : keys, {
 		now,
 		exclude,
-		stickyId: stickyKey ? sticky.get(stickyKey, now) : undefined,
+		stickyId,
 		cooldownUntil: (key) => keyCooldown(key.id, now)?.until,
 		fallbackToCooling: true,
 	});
@@ -272,7 +277,12 @@ export class PooledProvider implements ProviderAdapter {
 		this.current();
 	}
 
-	private selectForModel(model: string, session?: string, exclude?: ReadonlySet<string>) {
+	private selectForModel(
+		model: string,
+		session?: string,
+		exclude?: ReadonlySet<string>,
+		seedSession?: string,
+	) {
 		const eligible = this.isEligible;
 		return selectProviderKey(
 			this.providerId,
@@ -280,6 +290,7 @@ export class PooledProvider implements ProviderAdapter {
 			exclude,
 			Date.now(),
 			eligible ? (key) => eligible(key, model) : undefined,
+			seedSession,
 		);
 	}
 
@@ -369,7 +380,7 @@ export class PooledProvider implements ProviderAdapter {
 		const session = params.stickySessionKey ?? params.conversationId;
 		const tried = new Set<string>();
 		for (;;) {
-			const key = this.selectForModel(params.model, session, tried);
+			const key = this.selectForModel(params.model, session, tried, params.stickySessionSeed);
 			if (!key) throw new Error("This provider has no usable API key or eligible transport");
 			tried.add(key.id);
 			const isAttemptCurrent = captureKeyAttempt(key, this);
@@ -396,7 +407,10 @@ export class PooledProvider implements ProviderAdapter {
 			} catch (err) {
 				if (params.signal.aborted) throw err;
 				const faulted = isAttemptCurrent() && reportKeyFault(key, err);
-				const next = faulted && !streamed && this.selectForModel(params.model, session, tried);
+				const next =
+					faulted &&
+					!streamed &&
+					this.selectForModel(params.model, session, tried, params.stickySessionSeed);
 				if (!next) throw err;
 				logger.info("Retrying with the provider's next key", {
 					providerId: this.providerId,

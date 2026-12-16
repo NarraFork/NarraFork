@@ -1697,6 +1697,7 @@ export const sqliteOutlineStore: OutlineStore = {
 	},
 
 	async getNarratorRoots(narratorIds) {
+		// A deleted session (tombstone) reads as gone: its claims are released as deleted.
 		const read = (ids: readonly string[]): NarratorStateRow[] => {
 			const rows: NarratorStateRow[] = [];
 			for (const chunk of chunked([...new Set(ids)])) {
@@ -1709,7 +1710,7 @@ export const sqliteOutlineStore: OutlineStore = {
 							status: narrators.status,
 						})
 						.from(narrators)
-						.where(inArray(narrators.id, chunk))
+						.where(and(inArray(narrators.id, chunk), isNull(narrators.deletedAt)))
 						.all(),
 				);
 			}

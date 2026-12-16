@@ -179,6 +179,7 @@ import { DropOverlay } from "./interaction/DropOverlay";
 import { isFastModeSubagent } from "./interaction/fast-mode-state";
 import { buildMobileToolbarActions } from "./interaction/mobile-toolbar-actions";
 import { returnFromModelTrace } from "./interaction/model-trace-return";
+import { ReflectionSwitchMenuControl } from "./interaction/ReflectionSwitchMenuControl";
 import {
 	normalizeBooleanOverride,
 	normalizeDangerReflectionLevel,
@@ -585,6 +586,16 @@ function NarratorPanelBody({
 	const dangerReflectionGlobal = dangerReflectionGlobalLevel !== "off";
 	const planReflectionAutoApproveGlobal = settingsData?.agent?.planReflectionAutoApprove ?? false;
 	const questionReflectionGlobal = settingsData?.agent?.questionReflectionEnabled ?? false;
+	const compactUsePrimaryModelGlobal = settingsData?.agent?.compactUsePrimaryModel ?? false;
+	const compactUsePrimaryModelOverride = normalizeBooleanOverride(
+		narrator?.compactUsePrimaryModelOverride,
+	);
+	const compactUsePrimaryModelEffective =
+		compactUsePrimaryModelOverride === "on"
+			? true
+			: compactUsePrimaryModelOverride === "off"
+				? false
+				: compactUsePrimaryModelGlobal;
 	const reflectionSettingsDisabled =
 		!settingsData || updateSettingsMutation.isPending || reflectionOverridesMutation.isPending;
 	const contextThresholdSettings = useMemo<ContextManagementDraft>(() => {
@@ -2846,6 +2857,42 @@ function NarratorPanelBody({
 			>
 				{t("thresholdSettings")}
 			</Menu.Item>
+			<ReflectionSwitchMenuControl
+				visible={true}
+				label={t("compactUsePrimaryModelShort")}
+				override={compactUsePrimaryModelOverride}
+				effective={compactUsePrimaryModelEffective}
+				globalDefault={compactUsePrimaryModelGlobal}
+				disabled={reflectionSettingsDisabled}
+				onChange={(value) => {
+					reflectionOverridesMutation.mutate({
+						id: narratorId,
+						compactUsePrimaryModelOverride: value,
+					});
+				}}
+				onFollowDefault={() => {
+					reflectionOverridesMutation.mutate({
+						id: narratorId,
+						compactUsePrimaryModelOverride: "inherit",
+					});
+				}}
+				onSetAsDefault={() => {
+					void updateSettingsMutation
+						.mutateAsync({
+							agent: { compactUsePrimaryModel: compactUsePrimaryModelEffective },
+						})
+						.then(
+							() => {
+								reflectionOverridesMutation.mutate({
+									id: narratorId,
+									compactUsePrimaryModelOverride: "inherit",
+								});
+							},
+							() => {},
+						);
+				}}
+				t={t}
+			/>
 			<Menu.Divider />
 			{hasContextData && (
 				<Menu.Label>{t("contextUsagePercent", { percent: contextPercent.toFixed(1) })}</Menu.Label>

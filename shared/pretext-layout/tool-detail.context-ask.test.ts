@@ -143,4 +143,30 @@ describe("classifyContextAsk", () => {
 		const body = sectionBodyByLabel(detail, "result") as ToolCappedDetail;
 		expect(body.text).toBe("中文答案。");
 	});
+
+	it("renders ContextBrief envelopes and the async taskAlias alongside legacy ContextAsk", () => {
+		const detail = classifyToolDetail({
+			...baseInput,
+			toolName: "ContextBrief",
+			outputJson:
+				"ContextBrief result for model-runtime (primary cached):\n\nPrimary cached brief.\n\nNote: some oversized messages were truncated.",
+			metadata: {
+				kind: "context_brief",
+				target: { id: "nar_1", title: "model-runtime", status: "working" },
+				questions: ["Q one?"],
+				taskAlias: "contextbrief-model-runtime",
+			},
+		});
+		expect(metaBadgeLabels(detail)).toContain("task contextbrief-model-runtime");
+		const body = sectionBodyByLabel(detail, "result") as ToolCappedDetail;
+		expect(body.text).toBe("Primary cached brief.");
+
+		const zhDetail = classifyToolDetail({
+			...baseInput,
+			toolName: "ContextBrief",
+			outputJson: "ContextBrief（主代理，主模型缓存）结果：\n\n主代理简报。",
+		});
+		const zhBody = sectionBodyByLabel(zhDetail, "result") as ToolCappedDetail;
+		expect(zhBody.text).toBe("主代理简报。");
+	});
 });

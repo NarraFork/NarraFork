@@ -47,7 +47,7 @@ keywords:
   - __agg__
   - auto: 前缀
 status: draft
-verified_at: 009e34c8aefe678428a09efc39aae18795fd504e
+verified_at: 3efbfaad56b2205b75d1f9dc72002948d0960805
 ---
 # 迁移（SQLite 与 PostgreSQL）
 

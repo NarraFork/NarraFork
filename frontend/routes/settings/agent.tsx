@@ -112,6 +112,8 @@ function SettingsAgentPage() {
 				setContextThresholds={is.setContextThresholds}
 				autoCompactKeepPairs={is.autoCompactKeepPairs}
 				setAutoCompactKeepPairs={is.setAutoCompactKeepPairs}
+				compactUsePrimaryModel={is.compactUsePrimaryModel}
+				setCompactUsePrimaryModel={is.setCompactUsePrimaryModel}
 				queueDuringCompaction={is.queueDuringCompaction}
 				setQueueDuringCompaction={is.setQueueDuringCompaction}
 				globalWhitelistDirs={is.globalWhitelistDirs}

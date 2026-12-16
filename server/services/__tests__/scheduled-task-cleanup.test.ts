@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import type { ScheduledTaskCleanupPolicy } from "@shared/scheduled-task-cleanup";
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { Hono } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { db } from "../../db";
@@ -74,8 +74,9 @@ async function narrator(
 }
 
 async function exists(id: string) {
+	// A deleted session is a tombstone until the purge job removes it: gone to every reader.
 	return !!(await db.query.narrators.findFirst({
-		where: eq(narrators.id, id),
+		where: and(eq(narrators.id, id), isNull(narrators.deletedAt)),
 		columns: { id: true },
 	}));
 }
@@ -372,7 +373,8 @@ describe("task-scoped narrator retention", () => {
 			await scheduledTaskService.runTask(t.id, { manual: true });
 			expect(await exists(previous)).toBe(false);
 			const owned = await db.query.narrators.findMany({
-				where: eq(narrators.scheduledTaskId, t.id),
+				// A deleted session is a tombstone until the background purge removes it.
+				where: and(eq(narrators.scheduledTaskId, t.id), isNull(narrators.deletedAt)),
 				limit: 2,
 			});
 			expect(owned).toHaveLength(1);

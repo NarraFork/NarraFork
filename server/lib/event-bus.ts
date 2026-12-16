@@ -100,9 +100,11 @@ export type NarraForkEvent =
 	| { type: "narrator:message"; narratorId: string; role: string }
 	| { type: "narrator:status_changed"; narratorId: string; status: string; substatus?: string[] }
 	/**
-	 * A narrator's row was deleted (`narratorService.remove`): once per narrator, a session's
+	 * A narrator was deleted (`narratorService.remove`): once per narrator, a session's
 	 * subagents each before the session itself. Its id and its title as it was (read before the
-	 * delete, for what names it afterwards); emitted after the delete committed.
+	 * delete, for what names it afterwards); emitted after the tombstone (`deleted_at`) committed.
+	 * The row and its history are removed later by the purge job (`narrator-purge.ts`); to every
+	 * reader the narrator is gone from this event on.
 	 */
 	| { type: "narrator:deleted"; narratorId: string; title: string | null }
 	| {
@@ -562,6 +564,13 @@ type EventOfType<T extends NarraForkEventType> = Extract<NarraForkEvent, { type:
 
 type EventHandler<T extends NarraForkEventType> = (event: EventOfType<T>) => void;
 
+/**
+ * The logger reads NARRAFORK_LOG_LEVEL once at startup, so this matches its debug
+ * gate. Checking it first avoids copying every emitted event for a debug line that
+ * the logger would drop anyway.
+ */
+const DEBUG_EVENT_LOGGING = process.env.NARRAFORK_LOG_LEVEL === "debug";
+
 class NarraForkEventBus {
 	private emitter = new EventEmitter();
 
@@ -576,7 +585,7 @@ class NarraForkEventBus {
 	]);
 
 	emit(event: NarraForkEvent): void {
-		if (!NarraForkEventBus.SILENT_EVENTS.has(event.type)) {
+		if (DEBUG_EVENT_LOGGING && !NarraForkEventBus.SILENT_EVENTS.has(event.type)) {
 			logger.debug("Event emitted", { eventType: event.type, ...event });
 		}
 		// Manually iterate listeners with try-catch so one failure doesn't break others

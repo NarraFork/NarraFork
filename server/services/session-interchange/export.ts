@@ -114,7 +114,7 @@ export interface SessionExportResult {
 
 // ── Reading ────────────────────────────────────────────────────────────────
 
-const CLEARED_SESSION_TOOL_SQL = sql.raw(clearedToolOutputSql("narrator_tool_calls.output_json"));
+const CLEARED_SESSION_TOOL_SQL = sql.raw(clearedToolOutputSql("narrator_tool_calls"));
 
 /** The message columns the conversion reads; never the large or derived ones. */
 const MESSAGE_COLUMNS = {

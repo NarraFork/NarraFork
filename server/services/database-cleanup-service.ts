@@ -383,7 +383,8 @@ function coordinatorIdsOf(rows: NarratorCleanupRecord[]): string[] {
 
 function loadCleanupNarratorContextForExecution(): CleanupNarratorContext {
 	const narratorRows = sqlite
-		.prepare(`SELECT ${NARRATOR_CLEANUP_COLUMNS} FROM narrators`)
+		// Tombstones are already being purged; cleanup never sees or re-deletes them.
+		.prepare(`SELECT ${NARRATOR_CLEANUP_COLUMNS} FROM narrators WHERE deleted_at IS NULL`)
 		.all() as Record<string, unknown>[];
 	const terminalRows = sqlite
 		.prepare(
@@ -428,7 +429,7 @@ function loadRootSubtreeContext(rootNarratorId: string): CleanupNarratorContext 
 	const narratorRows = sqlite
 		.prepare(
 			`${subtree} SELECT ${NARRATOR_CLEANUP_COLUMNS} FROM narrators
-			 WHERE id IN (SELECT id FROM subtree)`,
+			 WHERE id IN (SELECT id FROM subtree) AND deleted_at IS NULL`,
 		)
 		.all(rootNarratorId) as Record<string, unknown>[];
 	const terminalRows = sqlite
@@ -962,7 +963,7 @@ export const databaseCleanupService = {
 						const result = sqlite
 							.prepare(
 								`UPDATE narrator_tool_calls
-							 SET input_json = NULL, output_json = NULL
+							 SET input_json = NULL, output_json = NULL, output_cleared = FALSE
 							 WHERE created_at <= ?
 								 AND is_file_history_checkpoint = 0
 								 AND (input_json IS NOT NULL OR output_json IS NOT NULL)`,

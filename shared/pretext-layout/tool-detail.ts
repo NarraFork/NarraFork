@@ -4133,10 +4133,10 @@ function contextAskLiveOutputChars(
  */
 function stripContextAskEnvelope(text: string): string {
 	let body = text;
-	// English: `ContextAsk result for <label>:\n\n…`
-	body = body.replace(/^ContextAsk result for [^\r\n]*:\r?\n\r?\n/, "");
-	// zh-CN: `ContextAsk（<label>）结果：\n\n…`
-	body = body.replace(/^ContextAsk（[^\r\n]*）结果：\r?\n\r?\n/, "");
+	// English: `ContextBrief result for <label>:\n\n…` (and legacy `ContextAsk result for …`)
+	body = body.replace(/^Context(?:Brief|Ask) result for [^\r\n]*:\r?\n\r?\n/, "");
+	// zh-CN: `ContextBrief（<label>）结果：\n\n…` (and legacy `ContextAsk（…）结果：`)
+	body = body.replace(/^Context(?:Brief|Ask)（[^\r\n]*）结果：\r?\n\r?\n/, "");
 	// Trailing safety warnings (already surfaced as badges).
 	body = body.replace(/\n\n(?:Note:|注意：)[^\n]*$/, "");
 	return body.trim();
@@ -4169,12 +4169,15 @@ function classifyContextAsk(
 	const hasMore = metadata?.hasMore === true;
 	const toolCallsTruncated = metadata?.toolCallsTruncated === true;
 
+	const taskAlias = readLeafText(metadata?.taskAlias);
+
 	const liveChars = isTerminalToolStatus(status)
 		? null
 		: contextAskLiveOutputChars(metadata, outputJson);
 
 	const badges = chips([
 		chip(questions.length > 0 ? `${questions.length} questions` : "status summary", "indigo"),
+		chip(taskAlias ? `task ${taskAlias}` : undefined, "blue"),
 		chip(messageCount != null ? `${messageCount} msgs` : undefined, "gray"),
 		chip(contextPercent != null ? `${contextPercent}% ctx` : undefined, "cyan"),
 		chip(chunkCount != null && chunkCount > 1 ? `${chunkCount} chunks` : undefined, "gray"),

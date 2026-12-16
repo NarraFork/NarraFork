@@ -31,7 +31,7 @@ import {
 } from "./openai-provider";
 import type { ParsedStreamEvent } from "./provider";
 import { type ApiRequestDumpCollector, sanitizeHeaders } from "./request-dump";
-import { createRequestBodyEncoder, stringifyRequestBody } from "./request-json";
+import { createRequestBodyEncoder } from "./request-json";
 
 const RESPONSES_WS_BETA_HEADER = "responses_websockets=2026-02-06";
 const TURN_STATE_HEADER = "x-codex-turn-state";
@@ -265,36 +265,75 @@ export class CodexWebSocketRetryableError extends Error {
 const sessionCache = new Map<string, CachedSession>();
 let sessionCleanupTimer: ReturnType<typeof setInterval> | null = null;
 
-/** Hash exact JSON code units in bounded slices; retain no caller-owned objects in the session. */
-async function jsonSignature(text: string, signal?: AbortSignal): Promise<string> {
+/**
+ * Hash exact JSON code units in bounded slices; retain no caller-owned objects in the
+ * session. `parts` are hashed as one concatenated text without building it.
+ */
+async function jsonSignature(
+	parts: string | readonly string[],
+	signal?: AbortSignal,
+): Promise<string> {
 	const hash = createHash("sha256");
 	const sliceChars = 64 * 1024;
-	for (let offset = 0; offset < text.length; offset += sliceChars) {
-		signal?.throwIfAborted();
-		// UTF-16 preserves split surrogate code units without replacement-character collisions.
-		hash.update(text.slice(offset, offset + sliceChars), "utf16le");
-		if (offset > 0 && offset % (8 * sliceChars) === 0) {
-			await new Promise<void>((resolve) => setImmediate(resolve));
+	let sinceYield = 0;
+	for (const text of typeof parts === "string" ? [parts] : parts) {
+		for (let offset = 0; offset < text.length; offset += sliceChars) {
+			signal?.throwIfAborted();
+			const slice = text.slice(offset, offset + sliceChars);
+			// UTF-16 preserves split surrogate code units without replacement-character collisions.
+			hash.update(slice, "utf16le");
+			sinceYield += slice.length;
+			if (sinceYield >= 8 * sliceChars) {
+				sinceYield = 0;
+				await new Promise<void>((resolve) => setImmediate(resolve));
+			}
 		}
 	}
 	signal?.throwIfAborted();
 	return hash.digest("hex");
 }
 
-async function itemSignature(value: unknown, signal?: AbortSignal): Promise<string> {
-	return jsonSignature(await stringifyRequestBody({ item: value }, signal), signal);
-}
+/**
+ * Signatures of item texts already hashed, keyed by item object. A hit needs the same
+ * JSON text (pointer-equal when the encoder reused the fragment), so it can never
+ * return the signature of different bytes.
+ */
+const itemSignatureMemo = new WeakMap<object, { text: string; signature: string }>();
 
-async function inputSignatures(input: readonly unknown[], signal?: AbortSignal): Promise<string[]> {
+/** Signature of `{"item":<json>}`, hashed from the encoder's per-item fragments. */
+async function inputSignatures(
+	input: readonly unknown[],
+	signal?: AbortSignal,
+	encode = createRequestBodyEncoder(),
+): Promise<string[]> {
+	const texts = await encode.items(input, signal);
 	const signatures: string[] = [];
 	for (let index = 0; index < input.length; index++) {
 		if (index > 0 && index % 64 === 0) {
 			await new Promise<void>((resolve) => setImmediate(resolve));
 		}
 		signal?.throwIfAborted();
-		signatures.push(await itemSignature(input[index], signal));
+		const item = input[index];
+		const text = texts[index];
+		const owner = item !== null && typeof item === "object" ? item : undefined;
+		const known = owner && itemSignatureMemo.get(owner);
+		if (known && text !== undefined && known.text === text) {
+			signatures.push(known.signature);
+			continue;
+		}
+		// An item JSON omits (undefined, function, symbol) leaves `{}`, as before.
+		const signature = await jsonSignature(
+			text === undefined ? "{}" : ['{"item":', text, "}"],
+			signal,
+		);
+		if (owner && text !== undefined) itemSignatureMemo.set(owner, { text, signature });
+		signatures.push(signature);
 	}
 	return signatures;
+}
+
+async function itemSignature(value: unknown, signal?: AbortSignal): Promise<string> {
+	return (await inputSignatures([value], signal))[0];
 }
 
 async function snapshotRequest(
@@ -304,7 +343,7 @@ async function snapshotRequest(
 ): Promise<RequestSignatureSnapshot> {
 	return {
 		properties: await jsonSignature(await encode(requestWithoutInput(request), signal), signal),
-		input: await inputSignatures(request.input, signal),
+		input: await inputSignatures(request.input, signal, encode),
 	};
 }
 

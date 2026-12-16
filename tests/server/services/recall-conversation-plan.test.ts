@@ -18,10 +18,11 @@ const indexes = [
 beforeAll(() => {
 	database = new Database(":memory:");
 	database.exec(`
-		CREATE TABLE narrators(id TEXT PRIMARY KEY,title TEXT,model TEXT,refs_inherited_from TEXT,refs_backfill_cursor INTEGER);
-		CREATE TABLE narrator_messages(id TEXT PRIMARY KEY,role TEXT,origin TEXT,content_text TEXT,created_at TEXT);
+		CREATE TABLE narrators(id TEXT PRIMARY KEY,title TEXT,model TEXT,refs_inherited_from TEXT,refs_backfill_cursor INTEGER,fork_message_id TEXT);
+		CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT);
+		CREATE TABLE narrator_messages(id TEXT PRIMARY KEY,role TEXT,origin TEXT,content_text TEXT,created_at TEXT,created_by TEXT,author_narrator_id TEXT,narrator_id TEXT);
 		CREATE TABLE narrator_message_refs(id TEXT PRIMARY KEY,narrator_id TEXT,message_id TEXT,seq INTEGER,is_compact INTEGER DEFAULT 0,segment_compact_id TEXT);
-		INSERT INTO narrators VALUES ('n','Title','model',NULL,NULL);
+		INSERT INTO narrators(id,title,model) VALUES ('n','Title','model');
 	`);
 	// Use the shipped production index statements, not a test-only covering index.
 	for (const [migration, index] of indexes) {
@@ -30,7 +31,9 @@ beforeAll(() => {
 		if (!ddl) throw new Error(`Production index DDL not found: ${index}`);
 		database.exec(ddl);
 	}
-	const message = database.prepare("INSERT INTO narrator_messages VALUES (?,?,?,?,?)");
+	const message = database.prepare(
+		"INSERT INTO narrator_messages(id,role,origin,content_text,created_at,narrator_id) VALUES (?,?,?,?,?,'n')",
+	);
 	const ref = database.prepare(
 		"INSERT INTO narrator_message_refs(id,narrator_id,message_id,seq) VALUES (?,'n',?,?)",
 	);

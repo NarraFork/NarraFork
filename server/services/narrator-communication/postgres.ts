@@ -13,6 +13,7 @@ import { bindPlaceholders, narratorProjectIdText } from "../read/acl-sql";
 import type { CommunicationCandidateSearchOptions } from "../search/communication-candidates";
 import {
 	communicationAuthorityText,
+	communicationReadableText,
 	communicationWritableText,
 	communicationWritePredicate,
 } from "./predicates";
@@ -115,7 +116,11 @@ export async function assertCommunicationReachablePg(
 		return;
 	if ((await root(tx, source)) !== (await root(tx, target))) deny();
 }
-async function executionActor(tx: CommunicationPgTx, source: string): Promise<NarratorPrincipal> {
+async function executionActor(
+	tx: CommunicationPgTx,
+	source: string,
+	allowedTools: readonly string[] = ["Send"],
+): Promise<NarratorPrincipal> {
 	const [row] = await rows(
 		tx,
 		sql`SELECT owner_user_id, runtime_registration_json FROM narrators WHERE id = ${source} AND status <> 'archived' AND NOT hidden_from_lists FOR SHARE`,
@@ -151,7 +156,11 @@ async function executionActor(tx: CommunicationPgTx, source: string): Promise<Na
 		current = layer.policy_source_narrator_id as string | null;
 	}
 	const policy = resolveRuntimePolicy(declarations);
-	if (policy.tools.builtin !== "all" && !policy.tools.builtin.includes("Send")) deny();
+	if (
+		policy.tools.builtin !== "all" &&
+		!allowedTools.some((tool) => policy.tools.builtin.includes(tool))
+	)
+		deny();
 	return actor;
 }
 export async function communicationCandidateSearchGuardPg(
@@ -191,6 +200,40 @@ export async function communicationCandidateSearchGuardPg(
 		authorizationKey: JSON.stringify(manual ? [purpose, viewer] : [viewer, actor]),
 		backend: "postgres" as const,
 	};
+}
+async function readAccess(
+	tx: CommunicationPgTx,
+	id: string,
+	actor: NarratorPrincipal,
+): Promise<void> {
+	if (
+		!(
+			await rows(
+				tx,
+				sql`SELECT n.id FROM narrators n WHERE n.id = ${id} AND ${actor.isAdmin ? sql`1 = 1` : bindPlaceholders(communicationReadableText("n"), actor.userId)} FOR SHARE`,
+			)
+		).length
+	)
+		deny();
+}
+export async function assertCommunicationReadAuthorizedPg(
+	tx: CommunicationPgTx,
+	source: string,
+	target: string,
+	allowArchived = true,
+): Promise<void> {
+	const actor = await executionActor(tx, source, ["ContextBrief", "ContextAsk"]);
+	await readAccess(tx, target, actor);
+	if (
+		!(
+			await rows(
+				tx,
+				sql`SELECT n.id FROM narrators n WHERE n.id = ${target} ${allowArchived ? sql`` : sql`AND n.status <> 'archived'`} AND NOT n.hidden_from_lists AND ${sql.raw(communicationAuthorityText("n"))} FOR SHARE`,
+			)
+		).length
+	)
+		deny();
+	await assertCommunicationReachablePg(tx, source, target);
 }
 export async function assertCommunicationSendAuthorizedPg(
 	tx: CommunicationPgTx,

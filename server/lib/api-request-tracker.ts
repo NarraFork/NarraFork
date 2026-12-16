@@ -18,6 +18,7 @@ export type ApiRequestKind =
 	| "narrator"
 	| "modeltrace"
 	| "compact"
+	| "context_brief"
 	| "context_ask"
 	| "fork_summary"
 	| "title"

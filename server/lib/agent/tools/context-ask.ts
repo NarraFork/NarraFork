@@ -1,132 +1,119 @@
 import { z } from "zod/v4";
 import type { ToolDefinition, ToolResult } from "../types";
 
-const CONTEXT_ASK_MAX_QUESTIONS = 8;
-const CONTEXT_ASK_MAX_QUESTION_CHARS = 2_000;
-const CONTEXT_ASK_MAX_TOTAL_QUESTION_CHARS = 8_000;
+const CONTEXT_BRIEF_MAX_QUESTIONS = 8;
+const CONTEXT_BRIEF_MAX_QUESTION_CHARS = 2_000;
+const CONTEXT_BRIEF_MAX_TOTAL_QUESTION_CHARS = 8_000;
 
-function formatSourceWarning(locale: string, hasMore: boolean): string {
-	if (locale === "zh-CN") {
-		return hasMore
-			? "注意：目标历史超过 ContextAsk 的安全读取上限，较早的消息未纳入本次回答。"
-			: "注意：目标上下文中的部分超长消息或工具输入/输出已按安全上限截断。";
-	}
-	return hasMore
-		? "Note: the target history exceeded ContextAsk's safety limit, so older messages were not included."
-		: "Note: some oversized messages or tool inputs/outputs were truncated at ContextAsk safety limits.";
-}
-
-export const contextAskTool: ToolDefinition = {
-	name: "ContextAsk",
+export const contextBriefTool: ToolDefinition = {
+	name: "ContextBrief",
 	description:
-		"Ask the configured summary model one or more targeted questions about an accessible " +
-		"subagent's persisted context. Primary narrators may query their child subagents; subagents " +
-		"may query siblings in the same team. This is read-only: it does not Send a message, wake, " +
-		"interrupt, or otherwise modify the target's context. Use ContextAsk when you only need " +
-		"information already present in another subagent's context; use Send only to deliver new " +
-		"information, requirements, or corrections. Messages still queued for the target are not " +
-		"in its context yet, so ContextAsk cannot confirm whether a Send was received. Omit questions to request a focused status summary. " +
-		"Independent lookups against different subagents can be issued as consecutive calls in the " +
-		"same turn — they run in parallel.",
+		"Request a non-blocking, read-only context brief about an accessible session's persisted context " +
+		"(primary narrators may brief child subagents; subagents may brief their parent/main narrator via " +
+		'"parent" or "main", siblings in the same team, or their own helpers). ' +
+		"Prefers reusing the target session's primary model prompt cache when available and falls back " +
+		"automatically to the configured summary model. " +
+		"This is strictly one-way and read-only: it does NOT Send a message, wake, interrupt, or modify " +
+		"the target's context. Use ContextBrief when you only need information already present in another " +
+		"session's context; use Send only to deliver new information, requirements, or corrections. " +
+		"Runs asynchronously in the background and delivers the brief to your mailbox — end your turn or " +
+		"continue independent work without polling. Omit questions for a focused status brief.",
 	parameters: z.object({
 		id: z
 			.string()
 			.trim()
 			.min(1)
 			.max(256)
-			.describe("Target subagent ID, task alias, title, or unique ID prefix."),
+			.describe(
+				'Target session ID, task alias, title, unique ID prefix, or "parent"/"main" (for subagents briefing their parent/primary narrator).',
+			),
 		questions: z
-			.array(z.string().trim().min(1).max(CONTEXT_ASK_MAX_QUESTION_CHARS))
-			.max(CONTEXT_ASK_MAX_QUESTIONS)
+			.array(z.string().trim().min(1).max(CONTEXT_BRIEF_MAX_QUESTION_CHARS))
+			.max(CONTEXT_BRIEF_MAX_QUESTIONS)
 			.optional()
 			.describe(
-				"Questions to answer from the target's persisted context, in order. Omit or pass an empty array for a focused status summary.",
+				"Questions to answer from the target's persisted context, in order. Omit or pass an empty array for a focused status brief.",
+			),
+		mode: z
+			.enum(["auto", "primary_cached", "summary_model"])
+			.optional()
+			.describe(
+				'Optional execution mode: "auto" (default: reuse target primary model cache with automatic summary-model fallback), "primary_cached", or "summary_model".',
 			),
 	}),
 	async execute(args, ctx): Promise<ToolResult> {
-		const raw = args as { id?: string; questions?: string[] };
+		const raw = args as {
+			id?: string;
+			questions?: string[];
+			mode?: "auto" | "primary_cached" | "summary_model";
+		};
 		const id = raw.id?.trim();
-		if (!id) return { output: "ContextAsk error: id is required.", isError: true };
+		if (!id) return { output: "ContextBrief error: id is required.", isError: true };
 
 		const questions = (raw.questions ?? []).map((question) => question.trim()).filter(Boolean);
-		if (questions.length > CONTEXT_ASK_MAX_QUESTIONS) {
+		if (questions.length > CONTEXT_BRIEF_MAX_QUESTIONS) {
 			return {
-				output: `ContextAsk error: at most ${CONTEXT_ASK_MAX_QUESTIONS} questions are allowed.`,
+				output: `ContextBrief error: at most ${CONTEXT_BRIEF_MAX_QUESTIONS} questions are allowed.`,
 				isError: true,
 			};
 		}
-		if (questions.some((question) => question.length > CONTEXT_ASK_MAX_QUESTION_CHARS)) {
+		if (questions.some((question) => question.length > CONTEXT_BRIEF_MAX_QUESTION_CHARS)) {
 			return {
-				output: `ContextAsk error: each question must be at most ${CONTEXT_ASK_MAX_QUESTION_CHARS} characters.`,
+				output: `ContextBrief error: each question must be at most ${CONTEXT_BRIEF_MAX_QUESTION_CHARS} characters.`,
 				isError: true,
 			};
 		}
 		const totalQuestionChars = questions.reduce((sum, question) => sum + question.length, 0);
-		if (totalQuestionChars > CONTEXT_ASK_MAX_TOTAL_QUESTION_CHARS) {
+		if (totalQuestionChars > CONTEXT_BRIEF_MAX_TOTAL_QUESTION_CHARS) {
 			return {
-				output: `ContextAsk error: questions may contain at most ${CONTEXT_ASK_MAX_TOTAL_QUESTION_CHARS} characters in total.`,
+				output: `ContextBrief error: questions may contain at most ${CONTEXT_BRIEF_MAX_TOTAL_QUESTION_CHARS} characters in total.`,
 				isError: true,
 			};
 		}
 
 		try {
-			const { resolveSubagentTargets } = await import("@server/services/agent-communication");
-			const targets = await resolveSubagentTargets({
+			const { resolveContextBriefTarget } = await import("@server/services/agent-communication");
+			const target = await resolveContextBriefTarget({
 				callerNarratorId: ctx.narratorId,
 				id,
-				historical: true,
 			});
-			if (targets.length !== 1) {
-				throw new Error("ContextAsk requires exactly one accessible subagent target");
-			}
-			const target = targets[0];
+			const { agentLabelFromNarrator } = await import("@server/services/subagent-label");
+			const targetLabel =
+				target.title?.trim() ||
+				agentLabelFromNarrator(target, ctx.parentNarratorId ?? ctx.narratorId);
 			const { contextAskService } = await import("@server/services/context-ask-service");
-			// Reuse the tool_output channel to stream a live character counter.
-			// The executor wires ctx.emitOutput (throttled) for every tool; we
-			// send the raw cumulative count and let the UI render the label.
-			const emitOutput = ctx.emitOutput;
-			const result = await contextAskService.ask({
+			const started = await contextAskService.startAsync({
 				callerNarratorId: ctx.narratorId,
-				targetNarratorId: target.id,
+				target: { id: target.id, title: target.title, status: target.status },
+				targetLabel,
 				questions,
 				locale: ctx.locale,
 				userId: ctx.userId,
-				signal: ctx.signal,
-				...(emitOutput
-					? { onProgress: (totalOutputChars: number) => emitOutput(String(totalOutputChars)) }
-					: {}),
+				toolUseId: ctx.currentToolUseId,
+				mode: raw.mode,
 			});
-			const { agentLabelFromNarrator } = await import("@server/services/subagent-label");
-			// `target` is the resolved narrator row, so the alias fallback is free.
-			const targetLabel =
-				result.target.title?.trim() ||
-				agentLabelFromNarrator(target, ctx.parentNarratorId ?? ctx.narratorId);
-			const heading =
-				ctx.locale === "zh-CN"
-					? `ContextAsk（${targetLabel}）结果：`
-					: `ContextAsk result for ${targetLabel}:`;
-			const warning = result.sourceTruncated
-				? `\n\n${formatSourceWarning(ctx.locale, result.hasMore)}`
-				: "";
+			const isZh = ctx.locale === "zh-CN";
+			const output = isZh
+				? `已启动对 ${targetLabel} 的 ContextBrief 后台简报任务（任务 ${JSON.stringify(started.alias)}）。你可以继续无依赖的工作，或结束本轮等待收件箱结果。如需取消，可调用 Stop({ type: "bash", id: ${JSON.stringify(started.alias)} })。`
+				: `ContextBrief started for ${targetLabel} (task ${JSON.stringify(started.alias)}). End your turn or continue independent work. Results arrive in the mailbox. Stop({ type: "bash", id: ${JSON.stringify(started.alias)} }) cancels it.`;
 			return {
-				output: `${heading}\n\n${result.answer}${warning}`,
-				title: `ContextAsk: ${targetLabel}`,
+				output,
+				title: `ContextBrief: ${targetLabel}`,
 				metadata: {
-					kind: "context_ask",
-					target: result.target,
-					questions: result.questions,
-					messageCount: result.messageCount,
-					hasMore: result.hasMore,
-					sourceBytes: result.sourceBytes,
-					sourceTruncated: result.sourceTruncated,
-					toolCallsTruncated: result.toolCallsTruncated,
-					chunkCount: result.chunkCount,
-					contextPercent: result.contextPercent,
+					kind: "context_brief",
+					status: started.status,
+					taskId: started.taskId,
+					taskAlias: started.alias,
+					target: started.target,
+					questions: started.questions,
 				},
 			};
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
-			return { output: `ContextAsk error: ${message}`, isError: true };
+			return { output: `ContextBrief error: ${message}`, isError: true };
 		}
 	},
 };
+
+/** Backward-compatible alias for tests and internal imports referencing the previous tool name. */
+export const contextAskTool: ToolDefinition = contextBriefTool;

@@ -1,8 +1,18 @@
 import type { Database } from "bun:sqlite";
+import { TOOL_OUTPUT_CLEARED_BACKFILL_SQL } from "@shared/narrator-blocks/retention";
 import { SQL } from "drizzle-orm";
 import { getTableConfig } from "drizzle-orm/sqlite-core";
 import { logger } from "../lib/logger";
 import * as schema from "./schema";
+
+/**
+ * Data a column's own migration derives for rows that predate it. When this module adds the
+ * column instead (diverged migration history), the same statement must run once, right after
+ * the column appears, or old rows keep the default and read wrong.
+ */
+const BACKFILL_ON_ADD: Readonly<Record<string, string>> = {
+	"narrator_tool_calls.output_cleared": TOOL_OUTPUT_CLEARED_BACKFILL_SQL,
+};
 
 /**
  * Ensure all columns defined in the Drizzle schema exist in the actual database.
@@ -64,6 +74,25 @@ export function ensureColumns(sqlite: Database): void {
 					table: tableName,
 					column: col.name,
 				});
+				const backfill = BACKFILL_ON_ADD[`${tableName}.${col.name}`];
+				if (backfill) {
+					// Non-fatal like the rest of this pass: a failed backfill only leaves old cleared
+					// rows reading as uncleared (their marker output is shown as is).
+					try {
+						const result = sqlite.run(backfill);
+						logger.info("Backfilled added column", {
+							table: tableName,
+							column: col.name,
+							rows: result.changes,
+						});
+					} catch (error) {
+						logger.error("Failed to backfill added column", {
+							table: tableName,
+							column: col.name,
+							error: String(error),
+						});
+					}
+				}
 			} catch (err) {
 				// "duplicate column name" means it was added concurrently — safe to ignore
 				if (String(err).includes("duplicate column")) continue;

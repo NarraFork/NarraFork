@@ -83,7 +83,7 @@ export const sendTool: ToolDefinition = {
 	description:
 		"Send an ordinary asynchronous message to reachable sessions. You can mix parent and sibling targets, group members and explicitly connected peers. Use a full narrator ID for ambiguous aliases. Connections are not transitive and do not grant control or history access. " +
 		"Messages are queued at a safe input boundary; they do not start a second parent loop or guarantee immediate reading. A new direct message wakes an eligible stopped subagent. Duplicate receipts do not wake it again. Each target is accepted independently after whole-call authorization. " +
-		"Use task to assign work and resolve to send its one completion receipt. A recipient reports its own results explicitly via Send; do not expect a child's final answer to be forwarded. Send only actionable messages, not progress checks or acknowledgements. Use show_to_user: true to display a finding or decision in full. Use ContextAsk for a read-only question about an accessible session's existing context. Send never waits for a reply. Agent messages have a 256 KiB UTF-8 body limit.",
+		"Use task to assign work and resolve to send its one completion receipt. A recipient reports its own results explicitly via Send; do not expect a child's final answer to be forwarded. Send only actionable messages, not progress checks or acknowledgements. Use show_to_user: true to display a finding or decision in full. Use ContextBrief for a read-only, non-blocking context brief about an accessible session's existing context. Send never waits for a reply. Agent messages have a 256 KiB UTF-8 body limit.",
 	parameters: z.object({
 		id: z
 			.string()

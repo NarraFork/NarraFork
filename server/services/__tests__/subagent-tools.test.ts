@@ -5,6 +5,7 @@ import { type BuiltinSubagentType, getSubagentPrompt } from "@server/lib/prompts
 import { settings } from "@server/lib/settings";
 import type { Locale } from "@shared/i18n-locales";
 import { z } from "zod";
+import { resolveRuntimePolicy } from "../agent-runtime/policy";
 import type { CustomSubagentDef } from "../custom-subagent-service";
 import { isMcpToolAllowedForNarrator, resolveToolFilter } from "../subagent-tools";
 
@@ -32,7 +33,7 @@ function makeMcpTool(serverId: string, toolName: string): ToolDefinition {
 
 const readTool = makeTool("Read");
 const grepTool = makeTool("Grep");
-const contextAskTool = makeTool("ContextAsk");
+const contextAskTool = makeTool("ContextBrief");
 const askUserQuestionTool = makeTool("AskUserQuestion");
 const mcpReadTool = makeMcpTool("configured", "read");
 const mcpWriteTool = makeMcpTool("configured", "write");
@@ -123,6 +124,11 @@ describe("resolveToolFilter", () => {
 		const filter = getFilter("search");
 		expect(filter(contextAskTool)).toBe(true);
 		expect(filter(makeTool("Write"))).toBe(false);
+	});
+
+	test("persisted subagent allowlists naming legacy ContextAsk still grant ContextBrief", () => {
+		const policy = resolveRuntimePolicy([{ version: 1, tools: ["Read", "ContextAsk"] }]);
+		expect(policy.tools.builtin).toEqual(["Read", "ContextBrief"]);
 	});
 
 	test("general subagents retain file write tools and include all non-denied MCP tools", () => {

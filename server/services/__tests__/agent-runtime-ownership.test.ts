@@ -1274,10 +1274,14 @@ describe("epoch CAS and legacy projections", () => {
 		const refresh = backgroundOccupancyStore.refreshNarrators.bind(backgroundOccupancyStore);
 		const removals = spyOn(backgroundOccupancyStore, "removeNarrators").mockImplementation(
 			(ids) => {
+				// Deleted means tombstoned (deleted_at set) or already purged.
 				for (const id of ids) {
-					expect(
-						db.select({ id: narrators.id }).from(narrators).where(eq(narrators.id, id)).get(),
-					).toBeUndefined();
+					const row = db
+						.select({ deletedAt: narrators.deletedAt })
+						.from(narrators)
+						.where(eq(narrators.id, id))
+						.get();
+					expect(row === undefined || row.deletedAt !== null).toBe(true);
 				}
 				expect(db.select({ id: backgroundTasks.id }).from(backgroundTasks).get()).toBeUndefined();
 				remove(ids);

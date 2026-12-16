@@ -2,13 +2,18 @@ import { compiledWorkerSpecifiers, connectCompiledWorker } from "../compiled-wor
 import { hotSafe } from "../hot-safe";
 import { logger } from "../logger";
 import { type PoolWorker, WorkerPool, type WorkerTaskContext } from "../worker-runtime/pool";
+import {
+	createFragmentEncoder,
+	type JsonTransform,
+	type RequestBodyEncoder,
+} from "./request-json-fragments";
 import type { JsonPacketPart } from "./request-json-worker";
+
+export type { RequestBodyEncoder } from "./request-json-fragments";
 
 // These are scheduling/IPC budgets, never limits on the total request size.
 const PACKET_CHARS = 64 * 1024;
 const PACKET_PARTS = 512;
-const SMALL_CHARS = 32 * 1024;
-const SMALL_NODES = 256;
 function createPacketPool() {
 	return new WorkerPool<JsonPacketPart[], string>({
 		concurrency: 1,
@@ -145,36 +150,15 @@ function escapePacket(
 	return packetOwner.pool.run(parts, { signal, bytes, deadlineAt: Infinity });
 }
 
-/** Bounded inspection, without first serializing or copying a large request. */
-function isSmall(value: unknown): boolean {
-	let nodes = 0;
-	let chars = 0;
-	const seen = new Set<object>();
-	const visit = (item: unknown): boolean => {
-		if (++nodes > SMALL_NODES) return false;
-		if (typeof item === "string") {
-			chars += item.length;
-			return chars <= SMALL_CHARS;
-		}
-		if (!item || typeof item !== "object") return true;
-		if (seen.has(item) || typeof (item as { toJSON?: unknown }).toJSON === "function") return false;
-		seen.add(item);
-		for (const key in item) {
-			if (!Object.hasOwn(item, key)) continue;
-			chars += key.length;
-			if (chars > SMALL_CHARS || !visit((item as Record<string, unknown>)[key])) return false;
-		}
-		seen.delete(item);
-		return true;
-	};
-	return visit(value);
-}
-
-/** Only the walker runs on the event loop; large strings are escaped in bounded worker packets. */
+/**
+ * For single values above the native fragment budgets (inline media, huge tool
+ * results or schemas): only this walker runs on the event loop, and large strings are
+ * escaped in bounded worker packets. Its bytes equal JSON.stringify's.
+ */
 async function stringifyLarge(
 	value: unknown,
-	signal?: AbortSignal,
-	transform?: (value: unknown) => unknown,
+	signal: AbortSignal | undefined,
+	transform: JsonTransform | undefined,
 ): Promise<string> {
 	const output: string[] = [];
 	let packet: JsonPacketPart[] = [];
@@ -265,55 +249,28 @@ async function stringifyLarge(
 }
 
 /**
- * One encoder per built request, reused only for strip-and-retry. Nested fields must
- * not mutate during those retries; replacing/deleting a root field is supported.
- * Large tools/history fragments are reused without another traversal/serialization.
+ * One encoder per built request (see createFragmentEncoder): native stringify per
+ * root field and array element, the walker above only for single values too large to
+ * stringify at once, fragments reused for strip-and-retry and re-dispatch, and
+ * tape-validated fragments reused across requests.
  */
-export function createRequestBodyEncoder(transform?: (value: unknown) => unknown) {
-	assertOpen();
-	// The optional transform is shallow and pure: apply it during bounded traversal,
-	// without first cloning the whole body. Native stringify is only used on small values.
-	const replacer = transform ? (_key: string, value: unknown) => transform(value) : undefined;
-	const fragments = new Map<string, { value: unknown; text: string }>();
-	let large = false;
-	return async (body: Record<string, unknown>, signal?: AbortSignal): Promise<string> => {
-		assertOpen();
-		signal?.throwIfAborted();
-		if (!large && isSmall(body)) return JSON.stringify(body, replacer);
-		large = true;
-		const started = performance.now();
-		const parts: string[] = [];
-		for (const key of Object.keys(body)) {
-			const value = body[key];
-			if (value === undefined || typeof value === "function" || typeof value === "symbol") continue;
-			let fragment = fragments.get(key);
-			if (!fragment || fragment.value !== value) {
-				fragment = {
-					value,
-					text: isSmall(value)
-						? JSON.stringify(value, replacer)
-						: await stringifyLarge(value, signal, transform),
-				};
-				fragments.set(key, fragment);
-			}
-			parts.push(`${JSON.stringify(key)}:${fragment.text}`);
-		}
-		signal?.throwIfAborted();
-		assertOpen();
-		const text = `{${parts.join(",")}}`;
-		const elapsedMs = performance.now() - started;
-		if (elapsedMs > 100) {
+export function createRequestBodyEncoder(transform?: JsonTransform): RequestBodyEncoder {
+	return createFragmentEncoder({
+		large: stringifyLarge,
+		transform,
+		assertOpen,
+		onEncoded: (elapsedMs, characters) => {
+			if (elapsedMs <= 100) return;
 			try {
 				logger.debug("Large provider request encoded", {
 					elapsedMs: Math.round(elapsedMs),
-					characters: text.length,
+					characters,
 				});
 			} catch {
 				// Encoding has completed; an observational sink cannot replace its result.
 			}
-		}
-		return text;
-	};
+		},
+	});
 }
 
 export async function stringifyRequestBody(

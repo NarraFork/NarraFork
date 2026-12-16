@@ -38,7 +38,7 @@ keywords:
   - 收件箱
   - 排队消息
 status: draft
-verified_at: bfb98e4e0f19a78da8783b49c444eae13e857448
+verified_at: 15ac8734e99e0dcdc8020dcc8510e4ae7b414d06
 ---
 # 收件箱与唤醒
 

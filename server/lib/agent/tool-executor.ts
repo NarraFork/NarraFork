@@ -971,7 +971,11 @@ async function executeToolUntraced(
 
 		if (!tool) {
 			return {
-				output: `Unknown tool: ${tu.name}`,
+				// An MCP tool vanishes from the registry while its server is disconnected; after a
+				// restart it is usually back within moments.
+				output: tu.name.startsWith("mcp__")
+					? `Unknown tool: ${tu.name} (its MCP server is not connected right now; it may still be reconnecting, so retry shortly)`
+					: `Unknown tool: ${tu.name}`,
 				isError: true,
 				durationMs: 0,
 			};

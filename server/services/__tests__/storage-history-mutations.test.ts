@@ -578,10 +578,11 @@ describe("atomic storage history retention", () => {
 		expect((await clear(id, true)).cleared).toBe(true);
 		const call = sqlite
 			.query(
-				"SELECT tool_name AS name, status, input_json AS input, output_json AS output FROM narrator_tool_calls WHERE id = ?",
+				"SELECT tool_name AS name, status, input_json AS input, output_json AS output, output_cleared AS flagged FROM narrator_tool_calls WHERE id = ?",
 			)
-			.get(id) as { name: string; status: string; input: null; output: string };
-		expect(call).toMatchObject({ name: "Bash", status: "success", input: null });
+			.get(id) as { name: string; status: string; input: null; output: string; flagged: number };
+		// The marker and its flag land in one statement; readers trust the flag alone.
+		expect(call).toMatchObject({ name: "Bash", status: "success", input: null, flagged: 1 });
 		expect(JSON.parse(call.output)).toEqual(clearedToolOutput(AT));
 		expect(JSON.stringify(content(messageId))).not.toContain("private-command");
 		const envelope = decodeLegacyContent({
