@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import type { ExecutionBackend } from "../lib/agent/execution/backend";
-import { localBackend, setRemoteBackendResolver } from "../lib/agent/execution/registry";
+import { localBackend, setExecutorBackendResolver } from "../lib/agent/execution/registry";
 import { AppError } from "../lib/errors";
 import { generateId } from "../lib/id";
 import { captureWorkerRejection } from "./__tests__/narrator-worker-fixture";
@@ -83,7 +83,7 @@ beforeEach(async () => {
 afterEach(async () => {
 	interceptRead = undefined;
 	activeNarrators.delete(narratorId);
-	setRemoteBackendResolver(null);
+	setExecutorBackendResolver(null);
 	await rm(root, { recursive: true, force: true });
 });
 afterAll(() => {
@@ -447,7 +447,7 @@ test("remote targets retain live ordinary discovery and device authorization", a
 			return { state: "ready", rootPath: repo, repositoryPath: join(repo, ".git") };
 		},
 	} as unknown as ExecutionBackend;
-	setRemoteBackendResolver(() => remote);
+	setExecutorBackendResolver(() => remote);
 	const ordinary = await authorize("read", false);
 	expect(ordinary.workspace.state).toBe("ready");
 	expect(probes).toBe(1);
@@ -496,7 +496,7 @@ test("remote ChangeLists report unsupported while ordinary authorization stays a
 			return { state: "ready", rootPath: repo, repositoryPath: join(repo, ".git") };
 		},
 	} as unknown as ExecutionBackend;
-	setRemoteBackendResolver(() => remote);
+	setExecutorBackendResolver(() => remote);
 	expect((await authorize("read", false)).workspace.state).toBe("ready");
 	expect((await authorize()).workspace.state).toBe("ready");
 	expect((await authorize("write")).workspace.capabilities.write).toBe(true);

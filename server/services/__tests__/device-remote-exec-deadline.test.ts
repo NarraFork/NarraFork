@@ -4,10 +4,10 @@ import { settings } from "../../lib/settings";
 import type { SendRpcOptions } from "../device-connection-service";
 import * as deviceConnections from "../device-connection-service";
 import {
+	ExecutorBackend,
 	REMOTE_EXEC_DEADLINE_GRACE_MS,
-	RemoteBackend,
 	remoteExecDeadlineMs,
-} from "../device-remote-backend";
+} from "../executor-backend";
 
 const DEVICE = "dev-exec-deadline";
 const MAX_TIMER_MS = 2_147_483_647;
@@ -97,8 +97,8 @@ describe("remoteExecDeadlineMs", () => {
 	});
 });
 
-describe("RemoteBackend exec.start deadlines", () => {
-	const backend = () => new RemoteBackend(DEVICE, { connectionGeneration: 1 });
+describe("ExecutorBackend exec.start deadlines", () => {
+	const backend = () => new ExecutorBackend(DEVICE, { connectionGeneration: 1 });
 
 	test("a foreground command's timeout reaches the executor and the RPC deadline", async () => {
 		const handle = await backend().execCommand({ ...base, timeoutMs: 200_000 });

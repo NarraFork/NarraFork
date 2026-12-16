@@ -3,7 +3,7 @@
  *
  * Owns the live WebSocket sessions to remote executor devices and the RPC
  * request/response correlation on top of them. Exposes `sendRpc` (used by
- * RemoteBackend) and registers a RemoteBackend resolver with the execution
+ * ExecutorBackend) and registers a ExecutorBackend resolver with the execution
  * registry so tools can route to online devices.
  *
  * Pinned to globalThis via hotSafe so hot reloads don't orphan live sockets.
@@ -21,7 +21,7 @@ import {
 	isValidDeviceAuthNonce,
 	verifyDeviceAuthProof,
 } from "../lib/agent/execution/device-auth";
-import { setRemoteBackendResolver } from "../lib/agent/execution/registry";
+import { setExecutorBackendResolver } from "../lib/agent/execution/registry";
 import type {
 	DeviceAuthInitFrame,
 	DeviceAuthProofFrame,
@@ -45,13 +45,13 @@ import {
 } from "../lib/local-executor/endpoint";
 import { logger } from "../lib/logger";
 import { settings } from "../lib/settings";
-import { createRemoteBackend } from "./device-remote-backend";
 import {
 	deviceHasFeature,
 	isDeviceAuthorized,
 	type RemoteDeviceRow,
 	verifyDeviceToken,
 } from "./device-service";
+import { createExecutorBackend, type ExecutorBackend } from "./executor-backend";
 import { resolveOAuthDeviceRuntimeAuthorization } from "./oauth-device-runtime-policy";
 
 export interface DeviceWSData {
@@ -178,7 +178,7 @@ export function hasDeviceProtocolFeature(deviceId: string, feature: string): boo
 	return deviceHasFeature(connections.get(deviceId)?.hello?.capabilities, feature);
 }
 
-/** Current authenticated transport generation, used to bind RemoteBackend instances. */
+/** Current authenticated transport generation, used to bind ExecutorBackend instances. */
 export function getDeviceConnectionGeneration(deviceId: string): number | null {
 	const conn = connections.get(deviceId);
 	return conn ? ensureConnectionGeneration(conn) : null;
@@ -1903,52 +1903,58 @@ export async function reconcileDirectDials(): Promise<void> {
 
 // ── Startup wiring ─────────────────────────────────────────────────────────────
 
+/**
+ * The executor backend for a connected endpoint, or null when it is not connected.
+ * Feeds the handshake platform, default cwd and capability declaration into the
+ * backend so tools can resolve paths on the executor's machine without treating a
+ * legacy executor's lexical path as canonical.
+ */
+export function executorBackendFor(endpointId: string): ExecutorBackend | null {
+	const conn = connections.get(endpointId);
+	if (!conn) return null;
+	const hello = conn.hello;
+	const platform = hello
+		? {
+				os: hello.platform.os,
+				arch: hello.platform.arch,
+				shellPath: hello.platform.shellPath,
+				shellType: hello.platform.shellType,
+				shellLoginWrap: hello.platform.shellLoginWrap,
+			}
+		: undefined;
+	const supportsFsStatResolvedPath = hello
+		? deviceHasFeature(hello.capabilities, FS_STAT_RESOLVED_PATH_FEATURE)
+		: undefined;
+	const supportsFsReadAtomicResolvedPath = hello
+		? deviceHasFeature(hello.capabilities, FS_READ_ATOMIC_RESOLVED_PATH_FEATURE)
+		: undefined;
+	const supportsFsWriteAtomicResolvedPath = hello
+		? deviceHasFeature(hello.capabilities, FS_WRITE_ATOMIC_RESOLVED_PATH_FEATURE)
+		: undefined;
+	return createExecutorBackend(endpointId, {
+		connectionGeneration: ensureConnectionGeneration(conn),
+		platform,
+		defaultCwd: hello?.defaultCwd ?? null,
+		supportsFsStatResolvedPath,
+		supportsFsReadAtomicResolvedPath,
+		supportsFsWriteAtomicResolvedPath,
+	});
+}
+
 let initialized = false;
 
 /**
- * Register the RemoteBackend resolver + lifecycle listeners. Called once during
+ * Register the device executor backend resolver + lifecycle listeners. Called once during
  * server startup. On boot, all devices are marked offline until they reconnect.
  */
 export function initDeviceConnectionService(): void {
 	if (initialized) return;
 	initialized = true;
 
-	setRemoteBackendResolver((deviceId) => {
-		// The local executor serves sessions only; agent tools never route to it.
-		if (isLocalExecutorEndpoint(deviceId)) return null;
-		const conn = connections.get(deviceId);
-		if (!conn) return null;
-		// Feed the handshake platform + default cwd + capability declaration into the
-		// backend so tools can resolve paths on the remote machine without treating a
-		// legacy executor's lexical path as canonical.
-		const hello = conn.hello;
-		const platform = hello
-			? {
-					os: hello.platform.os,
-					arch: hello.platform.arch,
-					shellPath: hello.platform.shellPath,
-					shellType: hello.platform.shellType,
-					shellLoginWrap: hello.platform.shellLoginWrap,
-				}
-			: undefined;
-		const supportsFsStatResolvedPath = hello
-			? deviceHasFeature(hello.capabilities, FS_STAT_RESOLVED_PATH_FEATURE)
-			: undefined;
-		const supportsFsReadAtomicResolvedPath = hello
-			? deviceHasFeature(hello.capabilities, FS_READ_ATOMIC_RESOLVED_PATH_FEATURE)
-			: undefined;
-		const supportsFsWriteAtomicResolvedPath = hello
-			? deviceHasFeature(hello.capabilities, FS_WRITE_ATOMIC_RESOLVED_PATH_FEATURE)
-			: undefined;
-		return createRemoteBackend(deviceId, {
-			connectionGeneration: ensureConnectionGeneration(conn),
-			platform,
-			defaultCwd: hello?.defaultCwd ?? null,
-			supportsFsStatResolvedPath,
-			supportsFsReadAtomicResolvedPath,
-			supportsFsWriteAtomicResolvedPath,
-		});
-	});
+	// The local executor serves sessions only; agent tools never route to it.
+	setExecutorBackendResolver((deviceId) =>
+		isLocalExecutorEndpoint(deviceId) ? null : executorBackendFor(deviceId),
+	);
 
 	eventBus.on("device:revoked", ({ deviceId }) => disconnectDevice(deviceId, "device revoked"));
 	eventBus.on("device:token-rotated", ({ deviceId }) =>

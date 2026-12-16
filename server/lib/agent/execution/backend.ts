@@ -356,7 +356,7 @@ export interface GitDiffParams {
 
 /**
  * The execution backend contract. `LocalBackend` runs on the server;
- * `RemoteBackend` forwards each call to a remote executor via RPC.
+ * `ExecutorBackend` forwards each call to a remote executor via RPC.
  */
 export interface ExecutionBackend {
 	/** Feature-negotiated structured remote Git; absent on local/legacy backends. */

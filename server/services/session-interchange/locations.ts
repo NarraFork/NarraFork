@@ -46,7 +46,7 @@ let devicePortOverride: DevicePortFactory | null = null;
 
 /**
  * Replace how device ports are built, for tests that exercise routes without a live
- * executor connection (the same seam as `setRemoteBackendResolver`). Pass null to
+ * executor connection (the same seam as `setExecutorBackendResolver`). Pass null to
  * restore the real connection layer.
  */
 export function setSessionDevicePortFactory(factory: DevicePortFactory | null): void {

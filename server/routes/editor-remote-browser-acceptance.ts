@@ -5,7 +5,7 @@ import type { Page } from "puppeteer-core";
 import type {} from "../../scripts/smoke-editor-real-io-fixture";
 import { MAX_FILE_REFERENCE_SOURCE_BYTES } from "../../shared/file-reference";
 import * as connection from "../services/device-connection-service";
-import { RemoteBackend } from "../services/device-remote-backend";
+import { ExecutorBackend } from "../services/executor-backend";
 import { createFileReferenceService } from "../services/file-reference-service";
 
 declare global {
@@ -20,7 +20,7 @@ declare global {
 	}
 }
 
-/** Real service + RemoteBackend request/base64 handling; controlled RPC transport, not a user device. */
+/** Real service + ExecutorBackend request/base64 handling; controlled RPC transport, not a user device. */
 export function remoteEditorFixture(input: {
 	path: string;
 	cwd: string;
@@ -72,7 +72,7 @@ export function remoteEditorFixture(input: {
 		}
 		throw new Error(`Unexpected editor RPC: ${method}`);
 	});
-	const backend = new RemoteBackend(deviceId, {
+	const backend = new ExecutorBackend(deviceId, {
 		connectionGeneration: 7,
 		defaultCwd: input.cwd,
 		platform: { os: "linux", arch: "x64" },
@@ -257,7 +257,7 @@ export function remoteEditorFixture(input: {
 				JSON.stringify({
 					remoteCwd: input.cwd,
 					remotePath: input.path,
-					backend: "RemoteBackend",
+					backend: "ExecutorBackend",
 					readOnly: true,
 					saveControl: "absent (read-only)",
 					hostFallback: false,

@@ -12,7 +12,7 @@ import { settings } from "../../lib/settings";
 import { backgroundTaskService } from "../background-task-service";
 import type { SendRpcOptions } from "../device-connection-service";
 import * as deviceConnections from "../device-connection-service";
-import { RemoteBackend } from "../device-remote-backend";
+import { ExecutorBackend } from "../executor-backend";
 import { backgroundSessionId } from "../remote-session-exec";
 
 const PARENT = "parent-bg-session";
@@ -357,7 +357,7 @@ describe("local background Bash in sessions of the local executor", () => {
 
 describe("remote background Bash on durable executor sessions", () => {
 	test("the session is bound to the task before it is opened, with the task's deadline", async () => {
-		const backend = new RemoteBackend(DEVICE, { connectionGeneration: 1 });
+		const backend = new ExecutorBackend(DEVICE, { connectionGeneration: 1 });
 		const bound: unknown[] = [];
 		const handle = await backend.execCommand({
 			command: "make build",
@@ -400,7 +400,7 @@ describe("remote background Bash on durable executor sessions", () => {
 
 	test("an executor without exec sessions keeps the request-bound exec.start", async () => {
 		features = ["session.durable.v1"];
-		const backend = new RemoteBackend(DEVICE, { connectionGeneration: 1 });
+		const backend = new ExecutorBackend(DEVICE, { connectionGeneration: 1 });
 		const handle = await backend.execCommand({
 			command: "true",
 			cwd: "/work",
