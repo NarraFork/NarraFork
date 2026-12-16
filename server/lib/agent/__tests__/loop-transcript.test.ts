@@ -11,7 +11,7 @@ import { AnthropicProvider } from "../anthropic-provider";
 import { GeminiInteractionsProvider } from "../gemini-interactions-provider";
 import { GeminiProvider } from "../gemini-provider";
 import { buildAdapterHistory, historyTail } from "../history-build";
-import { LoopTranscript } from "../loop-transcript";
+import { LoopTranscript, withGatedStep } from "../loop-transcript";
 import { OpenAIProvider } from "../openai-provider";
 import { projectHistory } from "../projection";
 import type { DbMessage, ProviderAdapter } from "../provider";
@@ -381,6 +381,49 @@ describe("loop transcript", () => {
 		expect(turns.at(-1)).toMatchObject({
 			results: [{ wireId: "shot", images: [{ mediaType: "image/png", base64: PNG }] }],
 		});
+	});
+
+	test("a gate reads the step that made its call, every call in it answered", async () => {
+		const transcript = new LoopTranscript();
+		transcript.appendInput("check the browser");
+		const request = transcript.withInput("");
+		const step = [
+			{ type: "text" as const, text: "Checking the prerequisites." },
+			...["done", "gated", "running"].map((id) => ({
+				type: "tool_use" as const,
+				toolUseId: id,
+				name: "Bash",
+				input: { command: `${id} command` },
+			})),
+		];
+		const rows = withGatedStep(
+			request,
+			step,
+			(id) => (id === "done" ? { output: "found it" } : undefined),
+			(id) => (id === "gated" ? "paused" : "pending"),
+		);
+		// The request's rows are kept as they were sent; the step only extends them.
+		expect(rows.slice(0, request.length)).toEqual(request);
+		expect(transcript.rows).toEqual(request);
+		const { turns } = await projectHistory(rows, TARGET);
+		expect(turns.map((turn) => turn.kind)).toEqual(["input", "assistant", "tool_results"]);
+		expect(JSON.stringify(turns[1])).toContain("gated command");
+		expect(turns.at(-1)).toMatchObject({
+			results: [
+				{ wireId: "done", text: "found it" },
+				{ wireId: "gated", text: "paused" },
+				{ wireId: "running", text: "pending" },
+			],
+		});
+		// A step with no call yet adds nothing.
+		expect(
+			withGatedStep(
+				request,
+				[step[0]],
+				() => undefined,
+				() => "x",
+			),
+		).toEqual(request);
 	});
 
 	test("the input is sent as written, without a sender marker", async () => {

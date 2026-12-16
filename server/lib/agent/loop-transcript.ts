@@ -207,3 +207,33 @@ export class LoopTranscript {
 		}
 	}
 }
+
+/**
+ * The rows a gate on one of a step's calls reads (a danger, plan or task reflection):
+ * the rows of the request that produced the step, then the step itself with every call
+ * in it settled. A loop writes its step only once the step's tools have run, so without
+ * this the reviewer would read a conversation in which the call it is asked about was
+ * never made, and could reasonably refuse a request it cannot trace.
+ *
+ * Calls that have a result carry it; the others carry `placeholder`, so every tool_use
+ * is answered and the reviewer's prompt can follow as the next input. The request still
+ * starts with the parent's bytes: the step only extends them.
+ */
+export function withGatedStep(
+	rows: readonly DbMessage[],
+	step: readonly ContentBlock[],
+	result: (toolUseId: string) => TranscriptToolResult | undefined,
+	placeholder: (toolUseId: string) => string,
+): DbMessage[] {
+	if (!step.some((block) => block.type === "tool_use")) return [...rows];
+	const transcript = new LoopTranscript(rows);
+	transcript.appendStep(step);
+	for (const block of step) {
+		if (block.type !== "tool_use") continue;
+		transcript.settleTool(
+			block.toolUseId,
+			result(block.toolUseId) ?? { output: placeholder(block.toolUseId) },
+		);
+	}
+	return transcript.rows;
+}
