@@ -19,7 +19,7 @@ import {
 } from "../db/schema";
 import type { ExecutionBackend } from "../lib/agent/execution/backend";
 import { targetPathSemantics } from "../lib/agent/execution/path-resolve";
-import { setRemoteBackendResolver } from "../lib/agent/execution/registry";
+import { setExecutorBackendResolver } from "../lib/agent/execution/registry";
 import {
 	executeTool as executeToolWithPermissions,
 	freezeToolExecutionTarget,
@@ -401,7 +401,7 @@ beforeEach(async () => {
 afterEach(async () => {
 	restoreHistory();
 	restorePolicy();
-	setRemoteBackendResolver(null);
+	setExecutorBackendResolver(null);
 	for (const narratorId of createdNarrators.splice(0)) {
 		await db.delete(narratorToolCalls).where(eq(narratorToolCalls.narratorId, narratorId));
 		await db.delete(narratorFileSnapshots).where(eq(narratorFileSnapshots.narratorId, narratorId));
@@ -1323,7 +1323,7 @@ describe("tool execution target persistence", () => {
 		// "Execution target for tool call ... is already frozen and cannot change after
 		// permission handling has begun."
 		//
-		// A remote RemoteBackend is rebuilt from the live handshake on every resolve
+		// A remote ExecutorBackend is rebuilt from the live handshake on every resolve
 		// (defaultCwd: hello?.defaultCwd ?? null), so a device that reconnects with a
 		// different default cwd makes the re-run resolve a different cwd/resolvedFilePath
 		// than the frozen ones. The row must therefore be back at "initializing" so this
@@ -1363,7 +1363,7 @@ describe("tool execution target persistence", () => {
 			undefined,
 			{ scope: "global", defaultCwd: "/remote/relocated" },
 		);
-		setRemoteBackendResolver((id) => (id === deviceId ? drifted.backend : null));
+		setExecutorBackendResolver((id) => (id === deviceId ? drifted.backend : null));
 
 		const config: AgentConfig = {
 			narratorId,
@@ -1453,7 +1453,7 @@ describe("tool execution target persistence", () => {
 			undefined,
 			{ scope: "global", defaultCwd: "/remote/relocated" },
 		);
-		setRemoteBackendResolver((id) => (id === deviceId ? drifted.backend : null));
+		setExecutorBackendResolver((id) => (id === deviceId ? drifted.backend : null));
 
 		const config: AgentConfig = {
 			narratorId,

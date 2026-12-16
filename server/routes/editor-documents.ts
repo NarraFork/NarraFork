@@ -25,7 +25,6 @@ import {
 	editorUploadChunkSchema,
 } from "../lib/validators/editor-documents";
 import type { AuthPrincipal } from "../middleware/auth";
-import { RemoteBackend } from "../services/device-remote-backend";
 import {
 	listLegacyArchive,
 	readLegacyArchiveEntry,
@@ -44,6 +43,7 @@ import {
 	editorResourceKey,
 } from "../services/editor-document-service";
 import { rejectEditorSymlinks } from "../services/editor-document-worker";
+import { ExecutorBackend } from "../services/executor-backend";
 import {
 	authorizeEditorOperationDevice,
 	authorizeEditorReferenceContext,
@@ -165,7 +165,7 @@ export function editorActorForSubject(
 					need,
 				);
 				const backend = context.backend;
-				if (!(backend instanceof RemoteBackend) || !backend.supportsEditorRawRead)
+				if (!(backend instanceof ExecutorBackend) || !backend.supportsEditorRawRead)
 					throw new AppError(
 						"Upgrade the executor: editor.raw-read.v1 is required; no host fallback is permitted",
 						422,
@@ -383,7 +383,7 @@ export function createEditorDocumentRoutes(
 				"read",
 			);
 			const backend = context.backend;
-			if (!(backend instanceof RemoteBackend))
+			if (!(backend instanceof ExecutorBackend))
 				throw new AppError("Execution device unavailable", 422, "EDITOR_PROVIDER_UNSUPPORTED");
 			if (!backend.supportsEditorRawRead) {
 				if (
