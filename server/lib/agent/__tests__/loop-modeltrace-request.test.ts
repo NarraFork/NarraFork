@@ -130,7 +130,12 @@ test("an anchor without persisted rows starts the following history at its begin
 
 test("an aside's borrowed prompt cache key reaches the request and its anchor", async () => {
 	for await (const _event of agentLoop(
-		{ ...config(), conversationId: "aside-session-id", promptCacheKey: "host-session-id" },
+		{
+			...config(),
+			conversationId: "aside-session-id",
+			promptCacheKey: "host-session-id",
+			stickySessionSeed: "host-narrator",
+		},
 		"aside question",
 		{ rows: [] },
 	)) {
@@ -139,6 +144,8 @@ test("an aside's borrowed prompt cache key reaches the request and its anchor", 
 	// The wire session stays the aside's own; only the cache routing key is borrowed.
 	expect(outbound?.conversationId).toBe("aside-session-id");
 	expect(outbound?.promptCacheKey).toBe("host-session-id");
+	expect(outbound?.stickySessionKey).toBe(id);
+	expect(outbound?.stickySessionSeed).toBe("host-narrator");
 	// A cached-prefix fork of the aside replays the same cache key.
 	expect(getModelTraceRequest(id)?.params.promptCacheKey).toBe("host-session-id");
 });
@@ -148,5 +155,6 @@ test("an ordinary narrator sends no separate prompt cache key", async () => {
 		// One request.
 	}
 	expect(outbound).not.toHaveProperty("promptCacheKey");
+	expect(outbound).not.toHaveProperty("stickySessionSeed");
 	expect(getModelTraceRequest(id)?.params).not.toHaveProperty("promptCacheKey");
 });

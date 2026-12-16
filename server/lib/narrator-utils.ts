@@ -205,6 +205,18 @@ export function askInPassingPromptCacheKey(source: {
 }
 
 /** Replace (or, with no key, remove) the prompt cache key a narrator's traits pin. */
+/**
+ * The sticky session an aside borrows its first credential from: its host narrator's. Credential
+ * pools remember which account served each narrator; an aside is a new narrator with no such
+ * entry, and an account other than the host's never saw the cached prefix it repeats.
+ */
+export function askInPassingStickySessionSeed(narrator: {
+	isAskInPassing?: boolean | null;
+	askInPassingGroupId?: string | null;
+}): string | undefined {
+	return narrator.isAskInPassing ? (narrator.askInPassingGroupId ?? undefined) : undefined;
+}
+
 export function withPromptCacheKeyTrait(
 	traits: string[],
 	key: string | null | undefined,

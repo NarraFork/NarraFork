@@ -59,6 +59,7 @@ import {
 	getDisabledToolSet,
 } from "../../lib/narrator-custom-traits";
 import {
+	askInPassingStickySessionSeed,
 	isBotNarrator,
 	isPlanModeTrait,
 	isTeamNarrator,
@@ -388,6 +389,8 @@ export const PASS_NARRATOR_COLUMNS = {
 	traits: true,
 	title: true,
 	parentNarratorId: true,
+	isAskInPassing: true,
+	askInPassingGroupId: true,
 	model: true,
 	reasoningEffort: true,
 	policySourceNarratorId: true,
@@ -2036,6 +2039,7 @@ export async function runAgentLoopUnlocked(
 				conversationId: active.conversationId,
 				// An ask-in-passing aside replays its host's prefix: route to the host's cache.
 				promptCacheKey: promptCacheKeyFromTraits(freshNarrator.traits),
+				stickySessionSeed: askInPassingStickySessionSeed(freshNarrator),
 				model: resolved.model,
 				provider: resolved.provider,
 				cwd: active.cwd,
