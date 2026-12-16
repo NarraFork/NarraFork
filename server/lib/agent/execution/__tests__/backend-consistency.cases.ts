@@ -17,7 +17,7 @@
  * Windows and in the user's POSIX shell elsewhere, so the cases pick by `shell`.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExecHandle, ExecutionBackend } from "../backend";
@@ -33,13 +33,14 @@ const COMMANDS = {
 	posix: {
 		outputAndExit: "echo consistency-out; echo consistency-err 1>&2; exit 3",
 		envAndCwd: 'echo "value=$NF_CONSISTENCY"; ls',
-		longRunning: "echo started; exec sleep 60",
+		// Writes survived.txt only if it outlives the kill.
+		longRunning: "echo started; sleep 2; echo survived > survived.txt",
 	},
 	powershell: {
 		outputAndExit:
 			"Write-Output consistency-out; [Console]::Error.WriteLine('consistency-err'); exit 3",
 		envAndCwd: 'Write-Output "value=$env:NF_CONSISTENCY"; Get-ChildItem -Name',
-		longRunning: "Write-Output started; Start-Sleep -Seconds 60",
+		longRunning: "Write-Output started; Start-Sleep -Seconds 2; Set-Content survived.txt survived",
 	},
 } as const;
 
@@ -294,6 +295,9 @@ export function describeBackendConsistency(
 					if ("code" in ended) expect(ended.code).not.toBe(0);
 					expect(handle.isExited()).toBe(true);
 					await handle.afterTerminalCommitted?.();
+					// The command itself must be gone, not just the caller's handle.
+					await Bun.sleep(3_000);
+					expect(existsSync(join(root, "survived.txt"))).toBe(false);
 				},
 				timeout,
 			);
