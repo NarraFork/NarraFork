@@ -51,7 +51,7 @@ keywords:
   - 渠道健康
   - relay-status
 status: draft
-verified_at: d190aad606e324ae0bd316519635b1e8bc4d67a0
+verified_at: a58f7f0c894d9f5a651529336afeee76f365b82e
 ---
 # 网关类提供商
 

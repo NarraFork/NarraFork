@@ -157,7 +157,7 @@ export class CodexProvider implements ProviderAdapter {
 	}
 
 	/** Get or acquire a valid credential context. */
-	private async getContext(sessionKey?: string): Promise<CallContext> {
+	private async getContext(sessionKey?: string, seedSessionKey?: string): Promise<CallContext> {
 		// Agent Identity assertions are time-stamped and must be rebuilt per request,
 		// so never reuse a cached context for them.
 		if (this.context?.token && this.context.credential.authMode !== "agent_identity") {
@@ -170,7 +170,7 @@ export class CodexProvider implements ProviderAdapter {
 				}
 			}
 		}
-		this.context = await this.manager.acquireContext(sessionKey);
+		this.context = await this.manager.acquireContext(sessionKey, seedSessionKey);
 		this.contextSessionKey = sessionKey;
 		return this.context;
 	}
@@ -515,7 +515,7 @@ export class CodexProvider implements ProviderAdapter {
 		let lastError: unknown;
 
 		while (attempt < maxAttempts) {
-			const ctx = await this.getContext(params.stickySessionKey);
+			const ctx = await this.getContext(params.stickySessionKey, params.stickySessionSeed);
 			this.refreshUsageOnUse(ctx.id);
 			const provider = this.createProvider(ctx);
 			const chatParams: ChatParams = {
@@ -594,7 +594,7 @@ export class CodexProvider implements ProviderAdapter {
 		}
 		const ctx = anchorCredential
 			? await this.manager.acquireDiagnosticContext(anchorCredential)
-			: await this.manager.acquireContext(params.stickySessionKey);
+			: await this.manager.acquireContext(params.stickySessionKey, params.stickySessionSeed);
 		const fork = params.diagnosticFork;
 		const validateBeforeDispatch = fork
 			? () => {
@@ -652,7 +652,7 @@ export class CodexProvider implements ProviderAdapter {
 		let lastError: unknown;
 
 		while (attempt < maxAttempts) {
-			const ctx = await this.getContext(params.stickySessionKey);
+			const ctx = await this.getContext(params.stickySessionKey, params.stickySessionSeed);
 			this.refreshUsageOnUse(ctx.id);
 			const provider = this.createProvider(ctx);
 			const chatParams: ChatParams = {

@@ -99,6 +99,7 @@ import { ModelHistoryPreparation } from "../lib/model-history-preparation";
 import { getBlockedSkills, getDisabledToolSet } from "../lib/narrator-custom-traits";
 import {
 	addTrait,
+	askInPassingStickySessionSeed,
 	isKnowledgeStewardNarrator,
 	isPlanModeTrait,
 	isSubagentVariant,
@@ -7101,6 +7102,7 @@ async function reExecuteDeniedToolCallUnlocked(
 					),
 					conversationId: active.conversationId,
 					promptCacheKey: promptCacheKeyFromTraits(narrator.traits),
+					stickySessionSeed: askInPassingStickySessionSeed(narrator),
 					beforeProviderRequest: async () => {
 						const { ensureConversationIdentityPersisted } = await import(
 							"./narrator-conversation-identity"

@@ -1048,6 +1048,8 @@ export interface AgentConfig {
 	conversationId: string;
 	/** Sent as the request's prompt cache key in place of `conversationId` (see ChatParams). */
 	promptCacheKey?: string;
+	/** See ChatParams.stickySessionSeed. */
+	stickySessionSeed?: string;
 	model: string;
 	provider: string;
 	cwd: string;
