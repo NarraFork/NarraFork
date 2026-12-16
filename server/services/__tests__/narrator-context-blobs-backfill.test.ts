@@ -124,3 +124,33 @@ test("a reset walks the table again for rows written with legacy values later", 
 	expect(side("imported")).toEqual({ prompt: "old archive prompt", usage: null });
 	await stopNarratorContextBlobsBackfill();
 });
+
+test("a side row split before the summary moved takes over its legacy summary", async () => {
+	narrator("split", null);
+	sqlite.run("UPDATE narrators SET context_summary = 'old summary' WHERE id = 'split'");
+	sqlite.run(
+		"INSERT INTO narrator_context_blobs (narrator_id, system_prompt) VALUES ('split', 'side prompt')",
+	);
+	// A side summary already written wins over a stale legacy one.
+	narrator("written", null);
+	sqlite.run("UPDATE narrators SET context_summary = 'stale' WHERE id = 'written'");
+	sqlite.run(
+		"INSERT INTO narrator_context_blobs (narrator_id, context_summary) VALUES ('written', 'current')",
+	);
+	narrator("unsplit", null);
+	sqlite.run("UPDATE narrators SET context_summary = 'only summary' WHERE id = 'unsplit'");
+	await runNarratorContextBlobsTick();
+	const summaries = (table: string, key: string) =>
+		sqlite.query(`SELECT ${key} AS id, context_summary AS s FROM ${table} ORDER BY ${key}`).all();
+	expect(summaries("narrator_context_blobs", "narrator_id")).toEqual([
+		{ id: "split", s: "old summary" },
+		{ id: "unsplit", s: "only summary" },
+		{ id: "written", s: "current" },
+	]);
+	expect(summaries("narrators", "id")).toEqual([
+		{ id: "split", s: null },
+		{ id: "unsplit", s: null },
+		{ id: "written", s: null },
+	]);
+	expect(side("split")).toEqual({ prompt: "side prompt", usage: null });
+});

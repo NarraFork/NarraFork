@@ -240,7 +240,9 @@ describe("exclusive revert blocks every service entry before writes", () => {
 
 test("admission root traversal and acquisition read only bounded identity metadata", async () => {
 	const largeText = "large narrator payload ".repeat(16_384);
-	db.update(narrators).set({ legacySystemPrompt: largeText, contextSummary: largeText }).run();
+	db.update(narrators)
+		.set({ legacySystemPrompt: largeText, legacyContextSummary: largeText })
+		.run();
 	const fullRow = spyOn(narratorService, "getById").mockImplementation(async () => {
 		throw new Error("Admission must not load a full narrator row");
 	});

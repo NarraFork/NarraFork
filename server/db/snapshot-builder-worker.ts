@@ -122,7 +122,7 @@ function dropDeletedSessions(out: Database): void {
 /**
  * Copy each side row (`narrator_context_blobs`) back into the archive's legacy `narrators`
  * columns, so an instance from before the split, which reads only those columns, still imports the
- * system prompt and context caches. Only the snapshot changes, never the live database. A narrator
+ * system prompt, context caches and compaction summary. Only the snapshot changes, never the live database. A narrator
  * with a side row takes its values as they are, NULL included; one without keeps its legacy
  * values. A current importer prefers the side row and clears the legacy columns later.
  */
@@ -147,6 +147,9 @@ function fillLegacyContextBlobColumns(out: Database): void {
 		!blobColumns.every((column) => narratorColumns.has(column) && sideColumns.has(column))
 	)
 		return;
+	// The summary moved later and reads as the side value, else the narrator's own (a side row
+	// written before the move has no summary of its own).
+	const hasSummary = narratorColumns.has("context_summary") && sideColumns.has("context_summary");
 	// The snapshot's tables come from `CREATE TABLE … AS SELECT` and have no indexes. A build-only
 	// index keeps this one join per narrator a seek instead of a scan; it is dropped again, so the
 	// archive's schema is unchanged.
@@ -156,7 +159,11 @@ function fillLegacyContextBlobColumns(out: Database): void {
 			`UPDATE main.narrators SET
 				system_prompt = b.system_prompt,
 				context_usage_snapshot_json = b.context_usage_snapshot_json,
-				context_char_cache_json = b.context_char_cache_json
+				context_char_cache_json = b.context_char_cache_json${
+					hasSummary
+						? ",\n\t\t\t\tcontext_summary = COALESCE(b.context_summary, narrators.context_summary)"
+						: ""
+				}
 			 FROM main.narrator_context_blobs AS b WHERE b.narrator_id = narrators.id`,
 		);
 	} finally {

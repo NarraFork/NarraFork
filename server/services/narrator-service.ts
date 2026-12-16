@@ -161,6 +161,7 @@ import {
 import {
 	decodeNarratorBlobJson,
 	insertNarratorContextBlobsSync,
+	NARRATOR_CONTEXT_BLOB_FIELDS,
 	type NarratorContextBlobField,
 	type NarratorContextBlobPatch,
 	type NarratorRecord,
@@ -2638,18 +2639,14 @@ export const narratorService = {
 		columns: C,
 		readBudget: NarratorSurfaceReadBudget = {},
 	): Promise<NarratorColumns<C>> {
-		const {
-			systemPrompt: wantsSystemPrompt,
-			contextUsageSnapshotJson: wantsUsageSnapshot,
-			contextCharCacheJson: wantsCharCache,
-			...rowColumns
-		} = columns as NarratorColumnSelection;
-		const selection = { ...rowColumns, id: true } as Record<string, true>;
-		const blobFields = [
-			wantsSystemPrompt && "systemPrompt",
-			wantsUsageSnapshot && "contextUsageSnapshotJson",
-			wantsCharCache && "contextCharCacheJson",
-		].filter((field): field is NarratorContextBlobField => Boolean(field));
+		const selection: Record<string, true> = { id: true };
+		const blobFields: NarratorContextBlobField[] = [];
+		for (const [key, wanted] of Object.entries(columns as NarratorColumnSelection)) {
+			if (!wanted) continue;
+			if ((NARRATOR_CONTEXT_BLOB_FIELDS as readonly string[]).includes(key))
+				blobFields.push(key as NarratorContextBlobField);
+			else selection[key] = true;
+		}
 		const narrator = await readQueryFirst(
 			db.query.narrators.findMany({
 				limit: 1,
@@ -3347,7 +3344,6 @@ export const narratorService = {
 								writeAudience: parent.writeAudience,
 								inheritMode,
 								apiConversationId,
-								contextSummary,
 								contextSummaryChars:
 									inheritMode === "full"
 										? parent.contextSummaryChars
@@ -3361,7 +3357,7 @@ export const narratorService = {
 								updatedAt: now,
 							})
 							.run();
-						insertNarratorContextBlobsSync(tx, id, { systemPrompt });
+						insertNarratorContextBlobsSync(tx, id, { systemPrompt, contextSummary });
 
 						// Resolve and copy refs in one synchronous transaction. This closes the
 						// finalize window: either the finalizer commits first (so its stable marker

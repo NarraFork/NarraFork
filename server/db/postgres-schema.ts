@@ -242,7 +242,7 @@ export const narrators = pgTable(
 		),
 		originToolCallId: text("origin_tool_call_id"),
 		subagentOriginKind: text("subagent_origin_kind"),
-		contextSummary: text("context_summary"),
+		legacyContextSummary: text("context_summary"),
 		contextSummaryChars: integer("context_summary_chars").notNull().default(0),
 		contextSystemChars: integer("context_system_chars").notNull().default(0),
 		contextToolsChars: integer("context_tools_chars").notNull().default(0),
@@ -711,6 +711,7 @@ export const narratorContextBlobs = pgTable("narrator_context_blobs", {
 	systemPrompt: text("system_prompt"),
 	contextUsageSnapshotJson: jsonText("context_usage_snapshot_json"),
 	contextCharCacheJson: jsonText("context_char_cache_json"),
+	contextSummary: text("context_summary"),
 });
 
 export const narratorContextPins = pgTable(
@@ -4792,7 +4793,7 @@ export const teamWorkEvents = pgTable(
 // biome-ignore format: coverage is parsed as strict JSON by parity tooling.
 export const POSTGRES_SCHEMA_COVERAGE = {
   "tableCount": 155,
-  "columnCount": 2010,
+  "columnCount": 2011,
   "tables": [
     {
       "exportName": "permissionRuleRequests",
@@ -6001,7 +6002,7 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false
         },
         {
-          "property": "contextSummary",
+          "property": "legacyContextSummary",
           "name": "context_summary",
           "kind": "text",
           "pgType": "text",
@@ -8716,6 +8717,15 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "name": "context_char_cache_json",
           "kind": "text",
           "mode": "json",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "contextSummary",
+          "name": "context_summary",
+          "kind": "text",
           "pgType": "text",
           "notNull": false,
           "primary": false,

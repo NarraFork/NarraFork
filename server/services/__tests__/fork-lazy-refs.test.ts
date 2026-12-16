@@ -134,7 +134,7 @@ describe("fork materializes only post-compact refs", () => {
 		await db
 			.update(narrators)
 			.set({
-				contextSummary: "legacy summary",
+				legacyContextSummary: "legacy summary",
 				contextSummaryChars: 4,
 				contextSystemChars: 20,
 				contextToolsChars: 30,

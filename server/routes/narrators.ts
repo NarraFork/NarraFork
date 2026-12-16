@@ -1570,6 +1570,7 @@ const {
 	legacySystemPrompt: _legacySystemPrompt,
 	legacyContextUsageSnapshotJson: _legacyUsageSnapshot,
 	legacyContextCharCacheJson: _legacyCharCache,
+	legacyContextSummary: _legacySummary,
 	...narratorRowListColumns
 } = getTableColumns(narrators);
 const narratorListColumns = { ...narratorRowListColumns, ...narratorContextBlobExtras() };

@@ -372,7 +372,8 @@ export const narrators = sqliteTable(
 		originToolCallId: text("origin_tool_call_id"),
 		/** Explicit creation provenance; NULL means unknown legacy origin. */
 		subagentOriginKind: text("subagent_origin_kind", { enum: ["tool", "standalone"] }),
-		contextSummary: text("context_summary"),
+		/** Legacy copy: the summary lives in `narrator_context_blobs` (narrator-context-blobs.ts). */
+		legacyContextSummary: text("context_summary"),
 		contextSummaryChars: integer("context_summary_chars").notNull().default(0),
 		contextSystemChars: integer("context_system_chars").notNull().default(0),
 		contextToolsChars: integer("context_tools_chars").notNull().default(0),
@@ -1390,6 +1391,7 @@ export const narratorContextBlobs = sqliteTable("narrator_context_blobs", {
 	contextCharCacheJson: text("context_char_cache_json", {
 		mode: "json",
 	}).$type<ContextCharCache>(),
+	contextSummary: text("context_summary"),
 });
 
 // === narrator_messages ===

@@ -5078,12 +5078,14 @@ const narratorMessageQueriesUnlocked = {
 				}
 
 				const now = new Date().toISOString();
-				writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
+				writeNarratorContextBlobsSync(tx, narratorId, {
+					contextUsageSnapshotJson: null,
+					...(compactBlock.status === "compacted" ? { contextSummary: null } : {}),
+				});
 				tx.update(narrators)
 					.set({
 						...(compactBlock.status === "compacted"
 							? {
-									contextSummary: null,
 									contextSummaryChars: 0,
 									apiConversationId: null,
 								}
@@ -5625,10 +5627,12 @@ const narratorMessageQueriesUnlocked = {
 					},
 				});
 
-				writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
+				writeNarratorContextBlobsSync(tx, narratorId, {
+					contextUsageSnapshotJson: null,
+					contextSummary: summary,
+				});
 				tx.update(narrators)
 					.set({
-						contextSummary: summary,
 						contextSummaryChars: measureSummaryCharacters(summary),
 						apiConversationId: null,
 						messageVersion: sql`${narrators.messageVersion} + 1`,

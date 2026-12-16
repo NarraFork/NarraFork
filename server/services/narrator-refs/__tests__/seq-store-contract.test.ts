@@ -550,7 +550,10 @@ describe("fork floor", () => {
 			})
 			.where(eq(narratorMessages.id, "compact"))
 			.run();
-		db.update(narrators).set({ contextSummary: "summary" }).where(eq(narrators.id, "parent")).run();
+		db.update(narrators)
+			.set({ legacyContextSummary: "summary" })
+			.where(eq(narrators.id, "parent"))
+			.run();
 		const child = await narratorService.forkNarrator("parent", null, { inheritMode: "full" });
 		const own = await narratorPersistence.persistUserMessage(child.id, "before backfill");
 		expect(own.seq).toBe(12);

@@ -1,7 +1,8 @@
 /**
  * narrator-context-blobs.ts — the only reader/writer of a narrator's large context values.
  *
- * `system_prompt`, `context_usage_snapshot_json` and `context_char_cache_json` used to live on
+ * `system_prompt`, `context_usage_snapshot_json`, `context_char_cache_json` and `context_summary`
+ * (moved later, with model-history contract v5) used to live on
  * the wide `narrators` row, so every per-turn counter/status UPDATE there rewrote them too
  * (SQLite rewrites the whole record). They now live in `narrator_context_blobs`, one row per
  * narrator. The old `narrators` columns stay (dropping them would rebuild the table); their
@@ -11,6 +12,10 @@
  * READ: the side row wins when it exists — even where it holds NULL, a legitimate value — and
  * the legacy columns answer only for a narrator that has no side row yet (an un-backfilled row,
  * or one imported from an older archive). That is a CASE on side-row presence, never COALESCE.
+ * The exception is `context_summary`, which moved after side rows already existed: the column
+ * arrived NULL on them and a generated SQLite migration cannot copy data, so it reads
+ * COALESCE(side, legacy). That is the same answer once a narrator is written, because every
+ * write nulls all the legacy columns; model-history contract v5 bumps on the same rule.
  *
  * WRITE (inside the caller's transaction): (a) make sure the side row exists, copying the legacy
  * values into it; (b) update just the given fields on it; (c) null the legacy columns on the
@@ -34,6 +39,7 @@ export interface NarratorContextBlobs {
 	systemPrompt: string | null;
 	contextUsageSnapshotJson: ContextUsageSnapshot | null;
 	contextCharCacheJson: ContextCharCache | null;
+	contextSummary: string | null;
 }
 
 export type NarratorContextBlobPatch = Partial<NarratorContextBlobs>;
@@ -44,6 +50,7 @@ export const NARRATOR_CONTEXT_BLOB_FIELDS = [
 	"systemPrompt",
 	"contextUsageSnapshotJson",
 	"contextCharCacheJson",
+	"contextSummary",
 ] as const satisfies readonly NarratorContextBlobField[];
 
 /** The values a narrator without any stored blob reads as. */
@@ -51,13 +58,15 @@ export const EMPTY_NARRATOR_CONTEXT_BLOBS: Readonly<NarratorContextBlobs> = Obje
 	systemPrompt: null,
 	contextUsageSnapshotJson: null,
 	contextCharCacheJson: null,
+	contextSummary: null,
 });
 
 /** The `narrators` properties that are legacy copies of the blobs. */
 export type LegacyNarratorBlobKey =
 	| "legacySystemPrompt"
 	| "legacyContextUsageSnapshotJson"
-	| "legacyContextCharCacheJson";
+	| "legacyContextCharCacheJson"
+	| "legacyContextSummary";
 
 /**
  * A narrator as services and routes hand it on: the row without its legacy blob columns, with
@@ -74,13 +83,18 @@ export const WITHOUT_LEGACY_BLOB_COLUMNS = {
 	legacySystemPrompt: false,
 	legacyContextUsageSnapshotJson: false,
 	legacyContextCharCacheJson: false,
+	legacyContextSummary: false,
 } as const;
 
 const SQL_COLUMN: Record<NarratorContextBlobField, string> = {
 	systemPrompt: "system_prompt",
 	contextUsageSnapshotJson: "context_usage_snapshot_json",
 	contextCharCacheJson: "context_char_cache_json",
+	contextSummary: "context_summary",
 };
+
+/** The one field whose side value falls back to the legacy column when NULL (see READ above). */
+const COALESCED_FIELD: NarratorContextBlobField = "contextSummary";
 
 const JSON_FIELDS = new Set<NarratorContextBlobField>([
 	"contextUsageSnapshotJson",
@@ -92,6 +106,7 @@ type NarratorIdColumns = {
 	legacySystemPrompt: AnyColumn;
 	legacyContextUsageSnapshotJson: AnyColumn;
 	legacyContextCharCacheJson: AnyColumn;
+	legacyContextSummary: AnyColumn;
 };
 
 function blobValueSql(n: NarratorIdColumns, field: NarratorContextBlobField): SQL {
@@ -99,14 +114,17 @@ function blobValueSql(n: NarratorIdColumns, field: NarratorContextBlobField): SQ
 		systemPrompt: n.legacySystemPrompt,
 		contextUsageSnapshotJson: n.legacyContextUsageSnapshotJson,
 		contextCharCacheJson: n.legacyContextCharCacheJson,
+		contextSummary: n.legacyContextSummary,
 	}[field];
 	const column = sql.raw(`ncb.${SQL_COLUMN[field]}`);
+	if (field === COALESCED_FIELD)
+		return sql`COALESCE((SELECT ${column} FROM narrator_context_blobs ncb WHERE ncb.narrator_id = ${n.id}), ${legacy})`;
 	// Two primary-key probes; the EXISTS keeps a NULL in the side row from falling through.
 	return sql`(CASE WHEN EXISTS (SELECT 1 FROM narrator_context_blobs ncb WHERE ncb.narrator_id = ${n.id}) THEN (SELECT ${column} FROM narrator_context_blobs ncb WHERE ncb.narrator_id = ${n.id}) ELSE ${legacy} END)`;
 }
 
 /**
- * The three blobs as correlated expressions over a `narrators` row, for relational `extras`
+ * The blobs as correlated expressions over a `narrators` row, for relational `extras`
  * (pass the callback's table) or a core `select({...})` (pass `narrators`). JSON values decode
  * as the columns do in a core select; a relational query needs {@link decodeNarratorBlobJson}.
  * Use with {@link WITHOUT_LEGACY_BLOB_COLUMNS}.
@@ -122,6 +140,9 @@ export function narratorContextBlobExtras(n: NarratorIdColumns = narrators) {
 		contextCharCacheJson: blobValueSql(n, "contextCharCacheJson")
 			.mapWith(narratorContextBlobs.contextCharCacheJson)
 			.as("ncb_context_char_cache_json") as SQL.Aliased<ContextCharCache | null>,
+		contextSummary: blobValueSql(n, "contextSummary")
+			.mapWith(narratorContextBlobs.contextSummary)
+			.as("ncb_context_summary") as SQL.Aliased<string | null>,
 	};
 }
 
@@ -163,6 +184,7 @@ export function narratorRecordFromRow<R extends Record<LegacyNarratorBlobKey, un
 		legacySystemPrompt,
 		legacyContextUsageSnapshotJson,
 		legacyContextCharCacheJson,
+		legacyContextSummary,
 		...rest
 	} = row;
 	return {
@@ -171,6 +193,7 @@ export function narratorRecordFromRow<R extends Record<LegacyNarratorBlobKey, un
 			systemPrompt: (legacySystemPrompt as string | null) ?? null,
 			contextUsageSnapshotJson: (legacyContextUsageSnapshotJson as ContextUsageSnapshot) ?? null,
 			contextCharCacheJson: (legacyContextCharCacheJson as ContextCharCache) ?? null,
+			contextSummary: (legacyContextSummary as string | null) ?? null,
 		}),
 	};
 }
@@ -209,6 +232,10 @@ export function readNarratorContextBlobsSync(
 					narratorContextBlobs.contextCharCacheJson,
 					narrators.legacyContextCharCacheJson,
 				).mapWith(narratorContextBlobs.contextCharCacheJson),
+				contextSummary:
+					sql`COALESCE(${narratorContextBlobs.contextSummary}, ${narrators.legacyContextSummary})`.mapWith(
+						narratorContextBlobs.contextSummary,
+					),
 			})
 			.from(narrators)
 			.leftJoin(narratorContextBlobs, eq(narratorContextBlobs.narratorId, narrators.id))
@@ -219,6 +246,7 @@ export function readNarratorContextBlobsSync(
 				systemPrompt: (row.systemPrompt as string | null) ?? null,
 				contextUsageSnapshotJson: (row.contextUsageSnapshotJson as ContextUsageSnapshot) ?? null,
 				contextCharCacheJson: (row.contextCharCacheJson as ContextCharCache) ?? null,
+				contextSummary: (row.contextSummary as string | null) ?? null,
 			});
 		}
 	}
@@ -243,10 +271,11 @@ export function narratorContextBlobSelectSql(
 ): { columns: string; join: string } {
 	return {
 		columns: fields
-			.map(
-				(field) =>
-					`CASE WHEN ncb.narrator_id IS NULL THEN ${narratorAlias}.${SQL_COLUMN[field]} ` +
-					`ELSE ncb.${SQL_COLUMN[field]} END AS "${field}"`,
+			.map((field) =>
+				field === COALESCED_FIELD
+					? `COALESCE(ncb.${SQL_COLUMN[field]}, ${narratorAlias}.${SQL_COLUMN[field]}) AS "${field}"`
+					: `CASE WHEN ncb.narrator_id IS NULL THEN ${narratorAlias}.${SQL_COLUMN[field]} ` +
+						`ELSE ncb.${SQL_COLUMN[field]} END AS "${field}"`,
 			)
 			.join(", "),
 		join: `LEFT JOIN narrator_context_blobs ncb ON ncb.narrator_id = ${narratorAlias}.id`,
@@ -256,15 +285,27 @@ export function narratorContextBlobSelectSql(
 // ── Writes ─────────────────────────────────────────────────────────────────
 
 const ENSURE_SQL = `INSERT INTO narrator_context_blobs
-	(narrator_id, system_prompt, context_usage_snapshot_json, context_char_cache_json)
-	SELECT id, system_prompt, context_usage_snapshot_json, context_char_cache_json FROM narrators
+	(narrator_id, system_prompt, context_usage_snapshot_json, context_char_cache_json, context_summary)
+	SELECT id, system_prompt, context_usage_snapshot_json, context_char_cache_json, context_summary
+	FROM narrators
 	WHERE id = ? AND NOT EXISTS (SELECT 1 FROM narrator_context_blobs WHERE narrator_id = ?)
 	ON CONFLICT (narrator_id) DO NOTHING`;
 
+/**
+ * A side row made by an older build has no `context_summary` column value; the summary still
+ * sits in `narrators`. Move it over before the legacy column is cleared, so a write that does
+ * not touch the summary keeps it. The visible value (COALESCE) is the same before and after.
+ */
+const ADOPT_LEGACY_SUMMARY_SQL = `UPDATE narrator_context_blobs
+	SET context_summary = (SELECT context_summary FROM narrators WHERE id = ?)
+	WHERE narrator_id = ? AND context_summary IS NULL
+		AND EXISTS (SELECT 1 FROM narrators WHERE id = narrator_context_blobs.narrator_id
+			AND context_summary IS NOT NULL)`;
+
 const NULL_LEGACY_SQL = `UPDATE narrators SET system_prompt = NULL, context_usage_snapshot_json = NULL,
-	context_char_cache_json = NULL
+	context_char_cache_json = NULL, context_summary = NULL
 	WHERE id = ? AND (system_prompt IS NOT NULL OR context_usage_snapshot_json IS NOT NULL
-		OR context_char_cache_json IS NOT NULL)`;
+		OR context_char_cache_json IS NOT NULL OR context_summary IS NOT NULL)`;
 
 function patchEntries(patch: NarratorContextBlobPatch): Array<[NarratorContextBlobField, unknown]> {
 	return NARRATOR_CONTEXT_BLOB_FIELDS.filter((field) => patch[field] !== undefined).map((field) => [
@@ -302,11 +343,20 @@ export function writeNarratorContextBlobsSync(
 ): void {
 	executor.run(
 		sql`INSERT INTO narrator_context_blobs
-			(narrator_id, system_prompt, context_usage_snapshot_json, context_char_cache_json)
-			SELECT id, system_prompt, context_usage_snapshot_json, context_char_cache_json FROM narrators
+			(narrator_id, system_prompt, context_usage_snapshot_json, context_char_cache_json,
+				context_summary)
+			SELECT id, system_prompt, context_usage_snapshot_json, context_char_cache_json,
+				context_summary FROM narrators
 			WHERE id = ${narratorId}
 				AND NOT EXISTS (SELECT 1 FROM narrator_context_blobs WHERE narrator_id = ${narratorId})
 			ON CONFLICT (narrator_id) DO NOTHING`,
+	);
+	executor.run(
+		sql`UPDATE narrator_context_blobs
+			SET context_summary = (SELECT context_summary FROM narrators WHERE id = ${narratorId})
+			WHERE narrator_id = ${narratorId} AND context_summary IS NULL
+				AND EXISTS (SELECT 1 FROM narrators WHERE id = ${narratorId}
+					AND context_summary IS NOT NULL)`,
 	);
 	const set: Partial<typeof narratorContextBlobs.$inferInsert> = {};
 	for (const [field, value] of patchEntries(patch)) Object.assign(set, { [field]: value });
@@ -323,6 +373,7 @@ export function writeNarratorContextBlobsSync(
 			legacySystemPrompt: null,
 			legacyContextUsageSnapshotJson: null,
 			legacyContextCharCacheJson: null,
+			legacyContextSummary: null,
 		})
 		.where(
 			and(
@@ -331,6 +382,7 @@ export function writeNarratorContextBlobsSync(
 					isNotNull(narrators.legacySystemPrompt),
 					isNotNull(narrators.legacyContextUsageSnapshotJson),
 					isNotNull(narrators.legacyContextCharCacheJson),
+					isNotNull(narrators.legacyContextSummary),
 				),
 			),
 		)
@@ -359,6 +411,7 @@ export function insertNarratorContextBlobsSync(
 		systemPrompt: values.systemPrompt ?? null,
 		contextUsageSnapshotJson: values.contextUsageSnapshotJson ?? null,
 		contextCharCacheJson: values.contextCharCacheJson ?? null,
+		contextSummary: values.contextSummary ?? null,
 	};
 	executor
 		.insert(narratorContextBlobs)
@@ -378,6 +431,7 @@ export function writeNarratorContextBlobsNative(
 	patch: NarratorContextBlobPatch,
 ): void {
 	database.query(ENSURE_SQL).run(narratorId, narratorId);
+	database.query(ADOPT_LEGACY_SUMMARY_SQL).run(narratorId, narratorId);
 	const update = updateSideStatement(patch, narratorId);
 	if (update) database.query(update.sql).run(...update.bindings);
 	database.query(NULL_LEGACY_SQL).run(narratorId);
@@ -395,11 +449,12 @@ export async function writeNarratorContextBlobsQuery(
 ): Promise<void> {
 	const update = updateSideStatement(patch, narratorId);
 	// Not an `async` callback: bun:sqlite commits when the callback returns. The SQLite query
-	// queues the three statements and replays them in one transaction; PostgreSQL awaits the
+	// queues the statements and replays them in one transaction; PostgreSQL awaits the
 	// returned chain (same shape as the pin publish in `narrator-context-composition.ts`).
 	const statements = (tx: ContextQuery): Promise<void> =>
 		tx
 			.run(ENSURE_SQL, [narratorId, narratorId])
+			.then(() => tx.run(ADOPT_LEGACY_SUMMARY_SQL, [narratorId, narratorId]))
 			.then(() => (update ? tx.run(update.sql, update.bindings) : undefined))
 			.then(() => tx.run(NULL_LEGACY_SQL, [narratorId]));
 	if (options.inTransaction) await statements(query);
@@ -425,5 +480,6 @@ export async function readNarratorContextBlobsQuery(
 		contextCharCacheJson: row.contextCharCacheJson
 			? (JSON.parse(row.contextCharCacheJson) as ContextCharCache)
 			: null,
+		contextSummary: row.contextSummary ?? null,
 	};
 }

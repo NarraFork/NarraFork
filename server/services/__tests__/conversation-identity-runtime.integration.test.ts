@@ -273,7 +273,7 @@ test("the old run teardown cannot resurrect an identity explicitly cleared durin
 		await withNarratorMutationAdmission(narratorId, async () => {
 			await db
 				.update(narrators)
-				.set({ apiConversationId: null, contextSummary: "history explicitly replaced" })
+				.set({ apiConversationId: null, legacyContextSummary: "history explicitly replaced" })
 				.where(eq(narrators.id, narratorId));
 			resetActiveUpstreamSession(narratorId, { persistedIdentityCleared: true });
 			cleared = true;

@@ -760,6 +760,14 @@
 			"prevId": "23eeda32-e24a-4473-94b6-b7ed5a436e81",
 			"version": "7",
 			"snapshotDigest": "ace3d019c2ec53623c6269f5f7a0fd4c09e340b5ea0ef523c2b1d26889bc4cc6"
+		},
+		{
+			"idx": 95,
+			"tag": "0095_narrator-context-summary",
+			"id": "335dc614-9e39-4d25-abbb-5b0b935341d6",
+			"prevId": "e216b676-3b90-404b-94fa-ad172f342856",
+			"version": "7",
+			"snapshotDigest": "d883ae7bfd91d960d0a16d7f93e9314a8801254e8b0a9cdccbfa259e352a5af6"
 		}
 	]
 }

@@ -442,7 +442,11 @@ describe("retention payload references", () => {
 		);
 		expect((await clear(id)).cleared).toBe(true);
 		expect(
-			sqlite.query("SELECT context_summary AS summary FROM narrators WHERE id = 'lazy'").get(),
+			sqlite
+				.query(
+					"SELECT COALESCE(b.context_summary, n.context_summary) AS summary FROM narrators n LEFT JOIN narrator_context_blobs b ON b.narrator_id = n.id WHERE n.id = 'lazy'",
+				)
+				.get(),
 		).toEqual({ summary: "[History cleared]" });
 		expect(
 			sqlite.query("SELECT 1 FROM narrator_message_refs WHERE narrator_id = 'lazy'").all(),
@@ -765,7 +769,11 @@ describe("atomic storage history retention", () => {
 		});
 		expect(JSON.stringify(content(id))).not.toContain("private");
 		expect(
-			sqlite.query("SELECT context_summary AS summary FROM narrators WHERE id = 'owner'").get(),
+			sqlite
+				.query(
+					"SELECT COALESCE(b.context_summary, n.context_summary) AS summary FROM narrators n LEFT JOIN narrator_context_blobs b ON b.narrator_id = n.id WHERE n.id = 'owner'",
+				)
+				.get(),
 		).toEqual({ summary: "[History cleared]" });
 		await narratorMessageQueries.updateCompactSummary("owner", id, "new summary");
 		expect(JSON.stringify(content(id))).toContain("new summary");

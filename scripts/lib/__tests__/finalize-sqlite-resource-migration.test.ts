@@ -23,6 +23,7 @@ import {
 	modelHistoryBlockSnapshot,
 	modelHistorySnapshots,
 	modelHistoryStateSnapshot,
+	modelHistorySummarySnapshot,
 	modelHistoryTombstoneSnapshot,
 	revisionMigrationSql,
 } from "./model-history-migration-fixture";
@@ -102,10 +103,10 @@ function fixtureDDL(snapshot: ResourceMigrationSnapshot): string {
 		})
 		.join("\n");
 }
-/** A current-contract (v4) database whose narrators still carry a chapter FK, and Drizzle's
+/** A current-contract (v5) database whose narrators still carry a chapter FK, and Drizzle's
  * raw rebuild batch. */
 function narratorRebuildFixture() {
-	const after = modelHistoryTombstoneSnapshot();
+	const after = modelHistorySummarySnapshot();
 	const before = structuredClone(after);
 	before.tables.chapters = {
 		columns: { id: { name: "id", type: "text", primaryKey: true } },
@@ -162,7 +163,7 @@ const historyRows = (db: Database) => ({
 test("a rebuild of a current-contract trigger table is a canonical versioned reinstall", () => {
 	const { before, after, raw } = narratorRebuildFixture();
 	const reinstall = modelHistoryReinstall(before, after, "sqlite");
-	if (!reinstall) throw new Error("v4 fixture must offer a reinstall");
+	if (!reinstall) throw new Error("v5 fixture must offer a reinstall");
 	expect(() => finalizeResourceMigration(raw, before, after)).toThrow("versioned reinstall");
 	const wrapped = appendModelHistoryReinstall(raw, before, after);
 	expect(wrapped.startsWith(reinstall.prefix)).toBe(true);
@@ -221,7 +222,7 @@ test("a rebuild of a current-contract trigger table is a canonical versioned rei
 test("a reinstall suffix alone cannot rebuild: SQLite refuses the RENAME while triggers name the table", () => {
 	const { before, after, raw } = narratorRebuildFixture();
 	const reinstall = modelHistoryReinstall(before, after, "sqlite");
-	if (!reinstall) throw new Error("v4 fixture must offer a reinstall");
+	if (!reinstall) throw new Error("v5 fixture must offer a reinstall");
 	const finalized = finalizeResourceMigration(
 		appendModelHistoryReinstall(raw, before, after),
 		before,
@@ -240,7 +241,7 @@ test("a reinstall suffix alone cannot rebuild: SQLite refuses the RENAME while t
 test("model-history reinstall wrappers fail closed unless byte-exact and needed", () => {
 	const { before, after, raw } = narratorRebuildFixture();
 	const reinstall = modelHistoryReinstall(before, after, "sqlite");
-	if (!reinstall) throw new Error("v4 fixture must offer a reinstall");
+	if (!reinstall) throw new Error("v5 fixture must offer a reinstall");
 	const finalized = finalizeResourceMigration(
 		appendModelHistoryReinstall(raw, before, after),
 		before,
@@ -279,13 +280,15 @@ test("model-history reinstall wrappers fail closed unless byte-exact and needed"
 			after,
 		),
 	).toThrow("versioned reinstall");
-	// Only the current (v4) contract, and v3 until a database moves on to v4, is reinstalled:
+	// Only the current (v5) contract, and v4 and v3 until a database moves on, is reinstalled:
 	// v1 and v2 databases keep refusing rebuilds.
 	const { after: v1 } = modelHistorySnapshots();
 	const v2 = modelHistoryBlockSnapshot();
 	const v3 = modelHistoryStateSnapshot();
+	const v4 = modelHistoryTombstoneSnapshot();
 	expect(modelHistoryReinstall(v3, v3, "sqlite")?.contract).toBe("model-history-v3");
-	expect(reinstall.contract).toBe("model-history-v4");
+	expect(modelHistoryReinstall(v4, v4, "sqlite")?.contract).toBe("model-history-v4");
+	expect(reinstall.contract).toBe("model-history-v5");
 	expect(modelHistoryReinstall(after, after, "postgres")).toBeUndefined();
 	for (const older of [v1, v2]) {
 		expect(modelHistoryReinstall(older, older, "sqlite")).toBeUndefined();
@@ -299,6 +302,7 @@ test("model-history reinstall wrappers fail closed unless byte-exact and needed"
 	// The migration introducing a contract carries its install suffix, never a reinstall wrapper.
 	expect(modelHistoryReinstall(v2, v3, "sqlite")).toBeUndefined();
 	expect(modelHistoryReinstall(v3, after, "sqlite")).toBeUndefined();
+	expect(modelHistoryReinstall(v4, after, "sqlite")).toBeUndefined();
 });
 
 const before: ResourceMigrationSnapshot = {

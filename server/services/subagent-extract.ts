@@ -330,7 +330,6 @@ export async function extractSubagentToPrimary(
 							writeAudience: audiences.writeAudience,
 							inheritMode,
 							apiConversationId: null,
-							contextSummary,
 							contextSummaryChars: measureSummaryCharacters(contextSummary),
 							contextSystemChars: 0,
 							contextToolsChars: 0,
@@ -346,7 +345,10 @@ export async function extractSubagentToPrimary(
 						.returning()
 						.get();
 					// Never inherit the subagent system prompt — primary control plane.
-					const blobs = insertNarratorContextBlobsSync(tx, id, { systemPrompt: null });
+					const blobs = insertNarratorContextBlobsSync(tx, id, {
+						systemPrompt: null,
+						contextSummary,
+					});
 					ensureCommunicationNodeTx(tx, id, null);
 
 					if (inheritMode === "full") {

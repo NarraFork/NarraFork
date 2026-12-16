@@ -1,6 +1,6 @@
 {
-  "id": "e216b676-3b90-404b-94fa-ad172f342856",
-  "prevId": "23eeda32-e24a-4473-94b6-b7ed5a436e81",
+  "id": "335dc614-9e39-4d25-abbb-5b0b935341d6",
+  "prevId": "e216b676-3b90-404b-94fa-ad172f342856",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -11491,6 +11491,12 @@
         },
         "context_char_cache_json": {
           "name": "context_char_cache_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "context_summary": {
+          "name": "context_summary",
           "type": "text",
           "primaryKey": false,
           "notNull": false

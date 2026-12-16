@@ -13,6 +13,7 @@ import {
 	narratorToolCalls,
 	narratorToolContinuations,
 } from "../../db/schema";
+import { readNarratorContextBlobSync } from "../narrator-context-blobs";
 import { captureWorkerRejectionThrower, getNarratorWorkerTestDb } from "./narrator-worker-fixture";
 
 const fixture = getNarratorWorkerTestDb();
@@ -488,7 +489,7 @@ for (const ancestorDepth of [0, 1, 2]) {
 					refsInheritedFrom: parentId,
 					refsBackfillCursor: tailSeq,
 					forkMessageId: tail.id,
-					contextSummary: "stable summary",
+					legacyContextSummary: "stable summary",
 				})
 				.where(eq(narrators.id, legacyId));
 			parentId = legacyId;
@@ -616,12 +617,7 @@ for (const detached of [false, true]) {
 
 async function seedCompleteParentChain(depth: number) {
 	let parent = "source";
-	const summary =
-		db
-			.select({ summary: narrators.contextSummary })
-			.from(narrators)
-			.where(eq(narrators.id, "source"))
-			.get()?.summary ?? null;
+	const summary = readNarratorContextBlobSync(db, "source")?.contextSummary ?? null;
 	const copyRefs =
 		sqlite.prepare(`INSERT INTO narrator_message_refs (id, narrator_id, message_id, seq, is_compact, segment_compact_id)
 		SELECT lower(hex(randomblob(16))), ?, message_id, seq, is_compact, segment_compact_id FROM narrator_message_refs WHERE narrator_id = 'source'`);
@@ -630,7 +626,7 @@ async function seedCompleteParentChain(depth: number) {
 		seedNarrator(id);
 		await db
 			.update(narrators)
-			.set({ parentNarratorId: parent, inheritMode: "full", contextSummary: summary })
+			.set({ parentNarratorId: parent, inheritMode: "full", legacyContextSummary: summary })
 			.where(eq(narrators.id, id));
 		copyRefs.run(id);
 		parent = id;
