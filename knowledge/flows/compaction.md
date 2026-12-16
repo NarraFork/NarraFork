@@ -43,7 +43,7 @@ verified_at: 4a66f53866b94b6eaee86e7cbf2bb6c37d8b6f1d
 2. 前一次压缩的结果还没被循环应用时（`hasPendingHistoryCompact` 或 `isCompactDone`），用量触发被跳过，避免对即将缩小的上下文再压一次。
 3. 选边界：`narratorService.getCompactBoundaryMessage(narratorId, getAutoCompactKeepPairs())` 找出保留最近若干对消息之外的压缩边界（保留对数限制在 1–25）；找不到边界就不压缩。手动压缩可带 `beforeMessageId`。
 4. 加锁：`compactLocks` 每个叙述者一把；已有压缩时 blocking 请求等待它并把后台升级为 blocking，`triggerMidTurnCompact` 直接跳过。见 [上下文与压缩](../narrator/context.md)。
-5. 插入标记：`persistCompactingMessage` 在边界处插入一条状态为 compacting 的 system 标记消息，设置 `compacting` 子状态，广播 `message`（标记消息，重试时为 `message_updated`）与 `compacting`，界面显示压缩中。
+5. 插入标记：`persistCompactingMessage` 在边界处插入一条状态为 compacting 的 system 标记消息，设置 `compacting` 子状态，广播 `message`（标记消息，重试时为 `message_updated`）与 `compacting`，界面显示压缩中。标记落在历史中间（边界处，后续 `seq` 顺延）；当时断线的客户端收不到这条广播，重连追赶检测到锚点之下的新行后让它整体重载（`narrator-messages.ts:hasRowInsertedBelowAnchor`）。
 6. 生成摘要，两条路：
    - 主模型（`resolveCompactUsePrimaryModel(narrator.compactUsePrimaryModelOverride)` 为真、调用方未指定模型、且 `currentPrimaryCompactAnchor` 找到可用锚点）：`narratorContext.generatePrimaryModelCompactSummary` 重放主模型最近一次请求的缓存前缀，后缀只放前缀之后的消息（按锚点 `lastMessageId` 取，见[缓存前缀分叉](../agent/cached-prefix-fork.md)）。锚点须由当前 model/provider、基于当前 `contextSummary` 生成，手动和自动压缩都适用。
    - 带边界时，边界之前的尾部消息进 `<recent_messages_after_cached_prefix>` 被总结，边界及之后进 `<kept_verbatim_after_compaction>` 并要求不重复总结（与 `getMessagesBefore` 一致：边界消息本身保留）；边界不在历史里或前缀已越过边界则回退。
