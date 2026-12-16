@@ -88,9 +88,10 @@ export const createNarratorSchema = z.object({
 	contextProjectId: z.string().min(1).max(128).nullish(),
 	/**
 	 * Project whose scope authorizes a project-scoped execution device for this
-	 * creation. Unlike `contextProjectId`, it does not bind project membership or
-	 * change the narrator's default visibility (sidebar sessions keep being private
-	 * under "auto"); it only answers which project may use the chosen device.
+	 * creation. It is stored as the narrator's contextProjectId so runtime device
+	 * resolution finds the device, but unlike contextProjectId it does not select
+	 * the project-page visibility defaults (sidebar sessions stay private under
+	 * "auto").
 	 */
 	deviceProjectId: z.string().trim().min(1).max(128).nullish(),
 	type: z.enum(["primary"]).optional(),

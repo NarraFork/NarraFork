@@ -2112,31 +2112,33 @@ narratorRoutes.post("/", async (c) => {
 	// Ownership always comes from the authenticated session, never from the body:
 	// a client must not be able to create a narrator on someone else's behalf.
 	const ownerUserId = c.get("user").sub;
+	if (deviceProjectId && input.contextProjectId && deviceProjectId !== input.contextProjectId) {
+		throw new ValidationError("deviceProjectId must match contextProjectId when both are provided");
+	}
+	// A project-scoped device authorizes through its project, and that project stays on
+	// the session so runtime device resolution finds the same device. Only an explicit
+	// contextProjectId selects the project-page visibility defaults; a deviceProjectId
+	// keeps the session's own (auto => private) visibility.
+	const effectiveContextProjectId = input.contextProjectId ?? deviceProjectId;
 	let projectDir: string | undefined;
 	let expectedProject: { id: string; gitPath: string | null | undefined } | undefined;
-	if (input.contextProjectId) {
-		await requireProjectAccess(c, input.contextProjectId, "write");
+	if (effectiveContextProjectId) {
+		await requireProjectAccess(c, effectiveContextProjectId, "write");
 		const project = await readQueryFirst(
 			db.query.projects.findMany({
 				limit: 1,
-				where: eq(projects.id, input.contextProjectId),
+				where: eq(projects.id, effectiveContextProjectId),
 				columns: { gitPath: true },
 			}),
 			narratorSurfaceReadOptions({ signal: c.req.raw.signal }),
 		);
 		projectDir = project?.gitPath ?? undefined;
-		expectedProject = { id: input.contextProjectId, gitPath: project?.gitPath };
-	}
-	// A project-scoped device authorizes through its project, but a sidebar session
-	// bound to that device must not silently become project-visible: deviceProjectId
-	// only scopes the device lookup, while contextProjectId keeps project membership.
-	if (deviceProjectId && deviceProjectId !== input.contextProjectId) {
-		await requireProjectAccess(c, deviceProjectId, "write");
+		expectedProject = { id: effectiveContextProjectId, gitPath: project?.gitPath };
 	}
 	// The device comes first: it decides what the directory even means.
 	const deviceId = await resolveCreationDevice(
 		ownerUserId,
-		input.contextProjectId ?? deviceProjectId,
+		effectiveContextProjectId,
 		input.deviceId?.trim() || "local",
 	);
 	const resolvedCwd =
@@ -2162,6 +2164,7 @@ narratorRoutes.post("/", async (c) => {
 			{
 				...input,
 				...audiences,
+				contextProjectId: effectiveContextProjectId ?? null,
 				cwd: resolvedCwd,
 				defaultDeviceId: deviceId === "local" ? null : deviceId,
 				ownerUserId,
@@ -2177,6 +2180,7 @@ narratorRoutes.post("/", async (c) => {
 		{
 			...input,
 			...audiences,
+			contextProjectId: effectiveContextProjectId ?? null,
 			cwd: resolvedCwd,
 			defaultDeviceId: deviceId === "local" ? null : deviceId,
 			ownerUserId,
