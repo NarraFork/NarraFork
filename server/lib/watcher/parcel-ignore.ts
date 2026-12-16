@@ -47,7 +47,7 @@ export const DEFAULT_EXCLUDES: readonly string[] = [
 	"**/*.log",
 ];
 
-const DEFAULT_EXCLUDE_SEGMENTS = new Set([
+export const DEFAULT_EXCLUDE_SEGMENTS: ReadonlySet<string> = new Set([
 	".git",
 	".narrafork",
 	".worktrees",
@@ -78,7 +78,7 @@ const DEFAULT_EXCLUDE_SEGMENTS = new Set([
 	".tox",
 ]);
 
-const DEFAULT_EXCLUDE_FILE_SUFFIXES = [
+export const DEFAULT_EXCLUDE_FILE_SUFFIXES: readonly string[] = [
 	".db",
 	".db-wal",
 	".db-shm",

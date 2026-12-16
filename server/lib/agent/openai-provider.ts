@@ -660,6 +660,16 @@ export function diagnosticTransportIdentity(params: ChatParams): string {
 		: params.conversationId;
 }
 
+/**
+ * The prompt cache key a request sends. It follows the conversation except where the
+ * caller replays another conversation's prefix (an ask-in-passing aside, or a
+ * diagnostic fork of it): the wire session stays the caller's own, the cache key is the
+ * one that prefix was cached under.
+ */
+export function requestPromptCacheKey(params: ChatParams): string {
+	return params.promptCacheKey ?? params.conversationId;
+}
+
 export function appendDiagnosticOpenAIInput(
 	body: Record<string, unknown>,
 	params: ChatParams,
@@ -1091,6 +1101,7 @@ export class OpenAIProvider implements ProviderAdapter {
 						this.codexInstallationId(),
 					),
 					reasoningEffort: normalizedCodexReasoningEffort,
+					promptCacheKey: requestPromptCacheKey(params),
 				});
 			} else {
 				// Plain Responses relays (apiMode "responses", e.g. NUG delegates):
@@ -1139,7 +1150,7 @@ export class OpenAIProvider implements ProviderAdapter {
 		appendDiagnosticOpenAIInput(body, params, usesResponsesEndpoint(this.apiMode));
 		if ((params.diagnosticFork || this.apiMode !== "codex") && params.conversationId) {
 			// OpenAI's prompt cache is per-machine; load-balanced relays need a stable routing key (codex sets its own).
-			body.prompt_cache_key = params.conversationId;
+			body.prompt_cache_key = requestPromptCacheKey(params);
 		}
 		applyOpenAIModelMetadata(body, params.model, this.apiMode, params.maxOutputTokens);
 		const requestHeaders = this.buildHeaders(apiKey, diagnosticTransportIdentity(params));
@@ -1956,6 +1967,7 @@ export class OpenAIProvider implements ProviderAdapter {
 				this.codexInstallationId(),
 			),
 			reasoningEffort: resolveCodexRequestReasoningEffort(params.model, params.reasoningEffort),
+			promptCacheKey: requestPromptCacheKey(params),
 		});
 		if (params.serviceTier) {
 			request.service_tier = params.serviceTier;
@@ -1963,7 +1975,7 @@ export class OpenAIProvider implements ProviderAdapter {
 
 		applyOpenAIModelMetadata(request, params.model, "codex", params.maxOutputTokens);
 		appendDiagnosticOpenAIInput(request, params, true);
-		if (params.diagnosticFork) request.prompt_cache_key = params.conversationId;
+		if (params.diagnosticFork) request.prompt_cache_key = requestPromptCacheKey(params);
 		return request;
 	}
 

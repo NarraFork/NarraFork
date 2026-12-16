@@ -69,4 +69,12 @@ describe("ContextAsk header summary", () => {
 			}),
 		).toBe("a · 状态摘要");
 	});
+
+	it("classifies and summarizes ContextBrief identically to legacy ContextAsk", () => {
+		expect(getCategory("ContextBrief")).toBe("contextAsk");
+		expect(getCategoryColor(getCategory("ContextBrief"))).toBe("indigo");
+		expect(getSummary("ContextBrief", { id: "parent", questions: ["What is the plan?"] })).toBe(
+			"parent · 1 questions",
+		);
+	});
 });

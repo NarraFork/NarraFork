@@ -307,7 +307,7 @@ export async function clearStorageHistoryCandidate(input: {
 					const output = clearedToolOutput(clearedAt);
 					database.sqlite
 						.query(`UPDATE narrator_tool_calls SET input_json = CASE WHEN ? THEN input_json ELSE NULL END, output_json = ?,
-					input_chars = 0, output_chars = ?, error_message = NULL WHERE id = ?`)
+					output_cleared = TRUE, input_chars = 0, output_chars = ?, error_message = NULL WHERE id = ?`)
 						.run(
 							retainsStorageReplayInput(call.toolName) ? 1 : 0,
 							JSON.stringify(output),

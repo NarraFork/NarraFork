@@ -51,7 +51,7 @@ keywords:
   - 渠道健康
   - relay-status
 status: draft
-verified_at: 2c639f086aef21d60357f1e002e62767938833e8
+verified_at: a58f7f0c894d9f5a651529336afeee76f365b82e
 ---
 # 网关类提供商
 
@@ -59,6 +59,7 @@ verified_at: 2c639f086aef21d60357f1e002e62767938833e8
 
 ## 关键规则
 - `NugProvider` 内部委托 Anthropic/OpenAI 并走 NUG 网关；`TokenDanceProvider` 按所选协议委托 Anthropic/Gemini/OpenAI；CommandCode 不写新适配器，按模型选 Anthropic 或 OpenAI 适配器（`commandcode-protocol.ts`、`commandcode-models.ts`）。
+- TokenDance 把会话 id、`transportSessionKey`、`stickySessionKey` 和借来的 `promptCacheKey` 都加上同一个凭证作用域后缀（`<id>:tokendance:<scope>`）再交给下层适配器，不同凭证不共用上游缓存，顺便提问借宿主的键时也和宿主落到同一个缓存（`tokendance-provider.ts:chat`）。
 - NUG 图片去重：每张图带内容哈希 `imageRef`，网关确认缓存后才去掉内联数据只发引用，请求结束（成败皆然）必须还原；网关 409 缓存未命中则丢弃该确认并内联重发（`nug-image-dedup.ts`）。该逻辑只在 NUG 路径使用。
 - NUG 客户端出口中继（`server/lib/nug-relay/`）：出口模式为本地直连/代理的 NUG 提供商，保持一条到网关 `/v1/relay` 的 WSS 连接，按严格白名单（默认只有 `chatgpt.com`）响应拨号请求；客户端随 `NugProvider` 构造惰性创建。
 - NUG 路由 `/api/nug`：模型列表与 `/relay-status`、渠道健康、账单订单、登录与 OAuth（`routes/nug.ts`）；网关事件在 `gateway-events.ts`。NUG 模型缓存与刷新见 [模型目录与来源](../model-catalog/sourcing.md)。

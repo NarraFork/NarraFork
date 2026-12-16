@@ -47,13 +47,42 @@ mock.module("../../../../services/search/recall-store", () => ({
 	recallMessage: message,
 	recallToolCallPage: tool,
 }));
+type Authority = { principal: { userId: string; isAdmin: boolean } } | { denied: string };
+const authority = mock(
+	async (_scope: Record<string, unknown>): Promise<Authority> => ({
+		principal: { userId: "alice", isAdmin: false },
+	}),
+);
+mock.module("../../../../services/search/recall-authority", () => ({
+	resolveRecallAuthority: authority,
+}));
+const listConversations = mock(
+	async (_input: Record<string, unknown>, _principal: Record<string, unknown>) => [
+		{
+			narratorId: "sub",
+			title: "Sub",
+			createdAt: "2026-01-01",
+			activityAt: "2026-01-02",
+			lastMessageAt: null,
+			messageCount: 0,
+			status: "idle",
+			type: "subagent",
+			subagentType: "explore",
+		},
+	],
+);
+mock.module("../../../../services/search/recall-conversations", () => ({
+	listRecallConversations: listConversations,
+}));
 const { recallTool } = await import("../recall");
 function run(input: Record<string, unknown>, signal = new AbortController().signal) {
 	return recallTool.execute(input, { narratorId: "self", signal } as never);
 }
 
 beforeEach(() => {
-	for (const fn of [search, conversation, message, tool]) fn.mockClear();
+	for (const fn of [search, conversation, message, tool, authority, listConversations])
+		fn.mockClear();
+	authority.mockImplementation(async () => ({ principal: { userId: "alice", isAdmin: false } }));
 	hits = [hit("message")];
 	search.mockImplementation(async () => hits);
 	body = {
@@ -107,6 +136,36 @@ test("foreign IDs never widen scope without explicit cross-narrator permission",
 	for (const fn of [search, conversation, message, tool]) expect(fn).not.toHaveBeenCalled();
 });
 
+test("listing own subagents uses live authority, a per-page recheck, and never implicit admin", async () => {
+	const list = (ctx: Record<string, unknown>) =>
+		recallTool.execute({ action: "list_conversations", scope: "subagents" }, {
+			narratorId: "self",
+			signal: new AbortController().signal,
+			...ctx,
+		} as never);
+	const listed = await list({ userId: "alice" });
+	expect(listed.isError).not.toBe(true);
+	expect(listConversations.mock.calls[0]?.[1]).toEqual({ userId: "alice", isAdmin: false });
+	expect(authority.mock.calls.map(([scope]) => scope.pageNarratorIds)).toEqual([
+		undefined,
+		["sub"],
+	]);
+
+	authority.mockClear();
+	listConversations.mockClear();
+	// A missing execution user is denied by the authority, never listed as admin.
+	authority.mockImplementation(async (scope) =>
+		scope.userId ? { principal: { userId: "alice", isAdmin: false } } : { denied: "identity" },
+	);
+	expect(await list({})).toMatchObject({ isError: true });
+	expect(listConversations).not.toHaveBeenCalled();
+
+	expect(await list({ userId: "alice", crossRecallRestricted: true })).toMatchObject({
+		isError: true,
+	});
+	expect(listConversations).not.toHaveBeenCalled();
+});
+
 test("search forwards author, role, exact scope and UTC date bounds before limiting", async () => {
 	await run({
 		action: "search",
@@ -148,6 +207,23 @@ test("batch alternatives share a total budget, deduplicate hits and preserve mat
 	expect(metadata.hasMore).toBe(true);
 	expect(search).toHaveBeenCalledTimes(2);
 	expect(result.output).toContain("Total result limit: 2");
+});
+
+test("batch search deduplicates queries that sanitize to the same text while preserving provenance", async () => {
+	search.mockResolvedValue([hit("m1")]);
+	const result = await run({
+		action: "search",
+		query: ["USER@", "USER", "user!"],
+		limit: 5,
+	});
+	expect(search).toHaveBeenCalledTimes(1);
+	const metadata = result.metadata as {
+		results: { id: string; matchedQueries: string[] }[];
+	};
+	expect(metadata.results[0]).toMatchObject({
+		id: "m1",
+		matchedQueries: ["USER@", "USER", "user!"],
+	});
 });
 
 test("search uses global scope only when explicitly requested without a target", async () => {

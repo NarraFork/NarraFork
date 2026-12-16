@@ -50,7 +50,7 @@ keywords:
   - releaseUserForeignKeys
   - 删除用户
 status: draft
-verified_at: 543e7851886485d45cbccbbb6dde48d5bce4b628
+verified_at: 92e4ec623cb683c57d17f650886b3b331d77903c
 ---
 # 登录与会话令牌
 
@@ -80,7 +80,7 @@ verified_at: 543e7851886485d45cbccbbb6dde48d5bce4b628
 
 ## 改它时
 - 加一个 `/api/auth/*` 路由：选好门（见 [会话令牌](sessions.md)），失败路径接入 `auth-attempt-limiter`；前端对应加到 `lib/api/auth.ts`。
-- 给 `users` 加指向用户的外键：要么在 schema 里声明 `onDelete`，要么在 `releaseUserForeignKeys` 里补处理（注释说明线上库无法靠改 schema 重建旧表）；测试 `services/__tests__/user-deletion.test.ts`、`routes/__tests__/auth-avatar-rollback.test.ts`。
+- 给 `users` 加指向用户的外键：要么在 schema 里声明 `onDelete`，要么在 `releaseUserForeignKeys` 里补处理（注释说明线上库无法靠改 schema 重建旧表）；子列还要有以它开头的索引，否则删一个用户就要对子表做一次全表扫描（置空与外键动作都一样）；测试 `services/__tests__/user-deletion.test.ts`、`routes/__tests__/auth-avatar-rollback.test.ts`。
 - 改 `LoginSession` 形状：`server/lib/auth.ts:buildSessionResult` 与前端 `lib/api/auth.ts`、`applySession`、缓存 `current-user-cache.ts` 要一起改。
 - 改登录后行为不得绕过 `buildSessionResult`；会话相关守卫见 `middleware/__tests__/session-gate.integration.test.ts`。
 

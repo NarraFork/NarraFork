@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { EventEmitter } from "node:events";
 import type { FileReferenceSnapshot } from "@shared/file-reference";
 import type { DangerInfo, PermissionResult, ReasoningEffort } from "../lib/agent";
+import { forgetCachedPrefixAnchor } from "../lib/agent/cached-prefix-fork";
 import type { PendingPlanReflectionRunner } from "../lib/agent/pending-plan-reflection";
 import { AsyncMutex } from "../lib/async-mutex";
 import { AppError, NotFoundError } from "../lib/errors";
@@ -539,11 +540,18 @@ export const knowledgeInjectionCycleStates = hotSafe<Map<string, KnowledgeInject
  * Callers that explicitly cleared persisted identity must opt into moving the
  * teardown CAS baseline. Existing compact writers clear the stored id, so their
  * callers pass persistedIdentityCleared while preserving the live conversation key.
+ *
+ * Always forgets the narrator's cached-prefix anchor (`cached-prefix-fork.ts`), also
+ * for an inactive narrator: this is the single invalidation point for history changes.
  */
 export function resetActiveUpstreamSession(
 	narratorId: string,
 	options: { persistedIdentityCleared?: boolean } = {},
 ): boolean {
+	// Every caller changed the history the last request was built from (compact, plan
+	// compact, revert, undo, clear context). The cached request prefix no longer matches
+	// it, active or not, so cached-prefix forks must wait for the next request.
+	forgetCachedPrefixAnchor(narratorId);
 	const active = activeNarrators.get(narratorId);
 	if (!active?.alive) return false;
 	active._resetUpstreamSessionOnNextRequest = true;

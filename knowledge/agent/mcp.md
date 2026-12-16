@@ -30,7 +30,7 @@ keywords:
   - toolPermissions
   - defaultBehavior
 status: draft
-verified_at: bfb98e4e0f19a78da8783b49c444eae13e857448
+verified_at: 84763367950cf8225570c61ec823e0a5a6d8f6a3
 ---
 # MCP 集成
 
@@ -39,6 +39,7 @@ NarraFork 既是 MCP 客户端（连接外部 MCP 服务器，把它们的工具
 ## 关键规则
 - 传输：`stdio`、`streamable-http`、`sse`（`transports.ts:createTransport`）。stdio 子进程环境 = 用户环境代理变量 + 配置的 env；其 stderr 立即消费并丢弃，避免背压卡住响应。远程传输带 OAuth 时，配置的 headers 只加到 MCP 服务器同源请求上。
 - 管理器（`manager.ts:McpManager`，单例 `mcpManager`）：`initialize` 对所有加载模式不是 `disabled` 的服务器并发连接再统一发布；连接/单页发现超时 30s；意外断线后 5s 重连，最多连续 3 次，之后放弃；监听 `tools/list_changed` 刷新目录；结构化结果缺文本镜像时序列化为 JSON，超 80000 字符截断并在首行注明。
+- 重连宽限（`manager.ts:isServerReconnecting`，`MCP_RECONNECT_GRACE_MS` = 2 分钟）：已启用的服务器正在连接、等待排定的重试，或掉线（含本进程刚启动、还没连上）不到 2 分钟，算「正在重连」；手动断开、停用、删掉或等 OAuth 授权的不算。`tool-bridge.ts:isMcpToolReconnecting` 按工具名找到服务器（先查本进程注册过的名字，重启后还没注册时按 `mcp__<服务器名>__` 前缀匹配配置），供请求准备时不写卸载通知（见[工具体系](tools/index.md)的前缀保持）。执行器对注册表里没有的 `mcp__` 工具回「服务器未连接、可能正在重连，稍后重试」。
 - 工具并入：`tool-bridge.ts` 把每个 MCP 工具注册成 `mcp__<服务器名小写>__<工具名>`（两段都做字符集清洗并受长度预算约束，提供商会因非法名拒绝整个请求）；描述加前缀 `[MCP: 服务器名]`；输入 schema 原样克隆为 `rawJsonSchema`，本地只要求对象并透传，校验交给 MCP 服务器；工具可用性取决于服务器是否仍连接；调用超过 60s 发出“长时间运行”事件，进度通知以 250ms 节流合并后映射为结构化进度（`prepareMcpTools`、`createMcpToolDefinition`）。注册表在准备期间若版本变化，发布返回 false 而不写入。
 - 加载模式 `disabled` / `auto` / `resident`（`shared/mcp-loading-mode.ts`）：未写 `mode` 时由 `enabled` 推导（false→disabled，true→resident，缺省→auto）；写入时 `mode` 与 `enabled` 冲突会被拒绝。`auto` 的服务器不预加载，经 ToolSearch 按单个工具加载（见 [工具体系](tools/index.md)）。该模式与逐工具权限无关（`toolPermissions`、`defaultBehavior`：readOnly/readWrite/ask/deny）。
 - OAuth（`oauth.ts`）：授权发现、动态注册、PKCE、换票、刷新都由 SDK 完成，本模块只持久化状态并决定何时允许浏览器往返。后台连接（启动、重连、测试）只能用并刷新已存令牌，不能发起授权，会抛 `McpAuthorizationRequiredError`；交互式流程由管理员启动，PKCE verifier 与 state 只放内存、单次、有效期 10 分钟，同时最多 50 个。令牌、已注册客户端与密钥存放在 settings.json 旁的加密文件。回调路径 `/api/mcp/oauth/callback`。
@@ -56,7 +57,7 @@ NarraFork 既是 MCP 客户端（连接外部 MCP 服务器，把它们的工具
 - 新增 MCP 配置字段：改 `server/lib/mcp/` 的配置类型与 `routes/mcp.ts` 的投影（投影只含键名不含值），同步前端 `useMcp.ts`、`mcp-json-draft.ts`（表单与 JSON 视图往返不得丢字段），以及管理员工具 `tools/mcp-admin.ts`。
 - 加载模式与 `enabled` 冲突必须拒绝（`shared/mcp-loading-mode.ts`），读时才推导；MCP 工具名 `mcp__<服务器>__<工具>` 的清洗与长度预算在 `tool-bridge.ts`，改它会影响所有提供商的名称规则（`^[a-zA-Z0-9_-]+$`）。
 - OAuth 后台连接只能用已存令牌、不能发起授权；新增连接入口时不要绕开 `McpAuthorizationRequiredError`。
-- 测试：`tests/server/lib/mcp-manager-protocol.test.ts`、`mcp-manager-refresh.test.ts`、`mcp-oauth.test.ts`、`mcp-stdio-transport.test.ts`、`mcp-tool-bridge.test.ts`，`tools/__tests__/mcp-admin.test.ts`。
+- 测试：`tests/server/lib/mcp-reconnect-grace.test.ts`、`mcp-manager-protocol.test.ts`、`mcp-manager-refresh.test.ts`、`mcp-oauth.test.ts`、`mcp-stdio-transport.test.ts`、`mcp-tool-bridge.test.ts`，`tools/__tests__/mcp-admin.test.ts`。
 
 ## 相关
 - [工具体系](tools/index.md)

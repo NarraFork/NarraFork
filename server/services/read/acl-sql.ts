@@ -154,6 +154,7 @@ function withJudgedNarratorText(alias: string, judgedAlias: string, predicate: s
 				when ${alias}.type = 'subagent' then ${alias}.acl_root_narrator_id
 				else ${alias}.id
 			end
+			and ${alias}.deleted_at is null and ${judgedAlias}.deleted_at is null
 			and ${predicate}
 	)`;
 }

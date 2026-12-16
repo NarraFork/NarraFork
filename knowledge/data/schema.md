@@ -30,7 +30,7 @@ keywords:
   - db 句柄
   - bun:sqlite
 status: draft
-verified_at: 6be91b47f91f4e5a972de6dc052791a07523f58b
+verified_at: 8c1a195dd8346d7c3c1cddf92a80303ec972b635
 ---
 # 表结构与 Drizzle
 
@@ -42,9 +42,10 @@ SQLite 表结构的唯一来源是 `server/db/schema.ts`（Drizzle `sqliteTable`
 - 可写主库连接只能经 `connection.ts:openDatabase` 打开：设置 WAL、`synchronous=NORMAL`、`foreign_keys=ON`、`busy_timeout=250`（刻意很短，锁冲突交给应用层重试）、`wal_autocheckpoint=1000`、`journal_size_limit=64 MiB`（生产主连接随后由 WAL 检查点线程改成 0，见[主线程性能规则](../platform/main-thread.md)），并在测试进程里拒绝打开真实 `~/.narrafork` 库（主库和旁边的前缀快照文件都算，`assertNotRealDatabaseInTests`）。
 - 服务进程之外写主库的运维工具（`db/migrate.ts`、`server/scripts/repair-plugin-authority.ts`）经 `db/offline-connection.ts:openOfflineDatabase` 打开：先拿数据目录的实例锁（`lib/instance-lock.ts:acquireInstanceLock`，与服务启动时同一把），活着的服务持锁时抛 `LiveServiceHoldsDatabaseError` 拒绝写，写的期间服务也起不来，进程退出时释放；陈旧锁照服务启动的规则清掉，`NARRAFORK_FORCE_UNLOCK=1` 可强行接管。`server/scripts/approve-all.ts` 是运行中服务的 HTTP 客户端，不拿锁，它每轮只经 `openDatabase` 写一条短期 `auth_sessions` 行并立即关闭连接。
 - 主库写事务默认 `BEGIN IMMEDIATE`（`immediate-transactions.ts`）：`openDatabase` 给原生连接装上，`index.ts:createMainDb` 给 Drizzle 句柄装上。原因是延迟事务先读后写时，只要别的连接在中间提交过，第一次写就直接报 `SQLITE_BUSY_SNAPSHOT`，`busy_timeout` 管不到；IMMEDIATE 在 BEGIN 时拿写锁，冲突在那里走 busy handler。只读又想要普通快照的事务可显式用 `.deferred()` 或 `{ behavior: "deferred" }`；嵌套事务照旧是 SAVEPOINT。默认调用（原生 `conn.transaction(fn)()`、Drizzle `db.transaction`）抛出的锁错误不在 `withDbRetry` 尝试里时会被计数并记限流日志（`lib/db-busy.ts:recordDbLockError`，见[主线程性能规则](../platform/main-thread.md)），然后原样抛出。
-- `ensure-columns.ts:ensureColumns` 在迁移后按 schema 补缺失列，兜底迁移历史与实际库分叉的情况。
+- `ensure-columns.ts:ensureColumns` 在迁移后按 schema 补缺失列，兜底迁移历史与实际库分叉的情况。补列时只写默认值；某列的迁移若还要为旧行推导数据，就把同一条语句登记进 `BACKFILL_ON_ADD`，补列后紧接着执行一次（目前是 `narrator_tool_calls.output_cleared` 的 `TOOL_OUTPUT_CLEARED_BACKFILL_SQL`），失败只记日志不阻塞启动。
 - 改 schema 必须同步 `data-portability`（`SNAPSHOT_TABLES` / `copyTable` / `clearData`），见 [数据导入导出](portability.md)。
 - `narrators.title_slug` 存 `slugifyTaskAlias(title)`，`alias_selector` 存持久化的 `subagent-alias:`。两列可空；空字符串表示已检查且没有值。旧行由 `alias-selector-backfill.ts` 在启动时补上。导入时插入和覆盖的行按当前 title 与 traits 重算，其余 NULL 行再补。
+- `narrators` 上的 `*_override` 三态列（如 `compact_use_primary_model_override`，NOT NULL 默认 `inherit`）表示会话对实例设置的覆盖；新增这类列要带默认值，旧快照导入时才不会失败。
 - `narrator_communication_nodes` 单独记录通讯父节点、原始父节点和版本，不改写会话的历史父节点或生命周期控制者；`narrator_communication_peers` 以规范排序的端点对记录一条精确的双向联系，不传递可达性，也不授予 ACL。
 - PG 的 `server/db/postgres-schema.ts` 是由 `scripts/generate-postgres-schema.ts` 从本文件转译出的生成物，文件头写明不可手改；`scripts/check-postgres-schema-parity.ts` 检查两边一致。
 - 迁移文件不手写，流程见 [迁移](migrations.md)。
@@ -56,7 +57,8 @@ SQLite 表结构的唯一来源是 `server/db/schema.ts`（Drizzle `sqliteTable`
 3. 重新生成 PG schema：`bun scripts/generate-postgres-schema.ts`，再 `bun run db:generate:pg --name <name>` 生成 PG 增量迁移；`scripts/check-postgres-schema-parity.ts` 检查两边一致（见 [PostgreSQL 后端](postgres.md)）。
 4. 核对数据导入导出（见 [数据导入导出](portability.md)）：
    - 新表：加进 `snapshot-protocol.ts:SNAPSHOT_TABLES`，并在 `applyImport` 补 `copyTable`。
-   - `copyTable` 按两库列交集拷贝：旧快照缺的新列导入后取默认值，快照里多出的列会丢。
+   - `copyTable` 按两库列交集拷贝：旧快照缺的新列导入后取默认值，快照里多出的列会丢。默认值语义不对、要从同一行其它列推出的列，登记进 `data-portability.ts:DERIVED_IMPORT_COLUMNS`。
+   - 迁移要给旧行补数据（回填）时，同一条语句也登记进 `ensure-columns.ts:BACKFILL_ON_ADD`。
    - 新增 NOT NULL 且无默认值的列：旧快照缺该列，导入会失败；要给默认值，或拒绝旧版本快照。
    - 需要清空的数据：在 `clearData` 处理。
 
@@ -69,10 +71,12 @@ SQLite 表结构的唯一来源是 `server/db/schema.ts`（Drizzle `sqliteTable`
 ## 改它时
 - 加表或加列：只改 `schema.ts`，其余按上面「加一个字段的步骤」；迁移文件、`postgres-schema.ts` 都是生成物，不手改。
 - 加表还要同步导入导出：`SNAPSHOT_TABLES`、`applyImport` 的 `copyTable`、`clearData`（`data-portability.test.ts` 等会拦住缺漏的一部分，不是全部）。
+- 加外键：子列要有以它开头的索引（单列或复合索引的首列都行），否则删父行时 SQLite 对每个被删行全表扫描子表。已有更长的索引以同样的列开头时，不要再加只含前缀列的索引，它不服务任何新查询、只多一份写入；唯一索引、以及靠 `INDEXED BY … ORDER BY rowid` 按单列索引的 rowid 顺序翻页的索引（如 `idx_toolcalls_message`、`idx_question_events_question_rowid`）除外。文件历史表（`scripts/lib/file-history-repair-data-schema.ts:HISTORY_COLUMNS` 里的表）不能加部分索引，离线修复工具会拒绝。
 - `server/db/__tests__/sqlite-backend-baseline.test.ts` 要求 schema 模块导出的表都是 SQLite 方言、迁移 journal 的 dialect 是 sqlite；schema 里混进别的方言的表定义会失败。
 - 新写 SQLite 专有 SQL（`json_extract`、`MATCH`、`INSERT OR REPLACE`、PRAGMA 等）时，`server/db/sqlite-dialect-inventory.guard.test.ts` 会报出未登记的文件和能力；要么移植，要么在其 `DIALECT_INVENTORY` 登记。
 - `tests/sqlite-template.ts:sqliteTemplateKey` 对 `drizzle/*.sql`、journal 和 `server/db/`、`server/db/backend/` 下非测试 `.ts` 取哈希来缓存测试库模板：改这些文件会自动重建模板，不需要手动清理。
 - 不能破：SQLite 事务回调必须同步——`bun:sqlite` 的 `transaction(fn)` 在 `fn` 返回（即第一个 `await`）时就提交，async 回调会让后续写入落在事务外（`transaction-atomicity-contract.test.ts` 的契约，类型检查拦不住，见上）；`openDatabase` 的 `busy_timeout=250`（见 CLAUDE.md 主线程规则）；写事务默认 IMMEDIATE（`immediate-transactions.test.ts` 用两个连接复现读后写竞态来守），以及测试进程拒绝打开真实 `~/.narrafork` 库。
+- `maintenance_jobs`：非块存储的一次性后台数据任务的游标（`job` 主键、`cursor`、`complete`）。本地维护状态，不进导出快照。目前只有 `tool_output_cleared`。
 
 ## 相关
 - [迁移](migrations.md)

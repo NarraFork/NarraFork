@@ -12,6 +12,8 @@ anchors:
   - server/services/narrator-prefix-state.ts
   - server/services/narrator-prefix-tool-snapshots.ts
   - shared/prefix-context.ts
+  - server/routes/narrators.ts
+  - server/lib/narrator-utils.ts
   - server/services/narrator-prefix-state.test.ts
   - server/services/narrator-prefix-snapshot-values.ts
   - server/services/narrator-prefix-snapshots-worker.ts
@@ -35,7 +37,7 @@ keywords:
   - 分叉
   - narrafork.prefix-tools.v1
 status: draft
-verified_at: 15ac8734e99e0dcdc8020dcc8510e4ae7b414d06
+verified_at: a58f7f0c894d9f5a651529336afeee76f365b82e
 ---
 # 分叉与前缀快照
 
@@ -44,9 +46,10 @@ verified_at: 15ac8734e99e0dcdc8020dcc8510e4ae7b414d06
 ## 关键规则
 - 三种继承（`narrator-service.ts:forkNarrator`，默认 `fresh`）：
   - `fresh`：不带历史、不带摘要。
-  - `full`：复制父会话的消息引用而不复制消息本体；只取最近压缩点之后、未被分段压缩隐藏、排除未完成压缩的引用，最多 `MAX_INHERITED_FULL_FORK_REFS = 500` 条（超出只保留最近的并记 warn）；继承父的 `contextSummary`；不继承 `apiConversationId`，子会话建立自己的上游会话。
+  - `full`：复制父会话的消息引用而不复制消息本体；只取最近压缩点之后、未被分段压缩隐藏、排除未完成压缩的引用，最多 `MAX_INHERITED_FULL_FORK_REFS = 500` 条（超出只保留最近的并记 warn）；继承父的 `contextSummary`；不继承 `apiConversationId`，子会话建立自己的上游会话；普通分叉还会去掉父会话借来的 `prompt-cache-key:` trait（`forkTraits` → `withPromptCacheKeyTrait(traits, null)`）。
   - `compressed`：用 `narratorContext.generateContextSummary` 生成摘要，追加到子会话 system prompt（"Previous Context Summary"），并插入一条已完成的 compact 标记消息（`[Compressed context from parent conversation]`）。
 - 不能从子代理叙述者分叉（抛 `ValidationError`）。分叉出的叙述者的 trait 去掉 named / scheduled / background / bot / team 后重新加上 standalone，保留执行约束与显式受众（`narrator-service.ts:forkTraits`）；bot 的分叉是普通叙述者，见 [Bot](bot.md)。
+- 顺便提问（`POST /api/narrators/:id/ask-in-passing`，`routes/narrators.ts`）是 `full` 分叉，前缀本来就与源会话一致，但上游的提示缓存按 `prompt_cache_key` 路由，而它默认是自己的会话号，于是不命中。路由给新会话写内部 trait `prompt-cache-key:<key>`（`narrator-utils.ts:askInPassingPromptCacheKey`：源会话借来的键优先，否则用源会话的 `apiConversationId`；源会话还没发过请求则不写），orchestrator 与 narrator-session 把它读成 `AgentConfig.promptCacheKey`。它只换缓存键：`session-id`、`thread-id`、`client_metadata` 和窗口 id 仍是顺便提问自己的会话，不占用源会话的上游粘性会话。该 trait 在 `NARRATOR_INTERNAL_TRAIT_PREFIXES` 里，不发给前端。顺便提问里再顺便提问沿用宿主的键。账号也跟主会话走：首次请求沿用主会话在凭证池里绑定的账号（`stickySessionSeed`，见[凭证池与存储](../agent/credentials.md)）。
 - 分叉点：`forkMessageId` 或最新消息；`full` 会把仍在流式写入的前缀扩展进去（`extendMutableForkPrefixTx`）。
 - 工具 `ForkNarrator`（`mode: fresh | fork`，`inheritMode: full | compressed`，默认 full）经 `forkStandaloneFromTool` 创建：子会话继承到“发起该调用的那一步之前”，因为那一步可能仍在流式追加（`callingToolCallId` → `getMessageIdBeforeToolCallStep`）。`worktreeSource` / `commitSha` 已废弃，传入即报错，文件系统资源改用 CreateWorktree。初始消息以 `origin: "assistant"` 异步发送，不等待。
 - 深度上限：祖先数 +1 超过 `FORK_NARRATOR_MAX_DEPTH = 8` 时拒绝（沿 `parent_narrator_id` 走，步数有界，每步经读 Worker `worker-required` 读取，读失败即报错，`fork-narrator-depth.ts`），防止模型无人值守地逐层分叉。
@@ -57,14 +60,14 @@ verified_at: 15ac8734e99e0dcdc8020dcc8510e4ae7b414d06
 - 旧库主库里的 `narrator_text_snapshots` 行：读到未命中时按需拷进独立文件；维护循环先跑 `drainLegacyPrefixSnapshots`，worker 每次拷 32 行，主线程再从主库删掉这些行。旧表还有行时，GC 一轮不删任何东西（清单可能还在旧表里，子快照会被误判为孤儿）。PostgreSQL 后端不变，快照仍在同一个库。
 
 - 懒继承：`full`/`compressed` 分叉复制窗口之前，若父会话在该窗口之下仍有引用（被压缩点跳过或被 500 条上限截掉），子会话记 `refsInheritedFrom`（父 ID）与 `refsBackfillCursor`（已复制窗口的起始 seq），旧历史不立刻复制（`narrator-service.ts` forkNarrator 事务内）。需要时 `narrator-refs-backfill.ts:ensureRefsCoverSeq` 按窗口（400 引用）把祖先历史物化到子会话：祖先链深度上限 32，环报 `HISTORY_REFS_LINEAGE_CYCLE`，超预算报 `HISTORY_REFS_BUDGET_EXCEEDED`，其余失败均为 409 `HISTORY_REFS_*`（`INCOMPLETE`、`NO_PROGRESS`、`TIMEOUT`）；默认总时限 10 秒（最大 30 秒）、20000 行、1000 页，且不可在事务内等待。只支持 SQLite（`requireSqliteLazyRefsBackfill`）。
-- 删除一个会话前，`materializeChildrenOf` 先让仍借用其引用的子会话物化能保留的部分并断开链接（子会话超过 1000 个则报错），否则自引用外键会使删除失败（`narrator-service.ts` 删除流程）。
+- 删除一个会话只写墓碑；后台清理（`narrator-purge.ts`）在删它的 ref 之前先 `materializeChildrenOf`，让仍借用其引用的活子会话物化能保留的部分并断开链接（子会话超过 1000 个则报错，清理稍后重试），已删除的借用者直接断开；否则自引用外键会使最后的删除失败。主会话分叉在墓碑事务里就脱离父会话，它仍读的消息在清理时移交给它。
 - 工具定义快照：每次写入组装一个清单（格式 `narrafork.prefix-tools.v1`，元素为 64 位十六进制哈希），内容寻址去重；清单读取经 `createPrefixToolSnapshots`（`narrator-prefix-tool-snapshots.ts`），清单与对象冻结校验在 `narrator-prefix-snapshot-values.ts`；worker 线程（`narrator-prefix-snapshots-worker.ts`）支持 SQLite 与 PostgreSQL 两种后端，不得导入 `db/index`。
 
 ## 从哪读起
 - `server/services/narrator-service.ts:forkNarrator`、`forkStandaloneFromTool`。
 - `server/lib/agent/tools/fork-narrator.ts`：工具入口。
 - `server/services/narrator-prefix-state.ts`：前缀状态合并。
-- 测试：`fork-lazy-refs.test.ts`、`fork-pending-compact.test.ts`、`narrator-prefix-snapshots*.test.ts`。
+- 测试：`fork-lazy-refs.test.ts`、`fork-pending-compact.test.ts`、`narrator-prefix-snapshots*.test.ts`；顺便提问借缓存键见 `ask-in-passing-prompt-cache-route.test.ts`（路由）与 `agent/__tests__/ask-in-passing-prompt-cache.test.ts`（请求体）。
 
 ## 改它时
 - 新增继承模式：`inheritMode` 的校验器与 `narrator-service.ts:forkNarrator`、`ForkNarrator` 工具参数（`fork-narrator.ts`）、前端分叉入口要同步；子代理不可分叉、深度 ≤ 8 的限制不能绕过。

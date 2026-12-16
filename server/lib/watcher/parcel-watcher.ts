@@ -21,6 +21,14 @@ import { FileChangeType, type IFileChange } from "./types";
 
 // ── Constants ───────────────────────────────────────────────────────────────
 
+/** `path` is `root` or below it, for either separator (parcel reports native paths). */
+export function isWithinRoot(root: string, path: string): boolean {
+	if (path === root) return true;
+	if (!path.startsWith(root)) return false;
+	const next = path[root.length];
+	return next === "/" || next === "\\" || root.endsWith("/") || root.endsWith("\\");
+}
+
 const MAX_RESTARTS = 3;
 const EVENT_AGGREGATE_DELAY = 75;
 const THROTTLE_CHUNK_SIZE = 500;
@@ -205,15 +213,15 @@ export class ParcelRecursiveWatcher {
 			(events) => {
 				const byRoot = new Map<string, IFileChange[]>();
 				for (const evt of events) {
+					// Nested roots each get the event; Windows paths use the native separator.
 					for (const rootPath of this.instances.keys()) {
-						if (evt.path === rootPath || evt.path.startsWith(`${rootPath}/`)) {
+						if (isWithinRoot(rootPath, evt.path)) {
 							let arr = byRoot.get(rootPath);
 							if (!arr) {
 								arr = [];
 								byRoot.set(rootPath, arr);
 							}
 							arr.push(evt);
-							break;
 						}
 					}
 				}
@@ -239,6 +247,12 @@ export class ParcelRecursiveWatcher {
 
 	get nativeEnabled(): boolean {
 		return isNativeWatcherEnabled();
+	}
+
+	/** Whether `rootPath` currently has a live native subscription delivering events. */
+	isActive(rootPath: string): boolean {
+		const instance = this.instances.get(rootPath);
+		return !!instance && !instance.stopped;
 	}
 
 	/** Start watching a worktree root recursively. */

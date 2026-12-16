@@ -29,6 +29,7 @@ await dbFixture.ready;
 const realDbModule = { ...(await import("../../db")) };
 mock.module("../../db", () => ({ ...realDbModule, db, sqlite }));
 const { narratorService } = await import("../narrator-service");
+const { drainNarratorPurge } = await import("../narrator-purge");
 const { cleanupOrphanedUploads } = await import("../storage-service");
 const { narratorPersistence } = await import("../narrator-persistence");
 const { narratorReferencesMedia } = await import("../narrator-media-access");
@@ -222,6 +223,8 @@ test("narrator removal retains media uploaded while its old files are cleaned", 
 	});
 	try {
 		await narratorService.remove(owner);
+		// The delete tombstones; the purge job removes the rows.
+		await drainNarratorPurge();
 		expect(mediaId).toBeDefined();
 		expect(getMediaPath(owner, mediaId ?? "")).not.toBeNull();
 		expect(existsSync(join(home, owner, "image.png"))).toBe(false);
@@ -301,6 +304,8 @@ for (const cow of [false, true]) {
 		test("source deletion preserves audio/video bytes and shared Read output references", async () => {
 			const f = await fixture(cow);
 			await narratorService.remove(f.source);
+			// The delete tombstones; the purge job removes the rows.
+			await drainNarratorPurge();
 			await cleanupOrphanedUploads();
 			expect(
 				await db.query.narrators.findFirst({ where: eq(narrators.id, f.source) }),
@@ -321,6 +326,8 @@ for (const cow of [false, true]) {
 			expect((await request(f.source, f.toolMedia.mediaId)).status).toBe(404);
 			expect((await request(f.source, f.toolMedia.mediaId, f.fork, stranger)).status).toBe(404);
 			await narratorService.remove(f.fork);
+			// The delete tombstones; the purge job removes the rows.
+			await drainNarratorPurge();
 			expect((await request(f.source, f.audio.mediaId, f.fork)).status).toBe(404);
 		});
 	});

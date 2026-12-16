@@ -1347,7 +1347,7 @@ export const externalReasoningScan = {
 	findUnscannableReasoningMessages,
 } as const;
 
-const CLEARED_EXTERNAL_TOOL_SQL = sql.raw(clearedToolOutputSql("narrator_tool_calls.output_json"));
+const CLEARED_EXTERNAL_TOOL_SQL = sql.raw(clearedToolOutputSql("narrator_tool_calls"));
 
 /** SQL projection of the whitelisted short input keys; never selects `input_json`. */
 function externalToolTargetSql(): SQL<string | null> {

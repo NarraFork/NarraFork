@@ -56,7 +56,7 @@ const READ_TOOLS = Object.freeze([
 	"Watch",
 	"Stop",
 	"Question",
-	"ContextAsk",
+	"ContextBrief",
 	"Send",
 	// Only show passes a read-only execution policy; create remains gated.
 	"GenUI",
@@ -179,7 +179,7 @@ const SEARCH_TOOLS = Object.freeze([
 	"TeamStatus",
 	"Watch",
 	"Question",
-	"ContextAsk",
+	"ContextBrief",
 	"Send",
 ]);
 
@@ -314,6 +314,13 @@ function intersect(current: "all" | string[], declared: readonly string[] | unde
  * so order does not matter. Read-only from any layer also narrows built-ins to the
  * read tools (plus Browser, gated to its read actions) and MCP to read-only.
  */
+function normalizeLegacyBuiltinTools(
+	tools: readonly string[] | undefined,
+): readonly string[] | undefined {
+	if (!tools?.includes("ContextAsk")) return tools;
+	return [...new Set(tools.map((name) => (name === "ContextAsk" ? "ContextBrief" : name)))];
+}
+
 export function resolveRuntimePolicy(declarations: readonly RuntimePolicyTrait[]): RuntimePolicy {
 	let builtin: "all" | string[] = "all";
 	let mcpNames: "all" | string[] = "all";
@@ -327,7 +334,7 @@ export function resolveRuntimePolicy(declarations: readonly RuntimePolicyTrait[]
 	const denied = new Set<string>();
 	for (const trait of declarations) {
 		delegationDepth = Math.max(delegationDepth, trait.delegationDepth ?? 0);
-		builtin = intersect(builtin, trait.tools);
+		builtin = intersect(builtin, normalizeLegacyBuiltinTools(trait.tools));
 		mcpNames = intersect(mcpNames, trait.mcpNames);
 		if (trait.mcp && MCP_RANK[trait.mcp] < MCP_RANK[mcp]) mcp = trait.mcp;
 		readOnly ||= trait.readOnly === true;

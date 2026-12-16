@@ -5,20 +5,82 @@ import {
 } from "../../../shared/native-injection";
 import { isBashToolName } from "../agent/tool-name";
 import { boundedBodyText, hasBlockStorage, hasBodyRevisions } from "../narrator-bodies";
-import type {
-	RecallConversationOptions,
-	RecallMessageInput,
-	RecallMessagePage,
-	RecallPagination,
+import {
+	RECALL_LIMITS,
+	type RecallConversationOptions,
+	type RecallMessageInput,
+	type RecallMessagePage,
+	type RecallOverviewAnchor,
+	type RecallOverviewInput,
+	type RecallOverviewParticipant,
+	type RecallOverviewResult,
+	type RecallOverviewSubagent,
+	type RecallOverviewToolStat,
+	type RecallPagination,
+	type RecallSender,
+	type RecallToolCallListInput,
+	type RecallToolCallListItem,
+	type RecallToolCallListResult,
 } from "../recall-contract";
 import { DbReadError } from "./errors";
 import {
+	forkAncestryQuery,
 	guardRecallEffectiveRefsQuery,
 	recallEffectiveRefsQueries,
 	unwrapRecallEffectiveRefsRows,
 } from "./recall-effective-refs";
+import {
+	buildSenderIdsSql,
+	buildSenderKindsSql,
+	projectRecallSender,
+	segmentCompactSql,
+	senderKindCaseSql,
+} from "./recall-sender";
 
 export { readRecallToolCallPage } from "./recall-tool-page";
+
+/** Input values list_tool_calls' query matches, as SQLite extracts and PG's projection clips them. */
+const RECALL_QUERY_INPUT_KEYS = [
+	"command",
+	"pattern",
+	"query",
+	"file_path",
+	"path",
+	"url",
+	"question_header",
+	"description",
+] as const;
+
+function escapeLike(value: string): string {
+	return value.replace(/[\\%_]/g, "\\$&");
+}
+
+const TOOL_SUMMARY_KEYS = [
+	"file_path",
+	"filePath",
+	"path",
+	"pattern",
+	"command",
+	"query",
+	"url",
+	"mode",
+	"description",
+	"prompt",
+	"message",
+	"action",
+] as const;
+
+function sqliteToolSummarySelects(alias = ""): string {
+	const col = alias ? `${alias}.input_json` : "input_json";
+	const fields = TOOL_SUMMARY_KEYS.map(
+		(key) =>
+			`substr(CASE WHEN json_valid(${col}) THEN json_extract(${col}, '$.${key}') END, 1, 512) AS "${key}"`,
+	);
+	fields.push(
+		`substr(CASE WHEN json_valid(${col}) THEN json_extract(${col}, '$.questions[0].header') END, 1, 512) AS question_header`,
+	);
+	return fields.join(",");
+}
 
 export interface RecallToolCallRow {
 	tool_use_id: string;
@@ -39,6 +101,7 @@ export interface RecallConversationSnapshot {
 		id: string;
 		role: string;
 		origin: string | null;
+		sender?: RecallSender;
 		truncated: boolean;
 		content_text: string | null;
 		created_at: string;
@@ -180,7 +243,7 @@ export function* recallConversationQueries(
 		return { sql: postgres ? sql.replace(/\?/g, () => `$${++i}`) : sql, params };
 	};
 	const narratorSource = (yield query(
-		"SELECT id, CASE WHEN octet_length(title) <= 262144 THEN title END AS title, CASE WHEN octet_length(model) <= 262144 THEN model END AS model, coalesce(octet_length(title),0) + coalesce(octet_length(model),0) AS source_bytes FROM narrators WHERE id = ? LIMIT 1",
+		`SELECT id, CASE WHEN octet_length(title) <= 262144 THEN title END AS title, CASE WHEN octet_length(model) <= 262144 THEN model END AS model, coalesce(octet_length(title),0) + coalesce(octet_length(model),0) AS source_bytes, fork_message_id FROM narrators WHERE id = ? LIMIT 1`,
 		[input.narratorId],
 	))[0];
 	if (narratorSource) budget(Number(narratorSource.source_bytes), 256 * 1024);
@@ -197,6 +260,15 @@ export function* recallConversationQueries(
 	if (!narrator) return result;
 	budget(Buffer.byteLength(JSON.stringify(narrator)), 256 * 1024);
 	const refs = yield* recallEffectiveRefsQueries(input.narratorId, postgres);
+	let lineageIds = refs.lineageIds.length ? [...refs.lineageIds] : [input.narratorId];
+	if (refs.ownOnly && narratorSource.fork_message_id) {
+		const forkRows = yield forkAncestryQuery(input.narratorId, postgres);
+		const extra = forkRows
+			.map((row) => String(row.id ?? ""))
+			.filter((id) => id.length > 0 && !lineageIds.includes(id));
+		if (extra.length) lineageIds = [...lineageIds, ...extra];
+	}
+	const lineagePlaceholders = lineageIds.map(() => "?").join(",");
 	const params: RecallQuery["params"] = refs.ownOnly ? [input.narratorId] : [];
 	const where = refs.ownOnly
 		? ["r.narrator_id = ?", "(SELECT valid FROM recall_lineage_guard)"]
@@ -213,6 +285,27 @@ export function* recallConversationQueries(
 		if (input.origins.includes("unknown")) terms.push("m.origin IS NULL");
 		where.push(`(${terms.join(" OR ")})`);
 	}
+	if (input.senderKinds) {
+		const senderKindsSql = buildSenderKindsSql(input.senderKinds);
+		if (senderKindsSql) where.push(senderKindsSql);
+	}
+	if (input.senderIds) {
+		const senderIds = buildSenderIdsSql(input.senderIds);
+		if (senderIds) {
+			where.push(senderIds.sql);
+			params.push(...senderIds.params);
+		}
+	}
+	if (input.toolNames?.length || input.onlyWithTools) {
+		const toolClause = input.toolNames?.length
+			? ` AND tc.tool_name IN (${input.toolNames.map(() => "?").join(",")})`
+			: "";
+		where.push(
+			`EXISTS (SELECT 1 FROM narrator_tool_calls tc WHERE tc.message_id = m.id AND tc.narrator_id IN (${lineagePlaceholders})${toolClause})`,
+		);
+		params.push(...lineageIds);
+		if (input.toolNames?.length) params.push(...input.toolNames);
+	}
 	if (input.createdFrom) {
 		where.push("m.created_at >= ?");
 		params.push(input.createdFrom);
@@ -221,8 +314,21 @@ export function* recallConversationQueries(
 		where.push("m.created_at <= ?");
 		params.push(input.createdTo);
 	}
+	const senderJoins = [
+		"LEFT JOIN users su ON su.id = m.created_by",
+		"LEFT JOIN narrators san ON san.id = COALESCE(m.author_narrator_id, m.narrator_id)",
+	];
+	const senderColumns = [
+		"m.created_by AS sender_created_by",
+		"su.username AS sender_creator_name",
+		"m.author_narrator_id AS sender_author_narrator_id",
+		"m.narrator_id AS sender_owner_narrator_id",
+		"san.title AS sender_author_title",
+		`${segmentCompactSql("m")} AS sender_segment_compact`,
+	];
 	const scope = `FROM ${refSource} r JOIN narrator_messages m ON m.id = r.message_id WHERE ${where.join(" AND ")}`;
-	const columns = `m.id, m.role, m.origin, ${postgres ? "substr(m.content_text, 1, 501)" : "substr(CAST(m.content_text AS BLOB), 1, 2004)"} AS content_prefix, ${postgres ? "length(m.content_text) > 500" : "length(CAST(m.content_text AS BLOB)) > 2004"} AS truncated, m.created_at, r.seq`;
+	const selectScope = `FROM ${refSource} r JOIN narrator_messages m ON m.id = r.message_id ${senderJoins.join(" ")} WHERE ${where.join(" AND ")}`;
+	const columns = `m.id, m.role, m.origin, ${postgres ? "substr(m.content_text, 1, 501)" : "substr(CAST(m.content_text AS BLOB), 1, 2004)"} AS content_prefix, ${postgres ? "length(m.content_text) > 500" : "length(CAST(m.content_text AS BLOB)) > 2004"} AS truncated, m.created_at, r.seq, ${senderColumns.join(", ")}`;
 	function* effectiveQuery(
 		selectSql: string,
 		tailParams: RecallQuery["params"] = [],
@@ -238,7 +344,7 @@ export function* recallConversationQueries(
 		values: RecallQuery["params"] = [],
 	) =>
 		effectiveQuery(
-			`SELECT ${columns} ${scope} ${extra} ORDER BY r.seq ${order}, r.message_id ${order} LIMIT ?`,
+			`SELECT ${columns} ${selectScope} ${extra} ORDER BY r.seq ${order}, r.message_id ${order} LIMIT ?`,
 			[...params, ...values, count],
 			`seq ${order}, id ${order}`,
 		);
@@ -301,22 +407,47 @@ export function* recallConversationQueries(
 		);
 		if (!newer) rows.reverse();
 	}
-	result.rows = rows.map(({ content_prefix, ...row }) => {
-		const chars = Array.from(
-			typeof content_prefix === "string"
-				? content_prefix
-				: content_prefix instanceof Uint8Array
-					? new TextDecoder().decode(content_prefix)
-					: "",
-		);
-		return {
-			...row,
-			content_text: content_prefix == null ? null : chars.slice(0, 500).join(""),
-			origin: row.origin ?? null,
-			seq: Number(row.seq),
-			truncated: Boolean(row.truncated) || chars.length > 500,
-		};
-	}) as RecallConversationSnapshot["rows"];
+	result.rows = rows.map(
+		({
+			content_prefix,
+			sender_created_by,
+			sender_creator_name,
+			sender_author_narrator_id,
+			sender_owner_narrator_id,
+			sender_author_title,
+			sender_segment_compact,
+			...row
+		}) => {
+			const chars = Array.from(
+				typeof content_prefix === "string"
+					? content_prefix
+					: content_prefix instanceof Uint8Array
+						? new TextDecoder().decode(content_prefix)
+						: "",
+			);
+			const sender = projectRecallSender({
+				role: String(row.role),
+				origin: (row.origin as string | null | undefined) ?? null,
+				createdBy: (sender_created_by as string | null | undefined) ?? null,
+				creatorName: (sender_creator_name as string | null | undefined) ?? null,
+				authorNarratorId: (sender_author_narrator_id as string | null | undefined) ?? null,
+				ownerNarratorId: (sender_owner_narrator_id as string | null | undefined) ?? null,
+				authorTitle:
+					(sender_author_title as string | null | undefined) ??
+					(narrator.title as string | null | undefined) ??
+					null,
+				isSegmentCompact: Boolean(sender_segment_compact),
+			});
+			return {
+				...row,
+				content_text: content_prefix == null ? null : chars.slice(0, 500).join(""),
+				origin: row.origin ?? null,
+				sender,
+				seq: Number(row.seq),
+				truncated: Boolean(row.truncated) || chars.length > 500,
+			};
+		},
+	) as RecallConversationSnapshot["rows"];
 	if (!rows.length) return result;
 	const first = rows[0],
 		last = rows[rows.length - 1];
@@ -334,38 +465,29 @@ export function* recallConversationQueries(
 		olderCursor: cursorOf(first),
 		newerCursor: cursorOf(last),
 	};
-	if (!input.includeToolCalls) return result;
+	const shouldIncludeTools = Boolean(
+		input.includeToolCalls || input.toolNames?.length || input.onlyWithTools,
+	);
+	if (!shouldIncludeTools) return result;
 	const ids = result.rows.map((row) => row.id);
-	const toolScope = `FROM narrator_tool_calls WHERE narrator_id = ? AND message_id IN (${ids.map(() => "?").join(",")})`;
+	const toolNameFilter = input.toolNames?.length
+		? ` AND tool_name IN (${input.toolNames.map(() => "?").join(",")})`
+		: "";
+	const toolScope = `FROM narrator_tool_calls WHERE narrator_id IN (${lineagePlaceholders}) AND message_id IN (${ids.map(() => "?").join(",")})${toolNameFilter}`;
+	const toolScopeParams: RecallQuery["params"] = [
+		...lineageIds,
+		...ids,
+		...(input.toolNames ?? []),
+	];
 	const admission = (yield query(
 		`SELECT count(*) AS count, coalesce(sum(bytes),0) AS bytes, coalesce(max(metadata_bytes),0) AS max_metadata_bytes FROM (SELECT coalesce(octet_length(input_json${postgres ? "::text" : ""}),0) + octet_length(tool_use_id) + octet_length(tool_name) + octet_length(status) AS bytes, octet_length(tool_use_id) + octet_length(tool_name) + octet_length(status) AS metadata_bytes ${toolScope} LIMIT 10001) AS tool_sizes`,
-		[input.narratorId, ...ids],
+		toolScopeParams,
 	))[0];
 	if (Number(admission.count) > 10000)
 		throw new DbReadError("DB_READ_BUDGET", "Recall tool count exceeds its source budget");
 	budget(Number(admission.bytes), RECALL_CONVERSATION_INPUT_BYTES);
 	budget(Number(admission.max_metadata_bytes), 4096);
-	const keys = [
-		"file_path",
-		"filePath",
-		"path",
-		"pattern",
-		"command",
-		"query",
-		"url",
-		"mode",
-		"description",
-		"prompt",
-		"message",
-		"action",
-	];
-	const fields = keys.map(
-		(key) =>
-			`substr(CASE WHEN json_valid(input_json) THEN json_extract(input_json, '$.${key}') END, 1, 512) AS "${key}"`,
-	);
-	fields.push(
-		"substr(CASE WHEN json_valid(input_json) THEN json_extract(input_json, '$.questions[0].header') END, 1, 512) AS question_header",
-	);
+	const fieldsSql = sqliteToolSummarySelects();
 	let time = "",
 		id = "",
 		resultBytes = Buffer.byteLength(JSON.stringify(result));
@@ -382,8 +504,8 @@ export function* recallConversationQueries(
 		const tools = yield query(
 			postgres
 				? `WITH tool_batch AS (SELECT id, created_at, tool_use_id, tool_name, status, message_id, input_json::text AS raw, coalesce(octet_length(input_json::text),0) AS bytes, ${toolMetadataColumns.map((column) => `coalesce(octet_length(${column}),0)`).join(" + ")} AS metadata_bytes ${toolScope} AND (created_at, id) > (?, ?) ORDER BY created_at, id LIMIT 128) SELECT ${toolMetadataColumns.map((column) => `CASE WHEN ${pgBatchAllowed} THEN ${column} END AS ${column}`).join(",")}, CASE WHEN ${pgBatchAllowed} THEN raw END AS recall_summary_input, NOT (${pgBatchAllowed}) AS recall_summary_oversized FROM tool_batch ORDER BY created_at, id`
-				: `SELECT id, created_at, tool_use_id, tool_name, status, message_id, ${fields.join(",")} ${toolScope} AND (created_at, id) > (?, ?) ORDER BY created_at, id LIMIT 128`,
-			[input.narratorId, ...ids, time, id],
+				: `SELECT id, created_at, tool_use_id, tool_name, status, message_id, ${fieldsSql} ${toolScope} AND (created_at, id) > (?, ?) ORDER BY created_at, id LIMIT 128`,
+			[...toolScopeParams, time, id],
 		);
 		for (const tool of tools) {
 			const item = {
@@ -414,7 +536,7 @@ export function readRecallConversation(
 	deadlineAt = Date.now() + 30000,
 ): RecallConversationSnapshot {
 	return database.transaction(() => {
-		const plan = recallConversationQueries(input);
+		const plan = recallConversationQueries(input, false);
 		let step = plan.next();
 		while (!step.done) {
 			check(signal, deadlineAt);
@@ -452,15 +574,33 @@ export function readRecallMessage(
 			}
 		}
 		const refs = step.value;
-		const row = database
+		let lineageIds = refs.lineageIds.length ? [...refs.lineageIds] : [input.narratorId];
+		if (refs.ownOnly) {
+			const fq = forkAncestryQuery(input.narratorId, false);
+			const fRows = database.query(fq.sql).all(...fq.params) as Record<string, unknown>[];
+			const extra = fRows
+				.map((row) => String(row.id ?? ""))
+				.filter((id) => id.length > 0 && !lineageIds.includes(id));
+			if (extra.length) lineageIds = [...lineageIds, ...extra];
+		}
+		const senderJoins = [
+			"LEFT JOIN users su ON su.id = m.created_by",
+			"LEFT JOIN narrators san ON san.id = COALESCE(m.author_narrator_id, m.narrator_id)",
+		];
+		const senderCols = [
+			"m.created_by AS senderCreatedBy",
+			"su.username AS senderCreatorName",
+			"m.author_narrator_id AS senderAuthorNarratorId",
+			"m.narrator_id AS senderOwnerNarratorId",
+			"san.title AS senderAuthorTitle",
+			`${segmentCompactSql("m")} AS senderSegmentCompact`,
+		];
+		const rawRow = database
 			.query(
-				`${refs.cte} SELECT m.id AS messageId, n.id AS narratorId, n.title AS narratorTitle, m.role, m.origin, m.created_at AS createdAt, r.seq, ${hasBodyRevisions(database) ? "m.body_revision" : "0"} AS bodyRevision FROM effective_recall_refs r JOIN narrator_messages m ON m.id = r.message_id JOIN narrators n ON n.id = ? WHERE r.message_id = ? LIMIT 1`,
+				`${refs.cte} SELECT m.id AS messageId, n.id AS narratorId, n.title AS narratorTitle, m.role, m.origin, m.created_at AS createdAt, r.seq, ${hasBodyRevisions(database) ? "m.body_revision" : "0"} AS bodyRevision, ${senderCols.join(", ")} FROM effective_recall_refs r JOIN narrator_messages m ON m.id = r.message_id JOIN narrators n ON n.id = ? ${senderJoins.join(" ")} WHERE r.message_id = ? LIMIT 1`,
 			)
-			.get(...refs.params, input.narratorId, input.messageId) as Omit<
-			RecallMessagePage,
-			"text" | "offset" | "totalChars" | "hasMore" | "nextOffset"
-		> | null;
-		if (!row) return null;
+			.get(...refs.params, input.narratorId, input.messageId) as Record<string, unknown> | null;
+		if (!rawRow) return null;
 		const raw = boundedBodyText(database, input.messageId, hasBlockStorage(database), {
 			maxBytes: RECALL_DETAIL_BYTES,
 		});
@@ -489,16 +629,45 @@ export function readRecallMessage(
 		}
 		const text = Array.from(modelTextFromContentBlocks(blocks));
 		const end = Math.min(text.length, input.offset + input.maxChars);
-		const tools = database
+		const rawTools = database
 			.query(
-				"SELECT tool_use_id AS toolUseId, tool_name AS toolName, status, tool_name AS summary FROM narrator_tool_calls WHERE narrator_id = ? AND message_id = ? ORDER BY created_at, id LIMIT 10001",
+				`SELECT tool_use_id AS toolUseId, tool_name AS toolName, status, ${sqliteToolSummarySelects()} FROM narrator_tool_calls WHERE narrator_id IN (${lineageIds.map(() => "?").join(",")}) AND message_id = ? ORDER BY created_at, id LIMIT 10001`,
 			)
-			.all(input.narratorId, input.messageId) as NonNullable<RecallMessagePage["toolCalls"]>;
-		if (tools.length > 10000)
+			.all(...lineageIds, input.messageId) as Record<string, unknown>[];
+		if (rawTools.length > 10000)
 			throw new DbReadError("DB_READ_BUDGET", "Recall message tool count exceeds budget");
+		const tools: NonNullable<RecallMessagePage["toolCalls"]> = rawTools.map((tool) => ({
+			toolUseId: String(tool.toolUseId),
+			toolName: String(tool.toolName),
+			status: String(tool.status),
+			summary: getToolCallSummary(String(tool.toolName), {
+				...tool,
+				questions: [{ header: tool.question_header }],
+			}).slice(0, 80),
+		}));
+		const sender = projectRecallSender({
+			role: String(rawRow.role),
+			origin: (rawRow.origin as string | null | undefined) ?? null,
+			createdBy: (rawRow.senderCreatedBy as string | null | undefined) ?? null,
+			creatorName: (rawRow.senderCreatorName as string | null | undefined) ?? null,
+			authorNarratorId: (rawRow.senderAuthorNarratorId as string | null | undefined) ?? null,
+			ownerNarratorId: (rawRow.senderOwnerNarratorId as string | null | undefined) ?? null,
+			authorTitle:
+				(rawRow.senderAuthorTitle as string | null | undefined) ??
+				(rawRow.narratorTitle as string | null | undefined) ??
+				null,
+			isSegmentCompact: Boolean(rawRow.senderSegmentCompact),
+		});
 		const result: RecallMessagePage = {
-			...row,
-			origin: row.origin ?? null,
+			messageId: String(rawRow.messageId),
+			narratorId: String(rawRow.narratorId),
+			narratorTitle: (rawRow.narratorTitle as string | null) ?? null,
+			role: String(rawRow.role),
+			origin: (rawRow.origin as string | null) ?? null,
+			sender,
+			createdAt: String(rawRow.createdAt),
+			seq: Number(rawRow.seq),
+			bodyRevision: Number(rawRow.bodyRevision),
 			text: text.slice(input.offset, end).join(""),
 			offset: input.offset,
 			totalChars: text.length,
@@ -510,6 +679,395 @@ export function readRecallMessage(
 		budget(Buffer.byteLength(JSON.stringify(result)), 512 * 1024);
 		check(signal, deadlineAt);
 		return result;
+	})();
+}
+
+/** Generator query plan for list_tool_calls (SQLite Worker + PG async). */
+export function* recallToolCallListQueries(
+	input: RecallToolCallListInput,
+	postgres = false,
+): Generator<RecallQuery, RecallToolCallListResult, QueryRows> {
+	const query = (sql: string, params: RecallQuery["params"] = []): RecallQuery => {
+		let i = 0;
+		return { sql: postgres ? sql.replace(/\?/g, () => `$${++i}`) : sql, params };
+	};
+	const narratorSource = (yield query(
+		"SELECT id, CASE WHEN octet_length(title) <= 262144 THEN title END AS title, CASE WHEN octet_length(model) <= 262144 THEN model END AS model, coalesce(octet_length(title),0) + coalesce(octet_length(model),0) AS source_bytes FROM narrators WHERE id = ? LIMIT 1",
+		[input.narratorId],
+	))[0];
+	if (narratorSource) budget(Number(narratorSource.source_bytes), 256 * 1024);
+	const narrator = narratorSource
+		? {
+				id: String(narratorSource.id),
+				title: (narratorSource.title as string | null) ?? null,
+				model: (narratorSource.model as string | null) ?? null,
+			}
+		: null;
+	if (!narrator) return { narrator: null, items: [], hasMore: false, nextCursor: null };
+	const refs = yield* recallEffectiveRefsQueries(input.narratorId, postgres);
+	let lineageIds = refs.lineageIds.length ? [...refs.lineageIds] : [input.narratorId];
+	if (refs.ownOnly) {
+		const forkRows = yield forkAncestryQuery(input.narratorId, postgres);
+		const extra = forkRows
+			.map((row) => String(row.id ?? ""))
+			.filter((id) => id.length > 0 && !lineageIds.includes(id));
+		if (extra.length) lineageIds = [...lineageIds, ...extra];
+	}
+	const refSource = refs.ownOnly ? "narrator_message_refs" : "effective_recall_refs";
+	const where: string[] = [
+		`tc.narrator_id IN (${lineageIds.map(() => "?").join(",")})`,
+		...(refs.ownOnly ? ["r.narrator_id = ?", "(SELECT valid FROM recall_lineage_guard)"] : []),
+	];
+	const params: RecallQuery["params"] = [
+		...lineageIds,
+		...(refs.ownOnly ? [input.narratorId] : []),
+	];
+	if (input.toolNames?.length) {
+		where.push(`tc.tool_name IN (${input.toolNames.map(() => "?").join(",")})`);
+		params.push(...input.toolNames);
+	}
+	if (input.toolStatuses?.length) {
+		where.push(`tc.status IN (${input.toolStatuses.map(() => "?").join(",")})`);
+		params.push(...input.toolStatuses);
+	}
+	if (input.path) {
+		const like = `%${escapeLike(input.path.toLowerCase())}%`;
+		where.push(
+			"(lower(coalesce(tc.resolved_file_path, '')) LIKE ? ESCAPE '\\' OR lower(coalesce(tc.canonical_file_path, '')) LIKE ? ESCAPE '\\')",
+		);
+		params.push(like, like);
+	}
+	let directMatch: string | null = null;
+	const directParams: RecallQuery["params"] = [];
+	if (input.query) {
+		const like = `%${escapeLike(input.query.toLowerCase())}%`;
+		const qTerms = [
+			"lower(tc.tool_name) LIKE ? ESCAPE '\\'",
+			"lower(coalesce(tc.error_message, '')) LIKE ? ESCAPE '\\'",
+		];
+		qTerms.push("lower(coalesce(tc.resolved_file_path, '')) LIKE ? ESCAPE '\\'");
+		params.push(like, like, like);
+		if (!postgres) {
+			qTerms.push(
+				"lower(coalesce(substr(CASE WHEN json_valid(tc.input_json) THEN json_extract(tc.input_json, '$.command') END, 1, 512), '')) LIKE ? ESCAPE '\\'",
+				"lower(coalesce(substr(CASE WHEN json_valid(tc.input_json) THEN json_extract(tc.input_json, '$.pattern') END, 1, 512), '')) LIKE ? ESCAPE '\\'",
+				"lower(coalesce(substr(CASE WHEN json_valid(tc.input_json) THEN json_extract(tc.input_json, '$.query') END, 1, 512), '')) LIKE ? ESCAPE '\\'",
+				"lower(coalesce(substr(CASE WHEN json_valid(tc.input_json) THEN json_extract(tc.input_json, '$.file_path') END, 1, 512), '')) LIKE ? ESCAPE '\\'",
+				"lower(coalesce(substr(CASE WHEN json_valid(tc.input_json) THEN json_extract(tc.input_json, '$.path') END, 1, 512), '')) LIKE ? ESCAPE '\\'",
+				"lower(coalesce(substr(CASE WHEN json_valid(tc.input_json) THEN json_extract(tc.input_json, '$.url') END, 1, 512), '')) LIKE ? ESCAPE '\\'",
+				"lower(coalesce(substr(CASE WHEN json_valid(tc.input_json) THEN json_extract(tc.input_json, '$.questions[0].header') END, 1, 512), '')) LIKE ? ESCAPE '\\'",
+				"lower(coalesce(substr(CASE WHEN json_valid(tc.input_json) THEN json_extract(tc.input_json, '$.description') END, 1, 512), '')) LIKE ? ESCAPE '\\'",
+			);
+			params.push(like, like, like, like, like, like, like, like);
+			where.push(`(${qTerms.join(" OR ")})`);
+		} else {
+			// Whole-text LIKE only prefilters: JSON keys match it too, so rows that only match
+			// that way are kept when one of the SQLite-searched input values matches.
+			directMatch = `(${qTerms.join(" OR ")})`;
+			directParams.push(like, like, like);
+			where.push(
+				`(${directMatch} OR (octet_length(tc.input_json::text) <= 16384 AND lower(coalesce(tc.input_json::text, '')) LIKE ? ESCAPE '\\'))`,
+			);
+			params.push(like);
+		}
+	}
+	if (input.createdFrom) {
+		where.push("tc.created_at >= ?");
+		params.push(input.createdFrom);
+	}
+	if (input.createdTo) {
+		where.push("tc.created_at <= ?");
+		params.push(input.createdTo);
+	}
+	if (input.cursor) {
+		where.push("(tc.created_at, tc.id) < (?, ?)");
+		params.push(input.cursor.createdAt, input.cursor.id);
+	}
+	const pathCol = "coalesce(tc.resolved_file_path, tc.canonical_file_path) AS file_path";
+	const summarySelect = postgres
+		? "CASE WHEN coalesce(octet_length(tc.input_json::text), 0) <= 65536 THEN tc.input_json::text END AS recall_summary_input, FALSE AS recall_summary_oversized"
+		: sqliteToolSummarySelects("tc");
+	const directSelect = directMatch ? `${directMatch} AS recall_direct_match, ` : "";
+	const selectSql = `SELECT tc.id, tc.tool_use_id, tc.tool_name, tc.status, tc.message_id, r.seq, tc.created_at, tc.duration_ms, substr(tc.error_message, 1, 240) AS error_message, ${pathCol}, tc.input_chars, tc.output_chars, ${directSelect}${summarySelect} FROM narrator_tool_calls tc JOIN ${refSource} r ON r.message_id = tc.message_id WHERE ${where.join(" AND ")} ORDER BY tc.created_at DESC, tc.id DESC LIMIT ?`;
+	const guarded = guardRecallEffectiveRefsQuery(
+		refs,
+		selectSql,
+		[...directParams, ...params, input.limit + 1],
+		"created_at DESC, id DESC",
+	);
+	const rows = unwrapRecallEffectiveRefsRows(yield query(guarded.sql, guarded.params));
+	const hasMore = rows.length > input.limit;
+	const pageRows = hasMore ? rows.slice(0, input.limit) : rows;
+	const needle = input.query?.toLowerCase() ?? "";
+	const matchesInput = (row: Record<string, unknown>) =>
+		Boolean(row.recall_direct_match) ||
+		RECALL_QUERY_INPUT_KEYS.some(
+			(key) => typeof row[key] === "string" && (row[key] as string).toLowerCase().includes(needle),
+		);
+	const kept = directMatch ? pageRows.filter(matchesInput) : pageRows;
+	const items: RecallToolCallListItem[] = kept.map((row) => ({
+		id: String(row.id),
+		toolUseId: String(row.tool_use_id),
+		toolName: String(row.tool_name),
+		status: String(row.status),
+		messageId: String(row.message_id),
+		seq: Number(row.seq),
+		createdAt: String(row.created_at),
+		durationMs: row.duration_ms == null ? null : Number(row.duration_ms),
+		summary: getToolCallSummary(String(row.tool_name), {
+			...row,
+			questions: [{ header: row.question_header }],
+		}).slice(0, 120),
+		filePath: (row.file_path as string | null) ?? null,
+		errorMessage: (row.error_message as string | null) ?? null,
+		inputChars: Number(row.input_chars ?? 0),
+		outputChars: Number(row.output_chars ?? 0),
+	}));
+	// The cursor follows the scanned rows, so a PG page can hold fewer items than its limit.
+	const last = pageRows[pageRows.length - 1];
+	return {
+		narrator,
+		items,
+		hasMore,
+		nextCursor:
+			hasMore && last ? { createdAt: String(last.created_at), id: String(last.id) } : null,
+	};
+}
+
+export function readRecallToolCallList(
+	database: Database,
+	input: RecallToolCallListInput,
+	signal?: AbortSignal,
+	deadlineAt = Date.now() + 30000,
+): RecallToolCallListResult {
+	return database.transaction(() => {
+		const plan = recallToolCallListQueries(input, false);
+		let step = plan.next();
+		while (!step.done) {
+			check(signal, deadlineAt);
+			const statement = database.prepare(step.value.sql);
+			let rows: QueryRows;
+			try {
+				rows = statement.all(...step.value.params) as QueryRows;
+			} finally {
+				statement.finalize();
+			}
+			step = plan.next(rows);
+		}
+		check(signal, deadlineAt);
+		return step.value;
+	})();
+}
+
+/** Generator query plan for conversation overview (SQLite Worker + PG async). */
+export function* recallOverviewQueries(
+	input: RecallOverviewInput,
+	postgres = false,
+): Generator<RecallQuery, RecallOverviewResult, QueryRows> {
+	const query = (sql: string, params: RecallQuery["params"] = []): RecallQuery => {
+		let i = 0;
+		return { sql: postgres ? sql.replace(/\?/g, () => `$${++i}`) : sql, params };
+	};
+	const metaCols =
+		"id, title, model, type, status, created_at, parent_narrator_id, fork_message_id";
+	const narratorRow = (yield query(`SELECT ${metaCols} FROM narrators WHERE id = ? LIMIT 1`, [
+		input.narratorId,
+	]))[0];
+	if (!narratorRow) {
+		return {
+			narrator: null,
+			messageCount: 0,
+			firstMessageAt: null,
+			lastMessageAt: null,
+			participants: [],
+			toolStats: [],
+			anchors: [],
+			subagents: [],
+		};
+	}
+	const narrator = {
+		id: String(narratorRow.id),
+		title: (narratorRow.title as string | null) ?? null,
+		model: (narratorRow.model as string | null) ?? null,
+		type: String(narratorRow.type ?? "primary"),
+		status: String(narratorRow.status ?? "active"),
+		createdAt: String(narratorRow.created_at ?? ""),
+		parentNarratorId: (narratorRow.parent_narrator_id as string | null) ?? null,
+		forkedFromMessageId: (narratorRow.fork_message_id as string | null) ?? null,
+	};
+	const refs = yield* recallEffectiveRefsQueries(input.narratorId, postgres);
+	let lineageIds = refs.lineageIds.length ? [...refs.lineageIds] : [input.narratorId];
+	if (refs.ownOnly && narrator.forkedFromMessageId) {
+		const forkRows = yield forkAncestryQuery(input.narratorId, postgres);
+		const extra = forkRows
+			.map((row) => String(row.id ?? ""))
+			.filter((id) => id.length > 0 && !lineageIds.includes(id));
+		if (extra.length) lineageIds = [...lineageIds, ...extra];
+	}
+	const lineagePlaceholders = lineageIds.map(() => "?").join(",");
+	const refSource = refs.ownOnly ? "narrator_message_refs" : "effective_recall_refs";
+	const refWhere = refs.ownOnly
+		? "r.narrator_id = ? AND (SELECT valid FROM recall_lineage_guard)"
+		: "1 = 1";
+	const refParams: RecallQuery["params"] = refs.ownOnly ? [input.narratorId] : [];
+	function* effectiveQuery(
+		selectSql: string,
+		tailParams: RecallQuery["params"] = [],
+		orderBy?: string,
+	): Generator<RecallQuery, QueryRows, QueryRows> {
+		const guarded = guardRecallEffectiveRefsQuery(refs, selectSql, tailParams, orderBy);
+		return unwrapRecallEffectiveRefsRows(yield query(guarded.sql, guarded.params));
+	}
+	const statsRow = (yield* effectiveQuery(
+		`SELECT count(*) AS message_count, min(m.created_at) AS first_at, max(m.created_at) AS last_at FROM ${refSource} r JOIN narrator_messages m ON m.id = r.message_id WHERE ${refWhere}`,
+		refParams,
+	))[0];
+	const kindExpr = senderKindCaseSql();
+	const idExpr = `CASE WHEN ${kindExpr} = 'human' THEN m.created_by WHEN ${kindExpr} = 'agent' THEN coalesce(m.author_narrator_id, m.narrator_id) ELSE NULL END`;
+	const nameJoins = [
+		"LEFT JOIN users pu ON pu.id = m.created_by",
+		"LEFT JOIN narrators pn ON pn.id = coalesce(m.author_narrator_id, m.narrator_id)",
+	];
+	const nameExpr = `CASE WHEN ${kindExpr} = 'human' THEN pu.username WHEN ${kindExpr} = 'agent' THEN pn.title ELSE NULL END`;
+	const participantRows = yield* effectiveQuery(
+		`SELECT ${kindExpr} AS kind, ${idExpr} AS sender_id, max(${nameExpr}) AS sender_name, count(*) AS message_count, max(m.created_at) AS last_message_at FROM ${refSource} r JOIN narrator_messages m ON m.id = r.message_id ${nameJoins.join(" ")} WHERE ${refWhere} GROUP BY 1, 2 ORDER BY message_count DESC, kind ASC LIMIT ${RECALL_LIMITS.maxOverviewParticipants}`,
+		refParams,
+		"message_count DESC, kind ASC",
+	);
+	const participants: RecallOverviewParticipant[] = participantRows.map((row) => ({
+		kind: String(row.kind) as RecallOverviewParticipant["kind"],
+		id: (row.sender_id as string | null) ?? null,
+		name: (row.sender_name as string | null) ?? null,
+		messageCount: Number(row.message_count ?? 0),
+		lastMessageAt: (row.last_message_at as string | null) ?? null,
+	}));
+	const toolStatRows = yield* effectiveQuery(
+		`SELECT tc.tool_name, count(*) AS total, sum(CASE WHEN tc.status = 'fail' THEN 1 ELSE 0 END) AS failed FROM narrator_tool_calls tc JOIN ${refSource} r ON r.message_id = tc.message_id WHERE ${refWhere} AND tc.narrator_id IN (${lineagePlaceholders}) GROUP BY tc.tool_name ORDER BY total DESC, tc.tool_name ASC LIMIT ${RECALL_LIMITS.maxOverviewTools}`,
+		[...refParams, ...lineageIds],
+		"total DESC, tool_name ASC",
+	);
+	const toolStats: RecallOverviewToolStat[] = toolStatRows.map((row) => ({
+		toolName: String(row.tool_name),
+		total: Number(row.total ?? 0),
+		failed: Number(row.failed ?? 0),
+	}));
+	const anchors: RecallOverviewAnchor[] = [];
+	const compactRows = yield* effectiveQuery(
+		`SELECT m.id AS message_id, r.seq, m.created_at, substr(coalesce(m.content_text, ''), 1, 100) AS preview FROM ${refSource} r JOIN narrator_messages m ON m.id = r.message_id WHERE ${refWhere} AND EXISTS (SELECT 1 FROM narrator_message_refs cr WHERE cr.message_id = r.message_id AND cr.narrator_id IN (${lineagePlaceholders}) AND cr.is_compact = 1) ORDER BY r.seq DESC LIMIT 10`,
+		[...refParams, ...lineageIds],
+		"seq DESC",
+	);
+	for (const row of compactRows) {
+		anchors.push({
+			kind: "compact",
+			messageId: String(row.message_id),
+			seq: Number(row.seq),
+			createdAt: String(row.created_at),
+			summary: String(row.preview || "History compacted")
+				.replace(/\s+/g, " ")
+				.trim()
+				.slice(0, 100),
+		});
+	}
+	// PG keeps input_json as TEXT that may hold escaped U+0000, so it is never cast to jsonb: a
+	// bounded copy goes to the Recall projection Worker, which returns the summary keys instead.
+	const pgInputText =
+		"CASE WHEN coalesce(octet_length(tc.input_json::text), 0) <= 16384 THEN tc.input_json::text END AS recall_summary_input, FALSE AS recall_summary_oversized";
+	const askRows = yield* effectiveQuery(
+		`SELECT tc.tool_use_id, tc.message_id, r.seq, tc.created_at, ${postgres ? pgInputText : "substr(CASE WHEN json_valid(tc.input_json) THEN json_extract(tc.input_json, '$.questions[0].header') END, 1, 100) AS question_header"} FROM narrator_tool_calls tc JOIN ${refSource} r ON r.message_id = tc.message_id WHERE ${refWhere} AND tc.narrator_id IN (${lineagePlaceholders}) AND tc.tool_name = 'AskUserQuestion' ORDER BY r.seq DESC, tc.created_at DESC LIMIT 10`,
+		[...refParams, ...lineageIds],
+		"seq DESC, created_at DESC",
+	);
+	for (const row of askRows) {
+		anchors.push({
+			kind: "ask_user_question",
+			messageId: String(row.message_id),
+			seq: Number(row.seq),
+			createdAt: String(row.created_at),
+			summary: String(row.question_header || "AskUserQuestion").slice(0, 100),
+			toolUseId: String(row.tool_use_id),
+		});
+	}
+	const commitFilter = postgres
+		? "octet_length(tc.input_json::text) <= 16384 AND lower(coalesce(tc.input_json::text, '')) LIKE '%git commit%'"
+		: "lower(coalesce(substr(CASE WHEN json_valid(tc.input_json) THEN json_extract(tc.input_json, '$.command') END, 1, 256), '')) LIKE '%git commit%'";
+	// PG prefilters on the bounded input text and keeps only rows whose own command matches.
+	const commitRows = yield* effectiveQuery(
+		`SELECT tc.tool_use_id, tc.message_id, r.seq, tc.created_at, ${postgres ? pgInputText : "substr(CASE WHEN json_valid(tc.input_json) THEN json_extract(tc.input_json, '$.command') END, 1, 100) AS cmd"} FROM narrator_tool_calls tc JOIN ${refSource} r ON r.message_id = tc.message_id WHERE ${refWhere} AND tc.narrator_id IN (${lineagePlaceholders}) AND tc.tool_name IN ('Bash', 'Shell') AND tc.status = 'success' AND ${commitFilter} ORDER BY r.seq DESC, tc.created_at DESC LIMIT ${postgres ? 50 : 10}`,
+		[...refParams, ...lineageIds],
+		"seq DESC, created_at DESC",
+	);
+	let commitCount = 0;
+	for (const row of commitRows) {
+		if (postgres) {
+			const command = typeof row.command === "string" ? Array.from(row.command) : [];
+			if (!command.slice(0, 256).join("").toLowerCase().includes("git commit")) continue;
+			row.cmd = command.slice(0, 100).join("");
+		}
+		if (++commitCount > 10) break;
+		anchors.push({
+			kind: "commit",
+			messageId: String(row.message_id),
+			seq: Number(row.seq),
+			createdAt: String(row.created_at),
+			summary: String(row.cmd || "git commit")
+				.replace(/\s+/g, " ")
+				.trim()
+				.slice(0, 100),
+			toolUseId: String(row.tool_use_id),
+		});
+	}
+	anchors.sort((a, b) => b.seq - a.seq || b.createdAt.localeCompare(a.createdAt));
+	const subagents: RecallOverviewSubagent[] = [];
+	const subRows = yield query(
+		`SELECT n.id, n.title, n.subagent_type, n.status, n.created_at, (SELECT max(m.created_at) FROM narrator_message_refs r JOIN narrator_messages m ON m.id = r.message_id WHERE r.narrator_id = n.id) AS last_message_at, (SELECT count(*) FROM narrator_message_refs r WHERE r.narrator_id = n.id) AS message_count FROM narrators n WHERE n.parent_narrator_id = ? AND n.type = 'subagent' ORDER BY n.created_at DESC LIMIT ${RECALL_LIMITS.maxOverviewSubagents}`,
+		[input.narratorId],
+	);
+	for (const row of subRows) {
+		subagents.push({
+			narratorId: String(row.id),
+			title: (row.title as string | null) ?? null,
+			subagentType: (row.subagent_type as string | null) ?? null,
+			status: String(row.status ?? "active"),
+			createdAt: String(row.created_at ?? ""),
+			lastMessageAt: (row.last_message_at as string | null) ?? null,
+			messageCount: Number(row.message_count ?? 0),
+		});
+	}
+	return {
+		narrator,
+		messageCount: Number(statsRow?.message_count ?? 0),
+		firstMessageAt: (statsRow?.first_at as string | null) ?? null,
+		lastMessageAt: (statsRow?.last_at as string | null) ?? null,
+		participants,
+		toolStats,
+		anchors: anchors.slice(0, RECALL_LIMITS.maxOverviewAnchors),
+		subagents,
+	};
+}
+
+export function readRecallOverview(
+	database: Database,
+	input: RecallOverviewInput,
+	signal?: AbortSignal,
+	deadlineAt = Date.now() + 30000,
+): RecallOverviewResult {
+	return database.transaction(() => {
+		const plan = recallOverviewQueries(input, false);
+		let step = plan.next();
+		while (!step.done) {
+			check(signal, deadlineAt);
+			const statement = database.prepare(step.value.sql);
+			let rows: QueryRows;
+			try {
+				rows = statement.all(...step.value.params) as QueryRows;
+			} finally {
+				statement.finalize();
+			}
+			step = plan.next(rows);
+		}
+		check(signal, deadlineAt);
+		return step.value;
 	})();
 }
 

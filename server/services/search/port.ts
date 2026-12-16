@@ -50,7 +50,7 @@ import type {
 	KnowledgeSearchRow,
 	MessageSearchRow,
 	NarratorSearchRow,
-	RecallMessageRow,
+	RecallMessageResult,
 	RecallSearchQuery,
 	SessionAggregateQuery,
 	SessionAggregateRow,
@@ -110,7 +110,7 @@ export interface SearchStore {
 	 * global mode resolves through each message's owning narrator so a shared message is
 	 * reported once, against its origin.
 	 */
-	searchRecallMessages(query: RecallSearchQuery): Promise<RecallMessageRow[]>;
+	searchRecallMessages(query: RecallSearchQuery): Promise<RecallMessageResult>;
 
 	/**
 	 * Committed knowledge entries.

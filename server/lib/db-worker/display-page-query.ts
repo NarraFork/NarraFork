@@ -57,7 +57,7 @@ export const DISPLAY_MESSAGE_COLUMNS = [
 
 export const DISPLAY_TOOL_COLUMNS = columns(
 	`id narratorId messageId toolUseId toolName modelRevision inputJson outputJson inputChars outputChars
-	executionDeviceId executionCwd executionPathFlavor resolvedFilePath canonicalFilePath runtimeGeneration
+	outputCleared executionDeviceId executionCwd executionPathFlavor resolvedFilePath canonicalFilePath runtimeGeneration
 	executionTargetsJson deviceSelectionSource status durationMs streamStartedAt streamCompletedAt
 	permissionStartedAt executionStartedAt completedAt startedAt errorMessage permissionDecidedBy
 	permissionDecidedAt permissionDenyMessage permissionDecisionReason permissionSuggestions isBackground
@@ -67,7 +67,7 @@ export const DISPLAY_TOOL_COLUMNS = columns(
 	cacheCreationCost cacheReadCost totalCost costStatus costMissingFields provider model resultMessageId
 	blockId isInternal createdAt`,
 	"inputJson outputJson executionTargetsJson permissionSuggestions ownedPathsJson costMissingFields",
-	"isBackground isFileHistoryCheckpoint isInternal",
+	"outputCleared isBackground isFileHistoryCheckpoint isInternal",
 );
 
 const CREATOR_COLUMNS = columns("id username avatarColor avatarImageId", "");

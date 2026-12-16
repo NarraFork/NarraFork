@@ -121,7 +121,6 @@ export const knowledgeCollections = sqliteTable(
 	},
 	(table) => [
 		uniqueIndex("idx_kc_project_slug").on(table.projectId, table.slug),
-		index("idx_kc_project").on(table.projectId),
 	],
 );
 ```
@@ -156,7 +155,6 @@ export const knowledgeEntries = sqliteTable(
 	},
 	(table) => [
 		uniqueIndex("idx_ke_collection_slug").on(table.collectionId, table.slug),
-		index("idx_ke_collection").on(table.collectionId),
 		index("idx_ke_status").on(table.status),
 	],
 );
@@ -189,7 +187,6 @@ export const knowledgeRevisions = sqliteTable(
 	},
 	(table) => [
 		uniqueIndex("idx_kr_entry_version").on(table.entryId, table.version),
-		index("idx_kr_entry").on(table.entryId),
 	],
 );
 ```
@@ -387,7 +384,6 @@ export const knowledgeEntryLinks = sqliteTable(
 		uniqueIndex("idx_kelink_entry_from_to_type")
 			.on(table.fromEntryId, table.toEntryId, table.linkType)
 			.where(sql`scope = 'entry'`),
-		index("idx_kelink_from").on(table.fromEntryId), // 正向：from 的出链
 		index("idx_kelink_to").on(table.toEntryId), // 反向：to 的入链（"哪些条目引用了我"）
 		index("idx_kelink_from_rev").on(table.fromRevisionId), // 按源版本取该版本的 inline 链接
 	],
@@ -695,7 +691,7 @@ DELETE /api/knowledge/grants/:id                       撤销授权
 - **两者都不带时**保留旧形状：裸数组，即第一页（最多 100 条可读条目）；若还有更多，用响应头 `X-Next-Cursor` 告知，旧调用方至少能察觉截断。选择"参数显式开启信封"而不是直接改形状，是为了不打断任何仍按数组解析的调用方（`GET /entries` 不在 External API v1 中，见 `OPEN_API.md`）。
 - 标签与 ACL 过滤发生在 DB 读取之后，所以服务层（`listEntriesPage`）会按批（`max(limit+1, 50)`，上限 200）继续往后读，直到凑满一页、源数据读尽，或单次请求扫描满 `ENTRY_PAGE_MAX_SCAN_ROWS = 1000` 行为止。预算耗尽时返回一页**偏短甚至为空**的结果 + 指向最后扫描行之后的 `nextCursor`——调用方应继续跟随游标，而不是把"短页"当作结束。页填满时游标指向最后返回的那一行，因此跨页不重不漏。
 - 带 `q` 时走 FTS 检索（自身已有上限、不分页）；分页模式下其 `nextCursor` 恒为 `null`。分页模式的 `q` 分支默认按相关度（`sort=relevance`），`sort=updated` 走检索的时间序，`sort=title` 在已限量的结果集内存排序；`level` / `status` 同样作用于该结果集（补齐 owner/密级用一次 ACL 投影批量查询），行注解同上（检索行不带 revision id，`myPersonalEntryBehindMain` 恒为 false）。
-- 全量（无 `collectionId`）列表目前没有 `(updated_at, id)` 索引，`title` 排序也没有 `(collection_id, title, id)` 索引——集合内按标题排序走 `idx_ke_collection` 过滤后排序，全量按标题排序与全量按时间排序一样是整表 top-N。二者都依赖每次请求的行数预算限界返回行数；若条目量很大需补索引（schema 变更 + 迁移，另行立项）。
+- 全量（无 `collectionId`）列表目前没有 `(updated_at, id)` 索引，`title` 排序也没有 `(collection_id, title, id)` 索引——集合内按标题排序走以 `collection_id` 开头的索引过滤后排序，全量按标题排序与全量按时间排序一样是整表 top-N。二者都依赖每次请求的行数预算限界返回行数；若条目量很大需补索引（schema 变更 + 迁移，另行立项）。
 - 侧栏**不显示每个集合的条目数**：按条目逐条 ACL 判定后计数需要全表扫描，不满足主线程约束；而从已加载的列表推算的数字是错误的（只覆盖当前筛选与已加载页），因此去掉。
 
 **`viewerCaps`（调用者能力位）**：`GET /entries/:id` 返回条目时附带 `ownerUsername`、`currentVersion`（最新 revision 的版本号，单行元数据查询）与 `viewerCaps: { canWriteMain, canEditMeta, canManageAcl, canTransferOwner, canDelete, canReview, canManageLinks, myPersonalEntryId }`。`canManageLinks` 与 `POST /entries/:id/links`（本条目作源）、`DELETE /links/:id`（链接的源条目）共用 `canManageEntryLinks`（当前等于 `canRead`，即 6.5 中"源可写"被有意放宽；收紧时界面与接口一起变）；`GET /entries/:id/links` 的每一行另带 `canRemove`（对该链接源条目的同一判定），入链的删除按钮按它显示；`GET /collections` 的每一行附带 `viewerCaps: { canEdit, canManageAcl, canTransferOwner, canDelete, canCreateEntry }`。每一位都由对应写接口所用的同一判定函数计算（`canDirectWriteEntry` / `canWriteMain` / `isEntryOwnerOrAdmin` / `canAdministerKnowledgeAcl` / `canReview` / `isCollectionOwnerOrAdmin` / `canWriteCollection`），前端只按它显隐操作，不自行推断权限。映射表见 `KNOWLEDGE_UI_REDESIGN.md` §8.1，一致性由 `server/services/__tests__/knowledge-viewer-caps.test.ts` 保证。能力位只说明"该类调用会被接受"，不含逐请求的输入校验（如"只有 admin 能把 owner 设为空"、"不能审核自己的提交"）。
