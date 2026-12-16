@@ -18,20 +18,28 @@ import (
 // stringParam/intParam/boolParam helpers to a generated type keeps its
 // behaviour. It sets fields directly rather than re-encoding JSON, so large
 // base64 payloads are not copied.
-func DecodeParams(params map[string]any, out any) error {
+//
+// It returns the top-level properties it stored. A handler that applies a
+// default when a required number is absent or unusable checks it there, since a
+// required field is a plain value whose zero can't say so.
+func DecodeParams(params map[string]any, out any) (Assigned, error) {
 	dst := reflect.ValueOf(out)
 	if dst.Kind() != reflect.Pointer || dst.IsNil() || dst.Elem().Kind() != reflect.Struct {
-		return fmt.Errorf("DecodeParams needs a pointer to a struct, got %T", out)
+		return nil, fmt.Errorf("DecodeParams needs a pointer to a struct, got %T", out)
 	}
 	dst = dst.Elem()
 	dst.SetZero()
-	fillStruct(dst, params)
-	return nil
+	assigned := Assigned{}
+	fillStruct(dst, params, assigned)
+	return assigned, nil
 }
+
+// Assigned holds the JSON names of the top-level properties DecodeParams stored.
+type Assigned map[string]bool
 
 var nullableFieldType = reflect.TypeFor[nullableField]()
 
-func fillStruct(dst reflect.Value, src map[string]any) {
+func fillStruct(dst reflect.Value, src map[string]any, assigned Assigned) {
 	t := dst.Type()
 	for i := range t.NumField() {
 		field := t.Field(i)
@@ -46,7 +54,9 @@ func fillStruct(dst reflect.Value, src map[string]any) {
 		if !present {
 			continue
 		}
-		assign(dst.Field(i), raw)
+		if assign(dst.Field(i), raw) && assigned != nil {
+			assigned[name] = true
+		}
 	}
 }
 
@@ -156,7 +166,7 @@ func assign(dst reflect.Value, raw any) bool {
 		if !ok {
 			return false
 		}
-		fillStruct(dst, entries)
+		fillStruct(dst, entries, nil)
 		return true
 	default:
 		return false

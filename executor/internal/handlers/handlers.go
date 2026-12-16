@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/narrafork/executor/internal/protocol"
 	"github.com/narrafork/executor/internal/session"
 )
 
@@ -70,8 +71,14 @@ func (h *Handlers) ConnectionScoped() *Handlers {
 }
 
 func requiredPathParam(params map[string]any, key string) (string, error) {
-	raw, ok := params[key].(string)
-	if !ok || raw == "" {
+	raw, _ := params[key].(string)
+	return requiredPath(key, raw)
+}
+
+// requiredPath checks the decoded path param named key: present (a value of the
+// wrong type decodes as "") and free of NUL bytes.
+func requiredPath(key, raw string) (string, error) {
+	if raw == "" {
 		return "", fmt.Errorf("missing %q parameter", key)
 	}
 	if strings.ContainsRune(raw, 0) {
@@ -82,20 +89,50 @@ func requiredPathParam(params map[string]any, key string) (string, error) {
 
 // guardedExistingPath validates a path that must already exist.
 func (h *Handlers) guardedExistingPath(params map[string]any, key string) (string, error) {
-	raw, err := requiredPathParam(params, key)
+	raw, _ := params[key].(string)
+	return h.existingPath(key, raw)
+}
+
+// existingPath validates the decoded path param named key, which must already exist.
+func (h *Handlers) existingPath(key, raw string) (string, error) {
+	path, err := requiredPath(key, raw)
 	if err != nil {
 		return "", err
 	}
-	return h.guard.CheckExisting(raw)
+	return h.guard.CheckExisting(path)
 }
 
 // guardedCreatePath validates a path that may be created by the operation.
 func (h *Handlers) guardedCreatePath(params map[string]any, key string) (string, error) {
-	raw, err := requiredPathParam(params, key)
+	raw, _ := params[key].(string)
+	return h.createPath(key, raw)
+}
+
+// createPath validates the decoded path param named key, which the operation may create.
+func (h *Handlers) createPath(key, raw string) (string, error) {
+	path, err := requiredPath(key, raw)
 	if err != nil {
 		return "", err
 	}
-	return h.guard.CheckCreate(raw)
+	return h.guard.CheckCreate(path)
+}
+
+// decodeParams reads params into a generated params type; see protocol.DecodeParams.
+func decodeParams(params map[string]any, out any) protocol.Assigned {
+	assigned, err := protocol.DecodeParams(params, out)
+	if err != nil {
+		// Only a programming error (a non-struct target) gets here.
+		panic(err)
+	}
+	return assigned
+}
+
+// intOr reads an optional decoded integer the way intParam did.
+func intOr(v *int64, def int64) int64 {
+	if v == nil {
+		return def
+	}
+	return *v
 }
 
 func stringParam(params map[string]any, key string) string {

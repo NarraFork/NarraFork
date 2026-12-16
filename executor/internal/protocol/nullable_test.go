@@ -53,7 +53,7 @@ func TestRequiredNullableEncodesAbsentAsNull(t *testing.T) {
 
 func TestDecodeParamsKeepsTheOldLenientReads(t *testing.T) {
 	var p FsReadParams
-	if err := DecodeParams(map[string]any{
+	if _, err := DecodeParams(map[string]any{
 		"path":      "/a",
 		"maxBytes":  float64(10.9),
 		"timeoutMs": "soon",
@@ -67,19 +67,19 @@ func TestDecodeParamsKeepsTheOldLenientReads(t *testing.T) {
 	}
 
 	var w FsConditionalWriteParams
-	if err := DecodeParams(map[string]any{"path": 7, "dataB64": "", "expectedDataB64": nil}, &w); err != nil {
+	if _, err := DecodeParams(map[string]any{"path": 7, "dataB64": "", "expectedDataB64": nil}, &w); err != nil {
 		t.Fatal(err)
 	}
 	if w.Path != "" || !w.ExpectedDataB64.IsNull() {
 		t.Fatalf("got %+v", w)
 	}
-	if err := DecodeParams(map[string]any{"expectedDataB64": 3}, &w); err != nil {
+	if _, err := DecodeParams(map[string]any{"expectedDataB64": 3}, &w); err != nil {
 		t.Fatal(err)
 	}
 	if w.ExpectedDataB64.Present {
 		t.Fatalf("a wrong type counts as absent, got %+v", w.ExpectedDataB64)
 	}
-	if err := DecodeParams(map[string]any{"expectedDataB64": "YQ=="}, &w); err != nil {
+	if _, err := DecodeParams(map[string]any{"expectedDataB64": "YQ=="}, &w); err != nil {
 		t.Fatal(err)
 	}
 	if w.ExpectedDataB64.Value == nil || *w.ExpectedDataB64.Value != "YQ==" {
@@ -89,14 +89,25 @@ func TestDecodeParamsKeepsTheOldLenientReads(t *testing.T) {
 
 func TestDecodeParamsSkipsBadElementsAndRejectsNonStructs(t *testing.T) {
 	var p PTYOpenParams
-	if err := DecodeParams(map[string]any{"cmd": []any{"a", 1, "b", nil}}, &p); err != nil {
+	if _, err := DecodeParams(map[string]any{"cmd": []any{"a", 1, "b", nil}}, &p); err != nil {
 		t.Fatal(err)
 	}
 	if len(p.Cmd) != 2 || p.Cmd[0] != "a" || p.Cmd[1] != "b" {
 		t.Fatalf("cmd = %v", p.Cmd)
 	}
 	var notStruct string
-	if err := DecodeParams(map[string]any{}, &notStruct); err == nil {
+	if _, err := DecodeParams(map[string]any{}, &notStruct); err == nil {
 		t.Fatal("want an error for a non-struct target")
+	}
+}
+
+func TestDecodeParamsReportsWhatItStored(t *testing.T) {
+	var p GrepParams
+	assigned, err := DecodeParams(map[string]any{"pattern": "x", "maxBytes": "big", "timeoutMs": float64(5)}, &p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !assigned["pattern"] || assigned["maxBytes"] || !assigned["timeoutMs"] || assigned["cwd"] {
+		t.Fatalf("assigned = %v", assigned)
 	}
 }

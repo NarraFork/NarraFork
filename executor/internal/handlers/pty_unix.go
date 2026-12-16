@@ -27,24 +27,25 @@ func (h *Handlers) PtyOpen(ctx context.Context, params map[string]any, onStream 
 	if h.disableShell {
 		return nil, fmt.Errorf("shell/PTY execution is disabled on this executor (--disable-shell)")
 	}
-	ptyID := stringParam(params, "ptyId")
+	var p protocol.PTYOpenParams
+	assigned := decodeParams(params, &p)
+	ptyID := p.PTYID
 	if ptyID == "" {
 		return nil, fmt.Errorf("missing ptyId")
 	}
-	cwd, err := h.guardedExistingPath(params, "cwd")
+	cwd, err := h.existingPath("cwd", p.Cwd)
 	if err != nil {
 		return nil, err
 	}
-	cmdArgs := stringSliceParam(params, "cmd")
+	cmdArgs := p.Cmd
 	if len(cmdArgs) == 0 {
 		cmdArgs = interactiveShell()
 	}
-	cols := uint16(intParam(params, "cols", 80))
-	rows := uint16(intParam(params, "rows", 24))
+	cols, rows := ptySize(p.Cols, p.Rows, assigned)
 
 	cmd := exec.CommandContext(ctx, cmdArgs[0], cmdArgs[1:]...)
 	cmd.Dir = cwd
-	cmd.Env = commandEnv(false, params)
+	cmd.Env = commandEnv(false, p.Env)
 
 	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: cols, Rows: rows})
 	if err != nil {
@@ -108,9 +109,10 @@ func (h *Handlers) PtyOpen(ctx context.Context, params map[string]any, onStream 
 
 // PtyWrite writes bytes to a live PTY's stdin.
 func (h *Handlers) PtyWrite(params map[string]any) (any, error) {
-	ptyID := stringParam(params, "ptyId")
-	dataB64 := stringParam(params, "dataB64")
-	data, err := base64.StdEncoding.DecodeString(dataB64)
+	var p protocol.PTYWriteParams
+	decodeParams(params, &p)
+	ptyID := p.PTYID
+	data, err := base64.StdEncoding.DecodeString(p.DataB64)
 	if err != nil {
 		return nil, fmt.Errorf("invalid base64: %w", err)
 	}
@@ -128,9 +130,10 @@ func (h *Handlers) PtyWrite(params map[string]any) (any, error) {
 
 // PtyResize changes a live PTY's window size.
 func (h *Handlers) PtyResize(params map[string]any) (any, error) {
-	ptyID := stringParam(params, "ptyId")
-	cols := uint16(intParam(params, "cols", 80))
-	rows := uint16(intParam(params, "rows", 24))
+	var p protocol.PTYResizeParams
+	assigned := decodeParams(params, &p)
+	ptyID := p.PTYID
+	cols, rows := ptySize(p.Cols, p.Rows, assigned)
 	h.ptyMu.Lock()
 	session := h.ptySessions[ptyID]
 	h.ptyMu.Unlock()
@@ -145,7 +148,9 @@ func (h *Handlers) PtyResize(params map[string]any) (any, error) {
 
 // PtyKill terminates a live PTY.
 func (h *Handlers) PtyKill(params map[string]any) (any, error) {
-	ptyID := stringParam(params, "ptyId")
+	var p protocol.PTYKillParams
+	decodeParams(params, &p)
+	ptyID := p.PTYID
 	h.ptyMu.Lock()
 	session := h.ptySessions[ptyID]
 	h.ptyMu.Unlock()
