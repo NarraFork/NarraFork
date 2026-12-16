@@ -2432,6 +2432,7 @@ export const runtimePublicationOutbox = pgTable(
 		deliveryId: text("delivery_id").notNull(),
 		dedupeKey: text("dedupe_key").notNull(),
 		lastError: text("last_error"),
+		passive: boolean("passive").notNull().default(false),
 		createdAt: text("created_at").notNull(),
 		updatedAt: text("updated_at").notNull(),
 	},
@@ -4792,7 +4793,7 @@ export const teamWorkEvents = pgTable(
 // biome-ignore format: coverage is parsed as strict JSON by parity tooling.
 export const POSTGRES_SCHEMA_COVERAGE = {
   "tableCount": 155,
-  "columnCount": 2010,
+  "columnCount": 2011,
   "tables": [
     {
       "exportName": "permissionRuleRequests",
@@ -18725,6 +18726,18 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "notNull": false,
           "primary": false,
           "unique": false
+        },
+        {
+          "property": "passive",
+          "name": "passive",
+          "kind": "integer",
+          "mode": "boolean",
+          "pgType": "boolean",
+          "notNull": true,
+          "primary": false,
+          "unique": false,
+          "defaultValue": "false",
+          "defaultExpression": "false"
         },
         {
           "property": "createdAt",

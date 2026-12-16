@@ -198,7 +198,7 @@ export interface EditorQueryResult {
 }
 
 /** A new writer must negotiate actual target-queue ownership, not legacy persistent fences. */
-export const EDITOR_TARGET_QUEUE_FEATURE = "editor.target-queue.v1";
+export { FEATURE_EDITOR_TARGET_QUEUE_V1 as EDITOR_TARGET_QUEUE_FEATURE } from "./executor-protocol/editor";
 
 // ── Phase 9: watch ───────────────────────────────────────────────────────────
 

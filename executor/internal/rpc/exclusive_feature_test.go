@@ -3,6 +3,8 @@ package rpc
 import (
 	"encoding/json"
 	"testing"
+
+	"github.com/narrafork/executor/internal/protocol"
 )
 
 func TestCapabilitiesAdvertiseExclusiveCreation(t *testing.T) {
@@ -14,7 +16,7 @@ func TestCapabilitiesAdvertiseExclusiveCreation(t *testing.T) {
 	if err := json.Unmarshal(bytes, &decoded); err != nil {
 		t.Fatal(err)
 	}
-	for _, required := range []string{FeatureFsMkdirExclusiveV1, FeatureFsCreateBoundParentV1} {
+	for _, required := range []string{protocol.FeatureFsMkdirExclusiveV1, protocol.FeatureFsCreateBoundParentV1} {
 		found := false
 		for _, feature := range decoded.Features {
 			if feature == required {

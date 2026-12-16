@@ -8,7 +8,6 @@ import {
 import {
 	executorProtocolModules,
 	executorProtocolRegistry,
-	SESSION_METHODS,
 	SessionInfo,
 	SessionListResult,
 } from "../../shared/executor-protocol";
@@ -35,6 +34,18 @@ describe("executor protocol generator", () => {
 		expect(() => goType({ type: "object", properties: {} })).toThrow(/registered/);
 	});
 
+	test("nullable fields become pointers; other unions are refused", () => {
+		expect(goType({ type: ["string", "null"] })).toEqual({ type: "*string", scalar: false });
+		expect(goType({ anyOf: [{ type: "integer", goType: "int" }, { type: "null" }] })).toEqual({
+			type: "*int",
+			scalar: false,
+		});
+		expect(goType({ anyOf: [{ $ref: "#/$defs/GitLineStats" }, { type: "null" }] }).type).toBe(
+			"*GitLineStats",
+		);
+		expect(() => goType({ anyOf: [{ type: "string" }, { type: "integer" }] })).toThrow();
+	});
+
 	test("every registered type and method is generated", () => {
 		const files = generateExecutorProtocol();
 		const source = [...files.values()].join("\n");
@@ -43,13 +54,18 @@ describe("executor protocol generator", () => {
 				const id = executorProtocolRegistry.get(schema)?.id ?? "";
 				expect(source).toContain(`type ${goFieldName(id)} struct {`);
 			}
-		for (const [method, spec] of Object.entries(SESSION_METHODS))
-			expect(source).toContain(`${spec.goName} = ${JSON.stringify(method)}`);
+		for (const module of executorProtocolModules)
+			for (const [method, spec] of Object.entries(module.methods))
+				expect(source).toMatch(new RegExp(`\\b${spec.goName} += ${JSON.stringify(method)}\n`));
 		// Optional numbers keep "absent" distinct from 0; required ones do not.
 		expect(source).toContain('Cols *int64 `json:"cols,omitempty"`');
 		expect(source).toContain('Since int64 `json:"since"`');
 		expect(source).toContain('ExitCode *int `json:"exitCode,omitempty"`');
 		expect(source).toContain('Sessions []SessionInfo `json:"sessions"`');
+		// Required but nullable stays a pointer without omitempty: null and absent differ.
+		expect(source).toContain('ExpectedDataB64 *string `json:"expectedDataB64"`');
+		// Fractional milliseconds from the server must still decode.
+		expect(source).toContain('MtimeMs float64 `json:"mtimeMs"`');
 	});
 
 	test("the TS schemas accept what the executor sends", () => {

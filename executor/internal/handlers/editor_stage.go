@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/narrafork/executor/internal/protocol"
 )
 
 func decodeEditorWrite(params map[string]any, out any) error {
@@ -43,7 +45,7 @@ func editorBinding(namespace, resource string) error {
 	return nil
 }
 func (e *EditorEngine) Capabilities() any {
-	features := []string{FeatureEditorDurableWriteV1, FeatureEditorTargetQueueV1}
+	features := []string{protocol.FeatureEditorDurableWriteV1, protocol.FeatureEditorTargetQueueV1}
 	return map[string]any{"protocolVersion": 1, "features": features, "maxChunkBytes": e.chunkBytes, "maxBytes": EditorMaxBytes, "runtimeEpoch": e.epoch}
 }
 
@@ -88,7 +90,7 @@ func (h *Handlers) EditorDispatch(parent context.Context, method string, params 
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
 	e := h.editor
-	if method == "editor.capabilities" {
+	if method == protocol.MethodEditorCapabilities {
 		return e.Capabilities(), nil
 	}
 	release, err := e.lock(ctx)
@@ -100,31 +102,31 @@ func (h *Handlers) EditorDispatch(parent context.Context, method string, params 
 		return nil, err
 	}
 	switch method {
-	case "editor.stage.open":
+	case protocol.MethodEditorStageOpen:
 		var req EditorStageOpen
 		if err := decodeEditorWrite(params, &req); err != nil {
 			return nil, err
 		}
 		return e.stageOpen(ctx, req)
-	case "editor.stage.append":
+	case protocol.MethodEditorStageAppend:
 		var req EditorStageAppend
 		if err := decodeEditorWrite(params, &req); err != nil {
 			return nil, err
 		}
 		return e.stageAppend(ctx, req)
-	case "editor.stage.seal":
+	case protocol.MethodEditorStageSeal:
 		var req EditorStageSeal
 		if err := decodeEditorWrite(params, &req); err != nil {
 			return nil, err
 		}
 		return e.stageSeal(ctx, req)
-	case "editor.stage.abort":
+	case protocol.MethodEditorStageAbort:
 		var req EditorStageAbort
 		if err := decodeEditorWrite(params, &req); err != nil {
 			return nil, err
 		}
 		return e.stageAbort(req)
-	case "editor.apply":
+	case protocol.MethodEditorApply:
 		if _, ok := params["expectedRawHash"]; !ok {
 			return nil, fmt.Errorf("expectedRawHash is required (null means absent)")
 		}
@@ -133,7 +135,7 @@ func (h *Handlers) EditorDispatch(parent context.Context, method string, params 
 			return nil, err
 		}
 		return e.apply(ctx, req)
-	case "editor.query":
+	case protocol.MethodEditorQuery:
 		var req EditorQueryRequest
 		if err := decodeEditorWrite(params, &req); err != nil {
 			return nil, err

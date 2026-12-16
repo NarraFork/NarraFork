@@ -1944,8 +1944,15 @@
     {
       "idx": 277,
       "version": "6",
-      "when": 1797417179662,
-      "tag": "0277_blushing_scarecrow",
+      "when": 1797416579536,
+      "tag": "0277_silly_thundra",
+      "breakpoints": true
+    },
+    {
+      "idx": 278,
+      "version": "6",
+      "when": 1797420552224,
+      "tag": "0278_spotty_vulture",
       "breakpoints": true
     }
   ]

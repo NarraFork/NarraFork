@@ -365,7 +365,7 @@ function dataOnly(tokens: readonly Token[]): void {
  * triggers and functions; v2 also sets a tool block's phase and queues envelopes for block
  * sync), the v3 reinstall of migration 0032 (v2's bodies, skipping state-only writes), the v4
  * reinstall of migration 0092 (v3's bodies, skipping tombstoned sessions), and the v5 reinstall of
- * migration 0094 (v4's bodies, with the context summary read from narrator_context_blobs). None of them alter, create or drop a relation or column. Each entry is the
+ * migration 0095 (v4's bodies, with the context summary read from narrator_context_blobs). None of them alter, create or drop a relation or column. Each entry is the
  * SHA-256 of the statement as written in the SQL file (trimmed, without its terminating
  * semicolon); a single changed character falls back to the generic rejection and requires a
  * fresh review here.
@@ -860,7 +860,7 @@ const REVIEWED_PROCEDURAL_STATEMENTS = new Map<string, string>([
 		"2845a04a607d7f059f435593d2138319df2b5869516e50685403905593dfe3cc",
 		"seed narrator_context_blobs",
 	],
-	// 0094_narrator-context-summary.sql — model-history contract v5, a versioned reinstall: drops
+	// 0095_narrator-context-summary.sql — model-history contract v5, a versioned reinstall: drops
 	// v1–v3 (identical to 0092's, admitted above) and v4, then installs v5. Bodies are v4's except
 	// that the narrator trigger counts a legacy summary change only while the side summary is NULL,
 	// and a new summary trigger on narrator_context_blobs bumps when the visible summary changes.

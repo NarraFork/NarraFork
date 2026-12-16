@@ -334,8 +334,26 @@ describe("streaming danger reflection history", () => {
 				expect(snapshot.at(-1)).toEqual(currentTurn);
 				const inputs = JSON.stringify(snapshot).split(mode === "second" ? INJECTION : USER_TEXT);
 				expect(inputs).toHaveLength(2);
-				expect(reflectionHistory).toHaveLength(snapshot.length + 1);
+				// Then the step that made the gated call, its result a placeholder (it has not
+				// run), so the reviewer sees the call it is asked about in the conversation.
+				expect(reflectionHistory).toHaveLength(snapshot.length + 3);
+				expect(reflectionHistory.slice(snapshot.length, snapshot.length + 2)).toEqual([
+					{ role: "assistant", content: "", toolUses: ["tu-danger"] },
+					{
+						role: "tool",
+						results: [
+							{
+								toolUseId: "tu-danger",
+								output: "Not run: this call is paused for the review below.",
+								isError: false,
+							},
+						],
+					},
+				]);
 				expect(lastInput(reflectionHistory)).toContain("Fake danger requiring reflection");
+				expect(lastInput(reflectionHistory)).toContain(
+					"The call under review is the Bash call in the latest assistant response above",
+				);
 				expect(parentCalls[targetIndex].content).toBe("");
 				if (mode === "second") {
 					expect(snapshot.at(-2)).toEqual({

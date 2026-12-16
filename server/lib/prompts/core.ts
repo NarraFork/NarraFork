@@ -310,7 +310,7 @@ Safer alternatives to consider:
 Level-specific review policy:
 {levelGuidance}
 
-Reflect briefly. Use the conversation history available to this reflection loop: judge whether this exact operation matches the user's request and the current task, whether it is necessary enough to proceed, and whether it looks like an accidental or stale command.
+Reflect briefly. The call under review is the {toolName} call in the latest assistant response above; it has not run, so any result shown for it there is only a placeholder. Use the conversation history available to this reflection loop: judge whether this exact operation matches the user's request and the current task, whether it is necessary enough to proceed, and whether it looks like an accidental or stale command.
 
 Judge the concrete input, not just the generic risk label. A syntactically risky wrapper (for example \`bun -e\`, \`node -e\`, or a shell chain) can still be acceptable when the visible payload is bounded, inspection-only, and does not write/delete files, install packages, fetch remote code, spawn subprocesses, modify environment/state, or access sensitive external paths.
 
@@ -344,7 +344,7 @@ Any stricter request-specific restriction (including a one-response permission-r
 当前档位审查策略：
 {levelGuidance}
 
-请简短反思。利用这个 reflection loop 能看到的会话历史：判断这个精确操作是否符合用户请求和当前任务，是否有足够必要性继续执行，以及它是否像误操作、过期命令或复制错的命令。
+请简短反思。待确认的就是上方最近一次助手回复里的 {toolName} 调用，它还没有执行，那里如果显示了结果，也只是占位。利用这个 reflection loop 能看到的会话历史：判断这个精确操作是否符合用户请求和当前任务，是否有足够必要性继续执行，以及它是否像误操作、过期命令或复制错的命令。
 
 判断具体输入，而不是只看通用风险标签。语法上高风险的包装（例如 \`bun -e\`、\`node -e\` 或 shell 串联）在可见 payload 有边界、仅用于检查/输出，并且不写入/删除文件、不安装包、不拉取远程代码、不派生子进程、不修改环境或状态、不访问敏感外部路径时，仍可以接受。
 

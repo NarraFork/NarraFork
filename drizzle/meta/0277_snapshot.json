@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "e94acdf0-81f5-47b7-a07a-36d7dbc5537d",
+  "id": "50e20fef-8335-4349-9cee-40ccb060c47f",
   "prevId": "d89323a4-4f7b-4357-8603-2a52d20df300",
   "tables": {
     "acl_events": {
@@ -9415,13 +9415,6 @@
         },
         "context_char_cache_json": {
           "name": "context_char_cache_json",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "context_summary": {
-          "name": "context_summary",
           "type": "text",
           "primaryKey": false,
           "notNull": false,
@@ -19342,6 +19335,14 @@
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
+        },
+        "passive": {
+          "name": "passive",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
         },
         "created_at": {
           "name": "created_at",

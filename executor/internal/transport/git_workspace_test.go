@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/narrafork/executor/internal/protocol"
 	"github.com/narrafork/executor/internal/rpc"
 )
 
@@ -81,7 +82,7 @@ func TestGitWorkspaceRemoteLifecycle(t *testing.T) {
 	if !ts.hello.Capabilities.Git || ts.hello.Capabilities.Shell {
 		t.Fatal("CLI capabilities did not preserve Git with --disable-shell")
 	}
-	for _, required := range []string{rpc.FeatureGitWorkspaceV1, rpc.FeatureGitCommitPreviewV1, rpc.FeatureGitLineStatsV1} {
+	for _, required := range []string{protocol.FeatureGitWorkspaceV1, protocol.FeatureGitCommitPreviewV1, protocol.FeatureGitLineStatsV1} {
 		count := 0
 		for _, feature := range ts.hello.Capabilities.Features {
 			if feature == required {
