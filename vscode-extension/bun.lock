@@ -6,7 +6,7 @@
       "name": "narrafork-vscode",
       "devDependencies": {
         "@types/node": "^22.10.2",
-        "@types/vscode": "^1.85.0",
+        "@types/vscode": "^1.150.0",
         "typescript": "^7.0.2",
       },
     },
@@ -14,7 +14,7 @@
   "packages": {
     "@types/node": ["@types/node@22.20.1", "", { "dependencies": { "undici-types": "~6.21.0" } }, "sha512-EANqOCF9QFyra+4pfxUcX9STKJpCLjMbObVzljIJomAWSnuSIEAvyzEU53GaajbXJEgdh0iEcPL+DGvpUd4k1Q=="],
 
-    "@types/vscode": ["@types/vscode@1.134.0", "", {}, "sha512-NDEu0hg4sF7+vvFsADsktqUJ6f80LHSZvVK2Ovo1XiQ0/VHck1O3zst+ZZyVA/uvz6vo6LcuoqU2q48YMqOwWw=="],
+    "@types/vscode": ["@types/vscode@1.150.0", "", {}, "sha512-1o/yKUmMS2GUkF7dJbALShRsZT95RmYYhHgv5SVwQOO4k9owlrYprooxuzMd5KqWiUkm4lTZd7URkVu5SbFFOQ=="],
 
     "@typescript/typescript-aix-ppc64": ["@typescript/typescript-aix-ppc64@7.0.2", "", { "os": "aix", "cpu": "ppc64" }, "sha512-MTKKkWB7p/0E9xi1d1tHtZ5PiLkGEMIq88pK2CubZjOsLtYTLqhgIgi6zepFa+9GHZ6h05NMCkQxGKiPXMxXtQ=="],
 

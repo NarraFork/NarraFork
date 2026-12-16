@@ -32,7 +32,7 @@ verified_at: cf135939ebf92132d5a03bc18cf391d612c36614
 ---
 # VS Code 插件
 
-`vscode-extension/`（包名 `narrafork-vscode`，要求 VS Code ≥ 1.85）在编辑器里开一个 webview 面板，面板内是一个 iframe，加载**已在运行**的 NarraFork 后端自己的前端。插件不启动也不管理后端。
+`vscode-extension/`（包名 `narrafork-vscode`，要求 VS Code ≥ 1.150）在编辑器里开一个 webview 面板，面板内是一个 iframe，加载**已在运行**的 NarraFork 后端自己的前端。插件不启动也不管理后端。
 
 ## 关键规则
 - 命令：`narrafork.openPanel`、`reconnect`、`signOut`、`openInBrowser`；配置：`narrafork.serverUrl`、`narrafork.openOnStartup`（`package.json`）。
