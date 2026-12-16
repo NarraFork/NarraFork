@@ -125,3 +125,26 @@ test("an archive from before the side table imports its legacy columns", async (
 	expect(readNarratorContextBlobSync(db, "old")?.systemPrompt).toBe("old archive prompt");
 	expect(job()).toEqual({ cursor: 0, complete: 0 });
 });
+
+test("the archive also carries side rows in the legacy columns for a pre-split importer", async () => {
+	narrator("split");
+	sideRow("split", "side prompt");
+	narrator("cleared", "stale legacy prompt");
+	sideRow("cleared", null);
+	narrator("unsplit", "legacy prompt");
+	const preview = await archive();
+	const snapshot = new Database(preview.snapshotPath, { readonly: true });
+	try {
+		const prompt = (id: string) =>
+			snapshot.query("SELECT system_prompt AS p FROM narrators WHERE id = ?").get(id);
+		expect(prompt("split")).toEqual({ p: "side prompt" });
+		// A side row's NULL is the value, not a gap to fill from the legacy column.
+		expect(prompt("cleared")).toEqual({ p: null });
+		expect(prompt("unsplit")).toEqual({ p: "legacy prompt" });
+	} finally {
+		snapshot.close();
+	}
+	// The live database is untouched.
+	expect(legacy("split")).toEqual({ p: null });
+	expect(legacy("cleared")).toEqual({ p: "stale legacy prompt" });
+});
