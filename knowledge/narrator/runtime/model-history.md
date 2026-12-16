@@ -26,7 +26,7 @@ keywords:
   - 只读 worker
   - 增量历史
 status: draft
-verified_at: 93eddc434510bc53949af186902fc50247fde57f
+verified_at: 4f13e01534bc513bd010dea52c53cdaed7a9cf6f
 ---
 # 模型历史
 
@@ -36,7 +36,7 @@ verified_at: 93eddc434510bc53949af186902fc50247fde57f
 - 范围：取最近 `is_compact = 1` 的 ref 的 seq 作边界，其后 `segment_compact_id IS NULL` 且角色不是 `disp` 的 ref，按 seq 分批（每批 200 个 ref）读正文与工具行（`model-history-query.ts`）。
 - 预算：整次预准备估算上限 128MB，每批 4MB；每个 JSON 值解析前先按容器与槽位预占，超出抛 `ModelJsonBudgetError`；大 JSON 需要 worker，生产路径不在主线程内联解析（`model-history-json.ts`）。
 - 缓存键为"数据库标识 + 叙述者"；命中必须同时满足 `narrators.model_history_revision` 与触发器目录标识一致，且合同可信。以下情况不缓存：合同不可信、内存数据库、带 `limit` 的读取；全局缓存 64MB，超出按最旧淘汰（`model-history-source.ts:ModelHistorySourceCache`）。
-- 可信合同（`model-history-v3`）：SQLite 需合同表版本匹配且触发器数量齐全，PG 还要触发器处于启用状态；旧库缺列则返回 `unversioned`，永不缓存（`model-history-revision.ts`）。
+- 可信合同（`model-history-v4`）：SQLite 需合同表版本匹配且触发器数量齐全，PG 还要触发器处于启用状态；旧库缺列则返回 `unversioned`，永不缓存（`model-history-revision.ts`）。
 - 增量：有旧缓存且目录标识相同时只传变化的正文与工具行，其余复用；ref 被删、重排、compact 或段变化抛 `Model history delta structure changed`，由调用方整体重读一次，不做部分增量（`model-history-delta.ts`、`loadModelHistorySource`）。
 - worker 失败路径，均不回退主线程：
   - `NARRAFORK_DB_WORKER=off` 或并发配置为 0 → `MODEL_HISTORY_WORKER_DISABLED`（503）。
@@ -48,7 +48,7 @@ verified_at: 93eddc434510bc53949af186902fc50247fde57f
 - 一致性：worker 在事务快照内先读签名，再读行；读前读后合同可信性不一致则抛错、不发请求。
 - SQLite 分支在快照内只发页、不等父线程 ACK（`model-history-worker.ts:postPage`），否则父线程忙时读事务会一直钉住 WAL，检查点追不上；字节预算仍限制总量。PG 分支照旧按 ACK 背压。
 - 异步问答从可信历史行生成回执候选，按带作者或原始正文的实际 provider 投影确认 ID；单有持久消息、入箱或物化都不等于模型采用。
-- 修订触发器：由 `model-history-revision-sql.ts` 渲染，改消息、工具调用、ref、块或作者名都会递增 `narrators.model_history_revision`；仅 `state_revision` 变化的写入不递增（v3）。v1、v2 文本已冻结，不可改。
+- 修订触发器：由 `model-history-revision-sql.ts` 渲染，改消息、工具调用、ref、块或作者名都会递增 `narrators.model_history_revision`；仅 `state_revision` 变化的写入不递增（v3）；已删除（`deleted_at` 非空）的持有者永不递增（v4），所以清理墓碑历史不写墓碑自己的行。v1、v2、v3 文本已冻结，不可改；生成器只在引入 `narrators.deleted_at` 的迁移上追加 v4，之前的重建仍用 v3 重装包裹，同一迁移既引入 v4 又重建触发器表会被拒。
 
 ## 从哪读起
 - `model-history-source.ts:loadModelHistorySource`；`model-history-worker.ts`（worker 侧）；`history.ts:buildRuntimeHistory`。

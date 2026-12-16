@@ -61,10 +61,12 @@ import {
 	communicationWritePredicate,
 	currentCommunicationPrincipalTx,
 } from "@server/services/narrator-communication/access";
+import { scheduleNarratorPurge } from "@server/services/narrator-purge";
 import { resetSpecImportStateCache } from "@server/services/outline/spec-import/state";
 import { invalidateTaskBackend } from "@server/services/task-source/backend";
 import { forgetTeamSessions } from "@server/services/teams/team-session-memo";
 import { addImportedRequestsToUsageDaily } from "@server/services/usage-daily";
+import { legacyClearedToolOutputSql } from "@shared/narrator-blocks/retention";
 import type { CommunicationImportReport } from "@shared/narrator-communication";
 import { COMMUNICATION_LIMITS } from "@shared/narrator-communication";
 import { identifyService } from "@shared/sourcing/identify";
@@ -867,6 +869,16 @@ function absentForeignKeyColumns(table: string): Record<string, string> {
 	return absent;
 }
 
+/**
+ * 旧快照缺、但能由同一行其它列推出的目标列：列 → (推导表达式, 依赖的源列)。
+ * 不推导就会落成列默认值，语义错（例如已清理的工具输出被当成未清理）。
+ */
+const DERIVED_IMPORT_COLUMNS: Record<string, Record<string, { sql: string; requires: string }>> = {
+	narrator_tool_calls: {
+		output_cleared: { sql: legacyClearedToolOutputSql('"output_json"'), requires: "output_json" },
+	},
+};
+
 /** 列值表达式：被引用行存在则保留原值，否则置 NULL（NULL 本身也走 ELSE）。 */
 function columnValue(name: string, absentFks?: Record<string, string>): string {
 	const referencedTable = absentFks?.[name];
@@ -1056,14 +1068,19 @@ function copyTable(
 	},
 ): number {
 	const target = new Set(tableColumns("main", table));
-	const shared = tableColumns(attachName, table).filter((name) => target.has(name));
+	const source = tableColumns(attachName, table);
+	const shared = source.filter((name) => target.has(name));
 	if (shared.length === 0) return 0;
-	const cols = shared.map((name) => `"${name}"`).join(", ");
+	const derived = Object.entries(DERIVED_IMPORT_COLUMNS[table] ?? {}).filter(
+		([name, rule]) => target.has(name) && !source.includes(name) && source.includes(rule.requires),
+	);
+	const cols = [...shared, ...derived.map(([name]) => name)].map((name) => `"${name}"`).join(", ");
 	const absentFks = options?.nullAbsentFks ? absentForeignKeyColumns(table) : undefined;
 	const forcedNull = new Set(options?.forceNull ?? []);
-	const select = shared
-		.map((name) => (forcedNull.has(name) ? "NULL" : columnValue(name, absentFks)))
-		.join(", ");
+	const select = [
+		...shared.map((name) => (forcedNull.has(name) ? "NULL" : columnValue(name, absentFks))),
+		...derived.map(([, rule]) => rule.sql),
+	].join(", ");
 	const where = options?.where;
 	const excluded = options?.excludeNarrators ?? [];
 	const filters: string[] = [];
@@ -1453,8 +1470,11 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 		}
 		// 覆盖列同样取交集（快照与主库可能列数不同）
 		const incomingNarratorColumns = tableColumns(attachName, "narrators");
+		// `deleted_at` is never overwritten: an import neither deletes a session the target keeps
+		// nor brings back one it deleted (that one is being purged). A new row keeps its own
+		// tombstone, and the purge job removes it like any other deleted session.
 		const narratorColumns = tableColumns("main", "narrators").filter(
-			(name) => name !== "id" && incomingNarratorColumns.includes(name),
+			(name) => name !== "id" && name !== "deleted_at" && incomingNarratorColumns.includes(name),
 		);
 		const absentNarratorFks = absentForeignKeyColumns("narrators");
 		const columnAssignments = narratorColumns
@@ -1688,6 +1708,8 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 				Object.assign(result, transaction());
 				if (result.sessionsInserted > 0 || result.sessionsOverwritten > 0) {
 					eventBus.emit({ type: "narrator:imported" });
+					// An archive keeps a deleted session that a kept one still reads; purge it here.
+					scheduleNarratorPurge();
 				}
 				break;
 			} catch (error) {

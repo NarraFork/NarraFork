@@ -59,7 +59,7 @@ keywords:
   - 更新交接
   - 异常关闭
 status: draft
-verified_at: 6be91b47f91f4e5a972de6dc052791a07523f58b
+verified_at: bf66df2e4d42b6b057f6fff9a7f808ea47782eae
 ---
 # 实例锁、完整性与重启恢复
 

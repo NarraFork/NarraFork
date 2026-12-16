@@ -48,7 +48,7 @@ import {
 	narratorSurfaceReadOptions,
 } from "./narrator-surface-reads";
 
-const CLEARED_EXPORT_TOOL_SQL = sql.raw(clearedToolOutputSql("narrator_tool_calls.output_json"));
+const CLEARED_EXPORT_TOOL_SQL = sql.raw(clearedToolOutputSql("narrator_tool_calls"));
 
 import { db, sqlite } from "../db";
 import { narratorMessageRefs, narratorMessages, narrators, narratorToolCalls } from "../db/schema";

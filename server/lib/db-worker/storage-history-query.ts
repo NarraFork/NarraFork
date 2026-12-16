@@ -64,7 +64,7 @@ function selection(target: StorageRetentionTarget) {
 				length(CAST(coalesce(t.output_json, '') AS BLOB))`,
 			eligible: `t.is_file_history_checkpoint = 0 AND t.status IN ('success', 'fail')
 				AND (t.input_json IS NOT NULL OR t.output_json IS NOT NULL)
-				AND coalesce(${clearedToolOutputSql("t.output_json")}, 0) = 0`,
+				AND NOT ${clearedToolOutputSql("t")}`,
 		};
 	}
 	return {

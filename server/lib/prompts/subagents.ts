@@ -258,6 +258,6 @@ export function getSubagentPrompt(
 /** All subagent sessions communicate explicitly, including on later turns. */
 export function getSubagentCommunicationHint(locale: Locale): string {
 	return locale === "zh-CN"
-		? `你的最终回复只留在本会话。需要向别的会话回复时使用 Send；办结收到的任务时，用 Send({ resolve: 原任务消息ID, message: "结果" }) 给委派者发回单，不需另填收件人。普通消息无需办结。不要发送没有新信息的进度消息。只想读取已有上下文时使用 ContextAsk；它不会给目标发消息、唤醒、中断或修改其上下文。`
-		: `Your final reply stays in this session. Reply to other sessions with Send. To finish an assigned task, use Send({ resolve: sourceMessageId, message: "result" }); the receipt goes to the original assigner without a target ID. An ordinary message needs no task receipt. Do not send status updates without new information. Use ContextAsk for existing context: it does not message, wake, interrupt, or modify the target.`;
+		? `你的最终回复只留在本会话。需要向别的会话回复时使用 Send；办结收到的任务时，用 Send({ resolve: 原任务消息ID, message: "结果" }) 给委派者发回单，不需另填收件人。普通消息无需办结。不要发送没有新信息的进度消息。只想单向读取父/主代理（id="parent" 或 "main"）或同团队会话已有上下文时使用 ContextBrief；它异步执行并通过收件箱回传简报，不会给目标发消息、唤醒、中断或修改其上下文。`
+		: `Your final reply stays in this session. Reply to other sessions with Send. To finish an assigned task, use Send({ resolve: sourceMessageId, message: "result" }); the receipt goes to the original assigner without a target ID. An ordinary message needs no task receipt. Do not send status updates without new information. Use ContextBrief to read existing context from your parent/main session (id="parent" or "main") or teammates: it runs asynchronously, delivers a brief to your mailbox, and does not message, wake, interrupt, or modify the target.`;
 }

@@ -250,8 +250,8 @@ function toRow(row: typeof credentialUsageTotals.$inferSelect): CredentialUsageT
  * therefore summed in SQL over every row; the breakdown stays capped and sets
  * `byModelTruncated` when it did not return everything.
  *
- * Both queries hit `idx_credential_usage_totals_credential` on an equality
- * prefix, so the scanned row count is bounded by the model count — small enough
+ * Both queries hit `idx_credential_usage_totals_key` on its (provider, credential_id)
+ * equality prefix, so the scanned row count is bounded by the model count — small enough
  * for the main thread even without a limit.
  */
 export async function getCredentialUsageTotals(

@@ -186,7 +186,7 @@ test("built-in Codex keeps credential affinity while isolating the probe socket"
 		getMaxFailoverAttempts: () => number;
 		manager: { reportSuccess: (id: string) => void };
 	};
-	const acquire = mock(async (_key?: string) => ({
+	const acquire = mock(async (_key?: string, _seed?: string) => ({
 		id: "test-credential",
 		token: "test-token",
 		authorization: "Bearer test-token",
@@ -202,7 +202,8 @@ test("built-in Codex keeps credential affinity while isolating the probe socket"
 			// Consume the stubbed transport only; no external requests.
 		}
 		expectIsolatedTransport();
-		expect(acquire).toHaveBeenCalledWith("parent-credential-affinity");
+		// The parent's own affinity, with no aside seed (see ChatParams.stickySessionSeed).
+		expect(acquire).toHaveBeenCalledWith("parent-credential-affinity", undefined);
 	} finally {
 		internals.manager.reportSuccess = oldSuccess;
 	}

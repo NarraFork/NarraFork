@@ -239,6 +239,30 @@ describe("credential-isolated TokenDance providers", () => {
 		);
 	});
 
+	for (const protocol of ["openai:responses", "openai:chat-completions"] as const) {
+		test(`an aside's borrowed cache key is scoped like its host's own id (${protocol})`, async () => {
+			catalog(protocol);
+			const provider = new TokenDanceProvider(apiKey, { apiKey, generation: 1, disabled: false });
+			const keys: string[] = [];
+			setFetch(async (_input, init) => {
+				keys.push(JSON.parse(String(init?.body)).prompt_cache_key);
+				return new Response("data: [DONE]\n\n", {
+					headers: { "content-type": "text/event-stream" },
+				});
+			});
+			for await (const _ of provider.chat({ ...params(), conversationId: "host-conversation" })) {
+			}
+			for await (const _ of provider.chat({
+				...params(),
+				conversationId: "aside-conversation",
+				promptCacheKey: "host-conversation",
+			})) {
+			}
+			expect(keys[0]).toStartWith("host-conversation:tokendance:");
+			expect(keys[1]).toBe(keys[0]);
+		});
+	}
+
 	test("explicit credential keeps its identity while image preferences update live", async () => {
 		catalog("openai:chat-completions");
 		const selected = "fixed-nonfirst-credential";

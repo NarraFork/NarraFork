@@ -1540,6 +1540,20 @@ export function getQueueDuringCompaction(): boolean {
 	return s().agent.queueDuringCompaction ?? false;
 }
 
+/**
+ * Whether context compaction should fork the narrator's primary model cached prefix
+ * instead of calling the configured summary model. Default false.
+ */
+export function getCompactUsePrimaryModel(): boolean {
+	return s().agent.compactUsePrimaryModel ?? false;
+}
+
+export function resolveCompactUsePrimaryModel(override?: "inherit" | "on" | "off" | null): boolean {
+	if (override === "on") return true;
+	if (override === "off") return false;
+	return getCompactUsePrimaryModel();
+}
+
 export function getModelMaxCompletionTokens(model: string, provider: string): number | null {
 	const full = provider && !model.startsWith(`${provider}:`) ? `${provider}:${model}` : model;
 	return getEffectiveModelProfile(full).maxOutputTokens ?? null;

@@ -28,7 +28,7 @@ keywords:
   - /api/narrators/:id/modeltrace
   - adoptLegacyModelTraceNarrators
 status: draft
-verified_at: cf135939ebf92132d5a03bc18cf391d612c36614
+verified_at: 3682bce78f1b2b7edd83f785e1b609942587910b
 ---
 
 # 模型鉴别（ModelTrace）
@@ -40,7 +40,7 @@ verified_at: cf135939ebf92132d5a03bc18cf391d612c36614
 - 三种取样方式，每个分支一行：
   - 默认：向由来源叙述者解析出的提供商/模型发 1 个挑战；历史、工具为空，每个样本用全新的传输会话键，不复用来源会话的缓存与亲和键。
   - `--calibrate`：连续发 3 个挑战，结果带 `calibrationRequested`；挑战提示依次作为用户消息发布到诊断会话里。
-  - `--fork`：重放来源会话最近一次上游请求的冻结前缀（`modeltrace-request.ts` 在每次请求开始时按叙述者记住，最多 64 条、不含反思循环），并追加挑战；要求适配器支持诊断分叉、连接与凭证仍是原来的，否则报错让用户先发一条消息再试；分叉要求对来源叙述者同时有写和读权限；每个分叉新建独立的私有诊断叙述者，结果带每次请求的缓存读 token（`cacheReadTokens`，未报告为 null）。
+  - `--fork`：重放来源会话最近一次上游请求的冻结前缀（锚点存储在 `cached-prefix-fork.ts`，`modeltrace-request.ts` 只是旧名包装；按叙述者记住，最多 64 条、不含反思循环，上游会话重置时遗忘，见[缓存前缀分叉](cached-prefix-fork.md)），并追加挑战；要求适配器支持诊断分叉、连接与凭证仍是原来的，否则报错让用户先发一条消息再试；分叉要求对来源叙述者同时有写和读权限（`requireReadWriteAccess`，ContextBrief 的 primary_cached 复用同一检查，见[上下文与压缩](../narrator/context.md)）；每个分叉新建独立的私有诊断叙述者，结果带每次请求的缓存读 token（`cacheReadTokens`，未报告为 null）。
 - 挑战与采样：`lmfpd-sdk` 的 `generateChallenges` 出题，提示要求不用工具、直接生成数字；回答最长 10,000 字符、期望个数在 292–332；样本发出期间任何工具调用、`invalidState`、静默断开、输出被截断或停止原因不是正常结束，都按失败处理，每个样本（成功或失败，失败的可能带可计费用量）都经 `finishApiRequest` 记一条 `api_requests`（`kind: "modeltrace"`），记账失败只告警；整轮 180 秒超时（`modeltrace-service.ts`）。
 - 评分在本地：`lib/modeltrace/` 的检测器和词库（`shared_detector.bin`、`unified_bank.json`）随构建内嵌，不联网、无缓存；每次分析起一个一次性工作线程、不排队（`maxQueued: 0`）、超时 5 秒；工作线程被禁用（`NARRAFORK_DISABLE_MODELTRACE_WORKER=1`）、起不来或失败时结果为 `unscorable`（「本地检测暂不可用」），不在主线程重算。取消返回「检测已取消」。结果块 `decision` 取值：`scored`（概率为 null）、`partial`（单样本，概率是未校准的相对权重，温度 1 的 softmax）、`unscorable`、`not_model`；最多 5 行，每行 model/displayName ≤256 字符。
 - 诊断叙述者：默认模式按（用户、提供商、模型）复用一个私有、不进列表、trait 为 `modeltrace` 的叙述者（`modeltraceKey` 唯一，`modeltrace-store.ts:ensureTraceNarrator`），启动时先抢占执行锁再清空历史（只去掉本舱的消息引用，独占消息连同工具调用一并删除）；fork 模式每次新建一个 `fork/<id>` 键的一次性诊断叙述者。
@@ -50,7 +50,7 @@ verified_at: cf135939ebf92132d5a03bc18cf391d612c36614
 ## 从哪读起
 - `server/services/modeltrace-service.ts:startModelTrace`、`retryModelTrace`：整条流程（`runRound` → `runSample` → `analyzeModelTrace`）。
 - `server/lib/modeltrace/index.ts`、`worker-client.ts`、`worker.ts`、`protocol.ts`：本地检测与工作线程。
-- `server/lib/agent/modeltrace-request.ts`：fork 用的冻结请求与凭证校验；`loop.ts` 在 `onRequestStart` 里记录。
+- `server/lib/agent/modeltrace-request.ts`：fork 用的冻结请求与凭证校验，实现在 `cached-prefix-fork.ts`（与主模型压缩共用）；`loop.ts` 在 `onRequestStart` 里记录。ModelTrace 用 `requireCachedPrefixAnchor`，不检查压缩新增的锚点字段，旧锚点仍可用。
 - 前端：`/modeltrace` 命令在 `hooks/useCommands.ts` 与 `components/narrator/interaction/use-narrator-send.ts` 处理（远程构建下被拦），渲染在 `vlist/render/RenderModelTraceResult.tsx` 与 `measure/measure-modeltrace-result.ts`，API 在 `lib/api/narrators.ts`，类型 `shared/modeltrace-result.ts`。
 - 测试：`server/services/modeltrace-service.test.ts`、`modeltrace-store.test.ts`、`modeltrace-stream.integration.test.ts`，`server/lib/modeltrace/modeltrace.test.ts`、`compiled.test.ts`（编译产物里从干净目录运行、无网络请求）。
 

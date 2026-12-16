@@ -2,10 +2,13 @@ import {
 	MODEL_HISTORY_REVISION_CONTRACT,
 	MODEL_HISTORY_REVISION_CONTRACT_V1,
 	MODEL_HISTORY_REVISION_CONTRACT_V2,
+	MODEL_HISTORY_REVISION_CONTRACT_V3,
 	renderModelHistoryReinstallSql,
+	renderModelHistoryReinstallSqlV3,
 	renderModelHistoryRevisionSql,
 	renderModelHistoryRevisionSqlV1,
 	renderModelHistoryRevisionSqlV2,
+	renderModelHistoryRevisionSqlV3,
 } from "../../server/services/agent-runtime/model-history-revision-sql";
 
 export type MigrationDialect = "sqlite" | "postgres";
@@ -32,7 +35,7 @@ const blockColumns = {
 		"phase",
 	],
 } as const;
-/** Tables the block contracts' (v2, v3) triggers are attached to or name in their bodies. */
+/** Tables the block contracts' (v2, v3, v4) triggers are attached to or name in their bodies. */
 export const MODEL_HISTORY_TRIGGER_TABLES = [
 	"narrators",
 	"narrator_messages",
@@ -84,6 +87,17 @@ export function hasModelHistoryStateSchema(snapshot: Snapshot, dialect: Migratio
 	);
 }
 
+/** Whether the schema carries what the v4 contract reads beyond v3: the session tombstone. */
+export function hasModelHistoryTombstoneSchema(
+	snapshot: Snapshot,
+	dialect: MigrationDialect,
+): boolean {
+	return (
+		hasModelHistoryStateSchema(snapshot, dialect) &&
+		hasColumns(snapshot, dialect, { narrators: ["deleted_at"] })
+	);
+}
+
 /** Tables a contract's triggers live on or name; a schema rebuild of one needs a reinstall. */
 export function modelHistoryTriggerTables(contract: string): readonly string[] {
 	return contract === MODEL_HISTORY_REVISION_CONTRACT_V1
@@ -93,8 +107,8 @@ export function modelHistoryTriggerTables(contract: string): readonly string[] {
 
 /**
  * The contract a schema transition installs, if any. Only the migration that introduces a
- * contract's schema carries its triggers; v2 and v3 are versioned reinstalls (each drops the
- * contracts before it). Never inferred from a process flag, never added to an
+ * contract's schema carries its triggers; v2, v3 and v4 are versioned reinstalls (each drops
+ * the contracts before it). Never inferred from a process flag, never added to an
  * already-published migration.
  */
 export function generatedModelHistoryTriggerContract(
@@ -102,8 +116,13 @@ export function generatedModelHistoryTriggerContract(
 	after: Snapshot,
 	dialect: MigrationDialect,
 ): string | undefined {
-	if (hasModelHistoryStateSchema(after, dialect) && !hasModelHistoryStateSchema(before, dialect))
+	if (
+		hasModelHistoryTombstoneSchema(after, dialect) &&
+		!hasModelHistoryTombstoneSchema(before, dialect)
+	)
 		return MODEL_HISTORY_REVISION_CONTRACT;
+	if (hasModelHistoryStateSchema(after, dialect) && !hasModelHistoryStateSchema(before, dialect))
+		return MODEL_HISTORY_REVISION_CONTRACT_V3;
 	if (hasModelHistoryBlockSchema(after, dialect) && !hasModelHistoryBlockSchema(before, dialect))
 		return MODEL_HISTORY_REVISION_CONTRACT_V2;
 	if (
@@ -129,6 +148,8 @@ export function renderModelHistoryContractSql(dialect: MigrationDialect, contrac
 		return renderModelHistoryRevisionSqlV1(dialect);
 	if (contract === MODEL_HISTORY_REVISION_CONTRACT_V2)
 		return renderModelHistoryRevisionSqlV2(dialect);
+	if (contract === MODEL_HISTORY_REVISION_CONTRACT_V3)
+		return renderModelHistoryRevisionSqlV3(dialect);
 	if (contract === MODEL_HISTORY_REVISION_CONTRACT) return renderModelHistoryRevisionSql(dialect);
 	throw new Error(`Unknown model-history contract ${contract}`);
 }
@@ -142,26 +163,43 @@ export function modelHistoryTriggerSuffix(
 
 /**
  * The versioned reinstall a SQLite rebuild of a current-contract trigger table needs: the
- * previous schema already carries the current (v3) contract's schema (an earlier migration
- * installed it) and this transition keeps it. An older contract is never reinstalled: its
- * rebuilds stay refused. The generator wraps the schema SQL in exactly `prefix` + `suffix`; the
- * finalizer accepts such a rebuild only inside this byte-exact wrapper and nowhere else.
+ * previous schema already carries the installed contract's schema (an earlier migration
+ * installed it) and this transition keeps it. That is v4 (session tombstones) once it is in
+ * place, and the frozen v3 reinstall for a database still on v3 whose transition does not
+ * introduce v4, so a rebuild generated before the tombstone migration is still wrapped. An
+ * older contract is never reinstalled: its rebuilds stay refused. A transition that installs
+ * a contract and also rebuilds one of its tables is refused too: generate those separately.
+ * The generator wraps the schema SQL in exactly `prefix` + `suffix`; the finalizer accepts
+ * such a rebuild only inside this byte-exact wrapper and nowhere else.
  */
 export function modelHistoryReinstall(
 	before: Snapshot,
 	after: Snapshot,
 	dialect: MigrationDialect,
-): { prefix: string; suffix: string } | undefined {
+): { prefix: string; suffix: string; contract: string } | undefined {
+	if (dialect !== "sqlite") return undefined;
+	let contract: string;
+	let rendered: { before: string; after: string };
 	if (
-		dialect !== "sqlite" ||
-		!hasModelHistoryStateSchema(before, dialect) ||
-		!hasModelHistoryStateSchema(after, dialect)
-	)
-		return undefined;
-	const { before: drops, after: install } = renderModelHistoryReinstallSql(dialect);
+		hasModelHistoryTombstoneSchema(before, dialect) &&
+		hasModelHistoryTombstoneSchema(after, dialect)
+	) {
+		contract = MODEL_HISTORY_REVISION_CONTRACT;
+		rendered = renderModelHistoryReinstallSql(dialect);
+	} else if (
+		hasModelHistoryStateSchema(before, dialect) &&
+		hasModelHistoryStateSchema(after, dialect) &&
+		!hasModelHistoryTombstoneSchema(before, dialect) &&
+		!hasModelHistoryTombstoneSchema(after, dialect)
+	) {
+		contract = MODEL_HISTORY_REVISION_CONTRACT_V3;
+		rendered = renderModelHistoryReinstallSqlV3(dialect);
+	} else return undefined;
+	const { before: drops, after: install } = rendered;
 	return {
 		prefix: `${drops}\n--> statement-breakpoint\n`,
 		suffix: `\n--> statement-breakpoint\n${install.trimEnd()}\n`,
+		contract,
 	};
 }
 
@@ -170,13 +208,15 @@ export function modelHistoryRendererFingerprint(dialect: MigrationDialect): stri
 	const contracts = [
 		MODEL_HISTORY_REVISION_CONTRACT_V1,
 		MODEL_HISTORY_REVISION_CONTRACT_V2,
+		MODEL_HISTORY_REVISION_CONTRACT_V3,
 		MODEL_HISTORY_REVISION_CONTRACT,
 	]
 		.map((contract) => `${contract}\n${renderModelHistoryContractSql(dialect, contract)}`)
 		.join("\n");
 	if (dialect !== "sqlite") return contracts;
 	const reinstall = renderModelHistoryReinstallSql(dialect);
-	return `${contracts}\nreinstall\n${reinstall.before}\n${reinstall.after}`;
+	const reinstallV3 = renderModelHistoryReinstallSqlV3(dialect);
+	return `${contracts}\nreinstall\n${reinstall.before}\n${reinstall.after}\nreinstall-v3\n${reinstallV3.before}\n${reinstallV3.after}`;
 }
 
 /** Byte-exact allowlist, not a CREATE TRIGGER grammar relaxation. The ordinary SQL
@@ -197,7 +237,9 @@ export {
 	MODEL_HISTORY_REVISION_CONTRACT,
 	MODEL_HISTORY_REVISION_CONTRACT_V1,
 	MODEL_HISTORY_REVISION_CONTRACT_V2,
+	MODEL_HISTORY_REVISION_CONTRACT_V3,
 	renderModelHistoryRevisionSql,
 	renderModelHistoryRevisionSqlV1,
 	renderModelHistoryRevisionSqlV2,
+	renderModelHistoryRevisionSqlV3,
 };

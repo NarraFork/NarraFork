@@ -695,6 +695,7 @@
 	"usageHistoryKind_modeltrace": "ModelTrace",
 	"usageHistoryKind_narrator": "叙述者",
 	"usageHistoryKind_compact": "压缩",
+	"usageHistoryKind_context_brief": "上下文简报",
 	"usageHistoryKind_context_ask": "上下文问答",
 	"usageHistoryKind_fork_summary": "Fork 摘要",
 	"usageHistoryKind_title": "标题",

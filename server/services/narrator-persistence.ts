@@ -43,6 +43,7 @@ import {
 	users,
 } from "../db/schema";
 import { readQueryFirst } from "../db/worker-read";
+import { forgetCachedPrefixAnchor } from "../lib/agent/cached-prefix-fork";
 import { isModelPlanReference } from "../lib/agent/strip-plan-body";
 import type { EpochRecord } from "../lib/agent/tool-loading";
 import type {
@@ -3851,6 +3852,7 @@ const sqliteNarratorPersistence = {
 			planReflectionAutoApproveOverride?: BooleanOverride;
 			dangerReflectionOverride?: DangerReflectionOverride;
 			questionReflectionOverride?: BooleanOverride;
+			compactUsePrimaryModelOverride?: BooleanOverride;
 			autoContinuationOverride?: AutoContinuationOverride;
 			tasksReminderIntervalOverride?: number | null;
 		},
@@ -5045,6 +5047,7 @@ const sqliteNarratorPersistence = {
 							.update(narratorToolCalls)
 							.set({
 								outputJson: result.output ?? null,
+								outputCleared: false,
 								outputChars: measureSerializedCharacters(
 									result.output ?? result.errorMessage ?? null,
 								),
@@ -5193,6 +5196,7 @@ const sqliteNarratorPersistence = {
 				.update(narratorToolCalls)
 				.set({
 					outputJson: result.output ?? null,
+					outputCleared: false,
 					outputChars: measureSerializedCharacters(result.output ?? result.errorMessage ?? null),
 					status: result.status,
 					errorMessage: result.errorMessage ?? null,
@@ -5699,6 +5703,7 @@ const sqliteNarratorPersistence = {
 
 			return { refs, insertSeq };
 		});
+		forgetCachedPrefixAnchor(narratorId);
 
 		const msg = readEnvelope(db, id);
 		if (!msg) throw new NotFoundError("Message", id);
@@ -5772,7 +5777,7 @@ const sqliteNarratorPersistence = {
 
 		const prefix = status === "failed" ? "[Segment Compact Failed]" : "[Segment Compact]";
 
-		return db.transaction((tx) => {
+		const result = db.transaction((tx) => {
 			const written = writeEnvelopeBody(tx, messageId, [block], {
 				set: {
 					contextCharsJson: measureMessageCharacters("user", [block]),
@@ -5818,6 +5823,8 @@ const sqliteNarratorPersistence = {
 
 			return { ...updated, seq: ref?.seq };
 		});
+		if (result) forgetCachedPrefixAnchor(narratorId);
+		return result;
 	},
 
 	async getSegmentCompactHiddenMessages(narratorId: string, segmentCompactId: string) {
@@ -5901,6 +5908,7 @@ const sqliteNarratorPersistence = {
 				.where(eq(narrators.id, narratorId))
 				.run();
 		});
+		forgetCachedPrefixAnchor(narratorId);
 	},
 
 	async getSegmentCompactSummary(narratorId: string, messageId: string) {
@@ -5955,6 +5963,7 @@ const sqliteNarratorPersistence = {
 				.where(eq(narrators.id, narratorId))
 				.run();
 		});
+		forgetCachedPrefixAnchor(narratorId);
 	},
 };
 
