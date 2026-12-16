@@ -158,6 +158,18 @@ import {
 	detachCommunicationBeforeDeleteTx,
 	ensureCommunicationNodeTx,
 } from "./narrator-communication/store";
+import {
+	decodeNarratorBlobJson,
+	insertNarratorContextBlobsSync,
+	type NarratorContextBlobField,
+	type NarratorContextBlobPatch,
+	type NarratorRecord,
+	narratorContextBlobExtras,
+	narratorRecordFromRow,
+	narratorRecordQueryOptions,
+	readNarratorContextBlobsSync,
+	WITHOUT_LEGACY_BLOB_COLUMNS,
+} from "./narrator-context-blobs";
 import { isFormerChapterSessionWithoutDirectory, resolveNarratorSessionCwd } from "./narrator-cwd";
 import { buildSystemInjectionBlock, type SystemInjectionBlock } from "./narrator-injection";
 import { DEFAULT_TOOL_IO_BUDGET, narratorMessageQueries, truncateJson } from "./narrator-messages";
@@ -1349,7 +1361,7 @@ function assertHandleFree(
 }
 
 /** A fork keeps execution constraints and explicit audiences, but not named/task identity. */
-async function forkTraits(parent: typeof narrators.$inferSelect): Promise<string[]> {
+async function forkTraits(parent: NarratorRecord): Promise<string[]> {
 	// A fork of a bot is an ordinary narrator: a bot is made at creation (named and
 	// standalone), and its people's conversations stay with the original. Ceilings,
 	// the bot's included, carry over like any other — a fork never widens.
@@ -1413,7 +1425,7 @@ async function freezePolicyDependents(sourceId: string): Promise<void> {
 }
 
 /** Keep the policy/model source, never the parent's controller or run/result destination. */
-function forkPolicySource(parent: typeof narrators.$inferSelect) {
+function forkPolicySource(parent: NarratorRecord) {
 	const modelPool = modelPoolKeyOf(parent);
 	return {
 		policySourceNarratorId: policySourceIdOf(parent),
@@ -1521,7 +1533,7 @@ function copyForkAccessAndRules(
 			.run();
 }
 
-async function resolveForkExecutionContext(parent: typeof narrators.$inferSelect) {
+async function resolveForkExecutionContext(parent: NarratorRecord) {
 	const context = await resolveSkillContextForNarrator(parent.id);
 	const committedContext =
 		parent.workspaceContext?.revision === parent.workspaceRevision &&
@@ -1579,6 +1591,8 @@ async function resolveForkExecutionContext(parent: typeof narrators.$inferSelect
 
 export interface PreparedNarratorCreation {
 	row: typeof narrators.$inferInsert;
+	/** Written to `narrator_context_blobs` in the narrator's insert transaction. */
+	blobs: NarratorContextBlobPatch;
 	handle: string | null;
 	handleFold: string | null;
 }
@@ -1673,6 +1687,7 @@ export async function prepareNarratorCreation(
 	const prepared: PreparedNarratorCreation = {
 		handle: displayHandle,
 		handleFold: foldedHandle,
+		blobs: { systemPrompt: resolvedSystemPrompt ?? null },
 		row: {
 			id: generateId(),
 			scheduledTaskId: input.scheduledTaskId ?? null,
@@ -1683,7 +1698,6 @@ export async function prepareNarratorCreation(
 			handleFold: foldedHandle,
 			enabledTools: enabledToolsSet.size > 0 ? [...enabledToolsSet] : undefined,
 			model: storedModel,
-			systemPrompt: resolvedSystemPrompt,
 			permissionMode: resolvedPermMode,
 			previousPermissionMode,
 			planFileId,
@@ -1860,7 +1874,7 @@ export async function narratorCreationWorkspaceTarget(
 export function createPreparedNarratorInTransaction(
 	executor: NarratorInsertExecutor,
 	prepared: PreparedNarratorCreation,
-): typeof narrators.$inferSelect {
+): NarratorRecord {
 	const admission = preparedWorkspaceAdmissions.get(prepared);
 	if (!admission || admission.fields !== creationWorkspaceFields(prepared.row))
 		throw new ResourceProtectionError("narrator claim insertion", {
@@ -1872,13 +1886,16 @@ export function createPreparedNarratorInTransaction(
 	assertCreationProject(executor, creationProjectObservations.get(prepared.row));
 	assertHandleFree(executor, prepared.handleFold);
 	for (const target of admission.target) assertWorkspaceAdmission(target);
-	const narrator = executor.insert(narrators).values(prepared.row).returning().get();
-	ensureCommunicationNodeTx(executor, narrator.id, null);
-	return narrator;
+	const row = executor.insert(narrators).values(prepared.row).returning().get();
+	const blobs = insertNarratorContextBlobsSync(executor, row.id, prepared.blobs);
+	ensureCommunicationNodeTx(executor, row.id, null);
+	return narratorRecordFromRow(row, blobs);
 }
 
 /** Publish non-transactional narrator creation side effects after commit. */
-export function publishNarratorCreated(narrator: typeof narrators.$inferSelect): void {
+export function publishNarratorCreated(
+	narrator: Pick<NarratorRecord, "id" | "type" | "handle">,
+): void {
 	publishCommunicationChanged([narrator.id]);
 	backgroundOccupancyStore.refreshNarrator(narrator.id);
 	logger.info("Narrator created", {
@@ -1888,8 +1905,8 @@ export function publishNarratorCreated(narrator: typeof narrators.$inferSelect):
 	});
 }
 
-/** A narrator row as the relational query returns it, every column read. */
-type NarratorRow = typeof narrators.$inferSelect;
+/** A narrator as {@link narratorService.getById} returns it, every column read. */
+type NarratorRow = NarratorRecord;
 
 /** A `columns:` selection over `narrators` for {@link narratorService.getColumns}. */
 export type NarratorColumnSelection = { readonly [K in keyof NarratorRow]?: true };
@@ -1914,10 +1931,7 @@ export const narratorService = {
 			/** Internal durable dispatch identity; never supplied by public create input. */
 			reservedId?: string;
 			expectedProject?: CreationProjectObservation;
-			inTransaction?: (
-				tx: NarratorCreationTransaction,
-				narrator: typeof narrators.$inferSelect,
-			) => void;
+			inTransaction?: (tx: NarratorCreationTransaction, narrator: NarratorRecord) => void;
 		},
 	) {
 		const prepared = await prepareNarratorCreation(input, options);
@@ -2114,7 +2128,14 @@ export const narratorService = {
 								assertCreationProject(tx, creationProjectObservations.get(creationWorkspace));
 								assertNarratorSurfaceObservation(
 									parent,
-									tx.query.narrators.findFirst({ where: eq(narrators.id, parent.id) }).sync(),
+									decodeNarratorBlobJson(
+										tx.query.narrators
+											.findFirst({
+												...narratorRecordQueryOptions(),
+												where: eq(narrators.id, parent.id),
+											})
+											.sync(),
+									),
 									[
 										"runtimeRegistrationJson",
 										"policySourceNarratorId",
@@ -2154,7 +2175,6 @@ export const narratorService = {
 										title: input.title ?? null,
 										titleSlug: storedTitleSlug(input.title),
 										model: storedModel,
-										systemPrompt: input.systemPrompt ?? null,
 										permissionMode: resolvedPermMode,
 										reasoningEffort: resolvedReasoningEffort,
 										fastModeOverride: "inherit",
@@ -2218,8 +2238,11 @@ export const narratorService = {
 									})
 									.returning()
 									.all();
+								const blobs = insertNarratorContextBlobsSync(tx, id, {
+									systemPrompt: input.systemPrompt ?? null,
+								});
 								ensureCommunicationNodeTx(tx, id, input.parentNarratorId);
-								return created;
+								return created.map((row) => narratorRecordFromRow(row, blobs));
 							},
 							{ behavior: "immediate" },
 						),
@@ -2585,12 +2608,14 @@ export const narratorService = {
 		const narrator = await readQueryFirst(
 			// A tombstoned (deleted) session reads as missing everywhere; see narrator-purge.ts.
 			db.query.narrators.findMany({
+				...narratorRecordQueryOptions(),
 				limit: 1,
 				where: and(eq(narrators.id, id), isNull(narrators.deletedAt)),
 			}),
 			options,
 		);
 		if (!narrator) throw new NotFoundError("Narrator", id);
+		decodeNarratorBlobJson(narrator);
 		if (acl) {
 			await assertNarratorAccess(
 				narrator,
@@ -2613,17 +2638,34 @@ export const narratorService = {
 		columns: C,
 		readBudget: NarratorSurfaceReadBudget = {},
 	): Promise<NarratorColumns<C>> {
-		const selection: NarratorColumnSelection = { ...columns, id: true };
+		const {
+			systemPrompt: wantsSystemPrompt,
+			contextUsageSnapshotJson: wantsUsageSnapshot,
+			contextCharCacheJson: wantsCharCache,
+			...rowColumns
+		} = columns as NarratorColumnSelection;
+		const selection = { ...rowColumns, id: true } as Record<string, true>;
+		const blobFields = [
+			wantsSystemPrompt && "systemPrompt",
+			wantsUsageSnapshot && "contextUsageSnapshotJson",
+			wantsCharCache && "contextCharCacheJson",
+		].filter((field): field is NarratorContextBlobField => Boolean(field));
 		const narrator = await readQueryFirst(
 			db.query.narrators.findMany({
 				limit: 1,
 				columns: selection,
+				...(blobFields.length > 0 && {
+					extras: (n) => {
+						const extras = narratorContextBlobExtras(n);
+						return Object.fromEntries(blobFields.map((field) => [field, extras[field]]));
+					},
+				}),
 				where: and(eq(narrators.id, id), isNull(narrators.deletedAt)),
 			}),
 			narratorSurfaceReadOptions(readBudget),
 		);
 		if (!narrator) throw new NotFoundError("Narrator", id);
-		return narrator as unknown as NarratorColumns<C>;
+		return decodeNarratorBlobJson(narrator) as unknown as NarratorColumns<C>;
 	},
 
 	// ── Named narrators (handle-based @mention targets) ─────────────────────────
@@ -2638,12 +2680,13 @@ export const narratorService = {
 		if (!folded) return null;
 		const narrator = await readQueryFirst(
 			db.query.narrators.findMany({
+				...narratorRecordQueryOptions(),
 				limit: 1,
 				where: and(eq(narrators.handleFold, folded), isNull(narrators.deletedAt)),
 			}),
 			narratorSurfaceReadOptions(readBudget),
 		);
-		return narrator ?? null;
+		return decodeNarratorBlobJson(narrator) ?? null;
 	},
 
 	/**
@@ -2666,7 +2709,8 @@ export const narratorService = {
 	async listNamed(readBudget: NarratorSurfaceReadBudget = {}) {
 		const rows = await readQuery(
 			db.query.narrators.findMany({
-				columns: { runtimeRegistrationJson: false },
+				columns: { ...WITHOUT_LEGACY_BLOB_COLUMNS, runtimeRegistrationJson: false },
+				extras: (n) => narratorContextBlobExtras(n),
 				limit: 1001,
 				// Valid handles are non-empty. The range predicate uses idx_narrators_handle;
 				// IS NOT NULL made SQLite scan every narrator before sorting this small result.
@@ -2681,7 +2725,9 @@ export const narratorService = {
 		);
 		if (rows.length > 1000) throw new ValidationError("Named narrator listing exceeds limit");
 		// Defensive: only return those actually flagged as named.
-		return rows.filter((n) => parseTraits(n.traits).includes("named"));
+		return rows
+			.filter((n) => parseTraits(n.traits).includes("named"))
+			.map((n) => decodeNarratorBlobJson(n));
 	},
 
 	/**
@@ -2711,9 +2757,11 @@ export const narratorService = {
 				nextTraits.push("named");
 			}
 			const [updated] = db.transaction((tx) => {
-				const current = tx.query.narrators
-					.findFirst({ where: eq(narrators.id, narratorId) })
-					.sync();
+				const current = decodeNarratorBlobJson(
+					tx.query.narrators
+						.findFirst({ ...narratorRecordQueryOptions(), where: eq(narrators.id, narratorId) })
+						.sync(),
+				);
 				assertNarratorSurfaceObservation(narrator, current, [
 					"traits",
 					"variant",
@@ -2721,7 +2769,7 @@ export const narratorService = {
 					"handleFold",
 				]);
 				assertHandleFree(tx, foldedHandle, narratorId);
-				return tx
+				const rows = tx
 					.update(narrators)
 					.set({
 						handle: displayHandle,
@@ -2732,6 +2780,8 @@ export const narratorService = {
 					.where(eq(narrators.id, narratorId))
 					.returning()
 					.all();
+				const blobs = readNarratorContextBlobsSync(tx, [narratorId]);
+				return rows.map((row) => narratorRecordFromRow(row, blobs.get(row.id)));
 			});
 			logger.info("Narrator handle updated", { narratorId, handle: displayHandle });
 			return updated;
@@ -2967,7 +3017,14 @@ export const narratorService = {
 						assertCreationProject(tx, creationProjectObservations.get(creationWorkspace));
 						assertNarratorSurfaceObservation(
 							parent,
-							tx.query.narrators.findFirst({ where: eq(narrators.id, parent.id) }).sync(),
+							decodeNarratorBlobJson(
+								tx.query.narrators
+									.findFirst({
+										...narratorRecordQueryOptions(),
+										where: eq(narrators.id, parent.id),
+									})
+									.sync(),
+							),
 							[
 								"traits",
 								"cwd",
@@ -3013,7 +3070,6 @@ export const narratorService = {
 								...executionContext,
 								...creationWorkspace,
 								model: storedModel,
-								systemPrompt: parent.systemPrompt,
 								contextSystemChars: parent.contextSystemChars,
 								contextToolsChars: parent.contextToolsChars,
 								permissionMode: resolvedPermMode,
@@ -3050,6 +3106,7 @@ export const narratorService = {
 							})
 							.returning()
 							.get();
+						insertNarratorContextBlobsSync(tx, id, { systemPrompt: parent.systemPrompt });
 
 						ensureCommunicationNodeTx(tx, id, null);
 						copyForkAccessAndRules(tx, parentNarratorId, id);
@@ -3097,10 +3154,10 @@ export const narratorService = {
 						snapshotMutableForkMessagesTx(tx, id, activePartialMessageIds());
 						const nextSeq = initializeRefSeqFloor(tx, id);
 						const finalNarrator = tx.query.narrators
-							.findFirst({ where: eq(narrators.id, created.id) })
+							.findFirst({ ...narratorRecordQueryOptions(), where: eq(narrators.id, created.id) })
 							.sync();
 						if (!finalNarrator) throw new NotFoundError("Narrator", id);
-						return { ...finalNarrator, nextSeq };
+						return { ...decodeNarratorBlobJson(finalNarrator), nextSeq };
 					}),
 				);
 			});
@@ -3206,7 +3263,14 @@ export const narratorService = {
 						assertCreationProject(tx, creationProjectObservations.get(creationWorkspace));
 						assertNarratorSurfaceObservation(
 							parent,
-							tx.query.narrators.findFirst({ where: eq(narrators.id, parent.id) }).sync(),
+							decodeNarratorBlobJson(
+								tx.query.narrators
+									.findFirst({
+										...narratorRecordQueryOptions(),
+										where: eq(narrators.id, parent.id),
+									})
+									.sync(),
+							),
 							[
 								"traits",
 								"cwd",
@@ -3257,7 +3321,6 @@ export const narratorService = {
 								...executionContext,
 								...creationWorkspace,
 								model: storedModel,
-								systemPrompt,
 								permissionMode: resolvedPermMode,
 								reasoningEffort: resolvedReasoningEffort,
 								fastModeOverride: normalizeBooleanOverride(parent.fastModeOverride),
@@ -3298,6 +3361,7 @@ export const narratorService = {
 								updatedAt: now,
 							})
 							.run();
+						insertNarratorContextBlobsSync(tx, id, { systemPrompt });
 
 						// Resolve and copy refs in one synchronous transaction. This closes the
 						// finalize window: either the finalizer commits first (so its stable marker
@@ -3557,10 +3621,10 @@ export const narratorService = {
 						copyForkAccessAndRules(tx, parentNarratorId, id);
 
 						const finalNarrator = tx.query.narrators
-							.findFirst({ where: eq(narrators.id, id) })
+							.findFirst({ ...narratorRecordQueryOptions(), where: eq(narrators.id, id) })
 							.sync();
 						if (!finalNarrator) throw new NotFoundError("Narrator", id);
-						return finalNarrator;
+						return decodeNarratorBlobJson(finalNarrator);
 					}),
 				);
 			});

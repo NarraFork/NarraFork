@@ -158,38 +158,43 @@ export async function handleWebhookRequest(c: Context): Promise<Response> {
 		const mappingId = generateId();
 		const gwPermMode = config.defaultPermissionMode ?? "default";
 
-		await db.insert(narrators).values({
-			id: narratorId,
-			type: "primary",
-			title: `Webhook: ${msg.username}`,
-			status: "idle",
-			model: FOLLOW_DEFAULT_MODEL,
-			permissionMode: gwPermMode,
-			messageCount: 0,
-			totalCostUsd: 0,
-			// webhook 无人值守路径同样显式关闭 priority，不跟随用户默认值。
-			fastModeOverride: "off",
-			fastMode: false,
-			// 全部允许时强制宽松，忽略用户默认设置，避免 webhook 无人值守路径被计划模式卡住。
-			relaxedPlan: resolveInitialRelaxedPlan({
-				permissionMode: gwPermMode,
-				defaultRelaxedPlan: settings.agent.defaultRelaxedPlan,
-			}),
-			planMode: false,
-			isBackground: false,
-			isAskInPassing: false,
-			variant: "primary",
-			traits: ["standalone"],
-			// A new root session like any other: the outline's while it is switched on.
-			taskBackend: defaultTaskBackendForNewSession(),
-			messageVersion: 0,
-			// Access control: same reasoning as the IM gateway — the auto-resolved
-			// deployment user owns it, and the session stays readable to the team because
-			// a webhook bot is unattended infrastructure, not private work.
-			ownerUserId: appUserId,
-			visibility: "public",
-			createdAt: now,
-			updatedAt: now,
+		db.transaction((tx) => {
+			tx.insert(narrators)
+				.values({
+					id: narratorId,
+					type: "primary",
+					title: `Webhook: ${msg.username}`,
+					status: "idle",
+					model: FOLLOW_DEFAULT_MODEL,
+					permissionMode: gwPermMode,
+					messageCount: 0,
+					totalCostUsd: 0,
+					// webhook 无人值守路径同样显式关闭 priority，不跟随用户默认值。
+					fastModeOverride: "off",
+					fastMode: false,
+					// 全部允许时强制宽松，忽略用户默认设置，避免 webhook 无人值守路径被计划模式卡住。
+					relaxedPlan: resolveInitialRelaxedPlan({
+						permissionMode: gwPermMode,
+						defaultRelaxedPlan: settings.agent.defaultRelaxedPlan,
+					}),
+					planMode: false,
+					isBackground: false,
+					isAskInPassing: false,
+					variant: "primary",
+					traits: ["standalone"],
+					// A new root session like any other: the outline's while it is switched on.
+					taskBackend: defaultTaskBackendForNewSession(),
+					messageVersion: 0,
+					// Access control: same reasoning as the IM gateway — the auto-resolved
+					// deployment user owns it, and the session stays readable to the team because
+					// a webhook bot is unattended infrastructure, not private work.
+					ownerUserId: appUserId,
+					visibility: "public",
+					createdAt: now,
+					updatedAt: now,
+				})
+				.run();
+			insertNarratorContextBlobsSync(tx, narratorId, {});
 		});
 
 		await db.insert(gatewaySessionMappings).values({
@@ -231,6 +236,7 @@ export async function handleWebhookRequest(c: Context): Promise<Response> {
 // ---------------------------------------------------------------------------
 
 import type { QrLoginSession } from "../gateway/platforms/weixin-qr-login";
+import { insertNarratorContextBlobsSync } from "../services/narrator-context-blobs";
 
 const activeQrSessions = new Map<string, QrLoginSession>();
 

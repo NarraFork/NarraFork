@@ -13,6 +13,10 @@ import { resolveProviderAndModel } from "@server/lib/agent/provider";
 import { generateId } from "@server/lib/id";
 import { and, eq, inArray, ne, notExists, sql } from "drizzle-orm";
 import { aliasedTable } from "drizzle-orm/alias";
+import {
+	insertNarratorContextBlobsSync,
+	writeNarratorContextBlobsSync,
+} from "./narrator-context-blobs";
 
 const otherRefs = aliasedTable(narratorMessageRefs, "other_refs");
 
@@ -36,19 +40,24 @@ export async function createDiagnosticNarrator(input: {
 }): Promise<string> {
 	const id = generateId();
 	const now = new Date().toISOString();
-	await db.insert(narrators).values({
-		id,
-		ownerUserId: input.userId,
-		model: input.model,
-		title: input.title,
-		visibility: "private",
-		writeAudience: "owner",
-		hiddenFromLists: true,
-		traits: ["modeltrace"],
-		// Non-reusable key also keeps startup legacy adoption from claiming this row.
-		modeltraceKey: `fork/${id}`,
-		createdAt: now,
-		updatedAt: now,
+	db.transaction((tx) => {
+		tx.insert(narrators)
+			.values({
+				id,
+				ownerUserId: input.userId,
+				model: input.model,
+				title: input.title,
+				visibility: "private",
+				writeAudience: "owner",
+				hiddenFromLists: true,
+				traits: ["modeltrace"],
+				// Non-reusable key also keeps startup legacy adoption from claiming this row.
+				modeltraceKey: `fork/${id}`,
+				createdAt: now,
+				updatedAt: now,
+			})
+			.run();
+		insertNarratorContextBlobsSync(tx, id, {});
 	});
 	return id;
 }
@@ -72,27 +81,32 @@ export async function ensureTraceNarrator(input: {
 }): Promise<string> {
 	const key = modelTraceKeyFor(input.userId, input.model, input.provider);
 	const now = new Date().toISOString();
-	const [row] = await db
-		.insert(narrators)
-		.values({
-			id: generateId(),
-			modeltraceKey: key,
-			ownerUserId: input.userId,
-			model: input.model,
-			title: input.title,
-			visibility: "private",
-			writeAudience: "owner",
-			hiddenFromLists: true,
-			traits: ["modeltrace"],
-			createdAt: now,
-			updatedAt: now,
-		})
-		.onConflictDoUpdate({
-			target: narrators.modeltraceKey,
-			set: { model: input.model, title: input.title },
-		})
-		.returning({ id: narrators.id });
-	return row.id;
+	return db.transaction((tx) => {
+		const [row] = tx
+			.insert(narrators)
+			.values({
+				id: generateId(),
+				modeltraceKey: key,
+				ownerUserId: input.userId,
+				model: input.model,
+				title: input.title,
+				visibility: "private",
+				writeAudience: "owner",
+				hiddenFromLists: true,
+				traits: ["modeltrace"],
+				createdAt: now,
+				updatedAt: now,
+			})
+			.onConflictDoUpdate({
+				target: narrators.modeltraceKey,
+				set: { model: input.model, title: input.title },
+			})
+			.returning({ id: narrators.id })
+			.all();
+		// An existing cabin keeps its values; a new one gets its empty side row.
+		writeNarratorContextBlobsSync(tx, row.id, {});
+		return row.id;
+	});
 }
 
 /**
@@ -135,13 +149,12 @@ export async function clearTraceHistory(id: string): Promise<void> {
 		if (exclusive.length > 0) {
 			tx.delete(narratorMessages).where(inArray(narratorMessages.id, exclusive)).run();
 		}
+		writeNarratorContextBlobsSync(tx, id, { systemPrompt: null, contextUsageSnapshotJson: null });
 		tx.update(narrators)
 			.set({
 				nextSeq: 0,
 				apiConversationId: null,
-				systemPrompt: null,
 				enabledTools: null,
-				contextUsageSnapshotJson: null,
 				errorMessage: null,
 				substatus: "[]",
 			})

@@ -12,6 +12,7 @@ import {
 	narrators,
 	narratorToolCalls,
 } from "../../db/schema";
+import { readNarratorContextBlobSync } from "../narrator-context-blobs";
 import type { TokenUsageSnapshot } from "../narrator-event-handler";
 import { getNarratorWorkerTestDb } from "./narrator-worker-fixture";
 
@@ -785,13 +786,7 @@ describe("request occupancy is independent from billing and historical usage", (
 				isEstimated: false,
 				contextSnapshot: snapshot,
 			});
-			expect(
-				db
-					.select({ snapshot: narrators.contextUsageSnapshotJson })
-					.from(narrators)
-					.where(eq(narrators.id, id))
-					.get()?.snapshot,
-			).toEqual(snapshot);
+			expect(readNarratorContextBlobSync(db, id)?.contextUsageSnapshotJson).toEqual(snapshot);
 			const request = db.select().from(apiRequests).where(eq(apiRequests.narratorId, id)).get();
 			expect(request?.inputTokens).toBe(510800);
 			expect(request?.contextUsageSnapshotJson).toEqual(snapshot);

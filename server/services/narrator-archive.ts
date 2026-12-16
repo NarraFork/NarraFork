@@ -8,6 +8,7 @@ import { logger } from "../lib/logger";
 import { broadcastToNarrator } from "../websocket/narrator-ws";
 import { backgroundOccupancyStore } from "./background-occupancy-store";
 import { loadNarratorForAccess, type NarratorPrincipal } from "./narrator-acl";
+import type { NarratorRecord } from "./narrator-context-blobs";
 import { withNarratorMutationAdmission } from "./narrator-session-state";
 import {
 	committedNarratorStatusPatch,
@@ -88,7 +89,7 @@ export async function transitionNarratorArchiveGroup(
 
 async function transitionAdmittedGroup(
 	principal: NarratorPrincipal,
-	parent: typeof narrators.$inferSelect,
+	parent: NarratorRecord,
 	target: "archived" | "idle",
 	childIds: string[],
 ) {
@@ -96,8 +97,8 @@ async function transitionAdmittedGroup(
 	const parentId = parent.id;
 	const childWhere = cascadeChildWhere(parentId, target);
 	const userId = principal.userId;
-	const prepared = new Map<string, typeof narrators.$inferSelect>();
-	async function prepare(row: typeof narrators.$inferSelect) {
+	const prepared = new Map<string, NarratorRecord>();
+	async function prepare(row: NarratorRecord) {
 		await prepareNarratorArchive(row);
 		prepared.set(row.id, row);
 		await rememberArchivedTabPlacement(userId, row.id).catch((error) =>

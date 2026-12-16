@@ -774,6 +774,11 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/services/table-retention-maintenance.ts": ["drizzleDialect"],
 	// One-time sharded rowid walk that flags pre-column cleared tool outputs (SQLite-only).
 	"server/services/tool-output-cleared-backfill.ts": ["handle", "rowid"],
+	// One-time sharded rowid walk that moves legacy narrator blobs to their side table
+	// (SQLite-only; PostgreSQL moves them in its migration).
+	"server/services/narrator-context-blobs-backfill.ts": ["driver", "handle", "rowid"],
+	// Side-table helpers: the `*Sync`/`*Native` executors are SQLite; `*Query` is portable.
+	"server/services/narrator-context-blobs.ts": ["driver", "drizzleDialect"],
 	"server/services/token-recalculation-sqlite.ts": ["driver"],
 	"server/lib/db-worker/knowledge-entry-query.ts": ["driver"],
 	"server/lib/db-worker/knowledge-entry-reader.ts": ["driver"],
