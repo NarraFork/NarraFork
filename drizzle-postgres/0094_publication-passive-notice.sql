@@ -1,0 +1,1 @@
+ALTER TABLE "runtime_publication_outbox" ADD COLUMN "passive" boolean DEFAULT false NOT NULL;

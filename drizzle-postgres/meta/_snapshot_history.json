@@ -752,6 +752,14 @@
 			"prevId": "b81c9133-4603-4023-8209-b1c3a639493d",
 			"version": "7",
 			"snapshotDigest": "9d892dc377758babe30201e5dca7b5150fa4114c58a174acd176c9fbb54769c4"
+		},
+		{
+			"idx": 94,
+			"tag": "0094_publication-passive-notice",
+			"id": "e216b676-3b90-404b-94fa-ad172f342856",
+			"prevId": "23eeda32-e24a-4473-94b6-b7ed5a436e81",
+			"version": "7",
+			"snapshotDigest": "ace3d019c2ec53623c6269f5f7a0fd4c09e340b5ea0ef523c2b1d26889bc4cc6"
 		}
 	]
 }

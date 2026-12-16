@@ -1602,6 +1602,7 @@ export function createPostgresRuntimeQueue(
 				resultRef: intent.resultRef,
 				summary: intent.summary,
 				dedupeKey,
+				passive: intent.passive === true,
 				updatedAt: now(),
 			})
 			.where(and(eq(outbox.id, slot.id), eq(outbox.state, "reserved")));
@@ -1673,6 +1674,7 @@ export function createPostgresRuntimeQueue(
 							logicalRunId: row.logicalRunId,
 							eventKind: row.eventKind,
 							resultRef: row.resultRef,
+							...(row.passive ? { passive: true } : {}),
 						},
 						L.publicationBytes,
 					);
@@ -1870,7 +1872,7 @@ export function createPostgresRuntimeQueue(
 						string | null
 					>`CASE WHEN ${mailbox.kind} = 'task_notice' THEN (${mailbox.metadataJson}::jsonb -> 'questionAnswer')::text ELSE NULL END`,
 					passive:
-						sql<boolean>`((${mailbox.kind} = 'agent_message' AND COALESCE(${mailbox.metadataJson}::jsonb -> 'isBroadcast', 'false'::jsonb) IN ('true'::jsonb, '1'::jsonb)) OR (${mailbox.kind} = 'task_notice' AND (${mailbox.metadataJson}::jsonb ->> 'eventKind') IN ('started', 'cancelled')))`.mapWith(
+						sql<boolean>`((${mailbox.kind} = 'agent_message' AND COALESCE(${mailbox.metadataJson}::jsonb -> 'isBroadcast', 'false'::jsonb) IN ('true'::jsonb, '1'::jsonb)) OR (${mailbox.kind} = 'task_notice' AND ((${mailbox.metadataJson}::jsonb ->> 'eventKind') IN ('started', 'cancelled') OR COALESCE(${mailbox.metadataJson}::jsonb -> 'passive', 'false'::jsonb) = 'true'::jsonb)))`.mapWith(
 							Boolean,
 						),
 				})
@@ -2007,6 +2009,8 @@ export function createPostgresRuntimeQueue(
 						eq(mailbox.state, "queued"),
 						eq(mailbox.kind, "task_notice"),
 						sql`(${mailbox.metadataJson}::jsonb ->> 'eventKind') NOT IN ('started', 'cancelled', 'question_answer')`,
+						// A passive notice waits for the recipient's next run (see isPassiveTaskNotice).
+						sql`COALESCE(${mailbox.metadataJson}::jsonb -> 'passive', 'false'::jsonb) <> 'true'::jsonb`,
 					),
 				)
 				.limit(1);
@@ -2030,6 +2034,7 @@ export function createPostgresRuntimeQueue(
 						eq(mailbox.kind, "task_notice"),
 						input.afterId ? gt(mailbox.id, input.afterId) : undefined,
 						sql`(${mailbox.metadataJson}::jsonb ->> 'eventKind') NOT IN ('started', 'cancelled')`,
+						sql`COALESCE(${mailbox.metadataJson}::jsonb -> 'passive', 'false'::jsonb) <> 'true'::jsonb`,
 					),
 				)
 				.orderBy(asc(mailbox.id))

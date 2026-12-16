@@ -4170,6 +4170,12 @@ export const runtimePublicationOutbox = sqliteTable(
 		deliveryId: text("delivery_id").notNull(),
 		dedupeKey: text("dedupe_key").notNull(),
 		lastError: text("last_error"),
+		/**
+		 * A notice the recipient reads on its next run but that never starts one, e.g. a
+		 * background command a server restart settled as failed. Carried into the mailbox
+		 * receipt as `metadataJson.passive`.
+		 */
+		passive: integer("passive", { mode: "boolean" }).notNull().default(false),
 		createdAt: text("created_at").notNull(),
 		updatedAt: text("updated_at").notNull(),
 	},

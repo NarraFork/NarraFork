@@ -347,6 +347,8 @@ export interface PgTerminalTransitionInput {
 	readonly summary: string;
 	readonly eventKind: Exclude<PublicationEvent, "started">;
 	readonly deferPublication?: boolean;
+	/** Publish without wake authority (see `PublicationIntent.passive`). */
+	readonly passive?: boolean;
 	/** Observation-only CAS: release its own reservation without publishing or consuming the target. */
 	readonly silentObservation?: boolean;
 	/** Transfer callbacks must not settle a newer generation after resume. */
@@ -1998,6 +2000,7 @@ export function createPostgresRuntimePublication(
 					eventKind: input.eventKind,
 					resultRef: section.resultRef,
 					summary: summarize(input.summary),
+					...(input.passive ? { passive: true } : {}),
 				});
 				return task;
 			});
@@ -2147,6 +2150,9 @@ export function createPostgresRuntimePublication(
 					eventKind: input.eventKind,
 					resultRef: section.resultRef,
 					summary: summarize(input.text),
+					// A command the restart settled is an environment event: the parent reads it
+					// on its next run, but it never starts one.
+					...(task.type === "bash" ? { passive: true } : {}),
 				});
 				if (
 					task.type === "bash" &&
