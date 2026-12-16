@@ -503,7 +503,11 @@ describe("touch access to the details a row no longer shows", () => {
 		);
 		expect(container?.querySelector("[data-recent-tab-pin-divider]")).not.toBeNull();
 		expect(container?.querySelector("[data-recent-tab-clear]")).toBeNull();
-		expect(container?.querySelector("[data-recent-tab-new]")).toBeNull();
+		// 新建按钮留在 DOM 与 Tab 顺序里，只是隐藏并退出指针命中。
+		const button = container?.querySelector("[data-recent-tab-new]") as HTMLElement | null;
+		expect(button).not.toBeNull();
+		expect(button?.style.opacity).toBe("0");
+		expect(button?.style.pointerEvents).toBe("none");
 
 		await render(
 			<RecentTabPinDivider
@@ -527,13 +531,42 @@ describe("touch access to the details a row no longer shows", () => {
 				t={(key) => key}
 			/>,
 		);
+		const button = () => container?.querySelector("[data-recent-tab-new]") as HTMLElement | null;
+		expect(button()?.style.opacity).toBe("0");
 		await act(async () => {
 			const event = new Event("pointerover", { bubbles: true });
 			Object.assign(event, { pointerType: "mouse" });
 			container?.querySelector("[data-recent-tab-pin-divider]")?.dispatchEvent(event);
 		});
-		expect(container?.querySelector("[data-recent-tab-new]")).not.toBeNull();
+		expect(button()?.style.opacity).toBe("1");
+		expect(button()?.style.pointerEvents).not.toBe("none");
 		expect(container?.querySelector("[data-recent-tab-clear]")).toBeNull();
+	});
+
+	test("keyboard focus reveals the new-session button and opens the dialog without a hover", async () => {
+		let opened = 0;
+		await render(
+			<RecentTabPinDivider
+				clearable
+				onClear={() => {}}
+				onNew={() => opened++}
+				touch={false}
+				t={(key) => key}
+			/>,
+		);
+		const button = container?.querySelector("[data-recent-tab-new]") as HTMLElement | null;
+		expect(button?.style.opacity).toBe("0");
+		await act(async () => {
+			button?.dispatchEvent(new Event("focusin", { bubbles: true }));
+		});
+		expect(button?.style.opacity).toBe("1");
+		expect(container?.querySelector("[data-recent-tab-clear]")).not.toBeNull();
+		await act(async () => button?.click());
+		expect(opened).toBe(1);
+		await act(async () => {
+			button?.dispatchEvent(new Event("focusout", { bubbles: true }));
+		});
+		expect(button?.style.opacity).toBe("0");
 	});
 });
 
