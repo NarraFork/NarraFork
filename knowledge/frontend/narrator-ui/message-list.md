@@ -80,7 +80,7 @@ keywords:
   - team-chip
   - team-event
 status: draft
-verified_at: 9cccdaf25d7773ae5dfec697b9541c1ff663ade9
+verified_at: 618017b057515bb6cc887b0999c776b9475428bb
 ---
 # 消息列表
 

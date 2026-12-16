@@ -32,7 +32,7 @@ keywords:
   - 错误码
   - 错误本地化
 status: draft
-verified_at: e35c1bdc9d4becb6bdd5aabf3d3b12595b2426fe
+verified_at: 618017b057515bb6cc887b0999c776b9475428bb
 ---
 # 错误与校验
 
