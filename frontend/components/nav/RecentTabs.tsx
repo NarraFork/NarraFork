@@ -965,6 +965,15 @@ function ScopedRecentTabList({
 		void newNarratorHereFor(ctxTab);
 	}, [ctxMenu, ctxTab, newNarratorHereFor, setCtxMenu]);
 
+	/** 分隔线上「+」：没有目录目标，弹窗用默认工作目录。 */
+	const handleNewNarrator = useCallback(() => {
+		if (!requireSetup()) return;
+		newNarratorRequestRef.current += 1;
+		const target = {};
+		newNarratorTargetRef.current = target;
+		setNewNarratorTarget(target);
+	}, [requireSetup]);
+
 	const handleNewNarratorHereCreated = useCallback(
 		// The modal closes (clearing `newNarratorTarget`) before it reports creation, so the
 		// folder comes from the call site's closure rather than from state.
@@ -1403,6 +1412,7 @@ function ScopedRecentTabList({
 									<RecentTabPinDivider
 										clearable={hasClearableTabs}
 										onClear={() => clearTabs("inactive_narrators", activeTabKey)}
+										onNew={handleNewNarrator}
 										touch={isTouch}
 										t={t}
 									/>

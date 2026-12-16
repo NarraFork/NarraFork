@@ -401,8 +401,28 @@ describe("touch access to the details a row no longer shows", () => {
 	});
 
 	test("the clear button is always shown on touch", async () => {
-		await render(<RecentTabPinDivider clearable onClear={() => {}} touch t={(key) => key} />);
+		await render(
+			<RecentTabPinDivider clearable onClear={() => {}} onNew={() => {}} touch t={(key) => key} />,
+		);
 		expect(container?.querySelector("[data-recent-tab-clear]")).not.toBeNull();
+	});
+
+	test("touch shows the new-session button too, and it opens the dialog", async () => {
+		let opened = 0;
+		await render(
+			<RecentTabPinDivider
+				clearable
+				onClear={() => {}}
+				onNew={() => opened++}
+				touch
+				t={(key) => key}
+			/>,
+		);
+		const button = container?.querySelector("[data-recent-tab-new]") as HTMLElement | null;
+		expect(button).not.toBeNull();
+		expect(button?.getAttribute("aria-label")).toBe("newNarrator");
+		await act(async () => button?.click());
+		expect(opened).toBe(1);
 	});
 
 	test("the hover card offers the everyday actions, so a mouse user needs no right-click", async () => {
@@ -473,14 +493,46 @@ describe("touch access to the details a row no longer shows", () => {
 
 	test("with a mouse, the clear button waits for a hover; nothing to clear shows none", async () => {
 		await render(
-			<RecentTabPinDivider clearable onClear={() => {}} touch={false} t={(key) => key} />,
+			<RecentTabPinDivider
+				clearable
+				onClear={() => {}}
+				onNew={() => {}}
+				touch={false}
+				t={(key) => key}
+			/>,
 		);
 		expect(container?.querySelector("[data-recent-tab-pin-divider]")).not.toBeNull();
 		expect(container?.querySelector("[data-recent-tab-clear]")).toBeNull();
+		expect(container?.querySelector("[data-recent-tab-new]")).toBeNull();
 
 		await render(
-			<RecentTabPinDivider clearable={false} onClear={() => {}} touch t={(key) => key} />,
+			<RecentTabPinDivider
+				clearable={false}
+				onClear={() => {}}
+				onNew={() => {}}
+				touch
+				t={(key) => key}
+			/>,
 		);
+		expect(container?.querySelector("[data-recent-tab-clear]")).toBeNull();
+	});
+
+	test("with a mouse, hovering the divider reveals the new-session button even with nothing to clear", async () => {
+		await render(
+			<RecentTabPinDivider
+				clearable={false}
+				onClear={() => {}}
+				onNew={() => {}}
+				touch={false}
+				t={(key) => key}
+			/>,
+		);
+		await act(async () => {
+			const event = new Event("pointerover", { bubbles: true });
+			Object.assign(event, { pointerType: "mouse" });
+			container?.querySelector("[data-recent-tab-pin-divider]")?.dispatchEvent(event);
+		});
+		expect(container?.querySelector("[data-recent-tab-new]")).not.toBeNull();
 		expect(container?.querySelector("[data-recent-tab-clear]")).toBeNull();
 	});
 });
