@@ -7,6 +7,9 @@
  *  - "local" stays the default and submits no `deviceId`;
  *  - an offline device cannot be selected;
  *  - picking a remote device replaces the local picker and submits device + directory;
+ *  - a remote entry point keeps its device + directory, and switching devices restores
+ *    what was filled for each of them;
+ *  - favorites stay clickable on a remote device;
  *  - a remote device with no directory blocks submit (the server refuses it too).
  */
 
@@ -47,6 +50,8 @@ const devices = [
 
 /** Text the mocked directory field will report on its next "type" click. */
 let typedDirectory = "";
+/** Favorites list returned by the mocked hook. */
+let favoriteDirectories: { id: string; path: string; label?: string | null }[] = [];
 
 mock.module("@mantine/core", () => ({
 	Alert: box,
@@ -156,7 +161,7 @@ mock.module("../../hooks/usePromptLibrary", () => ({
 }));
 const mutation = { mutate: mock(() => {}), reset: mock(() => {}), isPending: false };
 mock.module("../../hooks/useFavoriteDirectories", () => ({
-	useFavoriteDirectories: () => ({ data: [] }),
+	useFavoriteDirectories: () => ({ data: favoriteDirectories }),
 	useCreateFavoriteDirectory: () => mutation,
 	useDeleteFavoriteDirectory: () => mutation,
 	useReorderFavoriteDirectories: () => mutation,
@@ -202,8 +207,32 @@ mock.module("../../lib/api", () => ({
 // The local picker is a marker: these tests assert WHICH editor is shown, so a real
 // picker (with its own queries) would only add moving parts.
 mock.module("../common/DirectoryPicker", () => ({
-	DirectoryPicker: () => <div data-local-directory-picker="true" />,
+	DirectoryPicker: ({ value }: { value?: string }) => (
+		<div data-local-directory-picker="true" data-value={value ?? ""} />
+	),
 }));
+// Favorites render through @dnd-kit; the static list is all these tests need.
+mock.module("@dnd-kit/core", () => ({
+	closestCenter: () => null,
+	DndContext: box,
+	DragOverlay: box,
+	PointerSensor: class {},
+	useSensor: () => ({}),
+	useSensors: () => [],
+}));
+mock.module("@dnd-kit/sortable", () => ({
+	SortableContext: box,
+	useSortable: () => ({
+		attributes: {},
+		listeners: {},
+		setNodeRef: () => {},
+		transform: null,
+		transition: undefined,
+		isDragging: false,
+	}),
+	verticalListSortingStrategy: {},
+}));
+mock.module("@dnd-kit/utilities", () => ({ CSS: { Transform: { toString: () => undefined } } }));
 
 const { CreateNarratorModalBody } = await import("./CreateNarratorModal");
 
@@ -219,6 +248,7 @@ beforeEach(() => {
 	document.body.appendChild(container as unknown as Node);
 	root = createRoot(container);
 	create.mockClear();
+	favoriteDirectories = [];
 });
 
 afterEach(() => {
@@ -324,4 +354,57 @@ test("a remote creation with no directory cannot be submitted", () => {
 		(element) => element.textContent === "createNarrator",
 	) as unknown as HTMLButtonElement;
 	expect(button.disabled).toBe(true);
+});
+
+test("a remote entry point opens on its own device with its filled directory", () => {
+	act(() => {
+		root.render(
+			<CreateNarratorModalBody
+				opened
+				onClose={() => {}}
+				initialDeviceId="win-box"
+				initialCwd={"C:\\srv\\app"}
+			/>,
+		);
+	});
+	expect(container.querySelector("[data-select]")?.getAttribute("data-value")).toBe("win-box");
+	expect(directoryField()?.getAttribute("data-value")).toBe("C:\\srv\\app");
+	submit();
+	const payload = create.mock.calls[0]?.[0] as Record<string, unknown>;
+	expect(payload.deviceId).toBe("win-box");
+	expect(payload.cwd).toBe("C:\\srv\\app");
+});
+
+test("switching devices remembers what was filled for each device", () => {
+	act(() => {
+		root.render(
+			<CreateNarratorModalBody
+				opened
+				onClose={() => {}}
+				initialDeviceId="win-box"
+				initialCwd={"C:\\srv\\app"}
+			/>,
+		);
+	});
+	pickDevice("local");
+	// No directory was entered for local yet, so its instance default applies.
+	expect(container.querySelector("[data-local-directory-picker]")?.getAttribute("data-value")).toBe(
+		"/instance",
+	);
+	pickDevice("win-box");
+	// Switching back restores the remote directory the dialog opened with.
+	expect(directoryField()?.getAttribute("data-value")).toBe("C:\\srv\\app");
+});
+
+test("favorites stay selectable on a remote device", () => {
+	favoriteDirectories = [{ id: "fav-1", path: "C:\\fav\\repo", label: "fav repo" }];
+	render();
+	pickDevice("win-box");
+	expect(directoryField()?.getAttribute("data-value")).toBe("C:\\work");
+	const favoriteButton = [...container.querySelectorAll("button")].find(
+		(element) => element.textContent === "fav repo",
+	);
+	if (!favoriteButton) throw new Error("Favorite button not rendered");
+	act(() => favoriteButton.click());
+	expect(directoryField()?.getAttribute("data-value")).toBe("C:\\fav\\repo");
 });

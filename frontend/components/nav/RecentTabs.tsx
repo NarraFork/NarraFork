@@ -113,7 +113,7 @@ import { createRecentTabHoverStore, type RecentTabHoverStore } from "./recent-ta
  * reload. Importers must reach the logic module directly.
  */
 import { recentTabMenuKey, useRecentTabMenuTarget } from "./recent-tab-menu-target";
-import { newSessionTargetFor } from "./recent-tab-new-session";
+import { newSessionTargetFor, tabSessionDirectory } from "./recent-tab-new-session";
 import { activeTabRemoved, isBackgroundWorkSilencedStatus, isTabActive } from "./recent-tabs-logic";
 import { useRecentTabExternalDrop } from "./useRecentTabExternalDrop";
 import { useRecentTabsDrag } from "./useRecentTabsDrag";
@@ -673,6 +673,7 @@ function ScopedRecentTabList({
 	const [newNarratorTarget, setNewNarratorTarget] = useState<{
 		narratorId?: string;
 		cwd?: string;
+		deviceId?: string;
 		folderId?: string;
 	} | null>(null);
 	const newNarratorTargetRef = useRef(newNarratorTarget);
@@ -892,12 +893,14 @@ function ScopedRecentTabList({
 	}, [ctxMenu, ctxTab, closeTabRow, setCtxMenu]);
 
 	/**
-	 * Resolve the on-disk directory a tab points at: its narrator's cwd. Returns null
-	 * when the tab has no
-	 * directory (folder, project) or the lookup fails.
+	 * Resolve the directory and execution device a tab points at: its narrator's current
+	 * workspace. Returns null when the tab has no directory (folder, project) or the
+	 * lookup fails.
 	 */
-	const resolveTabDirectory = useCallback(
-		async (tabOrNarratorId: RecentTab | string): Promise<string | null> => {
+	const resolveTabTarget = useCallback(
+		async (
+			tabOrNarratorId: RecentTab | string,
+		): Promise<{ cwd: string; deviceId: string } | null> => {
 			try {
 				const narratorId =
 					typeof tabOrNarratorId === "string"
@@ -911,8 +914,7 @@ function ScopedRecentTabList({
 					staleTime: 0,
 					gcTime: PREFETCH_QUERY_GC_TIME_MS,
 				});
-				// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
-				return ((narrator as any)?.cwd as string | undefined) ?? null;
+				return tabSessionDirectory(narrator);
 			} catch {
 				return null;
 			}
@@ -944,20 +946,21 @@ function ScopedRecentTabList({
 			const target = { narratorId };
 			newNarratorTargetRef.current = target;
 			setNewNarratorTarget(target);
-			const dir = await resolveTabDirectory(narratorId);
+			const source = await resolveTabTarget(narratorId);
 			if (request !== newNarratorRequestRef.current || newNarratorTargetRef.current !== target) {
 				return;
 			}
-			if (!dir) {
+			if (!source) {
 				closeNewNarratorHere();
 				notifications.show({ color: "red", message: t("newNarratorHereNoDir") });
 				return;
 			}
-			const resolved = { narratorId, cwd: dir };
+			// Carry the source session's device too: its path only means something there.
+			const resolved = { narratorId, cwd: source.cwd, deviceId: source.deviceId };
 			newNarratorTargetRef.current = resolved;
 			setNewNarratorTarget(resolved);
 		},
-		[requireSetup, resolveTabDirectory, closeNewNarratorHere, t],
+		[requireSetup, resolveTabTarget, closeNewNarratorHere, t],
 	);
 	const handleNewNarratorHere = useCallback(() => {
 		if (!ctxMenu || !ctxTab) return;
@@ -1028,7 +1031,7 @@ function ScopedRecentTabList({
 	/** 复制工作目录到剪贴板（narrator/subagent） */
 	const copyTabCwd = useCallback(
 		async (tab: RecentTab) => {
-			const dir = await resolveTabDirectory(tab);
+			const dir = (await resolveTabTarget(tab))?.cwd ?? null;
 			if (!dir) {
 				notifications.show({ color: "red", message: t("copyCwdNoDir") });
 				return;
@@ -1042,7 +1045,7 @@ function ScopedRecentTabList({
 				notifications.show({ color: "red", message: t("copyCwdFailed") });
 			}
 		},
-		[resolveTabDirectory, t],
+		[resolveTabTarget, t],
 	);
 	const handleCopyCwd = useCallback(() => {
 		if (!ctxMenu || !ctxTab) return;
@@ -1582,6 +1585,7 @@ function ScopedRecentTabList({
 							// Busy only while a session target's directory is resolving; folders open directly.
 							busy={newNarratorTarget?.narratorId != null && newNarratorTarget.cwd == null}
 							initialCwd={newNarratorTarget?.cwd}
+							initialDeviceId={newNarratorTarget?.deviceId}
 							// 从文件夹里新建时，弹窗要说清 git 身份跟的是这个文件夹。
 							gitIdentityFolderId={newNarratorTarget?.folderId}
 							onClose={closeNewNarratorHere}

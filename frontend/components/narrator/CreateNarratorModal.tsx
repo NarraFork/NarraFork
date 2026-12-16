@@ -240,6 +240,9 @@ export function CreateNarratorModalBody({
 	// state that is still local there would write this server's default directory
 	// into a remote session.
 	const [deviceId, setDeviceId] = useState<string>(requestedCreationDevice(initialDeviceId));
+	// What was last entered for each device during this open, so switching away and back
+	// restores it instead of silently replacing it with the target device's default.
+	const rememberedCwdsRef = useRef<Record<string, string>>({});
 	const [remoteBrowserOpen, setRemoteBrowserOpen] = useState(false);
 	const workspaceDevicesQuery = useWorkspaceDevices(contextProjectId ?? null, opened);
 	const remoteDevices = (workspaceDevicesQuery.data?.devices ?? []).filter(
@@ -336,6 +339,7 @@ export function CreateNarratorModalBody({
 	useEffect(() => {
 		if (!opened) return;
 		const nextDeviceId = requestedCreationDevice(initialDeviceId);
+		rememberedCwdsRef.current = initialCwd ? { [nextDeviceId]: initialCwd } : {};
 		setDeviceId(nextDeviceId);
 		if (initialCwd) {
 			setCwd(initialCwd);
@@ -425,6 +429,17 @@ export function CreateNarratorModalBody({
 	const isFavorited = favorites?.some((f: any) => f.path === cwd);
 	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
 	const activeFav = activeId ? favorites?.find((f: any) => f.id === activeId) : null;
+	const favoriteToggle = cwd ? (
+		isFavorited ? (
+			<IconStarFilled size={16} style={{ color: "var(--mantine-color-yellow-5)" }} />
+		) : (
+			<Tooltip label={t("addToFavorites")}>
+				<ActionIcon variant="subtle" size="sm" onClick={() => addFavorite.mutate({ path: cwd })}>
+					<IconStar size={16} />
+				</ActionIcon>
+			</Tooltip>
+		)
+	) : null;
 
 	const handleDragStart = useCallback((event: DragStartEvent) => {
 		setActiveId(event.active.id as string);
@@ -454,16 +469,22 @@ export function CreateNarratorModalBody({
 	}, []);
 
 	/**
-	 * Switching the execution device resets the directory field.
-	 *
-	 * A local path does not exist on another machine and a remote path does not exist
-	 * here, so carrying the value across the switch would pre-fill a directory the
-	 * create request must then reject.
+	 * Switching the execution device swaps the directory field to that device's own
+	 * value: what was last entered for it in this dialog, else its default. A path
+	 * from another machine must not carry over, but switching back restores a filled
+	 * directory instead of replacing it with the target device's default.
 	 */
 	const handleDeviceChange = (nextDeviceId: string) => {
+		if (nextDeviceId === deviceId) return;
+		rememberedCwdsRef.current[deviceId] = cwd;
 		setDeviceId(nextDeviceId);
+		const remembered = rememberedCwdsRef.current[nextDeviceId];
+		if (remembered !== undefined) {
+			setCwd(remembered);
+			return;
+		}
 		if (nextDeviceId === LOCAL_DEVICE) {
-			setCwd(initialCwd ?? defaultProjectDir ?? "");
+			setCwd(defaultProjectDir ?? "");
 			return;
 		}
 		const device = remoteDevices.find((entry) => entry.id === nextDeviceId);
@@ -530,6 +551,7 @@ export function CreateNarratorModalBody({
 	};
 
 	const resetForm = useCallback(() => {
+		rememberedCwdsRef.current = {};
 		setCwd("");
 		setDeviceId(LOCAL_DEVICE);
 		setRemoteBrowserOpen(false);
@@ -607,12 +629,47 @@ export function CreateNarratorModalBody({
 		</DndContext>
 	) : null;
 
+	const favoritesSection = favorites?.length ? (
+		// Wide: favorites fills the rest of the column. Narrow: fixed height + drag-to-resize.
+		<Stack gap="xs" style={isWide ? { flex: 1, minHeight: 0 } : undefined}>
+			<Text size="xs" fw={500} c="dimmed">
+				{t("favoriteDirectories")}
+			</Text>
+			<div
+				style={
+					isWide
+						? { flex: 1, minHeight: 0, overflowY: "auto" }
+						: { height: favListHeight, overflowY: "auto" }
+				}
+			>
+				{favoritesDnd}
+			</div>
+			{!isWide && (
+				// Drag handle: resize the favorites list height (narrow layout only).
+				<button
+					type="button"
+					aria-label={t("resizeFavorites")}
+					title={t("resizeFavorites")}
+					onMouseDown={startFavResize}
+					style={{
+						height: 6,
+						padding: 0,
+						border: "none",
+						cursor: "ns-resize",
+						borderRadius: 3,
+						background: "var(--mantine-color-default-border)",
+						alignSelf: "stretch",
+					}}
+				/>
+			)}
+		</Stack>
+	) : null;
+
 	const directorySection = (
 		<>
 			{/* Device first: it decides what the directory below even means. Local keeps the
-			    existing picker + favorites; a remote device gets a plain absolute-path field
-			    with the device's own directory browser, because a local path list would be
-			    meaningless there. */}
+			    existing picker; a remote device gets a plain absolute-path field with the
+			    device's own directory browser. Favorites are path shortcuts either way. */}
 			<Select
 				label={t("executionDevice")}
 				description={t("executionDeviceHint")}
@@ -636,6 +693,8 @@ export function CreateNarratorModalBody({
 						})}
 						placeholder={selectedDevice?.defaultCwd ?? t("workingDirectoryPlaceholder")}
 						leftSection={<IconFolder size={16} />}
+						rightSection={favoriteToggle}
+						rightSectionPointerEvents="auto"
 						value={cwd}
 						onChange={(event) => setCwd(event.currentTarget.value)}
 						error={directoryRequired ? t("workingDirectoryRemoteRequired") : undefined}
@@ -661,75 +720,23 @@ export function CreateNarratorModalBody({
 					</Group>
 				</Stack>
 			) : (
-				<>
-					{/* DirectoryPicker's inner TextInput carries style={{flex:1}} (for horizontal layouts).
-				    Wrap it so that flex:1 cannot stretch it vertically inside the flex-column left pane. */}
-					<div style={{ flexShrink: 0 }}>
-						<DirectoryPicker
-							label={t("workingDirectory")}
-							description={directoryRequired ? undefined : t("workingDirectoryHint")}
-							error={directoryRequired ? t("workingDirectoryRequired") : undefined}
-							placeholder={defaultProjectDir || undefined}
-							leftSection={<IconFolder size={16} />}
-							value={cwd}
-							onChange={setCwd}
-							rightSectionExtra={
-								cwd ? (
-									isFavorited ? (
-										<IconStarFilled size={16} style={{ color: "var(--mantine-color-yellow-5)" }} />
-									) : (
-										<Tooltip label={t("addToFavorites")}>
-											<ActionIcon
-												variant="subtle"
-												size="sm"
-												onClick={() => addFavorite.mutate({ path: cwd })}
-											>
-												<IconStar size={16} />
-											</ActionIcon>
-										</Tooltip>
-									)
-								) : null
-							}
-						/>
-					</div>
-
-					{favorites?.length ? (
-						// Wide: favorites fills the rest of the column. Narrow: fixed height + drag-to-resize.
-						<Stack gap="xs" style={isWide ? { flex: 1, minHeight: 0 } : undefined}>
-							<Text size="xs" fw={500} c="dimmed">
-								{t("favoriteDirectories")}
-							</Text>
-							<div
-								style={
-									isWide
-										? { flex: 1, minHeight: 0, overflowY: "auto" }
-										: { height: favListHeight, overflowY: "auto" }
-								}
-							>
-								{favoritesDnd}
-							</div>
-							{!isWide && (
-								// Drag handle: resize the favorites list height (narrow layout only).
-								<button
-									type="button"
-									aria-label={t("resizeFavorites")}
-									title={t("resizeFavorites")}
-									onMouseDown={startFavResize}
-									style={{
-										height: 6,
-										padding: 0,
-										border: "none",
-										cursor: "ns-resize",
-										borderRadius: 3,
-										background: "var(--mantine-color-default-border)",
-										alignSelf: "stretch",
-									}}
-								/>
-							)}
-						</Stack>
-					) : null}
-				</>
+				/* DirectoryPicker's inner TextInput carries style={{flex:1}} (for horizontal layouts).
+				   Wrap it so that flex:1 cannot stretch it vertically inside the flex-column left pane. */
+				<div style={{ flexShrink: 0 }}>
+					<DirectoryPicker
+						label={t("workingDirectory")}
+						description={directoryRequired ? undefined : t("workingDirectoryHint")}
+						error={directoryRequired ? t("workingDirectoryRequired") : undefined}
+						placeholder={defaultProjectDir || undefined}
+						leftSection={<IconFolder size={16} />}
+						value={cwd}
+						onChange={setCwd}
+						rightSectionExtra={favoriteToggle}
+					/>
+				</div>
 			)}
+
+			{favoritesSection}
 		</>
 	);
 
