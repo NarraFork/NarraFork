@@ -1879,9 +1879,10 @@ async function createNarrator(
 	};
 
 	if (initialOAuthRuntime) {
-		if (initialOAuthRuntime.allowKnowledgeWrite) {
-			active._enabledOptionalTools.add("KnowledgeCreate");
-			active._enabledOptionalTools.add("KnowledgeEdit");
+		for (const toolName of initialOAuthRuntime.allowedTools) {
+			if (OPTIONAL_TOOLS.has(toolName)) {
+				active._enabledOptionalTools.add(toolName);
+			}
 		}
 	} else {
 		// Preload optional tools whose routine mode is `resident` (project override

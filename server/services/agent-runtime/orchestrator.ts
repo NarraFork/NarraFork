@@ -1143,7 +1143,8 @@ export async function runAgentLoopUnlocked(
 						(!tool.isAvailable || tool.isAvailable()) &&
 						profileToolFilter(tool) &&
 						(!oauthRuntime || oauthRuntime.allowedTools.has(tool.name)) &&
-						!active._disabledTools.has(tool.name)
+						!active._disabledTools.has(tool.name) &&
+						!(active._narratorKind === "knowledge" && KNOWLEDGE_KIND_DENY_CORE.has(tool.name))
 					)
 						managedOptionalTools.add(tool.name);
 				}
@@ -1231,9 +1232,11 @@ export async function runAgentLoopUnlocked(
 					);
 				}
 				if (runtimePolicy.tools.builtin !== "all") return true;
+				if (active._narratorKind === "knowledge" && KNOWLEDGE_KIND_DENY_CORE.has(tool.name))
+					return false;
 				if (outlineEditCore && tool.name === OUTLINE_EDIT_TOOL) return true;
 				if (OPTIONAL_TOOLS.has(tool.name)) return managedOptionalTools.has(tool.name);
-				return active._narratorKind !== "knowledge" || !KNOWLEDGE_KIND_DENY_CORE.has(tool.name);
+				return true;
 			};
 			const toolLoadingInput = (identity: RequestModelIdentity) => ({
 				// Freeze one request's derivation; live active membership is only for execution.
@@ -1422,6 +1425,26 @@ export async function runAgentLoopUnlocked(
 						});
 					}
 				}
+				const toolSearchAvailable =
+					(runtimePolicy.tools.builtin === "all" ||
+						runtimePolicy.tools.builtin.includes("ToolSearch")) &&
+					!active._disabledTools.has("ToolSearch") &&
+					(!currentOAuth || currentOAuth.allowedTools.has("ToolSearch"));
+				const toolCatalogHint = toolSearchAvailable
+					? await (await import("../tool-loading-service"))
+							.buildToolCatalogHint({
+								narratorId,
+								userId: actingUserId,
+								locale,
+							})
+							.catch((error: unknown) => {
+								logger.warn("Tool catalogue hint unavailable", {
+									narratorId,
+									error: error instanceof Error ? error.message : String(error),
+								});
+								return "";
+							})
+					: "";
 				const built = await buildSystemPrompt(
 					{
 						systemPrompt: currentOAuth
@@ -1500,6 +1523,7 @@ export async function runAgentLoopUnlocked(
 								: `Function WebSearch channel available: ${hasUsableFunctionSearchChannelFor(model.provider)}.`,
 							scheduledRecallHint,
 							pendingQuestionHint,
+							toolCatalogHint,
 						]
 							.filter(Boolean)
 							.join("\n\n"),
