@@ -116,6 +116,12 @@ export function findNoProxyRuleError(
 	return undefined;
 }
 
+/** 显式携带 default，避免 JSON 序列化丢字段后服务端保留旧的 Codex 覆盖。 */
+export function buildCodexProxyPatch(next?: ProxyOverride) {
+	const proxy = next ?? { mode: "default" as const };
+	return { codex: { proxy } };
+}
+
 /** Minimal settings patch; explicit default survives JSON and clears old overrides. */
 export function buildWebToolProxyPatch(tool: "webFetch" | "browser", next?: ProxyOverride) {
 	const proxy = next ?? { mode: "default" as const };

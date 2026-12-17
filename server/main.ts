@@ -78,6 +78,7 @@ import { mcpManager } from "./lib/mcp/manager";
 import { prepareMcpTools } from "./lib/mcp/tool-bridge";
 import { getNarraforkHome } from "./lib/narrafork-home";
 import { listenWithLanFallback, resolveListenHost } from "./lib/net/listen-host";
+import { warmWindowsSystemProxy } from "./lib/net/windows-system-proxy";
 import { startNugRelayOwner, stopAllNugRelayClients } from "./lib/nug-relay/manager";
 import { openFrontendOnce } from "./lib/open-frontend";
 import { IS_WINDOWS, initWslFlag } from "./lib/platform";
@@ -308,6 +309,8 @@ if (activeDatabaseBackend === "sqlite") {
 
 // Track event-loop stalls early so blocking operations are visible in logs/diagnostics.
 startEventLoopMonitor();
+// Pre-warm the Windows WinINET proxy cache off the request path so system mode never blocks.
+void warmWindowsSystemProxy();
 
 // Diagnose old-install permissions before the first tool call, without blocking
 // HTTP/login or the administrator's repair UI. This reads directory metadata only.

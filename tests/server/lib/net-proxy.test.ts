@@ -9,6 +9,11 @@ import {
 	resolveProxyForUrl,
 } from "@server/lib/net/proxy";
 import { neutralizeAmbientProxyEnv, resetProxyEnvStateForTest } from "@server/lib/net/proxy-env";
+import {
+	refreshWindowsSystemProxy,
+	resetWindowsSystemProxyStateForTest,
+	setWindowsSystemProxyOptionsForTest,
+} from "@server/lib/net/windows-system-proxy";
 import { normalizeProxyUrl, normalizeSettingsProxyUrls, settings } from "@server/lib/settings";
 
 const ENV_KEYS = [
@@ -55,6 +60,7 @@ describe("net/proxy resolver", () => {
 		}
 		settings.proxy = savedProxy;
 		resetProxyEnvStateForTest();
+		resetWindowsSystemProxyStateForTest();
 	});
 
 	test("direct mode returns no proxy", () => {
@@ -114,6 +120,35 @@ describe("net/proxy resolver", () => {
 		expect(resolveProxyForUrl("https://svc.internal.net")).toBeUndefined();
 		expect(resolveProxyForUrl("https://api.anthropic.com")).toBe("http://custom:3128");
 	});
+
+	test("Windows WinINET system proxy respects target protocol and ProxyOverride without affecting custom/env proxies", async () => {
+		const wininet = [
+			"HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings",
+			"    ProxyEnable    REG_DWORD    0x1",
+			"    ProxyServer    REG_SZ    http=web-proxy:8080;https=tunnel-proxy:8080",
+			"    ProxyOverride    REG_SZ    *.corp.example;<local>",
+		].join("\r\n");
+		setWindowsSystemProxyOptionsForTest({
+			isWindows: true,
+			reader: async () => wininet,
+		});
+		await refreshWindowsSystemProxy();
+
+		settings.proxy = { mode: "system" };
+		expect(resolveProxyForUrl("http://models.example.com/v1")).toBe("http://web-proxy:8080");
+		expect(resolveProxyForUrl("https://models.example.com/v1")).toBe("http://tunnel-proxy:8080");
+		expect(resolveProxyForUrl("http://models.corp.example/v1")).toBeUndefined();
+		expect(resolveProxyForUrl("http://intranet/v1")).toBeUndefined();
+
+		// Custom proxy must NOT inherit Windows ProxyOverride.
+		settings.proxy = { mode: "custom", url: "http://custom:3128" };
+		expect(resolveProxyForUrl("http://models.corp.example/v1")).toBe("http://custom:3128");
+
+		// Startup env proxy takes precedence over WinINET and does NOT inherit Windows ProxyOverride.
+		settings.proxy = { mode: "system" };
+		setAmbientProxyEnv({ HTTPS_PROXY: "http://env-proxy:8080" });
+		expect(resolveProxyForUrl("http://models.corp.example/v1")).toBe("http://env-proxy:8080");
+	});
 });
 
 describe("net/proxy per-location override", () => {
@@ -138,6 +173,7 @@ describe("net/proxy per-location override", () => {
 		}
 		settings.proxy = savedProxy;
 		resetProxyEnvStateForTest();
+		resetWindowsSystemProxyStateForTest();
 	});
 
 	test("undefined / default override inherits the global policy", () => {
